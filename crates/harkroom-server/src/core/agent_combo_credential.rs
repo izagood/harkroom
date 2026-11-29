@@ -19,6 +19,7 @@
 //! - 값을 준 것·막은 것은 `secret_access_log` 한 줄로 남는다(그 길과 같다). 답은 전부 `cache-control: no-store`.
 //! - 오퍼레이터를 거친 에이전트만(403 `forbidden`). 키링이 없으면 턴 답은 409(`secret_store_disabled`·`secret_key_mismatch`).
 //! - 칸 권한은 [`AGENT_COMBO_CREDENTIAL_PRIVILEGES`] — 쓰기 풀에 하나라도 없거나 조합 기능이 꺼져 있으면 `main.rs` 가 두 길을 붙이지 않는다.
+use super::agent_exec_credential as xc;
 use super::agent_secret_reveal::{
     AgentSecretRevealState, Revealed, Sel, no_store, read_lease, reveal_body, reveal_with,
 };
@@ -180,10 +181,14 @@ pub fn kind_body(c: &Credential) -> String {
 }
 
 fn denied(d: ComboDenial) -> Response {
+    denied_code(d.code())
+}
+
+fn denied_code(code: &str) -> Response {
     no_store(json_err(
         StatusCode::FORBIDDEN,
-        d.code(),
-        &format!("exec combo not usable: {}", d.code()),
+        code,
+        &format!("exec combo not usable: {code}"),
     ))
 }
 
@@ -251,12 +256,65 @@ pub async fn startup(
             "threadRootId: Invalid uuid",
         );
     };
-    match startup_kind(&st.write, &me.id, q[0].as_deref()).await {
+    let root = q[0].as_deref();
+    if st.credential() {
+        let Some(op) = auth.operator.as_ref() else {
+            return json_err(StatusCode::FORBIDDEN, "forbidden", FORBIDDEN);
+        };
+        return match startup_credential(&st, &me.id, &op.id, root).await {
+            Err(e) => internal(e),
+            Ok(Startup::Legacy(Err(d))) => denied(d),
+            Ok(Startup::Legacy(Ok(c))) => no_store(json_ok(kind_body(&c))),
+            Ok(Startup::Chosen(Err(d))) => denied_code(d.code()),
+            Ok(Startup::Chosen(Ok(c))) => no_store(json_ok(xc::kind_body(&c))),
+        };
+    }
+    match startup_kind(&st.write, &me.id, root).await {
         Err(e) => internal(e),
         Ok(Err(d)) => denied(d),
         Ok(Ok(None)) => no_store(json_ok(NONE_BODY.to_owned())),
         Ok(Ok(Some(c))) => no_store(json_ok(kind_body(&c))),
     }
+}
+
+/// 새 해석이 켜졌을 때의 기동 답.
+pub enum Startup {
+    /// 옛 조합 줄(203)이 그 스레드에 있고 자격 고정 줄은 없다 — 지금까지의 조합 판정 그대로.
+    Legacy(Result<Credential, ComboDenial>),
+    Chosen(Result<xc::Chosen, xc::Denial>),
+}
+
+/// 옛 조합 줄이 이 스레드의 답인가 — 조합 기능이 켜져 있고, 줄이 있고, 자격 고정 줄이 없을 때만.
+/// 고정 줄이 생긴 스레드는 옛 조합 줄을 보지 않는다.
+async fn legacy_row(
+    st: &AgentSecretRevealState,
+    agent_id: &str,
+    root: Option<&str>,
+) -> sqlx::Result<Option<ComboRow>> {
+    let (true, Some(root)) = (st.combo(), root) else {
+        return Ok(None);
+    };
+    let Some(row) = combo_row(&st.write, agent_id, root).await? else {
+        return Ok(None);
+    };
+    let pinned =
+        xc::resolve(&st.write, agent_id, Some(root)).await?.source == Some(xc::Source::Pin);
+    Ok((!pinned).then_some(row))
+}
+
+/// 기동 답(새 해석) — 스레드 고정 → 옛 조합 줄 → 에이전트 기본 → 한 번도 설정 안 했으면 로컬. 로컬·풀은 여기서 고정한다.
+pub async fn startup_credential(
+    st: &AgentSecretRevealState,
+    agent_id: &str,
+    operator_id: &str,
+    root: Option<&str>,
+) -> sqlx::Result<Startup> {
+    if let Some(row) = legacy_row(st, agent_id, root).await? {
+        return Ok(Startup::Legacy(judge(row, None)));
+    }
+    Ok(Startup::Chosen(
+        xc::choose(&st.write, agent_id, operator_id, root, None).await?,
+    ))
 }
 
 /// `{leaseId: uuid, token: 1–200}` — 다른 칸은 읽지 않는다.
@@ -289,6 +347,18 @@ pub enum Answer {
         /// `/agent/secrets/reveal` 과 같은 꼴(`{"secret":{…},"valueBase64":…}`).
         reveal: zeroize::Zeroizing<String>,
     },
+    /// 자격 줄(CR2)로 고른 로컬·풀 — 몸은 `xc::kind_body`.
+    Chosen(xc::Chosen),
+    /// 자격 줄을 쓸 수 없다.
+    Refused(xc::Denial),
+    /// 자격 줄의 키 — 값 사슬을 지났고 그 스레드에 고정됐다.
+    CredentialKey {
+        credential_id: String,
+        base_url: String,
+        reveal: zeroize::Zeroizing<String>,
+    },
+    /// 값 사슬을 지나는 사이 그 스레드가 다른 자격으로 고정됐다 — 값을 내주지 않는다(다시 물으면 고정된 줄로 답한다).
+    Raced,
 }
 
 /// 턴 답 — 임대에서 스레드를 찾고, 조합을 한 번에 판정하고, 키 조합이면 값 사슬을 지난다.
@@ -305,8 +375,16 @@ pub async fn turn_credential(
     let Some(lease) = read_lease(st, agent_id, operator_id, lease_id, token, &now).await? else {
         return Ok(Answer::LeaseInvalid);
     };
-    let Some(row) = combo_row(&st.write, agent_id, &lease.thread_root_id).await? else {
-        return Ok(Answer::None);
+    let row = if st.credential() {
+        match legacy_row(st, agent_id, Some(&lease.thread_root_id)).await? {
+            Some(row) => row,
+            None => return turn_chosen(st, agent_id, operator_id, lease, now_ms, &now).await,
+        }
+    } else {
+        match combo_row(&st.write, agent_id, &lease.thread_root_id).await? {
+            Some(row) => row,
+            None => return Ok(Answer::None),
+        }
     };
     let (combo_id, base_url, secret_id) = match judge(row, Some(&lease.channel_id)) {
         Err(d) => return Ok(Answer::Denied(d)),
@@ -348,6 +426,84 @@ pub async fn turn_credential(
                 value.as_bytes(),
             )),
         },
+    })
+}
+
+/// 턴 답(새 해석) — 임대의 스레드·채널로 자격 줄을 고른다. 키는 값 사슬을 지난 뒤에만 고정하고 값을 내준다.
+async fn turn_chosen(
+    st: &AgentSecretRevealState,
+    agent_id: &str,
+    operator_id: &str,
+    lease: super::agent_secret_reveal::Lease,
+    now_ms: i64,
+    now: &str,
+) -> sqlx::Result<Answer> {
+    use super::agent_secret_reveal::RevealDenial;
+    let root = lease.thread_root_id.clone();
+    let channel = lease.channel_id.clone();
+    let chosen = xc::choose(
+        &st.write,
+        agent_id,
+        operator_id,
+        Some(&root),
+        Some(&channel),
+    )
+    .await?;
+    let (credential_id, base_url, secret_id) = match chosen {
+        Err(d) => return Ok(Answer::Refused(d)),
+        Ok(xc::Chosen::Key {
+            id,
+            base_url,
+            secret_id,
+        }) => (id, base_url, secret_id),
+        Ok(c) => return Ok(Answer::Chosen(c)),
+    };
+    let revealed = reveal_with(
+        st,
+        st.keyring.as_ref(),
+        agent_id,
+        operator_id,
+        Some(lease),
+        Sel::Id(&secret_id),
+        now_ms,
+        now,
+    )
+    .await?;
+    Ok(match revealed {
+        // 판정과 읽기 사이에 비밀이 지워졌다 — 이름으로 다시 찾지 않는다.
+        Revealed::Denied(RevealDenial::NotFound) => Answer::Refused(xc::Denial::Unusable),
+        // 부여·채널·속도 제한 등으로 막혔다 — 그 턴은 막힌다. 다른 줄·로컬로 넘어가지 않고, 스레드도 고정하지 않는다.
+        Revealed::Denied(d) => Answer::Secret(d),
+        Revealed::Ok {
+            secret,
+            version,
+            value,
+        } => {
+            if !xc::pin_after_reveal(
+                &st.write,
+                agent_id,
+                operator_id,
+                &root,
+                &channel,
+                &credential_id,
+            )
+            .await?
+            {
+                return Ok(Answer::Raced);
+            }
+            Answer::CredentialKey {
+                credential_id,
+                base_url,
+                reveal: zeroize::Zeroizing::new(reveal_body(
+                    &secret.id,
+                    &secret.name,
+                    &secret.kind,
+                    secret.filename.as_deref(),
+                    version,
+                    value.as_bytes(),
+                )),
+            }
+        }
     })
 }
 
@@ -423,6 +579,23 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
             reveal,
         }) => no_store(json_ok(
             key_body(&combo_id, &base_url, &reveal).as_str().to_owned(),
+        )),
+        Ok(Answer::Chosen(c)) => no_store(json_ok(xc::kind_body(&c))),
+        Ok(Answer::Refused(d)) => denied_code(d.code()),
+        Ok(Answer::CredentialKey {
+            credential_id,
+            base_url,
+            reveal,
+        }) => no_store(json_ok(
+            xc::key_body(&credential_id, &base_url, &reveal)
+                .as_str()
+                .to_owned(),
+        )),
+        // 오퍼레이터는 이 코드를 조용히 다시 묻는다 — 다음 물음은 고정된 줄로 답한다.
+        Ok(Answer::Raced) => no_store(json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            "exec credential changed while resolving",
         )),
     }
 }

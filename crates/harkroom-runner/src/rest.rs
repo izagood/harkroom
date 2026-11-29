@@ -274,6 +274,10 @@ pub const SLOT_REFUSAL_CODES: &[&str] = &[
     "combo_mode_mismatch",
     "combo_bad_url",
     "combo_bad_answer",
+    // 자격 줄(CR2) — 키의 부여가 없거나 그 채널 것이 아니거나, 설정한 자격이 비었다. 다시 물어도 같은 답이다.
+    "not_granted",
+    "wrong_channel",
+    "credential_blocked",
 ];
 
 /// 409 본문(`{"error":{"code":…}}`)의 코드가 고정 목록에 있으면 그 목록의 값을 돌려준다.

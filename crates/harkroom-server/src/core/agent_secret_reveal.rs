@@ -180,9 +180,22 @@ pub struct AgentSecretRevealState {
     limiter: RevealLimiter,
     /// J2c — 실행 조합 자격 길(`/agent/exec-combo*`)을 같이 붙인다. `main.rs` 가 조합 기능·칸 권한을 본 뒤 켠다.
     combo: bool,
+    /// CR2 — 그 두 길이 자격 줄(스레드 고정 → 에이전트 기본 → 로컬)로 고른다. `main.rs` 가 칸 권한을 본 뒤 켠다.
+    credential: bool,
 }
 
 impl AgentSecretRevealState {
+    /// CR2 — 자격 줄 해석을 켠다. 꺼져 있으면 두 길은 지금까지의 조합 줄만 본다.
+    pub fn with_credential(mut self, on: bool) -> Self {
+        self.credential = on;
+        self
+    }
+    pub(crate) fn combo(&self) -> bool {
+        self.combo
+    }
+    pub(crate) fn credential(&self) -> bool {
+        self.credential
+    }
     /// J2c — 조합 자격 길을 같이 붙인다(같은 속도 제한 통을 쓴다).
     pub fn with_combo(mut self, on: bool) -> Self {
         self.combo = on;
@@ -200,6 +213,7 @@ pub async fn load_state(write: PgPool) -> Result<AgentSecretRevealState, String>
         mismatch,
         limiter: agent_reveal_limiter(),
         combo: false,
+        credential: false,
     })
 }
 
@@ -574,7 +588,7 @@ pub fn routes(
 ) -> crate::route_table::Routes<()> {
     use crate::route_table::Table;
     let mut t = Table::<Arc<AgentSecretRevealState>>::new().post("/agent/secrets/reveal", reveal);
-    if st.combo {
+    if st.combo || st.credential {
         t = t.merge(crate::core::agent_combo_credential::table());
     }
     let t = t
