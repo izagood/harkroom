@@ -251,7 +251,9 @@ pub const COORDINATOR_OWNED_ENV: &[&str] = &[
     "HARKROOM_MCP_CONFIG",
     "HARKROOM_TURN_SECRETS_DIR",
     "HARKROOM_WORKING_DIR",
-    "HARKROOM_CLAUDE_POOL",
+    // 계정 풀 이름 — 새 이름과 한 릴리스 별칭 **둘 다** 걷는다(셸에 남은 옛 이름이 러너로 새어 새 이름과 어긋나지 않게).
+    harkroom_accounts::ACCOUNT_POOL_ENV,
+    harkroom_accounts::ACCOUNT_POOL_ENV_ALIAS,
     "HARKROOM_COMMAND_HOOK",
     "HARKROOM_POST_TOOL_HOOK",
     "HARKROOM_CHROME_HOST",
@@ -1221,7 +1223,11 @@ mod tests {
             assert!(COORDINATOR_OWNED_ENV.contains(&k), "{k} 가 목록에 없다");
             n += 1;
         }
-        assert!(n >= 10, "runner_env 의 put 을 못 찾았다: {n}");
+        assert!(n >= 9, "runner_env 의 put 을 못 찾았다: {n}");
+        // 계정 풀 이름은 상수로 싣는다(위 훑기에 안 걸린다) — 새 이름·별칭 둘 다 조정기 몫이다(CR5).
+        assert!(body.contains("put(harkroom_accounts::ACCOUNT_POOL_ENV,"));
+        assert!(COORDINATOR_OWNED_ENV.contains(&harkroom_accounts::ACCOUNT_POOL_ENV));
+        assert!(COORDINATOR_OWNED_ENV.contains(&harkroom_accounts::ACCOUNT_POOL_ENV_ALIAS));
         assert!(COORDINATOR_OWNED_ENV.contains(&crate::assignments::PROVIDER_LANE_ENV));
     }
 

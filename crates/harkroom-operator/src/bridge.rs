@@ -288,7 +288,7 @@ impl LinkHandler {
 impl LinkHandler {
     /// 그 스레드의 실행 조합 종류를 서버에 묻는다(J2c 「가」) — 에이전트 자격 GET. 스레드 id 는 uuid 꼴로 걸러진 것만 온다.
     /// 주소·머리말은 로그에 찍지 않는다. 안 닿으면 `unavailable`.
-    fn combo_kind(
+    pub(crate) fn combo_kind(
         &self,
         agent_id: &str,
         thread: Option<&str>,
@@ -488,7 +488,7 @@ impl RunnerLinkHandler for LinkHandler {
         };
         // lane 턴 자리 막기(TS run.ts 순서: turnCommand → laneTurnGate → turnSlots, security ⓒ·67974 a).
         let lane = self.lane.get().map(Arc::as_ref);
-        if let Some(r) = crate::provider_lane_mount::gate(
+        let account_pool = match crate::provider_lane_mount::gate_step(
             runner_id,
             agent_id,
             &req,
@@ -498,11 +498,14 @@ impl RunnerLinkHandler for LinkHandler {
             &self.lane_gate_log,
             &|l| eprintln!("{l}"),
         ) {
-            return Some(r);
-        }
+            crate::provider_lane_mount::Gate::Block(r) => return Some(r),
+            crate::provider_lane_mount::Gate::Pass { account_pool } => account_pool,
+        };
         // 칸 잠금은 이 문장에서 놓는다 — 장부는 그 뒤에 잠근다(두 잠금을 겹쳐 쥐지 않는다).
         let slot_answer = lock(&self.slots).maybe_handle(runner_id, &req, kind);
         if let Some(r) = slot_answer {
+            // 풀 조합으로 지나온 턴이면 그 풀 이름을 칸 답(200)에 싣는다(CR5) — 러너는 이 턴에 그 풀을 쓴다.
+            let r = crate::provider_lane_mount::with_account_pool(r, account_pool.as_deref());
             return Some(match self.work_claims.get() {
                 Some(claims) => crate::work_claims::on_slot_answer(claims, agent_id, &req, r),
                 None => r,
@@ -625,6 +628,10 @@ impl RunnerLinkHandler for LinkHandler {
     }
 }
 
+/// 스레드 없는 실행 조합 물음(CR5, agent id → 바라는 모드) — 빌려 띄우는 러너의 기동 모드를 정할 때 배정 조정기가 부른다.
+pub type ComboBoot =
+    Arc<dyn Fn(&str) -> Result<crate::assignments::ComboWant, String> + Send + Sync>;
+
 /// 배선 한 벌. `runner_link` 는 소켓 서버(`ServerState::set_runner_link`)에, `mux` 는 서버 링크 콜백에 건다.
 pub struct Bridge {
     pub mux: Arc<RelayMux>,
@@ -639,6 +646,8 @@ pub struct Bridge {
     pub lane: Arc<OnceLock<Arc<dyn LanePorts>>>,
     /// 잡기 장부를 걸 자리(I2d) — serve 가 건다.
     pub work_claims: Arc<OnceLock<WorkClaimsHandle>>,
+    /// 문지기와 **같은 길**(`GET /agent/exec-combo`)로 스레드 없이 묻는다(CR5). 브릿지가 사라졌으면 `unavailable`.
+    pub combo_boot: ComboBoot,
 }
 
 /// 서버가 내린 로컬 직결 키를 허브에 넣는다(TS community.ts `applyLocal`). `local.view`·`local.writer` 가 아니면 false.
@@ -781,6 +790,14 @@ pub fn build_bridge(
         work_claims: Arc::clone(&work_claims),
         lane_gate_log: GateLog::default(),
     });
+    // 약한 참조로 쥔다 — 조정기(deps)가 브릿지를 붙들어 고리를 만들지 않게.
+    let boot_handler = Arc::downgrade(&handler);
+    let combo_boot: ComboBoot = Arc::new(move |agent_id: &str| {
+        boot_handler
+            .upgrade()
+            .ok_or_else(|| "unavailable".to_string())?
+            .combo_kind(agent_id, None)
+    });
     // 턴 열쇠 장부(s21b-3a) — 하네스의 bridge·hook·wrapper 소켓이 맡긴 열쇠로 붙는다.
     let runner_link = RunnerLinkServer::new(handler, Some(turn_keys));
     let _ = slot.set(Arc::downgrade(&runner_link));
@@ -792,6 +809,7 @@ pub fn build_bridge(
         hub,
         lane,
         work_claims,
+        combo_boot,
     }
 }
 

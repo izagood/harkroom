@@ -122,7 +122,7 @@ pub fn parse_combo_kind(status: u16, body: &str) -> Result<ComboWant, String> {
         Some("none") => Ok(ComboWant::Local),
         Some("key") => Ok(ComboWant::Key),
         Some("pool") => match v.get("accountPool").and_then(Value::as_str) {
-            // 이름 꼴은 계정 풀 이름 문법 그대로 — 이 값이 러너 env 에 실린다.
+            // 이름 꼴은 계정 풀 이름 문법 그대로 — 이 값이 턴 칸 답으로 러너에 간다.
             Some(n) if harkroom_accounts::is_account_name(n) => Ok(ComboWant::Pool(n.to_string())),
             _ => Err("combo_bad_answer".into()),
         },
@@ -130,10 +130,48 @@ pub fn parse_combo_kind(status: u16, body: &str) -> Result<ComboWant, String> {
     }
 }
 
-/// lane 턴 자리 막기(TS `laneTurnGate.maybeBlock`). relay 의 `POST /agent/turn-slots` 만 본다.
-///
-/// `combo_of(스레드 id)` 는 그 턴 스레드의 조합 종류를 서버에 **매번** 묻는다(J2c 「다」, 기억하지 않는다). 못 물었거나
-/// 거절이면 그 턴을 세우지 않는다(409, 코드만). 풀 조합의 이름이 이 기기 설정에 없으면 막고 러너를 다시 띄우지 않는다(J1).
+/// 문지기 판정 — 막거나(`Block`), 지나간다(`Pass`). 풀 조합으로 지나가면 그 풀 이름을 들고 간다(CR5): 턴 칸 답(200)에
+/// `accountPool` 로 실어 러너가 **그 턴에** 그 풀을 쓴다. 조합 줄 없음·키 조합·문지기가 안 보는 요청은 `None` 이다.
+pub enum Gate {
+    Pass { account_pool: Option<String> },
+    Block(RunnerLinkResponse),
+}
+
+/// 턴 칸 답에 그 턴의 계정 풀 이름을 싣는다(CR5) — **200 이고 본문이 JSON 객체일 때만** 맨 위 `accountPool` 글자 하나를
+/// 더한다(다른 칸은 그대로). 그 밖의 답은 건드리지 않는다. 이름은 [`parse_combo_kind`] 가 꼴을 거르고 문지기가 이 기기의
+/// 풀인지 확인한 것만 온다.
+pub fn with_account_pool(
+    resp: RunnerLinkResponse,
+    account_pool: Option<&str>,
+) -> RunnerLinkResponse {
+    let Some(name) = account_pool else {
+        return resp;
+    };
+    match resp {
+        RunnerLinkResponse::HttpResponse {
+            id,
+            status: 200,
+            body,
+        } => {
+            let body = match serde_json::from_str::<Value>(&body) {
+                Ok(Value::Object(mut o)) => {
+                    o.insert("accountPool".into(), Value::String(name.to_string()));
+                    Value::Object(o).to_string()
+                }
+                _ => body,
+            };
+            RunnerLinkResponse::HttpResponse {
+                id,
+                status: 200,
+                body,
+            }
+        }
+        other => other,
+    }
+}
+
+/// [`gate_step`] 의 막는 답만(시험용 — 지나가면 `None`).
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn gate(
     runner_id: &str,
@@ -145,12 +183,34 @@ pub fn gate(
     logged: &GateLog,
     log: &dyn Fn(&str),
 ) -> Option<RunnerLinkResponse> {
+    match gate_step(runner_id, agent_id, req, from, ports, combo_of, logged, log) {
+        Gate::Block(r) => Some(r),
+        Gate::Pass { .. } => None,
+    }
+}
+
+/// lane 턴 자리 막기(TS `laneTurnGate.maybeBlock`). relay 의 `POST /agent/turn-slots` 만 본다.
+///
+/// `combo_of(스레드 id)` 는 그 턴 스레드의 조합 종류를 서버에 **매번** 묻는다(J2c 「다」, 기억하지 않는다). 못 물었거나
+/// 거절이면 그 턴을 세우지 않는다(409, 코드만). 풀 조합의 이름이 이 기기 설정에 없으면 막고 러너를 다시 띄우지 않는다(J1).
+/// 풀 조합이 지나가면 그 이름을 [`Gate::Pass`] 에 싣는다 — 부르는 쪽이 턴 칸 답에 얹는다([`with_account_pool`]).
+#[allow(clippy::too_many_arguments)]
+pub fn gate_step(
+    runner_id: &str,
+    agent_id: &str,
+    req: &RunnerLinkRequest,
+    from: RunnerLinkKind,
+    ports: Option<&dyn LanePorts>,
+    combo_of: &dyn Fn(Option<&str>) -> Result<ComboWant, String>,
+    logged: &GateLog,
+    log: &dyn Fn(&str),
+) -> Gate {
     if from != RunnerLinkKind::Relay || !is_post_to(req, TURN_SLOTS_PATH) {
-        return None;
+        return Gate::Pass { account_pool: None };
     }
     // 판정 재료가 없으면 막는다(security 67974 a) — 모드를 모르는 채로 자리를 내주지 않는다.
     let Some(ports) = ports else {
-        return Some(block(req, runner_id, agent_id, "lane_pending", logged, log));
+        return Gate::Block(block(req, runner_id, agent_id, "lane_pending", logged, log));
     };
     let want = match combo_of(thread_of_slot(req).as_deref()) {
         Ok(ComboWant::Pool(name)) if !ports.pool_known(agent_id, &name) => {
@@ -161,12 +221,17 @@ pub fn gate(
     let code = match want {
         Ok(want) if !ports.combo_gate(runner_id, agent_id, &want) => {
             logged.lock().remove(runner_id);
-            return None;
+            // 풀 조합이면 그 이름을 턴 칸 답에 실을 수 있게 들고 간다 — 로그에는 찍지 않는다.
+            let account_pool = match want {
+                ComboWant::Pool(name) => Some(name),
+                _ => None,
+            };
+            return Gate::Pass { account_pool };
         }
         Ok(_) => "lane_pending".to_string(),
         Err(raw) => mount_failure_code(&raw),
     };
-    Some(block(req, runner_id, agent_id, &code, logged, log))
+    Gate::Block(block(req, runner_id, agent_id, &code, logged, log))
 }
 
 /// 409 로 막고, 같은 러너·같은 코드는 한 번만 적는다. 로그에는 에이전트 id 와 코드만 — 주소·풀 이름은 찍지 않는다.

@@ -78,7 +78,7 @@ pub enum ComboWant {
     Local,
     /// 키 조합 — API 키 연결 모드 러너.
     Key,
-    /// 풀 조합 — 그 계정 풀 이름으로 뜬 구독 풀 모드 러너.
+    /// 풀 조합 — 구독 풀 모드 러너. 이름은 **턴마다** 턴 칸 답(`accountPool`)에 실려 간다 — 러너 기동 env 에 싣지 않는다(CR5).
     Pool(String),
 }
 
@@ -91,14 +91,11 @@ fn eff_lane(local: Option<&LocalAgent>, over: Option<&ComboWant>) -> bool {
     }
 }
 
-/// 다음 기동 모드(`over`)를 얹은 계정 풀 이름. 풀 조합이면 그 이름, 아니면 로컬 설정(`claudePool`)이다.
-fn eff_pool(local: Option<&LocalAgent>, over: Option<&ComboWant>) -> Option<String> {
-    match over {
-        Some(ComboWant::Pool(n)) => Some(n.clone()),
-        _ => local
-            .and_then(|l| l.claude_pool.clone())
-            .filter(|p| !p.is_empty()),
-    }
+/// 러너 기동 env 에 싣는 계정 풀 이름 — **로컬 설정(`claudePool`)뿐이다**(CR5). 조합이 고른 풀 이름은 턴마다 턴 칸 답으로 간다.
+fn eff_pool(local: Option<&LocalAgent>) -> Option<String> {
+    local
+        .and_then(|l| l.claude_pool.clone())
+        .filter(|p| !p.is_empty())
 }
 
 fn lane_on(local: Option<&LocalAgent>) -> bool {
@@ -157,10 +154,15 @@ pub trait AssignmentDeps: Send + Sync {
     ) -> crate::runner_pick::AccountUse {
         crate::runner_pick::AccountUse::Unreadable
     }
-    /// 그 이름이 이 기기에 **설정된 이름 있는 계정 풀**인가(s34 J2c-2, security J1·B1). **기본은 거짓** — 모르면 받지 않는다.
+    /// 그 이름이 이 기기에 그 하네스의 **설정된 이름 있는 계정 풀**인가(s34 J2c-2, security J1·B1). **기본은 거짓** — 모르면 받지 않는다.
     /// `claude_account_use` 로 대신 재지 않는다: `pools.json` 이 없으면 그 해석은 강제 풀 이름을 보지 않는다.
-    fn claude_pool_known(&self, _name: &str) -> bool {
+    fn account_pool_known(&self, _harness: harkroom_accounts::AccountHarness, _name: &str) -> bool {
         false
+    }
+    /// 스레드 없이 그 에이전트의 실행 조합을 서버에 묻는다(CR5 — 빌려 띄우는 러너의 기동 모드). **기본은 실패** — 못 물으면
+    /// 짐작하지 않는다. 오류는 코드만.
+    fn combo_boot(&self, _agent_id: &str) -> Result<ComboWant, String> {
+        Err("unavailable".into())
     }
     fn signal(&self, agent_id: &str, sig: Sig) -> bool;
     fn is_alive(&self, agent_id: &str) -> bool;
@@ -269,8 +271,6 @@ struct State {
     /// 다음 기동 모드(J2c 「다」, 에이전트마다) — 문지기가 조합과 러너 모드가 다를 때 적는다. **메모리에만** 둔다:
     /// 오퍼레이터가 다시 뜨면 로컬 설정 모드로 돌아가고 문지기가 다시 맞춘다. `Local` 은 넣지 않는다(칸을 지운다).
     next_mode: HashMap<String, ComboWant>,
-    /// 러너가 뜬 계정 풀 이름(env `HARKROOM_CLAUDE_POOL` 에 실은 값, 없으면 None).
-    runner_pool: HashMap<String, Option<String>>,
     /// 다음 기동 모드를 얹어 뜬 러너.
     runner_over: HashSet<String>,
 }
@@ -407,7 +407,8 @@ impl AssignmentReconciler {
             local.as_ref(),
             over.as_ref(),
         );
-        let pool_name = eff_pool(local.as_ref(), over.as_ref());
+        // 계정 풀 해석은 env 에 싣는 이름(로컬 설정)으로 잰다 — 조합이 고른 이름은 턴마다 온다.
+        let pool_name = eff_pool(local.as_ref());
         // 러너 구현(B4-5c → L3c-3e). pi·omp 하네스·풀 해석 못 읽음·파일 없음이면 node 다(`runner_pick.rs`).
         // 칸 없음은 기본 rust 다(`ABSENT_RUNNER_DEFAULTS_TO_RUST`) — node 유무는 node 대상인 에이전트에서만 뜻이 있다.
         let node_present = self.deps.node_present();
@@ -507,14 +508,12 @@ impl AssignmentReconciler {
                 && prev != runner_id
             {
                 st.runner_lane.remove(&prev);
-                st.runner_pool.remove(&prev);
                 st.runner_over.remove(&prev);
             }
             st.current_runner
                 .insert(agent_id.clone(), runner_id.clone());
             st.runner_lane
                 .insert(runner_id.clone(), eff_lane(local.as_ref(), over.as_ref()));
-            st.runner_pool.insert(runner_id.clone(), pool_name.clone());
             if over.is_some() {
                 st.runner_over.insert(runner_id.clone());
             }
@@ -579,9 +578,9 @@ impl AssignmentReconciler {
         {
             put("HARKROOM_WORKING_DIR", &w);
         }
-        // 풀 조합으로 다시 뜨면 그 풀 이름이 로컬 설정(`claudePool`)을 이긴다.
-        if let Some(p) = eff_pool(local, over) {
-            put("HARKROOM_CLAUDE_POOL", &p);
+        // 로컬 설정(`claudePool`)의 풀만 싣는다 — 조합이 고른 풀 이름은 턴 칸 답으로 턴마다 간다(CR5).
+        if let Some(p) = eff_pool(local) {
+            put(harkroom_accounts::ACCOUNT_POOL_ENV, &p);
         }
         if self.deps.command_hook() {
             put("HARKROOM_COMMAND_HOOK", "1");
@@ -742,30 +741,25 @@ impl AssignmentReconciler {
 
     /// 문지기(J2c 「다」) — 그 턴 스레드의 조합이 바라는 모드와 이 러너의 모드를 견준다. **막아야 하면 true**.
     ///
-    /// - `Local`(조합 줄 없음): 지금까지의 판정([`Self::lane_mismatch_in`]) 그대로. 다음 기동 모드를 얹어 뜬 러너만 계정 풀
-    ///   이름까지 로컬 설정과 견준다.
-    /// - `Key`: 러너가 API 키 연결 모드여야 한다. `Pool(이름)`: 구독 풀 모드이고 그 이름으로 뜬 러너여야 한다.
+    /// - `Local`(조합 줄 없음): 지금까지의 판정([`Self::lane_mismatch_in`]) 그대로 — **모드만** 로컬 설정과 견준다. 다음 기동
+    ///   모드를 얹어 뜬 러너도 모드가 로컬 설정과 같으면 그대로 쓴다(풀 이름은 기동 env 에 없다, CR5).
+    /// - `Key`: 러너가 API 키 연결 모드여야 한다. `Pool(이름)`: 구독 풀 모드면 된다 — 이름은 견주지 않는다(턴마다 간다).
     /// - 다르면 다음 기동 모드를 적고, 묻는 러너가 **지금 러너**일 때만 SIGTERM 을 한 번 보낸다(도는 턴이 끝난 뒤 다시 뜬다).
     ///   물러나는 옛 러너의 물음으로 새 러너를 죽이지 않는다.
     pub fn combo_gate(&self, runner_id: &str, agent_id: &str, want: &ComboWant) -> bool {
         {
             let mut st = self.st();
-            let Some(entry) = st.assigned.get(agent_id) else {
+            if !st.assigned.contains_key(agent_id) {
                 // 배정이 없는 러너 — 조합 줄이 없으면 지금까지처럼 지나가고, 있으면 모드를 몰라 막는다.
                 return *want != ComboWant::Local;
-            };
-            let local = entry.local.clone();
+            }
             let lane = st.runner_lane.get(runner_id).copied();
-            let pool = st.runner_pool.get(runner_id).cloned().flatten();
             let over = st.runner_over.contains(runner_id);
             let had_next = st.next_mode.contains_key(agent_id);
             let ok = match want {
-                ComboWant::Local => {
-                    !Self::lane_mismatch_in(&st, runner_id, agent_id)
-                        && (!over || lane == Some(true) || pool == eff_pool(local.as_ref(), None))
-                }
+                ComboWant::Local => !Self::lane_mismatch_in(&st, runner_id, agent_id),
                 ComboWant::Key => lane == Some(true),
-                ComboWant::Pool(name) => lane == Some(false) && pool.as_deref() == Some(name),
+                ComboWant::Pool(_) => lane == Some(false),
             };
             // 다음 기동 모드는 **지금 러너**의 물음으로만 바뀐다 — 물러나는 옛 러너의 물음은 견주기만 한다.
             let current = st.current_runner.get(agent_id).map(String::as_str) == Some(runner_id);
@@ -779,7 +773,9 @@ impl AssignmentReconciler {
                 return false;
             }
             let next = (*want != ComboWant::Local).then(|| want.clone());
-            let changed = st.next_mode.get(agent_id) != next.as_ref();
+            // 모드만 견준다 — 풀 이름만 다른 물음으로 SIGTERM 을 다시 보내지 않는다.
+            let changed = st.next_mode.get(agent_id).map(std::mem::discriminant)
+                != next.as_ref().map(std::mem::discriminant);
             match next {
                 Some(w) => st.next_mode.insert(agent_id.to_string(), w),
                 None => st.next_mode.remove(agent_id),
@@ -804,9 +800,15 @@ impl AssignmentReconciler {
     }
 
     /// 그 계정 풀 이름이 이 기기에 설정된 이름 있는 풀이고 계정이 있는가(security J1·B1 — 서버가 준 이름을 꼴만 보고
-    /// 받지 않고, 암묵 풀로 대신 돌게 두지도 않는다). 강제 풀 해석은 에이전트 배정을 보지 않아 `agent_id` 는 쓰지 않는다.
-    pub fn pool_known(&self, _agent_id: &str, name: &str) -> bool {
-        self.deps.claude_pool_known(name)
+    /// 받지 않고, 암묵 풀로 대신 돌게 두지도 않는다). 하네스는 **배정된 에이전트 정의**의 서버 글자를 고정 표
+    /// (`account_harness_of_server`)로만 옮긴다 — 표에 없는 하네스·배정 없는 에이전트는 거짓이다(받은 글자로 경로를 만들지 않는다).
+    pub fn pool_known(&self, agent_id: &str, name: &str) -> bool {
+        let harness = self
+            .st()
+            .assigned
+            .get(agent_id)
+            .and_then(|e| harkroom_accounts::account_harness_of_server(&e.definition.harness));
+        harness.is_some_and(|h| self.deps.account_pool_known(h, name))
     }
 
     /// 배정된 풀 에이전트(`runnerPool: true`)인가 — 잡기(I2b)가 묻는다.
@@ -954,6 +956,22 @@ impl AssignmentReconciler {
         self.pool_borrow(agent_id)
     }
 
+    /// 빌려 띄우는 러너의 기동 모드를 서버의 해석에 맞춘다(CR5) — 깨움은 스레드를 모르니 스레드 없이 묻는다.
+    /// 키 조합 → 키 모드, 이 기기가 아는 풀 조합 → 구독 풀 모드로 다음 기동 모드를 적는다. 조합 없음·물음 실패·거절·모르는
+    /// 풀이면 **짐작하지 않고 그대로 둔다**(지금까지처럼 로컬 설정과 문지기가 적어 둔 모드로 뜬다 — 턴마다 문지기가 다시 막는다).
+    /// SIGTERM 은 보내지 않는다(아직 러너가 없다). 풀 이름은 찍지 않는다.
+    fn seed_boot_mode(&self, agent_id: &str) {
+        let want = match self.deps.combo_boot(agent_id) {
+            Ok(ComboWant::Key) => ComboWant::Key,
+            Ok(ComboWant::Pool(name)) if self.pool_known(agent_id, &name) => ComboWant::Pool(name),
+            _ => return,
+        };
+        let mut st = self.st();
+        if st.assigned.contains_key(agent_id) {
+            st.next_mode.insert(agent_id.to_string(), want);
+        }
+    }
+
     fn pool_borrow(&self, agent_id: &str) -> PoolWake {
         let now = self.deps.now_ms();
         let (cur, parked_at, others) = {
@@ -988,6 +1006,7 @@ impl AssignmentReconciler {
             self.schedule_pool(agent_id, POOL_WAIT_RETRY_MS);
             return PoolWake::WaitFull;
         }
+        self.seed_boot_mode(agent_id);
         let handle = cur.definition.handle.clone();
         match self.on_assign(&cur.base_url, cur.definition, cur.local) {
             Ok(AssignOutcome::Spawned) | Ok(AssignOutcome::Already) => PoolWake::Borrowed,
@@ -1056,7 +1075,10 @@ mod tests {
         node_missing: Mutex<bool>,
         account_use: Mutex<crate::runner_pick::AccountUse>,
         /// 이 기기에 설정된 이름 있는 풀(J1).
-        known_pools: Mutex<Vec<String>>,
+        known_pools: Mutex<Vec<(harkroom_accounts::AccountHarness, String)>>,
+        /// 스레드 없는 조합 물음의 답(CR5). None 이면 실패.
+        boot: Mutex<Option<Result<ComboWant, String>>>,
+        boot_asked: Mutex<u32>,
         /// 턴 칸이 찼다(풀 러너를 더 못 빌린다).
         pool_full: Mutex<bool>,
     }
@@ -1111,8 +1133,24 @@ mod tests {
         ) -> crate::runner_pick::AccountUse {
             *self.account_use.lock().unwrap()
         }
-        fn claude_pool_known(&self, name: &str) -> bool {
-            self.known_pools.lock().unwrap().iter().any(|p| p == name)
+        fn account_pool_known(
+            &self,
+            harness: harkroom_accounts::AccountHarness,
+            name: &str,
+        ) -> bool {
+            self.known_pools
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(h, p)| *h == harness && p == name)
+        }
+        fn combo_boot(&self, _agent_id: &str) -> Result<ComboWant, String> {
+            *self.boot_asked.lock().unwrap() += 1;
+            self.boot
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or(Err("unavailable".into()))
         }
         fn is_alive(&self, agent_id: &str) -> bool {
             self.alive
@@ -1220,6 +1258,9 @@ mod tests {
             mcp_servers: vec![],
         }
     }
+
+    const POOL_ENV: &str = harkroom_accounts::ACCOUNT_POOL_ENV;
+    const POOL_ALIAS: &str = harkroom_accounts::ACCOUNT_POOL_ENV_ALIAS;
 
     fn setup() -> (Arc<Fake>, Arc<AssignmentReconciler>) {
         let f = Arc::new(Fake::default());
@@ -1455,7 +1496,7 @@ mod tests {
             ("PATH", "/usr/bin:/bin"),
             ("AGENT_VERSION", "0.4.0"),
             ("HARKROOM_WORKING_DIR", "/w"),
-            ("HARKROOM_CLAUDE_POOL", "p"),
+            (harkroom_accounts::ACCOUNT_POOL_ENV, "p"),
             ("HARKROOM_POST_TOOL_HOOK", "1"),
             ("HARKROOM_CHROME_HOST", "0"),
             ("HARKROOM_PROVIDER_LANE", "0"),
@@ -1778,45 +1819,167 @@ mod tests {
         again(&f, &r);
         let env = f.spawns.lock().unwrap()[1].1.clone();
         assert_eq!(env["HARKROOM_PROVIDER_LANE"], "1");
-        assert!(!env.contains_key("HARKROOM_CLAUDE_POOL"));
+        assert!(!env.contains_key(POOL_ENV) && !env.contains_key(POOL_ALIAS));
         assert!(!r.combo_gate("runner-2", "a1", &ComboWant::Key));
         // 물러나는 옛 러너가 물어도 새 러너를 죽이지 않고, 다음 기동 모드도 건드리지 않는다.
         assert!(r.combo_gate("runner-1", "a1", &ComboWant::Key));
         assert!(!r.combo_gate("runner-1", "a1", &ComboWant::Local));
         assert_eq!(f.signals.lock().unwrap().len(), 1);
         assert!(!r.combo_gate("runner-2", "a1", &ComboWant::Key));
-        // 키 모드 러너에 풀 조합 → 그 풀 이름으로, lane 은 '0' 으로 명시된다(security J2 — 옛 값을 물려받지 않는다).
+        // 키 모드 러너에 풀 조합 → 막고 구독 풀 모드로 다시 띄운다. lane 은 '0' 으로 명시되고(security J2 — 옛 값을 물려받지
+        // 않는다), 풀 이름은 기동 env 에 **싣지 않는다**(CR5 — 턴마다 턴 칸 답으로 간다).
         let team = ComboWant::Pool("team".into());
         assert!(r.combo_gate("runner-2", "a1", &team));
+        // 이름만 다른 풀 물음으로 SIGTERM 을 다시 보내지 않는다.
+        assert!(r.combo_gate("runner-2", "a1", &ComboWant::Pool("other".into())));
         assert_eq!(f.signals.lock().unwrap().len(), 2);
         again(&f, &r);
         let env = f.spawns.lock().unwrap()[2].1.clone();
         assert_eq!(env["HARKROOM_PROVIDER_LANE"], "0");
-        assert_eq!(env["HARKROOM_CLAUDE_POOL"], "team");
+        assert!(!env.contains_key(POOL_ENV) && !env.contains_key(POOL_ALIAS));
         assert!(!r.combo_gate("runner-3", "a1", &team));
-        // 다른 풀 이름이면 다시 뜬다.
-        assert!(r.combo_gate("runner-3", "a1", &ComboWant::Pool("other".into())));
+        // 다른 풀 이름이어도 같은 러너가 받는다 — 다시 띄우지 않는다.
+        assert!(!r.combo_gate("runner-3", "a1", &ComboWant::Pool("other".into())));
+        // 조합 줄 없는 스레드도 그대로 받는다 — 모드(구독 풀)가 로컬 설정과 같다. 얹은 모드는 지운다.
+        assert!(!r.combo_gate("runner-3", "a1", &ComboWant::Local));
+        assert_eq!(f.signals.lock().unwrap().len(), 2);
+        assert_eq!(f.spawns.lock().unwrap().len(), 3);
+        // 키 조합으로 다시 뜬 러너는 조합 줄 없는 스레드가 오면 로컬 설정 모드로 돌아간다(모드가 다르다).
+        assert!(r.combo_gate("runner-3", "a1", &ComboWant::Key));
         again(&f, &r);
-        assert_eq!(
-            f.spawns.lock().unwrap()[3].1["HARKROOM_CLAUDE_POOL"],
-            "other"
-        );
-        // 조합 줄 없는 스레드가 오면 로컬 설정 모드로 돌아간다(얹은 풀 이름이 로컬과 다르다).
+        assert_eq!(f.spawns.lock().unwrap()[3].1["HARKROOM_PROVIDER_LANE"], "1");
         assert!(r.combo_gate("runner-4", "a1", &ComboWant::Local));
+        assert_eq!(f.signals.lock().unwrap().len(), 4);
         again(&f, &r);
         let env = f.spawns.lock().unwrap()[4].1.clone();
         assert_eq!(env["HARKROOM_PROVIDER_LANE"], "0");
-        assert!(!env.contains_key("HARKROOM_CLAUDE_POOL"));
+        assert!(!env.contains_key(POOL_ENV));
         assert!(!r.combo_gate("runner-5", "a1", &ComboWant::Local));
         // 배정이 없는 에이전트: 조합 줄이 있으면 막고, 없으면 지금 그대로.
         assert!(r.combo_gate("x", "nobody", &ComboWant::Key));
         assert!(!r.combo_gate("x", "nobody", &ComboWant::Local));
-        // 풀 이름 허용(J1)은 이 기기에 설정된 이름 있는 풀일 때만 — 넓은 판정(`claude_account_use`)이 「풀로 돈다」여도
-        // 그것만으로는 받지 않는다(B1: `pools.json` 없이 평평한 계정만 있는 기기).
+    }
+
+    /// CR5: 로컬 설정이 키 모드인 에이전트 — 풀 조합으로 다시 뜬 러너(구독 풀)는 조합 줄 없는 스레드가 오면 키 모드로 돌아간다.
+    #[test]
+    fn local_thread_sends_an_overridden_runner_back_to_the_local_mode() {
+        let (f, r) = setup();
+        r.on_assign("u", def(CredentialScope::Community, None), Some(lane()))
+            .unwrap();
+        assert!(!r.combo_gate("runner-1", "a1", &ComboWant::Local));
+        assert!(r.combo_gate("runner-1", "a1", &ComboWant::Pool("team".into())));
+        f.kill("a1");
+        r.on_runner_exit("a1", Some(0), None);
+        f.advance(1000);
+        assert_eq!(f.spawns.lock().unwrap()[1].1["HARKROOM_PROVIDER_LANE"], "0");
+        assert!(!r.combo_gate("runner-2", "a1", &ComboWant::Pool("other".into())));
+        assert!(r.combo_gate("runner-2", "a1", &ComboWant::Local));
+        assert_eq!(f.signals.lock().unwrap().len(), 2);
+        f.kill("a1");
+        r.on_runner_exit("a1", Some(0), None);
+        f.advance(1000);
+        assert_eq!(f.spawns.lock().unwrap()[2].1["HARKROOM_PROVIDER_LANE"], "1");
+        assert!(!r.combo_gate("runner-3", "a1", &ComboWant::Local));
+    }
+
+    /// CR5·J1: 풀 이름 허용은 배정된 에이전트의 하네스를 **고정 표**로 옮겨 그 하네스의 이름 있는 풀일 때만이다.
+    #[test]
+    fn pool_known_goes_through_the_fixed_harness_table() {
+        use harkroom_accounts::AccountHarness;
+        let assign = |harness: &str| {
+            let (f, r) = setup();
+            let mut d = def(CredentialScope::Community, None);
+            d.harness = harness.into();
+            r.on_assign("u", d, None).unwrap();
+            (f, r)
+        };
+        let both = || {
+            vec![
+                (AccountHarness::Claude, "team".to_string()),
+                (AccountHarness::Codex, "cx".to_string()),
+            ]
+        };
+        // 넓은 판정(`claude_account_use`)이 「풀로 돈다」여도 그것만으로는 받지 않는다(B1).
+        let (f, r) = assign("claude-code");
         *f.account_use.lock().unwrap() = crate::runner_pick::AccountUse::Pool;
         assert!(!r.pool_known("a1", "team"));
-        *f.known_pools.lock().unwrap() = vec!["team".into()];
+        *f.known_pools.lock().unwrap() = both();
         assert!(r.pool_known("a1", "team"));
+        assert!(!r.pool_known("a1", "other"));
+        // 다른 하네스의 풀은 이 에이전트의 풀이 아니다.
+        assert!(!r.pool_known("a1", "cx"));
+        assert!(!r.pool_known("nobody", "team"));
+        let (f, r) = assign("codex");
+        *f.known_pools.lock().unwrap() = both();
+        assert!(r.pool_known("a1", "cx"));
+        assert!(!r.pool_known("a1", "team"));
+        // 표에 없는 하네스 글자(계정 폴더 이름 꼴이어도)는 거짓.
+        for h in ["claude", "pi", "new-harness", "../codex", ""] {
+            let (f, r) = assign(h);
+            *f.known_pools.lock().unwrap() = both();
+            assert!(!r.pool_known("a1", "team"), "{h}");
+            assert!(!r.pool_known("a1", "cx"), "{h}");
+        }
+    }
+
+    /// CR5: 빌려 띄우는 러너는 서버의 (스레드 없는) 해석대로 뜬다. 못 물었거나 모르는 풀이면 짐작하지 않는다.
+    #[test]
+    fn borrowed_runner_boots_in_the_mode_the_server_resolves() {
+        use harkroom_accounts::AccountHarness;
+        let boot = |answer: Option<Result<ComboWant, String>>, known: bool| {
+            let (f, r) = setup();
+            let mut d = def(CredentialScope::Community, None);
+            d.harness = "codex".into();
+            r.on_assign("u", d, Some(pool())).unwrap();
+            f.kill("a1");
+            r.on_runner_exit("a1", Some(0), None);
+            if known {
+                *f.known_pools.lock().unwrap() = vec![(AccountHarness::Codex, "team".into())];
+            }
+            *f.boot.lock().unwrap() = answer;
+            assert_eq!(*f.boot_asked.lock().unwrap(), 0, "상주 기동은 묻지 않는다");
+            assert_eq!(r.on_wake("a1"), PoolWake::Borrowed);
+            assert_eq!(*f.boot_asked.lock().unwrap(), 1);
+            assert!(f.signals.lock().unwrap().is_empty());
+            let logs = f.logs.lock().unwrap().join("\n");
+            assert!(!logs.contains("team"), "{logs}");
+            let env = f.spawns.lock().unwrap()[1].1.clone();
+            assert!(!env.contains_key(POOL_ENV) && !env.contains_key(POOL_ALIAS));
+            // 뜬 러너에 그 조합의 턴이 오면 지나가는가(= 그 모드로 떴는가).
+            let pass = |w: &ComboWant| !r.combo_gate("runner-2", "a1", w);
+            (env["HARKROOM_PROVIDER_LANE"].clone(), pass(&ComboWant::Key))
+        };
+        let team = || Ok(ComboWant::Pool("team".into()));
+        assert_eq!(boot(Some(Ok(ComboWant::Key)), false), ("1".into(), true));
+        assert_eq!(boot(Some(team()), true), ("0".into(), false));
+        assert_eq!(boot(Some(Ok(ComboWant::Local)), false), ("0".into(), false));
+        // 모르는 풀·거절·못 물음 → 로컬 설정 그대로.
+        assert_eq!(boot(Some(team()), false), ("0".into(), false));
+        assert_eq!(
+            boot(Some(Err("forbidden".into())), true),
+            ("0".into(), false)
+        );
+        assert_eq!(boot(None, true), ("0".into(), false));
+    }
+
+    /// CR5: 로컬 설정이 키 모드인 풀 에이전트 — 서버가 풀 조합이라 하면 구독 풀 모드로 빌려 띄운다.
+    #[test]
+    fn borrowed_runner_of_a_lane_agent_boots_in_subscription_mode_for_a_known_pool() {
+        let (f, r) = setup();
+        let mut d = def(CredentialScope::Community, None);
+        d.harness = "claude-code".into();
+        let mut l = lane();
+        l.pool = true;
+        r.on_assign("u", d, Some(l)).unwrap();
+        f.kill("a1");
+        r.on_runner_exit("a1", Some(0), None);
+        *f.known_pools.lock().unwrap() =
+            vec![(harkroom_accounts::AccountHarness::Claude, "team".into())];
+        *f.boot.lock().unwrap() = Some(Ok(ComboWant::Pool("team".into())));
+        assert_eq!(r.on_wake("a1"), PoolWake::Borrowed);
+        assert_eq!(f.spawns.lock().unwrap()[1].1["HARKROOM_PROVIDER_LANE"], "0");
+        assert!(!r.combo_gate("runner-2", "a1", &ComboWant::Pool("team".into())));
+        assert!(f.signals.lock().unwrap().is_empty());
         assert!(!r.pool_known("a1", "other"));
     }
 
