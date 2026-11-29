@@ -36,6 +36,13 @@ import { errorText } from '../lib/errorText';
 import { notifyThreadTurnsChanged } from '../lib/threadTurns';
 
 /**
+ * 오퍼레이터 기동·자동 등록이 실패했을 때 다시 해 보는 간격(ms). 첫 값은 짧게 — 앱 재시작 직후 서버의 몇 초짜리
+ * 일시 오류(실측 3초)를 곧 걷어 내려고. 끝 값(5분)을 계속 쓴다 — Node 가 없는 것처럼 사람이 고쳐야 하는 실패에도
+ * 잦은 요청을 쌓지 않는다.
+ */
+export const OPERATOR_STARTUP_RETRY_MS = [10_000, 30_000, 60_000, 300_000] as const;
+
+/**
  * 채널을 **처음** 열 때 받아 오는 히스토리 창(행 수).
  *
  * 왜 서버 기본값(200)으로는 모자라나(소유자 보고 2026-09-10: "이전 메시지들 다 어디갔어"):
@@ -398,9 +405,39 @@ export class Controller {
    */
   ensureOperatorAndRegister(): Promise<void> {
     if (this.operatorStartupRun) return this.operatorStartupRun;
-    const run = this.runOperatorStartup().finally(() => { if (this.operatorStartupRun === run) this.operatorStartupRun = null; });
+    this.clearOperatorStartupRetry();
+    const run = this.runOperatorStartup().finally(() => {
+      if (this.operatorStartupRun === run) this.operatorStartupRun = null;
+      this.scheduleOperatorStartupRetry();
+    });
     this.operatorStartupRun = run;
     return run;
+  }
+
+  /**
+   * 사유가 남았으면 **시간을 두고 다시 해 본다**(`OPERATOR_STARTUP_RETRY_MS`, 끝은 마지막 값 반복).
+   *
+   * 앞 판본은 다시 해 보는 때가 소켓이 **다시 붙을 때**뿐이었다. 앱을 다시 켠 직후 서버가 몇 초 동안 500 을
+   * 내면(`GET /operators` 가 그 묶음에 들면) 사유가 오르는데, 소켓은 끊기지 않으니 다시 해 볼 때가 오지 않았다 —
+   * 서버가 곧 살아나도 띠가 앱을 다시 켤 때까지 남았다(실측 2026-11-29, 0.5.140). 잘 되면 사유가 지워지고 예약도 멈춘다.
+   */
+  private operatorStartupRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private operatorStartupRetryCount = 0;
+
+  private scheduleOperatorStartupRetry(): void {
+    if (this.stopped) return;
+    if (!this.store.getState().operatorStartupIssue) { this.operatorStartupRetryCount = 0; return; }
+    if (this.operatorStartupRetryTimer) return;
+    const delay = OPERATOR_STARTUP_RETRY_MS[Math.min(this.operatorStartupRetryCount, OPERATOR_STARTUP_RETRY_MS.length - 1)]!;
+    this.operatorStartupRetryCount += 1;
+    this.operatorStartupRetryTimer = setTimeout(() => {
+      this.operatorStartupRetryTimer = null;
+      if (!this.stopped) this.swallow(this.ensureOperatorAndRegister());
+    }, delay);
+  }
+
+  private clearOperatorStartupRetry(): void {
+    if (this.operatorStartupRetryTimer) { clearTimeout(this.operatorStartupRetryTimer); this.operatorStartupRetryTimer = null; }
   }
 
   private async runOperatorStartup(): Promise<void> {
@@ -749,6 +786,7 @@ export class Controller {
     this.ws?.close();
     this.ws = null;
     if (this.projectionRefreshInterval) { clearInterval(this.projectionRefreshInterval); this.projectionRefreshInterval = null; }
+    this.clearOperatorStartupRetry();
     this.clearOfflineTimer();
     if (this.unreadRefetchTimer) { clearTimeout(this.unreadRefetchTimer); this.unreadRefetchTimer = null; }
     if (this.leasesRefetchTimer) { clearTimeout(this.leasesRefetchTimer); this.leasesRefetchTimer = null; }
