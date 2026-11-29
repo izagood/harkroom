@@ -1481,6 +1481,105 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 조합 물음에 정해 둔 답을 주는 가짜 서버(CR5).
+    struct KindTransport(Mutex<&'static str>);
+    impl Transport for KindTransport {
+        fn send(
+            &self,
+            _method: &str,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: Option<Vec<u8>>,
+        ) -> Result<HttpReply, String> {
+            Ok(HttpReply {
+                status: 200,
+                content_type: "application/json".into(),
+                body: self.0.lock().unwrap().to_string(),
+            })
+        }
+    }
+
+    /// 구독 풀 모드 러너 하나 — `team` 풀만 이 기기가 안다.
+    struct SubLane;
+    impl LanePorts for SubLane {
+        fn mismatch(&self, _: &str, _: &str) -> bool {
+            false
+        }
+        fn combo_gate(&self, _: &str, _: &str, want: &crate::assignments::ComboWant) -> bool {
+            *want == crate::assignments::ComboWant::Key
+        }
+        fn pool_known(&self, _: &str, name: &str) -> bool {
+            name == "team"
+        }
+        fn note_mode(&self, _: &str, _: bool) {}
+        fn lane_of(&self, _: &str) -> Option<crate::local_agents::ProviderLane> {
+            None
+        }
+    }
+
+    /// CR5 사슬: 풀 조합 스레드의 턴 칸 답(200)에 `accountPool` 이 실리고, 조합 없음·막힌 답·자리 놓기에는 없다.
+    #[test]
+    fn pool_combo_turn_slot_answer_carries_account_pool() {
+        const THREAD: &str = "0b1c2d3e-4f50-4a61-8b72-9c8d7e6f5a40";
+        let tr = Arc::new(KindTransport(Mutex::new(
+            r#"{"comboId":"c1","kind":"pool","accountPool":"team"}"#,
+        )));
+        let (_srv, _tr0, b) = bridge();
+        let cell: Arc<OnceLock<Arc<dyn LanePorts>>> = Arc::new(OnceLock::new());
+        let _ = cell.set(Arc::new(SubLane));
+        let h = LinkHandler {
+            mux: Arc::clone(&b.mux),
+            hub: Arc::clone(&b.hub),
+            transport: tr.clone(),
+            base_url: "https://h.example".into(),
+            token: "op".into(),
+            turn_keys: Arc::new(Mutex::new(TurnKeyLedger::new(|| 0, |_| {}))),
+            slots: Arc::new(Mutex::new(TurnSlots::new(Some(4), || 0, |_| {}))),
+            leases: Arc::new(Mutex::new(TurnLeases::new(|| 0))),
+            secrets: None,
+            peek: Arc::new(TurnPeek::new(|| 0)),
+            merge: None,
+            poll_stopped: Arc::new(OnceLock::new()),
+            cleanup_owners: Arc::new(OnceLock::new()),
+            lane: cell,
+            work_claims: Arc::new(OnceLock::new()),
+            lane_gate_log: GateLog::default(),
+        };
+        let relay = RunnerLinkKind::Relay;
+        let ask = |path: &str| {
+            let req = fwd(path, json!({"key": format!("ch/{THREAD}")}));
+            match h.on_request("r1", "a1", req, relay) {
+                Some(RunnerLinkResponse::HttpResponse { status, body, .. }) => (
+                    status,
+                    serde_json::from_str::<Value>(&body).unwrap_or(Value::Null),
+                ),
+                other => panic!("{other:?}"),
+            }
+        };
+        let (status, v) = ask("/agent/turn-slots");
+        assert_eq!(status, 200);
+        assert_eq!(v["accountPool"], "team");
+        // 자리 놓기 답에는 싣지 않는다.
+        let (status, v) = ask("/agent/turn-slots/release");
+        assert_eq!(status, 204);
+        assert!(v.get("accountPool").is_none(), "{v}");
+        // 조합 없음 → 칸 없음.
+        *tr.0.lock().unwrap() = r#"{"comboId":null,"kind":"none","accountPool":null}"#;
+        let (status, v) = ask("/agent/turn-slots");
+        assert_eq!(status, 200);
+        assert!(v.get("accountPool").is_none(), "{v}");
+        // 이 기기가 모르는 풀 → 409 코드만(이름 없음).
+        *tr.0.lock().unwrap() = r#"{"comboId":"c2","kind":"pool","accountPool":"stranger"}"#;
+        let (status, v) = ask("/agent/turn-slots");
+        assert_eq!(status, 409);
+        assert_eq!(v, json!({"error": {"code": "combo_pool_unknown"}}));
+        // 키 조합 → 구독 풀 러너는 막힌다(칸 없음).
+        *tr.0.lock().unwrap() = r#"{"comboId":"c3","kind":"key","accountPool":null}"#;
+        let (status, v) = ask("/agent/turn-slots");
+        assert_eq!(status, 409);
+        assert!(v.get("accountPool").is_none(), "{v}");
+    }
+
     /// 키 조합 스레드라고 답하는 가짜 서버(J2c 「가」·「나」). 받은 요청을 그대로 적어 둔다.
     #[derive(Default)]
     struct ComboTransport(Mutex<Vec<ComboCall>>);

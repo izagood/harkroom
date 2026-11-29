@@ -501,7 +501,11 @@ mod tests {
             match want {
                 ComboWant::Local => false,
                 ComboWant::Key => !self.lane,
-                ComboWant::Pool(n) => self.lane || self.pool != Some(n.as_str()),
+                // 구독 풀 모드면 지나간다 — 풀 이름은 견주지 않는다(CR5). `pool` 은 러너가 뜬 로컬 풀(판정에 안 쓴다).
+                ComboWant::Pool(_) => {
+                    let _ = self.pool;
+                    self.lane
+                }
             }
         }
         fn pool_known(&self, _: &str, name: &str) -> bool {
@@ -568,11 +572,11 @@ mod tests {
         // key — 키 모드는 지나가고 구독 풀 모드는 막힌다.
         assert_eq!(run(&ports(true, None), Ok(ComboWant::Key)), None);
         assert_eq!(run(&ports(false, None), Ok(ComboWant::Key)), pending);
-        // pool — 키 모드는 막히고, 구독 풀 모드는 이름이 같을 때만 지나간다.
+        // pool — 키 모드는 막히고, 구독 풀 모드는 어떤 로컬 풀로 떴든(없어도) 지나간다(CR5 — 이름은 턴마다 간다).
         assert_eq!(run(&ports(true, None), pool()), pending);
         assert_eq!(run(&ports(false, Some("team-pool")), pool()), None);
-        assert_eq!(run(&ports(false, Some("other")), pool()), pending);
-        assert_eq!(run(&ports(false, None), pool()), pending);
+        assert_eq!(run(&ports(false, Some("other")), pool()), None);
+        assert_eq!(run(&ports(false, None), pool()), None);
         // 거절·안 닿음·틀린 꼴 — 두 모드 다 409, 코드만. 견주기(다시 띄우기)는 부르지 않는다.
         for (raw, code) in [
             ("combo_not_allowed", "combo_not_allowed"),
@@ -593,6 +597,103 @@ mod tests {
             Some((409, "combo_pool_unknown".to_string()))
         );
         assert!(p.asked.borrow().is_empty());
+    }
+
+    /// CR5: 풀 조합이 지나가면 그 이름을 들고 가고(턴 칸 답에 싣는다), 조합 없음·키 조합·막힌 답에는 없다. 로그에 이름이 없다.
+    #[test]
+    fn gate_step_carries_the_pool_name_only_when_a_pool_combo_passes() {
+        let take = fwd(
+            "POST",
+            "/agent/turn-slots",
+            &json!({"key": format!("ch/{THREAD}")}).to_string(),
+        );
+        let lines = RefCell::new(Vec::<String>::new());
+        let step = |lane: bool, pool, want: ComboWant, req: &RunnerLinkRequest| {
+            let p = ComboPorts {
+                lane,
+                pool,
+                known: &["team-pool"],
+                asked: RefCell::default(),
+            };
+            match gate_step(
+                "r1",
+                "a1",
+                req,
+                RunnerLinkKind::Relay,
+                Some(&p),
+                &|_| Ok(want.clone()),
+                &GateLog::default(),
+                &|l| lines.borrow_mut().push(l.to_string()),
+            ) {
+                Gate::Pass { account_pool } => Ok(account_pool),
+                Gate::Block(r) => Err(parts(Some(r)).1["error"]["code"].as_str().map(String::from)),
+            }
+        };
+        let team = || ComboWant::Pool("team-pool".into());
+        for local_pool in [None, Some("other"), Some("team-pool")] {
+            assert_eq!(
+                step(false, local_pool, team(), &take),
+                Ok(Some("team-pool".into()))
+            );
+        }
+        assert_eq!(step(true, None, ComboWant::Key, &take), Ok(None));
+        assert_eq!(step(false, None, ComboWant::Local, &take), Ok(None));
+        // 키 모드 러너에 풀 조합 → 막힘(이름 없음). 모르는 풀 → combo_pool_unknown.
+        assert_eq!(
+            step(true, None, team(), &take),
+            Err(Some("lane_pending".into()))
+        );
+        assert_eq!(
+            step(false, None, ComboWant::Pool("stranger".into()), &take),
+            Err(Some("combo_pool_unknown".into()))
+        );
+        // 자리 놓기는 문지기가 보지 않는다 — 이름도 싣지 않는다.
+        let release = fwd("POST", "/agent/turn-slots/release", r#"{"key":"k"}"#);
+        assert_eq!(step(false, None, team(), &release), Ok(None));
+        let logged = lines.borrow().join("\n");
+        assert!(
+            !logged.contains("team-pool") && !logged.contains("stranger"),
+            "{logged}"
+        );
+    }
+
+    #[test]
+    fn account_pool_is_added_to_a_200_json_object_answer_only() {
+        let resp = |status: u16, body: &str| RunnerLinkResponse::HttpResponse {
+            id: "h1".into(),
+            status,
+            body: body.into(),
+        };
+        let (st, v) = parts(Some(with_account_pool(
+            resp(200, r#"{"granted":true,"inUse":1}"#),
+            Some("team-pool"),
+        )));
+        assert_eq!(st, 200);
+        assert_eq!(
+            v,
+            json!({"granted": true, "inUse": 1, "accountPool": "team-pool"})
+        );
+        // 이름이 없으면(조합 없음·키 조합) 답은 그대로다.
+        let (_, v) = parts(Some(with_account_pool(
+            resp(200, r#"{"granted":true}"#),
+            None,
+        )));
+        assert_eq!(v, json!({"granted": true}));
+        // 200 이 아니거나 객체가 아니면 아무것도 더하지 않는다.
+        for (status, body) in [
+            (409, r#"{"error":{"code":"full"}}"#),
+            (200, "[1]"),
+            (200, "x"),
+        ] {
+            match with_account_pool(resp(status, body), Some("team-pool")) {
+                RunnerLinkResponse::HttpResponse {
+                    status: s, body: b, ..
+                } => {
+                    assert_eq!((s, b.as_str()), (status, body));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[test]
