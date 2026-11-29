@@ -226,6 +226,8 @@ mod tests {
             overlap: false,
             closed: false,
             skip: None,
+            declared: None,
+            capable: false,
         }
     }
 

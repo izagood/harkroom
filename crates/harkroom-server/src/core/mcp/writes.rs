@@ -330,7 +330,8 @@ pub async fn answer(
         );
     }
     if tool == "objective.set" {
-        return Some(super::objective::answer(read, me, args, None).await);
+        // 평소에는 `route` 가 먼저 답한다(턴·원인 헤더를 싣는다). 여기로 온 선언은 어느 턴에도 묶이지 않는다 — 판정이 읽지 않는다.
+        return Some(super::objective::answer(read, me, args, None, None).await);
     }
     if tool == "workitem.remove" {
         return Some(super::workitem::remove(args));

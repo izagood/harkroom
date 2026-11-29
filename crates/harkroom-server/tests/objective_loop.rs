@@ -1,0 +1,411 @@
+//! 목적 루프 본체(`core::objective_loop`, LP2)를 실제 Postgres 로 본다 — 끝 선언이 그 턴의 것일 때만 읽히는지, 보통 글로는 닫지 않고
+//! 다시 부르는지(대기 줄 + 예약 행, inbox 는 쓰지 않는다), 회차 칸이 오르고 상한·사람 글에 따라 움직이는지, `shadow` 는 아무것도 적지
+//! 않는지. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
+use harkroom_server::core::mcp::objective::{Objective, declare};
+use harkroom_server::core::msg_post::PostState;
+use harkroom_server::core::objective_loop::{
+    LOOP_ON_PRIVILEGES, LOOP_PRIVILEGES, ROUND_MAX, Step, Switch, peek, run,
+};
+use harkroom_server::core::turn_end_judge::{Judged, Mode, judge_as};
+use harkroom_server::core::turn_lease::{Issue, end, issue};
+use harkroom_server::core::work_route::route_with;
+use sqlx::PgPool;
+
+async fn one(admin: &PgPool, sql: &'static str, binds: &[&str]) -> String {
+    let mut q = sqlx::query_scalar::<_, String>(sql);
+    for b in binds {
+        q = q.bind(*b);
+    }
+    q.fetch_one(admin).await.unwrap()
+}
+
+async fn exec(admin: &PgPool, sql: &'static str, binds: &[&str]) {
+    let mut q = sqlx::query(sql);
+    for b in binds {
+        q = q.bind(*b);
+    }
+    q.execute(admin).await.unwrap();
+}
+
+async fn count(admin: &PgPool, sql: &'static str, binds: &[&str]) -> i64 {
+    let mut q = sqlx::query_scalar::<_, i64>(sql);
+    for b in binds {
+        q = q.bind(*b);
+    }
+    q.fetch_one(admin).await.unwrap()
+}
+
+struct Env {
+    admin: PgPool,
+    human: String,
+    agent: String,
+    op: String,
+    ch: String,
+}
+
+/// 한 턴: 사람이 에이전트를 부른 글(스레드 뿌리) + 뿌리 작업 + 그 글의 임대.
+struct Turn {
+    cause: String,
+    lease: String,
+    token: String,
+    work: String,
+}
+
+impl Env {
+    /// `capable` 이면 발급 줄에 러너 표지(`caps: ["objective"]`)를 싣는다 — 임대 라우트가 남기는 줄과 같은 꼴.
+    async fn turn(&self, capable: bool) -> Turn {
+        let cause = one(
+            &self.admin,
+            "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'hi', 'user') returning id::text",
+            &[&self.ch, &self.human],
+        )
+        .await;
+        exec(
+            &self.admin,
+            "insert into inbox(account_id, message_id, reason) values ($1::uuid, $2::uuid, 'mention')",
+            &[&self.agent, &cause],
+        )
+        .await;
+        let made = route_with(&self.admin, &cause, std::slice::from_ref(&self.agent))
+            .await
+            .unwrap();
+        assert_eq!(made.len(), 1);
+        let Issue::Ok(i) = issue(&self.admin, &self.agent, &self.op, &cause, None)
+            .await
+            .unwrap()
+        else {
+            panic!("lease not issued");
+        };
+        // 실제 턴에서는 러너가 그 부름을 읽음 처리한다 — 안 읽힌 글이 남으면 닫기 전 확인이 닫기를 건너뛴다.
+        exec(
+            &self.admin,
+            "update inbox set read_at = now() where account_id = $1::uuid and message_id = $2::uuid",
+            &[&self.agent, &cause],
+        )
+        .await;
+        let caps = if capable { "[\"objective\"]" } else { "[]" };
+        exec(
+            &self.admin,
+            "insert into audit_log(action, target, detail) values ('secret.lease.issued', $1, \
+               jsonb_build_object('leaseId', $2::text, 'caps', $3::jsonb))",
+            &[&self.agent, &i.lease_id, caps],
+        )
+        .await;
+        Turn {
+            cause,
+            lease: i.lease_id,
+            token: i.token,
+            work: made[0].0.clone(),
+        }
+    }
+
+    /// 에이전트가 그 스레드에 쓴 보통 글(`meta`).
+    async fn says(&self, t: &Turn, meta: &str) {
+        exec(
+            &self.admin,
+            "insert into message(channel_id, author_id, body, kind, meta, thread_root_id) \
+             values ($1::uuid, $2::uuid, 'x', 'user', $3::jsonb, $4::uuid)",
+            &[&self.ch, &self.agent, meta, &t.cause],
+        )
+        .await;
+    }
+
+    async fn finish(&self, t: &Turn, looping: Switch) -> Judged {
+        assert!(
+            end(&self.admin, &t.lease, &t.token, &self.agent)
+                .await
+                .unwrap()
+        );
+        judge_as(&self.admin, &t.lease, &self.agent, Mode::On, looping)
+            .await
+            .unwrap()
+            .expect("judged")
+    }
+
+    /// 작업 행의 (상태, 닫힘, 회차, 진전 없는 회차 수).
+    async fn work(&self, id: &str) -> (String, bool, i32, i32) {
+        sqlx::query_as(
+            "select state, closed_at is not null, loop_round, loop_idle from work where id = $1::uuid",
+        )
+        .bind(id)
+        .fetch_one(&self.admin)
+        .await
+        .unwrap()
+    }
+
+    /// 그 스레드에 선 루프 대기 줄의 예약 행 수(안 뜬 것).
+    async fn loop_wakes(&self, t: &Turn) -> i64 {
+        count(
+            &self.admin,
+            "select count(*) from agent_wake k join message m on m.id = k.message_id \
+              where k.account_id = $1::uuid and m.thread_root_id = $2::uuid and k.fired_at is null \
+                and m.meta->'wake' ? 'loop'",
+            &[&self.agent, &t.cause],
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn loop_recalls_until_the_turn_declares_and_reads_only_that_turns_declaration() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let needed = [LOOP_PRIVILEGES, LOOP_ON_PRIVILEGES].concat();
+    let missing = harkroom_server::write::missing_in(&admin, &needed, &[])
+        .await
+        .unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+
+    let human = one(
+        &admin,
+        "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text",
+        &["ol_rs_human"],
+    )
+    .await;
+    const AGENT: &str = "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text";
+    let agent = one(&admin, AGENT, &["ol_rs_agent"]).await;
+    let other = one(&admin, AGENT, &["ol_rs_other"]).await;
+    let op = one(
+        &admin,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, $2, md5(random()::text)) returning id::text",
+        &[&human, "ol-rs-op"],
+    )
+    .await;
+    let ch = one(
+        &admin,
+        "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'private', $2::uuid) returning id::text",
+        &["ol-rs", &human],
+    )
+    .await;
+    for member in [&human, &agent, &other] {
+        exec(
+            &admin,
+            "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+            &[&ch, member],
+        )
+        .await;
+    }
+    let st = PostState {
+        read: admin.clone(),
+        write: admin.clone(),
+        up: harkroom_server::proxy::Upstream::new("http://127.0.0.1:0"),
+        implicit_ok: false,
+    };
+    let e = Env {
+        admin: admin.clone(),
+        human,
+        agent,
+        op,
+        ch,
+    };
+
+    // ① 꺼짐 — 선언을 읽지 않고 지금 규칙대로 보통 글로 닫는다.
+    let t = e.turn(true).await;
+    e.says(&t, "{}").await;
+    let j = e.finish(&t, Switch::Off).await;
+    assert_eq!(
+        (j.close.map(|c| c.by), j.closed, j.capable),
+        (Some("answered"), true, false)
+    );
+
+    // ② shadow — 닫기는 그대로(보통 글로 닫힘), 「했을 일」만 돌려주고 회차 칸·예약은 그대로다.
+    let t = e.turn(true).await;
+    e.says(&t, "{}").await;
+    let j = e.finish(&t, Switch::Shadow).await;
+    assert_eq!((j.close.map(|c| c.by), j.capable), (Some("answered"), true));
+    let n = run(&admin, None, &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    // 이 턴이 방금 닫은 작업이다 — 다시 부를 것은 닫힌 작업이라 물러난다.
+    assert_eq!(n.step, Step::Skip("closed"));
+    assert_eq!(e.loop_wakes(&t).await, 0);
+    assert_eq!(e.work(&t.work).await.2, 0);
+
+    // ③ on — 보통 글로는 닫지 않고 다시 부른다: 회차 1, 대기 줄 + 예약 행 하나, inbox 는 쓰지 않는다.
+    let t = e.turn(true).await;
+    e.says(&t, "{}").await;
+    let j = e.finish(&t, Switch::On).await;
+    assert_eq!((j.close, j.closed, j.declared), (None, false, None));
+    let inbox_before = count(&admin, "select count(*) from inbox", &[]).await;
+    let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n.step, Step::Recall("answered"));
+    assert_eq!(n.round.map(|r| (r.round, r.idle)), Some((1, 0)));
+    assert_eq!(n.posted, Some(true));
+    assert_eq!(e.work(&t.work).await, ("open".into(), false, 1, 0));
+    assert_eq!(e.loop_wakes(&t).await, 1);
+    assert_eq!(
+        count(&admin, "select count(*) from inbox", &[]).await,
+        inbox_before
+    );
+    let (author, round, delay): (String, i64, f64) = sqlx::query_as(
+        "select m.author_id::text, (m.meta->'wake'->'loop'->>'round')::int8, \
+                extract(epoch from (k.wake_at - now()))::float8 \
+           from agent_wake k join message m on m.id = k.message_id \
+          where m.thread_root_id = $1::uuid and m.meta->'wake' ? 'loop'",
+    )
+    .bind(&t.cause)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!((author.as_str(), round), (e.agent.as_str(), 1));
+    assert!((60.0..=121.0).contains(&delay), "{delay}");
+    // 걸린 예약이 있는 동안에는 또 부르지 않는다(같은 턴 끝을 두 번 봐도).
+    let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n.step, Step::Wait("wake"));
+    assert_eq!(e.loop_wakes(&t).await, 1);
+    // 남의 작업은 읽히지 않는다.
+    assert!(peek(&admin, &t.work, &other).await.unwrap().is_none());
+
+    // 예약이 뜬 뒤 진전 없이 또 끝나면 회차 2·진전 없는 회차 1(간격 10분). 상한에서는 멈추고, 사람이 글을 쓰면 1 부터 다시.
+    exec(
+        &admin,
+        "update agent_wake set fired_at = now() where account_id = $1::uuid and fired_at is null",
+        &[&e.agent],
+    )
+    .await;
+    let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        n.round.map(|r| (r.round, r.idle, r.changed)),
+        Some((2, 1, false))
+    );
+    exec(
+        &admin,
+        "update agent_wake set fired_at = now() where account_id = $1::uuid and fired_at is null",
+        &[&e.agent],
+    )
+    .await;
+    sqlx::query("update work set loop_round = $2 where id = $1::uuid")
+        .bind(&t.work)
+        .bind(ROUND_MAX)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n.step, Step::Skip("round_cap"));
+    assert_eq!(e.loop_wakes(&t).await, 0);
+    exec(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind, thread_root_id) \
+         values ($1::uuid, $2::uuid, 'go on', 'user', $3::uuid)",
+        &[&e.ch, &e.human, &t.cause],
+    )
+    .await;
+    let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n.round.map(|r| (r.round, r.idle)), Some((1, 0)));
+    assert_eq!(e.work(&t.work).await, ("open".into(), false, 1, 0));
+
+    // ④ 그 턴의 `done` 선언(원인 글이 임대와 같다) → 닫는다. 다시 부르지 않는다.
+    let t = e.turn(true).await;
+    e.says(&t, "{}").await;
+    let hit = declare(
+        &admin,
+        &t.cause,
+        &e.agent,
+        Objective::Done,
+        Some("00000000-0000-4000-8000-0000000000aa"),
+        Some(&t.cause),
+    )
+    .await
+    .unwrap();
+    assert_eq!(hit.as_deref(), Some(t.work.as_str()));
+    let j = e.finish(&t, Switch::On).await;
+    assert_eq!(j.declared, Some(Objective::Done));
+    assert_eq!((j.close.map(|c| c.by), j.closed), (Some("declared"), true));
+    assert_eq!(e.work(&t.work).await.0, "done");
+    let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n.step, Step::Close("declared"));
+    assert_eq!(e.loop_wakes(&t).await, 0);
+
+    // ⑤ 다른 턴이 이 스레드 id 만 넣어 남긴 선언(원인 글이 없거나 다르다)은 읽히지 않는다 — 닫지 않고 다시 부른다.
+    let t = e.turn(true).await;
+    let elsewhere = e.turn(true).await;
+    declare(&admin, &t.cause, &e.agent, Objective::Done, None, None)
+        .await
+        .unwrap();
+    declare(
+        &admin,
+        &t.cause,
+        &e.agent,
+        Objective::Done,
+        None,
+        Some(&elsewhere.cause),
+    )
+    .await
+    .unwrap();
+    e.says(&t, "{\"objective\":\"done\"}").await;
+    let meta = format!(
+        "{{\"objective\":\"done\",\"objectiveCause\":\"{}\"}}",
+        elsewhere.cause
+    );
+    e.says(&t, &meta).await;
+    let j = e.finish(&t, Switch::On).await;
+    assert_eq!((j.declared, j.close, j.closed), (None, None, false));
+    let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n.step, Step::Recall("answered"));
+    assert_eq!(e.work(&t.work).await.0, "open");
+
+    // ⑥ 글의 `waiting` 선언(원인 글이 맞다) → 기다린다. 닫지도 부르지도 않는다.
+    let t = e.turn(true).await;
+    let meta = format!(
+        "{{\"objective\":\"waiting\",\"objectiveCause\":\"{}\"}}",
+        t.cause
+    );
+    e.says(&t, &meta).await;
+    let j = e.finish(&t, Switch::On).await;
+    assert_eq!((j.declared, j.closed), (Some(Objective::Waiting), false));
+    let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n.step, Step::Wait("declared"));
+    assert_eq!(e.loop_wakes(&t).await, 0);
+
+    // ⑦ 끝 선언을 모르는 러너의 턴 — 닫지도 다시 부르지도 않는다(끝나지 않음으로 남는다).
+    let t = e.turn(false).await;
+    e.says(&t, "{}").await;
+    let j = e.finish(&t, Switch::On).await;
+    assert_eq!((j.capable, j.close, j.closed), (false, None, false));
+    let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n.step, Step::Skip("no_caps"));
+    assert_eq!(e.work(&t.work).await, ("open".into(), false, 0, 0));
+    assert_eq!(e.loop_wakes(&t).await, 0);
+
+    // ⑧ 보고로 끝난 턴은 켜져 있어도 그대로 닫힌다.
+    let t = e.turn(true).await;
+    e.says(&t, "{\"kind\":\"report\"}").await;
+    let j = e.finish(&t, Switch::On).await;
+    assert_eq!((j.close.map(|c| c.by), j.closed), (Some("report"), true));
+    let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n.step, Step::Close("report"));
+}

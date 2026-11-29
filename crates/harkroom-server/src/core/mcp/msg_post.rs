@@ -180,11 +180,13 @@ fn posted_result_with(
 /// LP1 끝 선언 — `message.post` 의 선택 칸 `objective`(`done` | `waiting`)를 글 meta 로 옮긴다([`super::objective`]).
 /// 칸이 없으면 빈 meta(지금과 같은 글). 스레드 밖 글에는 선언할 목적이 없어 거절하고, `done` 은 목적 아래 열린 것이 있으면 거절한다 —
 /// 거절이면 글을 올리지 않는다(`Err` 가 그 답). 사람 계정의 칸은 버린다(맡은 작업이 없다). 값이 틀리거나 DB 오류면 `None`.
+/// `cause` 는 오퍼레이터를 거친 요청의 원인 글 헤더다(아니면 `None`) — 선언과 함께 `objectiveCause` 로 싣는다.
 async fn objective_meta(
     st: &PostState,
     me: &Account,
     args: &Value,
     thread: Option<&str>,
+    cause: Option<&str>,
 ) -> Option<Result<Map<String, Value>, String>> {
     let mut meta = Map::new();
     let Some(o) = super::objective::arg(args)?.filter(|_| me.kind == "agent") else {
@@ -203,6 +205,11 @@ async fn objective_meta(
         return Some(Err(refused));
     }
     meta.insert(super::objective::META_KEY.into(), Value::from(o.as_str()));
+    // LP2 — 이 선언을 한 턴의 원인 글(오퍼레이터가 지은 헤더). 턴 끝 판정이 끝난 임대의 원인 글과 대조한다. 없으면 싣지 않는다 —
+    // 그런 선언은 어느 턴의 것으로도 읽히지 않는다.
+    if let Some(c) = cause {
+        meta.insert(super::objective::META_CAUSE_KEY.into(), Value::from(c));
+    }
     Some(Ok(meta))
 }
 
@@ -216,7 +223,8 @@ pub async fn answer(
     operator: bool,
 ) -> Option<String> {
     let a = parse(args)?;
-    let meta = match objective_meta(st, me, args, a.post.thread_root.as_deref()).await? {
+    let bound = cause.filter(|_| operator);
+    let meta = match objective_meta(st, me, args, a.post.thread_root.as_deref(), bound).await? {
         Ok(m) => m,
         Err(refused) => return Some(refused),
     };
@@ -414,7 +422,8 @@ pub async fn answer_picks(
     let mut rest = args.clone();
     rest.as_object_mut()?.remove("agentModels");
     let a = parse(&rest)?;
-    let meta = match objective_meta(st, me, args, a.post.thread_root.as_deref()).await? {
+    let bound = cause.filter(|_| operator);
+    let meta = match objective_meta(st, me, args, a.post.thread_root.as_deref(), bound).await? {
         Ok(m) => m,
         Err(refused) => return Some(refused),
     };

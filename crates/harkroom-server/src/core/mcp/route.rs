@@ -287,6 +287,12 @@ pub async fn handle(
                 let (c, t) = (cause.as_deref(), turn.as_deref());
                 return super::turn_wake::answer(st, &me, &args, c, t, has_operator).await;
             }
+            if tool == "objective.set" {
+                // LP2 — 선언에 이 턴의 id·원인 글을 싣는다(오퍼레이터를 거친 요청의 헤더만). 턴 끝 판정이 임대와 대조한다.
+                let t = turn.as_deref().filter(|_| has_operator);
+                let c = cause.as_deref().filter(|_| has_operator);
+                return super::objective::answer(&pool, &me, &args, t, c).await;
+            }
             if let Some(r) =
                 super::grant_writes::answer(&pool, writes.grant.as_ref(), &me, tool, &args).await
             {

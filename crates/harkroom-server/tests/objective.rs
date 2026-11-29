@@ -57,7 +57,7 @@ async fn done_is_refused_while_something_is_open_and_set_leaves_one_event() {
         OpenUnder::default()
     );
     assert_eq!(
-        declare(&w, &root, &agent, Objective::Done, None)
+        declare(&w, &root, &agent, Objective::Done, None, None)
             .await
             .unwrap(),
         None
@@ -74,7 +74,7 @@ async fn done_is_refused_while_something_is_open_and_set_leaves_one_event() {
             .unwrap()
             .is_none()
     );
-    let hit = declare(&w, &root, &agent, Objective::Waiting, None)
+    let hit = declare(&w, &root, &agent, Objective::Waiting, None, None)
         .await
         .unwrap();
     assert_eq!(hit.as_deref(), Some(work.as_str()));
@@ -98,7 +98,7 @@ async fn done_is_refused_while_something_is_open_and_set_leaves_one_event() {
     assert_eq!((state.as_str(), closed), ("open", false));
     // 남의 선언은 이 작업에 닿지 않는다.
     assert_eq!(
-        declare(&w, &root, &other, Objective::Done, None)
+        declare(&w, &root, &other, Objective::Done, None, None)
             .await
             .unwrap(),
         None
