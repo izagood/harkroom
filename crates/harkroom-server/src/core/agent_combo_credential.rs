@@ -313,7 +313,15 @@ pub async fn startup_credential(
         return Ok(Startup::Legacy(judge(row, None)));
     }
     Ok(Startup::Chosen(
-        xc::choose(&st.write, agent_id, operator_id, root, None).await?,
+        xc::choose(
+            &st.write,
+            agent_id,
+            operator_id,
+            root,
+            None,
+            xc::PinWhen::RootMember,
+        )
+        .await?,
     ))
 }
 
@@ -357,9 +365,12 @@ pub enum Answer {
         base_url: String,
         reveal: zeroize::Zeroizing<String>,
     },
-    /// 값 사슬을 지나는 사이 그 스레드가 다른 자격으로 고정됐다 — 값을 내주지 않는다(다시 물으면 고정된 줄로 답한다).
+    /// 값 사슬을 지나는 사이 그 스레드가 다른 자격으로 고정됐고, 서버가 한 번 다시 골라도 또 어긋났다 — 값을 내주지 않는다.
     Raced,
 }
+
+/// 고정 경합일 때 서버가 고르기를 되풀이하는 횟수(처음 + 다시 한 번).
+pub const RACE_TRIES: usize = 2;
 
 /// 턴 답 — 임대에서 스레드를 찾고, 조합을 한 번에 판정하고, 키 조합이면 값 사슬을 지난다.
 pub async fn turn_credential(
@@ -378,7 +389,20 @@ pub async fn turn_credential(
     let row = if st.credential() {
         match legacy_row(st, agent_id, Some(&lease.thread_root_id)).await? {
             Some(row) => row,
-            None => return turn_chosen(st, agent_id, operator_id, lease, now_ms, &now).await,
+            None => {
+                // 값 사슬을 지나는 사이 다른 자격으로 고정됐으면(사람이 그 사이 바꿨거나 다른 턴이 먼저 적었다) 서버가
+                // 한 번 다시 고른다 — 두 번째는 고정 줄로 풀린다. 오퍼레이터는 503 을 다시 묻지 않고 그 턴을 실패시키므로
+                // 여기서 흡수한다. 두 번 다 어긋나면 그대로 `Raced` 다.
+                let mut answer = Answer::Raced;
+                for _ in 0..RACE_TRIES {
+                    answer =
+                        turn_chosen(st, agent_id, operator_id, lease.clone(), now_ms, &now).await?;
+                    if !matches!(answer, Answer::Raced) {
+                        break;
+                    }
+                }
+                return Ok(answer);
+            }
         }
     } else {
         match combo_row(&st.write, agent_id, &lease.thread_root_id).await? {
@@ -447,6 +471,7 @@ async fn turn_chosen(
         operator_id,
         Some(&root),
         Some(&channel),
+        xc::PinWhen::Lease,
     )
     .await?;
     let (credential_id, base_url, secret_id) = match chosen {
@@ -591,7 +616,8 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
                 .as_str()
                 .to_owned(),
         )),
-        // 오퍼레이터는 이 코드를 조용히 다시 묻는다 — 다음 물음은 고정된 줄로 답한다.
+        // 서버가 한 번 다시 골라도 어긋났다. 오퍼레이터는 이 답을 다시 묻지 않는다 — `unavailable` 로 받아 그 턴을
+        // 실패시킨다(값은 나가지 않았다). 다음 턴은 그때 고정된 줄로 풀린다.
         Ok(Answer::Raced) => no_store(json_err(
             StatusCode::SERVICE_UNAVAILABLE,
             "unavailable",

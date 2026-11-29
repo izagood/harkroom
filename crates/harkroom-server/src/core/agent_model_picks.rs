@@ -44,11 +44,26 @@ pub struct Pick {
     pub effort: Option<String>,
     /// 실행 조합(J2b). 있으면 model·effort 는 비어 온다 — [`apply`] 가 조합에서 채운다.
     pub combo_id: Option<String>,
+    /// 실행 자격 줄(CR2). 모델 축과 따로 간다 — 그 스레드에서 그 에이전트의 자격을 **처음** 정할 때만 들어간다
+    /// ([`super::agent_exec_credential::agent_pick`]).
+    pub credential_id: Option<String>,
 }
 
 impl Pick {
+    /// 모델 지정 풀기 — 세 축이 다 비고 자격도 고르지 않은 줄.
     pub fn clearing(&self) -> bool {
-        self.model.is_none() && self.effort.is_none() && self.combo_id.is_none()
+        self.model.is_none()
+            && self.effort.is_none()
+            && self.combo_id.is_none()
+            && self.credential_id.is_none()
+    }
+
+    /// 자격만 고른 줄 — 모델 지정은 건드리지 않는다(풀기로 읽지 않는다).
+    pub fn credential_only(&self) -> bool {
+        self.credential_id.is_some()
+            && self.model.is_none()
+            && self.effort.is_none()
+            && self.combo_id.is_none()
     }
 }
 
@@ -297,8 +312,36 @@ pub async fn apply(
         if let Some(r) = target_verdict(actor, notified, p) {
             return Ok(Err(r));
         }
+        if let Some(credential) = p.credential_id.as_deref() {
+            if p.combo_id.is_some() {
+                return Ok(Err(reject(
+                    400,
+                    "credential_with_combo",
+                    "credentialId 와 comboId 를 함께 줄 수 없다 — 실행 자격은 둘 중 하나로만 고른다",
+                )));
+            }
+            // 자격은 모델 축과 따로 판정하고 쓴다. 첫 지정뿐이라 스레드 상한(모델 바꿈 횟수)에는 세지 않는다.
+            if let Err(d) = super::agent_exec_credential::agent_pick(
+                &mut *tx,
+                channel,
+                root,
+                actor,
+                &p.agent_id,
+                credential,
+            )
+            .await?
+            {
+                return Ok(Err(reject(d.status(), d.code(), d.message())));
+            }
+            if p.credential_only() {
+                continue;
+            }
+        }
         let Some(combo) = p.combo_id.as_deref() else {
-            resolved.push(p.clone());
+            resolved.push(Pick {
+                credential_id: None,
+                ..p.clone()
+            });
             continue;
         };
         if p.model.is_some() || p.effort.is_some() {
@@ -325,6 +368,7 @@ pub async fn apply(
                 model: Some(model),
                 effort,
                 combo_id: Some(combo.to_owned()),
+                credential_id: None,
             }),
         }
     }
@@ -510,6 +554,7 @@ mod tests {
             model: m.map(Into::into),
             effort: e.map(Into::into),
             combo_id: None,
+            credential_id: None,
         }
     }
     fn code(r: Option<Rejection>) -> Option<(u16, String)> {
@@ -667,6 +712,12 @@ mod tests {
         assert!(p.clearing());
         p.combo_id = Some(A.into());
         assert!(!p.clearing());
+        // 자격만 고른 줄은 풀기도 아니고 모델 축도 아니다 — 모델 지정을 건드리지 않는다.
+        let mut c = pick(None, None);
+        c.credential_id = Some(A.into());
+        assert!(!c.clearing() && c.credential_only());
+        c.model = Some("opus".into());
+        assert!(!c.credential_only());
         // 허용 목록은 그 에이전트의 줄로만 읽는다 — 조합 표만 보고 통과시키지 않는다.
         assert!(COMBO_ALLOWED_SQL.contains("from agent_exec_combo a"));
         assert!(COMBO_ALLOWED_SQL.contains("a.agent_id = $1::uuid and a.combo_id = $2::uuid"));

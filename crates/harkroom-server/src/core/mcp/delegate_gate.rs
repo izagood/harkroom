@@ -494,19 +494,7 @@ async fn write(
         return Some(refused);
     }
     let hook = (!a.picks.is_empty()).then(|| {
-        use crate::core::thread_model_set::clean_axis;
-        let picks = a
-            .picks
-            .iter()
-            .map(
-                |(agent_id, model, effort, combo_id)| crate::core::agent_model_picks::Pick {
-                    agent_id: agent_id.clone(),
-                    model: clean_axis(model.as_deref(), cause_link::MODEL_ID_MAX),
-                    effort: clean_axis(effort.as_deref(), 64),
-                    combo_id: combo_id.clone(),
-                },
-            )
-            .collect();
+        let picks = a.picks.iter().map(super::msg_post::to_model_pick).collect();
         crate::core::agent_model_picks::AgentPicks::new(&a.channel, Some(&a.root), &me.id, picks)
             .also_notify(&delegate_ids)
     });
@@ -696,7 +684,7 @@ mod tests {
         let picked = json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "agentModels": [{ "agentId": C, "model": "opus" }] });
         assert_eq!(
             parse(&picked).unwrap().picks,
-            vec![(C.to_owned(), Some("opus".to_owned()), None, None)]
+            vec![(C.to_owned(), Some("opus".to_owned()), None, None, None)]
         );
         for bad in [
             json!({ "channelId": C, "body": "x", "to": ["a"] }),

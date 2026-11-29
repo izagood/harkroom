@@ -1131,6 +1131,10 @@ async fn main() {
                                     false
                                 }
                             };
+                        if credential {
+                            // 자격 고르기(`agent.call` 의 credentialId)·자격 목록(modelOptions)·사람 길이 이 풀로 판정한다.
+                            xc::enable(w.clone());
+                        }
                         Some(st.with_combo(combo).with_credential(credential))
                     }
                     Err(e) => {
@@ -3885,6 +3889,31 @@ async fn main() {
         _ => None,
     };
     let rest_models_ok = thread_model_set.is_some();
+    // CR2 — 사람이 스레드 자격을 고르고 바꾸는 길(`…/agent-credentials`). 자격 줄 해석이 켜져 있고 글 올리기 코어(시스템 줄)와
+    // 그 칸 권한이 다 있을 때만 붙인다. 없으면 길만 없다(404) — 해석과 고정은 그대로 돈다.
+    let thread_credential = match (
+        &post_write,
+        harkroom_server::core::agent_exec_credential::pool().is_some(),
+    ) {
+        (Some(w), true) => {
+            use harkroom_server::core::thread_credential as c;
+            match write::missing_in(w, c::THREAD_CREDENTIAL_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: thread credential routes off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: thread credential routes off — privilege check failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     // S5.4 TM3 — `GET /agents/{agentId}/model-options`: 오퍼레이터 코어 + 읽기 칸 권한.
     let agent_model_options = operator_on && {
         use harkroom_server::core::agent_model_options as mo;
@@ -4711,6 +4740,25 @@ async fn main() {
             core_routes.router = core_routes.router.merge(cm.router);
             core_routes.http.extend(cm.http);
             core_routes.sockets.extend(cm.sockets);
+        }
+        // CR2 — 스레드 자격 고르기/바꾸기(사람만).
+        if let Some(write) = thread_credential {
+            let tc = harkroom_server::core::thread_credential::routes(
+                harkroom_server::core::thread_model_set::SetState {
+                    post: harkroom_server::core::msg_post::PostState {
+                        read: state.pool.clone(),
+                        write,
+                        up: state.up.clone(),
+                        implicit_ok,
+                    },
+                    trust: (*state.trust).clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(tc.router);
+            core_routes.http.extend(tc.http);
+            core_routes.sockets.extend(tc.sockets);
         }
         // S5.4 TM4 — 스레드 모델 지정 1줄. 오퍼레이터 코어·글 올리기 코어·권한이 다 있을 때만 — 아니면 TS 에 남는다.
         if let Some(write) = thread_model_set {

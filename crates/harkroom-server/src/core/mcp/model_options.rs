@@ -10,6 +10,9 @@
 //! 맞는 것), 칸은 id·이름·model·effort 뿐이다. **자격(계정 풀·키 연결·비밀)과 단가는 읽지도 싣지도 않는다.**
 //! 조합이 하나도 없으면 `combos` 칸 자체가 없다 — 꺼진 서버의 답은 전과 글자까지 같다.
 //!
+//! CR2 — 자격 줄 해석이 켜져 있으면([`crate::core::agent_exec_credential::pool`]) 허용된 자격 줄을 `credentials` 로 싣는다
+//! (id·이름·종류·기본 여부만 — 주소·비밀·풀 이름·기기는 읽지 않는다). 없으면 칸 자체가 없다.
+//!
 //! 글자는 TS `jsonResult` = `JSON.stringify` 와 같게 키 순서를 손으로 짓는다(serde_json 맵은 키를 정렬한다).
 //! 인자가 zod 를 못 지나거나(ASCII 밖 handle 포함 — UTF-16 길이·`lower` 차이를 피한다) DB 오류면 `None`(→ TS).
 use crate::auth::Account;
@@ -186,6 +189,19 @@ pub fn combos_text(combos: &[ComboOption]) -> String {
     format!(",\"combos\":[{}]", items.join(","))
 }
 
+/// `credentials` 칸의 글자(앞 쉼표 포함). 비면 빈 글자 — 칸을 내지 않는다(꺼진 서버의 답은 전과 글자까지 같다).
+pub fn credentials_text(
+    credentials: &[crate::core::thread_credential::CredentialOption],
+) -> String {
+    if credentials.is_empty() {
+        return String::new();
+    }
+    format!(
+        ",\"credentials\":{}",
+        crate::core::thread_credential::options_text(credentials)
+    )
+}
+
 fn unknown(handle: &str) -> String {
     super::tools::err("unknown_handle", &format!("no agent with handle @{handle}"))
 }
@@ -254,13 +270,25 @@ pub async fn answer(pool: &PgPool, me: &Account, args: &Value) -> Option<String>
         None => Vec::new(),
     };
     let combos_txt = combos_text(&combos);
-    let reason = if n == 0 && combos.is_empty() {
+    // CR2 — 자격 줄도 새 해석이 켜진 서버에서만. 소유자가 허용했고 지금 하네스로 쓸 수 있는 줄의 id·이름·종류만 싣는다
+    // (`agent.call` 의 `agentModels[].credentialId` 로 그 스레드의 자격을 처음 정할 때 쓴다).
+    let credentials = match crate::core::agent_exec_credential::pool() {
+        Some(p) => crate::core::thread_credential::options(p, &agent_id)
+            .await
+            .unwrap_or_else(|_| {
+                eprintln!("agent.modelOptions: credential list read failed");
+                Vec::new()
+            }),
+        None => Vec::new(),
+    };
+    let credentials_txt = credentials_text(&credentials);
+    let reason = if n == 0 && combos.is_empty() && credentials.is_empty() {
         format!(",\"reason\":{}", s(EMPTY_REASON))
     } else {
         String::new()
     };
     Some(super::respond::text_result(&format!(
-        "{{\"agentId\":{},\"harness\":{},\"defaultModel\":{},\"defaultEffort\":{},\"pickable\":{picks}{combos_txt}{reason}}}",
+        "{{\"agentId\":{},\"harness\":{},\"defaultModel\":{},\"defaultEffort\":{},\"pickable\":{picks}{combos_txt}{credentials_txt}{reason}}}",
         s(&agent_id),
         s(&harness),
         opt_s(model.as_deref()),
@@ -302,6 +330,11 @@ mod tests {
         assert_eq!(
             t,
             r#","combos":[{"id":"c1","name":"fast \"one\"","model":"m1","effort":"high"},{"id":"c2","name":"plain","model":"rro/x","effort":null}]"#
+        );
+        assert_eq!(credentials_text(&[]), "");
+        assert_eq!(
+            credentials_text(&[("c1".into(), "team".into(), "pool".into(), true)]),
+            r#","credentials":[{"id":"c1","name":"team","kind":"pool","isDefault":true}]"#
         );
         // 자격·단가 칸은 SQL 이 고르지 않는다.
         for col in ["account_pool", "key_link", "secret", "price"] {

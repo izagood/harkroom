@@ -87,6 +87,7 @@ fn pick(agent: &Account, combo_id: &str) -> Pick {
         model: None,
         effort: None,
         combo_id: Some(combo_id.to_owned()),
+        credential_id: None,
     }
 }
 
@@ -328,12 +329,71 @@ async fn combo_pick_follows_allow_list_and_combo_edits() {
         model: None,
         effort: None,
         combo_id: None,
+        credential_id: None,
     };
     assert_eq!(
         call(&pool, &ch, &r4, &caller, cleared).await.unwrap(),
         vec![(bot.id.clone(), None)]
     );
     assert!(held(&pool, &r4, &bot).await.is_none());
+
+    // ⑥b 자격만 고른 줄(CR2) — 모델 지정을 풀지도 바꾸지도 않고, 스레드 상한에도 세지 않는다.
+    use harkroom_server::core::agent_exec_credential as xc;
+    let r5 = root(&pool, &ch, &owner).await;
+    call(&pool, &ch, &r5, &caller, pick(&bot, &c1))
+        .await
+        .unwrap();
+    let before = held(&pool, &r5, &bot).await;
+    assert!(before.is_some());
+    let local: String =
+        sqlx::query_scalar("select id::text from exec_credential where kind = 'local'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let credential = |combo: Option<&str>| Pick {
+        agent_id: bot.id.clone(),
+        model: None,
+        effort: None,
+        combo_id: combo.map(str::to_owned),
+        credential_id: Some(local.clone()),
+    };
+    // 새 해석이 꺼져 있으면 거절된다(글도 같이 롤백된다).
+    assert_eq!(
+        call(&pool, &ch, &r5, &caller, credential(None)).await,
+        Err((409, "credential_off".into()))
+    );
+    xc::enable(pool.clone());
+    // 허용 목록에 없다.
+    assert_eq!(
+        call(&pool, &ch, &r5, &caller, credential(None)).await,
+        Err((403, "credential_not_allowed".into()))
+    );
+    for sql in [
+        "insert into agent_exec_credential_set(agent_id) values ($1::uuid)",
+        "insert into agent_exec_credential(agent_id, credential_id, is_default) \
+         select $1::uuid, id, true from exec_credential where kind = 'local'",
+    ] {
+        sqlx::query(sql).bind(&bot.id).execute(&pool).await.unwrap();
+    }
+    // 조합과 같이는 못 고른다.
+    assert_eq!(
+        call(&pool, &ch, &r5, &caller, credential(Some(&c1))).await,
+        Err((400, "credential_with_combo".into()))
+    );
+    assert_eq!(
+        call(&pool, &ch, &r5, &caller, credential(None)).await,
+        Ok(vec![])
+    );
+    assert_eq!(held(&pool, &r5, &bot).await, before);
+    let by: Option<String> = sqlx::query_scalar(
+        "select set_by_kind from thread_agent_credential where thread_root_id = $1::uuid and agent_id = $2::uuid",
+    )
+    .bind(&r5)
+    .bind(&bot.id)
+    .fetch_optional(&pool)
+    .await
+    .unwrap();
+    assert_eq!(by.as_deref(), Some("agent"));
 
     // ⑦ 조합을 지우면 그 조합으로 정한 지정도 같이 지워진다(cascade). 사람이 정한 줄은 남는다.
     call(&pool, &ch, &r4, &caller, pick(&bot, &c1))
