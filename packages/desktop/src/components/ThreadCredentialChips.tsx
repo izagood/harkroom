@@ -6,10 +6,11 @@
  *   간다 — 고르개가 그 경고를 먼저 보인다. 바뀐 사실은 서버가 시스템 줄로 남긴다.
  * - 옛 서버(길 없음)나 읽기 실패면 아무것도 그리지 않는다.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getController } from '../state/controller';
 import type { ThreadAgentCredentialRow, ThreadCredentialOption } from '../lib/api';
 import { useT } from '../i18n/useT';
+import { useHostDocument } from '../lib/hostDocument';
 
 export function ThreadCredentialChips({ channelId, rootId, agents, refreshKey }: {
   channelId: string; rootId: string; agents: readonly { id: string; handle: string }[]; refreshKey: number;
@@ -52,6 +53,17 @@ function CredentialChip({ channelId, rootId, agentId, handle, row, onChanged }: 
   const [busy, setBusy] = useState(false);
   const value = row === null ? t('threadCred.default') : (row.name ?? t('threadCred.unusable'));
   const pinned = row !== null;
+  const wrap = useRef<HTMLSpanElement>(null);
+  const chip = useRef<HTMLButtonElement>(null);
+  // 새 창 안이면 그 창의 문서를 듣는다(`lib/hostDocument`) — 모델 칩 고르개와 같은 닫는 법이다.
+  const hostDoc = useHostDocument();
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => { if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false); };
+    hostDoc.addEventListener('mousedown', onDown);
+    return () => hostDoc.removeEventListener('mousedown', onDown);
+  }, [open, hostDoc]);
+  const close = () => { setOpen(false); chip.current?.focus(); };
 
   useEffect(() => {
     if (!open) return;
@@ -84,21 +96,23 @@ function CredentialChip({ channelId, rootId, agentId, handle, row, onChanged }: 
   };
 
   return (
-    <span className="relative inline-block">
+    <span ref={wrap} className="relative inline-block">
       <button
+        ref={chip}
         type="button"
         data-testid={`thread-credential-chip-${agentId}`}
         aria-label={t('threadCred.chipLabel', { handle, value })}
         aria-expanded={open}
         title={pinned ? t('threadCred.pinned') : undefined}
         onClick={() => setOpen((v) => !v)}
-        className={`inline-flex items-center gap-1 whitespace-nowrap rounded-row border bg-surface-raised px-1.5 py-0.5 text-meta hover:bg-surface-sunken ${pinned ? 'border-border-strong' : 'border-border'}`}
+        className={`inline-flex items-center gap-1 whitespace-nowrap rounded-row border bg-surface-raised px-1.5 py-0.5 text-meta hover:bg-surface-hover ${pinned ? 'border-border-strong' : 'border-border'}`}
       >
         <span className="text-fg-muted">@{handle}</span> {value}
         {pinned && <span className="text-fg-subtle">· {t('threadCred.pinned')}</span>}
       </button>
       {open && (
         <div role="dialog" aria-label={t('threadCred.picker.title', { handle })} data-testid={`thread-credential-picker-${agentId}`}
+          onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }}
           className="absolute left-0 top-full z-30 mt-1 w-80 max-w-[90vw] rounded-row border border-border bg-surface-raised p-3 shadow-lg">
           <div className="text-body font-semibold">{t('threadCred.picker.title', { handle })}</div>
           <p className="mb-2 text-meta text-fg-muted">
@@ -111,7 +125,7 @@ function CredentialChip({ channelId, rootId, agentId, handle, row, onChanged }: 
           )}
           {options !== null && options.length === 0 && <p className="text-meta text-fg-subtle">{t('threadCred.picker.empty')}</p>}
           {(options ?? []).map((o) => (
-            <label key={o.id} className={`flex items-start gap-2 rounded-row px-2 py-1.5 text-body hover:bg-surface-sunken ${pick === o.id ? 'bg-accent-surface' : ''}`}>
+            <label key={o.id} className={`flex items-start gap-2 rounded-row px-2 py-1.5 text-body hover:bg-surface-hover ${pick === o.id ? 'bg-accent-surface' : ''}`}>
               <input type="radio" className="mt-1 accent-accent" name={`thread-credential-${rootId}-${agentId}`} checked={pick === o.id} onChange={() => setPick(o.id)} />
               <span className="min-w-0">
                 {o.isDefault ? `${t('threadCred.picker.agentDefault')} — ` : ''}{o.kind === 'local' ? t('execCred.localName') : o.name}
@@ -123,9 +137,9 @@ function CredentialChip({ channelId, rootId, agentId, handle, row, onChanged }: 
           ))}
           {failed && <p role="alert" className="mt-1 text-meta text-danger">{t('threadCred.picker.failed')}</p>}
           <div className="mt-2 flex justify-end gap-2 border-t border-border pt-2">
-            <button type="button" className="rounded-row border border-border-strong px-3 py-1 text-meta" onClick={() => setOpen(false)}>{t('threadCred.picker.cancel')}</button>
+            <button type="button" className="rounded-row border border-border-strong px-3 py-1 text-meta" onClick={close}>{t('threadCred.picker.cancel')}</button>
             <button type="button" disabled={busy || pick === '' || pick === row?.credentialId} onClick={() => void apply()}
-              className="rounded-row bg-accent px-3 py-1 text-meta text-on-strong disabled:opacity-50">
+              className="rounded-row bg-accent px-3 py-1 text-meta font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50">
               {pinned ? t('threadCred.picker.change') : t('threadCred.picker.apply')}
             </button>
           </div>

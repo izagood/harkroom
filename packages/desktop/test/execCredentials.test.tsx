@@ -57,7 +57,7 @@ describe('AgentExecCredentials', () => {
     expect(api.allowAgentExecCredential).toHaveBeenCalledWith('a1', 'local-1');
   });
 
-  it('만들기 이름 칸 아래에 「채널 멤버에게 보입니다」를 적는다', async () => {
+  it('만들기 이름 칸 아래에 「채널 멤버에게 보인다」를 적는다', async () => {
     const api = fakeApi({
       execCredentials: vi.fn(async () => [LOCAL]),
       agentExecCredentials: vi.fn(async () => ({ configured: false, credentials: [] })),
@@ -65,7 +65,7 @@ describe('AgentExecCredentials', () => {
     setController(new Controller(api));
     render(<AgentExecCredentials agentId="a1" harness="codex" canEdit />);
     fireEvent.click(await screen.findByText('키 자격 줄 만들기'));
-    expect(screen.getByTestId('exec-credential-name-hint').textContent).toContain('이 이름은 채널 멤버에게 보입니다');
+    expect(screen.getByTestId('exec-credential-name-hint').textContent).toContain('이 이름은 채널 멤버에게 보인다');
   });
 
   it('옛 서버(길 없음)면 못 불렀다고만 적는다', async () => {
@@ -87,6 +87,27 @@ describe('ThreadCredentialChips', () => {
     fireEvent.click(await screen.findByRole('radio'));
     fireEvent.click(screen.getByText('적용'));
     await waitFor(() => expect(api.setThreadAgentCredential).toHaveBeenCalledWith('c1', 'r1', 'a1', 'k1'));
+  });
+
+  it('고르개는 Esc 와 바깥 누르기로 닫히고, Esc 면 칩으로 초점이 돌아온다', async () => {
+    const api = fakeApi({
+      threadAgentCredentials: vi.fn(async () => []),
+      threadAgentCredentialOptions: vi.fn(async () => [{ id: 'k1', name: 'team key', kind: 'key', isDefault: true }]),
+    });
+    setController(new Controller(api));
+    render(<ThreadCredentialChips channelId="c1" rootId="r1" agents={[{ id: 'a1', handle: 'helper' }]} refreshKey={0} />);
+    const chip = await screen.findByTestId('thread-credential-chip-a1');
+    fireEvent.click(chip);
+    fireEvent.keyDown(await screen.findByTestId('thread-credential-picker-a1'), { key: 'Escape' });
+    expect(screen.queryByTestId('thread-credential-picker-a1')).toBeNull();
+    expect(document.activeElement).toBe(chip);
+    fireEvent.click(chip);
+    const picker = await screen.findByTestId('thread-credential-picker-a1');
+    fireEvent.mouseDown(picker);
+    expect(screen.queryByTestId('thread-credential-picker-a1')).not.toBeNull();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByTestId('thread-credential-picker-a1')).toBeNull();
+    expect(api.setThreadAgentCredential).not.toHaveBeenCalled();
   });
 
   it('읽지 못하면(옛 서버) 아무것도 그리지 않는다', async () => {

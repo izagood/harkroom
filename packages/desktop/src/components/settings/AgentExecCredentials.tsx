@@ -93,7 +93,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit }: { agentId: s
                     type="button"
                     disabled={busy}
                     data-testid="exec-credentials-run-local"
-                    className="rounded-row bg-accent px-3 py-1 text-meta text-on-strong disabled:opacity-50"
+                    className="rounded-row bg-accent px-3 py-1 text-meta font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50"
                     onClick={() => void run(async (api) => {
                       await api.allowAgentExecCredential(agentId, local.id);
                       await api.setAgentExecCredentialDefault(agentId, local.id);
@@ -222,7 +222,7 @@ function CreateKeyCredential({ harness, onDone }: { harness: string; onDone: (ma
     return () => { live = false; };
   }, []);
   const ready = name.trim() !== '' && linkId !== '' && harnesses.length > 0 && !busy;
-  const field = 'w-full min-w-0 rounded-row border border-border-strong bg-surface-field px-2.5 py-1.5 text-body';
+  const field = 'w-full min-w-0 rounded-row border border-border-strong bg-field px-2.5 py-1.5 text-body';
   return (
     <form
       data-testid="exec-credential-create"
@@ -276,7 +276,7 @@ function CreateKeyCredential({ harness, onDone }: { harness: string; onDone: (ma
       {failed && <p role="alert" className="text-meta text-danger">{t('execCred.create.failed')}</p>}
       <div className="flex justify-end gap-2">
         <button type="button" className="rounded-row border border-border-strong px-3 py-1 text-meta" onClick={() => onDone(false)}>{t('execCred.create.cancel')}</button>
-        <button type="submit" disabled={!ready} className="rounded-row bg-accent px-3 py-1 text-meta text-on-strong disabled:opacity-50">{t('execCred.create.submit')}</button>
+        <button type="submit" disabled={!ready} className="rounded-row bg-accent px-3 py-1 text-meta font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50">{t('execCred.create.submit')}</button>
       </div>
     </form>
   );

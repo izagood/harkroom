@@ -1716,7 +1716,7 @@ export const ko = {
   'execCred.create.open': "키 자격 줄 만들기",
   'execCred.create.title': "키 자격 줄 만들기",
   'execCred.create.name': "이름",
-  'execCred.create.nameHint': "이 이름은 채널 멤버에게 보입니다",
+  'execCred.create.nameHint': "이 이름은 채널 멤버에게 보인다",
   'execCred.create.nameHint2': "주소나 비밀 이름을 넣지 않는다.",
   'execCred.create.keyLink': "키 연결",
   'execCred.create.noKeyLinks': "내 비밀로 만든 키 연결이 없다 — 키 연결을 먼저 만들어야 한다.",
