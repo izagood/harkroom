@@ -19,6 +19,8 @@ use std::sync::OnceLock;
 pub const EVENT_DECLARED: &str = "objective.declared";
 /// 글 meta 에 싣는 칸 이름.
 pub const META_KEY: &str = "objective";
+/// 글 meta 에 같이 싣는 칸 — 그 선언을 한 턴의 원인 글 id(오퍼레이터가 지은 헤더). 턴 끝 판정이 끝난 임대의 원인 글과 대조한다.
+pub const META_CAUSE_KEY: &str = "objectiveCause";
 
 /// `objective.set` 이 쓰는 권한 — 작업 읽기와 사건 한 줄 넣기. 시퀀스는 `work::WORK_SEQUENCE_PRIVILEGES`.
 /// 글 → 작업 라우팅(`work_route::WORK_ROUTE_PRIVILEGES`)이 이미 받은 것의 부분집합이다.
@@ -160,6 +162,7 @@ pub async fn declare(
     agent: &str,
     o: Objective,
     turn: Option<&str>,
+    cause: Option<&str>,
 ) -> sqlx::Result<Option<String>> {
     let work: Option<String> = sqlx::query_scalar(MY_OPEN_WORK_SQL)
         .bind(thread)
@@ -169,7 +172,11 @@ pub async fn declare(
     let Some(work) = work else {
         return Ok(None);
     };
-    let payload = json!({ "objective": o.as_str(), "via": "objective.set", "turnId": turn });
+    // `turnId`·`causeMessageId` 는 오퍼레이터가 지은 헤더 값이다(부르는 쪽이 오퍼레이터를 거친 요청일 때만 넘긴다). 턴 끝 판정은
+    // 원인 글이 끝난 임대의 원인 글과 같은 선언만 그 턴의 것으로 읽는다 — 둘이 비어 있는 선언은 어느 턴의 것으로도 읽히지 않는다.
+    let payload = json!({
+        "objective": o.as_str(), "via": "objective.set", "turnId": turn, "causeMessageId": cause,
+    });
     crate::core::work::append_event(pool, &work, EVENT_DECLARED, Some(agent), &payload).await?;
     Ok(Some(work))
 }
@@ -193,6 +200,7 @@ pub async fn answer(
     me: &Account,
     args: &Value,
     turn: Option<&str>,
+    cause: Option<&str>,
 ) -> Option<String> {
     let a = parse(args)?;
     if me.kind != "agent" {
@@ -212,7 +220,7 @@ pub async fn answer(
             "objective.set is not enabled on this server — declare with message.post `objective` instead",
         ));
     };
-    match declare(write, a.thread, &me.id, a.objective, turn).await {
+    match declare(write, a.thread, &me.id, a.objective, turn, cause).await {
         Ok(Some(work)) => Some(super::respond::text_result(
             &json!({ "ok": true, "objective": a.objective.as_str(), "workId": work }).to_string(),
         )),

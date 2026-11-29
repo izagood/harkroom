@@ -143,6 +143,7 @@ pub mod msg_post;
 pub mod msg_post_models;
 pub mod msg_react;
 pub mod msg_read;
+pub mod objective_loop;
 pub mod operator;
 pub mod operator_assign;
 pub mod operator_capability;

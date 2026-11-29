@@ -5940,6 +5940,61 @@ async fn enable_work_run(pool: &sqlx::PgPool) {
     }
 }
 
+/// LP2 목적 루프 — 스위치(`HARKROOM_OBJECTIVE_LOOP`, 기본 off)와 권한이 맞을 때만 켠다. 턴 끝 판정이 켜진 뒤에 부른다.
+/// `on` 인데 쓰기 권한이 모자라면 `shadow` 로 돈다. 읽기 권한(회차 칸 = 마이그레이션 207)도 없으면 켜지 않는다(나머지는 그대로).
+async fn enable_objective_loop(pool: &sqlx::PgPool) {
+    use harkroom_server::core::objective_loop as ol;
+    let switch = ol::switch_from_env();
+    if switch == ol::Switch::Off {
+        return;
+    }
+    let reads = [
+        harkroom_server::core::loop_shadow::LOOP_SHADOW_PRIVILEGES,
+        ol::LOOP_PRIVILEGES,
+    ]
+    .concat();
+    match write::missing_in(pool, &reads, &[]).await {
+        Ok(m) if m.is_empty() => {}
+        Ok(m) => {
+            eprintln!("front: objective loop off — missing privileges {m:?}");
+            return;
+        }
+        Err(_) => {
+            eprintln!("front: objective loop off — privilege check failed");
+            return;
+        }
+    }
+    let mut post = None;
+    if switch == ol::Switch::On {
+        let needed = [
+            harkroom_server::core::msg_post::MESSAGE_POST_PRIVILEGES,
+            ol::LOOP_ON_PRIVILEGES,
+        ]
+        .concat();
+        match write::missing_in(pool, &needed, &[]).await {
+            Ok(m) if m.is_empty() => {
+                post = Some(harkroom_server::core::msg_post::PostState {
+                    read: pool.clone(),
+                    write: pool.clone(),
+                    up: harkroom_server::proxy::Upstream::new(""),
+                    implicit_ok: false,
+                });
+            }
+            Ok(m) => eprintln!("front: objective loop stays shadow — missing privileges {m:?}"),
+            Err(_) => eprintln!("front: objective loop stays shadow — privilege check failed"),
+        }
+    }
+    eprintln!(
+        "front: objective loop on ({})",
+        if post.is_some() {
+            "recalling"
+        } else {
+            "shadow"
+        }
+    );
+    ol::enable(pool.clone(), post);
+}
+
 /// DA 위임 다시 부르기 — 스위치(`HARKROOM_DELEGATION_RECALL`, 기본 off)와 권한이 맞을 때만 켠다. 턴 끝 판정이 켜진 뒤에 부른다.
 /// `on` 인데 쓰기 권한이 모자라면 `shadow` 로 돈다. 읽기 권한도 없으면 켜지 않는다(나머지는 그대로).
 async fn enable_delegation_recall(pool: &sqlx::PgPool) {
@@ -6055,6 +6110,7 @@ async fn enable_turn_end_judge(pool: &sqlx::PgPool) {
             turn_end_judge::enable(pool.clone(), mode);
             enable_delegation_recall(pool).await;
             enable_loop_shadow(pool).await;
+            enable_objective_loop(pool).await;
             match turn_end_judge::open_roots(pool).await {
                 Ok((all, old, idle)) => eprintln!(
                     "front: turn end judge — open root works {all} (older than a day {old}, idle {idle})"

@@ -1,0 +1,1054 @@
+//! 목적 루프 본체(LP2) — 열린 작업마다 「턴 끝 → 기다릴 근거가 없으면 목적을 다시 넣어 다시 부름」.
+//!
+//! - 자리: 턴 끝 판정([`super::turn_end_judge::turn_ended`])이 판정을 적은 **뒤**, 위임 다시 부르기(DA) 다음. DA 가 먼저 예약을
+//!   걸었으면 그 예약이 「걸린 예약」 근거가 되어 여기서는 또 부르지 않는다(한 번의 턴 끝에 한 번만).
+//! - 스위치 [`SWITCH_ENV`](`off`(기본) | `shadow` | `on`). `shadow` 는 「했을 일」을 측정 한 줄로만 남긴다(작업 행·예약·글을 고치지
+//!   않는다). `on` 은 실제로 다시 부르고, 턴 끝 판정의 닫기 규칙을 바꾼다([`close_for`]) — 보통 글만으로는 닫지 않는다.
+//! - 판정([`decide`]): 매듭지었다(보고·실패·취소) → 끝 · 기다릴 근거(열린 카드·걸린 예약·열린 하위 위임·아래 안 끝난 작업·PR 감시·
+//!   도는 턴·안 읽힌 글·`waiting` 선언) → 기다림 · 뿌리 작업의 `done` 선언 → 닫음 · 그 밖 → 다시 부름.
+//! - **끝 선언은 그 턴의 것만 읽는다**([`DECLARED_SQL`]). 선언에는 오퍼레이터가 지은 헤더의 원인 글 id 가 실리고, 그 값이 끝난 임대의
+//!   원인 글과 같을 때만 그 턴의 선언으로 본다 — 같은 에이전트의 다른 스레드 턴이 스레드 id 만 넣어 남긴 선언은 읽히지 않는다.
+//!   선언이 없는 턴(옛 러너·다른 구현으로 넘어간 턴)은 「끝나지 않음」이다.
+//! - 러너 표지(`caps: ["objective"]`, 임대 발급 요청): 끝 선언을 아는 러너의 턴만 다시 부른다. 표지는 러너가 스스로 올리는 값이라
+//!   **루프에서 빼는 데만** 쓴다 — 권한 판정에는 닿지 않는다. 표지가 없는 턴은 다시 부르지도, 보통 글로 닫지도 않는다.
+//! - 다시 부르기: 작업 행 잠금 아래 회차 칸([`next_round`])을 올리고, 간격([`delay_sec`]) 뒤로 **예약 깨움 한 줄**(대기 줄 +
+//!   `agent_wake` 행)을 담당 이름으로 세운다. 전달은 기존 예약 루프가 한다. 그 줄에는 원인 사슬이 없다 — 다시 부른 턴은 사람의
+//!   권한(머지 등)을 물려받지 않는다. 에이전트가 건 `turn.wake` 가 있으면 그것이 먼저다(걸린 예약 = 기다림).
+//! - 회차: 사람의 새 글 없이 [`ROUND_MAX`] 번까지. 사람이 그 스레드에 글을 쓰면 1 부터 다시 센다. 간격은 진전 없는 회차 수에 따라
+//!   2 → 10 → 30 → 60분, 진전(상태 지문이 바뀜·사람 글)이 있으면 2분으로 돌아간다. 글만 쓴 것은 진전이 아니다.
+//! - 여기서 하지 않는 것: 헛돎 멈춤과 사람 카드, 화면 표시, 옛 장치(위임 다시 부르기 등) 걷기.
+use super::loop_shadow::{Holds, holds};
+use super::mcp::objective::Objective;
+use super::measure;
+use super::msg_post::{
+    Origin, Outcome, PostBody, PostState, channel_is_dm, iso_ms, now_ms, post_in_tx,
+};
+use super::turn_end_judge::{Close, Judged, Skip, would_close};
+use super::work_shadow::{Facts, Verdict};
+use crate::core::audience::audience_for;
+use serde_json::{Map, Value, json};
+use sqlx::PgPool;
+use std::sync::OnceLock;
+
+/// 스위치 환경 변수.
+pub const SWITCH_ENV: &str = "HARKROOM_OBJECTIVE_LOOP";
+/// 사람의 새 글 없이 이어서 다시 부르는 횟수 상한.
+pub const ROUND_MAX: i32 = 20;
+/// 다시 부르는 간격(초) — 진전 없는 회차 수(0·1·2·3 이상)로 고른다.
+pub const DELAYS_SEC: [i64; 4] = [2 * 60, 10 * 60, 30 * 60, 60 * 60];
+/// 측정 종류 — `detail.step`(`close`·`wait`·`skip`·`recall`)·`detail.why`·`detail.round`·`detail.idle`·`detail.delaySec`·
+/// `detail.mode`·`detail.declared`·`detail.capable`·`detail.root`·`detail.posted`. `value` 는 다시 부름이면 1. `ref_id` 는 임대 id.
+pub const KIND_OBJECTIVE_LOOP: &str = "objective.loop";
+/// 다시 부를 때 남기는 작업 사건.
+pub const EVENT_RECALLED: &str = "loop.recalled";
+/// 임대 발급 요청의 러너 표지 가운데 이 루프가 보는 것.
+pub const CAP_OBJECTIVE: &str = "objective";
+
+/// 읽기(`shadow`)에 드는 권한 — 턴 끝 판정·그림자 측정이 읽는 것 위에 회차 칸(마이그레이션 207 이 안 깔린 DB 를 거른다)·계획 판·계정.
+pub const LOOP_PRIVILEGES: &[(&str, &str)] = &[
+    ("work.loop_round", "SELECT"),
+    ("work.loop_idle", "SELECT"),
+    ("work.loop_mark", "SELECT"),
+    ("work.loop_recalled_at", "SELECT"),
+    ("thread_plan", "SELECT"),
+    ("account", "SELECT"),
+    ("pr_watch", "SELECT"),
+    ("pr_watch_subscriber", "SELECT"),
+];
+
+/// 켬(`on`)에 더 드는 권한 — 글 올리기(`msg_post::MESSAGE_POST_PRIVILEGES`) 위에. 없으면 `shadow` 로 돈다.
+pub const LOOP_ON_PRIVILEGES: &[(&str, &str)] = &[
+    ("work.loop_round", "UPDATE"),
+    ("work.loop_idle", "UPDATE"),
+    ("work.loop_mark", "UPDATE"),
+    ("work.loop_recalled_at", "UPDATE"),
+    ("agent_wake", "INSERT"),
+];
+
+/// 스위치 값.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    Off,
+    Shadow,
+    On,
+}
+
+/// 스위치 글자를 읽는다 — 없거나 모르는 값이면 `Off`(기본). 앞뒤 공백·대소문자는 가리지 않는다.
+pub fn parse_switch(raw: Option<&str>) -> Switch {
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("shadow") => Switch::Shadow,
+        Some("on") => Switch::On,
+        _ => Switch::Off,
+    }
+}
+
+/// 환경에서 읽은 스위치.
+pub fn switch_from_env() -> Switch {
+    parse_switch(std::env::var(SWITCH_ENV).ok().as_deref())
+}
+
+/// 끝난 임대 하나의 끝 선언과 러너 표지 — `$1` 임대, `$2` 에이전트. 임대가 없거나 남의 것이면 0줄.
+/// 선언은 둘을 합쳐 가장 늦은 것 하나: 글 없는 선언(작업 사건 `objective.declared`)과 글의 `meta.objective`.
+/// 둘 다 **그 선언에 실린 원인 글 id 가 이 임대의 원인 글과 같을 때만** 읽는다.
+pub const DECLARED_SQL: &str = "with l as ( \
+       select id, agent_id, thread_root_id, cause_message_id, created_at from secret_turn_lease \
+        where id = $1::uuid and agent_id = $2::uuid \
+     ), d as ( \
+       select e.payload->>'objective' as o, e.created_at as at \
+         from work_event e join work w on w.id = e.work_id join l on true \
+        where w.thread_root_id = l.thread_root_id and w.assignee_account_id = l.agent_id \
+          and e.kind = 'objective.declared' and e.created_at >= l.created_at \
+          and e.payload->>'causeMessageId' = l.cause_message_id::text \
+       union all \
+       select m.meta->>'objective', m.created_at from message m join l on true \
+        where m.author_id = l.agent_id and m.thread_root_id = l.thread_root_id \
+          and m.created_at >= l.created_at and m.deleted_at is null and m.kind = 'user' \
+          and m.meta ? 'objective' and m.meta->>'objectiveCause' = l.cause_message_id::text \
+     ) \
+     select (select o from d order by at desc limit 1), \
+       exists (select 1 from audit_log a \
+                where a.action in ('secret.lease.issued', 'secret.lease.reissued') and a.target = l.agent_id::text \
+                  and a.at >= l.created_at - interval '5 minutes' \
+                  and coalesce(a.detail->>'newLeaseId', a.detail->>'leaseId') = l.id::text \
+                  and a.detail->'caps' ? 'objective') \
+     from l";
+
+/// 그 임대(턴)의 끝 선언과 「끝 선언을 아는 러너인가」. 임대를 못 찾으면 `(None, false)`.
+pub async fn declared(
+    pool: &PgPool,
+    lease_id: &str,
+    agent_id: &str,
+) -> sqlx::Result<(Option<Objective>, bool)> {
+    let row: Option<(Option<String>, bool)> = sqlx::query_as(DECLARED_SQL)
+        .bind(lease_id)
+        .bind(agent_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map_or((None, false), |(o, capable)| {
+        let o = match o.as_deref() {
+            Some("done") => Some(Objective::Done),
+            Some("waiting") => Some(Objective::Waiting),
+            _ => None,
+        };
+        (o, capable)
+    }))
+}
+
+/// 임대 발급 요청의 선택 칸 `caps` — 아는 표지만 남긴다(지금은 [`CAP_OBJECTIVE`] 하나). 꼴이 틀리면 빈 목록.
+pub fn parse_caps(v: &Value) -> Vec<&'static str> {
+    let has = v
+        .get("caps")
+        .and_then(Value::as_array)
+        .filter(|a| a.len() <= 16)
+        .is_some_and(|a| a.iter().any(|c| c.as_str() == Some(CAP_OBJECTIVE)));
+    if has { vec![CAP_OBJECTIVE] } else { Vec::new() }
+}
+
+/// 판정 → 뿌리 작업을 닫을 것인가(순수). 루프가 켜져(`on`) 있지 않으면 지금 규칙 그대로([`would_close`]).
+/// 켜져 있으면: 보통 글만으로는(`answered`) 닫지 않고, 말없이 끝난 판정에 그 턴의 `done` 선언이 있으면 닫는다(`declared → done`).
+pub fn close_for(sw: Switch, f: Facts, v: Verdict, declared: Option<Objective>) -> Option<Close> {
+    let now = would_close(f, v);
+    if sw != Switch::On {
+        return now;
+    }
+    now.filter(|c| c.by != "answered").or_else(|| {
+        (v == Verdict::Silent && declared == Some(Objective::Done)).then_some(Close {
+            by: "declared",
+            state: "done",
+        })
+    })
+}
+
+/// 이 턴 끝에서 할 일.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// 끝 — 무엇 때문에(`report`·`fail`·`canceled`·`declared`). 닫는 것은 턴 끝 판정이다.
+    Close(&'static str),
+    /// 기다린다 — 근거.
+    Wait(&'static str),
+    /// 루프에 넣지 않는다 — 까닭(`no_caps`·`round_cap`·`closed`).
+    Skip(&'static str),
+    /// 다시 부른다 — 어떻게 끝난 턴인가(`answered`·`silent`·`unreported`).
+    Recall(&'static str),
+}
+
+impl Step {
+    pub fn name(self) -> &'static str {
+        match self {
+            Step::Close(_) => "close",
+            Step::Wait(_) => "wait",
+            Step::Skip(_) => "skip",
+            Step::Recall(_) => "recall",
+        }
+    }
+
+    pub fn why(self) -> &'static str {
+        match self {
+            Step::Close(w) | Step::Wait(w) | Step::Skip(w) | Step::Recall(w) => w,
+        }
+    }
+}
+
+/// 판정 + 기다림 근거 + 선언 → 할 일(순수). 앞선 줄이 이긴다:
+/// 1. 매듭지었다(실패·보고·취소) → 끝.
+/// 2. 열린 카드 · 열린 하위 위임 · 걸린 예약 → 기다린다(판정이 이미 갈랐다).
+/// 3. 아래 안 끝난 작업 · 열린 PR 감시 · 도는 다른 턴 · 안 읽힌 글 → 기다린다.
+/// 4. `done` 선언 — 뿌리 작업이면 끝. 위임받은 작업이면 끝이 아니다(위임은 보고로만 닫힌다) → 다시 부른다(`unreported`).
+/// 5. `waiting` 선언 → 기다린다.
+/// 6. 끝 선언을 모르는 러너의 턴 → 루프에 넣지 않는다.
+/// 7. 그 밖 → 다시 부른다. 글을 냈으면 `answered`, 안 냈으면 `silent`.
+pub fn decide(j: &Judged, h: Holds) -> Step {
+    let f = j.facts;
+    let root = j.target.as_ref().is_some_and(|t| t.root);
+    match j.verdict {
+        Verdict::Settled if f.posted_fail => return Step::Close("fail"),
+        Verdict::Settled if f.posted_report => return Step::Close("report"),
+        Verdict::Settled => return Step::Close("canceled"),
+        Verdict::WaitingOnHuman => return Step::Wait("ask"),
+        Verdict::WaitingOnChild => return Step::Wait("sub_delegation"),
+        Verdict::WaitingOnWake => return Step::Wait("wake"),
+        Verdict::Silent => {}
+    }
+    if h.open_child {
+        Step::Wait("open_child")
+    } else if h.pr_watch {
+        Step::Wait("pr_watch")
+    } else if h.live_turn {
+        Step::Wait("live_turn")
+    } else if j.skip == Some(Skip::PendingMessage) {
+        Step::Wait("pending_message")
+    } else if j.declared == Some(Objective::Done) && root {
+        Step::Close("declared")
+    } else if j.declared == Some(Objective::Waiting) {
+        Step::Wait("declared")
+    } else if !j.capable {
+        Step::Skip("no_caps")
+    } else if j.declared == Some(Objective::Done) {
+        Step::Recall("unreported")
+    } else if f.posted_any {
+        Step::Recall("answered")
+    } else {
+        Step::Recall("silent")
+    }
+}
+
+/// 간격(초) — 진전 없는 회차 수로 고른다.
+pub fn delay_sec(idle: i32) -> i64 {
+    let i = usize::try_from(idle.max(0))
+        .unwrap_or(0)
+        .min(DELAYS_SEC.len() - 1);
+    DELAYS_SEC[i]
+}
+
+/// 다음 회차.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Round {
+    /// 사람 글 없이 이어진 회차(1부터).
+    pub round: i32,
+    /// 진전 없이 이어진 회차 수.
+    pub idle: i32,
+    /// 지난 회차 뒤 바뀐 것이 있는가(첫 회차는 `true`).
+    pub changed: bool,
+}
+
+/// 회차 칸 → 다음 회차(순수). 사람 글 없이 [`ROUND_MAX`] 번을 채웠으면 `None`(더 부르지 않는다).
+/// 사람이 글을 썼으면 1 부터 다시 세고 진전으로 친다. 지문이 지난 회차와 같으면 진전 없는 회차로 센다.
+pub fn next_round(
+    round: i32,
+    idle: i32,
+    prev_mark: Option<&str>,
+    mark: &str,
+    human_since: bool,
+) -> Option<Round> {
+    if human_since {
+        return Some(Round {
+            round: 1,
+            idle: 0,
+            changed: true,
+        });
+    }
+    if round >= ROUND_MAX {
+        return None;
+    }
+    let changed = prev_mark.is_none_or(|p| p != mark);
+    Some(Round {
+        round: round + 1,
+        idle: if changed { 0 } else { idle.saturating_add(1) },
+        changed,
+    })
+}
+
+macro_rules! state_sql {
+    () => {
+        "select w.closed_at is not null, w.loop_round, w.loop_idle, w.loop_mark, \
+       exists (select 1 from message hm join account ha on ha.id = hm.author_id \
+                where hm.thread_root_id = w.thread_root_id and ha.kind = 'human' and hm.deleted_at is null \
+                  and hm.kind = 'user' and hm.created_at > coalesce(w.loop_recalled_at, w.created_at)), \
+       exists (select 1 from agent_wake k join message km on km.id = k.message_id \
+                where k.account_id = w.assignee_account_id and k.fired_at is null and k.canceled_at is null \
+                  and (coalesce(km.thread_root_id, km.id) = w.thread_root_id \
+                    or lower(km.meta->'wake'->'reportTo'->>'threadRootId') = w.thread_root_id::text)), \
+       md5(concat_ws('|', \
+         coalesce((select p.rev::text from thread_plan p where p.root_id = w.thread_root_id), ''), \
+         coalesce((select string_agg(c.id::text || ':' || c.state, ',' order by c.id) from work c \
+                    where (c.parent_id = w.id or c.root_id = w.id) and c.id <> w.id), ''), \
+         coalesce((select string_agg(pw.id::text || '@' || pw.head || ':' || pw.state, ',' order by pw.id) \
+                     from pr_watch_subscriber s join pr_watch pw on pw.id = s.watch_id \
+                    where s.account_id = w.assignee_account_id and s.thread_root_id = w.thread_root_id), ''), \
+         w.state)), \
+       w.channel_id::text, w.source_message_id::text, w.title \
+     from work w where w.id = $1::uuid and w.assignee_account_id = $2::uuid"
+    };
+}
+
+/// 작업 하나의 회차 상태 — `$1` 작업, `$2` 담당. 그 담당의 작업이 아니면 0줄.
+/// 돌려주는 칸: 닫혔는가, 회차, 진전 없는 회차 수, 지난 지문, 지난 회차 뒤 사람 글이 있는가, 걸린 예약이 있는가, 지금 지문,
+/// 채널, 목적 글, 제목. 지문은 계획 판 번호·아래 작업 상태·PR 감시 head·작업 상태를 접은 md5 다(본문은 들어가지 않는다).
+pub const STATE_SQL: &str = state_sql!();
+/// [`STATE_SQL`] 에 작업 행 잠금을 붙인 것 — 회차를 올리는 트랜잭션에서 쓴다.
+pub const STATE_LOCKED_SQL: &str = concat!(state_sql!(), " for update of w");
+
+/// 회차 올리기 — `$1` 작업, `$2` 담당, `$3` 회차, `$4` 진전 없는 회차 수, `$5` 지문. 열린 작업만 닿는다. 상태 칸은 고치지 않는다.
+pub const CLAIM_SQL: &str = "update work set loop_round = $3, loop_idle = $4, loop_mark = $5, loop_recalled_at = now() \
+    where id = $1::uuid and assignee_account_id = $2::uuid and closed_at is null";
+
+/// 예약 행 — `$1` 담당, `$2` 채널, `$3` 대기 줄, `$4` 깨울 시각(대기 줄 meta 의 `wakeAt` 과 같은 값).
+pub const WAKE_SQL: &str = "insert into agent_wake (account_id, channel_id, message_id, wake_at) \
+    values ($1::uuid, $2::uuid, $3::uuid, $4::timestamptz)";
+
+/// [`STATE_SQL`] 이 읽은 것.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct State {
+    pub closed: bool,
+    pub round: i32,
+    pub idle: i32,
+    pub prev_mark: Option<String>,
+    pub human_since: bool,
+    pub pending_wake: bool,
+    pub mark: String,
+    pub channel_id: String,
+    pub source_message_id: Option<String>,
+    pub title: String,
+}
+
+type StateRow = (
+    bool,
+    i32,
+    i32,
+    Option<String>,
+    bool,
+    bool,
+    String,
+    String,
+    Option<String>,
+    String,
+);
+
+fn state(r: StateRow) -> State {
+    State {
+        closed: r.0,
+        round: r.1,
+        idle: r.2,
+        prev_mark: r.3,
+        human_since: r.4,
+        pending_wake: r.5,
+        mark: r.6,
+        channel_id: r.7,
+        source_message_id: r.8,
+        title: r.9,
+    }
+}
+
+/// 회차 상태 → 부를 것인가(순수). 닫혔으면 `closed`, 그 사이 예약이 걸렸으면 `wake`(기다림), 상한이면 `round_cap`.
+pub fn plan(s: &State) -> Result<Round, Step> {
+    if s.closed {
+        Err(Step::Skip("closed"))
+    } else if s.pending_wake {
+        Err(Step::Wait("wake"))
+    } else {
+        next_round(
+            s.round,
+            s.idle,
+            s.prev_mark.as_deref(),
+            &s.mark,
+            s.human_since,
+        )
+        .ok_or(Step::Skip("round_cap"))
+    }
+}
+
+/// 제목을 대기 줄에 넣을 꼴로 — 줄바꿈·제어 글자·`@` 를 빼고 80자까지.
+pub fn title_for_line(title: &str) -> String {
+    let flat: String = title
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .filter(|c| *c != '@')
+        .collect();
+    flat.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(80)
+        .collect()
+}
+
+/// 대기 줄 본문 — 목적 글 링크·제목·회차·지난 회차 뒤 바뀐 것·끝내는 법. 멘션은 풀리지 않는다(`no_mentions`).
+pub fn recall_body(s: &State, r: Round) -> String {
+    let goal = match &s.source_message_id {
+        Some(id) => format!("harkroom://message/{id}"),
+        None => "이 스레드에서 맡은 일".to_owned(),
+    };
+    let title = title_for_line(&s.title);
+    let title = if title.is_empty() {
+        String::new()
+    } else {
+        format!(" 「{title}」")
+    };
+    format!(
+        "서버가 목적을 다시 알림(회차 {}/{ROUND_MAX}) — 목적: {goal}{title} · 지난 회차 뒤 바뀐 것 {} · \
+         끝났으면 message.report 나 objective \"done\", 기다리는 중이면 turn.wake·message.ask·objective \"waiting\", \
+         막혔으면 message.fail 로 남긴다",
+        r.round,
+        if r.changed { "있음" } else { "없음" },
+    )
+}
+
+/// 대기 줄 meta — 보통의 예약 줄(`kind: wake`)에 `loop` 조각을 더한 것. 화면은 예약 대기 줄로 그린다.
+pub fn recall_meta(work_id: &str, r: Round, body: &str, wake_at: &str) -> Map<String, Value> {
+    let mut meta = Map::new();
+    meta.insert("kind".into(), Value::from("wake"));
+    meta.insert(
+        "wake".into(),
+        json!({
+            "wakeAt": wake_at,
+            "reason": body,
+            "loop": { "workId": work_id, "round": r.round, "max": ROUND_MAX, "changed": r.changed },
+        }),
+    );
+    meta
+}
+
+struct Config {
+    pool: PgPool,
+    /// `on` 일 때만 — 대기 줄을 올릴 글 쓰기 상태.
+    post: Option<PostState>,
+}
+
+static CONFIG: OnceLock<Config> = OnceLock::new();
+
+/// 켠다(프로세스에 한 번). `post` 가 있으면 `on`, 없으면 `shadow`.
+pub fn enable(pool: PgPool, post: Option<PostState>) {
+    let _ = CONFIG.set(Config { pool, post });
+}
+
+/// 지금 도는 스위치 — 켜지 않았으면 `Off`. 턴 끝 판정이 닫기 규칙을 고를 때 읽는다.
+pub fn switch() -> Switch {
+    match CONFIG.get() {
+        None => Switch::Off,
+        Some(c) if c.post.is_some() => Switch::On,
+        Some(_) => Switch::Shadow,
+    }
+}
+
+fn kind_of(e: &sqlx::Error) -> &'static str {
+    e.as_database_error().map_or("io", |_| "db")
+}
+
+/// 읽기만 — 작업의 회차 상태. 그 담당의 작업이 아니면 `None`.
+pub async fn peek(pool: &PgPool, work_id: &str, agent_id: &str) -> sqlx::Result<Option<State>> {
+    let row: Option<StateRow> = sqlx::query_as(STATE_SQL)
+        .bind(work_id)
+        .bind(agent_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(state))
+}
+
+/// 잠금 아래 다시 읽고, 부를 것이면 회차 칸을 올리고 `loop.recalled` 사건을 남긴다. 서버가 둘이어도 한 번의 턴 끝에 한 번만 오른다
+/// (늦은 쪽은 앞 쪽이 건 예약을 보고 물러난다 — 예약 줄은 이 트랜잭션 뒤에 서므로 그 틈의 겹침은 대기 줄 두 개로 남을 수 있다).
+pub async fn claim(
+    pool: &PgPool,
+    work_id: &str,
+    agent_id: &str,
+    lease_id: &str,
+) -> sqlx::Result<Option<(State, Result<Round, Step>)>> {
+    let mut tx = pool.begin().await?;
+    let row: Option<StateRow> = sqlx::query_as(STATE_LOCKED_SQL)
+        .bind(work_id)
+        .bind(agent_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some(s) = row.map(state) else {
+        return Ok(None);
+    };
+    let planned = plan(&s);
+    if let Ok(r) = planned {
+        let done = sqlx::query(CLAIM_SQL)
+            .bind(work_id)
+            .bind(agent_id)
+            .bind(r.round)
+            .bind(r.idle)
+            .bind(&s.mark)
+            .execute(&mut *tx)
+            .await?;
+        if done.rows_affected() == 0 {
+            return Ok(Some((s, Err(Step::Skip("closed")))));
+        }
+        let p = json!({
+            "round": r.round, "idle": r.idle, "changed": r.changed,
+            "delaySec": delay_sec(r.idle), "leaseId": lease_id,
+        });
+        sqlx::query("insert into work_event (work_id, kind, actor_account_id, payload) values ($1::uuid, $2, null::uuid, $3::jsonb)")
+            .bind(work_id)
+            .bind(EVENT_RECALLED)
+            .bind(p.to_string())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+    }
+    Ok(Some((s, planned)))
+}
+
+/// 대기 줄 + 예약 행. 줄이 올라갔으면 `true`.
+pub async fn schedule(
+    st: &PostState,
+    thread: &str,
+    agent: &str,
+    work_id: &str,
+    s: &State,
+    r: Round,
+) -> sqlx::Result<bool> {
+    let body = recall_body(s, r);
+    let wake_at = iso_ms(now_ms() + delay_sec(r.idle) * 1_000);
+    let audience = audience_for(&st.write, &s.channel_id).await?.to_json();
+    let is_dm = channel_is_dm(&st.write, &s.channel_id).await?;
+    let input = PostBody {
+        body: body.clone(),
+        attachment_ids: Vec::new(),
+        thread_root: Some(thread.to_owned()),
+        also_in_channel: false,
+    };
+    let origin = Origin {
+        meta: recall_meta(work_id, r, &body, &wake_at),
+        wake: true,
+        server_notice: true,
+        no_mentions: true,
+        ..Origin::default()
+    };
+    let posted = post_in_tx(
+        st,
+        &s.channel_id,
+        agent,
+        // 작성자는 담당 에이전트다 — 사람 글 갈래(남의 열린 예약 깨우기·사람 위임 키 잇기)를 타지 않는다.
+        true,
+        &input,
+        None,
+        &audience,
+        is_dm,
+        &origin,
+    )
+    .await?;
+    let Outcome::Posted { row, .. } = posted else {
+        return Ok(false);
+    };
+    let Some(message) = serde_json::from_str::<Value>(&row)
+        .ok()
+        .and_then(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
+    else {
+        return Ok(false);
+    };
+    sqlx::query(WAKE_SQL)
+        .bind(agent)
+        .bind(&s.channel_id)
+        .bind(&message)
+        .bind(&wake_at)
+        .execute(&st.write)
+        .await?;
+    Ok(true)
+}
+
+/// 한 건의 결과 — 측정에 적는 것.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Noted {
+    pub step: Step,
+    pub round: Option<Round>,
+    /// `on` 에서 대기 줄이 올라갔는가.
+    pub posted: Option<bool>,
+}
+
+/// 측정 한 줄(순수) — id·갈래·수뿐이다(본문·제목은 싣지 않는다).
+pub fn event(agent_id: &str, lease_id: &str, j: &Judged, n: Noted, on: bool) -> measure::Event {
+    measure::Event {
+        kind: KIND_OBJECTIVE_LOOP,
+        account_id: Some(agent_id.to_owned()),
+        channel_id: Some(j.channel_id.clone()),
+        thread_root_id: Some(j.thread_root_id.clone()),
+        ref_id: Some(lease_id.to_owned()),
+        value: Some(i64::from(matches!(n.step, Step::Recall(_)))),
+        detail: Some(json!({
+            "step": n.step.name(), "why": n.step.why(),
+            "round": n.round.map(|r| r.round), "idle": n.round.map(|r| r.idle),
+            "delaySec": n.round.map(|r| delay_sec(r.idle)),
+            "mode": if on { "on" } else { "shadow" },
+            "declared": j.declared.map(Objective::as_str), "capable": j.capable,
+            "root": j.target.as_ref().map(|t| t.root), "posted": n.posted,
+        })),
+    }
+}
+
+/// 판정 한 건을 루프로 돌린다 — `post` 가 있으면 실제로 다시 부르고, 없으면 읽기만 한다. 작업이 없거나 이 턴보다 먼저 닫혀 있던
+/// 작업이면 `None`.
+pub async fn run(
+    pool: &PgPool,
+    post: Option<&PostState>,
+    agent_id: &str,
+    lease_id: &str,
+    j: &Judged,
+) -> sqlx::Result<Option<Noted>> {
+    let Some(t) = &j.target else {
+        return Ok(None);
+    };
+    let Some(h) = holds(pool, &t.work_id, agent_id).await? else {
+        return Ok(None);
+    };
+    if h.closed && !j.closed {
+        return Ok(None);
+    }
+    let step = decide(j, h);
+    let noted = |step, round, posted| {
+        Ok(Some(Noted {
+            step,
+            round,
+            posted,
+        }))
+    };
+    if !matches!(step, Step::Recall(_)) {
+        return noted(step, None, None);
+    }
+    let Some(st) = post else {
+        return match peek(pool, &t.work_id, agent_id).await? {
+            Some(s) => match plan(&s) {
+                Ok(r) => noted(step, Some(r), None),
+                Err(other) => noted(other, None, None),
+            },
+            None => Ok(None),
+        };
+    };
+    match claim(&st.write, &t.work_id, agent_id, lease_id).await? {
+        Some((s, Ok(r))) => {
+            let posted = match schedule(st, &j.thread_root_id, agent_id, &t.work_id, &s, r).await {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("objective loop: schedule failed ({})", kind_of(&e));
+                    false
+                }
+            };
+            noted(step, Some(r), Some(posted))
+        }
+        Some((_, Err(other))) => noted(other, None, None),
+        None => Ok(None),
+    }
+}
+
+/// 턴 끝 판정이 판정을 적은 뒤 부른다. 꺼져 있으면 아무것도 하지 않는다. 실패는 로그 한 줄(오류 갈래만)로 삼킨다.
+pub async fn after_judged(agent_id: &str, lease_id: &str, j: &Judged) {
+    let Some(cfg) = CONFIG.get() else { return };
+    match run(&cfg.pool, cfg.post.as_ref(), agent_id, lease_id, j).await {
+        Ok(Some(n)) => measure::record(event(agent_id, lease_id, j, n, cfg.post.is_some())),
+        Ok(None) => {}
+        Err(e) => eprintln!("objective loop: skipped ({})", kind_of(&e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::turn_end_judge::Target;
+    use crate::core::work_shadow::judge;
+
+    const NONE: Facts = Facts {
+        posted_report: false,
+        posted_fail: false,
+        open_ask: false,
+        scheduled_wake: false,
+        sub_delegation_open: false,
+        posted_any: false,
+        turn_canceled: false,
+    };
+
+    fn judged(f: Facts, root: bool, declared: Option<Objective>, capable: bool) -> Judged {
+        let verdict = judge(f);
+        Judged {
+            channel_id: "c".into(),
+            thread_root_id: "t".into(),
+            cause_message_id: "m".into(),
+            facts: f,
+            verdict,
+            target: Some(Target {
+                work_id: "w".into(),
+                root,
+                via: "routed".into(),
+            }),
+            close: None,
+            overlap: false,
+            closed: false,
+            skip: None,
+            declared,
+            capable,
+        }
+    }
+
+    #[test]
+    fn switch_is_off_unless_shadow_or_on() {
+        assert_eq!(parse_switch(None), Switch::Off);
+        assert_eq!(parse_switch(Some("")), Switch::Off);
+        assert_eq!(parse_switch(Some("true")), Switch::Off);
+        assert_eq!(parse_switch(Some(" Shadow ")), Switch::Shadow);
+        assert_eq!(parse_switch(Some("ON")), Switch::On);
+        // 이 시험 프로세스는 켜지 않는다.
+        assert_eq!(switch(), Switch::Off);
+    }
+
+    #[test]
+    fn close_rule_changes_only_when_on() {
+        let answered = Facts {
+            posted_any: true,
+            ..NONE
+        };
+        let silent = judge(answered);
+        for sw in [Switch::Off, Switch::Shadow] {
+            assert_eq!(
+                close_for(sw, answered, silent, None).map(|c| c.by),
+                Some("answered")
+            );
+            // 꺼져 있으면 선언은 닫기에 닿지 않는다.
+            assert_eq!(
+                close_for(sw, NONE, judge(NONE), Some(Objective::Done)),
+                None
+            );
+        }
+        // 켜지면 보통 글로는 닫지 않는다 — 선언이 있어야 닫는다.
+        assert_eq!(close_for(Switch::On, answered, silent, None), None);
+        assert_eq!(
+            close_for(Switch::On, answered, silent, Some(Objective::Waiting)),
+            None
+        );
+        assert_eq!(
+            close_for(Switch::On, answered, silent, Some(Objective::Done)),
+            Some(Close {
+                by: "declared",
+                state: "done"
+            })
+        );
+        assert_eq!(
+            close_for(Switch::On, NONE, judge(NONE), Some(Objective::Done)).map(|c| c.by),
+            Some("declared")
+        );
+        // 보고·실패·취소는 그대로 닫는다.
+        let report = Facts {
+            posted_report: true,
+            posted_any: true,
+            ..NONE
+        };
+        assert_eq!(
+            close_for(Switch::On, report, judge(report), None).map(|c| c.by),
+            Some("report")
+        );
+        // 기다리는 판정은 `done` 선언이 있어도 닫지 않는다.
+        let asking = Facts {
+            open_ask: true,
+            posted_any: true,
+            ..NONE
+        };
+        assert_eq!(
+            close_for(Switch::On, asking, judge(asking), Some(Objective::Done)),
+            None
+        );
+    }
+
+    #[test]
+    fn decide_table() {
+        let h = Holds::default();
+        let answered = Facts {
+            posted_any: true,
+            ..NONE
+        };
+        let d = |f, root, declared, capable, h| decide(&judged(f, root, declared, capable), h);
+        // 선언 없는 턴 — 아는 러너면 다시 부르고, 모르는 러너면 루프에 넣지 않는다.
+        assert_eq!(d(answered, true, None, true, h), Step::Recall("answered"));
+        assert_eq!(d(NONE, true, None, true, h), Step::Recall("silent"));
+        assert_eq!(d(answered, true, None, false, h), Step::Skip("no_caps"));
+        // 선언.
+        let done = Some(Objective::Done);
+        let waiting = Some(Objective::Waiting);
+        assert_eq!(d(answered, true, done, true, h), Step::Close("declared"));
+        assert_eq!(
+            d(answered, false, done, true, h),
+            Step::Recall("unreported")
+        );
+        assert_eq!(d(answered, false, done, false, h), Step::Skip("no_caps"));
+        assert_eq!(d(answered, true, waiting, true, h), Step::Wait("declared"));
+        assert_eq!(
+            d(answered, false, waiting, false, h),
+            Step::Wait("declared")
+        );
+        // 매듭·판정이 가른 기다림은 선언·표지보다 먼저다.
+        let f = |edit: fn(&mut Facts)| {
+            let mut x = NONE;
+            edit(&mut x);
+            x
+        };
+        assert_eq!(
+            d(f(|x| x.posted_report = true), true, None, false, h),
+            Step::Close("report")
+        );
+        assert_eq!(
+            d(f(|x| x.posted_fail = true), true, None, true, h),
+            Step::Close("fail")
+        );
+        assert_eq!(
+            d(f(|x| x.turn_canceled = true), true, None, true, h),
+            Step::Close("canceled")
+        );
+        assert_eq!(
+            d(f(|x| x.open_ask = true), true, done, true, h),
+            Step::Wait("ask")
+        );
+        assert_eq!(
+            d(f(|x| x.scheduled_wake = true), true, None, true, h),
+            Step::Wait("wake")
+        );
+        assert_eq!(
+            d(f(|x| x.sub_delegation_open = true), true, None, true, h),
+            Step::Wait("sub_delegation")
+        );
+        // 근거가 있으면 `done` 선언이 있어도 기다린다.
+        for (holds, want) in [
+            (
+                Holds {
+                    open_child: true,
+                    pr_watch: true,
+                    live_turn: true,
+                    ..h
+                },
+                "open_child",
+            ),
+            (
+                Holds {
+                    pr_watch: true,
+                    live_turn: true,
+                    ..h
+                },
+                "pr_watch",
+            ),
+            (
+                Holds {
+                    live_turn: true,
+                    ..h
+                },
+                "live_turn",
+            ),
+        ] {
+            assert_eq!(d(answered, true, done, true, holds), Step::Wait(want));
+        }
+        let mut j = judged(answered, true, None, true);
+        j.skip = Some(Skip::PendingMessage);
+        assert_eq!(decide(&j, h), Step::Wait("pending_message"));
+    }
+
+    #[test]
+    fn rounds_back_off_and_reset() {
+        assert_eq!(
+            [0, 1, 2, 3, 9, -1].map(delay_sec),
+            [120, 600, 1800, 3600, 3600, 120]
+        );
+        // 첫 회차 — 지난 지문이 없다.
+        assert_eq!(
+            next_round(0, 0, None, "a", false),
+            Some(Round {
+                round: 1,
+                idle: 0,
+                changed: true
+            })
+        );
+        // 지문이 같으면 진전 없는 회차가 쌓이고, 바뀌면 0 으로.
+        assert_eq!(
+            next_round(1, 0, Some("a"), "a", false),
+            Some(Round {
+                round: 2,
+                idle: 1,
+                changed: false
+            })
+        );
+        assert_eq!(
+            next_round(2, 1, Some("a"), "a", false).map(|r| r.idle),
+            Some(2)
+        );
+        assert_eq!(
+            next_round(5, 3, Some("a"), "b", false),
+            Some(Round {
+                round: 6,
+                idle: 0,
+                changed: true
+            })
+        );
+        // 상한 — 사람 글이 있으면 1 부터 다시.
+        assert_eq!(next_round(ROUND_MAX, 4, Some("a"), "b", false), None);
+        assert_eq!(
+            next_round(ROUND_MAX - 1, 4, Some("a"), "a", false).map(|r| r.round),
+            Some(ROUND_MAX)
+        );
+        assert_eq!(
+            next_round(ROUND_MAX, 4, Some("a"), "a", true),
+            Some(Round {
+                round: 1,
+                idle: 0,
+                changed: true
+            })
+        );
+    }
+
+    fn st() -> State {
+        State {
+            closed: false,
+            round: 1,
+            idle: 0,
+            prev_mark: Some("a".into()),
+            human_since: false,
+            pending_wake: false,
+            mark: "a".into(),
+            channel_id: "c".into(),
+            source_message_id: Some("00000000-0000-4000-8000-000000000001".into()),
+            title: "배포  확인\n@someone 에게".into(),
+        }
+    }
+
+    #[test]
+    fn plan_steps_aside_for_closed_work_a_pending_wake_and_the_cap() {
+        assert_eq!(plan(&st()).map(|r| r.round), Ok(2));
+        let mut s = st();
+        s.pending_wake = true;
+        assert_eq!(plan(&s), Err(Step::Wait("wake")));
+        s.closed = true;
+        assert_eq!(plan(&s), Err(Step::Skip("closed")));
+        let mut s = st();
+        s.round = ROUND_MAX;
+        assert_eq!(plan(&s), Err(Step::Skip("round_cap")));
+    }
+
+    #[test]
+    fn wait_line_names_the_goal_the_round_and_how_to_end() {
+        let s = st();
+        let r = Round {
+            round: 3,
+            idle: 1,
+            changed: false,
+        };
+        let body = recall_body(&s, r);
+        assert!(body.starts_with("서버가 목적을 다시 알림(회차 3/20)"));
+        assert!(body.contains("harkroom://message/00000000-0000-4000-8000-000000000001"));
+        assert!(body.contains("「배포 확인 someone 에게」"));
+        assert!(body.contains("바뀐 것 없음"));
+        for how in [
+            "message.report",
+            "objective \"done\"",
+            "turn.wake",
+            "message.fail",
+        ] {
+            assert!(body.contains(how), "{how}");
+        }
+        assert!(!body.contains('@') && !body.contains('\n'));
+        let mut bare = st();
+        bare.source_message_id = None;
+        bare.title = String::new();
+        let body = recall_body(&bare, Round { changed: true, ..r });
+        assert!(body.contains("목적: 이 스레드에서 맡은 일 ·") && body.contains("바뀐 것 있음"));
+        assert_eq!(title_for_line(&"가".repeat(200)).chars().count(), 80);
+
+        let meta = recall_meta("w1", r, &body, "2026-01-01T00:02:00.000Z");
+        assert_eq!(meta["kind"], "wake");
+        assert_eq!(meta["wake"]["loop"]["workId"], "w1");
+        assert_eq!(meta["wake"]["loop"]["round"], 3);
+        assert_eq!(meta["wake"]["loop"]["changed"], false);
+        assert_eq!(meta["wake"]["wakeAt"], "2026-01-01T00:02:00.000Z");
+    }
+
+    #[test]
+    fn caps_keep_only_the_known_mark() {
+        assert_eq!(
+            parse_caps(&json!({ "caps": ["objective"] })),
+            vec!["objective"]
+        );
+        assert_eq!(
+            parse_caps(&json!({ "caps": ["x", "objective", 1] })),
+            vec!["objective"]
+        );
+        for bad in [
+            json!({}),
+            json!({ "caps": "objective" }),
+            json!({ "caps": ["Objective"] }),
+            json!({ "caps": [["objective"]] }),
+            json!({ "caps": vec!["x"; 17] }),
+        ] {
+            assert!(parse_caps(&bad).is_empty(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn statements_stay_inside_the_assignee_and_the_turn() {
+        // 선언은 임대의 원인 글과 같은 것만 — 두 길 모두.
+        assert!(DECLARED_SQL.contains("e.payload->>'causeMessageId' = l.cause_message_id::text"));
+        assert!(DECLARED_SQL.contains("m.meta->>'objectiveCause' = l.cause_message_id::text"));
+        assert!(DECLARED_SQL.contains("where id = $1::uuid and agent_id = $2::uuid"));
+        assert!(!DECLARED_SQL.contains("token"));
+        for s in [STATE_SQL, CLAIM_SQL] {
+            assert!(s.contains("assignee_account_id = $2::uuid"), "{s}");
+        }
+        assert!(STATE_LOCKED_SQL.ends_with("for update of w"));
+        // 회차 올리기는 열린 작업의 회차 칸만 — 상태·닫힘은 건드리지 않는다.
+        assert!(CLAIM_SQL.contains("closed_at is null"));
+        assert!(!CLAIM_SQL.contains("state =") && !CLAIM_SQL.contains("closed_at = "));
+        assert!(LOOP_PRIVILEGES.iter().all(|(_, p)| *p == "SELECT"));
+        assert!(
+            LOOP_ON_PRIVILEGES
+                .iter()
+                .all(|(t, _)| t.starts_with("work.loop_") || *t == "agent_wake")
+        );
+    }
+
+    #[test]
+    fn measure_line_carries_ids_and_branches_only() {
+        let j = judged(NONE, true, Some(Objective::Waiting), true);
+        let n = Noted {
+            step: Step::Recall("silent"),
+            round: Some(Round {
+                round: 2,
+                idle: 1,
+                changed: false,
+            }),
+            posted: Some(true),
+        };
+        let e = event("a", "l", &j, n, true);
+        assert_eq!((e.kind, e.value), (KIND_OBJECTIVE_LOOP, Some(1)));
+        let d = e.detail.unwrap();
+        assert_eq!(d["step"], "recall");
+        assert_eq!(d["why"], "silent");
+        assert_eq!(d["round"], 2);
+        assert_eq!(d["delaySec"], 600);
+        assert_eq!(d["mode"], "on");
+        assert_eq!(d["declared"], "waiting");
+        let w = event(
+            "a",
+            "l",
+            &j,
+            Noted {
+                step: Step::Wait("ask"),
+                round: None,
+                posted: None,
+            },
+            false,
+        );
+        assert_eq!(w.value, Some(0));
+        assert_eq!(w.detail.unwrap()["mode"], "shadow");
+    }
+}

@@ -143,6 +143,12 @@ pub async fn issue(
         return bad_request("body: invalid");
     };
     let passed_work = v.as_ref().and_then(parse_work);
+    // LP2 — 러너가 올린 턴 능력 표지(선택 칸). 발급 줄에만 싣는다 — 목적 루프가 「끝 선언을 아는 러너의 턴인가」를 읽는 데만 쓰고,
+    // 권한 판정에는 닿지 않는다. 모양이 틀리면 빈 목록(발급을 막지 않는다).
+    let caps = v
+        .as_ref()
+        .map(super::objective_loop::parse_caps)
+        .unwrap_or_default();
     let issued = match lease::issue(
         &st.write,
         &agent_id,
@@ -194,14 +200,14 @@ pub async fn issue(
                     json!({
                         "causeMessageId": cause, "operatorId": operator_id, "oldLeaseId": r.old_lease_id,
                         "newLeaseId": i.lease_id, "waitedSec": i.waited_sec,
-                        "sinceLastBeatSec": r.since_last_beat_sec, "via": r.via,
+                        "sinceLastBeatSec": r.since_last_beat_sec, "via": r.via, "caps": caps,
                     }),
                 ),
                 None => audit(
                     "secret.lease.issued",
                     json!({
                         "causeMessageId": cause, "operatorId": operator_id,
-                        "leaseId": i.lease_id, "waitedSec": i.waited_sec,
+                        "leaseId": i.lease_id, "waitedSec": i.waited_sec, "caps": caps,
                     }),
                 ),
             };

@@ -326,7 +326,7 @@ fn mode() -> Mode {
 /// 닫았을 것 — 무엇 때문에(`by`), 어느 상태로(`state`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Close {
-    /// `report` | `fail` | `canceled` | `answered`.
+    /// `report` | `fail` | `canceled` | `answered` | `declared`(목적 루프가 켜졌을 때의 `done` 선언).
     pub by: &'static str,
     /// `work.state` 의 끝난 값.
     pub state: &'static str,
@@ -380,6 +380,10 @@ pub struct Judged {
     pub closed: bool,
     /// 닫을 판정인데 닫지 않은 까닭([`Mode::On`] 에서만).
     pub skip: Option<Skip>,
+    /// 이 턴의 끝 선언(LP2) — 목적 루프가 꺼져 있으면 읽지 않는다(`None`). 그 턴의 임대와 대조된 선언만이다.
+    pub declared: Option<super::mcp::objective::Objective>,
+    /// 끝 선언을 아는 러너의 턴인가(LP2) — 루프에서 빼는 데만 쓴다. 루프가 꺼져 있으면 `false`.
+    pub capable: bool,
 }
 
 /// 사건 payload — id·판정·사실뿐이다(본문은 싣지 않는다).
@@ -400,6 +404,7 @@ pub fn payload(lease_id: &str, j: &Judged) -> Value {
         "overlap": j.overlap,
         "closed": j.closed,
         "closeSkipped": j.skip.map(Skip::as_str),
+        "declared": j.declared.map(super::mcp::objective::Objective::as_str),
     })
 }
 
@@ -466,10 +471,14 @@ pub fn turn_ended(lease_id: &str, agent_id: &str) {
         let Ok(_one) = GATE.acquire().await else {
             return;
         };
-        match judge_with(pool, &lease, &agent, mode()).await {
+        let looping = super::objective_loop::switch();
+        match judge_as(pool, &lease, &agent, mode(), looping).await {
             Ok(Some(j)) => {
                 // DA — 말없이 끝난 담당을 다시 부른다(스위치 `HARKROOM_DELEGATION_RECALL`, 꺼져 있으면 아무것도 하지 않는다).
                 super::delegation_recall::after_judged(&agent, &j).await;
+                // LP2 — 목적 루프: 기다릴 근거가 없으면 목적을 다시 넣어 다시 부른다(스위치 `HARKROOM_OBJECTIVE_LOOP`, 기본 꺼짐).
+                // DA 뒤에 돈다 — DA 가 예약을 걸었으면 그것이 기다림 근거다.
+                super::objective_loop::after_judged(&agent, &lease, &j).await;
                 // LP0 — 「루프였다면」 무엇을 했을지와 보통 글만으로 닫힌 수를 측정에 적는다(기록만).
                 super::loop_shadow::after_judged(&agent, &lease, &j).await;
                 super::measure::record(super::measure::Event {
@@ -564,6 +573,25 @@ pub async fn judge_with(
     agent_id: &str,
     mode: Mode,
 ) -> sqlx::Result<Option<Judged>> {
+    judge_as(
+        pool,
+        lease_id,
+        agent_id,
+        mode,
+        super::objective_loop::Switch::Off,
+    )
+    .await
+}
+
+/// [`judge_with`] 에 목적 루프 스위치를 더한 것(LP2). 루프가 꺼져 있지 않으면 그 턴의 끝 선언과 러너 표지를 읽어 판정에 싣고,
+/// `on` 이면 닫기 규칙이 바뀐다([`super::objective_loop::close_for`]) — 보통 글만으로는 닫지 않고 `done` 선언으로 닫는다.
+pub async fn judge_as(
+    pool: &PgPool,
+    lease_id: &str,
+    agent_id: &str,
+    mode: Mode,
+    looping: super::objective_loop::Switch,
+) -> sqlx::Result<Option<Judged>> {
     let row: Option<FactsRow> = sqlx::query_as(FACTS_SQL)
         .bind(lease_id)
         .bind(agent_id)
@@ -591,8 +619,12 @@ pub async fn judge_with(
         .fetch_optional(pool)
         .await?;
     let target = found.map(|(work_id, root, via)| Target { work_id, root, via });
+    let (declared, capable) = match (looping, &target) {
+        (super::objective_loop::Switch::Off, _) | (_, None) => (None, false),
+        _ => super::objective_loop::declared(pool, lease_id, agent_id).await?,
+    };
     let close = match &target {
-        Some(t) if t.root => would_close(facts, verdict),
+        Some(t) if t.root => super::objective_loop::close_for(looping, facts, verdict, declared),
         _ => None,
     };
     let skip = match (mode, &target, close) {
@@ -612,6 +644,8 @@ pub async fn judge_with(
         overlap,
         closed: mode == Mode::On && close.is_some() && skip.is_none(),
         skip,
+        declared,
+        capable,
     };
     if let Some(t) = &judged.target {
         let p = payload(lease_id, &judged);
@@ -814,6 +848,8 @@ mod tests {
             overlap: false,
             closed: false,
             skip: None,
+            declared: None,
+            capable: false,
         };
         let p = payload("l", &j);
         assert_eq!(
@@ -823,7 +859,7 @@ mod tests {
                 "facts": { "report": true, "fail": false, "openAsk": false, "wake": false,
                            "subDelegation": false, "posted": true, "canceled": false },
                 "root": true, "via": "routed", "wouldClose": "done", "closeBy": "report",
-                "overlap": false, "closed": false, "closeSkipped": null,
+                "overlap": false, "closed": false, "closeSkipped": null, "declared": null,
             })
         );
         j.overlap = true;
