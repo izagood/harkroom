@@ -1,11 +1,14 @@
 //! 목적 루프 본체(`core::objective_loop`, LP2)를 실제 Postgres 로 본다 — 끝 선언이 그 턴의 것일 때만 읽히는지, 보통 글로는 닫지 않고
 //! 다시 부르는지(대기 줄 + 예약 행, inbox 는 쓰지 않는다), 회차 칸이 오르고 상한·사람 글에 따라 움직이는지, `shadow` 는 아무것도 적지
-//! 않는지. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
+//! 않는지. 헛돎 멈춤(LP3) — 진전 없는 회차 3번 뒤 사람 앞 카드가 서고, 그 답이 작업을 닫거나 회차를 처음으로 돌리는지도 본다.
+//! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
+use harkroom_server::core::ask::answer_with_option;
 use harkroom_server::core::mcp::objective::{Objective, declare};
 use harkroom_server::core::msg_post::PostState;
 use harkroom_server::core::objective_loop::{
-    LOOP_ON_PRIVILEGES, LOOP_PRIVILEGES, ROUND_MAX, Step, Switch, peek, run,
+    LOOP_ON_PRIVILEGES, LOOP_PRIVILEGES, ROUND_MAX, Step, Switch, peek, run, run_with,
 };
+use harkroom_server::core::objective_stall::{OPTION_CLOSE, OPTION_CONTINUE, STALL_PRIVILEGES};
 use harkroom_server::core::turn_end_judge::{Judged, Mode, judge_as};
 use harkroom_server::core::turn_lease::{Issue, end, issue};
 use harkroom_server::core::work_route::route_with;
@@ -153,7 +156,7 @@ async fn loop_recalls_until_the_turn_declares_and_reads_only_that_turns_declarat
         return;
     };
     let admin = PgPool::connect(&url).await.unwrap();
-    let needed = [LOOP_PRIVILEGES, LOOP_ON_PRIVILEGES].concat();
+    let needed = [LOOP_PRIVILEGES, LOOP_ON_PRIVILEGES, STALL_PRIVILEGES].concat();
     let missing = harkroom_server::write::missing_in(&admin, &needed, &[])
         .await
         .unwrap();
@@ -256,6 +259,18 @@ async fn loop_recalls_until_the_turn_declares_and_reads_only_that_turns_declarat
     .unwrap();
     assert_eq!((author.as_str(), round), (e.agent.as_str(), 1));
     assert!((60.0..=121.0).contains(&delay), "{delay}");
+    // 다시 부른 줄에는 원인 사슬이 없다 — 대기 줄에 사람(principal)이, 예약 행에 위임장이 실리지 않는다.
+    assert_eq!(
+        count(
+            &admin,
+            "select count(*) from agent_wake k join message m on m.id = k.message_id \
+              where m.thread_root_id = $1::uuid and m.meta->'wake' ? 'loop' \
+                and m.principal_account_id is null and m.mandate_id is null and k.mandate_id is null",
+            &[&t.cause],
+        )
+        .await,
+        1
+    );
     // 걸린 예약이 있는 동안에는 또 부르지 않는다(같은 턴 끝을 두 번 봐도).
     let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
         .await
@@ -408,4 +423,184 @@ async fn loop_recalls_until_the_turn_declares_and_reads_only_that_turns_declarat
         .unwrap()
         .unwrap();
     assert_eq!(n.step, Step::Close("report"));
+
+    // ⑨ 헛돎 멈춤 — 진전 없는 회차가 3번 이어지면 다시 부르지 않고, 담당 이름으로 사람 앞 카드 한 장을 세운다.
+    const FIRE: &str =
+        "update agent_wake set fired_at = now() where account_id = $1::uuid and fired_at is null";
+    const CARDS: &str =
+        "select count(*) from message where thread_root_id = $1::uuid and meta ? 'loopStall'";
+    let t = e.turn(true).await;
+    e.says(&t, "{}").await;
+    let j = e.finish(&t, Switch::On).await;
+    for want in [(1, 0), (2, 1), (3, 2)] {
+        let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(n.round.map(|r| (r.round, r.idle)), Some(want));
+        exec(&admin, FIRE, &[&e.agent]).await;
+    }
+    let inbox_agent = "select count(*) from inbox where account_id = $1::uuid";
+    let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((n.step, n.posted), (Step::Stall("card"), Some(true)));
+    // 회차는 그대로(부르지 않았다), 진전 없는 회차만 3. 상태 칸도 그대로다. 예약은 서지 않는다.
+    assert_eq!(e.work(&t.work).await, ("open".into(), false, 3, 3));
+    assert_eq!(e.loop_wakes(&t).await, 0);
+    assert_eq!(count(&admin, CARDS, &[&t.cause]).await, 1);
+    let (card, author, to, marked, clean): (String, String, String, String, bool) = sqlx::query_as(
+        "select id::text, author_id::text, meta->'ask'->'to'->>'kind', meta->'loopStall'->>'workId', \
+                principal_account_id is null and mandate_id is null and meta->'ask'->>'answeredWith' is null \
+           from message where thread_root_id = $1::uuid and meta ? 'loopStall'",
+    )
+    .bind(&t.cause)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        (author.as_str(), to.as_str(), marked.as_str(), clean),
+        (e.agent.as_str(), "human", t.work.as_str(), true)
+    );
+    assert_eq!(
+        count(
+            &admin,
+            "select count(*) from work_event where work_id = $1::uuid and kind = 'loop.stalled' \
+                and payload->>'card' = 'true' and actor_account_id is null",
+            &[&t.work],
+        )
+        .await,
+        1
+    );
+    // 에이전트는 이 카드에 답할 수 없다(사람 앞 카드). 남의 작업 id 를 표지에 넣어도 닿지 않는다(작성자·스레드로 묶인다).
+    let mut conn = admin.acquire().await.unwrap();
+    assert!(
+        !answer_with_option(&admin, &mut conn, &card, &e.agent, OPTION_CLOSE)
+            .await
+            .unwrap()
+    );
+    assert!(!e.work(&t.work).await.1);
+    // 사람이 [계속] → 회차 칸이 처음으로 돌아가고, 담당이 보통 카드처럼 깬다. 작업은 열려 있다.
+    let before = count(&admin, inbox_agent, &[&e.agent]).await;
+    assert!(
+        answer_with_option(&admin, &mut conn, &card, &e.human, OPTION_CONTINUE)
+            .await
+            .unwrap()
+    );
+    assert_eq!(e.work(&t.work).await, ("open".into(), false, 0, 0));
+    assert_eq!(count(&admin, inbox_agent, &[&e.agent]).await, before + 1);
+    assert_eq!(
+        count(
+            &admin,
+            "select count(*) from work_event where work_id = $1::uuid and kind = 'loop.resumed' \
+                and actor_account_id = $2::uuid and payload->>'by' = 'continue'",
+            &[&t.work, &e.human],
+        )
+        .await,
+        1
+    );
+    // 다음 턴 끝은 회차 1 부터 다시 부른다.
+    let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n.round.map(|r| (r.round, r.idle)), Some((1, 0)));
+    exec(&admin, FIRE, &[&e.agent]).await;
+
+    // ⑩ 다시 멈춘 뒤 사람이 [목적 닫기] → 뿌리 작업이 `canceled` 로 닫히고, 담당은 깨우지 않는다.
+    for _ in 0..2 {
+        run(&admin, Some(&st), &e.agent, &t.lease, &j)
+            .await
+            .unwrap()
+            .unwrap();
+        exec(&admin, FIRE, &[&e.agent]).await;
+    }
+    let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n.step, Step::Stall("card"));
+    let card2: String = sqlx::query_scalar(
+        "select id::text from message where thread_root_id = $1::uuid and meta ? 'loopStall' \
+            and meta->'ask'->>'answeredWith' is null",
+    )
+    .bind(&t.cause)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    // 표지가 남의 작업을 가리키는 카드는 그 작업에 닿지 않는다 — 다른 스레드의 열린 작업 id 로 바꿔 답해 본다.
+    let elsewhere = e.turn(true).await;
+    sqlx::query("update message set meta = jsonb_set(meta, '{loopStall,workId}', to_jsonb($2::text)) where id = $1::uuid")
+        .bind(&card2)
+        .bind(&elsewhere.work)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let before = count(&admin, inbox_agent, &[&e.agent]).await;
+    assert!(
+        answer_with_option(&admin, &mut conn, &card2, &e.human, OPTION_CLOSE)
+            .await
+            .unwrap()
+    );
+    assert!(!e.work(&elsewhere.work).await.1);
+    assert!(!e.work(&t.work).await.1);
+    assert_eq!(count(&admin, inbox_agent, &[&e.agent]).await, before);
+    // 제 작업을 가리키는 카드의 [목적 닫기] 는 닫는다.
+    sqlx::query(
+        "update message set meta = jsonb_set(meta #- '{ask,answeredWith}', '{loopStall,workId}', to_jsonb($2::text)) \
+          where id = $1::uuid",
+    )
+    .bind(&card2)
+    .bind(&t.work)
+    .execute(&admin)
+    .await
+    .unwrap();
+    assert!(
+        answer_with_option(&admin, &mut conn, &card2, &e.human, OPTION_CLOSE)
+            .await
+            .unwrap()
+    );
+    let w = e.work(&t.work).await;
+    assert_eq!((w.0.as_str(), w.1), ("canceled", true));
+    assert_eq!(count(&admin, inbox_agent, &[&e.agent]).await, before);
+    assert_eq!(
+        count(
+            &admin,
+            "select count(*) from work_event where work_id = $1::uuid and kind = 'state' \
+                and actor_account_id = $2::uuid and payload->>'by' = 'stall_card' and payload->>'to' = 'canceled'",
+            &[&t.work, &e.human],
+        )
+        .await,
+        1
+    );
+    // 닫힌 작업은 루프에 다시 들어오지 않는다.
+    assert!(
+        run(&admin, Some(&st), &e.agent, &t.lease, &j)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // ⑪ 멈춤이 꺼져 있으면(권한 없음) 진전이 없어도 회차 상한까지 그대로 다시 부른다 — 카드는 서지 않는다.
+    let t = e.turn(true).await;
+    e.says(&t, "{}").await;
+    let j = e.finish(&t, Switch::On).await;
+    for want in [(1, 0), (2, 1), (3, 2), (4, 3)] {
+        let n = run_with(&admin, Some(&st), false, &e.agent, &t.lease, &j)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(n.round.map(|r| (r.round, r.idle)), Some(want));
+        exec(&admin, FIRE, &[&e.agent]).await;
+    }
+    assert_eq!(count(&admin, CARDS, &[&t.cause]).await, 0);
+    // 읽기만(shadow)이면 「멈췄을 것」만 돌려주고 아무것도 적지 않는다.
+    let n = run(&admin, None, &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((n.step, n.posted), (Step::Stall("card"), None));
+    assert_eq!(e.work(&t.work).await, ("open".into(), false, 4, 3));
+    assert_eq!(count(&admin, CARDS, &[&t.cause]).await, 0);
 }

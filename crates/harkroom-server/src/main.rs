@@ -5984,15 +5984,31 @@ async fn enable_objective_loop(pool: &sqlx::PgPool) {
             Err(_) => eprintln!("front: objective loop stays shadow — privilege check failed"),
         }
     }
+    // LP3 헛돎 멈춤 — `on` 이고 멈춤 권한(작업 닫기·사건·카드 푸시·카드 답)이 있을 때만. 없으면 회차 상한까지 그대로 돈다.
+    let mut stall = false;
+    if post.is_some() {
+        let needed = [
+            harkroom_server::core::objective_stall::STALL_PRIVILEGES,
+            harkroom_server::core::permission_card::LINK_PUSH_PRIVILEGES,
+            harkroom_server::core::ask::ASK_PRIVILEGES,
+        ]
+        .concat();
+        match write::missing_in(pool, &needed, &[]).await {
+            Ok(m) if m.is_empty() => stall = true,
+            Ok(m) => eprintln!("front: objective loop stall stop off — missing privileges {m:?}"),
+            Err(_) => eprintln!("front: objective loop stall stop off — privilege check failed"),
+        }
+    }
     eprintln!(
-        "front: objective loop on ({})",
+        "front: objective loop on ({}{})",
         if post.is_some() {
             "recalling"
         } else {
             "shadow"
-        }
+        },
+        if stall { ", stall stop" } else { "" }
     );
-    ol::enable(pool.clone(), post);
+    ol::enable(pool.clone(), post, stall);
 }
 
 /// DA 위임 다시 부르기 — 스위치(`HARKROOM_DELEGATION_RECALL`, 기본 off)와 권한이 맞을 때만 켠다. 턴 끝 판정이 켜진 뒤에 부른다.
