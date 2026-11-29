@@ -16,13 +16,17 @@
 //!   권한(머지 등)을 물려받지 않는다. 에이전트가 건 `turn.wake` 가 있으면 그것이 먼저다(걸린 예약 = 기다림).
 //! - 회차: 사람의 새 글 없이 [`ROUND_MAX`] 번까지. 사람이 그 스레드에 글을 쓰면 1 부터 다시 센다. 간격은 진전 없는 회차 수에 따라
 //!   2 → 10 → 30 → 60분, 진전(상태 지문이 바뀜·사람 글)이 있으면 2분으로 돌아간다. 글만 쓴 것은 진전이 아니다.
-//! - 여기서 하지 않는 것: 헛돎 멈춤과 사람 카드, 화면 표시, 옛 장치(위임 다시 부르기 등) 걷기.
+//! - 헛돎 멈춤(LP3, [`super::objective_stall`]): 진전 없는 회차가 [`STALL_IDLE`] 번 이어지면 다시 부르지 않는다. 뿌리 작업이면 담당
+//!   이름으로 사람 앞 카드 한 장([계속]/[목적 닫기])을 세우고 — 열린 카드가 기다릴 근거가 되어 루프가 쉰다 — 위임받은 작업이면 카드
+//!   없이 멈춘다(위임은 기한이 닫고 위임자를 깨운다). 작업의 상태 칸은 고치지 않는다(지문에 들어 있어 고치면 진전으로 읽힌다).
+//! - 여기서 하지 않는 것: 화면 표시, 옛 장치(위임 다시 부르기 등) 걷기.
 use super::loop_shadow::{Holds, holds};
 use super::mcp::objective::Objective;
 use super::measure;
 use super::msg_post::{
     Origin, Outcome, PostBody, PostState, channel_is_dm, iso_ms, now_ms, post_in_tx,
 };
+use super::objective_stall::{self as stall, STALL_IDLE};
 use super::turn_end_judge::{Close, Judged, Skip, would_close};
 use super::work_shadow::{Facts, Verdict};
 use crate::core::audience::audience_for;
@@ -170,6 +174,8 @@ pub enum Step {
     Skip(&'static str),
     /// 다시 부른다 — 어떻게 끝난 턴인가(`answered`·`silent`·`unreported`).
     Recall(&'static str),
+    /// 헛돌아 멈춘다 — `card`(뿌리 작업, 사람 카드)·`delegated`(위임받은 작업, 카드 없음).
+    Stall(&'static str),
 }
 
 impl Step {
@@ -179,12 +185,13 @@ impl Step {
             Step::Wait(_) => "wait",
             Step::Skip(_) => "skip",
             Step::Recall(_) => "recall",
+            Step::Stall(_) => "stall",
         }
     }
 
     pub fn why(self) -> &'static str {
         match self {
-            Step::Close(w) | Step::Wait(w) | Step::Skip(w) | Step::Recall(w) => w,
+            Step::Close(w) | Step::Wait(w) | Step::Skip(w) | Step::Recall(w) | Step::Stall(w) => w,
         }
     }
 }
@@ -278,6 +285,16 @@ pub fn next_round(
     })
 }
 
+/// 이 회차에서 멈출 것인가(순수) — 진전 없는 회차가 [`STALL_IDLE`] 번 이어졌다.
+pub fn stalled(r: Round) -> bool {
+    r.idle >= STALL_IDLE
+}
+
+/// 멈춤의 갈래 — 뿌리 작업이면 사람 카드, 위임받은 작업이면 카드 없이.
+pub fn stall_step(root: bool) -> Step {
+    Step::Stall(if root { "card" } else { "delegated" })
+}
+
 macro_rules! state_sql {
     () => {
         "select w.closed_at is not null, w.loop_round, w.loop_idle, w.loop_mark, \
@@ -311,6 +328,14 @@ pub const STATE_LOCKED_SQL: &str = concat!(state_sql!(), " for update of w");
 /// 회차 올리기 — `$1` 작업, `$2` 담당, `$3` 회차, `$4` 진전 없는 회차 수, `$5` 지문. 열린 작업만 닿는다. 상태 칸은 고치지 않는다.
 pub const CLAIM_SQL: &str = "update work set loop_round = $3, loop_idle = $4, loop_mark = $5, loop_recalled_at = now() \
     where id = $1::uuid and assignee_account_id = $2::uuid and closed_at is null";
+
+/// 멈춤 적기 — `$1` 작업, `$2` 담당, `$3` 진전 없는 회차 수, `$4` 지문. 회차·마지막으로 부른 때·상태는 그대로 둔다(부르지 않았다).
+pub const STALL_SQL: &str = "update work set loop_idle = $3, loop_mark = $4 \
+    where id = $1::uuid and assignee_account_id = $2::uuid and closed_at is null";
+
+/// 멈춤 카드를 알릴 사람 — `$1` 작업. 그 작업의 원인 사람(`cause_account_id`)이 사람 계정일 때만 한 줄.
+pub const STALL_PUSH_TO_SQL: &str = "select a.id::text from work w join account a on a.id = w.cause_account_id \
+    where w.id = $1::uuid and a.kind = 'human'";
 
 /// 예약 행 — `$1` 담당, `$2` 채널, `$3` 대기 줄, `$4` 깨울 시각(대기 줄 meta 의 `wakeAt` 과 같은 값).
 pub const WAKE_SQL: &str = "insert into agent_wake (account_id, channel_id, message_id, wake_at) \
@@ -392,20 +417,25 @@ pub fn title_for_line(title: &str) -> String {
         .collect()
 }
 
-/// 대기 줄 본문 — 목적 글 링크·제목·회차·지난 회차 뒤 바뀐 것·끝내는 법. 멘션은 풀리지 않는다(`no_mentions`).
-pub fn recall_body(s: &State, r: Round) -> String {
+/// 목적을 가리키는 글자 — 목적 글 링크(없으면 고정 문구)와 제목.
+pub fn goal_text(s: &State) -> String {
     let goal = match &s.source_message_id {
         Some(id) => format!("harkroom://message/{id}"),
         None => "이 스레드에서 맡은 일".to_owned(),
     };
     let title = title_for_line(&s.title);
-    let title = if title.is_empty() {
-        String::new()
+    if title.is_empty() {
+        goal
     } else {
-        format!(" 「{title}」")
-    };
+        format!("{goal} 「{title}」")
+    }
+}
+
+/// 대기 줄 본문 — 목적 글 링크·제목·회차·지난 회차 뒤 바뀐 것·끝내는 법. 멘션은 풀리지 않는다(`no_mentions`).
+pub fn recall_body(s: &State, r: Round) -> String {
+    let goal = goal_text(s);
     format!(
-        "서버가 목적을 다시 알림(회차 {}/{ROUND_MAX}) — 목적: {goal}{title} · 지난 회차 뒤 바뀐 것 {} · \
+        "서버가 목적을 다시 알림(회차 {}/{ROUND_MAX}) — 목적: {goal} · 지난 회차 뒤 바뀐 것 {} · \
          끝났으면 message.report 나 objective \"done\", 기다리는 중이면 turn.wake·message.ask·objective \"waiting\", \
          막혔으면 message.fail 로 남긴다",
         r.round,
@@ -432,13 +462,15 @@ struct Config {
     pool: PgPool,
     /// `on` 일 때만 — 대기 줄을 올릴 글 쓰기 상태.
     post: Option<PostState>,
+    /// 헛돎 멈춤을 하는가(`on` 이고 멈춤 권한이 있을 때). 아니면 회차 상한까지 그대로 돈다.
+    stall: bool,
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
 
-/// 켠다(프로세스에 한 번). `post` 가 있으면 `on`, 없으면 `shadow`.
-pub fn enable(pool: PgPool, post: Option<PostState>) {
-    let _ = CONFIG.set(Config { pool, post });
+/// 켠다(프로세스에 한 번). `post` 가 있으면 `on`, 없으면 `shadow`. `stall` 은 `on` 에서 헛돎 멈춤을 하는가.
+pub fn enable(pool: PgPool, post: Option<PostState>, stall: bool) {
+    let _ = CONFIG.set(Config { pool, post, stall });
 }
 
 /// 지금 도는 스위치 — 켜지 않았으면 `Off`. 턴 끝 판정이 닫기 규칙을 고를 때 읽는다.
@@ -466,11 +498,13 @@ pub async fn peek(pool: &PgPool, work_id: &str, agent_id: &str) -> sqlx::Result<
 
 /// 잠금 아래 다시 읽고, 부를 것이면 회차 칸을 올리고 `loop.recalled` 사건을 남긴다. 서버가 둘이어도 한 번의 턴 끝에 한 번만 오른다
 /// (늦은 쪽은 앞 쪽이 건 예약을 보고 물러난다 — 예약 줄은 이 트랜잭션 뒤에 서므로 그 틈의 겹침은 대기 줄 두 개로 남을 수 있다).
+/// `stall` 이 `Some(뿌리인가)` 이고 멈출 회차면([`stalled`]) 회차를 올리지 않고 멈춤만 적는다(`loop.stalled`) — `Err(Step::Stall(_))`.
 pub async fn claim(
     pool: &PgPool,
     work_id: &str,
     agent_id: &str,
     lease_id: &str,
+    stall: Option<bool>,
 ) -> sqlx::Result<Option<(State, Result<Round, Step>)>> {
     let mut tx = pool.begin().await?;
     let row: Option<StateRow> = sqlx::query_as(STATE_LOCKED_SQL)
@@ -482,6 +516,29 @@ pub async fn claim(
         return Ok(None);
     };
     let planned = plan(&s);
+    if let (Ok(r), Some(root)) = (planned, stall)
+        && stalled(r)
+    {
+        let done = sqlx::query(STALL_SQL)
+            .bind(work_id)
+            .bind(agent_id)
+            .bind(r.idle)
+            .bind(&s.mark)
+            .execute(&mut *tx)
+            .await?;
+        if done.rows_affected() == 0 {
+            return Ok(Some((s, Err(Step::Skip("closed")))));
+        }
+        let p = json!({ "round": s.round, "idle": r.idle, "card": root, "leaseId": lease_id });
+        sqlx::query("insert into work_event (work_id, kind, actor_account_id, payload) values ($1::uuid, $2, null::uuid, $3::jsonb)")
+            .bind(work_id)
+            .bind(stall::EVENT_STALLED)
+            .bind(p.to_string())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        return Ok(Some((s, Err(stall_step(root)))));
+    }
     if let Ok(r) = planned {
         let done = sqlx::query(CLAIM_SQL)
             .bind(work_id)
@@ -567,12 +624,71 @@ pub async fn schedule(
     Ok(true)
 }
 
+/// 멈춤 카드 — 담당 이름으로 그 스레드에 사람 앞 카드 한 장. 카드가 섰으면 `true`. 원인 사람이 이 글로 알림을 받지 않았으면
+/// 카드 푸시를 넣는다(보통 카드와 같은 문장). 원인 사슬은 없다 — 카드의 답이 사람의 행동이다.
+pub async fn post_card(
+    st: &PostState,
+    thread: &str,
+    agent: &str,
+    work_id: &str,
+    s: &State,
+    idle: i32,
+) -> sqlx::Result<bool> {
+    let audience = audience_for(&st.write, &s.channel_id).await?.to_json();
+    let is_dm = channel_is_dm(&st.write, &s.channel_id).await?;
+    let input = PostBody {
+        body: stall::card_body(&goal_text(s), idle),
+        attachment_ids: Vec::new(),
+        thread_root: Some(thread.to_owned()),
+        also_in_channel: false,
+    };
+    let origin = Origin {
+        meta: stall::card_meta(work_id, s.round, idle),
+        server_notice: true,
+        no_mentions: true,
+        ..Origin::default()
+    };
+    let posted = post_in_tx(
+        st,
+        &s.channel_id,
+        agent,
+        true,
+        &input,
+        None,
+        &audience,
+        is_dm,
+        &origin,
+    )
+    .await?;
+    let Outcome::Posted { row, notified, .. } = posted else {
+        return Ok(false);
+    };
+    let Some(message) = serde_json::from_str::<Value>(&row)
+        .ok()
+        .and_then(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
+    else {
+        return Ok(false);
+    };
+    let to: Option<String> = sqlx::query_scalar(STALL_PUSH_TO_SQL)
+        .bind(work_id)
+        .fetch_optional(&st.write)
+        .await?;
+    if let Some(to) = to.filter(|t| !notified.iter().any(|n| n == t)) {
+        sqlx::query(super::permission_card::enqueue_ask_push_sql())
+            .bind(&to)
+            .bind(&message)
+            .execute(&st.write)
+            .await?;
+    }
+    Ok(true)
+}
+
 /// 한 건의 결과 — 측정에 적는 것.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Noted {
     pub step: Step,
     pub round: Option<Round>,
-    /// `on` 에서 대기 줄이 올라갔는가.
+    /// `on` 에서 대기 줄(멈춤이면 카드)이 올라갔는가.
     pub posted: Option<bool>,
 }
 
@@ -596,11 +712,24 @@ pub fn event(agent_id: &str, lease_id: &str, j: &Judged, n: Noted, on: bool) -> 
     }
 }
 
-/// 판정 한 건을 루프로 돌린다 — `post` 가 있으면 실제로 다시 부르고, 없으면 읽기만 한다. 작업이 없거나 이 턴보다 먼저 닫혀 있던
-/// 작업이면 `None`.
+/// 판정 한 건을 루프로 돌린다 — `post` 가 있으면 실제로 다시 부르고(헛돎 멈춤 포함), 없으면 읽기만 한다. 작업이 없거나 이 턴보다
+/// 먼저 닫혀 있던 작업이면 `None`.
 pub async fn run(
     pool: &PgPool,
     post: Option<&PostState>,
+    agent_id: &str,
+    lease_id: &str,
+    j: &Judged,
+) -> sqlx::Result<Option<Noted>> {
+    run_with(pool, post, true, agent_id, lease_id, j).await
+}
+
+/// [`run`] 에 헛돎 멈춤을 하는가(`stall`)를 더한 것 — `false` 면 `on` 에서도 멈추지 않고 회차 상한까지 다시 부른다.
+/// 읽기만 할 때(`post` 없음)는 `stall` 과 상관없이 「멈췄을 것」을 돌려준다.
+pub async fn run_with(
+    pool: &PgPool,
+    post: Option<&PostState>,
+    stall: bool,
     agent_id: &str,
     lease_id: &str,
     j: &Judged,
@@ -628,13 +757,34 @@ pub async fn run(
     let Some(st) = post else {
         return match peek(pool, &t.work_id, agent_id).await? {
             Some(s) => match plan(&s) {
+                Ok(r) if stalled(r) => noted(stall_step(t.root), Some(r), None),
                 Ok(r) => noted(step, Some(r), None),
                 Err(other) => noted(other, None, None),
             },
             None => Ok(None),
         };
     };
-    match claim(&st.write, &t.work_id, agent_id, lease_id).await? {
+    match claim(
+        &st.write,
+        &t.work_id,
+        agent_id,
+        lease_id,
+        stall.then_some(t.root),
+    )
+    .await?
+    {
+        Some((s, Err(Step::Stall("card")))) => {
+            let idle = s.idle.saturating_add(1);
+            let posted =
+                match post_card(st, &j.thread_root_id, agent_id, &t.work_id, &s, idle).await {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("objective loop: stall card failed ({})", kind_of(&e));
+                        false
+                    }
+                };
+            noted(Step::Stall("card"), None, Some(posted))
+        }
         Some((s, Ok(r))) => {
             let posted = match schedule(st, &j.thread_root_id, agent_id, &t.work_id, &s, r).await {
                 Ok(p) => p,
@@ -653,7 +803,16 @@ pub async fn run(
 /// 턴 끝 판정이 판정을 적은 뒤 부른다. 꺼져 있으면 아무것도 하지 않는다. 실패는 로그 한 줄(오류 갈래만)로 삼킨다.
 pub async fn after_judged(agent_id: &str, lease_id: &str, j: &Judged) {
     let Some(cfg) = CONFIG.get() else { return };
-    match run(&cfg.pool, cfg.post.as_ref(), agent_id, lease_id, j).await {
+    match run_with(
+        &cfg.pool,
+        cfg.post.as_ref(),
+        cfg.stall,
+        agent_id,
+        lease_id,
+        j,
+    )
+    .await
+    {
         Ok(Some(n)) => measure::record(event(agent_id, lease_id, j, n, cfg.post.is_some())),
         Ok(None) => {}
         Err(e) => eprintln!("objective loop: skipped ({})", kind_of(&e)),
@@ -906,6 +1065,40 @@ mod tests {
                 changed: true
             })
         );
+    }
+
+    #[test]
+    fn stalls_after_three_idle_rounds_and_not_before() {
+        // 첫 턴 끝 → 회차 1(진전). 그 뒤 진전 없는 턴 끝이 이어진다.
+        let mut r = next_round(0, 0, None, "a", false).unwrap();
+        assert!(!stalled(r));
+        for idle in [1, 2] {
+            r = next_round(r.round, r.idle, Some("a"), "a", false).unwrap();
+            assert_eq!(r.idle, idle);
+            assert!(!stalled(r));
+        }
+        let third = next_round(r.round, r.idle, Some("a"), "a", false).unwrap();
+        assert_eq!((third.idle, STALL_IDLE), (3, 3));
+        assert!(stalled(third));
+        // 진전(지문이 바뀜)·사람 글이면 멈추지 않는다.
+        assert!(!stalled(
+            next_round(r.round, r.idle, Some("a"), "b", false).unwrap()
+        ));
+        assert!(!stalled(
+            next_round(r.round, 9, Some("a"), "a", true).unwrap()
+        ));
+        assert_eq!(stall_step(true), Step::Stall("card"));
+        assert_eq!(stall_step(false), Step::Stall("delegated"));
+        assert_eq!(
+            (stall_step(true).name(), stall_step(true).why()),
+            ("stall", "card")
+        );
+        // 멈춤은 열린 내 작업의 진전 칸·지문만 — 회차·부른 때·상태·닫힘은 그대로.
+        assert!(STALL_SQL.contains("assignee_account_id = $2::uuid and closed_at is null"));
+        for col in ["loop_round", "loop_recalled_at", "state =", "closed_at ="] {
+            assert!(!STALL_SQL.contains(col), "{col}");
+        }
+        assert!(STALL_PUSH_TO_SQL.contains("a.kind = 'human'"));
     }
 
     fn st() -> State {

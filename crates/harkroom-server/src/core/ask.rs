@@ -272,24 +272,24 @@ async fn answer_ask_row(
                 '{ask,answeredBy}', to_jsonb($3::text)), '{ask,answeredAt}', to_jsonb(now())) \
           where id = $1::uuid and deleted_at is null and meta->'ask'->>'answeredWith' is null \
             and meta->'ask'->>'closedReason' is distinct from 'superseded' \
-          returning author_id::text";
+          returning author_id::text, meta->'loopStall'->>'workId'";
     const ANSWERED_TEXT: &str = "update message set meta = jsonb_set(jsonb_set(jsonb_set(jsonb_set(meta::jsonb, '{ask,answeredWith}', to_jsonb($2::text)), \
                 '{ask,answeredBy}', to_jsonb($3::text)), '{ask,answeredAt}', to_jsonb(now())), '{ask,answeredText}', to_jsonb($4::text)) \
           where id = $1::uuid and deleted_at is null and meta->'ask'->>'answeredWith' is null \
             and meta->'ask'->>'closedReason' is distinct from 'superseded' \
-          returning author_id::text";
+          returning author_id::text, meta->'loopStall'->>'workId'";
     // 묶음 「추천대로 일괄」의 답 — 사람이 그 줄을 골라 누르지 않았다는 표지(TS `answeredVia`, security F1). 직접 쓴 답과는 겹치지 않는다.
     const ANSWERED_VIA: &str = "update message set meta = jsonb_set(jsonb_set(jsonb_set(jsonb_set(meta::jsonb, '{ask,answeredWith}', to_jsonb($2::text)), \
                 '{ask,answeredBy}', to_jsonb($3::text)), '{ask,answeredAt}', to_jsonb(now())), '{ask,answeredVia}', to_jsonb($4::text)) \
           where id = $1::uuid and deleted_at is null and meta->'ask'->>'answeredWith' is null \
             and meta->'ask'->>'closedReason' is distinct from 'superseded' \
-          returning author_id::text";
+          returning author_id::text, meta->'loopStall'->>'workId'";
     let sql = match (text, answered_via) {
         (Some(_), _) => ANSWERED_TEXT,
         (None, Some(_)) => ANSWERED_VIA,
         (None, None) => ANSWERED,
     };
-    let mut q = sqlx::query_scalar::<_, Option<String>>(sql)
+    let mut q = sqlx::query_as::<_, (Option<String>, Option<String>)>(sql)
         .bind(id)
         .bind(option)
         .bind(actor);
@@ -298,8 +298,13 @@ async fn answer_ask_row(
     } else if let Some(v) = answered_via {
         q = q.bind(v);
     }
-    let Some(author) = q.fetch_optional(&mut *conn).await? else {
+    let Some((author, stall_work)) = q.fetch_optional(&mut *conn).await? else {
         return Ok(None);
+    };
+    // 목적 루프의 멈춤 카드(LP3) — 답을 작업 행에 옮긴다(같은 tx). 「목적 닫기」면 담당을 깨우지 않는다.
+    let quiet = match stall_work.as_deref() {
+        Some(w) => !super::objective_stall::on_answer(&mut *conn, id, w, option, actor).await?,
+        None => false,
     };
     // 글로 답했을 때(P5) 물어본 쪽이 그 글로 이미 깨었으면(`thread_reply`·멘션) 다시 깨우지 않는다(TS `skipWakeIfInboxFor`).
     let woken = match (skip_wake_if_inbox_for, author.as_deref()) {
@@ -312,7 +317,7 @@ async fn answer_ask_row(
         }
         _ => false,
     };
-    if !woken {
+    if !woken && !quiet {
         wake_asker(conn, LABEL, author.as_deref(), actor, id, "ask_answered").await;
     }
     message_by_id(&mut *conn, id).await
@@ -364,6 +369,19 @@ pub(super) async fn record_ask_answer(
         false,
     )
     .await
+}
+
+/// 선택지 하나로 답한다 — 라우트의 보통 물음 길([`record_ask_answer`]) 그대로다(대상·선택지 검사 포함). 답이 적혔으면 `true`.
+/// 라우트 밖(DB 시험)에서 그 길을 그대로 태울 때 쓴다.
+pub async fn answer_with_option(
+    read: &PgPool,
+    conn: &mut PgConnection,
+    id: &str,
+    actor: &str,
+    option: &str,
+) -> sqlx::Result<bool> {
+    let out = record_ask_answer(read, conn, id, actor, option, None, None).await?;
+    Ok(matches!(out, Outcome::Row(_)))
 }
 
 /// TS `recordAskAnswer(… answeredVia: 'chat', skipWakeIfInboxFor)` — 사람이 글로 고른 답(P5, [`super::chat_approval_ask`]).
