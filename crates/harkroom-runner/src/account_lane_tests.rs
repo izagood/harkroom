@@ -238,3 +238,120 @@ fn lane_source_refuses_symlinked_lane_dir() {
     assert!(ensure_lane_dir(&state.join(PROVIDER_LANE_CLAUDE_DIR)).is_err());
     let _ = std::fs::remove_dir_all(&state);
 }
+
+// ── CR5: 턴 칸 답에 실려 온 풀은 그 턴만의 강제 풀이다 ──
+
+/// 풀 둘(`work` 기본 · `side`). 턴에 `side` 가 정해지면 그 턴만 `side` 계정으로 돌고, 정해지지 않은 턴은 기동 때 값(`work`)이다.
+#[test]
+fn turn_pool_overrides_the_boot_pool_for_that_turn_only() {
+    let root = default_pool_root("turn-pool");
+    fs::create_dir_all(root.join("side/acct-s")).unwrap();
+    let hub = hub_at(&root);
+    let lane = hub.lane_for_turn("thread-1", None, Some("side"));
+    let names: Vec<&str> = lane.iter().flatten().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, vec!["acct-s"], "{lane:?}");
+    assert!(lane.iter().all(|a| {
+        a.as_ref()
+            .is_some_and(|a| a.pool.as_deref() == Some("side"))
+    }));
+    let boot = hub.lane_for_turn("thread-1", None, None);
+    assert_eq!(boot.iter().flatten().count(), 2);
+    assert!(
+        boot.iter()
+            .flatten()
+            .all(|a| a.pool.as_deref() == Some("work"))
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 정해진 풀을 이 기기에서 풀지 못하면 빈 축이다(턴 실패) — 기동 풀·암묵 풀·기본 로그인으로 넘어가지 않고, 로그에 풀 이름이 없다.
+#[test]
+fn unresolvable_turn_pool_gives_an_empty_lane_and_logs_no_pool_name() {
+    let root = default_pool_root("turn-pool-missing");
+    fs::create_dir_all(root.join("hollow")).unwrap();
+    let env = BTreeMap::from([(
+        "HARKROOM_CLAUDE_ACCOUNTS_DIR".to_string(),
+        root.to_string_lossy().into_owned(),
+    )]);
+    let source = LaneSource::from_env(&env, Path::new("/nonexistent-home"), "agent-1");
+    let store = Arc::new(SessionStore::new(root.join("sessions.json")));
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&lines);
+    let hub = AccountLaneHub::start(
+        source,
+        store,
+        Arc::new(move |l: &str| sink.lock().unwrap().push(l.to_string())),
+    )
+    .unwrap();
+    // 없는 풀 · 계정이 없는 풀.
+    assert!(hub.lane_for_turn("t", None, Some("ghost-pool")).is_empty());
+    assert!(hub.lane_for_turn("t", None, Some("hollow")).is_empty());
+    let logged = lines.lock().unwrap().join("\n");
+    assert!(!logged.is_empty());
+    assert!(
+        !logged.contains("ghost-pool") && !logged.contains("hollow"),
+        "{logged}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 풀 설정이 없는 기기(평평한 계정 폴더)에서는 강제 풀이 조용히 무시된다 — 그 축을 정해진 풀로 치지 않는다.
+#[test]
+fn turn_pool_on_a_flat_layout_fails_instead_of_using_the_flat_accounts() {
+    let root = tmp("turn-pool-flat");
+    fs::create_dir_all(root.join("acct-a")).unwrap();
+    let hub = hub_at(&root);
+    assert_eq!(
+        hub.lane_for_turn("t", None, None).iter().flatten().count(),
+        1
+    );
+    assert!(hub.lane_for_turn("t", None, Some("side")).is_empty());
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// lane 러너는 턴의 풀을 보지 않는다 — 풀이 있어도 lane 전용 폴더 하나다.
+#[test]
+fn lane_runner_ignores_the_turn_pool() {
+    let state = tmp("lane-turn-pool");
+    let hub = lane_hub(&state);
+    let lane = hub.lane_for_turn("t", None, Some("work"));
+    assert_eq!(lane, vec![Some(provider_lane_account(&state))]);
+    let _ = fs::remove_dir_all(&state);
+}
+
+/// 풀 env 의 새 이름과 옛 이름이 서로 다르면 축 읽기가 실패한다 — 어느 풀인지 짐작하지 않고, 오류 글에 풀 이름이 없다.
+#[test]
+fn conflicting_pool_env_names_fail_the_load_without_naming_a_pool() {
+    let root = default_pool_root("env-conflict");
+    fs::create_dir_all(root.join("side/acct-s")).unwrap();
+    let dir = root.to_string_lossy().into_owned();
+    let env = |pairs: &[(&str, &str)]| {
+        let mut m = BTreeMap::from([("HARKROOM_CLAUDE_ACCOUNTS_DIR".to_string(), dir.clone())]);
+        for (k, v) in pairs {
+            m.insert(k.to_string(), v.to_string());
+        }
+        m
+    };
+    let home = Path::new("/nonexistent-home");
+    let both = env(&[
+        (harkroom_accounts::ACCOUNT_POOL_ENV, "side"),
+        (harkroom_accounts::ACCOUNT_POOL_ENV_ALIAS, "work"),
+    ]);
+    let err = LaneSource::from_env(&both, home, "agent-1")
+        .load()
+        .unwrap_err();
+    assert!(!err.contains("side") && !err.contains("work"), "{err}");
+    // 새 이름만 · 옛 이름만 · 같은 값 둘은 그 풀이다.
+    for e in [
+        env(&[(harkroom_accounts::ACCOUNT_POOL_ENV, "side")]),
+        env(&[(harkroom_accounts::ACCOUNT_POOL_ENV_ALIAS, "side")]),
+        env(&[
+            (harkroom_accounts::ACCOUNT_POOL_ENV, "side"),
+            (harkroom_accounts::ACCOUNT_POOL_ENV_ALIAS, "side"),
+        ]),
+    ] {
+        let cur = LaneSource::from_env(&e, home, "agent-1").load().unwrap();
+        assert_eq!(cur.pool.as_deref(), Some("side"));
+    }
+    let _ = fs::remove_dir_all(&root);
+}

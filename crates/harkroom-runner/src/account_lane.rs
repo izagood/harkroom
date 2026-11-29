@@ -63,6 +63,8 @@ pub struct LaneSource {
     pub env: BTreeMap<String, String>,
     /// 있으면 디스크를 읽지 않고 늘 이 축이다(lane 러너 — 정본 `loadLane` 의 `providerLaneOn` 갈래).
     pub fixed: Option<CurrentLane>,
+    /// 풀 env 의 새 이름과 옛 이름이 서로 다른 값이다 — 어느 풀인지 짐작하지 않고 `load` 가 이 글로 실패한다(풀 이름은 없다).
+    pub pool_env_conflict: Option<String>,
 }
 
 impl LaneSource {
@@ -81,21 +83,25 @@ impl LaneSource {
                 lane: vec![Some(account)],
                 chain: None,
             }),
+            pool_env_conflict: None,
         })
     }
 
     pub fn from_env(env: &BTreeMap<String, String>, home: &Path, agent_id: &str) -> Self {
         let get = |k: &str| env.get(k).cloned();
+        // 새 이름(`HARKROOM_ACCOUNT_POOL`)과 한 릴리스 동안의 옛 이름을 한 함수로 읽는다 — 둘이 다르면 고르지 않는다.
+        let (forced_pool, pool_env_conflict) = match harkroom_accounts::forced_pool_env(get) {
+            Ok(p) => (p.filter(|s| !s.is_empty()), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
         LaneSource {
             root: harkroom_accounts::claude_accounts_root(get, home),
             agent_id: agent_id.to_string(),
-            forced_pool: env
-                .get("HARKROOM_CLAUDE_POOL")
-                .cloned()
-                .filter(|s| !s.is_empty()),
+            forced_pool,
             order: env.get("HARKROOM_CLAUDE_ACCOUNTS").cloned(),
             env: env.clone(),
             fixed: None,
+            pool_env_conflict,
         }
     }
 
@@ -103,6 +109,9 @@ impl LaneSource {
     pub fn load(&self) -> Result<CurrentLane, String> {
         if let Some(f) = &self.fixed {
             return Ok(f.clone());
+        }
+        if let Some(conflict) = &self.pool_env_conflict {
+            return Err(conflict.clone());
         }
         let l = harkroom_accounts::load_claude_account_lane(
             &self.root,
@@ -314,6 +323,58 @@ impl AccountLaneHub {
             return lane;
         }
         present_accounts(lane)
+    }
+
+    /// 그 턴의 계정 축(CR5). `turn_pool` 은 턴 칸 답에 실려 온 풀 — 있으면 **그 턴만** 그 풀을 강제 풀로 다시 읽는다(기동 때 값을
+    /// 덮는다). 그 풀을 이 기기에서 풀지 못하면(읽기 실패·다른 풀로 풀림·계정 없음) 빈 축을 돌려 턴이 실패하게 한다 — 다른 풀·암묵 풀·
+    /// 기본 로그인으로 넘어가지 않는다. lane 러너(`fixed`)는 이 값을 보지 않고 로그인 폴더도 읽지 않는다. 풀 이름은 로그에 적지 않는다.
+    pub fn lane_for_turn(
+        &self,
+        thread_key: &str,
+        model: Option<&str>,
+        turn_pool: Option<&str>,
+    ) -> Lane {
+        let src = &self.live.source;
+        let Some(pool) = turn_pool.filter(|_| src.fixed.is_none()) else {
+            return self.lane_for(thread_key, model);
+        };
+        let turn_source = LaneSource {
+            forced_pool: Some(pool.to_string()),
+            // 그 턴의 풀은 오퍼레이터가 정했다 — 기동 env 의 충돌은 이 턴의 풀을 바꾸지 않는다.
+            pool_env_conflict: None,
+            ..src.clone()
+        };
+        let cur = match turn_source.load() {
+            Ok(c) if c.pool.as_deref() == Some(pool) => c,
+            // 오류 글에는 풀 이름·경로가 있다 — 싣지 않는다.
+            _ => {
+                (self.live.log)(
+                    "[claudeAccounts] 이 턴에 정해진 계정 풀을 이 기기에서 풀지 못했다 — 턴을 실패로 닫는다",
+                );
+                return Vec::new();
+            }
+        };
+        let accounts: Lane = cur
+            .lane
+            .into_iter()
+            .filter(|a| a.as_ref().is_some_and(|a| is_dir(&a.config_dir)))
+            .collect();
+        if accounts.is_empty() {
+            (self.live.log)(
+                "[claudeAccounts] 이 턴에 정해진 계정 풀에 쓸 계정이 없다 — 턴을 실패로 닫는다",
+            );
+            return Vec::new();
+        }
+        let cur = CurrentLane {
+            pool: cur.pool,
+            lane: accounts,
+            chain: None,
+        };
+        self.assigner
+            .lane_for_in(thread_key, model, cur)
+            .into_iter()
+            .filter(|a| a.as_ref().is_some_and(|a| is_dir(&a.config_dir)))
+            .collect()
     }
 
     /// 지금 축(스레드 고정 없이).

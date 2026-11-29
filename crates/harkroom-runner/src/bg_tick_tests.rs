@@ -536,3 +536,31 @@ fn stop_kills_the_running_job_and_blocks_new_claims() {
     assert_eq!(ex.tick(), BgTickResult::Busy);
     assert_eq!(rec.claims.load(Ordering::SeqCst), 1);
 }
+
+/// 자리 거절은 꽉 참이 아니다 — 회차를 돌리지 않고 거절 코드만 실은 실패로 닫는다(다음 주기에 같은 거절을 되풀이하지 않는다).
+#[test]
+fn slot_refusal_closes_the_round_as_failed_without_running() {
+    let (ex, rec, _, _) = make(Opts {
+        slot: SlotGrant::Refused("credential_blocked"),
+        ..Opts::default()
+    });
+    assert_eq!(ex.tick(), BgTickResult::Refused);
+    let o = outcome(&rec);
+    assert_eq!(o.status, BgStatus::Failed);
+    assert_eq!(o.error.as_deref(), Some("credential_blocked"));
+    assert_eq!((o.summary, o.tokens), (None, None));
+    assert_eq!(rec.claims.load(Ordering::SeqCst), 1);
+    assert_eq!(rec.plans_built.load(Ordering::SeqCst), 0);
+    assert!(rec.spawned.lock().unwrap().is_empty());
+    // 자리는 쥔 적이 없다 — 놓지도 않는다.
+    assert_eq!(rec.released.load(Ordering::SeqCst), 0);
+
+    // 일감이 없으면 아무것도 닫지 않는다.
+    let (ex, rec, _, _) = make(Opts {
+        slot: SlotGrant::Refused("not_granted"),
+        job: None,
+        ..Opts::default()
+    });
+    assert_eq!(ex.tick(), BgTickResult::Refused);
+    assert!(rec.completed.lock().unwrap().is_empty());
+}

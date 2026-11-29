@@ -559,6 +559,11 @@ pub fn supports_review_fork(h: AgentHarness) -> bool {
     adapter(h).is_some_and(|a| a.review_fork)
 }
 
+/// 이 하네스의 계정 풀이 어느 계정 묶음 것인가(계정 크레이트의 고정 표). 풀이 없는 하네스는 `None`.
+pub fn account_pool_harness(h: AgentHarness) -> Option<harkroom_accounts::AccountHarness> {
+    harkroom_accounts::account_harness_of_server(h.as_str())
+}
+
 pub fn has_account_pool(h: AgentHarness) -> Result<bool, Unsupported> {
     Ok(adapter_for(h)?.account.is_some_and(|a| a.pooled))
 }

@@ -578,7 +578,14 @@ where
             lane: match self.accounts.as_ref() {
                 Some(hub) => {
                     let hub = Arc::clone(hub);
-                    Box::new(move |k: &str, _a: &str| hub.lane_for(k, None))
+                    // 턴 칸 답에 실려 온 풀(CR5)은 그 턴만의 강제 풀이다 — 계정 풀이 claude 것인 하네스에서만 읽는다.
+                    let clients = Arc::clone(&self.clients);
+                    let claude_pools = crate::adapter::account_pool_harness(harness)
+                        == Some(harkroom_accounts::AccountHarness::Claude);
+                    Box::new(move |k: &str, _a: &str| {
+                        let pool = claude_pools.then(|| clients.rest().slot_pool(k)).flatten();
+                        hub.lane_for_turn(k, None, pool.as_deref())
+                    })
                 }
                 // 축 묶음이 없어도 lane 러너는 lane 전용 폴더로만 띄운다(기본 로그인 길 0, L3c-3d).
                 None => {
