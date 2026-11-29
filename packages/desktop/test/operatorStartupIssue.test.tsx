@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { useActiveStore as useAppStore } from '../src/state/communities';
-import { Controller } from '../src/state/controller';
+import { Controller, OPERATOR_STARTUP_RETRY_MS } from '../src/state/controller';
 import { OperatorStartupBanner, startupDismissKey } from '../src/components/OperatorStartupBanner';
 import type { DaemonObserver } from '../src/lib/runnerLauncher';
 import { acc, fakeApi, fakeWsFactory } from './helpers/fakeApi';
@@ -65,6 +65,45 @@ describe('오퍼레이터 기동 실패를 버리지 않는다', () => {
     const c = controller({ observe });
     await Promise.all([c.ensureOperatorAndRegister(), c.ensureOperatorAndRegister()]);
     expect(observe).toHaveBeenCalledTimes(1);
+  });
+
+  it('소켓이 안 끊겨도 시간을 두고 다시 해 보고, 되면 사유가 지워지고 예약도 멈춘다', async () => {
+    vi.useFakeTimers();
+    try {
+      let fail = true;
+      const operators = vi.fn(async () => { if (fail) throw new Error('500 internal error'); return []; });
+      const c = controller(ok, { operators } as never);
+      await c.ensureOperatorAndRegister();
+      expect(useAppStore.getState().operatorStartupIssue).toEqual({ kind: 'register', reason: expect.stringContaining('internal error') });
+      // 서버가 아직 아프면 사유는 남고 다음 예약이 선다.
+      await vi.advanceTimersByTimeAsync(OPERATOR_STARTUP_RETRY_MS[0]);
+      expect(operators).toHaveBeenCalledTimes(2);
+      expect(useAppStore.getState().operatorStartupIssue).not.toBeNull();
+      // 서버가 살아나면 다음 회차에 지워진다.
+      fail = false;
+      await vi.advanceTimersByTimeAsync(OPERATOR_STARTUP_RETRY_MS[1]);
+      expect(operators).toHaveBeenCalledTimes(3);
+      expect(useAppStore.getState().operatorStartupIssue).toBeNull();
+      // 되면 더 묻지 않는다.
+      await vi.advanceTimersByTimeAsync(OPERATOR_STARTUP_RETRY_MS[3] * 2);
+      expect(operators).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stop() 뒤에는 다시 해 보지 않는다', async () => {
+    vi.useFakeTimers();
+    try {
+      const operators = vi.fn(async () => { throw new Error('500 internal error'); });
+      const c = controller(ok, { operators } as never);
+      await c.ensureOperatorAndRegister();
+      c.stop();
+      await vi.advanceTimersByTimeAsync(OPERATOR_STARTUP_RETRY_MS[3] * 2);
+      expect(operators).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('Tauri 표면이 없으면(웹·테스트) 실패로 치지 않는다', async () => {
