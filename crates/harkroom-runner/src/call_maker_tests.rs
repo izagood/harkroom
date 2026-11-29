@@ -619,6 +619,7 @@ fn codex_home_reaches_turn_parts() {
         home: home.clone(),
         sync_auth: true,
         env: Default::default(),
+        pin: None,
     });
     assert_eq!(parts_home(&m), (Some(home), true));
 }

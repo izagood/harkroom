@@ -485,7 +485,16 @@ where
                 p.omp_home = Some(omp.home.clone());
                 p.omp = Some(omp);
             }
-            if let Some(cx) = c.codex.clone() {
+            // codex 턴은 **그 턴의 계정 홈**으로 돈다(security S5) — 활성 계정의 홈을 지금 정하고, 그 뒤로는 바꾸지 않는다.
+            // 못 정하면 홈을 비운다 — 띄우기 직전 `codex_home_missing` 으로 막힌다(남의 로그인으로 돌지 않게).
+            let codex = match c.codex.as_ref() {
+                Some(cx) if harness == crate::adapter::AgentHarness::Codex => cx
+                    .for_turn(&|l| eprintln!("{l}"))
+                    .map_err(|e| eprintln!("[mentionTurn] codex 계정 홈을 맞추지 못했다: {e}"))
+                    .ok(),
+                other => other.cloned(),
+            };
+            if let Some(cx) = codex {
                 let codex_home = cx.home.clone();
                 p.codex_home = Some(cx.home.clone());
                 p.codex = Some(crate::codex_prep::CodexTurn {

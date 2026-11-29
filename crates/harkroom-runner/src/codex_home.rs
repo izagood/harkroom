@@ -127,6 +127,8 @@ pub enum CodexHomeError {
         target: PathBuf,
         expected: PathBuf,
     },
+    /// 계정 이름이 경로 칸이 될 수 없는 글자다 — 계정마다의 홈을 만들지 않는다.
+    InvalidAccountName,
 }
 
 impl From<io::Error> for CodexHomeError {
@@ -150,6 +152,7 @@ impl fmt::Display for CodexHomeError {
                 target.display(),
                 expected.display()
             ),
+            Self::InvalidAccountName => write!(f, "codex 계정 이름이 올바르지 않다"),
         }
     }
 }
@@ -259,6 +262,110 @@ pub fn sync_codex_auth(codex_home: &Path, env: &Env) -> Result<Option<String>, C
         },
     )?;
     Ok(source.account)
+}
+
+/// `link` 를 `target` 을 가리키는 링크로 맞춘다 — 이미 그러면 그대로 두고, 아니면(없음·다른 링크·일반 파일) 임시 링크 +
+/// rename 으로 **원자적으로** 갈아 끼운다(같은 계정의 두 턴이 동시에 준비해도 틈이 없다). 일반 파일을 갈았으면 `true`.
+fn point_link(link: &Path, target: &Path) -> io::Result<bool> {
+    let was_file = match fs::symlink_metadata(link) {
+        Ok(m) if m.file_type().is_symlink() => {
+            if fs::read_link(link)? == target {
+                return Ok(false);
+            }
+            false
+        }
+        Ok(m) => m.is_file(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+    let tmp = PathBuf::from(format!("{}.tmp-{}", link.to_string_lossy(), tmp_suffix()));
+    symlink(target, &tmp)?;
+    if let Err(e) = fs::rename(&tmp, link) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(was_file)
+}
+
+/// 링크가 아닌 0700 폴더를 만든다(이미 있으면 권한만 맞춘다). 링크·폴더 아님이면 거절한다.
+fn private_dir(dir: &Path) -> io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    if !fs::symlink_metadata(dir)?.file_type().is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "codex 홈 자리가 폴더가 아니다",
+        ));
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+}
+
+/// 계정마다의 격리 홈 뿌리 — 계정 없는 홈(`<state>/codex-home`)의 형제 `codex-homes`.
+pub fn codex_account_homes_root(base_home: &Path) -> PathBuf {
+    base_home
+        .parent()
+        .unwrap_or(Path::new("/"))
+        .join("codex-homes")
+}
+
+/// 계정 하나의 격리 홈(`<homes_root>/<account>`)을 준비한다(security S5) — 그 홈의 `auth.json` 은 **그 계정의 로그인만** 가리킨다.
+/// 다른 계정으로 돌리는 일이 없으므로, 계정이 다른 두 턴이 동시에 돌아도 서로의 토큰을 보지 않는다.
+///
+/// - 링크가 없으면 만들고, 다른 자리를 가리키면 고친다.
+/// - 일반 파일이면(codex 가 토큰을 갱신하며 링크를 파일로 바꿔 쓴 것) 링크로 되돌린다 — 두면 묵은 로그인이 얼어붙는다.
+///   그때 `true` 를 돌려준다(부르는 쪽이 고정 문장으로 알린다).
+/// - `sessions` 는 계정 없는 홈의 것 하나를 링크로 같이 쓴다 — 계정이 바뀐 뒤에도 스레드가 이어진다.
+pub fn ensure_codex_account_home(
+    base_home: &Path,
+    account: &str,
+    env: &Env,
+) -> Result<(PathBuf, bool), CodexHomeError> {
+    if !is_account_name(account) {
+        return Err(CodexHomeError::InvalidAccountName);
+    }
+    let home = codex_account_homes_root(base_home).join(account);
+    private_dir(&home)?;
+    let source_auth = codex_accounts_root(env).join(account).join("auth.json");
+    let replaced = point_link(&home.join("auth.json"), &source_auth)?;
+
+    let shared = codex_sessions_dir(base_home);
+    private_dir(&shared)?;
+    let sessions = codex_sessions_dir(&home);
+    // 링크 대신 진짜 폴더가 있으면(빈 것만) 치운다 — 기록이 든 폴더는 건드리지 않고 실패한다.
+    if fs::symlink_metadata(&sessions).is_ok_and(|m| m.file_type().is_dir()) {
+        fs::remove_dir(&sessions)?;
+    }
+    point_link(&sessions, &shared)?;
+    Ok((home, replaced))
+}
+
+/// 계정 없는 홈(`<state>/codex-home`)을 **시스템 기본 로그인**에만 맞춘다 — 이 홈은 이름 있는 계정으로 돌리지 않는다
+/// (계정 턴은 [`ensure_codex_account_home`] 의 홈으로 돈다). 일반 파일(Harkroom 전용 로그인)은 예전대로 보존한다.
+/// 시스템 로그인이 없는데 계정 뿌리 아래를 가리키는 묵은 링크가 남았으면 지운다(계정 없는 턴이 그 계정으로 돌지 않게).
+pub fn sync_codex_system_auth(codex_home: &Path, env: &Env) -> Result<(), CodexHomeError> {
+    let system = source_codex_home(env);
+    let accounts_root = codex_accounts_root(env);
+    ensure_codex_home(
+        codex_home,
+        &system,
+        &KnownHomes {
+            homes: vec![system.clone()],
+            accounts_root: Some(accounts_root.clone()),
+        },
+    )?;
+    let link = codex_home.join("auth.json");
+    if fs::symlink_metadata(system.join("auth.json")).is_err()
+        && let Ok(target) = fs::read_link(&link)
+    {
+        let current = resolve_from(codex_home, &target);
+        let root = resolve_from(Path::new("/"), &accounts_root);
+        if current.parent().and_then(Path::parent) == Some(root.as_path()) {
+            fs::remove_file(&link)?;
+        }
+    }
+    Ok(())
 }
 
 /// TS `codexSessionsDir`.

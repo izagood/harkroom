@@ -38,6 +38,7 @@ fn stale_rules_are_swept_before_codex_turn() {
         home: home.clone(),
         sync_auth: false,
         env: Env::new(),
+        pin: None,
     };
     let deps = FakeDeps {
         version: Some("codex-cli 9.9.9".into()),
@@ -64,6 +65,7 @@ fn auth_sync_failure_only_logs() {
         home: home.clone(),
         sync_auth: true,
         env,
+        pin: None,
     };
     let deps = FakeDeps {
         version: None,
@@ -120,6 +122,7 @@ fn rules_come_only_from_server_lists_and_end_with_turn() {
             home: home.clone(),
             sync_auth: false,
             env: Env::new(),
+            pin: None,
         },
         deps: std::sync::Arc::new(Trusting),
     };
@@ -219,6 +222,7 @@ fn unreadable_version_writes_no_rules() {
             home: home.clone(),
             sync_auth: false,
             env: Env::new(),
+            pin: None,
         },
         deps: std::sync::Arc::new(NoVersion),
     };
@@ -226,5 +230,74 @@ fn unreadable_version_writes_no_rules() {
     let spec = turn.rules(&ws, &reach, Some(&reach), "/bin/op").unwrap();
     assert!(spec.is_none());
     assert!(!codex_rules_path(&home).exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 턴은 만들 때의 활성 계정 홈에 묶인다(security S5) — 그 뒤 활성 계정이 바뀌어도 이 턴의 홈·링크는 그대로다.
+#[test]
+fn turn_is_pinned_to_its_account_home() {
+    let root = tmp("pin");
+    let (sys, acc) = (root.join("sys"), root.join("acc"));
+    for d in [sys.clone(), acc.join("aa"), acc.join("bb")] {
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("auth.json"), "{}").unwrap();
+    }
+    let env: Env = [
+        ("HOME", "/h".to_string()),
+        ("CODEX_HOME", sys.to_string_lossy().into_owned()),
+        (
+            "HARKROOM_CODEX_ACCOUNTS_DIR",
+            acc.to_string_lossy().into_owned(),
+        ),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    let base = root.join("state/codex-home");
+    let prep = CodexPrep {
+        home: base.clone(),
+        sync_auth: true,
+        env,
+        pin: None,
+    };
+    let log = |_: &str| {};
+    // 활성 계정이 없으면 계정 없는 홈(시스템 로그인).
+    let none = prep.for_turn(&log).unwrap();
+    assert_eq!(none.home, base);
+    assert_eq!(
+        std::fs::read_link(base.join("auth.json")).unwrap(),
+        sys.join("auth.json")
+    );
+
+    std::fs::write(acc.join("active.json"), r#"{"active":"aa"}"#).unwrap();
+    let a = prep.for_turn(&log).unwrap();
+    assert_eq!(a.home, root.join("state/codex-homes/aa"));
+    std::fs::write(acc.join("active.json"), r#"{"active":"bb"}"#).unwrap();
+    let b = prep.for_turn(&log).unwrap();
+    assert_eq!(b.home, root.join("state/codex-homes/bb"));
+    // 턴 직전 맞추기는 활성 계정을 다시 읽지 않는다 — A 턴은 A, 계정 없는 턴은 시스템 그대로.
+    a.sync_link("t", &log);
+    none.sync_link("t", &log);
+    assert_eq!(
+        std::fs::read_link(a.home.join("auth.json")).unwrap(),
+        acc.join("aa/auth.json")
+    );
+    assert_eq!(
+        std::fs::read_link(b.home.join("auth.json")).unwrap(),
+        acc.join("bb/auth.json")
+    );
+    assert_eq!(
+        std::fs::read_link(base.join("auth.json")).unwrap(),
+        sys.join("auth.json")
+    );
+    // lane 러너는 손대지 않는다.
+    let lane = CodexPrep {
+        home: root.join("state/codex-provider-lane"),
+        sync_auth: false,
+        env: Env::new(),
+        pin: None,
+    };
+    assert_eq!(lane.for_turn(&log).unwrap().home, lane.home);
+    assert!(!lane.home.exists());
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -349,7 +349,15 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                 _ => None,
             })
             .unwrap_or(MentionPermission::Auto);
-        let codex_home = c.codex.as_ref().map(|x| x.home.clone());
+        // codex 턴은 그 턴의 계정 홈으로 돈다(security S5, 멘션 턴과 같다). 못 정하면 홈을 비워 띄우지 않는다.
+        let codex_turn = match c.codex.as_ref() {
+            Some(cx) if harness == AgentHarness::Codex => cx
+                .for_turn(&|l| eprintln!("{l}"))
+                .map_err(|e| eprintln!("[interactive] codex 계정 홈을 맞추지 못했다: {e}"))
+                .ok(),
+            other => other.cloned(),
+        };
+        let codex_home = codex_turn.as_ref().map(|x| x.home.clone());
         let opencode_home = c.opencode.as_ref().map(|x| x.home.clone());
         let pi_home = c.pi.as_ref().map(|x| x.home.clone());
         // codex 는 MCP 설정 파일을 못 받는다 — harkroom·avcs 밖 항목을 턴마다 다시 읽어 `-c` 로 싣는다(정본 `readTurnMcp`).
@@ -453,7 +461,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
 
         // codex 는 띄우기 직전 활성 계정으로 로그인 링크를 맞춘다(멘션 턴 `codex_prep` 과 같다). 실패는 경고만.
         if harness == AgentHarness::Codex
-            && let Some(cx) = c.codex.as_ref()
+            && let Some(cx) = codex_turn.as_ref()
         {
             cx.sync_link("interactive", &|l| eprintln!("{l}"));
         }
