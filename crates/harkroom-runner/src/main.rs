@@ -310,10 +310,12 @@ fn main() {
                 home,
                 sync_auth: false,
                 env: env.clone(),
+                pin: None,
             }
         } else {
             let home = state_dir.join("codex-home");
-            if let Err(e) = harkroom_runner::codex_home::sync_codex_auth(&home, &env) {
+            // 이 홈은 계정 없는 턴만 쓴다 — 시스템 로그인에만 맞춘다. 계정 턴은 턴마다 `codex-homes/<계정>` 을 쓴다(security S5).
+            if let Err(e) = harkroom_runner::codex_home::sync_codex_system_auth(&home, &env) {
                 eprintln!("codex 격리 홈을 맞추지 못했다 — 뜨지 않는다: {e}");
                 std::process::exit(1);
             }
@@ -321,6 +323,7 @@ fn main() {
                 home,
                 sync_auth: true,
                 env: env.clone(),
+                pin: None,
             }
         };
         // 승인 규칙 파일은 그것을 쓴 턴 동안만 둔다 — 기동 때 남은 것을 지운다(못 지우면 뜨지 않는다).

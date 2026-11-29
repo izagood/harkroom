@@ -51,8 +51,9 @@ impl<L: AgentLink + Send + Sync> BgSlots for Client<L> {
     fn acquire(&self, key: &str, keep_free: u32) -> SlotGrant {
         match self.0.rest().acquire_turn_slot(key, Some(keep_free)) {
             SlotOutcome::Granted => SlotGrant::Granted,
-            // 배경 회차는 거절도 자리 없음으로 미룬다 — 실패 통지는 멘션 길만 낸다.
-            SlotOutcome::Full | SlotOutcome::Refused(_) => SlotGrant::Full,
+            SlotOutcome::Full => SlotGrant::Full,
+            // 거절은 다시 물어도 같은 답이다 — 자리 없음으로 미루지 않고 그 회차를 실패로 닫게 코드를 넘긴다.
+            SlotOutcome::Refused(code) => SlotGrant::Refused(code),
             SlotOutcome::Unsupported => SlotGrant::Unsupported,
         }
     }
@@ -129,7 +130,14 @@ fn build_plan<L: AgentLink + Send + Sync + 'static>(
     if harness_of(&def) != AgentHarness::ClaudeCode {
         return Err("하네스가 그 사이 바뀌었다".into());
     }
-    let claude_dir: Option<PathBuf> = maker.bg_account_dir();
+    // 턴 칸 답에 풀이 실려 왔으면(CR5) 그 풀의 계정으로만 돈다 — 풀지 못하면 이 회차는 실패다.
+    let claude_dir: Option<PathBuf> = match clients
+        .rest()
+        .slot_pool(crate::bg_executor::BG_SLOT_KEY)
+    {
+        Some(pool) => Some(maker.bg_account_dir_in_pool(crate::bg_executor::BG_SLOT_KEY, &pool)?),
+        None => maker.bg_account_dir(),
+    };
     let turn_id = random_uuid();
     let mcp = mcp_plan(c, &turn_id, cwd)?;
     let files = TurnFiles::of(&mcp, &c.state_dir, &turn_id);

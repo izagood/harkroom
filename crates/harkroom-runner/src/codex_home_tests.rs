@@ -227,3 +227,120 @@ fn sync_follows_active_account() {
     assert_eq!(codex_sessions_dir(&home), home.join("sessions"));
     let _ = fs::remove_dir_all(&d);
 }
+
+/// 계정 둘 + 시스템 로그인이 있는 자리. (뿌리, 계정 없는 홈, env)
+fn two_accounts(name: &str) -> (PathBuf, PathBuf, Env) {
+    let d = tmp(name);
+    let sys = d.join("sys");
+    let acc = d.join("acc");
+    login(&sys);
+    login(&acc.join("aa"));
+    login(&acc.join("bb"));
+    let e = env(&[
+        ("HOME", "/h"),
+        ("CODEX_HOME", sys.to_str().unwrap()),
+        ("HARKROOM_CODEX_ACCOUNTS_DIR", acc.to_str().unwrap()),
+    ]);
+    let base = d.join("state/codex-home");
+    (d, base, e)
+}
+
+#[test]
+fn account_homes_are_separate_and_never_repointed() {
+    let (d, base, e) = two_accounts("acct-two");
+    let (ha, ra) = ensure_codex_account_home(&base, "aa", &e).unwrap();
+    assert!(!ra);
+    assert_eq!(ha, d.join("state/codex-homes/aa"));
+    let link_a = fs::read_link(ha.join("auth.json")).unwrap();
+    assert_eq!(link_a, d.join("acc/aa/auth.json"));
+    // B 를 준비해도 A 의 링크는 그대로다.
+    let (hb, _) = ensure_codex_account_home(&base, "bb", &e).unwrap();
+    assert_ne!(ha, hb);
+    assert_eq!(
+        fs::read_link(hb.join("auth.json")).unwrap(),
+        d.join("acc/bb/auth.json")
+    );
+    assert_eq!(fs::read_link(ha.join("auth.json")).unwrap(), link_a);
+    assert_eq!(
+        fs::metadata(&ha).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    // 계정 없는 홈에는 계정 링크가 생기지 않는다.
+    assert!(fs::symlink_metadata(base.join("auth.json")).is_err());
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn account_home_repairs_wrong_link_and_regular_file() {
+    let (d, base, e) = two_accounts("acct-repair");
+    let (ha, _) = ensure_codex_account_home(&base, "aa", &e).unwrap();
+    let auth = ha.join("auth.json");
+    // 다른 계정을 가리키는 링크 → 제 계정으로 고친다.
+    fs::remove_file(&auth).unwrap();
+    symlink(d.join("acc/bb/auth.json"), &auth).unwrap();
+    assert!(!ensure_codex_account_home(&base, "aa", &e).unwrap().1);
+    assert_eq!(fs::read_link(&auth).unwrap(), d.join("acc/aa/auth.json"));
+    // 일반 파일(codex 가 링크를 파일로 바꿔 쓴 것) → 링크로 되돌리고 알린다.
+    fs::remove_file(&auth).unwrap();
+    fs::write(&auth, "{}").unwrap();
+    assert!(ensure_codex_account_home(&base, "aa", &e).unwrap().1);
+    assert_eq!(fs::read_link(&auth).unwrap(), d.join("acc/aa/auth.json"));
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn account_homes_share_one_sessions_dir() {
+    let (d, base, e) = two_accounts("acct-sessions");
+    let (ha, _) = ensure_codex_account_home(&base, "aa", &e).unwrap();
+    let (hb, _) = ensure_codex_account_home(&base, "bb", &e).unwrap();
+    let shared = codex_sessions_dir(&base);
+    assert_eq!(fs::read_link(codex_sessions_dir(&ha)).unwrap(), shared);
+    assert_eq!(fs::read_link(codex_sessions_dir(&hb)).unwrap(), shared);
+    fs::write(codex_sessions_dir(&ha).join("rollout-x.jsonl"), "{}").unwrap();
+    assert!(codex_sessions_dir(&hb).join("rollout-x.jsonl").exists());
+    assert!(shared.join("rollout-x.jsonl").exists());
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn account_home_rejects_invalid_names() {
+    let (d, base, e) = two_accounts("acct-name");
+    for bad in ["", "..", "a/b", "../aa", "Aa", "a.b"] {
+        assert!(
+            matches!(
+                ensure_codex_account_home(&base, bad, &e),
+                Err(CodexHomeError::InvalidAccountName)
+            ),
+            "{bad}"
+        );
+    }
+    assert!(!d.join("state/codex-homes").exists());
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn system_home_keeps_legacy_rules_and_never_follows_accounts() {
+    let (d, base, e) = two_accounts("acct-legacy");
+    fs::write(d.join("acc/active.json"), r#"{"active":"aa"}"#).unwrap();
+    // 활성 계정이 있어도 계정 없는 홈은 시스템 로그인만 가리킨다.
+    sync_codex_system_auth(&base, &e).unwrap();
+    let auth = base.join("auth.json");
+    assert_eq!(fs::read_link(&auth).unwrap(), d.join("sys/auth.json"));
+    // 예전 러너가 남긴 계정 링크는 시스템으로 돌린다.
+    fs::remove_file(&auth).unwrap();
+    symlink(d.join("acc/aa/auth.json"), &auth).unwrap();
+    sync_codex_system_auth(&base, &e).unwrap();
+    assert_eq!(fs::read_link(&auth).unwrap(), d.join("sys/auth.json"));
+    // 일반 파일(Harkroom 전용 로그인)은 예전대로 보존한다.
+    fs::remove_file(&auth).unwrap();
+    fs::write(&auth, "dedicated").unwrap();
+    sync_codex_system_auth(&base, &e).unwrap();
+    assert_eq!(fs::read_to_string(&auth).unwrap(), "dedicated");
+    // 시스템 로그인이 없으면 묵은 계정 링크를 지운다.
+    fs::remove_file(&auth).unwrap();
+    symlink(d.join("acc/aa/auth.json"), &auth).unwrap();
+    fs::remove_file(d.join("sys/auth.json")).unwrap();
+    sync_codex_system_auth(&base, &e).unwrap();
+    assert!(fs::symlink_metadata(&auth).is_err());
+    let _ = fs::remove_dir_all(&d);
+}

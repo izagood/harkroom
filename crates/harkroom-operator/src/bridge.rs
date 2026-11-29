@@ -288,7 +288,7 @@ impl LinkHandler {
 impl LinkHandler {
     /// 그 스레드의 실행 조합 종류를 서버에 묻는다(J2c 「가」) — 에이전트 자격 GET. 스레드 id 는 uuid 꼴로 걸러진 것만 온다.
     /// 주소·머리말은 로그에 찍지 않는다. 안 닿으면 `unavailable`.
-    fn combo_kind(
+    pub(crate) fn combo_kind(
         &self,
         agent_id: &str,
         thread: Option<&str>,
@@ -488,7 +488,7 @@ impl RunnerLinkHandler for LinkHandler {
         };
         // lane 턴 자리 막기(TS run.ts 순서: turnCommand → laneTurnGate → turnSlots, security ⓒ·67974 a).
         let lane = self.lane.get().map(Arc::as_ref);
-        if let Some(r) = crate::provider_lane_mount::gate(
+        let (account_pool, key_combo) = match crate::provider_lane_mount::gate_step(
             runner_id,
             agent_id,
             &req,
@@ -498,11 +498,23 @@ impl RunnerLinkHandler for LinkHandler {
             &self.lane_gate_log,
             &|l| eprintln!("{l}"),
         ) {
+            crate::provider_lane_mount::Gate::Block(r) => return Some(r),
+            crate::provider_lane_mount::Gate::Pass { account_pool, key } => (account_pool, key),
+        };
+        // 대화형 터미널 턴의 풀 물음(CR5) — 문지기를 지난 답만 돌려준다. 칸은 세지 않는다.
+        if let Some(r) = crate::provider_lane_mount::turn_pool_reply(
+            &req,
+            kind,
+            account_pool.as_deref(),
+            key_combo,
+        ) {
             return Some(r);
         }
         // 칸 잠금은 이 문장에서 놓는다 — 장부는 그 뒤에 잠근다(두 잠금을 겹쳐 쥐지 않는다).
         let slot_answer = lock(&self.slots).maybe_handle(runner_id, &req, kind);
         if let Some(r) = slot_answer {
+            // 풀 조합으로 지나온 턴이면 그 풀 이름을 칸 답(200)에 싣는다(CR5) — 러너는 이 턴에 그 풀을 쓴다.
+            let r = crate::provider_lane_mount::with_account_pool(r, account_pool.as_deref());
             return Some(match self.work_claims.get() {
                 Some(claims) => crate::work_claims::on_slot_answer(claims, agent_id, &req, r),
                 None => r,
@@ -625,6 +637,10 @@ impl RunnerLinkHandler for LinkHandler {
     }
 }
 
+/// 스레드 없는 실행 조합 물음(CR5, agent id → 바라는 모드) — 빌려 띄우는 러너의 기동 모드를 정할 때 배정 조정기가 부른다.
+pub type ComboBoot =
+    Arc<dyn Fn(&str) -> Result<crate::assignments::ComboWant, String> + Send + Sync>;
+
 /// 배선 한 벌. `runner_link` 는 소켓 서버(`ServerState::set_runner_link`)에, `mux` 는 서버 링크 콜백에 건다.
 pub struct Bridge {
     pub mux: Arc<RelayMux>,
@@ -639,6 +655,8 @@ pub struct Bridge {
     pub lane: Arc<OnceLock<Arc<dyn LanePorts>>>,
     /// 잡기 장부를 걸 자리(I2d) — serve 가 건다.
     pub work_claims: Arc<OnceLock<WorkClaimsHandle>>,
+    /// 문지기와 **같은 길**(`GET /agent/exec-combo`)로 스레드 없이 묻는다(CR5). 브릿지가 사라졌으면 `unavailable`.
+    pub combo_boot: ComboBoot,
 }
 
 /// 서버가 내린 로컬 직결 키를 허브에 넣는다(TS community.ts `applyLocal`). `local.view`·`local.writer` 가 아니면 false.
@@ -781,6 +799,14 @@ pub fn build_bridge(
         work_claims: Arc::clone(&work_claims),
         lane_gate_log: GateLog::default(),
     });
+    // 약한 참조로 쥔다 — 조정기(deps)가 브릿지를 붙들어 고리를 만들지 않게.
+    let boot_handler = Arc::downgrade(&handler);
+    let combo_boot: ComboBoot = Arc::new(move |agent_id: &str| {
+        boot_handler
+            .upgrade()
+            .ok_or_else(|| "unavailable".to_string())?
+            .combo_kind(agent_id, None)
+    });
     // 턴 열쇠 장부(s21b-3a) — 하네스의 bridge·hook·wrapper 소켓이 맡긴 열쇠로 붙는다.
     let runner_link = RunnerLinkServer::new(handler, Some(turn_keys));
     let _ = slot.set(Arc::downgrade(&runner_link));
@@ -792,6 +818,7 @@ pub fn build_bridge(
         hub,
         lane,
         work_claims,
+        combo_boot,
     }
 }
 
@@ -1461,6 +1488,132 @@ mod tests {
         h.on_notice("r1", "a1", json!({"type":"secret.leaseEnded","cause":"c1"}));
         assert!(!dir.join("L1").exists(), "턴 끝에 키 파일이 남았다");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 조합 물음에 정해 둔 답을 주는 가짜 서버(CR5).
+    struct KindTransport(Mutex<&'static str>);
+    impl Transport for KindTransport {
+        fn send(
+            &self,
+            _method: &str,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: Option<Vec<u8>>,
+        ) -> Result<HttpReply, String> {
+            Ok(HttpReply {
+                status: 200,
+                content_type: "application/json".into(),
+                body: self.0.lock().unwrap().to_string(),
+            })
+        }
+    }
+
+    /// 구독 풀 모드 러너 하나 — `team` 풀만 이 기기가 안다.
+    struct SubLane;
+    impl LanePorts for SubLane {
+        fn mismatch(&self, _: &str, _: &str) -> bool {
+            false
+        }
+        fn combo_gate(&self, _: &str, _: &str, want: &crate::assignments::ComboWant) -> bool {
+            *want == crate::assignments::ComboWant::Key
+        }
+        fn pool_known(&self, _: &str, name: &str) -> bool {
+            name == "team"
+        }
+        fn note_mode(&self, _: &str, _: bool) {}
+        fn lane_of(&self, _: &str) -> Option<crate::local_agents::ProviderLane> {
+            None
+        }
+    }
+
+    /// CR5 사슬: 풀 조합 스레드의 턴 칸 답(200)에 `accountPool` 이 실리고, 조합 없음·막힌 답·자리 놓기에는 없다.
+    #[test]
+    fn pool_combo_turn_slot_answer_carries_account_pool() {
+        const THREAD: &str = "0b1c2d3e-4f50-4a61-8b72-9c8d7e6f5a40";
+        let tr = Arc::new(KindTransport(Mutex::new(
+            r#"{"comboId":"c1","kind":"pool","accountPool":"team"}"#,
+        )));
+        let (_srv, _tr0, b) = bridge();
+        let cell: Arc<OnceLock<Arc<dyn LanePorts>>> = Arc::new(OnceLock::new());
+        let _ = cell.set(Arc::new(SubLane));
+        let h = LinkHandler {
+            mux: Arc::clone(&b.mux),
+            hub: Arc::clone(&b.hub),
+            transport: tr.clone(),
+            base_url: "https://h.example".into(),
+            token: "op".into(),
+            turn_keys: Arc::new(Mutex::new(TurnKeyLedger::new(|| 0, |_| {}))),
+            slots: Arc::new(Mutex::new(TurnSlots::new(Some(4), || 0, |_| {}))),
+            leases: Arc::new(Mutex::new(TurnLeases::new(|| 0))),
+            secrets: None,
+            peek: Arc::new(TurnPeek::new(|| 0)),
+            merge: None,
+            poll_stopped: Arc::new(OnceLock::new()),
+            cleanup_owners: Arc::new(OnceLock::new()),
+            lane: cell,
+            work_claims: Arc::new(OnceLock::new()),
+            lane_gate_log: GateLog::default(),
+        };
+        let relay = RunnerLinkKind::Relay;
+        let ask = |path: &str| {
+            let req = fwd(path, json!({"key": format!("ch/{THREAD}")}));
+            match h.on_request("r1", "a1", req, relay) {
+                Some(RunnerLinkResponse::HttpResponse { status, body, .. }) => (
+                    status,
+                    serde_json::from_str::<Value>(&body).unwrap_or(Value::Null),
+                ),
+                other => panic!("{other:?}"),
+            }
+        };
+        let (status, v) = ask("/agent/turn-slots");
+        assert_eq!(status, 200);
+        assert_eq!(v["accountPool"], "team");
+        // 자리 놓기 답에는 싣지 않는다.
+        let (status, v) = ask("/agent/turn-slots/release");
+        assert_eq!(status, 204);
+        assert!(v.get("accountPool").is_none(), "{v}");
+        // 조합 없음 → 칸 없음.
+        *tr.0.lock().unwrap() = r#"{"comboId":null,"kind":"none","accountPool":null}"#;
+        let (status, v) = ask("/agent/turn-slots");
+        assert_eq!(status, 200);
+        assert!(v.get("accountPool").is_none(), "{v}");
+        // 이 기기가 모르는 풀 → 409 코드만(이름 없음).
+        *tr.0.lock().unwrap() = r#"{"comboId":"c2","kind":"pool","accountPool":"stranger"}"#;
+        let (status, v) = ask("/agent/turn-slots");
+        assert_eq!(status, 409);
+        assert_eq!(v, json!({"error": {"code": "combo_pool_unknown"}}));
+        // 키 조합 → 구독 풀 러너는 막힌다(칸 없음).
+        *tr.0.lock().unwrap() = r#"{"comboId":"c3","kind":"key","accountPool":null}"#;
+        let (status, v) = ask("/agent/turn-slots");
+        assert_eq!(status, 409);
+        assert!(v.get("accountPool").is_none(), "{v}");
+
+        // 대화형 터미널 턴의 풀 물음 — 같은 문지기를 지나고 칸은 잡지 않는다.
+        let held = || lock(&h.slots).in_use();
+        let before = held();
+        let (status, v) = ask("/agent/turn-pool");
+        assert_eq!(
+            (status, &v),
+            (409, &json!({"error": {"code": "lane_pending"}}))
+        );
+        *tr.0.lock().unwrap() = r#"{"comboId":"c2","kind":"pool","accountPool":"stranger"}"#;
+        let (status, v) = ask("/agent/turn-pool");
+        assert_eq!(status, 409);
+        assert_eq!(v, json!({"error": {"code": "combo_pool_unknown"}}));
+        *tr.0.lock().unwrap() = r#"{"comboId":"c1","kind":"pool","accountPool":"team"}"#;
+        let (status, v) = ask("/agent/turn-pool");
+        assert_eq!(status, 200);
+        assert_eq!(v, json!({"kind": "pool", "accountPool": "team"}));
+        *tr.0.lock().unwrap() = r#"{"comboId":null,"kind":"none","accountPool":null}"#;
+        let (status, v) = ask("/agent/turn-pool");
+        assert_eq!((status, v), (200, json!({"kind": "local"})));
+        assert_eq!(held(), before, "풀 물음은 턴 칸을 잡지 않는다");
+        // relay 가 아닌 소켓의 물음은 답하지 않는다(서버로도 안 나간다).
+        let req = fwd("/agent/turn-pool", json!({"key": format!("ch/{THREAD}")}));
+        match h.on_request("r1", "a1", req, RunnerLinkKind::Bridge) {
+            Some(RunnerLinkResponse::HttpResponse { status, .. }) => assert_eq!(status, 403),
+            other => panic!("{other:?}"),
+        }
     }
 
     /// 키 조합 스레드라고 답하는 가짜 서버(J2c 「가」·「나」). 받은 요청을 그대로 적어 둔다.

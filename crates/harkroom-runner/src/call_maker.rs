@@ -242,6 +242,17 @@ impl<L: AgentLink> RunnerMaker<L> {
     }
 
     /// 백그라운드 회차가 쓸 계정 폴더 — 지금 축의 첫 계정(정본 `liveLane.current().lane[0]`). 없으면 기본 로그인.
+    /// 턴 칸 답에 풀이 실려 온 백그라운드 회차의 계정 폴더(CR5) — 그 풀의 첫 계정. 풀지 못하면 `Err` 다(기동 때 축으로 대신
+    /// 돌리지 않는다). 풀 이름은 오류 글에 싣지 않는다.
+    pub fn bg_account_dir_in_pool(&self, key: &str, pool: &str) -> Result<PathBuf, String> {
+        self.accounts
+            .as_ref()
+            .map(|hub| hub.lane_for_turn(key, None, Some(pool)))
+            .and_then(|lane| lane.into_iter().next().flatten())
+            .map(|a| a.config_dir)
+            .ok_or_else(|| "이 회차에 정해진 계정 풀을 이 기기에서 풀지 못했다".to_string())
+    }
+
     pub fn bg_account_dir(&self) -> Option<PathBuf> {
         let lane = match self.accounts.as_ref() {
             Some(hub) => hub.current_lane(),
@@ -485,7 +496,16 @@ where
                 p.omp_home = Some(omp.home.clone());
                 p.omp = Some(omp);
             }
-            if let Some(cx) = c.codex.clone() {
+            // codex 턴은 **그 턴의 계정 홈**으로 돈다(security S5) — 활성 계정의 홈을 지금 정하고, 그 뒤로는 바꾸지 않는다.
+            // 못 정하면 홈을 비운다 — 띄우기 직전 `codex_home_missing` 으로 막힌다(남의 로그인으로 돌지 않게).
+            let codex = match c.codex.as_ref() {
+                Some(cx) if harness == crate::adapter::AgentHarness::Codex => cx
+                    .for_turn(&|l| eprintln!("{l}"))
+                    .map_err(|e| eprintln!("[mentionTurn] codex 계정 홈을 맞추지 못했다: {e}"))
+                    .ok(),
+                other => other.cloned(),
+            };
+            if let Some(cx) = codex {
                 let codex_home = cx.home.clone();
                 p.codex_home = Some(cx.home.clone());
                 p.codex = Some(crate::codex_prep::CodexTurn {
@@ -578,12 +598,28 @@ where
             lane: match self.accounts.as_ref() {
                 Some(hub) => {
                     let hub = Arc::clone(hub);
-                    Box::new(move |k: &str, _a: &str| hub.lane_for(k, None))
+                    // 턴 칸 답에 실려 온 풀(CR5)은 그 턴만의 강제 풀이다 — 계정 풀이 claude 것인 하네스에서만 읽는다.
+                    let clients = Arc::clone(&self.clients);
+                    let claude_pools = crate::adapter::account_pool_harness(harness)
+                        == Some(harkroom_accounts::AccountHarness::Claude);
+                    Box::new(move |k: &str, _a: &str| {
+                        let pool = clients.rest().slot_pool(k);
+                        // 풀을 턴마다 고를 수 없는 하네스에 풀이 정해져 왔다 — 기동 때 계정으로 대신 돌리지 않고 턴을 실패로 닫는다.
+                        if pool.is_some() && !claude_pools {
+                            return turn_pool_unsupported();
+                        }
+                        hub.lane_for_turn(k, None, pool.as_deref())
+                    })
                 }
                 // 축 묶음이 없어도 lane 러너는 lane 전용 폴더로만 띄운다(기본 로그인 길 0, L3c-3d).
                 None => {
                     let lane = crate::account_lane::fallback_lane(&c.runner_env, &c.state_dir);
-                    Box::new(move |_k: &str, _a: &str| lane.clone())
+                    let clients = Arc::clone(&self.clients);
+                    // 계정 축이 없는 러너는 정해진 풀을 풀 수 없다 — 기본 로그인으로 대신 돌리지 않는다.
+                    Box::new(move |k: &str, _a: &str| match clients.rest().slot_pool(k) {
+                        Some(_) => turn_pool_unsupported(),
+                        None => lane.clone(),
+                    })
                 }
             },
             now: now_u64,
@@ -633,6 +669,14 @@ where
             },
         )))
     }
+}
+
+/// 정해진 풀을 쓸 수 없는 턴의 계정 축 — 비어 있어 턴이 실패로 닫힌다. 풀 이름은 적지 않는다.
+fn turn_pool_unsupported() -> crate::account_assign::Lane {
+    eprintln!(
+        "[accounts] 이 턴에 계정 풀이 정해졌지만 이 러너는 그 풀을 턴마다 고를 수 없다 — 턴을 실패로 닫는다"
+    );
+    Vec::new()
 }
 
 /// 그 멘션이 읽은 정의의 하네스(정본 `mentionTurn` 이 턴마다 `def.harness` 를 쓰는 것과 같다). 기본값은 없다 — 없거나 모르는

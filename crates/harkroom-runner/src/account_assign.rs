@@ -661,6 +661,11 @@ impl AccountAssigner {
                 chain: None,
             },
         };
+        self.lane_for_in(thread_key, model, cur)
+    }
+
+    /// [`Self::lane_for`] 의 몸통 — 축을 부르는 쪽이 준다(그 턴만의 강제 풀, CR5).
+    pub fn lane_for_in(&self, thread_key: &str, model: Option<&str>, cur: CurrentLane) -> Lane {
         if let Some(chain) = cur.chain.as_ref().filter(|c| c.len() > 1) {
             return self.lane_for_chain(thread_key, model, chain, &cur.lane);
         }

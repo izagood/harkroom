@@ -26,9 +26,68 @@ pub struct CodexPrep {
     pub sync_auth: bool,
     /// 활성 계정 자리를 읽을 러너 env(`HARKROOM_OPERATOR_ROOT` 등).
     pub env: Env,
+    /// 이 턴이 쓰기로 정한 로그인([`CodexPrep::for_turn`] 이 채운다). `None` 은 아직 턴에 묶이지 않은 러너 자리.
+    pub pin: Option<CodexPin>,
+}
+
+/// 턴 하나가 쓰는 로그인(security S5) — 턴을 만들 때 한 번 정하고, 그 뒤 활성 계정이 바뀌어도 이 턴은 바꾸지 않는다.
+#[derive(Clone, Debug)]
+pub struct CodexPin {
+    /// 계정 이름. `None` 은 계정 없는 홈(시스템 기본 로그인).
+    pub account: Option<String>,
+    /// 계정 없는 홈(`<state>/codex-home`) — 계정마다의 홈 뿌리와 같이 쓰는 `sessions` 가 여기서 나온다.
+    pub base: PathBuf,
 }
 
 impl CodexPrep {
+    /// 이 턴의 codex 홈을 정한다(security S5) — **지금 활성인 계정**의 홈(`<state>/codex-homes/<계정>`)을 준비해 돌려준다.
+    /// 활성 계정이 없으면 계정 없는 홈을 시스템 로그인에 맞춰 그대로 쓴다. lane 러너(`sync_auth == false`)는 손대지 않는다.
+    /// `Err` 면 codex 턴을 띄우지 않는다(부르는 쪽이 홈을 비워 `codex_home_missing` 으로 막는다).
+    pub fn for_turn(&self, log: &dyn Fn(&str)) -> Result<CodexPrep, String> {
+        if !self.sync_auth {
+            return Ok(self.clone());
+        }
+        let base = match &self.pin {
+            Some(p) => p.base.clone(),
+            None => self.home.clone(),
+        };
+        let account = crate::codex_home::codex_auth_source(&self.env).account;
+        let mut turn = CodexPrep {
+            home: base.clone(),
+            sync_auth: true,
+            env: self.env.clone(),
+            pin: Some(CodexPin { account, base }),
+        };
+        turn.home = turn.sync_pinned(log).map_err(|e| e.to_string())?;
+        Ok(turn)
+    }
+
+    /// 묶인 로그인으로 그 홈을 맞춘다 — 계정 홈의 링크는 그 계정만, 계정 없는 홈은 시스템 로그인만 가리킨다.
+    fn sync_pinned(
+        &self,
+        log: &dyn Fn(&str),
+    ) -> Result<PathBuf, crate::codex_home::CodexHomeError> {
+        let Some(pin) = &self.pin else {
+            return Ok(self.home.clone());
+        };
+        match &pin.account {
+            Some(account) => {
+                let (home, replaced) =
+                    crate::codex_home::ensure_codex_account_home(&pin.base, account, &self.env)?;
+                if replaced {
+                    log(
+                        "[codexHome] 계정 홈의 auth.json 이 일반 파일이었다 — 그 계정의 로그인 링크로 되돌렸다",
+                    );
+                }
+                Ok(home)
+            }
+            None => {
+                crate::codex_home::sync_codex_system_auth(&pin.base, &self.env)?;
+                Ok(pin.base.clone())
+            }
+        }
+    }
+
     /// 턴 직전 차례. `Err` 면 턴을 띄우지 않는다.
     pub fn run(&self, deps: &dyn CodexRulesDeps) -> Result<(), String> {
         self.sync_link("mentionTurn", &|l| deps.log(l));
@@ -40,10 +99,17 @@ impl CodexPrep {
 impl CodexPrep {
     /// 활성 codex 계정에 로그인 링크를 맞춘다(`sync_auth` 일 때만). 멘션 턴과 새 터미널 턴이 같이 쓴다.
     /// **실패는 경고만** — 기동 때 건 링크가 남아 직전 계정으로 돈다(정본 `syncCodexAuth().catch(warn)`).
+    ///
+    /// 턴에 묶인 자리([`CodexPrep::for_turn`])는 **그 턴의 로그인으로만** 맞춘다(security S5) — 활성 계정을 다시 읽지 않는다.
     pub fn sync_link(&self, tag: &str, log: &dyn Fn(&str)) {
-        if self.sync_auth
-            && let Err(e) = sync_codex_auth(&self.home, &self.env)
-        {
+        if !self.sync_auth {
+            return;
+        }
+        let res = match self.pin {
+            Some(_) => self.sync_pinned(log).map(|_| ()),
+            None => sync_codex_auth(&self.home, &self.env).map(|_| ()),
+        };
+        if let Err(e) = res {
             log(&format!(
                 "[{tag}] codex 계정 링크 갱신 실패 — 직전 계정으로 돈다: {e}"
             ));

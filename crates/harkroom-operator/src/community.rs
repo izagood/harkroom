@@ -115,6 +115,8 @@ pub struct SystemDeps {
     pub owner: Arc<OwnerCell>,
     /// 새로 띄웠으면 서버에 `runner.started` 를 낸다(TS `notifyRunnerStarted`).
     pub on_started: StartedSink,
+    /// 스레드 없는 실행 조합 물음(CR5) — 브릿지의 문지기 물음과 같은 길(`GET /agent/exec-combo`).
+    pub combo_boot: crate::bridge::ComboBoot,
     /// 앱이 띄운 오퍼레이터인가(`--launch-nonce` 를 받았다) — Claude in Chrome 판정의 첫 조건(s9 G6).
     pub app_launched: bool,
     /// Chrome native host 매니페스트를 찾을 HOME.
@@ -190,15 +192,19 @@ impl AssignmentDeps for SystemDeps {
         .into()
     }
     /// 러너가 그 이름으로 강제돼 떴을 때와 같은 env·같은 해석으로 잰다. HOME 을 모르면 거짓.
-    fn claude_pool_known(&self, name: &str) -> bool {
+    fn account_pool_known(&self, harness: harkroom_accounts::AccountHarness, name: &str) -> bool {
         let Ok(home) = std::env::var("HOME") else {
             return false;
         };
-        harkroom_accounts::claude_named_pool_known(
+        harkroom_accounts::named_pool_known(
+            harness,
             name,
             |k| std::env::var(k).ok(),
             std::path::Path::new(&home),
         )
+    }
+    fn combo_boot(&self, agent_id: &str) -> Result<crate::assignments::ComboWant, String> {
+        (self.combo_boot)(agent_id)
     }
     fn pool_room(&self, idle_pool_runners: &[String]) -> bool {
         let slots = crate::turn_slots::TurnSlots::process();

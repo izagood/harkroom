@@ -91,6 +91,8 @@ pub trait BgHarkroom: Send + Sync {
 pub enum SlotGrant {
     Granted,
     Full,
+    /// 오퍼레이터가 이 회차의 실행 조합·자격을 거절했다 — 다시 물어도 같은 답이다. 고정 목록의 코드만 싣는다.
+    Refused(&'static str),
     /// 옛 오퍼레이터 — 상한이 없는 것으로 본다.
     Unsupported,
 }
@@ -138,6 +140,8 @@ pub enum BgTickResult {
     NotClaude,
     Busy,
     NoSlot,
+    /// 자리 요청이 거절됐다 — 회차를 돌리지 않고 실패로 닫았다(일감이 없었으면 아무것도 안 했다).
+    Refused,
     None,
     Ran,
 }
@@ -198,8 +202,13 @@ impl BgExecutor {
             return BgTickResult::NotClaude;
         }
         // 자리를 **먼저** 잡는다 — 집은 뒤에 자리가 없으면 회차가 running 으로 매달린다.
-        if self.deps.slots.acquire(BG_SLOT_KEY, 1) == SlotGrant::Full {
-            return BgTickResult::NoSlot;
+        match self.deps.slots.acquire(BG_SLOT_KEY, 1) {
+            SlotGrant::Full => return BgTickResult::NoSlot,
+            SlotGrant::Refused(code) => {
+                self.refuse(code);
+                return BgTickResult::Refused;
+            }
+            SlotGrant::Granted | SlotGrant::Unsupported => {}
         }
         let out = match self.deps.harkroom.claim_bg() {
             Err(e) => {
@@ -214,6 +223,26 @@ impl BgExecutor {
         };
         self.deps.slots.release(BG_SLOT_KEY);
         out
+    }
+
+    /// 자리 거절 — 자리는 쥐지 않았다. 다음 주기에 같은 거절을 되풀이하지 않게 이 회차를 집어 **돌리지 않고** 실패로 닫는다.
+    /// 행에는 거절 코드만 남긴다.
+    fn refuse(&self, code: &'static str) {
+        self.log(&format!("[bg] 자리 거절 — 회차를 실패로 닫는다: {code}"));
+        let job = match self.deps.harkroom.claim_bg() {
+            Ok(Some(job)) => job,
+            Ok(None) => return,
+            Err(e) => {
+                self.log(&format!("[bg] claim 실패 — 다음 주기에 다시: {e}"));
+                return;
+            }
+        };
+        let outcome = BgOutcome::fail(BgStatus::Failed, code, None, 0);
+        if let Err(e) = self.deps.harkroom.complete_bg(&job.id, &outcome) {
+            self.log(&format!(
+                "[bg] complete 보고 실패 — 서버가 시한 뒤 닫는다: {e}"
+            ));
+        }
     }
 
     fn run(&self, job: &BgJob) {

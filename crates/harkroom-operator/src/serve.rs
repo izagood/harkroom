@@ -700,6 +700,7 @@ pub fn spawn_server_link(
                     runner_id: runner_id.to_string(),
                 });
             }),
+            combo_boot: std::sync::Arc::clone(&bridge.combo_boot),
             app_launched,
             // TS 는 `homedir()` — 러너 env·계정 풀 판정과 같은 이 프로세스의 HOME 으로 잰다.
             home: std::env::var("HOME").unwrap_or_default(),

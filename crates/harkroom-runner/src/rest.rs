@@ -255,6 +255,51 @@ fn parse_slot_work(body: &str) -> Option<SlotWork> {
     })
 }
 
+/// 턴 칸 답(200) 본문의 `accountPool`. 없으면 `Ok(None)`, 계정 이름 꼴이면 `Ok(Some)`, 그 밖(글이 아니거나 꼴이 다르다)은 `Err` —
+/// 오퍼레이터가 정한 풀을 읽지 못한 채 다른 계정으로 돌리지 않는다.
+fn parse_slot_pool(body: &str) -> Result<Option<String>, ()> {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return Ok(None);
+    };
+    match v.get("accountPool") {
+        None => Ok(None),
+        Some(Value::String(s)) if harkroom_accounts::is_account_name(s) => Ok(Some(s.clone())),
+        Some(_) => Err(()),
+    }
+}
+
+/// 대화형 터미널 턴이 띄우기 전에 물은 그 스레드의 계정 풀(CR5, [`HarkroomRestClient::terminal_turn_pool`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalPool {
+    /// 조합이 없다(또는 이 물음을 모르는 옛 오퍼레이터 — 그쪽은 조합 풀을 기동 env 에 싣는다). 기동 때 축으로 돈다.
+    Boot,
+    /// 그 스레드에 정해진 풀 — 그 풀 계정으로만 돈다.
+    Pool(String),
+    /// 띄우지 않는다. 코드는 고정 글자다(풀 이름·서버 글을 싣지 않는다).
+    Refused(&'static str),
+}
+
+/// 터미널 풀 물음의 답을 읽는다. 200 `kind: local` → 기동 축, `pool` + 계정 이름 꼴 → 그 풀, `key` → 거절(터미널 턴은 키 값을
+/// 받는 길이 없다). 404 는 이 물음을 모르는 옛 오퍼레이터다. 409 는 문지기의 거절 코드, 그 밖(끊김·틀린 꼴)은 확인 못 함 — 둘 다 띄우지 않는다.
+fn parse_terminal_pool(status: u16, body: &str) -> TerminalPool {
+    match status {
+        200 => {
+            let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            match (v.get("kind").and_then(Value::as_str), v.get("accountPool")) {
+                (Some("local"), None) => TerminalPool::Boot,
+                (Some("pool"), Some(Value::String(s))) if harkroom_accounts::is_account_name(s) => {
+                    TerminalPool::Pool(s.clone())
+                }
+                (Some("key"), None) => TerminalPool::Refused("combo_key_terminal"),
+                _ => TerminalPool::Refused("combo_bad_answer"),
+            }
+        }
+        404 => TerminalPool::Boot,
+        409 => TerminalPool::Refused(slot_refusal_code(body).unwrap_or("lane_pending")),
+        _ => TerminalPool::Refused("unavailable"),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotOutcome {
     Granted,
@@ -323,6 +368,8 @@ pub struct HarkroomRestClient<L: RunnerLink> {
     open_turn_keys: Mutex<BTreeMap<String, OpenTurn>>,
     /// 턴 칸을 받을 때 오퍼레이터가 넘긴 쥔 줄(스레드 키 → 작업 id · 횟수, I2d). 칸을 놓으면 지운다. 디스크에 쓰지 않는다.
     slot_work: Mutex<BTreeMap<String, SlotWork>>,
+    /// 턴 칸을 받을 때 오퍼레이터가 넘긴 그 턴의 계정 풀(스레드 키 → 풀 이름, CR5). 칸을 놓으면 지운다. 디스크·로그에 쓰지 않는다.
+    slot_pool: Mutex<BTreeMap<String, String>>,
 }
 
 impl<L: RunnerLink> HarkroomRestClient<L> {
@@ -331,6 +378,7 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
             link,
             open_turn_keys: Mutex::new(BTreeMap::new()),
             slot_work: Mutex::new(BTreeMap::new()),
+            slot_pool: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -597,6 +645,25 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
         let res = self.forward("POST", "/agent/turn-slots", Some(&body));
         match res.status {
             200 => {
+                let pool = match parse_slot_pool(&res.body) {
+                    Ok(p) => p,
+                    Err(()) => {
+                        // 풀 이름을 읽지 못했다 — 받은 칸을 돌려주고 거절로 닫는다(다른 계정으로 돌리지 않는다).
+                        self.release_turn_slot(key);
+                        return SlotOutcome::Refused("combo_bad_answer");
+                    }
+                };
+                {
+                    let mut pools = self.slot_pool.lock().unwrap_or_else(|p| p.into_inner());
+                    match pool {
+                        Some(p) => {
+                            pools.insert(key.to_string(), p);
+                        }
+                        None => {
+                            pools.remove(key);
+                        }
+                    }
+                }
                 let mut held = self.slot_work.lock().unwrap_or_else(|p| p.into_inner());
                 match parse_slot_work(&res.body) {
                     Some(w) => {
@@ -616,6 +683,12 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
         }
     }
 
+    /// 대화형 터미널 턴의 계정 풀을 오퍼레이터에 묻는다(CR5) — 턴 칸과 같은 문지기를 지나지만 칸은 잡지 않는다.
+    pub fn terminal_turn_pool(&self, key: &str) -> TerminalPool {
+        let res = self.forward("POST", "/agent/turn-pool", Some(&json!({ "key": key })));
+        parse_terminal_pool(res.status, &res.body)
+    }
+
     /// 그 스레드 키의 턴 칸을 받을 때 넘겨받은 쥔 줄(I2d). 없으면 `None`.
     pub fn slot_work(&self, key: &str) -> Option<SlotWork> {
         self.slot_work
@@ -625,8 +698,21 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
             .cloned()
     }
 
+    /// 그 스레드 키의 턴 칸에 실려 온 계정 풀(CR5). 없으면 `None` — 그 턴은 기동 때 값으로 돈다.
+    pub fn slot_pool(&self, key: &str) -> Option<String> {
+        self.slot_pool
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(key)
+            .cloned()
+    }
+
     /// 실패는 삼킨다 — 러너가 죽으면 오퍼레이터가 링크 끊김으로 돌려받는다.
     pub fn release_turn_slot(&self, key: &str) {
+        self.slot_pool
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(key);
         self.slot_work
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1021,6 +1107,83 @@ mod tests {
         assert_eq!(c.slot_work("c/t1"), None);
         c.issue_turn_lease("m2", &log, None, c.slot_work("c/t1").as_ref());
         assert_eq!(last(&f).2, Some(json!({"causeMessageId":"m2"})));
+    }
+
+    /// 터미널 풀 물음: 풀 이름은 꼴이 맞을 때만 받고, 키 조합·거절·끊김·틀린 꼴은 띄우지 않는다. 옛 오퍼레이터(404)만 기동 축이다.
+    #[test]
+    fn terminal_pool_answer_is_read_closed() {
+        use TerminalPool::*;
+        let p = parse_terminal_pool;
+        assert_eq!(p(200, r#"{"kind":"local"}"#), Boot);
+        assert_eq!(p(404, ""), Boot);
+        assert_eq!(
+            p(200, r#"{"kind":"pool","accountPool":"team-a"}"#),
+            Pool("team-a".into())
+        );
+        assert_eq!(p(200, r#"{"kind":"key"}"#), Refused("combo_key_terminal"));
+        for bad in [
+            r#"{"kind":"pool"}"#,
+            r#"{"kind":"pool","accountPool":"../x"}"#,
+            r#"{"kind":"pool","accountPool":7}"#,
+            r#"{"kind":"local","accountPool":"team-a"}"#,
+            r#"{"kind":"other"}"#,
+            r#"{}"#,
+            "not json",
+        ] {
+            assert_eq!(p(200, bad), Refused("combo_bad_answer"), "{bad}");
+        }
+        assert_eq!(
+            p(409, r#"{"error":{"code":"combo_pool_unknown"}}"#),
+            Refused("combo_pool_unknown")
+        );
+        assert_eq!(
+            p(409, r#"{"error":{"code":"x y"}}"#),
+            Refused("lane_pending")
+        );
+        for status in [0, 403, 500, 502] {
+            assert_eq!(p(status, ""), Refused("unavailable"), "{status}");
+        }
+        let f = Fake::with(&[(200, r#"{"kind":"pool","accountPool":"team-a"}"#)]);
+        let c = HarkroomRestClient::new(&f);
+        assert_eq!(c.terminal_turn_pool("c/t1"), Pool("team-a".into()));
+        let sent = last(&f);
+        assert_eq!(
+            (sent.0.as_str(), sent.1.as_str()),
+            ("POST", "/agent/turn-pool")
+        );
+        assert_eq!(sent.2, Some(json!({"key":"c/t1"})));
+    }
+
+    #[test]
+    fn slot_pool_is_kept_per_key_and_a_bad_name_refuses_the_grant() {
+        let f = Fake::with(&[
+            (200, r#"{"max":4,"inUse":1,"accountPool":"team-a"}"#),
+            (200, r#"{"max":4,"inUse":2}"#),
+            (200, r#"{"max":4,"inUse":3,"accountPool":"../x"}"#),
+            (204, ""),
+            (200, r#"{"max":4,"inUse":3,"accountPool":7}"#),
+            (204, ""),
+            (204, ""),
+        ]);
+        let c = HarkroomRestClient::new(&f);
+        assert_eq!(c.acquire_turn_slot("c/t1", None), SlotOutcome::Granted);
+        assert_eq!(c.acquire_turn_slot("c/t2", None), SlotOutcome::Granted);
+        assert_eq!(c.slot_pool("c/t1").as_deref(), Some("team-a"));
+        assert_eq!(c.slot_pool("c/t2"), None);
+        // 이름 꼴이 아니거나 글이 아니면 받은 칸을 돌려주고 거절로 닫는다 — 다른 계정으로 돌리지 않는다.
+        for key in ["c/t3", "c/t4"] {
+            assert_eq!(
+                c.acquire_turn_slot(key, None),
+                SlotOutcome::Refused("combo_bad_answer")
+            );
+            assert_eq!(c.slot_pool(key), None);
+            let sent = last(&f);
+            assert_eq!(sent.1, "/agent/turn-slots/release");
+            assert_eq!(sent.2, Some(json!({ "key": key })));
+        }
+        // 칸을 놓으면 잊는다.
+        c.release_turn_slot("c/t1");
+        assert_eq!(c.slot_pool("c/t1"), None);
     }
 
     #[test]
