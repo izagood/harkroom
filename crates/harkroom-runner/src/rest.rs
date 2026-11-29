@@ -17,6 +17,9 @@ use std::sync::Mutex;
 
 use crate::link::{LinkClient, LinkRequest};
 
+/// 임대 발급 요청에 싣는 이 러너의 턴 능력 표지(선택 칸 `caps`). `objective` — 시스템 프롬프트가 끝 선언
+/// (`message.post` 의 `objective`·`objective.set`)을 가르친다. 서버는 이 표지가 있는 턴만 「선언을 아는 턴」으로 볼 수 있다.
+pub const TURN_CAPS: [&str; 1] = ["objective"];
 pub const TURN_KEYS_PATH: &str = "/agent/turn-keys";
 pub const TURN_KEYS_END_PATH: &str = "/agent/turn-keys/end";
 pub const PROVIDER_LANE_MOUNT_PATH: &str = "/agent/provider-lane/mount";
@@ -455,7 +458,8 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
         claim_holder: Option<&str>,
         work: Option<&SlotWork>,
     ) -> LeaseOutcome {
-        let mut body = json!({ "causeMessageId": cause_message_id });
+        // LP1 — 이 러너의 프롬프트가 끝 선언을 가르친다는 표지. 모르는 옛 서버는 버린다.
+        let mut body = json!({ "causeMessageId": cause_message_id, "caps": TURN_CAPS });
         if let Some(h) = claim_holder.filter(|h| !h.is_empty()) {
             body["claimHolder"] = json!(h);
         }
@@ -997,13 +1001,16 @@ mod tests {
         assert!(!l.delegation_recall);
         assert_eq!(
             last(&f).2,
-            Some(json!({"causeMessageId":"m1","claimHolder":"h1"}))
+            Some(json!({"causeMessageId":"m1","caps":["objective"],"claimHolder":"h1"}))
         );
         assert_eq!(
             c.issue_turn_lease("m1", &log, None, None),
             LeaseOutcome::LeaseUsed
         );
-        assert_eq!(last(&f).2, Some(json!({"causeMessageId":"m1"})));
+        assert_eq!(
+            last(&f).2,
+            Some(json!({"causeMessageId":"m1","caps":["objective"]}))
+        );
         assert_eq!(
             c.issue_turn_lease("m1", &log, None, None),
             LeaseOutcome::Unreachable
@@ -1100,13 +1107,18 @@ mod tests {
         c.issue_turn_lease("m1", &log, None, w.as_ref());
         assert_eq!(
             last(&f).2,
-            Some(json!({"causeMessageId":"m1","work":{"workId":"w1","attempts":2}}))
+            Some(
+                json!({"causeMessageId":"m1","caps":["objective"],"work":{"workId":"w1","attempts":2}})
+            )
         );
         // 칸을 놓으면 잊는다 — 다음 턴이 옛 줄을 싣지 않는다.
         c.release_turn_slot("c/t1");
         assert_eq!(c.slot_work("c/t1"), None);
         c.issue_turn_lease("m2", &log, None, c.slot_work("c/t1").as_ref());
-        assert_eq!(last(&f).2, Some(json!({"causeMessageId":"m2"})));
+        assert_eq!(
+            last(&f).2,
+            Some(json!({"causeMessageId":"m2","caps":["objective"]}))
+        );
     }
 
     /// 터미널 풀 물음: 풀 이름은 꼴이 맞을 때만 받고, 키 조합·거절·끊김·틀린 꼴은 띄우지 않는다. 옛 오퍼레이터(404)만 기동 축이다.

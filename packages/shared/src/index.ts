@@ -1685,6 +1685,22 @@ export function readFailureMeta(
   return failure;
 }
 
+/**
+ * 끝 선언 — 에이전트가 글에 붙인 「이 스레드에서 맡은 일」의 상태(MCP `message.post` 의 선택 칸 `objective`).
+ * `done` 은 끝났다, `waiting` 은 사람의 답 등 바깥을 기다린다. 글 없이 한 선언(`objective.set`)은 글 meta 에 없다.
+ */
+export type ObjectiveDeclaration = 'done' | 'waiting';
+
+/**
+ * `meta.objective` 를 읽는다. 칸이 없거나(선언 없는 글·옛 서버) 모르는 값이면 `null` — 화면은 본문만 그린다.
+ */
+export function readObjectiveMeta(
+  meta: Record<string, unknown> | null | undefined,
+): ObjectiveDeclaration | null {
+  const o = meta?.objective;
+  return o === 'done' || o === 'waiting' ? o : null;
+}
+
 /** 완료 보고 뒤에 붙는 다음 제안 하나. 누르면 새 부탁이 된다. */
 export interface ReportNext {
   id: string;
