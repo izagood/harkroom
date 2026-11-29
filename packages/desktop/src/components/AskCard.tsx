@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ASK_TEXT_MAX_CHARS, ASK_TEXT_OPTION_ID, askTakesText, readAskMeta, type AskAudience, type MessageRow, type PermissionMirrorMeta } from '@harkroom/shared';
+import { ASK_TEXT_MAX_CHARS, ASK_TEXT_OPTION_ID, askTakesText, readAskMeta, readLoopStall, type AskAudience, type MessageRow, type PermissionMirrorMeta } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { selectAccountNames } from '../lib/accountNames';
 import { getController } from '../state/controller';
@@ -36,6 +36,11 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
   const backstop = message.meta?.chainBackstop !== undefined;
   const backstopLabel = (o: { id: string }, part: '' | 'Hint' = ''): string | null =>
     backstop && (o.id === 'continue' || o.id === 'stop') ? t(`ask.chainBackstop.${o.id}${part}` as const) : null;
+  // 목적 확인 멈춤 카드(`meta.loopStall`) — 선택지 id 로 사전을 찾는다. 모르는 id 면 서버 글자 그대로다.
+  const loopStall = readLoopStall(message.meta) !== null;
+  const stallLabel = (o: { id: string }): string | null =>
+    loopStall && (o.id === 'continue' || o.id === 'close') ? t(`ask.loopStall.${o.id}` as const) : null;
+  const stallHint = (o: { id: string }): string | null => (loopStall && o.id === 'close' ? t('ask.loopStall.closeHint') : null);
   const myId = useActiveStore((s) => s.me?.id ?? null);
   // 이름 쪽만 구독한다 — 상태·아바타 이벤트에 행마다 다시 그려지지 않도록(`lib/accountNames`).
   const accounts = useActiveStore(selectAccountNames);
@@ -195,7 +200,7 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
         )}
         {replied && closedByName && <span className="text-meta text-fg-subtle">{closedByName}</span>}
       </div>
-      {ask.prompt && !superseded && !lineHead && <p className="px-3 pt-1 text-body text-fg-muted">{backstop ? t('ask.chainBackstop.prompt') : ask.prompt}</p>}
+      {ask.prompt && !superseded && !lineHead && <p className="px-3 pt-1 text-body text-fg-muted">{backstop ? t('ask.chainBackstop.prompt') : loopStall ? t('ask.loopStall.prompt') : ask.prompt}</p>}
       {replied && replyBody && (
         <p
           data-testid="ask-reply-quote"
@@ -258,8 +263,8 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
               }`}
               onClick={() => { void getController().answerAsk(message.id, o.id, message.channelId); }}
             >
-              <span className={`font-medium ${canChoose || canPickLate ? 'text-fg' : 'text-fg-agent'}`}>{backstopLabel(o) ?? o.label}</span>
-              {o.hint && <span className="ml-2 text-meta text-fg-subtle">{backstopLabel(o, 'Hint') ?? o.hint}</span>}
+              <span className={`font-medium ${canChoose || canPickLate ? 'text-fg' : 'text-fg-agent'}`}>{backstopLabel(o) ?? stallLabel(o) ?? o.label}</span>
+              {(o.hint || stallHint(o)) && <span className="ml-2 text-meta text-fg-subtle">{backstopLabel(o, 'Hint') ?? stallHint(o) ?? o.hint}</span>}
             </button>
           );
         })}

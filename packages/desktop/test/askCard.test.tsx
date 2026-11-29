@@ -343,6 +343,16 @@ describe('AskCard — 직접 쓴 답', () => {
     expect(screen.queryByTestId('ask-write-input')).toBeNull();
   });
 
+  it('목적 확인 멈춤 카드(표지 loopStall)는 선택지 id 로 사전 문구를 쓰고, 모르는 id 는 서버 글자 그대로다', () => {
+    const options = [{ id: 'continue', label: '계속' }, { id: 'close', label: '목적 닫기' }, { id: 'later', label: '서버 글자' }];
+    render(<MessageItem message={askMessage({ ...askMeta({ options, prompt: '서버 물음' }), loopStall: { workId: 'w', round: 7, idle: 3 } })} />);
+    expect(screen.getByTestId('ask-option-continue').textContent).toBe('계속 — 다시 부르기');
+    expect(screen.getByTestId('ask-option-close').textContent).toContain('담당을 깨우지 않고');
+    expect(screen.getByTestId('ask-option-later').textContent).toBe('서버 글자');
+    expect(screen.queryByText('서버 물음')).toBeNull();
+    expect(screen.getByTestId('system-i18n-line').textContent).toContain('3번 확인했지만');
+  });
+
   it('거울에는 글이 없다 — 직접 답했다는 머리와 원본 카드 링크만 선다', () => {
     const root = '11111111-1111-4111-8111-111111111111';
     render(<MessageItem message={askMessage(askMeta({ answeredWith: ASK_TEXT_OPTION_ID, answeredBy: ME, mirrorOf: root }))} />);

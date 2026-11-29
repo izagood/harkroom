@@ -42,6 +42,14 @@ describe('threadWorkItems', () => {
     expect(items.map((i) => i.group)).toEqual(['myTurn', 'blocked', 'running', 'waiting', 'waiting', 'doneToday']);
   });
 
+  it('목적 확인 예약은 그 대기 줄에서 회차를 읽는다 — 줄이 없거나 회차 칸이 틀리면 보통 예약이다', () => {
+    const line = (loop: object) => row({ id: 'wm-w1', kind: 'wake', meta: { kind: 'wake', wake: { wakeAt: TODAY, loop } } });
+    const detail = (messages: MessageRow[]) => build({ messages, wakes: [wake('w1')] }).find((i) => i.key === 'wake:w1')!.detail;
+    expect(detail([line({ workId: 'x', round: 3, max: 20, changed: false })])).toEqual({ kind: 'wake', loop: { round: 3, max: 20 } });
+    expect(detail([line({ workId: 'x', round: 30, max: 20, changed: false })])).toEqual({ kind: 'wake' });
+    expect(detail([])).toEqual({ kind: 'wake' });
+  });
+
   it('카드 줄은 물음의 첫 줄을 제목으로 쓰고, 남에게 간 카드는 누구의 답을 기다리는지 든다', () => {
     const mine = ask({ kind: 'human' }, 'merge #1?\nmore');
     const theirs = ask({ kind: 'account', accountId: 'other' });

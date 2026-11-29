@@ -10,6 +10,8 @@ import { ProgressRow } from './ProgressRow';
 import { groupProgress } from '../lib/progressGroup';
 import { AgentExchange } from './AgentExchange';
 import { groupAgentExchanges, exchangeRows } from '../lib/agentExchange';
+import { foldLoopWakes } from '../lib/loopWake';
+import { LoopFoldRow } from './LoopFoldRow';
 import { ThreadStateBadge, UnknownThreadStateBadge } from './ThreadStateBadge';
 import { ThreadPlanButton } from './ThreadPlanButton';
 import { PlanAskBar } from './PlanRefChip';
@@ -616,8 +618,11 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         {/* 채널과 **같은 함수**로 접는다 — 두 곳이 다른 판정을 쓰면 같은 대화가 자리마다
             다르게 보인다(`lib/progressGroup`·`lib/agentExchange`). 순서도 채널과 같아야 한다:
             진행을 먼저 접고 그 위에 주고받기를 접는다. */}
-        {groupAgentExchanges(groupProgress(thread), isAgent, threadRootId ?? undefined).map((slot) => (
-          slot.kind === 'progress'
+        {/* 지난 목적 확인 줄은 맨 끝에 접는다 — 앞 두 묶음이 낸 자리는 건드리지 않는다(`lib/loopWake`). */}
+        {foldLoopWakes(groupAgentExchanges(groupProgress(thread), isAgent, threadRootId ?? undefined)).map((slot) => (
+          slot.kind === 'loopFold'
+            ? <LoopFoldRow key={slot.messages[0]!.id} messages={slot.messages} />
+            : slot.kind === 'progress'
             ? <ProgressRow key={slot.messages[0]!.id} messages={slot.messages} endedAt={slot.endedAt} />
             : slot.kind === 'exchange'
               ? (

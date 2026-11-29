@@ -152,16 +152,19 @@ export function ThreadWorkDrawer({ items, work, onOpenMessage, onClose }: {
             {!folded && rows.map((item) => {
               const unknown = isUnknown(item);
               const stamp = when(item);
+              const loop = item.detail.kind === 'wake' ? item.detail.loop : undefined;
               const body = (
                 <>
                   <span className="min-w-0 flex-1">
-                    {!unknown && (
-                      <span className="line-clamp-2 font-medium text-fg">{item.title ?? name(item.actorId)}</span>
+                    {!unknown && (loop
+                      // 목적 확인 줄의 사유는 에이전트에게 하는 긴 지시문이다 — 회차만 적고 원문은 hover 로 둔다.
+                      ? <span className="line-clamp-2 font-medium text-fg" title={item.title ?? undefined}>{t('thread.work.wakeLoop', { round: loop.round, max: loop.max })}</span>
+                      : <span className="line-clamp-2 font-medium text-fg">{item.title ?? name(item.actorId)}</span>
                     )}
                     <span className="block text-fg-muted">
                       {/* 내 차례 카드는 뒤 문장이 이미 누가 물었는지 말한다 — 이름을 두 번 적지 않는다. */}
-                      {!unknown && item.title !== null && item.actorId !== null && !(item.detail.kind === 'ask' && item.group === 'myTurn') && `${name(item.actorId)} · `}
-                      {meta(item)}
+                      {!unknown && !loop && item.title !== null && item.actorId !== null && !(item.detail.kind === 'ask' && item.group === 'myTurn') && `${name(item.actorId)} · `}
+                      {loop ? name(item.actorId) : meta(item)}
                     </span>
                     {item.group === 'myTurn' && item.messageId !== null && (
                       <span className="mt-0.5 inline-block rounded-row bg-accent-surface px-1.5 font-medium text-state-turn">
