@@ -268,6 +268,38 @@ fn parse_slot_pool(body: &str) -> Result<Option<String>, ()> {
     }
 }
 
+/// 대화형 터미널 턴이 띄우기 전에 물은 그 스레드의 계정 풀(CR5, [`HarkroomRestClient::terminal_turn_pool`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalPool {
+    /// 조합이 없다(또는 이 물음을 모르는 옛 오퍼레이터 — 그쪽은 조합 풀을 기동 env 에 싣는다). 기동 때 축으로 돈다.
+    Boot,
+    /// 그 스레드에 정해진 풀 — 그 풀 계정으로만 돈다.
+    Pool(String),
+    /// 띄우지 않는다. 코드는 고정 글자다(풀 이름·서버 글을 싣지 않는다).
+    Refused(&'static str),
+}
+
+/// 터미널 풀 물음의 답을 읽는다. 200 `kind: local` → 기동 축, `pool` + 계정 이름 꼴 → 그 풀, `key` → 거절(터미널 턴은 키 값을
+/// 받는 길이 없다). 404 는 이 물음을 모르는 옛 오퍼레이터다. 409 는 문지기의 거절 코드, 그 밖(끊김·틀린 꼴)은 확인 못 함 — 둘 다 띄우지 않는다.
+fn parse_terminal_pool(status: u16, body: &str) -> TerminalPool {
+    match status {
+        200 => {
+            let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            match (v.get("kind").and_then(Value::as_str), v.get("accountPool")) {
+                (Some("local"), None) => TerminalPool::Boot,
+                (Some("pool"), Some(Value::String(s))) if harkroom_accounts::is_account_name(s) => {
+                    TerminalPool::Pool(s.clone())
+                }
+                (Some("key"), None) => TerminalPool::Refused("combo_key_terminal"),
+                _ => TerminalPool::Refused("combo_bad_answer"),
+            }
+        }
+        404 => TerminalPool::Boot,
+        409 => TerminalPool::Refused(slot_refusal_code(body).unwrap_or("lane_pending")),
+        _ => TerminalPool::Refused("unavailable"),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotOutcome {
     Granted,
@@ -649,6 +681,12 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
             },
             _ => SlotOutcome::Unsupported,
         }
+    }
+
+    /// 대화형 터미널 턴의 계정 풀을 오퍼레이터에 묻는다(CR5) — 턴 칸과 같은 문지기를 지나지만 칸은 잡지 않는다.
+    pub fn terminal_turn_pool(&self, key: &str) -> TerminalPool {
+        let res = self.forward("POST", "/agent/turn-pool", Some(&json!({ "key": key })));
+        parse_terminal_pool(res.status, &res.body)
     }
 
     /// 그 스레드 키의 턴 칸을 받을 때 넘겨받은 쥔 줄(I2d). 없으면 `None`.
@@ -1069,6 +1107,51 @@ mod tests {
         assert_eq!(c.slot_work("c/t1"), None);
         c.issue_turn_lease("m2", &log, None, c.slot_work("c/t1").as_ref());
         assert_eq!(last(&f).2, Some(json!({"causeMessageId":"m2"})));
+    }
+
+    /// 터미널 풀 물음: 풀 이름은 꼴이 맞을 때만 받고, 키 조합·거절·끊김·틀린 꼴은 띄우지 않는다. 옛 오퍼레이터(404)만 기동 축이다.
+    #[test]
+    fn terminal_pool_answer_is_read_closed() {
+        use TerminalPool::*;
+        let p = parse_terminal_pool;
+        assert_eq!(p(200, r#"{"kind":"local"}"#), Boot);
+        assert_eq!(p(404, ""), Boot);
+        assert_eq!(
+            p(200, r#"{"kind":"pool","accountPool":"team-a"}"#),
+            Pool("team-a".into())
+        );
+        assert_eq!(p(200, r#"{"kind":"key"}"#), Refused("combo_key_terminal"));
+        for bad in [
+            r#"{"kind":"pool"}"#,
+            r#"{"kind":"pool","accountPool":"../x"}"#,
+            r#"{"kind":"pool","accountPool":7}"#,
+            r#"{"kind":"local","accountPool":"team-a"}"#,
+            r#"{"kind":"other"}"#,
+            r#"{}"#,
+            "not json",
+        ] {
+            assert_eq!(p(200, bad), Refused("combo_bad_answer"), "{bad}");
+        }
+        assert_eq!(
+            p(409, r#"{"error":{"code":"combo_pool_unknown"}}"#),
+            Refused("combo_pool_unknown")
+        );
+        assert_eq!(
+            p(409, r#"{"error":{"code":"x y"}}"#),
+            Refused("lane_pending")
+        );
+        for status in [0, 403, 500, 502] {
+            assert_eq!(p(status, ""), Refused("unavailable"), "{status}");
+        }
+        let f = Fake::with(&[(200, r#"{"kind":"pool","accountPool":"team-a"}"#)]);
+        let c = HarkroomRestClient::new(&f);
+        assert_eq!(c.terminal_turn_pool("c/t1"), Pool("team-a".into()));
+        let sent = last(&f);
+        assert_eq!(
+            (sent.0.as_str(), sent.1.as_str()),
+            ("POST", "/agent/turn-pool")
+        );
+        assert_eq!(sent.2, Some(json!({"key":"c/t1"})));
     }
 
     #[test]

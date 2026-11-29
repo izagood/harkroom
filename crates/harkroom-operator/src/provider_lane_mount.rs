@@ -87,6 +87,8 @@ impl GateLog {
 
 /// 서버 조합 기동 답 길(J2c 「가」 — `GET /agent/exec-combo?threadRootId=`).
 pub const COMBO_KIND_PATH: &str = "/agent/exec-combo";
+/// 대화형 터미널 턴이 띄우기 전에 그 스레드의 계정 풀을 묻는 길(CR5) — 오퍼레이터가 직접 답한다([`turn_pool_reply`]).
+pub const TURN_POOL_PATH: &str = "/agent/turn-pool";
 
 /// 턴 칸 열쇠(`<채널 id>/<스레드 뿌리 id | _root>`, 러너 `thread_key`)에서 스레드 id 를 꺼낸다 — **uuid 꼴일 때만**.
 /// 이 값은 러너가 적은 것이라 서버 물음의 질의로만 쓴다(비밀을 고르지 않는다 — 답은 그 에이전트의 조합 종류뿐이다).
@@ -133,7 +135,11 @@ pub fn parse_combo_kind(status: u16, body: &str) -> Result<ComboWant, String> {
 /// 문지기 판정 — 막거나(`Block`), 지나간다(`Pass`). 풀 조합으로 지나가면 그 풀 이름을 들고 간다(CR5): 턴 칸 답(200)에
 /// `accountPool` 로 실어 러너가 **그 턴에** 그 풀을 쓴다. 조합 줄 없음·키 조합·문지기가 안 보는 요청은 `None` 이다.
 pub enum Gate {
-    Pass { account_pool: Option<String> },
+    Pass {
+        account_pool: Option<String>,
+        /// 그 스레드의 조합이 키 조합이다(대화형 물음의 답에만 쓴다).
+        key: bool,
+    },
     Block(RunnerLinkResponse),
 }
 
@@ -168,6 +174,29 @@ pub fn with_account_pool(
         }
         other => other,
     }
+}
+
+/// 대화형 터미널 턴의 계정 풀 물음(CR5, `POST /agent/turn-pool {key}`)에 답한다 — 서버로 넘기지 않는다. 터미널 턴은 턴 칸을
+/// 잡지 않아 칸 답으로 풀을 받지 못한다. 그래서 **같은 문지기**([`gate_step`])를 지난 뒤 그 스레드 조합의 종류와 풀 이름만
+/// 돌려준다(칸은 세지 않는다). 막힌 물음은 문지기가 이미 409 로 답했다. relay 가 아니면 403.
+pub fn turn_pool_reply(
+    req: &RunnerLinkRequest,
+    from: RunnerLinkKind,
+    account_pool: Option<&str>,
+    key: bool,
+) -> Option<RunnerLinkResponse> {
+    if !is_post_to(req, TURN_POOL_PATH) {
+        return None;
+    }
+    if from != RunnerLinkKind::Relay {
+        return Some(refuse(req, 403, "forbidden"));
+    }
+    let body = match (account_pool, key) {
+        (Some(name), _) => json!({"kind": "pool", "accountPool": name}),
+        (None, true) => json!({"kind": "key"}),
+        (None, false) => json!({"kind": "local"}),
+    };
+    Some(answer(req, 200, body))
 }
 
 /// [`gate_step`] 의 막는 답만(시험용 — 지나가면 `None`).
@@ -205,8 +234,13 @@ pub fn gate_step(
     logged: &GateLog,
     log: &dyn Fn(&str),
 ) -> Gate {
-    if from != RunnerLinkKind::Relay || !is_post_to(req, TURN_SLOTS_PATH) {
-        return Gate::Pass { account_pool: None };
+    if from != RunnerLinkKind::Relay
+        || !(is_post_to(req, TURN_SLOTS_PATH) || is_post_to(req, TURN_POOL_PATH))
+    {
+        return Gate::Pass {
+            account_pool: None,
+            key: false,
+        };
     }
     // 판정 재료가 없으면 막는다(security 67974 a) — 모드를 모르는 채로 자리를 내주지 않는다.
     let Some(ports) = ports else {
@@ -222,11 +256,12 @@ pub fn gate_step(
         Ok(want) if !ports.combo_gate(runner_id, agent_id, &want) => {
             logged.lock().remove(runner_id);
             // 풀 조합이면 그 이름을 턴 칸 답에 실을 수 있게 들고 간다 — 로그에는 찍지 않는다.
+            let key = want == ComboWant::Key;
             let account_pool = match want {
                 ComboWant::Pool(name) => Some(name),
                 _ => None,
             };
-            return Gate::Pass { account_pool };
+            return Gate::Pass { account_pool, key };
         }
         Ok(_) => "lane_pending".to_string(),
         Err(raw) => mount_failure_code(&raw),
@@ -625,7 +660,7 @@ mod tests {
                 &GateLog::default(),
                 &|l| lines.borrow_mut().push(l.to_string()),
             ) {
-                Gate::Pass { account_pool } => Ok(account_pool),
+                Gate::Pass { account_pool, .. } => Ok(account_pool),
                 Gate::Block(r) => Err(parts(Some(r)).1["error"]["code"].as_str().map(String::from)),
             }
         };

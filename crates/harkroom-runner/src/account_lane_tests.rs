@@ -355,3 +355,73 @@ fn conflicting_pool_env_names_fail_the_load_without_naming_a_pool() {
     }
     let _ = fs::remove_dir_all(&root);
 }
+
+// ── CR5: 대화형 터미널 턴도 그 스레드에 정해진 풀로만 돈다 ──
+
+/// 풀 둘(`work` 기본 · `side`). 스레드에 `side` 가 정해졌으면 터미널 턴은 `side` 계정으로 돈다 — 기동 풀(`work`)로 돌지 않는다.
+#[test]
+fn terminal_turn_follows_the_thread_pool_not_the_boot_pool() {
+    use crate::rest::TerminalPool;
+    let root = default_pool_root("terminal-pool");
+    fs::create_dir_all(root.join("side/acct-s")).unwrap();
+    let hub = hub_at(&root);
+    let no_fallback =
+        || -> Lane { panic!("계정 축이 있으면 기본 축을 읽지 않는다") };
+    let lane = terminal_lane(
+        TerminalPool::Pool("side".into()),
+        Some(&hub),
+        true,
+        "thread-1",
+        no_fallback,
+    )
+    .unwrap();
+    let names: Vec<&str> = lane.iter().flatten().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, vec!["acct-s"], "{lane:?}");
+    assert!(
+        lane.iter()
+            .flatten()
+            .all(|a| a.pool.as_deref() == Some("side"))
+    );
+    // 정해진 풀이 없으면 옛 동작(기동 축).
+    let boot = terminal_lane(
+        TerminalPool::Boot,
+        Some(&hub),
+        true,
+        "thread-1",
+        no_fallback,
+    )
+    .unwrap();
+    assert!(
+        boot.iter()
+            .flatten()
+            .all(|a| a.pool.as_deref() == Some("work"))
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 못 푸는 풀·풀을 턴마다 못 고르는 하네스·계정 축 없는 러너·거절은 띄우지 않는다 — 기동 축·기본 로그인으로 넘어가지 않고 코드에 풀 이름이 없다.
+#[test]
+fn terminal_turn_does_not_open_when_the_thread_pool_cannot_be_used() {
+    use crate::rest::TerminalPool;
+    let root = default_pool_root("terminal-pool-missing");
+    let hub = hub_at(&root);
+    let no_fallback = || -> Lane { panic!("거절된 턴은 기본 축을 읽지 않는다") };
+    let pool = || TerminalPool::Pool("ghost-pool".into());
+    let cases = [
+        terminal_lane(pool(), Some(&hub), true, "t", no_fallback),
+        terminal_lane(pool(), Some(&hub), false, "t", no_fallback),
+        terminal_lane(pool(), None, true, "t", no_fallback),
+        terminal_lane(
+            TerminalPool::Refused("lane_pending"),
+            Some(&hub),
+            true,
+            "t",
+            no_fallback,
+        ),
+    ];
+    for c in cases {
+        let code = c.expect_err("띄우면 안 된다");
+        assert!(!code.contains("ghost-pool"), "{code}");
+    }
+    let _ = fs::remove_dir_all(&root);
+}

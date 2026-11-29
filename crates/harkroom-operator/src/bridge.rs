@@ -488,7 +488,7 @@ impl RunnerLinkHandler for LinkHandler {
         };
         // lane 턴 자리 막기(TS run.ts 순서: turnCommand → laneTurnGate → turnSlots, security ⓒ·67974 a).
         let lane = self.lane.get().map(Arc::as_ref);
-        let account_pool = match crate::provider_lane_mount::gate_step(
+        let (account_pool, key_combo) = match crate::provider_lane_mount::gate_step(
             runner_id,
             agent_id,
             &req,
@@ -499,8 +499,17 @@ impl RunnerLinkHandler for LinkHandler {
             &|l| eprintln!("{l}"),
         ) {
             crate::provider_lane_mount::Gate::Block(r) => return Some(r),
-            crate::provider_lane_mount::Gate::Pass { account_pool } => account_pool,
+            crate::provider_lane_mount::Gate::Pass { account_pool, key } => (account_pool, key),
         };
+        // 대화형 터미널 턴의 풀 물음(CR5) — 문지기를 지난 답만 돌려준다. 칸은 세지 않는다.
+        if let Some(r) = crate::provider_lane_mount::turn_pool_reply(
+            &req,
+            kind,
+            account_pool.as_deref(),
+            key_combo,
+        ) {
+            return Some(r);
+        }
         // 칸 잠금은 이 문장에서 놓는다 — 장부는 그 뒤에 잠근다(두 잠금을 겹쳐 쥐지 않는다).
         let slot_answer = lock(&self.slots).maybe_handle(runner_id, &req, kind);
         if let Some(r) = slot_answer {
@@ -1578,6 +1587,33 @@ mod tests {
         let (status, v) = ask("/agent/turn-slots");
         assert_eq!(status, 409);
         assert!(v.get("accountPool").is_none(), "{v}");
+
+        // 대화형 터미널 턴의 풀 물음 — 같은 문지기를 지나고 칸은 잡지 않는다.
+        let held = || lock(&h.slots).in_use();
+        let before = held();
+        let (status, v) = ask("/agent/turn-pool");
+        assert_eq!(
+            (status, &v),
+            (409, &json!({"error": {"code": "lane_pending"}}))
+        );
+        *tr.0.lock().unwrap() = r#"{"comboId":"c2","kind":"pool","accountPool":"stranger"}"#;
+        let (status, v) = ask("/agent/turn-pool");
+        assert_eq!(status, 409);
+        assert_eq!(v, json!({"error": {"code": "combo_pool_unknown"}}));
+        *tr.0.lock().unwrap() = r#"{"comboId":"c1","kind":"pool","accountPool":"team"}"#;
+        let (status, v) = ask("/agent/turn-pool");
+        assert_eq!(status, 200);
+        assert_eq!(v, json!({"kind": "pool", "accountPool": "team"}));
+        *tr.0.lock().unwrap() = r#"{"comboId":null,"kind":"none","accountPool":null}"#;
+        let (status, v) = ask("/agent/turn-pool");
+        assert_eq!((status, v), (200, json!({"kind": "local"})));
+        assert_eq!(held(), before, "풀 물음은 턴 칸을 잡지 않는다");
+        // relay 가 아닌 소켓의 물음은 답하지 않는다(서버로도 안 나간다).
+        let req = fwd("/agent/turn-pool", json!({"key": format!("ch/{THREAD}")}));
+        match h.on_request("r1", "a1", req, RunnerLinkKind::Bridge) {
+            Some(RunnerLinkResponse::HttpResponse { status, .. }) => assert_eq!(status, 403),
+            other => panic!("{other:?}"),
+        }
     }
 
     /// 키 조합 스레드라고 답하는 가짜 서버(J2c 「가」·「나」). 받은 요청을 그대로 적어 둔다.

@@ -387,6 +387,38 @@ impl AccountLaneHub {
     }
 }
 
+/// 터미널 턴의 계정 축(CR5). 정해진 풀이 없으면 기동 축(옛 동작), 있으면 **그 풀로만** — 풀을 턴마다 고를 수 없는 하네스·계정 축
+/// 없는 러너·못 푼 풀은 `Err(고정 코드)` 로 띄우지 않는다. 풀 이름은 코드·로그에 싣지 않는다.
+pub fn terminal_lane(
+    pool: crate::rest::TerminalPool,
+    hub: Option<&AccountLaneHub>,
+    claude_pools: bool,
+    key: &str,
+    fallback: impl FnOnce() -> Lane,
+) -> Result<Lane, &'static str> {
+    use crate::rest::TerminalPool;
+    match (pool, hub) {
+        (TerminalPool::Refused(code), _) => Err(code),
+        (TerminalPool::Boot, Some(hub)) => Ok(hub.lane_for(key, None)),
+        (TerminalPool::Boot, None) => Ok(fallback()),
+        (TerminalPool::Pool(name), Some(hub)) if claude_pools => {
+            let lane = hub.lane_for_turn(key, None, Some(&name));
+            // lane 러너(`fixed`)는 풀을 보지 않고 제 폴더를 돌려준다 — 문지기가 그 모드에서 풀 조합을 막으므로 여기 오지 않는다.
+            if lane
+                .iter()
+                .flatten()
+                .all(|a| a.pool.as_deref() == Some(name.as_str()))
+                && lane.iter().any(Option::is_some)
+            {
+                Ok(lane)
+            } else {
+                Err("combo_pool_unknown")
+            }
+        }
+        (TerminalPool::Pool(_), _) => Err("combo_pool_unsupported"),
+    }
+}
+
 #[cfg(test)]
 #[path = "account_lane_tests.rs"]
 mod tests;

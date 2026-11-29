@@ -315,10 +315,20 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
         let is_first_turn = rec.turns_run == 0 || rec.session_id.is_none();
 
         // 이 세션을 만든 계정을 따른다. 기록 계정이 지금 lane 에 없으면 lane 첫 계정(옛 동작).
-        let lane = match self.accounts.as_ref() {
-            Some(hub) => hub.lane_for(&key, None),
-            None => crate::account_lane::fallback_lane(&c.runner_env, &c.state_dir),
-        };
+        // 터미널 턴은 턴 칸을 잡지 않는다 — 그 스레드에 정해진 풀을 오퍼레이터에 따로 묻는다(CR5). 정해진 풀이 있으면 그 풀로만,
+        // 못 풀거나 거절이면 띄우지 않는다(기동 축·기본 로그인으로 대신 돌지 않는다).
+        let lane = crate::account_lane::terminal_lane(
+            self.clients.rest().terminal_turn_pool(&key),
+            self.accounts.as_deref(),
+            crate::adapter::account_pool_harness(harness)
+                == Some(harkroom_accounts::AccountHarness::Claude),
+            &key,
+            || crate::account_lane::fallback_lane(&c.runner_env, &c.state_dir),
+        )
+        .map_err(|code| {
+            eprintln!("[interactive] 이 스레드의 실행 자격으로는 터미널을 열 수 없다({code})");
+            format!("이 스레드의 실행 자격으로는 터미널을 열 수 없다({code})")
+        })?;
         let followed = rec
             .claude_account
             .as_ref()
