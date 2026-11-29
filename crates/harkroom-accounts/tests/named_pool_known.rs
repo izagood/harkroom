@@ -53,3 +53,49 @@ fn only_configured_named_pools_with_accounts_are_known() {
     assert!(!claude_named_pool_known("team", env(&root), &root));
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn known_pool_names_lists_only_names_the_gate_would_accept() {
+    use harkroom_accounts::{AccountHarness, known_pool_names, named_pool_known};
+    let root = tmp("names");
+    let get = |k: &str| {
+        (k == "HARKROOM_CLAUDE_ACCOUNTS_DIR" || k == "HARKROOM_CODEX_ACCOUNTS_DIR")
+            .then(|| root.to_string_lossy().into_owned())
+    };
+    // 풀 설정이 없으면 claude 는 아무 이름도 없다(평평한 계정은 풀이 아니다).
+    fs::create_dir_all(root.join("team/acct-a")).unwrap();
+    assert!(known_pool_names(AccountHarness::Claude, get, &root).is_empty());
+    fs::create_dir_all(root.join("side/acct-b")).unwrap();
+    fs::create_dir_all(root.join("empty")).unwrap();
+    fs::create_dir_all(root.join("constructor/acct-a")).unwrap();
+    fs::create_dir_all(root.join("Bad_Name/acct-a")).unwrap();
+    fs::write(root.join("pools.json"), "{}").unwrap();
+    let names = known_pool_names(AccountHarness::Claude, get, &root);
+    assert_eq!(names, vec!["side".to_string(), "team".to_string()]);
+    for n in &names {
+        assert!(named_pool_known(AccountHarness::Claude, n, get, &root));
+    }
+    // 깨진 설정이면 닫힌 쪽 — 빈 목록.
+    fs::write(root.join("pools.json"), "{").unwrap();
+    assert!(known_pool_names(AccountHarness::Claude, get, &root).is_empty());
+    assert!(known_pool_names(AccountHarness::Codex, get, &root).is_empty());
+    // codex: 풀 설정이 없고 active.json 이 로그인 있는 계정을 가리키면 예약된 기본 풀 하나.
+    fs::remove_file(root.join("pools.json")).unwrap();
+    fs::create_dir_all(root.join("acct-c")).unwrap();
+    fs::write(root.join("acct-c/auth.json"), "{}").unwrap();
+    fs::write(root.join("active.json"), r#"{"active":"acct-c"}"#).unwrap();
+    assert_eq!(
+        known_pool_names(AccountHarness::Codex, get, &root),
+        vec!["default".to_string()]
+    );
+    // 상한.
+    fs::write(root.join("pools.json"), "{}").unwrap();
+    for i in 0..20 {
+        fs::create_dir_all(root.join(format!("p{i:02}/acct"))).unwrap();
+    }
+    assert_eq!(
+        known_pool_names(AccountHarness::Claude, get, &root).len(),
+        harkroom_accounts::MAX_REPORTED_POOLS
+    );
+    let _ = fs::remove_dir_all(&root);
+}

@@ -471,6 +471,8 @@ pub fn spawn_server_link(
     let assign_login_path = login_path.clone();
     let secrets_dir = secrets_root.to_string_lossy().into_owned();
     let merge_home = home.clone();
+    // hello 의 계정 풀 이름(CR4)이 쓸 몫 — 붙을 때마다 기기 설정을 다시 읽는다.
+    let pools_home = home.clone();
     // gh 계정 보고(D1)가 쓸 몫 — 로컬 에이전트 유무·`merge` 설정·gh 로그인(이름뿐).
     let gh_cfg = local.clone();
     let gh_home = home.clone();
@@ -952,8 +954,18 @@ pub fn spawn_server_link(
             &labels,
         );
         // 다시 붙을 때 — 서버는 앞 연결에서 들은 풀 에이전트를 잊었다. 지금 배정된 풀 에이전트를 다시 알린다(처음 붙을 때는 비어 있다).
-        if let OperatorToServerFrame::Hello { pool_agents, .. } = &mut hello {
+        if let OperatorToServerFrame::Hello {
+            pool_agents,
+            account_pools,
+            ..
+        } = &mut hello
+        {
             *pool_agents = Some(hello_frames.pool_agents()).filter(|v| !v.is_empty());
+            // 계정 풀 이름만(CR4) — 서버가 「쓸 자격」의 구독 풀 줄로 세운다. 값은 로그에 적지 않는다.
+            *account_pools = Some(crate::hello::account_pools(
+                &|k| std::env::var(k).ok(),
+                Path::new(&pools_home),
+            ));
         }
         hello
     });

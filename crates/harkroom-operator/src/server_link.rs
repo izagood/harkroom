@@ -423,6 +423,7 @@ mod tests {
             wake_frames: None,
             work_claim: None,
             pool_agents: None,
+            account_pools: None,
         }
     }
 

@@ -685,3 +685,34 @@ pub fn named_pool_known(
         Err(_) => false,
     }
 }
+
+/// 서버에 올릴 풀 이름을 하네스마다 이만큼까지만 싣는다.
+pub const MAX_REPORTED_POOLS: usize = 16;
+
+/// 이 기기에서 그 하네스가 **지금 쓸 수 있는** 풀 이름(사전순, [`MAX_REPORTED_POOLS`] 개까지) — 서버에 이름만 올리는 재료다(CR4).
+///
+/// 후보는 계정 뿌리 아래 디렉터리 이름과 codex 의 예약된 기본 풀 이름이고, 그 가운데 [`named_pool_known`] 이 참인 것만
+/// 남긴다. 그래서 여기서 나온 이름은 서버가 풀 자격으로 돌려줬을 때 이 기기가 받는 이름과 같다. 풀 설정이 없거나
+/// 깨졌으면 빈 목록이다. 이름·경로를 로그에 적지 않는다.
+pub fn known_pool_names(
+    harness: AccountHarness,
+    get: impl Fn(&str) -> Option<String>,
+    home: &Path,
+) -> Vec<String> {
+    let root = accounts_root(harness, &get, home);
+    let mut names: Vec<String> = load_claude_accounts(&root, None)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|a| a.name)
+        .collect();
+    if harness == AccountHarness::Codex {
+        names.push(CODEX_DEFAULT_POOL.to_string());
+    }
+    names.sort();
+    names.dedup();
+    names
+        .into_iter()
+        .filter(|n| named_pool_known(harness, n, &get, home))
+        .take(MAX_REPORTED_POOLS)
+        .collect()
+}

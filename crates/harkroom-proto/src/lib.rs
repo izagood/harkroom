@@ -355,6 +355,14 @@ pub mod p2 {
                 skip_serializing_if = "Option::is_none"
             )]
             pool_agents: Option<Vec<String>>,
+            /// 이 기기에 있는 계정 풀 **이름만**, 서버 하네스 이름(`claude-code`·`codex`)마다(CR4). 계정 이름·경로·로그인 상태는
+            /// 싣지 않는다. 옛 오퍼레이터는 싣지 않고, 옛 서버는 모르는 칸을 버린다.
+            #[serde(
+                default,
+                rename = "accountPools",
+                skip_serializing_if = "Option::is_none"
+            )]
+            account_pools: Option<std::collections::BTreeMap<String, Vec<String>>>,
         },
         #[serde(rename = "runner.started", rename_all = "camelCase")]
         RunnerStarted { agent_id: String, runner_id: String },
