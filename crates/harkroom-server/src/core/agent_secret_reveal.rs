@@ -300,6 +300,7 @@ pub(crate) fn no_store(mut r: Response) -> Response {
     r
 }
 
+#[derive(Clone)]
 pub(crate) struct Lease {
     id: String,
     agent_id: String,

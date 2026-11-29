@@ -20,11 +20,28 @@
 //! 고정:
 //! - 고정 줄이 없던 스레드에서 자격이 풀리면 그 줄을 `thread_agent_credential` 에 적는다(`set_by_kind = 'turn'`).
 //!   로컬·풀은 판정이 지나면, 키는 값 사슬까지 지난 뒤에 적는다(막힌 키로 스레드를 묶지 않는다).
-//! - 이 모듈은 넣기(insert … on conflict do nothing)만 한다. 고친 줄을 바꾸는 문장은 사람 세션 길에만 있다.
+//! - 이 모듈은 넣기(insert … on conflict do nothing)만 한다. 고친 줄을 바꾸는 문장은 사람 세션 길에만 있다
+//!   ([`super::thread_credential`]).
 //! - 두 턴이 동시에 처음 돌면 먼저 적힌 줄이 이긴다 — 진 쪽은 다시 읽어 그 줄로 답한다.
+//! - 기동 답(GET)은 임대 없이 오퍼레이터가 준 글 id 로 묻는다. 그래서 그 글이 **뿌리 글이고 그 에이전트가 그 채널의
+//!   멤버일 때만** 고정한다([`PinWhen::RootMember`]). 아니면 판정만 하고 적지 않는다. 턴 답은 서버가 임대에서 고른 스레드라 그대로 적는다.
+//! - 에이전트가 부르면서 처음 고르는 것(`agent.call` 의 `agentModels[].credentialId`)은 [`agent_pick`] — 고정 줄이 없을 때만 들어간다.
 use super::exec_credential::{EmptyList, empty_list, pool_name_ok};
 use serde_json::Value;
 use sqlx::PgPool;
+use std::sync::OnceLock;
+
+static POOL: OnceLock<PgPool> = OnceLock::new();
+
+/// 새 해석을 켠다(프로세스에 한 번) — `main.rs` 가 권한을 다 본 뒤 부른다. 두 번째 부름은 무시한다.
+pub fn enable(pool: PgPool) {
+    let _ = POOL.set(pool);
+}
+
+/// 켜졌을 때의 쓰기 풀. 안 켜졌으면 `None` — 그때 자격 고르기(`credentialId`)·자격 목록은 없는 것으로 답한다.
+pub fn pool() -> Option<&'static PgPool> {
+    POOL.get()
+}
 
 /// 쓰기 풀이 더 쓰는 권한(값 사슬의 칸은 `agent_secret_reveal::privileges`). homelab GRANT 와 같아야 한다.
 pub const AGENT_EXEC_CREDENTIAL_PRIVILEGES: &[(&str, &str)] = &[
@@ -42,6 +59,11 @@ pub const AGENT_EXEC_CREDENTIAL_PRIVILEGES: &[(&str, &str)] = &[
     ("agent_config.harness", "SELECT"),
     ("message.id", "SELECT"),
     ("message.channel_id", "SELECT"),
+    // 기동 답의 고정 조건(뿌리 글 · 그 채널 멤버).
+    ("message.thread_root_id", "SELECT"),
+    ("message.deleted_at", "SELECT"),
+    ("channel_member.channel_id", "SELECT"),
+    ("channel_member.account_id", "SELECT"),
 ];
 
 /// 오퍼레이터가 풀 답(`kind: "pool"` + 이름)을 읽을 줄 아는 하네스. 그 밖의 하네스의 풀 줄은 막는다(낮춰 보내지 않는다).
@@ -82,6 +104,33 @@ pub const RESOLVE_SQL: &str = "with a as ( \
 pub const PIN_SQL: &str = "insert into thread_agent_credential (thread_root_id, agent_id, credential_id, set_by_kind) \
        select m.id, $2::uuid, $3::uuid, 'turn' from message m where m.id = $1::uuid \
        on conflict (thread_root_id, agent_id) do nothing";
+
+/// 기동 답의 고정 줄 넣기 — [`PIN_SQL`] 에 더해 그 글이 지워지지 않은 **뿌리 글**이고 그 에이전트가 그 채널의 **멤버**일 때만.
+/// 오퍼레이터가 준 글 id 가 답글이거나 남의 채널 글이면 한 줄도 안 들어간다.
+pub const PIN_ROOT_MEMBER_SQL: &str = "insert into thread_agent_credential (thread_root_id, agent_id, credential_id, set_by_kind) \
+       select m.id, $2::uuid, $3::uuid, 'turn' from message m \
+        where m.id = $1::uuid and m.thread_root_id is null and m.deleted_at is null \
+          and exists (select 1 from channel_member cm \
+                       where cm.channel_id = m.channel_id and cm.account_id = $2::uuid) \
+       on conflict (thread_root_id, agent_id) do nothing";
+
+/// 언제 고정 줄을 적나.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinWhen {
+    /// 턴 답 — 스레드는 서버가 임대에서 골랐다. 그 글이 있으면 적는다.
+    Lease,
+    /// 기동 답 — 스레드 id 는 오퍼레이터가 줬다. 뿌리 글이고 그 에이전트가 채널 멤버일 때만 적는다.
+    RootMember,
+}
+
+impl PinWhen {
+    fn sql(self) -> &'static str {
+        match self {
+            PinWhen::Lease => PIN_SQL,
+            PinWhen::RootMember => PIN_ROOT_MEMBER_SQL,
+        }
+    }
+}
 
 /// 어디서 고른 줄인가.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -320,14 +369,15 @@ pub async fn resolve(
     })
 }
 
-/// 고정 줄을 넣는다 — 넣었으면 true. 이미 있거나 스레드가 없으면 false.
+/// 고정 줄을 넣는다 — 넣었으면 true. 이미 있거나 스레드가 없으면(기동 답이면 고정 조건을 못 지나도) false.
 pub async fn pin(
     pool: &PgPool,
+    when: PinWhen,
     thread_root_id: &str,
     agent_id: &str,
     credential_id: &str,
 ) -> sqlx::Result<bool> {
-    let n = sqlx::query(PIN_SQL)
+    let n = sqlx::query(when.sql())
         .bind(thread_root_id)
         .bind(agent_id)
         .bind(credential_id)
@@ -360,13 +410,15 @@ pub async fn resolve_and_judge(
 /// 고르고, 고정 줄이 없던 스레드면 그 줄을 고정한다. 키는 `pin_key` 가 참일 때만 여기서 고정한다
 /// (턴 답은 값 사슬을 지난 뒤 [`pin_after_reveal`] 로 따로 고정한다).
 ///
-/// 동시에 다른 턴이 먼저 고정했으면 다시 읽어 **그 고정 줄로** 답한다.
+/// 동시에 다른 턴이 먼저 고정했으면 다시 읽어 **그 고정 줄로** 답한다. 기동 답에서 고정 조건을 못 지난 글이면
+/// 적지 않고 다시 읽은 판정을 그대로 답한다(판정만).
 pub async fn choose(
     pool: &PgPool,
     agent_id: &str,
     operator_id: &str,
     thread_root_id: Option<&str>,
     lease_channel: Option<&str>,
+    when: PinWhen,
 ) -> sqlx::Result<Result<Chosen, Denial>> {
     let first =
         resolve_and_judge(pool, agent_id, operator_id, thread_root_id, lease_channel).await?;
@@ -379,10 +431,11 @@ pub async fn choose(
     let Some(id) = chosen.id() else {
         return Ok(first.verdict);
     };
-    if pin(pool, root, agent_id, id).await? {
+    if pin(pool, when, root, agent_id, id).await? {
         return Ok(first.verdict);
     }
-    // 못 넣었다 — 다른 턴이 먼저 고정했거나 그 스레드가 없다. 다시 읽은 것이 답이다(고정 줄이 있으면 그 줄).
+    // 못 넣었다 — 다른 턴이 먼저 고정했거나, 그 스레드가 없거나, 기동 답의 고정 조건을 못 지났다.
+    // 다시 읽은 것이 답이다(고정 줄이 있으면 그 줄).
     Ok(
         resolve_and_judge(pool, agent_id, operator_id, thread_root_id, lease_channel)
             .await?
@@ -399,7 +452,15 @@ pub async fn pin_after_reveal(
     lease_channel: &str,
     credential_id: &str,
 ) -> sqlx::Result<bool> {
-    if pin(pool, thread_root_id, agent_id, credential_id).await? {
+    if pin(
+        pool,
+        PinWhen::Lease,
+        thread_root_id,
+        agent_id,
+        credential_id,
+    )
+    .await?
+    {
         return Ok(true);
     }
     let again = resolve_and_judge(
@@ -412,6 +473,137 @@ pub async fn pin_after_reveal(
     .await?;
     Ok(again.source == Some(Source::Pin)
         && matches!(again.verdict, Ok(ref c) if c.id() == Some(credential_id)))
+}
+
+// ---------------------------------------------------------------------------------------------
+// 에이전트가 부르면서 처음 고르기(`agent.call` 의 `agentModels[].credentialId`)
+// ---------------------------------------------------------------------------------------------
+
+/// 그 에이전트(`$1`)의 허용 목록에 그 자격 줄(`$2`)이 있고 지금 하네스로 쓸 수 있나. 목록에 없으면 줄이 없다.
+/// 줄을 잠그지 않는다 — 같은 때 목록에서 빠져도 턴의 판정([`judge`])이 허용 목록을 다시 보고 막는다.
+pub const PICK_ALLOWED_SQL: &str = "select (cardinality(c.harnesses) = 0 \
+              or coalesce((select g.harness from agent_config g where g.account_id = x.agent_id), 'claude-code') = any (c.harnesses)) \
+       from agent_exec_credential x join exec_credential c on c.id = x.credential_id \
+      where x.agent_id = $1::uuid and x.credential_id = $2::uuid";
+
+/// 에이전트의 첫 지정 넣기 — 뿌리 글(`$1`, 채널 `$4`)일 때만, 이미 고정 줄이 있으면 건드리지 않는다.
+/// `$2` 대상 에이전트 · `$3` 자격 줄 · `$5` 고른 에이전트.
+pub const PICK_INSERT_SQL: &str = "insert into thread_agent_credential (thread_root_id, agent_id, credential_id, set_by, set_by_kind) \
+       select m.id, $2::uuid, $3::uuid, $5::uuid, 'agent' from message m \
+        where m.id = $1::uuid and m.channel_id = $4::uuid and m.thread_root_id is null and m.deleted_at is null \
+       on conflict (thread_root_id, agent_id) do nothing";
+
+/// 지금 고정 줄의 자격(줄이 없으면 바깥 None, 자격이 지워졌으면 안쪽 None).
+pub const PICK_EXISTING_SQL: &str = "select credential_id::text from thread_agent_credential \
+      where thread_root_id = $1::uuid and agent_id = $2::uuid";
+
+/// 에이전트의 자격 고르기가 거절되는 까닭. 코드만 — 자격 줄 이름·주소는 싣지 않는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickDenial {
+    /// 새 해석이 켜져 있지 않다.
+    Off,
+    /// 그 에이전트의 허용 목록에 없거나 지금 하네스로 쓸 수 없다(둘을 구분해 알려 주지 않는다).
+    NotAllowed,
+    /// 그 스레드는 이미 다른 자격으로 고정됐다 — 바꾸는 것은 사람만 한다.
+    Pinned,
+    /// 뿌리 글이 아니다(그 채널의 스레드가 아니다).
+    NotARoot,
+}
+
+impl PickDenial {
+    pub fn status(self) -> u16 {
+        match self {
+            PickDenial::Off | PickDenial::Pinned => 409,
+            PickDenial::NotAllowed | PickDenial::NotARoot => 403,
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            PickDenial::Off => "credential_off",
+            PickDenial::NotAllowed => "credential_not_allowed",
+            PickDenial::Pinned => "credential_pinned",
+            PickDenial::NotARoot => "not_called",
+        }
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            PickDenial::Off => {
+                "실행 자격 고르기가 켜져 있지 않다 — credentialId 없이 부르거나 사람에게 넘겨라"
+            }
+            PickDenial::NotAllowed => {
+                "그 에이전트의 허용 목록에 없거나 지금 하네스로 쓸 수 없는 자격이다 — 소유자가 허용한 자격만 고른다"
+            }
+            PickDenial::Pinned => {
+                "이 스레드에서 그 에이전트의 자격은 이미 정해졌다 — 바꾸는 것은 사람만 한다"
+            }
+            PickDenial::NotARoot => "그 대상에는 자격을 정할 수 없다",
+        }
+    }
+}
+
+/// 허용 판정(DB 없이). `row` 는 [`PICK_ALLOWED_SQL`] 의 `harness_ok`(목록에 없으면 None).
+pub fn pick_allowed(enabled: bool, row: Option<bool>) -> Result<(), PickDenial> {
+    if !enabled {
+        return Err(PickDenial::Off);
+    }
+    match row {
+        Some(true) => Ok(()),
+        _ => Err(PickDenial::NotAllowed),
+    }
+}
+
+/// 이미 있는 고정 줄과 견준다 — 같은 자격이면 지난다(다시 부르기), 다르거나 비었으면 막는다.
+pub fn pick_against(existing: Option<Option<&str>>, credential_id: &str) -> Result<(), PickDenial> {
+    match existing {
+        Some(Some(id)) if id == credential_id => Ok(()),
+        Some(_) => Err(PickDenial::Pinned),
+        None => Err(PickDenial::NotARoot),
+    }
+}
+
+/// 글과 같은 tx 에서 에이전트의 첫 지정을 판정하고 쓴다. `Ok(Ok(true))` = 새로 고정했다, `Ok(Ok(false))` = 이미 같은 자격이다.
+/// 대상 판정(`self_pick`·`not_called`)은 호출자가 먼저 본다(`agent_model_picks::target_verdict`).
+pub async fn agent_pick(
+    tx: &mut sqlx::PgConnection,
+    channel: &str,
+    root: &str,
+    actor: &str,
+    agent_id: &str,
+    credential_id: &str,
+) -> sqlx::Result<Result<bool, PickDenial>> {
+    let enabled = pool().is_some();
+    let row: Option<bool> = if enabled {
+        sqlx::query_scalar(PICK_ALLOWED_SQL)
+            .bind(agent_id)
+            .bind(credential_id)
+            .fetch_optional(&mut *tx)
+            .await?
+    } else {
+        None
+    };
+    if let Err(d) = pick_allowed(enabled, row) {
+        return Ok(Err(d));
+    }
+    let n = sqlx::query(PICK_INSERT_SQL)
+        .bind(root)
+        .bind(agent_id)
+        .bind(credential_id)
+        .bind(channel)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if n == 1 {
+        return Ok(Ok(true));
+    }
+    let existing: Option<Option<String>> = sqlx::query_scalar(PICK_EXISTING_SQL)
+        .bind(root)
+        .bind(agent_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    Ok(pick_against(existing.as_ref().map(|c| c.as_deref()), credential_id).map(|()| false))
 }
 
 #[cfg(test)]
@@ -683,7 +875,18 @@ mod tests {
         assert!(RESOLVE_SQL.contains("l.secret_id"));
         assert!(!RESOLVE_SQL.contains("secret_name"));
         assert!(PIN_SQL.starts_with("insert into thread_agent_credential"));
-        assert!(PIN_SQL.contains("do nothing") && !PIN_SQL.contains("do update"));
+        for q in [PIN_SQL, PIN_ROOT_MEMBER_SQL, PICK_INSERT_SQL] {
+            assert!(q.contains("do nothing") && !q.contains("do update"), "{q}");
+        }
+        // 기동 답의 고정 — 뿌리 글이고 그 에이전트가 그 채널 멤버일 때만.
+        assert!(PIN_ROOT_MEMBER_SQL.contains("m.thread_root_id is null"));
+        assert!(PIN_ROOT_MEMBER_SQL.contains("m.deleted_at is null"));
+        assert!(
+            PIN_ROOT_MEMBER_SQL
+                .contains("cm.channel_id = m.channel_id and cm.account_id = $2::uuid")
+        );
+        assert_eq!(PinWhen::Lease.sql(), PIN_SQL);
+        assert_eq!(PinWhen::RootMember.sql(), PIN_ROOT_MEMBER_SQL);
         assert!(
             AGENT_EXEC_CREDENTIAL_PRIVILEGES
                 .iter()
@@ -697,5 +900,33 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["thread_agent_credential"]
         );
+    }
+
+    #[test]
+    fn agent_pick_is_first_choice_only() {
+        assert_eq!(pick_allowed(false, Some(true)), Err(PickDenial::Off));
+        assert_eq!(pick_allowed(true, None), Err(PickDenial::NotAllowed));
+        // 목록에는 있는데 지금 하네스로 못 쓴다 — 같은 답이다.
+        assert_eq!(pick_allowed(true, Some(false)), Err(PickDenial::NotAllowed));
+        assert_eq!(pick_allowed(true, Some(true)), Ok(()));
+        // 넣지 못했을 때: 같은 자격이면 지나고, 다른 자격·지워진 자격이면 막는다. 줄이 없으면 뿌리 글이 아니다.
+        assert_eq!(pick_against(Some(Some("c")), "c"), Ok(()));
+        assert_eq!(pick_against(Some(Some("d")), "c"), Err(PickDenial::Pinned));
+        assert_eq!(pick_against(Some(None), "c"), Err(PickDenial::Pinned));
+        assert_eq!(pick_against(None, "c"), Err(PickDenial::NotARoot));
+        for d in [
+            PickDenial::Off,
+            PickDenial::NotAllowed,
+            PickDenial::Pinned,
+            PickDenial::NotARoot,
+        ] {
+            assert!([403, 409].contains(&d.status()));
+            assert!(!d.message().contains("http"));
+        }
+        assert_eq!(PickDenial::Pinned.status(), 409);
+        // 허용 목록은 그 에이전트의 줄로만 읽고, 넣기는 그 채널의 뿌리 글에만 한다.
+        assert!(PICK_ALLOWED_SQL.contains("x.agent_id = $1::uuid and x.credential_id = $2::uuid"));
+        assert!(PICK_INSERT_SQL.contains("m.channel_id = $4::uuid and m.thread_root_id is null"));
+        assert!(PICK_INSERT_SQL.contains("'agent'"));
     }
 }
