@@ -13,6 +13,7 @@ import { MENTION_TOKEN_PATTERN, type MessageRow } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
 import { AgentModelChip } from './AgentModelChip';
+import { ThreadCredentialChips } from './ThreadCredentialChips';
 import { setByAgentHandle, threadRowFor } from '../lib/threadModels';
 import { useT } from '../i18n/useT';
 
@@ -82,6 +83,13 @@ export function ThreadModelRow({ channelId, rootId, thread, expanded }: {
             />
           );
         })}
+        {/* 자격 칩은 모델 칩 옆에 따로 선다(CR7 결정 5). 글이 늘면(시스템 줄 포함) 다시 읽는다. */}
+        <ThreadCredentialChips
+          channelId={channelId}
+          rootId={rootId}
+          agents={agentIds.map((id) => ({ id, handle: accounts[id]?.handle ?? id.slice(0, 8) }))}
+          refreshKey={thread.length}
+        />
       </div>
       {/* 무효는 실패가 아니다 — 경고 색으로, 왜(하네스가 무엇으로 바뀌었나)와 할 일([다시 고르기])을
           함께 둔다(designer 검토 3). 다시 고르기는 그 에이전트의 칩을 연다 — 고르개는 지금 하네스의

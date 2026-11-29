@@ -38,6 +38,9 @@ export const SYSTEM_I18N_ARGS = Object.freeze({
   'system.threadModel.setByAgent': ['accountId', 'agentId', 'value'],
   'system.threadModel.cleared': ['accountId', 'agentId'],
   'system.threadModel.clearedByAgent': ['accountId', 'agentId'],
+  // 스레드 × 에이전트 자격 지정(CR2b) — 사람이 정하거나 바꿀 때 서버가 쓴다. value 는 자격 줄 이름이다.
+  'system.threadCredential.set': ['accountId', 'agentId', 'value'],
+  'system.threadCredential.changed': ['accountId', 'agentId', 'value'],
   'system.merge.approvalUsed': ['repo', 'number', 'head', 'ghUser'],
   'system.merge.approvalUsedRelaxed': ['repo', 'number', 'head', 'ghUser'],
   'system.merge.merged': ['repo', 'number', 'sha'],
