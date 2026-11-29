@@ -19,6 +19,12 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+mod pool_env;
+pub use pool_env::{
+    ACCOUNT_POOL_ENV, ACCOUNT_POOL_ENV_ALIAS, PoolEnvConflict, account_harness_of_server,
+    forced_pool_env,
+};
+
 /// TS `CLAUDE_ACCOUNT_PATTERN`·`CLAUDE_POOL_NAME_PATTERN` = `^[a-z0-9-]{1,32}$`. 이 이름이 경로 세그먼트가 된다.
 pub fn is_account_name(s: &str) -> bool {
     !s.is_empty()
