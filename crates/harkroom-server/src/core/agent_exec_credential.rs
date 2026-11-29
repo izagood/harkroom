@@ -1,0 +1,701 @@
+//! CR2 — 그 턴이 쓸 **실행 자격 줄**을 서버가 고르는 순서와 스레드 고정.
+//!
+//! `agent_combo_credential` 의 두 길(`GET /agent/exec-combo` · `POST /agent/exec-combo/credential`)이 이 모듈로 자격을 고른다.
+//! 길·몸의 꼴은 그대로다(`kind: "pool"|"key"|"none"`) — 오퍼레이터는 고치지 않아도 읽는다.
+//!
+//! 고르는 순서(한 문장으로 읽어 한 번에 판정한다 — [`RESOLVE_SQL`] · [`judge`]):
+//! 1. 그 스레드에 고정된 자격(`thread_agent_credential`)이 있으면 **그것만** 본다. 자격 줄이 지워져 비었으면 막는다.
+//! 2. 없으면 에이전트의 기본 자격(`agent_exec_credential.is_default`).
+//! 3. 그것도 없으면: 한 번도 설정하지 않은 에이전트만 로컬(`kind: none`)이다. 설정한 적이 있으면(표지) 막는다.
+//!
+//! 고른 줄은 **하나**다. 그 줄이 막히면 그 턴을 막는다 — 허용 목록의 다음 줄이나 로컬로 넘어가지 않는다.
+//! - 허용 목록에 없으면 `combo_not_allowed`. 하네스가 안 맞거나 줄이 쓸 수 없으면 `combo_unusable`.
+//! - 풀 줄은 **이 턴의 오퍼레이터가 그 줄의 오퍼레이터이고**(폐기되지 않았고) 줄의 하네스가 에이전트 하네스와 같을 때만 고른다.
+//!   같은 이름의 풀이 다른 기기에 있어도 그 기기의 구독으로 돌지 않는다.
+//! - 오퍼레이터가 아직 읽지 못하는 종류(지금은 `claude-code` 가 아닌 하네스의 풀)는 막는다. `none` 으로 낮춰 보내지 않는다 —
+//!   `none` 은 로컬로 해석된 것뿐이다.
+//! - 키 줄은 여기서 주소·비밀 id 까지만 본다. 값은 `agent_secret_reveal` 의 거절 사슬을 그대로 지나야 열린다
+//!   (`not_granted`·`wrong_channel` 로 막히면 그 턴은 막힌다).
+//!
+//! 고정:
+//! - 고정 줄이 없던 스레드에서 자격이 풀리면 그 줄을 `thread_agent_credential` 에 적는다(`set_by_kind = 'turn'`).
+//!   로컬·풀은 판정이 지나면, 키는 값 사슬까지 지난 뒤에 적는다(막힌 키로 스레드를 묶지 않는다).
+//! - 이 모듈은 넣기(insert … on conflict do nothing)만 한다. 고친 줄을 바꾸는 문장은 사람 세션 길에만 있다.
+//! - 두 턴이 동시에 처음 돌면 먼저 적힌 줄이 이긴다 — 진 쪽은 다시 읽어 그 줄로 답한다.
+use super::exec_credential::{EmptyList, empty_list, pool_name_ok};
+use serde_json::Value;
+use sqlx::PgPool;
+
+/// 쓰기 풀이 더 쓰는 권한(값 사슬의 칸은 `agent_secret_reveal::privileges`). homelab GRANT 와 같아야 한다.
+pub const AGENT_EXEC_CREDENTIAL_PRIVILEGES: &[(&str, &str)] = &[
+    ("thread_agent_credential", "SELECT"),
+    ("thread_agent_credential", "INSERT"),
+    ("exec_credential", "SELECT"),
+    ("agent_exec_credential", "SELECT"),
+    ("agent_exec_credential_set", "SELECT"),
+    ("operator.id", "SELECT"),
+    ("operator.revoked_at", "SELECT"),
+    ("exec_key_link.id", "SELECT"),
+    ("exec_key_link.base_url", "SELECT"),
+    ("exec_key_link.secret_id", "SELECT"),
+    ("agent_config.account_id", "SELECT"),
+    ("agent_config.harness", "SELECT"),
+    ("message.id", "SELECT"),
+    ("message.channel_id", "SELECT"),
+];
+
+/// 오퍼레이터가 풀 답(`kind: "pool"` + 이름)을 읽을 줄 아는 하네스. 그 밖의 하네스의 풀 줄은 막는다(낮춰 보내지 않는다).
+pub const POOL_ANSWER_HARNESSES: &[&str] = &["claude-code"];
+
+/// 그 (에이전트, 스레드)의 자격 줄과 판정 재료를 한 문장으로 읽는다. **언제나 한 줄**이 나온다.
+/// `$1` 에이전트 · `$2` 스레드 뿌리(없으면 null — 고정 줄을 보지 않는다).
+pub const RESOLVE_SQL: &str = "with a as ( \
+         select coalesce((select g.harness from agent_config g where g.account_id = $1::uuid), 'claude-code') as harness, \
+                exists (select 1 from agent_exec_credential_set s where s.agent_id = $1::uuid) as configured \
+       ), pin as ( \
+         select p.credential_id from thread_agent_credential p \
+          where p.agent_id = $1::uuid and p.thread_root_id = $2::uuid \
+       ), pick as ( \
+         select credential_id, 'pin' as src from pin \
+         union all \
+         select d.credential_id, 'default' from agent_exec_credential d, a \
+          where d.agent_id = $1::uuid and d.is_default and a.configured and not exists (select 1 from pin) \
+         union all \
+         select c.id, 'unset' from exec_credential c, a \
+          where c.kind = 'local' and not a.configured and not exists (select 1 from pin) \
+       ) \
+       select k.src, c.id::text, c.kind, a.harness, a.configured, \
+              (c.id is not null and (cardinality(c.harnesses) = 0 or a.harness = any (c.harnesses))) as harness_ok, \
+              (c.id is not null and ((c.kind = 'local' and not a.configured) or exists ( \
+                 select 1 from agent_exec_credential x where x.agent_id = $1::uuid and x.credential_id = c.id))) as allowed, \
+              c.operator_id::text, \
+              coalesce((select o.revoked_at is null from operator o where o.id = c.operator_id), false) as operator_live, \
+              c.pool_harness, c.pool_name, l.base_url, l.secret_id::text, \
+              (select m.channel_id::text from message m where m.id = $2::uuid) as channel \
+         from a \
+         left join pick k on true \
+         left join exec_credential c on c.id = k.credential_id \
+         left join exec_key_link l on l.id = c.key_link_id \
+        limit 1";
+
+/// 고정 줄 넣기 — 그 스레드(뿌리 글)가 있을 때만, 이미 있으면 건드리지 않는다. `$1` 스레드 · `$2` 에이전트 · `$3` 자격 줄.
+pub const PIN_SQL: &str = "insert into thread_agent_credential (thread_root_id, agent_id, credential_id, set_by_kind) \
+       select m.id, $2::uuid, $3::uuid, 'turn' from message m where m.id = $1::uuid \
+       on conflict (thread_root_id, agent_id) do nothing";
+
+/// 어디서 고른 줄인가.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// 그 스레드에 고정된 줄.
+    Pin,
+    /// 에이전트의 기본 자격.
+    Default,
+    /// 한 번도 설정하지 않은 에이전트 — 로컬 줄.
+    Unset,
+}
+
+/// [`RESOLVE_SQL`] 한 줄.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    /// 고른 줄이 없으면 None(기본 없음·빈 목록).
+    pub source: Option<Source>,
+    /// 자격 줄 id — 고정 줄의 자격이 지워졌으면 None.
+    pub id: Option<String>,
+    pub kind: Option<String>,
+    /// 에이전트의 지금 하네스.
+    pub harness: String,
+    /// 「설정함」 표지.
+    pub configured: bool,
+    pub harness_ok: bool,
+    pub allowed: bool,
+    pub operator_id: Option<String>,
+    pub operator_live: bool,
+    pub pool_harness: Option<String>,
+    pub pool_name: Option<String>,
+    pub base_url: Option<String>,
+    pub secret_id: Option<String>,
+    /// 그 스레드 뿌리 글의 채널.
+    pub channel: Option<String>,
+}
+
+/// 고른 자격.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Chosen {
+    /// 이 기기 로컬 — 오퍼레이터에는 `kind: none`. `id` 는 로컬 줄(없으면 고정하지 못한다).
+    Local { id: Option<String> },
+    /// 구독 풀 — 이름만.
+    Pool { id: String, name: String },
+    /// 키 연결 — 주소와 서버가 고른 비밀 id(값은 아직 아니다).
+    Key {
+        id: String,
+        base_url: String,
+        secret_id: String,
+    },
+}
+
+impl Chosen {
+    pub fn id(&self) -> Option<&str> {
+        match self {
+            Chosen::Local { id } => id.as_deref(),
+            Chosen::Pool { id, .. } | Chosen::Key { id, .. } => Some(id),
+        }
+    }
+}
+
+/// 고른 줄을 쓸 수 없다 — 그 턴을 세우지 않는다(다음 줄·로컬로 대신 돌리지 않는다).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Denial {
+    /// 그 스레드가 임대의 채널에 있지 않다.
+    ThreadMismatch,
+    /// 설정한 적이 있는데 고를 줄이 없다(목록이 비었거나 기본이 없다).
+    Blocked,
+    /// 고정된 줄의 자격이 지워졌다.
+    Gone,
+    /// 에이전트의 허용 목록에 없다.
+    NotAllowed,
+    /// 그 줄을 이 에이전트의 하네스로 쓸 수 없다.
+    HarnessMismatch,
+    /// 풀 줄이 이 턴의 오퍼레이터 것이 아니다(또는 그 오퍼레이터가 폐기됐다).
+    WrongOperator,
+    /// 오퍼레이터가 아직 읽지 못하는 종류다 — 낮춰 보내지 않고 막는다.
+    Unsupported,
+    /// 줄의 내용이 쓸 수 없다(비밀이 지워짐·주소 꼴·이름 꼴·모르는 종류).
+    Unusable,
+}
+
+impl Denial {
+    /// 오퍼레이터·러너에 나가는 코드. 러너가 사람에게 실패로 보이는 고정 목록의 코드만 쓴다
+    /// (`harkroom-runner` 의 `SLOT_REFUSAL_CODES` · `harkroom-proto` 의 `PROVIDER_LANE_FAILURE_CODES`).
+    /// 키 줄의 `not_granted`·`wrong_channel` 은 여기가 아니라 값 사슬(`RevealDenial`)이 그 코드 그대로 낸다.
+    /// 어느 코드에도 주소·비밀 이름·자격 줄 이름은 실리지 않는다.
+    pub fn code(self) -> &'static str {
+        match self {
+            Denial::ThreadMismatch => "combo_thread_mismatch",
+            Denial::NotAllowed => "combo_not_allowed",
+            // 설정한 자격이 비었거나 고정된 줄이 지워졌다 — 사람이 다시 골라야 풀린다.
+            Denial::Blocked | Denial::Gone => "credential_blocked",
+            Denial::HarnessMismatch
+            | Denial::WrongOperator
+            | Denial::Unsupported
+            | Denial::Unusable => "combo_unusable",
+        }
+    }
+}
+
+/// 한 번의 판정. `lease_channel` 은 턴 답에서만 준다(기동 답에는 임대가 없다). `operator_id` 는 이 물음을 보낸 오퍼레이터다.
+pub fn judge(row: &Row, operator_id: &str, lease_channel: Option<&str>) -> Result<Chosen, Denial> {
+    if let Some(ch) = lease_channel
+        && row.channel.as_deref() != Some(ch)
+    {
+        return Err(Denial::ThreadMismatch);
+    }
+    if row.source.is_none() {
+        // 고른 줄이 없다 — 한 번도 설정하지 않았을 때만 로컬이다(로컬 줄 자체가 없는 DB 도 여기로 온다).
+        return match empty_list(row.configured) {
+            EmptyList::Local => Ok(Chosen::Local { id: None }),
+            EmptyList::Blocked => Err(Denial::Blocked),
+        };
+    }
+    let (Some(id), Some(kind)) = (row.id.clone(), row.kind.as_deref()) else {
+        // 고정 줄은 남았는데 자격 줄이 지워졌다.
+        return Err(Denial::Gone);
+    };
+    if !row.allowed {
+        return Err(Denial::NotAllowed);
+    }
+    if !row.harness_ok {
+        return Err(Denial::HarnessMismatch);
+    }
+    match kind {
+        // 한 번도 설정하지 않은 에이전트의 로컬은 `allowed` 가 이미 봤다. 설정한 에이전트는 로컬을 명시로 넣어야 한다.
+        "local" => Ok(Chosen::Local { id: Some(id) }),
+        "pool" => {
+            if row.operator_id.as_deref() != Some(operator_id) || !row.operator_live {
+                return Err(Denial::WrongOperator);
+            }
+            let Some(h) = row.pool_harness.as_deref() else {
+                return Err(Denial::Unusable);
+            };
+            if h != row.harness {
+                return Err(Denial::HarnessMismatch);
+            }
+            if !POOL_ANSWER_HARNESSES.contains(&h) {
+                return Err(Denial::Unsupported);
+            }
+            match row.pool_name.as_deref() {
+                Some(n) if pool_name_ok(n) => Ok(Chosen::Pool {
+                    id,
+                    name: n.to_owned(),
+                }),
+                _ => Err(Denial::Unusable),
+            }
+        }
+        "key" => {
+            // 주소는 저장할 때 본 규칙을 내줄 때 한 번 더 본다(DB 를 직접 고친 값이 나가지 않게).
+            let url = row
+                .base_url
+                .as_deref()
+                .and_then(super::exec_combo::base_url_ok);
+            match (url, row.secret_id.clone()) {
+                (Some(base_url), Some(secret_id)) => Ok(Chosen::Key {
+                    id,
+                    base_url,
+                    secret_id,
+                }),
+                _ => Err(Denial::Unusable),
+            }
+        }
+        _ => Err(Denial::Unusable),
+    }
+}
+
+fn s(v: &str) -> String {
+    Value::String(v.to_owned()).to_string()
+}
+
+/// 기동 답·로컬/풀의 턴 답. 키여도 주소·비밀 id 는 싣지 않는다. 로컬은 지금까지의 「조합 없음」과 글자까지 같다.
+pub fn kind_body(c: &Chosen) -> String {
+    match c {
+        Chosen::Local { .. } => super::agent_combo_credential::NONE_BODY.to_owned(),
+        Chosen::Pool { id, name } => format!(
+            "{{\"comboId\":null,\"credentialId\":{},\"kind\":\"pool\",\"accountPool\":{}}}",
+            s(id),
+            s(name)
+        ),
+        Chosen::Key { id, .. } => format!(
+            "{{\"comboId\":null,\"credentialId\":{},\"kind\":\"key\",\"accountPool\":null}}",
+            s(id)
+        ),
+    }
+}
+
+/// 키 줄의 턴 답 — `{"comboId":null,"credentialId","kind":"key","baseUrl","secret":{…},"valueBase64"}`.
+pub fn key_body(id: &str, base_url: &str, reveal: &str) -> zeroize::Zeroizing<String> {
+    // `reveal` 은 `{` 로 시작하는 객체다 — 앞 칸을 붙여 한 객체로 만든다.
+    zeroize::Zeroizing::new(format!(
+        "{{\"comboId\":null,\"credentialId\":{},\"kind\":\"key\",\"baseUrl\":{},{}",
+        s(id),
+        s(base_url),
+        &reveal[1..]
+    ))
+}
+
+fn source_of(s: Option<&str>) -> Option<Source> {
+    match s? {
+        "pin" => Some(Source::Pin),
+        "default" => Some(Source::Default),
+        "unset" => Some(Source::Unset),
+        _ => None,
+    }
+}
+
+/// [`RESOLVE_SQL`] 을 읽는다.
+pub async fn resolve(
+    pool: &PgPool,
+    agent_id: &str,
+    thread_root_id: Option<&str>,
+) -> sqlx::Result<Row> {
+    use sqlx::Row as _;
+    let r = sqlx::query(RESOLVE_SQL)
+        .bind(agent_id)
+        .bind(thread_root_id)
+        .fetch_one(pool)
+        .await?;
+    let src: Option<String> = r.try_get(0)?;
+    Ok(Row {
+        source: source_of(src.as_deref()),
+        id: r.try_get(1)?,
+        kind: r.try_get(2)?,
+        harness: r.try_get(3)?,
+        configured: r.try_get(4)?,
+        harness_ok: r.try_get(5)?,
+        allowed: r.try_get(6)?,
+        operator_id: r.try_get(7)?,
+        operator_live: r.try_get(8)?,
+        pool_harness: r.try_get(9)?,
+        pool_name: r.try_get(10)?,
+        base_url: r.try_get(11)?,
+        secret_id: r.try_get(12)?,
+        channel: r.try_get(13)?,
+    })
+}
+
+/// 고정 줄을 넣는다 — 넣었으면 true. 이미 있거나 스레드가 없으면 false.
+pub async fn pin(
+    pool: &PgPool,
+    thread_root_id: &str,
+    agent_id: &str,
+    credential_id: &str,
+) -> sqlx::Result<bool> {
+    let n = sqlx::query(PIN_SQL)
+        .bind(thread_root_id)
+        .bind(agent_id)
+        .bind(credential_id)
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(n == 1)
+}
+
+/// 한 번 읽고 판정한 결과.
+pub struct Judged {
+    pub source: Option<Source>,
+    pub verdict: Result<Chosen, Denial>,
+}
+
+pub async fn resolve_and_judge(
+    pool: &PgPool,
+    agent_id: &str,
+    operator_id: &str,
+    thread_root_id: Option<&str>,
+    lease_channel: Option<&str>,
+) -> sqlx::Result<Judged> {
+    let row = resolve(pool, agent_id, thread_root_id).await?;
+    Ok(Judged {
+        source: row.source,
+        verdict: judge(&row, operator_id, lease_channel),
+    })
+}
+
+/// 고르고, 고정 줄이 없던 스레드면 그 줄을 고정한다. 키는 `pin_key` 가 참일 때만 여기서 고정한다
+/// (턴 답은 값 사슬을 지난 뒤 [`pin_after_reveal`] 로 따로 고정한다).
+///
+/// 동시에 다른 턴이 먼저 고정했으면 다시 읽어 **그 고정 줄로** 답한다.
+pub async fn choose(
+    pool: &PgPool,
+    agent_id: &str,
+    operator_id: &str,
+    thread_root_id: Option<&str>,
+    lease_channel: Option<&str>,
+) -> sqlx::Result<Result<Chosen, Denial>> {
+    let first =
+        resolve_and_judge(pool, agent_id, operator_id, thread_root_id, lease_channel).await?;
+    let (Some(root), Ok(chosen)) = (thread_root_id, &first.verdict) else {
+        return Ok(first.verdict);
+    };
+    if first.source == Some(Source::Pin) || matches!(chosen, Chosen::Key { .. }) {
+        return Ok(first.verdict);
+    }
+    let Some(id) = chosen.id() else {
+        return Ok(first.verdict);
+    };
+    if pin(pool, root, agent_id, id).await? {
+        return Ok(first.verdict);
+    }
+    // 못 넣었다 — 다른 턴이 먼저 고정했거나 그 스레드가 없다. 다시 읽은 것이 답이다(고정 줄이 있으면 그 줄).
+    Ok(
+        resolve_and_judge(pool, agent_id, operator_id, thread_root_id, lease_channel)
+            .await?
+            .verdict,
+    )
+}
+
+/// 키 값 사슬을 지난 뒤의 고정. 돌려주는 값이 false 면 **그 사이 다른 자격으로 고정됐다** — 값을 내주지 않는다.
+pub async fn pin_after_reveal(
+    pool: &PgPool,
+    agent_id: &str,
+    operator_id: &str,
+    thread_root_id: &str,
+    lease_channel: &str,
+    credential_id: &str,
+) -> sqlx::Result<bool> {
+    if pin(pool, thread_root_id, agent_id, credential_id).await? {
+        return Ok(true);
+    }
+    let again = resolve_and_judge(
+        pool,
+        agent_id,
+        operator_id,
+        Some(thread_root_id),
+        Some(lease_channel),
+    )
+    .await?;
+    Ok(again.source == Some(Source::Pin)
+        && matches!(again.verdict, Ok(ref c) if c.id() == Some(credential_id)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OP: &str = "op-1";
+
+    fn key() -> Row {
+        Row {
+            source: Some(Source::Default),
+            id: Some("c".into()),
+            kind: Some("key".into()),
+            harness: "claude-code".into(),
+            configured: true,
+            harness_ok: true,
+            allowed: true,
+            operator_id: None,
+            operator_live: false,
+            pool_harness: None,
+            pool_name: None,
+            base_url: Some("https://llm.example.com/v1".into()),
+            secret_id: Some("s".into()),
+            channel: Some("ch".into()),
+        }
+    }
+
+    fn pool() -> Row {
+        Row {
+            kind: Some("pool".into()),
+            operator_id: Some(OP.into()),
+            operator_live: true,
+            pool_harness: Some("claude-code".into()),
+            pool_name: Some("main".into()),
+            base_url: None,
+            secret_id: None,
+            ..key()
+        }
+    }
+
+    fn none(configured: bool) -> Row {
+        Row {
+            source: None,
+            id: None,
+            kind: None,
+            configured,
+            harness_ok: false,
+            allowed: false,
+            base_url: None,
+            secret_id: None,
+            ..key()
+        }
+    }
+
+    #[test]
+    fn never_configured_is_local_but_configured_and_empty_is_blocked() {
+        assert_eq!(
+            judge(&none(false), OP, None),
+            Ok(Chosen::Local { id: None })
+        );
+        assert_eq!(judge(&none(true), OP, None), Err(Denial::Blocked));
+        // 한 번도 설정하지 않은 에이전트의 로컬 줄 — 고정할 id 가 실린다.
+        let unset = Row {
+            source: Some(Source::Unset),
+            id: Some("L".into()),
+            kind: Some("local".into()),
+            configured: false,
+            ..none(false)
+        };
+        let unset = Row {
+            harness_ok: true,
+            allowed: true,
+            ..unset
+        };
+        assert_eq!(
+            judge(&unset, OP, Some("ch")),
+            Ok(Chosen::Local {
+                id: Some("L".into())
+            })
+        );
+        // 설정한 에이전트가 로컬을 명시로 넣고 기본으로 둔 경우.
+        let explicit = Row {
+            source: Some(Source::Default),
+            configured: true,
+            ..unset.clone()
+        };
+        assert_eq!(
+            judge(&explicit, OP, None),
+            Ok(Chosen::Local {
+                id: Some("L".into())
+            })
+        );
+        // 로컬로 고정된 스레드인데 그 뒤 허용 목록에서 로컬이 빠졌다 — 로컬로 돌지 않는다.
+        let dropped = Row {
+            source: Some(Source::Pin),
+            configured: true,
+            allowed: false,
+            ..unset
+        };
+        assert_eq!(judge(&dropped, OP, None), Err(Denial::NotAllowed));
+    }
+
+    #[test]
+    fn judge_order_channel_then_gone_then_allow_then_harness() {
+        assert!(
+            matches!(judge(&key(), OP, Some("ch")), Ok(Chosen::Key { ref secret_id, .. }) if secret_id == "s")
+        );
+        assert_eq!(
+            judge(&key(), OP, Some("other")),
+            Err(Denial::ThreadMismatch)
+        );
+        let gone_root = Row {
+            channel: None,
+            ..key()
+        };
+        assert_eq!(
+            judge(&gone_root, OP, Some("ch")),
+            Err(Denial::ThreadMismatch)
+        );
+        // 기동 답에는 임대가 없다 — 채널을 보지 않는다.
+        assert!(judge(&gone_root, OP, None).is_ok());
+        let gone = Row {
+            source: Some(Source::Pin),
+            id: None,
+            kind: None,
+            ..key()
+        };
+        assert_eq!(judge(&gone, OP, None), Err(Denial::Gone));
+        let both = Row {
+            allowed: false,
+            harness_ok: false,
+            ..key()
+        };
+        assert_eq!(judge(&both, OP, None), Err(Denial::NotAllowed));
+        let harness = Row {
+            harness_ok: false,
+            ..key()
+        };
+        assert_eq!(judge(&harness, OP, None), Err(Denial::HarnessMismatch));
+    }
+
+    #[test]
+    fn key_needs_a_live_secret_and_a_clean_https_address() {
+        let no_secret = Row {
+            secret_id: None,
+            ..key()
+        };
+        assert_eq!(judge(&no_secret, OP, None), Err(Denial::Unusable));
+        for bad in ["http://llm.example.com", "https://u:p@llm.example.com", ""] {
+            let r = Row {
+                base_url: Some(bad.into()),
+                ..key()
+            };
+            assert_eq!(judge(&r, OP, None), Err(Denial::Unusable), "{bad}");
+        }
+        let odd = Row {
+            kind: Some("mystery".into()),
+            ..key()
+        };
+        assert_eq!(judge(&odd, OP, None), Err(Denial::Unusable));
+    }
+
+    #[test]
+    fn pool_only_for_its_own_live_operator_and_matching_harness() {
+        assert_eq!(
+            judge(&pool(), OP, None),
+            Ok(Chosen::Pool {
+                id: "c".into(),
+                name: "main".into()
+            })
+        );
+        // 다른 기기의 같은 이름 풀 — 막는다.
+        assert_eq!(judge(&pool(), "op-2", None), Err(Denial::WrongOperator));
+        let revoked = Row {
+            operator_live: false,
+            ..pool()
+        };
+        assert_eq!(judge(&revoked, OP, None), Err(Denial::WrongOperator));
+        let no_op = Row {
+            operator_id: None,
+            ..pool()
+        };
+        assert_eq!(judge(&no_op, OP, None), Err(Denial::WrongOperator));
+        // 줄의 하네스가 에이전트 하네스와 다르다(목록 칸이 맞아 보여도 줄의 하네스 칸으로 한 번 더 본다).
+        let other = Row {
+            pool_harness: Some("codex".into()),
+            ..pool()
+        };
+        assert_eq!(judge(&other, OP, None), Err(Denial::HarnessMismatch));
+        // 오퍼레이터가 아직 읽지 못하는 하네스의 풀 — 로컬로 낮추지 않고 막는다.
+        let codex = Row {
+            harness: "codex".into(),
+            pool_harness: Some("codex".into()),
+            ..pool()
+        };
+        assert_eq!(judge(&codex, OP, None), Err(Denial::Unsupported));
+        for bad in ["../x", "a b", "", "UPPER"] {
+            let r = Row {
+                pool_name: Some(bad.into()),
+                ..pool()
+            };
+            assert_eq!(judge(&r, OP, None), Err(Denial::Unusable), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_denial_never_reads_as_local() {
+        // 막힌 것은 전부 오퍼레이터가 실패로 읽는 코드다 — `none` 몸이 되는 길이 없다.
+        for d in [
+            Denial::ThreadMismatch,
+            Denial::Blocked,
+            Denial::Gone,
+            Denial::NotAllowed,
+            Denial::HarnessMismatch,
+            Denial::WrongOperator,
+            Denial::Unsupported,
+            Denial::Unusable,
+        ] {
+            assert!(
+                [
+                    "combo_thread_mismatch",
+                    "combo_not_allowed",
+                    "combo_unusable",
+                    "credential_blocked"
+                ]
+                .contains(&d.code()),
+                "{d:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bodies_keep_the_wire_shape_and_never_carry_address_or_secret_id() {
+        assert_eq!(
+            kind_body(&Chosen::Local {
+                id: Some("L".into())
+            }),
+            r#"{"comboId":null,"kind":"none","accountPool":null}"#
+        );
+        assert_eq!(
+            kind_body(&Chosen::Pool {
+                id: "c".into(),
+                name: "main".into()
+            }),
+            r#"{"comboId":null,"credentialId":"c","kind":"pool","accountPool":"main"}"#
+        );
+        let key = Chosen::Key {
+            id: "c\"1".into(),
+            base_url: "https://llm.example.com".into(),
+            secret_id: "sid".into(),
+        };
+        let b = kind_body(&key);
+        assert_eq!(
+            b,
+            r#"{"comboId":null,"credentialId":"c\"1","kind":"key","accountPool":null}"#
+        );
+        assert!(!b.contains("llm.example.com") && !b.contains("sid"));
+        let reveal =
+            super::super::agent_secret_reveal::reveal_body("i", "k", "text", None, 3, b"hi");
+        assert_eq!(
+            key_body("c", "https://llm.example.com", &reveal).as_str(),
+            r#"{"comboId":null,"credentialId":"c","kind":"key","baseUrl":"https://llm.example.com","secret":{"id":"i","name":"k","kind":"text","filename":null,"version":3},"valueBase64":"aGk="}"#
+        );
+    }
+
+    #[test]
+    fn sql_reads_one_agent_and_this_module_only_inserts_pins() {
+        assert!(RESOLVE_SQL.contains("p.agent_id = $1::uuid"));
+        assert!(RESOLVE_SQL.contains("l.secret_id"));
+        assert!(!RESOLVE_SQL.contains("secret_name"));
+        assert!(PIN_SQL.starts_with("insert into thread_agent_credential"));
+        assert!(PIN_SQL.contains("do nothing") && !PIN_SQL.contains("do update"));
+        assert!(
+            AGENT_EXEC_CREDENTIAL_PRIVILEGES
+                .iter()
+                .all(|(_, p)| ["SELECT", "INSERT"].contains(p))
+        );
+        assert_eq!(
+            AGENT_EXEC_CREDENTIAL_PRIVILEGES
+                .iter()
+                .filter(|(_, p)| *p == "INSERT")
+                .map(|(t, _)| *t)
+                .collect::<Vec<_>>(),
+            ["thread_agent_credential"]
+        );
+    }
+}

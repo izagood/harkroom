@@ -88,6 +88,8 @@ fn tag(a: &Answer) -> String {
         Answer::Denied(d) => d.code().into(),
         Answer::Secret(d) => format!("secret:{}", d.code()),
         Answer::Key { .. } => "key".into(),
+        // 자격 줄(CR2) 답은 `tests/agent_exec_credential.rs` 가 본다 — 이 시험은 그 해석을 켜지 않는다.
+        _ => "credential".into(),
     }
 }
 

@@ -106,6 +106,8 @@
    "combo_mode_mismatch",
    "combo_bad_url",
    "combo_bad_answer",
+   "wrong_channel",
+   "credential_blocked",
    "unknown"
   ]
  },

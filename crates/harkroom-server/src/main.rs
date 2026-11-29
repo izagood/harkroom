@@ -1109,7 +1109,29 @@ async fn main() {
                                     false
                                 }
                             };
-                        Some(st.with_combo(combo))
+                        // CR2 — 자격 줄 해석(스레드 고정 → 에이전트 기본 → 로컬)은 자격 줄 기능(CR1)이 켜져 있고 그 칸 권한이
+                        // 다 있을 때만 켠다. 없으면 두 길은 지금까지의 조합 줄만 본다.
+                        use harkroom_server::core::agent_exec_credential as xc;
+                        let credential = exec_credential.is_some()
+                            && match write::missing_in(w, xc::AGENT_EXEC_CREDENTIAL_PRIVILEGES, &[])
+                                .await
+                            {
+                                Ok(m) if m.is_empty() => true,
+                                Ok(m) => {
+                                    eprintln!(
+                                        "front: agent exec credential resolve off — missing privileges {m:?}"
+                                    );
+                                    false
+                                }
+                                Err(e) => {
+                                    eprintln!(
+                                        "front: agent exec credential resolve off — privilege check failed ({})",
+                                        e.as_database_error().map_or("io", |_| "db")
+                                    );
+                                    false
+                                }
+                            };
+                        Some(st.with_combo(combo).with_credential(credential))
                     }
                     Err(e) => {
                         eprintln!("front: agent secret reveal core off — secret keys: {e}");
