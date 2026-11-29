@@ -447,6 +447,35 @@ async fn operator_reported_pools_become_pool_rows() {
     .unwrap();
     assert!(by.iter().all(|b| b == &owner.id));
 
+    // 올라와 선 풀 줄은 그 오퍼레이터의 주인만 허용 목록에 넣는다 — 줄이 보인다고 남의 에이전트가 쓰지 못한다.
+    let own_bot = agent(&pool, "xp-own-bot", &owner).await;
+    let other_bot = agent(&pool, "xp-other-bot", &other).await;
+    let admin_bot = agent(&pool, "xp-admin-bot", &admin).await;
+    assert!(matches!(
+        xc::allow_add(&pool, &other, &s, &other_bot.id, &made[0]).await,
+        Err(ComboError::Forbidden)
+    ));
+    assert!(matches!(
+        xc::allow_add(&pool, &admin, &s, &admin_bot.id, &made[0]).await,
+        Err(ComboError::Forbidden)
+    ));
+    // 거절된 쪽에는 「설정함」 표지도 서지 않는다(로컬로 도는 상태 그대로).
+    let (configured, rows) = xc::list_allowed(&pool, &other, &s, &other_bot.id)
+        .await
+        .unwrap();
+    assert!(!configured && rows.is_empty());
+    xc::allow_add(&pool, &owner, &s, &own_bot.id, &made[0])
+        .await
+        .unwrap();
+    let (configured, rows) = xc::list_allowed(&pool, &owner, &s, &own_bot.id)
+        .await
+        .unwrap();
+    assert!(configured && rows.len() == 1);
+    // 로컬 줄은 지금처럼 에이전트 주인이면 넣는다.
+    xc::allow_add(&pool, &other, &s, &other_bot.id, &local_id(&pool).await)
+        .await
+        .unwrap();
+
     // 답하지 못하는 하네스·틀린 이름은 줄이 되지 않는다.
     let none = op::record(
         &pool,
