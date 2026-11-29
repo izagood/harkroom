@@ -76,6 +76,13 @@ impl Env {
         else {
             panic!("lease not issued");
         };
+        // 실제 턴에서는 러너가 그 부름을 읽음 처리한다 — 안 읽힌 글이 남으면 닫기 전 확인이 닫기를 건너뛴다.
+        exec(
+            &self.admin,
+            "update inbox set read_at = now() where account_id = $1::uuid and message_id = $2::uuid",
+            &[&self.agent, &cause],
+        )
+        .await;
         let caps = if capable { "[\"objective\"]" } else { "[]" };
         exec(
             &self.admin,
