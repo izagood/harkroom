@@ -199,6 +199,75 @@ async fn ended_lease_is_judged_and_recorded_without_closing() {
     assert_eq!(ev[0]["closeBy"], "answered");
     assert_eq!(ev[0]["facts"]["posted"], true);
     e.untouched(&t.work).await;
+    // LP0 — 루프였다면 다시 불렀을 턴이고(보통 글뿐, 기다릴 근거 없음), 지금은 이 글로 닫힐 턴이다. 읽기만 한다.
+    {
+        use harkroom_server::core::loop_shadow::{
+            KIND_ANSWERED_CLOSE, KIND_LOOP_SHADOW, LOOP_SHADOW_PRIVILEGES, holds, observe,
+        };
+        let missing = harkroom_server::write::missing_in(&e.w, LOOP_SHADOW_PRIVILEGES, &[])
+            .await
+            .unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+        let evs = observe(&e.w, &e.agent, &t.lease, &j).await.unwrap();
+        assert_eq!(evs.len(), 2, "{evs:?}");
+        assert_eq!((evs[0].kind, evs[0].value), (KIND_LOOP_SHADOW, Some(1)));
+        assert_eq!(evs[0].detail.as_ref().unwrap()["branch"], "recall.answered");
+        assert_eq!((evs[1].kind, evs[1].value), (KIND_ANSWERED_CLOSE, Some(0)));
+        assert_eq!(evs[1].detail.as_ref().unwrap()["branch"], "shadow");
+        assert_eq!(evs[0].ref_id.as_deref(), Some(t.lease.as_str()));
+        // 남의 작업은 읽지 않는다.
+        assert!(holds(&e.w, &t.work, &other).await.unwrap().is_none());
+        // 열린 PR 감시가 있으면 기다린다.
+        let watch = one(
+            &e.admin,
+            "insert into pr_watch(repo, number, head, until, expires_at) \
+             values ('o/r', 1, repeat('a', 40), 'checks', now() + interval '1 hour') returning id::text",
+            &[],
+        )
+        .await;
+        sqlx::query(
+            "insert into pr_watch_subscriber(watch_id, account_id, channel_id, thread_root_id) \
+             values ($1::uuid, $2::uuid, $3::uuid, $4::uuid)",
+        )
+        .bind(&watch)
+        .bind(&e.agent)
+        .bind(&e.ch)
+        .bind(&t.cause)
+        .execute(&e.admin)
+        .await
+        .unwrap();
+        let evs = observe(&e.w, &e.agent, &t.lease, &j).await.unwrap();
+        assert_eq!(evs[0].value, Some(0));
+        assert_eq!(evs[0].detail.as_ref().unwrap()["branch"], "wait.pr_watch");
+        sqlx::query("delete from pr_watch where id = $1::uuid")
+            .bind(&watch)
+            .execute(&e.admin)
+            .await
+            .unwrap();
+        // 아래에 안 끝난 작업이 있으면 기다린다.
+        let child = harkroom_server::core::work::create(
+            &e.w,
+            &harkroom_server::core::work::NewWork {
+                channel_id: &e.ch,
+                thread_root_id: &t.cause,
+                parent_id: Some(&t.work),
+                assignee_account_id: Some(&other),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("child work");
+        let evs = observe(&e.w, &e.agent, &t.lease, &j).await.unwrap();
+        assert_eq!(evs[0].detail.as_ref().unwrap()["branch"], "wait.open_child");
+        sqlx::query("delete from work where id = $1::uuid")
+            .bind(&child)
+            .execute(&e.admin)
+            .await
+            .unwrap();
+        e.untouched(&t.work).await;
+    }
 
     // ② 글도 없이 끝났다 — silent, 닫지 않는다. 진행 줄(`progress`)은 글로 세지 않는다.
     let t = e.turn().await;

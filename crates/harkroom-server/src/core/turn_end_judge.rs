@@ -470,6 +470,8 @@ pub fn turn_ended(lease_id: &str, agent_id: &str) {
             Ok(Some(j)) => {
                 // DA — 말없이 끝난 담당을 다시 부른다(스위치 `HARKROOM_DELEGATION_RECALL`, 꺼져 있으면 아무것도 하지 않는다).
                 super::delegation_recall::after_judged(&agent, &j).await;
+                // LP0 — 「루프였다면」 무엇을 했을지와 보통 글만으로 닫힌 수를 측정에 적는다(기록만).
+                super::loop_shadow::after_judged(&agent, &lease, &j).await;
                 super::measure::record(super::measure::Event {
                     kind: super::measure::KIND_TURN_JUDGED,
                     account_id: Some(agent),
