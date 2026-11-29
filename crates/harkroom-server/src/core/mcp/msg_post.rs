@@ -177,6 +177,35 @@ fn posted_result_with(
     Some(super::respond::text_result(&super::respond::minify(&inner)))
 }
 
+/// LP1 끝 선언 — `message.post` 의 선택 칸 `objective`(`done` | `waiting`)를 글 meta 로 옮긴다([`super::objective`]).
+/// 칸이 없으면 빈 meta(지금과 같은 글). 스레드 밖 글에는 선언할 목적이 없어 거절하고, `done` 은 목적 아래 열린 것이 있으면 거절한다 —
+/// 거절이면 글을 올리지 않는다(`Err` 가 그 답). 사람 계정의 칸은 버린다(맡은 작업이 없다). 값이 틀리거나 DB 오류면 `None`.
+async fn objective_meta(
+    st: &PostState,
+    me: &Account,
+    args: &Value,
+    thread: Option<&str>,
+) -> Option<Result<Map<String, Value>, String>> {
+    let mut meta = Map::new();
+    let Some(o) = super::objective::arg(args)?.filter(|_| me.kind == "agent") else {
+        return Some(Ok(meta));
+    };
+    let Some(thread) = thread else {
+        return Some(Err(err(
+            "objective_needs_thread",
+            "objective 는 스레드 안의 글에만 붙인다 — threadRootId 를 준다",
+        )));
+    };
+    if let Some(refused) = super::objective::refusal(&st.read, thread, &me.id, o)
+        .await
+        .ok()?
+    {
+        return Some(Err(refused));
+    }
+    meta.insert(super::objective::META_KEY.into(), Value::from(o.as_str()));
+    Some(Ok(meta))
+}
+
 /// `message.post`. `operator` 는 이 요청이 오퍼레이터를 거쳤는가(TS `operatorId`).
 pub async fn answer(
     st: &PostState,
@@ -187,11 +216,15 @@ pub async fn answer(
     operator: bool,
 ) -> Option<String> {
     let a = parse(args)?;
+    let meta = match objective_meta(st, me, args, a.post.thread_root.as_deref()).await? {
+        Ok(m) => m,
+        Err(refused) => return Some(refused),
+    };
     post(
         st,
         me,
         a,
-        Map::new(),
+        meta,
         Kind::User,
         false,
         false,
@@ -381,13 +414,17 @@ pub async fn answer_picks(
     let mut rest = args.clone();
     rest.as_object_mut()?.remove("agentModels");
     let a = parse(&rest)?;
+    let meta = match objective_meta(st, me, args, a.post.thread_root.as_deref()).await? {
+        Ok(m) => m,
+        Err(refused) => return Some(refused),
+    };
     let picks: Vec<Pick> = raw.iter().map(to_model_pick).collect();
     let hook = AgentPicks::new(&a.channel, a.post.thread_root.as_deref(), &me.id, picks);
     post_with(
         st,
         me,
         a,
-        Map::new(),
+        meta,
         Kind::User,
         false,
         false,

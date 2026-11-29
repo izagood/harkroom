@@ -5836,6 +5836,7 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_work_run(&pool).await;
             enable_device_allow(&pool).await;
             enable_work_route(&pool).await;
+            enable_objective(&pool).await;
             enable_ledger_mandate(&pool).await;
             enable_wake_write(&pool).await;
             Some(pool)
@@ -6213,6 +6214,20 @@ async fn enable_wake_cause(read: &sqlx::PgPool, write: Option<&sqlx::PgPool>) {
         }
     );
     wake_cause::enable(switch);
+}
+
+/// LP1 끝 선언 — `objective.set` 이 작업 사건 한 줄을 쓸 풀. 권한이 모자라면 켜지 않는다(그 도구만 `objective_unavailable` 로 답한다).
+async fn enable_objective(pool: &sqlx::PgPool) {
+    use harkroom_server::core::mcp::objective;
+    let seq = harkroom_server::core::work::WORK_SEQUENCE_PRIVILEGES;
+    match write::missing_in(pool, objective::OBJECTIVE_PRIVILEGES, seq).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: objective declare on");
+            objective::enable(pool.clone());
+        }
+        Ok(m) => eprintln!("front: objective declare off — missing privileges {m:?}"),
+        Err(_) => eprintln!("front: objective declare off — privilege check failed"),
+    }
 }
 
 /// B2 글 → 작업 라우팅. `HARKROOM_WORK_ROUTE=off` 거나 권한이 모자라면 켜지 않는다 — 기록만 빠지고 글 올리기는 그대로 돈다.

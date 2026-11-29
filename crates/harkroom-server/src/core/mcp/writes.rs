@@ -63,6 +63,8 @@ pub const SERVED: &[&str] = &[
     "artifact.publish",
     // 선택 카드의 거절 앞머리(계획 단계·채널 가시성·선택지 모양·머지 거절 대상). 읽기만 한다 — 카드 쓰기는 TS.
     "message.ask",
+    // LP1 — 끝 선언(글 없이). 읽기 풀로 불변식을 보고, 사건 한 줄은 [`super::objective::enable`] 로 받은 풀로 쓴다.
+    "objective.set",
 ];
 
 /// TS 가 조건부로 싣는 도구 — `/mcp/admit` 이 `registered: true` 라고 답했을 때만 Rust 가 답한다([`super::route::serve`]).
@@ -326,6 +328,9 @@ pub async fn answer(
             super::plan_write::answer_item(read, w, writes.plan_auto_off.as_deref(), me, args)
                 .await,
         );
+    }
+    if tool == "objective.set" {
+        return Some(super::objective::answer(read, me, args, None).await);
     }
     if tool == "workitem.remove" {
         return Some(super::workitem::remove(args));

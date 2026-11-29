@@ -1,0 +1,313 @@
+//! 끝 선언(LP1) — 에이전트가 「이 스레드에서 맡은 목적이 끝났다 / 기다린다」를 말하는 두 길.
+//!
+//! - `message.post` 의 선택 칸 `objective: "done" | "waiting"` — 글과 함께 선언한다. 글의 `meta.objective` 에 남는다.
+//! - `objective.set` — 글 없이 선언한다. 그 스레드에서 그 에이전트가 맡은 열린 작업(가장 최근 것)에 [`EVENT_DECLARED`] 사건 한 줄을 남긴다.
+//! - **선언은 기록이다.** 여기서는 작업을 닫지도, 다시 부르지도 않는다 — 턴 끝 판정은 이 기록을 아직 읽지 않는다(선언을 판정에
+//!   잇는 것은 다음 단계다). 그래서 이 칸을 모르는 옛 러너·이 칸이 없는 글은 지금과 똑같이 돈다.
+//! - 불변식 하나: `done` 은 목적 아래 열린 것이 있으면 받지 않는다([`refusal`]) — 내가 맡은 열린 작업 아래 안 끝난 작업 ·
+//!   내가 넘긴 열린 위임(자기 조각 제외) · 내가 관리자인 이 스레드 계획의 안 끝난 단계. `waiting` 은 검사 없이 받는다.
+//! - 읽는 것은 전부 `(스레드, 나)` 로 묶인다 — 남의 작업·남의 계획은 보지 않는다. 사건은 본문 없이 선언 값과 글 id 만 싣는다.
+//! - 쓰기(`objective.set` 의 사건 한 줄)는 [`enable`] 로 받은 풀로만 한다 — [`OBJECTIVE_PRIVILEGES`] 가 다 있을 때 `main.rs` 가 켠다.
+//!   안 켜졌으면 `objective.set` 은 `objective_unavailable` 로 답한다(글의 `objective` 칸은 글 쓰기 풀만 쓰므로 그대로 된다).
+use super::tools::{err, uuid_arg};
+use crate::auth::Account;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::sync::OnceLock;
+
+/// 선언을 남기는 사건 종류.
+pub const EVENT_DECLARED: &str = "objective.declared";
+/// 글 meta 에 싣는 칸 이름.
+pub const META_KEY: &str = "objective";
+
+/// `objective.set` 이 쓰는 권한 — 작업 읽기와 사건 한 줄 넣기. 시퀀스는 `work::WORK_SEQUENCE_PRIVILEGES`.
+/// 글 → 작업 라우팅(`work_route::WORK_ROUTE_PRIVILEGES`)이 이미 받은 것의 부분집합이다.
+pub const OBJECTIVE_PRIVILEGES: &[(&str, &str)] = &[
+    ("work", "SELECT"),
+    ("work_event", "SELECT"),
+    ("work_event", "INSERT"),
+];
+
+/// 선언 값.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Objective {
+    Done,
+    Waiting,
+}
+
+impl Objective {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Objective::Done => "done",
+            Objective::Waiting => "waiting",
+        }
+    }
+}
+
+/// 인자의 `objective` 칸 — 없으면 `Some(None)`, 모르는 값·다른 꼴이면 `None`(인자 관문이 이미 거른다).
+pub fn arg(args: &Value) -> Option<Option<Objective>> {
+    match args.get(META_KEY) {
+        None => Some(None),
+        Some(Value::String(s)) if s == "done" => Some(Some(Objective::Done)),
+        Some(Value::String(s)) if s == "waiting" => Some(Some(Objective::Waiting)),
+        Some(_) => None,
+    }
+}
+
+/// `done` 을 막는 것 — `$1` 스레드, `$2` 에이전트. 한 줄: 내 열린 작업 아래 안 끝난 작업이 있는가 · 내가 넘긴 열린 위임이 있는가 ·
+/// 내가 관리자인 이 스레드 계획의 안 끝난 단계 수.
+pub const OPEN_UNDER_SQL: &str = "select \
+       exists (select 1 from work w join work c on (c.parent_id = w.id or c.root_id = w.id) and c.id <> w.id \
+                where w.thread_root_id = $1::uuid and w.assignee_account_id = $2::uuid \
+                  and w.closed_at is null and c.closed_at is null), \
+       exists (select 1 from team_delegation sd join team_delegation_item si on si.delegation_id = sd.id \
+                where sd.lead_account_id = $2::uuid and sd.thread_root_id = $1::uuid \
+                  and si.outcome is null and si.delegate_account_id <> sd.lead_account_id), \
+       coalesce((select count(*) from thread_plan p \
+                   cross join lateral jsonb_array_elements( \
+                     case when jsonb_typeof(p.doc->'steps') = 'array' then p.doc->'steps' else '[]'::jsonb end) s \
+                  where p.root_id = $1::uuid and lower(p.doc->>'managerId') = lower($2::uuid::text) \
+                    and coalesce(s->>'state', 'pending') <> 'done'), 0)::int8";
+
+/// 그 스레드에서 그 에이전트가 맡은 열린 작업 가운데 가장 최근 것 — `$1` 스레드, `$2` 에이전트.
+pub const MY_OPEN_WORK_SQL: &str = "select w.id::text from work w \
+      where w.thread_root_id = $1::uuid and w.assignee_account_id = $2::uuid and w.closed_at is null \
+      order by w.updated_at desc, w.created_at desc, w.id desc limit 1";
+
+/// 목적 아래 열려 있는 것.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct OpenUnder {
+    pub child_work: bool,
+    pub sub_delegation: bool,
+    pub plan_steps: i64,
+}
+
+impl OpenUnder {
+    pub fn any(self) -> bool {
+        self.child_work || self.sub_delegation || self.plan_steps > 0
+    }
+}
+
+/// `done` 거절 코드.
+pub const CODE_OPEN: &str = "objective_open";
+
+/// 거절 답(순수) — 무엇이 열려 있는지와 다음에 할 수 있는 일을 적는다. 열린 것이 없으면 `None`.
+pub fn refusal_text(o: OpenUnder) -> Option<String> {
+    if !o.any() {
+        return None;
+    }
+    let mut open = Vec::new();
+    if o.child_work || o.sub_delegation {
+        open.push("넘긴 일이 아직 열려 있다".to_owned());
+    }
+    if o.plan_steps > 0 {
+        open.push(format!(
+            "네가 관리자인 계획에 안 끝난 단계가 {}개 있다",
+            o.plan_steps
+        ));
+    }
+    let message = format!(
+        "objective \"done\" 을 받지 않았다 — {}. 남은 일을 끝내거나, 기다리는 중이면 \"waiting\" 으로 선언한다",
+        open.join(" · ")
+    );
+    let v = json!({ "error": {
+        "code": CODE_OPEN,
+        "message": message,
+        "open": { "childWork": o.child_work, "subDelegation": o.sub_delegation, "planSteps": o.plan_steps },
+    }});
+    Some(super::respond::text_result(&v.to_string()))
+}
+
+/// 목적 아래 열린 것을 읽는다.
+pub async fn open_under(pool: &PgPool, thread: &str, agent: &str) -> sqlx::Result<OpenUnder> {
+    let (child_work, sub_delegation, plan_steps): (bool, bool, i64) =
+        sqlx::query_as(OPEN_UNDER_SQL)
+            .bind(thread)
+            .bind(agent)
+            .fetch_one(pool)
+            .await?;
+    Ok(OpenUnder {
+        child_work,
+        sub_delegation,
+        plan_steps,
+    })
+}
+
+/// `done` 이면 불변식을 본다 — 막히면 거절 답. `waiting` 은 늘 `None`.
+pub async fn refusal(
+    pool: &PgPool,
+    thread: &str,
+    agent: &str,
+    o: Objective,
+) -> sqlx::Result<Option<String>> {
+    if o != Objective::Done {
+        return Ok(None);
+    }
+    Ok(refusal_text(open_under(pool, thread, agent).await?))
+}
+
+static POOL: OnceLock<PgPool> = OnceLock::new();
+
+/// `objective.set` 의 쓰기를 켠다(프로세스에 한 번). 두 번째 부름은 무시한다.
+pub fn enable(pool: PgPool) {
+    let _ = POOL.set(pool);
+}
+
+/// 선언을 작업 사건으로 남긴다 — 그 스레드에서 그 에이전트가 맡은 열린 작업이 있을 때만. 남긴 작업 id 를 돌려준다.
+pub async fn declare(
+    pool: &PgPool,
+    thread: &str,
+    agent: &str,
+    o: Objective,
+    turn: Option<&str>,
+) -> sqlx::Result<Option<String>> {
+    let work: Option<String> = sqlx::query_scalar(MY_OPEN_WORK_SQL)
+        .bind(thread)
+        .bind(agent)
+        .fetch_optional(pool)
+        .await?;
+    let Some(work) = work else {
+        return Ok(None);
+    };
+    let payload = json!({ "objective": o.as_str(), "via": "objective.set", "turnId": turn });
+    crate::core::work::append_event(pool, &work, EVENT_DECLARED, Some(agent), &payload).await?;
+    Ok(Some(work))
+}
+
+struct Args<'a> {
+    thread: &'a str,
+    objective: Objective,
+}
+
+fn parse(args: &Value) -> Option<Args<'_>> {
+    uuid_arg(args, "channelId")?;
+    Some(Args {
+        thread: uuid_arg(args, "threadRootId")?,
+        objective: arg(args)??,
+    })
+}
+
+/// MCP `objective.set`. 에이전트만 — 사람은 맡은 작업이 없다. 인자가 틀리면 `None`(인자 관문이 먼저 거른다).
+pub async fn answer(
+    read: &PgPool,
+    me: &Account,
+    args: &Value,
+    turn: Option<&str>,
+) -> Option<String> {
+    let a = parse(args)?;
+    if me.kind != "agent" {
+        return Some(err(
+            "agent_only",
+            "objective.set is for agents — people have no assigned work",
+        ));
+    }
+    match refusal(read, a.thread, &me.id, a.objective).await {
+        Ok(Some(text)) => return Some(text),
+        Ok(None) => {}
+        Err(_) => return Some(super::db_retry::unavailable("objective.set")),
+    }
+    let Some(write) = POOL.get() else {
+        return Some(err(
+            "objective_unavailable",
+            "objective.set is not enabled on this server — declare with message.post `objective` instead",
+        ));
+    };
+    match declare(write, a.thread, &me.id, a.objective, turn).await {
+        Ok(Some(work)) => Some(super::respond::text_result(
+            &json!({ "ok": true, "objective": a.objective.as_str(), "workId": work }).to_string(),
+        )),
+        Ok(None) => Some(err(
+            "no_open_objective",
+            "이 스레드에 네가 맡은 열린 작업이 없다 — 선언할 목적이 없다",
+        )),
+        Err(_) => Some(err("internal", "the write failed; it was not retried")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arg_takes_the_two_values_only() {
+        assert_eq!(arg(&json!({})), Some(None));
+        assert_eq!(
+            arg(&json!({"objective": "done"})),
+            Some(Some(Objective::Done))
+        );
+        assert_eq!(
+            arg(&json!({"objective": "waiting"})),
+            Some(Some(Objective::Waiting))
+        );
+        for bad in [
+            json!("Done"),
+            json!(""),
+            json!(null),
+            json!(true),
+            json!(["done"]),
+        ] {
+            assert_eq!(arg(&json!({ "objective": bad })), None);
+        }
+    }
+
+    #[test]
+    fn refusal_names_what_is_open() {
+        assert_eq!(refusal_text(OpenUnder::default()), None);
+        let inner = |o| {
+            let t = refusal_text(o).unwrap();
+            let v: Value = serde_json::from_str(&t).unwrap();
+            serde_json::from_str::<Value>(v["content"][0]["text"].as_str().unwrap()).unwrap()
+        };
+        let v = inner(OpenUnder {
+            child_work: true,
+            ..Default::default()
+        });
+        assert_eq!(v["error"]["code"], CODE_OPEN);
+        assert_eq!(v["error"]["open"]["childWork"], true);
+        assert!(v["error"]["message"].as_str().unwrap().contains("waiting"));
+        let v = inner(OpenUnder {
+            plan_steps: 3,
+            ..Default::default()
+        });
+        assert_eq!(v["error"]["open"]["planSteps"], 3);
+        assert!(v["error"]["message"].as_str().unwrap().contains("3개"));
+        assert!(
+            OpenUnder {
+                sub_delegation: true,
+                ..Default::default()
+            }
+            .any()
+        );
+    }
+
+    #[test]
+    fn parse_needs_channel_thread_and_value() {
+        const U: &str = "00000000-0000-4000-8000-000000000001";
+        assert!(parse(&json!({"channelId": U, "threadRootId": U, "objective": "done"})).is_some());
+        assert!(parse(&json!({"channelId": U, "threadRootId": U})).is_none());
+        assert!(parse(&json!({"channelId": U, "objective": "done"})).is_none());
+        assert!(parse(&json!({"threadRootId": U, "objective": "done"})).is_none());
+        assert!(
+            parse(&json!({"channelId": U, "threadRootId": "x", "objective": "done"})).is_none()
+        );
+    }
+
+    #[test]
+    fn statements_are_scoped_to_thread_and_agent() {
+        for sql in [OPEN_UNDER_SQL, MY_OPEN_WORK_SQL] {
+            assert!(sql.contains("$1::uuid") && sql.contains("$2::uuid"));
+            let low = sql.to_lowercase();
+            assert!(!low.contains("update ") && !low.contains("delete "));
+        }
+        assert!(OPEN_UNDER_SQL.contains("w.assignee_account_id = $2::uuid"));
+        assert!(OPEN_UNDER_SQL.contains("sd.lead_account_id = $2::uuid"));
+        assert!(OPEN_UNDER_SQL.contains("p.doc->>'managerId'"));
+        // 쓰기 권한은 라우팅이 이미 받은 것의 부분집합이다.
+        for p in OBJECTIVE_PRIVILEGES {
+            assert!(
+                crate::core::work_route::WORK_ROUTE_PRIVILEGES.contains(p),
+                "{p:?}"
+            );
+        }
+    }
+}

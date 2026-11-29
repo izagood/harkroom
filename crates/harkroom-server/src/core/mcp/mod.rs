@@ -31,6 +31,7 @@ pub mod message_ask;
 pub mod model_options;
 pub mod msg_post;
 pub mod note;
+pub mod objective;
 pub mod operator_only;
 pub mod permission_request;
 pub mod plan_auto;
@@ -151,6 +152,8 @@ pub const TOOLS: &[ToolSpec] = &[
     t("pr.status", O, false),
     t("pr.watch", W, false),
     t("attachment.fetch", R, false),
+    // LP1 — 끝 선언(글 없이). `message.post` 의 `objective` 칸과 같은 선언이다.
+    t("objective.set", W, false),
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
