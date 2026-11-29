@@ -1542,8 +1542,40 @@ export interface WakeMeta {
    * 이 판 전에 닫힌 줄에는 없다. 둘 다 없고 `wakeAt` 이 지났으면 화면은 닫혔는지 모른다.
    *
    * `delegationId`: 이 예약이 기다리는 위임(`team_delegation.id`, 2026-11-06). 그 위임의 결말이 나면 서버가 이 예약을 접는다.
+   *
+   * `loop`: 서버가 목적을 다시 알리려고 세운 줄의 회차(목적 루프, 2026-11-29). 서버만 쓴다. `round`/`max` 는 몇 번째 확인인지,
+   * `changed` 는 지난 회차 뒤 바뀐 것이 있었는지, `workId` 는 그 목적의 작업이다. 읽을 때는 `readWakeLoop` 을 지난다.
    */
-  wake: { wakeAt: string; reason?: string; reportTo?: WakeReportTo; watch?: boolean; origin?: string; checkedAt?: string; firedAt?: string; canceledAt?: string; delegationId?: string };
+  wake: { wakeAt: string; reason?: string; reportTo?: WakeReportTo; watch?: boolean; origin?: string; checkedAt?: string; firedAt?: string; canceledAt?: string; delegationId?: string; loop?: WakeLoop };
+}
+
+/** 목적 루프 대기 줄의 회차 칸(`meta.wake.loop`). */
+export interface WakeLoop { workId: string; round: number; max: number; changed: boolean }
+
+const LOOP_ROUND_CAP = 1000;
+const loopCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= LOOP_ROUND_CAP;
+
+/** 대기 줄의 회차 칸을 읽는다. 모양이 하나라도 틀리면 `null` — 그때 화면은 보통 대기 줄로 그린다. */
+export function readWakeLoop(wake: WakeMeta['wake'] | null | undefined): WakeLoop | null {
+  const l = wake?.loop as Partial<Record<keyof WakeLoop, unknown>> | undefined;
+  if (!l || typeof l !== 'object') return null;
+  if (typeof l.workId !== 'string' || l.workId === '' || !loopCount(l.round) || !loopCount(l.max) || l.round > l.max) return null;
+  if (typeof l.changed !== 'boolean') return null;
+  return { workId: l.workId, round: l.round, max: l.max, changed: l.changed };
+}
+
+/** 목적 루프의 회차 상한 — 서버 `objective_loop.rs` 의 `ROUND_MAX` 와 같다. 멈춤 카드 표지에는 상한이 실리지 않아 화면이 이 값을 쓴다. */
+export const LOOP_ROUND_MAX = 20;
+
+/** 목적 확인 멈춤 카드의 표지(`meta.loopStall`). 서버만 싣는다. */
+export interface LoopStall { workId: string; round: number; idle: number }
+
+/** 멈춤 카드의 표지를 읽는다. 모양이 틀리면 `null` — 그때 화면은 서버 글자 그대로 그린다. */
+export function readLoopStall(meta: Record<string, unknown> | null | undefined): LoopStall | null {
+  const s = meta?.loopStall as Partial<Record<keyof LoopStall, unknown>> | undefined;
+  if (!s || typeof s !== 'object') return null;
+  if (typeof s.workId !== 'string' || !loopCount(s.round) || !loopCount(s.idle)) return null;
+  return { workId: s.workId, round: s.round, idle: s.idle };
 }
 
 /** 대기 줄의 「확인함 · 새로 없음」 표시. 러너가 달고, 서버가 그 시각을 적고, 화면이 그린다 — 줄 주인이 단 것만 뜻이 있다. */

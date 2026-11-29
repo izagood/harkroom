@@ -1,4 +1,4 @@
-import { UNKNOWN_ACCOUNT_LABEL, parseSystemI18n, type MessageRow } from '@harkroom/shared';
+import { LOOP_ROUND_MAX, UNKNOWN_ACCOUNT_LABEL, parseSystemI18n, readLoopStall, type MessageRow } from '@harkroom/shared';
 import { en } from '../i18n/en';
 import { detectLocale, isLocale, translator, type MessageKey, type Translate } from '../i18n';
 import { usePrefsStore } from '../state/prefsStore';
@@ -60,6 +60,22 @@ export function chainBackstopText(
   const handle = Object.hasOwn(accounts, b.agentId) ? accounts[b.agentId]?.handle : undefined;
   const why = b.reason === 'age' ? t('ask.chainBackstop.age') : t('ask.chainBackstop.hops', { limit: b.limit });
   return t('ask.chainBackstop.body', { why, handle: clean(handle ?? UNKNOWN_ACCOUNT_LABEL) });
+}
+
+/**
+ * 목적 확인 멈춤 카드(`meta.loopStall`)의 본문을 앱 언어로 적는다 — 서버 본문은 에이전트도 읽는 한국어 고정 문장이다.
+ * 담당은 카드를 세운 계정이다(서버가 담당 이름으로 세운다). 표지 모양이 틀리면 `null`(본문으로 물러난다). 글로만 그린다.
+ */
+export function loopStallText(
+  message: Pick<MessageRow, 'meta' | 'authorId'>,
+  accounts: Record<string, { handle: string }>,
+  t: Translate,
+): string | null {
+  const s = readLoopStall(message.meta);
+  if (!s) return null;
+  const handle = Object.hasOwn(accounts, message.authorId) ? accounts[message.authorId]?.handle : undefined;
+  const body = t('ask.loopStall.body', { handle: clean(handle ?? UNKNOWN_ACCOUNT_LABEL), idle: s.idle, round: s.round, max: LOOP_ROUND_MAX });
+  return `${t('ask.loopStall.head')}\n${body}`;
 }
 
 const STALL_STEP_ID = /^s[1-9][0-9]{0,3}$/;

@@ -1,3 +1,4 @@
+import { loopOf } from './loopWake';
 import { isAskOpen, readAskMeta, readFailureMeta, readReportMeta, type AgentWakeView, type MessageRow } from '@harkroom/shared';
 import type { ThreadRead } from './threadTurns';
 import type { ThreadTurn } from './threadProgress';
@@ -65,7 +66,7 @@ export interface DrawerItem {
     | { kind: 'planBlocked'; count: number }
     | { kind: 'turn' }
     | { kind: 'turnUnknown' }
-    | { kind: 'wake' }
+    | { kind: 'wake'; /** 목적 확인 줄이면 그 회차(`meta.wake.loop`). 보통 예약이면 없다. */ loop?: { round: number; max: number } }
     | { kind: 'wakeUnknown' }
     | { kind: 'work'; openChildren: number }
     | { kind: 'report' };
@@ -163,7 +164,10 @@ export function threadWorkItems(input: ThreadWorkInput): DrawerItem[] {
     items.push({ key: 'wakes-unknown', group: 'waiting', actorId: null, title: null, detail: { kind: 'wakeUnknown' }, at: null, messageId: null });
   } else {
     for (const w of wakes) {
-      items.push({ key: `wake:${w.id}`, group: 'waiting', actorId: w.agentAccountId, title: firstLine(w.reason), detail: { kind: 'wake' }, at: w.wakeAt, messageId: w.messageId });
+      // 회차는 예약 읽기에 없다 — 그 예약의 대기 줄(받아 둔 글)에서 읽는다. 글이 없으면 보통 예약으로 그린다.
+      const row = messages.find((m) => m.id === w.messageId);
+      const loop = row ? loopOf(row) : null;
+      items.push({ key: `wake:${w.id}`, group: 'waiting', actorId: w.agentAccountId, title: firstLine(w.reason), detail: loop ? { kind: 'wake', loop: { round: loop.round, max: loop.max } } : { kind: 'wake' }, at: w.wakeAt, messageId: w.messageId });
     }
   }
   for (const w of work) {
