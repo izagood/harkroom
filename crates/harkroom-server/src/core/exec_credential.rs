@@ -276,9 +276,13 @@ pub const ALLOW_MARK_SQL: &str = concat!(
     " on conflict (agent_id) do nothing"
 );
 
+/// 풀 줄은 **그 오퍼레이터의 주인만** 넣는다 — 풀 줄은 오퍼레이터가 올린 이름으로도 서므로(`operator_pools`), 줄이 있다는
+/// 것만으로는 기기 주인이 그 풀을 남의 에이전트에 내놓았다는 뜻이 아니다. 키·로컬 줄은 에이전트 주인이면 넣는다.
 pub const ALLOW_ADD_SQL: &str = concat!(
     "insert into agent_exec_credential (agent_id, credential_id, added_by) \
-         select $2::uuid, c.id, $1::uuid from exec_credential c where c.id = $3::uuid and ",
+         select $2::uuid, c.id, $1::uuid from exec_credential c where c.id = $3::uuid \
+            and (c.kind <> 'pool' or exists (select 1 from operator o \
+                  where o.id = c.operator_id and o.owner_account_id = $1::uuid)) and ",
     owns_agent!(),
     " on conflict (agent_id, credential_id) do update set added_at = agent_exec_credential.added_at \
          returning 1"
@@ -423,7 +427,8 @@ fn allow_ids(agent_id: &str, credential_id: &str) -> Result<(), ComboError> {
     uuid(credential_id, "credentialId")
 }
 
-/// 허용 목록에 넣기(있으면 그대로) + 「설정함」 표지. 에이전트 소유자가 아니거나 자격 줄이 없으면 `Forbidden`.
+/// 허용 목록에 넣기(있으면 그대로) + 「설정함」 표지. 에이전트 소유자가 아니거나 자격 줄이 없거나, 풀 줄인데 그 오퍼레이터의
+/// 주인이 아니면 `Forbidden` — 그때는 표지도 서지 않는다.
 pub async fn allow_add(
     pool: &PgPool,
     account: &Account,

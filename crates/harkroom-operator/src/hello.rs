@@ -139,7 +139,30 @@ pub fn build_hello_labeled(
         work_claim: Some(true),
         // 풀 에이전트 목록은 배정을 아는 쪽(serve)이 채운다 — 여기서는 비운다.
         pool_agents: None,
+        // 계정 풀 이름도 기기 설정을 읽는 쪽(serve)이 채운다.
+        account_pools: None,
     }
+}
+
+/// 풀 이름을 올리는 하네스 — **서버 하네스 이름**이다. 계정 저장 하네스로는 고정 대응표로만 잇는다.
+pub const POOL_REPORT_HARNESSES: &[&str] = &["claude-code", "codex"];
+
+/// hello 의 `accountPools`(CR4) — 하네스마다 이 기기가 지금 쓸 수 있는 풀 **이름만**. 풀이 없는 하네스는 빈 목록으로 싣는다.
+/// 이름은 `harkroom_accounts::known_pool_names` 가 고른 것뿐이다(문지기가 받는 이름과 같다). 로그에 적지 않는다.
+pub fn account_pools(
+    get: &dyn Fn(&str) -> Option<String>,
+    home: &std::path::Path,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    POOL_REPORT_HARNESSES
+        .iter()
+        .filter_map(|h| {
+            let harness = harkroom_accounts::account_harness_of_server(h)?;
+            Some((
+                (*h).to_string(),
+                harkroom_accounts::known_pool_names(harness, get, home),
+            ))
+        })
+        .collect()
 }
 
 /// `echo "$PATH"` 출력에서 PATH 를 고른다 — 로그인 셸이 앞에 무엇을 찍든 마지막 줄이고, `/` 가 없으면 PATH 가 아니다.
@@ -186,6 +209,32 @@ pub fn read_login_path(shell: Option<&str>, timeout: Duration) -> Option<String>
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn account_pools_are_absent_until_filled_and_carry_names_only() {
+        let v = serde_json::to_value(build_hello(json!({}), vec![], vec![], None)).unwrap();
+        assert!(v.get("accountPools").is_none());
+        let home = std::env::temp_dir().join(format!("hk-hello-pools-{}", std::process::id()));
+        let root = home.join("accts");
+        std::fs::create_dir_all(root.join("team/acct-a")).unwrap();
+        std::fs::write(root.join("pools.json"), "{}").unwrap();
+        let dir = root.to_string_lossy().into_owned();
+        let get = move |k: &str| (k == "HARKROOM_CLAUDE_ACCOUNTS_DIR").then(|| dir.clone());
+        let pools = account_pools(&get, &home);
+        // 하네스 칸은 서버 하네스 이름이고, 풀이 없는 하네스는 빈 목록이다. 계정 이름은 실리지 않는다.
+        assert_eq!(
+            serde_json::to_value(&pools).unwrap(),
+            json!({"claude-code": ["team"], "codex": []})
+        );
+        let mut hello = build_hello(json!({}), vec![], vec![], None);
+        if let OperatorToServerFrame::Hello { account_pools, .. } = &mut hello {
+            *account_pools = Some(pools);
+        }
+        let v = serde_json::to_value(hello).unwrap();
+        assert_eq!(v["accountPools"]["claude-code"], json!(["team"]));
+        assert!(!v.to_string().contains("acct-a"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     #[test]
     fn pool_agents_are_absent_until_filled_and_parked_frame_shape() {

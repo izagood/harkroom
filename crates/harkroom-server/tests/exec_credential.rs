@@ -361,3 +361,182 @@ async fn exec_credential_writes_and_permissions() {
         Err(ComboError::NotFound)
     ));
 }
+
+/// CR4 — 오퍼레이터가 올린 풀 이름이 `pool` 줄로 선다(`core/operator_pools.rs`).
+#[tokio::test]
+async fn operator_reported_pools_become_pool_rows() {
+    use harkroom_server::core::operator_pools as op;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let s = session();
+    let owner = mk(&pool, "xp-owner", "human", "member").await;
+    let other = mk(&pool, "xp-other", "human", "member").await;
+    let admin = mk(&pool, "xp-admin", "human", "admin").await;
+    let dev = operator(&pool, "xp-dev", &owner).await;
+    let pair = |n: &str| ("claude-code".to_string(), n.to_string());
+
+    // 손으로 만든 줄이 이미 있는 풀은 다시 세우지 않는다.
+    xc::create_credential(
+        &pool,
+        &owner,
+        &s,
+        &pool_input("xp-hand", &dev, "claude-code", "work"),
+    )
+    .await
+    .unwrap();
+    let made = op::record(
+        &pool,
+        &dev,
+        &[pair("work"), pair("team"), pair("side")],
+        op::MAX_OPERATOR_POOL_ROWS,
+    )
+    .await
+    .unwrap();
+    assert_eq!(made.len(), 2);
+    // 다시 올려도 늘지 않는다.
+    let again = op::record(
+        &pool,
+        &dev,
+        &[pair("team"), pair("side")],
+        op::MAX_OPERATOR_POOL_ROWS,
+    )
+    .await
+    .unwrap();
+    assert!(again.is_empty());
+
+    // 주인·관리자에게만 풀 이름이 보이고, 줄 이름에는 풀 이름이 없다.
+    let mine = |rows: Vec<Value>| -> Vec<Value> {
+        rows.into_iter()
+            .filter(|r| made.iter().any(|id| r["id"] == id.as_str()))
+            .collect()
+    };
+    let seen_owner = mine(xc::list_credentials(&pool, &owner, &s).await.unwrap());
+    assert_eq!(seen_owner.len(), 2);
+    let mut names: Vec<&str> = seen_owner
+        .iter()
+        .filter_map(|r| r["poolName"].as_str())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["side", "team"]);
+    for r in &seen_owner {
+        assert_eq!(r["kind"], "pool");
+        assert_eq!(r["usable"], true);
+        assert_eq!(r["operatorId"], dev.as_str());
+        assert_eq!(r["harnesses"], json!(["claude-code"]));
+        let row_name = r["name"].as_str().unwrap();
+        assert!(row_name.starts_with("claude-code pool "), "{row_name}");
+        assert!(!row_name.contains("team") && !row_name.contains("side"));
+    }
+    for r in mine(xc::list_credentials(&pool, &other, &s).await.unwrap()) {
+        assert!(r["poolName"].is_null() && r["operatorId"].is_null());
+    }
+    assert!(
+        mine(xc::list_credentials(&pool, &admin, &s).await.unwrap())
+            .iter()
+            .all(|r| r["poolName"].is_string())
+    );
+    let by: Vec<String> = sqlx::query_scalar(
+        "select created_by::text from exec_credential where id = any($1::uuid[])",
+    )
+    .bind(&made)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(by.iter().all(|b| b == &owner.id));
+
+    // 올라와 선 풀 줄은 그 오퍼레이터의 주인만 허용 목록에 넣는다 — 줄이 보인다고 남의 에이전트가 쓰지 못한다.
+    let own_bot = agent(&pool, "xp-own-bot", &owner).await;
+    let other_bot = agent(&pool, "xp-other-bot", &other).await;
+    let admin_bot = agent(&pool, "xp-admin-bot", &admin).await;
+    assert!(matches!(
+        xc::allow_add(&pool, &other, &s, &other_bot.id, &made[0]).await,
+        Err(ComboError::Forbidden)
+    ));
+    assert!(matches!(
+        xc::allow_add(&pool, &admin, &s, &admin_bot.id, &made[0]).await,
+        Err(ComboError::Forbidden)
+    ));
+    // 거절된 쪽에는 「설정함」 표지도 서지 않는다(로컬로 도는 상태 그대로).
+    let (configured, rows) = xc::list_allowed(&pool, &other, &s, &other_bot.id)
+        .await
+        .unwrap();
+    assert!(!configured && rows.is_empty());
+    xc::allow_add(&pool, &owner, &s, &own_bot.id, &made[0])
+        .await
+        .unwrap();
+    let (configured, rows) = xc::list_allowed(&pool, &owner, &s, &own_bot.id)
+        .await
+        .unwrap();
+    assert!(configured && rows.len() == 1);
+    // 로컬 줄은 지금처럼 에이전트 주인이면 넣는다.
+    xc::allow_add(&pool, &other, &s, &other_bot.id, &local_id(&pool).await)
+        .await
+        .unwrap();
+
+    // 답하지 못하는 하네스·틀린 이름은 줄이 되지 않는다.
+    let none = op::record(
+        &pool,
+        &dev,
+        &[
+            ("gemini".into(), "g".into()),
+            ("claude-code".into(), "Bad Name".into()),
+        ],
+        op::MAX_OPERATOR_POOL_ROWS,
+    )
+    .await
+    .unwrap();
+    assert!(none.is_empty());
+
+    // 상한 — 이미 가진 줄 수가 상한이면 더 세우지 않는다(손으로 만든 1 + 올린 2 = 3).
+    assert!(
+        op::record(&pool, &dev, &[pair("more")], 3)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        op::record(&pool, &dev, &[pair("more")], 4)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // 폐기된 오퍼레이터·없는 오퍼레이터·uuid 가 아닌 id 에는 세우지 않는다.
+    sqlx::query("update operator set revoked_at = now() where id = $1::uuid")
+        .bind(&dev)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        op::record(&pool, &dev, &[pair("late")], op::MAX_OPERATOR_POOL_ROWS)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        op::record(
+            &pool,
+            "00000000-0000-4000-8000-000000000000",
+            &[pair("ghost")],
+            op::MAX_OPERATOR_POOL_ROWS
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+        op::record(
+            &pool,
+            "not-a-uuid",
+            &[pair("ghost")],
+            op::MAX_OPERATOR_POOL_ROWS
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
+}

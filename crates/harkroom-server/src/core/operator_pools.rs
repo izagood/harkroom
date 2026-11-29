@@ -1,0 +1,240 @@
+//! CR4 — 오퍼레이터가 hello 에 실어 올린 계정 풀 **이름**을 실행 자격 줄(`exec_credential` 의 `pool` 줄)로 세운다.
+//!
+//! 「쓸 자격」 화면의 구독 풀 묶음은 `pool` 줄을 그대로 그린다. 지금까지 그 줄은 오퍼레이터 주인이 손으로 만들어야 했다.
+//! 이제 오퍼레이터가 붙을 때 `accountPools`(하네스 → 풀 이름 목록)를 올리면 아직 줄이 없는 (오퍼레이터, 하네스, 이름)마다
+//! 한 줄을 세운다.
+//!
+//! - **받는 것은 이름뿐이다.** 하네스는 [`POOL_ANSWER_HARNESSES`] 에 있는 글자만, 이름은 [`pool_name_ok`] 인 것만 받는다.
+//!   그 밖의 칸·모양은 버린다. 하네스마다 [`MAX_REPORTED_POOLS`] 개까지만 본다.
+//! - **서버가 풀 자격을 답할 수 있는 하네스만 세운다.** 답하지 못하는 하네스의 줄을 세우면 고를 수는 있는데 돌지 않는 줄이 된다.
+//! - 줄 이름은 서버가 짓는다(`<하네스> pool <6자>`). 줄 이름은 채널 멤버에게 보이므로 **풀 이름을 넣지 않는다** — 풀 이름과
+//!   오퍼레이터 id 는 지금처럼 그 오퍼레이터의 주인·관리자에게만 나간다([`super::exec_credential`]).
+//! - 오퍼레이터는 **제 줄만** 세운다: 줄의 `operator_id` 는 인증된 연결의 오퍼레이터 id 이고, 폐기된 오퍼레이터에는 세우지 않는다.
+//!   만든 사람은 그 오퍼레이터의 주인으로 적는다. 한 오퍼레이터의 풀 줄은 [`MAX_OPERATOR_POOL_ROWS`] 개까지다.
+//! - **지우지 않는다.** 올린 목록에서 빠진 풀의 줄은 남는다 — 지우면 허용 목록에서도 같이 빠져 에이전트가 막힌다. 기기에
+//!   없는 풀은 턴 길에서 오퍼레이터가 받지 않는다(`combo_pool_unknown`). 줄은 주인·관리자가 지운다.
+//! - 옛 오퍼레이터는 `accountPools` 를 싣지 않는다 — 아무 줄도 세우지 않는다(손으로 만든 줄은 그대로다).
+//! - 로그에 풀 이름을 적지 않는다.
+use super::agent_exec_credential::POOL_ANSWER_HARNESSES;
+use super::exec_credential::pool_name_ok;
+use super::operator_hub::OperatorHub;
+use crate::write::{AuditEntry, record_audit};
+use serde_json::{Map, Value, json};
+use sqlx::PgPool;
+use tokio::sync::broadcast;
+
+/// 이 일꾼이 쓰는 권한 — 전부 실행 자격 줄 관리 길(CR1)이 이미 쓰는 것이다(새 GRANT 없음).
+pub const POOL_REPORT_PRIVILEGES: &[(&str, &str)] = &[
+    ("exec_credential", "SELECT"),
+    ("exec_credential", "INSERT"),
+    ("operator.id", "SELECT"),
+    ("operator.owner_account_id", "SELECT"),
+    ("operator.revoked_at", "SELECT"),
+    ("audit_log", "INSERT"),
+];
+
+/// hello 한 번에 하네스마다 보는 이름 수(오퍼레이터 `harkroom_accounts::MAX_REPORTED_POOLS` 와 같다).
+pub const MAX_REPORTED_POOLS: usize = 16;
+
+/// 한 오퍼레이터가 가질 수 있는 풀 줄 수 — 이름을 바꿔 가며 올려도 표가 이 이상 자라지 않는다.
+pub const MAX_OPERATOR_POOL_ROWS: i64 = 64;
+
+/// 줄 하나 세우기. `$1` = 오퍼레이터, `$2` = 하네스, `$3` = 풀 이름, `$4` = 그 오퍼레이터의 풀 줄 상한.
+/// 이미 있는 (오퍼레이터, 하네스, 이름)이거나 지은 줄 이름이 겹치면 아무것도 하지 않는다(다음 hello 가 다시 본다).
+pub const REPORT_INSERT_SQL: &str = "insert into exec_credential (name, kind, harnesses, operator_id, pool_harness, pool_name, created_by) \
+     select $2::text || ' pool ' || substr(md5(gen_random_uuid()::text), 1, 6), 'pool', array[$2::text], o.id, $2::text, $3::text, o.owner_account_id \
+       from operator o \
+      where o.id = $1::uuid and o.revoked_at is null \
+        and not exists (select 1 from exec_credential c \
+                         where c.kind = 'pool' and c.operator_id = o.id and c.pool_harness = $2::text and c.pool_name = $3::text) \
+        and (select count(*) from exec_credential c where c.kind = 'pool' and c.operator_id = o.id) < $4::bigint \
+     on conflict do nothing \
+     returning id::text";
+
+/// hello 프레임의 `accountPools` → (하네스, 풀 이름) 목록. 모양이 틀린 것은 그 조각만 버린다.
+pub fn reported_pools(frame: &Map<String, Value>) -> Vec<(String, String)> {
+    let Some(by_harness) = frame.get("accountPools").and_then(Value::as_object) else {
+        return vec![];
+    };
+    let mut out: Vec<(String, String)> = vec![];
+    for h in POOL_ANSWER_HARNESSES {
+        let Some(list) = by_harness.get(*h).and_then(Value::as_array) else {
+            continue;
+        };
+        let mut seen: Vec<&str> = vec![];
+        for name in list.iter().take(MAX_REPORTED_POOLS) {
+            let Some(name) = name.as_str().filter(|n| pool_name_ok(n)) else {
+                continue;
+            };
+            if !seen.contains(&name) {
+                seen.push(name);
+                out.push(((*h).to_owned(), name.to_owned()));
+            }
+        }
+    }
+    out
+}
+
+/// 올라온 풀마다 줄을 세운다(없을 때만). 새로 세운 줄의 id 를 돌려준다.
+pub async fn record(
+    pool: &PgPool,
+    operator_id: &str,
+    pools: &[(String, String)],
+    max_rows: i64,
+) -> Result<Vec<String>, sqlx::Error> {
+    let mut made = vec![];
+    if !super::msg_read::is_uuid(operator_id) {
+        return Ok(made);
+    }
+    for (harness, name) in pools {
+        // 부르는 쪽이 이미 걸렀어도 여기서 다시 본다 — 이 값은 그대로 표에 들어간다.
+        if !POOL_ANSWER_HARNESSES.contains(&harness.as_str()) || !pool_name_ok(name) {
+            continue;
+        }
+        let id: Option<String> = sqlx::query_scalar(REPORT_INSERT_SQL)
+            .bind(operator_id)
+            .bind(harness)
+            .bind(name)
+            .bind(max_rows)
+            .fetch_optional(pool)
+            .await?;
+        made.extend(id);
+    }
+    Ok(made)
+}
+
+/// 일꾼을 띄운다 — 허브의 hello 프레임을 받아 적는다. 권한이 없으면 이 기능만 끈다.
+pub fn spawn(write: PgPool, hub: OperatorHub) {
+    let mut frames = hub.subscribe_frames();
+    tokio::spawn(async move {
+        match crate::write::missing_in(&write, POOL_REPORT_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => {}
+            Ok(m) => {
+                eprintln!("core: operator pool report off (missing {})", m.join(", "));
+                return;
+            }
+            Err(_) => {
+                eprintln!("core: operator pool report off (privilege check failed)");
+                return;
+            }
+        }
+        loop {
+            let (operator_id, frame) = match frames.recv().await {
+                Ok(f) => f,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            };
+            if frame.get("type").and_then(Value::as_str) != Some("hello") {
+                continue;
+            }
+            let pools = reported_pools(&frame);
+            if pools.is_empty() {
+                continue;
+            }
+            match record(&write, &operator_id, &pools, MAX_OPERATOR_POOL_ROWS).await {
+                Ok(made) => {
+                    for id in made {
+                        record_audit(
+                            &write,
+                            AuditEntry {
+                                action: "exec.credential.reported",
+                                actor_id: None,
+                                actor_handle: None,
+                                target: Some(&id),
+                                ip: None,
+                                detail: json!({ "kind": "pool", "operatorId": operator_id }),
+                            },
+                        )
+                        .await;
+                    }
+                }
+                Err(_) => eprintln!("core: operator pool report write failed"),
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(v: Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn only_answerable_harnesses_and_well_formed_names_are_read() {
+        let f = frame(json!({"type": "hello", "accountPools": {
+            "claude-code": ["team", "side", "team", "Bad", "../x", "", 3, null, "a b"],
+            "codex": ["default"],
+            "gemini": ["g"],
+            "__proto__": ["p"]
+        }}));
+        let got = reported_pools(&f);
+        let want: Vec<(String, String)> = POOL_ANSWER_HARNESSES
+            .iter()
+            .flat_map(|h| match *h {
+                "claude-code" => vec![
+                    (h.to_string(), "team".into()),
+                    (h.to_string(), "side".into()),
+                ],
+                "codex" => vec![(h.to_string(), "default".into())],
+                _ => vec![],
+            })
+            .collect();
+        assert_eq!(got, want);
+        // 답하지 못하는 하네스·모르는 하네스는 줄이 되지 않는다.
+        assert!(
+            got.iter()
+                .all(|(h, _)| POOL_ANSWER_HARNESSES.contains(&h.as_str()))
+        );
+        assert!(!got.iter().any(|(h, _)| h == "gemini" || h == "__proto__"));
+    }
+
+    #[test]
+    fn missing_or_misshapen_field_reads_as_nothing() {
+        for v in [
+            json!({"type": "hello"}),
+            json!({"type": "hello", "accountPools": null}),
+            json!({"type": "hello", "accountPools": ["team"]}),
+            json!({"type": "hello", "accountPools": "team"}),
+            json!({"type": "hello", "accountPools": {"claude-code": "team"}}),
+            json!({"type": "hello", "accountPools": {"claude-code": {"team": true}}}),
+        ] {
+            assert!(reported_pools(&frame(v)).is_empty());
+        }
+    }
+
+    #[test]
+    fn names_per_harness_are_capped() {
+        let many: Vec<String> = (0..40).map(|i| format!("p{i}")).collect();
+        let f = frame(json!({"type": "hello", "accountPools": {"claude-code": many}}));
+        assert_eq!(reported_pools(&f).len(), MAX_REPORTED_POOLS);
+    }
+
+    #[test]
+    fn insert_is_bound_to_the_live_operator_and_never_carries_the_pool_name_in_the_row_name() {
+        assert!(REPORT_INSERT_SQL.contains("o.id = $1::uuid and o.revoked_at is null"));
+        assert!(REPORT_INSERT_SQL.contains("o.owner_account_id"));
+        assert!(REPORT_INSERT_SQL.contains("< $4::bigint"));
+        assert!(REPORT_INSERT_SQL.contains("on conflict do nothing"));
+        // 줄 이름을 짓는 식에 풀 이름($3)이 없다.
+        let name_expr = REPORT_INSERT_SQL
+            .split("select ")
+            .nth(1)
+            .and_then(|s| s.split(", 'pool'").next())
+            .unwrap();
+        assert!(!name_expr.contains("$3"));
+        // 이 일꾼의 권한은 CR1 이 이미 쓰는 것 안에 있다.
+        use super::super::exec_credential::{
+            EXEC_CREDENTIAL_LOOKUP_PRIVILEGES, EXEC_CREDENTIAL_PRIVILEGES,
+        };
+        for p in POOL_REPORT_PRIVILEGES {
+            assert!(
+                EXEC_CREDENTIAL_PRIVILEGES.contains(p)
+                    || EXEC_CREDENTIAL_LOOKUP_PRIVILEGES.contains(p),
+                "{p:?}"
+            );
+        }
+    }
+}

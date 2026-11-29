@@ -2767,7 +2767,7 @@ export const en = {
   'execCred.harnessMismatch': "Cannot be used with this agent's harness ({harness}) — change the harness to pick it",
   'execCred.runsNow': "Running on this now",
   'execCred.empty.key': "The workspace has no key credential rows",
-  'execCred.empty.pool': "No operator has reported subscription pools yet — pool reporting arrives in a later release",
+  'execCred.empty.pool': "No operator has reported subscription pools yet — create an account pool on the device and it shows up here the next time the operator connects",
   'execCred.note.unset.title': "Runs on the assigned device's local login (same as now)",
   'execCred.note.unset.body': "No credential has been chosen yet. Check a key or subscription pool below to use it — once you choose, only checked rows are used.",
   'execCred.note.blocked.title': "Blocked — this agent does not start turns right now",
