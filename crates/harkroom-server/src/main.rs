@@ -6001,6 +6001,19 @@ async fn enable_delegation_recall(pool: &sqlx::PgPool) {
     dr::enable(pool.clone(), post, sweep);
 }
 
+/// LP0 목적 루프 그림자 측정 — 턴 끝 판정 뒤에 「루프였다면」 건수를 측정에 적는다(기록만). 읽기 권한이 모자라면 켜지 않는다.
+async fn enable_loop_shadow(pool: &sqlx::PgPool) {
+    use harkroom_server::core::loop_shadow;
+    match write::missing_in(pool, loop_shadow::LOOP_SHADOW_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: loop shadow on");
+            loop_shadow::enable(pool.clone());
+        }
+        Ok(m) => eprintln!("front: loop shadow off — missing privileges {m:?}"),
+        Err(_) => eprintln!("front: loop shadow off — privilege check failed"),
+    }
+}
+
 /// I2c 턴 끝 판정 — 임대가 끝날 때 판정을 작업 사건으로 적는다. 위임 그림자와 같은 스위치이고, 권한이 모자라면 켜지 않는다
 /// (기록만 빠지고 나머지는 그대로). 스위치가 `on` 이고 닫기 권한까지 있으면 판정대로 뿌리 작업을 닫고 옛 뿌리를 정리한다 —
 /// 닫기 권한이 없으면 `shadow` 로 돈다. 켤 때 닫히지 않은 옛 뿌리 작업을 세어 한 줄 남긴다.
@@ -6040,6 +6053,7 @@ async fn enable_turn_end_judge(pool: &sqlx::PgPool) {
             );
             turn_end_judge::enable(pool.clone(), mode);
             enable_delegation_recall(pool).await;
+            enable_loop_shadow(pool).await;
             match turn_end_judge::open_roots(pool).await {
                 Ok((all, old, idle)) => eprintln!(
                     "front: turn end judge — open root works {all} (older than a day {old}, idle {idle})"

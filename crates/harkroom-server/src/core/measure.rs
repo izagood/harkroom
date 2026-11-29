@@ -37,6 +37,8 @@ pub const KIND_TURN_JUDGED: &str = "turn.judged";
 pub const KIND_TURN_CAP_WAIT: &str = "turn.cap_wait";
 /// 줄이 차서 버린 턴 끝 판정 — `value` 는 그 1분 동안 버린 수. `turn_end_judge::turn_ended`.
 pub const KIND_TURN_JUDGE_DROPPED: &str = "turn.judge_dropped";
+/// 목적 루프 그림자(LP0) — 종류 이름은 `loop_shadow::KIND_LOOP_SHADOW`(`loop.shadow`)·`loop_shadow::KIND_ANSWERED_CLOSE`
+/// (`loop.answered_close`)에 있다. 턴 끝마다 「루프였다면 다시 불렀을까」와 「보통 글만으로 닫혔는가」를 한 줄씩 남긴다.
 /// 임대·사슬 판정 대조(EC, 그림자)에서 inbox 문장과 깨움 행 문장의 답이 갈린 한 건 — `detail.q` 는 문장 이름,
 /// `detail.diff` 는 갈린 칸 이름(깨움 행 문장이 실패했으면 `detail.error`). `ref_id` 는 원인 글 id. `wake_cause::note`.
 pub const KIND_WAKE_CAUSE_MISMATCH: &str = "wake.cause_mismatch";

@@ -117,6 +117,7 @@ pub mod lease_read;
 pub mod ledger_mandate;
 pub mod link_preview_fetch;
 pub mod link_preview_read;
+pub mod loop_shadow;
 pub mod mandate_card_thread;
 pub mod mandate_end;
 pub mod mandate_line_match;
