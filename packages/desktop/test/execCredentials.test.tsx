@@ -1,0 +1,136 @@
+// CR7 「쓸 자격」 — 에이전트 실행 탭의 자격 칸, 스레드 자격 칩, 시스템 줄.
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import type { MessageRow } from '@harkroom/shared';
+import { usePrefsStore } from '../src/state/prefsStore';
+import { Controller, setController } from '../src/state/controller';
+import { AgentExecCredentials } from '../src/components/settings/AgentExecCredentials';
+import { ThreadCredentialChips } from '../src/components/ThreadCredentialChips';
+import type { ExecCredentialRow } from '../src/lib/api';
+import { systemText } from '../src/lib/systemText';
+import { systemLineShape } from '../src/lib/systemLine';
+import { translator } from '../src/i18n';
+import { fakeApi } from './helpers/fakeApi';
+
+const cred = (id: string, kind: ExecCredentialRow['kind'], over: Partial<ExecCredentialRow> = {}): ExecCredentialRow => ({
+  id, name: id, kind, harnesses: kind === 'local' ? [] : ['claude-code'], keyLinkId: null, operatorId: null, poolName: null, usable: true, ...over,
+});
+const LOCAL = cred('local-1', 'local', { name: 'local' });
+
+beforeEach(() => usePrefsStore.getState().setLocale('ko'));
+afterEach(() => {
+  usePrefsStore.getState().setLocale('system');
+  cleanup();
+  setController(null as unknown as Controller);
+});
+
+describe('AgentExecCredentials', () => {
+  it('한 번도 설정 안 했으면 로컬로 돈다고 설명하고, 풀이 없으면 지어내지 않고 빈 줄을 쓴다', async () => {
+    const api = fakeApi({
+      execCredentials: vi.fn(async () => [cred('team key', 'key'), cred('router key', 'key', { harnesses: ['opencode'] }), LOCAL]),
+      agentExecCredentials: vi.fn(async () => ({ configured: false, credentials: [] })),
+    });
+    setController(new Controller(api));
+    render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit />);
+    await screen.findByTestId('exec-credentials-unset');
+    expect(screen.queryByTestId('exec-credentials-blocked')).toBeNull();
+    expect(screen.getByTestId('exec-credentials-empty-pool').textContent).toContain('오퍼레이터가 올린 구독 풀이 아직 없다');
+    expect(screen.getByText('배정 기기 로컬')).toBeTruthy();
+    // 하네스가 안 맞는 줄은 흐리게 + 까닭, 체크는 못 한다.
+    expect(screen.getByTestId('exec-credential-router key').getAttribute('data-dim')).toBe('true');
+    expect(screen.getByTestId('exec-credential-reason-router key').textContent).toContain('claude-code');
+    expect((screen.getByLabelText('router key') as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText('team key'));
+    await waitFor(() => expect(api.allowAgentExecCredential).toHaveBeenCalledWith('a1', 'team key'));
+  });
+
+  it('설정했는데 비었으면 막힘이고, 한 버튼이 로컬을 체크하고 기본으로 둔다', async () => {
+    const api = fakeApi({
+      execCredentials: vi.fn(async () => [LOCAL]),
+      agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [] })),
+    });
+    setController(new Controller(api));
+    render(<AgentExecCredentials agentId="a1" harness="codex" canEdit />);
+    await screen.findByTestId('exec-credentials-blocked');
+    fireEvent.click(screen.getByTestId('exec-credentials-run-local'));
+    await waitFor(() => expect(api.setAgentExecCredentialDefault).toHaveBeenCalledWith('a1', 'local-1'));
+    expect(api.allowAgentExecCredential).toHaveBeenCalledWith('a1', 'local-1');
+  });
+
+  it('만들기 이름 칸 아래에 「채널 멤버에게 보인다」를 적는다', async () => {
+    const api = fakeApi({
+      execCredentials: vi.fn(async () => [LOCAL]),
+      agentExecCredentials: vi.fn(async () => ({ configured: false, credentials: [] })),
+    });
+    setController(new Controller(api));
+    render(<AgentExecCredentials agentId="a1" harness="codex" canEdit />);
+    fireEvent.click(await screen.findByText('키 자격 줄 만들기'));
+    expect(screen.getByTestId('exec-credential-name-hint').textContent).toContain('이 이름은 채널 멤버에게 보인다');
+  });
+
+  it('옛 서버(길 없음)면 못 불렀다고만 적는다', async () => {
+    setController(new Controller(fakeApi()));
+    render(<AgentExecCredentials agentId="a1" harness="codex" canEdit />);
+    await screen.findByTestId('exec-credentials-error');
+  });
+});
+
+describe('ThreadCredentialChips', () => {
+  it('허용된 줄만 고르개에 서고, 고르면 PUT 한다', async () => {
+    const api = fakeApi({
+      threadAgentCredentials: vi.fn(async () => []),
+      threadAgentCredentialOptions: vi.fn(async () => [{ id: 'k1', name: 'team key', kind: 'key', isDefault: true }]),
+    });
+    setController(new Controller(api));
+    render(<ThreadCredentialChips channelId="c1" rootId="r1" agents={[{ id: 'a1', handle: 'helper' }]} refreshKey={0} />);
+    fireEvent.click(await screen.findByTestId('thread-credential-chip-a1'));
+    fireEvent.click(await screen.findByRole('radio'));
+    fireEvent.click(screen.getByText('적용'));
+    await waitFor(() => expect(api.setThreadAgentCredential).toHaveBeenCalledWith('c1', 'r1', 'a1', 'k1'));
+  });
+
+  it('고르개는 Esc 와 바깥 누르기로 닫히고, Esc 면 칩으로 초점이 돌아온다', async () => {
+    const api = fakeApi({
+      threadAgentCredentials: vi.fn(async () => []),
+      threadAgentCredentialOptions: vi.fn(async () => [{ id: 'k1', name: 'team key', kind: 'key', isDefault: true }]),
+    });
+    setController(new Controller(api));
+    render(<ThreadCredentialChips channelId="c1" rootId="r1" agents={[{ id: 'a1', handle: 'helper' }]} refreshKey={0} />);
+    const chip = await screen.findByTestId('thread-credential-chip-a1');
+    fireEvent.click(chip);
+    fireEvent.keyDown(await screen.findByTestId('thread-credential-picker-a1'), { key: 'Escape' });
+    expect(screen.queryByTestId('thread-credential-picker-a1')).toBeNull();
+    expect(document.activeElement).toBe(chip);
+    fireEvent.click(chip);
+    const picker = await screen.findByTestId('thread-credential-picker-a1');
+    fireEvent.mouseDown(picker);
+    expect(screen.queryByTestId('thread-credential-picker-a1')).not.toBeNull();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByTestId('thread-credential-picker-a1')).toBeNull();
+    expect(api.setThreadAgentCredential).not.toHaveBeenCalled();
+  });
+
+  it('읽지 못하면(옛 서버) 아무것도 그리지 않는다', async () => {
+    const api = fakeApi();
+    setController(new Controller(api));
+    const { container } = render(<ThreadCredentialChips channelId="c1" rootId="r1" agents={[{ id: 'a1', handle: 'helper' }]} refreshKey={0} />);
+    await waitFor(() => expect(api.threadAgentCredentials).toHaveBeenCalled());
+    expect(container.textContent).toBe('');
+  });
+});
+
+describe('system.threadCredential', () => {
+  const line = (key: string): MessageRow => ({
+    kind: 'system', body: 'server body',
+    meta: { accountId: 'u1', threadAgentCredential: { agentId: 'a1', credentialId: 'k1', byKind: 'human' },
+      i18n: { key, args: { accountId: 'u1', agentId: 'a1', value: 'team key' } } },
+  } as unknown as MessageRow);
+  const accounts = { u1: { handle: 'mira' }, a1: { handle: 'helper' } };
+  it('정함·바꿈을 앱 언어로 적고 기록 줄로 그린다', () => {
+    const ko = translator('ko');
+    const en = translator('en');
+    expect(systemText(line('system.threadCredential.set'), accounts, ko)).toContain('helper 의 자격을 「team key」(으)로 정했다');
+    expect(systemText(line('system.threadCredential.changed'), accounts, en)).toContain('changed helper\'s credential');
+    expect(systemLineShape(line('system.threadCredential.set'))).toBe('record');
+  });
+});

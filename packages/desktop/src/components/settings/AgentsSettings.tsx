@@ -37,6 +37,7 @@ import { RunnerStatusLine, runnerStatusLabel } from '../RunnerStatus';
 import { AgentGrid } from './AgentGrid';
 import { LocalOperatorRow } from './LocalOperatorRow';
 import { ModelPicker } from './ModelPicker';
+import { AgentExecCredentials } from './AgentExecCredentials';
 import { hasOperatorLocalSurface, listLocalAgents, listLocalMcpServers, setLocalAgent } from '../../lib/operatorLocal';
 import type { SectionId } from './sections';
 import { poolGateEditable, poolGateOf } from '../../lib/poolGate';
@@ -2671,6 +2672,15 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                       </select>
                     </label>
                   </div>
+                )}
+
+                {/* 쓸 자격(CR7 결정 2) — 모델 칸 바로 아래. 「무엇으로 도나」를 한 곳에서 읽는다. 저장 바와 따로 바로 쓴다. */}
+                {selected && (
+                  <AgentExecCredentials
+                    agentId={selected.id}
+                    harness={selected.harness}
+                    canEdit={myId !== undefined && selected.ownerAccountId === myId}
+                  />
                 )}
 
                 <label className={label}>

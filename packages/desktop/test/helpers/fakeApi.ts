@@ -112,6 +112,17 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     me: vi.fn(async () => acc('u1', 'admin')),
     // 베이스가 클라이언트 표면을 다 덮어야 한다 — 빠져 있으면 "호출되지 않았다" 를 단언할 수 없다.
     logout: vi.fn(async () => undefined),
+    // 실행 자격(CR7) — 기본은 「길 없음」(옛 서버)이다: 화면은 자격 칸을 접는다. 자격을 보는 시험이 덮어쓴다.
+    execCredentials: vi.fn(async () => { throw new Error('no exec credentials'); }),
+    execKeyLinks: vi.fn(async () => []),
+    createExecKeyCredential: vi.fn(async () => ({ id: 'new' })),
+    agentExecCredentials: vi.fn(async () => { throw new Error('no exec credentials'); }),
+    allowAgentExecCredential: vi.fn(async () => undefined),
+    disallowAgentExecCredential: vi.fn(async () => undefined),
+    setAgentExecCredentialDefault: vi.fn(async () => undefined),
+    threadAgentCredentials: vi.fn(async () => { throw new Error('no thread credentials'); }),
+    threadAgentCredentialOptions: vi.fn(async () => []),
+    setThreadAgentCredential: vi.fn(async () => undefined),
     reads: vi.fn(async () => []),
     markChannelRead: vi.fn(async () => undefined),
     markChannelUnread: vi.fn(async () => undefined),

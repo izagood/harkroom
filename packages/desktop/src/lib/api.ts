@@ -1363,6 +1363,45 @@ export class ApiClient {
       'PUT', `/channels/${channelId}/threads/${rootId}/agent-models/${agentId}`, { model, effort },
     )).row;
   }
+  /** 실행 자격 줄(CR1) — 워크스페이스 표 전체. 사람만 읽는다. */
+  async execCredentials(): Promise<ExecCredentialRow[]> {
+    return (await this.req<{ credentials: ExecCredentialRow[] }>('GET', '/exec/credentials')).credentials;
+  }
+  /** 키 자격 줄 만들기 — 그 키 연결이 가리키는 비밀의 주인이면서 소유자·관리자만. */
+  createExecKeyCredential(name: string, keyLinkId: string, harnesses: string[]): Promise<{ id: string }> {
+    return this.req('POST', '/exec/credentials', { name, kind: 'key', keyLinkId, harnesses });
+  }
+  /** 키 연결 목록 — 자격 줄을 만들 때 고를 재료. */
+  async execKeyLinks(): Promise<ExecKeyLinkRow[]> {
+    return (await this.req<{ keyLinks: ExecKeyLinkRow[] }>('GET', '/exec/key-links')).keyLinks;
+  }
+  /** 한 에이전트의 허용 목록. `configured` = 한 번이라도 설정했나(설정했는데 비면 막힌다). */
+  agentExecCredentials(agentId: string): Promise<{ configured: boolean; credentials: ExecCredentialRow[] }> {
+    return this.req('GET', `/exec/agents/${agentId}/credentials`);
+  }
+  async allowAgentExecCredential(agentId: string, credentialId: string): Promise<void> {
+    await this.req('PUT', `/exec/agents/${agentId}/credentials/${credentialId}`);
+  }
+  async disallowAgentExecCredential(agentId: string, credentialId: string): Promise<void> {
+    await this.req('DELETE', `/exec/agents/${agentId}/credentials/${credentialId}`);
+  }
+  async setAgentExecCredentialDefault(agentId: string, credentialId: string): Promise<void> {
+    await this.req('PUT', `/exec/agents/${agentId}/credentials/${credentialId}/default`);
+  }
+  /** 스레드 × 에이전트 자격 지정(CR2b). 풀 길은 없다. */
+  async threadAgentCredentials(channelId: string, rootId: string): Promise<ThreadAgentCredentialRow[]> {
+    return (await this.req<{ agentCredentials: ThreadAgentCredentialRow[] }>(
+      'GET', `/channels/${channelId}/threads/${rootId}/agent-credentials`,
+    )).agentCredentials;
+  }
+  async threadAgentCredentialOptions(channelId: string, rootId: string, agentId: string): Promise<ThreadCredentialOption[]> {
+    return (await this.req<{ credentials: ThreadCredentialOption[] }>(
+      'GET', `/channels/${channelId}/threads/${rootId}/agent-credentials/${agentId}/options`,
+    )).credentials;
+  }
+  async setThreadAgentCredential(channelId: string, rootId: string, agentId: string, credentialId: string): Promise<void> {
+    await this.req('PUT', `/channels/${channelId}/threads/${rootId}/agent-credentials/${agentId}`, { credentialId });
+  }
   /** 고르개 재료 — 하네스·기본값·하네스가 밝힌 모델 목록. */
   agentModelOptions(agentId: string): Promise<AgentModelOptions> {
     return this.req('GET', `/agents/${agentId}/model-options`);
@@ -1640,3 +1679,16 @@ export class ApiClient {
     return this.req('DELETE', `/skills/${encodeURIComponent(slug)}`);
   }
 }
+
+/** 실행 자격 줄(CR1). `operatorId`·`poolName` 은 그 오퍼레이터의 주인·관리자에게만 온다. `isDefault` 는 허용 목록에서만. */
+export interface ExecCredentialRow {
+  id: string; name: string; kind: 'key' | 'pool' | 'local'; harnesses: string[];
+  keyLinkId: string | null; operatorId: string | null; poolName: string | null; usable: boolean; isDefault?: boolean;
+}
+export interface ExecKeyLinkRow { id: string; name: string }
+/** 스레드 지정 한 줄 — 자격 줄이 지워졌으면 `credentialId`·`name`·`kind` 가 null 이다. */
+export interface ThreadAgentCredentialRow {
+  threadRootId: string; agentId: string; credentialId: string | null; name: string | null; kind: string | null;
+  setBy: string | null; setByKind: string; setAt: string;
+}
+export interface ThreadCredentialOption { id: string; name: string; kind: string; isDefault: boolean }
