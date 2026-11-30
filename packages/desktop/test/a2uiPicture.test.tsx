@@ -4,7 +4,7 @@ import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MessageProcessor } from '@a2ui/web_core';
-import { A2uiPicture, loadIntoLibrary } from '../src/components/A2uiPicture';
+import { A2uiPicture, judgeUi, loadIntoLibrary } from '../src/components/A2uiPicture';
 import type { HarkroomUiPayload } from '@harkroom/shared/a2ui';
 import { HARKROOM_A2UI_CATALOG_ID, type A2uiComponent } from '@harkroom/shared/a2ui';
 
@@ -141,6 +141,22 @@ describe('A2uiPicture — layout rules', () => {
     const box = screen.getByTestId('a2ui-rejected');
     expect(box.getAttribute('role')).toBe('note');
     expect(box.querySelector('code')?.textContent).toBe('Chart');
+  });
+
+  // security B1: 메시지 `ui` 는 언제나 에이전트 층이다. 서버 전용 컴포넌트가 섞이면 모양이 맞아도 트리 전체가 거절 상자다.
+  it.each(['GrantButton', 'ScopeList', 'AccountSelect', 'TextField', 'BundleRow'] as const)('a server-only %s in a message ui is the named box, no button', (name) => {
+    const c = table.cases.find((x) => x.name === `agent-refuses-${name.toLowerCase()}`);
+    expect(c?.code).toBe('unsupported');
+    expect(judgeUi(c?.ui)).toMatchObject({ ok: false, code: 'unsupported', unknownComponent: name });
+    const { container } = render(<A2uiPicture ui={c?.ui as unknown[]} />);
+    expect(screen.getByTestId('a2ui-rejected').querySelector('code')?.textContent).toBe(name);
+    expect(container.querySelector('button')).toBeNull();
+    expect(container.querySelector('input, textarea, select')).toBeNull();
+  });
+
+  it('the tier check runs before the schema (a malformed GrantButton is still unsupported, named)', () => {
+    const c = table.cases.find((x) => x.name === 'agent-refuses-grantbutton-before-schema');
+    expect(judgeUi(c?.ui)).toMatchObject({ ok: false, code: 'unsupported', unknownComponent: 'GrantButton' });
   });
 
   it('uses the same box without a name for a structure failure', () => {

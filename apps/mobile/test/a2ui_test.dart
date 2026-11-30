@@ -42,6 +42,28 @@ void main() {
     expect(showsMessageUi(row(MessageKind.user, null)), isFalse);
   });
 
+  // R5 카드 통합 B Q0 — security B5①: 누름 길 표가 shared 파일과 같고, 표에 없는 쌍은 null(아무것도 안 함).
+  test('누름 길 표가 press-routes.json 과 같다', () {
+    final p = jsonDecode(File('../../packages/shared/a2ui/press-routes.json').readAsStringSync()) as Map;
+    final rows = [for (final r in p['routes'] as List) ((r as Map)['origin'], r['component'], r['route'])];
+    expect(rows, a2uiPressRoutes);
+    final grants = [for (final g in p['grantRoutes'] as List) ((g as Map)['grant'], g['route'])];
+    expect(grants, a2uiGrantRoutes);
+    for (final c in (p['cases'] as List).cast<Map>()) {
+      expect(a2uiPressRoute(c['origin'] as String, c['component'] as String), c['route'], reason: '$c');
+    }
+  });
+
+  test('카탈로그 목록·에이전트 층이 스키마와 같다(B1)', () {
+    final s = jsonDecode(File('../../packages/shared/a2ui/catalog.schema.json').readAsStringSync()) as Map;
+    expect((s['x-harkroom-catalog'] as Map)['components'], harkroomA2uiCatalogComponents);
+    expect((s['x-harkroom-tiers'] as Map)['agent'], harkroomA2uiComponents);
+    for (final n in harkroomA2uiCatalogComponents.where((n) => !harkroomA2uiComponents.contains(n))) {
+      final c = cases.firstWhere((x) => x['name'] == 'agent-refuses-${n.toLowerCase()}');
+      expect(checkUi(c['ui']).code, 'unsupported', reason: n);
+    }
+  });
+
   test('cases.json 표가 Dart 검증기와 맞다(코드까지)', () {
     expect(cases, isNotEmpty);
     for (final c in cases) {

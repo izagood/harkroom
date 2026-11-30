@@ -13,6 +13,11 @@
 //! 읽어 아래 상수와 대조하는 것.
 //!
 //! 글자 수(`maxLength`)는 ajv 처럼 유니코드 코드 포인트로 센다(`chars().count()`).
+//!
+//! 카탈로그 v3(R5 카드 통합 B, Q0): 스키마는 서버 전용 컴포넌트 5개(TextField·BundleRow·ScopeList·GrantButton·
+//! AccountSelect)의 모양도 안다. **누가 어느 컴포넌트를 쓰나는 층 허용 목록**([`UiTier`], 스키마의
+//! `x-harkroom-tiers`)이 정하고, 층 검사는 스키마 **앞**이다(security B1): 크기 → 층(`unsupported`) → 스키마 → 구조.
+//! 에이전트 입구([`check_ui`]·[`check_ui_for`])는 언제나 [`UiTier::Agent`] 다. 누름 길 표(B5①)는 [`press_route`].
 
 use serde_json::{Map, Value};
 
@@ -21,9 +26,120 @@ pub const CATALOG_ID: &str =
     "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json";
 /// 간격 없는 JSON 의 UTF-8 바이트 상한(shared `A2UI_UI_MAX_BYTES`).
 pub const UI_MAX_BYTES: usize = 65_536;
-pub const COMPONENTS: [&str; 6] = ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker"];
-/// 누르는 컴포넌트(R5). 서버 권한 카드를 대신하지 않고, 누르면 그린 에이전트 턴을 깨울 뿐이다.
-pub const ACTION_COMPONENTS: [&str; 2] = ["Button", "ChoicePicker"];
+/// 카탈로그(스키마)가 모양을 아는 컴포넌트 전부. 누가 쓰나는 [`UiTier::allowed`].
+pub const COMPONENTS: [&str; 11] = [
+    "Column",
+    "Text",
+    "Table",
+    "Stat",
+    "Button",
+    "ChoicePicker",
+    "TextField",
+    "BundleRow",
+    "ScopeList",
+    "GrantButton",
+    "AccountSelect",
+];
+/// 에이전트 층 — 에이전트가 쓰는 `ui`, 저장된 `message.ui`. 허용 목록이다(B1). 늘리는 것은 보안 결정이다.
+pub const AGENT_COMPONENTS: [&str; 6] =
+    ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker"];
+const SERVER_CHOICE_COMPONENTS: [&str; 8] = [
+    "Column",
+    "Text",
+    "Table",
+    "Stat",
+    "Button",
+    "ChoicePicker",
+    "TextField",
+    "BundleRow",
+];
+const SERVER_GRANT_COMPONENTS: [&str; 7] = [
+    "Column",
+    "Text",
+    "Table",
+    "Stat",
+    "ScopeList",
+    "GrantButton",
+    "AccountSelect",
+];
+/// 누르는(또는 라벨을 단 입력) 컴포넌트 — 개수 상한·라벨 글자 규칙의 대상. v2 의 Button·ChoicePicker 는
+/// 서버 권한 카드를 대신하지 않고, 누르면 그린 에이전트 턴을 깨울 뿐이다.
+pub const ACTION_COMPONENTS: [&str; 4] = ["Button", "ChoicePicker", "TextField", "GrantButton"];
+/// GrantButton 의 `grant` — 리터럴 낱말만(레코드 id·URL·식 없음, security B2).
+pub const GRANT_KINDS: [&str; 5] = [
+    "approve",
+    "decline",
+    "reapprove",
+    "grant_7d",
+    "approve_once",
+];
+const SCOPE_FIELDS: [&str; 7] = [
+    "repo", "pr", "head", "rule", "account", "channel", "expires",
+];
+const TEXT_FIELD_PLACEHOLDER_MAX: usize = 80;
+const BUNDLE_ITEM_MAX: u64 = 49;
+const SCOPE_ROWS_MAX: usize = 12;
+
+/// 카탈로그 층(스키마 `x-harkroom-tiers`). 층마다 따로 적은 허용 목록이다 — 누적이 아니다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiTier {
+    /// 에이전트가 쓰는 `ui` 와 저장된 `message.ui` 전부.
+    Agent,
+    /// 서버가 ask·askBundle·계획판에서 읽을 때 짓는 트리(Q1). 저장하지 않는다.
+    ServerChoice,
+    /// 서버가 권한·머지 거절·CI 무시 카드에서 읽을 때 짓는 트리(Q1). 저장하지 않는다.
+    ServerGrant,
+}
+
+impl UiTier {
+    pub const ALL: [UiTier; 3] = [UiTier::Agent, UiTier::ServerChoice, UiTier::ServerGrant];
+
+    /// 스키마·누름 길 표에 적는 이름(출처 도장 값과 같다).
+    pub fn name(self) -> &'static str {
+        match self {
+            UiTier::Agent => "agent",
+            UiTier::ServerChoice => "server_choice",
+            UiTier::ServerGrant => "server_grant",
+        }
+    }
+
+    pub fn allowed(self) -> &'static [&'static str] {
+        match self {
+            UiTier::Agent => &AGENT_COMPONENTS,
+            UiTier::ServerChoice => &SERVER_CHOICE_COMPONENTS,
+            UiTier::ServerGrant => &SERVER_GRANT_COMPONENTS,
+        }
+    }
+}
+
+/// 누름 길(B5①). `packages/shared/a2ui/press-routes.json` 의 `routes` 와 같은 닫힌 표다(시험이 대조한다).
+/// (출처 도장, 컴포넌트) 쌍으로만 찾는다 — ChoicePicker 는 agent 에서 ui_action, server_choice 에서 ask_answer 다.
+pub const PRESS_ROUTES: [(&str, &str, &str); 7] = [
+    ("agent", "Button", "ui_action"),
+    ("agent", "ChoicePicker", "ui_action"),
+    ("server_choice", "ChoicePicker", "ask_answer"),
+    ("server_choice", "TextField", "ask_answer"),
+    ("server_choice", "Button", "plan_start"),
+    ("server_choice", "BundleRow", "open_bundle_source"),
+    ("server_grant", "GrantButton", "grant_decision"),
+];
+
+/// GrantButton `grant` → 지금의 사람 세션 라우트 이름(press-routes.json `grantRoutes`). 레코드 id·head 는 같은 글의 meta 에서(B2).
+pub const GRANT_ROUTES: [(&str, &str); 5] = [
+    ("approve", "grant_approve"),
+    ("decline", "grant_decline"),
+    ("reapprove", "grant_reapprove"),
+    ("grant_7d", "merge_denial_grant"),
+    ("approve_once", "permission_approve_once"),
+];
+
+/// 누름 길 찾기. 표에 없는 쌍은 `None` — 부르는 쪽은 아무것도 하지 않는다(대체 길 없음).
+pub fn press_route(origin: &str, component: &str) -> Option<&'static str> {
+    PRESS_ROUTES
+        .iter()
+        .find(|(o, c, _)| *o == origin && *c == component)
+        .map(|(_, _, r)| *r)
+}
 const ROOT_ID: &str = "root";
 const MAX_DEPTH: usize = 8;
 
@@ -131,18 +247,50 @@ pub fn first_action_id(ui: &Value) -> Option<String> {
         .and_then(|c| c["id"].as_str().map(str::to_string))
 }
 
-/// `ui` 한 벌을 본다: 크기 → 스키마 → 구조. 어느 입구인지 모르면 [`check_ui_for`] 에 [`UiUse::ViewOnly`] 를 쓴다.
+/// 에이전트 입구의 `ui` 한 벌을 본다: 크기 → 층([`UiTier::Agent`]) → 스키마 → 구조.
+/// 어느 입구인지 모르면 [`check_ui_for`] 에 [`UiUse::ViewOnly`] 를 쓴다.
 pub fn check_ui(ui: &Value) -> Result<(), UiReject> {
+    check_ui_tier(ui, UiTier::Agent)
+}
+
+/// 층을 정해 본다: 크기 → 층(`unsupported`) → 스키마 → 구조. 서버가 지은 트리(Q1 투영)의 단언에 쓴다.
+pub fn check_ui_tier(ui: &Value, tier: UiTier) -> Result<(), UiReject> {
     let bytes = serde_json::to_vec(ui)
         .map(|v| v.len())
         .unwrap_or(usize::MAX);
     if bytes > UI_MAX_BYTES {
         return Err(reject("too_large"));
     }
+    check_tier(ui, tier)?;
     if !schema_ok(ui) {
         return Err(reject("schema"));
     }
     check_structure(ui)
+}
+
+/// 층 검사(B1) — 스키마 앞. 카탈로그가 아는 컴포넌트인데 이 층에 없으면 `unsupported`. 카탈로그 밖 이름·
+/// 모양이 틀린 값은 건드리지 않고 스키마에 맡긴다(스키마를 안 거친 값이라 모양을 믿지 않는다).
+fn check_tier(ui: &Value, tier: UiTier) -> Result<(), UiReject> {
+    let Some(comps) = ui
+        .get(1)
+        .and_then(|u| u.get("updateComponents"))
+        .and_then(|u| u.get("components"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(());
+    };
+    for c in comps {
+        let Some(name) = c.get("component").and_then(Value::as_str) else {
+            continue;
+        };
+        if COMPONENTS.contains(&name) && !tier.allowed().contains(&name) {
+            return Err(match c.get("id").and_then(Value::as_str) {
+                Some(id) => reject_at("unsupported", id),
+                None => reject("unsupported"),
+            });
+        }
+    }
+    Ok(())
 }
 
 // ---- 스키마(catalog.schema.json) ----
@@ -255,6 +403,11 @@ fn component_ok(v: &Value) -> bool {
         Some("Stat") => stat_ok(v),
         Some("Button") => button_ok(v),
         Some("ChoicePicker") => choice_ok(v),
+        Some("TextField") => text_field_ok(v),
+        Some("BundleRow") => bundle_row_ok(v),
+        Some("ScopeList") => scope_list_ok(v),
+        Some("GrantButton") => grant_button_ok(v),
+        Some("AccountSelect") => closed(v, &["id", "component"], &["id", "component"]).is_some(),
         _ => false,
     }
 }
@@ -376,6 +529,69 @@ fn choice_ok(v: &Value) -> bool {
     options_ok
         && opt_ok(o, "label", action_label_ok)
         && opt_ok(o, "allowedClickers", |x| enum_ok(x, &CLICKERS))
+}
+
+// ---- v3 서버 전용 컴포넌트(R5 카드 통합 B) ----
+
+fn text_field_ok(v: &Value) -> bool {
+    let Some(o) = closed(
+        v,
+        &["id", "component", "label", "placeholder"],
+        &["id", "component", "label"],
+    ) else {
+        return false;
+    };
+    action_label_ok(&o["label"])
+        && opt_ok(o, "placeholder", |x| {
+            str_len_ok(x, 0, TEXT_FIELD_PLACEHOLDER_MAX)
+        })
+}
+
+/// `item` 은 같은 글 bundle meta 의 몇 번째 줄인가(정수 0..=49). JSON Schema `integer` 처럼 1.0 도 정수로 받는다.
+fn bundle_row_ok(v: &Value) -> bool {
+    let Some(o) = closed(
+        v,
+        &["id", "component", "item"],
+        &["id", "component", "item"],
+    ) else {
+        return false;
+    };
+    match &o["item"] {
+        Value::Number(n) => match (n.as_u64(), n.as_f64()) {
+            (Some(i), _) => i <= BUNDLE_ITEM_MAX,
+            (None, Some(f)) => f.fract() == 0.0 && (0.0..=BUNDLE_ITEM_MAX as f64).contains(&f),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn scope_list_ok(v: &Value) -> bool {
+    let Some(o) = closed(
+        v,
+        &["id", "component", "rows"],
+        &["id", "component", "rows"],
+    ) else {
+        return false;
+    };
+    let row_ok = |x: &Value| {
+        closed(x, &["field", "value"], &["field", "value"]).is_some_and(|r| {
+            enum_ok(&r["field"], &SCOPE_FIELDS) && str_len_ok(&r["value"], 0, SHORT_TEXT_MAX)
+        })
+    };
+    o["rows"]
+        .as_array()
+        .is_some_and(|a| (1..=SCOPE_ROWS_MAX).contains(&a.len()) && a.iter().all(row_ok))
+}
+
+/// `grant` 는 리터럴 enum 하나뿐이다 — id·URL·식·객체는 거절(B2).
+fn grant_button_ok(v: &Value) -> bool {
+    closed(
+        v,
+        &["id", "component", "grant"],
+        &["id", "component", "grant"],
+    )
+    .is_some_and(|o| enum_ok(&o["grant"], &GRANT_KINDS))
 }
 
 // ---- 구조(shared `checkUiStructure` 와 같은 순서) ----
@@ -531,6 +747,169 @@ mod tests {
     use super::*;
 
     const CASES: &str = include_str!("../../../../packages/shared/a2ui/cases.json");
+    const TIER_CASES: &str = include_str!("../../../../packages/shared/a2ui/tier-cases.json");
+    const PRESS: &str = include_str!("../../../../packages/shared/a2ui/press-routes.json");
+
+    fn tier_named(n: &str) -> UiTier {
+        *UiTier::ALL.iter().find(|t| t.name() == n).unwrap()
+    }
+
+    /// 서버 층 트리(tier-cases.json)도 TS 와 같은 판정·같은 코드다 — `grant` 에 id·URL·식은 schema 거절.
+    #[test]
+    fn tier_cases_json_like_ts() {
+        let table: Value = serde_json::from_str(TIER_CASES).unwrap();
+        assert_eq!(table["catalogId"], CATALOG_ID);
+        let cases = table["cases"].as_array().unwrap();
+        assert!(cases.len() >= 40, "tier-cases.json shrank: {}", cases.len());
+        let mut failed = Vec::new();
+        for c in cases {
+            let name = c["name"].as_str().unwrap();
+            let got = check_ui_tier(&c["ui"], tier_named(c["tier"].as_str().unwrap()));
+            let ok = if c["valid"] == true {
+                got.is_ok()
+            } else {
+                got.as_ref().err().map(|r| r.code) == c["code"].as_str()
+            };
+            if !ok {
+                failed.push(format!(
+                    "{name}: want valid={} code={:?}, got {got:?}",
+                    c["valid"], c["code"]
+                ));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+
+    /// B1: 에이전트 입구(`message.post` = AgentPost)는 서버 전용 컴포넌트 5개를 모두 `unsupported` 로 거절한다.
+    #[test]
+    fn agent_entrance_refuses_server_only_components() {
+        let table: Value = serde_json::from_str(CASES).unwrap();
+        let server_only: Vec<&str> = COMPONENTS
+            .iter()
+            .copied()
+            .filter(|n| !AGENT_COMPONENTS.contains(n))
+            .collect();
+        assert_eq!(
+            server_only,
+            [
+                "TextField",
+                "BundleRow",
+                "ScopeList",
+                "GrantButton",
+                "AccountSelect"
+            ]
+        );
+        for n in server_only {
+            let name = format!("agent-refuses-{}", n.to_lowercase());
+            let ui = table["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["name"] == name.as_str())
+                .unwrap_or_else(|| panic!("{name}"))["ui"]
+                .clone();
+            for usage in [UiUse::AgentPost, UiUse::ViewOnly] {
+                assert_eq!(
+                    check_ui_for(&ui, usage).unwrap_err().code,
+                    "unsupported",
+                    "{n} {usage:?}"
+                );
+            }
+            // 스키마만으로는 받는다 — 층 검사가 빠지면 위 단언이 빨개진다.
+            assert!(schema_ok(&ui), "{n}");
+        }
+        // 서버가 지은 grant 트리도 에이전트 입구에서는 통째로 거절이다.
+        let tiers: Value = serde_json::from_str(TIER_CASES).unwrap();
+        for c in tiers["cases"].as_array().unwrap() {
+            if c["valid"] == true && c["name"] != "choice-plan-start" {
+                assert_eq!(
+                    check_ui(&c["ui"]).unwrap_err().code,
+                    "unsupported",
+                    "{}",
+                    c["name"]
+                );
+            }
+        }
+    }
+
+    /// 층 표가 스키마 `x-harkroom-tiers` 와 같고, 에이전트 층은 v2 의 6개 그대로다.
+    #[test]
+    fn tiers_match_schema_file() {
+        let s: Value = serde_json::from_str(SCHEMA).unwrap();
+        let t = &s["x-harkroom-tiers"];
+        for tier in UiTier::ALL {
+            assert_eq!(
+                t[tier.name()],
+                serde_json::json!(tier.allowed()),
+                "{}",
+                tier.name()
+            );
+        }
+        let mut keys: Vec<&String> = t
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|k| *k != "description")
+            .collect();
+        keys.sort();
+        assert_eq!(keys, ["agent", "server_choice", "server_grant"]);
+        assert_eq!(
+            AGENT_COMPONENTS,
+            ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker"]
+        );
+        assert_eq!(
+            s["$defs"]["grantKind"]["enum"],
+            serde_json::json!(GRANT_KINDS)
+        );
+    }
+
+    /// B5①: 누름 길 표가 shared 파일과 같고, 표에 없는 쌍(cases 의 null)은 None 이다.
+    #[test]
+    fn press_routes_match_shared() {
+        let p: Value = serde_json::from_str(PRESS).unwrap();
+        let rows: Vec<(String, String, String)> = p["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let f = |k: &str| r[k].as_str().unwrap().to_string();
+                (f("origin"), f("component"), f("route"))
+            })
+            .collect();
+        let mine: Vec<(String, String, String)> = PRESS_ROUTES
+            .iter()
+            .map(|(o, c, r)| (o.to_string(), c.to_string(), r.to_string()))
+            .collect();
+        assert_eq!(rows, mine);
+        let names: Vec<&str> = UiTier::ALL.iter().map(|t| t.name()).collect();
+        assert_eq!(p["origins"], serde_json::json!(names));
+        let grants: Vec<(String, String)> = p["grantRoutes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| {
+                (
+                    g["grant"].as_str().unwrap().to_string(),
+                    g["route"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        let mine_g: Vec<(String, String)> = GRANT_ROUTES
+            .iter()
+            .map(|(g, r)| (g.to_string(), r.to_string()))
+            .collect();
+        assert_eq!(grants, mine_g);
+        for c in p["cases"].as_array().unwrap() {
+            let got = press_route(
+                c["origin"].as_str().unwrap(),
+                c["component"].as_str().unwrap(),
+            );
+            assert_eq!(got, c["route"].as_str(), "{c}");
+        }
+        for (o, comp, _) in PRESS_ROUTES {
+            assert!(tier_named(o).allowed().contains(&comp), "{o}.{comp}");
+        }
+    }
     const SCHEMA: &str = include_str!("../../../../packages/shared/a2ui/catalog.schema.json");
 
     /// cases.json 을 그대로 돌린다 — ajv + `checkUiStructure`(TS) 와 같은 판정·같은 코드여야 한다.

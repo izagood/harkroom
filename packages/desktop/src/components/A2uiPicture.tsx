@@ -13,6 +13,7 @@ import {
   HARKROOM_A2UI_CATALOG_ID,
   checkUiSize,
   checkUiStructure,
+  checkUiTier,
   type A2uiComponent,
   type HarkroomUiPayload,
 } from '@harkroom/shared/a2ui';
@@ -35,6 +36,7 @@ import { useT } from '../i18n/useT';
 
 const ajv = new Ajv2020({ strict: true, allErrors: false });
 ajv.addKeyword('x-harkroom-catalog');
+ajv.addKeyword('x-harkroom-tiers');
 const validateSchema = ajv.compile(catalogSchema);
 
 export const A2UI_TABLE_FOLD = 20;
@@ -47,6 +49,10 @@ export type UiVerdict =
 export function judgeUi(ui: unknown): UiVerdict {
   const size = checkUiSize(ui);
   if (!size.ok) return { ok: false, code: size.code };
+  // 메시지 `ui` 는 언제나 에이전트 층이다(security B1). 스키마는 서버 전용 컴포넌트(GrantButton 등)의 모양도 알기 때문에
+  // 층 검사를 스키마 앞에 둔다 — 섞여 있으면 트리 전체가 이름을 대는 거절 상자다.
+  const tier = checkUiTier(ui, 'agent');
+  if (!tier.ok) return { ok: false, code: tier.code, unknownComponent: findUnknownComponent(ui) };
   if (!validateSchema(ui)) {
     return { ok: false, code: 'schema', unknownComponent: findUnknownComponent(ui) };
   }

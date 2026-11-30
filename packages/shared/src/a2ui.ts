@@ -30,16 +30,62 @@
  * 값은 짧은 기계 낱말(`^[a-z0-9_-]{1,32}$`)뿐이다. `action`·`functionCall`·자식·바인딩·식 키는 스키마에
  * 아예 없어 거절된다. 에이전트가 받는 것은 클라이언트가 보낸 값이 아니라 서버가 저장된 `ui` 에서 다시 꺼낸
  * `{componentId, label, value}` 다. 서버 권한 카드(`message.ask`)를 대신하지 않는다.
+ *
+ * ## v3 에서 더한 것 — 서버 전용 컴포넌트 5개와 층(R5 카드 통합 B, Q0)
+ *
+ * 모든 카드(에이전트 버튼·ask·askBundle·계획 시작·권한/머지 거절/CI 무시)를 A2UI 트리로 그리려고
+ * TextField·BundleRow·ScopeList·GrantButton·AccountSelect 를 스키마에 더했다. 스키마는 **모양**만 말하고,
+ * **누가 어느 컴포넌트를 쓸 수 있나**는 층(`x-harkroom-tiers`)의 허용 목록이 정한다(security B1):
+ *
+ * - `agent` — 에이전트가 쓰는 모든 `ui`, 저장된 모든 `message.ui`. v2 의 6개 그대로다(시험이 못 박는다).
+ * - `server_choice` — 서버가 ask·askBundle·계획판에서 읽을 때 짓는 트리(+TextField·BundleRow).
+ * - `server_grant` — 서버가 권한·머지 거절·CI 무시 카드에서 짓는 트리(+ScopeList·GrantButton·AccountSelect).
+ *
+ * 층 검사는 스키마 **앞**이다: 크기 → 층(`unsupported`) → 스키마 → 구조. 그래서 에이전트 입구는 서버 전용
+ * 컴포넌트의 모양이 맞든 틀리든 같은 코드로 거절되고, 렌더러는 서버 전용 컴포넌트의 스키마를 몰라도 된다.
+ *
+ * 누름 길은 (출처 도장, 컴포넌트) 쌍의 **닫힌 표**(`a2ui/press-routes.json`, B5①)다. 표에 없는 쌍은 아무것도
+ * 하지 않는다. 도장은 서버가 계산하는 값이지 트리 안 값이 아니다.
  */
 
 /** createSurface 의 catalogId. 식별자일 뿐이라 이 URL 을 내려받지 않는다. */
 export const HARKROOM_A2UI_CATALOG_ID =
   'https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json';
 
-export const HARKROOM_A2UI_COMPONENTS = ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker'] as const;
+/** 카탈로그(스키마)가 모양을 아는 컴포넌트 전부. 누가 쓸 수 있나는 [`A2UI_TIERS`] 가 정한다. */
+export const HARKROOM_A2UI_COMPONENTS = [
+  'Column',
+  'Text',
+  'Table',
+  'Stat',
+  'Button',
+  'ChoicePicker',
+  'TextField',
+  'BundleRow',
+  'ScopeList',
+  'GrantButton',
+  'AccountSelect',
+] as const;
 
-/** 누르는 컴포넌트(R5). 한 `ui` 에 이것들이 몇 개까지 있을 수 있나. */
-export const HARKROOM_A2UI_ACTION_COMPONENTS = ['Button', 'ChoicePicker'] as const;
+/** 에이전트 층 — 에이전트가 쓰는 `ui` 와 저장된 `message.ui` 는 언제나 이 층이다. 허용 목록(B1). */
+export const A2UI_AGENT_COMPONENTS = ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker'] as const;
+
+export const A2UI_TIER_NAMES = ['agent', 'server_choice', 'server_grant'] as const;
+export type A2uiTier = (typeof A2UI_TIER_NAMES)[number];
+
+/** 층마다 쓸 수 있는 컴포넌트(스키마의 `x-harkroom-tiers` 와 같다 — 시험이 대조한다). 누적이 아니라 층마다 따로 적은 허용 목록이다. */
+export const A2UI_TIERS: Readonly<Record<A2uiTier, readonly HarkroomA2uiComponentName[]>> = {
+  agent: A2UI_AGENT_COMPONENTS,
+  server_choice: [...A2UI_AGENT_COMPONENTS, 'TextField', 'BundleRow'],
+  server_grant: ['Column', 'Text', 'Table', 'Stat', 'ScopeList', 'GrantButton', 'AccountSelect'],
+};
+
+/** GrantButton 의 `grant` — 리터럴 낱말만(레코드 id·URL·식 없음, B2). */
+export const A2UI_GRANT_KINDS = ['approve', 'decline', 'reapprove', 'grant_7d', 'approve_once'] as const;
+export type A2uiGrantKind = (typeof A2UI_GRANT_KINDS)[number];
+
+/** 누르는(또는 라벨을 단 입력) 컴포넌트. 한 `ui` 에 몇 개까지 있을 수 있나·라벨 글자 규칙의 대상. */
+export const HARKROOM_A2UI_ACTION_COMPONENTS = ['Button', 'ChoicePicker', 'TextField', 'GrantButton'] as const;
 export const A2UI_MAX_ACTIONS = 10;
 
 /**
@@ -97,6 +143,8 @@ export const A2UI_MAX_DEPTH = 8;
 export const A2UI_UI_MAX_BYTES = 65_536;
 
 export interface A2uiComponent {
+  grant?: A2uiGrantKind;
+  item?: number;
   id: string;
   component: HarkroomA2uiComponentName;
   children?: string[];
@@ -119,6 +167,7 @@ export type HarkroomUiPayload = [
  */
 export type UiRejectCode =
   | 'too_large'
+  | 'unsupported'
   | 'schema'
   | 'surface_mismatch'
   | 'duplicate_id'
@@ -142,6 +191,62 @@ export type UiCheck = { ok: true } | { ok: false; code: UiRejectCode; id?: strin
 export function checkUiSize(ui: unknown): UiCheck {
   const bytes = new TextEncoder().encode(JSON.stringify(ui) ?? '').length;
   return bytes > A2UI_UI_MAX_BYTES ? { ok: false, code: 'too_large' } : { ok: true };
+}
+
+/**
+ * 층 검사(B1) — 크기 다음, 스키마 **앞**. 카탈로그가 아는 컴포넌트인데 이 층의 허용 목록에 없으면
+ * `unsupported`(그 컴포넌트 id). 카탈로그 밖 이름·모양이 틀린 값은 여기서 건드리지 않고 스키마가 거절한다.
+ * 스키마를 안 거친 값에 부르므로 모양을 하나도 믿지 않는다.
+ */
+export function checkUiTier(ui: unknown, tier: A2uiTier): UiCheck {
+  const allowed: readonly string[] = A2UI_TIERS[tier];
+  const catalog: readonly string[] = HARKROOM_A2UI_COMPONENTS;
+  const comps = Array.isArray(ui) ? (ui[1] as { updateComponents?: { components?: unknown } } | undefined)?.updateComponents?.components : undefined;
+  if (!Array.isArray(comps)) return { ok: true };
+  for (const c of comps) {
+    if (c === null || typeof c !== 'object') continue;
+    const name = (c as { component?: unknown }).component;
+    if (typeof name !== 'string' || !catalog.includes(name) || allowed.includes(name)) continue;
+    const id = (c as { id?: unknown }).id;
+    return typeof id === 'string' ? { ok: false, code: 'unsupported', id } : { ok: false, code: 'unsupported' };
+  }
+  return { ok: true };
+}
+
+/** 출처 도장 — 서버가 계산한다(트리 안 값이 아니다). 누름 길 표의 열쇠 반쪽. */
+export type A2uiOrigin = A2uiTier;
+
+export type A2uiPressRoute = 'ui_action' | 'ask_answer' | 'plan_start' | 'open_bundle_source' | 'grant_decision';
+
+/**
+ * 누름 길 표(B5①) — `a2ui/press-routes.json` 의 `routes` 와 같다(시험이 대조한다). 닫힌 표다.
+ * 컴포넌트 이름만으로 길을 정하지 않는다: ChoicePicker 는 agent 에서 ui_action, server_choice 에서 ask_answer 다.
+ */
+export const A2UI_PRESS_ROUTES: ReadonlyArray<{ origin: A2uiOrigin; component: HarkroomA2uiComponentName; route: A2uiPressRoute }> = [
+  { origin: 'agent', component: 'Button', route: 'ui_action' },
+  { origin: 'agent', component: 'ChoicePicker', route: 'ui_action' },
+  { origin: 'server_choice', component: 'ChoicePicker', route: 'ask_answer' },
+  { origin: 'server_choice', component: 'TextField', route: 'ask_answer' },
+  { origin: 'server_choice', component: 'Button', route: 'plan_start' },
+  { origin: 'server_choice', component: 'BundleRow', route: 'open_bundle_source' },
+  { origin: 'server_grant', component: 'GrantButton', route: 'grant_decision' },
+];
+
+/** GrantButton `grant` → 지금의 사람 세션 라우트 이름. 레코드 id·head 는 같은 글의 meta 에서 읽는다(B2). */
+export const A2UI_GRANT_ROUTES: Readonly<Record<A2uiGrantKind, string>> = {
+  approve: 'grant_approve',
+  decline: 'grant_decline',
+  reapprove: 'grant_reapprove',
+  grant_7d: 'merge_denial_grant',
+  approve_once: 'permission_approve_once',
+};
+
+/**
+ * 누름 길 찾기. 표에 없는 쌍은 `null` — 부르는 쪽은 **아무것도 하지 않는다**(요청도 대체 길도 없음).
+ * 값은 문자열 비교로만 본다(객체 열쇠 조회가 아니라서 `__proto__` 같은 값이 원형을 타지 않는다).
+ */
+export function pressRoute(origin: string, component: string): A2uiPressRoute | null {
+  return A2UI_PRESS_ROUTES.find((r) => r.origin === origin && r.component === component)?.route ?? null;
 }
 
 /**

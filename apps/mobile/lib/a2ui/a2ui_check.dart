@@ -12,7 +12,61 @@ const harkroomA2uiCatalogId =
 const a2uiRootId = 'root';
 const a2uiMaxDepth = 8;
 const a2uiUiMaxBytes = 65536;
+/// 에이전트 층(security B1) — 메시지 `ui` 는 언제나 이 층이다. 이 앱의 스키마 검사도 이 6개만 안다.
 const harkroomA2uiComponents = ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker'];
+
+/// 카탈로그 v3 이 모양을 아는 컴포넌트 전부(서버 전용 5개 포함, R5 카드 통합 B). 층 검사가 「카탈로그에는 있지만
+/// 이 층에는 없는」 이름을 `unsupported` 로 거절하는 데 쓴다 — 카탈로그 밖 이름은 스키마 거절(`schema`)이다.
+const harkroomA2uiCatalogComponents = [
+  'Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker',
+  'TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect',
+];
+
+/// 누름 길 표(security B5①) — `packages/shared/a2ui/press-routes.json` 의 `routes` 와 같다(시험이 대조한다).
+/// (출처 도장, 컴포넌트) 쌍으로만 찾는다. ChoicePicker 는 agent 에서 ui_action, server_choice 에서 ask_answer 다.
+const a2uiPressRoutes = <(String, String, String)>[
+  ('agent', 'Button', 'ui_action'),
+  ('agent', 'ChoicePicker', 'ui_action'),
+  ('server_choice', 'ChoicePicker', 'ask_answer'),
+  ('server_choice', 'TextField', 'ask_answer'),
+  ('server_choice', 'Button', 'plan_start'),
+  ('server_choice', 'BundleRow', 'open_bundle_source'),
+  ('server_grant', 'GrantButton', 'grant_decision'),
+];
+
+/// GrantButton `grant` → 지금의 사람 세션 라우트 이름. 레코드 id·head 는 같은 글의 meta 에서 읽는다(B2).
+const a2uiGrantRoutes = <(String, String)>[
+  ('approve', 'grant_approve'),
+  ('decline', 'grant_decline'),
+  ('reapprove', 'grant_reapprove'),
+  ('grant_7d', 'merge_denial_grant'),
+  ('approve_once', 'permission_approve_once'),
+];
+
+/// 누름 길 찾기. 표에 없는 쌍은 null — 부르는 쪽은 아무것도 하지 않는다(대체 길 없음).
+String? a2uiPressRoute(String origin, String component) {
+  for (final (o, c, r) in a2uiPressRoutes) {
+    if (o == origin && c == component) return r;
+  }
+  return null;
+}
+
+/// 층 검사(B1) — 크기 다음, 스키마 앞. 메시지 `ui` 는 에이전트 층이라 서버 전용 컴포넌트가 섞이면 `unsupported`.
+UiCheck checkUiAgentTier(Object? ui) {
+  if (ui is! List || ui.length < 2) return const UiCheck.ok();
+  final update = ui[1];
+  final uc = update is Map ? update['updateComponents'] : null;
+  final comps = uc is Map ? uc['components'] : null;
+  if (comps is! List) return const UiCheck.ok();
+  for (final c in comps) {
+    if (c is! Map) continue;
+    final name = c['component'];
+    if (name is! String || !harkroomA2uiCatalogComponents.contains(name) || harkroomA2uiComponents.contains(name)) continue;
+    final id = c['id'];
+    return UiCheck.fail('unsupported', id is String ? id : null);
+  }
+  return const UiCheck.ok();
+}
 
 /// 누르는 컴포넌트(카탈로그 v2, R5). 이 앱은 아직 그리지 않는다 — 렌더러에서는 모르는 컴포넌트 점선 상자다.
 const harkroomA2uiActionComponents = ['Button', 'ChoicePicker'];
@@ -220,10 +274,12 @@ UiCheck checkUiStructure(List ui) {
   return const UiCheck.ok();
 }
 
-/// 크기 → 스키마 → 구조. 렌더러가 부르는 한 곳.
+/// 크기 → 층(에이전트) → 스키마 → 구조. 렌더러가 부르는 한 곳.
 UiCheck checkUi(Object? ui) {
   final size = checkUiSize(ui);
   if (!size.ok) return size;
+  final tier = checkUiAgentTier(ui);
+  if (!tier.ok) return tier;
   if (!checkUiSchema(ui)) return const UiCheck.fail('schema');
   return checkUiStructure(ui! as List);
 }

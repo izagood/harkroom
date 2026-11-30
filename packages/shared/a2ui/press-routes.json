@@ -1,0 +1,47 @@
+{
+  "_comment": "Press routes for A2UI trees (R5 card unification B, Q0; security B5①). A press is routed by the pair (origin, component) — never by the component name alone: ChoicePicker means ui_action on an agent tree and ask_answer on a server choice card. The table is CLOSED: a pair that is not listed does nothing (no request, no fallback). origin is the stamp the server computes (agent / server_choice / server_grant), never a value from the tree. TypeScript (src/a2ui.ts), Rust (harkroom-server core/a2ui_check.rs) and Dart (apps/mobile lib/a2ui/a2ui_check.dart) each hold a copy and their tests compare it to this file. grantRoutes maps a GrantButton `grant` word to the existing human-session route; the record id and head for that route come from the same message's meta, not from the tree (security B2). cases pins lookups, including unknown pairs.",
+  "origins": ["agent", "server_choice", "server_grant"],
+  "routes": [
+    { "origin": "agent", "component": "Button", "route": "ui_action" },
+    { "origin": "agent", "component": "ChoicePicker", "route": "ui_action" },
+    { "origin": "server_choice", "component": "ChoicePicker", "route": "ask_answer" },
+    { "origin": "server_choice", "component": "TextField", "route": "ask_answer" },
+    { "origin": "server_choice", "component": "Button", "route": "plan_start" },
+    { "origin": "server_choice", "component": "BundleRow", "route": "open_bundle_source" },
+    { "origin": "server_grant", "component": "GrantButton", "route": "grant_decision" }
+  ],
+  "grantRoutes": [
+    { "grant": "approve", "route": "grant_approve" },
+    { "grant": "decline", "route": "grant_decline" },
+    { "grant": "reapprove", "route": "grant_reapprove" },
+    { "grant": "grant_7d", "route": "merge_denial_grant" },
+    { "grant": "approve_once", "route": "permission_approve_once" }
+  ],
+  "cases": [
+    { "origin": "agent", "component": "Button", "route": "ui_action" },
+    { "origin": "agent", "component": "ChoicePicker", "route": "ui_action" },
+    { "origin": "server_choice", "component": "ChoicePicker", "route": "ask_answer" },
+    { "origin": "server_choice", "component": "TextField", "route": "ask_answer" },
+    { "origin": "server_choice", "component": "Button", "route": "plan_start" },
+    { "origin": "server_choice", "component": "BundleRow", "route": "open_bundle_source" },
+    { "origin": "server_grant", "component": "GrantButton", "route": "grant_decision" },
+    { "origin": "agent", "component": "GrantButton", "route": null },
+    { "origin": "agent", "component": "TextField", "route": null },
+    { "origin": "agent", "component": "BundleRow", "route": null },
+    { "origin": "agent", "component": "AccountSelect", "route": null },
+    { "origin": "agent", "component": "ScopeList", "route": null },
+    { "origin": "server_choice", "component": "GrantButton", "route": null },
+    { "origin": "server_grant", "component": "Button", "route": null },
+    { "origin": "server_grant", "component": "ChoicePicker", "route": null },
+    { "origin": "server_grant", "component": "AccountSelect", "route": null },
+    { "origin": "server_grant", "component": "Text", "route": null },
+    { "origin": "agent", "component": "Text", "route": null },
+    { "origin": "user", "component": "Button", "route": null },
+    { "origin": "", "component": "Button", "route": null },
+    { "origin": "Agent", "component": "Button", "route": null },
+    { "origin": "agent", "component": "button", "route": null },
+    { "origin": "agent", "component": "Chart", "route": null },
+    { "origin": "__proto__", "component": "Button", "route": null },
+    { "origin": "agent", "component": "constructor", "route": null }
+  ]
+}
