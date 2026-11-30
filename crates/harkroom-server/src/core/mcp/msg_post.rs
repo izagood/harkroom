@@ -9,11 +9,11 @@
 //!   본문 공백 거절(refine)이 없다(`min(1)` 만).
 //! - 원인: `cause`(모양만 본 헤더)는 깊이에, 사슬 고리·principal·위임·`meta.turnId` 는 **오퍼레이터를 거친 요청**의 헤더만(TS
 //!   `chainCause`·`storedTurnId`).
+use super::respond::text_result;
 use super::tools::err;
 use crate::auth::Account;
-use crate::core::audience::audience_for;
-use super::respond::text_result;
 use crate::core::a2ui_check;
+use crate::core::audience::audience_for;
 use crate::core::cause_link;
 use crate::core::delegate_write;
 use crate::core::msg_edit::MAX_MESSAGE_BODY_CHARS;
@@ -473,7 +473,11 @@ pub async fn answer_picks(
     let raw = parse_picks(args.get("agentModels")?)?;
     let mut rest = args.clone();
     rest.as_object_mut()?.remove("agentModels");
-    let a = parse(&rest)?;
+    let mut a = parse(&rest)?;
+    a.ui = match ui_arg(args) {
+        Ok(v) => v,
+        Err(refused) => return Some(refused),
+    };
     let bound = cause.filter(|_| operator);
     let meta = match objective_meta(st, me, args, a.post.thread_root.as_deref(), bound).await? {
         Ok(m) => m,
@@ -2959,9 +2963,10 @@ mod tests {
     /// R1b-2 — `message.post` 의 `ui`: 없음·null·객체·문자열을 받고, 거절은 code·id 만 싣는다(원문을 되돌리지 않는다).
     #[test]
     fn ui_arg_accepts_and_refuses_without_echo() {
-        let cases: Value =
-            serde_json::from_str(include_str!("../../../../../packages/shared/a2ui/cases.json"))
-                .unwrap();
+        let cases: Value = serde_json::from_str(include_str!(
+            "../../../../../packages/shared/a2ui/cases.json"
+        ))
+        .unwrap();
         let case = |name: &str| {
             cases["cases"]
                 .as_array()
@@ -2998,9 +3003,15 @@ mod tests {
         let e = reason(ui_arg(&json!({ "ui": case("orphan") })));
         assert!(e["message"].as_str().unwrap().contains("component"));
         // 상한 — 검증 상한을 넘는 객체, 파싱 전에 길이로 거절하는 문자열.
-        assert_eq!(reason(ui_arg(&json!({ "ui": case("too-large") })))["reason"], "too_large");
+        assert_eq!(
+            reason(ui_arg(&json!({ "ui": case("too-large") })))["reason"],
+            "too_large"
+        );
         let long = format!("[{}]", " ".repeat(UI_STRING_MAX_BYTES));
-        assert_eq!(reason(ui_arg(&json!({ "ui": long })))["reason"], "too_large");
+        assert_eq!(
+            reason(ui_arg(&json!({ "ui": long })))["reason"],
+            "too_large"
+        );
         // JSON 이 아닌 문자열 — 원문을 싣지 않는다.
         let e = reason(ui_arg(&json!({ "ui": format!("not json {secret}") })));
         assert!(!e.to_string().contains(secret));
