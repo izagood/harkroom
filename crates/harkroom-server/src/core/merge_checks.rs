@@ -1850,6 +1850,8 @@ async fn record_shadow(
             agent: agent.to_string(),
             channel: lease.channel_id.clone(),
             thread: lease.thread_root_id.clone(),
+            lease: lease.id.clone(),
+            cause: lease.cause_message_id.clone(),
             lease_mandate: lease.mandate_id.clone(),
             allowed: chain_verdict == "allowed",
             used_line: used_line.is_some(),
