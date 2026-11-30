@@ -110,8 +110,8 @@ export function routePress(p: Press, deps: PressDeps): Promise<unknown> | null {
   switch (route) {
     case 'ui_action': {
       // 에이전트 그림 버튼(P4) — 값은 서버가 저장된 ui 에서 다시 꺼낸다. ChoicePicker 는 고른 값만 싣는다.
-      const rev = (m as unknown as { uiRev?: unknown }).uiRev;
-      const uiRev = typeof rev === 'number' ? rev : 0;
+      // 서버의 그림 세대 = 그 글의 edited_at 밀리초, 안 고쳤으면 0(migration 210 `ui_rev`).
+      const uiRev = uiRevOf(m.editedAt);
       if (p.node.component === 'ChoicePicker') {
         const opt = p.index !== undefined ? p.node.options?.[p.index] : undefined;
         if (!opt) return null;
@@ -473,6 +473,13 @@ export function readUiOrigin(m: MessageRow): A2uiOrigin | null {
 }
 
 /** server 층 카드를 새 렌더러로 그릴 수 있는지(플래그는 부르는 쪽이 본다). 아니면 옛 카드. */
+/** ui-action 의 `uiRev` — 서버(ui_action.rs)와 같게 edited_at 밀리초, 없거나 못 읽으면 0. */
+export function uiRevOf(editedAt: string | null | undefined): number {
+  if (!editedAt) return 0;
+  const t = Date.parse(editedAt);
+  return Number.isFinite(t) ? t : 0;
+}
+
 export function serverCardUi(m: MessageRow): { origin: 'server_choice' | 'server_grant'; ui: unknown[] } | null {
   const origin = readUiOrigin(m);
   const ui = (m as { cardUi?: unknown }).cardUi;
