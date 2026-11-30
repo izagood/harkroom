@@ -146,8 +146,7 @@ async fn ui_action_line_is_not_a_human_cause() {
         early_denial(Some(&lease), &agent, &op, "o/r"),
         Some("ui_action_not_authority")
     );
-    // ③ api_checks 의 쓰기(사람 원인 요구)는 같은 `cause_by_human` 과 `cause_ui_action` 을 읽는다 — 둘 다 막는 쪽이다.
-    // ④ 1회 승인 대조(APPROVAL_EXISTS)도 같은 임대 행의 사람 원인을 본다 — 거짓이다.
+    // ③ api_checks 쓰기 거절·④ 1회 승인 대조는 라우트를 끝까지 도는 `ui_action_lease_cannot_write_or_merge` 가 본다.
 
     // ② 비밀 만들기 cause_by_owner 거짓(글쓴이 = 소유자여도).
     let create = read_create_lease(&admin, &l.lease_id, &l.token, &t)
@@ -432,5 +431,347 @@ async fn press_route_end_to_end() {
     );
     println!(
         "ui_action route: 201·409 재누름·400 옵션 밖·404·403 not_invokable·403 에이전트·409 stale"
+    );
+}
+
+/// 누름 줄 + 같은 줄에 inbox 행을 더 단다(조건 12 순서 시험용).
+async fn extra_inbox(admin: &PgPool, agent: &str, msg: &str, reason: &str) {
+    sqlx::query(
+        "insert into inbox(account_id, message_id, reason) values ($1::uuid, $2::uuid, $3)",
+    )
+    .bind(agent)
+    .bind(msg)
+    .bind(reason)
+    .execute(admin)
+    .await
+    .unwrap();
+}
+
+/// 에이전트·소유자·오퍼레이터(토큰을 아는)·배정·채널. (owner, agent, op, op_token, ch)
+async fn rig(admin: &PgPool, t: &str) -> (String, String, String, String, String) {
+    let owner = account(admin, &format!("{t}-owner"), "human").await;
+    let agent = account(admin, &format!("{t}-bot"), "agent").await;
+    sqlx::query(
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+    )
+    .bind(&agent)
+    .bind(&owner)
+    .execute(admin)
+    .await
+    .unwrap();
+    let op_token = format!("hkop_{t}-op");
+    let op: String = sqlx::query_scalar(
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, $2, $3) returning id::text",
+    )
+    .bind(&owner)
+    .bind(format!("{t}-op"))
+    .bind(harkroom_server::auth::hash_token(&op_token))
+    .fetch_one(admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into agent_assignment(agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $3::uuid)",
+    )
+    .bind(&agent)
+    .bind(&op)
+    .bind(&owner)
+    .execute(admin)
+    .await
+    .unwrap();
+    let ch: String = sqlx::query_scalar(
+        "insert into channel(name, kind) values ($1, 'standard') returning id::text",
+    )
+    .bind(format!("{t}-ch"))
+    .fetch_one(admin)
+    .await
+    .unwrap();
+    (owner, agent, op, op_token, ch)
+}
+
+const UI_META: &str = r#"{"uiAction":{"messageId":"00000000-0000-4000-8000-000000000000","componentId":"b","label":"Merge it","value":"merge","uiRev":0}}"#;
+
+/// 조건 12 순서 — 누름 줄에 inbox `wake` 행이 하나 더 있어도 principal = 누른 사람이다(ui 갈래가 wake 갈래보다 위).
+/// 대조군: 계획판 자동 진행 줄에 같은 `wake` 행을 달면 wake 갈래가 먼저 잡혀 principal 이 null 이 된다 — 그래서 위 결과는
+/// wake 갈래가 꺼져 있어서가 아니라 ui 갈래가 앞서기 때문이다.
+#[tokio::test]
+async fn ui_branch_outranks_wake_branch() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let t = format!("uw{}", std::process::id());
+    let (owner, agent, op, _, ch) = rig(&admin, &t).await;
+    let principal_of = |lease_id: String| {
+        let admin = admin.clone();
+        async move {
+            let p: Option<String> = sqlx::query_scalar(
+                "select principal_account_id::text from secret_turn_lease where id = $1::uuid",
+            )
+            .bind(&lease_id)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+            p
+        }
+    };
+
+    let pressed = line(
+        &admin,
+        &ch,
+        &owner,
+        &agent,
+        "system",
+        UI_META,
+        "ui_action",
+        Some(&owner),
+    )
+    .await;
+    extra_inbox(&admin, &agent, &pressed, "wake").await;
+    let n: i64 = sqlx::query_scalar(
+        "select count(*) from inbox where account_id = $1::uuid and message_id = $2::uuid and reason in ('ui_action', 'wake')",
+    )
+    .bind(&agent)
+    .bind(&pressed)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(n, 2, "같은 줄에 ui_action·wake 두 행");
+    let l = ok(issue(&admin, &agent, &op, &pressed, None).await.unwrap());
+    assert_eq!(
+        principal_of(l.lease_id.clone()).await.as_deref(),
+        Some(owner.as_str()),
+        "wake 행이 있어도 principal = 누른 사람"
+    );
+    let t0 = now(&admin).await;
+    let lease = read_lease(&admin, &l.lease_id, &l.token, &t0)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(lease.cause_ui_action && !lease.cause_by_human());
+
+    // 대조군 — planAuto 줄 + wake 행 → wake 갈래(null)가 먼저다.
+    let plan = line(
+        &admin,
+        &ch,
+        &owner,
+        &agent,
+        "system",
+        r#"{"planAuto":{"stepIds":["s1"],"until":"s1"}}"#,
+        "mention",
+        Some(&owner),
+    )
+    .await;
+    extra_inbox(&admin, &agent, &plan, "wake").await;
+    let p = ok(issue(&admin, &agent, &op, &plan, None).await.unwrap());
+    assert_eq!(
+        principal_of(p.lease_id.clone()).await,
+        None,
+        "대조군: wake 갈래가 살아 있다"
+    );
+    println!("ui_action: ui 갈래 > wake 갈래 (planAuto+wake 대조군 null)");
+}
+
+/// 조건 11 ③·④ — 누름 임대로 바깥 API 쓰기(`/agent/api-checks` POST)와 머지(`/agent/merge-checks`)를 라우트 끝까지 보낸다.
+/// - ③ 쓰기 POST → 403 `ui_action_not_authority`(GET 은 이 거절로 막히지 않는다)
+/// - ④ 같은 PR·head·스레드에 쓰지 않은 1회 승인(`merge_approval`)이 있어도 머지는 403 `ui_action_not_authority`, 승인 행 `used_at` 그대로
+#[tokio::test]
+async fn ui_action_lease_cannot_write_or_merge() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    // 머지 이른 판정은 위임 스위치를 알아야 Rust 가 답한다(모르면 통째로 TS). 이 파일에서 이 값을 읽는 것은 이 시험뿐이다.
+    // SAFETY: 이 시험 바이너리에서 이 변수를 읽고 쓰는 곳은 여기와 그 뒤의 라우트뿐이다.
+    unsafe { std::env::set_var("HARKROOM_MANDATE_ENFORCE", "off") };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let t = format!("uk{}", std::process::id());
+    let (owner, agent, op, op_token, ch) = rig(&admin, &t).await;
+    let conn = format!("{t}-conn");
+    sqlx::query(
+        "insert into api_connector(name, owner_account_id, base_url, auth_kind, methods) \
+         values ($1, $2::uuid, 'https://example.invalid', 'none', array['GET','POST'])",
+    )
+    .bind(&conn)
+    .bind(&owner)
+    .execute(&admin)
+    .await
+    .unwrap();
+
+    let pressed = line(
+        &admin,
+        &ch,
+        &owner,
+        &agent,
+        "system",
+        UI_META,
+        "ui_action",
+        Some(&owner),
+    )
+    .await;
+    let l = ok(issue(&admin, &agent, &op, &pressed, None).await.unwrap());
+
+    // 같은 PR·head·스레드의 쓰지 않은 1회 승인(소유자가 승인, CI 무시 아님).
+    let head = "a".repeat(40);
+    let denial: String = sqlx::query_scalar(
+        "insert into merge_denial(agent_id, scope, pr_number, head_sha, channel_id, thread_root_id, lease_id, expires_at) \
+         values ($1::uuid, 'repo:o/r', 7, $2, $3::uuid, $4::uuid, $5::uuid, now() + interval '1 hour') returning id::text",
+    )
+    .bind(&agent)
+    .bind(&head)
+    .bind(&ch)
+    .bind(&pressed)
+    .bind(&l.lease_id)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let approval: String = sqlx::query_scalar(
+        "insert into merge_approval(denial_id, agent_id, scope, pr_number, head_sha, channel_id, thread_root_id, approved_by, expires_at) \
+         values ($1::uuid, $2::uuid, 'repo:o/r', 7, $3, $4::uuid, $5::uuid, $6::uuid, now() + interval '1 hour') returning id::text",
+    )
+    .bind(&denial)
+    .bind(&agent)
+    .bind(&head)
+    .bind(&ch)
+    .bind(&pressed)
+    .bind(&owner)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    // 그 승인이 살아 있는 짝임을 먼저 본다(merge_checks APPROVAL_EXISTS 와 같은 조건, CI 무시 아님).
+    let live: bool = sqlx::query_scalar(
+        "select exists (select 1 from merge_approval where id = $1::uuid and agent_id = $2::uuid and scope = 'repo:o/r' \
+           and pr_number = 7 and head_sha = $3 and channel_id = $4::uuid and thread_root_id = $5::uuid \
+           and used_at is null and expires_at > now() and not ci_override)",
+    )
+    .bind(&approval)
+    .bind(&agent)
+    .bind(&head)
+    .bind(&ch)
+    .bind(&pressed)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert!(
+        live,
+        "시험 승인 행이 이 임대의 PR·head·스레드와 맞아야 한다"
+    );
+
+    let up = harkroom_server::proxy::Upstream::new("http://127.0.0.1:0");
+    let auth = harkroom_server::auth::AuthPools {
+        read: admin.clone(),
+        write: Some(admin.clone()),
+    };
+    let cors = std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None));
+    let api = harkroom_server::core::api_checks::routes(
+        up.clone(),
+        Some(admin.clone()),
+        true,
+        None,
+        false,
+        None,
+        auth.clone(),
+        cors.clone(),
+    );
+    // 승인 소모 풀까지 준다 — 거절이 빠지면 이 라우트는 실제로 1회 승인을 쓴다(그래서 `used_at` 대조가 뜻을 갖는다).
+    let approve = harkroom_server::core::msg_post::PostState {
+        read: admin.clone(),
+        write: admin.clone(),
+        up: up.clone(),
+        implicit_ok: true,
+    };
+    let merge = harkroom_server::core::merge_checks::routes(
+        up,
+        Some(admin.clone()),
+        Some(admin.clone()),
+        None,
+        Some(approve),
+        false,
+        false,
+        None,
+        None,
+        None,
+        auth,
+        cors,
+    );
+    let base = format!(
+        "http://{}",
+        common::serve(api.router.merge(merge.router)).await
+    );
+    let bearer = format!("Bearer {op_token}");
+    let h = [
+        ("authorization", bearer.as_str()),
+        ("x-harkroom-agent", agent.as_str()),
+        ("content-type", "application/json"),
+    ];
+    let post = |path: &'static str, body: serde_json::Value| {
+        let base = base.clone();
+        async move {
+            let (s, _, b) =
+                common::send(&base, axum::http::Method::POST, path, &h, &body.to_string()).await;
+            (
+                s.as_u16(),
+                serde_json::from_str::<serde_json::Value>(&b).unwrap_or(serde_json::Value::Null),
+            )
+        }
+    };
+
+    // ③ 바깥 API 쓰기 → 거절. 감사에 같은 코드가 남는다.
+    let (s, b) = post(
+        "/agent/api-checks",
+        serde_json::json!({"leaseId": l.lease_id, "token": l.token, "connector": conn, "method": "POST", "path": "/v1/things"}),
+    )
+    .await;
+    assert_eq!(
+        (s, b["error"]["code"].as_str()),
+        (403, Some("ui_action_not_authority")),
+        "{b}"
+    );
+    let audited: i64 = sqlx::query_scalar(
+        "select count(*) from audit_log where actor_id = $1::uuid and action = 'api.call.denied' and detail->>'code' = 'ui_action_not_authority'",
+    )
+    .bind(&agent)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1, "쓰기 거절 감사 1건");
+    // 읽기(GET)는 이 거절에 걸리지 않는다(뒤 판정·TS 로 간다).
+    let (_, b) = post(
+        "/agent/api-checks",
+        serde_json::json!({"leaseId": l.lease_id, "token": l.token, "connector": conn, "method": "GET", "path": "/v1/things"}),
+    )
+    .await;
+    assert_ne!(
+        b["error"]["code"].as_str(),
+        Some("ui_action_not_authority"),
+        "{b}"
+    );
+
+    // ④ 1회 승인이 있어도 누름 임대 머지는 거절, 승인은 쓰이지 않는다.
+    let (s, b) = post(
+        "/agent/merge-checks",
+        serde_json::json!({"leaseId": l.lease_id, "token": l.token, "repo": "o/r", "number": 7, "headSha": head}),
+    )
+    .await;
+    assert_eq!(
+        (s, b["error"]["code"].as_str()),
+        (403, Some("ui_action_not_authority")),
+        "{b}"
+    );
+    assert!(b["denialId"].is_null(), "카드(denialId)로 풀지 않는다: {b}");
+    let (used_at, used_lease): (Option<String>, Option<String>) = sqlx::query_as(
+        "select used_at::text, used_lease_id::text from merge_approval where id = $1::uuid",
+    )
+    .bind(&approval)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        (used_at, used_lease),
+        (None, None),
+        "1회 승인은 그대로 남는다"
+    );
+    println!(
+        "ui_action: 누름 임대 → api POST 403·GET 통과 · 1회 승인 있어도 머지 403·used_at 그대로"
     );
 }
