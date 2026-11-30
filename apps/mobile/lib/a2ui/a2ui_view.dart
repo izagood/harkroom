@@ -1,0 +1,713 @@
+/// 메시지 `ui` 그림(harkroom A2UI 카탈로그 v1: Column·Text·Table·Stat)을 **a2ui_flutter 라이브러리를 거쳐** 그린다.
+///
+/// 문은 둘이다. ① 우리 검증기 [checkUi](크기 → 스키마 → 구조, 서버와 같은 `cases.json` 계약)가 먼저 본다.
+/// ② 통과하면 a2ui_core 의 [MessageProcessor] 에 harkroom 카탈로그([harkroomA2uiLibraryCatalog])를 등록해
+/// 메시지를 먹이고, 만들어진 표면을 [A2uiSurface] 로 그린다. 라이브러리가 거절해도(처리 오류·표면 없음·
+/// 뿌리/컴포넌트 없음·모르는 타입·빌더 예외) 결과는 같은 **점선 상자 한 줄**이다 — 반쯤 그린 그림도, 원문 JSON 도,
+/// 빨간색도 없다. 본문은 그대로 남는다.
+///
+/// 모양은 designer 시안(카탈로그 v1 채팅 그림, 모바일 375pt)을 따른다: 카드 raised·1px·8px, 이어진 Stat 형제는
+/// 두 칸 타일, trend 는 색 없이 ▲▼–, 표는 JSON 숫자만 오른쪽, 20행 접기, 0행은 「행 없음」. 새 색 토큰은 없다.
+/// 데스크톱(R2)과 같은 규칙이다 — 특히 Stat 묶기는 스키마에 없는 렌더러 규칙이라 둘이 같게 한다.
+library;
+
+import 'dart:convert';
+
+import 'package:a2ui_core/a2ui_core.dart';
+import 'package:a2ui_flutter/a2ui_flutter.dart';
+import 'package:flutter/material.dart';
+import 'package:json_schema_builder/json_schema_builder.dart' show Schema;
+
+import '../i18n/i18n.dart';
+import '../ui/tokens.dart';
+import 'a2ui_check.dart';
+
+/// 카탈로그 밖 컴포넌트 이름(거절 상자가 이름을 댄다). 못 찾으면 null.
+String? unknownA2uiComponent(Object? ui) {
+  try {
+    final comps = ((ui as List)[1] as Map)['updateComponents']['components'] as List;
+    for (final c in comps) {
+      final name = c is Map ? c['component'] : null;
+      if (name is String && !harkroomA2uiComponents.contains(name)) return _clip(name);
+    }
+  } catch (_) {
+    // 이름을 못 찾으면 이름 없이 거절한다.
+  }
+  return null;
+}
+
+String _clip(String name) => name.length > 40 ? name.substring(0, 40) : name;
+
+// ---------------------------------------------------------------------------------------------------------------
+// 라이브러리 카탈로그
+// ---------------------------------------------------------------------------------------------------------------
+
+final _shortText = Schema.fromMap({'type': 'string', 'maxLength': 200});
+
+/// 빌더가 쓰는 평범한 Map 으로 바꾼다. 라이브러리 props(값 또는 바인딩)든 모델의 원래 properties 든 같은 모양.
+Map<String, Object?> _plain(String id, Map<String, Object?> props) => {
+  for (final e in props.entries) e.key: ComponentProps.unwrap(e.value),
+  'id': id,
+};
+
+/// 타입마다 빌더가 기대하는 모양을 **그리기 전에** 동기로 확인한다(빌더가 쓰는 것과 같은 캐스트).
+/// 실패하면 던진다 — [A2uiView] 가 받아 거절 상자로 바꾼다. 그래서 빌더 예외로 반쯤 그린 그림이 나오지 않는다.
+final Map<String, void Function(Map<String, Object?> c)> _shapeChecks = {
+  'Column': (c) => (c['children'] as List).cast<String>(),
+  'Text': (c) {
+    c['text'] as String;
+    c['variant'] as String?;
+  },
+  'Table': (c) {
+    (c['columns'] as List).cast<String>();
+    for (final r in (c['rows'] as List).cast<List>()) {
+      for (final v in r) {
+        if (v is! String && v is! num) throw const FormatException('cell');
+      }
+    }
+    c['caption'] as String?;
+  },
+  'Stat': (c) {
+    c['label'] as String;
+    c['value'] as String;
+    c['unit'] as String?;
+    c['delta'] as String?;
+    c['trend'] as String?;
+  },
+};
+
+/// 빌더가 던지면(검증을 지나왔는데도) 그 사실을 [A2uiView] 에 알린다.
+class _FailScope extends InheritedWidget {
+  const _FailScope({required this.onFail, required super.child});
+  final void Function(Object error) onFail;
+
+  static void report(BuildContext context, Object error) =>
+      context.getInheritedWidgetOfExactType<_FailScope>()?.onFail(error);
+
+  @override
+  bool updateShouldNotify(_FailScope old) => false;
+}
+
+ComponentWidgetBuilder _guard(
+  Widget Function(
+    BuildContext,
+    ComponentNode<ComponentImplementation>,
+    Map<String, Object?>,
+    ComponentProps,
+    ChildWidgetBuilder,
+  )
+  build,
+) => (context, node, props, buildChild) {
+  try {
+    final c = _plain(node.componentId, props);
+    _shapeChecks[node.type]!(c);
+    return build(context, node, c, props, buildChild);
+  } catch (e) {
+    _FailScope.report(context, e);
+    return const SizedBox.shrink();
+  }
+};
+
+/// 카탈로그의 모든 빌더를 감싼다: 던지면 [_FailScope] 로 알리고 빈 칸을 낸다(곧 거절 상자로 바뀐다).
+/// 시험이 바꿔 넣는 카탈로그도 같은 그물을 지난다.
+CatalogImplementation _guardCatalog(CatalogImplementation catalog) => CatalogImplementation(
+  id: catalog.id,
+  protocolVersion: catalog.protocolVersion,
+  components: [
+    for (final c in catalog.components.values)
+      ComponentImplementation(
+        name: c.name,
+        schema: c.schema,
+        allowedParents: c.allowedParents,
+        allowedChildren: c.allowedChildren,
+        builder: (context, node, props, buildChild) {
+          try {
+            return c.builder(context, node, props, buildChild);
+          } catch (e) {
+            _FailScope.report(context, e);
+            return const SizedBox.shrink();
+          }
+        },
+      ),
+  ],
+);
+
+final _guardedHarkroomCatalog = _guardCatalog(harkroomA2uiLibraryCatalog);
+
+/// harkroom 카탈로그 v1 을 a2ui_flutter 컴포넌트로 — 스키마는 느슨하게(엄격한 문은 [checkUi]),
+/// 위젯은 시안 그대로.
+final CatalogImplementation harkroomA2uiLibraryCatalog = CatalogImplementation(
+  id: harkroomA2uiCatalogId,
+  protocolVersion: A2uiProtocolVersion.v1_0,
+  components: [
+    ComponentImplementation(
+      name: 'Column',
+      schema: Schema.object(
+        properties: {
+          'children': Schema.fromMap({r'$ref': r'common_types.json#/$defs/ChildList'}),
+        },
+        required: ['children'],
+      ),
+      builder: _guard((context, node, c, props, buildChild) => _buildColumn(context, props, buildChild)),
+    ),
+    ComponentImplementation(
+      name: 'Text',
+      schema: Schema.object(
+        properties: {
+          'text': Schema.fromMap({'type': 'string', 'maxLength': 2000}),
+          'variant': Schema.fromMap({
+            'enum': ['body', 'heading', 'caption'],
+          }),
+        },
+        required: ['text'],
+      ),
+      builder: _guard((context, node, c, props, buildChild) => _A2uiText(c: c)),
+    ),
+    ComponentImplementation(
+      name: 'Table',
+      schema: Schema.object(
+        properties: {
+          'caption': _shortText,
+          'columns': Schema.fromMap({
+            'type': 'array',
+            'items': {'type': 'string'},
+          }),
+          'rows': Schema.fromMap({
+            'type': 'array',
+            'items': {
+              'type': 'array',
+              'items': {
+                'type': ['string', 'number'],
+              },
+            },
+          }),
+        },
+        required: ['columns', 'rows'],
+      ),
+      builder: _guard((context, node, c, props, buildChild) => A2uiTable(c: c)),
+    ),
+    ComponentImplementation(
+      name: 'Stat',
+      schema: Schema.object(
+        properties: {
+          'label': _shortText,
+          'value': _shortText,
+          'unit': _shortText,
+          'delta': _shortText,
+          'trend': Schema.fromMap({
+            'enum': ['up', 'down', 'flat'],
+          }),
+        },
+        required: ['label', 'value'],
+      ),
+      builder: _guard((context, node, c, props, buildChild) {
+        final stat = _A2uiStat(c: c);
+        // 뿌리가 Stat 하나여도 타일 묶음 한 칸으로 그린다(Column 안의 외톨이 Stat 과 같은 모양).
+        final surface = A2uiSurface.maybeOf(context);
+        return node.componentId == (surface?.rootId ?? a2uiRootId) ? _StatGrid(children: [stat]) : stat;
+      }),
+    ),
+  ],
+);
+
+/// Column: 자식은 id 로 표면의 컴포넌트 모델에서 타입을 찾아, 이어진 Stat 형제를 한 타일 줄로 묶는다(시안 5).
+Widget _buildColumn(BuildContext context, ComponentProps props, ChildWidgetBuilder buildChild) {
+  final nodes = props.children('children');
+  final model = A2uiSurface.of(context).componentsModel;
+  final byId = <String, Map>{
+    for (final n in nodes) n.componentId: {'component': model.get(n.componentId)?.type ?? n.type},
+  };
+  final nodeById = {for (final n in nodes) n.componentId: n};
+  Widget child(String id) {
+    final n = nodeById[id]!;
+    return KeyedSubtree(key: NodeKey(n.instanceId), child: buildChild(n));
+  }
+
+  final groups = groupA2uiChildren([for (final n in nodes) n.componentId], byId);
+  final out = <Widget>[
+    for (final g in groups)
+      if (g is List<String>) _StatGrid(children: [for (final id in g) child(id)]) else child(g as String),
+  ];
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      for (var j = 0; j < out.length; j++) ...[if (j > 0) const SizedBox(height: 10), out[j]],
+    ],
+  );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 라이브러리에 먹이기
+// ---------------------------------------------------------------------------------------------------------------
+
+/// 라이브러리 단계의 결과. [surface] 가 있으면 그린다. 없으면 [reason](시험·로그용)과 [component](이름을 댈 때).
+class A2uiLibraryResult {
+  A2uiLibraryResult._(this.processor, this.surface, this.reason, this.component);
+  final MessageProcessor<ComponentImplementation>? processor;
+  final SurfaceModel<ComponentImplementation>? surface;
+  final String? reason;
+  final String? component;
+  bool get ok => surface != null;
+
+  void dispose() => processor?.dispose();
+}
+
+/// [ui](우리 검증기를 이미 통과한 값)를 라이브러리 프로세서에 먹인다. 라이브러리가 거절하면 그 까닭을 돌려준다.
+///
+/// 거절로 보는 것: 처리 중 [A2uiError]/예외, 처리 오류 메시지, 표면이 안 생김, 뿌리 없음, 카탈로그 밖 타입,
+/// 끊긴 자식 참조, 빌더가 기대하는 모양과 다른 props([_shapeChecks]).
+A2uiLibraryResult feedA2uiLibrary(Object? ui, {CatalogImplementation? catalog}) {
+  MessageProcessor<ComponentImplementation>? processor;
+  A2uiLibraryResult fail(String reason, [String? component]) {
+    processor?.dispose();
+    return A2uiLibraryResult._(null, null, reason, component);
+  }
+
+  try {
+    processor = MessageProcessor<ComponentImplementation>(
+      catalogs: [catalog == null ? _guardedHarkroomCatalog : _guardCatalog(catalog)],
+    );
+    final known = (catalog ?? harkroomA2uiLibraryCatalog).components;
+    // 라이브러리가 넘겨받은 값을 고쳐도 메시지 원본은 그대로 두게 깊은 복사를 넘긴다.
+    final payload = jsonDecode(jsonEncode(ui)) as List;
+    final errors = processor.processMessagesWithErrors(payload);
+    if (errors.isNotEmpty) return fail('processor: ${errors.first.error.code}: ${errors.first.error.message}');
+    final surfaceId = ((payload[0] as Map)['createSurface'] as Map)['surfaceId'] as String;
+    final surface = processor.model.getSurface(surfaceId);
+    if (surface == null) return fail('surface not created');
+    final model = surface.componentsModel;
+    if (model.get(surface.rootId) == null) return fail('root missing');
+    for (final comp in model.all) {
+      final check = _shapeChecks[comp.type];
+      if (check == null || !known.containsKey(comp.type)) {
+        return fail('unknown component ${comp.type}', _clip(comp.type));
+      }
+      final c = _plain(comp.id, comp.properties);
+      check(c);
+      if (comp.type == 'Column') {
+        for (final id in (c['children'] as List).cast<String>()) {
+          if (model.get(id) == null) return fail('missing child $id');
+        }
+      }
+    }
+    return A2uiLibraryResult._(processor, surface, null, null);
+  } catch (e) {
+    return fail('throws: $e');
+  }
+}
+
+class A2uiView extends StatefulWidget {
+  const A2uiView({super.key, required this.ui, @visibleForTesting this.catalog});
+
+  final Object? ui;
+
+  /// 시험용: 라이브러리에 등록할 카탈로그를 바꾼다(라이브러리 단계 거절을 재현할 때). 앱은 쓰지 않는다.
+  final CatalogImplementation? catalog;
+
+  @override
+  State<A2uiView> createState() => _A2uiViewState();
+}
+
+class _A2uiViewState extends State<A2uiView> {
+  bool _rejected = false;
+  String? _component;
+  A2uiLibraryResult? _lib;
+  void Function()? _offError;
+
+  @override
+  void initState() {
+    super.initState();
+    _prepare();
+  }
+
+  @override
+  void didUpdateWidget(A2uiView old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.ui, widget.ui)) {
+      _release();
+      _prepare();
+    }
+  }
+
+  @override
+  void dispose() {
+    _release();
+    super.dispose();
+  }
+
+  void _release() {
+    _offError?.call();
+    _offError = null;
+    _lib?.dispose();
+    _lib = null;
+  }
+
+  void _prepare() {
+    _rejected = false;
+    _component = null;
+    // ① 우리 검증기(서버와 같은 계약)가 첫 문이다.
+    final check = checkUi(widget.ui);
+    if (!check.ok) {
+      _rejected = true;
+      _component = unknownA2uiComponent(widget.ui);
+      return;
+    }
+    // ② 라이브러리.
+    final lib = feedA2uiLibrary(widget.ui, catalog: widget.catalog);
+    if (!lib.ok) {
+      _rejected = true;
+      _component = lib.component;
+      return;
+    }
+    _lib = lib;
+    // 그리는 중 라이브러리가 표면 오류를 내면(끊긴 참조·모르는 타입 등) 거절 상자로 바꾼다.
+    final sub = lib.surface!.onError.subscribe((_) => _fail());
+    _offError = sub.unsubscribe;
+  }
+
+  void _fail([Object? _]) {
+    if (_rejected || !mounted) return;
+    // 빌드 중에 올 수 있으므로 다음 프레임에 바꾼다.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _rejected) return;
+      setState(() {
+        _rejected = true;
+        _release();
+      });
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final surface = _lib?.surface;
+    if (_rejected || surface == null) return A2uiRejected(component: _component);
+    final k = context.tokens;
+    return Container(
+      key: const Key('a2ui-card'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: k.surfaceRaised,
+        border: Border.all(color: k.border),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: _FailScope(
+        onFail: _fail,
+        child: A2uiSurface(key: ObjectKey(surface), surface: surface),
+      ),
+    );
+  }
+}
+
+
+/// 그릴 수 없을 때의 점선 상자 한 줄(시안 9). 모르는 컴포넌트면 그 이름을, 아니면 「데이터가 올바르지 않다」.
+class A2uiRejected extends StatelessWidget {
+  const A2uiRejected({super.key, this.component});
+
+  final String? component;
+
+  @override
+  Widget build(BuildContext context) {
+    final k = context.tokens;
+    final t = context.t;
+    final base = DefaultTextStyle.of(context).style.fontSize ?? 15;
+    final style = TextStyle(color: k.fgMuted, fontSize: base * 0.92);
+    final name = component;
+    final label = name != null
+        ? '${t.a2uiRejected} · $name${t.a2uiUnknownComponentTail}'
+        : '${t.a2uiRejected} · ${t.a2uiRejectedInvalid}';
+    return Semantics(
+      container: true,
+      label: label,
+      excludeSemantics: true,
+      child: CustomPaint(
+        key: const Key('a2ui-rejected'),
+        // 모바일 토큰에는 border-strong 이 없다 — 한 단계 짙은 fgSubtle 로 점선을 긋는다(새 색 아님).
+        painter: _DashedBorder(k.fgSubtle),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 2, right: 8),
+              child: Icon(Icons.hide_image_outlined, size: 16, color: k.fgMuted),
+            ),
+            Expanded(
+              child: Text.rich(
+                key: const Key('a2ui-rejected-text'),
+                TextSpan(style: style, children: [
+                  TextSpan(text: '${t.a2uiRejected} · '),
+                  if (name != null) ...[
+                    TextSpan(
+                      text: name,
+                      style: TextStyle(
+                          color: k.fg, backgroundColor: k.surfaceSunken, fontFamily: 'monospace', fontSize: base * 0.88),
+                    ),
+                    TextSpan(text: t.a2uiUnknownComponentTail),
+                  ] else
+                    TextSpan(text: t.a2uiRejectedInvalid),
+                ]),
+              ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+class _DashedBorder extends CustomPainter {
+  _DashedBorder(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    final path = Path()..addRRect(RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(8)));
+    for (final m in path.computeMetrics()) {
+      for (var d = 0.0; d < m.length; d += 7) {
+        canvas.drawPath(m.extractPath(d, d + 4), paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DashedBorder old) => old.color != color;
+}
+
+/// 이어진 Stat 형제를 묶는다(시안 5). 결과는 id 하나 또는 Stat id 묶음.
+List<Object> groupA2uiChildren(List<String> ids, Map<String, Map> byId) {
+  final out = <Object>[];
+  for (final id in ids) {
+    final isStat = byId[id]?['component'] == 'Stat';
+    if (isStat && out.isNotEmpty && out.last is List<String>) {
+      (out.last as List<String>).add(id);
+    } else {
+      out.add(isStat ? <String>[id] : id);
+    }
+  }
+  return out;
+}
+
+
+/// 모바일은 두 칸 타일(간격 8).
+class _StatGrid extends StatelessWidget {
+  const _StatGrid({required this.children});
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = <Widget>[];
+    for (var i = 0; i < children.length; i += 2) {
+      rows.add(IntrinsicHeight(
+        child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Expanded(child: children[i]),
+          const SizedBox(width: 8),
+          Expanded(child: i + 1 < children.length ? children[i + 1] : const SizedBox.shrink()),
+        ]),
+      ));
+    }
+    return Column(
+      key: const Key('a2ui-stat-grid'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var j = 0; j < rows.length; j++) ...[if (j > 0) const SizedBox(height: 8), rows[j]],
+      ],
+    );
+  }
+}
+
+double _baseSize(BuildContext context) => DefaultTextStyle.of(context).style.fontSize ?? 15;
+
+class _A2uiText extends StatelessWidget {
+  const _A2uiText({required this.c});
+  final Map c;
+
+  @override
+  Widget build(BuildContext context) {
+    final k = context.tokens;
+    final size = _baseSize(context);
+    final style = switch (c['variant']) {
+      'heading' => TextStyle(fontSize: size * 1.05, fontWeight: const FontWeight(650), color: k.fg),
+      'caption' => TextStyle(fontSize: size * 0.88, color: k.fgMuted),
+      _ => TextStyle(color: k.fg),
+    };
+    // 글자 그대로 — 마크다운·링크를 지나지 않는다.
+    return Text(c['text'] as String, style: style);
+  }
+}
+
+const _trendGlyph = {'up': '▲', 'down': '▼', 'flat': '–'};
+
+class _A2uiStat extends StatelessWidget {
+  const _A2uiStat({required this.c});
+  final Map c;
+
+  @override
+  Widget build(BuildContext context) {
+    final k = context.tokens;
+    final t = context.t;
+    final size = _baseSize(context);
+    final glyph = _trendGlyph[c['trend']];
+    final delta = (c['delta'] as String?) ?? '';
+    final unit = (c['unit'] as String?) ?? '';
+    final label = c['label'] as String;
+    final value = c['value'] as String;
+    final trendWord = switch (c['trend']) {
+      'up' => t.a2uiTrendUp,
+      'down' => t.a2uiTrendDown,
+      'flat' => t.a2uiTrendFlat,
+      _ => '',
+    };
+    // 한 덩어리로 읽는다: 「평균 CI 시간, 11.4분, 1.2분 감소」 — trend 는 화살표가 아니라 말로.
+    final spoken = [
+      label,
+      '$value$unit',
+      if (delta.isNotEmpty || trendWord.isNotEmpty) [delta, trendWord].where((s) => s.isNotEmpty).join(' '),
+    ].join(', ');
+    const tabular = [FontFeature.tabularFigures()];
+    final muted = TextStyle(fontSize: size * 0.88, color: k.fgMuted, fontFeatures: tabular);
+    final valueSize = size * 1.6;
+    return Semantics(
+      container: true,
+      label: spoken,
+      excludeSemantics: true,
+      child: Container(
+        key: Key('a2ui-stat-${c['id']}'),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: k.surface,
+          border: Border.all(color: k.border),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: muted),
+          Text.rich(
+            TextSpan(children: [
+              TextSpan(text: value),
+              if (unit.isNotEmpty)
+                TextSpan(
+                  text: ' $unit',
+                  style: TextStyle(fontSize: valueSize * 0.55, fontWeight: FontWeight.w500, color: k.fgMuted),
+                ),
+            ]),
+            key: Key('a2ui-stat-value-${c['id']}'),
+            style: TextStyle(
+                fontSize: valueSize, fontWeight: const FontWeight(650), height: 1.25, color: k.fg, fontFeatures: tabular),
+          ),
+          if (glyph != null || delta.isNotEmpty)
+            Text([?glyph, if (delta.isNotEmpty) delta].join(' '),
+                key: Key('a2ui-stat-delta-${c['id']}'), style: muted),
+        ]),
+      ),
+    );
+  }
+}
+
+/// 표. 20행 넘으면 접고 「나머지 N행 보기」, 0행이면 표 안 한 칸 「행 없음」. 넓으면 카드 안에서 가로로 민다.
+class A2uiTable extends StatefulWidget {
+  const A2uiTable({super.key, required this.c});
+  final Map c;
+  static const fold = 20;
+
+  @override
+  State<A2uiTable> createState() => _A2uiTableState();
+}
+
+class _A2uiTableState extends State<A2uiTable> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final k = context.tokens;
+    final t = context.t;
+    final size = _baseSize(context);
+    final c = widget.c;
+    final cols = (c['columns'] as List).cast<String>();
+    final rows = (c['rows'] as List).cast<List>();
+    final shown = _open || rows.length <= A2uiTable.fold ? rows : rows.sublist(0, A2uiTable.fold);
+    final caption = c['caption'] as String?;
+    final cellSize = size * 0.95;
+    Widget cell(Object? v, {bool head = false, required Key key}) {
+      final isNum = v is num;
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Text(
+          isNum ? _num(v) : v as String,
+          key: key,
+          textAlign: isNum ? TextAlign.right : TextAlign.left,
+          softWrap: !(head || isNum),
+          style: TextStyle(
+            fontSize: cellSize,
+            color: k.fg,
+            fontWeight: head ? FontWeight.w600 : null,
+            fontFeatures: isNum ? const [FontFeature.tabularFigures()] : null,
+          ),
+        ),
+      );
+    }
+
+    final id = c['id'];
+    final line = BorderSide(color: k.border);
+    final table = Table(
+      defaultColumnWidth: const IntrinsicColumnWidth(),
+      border: TableBorder.all(color: k.border),
+      children: [
+        TableRow(
+          decoration: BoxDecoration(color: k.surfaceSunken),
+          children: [for (var i = 0; i < cols.length; i++) cell(cols[i], head: true, key: Key('a2ui-th-$id-$i'))],
+        ),
+        for (var r = 0; r < shown.length; r++)
+          TableRow(children: [
+            for (var i = 0; i < cols.length; i++)
+              Align(
+                alignment: shown[r][i] is num ? Alignment.centerRight : Alignment.centerLeft,
+                child: cell(shown[r][i], key: Key('a2ui-td-$id-$r-$i')),
+              ),
+          ]),
+      ],
+    );
+    // 0행이면 머리줄 아래에 표 폭 그대로 한 칸 — Table 에 colspan 이 없어 같은 폭 상자를 잇는다.
+    final body = rows.isEmpty
+        ? IntrinsicWidth(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              table,
+              Container(
+                decoration: BoxDecoration(border: Border(left: line, right: line, bottom: line)),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: Text(t.a2uiNoRows,
+                    key: const Key('a2ui-no-rows'),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: cellSize, color: k.fgMuted)),
+              ),
+            ]),
+          )
+        : table;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (caption != null && caption.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: Text(caption, key: Key('a2ui-caption-$id'), style: TextStyle(fontSize: size * 0.88, color: k.fgMuted)),
+        ),
+      SingleChildScrollView(scrollDirection: Axis.horizontal, child: body),
+      if (!_open && rows.length > A2uiTable.fold)
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: GestureDetector(
+            key: const Key('a2ui-more-rows'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () => setState(() => _open = true),
+            child: Semantics(
+              button: true,
+              child: Text(t.a2uiMoreRows(rows.length - A2uiTable.fold),
+                  style: TextStyle(fontSize: size * 0.9, color: k.link)),
+            ),
+          ),
+        ),
+    ]);
+  }
+}
+
+String _num(num v) => v is int || v == v.roundToDouble() && v.abs() < 1e15 ? v.toInt().toString() : v.toString();
