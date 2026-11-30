@@ -1,21 +1,18 @@
-//! 위임 기한 스윕(S5.4 L1) — TS `services/delegations.ts` 의 `createDelegationDeadlineSweeper`(`expireOne`·`sweepV2`)와
-//! 그것이 부르는 `autoCloseDelegations`·`flushDelegationUpdates`·`markSettledQuietly` 를 옮긴다. 문지기 이름 `delegation.deadline`.
+//! 위임 기한 스윕(S5.4 L1) — TS `services/delegations.ts` 의 `sweepV2` 와 그것이 부르는 `autoCloseDelegations`·
+//! `flushDelegationUpdates`·`markSettledQuietly` 를 옮긴다. 문지기 이름 `delegation.deadline`.
 //!
-//! - 15초마다, 기한이 지난 위임을 한 건씩 자기 트랜잭션에서(`for update skip locked`, 최대 [`DELEGATION_SWEEP_BATCH`]건):
-//!   1. 열린 팀원의 턴이 **그 스레드에서** 돌고 있으면(`agent_session_live` — 살아 있는 허브의 행만) 기한을 침묵 시계만큼 민다.
-//!      TS 는 메모리 허브 + 사본을 보고, 사본 읽기가 실패하면 메모리만 본다(닫히는 쪽). Rust 는 사본 읽기도 같은 트랜잭션이라
-//!      실패하면 롤백하고 다음 스윕이 다시 집는다(닫지 않는 쪽 — 행이 남으니 영영 안 닫히지는 않는다).
-//!   2. v1(`HARKROOM_DELEGATION_V2` 켜짐)이고 열린 PR 감시가 붙었으면 민다(「외부 대기」).
-//!   3. 만든 지 [`DELEGATION_WAIT_MAX_SEC`] 안이고 팀원이 이 스레드에 예약·열린 카드를 두었으면 민다.
-//!   4. v1: 멈춤 알림 — 열린 항목에 `stalled_notified_at` 을 찍고 위임자에게 `delegation_update` 를 한 번 넣는다 → 기한을 최대 수명까지.
-//!   5. v0: 남은 미결을 `timeout` 으로 닫고 [`notify_if_settled`] 로 위임자를 깨운다.
-//! - v1 이면 이어서 `sweepV2`: 자동 닫힘(idle·max_age) + 턴 끝 update 를 한 트랜잭션으로.
+//! - **옛 침묵 기한은 없다(D3).** 기한(`deadline_at`)이 지난 위임을 훑어 밀거나·위임자에게 멈춤을 알리거나(v1)·무응답으로 닫던(v0)
+//!   갈래(TS `expireOne`)를 걷었다. 말없이 끝난 담당은 목적 루프(`core::objective_loop`)가 다시 부르고, 멈추면 위임자에게
+//!   알린다(`core::objective_stall::notify_lead`). 판정을 놓친 턴 끝은 아래 늦은 판정이 줍는다. `deadline_at` 칸은 남아 있지만
+//!   이 루프는 읽지 않는다.
+//! - 15초마다: 못 잡힌 위임 감시(스위치) → 닫힘 훅을 놓친 하위 작업 맞춤 → 늦은 판정(스위치).
+//! - v1(`HARKROOM_DELEGATION_V2` 켜짐)이면 이어서 `sweepV2`: 자동 닫힘(idle·max_age) + 턴 끝 update 를 한 트랜잭션으로.
 //! - 신호(`inbox.updated`·`thread.reportWakes.changed`·대기 줄 `message.updated`)는 같은 트랜잭션의 outbox 로 — 커밋 뒤에만 나간다
 //!   ([`announce`]). TS 는 커밋 뒤에 직접 친다. 순서는 같다.
 //! - **스위치를 모르면 띄우지 않는다.** `HARKROOM_DELEGATION_V2` 가 없으면(`None`) v0/v1 을 고를 수 없으므로 `main.rs` 가 이 루프를
 //!   띄우지 않는다(TS 에 남는다 — `msg_post.rs` 의 위임 갈래와 같은 선택). 권한 표가 모자라도 띄우지 않는다.
 use super::{GateResult, Side, run_gated};
-use crate::core::turn_settle::{fold_wakes_for_delegation, notify_if_settled};
+use crate::core::turn_settle::fold_wakes_for_delegation;
 use crate::core::wake_preempt::{Preempted, announce};
 use sqlx::PgPool;
 use std::time::Duration;
@@ -24,10 +21,6 @@ use std::time::Duration;
 pub const DELEGATION_SWEEP_INTERVAL: Duration = Duration::from_secs(15);
 /// TS `DELEGATION_SWEEP_BATCH`.
 pub const DELEGATION_SWEEP_BATCH: i64 = 20;
-/// TS `DELEGATION_SILENCE_SEC`.
-pub const DELEGATION_SILENCE_SEC: i32 = 10 * 60;
-/// TS `DELEGATION_WAIT_MAX_SEC`.
-pub const DELEGATION_WAIT_MAX_SEC: i64 = 24 * 60 * 60;
 /// TS `DELEGATION_IDLE_SEC`.
 pub const DELEGATION_IDLE_SEC: i32 = 6 * 60 * 60;
 /// TS `DELEGATION_MAX_AGE_SEC`.
@@ -36,26 +29,18 @@ pub const DELEGATION_MAX_AGE_SEC: i32 = 24 * 60 * 60;
 pub const DELEGATION_UPDATE_QUIET_SEC: i32 = 60;
 /// TS `DELEGATION_UPDATE_LIMIT`.
 pub const DELEGATION_UPDATE_LIMIT: i32 = 40;
-/// TS `RELAY_HUB_TTL_SEC` — 사본 행을 살아 있는 것으로 칠 허브 박동 한도.
-const RELAY_HUB_TTL_SEC: i32 = crate::core::relay_live::RELAY_HUB_TTL_SEC as i32;
 
 /// 이 루프가 쓰는 권한 — homelab GRANT 와 같아야 한다. 없으면 `main.rs` 가 루프를 띄우지 않는다(TS 에 남는다).
 pub const DELEGATION_DEADLINE_PRIVILEGES: &[(&str, &str)] = &[
     ("team_delegation", "SELECT"),
-    ("team_delegation.deadline_at", "UPDATE"),
     ("team_delegation.notified_at", "UPDATE"),
     ("team_delegation_item", "SELECT"),
     ("team_delegation_item.outcome", "UPDATE"),
     ("team_delegation_item.closed_at", "UPDATE"),
     ("team_delegation_item.closed_reason", "UPDATE"),
-    ("team_delegation_item.stalled_notified_at", "UPDATE"),
     ("team_delegation_item.update_pending_message_id", "UPDATE"),
     ("team_delegation_item.update_pending_at", "UPDATE"),
     ("team_delegation_item.update_count", "UPDATE"),
-    ("agent_session_live", "SELECT"),
-    ("relay_hub", "SELECT"),
-    ("pr_watch", "SELECT"),
-    ("pr_watch_subscriber", "SELECT"),
     ("agent_wake", "SELECT"),
     ("agent_wake.canceled_at", "UPDATE"),
     ("agent_wake.canceled_by_message_id", "UPDATE"),
@@ -71,198 +56,10 @@ pub const DELEGATION_DEADLINE_PRIVILEGES: &[(&str, &str)] = &[
 pub const DELEGATION_DEADLINE_SEQUENCE_PRIVILEGES: &[(&str, &str)] =
     &[("event_outbox_id_seq", "USAGE")];
 
-/// 기한을 `now() + 침묵` 뒤로 민다(앞으로만).
-const PUSH_SQL: &str = "update team_delegation \
-    set deadline_at = greatest(deadline_at, now() + ($2::int * interval '1 second')) where id = $1::uuid";
-
 /// TS `MARK_SETTLED_QUIETLY_SQL`.
 const MARK_SETTLED_QUIETLY_SQL: &str = "update team_delegation d set notified_at = now() \
      where d.id = any($1::uuid[]) and d.notified_at is null \
        and not exists (select 1 from team_delegation_item i where i.delegation_id = d.id and i.outcome is null)";
-
-enum One {
-    Done,
-    None,
-}
-
-/// TS `expireOne` — 기한이 지난 위임 한 건. `skip` 은 이번 스윕에서 이미 본 위임.
-async fn expire_one(pool: &PgPool, v2: bool, skip: &mut Vec<String>) -> Result<One, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    let due: Option<(String, String, bool)> = sqlx::query_as(
-        "select id::text, thread_root_id::text, created_at > now() - make_interval(secs => $2) from team_delegation \
-          where notified_at is null and deadline_at < now() and not (id = any($1::uuid[])) \
-          order by deadline_at limit 1 for update skip locked",
-    )
-    .bind(&*skip)
-    .bind(DELEGATION_WAIT_MAX_SEC as i32)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some((id, root, young)) = due else {
-        tx.commit().await?;
-        return Ok(One::None);
-    };
-    skip.push(id.clone());
-
-    // ① 도는 턴 — 열린 팀원이 이 스레드에서 턴을 돌리고 있으면 민다.
-    let working: bool = sqlx::query_scalar(
-        "select exists (select 1 from team_delegation_item i \
-            join agent_session_live l on l.agent_account_id = i.delegate_account_id \
-            join relay_hub h on h.hub_epoch = l.hub_epoch \
-           where i.delegation_id = $1::uuid and i.outcome is null \
-             and h.seen_at > now() - make_interval(secs => $2) and l.thread_root_id = $3::uuid)",
-    )
-    .bind(&id)
-    .bind(RELAY_HUB_TTL_SEC)
-    .bind(&root)
-    .fetch_one(&mut *tx)
-    .await?;
-    if working {
-        sqlx::query(PUSH_SQL)
-            .bind(&id)
-            .bind(DELEGATION_SILENCE_SEC)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        return Ok(One::Done);
-    }
-
-    // ② v1: 열린 PR 감시(TS `OPEN_WATCH_FOR_DELEGATION_SQL`).
-    if v2 {
-        let watched: bool = sqlx::query_scalar(
-            "select exists (select 1 from pr_watch_subscriber s join pr_watch w on w.id = s.watch_id \
-              where s.delegation_id = $1::uuid and w.state = 'open' and w.expires_at > now())",
-        )
-        .bind(&id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if watched {
-            sqlx::query(PUSH_SQL)
-                .bind(&id)
-                .bind(DELEGATION_SILENCE_SEC)
-                .execute(&mut *tx)
-                .await?;
-            tx.commit().await?;
-            return Ok(One::Done);
-        }
-    }
-
-    // ③ 턴 사이에서 기다림(예약·열린 카드) — 만든 지 상한 안일 때만.
-    if young {
-        let (wake_at, open_ask): (Option<String>, bool) = sqlx::query_as(
-            "with delegate as ( \
-               select delegate_account_id as id from team_delegation_item where delegation_id = $1::uuid and outcome is null \
-             ) \
-             select (select max(w.wake_at) from agent_wake w join message m on m.id = w.message_id \
-                      where w.account_id in (select id from delegate) \
-                        and w.fired_at is null and w.canceled_at is null \
-                        and (coalesce(m.thread_root_id, m.id) = $2::uuid \
-                          or lower(m.meta->'wake'->'reportTo'->>'threadRootId') = $2::uuid::text))::text as wake_at, \
-                    exists (select 1 from message m \
-                             where m.author_id in (select id from delegate) \
-                               and m.thread_root_id = $2::uuid \
-                               and m.created_at >= (select created_at from team_delegation where id = $1::uuid) \
-                               and m.deleted_at is null and m.meta->>'kind' = 'ask' \
-                               and m.meta->'ask'->>'answeredWith' is null and m.meta->'ask'->>'closedAt' is null) as open_ask",
-        )
-        .bind(&id)
-        .bind(&root)
-        .fetch_one(&mut *tx)
-        .await?;
-        if wake_at.is_some() || open_ask {
-            sqlx::query(
-                "update team_delegation \
-                    set deadline_at = greatest(deadline_at, now() + ($2::int * interval '1 second'), \
-                                               coalesce($3::timestamptz, now()) + ($2::int * interval '1 second')) \
-                  where id = $1::uuid",
-            )
-            .bind(&id)
-            .bind(DELEGATION_SILENCE_SEC)
-            .bind(wake_at)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            return Ok(One::Done);
-        }
-    }
-
-    let mut out = Preempted::default();
-    if v2 {
-        // ④ v1: 침묵은 닫지 않는다 — 위임자에게 한 번 알리고 열어 둔다.
-        let marked = sqlx::query(
-            "update team_delegation_item set stalled_notified_at = now() \
-              where delegation_id = $1::uuid and outcome is null and stalled_notified_at is null",
-        )
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
-        if marked.rows_affected() > 0 {
-            let (lead, message): (String, String) = sqlx::query_as(
-                "select lead_account_id::text, message_id::text from team_delegation where id = $1::uuid",
-            )
-            .bind(&id)
-            .fetch_one(&mut *tx)
-            .await?;
-            let exists: bool =
-                sqlx::query_scalar(crate::core::delegation_recall::notice_exists_sql())
-                    .bind(&lead)
-                    .bind(&message)
-                    .fetch_one(&mut *tx)
-                    .await?;
-            if !exists {
-                sqlx::query(
-                    "insert into inbox (account_id, message_id, reason) values ($1::uuid, $2::uuid, 'delegation_update')",
-                )
-                .bind(&lead)
-                .bind(&message)
-                .execute(&mut *tx)
-                .await?;
-                crate::core::wake_write::along_one(&mut tx, &message, &lead).await;
-                out.woke.push(lead);
-            }
-        }
-        sqlx::query(
-            "update team_delegation set deadline_at = greatest(deadline_at, created_at + ($2::int * interval '1 second')) \
-              where id = $1::uuid",
-        )
-        .bind(&id)
-        .bind(DELEGATION_MAX_AGE_SEC)
-        .execute(&mut *tx)
-        .await?;
-    } else {
-        // ⑤ v0: 남은 미결을 무응답으로 닫는다(이미 닫힌 것은 그대로).
-        let timed_out = sqlx::query(
-            "update team_delegation_item set outcome = 'timeout', closed_at = now() \
-              where delegation_id = $1::uuid and outcome is null",
-        )
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        // A1 측정 — 위임 결말(무응답). 닫힌 의무 수를 `value` 로.
-        if timed_out > 0 {
-            crate::core::measure::record(crate::core::measure::Event {
-                kind: crate::core::measure::KIND_DELEGATION_OUTCOME,
-                ref_id: Some(id.clone()),
-                value: Some(timed_out as i64),
-                detail: Some(serde_json::json!({ "outcome": "timeout", "reason": null })),
-                ..Default::default()
-            });
-            // D1 그림자 — 무응답으로 닫힌 의무의 하위 작업. 이 tx 밖(다른 연결)에서 돈다. 기록만.
-            crate::core::work_shadow::delegation_closed(
-                std::slice::from_ref(&id),
-                None,
-                "timeout",
-                None,
-            );
-        }
-        if let Some(lead) = notify_if_settled(&mut tx, &id, &mut out).await? {
-            out.woke.push(lead);
-        }
-    }
-    announce(&mut tx, &out).await?;
-    tx.commit().await?;
-    Ok(One::Done)
-}
 
 /// TS `autoCloseDelegations` — 보고 뒤 idle, 만든 지 max_age 면 `closed`. 깨우지 않는다. 닫은 의무 수.
 pub async fn auto_close(conn: &mut sqlx::PgConnection) -> Result<u64, sqlx::Error> {
@@ -420,17 +217,8 @@ async fn sweep_v2(pool: &PgPool) -> Result<(), sqlx::Error> {
     tx.commit().await
 }
 
-/// TS `sweep` — 한 건의 실패는 기록만 하고 다음으로(행은 미결로 남아 다음 스윕이 다시 집는다).
+/// TS `sweep` — 기한이 지난 위임을 훑던 갈래(TS `expireOne`)는 없다(D3). 감시·맞춤·늦은 판정을 돌리고 v1 이면 `sweepV2`.
 pub async fn sweep(pool: &PgPool, v2: bool) -> Result<(), sqlx::Error> {
-    let mut skip = Vec::new();
-    for _ in 0..DELEGATION_SWEEP_BATCH {
-        match expire_one(pool, v2, &mut skip).await {
-            Ok(One::None) => break,
-            Ok(One::Done) => {}
-            // 값·id 를 남기지 않는다 — 종류만.
-            Err(e) => eprintln!("loop delegation.deadline: one failed: {e}"),
-        }
-    }
     // DB 못 잡힌 위임 감시 — 다시 부르기 스위치가 꺼져 있으면 아무것도 하지 않는다. 실패는 그 안에서 삼킨다.
     crate::core::delegation_recall::sweep_unjudged().await;
     // FX2a — 닫힘 훅을 놓친 하위 작업을 다시 맞춘다(60초에 한 번, 작업 그림자가 꺼져 있으면 아무것도 하지 않는다). 실패는 그 안에서 삼킨다.

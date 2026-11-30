@@ -114,15 +114,15 @@ async fn deadline_closed_pieces_wake_the_parent_once() {
     assert_eq!(ids.len(), 2);
     let before = done_wakes(&pool, &me.id).await;
 
-    // 첫 조각만 기한이 지났다 — 닫히지만 형제가 열려 있어 깨우지 않는다.
+    // 첫 조각만 최대 수명을 넘겼다 — 자동으로 닫히지만 형제가 열려 있어 깨우지 않는다(옛 침묵 기한은 없다, D3).
     let expire =
-        "update team_delegation set deadline_at = now() - interval '1 second' where id = $1::uuid";
+        "update team_delegation set created_at = now() - interval '25 hours' where id = $1::uuid";
     sqlx::query(expire)
         .bind(&ids[0].0)
         .execute(&pool)
         .await
         .unwrap();
-    harkroom_server::loops::delegation_deadline::sweep(&pool, false)
+    harkroom_server::loops::delegation_deadline::sweep(&pool, true)
         .await
         .unwrap();
     let first: Option<String> = sqlx::query_scalar(
@@ -132,20 +132,20 @@ async fn deadline_closed_pieces_wake_the_parent_once() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(first.as_deref(), Some("timeout"));
+    assert_eq!(first.as_deref(), Some("closed"));
     assert_eq!(
         done_wakes(&pool, &me.id).await,
         before,
         "형제가 열려 있으면 깨우지 않는다"
     );
 
-    // 마지막 조각도 기한으로 닫힌다 — 이때 한 번 깨우고, 그 위임 글에 두 조각의 표가 실린다.
+    // 마지막 조각도 최대 수명으로 닫힌다 — 이때 한 번 깨우고, 그 위임 글에 두 조각의 표가 실린다.
     sqlx::query(expire)
         .bind(&ids[1].0)
         .execute(&pool)
         .await
         .unwrap();
-    harkroom_server::loops::delegation_deadline::sweep(&pool, false)
+    harkroom_server::loops::delegation_deadline::sweep(&pool, true)
         .await
         .unwrap();
     assert_eq!(
@@ -169,7 +169,7 @@ async fn deadline_closed_pieces_wake_the_parent_once() {
     assert!(body.contains("기한"), "{body}");
 
     // 다시 쓸어도 더 깨우지 않는다.
-    harkroom_server::loops::delegation_deadline::sweep(&pool, false)
+    harkroom_server::loops::delegation_deadline::sweep(&pool, true)
         .await
         .unwrap();
     assert_eq!(done_wakes(&pool, &me.id).await, before + 1);

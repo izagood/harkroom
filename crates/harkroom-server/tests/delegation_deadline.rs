@@ -74,7 +74,7 @@ async fn due(admin: &PgPool, ch: &str, lead: &str, member: &str) -> (String, Str
     (root, d, msg)
 }
 
-/// (결말, 멈춤 알림 찍힘, 위임 알림 찍힘, 기한이 미래인가).
+/// (결말, 옛 멈춤 알림 찍힘, 위임 알림 찍힘, 기한이 미래인가).
 async fn state(admin: &PgPool, d: &str) -> (Option<String>, bool, bool, bool) {
     sqlx::query_as(
         "select i.outcome, i.stalled_notified_at is not null, t.notified_at is not null, t.deadline_at > now() \
@@ -95,31 +95,6 @@ async fn inbox(admin: &PgPool, who: &str, msg: &str) -> Vec<String> {
     .fetch_all(admin)
     .await
     .unwrap()
-}
-
-async fn hub(admin: &PgPool, age: &str) -> String {
-    sqlx::query_scalar(
-        "insert into relay_hub(hub_epoch, impl, seen_at) values (gen_random_uuid(), 'ts', now() - $1::interval) returning hub_epoch::text",
-    )
-    .bind(age)
-    .fetch_one(admin)
-    .await
-    .unwrap()
-}
-
-async fn live(admin: &PgPool, sid: &str, agent: &str, ch: &str, root: &str, hub: &str) {
-    sqlx::query(
-        "insert into agent_session_live(session_id, agent_account_id, channel_id, thread_root_id, harness, hub_epoch) \
-         values ($1, $2::uuid, $3::uuid, $4::uuid, 'claude', $5::uuid)",
-    )
-    .bind(sid)
-    .bind(agent)
-    .bind(ch)
-    .bind(root)
-    .bind(hub)
-    .execute(admin)
-    .await
-    .unwrap();
 }
 
 async fn events_since(admin: &PgPool, after: i64) -> Vec<Value> {
@@ -174,116 +149,18 @@ async fn delegation_deadline_like_ts() {
     .await
     .unwrap();
 
-    // ── v0 ──
-    // 닫힘: 아무도 안 돎 → timeout + 위임자 delegation_done + inbox.updated.
-    let (_, closed, closed_msg) = due(&admin, &ch, &lead, &bob).await;
-    // 도는 턴: 살아 있는 허브 + 같은 스레드의 사본 → 민다.
-    let (busy_root, busy, _) = due(&admin, &ch, &lead, &carol).await;
-    let fresh = hub(&admin, "0 seconds").await;
-    live(&admin, "s-busy", &carol, &ch, &busy_root, &fresh).await;
-    // 죽은 허브(TTL 90초 넘김)의 사본은 세지 않는다 → 닫힘.
-    let (stale_root, stale, _) = due(&admin, &ch, &lead, &dave).await;
-    let old = hub(&admin, "10 minutes").await;
-    live(&admin, "s-stale", &dave, &ch, &stale_root, &old).await;
-    // 다른 스레드에서 도는 턴은 세지 않는다 → 닫힘.
-    let (_, elsewhere, _) = due(&admin, &ch, &lead, &carol).await;
-    // 예약을 둔 팀원(만든 지 24시간 안) → 민다.
-    let (wait_root, waiting, _) = due(&admin, &ch, &lead, &bob).await;
-    let wm = message(
-        &admin,
-        &ch,
-        &bob,
-        Some(&wait_root),
-        "wake",
-        json!({ "wake": {} }),
-    )
-    .await;
-    sqlx::query(
-        "insert into agent_wake(account_id, channel_id, message_id, wake_at) values ($1::uuid, $2::uuid, $3::uuid, now() + interval '30 minutes')",
-    )
-    .bind(&bob)
-    .bind(&ch)
-    .bind(&wm)
-    .execute(&admin)
-    .await
-    .unwrap();
-
+    // ── 옛 침묵 기한은 없다(D3) ──
+    // 기한이 지났고 아무도 안 돈다 — v0 도 v1 도 닫지 않고, 밀지 않고, 위임자에게 알리지 않는다.
+    let (_, silent, silent_msg) = due(&admin, &ch, &lead, &bob).await;
     let before = outbox_max(&admin).await;
     sweep(&w, false).await.unwrap();
-    assert_eq!(
-        state(&admin, &closed).await,
-        (Some("timeout".into()), false, true, false)
-    );
-    assert_eq!(
-        inbox(&admin, &lead, &closed_msg).await,
-        vec!["delegation_done".to_string()]
-    );
-    assert_eq!(state(&admin, &busy).await, (None, false, false, true));
-    assert_eq!(state(&admin, &stale).await.0.as_deref(), Some("timeout"));
-    assert_eq!(
-        state(&admin, &elsewhere).await.0.as_deref(),
-        Some("timeout")
-    );
-    assert_eq!(state(&admin, &waiting).await, (None, false, false, true));
-    // 예약 시각 + 침묵(10분)까지 민다.
-    let past_wake: bool = sqlx::query_scalar(
-        "select deadline_at >= now() + interval '39 minutes' from team_delegation where id = $1::uuid",
-    )
-    .bind(&waiting)
-    .fetch_one(&admin)
-    .await
-    .unwrap();
-    assert!(past_wake);
-    let ev = events_since(&admin, before).await;
-    assert!(woke(&ev, &lead) >= 1, "{ev:?}");
-    // 위임 글 meta 의 열린 목록이 비었다.
-    let open: Value =
-        sqlx::query_scalar("select meta->'delegation'->'open' from message where id = $1::uuid")
-            .bind(&closed_msg)
-            .fetch_one(&admin)
-            .await
-            .unwrap();
-    assert_eq!(open, json!([]));
-
-    // 두 번째 스윕은 이미 알린 위임을 건드리지 않는다(위임자 inbox 도 하나).
-    sweep(&w, false).await.unwrap();
-    assert_eq!(inbox(&admin, &lead, &closed_msg).await.len(), 1);
+    assert_eq!(state(&admin, &silent).await, (None, false, false, false));
+    assert!(inbox(&admin, &lead, &silent_msg).await.is_empty());
+    assert_eq!(woke(&events_since(&admin, before).await, &lead), 0);
 
     // ── v2 ──
-    // 멈춤 알림: 닫지 않고 위임자에게 delegation_update 하나 → 기한을 최대 수명까지.
-    let (_, stalled, stalled_msg) = due(&admin, &ch, &lead, &bob).await;
-    // 열린 PR 감시 → 민다(알림 없음).
-    let (pr_root, watched, _) = due(&admin, &ch, &lead, &dave).await;
-    let watch: String = sqlx::query_scalar(
-        "insert into pr_watch(repo, number, head, until, expires_at) \
-         values ('example/repo', 7, repeat('a', 40), 'checks', now() + interval '1 hour') returning id::text",
-    )
-    .fetch_one(&admin)
-    .await
-    .unwrap();
-    sqlx::query(
-        "insert into pr_watch_subscriber(watch_id, account_id, channel_id, thread_root_id, delegation_id) \
-         values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid)",
-    )
-    .bind(&watch)
-    .bind(&dave)
-    .bind(&ch)
-    .bind(&pr_root)
-    .bind(&watched)
-    .execute(&admin)
-    .await
-    .unwrap();
-    // 팀원이 위임 뒤 그 스레드에 연 카드 → 민다.
-    let (ask_root, asking, _) = due(&admin, &ch, &lead, &carol).await;
-    message(
-        &admin,
-        &ch,
-        &carol,
-        Some(&ask_root),
-        "user",
-        json!({ "kind": "ask", "ask": { "question": "q" } }),
-    )
-    .await;
+    // 기한이 지난 위임 하나 더 — 자동 닫힘·update 가 도는 스윕에서도 그대로 열려 있다.
+    let (_, stalled, stalled_msg) = due(&admin, &ch, &lead, &carol).await;
     // 자동 닫힘(idle): 결과가 온 뒤 7시간 조용 → closed/idle, 위임은 조용히 알린 것으로.
     let (_, idle, idle_msg) = due(&admin, &ch, &lead, &bob).await;
     sqlx::query(
@@ -334,21 +211,10 @@ async fn delegation_deadline_like_ts() {
 
     let before = outbox_max(&admin).await;
     sweep(&w, true).await.unwrap();
-    assert_eq!(state(&admin, &stalled).await, (None, true, false, true));
-    let max_age: bool = sqlx::query_scalar(
-        "select deadline_at >= created_at + interval '24 hours' from team_delegation where id = $1::uuid",
-    )
-    .bind(&stalled)
-    .fetch_one(&admin)
-    .await
-    .unwrap();
-    assert!(max_age);
-    assert_eq!(
-        inbox(&admin, &lead, &stalled_msg).await,
-        vec!["delegation_update".to_string()]
-    );
-    assert_eq!(state(&admin, &watched).await, (None, false, false, true));
-    assert_eq!(state(&admin, &asking).await, (None, false, false, true));
+    for (d, msg) in [(&silent, &silent_msg), (&stalled, &stalled_msg)] {
+        assert_eq!(state(&admin, d).await, (None, false, false, false));
+        assert!(inbox(&admin, &lead, msg).await.is_empty());
+    }
     assert_eq!(
         state(&admin, &idle).await,
         (Some("closed".into()), false, true, true)
@@ -394,7 +260,7 @@ async fn delegation_deadline_like_ts() {
             .fetch_one(&admin)
             .await
             .unwrap();
-    assert_eq!(still_open, json!([bob]));
+    assert_eq!(still_open, json!([carol]));
     assert_eq!(
         inbox(&admin, &lead, &up_msg).await,
         vec!["delegation_update".to_string()]
@@ -408,15 +274,10 @@ async fn delegation_deadline_like_ts() {
     .unwrap();
     assert_eq!((pending, count), (None, 1));
     let ev = events_since(&admin, before).await;
-    // 멈춤 알림 한 번 + update 한 번 — sweepV2 는 한 위임자를 한 번만 친다.
-    assert!(woke(&ev, &lead) >= 1, "{ev:?}");
-
-    // 두 번째 스윕: 멈춤 알림은 한 번만(기한이 미래라 집히지도 않는다).
-    sweep(&w, true).await.unwrap();
-    assert_eq!(inbox(&admin, &lead, &stalled_msg).await.len(), 1);
+    // update 한 번 — 옛 멈춤 알림은 없다.
+    assert_eq!(woke(&ev, &lead), 1, "{ev:?}");
 
     // C5 조건 — 문지기 풀과 sweep 풀이 각각 연결 하나뿐이어도 돈다.
-    let (_, last, _) = due(&admin, &ch, &lead, &bob).await;
     let one = || {
         sqlx::postgres::PgPoolOptions::new()
             .max_connections(1)
@@ -425,9 +286,9 @@ async fn delegation_deadline_like_ts() {
     };
     let (gate1, work1) = (one().await.unwrap(), one().await.unwrap());
     let r = run_gated(&gate1, "delegation.deadline", Side::Rust, || {
-        sweep(&work1, false)
+        sweep(&work1, true)
     })
     .await;
     assert!(matches!(r, GateResult::Ran), "{r:?}");
-    assert_eq!(state(&admin, &last).await.0.as_deref(), Some("timeout"));
+    assert_eq!(state(&admin, &silent).await.0, None);
 }

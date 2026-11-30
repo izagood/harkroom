@@ -106,8 +106,8 @@ PERMISSION_EXPIRE_GRANTS=(
   'usage on sequence event_outbox_id_seq'
 )
 DELEGATION_DEADLINE_GRANTS=(
-  'update (deadline_at, notified_at) on team_delegation'
-  'update (outcome, closed_at, closed_reason, stalled_notified_at, update_pending_message_id, update_pending_at, update_count) on team_delegation_item'
+  'update (notified_at) on team_delegation'
+  'update (outcome, closed_at, closed_reason, update_pending_message_id, update_pending_at, update_count) on team_delegation_item'
   'update (canceled_at, canceled_by_message_id) on agent_wake'
   'update (meta) on message'
   'insert, delete on inbox'

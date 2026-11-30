@@ -48,45 +48,6 @@ fn report_since_counts_only_own_report_of_this_turn() {
 }
 
 #[test]
-fn delegation_open_until_report_failure_ask_or_wake() {
-    assert!(delegation_left_open(&[reply(11)], "me", 10, Some("t1")));
-    for k in ["report", "failure", "ask"] {
-        let m = msg(12, "me", "user", json!({ "turnId": "t1", "kind": k }));
-        assert!(
-            !delegation_left_open(&[reply(11), m], "me", 10, Some("t1")),
-            "{k}"
-        );
-    }
-    assert!(!delegation_left_open(
-        &[reply(11), wake(12)],
-        "me",
-        10,
-        Some("t1")
-    ));
-    // 다른 턴의 끝 보고는 이 턴의 위임을 닫지 않는다.
-    let other = msg(
-        12,
-        "me",
-        "user",
-        json!({ "turnId": "t2", "kind": "report" }),
-    );
-    assert!(delegation_left_open(
-        &[reply(11), other],
-        "me",
-        10,
-        Some("t1")
-    ));
-    // 턴 시작 전 보고도 세지 않는다.
-    let old = msg(9, "me", "user", json!({ "turnId": "t1", "kind": "report" }));
-    assert!(delegation_left_open(
-        &[old, reply(11)],
-        "me",
-        10,
-        Some("t1")
-    ));
-}
-
-#[test]
 fn watch_missed_notice_carries_reason_only_when_given() {
     assert_eq!(
         watch_missed_notice("CI 확인", "", &[]),
@@ -182,19 +143,17 @@ fn watch_missed_unless_rewake_or_report() {
     assert!(!plan(&[reply(11)], None, not_watch).watch_missed);
 }
 
+/// D3 — 넘겨받은 일을 끝 보고 없이 끝낸 턴에 러너는 실패 줄을 남기지 않는다(글을 냈든 말없이 끝났든). 서버의 목적 루프가 맡는다.
 #[test]
-fn delegation_report_missed_only_with_posts_left_open() {
+fn delegated_turn_without_report_leaves_no_runner_failure() {
     let t = SuccessTarget {
         delegated_by: true,
         ..Default::default()
     };
-    assert!(plan(&[reply(11)], None, t).delegation_report_missed);
-    assert!(!plan(&[report(11)], None, t).delegation_report_missed);
-    // 말 없이 끝난 턴은 침묵 경로가 이미 실패로 닫는다 — 여기서 두 번 남기지 않는다.
-    let silent = plan(&[], None, t);
-    assert_eq!(silent.silent, SilentPath::SilentTurn);
-    assert!(!silent.delegation_report_missed);
-    assert!(!plan(&[reply(11)], None, SuccessTarget::default()).delegation_report_missed);
+    let posted = plan(&[reply(11)], None, t);
+    assert_eq!(posted.silent, SilentPath::Nothing);
+    assert!(!posted.watch_missed && !posted.check_report_promise);
+    assert_eq!(plan(&[], None, t).silent, SilentPath::SilentTurn);
 }
 
 /// #2008 security 낮음: 감시 끊김 줄의 사유는 가리고, 사유의 `@x` 는 멘션 꼴이 아니다(전각 ＠).
@@ -211,25 +170,4 @@ fn watch_missed_reason_is_masked_and_mentions_defused() {
     assert!(n.contains("＠task_manager"), "{n}");
     assert!(!n.contains(pat) && !n.contains(&secret), "{n}");
     assert_eq!(n.lines().count(), 2, "사유는 한 줄로");
-}
-
-/// DC — 서버가 다시 부르면 끝 보고 누락 실패 줄만 빠진다. 감시 끊김·침묵 갈래는 그대로다.
-#[test]
-fn server_recall_drops_only_the_report_missed_line() {
-    let t = SuccessTarget {
-        delegated_by: true,
-        ..SuccessTarget::default()
-    };
-    let p = plan(&[reply(11)], None, t);
-    assert!(p.delegation_report_missed);
-    assert_eq!(p.without_report_missed_if(false), p);
-    let dropped = p.without_report_missed_if(true);
-    assert!(!dropped.delegation_report_missed);
-    assert_eq!(
-        AfterTurnPlan {
-            delegation_report_missed: true,
-            ..dropped
-        },
-        p
-    );
 }

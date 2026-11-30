@@ -157,7 +157,12 @@ fn handed_section_team_and_solo() {
         out[2],
         "**최종 답은 넘긴 쪽이 쓴다.** 네 발화는 @lead 에게 오는 **보고**다 —"
     );
-    assert!(out.contains(&"기한은 2026-01-01T00:10:00Z 까지다. 그때까지 아무 신호도 없으면 이 일은 **무응답**으로 닫히고".to_string()));
+    // D3 — 옛 침묵 기한은 없다. 기한 시각도 「무응답으로 닫힌다」는 말도 싣지 않는다.
+    assert!(out.contains(&"보고 없이 턴을 끝내면 이 일은 열린 채 남고 서버가 너를 다시 부른다 — 되풀이해도 결말이 없으면 멈추고".to_string()));
+    assert!(
+        !out.iter()
+            .any(|l| l.contains("2026-01-01") || l.contains("무응답"))
+    );
     assert_eq!(out.len(), 16);
     let out = handed_section(&json!({"leadHandle": "lead", "teamName": null, "deadlineAt": "x"}));
     assert_eq!(out[0], "(넘겨받은 일 — @lead 가 너에게 넘겼다)");

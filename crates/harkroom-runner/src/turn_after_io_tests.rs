@@ -69,7 +69,6 @@ fn plan(silent: SilentPath) -> AfterTurnPlan {
         post_count: 0,
         check_report_promise: false,
         watch_missed: false,
-        delegation_report_missed: false,
     }
 }
 
