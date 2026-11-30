@@ -14,7 +14,7 @@ import 'a2ui_check.dart';
 enum CardHost { message, planBoard }
 
 /// 권한 카드 승인 선택지 id(shared `PERMISSION_CARD_OPTION`) — 주 승인부터. 카드 meta 에 있는 첫 것을 쓴다.
-const _approveOptionIds = ['approve_mandate', 'approve_new_mandate', 'approve_turn', 'approve'];
+const _approveOptionIds = ['approve_mandate', 'approve_new_mandate', 'approve']; // 데스크톱 CardUi.permissionOptionFor 와 같은 순서. [이번 턴만](approve_turn)은 grant 낱말로 나타낼 수 없어 고르지 않는다.
 const _denyOptionId = 'deny';
 
 class CardPressRouter {
