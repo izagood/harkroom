@@ -350,6 +350,12 @@ pub const MOVED_WRITE: &[Moved] = &[
         path: "/messages/{id}/report",
         route: || axum::routing::post(crate::writes_moderation::report_message),
     },
+    // R5 그림 버튼 누름(`core/ui_action.rs`) — 사람 세션만. 상한은 Rust 프로세스 리미터가 센다(이 줄은 Rust 만 받는다).
+    Moved {
+        key: "POST /messages/{id}/ui-action",
+        path: "/messages/{id}/ui-action",
+        route: || axum::routing::post(crate::core::ui_action::press),
+    },
     Moved {
         key: "POST /admin/reports/{id}/resolve",
         path: "/admin/reports/{id}/resolve",

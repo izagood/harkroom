@@ -632,6 +632,12 @@ async fn checks_body(
         let (code, d) = denied("bad_path");
         return Ok(Some(deny(pool, agent, &target, d, code).await));
     }
+    // 그림 버튼 누름으로 깬 턴(R5, principalVia = ui_action)은 바깥 API 에 쓰지 못한다(security 조건 2′, Q2 v1). 읽기(GET)는 그대로다.
+    // 카드로 풀지 않는다 — 누름은 라벨의 뜻 밖 권한이 아니다.
+    if method != "GET" && lease.cause_ui_action {
+        let (code, d) = denied("ui_action_not_authority");
+        return Ok(Some(deny(pool, agent, &target, d, code).await));
+    }
     // 실제로 보낼 경로(TS `wirePath`). http(s) 가 아닌 바탕은 TS 가 짓는다.
     let Some(wire) = wire_path(&c.3, path) else {
         return Ok(None);

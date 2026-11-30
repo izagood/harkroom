@@ -42,6 +42,9 @@ pub struct LeaseRow {
     pub ask_answered_by: Option<String>,
     pub ask_answerer_kind: Option<String>,
     pub ask_answerer_owns_agent: Option<bool>,
+    /// 이 턴의 원인이 그림 버튼 누름 줄(R5)이다 — principal 이 생긴 길(`principalVia = 'ui_action'`). 서버가 만든 줄의 meta 에서
+    /// 읽으므로 에이전트가 꾸밀 수 없다. 머지·권한·비밀 쓰기는 이것이 참이면 `ui_action_not_authority` 로 거절한다(조건 2′, Q2 v1).
+    pub cause_ui_action: bool,
 }
 
 impl LeaseRow {
@@ -83,7 +86,7 @@ fn read_lease_sql() -> &'static str {
             "select t.id::text, t.\"agentId\"::text, t.\"operatorId\"::text, t.\"channelId\"::text, \
              t.\"threadRootId\"::text, t.expired, t.ended, t.\"causeMessageId\"::text, t.\"mandateId\"::text, \
              t.\"causeKind\", t.\"causeAskAuthorId\"::text, t.\"askAnsweredBy\", t.\"askAnswererKind\", \
-             t.\"askAnswererOwnsAgent\" from ({}) t",
+             t.\"askAnswererOwnsAgent\", t.\"causeUiAction\" from ({}) t",
             crate::core::channels::frag("grant_read_lease")
         )
     })
@@ -121,19 +124,26 @@ pub async fn read_lease(
         ask_answered_by: r.try_get(11)?,
         ask_answerer_kind: r.try_get(12)?,
         ask_answerer_owns_agent: r.try_get(13)?,
+        cause_ui_action: r.try_get(14)?,
     }))
 }
 
 /// TS `readCreateLease` — `$3` 은 TS 가 넘기는 `now`(밀리초 ISO).
+///
+/// 그림 버튼 누름 줄(R5, `meta.uiAction`)은 글쓴이가 사람이어도 `cause_kind` 가 `ui_action` 이다 — 비밀 만들기의 `cause_by_owner`
+/// 가 그 줄로 참이 되지 않는다(security 조건 11). 쌍둥이 문장 골든 `grant_read_lease` 와 같은 꼴이다. 일괄 `m.kind = 'user'` 로
+/// 거르지 않는다(계획판 자동 진행 줄은 그대로 — 옛 판정 길이 살아 있는 동안만, 걷는 단계에서 같이 지움).
 const READ_CREATE_LEASE_SQL: &str = "select l.id::text, l.agent_id::text, l.operator_id::text, l.channel_id::text, \
             l.thread_root_id::text, l.cause_message_id::text, \
             l.expires_at <= $3::timestamptz as expired, l.ended_at is not null as ended, \
             c.owner_account_id::text as owner_id, \
             coalesce(o.deleted_at is not null or o.disabled_at is not null, true) as owner_inactive, \
-            m.author_id::text as cause_author_id, a.kind as cause_kind, \
+            m.author_id::text as cause_author_id, \
+            case when m.meta ? 'uiAction' then 'ui_action' else a.kind end as cause_kind, \
             case when m.meta ? 'ask' and m.meta->'ask'->>'mirrorOf' is null and m.meta->'ask'->>'answeredVia' is null \
                  then m.author_id::text end as cause_ask_author_id, \
-            m.meta->'ask'->>'answeredBy' as ask_answered_by, ans.kind as ask_answerer_kind \
+            m.meta->'ask'->>'answeredBy' as ask_answered_by, ans.kind as ask_answerer_kind, \
+            coalesce(m.meta ? 'uiAction', false) as cause_ui_action \
        from secret_turn_lease l \
        left join agent_config c on c.account_id = l.agent_id \
        left join account o on o.id = c.owner_account_id \
@@ -160,6 +170,8 @@ pub struct CreateLease {
     pub cause_ask_author_id: Option<String>,
     pub ask_answered_by: Option<String>,
     pub ask_answerer_kind: Option<String>,
+    /// 원인이 그림 버튼 누름 줄(R5)이다 — [`LeaseRow::cause_ui_action`] 과 같다.
+    pub cause_ui_action: bool,
 }
 
 impl CreateLease {
@@ -208,6 +220,7 @@ pub async fn read_create_lease(
         cause_ask_author_id: r.try_get(12)?,
         ask_answered_by: r.try_get(13)?,
         ask_answerer_kind: r.try_get(14)?,
+        cause_ui_action: r.try_get(15)?,
     }))
 }
 
