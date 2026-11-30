@@ -12,8 +12,8 @@ use std::collections::{HashMap, HashSet};
 
 /// TS `PLAN_LIMITS`. 그룹·단계 **수**의 상한은 넉넉하다 — 끝난 일을 합쳐 줄이지 않고 한 일마다 단계 하나로 남길 수 있게 하되,
 /// 계획 한 장(통째로 다시 쓰고 통째로 읽는 문서)이 끝없이 커지지는 않게 묶는다.
-/// 문서 전체 바이트 상한은 따로 두지 않는다(마이그레이션 209) — 아래 개수 × 칸 길이가 크기의 위쪽 끝이다. 링크·id 는 입력 꼴
-/// (`mcp::plan_input`)이 길이를 묶는다. 칸을 더할 때는 그 칸의 길이 상한을 같이 둬야 이 성질이 남는다.
+/// 문서 전체 크기는 [`limits::DOC_BYTES`] 하나로 묶는다 — DB 제약(158, 64KiB)은 209 가 내렸고 상한은 여기 한 곳에만 둔다.
+/// 계획을 통째로 읽는 길(메시지 목록이 한 쪽에 걸린 모든 루트의 문서를 읽는다)이 있어 「없음」으로 두지 않는다.
 pub mod limits {
     pub const GROUPS: usize = 200;
     pub const STEPS: usize = 1000;
@@ -24,6 +24,8 @@ pub mod limits {
     pub const NEXT: usize = 300;
     pub const BLOCKED: usize = 300;
     pub const BLOCKED_REASON: usize = 300;
+    /// 직렬화한 문서(`Value::to_string`, 공백 없는 JSON)의 바이트 상한. 칸을 가득 채운 단계 1,000개(약 480KB)의 두 배 남짓이다.
+    pub const DOC_BYTES: usize = 1024 * 1024;
 }
 
 /// `validatePlan`·`applyPlanItem` 의 거절. 변형과 칸은 TS `PlanValidationError`·`PlanItemError` 와 같다.
@@ -295,7 +297,12 @@ pub fn validate_plan(doc: &Value) -> Result<(), PlanError> {
     if steps.len() > L::STEPS {
         return lim("steps", L::STEPS, None);
     }
-    validate_plan_uncounted(doc)
+    validate_plan_uncounted(doc)?;
+    // 칸 검사를 지난 뒤에 잰다 — 칸 하나가 넘친 판은 그 칸 이름으로 거절돼야 고칠 곳을 안다.
+    if doc.to_string().len() > L::DOC_BYTES {
+        return lim("size", L::DOC_BYTES, None);
+    }
+    Ok(())
 }
 
 /// [`validate_plan`] 에서 그룹·단계 **수** 검사만 뺀 나머지. 수 상한과 따로, 노드가 아무리 많아도 호출 스택을 깊이만큼 쓰지 않고

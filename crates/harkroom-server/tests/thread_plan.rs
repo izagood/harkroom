@@ -297,7 +297,7 @@ async fn plan_row(admin: &PgPool, root: &str) -> (i64, i64, Value) {
     (rev, bytes, serde_json::from_str(&doc).unwrap())
 }
 
-/// 마이그레이션 209 — 문서 전체 크기 상한이 없다. 64KiB 를 넘는 계획판에 `thread.plan.item` 으로 단계 추가·링크 추가·제목 늘리기가
+/// 마이그레이션 209 — DB 의 64KiB 제약이 없다(전체 상한은 서비스 검증의 1MiB). 64KiB 를 넘는 계획판에 `thread.plan.item` 으로 단계 추가·링크 추가·제목 늘리기가
 /// 되고(앞에서는 DB 제약 위반이 `internal` 로 나왔다), 개수 상한(단계 1,000)은 그대로 `limit_exceeded` 로 막는다.
 #[tokio::test]
 async fn item_writes_pass_on_a_plan_larger_than_64k() {
@@ -441,4 +441,37 @@ async fn item_writes_pass_on_a_plan_larger_than_64k() {
         "1,001번째 단계: {out}"
     );
     assert_eq!(plan_row(&admin, &root).await.0, rev3 + 1);
+
+    // ⑥ 문서 전체 상한(1MiB)은 서비스 검증이 이름 있는 코드로 막는다 — DB 오류(`internal`)가 아니다.
+    let mut huge = big_plan(&fx.manager, 1000);
+    for s in huge["steps"].as_array_mut().unwrap() {
+        s["state"] = json!("blocked");
+        s["blockedReason"] = json!("막".repeat(300));
+    }
+    assert!(huge.to_string().len() > 1024 * 1024);
+    sqlx::query("update thread_plan set doc = $2::jsonb where root_id = $1::uuid")
+        .bind(&root)
+        .bind(huge.to_string())
+        .execute(&admin)
+        .await
+        .unwrap();
+    let rev4 = plan_row(&admin, &root).await.0;
+    let out = answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "type": "step", "id": "s1", "title": "다".repeat(120) }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    assert!(
+        out.contains("limit_exceeded") && out.contains("size") && !out.contains("internal"),
+        "1MiB 넘는 판: {out}"
+    );
+    assert_eq!(
+        plan_row(&admin, &root).await.0,
+        rev4,
+        "상한을 넘긴 판이 저장됐다"
+    );
 }
