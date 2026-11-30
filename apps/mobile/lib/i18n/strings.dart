@@ -850,6 +850,11 @@ abstract class Strings {
   String planStallWakeMore(int n);
   String get planStallWakeTail;
 
+  /// 메시지 `ui` 그림 — 그릴 수 없을 때의 점선 한 줄, 표의 접기·빈 표.
+  String get a2uiRejected;
+  String a2uiMoreRows(int n);
+  String get a2uiNoRows;
+
   /// DM 을 열지 못했을 때.
   String get newMessageDmFailed;
 

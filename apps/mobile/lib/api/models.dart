@@ -321,6 +321,7 @@ class MessageRow {
     this.status,
     this.planProgress,
     this.planProgressKnown = false,
+    this.ui,
   });
 
   final String id;
@@ -343,6 +344,10 @@ class MessageRow {
   final DateTime? editedAt;
   final List<ReactionRow> reactions;
   final List<AttachmentRow> attachments;
+
+  /// 메시지 `ui` — A2UI v1.0 그림(harkroom 카탈로그 v1). 없으면 `null`. **해석하지 않고 들고만 있는다** —
+  /// 그리기 직전에 `lib/a2ui/a2ui_check.dart` 가 다시 본다.
+  final List<Object?>? ui;
 
   /// **스레드 루트에만 있다.** 답글이면 `null` — "답글이 0개"가 아니라 "이 질문의 대상이
   /// 아니다"다. 둘을 0 으로 뭉치면 모든 답글이 스레드 진입점을 갖게 된다.
@@ -394,6 +399,7 @@ class MessageRow {
         status: status,
         planProgress: planProgress,
         planProgressKnown: planProgressKnown,
+        ui: ui,
       );
 
   /// 스레드 상태를 바꾼 사본(`thread.status` 이벤트).
@@ -417,6 +423,7 @@ class MessageRow {
         status: next,
         planProgress: planProgress,
         planProgressKnown: planProgressKnown,
+        ui: ui,
       );
 
   /// 계획판 진행률을 갈아 끼운 사본(`thread.plan.changed`·앞 값 지키기).
@@ -440,6 +447,7 @@ class MessageRow {
         status: status,
         planProgress: next,
         planProgressKnown: known,
+        ui: ui,
       );
 
   bool get isThreadRoot => threadRootId == null;
@@ -490,6 +498,7 @@ class MessageRow {
       status: status,
       planProgress: planProgress,
       planProgressKnown: planProgressKnown,
+      ui: ui,
     );
   }
 
@@ -528,6 +537,7 @@ class MessageRow {
         status: ThreadStatusMark.fromJson(j['statusReaction']),
         planProgress: PlanProgressMark.fromJson(j['planProgress']),
         planProgressKnown: j.containsKey('planProgress'),
+        ui: j['ui'] is List ? List<Object?>.unmodifiable(j['ui']! as List) : null,
       );
 }
 
