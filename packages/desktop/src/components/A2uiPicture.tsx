@@ -1,8 +1,16 @@
-import { Component, useState, type ReactNode } from 'react';
+import { Component, Fragment, useMemo, useState, type ReactNode } from 'react';
+import { z } from 'zod';
+import { Catalog, MessageProcessor, type SurfaceModel } from '@a2ui/web_core';
+import {
+  A2uiSurface,
+  createComponentImplementation,
+  type ReactCatalogComponent,
+} from '@a2ui/react';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import catalogSchema from '@harkroom/shared/a2ui/catalog.schema.json';
 import {
   A2UI_ROOT_ID,
+  HARKROOM_A2UI_CATALOG_ID,
   checkUiSize,
   checkUiStructure,
   type A2uiComponent,
@@ -18,10 +26,11 @@ import { useT } from '../i18n/useT';
  * 빨간색도 보이지 않는다. 글은 전부 React 텍스트 노드로만 넣는다(HTML·마크다운 해석 없음).
  * id 는 `Map` 으로만 찾는다 — `__proto__` 같은 id 가 객체 원형을 건드리지 않게.
  *
- * `@a2ui/react@0.16.1` 은 의존성으로 고정해 두었지만 아직 이 경로에 카탈로그를 등록하지 않았다: 등록에는
- * `@a2ui/web_core` 의 `Catalog`·`MessageProcessor` 와 zod 를 직접 의존성으로 들여야 하고, 그 처리기는 자체 검증
- * (식별자 규칙·Dynamic* 바인더)을 따로 돌려 cases.json 판정과 갈라질 수 있으며, Column 의 `view` 는 자식 id 만
- * 받아 이어진 Stat 묶기(형제의 종류를 봐야 함)를 할 수 없다. 그래서 `judgeUi` + `A2uiNode` 가 얇은 어댑터다.
+ * 그리는 것은 `@a2ui/react@0.16.1` 이다: harkroom 카탈로그(Column·Text·Table·Stat)를 `@a2ui/web_core` 의 `Catalog` 로
+ * 등록하고 `MessageProcessor` 가 만든 surface 를 `A2uiSurface` 로 그린다. 판정은 두 겹이다 — 우리 판정(`judgeUi`,
+ * 서버와 같은 cases.json 계약)이 먼저, 그다음 라이브러리 처리기의 오류·throw. 어느 쪽이 거절해도 같은 거절 상자다.
+ * 이어진 Stat 묶기(시안 5)는 스키마 밖 렌더러 규칙이라 Column 이 surface 에서 자식 id 의 종류를 찾아 묶는다
+ * (모바일 `a2ui_flutter` 렌더러도 같은 규칙).
  */
 
 const ajv = new Ajv2020({ strict: true, allErrors: false });
@@ -105,49 +114,42 @@ class PictureBoundary extends Component<{ children: ReactNode; fallback: ReactNo
   }
 }
 
-export function A2uiPicture({ ui }: { ui: unknown[] | null | undefined }) {
-  if (ui === null || ui === undefined) return null;
-  const verdict = judgeUi(ui);
-  if (!verdict.ok) return <RejectBox component={verdict.unknownComponent} />;
-  return (
-    <PictureBoundary fallback={<RejectBox />}>
-      <div
-        data-testid="a2ui-picture"
-        className="mt-2 w-fit min-w-[min(320px,100%)] max-w-full rounded-row border border-border bg-surface-raised px-3.5 py-3"
-      >
-        <A2uiNode id={A2UI_ROOT_ID} byId={verdict.byId} />
-      </div>
-    </PictureBoundary>
-  );
+/** zod 형태는 catalog.schema.json 의 각 컴포넌트와 같은 칸이다. 세밀한 제한(길이·개수·패턴)은 `judgeUi` 가 먼저 본다. */
+const cell = z.union([z.string(), z.number()]);
+const ColumnApi = { name: 'Column', schema: z.object({ children: z.array(z.string()) }).strict() };
+const TextApi = {
+  name: 'Text',
+  schema: z.object({ text: z.string(), variant: z.enum(['heading', 'body', 'caption']).optional() }).strict(),
+};
+const TableApi = {
+  name: 'Table',
+  schema: z
+    .object({ columns: z.array(z.string()), rows: z.array(z.array(cell)), caption: z.string().optional() })
+    .strict(),
+};
+const StatApi = {
+  name: 'Stat',
+  schema: z
+    .object({
+      label: z.string(),
+      value: z.string(),
+      unit: z.string().optional(),
+      delta: z.string().optional(),
+      trend: z.enum(['up', 'down', 'flat']).optional(),
+    })
+    .strict(),
+};
+
+/** 라이브러리가 넘긴 props 를 우리 컴포넌트 꼴로 본다(같은 칸 이름). */
+function asNode(type: string, props: unknown): A2uiComponent {
+  return { id: '', component: type, ...(props as object) } as A2uiComponent;
 }
 
-function A2uiNode({ id, byId }: { id: string; byId: Map<string, A2uiComponent> }): ReactNode {
-  const c = byId.get(id);
-  if (c === undefined) throw new Error('a2ui: missing component');
-  switch (c.component) {
-    case 'Column':
-      return <A2uiColumn node={c} byId={byId} />;
-    case 'Text':
-      return <A2uiText node={c} />;
-    case 'Table':
-      return <A2uiTable node={c} />;
-    case 'Stat':
-      // 홀로 선 Stat 도 타일 한 줄로(시안 5).
-      return (
-        <div data-testid="a2ui-stat-row" className="flex flex-wrap gap-2">
-          <A2uiStat node={c} />
-        </div>
-      );
-    default:
-      throw new Error('a2ui: unknown component');
-  }
-}
-
-/** 이어진 Stat 형제는 한 줄의 타일로 묶는다(설계 5). */
-export function groupChildren(ids: string[], byId: Map<string, A2uiComponent>): (string | string[])[] {
+/** 이어진 Stat 형제는 한 줄의 타일로 묶는다(설계 5). 종류는 surface 에서 id 로 찾는다. */
+export function groupChildren(ids: string[], typeOf: (id: string) => string | undefined): (string | string[])[] {
   const out: (string | string[])[] = [];
   for (const id of ids) {
-    const isStat = byId.get(id)?.component === 'Stat';
+    const isStat = typeOf(id) === 'Stat';
     const last = out[out.length - 1];
     if (isStat && Array.isArray(last)) last.push(id);
     else out.push(isStat ? [id] : id);
@@ -155,20 +157,82 @@ export function groupChildren(ids: string[], byId: Map<string, A2uiComponent>): 
   return out;
 }
 
-function A2uiColumn({ node, byId }: { node: A2uiComponent; byId: Map<string, A2uiComponent> }) {
-  const groups = groupChildren(node.children ?? [], byId);
+function StatRow({ children }: { children: ReactNode }) {
+  return (
+    <div data-testid="a2ui-stat-row" className="flex flex-wrap gap-2">
+      {children}
+    </div>
+  );
+}
+
+const ColumnImpl = createComponentImplementation(ColumnApi, ({ props, buildChild, context }) => {
+  // 라이브러리는 props.children 을 내부 노드 키로 바꿔 넘긴다. 종류는 원래 id(같은 순서)로 surface 에서 찾고,
+  // 그리기는 넘겨받은 키로 buildChild 한다.
+  const rawIds: unknown = context.componentModel.properties.children;
+  const keys = props.children ?? [];
+  const original = Array.isArray(rawIds) && rawIds.length === keys.length ? (rawIds as string[]) : keys;
+  const keyOf = new Map(original.map((id, i) => [id, keys[i]!]));
+  const groups = groupChildren(original, (id) => context.surfaceComponents.get(id)?.type);
   return (
     <div data-a2ui="Column" className="flex min-w-0 flex-col gap-2.5">
       {groups.map((g) =>
         Array.isArray(g) ? (
-          <div key={`stats:${g[0]}`} data-testid="a2ui-stat-row" className="flex flex-wrap gap-2">
-            {g.map((sid) => <A2uiStat key={sid} node={byId.get(sid)!} />)}
-          </div>
+          <StatRow key={`stats:${g[0]}`}>{g.map((sid) => <Fragment key={sid}>{buildChild(keyOf.get(sid)!)}</Fragment>)}</StatRow>
         ) : (
-          <A2uiNode key={g} id={g} byId={byId} />
+          <Fragment key={g}>{buildChild(keyOf.get(g)!)}</Fragment>
         ),
       )}
     </div>
+  );
+});
+const TextImpl = createComponentImplementation(TextApi, ({ props }) => <A2uiText node={asNode('Text', props)} />);
+const TableImpl = createComponentImplementation(TableApi, ({ props }) => <A2uiTable node={asNode('Table', props)} />);
+const StatImpl = createComponentImplementation(StatApi, ({ props }) => <A2uiStat node={asNode('Stat', props)} />);
+
+const HARKROOM_COMPONENTS: ReactCatalogComponent[] = [ColumnImpl, TextImpl, TableImpl, StatImpl];
+function harkroomCatalog() {
+  return new Catalog<ReactCatalogComponent>(HARKROOM_A2UI_CATALOG_ID, '1.0', HARKROOM_COMPONENTS);
+}
+
+export type LibraryVerdict =
+  | { ok: true; surface: SurfaceModel<ReactCatalogComponent>; rootType: string }
+  | { ok: false; code: 'library' };
+
+/** 우리 판정을 지난 payload 를 라이브러리 처리기에 넣는다. 오류가 하나라도 나면 거절이다(부분 렌더 없음). */
+export function loadIntoLibrary(ui: HarkroomUiPayload): LibraryVerdict {
+  try {
+    const processor = new MessageProcessor<ReactCatalogComponent>([harkroomCatalog()]);
+    const errors = processor.processMessagesWithErrors(ui);
+    if (errors.length > 0) return { ok: false, code: 'library' };
+    const surface = processor.getSurface(ui[0].createSurface.surfaceId);
+    const root = surface?.componentsModel.get(A2UI_ROOT_ID);
+    if (surface === undefined || root === undefined) return { ok: false, code: 'library' };
+    return { ok: true, surface, rootType: root.type };
+  } catch {
+    return { ok: false, code: 'library' };
+  }
+}
+
+export function A2uiPicture({ ui }: { ui: unknown[] | null | undefined }) {
+  const verdict = useMemo(() => {
+    if (ui === null || ui === undefined) return null;
+    const ours = judgeUi(ui);
+    if (!ours.ok) return ours;
+    return loadIntoLibrary(ui as unknown as HarkroomUiPayload);
+  }, [ui]);
+  if (verdict === null) return null;
+  if (!verdict.ok) return <RejectBox component={'unknownComponent' in verdict ? verdict.unknownComponent : undefined} />;
+  const surface = <A2uiSurface surface={verdict.surface} />;
+  return (
+    <PictureBoundary fallback={<RejectBox />}>
+      <div
+        data-testid="a2ui-picture"
+        className="mt-2 w-fit min-w-[min(320px,100%)] max-w-full rounded-row border border-border bg-surface-raised px-3.5 py-3"
+      >
+        {/* 홀로 선 Stat 도 타일 한 줄로(시안 5). */}
+        {verdict.rootType === 'Stat' ? <StatRow>{surface}</StatRow> : surface}
+      </div>
+    </PictureBoundary>
   );
 }
 

@@ -1,12 +1,17 @@
 // 메시지 `ui`(A2UI 카탈로그 v1) 렌더러. 계약 표(`packages/shared/a2ui/cases.json`)를 서버·모바일과 같이 읽는다.
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { A2uiPicture } from '../src/components/A2uiPicture';
+import { MessageProcessor } from '@a2ui/web_core';
+import { A2uiPicture, loadIntoLibrary } from '../src/components/A2uiPicture';
+import type { HarkroomUiPayload } from '@harkroom/shared/a2ui';
 import { HARKROOM_A2UI_CATALOG_ID, type A2uiComponent } from '@harkroom/shared/a2ui';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 interface UiCase { name: string; valid: boolean; code?: string; ui: unknown }
 const table = JSON.parse(
@@ -135,5 +140,34 @@ describe('A2uiPicture — layout rules', () => {
     const box = screen.getByTestId('a2ui-rejected');
     expect(box.getAttribute('role')).toBe('note');
     expect(box.querySelector('code')).toBeNull();
+  });
+});
+
+// 판정이 둘이다(우리 계약 → @a2ui/web_core 처리기). 계약이 받는 견본은 라이브러리도 받아야 한다.
+describe('A2uiPicture — @a2ui library agrees with cases.json', () => {
+  it.each(table.cases.filter((c) => c.valid).map((c) => [c.name, c] as const))('library accepts: %s', (_n, c) => {
+    const r = loadIntoLibrary(c.ui as HarkroomUiPayload);
+    expect(r.ok).toBe(true);
+  });
+
+  it('a library-only rejection shows the same box (no partial picture, no JSON)', () => {
+    vi.spyOn(MessageProcessor.prototype, 'processMessagesWithErrors').mockReturnValue([
+      { code: 'VALIDATION_FAILED', message: 'x' } as never,
+    ]);
+    const c = table.cases.find((x) => x.valid)!;
+    const { container } = render(<A2uiPicture ui={c.ui as unknown[]} />);
+    const box = screen.getByTestId('a2ui-rejected');
+    expect(box.querySelector('code')).toBeNull();
+    expect(screen.queryByTestId('a2ui-picture')).toBeNull();
+    expect(container.textContent).not.toContain('{');
+  });
+
+  it('a library throw shows the same box', () => {
+    vi.spyOn(MessageProcessor.prototype, 'processMessagesWithErrors').mockImplementation(() => {
+      throw new Error('boom');
+    });
+    const c = table.cases.find((x) => x.valid)!;
+    render(<A2uiPicture ui={c.ui as unknown[]} />);
+    expect(screen.getByTestId('a2ui-rejected')).toBeTruthy();
   });
 });

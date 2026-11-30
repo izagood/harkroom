@@ -13,6 +13,9 @@ importers:
       '@a2ui/react':
         specifier: 0.16.1
         version: 0.16.1(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(zod@3.25.76)
+      '@a2ui/web_core':
+        specifier: 0.16.1
+        version: 0.16.1
       '@codemirror/commands':
         specifier: ^6.11.1
         version: 6.11.1
@@ -70,6 +73,9 @@ importers:
       react-dom:
         specifier: ^19.0.0
         version: 19.2.8(react@19.2.8)
+      zod:
+        specifier: 3.25.76
+        version: 3.25.76
       zustand:
         specifier: ^5.0.0
         version: 5.0.15(@types/react@19.2.18)(react@19.2.8)
