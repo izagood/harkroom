@@ -2,7 +2,7 @@
 //! 켜짐이면 다른 말로 쓴 기억이 잡히고, 임베딩이 실패·지연이면 낱말 답 그대로, 기준값 밑은 빠진다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 use harkroom_server::auth::Account;
-use harkroom_server::core::mcp::mem_recall::search_with;
+use harkroom_server::core::mcp::mem_recall::{extra_rows, search_with};
 use harkroom_server::core::mem_hybrid::Hybrid;
 use harkroom_server::embed::{EmbedConfig, Embedder};
 use serde_json::{Value, json};
@@ -293,6 +293,58 @@ async fn hybrid_mixes_falls_back_and_cuts() {
         !slugs(&got).contains(&"mem/release/bump".to_owned()),
         "{got}"
     );
+}
+
+/// 벡터로만 잡힌 slug 를 다시 읽는 조회는 낱말 쪽과 같은 범위다 — 벡터 조회 뒤에 숨김·보관 처리된 기억, `core`,
+/// 남의 기억은 실리지 않고, 보관은 `includeArchived` 일 때만 실린다.
+#[tokio::test]
+async fn reread_of_vector_only_rows_keeps_scope() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let me = agent(&pool, "hyb-c").await;
+    let other = agent(&pool, "hyb-d").await;
+    for slug in ["mem/keep", "mem/flagged", "mem/archived"] {
+        put(&pool, &me, slug, "아무 메모", "[1,0,0,0]").await;
+    }
+    put(&pool, &other, "mem/theirs", "남의 메모", "[1,0,0,0]").await;
+    sqlx::query("insert into agent_memory (account_id, slug, value, kind) values ($1::uuid, 'core', 'c', 'topic')")
+        .bind(&me.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("update agent_memory set flagged_at = now() where account_id = $1::uuid and slug = 'mem/flagged'")
+        .bind(&me.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("update agent_memory set archived_at = now() where account_id = $1::uuid and slug = 'mem/archived'")
+        .bind(&me.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let ask: Vec<String> = [
+        "mem/keep",
+        "mem/flagged",
+        "mem/archived",
+        "mem/theirs",
+        "core",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    let got = |rows: Vec<harkroom_server::core::mcp::mem_recall::PlainHit>| {
+        let mut v: Vec<String> = rows.into_iter().map(|h| h.slug).collect();
+        v.sort();
+        v
+    };
+    let plain = extra_rows(&pool, &me.id, &ask, false, false).await.unwrap();
+    assert_eq!(got(plain), ["mem/keep"]);
+    let with_archived = extra_rows(&pool, &me.id, &ask, true, true).await.unwrap();
+    assert!(with_archived.iter().all(|h| h.value.is_some()));
+    assert_eq!(got(with_archived), ["mem/archived", "mem/keep"]);
 }
 
 /// 지표는 프로세스 하나에 하나라 옆 시험의 질의도 센다 — 늘었는지만 본다.

@@ -85,7 +85,7 @@ services:
       context: .
       dockerfile: ops/embed/Dockerfile
     environment:
-      # 4코어 호스트에서 서버·DB 와 나눠 쓸 때는 2 가 p95 가 낮았다(N100 실측). 전용 호스트면 올려도 된다.
+      # 코어가 적은 호스트에서 다른 프로세스와 코어를 나눠 쓸 때는 2 가 p95 가 낮았다. 전용 호스트면 올려도 된다.
       EMBED_THREADS: "2"
     cpus: 4
     mem_limit: 2g
