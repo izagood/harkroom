@@ -4,14 +4,16 @@
 //! - 서비스가 준비되기 전([`Embedder::is_ready`] 가 false)이거나 질의가 [`QUERY_TIMEOUT`] 을 넘으면 질의는 `None` 이다 —
 //!   부르는 쪽은 막히지 않고 낱말로 답한다.
 //! - 질의와 문서를 다르게 적는 모델이 있다 — [`query_prefix`] 가 질의 앞에 붙일 말을 정한다(문서 쪽은 그대로 보낸다).
+//! - 요청마다 결과·지연을 [`crate::embed_metrics`] 에 센다(질의·일괄을 `kind` 로 가른다). 시한·동작은 지표와 무관하다.
 //! - 보낸 글·받은 벡터는 로그에 남기지 않는다. 키(Authorization)도 없다 — 옆 컨테이너에 붙는 것이 전제다.
 use crate::avcs_http::{AvcsClient, client};
+use crate::embed_metrics::{EmbedKind, EmbedResult, record};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const URL_ENV: &str = "HARKROOM_EMBED_URL";
 pub const MODEL_ENV: &str = "HARKROOM_EMBED_MODEL";
@@ -150,6 +152,7 @@ impl Embedder {
     /// 질의 하나 — 준비 전·시한 초과·실패면 `None`(낱말만 쓴다).
     pub async fn query(&self, text: &str) -> Option<Vec<f32>> {
         if !self.is_ready() {
+            record(EmbedKind::Query, EmbedResult::NotReady, None);
             return None;
         }
         let cut: String = text.trim().chars().take(QUERY_CHARS).collect();
@@ -157,7 +160,7 @@ impl Embedder {
             return None;
         }
         let sent = format!("{}{cut}", query_prefix(&self.cfg.model));
-        self.embed(&[sent.as_str()], QUERY_TIMEOUT)
+        self.embed(EmbedKind::Query, &[sent.as_str()], QUERY_TIMEOUT)
             .await
             .ok()?
             .pop()
@@ -165,17 +168,26 @@ impl Embedder {
 
     /// 색인용 일괄(최대 [`BATCH_SIZE`] 개) — 자르지 않는다. 결과 순서는 입력 순서다.
     pub async fn batch(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbedError> {
-        self.embed(texts, BATCH_TIMEOUT).await
+        self.embed(EmbedKind::Batch, texts, BATCH_TIMEOUT).await
     }
 
-    async fn embed(&self, texts: &[&str], limit: Duration) -> Result<Vec<Vec<f32>>, EmbedError> {
+    async fn embed(
+        &self,
+        kind: EmbedKind,
+        texts: &[&str],
+        limit: Duration,
+    ) -> Result<Vec<Vec<f32>>, EmbedError> {
         if texts.is_empty() || texts.len() > BATCH_SIZE || texts.iter().any(|t| t.trim().is_empty())
         {
+            record(kind, EmbedResult::BadInput, None);
             return Err(EmbedError::BadInput);
         }
-        tokio::time::timeout(limit, self.post(texts))
+        let start = Instant::now();
+        let out = tokio::time::timeout(limit, self.post(texts))
             .await
-            .unwrap_or(Err(EmbedError::Timeout))
+            .unwrap_or(Err(EmbedError::Timeout));
+        record(kind, result_word(&out), Some(start.elapsed().as_secs_f64()));
+        out
     }
 
     async fn post(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbedError> {
@@ -198,6 +210,17 @@ impl Embedder {
             .map_err(|_| EmbedError::BadResponse)?
             .to_bytes();
         parse(&bytes, texts.len(), self.cfg.dim).ok_or(EmbedError::BadResponse)
+    }
+}
+
+fn result_word<T>(r: &Result<T, EmbedError>) -> EmbedResult {
+    match r {
+        Ok(_) => EmbedResult::Ok,
+        Err(EmbedError::Timeout) => EmbedResult::Timeout,
+        Err(EmbedError::Transport) => EmbedResult::Transport,
+        Err(EmbedError::Status(_)) => EmbedResult::HttpError,
+        Err(EmbedError::BadResponse) => EmbedResult::BadResponse,
+        Err(EmbedError::BadInput) => EmbedResult::BadInput,
     }
 }
 
@@ -396,8 +419,12 @@ mod tests {
         assert_eq!(query_prefix("other"), "");
     }
 
+    /// 지표는 프로세스 하나에 하나다 — 임베더를 부르는 시험은 차례로 돌아야 증분을 정확히 잰다.
+    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn query_waits_for_health_and_cuts_to_500_chars() {
+        let _g = SERIAL.lock().await;
         let (base, mut rx) = fake(Duration::ZERO, "200 OK", ONE).await;
         let e = embedder(base);
         assert_eq!(e.query("가").await, None, "준비 전에는 묻지 않는다");
@@ -431,6 +458,7 @@ mod tests {
 
     #[tokio::test]
     async fn slow_query_gives_up_at_800ms() {
+        let _g = SERIAL.lock().await;
         let (base, _rx) = fake(Duration::from_secs(3), "200 OK", ONE).await;
         let e = embedder(base);
         e.ready.store(true, Ordering::Relaxed);
@@ -446,6 +474,7 @@ mod tests {
 
     #[tokio::test]
     async fn failures_are_errors_not_panics() {
+        let _g = SERIAL.lock().await;
         let (base, _rx) = fake(Duration::ZERO, "503 Busy", "{}").await;
         let e = embedder(base);
         assert!(!e.check_health().await);
@@ -467,5 +496,83 @@ mod tests {
         let closed = embedder("http://127.0.0.1:1".into());
         assert!(!closed.check_health().await);
         assert_eq!(closed.batch(&["a"]).await, Err(EmbedError::Transport));
+    }
+
+    /// 질의와 일괄을 따로 세고, 낱말 검색으로 떨어진 까닭(준비 전·시한·연결·HTTP)을 가른다. 시한을 넘긴 질의는 지연 버킷 0.8 밖이다.
+    #[tokio::test]
+    async fn requests_are_counted_by_kind_and_result() {
+        use crate::embed_metrics::{EmbedKind as K, EmbedResult as R, count, latency};
+        let _g = SERIAL.lock().await;
+        let all = [
+            R::Ok,
+            R::NotReady,
+            R::Timeout,
+            R::Transport,
+            R::HttpError,
+            R::BadResponse,
+            R::BadInput,
+        ];
+        let snap = || [K::Query, K::Batch].map(|k| all.map(|r| count(k, r)));
+        let delta = |before: [[u64; 7]; 2], kind: usize, want: [u64; 7]| {
+            let now = snap();
+            let got: Vec<u64> = (0..7).map(|i| now[kind][i] - before[kind][i]).collect();
+            assert_eq!(
+                got,
+                want.to_vec(),
+                "kind {kind}: ok,not_ready,timeout,transport,http,bad_response,bad_input"
+            );
+        };
+
+        // 성공 — 질의 하나·일괄 하나가 제 칸에만 든다.
+        let (base, _rx) = fake(Duration::ZERO, "200 OK", ONE).await;
+        let e = embedder(base);
+        let before = snap();
+        let lat_before = latency(K::Query, 0.8);
+        assert_eq!(e.query("a").await, None);
+        e.ready.store(true, Ordering::Relaxed);
+        assert!(e.query("a").await.is_some());
+        assert_eq!(
+            e.query("   ").await,
+            None,
+            "빈 질의는 보내지도 세지도 않는다"
+        );
+        e.batch(&["a"]).await.unwrap();
+        delta(before, 0, [1, 1, 0, 0, 0, 0, 0]);
+        delta(before, 1, [1, 0, 0, 0, 0, 0, 0]);
+        let lat = latency(K::Query, 0.8);
+        assert_eq!(
+            (lat.0 - lat_before.0, lat.1 - lat_before.1),
+            (1, 1),
+            "보낸 질의 하나만 지연에 든다"
+        );
+
+        // HTTP 오류·연결 실패·깨진 응답.
+        let (base, _rx) = fake(Duration::ZERO, "503 Busy", "{}").await;
+        let busy = embedder(base);
+        busy.ready.store(true, Ordering::Relaxed);
+        let closed = embedder("http://127.0.0.1:1".into());
+        closed.ready.store(true, Ordering::Relaxed);
+        let (base, _rx) = fake(Duration::ZERO, "200 OK", "{}").await;
+        let broken = embedder(base);
+        broken.ready.store(true, Ordering::Relaxed);
+        let before = snap();
+        assert_eq!(busy.query("a").await, None);
+        assert_eq!(closed.query("a").await, None);
+        assert_eq!(broken.query("a").await, None);
+        assert_eq!(busy.batch(&[]).await, Err(EmbedError::BadInput));
+        delta(before, 0, [0, 0, 0, 1, 1, 1, 0]);
+        delta(before, 1, [0, 0, 0, 0, 0, 0, 1]);
+
+        // 시한 초과 — 0.8 버킷엔 안 들고 그 위 버킷에 든다.
+        let (base, _rx) = fake(Duration::from_secs(3), "200 OK", ONE).await;
+        let slow = embedder(base);
+        slow.ready.store(true, Ordering::Relaxed);
+        let before = snap();
+        let (at08, total) = latency(K::Query, 0.8);
+        let (at25, _) = latency(K::Query, 2.5);
+        assert_eq!(slow.query("a").await, None);
+        delta(before, 0, [0, 0, 1, 0, 0, 0, 0]);
+        assert_eq!(latency(K::Query, 0.8), (at08, total + 1));
+        assert_eq!(latency(K::Query, 2.5).0, at25 + 1);
     }
 }

@@ -13,7 +13,8 @@
 //!     [`AVCS_STALL_MS`](shared `PROJECTION_STALL_MS`, 5분)보다 오래됐으면 `false` — 루프가 멈춘 뒤 남은 낡은 `true` 를 믿지 않는다.
 //!     줄이 없거나·DB 가 [`AVCS_READ_TIMEOUT`] 안에 답하지 않거나·권한이 없으면 TS 기본값 `{ connected: false }`.
 //!     값은 [`AVCS_CACHE`] 동안 프로세스 안에 둔다(프로브가 DB 를 두드리지 않게).
-//! - `/metrics` 는 계정 인증(TS `requireAccount`). 요청 수·지연은 `http_metrics`(TS 와 같은 이름·라벨·버킷), 풀은 읽기(TS 와 같은 이름)·쓰기(`harkroom_db_write_pool_*`) 게이지.
+//! - `/metrics` 는 계정 인증(TS `requireAccount`). 요청 수·지연은 `http_metrics`(TS 와 같은 이름·라벨·버킷), 풀은 읽기(TS 와 같은 이름)·쓰기(`harkroom_db_write_pool_*`) 게이지,
+//!   임베딩 요청은 `embed_metrics`(`harkroom_embed_*`, 앞단에만 있다).
 //! - `/projection/status` 는 여기 없다: Rust 투영 루프가 쓰는 `projection_status` 줄을 `directory::projection_status` 가 읽는다.
 use crate::auth::RequireAccount;
 use crate::routes::AppState;
@@ -238,6 +239,7 @@ pub async fn metrics(State(state): State<AppState>, _: RequireAccount) -> Respon
     // TS 와 같이 카운터·히스토그램을 늘 먼저 싣는다(`http_metrics`, 라우터 바깥 층이 센다).
     let mut out = String::new();
     crate::http_metrics::render(&mut out);
+    crate::embed_metrics::render(&mut out);
     let size = pool.size();
     let idle = pool.num_idle() as u32;
     gauge(
