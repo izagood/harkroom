@@ -1,0 +1,252 @@
+use super::*;
+use crate::core::a2ui_check::{UiTier, check_ui_tier};
+
+fn ask_meta() -> Value {
+    json!({
+        "kind": "ask",
+        "ask": {
+            "prompt": "어느 쪽?",
+            "options": [{ "id": "a", "label": "A 안" }, { "id": "b", "label": "B".repeat(60) }],
+            "to": { "kind": "human" },
+            "answeredWith": "a", "answeredBy": "acc-1"
+        }
+    })
+}
+
+fn bundle_meta() -> Value {
+    json!({ "kind": "askBundle", "askBundle": { "items": [
+        { "rootId": "11111111-1111-1111-1111-111111111111", "options": [{"id": "x", "label": "secret-x"}], "answeredWith": "x" },
+        { "rootId": "22222222-2222-2222-2222-222222222222", "options": [] }
+    ] } })
+}
+
+fn perm_meta(reason: &str) -> Value {
+    json!({
+        "kind": "ask",
+        "ask": { "options": [{ "id": "approve", "label": "승인" }], "to": { "kind": "human" }, "prompt": "p" },
+        "permissionRequest": {
+            "requestId": "r1", "agentId": "ag-1", "kind": "merge", "target": "repo:o/n",
+            "channelId": "ch-1", "reason": reason, "expiresAt": "2026-12-02T00:00:00.000Z",
+            "once": { "number": 7, "headSha": "abc123", "reason": "ci_not_green" }
+        }
+    })
+}
+
+fn components(tree: &Value) -> Vec<Value> {
+    tree[1]["updateComponents"]["components"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn count(tree: &Value, name: &str) -> usize {
+    components(tree)
+        .iter()
+        .filter(|c| c["component"] == name)
+        .count()
+}
+
+#[test]
+fn origin_order_is_fixed() {
+    let ui = json!([{}]);
+    // ui + 위조 meta → agent (B4 ②가 ③④보다 먼저).
+    assert_eq!(ui_origin("user", &ui, &perm_meta("r")), Some(ORIGIN_AGENT));
+    assert_eq!(ui_origin("user", &ui, &ask_meta()), Some(ORIGIN_AGENT));
+    // kind != user → null, ui 가 있어도.
+    assert_eq!(ui_origin("system", &ui, &perm_meta("r")), None);
+    assert_eq!(
+        ui_origin("user", &Value::Null, &perm_meta("r")),
+        Some(ORIGIN_SERVER_GRANT)
+    );
+    assert_eq!(
+        ui_origin("user", &Value::Null, &json!({ "blocked": { "code": "x" } })),
+        Some(ORIGIN_SERVER_GRANT)
+    );
+    assert_eq!(
+        ui_origin("user", &Value::Null, &json!({ "mergeDenial": {} })),
+        Some(ORIGIN_SERVER_GRANT)
+    );
+    assert_eq!(
+        ui_origin("user", &Value::Null, &ask_meta()),
+        Some(ORIGIN_SERVER_CHOICE)
+    );
+    assert_eq!(
+        ui_origin("user", &Value::Null, &bundle_meta()),
+        Some(ORIGIN_SERVER_CHOICE)
+    );
+    assert_eq!(ui_origin("user", &Value::Null, &Value::Null), None);
+    assert_eq!(
+        ui_origin(
+            "user",
+            &Value::Null,
+            &json!({ "kind": "ask", "ask": { "options": [] } })
+        ),
+        None
+    );
+}
+
+#[test]
+fn ask_tree_has_no_button_and_index_values() {
+    let t = project_card_ui(&ask_meta(), Some(ORIGIN_SERVER_CHOICE)).unwrap();
+    assert!(check_ui_tier(&t, UiTier::ServerChoice).is_ok());
+    assert_eq!(count(&t, "Button"), 0);
+    assert_eq!(count(&t, "TextField"), 1);
+    let picker = components(&t)
+        .into_iter()
+        .find(|c| c["component"] == "ChoicePicker")
+        .unwrap();
+    assert!(picker.get("allowedClickers").is_none());
+    assert_eq!(picker["options"][0]["value"], "0");
+    assert_eq!(picker["options"][1]["value"], "1");
+    assert_eq!(
+        picker["options"][1]["label"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        40
+    );
+    // 보는 사람에 따른 값(답한 것)은 트리에 없다(B7).
+    let s = t.to_string();
+    assert!(!s.contains("acc-1") && !s.contains("answered"));
+    // 에이전트 글은 agent-* Text 에만.
+    let prompt = components(&t)
+        .into_iter()
+        .find(|c| c["text"] == "어느 쪽?")
+        .unwrap();
+    assert!(prompt["id"].as_str().unwrap().starts_with("agent-"));
+}
+
+#[test]
+fn bundle_tree_holds_only_indices() {
+    let t = project_card_ui(&bundle_meta(), Some(ORIGIN_SERVER_CHOICE)).unwrap();
+    assert_eq!(count(&t, "Button"), 0);
+    assert_eq!(count(&t, "BundleRow"), 2);
+    // 원본 카드(못 볼 수도 있는)의 상태·id 는 싣지 않는다(B8).
+    let s = t.to_string();
+    for leak in ["1111", "2222", "secret-x", "answeredWith", "rootId"] {
+        assert!(!s.contains(leak), "{leak}");
+    }
+}
+
+#[test]
+fn same_tree_for_every_viewer() {
+    // 투영은 보는 사람을 인자로 받지 않는다 — 두 보는 사람에게 같은 바이트.
+    for (m, o) in [
+        (ask_meta(), ORIGIN_SERVER_CHOICE),
+        (bundle_meta(), ORIGIN_SERVER_CHOICE),
+        (perm_meta("r"), ORIGIN_SERVER_GRANT),
+    ] {
+        let mut a = json!({ "kind": "user", "ui": null, "meta": m }).to_string();
+        let mut b = a.clone();
+        attach(&mut a);
+        attach(&mut b);
+        assert_eq!(a, b);
+        assert_eq!(serde_json::from_str::<Value>(&a).unwrap()["uiOrigin"], o);
+    }
+}
+
+#[test]
+fn grant_tree_scope_from_record_and_reason_only_in_agent_note() {
+    let t = project_card_ui(&perm_meta("please <b>merge</b>"), Some(ORIGIN_SERVER_GRANT)).unwrap();
+    assert!(check_ui_tier(&t, UiTier::ServerGrant).is_ok());
+    let comps = components(&t);
+    let scope = comps
+        .iter()
+        .find(|c| c["component"] == "ScopeList")
+        .unwrap();
+    assert!(!scope.to_string().contains("merge</b>"));
+    assert!(scope.to_string().contains("o/n") && scope.to_string().contains("abc123"));
+    let note = comps.iter().find(|c| c["id"] == "agent-note").unwrap();
+    assert_eq!(note["text"], "please <b>merge</b>");
+    let grants: Vec<&str> = comps.iter().filter_map(|c| c["grant"].as_str()).collect();
+    assert_eq!(grants, ["approve", "decline", "approve_once"]);
+    assert!(comps.iter().all(|c| c.get("allowedClickers").is_none()));
+    assert_eq!(count(&t, "AccountSelect"), 1);
+}
+
+#[test]
+fn merge_denial_and_blocked() {
+    let t = project_card_ui(
+        &json!({ "mergeDenial": { "repo": "o/n", "number": 3 } }),
+        Some(ORIGIN_SERVER_GRANT),
+    )
+    .unwrap();
+    assert_eq!(
+        components(&t)
+            .iter()
+            .filter_map(|c| c["grant"].as_str())
+            .collect::<Vec<_>>(),
+        ["grant_7d"]
+    );
+    let g = project_card_ui(
+        &json!({ "mergeDenial": { "repo": "o/n", "granted": { "at": "t" } } }),
+        Some(ORIGIN_SERVER_GRANT),
+    )
+    .unwrap();
+    assert_eq!(count(&g, "GrantButton"), 0);
+    let b = project_card_ui(
+        &json!({ "blocked": { "code": "not_granted", "agentId": "ag" } }),
+        Some(ORIGIN_SERVER_GRANT),
+    )
+    .unwrap();
+    assert_eq!(count(&b, "ScopeList"), 1);
+}
+
+#[test]
+fn huge_reason_gives_null() {
+    assert!(project_card_ui(&perm_meta(&"x".repeat(2001)), Some(ORIGIN_SERVER_GRANT)).is_none());
+    let mut row =
+        json!({ "kind": "user", "ui": null, "meta": perm_meta(&"x".repeat(70_000)) }).to_string();
+    attach(&mut row);
+    let v: Value = serde_json::from_str(&row).unwrap();
+    assert_eq!(v["uiOrigin"], ORIGIN_SERVER_GRANT);
+    assert!(v["cardUi"].is_null());
+}
+
+#[test]
+fn attach_never_writes_ui() {
+    let mut row = json!({ "id": "m", "kind": "user", "ui": null, "meta": ask_meta() }).to_string();
+    attach(&mut row);
+    let v: Value = serde_json::from_str(&row).unwrap();
+    assert!(v["ui"].is_null());
+    assert!(v["cardUi"].is_array());
+    // agent 출처면 cardUi 는 없다(트리는 기존 `ui`).
+    let mut row = json!({ "kind": "user", "ui": [1], "meta": perm_meta("r") }).to_string();
+    attach(&mut row);
+    let v: Value = serde_json::from_str(&row).unwrap();
+    assert_eq!(v["uiOrigin"], ORIGIN_AGENT);
+    assert!(v["cardUi"].is_null());
+    assert_eq!(v["ui"], json!([1]));
+}
+
+#[test]
+fn agent_tier_refuses_server_trees() {
+    let t = project_card_ui(&ask_meta(), Some(ORIGIN_SERVER_CHOICE)).unwrap();
+    assert_eq!(
+        check_ui_tier(&t, UiTier::Agent).unwrap_err().code,
+        "unsupported"
+    );
+    assert_eq!(
+        a2ui_check::assert_server_tree(&t, UiUse::Agent)
+            .unwrap_err()
+            .code,
+        "unsupported"
+    );
+}
+
+#[test]
+fn card_meta_for_ui_action() {
+    for m in [
+        ask_meta(),
+        bundle_meta(),
+        perm_meta("r"),
+        json!({ "permissionMirror": { "rootId": "x" } }),
+        json!({ "mergeDenial": {} }),
+        json!({ "blocked": {} }),
+    ] {
+        assert!(is_card_meta(&m), "{m}");
+    }
+    assert!(!is_card_meta(&Value::Null));
+    assert!(!is_card_meta(&json!({ "kind": "wake" })));
+}

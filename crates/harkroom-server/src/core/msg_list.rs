@@ -668,7 +668,8 @@ pub(crate) async fn read_list_row(
     }];
     // 쓰기 트랜잭션 안에서 불린다 — 멈춤 수는 읽지 않는다(키가 없으면 앱은 「모른다」로 읽어 앞 값을 지킨다).
     attach_plan_progress(conn, &mut rows, false).await?;
-    let [row] = rows;
+    let [mut row] = rows;
+    super::card_ui::attach(&mut row.body);
     Ok(Some(row.body))
 }
 
@@ -771,6 +772,10 @@ async fn fetch_rows_with(
     {
         let mut conn = pool.acquire().await?;
         attach_plan_progress(&mut conn, &mut rows, with_stalled).await?;
+    }
+    // R5 카드 B(Q1): 모든 행에 출처 도장·서버 투영을 붙인다 — 읽을 때만, 저장하지 않는다.
+    for r in rows.iter_mut() {
+        super::card_ui::attach(&mut r.body);
     }
 
     Ok(rows)

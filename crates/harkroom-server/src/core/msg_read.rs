@@ -147,6 +147,8 @@ pub async fn get_message(
             "not a member of this dm channel",
         );
     }
+    let mut body = body;
+    super::card_ui::attach(&mut body);
     json_ok(body)
 }
 
