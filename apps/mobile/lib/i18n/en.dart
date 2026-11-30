@@ -1728,4 +1728,58 @@ class StringsEn implements Strings {
         'cause_not_human': 'This permission can only be used in turns a person started',
         'operator_update_required': 'Update the app to use this connector (token exchange)',
       };
+
+  @override
+  String get cardGradeAgent => '① Agent buttons';
+
+  @override
+  String get cardGradeChoice => '② Choice';
+
+  @override
+  String get cardGradeGrant => '③🔒 Server permission';
+
+  @override
+  String get cardSealHeader => '🔒 Checked by the server';
+
+  @override
+  String get cardGrantApprove => 'Approve';
+
+  @override
+  String get cardGrantDecline => 'Decline';
+
+  @override
+  String get cardGrantReapprove => 'Approve again';
+
+  @override
+  String get cardGrantSevenDays => 'Allow for 7 days';
+
+  @override
+  String get cardGrantApproveOnce => 'Merge this once';
+
+  @override
+  String get cardAccountPick => 'Choose account';
+
+  @override
+  String get cardAccountNone => 'No accounts reported';
+
+  @override
+  String get cardTextSend => 'Send';
+
+  @override
+  String get cardPressFailed => 'Could not send. Try again.';
+
+  @override
+  String cardBundleRow(int n) => 'Question $n';
+
+  @override
+  String cardScopeField(String field) => switch (field) {
+        'repo' => 'Repository',
+        'pr' => 'Pull request',
+        'head' => 'Head',
+        'rule' => 'Rule',
+        'account' => 'Account',
+        'channel' => 'Channel',
+        'expires' => 'Expires',
+        _ => field,
+      };
 }

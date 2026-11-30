@@ -41,7 +41,7 @@ String? unknownA2uiComponent(Object? ui) {
   return null;
 }
 
-String _clip(String name) => name.length > 40 ? name.substring(0, 40) : name;
+String _clip(String name) => name.runes.length > 40 ? String.fromCharCodes(name.runes.take(40)) : name;
 
 // ---------------------------------------------------------------------------------------------------------------
 // 라이브러리 카탈로그

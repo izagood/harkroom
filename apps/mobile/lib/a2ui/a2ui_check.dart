@@ -51,8 +51,17 @@ String? a2uiPressRoute(String origin, String component) {
   return null;
 }
 
-/// 층 검사(B1) — 크기 다음, 스키마 앞. 메시지 `ui` 는 에이전트 층이라 서버 전용 컴포넌트가 섞이면 `unsupported`.
-UiCheck checkUiAgentTier(Object? ui) {
+/// 층 허용 목록(`catalog.schema.json` 의 `x-harkroom-tiers`, security B1). 목록이지 금지표가 아니다.
+const a2uiTiers = <String, List<String>>{
+  'agent': harkroomA2uiComponents,
+  'server_choice': ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'TextField', 'BundleRow'],
+  'server_grant': ['Column', 'Text', 'Table', 'Stat', 'ScopeList', 'GrantButton', 'AccountSelect'],
+};
+
+/// 층 검사(B1) — 크기 다음, 스키마 앞. 카탈로그에 있지만 이 층에 없는 이름은 `unsupported`.
+/// 모르는 층 이름은 아무것도 허락하지 않는다(닫힌 표).
+UiCheck checkUiTier(Object? ui, String tier) {
+  final allowed = a2uiTiers[tier] ?? const <String>[];
   if (ui is! List || ui.length < 2) return const UiCheck.ok();
   final update = ui[1];
   final uc = update is Map ? update['updateComponents'] : null;
@@ -61,15 +70,22 @@ UiCheck checkUiAgentTier(Object? ui) {
   for (final c in comps) {
     if (c is! Map) continue;
     final name = c['component'];
-    if (name is! String || !harkroomA2uiCatalogComponents.contains(name) || harkroomA2uiComponents.contains(name)) continue;
+    if (name is! String || !harkroomA2uiCatalogComponents.contains(name) || allowed.contains(name)) continue;
     final id = c['id'];
     return UiCheck.fail('unsupported', id is String ? id : null);
   }
   return const UiCheck.ok();
 }
 
-/// 누르는 컴포넌트(카탈로그 v2, R5). 이 앱은 아직 그리지 않는다 — 렌더러에서는 모르는 컴포넌트 점선 상자다.
-const harkroomA2uiActionComponents = ['Button', 'ChoicePicker'];
+/// 메시지 `ui` 는 언제나 에이전트 층이다.
+UiCheck checkUiAgentTier(Object? ui) => checkUiTier(ui, 'agent');
+
+/// 누르는 컴포넌트(카탈로그 v2·v3). 개수 상한·라벨 글자 검사가 센다(shared `HARKROOM_A2UI_ACTION_COMPONENTS`).
+const harkroomA2uiActionComponents = ['Button', 'ChoicePicker', 'TextField', 'GrantButton'];
+
+/// GrantButton `grant` 낱말(카탈로그 `grantKind`). 이 밖의 값은 스키마 거절이다.
+const a2uiGrantKinds = ['approve', 'decline', 'reapprove', 'grant_7d', 'approve_once'];
+const a2uiScopeFields = ['repo', 'pr', 'head', 'rule', 'account', 'channel', 'expires'];
 const a2uiMaxActions = 10;
 
 /// 라벨에 못 넣는 글자(제어·서식·bidi·줄 구분자). shared `A2UI_LABEL_FORBIDDEN` 과 같은 표다.
@@ -124,8 +140,10 @@ bool _isId(Object? v) => v is String && _idRe.hasMatch(v);
 bool _str(Object? v, {int min = 0, required int max}) =>
     v is String && _len(v) >= min && _len(v) <= max;
 
-/// JSON Schema 의 maxLength 는 코드 포인트 수다(UTF-16 단위가 아니다).
-int _len(String s) => s.runes.length;
+/// JSON Schema 의 maxLength 는 코드 포인트 수다(UTF-16 단위가 아니다) — Rust `chars().count()`·ajv 와 같다.
+/// 아스트랄 평면 글자(이모지 등) 하나는 UTF-16 두 단위지만 한 글자로 센다.
+int a2uiCharCount(String s) => s.runes.length;
+int _len(String s) => a2uiCharCount(s);
 
 bool _keysOnly(Map m, Set<String> allowed) => m.keys.every(allowed.contains);
 
@@ -204,6 +222,28 @@ bool _component(Object? c) {
         if (!_actionLabel(o['label']) || !_actionValue(o['value'])) return false;
       }
       return _clickers(c);
+    case 'TextField':
+      if (!_keysOnly(c, {'id', 'component', 'label', 'placeholder'})) return false;
+      if (!_actionLabel(c['label'])) return false;
+      return !c.containsKey('placeholder') || _str(c['placeholder'], max: 80);
+    case 'BundleRow':
+      if (!_keysOnly(c, {'id', 'component', 'item'})) return false;
+      final item = c['item'];
+      return item is int && item >= 0 && item <= 49;
+    case 'ScopeList':
+      if (!_keysOnly(c, {'id', 'component', 'rows'})) return false;
+      final rows = c['rows'];
+      if (rows is! List || rows.isEmpty || rows.length > 12) return false;
+      for (final r in rows) {
+        if (r is! Map || !_keysOnly(r, {'field', 'value'})) return false;
+        if (!a2uiScopeFields.contains(r['field']) || !_str(r['value'], max: 200)) return false;
+      }
+      return true;
+    case 'GrantButton':
+      if (!_keysOnly(c, {'id', 'component', 'grant'})) return false;
+      return a2uiGrantKinds.contains(c['grant']);
+    case 'AccountSelect':
+      return _keysOnly(c, {'id', 'component'});
     default:
       return false;
   }
@@ -274,12 +314,19 @@ UiCheck checkUiStructure(List ui) {
   return const UiCheck.ok();
 }
 
-/// 크기 → 층(에이전트) → 스키마 → 구조. 렌더러가 부르는 한 곳.
-UiCheck checkUi(Object? ui) {
+/// 크기 → 층(에이전트) → 스키마 → 구조. 메시지 `ui` 렌더러가 부르는 한 곳.
+UiCheck checkUi(Object? ui) => checkUiForTier(ui, 'agent');
+
+/// 크기 → 층 → 스키마 → 구조. `cardUi` 는 tier = `uiOrigin` 으로 부른다(에이전트 층으로 넘어가지 않는다).
+UiCheck checkUiForTier(Object? ui, String tier) {
   final size = checkUiSize(ui);
   if (!size.ok) return size;
-  final tier = checkUiAgentTier(ui);
-  if (!tier.ok) return tier;
+  final tier_ = checkUiTier(ui, tier);
+  if (!tier_.ok) return tier_;
+  return _schemaThenStructure(ui);
+}
+
+UiCheck _schemaThenStructure(Object? ui) {
   if (!checkUiSchema(ui)) return const UiCheck.fail('schema');
   return checkUiStructure(ui! as List);
 }

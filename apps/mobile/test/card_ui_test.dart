@@ -1,0 +1,253 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:harkroom/a2ui/a2ui_check.dart';
+import 'package:harkroom/a2ui/card_flags.dart';
+import 'package:harkroom/a2ui/card_press.dart';
+import 'package:harkroom/a2ui/card_ui_view.dart';
+import 'package:harkroom/api/api_client.dart';
+import 'package:harkroom/api/models.dart';
+import 'package:harkroom/i18n/i18n.dart';
+import 'package:harkroom/theme.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+/// R5 카드 통합 B — Q3 모바일. 층 검사·B 틀·누름 길(닫힌 표)·B2·B3·B6·B9·P5.
+
+List<Object?> _tree(List<Map<String, Object?>> components) => [
+      {'version': '1.0', 'createSurface': {'surfaceId': 's1', 'catalogId': harkroomA2uiCatalogId}},
+      {'version': '1.0', 'updateComponents': {'surfaceId': 's1', 'components': components}},
+    ];
+
+MessageRow _msg({Map<String, Object?> meta = const {}, List<Object?>? ui, String? uiOrigin, List<Object?>? cardUi}) =>
+    MessageRow.fromJson({
+      'id': 'm1',
+      'seq': 1,
+      'channelId': 'c1',
+      'authorId': 'a1',
+      'body': 'b',
+      'kind': 'user',
+      'meta': meta,
+      'createdAt': '2026-11-01T00:00:00Z',
+      'ui': ?ui,
+      'uiOrigin': ?uiOrigin,
+      'cardUi': ?cardUi,
+    });
+
+class _Server {
+  final calls = <String>[];
+  final bodies = <Object?>[];
+  late final api = ApiClient(
+    baseUrl: 'http://h',
+    token: 't',
+    httpClient: MockClient((req) async {
+      calls.add('${req.method} ${req.url.path}');
+      bodies.add(req.body.isEmpty ? null : jsonDecode(req.body));
+      if (req.url.path.endsWith('/merge-accounts')) {
+        return http.Response(jsonEncode({'operatorId': null, 'report': {'logins': ['bot-a', 'bot-b'], 'reportedAt': 'x'}}), 200);
+      }
+      if (req.url.path.contains('ask-answer')) return http.Response(jsonEncode(_msg().toJsonForTest()), 200);
+      return http.Response('{}', 200);
+    }),
+  );
+}
+
+extension on MessageRow {
+  Map<String, Object?> toJsonForTest() =>
+      {'id': id, 'seq': seq, 'channelId': channelId, 'authorId': authorId, 'body': body, 'kind': 'user', 'createdAt': '2026-11-01T00:00:00Z'};
+}
+
+Widget _host(Widget child) => MaterialApp(
+      theme: harkroomTheme(Brightness.light),
+      home: I18n(strings: stringsFor('en'), child: Scaffold(body: SingleChildScrollView(child: child))),
+    );
+
+final _permMeta = <String, Object?>{
+  'kind': 'ask',
+  'ask': {
+    'options': [
+      {'id': 'approve_mandate', 'label': 'Approve'},
+      {'id': 'deny', 'label': 'Deny'},
+    ],
+  },
+  'permissionRequest': {
+    'kind': 'merge',
+    'requestId': 'r1',
+    'agentId': 'ag1',
+    'once': {'number': 7, 'headSha': 'abc123', 'reason': 'ci_not_green', 'failedChecks': ['lint']},
+  },
+};
+
+void main() {
+  setUp(() => CardUiFlags.cardUiB.value = true);
+  tearDown(() => CardUiFlags.cardUiB.value = CardUiFlags.defaultCardUiB);
+
+  test('깃발 기본은 꺼짐', () => expect(CardUiFlags.defaultCardUiB, isFalse));
+
+  test('tier-cases.json 과 같은 판정', () {
+    final d = jsonDecode(File('../../packages/shared/a2ui/tier-cases.json').readAsStringSync()) as Map;
+    for (final c in (d['cases'] as List).cast<Map>()) {
+      final r = checkUiForTier(c['ui'], c['tier'] as String);
+      expect(r.ok, c['valid'], reason: c['name'] as String);
+      if (c['valid'] != true) expect(r.code, c['code'], reason: c['name'] as String);
+    }
+  });
+
+  test('nit: 라벨 상한은 글자(코드 포인트) 수 — 아스트랄 이모지 40개 통과, 41개 거절', () {
+    List<Object?> withLabel(String l) => _tree([
+          {'id': 'root', 'component': 'Column', 'children': ['b']},
+          {'id': 'b', 'component': 'Button', 'label': l, 'value': 'go'},
+        ]);
+    final forty = List.filled(40, '😀').join();
+    expect(forty.length, 80); // UTF-16 단위로는 80
+    expect(a2uiCharCount(forty), 40);
+    expect(checkUi(withLabel(forty)).ok, isTrue);
+    expect(checkUi(withLabel('$forty😀')).code, 'schema');
+  });
+
+  testWidgets('m.ui 에 GrantButton → 트리 전체 거절 상자(에이전트 층)', (tester) async {
+    final ui = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['g']},
+      {'id': 'g', 'component': 'GrantButton', 'grant': 'approve'},
+    ]);
+    // uiOrigin 이 server_grant 라고 와도 m.ui 는 에이전트 층이다.
+    final m = _msg(ui: ui, uiOrigin: 'server_grant', meta: _permMeta);
+    expect(checkUi(ui).code, 'unsupported');
+    await tester.pumpWidget(_host(AgentUiView(message: m, api: _Server().api)));
+    expect(find.byKey(const Key('a2ui-rejected')), findsOneWidget);
+    expect(find.byKey(const Key('card-grant-approve')), findsNothing);
+  });
+
+  testWidgets('B2: enum·meta 가 안 맞으면 버튼이 없다', (tester) async {
+    final card = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['g1', 'g2']},
+      {'id': 'g1', 'component': 'GrantButton', 'grant': 'grant_7d'}, // mergeDenial 없음
+      {'id': 'g2', 'component': 'GrantButton', 'grant': 'approve'},
+    ]);
+    final m = _msg(meta: _permMeta, uiOrigin: 'server_grant', cardUi: card);
+    expect(showsServerCardUi(m), isTrue);
+    await tester.pumpWidget(_host(CardUiView(message: m, origin: 'server_grant', tree: card, api: _Server().api)));
+    expect(find.byKey(const Key('card-grant-grant_7d')), findsNothing);
+    expect(find.byKey(const Key('card-grant-approve')), findsOneWidget);
+    expect(find.byKey(const Key('card-seal-header')), findsOneWidget);
+  });
+
+  test('B6: cardUi 가 없거나 틀리면 옛 카드(서버 카드 아님)', () {
+    expect(showsServerCardUi(_msg(meta: _permMeta, uiOrigin: 'server_grant')), isFalse);
+    final wrongTier = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['b']},
+      {'id': 'b', 'component': 'Button', 'label': 'x', 'value': 'x'},
+    ]);
+    expect(showsServerCardUi(_msg(meta: _permMeta, uiOrigin: 'server_grant', cardUi: wrongTier)), isFalse);
+    expect(showsServerCardUi(_msg(meta: _permMeta, cardUi: wrongTier)), isFalse); // 옛 서버: uiOrigin 없음
+    CardUiFlags.cardUiB.value = false;
+    final ok = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['g']},
+      {'id': 'g', 'component': 'GrantButton', 'grant': 'approve'},
+    ]);
+    expect(showsServerCardUi(_msg(meta: _permMeta, uiOrigin: 'server_grant', cardUi: ok)), isFalse);
+  });
+
+  testWidgets('B3: 계정 목록은 누를 때만 받아 온다', (tester) async {
+    final s = _Server();
+    final card = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['acc', 'g']},
+      {'id': 'acc', 'component': 'AccountSelect'},
+      {'id': 'g', 'component': 'GrantButton', 'grant': 'approve_once'},
+    ]);
+    final m = _msg(meta: _permMeta, uiOrigin: 'server_grant', cardUi: card);
+    await tester.pumpWidget(_host(CardUiView(message: m, origin: 'server_grant', tree: card, api: s.api)));
+    expect(s.calls, isEmpty);
+    await tester.tap(find.byKey(const Key('card-account-acc')));
+    await tester.pumpAndSettle();
+    expect(s.calls, ['GET /agents/ag1/merge-accounts']);
+    await tester.tap(find.byKey(const Key('card-account-opt-bot-b')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('card-grant-approve_once')));
+    await tester.pumpAndSettle();
+    expect(s.calls.last, 'POST /agents/ag1/permission-requests/r1/approve-once');
+    expect(s.bodies.last, {'ghUser': 'bot-b', 'relaxChecks': true, 'number': 7, 'headSha': 'abc123', 'failedChecks': ['lint']});
+  });
+
+  testWidgets('B9: agent- 글은 평문(자동 링크 없음), 봉인 머리 밖', (tester) async {
+    const note = 'see https://example.com/x and [link](https://evil.example)';
+    final card = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['agent-note', 'g']},
+      {'id': 'agent-note', 'component': 'Text', 'text': note},
+      {'id': 'g', 'component': 'GrantButton', 'grant': 'decline'},
+    ]);
+    final m = _msg(meta: _permMeta, uiOrigin: 'server_grant', cardUi: card);
+    await tester.pumpWidget(_host(CardUiView(message: m, origin: 'server_grant', tree: card, api: _Server().api)));
+    final w = tester.widget<Text>(find.byKey(const Key('card-text-agent-note')));
+    expect(w.data, note); // 마크다운으로 바뀌지 않은 원문
+    expect(find.descendant(of: find.byKey(const Key('card-text-agent-note')), matching: find.byType(GestureDetector)), findsNothing);
+    expect(find.descendant(of: find.byKey(const Key('card-seal-header')), matching: find.text(note)), findsNothing);
+  });
+
+  test('plan_start: 메시지 카드 호스트에서는 0 요청', () async {
+    final s = _Server();
+    final m = _msg(meta: const {'kind': 'ask', 'ask': {'options': []}}, uiOrigin: 'server_choice');
+    var started = 0;
+    final r = CardPressRouter(api: s.api, message: m, origin: 'server_choice', planStart: () async => started++);
+    final sent = await r.press({'id': 'start', 'component': 'Button', 'label': 'Start', 'value': '0'});
+    expect(sent, isFalse);
+    expect(s.calls, isEmpty);
+    expect(started, 0);
+    final board = CardPressRouter(api: s.api, message: m, origin: 'server_choice', host: CardHost.planBoard, planStart: () async => started++);
+    expect(await board.press({'id': 'start', 'component': 'Button', 'label': 'Start', 'value': '0'}), isTrue);
+    expect(started, 1);
+  });
+
+  test('merge-denials/grant · approve-once 는 데스크톱과 같은 길·본문', () async {
+    final s = _Server();
+    final denial = _msg(meta: const {'mergeDenial': {'agentId': 'ag1', 'denialId': 'd1', 'repo': 'o/r'}}, uiOrigin: 'server_grant');
+    final r = CardPressRouter(api: s.api, message: denial, origin: 'server_grant');
+    expect(await r.press({'id': 'g', 'component': 'GrantButton', 'grant': 'grant_7d'}), isTrue);
+    expect(s.calls.single, 'POST /agents/ag1/merge-denials/d1/grant');
+    expect(s.bodies.single, isNull); // 데스크톱도 본문을 보내지 않는다
+    // grant_7d 가 아닌 낱말은 이 meta 에서 아무것도 하지 않는다(B2).
+    expect(await r.press({'id': 'g', 'component': 'GrantButton', 'grant': 'approve_once'}), isFalse);
+
+    final once = _msg(meta: {
+      ..._permMeta,
+      'permissionRequest': {'kind': 'merge', 'requestId': 'r1', 'agentId': 'ag1', 'once': {'number': 3, 'headSha': 'h'}},
+    }, uiOrigin: 'server_grant');
+    await CardPressRouter(api: s.api, message: once, origin: 'server_grant')
+        .press({'id': 'g', 'component': 'GrantButton', 'grant': 'approve_once'});
+    expect(s.calls.last, 'POST /agents/ag1/permission-requests/r1/approve-once');
+    expect(s.bodies.last, {'relaxChecks': false, 'number': 3, 'headSha': 'h'});
+  });
+
+  test('ask 답은 트리 값이 아니라 meta 의 option id', () async {
+    final s = _Server();
+    final m = _msg(meta: const {
+      'kind': 'ask',
+      'ask': {'options': [{'id': 'opt-yes', 'label': 'Yes'}, {'id': 'opt-no', 'label': 'No'}]},
+    }, uiOrigin: 'server_choice');
+    final r = CardPressRouter(api: s.api, message: m, origin: 'server_choice');
+    final picker = {
+      'id': 'choice',
+      'component': 'ChoicePicker',
+      'options': [{'label': 'Yes', 'value': '0'}, {'label': 'No', 'value': '1'}],
+    };
+    expect(await r.press(picker, index: 1), isTrue);
+    expect(s.calls.single, 'POST /channels/c1/messages/m1/ask-answer');
+    expect(s.bodies.single, {'optionId': 'opt-no'});
+    expect(await r.press(picker, index: 5), isFalse); // meta 밖 → 요청 없음
+    expect(s.calls, hasLength(1));
+  });
+
+  test('P5: 에이전트 Button·ChoicePicker → ui-action, 표에 없는 쌍은 아무것도 안 함', () async {
+    final s = _Server();
+    final m = _msg(ui: const [], uiOrigin: 'agent');
+    final r = CardPressRouter(api: s.api, message: m, origin: 'agent');
+    expect(await r.press({'id': 'b', 'component': 'Button', 'label': 'Go', 'value': 'go'}), isTrue);
+    expect(s.calls.single, 'POST /messages/m1/ui-action');
+    expect(s.bodies.single, {'componentId': 'b', 'uiRev': 0});
+    expect(await r.press({'id': 'g', 'component': 'GrantButton', 'grant': 'approve'}), isFalse);
+    expect(await r.press({'id': 't', 'component': 'TextField', 'label': 'x'}, text: 'hi'), isFalse);
+    expect(s.calls, hasLength(1));
+  });
+}

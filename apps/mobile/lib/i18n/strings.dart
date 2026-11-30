@@ -851,6 +851,32 @@ abstract class Strings {
   String get planStallWakeTail;
 
   /// 메시지 `ui` 그림 — 그릴 수 없을 때의 점선 한 줄, 표의 접기·빈 표.
+
+  // ── 카드 B 틀(R5 카드 통합 B, Q3) ──────────────────────────────────────
+  /// 등급 배지 ① 에이전트 버튼.
+  String get cardGradeAgent;
+  /// 등급 배지 ② 선택.
+  String get cardGradeChoice;
+  /// 등급 배지 ③🔒 서버 권한.
+  String get cardGradeGrant;
+  /// 서버 권한 카드의 봉인 머리(에이전트 글은 이 안에 들어가지 않는다, B9).
+  String get cardSealHeader;
+  String get cardGrantApprove;
+  String get cardGrantDecline;
+  String get cardGrantReapprove;
+  String get cardGrantSevenDays;
+  String get cardGrantApproveOnce;
+  /// AccountSelect — 누를 때 서버에서 계정을 받아 온다(B3).
+  String get cardAccountPick;
+  String get cardAccountNone;
+  String get cardTextSend;
+  /// 묶음 카드의 n번째 줄(1부터) — 원본 카드로 간다.
+  String cardBundleRow(int n);
+  /// ScopeList 칸 이름(repo·pr·head·rule·account·channel·expires).
+  String cardScopeField(String field);
+  /// 누름이 실패했을 때.
+  String get cardPressFailed;
+
   String get a2uiRejected;
   String get a2uiRejectedInvalid;
   /// 모르는 컴포넌트 이름 **뒤에** 붙는 말(이름은 코드 글꼴로 따로 그린다).
@@ -2076,4 +2102,20 @@ Map<String, String> stringsToMap(Strings s) => {
       'planStallWakeStepNoWho': s.planStallWakeStep('{id}', '{title}', null, '{since}'),
       'planStallWakeMore': s.planStallWakeMore(3),
       'planStallWakeTail': s.planStallWakeTail,
+      'cardGradeAgent': s.cardGradeAgent,
+      'cardGradeChoice': s.cardGradeChoice,
+      'cardGradeGrant': s.cardGradeGrant,
+      'cardSealHeader': s.cardSealHeader,
+      'cardGrantApprove': s.cardGrantApprove,
+      'cardGrantDecline': s.cardGrantDecline,
+      'cardGrantReapprove': s.cardGrantReapprove,
+      'cardGrantSevenDays': s.cardGrantSevenDays,
+      'cardGrantApproveOnce': s.cardGrantApproveOnce,
+      'cardAccountPick': s.cardAccountPick,
+      'cardAccountNone': s.cardAccountNone,
+      'cardTextSend': s.cardTextSend,
+      'cardBundleRow': s.cardBundleRow(2),
+      'cardScopeRepo': s.cardScopeField('repo'),
+      'cardScopeExpires': s.cardScopeField('expires'),
+      'cardPressFailed': s.cardPressFailed,
     };
