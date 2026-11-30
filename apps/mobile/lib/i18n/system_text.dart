@@ -22,6 +22,8 @@ const Map<String, List<String>> systemI18nArgs = {
   'system.threadModel.setByAgent': ['accountId', 'agentId', 'value'],
   'system.threadModel.cleared': ['accountId', 'agentId'],
   'system.threadModel.clearedByAgent': ['accountId', 'agentId'],
+  'system.threadCredential.set': ['accountId', 'agentId', 'value'],
+  'system.threadCredential.changed': ['accountId', 'agentId', 'value'],
   'system.merge.approvalUsed': ['repo', 'number', 'head', 'ghUser'],
   'system.merge.approvalUsedRelaxed': ['repo', 'number', 'head', 'ghUser'],
   'system.merge.merged': ['repo', 'number', 'sha'],

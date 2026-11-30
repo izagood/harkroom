@@ -1629,6 +1629,8 @@ class StringsEn implements Strings {
         'system.plan.autoOffRangeChanged': 'Auto-run off · a step in the approved range changed · to turn it on again, ask anew',
         'system.plan.autoOffUnreachable': 'Auto-run off · the manager agent can’t be called',
         'system.threadModel.clearedByAgent': '{accountId} cleared {agentId}\'s model in this thread (set by an agent). It runs on its default from the next turn.',
+        'system.threadCredential.set': '{accountId} set {agentId}\'s credential in this thread to "{value}". From the next turn this thread\'s content goes over that connection.',
+        'system.threadCredential.changed': '{accountId} changed {agentId}\'s credential in this thread to "{value}". From the next turn this thread\'s content, earlier conversation included, goes over that connection.',
         'system.merge.approvalUsed': '🔓 {repo}#{number} merge attempted with a one-time approval · head {head} · gh {ghUser}',
         'system.merge.approvalUsedRelaxed': '🔓 {repo}#{number} merge attempted with a one-time approval · head {head} · gh {ghUser} · CI check left to GitHub',
         'system.merge.merged': '🔀 {repo}#{number} merged · {sha} (wrapper report)',
