@@ -111,6 +111,8 @@ describe('repo hygiene', () => {
       // 공개 문서·표준 링크.
       /^(?:www\.)?(?:github|nodejs|npmjs|claude|w3)\.(?:com|org)$/i,
       /^schema\.tauri\.app$/i,
+      // 선언형 그림 답(메시지 `ui` 칸, `shared/a2ui/`) — A2UI 스펙과 JSON Schema 메타스키마의 공개 식별자다.
+      /^(?:a2ui|json-schema)\.org$/i,
       // MCP 프리셋(`desktop/src/lib/mcpPresets.ts`) — 공식 Claude 플러그인이 쓰는 공개 엔드포인트.
       /^mcp\.(?:slack|atlassian)\.com$/i,
       /^developers\.openai\.com$/i,

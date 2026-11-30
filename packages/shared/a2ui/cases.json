@@ -1,0 +1,1172 @@
+{
+  "_comment": "Contract cases for the message ui field (harkroom A2UI catalog v1). valid=true cases are also the renderer samples. code is the rejection code: 'schema' for catalog.schema.json, otherwise checkUiStructure in src/a2ui.ts. TypeScript (test/a2uiCatalog.test.ts) checks this table; the server and both renderers read the same file.",
+  "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
+  "cases": [
+    {
+      "name": "text-only",
+      "note": "smallest picture: root is a single Text",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "Build is green on all three targets."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "table",
+      "note": "Table as root, mixed string and number cells",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Table",
+                "columns": [
+                  "Target",
+                  "Minutes"
+                ],
+                "rows": [
+                  [
+                    "ubuntu",
+                    6
+                  ],
+                  [
+                    "macos",
+                    5.5
+                  ],
+                  [
+                    "ios",
+                    4
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "table-empty-rows",
+      "note": "header only is allowed (zero data rows)",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Table",
+                "columns": [
+                  "Nothing yet"
+                ],
+                "rows": []
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "stat-minimal",
+      "note": "Stat with only the required fields",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Stat",
+                "label": "Open PRs",
+                "value": "3"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "column-all",
+      "note": "Column holding every catalog component — the shared renderer sample",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "title",
+                  "tbl",
+                  "stats",
+                  "note"
+                ]
+              },
+              {
+                "id": "title",
+                "component": "Text",
+                "text": "Renderer decision",
+                "variant": "heading"
+              },
+              {
+                "id": "tbl",
+                "component": "Table",
+                "caption": "Options compared",
+                "columns": [
+                  "Option",
+                  "Approach",
+                  "Verdict"
+                ],
+                "rows": [
+                  [
+                    "A",
+                    "Two renderers + official SDK",
+                    "recommended"
+                  ],
+                  [
+                    "B",
+                    "WebView inside Flutter",
+                    "hold"
+                  ],
+                  [
+                    "C",
+                    "Flutter everywhere",
+                    "hold"
+                  ]
+                ]
+              },
+              {
+                "id": "stats",
+                "component": "Column",
+                "children": [
+                  "p95",
+                  "errs"
+                ]
+              },
+              {
+                "id": "p95",
+                "component": "Stat",
+                "label": "p95 latency",
+                "value": "182",
+                "unit": "ms",
+                "delta": "-24 ms",
+                "trend": "down"
+              },
+              {
+                "id": "errs",
+                "component": "Stat",
+                "label": "Error rate",
+                "value": "0.4",
+                "unit": "%",
+                "trend": "flat"
+              },
+              {
+                "id": "note",
+                "component": "Text",
+                "text": "Measured on the sample set; device builds not checked.",
+                "variant": "caption"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "unicode",
+      "note": "non-ASCII text survives as-is",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "h",
+                  "t"
+                ]
+              },
+              {
+                "id": "h",
+                "component": "Text",
+                "text": "렌더러 비교",
+                "variant": "heading"
+              },
+              {
+                "id": "t",
+                "component": "Table",
+                "columns": [
+                  "안",
+                  "판정"
+                ],
+                "rows": [
+                  [
+                    "A′",
+                    "추천"
+                  ],
+                  [
+                    "B",
+                    "보류"
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "unknown-component",
+      "note": "component outside the catalog",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Button",
+                "label": "Go"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "basic-catalog-mix",
+      "note": "@catalogId mixing is not allowed in v1",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "@catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "text": "hi"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "foreign-catalog",
+      "note": "surface must use the harkroom catalog",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "hi"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "wrong-version",
+      "note": "only A2UI 1.0 messages",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "0.9",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "0.9",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "hi"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "extra-message",
+      "note": "data model updates are not part of v1",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "hi"
+              }
+            ]
+          }
+        },
+        {
+          "version": "1.0",
+          "updateDataModel": {
+            "surfaceId": "s1",
+            "path": "/",
+            "value": {}
+          }
+        }
+      ]
+    },
+    {
+      "name": "missing-update",
+      "note": "createSurface alone draws nothing",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        }
+      ]
+    },
+    {
+      "name": "data-binding",
+      "note": "Text.text must be a literal string",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": {
+                  "path": "/title"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "extra-property",
+      "note": "unknown properties are rejected (no html, no style)",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "hi",
+                "html": "<b>hi</b>"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "theme-field",
+      "note": "colours are not the agent's to set",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
+            "theme": {
+              "primaryColor": "#ff0000"
+            }
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "hi"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "children-on-text",
+      "note": "only Column has children",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "hi",
+                "children": [
+                  "x"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "stat-missing-value",
+      "note": "Stat needs value",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Stat",
+                "label": "Open PRs"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "bad-id",
+      "note": "ids are short ASCII tokens",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "a b"
+                ]
+              },
+              {
+                "id": "a b",
+                "component": "Text",
+                "text": "hi"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "empty-components",
+      "note": "at least one component",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "trend-colour",
+      "note": "trend is a direction, not a colour",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Stat",
+                "label": "x",
+                "value": "1",
+                "trend": "red"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "surface-mismatch",
+      "note": "both messages name the same surface",
+      "valid": false,
+      "code": "surface_mismatch",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s2",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "hi"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "duplicate-id",
+      "note": "ids are unique",
+      "valid": false,
+      "code": "duplicate_id",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "a"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "one"
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "two"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "no-root",
+      "note": "a component with id root is required",
+      "valid": false,
+      "code": "no_root",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "title",
+                "component": "Text",
+                "text": "hi"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "unknown-child",
+      "note": "children point at existing ids",
+      "valid": false,
+      "code": "unknown_child",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "a",
+                  "ghost"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "hi"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "shared-child",
+      "note": "a component has one parent",
+      "valid": false,
+      "code": "shared_child",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "a",
+                  "b"
+                ]
+              },
+              {
+                "id": "b",
+                "component": "Column",
+                "children": [
+                  "a"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "hi"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "root-is-child",
+      "note": "root is never a child",
+      "valid": false,
+      "code": "root_is_child",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "a"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Column",
+                "children": [
+                  "root"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "orphan",
+      "note": "every component is reachable from root",
+      "valid": false,
+      "code": "unreachable",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "hi"
+              },
+              {
+                "id": "lost",
+                "component": "Text",
+                "text": "never drawn"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "cycle",
+      "note": "a cycle off the root is unreachable",
+      "valid": false,
+      "code": "unreachable",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "hi"
+              },
+              {
+                "id": "a",
+                "component": "Column",
+                "children": [
+                  "b"
+                ]
+              },
+              {
+                "id": "b",
+                "component": "Column",
+                "children": [
+                  "a"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "depth-limit",
+      "note": "root plus seven nested levels (8 total) is the limit",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "c1"
+                ]
+              },
+              {
+                "id": "c1",
+                "component": "Column",
+                "children": [
+                  "c2"
+                ]
+              },
+              {
+                "id": "c2",
+                "component": "Column",
+                "children": [
+                  "c3"
+                ]
+              },
+              {
+                "id": "c3",
+                "component": "Column",
+                "children": [
+                  "c4"
+                ]
+              },
+              {
+                "id": "c4",
+                "component": "Column",
+                "children": [
+                  "c5"
+                ]
+              },
+              {
+                "id": "c5",
+                "component": "Column",
+                "children": [
+                  "c6"
+                ]
+              },
+              {
+                "id": "c6",
+                "component": "Column",
+                "children": [
+                  "c7"
+                ]
+              },
+              {
+                "id": "c7",
+                "component": "Text",
+                "text": "bottom"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "too-deep",
+      "note": "9 levels is one too many",
+      "valid": false,
+      "code": "too_deep",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "c1"
+                ]
+              },
+              {
+                "id": "c1",
+                "component": "Column",
+                "children": [
+                  "c2"
+                ]
+              },
+              {
+                "id": "c2",
+                "component": "Column",
+                "children": [
+                  "c3"
+                ]
+              },
+              {
+                "id": "c3",
+                "component": "Column",
+                "children": [
+                  "c4"
+                ]
+              },
+              {
+                "id": "c4",
+                "component": "Column",
+                "children": [
+                  "c5"
+                ]
+              },
+              {
+                "id": "c5",
+                "component": "Column",
+                "children": [
+                  "c6"
+                ]
+              },
+              {
+                "id": "c6",
+                "component": "Column",
+                "children": [
+                  "c7"
+                ]
+              },
+              {
+                "id": "c7",
+                "component": "Column",
+                "children": [
+                  "c8"
+                ]
+              },
+              {
+                "id": "c8",
+                "component": "Text",
+                "text": "bottom"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "table-row-width",
+      "note": "each row has one cell per column",
+      "valid": false,
+      "code": "table_row_width",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Table",
+                "columns": [
+                  "a",
+                  "b"
+                ],
+                "rows": [
+                  [
+                    "1",
+                    "2"
+                  ],
+                  [
+                    "3"
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
