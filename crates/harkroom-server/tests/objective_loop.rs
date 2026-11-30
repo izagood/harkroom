@@ -634,4 +634,153 @@ async fn loop_recalls_until_the_turn_declares_and_reads_only_that_turns_declarat
     assert_eq!((n.step, n.posted), (Step::Stall("card"), None));
     assert_eq!(e.work(&t.work).await, ("open".into(), false, 4, 3));
     assert_eq!(count(&admin, CARDS, &[&t.cause]).await, 0);
+
+    // ⑫ 위임받은 작업의 멈춤(FX1b) — 카드 없이 멈추고, 그 위임의 위임자에게 알림 한 줄을 넣는다. 작업 하나에 한 번뿐이다.
+    use harkroom_server::core::objective_loop::run_opts;
+    use harkroom_server::core::objective_stall::{EVENT_LEAD_NOTIFIED, LEAD_NOTICE_PRIVILEGES};
+    use harkroom_server::core::work_shadow::delegation_created_with;
+    let missing = harkroom_server::write::missing_in(&admin, LEAD_NOTICE_PRIVILEGES, &[])
+        .await
+        .unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+    let root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'hi', 'user') returning id::text",
+        &[&e.ch, &e.human],
+    )
+    .await;
+    let deleg_msg = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind, meta, thread_root_id) \
+         values ($1::uuid, $2::uuid, 'x', 'user', '{\"kind\":\"delegation\"}'::jsonb, $3::uuid) returning id::text",
+        &[&e.ch, &other, &root],
+    )
+    .await;
+    let team = one(
+        &admin,
+        "insert into agent_team(name, created_by) values ($1, $2::uuid) returning id::text",
+        &["ol rs", &e.human],
+    )
+    .await;
+    let deleg = one(
+        &admin,
+        "insert into team_delegation(message_id, team_id, lead_account_id, channel_id, thread_root_id, deadline_at) \
+         values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, now() + interval '1 hour') returning id::text",
+        &[&deleg_msg, &team, &other, &e.ch, &root],
+    )
+    .await;
+    exec(
+        &admin,
+        "insert into team_delegation_item(delegation_id, delegate_account_id) values ($1::uuid, $2::uuid)",
+        &[&deleg, &e.agent],
+    )
+    .await;
+    assert_eq!(delegation_created_with(&admin, &deleg).await.unwrap(), 1);
+    let child = one(
+        &admin,
+        "select id::text from work where delegation_id = $1::uuid and assignee_account_id = $2::uuid",
+        &[&deleg, &e.agent],
+    )
+    .await;
+    exec(
+        &admin,
+        "insert into inbox(account_id, message_id, reason) values ($1::uuid, $2::uuid, 'mention')",
+        &[&e.agent, &deleg_msg],
+    )
+    .await;
+    let Issue::Ok(i) = issue(&admin, &e.agent, &e.op, &deleg_msg, None)
+        .await
+        .unwrap()
+    else {
+        panic!("lease not issued");
+    };
+    exec(
+        &admin,
+        "update inbox set read_at = now() where account_id = $1::uuid and message_id = $2::uuid",
+        &[&e.agent, &deleg_msg],
+    )
+    .await;
+    exec(
+        &admin,
+        "insert into audit_log(action, target, detail) values ('secret.lease.issued', $1, \
+           jsonb_build_object('leaseId', $2::text, 'caps', '[\"objective\"]'::jsonb))",
+        &[&e.agent, &i.lease_id],
+    )
+    .await;
+    exec(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind, thread_root_id) values ($1::uuid, $2::uuid, 'x', 'user', $3::uuid)",
+        &[&e.ch, &e.agent, &root],
+    )
+    .await;
+    assert!(end(&admin, &i.lease_id, &i.token, &e.agent).await.unwrap());
+    let j = judge_as(&admin, &i.lease_id, &e.agent, Mode::On, Switch::On)
+        .await
+        .unwrap()
+        .expect("judged");
+    let target = j.target.clone().expect("delegated work");
+    assert_eq!(
+        (target.work_id.as_str(), target.root),
+        (child.as_str(), false)
+    );
+    for want in [(1, 0), (2, 1), (3, 2)] {
+        let n = run(&admin, Some(&st), &e.agent, &i.lease_id, &j)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(n.round.map(|r| (r.round, r.idle)), Some(want));
+        exec(&admin, FIRE, &[&e.agent]).await;
+    }
+    const NOTICES: &str = "select count(*) from inbox where account_id = $1::uuid and message_id = $2::uuid \
+         and reason = 'delegation_update'";
+    const NOTED: &str = "select count(*) from work_event where work_id = $1::uuid and kind = $2";
+    // 알림이 꺼져 있으면(권한 없음) 예전대로 카드도 알림도 없이 멈춘다.
+    let n = run_opts(&admin, Some(&st), true, false, &e.agent, &i.lease_id, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((n.step, n.posted), (Step::Stall("delegated"), None));
+    assert_eq!(count(&admin, NOTICES, &[&other, &deleg_msg]).await, 0);
+    // 켜져 있으면 위임자에게 알림 한 줄 — 위임 글을 가리킨다. 카드는 서지 않고, 담당에게는 아무것도 가지 않는다.
+    let agent_inbox = count(&admin, inbox_agent, &[&e.agent]).await;
+    let n = run(&admin, Some(&st), &e.agent, &i.lease_id, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((n.step, n.posted), (Step::Stall("delegated"), Some(true)));
+    assert_eq!(count(&admin, NOTICES, &[&other, &deleg_msg]).await, 1);
+    assert_eq!(
+        count(&admin, NOTED, &[&child, EVENT_LEAD_NOTIFIED]).await,
+        1
+    );
+    assert_eq!(count(&admin, CARDS, &[&root]).await, 0);
+    assert_eq!(count(&admin, inbox_agent, &[&e.agent]).await, agent_inbox);
+    // 위임은 닫지 않는다 — 의무도 작업도 열린 채다.
+    assert_eq!(
+        count(
+            &admin,
+            "select count(*) from team_delegation_item where delegation_id = $1::uuid and outcome is null",
+            &[&deleg],
+        )
+        .await,
+        1
+    );
+    assert!(!e.work(&child).await.1);
+    // 같은 작업이 또 멈춰도 다시 알리지 않는다 — 위임자가 알림을 읽은 뒤에도.
+    exec(
+        &admin,
+        "update inbox set read_at = now() where account_id = $1::uuid and message_id = $2::uuid",
+        &[&other, &deleg_msg],
+    )
+    .await;
+    let n = run(&admin, Some(&st), &e.agent, &i.lease_id, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((n.step, n.posted), (Step::Stall("delegated"), Some(false)));
+    assert_eq!(count(&admin, NOTICES, &[&other, &deleg_msg]).await, 1);
+    assert_eq!(
+        count(&admin, NOTED, &[&child, EVENT_LEAD_NOTIFIED]).await,
+        1
+    );
 }

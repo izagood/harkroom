@@ -21,9 +21,10 @@
 //!   2 → 10 → 30 → 60분, 진전(상태 지문이 바뀜·사람 글)이 있으면 2분으로 돌아간다. 글만 쓴 것은 진전이 아니다.
 //! - 헛돎 멈춤(LP3, [`super::objective_stall`]): 진전 없는 회차가 [`STALL_IDLE`] 번 이어지면 다시 부르지 않는다. 뿌리 작업이면 담당
 //!   이름으로 사람 앞 카드 한 장([계속]/[목적 닫기])을 세우고 — 열린 카드가 기다릴 근거가 되어 루프가 쉰다 — 위임받은 작업이면 카드
-//!   없이 멈춘다(위임은 기한이 닫고 위임자를 깨운다). 작업의 상태 칸은 고치지 않는다(지문에 들어 있어 고치면 진전으로 읽힌다).
+//!   없이 멈추고 위임자에게 알림 한 줄을 넣는다(FX1b, [`stall::notify_lead`] — 작업 하나에 한 번, 위임은 닫지 않는다). 알림 권한이
+//!   없으면 알림 없이 멈춘다(위임은 기한이 닫고 위임자를 깨운다). 작업의 상태 칸은 고치지 않는다(지문에 들어 있어 고치면 진전으로 읽힌다).
 //! - 회차 상한 멈춤(FX2c): 사람의 새 글 없이 [`ROUND_MAX`] 번을 채운 뒤의 턴 끝도 같은 멈춤으로 닫는다 — 뿌리 작업이면 사람 카드
-//!   (`cap_card`, 본문만 다르다), 위임받은 작업이면 카드 없이(`cap_delegated`). 예전에는 조용히 건너뛰어(`round_cap`) 하루 뒤 정리가
+//!   (`cap_card`, 본문만 다르다), 위임받은 작업이면 카드 없이(`cap_delegated`) 같은 위임자 알림을 넣는다. 예전에는 조용히 건너뛰어(`round_cap`) 하루 뒤 정리가
 //!   접었다. 멈춤 권한이 없으면 예전대로 건너뛴다.
 //! - 여기서 하지 않는 것: 화면 표시, 옛 장치(위임 다시 부르기 등) 걷기.
 use super::loop_shadow::{Holds, holds};
@@ -481,13 +482,21 @@ struct Config {
     post: Option<PostState>,
     /// 헛돎 멈춤을 하는가(`on` 이고 멈춤 권한이 있을 때). 아니면 회차 상한까지 그대로 돈다.
     stall: bool,
+    /// 위임받은 작업이 멈출 때 위임자에게 알리는가(FX1b — 멈춤을 하고 알림 권한이 있을 때).
+    notice: bool,
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
 
-/// 켠다(프로세스에 한 번). `post` 가 있으면 `on`, 없으면 `shadow`. `stall` 은 `on` 에서 헛돎 멈춤을 하는가.
-pub fn enable(pool: PgPool, post: Option<PostState>, stall: bool) {
-    let _ = CONFIG.set(Config { pool, post, stall });
+/// 켠다(프로세스에 한 번). `post` 가 있으면 `on`, 없으면 `shadow`. `stall` 은 `on` 에서 헛돎 멈춤을 하는가,
+/// `notice` 는 위임받은 작업이 멈출 때 위임자에게 알리는가(멈춤을 할 때만 뜻이 있다).
+pub fn enable(pool: PgPool, post: Option<PostState>, stall: bool, notice: bool) {
+    let _ = CONFIG.set(Config {
+        pool,
+        post,
+        stall,
+        notice: stall && notice,
+    });
 }
 
 /// 지금 도는 스위치 — 켜지 않았으면 `Off`. 턴 끝 판정이 닫기 규칙을 고를 때 읽는다.
@@ -738,7 +747,7 @@ pub async fn post_card(
 pub struct Noted {
     pub step: Step,
     pub round: Option<Round>,
-    /// `on` 에서 대기 줄(멈춤이면 카드)이 올라갔는가.
+    /// `on` 에서 대기 줄(멈춤이면 카드, 위임받은 작업의 멈춤이면 위임자 알림)이 올라갔는가.
     pub posted: Option<bool>,
 }
 
@@ -771,15 +780,29 @@ pub async fn run(
     lease_id: &str,
     j: &Judged,
 ) -> sqlx::Result<Option<Noted>> {
-    run_with(pool, post, true, agent_id, lease_id, j).await
+    run_opts(pool, post, true, true, agent_id, lease_id, j).await
 }
 
 /// [`run`] 에 헛돎 멈춤을 하는가(`stall`)를 더한 것 — `false` 면 `on` 에서도 멈추지 않고 회차 상한까지 다시 부른다.
-/// 읽기만 할 때(`post` 없음)는 `stall` 과 상관없이 「멈췄을 것」을 돌려준다.
+/// 읽기만 할 때(`post` 없음)는 `stall` 과 상관없이 「멈췄을 것」을 돌려준다. 위임자 알림은 하지 않는다([`run_opts`]).
 pub async fn run_with(
     pool: &PgPool,
     post: Option<&PostState>,
     stall: bool,
+    agent_id: &str,
+    lease_id: &str,
+    j: &Judged,
+) -> sqlx::Result<Option<Noted>> {
+    run_opts(pool, post, stall, false, agent_id, lease_id, j).await
+}
+
+/// [`run_with`] 에 위임자 알림을 하는가(`notice`, FX1b)를 더한 것 — 위임받은 작업이 멈출 때(`delegated`·`cap_delegated`) 그 위임의
+/// 위임자에게 알림 한 줄을 넣는다. 넣었는가는 [`Noted::posted`] 에 실린다(`notice` 가 꺼져 있으면 `None`).
+pub async fn run_opts(
+    pool: &PgPool,
+    post: Option<&PostState>,
+    stall: bool,
+    notice: bool,
     agent_id: &str,
     lease_id: &str,
     j: &Judged,
@@ -852,6 +875,18 @@ pub async fn run_with(
             };
             noted(step, Some(r), Some(posted))
         }
+        Some((_, Err(Step::Stall(why @ ("delegated" | "cap_delegated"))))) if notice => {
+            let cap = why == "cap_delegated";
+            let sent =
+                match stall::notify_lead(&st.write, &t.work_id, agent_id, lease_id, cap).await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("objective loop: lead notice failed ({})", kind_of(&e));
+                        false
+                    }
+                };
+            noted(Step::Stall(why), None, Some(sent))
+        }
         Some((_, Err(other))) => noted(other, None, None),
         None => Ok(None),
     }
@@ -860,10 +895,11 @@ pub async fn run_with(
 /// 턴 끝 판정이 판정을 적은 뒤 부른다. 꺼져 있으면 아무것도 하지 않는다. 실패는 로그 한 줄(오류 갈래만)로 삼킨다.
 pub async fn after_judged(agent_id: &str, lease_id: &str, j: &Judged) {
     let Some(cfg) = CONFIG.get() else { return };
-    match run_with(
+    match run_opts(
         &cfg.pool,
         cfg.post.as_ref(),
         cfg.stall,
+        cfg.notice,
         agent_id,
         lease_id,
         j,
