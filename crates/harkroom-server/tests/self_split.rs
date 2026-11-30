@@ -76,6 +76,8 @@ async fn self_piece_opens_without_team_and_keeps_siblings() {
     unsafe {
         std::env::set_var("HARKROOM_SELF_SPLIT", "on");
         std::env::set_var("HARKROOM_DELEGATION_V2", "on");
+        // 조각 수 상한(F1c) — 이 시험은 열린 조각 2개에서 막히는 것을 본다.
+        std::env::set_var("HARKROOM_SELF_PIECE_CAP", "2");
     }
     let pool = PgPool::connect(&url).await.unwrap();
     let st = PostState {
@@ -172,4 +174,37 @@ async fn self_piece_opens_without_team_and_keeps_siblings() {
     let rows = pieces(&pool, &root).await;
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert!(rows.iter().all(|r| r.2 != mate.id), "{rows:?}");
+
+    // 조각 수 상한 — 열린 조각이 상한(2)에 닿았으면 거절하고 아무것도 쓰지 않는다.
+    let third = ask(&me, &["ss-me"]).await.expect("refused");
+    assert!(third.contains("self_piece_cap"), "{third}");
+    assert_eq!(pieces(&pool, &root).await.len(), 2);
+    // 다른 스레드의 조각은 따로 센다.
+    let other: String = sqlx::query_scalar(
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'root2', 'user') returning id::text",
+    )
+    .bind(&channel)
+    .bind(&alice.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let args =
+        json!({ "channelId": channel, "threadRootId": other, "body": "조각", "to": ["ss-me"] });
+    let elsewhere = answer(&pool, Some(&st), false, &me, &args, None, None, false)
+        .await
+        .expect("answered");
+    assert!(elsewhere.contains("delegationId"), "{elsewhere}");
+    // 조각 하나가 닫히면 자리가 돌아온다.
+    sqlx::query(
+        "update team_delegation_item set outcome = 'reported', closed_at = now() where delegation_id = $1::uuid",
+    )
+    .bind(&rows[0].0)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let again = ask(&me, &["ss-me"]).await.expect("answered");
+    assert!(again.contains("delegationId"), "{again}");
+    let rows = pieces(&pool, &root).await;
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(rows.iter().filter(|r| r.3.is_none()).count(), 2, "{rows:?}");
 }
