@@ -158,6 +158,9 @@ pub fn spawn(write: PgPool, hub: OperatorHub, every: Duration) {
             }
         }
         let mut sent = HashSet::new();
+        // N4-1 재전달 그림자 — 스위치·권한이 없으면 꺼진 채로 아래는 지금과 같다.
+        let redeliver = super::wake_redeliver::start(&write).await;
+        let mut tracker = super::wake_redeliver::Tracker::default();
         let mut tick = tokio::time::interval(every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -170,8 +173,11 @@ pub fn spawn(write: PgPool, hub: OperatorHub, every: Duration) {
                         let Some(wake_id) = frame.get("wakeId").and_then(Value::as_str) else {
                             continue;
                         };
-                        if ack(&write, &operator_id, wake_id).await.is_err() {
-                            eprintln!("core: wake ack write failed");
+                        match ack(&write, &operator_id, wake_id).await {
+                            // N4-1 — 이 ack 가 `delivered` 로 바꾼 깨움만 잰다(그림자가 켜졌을 때).
+                            Ok(1) if redeliver => tracker.note(wake_id, std::time::Instant::now()),
+                            Ok(_) => {}
+                            Err(_) => eprintln!("core: wake ack write failed"),
                         }
                     }
                     // 놓친 ack 는 `pending` 으로 남는다 — 그림자라 받아들인다(머리말).
@@ -181,6 +187,13 @@ pub fn spawn(write: PgPool, hub: OperatorHub, every: Duration) {
                 _ = tick.tick() => {
                     if deliver(&write, &hub, &mut sent).await.is_err() {
                         eprintln!("core: wake delivery sweep failed");
+                    }
+                    if redeliver
+                        && super::wake_redeliver::sweep(&write, &mut tracker, std::time::Instant::now())
+                            .await
+                            .is_err()
+                    {
+                        eprintln!("core: wake redeliver sweep failed");
                     }
                 }
             }

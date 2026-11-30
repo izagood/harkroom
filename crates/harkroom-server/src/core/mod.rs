@@ -209,6 +209,7 @@ pub mod typing;
 pub mod wake_cause;
 pub mod wake_deliver;
 pub mod wake_preempt;
+pub mod wake_redeliver;
 pub mod wake_source;
 pub mod wake_write;
 pub mod work;
