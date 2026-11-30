@@ -6127,6 +6127,19 @@ async fn enable_turn_end_judge(pool: &sqlx::PgPool) {
             enable_delegation_recall(pool).await;
             enable_loop_shadow(pool).await;
             enable_objective_loop(pool).await;
+            // FX2b 늦은 판정 — 스위치(`HARKROOM_LATE_JUDGE`, 기본 off). 읽는 것은 판정 권한 안이다. 위임 기한 루프가 돈다.
+            let late = turn_end_judge::late_from_env();
+            if late != turn_end_judge::Late::Off {
+                eprintln!(
+                    "front: late judge on ({})",
+                    if late == turn_end_judge::Late::On {
+                        "judging"
+                    } else {
+                        "shadow"
+                    }
+                );
+                turn_end_judge::enable_late(late);
+            }
             match turn_end_judge::open_roots(pool).await {
                 Ok((all, old, idle)) => eprintln!(
                     "front: turn end judge — open root works {all} (older than a day {old}, idle {idle})"

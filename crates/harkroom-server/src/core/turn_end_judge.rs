@@ -15,8 +15,16 @@
 //!   에이전트의 턴이 겹치면 서로의 글을 같이 본다(근삿값). 겹쳤는지는 판정마다 적는다(`overlap`) — 오판 비율의 윗값이다.
 //! - 취소는 감사 줄(`agent.turn.canceled`)로 읽는다. 스레드가 적힌 줄은 그 스레드의 턴만 취소로 읽고, 스레드가 없는 옛 줄은
 //!   채널까지만 가른다. 감사 줄이 임대 끝보다 늦게 적힐 수 있어 판정을 [`SETTLE_DELAY`] 만큼 늦춘다. 새 부름이 밀어낸 턴은 적힌 곳이 없다.
-//! - 임대가 끝내기 없이 만료되거나 다시 주기로 접힌 턴은 이 자리를 지나지 않는다(판정 없음) — 그렇게 남은 뿌리는 [`sweep`] 이 접는다.
-//! - 기다리는 판정은 [`QUEUE_MAX`] 개까지다. 넘으면 그 판정은 버리고 측정 한 줄을 남긴다(작업은 열린 채 남아 [`sweep`] 몫이 된다).
+//! - 임대가 끝내기 없이 만료되거나 다시 주기로 접힌 턴은 이 자리를 지나지 않는다(판정 없음) — 늦은 판정([`late_sweep`])이 켜져 있으면
+//!   그것이 줍고, 아니면 그렇게 남은 뿌리는 [`sweep`] 이 접는다.
+//! - 기다리는 판정은 [`QUEUE_MAX`] 개까지다. 넘으면 그 판정은 버리고 측정 한 줄을 남긴다(작업은 열린 채 남아 늦은 판정이나 [`sweep`] 몫이 된다).
+//! - 늦은 판정(FX2b, [`late_sweep`]): 위임 기한 루프(문지기 아래)가 [`LATE_EVERY`] 에 한 번 부른다. 열린 작업이 있는 (스레드, 담당)의
+//!   **마지막 임대**만 보고, 그 임대가 ① 끝났는데 [`LATE_ENDED_SEC`] 넘게 판정 사건이 없다(`unjudged` — 줄이 넘쳤거나 기다리는 사이
+//!   서버가 다시 떴다) ② 끝내기 없이 만료된 지 [`LATE_EXPIRED_SEC`] 가 넘었다(`expired`) ③ 판정은 됐는데 그 뒤에 아래 작업이 뒤늦게
+//!   맞춰져 닫혔다(`resync` — 판정 때는 「아래 안 끝난 작업」으로 기다렸다) 가운데 하나면 **같은 판정·같은 뒷일**(닫기·다시 부름·멈춤)을
+//!   태운다. 뿌리만이 아니라 맡은 작업 전부가 대상이다. 판정하면 그 임대의 판정 사건이 남아 다시 줍지 않는다(다시 불러 새 턴이 서면
+//!   마지막 임대가 바뀐다). 스위치 [`LATE_SWITCH_ENV`](`off`(기본) | `shadow` | `on`) — `shadow` 는 「주웠을 것」을 측정 한 줄로만 남긴다.
+//!   읽는 칸은 판정이 이미 읽는 것뿐이다(임대의 여섯 칸·작업·작업 사건). 사실은 판정하는 때에 읽는다 — 임대가 끝난 직후가 아니다.
 //! - 켬: 위임 그림자와 같은 스위치(`HARKROOM_TURN_END_JUDGE`, `off` 가 아니면)이고 [`TURN_JUDGE_PRIVILEGES`] 가 다 있을 때.
 //!   `on` 이고 [`TURN_CLOSE_PRIVILEGES`] 까지 있으면 닫는다. 없으면 `shadow` 로 돈다.
 //! - 옛 뿌리 정리 [`sweep`]: `on` 일 때 기동 때와 그 뒤 [`SWEEP_EVERY`] 마다, [`SWEEP_AGE`] 넘게 고쳐지지 않았고 움직임이 없는
@@ -27,7 +35,8 @@ use super::work;
 pub use super::work_shadow::{Facts, Verdict, judge};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -80,6 +89,19 @@ pub const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 /// 한 번에 접는 뿌리 수 상한.
 pub const SWEEP_MAX: i64 = 500;
 
+/// 늦은 판정(FX2b) 스위치 환경 변수.
+pub const LATE_SWITCH_ENV: &str = "HARKROOM_LATE_JUDGE";
+/// 늦은 판정 간격 — 기한 루프는 더 자주 돌지만 이만큼에 한 번만 훑는다.
+pub const LATE_EVERY: Duration = Duration::from_secs(60);
+/// 끝난 임대에 판정 사건이 이만큼 없으면 판정을 놓친 것으로 본다(초) — 보통의 판정은 [`SETTLE_DELAY`] 뒤 곧 적힌다.
+pub const LATE_ENDED_SEC: i32 = 60;
+/// 끝내기 없이 만료된 뒤 이만큼 지나야 본다(초) — 러너의 늦은 끝내기를 기다린다.
+pub const LATE_EXPIRED_SEC: i32 = 120;
+/// 끝난(만료된) 지 이보다 오래된 임대는 보지 않는다(초) — 그런 뿌리는 [`sweep`] 몫이다.
+pub const LATE_MAX_AGE_SEC: i32 = 24 * 60 * 60;
+/// 한 번 훑을 때 판정하는 임대 수 상한.
+pub const LATE_BATCH: i64 = 20;
+
 /// 사람에게 건 열린 카드(답도 닫힘도 없는 것) — 지워진 글·권한 카드는 뺀다(`loops::plan_progress::ASKING_SQL` 과 같은 규칙).
 macro_rules! open_ask {
     ($agent:literal, $thread:literal) => {
@@ -123,14 +145,16 @@ macro_rules! open_sub_delegation {
     };
 }
 
-/// 끝난 임대 하나의 사실 — `$1` 임대, `$2` 에이전트. 임대가 없거나 남의 것이거나 아직 안 끝났으면 0줄.
-/// 돌려주는 칸: 채널·스레드·원인 글, [`Facts`] 의 일곱 칸(보고·실패·열린 카드·예약·하위 위임·글·취소), 그리고 겹친 턴이 있었는가
-/// (같은 에이전트·같은 스레드의 다른 임대가 이 임대의 창과 겹친다).
-pub const FACTS_SQL: &str = concat!(
-    "with l as ( \
-       select id, agent_id, channel_id, thread_root_id, cause_message_id, created_at, ended_at from secret_turn_lease \
-        where id = $1::uuid and agent_id = $2::uuid and ended_at is not null \
-     ), mine as ( \
+/// 사실 문장을 짓는다 — `$end` 는 임대의 끝 칸을 고르는 식, `$cond` 는 읽을 임대의 조건.
+macro_rules! facts_sql {
+    ($end:literal, $cond:literal) => {
+        concat!(
+            "with l as ( \
+       select id, agent_id, channel_id, thread_root_id, cause_message_id, created_at, ",
+            $end,
+            " from secret_turn_lease where id = $1::uuid and agent_id = $2::uuid and ",
+            $cond,
+            " ), mine as ( \
        select m.meta from message m join l on m.author_id = l.agent_id \
         where (m.thread_root_id = l.thread_root_id or m.id = l.thread_root_id) \
           and m.created_at >= l.created_at and m.deleted_at is null and m.kind = 'user' \
@@ -150,6 +174,96 @@ pub const FACTS_SQL: &str = concat!(
        exists (select 1 from secret_turn_lease o where o.agent_id = l.agent_id and o.thread_root_id = l.thread_root_id \
                  and o.id <> l.id and o.created_at < l.ended_at and coalesce(o.ended_at, o.expires_at) > l.created_at) \
      from l"
+        )
+    };
+}
+
+/// 끝난 임대 하나의 사실 — `$1` 임대, `$2` 에이전트. 임대가 없거나 남의 것이거나 아직 안 끝났으면 0줄.
+/// 돌려주는 칸: 채널·스레드·원인 글, [`Facts`] 의 일곱 칸(보고·실패·열린 카드·예약·하위 위임·글·취소), 그리고 겹친 턴이 있었는가
+/// (같은 에이전트·같은 스레드의 다른 임대가 이 임대의 창과 겹친다).
+pub const FACTS_SQL: &str = facts_sql!("ended_at", "ended_at is not null");
+
+/// [`FACTS_SQL`] 의 늦은 판정 판(FX2b) — 끝내기 없이 만료된 임대도 읽는다. 그 임대의 끝은 만료 시각으로 친다.
+pub const LATE_FACTS_SQL: &str = facts_sql!(
+    "coalesce(ended_at, expires_at) as ended_at",
+    "(ended_at is not null or expires_at <= now())"
+);
+
+/// 그 임대의 가장 늦은 판정 사건 — 그 스레드에서 그 담당이 맡은 작업들의 사건 가운데. `$lease`·`$thread`·`$agent` 는 SQL 식.
+macro_rules! judged_at {
+    ($lease:literal, $thread:literal, $agent:literal) => {
+        concat!(
+            "(select max(je.created_at) from work_event je join work jw on jw.id = je.work_id where jw.thread_root_id = ",
+            $thread,
+            " and jw.assignee_account_id = ",
+            $agent,
+            " and je.kind = 'turn.judged' and je.payload->>'leaseId' = ",
+            $lease,
+            "::text)"
+        )
+    };
+}
+
+/// 판정 뒤에 뒤늦게 맞춰져 닫힌 아래 작업이 있는가(`work_shadow::resync_closed` 의 `resync: true` 사건) — `$since` 는 견줄 시각.
+macro_rules! resynced_after {
+    ($thread:literal, $agent:literal, $since:literal) => {
+        concat!(
+            "exists (select 1 from work p join work c on (c.parent_id = p.id or c.root_id = p.id) and c.id <> p.id \
+               join work_event ce on ce.work_id = c.id where p.thread_root_id = ",
+            $thread,
+            " and p.assignee_account_id = ",
+            $agent,
+            " and p.closed_at is null and ce.kind = 'delegation.closed' and ce.payload->>'resync' = 'true' \
+               and ce.created_at > ",
+            $since,
+            ")"
+        )
+    };
+}
+
+/// 늦게 판정할 임대(FX2b) — `$1` 끝난 뒤 기다린 초, `$2` 만료 뒤 기다린 초, `$3` 임대 나이 상한(초), `$4` 줄 수.
+/// 열린 작업이 있는 (스레드, 담당)마다 **마지막 임대 하나**만 본다. 그 임대가 그 열린 작업보다 먼저 끝났으면(그 작업의 턴이 아니다)
+/// 보지 않고, 그 담당의 살아 있는 임대가 그 스레드에 있으면(턴이 돌고 있다) 보지 않는다.
+/// 돌려주는 칸: 임대, 담당, 까닭 — `unjudged`(끝났는데 판정 사건이 없다) · `expired`(끝내기 없이 만료됐다) ·
+/// `resync`(판정 뒤에 아래 작업이 뒤늦게 맞춰져 닫혔다). 읽기만 한다.
+pub const LATE_SQL: &str = concat!(
+    "with open as ( \
+       select w.thread_root_id as thread, w.assignee_account_id as agent, min(w.created_at) as since \
+         from work w where w.closed_at is null and w.assignee_account_id is not null \
+        group by w.thread_root_id, w.assignee_account_id \
+     ), last as ( \
+       select o.thread, o.agent, l.id, l.ended_at, l.expires_at, coalesce(l.ended_at, l.expires_at) as at \
+         from open o cross join lateral ( \
+              select tl.id, tl.ended_at, tl.expires_at from secret_turn_lease tl \
+               where tl.agent_id = o.agent and tl.thread_root_id = o.thread \
+               order by tl.created_at desc, tl.id desc limit 1) l \
+        where coalesce(l.ended_at, l.expires_at) >= o.since \
+          and coalesce(l.ended_at, l.expires_at) > now() - ($3::int * interval '1 second') \
+          and not exists (select 1 from secret_turn_lease x where x.agent_id = o.agent and x.thread_root_id = o.thread \
+                            and x.ended_at is null and x.expires_at > now()) \
+     ), seen as ( \
+       select s.*, ",
+    judged_at!("s.id", "s.thread", "s.agent"),
+    " as judged_at from last s \
+     ) \
+     select s.id::text, s.agent::text, \
+            case when s.judged_at is not null then 'resync' when s.ended_at is null then 'expired' else 'unjudged' end \
+       from seen s \
+      where (s.judged_at is null and s.ended_at is not null and s.ended_at <= now() - ($1::int * interval '1 second')) \
+         or (s.judged_at is null and s.ended_at is null and s.expires_at <= now() - ($2::int * interval '1 second')) \
+         or (s.judged_at is not null and ",
+    resynced_after!("s.thread", "s.agent", "s.judged_at"),
+    ") order by s.at, s.id limit $4"
+);
+
+/// 임대 하나가 아직 늦은 판정감인가 — `$1` 임대, `$2` 담당. 줄을 선 뒤([`GATE`] 아래) 다시 본다: 그 사이 보통의 판정이 적혔으면 거짓.
+/// 판정 사건이 없거나, 있어도 그 뒤에 뒤늦게 맞춰져 닫힌 아래 작업이 있으면 참.
+pub const LATE_STILL_SQL: &str = concat!(
+    "select j.at is null or ",
+    resynced_after!("l.thread_root_id", "l.agent_id", "j.at"),
+    " from secret_turn_lease l cross join lateral (select ",
+    judged_at!("l.id", "l.thread_root_id", "l.agent_id"),
+    " as at) j where l.id = $1::uuid and l.agent_id = $2::uuid"
 );
 
 /// 그 턴이 맡았던 작업 — `$1` 스레드, `$2` 에이전트, `$3` 원인 글. 앞선 줄이 이긴다:
@@ -272,6 +386,14 @@ pub const SWEEP_WATCH_SQL: &str = sweep_sql!(
 static POOL: OnceLock<PgPool> = OnceLock::new();
 /// 닫는가([`Mode::On`]). [`enable`] 이 정한다.
 static CLOSING: AtomicBool = AtomicBool::new(false);
+/// 늦은 판정 스위치 — 0 꺼짐 · 1 `shadow` · 2 `on`. [`enable_late`] 가 정한다.
+static LATE: AtomicU8 = AtomicU8::new(0);
+/// 늦은 판정을 마지막으로 훑은 때.
+static LATE_SWEPT: Mutex<Option<Instant>> = Mutex::new(None);
+/// `shadow` 가 이미 적은 (임대, 까닭) — 판정 사건이 안 남아 훑을 때마다 다시 잡히므로 한 번만 적는다.
+static LATE_SEEN: Mutex<Option<HashSet<(String, &'static str)>>> = Mutex::new(None);
+/// [`LATE_SEEN`] 상한 — 넘으면 비우고 다시 센다.
+const LATE_SEEN_MAX: usize = 4096;
 /// 줄 선 판정 수(도는 것 포함).
 static PENDING: AtomicUsize = AtomicUsize::new(0);
 /// 버린 판정 수(아직 측정에 안 적은 것)와 마지막으로 적은 때.
@@ -496,38 +618,203 @@ pub fn turn_ended(lease_id: &str, agent_id: &str) {
         let Ok(_one) = GATE.acquire().await else {
             return;
         };
-        let looping = super::objective_loop::switch();
-        match judge_as(pool, &lease, &agent, mode(), looping).await {
-            Ok(Some(j)) => {
-                // DA — 말없이 끝난 담당을 다시 부른다(스위치 `HARKROOM_DELEGATION_RECALL`, 꺼져 있으면 아무것도 하지 않는다).
-                super::delegation_recall::after_judged(&agent, &j).await;
-                // LP2 — 목적 루프: 기다릴 근거가 없으면 목적을 다시 넣어 다시 부른다(스위치 `HARKROOM_OBJECTIVE_LOOP`, 기본 꺼짐).
-                // DA 뒤에 돈다 — DA 가 예약을 걸었으면 그것이 기다림 근거다.
-                super::objective_loop::after_judged(&agent, &lease, &j).await;
-                // LP0 — 「루프였다면」 무엇을 했을지와 보통 글만으로 닫힌 수를 측정에 적는다(기록만).
-                super::loop_shadow::after_judged(&agent, &lease, &j).await;
-                super::measure::record(super::measure::Event {
-                    kind: super::measure::KIND_TURN_JUDGED,
-                    account_id: Some(agent),
-                    channel_id: Some(j.channel_id.clone()),
-                    thread_root_id: Some(j.thread_root_id.clone()),
-                    ref_id: Some(lease),
-                    value: Some(i64::from(j.close.is_some())),
-                    detail: Some(json!({
-                        "verdict": j.verdict.as_str(),
-                        "work": j.target.as_ref().map_or("none", |t| t.via.as_str()),
-                        "root": j.target.as_ref().map(|t| t.root),
-                        "closeBy": j.close.map(|c| c.by),
-                        "overlap": j.overlap,
-                        "closed": j.closed,
-                        "closeSkipped": j.skip.map(Skip::as_str),
-                    })),
-                })
-            }
-            Ok(None) => {}
-            Err(e) => eprintln!("turn end judge: turn.judged skipped ({})", kind_of(&e)),
-        }
+        follow(pool, lease, agent, None).await;
     });
+}
+
+/// 판정 한 건과 그 뒷일 — [`GATE`] 를 쥔 채 부른다. `late` 는 늦은 판정이 주운 까닭(보통의 턴 끝이면 `None`).
+async fn follow(pool: &PgPool, lease: String, agent: String, late: Option<&'static str>) {
+    let looping = super::objective_loop::switch();
+    match judge_late(pool, &lease, &agent, mode(), looping, late).await {
+        Ok(Some(j)) => {
+            // DA — 말없이 끝난 담당을 다시 부른다(스위치 `HARKROOM_DELEGATION_RECALL`, 꺼져 있으면 아무것도 하지 않는다).
+            super::delegation_recall::after_judged(&agent, &j).await;
+            // LP2 — 목적 루프: 기다릴 근거가 없으면 목적을 다시 넣어 다시 부른다(스위치 `HARKROOM_OBJECTIVE_LOOP`, 기본 꺼짐).
+            // DA 뒤에 돈다 — DA 가 예약을 걸었으면 그것이 기다림 근거다.
+            super::objective_loop::after_judged(&agent, &lease, &j).await;
+            // LP0 — 「루프였다면」 무엇을 했을지와 보통 글만으로 닫힌 수를 측정에 적는다(기록만).
+            super::loop_shadow::after_judged(&agent, &lease, &j).await;
+            super::measure::record(super::measure::Event {
+                kind: super::measure::KIND_TURN_JUDGED,
+                account_id: Some(agent),
+                channel_id: Some(j.channel_id.clone()),
+                thread_root_id: Some(j.thread_root_id.clone()),
+                ref_id: Some(lease),
+                value: Some(i64::from(j.close.is_some())),
+                detail: Some(json!({
+                    "verdict": j.verdict.as_str(),
+                    "work": j.target.as_ref().map_or("none", |t| t.via.as_str()),
+                    "root": j.target.as_ref().map(|t| t.root),
+                    "closeBy": j.close.map(|c| c.by),
+                    "overlap": j.overlap,
+                    "closed": j.closed,
+                    "closeSkipped": j.skip.map(Skip::as_str),
+                    "late": late,
+                })),
+            })
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("turn end judge: turn.judged skipped ({})", kind_of(&e)),
+    }
+}
+
+/// 늦은 판정 스위치.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Late {
+    Off,
+    /// 「주웠을 것」을 측정에만 적는다.
+    Shadow,
+    /// 주워서 판정한다.
+    On,
+}
+
+/// 스위치 글자를 읽는다 — 없거나 모르는 값이면 `Off`(기본). 앞뒤 공백·대소문자는 가리지 않는다.
+pub fn parse_late(raw: Option<&str>) -> Late {
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("shadow") => Late::Shadow,
+        Some("on") => Late::On,
+        _ => Late::Off,
+    }
+}
+
+/// 환경에서 읽은 늦은 판정 스위치.
+pub fn late_from_env() -> Late {
+    parse_late(std::env::var(LATE_SWITCH_ENV).ok().as_deref())
+}
+
+/// 늦은 판정을 켠다 — 판정([`enable`])이 켜진 뒤에 부른다. 판정이 꺼져 있으면 이 스위치도 닿지 않는다([`late_sweep`]).
+pub fn enable_late(late: Late) {
+    let v = match late {
+        Late::Off => 0,
+        Late::Shadow => 1,
+        Late::On => 2,
+    };
+    LATE.store(v, Ordering::Relaxed);
+}
+
+/// 지금 도는 늦은 판정 스위치.
+pub fn late() -> Late {
+    match LATE.load(Ordering::Relaxed) {
+        1 => Late::Shadow,
+        2 => Late::On,
+        _ => Late::Off,
+    }
+}
+
+/// 늦은 판정이 내는 까닭 글자를 고정 낱말로 — 모르는 값은 `None`.
+pub fn late_case(raw: &str) -> Option<&'static str> {
+    match raw {
+        "unjudged" => Some("unjudged"),
+        "expired" => Some("expired"),
+        "resync" => Some("resync"),
+        _ => None,
+    }
+}
+
+/// 지금 훑을 차례인가 — [`LATE_EVERY`] 에 한 번만 참이다(참이면 때를 적는다).
+fn late_due(now: Instant) -> bool {
+    let Ok(mut at) = LATE_SWEPT.lock() else {
+        return false;
+    };
+    if at.is_some_and(|t| now.duration_since(t) < LATE_EVERY) {
+        return false;
+    }
+    *at = Some(now);
+    true
+}
+
+/// `shadow` 가 이 (임대, 까닭)을 처음 보는가(처음이면 적어 둔다).
+fn late_first(lease: &str, case: &'static str) -> bool {
+    let mut seen = LATE_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let set = seen.get_or_insert_with(HashSet::new);
+    if set.len() >= LATE_SEEN_MAX {
+        set.clear();
+    }
+    set.insert((lease.to_owned(), case))
+}
+
+/// 늦게 판정할 임대 — (임대, 담당, 까닭). 읽기만.
+pub async fn late_candidates(
+    pool: &PgPool,
+    ended_sec: i32,
+    expired_sec: i32,
+    max: i64,
+) -> sqlx::Result<Vec<(String, String, String)>> {
+    sqlx::query_as(LATE_SQL)
+        .bind(ended_sec)
+        .bind(expired_sec)
+        .bind(LATE_MAX_AGE_SEC)
+        .bind(max)
+        .fetch_all(pool)
+        .await
+}
+
+/// 그 임대가 아직 늦은 판정감인가([`LATE_STILL_SQL`]). 임대가 없으면 거짓.
+pub async fn late_still(pool: &PgPool, lease_id: &str, agent_id: &str) -> sqlx::Result<bool> {
+    let still: Option<bool> = sqlx::query_scalar(LATE_STILL_SQL)
+        .bind(lease_id)
+        .bind(agent_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(still.unwrap_or(false))
+}
+
+fn note_late(lease: &str, agent: &str, case: &'static str, on: bool) {
+    super::measure::record(super::measure::Event {
+        kind: super::measure::KIND_TURN_JUDGE_LATE,
+        account_id: Some(agent.to_owned()),
+        ref_id: Some(lease.to_owned()),
+        value: Some(1),
+        detail: Some(json!({ "case": case, "mode": if on { "on" } else { "shadow" } })),
+        ..Default::default()
+    });
+}
+
+/// 늦은 판정 한 번(FX2b) — 위임 기한 루프가 문지기 아래에서 부른다. 판정이나 스위치가 꺼져 있으면 아무것도 하지 않는다.
+/// [`LATE_EVERY`] 에 한 번만 훑고, 주운 임대마다 보통의 턴 끝과 같은 판정·뒷일을 한 건씩([`GATE`]) 태운다. 실패는 로그 한 줄로 삼킨다.
+/// 돌려주는 값은 주운 임대 수(`shadow` 면 처음 적은 수).
+pub async fn late_sweep() -> usize {
+    let Some(pool) = POOL.get() else { return 0 };
+    let sw = late();
+    if sw == Late::Off || !late_due(Instant::now()) {
+        return 0;
+    }
+    let rows = match late_candidates(pool, LATE_ENDED_SEC, LATE_EXPIRED_SEC, LATE_BATCH).await {
+        Ok(rows) => rows,
+        Err(e) => {
+            eprintln!("turn end judge: late sweep failed ({})", kind_of(&e));
+            return 0;
+        }
+    };
+    let mut n = 0;
+    for (lease, agent, case) in rows {
+        let Some(case) = late_case(&case) else {
+            continue;
+        };
+        if sw == Late::Shadow {
+            if late_first(&lease, case) {
+                note_late(&lease, &agent, case, false);
+                n += 1;
+            }
+            continue;
+        }
+        let Ok(_one) = GATE.acquire().await else {
+            return n;
+        };
+        // 줄을 선 사이 보통의 판정이 적혔으면 물러난다.
+        match late_still(pool, &lease, &agent).await {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                eprintln!("turn end judge: late check failed ({})", kind_of(&e));
+                continue;
+            }
+        }
+        note_late(&lease, &agent, case, true);
+        follow(pool, lease, agent, Some(case)).await;
+        n += 1;
+    }
+    n
 }
 
 type FactsRow = (
@@ -617,7 +904,25 @@ pub async fn judge_as(
     mode: Mode,
     looping: super::objective_loop::Switch,
 ) -> sqlx::Result<Option<Judged>> {
-    let row: Option<FactsRow> = sqlx::query_as(FACTS_SQL)
+    judge_late(pool, lease_id, agent_id, mode, looping, None).await
+}
+
+/// [`judge_as`] 에 늦은 판정의 까닭(`late`)을 더한 것(FX2b). `late` 가 있으면 끝내기 없이 만료된 임대도 읽고([`LATE_FACTS_SQL`]),
+/// 사건에 `late` 를 싣는다. 판정·닫기 규칙은 같다.
+pub async fn judge_late(
+    pool: &PgPool,
+    lease_id: &str,
+    agent_id: &str,
+    mode: Mode,
+    looping: super::objective_loop::Switch,
+    late: Option<&'static str>,
+) -> sqlx::Result<Option<Judged>> {
+    let facts_sql = if late.is_some() {
+        LATE_FACTS_SQL
+    } else {
+        FACTS_SQL
+    };
+    let row: Option<FactsRow> = sqlx::query_as(facts_sql)
         .bind(lease_id)
         .bind(agent_id)
         .fetch_optional(pool)
@@ -673,7 +978,10 @@ pub async fn judge_as(
         capable,
     };
     if let Some(t) = &judged.target {
-        let p = payload(lease_id, &judged);
+        let mut p = payload(lease_id, &judged);
+        if let Some(case) = late {
+            p["late"] = Value::from(case);
+        }
         work::append_event(pool, &t.work_id, EVENT_TURN_JUDGED, Some(agent_id), &p).await?;
         // I2d — 닫지 않은 뿌리가 `running` 이면 `waiting` 으로(스위치 `HARKROOM_WORK_RUN`). 닫는 길과는 따로다.
         if t.root && !judged.closed && super::work_run::running_on() {
@@ -1066,6 +1374,107 @@ mod tests {
         drop(again);
         drop(held);
         assert!(Queued::enter().is_some());
+    }
+
+    #[test]
+    fn late_switch_is_off_unless_shadow_or_on() {
+        assert_eq!(parse_late(None), Late::Off);
+        assert_eq!(parse_late(Some("")), Late::Off);
+        assert_eq!(parse_late(Some("true")), Late::Off);
+        assert_eq!(parse_late(Some(" Shadow ")), Late::Shadow);
+        assert_eq!(parse_late(Some("ON")), Late::On);
+        // 이 시험 프로세스는 켜지 않는다.
+        assert_eq!(late(), Late::Off);
+        assert_eq!(LATE_SWITCH_ENV, "HARKROOM_LATE_JUDGE");
+        for c in ["unjudged", "expired", "resync"] {
+            assert_eq!(late_case(c), Some(c));
+        }
+        assert_eq!(late_case("other"), None);
+    }
+
+    #[test]
+    fn late_sweep_runs_once_per_interval_and_shadow_notes_a_lease_once() {
+        let t0 = Instant::now();
+        assert!(late_due(t0));
+        assert!(!late_due(t0 + Duration::from_secs(15)));
+        assert!(!late_due(t0 + LATE_EVERY - Duration::from_secs(1)));
+        assert!(late_due(t0 + LATE_EVERY));
+        assert!(late_first("l1", "unjudged"));
+        assert!(!late_first("l1", "unjudged"));
+        // 같은 임대라도 까닭이 다르면 따로 적는다(판정 뒤의 뒤늦은 맞춤).
+        assert!(late_first("l1", "resync"));
+        assert!(late_first("l2", "unjudged"));
+    }
+
+    /// 늦은 판정 문장은 읽기만 하고, 마지막 임대 하나·열린 작업·임대의 판정 사건만 본다.
+    #[test]
+    fn late_statements_only_read_the_last_lease_of_open_work() {
+        for sql in [LATE_SQL, LATE_STILL_SQL, LATE_FACTS_SQL] {
+            let low = sql.to_ascii_lowercase();
+            assert!(
+                low.starts_with("with ") || low.starts_with("select "),
+                "{sql}"
+            );
+            for w in [
+                "insert ",
+                "update ",
+                "delete ",
+                "for update",
+                " body",
+                "token",
+            ] {
+                assert!(!low.contains(w), "{w}: {sql}");
+            }
+        }
+        assert!(LATE_SQL.contains("w.closed_at is null and w.assignee_account_id is not null"));
+        assert!(LATE_SQL.contains("order by tl.created_at desc, tl.id desc limit 1"));
+        assert!(LATE_SQL.contains("coalesce(l.ended_at, l.expires_at) >= o.since"));
+        assert!(LATE_SQL.contains("x.ended_at is null and x.expires_at > now()"));
+        assert!(LATE_SQL.contains("limit $4"));
+        for sql in [LATE_SQL, LATE_STILL_SQL] {
+            assert!(sql.contains("je.kind = 'turn.judged' and je.payload->>'leaseId' = "));
+            assert!(
+                sql.contains("ce.kind = 'delegation.closed' and ce.payload->>'resync' = 'true'")
+            );
+        }
+        assert!(LATE_STILL_SQL.contains("where l.id = $1::uuid and l.agent_id = $2::uuid"));
+        // 사실 문장 둘은 임대 조건과 끝 칸만 다르다.
+        assert!(
+            LATE_FACTS_SQL
+                .contains("agent_id = $2::uuid and (ended_at is not null or expires_at <= now())")
+        );
+        assert!(LATE_FACTS_SQL.contains("coalesce(ended_at, expires_at) as ended_at"));
+        assert_eq!(
+            LATE_FACTS_SQL
+                .replace("coalesce(ended_at, expires_at) as ended_at", "ended_at")
+                .replace(
+                    "(ended_at is not null or expires_at <= now())",
+                    "ended_at is not null"
+                ),
+            FACTS_SQL
+        );
+        // 읽는 칸은 판정 권한 안이다 — 임대 표에서 새로 읽는 칸이 없다.
+        for col in [
+            "id",
+            "agent_id",
+            "thread_root_id",
+            "created_at",
+            "ended_at",
+            "expires_at",
+        ] {
+            assert!(
+                TURN_JUDGE_PRIVILEGES
+                    .contains(&(format!("secret_turn_lease.{col}").leak() as &str, "SELECT")),
+                "{col}"
+            );
+        }
+        assert_eq!(
+            super::super::work_shadow::EVENT_DELEGATION_CLOSED,
+            "delegation.closed"
+        );
+        assert!(
+            LATE_EXPIRED_SEC > LATE_ENDED_SEC && LATE_ENDED_SEC as u64 > SETTLE_DELAY.as_secs()
+        );
     }
 
     #[test]
