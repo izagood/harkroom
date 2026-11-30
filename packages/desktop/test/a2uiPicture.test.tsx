@@ -1,0 +1,173 @@
+// 메시지 `ui`(A2UI 카탈로그 v1) 렌더러. 계약 표(`packages/shared/a2ui/cases.json`)를 서버·모바일과 같이 읽는다.
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { render, screen, cleanup, fireEvent } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { MessageProcessor } from '@a2ui/web_core';
+import { A2uiPicture, loadIntoLibrary } from '../src/components/A2uiPicture';
+import type { HarkroomUiPayload } from '@harkroom/shared/a2ui';
+import { HARKROOM_A2UI_CATALOG_ID, type A2uiComponent } from '@harkroom/shared/a2ui';
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+interface UiCase { name: string; valid: boolean; code?: string; ui: unknown }
+const table = JSON.parse(
+  readFileSync(join(import.meta.dirname, '../../shared/a2ui/cases.json'), 'utf8'),
+) as { cases: UiCase[] };
+
+function payload(components: A2uiComponent[]): unknown[] {
+  return [
+    { version: '1.0', createSurface: { surfaceId: 's1', catalogId: HARKROOM_A2UI_CATALOG_ID } },
+    { version: '1.0', updateComponents: { surfaceId: 's1', components } },
+  ];
+}
+
+describe('A2uiPicture — cases.json', () => {
+  it('has both valid and invalid cases', () => {
+    expect(table.cases.some((c) => c.valid)).toBe(true);
+    expect(table.cases.some((c) => !c.valid)).toBe(true);
+  });
+
+  it.each(table.cases.filter((c) => c.valid).map((c) => [c.name, c] as const))('valid: %s draws', (_n, c) => {
+    const { container } = render(<A2uiPicture ui={c.ui as unknown[]} />);
+    expect(screen.queryByTestId('a2ui-rejected')).toBeNull();
+    expect(screen.getByTestId('a2ui-picture')).toBeTruthy();
+    expect(container.textContent).not.toContain('"component"');
+  });
+
+  it.each(table.cases.filter((c) => !c.valid).map((c) => [c.name, c] as const))('invalid: %s is rejected', (_n, c) => {
+    const { container } = render(<A2uiPicture ui={c.ui as unknown[]} />);
+    expect(screen.getByTestId('a2ui-rejected')).toBeTruthy();
+    expect(screen.queryByTestId('a2ui-picture')).toBeNull();
+    const text = container.textContent ?? '';
+    expect(text).not.toContain('{');
+    expect(text).not.toContain('createSurface');
+    expect(text).not.toContain('updateComponents');
+  });
+
+  it('null ui draws nothing', () => {
+    const { container } = render(<A2uiPicture ui={null} />);
+    expect(container.innerHTML).toBe('');
+  });
+});
+
+describe('A2uiPicture — layout rules', () => {
+  it('groups consecutive Stat siblings into one row', () => {
+    render(<A2uiPicture ui={payload([
+      { id: 'root', component: 'Column', children: ['a', 'b', 'h', 'c'] },
+      { id: 'a', component: 'Stat', label: 'A', value: '1', trend: 'up', delta: '+1' },
+      { id: 'b', component: 'Stat', label: 'B', value: '2' },
+      { id: 'h', component: 'Text', text: 'between' },
+      { id: 'c', component: 'Stat', label: 'C', value: '3' },
+    ])} />);
+    const rows = screen.getAllByTestId('a2ui-stat-row');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.querySelectorAll('[data-a2ui="Stat"]')).toHaveLength(2);
+    expect(rows[1]!.querySelectorAll('[data-a2ui="Stat"]')).toHaveLength(1);
+    expect(screen.getByTestId('a2ui-stat-delta').textContent).toContain('▲');
+  });
+
+  it('right-aligns only JSON number cells', () => {
+    const { container } = render(<A2uiPicture ui={payload([
+      { id: 'root', component: 'Table', columns: ['name', 'n'], rows: [['x', 12], ['42', 3.5]] },
+    ])} />);
+    const cells = Array.from(container.querySelectorAll('td'));
+    expect(cells.map((td) => td.className.includes('text-right'))).toEqual([false, true, false, true]);
+    expect(cells[1]!.className).toContain('tabular-nums');
+  });
+
+  it('folds after 20 rows and opens on click', () => {
+    const rows = Array.from({ length: 25 }, (_, i) => [`r${i}`, i]);
+    const { container } = render(<A2uiPicture ui={payload([
+      { id: 'root', component: 'Table', columns: ['k', 'v'], rows },
+    ])} />);
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(20);
+    const more = screen.getByTestId('a2ui-table-more');
+    expect(more.textContent).toMatch(/5/);
+    fireEvent.click(more);
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(25);
+    expect(screen.queryByTestId('a2ui-table-more')).toBeNull();
+  });
+
+  it('shows the empty text for 0 rows', () => {
+    render(<A2uiPicture ui={payload([{ id: 'root', component: 'Table', columns: ['k'], rows: [] }])} />);
+    expect(screen.getByTestId('a2ui-table-empty')).toBeTruthy();
+  });
+
+  it('renders text as plain text, never HTML', () => {
+    const { container } = render(<A2uiPicture ui={payload([
+      { id: 'root', component: 'Text', text: '<img src=x onerror=alert(1)> **b**' },
+    ])} />);
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.textContent).toContain('<img src=x onerror=alert(1)> **b**');
+  });
+
+  it('draws a lone Stat as a one-tile row and speaks the trend in words', () => {
+    render(<A2uiPicture ui={payload([
+      { id: 'root', component: 'Stat', label: 'CI', value: '11.4', unit: 'm', delta: '1.2', trend: 'down' },
+    ])} />);
+    const row = screen.getByTestId('a2ui-stat-row');
+    const tile = row.querySelector('[data-a2ui="Stat"]')!;
+    expect(tile.getAttribute('role')).toBe('group');
+    const label = tile.getAttribute('aria-label') ?? '';
+    expect(label.startsWith('CI, 11.4m, 1.2 ')).toBe(true);
+    expect(label).not.toContain('▼');
+  });
+
+  it('puts the empty text inside the table and marks header cells', () => {
+    const { container } = render(<A2uiPicture ui={payload([{ id: 'root', component: 'Table', columns: ['a', 'b'], rows: [] }])} />);
+    const empty = screen.getByTestId('a2ui-table-empty');
+    expect(empty.tagName).toBe('TD');
+    expect(empty.getAttribute('colspan')).toBe('2');
+    expect(Array.from(container.querySelectorAll('th')).every((th) => th.getAttribute('scope') === 'col')).toBe(true);
+  });
+
+  it('names an unknown component in a code chip inside a note', () => {
+    render(<A2uiPicture ui={payload([
+      { id: 'root', component: 'Column', children: ['c'] },
+      { id: 'c', component: 'Chart' } as unknown as A2uiComponent,
+    ])} />);
+    const box = screen.getByTestId('a2ui-rejected');
+    expect(box.getAttribute('role')).toBe('note');
+    expect(box.querySelector('code')?.textContent).toBe('Chart');
+  });
+
+  it('uses the same box without a name for a structure failure', () => {
+    render(<A2uiPicture ui={payload([{ id: 'root', component: 'Column', children: ['missing'] }])} />);
+    const box = screen.getByTestId('a2ui-rejected');
+    expect(box.getAttribute('role')).toBe('note');
+    expect(box.querySelector('code')).toBeNull();
+  });
+});
+
+// 판정이 둘이다(우리 계약 → @a2ui/web_core 처리기). 계약이 받는 견본은 라이브러리도 받아야 한다.
+describe('A2uiPicture — @a2ui library agrees with cases.json', () => {
+  it.each(table.cases.filter((c) => c.valid).map((c) => [c.name, c] as const))('library accepts: %s', (_n, c) => {
+    const r = loadIntoLibrary(c.ui as HarkroomUiPayload);
+    expect(r.ok).toBe(true);
+  });
+
+  it('a library-only rejection shows the same box (no partial picture, no JSON)', () => {
+    vi.spyOn(MessageProcessor.prototype, 'processMessagesWithErrors').mockReturnValue([
+      { code: 'VALIDATION_FAILED', message: 'x' } as never,
+    ]);
+    const c = table.cases.find((x) => x.valid)!;
+    const { container } = render(<A2uiPicture ui={c.ui as unknown[]} />);
+    const box = screen.getByTestId('a2ui-rejected');
+    expect(box.querySelector('code')).toBeNull();
+    expect(screen.queryByTestId('a2ui-picture')).toBeNull();
+    expect(container.textContent).not.toContain('{');
+  });
+
+  it('a library throw shows the same box', () => {
+    vi.spyOn(MessageProcessor.prototype, 'processMessagesWithErrors').mockImplementation(() => {
+      throw new Error('boom');
+    });
+    const c = table.cases.find((x) => x.valid)!;
+    render(<A2uiPicture ui={c.ui as unknown[]} />);
+    expect(screen.getByTestId('a2ui-rejected')).toBeTruthy();
+  });
+});

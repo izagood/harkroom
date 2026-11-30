@@ -14,6 +14,8 @@
     "notarize": "node scripts/notarize-app.mjs"
   },
   "dependencies": {
+    "@a2ui/react": "0.16.1",
+    "@a2ui/web_core": "0.16.1",
     "@codemirror/commands": "^6.11.1",
     "@codemirror/lang-markdown": "^6.5.2",
     "@codemirror/language": "^6.13.1",
@@ -30,8 +32,10 @@
     "@tauri-apps/plugin-updater": "^2.11.0",
     "@xterm/addon-webgl": "~0.19.0",
     "@xterm/xterm": "~6.0.0",
+    "ajv": "8.20.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "zod": "3.25.76",
     "zustand": "^5.0.0"
   },
   "devDependencies": {
