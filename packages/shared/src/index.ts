@@ -1129,6 +1129,13 @@ export interface MessageRow {
    * 그림이 없거나 지운 글이면 null. 그리는 쪽은 다시 검사한 뒤에 그린다(옛 서버 응답에는 칸이 없다).
    */
   ui?: unknown[] | null;
+  /**
+   * 읽을 때 서버가 계산하는 출처 도장(카드 B, Q1) — DB 에 저장하지 않는다. 옛 서버 응답에는 없다(= null).
+   * `'agent'` 면 그림은 `ui`, server_* 면 `cardUi` 다.
+   */
+  uiOrigin?: 'agent' | 'server_choice' | 'server_grant' | null;
+  /** server_* 카드의 A2UI 트리(읽을 때 투영). 없거나 틀리면 화면은 옛 카드를 그린다(B6). */
+  cardUi?: unknown[] | null;
   /** 아무도 안 눌렀으면 빈 배열. 필드가 없는 것과 구분해야 UI 가 분기할 필요가 없다. */
   reactions: ReactionRow[];
   /** 첨부가 없으면 빈 배열. 사용자가 고른 순서를 지킨다. */
