@@ -317,6 +317,46 @@ enum Build {
     LinkGroup { group: String, child: String },
     /// TS `completePlanStep` 의 build — 그 단계를 done 으로(`message.report` 의 `planStepId`).
     CompleteStep { step: String },
+    /// HD4′ — 그 단계가 걸린 위임이 섰을 때 `pending` 단계를 `active` 로(`agent.call`, [`activate_plan_step`]).
+    ActivateStep { step: String },
+}
+
+/// HD4′ 스위치(`HARKROOM_PLAN_CALL_ACTIVE`) 글자를 읽는다 — `on` 일 때만 위임이 선 단계를 `active` 로 바꾼다. 없거나 다른
+/// 값이면 꺼짐(기본). 앞뒤 공백·대소문자는 가리지 않는다.
+pub(crate) fn parse_call_active(raw: Option<&str>) -> bool {
+    raw.is_some_and(|v| v.trim().eq_ignore_ascii_case("on"))
+}
+
+/// HD4′ 스위치가 켜졌나(값은 프로세스에 한 번 읽는다, [`crate::env_once`]).
+pub(crate) fn call_active_on() -> bool {
+    parse_call_active(crate::env_once::PLAN_CALL_ACTIVE.as_deref())
+}
+
+/// HD4′ 의 build. 판이 없으면 `no_plan`, 단계가 없으면 `unknown_item`, `pending` 이 아니면(`active`·`blocked`·`done`)
+/// `unchanged` — 막힘은 까닭을 적은 사람이 풀고, 끝난 단계는 되살리지 않는다. 표시용이다: 「움직임」 판정은 위임 행을 본다.
+fn build_activate_step(now: Option<(&Value, i64)>, step: &str) -> Result<Value, Refusal> {
+    let Some((doc, rev)) = now else {
+        return Err(Refusal::plain("no_plan"));
+    };
+    let found = doc.get("steps").and_then(Value::as_array).and_then(|a| {
+        a.iter()
+            .find(|s| s.get("id").and_then(Value::as_str) == Some(step))
+    });
+    let Some(s) = found else {
+        return Err(Refusal::id("unknown_item", step));
+    };
+    if s.get("state").and_then(Value::as_str) != Some("pending") {
+        return Err(Refusal::plain("unchanged"));
+    }
+    let patch = ItemPatch {
+        type_: Some("step".to_owned()),
+        id: Some(step.to_owned()),
+        state: Some("active".to_owned()),
+        ..ItemPatch::default()
+    };
+    apply_plan_item(Some((doc, rev)), &patch)
+        .map(|(d, _)| d)
+        .map_err(|e| Refusal::plan(&e))
 }
 
 /// TS `completePlanStep` 의 build. 판이 없으면 `no_plan`, 단계가 없으면 `unknown_item`, 이미 done 이면 `unchanged`.
@@ -572,6 +612,10 @@ async fn write_plan(
         }
         Build::CompleteStep { step } => {
             build_complete_step(now.as_ref().map(|n| (&n.doc, n.rev)), &step)
+                .map(|d| (Some(d), String::new()))
+        }
+        Build::ActivateStep { step } => {
+            build_activate_step(now.as_ref().map(|n| (&n.doc, n.rev)), &step)
                 .map(|d| (Some(d), String::new()))
         }
     };
@@ -1060,6 +1104,32 @@ pub(crate) async fn complete_plan_step(
         // 관리자를 바꾸지 않는 판이라 오지 않는다.
         Outcome::ToTs => Err(Refusal::plain("internal")),
     }))
+}
+
+/// HD4′ — `agent.call` 의 의무가 걸린 단계(`team_delegation.plan_step_id`)가 `pending` 이면 `active` 로 바꾼다. 위임이 선 **뒤**에
+/// 부른다(위임은 되돌리지 않는다). 바뀌었으면 새 판 번호, 바꿀 것이 없거나 거절이면 `None`(거절 코드는 기록만 한다).
+pub(crate) async fn activate_plan_step(
+    write: &PgPool,
+    me: &str,
+    root: &str,
+    channel: &str,
+    step: &str,
+) -> sqlx::Result<Option<i64>> {
+    let build = Build::ActivateStep {
+        step: step.to_owned(),
+    };
+    Ok(
+        match write_plan(write, me, root, channel, build, false).await? {
+            Outcome::Written { rev, .. } => Some(rev),
+            Outcome::Refused(r) => {
+                if r.code != "unchanged" {
+                    eprintln!("agent.call: plan step {step} not activated: {}", r.code);
+                }
+                None
+            }
+            Outcome::Deleted | Outcome::ToTs => None,
+        },
+    )
 }
 
 /// TS `linkPlanGroup` + `planHookOut` — `agent.call` 의 `planRootId`·`planGroupId`(P6-5). 위임 글이 선 **뒤** 부모 계획

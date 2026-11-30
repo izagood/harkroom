@@ -3,7 +3,7 @@
 //! U3 — `expect` 를 비운 부름은 `report` 의무이고, 스레드 없이 비우면 아무것도 쓰지 않고 거절되는지도 본다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 use harkroom_server::auth::Account;
-use harkroom_server::core::mcp::msg_post::{answer, answer_call};
+use harkroom_server::core::mcp::msg_post::{activate_called_step, answer, answer_call};
 use harkroom_server::core::msg_post::PostState;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -394,5 +394,57 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
     assert_eq!(
         steps().await,
         vec![None, Some("s3".into()), Some("s1".into()), None]
+    );
+
+    // HD4′ — 의무가 걸린 `pending` 단계는 `active` 로 바뀐다. 스위치(`HARKROOM_PLAN_CALL_ACTIVE`)가 꺼져 있으면(기본) 부름은 단계를
+    // 건드리지 않는다 — 켰을 때 부르는 길(`activate_called_step`)을 직접 부른다.
+    sqlx::query(
+        "update thread_plan set doc = jsonb_set(doc, '{steps,1,state}', '\"pending\"') where root_id = $1::uuid",
+    )
+    .bind(&plan_root)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let state = |i: i32| {
+        let (pool, plan_root) = (&pool, &plan_root);
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "select doc->'steps'->$2->>'state' from thread_plan where root_id = $1::uuid",
+            )
+            .bind(plan_root)
+            .bind(i)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        }
+    };
+    let pending = step_call(json!({ "to": ["ce-mate"], "planStepId": "s2" })).await;
+    let v = inner(&pending);
+    assert!(v.get("planStepActivated").is_none(), "{pending}");
+    assert_eq!(state(1).await, "pending");
+    let id = v["delegationId"].as_str().unwrap().to_owned();
+    let moved = activate_called_step(&st, &me.id, &plan_root, &channel, &id).await;
+    assert_eq!(moved.as_ref().map(|(s, _)| s.as_str()), Some("s2"));
+    assert_eq!(state(1).await, "active");
+    // 이미 진행 중이면 바꿀 것이 없다(판 번호도 그대로) — 다른 단계는 건드리지 않는다.
+    assert_eq!(
+        activate_called_step(&st, &me.id, &plan_root, &channel, &id).await,
+        None
+    );
+    assert_eq!(
+        (state(0).await, state(2).await),
+        ("active".into(), "active".into())
+    );
+    // 단계가 안 걸린 의무는 계획을 쓰지 않는다.
+    let loose: String = sqlx::query_scalar(
+        "select id::text from team_delegation where thread_root_id = $1::uuid and plan_step_id is null limit 1",
+    )
+    .bind(&plan_root)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        activate_called_step(&st, &me.id, &plan_root, &channel, &loose).await,
+        None
     );
 }

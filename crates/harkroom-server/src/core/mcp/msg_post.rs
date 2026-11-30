@@ -1605,6 +1605,17 @@ async fn post_full(
                         Err(e) => eprintln!("agent.call: plan link {group} failed: {e}"),
                     }
                 }
+                // HD4′ — 의무가 걸린 단계가 `pending` 이면 `active` 로(표시용, 스위치가 켜졌을 때만). 위임은 이미 섰다.
+                if super::plan_write::call_active_on()
+                    && let Some(root) = a.post.thread_root.as_deref()
+                    && let Some((step, rev)) =
+                        activate_called_step(st, &me.id, root, &a.channel, d).await
+                {
+                    call_extra.push_str(&format!(
+                        ",\"planStepActivated\":{{\"id\":{},\"rev\":{rev}}}",
+                        Value::from(step)
+                    ));
+                }
             }
             posted_result_with(
                 &row,
@@ -1612,6 +1623,48 @@ async fn post_full(
                 &format!("{plan_extra}{extra}{call_extra}"),
                 &missed_handles,
             )
+        }
+    }
+}
+
+/// HD4′ — 방금 선 의무 `delegation` 에 걸린 계획 단계를 읽어 `pending` 이면 `active` 로 바꾼다. 바뀌었으면 (단계 id, 새 판 번호).
+/// 단계가 안 걸렸거나, 계획 쓰기 권한이 모자라거나, DB 오류면 `None`(기록만 — 위임은 이미 섰다).
+pub async fn activate_called_step(
+    st: &crate::core::msg_post::PostState,
+    me: &str,
+    root: &str,
+    channel: &str,
+    delegation: &str,
+) -> Option<(String, i64)> {
+    use super::plan_write::{PLAN_WRITE_PRIVILEGES, PLAN_WRITE_SEQUENCE_PRIVILEGES};
+    let step: Option<String> =
+        match sqlx::query_scalar("select plan_step_id from team_delegation where id = $1::uuid")
+            .bind(delegation)
+            .fetch_optional(&st.read)
+            .await
+        {
+            Ok(v) => v.flatten(),
+            Err(e) => {
+                eprintln!("agent.call: plan step read failed: {e}");
+                return None;
+            }
+        };
+    let step = step?;
+    let missing = crate::write::missing_in(
+        &st.write,
+        PLAN_WRITE_PRIVILEGES,
+        PLAN_WRITE_SEQUENCE_PRIVILEGES,
+    )
+    .await
+    .ok()?;
+    if !missing.is_empty() {
+        return None;
+    }
+    match super::plan_write::activate_plan_step(&st.write, me, root, channel, &step).await {
+        Ok(rev) => rev.map(|r| (step, r)),
+        Err(e) => {
+            eprintln!("agent.call: plan step {step} activate failed: {e}");
+            None
         }
     }
 }

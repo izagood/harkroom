@@ -348,3 +348,43 @@ fn complete_step_follows_complete_plan_step() {
     let out = build_complete_step(Some((&doc, 7)), "s3").unwrap();
     assert_eq!(out["steps"][2]["state"], json!("done"));
 }
+
+#[test]
+fn activate_step_only_moves_pending() {
+    // HD4′ — 판이 없으면 no_plan, 없는 단계면 unknown_item.
+    assert_eq!(build_activate_step(None, "s1").unwrap_err().code, "no_plan");
+    let doc = json!({ "goal": "x", "groups": [], "steps": [
+        { "id": "s1", "title": "a", "state": "pending" },
+        { "id": "s2", "title": "b", "state": "active" },
+        { "id": "s3", "title": "c", "state": "blocked", "blockedReason": "기다림" },
+        { "id": "s4", "title": "d", "state": "done" },
+    ] });
+    let e = build_activate_step(Some((&doc, 7)), "s9").unwrap_err();
+    assert_eq!(e.fields, r#""code":"unknown_item","id":"s9""#);
+    // 이미 진행·막힘·끝 → unchanged(막힘 까닭을 지우지 않고, 끝난 단계를 되살리지 않는다).
+    for id in ["s2", "s3", "s4"] {
+        assert_eq!(
+            build_activate_step(Some((&doc, 7)), id).unwrap_err().code,
+            "unchanged",
+            "{id}"
+        );
+    }
+    // pending 만 active 로 — 다른 단계는 그대로.
+    let out = build_activate_step(Some((&doc, 7)), "s1").unwrap();
+    let steps = out["steps"].as_array().unwrap();
+    assert_eq!(steps[0]["state"], json!("active"));
+    assert_eq!(steps[1]["state"], json!("active"));
+    assert_eq!(steps[2]["state"], json!("blocked"));
+    assert_eq!(steps[2]["blockedReason"], json!("기다림"));
+    assert_eq!(steps[3]["state"], json!("done"));
+}
+
+#[test]
+fn call_active_switch_defaults_off() {
+    assert!(!parse_call_active(None));
+    assert!(!parse_call_active(Some("")));
+    assert!(!parse_call_active(Some("shadow")));
+    assert!(!parse_call_active(Some("off")));
+    assert!(parse_call_active(Some("on")));
+    assert!(parse_call_active(Some(" ON ")));
+}
