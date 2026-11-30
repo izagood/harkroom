@@ -5999,16 +5999,33 @@ async fn enable_objective_loop(pool: &sqlx::PgPool) {
             Err(_) => eprintln!("front: objective loop stall stop off — privilege check failed"),
         }
     }
+    // FX1b 위임자 알림 — 멈춤을 하고 알림 권한(위임 읽기·inbox 줄·신호)이 있을 때만. 없으면 위임받은 작업은 알림 없이 멈춘다.
+    let mut notice = false;
+    if stall {
+        use harkroom_server::core::objective_stall as os;
+        match write::missing_in(
+            pool,
+            os::LEAD_NOTICE_PRIVILEGES,
+            os::LEAD_NOTICE_SEQUENCE_PRIVILEGES,
+        )
+        .await
+        {
+            Ok(m) if m.is_empty() => notice = true,
+            Ok(m) => eprintln!("front: objective loop lead notice off — missing privileges {m:?}"),
+            Err(_) => eprintln!("front: objective loop lead notice off — privilege check failed"),
+        }
+    }
     eprintln!(
-        "front: objective loop on ({}{})",
+        "front: objective loop on ({}{}{})",
         if post.is_some() {
             "recalling"
         } else {
             "shadow"
         },
-        if stall { ", stall stop" } else { "" }
+        if stall { ", stall stop" } else { "" },
+        if notice { ", lead notice" } else { "" }
     );
-    ol::enable(pool.clone(), post, stall);
+    ol::enable(pool.clone(), post, stall, notice);
 }
 
 /// DA 위임 다시 부르기 — 스위치(`HARKROOM_DELEGATION_RECALL`, 기본 off)와 권한이 맞을 때만 켠다. 턴 끝 판정이 켜진 뒤에 부른다.

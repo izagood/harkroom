@@ -7,6 +7,10 @@
 //!   `cap: true` 만 다르고 답은 같은 길이다([계속] 이면 회차를 0 으로 돌려 다시 센다).
 //! - 답: [`OPTION_CLOSE`] → 뿌리 작업을 `canceled` 로 닫고 담당을 **깨우지 않는다**(깨우면 그 턴이 새 뿌리 작업을 세운다).
 //!   그 밖(계속·글로 쓴 답) → 회차 칸을 처음으로 돌리고 보통 카드처럼 담당을 깨운다.
+//! - 위임자 알림(FX1b, [`notify_lead`]): 위임받은 작업은 카드 없이 멈춘다 — 대신 그 위임의 위임자에게 알림 한 줄을 넣는다
+//!   (inbox `delegation_update`, 위임 글을 가리킨다 — 옛 침묵 기한·위임 다시 부르기의 멈춤 알림과 같은 줄). 헛돎 멈춤과 회차 상한 멈춤
+//!   둘 다 같다. **작업 하나에 한 번만** 알린다([`EVENT_LEAD_NOTIFIED`] 사건으로 가린다) — 위임자가 깨어나 담당을 다시 불러도 같은
+//!   작업이 또 멈출 때 다시 알리지 않는다(에이전트 둘이 서로 깨우며 도는 것을 막는다). 위임은 닫지 않는다.
 //! - 두 문장 모두 카드 글에서 작성자·스레드를 읽어 **그 작성자가 담당인, 그 스레드의 작업**에만 닿는다 — 표지의 작업 id 만으로는
 //!   남의 작업을 건드리지 못한다.
 use serde_json::{Map, Value, json};
@@ -24,6 +28,29 @@ pub const OPTION_CLOSE: &str = "close";
 pub const EVENT_STALLED: &str = "loop.stalled";
 /// 사람이 계속을 골랐을 때 남기는 작업 사건.
 pub const EVENT_RESUMED: &str = "loop.resumed";
+
+/// 위임받은 작업이 멈춰 위임자에게 알렸을 때 남기는 작업 사건(FX1b) — 작업 하나에 한 줄뿐이다.
+pub const EVENT_LEAD_NOTIFIED: &str = "loop.lead_notified";
+
+/// 위임자 알림(FX1b)에 더 드는 권한 — 멈춤 권한 위에. 없으면 알림만 빠지고 멈춤은 그대로다(위임 기한이 받친다).
+pub const LEAD_NOTICE_PRIVILEGES: &[(&str, &str)] = &[
+    ("team_delegation", "SELECT"),
+    ("team_delegation_item", "SELECT"),
+    ("inbox", "SELECT"),
+    ("inbox", "INSERT"),
+    ("event_outbox", "INSERT"),
+];
+pub const LEAD_NOTICE_SEQUENCE_PRIVILEGES: &[(&str, &str)] = &[("event_outbox_id_seq", "USAGE")];
+
+/// 멈춘 작업의 위임자 — `$1` 작업, `$2` 담당. 그 담당이 맡은 열린 작업이고, 그 작업을 낳은 위임에서 그 담당의 의무가 아직 열려 있고,
+/// 자기 조각(담당 = 위임자)이 아니고, 아직 알린 적이 없을 때만 한 줄(그 작업 행을 잠근다). 돌려주는 칸: 위임자, 위임 글.
+pub const LEAD_SQL: &str = "select d.lead_account_id::text, d.message_id::text \
+       from work w join team_delegation d on d.id = w.delegation_id \
+       join team_delegation_item i on i.delegation_id = d.id and i.delegate_account_id = w.assignee_account_id \
+      where w.id = $1::uuid and w.assignee_account_id = $2::uuid and w.closed_at is null \
+        and i.outcome is null and i.delegate_account_id <> d.lead_account_id \
+        and not exists (select 1 from work_event e where e.work_id = w.id and e.kind = 'loop.lead_notified') \
+        for update of w";
 
 /// 멈춤에 더 드는 권한 — 루프 켬 권한 위에. 카드 푸시(`permission_card::LINK_PUSH_PRIVILEGES`)는 켤 때 함께 본다.
 /// 없으면 멈춤만 꺼지고 루프는 회차 상한까지 그대로 돈다.
@@ -112,6 +139,56 @@ pub const RESUME_SQL: &str = "with m as ( \
      select id, $5, $3::uuid, jsonb_build_object('cardId', $1::text, 'by', $4::text) from u \
      returning 1";
 
+/// 위임받은 작업이 멈췄을 때 위임자에게 알린다(FX1b). 알림 줄을 넣었으면 `true`.
+/// 위임자를 못 찾았거나(위임이 낳은 작업이 아니다·의무가 이미 닫혔다·자기 조각이다) 이 작업으로 이미 알렸으면 아무것도 하지 않는다.
+/// 위임자에게 같은 위임 글의 안 읽은 알림이 이미 있으면 줄은 넣지 않고 사건만 남긴다(`sent: false`). 한 트랜잭션이다 —
+/// 사건·알림 줄·깨움 행·신호(outbox)가 같이 서거나 같이 안 선다.
+pub async fn notify_lead(
+    pool: &sqlx::PgPool,
+    work_id: &str,
+    agent_id: &str,
+    lease_id: &str,
+    cap: bool,
+) -> sqlx::Result<bool> {
+    use super::delegation_recall::{NOTICE_SQL, notice_exists_sql};
+    let mut tx = pool.begin().await?;
+    let row: Option<(String, String)> = sqlx::query_as(LEAD_SQL)
+        .bind(work_id)
+        .bind(agent_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some((lead, message)) = row else {
+        return Ok(false);
+    };
+    let exists: bool = sqlx::query_scalar(notice_exists_sql())
+        .bind(&lead)
+        .bind(&message)
+        .fetch_one(&mut *tx)
+        .await?;
+    let p = json!({ "leadId": lead, "messageId": message, "cap": cap, "sent": !exists, "leaseId": lease_id });
+    sqlx::query("insert into work_event (work_id, kind, actor_account_id, payload) values ($1::uuid, $2, null::uuid, $3::jsonb)")
+        .bind(work_id)
+        .bind(EVENT_LEAD_NOTIFIED)
+        .bind(p.to_string())
+        .execute(&mut *tx)
+        .await?;
+    if !exists {
+        sqlx::query(NOTICE_SQL)
+            .bind(&lead)
+            .bind(&message)
+            .execute(&mut *tx)
+            .await?;
+        super::wake_write::along_one(&mut tx, &message, &lead).await;
+        let out = super::wake_preempt::Preempted {
+            woke: vec![lead],
+            ..Default::default()
+        };
+        super::wake_preempt::announce(&mut tx, &out).await?;
+    }
+    tx.commit().await?;
+    Ok(!exists)
+}
+
 /// 멈춤 카드에 답이 적힌 뒤(같은 트랜잭션) 부른다. 돌려주는 값은 「담당을 깨울 것인가」 — 닫기면 `false`.
 pub async fn on_answer(
     conn: &mut PgConnection,
@@ -183,6 +260,42 @@ mod tests {
         let body = cap_card_body("harkroom://message/x 「배포 확인」", 20);
         assert!(body.contains("20번") && body.contains("harkroom://message/x"));
         assert!(!body.contains("진전 없는") && !body.contains('@') && !body.contains('\n'));
+    }
+
+    /// 위임자 알림은 그 담당이 맡은 열린 위임 작업에, 의무가 열려 있을 때, 작업 하나에 한 번만.
+    #[test]
+    fn lead_notice_stays_inside_the_assignees_open_delegated_work_and_fires_once() {
+        assert!(LEAD_SQL.to_ascii_lowercase().starts_with("select "));
+        assert!(LEAD_SQL.contains("d.id = w.delegation_id"));
+        assert!(LEAD_SQL.contains("i.delegate_account_id = w.assignee_account_id"));
+        assert!(LEAD_SQL.contains(
+            "w.id = $1::uuid and w.assignee_account_id = $2::uuid and w.closed_at is null"
+        ));
+        assert!(
+            LEAD_SQL.contains("i.outcome is null and i.delegate_account_id <> d.lead_account_id")
+        );
+        assert!(LEAD_SQL.contains("e.work_id = w.id and e.kind = 'loop.lead_notified'"));
+        assert!(LEAD_SQL.ends_with("for update of w"));
+        assert_eq!(EVENT_LEAD_NOTIFIED, "loop.lead_notified");
+        // 읽기만 한다 — 끝의 행 잠금 말고는 고치는 낱말이 없다.
+        let read = LEAD_SQL
+            .trim_end_matches("for update of w")
+            .to_ascii_lowercase();
+        for w in ["update ", "insert ", "delete ", " body", "token"] {
+            assert!(!read.contains(w), "{w}");
+        }
+        // 위임 표는 읽기만 — 의무 칸을 고치지 않는다(새 UPDATE 권한이 들지 않는다).
+        for (t, p) in LEAD_NOTICE_PRIVILEGES {
+            assert!(
+                *p == "SELECT" || matches!(*t, "inbox" | "event_outbox") && *p == "INSERT",
+                "{t} {p}"
+            );
+        }
+        // 알림 줄은 옛 멈춤 알림과 같은 줄이다.
+        assert!(
+            crate::core::delegation_recall::NOTICE_SQL
+                .contains("values ($1::uuid, $2::uuid, 'delegation_update')")
+        );
     }
 
     #[test]
