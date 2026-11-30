@@ -240,6 +240,26 @@ pub fn resolve_assign_thresholds(
     t
 }
 
+/// 모델 이름에 들어 있는 낱말로 모델별 주간 창을 고른다(`Opus weekly` ↔ `claude-opus-4-…`).
+/// 계정 고르기(`pick_account`)와 풀 순서 판정(`pool_chain_state`)이 같은 이 함수로 본다 — 둘이 다른 칸을 보면
+/// 모델별 주간이 찬 풀을 「사용 가능」으로 골라 놓고 풀 안에서는 전부 뜨겁다고 다시 그 풀을 쓴다.
+pub fn model_window(entry: &UsageEntry, model: Option<&str>) -> Option<UsageWindow> {
+    let m = model.filter(|m| !m.is_empty())?.to_lowercase();
+    let mut tightest: Option<UsageWindow> = None;
+    for mw in &entry.model_weekly {
+        let label = mw.label.to_lowercase();
+        // JS `split(/\s+/)[0]` — 앞이 공백이면 빈 낱말이다.
+        let word = label.split(char::is_whitespace).next().unwrap_or("");
+        if word.is_empty() || word == "weekly" || !m.contains(word) {
+            continue;
+        }
+        if tightest.is_none_or(|t| mw.window.used_percent > t.used_percent) {
+            tightest = Some(mw.window);
+        }
+    }
+    tightest
+}
+
 // ── 풀 순서 판정(claudePoolChain.ts) ─────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,6 +293,9 @@ pub struct PoolChainInput<'a> {
     pub cfg: Option<&'a AssignConfig>,
     pub now: f64,
     pub blocked: &'a dyn Fn(&str, &str) -> bool,
+    /// 이 턴이 돌 모델(스레드 지정 → 에이전트 정의). 있으면 그 모델의 주간 창이 `weekly` 보다 차 있을 때 그 창으로 판정한다
+    /// (`pick_account` 와 같은 기준). `None` 이면 `weekly` 만 본다.
+    pub model: Option<&'a str>,
 }
 
 fn window_hot(w: Option<&UsageWindow>, pct: f64, now: f64) -> bool {
@@ -288,6 +311,7 @@ fn chain_account(
     t: &AssignThresholds,
     now: f64,
     blocked: bool,
+    model: Option<&str>,
 ) -> (bool, Option<f64>) {
     if blocked {
         return (true, None);
@@ -296,13 +320,18 @@ fn chain_account(
         return (false, None);
     };
     let s = window_hot(fresh.session.as_ref(), t.new_session_pct, now);
-    let w = window_hot(fresh.weekly.as_ref(), t.new_weekly_pct, now);
+    // 주간과 그 모델의 주간 중 더 찬 쪽(`pick_account` 의 binding 과 같다).
+    let weekly = match (fresh.weekly, model_window(fresh, model)) {
+        (Some(w), Some(mw)) if mw.used_percent > w.used_percent => Some(mw),
+        (w, _) => w,
+    };
+    let w = window_hot(weekly.as_ref(), t.new_weekly_pct, now);
     let mut resets = Vec::new();
     if s {
         resets.push(fresh.session.and_then(|x| x.resets_at_ms));
     }
     if w {
-        resets.push(fresh.weekly.and_then(|x| x.resets_at_ms));
+        resets.push(weekly.and_then(|x| x.resets_at_ms));
     }
     let unblock = if !resets.is_empty() && resets.iter().all(Option::is_some) {
         resets.into_iter().flatten().reduce(f64::max)
@@ -334,7 +363,13 @@ pub fn pool_chain_state(input: &PoolChainInput<'_>) -> PoolChainState {
                         .usage
                         .iter()
                         .find(|e| &e.pool == pool && &e.account == account);
-                    chain_account(e, &t, input.now, (input.blocked)(pool, account))
+                    chain_account(
+                        e,
+                        &t,
+                        input.now,
+                        (input.blocked)(pool, account),
+                        input.model,
+                    )
                 })
                 .collect();
             if accounts.is_empty() {

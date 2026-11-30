@@ -1,5 +1,5 @@
 // 스레드별 계정 배정(C ②) 회귀선 — `accountAssign.test.ts` 이식. 숫자는 85/97, 95/98.
-use super::shared::ModelWeekly;
+use super::shared::{ModelWeekly, UsageWindow};
 use super::*;
 use std::fs;
 use std::sync::Arc;
@@ -1146,4 +1146,104 @@ fn assign_thresholds_resolve_like_ts() {
         resolve_assign_thresholds(Some(&cfg), Some("")),
         DEFAULT_ASSIGN_THRESHOLDS
     );
+}
+
+// ── 풀 순서도 모델별 주간을 본다 (2026-11-30) ──
+
+/// 실측 모양: 1번 풀은 계정 하나, 주간 59% 인데 그 모델의 주간이 100%. 2번 풀은 여유가 있다.
+/// 풀 순서 판정이 `weekly` 만 보면 1번 풀이 「사용 가능」이고, 풀 안에서는 전부 뜨거워 다시 그 계정을 쓴다.
+#[test]
+fn chain_skips_pool_whose_model_weekly_is_full() {
+    let root = chain_root(
+        "cm1",
+        &[
+            (
+                entry(
+                    "solo",
+                    E {
+                        session: s(16.0),
+                        weekly: Some(59.0),
+                        model: Some(("Fable weekly", 100.0)),
+                        ..E::default()
+                    },
+                ),
+                "personal",
+            ),
+            (
+                entry(
+                    "a",
+                    E {
+                        session: s(9.0),
+                        weekly: Some(23.0),
+                        model: Some(("Fable weekly", 6.0)),
+                        ..E::default()
+                    },
+                ),
+                "work",
+            ),
+            (
+                entry(
+                    "b",
+                    E {
+                        session: s(12.0),
+                        weekly: Some(23.0),
+                        model: Some(("Fable weekly", 13.0)),
+                        ..E::default()
+                    },
+                ),
+                "work",
+            ),
+        ],
+    );
+    let chain = vec![
+        ClaudePoolLane {
+            pool: "personal".into(),
+            accounts: vec![at("personal", "solo")],
+        },
+        ClaudePoolLane {
+            pool: "work".into(),
+            accounts: vec![at("work", "a"), at("work", "b")],
+        },
+    ];
+    let a = create_account_assigner(make_chain(root, chain, HashMap::new(), None));
+    let fable = pool_names(&a.lane_for("t-fable", Some("claude-fable-5-2")));
+    assert!(fable[0].starts_with("work/"), "{fable:?}");
+    assert_eq!(fable.last().map(String::as_str), Some("personal/solo"));
+    // 다른 모델은 그 모델 칸이 없으니 주간 59% 로 1번 풀에 남는다.
+    assert_eq!(
+        pool_names(&a.lane_for("t-opus", Some("claude-opus-5-5")))[0],
+        "personal/solo"
+    );
+}
+
+#[test]
+fn pool_chain_state_uses_model_weekly_like_pick_account() {
+    let es = vec![UsageEntry {
+        pool: "p".into(),
+        ..entry(
+            "x",
+            E {
+                weekly: Some(59.0),
+                model: Some(("Fable weekly", 100.0)),
+                ..E::default()
+            },
+        )
+    }];
+    let chain = vec!["p".to_string()];
+    let by_pool = HashMap::from([("p".to_string(), vec!["x".to_string()])]);
+    let state = |model| {
+        pool_chain_state(&PoolChainInput {
+            chain: &chain,
+            accounts_by_pool: &by_pool,
+            usage: &es,
+            cfg: None,
+            now: NOW,
+            blocked: &|_, _| false,
+            model,
+        })
+    };
+    let full = state(Some("claude-fable-5-2"));
+    assert_eq!(full.entries[0].status, PoolChainStatus::Exhausted);
+    assert_eq!(full.entries[0].unblock_at_ms, Some(NOW + 100.0 * H));
+    assert_eq!(state(None).entries[0].status, PoolChainStatus::Available);
 }

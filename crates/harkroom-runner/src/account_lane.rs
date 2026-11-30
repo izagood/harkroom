@@ -394,15 +394,16 @@ pub fn terminal_lane(
     hub: Option<&AccountLaneHub>,
     claude_pools: bool,
     key: &str,
+    model: Option<&str>,
     fallback: impl FnOnce() -> Lane,
 ) -> Result<Lane, &'static str> {
     use crate::rest::TerminalPool;
     match (pool, hub) {
         (TerminalPool::Refused(code), _) => Err(code),
-        (TerminalPool::Boot, Some(hub)) => Ok(hub.lane_for(key, None)),
+        (TerminalPool::Boot, Some(hub)) => Ok(hub.lane_for(key, model)),
         (TerminalPool::Boot, None) => Ok(fallback()),
         (TerminalPool::Pool(name), Some(hub)) if claude_pools => {
-            let lane = hub.lane_for_turn(key, None, Some(&name));
+            let lane = hub.lane_for_turn(key, model, Some(&name));
             // lane 러너(`fixed`)는 풀을 보지 않고 제 폴더를 돌려준다 — 문지기가 그 모드에서 풀 조합을 막으므로 여기 오지 않는다.
             if lane
                 .iter()

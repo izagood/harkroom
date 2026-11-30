@@ -244,10 +244,16 @@ impl<L: AgentLink> RunnerMaker<L> {
     /// 백그라운드 회차가 쓸 계정 폴더 — 지금 축의 첫 계정(정본 `liveLane.current().lane[0]`). 없으면 기본 로그인.
     /// 턴 칸 답에 풀이 실려 온 백그라운드 회차의 계정 폴더(CR5) — 그 풀의 첫 계정. 풀지 못하면 `Err` 다(기동 때 축으로 대신
     /// 돌리지 않는다). 풀 이름은 오류 글에 싣지 않는다.
-    pub fn bg_account_dir_in_pool(&self, key: &str, pool: &str) -> Result<PathBuf, String> {
+    /// `model` 은 그 회차가 돌 모델(정의) — 풀 안 계정을 그 모델의 주간 창으로도 거른다.
+    pub fn bg_account_dir_in_pool(
+        &self,
+        key: &str,
+        pool: &str,
+        model: Option<&str>,
+    ) -> Result<PathBuf, String> {
         self.accounts
             .as_ref()
-            .map(|hub| hub.lane_for_turn(key, None, Some(pool)))
+            .map(|hub| hub.lane_for_turn(key, model, Some(pool)))
             .and_then(|lane| lane.into_iter().next().flatten())
             .map(|a| a.config_dir)
             .ok_or_else(|| "이 회차에 정해진 계정 풀을 이 기기에서 풀지 못했다".to_string())
@@ -411,6 +417,8 @@ where
         )
         .map(std::sync::Arc::new);
         watch.workspace_dir = Some(std::path::PathBuf::from(&workspace));
+        // 계정 축이 볼 모델 — 하네스에 넘기는 값과 같은 것(스레드 지정 → 정의).
+        let lane_model = reads.turn_model.model.clone();
         let argv = owned_argv(
             &key,
             harness,
@@ -594,7 +602,7 @@ where
         CallInputs {
             key,
             // 계정 축(L3c-3b): 스레드별 고르기 → 지운 계정 거르기. 축이 없는 러너(API 키 lane)는 기본 로그인 하나.
-            // 모델은 정본처럼 스레드 지정 → 정의 순으로 읽어 모델별 주간 창을 보게 해야 하지만, 이 판은 `weekly` 만 본다(모델 None).
+            // 모델은 스레드 지정 → 정의 순으로 푼 이 턴의 모델이다 — 풀 순서·풀 안 계정 판정이 그 모델의 주간 창도 본다.
             lane: match self.accounts.as_ref() {
                 Some(hub) => {
                     let hub = Arc::clone(hub);
@@ -608,7 +616,7 @@ where
                         if pool.is_some() && !claude_pools {
                             return turn_pool_unsupported();
                         }
-                        hub.lane_for_turn(k, None, pool.as_deref())
+                        hub.lane_for_turn(k, lane_model.as_deref(), pool.as_deref())
                     })
                 }
                 // 축 묶음이 없어도 lane 러너는 lane 전용 폴더로만 띄운다(기본 로그인 길 0, L3c-3d).

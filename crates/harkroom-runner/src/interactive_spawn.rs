@@ -314,6 +314,16 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
         };
         let is_first_turn = rec.turns_run == 0 || rec.session_id.is_none();
 
+        // 사람이 연 터미널 턴도 스레드 지정 모델을 따른다(결정 7).
+        let rest = self.clients.rest();
+        let turn_model = crate::thread_model::resolve_turn_model(
+            Some(|r: &str| rest.thread_model(r)),
+            def.get("model").and_then(Value::as_str),
+            def.get("effort").and_then(Value::as_str),
+            crate::thread_model::root_from_thread_key(&key),
+            &mut |l| eprintln!("[interactive] {l}"),
+        );
+        // 계정 축도 이 모델로 고른다(모델별 주간 창).
         // 이 세션을 만든 계정을 따른다. 기록 계정이 지금 lane 에 없으면 lane 첫 계정(옛 동작).
         // 터미널 턴은 턴 칸을 잡지 않는다 — 그 스레드에 정해진 풀을 오퍼레이터에 따로 묻는다(CR5). 정해진 풀이 있으면 그 풀로만,
         // 못 풀거나 거절이면 띄우지 않는다(기동 축·기본 로그인으로 대신 돌지 않는다).
@@ -323,6 +333,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
             crate::adapter::account_pool_harness(harness)
                 == Some(harkroom_accounts::AccountHarness::Claude),
             &key,
+            turn_model.model.as_deref(),
             || crate::account_lane::fallback_lane(&c.runner_env, &c.state_dir),
         )
         .map_err(|code| {
@@ -341,15 +352,6 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
             rec.claude_pool = Some(account.as_ref().and_then(|a| a.pool.clone()));
         }
 
-        // 사람이 연 터미널 턴도 스레드 지정 모델을 따른다(결정 7).
-        let rest = self.clients.rest();
-        let turn_model = crate::thread_model::resolve_turn_model(
-            Some(|r: &str| rest.thread_model(r)),
-            def.get("model").and_then(Value::as_str),
-            def.get("effort").and_then(Value::as_str),
-            crate::thread_model::root_from_thread_key(&key),
-            &mut |l| eprintln!("[interactive] {l}"),
-        );
         let perm = def
             .get("mentionPermission")
             .and_then(Value::as_str)
