@@ -340,6 +340,69 @@ impl<S: Send + Sync> FromRequestParts<S> for RequireAccount {
     }
 }
 
+/// `/metrics` 하나에만 통하는 지표 전용 토큰(env `HARKROOM_METRICS_TOKEN`). 비었거나 없으면 꺼진다.
+/// 인증 미들웨어는 이 토큰을 모른다 — 세션·PAT 표에 없으니 익명으로 선다. 그래서 다른 라우트에서는 계정이 되지 않고,
+/// 이 값을 읽는 것은 [`RequireMetricsReader`] 하나뿐이다. 값은 로그·오류 응답에 싣지 않는다.
+#[derive(Clone, Default)]
+pub struct MetricsToken(Option<std::sync::Arc<str>>);
+
+impl MetricsToken {
+    /// env 값 해석 — 앞뒤 공백을 떼고, 비면 꺼진다.
+    pub fn from_env_value(v: Option<&str>) -> Self {
+        Self(
+            v.map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(std::sync::Arc::from),
+        )
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// `Authorization: Bearer <토큰>` 이 이 토큰과 같은가. 비교는 상수 시간이다(길이는 비밀이 아니다).
+    pub fn matches(&self, headers: &HeaderMap) -> bool {
+        match (&self.0, bearer(headers)) {
+            (Some(want), Some(got)) => {
+                crate::secrets::verify::ct_eq(want.as_bytes(), got.as_bytes())
+            }
+            _ => false,
+        }
+    }
+}
+
+impl std::fmt::Debug for MetricsToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // 값은 찍지 않는다.
+        f.write_str(if self.is_on() {
+            "MetricsToken(on)"
+        } else {
+            "MetricsToken(off)"
+        })
+    }
+}
+
+/// `/metrics` 를 읽을 자격 — 계정으로 선 요청([`RequireAccount`] 와 같다) 또는 지표 전용 토큰. 아니면 같은 401.
+pub struct RequireMetricsReader;
+
+impl<S> FromRequestParts<S> for RequireMetricsReader
+where
+    S: Send + Sync,
+    MetricsToken: axum::extract::FromRef<S>,
+{
+    type Rejection = Response;
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Response> {
+        if auth_of(parts).account.is_some() {
+            return Ok(Self);
+        }
+        let token = <MetricsToken as axum::extract::FromRef<S>>::from_ref(state);
+        if token.matches(&parts.headers) {
+            return Ok(Self);
+        }
+        Err(error(StatusCode::UNAUTHORIZED, UNAUTHORIZED))
+    }
+}
+
 /// TS `requireAdmin` — 계정이 없어도 403 이다(TS 가 그렇다).
 pub struct RequireAdmin(pub Account);
 

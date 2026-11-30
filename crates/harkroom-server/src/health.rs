@@ -16,7 +16,7 @@
 //! - `/metrics` 는 계정 인증(TS `requireAccount`). 요청 수·지연은 `http_metrics`(TS 와 같은 이름·라벨·버킷), 풀은 읽기(TS 와 같은 이름)·쓰기(`harkroom_db_write_pool_*`) 게이지,
 //!   임베딩 요청은 `embed_metrics`(`harkroom_embed_*`, 앞단에만 있다).
 //! - `/projection/status` 는 여기 없다: Rust 투영 루프가 쓰는 `projection_status` 줄을 `directory::projection_status` 가 읽는다.
-use crate::auth::RequireAccount;
+use crate::auth::RequireMetricsReader;
 use crate::routes::AppState;
 use axum::body::Body;
 use axum::extract::State;
@@ -234,7 +234,8 @@ fn oldest_unread_sql() -> &'static str {
 }
 
 /// TS `GET /metrics`(Prometheus 텍스트 0.0.4). 게이지 하나가 실패하면 그 지표만 뺀다(TS 와 같다).
-pub async fn metrics(State(state): State<AppState>, _: RequireAccount) -> Response {
+/// 계정 토큰 또는 지표 전용 토큰(`HARKROOM_METRICS_TOKEN`)으로 읽는다.
+pub async fn metrics(State(state): State<AppState>, _: RequireMetricsReader) -> Response {
     let pool = &state.pool;
     // TS 와 같이 카운터·히스토그램을 늘 먼저 싣는다(`http_metrics`, 라우터 바깥 층이 센다).
     let mut out = String::new();

@@ -4,7 +4,7 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use common::{send, serve};
-use harkroom_server::auth::hash_token;
+use harkroom_server::auth::{MetricsToken, hash_token};
 use harkroom_server::health::{AVCS_STALL_MS, avcs_connected, canonical_avcs};
 use harkroom_server::proxy::Upstream;
 use harkroom_server::routes::{self, AppState, MOVED, OPEN, TsOverrides};
@@ -34,12 +34,22 @@ fn lazy_pool(url: &str) -> sqlx::PgPool {
 }
 
 async fn front(up: &str, pool: sqlx::PgPool, ts_env: &str) -> String {
+    front_with(up, pool, ts_env, None).await
+}
+
+async fn front_with(
+    up: &str,
+    pool: sqlx::PgPool,
+    ts_env: &str,
+    metrics_token: Option<&str>,
+) -> String {
     let state = AppState {
         up: Upstream::new(up),
         pool,
         write: None,
         trust: Default::default(),
         cors: std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+        metrics_token: MetricsToken::from_env_value(metrics_token),
     };
     let app = routes::router(state, MOVED, &TsOverrides::parse(Some(ts_env)));
     format!("http://{}", serve(app).await)
@@ -148,6 +158,26 @@ async fn metrics_requires_an_account() {
     assert_eq!(s, StatusCode::UNAUTHORIZED, "{t}");
 }
 
+const METRICS_TOKEN: &str = "scrape-only-test-token";
+
+#[test]
+fn metrics_token_env_parse_and_debug_hide_value() {
+    assert!(!MetricsToken::from_env_value(None).is_on());
+    assert!(!MetricsToken::from_env_value(Some("")).is_on());
+    assert!(!MetricsToken::from_env_value(Some(" \t")).is_on());
+    let on = MetricsToken::from_env_value(Some(" abc "));
+    assert!(on.is_on());
+    assert!(!format!("{on:?}").contains("abc"));
+    let mut h = axum::http::HeaderMap::new();
+    h.insert("authorization", "Bearer abc".parse().unwrap());
+    assert!(on.matches(&h));
+    assert!(!MetricsToken::from_env_value(None).matches(&h));
+    h.insert("authorization", "Bearer abcd".parse().unwrap());
+    assert!(!on.matches(&h));
+    h.insert("authorization", "Bearer ab".parse().unwrap());
+    assert!(!on.matches(&h));
+}
+
 #[test]
 fn open_rows_are_in_the_table_and_projection_status_is_moved() {
     for k in OPEN {
@@ -197,7 +227,7 @@ async fn metrics_and_readyz_with_db() {
         .execute(&pool)
         .await
         .unwrap();
-    let base = front(&ts().await, pool, "").await;
+    let base = front(&ts().await, pool.clone(), "").await;
     let (s, _, t) = send(&base, Method::GET, "/readyz", &[], "").await;
     assert_eq!((s, t.as_str()), (StatusCode::OK, r#"{"ok":true}"#));
     let auth = format!("Bearer {token}");
@@ -231,6 +261,83 @@ async fn metrics_and_readyz_with_db() {
         "{t}"
     );
     assert!(!t.contains("} 7\n"), "{t}");
+
+    // 지표 전용 토큰(`HARKROOM_METRICS_TOKEN`) — `/metrics` 하나에만 통하고, 계정 토큰은 그대로 통한다.
+    let on = front_with(&ts().await, pool.clone(), "", Some(METRICS_TOKEN)).await;
+    let scrape = format!("Bearer {METRICS_TOKEN}");
+    let (s, _, t) = send(
+        &on,
+        Method::GET,
+        "/metrics",
+        &[("authorization", &scrape)],
+        "",
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    assert!(
+        t.contains("# TYPE harkroom_http_requests_total counter"),
+        "{t}"
+    );
+    let (s, _, t) = send(
+        &on,
+        Method::GET,
+        "/metrics",
+        &[("authorization", &auth)],
+        "",
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "account token still reads: {t}");
+    for bad in [
+        format!("Bearer {METRICS_TOKEN}x"),
+        format!("Bearer {}", &METRICS_TOKEN[1..]),
+        format!("bearer {METRICS_TOKEN}"),
+        METRICS_TOKEN.to_string(),
+        "Bearer ".to_string(),
+    ] {
+        let (s, _, t) = send(&on, Method::GET, "/metrics", &[("authorization", &bad)], "").await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{bad}: {t}");
+        assert!(!t.contains(METRICS_TOKEN), "{t}");
+    }
+    let (s, _, _) = send(&on, Method::GET, "/metrics", &[], "").await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // 다른 라우트에서는 계정이 아니다 — 계정 토큰은 같은 라우트에서 200 이다.
+    let (s, _, t) = send(
+        &on,
+        Method::GET,
+        "/teams",
+        &[("authorization", &scrape)],
+        "",
+    )
+    .await;
+    assert_eq!(
+        s,
+        StatusCode::UNAUTHORIZED,
+        "metrics token is not an account: {t}"
+    );
+    let (s, _, t) = send(&on, Method::GET, "/teams", &[("authorization", &auth)], "").await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    // env 가 없거나 비었으면 전용 토큰 경로는 꺼진다(지금 동작 그대로).
+    for off in [None, Some(""), Some("  ")] {
+        let base = front_with(&ts().await, pool.clone(), "", off).await;
+        let (s, _, _) = send(
+            &base,
+            Method::GET,
+            "/metrics",
+            &[("authorization", &scrape)],
+            "",
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{off:?}");
+        let (s, _, _) = send(
+            &base,
+            Method::GET,
+            "/metrics",
+            &[("authorization", &auth)],
+            "",
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{off:?}");
+    }
 }
 
 /// `avcs.connected` 는 투영 루프가 쓴 줄에서 — 설정됐고·붙었고·마지막 폴링이 5분 안일 때만 true.

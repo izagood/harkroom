@@ -26,6 +26,14 @@ pub struct AppState {
     pub trust: std::sync::Arc<crate::trust_proxy::TrustProxy>,
     /// 앞단이 직접 답하는 응답의 CORS(env `CORS_ORIGINS`, TS 와 같은 값 — `cors.rs`).
     pub cors: std::sync::Arc<crate::cors::Cors>,
+    /// `/metrics` 하나에만 통하는 지표 전용 토큰(env `HARKROOM_METRICS_TOKEN`, `auth.rs`). 기본은 꺼짐.
+    pub metrics_token: crate::auth::MetricsToken,
+}
+
+impl FromRef<AppState> for crate::auth::MetricsToken {
+    fn from_ref(s: &AppState) -> Self {
+        s.metrics_token.clone()
+    }
 }
 
 impl FromRef<AppState> for Upstream {
