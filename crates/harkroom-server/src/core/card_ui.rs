@@ -228,7 +228,8 @@ fn grant_tree(meta: &Value) -> Option<Value> {
         row(&mut scope, "pr", scalar(md.get("number").or(md.get("pr"))));
         row(&mut scope, "head", scalar(md.get("headSha")));
         row(&mut scope, "account", scalar(md.get("agentId")));
-        if md.get("granted").is_none_or(Value::is_null) {
+        // 이미 줬거나(granted) PR 이 닫혀 쓸모없어진(obsolete) 거절에는 버튼이 없다(MergeDenialPanel 과 같다).
+        if md.get("granted").is_none_or(Value::is_null) && md.get("obsolete").is_none_or(Value::is_null) {
             grants.push("grant_7d");
         }
     } else if let Some(b) = meta.get("blocked").filter(|v| v.is_object()) {
