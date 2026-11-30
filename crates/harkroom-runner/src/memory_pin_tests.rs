@@ -59,7 +59,25 @@ fn hit(slug: &str, score: f64, name_hits: Option<u32>, value: &str, at: Option<&
         name_hits,
         updated_at: at.map(str::to_owned),
         term_hits: None,
+        similarity: None,
     }
+}
+
+#[test]
+fn vector_only_hit_passes_name_gate() {
+    // 서버 하이브리드가 뜻으로만 잡은 것 — 이름 일치 셈이 없고 점수 0.
+    let mut v = hit("mem/x", 0.0, None, "b", None);
+    assert!(!name_gate(&v));
+    v.similarity = Some(0.71);
+    assert!(name_gate(&v));
+    let parsed: RecallHit = serde_json::from_str(
+        r#"{"slug":"mem/x","description":null,"kind":"topic","score":0,"value":"b","updatedAt":"T","similarity":0.71}"#,
+    )
+    .unwrap();
+    assert!(name_gate(&parsed));
+    // 옛 꼴(낱말만)은 그대로.
+    assert!(name_gate(&hit("mem/y", 3.0, None, "b", None)));
+    assert!(!name_gate(&hit("mem/y", 6.0, Some(0), "b", None)));
 }
 
 #[test]

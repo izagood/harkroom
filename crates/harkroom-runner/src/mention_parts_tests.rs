@@ -658,6 +658,7 @@ fn prepare_pins_memory_and_recall_into_prompt() {
                 name_hits: Some(1),
                 updated_at: Some("2026-11-14T00:00:00Z".into()),
                 term_hits: None,
+                similarity: None,
             }],
             terms: None,
             focus_terms: None,

@@ -99,6 +99,7 @@ async fn main() {
     }
     // C5b — 서버 루프(예약 깨움). 주인이 `rust` 일 때만 실제로 돈다(`server_loop`, 줄이 없으면 `rust` — `loops.rs`).
     let embedder = spawn_embed();
+    enable_memory_hybrid(&pool, embedder.as_ref()).await;
     if write.is_some() {
         spawn_loops(embedder).await;
     }
@@ -6406,6 +6407,55 @@ fn spawn_embed() -> Option<std::sync::Arc<harkroom_server::embed::Embedder>> {
             eprintln!("front: embed off — {e}");
             None
         }
+    }
+}
+
+/// 기억 하이브리드 검색 — 스위치가 켜져 있고, 임베딩·조각 표·읽기 권한이 다 있을 때만. 하나라도 없으면 낱말 검색만(기동은 막지 않는다).
+async fn enable_memory_hybrid(
+    pool: &sqlx::PgPool,
+    embedder: Option<&std::sync::Arc<harkroom_server::embed::Embedder>>,
+) {
+    use harkroom_server::core::mem_hybrid as mh;
+    let db = |e: &sqlx::Error| e.as_database_error().map_or("io", |_| "db");
+    if !mh::switch_on(std::env::var(mh::SWITCH_ENV).ok().as_deref()) {
+        eprintln!("front: memory hybrid off ({} not on)", mh::SWITCH_ENV);
+        return;
+    }
+    let Some(embedder) = embedder else {
+        eprintln!("front: memory hybrid off — embed off");
+        return;
+    };
+    let min_sim = match mh::min_sim(std::env::var(mh::MIN_SIM_ENV).ok().as_deref()) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("front: memory hybrid off — {e}");
+            return;
+        }
+    };
+    match harkroom_server::loops::memory_embed::table_exists(pool).await {
+        Ok(true) => {}
+        Ok(false) => {
+            eprintln!("front: memory hybrid off — no agent_memory_chunk (pgvector)");
+            return;
+        }
+        Err(e) => {
+            eprintln!("front: memory hybrid off — table check failed ({})", db(&e));
+            return;
+        }
+    }
+    match write::missing_in(pool, mh::HYBRID_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: memory hybrid on (min similarity {min_sim})");
+            mh::enable(mh::Hybrid {
+                embedder: embedder.clone(),
+                min_sim,
+            });
+        }
+        Ok(m) => eprintln!("front: memory hybrid off — missing privileges {m:?}"),
+        Err(e) => eprintln!(
+            "front: memory hybrid off — privilege check failed ({})",
+            db(&e)
+        ),
     }
 }
 
