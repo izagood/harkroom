@@ -2128,6 +2128,10 @@ export const ko = {
   'message.invokedAsPrincipal': '{handles} — {name} 권한으로 불렀다',
   'message.invokedAsPrincipalSelf': '{handles} — 내 권한으로 불렀다',
   'message.openSkillApproval': '스킬 승인 화면 열기',
+  'message.a2ui.rejected': '그림을 표시할 수 없습니다.',
+  'message.a2ui.rejectedComponent': '그림을 표시할 수 없습니다 (모르는 컴포넌트: {name}).',
+  'message.a2ui.noRows': '행 없음',
+  'message.a2ui.moreRows': '나머지 {n}행 보기',
 
   'message.authorLabel': '작성자 {name}',
   'message.system.author': 'Harkroom',

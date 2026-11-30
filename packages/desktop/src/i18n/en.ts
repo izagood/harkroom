@@ -3685,6 +3685,10 @@ export const en = {
   'message.invokedAsPrincipal': 'Called {handles} on behalf of {name}',
   'message.invokedAsPrincipalSelf': 'Called {handles} on your behalf',
   'message.openSkillApproval': 'Open the skill approval screen',
+  'message.a2ui.rejected': 'This picture could not be shown.',
+  'message.a2ui.rejectedComponent': 'This picture could not be shown (unknown component: {name}).',
+  'message.a2ui.noRows': 'No rows',
+  'message.a2ui.moreRows': 'Show the remaining {n} rows',
 
   /**
    * 이름줄 버튼의 접근 가능한 이름. **`작성자` 를 앞에 붙이는 이유**가 그 자리 주석에

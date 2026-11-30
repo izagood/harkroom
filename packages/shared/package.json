@@ -25,7 +25,8 @@
     "./prStatus": "./src/prStatus.ts",
     "./planGraph": "./src/planGraph.ts",
     "./builtinSkills": "./src/builtinSkills.ts",
-    "./a2ui": "./src/a2ui.ts"
+    "./a2ui": "./src/a2ui.ts",
+    "./a2ui/catalog.schema.json": "./a2ui/catalog.schema.json"
   },
   "scripts": { "test": "vitest run", "typecheck": "tsc -p ." },
   "devDependencies": {

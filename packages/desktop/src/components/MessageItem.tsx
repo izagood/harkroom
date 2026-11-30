@@ -21,6 +21,7 @@ import { waitChainFromLinks, chainEnds } from '../lib/waitChain';
 import { FailureCard } from './FailureCard';
 import { ReportCard } from './ReportCard';
 import { MessageBody } from './MessageBody';
+import { A2uiPicture } from './A2uiPicture';
 import { Reactions } from './Reactions';
 import { MessageToolbar } from './MessageToolbar';
 import { Identity, StatusMark } from './Identity';
@@ -869,6 +870,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
               : systemLine !== null
               ? <p className="whitespace-pre-wrap break-words" data-testid="system-i18n-line">{systemLine}</p>
               : shownBody.trim() && <MessageBody body={shownBody} messageId={message.id} refIds={mentionRefs} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />}
+            {/* 선언형 그림(A2UI 카탈로그 v1) — 본문 → 그림 → 첨부 → 리액션 순. 시스템 줄에는 그리지 않는다. */}
+            {!isSystem && <A2uiPicture ui={message.ui} />}
             {/* 선택지는 본문 **바로 아래**에 붙는다 — 답할 자리가 말 옆에 있어야 한다(규칙 05).
                 형식을 못 알아보면 `AskCard` 가 스스로 아무것도 그리지 않는다. */}
             {/* 머지 거절 카드(P5) — 권한 칸은 서버 기록(meta.mergeDenial), 선택지는 그 아래 AskCard. */}
