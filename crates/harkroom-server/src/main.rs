@@ -6100,7 +6100,19 @@ async fn enable_delegation_recall(pool: &sqlx::PgPool) {
             false
         }
     };
-    dr::enable(pool.clone(), post, sweep);
+    // N4-7 판정 보정(접힌 예약·나가기 전 다시 보기) — 읽기 권한이 더 있어야 한다. 없으면 보정 둘만 빠진다.
+    let refine = match write::missing_in(pool, dr::REFINE_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => true,
+        Ok(m) => {
+            eprintln!("front: delegation recall refine off — missing privileges {m:?}");
+            false
+        }
+        Err(_) => {
+            eprintln!("front: delegation recall refine off — privilege check failed");
+            false
+        }
+    };
+    dr::enable(pool.clone(), post, sweep, refine);
 }
 
 /// LP0 목적 루프 그림자 측정 — 턴 끝 판정 뒤에 「루프였다면」 건수를 측정에 적는다(기록만). 읽기 권한이 모자라면 켜지 않는다.
