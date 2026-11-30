@@ -64,16 +64,30 @@ function findUnknownComponent(ui: unknown): string | undefined {
   return undefined;
 }
 
+/** 시안 9: 글은 그대로, 그림 자리에 점선 상자 한 줄. 위험 색·원문 JSON·부분 렌더 없음. */
 function RejectBox({ component }: { component?: string }) {
   const t = useT();
   return (
     <div
+      role="note"
       data-testid="a2ui-rejected"
-      className="mt-1.5 w-fit max-w-full rounded-row border border-dashed border-border px-3 py-1.5 text-meta text-fg-muted"
+      className="mt-2 flex w-fit max-w-[560px] items-start gap-2 rounded-row border border-dashed border-border-strong px-3 py-2 text-[0.92em] text-fg-muted"
     >
-      {component !== undefined
-        ? t('message.a2ui.rejectedComponent', { name: component })
-        : t('message.a2ui.rejected')}
+      <span aria-hidden="true" className="relative mt-0.5 h-4 w-4 flex-none rounded-[4px] border-[1.5px] border-fg-muted">
+        <span className="absolute left-0.5 right-0.5 top-[6px] -rotate-45 border-t-[1.5px] border-fg-muted" />
+      </span>
+      <span>
+        {t('message.a2ui.rejected')}
+        {' · '}
+        {component !== undefined ? (
+          <>
+            <code className="rounded-sm bg-surface-sunken px-1 text-[0.95em] text-fg">{component}</code>
+            {t('message.a2ui.unknownComponent')}
+          </>
+        ) : (
+          t('message.a2ui.invalid')
+        )}
+      </span>
     </div>
   );
 }
@@ -99,7 +113,7 @@ export function A2uiPicture({ ui }: { ui: unknown[] | null | undefined }) {
     <PictureBoundary fallback={<RejectBox />}>
       <div
         data-testid="a2ui-picture"
-        className="mt-1.5 w-fit min-w-[320px] max-w-full overflow-x-auto rounded-row border border-border bg-surface-raised px-3 py-2.5"
+        className="mt-2 w-fit min-w-[min(320px,100%)] max-w-full rounded-row border border-border bg-surface-raised px-3.5 py-3"
       >
         <A2uiNode id={A2UI_ROOT_ID} byId={verdict.byId} />
       </div>
@@ -118,7 +132,12 @@ function A2uiNode({ id, byId }: { id: string; byId: Map<string, A2uiComponent> }
     case 'Table':
       return <A2uiTable node={c} />;
     case 'Stat':
-      return <A2uiStat node={c} />;
+      // 홀로 선 Stat 도 타일 한 줄로(시안 5).
+      return (
+        <div data-testid="a2ui-stat-row" className="flex flex-wrap gap-2">
+          <A2uiStat node={c} />
+        </div>
+      );
     default:
       throw new Error('a2ui: unknown component');
   }
@@ -139,11 +158,11 @@ export function groupChildren(ids: string[], byId: Map<string, A2uiComponent>): 
 function A2uiColumn({ node, byId }: { node: A2uiComponent; byId: Map<string, A2uiComponent> }) {
   const groups = groupChildren(node.children ?? [], byId);
   return (
-    <div data-a2ui="Column" className="flex flex-col gap-2">
+    <div data-a2ui="Column" className="flex min-w-0 flex-col gap-2.5">
       {groups.map((g) =>
         Array.isArray(g) ? (
           <div key={`stats:${g[0]}`} data-testid="a2ui-stat-row" className="flex flex-wrap gap-2">
-            {g.map((sid) => <A2uiNode key={sid} id={sid} byId={byId} />)}
+            {g.map((sid) => <A2uiStat key={sid} node={byId.get(sid)!} />)}
           </div>
         ) : (
           <A2uiNode key={g} id={g} byId={byId} />
@@ -175,23 +194,37 @@ function A2uiText({ node }: { node: A2uiComponent }) {
 const TREND_GLYPH: Record<string, string> = { up: '▲', down: '▼', flat: '–' };
 
 function A2uiStat({ node }: { node: A2uiComponent }) {
+  const t = useT();
   const trend = str(node.trend);
-  const glyph = TREND_GLYPH[trend] !== undefined && Object.hasOwn(TREND_GLYPH, trend) ? TREND_GLYPH[trend] : '';
+  const known = Object.hasOwn(TREND_GLYPH, trend);
+  const glyph = known ? TREND_GLYPH[trend] : '';
   const delta = str(node.delta);
   const unit = str(node.unit);
+  const label = str(node.label);
+  const value = str(node.value);
+  // 한 덩어리로 읽힌다: 「평균 CI 시간, 11.4분, 1.2분 감소」 — trend 는 말로.
+  const spoken = [
+    label,
+    `${value}${unit}`,
+    delta || known ? [delta, known ? t(`message.a2ui.trend.${trend as 'up' | 'down' | 'flat'}`) : ''].filter(Boolean).join(' ') : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
   return (
     <div
+      role="group"
+      aria-label={spoken}
       data-a2ui="Stat"
-      className="min-w-[140px] max-w-[220px] flex-1 rounded-row border border-border bg-surface-sunken px-3 py-2"
+      className="min-w-[140px] max-w-[220px] flex-[1_1_140px] rounded-[6px] border border-border bg-surface px-2.5 py-2"
     >
-      <div className="text-meta text-fg-muted">{str(node.label)}</div>
-      <div className="text-title font-semibold tabular-nums text-fg">
-        {str(node.value)}
-        {unit && <span className="ml-0.5 text-meta font-normal text-fg-muted">{unit}</span>}
+      <div aria-hidden="true" className="truncate text-[0.88em] text-fg-muted">{label}</div>
+      <div aria-hidden="true" className="text-[1.6em] font-[650] leading-tight tabular-nums text-fg">
+        {value}
+        {unit && <small className="ml-[3px] text-[0.55em] font-medium text-fg-muted">{unit}</small>}
       </div>
       {(delta || glyph) && (
-        <div data-testid="a2ui-stat-delta" className="text-meta tabular-nums text-fg-muted">
-          {glyph && <span aria-hidden="true">{glyph} </span>}
+        <div aria-hidden="true" data-testid="a2ui-stat-delta" className="text-[0.88em] tabular-nums text-fg-muted">
+          {glyph && <span>{glyph} </span>}
           {delta}
         </div>
       )}
@@ -207,48 +240,55 @@ function A2uiTable({ node }: { node: A2uiComponent }) {
   const caption = str(node.caption);
   const shown = open ? rows : rows.slice(0, A2UI_TABLE_FOLD);
   const rest = rows.length - shown.length;
+  const cell = 'border border-border px-2 py-1 align-top';
   return (
-    <div data-a2ui="Table">
-      <table className="border-collapse text-body">
-        {caption && <caption className="pb-1 text-left text-meta text-fg-muted">{caption}</caption>}
-        <thead>
-          <tr>
-            {columns.map((col, i) => (
-              <th key={i} className="border-b border-border px-2 py-1 text-left font-semibold text-fg-muted">
-                {col}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {shown.map((row, r) => (
-            <tr key={r}>
-              {row.map((cell, i) => {
-                const num = typeof cell === 'number';
-                return (
-                  <td
-                    key={i}
-                    data-numeric={num ? 'true' : undefined}
-                    className={`border-b border-border px-2 py-1 ${num ? 'text-right tabular-nums' : 'text-left'}`}
-                  >
-                    {String(cell)}
-                  </td>
-                );
-              })}
+    <div data-a2ui="Table" className="min-w-0">
+      {caption && <div className="mb-1 text-[0.88em] text-fg-muted">{caption}</div>}
+      {/* 넓은 표는 카드 안에서만 가로로 민다(시안 3). */}
+      <div data-testid="a2ui-table-scroll" className="overflow-x-auto">
+        <table aria-label={caption || undefined} className="border-collapse text-[0.95em]">
+          <thead>
+            <tr>
+              {columns.map((col, i) => (
+                <th key={i} scope="col" className={`${cell} whitespace-nowrap bg-surface-sunken text-left font-semibold`}>
+                  {col}
+                </th>
+              ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
-      {rows.length === 0 && (
-        <p data-testid="a2ui-table-empty" className="px-2 py-1 text-meta text-fg-muted">
-          {t('message.a2ui.noRows')}
-        </p>
-      )}
+          </thead>
+          <tbody>
+            {rows.length === 0 ? (
+              <tr>
+                <td data-testid="a2ui-table-empty" colSpan={Math.max(columns.length, 1)} className={`${cell} text-center text-fg-muted`}>
+                  {t('message.a2ui.noRows')}
+                </td>
+              </tr>
+            ) : (
+              shown.map((row, r) => (
+                <tr key={r}>
+                  {row.map((v, i) => {
+                    const num = typeof v === 'number';
+                    return (
+                      <td
+                        key={i}
+                        data-numeric={num ? 'true' : undefined}
+                        className={`${cell} min-w-[4em] ${num ? 'whitespace-nowrap text-right tabular-nums' : 'text-left'} ${i === 0 ? 'whitespace-nowrap' : ''}`}
+                      >
+                        {String(v)}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
       {rest > 0 && (
         <button
           type="button"
           data-testid="a2ui-table-more"
-          className="mt-1 rounded-row border border-border px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-hover"
+          className="mt-1.5 cursor-pointer border-0 bg-transparent p-0 text-[0.9em] text-link hover:underline"
           onClick={() => setOpen(true)}
         >
           {t('message.a2ui.moreRows', { n: rest })}

@@ -99,4 +99,41 @@ describe('A2uiPicture — layout rules', () => {
     expect(container.querySelector('img')).toBeNull();
     expect(container.textContent).toContain('<img src=x onerror=alert(1)> **b**');
   });
+
+  it('draws a lone Stat as a one-tile row and speaks the trend in words', () => {
+    render(<A2uiPicture ui={payload([
+      { id: 'root', component: 'Stat', label: 'CI', value: '11.4', unit: 'm', delta: '1.2', trend: 'down' },
+    ])} />);
+    const row = screen.getByTestId('a2ui-stat-row');
+    const tile = row.querySelector('[data-a2ui="Stat"]')!;
+    expect(tile.getAttribute('role')).toBe('group');
+    const label = tile.getAttribute('aria-label') ?? '';
+    expect(label.startsWith('CI, 11.4m, 1.2 ')).toBe(true);
+    expect(label).not.toContain('▼');
+  });
+
+  it('puts the empty text inside the table and marks header cells', () => {
+    const { container } = render(<A2uiPicture ui={payload([{ id: 'root', component: 'Table', columns: ['a', 'b'], rows: [] }])} />);
+    const empty = screen.getByTestId('a2ui-table-empty');
+    expect(empty.tagName).toBe('TD');
+    expect(empty.getAttribute('colspan')).toBe('2');
+    expect(Array.from(container.querySelectorAll('th')).every((th) => th.getAttribute('scope') === 'col')).toBe(true);
+  });
+
+  it('names an unknown component in a code chip inside a note', () => {
+    render(<A2uiPicture ui={payload([
+      { id: 'root', component: 'Column', children: ['c'] },
+      { id: 'c', component: 'Chart' } as unknown as A2uiComponent,
+    ])} />);
+    const box = screen.getByTestId('a2ui-rejected');
+    expect(box.getAttribute('role')).toBe('note');
+    expect(box.querySelector('code')?.textContent).toBe('Chart');
+  });
+
+  it('uses the same box without a name for a structure failure', () => {
+    render(<A2uiPicture ui={payload([{ id: 'root', component: 'Column', children: ['missing'] }])} />);
+    const box = screen.getByTestId('a2ui-rejected');
+    expect(box.getAttribute('role')).toBe('note');
+    expect(box.querySelector('code')).toBeNull();
+  });
 });
