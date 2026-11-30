@@ -2,7 +2,7 @@
 # See https://dart.dev/tools/pub/glossary#lockfile
 packages:
   a2ui_core:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: a2ui_core
       sha256: "5eb67023359fd8f2662ee2cf44778018223e43991d107e1b5c131245e42f1e92"
@@ -469,7 +469,7 @@ packages:
     source: hosted
     version: "1.0.0"
   json_schema_builder:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: json_schema_builder
       sha256: "657db3229ba10305c48e8686e8b3aca16e12e639c3a7b96687a6eeb7836b6e1b"
