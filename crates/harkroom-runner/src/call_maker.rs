@@ -150,6 +150,7 @@ fn wake_reason(t: &MentionTarget) -> String {
         Some(TargetWake::Scheduled(w)) => w.reason.clone(),
         Some(TargetWake::AskAnswered(w)) => w.reason.clone(),
         Some(TargetWake::AskClosed(r)) => (*r).to_string(),
+        Some(TargetWake::UiAction(_)) => crate::prompt_turn::UI_ACTION_REASON.to_string(),
         None => String::new(),
     }
 }

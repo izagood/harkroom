@@ -22,6 +22,40 @@ pub enum TargetWake {
     AskAnswered(AskAnsweredWake),
     /// 카드가 답 없이 닫혔다(`ask_closed`).
     AskClosed(&'static str),
+    /// 사람이 내가 그린 그림 버튼을 눌렀다(`ui_action`, R5). 서버가 세운 누름 줄의 `meta.uiAction` 을 데이터로만 싣는다.
+    UiAction(UiActionWake),
+}
+
+/// 그림 버튼 누름(R5) — 누름 줄(`kind = 'system'`, `meta.uiAction`)에서 꺼낸 것. 라벨·값은 서버가 저장된 그림에서 다시 꺼낸
+/// 값이지만 **에이전트가 쓴 글자**라 지시로 읽지 않게 JSON 한 줄(`<`·`>` escape)로만 넘긴다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiActionWake {
+    /// 누른 사람(줄 글쓴이) 계정 id.
+    pub by: Option<String>,
+    /// `{messageId, componentId, label, value}` JSON 한 줄.
+    pub data: String,
+}
+
+/// 누름 줄 → [`UiActionWake`]. 줄이 누름 꼴이 아니면(`meta.uiAction` 없음) `None` — 그때는 보통 멘션처럼 뜬다.
+pub fn ui_action_wake(mention: &Value) -> Option<UiActionWake> {
+    let ua = mention.get("meta")?.get("uiAction")?.as_object()?;
+    let pick = |k: &str| ua.get(k).and_then(Value::as_str).unwrap_or_default();
+    let data = serde_json::json!({
+        "messageId": pick("messageId"),
+        "componentId": pick("componentId"),
+        "label": pick("label"),
+        "value": pick("value"),
+    })
+    .to_string()
+    .replace('<', "\\u003c")
+    .replace('>', "\\u003e");
+    Some(UiActionWake {
+        by: mention
+            .get("authorId")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        data,
+    })
 }
 
 /// 정본 `MentionTarget`.
@@ -83,6 +117,7 @@ pub fn build_mention_target(
             meta,
         ))),
         "ask_closed" => Some(TargetWake::AskClosed(ask_closed_note(meta))),
+        "ui_action" => ui_action_wake(mention).map(TargetWake::UiAction),
         _ => None,
     };
     let when = |want: &str, key: &str| {
