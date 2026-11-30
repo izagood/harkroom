@@ -24,6 +24,8 @@ pub mod limits {
     pub const NEXT: usize = 300;
     pub const BLOCKED: usize = 300;
     pub const BLOCKED_REASON: usize = 300;
+    /// 보류 까닭(`hold`).
+    pub const HOLD: usize = 300;
     /// 직렬화한 문서(`Value::to_string`, 공백 없는 JSON)의 바이트 상한. 칸을 가득 채운 단계 1,000개(약 480KB)의 두 배 남짓이다.
     pub const DOC_BYTES: usize = 1024 * 1024;
 }
@@ -342,6 +344,9 @@ pub(crate) fn validate_plan_uncounted(doc: &Value) -> Result<(), PlanError> {
         if len(&s["blockedReason"]) > L::BLOCKED_REASON {
             return lim("blockedReason", L::BLOCKED_REASON, Some(id_of(s)));
         }
+        if len(&s["hold"]) > L::HOLD {
+            return lim("hold", L::HOLD, Some(id_of(s)));
+        }
     }
 
     // 아래 검사는 모두 집합·표로 찾는다 — 노드 수에 선형이다.
@@ -409,6 +414,66 @@ pub(crate) fn validate_plan_uncounted(doc: &Value) -> Result<(), PlanError> {
     }
 }
 
+fn filled(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| !s.trim().is_empty())
+}
+
+/// 보류 칸을 서버가 맞춘다(HD1′) — 쓰기 길 하나([`super::mcp::plan_write`])가 판을 저장하기 전에 부른다.
+/// - 보류 까닭(`hold`)이 비었으면 `hold`·`heldAt` 을 지운다. 붙들 근거(`hold`, 또는 `blocked` + `blockedReason`)가 하나도
+///   없으면 `reviewAt` 도 지운다 — 다시 볼 시각은 보류에만 뜻이 있다.
+/// - `hold` 가 새로 적혔거나 글자가 바뀌었으면 `heldAt` 을 `now`(ISO)로 찍는다. 그대로면 앞 판의 `heldAt` 을 잇는다.
+///   입력으로 온 `heldAt` 은 믿지 않는다(통째 쓰기는 꼴 검사가 버리고, 여기서도 앞 판 값만 쓴다).
+/// - 끝난 단계는 보류가 아니다 — 세 칸을 다 지운다.
+pub fn settle_holds(prev: Option<&Value>, doc: &mut Value, now: &str) {
+    let was: HashMap<String, (String, Option<String>)> = prev
+        .map(|p| {
+            arr(&p["steps"])
+                .iter()
+                .filter(|s| filled(&s["hold"]))
+                .map(|s| {
+                    (
+                        id_of(s).to_string(),
+                        (
+                            s["hold"].as_str().unwrap_or("").to_string(),
+                            s["heldAt"].as_str().map(str::to_string),
+                        ),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let Some(steps) = doc.get_mut("steps").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for st in steps {
+        let id = id_of(st).to_string();
+        let done = st["state"].as_str() == Some("done");
+        let hold =
+            (!done && filled(&st["hold"])).then(|| st["hold"].as_str().unwrap_or("").to_string());
+        let blocked =
+            !done && st["state"].as_str() == Some("blocked") && filled(&st["blockedReason"]);
+        let Some(o) = st.as_object_mut() else {
+            continue;
+        };
+        match hold {
+            Some(h) => {
+                let at = match was.get(&id) {
+                    Some((old, Some(at))) if *old == h => at.clone(),
+                    _ => now.to_string(),
+                };
+                o.insert("heldAt".into(), Value::String(at));
+            }
+            None => {
+                o.remove("hold");
+                o.remove("heldAt");
+                if !blocked {
+                    o.remove("reviewAt");
+                }
+            }
+        }
+    }
+}
+
 /// TS `maxNum` — `^[sg]([0-9]+)$` 이고 머리가 `prefix` 인 id 의 가장 큰 번호.
 fn max_num(prefix: char, nodes: &Value) -> i64 {
     let mut max = 0;
@@ -453,6 +518,10 @@ pub fn plan_texts(doc: &Value) -> Vec<String> {
     for st in arr(&doc["steps"]) {
         out.push(s(&st["title"]));
         out.push(s(&st["blockedReason"]));
+        // 보류 까닭은 있을 때만 — 없는 단계마다 빈 글을 더하지 않는다.
+        if st["hold"].as_str().is_some_and(|h| !h.is_empty()) {
+            out.push(s(&st["hold"]));
+        }
     }
     out
 }
@@ -499,6 +568,10 @@ pub struct ItemPatch {
     pub add_links: Option<Vec<Value>>,
     pub remove_links: Option<Vec<Value>>,
     pub blocked_reason: Option<Option<String>>,
+    /// 보류 까닭. `Some(None)` = 보류를 푼다.
+    pub hold: Option<Option<String>>,
+    /// 보류를 다시 볼 시각(밀리초 ISO). `Some(None)` = 지운다.
+    pub review_at: Option<Option<String>>,
     pub manager_id: Option<Option<String>>,
     pub if_rev: Option<i64>,
 }
@@ -527,6 +600,8 @@ impl ItemPatch {
         on(self.add_links.is_some(), "addLinks");
         on(self.remove_links.is_some(), "removeLinks");
         on(self.blocked_reason.is_some(), "blockedReason");
+        on(self.hold.is_some(), "hold");
+        on(self.review_at.is_some(), "reviewAt");
         on(self.manager_id.is_some(), "managerId");
         on(self.if_rev.is_some(), "ifRev");
         out
@@ -675,6 +750,8 @@ pub fn apply_plan_item(
             "addLinks",
             "removeLinks",
             "blockedReason",
+            "hold",
+            "reviewAt",
         ]
     } else {
         &["linkedRootId"]
@@ -813,6 +890,12 @@ pub fn apply_plan_item(
     }
     if let Some(b) = &p.blocked_reason {
         node.insert("blockedReason".into(), opt_str(b));
+    }
+    if let Some(h) = &p.hold {
+        node.insert("hold".into(), opt_str(h));
+    }
+    if let Some(r) = &p.review_at {
+        node.insert("reviewAt".into(), opt_str(r));
     }
     node.insert("links".into(), Value::Array(links));
     let deps = apply_deps(

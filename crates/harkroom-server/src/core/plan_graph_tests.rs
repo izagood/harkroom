@@ -866,3 +866,127 @@ fn texts_for_scan() {
         ["목표", "", "막힘", "G", "a", "왜", "b", ""]
     );
 }
+
+// ── HD1′: 보류 칸(hold·reviewAt·heldAt) ──
+
+const T0: &str = "2026-01-01T00:00:00.000Z";
+const T1: &str = "2026-01-02T00:00:00.000Z";
+
+#[test]
+fn hold_is_stamped_when_written_and_kept_while_unchanged() {
+    // 새로 적은 보류 — 적은 때를 찍는다. 입력으로 온 heldAt 은 안 믿는다.
+    let mut doc = plan(
+        vec![],
+        vec![step(
+            "s1",
+            json!({ "hold": "다음 주에", "heldAt": "1999-01-01T00:00:00.000Z" }),
+        )],
+    );
+    settle_holds(None, &mut doc, T0);
+    assert_eq!(doc["steps"][0]["heldAt"], T0);
+    // 같은 까닭 — 앞 판의 때를 잇는다.
+    let prev = doc.clone();
+    let mut same = plan(vec![], vec![step("s1", json!({ "hold": "다음 주에" }))]);
+    settle_holds(Some(&prev), &mut same, T1);
+    assert_eq!(same["steps"][0]["heldAt"], T0);
+    // 까닭이 바뀌면 다시 찍는다.
+    let mut changed = plan(vec![], vec![step("s1", json!({ "hold": "배포 뒤에" }))]);
+    settle_holds(Some(&prev), &mut changed, T1);
+    assert_eq!(changed["steps"][0]["heldAt"], T1);
+}
+
+#[test]
+fn cleared_hold_drops_its_fields() {
+    let prev = plan(
+        vec![],
+        vec![step(
+            "s1",
+            json!({ "hold": "미룸", "heldAt": T0, "reviewAt": T1 }),
+        )],
+    );
+    // null·빈 글자·끝난 단계 — 보류가 아니다.
+    for over in [
+        json!({ "hold": null, "heldAt": T0, "reviewAt": T1 }),
+        json!({ "hold": "  ", "heldAt": T0, "reviewAt": T1 }),
+        json!({ "hold": "미룸", "heldAt": T0, "reviewAt": T1, "state": "done" }),
+    ] {
+        let mut doc = plan(vec![], vec![step("s1", over)]);
+        settle_holds(Some(&prev), &mut doc, T1);
+        let s = doc["steps"][0].as_object().unwrap();
+        assert!(
+            !s.contains_key("hold") && !s.contains_key("heldAt") && !s.contains_key("reviewAt")
+        );
+    }
+    // 막힘 + 까닭은 붙들 근거다 — reviewAt 은 남고 heldAt 은 안 찍는다(보류 칸이 아니다).
+    let mut blocked = plan(
+        vec![],
+        vec![step(
+            "s1",
+            json!({ "state": "blocked", "blockedReason": "키 필요", "reviewAt": T1 }),
+        )],
+    );
+    settle_holds(None, &mut blocked, T0);
+    assert_eq!(blocked["steps"][0]["reviewAt"], T1);
+    assert!(blocked["steps"][0].get("heldAt").is_none());
+    // 막힘인데 까닭이 없으면 reviewAt 도 지운다.
+    let mut bare = plan(
+        vec![],
+        vec![step("s1", json!({ "state": "blocked", "reviewAt": T1 }))],
+    );
+    settle_holds(None, &mut bare, T0);
+    assert!(bare["steps"][0].get("reviewAt").is_none());
+}
+
+#[test]
+fn hold_fields_are_step_only_and_limited() {
+    let doc = plan(vec![group("g1", json!({}))], vec![step("s1", json!({}))]);
+    let p = ItemPatch {
+        id: Some("s1".into()),
+        hold: Some(Some("미룸".into())),
+        review_at: Some(Some(T1.into())),
+        ..Default::default()
+    };
+    let (out, id) = apply_plan_item(Some((&doc, 1)), &p).unwrap();
+    assert_eq!(id, "s1");
+    assert_eq!(out["steps"][0]["hold"], "미룸");
+    assert_eq!(out["steps"][0]["reviewAt"], T1);
+    let p = ItemPatch {
+        id: Some("s1".into()),
+        hold: Some(None),
+        ..Default::default()
+    };
+    let (out, _) = apply_plan_item(Some((&out, 2)), &p).unwrap();
+    assert!(out["steps"][0]["hold"].is_null());
+    for p in [
+        ItemPatch {
+            id: Some("g1".into()),
+            hold: Some(Some("x".into())),
+            ..Default::default()
+        },
+        ItemPatch {
+            id: Some("g1".into()),
+            review_at: Some(None),
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            apply_plan_item(Some((&doc, 1)), &p),
+            Err(PlanError::FieldNotForType { type_: "group", .. })
+        ));
+    }
+    let long = plan(
+        vec![],
+        vec![step("s1", json!({ "hold": "가".repeat(limits::HOLD + 1) }))],
+    );
+    assert!(matches!(
+        validate_plan(&long),
+        Err(PlanError::LimitExceeded { what: "hold", .. })
+    ));
+    assert!(
+        plan_texts(&plan(
+            vec![],
+            vec![step("s1", json!({ "hold": "까닭 글" }))]
+        ))
+        .contains(&"까닭 글".to_string())
+    );
+}

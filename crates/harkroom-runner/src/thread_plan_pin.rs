@@ -76,6 +76,12 @@ pub struct PlanStep {
     pub depends_on: Vec<String>,
     #[serde(default)]
     pub blocked_reason: Option<String>,
+    /// 보류 까닭(HD1′).
+    #[serde(default)]
+    pub hold: Option<String>,
+    /// 보류를 다시 볼 시각(ISO).
+    #[serde(default)]
+    pub review_at: Option<String>,
 }
 
 /// 정본 `PlanDoc`(필요한 칸만).
@@ -301,6 +307,12 @@ fn step_line(
     }
     if let Some(r) = non_empty(&s.blocked_reason).filter(|_| state == "blocked") {
         parts.push(format!("막힘: {}", one(Some(r))));
+    }
+    if let Some(h) = non_empty(&s.hold).filter(|_| state != "done") {
+        parts.push(match non_empty(&s.review_at) {
+            Some(at) => format!("보류: {} (다시 볼 때 {at})", one(Some(h))),
+            None => format!("보류: {}", one(Some(h))),
+        });
     }
     if node.is_some_and(|n| n.started_early) && state != "done" {
         parts.push("앞 단계 전에 시작함".into());
@@ -752,6 +764,12 @@ fn plan_ref_line(r: &PlanRef, plan: Option<&ThreadPlanSnapshot>, me_id: &str) ->
     }
     if let Some(b) = non_empty(&step.blocked_reason) {
         parts.push(format!("막힌 까닭 {}", one(Some(b))));
+    }
+    if let Some(h) = non_empty(&step.hold) {
+        parts.push(match non_empty(&step.review_at) {
+            Some(at) => format!("보류 {} (다시 볼 때 {at})", one(Some(h))),
+            None => format!("보류 {}", one(Some(h))),
+        });
     }
     if !step.links.is_empty() {
         let links: Vec<String> = step

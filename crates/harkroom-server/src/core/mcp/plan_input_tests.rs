@@ -206,3 +206,40 @@ fn auto_arg_like_zod() {
     // `auto` 가 있으면 보통 칸 갈래는 받지 않는다.
     assert!(parse_item(&json!({ "threadRootId": R, "type": "plan", "auto": null })).is_none());
 }
+
+// ── HD1′: 보류 칸 ──
+
+#[test]
+fn hold_and_review_time_are_read_and_held_at_is_not() {
+    let got = parse_doc(&json!({
+        "goal": "목표",
+        "steps": [{ "id": "s1", "title": "할 일", "state": "pending", "hold": "다음 주에",
+                    "reviewAt": "2026-03-01T09:00:00+09:00", "heldAt": "1999-01-01T00:00:00Z" }],
+    }))
+    .unwrap();
+    let s = &got["steps"][0];
+    assert_eq!(s["hold"], "다음 주에");
+    assert_eq!(s["reviewAt"], "2026-03-01T00:00:00.000Z");
+    assert!(s.get("heldAt").is_none());
+
+    let (_, p) = parse_item(&json!({
+        "threadRootId": R, "id": "s1", "hold": "미룸", "reviewAt": "2026-03-01T00:00:00Z", "heldAt": "x",
+    }))
+    .unwrap();
+    assert_eq!(p.hold, Some(Some("미룸".into())));
+    assert_eq!(p.review_at, Some(Some("2026-03-01T00:00:00.000Z".into())));
+    let (_, p) =
+        parse_item(&json!({ "threadRootId": R, "id": "s1", "hold": null, "reviewAt": null }))
+            .unwrap();
+    assert_eq!((p.hold, p.review_at), (Some(None), Some(None)));
+    let (_, p) = parse_item(&json!({ "threadRootId": R, "id": "s1" })).unwrap();
+    assert_eq!((p.hold, p.review_at), (None, None));
+    // 못 읽는 시각·너무 긴 까닭은 받지 않는다.
+    assert!(parse_item(&json!({ "threadRootId": R, "id": "s1", "reviewAt": "내일" })).is_none());
+    assert!(
+        parse_item(&json!({ "threadRootId": R, "id": "s1", "reviewAt": "2026-03-01" })).is_none()
+    );
+    assert!(
+        parse_item(&json!({ "threadRootId": R, "id": "s1", "hold": "가".repeat(601) })).is_none()
+    );
+}

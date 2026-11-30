@@ -475,3 +475,84 @@ async fn item_writes_pass_on_a_plan_larger_than_64k() {
         "상한을 넘긴 판이 저장됐다"
     );
 }
+
+/// HD1′ — 보류 칸. `thread.plan.item` 으로 `hold`·`reviewAt` 을 적으면 서버가 `heldAt` 을 찍고, 같은 까닭을 다시 쓰면 그 때를 잇고,
+/// `hold: null` 이면 세 칸이 다 사라진다. 입력으로 준 `heldAt` 은 저장되지 않는다.
+#[tokio::test]
+async fn hold_is_stamped_kept_and_cleared_by_item_writes() {
+    use harkroom_server::core::mcp::plan_write::answer_item;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let fx = fixture(&admin, "hold").await;
+    let me = agent_account(&fx.manager, "tp_m_hold");
+    let root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'plan', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    sqlx::query("insert into thread_plan (root_id, channel_id, doc, updated_by) values ($1::uuid, $2::uuid, $3::jsonb, $4::uuid)")
+        .bind(&root)
+        .bind(&fx.ch)
+        .bind(
+            json!({ "goal": "g", "managerId": fx.manager, "groups": [], "steps": [
+                { "id": "s1", "title": "a", "state": "pending", "links": [], "dependsOn": [] },
+            ] })
+            .to_string(),
+        )
+        .bind(&fx.manager)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let write = |args: Value| {
+        let (admin, me) = (admin.clone(), me.clone());
+        async move {
+            answer_item(&admin, &admin, None, &me, &args)
+                .await
+                .expect("rust 가 답한다")
+        }
+    };
+
+    let out = write(json!({
+        "threadRootId": root, "id": "s1", "hold": "다음 주에", "reviewAt": "2030-01-01T09:00:00+09:00",
+        "heldAt": "1999-01-01T00:00:00Z",
+    }))
+    .await;
+    assert!(out.contains(r#"\"ok\":true"#), "보류 적기: {out}");
+    let (_, _, doc) = plan_row(&admin, &root).await;
+    let s = &doc["steps"][0];
+    assert_eq!(s["hold"], "다음 주에");
+    assert_eq!(s["reviewAt"], "2030-01-01T00:00:00.000Z");
+    let held_at = s["heldAt"].as_str().expect("heldAt 을 찍는다").to_string();
+    assert!(held_at.starts_with("20") && held_at != "1999-01-01T00:00:00Z");
+
+    // 다른 칸만 고치거나 같은 까닭을 다시 적어도 적은 때는 그대로다.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    write(json!({ "threadRootId": root, "id": "s1", "title": "b", "hold": "다음 주에" })).await;
+    let (_, _, doc) = plan_row(&admin, &root).await;
+    assert_eq!(doc["steps"][0]["heldAt"], held_at.as_str());
+
+    // 까닭이 바뀌면 다시 찍는다.
+    write(json!({ "threadRootId": root, "id": "s1", "hold": "배포 뒤에" })).await;
+    let (_, _, doc) = plan_row(&admin, &root).await;
+    assert_ne!(doc["steps"][0]["heldAt"], held_at.as_str());
+
+    // 풀면 세 칸이 다 사라진다.
+    let out = write(json!({ "threadRootId": root, "id": "s1", "hold": null })).await;
+    assert!(out.contains(r#"\"ok\":true"#), "보류 풀기: {out}");
+    let (_, _, doc) = plan_row(&admin, &root).await;
+    let s = doc["steps"][0].as_object().unwrap();
+    assert!(
+        !s.contains_key("hold") && !s.contains_key("heldAt") && !s.contains_key("reviewAt"),
+        "{s:?}"
+    );
+
+    // 그룹에는 못 적는다.
+    write(json!({ "threadRootId": root, "type": "group", "title": "묶음" })).await;
+    let out = write(json!({ "threadRootId": root, "id": "g1", "hold": "x" })).await;
+    assert!(out.contains("field_not_for_type"), "{out}");
+    println!("thread_plan: 보류 칸 — 적은 때 찍기·잇기·풀기");
+}

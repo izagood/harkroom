@@ -18,6 +18,7 @@ mod outer {
     pub const NEXT: usize = 600;
     pub const BLOCKED: usize = 600;
     pub const BLOCKED_REASON: usize = 600;
+    pub const HOLD: usize = 600;
     /// 그룹·단계 수 — ×2 가 아니라 `plan_graph::limits` 와 같은 값이다(넘는 문서는 읽어 들이지도 않는다).
     pub const GROUPS: usize = crate::core::plan_graph::limits::GROUPS;
     pub const STEPS: usize = crate::core::plan_graph::limits::STEPS;
@@ -49,6 +50,20 @@ fn opt_text(v: Option<&Value>, max: usize) -> Option<Option<Value>> {
         None => Some(None),
         Some(Value::Null) => Some(Some(Value::Null)),
         Some(Value::String(s)) if s.encode_utf16().count() <= max => Some(Some(v?.clone())),
+        _ => None,
+    }
+}
+
+/// 다시 볼 시각(`reviewAt`) — 시간대 붙은 ISO·null. 값은 밀리초 UTC ISO 로 고쳐 담는다. 못 읽는 꼴은 `None`.
+#[allow(clippy::option_option)]
+fn opt_when(v: Option<&Value>) -> Option<Option<Value>> {
+    match v {
+        None => Some(None),
+        Some(Value::Null) => Some(Some(Value::Null)),
+        Some(Value::String(s)) => match crate::write::zod_datetime_offset(s) {
+            Ok(Some(iso)) => Some(Some(Value::String(iso))),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -206,6 +221,9 @@ fn step(v: &Value) -> Option<Value> {
         "blockedReason",
         opt_text(o.get("blockedReason"), outer::BLOCKED_REASON)?,
     );
+    // `heldAt` 은 받지 않는다 — 서버가 찍는다(`plan_graph::settle_holds`).
+    put(&mut m, "hold", opt_text(o.get("hold"), outer::HOLD)?);
+    put(&mut m, "reviewAt", opt_when(o.get("reviewAt"))?);
     Some(Value::Object(m))
 }
 
@@ -342,6 +360,8 @@ const ITEM_KEYS: &[&str] = &[
     "addLinks",
     "removeLinks",
     "blockedReason",
+    "hold",
+    "reviewAt",
     "managerId",
     "ifRev",
 ];
@@ -422,6 +442,13 @@ fn parse_patch(o: &Map<String, Value>) -> Option<(String, ItemPatch)> {
         Some(Value::String(s)) => Some(Some(s)),
         Some(_) => Some(None),
     };
+    let opt_s = |v: Option<Value>| match v {
+        None => None,
+        Some(Value::String(s)) => Some(Some(s)),
+        Some(_) => Some(None),
+    };
+    p.hold = opt_s(opt_text(o.get("hold"), outer::HOLD)?);
+    p.review_at = opt_s(opt_when(o.get("reviewAt"))?);
     p.manager_id = opt_uuid_s(o.get("managerId"))?;
     if let Some(v) = o.get("ifRev") {
         p.if_rev = Some(i64::try_from(safe_positive(v)?).ok()?);
