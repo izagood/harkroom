@@ -1785,8 +1785,9 @@ async fn check_by_mandate(
     now: &str,
 ) -> sqlx::Result<Response> {
     // G1 `on` — 임대에 위임장이 없을 때만 스레드 위임장으로 채운다(관문은 `resolve_for_merge`). 읽기가 실패하면 지금 길로 닫는다.
-    let ledger = if super::ledger_mandate::judge_enabled() {
-        super::ledger_mandate::resolve_for_merge(
+    // 까닭(`ledger_why`)은 감사 detail 의 `ledgerWhy` 로 남긴다 — 판정 갈래가 켜졌을 때만 있고, 읽기 실패는 `error` 다.
+    let (ledger, ledger_why) = if super::ledger_mandate::judge_enabled() {
+        match super::ledger_mandate::resolve_for_merge(
             pool,
             &lease.id,
             agent,
@@ -1795,10 +1796,12 @@ async fn check_by_mandate(
             lease.mandate_id.as_deref(),
         )
         .await
-        .ok()
-        .and_then(|(m, _)| m)
+        {
+            Ok((m, why)) => (m, Some(why)),
+            Err(_) => (None, Some("error")),
+        }
     } else {
-        None
+        (None, None)
     };
     let line = super::mandate_line_match::consume_line(
         pool,
@@ -1821,6 +1824,7 @@ async fn check_by_mandate(
             root,
             now,
             "no_mandate_line",
+            ledger_why,
         )
         .await;
     };
@@ -1837,6 +1841,9 @@ async fn check_by_mandate(
                 if let Some(m) = &ledger {
                     d["mandateId"] = json!(m);
                     d["viaLedger"] = json!(true);
+                }
+                if let Some(why) = ledger_why {
+                    d["ledgerWhy"] = json!(why);
                 }
                 d
             },
@@ -2243,6 +2250,7 @@ async fn checks_allow(
                 root,
                 now,
                 "cause_not_human",
+                None,
             )
             .await
             .map(Some);
@@ -2348,6 +2356,7 @@ async fn not_granted(
         root,
         now,
         "not_granted",
+        None,
     )
     .await
 }
@@ -2366,6 +2375,7 @@ async fn not_granted_code(
     root: &str,
     now: &str,
     code: &'static str,
+    ledger_why: Option<&'static str>,
 ) -> sqlx::Result<Response> {
     crate::write::record_audit(
         pool,
@@ -2375,7 +2385,14 @@ async fn not_granted_code(
             actor_handle: None,
             target: Some(scope),
             ip: None,
-            detail: denied_detail(code, o, operator, Some(&lease.id)),
+            detail: {
+                let mut d = denied_detail(code, o, operator, Some(&lease.id));
+                // 원장 위임장 관문이 닫힌 까닭(`gate`·`no_work` 등) — 판정 갈래가 켜진 `no_mandate_line` 에만 실린다.
+                if let Some(why) = ledger_why {
+                    d["ledgerWhy"] = json!(why);
+                }
+                d
+            },
         },
     )
     .await;
@@ -2510,6 +2527,30 @@ async fn checks_early(
         axum::http::HeaderValue::from_static("no-store"),
     );
     Ok(Some(r))
+}
+
+/// 라우트 몸통(인증·모양 검사 뒤의 판정)을 **권한 풀이 다 있는 배선**과 같은 인자로 돈다 — 라우트는 이것을 부르지 않는다.
+/// DB 시험이 판정 길(임대 읽기 → 1회 승인 → 위임 줄 → 감사·카드)을 끝까지 지나는 데만 쓴다. 1회 승인 소모(쓰기 풀)는 없다.
+#[doc(hidden)]
+pub async fn decide_with_all_pools(
+    pool: &sqlx::PgPool,
+    agent: &str,
+    operator: &str,
+    o: &Value,
+) -> sqlx::Result<Option<Response>> {
+    checks_early(
+        pool,
+        true,
+        true,
+        true,
+        true,
+        super::lease_read::mandate_enforced_env(),
+        None,
+        agent,
+        operator,
+        o,
+    )
+    .await
 }
 
 pub async fn checks_route(
