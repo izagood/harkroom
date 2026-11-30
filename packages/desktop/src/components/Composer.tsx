@@ -2146,7 +2146,9 @@ export function Composer({
           둘 다 그리면 1px 선이 두 겹이 된다. */}
       {/* `composer-box`: 포커스 링이 이 바깥 상자에 선다(index.css) — 안쪽 본문 칸에 세우면 상자 안에 상자가 하나 더 생기고
           도구줄·동작줄이 링 밖으로 떨어져 한 입력창으로 읽히지 않는다(#1431 designer 1). */}
-      <div className="composer-box relative flex flex-col rounded-compose bg-field shadow-compose">
+      {/* `@container/composer`: 좁은 칸(스레드 패널·분할 칸)에서 동작줄·도구줄이 **이 상자 폭**을 재고 줄어든다 — 창 폭이 아니라
+          입력창이 놓인 칸의 폭이 문제라 미디어 쿼리로는 못 잡는다. */}
+      <div className="composer-box @container/composer relative flex flex-col rounded-compose bg-field shadow-compose">
         {toolbarOn && <ComposerToolbar onFormat={applyFormat} active={activeFormats} />}
         {(autoActive.length > 0 || sticky.length > 0) && (
           <ul className="flex flex-wrap items-center gap-1 px-3 pt-2" aria-label={t('chat.keptMentions')}>
@@ -2241,12 +2243,14 @@ export function Composer({
         {/* 시안: 본문 바로 아래·동작줄 위(첨부가 있으면 그 아래). */}
         {belowText && <div className="px-3 pb-1 pt-1">{belowText}</div>}
         {/* 동작줄(입력창 개편 P2): 왼쪽 ＋첨부 · Aa 도구줄 · ☺ · @ │ 오른쪽 글자 수 · 보내기 · ⌄ 예약. */}
-        <div className="flex items-center justify-between px-2 pb-1.5">
-          <div className="flex items-center gap-0.5">
+        {/* 좁아지면(입력창 폭 < 18rem) 단추 여백을 줄이고 「전송」을 화살표 아이콘으로 접는다. 그래도 모자라는 극단 폭에서는
+            오른쪽 묶음이 다음 줄로 내려간다(`flex-wrap` + `ml-auto`) — 어떤 폭에서도 전송이 상자 밖으로 잘리지 않는다. */}
+        <div className="flex flex-wrap items-center justify-between gap-y-1 px-2 pb-1.5 @max-[18rem]/composer:px-1.5">
+          <div className="flex min-w-0 items-center gap-0.5">
             {/* aria-label 은 **input** 에 붙인다. label 에 붙이면 그 요소 자신의 이름이
                 될 뿐 input 과 연결되지 않아 입력이 접근 불가가 된다. */}
             {/* 원형 면: 글자 「+」 하나로는 첨부 입구가 약하다(#1431 designer n3). */}
-            <label className="mr-0.5 flex h-6 w-6 cursor-pointer items-center justify-center rounded-full bg-surface-sunken text-fg-muted hover:bg-surface-hover hover:text-fg">
+            <label className="mr-0.5 @max-[18rem]/composer:mr-0 flex h-6 w-6 cursor-pointer items-center justify-center rounded-full bg-surface-sunken text-fg-muted hover:bg-surface-hover hover:text-fg">
               ＋
               <input
                 ref={fileRef}
@@ -2263,7 +2267,7 @@ export function Composer({
               aria-pressed={toolbarOn}
               data-testid="composer-toolbar-toggle"
               title={t('composer.fmt.toggle')}
-              className={`rounded-row px-2 py-0.5 text-fg-muted hover:bg-surface-sunken ${toolbarOn ? 'bg-surface-hover text-fg' : ''}`}
+              className={`rounded-row px-2 py-0.5 text-fg-muted hover:bg-surface-sunken @max-[18rem]/composer:px-0.5 ${toolbarOn ? 'bg-surface-hover text-fg' : ''}`}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setToolbarOn((on) => { composerToolbarStorage.save(!on); return !on; })}
             >
@@ -2277,7 +2281,7 @@ export function Composer({
                 aria-haspopup="menu"
                 aria-expanded={emojiOpen}
                 data-testid="composer-emoji"
-                className="rounded-row px-2 py-0.5 text-fg-muted hover:bg-surface-sunken"
+                className="rounded-row px-2 py-0.5 text-fg-muted hover:bg-surface-sunken @max-[18rem]/composer:px-0.5"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => { setSendMenu(false); setEmojiOpen((v) => !v); }}
               >
@@ -2310,7 +2314,7 @@ export function Composer({
               type="button"
               aria-label={t('chat.addMention')}
               aria-pressed={picking}
-              className={`rounded-row px-2 py-0.5 text-fg-muted hover:bg-surface-sunken ${
+              className={`rounded-row px-2 py-0.5 text-fg-muted hover:bg-surface-sunken @max-[18rem]/composer:px-0.5 ${
                 picking ? 'bg-surface-hover' : ''
               }`}
               // 누르는 동안 textarea 가 blur 되면 커서 자리가 사라진다.
@@ -2326,7 +2330,7 @@ export function Composer({
               @
             </button>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="ml-auto flex shrink-0 items-center gap-2">
             {/* 남은 글자. **끝에서만 선다**(`BODY_COUNT_FROM`) — 넘긴 뒤에는 넘긴 양을 말한다.
                 `aria-live` 를 안 붙인 이유: 글자마다 바뀌는 값이라 읽어 주면 입력을 덮는다.
                 넘겼다는 사실은 위 `role="alert"` 줄이 전한다. */}
@@ -2345,8 +2349,11 @@ export function Composer({
               <button
                 type="button"
                 aria-label={t('chat.send')}
-                className={`bg-accent py-1 font-medium text-fg-on-strong hover:bg-accent-hover disabled:bg-border disabled:text-fg-subtle ${
-                  channelId ? 'rounded-l-full pl-3 pr-2.5' : 'rounded-full px-3'
+                data-testid="composer-send"
+                className={`flex items-center bg-accent py-1 font-medium text-fg-on-strong hover:bg-accent-hover disabled:bg-border disabled:text-fg-subtle ${
+                  channelId
+                    ? 'rounded-l-full pl-3 pr-2.5 @max-[18rem]/composer:pl-2 @max-[18rem]/composer:pr-1.5'
+                    : 'rounded-full px-3 @max-[18rem]/composer:px-2'
                 }`}
                 // 여기는 blur 를 막지 않는다 — 전송에 성공하면 초안이 비므로 커서를 보존할
                 // 이유가 없고, 실패하면 사용자가 다시 textarea 를 눌러 이어 쓴다. 반면 위
@@ -2359,7 +2366,11 @@ export function Composer({
                 // 애초에 못 누르게 하고 얼마나 넘겼는지 옆에 세우는 것이 고칠 길을 준다.
                 disabled={(!draft.trim() && !pending.length) || tooLong || offline}
               >
-                {t('composer.send.submit')}
+                {/* 좁은 칸에서는 글자를 숨기고 화살표만 — 이름은 위 aria-label 이 그대로 지킨다. */}
+                <span className="@max-[18rem]/composer:hidden">{t('composer.send.submit')}</span>
+                <svg aria-hidden="true" data-testid="composer-send-icon" className="hidden @max-[18rem]/composer:block" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" />
+                </svg>
               </button>
               {/* 예약은 보내기 옆 ⌄ 메뉴다(입력창 개편 결정 5 — 지금까지는 왼쪽 🕐). 채널이 있어야 건다(#222):
                   `channelId` 가 없는 자리(스레드 답장 등 단독 컴포저)에서 그리면 눌러도 아무 일이 없는 죽은 단추가 된다. */}
@@ -2371,7 +2382,7 @@ export function Composer({
                     aria-haspopup="menu"
                     aria-expanded={sendMenu}
                     data-testid="composer-send-options"
-                    className="flex h-full items-center rounded-r-full border-l border-fg-on-strong/30 bg-accent pl-1.5 pr-2.5 text-fg-on-strong hover:bg-accent-hover disabled:border-surface disabled:bg-border disabled:text-fg-subtle"
+                    className="flex h-full items-center rounded-r-full border-l border-fg-on-strong/30 bg-accent pl-1.5 pr-2.5 text-fg-on-strong @max-[18rem]/composer:pl-1 @max-[18rem]/composer:pr-2 hover:bg-accent-hover disabled:border-surface disabled:bg-border disabled:text-fg-subtle"
                     // 빈 입력이면 전송과 같이 흐리다 — 메뉴의 유일한 항목(나중에 보내기)도 본문이 있어야 한다.
                     disabled={!draft.trim() || offline}
                     onMouseDown={(e) => e.preventDefault()}

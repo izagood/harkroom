@@ -54,7 +54,8 @@ export function ComposerToolbar({ onFormat, active }: { onFormat: (kind: FormatK
       aria-label={t('composer.fmt.toolbar')}
       data-testid="composer-toolbar"
       // 좁은 칸(스레드 패널)에서는 묶음째 다음 줄로 넘긴다 — 가로로 밀어 두면 오른쪽 단추가 잘려 보이고, 밀 수 있다는 표시도 없다.
-      className="border-b border-border px-2 py-1"
+      // 입력창이 22rem 보다 좁으면 단추를 28→24px 로 줄여 접히는 줄 수를 줄인다(`@container/composer` 는 Composer 의 바깥 상자).
+      className="border-b border-border px-2 py-1 @max-[22rem]/composer:px-1"
     >
       {/*
         묶음 사이 세로줄은 **각 묶음 왼쪽**에 붙인다(`before:`). 줄을 이은 줄 맨 앞에 홀로 남지 않게(#1491 designer 2), 줄 전체를
@@ -75,7 +76,7 @@ export function ComposerToolbar({ onFormat, active }: { onFormat: (kind: FormatK
                 // 커서가 그 서식 안에 있으면 켜짐(시안 「서식 적용 중」) — 누르면 벗긴다는 뜻이기도 하다.
                 aria-pressed={active?.has(b.kind) ?? false}
                 title={b.keys ? `${name} (${b.keys})` : name}
-                className={`inline-flex h-7 min-w-7 items-center justify-center rounded-row px-1.5 hover:bg-surface-sunken hover:text-fg ${
+                className={`inline-flex h-7 min-w-7 items-center justify-center rounded-row px-1.5 hover:bg-surface-sunken hover:text-fg @max-[22rem]/composer:h-6 @max-[22rem]/composer:min-w-6 @max-[22rem]/composer:px-1 ${
                   active?.has(b.kind) ? 'bg-accent-surface text-accent' : 'text-fg-muted'
                 } ${b.cls ?? ''}`}
                 onMouseDown={(e) => e.preventDefault()}
