@@ -151,19 +151,25 @@ impl Embedder {
 
     /// 질의 하나 — 준비 전·시한 초과·실패면 `None`(낱말만 쓴다).
     pub async fn query(&self, text: &str) -> Option<Vec<f32>> {
+        self.query_result(text).await.ok()
+    }
+
+    /// [`Self::query`] 와 같고, 실패면 그 까닭(지표의 `result` 낱말과 같다)을 준다. 빈 글은 보내지 않고 `BadInput`.
+    pub async fn query_result(&self, text: &str) -> Result<Vec<f32>, EmbedResult> {
         if !self.is_ready() {
             record(EmbedKind::Query, EmbedResult::NotReady, None);
-            return None;
+            return Err(EmbedResult::NotReady);
         }
         let cut: String = text.trim().chars().take(QUERY_CHARS).collect();
         if cut.is_empty() {
-            return None;
+            return Err(EmbedResult::BadInput);
         }
         let sent = format!("{}{cut}", query_prefix(&self.cfg.model));
-        self.embed(EmbedKind::Query, &[sent.as_str()], QUERY_TIMEOUT)
-            .await
-            .ok()?
-            .pop()
+        let out = self
+            .embed(EmbedKind::Query, &[sent.as_str()], QUERY_TIMEOUT)
+            .await;
+        let word = result_word(&out);
+        out.map_err(|_| word)?.pop().ok_or(EmbedResult::BadResponse)
     }
 
     /// 색인용 일괄(최대 [`BATCH_SIZE`] 개) — 자르지 않는다. 결과 순서는 입력 순서다.

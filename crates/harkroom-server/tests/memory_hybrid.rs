@@ -372,3 +372,100 @@ async fn query_embedding_is_counted() {
     assert!(count("http_error") > http, "http_error");
     assert!(count("timeout") > timeout, "timeout");
 }
+
+/// `harkroom_memory_search_*` 한 줄의 지금 값(없으면 0).
+fn metric(prefix: &str) -> f64 {
+    let mut s = String::new();
+    harkroom_server::memory_search_metrics::render(&mut s);
+    s.lines()
+        .find(|l| l.starts_with(prefix))
+        .and_then(|l| l.rsplit(' ').next()?.parse::<f64>().ok())
+        .unwrap_or_else(|| panic!("{prefix}"))
+}
+
+/// 하이브리드 지표 — 뜻으로만 잡힌 hit·유사도 칸·기준값 밑 최고·폴백 원인·처리 시간(on/off)을 센다. 지표는 프로세스에 하나라
+/// 옆 시험의 검색도 세므로 늘어난 것이 「적어도」 맞는지만 본다. 꺼짐 답은 지표와 무관하게 그대로다.
+#[tokio::test]
+async fn hybrid_search_is_measured() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let me = agent(&pool, "hyb-m").await;
+    put(&pool, &me, "mem/deploy-log", "배포 버전 기록", "[0,0,1,0]").await;
+    put(
+        &pool,
+        &me,
+        "mem/release/bump",
+        "서버 판올림 절차",
+        "[1,0,0,0]",
+    )
+    .await;
+    // 질의 [1,0,0,0] 과의 코사인 0.4 — 기준값 0.5 밑으로 버려진다.
+    put(
+        &pool,
+        &me,
+        "mem/near",
+        "반쯤 닮은 메모",
+        "[0.4,0.9165151,0,0]",
+    )
+    .await;
+    let base = fake().await;
+    let on = hybrid(&base, 0.5, true).await;
+    let args = json!({ "query": "배포 버전 올리기", "limit": 5 });
+
+    let only = "harkroom_memory_search_vector_only_hits_bucket{mode=\"search\",le=\"+Inf\"}";
+    let only_sum = "harkroom_memory_search_vector_only_hits_sum{mode=\"search\"}";
+    let sim_10 = "harkroom_memory_search_similarity_bucket{mode=\"search\",le=\"+Inf\"}";
+    let sim_09 = "harkroom_memory_search_similarity_bucket{mode=\"search\",le=\"0.9\"}";
+    let below_45 =
+        "harkroom_memory_search_best_below_min_similarity_bucket{mode=\"search\",le=\"0.45\"}";
+    let on_n = "harkroom_memory_search_duration_seconds_count{mode=\"search\",hybrid=\"on\"}";
+    let off_n = "harkroom_memory_search_duration_seconds_count{mode=\"search\",hybrid=\"off\"}";
+    let snap = |ps: &[&str]| ps.iter().map(|p| metric(p)).collect::<Vec<_>>();
+    let ps = [only, only_sum, sim_10, sim_09, below_45, on_n, off_n];
+    let before = snap(&ps);
+
+    let off = search(&pool, &me, args.clone(), None).await;
+    assert!(!off.contains("similarity"));
+    let got = search(&pool, &me, args.clone(), Some(&on)).await;
+    assert!(
+        hits(&got)
+            .iter()
+            .any(|h| h["slug"] == "mem/release/bump" && h["similarity"] == 1.0),
+        "{got}"
+    );
+    let after = snap(&ps);
+    let d: Vec<f64> = after.iter().zip(&before).map(|(a, b)| a - b).collect();
+    assert!(d[0] >= 1.0, "응답 하나 이상");
+    assert!(d[1] >= 1.0, "뜻으로만 잡힌 판올림 기억");
+    assert!(d[2] - d[3] >= 1.0, "유사도 1.0 은 0.9 칸 위");
+    assert!(d[4] >= 1.0, "버린 최고 0.4(0.45 칸)");
+    assert!(d[5] >= 1.0 && d[6] >= 1.0, "on·off 처리 시간");
+
+    // 폴백 원인 — 임베딩 500 은 embed_error, 지연은 embed_timeout, 준비 전은 embed_not_ready.
+    let fb = |r: &str| {
+        format!("harkroom_memory_search_fallbacks_total{{mode=\"search\",reason=\"{r}\"}}")
+    };
+    let (e0, t0, n0) = (
+        metric(&fb("embed_error")),
+        metric(&fb("embed_timeout")),
+        metric(&fb("embed_not_ready")),
+    );
+    search(&pool, &me, json!({ "query": "배포 BOOM" }), Some(&on)).await;
+    search(&pool, &me, json!({ "query": "배포 SLOW" }), Some(&on)).await;
+    let cold = hybrid(&base, 0.5, false).await;
+    search(&pool, &me, args.clone(), Some(&cold)).await;
+    assert!(metric(&fb("embed_error")) > e0, "embed_error");
+    assert!(metric(&fb("embed_timeout")) > t0, "embed_timeout");
+    assert!(metric(&fb("embed_not_ready")) > n0, "embed_not_ready");
+
+    // recall 도 mode=recall 로 센다.
+    let r = "harkroom_memory_search_vector_only_hits_sum{mode=\"recall\"}";
+    let r0 = metric(r);
+    let mut recall = args.clone();
+    recall["recall"] = json!(true);
+    search(&pool, &me, recall, Some(&on)).await;
+    assert!(metric(r) > r0, "recall 뜻으로만");
+}

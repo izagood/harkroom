@@ -6,8 +6,12 @@
 //! - 유사도(코사인, 벡터가 길이 1 이라 `1 - <=>`)가 [`MIN_SIM_ENV`] 기준값 밑인 조각은 버린다 — 엉뚱한 기억이 섞이지 않게.
 //! - 섞는 법은 RRF(순위 역수 합, k=[`RRF_K`]): 낱말 점수와 코사인은 눈금이 달라 더할 수 없으니 **순위만** 쓴다. 두 목록 모두에
 //!   든 기억이 위로 오고, 한쪽에만 있어도 그 목록 1등이면 올라온다. 벡터가 비면 순서가 낱말 순서와 같다.
+//! - 낱말 답으로 돌아갈 때마다(임베딩 실패·벡터 조회 DB 오류) `harkroom_memory_search_fallbacks_total` 을 세고 `warn` 한 줄을
+//!   남긴다([`crate::memory_search_metrics`]). 기준값 밑으로 버린 것 중 최고 유사도도 돌려준다(지표로만 쓴다).
 //! - 질의 글·벡터·slug 는 로그에 남기지 않는다.
 use crate::embed::Embedder;
+use crate::embed_metrics::EmbedResult;
+use crate::memory_search_metrics::{self as msm, Fallback, Mode};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -66,25 +70,65 @@ pub struct Scope {
     pub include_archived: bool,
 }
 
+/// 기준값은 SQL 이 아니라 [`split_threshold`] 가 건다 — 유사도 내림차순 상위 [`POOL`] 개에서 기준값 이상만 남기는 것은
+/// 「기준값 이상 중 상위 POOL 개」와 같은 집합·순서이고, 그 밑으로 버린 최고 유사도를 함께 얻는다.
 const VECTOR_SQL: &str = "select c.slug, max(1 - (c.embedding <=> $2::vector))::float8 as sim \
      from agent_memory_chunk c join agent_memory m on m.account_id = c.account_id and m.slug = c.slug \
      where c.account_id = $1::uuid and c.model = $3 and c.dim = $4 \
        and m.slug <> 'core' and m.flagged_at is null and ($5 or m.archived_at is null) \
        and (not $6 or m.kind <> 'journal') \
-     group by c.slug having max(1 - (c.embedding <=> $2::vector)) >= $7 \
-     order by sim desc, c.slug limit $8";
+     group by c.slug \
+     order by sim desc, c.slug limit $7";
+
+/// 벡터 단계 하나의 결과.
+#[derive(Debug, Default)]
+pub struct VectorOutcome {
+    /// 기준값 이상 `(slug, 유사도)` — 유사도 내림차순.
+    pub hits: Vec<(String, f64)>,
+    /// 후보 안에서 기준값 밑이라 버린 것 중 최고 유사도.
+    pub best_below: Option<f64>,
+}
+
+/// 유사도 내림차순 행을 기준값 이상(hit)과 그 밑의 최고값으로 가른다.
+pub fn split_threshold(rows: Vec<(String, f64)>, min_sim: f64) -> VectorOutcome {
+    let mut out = VectorOutcome::default();
+    for (slug, sim) in rows {
+        if sim >= min_sim {
+            out.hits.push((slug, sim));
+        } else if out.best_below.is_none_or(|b| sim > b) {
+            out.best_below = Some(sim);
+        }
+    }
+    out
+}
+
+fn embed_fallback(r: EmbedResult) -> Fallback {
+    match r {
+        EmbedResult::Timeout => Fallback::EmbedTimeout,
+        EmbedResult::NotReady => Fallback::EmbedNotReady,
+        _ => Fallback::EmbedError,
+    }
+}
 
 impl Hybrid {
-    /// 뜻이 가까운 기억 `(slug, 유사도)` — 유사도 내림차순. 임베딩·DB 어느 쪽이든 실패하면 빈 목록(낱말만 쓴다).
+    /// 뜻이 가까운 기억 `(slug, 유사도)` — 유사도 내림차순. 임베딩·DB 어느 쪽이든 실패하면 빈 목록(낱말만 쓴다) —
+    /// 그때 폴백 계수기를 세고 `warn` 한 줄을 남긴다.
     pub async fn vector_hits(
         &self,
         read: &PgPool,
         account_id: &str,
         text: &str,
         scope: Scope,
-    ) -> Vec<(String, f64)> {
-        let Some(v) = self.embedder.query(text).await else {
-            return vec![];
+    ) -> VectorOutcome {
+        let mode = Mode::of(scope.recall);
+        let v = match self.embedder.query_result(text).await {
+            Ok(v) => v,
+            // 빈 글은 보내지 않은 것이라 폴백으로 세지 않는다(낱말 쪽도 빈 질의는 일찍 끝난다).
+            Err(EmbedResult::BadInput) => return VectorOutcome::default(),
+            Err(r) => {
+                msm::fallback(mode, embed_fallback(r));
+                return VectorOutcome::default();
+            }
         };
         let cfg = self.embedder.config();
         #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
@@ -95,22 +139,14 @@ impl Hybrid {
             .bind(cfg.dim as i32)
             .bind(scope.include_archived)
             .bind(scope.recall)
-            .bind(self.min_sim)
             .bind(POOL as i64)
             .fetch_all(read)
             .await;
         match rows {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!(
-                    "memory.search: vector lookup failed — word only ({})",
-                    if e.as_database_error().is_some() {
-                        "db"
-                    } else {
-                        "io"
-                    }
-                );
-                vec![]
+            Ok(r) => split_threshold(r, self.min_sim),
+            Err(_) => {
+                msm::fallback(mode, Fallback::VectorDb);
+                VectorOutcome::default()
             }
         }
     }
@@ -182,6 +218,38 @@ mod tests {
         // b 는 두 목록 모두 2등 → 1/62+1/62 > a(1/61) · d(1/61)
         let got = fuse(&v(&["a", "b", "c"]), &v(&["d", "b"]));
         assert_eq!(got, v(&["b", "a", "d", "c"]));
+    }
+
+    #[test]
+    fn threshold_keeps_order_and_reports_best_dropped() {
+        let rows = vec![
+            ("a".to_owned(), 0.9),
+            ("b".to_owned(), 0.5),
+            ("c".to_owned(), 0.47),
+            ("d".to_owned(), 0.2),
+        ];
+        let got = split_threshold(rows, 0.5);
+        assert_eq!(got.hits, [("a".to_owned(), 0.9), ("b".to_owned(), 0.5)]);
+        assert_eq!(got.best_below, Some(0.47));
+        let none = split_threshold(vec![("a".to_owned(), 0.6)], 0.5);
+        assert_eq!(none.best_below, None);
+        assert!(split_threshold(vec![], 0.5).hits.is_empty());
+    }
+
+    #[test]
+    fn embed_reasons_map_to_fallback_labels() {
+        assert_eq!(embed_fallback(EmbedResult::Timeout), Fallback::EmbedTimeout);
+        assert_eq!(
+            embed_fallback(EmbedResult::NotReady),
+            Fallback::EmbedNotReady
+        );
+        for r in [
+            EmbedResult::Transport,
+            EmbedResult::HttpError,
+            EmbedResult::BadResponse,
+        ] {
+            assert_eq!(embed_fallback(r), Fallback::EmbedError);
+        }
     }
 
     #[test]
