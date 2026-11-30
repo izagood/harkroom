@@ -6209,7 +6209,7 @@ async fn enable_device_allow(pool: &sqlx::PgPool) {
     }
 }
 
-/// G1 원장 위임장 그림자. `HARKROOM_LEDGER_MANDATE` 가 `shadow`·`on` 이 아니거나 권한이 모자라면 켜지 않는다 — 머지 판정은 그대로 돈다.
+/// G1 원장 위임장 그림자(`shadow`·`on`)와 실제 판정 갈래(`on` 만). `HARKROOM_LEDGER_MANDATE` 가 둘 다 아니거나 권한이 모자라면 켜지 않는다 — 머지 판정은 그대로 돈다.
 async fn enable_ledger_mandate(pool: &sqlx::PgPool) {
     use harkroom_server::core::{ledger_mandate, mandate_line_match};
     if ledger_mandate::switch_from_env() == ledger_mandate::Switch::Off {
@@ -6221,6 +6221,10 @@ async fn enable_ledger_mandate(pool: &sqlx::PgPool) {
         Ok(m) if m.is_empty() => {
             eprintln!("front: ledger mandate shadow on");
             ledger_mandate::enable(pool.clone());
+            if ledger_mandate::switch_from_env() == ledger_mandate::Switch::On {
+                eprintln!("front: ledger mandate judge on");
+                ledger_mandate::enable_judge();
+            }
         }
         Ok(m) => eprintln!("front: ledger mandate shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
