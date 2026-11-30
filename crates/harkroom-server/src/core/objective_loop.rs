@@ -11,6 +11,9 @@
 //!   선언이 없는 턴(옛 러너·다른 구현으로 넘어간 턴)은 「끝나지 않음」이다.
 //! - 러너 표지(`caps: ["objective"]`, 임대 발급 요청): 끝 선언을 아는 러너의 턴만 다시 부른다. 표지는 러너가 스스로 올리는 값이라
 //!   **루프에서 빼는 데만** 쓴다 — 권한 판정에는 닿지 않는다. 표지가 없는 턴은 다시 부르지도, 보통 글로 닫지도 않는다.
+//! - 대리 실패 건너뜀(FX1a, [`covers`]): 루프가 `on` 이고 그 임대의 러너가 표지를 올렸으면 임대 답에 건너뜀 알림
+//!   (`delegation_recall::LEASE_FIELD`)을 싣는다 — 러너가 「글은 냈는데 보고가 없는」 위임 턴을 대리 실패로 닫지 않아야 그 턴 끝이
+//!   여기까지 온다(실패 글이 있으면 판정이 매듭으로 읽는다). 알림은 러너 자신의 실패 줄을 빼는 데만 쓰인다 — 권한에는 닿지 않는다.
 //! - 다시 부르기: 작업 행 잠금 아래 회차 칸([`next_round`])을 올리고, 간격([`delay_sec`]) 뒤로 **예약 깨움 한 줄**(대기 줄 +
 //!   `agent_wake` 행)을 담당 이름으로 세운다. 전달은 기존 예약 루프가 한다. 그 줄에는 원인 사슬이 없다 — 다시 부른 턴은 사람의
 //!   권한(머지 등)을 물려받지 않는다. 에이전트가 건 `turn.wake` 가 있으면 그것이 먼저다(걸린 예약 = 기다림).
@@ -146,6 +149,12 @@ pub fn parse_caps(v: &Value) -> Vec<&'static str> {
         .filter(|a| a.len() <= 16)
         .is_some_and(|a| a.iter().any(|c| c.as_str() == Some(CAP_OBJECTIVE)));
     if has { vec![CAP_OBJECTIVE] } else { Vec::new() }
+}
+
+/// 이 임대의 턴 끝을 루프가 맡는가(순수, FX1a) — 루프가 실제로 다시 부르고(`on`) 그 임대의 러너가 끝 선언을 안다고 올렸을 때만.
+/// 참이면 임대 답에 「대리 실패 건너뜀」 알림을 싣는다. `shadow`·`off` 이거나 표지가 없으면 거짓 — 러너의 대리 실패가 그대로 나간다.
+pub fn covers(sw: Switch, caps: &[&str]) -> bool {
+    sw == Switch::On && caps.contains(&CAP_OBJECTIVE)
 }
 
 /// 판정 → 뿌리 작업을 닫을 것인가(순수). 루프가 켜져(`on`) 있지 않으면 지금 규칙 그대로([`would_close`]).
@@ -1185,6 +1194,20 @@ mod tests {
         ] {
             assert!(parse_caps(&bad).is_empty(), "{bad}");
         }
+    }
+
+    /// FX1a — 건너뜀 알림은 루프가 실제로 다시 부르고 그 임대의 러너가 표지를 올렸을 때만.
+    #[test]
+    fn covers_only_when_on_and_the_runner_knows_objectives() {
+        let caps = parse_caps(&json!({ "caps": ["objective"] }));
+        assert!(covers(Switch::On, &caps));
+        for sw in [Switch::Off, Switch::Shadow] {
+            assert!(!covers(sw, &caps), "{sw:?}");
+        }
+        assert!(!covers(Switch::On, &[]));
+        assert!(!covers(Switch::On, &parse_caps(&json!({ "caps": ["x"] }))));
+        // 이 시험 프로세스는 루프를 켜지 않는다 — 알림은 실리지 않는다.
+        assert!(!covers(switch(), &caps));
     }
 
     #[test]

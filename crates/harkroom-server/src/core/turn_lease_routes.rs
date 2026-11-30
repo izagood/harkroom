@@ -226,7 +226,10 @@ pub async fn issue(
                 "threadRootId": i.thread_root_id, "expiresAt": i.expires_at,
             });
             // DC — 다시 부르기가 켜져 있으면 알린다(러너가 담당 쪽 대리 실패를 건너뛴다). 꺼져 있으면 칸을 싣지 않는다(답 모양 그대로).
-            if super::delegation_recall::recalling() {
+            // FX1a — 목적 루프가 이 임대의 턴 끝을 맡을 때도 같은 알림을 싣는다(루프 `on` + 이 임대의 러너 표지). 다시 부르기 스위치와는 따로다.
+            if super::delegation_recall::recalling()
+                || super::objective_loop::covers(super::objective_loop::switch(), &caps)
+            {
                 lease[super::delegation_recall::LEASE_FIELD] = json!(true);
             }
             no_store(ok_json(&json!({ "lease": lease })))
