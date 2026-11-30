@@ -194,50 +194,27 @@ pub async fn search_with(
     #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
     let limit = a.limit as usize;
     let hits: Vec<(PlainHit, Option<f64>)> = if vector.is_empty() {
-        word.into_iter().take(limit).map(|h| (h, None)).collect()
+        fuse_plain(word, &[], None, limit)
     } else {
-        let sims: HashMap<String, f64> = vector.iter().cloned().collect();
         let order = fuse(
             &word.iter().map(|h| h.slug.clone()).collect::<Vec<_>>(),
             &vector.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>(),
         );
-        let order: Vec<String> = order.into_iter().take(limit).collect();
-        let mut by_slug: HashMap<String, PlainHit> =
-            word.into_iter().map(|h| (h.slug.clone(), h)).collect();
         let missing: Vec<String> = order
             .iter()
-            .filter(|s| !by_slug.contains_key(*s))
+            .take(limit)
+            .filter(|s| !word.iter().any(|h| &h.slug == *s))
             .cloned()
             .collect();
-        if !missing.is_empty() {
-            let rows = sqlx::query(
-                "select slug, description, kind, value from agent_memory \
-                 where account_id = $1::uuid and slug = any($2::text[])",
-            )
-            .bind(&me.id)
-            .bind(&missing)
-            .fetch_all(read)
-            .await
-            .ok()?;
-            for r in rows {
-                let slug: String = r.try_get("slug").ok()?;
-                let value: String = r.try_get("value").ok()?;
-                by_slug.insert(
-                    slug.clone(),
-                    PlainHit {
-                        slug,
-                        description: r.try_get("description").ok()?,
-                        kind: r.try_get("kind").ok()?,
-                        value: a.include_value.then_some(value),
-                        score: 0,
-                    },
-                );
-            }
-        }
-        order
-            .iter()
-            .filter_map(|s| by_slug.remove(s).map(|h| (h, sims.get(s).copied())))
-            .collect()
+        // 벡터로만 잡힌 것을 다시 읽다 DB 오류가 나면 낱말 답으로 돌아간다(검색 전체를 실패시키지 않는다).
+        let extra = if missing.is_empty() {
+            Some(Vec::new())
+        } else {
+            extra_rows(read, &me.id, &missing, a.include_archived, a.include_value)
+                .await
+                .ok()
+        };
+        fuse_plain(word, &vector, extra.map(|e| (order, e)), limit)
     };
     let out: Vec<String> = hits
         .iter()
@@ -259,12 +236,74 @@ pub async fn search_with(
     Some(text_result(&format!("{{\"hits\":[{}]}}", out.join(","))))
 }
 
-struct PlainHit {
-    slug: String,
-    description: Option<String>,
-    kind: String,
-    value: Option<String>,
-    score: i32,
+/// 보통 검색의 hit 한 줄.
+pub struct PlainHit {
+    pub slug: String,
+    pub description: Option<String>,
+    pub kind: String,
+    pub value: Option<String>,
+    pub score: i32,
+}
+
+/// 벡터로만 잡힌 slug 의 행을 다시 읽는다. 낱말 쪽과 같은 범위(`core`·숨긴 기억 제외, 보관은 `include_archived` 일 때만)로
+/// 거른다 — 벡터 조회와 이 조회 사이에 숨김·보관 처리된 기억이 실리지 않게.
+pub async fn extra_rows(
+    read: &PgPool,
+    account_id: &str,
+    slugs: &[String],
+    include_archived: bool,
+    include_value: bool,
+) -> Result<Vec<PlainHit>, sqlx::Error> {
+    let rows = sqlx::query(
+        "select slug, description, kind, value from agent_memory \
+         where account_id = $1::uuid and slug = any($2::text[]) \
+           and slug <> 'core' and flagged_at is null and ($3 or archived_at is null)",
+    )
+    .bind(account_id)
+    .bind(slugs)
+    .bind(include_archived)
+    .fetch_all(read)
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let value: String = r.try_get("value")?;
+        out.push(PlainHit {
+            slug: r.try_get("slug")?,
+            description: r.try_get("description")?,
+            kind: r.try_get("kind")?,
+            value: include_value.then_some(value),
+            score: 0,
+        });
+    }
+    Ok(out)
+}
+
+/// 낱말 hit 과 벡터 hit 을 섞는다. `fused` 가 `None`(벡터가 비었거나 다시 읽기가 실패)이면 낱말 답 그대로다 —
+/// 꺼짐일 때와 글자까지 같다. `Some((순서, 벡터로만 잡힌 행))` 이면 그 순서대로, 행이 없는 slug 는 건너뛴다.
+fn fuse_plain(
+    word: Vec<PlainHit>,
+    vector: &[(String, f64)],
+    fused: Option<(Vec<String>, Vec<PlainHit>)>,
+    limit: usize,
+) -> Vec<(PlainHit, Option<f64>)> {
+    let Some((order, extra)) = fused else {
+        return word.into_iter().take(limit).map(|h| (h, None)).collect();
+    };
+    let sims: HashMap<&str, f64> = vector.iter().map(|(s, v)| (s.as_str(), *v)).collect();
+    let mut by_slug: HashMap<String, PlainHit> = word
+        .into_iter()
+        .chain(extra)
+        .map(|h| (h.slug.clone(), h))
+        .collect();
+    order
+        .iter()
+        .take(limit)
+        .filter_map(|s| {
+            by_slug
+                .remove(s)
+                .map(|h| (h, sims.get(s.as_str()).copied()))
+        })
+        .collect()
 }
 
 /// `,"similarity":0.xxx`(소수 셋째 자리) — 벡터로 잡힌 것에만.
@@ -526,5 +565,57 @@ mod tests {
         let v = json!({ "query": "x", "focus": "", "unknown": 1 });
         let a = parse(&v).unwrap();
         assert_eq!((a.limit, a.focus, a.recall), (5, Some(""), false));
+    }
+
+    fn hit(slug: &str, score: i32) -> PlainHit {
+        PlainHit {
+            slug: slug.to_owned(),
+            description: None,
+            kind: "topic".to_owned(),
+            value: None,
+            score,
+        }
+    }
+
+    fn names(v: &[(PlainHit, Option<f64>)]) -> Vec<(&str, i32, Option<f64>)> {
+        v.iter()
+            .map(|(h, s)| (h.slug.as_str(), h.score, *s))
+            .collect()
+    }
+
+    /// 벡터로만 잡힌 행을 다시 읽다 실패하면(`None`) 낱말 답 그대로 — 벡터 순서·similarity 가 섞이지 않는다.
+    #[test]
+    fn failed_reread_falls_back_to_word_answer() {
+        let vector = vec![("mem/v".to_owned(), 0.9), ("mem/w".to_owned(), 0.6)];
+        let got = fuse_plain(vec![hit("mem/w", 3), hit("mem/x", 1)], &vector, None, 5);
+        assert_eq!(names(&got), [("mem/w", 3, None), ("mem/x", 1, None)]);
+        let got = fuse_plain(vec![hit("mem/w", 3), hit("mem/x", 1)], &vector, None, 1);
+        assert_eq!(names(&got), [("mem/w", 3, None)]);
+    }
+
+    /// 다시 읽기가 되면 섞은 순서대로, 다시 읽어도 없는 slug(그 사이 숨김·보관됨)는 빠진다.
+    #[test]
+    fn reread_rows_follow_fused_order() {
+        let vector = vec![("mem/v".to_owned(), 0.9), ("mem/w".to_owned(), 0.6)];
+        let order = vec![
+            "mem/w".to_owned(),
+            "mem/v".to_owned(),
+            "mem/gone".to_owned(),
+            "mem/x".to_owned(),
+        ];
+        let got = fuse_plain(
+            vec![hit("mem/w", 3), hit("mem/x", 1)],
+            &vector,
+            Some((order, vec![hit("mem/v", 0)])),
+            5,
+        );
+        assert_eq!(
+            names(&got),
+            [
+                ("mem/w", 3, Some(0.6)),
+                ("mem/v", 0, Some(0.9)),
+                ("mem/x", 1, None)
+            ]
+        );
     }
 }

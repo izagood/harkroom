@@ -19,12 +19,12 @@ pub const URL_ENV: &str = "HARKROOM_EMBED_URL";
 pub const MODEL_ENV: &str = "HARKROOM_EMBED_MODEL";
 pub const DIM_ENV: &str = "HARKROOM_EMBED_DIM";
 
-/// snowflake-arctic-embed-m-v2.0 int8(Apache-2.0). bge-m3 보다 작아 저전력 4코어에서도 질의 시한 안에 든다.
+/// snowflake-arctic-embed-m-v2.0 int8(Apache-2.0). bge-m3 보다 작아 저전력 CPU 에서도 질의 시한 안에 든다.
 pub const DEFAULT_MODEL: &str = "arctic-m-v2";
 pub const DEFAULT_DIM: usize = 768;
 /// 질의는 앞 500자만 보낸다 — 길수록 느려 시한을 넘긴다.
 pub const QUERY_CHARS: usize = 500;
-/// 저전력 4코어(N100)에서 500자 질의 p95 가 2스레드 약 390ms, 경쟁이 심할 때 약 680ms 였다 — 그 위에 여유를 둔다.
+/// 저전력 CPU 에서 500자 질의 p95 가 2스레드 약 390ms, 경쟁이 심할 때 약 680ms 였다 — 그 위에 여유를 둔다.
 pub const QUERY_TIMEOUT: Duration = Duration::from_millis(800);
 /// 일괄 색인 한 요청의 개수와 시한.
 pub const BATCH_SIZE: usize = 16;

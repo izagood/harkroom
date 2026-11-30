@@ -14,7 +14,7 @@ from tokenizers import Tokenizer
 
 MODEL_DIR = os.environ.get("EMBED_MODEL_DIR", "/model")
 MODEL_NAME = os.environ.get("EMBED_MODEL", "arctic-m-v2")
-# 2 가 기본이다 — 저전력 4코어(N100)에서 서버·DB 와 코어를 나눠 쓸 때 2스레드 p95 가 4스레드보다 낮았다.
+# 2 가 기본이다 — 코어가 적은 저전력 CPU 에서 다른 프로세스와 코어를 나눠 쓸 때 2스레드 p95 가 4스레드보다 낮았다.
 THREADS = int(os.environ.get("EMBED_THREADS", "2"))
 MAX_TOKENS = int(os.environ.get("EMBED_MAX_TOKENS", "512"))
 HOST = os.environ.get("EMBED_HOST", "0.0.0.0")
