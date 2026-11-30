@@ -28,6 +28,7 @@ fn run_case(input: &Value) -> TurnPrompt {
             text: opt_str(wr, "text").unwrap().to_owned(),
         }),
         already_reported: opt_str(w, "alreadyReported").map(str::to_owned),
+        ui_action: None,
     });
     let arr = |k: &str| input.get(k).and_then(Value::as_array).map(Vec::as_slice);
     let i = TurnPromptInput {

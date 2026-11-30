@@ -31,6 +31,7 @@ pub fn turn_wake_of(target: &MentionTarget, already_reported: Option<String>) ->
             watch: w.watch,
             written: None,
             already_reported,
+            ui_action: None,
         }),
         TargetWake::AskAnswered(a) => Some(TurnWake {
             reason: a.reason.clone(),
@@ -42,6 +43,11 @@ pub fn turn_wake_of(target: &MentionTarget, already_reported: Option<String>) ->
         }),
         TargetWake::AskClosed(note) => Some(TurnWake {
             reason: (*note).to_string(),
+            ..TurnWake::default()
+        }),
+        TargetWake::UiAction(u) => Some(TurnWake {
+            reason: crate::prompt_turn::UI_ACTION_REASON.to_string(),
+            ui_action: Some(u.clone()),
             ..TurnWake::default()
         }),
     }
