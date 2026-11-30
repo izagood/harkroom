@@ -322,6 +322,8 @@ class MessageRow {
     this.planProgress,
     this.planProgressKnown = false,
     this.ui,
+    this.uiOrigin,
+    this.cardUi,
   });
 
   final String id;
@@ -348,6 +350,14 @@ class MessageRow {
   /// 메시지 `ui` — A2UI v1.0 그림(harkroom 카탈로그 v1). 없으면 `null`. **해석하지 않고 들고만 있는다** —
   /// 그리기 직전에 `lib/a2ui/a2ui_check.dart` 가 다시 본다.
   final List<Object?>? ui;
+
+  /// 서버가 읽을 때 찍는 출처 도장(Q1, R5 카드 통합 B): `agent`·`server_choice`·`server_grant`. 옛 서버·모르는 값은 null.
+  /// 화면은 이 값을 **누름 길 표의 출처**로만 쓴다 — 트리 안의 값으로 정하지 않는다.
+  final String? uiOrigin;
+
+  /// 서버가 meta 에서 만든 카드 그림(server_choice·server_grant 만). 저장되지 않고 `ui` 와 섞이지 않는다(B5③).
+  /// 그리기 직전에 tier = [uiOrigin] 으로 다시 본다. 없거나 틀리면 옛 카드다(B6).
+  final List<Object?>? cardUi;
 
   /// **스레드 루트에만 있다.** 답글이면 `null` — "답글이 0개"가 아니라 "이 질문의 대상이
   /// 아니다"다. 둘을 0 으로 뭉치면 모든 답글이 스레드 진입점을 갖게 된다.
@@ -400,6 +410,8 @@ class MessageRow {
         planProgress: planProgress,
         planProgressKnown: planProgressKnown,
         ui: ui,
+        uiOrigin: uiOrigin,
+        cardUi: cardUi,
       );
 
   /// 스레드 상태를 바꾼 사본(`thread.status` 이벤트).
@@ -424,6 +436,8 @@ class MessageRow {
         planProgress: planProgress,
         planProgressKnown: planProgressKnown,
         ui: ui,
+        uiOrigin: uiOrigin,
+        cardUi: cardUi,
       );
 
   /// 계획판 진행률을 갈아 끼운 사본(`thread.plan.changed`·앞 값 지키기).
@@ -448,6 +462,8 @@ class MessageRow {
         planProgress: next,
         planProgressKnown: known,
         ui: ui,
+        uiOrigin: uiOrigin,
+        cardUi: cardUi,
       );
 
   bool get isThreadRoot => threadRootId == null;
@@ -499,6 +515,8 @@ class MessageRow {
       planProgress: planProgress,
       planProgressKnown: planProgressKnown,
       ui: ui,
+        uiOrigin: uiOrigin,
+        cardUi: cardUi,
     );
   }
 
@@ -538,6 +556,8 @@ class MessageRow {
         planProgress: PlanProgressMark.fromJson(j['planProgress']),
         planProgressKnown: j.containsKey('planProgress'),
         ui: j['ui'] is List ? List<Object?>.unmodifiable(j['ui']! as List) : null,
+        uiOrigin: const ['agent', 'server_choice', 'server_grant'].contains(j['uiOrigin']) ? j['uiOrigin']! as String : null,
+        cardUi: j['cardUi'] is List ? List<Object?>.unmodifiable(j['cardUi']! as List) : null,
       );
 }
 

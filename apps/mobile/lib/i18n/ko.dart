@@ -1729,4 +1729,67 @@ class StringsKo implements Strings {
         'cause_not_human': '이 권한은 사람이 시킨 턴에서만 쓸 수 있다',
         'operator_update_required': '앱을 새 판으로 올려야 이 연결(토큰 교환)을 쓴다',
       };
+
+  @override
+  String get cardGradeAgent => '① 에이전트 버튼';
+
+  @override
+  String get cardGradeChoice => '② 선택';
+
+  @override
+  String get cardGradeGrant => '③ 서버 승인';
+
+  @override
+  String get cardSealHeader => '🔒 서버 승인 · 하크룸이 확인한 요청';
+
+  @override
+  String cardCaptionAgent(String agent) => '누르면 $agent에게 알림 · 권한은 열리지 않음';
+
+  @override
+  String get cardCaptionChoice => '고르면 답이 간다 · 권한은 열리지 않음';
+
+  @override
+  String cardCaptionGrant(String owner) => '권한을 연다 · 소유자 $owner만';
+
+  @override
+  String get cardGrantApprove => '승인';
+
+  @override
+  String get cardGrantDecline => '거절';
+
+  @override
+  String get cardGrantReapprove => '다시 승인';
+
+  @override
+  String get cardGrantSevenDays => '7일 허락';
+
+  @override
+  String get cardGrantApproveOnce => '이번 한 번 머지';
+
+  @override
+  String get cardAccountPick => '계정 고르기';
+
+  @override
+  String get cardAccountNone => '보고된 계정 없음';
+
+  @override
+  String get cardTextSend => '보내기';
+
+  @override
+  String get cardPressFailed => '보내지 못했다. 다시 누른다.';
+
+  @override
+  String cardBundleRow(int n) => '질문 $n';
+
+  @override
+  String cardScopeField(String field) => switch (field) {
+        'repo' => '저장소',
+        'pr' => 'PR',
+        'head' => 'head',
+        'rule' => '규칙',
+        'account' => '계정',
+        'channel' => '채널',
+        'expires' => '기한',
+        _ => field,
+      };
 }

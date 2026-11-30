@@ -642,6 +642,47 @@ class ApiClient {
     return MessageRow.fromJson(_obj(res));
   }
 
+  // ── 카드 그림 누름(R5 카드 통합 B, Q3) ──────────────────────────────────────
+
+  /// 에이전트 그림(`ui`)의 Button·ChoicePicker 누름(P5) — `POST /messages/{id}/ui-action`. 서버는 라벨·값을 **저장된 `ui`** 에서
+  /// 다시 꺼낸다. 보내는 것은 컴포넌트 id·고른 값·세대(`uiRev` = 글의 `editedAt` 밀리초, 안 고쳤으면 0)뿐이다.
+  Future<void> uiAction(String messageId, {required String componentId, String? value, required int uiRev}) =>
+      _send('POST', '/messages/$messageId/ui-action', body: {
+        'componentId': componentId,
+        'value': ?value,
+        'uiRev': uiRev,
+      });
+
+  /// 머지 거절 카드의 [7일](데스크톱 `grantFromMergeDenial` 과 같은 길). 본문은 보내지 않는다 — scope·기한은 서버가 정한다.
+  Future<Map<String, Object?>> grantFromMergeDenial(String agentId, String denialId) async =>
+      _obj(await _send('POST', '/agents/$agentId/merge-denials/$denialId/grant'));
+
+  /// 권한 요청 카드의 [이번 한 번 머지](데스크톱 `approvePermissionOnce` 와 같은 길·본문). 저장소·PR·head 는 서버가 다시 잰다.
+  Future<Map<String, Object?>> approvePermissionOnce(
+    String agentId,
+    String requestId, {
+    String? ghUser,
+    required bool relaxChecks,
+    required int number,
+    required String headSha,
+    List<String>? failedChecks,
+  }) async =>
+      _obj(await _send('POST', '/agents/$agentId/permission-requests/$requestId/approve-once', body: {
+        if (ghUser != null && ghUser.isNotEmpty) 'ghUser': ghUser,
+        'relaxChecks': relaxChecks,
+        'number': number,
+        'headSha': headSha,
+        'failedChecks': ?failedChecks,
+      }));
+
+  /// 에이전트의 머지 계정 보고(데스크톱 `getMergeAccounts`). AccountSelect 를 **누를 때만** 부른다(B3).
+  Future<List<String>> mergeAccounts(String agentId) async {
+    final r = _obj(await _send('GET', '/agents/${Uri.encodeComponent(agentId)}/merge-accounts'));
+    final report = r['report'];
+    final logins = report is Map ? report['logins'] : null;
+    return logins is List ? logins.whereType<String>().toList(growable: false) : const [];
+  }
+
   /// 「남은 n개 추천대로」 — 묶음 행과 줄마다의 결과(답함·뺌과 그 까닭). 되돌릴 수 없는 줄은 서버가 뺀다.
   Future<(MessageRow, List<BundleAcceptResult>)> acceptRecommendedBundle(String channelId, String bundleId) async {
     final res = _obj(await _send(
