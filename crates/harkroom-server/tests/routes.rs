@@ -46,6 +46,7 @@ async fn front(table: &'static [Moved], ts: &str) -> String {
         write: None,
         trust: Default::default(),
         cors: std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+        metrics_token: Default::default(),
     };
     let app = routes::router(state, table, &TsOverrides::parse(Some(ts)));
     format!("http://{}", serve(app).await)

@@ -4,6 +4,7 @@
 //! `HARKROOM_RUST_MIGRATE`(`1` 이면 기동 때 마이그레이션을 Rust 가 돌림, `only` 면 돌리고 서버로 뜨지 않고 끝남(성공 0·실패 1,
 //! 마이그레이션 Job 용 — 이때 `DATABASE_URL` 은 없어도 된다), **기본 꺼짐** — S5.4 M1, `migrate.rs`) ·
 //! `DATABASE_MIGRATE_URL`(그때 쓰는 DDL 역할 — 스위치를 켰는데 없으면 기동하지 않는다).
+//! `HARKROOM_METRICS_TOKEN`(`/metrics` 하나에만 통하는 스크레이프용 Bearer 토큰 — 비면 꺼짐, 계정 토큰은 그대로 통한다, `auth.rs`).
 //! `CLAIM_TOKEN_HASH`(호스팅 워크스페이스의 클레임 토큰 sha256 hex — 기동 때 `claim_token` 에 심는다, 틀린 형식이면 기동하지 않는다,
 //! `claim_seed.rs`).
 use harkroom_server::{claim_seed, migrate, proxy, routes, schema, write};
@@ -132,6 +133,9 @@ async fn main() {
         cors: std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(
             std::env::var("CORS_ORIGINS").ok().as_deref(),
         )),
+        metrics_token: harkroom_server::auth::MetricsToken::from_env_value(
+            std::env::var("HARKROOM_METRICS_TOKEN").ok().as_deref(),
+        ),
     };
     let mut active = routes::active(routes::MOVED, &ts);
     active.extend(routes::active(routes::writes_for(&state), &ts));
