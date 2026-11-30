@@ -1,0 +1,1474 @@
+{
+  "_comment": "Server-tier cases for the A2UI catalog (R5 card unification B, Q0). Trees at server_choice / server_grant are built by the server (Q1 read-time projection), never by an agent and never stored in message.ui. Order is the same as cases.json: size → tier (`unsupported`) → schema → structure. Agent-entrance cases live in cases.json. TypeScript (test/a2uiCatalog.test.ts) and Rust (core/a2ui_check.rs) read this file.",
+  "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
+  "tiers": [
+    "server_choice",
+    "server_grant"
+  ],
+  "cases": [
+    {
+      "name": "choice-ask",
+      "tier": "server_choice",
+      "note": "ask card: question, options, free-text answer",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "q",
+                  "pick",
+                  "tf"
+                ]
+              },
+              {
+                "id": "q",
+                "component": "Text",
+                "text": "Which branch?"
+              },
+              {
+                "id": "pick",
+                "component": "ChoicePicker",
+                "options": [
+                  {
+                    "label": "main",
+                    "value": "main"
+                  },
+                  {
+                    "label": "next",
+                    "value": "next"
+                  }
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Answer in words",
+                "placeholder": "Type an answer"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "choice-bundle",
+      "tier": "server_choice",
+      "note": "askBundle card: rows point at items of the same message's bundle meta",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "h",
+                  "r0",
+                  "r1"
+                ]
+              },
+              {
+                "id": "h",
+                "component": "Text",
+                "text": "2 decisions"
+              },
+              {
+                "id": "r0",
+                "component": "BundleRow",
+                "item": 0
+              },
+              {
+                "id": "r1",
+                "component": "BundleRow",
+                "item": 49
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "choice-plan-start",
+      "tier": "server_choice",
+      "note": "plan start: table of steps and one Button (route plan_start)",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tb",
+                  "go"
+                ]
+              },
+              {
+                "id": "tb",
+                "component": "Table",
+                "columns": [
+                  "Step"
+                ],
+                "rows": [
+                  [
+                    "s1"
+                  ]
+                ]
+              },
+              {
+                "id": "go",
+                "component": "Button",
+                "label": "Start",
+                "value": "start"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-permission",
+      "tier": "server_grant",
+      "note": "permission card: scope from server records and two decisions",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "why",
+                  "scope",
+                  "ok",
+                  "no"
+                ]
+              },
+              {
+                "id": "why",
+                "component": "Text",
+                "text": "agent explanation"
+              },
+              {
+                "id": "scope",
+                "component": "ScopeList",
+                "rows": [
+                  {
+                    "field": "repo",
+                    "value": "example/repo"
+                  },
+                  {
+                    "field": "pr",
+                    "value": "#12"
+                  },
+                  {
+                    "field": "head",
+                    "value": "0123456789abcdef0123456789abcdef01234567"
+                  }
+                ]
+              },
+              {
+                "id": "ok",
+                "component": "GrantButton",
+                "grant": "approve"
+              },
+              {
+                "id": "no",
+                "component": "GrantButton",
+                "grant": "decline"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-merge-denial",
+      "tier": "server_grant",
+      "note": "merge denial: 7-day grant",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "scope",
+                  "g"
+                ]
+              },
+              {
+                "id": "scope",
+                "component": "ScopeList",
+                "rows": [
+                  {
+                    "field": "repo",
+                    "value": "example/repo"
+                  },
+                  {
+                    "field": "pr",
+                    "value": "#12"
+                  },
+                  {
+                    "field": "head",
+                    "value": "0123456789abcdef0123456789abcdef01234567"
+                  }
+                ]
+              },
+              {
+                "id": "g",
+                "component": "GrantButton",
+                "grant": "grant_7d"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-approve-once",
+      "tier": "server_grant",
+      "note": "one-time merge (CI ignore): account picker plus approve_once",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "scope",
+                  "acct",
+                  "g"
+                ]
+              },
+              {
+                "id": "scope",
+                "component": "ScopeList",
+                "rows": [
+                  {
+                    "field": "repo",
+                    "value": "example/repo"
+                  },
+                  {
+                    "field": "pr",
+                    "value": "#12"
+                  },
+                  {
+                    "field": "head",
+                    "value": "0123456789abcdef0123456789abcdef01234567"
+                  }
+                ]
+              },
+              {
+                "id": "acct",
+                "component": "AccountSelect"
+              },
+              {
+                "id": "g",
+                "component": "GrantButton",
+                "grant": "approve_once"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-reapprove",
+      "tier": "server_grant",
+      "note": "reapprove an expired grant",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "GrantButton",
+                "grant": "reapprove"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-refuses-record-id",
+      "tier": "server_grant",
+      "note": "security: `grant` is a literal enum — record-id is refused",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "GrantButton",
+                "grant": "grt_0f3a9c"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-refuses-uuid",
+      "tier": "server_grant",
+      "note": "security: `grant` is a literal enum — uuid is refused",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "GrantButton",
+                "grant": "0b8e4a52-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-refuses-url",
+      "tier": "server_grant",
+      "note": "security: `grant` is a literal enum — url is refused",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "GrantButton",
+                "grant": "https://x.example.com/grants/1/approve"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-refuses-path",
+      "tier": "server_grant",
+      "note": "security: `grant` is a literal enum — path is refused",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "GrantButton",
+                "grant": "/grants/abc/approve"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-refuses-template",
+      "tier": "server_grant",
+      "note": "security: `grant` is a literal enum — template is refused",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "GrantButton",
+                "grant": "${meta.grantId}"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-refuses-mustache",
+      "tier": "server_grant",
+      "note": "security: `grant` is a literal enum — mustache is refused",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "GrantButton",
+                "grant": "{{grantId}}"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-refuses-upper",
+      "tier": "server_grant",
+      "note": "security: `grant` is a literal enum — upper is refused",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "GrantButton",
+                "grant": "APPROVE"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-refuses-approve-suffix",
+      "tier": "server_grant",
+      "note": "security: `grant` is a literal enum — approve-suffix is refused",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "GrantButton",
+                "grant": "approve:grt_1"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-refuses-empty",
+      "tier": "server_grant",
+      "note": "security: `grant` is a literal enum — empty is refused",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "GrantButton",
+                "grant": ""
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-refuses-object",
+      "tier": "server_grant",
+      "note": "`grant` as a binding object is refused",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "GrantButton",
+                "grant": {
+                  "path": "/meta/grantId"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-refuses-record-ref",
+      "tier": "server_grant",
+      "note": "no recordRef key (security B2)",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "GrantButton",
+                "grant": "approve",
+                "recordRef": "grt_1"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-refuses-action",
+      "tier": "server_grant",
+      "note": "no action / functionCall key (condition 7)",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "GrantButton",
+                "grant": "approve",
+                "action": {
+                  "event": {
+                    "name": "x"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-refuses-label",
+      "tier": "server_grant",
+      "note": "label is the client's i18n, not tree text",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "GrantButton",
+                "grant": "approve",
+                "label": "Approve"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-refuses-missing",
+      "tier": "server_grant",
+      "note": "grant is required",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "GrantButton"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "scope-refuses-field",
+      "tier": "server_grant",
+      "note": "ScopeList field is a closed enum",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "ScopeList",
+                "rows": [
+                  {
+                    "field": "url",
+                    "value": "x"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "scope-refuses-empty",
+      "tier": "server_grant",
+      "note": "ScopeList needs a row",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "ScopeList",
+                "rows": []
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "account-refuses-options",
+      "tier": "server_grant",
+      "note": "AccountSelect options are fetched on press, never in the tree (B3)",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "AccountSelect",
+                "options": [
+                  {
+                    "label": "a",
+                    "value": "a"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "bundle-refuses-negative",
+      "tier": "server_choice",
+      "note": "BundleRow item is 0..49",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "BundleRow",
+                "item": -1
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "bundle-refuses-50",
+      "tier": "server_choice",
+      "note": "BundleRow item is 0..49",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "BundleRow",
+                "item": 50
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "bundle-refuses-string",
+      "tier": "server_choice",
+      "note": "BundleRow item is an integer index, not an id",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "BundleRow",
+                "item": "0"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "bundle-refuses-fraction",
+      "tier": "server_choice",
+      "note": "BundleRow item is an integer",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "BundleRow",
+                "item": 1.5
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "bundle-refuses-text",
+      "tier": "server_choice",
+      "note": "BundleRow holds no text (B9)",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "BundleRow",
+                "item": 0,
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "textfield-refuses-maxlength",
+      "tier": "server_choice",
+      "note": "TextField cap is the client's ask cap, not tree data (B3)",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "TextField",
+                "label": "Answer",
+                "maxLength": 100000
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "textfield-refuses-label-chars",
+      "tier": "server_choice",
+      "note": "TextField label follows the action label character rule",
+      "valid": false,
+      "code": "label_chars",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "TextField",
+                "label": "Ans‮wer"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "choice-refuses-grantbutton",
+      "tier": "server_choice",
+      "note": "GrantButton belongs to server_grant only",
+      "valid": false,
+      "code": "unsupported",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "t",
+                  "g"
+                ]
+              },
+              {
+                "id": "t",
+                "component": "Text",
+                "text": "x"
+              },
+              {
+                "id": "g",
+                "component": "GrantButton",
+                "grant": "approve"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "choice-refuses-scopelist",
+      "tier": "server_choice",
+      "note": "ScopeList belongs to server_grant only",
+      "valid": false,
+      "code": "unsupported",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "ScopeList",
+                "rows": [
+                  {
+                    "field": "repo",
+                    "value": "example/repo"
+                  },
+                  {
+                    "field": "pr",
+                    "value": "#12"
+                  },
+                  {
+                    "field": "head",
+                    "value": "0123456789abcdef0123456789abcdef01234567"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "choice-refuses-accountselect",
+      "tier": "server_choice",
+      "note": "AccountSelect belongs to server_grant only",
+      "valid": false,
+      "code": "unsupported",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "AccountSelect"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-refuses-button",
+      "tier": "server_grant",
+      "note": "agent-style Button has no place on a grant card — only GrantButton opens anything",
+      "valid": false,
+      "code": "unsupported",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "s",
+                  "b"
+                ]
+              },
+              {
+                "id": "s",
+                "component": "ScopeList",
+                "rows": [
+                  {
+                    "field": "repo",
+                    "value": "example/repo"
+                  },
+                  {
+                    "field": "pr",
+                    "value": "#12"
+                  },
+                  {
+                    "field": "head",
+                    "value": "0123456789abcdef0123456789abcdef01234567"
+                  }
+                ]
+              },
+              {
+                "id": "b",
+                "component": "Button",
+                "label": "OK",
+                "value": "ok"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-refuses-choicepicker",
+      "tier": "server_grant",
+      "note": "ChoicePicker has no place on a grant card",
+      "valid": false,
+      "code": "unsupported",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "ChoicePicker",
+                "options": [
+                  {
+                    "label": "a",
+                    "value": "a"
+                  },
+                  {
+                    "label": "b",
+                    "value": "b"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-refuses-textfield",
+      "tier": "server_grant",
+      "note": "TextField belongs to server_choice only",
+      "valid": false,
+      "code": "unsupported",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "TextField",
+                "label": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-refuses-bundlerow",
+      "tier": "server_grant",
+      "note": "BundleRow belongs to server_choice only",
+      "valid": false,
+      "code": "unsupported",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "BundleRow",
+                "item": 0
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-refuses-unknown",
+      "tier": "server_grant",
+      "note": "a name outside the catalog is a schema rejection at every tier",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Chart"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "grant-too-many-actions",
+      "tier": "server_grant",
+      "note": "GrantButton counts toward the 10-press cap",
+      "valid": false,
+      "code": "too_many_actions",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "g0",
+                  "g1",
+                  "g2",
+                  "g3",
+                  "g4",
+                  "g5",
+                  "g6",
+                  "g7",
+                  "g8",
+                  "g9",
+                  "g10"
+                ]
+              },
+              {
+                "id": "g0",
+                "component": "GrantButton",
+                "grant": "approve"
+              },
+              {
+                "id": "g1",
+                "component": "GrantButton",
+                "grant": "approve"
+              },
+              {
+                "id": "g2",
+                "component": "GrantButton",
+                "grant": "approve"
+              },
+              {
+                "id": "g3",
+                "component": "GrantButton",
+                "grant": "approve"
+              },
+              {
+                "id": "g4",
+                "component": "GrantButton",
+                "grant": "approve"
+              },
+              {
+                "id": "g5",
+                "component": "GrantButton",
+                "grant": "approve"
+              },
+              {
+                "id": "g6",
+                "component": "GrantButton",
+                "grant": "approve"
+              },
+              {
+                "id": "g7",
+                "component": "GrantButton",
+                "grant": "approve"
+              },
+              {
+                "id": "g8",
+                "component": "GrantButton",
+                "grant": "approve"
+              },
+              {
+                "id": "g9",
+                "component": "GrantButton",
+                "grant": "approve"
+              },
+              {
+                "id": "g10",
+                "component": "GrantButton",
+                "grant": "approve"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

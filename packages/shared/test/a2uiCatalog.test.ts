@@ -3,12 +3,21 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import {
+  A2UI_AGENT_COMPONENTS,
+  A2UI_GRANT_KINDS,
+  A2UI_GRANT_ROUTES,
+  A2UI_PRESS_ROUTES,
   A2UI_ROOT_ID,
+  A2UI_TIERS,
+  A2UI_TIER_NAMES,
   A2UI_UI_MAX_BYTES,
   HARKROOM_A2UI_CATALOG_ID,
   HARKROOM_A2UI_COMPONENTS,
   checkUiSize,
   checkUiStructure,
+  checkUiTier,
+  pressRoute,
+  type A2uiTier,
   type HarkroomUiPayload,
 } from '../src/a2ui.js';
 import { FEATURE_CATALOG } from '../src/featureCatalog.js';
@@ -38,11 +47,29 @@ const table = JSON.parse(readFileSync(join(A2UI_DIR, 'cases.json'), 'utf8')) as 
 // strict: 스키마에 오타(모르는 키워드)가 있으면 컴파일에서 죽는다 — 조용히 무시되는 규칙을 막는다.
 const ajv = new Ajv2020({ strict: true, allErrors: false });
 ajv.addKeyword('x-harkroom-catalog');
+ajv.addKeyword('x-harkroom-tiers');
 const validateSchema = ajv.compile(schema);
 
-function judge(ui: unknown): { valid: true } | { valid: false; code: string } {
+interface TierCase extends UiCase {
+  tier: A2uiTier;
+}
+const tierTable = JSON.parse(readFileSync(join(A2UI_DIR, 'tier-cases.json'), 'utf8')) as {
+  catalogId: string;
+  cases: TierCase[];
+};
+const pressTable = JSON.parse(readFileSync(join(A2UI_DIR, 'press-routes.json'), 'utf8')) as {
+  origins: string[];
+  routes: { origin: string; component: string; route: string }[];
+  grantRoutes: { grant: string; route: string }[];
+  cases: { origin: string; component: string; route: string | null }[];
+};
+
+/** 크기 → 층 → 스키마 → 구조. cases.json 은 언제나 에이전트 입구(agent 층)다. */
+function judge(ui: unknown, tier: A2uiTier = 'agent'): { valid: true } | { valid: false; code: string } {
   const size = checkUiSize(ui);
   if (!size.ok) return { valid: false, code: size.code };
+  const t = checkUiTier(ui, tier);
+  if (!t.ok) return { valid: false, code: t.code };
   if (!validateSchema(ui)) return { valid: false, code: 'schema' };
   const r = checkUiStructure(ui as HarkroomUiPayload);
   return r.ok ? { valid: true } : { valid: false, code: r.code };
@@ -68,6 +95,7 @@ describe('a2ui catalog v1 — cases.json', () => {
     expect([...codes].sort()).toEqual(
       [
         'too_large',
+        'unsupported',
         'schema',
         'surface_mismatch',
         'duplicate_id',
@@ -85,13 +113,131 @@ describe('a2ui catalog v1 — cases.json', () => {
     );
   });
 
-  it('every catalog component appears in at least one valid sample', () => {
-    const used = new Set<string>();
-    for (const c of table.cases.filter((x) => x.valid)) {
-      const [, update] = c.ui as HarkroomUiPayload;
-      for (const comp of update.updateComponents.components) used.add(comp.component);
+  it('agent-tier valid samples use exactly the agent components; server-tier samples cover the rest', () => {
+    const used = (cs: UiCase[]) => {
+      const out = new Set<string>();
+      for (const c of cs.filter((x) => x.valid)) {
+        const [, update] = c.ui as HarkroomUiPayload;
+        for (const comp of update.updateComponents.components) out.add(comp.component);
+      }
+      return out;
+    };
+    expect([...used(table.cases)].sort()).toEqual([...A2UI_AGENT_COMPONENTS].sort());
+    const all = new Set([...used(table.cases), ...used(tierTable.cases)]);
+    expect([...all].sort()).toEqual([...HARKROOM_A2UI_COMPONENTS].sort());
+  });
+});
+
+describe('a2ui tiers — security B1 (agent entrance is an allowlist)', () => {
+  const serverOnly = HARKROOM_A2UI_COMPONENTS.filter((n) => !(A2UI_AGENT_COMPONENTS as readonly string[]).includes(n));
+
+  it('the agent tier is the six v2 components, pinned (growing it is a security decision)', () => {
+    expect([...A2UI_AGENT_COMPONENTS]).toEqual(['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker']);
+    expect(serverOnly).toEqual(['TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect']);
+  });
+
+  it('tiers in the code and in the schema are the same allowlists, and every tier name is known', () => {
+    const t = schema['x-harkroom-tiers'];
+    expect(Object.keys(t).filter((k) => k !== 'description').sort()).toEqual([...A2UI_TIER_NAMES].sort());
+    for (const name of A2UI_TIER_NAMES) {
+      expect(t[name], name).toEqual([...A2UI_TIERS[name]]);
+      for (const comp of A2UI_TIERS[name]) expect(HARKROOM_A2UI_COMPONENTS, `${name}.${comp}`).toContain(comp);
     }
-    expect([...used].sort()).toEqual([...HARKROOM_A2UI_COMPONENTS].sort());
+  });
+
+  it.each(serverOnly.map((n) => [n] as const))('agent entrance × %s → unsupported (cases.json)', (name) => {
+    const c = table.cases.find((x) => x.name === `agent-refuses-${name.toLowerCase()}`);
+    expect(c, name).toBeDefined();
+    expect(c?.code).toBe('unsupported');
+    // 스키마만으로는 통과한다 — 층 검사가 빠지면 이 시험이 빨개진다.
+    expect(validateSchema(c?.ui), name).toBe(true);
+    expect(judge(c?.ui)).toEqual({ valid: false, code: 'unsupported' });
+  });
+
+  it('tier is checked before the schema: a malformed GrantButton at the agent entrance is unsupported', () => {
+    const c = table.cases.find((x) => x.name === 'agent-refuses-grantbutton-before-schema');
+    expect(validateSchema(c?.ui)).toBe(false);
+    expect(judge(c?.ui)).toEqual({ valid: false, code: 'unsupported' });
+  });
+
+  it('checkUiTier never throws on shapes the schema would refuse', () => {
+    for (const v of [null, 1, 'x', [], [{}], [{}, null], [{}, { updateComponents: { components: [null, 1, { component: 7 }] } }]]) {
+      expect(checkUiTier(v, 'agent')).toEqual({ ok: true });
+    }
+  });
+});
+
+describe('a2ui tiers — tier-cases.json (server-built trees)', () => {
+  it('catalog id matches', () => {
+    expect(tierTable.catalogId).toBe(HARKROOM_A2UI_CATALOG_ID);
+  });
+
+  it.each(tierTable.cases.map((c) => [`${c.tier} ${c.name}`, c] as const))('%s', (_n, c) => {
+    const got = judge(c.ui, c.tier);
+    if (c.valid) expect(got, `${c.note}: ${JSON.stringify(validateSchema.errors)}`).toEqual({ valid: true });
+    else expect(got).toEqual({ valid: false, code: c.code });
+  });
+
+  it('every valid server tree is refused at the agent entrance (it can never be posted by an agent)', () => {
+    for (const c of tierTable.cases.filter((x) => x.valid && x.name !== 'choice-plan-start')) {
+      expect(judge(c.ui, 'agent'), c.name).toEqual({ valid: false, code: 'unsupported' });
+    }
+  });
+
+  it('`grant` is a literal enum only: id, URL, path, template and object values are refused (B2)', () => {
+    expect(schema.$defs.grantKind.enum).toEqual([...A2UI_GRANT_KINDS]);
+    expect(Object.keys(schema.$defs.GrantButton.properties).sort()).toEqual(['component', 'grant', 'id']);
+    for (const n of ['record-id', 'uuid', 'url', 'path', 'template', 'mustache', 'object', 'record-ref', 'action']) {
+      const c = tierTable.cases.find((x) => x.name === `grant-refuses-${n}`);
+      expect(c, n).toBeDefined();
+      expect(judge(c?.ui, 'server_grant'), n).toEqual({ valid: false, code: 'schema' });
+    }
+  });
+
+  it('case names are unique', () => {
+    const names = tierTable.cases.map((c) => c.name);
+    expect(new Set(names).size).toBe(names.length);
+  });
+});
+
+describe('a2ui press routes — security B5① (closed table keyed by origin × component)', () => {
+  it('the code table is the shared file, row for row', () => {
+    expect(A2UI_PRESS_ROUTES).toEqual(pressTable.routes);
+    expect(pressTable.origins).toEqual([...A2UI_TIER_NAMES]);
+    expect(Object.entries(A2UI_GRANT_ROUTES).map(([grant, route]) => ({ grant, route }))).toEqual(pressTable.grantRoutes);
+    expect(pressTable.grantRoutes.map((g) => g.grant)).toEqual([...A2UI_GRANT_KINDS]);
+  });
+
+  it.each(pressTable.cases.map((c) => [`${c.origin}×${c.component}`, c] as const))('%s', (_n, c) => {
+    expect(pressRoute(c.origin, c.component)).toBe(c.route);
+  });
+
+  it('cases cover every listed route and at least one unknown pair per origin', () => {
+    for (const r of pressTable.routes) {
+      expect(pressTable.cases).toContainEqual(r);
+    }
+    for (const o of pressTable.origins) {
+      expect(pressTable.cases.some((c) => c.origin === o && c.route === null), o).toBe(true);
+    }
+  });
+
+  it('each pair is unique and every routed component is allowed in its origin tier', () => {
+    const keys = A2UI_PRESS_ROUTES.map((r) => `${r.origin}|${r.component}`);
+    expect(new Set(keys).size).toBe(keys.length);
+    for (const r of A2UI_PRESS_ROUTES) expect(A2UI_TIERS[r.origin], `${r.origin}.${r.component}`).toContain(r.component);
+  });
+
+  it('ChoicePicker has two meanings, so the component name alone never decides the route', () => {
+    expect(pressRoute('agent', 'ChoicePicker')).toBe('ui_action');
+    expect(pressRoute('server_choice', 'ChoicePicker')).toBe('ask_answer');
+  });
+
+  it('server-only components never route from an agent origin; ui_action is reachable only from agent', () => {
+    for (const n of ['TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect']) {
+      expect(pressRoute('agent', n), n).toBeNull();
+    }
+    expect(A2UI_PRESS_ROUTES.filter((r) => r.route === 'ui_action').every((r) => r.origin === 'agent')).toBe(true);
+    expect(A2UI_PRESS_ROUTES.filter((r) => r.route === 'grant_decision').every((r) => r.origin === 'server_grant')).toBe(true);
   });
 });
 
@@ -112,10 +258,10 @@ describe('a2ui catalog v1 — the three pieces agree', () => {
   });
 
   it('pressable components carry no action, functionCall, child or binding keys (R5 security 4·7)', () => {
-    for (const name of ['Button', 'ChoicePicker']) {
+    for (const name of ['Button', 'ChoicePicker', 'TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect']) {
       const keys = Object.keys(schema.$defs[name].properties).sort();
       expect(schema.$defs[name].additionalProperties, name).toBe(false);
-      for (const banned of ['action', 'functionCall', 'child', 'checks', 'variant', 'userMessage']) {
+      for (const banned of ['action', 'functionCall', 'child', 'checks', 'variant', 'userMessage', 'recordRef', 'url', 'href', 'path']) {
         expect(keys, `${name}.${banned}`).not.toContain(banned);
       }
     }

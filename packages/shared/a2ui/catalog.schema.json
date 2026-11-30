@@ -2,11 +2,20 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
   "title": "harkroom A2UI catalog v2 — message ui payload",
-  "description": "A message's `ui` field: an A2UI v1.0 message list (createSurface then updateComponents) that may only place components from the harkroom catalog. Data shape only — look and spacing belong to the client theme. Structural rules JSON Schema cannot say (unique ids, references, root, cycles, one surface) live in src/a2ui.ts — plus the v2 action rules: action count, label characters, distinct option values — and are pinned by cases.json.",
+  "description": "A message's `ui` field: an A2UI v1.0 message list (createSurface then updateComponents) that may only place components from the harkroom catalog. Data shape only — look and spacing belong to the client theme. Structural rules JSON Schema cannot say (unique ids, references, root, cycles, one surface) live in src/a2ui.ts — plus the v2 action rules: action count, label characters, distinct option values — and are pinned by cases.json. v3 (R5 card unification B, Q0) adds five server-only components (TextField, BundleRow, ScopeList, GrantButton, AccountSelect) and `x-harkroom-tiers`: the schema describes every component, while WHO may place WHICH component is the tier allowlist, checked before the schema (checkUiTier in src/a2ui.ts, code `unsupported`). The agent entrance is always the `agent` tier.",
   "x-harkroom-catalog": {
     "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
     "a2uiVersion": "1.0",
-    "components": ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker"]
+    "components": [
+      "Column", "Text", "Table", "Stat", "Button", "ChoicePicker",
+      "TextField", "BundleRow", "ScopeList", "GrantButton", "AccountSelect"
+    ]
+  },
+  "x-harkroom-tiers": {
+    "description": "Allowlists, not denylists (security B1). A component missing from a tier is refused at that tier with `unsupported`. `agent` is every ui an agent writes (message.post) and every stored message `ui` — a test pins it to the six v2 components so it never grows by accident. `server_choice` and `server_grant` trees are built by the server only (Q1 read-time projection) and are never stored in message.ui.",
+    "agent": ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker"],
+    "server_choice": ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker", "TextField", "BundleRow"],
+    "server_grant": ["Column", "Text", "Table", "Stat", "ScopeList", "GrantButton", "AccountSelect"]
   },
   "type": "array",
   "minItems": 2,
@@ -89,7 +98,12 @@
       "required": ["id", "component"],
       "properties": {
         "id": { "$ref": "#/$defs/id" },
-        "component": { "enum": ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker"] }
+        "component": {
+          "enum": [
+            "Column", "Text", "Table", "Stat", "Button", "ChoicePicker",
+            "TextField", "BundleRow", "ScopeList", "GrantButton", "AccountSelect"
+          ]
+        }
       },
       "allOf": [
         { "if": { "properties": { "component": { "const": "Column" } } }, "then": { "$ref": "#/$defs/Column" } },
@@ -97,7 +111,12 @@
         { "if": { "properties": { "component": { "const": "Table" } } }, "then": { "$ref": "#/$defs/Table" } },
         { "if": { "properties": { "component": { "const": "Stat" } } }, "then": { "$ref": "#/$defs/Stat" } },
         { "if": { "properties": { "component": { "const": "Button" } } }, "then": { "$ref": "#/$defs/Button" } },
-        { "if": { "properties": { "component": { "const": "ChoicePicker" } } }, "then": { "$ref": "#/$defs/ChoicePicker" } }
+        { "if": { "properties": { "component": { "const": "ChoicePicker" } } }, "then": { "$ref": "#/$defs/ChoicePicker" } },
+        { "if": { "properties": { "component": { "const": "TextField" } } }, "then": { "$ref": "#/$defs/TextField" } },
+        { "if": { "properties": { "component": { "const": "BundleRow" } } }, "then": { "$ref": "#/$defs/BundleRow" } },
+        { "if": { "properties": { "component": { "const": "ScopeList" } } }, "then": { "$ref": "#/$defs/ScopeList" } },
+        { "if": { "properties": { "component": { "const": "GrantButton" } } }, "then": { "$ref": "#/$defs/GrantButton" } },
+        { "if": { "properties": { "component": { "const": "AccountSelect" } } }, "then": { "$ref": "#/$defs/AccountSelect" } }
       ]
     },
     "Column": {
@@ -206,6 +225,78 @@
           }
         },
         "allowedClickers": { "$ref": "#/$defs/allowedClickers" }
+      }
+    },
+    "grantKind": {
+      "description": "Which human decision a GrantButton opens — a literal word only. No record id, URL, path or expression: the record (grant, denial, request) and head are read by the renderer from the SAME message's meta (security B2), never from the tree. press-routes.json maps each word to its existing human-session route.",
+      "enum": ["approve", "decline", "reapprove", "grant_7d", "approve_once"]
+    },
+    "TextField": {
+      "description": "Free-text answer on a server choice card (ask). server_choice tier only — never in an agent ui. No length, action or binding here: the cap is the ask answer cap, fixed by the client (security B3).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "label"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "TextField" },
+        "label": { "$ref": "#/$defs/actionLabel" },
+        "placeholder": { "type": "string", "maxLength": 80 }
+      }
+    },
+    "BundleRow": {
+      "description": "One row of an askBundle card: points at item N of the SAME message's bundle meta. Holds no text, status or id — the renderer reads the source card from meta and re-checks that the viewer can see it (security B8). Not pressable; it only jumps to the source card.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "item"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "BundleRow" },
+        "item": { "type": "integer", "minimum": 0, "maximum": 49 }
+      }
+    },
+    "ScopeList": {
+      "description": "What a server grant card would open: repo, PR, head, rule, expiry. Values come from server records only (security B9); agent-written text never goes here.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "rows"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "ScopeList" },
+        "rows": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["field", "value"],
+            "properties": {
+              "field": { "enum": ["repo", "pr", "head", "rule", "account", "channel", "expires"] },
+              "value": { "$ref": "#/$defs/shortText" }
+            }
+          }
+        }
+      }
+    },
+    "GrantButton": {
+      "description": "Opens one human decision on a server grant card through the existing human-session route (no press lease — security 2'). Only the decision kind lives in the tree; the label is the client's i18n for that kind.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "grant"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "GrantButton" },
+        "grant": { "$ref": "#/$defs/grantKind" }
+      }
+    },
+    "AccountSelect": {
+      "description": "Pick the merge account for a one-time merge. No options in the tree: the client fetches them when pressed and the server re-judges the pick (security B3).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "AccountSelect" }
       }
     }
   }

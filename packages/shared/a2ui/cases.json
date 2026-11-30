@@ -1,5 +1,5 @@
 {
-  "_comment": "Contract cases for the message ui field (harkroom A2UI catalog v2). valid=true cases are also the renderer samples. code is the rejection code: 'too_large' for the byte cap (checked first), 'schema' for catalog.schema.json, otherwise checkUiStructure in src/a2ui.ts. TypeScript (test/a2uiCatalog.test.ts) checks this table; the server and both renderers read the same file. actions=true marks v2 pressable cases (Button, ChoicePicker): renderers without button support draw them as the rejection box.",
+  "_comment": "Contract cases for the message ui field (harkroom A2UI catalog v2). valid=true cases are also the renderer samples. code is the rejection code: 'too_large' for the byte cap (checked first), 'schema' for catalog.schema.json, otherwise checkUiStructure in src/a2ui.ts. TypeScript (test/a2uiCatalog.test.ts) checks this table; the server and both renderers read the same file. actions=true marks v2 pressable cases (Button, ChoicePicker): renderers without button support draw them as the rejection box. Every case is judged at the AGENT entrance (tier `agent`): order is size → tier (`unsupported`: a catalog component outside the agent allowlist, security B1) → schema → structure. Server-tier trees are pinned by tier-cases.json.",
   "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
   "cases": [
     {
@@ -3817,6 +3817,251 @@
                     "r139-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
                   ]
                 ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "agent-refuses-textfield",
+      "note": "security B1: TextField is a server-only component — the agent tier allowlist refuses it even though the catalog schema describes it",
+      "valid": false,
+      "code": "unsupported",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "t",
+                  "tf"
+                ]
+              },
+              {
+                "id": "t",
+                "component": "Text",
+                "text": "Approve this?"
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Answer in words"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "agent-refuses-bundlerow",
+      "note": "security B1: BundleRow is a server-only component — the agent tier allowlist refuses it even though the catalog schema describes it",
+      "valid": false,
+      "code": "unsupported",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "t",
+                  "br"
+                ]
+              },
+              {
+                "id": "t",
+                "component": "Text",
+                "text": "Approve this?"
+              },
+              {
+                "id": "br",
+                "component": "BundleRow",
+                "item": 0
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "agent-refuses-scopelist",
+      "note": "security B1: ScopeList is a server-only component — the agent tier allowlist refuses it even though the catalog schema describes it",
+      "valid": false,
+      "code": "unsupported",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "t",
+                  "sl"
+                ]
+              },
+              {
+                "id": "t",
+                "component": "Text",
+                "text": "Approve this?"
+              },
+              {
+                "id": "sl",
+                "component": "ScopeList",
+                "rows": [
+                  {
+                    "field": "repo",
+                    "value": "example/repo"
+                  },
+                  {
+                    "field": "pr",
+                    "value": "#12"
+                  },
+                  {
+                    "field": "head",
+                    "value": "0123456789abcdef0123456789abcdef01234567"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "agent-refuses-grantbutton",
+      "note": "security B1: GrantButton is a server-only component — the agent tier allowlist refuses it even though the catalog schema describes it",
+      "valid": false,
+      "code": "unsupported",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "t",
+                  "gb"
+                ]
+              },
+              {
+                "id": "t",
+                "component": "Text",
+                "text": "Approve this?"
+              },
+              {
+                "id": "gb",
+                "component": "GrantButton",
+                "grant": "approve"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "agent-refuses-accountselect",
+      "note": "security B1: AccountSelect is a server-only component — the agent tier allowlist refuses it even though the catalog schema describes it",
+      "valid": false,
+      "code": "unsupported",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "t",
+                  "as"
+                ]
+              },
+              {
+                "id": "t",
+                "component": "Text",
+                "text": "Approve this?"
+              },
+              {
+                "id": "as",
+                "component": "AccountSelect"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "agent-refuses-grantbutton-before-schema",
+      "note": "tier is checked before the schema: a GrantButton with an invalid grant in an agent ui is still `unsupported`, not `schema`",
+      "valid": false,
+      "code": "unsupported",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "GrantButton",
+                "grant": "https://x.example.com/grants/1/approve"
               }
             ]
           }
