@@ -219,8 +219,9 @@ async fn sweep_v2(pool: &PgPool) -> Result<(), sqlx::Error> {
 
 /// TS `sweep` — 기한이 지난 위임을 훑던 갈래(TS `expireOne`)는 없다(D3). 감시·맞춤·늦은 판정을 돌리고 v1 이면 `sweepV2`.
 pub async fn sweep(pool: &PgPool, v2: bool) -> Result<(), sqlx::Error> {
-    // DB 못 잡힌 위임 감시 — 다시 부르기 스위치가 꺼져 있으면 아무것도 하지 않는다. 실패는 그 안에서 삼킨다.
-    crate::core::delegation_recall::sweep_unjudged().await;
+    // 걸린 다시 부르기 줄 가운데 버릴 것 접기 + DB 못 잡힌 위임 감시 — 다시 부르기 스위치가 꺼져 있으면 아무것도 하지 않는다.
+    // 실패는 그 안에서 삼킨다.
+    crate::core::delegation_recall::tick().await;
     // FX2a — 닫힘 훅을 놓친 하위 작업을 다시 맞춘다(60초에 한 번, 작업 그림자가 꺼져 있으면 아무것도 하지 않는다). 실패는 그 안에서 삼킨다.
     crate::core::work_shadow::resync_closed().await;
     // FX2b — 판정을 놓친 턴 끝을 늦게 판정한다(60초에 한 번, 스위치 `HARKROOM_LATE_JUDGE` 가 꺼져 있으면 아무것도 하지 않는다).
