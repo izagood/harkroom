@@ -4,14 +4,16 @@
 use super::mem_writes::internal;
 use super::respond::text_result;
 use crate::auth::Account;
-use crate::core::mem_hybrid::{self, Hybrid, Scope, fuse};
+use crate::core::mem_hybrid::{self, Hybrid, Scope, VectorOutcome, fuse};
 use crate::core::mem_search::{
     Candidate, RecallHit, excluded_names_from, is_thread_state_slug, like_pattern, rank_recall,
     recall_terms, search_terms,
 };
+use crate::memory_search_metrics::{self as msm, Fallback, Mode};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
@@ -115,7 +117,7 @@ pub async fn search(read: &PgPool, write: &PgPool, me: &Account, args: &Value) -
 }
 
 /// `hybrid` 가 `None` 이면 낱말만(지금까지의 답과 같다). 있으면 벡터 결과를 RRF 로 섞는다 — 벡터가 비면(임베딩 실패·시한·DB
-/// 오류·기준값 밑) 낱말 답과 글자까지 같다.
+/// 오류·기준값 밑) 낱말 답과 글자까지 같다. 인자 판정을 지난 요청은 처리 시간을 센다(`harkroom_memory_search_*`).
 pub async fn search_with(
     read: &PgPool,
     write: &PgPool,
@@ -124,9 +126,23 @@ pub async fn search_with(
     hybrid: Option<&Hybrid>,
 ) -> Option<String> {
     let a = parse(args)?;
-    if a.recall {
-        return recall(read, write, me, &a, hybrid).await;
-    }
+    let start = Instant::now();
+    let mode = Mode::of(a.recall);
+    let out = if a.recall {
+        recall(read, write, me, &a, hybrid).await
+    } else {
+        plain(read, me, &a, hybrid).await
+    };
+    msm::duration(mode, hybrid.is_some(), start.elapsed().as_secs_f64());
+    out
+}
+
+async fn plain(
+    read: &PgPool,
+    me: &Account,
+    a: &Args<'_>,
+    hybrid: Option<&Hybrid>,
+) -> Option<String> {
     let terms = search_terms(a.query, None);
     if terms.is_empty() {
         return Some(text_result("{\"hits\":[]}"));
@@ -189,16 +205,21 @@ pub async fn search_with(
             )
             .await
         }
-        None => vec![],
+        None => VectorOutcome::default(),
     };
+    let word_slugs: HashSet<String> = word.iter().map(|h| h.slug.clone()).collect();
     #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
     let limit = a.limit as usize;
-    let hits: Vec<(PlainHit, Option<f64>)> = if vector.is_empty() {
+    let hits: Vec<(PlainHit, Option<f64>)> = if vector.hits.is_empty() {
         fuse_plain(word, &[], None, limit)
     } else {
         let order = fuse(
             &word.iter().map(|h| h.slug.clone()).collect::<Vec<_>>(),
-            &vector.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>(),
+            &vector
+                .hits
+                .iter()
+                .map(|(s, _)| s.clone())
+                .collect::<Vec<_>>(),
         );
         let missing: Vec<String> = order
             .iter()
@@ -210,12 +231,24 @@ pub async fn search_with(
         let extra = if missing.is_empty() {
             Some(Vec::new())
         } else {
-            extra_rows(read, &me.id, &missing, a.include_archived, a.include_value)
+            let e = extra_rows(read, &me.id, &missing, a.include_archived, a.include_value)
                 .await
-                .ok()
+                .ok();
+            if e.is_none() {
+                msm::fallback(Mode::Search, Fallback::RereadDb);
+            }
+            e
         };
-        fuse_plain(word, &vector, extra.map(|e| (order, e)), limit)
+        fuse_plain(word, &vector.hits, extra.map(|e| (order, e)), limit)
     };
+    if hybrid.is_some() {
+        // 실린 hit 마다 (similarity, 뜻으로만 잡혔나).
+        let attached: Vec<(Option<f64>, bool)> = hits
+            .iter()
+            .map(|(h, sim)| (*sim, !word_slugs.contains(&h.slug)))
+            .collect();
+        msm::response(Mode::Search, &attached, vector.best_below);
+    }
     let out: Vec<String> = hits
         .iter()
         .map(|(h, sim)| {
@@ -392,16 +425,21 @@ async fn recall(
             )
             .await
         }
-        None => vec![],
+        None => VectorOutcome::default(),
     };
-    let hits: Vec<(Hit, Option<f64>)> = if vector.is_empty() {
+    let hits: Vec<(Hit, Option<f64>)> = if vector.hits.is_empty() {
         fuse_recall(word, &[], None, limit)
     } else {
         let order = fuse(
             &word.iter().map(|h| h.slug.clone()).collect::<Vec<_>>(),
-            &vector.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>(),
+            &vector
+                .hits
+                .iter()
+                .map(|(s, _)| s.clone())
+                .collect::<Vec<_>>(),
         );
         let missing: Vec<String> = vector
+            .hits
             .iter()
             .map(|(s, _)| s.clone())
             .filter(|s| !word.iter().any(|h| &h.slug == s))
@@ -410,10 +448,22 @@ async fn recall(
         let extra = if missing.is_empty() {
             Some(Vec::new())
         } else {
-            recall_extra(read, &me.id, &missing, &skip).await
+            let e = recall_extra(read, &me.id, &missing, &skip).await;
+            if e.is_none() {
+                msm::fallback(Mode::Recall, Fallback::RereadDb);
+            }
+            e
         };
-        fuse_recall(word, &vector, extra.map(|e| (order, e)), limit)
+        fuse_recall(word, &vector.hits, extra.map(|e| (order, e)), limit)
     };
+    if hybrid.is_some() {
+        // 실린 hit 마다 (similarity, 뜻으로만 잡혔나).
+        let attached: Vec<(Option<f64>, bool)> = hits
+            .iter()
+            .map(|(h, sim)| (*sim, matches!(h, Hit::Vector(_))))
+            .collect();
+        msm::response(Mode::Recall, &attached, vector.best_below);
+    }
     if a.record_top > 0 {
         #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
         let mut slugs: Vec<String> = Vec::new();

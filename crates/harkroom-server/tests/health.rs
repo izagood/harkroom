@@ -248,6 +248,8 @@ async fn metrics_and_readyz_with_db() {
         "# TYPE harkroom_http_requests_total counter",
         "# TYPE harkroom_embed_requests_total counter",
         "# TYPE harkroom_embed_request_duration_seconds histogram",
+        "# TYPE harkroom_memory_search_duration_seconds histogram",
+        "# TYPE harkroom_memory_search_fallbacks_total counter",
         "# TYPE harkroom_db_pool_total gauge",
         "# TYPE harkroom_db_pool_idle gauge",
         "# TYPE harkroom_projection_cursor gauge",

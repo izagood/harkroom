@@ -15,6 +15,7 @@
 //!     값은 [`AVCS_CACHE`] 동안 프로세스 안에 둔다(프로브가 DB 를 두드리지 않게).
 //! - `/metrics` 는 계정 인증(TS `requireAccount`). 요청 수·지연은 `http_metrics`(TS 와 같은 이름·라벨·버킷), 풀은 읽기(TS 와 같은 이름)·쓰기(`harkroom_db_write_pool_*`) 게이지,
 //!   임베딩 요청은 `embed_metrics`(`harkroom_embed_*`, 앞단에만 있다).
+//!   기억 검색은 `memory_search_metrics`(`harkroom_memory_search_*`, 앞단에만 있다).
 //! - `/projection/status` 는 여기 없다: Rust 투영 루프가 쓰는 `projection_status` 줄을 `directory::projection_status` 가 읽는다.
 use crate::auth::RequireMetricsReader;
 use crate::routes::AppState;
@@ -241,6 +242,7 @@ pub async fn metrics(State(state): State<AppState>, _: RequireMetricsReader) -> 
     let mut out = String::new();
     crate::http_metrics::render(&mut out);
     crate::embed_metrics::render(&mut out);
+    crate::memory_search_metrics::render(&mut out);
     let size = pool.size();
     let idle = pool.num_idle() as u32;
     gauge(
