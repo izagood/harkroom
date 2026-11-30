@@ -7,6 +7,9 @@
 //! - **기존 트랜잭션 안에서 문장을 돌리지 않는다.** 모두 요청 밖(`tokio::spawn`)에서 다른 연결로 돈다 — 실패는 로그 한 줄
 //!   (오류 갈래만)로 삼킨다. 닫힘 훅은 부른 쪽 tx 가 커밋되기 전에 돌 수 있어, 그 tx 가 롤백되면 작업 행이 앞서 닫힌다(근삿값).
 //! - 결말 → 작업 상태는 [`state_for`] 의 표다.
+//! - 닫힘 훅을 놓친 하위 작업은 [`resync_closed`] 가 다시 맞춘다(FX2a) — 위임 기한 루프(문지기 아래)가 부르고, [`RESYNC_EVERY`] 에
+//!   한 번, 의무는 이미 닫혔는데([`RESYNC_GRACE_SEC`] 넘게) 아직 열려 있는 하위 작업을 같은 닫기로 닫는다. 놓친 채 두면 그 뿌리 작업은
+//!   「아래 안 끝난 작업」 때문에 닫히지도, 다시 불리지도, 정리되지도 않는다.
 //! - 턴 끝 판정 [`judge`] 는 순수 함수다(사실 → 판정). 턴 끝 자리에서 사실을 읽어 판정을 적는 일은
 //!   [`super::turn_end_judge`] 가 한다(기록만).
 //! - 스위치 `HARKROOM_TURN_END_JUDGE`(`off` | `shadow`(기본) | `on`) — [`switch_from_env`]. `off` 면 그림자 기록을 켜지 않는다.
@@ -14,7 +17,8 @@
 use super::work::{self, NewWork};
 use serde_json::json;
 use sqlx::PgPool;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// 그림자 기록이 쓰는 권한 — `work::WORK_PRIVILEGES` + 위임 표 읽기 + 182 의 새 칸 + 위임 글의 원장 칸 읽기. 시퀀스는 `work::WORK_SEQUENCE_PRIVILEGES`.
 /// 없으면 `main.rs` 가 켜지 않는다(나머지는 그대로 돈다). `work.delegation_id` 줄은 마이그레이션 182 가 안 깔린 DB 를 거른다.
@@ -37,6 +41,24 @@ pub const WORK_SHADOW_PRIVILEGES: &[(&str, &str)] = &[
 pub const EVENT_DELEGATION_CLOSED: &str = "delegation.closed";
 /// 스위치 환경 변수.
 pub const SWITCH_ENV: &str = "HARKROOM_TURN_END_JUDGE";
+/// 맞춤 간격 — 부르는 쪽(기한 루프)은 더 자주 돌아도 이 간격에 한 번만 읽는다.
+pub const RESYNC_EVERY: Duration = Duration::from_secs(60);
+/// 의무가 닫힌 뒤 이만큼 지난 것만 맞춘다 — 닫힘 훅(요청 밖 spawn)이 먼저 돌 틈이다.
+pub const RESYNC_GRACE_SEC: i32 = 60;
+/// 한 번에 맞추는 하위 작업 수 상한.
+pub const RESYNC_MAX: i64 = 100;
+
+/// 놓친 닫힘 찾기 — `$1` 틈(초), `$2` 상한. 열린 하위 작업 가운데 그 (위임, 담당) 의무가 이미 닫힌 것.
+/// 돌려주는 칸: 위임 id, 담당, 결말, 닫힌 까닭. 아는 결말([`state_for`])만 고른다 — 모르는 결말은 닫을 수 없어 상한만 채운다.
+/// 새 권한은 없다: `work`·`team_delegation_item` 읽기는 [`WORK_SHADOW_PRIVILEGES`] 에 이미 있다.
+pub const RESYNC_SQL: &str = "select w.delegation_id::text, w.assignee_account_id::text, i.outcome, i.closed_reason \
+       from work w \
+       join team_delegation_item i \
+         on i.delegation_id = w.delegation_id and i.delegate_account_id = w.assignee_account_id \
+      where w.delegation_id is not null and w.closed_at is null \
+        and i.outcome in ('reported', 'done', 'failed', 'timeout', 'closed', 'canceled') \
+        and coalesce(i.closed_at, w.created_at) < now() - make_interval(secs => $1::int) \
+      order by w.created_at, w.id limit $2";
 
 static POOL: OnceLock<PgPool> = OnceLock::new();
 
@@ -222,6 +244,19 @@ pub async fn delegation_closed_with(
     outcome: &str,
     reason: Option<&str>,
 ) -> sqlx::Result<usize> {
+    close_children(pool, delegation_id, delegate, outcome, reason, false).await
+}
+
+/// 닫기 한 번 — 훅([`delegation_closed_with`])과 맞춤([`resync_closed_with`])이 같이 쓴다. 되풀이해도 같은 결과다(열린 작업만 닫는다).
+/// `resync` 면 사건에 `resync: true` 를 싣는다(훅을 놓쳐 뒤늦게 닫았다는 표시).
+async fn close_children(
+    pool: &PgPool,
+    delegation_id: &str,
+    delegate: Option<&str>,
+    outcome: &str,
+    reason: Option<&str>,
+    resync: bool,
+) -> sqlx::Result<usize> {
     let Some(state) = state_for(outcome) else {
         return Ok(0);
     };
@@ -238,12 +273,67 @@ pub async fn delegation_closed_with(
     let mut n = 0;
     for w in &open {
         if work::set_state(pool, w, state, None).await? {
-            let payload = json!({ "outcome": outcome, "reason": reason });
+            let mut payload = json!({ "outcome": outcome, "reason": reason });
+            if resync {
+                payload["resync"] = json!(true);
+            }
             work::append_event(pool, w, EVENT_DELEGATION_CLOSED, None, &payload).await?;
             n += 1;
         }
     }
     Ok(n)
+}
+
+/// 맞춤 한 번(FX2a) — 의무는 닫혔는데 열려 있는 하위 작업을 그 결말대로 닫는다. 닫은 수를 돌려준다.
+/// 훅과 겹쳐도 한 번만 닫힌다(`work::set_state` 가 행을 잠그고, 같은 상태면 아무것도 하지 않는다).
+pub async fn resync_closed_with(pool: &PgPool, grace_sec: i32, max: i64) -> sqlx::Result<usize> {
+    let missed: Vec<(String, String, String, Option<String>)> = sqlx::query_as(RESYNC_SQL)
+        .bind(grace_sec)
+        .bind(max)
+        .fetch_all(pool)
+        .await?;
+    let mut n = 0;
+    for (delegation, delegate, outcome, reason) in &missed {
+        n += close_children(
+            pool,
+            delegation,
+            Some(delegate),
+            outcome,
+            reason.as_deref(),
+            true,
+        )
+        .await?;
+    }
+    Ok(n)
+}
+
+/// 마지막으로 맞춘 때.
+static RESYNCED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// 지금 맞출 차례인가 — [`RESYNC_EVERY`] 에 한 번만 참이다(참이면 때를 적는다).
+fn resync_due(now: Instant) -> bool {
+    let Ok(mut at) = RESYNCED.lock() else {
+        return false;
+    };
+    if at.is_some_and(|t| now.duration_since(t) < RESYNC_EVERY) {
+        return false;
+    }
+    *at = Some(now);
+    true
+}
+
+/// 위임 기한 루프가 스윕마다 부른다(문지기 아래 — 서버가 여럿이어도 한 곳만 돈다). 그림자가 꺼져 있으면 아무것도 하지 않는다.
+/// 실패는 로그 한 줄(오류 갈래만)로 삼킨다 — 다음 차례에 다시 본다.
+pub async fn resync_closed() {
+    let Some(pool) = POOL.get() else { return };
+    if !resync_due(Instant::now()) {
+        return;
+    }
+    match resync_closed_with(pool, RESYNC_GRACE_SEC, RESYNC_MAX).await {
+        Ok(0) => {}
+        Ok(n) => eprintln!("work shadow: resynced {n} child works whose delegation had closed"),
+        Err(e) => eprintln!("work shadow: resync skipped ({})", kind_of(&e)),
+    }
 }
 
 /// 턴이 끝났을 때 서버가 아는 사실. 모두 「그 에이전트 × 그 스레드 × 그 턴」 기준이다.
@@ -352,6 +442,42 @@ mod tests {
                 assert!(work::STATES.contains(&s) && work::is_closed(s));
             }
         }
+    }
+
+    /// FX2a — 맞춤 문장은 읽기만 하고, 열린 하위 작업 × 닫힌 의무만 고르며, 고르는 결말은 전부 닫을 수 있는 것이다.
+    #[test]
+    fn resync_reads_only_open_children_of_closed_items() {
+        let low = RESYNC_SQL.to_ascii_lowercase();
+        assert!(low.starts_with("select "));
+        for w in ["insert ", "update ", "delete ", "for update", " body"] {
+            assert!(!low.contains(w), "{w}");
+        }
+        assert!(RESYNC_SQL.contains("w.delegation_id is not null and w.closed_at is null"));
+        assert!(RESYNC_SQL.contains("i.delegate_account_id = w.assignee_account_id"));
+        assert!(RESYNC_SQL.contains("limit $2"));
+        let listed = RESYNC_SQL
+            .split("i.outcome in (")
+            .nth(1)
+            .and_then(|r| r.split(')').next())
+            .unwrap();
+        let outcomes: Vec<&str> = listed
+            .split(',')
+            .map(|o| o.trim().trim_matches('\''))
+            .collect();
+        assert_eq!(outcomes.len(), 6);
+        for o in outcomes {
+            assert!(state_for(o).is_some(), "{o}");
+        }
+    }
+
+    #[test]
+    fn resync_runs_once_per_interval() {
+        let t0 = Instant::now();
+        assert!(resync_due(t0));
+        assert!(!resync_due(t0 + Duration::from_secs(15)));
+        assert!(!resync_due(t0 + RESYNC_EVERY - Duration::from_secs(1)));
+        assert!(resync_due(t0 + RESYNC_EVERY));
+        assert!(!resync_due(t0 + RESYNC_EVERY + Duration::from_secs(15)));
     }
 
     #[test]
