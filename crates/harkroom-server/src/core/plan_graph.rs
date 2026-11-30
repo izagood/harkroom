@@ -12,6 +12,8 @@ use std::collections::{HashMap, HashSet};
 
 /// TS `PLAN_LIMITS`. 그룹·단계 **수**의 상한은 넉넉하다 — 끝난 일을 합쳐 줄이지 않고 한 일마다 단계 하나로 남길 수 있게 하되,
 /// 계획 한 장(통째로 다시 쓰고 통째로 읽는 문서)이 끝없이 커지지는 않게 묶는다.
+/// 문서 전체 바이트 상한은 따로 두지 않는다(마이그레이션 209) — 아래 개수 × 칸 길이가 크기의 위쪽 끝이다. 링크·id 는 입력 꼴
+/// (`mcp::plan_input`)이 길이를 묶는다. 칸을 더할 때는 그 칸의 길이 상한을 같이 둬야 이 성질이 남는다.
 pub mod limits {
     pub const GROUPS: usize = 200;
     pub const STEPS: usize = 1000;

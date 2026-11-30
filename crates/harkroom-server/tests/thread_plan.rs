@@ -256,3 +256,189 @@ async fn valid_owner_runs_with_thread_plan_privileges_only() {
     .ok();
     println!("thread_plan: 위임장 유효성 문장이 칸 단위 GRANT 만으로 통과");
 }
+
+/// 계획판을 쓰는 에이전트 계정 — `Account` 는 도구 답이 읽는 칸만 채운다.
+fn agent_account(id: &str, handle: &str) -> harkroom_server::auth::Account {
+    harkroom_server::auth::Account {
+        id: id.into(),
+        handle: handle.into(),
+        display_name: handle.into(),
+        kind: "agent".into(),
+        is_admin: false,
+        role: "member".into(),
+        status: "online".into(),
+        status_text: None,
+        avatar_attachment_id: None,
+    }
+}
+
+/// `n` 단계짜리 계획 — 제목은 한글 120자(칸 상한 가득), 단계마다 PR 링크 하나.
+fn big_plan(manager: &str, n: usize) -> Value {
+    let title = "가".repeat(120);
+    let steps: Vec<Value> = (1..=n)
+        .map(|i| {
+            json!({
+                "id": format!("s{i}"), "title": title, "state": "done", "dependsOn": [],
+                "links": [{ "kind": "pr", "repo": "example/repo", "number": i }],
+            })
+        })
+        .collect();
+    json!({ "managerId": manager, "groups": [], "steps": steps })
+}
+
+async fn plan_row(admin: &PgPool, root: &str) -> (i64, i64, Value) {
+    let (rev, bytes, doc): (i64, i64, String) = sqlx::query_as(
+        "select rev::int8, octet_length(doc::text)::int8, doc::text from thread_plan where root_id = $1::uuid",
+    )
+    .bind(root)
+    .fetch_one(admin)
+    .await
+    .unwrap();
+    (rev, bytes, serde_json::from_str(&doc).unwrap())
+}
+
+/// 마이그레이션 209 — 문서 전체 크기 상한이 없다. 64KiB 를 넘는 계획판에 `thread.plan.item` 으로 단계 추가·링크 추가·제목 늘리기가
+/// 되고(앞에서는 DB 제약 위반이 `internal` 로 나왔다), 개수 상한(단계 1,000)은 그대로 `limit_exceeded` 로 막는다.
+#[tokio::test]
+async fn item_writes_pass_on_a_plan_larger_than_64k() {
+    use harkroom_server::core::mcp::plan_write::answer_item;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let checks: i64 = sqlx::query_scalar(
+        "select count(*)::int8 from pg_constraint where conrelid = 'thread_plan'::regclass and contype = 'c' \
+           and pg_get_constraintdef(oid) like '%octet_length%'",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(checks, 0, "thread_plan 에 문서 크기 제약이 남아 있다");
+
+    let fx = fixture(&admin, "big").await;
+    let me = agent_account(&fx.manager, "tp_m_big");
+    let root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'plan', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    // 단계 400개 × (제목 360바이트 + 링크) ≈ 190KB — 옛 상한의 약 3배(195KB).
+    sqlx::query("insert into thread_plan (root_id, channel_id, doc, updated_by) values ($1::uuid, $2::uuid, $3::jsonb, $4::uuid)")
+        .bind(&root)
+        .bind(&fx.ch)
+        .bind(big_plan(&fx.manager, 400).to_string())
+        .bind(&fx.manager)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let (rev0, bytes0, _) = plan_row(&admin, &root).await;
+    assert!(
+        bytes0 > 2 * 65536,
+        "fixture 가 64KiB 를 충분히 넘지 않는다: {bytes0}"
+    );
+
+    // ① 단계 추가.
+    let out = answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "type": "step", "title": "새 단계" }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    assert!(out.contains(r#"\"ok\":true"#), "단계 추가: {out}");
+    let (rev1, bytes1, doc1) = plan_row(&admin, &root).await;
+    assert_eq!(rev1, rev0 + 1);
+    assert!(bytes1 > bytes0);
+    assert_eq!(doc1["steps"].as_array().unwrap().len(), 401);
+
+    // ② 링크 추가.
+    let out = answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "type": "step", "id": "s1",
+                 "addLinks": [{ "kind": "pr", "repo": "example/other", "number": 7 }] }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    assert!(out.contains(r#"\"ok\":true"#), "링크 추가: {out}");
+    let (rev2, _, doc2) = plan_row(&admin, &root).await;
+    assert_eq!(rev2, rev1 + 1);
+    let s1 = doc2["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "s1")
+        .unwrap();
+    assert_eq!(s1["links"].as_array().unwrap().len(), 2);
+
+    // ③ 제목 늘리기(새 단계의 짧은 제목 → 상한 가득).
+    let out = answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "type": "step", "id": "s401", "title": "나".repeat(120) }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    assert!(out.contains(r#"\"ok\":true"#), "제목 늘리기: {out}");
+    assert_eq!(plan_row(&admin, &root).await.0, rev2 + 1);
+
+    // ④ 칸 상한은 그대로 — 제목 121자는 입력 꼴에서 떨어진다(Rust 가 답하지 않는다 = 저장 안 됨).
+    let over = answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "type": "step", "id": "s401", "title": "나".repeat(121) }),
+    )
+    .await;
+    assert!(over.is_none_or(|o| !o.contains(r#"\"ok\":true"#)));
+    assert_eq!(
+        plan_row(&admin, &root).await.0,
+        rev2 + 1,
+        "칸 상한을 넘긴 쓰기가 저장됐다"
+    );
+
+    // ⑤ 개수 상한도 그대로 — 단계 1,000개(약 480KB)까지는 쓰이고 1,001번째는 이름 있는 코드로 막힌다.
+    sqlx::query("update thread_plan set doc = $2::jsonb where root_id = $1::uuid")
+        .bind(&root)
+        .bind(big_plan(&fx.manager, 1000).to_string())
+        .execute(&admin)
+        .await
+        .unwrap();
+    let rev3 = plan_row(&admin, &root).await.0;
+    let out = answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "type": "step", "id": "s1000", "state": "active" }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    assert!(
+        out.contains(r#"\"ok\":true"#),
+        "단계 1,000개 판의 상태 바꾸기: {out}"
+    );
+    let out = answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "type": "step", "title": "넘치는 단계" }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    assert!(
+        out.contains("limit_exceeded") && !out.contains("internal"),
+        "1,001번째 단계: {out}"
+    );
+    assert_eq!(plan_row(&admin, &root).await.0, rev3 + 1);
+}
