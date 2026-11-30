@@ -5746,6 +5746,14 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port)))
         .await
         .expect("bind");
+    // N4-6 — 닫힌 위임의 늦은 결과 글 알림 스위치(`HARKROOM_LATE_REPORT_NOTIFY`, 기본 꺼짐). 켜졌을 때만 한 줄.
+    match harkroom_server::core::late_report::mode() {
+        harkroom_server::core::late_report::Mode::On => eprintln!("front: late report notify on"),
+        harkroom_server::core::late_report::Mode::Shadow => {
+            eprintln!("front: late report notify shadow")
+        }
+        harkroom_server::core::late_report::Mode::Off => {}
+    }
     eprintln!("front: listening on :{port}");
     axum::serve(
         listener,

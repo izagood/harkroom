@@ -1198,12 +1198,25 @@ pub(crate) async fn post_tx(
             }
         }
         if on && !had_open {
-            sqlx::query(s.deleg_pending.as_str())
+            let pending = sqlx::query(s.deleg_pending.as_str())
                 .bind(author)
                 .bind(r)
                 .bind(&id)
                 .execute(&mut *tx)
                 .await?;
+            // N4-6 — 결과 글인데 열린 의무도 보고된 의무도 없었다: 위임자가 이미 닫은 위임에 늦게 온 보고일 수 있다. 같은 update
+            // 길에 싣는다(스위치 `HARKROOM_LATE_REPORT_NOTIFY`, 기본 꺼짐 — 꺼져 있으면 아무것도 읽지 않는다). 실패는 그 안에서 삼킨다.
+            if closing && author_is_agent && pending.rows_affected() == 0 {
+                super::late_report::note(
+                    &mut tx,
+                    super::late_report::mode(),
+                    author,
+                    channel,
+                    r,
+                    &id,
+                )
+                .await;
+            }
         }
     }
     // 자기 조각·의무 있는 부름의 의무 — TS 는 의무를 커밋 뒤 다른 tx 로 만들지만(그 사이 실패면 글만 남는다)
