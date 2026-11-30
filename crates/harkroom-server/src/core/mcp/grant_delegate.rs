@@ -97,7 +97,7 @@ const AUDIT_SQL: &str = "insert into audit_log (action, actor_id, target, detail
 pub const CAUSE_SQL: &str = "select 1 from message m where m.id = $1::uuid and m.deleted_at is null \
      and exists (select 1 from inbox i where i.account_id = $2::uuid and i.message_id = m.id \
                  and i.created_at > now() - interval '60 minutes')";
-/// [`CAUSE_SQL`] 의 깨움 행 판(EC, [`crate::core::wake_cause`]) — 표 이름만 다르다.
+/// [`CAUSE_SQL`] 의 깨움 행 판(EC, [`crate::core::wake_cause`]) — 표 이름이 다르고 닫힌(`canceled`) 깨움을 거른다.
 pub fn cause_wake_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
