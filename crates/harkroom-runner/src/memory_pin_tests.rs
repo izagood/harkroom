@@ -64,6 +64,16 @@ fn hit(slug: &str, score: f64, name_hits: Option<u32>, value: &str, at: Option<&
 }
 
 #[test]
+fn recall_header_says_meaning_only_when_a_vector_hit_is_attached() {
+    let word = hit("mem/a", 3.0, Some(1), "b", None);
+    let mut meant = hit("mem/b", 0.0, None, "b", None);
+    meant.similarity = Some(0.6);
+    // 의미 검색이 꺼진 서버(similarity 없음) — 예전 문구 그대로.
+    assert!(recall_header(&[&word]).contains("러너가 낱말로 찾았다"));
+    assert!(recall_header(&[&word, &meant]).contains("러너가 낱말과 뜻으로 찾았다"));
+}
+
+#[test]
 fn vector_only_hit_passes_name_gate() {
     // 서버 하이브리드가 뜻으로만 잡은 것 — 이름 일치 셈이 없고 점수 0.
     let mut v = hit("mem/x", 0.0, None, "b", None);

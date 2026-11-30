@@ -395,46 +395,24 @@ async fn recall(
         None => vec![],
     };
     let hits: Vec<(Hit, Option<f64>)> = if vector.is_empty() {
-        word.into_iter()
-            .take(limit)
-            .map(|h| (Hit::Word(h), None))
-            .collect()
+        fuse_recall(word, &[], None, limit)
     } else {
-        let sims: HashMap<String, f64> = vector.iter().cloned().collect();
         let order = fuse(
             &word.iter().map(|h| h.slug.clone()).collect::<Vec<_>>(),
             &vector.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>(),
         );
-        let mut by_slug: HashMap<String, Hit> = word
-            .into_iter()
-            .map(|h| (h.slug.clone(), Hit::Word(h)))
-            .collect();
         let missing: Vec<String> = vector
             .iter()
             .map(|(s, _)| s.clone())
-            .filter(|s| !by_slug.contains_key(s))
+            .filter(|s| !word.iter().any(|h| &h.slug == s))
             .collect();
-        if !missing.is_empty() {
-            let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-                "{RECALL_ROW_SQL} and slug = any($2::text[])"
-            )))
-            .bind(&me.id)
-            .bind(&missing)
-            .fetch_all(read)
-            .await
-            .ok()?;
-            for c in recall_candidates(rows, &skip)? {
-                if c.slug.starts_with("mem/journal/") {
-                    continue;
-                }
-                by_slug.insert(c.slug.clone(), Hit::Vector(c));
-            }
-        }
-        order
-            .iter()
-            .filter_map(|s| by_slug.remove(s).map(|h| (h, sims.get(s).copied())))
-            .take(limit)
-            .collect()
+        // 벡터로만 잡힌 것을 다시 읽다 DB 오류가 나면 낱말 답으로 돌아간다(recall 전체를 실패시키지 않는다).
+        let extra = if missing.is_empty() {
+            Some(Vec::new())
+        } else {
+            recall_extra(read, &me.id, &missing, &skip).await
+        };
+        fuse_recall(word, &vector, extra.map(|e| (order, e)), limit)
     };
     if a.record_top > 0 {
         #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
@@ -466,6 +444,65 @@ async fn recall(
         "{{\"hits\":[{}]{tail}",
         out.join(",")
     )))
+}
+
+/// recall 에서 벡터로만 잡힌 slug 의 행을 다시 읽는다(범위는 낱말 쪽과 같은 `RECALL_ROW_SQL`). DB 오류면 `None`.
+async fn recall_extra(
+    read: &PgPool,
+    account_id: &str,
+    slugs: &[String],
+    skip: &HashSet<&str>,
+) -> Option<Vec<Candidate>> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{RECALL_ROW_SQL} and slug = any($2::text[])"
+    )))
+    .bind(account_id)
+    .bind(slugs)
+    .fetch_all(read)
+    .await
+    .ok()?;
+    Some(
+        recall_candidates(rows, skip)?
+            .into_iter()
+            .filter(|c| !c.slug.starts_with("mem/journal/"))
+            .collect(),
+    )
+}
+
+/// recall 의 낱말 hit 과 벡터 hit 을 섞는다. `fused` 가 `None`(벡터가 비었거나 다시 읽기가 실패)이면 낱말 답 그대로다 —
+/// 꺼짐일 때와 글자까지 같다. `Some((순서, 벡터로만 잡힌 행))` 이면 그 순서대로, 행이 없는 slug 는 건너뛴다.
+fn fuse_recall(
+    word: Vec<RecallHit>,
+    vector: &[(String, f64)],
+    fused: Option<(Vec<String>, Vec<Candidate>)>,
+    limit: usize,
+) -> Vec<(Hit, Option<f64>)> {
+    let Some((order, extra)) = fused else {
+        return word
+            .into_iter()
+            .take(limit)
+            .map(|h| (Hit::Word(h), None))
+            .collect();
+    };
+    let sims: HashMap<&str, f64> = vector.iter().map(|(s, v)| (s.as_str(), *v)).collect();
+    let mut by_slug: HashMap<String, Hit> = word
+        .into_iter()
+        .map(|h| (h.slug.clone(), Hit::Word(h)))
+        .collect();
+    for c in extra {
+        by_slug
+            .entry(c.slug.clone())
+            .or_insert_with(|| Hit::Vector(c));
+    }
+    order
+        .iter()
+        .filter_map(|s| {
+            by_slug
+                .remove(s)
+                .map(|h| (h, sims.get(s.as_str()).copied()))
+        })
+        .take(limit)
+        .collect()
 }
 
 /// recall 후보 — `exclude`(slug·slug@updatedAt)와 스레드 상태 꼴 이름을 뺀다.
@@ -591,6 +628,84 @@ mod tests {
         assert_eq!(names(&got), [("mem/w", 3, None), ("mem/x", 1, None)]);
         let got = fuse_plain(vec![hit("mem/w", 3), hit("mem/x", 1)], &vector, None, 1);
         assert_eq!(names(&got), [("mem/w", 3, None)]);
+    }
+
+    fn rhit(slug: &str, score: usize) -> RecallHit {
+        RecallHit {
+            slug: slug.to_owned(),
+            description: None,
+            kind: "topic".to_owned(),
+            score,
+            name_hits: 1,
+            term_hits: vec![],
+            value: String::new(),
+            updated_at: "T".to_owned(),
+        }
+    }
+
+    fn cand(slug: &str) -> Candidate {
+        Candidate {
+            slug: slug.to_owned(),
+            description: None,
+            kind: "topic".to_owned(),
+            value: String::new(),
+            updated_at: "T".to_owned(),
+        }
+    }
+
+    fn recall_names(v: &[(Hit, Option<f64>)]) -> Vec<(&str, bool, Option<f64>)> {
+        v.iter()
+            .map(|(h, s)| (h.slug(), matches!(h, Hit::Vector(_)), *s))
+            .collect()
+    }
+
+    /// recall 모드: 벡터로만 잡힌 행을 다시 읽다 실패하면(`None`) 낱말 답 그대로 — 벡터 순서·similarity 가 섞이지 않는다.
+    #[test]
+    fn recall_failed_reread_falls_back_to_word_answer() {
+        let vector = vec![("mem/v".to_owned(), 0.9), ("mem/w".to_owned(), 0.6)];
+        let got = fuse_recall(vec![rhit("mem/w", 5), rhit("mem/x", 2)], &vector, None, 5);
+        assert_eq!(
+            recall_names(&got),
+            [("mem/w", false, None), ("mem/x", false, None)]
+        );
+        let got = fuse_recall(vec![rhit("mem/w", 5), rhit("mem/x", 2)], &vector, None, 1);
+        assert_eq!(recall_names(&got), [("mem/w", false, None)]);
+    }
+
+    /// recall 모드: 다시 읽기가 되면 섞은 순서대로, 다시 읽어도 없는 slug 는 건너뛰고 limit 은 남은 것에 건다.
+    #[test]
+    fn recall_reread_rows_follow_fused_order() {
+        let vector = vec![("mem/v".to_owned(), 0.9), ("mem/w".to_owned(), 0.6)];
+        let order = vec![
+            "mem/w".to_owned(),
+            "mem/gone".to_owned(),
+            "mem/v".to_owned(),
+            "mem/x".to_owned(),
+        ];
+        let got = fuse_recall(
+            vec![rhit("mem/w", 5), rhit("mem/x", 2)],
+            &vector,
+            Some((order.clone(), vec![cand("mem/v")])),
+            5,
+        );
+        assert_eq!(
+            recall_names(&got),
+            [
+                ("mem/w", false, Some(0.6)),
+                ("mem/v", true, Some(0.9)),
+                ("mem/x", false, None)
+            ]
+        );
+        let got = fuse_recall(
+            vec![rhit("mem/w", 5), rhit("mem/x", 2)],
+            &vector,
+            Some((order, vec![cand("mem/v")])),
+            2,
+        );
+        assert_eq!(
+            recall_names(&got),
+            [("mem/w", false, Some(0.6)), ("mem/v", true, Some(0.9))]
+        );
     }
 
     /// 다시 읽기가 되면 섞은 순서대로, 다시 읽어도 없는 slug(그 사이 숨김·보관됨)는 빠진다.
