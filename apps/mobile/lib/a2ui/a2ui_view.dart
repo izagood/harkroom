@@ -18,9 +18,14 @@ import 'package:a2ui_flutter/a2ui_flutter.dart';
 import 'package:flutter/material.dart';
 import 'package:json_schema_builder/json_schema_builder.dart' show Schema;
 
+import '../api/models.dart';
 import '../i18n/i18n.dart';
 import '../ui/tokens.dart';
 import 'a2ui_check.dart';
+
+/// 이 글에 `ui` 그림을 그리는가. 시스템 줄은 서버가 만든 기록이라 그림을 싣지 않는다 — 실려 와도
+/// 그리지 않는다(데스크톱 MessageItem 의 `!isSystem` 과 같다, R5 security 조건 10).
+bool showsMessageUi(MessageRow m) => m.ui != null && m.kind != MessageKind.system;
 
 /// 카탈로그 밖 컴포넌트 이름(거절 상자가 이름을 댄다). 못 찾으면 null.
 String? unknownA2uiComponent(Object? ui) {

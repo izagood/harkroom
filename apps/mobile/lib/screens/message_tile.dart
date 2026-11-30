@@ -168,7 +168,8 @@ class MessageTile extends StatelessWidget {
                 ),
                 if (card != null) Padding(padding: const EdgeInsets.only(top: 6), child: card),
                 // 그림(`ui`)은 본문 다음, 첨부·반응 앞(디자인 1). 그릴 수 없으면 점선 한 줄이 된다.
-                if (message.ui != null)
+                // 시스템 줄에는 그리지 않는다(데스크톱 `!isSystem` 과 같다 — R5 security 조건 10).
+                if (showsMessageUi(message))
                   Padding(padding: const EdgeInsets.only(top: 6), child: A2uiView(ui: message.ui)),
                 if (!attachmentsInGlow) AttachmentStrip(attachments: message.attachments, message: message),
                 if (message.reactions.isNotEmpty)
