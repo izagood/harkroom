@@ -344,6 +344,9 @@ pub(crate) struct Origin<'a> {
     /// TS `serverNotice` — 서버가 에이전트 이름으로 세운 알림 줄(백스톱 카드, C1c-4d-2). 결과가 아니다: 회신권·위임 의무·암묵 위임을
     /// 건드리지 않고, 갈래 판정(TS 몫)도 하지 않는다(서버 안쪽 호출이라 넘길 TS 라우트가 없다). 라우트 입력에서는 켜지 않는다.
     pub(crate) server_notice: bool,
+    /// A2UI 선언형 그림 답(R1b-2) — MCP `message.post` 의 `ui`. 입구에서 [`super::a2ui_check::check_ui`] 를 지난 값만 싣는다.
+    /// `message.ui` 칸에 그대로 들어간다. REST·서버 안쪽 글은 비어 있다.
+    pub(crate) ui: Option<Value>,
     /// 결과를 닫는 글(`meta.kind` 가 `failure`·`report`, C3b-2c). 작성자가 담당인 **안 닫힌** 위임 항목이 이 스레드에 있으면 TS
     /// `closeDelegationsForReply` 가 그 항목을 닫고 위임자를 깨운다.
     pub(crate) closes_delegation: bool,
@@ -904,6 +907,7 @@ pub(crate) async fn post_tx(
         .bind(Value::Object(meta).to_string())
         .bind(input.also_in_channel)
         .bind(cause_link_id)
+        .bind(origin.ui.as_ref().map(Value::to_string))
         .fetch_one(&mut *tx)
         .await?;
     if !attachment_ids.is_empty() {
@@ -1677,6 +1681,7 @@ pub async fn post(
         &audience,
         is_dm,
         &Origin {
+            ui: None,
             before_commit: hook.as_ref().map(|h| h as &dyn BeforeCommit),
             defer_inbox_events: chat_apply,
             chat_ask_rust: chat_on && human_session,
@@ -1827,6 +1832,7 @@ mod tests {
         assert!(Origin::default().before_commit.is_none());
         let hook = Reject;
         let o = Origin {
+            ui: None,
             before_commit: Some(&hook),
             ..Origin::default()
         };

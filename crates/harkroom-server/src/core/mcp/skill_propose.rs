@@ -224,6 +224,7 @@ pub async fn answer(st: &PostState, me: &Account, args: &Value) -> Option<String
         also_in_channel: false,
     };
     let origin = Origin {
+        ui: None,
         meta,
         system: true,
         ..Origin::default()

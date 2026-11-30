@@ -543,6 +543,7 @@ async fn announce_by(
         also_in_channel: false,
     };
     let origin = Origin {
+        ui: None,
         meta,
         system: true,
         no_mentions: true,

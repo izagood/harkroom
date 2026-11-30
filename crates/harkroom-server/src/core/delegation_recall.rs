@@ -505,6 +505,7 @@ pub async fn schedule(
         also_in_channel: false,
     };
     let origin = Origin {
+        ui: None,
         meta: recall_meta(&c.delegation_id, attempt, &body, &wake_at),
         wake: true,
         server_notice: true,

@@ -211,6 +211,7 @@ async fn post_system(
         also_in_channel: false,
     };
     let origin = Origin {
+        ui: None,
         meta,
         system: true,
         ..Origin::default()

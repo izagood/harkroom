@@ -12,6 +12,8 @@
 use super::tools::err;
 use crate::auth::Account;
 use crate::core::audience::audience_for;
+use super::respond::text_result;
+use crate::core::a2ui_check;
 use crate::core::cause_link;
 use crate::core::delegate_write;
 use crate::core::msg_edit::MAX_MESSAGE_BODY_CHARS;
@@ -32,6 +34,8 @@ struct Args {
     post: PostBody,
     /// 다듬은 모델 신고(빈 값이면 없음).
     model: Option<String>,
+    /// A2UI 그림 답(R1b-2) — [`ui_arg`] 를 지난 값. `message.post`([`answer`])만 채운다.
+    ui: Option<Value>,
 }
 
 /// zod `inputSchema` 를 그대로 받는 인자만 `Some`. 틀린 꼴·비지 않은 `agentModels`·서로게이트 쌍이 갈리는 모델은 `None`(→ TS 가 검증 오류나 그 갈래를 낸다).
@@ -95,7 +99,50 @@ fn parse(args: &Value) -> Option<Args> {
             thread_root,
         },
         model,
+        ui: None,
     })
+}
+
+/// `ui` 가 문자열로 올 때 받는 원문 바이트 상한 — 간격·들여쓰기가 섞여도 받도록 검증 상한의 네 배까지만 파싱한다.
+/// 파싱 뒤에는 [`a2ui_check::check_ui`] 가 간격 없는 바이트로 다시 잰다(security R1b-2 ①).
+const UI_STRING_MAX_BYTES: usize = 4 * a2ui_check::UI_MAX_BYTES;
+
+/// `message.post` 의 `ui`(R1b-2). 없거나 `null` 이면 없음. 객체면 그대로, 문자열이면 **길이를 먼저 재고** 파싱한다.
+/// 그다음 크기 → 스키마 → 구조([`a2ui_check::check_ui`]). 거절은 code·id 만 싣는다 — `ui` 원문은 오류·로그에 싣지 않는다(②).
+fn ui_arg(args: &Value) -> Result<Option<Value>, String> {
+    let v = match args.get("ui") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(s)) => {
+            if s.len() > UI_STRING_MAX_BYTES {
+                return Err(ui_err(&a2ui_check::UiReject {
+                    code: "too_large",
+                    id: None,
+                }));
+            }
+            serde_json::from_str::<Value>(s).map_err(|_| {
+                err(
+                    "ui_invalid",
+                    "ui 는 A2UI 메시지 배열(JSON)이어야 한다 — 문자열이면 JSON 으로 읽히지 않는다",
+                )
+            })?
+        }
+        Some(v) => v.clone(),
+    };
+    a2ui_check::check_ui(&v).map_err(|r| ui_err(&r))?;
+    Ok(Some(v))
+}
+
+/// `ui` 거절 오류 — `ui_invalid` 에 거절 낱말(`reason`)과 걸린 컴포넌트 id 만 싣는다.
+fn ui_err(r: &a2ui_check::UiReject) -> String {
+    let mut msg = format!("ui 를 받지 않았다: {}", r.code);
+    if let Some(id) = &r.id {
+        msg.push_str(&format!(" (component {id})"));
+    }
+    text_result(&format!(
+        "{{\"error\":{{\"code\":\"ui_invalid\",\"reason\":{},\"message\":{}}}}}",
+        Value::from(r.code),
+        Value::from(msg)
+    ))
 }
 
 /// TS `postedResult` — 못 부른 이름(호출 범위 밖)을 앞세운다. 사슬 상한에 막힌 부름은 없다(O1).
@@ -222,7 +269,11 @@ pub async fn answer(
     turn: Option<&str>,
     operator: bool,
 ) -> Option<String> {
-    let a = parse(args)?;
+    let mut a = parse(args)?;
+    a.ui = match ui_arg(args) {
+        Ok(v) => v,
+        Err(refused) => return Some(refused),
+    };
     let bound = cause.filter(|_| operator);
     let meta = match objective_meta(st, me, args, a.post.thread_root.as_deref(), bound).await? {
         Ok(m) => m,
@@ -261,6 +312,7 @@ pub(super) async fn answer_artifact(
         channel: channel.to_owned(),
         post: post_body,
         model,
+        ui: None,
     };
     post(
         st,
@@ -620,6 +672,7 @@ pub async fn answer_notice(
             thread_root: n.thread_root,
         },
         model: None,
+        ui: None,
     };
     post(
         st,
@@ -1041,6 +1094,7 @@ async fn post_service(
     let is_dm = msg_post::channel_is_dm(&st.read, &a.channel).await.ok()?;
     let audience = audience_for(&st.read, &a.channel).await.ok()?.to_json();
     let origin = Origin {
+        ui: None,
         plan_auto_stamp: None,
         defer_inbox_events: false,
         chat_ask_rust: false,
@@ -1361,6 +1415,7 @@ async fn post_full(
     let is_dm = msg_post::channel_is_dm(&st.read, &a.channel).await.ok()?;
     let audience = audience_for(&st.read, &a.channel).await.ok()?.to_json();
     let origin = Origin {
+        ui: a.ui.clone(),
         plan_auto_stamp: None,
         defer_inbox_events: false,
         // 대신하기 카드(P6-4b) — 스레드에 옛 카드가 열려 있으니 [`msg_post::post_in_tx`] 의 카드 답 갈래(`TS_THREAD_SQL`)가 TS 로 넘긴다.
@@ -2899,5 +2954,55 @@ mod tests {
             i,
             json!({ "key": "system.runner.controlledByOwner", "args": { "agentId": R, "pending": 1 } })
         );
+    }
+
+    /// R1b-2 — `message.post` 의 `ui`: 없음·null·객체·문자열을 받고, 거절은 code·id 만 싣는다(원문을 되돌리지 않는다).
+    #[test]
+    fn ui_arg_accepts_and_refuses_without_echo() {
+        let cases: Value =
+            serde_json::from_str(include_str!("../../../../../packages/shared/a2ui/cases.json"))
+                .unwrap();
+        let case = |name: &str| {
+            cases["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["name"] == name)
+                .unwrap()["ui"]
+                .clone()
+        };
+        let good = case("text-only");
+        assert_eq!(ui_arg(&json!({})), Ok(None));
+        assert_eq!(ui_arg(&json!({ "ui": null })), Ok(None));
+        assert_eq!(ui_arg(&json!({ "ui": good })), Ok(Some(good.clone())));
+        // 문자열(들여쓴 JSON 도)은 읽어서 같은 값으로 싣는다.
+        let pretty = serde_json::to_string_pretty(&good).unwrap();
+        assert_eq!(ui_arg(&json!({ "ui": pretty })), Ok(Some(good.clone())));
+
+        let reason = |r: Result<Option<Value>, String>| -> Value {
+            let e = r.unwrap_err();
+            let v: Value = serde_json::from_str(&e).unwrap();
+            let inner: Value =
+                serde_json::from_str(v["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(inner["error"]["code"], "ui_invalid");
+            inner["error"].clone()
+        };
+        // 스키마 거절 — 원문(본문 글자)은 오류에 없다.
+        let mut bad = good.clone();
+        let secret = "ZZ-ui-original-text-ZZ";
+        bad[1]["updateComponents"]["components"][0]["html"] = json!(secret);
+        let e = reason(ui_arg(&json!({ "ui": bad })));
+        assert_eq!(e["reason"], "schema");
+        assert!(!e.to_string().contains(secret));
+        // 구조 거절은 걸린 id 를 싣는다.
+        let e = reason(ui_arg(&json!({ "ui": case("orphan") })));
+        assert!(e["message"].as_str().unwrap().contains("component"));
+        // 상한 — 검증 상한을 넘는 객체, 파싱 전에 길이로 거절하는 문자열.
+        assert_eq!(reason(ui_arg(&json!({ "ui": case("too-large") })))["reason"], "too_large");
+        let long = format!("[{}]", " ".repeat(UI_STRING_MAX_BYTES));
+        assert_eq!(reason(ui_arg(&json!({ "ui": long })))["reason"], "too_large");
+        // JSON 이 아닌 문자열 — 원문을 싣지 않는다.
+        let e = reason(ui_arg(&json!({ "ui": format!("not json {secret}") })));
+        assert!(!e.to_string().contains(secret));
     }
 }

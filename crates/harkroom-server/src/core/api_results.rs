@@ -292,6 +292,7 @@ async fn report(st: &PostState, agent: &str, operator: &str, b: &ResultBody) -> 
         also_in_channel: false,
     };
     let origin = Origin {
+        ui: None,
         meta,
         system: true,
         no_mentions: true,

@@ -489,6 +489,7 @@ async fn post_wake(st: &PostState, root: &str, wk: &Wake) -> sqlx::Result<()> {
         also_in_channel: false,
     };
     let origin = Origin {
+        ui: None,
         meta,
         system: true,
         server_notice: true,

@@ -1124,6 +1124,11 @@ export interface MessageRow {
   createdAt: string;
   /** 수정된 적이 없으면 null. */
   editedAt: string | null;
+  /**
+   * A2UI 선언형 그림 답(`a2ui.ts` 의 `HarkroomUiPayload` 꼴) — 서버가 저장할 때 크기·스키마·구조를 본 값이다.
+   * 그림이 없거나 지운 글이면 null. 그리는 쪽은 다시 검사한 뒤에 그린다(옛 서버 응답에는 칸이 없다).
+   */
+  ui?: unknown[] | null;
   /** 아무도 안 눌렀으면 빈 배열. 필드가 없는 것과 구분해야 UI 가 분기할 필요가 없다. */
   reactions: ReactionRow[];
   /** 첨부가 없으면 빈 배열. 사용자가 고른 순서를 지킨다. */

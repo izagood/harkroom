@@ -239,6 +239,7 @@ pub(crate) async fn post_line_id(
         also_in_channel: false,
     };
     let origin = Origin {
+        ui: None,
         meta,
         system: true,
         server_notice: true,

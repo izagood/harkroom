@@ -487,6 +487,7 @@ async fn send_posts(
             &audience,
             is_dm,
             &Origin {
+                ui: None,
                 service_call: true,
                 ..Origin::default()
             },
