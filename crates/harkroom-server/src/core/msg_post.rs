@@ -1218,6 +1218,7 @@ pub(crate) async fn post_tx(
                     channel,
                     r,
                     &id,
+                    &super::mention_parse::mentioned_ids(&calls.normalized_body),
                 )
                 .await;
             }
