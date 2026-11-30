@@ -53,6 +53,10 @@ export function judgeUi(ui: unknown): UiVerdict {
   const payload = ui as HarkroomUiPayload;
   const r = checkUiStructure(payload);
   if (!r.ok) return { ok: false, code: r.code };
+  // 계약(카탈로그 v2)은 받지만 이 앱이 아직 그리지 않는 컴포넌트(Button·ChoicePicker, R5 P4 전) — 이름을 대는 거절 상자.
+  // 라이브러리는 모르는 타입을 오류 없이 넘겨 빈 자리로 그리므로(부분 그림) 여기서 먼저 막는다.
+  const unsupported = findUnknownComponent(ui);
+  if (unsupported !== undefined) return { ok: false, code: 'unsupported', unknownComponent: unsupported };
   const byId = new Map<string, A2uiComponent>();
   for (const c of payload[1].updateComponents.components) byId.set(c.id, c);
   return { ok: true, byId };

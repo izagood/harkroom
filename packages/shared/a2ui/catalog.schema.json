@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
-  "title": "harkroom A2UI catalog v1 — message ui payload",
-  "description": "A message's `ui` field: an A2UI v1.0 message list (createSurface then updateComponents) that may only place components from the harkroom catalog. Data shape only — look and spacing belong to the client theme. Structural rules JSON Schema cannot say (unique ids, references, root, cycles, one surface) live in src/a2ui.ts and are pinned by cases.json.",
+  "title": "harkroom A2UI catalog v2 — message ui payload",
+  "description": "A message's `ui` field: an A2UI v1.0 message list (createSurface then updateComponents) that may only place components from the harkroom catalog. Data shape only — look and spacing belong to the client theme. Structural rules JSON Schema cannot say (unique ids, references, root, cycles, one surface) live in src/a2ui.ts — plus the v2 action rules: action count, label characters, distinct option values — and are pinned by cases.json.",
   "x-harkroom-catalog": {
     "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
     "a2uiVersion": "1.0",
-    "components": ["Column", "Text", "Table", "Stat"]
+    "components": ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker"]
   },
   "type": "array",
   "minItems": 2,
@@ -22,6 +22,21 @@
       "pattern": "^[A-Za-z0-9_-]{1,64}$"
     },
     "shortText": { "type": "string", "maxLength": 200 },
+    "actionLabel": {
+      "description": "Literal text on a button or option. No child component, binding or expression. Control, format (Cf) and bidi characters are refused by the structure check (label_chars).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "actionValue": {
+      "description": "Literal value the agent receives when pressed — a short machine word, never free text.",
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{1,32}$"
+    },
+    "allowedClickers": {
+      "description": "Who may press. Narrowing only: thread_viewers (default — people who can see the thread) or requester (the person behind the turn that drew it, fixed by the server).",
+      "enum": ["thread_viewers", "requester"]
+    },
     "cell": {
       "oneOf": [
         { "type": "string", "maxLength": 500 },
@@ -74,13 +89,15 @@
       "required": ["id", "component"],
       "properties": {
         "id": { "$ref": "#/$defs/id" },
-        "component": { "enum": ["Column", "Text", "Table", "Stat"] }
+        "component": { "enum": ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker"] }
       },
       "allOf": [
         { "if": { "properties": { "component": { "const": "Column" } } }, "then": { "$ref": "#/$defs/Column" } },
         { "if": { "properties": { "component": { "const": "Text" } } }, "then": { "$ref": "#/$defs/Text" } },
         { "if": { "properties": { "component": { "const": "Table" } } }, "then": { "$ref": "#/$defs/Table" } },
-        { "if": { "properties": { "component": { "const": "Stat" } } }, "then": { "$ref": "#/$defs/Stat" } }
+        { "if": { "properties": { "component": { "const": "Stat" } } }, "then": { "$ref": "#/$defs/Stat" } },
+        { "if": { "properties": { "component": { "const": "Button" } } }, "then": { "$ref": "#/$defs/Button" } },
+        { "if": { "properties": { "component": { "const": "ChoicePicker" } } }, "then": { "$ref": "#/$defs/ChoicePicker" } }
       ]
     },
     "Column": {
@@ -150,6 +167,45 @@
         "unit": { "type": "string", "maxLength": 20 },
         "delta": { "type": "string", "maxLength": 40 },
         "trend": { "enum": ["up", "down", "flat"] }
+      }
+    },
+    "Button": {
+      "description": "A press that wakes the agent that drew it, once per person. No action, functionCall, child or binding: what the agent receives ({componentId, label, value}) is rebuilt by the server from the stored ui.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "label", "value"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "Button" },
+        "label": { "$ref": "#/$defs/actionLabel" },
+        "value": { "$ref": "#/$defs/actionValue" },
+        "allowedClickers": { "$ref": "#/$defs/allowedClickers" }
+      }
+    },
+    "ChoicePicker": {
+      "description": "Single choice among literal options; picking one submits it once. Option values are distinct (structure check duplicate_option).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "options"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "ChoicePicker" },
+        "label": { "$ref": "#/$defs/actionLabel" },
+        "options": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["label", "value"],
+            "properties": {
+              "label": { "$ref": "#/$defs/actionLabel" },
+              "value": { "$ref": "#/$defs/actionValue" }
+            }
+          }
+        },
+        "allowedClickers": { "$ref": "#/$defs/allowedClickers" }
       }
     }
   }

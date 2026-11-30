@@ -22,14 +22,65 @@
  * - 데이터 바인딩(`{path}`)·`updateDataModel`·`deleteSurface` — 채팅 글은 한 번 쓰고 끝나는 정적 그림이다.
  * - 다른 카탈로그 섞기(`@catalogId`) — "카탈로그 밖 컴포넌트는 거절"을 한 줄로 지키려고.
  * - 색·간격·글꼴 — A2UI v1.0 도 theme 을 뺐다. 모양은 앱 테마가 정한다.
- * - 버튼·입력(action) — 사람에게 고르게 하는 길은 아직 `message.ask` 하나다.
+ * - 자유 입력(TextField)·클라이언트 함수(`functionCall`·`openUrl`) — 카탈로그에 없다.
+ *
+ * ## v2 에서 더한 것 — Button·ChoicePicker (R5)
+ *
+ * 누르면 그 그림을 그린 에이전트의 턴을 깨운다. 라벨은 리터럴 글자(≤40자, 제어·서식·bidi 글자 거절),
+ * 값은 짧은 기계 낱말(`^[a-z0-9_-]{1,32}$`)뿐이다. `action`·`functionCall`·자식·바인딩·식 키는 스키마에
+ * 아예 없어 거절된다. 에이전트가 받는 것은 클라이언트가 보낸 값이 아니라 서버가 저장된 `ui` 에서 다시 꺼낸
+ * `{componentId, label, value}` 다. 서버 권한 카드(`message.ask`)를 대신하지 않는다.
  */
 
 /** createSurface 의 catalogId. 식별자일 뿐이라 이 URL 을 내려받지 않는다. */
 export const HARKROOM_A2UI_CATALOG_ID =
   'https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json';
 
-export const HARKROOM_A2UI_COMPONENTS = ['Column', 'Text', 'Table', 'Stat'] as const;
+export const HARKROOM_A2UI_COMPONENTS = ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker'] as const;
+
+/** 누르는 컴포넌트(R5). 한 `ui` 에 이것들이 몇 개까지 있을 수 있나. */
+export const HARKROOM_A2UI_ACTION_COMPONENTS = ['Button', 'ChoicePicker'] as const;
+export const A2UI_MAX_ACTIONS = 10;
+
+/**
+ * 버튼·선택지 라벨에 못 넣는 글자 — 제어(Cc)·서식(Cf, 폭 없는 글자·bidi 제어 포함)·줄/문단 구분자.
+ * 보이는 라벨과 실제 글자가 갈라지는 길(라벨 위장)을 막는다. 서버(Rust)·모바일(Dart)이 같은 표를 쓴다.
+ * [시작, 끝] 닫힌 구간이다.
+ */
+export const A2UI_LABEL_FORBIDDEN: ReadonlyArray<readonly [number, number]> = [
+  [0x0000, 0x001f],
+  [0x007f, 0x009f],
+  [0x00ad, 0x00ad],
+  [0x0600, 0x0605],
+  [0x061c, 0x061c],
+  [0x06dd, 0x06dd],
+  [0x070f, 0x070f],
+  [0x0890, 0x0891],
+  [0x08e2, 0x08e2],
+  [0x180e, 0x180e],
+  [0x200b, 0x200f],
+  [0x2028, 0x202e],
+  [0x2060, 0x2064],
+  [0x2066, 0x206f],
+  [0xfeff, 0xfeff],
+  [0xfff9, 0xfffb],
+  [0x110bd, 0x110bd],
+  [0x110cd, 0x110cd],
+  [0x13430, 0x1343f],
+  [0x1bca0, 0x1bca3],
+  [0x1d173, 0x1d17a],
+  [0xe0001, 0xe0001],
+  [0xe0020, 0xe007f],
+];
+
+/** 라벨이 못 넣는 글자를 품었나. */
+export function hasForbiddenLabelChar(label: string): boolean {
+  for (const ch of label) {
+    const cp = ch.codePointAt(0) as number;
+    if (A2UI_LABEL_FORBIDDEN.some(([a, b]) => cp >= a && cp <= b)) return true;
+  }
+  return false;
+}
 export type HarkroomA2uiComponentName = (typeof HARKROOM_A2UI_COMPONENTS)[number];
 
 /** 그림의 시작점. A2UI 는 id 가 `root` 인 컴포넌트부터 그린다. */
@@ -51,6 +102,9 @@ export interface A2uiComponent {
   children?: string[];
   columns?: string[];
   rows?: (string | number)[][];
+  label?: string;
+  value?: string;
+  options?: { label: string; value: string }[];
   [key: string]: unknown;
 }
 
@@ -74,7 +128,10 @@ export type UiRejectCode =
   | 'root_is_child'
   | 'unreachable'
   | 'too_deep'
-  | 'table_row_width';
+  | 'table_row_width'
+  | 'too_many_actions'
+  | 'label_chars'
+  | 'duplicate_option';
 
 export type UiCheck = { ok: true } | { ok: false; code: UiRejectCode; id?: string };
 
@@ -141,6 +198,18 @@ export function checkUiStructure(payload: HarkroomUiPayload): UiCheck {
     if ((c.rows ?? []).some((row) => row.length !== width)) {
       return { ok: false, code: 'table_row_width', id: c.id };
     }
+  }
+
+  // v2 누르는 컴포넌트(R5). 개수 → 라벨 글자 → 선택지 값 중복 순서.
+  const actions = components.filter((c) => (HARKROOM_A2UI_ACTION_COMPONENTS as readonly string[]).includes(c.component));
+  if (actions.length > A2UI_MAX_ACTIONS) return { ok: false, code: 'too_many_actions' };
+  for (const c of actions) {
+    const labels = [c.label, ...(c.options ?? []).map((o) => o.label)].filter((l): l is string => typeof l === 'string');
+    if (labels.some(hasForbiddenLabelChar)) return { ok: false, code: 'label_chars', id: c.id };
+  }
+  for (const c of actions) {
+    const values = (c.options ?? []).map((o) => o.value);
+    if (new Set(values).size !== values.length) return { ok: false, code: 'duplicate_option', id: c.id };
   }
 
   return { ok: true };
