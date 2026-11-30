@@ -1,5 +1,5 @@
 //! 임대·사슬 판정 이전(`core::wake_cause`, EC)을 실제 Postgres 로 본다 — 깨움 행 문장 다섯이 inbox 문장과 같은 답을 내는지,
-//! 읽음·지움·사유 바꿔 적기 뒤에도 같은지, 남의 깨움으로는 답이 생기지 않는지.
+//! 읽음·지움·사유 바꿔 적기 뒤에도 같은지, 남의 깨움·닫힌(`canceled`) 깨움으로는 답이 생기지 않는지.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 //! - `HARKROOM_TEST_WRITE_DATABASE_URL` 이 있으면 쓰기는 그 역할(같이 쓰기 권한 + inbox 읽음 칸)로 돈다.
 use harkroom_server::core::cause_link::{reasons_from, verified_link_from};
@@ -230,6 +230,11 @@ async fn wake_statements_answer_like_the_inbox_statements() {
         .await
         .unwrap();
     assert_eq!(state, "canceled");
+    drop(conn);
+    // 닫힌(`canceled`) 깨움은 나머지 문장에서도 「불렸다」가 아니다 — 사슬 고리·사유·후속 보고·권한 위임 원인이 inbox 판처럼 비어 있다.
+    let (cause, _, link, reasons, followup, woke) = both(&admin, &agent, &m3).await;
+    assert!(!cause && !link && !followup && !woke);
+    assert!(reasons.is_empty());
 
     // ⑩ 지운 글은 두 판 모두 원인이 아니다.
     sqlx::query("update message set deleted_at = now() where id = $1::uuid")
@@ -239,4 +244,33 @@ async fn wake_statements_answer_like_the_inbox_statements() {
         .unwrap();
     let (cause, _, link, _, _, woke) = both(&admin, &agent, &m2).await;
     assert!(!cause && !link && !woke);
+
+    // ⑪ 후속 보고 줄이 지워지고 부름 줄로 갈음된 글 — 닫힌 후속 보고 깨움이 남아 있어도 두 판 모두 부른 사람을 잇고,
+    //    후속 보고로 읽지 않고, 사유는 살아 있는 줄 것만이다.
+    let m4 = message(&admin, &ch, &human).await;
+    let i4 = inbox(&admin, &agent, &m4, "delegation_followup").await;
+    mirror(&w, &m4, &agent).await;
+    sqlx::query("delete from inbox where id = $1")
+        .bind(i4)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let mut tx = w.begin().await.unwrap();
+    cancel_now(&mut tx, &[i4]).await;
+    tx.commit().await.unwrap();
+    inbox(&admin, &agent, &m4, "mention").await;
+    mirror(&w, &m4, &agent).await;
+    let (cause, principal, link, reasons, followup, woke) = both(&admin, &agent, &m4).await;
+    assert!(cause && link && woke && !followup);
+    assert_eq!(principal.as_deref(), Some(human.as_str()));
+    assert_eq!(reasons, vec!["mention".to_string()]);
+    let states: Vec<String> = sqlx::query_scalar(
+        "select state from wake where account_id = $1::uuid and message_id = $2::uuid order by state",
+    )
+    .bind(&agent)
+    .bind(&m4)
+    .fetch_all(&admin)
+    .await
+    .unwrap();
+    assert_eq!(states, vec!["canceled".to_string(), "pending".to_string()]);
 }

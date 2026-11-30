@@ -1984,7 +1984,7 @@ pub const CAUSE_CHAIN_ROOT_MAX_AGE_MS: i64 = 7 * 86_400_000;
 
 pub const CHAIN_FOLLOWUP_SQL: &str = "select 1 from inbox where account_id = $1::uuid and message_id = $2::uuid and reason = 'delegation_followup' limit 1";
 
-/// [`CHAIN_FOLLOWUP_SQL`] 의 깨움 행 판(EC, [`super::wake_cause`]) — 표 이름만 다르다.
+/// [`CHAIN_FOLLOWUP_SQL`] 의 깨움 행 판(EC, [`super::wake_cause`]) — 표 이름이 다르고 닫힌(`canceled`) 깨움을 거른다.
 pub fn chain_followup_wake_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| super::wake_cause::swap(CHAIN_FOLLOWUP_SQL, super::wake_cause::BARE_SWAPS))
