@@ -38,6 +38,13 @@ export const A2UI_ROOT_ID = 'root';
 /** Column 을 몇 겹까지 겹칠 수 있나. 채팅 안 그림이 그 이상 깊을 이유가 없다. */
 export const A2UI_MAX_DEPTH = 8;
 
+/**
+ * `ui` 한 벌의 바이트 상한 — 간격 없는 JSON(`JSON.stringify`)의 UTF-8 길이. 스키마의 칸별 상한을 다 채우면
+ * 수십 MB 가 스키마를 통과하므로, 서버는 스키마로 검증하기 **전에** 이것부터 본다. 표 하나·수치 몇 개짜리
+ * 채팅 그림은 수 KB 다.
+ */
+export const A2UI_UI_MAX_BYTES = 65_536;
+
 export interface A2uiComponent {
   id: string;
   component: HarkroomA2uiComponentName;
@@ -57,6 +64,7 @@ export type HarkroomUiPayload = [
  * `schema` 는 스키마 단계의 거절이다(어느 자리가 틀렸는지는 검증기마다 말이 달라 표에 싣지 않는다).
  */
 export type UiRejectCode =
+  | 'too_large'
   | 'schema'
   | 'surface_mismatch'
   | 'duplicate_id'
@@ -69,6 +77,15 @@ export type UiRejectCode =
   | 'table_row_width';
 
 export type UiCheck = { ok: true } | { ok: false; code: UiRejectCode; id?: string };
+
+/**
+ * 바이트 상한. 검증 순서는 크기 → 스키마 → `checkUiStructure` 다(cases.json 의 `too_large` 코드).
+ * 서버는 같은 값을 `serde_json::to_vec` 길이로 잰다 — 둘 다 간격 없이 쓰고 한글 등은 이스케이프하지 않는다.
+ */
+export function checkUiSize(ui: unknown): UiCheck {
+  const bytes = new TextEncoder().encode(JSON.stringify(ui) ?? '').length;
+  return bytes > A2UI_UI_MAX_BYTES ? { ok: false, code: 'too_large' } : { ok: true };
+}
 
 /**
  * 스키마를 **통과한** payload 의 구조 규칙을 본다. 스키마를 안 거친 값에 부르면 결과는 뜻이 없다.
