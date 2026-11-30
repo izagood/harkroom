@@ -48,6 +48,25 @@ class AgentUiView extends StatelessWidget {
   static bool _hasAction(List<Object?> ui) => _components(ui).any((c) => const ['Button', 'ChoicePicker'].contains(c['component']));
 }
 
+/// 그 카드 권한의 소유자 계정 id — 같은 글 meta 에서만 읽는다(C1 캡션).
+String? cardOwnerIdOf(Map<String, Object?> meta) {
+  for (final k in const ['mergeDenial', 'permissionOnce', 'permissionRequest']) {
+    final v = meta[k];
+    if (v is Map && v['ownerAccountId'] is String) return v['ownerAccountId'] as String;
+  }
+  return null;
+}
+
+/// 묶음 카드 n번째 줄의 원본 질문(같은 글 meta). 없거나 비면 null.
+String? bundlePromptOf(Map<String, Object?> meta, int item) {
+  final b = meta['askBundle'];
+  final items = b is Map ? b['items'] : null;
+  if (items is! List || item < 0 || item >= items.length) return null;
+  final it = items[item];
+  final p = it is Map ? it['prompt'] : null;
+  return p is String && p.trim().isNotEmpty ? p : null;
+}
+
 List<Map> _components(List<Object?> ui) {
   try {
     return (((ui[1] as Map)['updateComponents'] as Map)['components'] as List).cast<Map>();
@@ -124,6 +143,15 @@ class _CardUiViewState extends State<CardUiView> {
       'server_choice' => t.cardGradeChoice,
       _ => t.cardGradeGrant,
     };
+    // C1 — 배지 옆 고정 캡션. {agent} 는 글쓴이, {owner} 는 같은 글 meta 의 소유자.
+    final app = context.getInheritedWidgetOfExactType<AppScope>()?.notifier;
+    String nameOf(String id) => app?.displayNameOf(id) ?? id;
+    final ownerId = cardOwnerIdOf(widget.message.meta);
+    final caption = switch (widget.origin) {
+      'agent' => t.cardCaptionAgent(nameOf(widget.message.authorId)),
+      'server_choice' => t.cardCaptionChoice,
+      _ => t.cardCaptionGrant(ownerId == null ? '?' : nameOf(ownerId)),
+    };
     return Container(
       key: Key('card-ui-${widget.message.id}'),
       decoration: BoxDecoration(
@@ -148,14 +176,22 @@ class _CardUiViewState extends State<CardUiView> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  key: const Key('card-grade-badge'),
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: k.surfaceSunken,
-                    borderRadius: BorderRadius.circular(HarkroomRadius.sm),
-                  ),
-                  child: Text(badge, style: TextStyle(fontSize: 12, color: k.fgMuted)),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 2,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Container(
+                      key: const Key('card-grade-badge'),
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: k.surfaceSunken,
+                        borderRadius: BorderRadius.circular(HarkroomRadius.sm),
+                      ),
+                      child: Text(badge, style: TextStyle(fontSize: 12, color: k.fgMuted)),
+                    ),
+                    Text(caption, key: const Key('card-caption'), style: TextStyle(fontSize: 12, color: k.fgMuted)),
+                  ],
                 ),
                 const SizedBox(height: 8),
                 if (root != null) _node(context, router, byId, root, 0),
@@ -172,15 +208,20 @@ class _CardUiViewState extends State<CardUiView> {
     final k = context.tokens;
     final id = c['id'] as String;
     final grant = widget.origin == 'server_grant';
-    Widget button(String label, VoidCallback? onPressed, {Key? key}) => grant
-        ? FilledButton(key: key, onPressed: _busy ? null : onPressed, child: Text(label))
-        : OutlinedButton(key: key, onPressed: _busy ? null : onPressed, child: Text(label));
+    // 모바일은 세로로 쌓고 꽉 찬 폭·높이 44(designer Q3-2). 채운 버튼은 server_grant 의 결정 버튼뿐, 거절은 outline(Q3-1).
+    const tall = Size.fromHeight(44);
+    Widget button(String label, VoidCallback? onPressed, {Key? key, bool outline = false}) => SizedBox(
+          width: double.infinity,
+          child: grant && !outline
+              ? FilledButton(key: key, style: FilledButton.styleFrom(minimumSize: tall), onPressed: _busy ? null : onPressed, child: Text(label))
+              : OutlinedButton(key: key, style: OutlinedButton.styleFrom(minimumSize: tall), onPressed: _busy ? null : onPressed, child: Text(label)),
+        );
 
     switch (c['component']) {
       case 'Column':
         if (depth >= a2uiMaxDepth) return const SizedBox.shrink();
         return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             for (final ch in (c['children'] as List).cast<String>())
               if (byId[ch] != null)
@@ -217,12 +258,14 @@ class _CardUiViewState extends State<CardUiView> {
         return button(c['label'] as String, live ? () => _run(() => router.press(c)) : null, key: Key('card-button-$id'));
       case 'ChoicePicker':
         final opts = (c['options'] as List).cast<Map>();
-        return Wrap(
-          spacing: 6,
-          runSpacing: 6,
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             for (var i = 0; i < opts.length; i++)
-              button(opts[i]['label'] as String, () => _run(() => router.press(c, index: i)), key: Key('card-choice-$id-$i')),
+              Padding(
+                padding: EdgeInsets.only(bottom: i == opts.length - 1 ? 0 : 6),
+                child: button(opts[i]['label'] as String, () => _run(() => router.press(c, index: i)), key: Key('card-choice-$id-$i')),
+              ),
           ],
         );
       case 'TextField':
@@ -239,7 +282,8 @@ class _CardUiViewState extends State<CardUiView> {
           onTap: () => _run(() => router.press(c)),
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Text(t.cardBundleRow(item + 1), style: TextStyle(color: k.link)),
+            // 데스크톱처럼 원본 질문을 보이고, 없을 때만 번호(designer Q3-4).
+            child: Text(bundlePromptOf(widget.message.meta, item) ?? t.cardBundleRow(item + 1), style: TextStyle(color: k.link)),
           ),
         );
       case 'ScopeList':
@@ -262,7 +306,7 @@ class _CardUiViewState extends State<CardUiView> {
           'grant_7d' => t.cardGrantSevenDays,
           _ => t.cardGrantApproveOnce,
         };
-        return button(label, () => _run(() => router.press(c, account: _account)), key: Key('card-grant-$g'));
+        return button(label, () => _run(() => router.press(c, account: _account)), key: Key('card-grant-$g'), outline: g == 'decline');
       case 'AccountSelect':
         if (router.onceAgentId == null) return const SizedBox.shrink();
         final accounts = _accounts;

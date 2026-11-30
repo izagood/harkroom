@@ -1737,10 +1737,19 @@ class StringsKo implements Strings {
   String get cardGradeChoice => '② 선택';
 
   @override
-  String get cardGradeGrant => '③🔒 서버 권한';
+  String get cardGradeGrant => '③ 서버 승인';
 
   @override
-  String get cardSealHeader => '🔒 서버가 확인한 카드';
+  String get cardSealHeader => '🔒 서버 승인 · 하크룸이 확인한 요청';
+
+  @override
+  String cardCaptionAgent(String agent) => '누르면 $agent에게 알림 · 권한은 열리지 않음';
+
+  @override
+  String get cardCaptionChoice => '고르면 답이 간다 · 권한은 열리지 않음';
+
+  @override
+  String cardCaptionGrant(String owner) => '권한을 연다 · 소유자 $owner만';
 
   @override
   String get cardGrantApprove => '승인';
@@ -1767,7 +1776,7 @@ class StringsKo implements Strings {
   String get cardTextSend => '보내기';
 
   @override
-  String get cardPressFailed => '보내지 못했다. 다시 해 보자.';
+  String get cardPressFailed => '보내지 못했다. 다시 누른다.';
 
   @override
   String cardBundleRow(int n) => '질문 $n';

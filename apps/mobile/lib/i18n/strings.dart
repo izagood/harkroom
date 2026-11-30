@@ -861,6 +861,11 @@ abstract class Strings {
   String get cardGradeGrant;
   /// 서버 권한 카드의 봉인 머리(에이전트 글은 이 안에 들어가지 않는다, B9).
   String get cardSealHeader;
+  /// C1 고정 캡션 — 배지 옆 muted 한 줄. ① {agent} 는 글쓴이.
+  String cardCaptionAgent(String agent);
+  String get cardCaptionChoice;
+  /// ③ {owner} 는 같은 글 meta 의 소유자.
+  String cardCaptionGrant(String owner);
   String get cardGrantApprove;
   String get cardGrantDecline;
   String get cardGrantReapprove;
@@ -2106,6 +2111,9 @@ Map<String, String> stringsToMap(Strings s) => {
       'cardGradeChoice': s.cardGradeChoice,
       'cardGradeGrant': s.cardGradeGrant,
       'cardSealHeader': s.cardSealHeader,
+      'cardCaptionAgent': s.cardCaptionAgent('a'),
+      'cardCaptionChoice': s.cardCaptionChoice,
+      'cardCaptionGrant': s.cardCaptionGrant('o'),
       'cardGrantApprove': s.cardGrantApprove,
       'cardGrantDecline': s.cardGrantDecline,
       'cardGrantReapprove': s.cardGrantReapprove,

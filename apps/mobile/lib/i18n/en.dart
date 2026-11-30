@@ -1736,10 +1736,19 @@ class StringsEn implements Strings {
   String get cardGradeChoice => '② Choice';
 
   @override
-  String get cardGradeGrant => '③🔒 Server permission';
+  String get cardGradeGrant => '③ Server approval';
 
   @override
-  String get cardSealHeader => '🔒 Checked by the server';
+  String get cardSealHeader => '🔒 Server approval · a request Harkroom verified';
+
+  @override
+  String cardCaptionAgent(String agent) => 'Pressing notifies $agent · opens no permission';
+
+  @override
+  String get cardCaptionChoice => 'Choosing sends your answer · opens no permission';
+
+  @override
+  String cardCaptionGrant(String owner) => 'Opens a permission · owner $owner only';
 
   @override
   String get cardGrantApprove => 'Approve';

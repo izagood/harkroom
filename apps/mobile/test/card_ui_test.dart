@@ -250,4 +250,56 @@ void main() {
     expect(await r.press({'id': 't', 'component': 'TextField', 'label': 'x'}, text: 'hi'), isFalse);
     expect(s.calls, hasLength(1));
   });
+
+  testWidgets('designer Q3-1·2: 거절은 outline, 버튼은 꽉 찬 폭·높이 44', (tester) async {
+    final card = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['ok', 'no']},
+      {'id': 'ok', 'component': 'GrantButton', 'grant': 'approve'},
+      {'id': 'no', 'component': 'GrantButton', 'grant': 'decline'},
+    ]);
+    final m = _msg(meta: _permMeta, uiOrigin: 'server_grant', cardUi: card);
+    await tester.pumpWidget(_host(CardUiView(message: m, origin: 'server_grant', tree: card, api: _Server().api)));
+    expect(find.byWidgetPredicate((w) => w is FilledButton && w.key == const Key('card-grant-approve')), findsOneWidget);
+    expect(find.byWidgetPredicate((w) => w is OutlinedButton && w.key == const Key('card-grant-decline')), findsOneWidget);
+    final ok = tester.getSize(find.byKey(const Key('card-grant-approve')));
+    final no = tester.getSize(find.byKey(const Key('card-grant-decline')));
+    expect(ok.height, greaterThanOrEqualTo(44));
+    expect(ok.width, no.width);
+    // 세로로 쌓인다.
+    expect(tester.getTopLeft(find.byKey(const Key('card-grant-decline'))).dy,
+        greaterThan(tester.getTopLeft(find.byKey(const Key('card-grant-approve'))).dy));
+  });
+
+  testWidgets('designer Q3-3·C1: 봉인·배지 문구와 고정 캡션', (tester) async {
+    final card = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['ok']},
+      {'id': 'ok', 'component': 'GrantButton', 'grant': 'approve'},
+    ]);
+    final m = _msg(meta: _permMeta, uiOrigin: 'server_grant', cardUi: card);
+    await tester.pumpWidget(_host(CardUiView(message: m, origin: 'server_grant', tree: card, api: _Server().api)));
+    final en = stringsFor('en');
+    expect(find.text(en.cardSealHeader), findsOneWidget);
+    expect(find.text(en.cardGradeGrant), findsOneWidget);
+    expect(en.cardGradeGrant.contains('🔒'), isFalse);
+    expect(find.byKey(const Key('card-caption')), findsOneWidget);
+    final ko = stringsFor('ko');
+    expect(ko.cardSealHeader, '🔒 서버 승인 · 하크룸이 확인한 요청');
+    expect(ko.cardGradeGrant, '③ 서버 승인');
+    expect(ko.cardPressFailed, '보내지 못했다. 다시 누른다.');
+    expect(ko.cardCaptionAgent('bot'), '누르면 bot에게 알림 · 권한은 열리지 않음');
+  });
+
+  test('designer Q3-4: 묶음 줄은 원본 질문, 없을 때만 번호', () {
+    final meta = <String, Object?>{
+      'askBundle': {
+        'items': [
+          {'rootId': 'r1', 'prompt': 'Merge #7?'},
+          {'rootId': 'r2'},
+        ],
+      },
+    };
+    expect(bundlePromptOf(meta, 0), 'Merge #7?');
+    expect(bundlePromptOf(meta, 1), isNull);
+    expect(bundlePromptOf(meta, 5), isNull);
+  });
 }
