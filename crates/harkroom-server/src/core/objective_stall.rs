@@ -3,6 +3,8 @@
 //! - 멈춤 판정은 루프([`super::objective_loop`])가 한다 — 여기는 카드의 꼴과, 그 카드에 답이 왔을 때 작업 행에 닿는 두 문장이다.
 //! - 카드는 담당 에이전트 이름으로 서는 사람 앞 선택 카드다(`meta.loopStall.workId` 표지). 열려 있는 동안에는 턴 끝 판정의
 //!   「열린 카드」가 기다릴 근거가 되어 루프가 쉰다. 표지는 서버만 싣는다 — 도구·REST 로 올린 글에는 실리지 않는다.
+//! - 회차 상한(FX2c): 사람의 새 글 없이 회차 상한까지 다시 불렀을 때도 같은 카드를 세운다 — 본문([`cap_card_body`])과 표지의
+//!   `cap: true` 만 다르고 답은 같은 길이다([계속] 이면 회차를 0 으로 돌려 다시 센다).
 //! - 답: [`OPTION_CLOSE`] → 뿌리 작업을 `canceled` 로 닫고 담당을 **깨우지 않는다**(깨우면 그 턴이 새 뿌리 작업을 세운다).
 //!   그 밖(계속·글로 쓴 답) → 회차 칸을 처음으로 돌리고 보통 카드처럼 담당을 깨운다.
 //! - 두 문장 모두 카드 글에서 작성자·스레드를 읽어 **그 작성자가 담당인, 그 스레드의 작업**에만 닿는다 — 표지의 작업 id 만으로는
@@ -38,6 +40,23 @@ pub fn card_body(goal: &str, idle: i32) -> String {
         "⏸ 진전 없는 회차가 {idle}번 이어져 서버가 다시 부르기를 멈췄다 — 목적: {goal} · \
          [계속]을 고르면 다시 부르고, [목적 닫기]를 고르면 이 목적을 닫는다"
     )
+}
+
+/// 회차 상한 카드 본문(FX2c) — 사람의 새 글 없이 `max` 번을 다시 불러 멈췄을 때. 진전이 있었어도 멈춘다 — 그래서 문장이 다르다.
+pub fn cap_card_body(goal: &str, max: i32) -> String {
+    format!(
+        "⏸ 사람의 새 글 없이 {max}번 다시 불러 서버가 다시 부르기를 멈췄다 — 목적: {goal} · \
+         [계속]을 고르면 회차를 처음부터 다시 세어 부르고, [목적 닫기]를 고르면 이 목적을 닫는다"
+    )
+}
+
+/// 회차 상한 카드 meta — [`card_meta`] 에 `cap: true` 를 더한 것. 답은 같은 길로 간다([`on_answer`]).
+pub fn cap_card_meta(work_id: &str, round: i32, idle: i32) -> Map<String, Value> {
+    let mut meta = card_meta(work_id, round, idle);
+    if let Some(mark) = meta.get_mut(META_KEY).and_then(Value::as_object_mut) {
+        mark.insert("cap".into(), Value::Bool(true));
+    }
+    meta
 }
 
 /// 카드 meta — 보통의 사람 앞 선택 카드에 표지를 더한 것.
@@ -149,6 +168,21 @@ mod tests {
         let body = card_body("harkroom://message/x 「배포 확인」", 3);
         assert!(body.contains("3번") && body.contains("harkroom://message/x"));
         assert!(!body.contains('@') && !body.contains('\n'));
+    }
+
+    #[test]
+    fn cap_card_is_the_same_ask_with_a_cap_mark() {
+        let plain = card_meta("w1", 20, 1);
+        let cap = cap_card_meta("w1", 20, 1);
+        assert_eq!(cap["kind"], plain["kind"]);
+        assert_eq!(cap["ask"], plain["ask"]);
+        assert_eq!(cap[META_KEY]["workId"], "w1");
+        assert_eq!(cap[META_KEY]["round"], 20);
+        assert_eq!(cap[META_KEY]["cap"], true);
+        assert!(plain[META_KEY].get("cap").is_none());
+        let body = cap_card_body("harkroom://message/x 「배포 확인」", 20);
+        assert!(body.contains("20번") && body.contains("harkroom://message/x"));
+        assert!(!body.contains("진전 없는") && !body.contains('@') && !body.contains('\n'));
     }
 
     #[test]
