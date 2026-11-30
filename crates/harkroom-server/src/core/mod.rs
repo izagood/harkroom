@@ -212,6 +212,7 @@ pub mod wake_write;
 pub mod work;
 pub mod work_claim;
 pub mod work_claim_frames;
+pub mod work_frame_cap;
 pub mod work_run;
 pub mod work_shadow;
 pub mod ws;

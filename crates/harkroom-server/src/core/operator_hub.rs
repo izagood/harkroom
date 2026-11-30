@@ -6,10 +6,11 @@
 //!
 //! 프레임 파서는 TS `parseOperatorFrame` 처럼 **얕다**: `type` 이 아는 것인지·다중화 키 `runnerId` 가 있는지만 본다.
 //! 박동 본문(`status`)은 `parse_operator_status` 가 허용한 칸만 골라 새로 만든다(H5 — 토큰·경로 같은 값이 실려 와도 들지 않는다).
+use super::work_frame_cap::{self, Verdict, WorkFrameCap};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, mpsc};
 
 /// 소켓으로 내보낼 것. WS 루프(`operator.rs`)가 받아 쓴다.
@@ -549,6 +550,10 @@ struct LiveOperator {
 struct State {
     live: HashMap<String, LiveOperator>,
     refusals: HashMap<String, (String, String)>,
+    /// `work.*` 프레임 상한 장부 — **오퍼레이터 id** 로 쥔다(다시 붙어도 이어진다). 쉬는 장부는 연결이 바뀔 때 치운다.
+    work_caps: HashMap<String, WorkFrameCap>,
+    /// 잡기 일꾼의 줄([`OperatorHub::work_frames`]) — `work.*` 만 다닌다. 일꾼이 없으면 `work.*` 는 버린다.
+    work_tx: Option<mpsc::Sender<(String, Frame)>>,
 }
 
 /// 허브 — 프로세스에 하나. 복제는 같은 허브를 가리킨다.
@@ -703,6 +708,12 @@ impl OperatorHub {
                     status: None,
                 },
             );
+            // 쉬는 상한 장부(끊긴 오퍼레이터의 것)는 여기서 치운다 — 남는 것은 붙어 있거나 아직 식지 않은 것뿐이다.
+            let now = Instant::now();
+            let State {
+                live, work_caps, ..
+            } = &mut *st;
+            work_caps.retain(|id, cap| live.contains_key(id) || !cap.idle(now));
             // 새 연결은 hello 전까지 능력을 모른다(TS 와 같음) — 앞 연결의 줄이 남아 있으면 지운다.
             self.cap_event(operator_id, None);
             prev
@@ -751,11 +762,65 @@ impl OperatorHub {
         let id = &reg.operator_id;
         {
             let mut s = self.lock();
-            let State { live, refusals } = &mut *s;
+            let State {
+                live,
+                refusals,
+                work_caps,
+                work_tx,
+            } = &mut *s;
             let Some(entry) = live.get_mut(id).filter(|e| e.conn == reg.conn) else {
                 return;
             };
-            match frame.get("type").and_then(Value::as_str).unwrap_or("") {
+            let kind = frame.get("type").and_then(Value::as_str).unwrap_or("");
+            // `work.*` 는 오퍼레이터별 상한으로 가른 뒤 **일꾼 전용 줄**로만 보낸다([`super::work_frame_cap`]). 모든 프레임이
+            // 다니는 구독 줄(`frames`)·릴레이 피드에는 싣지 않는다 — 읽는 곳이 일꾼뿐이고, 섞이면 다른 프레임이 몰릴 때 일꾼이
+            // 남의 잡기·갱신을 놓친다.
+            if kind.starts_with("work.") {
+                let Some(queue) = work_tx.as_ref() else {
+                    return;
+                };
+                let now = Instant::now();
+                let cap = work_caps
+                    .entry(id.clone())
+                    .or_insert_with(|| WorkFrameCap::new(now));
+                let mut verdict = cap.admit(now);
+                let mut frame = Some(frame);
+                if verdict == Verdict::Pass {
+                    use mpsc::error::TrySendError;
+                    let item = (id.clone(), Arc::new(frame.take().unwrap_or_default()));
+                    match queue.try_send(item) {
+                        Ok(()) => return,
+                        Err(TrySendError::Full((_, f))) => {
+                            verdict = cap.overflow();
+                            frame = Arc::into_inner(f);
+                        }
+                        // 일꾼이 끝났다 — 답할 곳이 없다.
+                        Err(TrySendError::Closed(_)) => {
+                            cap.done();
+                            return;
+                        }
+                    }
+                }
+                match verdict {
+                    Verdict::Pass => {}
+                    Verdict::Reject(code) => {
+                        let reply = frame
+                            .as_ref()
+                            .and_then(|f| super::work_claim_frames::refused_frame(f, code));
+                        if let Some(reply) = reply {
+                            let _ = entry.tx.send(OpOut::Text(reply.to_string()));
+                        }
+                    }
+                    Verdict::Close => {
+                        let _ = entry.tx.send(OpOut::Close(
+                            work_frame_cap::CLOSE_CODE,
+                            work_frame_cap::CLOSE_REASON,
+                        ));
+                    }
+                }
+                return;
+            }
+            match kind {
                 "hello" => {
                     entry.capabilities = frame.get("capabilities").cloned();
                     self.cap_event(id, entry.capabilities.as_ref());
@@ -840,6 +905,21 @@ impl OperatorHub {
         let frame = Arc::new(frame);
         self.feed(LinkEvent::Frame(id.clone(), frame.clone()));
         let _ = self.frames.send((id.clone(), frame));
+    }
+
+    /// 잡기 일꾼의 줄을 연다(프로세스에 하나 — 다시 부르면 앞 줄은 닫힌다). 상한을 지난 `work.*` 프레임만 온 순서대로
+    /// 실린다. 일꾼은 프레임마다 [`work_frame_done`](Self::work_frame_done) 을 부른다.
+    pub fn work_frames(&self) -> mpsc::Receiver<(String, Frame)> {
+        let (tx, rx) = mpsc::channel(work_frame_cap::QUEUE);
+        self.lock().work_tx = Some(tx);
+        rx
+    }
+
+    /// 일꾼이 그 오퍼레이터의 `work.*` 프레임 하나를 처리했다.
+    pub fn work_frame_done(&self, operator_id: &str) {
+        if let Some(cap) = self.lock().work_caps.get_mut(operator_id) {
+            cap.done();
+        }
     }
 
     /// TS `disconnect` — 등록은 소켓 루프의 close 경로가 지운다.
@@ -1204,5 +1284,189 @@ mod tests {
             "op1",
             &json!({ "type": "unassign", "agentId": "a", "drain": true })
         ));
+    }
+
+    fn claim(n: usize) -> String {
+        format!(r#"{{"type":"work.claim","requestId":"r{n}","slotGeneration":0}}"#)
+    }
+
+    fn drain(rx: &mut mpsc::UnboundedReceiver<OpOut>) -> Vec<OpOut> {
+        let mut out = Vec::new();
+        while let Ok(o) = rx.try_recv() {
+            out.push(o);
+        }
+        out
+    }
+
+    fn passed(frames: &mut mpsc::Receiver<(String, Frame)>) -> Vec<String> {
+        let mut ids = Vec::new();
+        while let Ok((id, _)) = frames.try_recv() {
+            ids.push(id);
+        }
+        ids
+    }
+
+    /// 줄에서 꺼낸 만큼 일꾼처럼 내려 준다.
+    fn worked(hub: &OperatorHub, frames: &mut mpsc::Receiver<(String, Frame)>) -> Vec<String> {
+        let ids = passed(frames);
+        for id in &ids {
+            hub.work_frame_done(id);
+        }
+        ids
+    }
+
+    #[test]
+    fn work_frames_over_the_rate_are_refused_by_name_and_never_reach_the_worker() {
+        use work_frame_cap::{BURST, RATE_LIMITED};
+        let (hub, reg, mut rx) = hub_with("flood");
+        let (tx2, mut rx2) = mpsc::unbounded_channel();
+        let quiet = hub.add_operator("quiet", tx2);
+        let mut all = hub.subscribe_frames();
+        let mut frames = hub.work_frames();
+        let sent = BURST as usize + 50;
+        let mut through = 0;
+        for n in 0..sent {
+            hub.on_operator_message(&reg, &claim(n));
+            through += worked(&hub, &mut frames).len();
+        }
+        // 버킷만큼만 줄에 들어간다(보내는 사이 다시 찬 몇 개는 봐준다).
+        assert!(
+            (BURST as usize..BURST as usize + 5).contains(&through),
+            "{through}"
+        );
+        let refused = drain(&mut rx);
+        assert_eq!(refused.len(), sent - through);
+        for o in &refused {
+            let OpOut::Text(t) = o else { panic!("{o:?}") };
+            let f: Value = serde_json::from_str(t).unwrap();
+            assert_eq!(f["type"], "work.claimed");
+            assert_eq!(f["error"], RATE_LIMITED);
+            assert!(f["requestId"].as_str().unwrap().starts_with('r'));
+            assert!(parse_server_frame(t).is_some());
+        }
+        // 답이 없는 프레임(놓기)은 버리기만 한다.
+        hub.on_operator_message(
+            &reg,
+            r#"{"type":"work.release","workId":"w","attempts":1,"reason":"done"}"#,
+        );
+        assert!(drain(&mut rx).is_empty() && passed(&mut frames).is_empty());
+        // `work.*` 는 일꾼 줄로만 간다 — 모든 프레임이 다니는 구독 줄에는 하나도 없다.
+        assert!(all.try_recv().is_err());
+        // 다른 프레임은 상한과 무관하고 구독 줄로 간다(일꾼 줄에는 안 온다).
+        hub.on_operator_message(&reg, r#"{"type":"wake.ack","wakeId":"w1"}"#);
+        assert_eq!(all.try_recv().unwrap().0, "flood");
+        assert!(passed(&mut frames).is_empty());
+        // 다른 오퍼레이터는 영향이 없다.
+        hub.on_operator_message(&quiet, &claim(0));
+        assert_eq!(worked(&hub, &mut frames), ["quiet"]);
+        assert!(drain(&mut rx2).is_empty());
+        // 다시 붙어도 버킷은 새로 차지 않는다(장부는 오퍼레이터 id 로 쥔다).
+        let (tx3, mut rx3) = mpsc::unbounded_channel();
+        let again = hub.add_operator("flood", tx3);
+        for n in 0..10 {
+            hub.on_operator_message(&again, &claim(n));
+        }
+        assert!(worked(&hub, &mut frames).len() < 5);
+        assert!(drain(&mut rx3).len() > 5);
+    }
+
+    #[test]
+    fn work_frames_in_flight_are_capped_until_the_worker_reports_done() {
+        use work_frame_cap::{BUSY, PENDING_MAX};
+        let (hub, reg, mut rx) = hub_with("op");
+        let mut frames = hub.work_frames();
+        for n in 0..PENDING_MAX as usize + 3 {
+            hub.on_operator_message(&reg, &claim(n));
+        }
+        assert_eq!(passed(&mut frames).len(), PENDING_MAX as usize);
+        let refused = drain(&mut rx);
+        assert_eq!(refused.len(), 3);
+        for o in &refused {
+            let OpOut::Text(t) = o else { panic!("{o:?}") };
+            assert_eq!(serde_json::from_str::<Value>(t).unwrap()["error"], BUSY);
+        }
+        // 일꾼이 하나 처리하면 하나를 더 받는다.
+        hub.work_frame_done("op");
+        hub.on_operator_message(&reg, &claim(100));
+        hub.on_operator_message(&reg, &claim(101));
+        assert_eq!(passed(&mut frames).len(), 1);
+        assert_eq!(drain(&mut rx).len(), 1);
+        // 모르는 오퍼레이터의 done 은 아무 일도 없다.
+        hub.work_frame_done("nobody");
+    }
+
+    /// 일꾼 줄이 차면(여러 오퍼레이터가 함께 채웠을 때) 넣지 못한 프레임은 busy 로 답하고 동시 수에 남기지 않는다.
+    #[test]
+    fn a_full_worker_queue_answers_busy_and_gives_the_slot_back() {
+        use work_frame_cap::{BUSY, PENDING_MAX, QUEUE};
+        let hub = OperatorHub::new();
+        let mut frames = hub.work_frames();
+        let per = PENDING_MAX as usize;
+        let mut keep = Vec::new();
+        for o in 0..QUEUE / per {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let reg = hub.add_operator(&format!("op{o}"), tx);
+            for n in 0..per {
+                hub.on_operator_message(&reg, &claim(n));
+            }
+            keep.push(rx);
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let late = hub.add_operator("late", tx);
+        hub.on_operator_message(&late, &claim(0));
+        let refused = drain(&mut rx);
+        let [OpOut::Text(t)] = &refused[..] else {
+            panic!("{refused:?}")
+        };
+        let f: Value = serde_json::from_str(t).unwrap();
+        assert_eq!(
+            (f["error"].as_str(), f["requestId"].as_str()),
+            (Some(BUSY), Some("r0"))
+        );
+        // 줄이 비면 그 오퍼레이터는 상한만큼 그대로 받는다(넣지 못한 것이 동시 수에 남지 않았다).
+        assert_eq!(worked(&hub, &mut frames).len(), QUEUE / per * per);
+        for n in 0..per {
+            hub.on_operator_message(&late, &claim(n));
+        }
+        assert_eq!(passed(&mut frames).len(), per);
+        assert!(drain(&mut rx).is_empty());
+        // 일꾼이 없으면(줄이 닫혔으면) 버린다.
+        drop(frames);
+        hub.work_frame_done("late");
+        hub.on_operator_message(&late, &claim(99));
+        assert!(drain(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn a_connection_that_keeps_flooding_work_frames_is_closed() {
+        use work_frame_cap::{BURST, CLOSE_CODE, CLOSE_REASON, STRIKES_MAX};
+        let (hub, reg, mut rx) = hub_with("op");
+        let mut frames = hub.work_frames();
+        let mut closed = None;
+        for n in 0..(BURST + STRIKES_MAX) as usize + 200 {
+            hub.on_operator_message(&reg, &claim(n));
+            worked(&hub, &mut frames);
+            for o in drain(&mut rx) {
+                if let OpOut::Close(code, reason) = o {
+                    closed.get_or_insert((n, code, reason));
+                }
+            }
+        }
+        let (at, code, reason) = closed.expect("closed");
+        assert_eq!((code, reason), (CLOSE_CODE, CLOSE_REASON));
+        assert!(at >= (BURST + STRIKES_MAX) as usize, "{at}");
+        // 끊긴 오퍼레이터의 장부는 식을 때까지 남고, 쉬는 장부는 다음 연결이 붙을 때 치운다.
+        hub.detach(&reg);
+        let _ = hub.add_operator("other", mpsc::unbounded_channel().0);
+        assert!(hub.lock().work_caps.contains_key("op"));
+        let (hub2, reg2, _rx) = hub_with("calm");
+        let mut frames2 = hub2.work_frames();
+        hub2.on_operator_message(&reg2, &claim(0));
+        assert_eq!(worked(&hub2, &mut frames2), ["calm"]);
+        hub2.detach(&reg2);
+        // 쓴 토큰 하나가 다시 찰 시간(초당 20개).
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let _ = hub2.add_operator("other", mpsc::unbounded_channel().0);
+        assert!(!hub2.lock().work_caps.contains_key("calm"));
     }
 }

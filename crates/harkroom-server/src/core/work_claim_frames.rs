@@ -21,7 +21,6 @@ use super::work_claim::{
 };
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
-use tokio::sync::broadcast;
 
 /// 요청 id 길이 상한(바이트). 답에 그대로 돌려주는 값이라 짧게 받는다.
 pub const REQUEST_ID_MAX: usize = 64;
@@ -187,6 +186,18 @@ pub fn renewed_frame(request_id: &str, outcome: Result<(&[String], i32), &str>) 
     }
 }
 
+/// 상한에 걸려 처리하지 않은 프레임의 답([`super::work_frame_cap`]) — 답할 곳(`requestId`)이 없거나 답이 없는 프레임
+/// (`work.release`)이면 `None`.
+pub fn refused_frame(frame: &Map<String, Value>, code: &str) -> Option<Value> {
+    let id = request_id(frame)?;
+    match frame.get("type")?.as_str()? {
+        "work.pull" => Some(pulled_frame(id, Err(code))),
+        "work.claim" => Some(claimed_frame(id, Err(code))),
+        "work.renew" => Some(renewed_frame(id, Err(code))),
+        _ => None,
+    }
+}
+
 fn code_of<T>(r: sqlx::Result<Result<T, Refusal>>) -> Result<T, &'static str> {
     match r {
         Ok(Ok(v)) => Ok(v),
@@ -292,7 +303,8 @@ pub async fn handle_with(
 
 /// 일꾼을 띄운다. 스위치가 꺼져 있으면 권한도 묻지 않고, 모든 잡기·갱신에 `work_claim_disabled` 로 답한다.
 pub fn spawn(write: PgPool, hub: OperatorHub) {
-    let mut frames = hub.subscribe_frames();
+    // 줄은 여기서 연다 — 아래 준비(권한 확인)가 도는 사이 온 프레임도 줄에서 기다린다.
+    let mut frames = hub.work_frames();
     tokio::spawn(async move {
         let on = work_claim::switch_from_env()
             && match crate::write::missing_in(&write, WORK_CLAIM_PRIVILEGES, &[]).await {
@@ -326,17 +338,13 @@ pub fn spawn(write: PgPool, hub: OperatorHub) {
                 if pull { "on" } else { "off" }
             );
         }
-        loop {
-            match frames.recv().await {
-                // `operator_id` 는 허브가 그 소켓의 등록에서 꺼낸 값이다(프레임 본문이 아니다).
-                Ok((operator_id, frame)) => {
-                    if let Some(reply) = handle_with(&write, on, pull, &operator_id, &frame).await {
-                        hub.send(&operator_id, &reply);
-                    }
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
-                Err(broadcast::error::RecvError::Closed) => break,
+        // 이 줄에는 허브가 상한으로 가른 `work.*` 만 온다. `operator_id` 는 허브가 그 소켓의 등록에서 꺼낸 값이다
+        // (프레임 본문이 아니다). 프레임마다 동시 수를 내려 준다.
+        while let Some((operator_id, frame)) = frames.recv().await {
+            if let Some(reply) = handle_with(&write, on, pull, &operator_id, &frame).await {
+                hub.send(&operator_id, &reply);
             }
+            hub.work_frame_done(&operator_id);
         }
     });
 }
@@ -526,6 +534,118 @@ mod tests {
             assert!(parse_operator_frame(&bad.to_string()).is_none(), "{bad}");
         }
         assert!(parse_server_frame(r#"{"type":"work.claimed"}"#).is_none());
+    }
+
+    #[test]
+    fn refused_frames_answer_where_there_is_a_reply() {
+        use super::super::work_frame_cap::{BUSY, RATE_LIMITED};
+        for (ask, reply) in [
+            (
+                json!({"type": "work.claim", "requestId": "r", "slotGeneration": 0}),
+                "work.claimed",
+            ),
+            (
+                json!({"type": "work.pull", "requestId": "r", "slotGeneration": 0, "max": 1}),
+                "work.pulled",
+            ),
+            (
+                json!({"type": "work.renew", "requestId": "r", "held": []}),
+                "work.renewed",
+            ),
+        ] {
+            for code in [RATE_LIMITED, BUSY] {
+                let f = refused_frame(&obj(ask.clone()), code).unwrap();
+                assert_eq!(
+                    (f["type"].as_str(), f["error"].as_str()),
+                    (Some(reply), Some(code))
+                );
+                assert_eq!(f["requestId"], "r");
+                assert!(parse_server_frame(&f.to_string()).is_some(), "{f}");
+                let p: p2::ServerToOperatorFrame = serde_json::from_value(f.clone()).unwrap();
+                assert_eq!(serde_json::to_value(&p).unwrap(), f);
+            }
+        }
+        let release =
+            obj(json!({"type": "work.release", "workId": W, "attempts": 1, "reason": "done"}));
+        assert!(refused_frame(&release, BUSY).is_none());
+    }
+
+    /// 일꾼이 처리한 만큼 동시 수가 내려간다 — 상한보다 많이 보내도 나눠 보내면 전부 답을 받는다(DB 에는 닿지 않는다: 스위치 꺼짐).
+    #[tokio::test]
+    async fn the_worker_gives_back_what_it_handled() {
+        use super::super::operator_hub::OpOut;
+        use super::super::work_frame_cap::PENDING_MAX;
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://nobody@127.0.0.1:1/none")
+            .unwrap();
+        let hub = OperatorHub::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let reg = hub.add_operator("op", tx);
+        spawn(pool, hub.clone());
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let batch = PENDING_MAX as usize / 2;
+        for round in 0..4 {
+            for n in 0..batch {
+                let ask = json!({"type": "work.claim", "requestId": format!("r{round}-{n}"), "slotGeneration": 0});
+                hub.on_operator_message(&reg, &ask.to_string());
+            }
+            for _ in 0..batch {
+                let got = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                    .await
+                    .expect("reply")
+                    .unwrap();
+                let OpOut::Text(t) = got else {
+                    panic!("{got:?}")
+                };
+                let f: Value = serde_json::from_str(&t).unwrap();
+                assert_eq!(f["error"], Refusal::Disabled.code(), "{f}");
+            }
+            // 초당 다시 차는 수 안에서 보낸다.
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+
+    /// 다른 프레임이 구독 줄 크기보다 많이 몰려도 일꾼은 남의 잡기를 놓치지 않는다 — `work.*` 는 일꾼 전용 줄로 온다.
+    #[tokio::test]
+    async fn a_flood_of_other_frames_does_not_cost_another_operator_its_claim() {
+        use super::super::operator_hub::OpOut;
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://nobody@127.0.0.1:1/none")
+            .unwrap();
+        let hub = OperatorHub::new();
+        let (tx_a, _rx_a) = tokio::sync::mpsc::unbounded_channel();
+        let (tx_b, mut rx_b) = tokio::sync::mpsc::unbounded_channel();
+        let a = hub.add_operator("a", tx_a);
+        let b = hub.add_operator("b", tx_b);
+        let mut all = hub.subscribe_frames();
+        spawn(pool, hub.clone());
+        // 일꾼이 돌기 전에(양보 없이) B 의 잡기 하나, 그 뒤 A 의 다른 프레임 5,000개.
+        let ask = json!({"type": "work.claim", "requestId": "mine", "slotGeneration": 0});
+        hub.on_operator_message(&b, &ask.to_string());
+        for n in 0..5000 {
+            let other = json!({"type": "wake.ack", "wakeId": format!("w{n}")});
+            hub.on_operator_message(&a, &other.to_string());
+        }
+        // 구독 줄은 밀렸고, 거기에 `work.*` 는 실리지 않는다.
+        assert!(matches!(
+            all.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
+        ));
+        while let Ok((_, f)) = all.try_recv() {
+            assert_eq!(f["type"], "wake.ack");
+        }
+        let got = tokio::time::timeout(std::time::Duration::from_secs(5), rx_b.recv())
+            .await
+            .expect("reply")
+            .unwrap();
+        let OpOut::Text(t) = got else {
+            panic!("{got:?}")
+        };
+        let f: Value = serde_json::from_str(&t).unwrap();
+        assert_eq!(
+            (f["type"].as_str(), f["requestId"].as_str()),
+            (Some("work.claimed"), Some("mine"))
+        );
     }
 
     #[test]
