@@ -2,6 +2,7 @@
 //!
 //! 잡기 프레임([`super::work_claim_frames`])은 프로세스에 하나뿐인 일꾼이 온 순서대로 처리한다. 상한이 없으면 한 연결이 보낸
 //! 프레임이 그 줄을 채워 다른 오퍼레이터의 잡기·갱신 답이 늦어진다. 그래서 허브가 프레임을 일꾼 줄에 넣기 **전에** 여기서 가른다.
+//! 일꾼 줄은 `work.*` 만 다니는 크기가 정해진 줄([`QUEUE`])이다 — 다른 프레임이 아무리 몰려도 이 줄을 밀어내지 못한다.
 //!
 //! - 장부는 **오퍼레이터 id** 로 쥔다(허브). 소켓을 다시 걸어도 버킷이 새로 차지 않는다.
 //! - 넘친 프레임은 일꾼에 닿지 않는다. 답할 곳(`requestId`)이 있으면 이름 있는 코드로 답한다 — 속도는 [`RATE_LIMITED`],
@@ -20,6 +21,9 @@ pub const BURST: u32 = 60;
 pub const REFILL_PER_SEC: u32 = 20;
 /// 받았지만 아직 처리하지 않은 프레임 수의 상한.
 pub const PENDING_MAX: u32 = 32;
+/// 일꾼 줄의 크기. 한 오퍼레이터가 채울 수 있는 것은 [`PENDING_MAX`] 까지라 혼자서는 줄을 채우지 못한다. 그래도 차면
+/// 넣지 못한 프레임에 [`BUSY`] 로 답한다.
+pub const QUEUE: usize = 1024;
 /// 이 창 안의 거절이 [`STRIKES_MAX`] 를 넘으면 끊는다.
 pub const STRIKE_WINDOW: Duration = Duration::from_secs(60);
 pub const STRIKES_MAX: u32 = 600;
@@ -76,7 +80,10 @@ impl WorkFrameCap {
     fn strike(&mut self, code: &'static str) -> Verdict {
         self.strikes = self.strikes.saturating_add(1);
         if self.strikes > STRIKES_MAX {
-            CLOSES.fetch_add(1, Ordering::Relaxed);
+            // 끊기 한 번에 한 번만 센다 — 소켓이 닫히기 전에 더 들어온 프레임은 세지 않는다.
+            if self.strikes == STRIKES_MAX + 1 {
+                CLOSES.fetch_add(1, Ordering::Relaxed);
+            }
             return Verdict::Close;
         }
         let n = if code == BUSY {
@@ -88,17 +95,13 @@ impl WorkFrameCap {
         Verdict::Reject(code)
     }
 
-    /// `work.*` 프레임 하나를 받을지 가른다. `count_pending` 은 일꾼이 떠서 [`done`](Self::done) 을 불러 주는가 — 아니면 동시
-    /// 수는 세지 않는다(내려 줄 곳이 없으면 장부가 차기만 한다).
-    pub fn admit(&mut self, now: Instant, count_pending: bool) -> Verdict {
+    /// `work.*` 프레임 하나를 받을지 가른다. 받은 것은 일꾼이 [`done`](Self::done) 으로 내려 준다.
+    pub fn admit(&mut self, now: Instant) -> Verdict {
         self.refill(now);
         if self.tokens < 1.0 {
             return self.strike(RATE_LIMITED);
         }
         self.tokens -= 1.0;
-        if !count_pending {
-            return Verdict::Pass;
-        }
         if self.pending >= PENDING_MAX {
             return self.strike(BUSY);
         }
@@ -111,10 +114,10 @@ impl WorkFrameCap {
         self.pending = self.pending.saturating_sub(1);
     }
 
-    /// 일꾼이 줄에서 프레임을 놓쳤다(구독 `Lagged`) — 놓친 것은 [`done`](Self::done) 이 오지 않으므로 0 으로 되돌린다.
-    /// 아직 줄에 남은 프레임이 뒤에 `done` 을 부르면 0 에서 멈춘다(느슨한 쪽으로만 어긋난다).
-    pub fn reset_pending(&mut self) {
-        self.pending = 0;
+    /// 받기로 했지만 일꾼 줄이 차서 넣지 못했다 — 올린 동시 수를 되돌리고 [`BUSY`] 거절로 센다.
+    pub fn overflow(&mut self) -> Verdict {
+        self.done();
+        self.strike(BUSY)
     }
 
     /// 쥐고 있을 까닭이 없다 — 버킷이 가득 차 있고, 처리 중인 것도 거절 기록도 없다.
@@ -158,22 +161,26 @@ mod tests {
     fn burst_then_refill_at_the_stated_rate() {
         let t0 = Instant::now();
         let mut cap = WorkFrameCap::new(t0);
+        let pass = |cap: &mut WorkFrameCap, at| {
+            assert_eq!(cap.admit(at), Verdict::Pass);
+            cap.done();
+        };
         for _ in 0..BURST {
-            assert_eq!(cap.admit(t0, false), Verdict::Pass);
+            pass(&mut cap, t0);
         }
-        assert_eq!(cap.admit(t0, false), Verdict::Reject(RATE_LIMITED));
+        assert_eq!(cap.admit(t0), Verdict::Reject(RATE_LIMITED));
         // 1초 뒤에는 REFILL_PER_SEC 만큼만 다시 받는다.
         let t1 = t0 + Duration::from_secs(1);
         for _ in 0..REFILL_PER_SEC {
-            assert_eq!(cap.admit(t1, false), Verdict::Pass);
+            pass(&mut cap, t1);
         }
-        assert_eq!(cap.admit(t1, false), Verdict::Reject(RATE_LIMITED));
+        assert_eq!(cap.admit(t1), Verdict::Reject(RATE_LIMITED));
         // 오래 쉬어도 버킷 크기를 넘지 않는다.
         let t2 = t1 + Duration::from_secs(3600);
         for _ in 0..BURST {
-            assert_eq!(cap.admit(t2, false), Verdict::Pass);
+            pass(&mut cap, t2);
         }
-        assert_eq!(cap.admit(t2, false), Verdict::Reject(RATE_LIMITED));
+        assert_eq!(cap.admit(t2), Verdict::Reject(RATE_LIMITED));
     }
 
     #[test]
@@ -181,21 +188,25 @@ mod tests {
         let t0 = Instant::now();
         let mut cap = WorkFrameCap::new(t0);
         for _ in 0..PENDING_MAX {
-            assert_eq!(cap.admit(t0, true), Verdict::Pass);
+            assert_eq!(cap.admit(t0), Verdict::Pass);
         }
-        assert_eq!(cap.admit(t0, true), Verdict::Reject(BUSY));
+        assert_eq!(cap.admit(t0), Verdict::Reject(BUSY));
         cap.done();
-        assert_eq!(cap.admit(t0, true), Verdict::Pass);
-        assert_eq!(cap.admit(t0, true), Verdict::Reject(BUSY));
-        // 놓친 프레임이 있으면 0 으로 — 그 뒤 남은 done 은 0 에서 멈춘다.
-        cap.reset_pending();
+        assert_eq!(cap.admit(t0), Verdict::Pass);
+        assert_eq!(cap.admit(t0), Verdict::Reject(BUSY));
+        // 줄이 차서 넣지 못한 것은 동시 수에서 빼고 busy 로 답한다.
         cap.done();
-        assert_eq!(cap.admit(t0, true), Verdict::Pass);
-        // 일꾼이 없으면 동시 수는 세지 않는다.
+        assert_eq!(cap.admit(t0), Verdict::Pass);
+        assert_eq!(cap.overflow(), Verdict::Reject(BUSY));
+        assert_eq!(cap.admit(t0), Verdict::Pass);
+        assert_eq!(cap.admit(t0), Verdict::Reject(BUSY));
+        // done 은 0 아래로 내려가지 않는다.
         let mut free = WorkFrameCap::new(t0);
-        for _ in 0..BURST {
-            assert_eq!(free.admit(t0, false), Verdict::Pass);
+        free.done();
+        for _ in 0..PENDING_MAX {
+            assert_eq!(free.admit(t0), Verdict::Pass);
         }
+        assert_eq!(free.admit(t0), Verdict::Reject(BUSY));
     }
 
     #[test]
@@ -203,18 +214,19 @@ mod tests {
         let t0 = Instant::now();
         let mut cap = WorkFrameCap::new(t0);
         for _ in 0..BURST {
-            cap.admit(t0, false);
+            cap.admit(t0);
+            cap.done();
         }
         for _ in 0..STRIKES_MAX {
-            assert_eq!(cap.admit(t0, false), Verdict::Reject(RATE_LIMITED));
+            assert_eq!(cap.admit(t0), Verdict::Reject(RATE_LIMITED));
         }
-        assert_eq!(cap.admit(t0, false), Verdict::Close);
-        assert_eq!(cap.admit(t0, false), Verdict::Close);
+        assert_eq!(cap.admit(t0), Verdict::Close);
+        assert_eq!(cap.admit(t0), Verdict::Close);
         assert!(!cap.idle(t0));
         // 창이 지나면 거절 기록을 잊는다.
         let t1 = t0 + STRIKE_WINDOW;
         assert!(cap.idle(t1));
-        assert_eq!(cap.admit(t1, false), Verdict::Pass);
+        assert_eq!(cap.admit(t1), Verdict::Pass);
     }
 
     #[test]
