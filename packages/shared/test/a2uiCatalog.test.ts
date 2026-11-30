@@ -11,6 +11,7 @@ import {
   checkUiStructure,
   type HarkroomUiPayload,
 } from '../src/a2ui.js';
+import { FEATURE_CATALOG } from '../src/featureCatalog.js';
 
 /**
  * 메시지 `ui` 칸의 계약(카탈로그 v1). 스키마·구조 규칙·견본 표가 서로 맞는지 본다.
@@ -124,5 +125,31 @@ describe('a2ui catalog v1 — the three pieces agree', () => {
 
   it('root id is the A2UI default', () => {
     expect(A2UI_ROOT_ID).toBe('root');
+  });
+});
+
+/**
+ * 러너 지시문(「쓸 수 있는 기능」의 `ui` 항목)에 실린 예시가 계약을 지난다 — 에이전트는 그 예시를 그대로 본떠 쓴다.
+ * 지시문 정본은 Rust 러너(`prompt_system.rs`)와 그 골든이다. 이 파일의 표(featureCatalog.ts)·골든·예시가 같은지 같이 본다.
+ */
+describe('runner instruction ui example', () => {
+  const entry = FEATURE_CATALOG.find((e) => e.id === 'ui');
+  const golden = JSON.parse(
+    readFileSync(
+      join(import.meta.dirname, '../../../crates/harkroom-runner/tests/prompt_system_features_golden.json'),
+      'utf8',
+    ),
+  ) as { catalog: { id: string; lines: string[] }[] };
+
+  it('the ui entry exists and matches the runner golden', () => {
+    expect(entry).toBeDefined();
+    expect(golden.catalog.find((e) => e.id === 'ui')?.lines).toEqual(entry?.lines);
+  });
+
+  it('the example payload passes size, schema and structure', () => {
+    const line = entry?.lines.find((l) => l.includes('예: `')) ?? '';
+    const example = JSON.parse(line.slice(line.indexOf('예: `') + 4, line.lastIndexOf('`')));
+    expect(judge(example)).toEqual({ valid: true });
+    expect(example[0].createSurface.catalogId).toBe(HARKROOM_A2UI_CATALOG_ID);
   });
 });
