@@ -51,6 +51,8 @@ env_once! {
     PLAN_STALL = "HARKROOM_PLAN_STALL";
     /// 위임이 선 계획 단계를 `active` 로(`mcp::plan_write::call_active_on`) — `on` 일 때만.
     PLAN_CALL_ACTIVE = "HARKROOM_PLAN_CALL_ACTIVE";
+    /// 닫힌 위임에 늦게 온 결과 글 알림(`late_report::mode`) — `on`·`shadow` 만 뜻이 있다.
+    LATE_REPORT_NOTIFY = "HARKROOM_LATE_REPORT_NOTIFY";
     /// 위임장 강제(`lease_read::mandate_switch`).
     MANDATE_ENFORCE = "HARKROOM_MANDATE_ENFORCE";
     /// avcs 서버 env 값(빈 값 거르기는 쓰는 쪽이 한다).

@@ -113,6 +113,7 @@ pub mod invite_mail;
 pub mod invites_write;
 pub mod invoke_gate;
 pub mod join_page;
+pub mod late_report;
 pub mod leak_guard;
 pub mod lease_read;
 pub mod ledger_mandate;
