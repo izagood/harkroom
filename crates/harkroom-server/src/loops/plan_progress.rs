@@ -783,11 +783,13 @@ fn is_stall_event(e: &Event) -> bool {
 
 /// 루프를 띄운다 — 60초마다. 주인이 `rust` 일 때만 실제로 돈다. `gate` 는 문지기(잠금) 연결 전용 풀, `pool` 은 sweep 풀이다.
 /// `progress` 는 진행 판정(K1 그림자)의 줄을 남기나, `stall` 이 있으면 멈춤 판정도 같이 한다(그 권한이 있을 때만 준다).
+/// `dispose` 가 있으면 단계 처분 판정(HD0′ 그림자, `loops::plan_dispose`)도 같은 tick 에서 훑는다.
 pub fn spawn(
     gate: PgPool,
     pool: PgPool,
     progress: bool,
     stall: Option<StallConfig>,
+    mut dispose: Option<super::plan_dispose::DisposeState>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(PLAN_PROGRESS_INTERVAL);
@@ -805,12 +807,18 @@ pub fn spawn(
             if record.is_none() && !always {
                 continue;
             }
-            let (p, s, st) = (&pool, &mut seen, stall.as_mut());
+            let (p, s, st, ds) = (&pool, &mut seen, stall.as_mut(), dispose.as_mut());
             match run_gated(&gate, "plan.progress", Side::Rust, || async move {
                 for e in sweep(p, s, st).await? {
                     if let Some(record) = record
                         && (progress || is_stall_event(&e))
                     {
+                        measure::record_with(record, e).await;
+                    }
+                }
+                // 처분 판정(그림자) — 남길 곳이 있을 때만 읽는다.
+                if let (Some(ds), Some(record)) = (ds, record) {
+                    for e in super::plan_dispose::sweep(p, ds).await? {
                         measure::record_with(record, e).await;
                     }
                 }

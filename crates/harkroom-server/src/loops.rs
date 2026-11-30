@@ -18,6 +18,7 @@ pub mod memory_daily;
 pub mod memory_embed;
 pub mod outbox_prune;
 pub mod permission_expire;
+pub mod plan_dispose;
 pub mod plan_progress;
 pub mod projection;
 pub mod push;

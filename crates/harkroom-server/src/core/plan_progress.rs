@@ -77,11 +77,11 @@ impl Verdicts {
     }
 }
 
-fn steps(doc: &Value) -> &[Value] {
+pub(crate) fn steps(doc: &Value) -> &[Value] {
     doc["steps"].as_array().map_or(&[], Vec::as_slice)
 }
 
-fn step_cards(step: &Value) -> impl Iterator<Item = String> + '_ {
+pub(crate) fn step_cards(step: &Value) -> impl Iterator<Item = String> + '_ {
     step["links"]
         .as_array()
         .into_iter()
@@ -116,7 +116,7 @@ pub fn assignee_ids(doc: &Value) -> Vec<String> {
 
 /// 앞 단계 하나가 끝났나. 단계 id 면 그 단계가 `done`, 그룹 id 면 그 그룹의 단계가 하나 이상이고 모두 `done`.
 /// 다른 스레드에 이어진 그룹(`linkedRootId`)·모르는 id 는 끝나지 않은 것으로 본다(여기서 알 수 없다).
-fn dep_done(doc: &Value, dep: &str) -> bool {
+pub(crate) fn dep_done(doc: &Value, dep: &str) -> bool {
     if let Some(s) = steps(doc).iter().find(|s| s["id"].as_str() == Some(dep)) {
         return s["state"].as_str() == Some("done");
     }
@@ -230,8 +230,20 @@ impl Stall {
     }
 }
 
+/// 단계가 다른 스레드에 이어진 그룹(`linkedRootId`)에 들어 있나.
+pub(crate) fn linked_group(doc: &Value, step: &Value) -> bool {
+    step["groupId"].as_str().is_some_and(|g| {
+        doc["groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|x| x["id"].as_str() == Some(g))
+            .is_some_and(|g| g.get("linkedRootId").is_some_and(|v| !v.is_null()))
+    })
+}
+
 /// 단계의 담당(소문자) — 단계에 없으면 그룹 것을 물려받는다. 다른 스레드에 이어진 그룹의 단계는 담당이 없는 것으로 본다.
-fn step_assignee(doc: &Value, step: &Value) -> Option<String> {
+pub(crate) fn step_assignee(doc: &Value, step: &Value) -> Option<String> {
     let group = step["groupId"].as_str().and_then(|g| {
         doc["groups"]
             .as_array()

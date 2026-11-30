@@ -164,6 +164,7 @@ pub mod permission_card;
 pub mod permission_command;
 pub mod pickable_models;
 pub mod piece_verdict;
+pub mod plan_dispose;
 pub mod plan_graph;
 pub mod plan_progress;
 pub mod pr_status_checks;
