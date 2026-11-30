@@ -6,6 +6,7 @@ import 'package:a2ui_flutter/a2ui_flutter.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/a2ui/a2ui_check.dart';
+import 'package:harkroom/api/models.dart';
 import 'package:harkroom/a2ui/a2ui_view.dart';
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/theme.dart';
@@ -28,6 +29,19 @@ List<Object?> _ui(List<Map<String, Object?>> components) => [
     ];
 
 void main() {
+  // R5 security 조건 10: 시스템 줄은 `ui` 가 실려 와도 그리지 않는다(데스크톱 `!isSystem` 과 같다).
+  test('시스템 줄에는 그림을 그리지 않는다 — 사람·에이전트 글만', () {
+    MessageRow row(MessageKind kind, List<Object?>? ui) => MessageRow(
+          id: 'm1', seq: 1, channelId: 'c1', threadRootId: null, authorId: 'a1', body: 'b',
+          kind: kind, meta: const {}, createdAt: DateTime.utc(2026, 12, 1), editedAt: null,
+          reactions: const [], attachments: const [], replyCount: null, ui: ui,
+        );
+    final ui = _ui([{'id': 'root', 'component': 'Text', 'text': 'x'}]);
+    expect(showsMessageUi(row(MessageKind.user, ui)), isTrue);
+    expect(showsMessageUi(row(MessageKind.system, ui)), isFalse);
+    expect(showsMessageUi(row(MessageKind.user, null)), isFalse);
+  });
+
   test('cases.json 표가 Dart 검증기와 맞다(코드까지)', () {
     expect(cases, isNotEmpty);
     for (final c in cases) {
