@@ -199,8 +199,6 @@ pub enum SilentTurnNotice {
     React { emoji: &'static str },
     /// 보통 글. `proxied` 는 러너가 답을 옮겨 올린 글이다.
     Post { body: String, proxied: bool },
-    /// 넘겨받은 일 — 실패로 닫는다(재시도 가능).
-    Fail { body: String },
 }
 
 /// 정본 `silentTurnNotice` 의 입력. 비밀을 담으므로 `Debug` 를 달지 않는다.
@@ -247,8 +245,9 @@ pub fn silent_turn_notice(i: &SilentTurnInput<'_>) -> SilentTurnNotice {
     match i.caller {
         // 넘긴 일의 결말을 확인한 턴(위임자 쪽)도 예약으로 깨어난 턴과 같다 — 프롬프트가 「보고할 것이 없으면 글 없이
         // 끝내도 된다」고 하므로 빈 결과는 실패가 아니다. 스레드에 줄을 남기지 않고 ✅ 와 러너 로그(끝말)로만 남긴다.
-        // 담당 쪽(`Delegated`)의 대리 실패는 그대로다 — 위임이 닫히는 길이 그것뿐이다.
-        NudgeCaller::Wake | NudgeCaller::DelegationOutcome => {
+        // 담당 쪽(`Delegated`)도 같다(D3) — 러너는 넘겨받은 일을 대신 실패로 닫지 않는다. 말없이 끝난 담당은 서버의 목적 루프가
+        // 다시 부르고, 멈추면 서버가 위임자에게 알린다. 러너가 실패 줄을 올리면 그 글이 위임을 닫아 루프가 닿지 못한다.
+        NudgeCaller::Wake | NudgeCaller::DelegationOutcome | NudgeCaller::Delegated => {
             return SilentTurnNotice::React {
                 emoji: SILENT_ACK_EMOJI,
             };
@@ -290,19 +289,8 @@ pub fn silent_turn_notice(i: &SilentTurnInput<'_>) -> SilentTurnNotice {
                 }
             }
         }
-        NudgeCaller::Delegated => {}
     }
     let said = quoted_line(i.last_said, i.pat, i.secrets);
-    if i.caller == NudgeCaller::Delegated {
-        let body = if said.is_empty() {
-            "넘겨받은 일에 답을 남기지 못하고 끝났습니다 — 다시 넘기면 이어서 합니다.".to_owned()
-        } else {
-            format!(
-                "넘겨받은 일에 답을 남기지 못하고 끝났습니다. 마지막 말: \"{said}\" — 다시 넘기면 이어서 합니다."
-            )
-        };
-        return SilentTurnNotice::Fail { body };
-    }
     let body = if said.is_empty() {
         "답을 남기지 못하고 끝났습니다 — 다시 부르면 이어서 합니다.".to_owned()
     } else {

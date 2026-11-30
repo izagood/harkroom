@@ -261,7 +261,6 @@ fn plan() -> AfterTurnPlan {
         post_count: 0,
         check_report_promise: false,
         watch_missed: false,
-        delegation_report_missed: false,
     }
 }
 
@@ -576,7 +575,6 @@ fn each_attempt_notes_its_own_account_folder_transcript() {
             id: "l1".into(),
             token: "t".into(),
             expires_at: "x".into(),
-            delegation_recall: false,
         },
     );
     let mut fold = noting_outcome(

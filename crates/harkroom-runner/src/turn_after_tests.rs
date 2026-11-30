@@ -84,7 +84,6 @@ fn plan(silent: SilentPath) -> AfterTurnPlan {
         post_count: 0,
         check_report_promise: false,
         watch_missed: false,
-        delegation_report_missed: false,
     }
 }
 
@@ -169,7 +168,8 @@ fn silent_turn_wake_reacts_on_mention() {
 }
 
 #[test]
-fn silent_turn_delegated_fails_retryable_with_mention() {
+fn silent_turn_delegated_only_reacts() {
+    // D3 — 넘겨받은 일을 말없이 끝낸 턴에 러너는 실패 줄을 올리지 않는다. 반응 하나와 로그 한 줄뿐이다.
     let mut io = Fake::default();
     apply_after_turn(
         &plan(SilentPath::SilentTurn),
@@ -177,7 +177,8 @@ fn silent_turn_delegated_fails_retryable_with_mention() {
         &mut io,
     )
     .unwrap();
-    assert!(io.calls[2].starts_with("fail c Some(\"root\") retry=true mention=Some(\"men\")"));
+    assert_eq!(io.calls[2], "react c men ✅");
+    assert!(!io.calls.iter().any(|c| c.starts_with("fail")));
 }
 
 #[test]
@@ -208,7 +209,6 @@ fn independent_checks_run_in_order_after_silent_path() {
     let mut p = plan(SilentPath::WakeAck);
     p.check_report_promise = true;
     p.watch_missed = true;
-    p.delegation_report_missed = true;
     let mut f = facts(NudgeCaller::Wake);
     f.wake_reason = "@forge 에게 hk_pat_secret";
     apply_after_turn(&p, &f, &mut io).unwrap();
@@ -218,12 +218,8 @@ fn independent_checks_run_in_order_after_silent_path() {
     assert!(io.calls[3].contains("＠forge"));
     assert!(!io.calls[3].contains("@forge"));
     assert!(!io.calls[3].contains("hk_pat_secret"));
-    assert_eq!(
-        io.calls[4],
-        format!(
-            "fail c Some(\"root\") retry=true mention=Some(\"men\") {DELEGATION_REPORT_MISSED_NOTICE}"
-        )
-    );
+    // D3 — 끝 보고 누락 실패 줄은 없다. 감시 끊김 줄이 마지막이다.
+    assert_eq!(io.calls.len(), 4);
 }
 
 #[test]
@@ -234,7 +230,6 @@ fn first_error_stops_the_rest() {
     };
     let mut p = plan(SilentPath::BackgroundCut { count: 1 });
     p.check_report_promise = true;
-    p.delegation_report_missed = true;
     assert_eq!(
         apply_after_turn(&p, &facts(NudgeCaller::Human), &mut io),
         Err("발화 실패".into())
@@ -247,7 +242,6 @@ fn first_error_stops_the_rest() {
     };
     let mut p = plan(SilentPath::Nothing);
     p.check_report_promise = true;
-    p.delegation_report_missed = true;
     assert!(apply_after_turn(&p, &facts(NudgeCaller::Human), &mut io).is_err());
     assert_eq!(io.calls, vec!["report_promise"]);
 }

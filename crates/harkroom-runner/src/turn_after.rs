@@ -17,9 +17,7 @@ use crate::silent_notice::{
     silent_turn_notice, silent_wake_notice,
 };
 use crate::turn_notice::{NudgeCaller, quoted_line};
-use crate::turn_success::{
-    AfterTurnPlan, DELEGATION_REPORT_MISSED_NOTICE, SilentPath, watch_missed_notice,
-};
+use crate::turn_success::{AfterTurnPlan, SilentPath, watch_missed_notice};
 
 /// 침묵 통지에 실을 끝말 묶음(정본 `recordSaid`·`harnessSaid`·`end.screenSaid` 고르기의 결과).
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -183,22 +181,6 @@ pub fn apply_after_turn(
             },
         )?;
     }
-    if plan.delegation_report_missed {
-        io.log(&format!(
-            "[mentionTurn] {}: 넘겨받은 일을 끝 보고 없이 끝냈다 — 실패 줄을 남긴다",
-            f.key
-        ));
-        io.fail(
-            f.channel_id,
-            DELEGATION_REPORT_MISSED_NOTICE,
-            f.anchor,
-            &FailOpts {
-                retryable: true,
-                mention_id: Some(f.mention_id.to_string()),
-                ..FailOpts::default()
-            },
-        )?;
-    }
     Ok(())
 }
 
@@ -227,16 +209,6 @@ fn silent_turn(f: &AfterFacts<'_>, io: &mut impl AfterIo) -> Result<(), String> 
             ));
             io.react(f.channel_id, f.mention_id, emoji)
         }
-        SilentTurnNotice::Fail { body } => io.fail(
-            f.channel_id,
-            clip_body(&body),
-            f.anchor,
-            &FailOpts {
-                retryable: true,
-                mention_id: Some(f.mention_id.to_string()),
-                ..FailOpts::default()
-            },
-        ),
         SilentTurnNotice::Post { body, .. } => io.post(f.channel_id, clip_body(&body), f.anchor),
     }
 }

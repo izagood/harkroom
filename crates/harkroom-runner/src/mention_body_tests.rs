@@ -231,7 +231,6 @@ impl CallMaker<&'static Link, Sink> for Maker {
                     post_count: 0,
                     check_report_promise: false,
                     watch_missed: false,
-                    delegation_report_missed: false,
                 },
                 inputs: OwnedAfterInputs {
                     key: key2.clone(),

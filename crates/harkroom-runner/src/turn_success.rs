@@ -22,12 +22,6 @@ use crate::turn_posts::{
 /// 정본 `META_KIND_REPORT` — `message.report` 가 남기는 글의 `meta.kind`.
 pub const META_KIND_REPORT: &str = "report";
 
-/// 정본 `DELEGATION_REPORT_MISSED_NOTICE` — 넘겨받은 일을 끝 보고 없이 끝낸 턴에 러너가 올리는 실패 줄.
-pub const DELEGATION_REPORT_MISSED_NOTICE: &str = "넘겨받은 일을 끝 보고(`message.report`) 없이 끝냈습니다 — 앞 글에 결과가 있으면 그것을 보고, 필요하면 다시 넘기세요.";
-
-/// 위임을 닫거나 이어 가는 글의 `meta.kind` — 끝 보고·실패·물음.
-const DELEGATION_CLOSING_KINDS: [&str; 3] = ["report", "failure", "ask"];
-
 fn meta_kind(m: &Value) -> Option<&str> {
     m.get("meta")
         .and_then(|meta| meta.get("kind"))
@@ -56,21 +50,6 @@ pub fn has_own_report_since(
     turn_id: Option<&str>,
 ) -> bool {
     own_since(messages, me_id, since_seq, turn_id).any(|m| meta_kind(m) == Some(META_KIND_REPORT))
-}
-
-/// 정본 `delegationLeftOpen` — 넘겨받은 일을 이 턴이 열어 둔 채 끝냈나. 끝 보고·실패로 닫았거나, 예약·물음으로 이어 갈 길을
-/// 남겼으면 아니다.
-pub fn delegation_left_open(
-    messages: &[Value],
-    me_id: &str,
-    since_seq: i64,
-    turn_id: Option<&str>,
-) -> bool {
-    if has_own_wake_since(messages, me_id, since_seq, turn_id) {
-        return false;
-    }
-    !own_since(messages, me_id, since_seq, turn_id)
-        .any(|m| meta_kind(m).is_some_and(|k| DELEGATION_CLOSING_KINDS.contains(&k)))
 }
 
 /// 정본 `watchMissedNotice` — 감시 예약으로 깬 턴이 다음 예약도 끝 보고도 없이 끝났을 때의 실패 줄. 이 글은 `message.fail`
@@ -133,21 +112,11 @@ pub struct AfterTurnPlan {
     pub check_report_promise: bool,
     /// `watch_missed_notice` 를 실패 줄(재시도 아님)로 남긴다.
     pub watch_missed: bool,
-    /// `DELEGATION_REPORT_MISSED_NOTICE` 를 실패 줄(재시도 가능)로 남긴다.
-    pub delegation_report_missed: bool,
 }
 
 impl AfterTurnPlan {
     /// 침묵 갈래를 혼자 꺼진 턴으로 바꾼다 — `quit` 은 [`crate::silent_notice::quit_before_finishing`] 의 답이다.
     /// 정본은 침묵 갈래(발화·새 예약 없음) 앞에서만 이 판정을 본다. 다른 갈래(하위 에이전트 거둠·예약만 건 턴·발화)는 그대로다.
-    /// 서버가 말없이 끝난 위임 담당을 다시 부르면(DC) 끝 보고 누락 실패 줄을 남기지 않는다 — 다른 갈래는 그대로다.
-    pub fn without_report_missed_if(mut self, server_recalls: bool) -> Self {
-        if server_recalls {
-            self.delegation_report_missed = false;
-        }
-        self
-    }
-
     pub fn quit_early_if(mut self, quit: bool) -> Self {
         if quit && self.silent == SilentPath::SilentTurn {
             self.silent = SilentPath::QuitEarly;
@@ -181,15 +150,11 @@ pub fn after_turn_plan(
     };
     let watch_missed =
         target.watch && !own_wake && !has_own_report_since(after, me_id, turn_start_seq, turn_id);
-    let delegation_report_missed = target.delegated_by
-        && post_count > 0
-        && delegation_left_open(after, me_id, turn_start_seq, turn_id);
     AfterTurnPlan {
         silent,
         post_count,
         check_report_promise: target.report_promise && !own_wake,
         watch_missed,
-        delegation_report_missed,
     }
 }
 

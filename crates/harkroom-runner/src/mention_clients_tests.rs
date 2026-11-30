@@ -164,7 +164,6 @@ fn after_turn_goes_through_the_bundle_only() {
         post_count: 0,
         check_report_promise: false,
         watch_missed: false,
-        delegation_report_missed: false,
     };
     a.after_turn(
         &plan,

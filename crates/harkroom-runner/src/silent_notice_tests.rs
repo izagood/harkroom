@@ -109,14 +109,17 @@ fn record_answer_beats_screen_answer() {
 }
 
 #[test]
-fn delegated_fails_and_human_falls_back_to_quote() {
+fn delegated_only_reacts_and_human_falls_back_to_quote() {
     let none: Vec<String> = vec![];
+    // D3 — 넘겨받은 일을 말없이 끝낸 턴에 러너는 실패 줄을 올리지 않는다(끝말·화면 답이 있어도). 반응 하나뿐이다.
     let mut i = input(NudgeCaller::Delegated, &none);
     i.last_said = Some("멈췄다");
+    i.screen_answer = Some("화면 답");
+    i.screen_ended = true;
     assert_eq!(
         silent_turn_notice(&i),
-        SilentTurnNotice::Fail {
-            body: "넘겨받은 일에 답을 남기지 못하고 끝났습니다. 마지막 말: \"멈췄다\" — 다시 넘기면 이어서 합니다.".into()
+        SilentTurnNotice::React {
+            emoji: SILENT_ACK_EMOJI
         }
     );
     let i = input(NudgeCaller::Human, &none);
@@ -150,12 +153,6 @@ fn delegation_outcome_turn_leaves_no_thread_line() {
             emoji: SILENT_ACK_EMOJI
         }
     );
-    // 담당 쪽은 그대로 실패로 닫는다.
-    let i = input(NudgeCaller::Delegated, &none);
-    assert!(matches!(
-        silent_turn_notice(&i),
-        SilentTurnNotice::Fail { .. }
-    ));
 }
 
 #[test]
