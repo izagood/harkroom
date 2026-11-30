@@ -31,6 +31,8 @@ env_once! {
     DELEGATION_IMPLICIT = "HARKROOM_DELEGATION_IMPLICIT";
     /// 자기 쪼개기 스위치(`mcp::delegate_gate::self_split_on`).
     SELF_SPLIT = "HARKROOM_SELF_SPLIT";
+    /// 자기 조각 수 상한(`mcp::delegate_gate::piece_cap`).
+    SELF_PIECE_CAP = "HARKROOM_SELF_PIECE_CAP";
     /// 카드 판정 응답 칸(`self_serve::hint_on`).
     ASK_SELF_SERVE = "HARKROOM_ASK_SELF_SERVE";
     /// 조각 판정 스위치(`piece_verdict::switch_on`).
