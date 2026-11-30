@@ -74,7 +74,7 @@ const MESSAGES: &[(&str, &str)] = &[
     ("unknown_item", "그런 단계·그룹이 없다"),
     (
         "field_not_for_type",
-        "그 종류에 없는 칸이다(state·groupId·links·blockedReason 은 단계만, linkedRootId 는 그룹만)",
+        "그 종류에 없는 칸이다(state·groupId·links·blockedReason·hold·reviewAt 은 단계만, linkedRootId 는 그룹만)",
     ),
     ("title_required", "새 단계·그룹에는 title 이 필요하다"),
     (
@@ -576,6 +576,16 @@ enum Outcome {
     ToTs,
 }
 
+/// 지금(밀리초 UTC ISO) — 보류를 적은 때(`heldAt`)에 쓴다.
+fn now_iso() -> String {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    chrono::DateTime::from_timestamp_millis(ms)
+        .unwrap_or_default()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
 async fn write_plan(
     write: &PgPool,
     me: &str,
@@ -642,6 +652,8 @@ async fn write_plan(
     if let Some(o) = doc.as_object_mut() {
         o.insert("seq".into(), json!({ "s": s, "g": g }));
     }
+    // 보류 칸(HD1′) — 적은 때는 서버가 찍고, 근거가 사라진 칸은 지운다.
+    crate::core::plan_graph::settle_holds(before, &mut doc, &now_iso());
     let (manager, prev_manager) = settle_manager(&mut doc, before, me);
     let auto_off =
         if now.is_some() && manager != prev_manager && now.as_ref().is_some_and(|n| n.auto_on) {

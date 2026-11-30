@@ -44,6 +44,12 @@ export interface PlanStep {
   links: PlanLink[];
   dependsOn: string[];
   blockedReason?: string | null;
+  /** 보류 까닭 — 지금 하지 않기로 한 단계. 비었으면 보류가 아니다. */
+  hold?: string | null;
+  /** 보류(또는 막힘)를 다시 볼 시각(ISO). 지나면 보류는 근거를 잃는다. */
+  reviewAt?: string | null;
+  /** 보류를 적은 때(ISO) — 서버가 찍는다. 입력으로는 받지 않는다. */
+  heldAt?: string | null;
 }
 
 export interface PlanDoc {
@@ -78,6 +84,7 @@ export const PLAN_LIMITS = {
   next: 300,
   blocked: 300,
   blockedReason: 300,
+  hold: 300,
 } as const;
 
 export type PlanLimitKey = keyof typeof PLAN_LIMITS;
@@ -142,6 +149,9 @@ export function validatePlan(doc: PlanDoc): PlanValidation {
     if (s.links.length > L.links) return fail({ code: 'limit_exceeded', what: 'links', limit: L.links, id: s.id });
     if (len(s.blockedReason) > L.blockedReason) {
       return fail({ code: 'limit_exceeded', what: 'blockedReason', limit: L.blockedReason, id: s.id });
+    }
+    if (len(s.hold) > L.hold) {
+      return fail({ code: 'limit_exceeded', what: 'hold', limit: L.hold, id: s.id });
     }
   }
 
