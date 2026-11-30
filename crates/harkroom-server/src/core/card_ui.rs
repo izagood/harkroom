@@ -1,0 +1,295 @@
+//! R5 카드 통합 B, Q1 — 읽을 때 붙이는 `uiOrigin`·`cardUi`(서버 투영). DB 에 쓰지 않는다(새 칸 없음, `message.ui` 도 안 쓴다 — B5③).
+//!
+//! - [`ui_origin`] 은 전함수다. 순서가 규칙이다(security B4): `kind != 'user'` → null, `ui` 가 있으면 `agent`(meta 가 무엇이든),
+//!   서버 권한 칸(`permissionRequest`·`permissionMirror`·`mergeDenial`·`blocked`) → `server_grant`, ask·askBundle → `server_choice`.
+//! - [`project_card_ui`] 는 같은 글의 meta 만 읽는다. 보는 사람에 따른 값(답한 것·열림·내 차례·allowedClickers)은 트리에 없다(B7) —
+//!   모든 보는 사람에게 같은 트리다. 누르는 컴포넌트의 `value` 는 위치 토큰("0","1",…)뿐이고, 화면은 그 위치를 meta 로 옮긴다(Q0 ②).
+//! - askBundle 트리는 줄 **위치**(BundleRow `item`)만 싣는다 — 원본 카드의 상태(답·닫힘·옵션)는 서버가 읽지도 싣지도 않는다.
+//!   그래서 여기서는 가시성(channel_visible)을 다시 잴 것이 없다(B8). 화면이 원본을 열 때 보는 사람의 가시성으로 읽는다.
+//! - ScopeList 값은 서버가 적은 레코드 칸에서만 온다(사유 글 아님). 에이전트가 쓴 글(ask 물음·권한 사유)은 `agent-*` Text 에만(B9).
+//! - 지은 트리는 서버 층 검사([`a2ui_check::assert_server_tree`])로 단언한다. 실패·크기 초과면 `None`(B6 — 화면은 옛 카드).
+use super::a2ui_check::{self, CATALOG_ID, UiUse};
+use serde_json::{Value, json};
+
+pub const ORIGIN_AGENT: &str = "agent";
+pub const ORIGIN_SERVER_CHOICE: &str = "server_choice";
+pub const ORIGIN_SERVER_GRANT: &str = "server_grant";
+
+/// 서버만 쓰는 권한 카드 칸. 하나라도 있으면 `server_grant`.
+const GRANT_KEYS: [&str; 4] = [
+    "permissionRequest",
+    "permissionMirror",
+    "mergeDenial",
+    "blocked",
+];
+/// ui-action 이 받지 않는 카드 글의 meta 칸(B5②).
+const CARD_KEYS: [&str; 6] = [
+    "ask",
+    "askBundle",
+    "permissionRequest",
+    "permissionMirror",
+    "mergeDenial",
+    "blocked",
+];
+const SURFACE: &str = "card";
+const OPTION_LABEL_MAX: usize = 40;
+const SCOPE_VALUE_MAX: usize = 200;
+const REPLY_LABEL: &str = "Reply";
+
+fn present(meta: &Value, key: &str) -> bool {
+    meta.get(key).is_some_and(|v| !v.is_null())
+}
+
+/// shared `readAskMeta` 와 같은 판정(권한 카드 예외는 3단계가 먼저 잡으므로 여기서는 2..=5 개만).
+fn read_ask(meta: &Value) -> Option<&Value> {
+    if meta.get("kind")?.as_str()? != "ask" {
+        return None;
+    }
+    let ask = meta.get("ask")?;
+    let options = ask.get("options")?.as_array()?;
+    if !(super::ask::ASK_MIN_OPTIONS..=super::ask::ASK_MAX_OPTIONS).contains(&options.len()) {
+        return None;
+    }
+    if !options
+        .iter()
+        .all(|o| o["id"].is_string() && o["label"].is_string())
+    {
+        return None;
+    }
+    let to = ask.get("to")?;
+    match to.get("kind")?.as_str()? {
+        "human" => {}
+        "account" if to["accountId"].is_string() => {}
+        _ => return None,
+    }
+    Some(ask)
+}
+
+/// shared `askTakesText`.
+fn ask_takes_text(meta: &Value) -> bool {
+    [
+        "permissionRequest",
+        "permissionMirror",
+        "mergeDenial",
+        "chainBackstop",
+    ]
+    .iter()
+    .all(|k| meta.get(k).is_none())
+}
+
+/// 출처 도장(B4) — 전함수, 순서 고정.
+pub fn ui_origin(kind: &str, ui: &Value, meta: &Value) -> Option<&'static str> {
+    if kind != "user" {
+        return None;
+    }
+    if !ui.is_null() {
+        return Some(ORIGIN_AGENT);
+    }
+    if GRANT_KEYS.iter().any(|k| present(meta, k)) {
+        return Some(ORIGIN_SERVER_GRANT);
+    }
+    if read_ask(meta).is_some() || meta.get("kind").and_then(Value::as_str) == Some("askBundle") {
+        return Some(ORIGIN_SERVER_CHOICE);
+    }
+    None
+}
+
+/// ui-action(그림 버튼 누름)이 받지 않는 카드 글인가(B5②). `ui` 가 있어도 카드면 404 다.
+pub fn is_card_meta(meta: &Value) -> bool {
+    matches!(
+        meta.get("kind").and_then(Value::as_str),
+        Some("ask" | "askBundle")
+    ) || CARD_KEYS.iter().any(|k| present(meta, k))
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+fn surface(components: Vec<Value>) -> Value {
+    json!([
+        { "version": "1.0", "createSurface": { "surfaceId": SURFACE, "catalogId": CATALOG_ID } },
+        { "version": "1.0", "updateComponents": { "surfaceId": SURFACE, "components": components } },
+    ])
+}
+
+fn with_root(mut children: Vec<Value>) -> Option<Value> {
+    if children.is_empty() {
+        return None;
+    }
+    let ids: Vec<Value> = children.iter().map(|c| c["id"].clone()).collect();
+    let mut all = vec![json!({ "id": "root", "component": "Column", "children": ids })];
+    all.append(&mut children);
+    Some(surface(all))
+}
+
+fn ask_tree(meta: &Value) -> Option<Value> {
+    let ask = read_ask(meta)?;
+    let mut out = Vec::new();
+    if let Some(p) = ask
+        .get("prompt")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())
+    {
+        out.push(
+            json!({ "id": "agent-prompt", "component": "Text", "text": p, "variant": "body" }),
+        );
+    }
+    let options: Vec<Value> = ask["options"]
+        .as_array()?
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            json!({ "label": truncate(o["label"].as_str().unwrap_or(""), OPTION_LABEL_MAX), "value": i.to_string() })
+        })
+        .collect();
+    out.push(json!({ "id": "choice", "component": "ChoicePicker", "options": options }));
+    if ask_takes_text(meta) {
+        out.push(json!({ "id": "text", "component": "TextField", "label": REPLY_LABEL }));
+    }
+    with_root(out)
+}
+
+/// 묶음 카드 — 줄 위치만. 원본 카드(`rootId`)의 상태는 읽지 않는다(B8).
+fn bundle_tree(meta: &Value) -> Option<Value> {
+    let items = meta.get("askBundle")?.get("items")?.as_array()?;
+    let out = (0..items.len())
+        .map(|i| json!({ "id": format!("item-{i}"), "component": "BundleRow", "item": i }))
+        .collect();
+    with_root(out)
+}
+
+fn scalar(v: Option<&Value>) -> Option<String> {
+    let s = match v? {
+        Value::String(s) if !s.is_empty() => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => return None,
+    };
+    Some(truncate(&s, SCOPE_VALUE_MAX))
+}
+
+fn row(rows: &mut Vec<Value>, field: &str, v: Option<String>) {
+    if let Some(v) = v {
+        rows.push(json!({ "field": field, "value": v }));
+    }
+}
+
+/// 권한 요청(또는 그 거울) 레코드의 범위 줄 — 서버가 적은 칸만. `reason` 은 여기 오지 않는다.
+fn permission_scope(pr: &Value) -> Vec<Value> {
+    let mut rows = Vec::new();
+    let target = scalar(pr.get("target"));
+    match pr.get("kind").and_then(Value::as_str) {
+        Some("merge") => row(
+            &mut rows,
+            "repo",
+            target.map(|t| t.strip_prefix("repo:").unwrap_or(&t).to_string()),
+        ),
+        _ => row(&mut rows, "rule", target),
+    }
+    if let Some(once) = pr.get("once") {
+        row(&mut rows, "pr", scalar(once.get("number")));
+        row(&mut rows, "head", scalar(once.get("headSha")));
+    }
+    row(&mut rows, "account", scalar(pr.get("agentId")));
+    row(&mut rows, "channel", scalar(pr.get("channelId")));
+    row(&mut rows, "expires", scalar(pr.get("expiresAt")));
+    rows
+}
+
+fn grant_tree(meta: &Value) -> Option<Value> {
+    let mut out = Vec::new();
+    let mut scope = Vec::new();
+    let mut grants: Vec<&str> = Vec::new();
+    let mut account = false;
+    if let Some(pr) = meta.get("permissionRequest").filter(|v| v.is_object()) {
+        if let Some(r) = pr
+            .get("reason")
+            .and_then(Value::as_str)
+            .filter(|r| !r.is_empty())
+        {
+            out.push(
+                json!({ "id": "agent-note", "component": "Text", "text": r, "variant": "body" }),
+            );
+        }
+        scope = permission_scope(pr);
+        match pr.get("status").and_then(Value::as_str) {
+            None | Some("pending") => {
+                grants.extend(["approve", "decline"]);
+                if pr.get("once").is_some_and(Value::is_object) {
+                    grants.push("approve_once");
+                    account = true;
+                }
+            }
+            Some("expired") => grants.push("reapprove"),
+            _ => {}
+        }
+    } else if let Some(md) = meta.get("mergeDenial").filter(|v| v.is_object()) {
+        row(&mut scope, "repo", scalar(md.get("repo")));
+        row(&mut scope, "pr", scalar(md.get("number").or(md.get("pr"))));
+        row(&mut scope, "head", scalar(md.get("headSha")));
+        row(&mut scope, "account", scalar(md.get("agentId")));
+        if md.get("granted").is_none_or(Value::is_null) {
+            grants.push("grant_7d");
+        }
+    } else if let Some(b) = meta.get("blocked").filter(|v| v.is_object()) {
+        row(
+            &mut scope,
+            "rule",
+            scalar(b.get("lastCode").or(b.get("code"))),
+        );
+        row(&mut scope, "account", scalar(b.get("agentId")));
+    } else if let Some(m) = meta.get("permissionMirror").filter(|v| v.is_object()) {
+        // 거울은 보기만 한다 — 결정 버튼은 원본 카드에 있다.
+        scope = permission_scope(m);
+    }
+    if !scope.is_empty() {
+        out.push(json!({ "id": "scope", "component": "ScopeList", "rows": scope }));
+    }
+    for g in grants {
+        out.push(json!({ "id": format!("grant-{g}"), "component": "GrantButton", "grant": g }));
+    }
+    if account {
+        out.push(json!({ "id": "account", "component": "AccountSelect" }));
+    }
+    with_root(out)
+}
+
+/// 서버 투영(Q1). `origin` 이 서버 층일 때만 트리를 짓고, 서버 층 검사를 지나야 돌려준다(B6).
+pub fn project_card_ui(meta: &Value, origin: Option<&str>) -> Option<Value> {
+    let (tree, usage) = match origin? {
+        ORIGIN_SERVER_CHOICE => {
+            let t = if meta.get("kind").and_then(Value::as_str) == Some("askBundle") {
+                bundle_tree(meta)
+            } else {
+                ask_tree(meta)
+            };
+            (t?, UiUse::ServerChoice)
+        }
+        ORIGIN_SERVER_GRANT => (grant_tree(meta)?, UiUse::ServerGrant),
+        _ => return None,
+    };
+    a2ui_check::assert_server_tree(&tree, usage).ok()?;
+    Some(tree)
+}
+
+/// 행 JSON(`kind`·`ui`·`meta` 가 있는 메시지 객체 글자)의 맨 끝에 `uiOrigin`·`cardUi` 를 붙인다. 다시 파싱해 칸 순서를
+/// 바꾸지 않는다 — 끝 `}` 앞에 끼운다. 못 읽는 행은 그대로 둔다.
+pub fn attach(body: &mut String) {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return;
+    };
+    let origin = ui_origin(v["kind"].as_str().unwrap_or(""), &v["ui"], &v["meta"]);
+    let card = project_card_ui(&v["meta"], origin);
+    if body.ends_with('}') {
+        body.pop();
+        body.push_str(",\"uiOrigin\":");
+        body.push_str(&json!(origin).to_string());
+        body.push_str(",\"cardUi\":");
+        body.push_str(&card.unwrap_or(Value::Null).to_string());
+        body.push('}');
+    }
+}
+
+#[cfg(test)]
+#[path = "card_ui_tests.rs"]
+mod tests;

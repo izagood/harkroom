@@ -128,7 +128,7 @@ fn ui_arg(args: &Value) -> Result<Option<Value>, String> {
         }
         Some(v) => v.clone(),
     };
-    a2ui_check::check_ui_for(&v, a2ui_check::UiUse::AgentPost).map_err(|r| ui_err(&r))?;
+    a2ui_check::check_ui_for(&v, a2ui_check::UiUse::Agent).map_err(|r| ui_err(&r))?;
     Ok(Some(v))
 }
 
@@ -3051,6 +3051,14 @@ mod tests {
         bad[1]["updateComponents"]["components"][0]["html"] = json!(secret);
         let e = reason(ui_arg(&json!({ "ui": bad })));
         assert_eq!(e["reason"], "schema");
+        // R5 카드 B(Q1, security 712d9104): `answer` 입구(에이전트 층)는 서버 층 컴포넌트를 `unsupported` 로 거절한다.
+        let server = crate::core::card_ui::project_card_ui(
+            &json!({ "kind": "ask", "ask": { "options": [{ "id": "a", "label": "A" }, { "id": "b", "label": "B" }], "to": { "kind": "human" } } }),
+            Some(crate::core::card_ui::ORIGIN_SERVER_CHOICE),
+        )
+        .unwrap();
+        let e = reason(ui_arg(&json!({ "ui": server })));
+        assert_eq!(e["reason"], "unsupported");
         assert!(!e.to_string().contains(secret));
         // 구조 거절은 걸린 id 를 싣는다.
         let e = reason(ui_arg(&json!({ "ui": case("orphan") })));

@@ -205,7 +205,7 @@ pub fn plain_notice_text(label: &str) -> String {
 const MESSAGE_SQL: &str = "select m.channel_id::text, coalesce(m.thread_root_id, m.id)::text, m.author_id::text, \
         a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null, m.kind, m.ui, \
         coalesce((extract(epoch from m.edited_at) * 1000)::int8, 0), m.principal_account_id::text, \
-        ch.archived_at is not null \
+        ch.archived_at is not null, m.meta \
    from message m join account a on a.id = m.author_id join channel ch on ch.id = m.channel_id \
   where m.id = $1::uuid and m.deleted_at is null";
 
@@ -314,14 +314,20 @@ pub async fn press(State(st): State<AppState>, Path(id): Path<String>, req: Requ
         i64,
         Option<String>,
         bool,
+        Option<Value>,
     );
     let row: Option<Row> = db!(sqlx::query_as(MESSAGE_SQL)
         .bind(&id)
         .fetch_optional(&st.pool)
         .await);
-    let Some((channel, root, agent, agent_live, kind, ui, rev, principal, archived)) = row else {
+    let Some((channel, root, agent, agent_live, kind, ui, rev, principal, archived, meta)) = row
+    else {
         return not_found();
     };
+    // B5②(R5 카드 B) — 카드 글(ask·askBundle·권한·거울·머지 거절·막힘)은 `ui` 가 있어도 그림 버튼 길이 없다. 없는 것과 같은 404.
+    if super::card_ui::is_card_meta(meta.as_ref().unwrap_or(&Value::Null)) {
+        return not_found();
+    }
     // 조건 5f·6 — 지운 글·보관 채널·못 보는 사람·사람이 쓴 글·시스템 줄은 누를 데가 없다.
     if archived || !agent_live || kind != "user" {
         return not_found();

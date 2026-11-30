@@ -213,25 +213,50 @@ fn reject_at(code: &'static str, id: &str) -> UiReject {
     }
 }
 
-/// 그 `ui` 를 싣는 입구가 누르는 컴포넌트(Button·ChoicePicker)를 받는가(R5 security 조건 10).
-/// 에이전트의 보통 글(`message.post`)만 받는다. 선택 카드·권한 카드·시스템 줄·그 밖의 입구는 받지 않는다.
+/// 그 `ui` 를 싣는 입구·짓는 쪽이 어느 층인가(R5 security 조건 10, 카드 통합 B Q1).
+/// 에이전트 입구는 언제나 [`UiTier::Agent`] 다 — 에이전트의 보통 글(MCP `message.post`)만 `ui` 를 받는다.
+/// 서버 층 둘은 읽을 때 서버가 지은 트리(`cardUi`)의 단언에만 쓴다(저장하지 않는다).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiUse {
-    /// `message.post` — 버튼을 실을 수 있다.
-    AgentPost,
-    /// 그 밖(카드·시스템 줄·앞으로 생길 입구) — 보기 전용 그림만.
+    /// MCP `message.post` — 에이전트 층, 버튼을 실을 수 있다.
+    Agent,
+    /// 에이전트 층의 보기 전용 입구(카드·시스템 줄·앞으로 생길 입구) — 누르는 컴포넌트 거절.
     ViewOnly,
+    /// 서버가 ask·askBundle 에서 지은 트리(`server_choice`).
+    ServerChoice,
+    /// 서버가 권한·머지 거절·막힘 카드에서 지은 트리(`server_grant`).
+    ServerGrant,
 }
 
-/// `ui` 한 벌을 본다: 크기 → 스키마 → 구조 → (보기 전용 입구면) 누르는 컴포넌트 거절 `actions_not_allowed`.
+impl UiUse {
+    /// 이 쓰임이 검사받는 카탈로그 층.
+    pub fn tier(self) -> UiTier {
+        match self {
+            UiUse::Agent | UiUse::ViewOnly => UiTier::Agent,
+            UiUse::ServerChoice => UiTier::ServerChoice,
+            UiUse::ServerGrant => UiTier::ServerGrant,
+        }
+    }
+}
+
+/// `ui` 한 벌을 본다: 크기 → 층 → 스키마 → 구조 → (보기 전용 입구면) 누르는 컴포넌트 거절 `actions_not_allowed`.
 pub fn check_ui_for(ui: &Value, usage: UiUse) -> Result<(), UiReject> {
-    check_ui(ui)?;
+    check_ui_tier(ui, usage.tier())?;
     if usage == UiUse::ViewOnly
         && let Some(id) = first_action_id(ui)
     {
         return Err(reject_at("actions_not_allowed", &id));
     }
     Ok(())
+}
+
+/// 서버가 지은 트리(Q1 `cardUi`)의 단언 — 서버 층만 받는다. 에이전트 층을 주면 거절(`unsupported`)이다:
+/// 서버 트리를 에이전트 층으로 재는 실수가 조용히 지나가지 않게.
+pub fn assert_server_tree(ui: &Value, usage: UiUse) -> Result<(), UiReject> {
+    match usage {
+        UiUse::ServerChoice | UiUse::ServerGrant => check_ui_for(ui, usage),
+        UiUse::Agent | UiUse::ViewOnly => Err(reject("unsupported")),
+    }
 }
 
 /// 누르는 컴포넌트가 있으면 그 첫 id. 스키마를 지난 값에 부른다.
@@ -808,7 +833,7 @@ mod tests {
                 .find(|c| c["name"] == name.as_str())
                 .unwrap_or_else(|| panic!("{name}"))["ui"]
                 .clone();
-            for usage in [UiUse::AgentPost, UiUse::ViewOnly] {
+            for usage in [UiUse::Agent, UiUse::ViewOnly] {
                 assert_eq!(
                     check_ui_for(&ui, usage).unwrap_err().code,
                     "unsupported",
@@ -1076,7 +1101,7 @@ mod tests {
                 .clone()
         };
         let button = case("button");
-        assert!(check_ui_for(&button, UiUse::AgentPost).is_ok());
+        assert!(check_ui_for(&button, UiUse::Agent).is_ok());
         let e = check_ui_for(&button, UiUse::ViewOnly).unwrap_err();
         assert_eq!(
             (e.code, e.id.as_deref()),

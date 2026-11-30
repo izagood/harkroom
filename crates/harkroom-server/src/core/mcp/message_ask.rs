@@ -1493,6 +1493,15 @@ mod tests {
 
     const C: &str = "0b7f3f92-3fa6-494a-8ab3-76d0d2a6a1c0";
 
+    /// R5 카드 B(Q1): 카드 입구는 `ui` 를 받지 않는다 — 인자에 실어도 meta·글에 오르지 않는다(트리는 읽을 때 서버가 짓는다).
+    #[test]
+    fn card_entrance_ignores_ui() {
+        let args = json!({ "options": [{ "id": "a", "label": "A" }, { "id": "b", "label": "B" }], "prompt": "p",
+                           "ui": [{ "version": "1.0" }] });
+        let meta = plain_meta(args.as_object().unwrap(), json!({ "kind": "human" })).unwrap();
+        assert!(!Value::Object(meta).to_string().contains("\"ui\""));
+    }
+
     /// 머지 거절 카드: 요청 줄·잇기·푸시는 카드와 같은 tx 의 훅에서 — 하루 상한이면 카드까지 되돌리고(`too_many`), 카드만 남는 길이 없다.
     #[test]
     fn denial_card_request_is_written_in_the_card_tx() {

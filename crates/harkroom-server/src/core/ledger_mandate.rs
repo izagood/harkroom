@@ -637,6 +637,24 @@ mod tests {
             .collect();
         writers.sort();
         assert_eq!(writers, ["src/core/msg_post.rs"]);
+        // R5 nit(#2649): 누름 도장 문장은 정의(msg_post)를 빼면 ui_action 에서만 부른다.
+        let stamp = concat!("UI_ACTION_", "STAMP_SQL");
+        let mut stampers: Vec<String> = files
+            .iter()
+            .filter(|p| {
+                let src = std::fs::read_to_string(p).expect("read source");
+                src.lines()
+                    .any(|l| l.contains(stamp) && !l.contains(&format!("const {stamp}")))
+            })
+            .map(|p| {
+                p.strip_prefix(root)
+                    .expect("under crate")
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        stampers.sort();
+        assert_eq!(stampers, ["src/core/ui_action.rs"]);
 
         let golden: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(root.join("golden/sql_fragments.json")).expect("read golden"),
