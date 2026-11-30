@@ -110,10 +110,10 @@ pub enum UiUse {
 /// `ui` 한 벌을 본다: 크기 → 스키마 → 구조 → (보기 전용 입구면) 누르는 컴포넌트 거절 `actions_not_allowed`.
 pub fn check_ui_for(ui: &Value, usage: UiUse) -> Result<(), UiReject> {
     check_ui(ui)?;
-    if usage == UiUse::ViewOnly {
-        if let Some(id) = first_action_id(ui) {
-            return Err(reject_at("actions_not_allowed", &id));
-        }
+    if usage == UiUse::ViewOnly
+        && let Some(id) = first_action_id(ui)
+    {
+        return Err(reject_at("actions_not_allowed", &id));
     }
     Ok(())
 }
