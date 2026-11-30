@@ -104,7 +104,7 @@ function findUnknownComponent(ui: unknown): string | undefined {
 }
 
 /** 시안 9: 글은 그대로, 그림 자리에 점선 상자 한 줄. 위험 색·원문 JSON·부분 렌더 없음. */
-export function RejectBox({ component }: { component?: string }) {
+export function RejectBox({ component, plain = false }: { component?: string; plain?: boolean }) {
   const t = useT();
   return (
     <div
@@ -117,8 +117,8 @@ export function RejectBox({ component }: { component?: string }) {
       </span>
       <span>
         {t('message.a2ui.rejected')}
-        {' · '}
-        {component !== undefined ? (
+        {plain ? null : ' · '}
+        {plain ? null : component !== undefined ? (
           <>
             <code className="rounded-sm bg-surface-sunken px-1 text-[0.95em] text-fg">{component}</code>
             {t('message.a2ui.unknownComponent')}

@@ -171,3 +171,84 @@ describe('server tiers', () => {
     expect(screen.getByTestId('card-head')).toBeTruthy();
   });
 });
+
+describe('designer 4774ce9f fixes', () => {
+  const statUi = tree([
+    { id: 'root', component: 'Column', children: ['s'] },
+    { id: 's', component: 'Stat', label: 'Runs', value: '3' },
+  ]);
+
+  it('Q2-1: no Button/ChoicePicker → no ① frame, plain picture', () => {
+    render(<AgentCardUi message={msg({ ui: statUi })} deps={deps()} />);
+    expect(screen.queryByTestId('card-frame')).toBeNull();
+    expect(screen.queryByTestId('a2ui-rejected')).toBeNull();
+  });
+
+  it('Q2-2: tier refusal box names no component and gives no update hint', () => {
+    const ui = tree([
+      { id: 'root', component: 'Column', children: ['g'] },
+      { id: 'g', component: 'GrantButton', grant: 'approve' },
+    ]);
+    render(<AgentCardUi message={msg({ ui, meta: mergeOnceMeta })} deps={deps()} />);
+    const box = screen.getByTestId('a2ui-rejected');
+    expect(box.querySelector('code')).toBeNull();
+    expect(box.textContent).not.toContain('·');
+  });
+
+  it('Q2-3: seal is the first row, agent text below it', () => {
+    const ui = tree([
+      { id: 'root', component: 'Column', children: ['agent-note', 'grant-once'] },
+      { id: 'agent-note', component: 'Text', text: 'note' },
+      { id: 'grant-once', component: 'GrantButton', grant: 'approve_once' },
+    ]);
+    render(<CardUi ui={ui} origin="server_grant" message={msg({ meta: mergeOnceMeta })} deps={deps()} fallback={null} />);
+    const frame = screen.getByTestId('card-frame');
+    expect(frame.firstElementChild?.getAttribute('data-testid')).toBe('card-seal');
+    const seal = screen.getByTestId('card-seal');
+    const note = screen.getByTestId('card-agent-text');
+    expect(seal.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByTestId('card-badge').textContent).toBe('③');
+  });
+
+  it('Q2-4: decline is outline, approve is filled', () => {
+    const ui = tree([
+      { id: 'root', component: 'Column', children: ['ok', 'no'] },
+      { id: 'ok', component: 'GrantButton', grant: 'approve' },
+      { id: 'no', component: 'GrantButton', grant: 'decline' },
+    ]);
+    render(<CardUi ui={ui} origin="server_grant" message={msg({ meta: mergeOnceMeta })} deps={deps()} fallback={null} />);
+    const [ok, no] = screen.getAllByTestId('card-grant');
+    expect(ok!.className).toContain('bg-accent');
+    expect(no!.className).not.toContain('bg-accent');
+  });
+
+  it('Q2-6: server refusal → muted ⓘ, network failure → danger', async () => {
+    const d = deps();
+    (d.uiAction as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ status: 403, code: 'forbidden' });
+    const ui = tree([
+      { id: 'root', component: 'Column', children: ['b'] },
+      { id: 'b', component: 'Button', label: 'Go', value: 'go' },
+    ]);
+    render(<AgentCardUi message={msg({ ui })} deps={d} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('card-button')); });
+    expect(screen.getByTestId('card-press-rejected').className).not.toContain('text-danger');
+    expect(screen.queryByTestId('card-press-error')).toBeNull();
+    (d.uiAction as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new TypeError('fetch failed'));
+    await act(async () => { fireEvent.click(screen.getByTestId('card-button')); });
+    expect(screen.getByTestId('card-press-error').className).toContain('text-danger');
+  });
+
+  it('Q2-7: plan_start button in a message card is disabled', () => {
+    const ui = tree([
+      { id: 'root', component: 'Column', children: ['start'] },
+      { id: 'start', component: 'Button', label: 'Start', value: '0' },
+    ]);
+    render(<CardUi ui={ui} origin="server_choice" message={msg({ meta: askMeta })} deps={deps()} fallback={null} />);
+    expect((screen.getByTestId('card-button') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('C1: fixed caption per tier', () => {
+    render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: askMeta })} deps={deps()} fallback={null} />);
+    expect(screen.getByTestId('card-caption').textContent).toBeTruthy();
+  });
+});
