@@ -951,4 +951,103 @@ async fn on_mode_closes_only_settled_roots() {
     old(t.work.clone()).await;
     assert_eq!(sweep(&e.w, age, 500).await.unwrap(), 1);
     assert_eq!(st(e.state(&t.work).await), (String::from("canceled"), true));
+
+    // ⑪ 기다리는 뿌리는 하루 만에 접지 않는다(FX2c) — 열린 PR 감시가 붙은 뿌리는 빼고, 마지막 턴이 `waiting` 을 선언한 뿌리는
+    //    7일을 넘겨야 접는다(까닭 `waiting`). 감시가 끝나면 보통 뿌리처럼 접힌다.
+    use harkroom_server::core::turn_end_judge::sweep_with;
+    let week = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+    let watched = e.turn().await;
+    let waiting = e.turn().await;
+    let undeclared = e.turn().await; // 선언이 `waiting` 이었다가 뒤 턴이 선언 없이 끝난 뿌리 → 보통 나이로 접는다
+    for t in [&watched, &waiting, &undeclared] {
+        assert!(end(&e.w, &t.lease, &t.token, &e.agent).await.unwrap());
+        old(t.work.clone()).await;
+    }
+    let watch = one(
+        &e.admin,
+        "insert into pr_watch(repo, number, head, until, expires_at) \
+         values ('o/r', 7, repeat('b', 40), 'merged', now() + interval '1 hour') returning id::text",
+        &[],
+    )
+    .await;
+    sqlx::query(
+        "insert into pr_watch_subscriber(watch_id, account_id, channel_id, thread_root_id) \
+         values ($1::uuid, $2::uuid, $3::uuid, $4::uuid)",
+    )
+    .bind(&watch)
+    .bind(&e.agent)
+    .bind(&e.ch)
+    .bind(&watched.cause)
+    .execute(&e.admin)
+    .await
+    .unwrap();
+    const JUDGED: &str = "insert into work_event (work_id, kind, payload) \
+         values ($1::uuid, 'turn.judged', jsonb_build_object('declared', $2::text))";
+    for (work, declared) in [
+        (&waiting.work, Some("waiting")),
+        (&undeclared.work, Some("waiting")),
+        (&undeclared.work, None),
+    ] {
+        sqlx::query(JUDGED)
+            .bind(work)
+            .bind(declared)
+            .execute(&e.admin)
+            .await
+            .unwrap();
+    }
+    // 이틀 된 셋 가운데 접히는 것은 선언이 지워진 뿌리 하나뿐이다.
+    assert_eq!(sweep_with(&e.w, age, week, 500, true).await.unwrap(), 1);
+    assert_eq!(
+        st(e.state(&undeclared.work).await),
+        (String::from("canceled"), true)
+    );
+    for t in [&watched, &waiting] {
+        assert_eq!(st(e.state(&t.work).await), open(), "{}", t.work);
+    }
+    // `waiting` 뿌리 — 7일을 넘기면 접고 까닭을 적는다. 글·카드는 세우지 않는다(작업 사건만).
+    let msgs = "select count(*) from message where thread_root_id = $1::uuid";
+    let before: i64 = sqlx::query_scalar(msgs)
+        .bind(&waiting.cause)
+        .fetch_one(&e.admin)
+        .await
+        .unwrap();
+    sqlx::query(
+        "update work set updated_at = now() - interval '8 days' where id = any($1::uuid[])",
+    )
+    .bind(vec![waiting.work.clone(), watched.work.clone()])
+    .execute(&e.admin)
+    .await
+    .unwrap();
+    assert_eq!(sweep_with(&e.w, age, week, 500, true).await.unwrap(), 1);
+    assert_eq!(
+        st(e.state(&waiting.work).await),
+        (String::from("canceled"), true)
+    );
+    let swept: (String, String) = sqlx::query_as(
+        "select payload->>'to', payload->>'reason' from work_event where work_id = $1::uuid and kind = $2",
+    )
+    .bind(&waiting.work)
+    .bind(EVENT_ROOT_SWEPT)
+    .fetch_one(&e.admin)
+    .await
+    .unwrap();
+    assert_eq!(swept, (String::from("canceled"), String::from("waiting")));
+    let after: i64 = sqlx::query_scalar(msgs)
+        .bind(&waiting.cause)
+        .fetch_one(&e.admin)
+        .await
+        .unwrap();
+    assert_eq!(after, before);
+    // 열린 PR 감시가 붙은 뿌리는 여드레가 지나도 그대로 — 감시를 안 보는 문장이면 접힌다(권한이 없을 때의 옛 동작).
+    assert_eq!(st(e.state(&watched.work).await), open());
+    sqlx::query("update pr_watch set state = 'done', ended_at = now() where id = $1::uuid")
+        .bind(&watch)
+        .execute(&e.admin)
+        .await
+        .unwrap();
+    assert_eq!(sweep_with(&e.w, age, week, 500, true).await.unwrap(), 1);
+    assert_eq!(
+        st(e.state(&watched.work).await),
+        (String::from("canceled"), true)
+    );
 }

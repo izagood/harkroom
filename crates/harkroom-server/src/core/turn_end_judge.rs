@@ -21,6 +21,8 @@
 //!   `on` 이고 [`TURN_CLOSE_PRIVILEGES`] 까지 있으면 닫는다. 없으면 `shadow` 로 돈다.
 //! - 옛 뿌리 정리 [`sweep`]: `on` 일 때 기동 때와 그 뒤 [`SWEEP_EVERY`] 마다, [`SWEEP_AGE`] 넘게 고쳐지지 않았고 움직임이 없는
 //!   (살아 있는 임대·열린 카드·예약·열린 하위 위임·안 끝난 하위 작업이 하나도 없는) 뿌리를 `canceled` 로 접고 `root.swept` 사건을 남긴다.
+//!   기다리는 뿌리는 접지 않는다(FX2c): 열린 PR 감시가 붙은 뿌리는 뺀다(PR 감시 표를 읽을 수 있을 때 — [`sweep`]), 마지막 턴이
+//!   `waiting` 을 선언한 뿌리는 [`SWEEP_WAITING_AGE`] 를 넘겨야 접고 사건의 까닭을 `waiting` 으로 적는다(글·카드는 세우지 않는다).
 use super::work;
 pub use super::work_shadow::{Facts, Verdict, judge};
 use serde_json::{Value, json};
@@ -71,6 +73,8 @@ pub const EVENT_ROOT_SWEPT: &str = "root.swept";
 pub const QUEUE_MAX: usize = 256;
 /// 이만큼 고쳐지지 않은 뿌리부터 접는다.
 pub const SWEEP_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// 마지막 턴이 `waiting` 을 선언한 뿌리는 이만큼 고쳐지지 않아야 접는다 — 사람의 답을 기다리는 일이 하루 만에 취소되지 않게.
+pub const SWEEP_WAITING_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// 정리 간격.
 pub const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 /// 한 번에 접는 뿌리 수 상한.
@@ -215,33 +219,54 @@ fn close_check_sql() -> &'static str {
 pub const CLOSE_SQL: &str = "update work set state = $2, updated_at = now(), closed_at = now() \
     where id = $1::uuid and parent_id is null and delegation_id is null and closed_at is null";
 
-/// 옛 뿌리 접기 — `$1` 나이(초), `$2` 한 번에 접는 수. 고쳐진 지 오래됐고 움직임이 없는 뿌리만 `canceled` 로 접고,
-/// 접은 행마다 [`EVENT_ROOT_SWEPT`] 사건(앞 상태를 싣는다 — 되돌릴 근거)을 남긴다. 접은 수를 돌려준다.
-pub const SWEEP_SQL: &str = concat!(
-    "with stale as ( \
-       select w.id, w.state from work w \
+/// 옛 뿌리 접기 문장을 짓는다 — `$watch` 는 더 붙일 제외 조건(없으면 빈 글자).
+macro_rules! sweep_sql {
+    ($watch:expr) => {
+        concat!(
+            "with stale as ( \
+       select w.id, w.state, j.waiting from work w \
+        cross join lateral (select coalesce(( \
+              select e.payload->>'declared' = 'waiting' from work_event e \
+               where e.work_id = w.id and e.kind = 'turn.judged' order by e.id desc limit 1), false) as waiting) j \
         where w.parent_id is null and w.delegation_id is null and w.closed_at is null \
-          and w.updated_at < now() - make_interval(secs => $1::int) \
+          and w.updated_at < now() - make_interval(secs => case when j.waiting then $3::int else $1::int end) \
           and not exists (select 1 from work c where c.root_id = w.id and c.id <> w.id and c.closed_at is null) \
           and not exists ( \
               select 1 from secret_turn_lease tl \
                where tl.agent_id = w.assignee_account_id and tl.thread_root_id = w.thread_root_id \
                  and tl.ended_at is null and tl.expires_at > now()) \
           and not ",
-    open_ask!("w.assignee_account_id", "w.thread_root_id"),
-    " and not ",
-    pending_wake!("w.assignee_account_id", "w.thread_root_id"),
-    " and not ",
-    open_sub_delegation!("w.assignee_account_id", "w.thread_root_id"),
-    " order by w.created_at, w.id limit $2 for update of w skip locked \
+            open_ask!("w.assignee_account_id", "w.thread_root_id"),
+            " and not ",
+            pending_wake!("w.assignee_account_id", "w.thread_root_id"),
+            " and not ",
+            open_sub_delegation!("w.assignee_account_id", "w.thread_root_id"),
+            $watch,
+            " order by w.created_at, w.id limit $2 for update of w skip locked \
      ), closed as ( \
        update work w set state = 'canceled', updated_at = now(), closed_at = now() \
-         from stale s where w.id = s.id returning w.id, s.state as from_state \
+         from stale s where w.id = s.id returning w.id, s.state as from_state, s.waiting \
      ), noted as ( \
        insert into work_event (work_id, kind, actor_account_id, payload) \
-       select id, 'root.swept', null::uuid, jsonb_build_object('from', from_state, 'to', 'canceled', 'reason', 'stale') \
+       select id, 'root.swept', null::uuid, jsonb_build_object('from', from_state, 'to', 'canceled', \
+              'reason', case when waiting then 'waiting' else 'stale' end) \
          from closed returning 1 \
      ) select count(*)::int8 from noted"
+        )
+    };
+}
+
+/// 옛 뿌리 접기 — `$1` 나이(초), `$2` 한 번에 접는 수, `$3` `waiting` 을 선언한 뿌리의 나이(초). 고쳐진 지 오래됐고 움직임이 없는
+/// 뿌리만 `canceled` 로 접고, 접은 행마다 [`EVENT_ROOT_SWEPT`] 사건(앞 상태·까닭을 싣는다 — 되돌릴 근거)을 남긴다. 접은 수를 돌려준다.
+/// 「`waiting` 을 선언했다」는 그 작업의 마지막 판정 사건([`EVENT_TURN_JUDGED`])의 `declared` 로 읽는다 — 임대와 대조된 선언만이다.
+pub const SWEEP_SQL: &str = sweep_sql!("");
+
+/// [`SWEEP_SQL`] 에 「열린 PR 감시가 붙은 뿌리는 뺀다」를 더한 것(목적 루프의 기다림 근거 `loop_shadow::HOLDS_SQL` 과 같은 조건).
+/// PR 감시 표를 읽는 권한은 목적 루프의 읽기 권한에 들어 있다 — 루프가 켜져 있을 때만 이 문장을 쓴다([`sweep`]).
+pub const SWEEP_WATCH_SQL: &str = sweep_sql!(
+    " and not exists (select 1 from pr_watch_subscriber ps join pr_watch pw on pw.id = ps.watch_id \
+                       where pw.state = 'open' and ps.account_id = w.assignee_account_id \
+                         and ps.thread_root_id = w.thread_root_id)"
 );
 
 static POOL: OnceLock<PgPool> = OnceLock::new();
@@ -665,11 +690,26 @@ pub async fn judge_as(
     Ok(Some(judged))
 }
 
-/// 옛 뿌리 접기 한 번 — [`SWEEP_SQL`]. 접은 수를 돌려준다.
+/// 옛 뿌리 접기 한 번. 접은 수를 돌려준다. `waiting` 을 선언한 뿌리는 [`SWEEP_WAITING_AGE`](`age` 보다 짧지 않게)를 넘겨야 접고,
+/// 목적 루프가 켜져 있으면(`shadow` 포함 — PR 감시 표 읽기 권한을 확인한 뒤다) 열린 PR 감시가 붙은 뿌리를 뺀다.
 pub async fn sweep(pool: &PgPool, age: Duration, max: i64) -> sqlx::Result<i64> {
-    sqlx::query_scalar(SWEEP_SQL)
-        .bind(i32::try_from(age.as_secs()).unwrap_or(i32::MAX))
+    let watch = super::objective_loop::switch() != super::objective_loop::Switch::Off;
+    sweep_with(pool, age, SWEEP_WAITING_AGE.max(age), max, watch).await
+}
+
+/// [`sweep`] 의 몸통 — `waiting_age` 는 `waiting` 을 선언한 뿌리의 나이, `watch` 면 열린 PR 감시가 붙은 뿌리를 뺀다([`SWEEP_WATCH_SQL`]).
+pub async fn sweep_with(
+    pool: &PgPool,
+    age: Duration,
+    waiting_age: Duration,
+    max: i64,
+    watch: bool,
+) -> sqlx::Result<i64> {
+    let secs = |d: Duration| i32::try_from(d.as_secs()).unwrap_or(i32::MAX);
+    sqlx::query_scalar(if watch { SWEEP_WATCH_SQL } else { SWEEP_SQL })
+        .bind(secs(age))
         .bind(max)
+        .bind(secs(waiting_age))
         .fetch_one(pool)
         .await
 }
@@ -963,17 +1003,31 @@ mod tests {
             CLOSE_CHECK_SQL.contains("c.root_id = w.id and c.id <> w.id and c.closed_at is null")
         );
         assert!(CLOSE_CHECK_SQL.contains("i.read_at is null"));
-        assert!(
-            SWEEP_SQL.contains(
+        for sql in [SWEEP_SQL, SWEEP_WATCH_SQL] {
+            assert!(sql.contains(
                 "w.parent_id is null and w.delegation_id is null and w.closed_at is null"
-            )
+            ));
+            assert!(sql.contains("c.root_id = w.id and c.id <> w.id and c.closed_at is null"));
+            // 나이는 둘 — `waiting` 을 선언한 뿌리는 `$3`, 그 밖은 `$1`. 선언은 그 작업의 마지막 판정 사건에서 읽는다.
+            assert!(sql.contains(
+                "make_interval(secs => case when j.waiting then $3::int else $1::int end)"
+            ));
+            assert!(sql.contains(
+                "e.work_id = w.id and e.kind = 'turn.judged' order by e.id desc limit 1"
+            ));
+            assert!(sql.contains("case when waiting then 'waiting' else 'stale' end"));
+            assert!(sql.contains("skip locked"));
+            assert!(sql.contains("'canceled'") && sql.contains("'root.swept'"));
+        }
+        // 열린 PR 감시 제외는 한쪽 문장에만 — 루프의 기다림 근거와 같은 조건(그 담당 × 그 스레드 × 열린 감시).
+        assert!(!SWEEP_SQL.contains("pr_watch"));
+        assert!(
+            SWEEP_WATCH_SQL.contains("pw.state = 'open' and ps.account_id = w.assignee_account_id")
         );
-        assert!(SWEEP_SQL.contains("c.root_id = w.id and c.id <> w.id and c.closed_at is null"));
-        assert!(SWEEP_SQL.contains("w.updated_at < now() - make_interval(secs => $1::int)"));
-        assert!(SWEEP_SQL.contains("skip locked"));
-        assert!(SWEEP_SQL.contains("'canceled'") && SWEEP_SQL.contains("'root.swept'"));
+        assert!(SWEEP_WATCH_SQL.contains("ps.thread_root_id = w.thread_root_id)"));
+        assert!(SWEEP_WAITING_AGE > SWEEP_AGE);
         assert_eq!(EVENT_ROOT_SWEPT, "root.swept");
-        for sql in [CLOSE_SQL, CLOSE_CHECK_SQL, SWEEP_SQL] {
+        for sql in [CLOSE_SQL, CLOSE_CHECK_SQL, SWEEP_SQL, SWEEP_WATCH_SQL] {
             let low = sql.to_ascii_lowercase();
             for w in ["delete ", " body", "token"] {
                 assert!(!low.contains(w), "{w}: {sql}");

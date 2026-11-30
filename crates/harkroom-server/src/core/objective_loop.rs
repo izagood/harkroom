@@ -22,6 +22,9 @@
 //! - 헛돎 멈춤(LP3, [`super::objective_stall`]): 진전 없는 회차가 [`STALL_IDLE`] 번 이어지면 다시 부르지 않는다. 뿌리 작업이면 담당
 //!   이름으로 사람 앞 카드 한 장([계속]/[목적 닫기])을 세우고 — 열린 카드가 기다릴 근거가 되어 루프가 쉰다 — 위임받은 작업이면 카드
 //!   없이 멈춘다(위임은 기한이 닫고 위임자를 깨운다). 작업의 상태 칸은 고치지 않는다(지문에 들어 있어 고치면 진전으로 읽힌다).
+//! - 회차 상한 멈춤(FX2c): 사람의 새 글 없이 [`ROUND_MAX`] 번을 채운 뒤의 턴 끝도 같은 멈춤으로 닫는다 — 뿌리 작업이면 사람 카드
+//!   (`cap_card`, 본문만 다르다), 위임받은 작업이면 카드 없이(`cap_delegated`). 예전에는 조용히 건너뛰어(`round_cap`) 하루 뒤 정리가
+//!   접었다. 멈춤 권한이 없으면 예전대로 건너뛴다.
 //! - 여기서 하지 않는 것: 화면 표시, 옛 장치(위임 다시 부르기 등) 걷기.
 use super::loop_shadow::{Holds, holds};
 use super::mcp::objective::Objective;
@@ -179,11 +182,11 @@ pub enum Step {
     Close(&'static str),
     /// 기다린다 — 근거.
     Wait(&'static str),
-    /// 루프에 넣지 않는다 — 까닭(`no_caps`·`round_cap`·`closed`).
+    /// 루프에 넣지 않는다 — 까닭(`no_caps`·`closed`, 멈춤을 하지 않을 때의 `round_cap`).
     Skip(&'static str),
     /// 다시 부른다 — 어떻게 끝난 턴인가(`answered`·`silent`·`unreported`).
     Recall(&'static str),
-    /// 헛돌아 멈춘다 — `card`(뿌리 작업, 사람 카드)·`delegated`(위임받은 작업, 카드 없음).
+    /// 멈춘다 — 헛돎: `card`(뿌리 작업, 사람 카드)·`delegated`(위임받은 작업, 카드 없음). 회차 상한: `cap_card`·`cap_delegated`.
     Stall(&'static str),
 }
 
@@ -302,6 +305,11 @@ pub fn stalled(r: Round) -> bool {
 /// 멈춤의 갈래 — 뿌리 작업이면 사람 카드, 위임받은 작업이면 카드 없이.
 pub fn stall_step(root: bool) -> Step {
     Step::Stall(if root { "card" } else { "delegated" })
+}
+
+/// 회차 상한 멈춤의 갈래(FX2c) — 뿌리 작업이면 사람 카드, 위임받은 작업이면 카드 없이.
+pub fn cap_step(root: bool) -> Step {
+    Step::Stall(if root { "cap_card" } else { "cap_delegated" })
 }
 
 macro_rules! state_sql {
@@ -508,6 +516,7 @@ pub async fn peek(pool: &PgPool, work_id: &str, agent_id: &str) -> sqlx::Result<
 /// 잠금 아래 다시 읽고, 부를 것이면 회차 칸을 올리고 `loop.recalled` 사건을 남긴다. 서버가 둘이어도 한 번의 턴 끝에 한 번만 오른다
 /// (늦은 쪽은 앞 쪽이 건 예약을 보고 물러난다 — 예약 줄은 이 트랜잭션 뒤에 서므로 그 틈의 겹침은 대기 줄 두 개로 남을 수 있다).
 /// `stall` 이 `Some(뿌리인가)` 이고 멈출 회차면([`stalled`]) 회차를 올리지 않고 멈춤만 적는다(`loop.stalled`) — `Err(Step::Stall(_))`.
+/// 회차 상한에 닿았을 때도 같다(FX2c) — `stall` 이 있으면 멈춤을 적고(`cap: true`) [`cap_step`] 을, 없으면 `Skip("round_cap")` 을 돌려준다.
 pub async fn claim(
     pool: &PgPool,
     work_id: &str,
@@ -525,6 +534,28 @@ pub async fn claim(
         return Ok(None);
     };
     let planned = plan(&s);
+    if let (Err(Step::Skip("round_cap")), Some(root)) = (planned, stall) {
+        // 진전 칸·지문은 그대로 다시 적는다 — 닫힌 작업을 거르고(0줄) 멈춤 사건과 같은 트랜잭션에 묶는 데 쓴다.
+        let done = sqlx::query(STALL_SQL)
+            .bind(work_id)
+            .bind(agent_id)
+            .bind(s.idle)
+            .bind(&s.mark)
+            .execute(&mut *tx)
+            .await?;
+        if done.rows_affected() == 0 {
+            return Ok(Some((s, Err(Step::Skip("closed")))));
+        }
+        let p = json!({ "round": s.round, "idle": s.idle, "card": root, "cap": true, "leaseId": lease_id });
+        sqlx::query("insert into work_event (work_id, kind, actor_account_id, payload) values ($1::uuid, $2, null::uuid, $3::jsonb)")
+            .bind(work_id)
+            .bind(stall::EVENT_STALLED)
+            .bind(p.to_string())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        return Ok(Some((s, Err(cap_step(root)))));
+    }
     if let (Ok(r), Some(root)) = (planned, stall)
         && stalled(r)
     {
@@ -635,6 +666,7 @@ pub async fn schedule(
 
 /// 멈춤 카드 — 담당 이름으로 그 스레드에 사람 앞 카드 한 장. 카드가 섰으면 `true`. 원인 사람이 이 글로 알림을 받지 않았으면
 /// 카드 푸시를 넣는다(보통 카드와 같은 문장). 원인 사슬은 없다 — 카드의 답이 사람의 행동이다.
+/// `cap` 이면 회차 상한 카드다(FX2c) — 본문과 표지의 `cap` 만 다르다.
 pub async fn post_card(
     st: &PostState,
     thread: &str,
@@ -642,17 +674,26 @@ pub async fn post_card(
     work_id: &str,
     s: &State,
     idle: i32,
+    cap: bool,
 ) -> sqlx::Result<bool> {
     let audience = audience_for(&st.write, &s.channel_id).await?.to_json();
     let is_dm = channel_is_dm(&st.write, &s.channel_id).await?;
     let input = PostBody {
-        body: stall::card_body(&goal_text(s), idle),
+        body: if cap {
+            stall::cap_card_body(&goal_text(s), ROUND_MAX)
+        } else {
+            stall::card_body(&goal_text(s), idle)
+        },
         attachment_ids: Vec::new(),
         thread_root: Some(thread.to_owned()),
         also_in_channel: false,
     };
     let origin = Origin {
-        meta: stall::card_meta(work_id, s.round, idle),
+        meta: if cap {
+            stall::cap_card_meta(work_id, s.round, idle)
+        } else {
+            stall::card_meta(work_id, s.round, idle)
+        },
         server_notice: true,
         no_mentions: true,
         ..Origin::default()
@@ -768,6 +809,7 @@ pub async fn run_with(
             Some(s) => match plan(&s) {
                 Ok(r) if stalled(r) => noted(stall_step(t.root), Some(r), None),
                 Ok(r) => noted(step, Some(r), None),
+                Err(Step::Skip("round_cap")) => noted(cap_step(t.root), None, None),
                 Err(other) => noted(other, None, None),
             },
             None => Ok(None),
@@ -782,17 +824,23 @@ pub async fn run_with(
     )
     .await?
     {
-        Some((s, Err(Step::Stall("card")))) => {
-            let idle = s.idle.saturating_add(1);
+        Some((s, Err(Step::Stall(why @ ("card" | "cap_card"))))) => {
+            // 헛돎은 이번 회차까지 센 수, 회차 상한은 적힌 그대로(이번 턴 끝은 회차로 세지 않았다).
+            let cap = why == "cap_card";
+            let idle = if cap {
+                s.idle
+            } else {
+                s.idle.saturating_add(1)
+            };
             let posted =
-                match post_card(st, &j.thread_root_id, agent_id, &t.work_id, &s, idle).await {
+                match post_card(st, &j.thread_root_id, agent_id, &t.work_id, &s, idle, cap).await {
                     Ok(p) => p,
                     Err(e) => {
                         eprintln!("objective loop: stall card failed ({})", kind_of(&e));
                         false
                     }
                 };
-            noted(Step::Stall("card"), None, Some(posted))
+            noted(Step::Stall(why), None, Some(posted))
         }
         Some((s, Ok(r))) => {
             let posted = match schedule(st, &j.thread_root_id, agent_id, &t.work_id, &s, r).await {
@@ -1096,6 +1144,12 @@ mod tests {
         assert!(!stalled(
             next_round(r.round, 9, Some("a"), "a", true).unwrap()
         ));
+        assert_eq!(cap_step(true), Step::Stall("cap_card"));
+        assert_eq!(cap_step(false), Step::Stall("cap_delegated"));
+        assert_eq!(
+            (cap_step(true).name(), cap_step(false).why()),
+            ("stall", "cap_delegated")
+        );
         assert_eq!(stall_step(true), Step::Stall("card"));
         assert_eq!(stall_step(false), Step::Stall("delegated"));
         assert_eq!(

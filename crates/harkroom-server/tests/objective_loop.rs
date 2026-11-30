@@ -312,8 +312,39 @@ async fn loop_recalls_until_the_turn_declares_and_reads_only_that_turns_declarat
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(n.step, Step::Skip("round_cap"));
+    // 회차 상한 — 조용히 건너뛰지 않고 멈춤 카드를 세운다(표지에 `cap`). 예약은 서지 않고 회차 칸은 그대로다.
+    assert_eq!((n.step, n.posted), (Step::Stall("cap_card"), Some(true)));
     assert_eq!(e.loop_wakes(&t).await, 0);
+    let cap_card: (String, bool, bool) = sqlx::query_as(
+        "select meta->'ask'->'to'->>'kind', (meta->'loopStall'->>'cap')::bool, body like '%20번 다시 불러%' \
+           from message where thread_root_id = $1::uuid and meta ? 'loopStall'",
+    )
+    .bind(&t.cause)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(cap_card, (String::from("human"), true, true));
+    assert_eq!(
+        count(
+            &admin,
+            "select count(*) from work_event where work_id = $1::uuid and kind = 'loop.stalled' \
+                and (payload->>'cap')::bool and (payload->>'card')::bool",
+            &[&t.work],
+        )
+        .await,
+        1
+    );
+    // 멈춤을 하지 않으면(권한 없음) 예전대로 건너뛴다. 읽기만이면 「멈췄을 것」을 돌려준다.
+    let n = run_with(&admin, Some(&st), false, &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n.step, Step::Skip("round_cap"));
+    let n = run(&admin, None, &e.agent, &t.lease, &j)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((n.step, n.posted), (Step::Stall("cap_card"), None));
     exec(
         &admin,
         "insert into message(channel_id, author_id, body, kind, thread_root_id) \
