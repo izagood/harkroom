@@ -1,0 +1,481 @@
+import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
+import {
+  ASK_TEXT_MAX_CHARS,
+  PERMISSION_CARD_OPTION,
+  readAskBundleMeta,
+  readAskMeta,
+  type MessageRow,
+} from '@harkroom/shared';
+import {
+  A2UI_ROOT_ID,
+  A2UI_GRANT_KINDS,
+  pressRoute,
+  type A2uiComponent,
+  type A2uiGrantKind,
+  type A2uiOrigin,
+} from '@harkroom/shared/a2ui';
+import { getController } from '../state/controller';
+import { useT } from '../i18n/useT';
+import { A2uiStat, A2uiTable, A2uiText, RejectBox, judgeTree } from './A2uiPicture';
+import { readMergeDenial } from './MergeDenialPanel';
+import { readPermissionOnce } from './PermissionOncePanel';
+
+/**
+ * 카드 B(R5, 플래그 `cardUiB` 뒤) — 한 틀(`CardFrame`) 안에 A2UI 트리를 층(tier)으로 그린다.
+ *
+ * - 층은 서버가 준 `uiOrigin` 이다. `cardUi` 는 그 층으로만, `message.ui` 는 언제나 agent 층으로만 본다.
+ * - 누름은 닫힌 표 `pressRoute(origin, component)` 로만 간다. 표에 없는 쌍은 아무것도 하지 않는다.
+ * - 트리의 value 는 보내지 않는다(server 층) — 위치(index)를 같은 글의 meta 로 바꿔 보낸다(Q0 ②).
+ * - 레코드 id·head 는 같은 글의 meta 에서만 읽는다(B2).
+ */
+
+export type CardHost = 'message' | 'plan';
+
+/** 누름이 실제로 부르는 것 — 시험이 갈아 끼운다. 기본은 컨트롤러의 기존 API 다. */
+export interface PressDeps {
+  uiAction(messageId: string, body: { componentId: string; value?: string; uiRev: number }): Promise<unknown>;
+  answerAsk(messageId: string, optionId: string, channelId: string): Promise<unknown>;
+  answerAskText(messageId: string, text: string, channelId: string): Promise<unknown>;
+  openMessage(messageId: string): Promise<unknown> | void;
+  planStart(message: MessageRow, componentId: string): Promise<unknown>;
+  grantFromMergeDenial(agentId: string, denialId: string): Promise<unknown>;
+  approvePermissionOnce(
+    agentId: string, requestId: string,
+    body: { ghUser?: string; relaxChecks: boolean; number: number; headSha: string; failedChecks?: string[] },
+  ): Promise<unknown>;
+  getMergeAccounts(agentId: string): Promise<{ report?: { logins?: string[] | null } | null }>;
+}
+
+export function defaultPressDeps(): PressDeps {
+  const c = getController();
+  return {
+    uiAction: (id, body) => c.api.uiAction(id, body),
+    answerAsk: (id, opt, ch) => c.answerAsk(id, opt, ch),
+    answerAskText: (id, text, ch) => c.answerAskText(id, text, ch),
+    openMessage: (id) => c.openMessage(id),
+    // 계획판 「시작」은 계획판이 스스로 미리보기·확인을 거친다 — 카드는 그 길(`startPlanAsk`)만 연다.
+    planStart: async (m) => { c.startPlanAsk(m.threadRootId ?? m.id, String(m.meta.planStepId ?? '')); },
+    grantFromMergeDenial: (a, d) => c.grantFromMergeDenial(a, d),
+    approvePermissionOnce: (a, r, b) => c.approvePermissionOnce(a, r, b),
+    getMergeAccounts: (a) => c.getMergeAccounts(a) as Promise<{ report?: { logins?: string[] | null } | null }>,
+  };
+}
+
+/**
+ * B2 — GrantButton 의 결정 종류가 이 글의 meta 가 내미는 결정과 맞는지. 어긋나면 버튼을 그리지 않는다.
+ * approve·decline·reapprove 는 permissionRequest, grant_7d 는 mergeDenial, approve_once 는 한 번 승인 meta.
+ */
+export function grantMatchesMeta(grant: unknown, meta: Record<string, unknown>): grant is A2uiGrantKind {
+  if (typeof grant !== 'string' || !(A2UI_GRANT_KINDS as readonly string[]).includes(grant)) return false;
+  switch (grant as A2uiGrantKind) {
+    case 'approve':
+    case 'decline':
+    case 'reapprove':
+      return meta.permissionRequest !== null && typeof meta.permissionRequest === 'object';
+    case 'grant_7d':
+      return readMergeDenial(meta) !== null;
+    case 'approve_once':
+      return readPermissionOnce(meta) !== null;
+  }
+}
+
+/** 권한 카드의 ask 선택지 중 결정 종류에 맞는 것(서버가 적은 id). 없으면 null. */
+function permissionOptionFor(grant: 'approve' | 'decline' | 'reapprove', meta: Record<string, unknown>): string | null {
+  const ask = readAskMeta(meta);
+  if (!ask) return null;
+  const want: string[] = grant === 'decline'
+    ? [PERMISSION_CARD_OPTION.deny]
+    : [PERMISSION_CARD_OPTION.approveMandate, PERMISSION_CARD_OPTION.approveNewMandate, PERMISSION_CARD_OPTION.approveLegacy];
+  for (const id of want) if (ask.options.some((o) => o.id === id)) return id;
+  return null;
+}
+
+export interface Press {
+  origin: A2uiOrigin;
+  host: CardHost;
+  message: MessageRow;
+  node: A2uiComponent;
+  /** ChoicePicker: 고른 선택지의 위치. */
+  index?: number;
+  /** TextField: 쓴 글. */
+  text?: string;
+  /** approve_once: AccountSelect 에서 고른 계정(없으면 오퍼레이터가 고른다). */
+  ghUser?: string;
+}
+
+/** 누름 길. 표에 없는 쌍·meta 에 없는 값은 아무것도 하지 않는다(요청 0). 보낸 요청의 약속을 돌려준다. */
+export function routePress(p: Press, deps: PressDeps): Promise<unknown> | null {
+  const route = pressRoute(p.origin, p.node.component);
+  const m = p.message;
+  switch (route) {
+    case 'ui_action': {
+      // 에이전트 그림 버튼(P4) — 값은 서버가 저장된 ui 에서 다시 꺼낸다. ChoicePicker 는 고른 값만 싣는다.
+      const rev = (m as unknown as { uiRev?: unknown }).uiRev;
+      const uiRev = typeof rev === 'number' ? rev : 0;
+      if (p.node.component === 'ChoicePicker') {
+        const opt = p.index !== undefined ? p.node.options?.[p.index] : undefined;
+        if (!opt) return null;
+        return deps.uiAction(m.id, { componentId: p.node.id, value: opt.value, uiRev });
+      }
+      return deps.uiAction(m.id, { componentId: p.node.id, uiRev });
+    }
+    case 'ask_answer': {
+      const ask = readAskMeta(m.meta);
+      if (!ask) return null;
+      if (p.node.component === 'TextField') {
+        const text = [...(p.text ?? '').trim()].slice(0, ASK_TEXT_MAX_CHARS).join('');
+        if (!text) return null;
+        return deps.answerAskText(m.id, text, m.channelId);
+      }
+      // 트리의 value 가 아니라 위치 → meta 의 선택지 id(Q0 ②).
+      const opt = p.index !== undefined ? ask.options[p.index] : undefined;
+      if (!opt) return null;
+      return deps.answerAsk(m.id, opt.id, m.channelId);
+    }
+    case 'plan_start':
+      // 메시지 카드 안에서는 요청 없음(계획판에서만 시작).
+      if (p.host !== 'plan') return null;
+      return deps.planStart(m, p.node.id);
+    case 'open_bundle_source': {
+      const items = readAskBundleMeta(m.meta)?.items;
+      const item = typeof p.node.item === 'number' ? items?.[p.node.item] : undefined;
+      if (!item) return null;
+      return Promise.resolve(deps.openMessage(item.rootId));
+    }
+    case 'grant_decision': {
+      const grant = p.node.grant;
+      if (!grantMatchesMeta(grant, m.meta)) return null;
+      if (grant === 'grant_7d') {
+        const d = readMergeDenial(m.meta);
+        return d ? deps.grantFromMergeDenial(d.agentId, d.denialId) : null;
+      }
+      if (grant === 'approve_once') {
+        const d = readPermissionOnce(m.meta);
+        if (!d) return null;
+        const ci = d.reason === 'ci_not_green';
+        return deps.approvePermissionOnce(d.agentId, d.requestId, {
+          ...(p.ghUser ? { ghUser: p.ghUser } : {}),
+          relaxChecks: ci, number: d.number, headSha: d.headSha, ...(ci ? { failedChecks: d.failedChecks } : {}),
+        });
+      }
+      const opt = permissionOptionFor(grant, m.meta);
+      return opt ? deps.answerAsk(m.id, opt, m.channelId) : null;
+    }
+    default:
+      return null;
+  }
+}
+
+// ---------------------------------------------------------------- 틀
+
+const BADGE: Record<A2uiOrigin, { glyph: string; key: 'cardUi.badge.agent' | 'cardUi.badge.choice' | 'cardUi.badge.grant' }> = {
+  agent: { glyph: '①', key: 'cardUi.badge.agent' },
+  server_choice: { glyph: '②', key: 'cardUi.badge.choice' },
+  server_grant: { glyph: '③ 🔒', key: 'cardUi.badge.grant' },
+};
+
+/** 공통 골격 + 등급 배지. 봉인 머리·노란 띠·채운 버튼은 server_grant 에만. */
+export function CardFrame({ origin, children, agentText }: { origin: A2uiOrigin; children: ReactNode; agentText?: ReactNode }) {
+  const t = useT();
+  const grant = origin === 'server_grant';
+  const b = BADGE[origin];
+  return (
+    <div
+      data-testid="card-frame"
+      data-origin={origin}
+      className={`mt-2 w-fit min-w-[min(320px,100%)] max-w-full rounded-row border border-border bg-surface-raised text-body ${grant ? 'border-l-4 border-warning-border' : ''}`}
+    >
+      {/* B9: 에이전트가 쓴 글은 봉인 머리 밖(위)에 평문으로. */}
+      {agentText && <div data-testid="card-agent-text" className="px-3.5 pt-3">{agentText}</div>}
+      <div
+        data-testid={grant ? 'card-seal' : 'card-head'}
+        className={`flex items-center gap-1.5 px-3.5 pt-2.5 text-meta ${grant ? 'font-medium text-fg' : 'text-fg-muted'}`}
+      >
+        <span data-testid="card-badge" className="rounded-sm border border-border-strong px-1 font-bold">{b.glyph}</span>
+        <span>{t(b.key)}</span>
+      </div>
+      <div className="px-3.5 pb-3 pt-2">{children}</div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- 렌더러
+
+interface Ctx {
+  origin: A2uiOrigin;
+  host: CardHost;
+  message: MessageRow;
+  deps: PressDeps;
+  byId: Map<string, A2uiComponent>;
+  ghUser: string;
+  setGhUser(v: string): void;
+}
+const CardCtx = createContext<Ctx | null>(null);
+
+function useCard(): Ctx {
+  const c = useContext(CardCtx);
+  if (!c) throw new Error('card ctx');
+  return c;
+}
+
+const btnBase = 'rounded px-2 py-1 font-medium disabled:opacity-60';
+function btnClass(origin: A2uiOrigin): string {
+  // 채운 버튼은 server_grant 뿐.
+  return origin === 'server_grant'
+    ? `${btnBase} bg-accent text-fg-on-strong`
+    : `${btnBase} border border-border text-fg hover:bg-surface-hover`;
+}
+
+function usePress() {
+  const ctx = useCard();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const press = (node: A2uiComponent, extra: Partial<Press> = {}) => {
+    const r = routePress({ origin: ctx.origin, host: ctx.host, message: ctx.message, node, ghUser: ctx.ghUser || undefined, ...extra }, ctx.deps);
+    if (!r) return;
+    setBusy(true); setFailed(false);
+    r.then(
+      (v) => { setBusy(false); if (v && typeof v === 'object' && 'status' in v && 'code' in v) setFailed(true); },
+      () => { setBusy(false); setFailed(true); },
+    );
+  };
+  return { press, busy, failed };
+}
+
+function PressError() {
+  const t = useT();
+  return <p role="alert" data-testid="card-press-error" className="mt-1 text-meta text-danger">{t('cardUi.pressFailed')}</p>;
+}
+
+function Node({ id }: { id: string }) {
+  const ctx = useCard();
+  const node = ctx.byId.get(id);
+  if (!node) return null;
+  switch (node.component) {
+    case 'Column':
+      return (
+        <div data-a2ui="Column" className="flex min-w-0 flex-col gap-2.5">
+          {(node.children ?? []).map((c) => <Node key={c} id={c} />)}
+        </div>
+      );
+    case 'Text':
+      // B9: agent-* 는 평문(React 텍스트 노드, 자동 링크 없음) — A2uiText 는 원래 텍스트 노드로만 그린다.
+      return <A2uiText node={node} />;
+    case 'Table':
+      return <A2uiTable node={node} />;
+    case 'Stat':
+      return <A2uiStat node={node} />;
+    case 'Button':
+      return <CardButton node={node} />;
+    case 'ChoicePicker':
+      return <CardChoice node={node} />;
+    case 'TextField':
+      return <TextField node={node} />;
+    case 'BundleRow':
+      return <BundleRow node={node} />;
+    case 'ScopeList':
+      return <ScopeList node={node} />;
+    case 'GrantButton':
+      return <GrantButton node={node} />;
+    case 'AccountSelect':
+      return <AccountSelect node={node} />;
+    default:
+      return null;
+  }
+}
+
+function CardButton({ node }: { node: A2uiComponent }) {
+  const ctx = useCard();
+  const { press, busy, failed } = usePress();
+  return (
+    <div>
+      <button type="button" data-testid="card-button" disabled={busy} className={btnClass(ctx.origin)} onClick={() => press(node)}>
+        {String(node.label ?? '')}
+      </button>
+      {failed && <PressError />}
+    </div>
+  );
+}
+
+function CardChoice({ node }: { node: A2uiComponent }) {
+  const ctx = useCard();
+  const { press, busy, failed } = usePress();
+  return (
+    <div data-a2ui="ChoicePicker">
+      {typeof node.label === 'string' && <div className="mb-1 text-meta text-fg-muted">{node.label}</div>}
+      <div className="flex flex-wrap gap-1.5">
+        {(node.options ?? []).map((o, i) => (
+          <button key={i} type="button" data-testid="card-choice" disabled={busy} className={btnClass(ctx.origin)}
+            onClick={() => press(node, { index: i })}>
+            {o.label}
+          </button>
+        ))}
+      </div>
+      {failed && <PressError />}
+    </div>
+  );
+}
+
+export function TextField({ node }: { node: A2uiComponent }) {
+  const t = useT();
+  const ctx = useCard();
+  const { press, busy, failed } = usePress();
+  const [text, setText] = useState('');
+  return (
+    <div data-a2ui="TextField" className="flex flex-col gap-1">
+      <textarea
+        data-testid="card-textfield"
+        aria-label={t('cardUi.reply')}
+        placeholder={typeof node.placeholder === 'string' ? node.placeholder : t('cardUi.reply')}
+        value={text}
+        onChange={(e) => setText([...e.target.value].slice(0, ASK_TEXT_MAX_CHARS).join(''))}
+        className="min-h-[3em] rounded-row border border-border bg-surface px-2 py-1 text-body text-fg"
+      />
+      <button type="button" data-testid="card-textfield-send" disabled={busy || !text.trim()} className={`self-start ${btnClass(ctx.origin)}`}
+        onClick={() => press(node, { text })}>
+        {t('cardUi.send')}
+      </button>
+      {failed && <PressError />}
+    </div>
+  );
+}
+
+export function BundleRow({ node }: { node: A2uiComponent }) {
+  const t = useT();
+  const ctx = useCard();
+  const { press } = usePress();
+  const items = readAskBundleMeta(ctx.message.meta)?.items;
+  const item = typeof node.item === 'number' ? items?.[node.item] : undefined;
+  if (!item) return null;
+  const prompt = typeof (item as { prompt?: unknown }).prompt === 'string' ? (item as { prompt: string }).prompt : '';
+  return (
+    <button type="button" data-testid="card-bundle-row" onClick={() => press(node)}
+      className="flex w-full items-center justify-between gap-2 rounded-row border border-border px-2 py-1 text-left text-fg hover:bg-surface-hover">
+      <span className="truncate">{prompt || t('cardUi.bundleItem', { n: String((node.item ?? 0) + 1) })}</span>
+      <span className="text-meta text-link">{t('cardUi.openSource')}</span>
+    </button>
+  );
+}
+
+const SCOPE_FIELDS = ['repo', 'pr', 'head', 'rule', 'account', 'channel', 'expires'] as const;
+type ScopeField = (typeof SCOPE_FIELDS)[number];
+
+export function ScopeList({ node }: { node: A2uiComponent }) {
+  const t = useT();
+  const rows = Array.isArray(node.rows) ? (node.rows as unknown[]) : [];
+  return (
+    <dl data-a2ui="ScopeList" data-testid="card-scope" className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-meta">
+      {rows.map((r, i) => {
+        const row = r as { field?: unknown; value?: unknown };
+        const field = typeof row.field === 'string' && (SCOPE_FIELDS as readonly string[]).includes(row.field) ? (row.field as ScopeField) : null;
+        if (!field) return null;
+        return (
+          <div key={i} className="contents">
+            <dt className="text-fg-subtle">{t(`cardUi.scope.${field}`)}</dt>
+            <dd className="break-all font-mono text-fg">{String(row.value ?? '')}</dd>
+          </div>
+        );
+      })}
+    </dl>
+  );
+}
+
+export function GrantButton({ node }: { node: A2uiComponent }) {
+  const t = useT();
+  const ctx = useCard();
+  const { press, busy, failed } = usePress();
+  // B2: 결정 종류가 이 글의 meta 와 맞지 않으면 버튼 없음.
+  if (!grantMatchesMeta(node.grant, ctx.message.meta)) return null;
+  return (
+    <div>
+      <button type="button" data-testid="card-grant" data-grant={node.grant} disabled={busy} className={btnClass(ctx.origin)}
+        onClick={() => press(node)}>
+        {t(`cardUi.grant.${node.grant}`)}
+      </button>
+      {failed && <PressError />}
+    </div>
+  );
+}
+
+export function AccountSelect({ node: _node }: { node: A2uiComponent }) {
+  const t = useT();
+  const ctx = useCard();
+  const d = readPermissionOnce(ctx.message.meta);
+  const [logins, setLogins] = useState<string[] | 'loading' | 'error' | null>(null);
+  if (!d) return null;
+  // B3: 계정 목록은 누를 때만 묻는다. 서버가 고른 값을 다시 판정한다.
+  const load = () => {
+    setLogins('loading');
+    ctx.deps.getMergeAccounts(d.agentId).then(
+      (r) => setLogins(r.report?.logins ?? []),
+      () => setLogins('error'),
+    );
+  };
+  if (logins === null) {
+    return (
+      <button type="button" data-testid="card-account-open" className={`${btnBase} border border-border text-fg hover:bg-surface-hover`} onClick={load}>
+        {t('cardUi.account.pick')}
+      </button>
+    );
+  }
+  if (logins === 'loading') return <p className="text-meta text-fg-muted">{t('cardUi.account.loading')}</p>;
+  if (logins === 'error') return <p className="text-meta text-danger">{t('cardUi.account.failed')}</p>;
+  return (
+    <select data-testid="card-account-select" aria-label={t('cardUi.account.pick')} value={ctx.ghUser}
+      onChange={(e) => ctx.setGhUser(e.target.value)}
+      className="rounded-row border border-border bg-surface px-2 py-1 text-body text-fg">
+      <option value="">{t('cardUi.account.auto')}</option>
+      {logins.map((l) => <option key={l} value={l}>{l}</option>)}
+    </select>
+  );
+}
+
+/**
+ * 트리를 층으로 판정해 틀 안에 그린다. 판정이 거절이면 `fallback` 을 그린다 — server 층은 옛 카드(B6),
+ * agent 층은 트리 전체 거절 상자.
+ */
+export function CardUi({ ui, origin, message, host = 'message', deps, fallback }: {
+  ui: unknown; origin: A2uiOrigin; message: MessageRow; host?: CardHost; deps?: PressDeps; fallback: ReactNode;
+}) {
+  const verdict = useMemo(() => judgeTree(ui, origin), [ui, origin]);
+  const [ghUser, setGhUser] = useState('');
+  const usedDeps = useMemo(() => deps ?? defaultPressDeps(), [deps]);
+  if (!verdict.ok) return <>{fallback}</>;
+  const root = verdict.byId.get(A2UI_ROOT_ID);
+  // B9: 뿌리 Column 의 agent-* Text 는 봉인 머리 밖으로 뺀다.
+  const top = root?.component === 'Column' ? root.children ?? [] : [];
+  const agentIds = top.filter((id) => id.startsWith('agent-') && verdict.byId.get(id)?.component === 'Text');
+  const byId = new Map(verdict.byId);
+  if (root && agentIds.length > 0) byId.set(A2UI_ROOT_ID, { ...root, children: top.filter((id) => !agentIds.includes(id)) });
+  const ctx: Ctx = { origin, host, message, deps: usedDeps, byId, ghUser, setGhUser };
+  return (
+    <CardCtx.Provider value={ctx}>
+      <CardFrame origin={origin} agentText={agentIds.length > 0 ? agentIds.map((id) => <Node key={id} id={id} />) : undefined}>
+        <Node id={A2UI_ROOT_ID} />
+      </CardFrame>
+    </CardCtx.Provider>
+  );
+}
+
+/** 에이전트 `ui` — agent 층. 서버 전용 컴포넌트가 섞이면 트리 전체 거절 상자. */
+export function AgentCardUi({ message, deps }: { message: MessageRow; deps?: PressDeps }) {
+  const verdict = useMemo(() => (message.ui == null ? null : judgeTree(message.ui, 'agent')), [message.ui]);
+  if (verdict === null) return null;
+  if (!verdict.ok) return <RejectBox component={verdict.unknownComponent} />;
+  return <CardUi ui={message.ui} origin="agent" message={message} deps={deps} fallback={<RejectBox />} />;
+}
+
+const ORIGINS: readonly string[] = ['agent', 'server_choice', 'server_grant'];
+/** 메시지의 `uiOrigin` 을 읽는다(옛 서버에는 없다 = null). */
+export function readUiOrigin(m: MessageRow): A2uiOrigin | null {
+  const o = (m as { uiOrigin?: unknown }).uiOrigin;
+  return typeof o === 'string' && ORIGINS.includes(o) ? (o as A2uiOrigin) : null;
+}
+
+/** server 층 카드를 새 렌더러로 그릴 수 있는지(플래그는 부르는 쪽이 본다). 아니면 옛 카드. */
+export function serverCardUi(m: MessageRow): { origin: 'server_choice' | 'server_grant'; ui: unknown[] } | null {
+  const origin = readUiOrigin(m);
+  const ui = (m as { cardUi?: unknown }).cardUi;
+  if ((origin !== 'server_choice' && origin !== 'server_grant') || !Array.isArray(ui)) return null;
+  return judgeTree(ui, origin).ok ? { origin, ui } : null;
+}

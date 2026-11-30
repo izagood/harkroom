@@ -15,6 +15,7 @@ import {
   checkUiStructure,
   checkUiTier,
   type A2uiComponent,
+  type A2uiTier,
   type HarkroomUiPayload,
 } from '@harkroom/shared/a2ui';
 import { useT } from '../i18n/useT';
@@ -68,6 +69,25 @@ export function judgeUi(ui: unknown): UiVerdict {
   return { ok: true, byId };
 }
 
+/**
+ * 층을 정해 판정한다(카드 B, 플래그 뒤). 크기 → 층 → 스키마 → 구조 — `judgeUi` 와 같은 순서이고 마지막
+ * 「라이브러리가 못 그리는 컴포넌트」 검사만 없다(카드 렌더러 `CardUi` 가 직접 그린다).
+ */
+export function judgeTree(ui: unknown, tier: A2uiTier): UiVerdict {
+  if (ui === null || ui === undefined) return { ok: false, code: 'schema' };
+  const size = checkUiSize(ui);
+  if (!size.ok) return { ok: false, code: size.code };
+  const tc = checkUiTier(ui, tier);
+  if (!tc.ok) return { ok: false, code: tc.code, unknownComponent: findUnknownComponent(ui) };
+  if (!validateSchema(ui)) return { ok: false, code: 'schema' };
+  const payload = ui as HarkroomUiPayload;
+  const r = checkUiStructure(payload);
+  if (!r.ok) return { ok: false, code: r.code };
+  const byId = new Map<string, A2uiComponent>();
+  for (const c of payload[1].updateComponents.components) byId.set(c.id, c);
+  return { ok: true, byId };
+}
+
 const KNOWN = new Set(['Column', 'Text', 'Table', 'Stat']);
 function findUnknownComponent(ui: unknown): string | undefined {
   try {
@@ -84,7 +104,7 @@ function findUnknownComponent(ui: unknown): string | undefined {
 }
 
 /** 시안 9: 글은 그대로, 그림 자리에 점선 상자 한 줄. 위험 색·원문 JSON·부분 렌더 없음. */
-function RejectBox({ component }: { component?: string }) {
+export function RejectBox({ component }: { component?: string }) {
   const t = useT();
   return (
     <div
@@ -250,7 +270,7 @@ function str(v: unknown): string {
   return typeof v === 'string' ? v : '';
 }
 
-function A2uiText({ node }: { node: A2uiComponent }) {
+export function A2uiText({ node }: { node: A2uiComponent }) {
   const variant = str(node.variant) || 'body';
   const cls =
     variant === 'heading'
@@ -267,7 +287,7 @@ function A2uiText({ node }: { node: A2uiComponent }) {
 
 const TREND_GLYPH: Record<string, string> = { up: '▲', down: '▼', flat: '–' };
 
-function A2uiStat({ node }: { node: A2uiComponent }) {
+export function A2uiStat({ node }: { node: A2uiComponent }) {
   const t = useT();
   const trend = str(node.trend);
   const known = Object.hasOwn(TREND_GLYPH, trend);
@@ -306,7 +326,7 @@ function A2uiStat({ node }: { node: A2uiComponent }) {
   );
 }
 
-function A2uiTable({ node }: { node: A2uiComponent }) {
+export function A2uiTable({ node }: { node: A2uiComponent }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const columns = node.columns ?? [];

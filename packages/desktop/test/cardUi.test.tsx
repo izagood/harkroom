@@ -1,0 +1,173 @@
+// 카드 B(R5 Q2) — 층별 렌더러·누름 길(press-routes.json 닫힌 표). 계약: packages/shared/a2ui/press-routes.json.
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { render, screen, cleanup, fireEvent, act } from '@testing-library/react';
+import type { MessageRow } from '@harkroom/shared';
+import { HARKROOM_A2UI_CATALOG_ID, type A2uiComponent } from '@harkroom/shared/a2ui';
+import { AgentCardUi, CardUi, routePress, serverCardUi, type PressDeps } from '../src/components/CardUi';
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function tree(components: A2uiComponent[]): unknown[] {
+  return [
+    { version: '1.0', createSurface: { surfaceId: 's1', catalogId: HARKROOM_A2UI_CATALOG_ID } },
+    { version: '1.0', updateComponents: { surfaceId: 's1', components } },
+  ];
+}
+
+function msg(over: Partial<MessageRow> = {}): MessageRow {
+  return {
+    id: '11111111-1111-4111-8111-111111111111', seq: 1, channelId: '22222222-2222-4222-8222-222222222222', threadRootId: null,
+    authorId: 'a1', body: 'hi', kind: 'user', meta: {}, createdAt: '2026-01-01T00:00:00Z', editedAt: null,
+    reactions: [], attachments: [], ...over,
+  } as MessageRow;
+}
+
+function deps(): PressDeps & { [k: string]: ReturnType<typeof vi.fn> } {
+  return {
+    uiAction: vi.fn(async () => ({})),
+    answerAsk: vi.fn(async () => null),
+    answerAskText: vi.fn(async () => null),
+    openMessage: vi.fn(async () => undefined),
+    planStart: vi.fn(async () => undefined),
+    grantFromMergeDenial: vi.fn(async () => ({})),
+    approvePermissionOnce: vi.fn(async () => ({})),
+    getMergeAccounts: vi.fn(async () => ({ report: { logins: ['alice-bot', 'bob-bot'] } })),
+  } as unknown as PressDeps & { [k: string]: ReturnType<typeof vi.fn> };
+}
+
+const askMeta = {
+  kind: 'ask',
+  ask: { prompt: 'Which?', to: { kind: 'human' }, options: [{ id: 'opt-yes', label: 'Yes' }, { id: 'opt-no', label: 'No' }] },
+};
+const askTree = tree([
+  { id: 'root', component: 'Column', children: ['choice'] },
+  { id: 'choice', component: 'ChoicePicker', options: [{ label: 'Yes', value: '0' }, { label: 'No', value: '1' }] },
+]);
+
+const mergeOnceMeta = {
+  permissionRequest: {
+    kind: 'merge', requestId: 'req-1', agentId: 'agent-1', target: 'o/r', ownerAccountId: 'me',
+    once: { number: 7, headSha: 'abc123' },
+  },
+};
+
+describe('agent tier (m.ui)', () => {
+  it('GrantButton in m.ui → whole-tree refusal box', () => {
+    const ui = tree([
+      { id: 'root', component: 'Column', children: ['t', 'g'] },
+      { id: 't', component: 'Text', text: 'hi' },
+      { id: 'g', component: 'GrantButton', grant: 'approve' },
+    ]);
+    render(<AgentCardUi message={msg({ ui, meta: mergeOnceMeta })} deps={deps()} />);
+    expect(screen.getByTestId('a2ui-rejected')).toBeTruthy();
+    expect(screen.queryByTestId('card-frame')).toBeNull();
+    expect(screen.queryByTestId('card-grant')).toBeNull();
+  });
+
+  it('agent Button → ui-action call (P4)', async () => {
+    const d = deps();
+    const ui = tree([
+      { id: 'root', component: 'Column', children: ['b'] },
+      { id: 'b', component: 'Button', label: 'Go', value: 'go' },
+    ]);
+    render(<AgentCardUi message={msg({ ui })} deps={d} />);
+    expect(screen.getByTestId('card-frame').dataset.origin).toBe('agent');
+    await act(async () => { fireEvent.click(screen.getByTestId('card-button')); });
+    expect(d.uiAction).toHaveBeenCalledWith('11111111-1111-4111-8111-111111111111', { componentId: 'b', uiRev: 0 });
+  });
+
+  it('agent-* Text is plain (no autolink) and outside the seal header', () => {
+    const ui = tree([
+      { id: 'root', component: 'Column', children: ['agent-note', 'scope', 'grant-once'] },
+      { id: 'agent-note', component: 'Text', text: 'see https://evil.example/x' },
+      { id: 'scope', component: 'ScopeList', rows: [{ field: 'repo', value: 'o/r' }] } as unknown as A2uiComponent,
+      { id: 'grant-once', component: 'GrantButton', grant: 'approve_once' },
+    ]);
+    const m = msg({ meta: mergeOnceMeta, uiOrigin: 'server_grant', cardUi: ui });
+    render(<CardUi ui={ui} origin="server_grant" message={m} deps={deps()} fallback={<p>old</p>} />);
+    const note = screen.getByTestId('card-agent-text');
+    expect(note.textContent).toContain('https://evil.example/x');
+    expect(note.querySelector('a')).toBeNull();
+    expect(screen.getByTestId('card-seal').contains(note)).toBe(false);
+  });
+});
+
+describe('server tiers', () => {
+  it('GrantButton enum / meta mismatch → no button', () => {
+    const ui = tree([
+      { id: 'root', component: 'Column', children: ['g7', 'ok'] },
+      { id: 'g7', component: 'GrantButton', grant: 'grant_7d' },
+      { id: 'ok', component: 'GrantButton', grant: 'approve_once' },
+    ]);
+    const m = msg({ meta: mergeOnceMeta });
+    render(<CardUi ui={ui} origin="server_grant" message={m} deps={deps()} fallback={<p>old</p>} />);
+    const btns = screen.getAllByTestId('card-grant');
+    expect(btns.map((b) => b.dataset.grant)).toEqual(['approve_once']);
+  });
+
+  it('no cardUi / invalid cardUi → old card', () => {
+    expect(serverCardUi(msg({ meta: askMeta, uiOrigin: 'server_choice' }))).toBeNull();
+    expect(serverCardUi(msg({ meta: askMeta, uiOrigin: 'server_choice', cardUi: [{ junk: 1 }] }))).toBeNull();
+    // server tree under agent origin is not a server card either
+    expect(serverCardUi(msg({ meta: askMeta, uiOrigin: 'agent', cardUi: askTree }))).toBeNull();
+    expect(serverCardUi(msg({ meta: askMeta, uiOrigin: 'server_choice', cardUi: askTree }))).not.toBeNull();
+    render(<CardUi ui={[{ junk: 1 }]} origin="server_choice" message={msg({ meta: askMeta })} deps={deps()} fallback={<p data-testid="old-card">old</p>} />);
+    expect(screen.getByTestId('old-card')).toBeTruthy();
+    expect(screen.queryByTestId('card-frame')).toBeNull();
+  });
+
+  it('account list fetched only on press', async () => {
+    const d = deps();
+    const ui = tree([
+      { id: 'root', component: 'Column', children: ['account', 'grant-once'] },
+      { id: 'account', component: 'AccountSelect' },
+      { id: 'grant-once', component: 'GrantButton', grant: 'approve_once' },
+    ]);
+    render(<CardUi ui={ui} origin="server_grant" message={msg({ meta: mergeOnceMeta })} deps={d} fallback={null} />);
+    expect(d.getMergeAccounts).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByTestId('card-account-open')); });
+    expect(d.getMergeAccounts).toHaveBeenCalledWith('agent-1');
+    fireEvent.change(screen.getByTestId('card-account-select'), { target: { value: 'bob-bot' } });
+    await act(async () => { fireEvent.click(screen.getByTestId('card-grant')); });
+    expect(d.approvePermissionOnce).toHaveBeenCalledWith('agent-1', 'req-1', { ghUser: 'bob-bot', relaxChecks: false, number: 7, headSha: 'abc123' });
+  });
+
+  it('plan_start: message host → 0 requests, plan host → 1 request', () => {
+    const node: A2uiComponent = { id: 'start', component: 'Button', label: 'Start', value: '0' };
+    const m = msg({ meta: askMeta });
+    const d1 = deps();
+    expect(routePress({ origin: 'server_choice', host: 'message', message: m, node }, d1)).toBeNull();
+    const calls1 = Object.values(d1).reduce((n, f) => n + f.mock.calls.length, 0);
+    expect(calls1).toBe(0);
+    const d2 = deps();
+    expect(routePress({ origin: 'server_choice', host: 'plan', message: m, node }, d2)).not.toBeNull();
+    const calls2 = Object.values(d2).reduce((n, f) => n + f.mock.calls.length, 0);
+    expect(calls2).toBe(1);
+    expect(d2.planStart).toHaveBeenCalledTimes(1);
+  });
+
+  it('ask tree router sends option id from meta, not the tree value', async () => {
+    const d = deps();
+    const m = msg({ meta: askMeta });
+    render(<CardUi ui={askTree} origin="server_choice" message={m} deps={d} fallback={null} />);
+    await act(async () => { fireEvent.click(screen.getAllByTestId('card-choice')[1]!); });
+    expect(d.answerAsk).toHaveBeenCalledWith(m.id, 'opt-no', m.channelId);
+    expect(d.answerAsk).not.toHaveBeenCalledWith(m.id, '1', m.channelId);
+  });
+
+  it('unknown pair → nothing', () => {
+    const d = deps();
+    const node: A2uiComponent = { id: 'g', component: 'GrantButton', grant: 'approve' };
+    expect(routePress({ origin: 'server_choice', host: 'message', message: msg({ meta: mergeOnceMeta }), node }, d)).toBeNull();
+    expect(Object.values(d).every((f) => f.mock.calls.length === 0)).toBe(true);
+  });
+
+  it('server_grant only: seal header; choice card: plain head', () => {
+    render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: askMeta })} deps={deps()} fallback={null} />);
+    expect(screen.queryByTestId('card-seal')).toBeNull();
+    expect(screen.getByTestId('card-head')).toBeTruthy();
+  });
+});

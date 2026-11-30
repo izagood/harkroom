@@ -22,6 +22,8 @@ import { FailureCard } from './FailureCard';
 import { ReportCard } from './ReportCard';
 import { MessageBody } from './MessageBody';
 import { A2uiPicture } from './A2uiPicture';
+import { AgentCardUi, CardUi, serverCardUi } from './CardUi';
+import { isFlagOn } from '../lib/featureFlags';
 import { Reactions } from './Reactions';
 import { MessageToolbar } from './MessageToolbar';
 import { Identity, StatusMark } from './Identity';
@@ -234,6 +236,9 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * 드물고 곧 문제이므로(간단한 일에 Opus, 어려운 일에 Fable) 그것만 눈에 보인다.
    */
   const model = readModelMeta(message.meta);
+  // 카드 B(R5) — 플래그가 꺼져 있으면 아무것도 바뀌지 않는다.
+  const cardUiB = isFlagOn('cardUiB');
+  const serverCard = cardUiB ? serverCardUi(message) : null;
   // 자동화(064)가 쓴 글. 작성자는 만든 사람이고, 자동이라는 사실은 이 칩이 말한다.
   const automation = readAutomationMeta(message.meta);
   const avcsType = typeof message.meta.avcsType === 'string' ? message.meta.avcsType : null;
@@ -871,16 +876,18 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
               ? <p className="whitespace-pre-wrap break-words" data-testid="system-i18n-line">{systemLine}</p>
               : shownBody.trim() && <MessageBody body={shownBody} messageId={message.id} refIds={mentionRefs} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />}
             {/* 선언형 그림(A2UI 카탈로그 v1) — 본문 → 그림 → 첨부 → 리액션 순. 시스템 줄에는 그리지 않는다. */}
-            {!isSystem && <A2uiPicture ui={message.ui} />}
+            {!isSystem && (cardUiB ? <AgentCardUi message={message} /> : <A2uiPicture ui={message.ui} />)}
+            {/* 카드 B(플래그 cardUiB) — server_* 출처이고 cardUi 가 맞으면 새 틀, 아니면 아래 옛 카드(B6). */}
+            {serverCard && <CardUi ui={serverCard.ui} origin={serverCard.origin} message={message} fallback={null} />}
             {/* 선택지는 본문 **바로 아래**에 붙는다 — 답할 자리가 말 옆에 있어야 한다(규칙 05).
                 형식을 못 알아보면 `AskCard` 가 스스로 아무것도 그리지 않는다. */}
             {/* 머지 거절 카드(P5) — 권한 칸은 서버 기록(meta.mergeDenial), 선택지는 그 아래 AskCard. */}
-            {message.meta.mergeDenial !== undefined && <MergeDenialPanel message={message} onOpenSettings={onOpenSettings} />}
+            {!serverCard && message.meta.mergeDenial !== undefined && <MergeDenialPanel message={message} onOpenSettings={onOpenSettings} />}
             {/* 머지 거절에서 온 권한 카드의 [이번 한 번 머지](스레드 1b75d7a0) — 줄 없는 옛 카드만. 줄 카드는 AskCard 안에서 한 카드로 그린다(g5). */}
-            {message.meta.permissionRequest !== undefined && !readCardSource(message.meta) && <PermissionOncePanel message={message} />}
-            <AskCard message={message} onOpenSettings={onOpenSettings} />
+            {!serverCard && message.meta.permissionRequest !== undefined && !readCardSource(message.meta) && <PermissionOncePanel message={message} />}
+            {!serverCard && <AskCard message={message} onOpenSettings={onOpenSettings} />}
             {/* 묶음 카드(선택 카드 P1) — 여러 에이전트의 사람 앞 카드를 줄로 모은 것. 형식을 못 알아보면 그리지 않는다. */}
-            <AskBundleCard message={message} />
+            {!serverCard && <AskBundleCard message={message} />}
             {/* 실패도 본문 바로 아래다 — 고치는 경로가 말 옆에 있어야 한다(규칙 05). */}
             <FailureCard message={message} inThread={inThread} onOpenSettings={onOpenSettings} />
             {/* 완료 보고 — 읽히는 말이므로 강조를 받지 않는다(규칙 03). */}
@@ -930,7 +937,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
               </p>
             )}
             {/* API 막힘 카드(P4b) — 서버가 세운 시스템 줄의 meta.blocked. */}
-            {isSystem && message.meta.blocked !== undefined && <BlockedCard message={message} onOpenSettings={onOpenSettings} />}
+            {!serverCard && isSystem && message.meta.blocked !== undefined && <BlockedCard message={message} onOpenSettings={onOpenSettings} />}
             {/* 비밀 만들기 알림(서버 102 n4) — 소유자에게만 비밀 화면으로 가는 버튼. 본문은 서버가 쓴 그대로다. */}
             {isSystem && message.meta.secretNotice !== undefined && <SecretNoticeAction message={message} onOpenSettings={onOpenSettings} />}
             {skillSlug && onOpenSettings && (

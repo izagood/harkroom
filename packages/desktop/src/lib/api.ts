@@ -471,6 +471,10 @@ export class ApiClient {
   answerAskText(channelId: string, messageId: string, text: string): Promise<MessageRow> {
     return this.req('POST', `/channels/${channelId}/messages/${messageId}/ask-answer`, { text });
   }
+  /** 에이전트 그림 버튼 누름(R5 P4) — 사람 세션만. 값은 서버가 저장된 `ui` 에서 다시 꺼낸다. */
+  uiAction(messageId: string, body: { componentId: string; value?: string; uiRev: number }): Promise<unknown> {
+    return this.req('POST', `/messages/${messageId}/ui-action`, body);
+  }
   /** 답하지 않기로 한다 — 고른 것 없이 그 물음을 닫는다(2026-09-09). */
   closeAsk(channelId: string, messageId: string): Promise<MessageRow> {
     return this.req('POST', `/channels/${channelId}/messages/${messageId}/ask-close`, {});
