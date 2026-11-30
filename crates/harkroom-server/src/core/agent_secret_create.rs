@@ -91,6 +91,8 @@ pub enum CreateDenial {
     SecretExpired,
     KindMismatch,
     OwnerInactive,
+    /// 그림 버튼 누름으로 깬 턴(R5) — 비밀 쓰기 근거가 아니다(security 조건 2′, Q2 v1).
+    UiActionNotAuthority,
 }
 
 impl CreateDenial {
@@ -113,6 +115,7 @@ impl CreateDenial {
             SecretExpired => "secret_expired",
             KindMismatch => "kind_mismatch",
             OwnerInactive => "owner_inactive",
+            UiActionNotAuthority => "ui_action_not_authority",
         }
     }
 
@@ -120,9 +123,8 @@ impl CreateDenial {
     pub fn status(self) -> StatusCode {
         use CreateDenial::*;
         match self {
-            LeaseInvalid | NotGranted | CauseNotOwner | OwnerInactive | GrantSuspended => {
-                StatusCode::FORBIDDEN
-            }
+            LeaseInvalid | NotGranted | CauseNotOwner | OwnerInactive | GrantSuspended
+            | UiActionNotAuthority => StatusCode::FORBIDDEN,
             RateLimited => StatusCode::TOO_MANY_REQUESTS,
             NotFound => StatusCode::NOT_FOUND,
             BadValue | BadLength | SecretInDescription | KindMismatch => StatusCode::BAD_REQUEST,
@@ -837,6 +839,10 @@ async fn gate(
         .is_some();
     if !granted {
         return Ok(deny(CreateDenial::NotGranted, Some(&lease)).await);
+    }
+    // 누름 줄은 cause_kind 가 이미 `ui_action` 이라 아래 cause_by_owner 도 거짓이다 — 거절 이름을 따로 붙여 둔다(조건 2′).
+    if lease.cause_ui_action {
+        return Ok(deny(CreateDenial::UiActionNotAuthority, Some(&lease)).await);
     }
     if !cause_by_owner(&lease.cause()) {
         return Ok(deny(CreateDenial::CauseNotOwner, Some(&lease)).await);
@@ -1708,6 +1714,7 @@ mod tests {
             (LeaseInvalid, 403),
             (NotGranted, 403),
             (CauseNotOwner, 403),
+            (UiActionNotAuthority, 403),
             (OwnerInactive, 403),
             (GrantSuspended, 403),
             (RateLimited, 429),

@@ -126,6 +126,10 @@ pub const MESSAGE_POST_SEQUENCE_PRIVILEGES: &[(&str, &str)] = &[("event_outbox_i
 const PLAN_AUTO_STAMP_SQL: &str =
     "update message set mandate_id = $2::uuid, principal_account_id = $3::uuid where id = $1::uuid";
 const SET_PRINCIPAL_SQL: &str = "update message set principal_account_id = $2::uuid, principal_cause_reasons = $3 where id = $1::uuid";
+/// R5 그림 버튼 누름 줄(`ui_action`)의 도장 — principal 은 누른 사람의 세션 계정이고 위임 키는 끊는다(조건 2′).
+/// principal 을 적는 문장은 이 모듈에만 둔다(`ledger_mandate` 가드) — 값은 라우트가 인증한 세션에서만 온다.
+pub(crate) const UI_ACTION_STAMP_SQL: &str =
+    "update message set principal_account_id = $2::uuid, mandate_id = null where id = $1::uuid";
 
 /// TS `DELEGATION_SILENCE_SEC` — 담당 글 하나가 기한을 이만큼 뒤로 민다.
 const DELEGATION_SILENCE_SEC: i32 = 10 * 60;

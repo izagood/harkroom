@@ -348,6 +348,15 @@ pub async fn answer(
     if tool == "artifact.publish" {
         return Some(super::artifact_publish::answer(read, me, args).await);
     }
+    // 그림 버튼 누름으로 깬 턴(R5)은 권한을 청하거나 넘기지 못한다(security 조건 2′, Q2 v1). `cause` 는 오퍼레이터가 실은 이 턴의 원인 글이다.
+    if (tool == "permission.request" || tool == "grant.delegate")
+        && crate::core::ui_action::cause_is_ui_action(read, cause).await
+    {
+        return Some(Some(err(
+            "ui_action_not_authority",
+            "a turn woken by a picture button press cannot request or pass on permissions",
+        )));
+    }
     if tool == "permission.request" {
         return Some(super::permission_request::answer(read, me, args).await);
     }

@@ -2439,6 +2439,11 @@ pub fn early_denial(
         Some(l) if l.agent_id == agent && l.operator_id.as_deref() == Some(operator) => l,
         _ => return Some("lease_invalid"),
     };
+    // 그림 버튼 누름으로 깬 턴(R5, principalVia = ui_action)은 머지하지 못한다 — 누름은 라벨의 뜻 밖 권한이 아니다(security 조건 2′, Q2 v1).
+    // 카드(1회 승인·CI 무시)로도 풀지 않는다: denialId 없이 여기서 닫는다.
+    if l.cause_ui_action && !l.expired && !l.ended {
+        return Some("ui_action_not_authority");
+    }
     if super::merge_approval_peek::repo_scope(repo).is_some() {
         return None;
     }
@@ -2879,6 +2884,13 @@ mod tests {
         assert_eq!(
             early_denial(Some(&ex), "a", "o", "nope"),
             Some("lease_invalid")
+        );
+        // 그림 버튼 누름으로 깬 턴은 저장소가 맞아도 ui_action_not_authority(R5 조건 2′).
+        let mut ui = lease("a", "o");
+        ui.cause_ui_action = true;
+        assert_eq!(
+            early_denial(Some(&ui), "a", "o", "o/r"),
+            Some("ui_action_not_authority")
         );
         let mut en = lease("a", "o");
         en.ended = true;

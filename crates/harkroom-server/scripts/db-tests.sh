@@ -139,6 +139,19 @@ WORK_GRANTS=(
   'usage on sequence work_event_id_seq'
 )
 
+# R5 그림 버튼 누름(`core/ui_action.rs` UI_ACTION_PRIVILEGES) — 시스템 줄·누름 행·inbox·깨움 행.
+UI_ACTION_GRANTS=(
+  'update on session'
+  'insert on message'
+  'insert on idempotency_key'
+  'update (principal_account_id, mandate_id) on message'
+  'insert on message_ui_action'
+  'insert on inbox'
+  'select, insert, update on wake'
+  'insert on event_outbox'
+  'usage on sequence event_outbox_id_seq'
+)
+
 # 턴 끝 판정은 임대를 내고 끝내며(`turn_lease`) 작업 판을 쓴다(`work`).
 TURN_END_JUDGE_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WORK_GRANTS[@]}")
 
@@ -173,6 +186,7 @@ grants_for() {
     work_shadow) echo WORK_GRANTS ;;
     work_claim) echo WORK_CLAIM_GRANTS ;;
     turn_cap) echo TURN_CAP_GRANTS ;;
+    ui_action) echo UI_ACTION_GRANTS ;;
     turn_end_judge | late_judge) echo TURN_END_JUDGE_GRANTS ;;
     *) echo '' ;;
   esac
@@ -180,7 +194,7 @@ grants_for() {
 
 TESTS=(auth perm operator loops wake outbox_listener retention mandate_idle permission_expire bg bg_produce bg_write memory_daily outbox_prune memory_embed push_loop work_shadow
   turn_lease inbox_list decide_core_db card_state_db relay_live turn_settle turn_cancel health scheduled stale migrate delegation_deadline
-  automation_grant claim_seed automation_sweep hook_debounce thread_status thread_plan db_retry deny_accounts invoke_gate deny_channels deny_reset work measure device_allow wake_mirror wake_write
+  ui_action automation_grant claim_seed automation_sweep hook_debounce thread_status thread_plan db_retry deny_accounts invoke_gate deny_channels deny_reset work measure device_allow wake_mirror wake_write
   work_route self_split agent_call_team agent_call_expect self_serve piece_verdict exec_combo exec_combo_pick agent_combo_credential exec_credential agent_exec_credential implicit_mention_obligation split_collect work_claim
   memory_when memory_recall_event memory_set_similar thread_stat turn_cap scale_explain turn_end_judge delegation_recall wake_source wake_cause wake_orphan_close wake_redeliver objective objective_loop late_judge memory_hybrid pr_watch_queue ledger_mandate ledger_mandate_merge plan_dispose late_report)
 if [ "$#" -gt 0 ]; then TESTS=("$@"); fi
