@@ -37,6 +37,9 @@ pub const PR_WATCH_STATUS_PRIVILEGES: &[(&str, &str)] = &[
     ("channel", "SELECT"),
     ("channel_member", "SELECT"),
     ("inbox", "INSERT"),
+    // 큐 감시 끝 → 위임자 깨움(`LEADS_SQL`). 같은 쓰기 풀이 `pr.watch` 묶음(`PR_WATCH_PRIVILEGES`)에서 이미 받은 SELECT 다.
+    ("team_delegation", "SELECT"),
+    ("team_delegation_item", "SELECT"),
 ];
 
 pub const PR_WATCH_STATES: &[&str] = &["OPEN", "CLOSED", "MERGED"];
@@ -73,17 +76,25 @@ const CONCLUDED: &[&str] = &[
     "STARTUP_FAILURE",
 ];
 
-const WATCH_SQL: &str = "select w.id::text, w.repo, w.number, w.head, w.until, w.last_status::text, s.channel_id::text \
+// 보고하는 에이전트의 구독 줄 하나 — 큐 감시(`merge_queue`) 줄이 있으면 그것을 먼저 고른다(grant 재확인을 건너뛰는 갈래).
+const WATCH_SQL: &str = "select w.id::text, w.repo, w.number, w.head, w.until, w.last_status::text, s.channel_id::text, s.source \
        from pr_watch w join pr_watch_subscriber s on s.watch_id = w.id and s.account_id = $2::uuid \
-      where w.id = $1::uuid and w.state = 'open' limit 1";
+      where w.id = $1::uuid and w.state = 'open' order by (s.source = 'merge_queue') desc limit 1";
 const CHANGED_SQL: &str =
     "select ($1::jsonb is distinct from last_status) as c from pr_watch where id = $2::uuid";
 const UPDATE_SQL: &str = "update pr_watch set last_status = $2::jsonb, last_polled_at = now(), \
             state = coalesce($3, state), ended_at = case when $3::text is null then null else now() end \
       where id = $1::uuid and state = 'open' and last_status is not distinct from $4::jsonb";
-const SUBS_SQL: &str = "select account_id::text, channel_id::text, thread_root_id::text from pr_watch_subscriber where watch_id = $1::uuid";
-const MEMBER_SQL: &str =
-    "select 1 from channel_member where channel_id = $1::uuid and account_id = $2::uuid";
+const SUBS_SQL: &str = "select account_id::text, channel_id::text, thread_root_id::text, source from pr_watch_subscriber where watch_id = $1::uuid";
+/// 큐 감시가 끝났을 때 같이 깨울 위임자 — 그 스레드에서 큐에 넣은 에이전트(`$2`)에게 일을 넘겼고 아직 닫히지 않은 위임의 머리.
+/// 살아 있는 에이전트만(사람은 `wake` 로 깨우지 않는다 — 시스템 줄이 스레드에 보인다).
+const LEADS_SQL: &str = "select distinct d.lead_account_id::text from team_delegation d \
+       join team_delegation_item di on di.delegation_id = d.id \
+       join account a on a.id = d.lead_account_id \
+      where d.thread_root_id = $1::uuid and di.delegate_account_id = $2::uuid \
+        and (di.outcome is null or di.outcome = 'reported') and d.lead_account_id <> $2::uuid \
+        and a.kind = 'agent' and a.disabled_at is null and a.deleted_at is null";
+const QUEUE_SOURCE: &str = "merge_queue";
 const WAKE_SQL: &str = "insert into inbox (account_id, message_id, reason) values ($1::uuid, $2::uuid, 'wake') on conflict do nothing";
 
 fn grant_sql() -> &'static str {
@@ -254,6 +265,21 @@ pub fn line(repo: &str, number: i32, sum: &Status, end: Option<&str>, head: &str
     )
 }
 
+/// 머지 래퍼가 큐에 넣으며 건 감시(`source: merge_queue`)가 끝났을 때의 줄 — 머지됐으면 래퍼의 머지 줄과 같은 머리(🔀),
+/// 머지 없이 닫혔으면 큐에서 빠졌다는 줄. 그 밖(아직 열림)은 `None` — 보통 감시 줄([`line`])을 쓴다.
+pub fn queue_line(repo: &str, number: i32, sum: &Status, head: &str) -> Option<String> {
+    let short: String = head.chars().take(9).collect();
+    match sum.state.as_str() {
+        "MERGED" => Some(format!(
+            "🔀 {repo}#{number} 머지됨 · head {short} (머지 큐 감시)"
+        )),
+        "CLOSED" => Some(format!(
+            "📤 {repo}#{number} 머지 큐에서 빠짐 — 머지되지 않고 닫혔다 · head {short} (머지 큐 감시)"
+        )),
+        _ => None,
+    }
+}
+
 fn scopes(repo: &str) -> (String, String) {
     let scope = format!("repo:{repo}");
     let owner = repo.split_once('/').map_or(repo, |(o, _)| o);
@@ -283,7 +309,16 @@ enum Done {
     Ok(bool, &'static str),
 }
 
-type WatchRow = (String, String, i32, String, String, Option<String>, String);
+type WatchRow = (
+    String,
+    String,
+    i32,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+);
 
 async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sqlx::Result<Done> {
     let w = &st.write;
@@ -292,10 +327,12 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
         .bind(agent)
         .fetch_optional(w)
         .await?;
-    let Some((id, repo, number, head, until, last, channel)) = row else {
+    let Some((id, repo, number, head, until, last, channel, source)) = row else {
         return Ok(Done::Refused(StatusCode::NOT_FOUND, "not_found"));
     };
-    if !holds_grant(w, agent, &repo, &channel).await? {
+    // 큐 감시는 서버가 머지 판정(1회 승인·위임장 줄·grant)을 통과시킨 바로 그 PR·head 에 건 것이다 — `account_grant` 가 없는
+    // 길(1회 승인·위임장)로 넣은 머지도 끝을 알려야 하므로 여기서 grant 를 다시 보지 않는다. 손으로 건 감시는 그대로 본다.
+    if source != QUEUE_SOURCE && !holds_grant(w, agent, &repo, &channel).await? {
         return Ok(Done::Refused(StatusCode::FORBIDDEN, "not_granted"));
     }
     let sum = summarize(status);
@@ -319,30 +356,43 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
     if upd.rows_affected() == 0 || (!changed && end.is_none()) {
         return Ok(Done::Ok(false, "open"));
     }
-    let subs: Vec<(String, String, String)> =
+    let subs: Vec<(String, String, String, String)> =
         sqlx::query_as(SUBS_SQL).bind(&id).fetch_all(w).await?;
-    let body = line(&repo, number, &sum, end, &head);
-    for (account, ch, thread) in subs {
-        let member = sqlx::query(MEMBER_SQL)
-            .bind(&ch)
-            .bind(&account)
-            .fetch_optional(w)
-            .await?;
-        if member.is_none() || !holds_grant(w, &account, &repo, &ch).await? {
+    let watch_line = line(&repo, number, &sum, end, &head);
+    for (account, ch, thread, source) in subs {
+        let queued = source == QUEUE_SOURCE;
+        // 채널 판정은 글 읽기와 같다(공개 standard 채널이거나 멤버) — 멤버 행만 보면 공개 채널에서 일하는 에이전트가 빠진다.
+        if !super::msg_read::channel_visible(w, &account, &ch).await?
+            || (!queued && !holds_grant(w, &account, &repo, &ch).await?)
+        {
             continue;
         }
+        let queue_end = (queued && end == Some("done"))
+            .then(|| queue_line(&repo, number, &sum, &head))
+            .flatten();
+        // 큐 감시가 끝났으면 넘긴 쪽도 깨운다 — 큐에 넣은 담당이 긴 예약으로 기다리는 동안 위임자가 멈춰 있지 않게.
+        let leads: Vec<String> = if queue_end.is_some() {
+            sqlx::query_scalar(LEADS_SQL)
+                .bind(&thread)
+                .bind(&account)
+                .fetch_all(w)
+                .await?
+        } else {
+            Vec::new()
+        };
+        let body = queue_end.unwrap_or_else(|| watch_line.clone());
         let mut meta = Map::new();
         meta.insert(
             "prWatch".into(),
             json!({
                 "watchId": id, "repo": repo, "number": number, "head": head, "until": until,
-                "state": end.unwrap_or("open"), "status": sum_json,
+                "state": end.unwrap_or("open"), "status": sum_json, "source": source,
             }),
         );
         let audience = super::audience::audience_for(w, &ch).await?.to_json();
         let is_dm = channel_is_dm(w, &ch).await?;
         let input = PostBody {
-            body: body.clone(),
+            body,
             attachment_ids: Vec::new(),
             thread_root: Some(thread),
             also_in_channel: false,
@@ -371,10 +421,34 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
                 .execute(&mut *tx)
                 .await?;
             super::wake_write::along_one(&mut tx, mid, &account).await;
+            for lead in &leads {
+                if !super::msg_read::channel_visible(w, lead, &ch).await? {
+                    continue;
+                }
+                sqlx::query(WAKE_SQL)
+                    .bind(lead)
+                    .bind(mid)
+                    .execute(&mut *tx)
+                    .await?;
+                super::wake_write::along_one(&mut tx, mid, lead).await;
+            }
             tx.commit().await?;
         }
     }
     Ok(Done::Ok(changed, end.unwrap_or("open")))
+}
+
+/// [`report`] 를 스위치·라우트 없이 부른다(DB 시험용) — `Ok((changed, state))` 또는 거절 코드.
+pub async fn report_status(
+    st: &PostState,
+    agent: &str,
+    watch: &str,
+    status: &Status,
+) -> sqlx::Result<Result<(bool, &'static str), &'static str>> {
+    Ok(match report(st, agent, watch, status).await? {
+        Done::Ok(changed, state) => Ok((changed, state)),
+        Done::Refused(_, code) => Err(code),
+    })
 }
 
 fn v2_on() -> bool {
@@ -459,6 +533,40 @@ mod tests {
 
     fn sha() -> String {
         "a".repeat(40)
+    }
+
+    #[test]
+    fn queue_line_says_merged_or_left_the_queue() {
+        let st = |s: &str| Status {
+            state: s.into(),
+            head: sha(),
+            checks: vec![],
+        };
+        assert_eq!(
+            queue_line("o/r", 3, &st("MERGED"), &sha()).as_deref(),
+            Some("🔀 o/r#3 머지됨 · head aaaaaaaaa (머지 큐 감시)")
+        );
+        assert_eq!(
+            queue_line("o/r", 3, &st("CLOSED"), &sha()).as_deref(),
+            Some(
+                "📤 o/r#3 머지 큐에서 빠짐 — 머지되지 않고 닫혔다 · head aaaaaaaaa (머지 큐 감시)"
+            )
+        );
+        assert_eq!(queue_line("o/r", 3, &st("OPEN"), &sha()), None);
+    }
+
+    #[test]
+    fn queue_watch_reads_no_account_grant_and_wakes_open_leads() {
+        // 보고하는 쪽의 구독 줄은 큐 감시를 먼저 고른다 — 손으로 건 줄이 먼저 잡혀 grant 재확인에 걸리지 않게.
+        assert!(WATCH_SQL.contains("order by (s.source = 'merge_queue') desc limit 1"));
+        assert!(SUBS_SQL.contains("source"));
+        // 위임자는 아직 닫히지 않은 의무(열림·결과만 온 것)의 머리이고, 살아 있는 에이전트이며, 큐에 넣은 자신이 아니다.
+        assert!(LEADS_SQL.contains("di.outcome is null or di.outcome = 'reported'"));
+        assert!(LEADS_SQL.contains("d.lead_account_id <> $2::uuid"));
+        assert!(
+            LEADS_SQL
+                .contains("a.kind = 'agent' and a.disabled_at is null and a.deleted_at is null")
+        );
     }
 
     #[test]

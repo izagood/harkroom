@@ -558,6 +558,17 @@ fn queued_watch_pool(
     }
 }
 
+/// 큐 감시가 안 걸린 까닭(`bad_request`·`forbidden`·`too_many`·`error`). 걸렸으면 `None`.
+fn queue_watch_skip(
+    made: &Result<Result<String, &'static str>, sqlx::Error>,
+) -> Option<&'static str> {
+    match made {
+        Ok(Ok(_)) => None,
+        Ok(Err(code)) => Some(code),
+        Err(_) => Some("error"),
+    }
+}
+
 enum Report {
     Refused(&'static str),
     ToTs,
@@ -992,7 +1003,7 @@ async fn report_failed(
     }
     // P5: 머지 큐에 넣었으면 머지한 에이전트 이름으로 그 스레드에 `until: merged` 감시를 건다(source=merge_queue). 실패해도 보고는 남는다.
     if let Some(p) = queued_watch {
-        let _ = super::mcp::pr_watch::auto_watch_on_queued(
+        let made = super::mcp::pr_watch::auto_watch_on_queued(
             p,
             agent,
             &repo,
@@ -1002,6 +1013,21 @@ async fn report_failed(
             &thread_root,
         )
         .await;
+        // 감시가 안 걸렸으면 까닭을 감사 줄로 남긴다 — 머지돼도 아무도 깨우지 않는 큐 넣기를 뒤에서 찾을 수 있게.
+        if let Some(code) = queue_watch_skip(&made) {
+            crate::write::record_audit(
+                w,
+                crate::write::AuditEntry {
+                    action: "repo.merge.queue_watch_skipped",
+                    actor_id: Some(agent),
+                    actor_handle: None,
+                    target: Some(&scope),
+                    ip: None,
+                    detail: json!({ "number": number, "headSha": head_sha, "leaseId": lease_id, "code": code }),
+                },
+            )
+            .await;
+        }
     }
     // Q3-a: 통과한 판정 뒤의 `merged` 보고면 그 PR 의 기다리는 머지 카드를 모든 에이전트에 걸쳐 닫는다. 실패해도 보고는 남는다.
     if merged {
@@ -3126,6 +3152,16 @@ mod tests {
         );
         let many: Vec<String> = (0..30).map(|i| format!("c{i}")).collect();
         assert_eq!(sanitize_check_names(Some(&json!(many))).len(), 20);
+    }
+
+    #[test]
+    fn queue_watch_skip_names_the_reason() {
+        assert_eq!(queue_watch_skip(&Ok(Ok("w".into()))), None);
+        assert_eq!(queue_watch_skip(&Ok(Err("forbidden"))), Some("forbidden"));
+        assert_eq!(
+            queue_watch_skip(&Err(sqlx::Error::RowNotFound)),
+            Some("error")
+        );
     }
 
     #[test]

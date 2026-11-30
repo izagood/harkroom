@@ -63,7 +63,7 @@ fn sql() -> &'static Sql {
         };
         Sql {
             grant: frag("repo_grant_for"),
-            member: frag("pr_watch_member"),
+            member: root_visible_sql(&frag("channel_visible_ac_p2uuid")),
             delegation: frag("pr_watch_delegation"),
             lock: frag("pr_watch_lock"),
             count: frag("pr_watch_count"),
@@ -75,6 +75,16 @@ fn sql() -> &'static Sql {
             subscribe: frag("pr_watch_subscribe"),
         }
     })
+}
+
+/// 「이 계정이 볼 수 있는 채널의 스레드 머리인가」 — `$1` 채널 · `$2` 계정 · `$3` 스레드 머리. 채널 판정은 글 읽기·쓰기와 같은
+/// 정본 조각(`channel_visible_ac_p2uuid`: 공개 standard 채널이거나 멤버)이다. 앞판은 `channel_member` 행만 봤는데, 에이전트는
+/// 공개 채널에서 멤버 행 없이 불려 일한다 — 그 스레드에서는 `pr.watch` 가 `forbidden` 이었고 큐 감시도 조용히 걸리지 않았다.
+fn root_visible_sql(visible: &str) -> String {
+    format!(
+        "select 1 from channel ac join message m on m.channel_id = ac.id \
+          where ac.id = $1::uuid and m.id = $3::uuid and m.thread_root_id is null and {visible}"
+    )
 }
 
 #[derive(Debug, PartialEq)]
@@ -304,8 +314,8 @@ pub async fn answer(pool: &PgPool, me: &Account, args: &Value) -> Option<String>
 /// TS `autoWatchOnQueued` — 머지 래퍼가 `queued` 를 보고했을 때 머지한 에이전트 이름으로 그 머지 스레드에 `until: merged` 감시를
 /// 건다(`source: merge_queue`). 스위치 판정은 호출부(`merge_checks`)가 한다. TS `createWatch(…, { skipGrant: true })` 처럼 grant 는
 /// 다시 보지 않는다(방금 N1 관문이 봤다) — 모양(저장소·head·번호)과 채널 멤버·스레드 머리, 계정 상한만 본다.
-/// `Ok(Some(id))` 면 감시를 걸었다, `Ok(None)` 이면 TS 가 `{ ok: false }` 로 아무것도 안 쓰는 갈래(bad_request·forbidden·too_many)다.
-/// 오류는 호출부가 삼킨다(TS 의 `.catch(() => null)` — 실패해도 보고는 남는다).
+/// `Ok(Ok(id))` 면 감시를 걸었다, `Ok(Err(code))` 면 아무것도 안 쓴 갈래(`bad_request`·`forbidden`·`too_many`)다 — 호출부가 그
+/// 코드를 감사 줄로 남긴다(앞판은 조용히 버려 감시가 안 걸린 것을 알 길이 없었다). 오류도 호출부가 삼킨다(실패해도 보고는 남는다).
 pub async fn auto_watch_on_queued(
     pool: &PgPool,
     agent: &str,
@@ -314,14 +324,14 @@ pub async fn auto_watch_on_queued(
     head: &str,
     channel: &str,
     thread: &str,
-) -> Result<Option<String>, sqlx::Error> {
+) -> Result<Result<String, &'static str>, sqlx::Error> {
     let repo = repo.trim().to_lowercase();
     let head_ok = head.len() == 40 && head.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
     let Ok(number) = i32::try_from(number) else {
-        return Ok(None);
+        return Ok(Err("bad_request"));
     };
     if !repo_ok(&repo) || !head_ok || number <= 0 {
-        return Ok(None);
+        return Ok(Err("bad_request"));
     }
     let a = Args {
         repo,
@@ -339,13 +349,13 @@ pub async fn auto_watch_on_queued(
         .fetch_optional(pool)
         .await?;
     if member.is_none() {
-        return Ok(None);
+        return Ok(Err("forbidden"));
     }
     match write(pool, agent, &a, "merge_queue").await? {
-        Written::TooMany => Ok(None),
+        Written::TooMany => Ok(Err("too_many")),
         Written::Ready { tx, id, .. } => {
             tx.commit().await?;
-            Ok(Some(id))
+            Ok(Ok(id))
         }
     }
 }
@@ -363,6 +373,18 @@ fn answer_text(id: &str, created: bool, expires_at: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_check_reads_channel_visibility_not_only_membership() {
+        let q = sql().member.as_str();
+        // 공개 standard 채널이면 멤버 행이 없어도 통과한다 — 멤버 행만 보던 앞판의 조인이 남아 있으면 안 된다.
+        assert!(q.contains("ac.kind = 'standard' and ac.visibility = 'public'"));
+        assert!(q.contains("cm_vis.account_id = $2::uuid"));
+        assert!(!q.contains("from channel_member cm join"));
+        // 스레드 머리여야 하고 그 채널의 글이어야 한다.
+        assert!(q.contains("m.channel_id = ac.id"));
+        assert!(q.contains("ac.id = $1::uuid and m.id = $3::uuid and m.thread_root_id is null"));
+    }
 
     #[test]
     fn answer_keeps_ts_key_order() {
