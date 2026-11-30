@@ -9,6 +9,7 @@ import { cardContextText, MandateLineBody, readCardSource, requestTargetOf, type
 import { messageLinkFromMeta } from '../lib/link';
 import { CardMessageLink } from './CardMessageLink';
 import { useDecideCheck } from './useDecideCheck';
+import { serverCardClose } from '../lib/cardClose';
 import type { SectionId } from './settings/sections';
 
 /**
@@ -104,23 +105,21 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
    * 답 없이 닫혔다". 카드는 **지워지지 않는다** — 무엇을 물었는지는 기록이다.
    */
   /**
-   * **권한 요청이 시한을 넘겼다**(스레드 65f3b26e, 2026-10-19). 서버가 1분마다 닫지만(`closedReason: 'expired'`), 그 전이나
-   * 옛 서버에서도 열린 버튼을 그리지 않는다 — 누르면 409 만 돌아와 「버튼이 안 눌린다」로 보였다.
+   * **닫힘은 서버 칸으로만 읽는다**(s216 N14g). 권한 요청 시한은 서버 sweep 이 1분마다 닫는다(`closedReason: 'expired'`) —
+   * 클라이언트 시계로 먼저 닫지 않는다. 선택 카드 사본이 열려 있어도 권한 요청 사본이 끝났으면(`expired`·`superseded`) 그것을 따른다.
    */
-  const pr = message.meta?.permissionRequest as { status?: unknown; expiresAt?: unknown } | undefined;
-  const lapsed = !answered && ask.closedAt == null && pr != null && (pr.status ?? 'pending') === 'pending'
-    && typeof pr.expiresAt === 'string' && Date.parse(pr.expiresAt) <= Date.now();
-  const closed = ask.closedAt != null || lapsed;
-  const closedReason = lapsed ? 'expired' : ask.closedReason;
+  const serverClose = answered ? null : serverCardClose(ask, message.meta?.permissionRequest);
+  const closed = ask.closedAt != null || serverClose != null;
+  const closedReason = serverClose ?? ask.closedReason;
   const expired = !answered && closed && closedReason === 'expired';
   /**
    * **글로 답했다**(A′, 2026-10-09). 사람이 카드를 누르지 않고 같은 스레드에 글을 써서 서버가
    * 닫은 카드다. 차례는 이미 물어본 쪽으로 넘어갔으므로 강조는 거두되, 고를 길은 남긴다
    * (「그래도 고르기」 — 서버는 이 사유로 닫힌 카드의 늦은 답을 받는다).
    */
-  const replied = !answered && closed && ask.closedReason === 'replied';
+  const replied = !answered && closed && closedReason === 'replied';
   /** 물어본 쪽이 새 카드로 대신했다(`supersedes`). 한 줄로 접힌다 — 고를 것은 새 카드에 있다. */
-  const superseded = !answered && closed && ask.closedReason === 'superseded';
+  const superseded = !answered && closed && closedReason === 'superseded';
   const forMe = isForMe(ask.to, myId);
   /**
    * 누를 수 있는가. **답이 이미 있으면 아무도 못 누른다** — 기록은 남되 다시 고를 수는

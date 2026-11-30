@@ -279,14 +279,34 @@ describe('AskCard — 권한 요청 만료', () => {
     expect(optionLocked('new')).toBe(true);
   });
 
-  it('서버가 닫기 전이라도 시한이 지난 권한 카드는 만료로 그린다', () => {
+  // s216 N14g: 기기 시계로 만료를 계산하지 않는다 — 서버가 닫을 때까지(1분 sweep) 열린 채다. 시계가 앞선 기기에서 먼저 닫히던 것.
+  it('시한이 지나도 서버가 닫기 전이면 열린 채다(기기 시계로 계산하지 않는다)', () => {
     render(<MessageItem message={askMessage({
       ...askMeta(),
       permissionRequest: { status: 'pending', expiresAt: new Date(Date.now() - 60_000).toISOString() },
     })} />);
+    expect(screen.getByTestId('ask-card').dataset.closed).toBe('false');
+  });
+
+  it('권한 요청 사본이 서버에서 만료면 선택 카드 사본이 열려 있어도 만료로 그린다', () => {
+    render(<MessageItem message={askMessage({
+      ...askMeta(),
+      permissionRequest: { status: 'expired', expiresAt: new Date(Date.now() + 60_000).toISOString() },
+    })} />);
     expect(screen.getByTestId('ask-card').dataset.closedReason).toBe('expired');
     expect(optionLocked('new')).toBe(true);
     expect(optionLocked('edit')).toBe(true);
+  });
+
+  // s217 N14h: 「대체됨」은 만료와 다른 끝이다 — 만료로 그리지 않는다.
+  it('권한 요청 사본이 대체됨이면 만료가 아니라 「새 질문으로 바뀜」이다', () => {
+    render(<MessageItem message={askMessage({
+      ...askMeta(),
+      permissionRequest: { status: 'superseded', expiresAt: new Date(Date.now() - 60_000).toISOString() },
+    })} />);
+    expect(screen.getByTestId('ask-card').dataset.closedReason).toBe('superseded');
+    expect(screen.queryByText('만료됨')).toBeNull();
+    expect(optionLocked('new')).toBe(true);
   });
 
   it('시한 안의 권한 카드는 그대로 누를 수 있다', () => {

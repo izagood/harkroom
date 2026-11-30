@@ -93,7 +93,7 @@ class AskMeta {
     this.replyMessageId,
     this.replyNote,
     this.replyNoteBy,
-    this.permissionExpiresAt,
+    this.permissionStatus,
   });
 
   /// 무엇을 묻는지. 본문에 이미 적혀 있으면 없다 — **같은 말을 두 번 그리지 않는다.**
@@ -129,28 +129,27 @@ class AskMeta {
   /// [replyNote] 를 쓴 계정(관리 에이전트, security n1). 화면은 「○○ 요약:」으로 밝힌다 — 사람의 말로 읽히면 안 된다.
   final String? replyNoteBy;
 
-  /// 권한 요청 카드의 답할 시한(`meta.permissionRequest.expiresAt`, 아직 기다리는 요청일 때만). 서버가 1분마다 닫지만
-  /// 그 전이나 옛 서버에서도 열린 버튼을 그리지 않으려고 읽는다(스레드 65f3b26e).
-  final String? permissionExpiresAt;
+  /// 권한 요청 사본의 상태(`meta.permissionRequest.status`). 닫힘은 **서버 칸으로만** 읽는다(s216 N14g) — 시한(`expiresAt`)을
+  /// 기기 시계와 견주지 않는다. 서버 sweep 이 1분마다 닫고 `message.updated` 를 보낸다.
+  final String? permissionStatus;
 
-  /// 서버가 닫기 전인데 권한 요청 시한이 지났다.
-  bool get _lapsed {
-    if (answeredWith != null || closedAt != null || permissionExpiresAt == null) return false;
-    final at = DateTime.tryParse(permissionExpiresAt!);
-    return at != null && !at.isAfter(DateTime.now());
+  /// 선택 카드 사본은 열려 있는데 권한 요청 사본이 끝났다 — 그 끝(`expired`·`superseded`)을 따른다.
+  String? get _permissionEnd {
+    if (answeredWith != null || closedAt != null) return null;
+    return permissionStatus == 'expired' || permissionStatus == 'superseded' ? permissionStatus : null;
   }
 
   /// 권한 요청 시한이 지나 닫혔다(서버 `closedReason: 'expired'`) — 결정은 더 받지 않는다, 에이전트가 다시 청해야 한다.
-  bool get isExpired => answeredWith == null && ((closedAt != null && closedReason == 'expired') || _lapsed);
+  bool get isExpired => answeredWith == null && ((closedAt != null && closedReason == 'expired') || _permissionEnd == 'expired');
 
   /// 글로 답해 닫혔다 — 차례는 넘어갔지만 늦게 고를 수는 있다(서버가 받는다).
   bool get isReplied => answeredWith == null && closedAt != null && closedReason == 'replied';
 
   /// 새 카드로 대신됐다 — 고를 것은 새 카드에 있다. 서버도 늦은 답을 받지 않는다.
-  bool get isSuperseded => answeredWith == null && closedAt != null && closedReason == 'superseded';
+  bool get isSuperseded => answeredWith == null && ((closedAt != null && closedReason == 'superseded') || _permissionEnd == 'superseded');
 
   /// 아직 누군가를 **막고 있는가.** 답도 없고 닫히지도 않았을 때만 참이다.
-  bool get isOpen => answeredWith == null && closedAt == null && !_lapsed;
+  bool get isOpen => answeredWith == null && closedAt == null && _permissionEnd == null;
 
   /// `meta` 가 선택 요청인지 판정한다. 아니면 `null` — 화면은 본문만 그린다.
   ///
@@ -161,9 +160,7 @@ class AskMeta {
     final ask = meta['ask'];
     if (ask is! Map) return null;
     final pr = meta['permissionRequest'];
-    final prExpiresAt = pr is Map && (pr['status'] == null || pr['status'] == 'pending') && pr['expiresAt'] is String
-        ? pr['expiresAt'] as String
-        : null;
+    final prStatus = pr is Map && pr['status'] is String ? pr['status'] as String : null;
 
     final rawOptions = ask['options'];
     if (rawOptions is! List) return null;
@@ -198,7 +195,7 @@ class AskMeta {
       replyMessageId: ask['replyMessageId'] as String?,
       replyNote: ask['replyNote'] as String?,
       replyNoteBy: ask['replyNoteBy'] as String?,
-      permissionExpiresAt: prExpiresAt,
+      permissionStatus: prStatus,
     );
   }
 }
@@ -326,15 +323,10 @@ BundleRowState bundleRowState(AskBundleItem item, Map<String, Object?>? root, {b
   }
   final pr = root['permissionRequest'];
   if ((item.link || pr is Map || root['mergeDenial'] != null) && ask.isOpen) {
-    // 시한이 지난 요청은 서버가 닫기 전이라도 버튼을 그리지 않는다 — 누르면 409 뿐이다.
-    if (pr is Map && (pr['status'] ?? 'pending') == 'pending') {
-      final at = pr['expiresAt'] is String ? DateTime.tryParse(pr['expiresAt'] as String) : null;
-      if (at != null && !at.isAfter(DateTime.now())) return const BundleRowExpired();
-    }
     return decideHere && pr is Map && pr['line'] is Map ? const BundleRowDecide() : const BundleRowLink();
   }
   if (ask.closedReason == 'replied') return BundleRowReplied(by: ask.closedBy, note: ask.replyNote, noteBy: ask.replyNoteBy);
-  if (ask.closedReason == 'superseded') return const BundleRowSuperseded();
+  if (ask.isSuperseded) return const BundleRowSuperseded();
   if (ask.isExpired) return const BundleRowExpired();
   if (ask.closedAt != null) return const BundleRowDeclined();
   return BundleRowOpen(ask);
