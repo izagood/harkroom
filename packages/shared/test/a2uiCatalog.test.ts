@@ -4,8 +4,10 @@ import { join } from 'node:path';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import {
   A2UI_ROOT_ID,
+  A2UI_UI_MAX_BYTES,
   HARKROOM_A2UI_CATALOG_ID,
   HARKROOM_A2UI_COMPONENTS,
+  checkUiSize,
   checkUiStructure,
   type HarkroomUiPayload,
 } from '../src/a2ui.js';
@@ -38,6 +40,8 @@ ajv.addKeyword('x-harkroom-catalog');
 const validateSchema = ajv.compile(schema);
 
 function judge(ui: unknown): { valid: true } | { valid: false; code: string } {
+  const size = checkUiSize(ui);
+  if (!size.ok) return { valid: false, code: size.code };
   if (!validateSchema(ui)) return { valid: false, code: 'schema' };
   const r = checkUiStructure(ui as HarkroomUiPayload);
   return r.ok ? { valid: true } : { valid: false, code: r.code };
@@ -62,6 +66,7 @@ describe('a2ui catalog v1 — cases.json', () => {
     const codes = new Set(table.cases.filter((c) => !c.valid).map((c) => c.code));
     expect([...codes].sort()).toEqual(
       [
+        'too_large',
         'schema',
         'surface_mismatch',
         'duplicate_id',
@@ -107,6 +112,14 @@ describe('a2ui catalog v1 — the three pieces agree', () => {
       const hasChildren = 'children' in schema.$defs[name].properties;
       expect(hasChildren, name).toBe(name === 'Column');
     }
+  });
+
+  it('too-large is rejected only by the byte cap (schema and structure alone would accept it)', () => {
+    const c = table.cases.find((x) => x.name === 'too-large');
+    expect(c?.code).toBe('too_large');
+    expect(validateSchema(c?.ui)).toBe(true);
+    expect(checkUiStructure(c?.ui as HarkroomUiPayload)).toEqual({ ok: true });
+    expect(new TextEncoder().encode(JSON.stringify(c?.ui)).length).toBeGreaterThan(A2UI_UI_MAX_BYTES);
   });
 
   it('root id is the A2UI default', () => {
