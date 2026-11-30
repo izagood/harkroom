@@ -86,6 +86,10 @@ pub struct RecallHit {
     pub updated_at: Option<String>,
     #[serde(default)]
     pub term_hits: Option<Vec<String>>,
+    /// 서버 하이브리드 검색이 벡터로 잡은 것의 코사인 유사도(서버가 기준값 밑을 이미 뺐다). 벡터로만 잡힌 것은 `name_hits`·
+    /// `term_hits` 가 없고 `score` 가 0 이다.
+    #[serde(default)]
+    pub similarity: Option<f64>,
 }
 
 /// `memory.search` recall 모드의 응답.
@@ -760,6 +764,14 @@ fn passes_focus(h: &RecallHit, focus_terms: Option<&Vec<String>>) -> bool {
     }
 }
 
+/// 이름 일치(또는 옛 서버의 점수)가 있거나, 서버가 뜻으로 잡은 것.
+pub(crate) fn name_gate(h: &RecallHit) -> bool {
+    match h.name_hits {
+        None => h.score >= RECALL_MIN_SCORE || h.similarity.is_some(),
+        Some(n) => n >= 1,
+    }
+}
+
 fn recall_lines(
     recall: Option<GatedRecall<'_>>,
     skip: &[String],
@@ -779,10 +791,8 @@ fn recall_lines(
         .hits
         .iter()
         .filter(|h| {
-            (match h.name_hits {
-                None => h.score >= RECALL_MIN_SCORE,
-                Some(n) => n >= 1,
-            }) && h.value.is_some()
+            name_gate(h)
+                && h.value.is_some()
                 && !is_recalled(skip, h)
                 && h.slug != "core"
                 && passes_focus(h, found.focus_terms.as_ref())
