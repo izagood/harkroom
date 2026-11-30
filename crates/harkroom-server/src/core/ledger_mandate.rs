@@ -14,7 +14,13 @@
 //!   로그(오류 종류만)로 삼킨다. 부른 쪽의 응답·트랜잭션·지연에 닿지 않는다.
 //! - 기록에는 id(에이전트·채널·스레드)와 갈래만 싣는다 — 이름·저장소·글은 싣지 않는다.
 //! - 스위치 `HARKROOM_LEDGER_MANDATE`(`off`(기본) | `shadow` | `on`) — [`switch_from_env`].
-//!   **이 단계에서 `on` 은 `shadow` 와 똑같이 돈다** — 스레드 위임장으로 실제 판정을 내리는 일은 다음 단계다.
+//!   `shadow` 는 기록만 한다. `on` 은 기록에 더해 **위임 스위치가 켜진 머지 판정에서, 임대에 위임장이 없을 때만**
+//!   스레드 위임장으로 줄을 찾는다([`resolve_for_merge`]). 임대에 위임장이 있으면 지금 길 그대로다(자동화 위임장 포함).
+//! - `on` 의 관문([`resolve_for_merge`]) — 하나라도 어긋나면 지금 길(줄 없음)로 닫는다:
+//!   턴의 작업을 정밀한 길로 찾았을 것([`precise`]) · 스레드 위임장이 그 머리에서 선 것([`THREAD_MANDATE_SQL`]) ·
+//!   턴을 깨운 사람(임대의 principal)이 **있고** 에이전트 소유자이거나 그 위임장을 맡긴 사람일 것([`principal_gate`]).
+//!   principal 을 모르면(서버 깨움 줄 등) 닫는다 — 허락 쪽 기본값은 없다. 끝난·쉰 위임장과 회수된 줄, PR·머리(head) 대조는
+//!   줄 찾기([`mandate_line_match`])가 지금 꼴 그대로 거른다.
 use super::mandate_line_match::{self, MergeAction};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -50,7 +56,19 @@ pub fn enable(pool: PgPool) {
     let _ = POOL.set(pool);
 }
 
-/// 스위치 값. `On` 은 이 단계에서 `Shadow` 와 같은 동작이다(모듈 머리 참고).
+static JUDGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 스레드 위임장으로 실제 판정하는 갈래를 켠다(스위치 `on` + 권한이 다 있을 때만 `main.rs` 가 부른다).
+pub fn enable_judge() {
+    JUDGE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 실제 판정 갈래가 켜졌나.
+pub fn judge_enabled() -> bool {
+    JUDGE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 스위치 값. `On` 은 `Shadow` 의 기록에 더해 [`resolve_for_merge`] 를 연다(모듈 머리 참고).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Switch {
     Off,
@@ -84,6 +102,71 @@ pub const WORK_KEY_SQL: &str = "select mandate_id::text from work where id = $1:
 pub const PRINCIPAL_SQL: &str = "select l.principal_account_id::text, l.principal_account_id = c.owner_account_id \
        from secret_turn_lease l left join agent_config c on c.account_id = l.agent_id \
       where l.id = $1::uuid";
+
+/// 관문이 읽는 세 사람 — 임대 `$1`(에이전트 `$3` 의 것)의 턴을 깨운 사람, 그 에이전트의 소유자, 위임장 `$2` 를 맡긴 사람.
+/// 임대가 그 에이전트의 것이 아니면 0줄이다.
+pub const GATE_SQL: &str = "select l.principal_account_id::text, c.owner_account_id::text,             coalesce(m.delegator_account_id, m.owner_account_id)::text        from secret_turn_lease l        left join agent_config c on c.account_id = l.agent_id        left join mandate m on m.id = $2::uuid       where l.id = $1::uuid and l.agent_id = $3::uuid";
+
+/// principal 관문 — 턴을 깨운 사람이 **있고**, 에이전트 소유자이거나 위임장을 맡긴 사람일 때만 참.
+/// 모르면(null) 닫는다.
+pub fn principal_gate(
+    principal: Option<&str>,
+    owner: Option<&str>,
+    delegator: Option<&str>,
+) -> bool {
+    match principal {
+        Some(p) if !p.is_empty() => owner == Some(p) || delegator == Some(p),
+        _ => false,
+    }
+}
+
+/// `on` 판정 — 임대에 위임장이 없을 때 줄 찾기에 쓸 스레드 위임장. `None` 이면 지금 길(임대의 값 그대로)이다.
+/// 둘째 값은 까닭(감사·시험용): `off`·`lease_key`·`no_thread`·`no_cause`·`no_work`·`imprecise`·`no_mandate`·`gate`·`ledger`.
+/// 읽기만 한다. 줄의 유효성(끝난 위임장·회수·PR·머리)은 이 값으로 도는 줄 찾기가 본다.
+pub async fn resolve_for_merge(
+    pool: &PgPool,
+    lease: &str,
+    agent: &str,
+    thread: Option<&str>,
+    cause: Option<&str>,
+    lease_mandate: Option<&str>,
+) -> sqlx::Result<(Option<String>, &'static str)> {
+    if lease_mandate.is_some() {
+        return Ok((None, "lease_key"));
+    }
+    let Some(thread) = thread else {
+        return Ok((None, "no_thread"));
+    };
+    let Some(cause) = cause else {
+        return Ok((None, "no_cause"));
+    };
+    let found: Option<(String, bool, String)> = sqlx::query_as(super::turn_end_judge::WORK_SQL)
+        .bind(thread)
+        .bind(agent)
+        .bind(cause)
+        .fetch_optional(pool)
+        .await?;
+    let Some((_, _, via)) = found else {
+        return Ok((None, "no_work"));
+    };
+    if !precise(&via) {
+        return Ok((None, "imprecise"));
+    }
+    let Some(mandate) = thread_mandate(pool, thread).await? else {
+        return Ok((None, "no_mandate"));
+    };
+    let who: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(GATE_SQL)
+        .bind(lease)
+        .bind(&mandate)
+        .bind(agent)
+        .fetch_optional(pool)
+        .await?;
+    let (principal, owner, delegator) = who.unwrap_or((None, None, None));
+    if !principal_gate(principal.as_deref(), owner.as_deref(), delegator.as_deref()) {
+        return Ok((None, "gate"));
+    }
+    Ok((Some(mandate), "ledger"))
+}
 
 /// 이 턴의 작업으로 닿은 스레드 위임장.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -437,6 +520,30 @@ mod tests {
     }
 
     #[test]
+    fn principal_gate_closes_on_unknown_and_strangers() {
+        // 모르면 닫는다 — 소유자·맡긴 사람을 몰라도 마찬가지.
+        assert!(!principal_gate(None, Some("o"), Some("d")));
+        assert!(!principal_gate(None, None, None));
+        assert!(!principal_gate(Some(""), Some(""), Some("")));
+        // 소유자도 맡긴 사람도 아니다.
+        assert!(!principal_gate(Some("x"), Some("o"), Some("d")));
+        assert!(!principal_gate(Some("x"), None, None));
+        assert!(principal_gate(Some("o"), Some("o"), Some("d")));
+        assert!(principal_gate(Some("d"), Some("o"), Some("d")));
+    }
+
+    #[test]
+    fn judge_is_off_until_enabled_and_gate_reads_only() {
+        assert!(!judge_enabled());
+        let l = GATE_SQL.to_ascii_lowercase();
+        assert!(l.starts_with("select "));
+        assert!(l.contains("l.agent_id = $3::uuid"));
+        for w in ["insert ", "update ", "delete ", "for update"] {
+            assert!(!l.contains(w));
+        }
+    }
+
+    #[test]
     fn only_routed_and_source_are_precise() {
         assert!(precise("routed"));
         assert!(precise("source"));
@@ -491,5 +598,67 @@ mod tests {
         ] {
             assert!(LEDGER_MANDATE_PRIVILEGES.contains(&(t, "SELECT")), "{t}");
         }
+    }
+
+    /// 관문 재료(principal)는 서버만 쓴다 — 글에 적는 곳은 글 쓰기 한 모듈, 임대에 적는 곳은 임대 발급 문장 하나뿐이고,
+    /// 임대의 값은 원인 글 조회(서버 문장)에서 나온다. 요청 입력이 이 칸을 정하는 새 길이 생기면 여기서 빨개진다.
+    #[test]
+    fn principal_is_written_only_by_the_server() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).expect("read src").flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let col = concat!("principal_", "account_id");
+        let set = format!("{col} = $");
+        let mut files = Vec::new();
+        walk(&root.join("src"), &mut files);
+        let mut writers: Vec<String> = files
+            .iter()
+            .filter(|p| {
+                let src = std::fs::read_to_string(p).expect("read source");
+                src.lines().any(|l| {
+                    let l = l.to_ascii_lowercase();
+                    l.contains(&set) || (l.contains("insert into") && l.contains(col))
+                })
+            })
+            .map(|p| {
+                p.strip_prefix(root)
+                    .expect("under crate")
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        writers.sort();
+        assert_eq!(writers, ["src/core/msg_post.rs"]);
+
+        let golden: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("golden/sql_fragments.json")).expect("read golden"),
+        )
+        .expect("golden json");
+        let mut golden_writers: Vec<&str> = golden
+            .as_object()
+            .expect("golden object")
+            .iter()
+            .filter(|(_, v)| {
+                let sql = v.as_str().unwrap_or_default().to_ascii_lowercase();
+                let writes = sql.trim_start().starts_with("insert")
+                    || sql.trim_start().starts_with("update");
+                writes && sql.contains(col)
+            })
+            .map(|(k, _)| k.as_str())
+            .collect();
+        golden_writers.sort_unstable();
+        assert_eq!(golden_writers, ["turn_lease_insert"]);
+        // 임대의 principal 은 원인 글 조회가 정한다 — 그 문장이 principal 을 요청 인자가 아니라 글·계정에서 읽는다.
+        let cause = golden["turn_lease_cause"].as_str().expect("cause sql");
+        assert!(cause.contains("\"principalId\""));
+        assert!(cause.contains(col));
     }
 }

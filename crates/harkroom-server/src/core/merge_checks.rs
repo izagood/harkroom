@@ -1784,9 +1784,25 @@ async fn check_by_mandate(
     root: &str,
     now: &str,
 ) -> sqlx::Result<Response> {
+    // G1 `on` — 임대에 위임장이 없을 때만 스레드 위임장으로 채운다(관문은 `resolve_for_merge`). 읽기가 실패하면 지금 길로 닫는다.
+    let ledger = if super::ledger_mandate::judge_enabled() {
+        super::ledger_mandate::resolve_for_merge(
+            pool,
+            &lease.id,
+            agent,
+            lease.thread_root_id.as_deref(),
+            lease.cause_message_id.as_deref(),
+            lease.mandate_id.as_deref(),
+        )
+        .await
+        .ok()
+        .and_then(|(m, _)| m)
+    } else {
+        None
+    };
     let line = super::mandate_line_match::consume_line(
         pool,
-        lease.mandate_id.as_deref(),
+        ledger.as_deref().or(lease.mandate_id.as_deref()),
         agent,
         &merge_action(o),
         now_ms_of(now),
@@ -1816,7 +1832,14 @@ async fn check_by_mandate(
             actor_handle: None,
             target: Some(scope),
             ip: None,
-            detail: mandate_checked_detail(o, operator, lease, &line),
+            detail: {
+                let mut d = mandate_checked_detail(o, operator, lease, &line);
+                if let Some(m) = &ledger {
+                    d["mandateId"] = json!(m);
+                    d["viaLedger"] = json!(true);
+                }
+                d
+            },
         },
     )
     .await;
