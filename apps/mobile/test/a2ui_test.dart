@@ -7,6 +7,7 @@ import 'package:harkroom/a2ui/a2ui_check.dart';
 import 'package:harkroom/a2ui/a2ui_view.dart';
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/theme.dart';
+import 'package:harkroom/ui/tokens.dart';
 
 /// 계약 표(`packages/shared/a2ui/cases.json`)를 그대로 읽는다 — TS·서버와 같은 표.
 final List<Map<String, Object?>> cases = () {
@@ -70,6 +71,66 @@ void main() {
     expect(c.dx, a.dx);
     expect(c.dy, greaterThan(a.dy));
     expect(find.text('▲ +1'), findsOneWidget);
+    // trend 는 색 없이 muted — 화살표에 초록·빨강을 쓰지 않는다.
+    final delta = tester.widget<Text>(find.byKey(const Key('a2ui-stat-delta-a')));
+    final ctx = tester.element(find.byKey(const Key('a2ui-stat-a')));
+    expect(delta.style!.color, ctx.tokens.fgMuted);
+    // 읽어 줄 때는 화살표가 아니라 말로.
+    expect(find.bySemanticsLabel('A, 1, +1 증가'), findsOneWidget);
+  });
+
+  testWidgets('Text 사이에 끊긴 Stat 은 따로 묶이고, 외톨이 Stat 도 타일 한 칸', (tester) async {
+    await tester.pumpWidget(_host(A2uiView(
+      ui: _ui([
+        {'id': 'root', 'component': 'Column', 'children': ['a', 't', 'b']},
+        {'id': 'a', 'component': 'Stat', 'label': 'A', 'value': '1'},
+        {'id': 't', 'component': 'Text', 'text': 'mid'},
+        {'id': 'b', 'component': 'Stat', 'label': 'B', 'value': '2'},
+      ]),
+    )));
+    expect(find.byKey(const Key('a2ui-stat-grid')), findsNWidgets(2));
+    await tester.pumpWidget(_host(A2uiView(
+      ui: _ui([
+        {'id': 'root', 'component': 'Stat', 'label': 'R', 'value': '9', 'unit': '%'},
+      ]),
+    )));
+    expect(find.byKey(const Key('a2ui-stat-grid')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('groupA2uiChildren: 이어진 Stat 만 묶는다', () {
+    final byId = <String, Map>{
+      'a': {'component': 'Stat'}, 'b': {'component': 'Stat'}, 't': {'component': 'Text'}, 'c': {'component': 'Stat'},
+    };
+    expect(groupA2uiChildren(['a', 'b', 't', 'c'], byId), [
+      ['a', 'b'], 't', ['c'],
+    ]);
+  });
+
+  testWidgets('거절: 모르는 컴포넌트는 이름을 대고, 구조 실패는 「올바르지 않습니다」', (tester) async {
+    final unknown = _ui([
+      {'id': 'root', 'component': 'Column', 'children': ['h', 'ch']},
+      {'id': 'h', 'component': 'Text', 'text': '응답 시간', 'variant': 'heading'},
+      {'id': 'ch', 'component': 'Chart', 'series': <Object?>[]},
+    ]);
+    await tester.pumpWidget(_host(A2uiView(ui: unknown)));
+    expect(find.byKey(const Key('a2ui-card')), findsNothing);
+    expect(find.text('응답 시간'), findsNothing); // 부분 렌더 없음
+    final rich = tester.widget<Text>(find.byKey(const Key('a2ui-rejected-text')));
+    expect(rich.textSpan!.toPlainText(),
+        '이 그림은 표시할 수 없습니다 · Chart는 이 앱이 모르는 컴포넌트입니다. 앱을 업데이트하면 보일 수 있습니다.');
+    await tester.pumpWidget(_host(A2uiView(ui: unknown), locale: 'en'));
+    expect(tester.widget<Text>(find.byKey(const Key('a2ui-rejected-text'))).textSpan!.toPlainText(),
+        "This picture can't be shown · Chart is a component this app doesn't know. Updating the app may show it.");
+    // 뿌리 없는 그림(구조 실패)
+    await tester.pumpWidget(_host(A2uiView(ui: _ui([
+      {'id': 'x', 'component': 'Text', 'text': 'hi'},
+    ]))));
+    expect(tester.widget<Text>(find.byKey(const Key('a2ui-rejected-text'))).textSpan!.toPlainText(),
+        '이 그림은 표시할 수 없습니다 · 그림 데이터가 올바르지 않습니다');
+    // 위험 색 없음
+    final ctx = tester.element(find.byKey(const Key('a2ui-rejected')));
+    expect(rich.textSpan!.style!.color, isNot(ctx.tokens.danger));
   });
 
   testWidgets('표: JSON 숫자만 오른쪽 정렬·고정폭 숫자, 글자는 왼쪽', (tester) async {
@@ -114,6 +175,9 @@ void main() {
     ]);
     await tester.pumpWidget(_host(A2uiView(ui: ui)));
     expect(find.text('행 없음'), findsOneWidget);
+    // 「행 없음」은 머리줄과 같은 폭의 표 안 한 칸이다.
+    expect(tester.getSize(find.byKey(const Key('a2ui-no-rows'))).width,
+        lessThanOrEqualTo(tester.getSize(find.byType(Table)).width));
     await tester.pumpWidget(_host(A2uiView(ui: ui), locale: 'en'));
     expect(find.text('No rows'), findsOneWidget);
   });
