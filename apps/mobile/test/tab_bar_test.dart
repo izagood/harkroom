@@ -405,6 +405,24 @@ void main() {
     expect(tester.getRect(pill).bottom, screen - 300);
   });
 
+  // 좁은 폭에서 보내기가 입력창 알약 밖으로 잘리지 않는다(데스크톱 입력창 좁은 폭 수정과 같이 대조) — 320 은 iPhone SE 폭, 280 은 그보다 좁은 극단.
+  for (final w in [280.0, 320.0, 380.0]) {
+    testWidgets('폭 ${w.toInt()} — 채널 입력창의 보내기가 알약 안에 온전히 선다', (tester) async {
+      tester.view.physicalSize = Size(w * tester.view.devicePixelRatio, 700 * tester.view.devicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      await _pump(tester);
+      await tester.tap(find.byKey(const Key('channel-c1')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, '긴 글 '.padRight(200, '가'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'RenderFlex 넘침이 없다');
+      final pill = tester.getRect(find.byKey(const Key('composer-pill')));
+      final send = tester.getRect(find.byKey(const Key('composer-send')));
+      expect(send.left >= pill.left && send.right <= pill.right, isTrue, reason: '보내기 $send 가 알약 $pill 안');
+      expect(send.width, greaterThanOrEqualTo(40), reason: '누를 자리가 줄지 않는다');
+    });
+  }
+
   testWidgets('찾기는 탭 바를 숨기고, 결과로 연 화면에서는 돌아오며, 뒤로 오면 찾기가 남는다', (tester) async {
     await _pump(tester);
     await tester.tap(find.byKey(const Key('tab-search')));
