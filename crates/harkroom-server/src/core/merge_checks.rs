@@ -901,6 +901,7 @@ async fn report_failed(
         also_in_channel: false,
     };
     let origin = Origin {
+        ui: None,
         meta,
         system: true,
         ..Origin::default()
@@ -1358,6 +1359,7 @@ async fn approval_allow(
         return Ok(None);
     };
     let origin = Origin {
+        ui: None,
         meta,
         system: true,
         before_commit: Some(&hook),

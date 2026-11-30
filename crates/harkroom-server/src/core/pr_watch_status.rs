@@ -348,6 +348,7 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
             also_in_channel: false,
         };
         let origin = Origin {
+            ui: None,
             meta,
             system: true,
             ..Origin::default()

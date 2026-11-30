@@ -635,6 +635,7 @@ pub async fn schedule(
         also_in_channel: false,
     };
     let origin = Origin {
+        ui: None,
         meta: recall_meta(work_id, r, &body, &wake_at),
         wake: true,
         server_notice: true,
@@ -698,6 +699,7 @@ pub async fn post_card(
         also_in_channel: false,
     };
     let origin = Origin {
+        ui: None,
         meta: if cap {
             stall::cap_card_meta(work_id, s.round, idle)
         } else {

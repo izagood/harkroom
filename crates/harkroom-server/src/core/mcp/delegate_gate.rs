@@ -527,6 +527,7 @@ async fn write(
         .ok()?
         .to_json();
     let origin = Origin {
+        ui: None,
         plan_auto_stamp: None,
         defer_inbox_events: false,
         chat_ask_rust: false,

@@ -427,6 +427,7 @@ pub async fn deliver_one(
     let mut meta = Map::new();
     meta.insert("automation".into(), auto);
     let origin = Origin {
+        ui: None,
         meta,
         // TS sweeper 는 서비스 `postMessage` 를 바로 부른다 — 라우트 몫(카드 고르기·카드 닫기)은 없다.
         service_call: true,

@@ -191,6 +191,7 @@ async fn post_one(st: &PostState, group: &[Candidate]) -> Result<bool, sqlx::Err
     };
     // 서버가 에이전트 이름으로 세운 알림 줄이다 — 그 에이전트의 결과가 아니므로 회신권·위임 의무를 건드리지 않는다.
     let origin = Origin {
+        ui: None,
         meta: failure_meta(&head.handle, disk_free),
         server_notice: true,
         ..Origin::default()

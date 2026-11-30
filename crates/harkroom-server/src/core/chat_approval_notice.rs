@@ -209,6 +209,7 @@ pub async fn post_line(
         also_in_channel: false,
     };
     let origin = Origin {
+        ui: None,
         meta,
         system: true,
         server_notice: true,
