@@ -1,4 +1,4 @@
-//! 메시지 `ui` 칸(A2UI v1.0 선언형 그림 답) 검증 — harkroom 카탈로그 v1.
+//! 메시지 `ui` 칸(A2UI v1.0 선언형 그림 답) 검증 — harkroom 카탈로그 v2(v1 + Button·ChoicePicker, R5).
 //!
 //! 계약 원본은 `packages/shared` 에 있다: `a2ui/catalog.schema.json`(모양·상한), `src/a2ui.ts`
 //! (`checkUiSize`·`checkUiStructure`), `a2ui/cases.json`(받을 것·거절할 것과 그 코드). 여기는 그 셋을
@@ -21,7 +21,9 @@ pub const CATALOG_ID: &str =
     "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json";
 /// 간격 없는 JSON 의 UTF-8 바이트 상한(shared `A2UI_UI_MAX_BYTES`).
 pub const UI_MAX_BYTES: usize = 65_536;
-pub const COMPONENTS: [&str; 4] = ["Column", "Text", "Table", "Stat"];
+pub const COMPONENTS: [&str; 6] = ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker"];
+/// 누르는 컴포넌트(R5). 서버 권한 카드를 대신하지 않고, 누르면 그린 에이전트 턴을 깨울 뿐이다.
+pub const ACTION_COMPONENTS: [&str; 2] = ["Button", "ChoicePicker"];
 const ROOT_ID: &str = "root";
 const MAX_DEPTH: usize = 8;
 
@@ -36,6 +38,47 @@ const ROWS_MAX: usize = 200;
 const STAT_VALUE_MAX: usize = 40;
 const STAT_UNIT_MAX: usize = 20;
 const STAT_DELTA_MAX: usize = 40;
+const ACTION_LABEL_MAX: usize = 40;
+const ACTION_VALUE_MAX: usize = 32;
+const OPTIONS_MIN: usize = 2;
+const OPTIONS_MAX: usize = 8;
+const ACTIONS_MAX: usize = 10;
+const CLICKERS: [&str; 2] = ["thread_viewers", "requester"];
+
+/// 라벨에 못 넣는 글자 — 제어(Cc)·서식(Cf, 폭 없는 글자·bidi 제어)·줄/문단 구분자. shared
+/// `A2UI_LABEL_FORBIDDEN` 과 같은 표다(시험이 대조한다). [시작, 끝] 닫힌 구간.
+pub const LABEL_FORBIDDEN: [(u32, u32); 23] = [
+    (0x0000, 0x001f),
+    (0x007f, 0x009f),
+    (0x00ad, 0x00ad),
+    (0x0600, 0x0605),
+    (0x061c, 0x061c),
+    (0x06dd, 0x06dd),
+    (0x070f, 0x070f),
+    (0x0890, 0x0891),
+    (0x08e2, 0x08e2),
+    (0x180e, 0x180e),
+    (0x200b, 0x200f),
+    (0x2028, 0x202e),
+    (0x2060, 0x2064),
+    (0x2066, 0x206f),
+    (0xfeff, 0xfeff),
+    (0xfff9, 0xfffb),
+    (0x110bd, 0x110bd),
+    (0x110cd, 0x110cd),
+    (0x13430, 0x1343f),
+    (0x1bca0, 0x1bca3),
+    (0x1d173, 0x1d17a),
+    (0xe0001, 0xe0001),
+    (0xe0020, 0xe007f),
+];
+
+fn has_forbidden_label_char(s: &str) -> bool {
+    s.chars().any(|c| {
+        let cp = c as u32;
+        LABEL_FORBIDDEN.iter().any(|&(a, b)| (a..=b).contains(&cp))
+    })
+}
 
 /// 거절. `code` 는 shared `UiRejectCode` 와 같은 낱말이다. `id` 는 구조 거절에서 걸린 컴포넌트.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,7 +97,41 @@ fn reject_at(code: &'static str, id: &str) -> UiReject {
     }
 }
 
-/// `ui` 한 벌을 본다: 크기 → 스키마 → 구조.
+/// 그 `ui` 를 싣는 입구가 누르는 컴포넌트(Button·ChoicePicker)를 받는가(R5 security 조건 10).
+/// 에이전트의 보통 글(`message.post`)만 받는다. 선택 카드·권한 카드·시스템 줄·그 밖의 입구는 받지 않는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiUse {
+    /// `message.post` — 버튼을 실을 수 있다.
+    AgentPost,
+    /// 그 밖(카드·시스템 줄·앞으로 생길 입구) — 보기 전용 그림만.
+    ViewOnly,
+}
+
+/// `ui` 한 벌을 본다: 크기 → 스키마 → 구조 → (보기 전용 입구면) 누르는 컴포넌트 거절 `actions_not_allowed`.
+pub fn check_ui_for(ui: &Value, usage: UiUse) -> Result<(), UiReject> {
+    check_ui(ui)?;
+    if usage == UiUse::ViewOnly
+        && let Some(id) = first_action_id(ui)
+    {
+        return Err(reject_at("actions_not_allowed", &id));
+    }
+    Ok(())
+}
+
+/// 누르는 컴포넌트가 있으면 그 첫 id. 스키마를 지난 값에 부른다.
+pub fn first_action_id(ui: &Value) -> Option<String> {
+    ui.get(1)?["updateComponents"]["components"]
+        .as_array()?
+        .iter()
+        .find(|c| {
+            c["component"]
+                .as_str()
+                .is_some_and(|n| ACTION_COMPONENTS.contains(&n))
+        })
+        .and_then(|c| c["id"].as_str().map(str::to_string))
+}
+
+/// `ui` 한 벌을 본다: 크기 → 스키마 → 구조. 어느 입구인지 모르면 [`check_ui_for`] 에 [`UiUse::ViewOnly`] 를 쓴다.
 pub fn check_ui(ui: &Value) -> Result<(), UiReject> {
     let bytes = serde_json::to_vec(ui)
         .map(|v| v.len())
@@ -176,6 +253,8 @@ fn component_ok(v: &Value) -> bool {
         Some("Text") => text_ok(v),
         Some("Table") => table_ok(v),
         Some("Stat") => stat_ok(v),
+        Some("Button") => button_ok(v),
+        Some("ChoicePicker") => choice_ok(v),
         _ => false,
     }
 }
@@ -251,6 +330,52 @@ fn stat_ok(v: &Value) -> bool {
         && opt_ok(o, "unit", |x| str_len_ok(x, 0, STAT_UNIT_MAX))
         && opt_ok(o, "delta", |x| str_len_ok(x, 0, STAT_DELTA_MAX))
         && opt_ok(o, "trend", |x| enum_ok(x, &["up", "down", "flat"]))
+}
+
+fn action_label_ok(v: &Value) -> bool {
+    str_len_ok(v, 1, ACTION_LABEL_MAX)
+}
+
+/// `^[a-z0-9_-]{1,32}$` — ASCII 라 바이트 수 = 글자 수.
+fn action_value_ok(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| {
+        (1..=ACTION_VALUE_MAX).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    })
+}
+
+fn button_ok(v: &Value) -> bool {
+    let Some(o) = closed(
+        v,
+        &["id", "component", "label", "value", "allowedClickers"],
+        &["id", "component", "label", "value"],
+    ) else {
+        return false;
+    };
+    action_label_ok(&o["label"])
+        && action_value_ok(&o["value"])
+        && opt_ok(o, "allowedClickers", |x| enum_ok(x, &CLICKERS))
+}
+
+fn choice_ok(v: &Value) -> bool {
+    let Some(o) = closed(
+        v,
+        &["id", "component", "label", "options", "allowedClickers"],
+        &["id", "component", "options"],
+    ) else {
+        return false;
+    };
+    let option_ok = |x: &Value| {
+        closed(x, &["label", "value"], &["label", "value"])
+            .is_some_and(|p| action_label_ok(&p["label"]) && action_value_ok(&p["value"]))
+    };
+    let options_ok = o["options"]
+        .as_array()
+        .is_some_and(|a| (OPTIONS_MIN..=OPTIONS_MAX).contains(&a.len()) && a.iter().all(option_ok));
+    options_ok
+        && opt_ok(o, "label", action_label_ok)
+        && opt_ok(o, "allowedClickers", |x| enum_ok(x, &CLICKERS))
 }
 
 // ---- 구조(shared `checkUiStructure` 와 같은 순서) ----
@@ -353,6 +478,49 @@ fn check_structure(ui: &Value) -> Result<(), UiReject> {
             .any(|r| r.as_array().map_or(0, Vec::len) != width)
         {
             return Err(reject_at("table_row_width", &id_of(c)));
+        }
+    }
+
+    // v2 누르는 컴포넌트(R5). 개수 → 라벨 글자 → 선택지 값 중복 순서(shared 와 같다).
+    let is_action = |c: &&&Map<String, Value>| {
+        c.get("component")
+            .and_then(Value::as_str)
+            .is_some_and(|n| ACTION_COMPONENTS.contains(&n))
+    };
+    let actions: Vec<&&Map<String, Value>> = comps.iter().filter(is_action).collect();
+    if actions.len() > ACTIONS_MAX {
+        return Err(reject("too_many_actions"));
+    }
+    let options_of = |c: &Map<String, Value>| -> Vec<Value> {
+        c.get("options")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    for c in &actions {
+        let mut labels: Vec<String> = c
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .into_iter()
+            .collect();
+        labels.extend(
+            options_of(c)
+                .iter()
+                .filter_map(|o| o["label"].as_str().map(str::to_string)),
+        );
+        if labels.iter().any(|l| has_forbidden_label_char(l)) {
+            return Err(reject_at("label_chars", &id_of(c)));
+        }
+    }
+    for c in &actions {
+        let values: Vec<String> = options_of(c)
+            .iter()
+            .filter_map(|o| o["value"].as_str().map(str::to_string))
+            .collect();
+        let distinct: std::collections::HashSet<&String> = values.iter().collect();
+        if distinct.len() != values.len() {
+            return Err(reject_at("duplicate_option", &id_of(c)));
         }
     }
     Ok(())
@@ -468,6 +636,79 @@ mod tests {
                 "unit",
                 "value"
             ]
+        );
+    }
+
+    /// v2 누르는 컴포넌트의 키·상한이 스키마와 같고, 라벨 금지 글자 표가 shared 와 같다(R5 security 4·7).
+    #[test]
+    fn action_defs_match_schema_and_shared() {
+        let s: Value = serde_json::from_str(SCHEMA).unwrap();
+        let d = &s["$defs"];
+        let keys = |name: &str| -> Vec<String> {
+            let mut k: Vec<String> = d[name]["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect();
+            k.sort();
+            k
+        };
+        assert_eq!(
+            keys("Button"),
+            ["allowedClickers", "component", "id", "label", "value"]
+        );
+        assert_eq!(
+            keys("ChoicePicker"),
+            ["allowedClickers", "component", "id", "label", "options"]
+        );
+        assert_eq!(
+            d["actionLabel"]["maxLength"].as_u64(),
+            Some(ACTION_LABEL_MAX as u64)
+        );
+        assert_eq!(d["actionValue"]["pattern"], "^[a-z0-9_-]{1,32}$");
+        let opts = &d["ChoicePicker"]["properties"]["options"];
+        assert_eq!(opts["minItems"].as_u64(), Some(OPTIONS_MIN as u64));
+        assert_eq!(opts["maxItems"].as_u64(), Some(OPTIONS_MAX as u64));
+        assert_eq!(d["allowedClickers"]["enum"], serde_json::json!(CLICKERS));
+        let ts = include_str!("../../../../packages/shared/src/a2ui.ts");
+        assert!(ts.contains(&format!("export const A2UI_MAX_ACTIONS = {ACTIONS_MAX};")));
+        for (a, b) in LABEL_FORBIDDEN {
+            let line = format!("[0x{a:04x}, 0x{b:04x}],");
+            assert!(
+                ts.contains(&line),
+                "shared A2UI_LABEL_FORBIDDEN lacks {line}"
+            );
+        }
+        assert_eq!(ts.matches("  [0x").count(), LABEL_FORBIDDEN.len());
+    }
+
+    /// 보기 전용 입구는 버튼을 받지 않는다(조건 10). 에이전트 글은 받는다.
+    #[test]
+    fn view_only_use_refuses_actions() {
+        let table: Value = serde_json::from_str(CASES).unwrap();
+        let case = |n: &str| {
+            table["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["name"] == n)
+                .unwrap()["ui"]
+                .clone()
+        };
+        let button = case("button");
+        assert!(check_ui_for(&button, UiUse::AgentPost).is_ok());
+        let e = check_ui_for(&button, UiUse::ViewOnly).unwrap_err();
+        assert_eq!(
+            (e.code, e.id.as_deref()),
+            ("actions_not_allowed", Some("b"))
+        );
+        assert!(check_ui_for(&case("text-only"), UiUse::ViewOnly).is_ok());
+        assert_eq!(
+            check_ui_for(&case("choice-picker"), UiUse::ViewOnly)
+                .unwrap_err()
+                .code,
+            "actions_not_allowed"
         );
     }
 

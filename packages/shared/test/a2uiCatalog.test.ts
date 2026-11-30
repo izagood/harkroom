@@ -78,6 +78,9 @@ describe('a2ui catalog v1 — cases.json', () => {
         'unreachable',
         'too_deep',
         'table_row_width',
+        'too_many_actions',
+        'label_chars',
+        'duplicate_option',
       ].sort(),
     );
   });
@@ -106,6 +109,19 @@ describe('a2ui catalog v1 — the three pieces agree', () => {
     expect([...schema['x-harkroom-catalog'].components].sort()).toEqual(list);
     expect([...schema.$defs.component.properties.component.enum].sort()).toEqual(list);
     for (const name of list) expect(schema.$defs[name], name).toBeDefined();
+  });
+
+  it('pressable components carry no action, functionCall, child or binding keys (R5 security 4·7)', () => {
+    for (const name of ['Button', 'ChoicePicker']) {
+      const keys = Object.keys(schema.$defs[name].properties).sort();
+      expect(schema.$defs[name].additionalProperties, name).toBe(false);
+      for (const banned of ['action', 'functionCall', 'child', 'checks', 'variant', 'userMessage']) {
+        expect(keys, `${name}.${banned}`).not.toContain(banned);
+      }
+    }
+    expect(schema.$defs.actionLabel).toMatchObject({ type: 'string', minLength: 1, maxLength: 40 });
+    expect(schema.$defs.actionValue.pattern).toBe('^[a-z0-9_-]{1,32}$');
+    expect(schema.$defs.allowedClickers.enum).toEqual(['thread_viewers', 'requester']);
   });
 
   it('only Column can hold children (structure check relies on it)', () => {

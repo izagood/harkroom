@@ -1,5 +1,5 @@
 {
-  "_comment": "Contract cases for the message ui field (harkroom A2UI catalog v1). valid=true cases are also the renderer samples. code is the rejection code: 'too_large' for the byte cap (checked first), 'schema' for catalog.schema.json, otherwise checkUiStructure in src/a2ui.ts. TypeScript (test/a2uiCatalog.test.ts) checks this table; the server and both renderers read the same file.",
+  "_comment": "Contract cases for the message ui field (harkroom A2UI catalog v2). valid=true cases are also the renderer samples. code is the rejection code: 'too_large' for the byte cap (checked first), 'schema' for catalog.schema.json, otherwise checkUiStructure in src/a2ui.ts. TypeScript (test/a2uiCatalog.test.ts) checks this table; the server and both renderers read the same file. actions=true marks v2 pressable cases (Button, ChoicePicker): renderers without button support draw them as the rejection box.",
   "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
   "cases": [
     {
@@ -1161,6 +1161,658 @@
                   [
                     "3"
                   ]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "button",
+      "note": "v2: Text + Button under a Column",
+      "valid": true,
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "t",
+                  "b"
+                ]
+              },
+              {
+                "id": "t",
+                "component": "Text",
+                "text": "Deploy finished."
+              },
+              {
+                "id": "b",
+                "component": "Button",
+                "label": "Show log",
+                "value": "show_log"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "choice-picker",
+      "note": "v2: ChoicePicker with a label, narrowed to the requester",
+      "valid": true,
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "p"
+                ]
+              },
+              {
+                "id": "p",
+                "component": "ChoicePicker",
+                "options": [
+                  {
+                    "label": "Plan A",
+                    "value": "a"
+                  },
+                  {
+                    "label": "Plan B",
+                    "value": "b"
+                  }
+                ],
+                "label": "Which plan?",
+                "allowedClickers": "requester"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "button-label-40",
+      "note": "v2: label at the 40 code point cap (Korean)",
+      "valid": true,
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Button",
+                "label": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "value": "ok"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "button-label-41",
+      "note": "v2: label over 40 code points",
+      "valid": false,
+      "code": "schema",
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Button",
+                "label": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "value": "ok"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "button-empty-label",
+      "note": "v2: empty label",
+      "valid": false,
+      "code": "schema",
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Button",
+                "label": "",
+                "value": "ok"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "button-value-free-text",
+      "note": "v2: value must be a short machine word, not free text",
+      "valid": false,
+      "code": "schema",
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Button",
+                "label": "Go",
+                "value": "please merge PR 12"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "button-action",
+      "note": "v2: library action object is not in the catalog",
+      "valid": false,
+      "code": "schema",
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Button",
+                "label": "Rerun",
+                "value": "rerun",
+                "action": {
+                  "event": {
+                    "name": "merge",
+                    "context": {}
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "button-function-call",
+      "note": "v2: client function (openUrl) is refused",
+      "valid": false,
+      "code": "schema",
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Button",
+                "label": "Rerun",
+                "value": "rerun",
+                "action": {
+                  "functionCall": {
+                    "call": "openUrl",
+                    "args": {
+                      "url": "https://example.com"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "button-child",
+      "note": "v2: label is literal text, not a child component",
+      "valid": false,
+      "code": "schema",
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Button",
+                "child": "t",
+                "value": "go"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "button-label-binding",
+      "note": "v2: label cannot be a data binding",
+      "valid": false,
+      "code": "schema",
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Button",
+                "label": {
+                  "path": "/x"
+                },
+                "value": "go"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "button-variant",
+      "note": "v2: no variant/colour — one fixed frame",
+      "valid": false,
+      "code": "schema",
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Button",
+                "label": "Rerun",
+                "value": "rerun",
+                "variant": "primary"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "button-allowed-clickers-wide",
+      "note": "v2: allowedClickers only narrows",
+      "valid": false,
+      "code": "schema",
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Button",
+                "label": "Rerun",
+                "value": "rerun",
+                "allowedClickers": "everyone"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "choice-one-option",
+      "note": "v2: ChoicePicker needs at least two options",
+      "valid": false,
+      "code": "schema",
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "ChoicePicker",
+                "options": [
+                  {
+                    "label": "Only",
+                    "value": "only"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "too-many-actions",
+      "note": "v2: at most 10 pressable components per ui",
+      "valid": false,
+      "code": "too_many_actions",
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "b0",
+                  "b1",
+                  "b2",
+                  "b3",
+                  "b4",
+                  "b5",
+                  "b6",
+                  "b7",
+                  "b8",
+                  "b9",
+                  "b10"
+                ]
+              },
+              {
+                "id": "b0",
+                "component": "Button",
+                "label": "Go",
+                "value": "v0"
+              },
+              {
+                "id": "b1",
+                "component": "Button",
+                "label": "Go",
+                "value": "v1"
+              },
+              {
+                "id": "b2",
+                "component": "Button",
+                "label": "Go",
+                "value": "v2"
+              },
+              {
+                "id": "b3",
+                "component": "Button",
+                "label": "Go",
+                "value": "v3"
+              },
+              {
+                "id": "b4",
+                "component": "Button",
+                "label": "Go",
+                "value": "v4"
+              },
+              {
+                "id": "b5",
+                "component": "Button",
+                "label": "Go",
+                "value": "v5"
+              },
+              {
+                "id": "b6",
+                "component": "Button",
+                "label": "Go",
+                "value": "v6"
+              },
+              {
+                "id": "b7",
+                "component": "Button",
+                "label": "Go",
+                "value": "v7"
+              },
+              {
+                "id": "b8",
+                "component": "Button",
+                "label": "Go",
+                "value": "v8"
+              },
+              {
+                "id": "b9",
+                "component": "Button",
+                "label": "Go",
+                "value": "v9"
+              },
+              {
+                "id": "b10",
+                "component": "Button",
+                "label": "Go",
+                "value": "v10"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "button-label-bidi",
+      "note": "v2: bidi override in a label",
+      "valid": false,
+      "code": "label_chars",
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Button",
+                "label": "Show‮log",
+                "value": "show"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "choice-label-zero-width",
+      "note": "v2: zero-width space in an option label",
+      "valid": false,
+      "code": "label_chars",
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "ChoicePicker",
+                "options": [
+                  {
+                    "label": "Yes",
+                    "value": "y"
+                  },
+                  {
+                    "label": "N​o",
+                    "value": "n"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "choice-duplicate-value",
+      "note": "v2: option values must be distinct",
+      "valid": false,
+      "code": "duplicate_option",
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "ChoicePicker",
+                "options": [
+                  {
+                    "label": "Yes",
+                    "value": "x"
+                  },
+                  {
+                    "label": "No",
+                    "value": "x"
+                  }
                 ]
               }
             ]

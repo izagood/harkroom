@@ -12,7 +12,40 @@ const harkroomA2uiCatalogId =
 const a2uiRootId = 'root';
 const a2uiMaxDepth = 8;
 const a2uiUiMaxBytes = 65536;
-const harkroomA2uiComponents = ['Column', 'Text', 'Table', 'Stat'];
+const harkroomA2uiComponents = ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker'];
+
+/// 누르는 컴포넌트(카탈로그 v2, R5). 이 앱은 아직 그리지 않는다 — 렌더러에서는 모르는 컴포넌트 점선 상자다.
+const harkroomA2uiActionComponents = ['Button', 'ChoicePicker'];
+const a2uiMaxActions = 10;
+
+/// 라벨에 못 넣는 글자(제어·서식·bidi·줄 구분자). shared `A2UI_LABEL_FORBIDDEN` 과 같은 표다.
+const a2uiLabelForbidden = <List<int>>[
+  [0x0000, 0x001f],
+  [0x007f, 0x009f],
+  [0x00ad, 0x00ad],
+  [0x0600, 0x0605],
+  [0x061c, 0x061c],
+  [0x06dd, 0x06dd],
+  [0x070f, 0x070f],
+  [0x0890, 0x0891],
+  [0x08e2, 0x08e2],
+  [0x180e, 0x180e],
+  [0x200b, 0x200f],
+  [0x2028, 0x202e],
+  [0x2060, 0x2064],
+  [0x2066, 0x206f],
+  [0xfeff, 0xfeff],
+  [0xfff9, 0xfffb],
+  [0x110bd, 0x110bd],
+  [0x110cd, 0x110cd],
+  [0x13430, 0x1343f],
+  [0x1bca0, 0x1bca3],
+  [0x1d173, 0x1d17a],
+  [0xe0001, 0xe0001],
+  [0xe0020, 0xe007f],
+];
+
+bool _forbiddenLabel(String s) => s.runes.any((cp) => a2uiLabelForbidden.any((r) => cp >= r[0] && cp <= r[1]));
 
 class UiCheck {
   const UiCheck.ok()
@@ -43,6 +76,11 @@ int _len(String s) => s.runes.length;
 bool _keysOnly(Map m, Set<String> allowed) => m.keys.every(allowed.contains);
 
 bool _version(Object? v) => v == '1.0';
+
+final _valueRe = RegExp(r'^[a-z0-9_-]{1,32}$');
+bool _actionLabel(Object? v) => _str(v, min: 1, max: 40);
+bool _actionValue(Object? v) => v is String && _valueRe.hasMatch(v);
+bool _clickers(Map c) => !c.containsKey('allowedClickers') || const ['thread_viewers', 'requester'].contains(c['allowedClickers']);
 
 /// 스키마 단계. 통과하면 true.
 bool checkUiSchema(Object? ui) {
@@ -99,6 +137,19 @@ bool _component(Object? c) {
       if (c.containsKey('unit') && !_str(c['unit'], max: 20)) return false;
       if (c.containsKey('delta') && !_str(c['delta'], max: 40)) return false;
       return !c.containsKey('trend') || const ['up', 'down', 'flat'].contains(c['trend']);
+    case 'Button':
+      if (!_keysOnly(c, {'id', 'component', 'label', 'value', 'allowedClickers'})) return false;
+      return _actionLabel(c['label']) && _actionValue(c['value']) && _clickers(c);
+    case 'ChoicePicker':
+      if (!_keysOnly(c, {'id', 'component', 'label', 'options', 'allowedClickers'})) return false;
+      if (c.containsKey('label') && !_actionLabel(c['label'])) return false;
+      final opts = c['options'];
+      if (opts is! List || opts.length < 2 || opts.length > 8) return false;
+      for (final o in opts) {
+        if (o is! Map || !_keysOnly(o, {'label', 'value'})) return false;
+        if (!_actionLabel(o['label']) || !_actionValue(o['value'])) return false;
+      }
+      return _clickers(c);
     default:
       return false;
   }
@@ -152,6 +203,19 @@ UiCheck checkUiStructure(List ui) {
     if (((c['rows'] as List?) ?? const []).any((row) => (row as List).length != width)) {
       return UiCheck.fail('table_row_width', c['id'] as String);
     }
+  }
+
+  // v2 누르는 컴포넌트. 개수 → 라벨 글자 → 선택지 값 중복(shared 와 같은 순서).
+  final actions = components.where((c) => harkroomA2uiActionComponents.contains(c['component'])).toList();
+  if (actions.length > a2uiMaxActions) return const UiCheck.fail('too_many_actions');
+  List<Map> optionsOf(Map c) => ((c['options'] as List?) ?? const []).cast<Map>();
+  for (final c in actions) {
+    final labels = [if (c['label'] is String) c['label'] as String, for (final o in optionsOf(c)) o['label'] as String];
+    if (labels.any(_forbiddenLabel)) return UiCheck.fail('label_chars', c['id'] as String);
+  }
+  for (final c in actions) {
+    final values = [for (final o in optionsOf(c)) o['value']];
+    if (values.toSet().length != values.length) return UiCheck.fail('duplicate_option', c['id'] as String);
   }
   return const UiCheck.ok();
 }

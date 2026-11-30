@@ -55,7 +55,8 @@ void main() {
     testWidgets('case ${c['name']} — ${c['valid'] == true ? '그린다' : '점선 한 줄'}', (tester) async {
       await tester.pumpWidget(_host(A2uiView(ui: c['ui'])));
       expect(tester.takeException(), isNull);
-      if (c['valid'] == true) {
+      // v2 누르는 컴포넌트(actions=true)는 이 앱이 아직 그리지 않는다(R5 P5 전) — 모르는 컴포넌트 점선 상자다.
+      if (c['valid'] == true && c['actions'] != true) {
         expect(find.byKey(const Key('a2ui-rejected')), findsNothing);
         expect(find.byKey(const Key('a2ui-card')), findsOneWidget);
       } else {
@@ -203,7 +204,7 @@ void main() {
   /// 지금은 없다 — 생기면 `name: 라이브러리 까닭` 을 넣는다.
   const knownLibraryMismatches = <String, String>{};
 
-  for (final c in cases.where((c) => c['valid'] == true)) {
+  for (final c in cases.where((c) => c['valid'] == true && c['actions'] != true)) {
     final name = c['name'] as String;
     testWidgets('accept $name — 라이브러리 표면으로 그린다', (tester) async {
       final lib = feedA2uiLibrary(c['ui']);
@@ -220,6 +221,18 @@ void main() {
       expect(find.byType(A2uiSurface), findsOneWidget);
       // 뿌리 노드까지 실제로 그려졌다(빈 표면이 아니다).
       expect(find.descendant(of: find.byType(A2uiSurface), matching: find.byType(Text)), findsWidgets);
+    });
+  }
+
+  // 카탈로그 v2 버튼(R5): 검증기는 받지만 이 앱은 아직 그리지 않는다(P5 전) — 이름을 대는 점선 상자, 원문 없음.
+  for (final c in cases.where((c) => c['valid'] == true && c['actions'] == true)) {
+    testWidgets('v2 ${c['name']} — 검증은 지나고, 그리기는 점선 상자', (tester) async {
+      expect(checkUi(c['ui']).ok, isTrue);
+      await tester.pumpWidget(_host(A2uiView(ui: c['ui'])));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('a2ui-rejected')), findsOneWidget);
+      expect(find.textContaining('{'), findsNothing);
     });
   }
 

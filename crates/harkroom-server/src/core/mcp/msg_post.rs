@@ -128,7 +128,7 @@ fn ui_arg(args: &Value) -> Result<Option<Value>, String> {
         }
         Some(v) => v.clone(),
     };
-    a2ui_check::check_ui(&v).map_err(|r| ui_err(&r))?;
+    a2ui_check::check_ui_for(&v, a2ui_check::UiUse::AgentPost).map_err(|r| ui_err(&r))?;
     Ok(Some(v))
 }
 

@@ -13,7 +13,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-interface UiCase { name: string; valid: boolean; code?: string; ui: unknown }
+interface UiCase { name: string; valid: boolean; code?: string; actions?: boolean; ui: unknown }
 const table = JSON.parse(
   readFileSync(join(import.meta.dirname, '../../shared/a2ui/cases.json'), 'utf8'),
 ) as { cases: UiCase[] };
@@ -31,7 +31,15 @@ describe('A2uiPicture — cases.json', () => {
     expect(table.cases.some((c) => !c.valid)).toBe(true);
   });
 
-  it.each(table.cases.filter((c) => c.valid).map((c) => [c.name, c] as const))('valid: %s draws', (_n, c) => {
+  // 카탈로그 v2 버튼(R5, actions=true)은 계약은 지나지만 이 앱은 아직 그리지 않는다(P4 전) — 같은 거절 상자, 원문 없음.
+  it.each(table.cases.filter((c) => c.valid && c.actions).map((c) => [c.name, c] as const))('v2 %s: contract passes, drawn as the box', (_n, c) => {
+    const { container } = render(<A2uiPicture ui={c.ui as unknown[]} />);
+    expect(screen.getByTestId('a2ui-rejected')).toBeTruthy();
+    expect(container.querySelector('button')).toBeNull();
+    expect(container.textContent ?? '').not.toContain('{');
+  });
+
+  it.each(table.cases.filter((c) => c.valid && !c.actions).map((c) => [c.name, c] as const))('valid: %s draws', (_n, c) => {
     const { container } = render(<A2uiPicture ui={c.ui as unknown[]} />);
     expect(screen.queryByTestId('a2ui-rejected')).toBeNull();
     expect(screen.getByTestId('a2ui-picture')).toBeTruthy();
@@ -145,7 +153,7 @@ describe('A2uiPicture — layout rules', () => {
 
 // 판정이 둘이다(우리 계약 → @a2ui/web_core 처리기). 계약이 받는 견본은 라이브러리도 받아야 한다.
 describe('A2uiPicture — @a2ui library agrees with cases.json', () => {
-  it.each(table.cases.filter((c) => c.valid).map((c) => [c.name, c] as const))('library accepts: %s', (_n, c) => {
+  it.each(table.cases.filter((c) => c.valid && !c.actions).map((c) => [c.name, c] as const))('library accepts: %s', (_n, c) => {
     const r = loadIntoLibrary(c.ui as HarkroomUiPayload);
     expect(r.ok).toBe(true);
   });
