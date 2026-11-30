@@ -260,13 +260,11 @@ impl BeforeCommit for Stamp {
                     message: "you already pressed this".into(),
                 }));
             }
-            sqlx::query(
-                "update message set principal_account_id = $2::uuid, mandate_id = null where id = $1::uuid",
-            )
-            .bind(line_id)
-            .bind(&self.actor)
-            .execute(&mut **tx)
-            .await?;
+            sqlx::query(super::msg_post::UI_ACTION_STAMP_SQL)
+                .bind(line_id)
+                .bind(&self.actor)
+                .execute(&mut **tx)
+                .await?;
             sqlx::query(
                 "insert into inbox (account_id, message_id, reason) values ($1::uuid, $2::uuid, 'ui_action')",
             )
