@@ -599,4 +599,66 @@ mod tests {
             assert!(LEDGER_MANDATE_PRIVILEGES.contains(&(t, "SELECT")), "{t}");
         }
     }
+
+    /// 관문 재료(principal)는 서버만 쓴다 — 글에 적는 곳은 글 쓰기 한 모듈, 임대에 적는 곳은 임대 발급 문장 하나뿐이고,
+    /// 임대의 값은 원인 글 조회(서버 문장)에서 나온다. 요청 입력이 이 칸을 정하는 새 길이 생기면 여기서 빨개진다.
+    #[test]
+    fn principal_is_written_only_by_the_server() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).expect("read src").flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let col = concat!("principal_", "account_id");
+        let set = format!("{col} = $");
+        let mut files = Vec::new();
+        walk(&root.join("src"), &mut files);
+        let mut writers: Vec<String> = files
+            .iter()
+            .filter(|p| {
+                let src = std::fs::read_to_string(p).expect("read source");
+                src.lines().any(|l| {
+                    let l = l.to_ascii_lowercase();
+                    l.contains(&set) || (l.contains("insert into") && l.contains(col))
+                })
+            })
+            .map(|p| {
+                p.strip_prefix(root)
+                    .expect("under crate")
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        writers.sort();
+        assert_eq!(writers, ["src/core/msg_post.rs"]);
+
+        let golden: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("golden/sql_fragments.json")).expect("read golden"),
+        )
+        .expect("golden json");
+        let mut golden_writers: Vec<&str> = golden
+            .as_object()
+            .expect("golden object")
+            .iter()
+            .filter(|(_, v)| {
+                let sql = v.as_str().unwrap_or_default().to_ascii_lowercase();
+                let writes = sql.trim_start().starts_with("insert")
+                    || sql.trim_start().starts_with("update");
+                writes && sql.contains(col)
+            })
+            .map(|(k, _)| k.as_str())
+            .collect();
+        golden_writers.sort_unstable();
+        assert_eq!(golden_writers, ["turn_lease_insert"]);
+        // 임대의 principal 은 원인 글 조회가 정한다 — 그 문장이 principal 을 요청 인자가 아니라 글·계정에서 읽는다.
+        let cause = golden["turn_lease_cause"].as_str().expect("cause sql");
+        assert!(cause.contains("\"principalId\""));
+        assert!(cause.contains(col));
+    }
 }
