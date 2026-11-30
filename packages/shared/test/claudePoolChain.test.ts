@@ -110,4 +110,21 @@ describe('poolChainState', () => {
     const s = poolChainState(input([], { accountsByPool: new Map() }));
     expect(s).toMatchObject({ activeIndex: null, allExhausted: false });
   });
+
+  // 2026-11-30 실측 모양: 1번 풀은 계정 하나, 주간 59% · 그 모델의 주간 100%. 주간만 보면 1번을 「사용 가능」으로 고른다.
+  it('모델을 주면 그 모델의 주간 창으로도 판정한다 — 모델별 주간이 찬 풀은 건너뛴다', () => {
+    const fable = (pool: string, account: string, weekly: number, fablePct: number): ClaudeUsageEntry => ({
+      ...u(pool, account, { session: 16, weekly }),
+      modelWeekly: [{ label: 'Fable weekly', window: { usedPercent: fablePct, resetsAtMs: NOW + 75 * H } }],
+    });
+    const usage = [fable('personal', 'c', 59, 100), fable('work', 'a', 23, 6), fable('work', 'b', 23, 13)];
+    const o = { chain: ['personal', 'work'] };
+    const hit = poolChainState(input(usage, { ...o, model: 'claude-fable-5-2' }));
+    expect(hit.activeIndex).toBe(1);
+    expect(hit.entries[0]).toMatchObject({ status: 'exhausted', exhaustedBy: 'weekly', unblockAtMs: NOW + 75 * H });
+    expect(hit.entries[0]!.accounts[0]).toMatchObject({ weeklyPct: 100, hotBy: 'weekly' });
+    // 다른 모델·모델 없음(화면)은 주간만 본다.
+    expect(poolChainState(input(usage, { ...o, model: 'claude-opus-5-5' })).activeIndex).toBe(0);
+    expect(poolChainState(input(usage, o)).activeIndex).toBe(0);
+  });
 });

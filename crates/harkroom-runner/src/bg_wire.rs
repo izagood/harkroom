@@ -131,13 +131,15 @@ fn build_plan<L: AgentLink + Send + Sync + 'static>(
         return Err("하네스가 그 사이 바뀌었다".into());
     }
     // 턴 칸 답에 풀이 실려 왔으면(CR5) 그 풀의 계정으로만 돈다 — 풀지 못하면 이 회차는 실패다.
-    let claude_dir: Option<PathBuf> = match clients
-        .rest()
-        .slot_pool(crate::bg_executor::BG_SLOT_KEY)
-    {
-        Some(pool) => Some(maker.bg_account_dir_in_pool(crate::bg_executor::BG_SLOT_KEY, &pool)?),
-        None => maker.bg_account_dir(),
-    };
+    let claude_dir: Option<PathBuf> =
+        match clients.rest().slot_pool(crate::bg_executor::BG_SLOT_KEY) {
+            Some(pool) => Some(maker.bg_account_dir_in_pool(
+                crate::bg_executor::BG_SLOT_KEY,
+                &pool,
+                def.get("model").and_then(Value::as_str),
+            )?),
+            None => maker.bg_account_dir(),
+        };
     let turn_id = random_uuid();
     let mcp = mcp_plan(c, &turn_id, cwd)?;
     let files = TurnFiles::of(&mcp, &c.state_dir, &turn_id);

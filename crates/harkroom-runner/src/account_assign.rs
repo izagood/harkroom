@@ -18,10 +18,10 @@ use serde_json::Value;
 
 use shared::{
     AssignConfig, AssignThresholds, Attention, CLAUDE_POOLS_FILE, CLAUDE_USAGE_FILE,
-    DEFAULT_ASSIGN_THRESHOLDS, PoolChainInput, PoolChainStatus, UsageEntry, UsageWindow,
+    DEFAULT_ASSIGN_THRESHOLDS, PoolChainInput, PoolChainStatus, UsageEntry,
     claude_session_file_exists, headroom_per_hour, is_attention_active, is_usage_fresh,
-    parse_assign_config, parse_usage_accounts, pool_chain_state, read_account_blocked,
-    resolve_assign_thresholds,
+    model_window, parse_assign_config, parse_usage_accounts, pool_chain_state,
+    read_account_blocked, resolve_assign_thresholds,
 };
 
 /// 기준 % 넷(`pools.json` 의 풀별 `assign`)과 상수 둘.
@@ -107,24 +107,6 @@ fn fixed2(v: f64) -> String {
 /// JS `Math.round`(0 이상의 값에서는 같다).
 fn js_round(v: f64) -> f64 {
     (v + 0.5).floor()
-}
-
-/// 모델 이름에 들어 있는 낱말로 모델별 주간 창을 고른다(`Opus weekly` ↔ `claude-opus-4-…`).
-fn model_window(entry: &UsageEntry, model: Option<&str>) -> Option<UsageWindow> {
-    let m = model.filter(|m| !m.is_empty())?.to_lowercase();
-    let mut tightest: Option<UsageWindow> = None;
-    for mw in &entry.model_weekly {
-        let label = mw.label.to_lowercase();
-        // JS `split(/\s+/)[0]` — 앞이 공백이면 빈 낱말이다.
-        let word = label.split(char::is_whitespace).next().unwrap_or("");
-        if word.is_empty() || word == "weekly" || !m.contains(word) {
-            continue;
-        }
-        if tightest.is_none_or(|t| mw.window.used_percent > t.used_percent) {
-            tightest = Some(mw.window);
-        }
-    }
-    tightest
 }
 
 /// 계정을 고른다. **순수 함수다.** 같은 로그인(`signIn`)은 한도를 함께 쓰므로 한 칸으로 센다.
@@ -789,6 +771,7 @@ impl AccountAssigner {
             cfg: chain_cfg.as_ref(),
             now: t,
             blocked: &is_blocked,
+            model,
         });
 
         let usage_keyed: HashMap<String, &UsageEntry> = usage_all

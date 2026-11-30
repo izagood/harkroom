@@ -372,6 +372,7 @@ fn terminal_turn_follows_the_thread_pool_not_the_boot_pool() {
         Some(&hub),
         true,
         "thread-1",
+        None,
         no_fallback,
     )
     .unwrap();
@@ -388,6 +389,7 @@ fn terminal_turn_follows_the_thread_pool_not_the_boot_pool() {
         Some(&hub),
         true,
         "thread-1",
+        None,
         no_fallback,
     )
     .unwrap();
@@ -408,14 +410,15 @@ fn terminal_turn_does_not_open_when_the_thread_pool_cannot_be_used() {
     let no_fallback = || -> Lane { panic!("거절된 턴은 기본 축을 읽지 않는다") };
     let pool = || TerminalPool::Pool("ghost-pool".into());
     let cases = [
-        terminal_lane(pool(), Some(&hub), true, "t", no_fallback),
-        terminal_lane(pool(), Some(&hub), false, "t", no_fallback),
-        terminal_lane(pool(), None, true, "t", no_fallback),
+        terminal_lane(pool(), Some(&hub), true, "t", None, no_fallback),
+        terminal_lane(pool(), Some(&hub), false, "t", None, no_fallback),
+        terminal_lane(pool(), None, true, "t", None, no_fallback),
         terminal_lane(
             TerminalPool::Refused("lane_pending"),
             Some(&hub),
             true,
             "t",
+            None,
             no_fallback,
         ),
     ];

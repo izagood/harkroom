@@ -82,6 +82,29 @@ export interface PoolChainInput {
   now: number;
   /** 사람이 지나야 하는 관문에 막힌 계정(`claudeGates`). 막힌 계정은 새 스레드를 못 받는다. */
   blocked?: (pool: string, account: string) => boolean;
+  /**
+   * 이 턴이 돌 모델(스레드 지정 → 에이전트 정의). 있으면 그 모델의 주간 창(`Fable weekly` 등)이 주간보다 차 있을 때
+   * 그 창으로 판정한다 — 풀 안 계정 고르기(러너 `pick_account`)와 같은 기준. 없으면 주간만 본다(화면).
+   */
+  model?: string | null;
+}
+
+/**
+ * 모델 이름에 들어 있는 낱말로 모델별 주간 창을 고른다(`Fable weekly` ↔ `claude-fable-5-2`). 맞는 창이 여럿이면
+ * 가장 찬 것. 러너 `model_window` 와 같은 규칙이다.
+ */
+export function modelWeeklyWindow(
+  entry: ClaudeUsageEntry, model: string | null | undefined,
+): ProviderUsageWindow | null {
+  const m = model?.toLowerCase();
+  if (!m) return null;
+  let tightest: ProviderUsageWindow | null = null;
+  for (const mw of entry.modelWeekly) {
+    const word = mw.label.toLowerCase().split(/\s+/)[0] ?? '';
+    if (!word || word === 'weekly' || !m.includes(word)) continue;
+    if (!tightest || mw.window.usedPercent > tightest.usedPercent) tightest = mw.window;
+  }
+  return tightest;
 }
 
 /** 창이 기준에 닿았나. 이미 초기화 시각을 지난 창은 아직 다시 재지 않았어도 풀린 것으로 본다. */
@@ -92,11 +115,14 @@ function windowHot(w: ProviderUsageWindow | null, pct: number, now: number): boo
 
 export function poolChainAccount(
   account: string, entry: ClaudeUsageEntry | undefined,
-  t: ClaudeAssignThresholds, now: number, blocked: boolean,
+  t: ClaudeAssignThresholds, now: number, blocked: boolean, model?: string | null,
 ): PoolChainAccount {
   const fresh = entry && isUsageFresh(entry, now) && entry.weekly ? entry : null;
+  // 주간과 그 모델의 주간 중 더 찬 쪽.
+  const mw = fresh ? modelWeeklyWindow(fresh, model) : null;
+  const weekly = fresh?.weekly && mw && mw.usedPercent > fresh.weekly.usedPercent ? mw : fresh?.weekly ?? null;
   const sessionPct = fresh?.session?.usedPercent ?? null;
-  const weeklyPct = fresh?.weekly?.usedPercent ?? null;
+  const weeklyPct = weekly?.usedPercent ?? null;
   if (blocked) {
     return { account, known: Boolean(fresh), sessionPct, weeklyPct, hot: true, hotBy: 'blocked', unblockAtMs: null };
   }
@@ -104,10 +130,10 @@ export function poolChainAccount(
     return { account, known: false, sessionPct: null, weeklyPct: null, hot: false, hotBy: null, unblockAtMs: null };
   }
   const s = windowHot(fresh.session, t.newSessionPct, now);
-  const w = windowHot(fresh.weekly, t.newWeeklyPct, now);
+  const w = windowHot(weekly, t.newWeeklyPct, now);
   const resets = [
     ...(s ? [fresh.session!.resetsAtMs] : []),
-    ...(w ? [fresh.weekly!.resetsAtMs] : []),
+    ...(w ? [weekly!.resetsAtMs] : []),
   ];
   // 둘 다 걸렸으면 둘 다 풀려야 쓸 수 있다 — 늦은 쪽. 하나라도 모르면 모른다.
   const unblockAtMs = resets.length && resets.every((r) => r !== null) ? Math.max(...(resets as number[])) : null;
@@ -127,7 +153,7 @@ export function poolChainState(input: PoolChainInput): PoolChainState {
     if (!names) return { pool, status: 'missing', accounts: [], thresholds, unblockAtMs: null, exhaustedBy: null };
     const accounts = names.map((account) => poolChainAccount(
       account, usage.find((e) => e.pool === pool && e.account === account), thresholds, now,
-      input.blocked?.(pool, account) ?? false,
+      input.blocked?.(pool, account) ?? false, input.model,
     ));
     if (!accounts.length) return { pool, status: 'empty', accounts, thresholds, unblockAtMs: null, exhaustedBy: null };
     if (!accounts.every((a) => a.hot)) {

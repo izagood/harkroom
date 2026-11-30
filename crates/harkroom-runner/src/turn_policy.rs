@@ -13,14 +13,12 @@ use crate::mention_run::TurnError;
 use crate::mention_settle::TurnEnd;
 use crate::turn_failure::FailureMarks;
 
-/// 정본 `quotaFromText` — `You've hit your session|usage limit … resets <시각>`. 시각은 줄 끝·ESC 에서 멈춘다.
+/// 정본 `quotaFromText` — `You've hit your session|usage|<모델> limit … resets <시각>`. 시각은 줄 끝·ESC 에서 멈춘다.
+///
+/// 모델별 한도(`You've hit your Fable limit`)도 한도 소진이다 — 이것을 놓치면 그 턴은 「그 밖의 실패」로 닫혀 축의 다음
+/// 계정(다른 풀)으로 넘어가지 않고 같은 계정으로 되풀이 실패한다.
 pub fn quota_from_text(text: &str) -> Option<Option<String>> {
-    let squashed: String = text
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '\'' && *c != '’')
-        .collect::<String>()
-        .to_lowercase();
-    if !(squashed.contains("hityoursessionlimit") || squashed.contains("hityourusagelimit")) {
+    if !HIT_YOUR_LIMIT.is_match(text) {
         return None;
     }
     let lower = text.to_lowercase();
@@ -34,6 +32,12 @@ pub fn quota_from_text(text: &str) -> Option<Option<String>> {
     });
     Some(resets)
 }
+
+/// `hit your [낱말 0~3개] limit` — 낱말은 영숫자·`.`·`-`(`session`·`usage`·`weekly`·`Fable`·`Opus 4.5` …). 낱말 수를
+/// 좁게 두는 것은 `hit your … limit` 사이에 문장이 끼는 다른 글을 한도로 읽지 않으려는 것이다.
+static HIT_YOUR_LIMIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?i)hit\s*your\s*(?:[a-z0-9.\-]+\s+){0,3}limit").expect("quota pattern")
+});
 
 /// 정본 `isQuotaExhausted` — 하네스 기록의 API 오류 줄만 본다.
 pub fn quota_exhausted(marks: &FailureMarks) -> Option<Option<String>> {

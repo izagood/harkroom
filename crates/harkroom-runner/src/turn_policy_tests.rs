@@ -27,6 +27,27 @@ fn quota_text_with_reset_stops_at_line_end_or_esc() {
     assert_eq!(quota_from_text("hit a wall"), None);
 }
 
+/// 모델별 한도 문구도 한도 소진이다(2026-11-30 실측: Fable 을 다 쓴 계정에서 「그 밖의 실패」로 6번 되풀이).
+#[test]
+fn quota_text_names_a_model_limit() {
+    assert_eq!(
+        quota_from_text("You've hit your Fable limit · resets Dec 3 at 3pm (Asia/Seoul)"),
+        Some(Some("Dec 3 at 3pm (Asia/Seoul)".to_string()))
+    );
+    assert_eq!(
+        quota_from_text("You’ve hit your Opus 4.5 limit"),
+        Some(None)
+    );
+    assert_eq!(quota_from_text("You've hit your weekly limit"), Some(None));
+    assert_eq!(quota_from_text("You've hit your limit"), Some(None));
+    // 사이에 문장이 끼면 한도 문구가 아니다.
+    assert_eq!(
+        quota_from_text("you hit your head on the door and there is no speed limit"),
+        None
+    );
+    assert_eq!(quota_from_text("hit your stride"), None);
+}
+
 /// 정본 2026-09-16: 한도·자격증명은 하네스 기록의 API 오류 줄만 본다 — 화면 꼬리(사람 글이 에코됨)는 보지 않는다.
 #[test]
 fn quota_and_credential_ignore_tail() {
