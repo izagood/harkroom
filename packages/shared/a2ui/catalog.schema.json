@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
+  "title": "harkroom A2UI catalog v1 — message ui payload",
+  "description": "A message's `ui` field: an A2UI v1.0 message list (createSurface then updateComponents) that may only place components from the harkroom catalog. Data shape only — look and spacing belong to the client theme. Structural rules JSON Schema cannot say (unique ids, references, root, cycles, one surface) live in src/a2ui.ts and are pinned by cases.json.",
+  "x-harkroom-catalog": {
+    "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
+    "a2uiVersion": "1.0",
+    "components": ["Column", "Text", "Table", "Stat"]
+  },
+  "type": "array",
+  "minItems": 2,
+  "maxItems": 2,
+  "prefixItems": [
+    { "$ref": "#/$defs/createSurfaceMessage" },
+    { "$ref": "#/$defs/updateComponentsMessage" }
+  ],
+  "items": false,
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "shortText": { "type": "string", "maxLength": 200 },
+    "cell": {
+      "oneOf": [
+        { "type": "string", "maxLength": 500 },
+        { "type": "number" }
+      ]
+    },
+    "createSurfaceMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "createSurface"],
+      "properties": {
+        "version": { "const": "1.0" },
+        "createSurface": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["surfaceId", "catalogId"],
+          "properties": {
+            "surfaceId": { "$ref": "#/$defs/id" },
+            "catalogId": {
+              "const": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+            }
+          }
+        }
+      }
+    },
+    "updateComponentsMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "updateComponents"],
+      "properties": {
+        "version": { "const": "1.0" },
+        "updateComponents": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["surfaceId", "components"],
+          "properties": {
+            "surfaceId": { "$ref": "#/$defs/id" },
+            "components": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "items": { "$ref": "#/$defs/component" }
+            }
+          }
+        }
+      }
+    },
+    "component": {
+      "type": "object",
+      "required": ["id", "component"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "enum": ["Column", "Text", "Table", "Stat"] }
+      },
+      "allOf": [
+        { "if": { "properties": { "component": { "const": "Column" } } }, "then": { "$ref": "#/$defs/Column" } },
+        { "if": { "properties": { "component": { "const": "Text" } } }, "then": { "$ref": "#/$defs/Text" } },
+        { "if": { "properties": { "component": { "const": "Table" } } }, "then": { "$ref": "#/$defs/Table" } },
+        { "if": { "properties": { "component": { "const": "Stat" } } }, "then": { "$ref": "#/$defs/Stat" } }
+      ]
+    },
+    "Column": {
+      "description": "Vertical stack of child components, in order. Same property name as the A2UI basic catalog Column (`children`), literal id list only.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "children"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "Column" },
+        "children": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": { "$ref": "#/$defs/id" }
+        }
+      }
+    },
+    "Text": {
+      "description": "A run of plain text. `variant` is a semantic role (heading, body, caption); the client theme decides how it looks. Literal string only — no data binding in v1.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "text"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "Text" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "variant": { "enum": ["heading", "body", "caption"] }
+      }
+    },
+    "Table": {
+      "description": "Header row plus data rows. Every row has exactly as many cells as `columns` (checked in src/a2ui.ts).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "columns", "rows"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "Table" },
+        "caption": { "$ref": "#/$defs/shortText" },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": { "$ref": "#/$defs/shortText" }
+        },
+        "rows": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "array",
+            "maxItems": 12,
+            "items": { "$ref": "#/$defs/cell" }
+          }
+        }
+      }
+    },
+    "Stat": {
+      "description": "One headline number with its label. `value` is pre-formatted text (the agent owns units and rounding); `trend` is a semantic direction, not a colour.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "label", "value"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "Stat" },
+        "label": { "$ref": "#/$defs/shortText" },
+        "value": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "unit": { "type": "string", "maxLength": 20 },
+        "delta": { "type": "string", "maxLength": 40 },
+        "trend": { "enum": ["up", "down", "flat"] }
+      }
+    }
+  }
+}
