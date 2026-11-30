@@ -435,6 +435,9 @@ pub async fn sweep(pool: &PgPool, v2: bool) -> Result<(), sqlx::Error> {
     crate::core::delegation_recall::sweep_unjudged().await;
     // FX2a — 닫힘 훅을 놓친 하위 작업을 다시 맞춘다(60초에 한 번, 작업 그림자가 꺼져 있으면 아무것도 하지 않는다). 실패는 그 안에서 삼킨다.
     crate::core::work_shadow::resync_closed().await;
+    // FX2b — 판정을 놓친 턴 끝을 늦게 판정한다(60초에 한 번, 스위치 `HARKROOM_LATE_JUDGE` 가 꺼져 있으면 아무것도 하지 않는다).
+    // 맞춤 뒤에 돈다 — 방금 뒤늦게 닫힌 아래 작업의 윗 작업을 다음 훑기에서 줍는다. 실패는 그 안에서 삼킨다.
+    crate::core::turn_end_judge::late_sweep().await;
     if v2 {
         sweep_v2(pool).await?;
     }
