@@ -1,22 +1,44 @@
 //! 작업 원장의 위임장(G1) — **그림자만**. 머지 판정은 한 글자도 바꾸지 않는다.
 //!
 //! - 지금 머지 판정은 턴 임대에 실린 위임장(`turn_lease.mandate_id`)으로 줄을 찾는다. 원장은 같은 줄을
-//!   「이 턴의 작업 → 뿌리 작업(`work.root_id`) → 그 뿌리의 위임장(`work.mandate_id`)」으로도 찾을 수 있어야 한다.
-//!   여기서는 두 길을 나란히 돌려 일치/불일치 갈래만 `measure_event`([`super::measure::KIND_LEDGER_MANDATE`])에 남긴다.
-//! - **턴 ↔ 작업 연결은 아직 표에 없다.** 그래서 가장 좁은 근삿값을 쓴다: 임대의 스레드에서 이 에이전트가 맡은
-//!   열린 작업 가운데 가장 새것([`ROOT_MANDATE_SQL`]). 못 찾으면 `no_work` 갈래다.
+//!   「이 턴의 작업 → 그 작업이 속한 스레드의 위임장」으로도 찾을 수 있어야 한다.
+//!   여기서는 두 길을 나란히 돌려 갈래와 사실만 `measure_event`([`super::measure::KIND_LEDGER_MANDATE`])에 남긴다.
+//! - **스레드의 위임장은 조회 때 읽는다**([`THREAD_MANDATE_SQL`]) — 작업 행에 적어 두지 않는다(쓰는 길 0). 머리 글의
+//!   `mandate_id` 하나만 믿지 않고 위임장 쪽도 대조한다: 그 위임장의 머리가 이 스레드 머리이고 자동화 위임장이 아니어야 한다
+//!   (에이전트가 연 머리 글에는 다른 스레드의 위임장이 적힐 수 있다).
+//! - **턴 → 작업은 임대의 원인 글로 찾는다**([`super::turn_end_judge::WORK_SQL`], 찾은 길 `via`). `routed`·`source` 만 정밀한 길이다 —
+//!   `thread`(스레드의 가장 새 열린 작업, 근삿값)·못 찾음·원인 글 없음은 지금 길의 결과를 그대로 적는다([`precise`]).
+//! - 판정은 내리지 않고 **사실**을 남긴다: 찾은 길·작업 자신의 키·임대의 키·스레드 위임장 유무·턴을 깨운 사람(principal)과
+//!   「좁힘이면 줄을 찾나」「넓힘이면 줄을 찾나」 두 값([`would`]). 어느 쪽으로 켤지는 이 기록의 건수로 정한다.
 //! - 판정 밖에서 돈다 — [`merge_shadow`] 는 `tokio::spawn` 으로 다른 연결에서 읽기만 하고, 실패는 `error` 갈래 한 줄과
 //!   로그(오류 종류만)로 삼킨다. 부른 쪽의 응답·트랜잭션·지연에 닿지 않는다.
 //! - 기록에는 id(에이전트·채널·스레드)와 갈래만 싣는다 — 이름·저장소·글은 싣지 않는다.
 //! - 스위치 `HARKROOM_LEDGER_MANDATE`(`off`(기본) | `shadow` | `on`) — [`switch_from_env`].
-//!   **이 단계에서 `on` 은 `shadow` 와 똑같이 돈다** — 뿌리 위임장으로 실제 판정을 내리는 일은 다음 단계다.
+//!   **이 단계에서 `on` 은 `shadow` 와 똑같이 돈다** — 스레드 위임장으로 실제 판정을 내리는 일은 다음 단계다.
 use super::mandate_line_match::{self, MergeAction};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::OnceLock;
 
-/// 그림자가 쓰는 권한 — 작업 표 읽기. 줄 찾기는 [`mandate_line_match::MERGE_CHECKS_MANDATE_PRIVILEGES`] 를 따로 본다(`main.rs`).
-pub const LEDGER_MANDATE_PRIVILEGES: &[(&str, &str)] = &[("work", "SELECT")];
+/// 그림자가 쓰는 권한 — 전부 읽기다. 줄 찾기는 [`mandate_line_match::MERGE_CHECKS_MANDATE_PRIVILEGES`] 를 따로 본다(`main.rs`).
+/// 하나라도 없으면 `main.rs` 가 그림자를 켜지 않는다(머지 판정은 그대로 돈다).
+pub const LEDGER_MANDATE_PRIVILEGES: &[(&str, &str)] = &[
+    ("work", "SELECT"),
+    // 원인 글이 라우팅된 작업 찾기(`WORK_SQL` 의 `message.routed` 줄).
+    ("work_event", "SELECT"),
+    // 스레드 머리 글 → 위임장.
+    ("message.id", "SELECT"),
+    ("message.mandate_id", "SELECT"),
+    ("mandate.id", "SELECT"),
+    ("mandate.root_message_id", "SELECT"),
+    ("mandate.automation_id", "SELECT"),
+    // 턴을 깨운 사람과 그 에이전트의 소유자.
+    ("secret_turn_lease.id", "SELECT"),
+    ("secret_turn_lease.agent_id", "SELECT"),
+    ("secret_turn_lease.principal_account_id", "SELECT"),
+    ("agent_config.account_id", "SELECT"),
+    ("agent_config.owner_account_id", "SELECT"),
+];
 
 /// 스위치 환경 변수.
 pub const SWITCH_ENV: &str = "HARKROOM_LEDGER_MANDATE";
@@ -50,47 +72,72 @@ pub fn switch_from_env() -> Switch {
     parse_switch(std::env::var(SWITCH_ENV).ok().as_deref())
 }
 
-/// 이 턴의 작업(스레드 `$1` 에서 에이전트 `$2` 가 맡은 열린 작업 중 가장 새것)의 뿌리 작업에 이어진 위임장.
-/// 줄이 없으면 작업을 못 찾은 것, 줄이 있고 값이 null 이면 뿌리에 위임장이 없는 것이다.
-pub const ROOT_MANDATE_SQL: &str = "select r.mandate_id::text \
-       from work w join work r on r.id = w.root_id \
-      where w.thread_root_id = $1::uuid and w.assignee_account_id = $2::uuid and w.closed_at is null \
-      order by w.created_at desc, w.id desc limit 1";
+/// 스레드 `$1`(머리 글 id)의 위임장. 머리 글의 `mandate_id` 가 가리키는 위임장이 **그 머리에서 선 것**이고 자동화 위임장이
+/// 아닐 때만 돌려준다 — 머리 글 값 하나만 믿지 않는다. 줄이 없으면 그 스레드에는 물려줄 위임장이 없다.
+pub const THREAD_MANDATE_SQL: &str = "select m.id::text from message h join mandate m on m.id = h.mandate_id \
+      where h.id = $1::uuid and m.root_message_id = h.id and m.automation_id is null";
 
-/// 뿌리 작업으로 찾은 것.
+/// 작업 `$1` 자신에 적힌 위임장(하위 작업은 위임 글의 값, 뿌리는 빈 칸).
+pub const WORK_KEY_SQL: &str = "select mandate_id::text from work where id = $1::uuid";
+
+/// 임대 `$1` 의 턴을 깨운 사람과, 그 사람이 이 에이전트의 소유자인가. 모르면 둘 다 null.
+pub const PRINCIPAL_SQL: &str = "select l.principal_account_id::text, l.principal_account_id = c.owner_account_id \
+       from secret_turn_lease l left join agent_config c on c.account_id = l.agent_id \
+      where l.id = $1::uuid";
+
+/// 이 턴의 작업으로 닿은 스레드 위임장.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RootMandate {
     /// 이 턴의 작업 행을 찾지 못했다.
     NoWork,
-    /// 뿌리 작업에 위임장이 없다.
+    /// 그 스레드에 물려줄 위임장이 없다.
     NoMandate,
     Mandate(String),
 }
 
-/// [`ROOT_MANDATE_SQL`] 을 돈다. 읽기만 한다.
-pub async fn root_mandate(pool: &PgPool, thread: &str, agent: &str) -> sqlx::Result<RootMandate> {
-    let row: Option<(Option<String>,)> = sqlx::query_as(ROOT_MANDATE_SQL)
+/// [`THREAD_MANDATE_SQL`] 을 돈다. 읽기만 한다.
+pub async fn thread_mandate(pool: &PgPool, thread: &str) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(THREAD_MANDATE_SQL)
         .bind(thread)
-        .bind(agent)
         .fetch_optional(pool)
-        .await?;
-    Ok(match row {
-        None => RootMandate::NoWork,
-        Some((None,)) => RootMandate::NoMandate,
-        Some((Some(m),)) => RootMandate::Mandate(m),
-    })
+        .await
 }
 
-/// 두 길의 결과 → 갈래. `current` 는 임대의 위임장으로 줄을 찾았나, `ledger` 는 뿌리 작업의 위임장으로 찾았나
-/// (`None` = 뿌리 위임장이 없어 찾을 것이 없었다).
+/// 턴의 작업을 찾은 길이 정밀한가 — 원인 글이 라우팅된 작업(`routed`)·원인 글이 낳은 작업(`source`)만.
+/// `thread` 는 지금 근삿값과 같은 줄이라 치지 않는다.
+pub fn precise(via: &str) -> bool {
+    matches!(via, "routed" | "source")
+}
+
+/// 「좁힘이면 줄을 찾나」「넓힘이면 줄을 찾나」 — 판정이 아니라 견줄 값이다.
+///
+/// - 임대에 위임장이 있으면 두 값 모두 지금 길(`current`)이다(자동화 위임장은 임대에만 있다).
+/// - 작업을 정밀하게 못 찾았으면(`precise == false`) 두 값 모두 지금 길이다.
+/// - 임대에 위임장이 없을 때만 스레드 위임장으로 채운다: 넓힘은 그대로(`ledger`), 좁힘은 작업 자신에 키가 있을 때만(`work_key`).
+pub fn would(
+    precise: bool,
+    lease_key: bool,
+    work_key: bool,
+    current: bool,
+    ledger: Option<bool>,
+) -> (bool, bool) {
+    if lease_key || !precise {
+        return (current, current);
+    }
+    let ledger = ledger.unwrap_or(false);
+    (work_key && ledger, ledger)
+}
+
+/// 두 길의 결과 → 갈래. `current` 는 임대의 위임장으로 줄을 찾았나, `ledger` 는 스레드 위임장으로 찾았나
+/// (`None` = 스레드 위임장이 없어 찾을 것이 없었다).
 ///
 /// | 갈래 | 뜻 | 일치 |
 /// |---|---|---|
 /// | `no_work` | 턴의 작업 행이 없다(대조 못 함) | — |
-/// | `both_none` | 임대에도 뿌리에도 위임장이 없다 | 일치 |
+/// | `both_none` | 임대에도 스레드에도 위임장이 없다 | 일치 |
 /// | `same_mandate` | 두 길이 같은 위임장에 닿았다 | 일치 |
 /// | `match_line` · `match_no_line` | 위임장은 다르지만 줄 찾기 결과가 같다 | 일치 |
-/// | `ledger_only` | 뿌리 길만 줄을 찾았다(원장이 더 넓다) | 불일치 |
+/// | `ledger_only` | 스레드 위임장 길만 줄을 찾았다(원장이 더 넓다) | 불일치 |
 /// | `current_only` | 지금 길만 줄을 찾았다(원장이 더 좁다) | 불일치 |
 pub fn branch(
     root: &RootMandate,
@@ -111,9 +158,44 @@ pub fn branch(
     }
 }
 
-/// 기록 한 줄의 `detail` — 갈래·일치 여부·지금 판정이 허락이었나. 이름·저장소·글은 없다.
-pub fn detail(branch: &str, agree: Option<bool>, allowed: bool) -> Value {
-    json!({ "branch": branch, "agree": agree, "allowed": allowed })
+/// 대조 한 건에서 읽은 사실. id 는 사람(principal) 하나뿐이고 이름·저장소·글은 없다.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// 작업을 찾은 길 — `routed`·`source`·`thread`, 못 찾았으면 `none`, 임대에 원인 글이 없으면 `no_cause`, 스레드가 없으면 `no_thread`.
+    pub via: &'static str,
+    /// 찾은 작업이 뿌리인가(못 찾았으면 없음).
+    pub work_root: Option<bool>,
+    /// 작업 자신에 위임장이 적혀 있나.
+    pub work_key: bool,
+    /// 임대에 위임장이 있나.
+    pub lease_key: bool,
+    /// 스레드에 물려줄 위임장이 있나.
+    pub thread_mandate: bool,
+    /// 턴을 깨운 사람(모르면 없음)과 그 사람이 에이전트 소유자인가.
+    pub principal: Option<String>,
+    pub principal_owner: Option<bool>,
+    /// [`would`] 의 두 값.
+    pub narrow: bool,
+    pub wide: bool,
+}
+
+/// 기록 한 줄의 `detail` — 갈래·일치 여부·지금 판정이 허락이었나 + [`Seen`] + 읽는 데 든 시간(ms).
+pub fn detail(branch: &str, agree: Option<bool>, allowed: bool, seen: &Seen, ms: u64) -> Value {
+    json!({
+        "branch": branch,
+        "agree": agree,
+        "allowed": allowed,
+        "via": seen.via,
+        "workRoot": seen.work_root,
+        "workKey": seen.work_key,
+        "leaseKey": seen.lease_key,
+        "threadMandate": seen.thread_mandate,
+        "principal": seen.principal,
+        "principalOwner": seen.principal_owner,
+        "narrow": seen.narrow,
+        "wide": seen.wide,
+        "ms": ms,
+    })
 }
 
 /// 머지 판정 하나의 그림자 대조에 드는 사실(소유 값 — 요청 밖으로 들고 나간다).
@@ -122,6 +204,10 @@ pub struct MergeFacts {
     pub agent: String,
     pub channel: Option<String>,
     pub thread: Option<String>,
+    /// 임대 id — 턴을 깨운 사람을 읽는 데 쓴다.
+    pub lease: String,
+    /// 임대의 원인 글. 없으면 작업을 찾지 않는다.
+    pub cause: Option<String>,
     pub lease_mandate: Option<String>,
     /// 지금 판정이 허락이었나.
     pub allowed: bool,
@@ -133,15 +219,23 @@ pub struct MergeFacts {
     pub gh_user: Option<String>,
 }
 
-async fn compare(pool: &PgPool, f: &MergeFacts) -> sqlx::Result<(&'static str, Option<bool>)> {
-    let Some(thread) = f.thread.as_deref() else {
-        return Ok(("no_work", None));
+/// [`compare`] 가 돌려주는 것 — 갈래, 일치 여부, 읽은 사실.
+pub type Compared = (&'static str, Option<bool>, Seen);
+
+/// 대조 한 건 — 갈래·일치 여부·읽은 사실. 읽기만 한다(기록은 [`merge_shadow_with`]).
+pub async fn compare(pool: &PgPool, f: &MergeFacts) -> sqlx::Result<Compared> {
+    let principal: Option<(Option<String>, Option<bool>)> = sqlx::query_as(PRINCIPAL_SQL)
+        .bind(&f.lease)
+        .fetch_optional(pool)
+        .await?;
+    let (principal, principal_owner) = principal.unwrap_or((None, None));
+    let mut seen = Seen {
+        via: "no_thread",
+        lease_key: f.lease_mandate.is_some(),
+        principal,
+        principal_owner,
+        ..Seen::default()
     };
-    let root = root_mandate(pool, thread, &f.agent).await?;
-    let early = branch(&root, f.lease_mandate.as_deref(), false, None);
-    if matches!(early.0, "no_work" | "both_none" | "same_mandate") {
-        return Ok(early);
-    }
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
@@ -163,7 +257,44 @@ async fn compare(pool: &PgPool, f: &MergeFacts) -> sqlx::Result<(&'static str, O
             )
             .await?
             .is_some());
+    (seen.narrow, seen.wide) = (current, current);
+    let Some(thread) = f.thread.as_deref() else {
+        return Ok(("no_work", None, seen));
+    };
+    // 원인 글이 없으면 빈 값을 조회에 넣지 않는다 — 못 찾은 것으로 넘긴다.
+    let Some(cause) = f.cause.as_deref() else {
+        seen.via = "no_cause";
+        return Ok(("no_work", None, seen));
+    };
+    let found: Option<(String, bool, String)> = sqlx::query_as(super::turn_end_judge::WORK_SQL)
+        .bind(thread)
+        .bind(&f.agent)
+        .bind(cause)
+        .fetch_optional(pool)
+        .await?;
+    let Some((work, work_root, via)) = found else {
+        seen.via = "none";
+        return Ok(("no_work", None, seen));
+    };
+    seen.via = match via.as_str() {
+        "routed" => "routed",
+        "source" => "source",
+        _ => "thread",
+    };
+    seen.work_root = Some(work_root);
+    let key: Option<Option<String>> = sqlx::query_scalar(WORK_KEY_SQL)
+        .bind(&work)
+        .fetch_optional(pool)
+        .await?;
+    seen.work_key = key.flatten().is_some();
+    let root = match thread_mandate(pool, thread).await? {
+        Some(m) => RootMandate::Mandate(m),
+        None => RootMandate::NoMandate,
+    };
+    seen.thread_mandate = matches!(root, RootMandate::Mandate(_));
     let ledger = match &root {
+        // 같은 위임장이면 다시 찾지 않는다 — 지금 길의 결과가 곧 원장 길의 결과다.
+        RootMandate::Mandate(m) if f.lease_mandate.as_deref() == Some(m.as_str()) => Some(current),
         RootMandate::Mandate(m) => Some(
             mandate_line_match::find_line(pool, Some(m), &f.agent, &action, now_ms)
                 .await?
@@ -171,28 +302,46 @@ async fn compare(pool: &PgPool, f: &MergeFacts) -> sqlx::Result<(&'static str, O
         ),
         _ => None,
     };
-    Ok(branch(&root, f.lease_mandate.as_deref(), current, ledger))
+    (seen.narrow, seen.wide) = would(
+        precise(seen.via),
+        seen.lease_key,
+        seen.work_key,
+        current,
+        ledger,
+    );
+    let (b, agree) = branch(&root, f.lease_mandate.as_deref(), current, ledger);
+    Ok((b, agree, seen))
 }
 
 /// [`merge_shadow`] 의 몸통 — 대조하고 한 줄을 남긴다. 실패는 `error` 갈래와 로그(오류 종류만)다.
 pub async fn merge_shadow_with(pool: &PgPool, f: MergeFacts) {
-    let (b, agree) = match compare(pool, &f).await {
+    let started = std::time::Instant::now();
+    let (b, agree, seen) = match compare(pool, &f).await {
         Ok(v) => v,
         Err(e) => {
             eprintln!(
                 "ledger mandate: shadow skipped ({})",
                 e.as_database_error().map_or("io", |_| "db")
             );
-            ("error", None)
+            (
+                "error",
+                None,
+                Seen {
+                    via: "error",
+                    lease_key: f.lease_mandate.is_some(),
+                    ..Seen::default()
+                },
+            )
         }
     };
+    let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     super::measure::record(super::measure::Event {
         kind: super::measure::KIND_LEDGER_MANDATE,
         account_id: Some(f.agent),
         channel_id: f.channel,
         thread_root_id: f.thread,
         value: agree.map(i64::from),
-        detail: Some(detail(b, agree, f.allowed)),
+        detail: Some(detail(b, agree, f.allowed, &seen, ms)),
         ..super::measure::Event::default()
     });
 }
@@ -243,12 +392,12 @@ mod tests {
             branch(&m("B"), Some("A"), false, Some(false)),
             ("match_no_line", Some(true))
         );
-        // 임대엔 위임장이 없는데 뿌리 작업엔 있고 줄도 맞는다 — 원장이 더 넓다.
+        // 임대엔 위임장이 없는데 스레드엔 있고 줄도 맞는다 — 원장이 더 넓다.
         assert_eq!(
             branch(&m("B"), None, false, Some(true)),
             ("ledger_only", Some(false))
         );
-        // 뿌리에 위임장이 없는데 지금 길은 줄을 찾았다 — 원장이 더 좁다.
+        // 스레드에 위임장이 없는데 지금 길은 줄을 찾았다 — 원장이 더 좁다.
         assert_eq!(
             branch(&RootMandate::NoMandate, Some("A"), true, None),
             ("current_only", Some(false))
@@ -260,13 +409,54 @@ mod tests {
     }
 
     #[test]
-    fn detail_carries_only_branch_and_flags() {
-        let d = detail("ledger_only", Some(false), true);
+    fn detail_carries_branch_flags_and_facts() {
+        let seen = Seen {
+            via: "source",
+            work_root: Some(false),
+            work_key: true,
+            lease_key: false,
+            thread_mandate: true,
+            principal: Some("p".into()),
+            principal_owner: Some(false),
+            narrow: true,
+            wide: true,
+        };
         assert_eq!(
-            d,
-            json!({ "branch": "ledger_only", "agree": false, "allowed": true })
+            detail("ledger_only", Some(false), true, &seen, 3),
+            json!({
+                "branch": "ledger_only", "agree": false, "allowed": true,
+                "via": "source", "workRoot": false, "workKey": true, "leaseKey": false,
+                "threadMandate": true, "principal": "p", "principalOwner": false,
+                "narrow": true, "wide": true, "ms": 3,
+            })
         );
-        assert_eq!(detail("no_work", None, false)["agree"], Value::Null);
+        let none = detail("no_work", None, false, &Seen::default(), 0);
+        assert_eq!(none["agree"], Value::Null);
+        assert_eq!(none["principal"], Value::Null);
+        assert_eq!(none["workRoot"], Value::Null);
+    }
+
+    #[test]
+    fn only_routed_and_source_are_precise() {
+        assert!(precise("routed"));
+        assert!(precise("source"));
+        for v in ["thread", "none", "no_cause", "no_thread", "error", ""] {
+            assert!(!precise(v), "{v}");
+        }
+    }
+
+    #[test]
+    fn would_fills_only_when_the_lease_has_no_mandate() {
+        // 임대에 위임장이 있으면 스레드 위임장이 무엇이든 지금 길이다(자동화 위임장 포함).
+        assert_eq!(would(true, true, true, false, Some(true)), (false, false));
+        assert_eq!(would(true, true, false, true, Some(false)), (true, true));
+        // 근삿값으로 찾았으면 지금 길이다.
+        assert_eq!(would(false, false, true, false, Some(true)), (false, false));
+        // 임대에 없고 정밀하게 찾았다 — 넓힘은 스레드 위임장 그대로, 좁힘은 작업 자신에 키가 있을 때만.
+        assert_eq!(would(true, false, false, false, Some(true)), (false, true));
+        assert_eq!(would(true, false, true, false, Some(true)), (true, true));
+        assert_eq!(would(true, false, true, false, Some(false)), (false, false));
+        assert_eq!(would(true, false, true, false, None), (false, false));
     }
 
     #[test]
@@ -276,9 +466,30 @@ mod tests {
     }
 
     #[test]
-    fn root_sql_reads_work_only() {
-        assert!(ROOT_MANDATE_SQL.contains("from work w join work r on r.id = w.root_id"));
-        assert!(ROOT_MANDATE_SQL.contains("w.closed_at is null"));
-        assert!(LEDGER_MANDATE_PRIVILEGES.contains(&("work", "SELECT")));
+    fn lookups_read_only_and_check_the_mandate_side() {
+        // 머리 글 값 하나만 믿지 않는다 — 위임장의 머리가 그 스레드 머리이고 자동화 위임장이 아니어야 한다.
+        assert!(THREAD_MANDATE_SQL.contains("m.root_message_id = h.id"));
+        assert!(THREAD_MANDATE_SQL.contains("m.automation_id is null"));
+        assert!(THREAD_MANDATE_SQL.contains("where h.id = $1::uuid"));
+        for sql in [THREAD_MANDATE_SQL, WORK_KEY_SQL, PRINCIPAL_SQL] {
+            let l = sql.to_ascii_lowercase();
+            assert!(l.starts_with("select "), "{sql}");
+            for w in ["insert ", "update ", "delete ", "for update"] {
+                assert!(!l.contains(w), "{sql}");
+            }
+        }
+        assert!(
+            LEDGER_MANDATE_PRIVILEGES
+                .iter()
+                .all(|(_, p)| *p == "SELECT")
+        );
+        for t in [
+            "work",
+            "work_event",
+            "message.mandate_id",
+            "mandate.root_message_id",
+        ] {
+            assert!(LEDGER_MANDATE_PRIVILEGES.contains(&(t, "SELECT")), "{t}");
+        }
     }
 }

@@ -26,6 +26,7 @@ pub const KIND_TURN_TOKENS: &str = "turn.tokens";
 pub const KIND_OBLIGATION_CREATED: &str = "obligation.created";
 
 /// 머지 판정 한 건의 원장 위임장 대조(G1, 그림자) — `detail.branch`(`ledger_mandate::branch` 의 갈래)·`detail.agree`,
+/// 찾은 길 `detail.via` 와 사실 칸(`ledger_mandate::Seen`)·`detail.narrow`·`detail.wide`,
 /// `value` 는 일치 1·불일치 0(대조 못 했으면 없음). `ledger_mandate::merge_shadow`.
 pub const KIND_LEDGER_MANDATE: &str = "ledger.mandate";
 
