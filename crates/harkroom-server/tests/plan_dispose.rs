@@ -1,0 +1,327 @@
+//! 단계 처분 판정의 그림자 훑기(`loops::plan_dispose`)가 실제 스키마에서 근거(단계가 적힌 열린 위임·담당의 턴 임대·단계에 단
+//! 카드·PR 감시·멈춤 카드·뿌리 작업)를 읽고, 아무것도 쓰지 않는지 본다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
+use harkroom_server::loops::plan_dispose::{
+    DisposeState, KIND_PLAN_DISPOSE, PLAN_DISPOSE_PRIVILEGES, PLAN_DISPOSE_ROOT_PRIVILEGES, sweep,
+};
+use harkroom_server::loops::plan_progress::PLAN_PROGRESS_PRIVILEGES;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+async fn one(admin: &PgPool, sql: &'static str, binds: &[&str]) -> String {
+    let mut q = sqlx::query_scalar(sql);
+    for b in binds {
+        q = q.bind(*b);
+    }
+    q.fetch_one(admin).await.unwrap()
+}
+
+async fn run(admin: &PgPool, sql: &'static str, binds: &[&str]) {
+    let mut q = sqlx::query(sql);
+    for b in binds {
+        q = q.bind(*b);
+    }
+    q.execute(admin).await.unwrap();
+}
+
+/// 그 계획의 줄 — 새 기록으로 한 번 훑는다(같은 요약을 두 번 남기지 않는 규칙에 가리지 않게). 미처분이 없으면 `None`.
+async fn seen(pool: &PgPool, root: &str, roots: bool) -> Option<(i64, Value)> {
+    let events = sweep(pool, &mut DisposeState::new(roots)).await.unwrap();
+    events
+        .into_iter()
+        .find(|e| e.thread_root_id.as_deref() == Some(root))
+        .map(|e| {
+            assert_eq!(e.kind, KIND_PLAN_DISPOSE);
+            (e.value.unwrap(), e.detail.unwrap())
+        })
+}
+
+/// 미처분 단계 → 꼴.
+fn shapes(detail: &Value) -> Vec<(String, String)> {
+    detail["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["id"].as_str().unwrap().to_owned(),
+                s["shape"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
+    v.iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
+}
+
+#[tokio::test]
+async fn dispose_reads_each_ground_and_writes_nothing() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let needed = [
+        PLAN_PROGRESS_PRIVILEGES,
+        PLAN_DISPOSE_PRIVILEGES,
+        PLAN_DISPOSE_ROOT_PRIVILEGES,
+    ]
+    .concat();
+    let missing = harkroom_server::write::missing_in(&admin, &needed, &[])
+        .await
+        .unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+
+    let account = "insert into account(handle, display_name, kind, login_id) \
+         values ($1, $1, $2, case when $2 = 'human' then $1 end) returning id::text";
+    let lead = one(&admin, account, &["pd_lead", "agent"]).await;
+    let agent = one(&admin, account, &["pd_agent", "agent"]).await;
+    let other = one(&admin, account, &["pd_other", "agent"]).await;
+    let human = one(&admin, account, &["pd_human", "human"]).await;
+    let ch = one(
+        &admin,
+        "insert into channel(name, kind) values ('pd-rs', 'standard') returning id::text",
+        &[],
+    )
+    .await;
+    let post = "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'x', 'user') returning id::text";
+    let root = one(&admin, post, &[&ch, &lead]).await;
+    let reply = "insert into message(channel_id, author_id, body, kind, thread_root_id, meta) \
+         values ($1::uuid, $2::uuid, 'x', 'user', $3::uuid, $4::jsonb) returning id::text";
+    let card = one(
+        &admin,
+        reply,
+        &[&ch, &lead, &root, r#"{"ask": {"question": "q"}}"#],
+    )
+    .await;
+    // s1 진행(에이전트) · s2 시작 가능(에이전트) · s3 사람 담당 + 카드 · s4 진행 + PR · s5 앞 단계 기다림 · s6 보류 · s7 끝.
+    let doc = json!({"goal": "", "managerId": lead, "managerBy": lead, "groups": [], "steps": [
+        {"id": "s1", "title": "a", "state": "active", "assigneeId": agent, "links": [], "dependsOn": []},
+        {"id": "s2", "title": "b", "state": "pending", "assigneeId": agent, "links": [], "dependsOn": []},
+        {"id": "s3", "title": "c", "state": "pending", "assigneeId": human, "dependsOn": [],
+         "links": [{"kind": "card", "messageId": card}]},
+        {"id": "s4", "title": "d", "state": "active", "assigneeId": lead, "dependsOn": [],
+         "links": [{"kind": "pr", "repo": "O/pd-rs", "number": 7}]},
+        {"id": "s5", "title": "e", "state": "pending", "assigneeId": agent, "links": [], "dependsOn": ["s1"]},
+        {"id": "s6", "title": "f", "state": "blocked", "assigneeId": agent, "links": [], "dependsOn": [],
+         "blockedReason": "값 기다림"},
+        {"id": "s7", "title": "g", "state": "done", "assigneeId": agent, "links": [], "dependsOn": []}
+    ]})
+    .to_string();
+    run(
+        &admin,
+        "insert into thread_plan(root_id, channel_id, doc) values ($1::uuid, $2::uuid, $3::jsonb)",
+        &[&root, &ch, &doc],
+    )
+    .await;
+    let stamp = "select rev::text || ' ' || updated_at::text || ' ' || coalesce(stall::text, '') from thread_plan where root_id = $1::uuid";
+    let before = one(&admin, stamp, &[&root]).await;
+
+    // 근거가 하나도 없을 때 — 카드가 열린 s3 와 앞 단계를 기다리는 s5 는 기다림, s6 은 시각 없는 보류.
+    let (n, d) = seen(&admin, &root, true).await.unwrap();
+    assert_eq!(n, 3, "{d}");
+    assert_eq!(
+        shapes(&d),
+        pairs(&[("s1", "idle"), ("s2", "startable"), ("s4", "idle")])
+    );
+    assert_eq!(
+        (&d["moving"], &d["waiting"], &d["held"], &d["heldUntimed"]),
+        (&json!(0), &json!(2), &json!(1), &json!(1))
+    );
+    assert_eq!(d["recall"], "would");
+    // 관리자의 뿌리 작업이 없으면 모름. 읽을 권한이 없다고 한 훑기도 모름으로 남긴다.
+    assert_eq!(d["rootClosed"], Value::Null);
+    assert!(d["sweepMs"].as_i64().unwrap() >= 0);
+
+    // 단계가 적힌 열린 위임 — 누구에게 갔든 그 단계만 움직임이다. 단계가 안 적힌 위임은 근거가 아니다.
+    let call = one(&admin, reply, &[&ch, &lead, &root, "{}"]).await;
+    let delegation = one(
+        &admin,
+        "insert into team_delegation(message_id, lead_account_id, channel_id, thread_root_id, deadline_at, plan_step_id) \
+         values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, now() + interval '1 hour', null) returning id::text",
+        &[&call, &lead, &ch, &root],
+    )
+    .await;
+    run(
+        &admin,
+        "insert into team_delegation_item(delegation_id, delegate_account_id) values ($1::uuid, $2::uuid)",
+        &[&delegation, &agent],
+    )
+    .await;
+    assert_eq!(seen(&admin, &root, true).await.unwrap().0, 3);
+    run(
+        &admin,
+        "update team_delegation set plan_step_id = 's2' where id = $1::uuid",
+        &[&delegation],
+    )
+    .await;
+    run(
+        &admin,
+        "update team_delegation_item set delegate_account_id = $2::uuid where delegation_id = $1::uuid",
+        &[&delegation, &other],
+    )
+    .await;
+    let (_, d) = seen(&admin, &root, true).await.unwrap();
+    assert_eq!(shapes(&d), pairs(&[("s1", "idle"), ("s4", "idle")]));
+    assert_eq!(d["moving"], 1);
+    // 닫히면 근거가 사라진다.
+    run(
+        &admin,
+        "update team_delegation_item set outcome = 'done', closed_at = now() where delegation_id = $1::uuid",
+        &[&delegation],
+    )
+    .await;
+    assert_eq!(seen(&admin, &root, true).await.unwrap().0, 3);
+
+    // 담당의 살아 있는 턴 임대 — 그 담당의 단계가 움직임이다(s1·s2). 관리자의 턴은 근거가 아니다(s4).
+    let operator = one(
+        &admin,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, 'pd', 'pd-token-hash') returning id::text",
+        &[&human],
+    )
+    .await;
+    let lease = "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, expires_at) \
+         values ($6, $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, now() + interval '5 minutes') returning id::text";
+    let mine = one(
+        &admin,
+        lease,
+        &[&agent, &operator, &call, &ch, &root, "pd-lease-a"],
+    )
+    .await;
+    one(
+        &admin,
+        lease,
+        &[&lead, &operator, &call, &ch, &root, "pd-lease-l"],
+    )
+    .await;
+    let (_, d) = seen(&admin, &root, true).await.unwrap();
+    assert_eq!(shapes(&d), pairs(&[("s4", "idle")]));
+    run(
+        &admin,
+        "update secret_turn_lease set ended_at = now() where id = $1::uuid",
+        &[&mine],
+    )
+    .await;
+    assert_eq!(seen(&admin, &root, true).await.unwrap().0, 3);
+
+    // 단계에 단 PR — 이 스레드에 그 PR 의 감시가 열려 있을 때만 기다림이다(저장소 대소문자 무시).
+    let watch = one(
+        &admin,
+        "insert into pr_watch(repo, number, head, until, expires_at) \
+         values ('o/pd-rs', 7, repeat('a', 40), 'merged', now() + interval '1 hour') returning id::text",
+        &[],
+    )
+    .await;
+    run(
+        &admin,
+        "insert into pr_watch_subscriber(watch_id, account_id, channel_id, thread_root_id) \
+         values ($1::uuid, $2::uuid, $3::uuid, $4::uuid)",
+        &[&watch, &other, &ch, &root],
+    )
+    .await;
+    let (_, d) = seen(&admin, &root, true).await.unwrap();
+    assert_eq!(shapes(&d), pairs(&[("s1", "idle"), ("s2", "startable")]));
+    run(
+        &admin,
+        "update pr_watch set state = 'done', ended_at = now() where id = $1::uuid",
+        &[&watch],
+    )
+    .await;
+    assert_eq!(seen(&admin, &root, true).await.unwrap().0, 3);
+
+    // 카드가 답으로 닫히면 사람 담당 단계는 미처분이다(카드를 다시 세우거나 보류해야 한다).
+    run(
+        &admin,
+        "update message set meta = '{\"ask\": {\"question\": \"q\", \"answeredWith\": \"yes\"}}'::jsonb where id = $1::uuid",
+        &[&card],
+    )
+    .await;
+    let (n, d) = seen(&admin, &root, true).await.unwrap();
+    assert_eq!(n, 4);
+    assert!(shapes(&d).contains(&("s3".to_owned(), "human_no_card".to_owned())));
+
+    // 열린 멈춤 카드가 있으면 부르지 않는다 — 닫히면 다시 「불렀을 것」.
+    let stall = one(
+        &admin,
+        reply,
+        &[
+            &ch,
+            &lead,
+            &root,
+            r#"{"ask": {"question": "q"}, "loopStall": {"workId": "w"}}"#,
+        ],
+    )
+    .await;
+    assert_eq!(
+        seen(&admin, &root, true).await.unwrap().1["recall"],
+        "stall_card"
+    );
+    run(
+        &admin,
+        "update message set meta = jsonb_set(meta, '{ask,closedAt}', to_jsonb(now()::text)) where id = $1::uuid",
+        &[&stall],
+    )
+    .await;
+    assert_eq!(
+        seen(&admin, &root, true).await.unwrap().1["recall"],
+        "would"
+    );
+
+    // 관리자의 뿌리 작업 — 열려 있으면 false, 다 닫혔으면 true. 권한이 없다고 한 훑기는 읽지 않는다.
+    let work = one(
+        &admin,
+        "with n as (select gen_random_uuid() as id) \
+         insert into work(id, channel_id, thread_root_id, root_id, assignee_account_id) \
+         select n.id, $1::uuid, $2::uuid, n.id, $3::uuid from n returning id::text",
+        &[&ch, &root, &lead],
+    )
+    .await;
+    assert_eq!(
+        seen(&admin, &root, true).await.unwrap().1["rootClosed"],
+        false
+    );
+    run(
+        &admin,
+        "update work set state = 'done', closed_at = now() where id = $1::uuid",
+        &[&work],
+    )
+    .await;
+    assert_eq!(
+        seen(&admin, &root, true).await.unwrap().1["rootClosed"],
+        true
+    );
+    assert_eq!(
+        seen(&admin, &root, false).await.unwrap().1["rootClosed"],
+        Value::Null
+    );
+
+    // 여기까지의 훑기는 계획을 쓰지 않았다(판 번호·고친 시각·시계 칸 그대로).
+    assert_eq!(one(&admin, stamp, &[&root]).await, before);
+
+    // 관리자가 사람이면 부르지 않고 수만 센다.
+    run(
+        &admin,
+        "update thread_plan set doc = jsonb_set(doc, '{managerId}', to_jsonb($2::text)) where root_id = $1::uuid",
+        &[&root, &human],
+    )
+    .await;
+    let after_edit = one(&admin, stamp, &[&root]).await;
+    let (n, d) = seen(&admin, &root, true).await.unwrap();
+    // s4 의 담당은 이제 관리자가 아니다 — 그 담당의 살아 있는 턴이 근거가 된다.
+    assert_eq!((n, d["recall"].as_str()), (3, Some("no_agent_manager")));
+    assert!(!shapes(&d).iter().any(|(id, _)| id == "s4"), "{d}");
+
+    // 같은 기록으로 두 번 훑으면 두 번째는 조용하다.
+    let mut state = DisposeState::new(true);
+    let of_root = |events: Vec<harkroom_server::core::measure::Event>| {
+        events
+            .into_iter()
+            .filter(|e| e.thread_root_id.as_deref() == Some(root.as_str()))
+            .count()
+    };
+    assert_eq!(of_root(sweep(&admin, &mut state).await.unwrap()), 1);
+    assert_eq!(of_root(sweep(&admin, &mut state).await.unwrap()), 0);
+    assert_eq!(one(&admin, stamp, &[&root]).await, after_edit);
+}

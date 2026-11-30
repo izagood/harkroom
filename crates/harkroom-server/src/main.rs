@@ -6513,12 +6513,45 @@ async fn plan_stall_config(
     })
 }
 
+/// 단계 처분 판정(HD0′ 그림자) 상태 — 스위치가 꺼졌거나 읽기 권한이 없으면 `None`(그 훑기만 빠진다). 뿌리 작업을 읽을 권한이
+/// 없으면 그 칸만 빠진다.
+async fn plan_dispose_state(
+    pool: &sqlx::PgPool,
+    shadow: bool,
+) -> Option<harkroom_server::loops::plan_dispose::DisposeState> {
+    use harkroom_server::loops::plan_dispose as pd;
+    if !shadow {
+        return None;
+    }
+    match write::missing_in(pool, pd::PLAN_DISPOSE_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {}
+        Ok(m) => {
+            eprintln!("front: loop plan.progress dispose off — missing privileges {m:?}");
+            return None;
+        }
+        Err(e) => {
+            eprintln!("front: loop plan.progress dispose off — privilege check failed: {e}");
+            return None;
+        }
+    }
+    let roots = matches!(
+        write::missing_in(pool, pd::PLAN_DISPOSE_ROOT_PRIVILEGES, &[]).await,
+        Ok(m) if m.is_empty()
+    );
+    if !roots {
+        eprintln!(
+            "front: loop plan.progress dispose — root work columns unreadable, recorded as null"
+        );
+    }
+    Some(pd::DisposeState::new(roots))
+}
+
 /// 서버 루프 전용 풀(문지기·sweep)을 따로 연다 — 루프 tick 은 문지기 연결 1 + sweep 연결 1 + 이벤트 연결 1 을 쓰는데 쓰기 풀은
 /// 요청과 나눠 쓴다. 이 풀이 막혀도 요청은 막히지 않는다. 권한([`loops::wake::WAKE_PRIVILEGES`])이 모자라면 띄우지 않는다(TS 에 남는다).
 async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Embedder>>) {
     use harkroom_server::loops::{
         bg, bg_produce, delegation_deadline, mandate_idle, memory_embed, outbox_prune,
-        permission_expire, plan_progress, retention, scheduled, wake, wake_mirror,
+        permission_expire, plan_dispose, plan_progress, retention, scheduled, wake, wake_mirror,
     };
     let Some(url) = std::env::var("DATABASE_WRITE_URL")
         .ok()
@@ -6565,16 +6598,21 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
             .ok()
             .as_deref(),
     );
-    if progress || stall_mode != plan_progress::StallMode::Off {
+    // HD0′ — 단계 처분 판정(그림자). 같은 루프의 tick 에 얹힌다.
+    let dispose_shadow =
+        plan_dispose::shadow_enabled(std::env::var(plan_dispose::SWITCH_ENV).ok().as_deref());
+    if progress || dispose_shadow || stall_mode != plan_progress::StallMode::Off {
         match write::missing_in(&pool, plan_progress::PLAN_PROGRESS_PRIVILEGES, &[]).await {
             Ok(m) if m.is_empty() => {
                 let stall = plan_stall_config(&pool, stall_mode).await;
+                let dispose = plan_dispose_state(&pool, dispose_shadow).await;
                 eprintln!(
-                    "front: loop plan.progress on (progress shadow {progress}; stall {stall_mode:?} after {:?}s, wake {})",
+                    "front: loop plan.progress on (progress shadow {progress}; stall {stall_mode:?} after {:?}s, wake {}; dispose shadow {})",
                     stall.as_ref().map(|c| c.after_sec),
-                    stall.as_ref().is_some_and(|c| c.wake.is_some())
+                    stall.as_ref().is_some_and(|c| c.wake.is_some()),
+                    dispose.is_some()
                 );
-                plan_progress::spawn(gate.clone(), pool.clone(), progress, stall);
+                plan_progress::spawn(gate.clone(), pool.clone(), progress, stall, dispose);
             }
             Ok(m) => eprintln!("front: loop plan.progress off — missing privileges {m:?}"),
             Err(e) => eprintln!("front: loop plan.progress off — privilege check failed: {e}"),
