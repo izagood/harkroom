@@ -846,16 +846,25 @@ async fn card_projection_is_read_only_and_not_pressable() {
     let state = harkroom_server::routes::AppState {
         up: harkroom_server::proxy::Upstream::new("http://127.0.0.1:0"),
         pool: admin.clone(),
-        write: Some(write),
+        write: Some(write.clone()),
         trust: Default::default(),
         cors: std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
         metrics_token: harkroom_server::auth::MetricsToken::from_env_value(None),
+    };
+    let cors = state.cors.clone();
+    let auth = harkroom_server::auth::AuthPools {
+        read: admin.clone(),
+        write: Some(write),
     };
     let app = harkroom_server::routes::router(
         state,
         &[],
         &harkroom_server::routes::TsOverrides::default(),
-    );
+    )
+    .merge(
+        harkroom_server::core::msg_read::routes(admin.clone(), auth.clone(), cors.clone()).router,
+    )
+    .merge(harkroom_server::core::msg_list::routes(admin.clone(), auth, cors).router);
     let base = format!("http://{}", common::serve(app).await);
     let me = session(&admin, &owner, &format!("{t}-own-sess")).await;
     let h = [("authorization", me.as_str())];
