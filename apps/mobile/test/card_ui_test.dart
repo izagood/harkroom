@@ -178,6 +178,24 @@ void main() {
     expect(s.calls.single, contains('ask-answer'));
   });
 
+  testWidgets('Q4 B4: ① 그림 버튼을 누르고 성공하면 로컬 「✓ 라벨 시각」 한 줄 + 흐림', (tester) async {
+    final ui = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['b']},
+      {'id': 'b', 'component': 'Button', 'label': 'Go', 'value': 'go'},
+    ]);
+    final m = _msg(ui: ui);
+    final s = _Server();
+    await tester.pumpWidget(_host(CardUiView(message: m, origin: 'agent', tree: ui, api: s.api)));
+    expect(find.byKey(const Key('card-status')), findsNothing);
+    expect(find.byKey(const Key('card-dimmed')), findsNothing);
+    await tester.tap(find.byKey(const Key('card-button-b')));
+    await tester.pumpAndSettle();
+    expect(s.calls.single, contains('ui-action'));
+    final st = tester.widget<Text>(find.byKey(const Key('card-status')));
+    expect(st.data, startsWith('✓ Go '));
+    expect(find.byKey(const Key('card-dimmed')), findsOneWidget);
+  });
+
   test('tier-cases.json 과 같은 판정', () {
     final d = jsonDecode(File('../../packages/shared/a2ui/tier-cases.json').readAsStringSync()) as Map;
     for (final c in (d['cases'] as List).cast<Map>()) {

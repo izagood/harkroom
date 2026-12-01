@@ -119,6 +119,10 @@ class _CardUiViewState extends State<CardUiView> {
   /// 이 글 meta 의 물음이 답해졌을 때 고른 선택지 id.
   String? _chose;
 
+  /// ① 그림 버튼 누름이 성공한 뒤의 로컬 「✓ 라벨 시각」(designer Q4 B4, 서버 값 없음).
+  String? _doneLabel;
+  DateTime? _doneAt;
+
   CardPressRouter _router(BuildContext context) => CardPressRouter(
         api: widget.api ?? context.getInheritedWidgetOfExactType<AppScope>()?.notifier?.api,
         message: widget.message,
@@ -129,11 +133,18 @@ class _CardUiViewState extends State<CardUiView> {
         answerOption: widget.answerOption,
       );
 
-  Future<void> _run(Future<bool> Function() f) async {
+  Future<void> _run(Future<bool> Function() f, {String? doneLabel}) async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      await f();
+      final ok = await f();
+      // ① 에이전트 그림만 — ②·③ 은 같은 글 meta 의 답으로 상태 줄이 선다.
+      if (ok && mounted && doneLabel != null && widget.origin == 'agent') {
+        setState(() {
+          _doneLabel = doneLabel;
+          _doneAt = DateTime.now();
+        });
+      }
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(context.t.cardPressFailed)));
@@ -172,9 +183,14 @@ class _CardUiViewState extends State<CardUiView> {
     final meId = app?.me?.id;
     _closed = ask != null && !ask.isOpen;
     _chose = ask?.answeredWith;
-    // ② 선택 카드가 나를 기다리면 경고 토큰으로 「내 차례」(designer c).
+    // ② 선택 카드가 나를 기다리면 주황(accent) 「내 차례」 — 노랑(warning)은 ③ 봉인만 갖는다(designer Q4 B1).
+    // 「사람 아무나」도 사람인 나에게는 내 차례다(옛 ask_card·데스크톱 askIsForMe 와 같다, designer Q4 B2).
     final to = ask?.to;
-    final myTurn = widget.origin == 'server_choice' && ask != null && ask.isOpen && meId != null && to is AskAccount && to.accountId == meId;
+    final myTurn = widget.origin == 'server_choice' &&
+        ask != null &&
+        ask.isOpen &&
+        meId != null &&
+        (to is AskAnyHuman || (to is AskAccount && to.accountId == meId));
     String? status;
     if (ask != null && ask.answeredWith != null) {
       final chose = ask.answeredWith!;
@@ -188,12 +204,15 @@ class _CardUiViewState extends State<CardUiView> {
       status = (by != null && by != meId ? t.cardAnsweredBy(label, time, nameOf(by)) : t.cardAnswered(label, time)).replaceAll('  ', ' ').trim();
     } else if (_closed) {
       status = t.askClosed;
+    } else if (ask == null && _doneLabel != null) {
+      status = t.cardAnswered(_doneLabel!, _hm(_doneAt));
     }
-    return Container(
+    final dimmed = ask == null && _doneLabel != null;
+    final card = Container(
       key: Key('card-ui-${widget.message.id}'),
       decoration: BoxDecoration(
         color: k.surfaceRaised,
-        border: Border.all(color: grant ? k.warningBorder : myTurn ? k.warning : k.border),
+        border: Border.all(color: grant ? k.warningBorder : myTurn ? k.accent : k.border),
         borderRadius: BorderRadius.circular(HarkroomRadius.row),
       ),
       clipBehavior: Clip.antiAlias,
@@ -229,7 +248,7 @@ class _CardUiViewState extends State<CardUiView> {
                     ),
                     Text(caption, key: const Key('card-caption'), style: TextStyle(fontSize: 12, color: k.fgMuted)),
                     if (myTurn)
-                      Text(t.cardMyTurn, key: const Key('card-my-turn'), style: TextStyle(fontSize: 12, color: k.warning, fontWeight: FontWeight.w600)),
+                      Text(t.cardMyTurn, key: const Key('card-my-turn'), style: TextStyle(fontSize: 12, color: k.accentText, fontWeight: FontWeight.w600)),
                   ],
                 ),
                 const SizedBox(height: 8),
@@ -245,6 +264,7 @@ class _CardUiViewState extends State<CardUiView> {
         ],
       ),
     );
+    return dimmed ? Opacity(key: const Key('card-dimmed'), opacity: 0.7, child: card) : card;
   }
 
   Widget _node(BuildContext context, CardPressRouter router, Map<String, Map> byId, Map c, int depth) {
@@ -299,7 +319,8 @@ class _CardUiViewState extends State<CardUiView> {
         final route = router.routeOf('Button');
         // plan_start 는 계획 보드에서만 요청이 된다 — 메시지 카드에서는 누를 수 없다(0 요청).
         final live = route != null && (route != 'plan_start' || widget.host == CardHost.planBoard);
-        return button(c['label'] as String, live ? () => _run(() => router.press(c)) : null, key: Key('card-button-$id'));
+        final label = c['label'] as String;
+        return button(label, live ? () => _run(() => router.press(c), doneLabel: label) : null, key: Key('card-button-$id'));
       case 'ChoicePicker':
         final opts = (c['options'] as List).cast<Map>();
         // ○/◉ 표시 + 「하나를 고르면 바로 보냅니다」(designer b). 고른 것은 같은 글 meta 의 답으로 안다.
@@ -316,7 +337,7 @@ class _CardUiViewState extends State<CardUiView> {
                 padding: EdgeInsets.only(bottom: i == opts.length - 1 ? 0 : 6),
                 child: button(
                   '${_chose != null && router.askOptionIdAt(i) == _chose ? '◉' : '○'} ${opts[i]['label'] as String}',
-                  () => _run(() => router.press(c, index: i)),
+                  () => _run(() => router.press(c, index: i), doneLabel: opts[i]['label'] as String),
                   key: Key('card-choice-$id-$i'),
                 ),
               ),
