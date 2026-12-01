@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 
+import '../api/agent_meta.dart';
 import '../api/models.dart';
 import '../api/thread_plan.dart';
 import '../i18n/i18n.dart';
@@ -159,7 +160,7 @@ class MessageTile extends StatelessWidget {
                       // 작은 마크다운(코드·목록·인용·굵게·링크). 모르는 것은 글자 그대로 둔다.
                       // 번역된 시스템 줄은 **글로만** 그린다 — 인자에 바깥 글자(경로·저장소 이름)가 들어가므로
                       // 마크다운·링크를 지나지 않는다(security C4, i18n P5 ③).
-                      if (body.isNotEmpty && systemText(message, app.accounts, t) != null)
+                      if (body.isNotEmpty && (systemText(message, app.accounts, t) != null || LoopStall.read(message.meta) != null))
                         Text(body, key: Key('system-i18n-${message.id}'))
                       else if (body.isNotEmpty)
                         MarkdownBody(body, openMessage: (id) => openMessageLink(context, id), planRefChip: (ref) => PlanRefChip(planRef: ref)),

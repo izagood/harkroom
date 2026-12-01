@@ -161,6 +161,7 @@ class WakeRow extends StatelessWidget {
     final k = context.tokens;
     final now = DateTime.now().toUtc();
     final state = _state(now);
+    if (wake.loop case final loop?) return _loopLine(context, loop, state, now);
     final status = _statusLabel(state, now, t);
     final past = state.isPast;
     final reason = wake.reason == null || wake.reason!.trim().isEmpty
@@ -198,6 +199,66 @@ class WakeRow extends StatelessWidget {
               ]),
               style: TextStyle(fontSize: 12, height: 1.38, color: past ? k.fgSubtle : k.fgMuted),
               maxLines: past && !inRun ? 1 : 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 목적 확인 줄(`wake.loop`) — 서버가 목적을 다시 알리려고 세운 줄은 **회차와 시각만** 한 줄로 말한다.
+  ///
+  /// 서버 사유(「서버가 목적을 다시 알림(회차 3/20) — 목적: harkroom://message/… 「제목」 · … message.report 나 objective
+  /// "done", …」)는 에이전트에게 하는 지시문이라 사람에게는 소음이다. 좁은 폰에서는 그 지시문이 두 줄을 다 차지해
+  /// 상태(언제 다시 부르나)가 보이지 않았다(s211). 데스크톱 `WakeRow` 의 🔁 줄과 같은 말을 쓰고, 사유는 그리지 않는다.
+  /// 시계 대신 🔁(autorenew) 를 쓰는 것은 에이전트가 건 예약과 서버가 다시 부르는 줄을 가르려는 것이다.
+  Widget _loopLine(BuildContext context, WakeLoop loop, WakeState state, DateTime now) {
+    final t = context.t;
+    final k = context.tokens;
+    final past = state.isPast;
+    String at(String template, DateTime when) => template.replaceFirst('{when}', stampLabel(when, now));
+    final checked = state == WakeState.checked;
+    final phase = switch (state) {
+      WakeState.checked => wake.checkedAt == null ? t.wakeStatusCheckedNoTime : at(t.wakeStatusChecked, wake.checkedAt!),
+      WakeState.fired => at(t.wakeLoopFiredAt, wake.firedAt!),
+      WakeState.canceled => t.wakeLoopCanceled,
+      _ => at(t.wakeLoopAgainAt, wake.wakeAt),
+    };
+    final pending = !checked && state != WakeState.fired && state != WakeState.canceled;
+    // 첫 회차는 견줄 지난 회차가 없다. ✅ 줄은 문구가 이미 「새로 없음」이다.
+    final chips = [
+      if (!checked && loop.round > 1) loop.changed ? t.wakeLoopChanged : t.wakeLoopQuiet,
+      if (pending && loop.round >= loop.max) t.wakeLoopLast,
+    ];
+    final main = '${t.wakeLoopRound(loop.round, loop.max)} · $phase';
+
+    return Padding(
+      key: Key('wake-${message.id}'),
+      padding: inRun
+          ? const EdgeInsets.fromLTRB(12, 3, HarkroomSize.gutter, 3)
+          : const EdgeInsets.symmetric(horizontal: HarkroomSize.gutter, vertical: 3),
+      child: Row(
+        children: [
+          Icon(
+            checked ? Icons.check : Icons.autorenew,
+            key: Key('wake-icon-loop-${state.name}'),
+            size: 13,
+            color: past ? k.fgSubtle : k.fg,
+          ),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text.rich(
+              TextSpan(children: [
+                TextSpan(
+                  text: main,
+                  style: past ? TextStyle(color: k.fgMuted) : TextStyle(color: k.fg, fontWeight: FontWeight.w500),
+                ),
+                if (chips.isNotEmpty) TextSpan(text: ' · ${chips.join(' · ')}'),
+              ]),
+              key: Key('wake-loop-${message.id}'),
+              style: TextStyle(fontSize: 12, height: 1.38, color: past ? k.fgSubtle : k.fgMuted),
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
           ),

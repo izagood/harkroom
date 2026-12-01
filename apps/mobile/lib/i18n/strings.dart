@@ -476,6 +476,26 @@ abstract class Strings {
   String get wakeStatusFired;
   String get wakeStatusAgain;
   String get wakeStatusPassed;
+
+  /// 목적 확인 대기 줄(`meta.wake.loop`) — 서버가 목적을 다시 알리려고 세운 줄. 서버 사유는 에이전트에게 하는
+  /// 긴 지시문이라 그리지 않고 회차·시각만 적는다(데스크톱 `chat.wake.loop.*`).
+  String wakeLoopRound(int round, int max);
+  String get wakeLoopAgainAt;
+  String get wakeLoopAgain;
+  String get wakeLoopFiredAt;
+  String get wakeLoopCanceled;
+  String get wakeLoopQuiet;
+  String get wakeLoopChanged;
+  String get wakeLoopLast;
+
+  /// 목적 확인 멈춤 카드(`meta.loopStall`) — 서버 본문은 에이전트도 읽는 한국어 고정 문장이라 앱 언어로 바꿔 적는다
+  /// (데스크톱 `ask.loopStall.*`).
+  String get loopStallHead;
+  String loopStallBody(String handle, int idle, int round, int max);
+  String get loopStallPrompt;
+  String get loopStallContinue;
+  String get loopStallClose;
+  String get loopStallCloseHint;
   String get pastRunSummary;
   String get pastRunExpand;
   String get pastRunCollapse;
@@ -1665,6 +1685,20 @@ Map<String, String> stringsToMap(Strings s) => {
       'wakeStatusFired': s.wakeStatusFired,
       'wakeStatusAgain': s.wakeStatusAgain,
       'wakeStatusPassed': s.wakeStatusPassed,
+      'wakeLoopRound': s.wakeLoopRound(3, 20),
+      'wakeLoopAgainAt': s.wakeLoopAgainAt,
+      'wakeLoopAgain': s.wakeLoopAgain,
+      'wakeLoopFiredAt': s.wakeLoopFiredAt,
+      'wakeLoopCanceled': s.wakeLoopCanceled,
+      'wakeLoopQuiet': s.wakeLoopQuiet,
+      'wakeLoopChanged': s.wakeLoopChanged,
+      'wakeLoopLast': s.wakeLoopLast,
+      'loopStallHead': s.loopStallHead,
+      'loopStallBody': s.loopStallBody('{handle}', 3, 5, 20),
+      'loopStallPrompt': s.loopStallPrompt,
+      'loopStallContinue': s.loopStallContinue,
+      'loopStallClose': s.loopStallClose,
+      'loopStallCloseHint': s.loopStallCloseHint,
       'pastRunSummary': s.pastRunSummary,
       'pastRunExpand': s.pastRunExpand,
       'pastRunCollapse': s.pastRunCollapse,

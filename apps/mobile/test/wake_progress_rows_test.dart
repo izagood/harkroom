@@ -293,6 +293,67 @@ void main() {
       expect(await wakeText(tester, _wake(1, wakeAt: _ago(30), reason: ' ')), isNot(contains('—')));
     });
 
+    group('목적 확인 줄(wake.loop, s211)', () {
+      const longReason = '서버가 목적을 다시 알림(회차 3/20) — 목적: harkroom://message/9b99d57d-a99c-4653-b2a9-e202aceb9ae9 '
+          '「harkroom 작업 방식 재설계(목적별 병렬 인스턴스·명시 호출·깨움 길·러너 풀·원격 오퍼레이터)」 · 지난 회차 뒤 바뀐 것 없음 · '
+          '끝났으면 message.report 나 objective "done", 기다리는 중이면 turn.wake·message.ask·objective "waiting", 막혔으면 message.fail 로 남긴다';
+      MessageRow loopWake(int seq, {required DateTime wakeAt, int round = 3, int max = 20, bool changed = false, DateTime? firedAt, Object? loop}) =>
+          _row(seq, 'wake', author: 'tm', body: longReason, meta: {
+            'kind': 'wake',
+            'wake': {
+              'wakeAt': wakeAt.toIso8601String(),
+              'reason': longReason,
+              if (firedAt != null) 'firedAt': firedAt.toIso8601String(),
+              'loop': loop ?? {'workId': 'w1', 'round': round, 'max': max, 'changed': changed},
+            },
+          });
+
+      testWidgets('서버 지시문은 그리지 않고 회차·시각만 한 줄', (tester) async {
+        final at = _in(30);
+        final text = await wakeText(tester, loopWake(1, wakeAt: at));
+        expect(text, '목적 확인 3/20 · ${stampLabel(at, _now)} 에 다시 부름 · 새로 없음');
+        expect(text, isNot(contains('harkroom://')));
+        expect(text, isNot(contains('message.report')));
+        expect(find.byKey(const Key('wake-icon-loop-waiting')), findsOneWidget);
+        expect(tester.widget<Text>(find.byKey(const Key('wake-loop-m1'))).maxLines, 1);
+      });
+
+      testWidgets('뜬 줄은 불린 시각 · 바뀐 것 있음 · 첫 회차는 꼬리 없음 · 마지막', (tester) async {
+        final fired = _ago(3);
+        expect(await wakeText(tester, loopWake(1, wakeAt: _ago(5), firedAt: fired, changed: true)),
+            '목적 확인 3/20 · ${stampLabel(fired, _now)} 에 불림 · 바뀐 것 있음');
+        final at = _in(60);
+        expect(await wakeText(tester, loopWake(2, wakeAt: at, round: 1)), '목적 확인 1/20 · ${stampLabel(at, _now)} 에 다시 부름');
+        expect(await wakeText(tester, loopWake(3, wakeAt: at, round: 20)), endsWith('· 새로 없음 · 마지막'));
+      });
+
+      testWidgets('영어', (tester) async {
+        final at = _in(30);
+        expect(await wakeText(tester, loopWake(1, wakeAt: at), locale: 'en'),
+            'Objective check 3/20 · again at ${stampLabel(at, _now)} · nothing new');
+      });
+
+      testWidgets('회차 칸 모양이 틀리면 보통 대기 줄(사유 포함)로 물러난다', (tester) async {
+        final text = await wakeText(tester, loopWake(1, wakeAt: _in(30), loop: {'workId': 'w1', 'round': 21, 'max': 20, 'changed': false}));
+        expect(text, contains('에 다시 본다'));
+        expect(text, contains('서버가 목적을 다시 알림'));
+      });
+
+      testWidgets('320pt 폭·글자 1.3배에서도 넘치지 않는다', (tester) async {
+        tester.view.physicalSize = const Size(320, 640);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await _pump(
+          tester,
+          (c) => MediaQuery(
+            data: MediaQuery.of(c).copyWith(textScaler: const TextScaler.linear(1.3)),
+            child: buildFeedItem(c, FeedMessage(loopWake(1, wakeAt: _in(30), round: 20))),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+      });
+    });
+
     testWidgets('영어 문구', (tester) async {
       expect(await wakeText(tester, _wake(1, wakeAt: _ago(30), canceledAt: _ago(40)), locale: 'en'), contains('· canceled'));
     });

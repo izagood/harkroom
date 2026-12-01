@@ -1175,6 +1175,35 @@ class StringsKo implements Strings {
   @override
   String get wakeStatusPassed => '{when} 예약 · 지남';
   @override
+  String wakeLoopRound(int round, int max) => '목적 확인 $round/$max';
+  @override
+  String get wakeLoopAgainAt => '{when} 에 다시 부름';
+  @override
+  String get wakeLoopAgain => '다시 부름';
+  @override
+  String get wakeLoopFiredAt => '{when} 에 불림';
+  @override
+  String get wakeLoopCanceled => '부르지 않음';
+  @override
+  String get wakeLoopQuiet => '새로 없음';
+  @override
+  String get wakeLoopChanged => '바뀐 것 있음';
+  @override
+  String get wakeLoopLast => '마지막';
+  @override
+  String get loopStallHead => '⏸ 목적 확인 멈춤';
+  @override
+  String loopStallBody(String handle, int idle, int round, int max) =>
+      '$handle 이 목적을 $idle번 확인했지만 바뀐 것이 없어 다시 부르기를 멈췄습니다(회차 $round/$max).';
+  @override
+  String get loopStallPrompt => '어떻게 할까요?';
+  @override
+  String get loopStallContinue => '계속 — 다시 부르기';
+  @override
+  String get loopStallClose => '목적 닫기';
+  @override
+  String get loopStallCloseHint => '담당을 깨우지 않고 이 스레드의 작업을 닫습니다';
+  @override
   String get pastRunSummary => '지난 예약·확인 {n}줄 · {range}';
   @override
   String get pastRunExpand => '{name} 지난 예약·확인 {n}줄, 펼치기';
