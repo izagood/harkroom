@@ -18,6 +18,8 @@
 //! AccountSelect)의 모양도 안다. **누가 어느 컴포넌트를 쓰나는 층 허용 목록**([`UiTier`], 스키마의
 //! `x-harkroom-tiers`)이 정하고, 층 검사는 스키마 **앞**이다(security B1): 크기 → 층(`unsupported`) → 스키마 → 구조.
 //! 에이전트 입구([`check_ui`]·[`check_ui_for`])는 언제나 [`UiTier::Agent`] 다. 누름 길 표(B5①)는 [`press_route`].
+//!
+//! 카탈로그 v4(링크): Text `spans`·Table 링크 칸 `{text, href}`. 목적지는 `https://`·`harkroom://` 만, 모양은 [`href_ok`](`bad_link`).
 
 use serde_json::{Map, Value};
 
@@ -656,7 +658,6 @@ fn grant_button_ok(v: &Value) -> bool {
 
 // ---- 구조(shared `checkUiStructure` 와 같은 순서) ----
 
-/// 스키마를 통과한 값에만 부른다.
 /// 링크 목적지(v4, shared `parseA2uiHref` 와 같은 규칙). 허용: `https://<host>[:port][/?#…]`(userinfo 없음),
 /// `harkroom://message/<uuid>`, `harkroom://plan/<uuid>[/s<n>]`. 그 밖은 `None` → `bad_link`.
 pub fn href_ok(href: &str) -> bool {
@@ -735,6 +736,7 @@ fn links_of(c: &Map<String, Value>) -> Vec<(String, String)> {
     out
 }
 
+/// 스키마를 통과한 값에만 부른다.
 fn check_structure(ui: &Value) -> Result<(), UiReject> {
     use std::collections::{HashMap, VecDeque};
 
