@@ -79,7 +79,7 @@ async fn clock(admin: &PgPool, root: &str) -> Value {
 }
 
 #[tokio::test]
-async fn stall_reads_each_signal_keeps_a_clock_and_wakes_the_manager() {
+async fn stall_reads_each_signal_keeps_a_clock_and_wakes_nobody() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
