@@ -3674,7 +3674,8 @@ export const en = {
   'ask.loopStall.prompt': 'What should happen next?',
   'ask.loopStall.continue': 'Continue — re-check',
   'ask.loopStall.close': 'Close objective',
-  'ask.loopStall.closeHint': "Closes this thread's work without waking the agent",
+  'ask.loopStall.goal': 'Open objective message',
+  'ask.loopStall.closeHint': "Closes this objective's work without waking the agent",
   /** 호출 범위 밖(스펙 2026-09-20 §6). 누가 부를 수 있는지는 그 에이전트의 소유자가 정한다. */
   'message.mentionDenied': 'Did not call {handles} — outside who may invoke them. Ask the owner of that agent.',
   /** 호출 권한 재설계 4단계 — 에이전트 글이 막힌 이유(`mentionDeniedPrincipal`). 상한 숫자는 서버 값이라 넣지 않는다. */
@@ -4752,8 +4753,6 @@ export const en = {
   'chat.wake.loop.fold': '{count} objective checks ({from}–{to}/{max})',
   'chat.wake.loop.foldQuiet': '{count} nothing new',
   'chat.wake.loop.foldChanged': '{count} changed',
-  'chat.wake.loop.foldOpen': 'Show objective checks',
-  'chat.wake.loop.foldClose': 'Hide objective checks',
   'chat.openMessageFailed': 'Could not open that message. Check your connection and try again.',
   'chat.mentionsToKeep': 'Mentions to keep',
   'chat.keptMentions': 'Kept mentions',

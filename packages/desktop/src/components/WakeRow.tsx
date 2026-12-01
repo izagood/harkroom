@@ -71,7 +71,8 @@ export function WakeRow({ message }: { message: MessageRow }) {
           <span aria-hidden="true" className="shrink-0">{checked ? WAKE_CHECKED_EMOJI : '🔁'}</span>
           <span className="shrink-0 font-medium text-fg-agent">{author?.handle ?? '…'}</span>
           <span className="min-w-0 truncate">{parts.join(' · ')}</span>
-          {chips.length > 0 && <span className="shrink-0 whitespace-nowrap text-fg-subtle">· {chips.join(' · ')}</span>}
+          {/* 좁으면 꼬리(「새로 없음 · 마지막」)가 먼저 줄고, 시각이 든 본문은 나중에 준다(LP4 n1). */}
+          {chips.length > 0 && <span className="min-w-0 shrink-[999] truncate text-fg-subtle">· {chips.join(' · ')}</span>}
         </div>
       </div>
     );
