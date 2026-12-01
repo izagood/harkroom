@@ -283,6 +283,9 @@ describe('Q4', () => {
   it('approve_turn only when the ask offers approve_turn; press answers the ask with approve_turn', async () => {
     expect(grantMatchesMeta('approve_turn', permMeta(['approve_mandate', 'deny']))).toBe(false);
     expect(grantMatchesMeta('approve_turn', permMeta(['approve_mandate', 'approve_turn', 'deny']))).toBe(true);
+    // 권한 카드가 아닌 ask 가 같은 id 를 내밀어도 그리지 않는다(모바일 card_press 와 같다).
+    const { permissionRequest: _pr, ...plainAsk } = permMeta(['approve_mandate', 'approve_turn', 'deny']);
+    expect(grantMatchesMeta('approve_turn', plainAsk)).toBe(false);
     const d = deps();
     const m = msg({ meta: permMeta(['approve_mandate', 'approve_turn', 'deny']) });
     render(<CardUi ui={grantTree} origin="server_grant" message={m} deps={d} fallback={null} />);

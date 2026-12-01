@@ -78,8 +78,12 @@ export function grantMatchesMeta(grant: unknown, meta: Record<string, unknown>):
     case 'approve_once':
       return readPermissionOnce(meta) !== null;
     case 'approve_turn':
-      // 옛 권한 카드의 [이번 턴만] 과 같다 — 같은 글의 ask 가 그 선택지를 내밀 때만.
-      return readAskMeta(meta)?.options.some((o) => o.id === PERMISSION_CARD_OPTION.approveTurn) ?? false;
+      // 옛 권한 카드의 [이번 턴만] 과 같다 — 권한 카드(permissionRequest)이고 같은 글의 ask 가 그 선택지를 내밀 때만(모바일 card_press 와 같다).
+      return (
+        meta.permissionRequest !== null &&
+        typeof meta.permissionRequest === 'object' &&
+        (readAskMeta(meta)?.options.some((o) => o.id === PERMISSION_CARD_OPTION.approveTurn) ?? false)
+      );
   }
 }
 
