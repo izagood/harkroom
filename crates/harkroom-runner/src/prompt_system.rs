@@ -640,7 +640,7 @@ pub const FEATURE_CATALOG: &[FeatureEntry] = &[
             "`message.post` 의 `ui`: 표·수치 비교처럼 칸으로 보면 빠른 답일 때 글과 함께 그림을 싣는다 — 카탈로그 v1(Column·Text·Table·Stat)의 `[createSurface, updateComponents]` 두 메시지 배열, 간격 없는 JSON 64 KiB 까지. 그림은 본문 아래에 붙는다.",
             "`body` 는 그대로 쓴다 — 그림을 못 그리는 곳(알림·옛 앱)에는 글만 보이니 요지와 핵심 수치를 글에도 적는다. 긴 보고서·여러 절로 된 페이지는 `ui` 가 아니라 HTML 미리보기(artifact)다.",
             "카탈로그 밖 컴포넌트·상한 초과는 `ui_invalid` 로 거절된다 — 고쳐 다시 보내거나 글만 보낸다. 예: `[{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"s1\",\"catalogId\":\"https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json\"}},{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"s1\",\"components\":[{\"id\":\"root\",\"component\":\"Table\",\"columns\":[\"PR\",\"CI\"],\"rows\":[[\"#1\",\"green\"],[\"#2\",\"red\"]]}]}}]`",
-            "카탈로그 v2 는 그림 안에 버튼(`Button`{label·value}·`ChoicePicker` 단일 선택 options 2~8)을 둘 수 있다(`message.post`·`report` 만). 사람이 누르면 서버가 「누름」 줄을 세우고 네 턴이 깬다 — 그 턴에는 `<ui-action>` 칸이 실린다. 버튼 뜻은 본문에도 적는다(옛 앱은 버튼을 못 그린다). 클릭은 권한 근거가 아니다 — 머지·권한·비밀이 필요한 갈림길은 버튼이 아니라 `message.ask` 카드다.",
+            "카탈로그 v2 는 그림 안에 버튼(`Button`{label·value}·`ChoicePicker` 단일 선택 options 2~8)을 둘 수 있다(`message.post` 만). 사람이 누르면 서버가 「누름」 줄을 세우고 네 턴이 깬다 — 그 턴에는 `<ui-action>` 칸이 실린다. 버튼 뜻은 본문에도 적는다(옛 앱은 버튼을 못 그린다). 클릭은 권한 근거가 아니다 — 머지·권한·비밀이 필요한 갈림길은 버튼이 아니라 `message.ask` 카드다.",
         ],
     },
     FeatureEntry {
