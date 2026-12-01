@@ -3184,6 +3184,11 @@ export type ThreadPlanProgress = import('./planGraph.js').PlanProgress & {
    * 낡은 값을 못 알아챈다. 실시간 이벤트(`thread.plan.changed`)에는 없다(목록 행에만).
    */
   updatedAt?: string;
+  /**
+   * 「멈춤?」 단계 수(서버의 추정, s73 P4d). **없으면 「모른다」다** — 실시간 이벤트·쓰기 응답·옛 서버·판정이 꺼진 서버에는 없다.
+   * 화면은 [`planStalledCount`] 로 읽는다(수가 아니거나 음수면 모름, 단계 수를 넘으면 단계 수로 자른다).
+   */
+  stalled?: number;
 };
 
 /** 연결 그룹 하나가 가리키는 자식 스레드. 볼 수 없거나 없는 스레드는 `hidden` 이고 채널·진행률을 싣지 않는다. */

@@ -687,7 +687,12 @@ export function createAppStore() {
       const rows = get().messages[channelId];
       if (!rows || !rows.some((m) => m.id === rootId)) return;
       touch(rootId);
-      const next = rows.map((m) => (m.id === rootId ? { ...m, planProgress } : m));
+      // 실시간 이벤트에는 멈춤 수(`stalled`)가 없다 — **같은 판**(rev)이면 앞 값의 수를 지킨다. 판이 바뀌었으면 모르는 채로 둔다(다음 목록 읽기가 채운다).
+      const keepStalled = (prev: ThreadPlanProgress | null | undefined): ThreadPlanProgress | null =>
+        planProgress && planProgress.stalled === undefined && prev?.stalled !== undefined && prev.rev === planProgress.rev
+          ? { ...planProgress, stalled: prev.stalled }
+          : planProgress;
+      const next = rows.map((m) => (m.id === rootId ? { ...m, planProgress: keepStalled(m.planProgress) } : m));
       set({ messages: { ...get().messages, [channelId]: next } });
     },
     applyThreadStatus: (channelId, rootId, statusReaction) => {

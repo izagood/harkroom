@@ -14,6 +14,16 @@ export function planTone(p: PlanProgress | null | undefined): PlanTone {
   return 'active';
 }
 
+/**
+ * 목록 칩의 「멈춤?」 수(s215 N14f — 모바일 `PlanProgressMark._stalledCount` 와 같은 규칙). 모르면 0 이다 — 칩은 0 이면 아무것도 덧붙이지 않는다.
+ * 수가 아니거나 음수면 모르는 것으로 읽고, 단계 수를 넘으면 단계 수로 자른다(멈춘 단계는 그 계획의 단계다).
+ */
+export function planStalledCount(p: (PlanProgress & { stalled?: unknown }) | null | undefined): number {
+  const v = p?.stalled;
+  if (!p || typeof v !== 'number' || !Number.isFinite(v) || v < 0) return 0;
+  return Math.min(Math.floor(v), p.total);
+}
+
 /** 24시간 넘게 안 고친 판은 「낡았을 수 있음」(D3). 시각을 못 읽으면 낡지 않은 것으로 본다. */
 export const PLAN_STALE_MS = 24 * 60 * 60 * 1000;
 export function isPlanStale(updatedAt: string, now: number): boolean {
