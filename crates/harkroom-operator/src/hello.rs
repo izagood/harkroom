@@ -100,6 +100,18 @@ pub fn device_labels(app_launched: bool, update_channel: Option<&str>) -> Device
     }
 }
 
+/// 서버에 알리는 판(hello 의 `version`·러너에 심는 `AGENT_VERSION`) — 띄운 쪽이 준 판(`--app-version`)이 먼저고, 없으면
+/// 릴리스가 구운 판이다. 묶음(Linux tarball)은 `--app-version` 없이 뜨므로 구운 판이 없으면 서버가 이 기기의 판을 모른다.
+/// 둘 다 없으면(개발 빌드) 싣지 않는다 — 거짓 판보다 「모른다」가 낫다.
+pub fn shown_version(app_version: Option<&str>, baked: Option<&str>) -> Option<String> {
+    [app_version, baked]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
 pub fn build_hello(
     capabilities: Value,
     runners: Vec<RunnerAnnounce>,
@@ -325,6 +337,33 @@ mod tests {
             read_login_path(Some("/nonexistent/shell"), Duration::from_secs(1)),
             None
         );
+    }
+
+    #[test]
+    fn shown_version_falls_back_to_the_baked_release() {
+        // 앱이 띄우면 앱이 준 판이 이긴다.
+        assert_eq!(
+            shown_version(Some("0.5.10"), Some("0.5.9")).as_deref(),
+            Some("0.5.10")
+        );
+        // 묶음은 `--app-version` 없이 뜬다 — 구운 판을 싣는다(전에는 hello 에 판이 없었다).
+        assert_eq!(shown_version(None, Some("0.5.9")).as_deref(), Some("0.5.9"));
+        assert_eq!(
+            shown_version(Some("  "), Some("0.5.9")).as_deref(),
+            Some("0.5.9")
+        );
+        // 개발 빌드 — 모른다.
+        assert_eq!(shown_version(None, None), None);
+        assert_eq!(shown_version(Some(""), Some("")), None);
+        // 그 판이 그대로 hello 에 실린다.
+        let v = serde_json::to_value(build_hello(
+            json!({}),
+            vec![],
+            vec![],
+            shown_version(None, Some("0.5.9")).as_deref(),
+        ))
+        .unwrap();
+        assert_eq!(v["version"], "0.5.9");
     }
 
     #[test]
