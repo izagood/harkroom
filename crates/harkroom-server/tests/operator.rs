@@ -12,6 +12,7 @@
 //! - DB 에서 직접 폐기한 것(TS 쪽이 폐기한 경우)도 재검증 주기 안에 4401 로 끊긴다.
 //! - TS 가 폐기 뒤 낸 `operator.changed`(outbox 로 온다)를 받으면 재검증 주기를 기다리지 않고 4401 로 끊는다. 폐기되지 않은
 //!   오퍼레이터의 `operator.changed` 로는 끊지 않는다(`revoke_event_disconnects_without_waiting`).
+//! - 에이전트를 지우면 그 에이전트를 맡던 오퍼레이터가 `unassign{drain:false}` 를 받는다(`deleting_an_agent_unassigns_it`).
 mod common;
 
 use axum::http::{Method, StatusCode};
@@ -1098,6 +1099,133 @@ async fn revoke_event_disconnects_without_waiting() {
     assert!(core.hub.is_online(&kept_id), "unrevoked operator stays");
     kept.close(None).await.unwrap();
 
+    for (sql, id) in [
+        (
+            "delete from operator where owner_account_id = $1::uuid",
+            &human,
+        ),
+        ("delete from session where account_id = $1::uuid", &human),
+    ] {
+        sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
+    }
+}
+
+/// 에이전트를 지우면(`DELETE /accounts/agents/{id}` 의 몸통) 배정 행이 지워지고, 그 오퍼레이터가 붙어 있으면 곧바로
+/// `unassign{drain:false}` 를 받는다 — 받지 못하면 오퍼레이터는 다음 접속까지 지운 에이전트의 러너를 붙든다.
+#[tokio::test]
+async fn deleting_an_agent_unassigns_it() {
+    use harkroom_server::core::agent_delete::remove_agent;
+    use harkroom_server::core::operator_hub::{process_hub, set_process_hub};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let tag = format!("opd{}", std::process::id());
+    let human: String = sqlx::query_scalar(
+        "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text",
+    )
+    .bind(format!("{tag}-human"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let agent: String = sqlx::query_scalar(
+        "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text",
+    )
+    .bind(format!("{tag}-agent"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let sess = format!("{tag}-sess");
+    sqlx::query("insert into session(token_hash, account_id, expires_at) values ($1, $2::uuid, now() + interval '1 day')")
+        .bind(hash_token(&sess))
+        .bind(&human)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let timing = OpTiming {
+        heartbeat: Duration::from_secs(3600),
+        last_seen_write: Duration::from_secs(3600),
+        revalidate: Duration::from_secs(3600),
+        status_min: Duration::from_millis(10),
+        gh_lines: Duration::from_millis(500),
+        cap_touch: Duration::from_secs(3600),
+        ..OpTiming::default()
+    };
+    let write = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(w) => write_pool(&w).await,
+        Err(_) => pool.clone(),
+    };
+    // 지우기는 프로세스 허브로 알린다 — 이 시험의 코어가 그 허브를 쓴다(먼저 건 허브가 있으면 그것).
+    set_process_hub(OperatorHub::new());
+    let hub = process_hub().unwrap();
+    let core = OperatorCore::new(
+        pool.clone(),
+        write.clone(),
+        Arc::new(harkroom_server::trust_proxy::parse(None).unwrap()),
+        Hub::new(),
+        hub.clone(),
+        timing,
+    );
+    let app = router(
+        core.clone(),
+        AuthPools {
+            read: pool.clone(),
+            write: Some(write.clone()),
+        },
+        Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+    );
+    let base = format!("http://{}", common::serve(app).await);
+
+    let (s, rc) = req(
+        &base,
+        Method::POST,
+        "/operators/register-codes",
+        Some(&sess),
+        "{}",
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{rc}");
+    let body = json!({ "code": rc["code"], "name": format!("{tag}-mac") }).to_string();
+    let (s, c) = req(&base, Method::POST, "/operators/claim", None, &body).await;
+    assert_eq!(s, StatusCode::OK, "{c}");
+    let op = c["operator"]["id"].as_str().unwrap().to_owned();
+    let mut ws = connect(&base, c["token"].as_str().unwrap()).await;
+    ws.send(Message::Text(json!({ "type": "hello" }).to_string().into()))
+        .await
+        .unwrap();
+    until_frame(&mut ws, "assign.synced").await;
+    assert!(hub.is_online(&op), "operator online");
+
+    sqlx::query(
+        "insert into agent_assignment(agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $3::uuid)",
+    )
+    .bind(&agent)
+    .bind(&op)
+    .bind(&human)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    assert!(remove_agent(&pool, &agent).await.unwrap().is_some());
+    let (f, _) = until_frame(&mut ws, "unassign").await;
+    assert_eq!(f["agentId"], json!(agent), "{f}");
+    assert_eq!(
+        f["drain"],
+        json!(false),
+        "지운 에이전트는 기다리지 않고 거둔다: {f}"
+    );
+    let left: i64 =
+        sqlx::query_scalar("select count(*) from agent_assignment where agent_id = $1::uuid")
+            .bind(&agent)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 0, "assignment row removed");
+    // 이미 지운 에이전트 — 다시 알리지 않는다.
+    assert!(remove_agent(&pool, &agent).await.unwrap().is_none());
+
+    ws.close(None).await.unwrap();
     for (sql, id) in [
         (
             "delete from operator where owner_account_id = $1::uuid",

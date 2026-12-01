@@ -44,6 +44,8 @@ pub const AGENT_DELETE_PRIVILEGES: &[(&str, &str)] = &[
     ("channel_auto_mention.agent_account_id", "SELECT"),
     ("agent_assignment", "DELETE"),
     ("agent_assignment.agent_id", "SELECT"),
+    // 지운 배정의 오퍼레이터 — 그 오퍼레이터에 `unassign` 을 보낸다.
+    ("agent_assignment.operator_id", "SELECT"),
     ("secret_grant.agent_id", "SELECT"),
     ("secret_grant.suspended_at", "SELECT"),
     ("secret_grant.suspended_at", "UPDATE"),
@@ -114,10 +116,29 @@ pub(crate) async fn free_deleted_handle(
     Ok(format!("{DELETED_HANDLE_PREFIX}{}", hex::encode(b)))
 }
 
-struct Removed {
+pub struct Removed {
     handle: String,
     revoked_pats: Vec<String>,
     avatar_ids: Vec<Option<String>>,
+    /// 지워진 배정의 오퍼레이터(없었으면 빈 목록).
+    operator_ids: Vec<String>,
+}
+
+/// 지운 에이전트를 맡던 오퍼레이터에 보내는 프레임 — 기다리지 않고 거둔다(`drain: false`). 지운 계정의 러너는
+/// 서버 요청이 전부 거절되므로 돌던 턴을 마저 끝낼 수 없다.
+fn unassign_frame(agent_id: &str) -> serde_json::Value {
+    json!({ "type": "unassign", "agentId": agent_id, "drain": false })
+}
+
+/// 배정이 지워졌음을 그 오퍼레이터에 알린다 — 알리지 않으면 오퍼레이터는 다음 접속까지 그 러너를 붙들고,
+/// 러너의 요청은 그동안 403 을 받는다. 붙어 있지 않은 오퍼레이터는 다음 접속의 배정 묶음에서 빠진 것으로 안다.
+fn notify_unassigned(agent_id: &str, operator_ids: &[String]) {
+    let Some(hub) = super::operator_hub::process_hub() else {
+        return;
+    };
+    for op in operator_ids {
+        hub.send(op, &unassign_frame(agent_id));
+    }
 }
 
 /// `deleteAgentAccount` — 없거나 이미 지웠으면 `None`.
@@ -155,10 +176,15 @@ async fn delete_agent_account(pool: &PgPool, id: &str) -> Result<Option<Removed>
     .bind(id)
     .fetch_all(&mut *tx)
     .await?;
+    let operator_ids: Vec<String> = sqlx::query_scalar(
+        "delete from agent_assignment where agent_id = $1::uuid returning operator_id::text",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
     for sql in [
         "delete from agent_team_member where agent_account_id = $1::uuid",
         "delete from channel_auto_mention where agent_account_id = $1::uuid",
-        "delete from agent_assignment where agent_id = $1::uuid",
         "update secret_grant set suspended_at = now(), suspend_reason = 'agent_deleted' \
           where agent_id = $1::uuid and suspended_at is null",
         "delete from agent_invoker where agent_id = $1::uuid",
@@ -179,7 +205,17 @@ async fn delete_agent_account(pool: &PgPool, id: &str) -> Result<Option<Removed>
         handle,
         revoked_pats,
         avatar_ids: vec![a, s],
+        operator_ids,
     }))
+}
+
+/// 에이전트를 지우고, 그 에이전트를 맡던 오퍼레이터에 배정이 풀렸음을 알린다. 없거나 이미 지웠으면 `None`.
+pub async fn remove_agent(pool: &PgPool, id: &str) -> Result<Option<Removed>, sqlx::Error> {
+    let removed = delete_agent_account(pool, id).await?;
+    if let Some(r) = &removed {
+        notify_unassigned(id, &r.operator_ids);
+    }
+    Ok(removed)
 }
 
 /// `DELETE /accounts/agents/{id}`.
@@ -206,7 +242,7 @@ pub async fn delete_agent(
             "params: invalid",
         );
     }
-    let removed = match delete_agent_account(&st.write, &id).await {
+    let removed = match remove_agent(&st.write, &id).await {
         Ok(Some(r)) => r,
         Ok(None) => return json_err(StatusCode::NOT_FOUND, "not_found", "no such agent"),
         Err(e) => return internal(e),
@@ -282,5 +318,15 @@ mod tests {
         ] {
             assert!(AGENT_DELETE_PRIVILEGES.contains(&p), "{p:?}");
         }
+    }
+
+    // 지운 에이전트의 러너는 기다리지 않고 거둔다 — 프레임은 오퍼레이터가 아는 `unassign` 꼴이어야 한다.
+    #[test]
+    fn unassign_frame_is_a_known_server_frame_without_drain() {
+        let f = unassign_frame("00000000-0000-4000-8000-000000000001");
+        assert_eq!(f["type"], "unassign");
+        assert_eq!(f["drain"], false);
+        assert!(crate::core::operator_hub::parse_server_frame(&f.to_string()).is_some());
+        assert!(AGENT_DELETE_PRIVILEGES.contains(&("agent_assignment.operator_id", "SELECT")));
     }
 }
