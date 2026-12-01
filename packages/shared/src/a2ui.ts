@@ -149,11 +149,69 @@ export interface A2uiComponent {
   component: HarkroomA2uiComponentName;
   children?: string[];
   columns?: string[];
-  rows?: (string | number)[][];
+  rows?: A2uiCell[][];
+  text?: string;
+  spans?: A2uiSpan[];
   label?: string;
   value?: string;
   options?: { label: string; value: string }[];
   [key: string]: unknown;
+}
+
+/** 표 칸 — 글자·수 또는 링크 칸 `{text, href}`(v4). */
+export type A2uiCell = string | number | A2uiLink;
+export interface A2uiLink {
+  text: string;
+  href: string;
+}
+/** Text 의 `spans` 한 조각 — `href` 가 있으면 인라인 링크다(v4). */
+export interface A2uiSpan {
+  text: string;
+  href?: string;
+}
+
+/**
+ * 링크 목적지(v4) — 허용 스킴은 `https://` 와 `harkroom://` 둘뿐이다. 스키마가 스킴을 거르고, 여기서 모양을 본다.
+ *
+ * - `https://<host>[:port][/…]` — 시스템 브라우저로 연다. 렌더러는 링크 옆에 **목적지 host 를 늘 보인다**(보이는
+ *   글자와 목적지가 갈라지는 길). userinfo(`@`)·빈 host·host 밖 글자는 거절한다 — `https://good.example.com@evil.example.net` 꼴.
+ * - `harkroom://message/<uuid>` · `harkroom://plan/<스레드 uuid>[/<단계 id>]` — 앱 안에서 연다. 그 밖 경로는 거절.
+ *
+ * 서버(Rust)·모바일(Dart)이 같은 규칙을 쓴다(cases.json 의 `bad_link`). 렌더러도 그리기 전에 다시 부른다 —
+ * `null` 이면 링크 없이 글자만 그린다.
+ */
+export type A2uiHref =
+  | { kind: 'https'; href: string; host: string }
+  | { kind: 'message'; href: string; messageId: string }
+  | { kind: 'plan'; href: string; threadRootId: string; stepId?: string };
+
+const UUID_RE = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const HARKROOM_MESSAGE_RE = new RegExp(`^harkroom://message/(${UUID_RE})$`);
+const HARKROOM_PLAN_RE = new RegExp(`^harkroom://plan/(${UUID_RE})(?:/(s[1-9][0-9]{0,3}))?$`);
+const HTTPS_RE = /^https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*)(?::[0-9]{1,5})?(?:[/?#][!-~]*)?$/i;
+export const A2UI_HREF_MAX = 2000;
+
+export function parseA2uiHref(href: unknown): A2uiHref | null {
+  if (typeof href !== 'string' || href.length > A2UI_HREF_MAX) return null;
+  if (!/^[!-~]+$/.test(href)) return null;
+  const m = HARKROOM_MESSAGE_RE.exec(href);
+  if (m) return { kind: 'message', href, messageId: m[1] as string };
+  const p = HARKROOM_PLAN_RE.exec(href);
+  if (p) return p[2] ? { kind: 'plan', href, threadRootId: p[1] as string, stepId: p[2] } : { kind: 'plan', href, threadRootId: p[1] as string };
+  const h = HTTPS_RE.exec(href);
+  if (h) return { kind: 'https', href, host: (h[1] as string).toLowerCase() };
+  return null;
+}
+
+/** 컴포넌트 하나에 든 링크 `{text, href}` 전부(Text 의 spans·Table 칸). */
+export function a2uiLinksOf(c: A2uiComponent): A2uiLink[] {
+  const out: A2uiLink[] = [];
+  if (c.component === 'Text') {
+    for (const sp of c.spans ?? []) if (sp.href !== undefined) out.push({ text: sp.text, href: sp.href });
+  } else if (c.component === 'Table') {
+    for (const row of c.rows ?? []) for (const cell of row) if (cell !== null && typeof cell === 'object') out.push(cell);
+  }
+  return out;
 }
 
 export type HarkroomUiPayload = [
@@ -180,7 +238,8 @@ export type UiRejectCode =
   | 'table_row_width'
   | 'too_many_actions'
   | 'label_chars'
-  | 'duplicate_option';
+  | 'duplicate_option'
+  | 'bad_link';
 
 export type UiCheck = { ok: true } | { ok: false; code: UiRejectCode; id?: string };
 
@@ -316,6 +375,18 @@ export function checkUiStructure(payload: HarkroomUiPayload): UiCheck {
   for (const c of actions) {
     const values = (c.options ?? []).map((o) => o.value);
     if (new Set(values).size !== values.length) return { ok: false, code: 'duplicate_option', id: c.id };
+  }
+
+  // v4 링크. 목적지 모양 → 보이는 글자(라벨과 같은 금지 글자) 순서.
+  for (const c of components) {
+    for (const l of a2uiLinksOf(c)) {
+      if (parseA2uiHref(l.href) === null) return { ok: false, code: 'bad_link', id: c.id };
+      if (hasForbiddenLabelChar(l.text)) return { ok: false, code: 'label_chars', id: c.id };
+    }
+    // spans 는 한 문단으로 그린다 — 링크 아닌 조각의 bidi 글자가 뒤 링크·host 표시를 뒤집지 못하게 모든 조각에 건다.
+    if (c.component === 'Text' && (c.spans ?? []).some((sp) => hasForbiddenLabelChar(sp.text))) {
+      return { ok: false, code: 'label_chars', id: c.id };
+    }
   }
 
   return { ok: true };

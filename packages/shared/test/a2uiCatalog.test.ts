@@ -19,6 +19,7 @@ import {
   pressRoute,
   type A2uiTier,
   type HarkroomUiPayload,
+  parseA2uiHref,
 } from '../src/a2ui.js';
 import { FEATURE_CATALOG } from '../src/featureCatalog.js';
 
@@ -109,6 +110,7 @@ describe('a2ui catalog v1 — cases.json', () => {
         'too_many_actions',
         'label_chars',
         'duplicate_option',
+        'bad_link',
       ].sort(),
     );
   });
@@ -313,5 +315,31 @@ describe('runner instruction ui example', () => {
     const example = JSON.parse(line.slice(line.indexOf('예: `') + 4, line.lastIndexOf('`')));
     expect(judge(example)).toEqual({ valid: true });
     expect(example[0].createSurface.catalogId).toBe(HARKROOM_A2UI_CATALOG_ID);
+  });
+});
+
+describe('a2ui v4 links — parseA2uiHref', () => {
+  const M = 'harkroom://message/026e8958-fdb5-4650-b80a-ba82ef9546fc';
+  it('reads the three allowed targets', () => {
+    expect(parseA2uiHref(M)).toEqual({ kind: 'message', href: M, messageId: '026e8958-fdb5-4650-b80a-ba82ef9546fc' });
+    expect(parseA2uiHref('harkroom://plan/48ae8cda-5bd4-45a0-ad0b-22dc536f0c95/s7')).toMatchObject({ kind: 'plan', stepId: 's7' });
+    expect(parseA2uiHref('https://Docs.Example.com:8443/a?b#c')).toMatchObject({ kind: 'https', host: 'docs.example.com' });
+  });
+  it.each([
+    'javascript:alert(1)',
+    'JaVaScRiPt:alert(1)',
+    'data:text/html,x',
+    'file:///etc/passwd',
+    'http://example.com',
+    'https://good.example.com@evil.example.net/',
+    'https://exa mple.com',
+    'https://example.com/\u202e',
+    'harkroom://settings',
+    'harkroom://message/not-a-uuid',
+    ' https://example.com',
+    '//example.com',
+    42,
+  ])('rejects %s', (href) => {
+    expect(parseA2uiHref(href)).toBeNull();
   });
 });

@@ -14,14 +14,21 @@ import {
   checkUiSize,
   checkUiStructure,
   checkUiTier,
+  parseA2uiHref,
   type A2uiComponent,
+  type A2uiHref,
   type A2uiTier,
   type HarkroomUiPayload,
 } from '@harkroom/shared/a2ui';
 import { useT } from '../i18n/useT';
+import { getExternalOpener } from '../lib/openExternal';
+import { savePlanOpen } from '../lib/threadPlan';
+import { useActiveStore } from '../state/communities';
+import { getController } from '../state/controller';
+import { openPlanStep } from './PlanRefChip';
 
 /**
- * 메시지 `ui`(A2UI v1.0, harkroom 카탈로그 v1: Column·Text·Table·Stat)를 본문 아래에 그린다.
+ * 메시지 `ui`(A2UI v1.0, harkroom 카탈로그 v1: Column·Text·Table·Stat, v4 링크: Text spans·표 링크 칸)를 본문 아래에 그린다.
  *
  * 서버가 저장할 때 본 값이라도 **다시 본다**(크기 → 스키마 → 구조, `a2ui.ts` 와 같은 순서). 하나라도
  * 어긋나거나 그리다 던지면 그림 자리는 점선 한 줄(거절 상자)이 된다 — 일부만 그리지 않고, 원문 JSON 도,
@@ -145,11 +152,15 @@ class PictureBoundary extends Component<{ children: ReactNode; fallback: ReactNo
 }
 
 /** zod 형태는 catalog.schema.json 의 각 컴포넌트와 같은 칸이다. 세밀한 제한(길이·개수·패턴)은 `judgeUi` 가 먼저 본다. */
-const cell = z.union([z.string(), z.number()]);
+const link = z.object({ text: z.string(), href: z.string() }).strict();
+const span = z.object({ text: z.string(), href: z.string().optional() }).strict();
+const cell = z.union([z.string(), z.number(), link]);
 const ColumnApi = { name: 'Column', schema: z.object({ children: z.array(z.string()) }).strict() };
 const TextApi = {
   name: 'Text',
-  schema: z.object({ text: z.string(), variant: z.enum(['heading', 'body', 'caption']).optional() }).strict(),
+  schema: z
+    .object({ text: z.string().optional(), spans: z.array(span).optional(), variant: z.enum(['heading', 'body', 'caption']).optional() })
+    .strict(),
 };
 const TableApi = {
   name: 'Table',
@@ -270,6 +281,67 @@ function str(v: unknown): string {
   return typeof v === 'string' ? v : '';
 }
 
+/**
+ * 링크(카탈로그 v4)를 연다. 목적지는 그리기 직전에 `parseA2uiHref` 로 **다시** 본 것만 온다:
+ * https → OS 브라우저, `harkroom://message` → 앱 안 그 메시지, `harkroom://plan` → 계획 단계(없으면 그 스레드의 계획판).
+ * 실패는 숨기지 않는다(본문 링크 `followLink` 와 같은 알림).
+ */
+export async function openA2uiLink(h: A2uiHref, failText: (href: string) => string): Promise<void> {
+  if (h.kind === 'message') {
+    await getController().openMessage(h.messageId);
+    return;
+  }
+  if (h.kind === 'plan') {
+    if (h.stepId) {
+      await openPlanStep({ rootId: h.threadRootId, stepId: h.stepId, title: null });
+    } else {
+      savePlanOpen(h.threadRootId, true);
+      await getController().openMessage(h.threadRootId);
+    }
+    return;
+  }
+  try {
+    await getExternalOpener().open(h.href);
+  } catch {
+    useActiveStore.getState().pushNotice(failText(h.href));
+  }
+}
+
+/** 링크 한 개 — 밑줄 글자(버튼 모양 아님). https 면 목적지 host 를 늘 보인다(본문은 같은 줄 「 (host)」,
+ *  표 칸 `stacked` 는 다음 줄에 작게 — 모바일 `_A2uiLinkCell` 과 같다). 목적지가 다시 보기에 걸리면 글자만.
+ *  host 는 `<bdi dir="ltr">` 로 감싼다 — 같은 문단의 방향 글자가 host 표시를 뒤집지 못하게(검사기 label_chars 의 겹 방어). */
+function A2uiLink({ text, href, stacked = false }: { text: string; href: unknown; stacked?: boolean }) {
+  const t = useT();
+  const h = parseA2uiHref(href);
+  if (!h) return <span>{text}</span>;
+  return (
+    <>
+      <a
+        href={h.href}
+        data-a2ui-link={h.kind}
+        className="cursor-pointer rounded-[2px] text-link underline underline-offset-2 hover:decoration-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        onClick={(e) => {
+          e.preventDefault();
+          void openA2uiLink(h, (href) => t('chat.openLinkFailed', { href }));
+        }}
+      >
+        {text}
+      </a>
+      {h.kind === 'https' &&
+        (stacked ? (
+          <span data-testid="a2ui-link-host" className="block text-[0.85em] text-fg-muted">
+            <bdi dir="ltr">{h.host}</bdi>
+          </span>
+        ) : (
+          <span data-testid="a2ui-link-host" className="text-[0.88em] text-fg-muted">
+            {' '}
+            <bdi dir="ltr">({h.host})</bdi>
+          </span>
+        ))}
+    </>
+  );
+}
+
 export function A2uiText({ node }: { node: A2uiComponent }) {
   const variant = str(node.variant) || 'body';
   const cls =
@@ -280,7 +352,11 @@ export function A2uiText({ node }: { node: A2uiComponent }) {
         : 'text-fg';
   return (
     <p data-a2ui="Text" data-variant={variant} className={`whitespace-pre-wrap break-words ${cls}`}>
-      {str(node.text)}
+      {Array.isArray(node.spans)
+        ? node.spans.map((sp, i) =>
+            sp.href === undefined ? <Fragment key={i}>{sp.text}</Fragment> : <A2uiLink key={i} text={sp.text} href={sp.href} />,
+          )
+        : str(node.text)}
     </p>
   );
 }
@@ -361,6 +437,13 @@ export function A2uiTable({ node }: { node: A2uiComponent }) {
               shown.map((row, r) => (
                 <tr key={r}>
                   {row.map((v, i) => {
+                    if (v !== null && typeof v === 'object') {
+                      return (
+                        <td key={i} data-link="true" className={`${cell} min-w-[4em] text-left`}>
+                          <A2uiLink text={v.text} href={v.href} stacked />
+                        </td>
+                      );
+                    }
                     const num = typeof v === 'number';
                     return (
                       <td
