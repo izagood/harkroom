@@ -10,7 +10,9 @@ library;
 import 'package:flutter/material.dart';
 
 import '../api/api_client.dart';
+import '../api/ask.dart';
 import '../api/models.dart';
+import '../api/permission_card.dart' show permOptApproveTurn;
 import '../i18n/i18n.dart';
 import '../screens/message_link.dart' show openMessageLink;
 import '../state/app_scope.dart';
@@ -86,6 +88,7 @@ class CardUiView extends StatefulWidget {
     this.api,
     this.openSource,
     this.planStart,
+    this.answerOption,
   });
 
   final MessageRow message;
@@ -98,6 +101,9 @@ class CardUiView extends StatefulWidget {
   final void Function(String rootId)? openSource;
   final Future<void> Function()? planStart;
 
+  /// 묶음 결정 줄에 끼울 때 — 선택지 답을 묶음 길로 보낸다([CardPressRouter.answerOption]).
+  final Future<void> Function(String optionId)? answerOption;
+
   @override
   State<CardUiView> createState() => _CardUiViewState();
 }
@@ -107,6 +113,16 @@ class _CardUiViewState extends State<CardUiView> {
   List<String>? _accounts;
   bool _busy = false;
 
+  /// 답했거나 닫힌 물음 — 버튼을 모두 끈다(Q4 designer d). [build] 가 매번 다시 정한다.
+  bool _closed = false;
+
+  /// 이 글 meta 의 물음이 답해졌을 때 고른 선택지 id.
+  String? _chose;
+
+  /// ① 그림 버튼 누름이 성공한 뒤의 로컬 「✓ 라벨 시각」(designer Q4 B4, 서버 값 없음).
+  String? _doneLabel;
+  DateTime? _doneAt;
+
   CardPressRouter _router(BuildContext context) => CardPressRouter(
         api: widget.api ?? context.getInheritedWidgetOfExactType<AppScope>()?.notifier?.api,
         message: widget.message,
@@ -114,13 +130,21 @@ class _CardUiViewState extends State<CardUiView> {
         host: widget.host,
         openSource: widget.openSource ?? (rootId) => openMessageLink(context, rootId),
         planStart: widget.planStart,
+        answerOption: widget.answerOption,
       );
 
-  Future<void> _run(Future<bool> Function() f) async {
+  Future<void> _run(Future<bool> Function() f, {String? doneLabel}) async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      await f();
+      final ok = await f();
+      // ① 에이전트 그림만 — ②·③ 은 같은 글 meta 의 답으로 상태 줄이 선다.
+      if (ok && mounted && doneLabel != null && widget.origin == 'agent') {
+        setState(() {
+          _doneLabel = doneLabel;
+          _doneAt = DateTime.now();
+        });
+      }
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(context.t.cardPressFailed)));
@@ -145,18 +169,50 @@ class _CardUiViewState extends State<CardUiView> {
     };
     // C1 — 배지 옆 고정 캡션. {agent} 는 글쓴이, {owner} 는 같은 글 meta 의 소유자.
     final app = context.getInheritedWidgetOfExactType<AppScope>()?.notifier;
-    String nameOf(String id) => app?.displayNameOf(id) ?? id;
+    // 계정 목록에 없으면 id 앞 8자(데스크톱과 같다).
+    String nameOf(String id) =>
+        app != null && app.accounts.containsKey(id) ? app.displayNameOf(id) : (id.length > 8 ? id.substring(0, 8) : id);
     final ownerId = cardOwnerIdOf(widget.message.meta);
     final caption = switch (widget.origin) {
       'agent' => t.cardCaptionAgent(nameOf(widget.message.authorId)),
       'server_choice' => t.cardCaptionChoice,
       _ => t.cardCaptionGrant(ownerId == null ? '?' : nameOf(ownerId)),
     };
-    return Container(
+    // Q4 — 물음의 상태는 같은 글의 meta 에서만 읽는다(새 서버 요청 없음).
+    final ask = AskMeta.read(widget.message.meta);
+    final meId = app?.me?.id;
+    _closed = ask != null && !ask.isOpen;
+    _chose = ask?.answeredWith;
+    // ② 선택 카드가 나를 기다리면 주황(accent) 「내 차례」 — 노랑(warning)은 ③ 봉인만 갖는다(designer Q4 B1).
+    // 「사람 아무나」도 사람인 나에게는 내 차례다(옛 ask_card·데스크톱 askIsForMe 와 같다, designer Q4 B2).
+    final to = ask?.to;
+    final myTurn = widget.origin == 'server_choice' &&
+        ask != null &&
+        ask.isOpen &&
+        meId != null &&
+        (to is AskAnyHuman || (to is AskAccount && to.accountId == meId));
+    String? status;
+    if (ask != null && ask.answeredWith != null) {
+      final chose = ask.answeredWith!;
+      final label = chose == askTextOptionId
+          ? (ask.answeredText ?? chose)
+          : chose == permOptApproveTurn
+              ? t.cardGrantApproveTurn
+              : ask.options.where((o) => o.id == chose).map((o) => o.label).firstOrNull ?? chose;
+      final time = _hm(_answeredAt(widget.message));
+      final by = ask.answeredBy;
+      status = (by != null && by != meId ? t.cardAnsweredBy(label, time, nameOf(by)) : t.cardAnswered(label, time)).replaceAll('  ', ' ').trim();
+    } else if (_closed) {
+      status = t.askClosed;
+    } else if (ask == null && _doneLabel != null) {
+      status = t.cardAnswered(_doneLabel!, _hm(_doneAt));
+    }
+    final dimmed = ask == null && _doneLabel != null;
+    final card = Container(
       key: Key('card-ui-${widget.message.id}'),
       decoration: BoxDecoration(
         color: k.surfaceRaised,
-        border: Border.all(color: grant ? k.warningBorder : k.border),
+        border: Border.all(color: grant ? k.warningBorder : myTurn ? k.accent : k.border),
         borderRadius: BorderRadius.circular(HarkroomRadius.row),
       ),
       clipBehavior: Clip.antiAlias,
@@ -191,16 +247,24 @@ class _CardUiViewState extends State<CardUiView> {
                       child: Text(badge, style: TextStyle(fontSize: 12, color: k.fgMuted)),
                     ),
                     Text(caption, key: const Key('card-caption'), style: TextStyle(fontSize: 12, color: k.fgMuted)),
+                    if (myTurn)
+                      Text(t.cardMyTurn, key: const Key('card-my-turn'), style: TextStyle(fontSize: 12, color: k.accentText, fontWeight: FontWeight.w600)),
                   ],
                 ),
                 const SizedBox(height: 8),
                 if (root != null) _node(context, router, byId, root, 0),
+                if (status != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(status, key: const Key('card-status'), style: TextStyle(fontSize: 12, color: k.fgMuted)),
+                  ),
               ],
             ),
           ),
         ],
       ),
     );
+    return dimmed ? Opacity(key: const Key('card-dimmed'), opacity: 0.7, child: card) : card;
   }
 
   Widget _node(BuildContext context, CardPressRouter router, Map<String, Map> byId, Map c, int depth) {
@@ -213,8 +277,8 @@ class _CardUiViewState extends State<CardUiView> {
     Widget button(String label, VoidCallback? onPressed, {Key? key, bool outline = false}) => SizedBox(
           width: double.infinity,
           child: grant && !outline
-              ? FilledButton(key: key, style: FilledButton.styleFrom(minimumSize: tall), onPressed: _busy ? null : onPressed, child: Text(label))
-              : OutlinedButton(key: key, style: OutlinedButton.styleFrom(minimumSize: tall), onPressed: _busy ? null : onPressed, child: Text(label)),
+              ? FilledButton(key: key, style: FilledButton.styleFrom(minimumSize: tall), onPressed: _busy || _closed ? null : onPressed, child: Text(label))
+              : OutlinedButton(key: key, style: OutlinedButton.styleFrom(minimumSize: tall), onPressed: _busy || _closed ? null : onPressed, child: Text(label)),
         );
 
     switch (c['component']) {
@@ -255,16 +319,27 @@ class _CardUiViewState extends State<CardUiView> {
         final route = router.routeOf('Button');
         // plan_start 는 계획 보드에서만 요청이 된다 — 메시지 카드에서는 누를 수 없다(0 요청).
         final live = route != null && (route != 'plan_start' || widget.host == CardHost.planBoard);
-        return button(c['label'] as String, live ? () => _run(() => router.press(c)) : null, key: Key('card-button-$id'));
+        final label = c['label'] as String;
+        return button(label, live ? () => _run(() => router.press(c), doneLabel: label) : null, key: Key('card-button-$id'));
       case 'ChoicePicker':
         final opts = (c['options'] as List).cast<Map>();
+        // ○/◉ 표시 + 「하나를 고르면 바로 보냅니다」(designer b). 고른 것은 같은 글 meta 의 답으로 안다.
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (!_closed)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Text(t.cardChoiceHint, key: Key('card-choice-hint-$id'), style: TextStyle(fontSize: 12, color: k.fgMuted)),
+              ),
             for (var i = 0; i < opts.length; i++)
               Padding(
                 padding: EdgeInsets.only(bottom: i == opts.length - 1 ? 0 : 6),
-                child: button(opts[i]['label'] as String, () => _run(() => router.press(c, index: i)), key: Key('card-choice-$id-$i')),
+                child: button(
+                  '${_chose != null && router.askOptionIdAt(i) == _chose ? '◉' : '○'} ${opts[i]['label'] as String}',
+                  () => _run(() => router.press(c, index: i), doneLabel: opts[i]['label'] as String),
+                  key: Key('card-choice-$id-$i'),
+                ),
               ),
           ],
         );
@@ -273,7 +348,7 @@ class _CardUiViewState extends State<CardUiView> {
           key: Key('card-textfield-$id'),
           label: c['label'] as String,
           placeholder: c['placeholder'] as String?,
-          send: (text) => _run(() => router.press(c, text: text)),
+          send: _closed ? null : (text) => _run(() => router.press(c, text: text)),
         );
       case 'BundleRow':
         final item = c['item'] as int;
@@ -304,6 +379,7 @@ class _CardUiViewState extends State<CardUiView> {
           'decline' => t.cardGrantDecline,
           'reapprove' => t.cardGrantReapprove,
           'grant_7d' => t.cardGrantSevenDays,
+          'approve_turn' => t.cardGrantApproveTurn,
           _ => t.cardGrantApproveOnce,
         };
         return button(label, () => _run(() => router.press(c, account: _account)), key: Key('card-grant-$g'), outline: g == 'decline');
@@ -315,7 +391,7 @@ class _CardUiViewState extends State<CardUiView> {
           children: [
             OutlinedButton(
               key: Key('card-account-$id'),
-              onPressed: _busy
+              onPressed: _busy || _closed
                   ? null
                   : () => _run(() async {
                         // B3 — 계정 목록은 누를 때 받아 온다.
@@ -340,7 +416,7 @@ class _CardTextField extends StatefulWidget {
   const _CardTextField({super.key, required this.label, required this.placeholder, required this.send});
   final String label;
   final String? placeholder;
-  final Future<void> Function(String text) send;
+  final Future<void> Function(String text)? send;
 
   @override
   State<_CardTextField> createState() => _CardTextFieldState();
@@ -364,7 +440,20 @@ class _CardTextFieldState extends State<_CardTextField> {
               decoration: InputDecoration(labelText: widget.label, hintText: widget.placeholder),
             ),
           ),
-          TextButton(onPressed: () => widget.send(_c.text), child: Text(context.t.cardTextSend)),
+          TextButton(onPressed: widget.send == null ? null : () => widget.send!(_c.text), child: Text(context.t.cardTextSend)),
         ],
       );
+}
+
+/// 답한 시각 — 같은 글 meta 의 `ask.answeredAt` 이 있으면 그것, 없으면 글이 고쳐진 시각(답이 글을 고친다).
+DateTime? _answeredAt(MessageRow m) {
+  final ask = m.meta['ask'];
+  final at = ask is Map && ask['answeredAt'] is String ? DateTime.tryParse(ask['answeredAt'] as String) : null;
+  return at ?? m.editedAt;
+}
+
+String _hm(DateTime? at) {
+  if (at == null) return '';
+  final l = at.toLocal();
+  return '${l.hour.toString().padLeft(2, '0')}:${l.minute.toString().padLeft(2, '0')}';
 }

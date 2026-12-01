@@ -84,7 +84,117 @@ void main() {
   setUp(() => CardUiFlags.cardUiB.value = true);
   tearDown(() => CardUiFlags.cardUiB.value = CardUiFlags.defaultCardUiB);
 
-  test('깃발 기본은 꺼짐', () => expect(CardUiFlags.defaultCardUiB, isFalse));
+  test('깃발 기본은 켜짐(Q4)', () => expect(CardUiFlags.defaultCardUiB, isTrue));
+
+  testWidgets('Q4 approve_turn: 같은 글 선택지에 있을 때만 보이고 ask-answer 로 approve_turn 을 보낸다', (tester) async {
+    final card = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['g']},
+      {'id': 'g', 'component': 'GrantButton', 'grant': 'approve_turn'},
+    ]);
+    expect(checkUiForTier(card, 'server_grant').ok, isTrue);
+    // 선택지에 approve_turn 없음 → 버튼 없음.
+    final s = _Server();
+    final without = _msg(meta: _permMeta, uiOrigin: 'server_grant', cardUi: card);
+    await tester.pumpWidget(_host(CardUiView(message: without, origin: 'server_grant', tree: card, api: s.api)));
+    expect(find.byKey(const Key('card-grant-approve_turn')), findsNothing);
+    final meta = {
+      ..._permMeta,
+      'ask': {
+        'options': [
+          {'id': 'approve_mandate', 'label': 'Approve'},
+          {'id': 'approve_turn', 'label': 'This turn only'},
+          {'id': 'deny', 'label': 'Deny'},
+        ],
+      },
+    };
+    final m = _msg(meta: meta, uiOrigin: 'server_grant', cardUi: card);
+    await tester.pumpWidget(_host(CardUiView(key: const Key('k2'), message: m, origin: 'server_grant', tree: card, api: s.api)));
+    expect(find.text('This turn only'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('card-grant-approve_turn')));
+    await tester.pumpAndSettle();
+    expect(s.calls.single, contains('ask-answer'));
+    expect(jsonEncode(s.bodies.single), contains('approve_turn'));
+  });
+
+  testWidgets('Q4 답한 ② 카드: ○/◉, 상태 줄, 버튼 꺼짐, 남이 답하면 id 앞 8자', (tester) async {
+    final card = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['p']},
+      {'id': 'p', 'component': 'ChoicePicker', 'label': 'Pick', 'options': [
+        {'label': 'Red', 'value': 'r'},
+        {'label': 'Blue', 'value': 'b'},
+      ]},
+    ]);
+    final meta = {
+      'kind': 'ask',
+      'ask': {
+        'options': [
+          {'id': 'o1', 'label': 'Red'},
+          {'id': 'o2', 'label': 'Blue'},
+        ],
+        'answeredWith': 'o2',
+        'answeredBy': 'acct-0123456789',
+        'answeredAt': '2026-11-01T01:02:00Z',
+      },
+    };
+    final m = _msg(meta: meta, uiOrigin: 'server_choice', cardUi: card);
+    expect(showsServerCardUi(m), isTrue);
+    final s = _Server();
+    await tester.pumpWidget(_host(CardUiView(message: m, origin: 'server_choice', tree: card, api: s.api)));
+    expect(find.text('○ Red'), findsOneWidget);
+    expect(find.text('◉ Blue'), findsOneWidget);
+    expect(find.byKey(const Key('card-choice-hint-p')), findsNothing);
+    final status = tester.widget<Text>(find.byKey(const Key('card-status'))).data!;
+    expect(status, startsWith('✓ Blue '));
+    expect(status, endsWith(' · acct-012'));
+    await tester.tap(find.byKey(const Key('card-choice-p-0')));
+    await tester.pumpAndSettle();
+    expect(s.calls, isEmpty);
+  });
+
+  testWidgets('Q4 열린 ② 카드: 힌트가 보이고 누르면 보낸다', (tester) async {
+    final card = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['p']},
+      {'id': 'p', 'component': 'ChoicePicker', 'label': 'Pick', 'options': [
+        {'label': 'Red', 'value': 'r'},
+        {'label': 'Blue', 'value': 'b'},
+      ]},
+    ]);
+    final meta = {
+      'kind': 'ask',
+      'ask': {
+        'options': [
+          {'id': 'o1', 'label': 'Red'},
+          {'id': 'o2', 'label': 'Blue'},
+        ],
+      },
+    };
+    final m = _msg(meta: meta, uiOrigin: 'server_choice', cardUi: card);
+    final s = _Server();
+    await tester.pumpWidget(_host(CardUiView(message: m, origin: 'server_choice', tree: card, api: s.api)));
+    expect(find.text('Picking one sends it right away'), findsOneWidget);
+    expect(find.byKey(const Key('card-status')), findsNothing);
+    await tester.tap(find.byKey(const Key('card-choice-p-0')));
+    await tester.pumpAndSettle();
+    expect(s.calls.single, contains('ask-answer'));
+  });
+
+  testWidgets('Q4 B4: ① 그림 버튼을 누르고 성공하면 로컬 「✓ 라벨 시각」 한 줄 + 흐림', (tester) async {
+    final ui = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['b']},
+      {'id': 'b', 'component': 'Button', 'label': 'Go', 'value': 'go'},
+    ]);
+    final m = _msg(ui: ui);
+    final s = _Server();
+    await tester.pumpWidget(_host(CardUiView(message: m, origin: 'agent', tree: ui, api: s.api)));
+    expect(find.byKey(const Key('card-status')), findsNothing);
+    expect(find.byKey(const Key('card-dimmed')), findsNothing);
+    await tester.tap(find.byKey(const Key('card-button-b')));
+    await tester.pumpAndSettle();
+    expect(s.calls.single, contains('ui-action'));
+    final st = tester.widget<Text>(find.byKey(const Key('card-status')));
+    expect(st.data, startsWith('✓ Go '));
+    expect(find.byKey(const Key('card-dimmed')), findsOneWidget);
+  });
 
   test('tier-cases.json 과 같은 판정', () {
     final d = jsonDecode(File('../../packages/shared/a2ui/tier-cases.json').readAsStringSync()) as Map;

@@ -8,13 +8,14 @@ library;
 import '../api/api_client.dart';
 import '../api/ask.dart' show askTakesText, askTextMaxChars;
 import '../api/models.dart';
+import '../api/permission_card.dart' show permOptApproveTurn;
 import 'a2ui_check.dart';
 
 /// 카드가 놓인 자리. 계획 보드에서만 plan_start 가 요청이 된다 — 메시지 카드에서는 0 요청이다.
 enum CardHost { message, planBoard }
 
 /// 권한 카드 승인 선택지 id(shared `PERMISSION_CARD_OPTION`) — 주 승인부터. 카드 meta 에 있는 첫 것을 쓴다.
-const _approveOptionIds = ['approve_mandate', 'approve_new_mandate', 'approve']; // 데스크톱 CardUi.permissionOptionFor 와 같은 순서. [이번 턴만](approve_turn)은 grant 낱말로 나타낼 수 없어 고르지 않는다.
+const _approveOptionIds = ['approve_mandate', 'approve_new_mandate', 'approve']; // 데스크톱 CardUi.permissionOptionFor 와 같은 순서.
 const _denyOptionId = 'deny';
 
 class CardPressRouter {
@@ -25,6 +26,7 @@ class CardPressRouter {
     this.host = CardHost.message,
     this.openSource,
     this.planStart,
+    this.answerOption,
   });
 
   final ApiClient? api;
@@ -39,6 +41,13 @@ class CardPressRouter {
 
   /// 계획 보드의 시작 — 계획 보드 호스트에서만 불린다.
   final Future<void> Function()? planStart;
+
+  /// 묶음(askBundle) 결정 줄에 끼운 원본 카드 — 선택지 답을 원본 글이 아니라 묶음 길(`answerBundleItem`)로 보낸다.
+  /// 옛 결정 줄 AskCard 의 `embeddedAnswer` 와 같은 길이다. 글 답(TextField)은 묶음 길이 없어 보내지 않는다.
+  final Future<void> Function(String optionId)? answerOption;
+
+  Future<void> _answer(ApiClient a, String optionId) =>
+      answerOption != null ? answerOption!(optionId) : a.answerAsk(message.channelId, message.id, optionId);
 
   Map<String, Object?> get _meta => message.meta;
 
@@ -59,6 +68,9 @@ class CardPressRouter {
         return _mergeDenial() != null;
       case 'approve_once':
         return _onceRequest() != null;
+      case 'approve_turn':
+        // 같은 글의 선택지에 [이번 턴만]이 있을 때만 — 옛 권한 카드와 같은 조건.
+        return pr is Map && _askOption(const [permOptApproveTurn]) != null;
       default:
         return false;
     }
@@ -144,6 +156,7 @@ class CardPressRouter {
         return true;
       case 'ask_answer':
         if (name == 'TextField') {
+          if (answerOption != null) return false;
           final body = text?.trim() ?? '';
           if (body.isEmpty || a2uiCharCount(body) > askTextMaxChars || !askTakesText(_meta)) return false;
           await a.answerAskText(message.channelId, message.id, body);
@@ -152,7 +165,7 @@ class CardPressRouter {
         if (index == null) return false;
         final optionId = askOptionIdAt(index);
         if (optionId == null) return false;
-        await a.answerAsk(message.channelId, message.id, optionId);
+        await _answer(a, optionId);
         return true;
       case 'plan_start':
         if (host != CardHost.planBoard || planStart == null) return false;
@@ -173,10 +186,14 @@ class CardPressRouter {
         if (!grantMatches(grant)) return false;
         switch (grant) {
           case 'approve' || 'reapprove':
-            await a.answerAsk(message.channelId, message.id, _askOption(_approveOptionIds)!);
+            await _answer(a, _askOption(_approveOptionIds)!);
+            return true;
+          case 'approve_turn':
+            // 옛 권한 카드의 [이번 턴만]과 같은 길 — 선택지 id 로 답한다.
+            await _answer(a, permOptApproveTurn);
             return true;
           case 'decline':
-            await a.answerAsk(message.channelId, message.id, _denyOptionId);
+            await _answer(a, _denyOptionId);
             return true;
           case 'grant_7d':
             final (agentId, denialId) = _mergeDenial()!;

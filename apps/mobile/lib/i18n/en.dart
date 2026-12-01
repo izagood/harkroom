@@ -1770,6 +1770,16 @@ class StringsEn implements Strings {
 
   @override
   String get cardAccountNone => 'No accounts reported';
+  @override
+  String get cardGrantApproveTurn => 'This turn only';
+  @override
+  String get cardChoiceHint => 'Picking one sends it right away';
+  @override
+  String get cardMyTurn => 'Your turn';
+  @override
+  String cardAnswered(String label, String time) => '✓ $label $time';
+  @override
+  String cardAnsweredBy(String label, String time, String who) => '✓ $label $time · $who';
 
   @override
   String get cardTextSend => 'Send';
