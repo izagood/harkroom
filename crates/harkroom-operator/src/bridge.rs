@@ -584,6 +584,17 @@ impl RunnerLinkHandler for LinkHandler {
             {
                 return Some(r);
             }
+            // 검토 판정 적기 — `pr.status` 와 같은 gh 길로 head·diffId·base 를 읽어 서버에 적는다.
+            if let Some(r) = crate::turn_review_record::maybe_handle(
+                &m.pr_status,
+                agent_id,
+                &req,
+                lease.as_ref(),
+                &post,
+                &log,
+            ) {
+                return Some(r);
+            }
             // 외부 API(TS run.ts 순서: turnPrStatus → turnApi). 키는 이 프로세스 메모리에만 잠깐 있다.
             if let Some(r) = m
                 .api

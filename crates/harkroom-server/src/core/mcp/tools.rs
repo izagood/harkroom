@@ -42,6 +42,7 @@ pub const SERVED: &[&str] = &[
     "secret.rotate",
     "attachment.upload",
     "pr.status",
+    "review.record",
     // [`super::attachment_fetch`] — 거절·텍스트·PDF·작은 그림. 3MiB 넘는 그림 줄이기만 TS.
     "attachment.fetch",
     // S5.4 — 기다리지 않는 폴([`super::inbox_poll`]). 긴 폴·`version` 은 `writes::answer` 가 허브·쓰기 풀이 있을 때만, 임대는 TS.
@@ -481,7 +482,9 @@ pub async fn answer(
         "attachment.fetch" => super::attachment_fetch::answer(pool, me, args).await,
         "grant.list" => super::reads4::answer(pool, me, tool, args).await,
         "secret.mount" | "secret.generate" | "secret.import" | "secret.rotate"
-        | "attachment.upload" | "pr.status" => super::operator_only::answer(tool, args),
+        | "attachment.upload" | "pr.status" | "review.record" => {
+            super::operator_only::answer(tool, args)
+        }
         "workitem.list" | "automation.list" => {
             super::reads3::answer(pool, me, tool, args, cause).await
         }

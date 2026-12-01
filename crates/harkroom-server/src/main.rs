@@ -1812,6 +1812,32 @@ async fn main() {
         }
         _ => None,
     };
+    // MG1 — `POST /agent/review-verdicts`(검토 판정 적기). 스위치 `HARKROOM_MERGE_SCOPE` 가 off(기본)면 권한도 보지 않고
+    // 길도 붙이지 않는다 — 꺼 둔 동안은 새 표 권한이 없어도 기동이 막히지 않는다.
+    let review_verdict_write = match &state.write {
+        Some(w)
+            if harkroom_server::core::review_verdict::mode()
+                != harkroom_server::core::review_verdict::Mode::Off =>
+        {
+            use harkroom_server::core::review_verdict as t;
+            match write::missing_in(w, t::REVIEW_VERDICT_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: review verdicts off — missing privileges {m:?}");
+                    refuse_missing_grants(&m);
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: review verdicts off — privilege check failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     // P4 — `POST /agent/pr-status-checks`(pr.status 읽기 허락). 쓰기 풀에 [`PR_STATUS_CHECKS_PRIVILEGES`] 가 다 있을 때만.
     let pr_status_checks_write = match &state.write {
         Some(w) => {
@@ -4072,6 +4098,21 @@ async fn main() {
             core_routes.http.extend(gd.http);
             core_routes.sockets.extend(gd.sockets);
         }
+        // MG1 — 검토 판정 적기 1줄. 스위치가 shadow·on 이고 권한이 있을 때만.
+        if let Some(w) = review_verdict_write {
+            use harkroom_server::core::review_verdict as rv;
+            let gates = rv::Gates::from_env();
+            if gates.is_empty() {
+                eprintln!(
+                    "front: review verdicts — no reviewer is set ({} empty or malformed), every record is refused",
+                    rv::GATES_ENV
+                );
+            }
+            let r = rv::routes(w, gates, auth.clone(), state.cors.clone());
+            core_routes.router = core_routes.router.merge(r.router);
+            core_routes.http.extend(r.http);
+            core_routes.sockets.extend(r.sockets);
+        }
         // P4 — pr.status 읽기 허락 1줄. 권한이 있을 때만 — 아니면 TS 에 남는다.
         if let Some(w) = pr_status_checks_write {
             let ps = harkroom_server::core::pr_status_checks::routes(
@@ -5633,6 +5674,14 @@ async fn main() {
             eprintln!("front: late report notify shadow")
         }
         harkroom_server::core::late_report::Mode::Off => {}
+    }
+    // MG1 — 검토 판정 기록 스위치(`HARKROOM_MERGE_SCOPE`, 기본 꺼짐). 켜졌을 때만 한 줄.
+    match harkroom_server::core::review_verdict::mode() {
+        harkroom_server::core::review_verdict::Mode::On => eprintln!("front: merge scope on"),
+        harkroom_server::core::review_verdict::Mode::Shadow => {
+            eprintln!("front: merge scope shadow")
+        }
+        harkroom_server::core::review_verdict::Mode::Off => {}
     }
     eprintln!("front: listening on :{port}");
     axum::serve(
