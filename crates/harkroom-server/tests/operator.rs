@@ -1110,6 +1110,133 @@ async fn revoke_event_disconnects_without_waiting() {
     }
 }
 
+/// 놀고 있는 오퍼레이터 — hello 뒤로 텍스트 프레임을 하나도 보내지 않고 ping 에 pong 만 답한다. 붙어 있는 동안
+/// `last_seen_at` 이 고쳐져야 한다(전에는 텍스트 프레임만 세어 접속한 시각에 멈췄다).
+#[tokio::test]
+async fn idle_operator_pong_refreshes_last_seen() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let tag = format!("opi{}", std::process::id());
+    let human: String = sqlx::query_scalar(
+        "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text",
+    )
+    .bind(format!("{tag}-human"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let sess = format!("{tag}-sess");
+    sqlx::query("insert into session(token_hash, account_id, expires_at) values ($1, $2::uuid, now() + interval '1 day')")
+        .bind(hash_token(&sess))
+        .bind(&human)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let timing = OpTiming {
+        heartbeat: Duration::from_millis(200),
+        last_seen_write: Duration::from_millis(200),
+        revalidate: Duration::from_secs(3600),
+        cap_touch: Duration::from_secs(3600),
+        ..OpTiming::default()
+    };
+    let write = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(w) => write_pool(&w).await,
+        Err(_) => pool.clone(),
+    };
+    let core = OperatorCore::new(
+        pool.clone(),
+        write.clone(),
+        Arc::new(harkroom_server::trust_proxy::parse(None).unwrap()),
+        Hub::new(),
+        OperatorHub::new(),
+        timing,
+    );
+    let app = router(
+        core.clone(),
+        AuthPools {
+            read: pool.clone(),
+            write: Some(write.clone()),
+        },
+        Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+    );
+    let base = format!("http://{}", common::serve(app).await);
+
+    let (s, rc) = req(
+        &base,
+        Method::POST,
+        "/operators/register-codes",
+        Some(&sess),
+        "{}",
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{rc}");
+    let body = json!({ "code": rc["code"], "name": format!("{tag}-idle") }).to_string();
+    let (s, c) = req(&base, Method::POST, "/operators/claim", None, &body).await;
+    assert_eq!(s, StatusCode::OK, "{c}");
+    let id = c["operator"]["id"].as_str().unwrap().to_owned();
+    let mut ws = connect(&base, c["token"].as_str().unwrap()).await;
+    ws.send(Message::Text(json!({ "type": "hello" }).to_string().into()))
+        .await
+        .unwrap();
+    assert!(
+        eventually(
+            &pool,
+            "select last_seen_at is not null from operator where id = $1::uuid",
+            &id
+        )
+        .await,
+        "hello writes last_seen_at"
+    );
+    let at_hello: String =
+        sqlx::query_scalar("select last_seen_at::text from operator where id = $1::uuid")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // 읽기만 한다 — 읽는 동안 클라이언트가 ping 에 pong 을 답한다. 텍스트 프레임은 보내지 않는다.
+    let reader = tokio::spawn(async move {
+        while let Some(m) = ws.next().await {
+            if matches!(m, Ok(Message::Close(_)) | Err(_)) {
+                break;
+            }
+        }
+    });
+    let mut refreshed = false;
+    for _ in 0..50 {
+        refreshed = sqlx::query_scalar(
+            "select last_seen_at > $2::timestamptz from operator where id = $1::uuid",
+        )
+        .bind(&id)
+        .bind(&at_hello)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if refreshed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(core.hub.is_online(&id), "idle operator stays connected");
+    assert!(
+        refreshed,
+        "pong alone refreshes last_seen_at while the operator is idle"
+    );
+    reader.abort();
+
+    for (sql, id) in [
+        (
+            "delete from operator where owner_account_id = $1::uuid",
+            &human,
+        ),
+        ("delete from session where account_id = $1::uuid", &human),
+    ] {
+        sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
+    }
+}
+
 /// 에이전트를 지우면(`DELETE /accounts/agents/{id}` 의 몸통) 배정 행이 지워지고, 그 오퍼레이터가 붙어 있으면 곧바로
 /// `unassign{drain:false}` 를 받는다 — 받지 못하면 오퍼레이터는 다음 접속까지 지운 에이전트의 러너를 붙든다.
 #[tokio::test]

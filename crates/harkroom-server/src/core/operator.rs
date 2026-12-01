@@ -5,6 +5,7 @@
 //!
 //! - ping 30초(직전 ping 에 pong 이 없으면 끊음) — 프록시가 조용히 걷어간 소켓은 close 를 주지 않는다.
 //! - `last_seen_at` 은 30초에 한 번만 쓰고, 끊길 때 쓰지 않은 프레임이 있었으면 한 번 더 쓴다(TS `LAST_SEEN_WRITE_MS`).
+//!   텍스트 프레임과 pong 을 모두 센다 — 놀고 있어 프레임이 없는 오퍼레이터도 붙어 있는 동안은 고쳐진다.
 //! - 토큰 재검증 60초: TS 는 같은 프로세스의 DELETE·계정 삭제가 허브를 직접 불러 끊는다. 코어가 이 프로세스로 오면 TS 쪽
 //!   라우트가 이 허브에 닿지 못하므로, 여기서 주기적으로 `revoked_at`·토큰을 다시 보고 4401 로 끊는다(`/ws` 의 재검증과 같은 몫).
 //! - 그 주기를 기다리지 않는 길: TS 가 폐기한 뒤 내는 `operator.changed`(계정 삭제 `DELETE /accounts/me` 등)는 outbox 로 이
@@ -268,6 +269,27 @@ fn spawn_version_writer(core: Arc<OperatorCore>) {
     });
 }
 
+/// `last_seen_at` 쓰기 간격 — 오퍼레이터가 살아 있다는 표지(텍스트 프레임·pong)마다 묻고, `every` 에 한 번만 쓰라고 답한다.
+/// 쓰지 않고 넘긴 표지가 있으면 `unwritten` 에 남겨 끊길 때 한 번 더 쓴다.
+#[derive(Default)]
+struct SeenGate {
+    written_at: Option<Instant>,
+    unwritten: bool,
+}
+
+impl SeenGate {
+    fn mark(&mut self, now: Instant, every: Duration) -> bool {
+        let write = self
+            .written_at
+            .is_none_or(|at| now.duration_since(at) >= every);
+        if write {
+            self.written_at = Some(now);
+        }
+        self.unwritten = !write;
+        write
+    }
+}
+
 /// GET `/operator`.
 pub async fn upgrade(
     State(core): State<Arc<OperatorCore>>,
@@ -293,8 +315,7 @@ async fn run(core: Arc<OperatorCore>, socket: WebSocket, operator_id: String, to
     let mut revalidate = tokio::time::interval(core.timing.revalidate);
     revalidate.tick().await;
     let mut answered = true;
-    let mut last_seen_at: Option<Instant> = None;
-    let mut unwritten = false;
+    let mut seen = SeenGate::default();
 
     loop {
         tokio::select! {
@@ -316,24 +337,26 @@ async fn run(core: Arc<OperatorCore>, socket: WebSocket, operator_id: String, to
             },
             m = stream.recv() => match m {
                 Some(Ok(Message::Text(t))) => {
-                    let now = Instant::now();
-                    if last_seen_at.is_none_or(|at| now.duration_since(at) >= core.timing.last_seen_write) {
-                        last_seen_at = Some(now);
-                        unwritten = false;
+                    if seen.mark(Instant::now(), core.timing.last_seen_write) {
                         core.touch_last_seen(&operator_id);
-                    } else {
-                        unwritten = true;
                     }
                     core.hub.on_operator_message(&reg, t.as_str());
                 }
-                Some(Ok(Message::Pong(_))) => answered = true,
+                // pong 도 살아 있다는 표지다 — 놀고 있는 오퍼레이터는 텍스트 프레임을 보내지 않을 수 있다(박동이 없는 옛 판).
+                // 이것을 세지 않으면 붙어 있는 기기의 「마지막 접속」이 접속한 시각에 멈춘다.
+                Some(Ok(Message::Pong(_))) => {
+                    answered = true;
+                    if seen.mark(Instant::now(), core.timing.last_seen_write) {
+                        core.touch_last_seen(&operator_id);
+                    }
+                }
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                 // TS 는 바이너리 프레임도 `String(raw)` 로 읽는다 — 오퍼레이터는 텍스트만 보내므로 그대로 버린다.
                 Some(Ok(_)) => {}
             },
         }
     }
-    if unwritten {
+    if seen.unwritten {
         core.touch_last_seen(&operator_id);
     }
     core.hub.detach(&reg);
@@ -422,5 +445,23 @@ pub fn routes(
         router: t.router.with_state(core),
         http: t.http,
         sockets: t.sockets,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seen_gate_writes_once_per_interval_and_remembers_the_rest() {
+        let every = Duration::from_secs(30);
+        let t0 = Instant::now();
+        let mut g = SeenGate::default();
+        assert!(g.mark(t0, every), "첫 표지는 쓴다");
+        assert!(!g.unwritten);
+        assert!(!g.mark(t0 + Duration::from_secs(10), every));
+        assert!(g.unwritten, "넘긴 표지는 끊길 때 쓴다");
+        assert!(g.mark(t0 + Duration::from_secs(30), every));
+        assert!(!g.unwritten);
     }
 }

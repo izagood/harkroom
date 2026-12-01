@@ -443,6 +443,10 @@ pub fn spawn_server_link(
 ) -> Option<LinkHandle> {
     use crate::harnesses::detect_harnesses;
     use crate::hello::{announce_of, capabilities, read_login_path};
+    // 서버에 알리는 판(hello·러너 `AGENT_VERSION`). 묶음은 `--app-version` 없이 뜨므로 구운 판으로 물러선다.
+    // 러너 세대 판정(adopt·장부)은 띄운 쪽이 준 `version` 그대로 둔다 — 묶음에서는 전처럼 하지 않는다.
+    let shown_version =
+        crate::hello::shown_version(version.as_deref(), option_env!("HARKROOM_BUILD_VERSION"));
     use crate::server_link::{ServerLink, ServerLinkOptions, SystemClock};
     use crate::ws_dialer::WsDialer;
     use harkroom_proto::p2::OperatorToServerFrame;
@@ -718,7 +722,7 @@ pub fn spawn_server_link(
         };
         let mut opts = AssignmentOptions::new(socket_path, deps.operator_bin.clone());
         opts.login_path = assign_login_path;
-        opts.app_version = version.clone();
+        opts.app_version = shown_version.clone();
         opts.turn_secrets_dir = Some(secrets_dir);
         let reconciler = AssignmentReconciler::new(std::sync::Arc::new(deps), opts);
         let send_link = link.clone();
@@ -977,7 +981,7 @@ pub fn spawn_server_link(
             caps(),
             announce_of(&runners_state.runners),
             hello_mux.sessions(),
-            version.as_deref(),
+            shown_version.as_deref(),
             &labels,
         );
         // 다시 붙을 때 — 서버는 앞 연결에서 들은 풀 에이전트를 잊었다. 지금 배정된 풀 에이전트를 다시 알린다(처음 붙을 때는 비어 있다).
