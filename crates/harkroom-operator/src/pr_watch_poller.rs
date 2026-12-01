@@ -1,15 +1,17 @@
 //! PR 감시 폴러(위임 재설계 P5, 서버 `services/prWatch.ts`) — TS `prWatchPoller.ts` 의 `createPrWatchPoller` 이식.
 //!
-//! 60초마다 이 오퍼레이터가 띄우는 에이전트마다 서버에 열린 감시를 묻고(`GET /agent/pr-watches/due`),
+//! 60초마다 이 오퍼레이터에 **배정된** 에이전트마다 서버에 열린 감시를 묻고(`GET /agent/pr-watches/due`),
 //! `pr.status` 와 같은 gh 길(같은 계정 고르기 `GhTokens::token_for`·같은 관문 `PrGate::inspect` 의 고정 칸)로 읽어
 //! `POST /agent/pr-watches/:id/status` 로 보낸다. 바뀐 것 가르기·끝내기·깨우기는 전부 서버다.
 //!
 //! 서버 스위치가 꺼지면 due 가 빈 목록이라 gh 를 부르지 않는다. 감시 하나의 실패는 로그만 남기고 넘긴다 — 오퍼레이터를 죽이지 않는다.
 //! 저장소는 서버가 돌려준 감시 행의 것이다(서버가 머지 grant 를 보고 만든 행, 보고 때 다시 본다).
 //!
-//! due 에 403 을 받은 에이전트(예: 지운 계정의 키가 로컬 설정에 남은 경우)는 **다음 hello 나 배정까지** 묻지 않는다 — 한 줄 로그만 남기고,
-//! 서버 링크가 다시 붙거나(hello) 서버가 배정(`Assign`)을 보내 세대가 바뀌면 다시 물어본다 — 로컬 목록에만 있고 아직 배정 전인
-//! 에이전트는 403 을 받는데, 배정된 뒤에도 다음 접속까지 감시가 멈춰 있지 않게 한다.
+//! 로컬 설정에만 있고 서버가 배정하지 않은 에이전트(지운 계정의 칸이 남은 경우·아직 배정 전)는 **묻지 않는다** — 서버는 그 요청에
+//! 403 만 준다. 서버가 배정(`Assign`)을 보내면 그때부터 묻고, 배정을 풀면(`Unassign`) 그만 묻는다.
+//!
+//! 배정됐는데도 due 에 403 을 받은 에이전트는 **다음 hello 나 배정까지** 묻지 않는다 — 한 줄 로그만 남기고,
+//! 서버 링크가 다시 붙거나(hello) 서버가 배정(`Assign`)을 보내 세대가 바뀌면 다시 물어본다.
 use crate::forward::{AGENT_HEADER, Transport};
 use crate::local_merge::gh_env;
 use crate::merge::is_repo;
@@ -43,6 +45,8 @@ pub struct PrWatchPoller {
     pub pr: TurnPrStatus,
     pub http: AgentHttp,
     pub agent_ids: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+    /// 서버가 이 오퍼레이터에 배정한 에이전트인가 — 아니면 due 를 묻지 않는다(로컬 설정에만 남은 칸).
+    pub assigned: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     pub log: Arc<dyn Fn(&str) + Send + Sync>,
     /// 링크 세대 — 링크가 hello 를 내거나 서버가 배정(`Assign`)을 보낼 때마다 1 오른다([`HelloGeneration`]).
     pub hello: HelloGeneration,
@@ -196,6 +200,9 @@ impl PrWatchPoller {
         let mut tokens = TickTokens::new();
         let generation = self.hello.get();
         for agent_id in (self.agent_ids)() {
+            if !(self.assigned)(&agent_id) {
+                continue;
+            }
             if self
                 .denied
                 .lock()
@@ -360,6 +367,7 @@ mod tests {
                 },
                 http,
                 agent_ids: Arc::new(|| vec!["a1".to_string()]),
+                assigned: Arc::new(|_| true),
                 log: Arc::new(move |line: &str| l.lock().unwrap().push(line.into())),
                 hello: HelloGeneration::default(),
                 denied: Arc::default(),
@@ -608,5 +616,52 @@ mod tests {
     fn encode_matches_encode_uri_component() {
         assert_eq!(encode_component("w-1_.!~*'()"), "w-1_.!~*'()");
         assert_eq!(encode_component("a/b?c#é"), "a%2Fb%3Fc%23%C3%A9");
+    }
+
+    /// 로컬 설정에만 남은 에이전트(지운 계정·배정 전)는 hello 세대가 바뀌어도 묻지 않는다 — 서버 로그에 403 이 쌓이지 않는다.
+    /// 서버가 배정하면 그 tick 부터 묻고, 배정이 풀리면 다시 묻지 않는다.
+    #[test]
+    fn unassigned_local_agent_is_never_asked() {
+        let mut t = setup(json!([]), false);
+        let f = t.forwards.clone();
+        t.poller.http = Arc::new(move |agent, method, path, body| {
+            f.lock()
+                .unwrap()
+                .push((agent.into(), method.into(), path.into(), body));
+            if agent == "gone" {
+                Ok((403, json!({"error": "forbidden"}).to_string()))
+            } else {
+                Ok((200, json!({"watches": []}).to_string()))
+            }
+        });
+        t.poller.agent_ids = Arc::new(|| vec!["gone".to_string(), "a1".to_string()]);
+        let assigned: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(vec!["a1".to_string()]));
+        let a = assigned.clone();
+        t.poller.assigned = Arc::new(move |id| a.lock().unwrap().iter().any(|x| x == id));
+        let asked = |t: &T, who: &str| {
+            t.forwards
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(a, m, p, _)| a == who && m == "GET" && p == PR_WATCHES_DUE_PATH)
+                .count()
+        };
+        t.poller.tick();
+        t.poller.hello.bump();
+        t.poller.tick();
+        t.poller.hello.bump();
+        t.poller.tick();
+        assert_eq!(asked(&t, "gone"), 0, "배정되지 않은 에이전트는 묻지 않는다");
+        assert_eq!(asked(&t, "a1"), 3, "배정된 에이전트는 그대로 묻는다");
+        assert!(t.logs.lock().unwrap().is_empty(), "403 로그도 없다");
+        // 배정되면 묻는다.
+        assigned.lock().unwrap().push("gone".to_string());
+        t.poller.tick();
+        assert_eq!(asked(&t, "gone"), 1);
+        // 배정이 풀리면(예: 에이전트를 지워 서버가 unassign 을 보냄) 다시 묻지 않는다.
+        assigned.lock().unwrap().retain(|x| x != "gone");
+        t.poller.hello.bump();
+        t.poller.tick();
+        assert_eq!(asked(&t, "gone"), 1);
     }
 }

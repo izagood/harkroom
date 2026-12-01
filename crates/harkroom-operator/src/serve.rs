@@ -607,20 +607,8 @@ pub fn spawn_server_link(
     // PR 감시 폴러(위임 재설계 P5, TS run.ts `createPrWatchPoller(...).start()`) — `pr.status` 와 같은 gh 길·같은 「처음 본 시각」.
     // 서버 스위치가 꺼지면 due 가 비어 gh 를 부르지 않는다. 프로세스와 함께 산다(TS 처럼 멈추지 않는다).
     // 링크 세대 — due 403 을 받은 에이전트는 다음 hello 나 배정(`Assign`)까지 건너뛴다(링크가 다시 붙거나 배정이 오면 다시 묻는다).
+    // 폴러 자체는 아래 배정 조정기(`frames`)가 선 뒤에 띄운다.
     let hello_gen = crate::pr_watch_poller::HelloGeneration::default();
-    crate::pr_watch_poller::PrWatchPoller {
-        pr: merge_handlers.pr_status.clone(),
-        http: crate::pr_watch_poller::agent_http(
-            std::sync::Arc::new(crate::forward::UreqTransport::default()),
-            base_url.clone(),
-            token.clone(),
-        ),
-        agent_ids: std::sync::Arc::new(move || watch_cfg.agent_ids()),
-        log: std::sync::Arc::new(|line: &str| eprintln!("{line}")),
-        hello: hello_gen.clone(),
-        denied: std::sync::Arc::default(),
-    }
-    .start();
     state.set_runner_link(std::sync::Arc::clone(&bridge.runner_link));
     // 앱의 `terminal*` 요청이 같은 허브를 쓴다(s21c-4).
     state.set_local_terminal(std::sync::Arc::clone(&bridge.hub));
@@ -720,6 +708,24 @@ pub fn spawn_server_link(
             Box::new(|| crate::runners::new_incarnation_id().unwrap_or_default()),
         )
     };
+    // PR 감시 폴러는 배정이 선 뒤에 띄운다 — 서버가 이 오퍼레이터에 배정한 에이전트만 묻는다(로컬 설정에만 남은 칸은 403 만 받는다).
+    crate::pr_watch_poller::PrWatchPoller {
+        pr: merge_handlers.pr_status.clone(),
+        http: crate::pr_watch_poller::agent_http(
+            std::sync::Arc::new(crate::forward::UreqTransport::default()),
+            base_url.clone(),
+            token.clone(),
+        ),
+        agent_ids: std::sync::Arc::new(move || watch_cfg.agent_ids()),
+        assigned: {
+            let frames = std::sync::Arc::clone(&frames);
+            std::sync::Arc::new(move |agent_id: &str| frames.is_assigned(agent_id))
+        },
+        log: std::sync::Arc::new(|line: &str| eprintln!("{line}")),
+        hello: hello_gen.clone(),
+        denied: std::sync::Arc::default(),
+    }
+    .start();
     let local_of = {
         let cfg = assign_cfg;
         std::sync::Arc::new(move |agent_id: &str| {
