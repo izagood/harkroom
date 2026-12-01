@@ -775,3 +775,146 @@ async fn ui_action_lease_cannot_write_or_merge() {
         "ui_action: 누름 임대 → api POST 403·GET 통과 · 1회 승인 있어도 머지 403·used_at 그대로"
     );
 }
+
+fn find_by_id<'a>(v: &'a serde_json::Value, id: &str) -> Option<&'a serde_json::Value> {
+    match v {
+        serde_json::Value::Object(o) if o.get("id").and_then(|x| x.as_str()) == Some(id) => Some(v),
+        serde_json::Value::Object(o) => o.values().find_map(|x| find_by_id(x, id)),
+        serde_json::Value::Array(a) => a.iter().find_map(|x| find_by_id(x, id)),
+        _ => None,
+    }
+}
+
+/// R5 카드 B, Q4 — ask 카드 글은 목록·읽기에서 서버 투영(`uiOrigin`·`cardUi`)을 싣지만 DB 의 `message.ui` 는 NULL 그대로다.
+/// 그 투영 트리를 보고 ui-action 으로 누르면(낡은 cardUi 누름) 카드 글이라 404 다 — 카드의 답 길은 ask 답 라우트뿐이다.
+#[tokio::test]
+async fn card_projection_is_read_only_and_not_pressable() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let write_url = std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or(url.clone());
+    let write = PgPool::connect(&write_url).await.unwrap();
+    let t = format!("uc{}", std::process::id());
+    let owner = account(&admin, &format!("{t}-owner"), "human").await;
+    let agent = account(&admin, &format!("{t}-bot"), "agent").await;
+    sqlx::query(
+        "insert into agent_config(account_id, invoke_scope, owner_account_id) values ($1::uuid, 'owner', $2::uuid)",
+    )
+    .bind(&agent)
+    .bind(&owner)
+    .execute(&admin)
+    .await
+    .unwrap();
+    let ch: String = sqlx::query_scalar(
+        "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'public', $2::uuid) returning id::text",
+    )
+    .bind(format!("{t}-ch"))
+    .bind(&owner)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    for a in [&owner, &agent] {
+        sqlx::query(
+            "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+        )
+        .bind(&ch)
+        .bind(a)
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
+    let meta = serde_json::json!({
+        "kind": "ask",
+        "ask": {
+            "prompt": "which one?",
+            "options": [{ "id": "a", "label": "A" }, { "id": "b", "label": "B" }],
+            "to": { "kind": "human" }
+        }
+    });
+    let card: String = sqlx::query_scalar(
+        "insert into message(channel_id, author_id, body, kind, meta) values ($1::uuid, $2::uuid, 'ask', 'user', $3) returning id::text",
+    )
+    .bind(&ch)
+    .bind(&agent)
+    .bind(&meta)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+
+    let state = harkroom_server::routes::AppState {
+        up: harkroom_server::proxy::Upstream::new("http://127.0.0.1:0"),
+        pool: admin.clone(),
+        write: Some(write),
+        trust: Default::default(),
+        cors: std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+        metrics_token: harkroom_server::auth::MetricsToken::from_env_value(None),
+    };
+    let app = harkroom_server::routes::router(
+        state,
+        &[],
+        &harkroom_server::routes::TsOverrides::default(),
+    );
+    let base = format!("http://{}", common::serve(app).await);
+    let me = session(&admin, &owner, &format!("{t}-own-sess")).await;
+    let h = [("authorization", me.as_str())];
+
+    // 읽기 · 목록 둘 다 같은 투영.
+    let (s, _, b) = common::send(
+        &base,
+        axum::http::Method::GET,
+        &format!("/messages/{card}"),
+        &h,
+        "",
+    )
+    .await;
+    assert_eq!(s.as_u16(), 200, "{b}");
+    let read: serde_json::Value = serde_json::from_str(&b).unwrap();
+    let read = find_by_id(&read, &card).expect("read row");
+    assert_eq!(read["uiOrigin"], "server_choice");
+    assert!(read["cardUi"].is_array(), "{read}");
+    assert!(read["ui"].is_null());
+    let (s, _, b) = common::send(
+        &base,
+        axum::http::Method::GET,
+        &format!("/channels/{ch}/messages"),
+        &h,
+        "",
+    )
+    .await;
+    assert_eq!(s.as_u16(), 200, "{b}");
+    let list: serde_json::Value = serde_json::from_str(&b).unwrap();
+    let row = find_by_id(&list, &card).expect("list row");
+    assert_eq!(row["uiOrigin"], read["uiOrigin"]);
+    assert_eq!(row["cardUi"], read["cardUi"]);
+
+    // DB 에는 아무것도 쓰지 않았다.
+    let ui: Option<serde_json::Value> =
+        sqlx::query_scalar("select ui from message where id = $1::uuid")
+            .bind(&card)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert!(ui.is_none(), "message.ui stays NULL");
+
+    // 투영 트리의 컴포넌트로 ui-action 을 눌러도 404 — 누름 줄은 생기지 않는다.
+    for comp in ["choice", "text"] {
+        let (s, b) = press(
+            &base,
+            &card,
+            &me,
+            &format!(r#"{{"componentId":"{comp}","uiRev":0}}"#),
+        )
+        .await;
+        assert_eq!(s, 404, "{b}");
+    }
+    let pressed: i64 = sqlx::query_scalar(
+        "select count(*) from message where meta ? 'uiAction' and meta->'uiAction'->>'messageId' = $1",
+    )
+    .bind(&card)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(pressed, 0);
+}
