@@ -8,13 +8,14 @@ library;
 import '../api/api_client.dart';
 import '../api/ask.dart' show askTakesText, askTextMaxChars;
 import '../api/models.dart';
+import '../api/permission_card.dart' show permOptApproveTurn;
 import 'a2ui_check.dart';
 
 /// 카드가 놓인 자리. 계획 보드에서만 plan_start 가 요청이 된다 — 메시지 카드에서는 0 요청이다.
 enum CardHost { message, planBoard }
 
 /// 권한 카드 승인 선택지 id(shared `PERMISSION_CARD_OPTION`) — 주 승인부터. 카드 meta 에 있는 첫 것을 쓴다.
-const _approveOptionIds = ['approve_mandate', 'approve_new_mandate', 'approve']; // 데스크톱 CardUi.permissionOptionFor 와 같은 순서. [이번 턴만](approve_turn)은 grant 낱말로 나타낼 수 없어 고르지 않는다.
+const _approveOptionIds = ['approve_mandate', 'approve_new_mandate', 'approve']; // 데스크톱 CardUi.permissionOptionFor 와 같은 순서.
 const _denyOptionId = 'deny';
 
 class CardPressRouter {
@@ -59,6 +60,9 @@ class CardPressRouter {
         return _mergeDenial() != null;
       case 'approve_once':
         return _onceRequest() != null;
+      case 'approve_turn':
+        // 같은 글의 선택지에 [이번 턴만]이 있을 때만 — 옛 권한 카드와 같은 조건.
+        return pr is Map && _askOption(const [permOptApproveTurn]) != null;
       default:
         return false;
     }
@@ -174,6 +178,10 @@ class CardPressRouter {
         switch (grant) {
           case 'approve' || 'reapprove':
             await a.answerAsk(message.channelId, message.id, _askOption(_approveOptionIds)!);
+            return true;
+          case 'approve_turn':
+            // 옛 권한 카드의 [이번 턴만]과 같은 길 — 선택지 id 로 답한다.
+            await a.answerAsk(message.channelId, message.id, permOptApproveTurn);
             return true;
           case 'decline':
             await a.answerAsk(message.channelId, message.id, _denyOptionId);

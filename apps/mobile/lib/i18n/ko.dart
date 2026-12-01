@@ -1771,6 +1771,16 @@ class StringsKo implements Strings {
 
   @override
   String get cardAccountNone => '보고된 계정 없음';
+  @override
+  String get cardGrantApproveTurn => '이번 턴만';
+  @override
+  String get cardChoiceHint => '하나를 고르면 바로 보냅니다';
+  @override
+  String get cardMyTurn => '내 차례';
+  @override
+  String cardAnswered(String label, String time) => '✓ $label $time';
+  @override
+  String cardAnsweredBy(String label, String time, String who) => '✓ $label $time · $who';
 
   @override
   String get cardTextSend => '보내기';

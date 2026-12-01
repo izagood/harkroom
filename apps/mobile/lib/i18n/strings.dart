@@ -874,6 +874,11 @@ abstract class Strings {
   /// AccountSelect — 누를 때 서버에서 계정을 받아 온다(B3).
   String get cardAccountPick;
   String get cardAccountNone;
+  String get cardGrantApproveTurn;
+  String get cardChoiceHint;
+  String get cardMyTurn;
+  String cardAnswered(String label, String time);
+  String cardAnsweredBy(String label, String time, String who);
   String get cardTextSend;
   /// 묶음 카드의 n번째 줄(1부터) — 원본 카드로 간다.
   String cardBundleRow(int n);
@@ -2121,6 +2126,11 @@ Map<String, String> stringsToMap(Strings s) => {
       'cardGrantApproveOnce': s.cardGrantApproveOnce,
       'cardAccountPick': s.cardAccountPick,
       'cardAccountNone': s.cardAccountNone,
+      'cardGrantApproveTurn': s.cardGrantApproveTurn,
+      'cardChoiceHint': s.cardChoiceHint,
+      'cardMyTurn': s.cardMyTurn,
+      'cardAnswered': s.cardAnswered('l', '10:00'),
+      'cardAnsweredBy': s.cardAnsweredBy('l', '10:00', 'w'),
       'cardTextSend': s.cardTextSend,
       'cardBundleRow': s.cardBundleRow(2),
       'cardScopeRepo': s.cardScopeField('repo'),
