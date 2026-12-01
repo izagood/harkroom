@@ -106,9 +106,24 @@ void main() {
       expect(a.isOpen, isFalse);
     });
 
-    test('서버가 닫기 전이라도 시한이 지난 기다리는 요청은 만료다', () {
+    // s216 N14g: 기기 시계로 만료를 계산하지 않는다 — 서버가 닫을 때까지 열려 있다.
+    test('시한이 지나도 서버가 닫기 전이면 열려 있다', () {
       final a = AskMeta.read(card({}, {'status': 'pending', 'expiresAt': at(const Duration(minutes: -1))}))!;
+      expect(a.isExpired, isFalse);
+      expect(a.isOpen, isTrue);
+    });
+
+    test('권한 요청 사본이 서버에서 만료면 선택 카드 사본이 열려 있어도 만료다', () {
+      final a = AskMeta.read(card({}, {'status': 'expired', 'expiresAt': at(const Duration(minutes: 1))}))!;
       expect(a.isExpired, isTrue);
+      expect(a.isOpen, isFalse);
+    });
+
+    // s217 N14h: 대체됨은 만료가 아니다.
+    test('권한 요청 사본이 대체됨이면 대체됨이고 만료가 아니다', () {
+      final a = AskMeta.read(card({}, {'status': 'superseded', 'expiresAt': at(const Duration(minutes: -1))}))!;
+      expect(a.isSuperseded, isTrue);
+      expect(a.isExpired, isFalse);
       expect(a.isOpen, isFalse);
     });
 
@@ -176,11 +191,15 @@ void main() {
     });
 
     // 스레드 65f3b26e(designer s1): 만료로 닫힌 권한 줄을 「답 없이 닫힘」으로 말하지 않는다.
-    test('권한 요청이 만료된 줄은 만료 — 서버가 닫았든, 시한만 지났든', () {
+    test('권한 요청 만료·대체는 서버 칸으로만 — 시한만 지난 줄은 아직 링크(s216·s217)', () {
       expect(bundleRowState(link, root({'closedAt': 't', 'closedReason': 'expired'})), isA<BundleRowExpired>());
       final past = DateTime.now().subtract(const Duration(minutes: 1)).toUtc().toIso8601String();
       final lapsed = {...root({}), 'permissionRequest': {'status': 'pending', 'expiresAt': past}};
-      expect(bundleRowState(link, lapsed), isA<BundleRowExpired>());
+      expect(bundleRowState(link, lapsed), isA<BundleRowLink>());
+      final expired = {...root({}), 'permissionRequest': {'status': 'expired', 'expiresAt': past}};
+      expect(bundleRowState(link, expired), isA<BundleRowExpired>());
+      final superseded = {...root({}), 'permissionRequest': {'status': 'superseded', 'expiresAt': past}};
+      expect(bundleRowState(link, superseded), isA<BundleRowSuperseded>());
     });
 
     test('링크 줄은 열린 동안·못 볼 때 링크, 정해지면 결과', () {

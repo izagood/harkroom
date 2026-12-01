@@ -154,14 +154,22 @@ describe('AskBundleCard', () => {
     expect(screen.queryByTestId('ask-option-approve_new_mandate')).toBeNull();
   });
 
-  it('새 서버에서 원본을 못 보면 링크 없이 말한다. 시한 지난 권한 줄은 버튼을 그리지 않는다', async () => {
+  it('새 서버에서 원본을 못 보면 링크 없이 말한다. 만료·대체는 서버 칸으로만 읽는다(s216·s217)', async () => {
     newServer();
-    roots = { r2: permRoot('r2', { expiresAt: '2020-01-01T00:00:00Z' }) };
-    render(<MessageItem message={bundleMessage([item('r1', { link: true }), item('r2', { link: true })])} />);
+    roots = {
+      // 시한은 지났지만 서버가 아직 닫지 않았다 — 기기 시계로 만료를 계산하지 않는다.
+      r2: permRoot('r2', { status: 'pending', expiresAt: '2020-01-01T00:00:00Z' }),
+      // 서버가 권한 요청 사본만 끝냈다(선택 카드 사본은 아직 열림) — 그 끝을 따른다.
+      r3: permRoot('r3', { status: 'expired', expiresAt: '2020-01-01T00:00:00Z' }),
+      r4: permRoot('r4', { status: 'superseded', expiresAt: '2020-01-01T00:00:00Z' }),
+    };
+    render(<MessageItem message={bundleMessage([item('r1', { link: true }), item('r2', { link: true }), item('r3', { link: true }), item('r4', { link: true })])} />);
     await waitFor(() => expect(screen.getByTestId('ask-bundle-row-r1').dataset.state).toBe('unavailable'));
     expect(screen.getByTestId('ask-bundle-row-r1').textContent).toContain('원본 카드를 볼 수 없다');
     expect(screen.queryByTestId('ask-bundle-link-r1')).toBeNull();
-    expect(screen.getByTestId('ask-bundle-row-r2').dataset.state).toBe('expired');
+    await waitFor(() => expect(screen.getByTestId('ask-bundle-row-r3').dataset.state).toBe('expired'));
+    expect(screen.getByTestId('ask-bundle-row-r2').dataset.state).not.toBe('expired');
+    expect(screen.getByTestId('ask-bundle-row-r4').dataset.state).toBe('superseded');
   });
 
   it('접힌 줄: 위임장 줄 없이 7일 허락으로 끝났으면 위임장에 더했다고 말하지 않고 기한을 쓴다(원 카드와 같다)', async () => {

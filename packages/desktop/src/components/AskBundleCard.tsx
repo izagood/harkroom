@@ -8,6 +8,7 @@ import { useT } from '../i18n/useT';
 import type { Translate } from '../i18n';
 import { answerErrorText, cardContextText, MandateLineBody, readRootSource, type CardSource } from './MandateLineBody';
 import { elsewhereResult, lineResultKey, standingResultOf } from './AskCard';
+import { serverCardClose } from '../lib/cardClose';
 
 /**
  * **묶음 카드**(선택 카드 P1, 2026-10-10, 스레드 596146cc). 관리 에이전트가 여러 에이전트의 사람 앞 카드를 한 장에
@@ -187,11 +188,13 @@ function rowState(item: AskBundleItem, root: MessageRow | 'unavailable' | undefi
   if (ask.answeredWith != null) {
     return { kind: 'answered', root, label: ask.answeredWith === ASK_TEXT_OPTION_ID && ask.answeredText ? quoteLine(ask.answeredText) : ask.options.find((o) => o.id === ask.answeredWith)?.label ?? null, by: ask.answeredBy ?? null };
   }
-  const pr = root.meta.permissionRequest as { status?: unknown; expiresAt?: unknown } | undefined;
+  const pr = root.meta.permissionRequest;
   const isDecision = !!item.link || !!pr || root.meta.mergeDenial !== undefined;
+  // 닫힘은 서버 칸으로만 읽는다(`AskCard` 와 같다, s216 N14g) — 시계로 만료를 계산하지 않는다. 권한 요청 사본이 끝났으면 그것을 따른다.
+  const prClose = isAskOpen(ask) ? serverCardClose(ask, pr) : null;
+  if (prClose === 'superseded') return { kind: 'superseded' };
+  if (prClose === 'expired') return { kind: 'expired' };
   if (isDecision && isAskOpen(ask)) {
-    // 시한이 지난 요청은 서버가 닫기 전이라도 버튼을 그리지 않는다(`AskCard` 와 같다) — 누르면 409 뿐이다.
-    if (pr && (pr.status ?? 'pending') === 'pending' && typeof pr.expiresAt === 'string' && Date.parse(pr.expiresAt) <= Date.now()) return { kind: 'expired' };
     const src = decideHere ? readRootSource(root) : null;
     return src ? { kind: 'decide', root, src } : { kind: 'link' };
   }

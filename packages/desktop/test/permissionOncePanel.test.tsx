@@ -278,6 +278,13 @@ describe('PermissionOncePanel', () => {
     });
   });
 
+  // s216·s217: 상태는 서버 칸으로만 — 시한이 지나도 pending 은 pending, 대체됨은 만료로 바꾸지 않는다.
+  it('readPermissionOnce — 상태는 서버 칸 그대로(시계로 만료 계산 없음 · 대체됨 유지)', () => {
+    expect(readPermissionOnce(card({ status: 'pending', expiresAt: '2000-01-01T00:00:00Z' }).meta)?.status).toBe('pending');
+    expect(readPermissionOnce(card({ status: 'superseded' }).meta)?.status).toBe('superseded');
+    expect(readPermissionOnce(card({ status: 'expired' }).meta)?.status).toBe('expired');
+  });
+
   it('readPermissionOnce — 계정을 비운 승인(ghUser null)도 읽는다', () => {
     expect(readPermissionOnce(card({ status: 'approved_once', approvedOnce: { ghUser: null, relaxChecks: false, expiresAt: '2999-01-01T00:00:00Z' } }).meta)?.approvedOnce)
       .toEqual({ ghUser: null, relaxChecks: false, expiresAt: '2999-01-01T00:00:00Z' });
