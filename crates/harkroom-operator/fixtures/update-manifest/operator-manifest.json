@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "name": "harkroom-operator-rs-linux-aarch64",
+      "platform": "linux-aarch64",
+      "sha256": "0deebfb82bd24b9178caa38421db991c8d16eb4652b4d974b7dc8bb2d2322ba2",
+      "size": 16
+    },
+    {
+      "name": "harkroom-operator-rs-linux-x86_64",
+      "platform": "linux-x86_64",
+      "sha256": "8ef578d45f3f0c2ca40b997c748456bd04e7cd202549e0d0d174d630e288bbc1",
+      "size": 15
+    }
+  ],
+  "version": "1.2.3"
+}
