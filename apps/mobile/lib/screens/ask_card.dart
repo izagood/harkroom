@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../api/api_error.dart';
 import '../api/ask.dart';
+import '../api/agent_meta.dart';
 import '../api/models.dart';
 import '../api/permission_card.dart';
 import '../i18n/i18n.dart';
@@ -183,6 +184,9 @@ class _AskCardState extends State<AskCard> {
         : (answeredBy.displayName.isNotEmpty ? answeredBy.displayName : answeredBy.handle);
     final canWrite = ((ask.isOpen && mine) || canPickLate) && askTakesText(widget.message.meta);
     final quote = ask.isReplied ? _replyQuote(app, widget.message, ask.replyMessageId) : null;
+    // 목적 확인 멈춤 카드(`meta.loopStall`) — 서버 물음·선택지는 한국어 고정이라 선택지 id 로 사전을 찾는다.
+    // 모르는 id 면 서버 글자 그대로다(데스크톱 AskCard 와 같다).
+    final loopStall = LoopStall.read(widget.message.meta) != null;
 
     return Card(
       key: Key('ask-${widget.message.id}'),
@@ -214,7 +218,7 @@ class _AskCardState extends State<AskCard> {
             // 않는다.** 대신된 카드는 한 줄로 접힌다 — 물음은 새 카드에 있다.
             if (ask.prompt != null && !ask.isSuperseded) ...[
               const SizedBox(height: 6),
-              Text(ask.prompt!, style: theme.textTheme.bodyMedium),
+              Text(loopStall ? t.loopStallPrompt : ask.prompt!, style: theme.textTheme.bodyMedium),
             ],
             if (quote != null && quote.isNotEmpty) ...[
               const SizedBox(height: 6),
@@ -252,11 +256,11 @@ class _AskCardState extends State<AskCard> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Align(alignment: Alignment.centerLeft, child: Text(o.label)),
-                          if (o.hint != null)
+                          Align(alignment: Alignment.centerLeft, child: Text(_optionLabel(t, o, loopStall))),
+                          if (_optionHint(t, o, loopStall) case final hint?)
                             Align(
                               alignment: Alignment.centerLeft,
-                              child: Text(o.hint!, style: theme.textTheme.bodySmall),
+                              child: Text(hint, style: theme.textTheme.bodySmall),
                             ),
                         ],
                       ),
@@ -649,12 +653,24 @@ class _AskCardState extends State<AskCard> {
   }
 
   /// 고른 선택지의 이름. 서버가 모르는 id 를 주면 `null` — 지어내지 않는다.
-  static String? _chosenLabel(AskMeta ask) {
+  String? _chosenLabel(AskMeta ask) {
+    final loopStall = LoopStall.read(widget.message.meta) != null;
     for (final o in ask.options) {
-      if (o.id == ask.answeredWith) return o.label;
+      if (o.id == ask.answeredWith) return _optionLabel(context.t, o, loopStall);
     }
     return null;
   }
+
+  static String _optionLabel(Strings t, AskOption o, bool loopStall) => !loopStall
+      ? o.label
+      : switch (o.id) {
+          'continue' => t.loopStallContinue,
+          'close' => t.loopStallClose,
+          _ => o.label,
+        };
+
+  static String? _optionHint(Strings t, AskOption o, bool loopStall) =>
+      loopStall && o.id == 'close' ? t.loopStallCloseHint : o.hint;
 }
 
 /// #1713 designer nit 1: 「7일」을 박지 않고 기한을 쓴다 — 살아 있으면 「{MM/DD}까지 허락함」, 지났으면 「7일 허락 끝남」. 데스크톱과 같은 꼴.

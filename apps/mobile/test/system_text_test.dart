@@ -188,4 +188,30 @@ void main() {
       expect(shown(stall({'steps': null})), '멈춤?: 본문');
     });
   });
+
+  group('loopStallText — 목적 확인 멈춤 카드(s211)', () {
+    MessageRow card(Object? tag) => MessageRow(
+          id: 'm1', seq: 1, channelId: 'c1', threadRootId: 'r1', authorId: id,
+          body: '⏸ 진전 없는 회차가 3번 이어져 서버가 다시 부르기를 멈췄다 — 목적: harkroom://message/9b99d57d-a99c-4653-b2a9-e202aceb9ae9 '
+              '「긴 제목」 · [계속]을 고르면 다시 부르고, [목적 닫기]를 고르면 이 목적을 닫는다',
+          kind: MessageKind.user,
+          meta: {'kind': 'ask', 'loopStall': tag},
+          createdAt: DateTime.utc(2026, 12, 1), editedAt: null, reactions: const [], attachments: const [], replyCount: null,
+        );
+
+    test('ko·en — 서버 주소·지시문 대신 담당·횟수·회차', () {
+      final tag = {'workId': 'w1', 'round': 5, 'idle': 3};
+      expect(loopStallText(card(tag), accounts, ko), '⏸ 목적 확인 멈춤\nmira 이 목적을 3번 확인했지만 바뀐 것이 없어 다시 부르기를 멈췄습니다(회차 5/20).');
+      expect(loopStallText(card(tag), accounts, en),
+          '⏸ Objective checks paused\nmira checked the objective 3 times with no change, so automatic re-checks are paused (round 5/20).');
+      expect(displayBody(card(tag), accounts, unknownMention: '?', unknownAccount: '?', t: ko), isNot(contains('harkroom://')));
+    });
+
+    test('표지 모양이 틀리면 null — 본문으로 물러난다', () {
+      expect(loopStallText(card(null), accounts, ko), isNull);
+      expect(loopStallText(card({'workId': 'w1', 'round': 0, 'idle': 3}), accounts, ko), isNull);
+      expect(loopStallText(card({'workId': 7, 'round': 1, 'idle': 3}), accounts, ko), isNull);
+      expect(loopStallText(card({'workId': 'w1', 'round': 1, 'idle': '3'}), accounts, ko), isNull);
+    });
+  });
 }

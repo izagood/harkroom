@@ -1174,6 +1174,35 @@ class StringsEn implements Strings {
   @override
   String get wakeStatusPassed => 'Check at {when} · passed';
   @override
+  String wakeLoopRound(int round, int max) => 'Objective check $round/$max';
+  @override
+  String get wakeLoopAgainAt => 'again at {when}';
+  @override
+  String get wakeLoopAgain => 'will run again';
+  @override
+  String get wakeLoopFiredAt => 'ran at {when}';
+  @override
+  String get wakeLoopCanceled => 'not run';
+  @override
+  String get wakeLoopQuiet => 'nothing new';
+  @override
+  String get wakeLoopChanged => 'changed';
+  @override
+  String get wakeLoopLast => 'last';
+  @override
+  String get loopStallHead => '⏸ Objective checks paused';
+  @override
+  String loopStallBody(String handle, int idle, int round, int max) =>
+      '$handle checked the objective $idle times with no change, so automatic re-checks are paused (round $round/$max).';
+  @override
+  String get loopStallPrompt => 'What should happen next?';
+  @override
+  String get loopStallContinue => 'Continue — re-check';
+  @override
+  String get loopStallClose => 'Close objective';
+  @override
+  String get loopStallCloseHint => "Closes this thread's work without waking the agent";
+  @override
   String get pastRunSummary => 'Past checks {n} · {range}';
   @override
   String get pastRunExpand => '{name}: {n} past checks, expand';

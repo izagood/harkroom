@@ -1,3 +1,4 @@
+import '../api/agent_meta.dart';
 import '../api/models.dart';
 import '../api/thread_plan.dart';
 import 'strings.dart';
@@ -189,4 +190,14 @@ String? planStallText(MessageRow message, Map<String, AccountView> accounts, Str
   if (more > 0) lines.add(t.planStallWakeMore(more));
   lines.add(t.planStallWakeTail);
   return lines.join('\n');
+}
+
+/// 목적 확인 멈춤 카드(`meta.loopStall`)의 본문을 앱 언어로 적는다 — 서버 본문은 에이전트도 읽는 한국어 고정 문장이고
+/// 목적 글 주소(`harkroom://message/…`)와 제목까지 한 줄로 싣는다. 담당은 카드를 세운 계정이다(서버가 담당 이름으로 세운다).
+/// 원본은 데스크톱 `lib/systemText.ts` 의 `loopStallText` 다. 표지 모양이 틀리면 `null`(본문으로 물러난다). 글로만 그린다.
+String? loopStallText(MessageRow message, Map<String, AccountView> accounts, Strings t) {
+  final s = LoopStall.read(message.meta);
+  if (s == null) return null;
+  final handle = (accounts[message.authorId]?.handle ?? t.systemAccountUnknown).replaceAll(_unsafe, ' ');
+  return '${t.loopStallHead}\n${t.loopStallBody(handle, s.idle, s.round, LoopStall.roundMax)}';
 }
