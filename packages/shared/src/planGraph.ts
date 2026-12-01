@@ -63,6 +63,8 @@ export interface PlanDoc {
    * 그 에이전트로 채우고, 그 뒤로는 서버가 바꾸지 않는다(사람·에이전트가 바꾸거나 비울 수 있다). 없으면 담당을 직접 부른다.
    */
   managerId?: string | null;
+  /** 담당별 동시 줄 수(계정 id → 1~16). 없는 담당은 1, 사람은 세지 않는다. 옛 서버·옛 문서에는 없다. */
+  capacity?: Record<string, number>;
   /**
    * 지금까지 쓴 가장 큰 번호(서버만 쓰는 칸). 지운 단계의 id 를 새 단계가 다시 쓰지 않게 한다 — 지난 글·report 의
    * 「s3 끝」이 엉뚱한 단계를 가리키지 않도록. 입력으로는 받지 않고 서버가 쓸 때마다 다시 정한다.
@@ -85,6 +87,8 @@ export const PLAN_LIMITS = {
   blocked: 300,
   blockedReason: 300,
   hold: 300,
+  /** 담당 용량(`capacity`)에 적을 수 있는 담당 수. */
+  capacity: 50,
 } as const;
 
 export type PlanLimitKey = keyof typeof PLAN_LIMITS;
@@ -228,6 +232,8 @@ export interface PlanProgress {
   active: number;
   blocked: number;
   waiting: number;
+  /** 앞 단계는 끝났는데 담당 자리가 차서 기다리는 단계 수. 계획 한 장의 진행률에만 있고 옛 서버는 싣지 않는다. */
+  queued?: number;
 }
 
 /**
@@ -250,6 +256,34 @@ export interface PlanDerivedNode {
   waitingOn: string[];
   /** 앞 노드가 덜 끝났는데 이미 시작했다(active·blocked·done). 막지 않고 경고만 단다. */
   startedEarly: boolean;
+  /** 무엇을 기다리나(단계만). 옛 서버는 싣지 않는다. */
+  waits?: PlanWait[];
+  /** 지금 진짜 시작할 수 있나 — pending 이고 기다리는 것이 없다(단계만). */
+  startable?: boolean;
+  /** 이 단계 뒤를 따르는 미완 단계 수(단계만). */
+  blocks?: number;
+  /** 가장 긴 미완 사슬 위에 있나(단계만). */
+  critical?: boolean;
+}
+
+/**
+ * 단계가 기다리는 것 하나.
+ * - dep: 덜 끝난 앞 단계·그룹.
+ * - seat: 담당 자리가 찼다 — `pos` 는 그 담당 줄에서 몇 번째인지(1부터), `ahead` 는 바로 앞 단계(없으면 null).
+ * - hold: 보류. time: 다시 볼 시각(`at`)이 아직 안 왔다.
+ */
+export type PlanWait =
+  | { kind: 'dep'; id: string }
+  | { kind: 'seat'; assigneeId: string; pos: number; ahead: string | null }
+  | { kind: 'hold' }
+  | { kind: 'time'; at: string };
+
+/** 담당 하나의 자리 — 진행 중(`used`)·용량(`capacity`)·자리 대기(`queued`). 사람은 없다. */
+export interface PlanSeat {
+  assigneeId: string;
+  used: number;
+  capacity: number;
+  queued: number;
 }
 
 /** 노드 id → 파생 상태. 키 순서는 그룹(문서 순서) 다음 단계(문서 순서)다. */

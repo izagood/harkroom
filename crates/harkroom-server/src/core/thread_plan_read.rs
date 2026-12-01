@@ -15,9 +15,10 @@
 //!   읽기도 키도 없다(답이 전과 같다). 표시는 루프의 추정이다 — 문서에서 그 단계가 이미 `active` 가 아니면 싣지 않는다.
 //! - 계획 쓰기(`POST …/plan/start`·`PUT …/plan/manager`·`DELETE …/plan/auto`)와 MCP `thread.plan` 쓰기·`thread.plan.item` 은 TS 에 남긴다.
 //!   MCP `thread.plan` 읽기(`plan` 인자 없음)는 [`plan_view_json`] 을 같이 쓴다(`core/mcp/plan_read.rs`).
-use super::msg_list::{Linked, Progress, derive_plan, linked_roots, plan_progress};
+use super::msg_list::{DerivedNode, Linked, Progress, derive_plan, linked_roots, plan_progress};
 use super::msg_read::channel_visible;
 use super::plan_progress::Clock;
+use super::plan_seats::{self, Dag};
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_ok};
 use axum::extract::{Path, State};
@@ -25,7 +26,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 use sqlx::PgPool;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 /// 읽기 풀에 있어야 하는 권한. `channel_member` 는 가시성 술어(`channelVisibleSql`)가 읽는다.
@@ -154,6 +155,14 @@ fn progress_json(p: &Progress) -> String {
     )
 }
 
+/// 계획 한 장의 진행률 — 옛 다섯 칸 뒤에 자리 대기 수(`queued`)가 붙는다. 연결 그룹의 자식 진행률([`progress_json`])에는 없다.
+fn progress_queued_json(p: &Progress, queued: usize) -> String {
+    format!(
+        r#"{{"done":{},"total":{},"active":{},"blocked":{},"waiting":{},"queued":{queued}}}"#,
+        p.done, p.total, p.active, p.blocked, p.waiting
+    )
+}
+
 /// 자식 루트 하나의 사실. 행이 없으면(없거나 지웠거나 답글) 맵에 없다 = 없는 자식.
 struct Child {
     channel_id: String,
@@ -193,21 +202,54 @@ fn linked_view(doc: &Value, facts: &HashMap<String, Child>) -> (HashMap<String, 
     (map, format!("[{}]", views.join(",")))
 }
 
-fn derived_json(doc: &Value, map: &HashMap<String, Linked>) -> String {
-    let parts: Vec<String> = derive_plan(doc, map)
-        .into_iter()
+/// 파생 상태 보기. 옛 세 칸(`derived`·`waitingOn`·`startedEarly`)은 그대로이고, 단계 노드에는 DAG 칸
+/// (`waits`·`startable`·`blocks`·`critical`, [`plan_seats`])이 뒤에 붙는다 — 그룹 노드에는 붙지 않는다.
+fn derived_json(derived: &[(String, DerivedNode)], dag: &Dag) -> String {
+    let parts: Vec<String> = derived
+        .iter()
         .map(|(id, n)| {
             let waiting: Vec<String> = n.waiting_on.iter().map(|w| q(w)).collect();
             format!(
-                r#"{}:{{"derived":{},"waitingOn":[{}],"startedEarly":{}}}"#,
-                q(&id),
+                r#"{}:{{"derived":{},"waitingOn":[{}],"startedEarly":{}{}}}"#,
+                q(id),
                 q(&n.derived),
                 waiting.join(","),
-                n.started_early
+                n.started_early,
+                dag.steps
+                    .get(id)
+                    .map(plan_seats::StepDag::fields_json)
+                    .unwrap_or_default()
             )
         })
         .collect();
     format!("{{{}}}", parts.join(","))
+}
+
+/// 담당 가운데 사람인 계정 — 사람은 담당 자리를 세지 않는다. 읽지 못하면(그 표 권한이 없는 풀 등) 빈 집합이다 —
+/// 계획 답은 그대로 내고, 사람 담당 단계가 자리 대기로 보일 수 있을 뿐이다. 트랜잭션 안에서는 부르지 않는다.
+const HUMANS_SQL: &str =
+    "select id::text from account where id = any($1::uuid[]) and kind = 'human'";
+
+async fn human_assignees(pool: &PgPool, doc: &Value) -> HashSet<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for s in doc["steps"].as_array().into_iter().flatten() {
+        if let Some(a) = s["assigneeId"].as_str()
+            && s["state"].as_str() != Some("done")
+            && crate::lists::is_zod_uuid(a)
+            && !ids.iter().any(|x| x == a)
+        {
+            ids.push(a.to_string());
+        }
+    }
+    if ids.is_empty() {
+        return HashSet::new();
+    }
+    sqlx::query_scalar::<_, String>(HUMANS_SQL)
+        .bind(&ids)
+        .fetch_all(pool)
+        .await
+        .map(|v| v.into_iter().collect())
+        .unwrap_or_default()
 }
 
 type PlanRow = (
@@ -371,14 +413,27 @@ pub async fn plan_view_json_with(
     } else {
         String::new()
     };
+    let derived = derive_plan(&doc, &map);
+    let humans = human_assignees(pool, &doc).await;
+    let dag = plan_seats::derive_dag(
+        &doc,
+        &derived,
+        &humans,
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64),
+    );
+    // 옛 키는 그 자리 그대로, 새 키(`seats`·`criticalPath`, 진행률의 `queued`)는 뒤에 붙는다.
     Ok(format!(
-        r#"{{"plan":{{"rootId":{},"channelId":{},"doc":{doc_text},"rev":{rev},"updatedAt":{},"updatedBy":{},"flagged":{flagged},"derived":{},"progress":{},"linked":{linked},"auto":{auto}{stalled}}}}}"#,
+        r#"{{"plan":{{"rootId":{},"channelId":{},"doc":{doc_text},"rev":{rev},"updatedAt":{},"updatedBy":{},"flagged":{flagged},"derived":{},"progress":{},"linked":{linked},"auto":{auto}{stalled},"seats":{},"criticalPath":{}}}}}"#,
         q(&root),
         q(&chan),
         q(&updated_at),
         opt_q(&updated_by),
-        derived_json(&doc, &map),
-        progress_json(&plan_progress(&doc, &map)),
+        derived_json(&derived, &dag),
+        progress_queued_json(&plan_progress(&doc, &map), dag.queued),
+        dag.seats_json(),
+        dag.critical_path_json(),
     ))
 }
 
@@ -468,15 +523,20 @@ mod tests {
         );
         assert!(!linked.contains("ch-c2"));
         // 못 보는 g2 가 끝났어도 s1 은 그것을 기다린다.
-        let d: Value = serde_json::from_str(&derived_json(&doc(), &map)).unwrap();
+        // 옛 세 칸은 그대로이고, 단계 노드에만 DAG 칸이 뒤에 붙는다.
+        let derived = derive_plan(&doc(), &map);
+        let dag = plan_seats::derive_dag(&doc(), &derived, &HashSet::new(), 0);
+        let d: Value = serde_json::from_str(&derived_json(&derived, &dag)).unwrap();
         assert_eq!(
             d,
             json!({
                 "g1": {"derived": "done", "waitingOn": [], "startedEarly": false},
                 "g2": {"derived": "hidden", "waitingOn": [], "startedEarly": false},
                 "g3": {"derived": "hidden", "waitingOn": [], "startedEarly": false},
-                "s1": {"derived": "waiting", "waitingOn": ["g2"], "startedEarly": false},
-                "s2": {"derived": "active", "waitingOn": [], "startedEarly": false}
+                "s1": {"derived": "waiting", "waitingOn": ["g2"], "startedEarly": false,
+                       "waits": [{"kind": "dep", "id": "g2"}], "startable": false, "blocks": 0, "critical": false},
+                "s2": {"derived": "active", "waitingOn": [], "startedEarly": false,
+                       "waits": [], "startable": false, "blocks": 0, "critical": false}
             })
         );
         let keys: Vec<String> = derive_plan(&doc(), &map)

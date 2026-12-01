@@ -21,6 +21,7 @@ use crate::core::msg_list::{Linked, Progress, derive_plan, linked_roots, plan_pr
 use crate::core::plan_graph::{
     ItemPatch, PlanError, apply_plan_item, diff_derived, plan_seq, plan_texts, validate_plan,
 };
+use crate::core::plan_seats;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use std::collections::HashMap;
@@ -69,12 +70,12 @@ const MESSAGES: &[(&str, &str)] = &[
     ),
     (
         "manager_required",
-        "type: 'plan' 에는 managerId 를 준다(null 이면 비운다)",
+        "type: 'plan' 에는 managerId(null 이면 비운다)나 capacity 를 준다",
     ),
     ("unknown_item", "그런 단계·그룹이 없다"),
     (
         "field_not_for_type",
-        "그 종류에 없는 칸이다(state·groupId·links·blockedReason·hold·reviewAt 은 단계만, linkedRootId 는 그룹만)",
+        "그 종류에 없는 칸이다(state·groupId·links·blockedReason·hold·reviewAt 은 단계만, linkedRootId 는 그룹만, capacity 는 type: 'plan' 만)",
     ),
     ("title_required", "새 단계·그룹에는 title 이 필요하다"),
     (
@@ -655,6 +656,13 @@ async fn write_plan(
     // 보류 칸(HD1′) — 적은 때는 서버가 찍고, 근거가 사라진 칸은 지운다.
     crate::core::plan_graph::settle_holds(before, &mut doc, &now_iso());
     let (manager, prev_manager) = settle_manager(&mut doc, before, me);
+    // 담당 용량도 관리자 칸처럼 — 통째 쓰기가 칸을 주지 않으면 앞 판 값을 잇는다(비우려면 빈 객체를 준다).
+    if let (Some(o), Some(cap)) = (
+        doc.as_object_mut(),
+        before.map(|b| &b["capacity"]).filter(|c| c.is_object()),
+    ) {
+        o.entry("capacity").or_insert_with(|| cap.clone());
+    }
     let auto_off =
         if now.is_some() && manager != prev_manager && now.as_ref().is_some_and(|n| n.auto_on) {
             if !clear_auto {
@@ -833,6 +841,14 @@ fn written_text(
                 f.reason
             ))
         ));
+    }
+    // 안 적힌 간선 경고(거절 아님) — 통째 쓰기는 모든 단계, 단계 하나를 고친 쓰기는 그 단계만. 그룹·계획 칸 쓰기와 지우기에는 없다.
+    match extra {
+        None => s.push_str(&plan_seats::hints_json(doc, None)),
+        Some((id, false)) if id.starts_with('s') => {
+            s.push_str(&plan_seats::hints_json(doc, Some(id)));
+        }
+        Some(_) => {}
     }
     s.push('}');
     text_result(&s)
