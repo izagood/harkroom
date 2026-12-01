@@ -918,6 +918,25 @@ async fn card_projection_is_read_only_and_not_pressable() {
         .await;
         assert_eq!(s, 404, "{b}");
     }
+
+    // B5② — 카드 글에 `ui` 가 실제로 있어도(admin 이 투영과 같은 id `choice` 의 Button 을 넣음) 그림 버튼 길은 없다.
+    // `ui` 가 NULL 이면 `is_card_meta` 판정 없이도 404 라서, 여기서 그 판정 하나만으로 막히는지 본다.
+    let ui = serde_json::json!([
+        {"version":"v0.9","createSurface":{"surfaceId":"s","catalogId":"x"}},
+        {"version":"v0.9","updateComponents":{"surfaceId":"s","components":[
+            {"id":"root","component":"Column","children":["choice"]},
+            {"id":"choice","component":"Button","label":"A","value":"a"}
+        ]}}
+    ]);
+    sqlx::query("update message set ui = $2 where id = $1::uuid")
+        .bind(&card)
+        .bind(&ui)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let (s, b) = press(&base, &card, &me, r#"{"componentId":"choice","uiRev":0}"#).await;
+    assert_eq!(s, 404, "card message with ui is still not pressable: {b}");
+
     let pressed: i64 = sqlx::query_scalar(
         "select count(*) from message where meta ? 'uiAction' and meta->'uiAction'->>'messageId' = $1",
     )
@@ -926,4 +945,11 @@ async fn card_projection_is_read_only_and_not_pressable() {
     .await
     .unwrap();
     assert_eq!(pressed, 0);
+    let clicks: i64 =
+        sqlx::query_scalar("select count(*) from message_ui_action where message_id = $1::uuid")
+            .bind(&card)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(clicks, 0, "no press row for a card message");
 }
