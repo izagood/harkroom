@@ -215,7 +215,7 @@ pub async fn read_close(pool: &PgPool, account: &str, ids: &[i64]) -> Result<u64
 }
 
 /// 오류 종류만(행 내용·문장 없음).
-fn kind_of(e: &sqlx::Error) -> &'static str {
+pub(crate) fn kind_of(e: &sqlx::Error) -> &'static str {
     if e.as_database_error().is_some() {
         "db"
     } else {

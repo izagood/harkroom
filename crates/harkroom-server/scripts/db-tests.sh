@@ -152,6 +152,20 @@ UI_ACTION_GRANTS=(
   'usage on sequence event_outbox_id_seq'
 )
 
+# 체크 목록 ✓(`core/ui_check.rs` UI_CHECK_PRIVILEGES) — ✓ 행·알림 행 + 깨움 줄(누름 줄과 같은 권한).
+UI_CHECK_GRANTS=(
+  'update on session'
+  'insert on message'
+  'insert on idempotency_key'
+  'update (principal_account_id, mandate_id) on message'
+  'select, insert, update on message_ui_check'
+  'select, insert on message_ui_check_notify'
+  'insert on inbox'
+  'select, insert, update on wake'
+  'insert on event_outbox'
+  'usage on sequence event_outbox_id_seq'
+)
+
 # 턴 끝 판정은 임대를 내고 끝내며(`turn_lease`) 작업 판을 쓴다(`work`).
 TURN_END_JUDGE_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WORK_GRANTS[@]}")
 
@@ -187,6 +201,7 @@ grants_for() {
     work_claim) echo WORK_CLAIM_GRANTS ;;
     turn_cap) echo TURN_CAP_GRANTS ;;
     ui_action) echo UI_ACTION_GRANTS ;;
+    ui_check) echo UI_CHECK_GRANTS ;;
     turn_end_judge | late_judge) echo TURN_END_JUDGE_GRANTS ;;
     *) echo '' ;;
   esac
@@ -197,7 +212,7 @@ TESTS=(auth perm operator loops wake outbox_listener retention mandate_idle perm
   ui_action automation_grant claim_seed automation_sweep hook_debounce thread_status thread_plan db_retry deny_accounts invoke_gate deny_channels deny_reset work measure device_allow wake_mirror wake_write
   work_route self_split agent_call_team agent_call_expect self_serve piece_verdict exec_combo exec_combo_pick agent_combo_credential exec_credential agent_exec_credential implicit_mention_obligation split_collect work_claim
   memory_when memory_recall_event memory_set_similar thread_stat turn_cap scale_explain turn_end_judge delegation_recall wake_source wake_cause wake_orphan_close wake_redeliver objective objective_loop late_judge memory_hybrid pr_watch_queue ledger_mandate ledger_mandate_merge plan_dispose late_report
-  plan_stall)
+  plan_stall ui_check ui_check_off)
 
 # DB 가 있어야 도는데 위 목록에 **넣지 않은** 시험 — 까닭과 함께 여기 적는다. 셋 다 옛 TS 시험이 픽스처를 깔고 사례를 env
 # (`HARKROOM_AUDIENCE_CHANNELS`·`HARKROOM_MENTION_CASES`·`HARKROOM_FANOUT_CASES`)로 넘겨 답을 맞춰 보던 대조 시험이다. 넘겨 주던

@@ -149,6 +149,11 @@ pub async fn get_message(
     }
     let mut body = body;
     super::card_ui::attach(&mut body);
+    if super::ui_check::switch_on()
+        && let Ok(mut conn) = pool.acquire().await
+    {
+        super::ui_check::attach(&mut conn, &mut body).await;
+    }
     json_ok(body)
 }
 

@@ -47,6 +47,7 @@ env_once! {
     AGENT_TURN_CAP = "HARKROOM_AGENT_TURN_CAP";
     /// 허용 표 더하기·빼기 스위치(`device_allow::parse_switch`).
     MULTI_DEVICE = "HARKROOM_MULTI_DEVICE";
+    UI_CHECKLIST = "HARKROOM_UI_CHECKLIST";
     /// 하위 결과 모으기 스위치(`split_collect::enabled`).
     SPLIT_COLLECT = "HARKROOM_SPLIT_COLLECT";
     /// 멈춤 판정 스위치(`loops::plan_progress::stall_mode`) — 읽기 답이 멈춘 단계를 싣는지에 쓴다.

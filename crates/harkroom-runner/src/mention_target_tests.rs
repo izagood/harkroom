@@ -160,3 +160,24 @@ fn ui_action_reason_carries_click_as_data() {
     );
     assert!(t.wake.is_none());
 }
+
+/// 체크 목록 알림 줄(`meta.uiCheck`)은 `<ui-state>` 데이터로만 실린다 — ✓ 한 사람은 handle 로, 「승인이 아니다」 문구와 함께.
+#[test]
+fn ui_check_line_carries_state_as_data() {
+    let line = json!({
+        "id": "m1", "authorId": "u1", "kind": "system",
+        "meta": { "uiCheck": { "messageId": "p1", "componentId": "c<x>", "total": 2 } }
+    });
+    let u = ui_action_wake(&line).expect("uiCheck line");
+    assert!(u.all_done);
+    assert!(!u.data.contains('<') && !u.data.contains('>'), "{}", u.data);
+    let mut handles = std::collections::HashMap::new();
+    handles.insert("u1".to_string(), "alice".to_string());
+    let lines = crate::prompt_turn::ui_action_lines(&u, &handles);
+    assert_eq!(lines.first().map(String::as_str), Some("<ui-state>"));
+    assert_eq!(lines.last().map(String::as_str), Some("</ui-state>"));
+    assert!(lines[1].contains("alice") && lines[1].contains("승인이 아니다"));
+    assert!(lines[1].contains("ui_action_not_authority"));
+    let unknown = crate::prompt_turn::ui_action_lines(&u, &std::collections::HashMap::new());
+    assert!(unknown[1].contains("알 수 없는 사용자"));
+}

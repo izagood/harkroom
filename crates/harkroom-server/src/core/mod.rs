@@ -208,6 +208,7 @@ pub mod turn_lease_routes;
 pub mod turn_settle;
 pub mod typing;
 pub mod ui_action;
+pub mod ui_check;
 pub mod wake_cause;
 pub mod wake_deliver;
 pub mod wake_preempt;
