@@ -262,7 +262,37 @@ pub fn parse_doc(v: &Value) -> Option<Value> {
         opt_text(o.get("blocked"), outer::BLOCKED)?,
     );
     put(&mut m, "managerId", opt_uuid(o.get("managerId"))?);
+    // 담당 용량 — 통째 쓰기에서는 숫자만(지우려면 그 담당을 빼고 쓴다). 칸이 없으면 앞 판 값을 잇는다(쓰기 길이 한다).
+    if let Some(v) = o.get("capacity") {
+        let caps = capacity(v, false)?;
+        let map: Map<String, Value> = caps
+            .into_iter()
+            .filter_map(|(k, n)| Some((k, Value::from(n?))))
+            .collect();
+        m.insert("capacity".into(), Value::Object(map));
+    }
     Some(Value::Object(m))
+}
+
+/// `capacity` = `z.record(uuid, int 1..=16)`(`nullable` 이면 값에 null 도 — 그 담당을 지운다). 담당 수는 쓰기 검사가 묶는다.
+/// 계정 id 는 소문자로 맞춘다(단계의 `assigneeId` 와 글자로 견준다).
+fn capacity(v: &Value, nullable: bool) -> Option<Vec<(String, Option<u64>)>> {
+    let o = v.as_object()?;
+    let mut out = Vec::with_capacity(o.len());
+    for (k, n) in o {
+        if !is_zod_uuid(k) {
+            return None;
+        }
+        let n = match n {
+            Value::Null if nullable => None,
+            n => Some(
+                n.as_u64()
+                    .filter(|n| (1..=crate::core::plan_seats::MAX_CAPACITY as u64).contains(n))?,
+            ),
+        };
+        out.push((k.clone(), n));
+    }
+    Some(out)
 }
 
 /// `ifUpdatedAt`: 없음 = 검사 없음(`None`), `null` = 아직 없어야 함(`Some(None)`), 날짜 = 그 판(밀리초 ISO)이어야 함.
@@ -363,6 +393,7 @@ const ITEM_KEYS: &[&str] = &[
     "hold",
     "reviewAt",
     "managerId",
+    "capacity",
     "ifRev",
 ];
 
@@ -450,6 +481,9 @@ fn parse_patch(o: &Map<String, Value>) -> Option<(String, ItemPatch)> {
     p.hold = opt_s(opt_text(o.get("hold"), outer::HOLD)?);
     p.review_at = opt_s(opt_when(o.get("reviewAt"))?);
     p.manager_id = opt_uuid_s(o.get("managerId"))?;
+    if let Some(v) = o.get("capacity") {
+        p.capacity = Some(capacity(v, true)?);
+    }
     if let Some(v) = o.get("ifRev") {
         p.if_rev = Some(i64::try_from(safe_positive(v)?).ok()?);
     }

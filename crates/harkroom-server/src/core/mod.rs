@@ -169,6 +169,7 @@ pub mod piece_verdict;
 pub mod plan_dispose;
 pub mod plan_graph;
 pub mod plan_progress;
+pub mod plan_seats;
 pub mod pr_status_checks;
 pub mod pr_watch_due;
 pub mod pr_watch_status;

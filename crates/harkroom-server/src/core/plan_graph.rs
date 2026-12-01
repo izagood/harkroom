@@ -26,6 +26,8 @@ pub mod limits {
     pub const BLOCKED_REASON: usize = 300;
     /// 보류 까닭(`hold`).
     pub const HOLD: usize = 300;
+    /// 담당 용량(`capacity`)에 적을 수 있는 담당 수.
+    pub const CAPACITY: usize = super::super::plan_seats::MAX_CAPACITY_ENTRIES;
     /// 직렬화한 문서(`Value::to_string`, 공백 없는 JSON)의 바이트 상한. 칸을 가득 채운 단계 1,000개(약 480KB)의 두 배 남짓이다.
     pub const DOC_BYTES: usize = 1024 * 1024;
 }
@@ -170,7 +172,7 @@ fn valid_node_id(id: &str, prefix: u8) -> bool {
 }
 
 /// TS `edges` — 노드 id → 앞 노드(삽입 순서 = 그룹 뒤 단계). id 는 자리표(`HashMap`)로 찾는다 — 노드 수에 선형이다.
-fn edges(doc: &Value) -> Vec<(String, Vec<String>)> {
+pub(super) fn edges(doc: &Value) -> Vec<(String, Vec<String>)> {
     let groups = arr(&doc["groups"]);
     let steps = arr(&doc["steps"]);
     let mut out: Vec<(String, Vec<String>)> = Vec::with_capacity(groups.len() + steps.len());
@@ -328,6 +330,9 @@ pub(crate) fn validate_plan_uncounted(doc: &Value) -> Result<(), PlanError> {
     }
     if len(&doc["blocked"]) > L::BLOCKED {
         return lim("blocked", L::BLOCKED, None);
+    }
+    if doc["capacity"].as_object().map_or(0, Map::len) > L::CAPACITY {
+        return lim("capacity", L::CAPACITY, None);
     }
     for n in groups.iter().chain(steps) {
         if len(&n["title"]) > L::TITLE {
@@ -573,6 +578,8 @@ pub struct ItemPatch {
     /// 보류를 다시 볼 시각(밀리초 ISO). `Some(None)` = 지운다.
     pub review_at: Option<Option<String>>,
     pub manager_id: Option<Option<String>>,
+    /// 담당 용량(`type: 'plan'` 만) — 준 담당만 고친다. `(계정 id, Some(N))` = N 줄, `(계정 id, None)` = 지운다(기본 1).
+    pub capacity: Option<Vec<(String, Option<u64>)>>,
     pub if_rev: Option<i64>,
 }
 
@@ -603,6 +610,7 @@ impl ItemPatch {
         on(self.hold.is_some(), "hold");
         on(self.review_at.is_some(), "reviewAt");
         on(self.manager_id.is_some(), "managerId");
+        on(self.capacity.is_some(), "capacity");
         on(self.if_rev.is_some(), "ifRev");
         out
     }
@@ -726,15 +734,37 @@ pub fn apply_plan_item(
         if let Some(field) = p
             .given()
             .into_iter()
-            .find(|f| !["type", "managerId", "ifRev"].contains(f))
+            .find(|f| !["type", "managerId", "capacity", "ifRev"].contains(f))
         {
             return Err(PlanError::FieldNotForType { field, type_ });
         }
-        let Some(m) = &p.manager_id else {
+        if p.manager_id.is_none() && p.capacity.is_none() {
             return Err(PlanError::ManagerRequired);
-        };
-        doc.insert("managerId".into(), opt_str(m));
+        }
+        if let Some(m) = &p.manager_id {
+            doc.insert("managerId".into(), opt_str(m));
+        }
+        if let Some(caps) = &p.capacity {
+            let mut cur = prev_doc["capacity"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            for (who, n) in caps {
+                match n {
+                    Some(n) => cur.insert(who.clone(), Value::from(*n)),
+                    None => cur.remove(who),
+                };
+            }
+            // 다 지워도 빈 객체로 둔다 — 칸이 없으면 쓰기 길이 앞 판 값을 잇는다.
+            doc.insert("capacity".into(), Value::Object(cur));
+        }
         return Ok((finish(doc, groups, steps), "plan".into()));
+    }
+    if p.capacity.is_some() {
+        return Err(PlanError::FieldNotForType {
+            field: "capacity",
+            type_,
+        });
     }
     if p.manager_id.is_some() {
         return Err(PlanError::FieldNotForType {

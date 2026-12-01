@@ -3209,6 +3209,10 @@ export interface ThreadPlanView {
   derived: import('./planGraph.js').PlanDerived;
   progress: import('./planGraph.js').PlanProgress;
   linked: ThreadPlanLinkedView[];
+  /** 담당별 자리. 옛 서버면 없다. */
+  seats?: import('./planGraph.js').PlanSeat[];
+  /** 가장 긴 미완 사슬(단계 id, 앞에서 뒤로). 옛 서버면 없다. */
+  criticalPath?: string[];
   /** 자동 진행. 꺼져 있으면 `null`, 옛 서버면 없다. 켠 근거는 사람 글이다. */
   auto?: ThreadPlanAuto | null;
   /**

@@ -990,3 +990,70 @@ fn hold_fields_are_step_only_and_limited() {
         .contains(&"까닭 글".to_string())
     );
 }
+
+// ── DG2a: 담당 용량 ──
+
+#[test]
+fn item_plan_capacity_touches_only_named_assignees() {
+    let mut d = idoc();
+    d["capacity"] = json!({ "a-1": 2, "a-2": 4 });
+    let (doc, id) = ok(apply_plan_item(
+        Some((&d, 1)),
+        &ItemPatch {
+            type_: s("plan"),
+            capacity: Some(vec![("a-1".into(), Some(3)), ("a-3".into(), Some(1))]),
+            ..Default::default()
+        },
+    ));
+    assert_eq!(id, "plan");
+    assert_eq!(doc["capacity"], json!({ "a-1": 3, "a-2": 4, "a-3": 1 }));
+    assert_eq!(doc["steps"], d["steps"]);
+    // null = 그 담당만 지운다. 다 지워도 빈 객체로 남는다(칸이 없으면 쓰기 길이 앞 판 값을 잇는다).
+    let (doc, _) = ok(apply_plan_item(
+        Some((&d, 1)),
+        &ItemPatch {
+            type_: s("plan"),
+            capacity: Some(vec![("a-1".into(), None), ("a-2".into(), None)]),
+            ..Default::default()
+        },
+    ));
+    assert_eq!(doc["capacity"], json!({}));
+    // 관리자만 고치면 용량은 그대로다.
+    let (doc, _) = ok(apply_plan_item(
+        Some((&d, 1)),
+        &ItemPatch {
+            type_: s("plan"),
+            manager_id: Some(s("a-9")),
+            ..Default::default()
+        },
+    ));
+    assert_eq!(doc["capacity"], d["capacity"]);
+    // 단계·그룹에는 못 적는다.
+    assert_eq!(
+        ierr(apply_plan_item(
+            Some((&d, 1)),
+            &ItemPatch {
+                id: s("s1"),
+                capacity: Some(vec![]),
+                ..Default::default()
+            },
+        )),
+        r#"{"code":"field_not_for_type","field":"capacity","type":"step"}"#
+    );
+}
+
+#[test]
+fn validate_limits_capacity_entries() {
+    let mut d = plan(vec![], vec![step("s1", n())]);
+    let many: serde_json::Map<String, Value> = (0..=limits::CAPACITY)
+        .map(|i| (format!("a-{i}"), json!(1)))
+        .collect();
+    d["capacity"] = Value::Object(many);
+    assert_eq!(
+        err(&d),
+        format!(
+            r#"{{"code":"limit_exceeded","what":"capacity","limit":{}}}"#,
+            limits::CAPACITY
+        )
+    );
+}
