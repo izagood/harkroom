@@ -307,8 +307,9 @@ export async function openA2uiLink(h: A2uiHref, failText: (href: string) => stri
   }
 }
 
-/** 링크 한 개 — 밑줄 글자(버튼 모양 아님). https 면 목적지 host 를 바로 옆에 늘 보인다. 목적지가 다시 보기에 걸리면 글자만. */
-function A2uiLink({ text, href }: { text: string; href: unknown }) {
+/** 링크 한 개 — 밑줄 글자(버튼 모양 아님). https 면 목적지 host 를 늘 보인다(본문은 같은 줄 「 (host)」,
+ *  표 칸 `stacked` 는 다음 줄에 작게 — 모바일 `_A2uiLinkCell` 과 같다). 목적지가 다시 보기에 걸리면 글자만. */
+function A2uiLink({ text, href, stacked = false }: { text: string; href: unknown; stacked?: boolean }) {
   const t = useT();
   const h = parseA2uiHref(href);
   if (!h) return <span>{text}</span>;
@@ -317,7 +318,7 @@ function A2uiLink({ text, href }: { text: string; href: unknown }) {
       <a
         href={h.href}
         data-a2ui-link={h.kind}
-        className="cursor-pointer text-link underline underline-offset-2"
+        className="cursor-pointer rounded-[2px] text-link underline underline-offset-2 hover:decoration-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         onClick={(e) => {
           e.preventDefault();
           void openA2uiLink(h, (href) => t('chat.openLinkFailed', { href }));
@@ -325,11 +326,16 @@ function A2uiLink({ text, href }: { text: string; href: unknown }) {
       >
         {text}
       </a>
-      {h.kind === 'https' && (
-        <span data-testid="a2ui-link-host" className="text-[0.88em] text-fg-muted">
-          {' '}({h.host})
-        </span>
-      )}
+      {h.kind === 'https' &&
+        (stacked ? (
+          <span data-testid="a2ui-link-host" className="block text-[0.85em] text-fg-muted">
+            {h.host}
+          </span>
+        ) : (
+          <span data-testid="a2ui-link-host" className="text-[0.88em] text-fg-muted">
+            {' '}({h.host})
+          </span>
+        ))}
     </>
   );
 }
@@ -432,7 +438,7 @@ export function A2uiTable({ node }: { node: A2uiComponent }) {
                     if (v !== null && typeof v === 'object') {
                       return (
                         <td key={i} data-link="true" className={`${cell} min-w-[4em] text-left`}>
-                          <A2uiLink text={v.text} href={v.href} />
+                          <A2uiLink text={v.text} href={v.href} stacked />
                         </td>
                       );
                     }

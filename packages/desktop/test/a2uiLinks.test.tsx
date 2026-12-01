@@ -59,6 +59,18 @@ describe('A2uiPicture — v4 links', () => {
     expect(screen.queryByTestId('a2ui-link-host')).toBeNull();
   });
 
+  it('Table link cell: https host goes on the next line, no parentheses (body spans keep it inline)', () => {
+    setExternalOpener({ open: vi.fn(async () => {}) });
+    render(
+      <A2uiPicture
+        ui={payload([{ id: 'root', component: 'Table', columns: ['PR'], rows: [[{ text: '#101', href: 'https://github.example.com/o/r/pull/101' }]] }])}
+      />,
+    );
+    const host = screen.getByTestId('a2ui-link-host');
+    expect(host.textContent).toBe('github.example.com');
+    expect(host.className).toContain('block');
+  });
+
   it.each(['javascript:alert(1)', 'http://example.com/x', 'https://good.example.com@evil.example.net/', `harkroom://channel/${MID}`])(
     'bad target %s rejects the whole picture — nothing to click',
     (href) => {

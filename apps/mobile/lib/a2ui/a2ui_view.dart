@@ -632,7 +632,12 @@ class _A2uiTextState extends State<_A2uiText> {
         recognizer: r,
         style: TextStyle(color: k.link, decoration: TextDecoration.underline, decorationColor: k.link),
       ));
-      if (href is A2uiHttpsHref) children.add(TextSpan(text: ' (${href.host})', style: TextStyle(color: k.fgMuted)));
+      if (href is A2uiHttpsHref) {
+        children.add(TextSpan(
+          text: ' (${href.host})',
+          style: TextStyle(fontSize: (style.fontSize ?? size) * 0.88, color: k.fgMuted),
+        ));
+      }
     }
     return Text.rich(TextSpan(children: children), style: style);
   }
