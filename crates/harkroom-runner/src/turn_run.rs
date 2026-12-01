@@ -66,7 +66,7 @@ pub fn run_attempt<'a, L: RunnerLink>(
     setup: AttemptSetup<'a>,
     mut input: AttemptInput<'a, L, PtyOut>,
     notice: &impl LeaseNotice,
-    live: &LiveTurn,
+    live: &'a LiveTurn,
     outcome: impl FnOnce(Attempted<PtyOut>, &TurnSecrets) -> Result<TurnOk, AttemptError>,
     after: impl FnOnce(&TurnSecrets) -> Result<(), String>,
 ) -> Result<TurnOk, AttemptError> {
@@ -89,7 +89,9 @@ pub fn run_attempt<'a, L: RunnerLink>(
         .and_then(|d| i64::try_from(d.as_millis()).ok());
     let client = input.client;
     input.after_run = Some(Box::new(move |out: &PtyOut| {
-        if let Some(line) = turn_end_line(scrub.key, started.elapsed().as_millis(), out) {
+        if let Some(line) =
+            turn_end_line(scrub.key, started.elapsed().as_millis(), out, live.reaped())
+        {
             eprintln!("{line}");
         }
         let s = src.build(true);
@@ -145,12 +147,20 @@ pub fn run_attempt<'a, L: RunnerLink>(
     res
 }
 
+/// SIGTERM 을 받고 끝난 하네스의 종료 코드(128 + 15).
+pub const SIGTERM_EXIT: i32 = 143;
+
 /// 정본 `#126` 턴 종료 줄 — `[mentionTurn] <key>: 턴 종료 (경과=<ms>ms, exitCode=<code | timeout (code)>)`.
 /// 하네스가 끝났을 때만 낸다(띄우기 실패는 그 오류가 따로 남는다). 경과는 시도 시작부터다.
-pub fn turn_end_line(key: &str, elapsed_ms: u128, out: &PtyOut) -> Option<String> {
+///
+/// `reaped` 는 끝난 차례를 러너가 SIGTERM 으로 거뒀다는 뜻이다 — PTY 턴은 그렇게 끝나는 것이 보통이라 종료 코드가 143 이다.
+/// 그때만 「정상 회수」를 덧붙인다. 시간 초과·다른 종료 코드·러너가 거두지 않은 143 은 그대로 둔다.
+pub fn turn_end_line(key: &str, elapsed_ms: u128, out: &PtyOut, reaped: bool) -> Option<String> {
     let r = out.as_ref().ok()?;
     let exit = if r.timed_out {
         format!("timeout ({})", r.exit_code)
+    } else if reaped && r.exit_code == SIGTERM_EXIT {
+        format!("{} — 정상 회수(SIGTERM)", r.exit_code)
     } else {
         r.exit_code.to_string()
     };

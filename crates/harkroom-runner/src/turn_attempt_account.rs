@@ -154,6 +154,13 @@ impl LiveSlot {
         st.live = live;
     }
 
+    /// 지금 걸린 시도가 정상 회수로 끝났다고 적는다(턴 종료 줄 몫). 걸린 것이 없으면 아무것도 하지 않는다.
+    pub fn note_reaped(&self) {
+        if let Some(l) = &self.lock().live {
+            l.note_reaped();
+        }
+    }
+
     /// 턴 임대를 잃었다 — 지금 걸린 시도에만. 걸린 것이 없으면 `false`.
     pub fn fence_lost(&self) -> bool {
         self.lock().live.as_ref().map(|l| l.fence_lost()).is_some()

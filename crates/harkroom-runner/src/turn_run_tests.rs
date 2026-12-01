@@ -494,7 +494,7 @@ fn turn_end_line_matches_ts_shape() {
         tail: String::new(),
     });
     assert_eq!(
-        super::turn_end_line("c/a", 28_000, &ok).as_deref(),
+        super::turn_end_line("c/a", 28_000, &ok, false).as_deref(),
         Some("[mentionTurn] c/a: 턴 종료 (경과=28000ms, exitCode=0)")
     );
     let slow: PtyOut = Ok(TurnResult {
@@ -503,11 +503,56 @@ fn turn_end_line_matches_ts_shape() {
         tail: "x".into(),
     });
     assert_eq!(
-        super::turn_end_line("c/a", 5, &slow).as_deref(),
+        super::turn_end_line("c/a", 5, &slow, false).as_deref(),
         Some("[mentionTurn] c/a: 턴 종료 (경과=5ms, exitCode=timeout (143))")
+    );
+    // 시간 초과는 러너가 거뒀어도 정상 회수가 아니다.
+    assert_eq!(
+        super::turn_end_line("c/a", 5, &slow, true).as_deref(),
+        Some("[mentionTurn] c/a: 턴 종료 (경과=5ms, exitCode=timeout (143))")
+    );
+    let term = |code: i32| -> PtyOut {
+        Ok(TurnResult {
+            exit_code: code,
+            timed_out: false,
+            tail: String::new(),
+        })
+    };
+    // 끝난 차례를 러너가 거둔 143 만 정상 회수다.
+    assert_eq!(
+        super::turn_end_line("c/a", 7, &term(143), true).as_deref(),
+        Some("[mentionTurn] c/a: 턴 종료 (경과=7ms, exitCode=143 — 정상 회수(SIGTERM))")
+    );
+    // 러너가 거두지 않았는데 143 이면(밖에서 죽였다·스스로 죽었다) 그대로 남는다.
+    assert_eq!(
+        super::turn_end_line("c/a", 7, &term(143), false).as_deref(),
+        Some("[mentionTurn] c/a: 턴 종료 (경과=7ms, exitCode=143)")
+    );
+    // 거둔 턴이어도 다른 종료 코드는 그대로 남는다.
+    assert_eq!(
+        super::turn_end_line("c/a", 7, &term(1), true).as_deref(),
+        Some("[mentionTurn] c/a: 턴 종료 (경과=7ms, exitCode=1)")
     );
     let failed: PtyOut = Err(crate::pty_turn::PtyTurnError::Spawn(std::io::Error::other(
         "no",
     )));
-    assert_eq!(super::turn_end_line("c/a", 1, &failed), None);
+    assert_eq!(super::turn_end_line("c/a", 1, &failed, true), None);
+}
+
+#[test]
+fn live_turn_reaped_excludes_cancel_and_fence_loss() {
+    use crate::turn_attempt_live::LiveTurn;
+    use crate::turn_life::TurnLife;
+    let l = LiveTurn::new(TurnLife::default());
+    assert!(!l.reaped());
+    l.note_reaped();
+    assert!(l.reaped());
+    let c = LiveTurn::new(TurnLife::default());
+    c.note_reaped();
+    c.cancel("someone");
+    assert!(!c.reaped());
+    let f = LiveTurn::new(TurnLife::default());
+    f.note_reaped();
+    f.fence_lost();
+    assert!(!f.reaped());
 }
