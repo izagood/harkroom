@@ -42,6 +42,9 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
   const stallLabel = (o: { id: string }): string | null =>
     loopStall && (o.id === 'continue' || o.id === 'close') ? t(`ask.loopStall.${o.id}` as const) : null;
   const stallHint = (o: { id: string }): string | null => (loopStall && o.id === 'close' ? t('ask.loopStall.closeHint') : null);
+  // 본문을 앱 언어로 덮으면 서버 본문의 목적 글 링크가 사라진다 — 첫 `harkroom://message/<id>` 만 앱 안 링크로 되살린다(LP4 n4).
+  // id 꼴은 `CardMessageLink`(→ `messageLinkFromMeta`)가 다시 본다.
+  const stallGoalId = loopStall ? /harkroom:\/\/message\/([0-9a-fA-F-]{36})/.exec(message.body ?? '')?.[1] ?? null : null;
   const myId = useActiveStore((s) => s.me?.id ?? null);
   // 이름 쪽만 구독한다 — 상태·아바타 이벤트에 행마다 다시 그려지지 않도록(`lib/accountNames`).
   const accounts = useActiveStore(selectAccountNames);
@@ -200,6 +203,11 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
         {replied && closedByName && <span className="text-meta text-fg-subtle">{closedByName}</span>}
       </div>
       {ask.prompt && !superseded && !lineHead && <p className="px-3 pt-1 text-body text-fg-muted">{backstop ? t('ask.chainBackstop.prompt') : loopStall ? t('ask.loopStall.prompt') : ask.prompt}</p>}
+      {stallGoalId && (
+        <p className="px-3 pt-0.5 text-meta">
+          <CardMessageLink messageId={stallGoalId} testId="ask-loop-stall-goal" className="text-fg-muted underline decoration-dotted underline-offset-2">{t('ask.loopStall.goal')}</CardMessageLink>
+        </p>
+      )}
       {replied && replyBody && (
         <p
           data-testid="ask-reply-quote"

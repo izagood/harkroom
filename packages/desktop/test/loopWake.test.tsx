@@ -116,6 +116,8 @@ describe('foldLoopWakes', () => {
     expect(head.textContent).toContain('목적 확인 4번 (1~4/20)');
     expect(head.textContent).toContain('· 새로 없음 3 · 바뀐 것 1');
     expect(head.getAttribute('aria-expanded')).toBe('false');
+    // 보이는 글자가 곧 읽히는 이름이다 — aria-label 로 덮지 않는다(LP4 n2).
+    expect(head.hasAttribute('aria-label')).toBe(false);
     expect(screen.queryAllByTestId('wake-row')).toHaveLength(0);
     fireEvent.click(head);
     expect(head.getAttribute('aria-expanded')).toBe('true');
