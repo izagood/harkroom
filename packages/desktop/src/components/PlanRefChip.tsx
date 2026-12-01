@@ -9,7 +9,7 @@ import { useT } from '../i18n/useT';
 import { MARK_LABEL, PlanMark } from './PlanBody';
 
 /** 칩이 가리키는 단계로 간다 — 계획 창이 있으면 그 창, 아니면 스레드의 패널을 연다. */
-async function openPlanStep(ref: PlanRef): Promise<void> {
+export async function openPlanStep(ref: PlanRef): Promise<void> {
   const store = useActiveStore.getState();
   const go = () => useActiveStore.getState().set({ planFocus: { rootId: ref.rootId, stepId: ref.stepId, at: Date.now() } });
   const planWindow = findAppWindow({ kind: 'plan', channelId: '', rootId: ref.rootId });
