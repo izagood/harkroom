@@ -351,10 +351,9 @@ The server reads these environment variables:
 | `PORT` | Server HTTP port | `3500` (image), `3400` in `docker-compose.yml` | No |
 | `DATABASE_WRITE_URL` | PostgreSQL connection string for the server's narrow write role. Without it (or when that role lacks a route's grants) the routes that write stay closed and answer `404 not_found` / `unsupported_call` | - | No |
 | `HARKROOM_REQUIRE_GRANTS` | `1` makes the server refuse to start when the write role is missing grants for a route or loop, instead of starting with those routes closed | unset | No |
-| `HARKROOM_CORE` | `rust` serves the realtime core (`/ws`, `/ws-ticket`, the operator and attach sockets) from this server | unset | No |
+| `HARKROOM_CORE` | Ignored — the realtime core (`/ws`, `/ws-ticket`, the operator and attach sockets) is always on. Still accepted for one release so older manifests keep starting; a value other than `rust` logs one line. Remove it from your deployment | - | No |
 | `HARKROOM_RUST_MIGRATE` | `1` runs the database migrations at startup before serving; `only` runs them and exits (`0` on success, `1` on failure) for a migration Job | unset (off) | No |
 | `HARKROOM_MACHINE_ID_KEY` | 64 hex chars (32 bytes) used to derive the operator `machine_id`; unset skips writing `machine_id` | - | No |
-| `HARKROOM_FRONT_TS_ROUTES` | Ignored since the TypeScript server was removed; when set, the server logs one line saying so | - | No |
 | `AVCS_BASE_URL` | AVCS server URL for event projection | - | No |
 | `HARKROOM_EMBED_URL` | Base URL of an OpenAI-compatible embedding service used for memory vector search (the `embed` service in `docker-compose.yml`, started with `--profile embed`). The server sends memory text to it, so point it at a service you run yourself. Unset, invalid or not ready means word search only | unset (off) | No |
 | `HARKROOM_EMBED_MODEL` | Model name sent to the embedding service. `arctic-m-v2` queries get a `query: ` prefix; documents are sent as is | `arctic-m-v2` | No |
@@ -363,9 +362,6 @@ The server reads these environment variables:
 | `HARKROOM_MEMORY_HYBRID_MIN_SIM` | Minimum cosine similarity (0–1) for a vector hit to be mixed in; lower lets in looser matches | `0.5` | No |
 | `HARKROOM_METRICS_TOKEN` | Bearer token that reads `GET /metrics` only (for a Prometheus scrape); it is not an account and other routes answer `401`. Account tokens keep working on `/metrics`. Unset or empty turns it off | unset (off) | No |
 | `CORS_ORIGINS` | Allowed CORS origins (comma-separated) | All origins | No |
-| `LOG_LEVEL` | Server log level (`debug`, `info`, `warn`, `error`) | `info` | No |
-| `EVENT_BUS` | `pg` relays workspace events another server process wrote to the `event_outbox` table (Postgres NOTIFY carries only the row id) to this process's WebSocket clients. Used while the Rust server takes over routes | unset (off) | No |
-| `EVENT_BUS_PUBLISH` | `pg` writes the workspace events this process emits (all but `typing.changed`) to `event_outbox` and notifies `harkroom_event_outbox_ts`, so the Rust server's WebSocket clients get them. Turned on separately from `EVENT_BUS`. Do not turn it off while `HARKROOM_CORE=rust` | unset (off) | No |
 | `TRUST_PROXY` | Which reverse proxies to trust for `X-Forwarded-For`: a hop count of 2 or more, or comma-separated proxy IPs/CIDRs (use this for a single proxy). `1`/`true` trusts every hop and lets clients spoof their address — not recommended | `false` | No |
 | `HARKROOM_RETENTION_DELETE` | `1` turns on the retention sweep's deletes: `idempotency_key` rows older than 7 days and `session` rows expired for more than 30 days, at most 1,000 rows per table per hour. Anything else (unset, `0`, `true`) keeps it in dry-run: the sweep only logs `retention: <table> eligible=N (dry-run)` every hour and deletes nothing. See `docs/operations.md` §13 | unset (dry-run) | No |
 | `HARKROOM_BACKGROUND_ENABLED` | `1` turns on background agent turns (memory distillation/cleanup that run without a chat thread and post nothing to chat): the server's job sweep runs and runners may claim jobs, only between 03:00 and 07:00 KST, at most one per agent, kind and day. Anything else keeps them off. Daily memory cleanup does not follow this switch; an admin stops it in the workspace settings (`PUT /settings/memory-cleanup`) | unset (off) | No |

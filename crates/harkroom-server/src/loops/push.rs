@@ -9,7 +9,7 @@
 //!   걸리면 미리보기를 통째로 뺀다.
 //! - 이중 실행: 평소엔 문지기가 한쪽만 돌린다. 그 아래에서도 job 행 잠금(`skip locked`) + 커밋 전 delete 가 한 job 을 한 번만
 //!   보낸다. 소리 자리는 한 문장 upsert 라 둘 다 울리지 않는다.
-use super::{GateResult, Side, run_gated};
+use super::{GateResult, run_gated};
 use crate::core::mention_parse::mention_token_keys;
 use crate::push::apns::{ApnsEnv, ApnsResult, ApnsSendInput, ApnsTransport, redact_token};
 use crate::push::payload::{
@@ -675,11 +675,7 @@ pub fn spawn<S: PushSender>(
         loop {
             every.tick().await;
             let s = &sweeper;
-            match run_gated(&gate, "push", Side::Rust, || async move {
-                s.sweep().await.map(|_| ())
-            })
-            .await
-            {
+            match run_gated(&gate, "push", || async move { s.sweep().await.map(|_| ()) }).await {
                 // 오류 문구만(행 내용·토큰 없음).
                 GateResult::Gate(e) => eprintln!("loop push: gate failed: {e}"),
                 GateResult::Sweep(e) => eprintln!("loop push: sweep failed: {e}"),

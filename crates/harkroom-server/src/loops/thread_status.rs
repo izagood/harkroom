@@ -14,7 +14,7 @@
 //! - 쓰기와 이벤트는 한 트랜잭션이다(outbox 는 커밋돼야 나간다). TS 는 쓰기마다 따로 커밋하고 이벤트를 메모리 버스로 냈다 —
 //!   결과(행·이벤트 모양·순서)는 같다.
 //! - 온라인 목록은 TS `presence.online()` 대신 `agent_presence`(만료 전) 를 읽는다 — 그 표는 러너 폴마다 TS·Rust 가 함께 쓴다.
-use super::{GateResult, Side, run_gated};
+use super::{GateResult, run_gated};
 use crate::core::audience::audience_on;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -461,7 +461,7 @@ pub fn spawn(
                     if roots.is_empty() {
                         continue;
                     }
-                    let res = run_gated(&gate, "thread.status", Side::Rust, || async {
+                    let res = run_gated(&gate, "thread.status", || async {
                         for r in &roots {
                             if let Err(e) = refresh(&pool, r).await {
                                 eprintln!("loop thread.status: refresh failed: {e}");

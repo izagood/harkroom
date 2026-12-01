@@ -134,7 +134,6 @@ async fn team_in_to_expands_and_gates_each_member() {
     let st = PostState {
         read: pool.clone(),
         write: pool.clone(),
-        up: harkroom_server::proxy::Upstream::new("http://127.0.0.1:0"),
         implicit_ok: true,
     };
     let alice = mk(&pool, "ct-alice", "human").await;

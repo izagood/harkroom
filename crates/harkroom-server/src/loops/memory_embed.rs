@@ -6,7 +6,7 @@
 //! - `core` 와 숨긴 기억(`flagged_at`)은 임베딩하지 않고, 이미 있으면 지운다. 보관한 기억·journal 은 남긴다(직접 검색·중복 검사용).
 //! - 임베딩을 기다리는 동안 트랜잭션을 열지 않는다. 넣을 때 해시를 다시 보아 그 사이 바뀐 기억은 버린다(다음 tick).
 //! - 서비스가 준비 전이면 아무것도 안 한다. 글·벡터·slug 는 로그에 남기지 않는다(수만).
-use super::{GateResult, Side, run_gated};
+use super::{GateResult, run_gated};
 use crate::embed::{BATCH_SIZE, EmbedError, Embedder};
 use crate::mem_chunk::{CHUNK_VERSION, Chunk, chunks};
 use sqlx::PgPool;
@@ -208,7 +208,7 @@ pub fn spawn(gate: PgPool, pool: PgPool, embedder: Arc<Embedder>) -> tokio::task
                 continue;
             }
             let (p, e, f) = (&pool, &embedder, &failed);
-            match run_gated(&gate, "memory.embed", Side::Rust, || async move {
+            match run_gated(&gate, "memory.embed", || async move {
                 let done = fill(p, e, &mut *f.lock().await).await?;
                 if done != Filled::default() {
                     eprintln!(

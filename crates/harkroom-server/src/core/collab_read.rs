@@ -22,7 +22,6 @@
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_ok};
 use crate::loops::projection::{FETCH_CHUNK, PROJECTED, repo_path, resolve_url};
-use crate::proxy::Upstream;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::response::Response;
@@ -634,7 +633,6 @@ struct Cache {
 #[derive(Clone)]
 pub struct CollabState {
     pub read: PgPool,
-    pub up: Upstream,
     client: Http,
     /// 커서·ETag 를 읽을 때와 결과를 붙일 때만 잠깐 쥔다 — avcs 호출 동안에는 놓는다(느린 avcs 뒤에 협업 요청이 줄 서지 않게).
     /// 같은 구간을 두 요청이 겹쳐 붙이지 않도록, 붙일 때 커서가 읽은 때 그대로인지 본다([`read_repo`]).
@@ -642,10 +640,9 @@ pub struct CollabState {
 }
 
 impl CollabState {
-    pub fn new(read: PgPool, up: Upstream) -> Self {
+    pub fn new(read: PgPool) -> Self {
         Self {
             read,
-            up,
             client: crate::avcs_http::client(),
             cache: Arc::default(),
         }
@@ -750,12 +747,7 @@ pub async fn proposals(
 ) -> Response {
     let to_ts = |req: Request| async {
         let (parts, _) = req.into_parts();
-        crate::proxy::forward(
-            State(st.up.clone()),
-            ConnectInfo(peer),
-            Request::from_parts(parts, Body::empty()),
-        )
-        .await
+        crate::proxy::forward(ConnectInfo(peer), Request::from_parts(parts, Body::empty())).await
     };
     let app: Option<String> =
         match sqlx::query_scalar("select avcs_base_url from projection_config where id = true")

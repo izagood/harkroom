@@ -4,7 +4,7 @@
 use harkroom_server::loops::delegation_deadline::{
     DELEGATION_DEADLINE_PRIVILEGES, DELEGATION_DEADLINE_SEQUENCE_PRIVILEGES, sweep,
 };
-use harkroom_server::loops::{GateResult, Side, run_gated};
+use harkroom_server::loops::{GateResult, run_gated};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -285,10 +285,7 @@ async fn delegation_deadline_like_ts() {
             .connect(&write_url)
     };
     let (gate1, work1) = (one().await.unwrap(), one().await.unwrap());
-    let r = run_gated(&gate1, "delegation.deadline", Side::Rust, || {
-        sweep(&work1, true)
-    })
-    .await;
+    let r = run_gated(&gate1, "delegation.deadline", || sweep(&work1, true)).await;
     assert!(matches!(r, GateResult::Ran), "{r:?}");
     assert_eq!(state(&admin, &silent).await.0, None);
 }

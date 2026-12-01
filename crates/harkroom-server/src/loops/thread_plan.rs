@@ -14,7 +14,7 @@
 //!   다음 차례에 다시 한다. TS 쪽은 `loopOwner(pool, 'thread.plan') === 'ts'` 일 때만 돈다.
 //! - 일감은 한 태스크가 차례로 돈다 — TS 는 루트마다 직렬이었고, 여기선 루트끼리도 직렬이다.
 //! - 「앞 판」 기억(`lastDerived`·`answeredCards`)은 TS 처럼 프로세스 메모리다(재시작하면 빈다, 5000 개 상한).
-use super::{GateResult, Side, run_gated};
+use super::{GateResult, run_gated};
 use crate::core::mcp::plan_write::{audience_map, emit_linked, write_system};
 use crate::core::msg_list::{DerivedNode, derive_plan, plan_progress};
 use crate::core::msg_post::PostState;
@@ -669,7 +669,7 @@ pub fn spawn(
             let Some(job) = now_jobs.pop_front() else {
                 continue;
             };
-            let res = run_gated(&gate, "thread.plan", Side::Rust, || async {
+            let res = run_gated(&gate, "thread.plan", || async {
                 if let Err(e) = w.run(&job).await {
                     eprintln!("loop thread.plan: {job:?} failed: {e}");
                 }

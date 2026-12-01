@@ -1,7 +1,6 @@
 //! 답 없는 요청 통지 sweep(`loops::stale`)을 실제 Postgres 로 본다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use harkroom_server::core::msg_post::PostState;
 use harkroom_server::loops::stale::{Opts, STALE_BODY, sweep};
-use harkroom_server::proxy::Upstream;
 use sqlx::PgPool;
 use std::time::Duration;
 
@@ -57,7 +56,6 @@ async fn stale_sweep_like_ts() {
     let st = PostState {
         read: admin.clone(),
         write: admin.clone(),
-        up: Upstream::new("http://127.0.0.1:1"),
         implicit_ok: false,
     };
     let opts = Opts {

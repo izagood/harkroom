@@ -3,7 +3,7 @@
 //! - `HARKROOM_TEST_WRITE_DATABASE_URL` 이 있으면 sweep 은 그 역할(`BG_PRIVILEGES` 만 가진 쓰기 역할)로 돈다.
 //! - `HARKROOM_BG_DUAL` 이 있으면 이중 실행 모드 — TS 가 깔아 둔 일감을 TS 와 **동시에** 닫아 닫은 수만 찍는다(판정은 TS 쪽).
 use harkroom_server::loops::bg::{BG_PRIVILEGES, close};
-use harkroom_server::loops::{GateResult, Side, run_gated};
+use harkroom_server::loops::{GateResult, run_gated};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::str::FromStr;
@@ -132,10 +132,7 @@ async fn bg_close_like_ts() {
             .connect(&write_url)
     };
     let (gate1, work1) = (one().await.unwrap(), one().await.unwrap());
-    let r = run_gated(&gate1, "bg", Side::Rust, || async {
-        close(&work1).await.map(|_| ())
-    })
-    .await;
+    let r = run_gated(&gate1, "bg", || async { close(&work1).await.map(|_| ()) }).await;
     assert!(matches!(r, GateResult::Ran), "{r:?}");
     let st: String = sqlx::query_scalar("select status from bg_job where id = $1::uuid")
         .bind(&stale2)

@@ -2,7 +2,7 @@
 //! 판정·쓰기는 [`super::turn_lease`] 가 하고, 여기서는 TS 와 같은 차례로 거른다: 인증(401) → 오퍼레이터를 거친 에이전트(403) →
 //! 본문(400) → 판정. 감사 줄(`secret.lease.issued|reissued|conflict`)은 TS 와 같은 칸이고 토큰·해시는 싣지 않는다.
 //!
-//! - 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 [`super::turn_lease::TURN_LEASE_PRIVILEGES`] 가 다 있을 때만 선다(`main.rs`).
+//! - 잠금: 쓰기 풀에 [`super::turn_lease::TURN_LEASE_PRIVILEGES`] 가 다 있을 때만 선다(`main.rs`).
 //!   아니면 세 줄 모두 TS 에 남는다.
 //! - 요청별로 TS 에 넘기는 갈래는 없다 — 자동화 회차 글의 위임장(⑤b)도 [`super::turn_lease::issue`] 가 같은 tx 에서 한다.
 use super::msg_read::is_uuid;

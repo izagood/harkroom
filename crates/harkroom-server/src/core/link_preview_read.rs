@@ -7,7 +7,6 @@
 //! - **읽기만 한다.** 새 GRANT 없음 — [`LINK_PREVIEW_READ_PRIVILEGES`], 없으면 `main.rs` 가 TS 에 남긴다.
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err, json_ok};
-use crate::proxy::Upstream;
 use axum::extract::{ConnectInfo, RawQuery, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -37,7 +36,6 @@ pub struct LinkPreviewState {
     pub read: PgPool,
     /// 재가져오기용 쓰기 풀([`super::link_preview_fetch::LINK_PREVIEW_WRITE_PRIVILEGES`]). 없으면 만료된 행은 TS 로.
     pub write: Option<PgPool>,
-    pub up: Upstream,
 }
 
 fn js_ws(c: char) -> bool {
@@ -122,9 +120,7 @@ pub async fn link_preview(
             }
             json_ok(text)
         }
-        Some((_, true)) => {
-            crate::proxy::forward(State(st.up.clone()), ConnectInfo(peer), req).await
-        }
+        Some((_, true)) => crate::proxy::forward(ConnectInfo(peer), req).await,
         Some((text, false)) => json_ok(text),
     }
 }

@@ -9,7 +9,7 @@
 //!   [`MIRROR_SLACK`] 개 넘게 쌓인 뒤) 커밋된 행은 놓칠 수 있다 — 그림자 단계라 받아들인다.
 //! - 표가 비어 있으면 창이 처음부터라, 옛 inbox 행도 한 번에 [`MIRROR_BATCH`] 개씩 차례로 들어온다(이미 읽은 행은 곧바로 닫힌다).
 //! - 닫기: 베낀 inbox 행에 `read_at` 이 찍혔으면 `wake` 를 `done` 으로 닫는다(`closed_at` = 그 `read_at`). inbox 행이 지워졌으면 그대로 둔다.
-use super::{GateResult, Side, run_gated};
+use super::{GateResult, run_gated};
 use sqlx::PgPool;
 use std::time::Duration;
 
@@ -61,7 +61,7 @@ pub fn spawn(gate: PgPool, pool: PgPool) -> tokio::task::JoinHandle<()> {
         loop {
             every.tick().await;
             let p = &pool;
-            match run_gated(&gate, "wake.mirror", Side::Rust, || async move {
+            match run_gated(&gate, "wake.mirror", || async move {
                 sweep(p).await.map(|_| ())
             })
             .await

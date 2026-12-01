@@ -5,7 +5,7 @@
 use harkroom_server::loops::retention::{
     RETENTION_BATCH, RETENTION_PRIVILEGES, Retention, delete_enabled,
 };
-use harkroom_server::loops::{GateResult, Side, run_gated};
+use harkroom_server::loops::{GateResult, run_gated};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::str::FromStr;
@@ -190,7 +190,7 @@ async fn retention_sweep_like_ts() {
     };
     let (gate1, work1) = (one().await.unwrap(), one().await.unwrap());
     let mut st = Retention::new(true);
-    let r = run_gated(&gate1, "retention", Side::Rust, || async {
+    let r = run_gated(&gate1, "retention", || async {
         st.sweep(&work1, |_| {}).await.map(|_| ())
     })
     .await;

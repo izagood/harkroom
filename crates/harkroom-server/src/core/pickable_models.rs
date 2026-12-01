@@ -12,7 +12,6 @@
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err};
 use crate::lists::is_zod_uuid;
-use crate::proxy::Upstream;
 use crate::trust_proxy::TrustProxy;
 use crate::write::{AuditEntry, Body, record_audit};
 use axum::body::to_bytes;
@@ -54,7 +53,6 @@ pub struct PickableModelsState {
     /// `clearOutside: true` 갈래가 시스템 줄을 올릴 글 코어. 없으면 그 갈래는 TS 로.
     pub clear: Option<super::msg_post::PostState>,
     pub trust: Arc<TrustProxy>,
-    pub up: Upstream,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -241,7 +239,6 @@ pub async fn put(
         (true, Some(p)) => Some(p),
         (true, None) => {
             return crate::proxy::forward(
-                State(st.up.clone()),
                 ConnectInfo(peer),
                 Request::from_parts(parts, axum::body::Body::from(bytes)),
             )

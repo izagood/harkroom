@@ -181,8 +181,8 @@ AVCS_BASE_URL=https://your-avcs-server.example.com
 루트 `README.md` 와 `docs/design.md` 는 여기를 가리키기만 한다 — 같은 목록을 여러 곳에
 두면 한 곳만 낡고, 낡은 쪽을 읽은 사람이 손해를 본다.
 
-앱에서 켜고 끄는 것은 **서버 재시작 없이** 그 자리에서 적용된다 — `ProjectionSupervisor`
-(`packages/server/src/avcs/supervisor.ts`)가 워커를 그 자리에서 갈아 끼운다. 값을 바꿀 때마다
+앱에서 켜고 끄는 것은 **서버 재시작 없이** 그 자리에서 적용된다 — 투영 루프
+(`crates/harkroom-server/src/loops/projection.rs`)가 사이클마다 `projection_config` 를 다시 읽는다. 값을 바꿀 때마다
 `audit_log` 에 `projection.url.updated` 로 남는다(`before`·`after` 의 출처와 앱 값 포함) —
 "누가 서버의 아웃바운드 대상을 바꿨나" 를 나중에 확인할 자리다.
 
@@ -214,16 +214,13 @@ AVCS_BASE_URL=https://your-avcs-server.example.com
 
 ### 꺼지는 것은 하나다 — 투영 워커
 
-`AVCS_BASE_URL` 을 코드가 다루는 자리는 이제 하나가 아니다: `config.ts` 는 여전히 env 값
-하나만 읽고, 그 뒤를 판정과 배선이 잇는다.
+`AVCS_BASE_URL` 을 코드가 다루는 자리(Rust 서버 `crates/harkroom-server`):
 
 | 자리 | 하는 일 |
 |---|---|
-| `packages/server/src/config.ts` | `env.AVCS_BASE_URL ?? null` 을 `config.avcsBaseUrl` 로 읽는다 |
-| `packages/server/src/main.ts` | `resolveProjectionUrl(config.avcsBaseUrl, 앱 저장값)` 으로 실제로 쓸 URL 을 정한다 |
-| `packages/server/src/main.ts` | 그 결과를 `ProjectionSupervisor.reconfigure(...)` 에 넘긴다 — URL 이 있을 때만 워커가 선다 |
-| `packages/server/src/main.ts` | 판정 결과가 없을 때만 기동 경고 한 줄을 남긴다(`warnIfProjectionDisabled`) — env 만 보지 않는다 |
-| `packages/server/src/main.ts` | 기동 로그에 어느 출처가 이겼는지 적는다(`via env`·`via app`) |
+| `src/env_once.rs` | env `AVCS_BASE_URL` 원문을 읽는다 |
+| `src/loops/projection.rs` | `resolve_url(env, 앱 저장값)` 으로 실제로 쓸 URL 을 정한다 — 사이클마다 `projection_config` 를 다시 읽고, URL 이 있을 때만 투영한다 |
+| `src/core/settings_rest.rs` | `GET`·`PUT /settings/projection` 이 같은 판정(`resolve_projection_url`)으로 어느 출처가 이겼는지 돌려준다 |
 
 그래서 꺼지는 것은 **투영 워커 하나**다. 없어지는 라우트도, 404 가 되는 경로도 없다 —
 전부 200 으로 답하고 **결과가 비어 있을 뿐**이다. 그것이 이 절이 필요한 이유다.
@@ -377,7 +374,7 @@ docker compose exec -T embed python - < ops/embed/bench.py
 | avcs 연결 상태 | `GET /healthz` → `avcs.connected` |
 | **지금 도는 서버가 무슨 코드인가** | `GET /healthz` → `version`·`commit`·`startedAt` (아래 §7-A) |
 | 누가 무엇을 바꿨나 | `GET /audit` (admin) |
-| 개별 요청 | 컨테이너 stdout(`LOG_LEVEL`, 기본 info) |
+| 개별 요청 | 컨테이너 로그(stderr) |
 
 스크레이프에는 인증이 필요하다. 만료 없는 **에이전트 PAT**를 쓰는 것이 실용적이다
 (사람 세션 토큰은 안 쓰면 14일에 만료되고, 쓰는 동안 늘어나도 처음 로그인에서 90일이 상한이다).
@@ -734,8 +731,8 @@ env 파일은 건드리지 않는다. 지울 때는 `sh install.sh --uninstall`(
   죽어도 그 프로세스가 남아 감독이 재시작하지 않는 경우가 생긴다. 사이드카
   (`/Applications/Harkroom.app/Contents/MacOS/harkroom-operator-rs`)를 그대로 적는다.
 - **`PATH` 를 명시한다.** launchd·systemd 는 로그인 셸의 PATH 를 물려받지 않는다. 오퍼레이터는
-  러너에 로그인 셸의 PATH 를 따로 캐내 넘기지만, Node 러너 사이드카가 셔뱅 스크립트라
-  **러너를 실행할 `node`** 가 감독의 PATH 에서도 발견돼야 한다(`#513`).
+  러너에 로그인 셸의 PATH 를 따로 캐내 넘기지만, 러너가 부를 하네스 CLI(와 그것을 돌릴 `node` 등)가
+  감독의 PATH 에서도 발견되게 적어 둔다(`#513`).
 - **러너를 데려가지 않는다.** 러너는 detached 라 오퍼레이터의 재시작에 죽지 않고, 새 오퍼레이터가
   장부(`operator/runners-v1.json`)로 다시 소유한다 — systemd 유닛의 `KillMode=process` 가 그
   성질을 지킨다. 진행 중인 턴(사람이 기다리는 답)이 감독의 재시작으로 끊기지 않는 이유다.

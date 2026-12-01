@@ -7,7 +7,7 @@ use harkroom_server::loops::permission_expire::{
     PERMISSION_EXPIRE_BATCH, PERMISSION_EXPIRE_PRIVILEGES, PERMISSION_EXPIRE_SEQUENCE_PRIVILEGES,
     expire_permission_requests, sweep,
 };
-use harkroom_server::loops::{GateResult, Side, run_gated};
+use harkroom_server::loops::{GateResult, run_gated};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -374,7 +374,7 @@ async fn permission_expire_sweep_like_ts() {
             .connect(&write_url)
     };
     let (gate1, work1) = (one().await.unwrap(), one().await.unwrap());
-    let r = run_gated(&gate1, "permission.expire", Side::Rust, || async {
+    let r = run_gated(&gate1, "permission.expire", || async {
         sweep(&work1).await.map(|_| ())
     })
     .await;

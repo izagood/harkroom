@@ -15,7 +15,6 @@
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err};
 use crate::lists::is_zod_uuid;
-use crate::proxy::Upstream;
 use crate::trust_proxy::TrustProxy;
 use crate::write::{AuditEntry, Body, emit_event, record_audit};
 use axum::body::to_bytes;
@@ -91,7 +90,6 @@ const RESERVED_FORM_FIELDS: [&str; 2] = ["grant_type", "client_id"];
 pub struct ConnectorsUpsertState {
     pub write: PgPool,
     pub trust: Arc<TrustProxy>,
-    pub up: Upstream,
 }
 
 // ---------------------------------------------------------------------------------------------

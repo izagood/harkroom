@@ -5,15 +5,7 @@ mod common;
 use axum::http::{Method, StatusCode};
 use axum::routing::{get, post};
 use common::{Case, contrast, send, serve};
-use harkroom_server::proxy::Upstream;
-use harkroom_server::routes::{self, AppState, MOVED, Moved, TsOverrides};
-
-async fn upstream() -> String {
-    let app = axum::Router::new().fallback(|req: axum::extract::Request| async move {
-        format!("ts {} {}", req.method(), req.uri().path())
-    });
-    format!("http://{}", serve(app).await)
-}
+use harkroom_server::routes::{self, AppState, MOVED, Moved};
 
 fn lazy_pool() -> sqlx::PgPool {
     // 포트 1 — 쓰면 실패한다. 이 시험의 요청은 DB 를 읽지 않아야 한다.
@@ -39,16 +31,15 @@ const TABLE: &[Moved] = &[
     },
 ];
 
-async fn front(table: &'static [Moved], ts: &str) -> String {
+async fn front(table: &'static [Moved]) -> String {
     let state = AppState {
-        up: Upstream::new(&upstream().await),
         pool: lazy_pool(),
         write: None,
         trust: Default::default(),
         cors: std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
         metrics_token: Default::default(),
     };
-    let app = routes::router(state, table, &TsOverrides::parse(Some(ts)));
+    let app = routes::router(state, table);
     format!("http://{}", serve(app).await)
 }
 
@@ -65,7 +56,7 @@ async fn closed(base: &str, m: Method, path: &str) -> bool {
 
 #[tokio::test]
 async fn moved_rows_answer_here_and_everything_else_is_404() {
-    let f = front(TABLE, "").await;
+    let f = front(TABLE).await;
     assert_eq!(body(&f, Method::GET, "/moved").await.1, "rust moved");
     assert!(
         closed(&f, Method::POST, "/moved").await,
@@ -79,30 +70,15 @@ async fn moved_rows_answer_here_and_everything_else_is_404() {
     assert!(t.contains("\"front\":\"rust\""));
 }
 
-/// 라우터에 되돌림을 넘기면 그 줄은 마운트되지 않아 404 다(운영 `main.rs` 는 env 를 더 읽지 않는다).
-#[tokio::test]
-async fn overridden_row_is_unmounted_and_404() {
-    let f = front(TABLE, " get  /moved ").await;
-    assert!(closed(&f, Method::GET, "/moved").await);
-    assert_eq!(body(&f, Method::POST, "/items/x").await.1, "rust moved");
-    let f = front(TABLE, "*").await;
-    assert!(closed(&f, Method::POST, "/items/x").await);
-}
-
 #[test]
-fn override_parsing_and_unknown_keys() {
-    let o = TsOverrides::parse(Some("GET /moved, post /items/{id},GET /typo,"));
-    assert!(!o.all);
-    assert_eq!(o.unknown(TABLE), vec!["GET /typo"]);
-    assert_eq!(routes::active(TABLE, &o), Vec::<&str>::new());
-    assert_eq!(TsOverrides::parse(None), TsOverrides::default());
+fn active_lists_every_row() {
     assert_eq!(
-        routes::active(TABLE, &TsOverrides::default()),
+        routes::active(TABLE),
         vec!["GET /moved", "POST /items/{id}"]
     );
 }
 
-/// 표의 key 가 `"<메서드> <path>"` 와 같고 겹치지 않는지 — 되돌림 env 가 key 로 줄을 찾으므로 어긋나면 되돌림이 안 먹는다.
+/// 표의 key 가 `"<메서드> <path>"` 와 같고 겹치지 않는지.
 #[test]
 fn moved_table_keys_are_method_and_path() {
     for table in [MOVED, TABLE] {
@@ -167,7 +143,7 @@ async fn contrast_harness_catches_status_media_and_body_drift() {
 /// 손대지 않는다(이 시험의 상류는 머리를 안 붙이니 넘긴 응답엔 없어야 한다). CI 의 `rustFrontDb.test.ts` 가 실제 TS 와 값을 견준다.
 #[tokio::test]
 async fn moved_responses_carry_cors_and_proxied_ones_are_untouched() {
-    let f = front(TABLE, "").await;
+    let f = front(TABLE).await;
     let o = [("origin", "tauri://localhost")];
     let (s, h, _) = send(&f, Method::GET, "/moved", &o, "").await;
     assert_eq!(s, 200);

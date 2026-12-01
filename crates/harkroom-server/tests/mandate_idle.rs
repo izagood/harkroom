@@ -7,7 +7,7 @@ use harkroom_server::loops::mandate_idle::{
     MANDATE_IDLE_BATCH, MANDATE_IDLE_PRIVILEGES, MANDATE_IDLE_SEQUENCE_PRIVILEGES,
     end_idle_mandates, sweep,
 };
-use harkroom_server::loops::{GateResult, Side, run_gated};
+use harkroom_server::loops::{GateResult, run_gated};
 use serde_json::Value;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -303,7 +303,7 @@ async fn mandate_idle_sweep_like_ts() {
             .connect(&write_url)
     };
     let (gate1, work1) = (one().await.unwrap(), one().await.unwrap());
-    let r = run_gated(&gate1, "mandate.idle", Side::Rust, || async {
+    let r = run_gated(&gate1, "mandate.idle", || async {
         sweep(&work1).await.map(|_| ())
     })
     .await;

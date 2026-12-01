@@ -10,7 +10,6 @@
 //!   감사 `agent.created {handle}` → 201. 권한이 모자라면 TS 로 넘긴다(판정까지는 부작용이 없다).
 use crate::auth::Auth;
 use crate::directory::json_err;
-use crate::proxy::Upstream;
 use crate::write::Body;
 use axum::body::to_bytes;
 use axum::extract::{ConnectInfo, Request, State};
@@ -172,7 +171,6 @@ fn definition_changed(before: &Value, after: &Value) -> Vec<&'static str> {
 
 pub struct AgentCreateState {
     pub pool: PgPool,
-    pub up: Upstream,
     /// 권한이 다 있을 때만 — 그러면 생성까지 Rust 가 한다.
     pub write: Option<PgPool>,
     /// [`AGENT_PATCH_PRIVILEGES`] 가 다 있을 때만 — 그러면 PATCH 성공 길(설정·스위치 칸만)을 Rust 가 한다.
@@ -345,7 +343,7 @@ pub async fn post(
         }
     }
     let req = Request::from_parts(parts, axum::body::Body::from(bytes));
-    crate::proxy::forward(State(st.up.clone()), ConnectInfo(peer), req).await
+    crate::proxy::forward(ConnectInfo(peer), req).await
 }
 
 const BODY_LIMIT: usize = 1024 * 1024;
@@ -1021,7 +1019,7 @@ pub async fn patch(
         }
     }
     let req = Request::from_parts(parts, axum::body::Body::from(bytes));
-    crate::proxy::forward(State(st.up.clone()), ConnectInfo(peer), req).await
+    crate::proxy::forward(ConnectInfo(peer), req).await
 }
 
 pub fn routes(

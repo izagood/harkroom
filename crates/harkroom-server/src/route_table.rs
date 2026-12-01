@@ -93,12 +93,11 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
 /// 불리므로, 코어가 `GET /channels/{id}/messages` 만 붙이면 같은 경로의 `POST`(글 쓰기)가 TS 로 가지 못하고 405 가 된다.
 /// 옮긴 줄(S5.2)은 `routes.rs` 가 경로마다 같은 일을 한다. 이미 자기 fallback 이 있는 경로는 건드리지 않는다(axum `default_fallback`).
 /// 코어 라우터를 다 합친 **뒤**, 앞단 라우터와 합치기 **전**에 한 번 부른다(`main.rs`).
-pub fn ts_fallback(router: Router, up: crate::proxy::Upstream) -> Router {
+pub fn ts_fallback(router: Router) -> Router {
     router.method_not_allowed_fallback(
         move |ci: axum::extract::ConnectInfo<std::net::SocketAddr>,
               req: axum::http::Request<axum::body::Body>| {
-            let up = up.clone();
-            async move { crate::proxy::forward(axum::extract::State(up), ci, req).await }
+            async move { crate::proxy::forward(ci, req).await }
         },
     )
 }

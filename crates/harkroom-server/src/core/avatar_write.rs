@@ -15,7 +15,6 @@ use super::attachment_store::LocalStorage;
 use super::relay_routes::{Verdict, check_owner_or_admin};
 use crate::auth::{Account, RequireAccount};
 use crate::directory::{internal, json_err, json_ok};
-use crate::proxy::Upstream;
 use crate::write::{BODY_LIMIT, Body};
 use axum::body::{Bytes, to_bytes};
 use axum::extract::{FromRequestParts, Path, Request, State};
@@ -62,7 +61,6 @@ pub struct AvatarWriteState {
     pub read: PgPool,
     pub write: PgPool,
     pub storage: LocalStorage,
-    pub up: Upstream,
     pub trust: Arc<crate::trust_proxy::TrustProxy>,
 }
 

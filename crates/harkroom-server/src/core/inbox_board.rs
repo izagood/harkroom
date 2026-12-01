@@ -14,7 +14,6 @@ use crate::core::inbox_list::{InboxQuery, InboxRow, list_inbox};
 use crate::core::inbox_threads::{thread_heads, thread_states};
 use crate::core::mcp::respond::minify;
 use crate::directory::internal;
-use crate::proxy::Upstream;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -35,8 +34,6 @@ const COMPRESS_MIN_BYTES: usize = 1024;
 pub struct InboxBoardState {
     /// 읽기 풀 — SELECT 만 한다.
     pub pool: PgPool,
-    /// Rust 가 맡지 않는 요청을 넘길 TS.
-    pub up: Upstream,
 }
 
 struct Sql {
@@ -275,7 +272,7 @@ async fn board(
     let v2 =
         crate::core::msg_post::delegation_v2(crate::env_once::get(&crate::env_once::DELEGATION_V2));
     let Some((compact, v2)) = parse(req.uri().query()).zip(v2) else {
-        return crate::proxy::forward(State(st.up.clone()), ConnectInfo(peer), req).await;
+        return crate::proxy::forward(ConnectInfo(peer), req).await;
     };
     let version: String = match sqlx::query_scalar(sql().version.as_str())
         .bind(&me.id)

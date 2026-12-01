@@ -11,7 +11,7 @@
 //!   ([`announce`]). TS 는 커밋 뒤에 직접 친다. 순서는 같다.
 //! - **스위치를 모르면 띄우지 않는다.** `HARKROOM_DELEGATION_V2` 가 없으면(`None`) v0/v1 을 고를 수 없으므로 `main.rs` 가 이 루프를
 //!   띄우지 않는다(TS 에 남는다 — `msg_post.rs` 의 위임 갈래와 같은 선택). 권한 표가 모자라도 띄우지 않는다.
-use super::{GateResult, Side, run_gated};
+use super::{GateResult, run_gated};
 use crate::core::turn_settle::fold_wakes_for_delegation;
 use crate::core::wake_preempt::{Preempted, announce};
 use sqlx::PgPool;
@@ -245,11 +245,7 @@ pub fn spawn(gate: PgPool, pool: PgPool, v2: bool) -> tokio::task::JoinHandle<()
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             every.tick().await;
-            match run_gated(&gate, "delegation.deadline", Side::Rust, || {
-                sweep(&pool, v2)
-            })
-            .await
-            {
+            match run_gated(&gate, "delegation.deadline", || sweep(&pool, v2)).await {
                 GateResult::Gate(e) => eprintln!("loop delegation.deadline: gate failed: {e}"),
                 GateResult::Sweep(e) => eprintln!("loop delegation.deadline: sweep failed: {e}"),
                 _ => {}

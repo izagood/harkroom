@@ -1,5 +1,5 @@
 //! `harkroom-server-rs` — env: `DATABASE_URL` · `PORT`(기본 3500) ·
-//! `CORS_ORIGINS`(TS 와 같은 허용 출처, 비면 요청 출처를 돌려줌 — `cors.rs`) · `HARKROOM_CORE`(`ts` 기본 · `rust` 면 `/ws`·`/ws-ticket` 을 답함, S5.3 C0) · `TRUST_PROXY`(감사 `ip` 규칙, TS 와 같은 꼴 — `trust_proxy.rs`) ·
+//! `CORS_ORIGINS`(TS 와 같은 허용 출처, 비면 요청 출처를 돌려줌 — `cors.rs`) · `TRUST_PROXY`(감사 `ip` 규칙, TS 와 같은 꼴 — `trust_proxy.rs`) ·
 //! `DATABASE_WRITE_URL`(쓰기 역할, P3 — 없거나 권한이 모자라면 쓰는 줄을 켜지 않고 그 요청은 닫힌 답(404·`unsupported_call`)이 된다, `write.rs` 참고) ·
 //! `HARKROOM_RUST_MIGRATE`(`1` 이면 기동 때 마이그레이션을 Rust 가 돌림, `only` 면 돌리고 서버로 뜨지 않고 끝남(성공 0·실패 1,
 //! 마이그레이션 Job 용 — 이때 `DATABASE_URL` 은 없어도 된다), **기본 꺼짐** — S5.4 M1, `migrate.rs`) ·
@@ -7,7 +7,7 @@
 //! `HARKROOM_METRICS_TOKEN`(`/metrics` 하나에만 통하는 스크레이프용 Bearer 토큰 — 비면 꺼짐, 계정 토큰은 그대로 통한다, `auth.rs`).
 //! `CLAIM_TOKEN_HASH`(호스팅 워크스페이스의 클레임 토큰 sha256 hex — 기동 때 `claim_token` 에 심는다, 틀린 형식이면 기동하지 않는다,
 //! `claim_seed.rs`).
-use harkroom_server::{claim_seed, migrate, proxy, routes, schema, write};
+use harkroom_server::{claim_seed, migrate, routes, schema, write};
 use std::net::SocketAddr;
 
 #[tokio::main]
@@ -97,17 +97,12 @@ async fn main() {
     if let (Some(hash), false) = (&claim, claim_seeded) {
         seed_claim_with_write_pool(write.as_ref(), hash).await;
     }
-    // C5b — 서버 루프(예약 깨움). 주인이 `rust` 일 때만 실제로 돈다(`server_loop`, 줄이 없으면 `rust` — `loops.rs`).
+    // C5b — 서버 루프(예약 깨움). 여러 벌이 떠도 advisory lock 으로 한 tick 만 돈다(`loops.rs`).
     let embedder = spawn_embed();
     enable_memory_hybrid(&pool, embedder.as_ref()).await;
     if write.is_some() {
         spawn_loops(embedder).await;
     }
-    // `HARKROOM_FRONT_TS_ROUTES`(옮긴 줄을 TS 로 되돌림)는 더 읽지 않는다 — 되돌릴 TS 가 없어(11-21) 되돌린 줄은 404 가 될 뿐이다.
-    if std::env::var_os("HARKROOM_FRONT_TS_ROUTES").is_some() {
-        eprintln!("front: HARKROOM_FRONT_TS_ROUTES is ignored (TS server removed)");
-    }
-    let ts = routes::TsOverrides::default();
     // 감사 `ip` 규칙 — TS `TRUST_PROXY` 와 같은 꼴. 모르는 값이면 기동하지 않는다(TS 와 같다).
     let trust =
         match harkroom_server::trust_proxy::parse(std::env::var("TRUST_PROXY").ok().as_deref()) {
@@ -127,7 +122,6 @@ async fn main() {
         }
     );
     let state = routes::AppState {
-        up: proxy::Upstream::new(""),
         pool,
         write,
         trust: std::sync::Arc::new(trust),
@@ -138,43 +132,39 @@ async fn main() {
             std::env::var("HARKROOM_METRICS_TOKEN").ok().as_deref(),
         ),
     };
-    let mut active = routes::active(routes::MOVED, &ts);
-    active.extend(routes::active(routes::writes_for(&state), &ts));
+    let mut active = routes::active(routes::MOVED);
+    active.extend(routes::active(routes::writes_for(&state)));
     eprintln!("front: rust routes {active:?}");
-    // S5.3 코어(C0) — `HARKROOM_CORE=rust` 일 때만 `/ws`·`/ws-ticket` 을 앞단이 답한다. 기본 `ts` 는 지금과 같다.
-    let core_mode =
-        match harkroom_server::core::parse_mode(std::env::var("HARKROOM_CORE").ok().as_deref()) {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("front: refusing to start — {e}");
-                std::process::exit(1);
-            }
-        };
+    // `HARKROOM_CORE` 는 더 읽지 않는다 — 코어는 늘 Rust 다(TS 서버는 11-21 걷었다). 옛 매니페스트가 넣는 값은 한 릴리스 동안 받아 두고 무시한다.
+    if let Some(v) = std::env::var("HARKROOM_CORE")
+        .ok()
+        .filter(|v| v.trim() != "rust")
+    {
+        eprintln!("front: HARKROOM_CORE={v:?} is ignored (core is always rust)");
+    }
     // C2a — 오퍼레이터 코어는 쓰기 풀에 오퍼레이터 권한이 다 있을 때만 선다. 아니면 `/operator`·`/operators*` 는 TS 에 남는다
     // (소켓과 REST 는 한 허브를 나눠야 하므로 함께 옮기거나 함께 남긴다).
-    let operator_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
-            match write::missing_operator_privileges(w).await {
-                Ok(m) if m.is_empty() => Some(w.clone()),
-                Ok(m) => {
-                    eprintln!("front: operator core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    None
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: operator core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    None
-                }
+    let operator_write = match &state.write {
+        Some(w) => match write::missing_operator_privileges(w).await {
+            Ok(m) if m.is_empty() => Some(w.clone()),
+            Ok(m) => {
+                eprintln!("front: operator core off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+                None
             }
-        }
+            Err(e) => {
+                eprintln!(
+                    "front: operator core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                None
+            }
+        },
         _ => None,
     };
     // C4b ④-a — MCP `inbox.read`. 쓰기 풀에 읽음 시각 칸 권한이 있을 때만 — 아니면 TS 에 남는다.
-    let inbox_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let inbox_write = match &state.write {
+        Some(w) => {
             match write::missing_in(
                 w,
                 harkroom_server::core::mcp::writes::INBOX_READ_PRIVILEGES,
@@ -200,8 +190,8 @@ async fn main() {
         _ => None,
     };
     // S5.4 MCP 2 — MCP `pr.watch`. 쓰기 풀에 감시 넣기·판정이 읽는 칸이 다 있을 때만 — 아니면 TS 에 남는다.
-    let pr_watch_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let pr_watch_write = match &state.write {
+        Some(w) => {
             match write::missing_in(
                 w,
                 harkroom_server::core::mcp::pr_watch::PR_WATCH_PRIVILEGES,
@@ -227,8 +217,8 @@ async fn main() {
         _ => None,
     };
     // S5.4 MCP 4 — MCP `automation.propose`. 쓰기 풀에 제안 행 INSERT 칸·returning SELECT 칸이 다 있을 때만 — 아니면 TS 에 남는다.
-    let automation_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let automation_write = match &state.write {
+        Some(w) => {
             match write::missing_in(
                 w,
                 harkroom_server::core::mcp::automation_propose::AUTOMATION_PROPOSE_PRIVILEGES,
@@ -255,8 +245,8 @@ async fn main() {
     };
     // S5.4 MCP 5 — MCP `automation.run`. 쓰기 풀에 회차 INSERT·셈 칸, 잠금용 UPDATE 칸, 시간당 상한에 닿았을 때의
     // 끄기·위임장 끝내기 칸(「지금 한 번」과 같은 칸)이 다 있을 때만 — 아니면 TS 에 남는다.
-    let automation_run_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let automation_run_write = match &state.write {
+        Some(w) => {
             let need: Vec<(&str, &str)> =
                 harkroom_server::core::mcp::automation_run::AUTOMATION_RUN_PRIVILEGES
                     .iter()
@@ -284,8 +274,8 @@ async fn main() {
         _ => None,
     };
     // S5.4 MCP 6 — MCP `grant.delegate`(거절·원인 없는 새 위임). 쓰기 풀에 `GRANT_DELEGATE_PRIVILEGES` 가 다 있을 때만 — 아니면 TS 에 남는다.
-    let grant_delegate_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let grant_delegate_write = match &state.write {
+        Some(w) => {
             match write::missing_in(
                 w,
                 harkroom_server::core::mcp::grant_delegate::GRANT_DELEGATE_PRIVILEGES,
@@ -311,8 +301,8 @@ async fn main() {
         _ => None,
     };
     // C4b ④-a(2/2) — MCP `bg.claim`. 쓰기 풀에 bg_job 고르기·집기 권한이 있을 때만 — 아니면 TS 에 남는다.
-    let bg_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let bg_write = match &state.write {
+        Some(w) => {
             match write::missing_in(
                 w,
                 harkroom_server::core::mcp::bg_claim::BG_CLAIM_PRIVILEGES,
@@ -338,8 +328,8 @@ async fn main() {
         _ => None,
     };
     // 백그라운드 회차의 기억 쓰기 — 권한이 모자라면 회차 쓰기만 꺼진다(일반 턴의 기억 쓰기는 그대로).
-    let bg_mem_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let bg_mem_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::mcp::bg_write as b;
             match write::missing_in(w, b::BG_WRITE_PRIVILEGES, b::BG_WRITE_SEQUENCES).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -359,8 +349,8 @@ async fn main() {
         _ => None,
     };
     // C4b ④-a(2/2) — MCP `bg.complete`(러너 길). 쓰기 풀에 회차 닫기·메모 보관 권한이 있을 때만 — 아니면 TS 에 남는다.
-    let bg_complete_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let bg_complete_write = match &state.write {
+        Some(w) => {
             match write::missing_in(
                 w,
                 harkroom_server::core::mcp::bg_complete::BG_COMPLETE_PRIVILEGES,
@@ -386,8 +376,8 @@ async fn main() {
         _ => None,
     };
     // C4b ⑥ G1 — MCP 권한 좁히기(`grant.revoke`·`permission.revoke`). 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 TS 가 답한다.
-    let grant_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let grant_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::mcp::grant_writes as g;
             match write::missing_in(
                 w,
@@ -413,8 +403,8 @@ async fn main() {
         }
         _ => None,
     };
-    let react_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let react_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::msg_react as r;
             match write::missing_in(
                 w,
@@ -440,9 +430,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 CH1 — 사이드바 섹션 쓰기. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 칸 권한이 다 있을 때만.
-    let section_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 CH1 — 사이드바 섹션 쓰기. 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
+    let section_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::sections_write as s;
             match write::missing_in(w, s::SECTION_WRITE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -462,9 +452,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 CH3c — 채널 선호·옛 섹션 이름. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 칸 권한이 다 있을 때만.
-    let pref_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 CH3c — 채널 선호·옛 섹션 이름. 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
+    let pref_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::channel_pref_write as p;
             match write::missing_in(w, p::PREF_WRITE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -484,9 +474,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 AC1 — 내 상태·에이전트 PAT. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 칸 권한이 다 있을 때만.
-    let account_self_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 AC1 — 내 상태·에이전트 PAT. 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
+    let account_self_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::account_self as a;
             match write::missing_in(
                 w,
@@ -512,9 +502,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 AC4 — handle 바꾸기(me·admin). 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 칸 권한이 다 있을 때만.
-    let account_handle_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 AC4 — handle 바꾸기(me·admin). 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
+    let account_handle_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::account_handle as a;
             match write::missing_in(
                 w,
@@ -540,9 +530,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 AT2 — 자동화 수신 끄기(`DELETE /automations/{id}/ingress`). 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 칸 권한이 다 있을 때만.
-    let automations_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 AT2 — 자동화 수신 끄기(`DELETE /automations/{id}/ingress`). 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
+    let automations_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::automations_write as k;
             match write::missing_in(w, k::AUTOMATIONS_WRITE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -562,9 +552,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 AT5 — 자동화 만들기(`POST /automations`). 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 칸 권한이 다 있을 때만.
-    let automation_create = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 AT5 — 자동화 만들기(`POST /automations`). 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
+    let automation_create = match &state.write {
+        Some(w) => {
             use harkroom_server::core::automation_create as k;
             match write::missing_in(w, k::AUTOMATION_CREATE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -584,9 +574,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 AT4 — 자동화 제안 승인(`POST /automations/{id}/approve`). 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 칸 권한이 다 있을 때만.
-    let automation_approve = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 AT4 — 자동화 제안 승인(`POST /automations/{id}/approve`). 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
+    let automation_approve = match &state.write {
+        Some(w) => {
             use harkroom_server::core::automation_approve as k;
             match write::missing_in(w, k::AUTOMATION_APPROVE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -606,9 +596,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 AT3 — 자동화 「지금 한 번」(`POST /automations/{id}/run`). 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 칸 권한이 다 있을 때만.
-    let automation_run_now = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 AT3 — 자동화 「지금 한 번」(`POST /automations/{id}/run`). 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
+    let automation_run_now = match &state.write {
+        Some(w) => {
             use harkroom_server::core::automation_run_now as k;
             let need: Vec<(&str, &str)> = k::AUTOMATION_RUN_NOW_PRIVILEGES
                 .iter()
@@ -633,9 +623,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 AT8 — 수신 켜기(`POST /automations/{id}/ingress`). 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 칸 권한이 다 있을 때만.
-    let automation_ingress_issue = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 AT8 — 수신 켜기(`POST /automations/{id}/ingress`). 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
+    let automation_ingress_issue = match &state.write {
+        Some(w) => {
             use harkroom_server::core::automation_ingress_issue as k;
             match write::missing_in(w, k::PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -657,10 +647,10 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 AT7 — 들어오는 hook(github·generic). 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 읽기 풀에 수신 비밀 칸 SELECT 가 있을 때만.
+    // S5.4 AT7 — 들어오는 hook(github·generic). 잠금: 읽기 풀에 수신 비밀 칸 SELECT 가 있을 때만.
     // S5.4 AT7 — hook 의 회차 만들기(generic). 쓰기 풀에 run-now 와 같은 칸이 다 있을 때만 — 아니면 그 단계는 TS 로 넘긴다.
-    let automation_hooks_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let automation_hooks_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::automation_hooks as k;
             match write::missing_in(w, &k::write_privileges(), &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -669,30 +659,27 @@ async fn main() {
         }
         _ => None,
     };
-    let automation_hooks_on = match core_mode {
-        harkroom_server::core::CoreMode::Rust => {
-            use harkroom_server::core::automation_hooks as k;
-            match write::missing_in(&state.pool, k::PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => true,
-                Ok(m) => {
-                    eprintln!("front: automation hooks core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    false
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: automation hooks core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    false
-                }
+    let automation_hooks_on = {
+        use harkroom_server::core::automation_hooks as k;
+        match write::missing_in(&state.pool, k::PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: automation hooks core off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: automation hooks core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                false
             }
         }
-        _ => false,
     };
     // S5.4 결정 5 — 자동화 지우기(`DELETE /automations/{id}`) + 위임 끝 카드 갱신(`core::perm_card`). 두 겹 잠금.
-    let automation_delete = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let automation_delete = match &state.write {
+        Some(w) => {
             use harkroom_server::core::{automation_delete as k, perm_card as pc};
             let need = [k::AUTOMATION_DELETE_PRIVILEGES, pc::PERM_CARD_PRIVILEGES].concat();
             match write::missing_in(w, &need, pc::PERM_CARD_SEQUENCE_PRIVILEGES).await {
@@ -714,8 +701,8 @@ async fn main() {
         _ => None,
     };
     // S5.4 MD2 — 위임장 줄 빼기(`DELETE /mandates/{id}/lines/{lineId}`) + 카드 `message.updated`. 두 겹 잠금.
-    let mandate_line_revoke = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let mandate_line_revoke = match &state.write {
+        Some(w) => {
             use harkroom_server::core::{mandate_line_revoke as k, perm_card as pc};
             let need = [k::MANDATE_LINE_REVOKE_PRIVILEGES, pc::PERM_CARD_PRIVILEGES].concat();
             match write::missing_in(w, &need, pc::PERM_CARD_SEQUENCE_PRIVILEGES).await {
@@ -737,8 +724,8 @@ async fn main() {
         _ => None,
     };
     // S5.4 AT6 — 자동화 고치기(`PATCH /automations/{id}`) + 위임 끝 카드 갱신. 두 겹 잠금.
-    let automation_patch = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let automation_patch = match &state.write {
+        Some(w) => {
             use harkroom_server::core::{automation_patch as k, perm_card as pc};
             let need = [k::AUTOMATION_PATCH_PRIVILEGES, pc::PERM_CARD_PRIVILEGES].concat();
             match write::missing_in(w, &need, pc::PERM_CARD_SEQUENCE_PRIVILEGES).await {
@@ -760,8 +747,8 @@ async fn main() {
         _ => None,
     };
     // S5.4 결정 5 — 소유자의 [위임 끝](`POST /mandates/{id}/end`) + 위임 끝 카드 갱신(`core::perm_card`). 두 겹 잠금.
-    let mandate_end = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let mandate_end = match &state.write {
+        Some(w) => {
             use harkroom_server::core::{mandate_end as k, perm_card as pc};
             let need = [k::MANDATE_END_PRIVILEGES, pc::PERM_CARD_PRIVILEGES].concat();
             match write::missing_in(w, &need, pc::PERM_CARD_SEQUENCE_PRIVILEGES).await {
@@ -784,8 +771,8 @@ async fn main() {
     };
     // J2a — 실행 조합 관리 길(`/exec/*`, 사람만). 쓰기 풀에 세 표와 소유자 판정 칸 권한이 다 있을 때만 붙인다.
     // 새 기능이라 GRANT 가 늦어도 기동은 막지 않는다(`refuse_missing_grants` 를 부르지 않는다) — 이 길만 닫힌다.
-    let exec_combo = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let exec_combo = match &state.write {
+        Some(w) => {
             use harkroom_server::core::exec_combo as k;
             let needed = [k::EXEC_COMBO_PRIVILEGES, k::EXEC_COMBO_LOOKUP_PRIVILEGES].concat();
             match write::missing_in(w, &needed, &[]).await {
@@ -809,8 +796,8 @@ async fn main() {
         _ => None,
     };
     // CR1 — 실행 자격 줄 관리 길(`/exec/credentials`, 사람만). 조합 길과 따로 켠다 — 새 표의 GRANT 가 늦어도 조합 길은 그대로 돈다.
-    let exec_credential = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let exec_credential = match &state.write {
+        Some(w) => {
             use harkroom_server::core::exec_credential as k;
             let needed = [
                 k::EXEC_CREDENTIAL_PRIVILEGES,
@@ -834,9 +821,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 — API 연결 지우기(`DELETE /connectors/{id}`). 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 칸 권한이 다 있을 때만. PATCH 는 TS.
-    let connectors_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 — API 연결 지우기(`DELETE /connectors/{id}`). 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만. PATCH 는 TS.
+    let connectors_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::connectors_write as k;
             match write::missing_in(w, k::CONNECTORS_WRITE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -856,9 +843,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 — API 연결 만들기·고치기. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 칸 권한이 다 있을 때만.
-    let connectors_upsert = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 — API 연결 만들기·고치기. 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
+    let connectors_upsert = match &state.write {
+        Some(w) => {
             use harkroom_server::core::connectors_upsert as k;
             match write::missing_in(w, k::CONNECTORS_UPSERT_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -878,9 +865,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 AC4 — 초대 만들기(메일 없는 것)·취소. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 칸 권한이 다 있을 때만.
-    let invites_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 AC4 — 초대 만들기(메일 없는 것)·취소. 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
+    let invites_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::invites_write as k;
             match write::missing_in(w, k::INVITES_WRITE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -900,9 +887,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 — GET /agent/config. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 권한이 다 있을 때만.
-    let agent_config_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 — GET /agent/config. 잠금: 쓰기 풀에 그 권한이 다 있을 때만.
+    let agent_config_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::agent_config_read as k;
             match write::missing_in(w, k::AGENT_CONFIG_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -922,9 +909,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 AC4 — keys PUT·agent/activity. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 칸 권한이 다 있을 때만.
-    let keys_activity_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 AC4 — keys PUT·agent/activity. 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
+    let keys_activity_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::account_keys_activity as k;
             match write::missing_in(w, k::KEYS_ACTIVITY_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -944,9 +931,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 AU1 — 인증 가벼운 줄(me·logout·재설정 알림). 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 권한이 다 있을 때만.
-    let auth_light_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 AU1 — 인증 가벼운 줄(me·logout·재설정 알림). 잠금: 쓰기 풀에 그 권한이 다 있을 때만.
+    let auth_light_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::auth_light as a;
             match write::missing_in(w, a::AUTH_LIGHT_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -966,10 +953,10 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 SE1 — 비밀 REST 읽기·지우기. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 권한이 다 있을 때만.
-    // S5.4 SE2 — 비밀 부여(`PUT /secrets/{id}/grants`). 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 칸 권한이 다 있을 때만.
-    let secret_grant_give = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 SE1 — 비밀 REST 읽기·지우기. 잠금: 쓰기 풀에 그 권한이 다 있을 때만.
+    // S5.4 SE2 — 비밀 부여(`PUT /secrets/{id}/grants`). 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
+    let secret_grant_give = match &state.write {
+        Some(w) => {
             use harkroom_server::core::secret_grant_give as k;
             match write::missing_in(w, k::SECRET_GRANT_GIVE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -989,10 +976,10 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 SE3 — 비밀 쓰기(`POST /secrets`·`PATCH /secrets/{id}`·`PUT /secrets/{id}/value`). 세 겹 잠금: `HARKROOM_CORE=rust`,
+    // S5.4 SE3 — 비밀 쓰기(`POST /secrets`·`PATCH /secrets/{id}`·`PUT /secrets/{id}/value`). 잠금:
     // 쓰기 풀에 그 칸 권한이 다 있고, 키 env 를 읽어 DB 확인값과 맞춰 볼 수 있을 때만(키가 없거나 틀리면 TS 처럼 409 로 답한다).
-    let secret_writes = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let secret_writes = match &state.write {
+        Some(w) => {
             use harkroom_server::core::secret_writes as k;
             match write::missing_in(w, &k::privileges(), &[]).await {
                 Ok(m) if m.is_empty() => {
@@ -1020,10 +1007,10 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 — 소유자 보기 `POST /secrets/{id}/reveal`. 세 겹 잠금: `HARKROOM_CORE=rust`, 쓰기 풀에 그 칸 권한이 다 있고,
+    // S5.4 — 소유자 보기 `POST /secrets/{id}/reveal`. 잠금: 쓰기 풀에 그 칸 권한이 다 있고,
     // 키 env 를 읽어 DB 확인값과 맞춰 볼 수 있을 때만. 아니면 TS 에 남는다(`secret_reveal.rs` 머리말).
-    let secret_reveal = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let secret_reveal = match &state.write {
+        Some(w) => {
             use harkroom_server::core::secret_reveal as k;
             match write::missing_in(w, &k::privileges(), k::SECRET_REVEAL_SEQUENCES).await {
                 Ok(m) if m.is_empty() => {
@@ -1051,10 +1038,10 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 SE4 — `GET /agent/secret-create`. 세 겹 잠금: `HARKROOM_CORE=rust`, 쓰기 풀에 그 칸 권한이 다 있고, 키 env 를 읽어
+    // S5.4 SE4 — `GET /agent/secret-create`. 잠금: 쓰기 풀에 그 칸 권한이 다 있고, 키 env 를 읽어
     // DB 확인값과 맞춰 볼 수 있을 때만. `POST /agent/secrets`·`/agent/secrets/rotate`(generate·import)는 아래 두 겹 잠금을 더 본다.
-    let agent_secret_create = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let agent_secret_create = match &state.write {
+        Some(w) => {
             use harkroom_server::core::agent_secret_create as k;
             match write::missing_in(w, &k::privileges(), &[]).await {
                 Ok(m) if m.is_empty() => match k::load_state(w.clone()).await {
@@ -1080,10 +1067,10 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 — `POST /agent/secrets/reveal`. 세 겹 잠금: `HARKROOM_CORE=rust`, 쓰기 풀에 그 칸 권한이 다 있고, 키 env 를 읽어
+    // S5.4 — `POST /agent/secrets/reveal`. 잠금: 쓰기 풀에 그 칸 권한이 다 있고, 키 env 를 읽어
     // DB 확인값과 맞춰 볼 수 있을 때만. 아니면 TS 에 남는다(`agent_secret_reveal.rs` 머리말).
-    let agent_secret_reveal = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let agent_secret_reveal = match &state.write {
+        Some(w) => {
             use harkroom_server::core::agent_secret_reveal as k;
             match write::missing_in(w, &k::privileges(), k::AGENT_SECRET_REVEAL_SEQUENCES).await {
                 Ok(m) if m.is_empty() => match k::load_state(w.clone()).await {
@@ -1187,8 +1174,8 @@ async fn main() {
         }
         _ => false,
     };
-    let secrets_read_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let secrets_read_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::secrets_read as s;
             match write::missing_in(w, s::SECRETS_READ_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -1208,27 +1195,24 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 MI3 — `GET /settings/projection`. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 읽기 풀에 그 권한이 있을 때만. PUT 은 언제나 TS(투영 폴러가 TS 메모리에 있다).
-    let settings_rest_on = match &core_mode {
-        harkroom_server::core::CoreMode::Rust => {
-            use harkroom_server::core::settings_rest as s;
-            match write::missing_in(&state.pool, s::SETTINGS_REST_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => true,
-                Ok(m) => {
-                    eprintln!("front: settings rest core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    false
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: settings rest core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    false
-                }
+    // S5.4 MI3 — `GET /settings/projection`. 잠금: 읽기 풀에 그 권한이 있을 때만. PUT 은 언제나 TS(투영 폴러가 TS 메모리에 있다).
+    let settings_rest_on = {
+        use harkroom_server::core::settings_rest as s;
+        match write::missing_in(&state.pool, s::SETTINGS_REST_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: settings rest core off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: settings rest core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                false
             }
         }
-        _ => false,
     };
     // `PUT /settings/projection` — 읽기 줄이 섰고 쓰기 풀에 그 칸 권한이 있을 때만(아니면 TS).
     let settings_projection_write = match (&state.write, settings_rest_on) {
@@ -1253,120 +1237,105 @@ async fn main() {
         _ => None,
     };
     // S5.4 TM1 — 스레드 모델 지정 읽기(`GET /channels/{id}/threads/{rootId}/agent-models`). 읽기 풀만 쓴다.
-    // 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 읽기 역할에 그 표들의 SELECT 가 다 있을 때만 — 아니면 TS 에 남는다.
-    let thread_models_read = match &core_mode {
-        harkroom_server::core::CoreMode::Rust => {
-            use harkroom_server::core::thread_models_read as tm;
-            match write::missing_in(&state.pool, tm::THREAD_MODELS_READ_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => true,
-                Ok(m) => {
-                    eprintln!("front: thread models read core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    false
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: thread models read core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    false
-                }
+    // 잠금: 읽기 역할에 그 표들의 SELECT 가 다 있을 때만 — 아니면 TS 에 남는다.
+    let thread_models_read = {
+        use harkroom_server::core::thread_models_read as tm;
+        match write::missing_in(&state.pool, tm::THREAD_MODELS_READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: thread models read core off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: thread models read core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                false
             }
         }
-        _ => false,
     };
-    // S5.4 CF1 — 채널 파일 목록(`GET /channels/{id}/files`). 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 읽기 역할 SELECT.
-    let channel_files_on = match &core_mode {
-        harkroom_server::core::CoreMode::Rust => {
-            use harkroom_server::core::channel_files as cf;
-            match write::missing_in(&state.pool, cf::CHANNEL_FILES_READ_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => true,
-                Ok(m) => {
-                    eprintln!("front: channel files core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    false
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: channel files core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    false
-                }
+    // S5.4 CF1 — 채널 파일 목록(`GET /channels/{id}/files`). 잠금: 읽기 역할 SELECT.
+    let channel_files_on = {
+        use harkroom_server::core::channel_files as cf;
+        match write::missing_in(&state.pool, cf::CHANNEL_FILES_READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: channel files core off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: channel files core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                false
             }
         }
-        _ => false,
     };
-    // S5.4 TP1 — `GET /threads/{rootId}/plan`. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 읽기 풀에 그 SELECT 가 다 있을 때만. 계획 쓰기는 언제나 TS.
-    let thread_plan_read_on = match &core_mode {
-        harkroom_server::core::CoreMode::Rust => {
-            use harkroom_server::core::thread_plan_read as t;
-            match write::missing_in(&state.pool, t::THREAD_PLAN_READ_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => true,
-                Ok(m) => {
-                    eprintln!("front: thread plan read core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    false
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: thread plan read core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    false
-                }
+    // S5.4 TP1 — `GET /threads/{rootId}/plan`. 잠금: 읽기 풀에 그 SELECT 가 다 있을 때만. 계획 쓰기는 언제나 TS.
+    let thread_plan_read_on = {
+        use harkroom_server::core::thread_plan_read as t;
+        match write::missing_in(&state.pool, t::THREAD_PLAN_READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: thread plan read core off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: thread plan read core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                false
             }
         }
-        _ => false,
     };
-    // B1 — `GET /threads/{rootId}/work`(작업 나무 읽기). 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 읽기 풀에 그 SELECT 가 다 있을 때만.
+    // B1 — `GET /threads/{rootId}/work`(작업 나무 읽기). 잠금: 읽기 풀에 그 SELECT 가 다 있을 때만.
     // 다른 읽기 줄과 같다 — 권한이 없으면 줄만 닫고 뜨고, `HARKROOM_REQUIRE_GRANTS=1` 이면 기동을 거절한다.
-    let work_read_on = match &core_mode {
-        harkroom_server::core::CoreMode::Rust => {
-            use harkroom_server::core::work as wk;
-            match write::missing_in(&state.pool, wk::WORK_READ_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => true,
-                Ok(m) => {
-                    eprintln!("front: work read core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    false
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: work read core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    false
-                }
+    let work_read_on = {
+        use harkroom_server::core::work as wk;
+        match write::missing_in(&state.pool, wk::WORK_READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: work read core off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: work read core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                false
             }
         }
-        _ => false,
     };
-    // S5.4 RD1 — `GET /invites`·`GET /connectors`. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 읽기 풀에 그 SELECT 가 다 있을 때만. 리스·에이전트 목록은 언제나 TS(`/agent/config` 는 `agent_config_read.rs`).
-    let misc_reads_on = match &core_mode {
-        harkroom_server::core::CoreMode::Rust => {
-            use harkroom_server::core::misc_reads as m;
-            match write::missing_in(&state.pool, m::MISC_READS_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => true,
-                Ok(m) => {
-                    eprintln!("front: misc reads core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    false
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: misc reads core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    false
-                }
+    // S5.4 RD1 — `GET /invites`·`GET /connectors`. 잠금: 읽기 풀에 그 SELECT 가 다 있을 때만. 리스·에이전트 목록은 언제나 TS(`/agent/config` 는 `agent_config_read.rs`).
+    let misc_reads_on = {
+        use harkroom_server::core::misc_reads as m;
+        match write::missing_in(&state.pool, m::MISC_READS_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: misc reads core off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: misc reads core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                false
             }
         }
-        _ => false,
     };
-    // S5.4 CH3a — 핀 고정·해제·예약 글 만들기·취소. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 권한이 다 있을 때만.
-    let pins_sched = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 CH3a — 핀 고정·해제·예약 글 만들기·취소. 잠금: 쓰기 풀에 그 권한이 다 있을 때만.
+    let pins_sched = match &state.write {
+        Some(w) => {
             use harkroom_server::core::channel_pins_sched as c;
             match write::missing_in(w, c::PINS_SCHED_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -1386,9 +1355,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 CH4b-1 — DM 열기. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 권한이 다 있을 때만.
-    let dm_open = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 CH4b-1 — DM 열기. 잠금: 쓰기 풀에 그 권한이 다 있을 때만.
+    let dm_open = match &state.write {
+        Some(w) => {
             use harkroom_server::core::dm_open as c;
             match write::missing_in(w, c::DM_OPEN_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -1411,10 +1380,9 @@ async fn main() {
     // `POST /dms` 가 코어에 붙으면 같은 경로의 `GET /dms` 도 코어 라우터가 단다(읽기 표에서는 뺀다 — 두 라우터가 같은 경로를
     // fallback 과 함께 가지면 합칠 수 없다).
     let dm_core_on = dm_open.is_some();
-    let ts_get_dms = ts.keys.contains("GET /dms") || ts.all;
-    // S5.4 CH4a — 채널 만들기·고치기. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 권한이 다 있을 때만.
-    let channel_create_update = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 CH4a — 채널 만들기·고치기. 잠금: 쓰기 풀에 그 권한이 다 있을 때만.
+    let channel_create_update = match &state.write {
+        Some(w) => {
             use harkroom_server::core::channel_create_update as c;
             match write::missing_in(w, c::CREATE_UPDATE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -1434,10 +1402,10 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 결정 3 — 채널 지우기. 세 겹 잠금: `HARKROOM_CORE=rust`, 쓰기 풀에 그 권한이 다 있을 때, 그리고 첨부 저장소
+    // S5.4 결정 3 — 채널 지우기. 잠금: 쓰기 풀에 그 권한이 다 있을 때, 그리고 첨부 저장소
     // (`ATTACHMENT_ROOT`)가 있을 때만 — 없으면 지운 채널의 파일이 고아로 남으므로 TS 에 남는다.
-    let channel_delete = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let channel_delete = match &state.write {
+        Some(w) => {
             use harkroom_server::core::attachment_store::LocalStorage;
             use harkroom_server::core::channel_delete as c;
             match (
@@ -1469,75 +1437,69 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 결정 3 — 첨부 내려받기(`GET /attachments/{id}`). 세 겹 잠금: `HARKROOM_CORE=rust`, 읽기 역할에 그 SELECT 가 다 있을 때,
+    // S5.4 결정 3 — 첨부 내려받기(`GET /attachments/{id}`). 잠금: 읽기 역할에 그 SELECT 가 다 있을 때,
     // 그리고 첨부 저장소(`ATTACHMENT_ROOT`)가 있을 때만 — 없으면 파일을 찾을 곳을 모르므로 TS 에 남는다.
-    let attachment_download = match &core_mode {
-        harkroom_server::core::CoreMode::Rust => {
-            use harkroom_server::core::attachment_download as c;
-            use harkroom_server::core::attachment_store::LocalStorage;
-            match (
-                write::missing_in(&state.pool, c::DOWNLOAD_PRIVILEGES, &[]).await,
-                LocalStorage::from_env(),
-            ) {
-                (Ok(m), Ok(Some(s))) if m.is_empty() => Some(s),
-                (Ok(m), Ok(Some(_))) => {
-                    eprintln!("front: attachment download core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    None
-                }
-                (Ok(_), Ok(None)) => {
-                    eprintln!("front: attachment download core off — ATTACHMENT_ROOT not set");
-                    None
-                }
-                (Ok(_), Err(e)) => {
-                    eprintln!("front: attachment download core off — attachment root ({e})");
-                    None
-                }
-                (Err(e), _) => {
-                    eprintln!(
-                        "front: attachment download core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    None
-                }
+    let attachment_download = {
+        use harkroom_server::core::attachment_download as c;
+        use harkroom_server::core::attachment_store::LocalStorage;
+        match (
+            write::missing_in(&state.pool, c::DOWNLOAD_PRIVILEGES, &[]).await,
+            LocalStorage::from_env(),
+        ) {
+            (Ok(m), Ok(Some(s))) if m.is_empty() => Some(s),
+            (Ok(m), Ok(Some(_))) => {
+                eprintln!("front: attachment download core off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+                None
+            }
+            (Ok(_), Ok(None)) => {
+                eprintln!("front: attachment download core off — ATTACHMENT_ROOT not set");
+                None
+            }
+            (Ok(_), Err(e)) => {
+                eprintln!("front: attachment download core off — attachment root ({e})");
+                None
+            }
+            (Err(e), _) => {
+                eprintln!(
+                    "front: attachment download core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                None
             }
         }
-        _ => None,
     };
-    // S5.4 — 아바타 읽기(`GET /accounts/{id}/avatar`·`…/avatar/source`). 세 겹 잠금: `HARKROOM_CORE=rust`, 읽기 역할에
+    // S5.4 — 아바타 읽기(`GET /accounts/{id}/avatar`·`…/avatar/source`). 잠금: 읽기 역할에
     // 그 SELECT 가 다 있을 때, 첨부 저장소(`ATTACHMENT_ROOT`)가 있을 때만 — 아니면 TS 에 남는다.
-    let avatar_read = match &core_mode {
-        harkroom_server::core::CoreMode::Rust => {
-            use harkroom_server::core::attachment_store::LocalStorage;
-            use harkroom_server::core::avatar_read as c;
-            match (
-                write::missing_in(&state.pool, c::AVATAR_READ_PRIVILEGES, &[]).await,
-                LocalStorage::from_env(),
-            ) {
-                (Ok(m), Ok(Some(s))) if m.is_empty() => Some(s),
-                (Ok(m), Ok(Some(_))) => {
-                    eprintln!("front: avatar read core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    None
-                }
-                (Ok(_), Ok(None)) => {
-                    eprintln!("front: avatar read core off — ATTACHMENT_ROOT not set");
-                    None
-                }
-                (Ok(_), Err(e)) => {
-                    eprintln!("front: avatar read core off — attachment root ({e})");
-                    None
-                }
-                (Err(e), _) => {
-                    eprintln!(
-                        "front: avatar read core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    None
-                }
+    let avatar_read = {
+        use harkroom_server::core::attachment_store::LocalStorage;
+        use harkroom_server::core::avatar_read as c;
+        match (
+            write::missing_in(&state.pool, c::AVATAR_READ_PRIVILEGES, &[]).await,
+            LocalStorage::from_env(),
+        ) {
+            (Ok(m), Ok(Some(s))) if m.is_empty() => Some(s),
+            (Ok(m), Ok(Some(_))) => {
+                eprintln!("front: avatar read core off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+                None
+            }
+            (Ok(_), Ok(None)) => {
+                eprintln!("front: avatar read core off — ATTACHMENT_ROOT not set");
+                None
+            }
+            (Ok(_), Err(e)) => {
+                eprintln!("front: avatar read core off — attachment root ({e})");
+                None
+            }
+            (Err(e), _) => {
+                eprintln!(
+                    "front: avatar read core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                None
             }
         }
-        _ => None,
     };
     // S5.4 — `GET /workspace/icon`. 아바타 읽기(같은 저장소)가 켜졌고 아이콘 칸 권한이 있을 때만.
     let workspace_icon = match &avatar_read {
@@ -1564,11 +1526,11 @@ async fn main() {
         },
         None => None,
     };
-    // S5.4 — 아바타 걸기(`PUT /accounts/me/avatar`·`PUT /accounts/agents/{id}/avatar`). 네 겹 잠금: `HARKROOM_CORE=rust`,
+    // S5.4 — 아바타 걸기(`PUT /accounts/me/avatar`·`PUT /accounts/agents/{id}/avatar`). 잠금:
     // 쓰기 풀에 그 칸 권한이 다 있을 때, 아바타 읽기 코어가 켜졌을 때(같은 읽기 SELECT·같은 저장소)만 — 아니면 TS 에 남는다.
     // 래스터 그림은 코어가 TS 에 넘긴다(sharp 판정).
-    let avatar_write = match (&core_mode, &state.write, &avatar_read) {
-        (harkroom_server::core::CoreMode::Rust, Some(w), Some(storage)) => {
+    let avatar_write = match (&state.write, &avatar_read) {
+        (Some(w), Some(storage)) => {
             use harkroom_server::core::avatar_write as c;
             match write::missing_in(
                 w,
@@ -1594,10 +1556,10 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 — 첨부 올리기(`POST /uploads`). 네 겹 잠금: `HARKROOM_CORE=rust`, 쓰기 풀에 그 칸 권한이 다 있을 때,
+    // S5.4 — 첨부 올리기(`POST /uploads`). 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때,
     // 첨부 저장소(`ATTACHMENT_ROOT`)가 있을 때, `ATTACHMENT_MAX_BYTES` 를 읽을 수 있을 때만 — 아니면 TS 에 남는다.
-    let attachment_upload = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let attachment_upload = match &state.write {
+        Some(w) => {
             use harkroom_server::core::attachment_store::LocalStorage;
             use harkroom_server::core::attachment_upload as c;
             match (
@@ -1643,8 +1605,8 @@ async fn main() {
     // 걸린 비밀이 있으면 닫는다(`core/mcp/route.rs` `pre_admit`). 업로드는 지금처럼 키링이 있을 때만.
     // 가드는 첨부 저장소 env(`ATTACHMENT_ROOT`·`ATTACHMENT_MAX_BYTES`)와 무관하게 쓰기 풀에서 싣는다 — 예전에는 업로드 줄에 매달려 있어
     // 첨부 env 가 없는 앞단은 가드가 없었고, 그 `/mcp` 는 TS `/mcp/admit` 에 물었다. 그 물음이 없어진 뒤로는 모든 MCP 호출이 닫혔다.
-    let leak_guard_any = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(write)) => {
+    let leak_guard_any = match &state.write {
+        Some(write) => {
             use harkroom_server::core::leak_guard as lg;
             match write::missing_in(write, &lg::privileges(), lg::LEAK_GUARD_SEQUENCES).await {
                 Ok(m) if m.is_empty() => match lg::LeakGuard::load(write.clone()).await {
@@ -1682,9 +1644,9 @@ async fn main() {
         _ => None,
     };
     let agent_upload_leak = leak_guard_any.clone().filter(|g| g.is_on());
-    // S5.4 CT1 — 채널에 팀 넣기(`POST /channels/{id}/teams/{teamId}/add`). 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 칸 권한이 다 있을 때만.
-    let channel_team_add = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 CT1 — 채널에 팀 넣기(`POST /channels/{id}/teams/{teamId}/add`). 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
+    let channel_team_add = match &state.write {
+        Some(w) => {
             use harkroom_server::core::channel_team_add as c;
             match write::missing_in(w, c::TEAM_ADD_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -1704,9 +1666,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 CH3b — 자동 멘션 걸기·풀기·채널 문서 저장. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 권한이 다 있을 때만.
-    let auto_mention_doc = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 CH3b — 자동 멘션 걸기·풀기·채널 문서 저장. 잠금: 쓰기 풀에 그 권한이 다 있을 때만.
+    let auto_mention_doc = match &state.write {
+        Some(w) => {
             use harkroom_server::core::channel_auto_mention_doc as c;
             match write::missing_in(w, c::AUTO_MENTION_DOC_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -1726,10 +1688,10 @@ async fn main() {
         }
         _ => None,
     };
-    // P4-4 — 미리보기 두 줄(`POST /attachments/{id}/preview`·`GET /preview/{token}`). 네 겹 잠금: `HARKROOM_CORE=rust`,
+    // P4-4 — 미리보기 두 줄(`POST /attachments/{id}/preview`·`GET /preview/{token}`). 잠금:
     // 읽기 풀에 가시성·아티팩트 칸 SELECT, 쓰기 풀에 서명 키 표 INSERT·SELECT, 첨부 저장소(`ATTACHMENT_ROOT`). 하나라도 없으면 TS.
-    let attachment_preview = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let attachment_preview = match &state.write {
+        Some(w) => {
             use harkroom_server::core::attachment_preview as c;
             use harkroom_server::core::attachment_store::LocalStorage;
             match (
@@ -1764,9 +1726,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 CH2 — 채널 읽음 상태 쓰기(`PUT /channels/{id}/read`·`/unread`). 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 칸 권한이 다 있을 때만.
-    let channel_read_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // S5.4 CH2 — 채널 읽음 상태 쓰기(`PUT /channels/{id}/read`·`/unread`). 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
+    let channel_read_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::channel_read_write as c;
             match write::missing_in(w, c::CHANNEL_READ_WRITE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -1788,10 +1750,8 @@ async fn main() {
     };
     // S5.4 — `GET /agent/pr-watches/due`. 만료 UPDATE(`expireWatches`)를 하므로 쓰기 풀에 [`PR_WATCH_DUE_PRIVILEGES`] 가 다 있고,
     // `HARKROOM_DELEGATION_V2` 값이 있을 때만(없으면 TS 와 스위치 판정이 갈릴 수 있어 TS 에 남긴다).
-    let pr_watch_due_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w))
-            if std::env::var("HARKROOM_DELEGATION_V2").is_ok_and(|v| !v.trim().is_empty()) =>
-        {
+    let pr_watch_due_write = match &state.write {
+        Some(w) if std::env::var("HARKROOM_DELEGATION_V2").is_ok_and(|v| !v.trim().is_empty()) => {
             use harkroom_server::core::pr_watch_due as t;
             match write::missing_in(w, t::PR_WATCH_DUE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -1811,31 +1771,28 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 — `POST /agent/merge-approvals/peek`. 읽기만 — 두 겹 잠금(`HARKROOM_CORE=rust` + 읽기 풀 SELECT).
-    let merge_peek_on = match &core_mode {
-        harkroom_server::core::CoreMode::Rust => {
-            use harkroom_server::core::merge_approval_peek as t;
-            match write::missing_in(&state.pool, t::MERGE_APPROVAL_PEEK_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => true,
-                Ok(m) => {
-                    eprintln!("front: merge approval peek core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    false
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: merge approval peek core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    false
-                }
+    // S5.4 — `POST /agent/merge-approvals/peek`. 읽기만 — 두 겹 잠금(읽기 풀 SELECT).
+    let merge_peek_on = {
+        use harkroom_server::core::merge_approval_peek as t;
+        match write::missing_in(&state.pool, t::MERGE_APPROVAL_PEEK_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: merge approval peek core off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: merge approval peek core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                false
             }
         }
-        _ => false,
     };
     // P4 — 위임 대기 줄 허락·거절(`POST /grants/{id}/approve`·`decline`). 쓰기 풀에 [`GRANT_DECIDE_PRIVILEGES`] 가 다 있을 때만.
-    let grant_decide_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let grant_decide_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::grant_decide as t;
             match write::missing_in(w, t::GRANT_DECIDE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -1856,8 +1813,8 @@ async fn main() {
         _ => None,
     };
     // P4 — `POST /agent/pr-status-checks`(pr.status 읽기 허락). 쓰기 풀에 [`PR_STATUS_CHECKS_PRIVILEGES`] 가 다 있을 때만.
-    let pr_status_checks_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let pr_status_checks_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::pr_status_checks as t;
             match write::missing_in(w, t::PR_STATUS_CHECKS_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -1878,8 +1835,8 @@ async fn main() {
         _ => None,
     };
     // S5.4 — `POST /agents/{id}/merge-denials/{denialId}/grant`. 쓰기 풀에 [`MERGE_DENIAL_GRANT_PRIVILEGES`] 가 다 있을 때만.
-    let merge_denial_grant_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let merge_denial_grant_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::merge_denial_grant as t;
             match write::missing_in(w, t::MERGE_DENIAL_GRANT_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -1900,8 +1857,8 @@ async fn main() {
         _ => None,
     };
     // S5.4 — `POST /agent/merge-results` 의 N1 관문(읽기). 쓰기 풀에 [`MERGE_RESULTS_PRIVILEGES`] 가 다 있을 때만 — 아니면 403/400 만.
-    let merge_results_read = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let merge_results_read = match &state.write {
+        Some(w) => {
             use harkroom_server::core::merge_checks as t;
             match write::missing_in(w, t::MERGE_RESULTS_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -1924,14 +1881,12 @@ async fn main() {
     // S5.4 — `POST /agent/merge-checks` 의 이른 거절(`lease_invalid`·`bad_repo` + `repo.merge.denied` 감사). 쓰기 풀에 [`MERGE_CHECKS_DENY_PRIVILEGES`] 가 다 있을 때만.
     // 위임 스위치(`HARKROOM_MANDATE_ENFORCE`)가 앞단에 없으면 TS 가 어느 판정을 켰는지 모른다 — 아래 권한이 다 있어도 머지 판정은
     // 요청마다 통째로 TS 로 넘어간다(`merge_checks::checks_early`). `on`/`off` 가 명시됐을 때만 Rust 가 답한다.
-    if matches!(core_mode, harkroom_server::core::CoreMode::Rust)
-        && harkroom_server::core::lease_read::mandate_enforced_env().is_none()
-    {
+    if harkroom_server::core::lease_read::mandate_enforced_env().is_none() {
         eprintln!("front: merge checks to TS — HARKROOM_MANDATE_ENFORCE unset");
     }
     // 같은 꼴의 스위치들 — 값이 없으면 알린다. `HARKROOM_PRINCIPAL_INVOKE` 는 여기 없다: 값이 없으면 TS 기본값(켬)으로 Rust 가 답하고
     // 이 스위치 때문에 TS 로 넘어가는 요청이 없다.
-    if matches!(core_mode, harkroom_server::core::CoreMode::Rust) {
+    {
         let unset = |k: &str| std::env::var(k).map_or(true, |v| v.trim().is_empty());
         // 암묵 위임은 위임 v2 가 켜졌을 때만 뜻이 있다 — v2 가 꺼졌으면(off) 그 줄은 거짓 경고다.
         // v2 값이 없을 때는 그 스위치 자체를 알린다(인박스가 그것 때문에 TS 로 간다. 글 쓰기는 v0 으로 맡는다).
@@ -1959,8 +1914,8 @@ async fn main() {
             eprintln!("front: invite mail off (409 mail_disabled) — mail env unset");
         }
     }
-    let merge_checks_deny = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let merge_checks_deny = match &state.write {
+        Some(w) => {
             use harkroom_server::core::merge_checks as t;
             match write::missing_in(w, t::MERGE_CHECKS_DENY_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -2071,8 +2026,8 @@ async fn main() {
         _ => false,
     };
     // S5.4 — `POST /agent/api-checks` 의 임대 거절(`lease_invalid` + `api.call.denied` 감사). 쓰기 풀에 [`API_CHECKS_DENY_PRIVILEGES`] 가 다 있을 때만.
-    let api_checks_deny = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let api_checks_deny = match &state.write {
+        Some(w) => {
             use harkroom_server::core::api_checks as t;
             match write::missing_in(w, t::API_CHECKS_DENY_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -2178,8 +2133,8 @@ async fn main() {
         _ => None,
     };
     // S5.4 — `POST /agent/merge-closed`. 쓰기 풀에 [`MERGE_CLOSED_PRIVILEGES`] 가 다 있을 때만.
-    let merge_closed_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let merge_closed_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::merge_closed as t;
             match write::missing_in(w, t::MERGE_CLOSED_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -2200,139 +2155,121 @@ async fn main() {
         _ => None,
     };
     // S5.4 — `GET /link-previews`. 같은 두 겹 잠금(읽기 풀 칸 SELECT). 만료된 행은 TS 로 넘긴다(재가져오기).
-    let link_preview_read_on = match &core_mode {
-        harkroom_server::core::CoreMode::Rust => {
-            use harkroom_server::core::link_preview_read as t;
-            match write::missing_in(&state.pool, t::LINK_PREVIEW_READ_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => true,
-                Ok(m) => {
-                    eprintln!("front: link preview read core off — missing privileges {m:?}");
-                    false
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: link preview read core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    false
-                }
+    let link_preview_read_on = {
+        use harkroom_server::core::link_preview_read as t;
+        match write::missing_in(&state.pool, t::LINK_PREVIEW_READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: link preview read core off — missing privileges {m:?}");
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: link preview read core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                false
             }
         }
-        _ => false,
     };
     // S5.5 — `GET /collab/proposals`. 같은 두 겹 잠금(읽기 풀 SELECT).
-    let collab_read_on = match &core_mode {
-        harkroom_server::core::CoreMode::Rust => {
-            use harkroom_server::core::collab_read as t;
-            match write::missing_in(&state.pool, t::COLLAB_READ_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => true,
-                Ok(m) => {
-                    eprintln!("front: collab read core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    false
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: collab read core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    false
-                }
+    let collab_read_on = {
+        use harkroom_server::core::collab_read as t;
+        match write::missing_in(&state.pool, t::COLLAB_READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: collab read core off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: collab read core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                false
             }
         }
-        _ => false,
     };
     // S5.4 — `GET /agent-wakes`. 같은 두 겹 잠금(읽기 풀 SELECT).
-    let agent_wakes_read_on = match &core_mode {
-        harkroom_server::core::CoreMode::Rust => {
-            use harkroom_server::core::agent_wakes_read as t;
-            match write::missing_in(&state.pool, t::AGENT_WAKES_READ_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => true,
-                Ok(m) => {
-                    eprintln!("front: agent wakes read core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    false
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: agent wakes read core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    false
-                }
+    let agent_wakes_read_on = {
+        use harkroom_server::core::agent_wakes_read as t;
+        match write::missing_in(&state.pool, t::AGENT_WAKES_READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: agent wakes read core off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: agent wakes read core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                false
             }
         }
-        _ => false,
     };
     // R1 — `GET /threads/{rootId}/turns`(스레드에서 도는 턴). 같은 두 겹 잠금(읽기 풀 SELECT).
-    let thread_turns_read_on = match &core_mode {
-        harkroom_server::core::CoreMode::Rust => {
-            use harkroom_server::core::thread_turns as t;
-            match write::missing_in(&state.pool, t::THREAD_TURNS_READ_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => true,
-                Ok(m) => {
-                    eprintln!("front: thread turns read core off — missing privileges {m:?}");
-                    false
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: thread turns read core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    false
-                }
+    let thread_turns_read_on = {
+        use harkroom_server::core::thread_turns as t;
+        match write::missing_in(&state.pool, t::THREAD_TURNS_READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: thread turns read core off — missing privileges {m:?}");
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: thread turns read core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                false
             }
         }
-        _ => false,
     };
-    // S5.4 AG1 — `GET /agent/merge-grants`·`/agent/api-grants`·`/agent/thread-model`. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고
+    // S5.4 AG1 — `GET /agent/merge-grants`·`/agent/api-grants`·`/agent/thread-model`. 잠금:
     // 읽기 풀에 그 SELECT 가 다 있을 때만. `/agent/pr-watches/due` 는 만료 UPDATE 가 있어 쓰기 풀로 따로 켠다(`pr_watch_due_write`).
-    let agent_grants_read_on = match &core_mode {
-        harkroom_server::core::CoreMode::Rust => {
-            use harkroom_server::core::agent_grants_read as t;
-            match write::missing_in(&state.pool, t::AGENT_GRANTS_READ_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => true,
-                Ok(m) => {
-                    eprintln!("front: agent grants read core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    false
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: agent grants read core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    false
-                }
+    let agent_grants_read_on = {
+        use harkroom_server::core::agent_grants_read as t;
+        match write::missing_in(&state.pool, t::AGENT_GRANTS_READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: agent grants read core off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: agent grants read core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                false
             }
         }
-        _ => false,
     };
-    // S5.4 AC2 — `GET /accounts/agents/{id}/memory`·`…/memory/{slug}/revisions`·`…/background/runs/{runId}`. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 읽기 풀에 그 SELECT 가 다 있을 때만. `…/background`(목록)도 함께. 정리 후보는 `agent_memory_audit_read`, 기억 쓰기는 `agent_memory_write`.
-    let agent_memory_read_on = match &core_mode {
-        harkroom_server::core::CoreMode::Rust => {
-            use harkroom_server::core::agent_memory_read as t;
-            match write::missing_in(&state.pool, t::AGENT_MEMORY_READ_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => true,
-                Ok(m) => {
-                    eprintln!("front: agent memory read core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    false
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: agent memory read core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    false
-                }
+    // S5.4 AC2 — `GET /accounts/agents/{id}/memory`·`…/memory/{slug}/revisions`·`…/background/runs/{runId}`. 잠금: 읽기 풀에 그 SELECT 가 다 있을 때만. `…/background`(목록)도 함께. 정리 후보는 `agent_memory_audit_read`, 기억 쓰기는 `agent_memory_write`.
+    let agent_memory_read_on = {
+        use harkroom_server::core::agent_memory_read as t;
+        match write::missing_in(&state.pool, t::AGENT_MEMORY_READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: agent memory read core off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: agent memory read core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                false
             }
         }
-        _ => false,
     };
     // S5.4 — 자기 비밀번호 바꾸기(`POST /auth/password`). 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 TS 에 남는다.
-    let auth_password_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let auth_password_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::auth_password as a;
             match write::missing_in(w, a::AUTH_PASSWORD_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -2353,8 +2290,8 @@ async fn main() {
         _ => None,
     };
     // S5.4 — 재설정 코드 발급(`POST /accounts/{id}/password-reset-code`). 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 TS 에 남는다.
-    let account_reset_code_issue_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let account_reset_code_issue_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::account_reset_code_issue as a;
             match write::missing_in(w, a::ACCOUNT_RESET_CODE_ISSUE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -2377,8 +2314,8 @@ async fn main() {
         _ => None,
     };
     // P4 — 부를 사람·대리 호출자 명단(`PUT|DELETE /accounts/agents/{id}/invokers|delegates/…`). 권한이 다 있을 때만.
-    let agent_invokers_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let agent_invokers_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::agent_invokers as a;
             match write::missing_in(w, a::AGENT_INVOKERS_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -2399,8 +2336,8 @@ async fn main() {
         _ => None,
     };
     // S5.4 — 역할 바꾸기(`PUT /accounts/{id}/role`). 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 TS 에 남는다.
-    let account_role_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let account_role_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::account_role as a;
             match write::missing_in(w, a::ACCOUNT_ROLE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -2421,8 +2358,8 @@ async fn main() {
         _ => None,
     };
     // S5.4 — grant 주기(`PUT /accounts/{id}/grants`, api.call·tool.allow 는 안에서 TS 로). 쓰기 풀에 그 권한이 다 있을 때만.
-    let account_grant_give_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let account_grant_give_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::account_grant_give as a;
             match write::missing_in(w, a::ACCOUNT_GRANT_GIVE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -2443,8 +2380,8 @@ async fn main() {
         _ => None,
     };
     // S5.4 — grant 거두기(`DELETE /accounts/{id}/grants/{capability}`). 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 TS 에 남는다.
-    let account_grant_revoke_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let account_grant_revoke_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::account_grant_revoke as a;
             match write::missing_in(w, a::ACCOUNT_GRANT_REVOKE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -2465,8 +2402,8 @@ async fn main() {
         _ => None,
     };
     // S5.4 — 재설정 코드 거두기(`DELETE /accounts/{id}/password-reset-code`). 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 TS 에 남는다.
-    let account_reset_code_revoke_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let account_reset_code_revoke_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::account_reset_code_revoke as a;
             match write::missing_in(w, a::ACCOUNT_RESET_CODE_REVOKE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -2488,10 +2425,10 @@ async fn main() {
         }
         _ => None,
     };
-    // P4-5 — 사람 계정 지우기(`DELETE /accounts/me`). `HARKROOM_CORE=rust`·첨부 저장소·쓰기 풀 권한이 다 있을 때만.
+    // P4-5 — 사람 계정 지우기(`DELETE /accounts/me`). 첨부 저장소·쓰기 풀 권한이 다 있을 때만.
     // 오퍼레이터 코어 블록 안에서만 붙인다(허브를 같이 써야 소켓을 끊는다) — 없으면 그 자리에 안전판(503)이 선다.
-    let account_delete_write = match (&core_mode, &state.write, &avatar_read) {
-        (harkroom_server::core::CoreMode::Rust, Some(w), Some(storage)) => {
+    let account_delete_write = match (&state.write, &avatar_read) {
+        (Some(w), Some(storage)) => {
             use harkroom_server::core::account_delete as a;
             match write::missing_in(w, a::ACCOUNT_DELETE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some((w.clone(), storage.clone())),
@@ -2511,9 +2448,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 — 에이전트 지우기(`DELETE /accounts/agents/{id}`). 세 겹 잠금: `HARKROOM_CORE=rust`, 첨부 저장소, 쓰기 풀에 그 권한이 다 있을 때만.
-    let agent_delete_write = match (&core_mode, &state.write, &avatar_read) {
-        (harkroom_server::core::CoreMode::Rust, Some(w), Some(storage)) => {
+    // S5.4 — 에이전트 지우기(`DELETE /accounts/agents/{id}`). 잠금: 첨부 저장소, 쓰기 풀에 그 권한이 다 있을 때만.
+    let agent_delete_write = match (&state.write, &avatar_read) {
+        (Some(w), Some(storage)) => {
             use harkroom_server::core::agent_delete as a;
             match write::missing_in(w, a::AGENT_DELETE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some((w.clone(), storage.clone())),
@@ -2534,31 +2471,28 @@ async fn main() {
         _ => None,
     };
     // S5.4 — 에이전트 고치기(PATCH) 성공 길(설정·스위치 칸만). 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 TS.
-    let agent_patch_write = match &core_mode {
-        harkroom_server::core::CoreMode::Rust => match &state.write {
-            Some(w) => match write::missing_in(
-                w,
-                harkroom_server::core::agent_create::AGENT_PATCH_PRIVILEGES,
-                &[],
-            )
-            .await
-            {
-                Ok(m) if m.is_empty() => Some(w.clone()),
-                Ok(m) => {
-                    eprintln!("front: agent patch core write off — missing privileges {m:?}");
-                    None
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: agent patch core write off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    None
-                }
-            },
-            None => None,
+    let agent_patch_write = match &state.write {
+        Some(w) => match write::missing_in(
+            w,
+            harkroom_server::core::agent_create::AGENT_PATCH_PRIVILEGES,
+            &[],
+        )
+        .await
+        {
+            Ok(m) if m.is_empty() => Some(w.clone()),
+            Ok(m) => {
+                eprintln!("front: agent patch core write off — missing privileges {m:?}");
+                None
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: agent patch core write off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                None
+            }
         },
-        _ => None,
+        None => None,
     };
     // S5.4 — 에이전트 PATCH 의 이름 바꾸기(`handle`). 패치 쓰기가 켜졌고 이름 권한도 다 있을 때만 — 아니면 TS.
     let agent_patch_rename = match &agent_patch_write {
@@ -2602,57 +2536,51 @@ async fn main() {
         None => false,
     };
     // S5.4 — 에이전트 만들기 성공 길. 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 판정만 Rust, 생성은 TS.
-    let agent_create_write = match &core_mode {
-        harkroom_server::core::CoreMode::Rust => match &state.write {
-            Some(w) => match write::missing_in(
-                w,
-                harkroom_server::core::agent_create::AGENT_CREATE_PRIVILEGES,
-                &[],
-            )
-            .await
-            {
-                Ok(m) if m.is_empty() => Some(w.clone()),
-                Ok(m) => {
-                    eprintln!("front: agent create core write off — missing privileges {m:?}");
-                    None
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: agent create core write off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    None
-                }
-            },
-            None => None,
+    let agent_create_write = match &state.write {
+        Some(w) => match write::missing_in(
+            w,
+            harkroom_server::core::agent_create::AGENT_CREATE_PRIVILEGES,
+            &[],
+        )
+        .await
+        {
+            Ok(m) if m.is_empty() => Some(w.clone()),
+            Ok(m) => {
+                eprintln!("front: agent create core write off — missing privileges {m:?}");
+                None
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: agent create core write off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                None
+            }
         },
-        _ => None,
+        None => None,
     };
-    // S5.4 — 기억 정리 후보(`GET /accounts/agents/{id}/memory/audit`). 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 읽기 풀에 그 SELECT 가 다 있을 때만.
-    let agent_memory_audit_read_on = match &core_mode {
-        harkroom_server::core::CoreMode::Rust => {
-            use harkroom_server::core::agent_memory_audit_read as t;
-            match write::missing_in(&state.pool, t::AGENT_MEMORY_AUDIT_READ_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => true,
-                Ok(m) => {
-                    eprintln!("front: agent memory audit read core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    false
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: agent memory audit read core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    false
-                }
+    // S5.4 — 기억 정리 후보(`GET /accounts/agents/{id}/memory/audit`). 잠금: 읽기 풀에 그 SELECT 가 다 있을 때만.
+    let agent_memory_audit_read_on = {
+        use harkroom_server::core::agent_memory_audit_read as t;
+        match write::missing_in(&state.pool, t::AGENT_MEMORY_AUDIT_READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: agent memory audit read core off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: agent memory audit read core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                false
             }
         }
-        _ => false,
     };
     // S5.4 — 로그인 ID 읽기(`GET /accounts/login-ids`). 쓰기 풀에 감사 INSERT 가 있을 때만 — 아니면 TS 에 남는다.
-    let account_login_ids_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let account_login_ids_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::account_login_ids as a;
             match write::missing_in(w, a::ACCOUNT_LOGIN_IDS_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -2673,9 +2601,9 @@ async fn main() {
         _ => None,
     };
     // S5.4 — 고를 수 있는 모델 목록 쓰기(`PUT /accounts/agents/{id}/pickable-models`, `clearOutside: true` 는 글 코어가 없을 때만 TS 로).
-    // 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 칸 권한이 다 있을 때만.
-    let pickable_models_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만.
+    let pickable_models_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::pickable_models as a;
             match write::missing_in(w, a::PICKABLE_MODELS_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -2696,8 +2624,8 @@ async fn main() {
         _ => None,
     };
     // S5.4 — 보관소 잠그기(`DELETE /auth/step-up`). 쓰기 풀에 세션의 창 칸 UPDATE 가 있을 때만 — 아니면 TS 에 남는다.
-    let step_up_end_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let step_up_end_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::step_up_end as a;
             match write::missing_in(w, a::STEP_UP_END_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -2719,8 +2647,8 @@ async fn main() {
     };
     // S5.4 — 로그인(`POST /auth/login`). 쓰기 풀에 계정 조회·세션 INSERT·감사 INSERT 칸 권한이 있을 때만 — 아니면 TS 에 남는다.
     // 리밋 키(`login:*`·`loginAccountIp:*`·`loginAccount:*`)는 이 경로만 쓰므로 통째로 Rust 리미터로 옮겨 간다.
-    let auth_login_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let auth_login_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::auth_login as a;
             match write::missing_in(w, a::AUTH_LOGIN_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -2742,8 +2670,8 @@ async fn main() {
     };
     // S5.4 — 가입 표면 셋(`POST /bootstrap`·`/claim`·`/auth/register`). 셋이 `signup:{ip}` 리밋 키를 나눠 쓰므로 권한 하나로 묶어
     // 셋을 같이 옮기거나 셋 다 TS 에 남긴다 — 일부만 옮기면 두 리미터가 따로 세어 한도가 두 배가 된다.
-    let auth_signup_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let auth_signup_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::auth_signup as a;
             match write::missing_in(w, a::AUTH_SIGNUP_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -2765,8 +2693,8 @@ async fn main() {
     };
     // S5.4 — 재설정 코드 쓰기(`POST /auth/password-reset`). 권한이 있을 때만 — 아니면 TS 에 남는다.
     // 리밋 키 `passwordReset:*`(주소·로그인 ID 둘 다)는 이 경로만 쓰므로 통째로 Rust 리미터로 옮겨 간다.
-    let password_reset_use_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let password_reset_use_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::password_reset_use as a;
             match write::missing_in(w, a::PASSWORD_RESET_USE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -2787,8 +2715,8 @@ async fn main() {
         _ => None,
     };
     // S5.4 — 보관소 잠금 해제(`POST /auth/step-up`). 쓰기 풀에 계정 해시 SELECT·세션 창 UPDATE·감사 INSERT 칸 권한이 있을 때만 — 아니면 TS 에 남는다.
-    let step_up_open_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let step_up_open_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::step_up_open as a;
             match write::missing_in(w, a::STEP_UP_OPEN_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -2809,31 +2737,28 @@ async fn main() {
         _ => None,
     };
     // S5.4 — 계정 권한 목록 읽기(`GET /accounts/{id}/grants`). 읽기 풀에 SELECT 가 있을 때만 — 아니면 TS 에 남는다.
-    let account_grants_read_on = match &core_mode {
-        harkroom_server::core::CoreMode::Rust => {
-            use harkroom_server::core::account_grants_read as t;
-            match write::missing_in(&state.pool, t::ACCOUNT_GRANTS_READ_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => true,
-                Ok(m) => {
-                    eprintln!("front: account grants read core off — missing privileges {m:?}");
-                    refuse_missing_grants(&m);
-                    false
-                }
-                Err(e) => {
-                    eprintln!(
-                        "front: account grants read core off — privilege check failed ({})",
-                        e.as_database_error().map_or("io", |_| "db")
-                    );
-                    false
-                }
+    let account_grants_read_on = {
+        use harkroom_server::core::account_grants_read as t;
+        match write::missing_in(&state.pool, t::ACCOUNT_GRANTS_READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: account grants read core off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: account grants read core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                false
             }
         }
-        _ => false,
     };
     // S5.4 MS1 — 저장한 글 다섯 줄(`GET /saved`·`/saved/summary`, `PUT`·`PATCH`·`DELETE /saved/{messageId}`). 두 겹 잠금:
-    // `HARKROOM_CORE=rust` 그리고 읽기 풀·쓰기 풀에 그 권한이 다 있을 때만 — 아니면 다섯 줄 모두 TS 에 남는다.
-    let saved_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // 읽기 풀·쓰기 풀에 그 권한이 다 있을 때만 — 아니면 다섯 줄 모두 TS 에 남는다.
+    let saved_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::saved as sv;
             let r = async {
                 let mut m =
@@ -2861,9 +2786,9 @@ async fn main() {
         }
         _ => None,
     };
-    // C3b-2b-2 — MCP `message.askBundle` 있던 묶음에 줄 더하기. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 묶음 푸시까지 그 권한이 다 있을 때만.
-    let bundle_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // C3b-2b-2 — MCP `message.askBundle` 있던 묶음에 줄 더하기. 잠금: 묶음 푸시까지 그 권한이 다 있을 때만.
+    let bundle_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::ask_bundle_add as b;
             match write::missing_in(
                 w,
@@ -2890,8 +2815,8 @@ async fn main() {
         _ => None,
     };
     // C4b — MCP `delegation.close` 의 쓰기(`writes::DELEGATION_CLOSE_PRIVILEGES`). 다 있을 때만 — 아니면 그 도구는 TS 가 답한다.
-    let mcp_deleg_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let mcp_deleg_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::mcp::writes as mw;
             match write::missing_in(w, mw::DELEGATION_CLOSE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -2912,8 +2837,8 @@ async fn main() {
         _ => None,
     };
     // S5.4 — MCP `inbox.poll` 의 `version` 기록(TS `recordRunnerVersion`). 쓰기 풀에 `RUNNER_VERSION_PRIVILEGES` 가 다 있을 때만 — 아니면 TS.
-    let runner_version_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let runner_version_write = match &state.write {
+        Some(w) => {
             match write::missing_in(
                 w,
                 harkroom_server::core::mcp::inbox_poll::RUNNER_VERSION_PRIVILEGES,
@@ -2939,8 +2864,8 @@ async fn main() {
         _ => None,
     };
     // S5.4 — MCP `inbox.poll` 의 `lease` 임대(TS `leaseInboxEntries`). 쓰기 풀에 `INBOX_LEASE_PRIVILEGES` 가 다 있을 때만 — 아니면 TS.
-    let inbox_lease_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let inbox_lease_write = match &state.write {
+        Some(w) => {
             match write::missing_in(
                 w,
                 harkroom_server::core::mcp::inbox_poll::INBOX_LEASE_PRIVILEGES,
@@ -2966,8 +2891,8 @@ async fn main() {
         _ => None,
     };
     // P6-1 — MCP `inbox.poll` 의 옛 러너 접기·종료 요청 수령(TS `fetchUnread`·`readAgentStop`). 쓰기 풀에 `INBOX_POLL_WRITE_PRIVILEGES` 가 다 있을 때만 — 아니면 TS.
-    let inbox_poll_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let inbox_poll_write = match &state.write {
+        Some(w) => {
             match write::missing_in(
                 w,
                 harkroom_server::core::mcp::inbox_poll::INBOX_POLL_WRITE_PRIVILEGES,
@@ -2992,9 +2917,9 @@ async fn main() {
         }
         _ => None,
     };
-    // C4b B1a — MCP 기억 쓰기(memory.get·recalled·lease·archive·unarchive). `HARKROOM_CORE=rust` 그리고 쓰기 풀에 그 권한이 다 있을 때만.
-    let mem_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // C4b B1a — MCP 기억 쓰기(memory.get·recalled·lease·archive·unarchive). 쓰기 풀에 그 권한이 다 있을 때만.
+    let mem_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::mcp::mem_writes as m;
             match write::missing_in(
                 w,
@@ -3107,10 +3032,10 @@ async fn main() {
         }
         None => false,
     };
-    // C3b-1 — 선택 카드 답하기·닫기. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 `ASK_PRIVILEGES` 가 다 있을 때만.
-    // C4b B2-1 — MCP `thread.note`. 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 `THREAD_NOTE_PRIVILEGES` 가 다 있을 때만.
-    let note_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // C3b-1 — 선택 카드 답하기·닫기. 잠금: 쓰기 풀에 `ASK_PRIVILEGES` 가 다 있을 때만.
+    // C4b B2-1 — MCP `thread.note`. 잠금: 쓰기 풀에 `THREAD_NOTE_PRIVILEGES` 가 다 있을 때만.
+    let note_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::mcp::note as n;
             match write::missing_in(w, n::THREAD_NOTE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -3130,10 +3055,10 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 A4b2 — MCP `thread.plan` 쓰기·`thread.plan.item`. 세 겹 잠금: `HARKROOM_CORE=rust`, 계획 읽기가 켜짐(루트·가시성 판정을 같이 쓴다),
+    // S5.4 A4b2 — MCP `thread.plan` 쓰기·`thread.plan.item`. 잠금: 계획 읽기가 켜짐(루트·가시성 판정을 같이 쓴다),
     // 쓰기 풀에 `PLAN_WRITE_PRIVILEGES` 가 다 있을 때만. 없으면 TS 가 답한다.
-    let plan_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) if thread_plan_read_on => {
+    let plan_write = match &state.write {
+        Some(w) if thread_plan_read_on => {
             use harkroom_server::core::mcp::plan_write as p;
             match write::missing_in(
                 w,
@@ -3159,8 +3084,8 @@ async fn main() {
         }
         _ => None,
     };
-    let ask_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let ask_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::ask as a;
             match write::missing_in(w, a::ASK_PRIVILEGES, a::ASK_SEQUENCE_PRIVILEGES).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -3180,7 +3105,7 @@ async fn main() {
         }
         _ => None,
     };
-    // C3b-3c — 권한 카드 거절. 세 겹: 선택 카드 코어(`HARKROOM_CORE=rust` + `ASK_PRIVILEGES`) 그리고 거절 두 겹 검사
+    // C3b-3c — 권한 카드 거절. 세 겹: 선택 카드 코어(`ASK_PRIVILEGES`) 그리고 거절 두 겹 검사
     // (`DENY_PRIVILEGES` 칸 + 잠금 함수 EXECUTE). 꺼지면 `deny_pool` 이 까닭을 한 줄 남기고, 켜지면 아래 한 줄을 남긴다(W2).
     let ask_deny = match &ask_write {
         Some(w) => harkroom_server::core::decide_core::deny_pool(w).await,
@@ -3238,10 +3163,10 @@ async fn main() {
         eprintln!("front: chat approval decide switches off — {chat_decide_ok:?}");
     }
     let chat_decide_ok = chat_decide_ok.all_on();
-    // C3b B1 — `POST /agent/command-grants/match`(명령 grant 하나를 쓰고 감사). `HARKROOM_CORE=rust` 그리고 쓰기 풀에
+    // C3b B1 — `POST /agent/command-grants/match`(명령 grant 하나를 쓰고 감사). 쓰기 풀에
     // `MATCH_PRIVILEGES` 가 다 있을 때만(fail-closed) — 아니면 경로를 붙이지 않아 TS 가 받는다.
-    let match_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let match_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::command_match as cm;
             match write::missing_in(w, cm::MATCH_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -3261,9 +3186,9 @@ async fn main() {
         }
         _ => None,
     };
-    // C1c-1 — 글 올리기(사람 최상위 글 뼈대). 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 `MESSAGE_POST_PRIVILEGES` 가 다 있을 때만.
-    let post_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // C1c-1 — 글 올리기(사람 최상위 글 뼈대). 잠금: 쓰기 풀에 `MESSAGE_POST_PRIVILEGES` 가 다 있을 때만.
+    let post_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::msg_post as p;
             match write::missing_in(
                 w,
@@ -3339,7 +3264,7 @@ async fn main() {
         },
         None => false,
     };
-    // S5.4 CH4b-2 — 멤버 넣기·빼기. 세 겹 잠금: `HARKROOM_CORE=rust`, 글 올리기 코어가 켜짐(시스템 글이 그 경로를 탄다),
+    // S5.4 CH4b-2 — 멤버 넣기·빼기. 잠금: 글 올리기 코어가 켜짐(시스템 글이 그 경로를 탄다),
     // 쓰기 풀에 멤버 권한이 다 있을 때만.
     let members_write = match &post_write {
         Some(w) => {
@@ -3406,7 +3331,6 @@ async fn main() {
                 Ok(m) if m.is_empty() => Some(harkroom_server::core::msg_post::PostState {
                     read: state.pool.clone(),
                     write: w.clone(),
-                    up: state.up.clone(),
                     implicit_ok,
                 }),
                 Ok(m) => {
@@ -3441,7 +3365,6 @@ async fn main() {
                 Ok(m) if m.is_empty() => Some(harkroom_server::core::msg_post::PostState {
                     read: state.pool.clone(),
                     write: w.clone(),
-                    up: state.up.clone(),
                     implicit_ok,
                 }),
                 Ok(m) => {
@@ -3467,7 +3390,6 @@ async fn main() {
                 Ok(m) if m.is_empty() => Some(harkroom_server::core::msg_post::PostState {
                     read: state.pool.clone(),
                     write: w.clone(),
-                    up: state.up.clone(),
                     implicit_ok,
                 }),
                 Ok(m) => {
@@ -3743,8 +3665,8 @@ async fn main() {
             None => false,
         };
     // C3a-3c — 글 고치기. 위 블록들과 같이 쓰기 역할에 그 권한이 **하나라도 없으면** 붙이지 않는다(그 경로는 TS 가 받는다).
-    let edit_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let edit_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::msg_edit as e;
             match write::missing_in(
                 w,
@@ -3770,8 +3692,8 @@ async fn main() {
         }
         _ => None,
     };
-    let delete_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let delete_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::msg_delete as d;
             match write::missing_in(
                 w,
@@ -3798,8 +3720,8 @@ async fn main() {
         _ => None,
     };
     // C6a-1 — 인박스 읽음 표시(`POST /inbox/read`). 쓰기 풀에 그 칸 권한이 있을 때만 — 아니면 TS 에 남는다.
-    let inbox_read_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let inbox_read_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::inbox_read as ir;
             match write::missing_in(w, ir::INBOX_READ_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -3819,9 +3741,9 @@ async fn main() {
         }
         _ => None,
     };
-    // C6b-2 — 턴 임대 세 줄(`/agent/turn-leases*`). 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 `TURN_LEASE_PRIVILEGES` 가 다 있을 때만.
-    let lease_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    // C6b-2 — 턴 임대 세 줄(`/agent/turn-leases*`). 잠금: 쓰기 풀에 `TURN_LEASE_PRIVILEGES` 가 다 있을 때만.
+    let lease_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::turn_lease as l;
             match write::missing_in(w, l::TURN_LEASE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -3842,8 +3764,8 @@ async fn main() {
         _ => None,
     };
     // C6a-2 — 스레드 처리 상태(`PUT /inbox/threads/{rootId}`). 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 TS 에 남는다.
-    let inbox_thread_write = match (&core_mode, &state.write) {
-        (harkroom_server::core::CoreMode::Rust, Some(w)) => {
+    let inbox_thread_write = match &state.write {
+        Some(w) => {
             use harkroom_server::core::inbox_thread as it;
             match write::missing_in(
                 w,
@@ -3983,7 +3905,7 @@ async fn main() {
         },
         None => None,
     };
-    let core_router = (core_mode == harkroom_server::core::CoreMode::Rust).then(|| {
+    let core_router = {
         let hub = harkroom_server::core::events::Hub::new();
         harkroom_server::core::events::spawn_outbox_listener(
             state.pool.clone(),
@@ -4024,7 +3946,6 @@ async fn main() {
         let search = harkroom_server::core::search_rest::routes(
             harkroom_server::core::search_rest::SearchState {
                 pool: state.pool.clone(),
-                up: state.up.clone(),
             },
             auth.clone(),
             state.cors.clone(),
@@ -4036,7 +3957,6 @@ async fn main() {
         let inbox_rest = harkroom_server::core::inbox_rest::routes(
             harkroom_server::core::inbox_rest::InboxRestState {
                 pool: state.pool.clone(),
-                up: state.up.clone(),
             },
             auth.clone(),
             state.cors.clone(),
@@ -4048,7 +3968,6 @@ async fn main() {
         let inbox_board = harkroom_server::core::inbox_board::routes(
             harkroom_server::core::inbox_board::InboxBoardState {
                 pool: state.pool.clone(),
-                up: state.up.clone(),
             },
             auth.clone(),
             state.cors.clone(),
@@ -4194,7 +4113,6 @@ async fn main() {
                     read: state.pool.clone(),
                     // 글 쓰기 풀(그 권한에 link_preview 칸이 들어 있다) — 없으면 만료된 행은 TS 로 넘긴다.
                     write: post_write.clone(),
-                    up: state.up.clone(),
                 },
                 auth.clone(),
                 state.cors.clone(),
@@ -4205,10 +4123,7 @@ async fn main() {
         }
         if collab_read_on {
             let c = harkroom_server::core::collab_read::routes(
-                harkroom_server::core::collab_read::CollabState::new(
-                    state.pool.clone(),
-                    state.up.clone(),
-                ),
+                harkroom_server::core::collab_read::CollabState::new(state.pool.clone()),
                 auth.clone(),
                 state.cors.clone(),
             );
@@ -4398,7 +4313,7 @@ async fn main() {
         if automation_hooks_on {
             use harkroom_server::core::automation_hooks as k;
             let hk = k::routes(
-                k::HooksState::new(state.pool.clone(), state.up.clone(), automation_hooks_write),
+                k::HooksState::new(state.pool.clone(), automation_hooks_write),
                 state.cors.clone(),
             );
             core_routes.router = core_routes.router.merge(hk.router);
@@ -4419,10 +4334,7 @@ async fn main() {
         // S5.4 MD2 — 위임장 줄 빼기. 권한이 다 있을 때만 — 아니면 TS 에 남는다.
         if let Some(write) = mandate_line_revoke {
             let ml = harkroom_server::core::mandate_line_revoke::routes(
-                harkroom_server::core::mandate_line_revoke::MandateLineRevokeState {
-                    write,
-                    up: state.up.clone(),
-                },
+                harkroom_server::core::mandate_line_revoke::MandateLineRevokeState { write },
                 auth.clone(),
                 state.cors.clone(),
             );
@@ -4506,7 +4418,6 @@ async fn main() {
                 harkroom_server::core::connectors_upsert::ConnectorsUpsertState {
                     write,
                     trust: state.trust.clone(),
-                    up: state.up.clone(),
                 },
                 auth.clone(),
                 state.cors.clone(),
@@ -4631,7 +4542,6 @@ async fn main() {
                 (Some(w), true) => st.with_post(harkroom_server::core::msg_post::PostState {
                     read: state.pool.clone(),
                     write: w.clone(),
-                    up: state.up.clone(),
                     implicit_ok,
                 }),
                 _ => st,
@@ -4718,7 +4628,7 @@ async fn main() {
                 harkroom_server::core::dm_open::DmOpenState {
                     read: state.pool.clone(),
                     write,
-                    get_dms: !ts_get_dms,
+                    get_dms: true,
                 },
                 auth.clone(),
                 state.cors.clone(),
@@ -4734,7 +4644,6 @@ async fn main() {
                     post: harkroom_server::core::msg_post::PostState {
                         read: state.pool.clone(),
                         write,
-                        up: state.up.clone(),
                         implicit_ok,
                     },
                     trust: (*state.trust).clone(),
@@ -4753,7 +4662,6 @@ async fn main() {
                     post: harkroom_server::core::msg_post::PostState {
                         read: state.pool.clone(),
                         write,
-                        up: state.up.clone(),
                         implicit_ok,
                     },
                     trust: (*state.trust).clone(),
@@ -4772,7 +4680,6 @@ async fn main() {
                     post: harkroom_server::core::msg_post::PostState {
                         read: state.pool.clone(),
                         write,
-                        up: state.up.clone(),
                         implicit_ok,
                     },
                     trust: (*state.trust).clone(),
@@ -4791,7 +4698,6 @@ async fn main() {
                     post: harkroom_server::core::msg_post::PostState {
                         read: state.pool.clone(),
                         write,
-                        up: state.up.clone(),
                         implicit_ok,
                     },
                     trust: (*state.trust).clone(),
@@ -4810,7 +4716,6 @@ async fn main() {
                     post: harkroom_server::core::msg_post::PostState {
                         read: state.pool.clone(),
                         write,
-                        up: state.up.clone(),
                         implicit_ok,
                     },
                 },
@@ -4827,7 +4732,6 @@ async fn main() {
                 harkroom_server::core::msg_post::PostState {
                     read: state.pool.clone(),
                     write,
-                    up: state.up.clone(),
                     implicit_ok,
                 },
                 auth.clone(),
@@ -4838,9 +4742,8 @@ async fn main() {
             core_routes.sockets.extend(ps.sockets);
         }
         // S5.4 — `POST /agent/merge-checks`·`/agent/merge-results`(부분). 오퍼레이터·모양 판정과 (권한이 있으면) 이른 거절만 Rust, 나머지는 TS 로 넘긴다.
-        if matches!(core_mode, harkroom_server::core::CoreMode::Rust) {
+        {
             let mk = harkroom_server::core::merge_checks::routes(
-                state.up.clone(),
                 merge_checks_deny.clone(),
                 merge_checks_allow.clone(),
                 merge_checks_card.clone(),
@@ -4858,9 +4761,8 @@ async fn main() {
             core_routes.sockets.extend(mk.sockets);
         }
         // S5.4 — `POST /agent/api-checks`(부분). 오퍼레이터·모양 판정과 (권한이 있으면) 임대 거절만 Rust, 나머지는 TS 로 넘긴다.
-        if matches!(core_mode, harkroom_server::core::CoreMode::Rust) {
+        {
             let ac = harkroom_server::core::api_checks::routes(
-                state.up.clone(),
                 api_checks_deny.clone(),
                 api_checks_allow,
                 api_results_write
@@ -4868,7 +4770,6 @@ async fn main() {
                     .map(|write| harkroom_server::core::msg_post::PostState {
                         read: state.pool.clone(),
                         write,
-                        up: state.up.clone(),
                         implicit_ok,
                     }),
                 api_checks_bump,
@@ -4887,7 +4788,6 @@ async fn main() {
                 .map(|write| harkroom_server::core::msg_post::PostState {
                     read: state.pool.clone(),
                     write,
-                    up: state.up.clone(),
                     implicit_ok,
                 });
         if let Some(write) = thread_plan_auto_off {
@@ -4896,7 +4796,6 @@ async fn main() {
                     post: harkroom_server::core::msg_post::PostState {
                         read: state.pool.clone(),
                         write,
-                        up: state.up.clone(),
                         implicit_ok,
                     },
                 },
@@ -4912,7 +4811,6 @@ async fn main() {
             let pm = harkroom_server::core::thread_plan_manager::routes(
                 harkroom_server::core::thread_plan_manager::ManagerState {
                     write,
-                    up: state.up.clone(),
                     post: plan_manager_post.clone(),
                 },
                 auth.clone(),
@@ -4974,7 +4872,6 @@ async fn main() {
                     write,
                     storage,
                     max_bytes,
-                    up: state.up.clone(),
                     limiter: auth_limiter.clone(),
                     trust: state.trust.clone(),
                     leak: agent_upload_leak.clone(),
@@ -4992,7 +4889,6 @@ async fn main() {
                     read: state.pool.clone(),
                     write,
                     storage,
-                    up: state.up.clone(),
                     trust: state.trust.clone(),
                 },
                 auth.clone(),
@@ -5007,7 +4903,6 @@ async fn main() {
                 harkroom_server::core::avatar_read::AvatarReadState {
                     read: state.pool.clone(),
                     storage,
-                    up: state.up.clone(),
                 },
                 auth.clone(),
                 state.cors.clone(),
@@ -5021,7 +4916,6 @@ async fn main() {
                 harkroom_server::core::avatar_read::AvatarReadState {
                     read: state.pool.clone(),
                     storage,
-                    up: state.up.clone(),
                 },
                 auth.clone(),
                 state.cors.clone(),
@@ -5116,7 +5010,7 @@ async fn main() {
             core_routes.sockets.extend(li.sockets);
         }
         // S5.4 — 초대 안내 페이지(`GET /join`). DB 를 쓰지 않아 코어 모드면 언제나 붙는다.
-        if matches!(core_mode, harkroom_server::core::CoreMode::Rust) {
+        {
             let jp = harkroom_server::core::join_page::routes(state.cors.clone());
             core_routes.router = core_routes.router.merge(jp.router);
             core_routes.http.extend(jp.http);
@@ -5180,12 +5074,11 @@ async fn main() {
             core_routes.sockets.extend(gr.sockets);
         }
         // S5.4 — 에이전트 만들기 앞단(`POST /accounts/agents`): 능력 판정만 Rust, 나머지는 안에서 TS 로.
-        if matches!(core_mode, harkroom_server::core::CoreMode::Rust) {
+        {
             use harkroom_server::core::agent_create as acm;
             let ac = acm::routes(
                 acm::AgentCreateState {
                     pool: state.pool.clone(),
-                    up: state.up.clone(),
                     write: agent_create_write.clone(),
                     patch_write: agent_patch_write.clone(),
                     patch_rename: agent_patch_rename,
@@ -5205,7 +5098,6 @@ async fn main() {
                 harkroom_server::core::account_grant_give::AccountGrantGiveState {
                     write,
                     trust: state.trust.clone(),
-                    up: state.up.clone(),
                 },
                 auth.clone(),
                 state.cors.clone(),
@@ -5268,12 +5160,10 @@ async fn main() {
                         harkroom_server::core::msg_post::PostState {
                             read: state.pool.clone(),
                             write: w,
-                            up: state.up.clone(),
                             implicit_ok,
                         }
                     }),
                     trust: state.trust.clone(),
-                    up: state.up.clone(),
                 },
                 auth.clone(),
                 state.cors.clone(),
@@ -5387,7 +5277,6 @@ async fn main() {
             let au = harkroom_server::core::agent_memory_audit_read::routes(
                 harkroom_server::core::agent_memory_audit_read::AuditReadState {
                     read: state.pool.clone(),
-                    up: state.up.clone(),
                 },
                 auth.clone(),
                 state.cors.clone(),
@@ -5464,7 +5353,6 @@ async fn main() {
             .map(|write| harkroom_server::core::ask::AskState {
                 read: state.pool.clone(),
                 write,
-                up: state.up.clone(),
                 deny: ask_deny.clone(),
                 approve: ask_approve.clone(),
                 owner_notice: ask_owner_notice.clone(),
@@ -5485,7 +5373,6 @@ async fn main() {
             std::sync::Arc::new(harkroom_server::core::msg_post::PostState {
                 read: state.pool.clone(),
                 write: w,
-                up: state.up.clone(),
                 implicit_ok,
             })
         });
@@ -5495,7 +5382,6 @@ async fn main() {
                     post: harkroom_server::core::msg_post::PostState {
                         read: state.pool.clone(),
                         write,
-                        up: state.up.clone(),
                         implicit_ok,
                     },
                     // P3 — 작성창 칩(`agentModels`)은 스레드 모델 지정 코어가 붙었을 때만 Rust 가 맡는다.
@@ -5559,7 +5445,6 @@ async fn main() {
             std::sync::OnceLock<std::sync::Arc<harkroom_server::core::relay_live::PresenceMark>>,
         > = Default::default();
         let mcp = harkroom_server::core::mcp::route::routes(
-            state.up.clone(),
             state.pool.clone(),
             // C4b — 도구 묶음마다 그 권한이 다 있는 쓰기 풀일 때만 Rust 가 답한다(리액션 · inbox.read ·
             // 선택 카드 → `message.askBundleResolve` · 묶음 푸시 권한까지 있으면 `message.askBundle`(있던 묶음) · delegation.close · 권한 좁히기 · thread.note · 기억).
@@ -5711,16 +5596,14 @@ async fn main() {
             core_routes.http, core_routes.sockets
         );
         // 코어 줄과 같은 경로의 다른 메서드(예: 코어 `GET /channels/{id}/messages` 옆 TS `POST`)는 TS 로 — 405 가 나지 않게.
-        harkroom_server::route_table::ts_fallback(core_routes.router, state.up.clone())
-    });
+        harkroom_server::route_table::ts_fallback(core_routes.router)
+    };
     eprintln!(
         "front: core {}",
-        if core_router.is_some() && operator_on {
+        if operator_on {
             "rust (/ws, /ws-ticket, /operator, /operators*, /agent-sessions*, /agent-attach)"
-        } else if core_router.is_some() {
-            "rust (/ws, /ws-ticket; operator stays ts)"
         } else {
-            "ts"
+            "rust (/ws, /ws-ticket; operator off)"
         }
     );
     let moved: Vec<routes::Moved> = routes::MOVED
@@ -5729,11 +5612,8 @@ async fn main() {
         .filter(|m| !(dm_core_on && m.key == "GET /dms"))
         .collect();
     let cors_all = state.cors.clone();
-    let app = routes::router(state, &moved, &ts);
-    let app = match core_router {
-        Some(c) => c.merge(app),
-        None => app,
-    };
+    let app = routes::router(state, &moved);
+    let app = core_router.merge(app);
     // 모든 경로의 CORS 프리플라이트를 앞단이 답한다(옮긴 줄 옆의 TS 메서드·TS 에만 있는 경로 포함) — TS 를 끄면 남을 OPTIONS 길을 닫는다.
     let app = app.layer(axum::middleware::from_fn_with_state(
         cors_all,
@@ -5989,7 +5869,6 @@ async fn enable_objective_loop(pool: &sqlx::PgPool) {
                 post = Some(harkroom_server::core::msg_post::PostState {
                     read: pool.clone(),
                     write: pool.clone(),
-                    up: harkroom_server::proxy::Upstream::new(""),
                     implicit_ok: false,
                 });
             }
@@ -6072,7 +5951,6 @@ async fn enable_delegation_recall(pool: &sqlx::PgPool) {
                 post = Some(harkroom_server::core::msg_post::PostState {
                     read: pool.clone(),
                     write: pool.clone(),
-                    up: harkroom_server::proxy::Upstream::new(""),
                     implicit_ok: false,
                 });
             }
@@ -6518,7 +6396,6 @@ async fn plan_stall_config(
                 wake = Some(harkroom_server::core::msg_post::PostState {
                     read: pool.clone(),
                     write: pool.clone(),
-                    up: harkroom_server::proxy::Upstream::new(""),
                     implicit_ok: false,
                 });
             }
@@ -6599,7 +6476,7 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     };
     match write::missing_in(&pool, wake::WAKE_PRIVILEGES, wake::WAKE_SEQUENCE_PRIVILEGES).await {
         Ok(m) if m.is_empty() => {
-            eprintln!("front: loop wake on (runs unless server_loop pins it to ts)");
+            eprintln!("front: loop wake on");
             wake::spawn(gate.clone(), pool.clone());
         }
         Ok(m) => eprintln!("front: loop wake off — missing privileges {m:?}"),
@@ -6608,7 +6485,7 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     // E1 — 깨움 거울(그림자). inbox 를 `wake` 표로 베낄 뿐이라 꺼져 있어도 다른 것은 그대로 돈다.
     match write::missing_in(&pool, wake_mirror::WAKE_MIRROR_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => {
-            eprintln!("front: loop wake.mirror on (runs unless server_loop pins it to ts)");
+            eprintln!("front: loop wake.mirror on");
             wake_mirror::spawn(gate.clone(), pool.clone());
         }
         Ok(m) => eprintln!("front: loop wake.mirror off — missing privileges {m:?}"),
@@ -6652,9 +6529,7 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
             Ok(true) => {
                 match write::missing_in(&pool, memory_embed::MEMORY_EMBED_PRIVILEGES, &[]).await {
                     Ok(m) if m.is_empty() => {
-                        eprintln!(
-                            "front: loop memory.embed on (runs unless server_loop pins it to ts)"
-                        );
+                        eprintln!("front: loop memory.embed on");
                         memory_embed::spawn(gate.clone(), pool.clone(), embedder);
                     }
                     Ok(m) => eprintln!("front: loop memory.embed off — missing privileges {m:?}"),
@@ -6671,9 +6546,7 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
             let del = retention::delete_enabled(
                 std::env::var("HARKROOM_RETENTION_DELETE").ok().as_deref(),
             );
-            eprintln!(
-                "front: loop retention on (delete={del}; runs unless server_loop pins it to ts)"
-            );
+            eprintln!("front: loop retention on (delete={del})");
             retention::spawn(gate.clone(), pool.clone(), del);
         }
         Ok(m) => eprintln!("front: loop retention off — missing privileges {m:?}"),
@@ -6688,7 +6561,7 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     .await
     {
         Ok(m) if m.is_empty() => {
-            eprintln!("front: loop mandate.idle on (runs unless server_loop pins it to ts)");
+            eprintln!("front: loop mandate.idle on");
             mandate_idle::spawn(gate.clone(), pool.clone());
         }
         Ok(m) => eprintln!("front: loop mandate.idle off — missing privileges {m:?}"),
@@ -6703,7 +6576,7 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     .await
     {
         Ok(m) if m.is_empty() => {
-            eprintln!("front: loop permission.expire on (runs unless server_loop pins it to ts)");
+            eprintln!("front: loop permission.expire on");
             permission_expire::spawn(gate.clone(), pool.clone());
         }
         Ok(m) => eprintln!("front: loop permission.expire off — missing privileges {m:?}"),
@@ -6720,9 +6593,7 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
         .await
         {
             Ok(m) if m.is_empty() => {
-                eprintln!(
-                    "front: loop delegation.deadline on (v2={v2}; runs unless server_loop pins it to ts)"
-                );
+                eprintln!("front: loop delegation.deadline on (v2={v2})");
                 delegation_deadline::spawn(gate.clone(), pool.clone(), v2);
             }
             Ok(m) => eprintln!("front: loop delegation.deadline off — missing privileges {m:?}"),
@@ -6734,7 +6605,7 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     // C5c-4 — event_outbox 정리(보존 5분이 지난 줄, 1분마다). 문지기 이름 `outbox.prune`.
     match write::missing_in(&pool, outbox_prune::OUTBOX_PRUNE_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => {
-            eprintln!("front: loop outbox.prune on (runs unless server_loop pins it to ts)");
+            eprintln!("front: loop outbox.prune on");
             outbox_prune::spawn(gate.clone(), pool.clone());
         }
         Ok(m) => eprintln!("front: loop outbox.prune off — missing privileges {m:?}"),
@@ -6751,7 +6622,7 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
         .await
         {
             Ok(m) if m.is_empty() => {
-                eprintln!("front: loop projection on (runs unless server_loop pins it to ts)");
+                eprintln!("front: loop projection on");
                 pj::spawn(gate.clone(), pool.clone());
             }
             Ok(m) => eprintln!("front: loop projection off — missing privileges {m:?}"),
@@ -6768,7 +6639,7 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     match write::missing_in(&pool, &post_privs, seqs).await {
         Ok(m) if m.is_empty() => {
             let implicit_ok = matches!(write::missing_in(&pool, harkroom_server::core::implicit_delegation::IMPLICIT_DELEGATION_PRIVILEGES, &[]).await, Ok(m) if m.is_empty());
-            eprintln!("front: loop scheduled on (runs unless server_loop pins it to ts)");
+            eprintln!("front: loop scheduled on");
             scheduled::spawn(gate.clone(), pool.clone(), implicit_ok);
         }
         Ok(m) => eprintln!("front: loop scheduled off — missing privileges {m:?}"),
@@ -6783,7 +6654,7 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     match write::missing_in(&pool, &auto_privs, seqs).await {
         Ok(m) if m.is_empty() => {
             let implicit_ok = matches!(write::missing_in(&pool, harkroom_server::core::implicit_delegation::IMPLICIT_DELEGATION_PRIVILEGES, &[]).await, Ok(m) if m.is_empty());
-            eprintln!("front: loop automation on (runs unless server_loop pins it to ts)");
+            eprintln!("front: loop automation on");
             harkroom_server::loops::automation::spawn(gate.clone(), pool.clone(), implicit_ok);
         }
         Ok(m) => eprintln!("front: loop automation off — missing privileges {m:?}"),
@@ -6794,7 +6665,7 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
         bg::background_enabled(std::env::var("HARKROOM_BACKGROUND_ENABLED").ok().as_deref());
     match write::missing_in(&pool, bg::BG_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => {
-            eprintln!("front: loop bg on (runs unless server_loop pins it to ts)");
+            eprintln!("front: loop bg on");
             bg::spawn(gate.clone(), pool.clone());
         }
         Ok(m) => eprintln!("front: loop bg off — missing privileges {m:?}"),
@@ -6803,7 +6674,7 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     // C5e-2 — 푸시 발송. 문지기 이름 `push`.
     match push_sweeper(&pool).await {
         Ok(Some(s)) => {
-            eprintln!("front: loop push on (runs unless server_loop pins it to ts)");
+            eprintln!("front: loop push on");
             // `/healthz` 의 `push` 칸(TS `pushSweeper.health` 와 같은 낱말).
             let _ = harkroom_server::health::PUSH_HEALTH.set(s.health.clone());
             harkroom_server::loops::push::spawn(gate.clone(), s);
@@ -6824,13 +6695,12 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     .await
     {
         Ok(m) if m.is_empty() => {
-            eprintln!("front: loop stale on (runs unless server_loop pins it to ts)");
+            eprintln!("front: loop stale on");
             harkroom_server::loops::stale::spawn(
                 gate.clone(),
                 harkroom_server::core::msg_post::PostState {
                     read: pool.clone(),
                     write: pool.clone(),
-                    up: harkroom_server::proxy::Upstream::new(""),
                     implicit_ok: false,
                 },
             );
@@ -6885,17 +6755,16 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
         let plan_events = plan_on.then(|| hub.subscribe());
         harkroom_server::core::events::spawn_outbox_listener(pool.clone(), url.clone(), hub);
         if let Some(events) = status_events {
-            eprintln!("front: loop thread.status on (runs unless server_loop pins it to ts)");
+            eprintln!("front: loop thread.status on");
             harkroom_server::loops::thread_status::spawn(gate.clone(), pool.clone(), events);
         }
         if let Some(events) = plan_events {
-            eprintln!("front: loop thread.plan on (runs unless server_loop pins it to ts)");
+            eprintln!("front: loop thread.plan on");
             harkroom_server::loops::thread_plan::spawn(
                 gate.clone(),
                 harkroom_server::core::msg_post::PostState {
                     read: pool.clone(),
                     write: pool.clone(),
-                    up: harkroom_server::proxy::Upstream::new(""),
                     implicit_ok: false,
                 },
                 events,
@@ -6925,9 +6794,7 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
                     .ok()
                     .as_deref(),
             );
-            eprintln!(
-                "front: loop bg.produce on (enabled={bg_on}; runs unless server_loop pins it to ts)"
-            );
+            eprintln!("front: loop bg.produce on (enabled={bg_on})");
             bg_produce::spawn(gate, pool, bg_on, max);
         }
         Ok(m) => eprintln!("front: loop bg.produce off — missing privileges {m:?}"),

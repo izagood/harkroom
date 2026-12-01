@@ -292,18 +292,13 @@ async fn press_route_end_to_end() {
     .unwrap();
 
     let state = harkroom_server::routes::AppState {
-        up: harkroom_server::proxy::Upstream::new("http://127.0.0.1:0"),
         pool: admin.clone(),
         write: Some(write),
         trust: Default::default(),
         cors: std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
         metrics_token: harkroom_server::auth::MetricsToken::from_env_value(None),
     };
-    let app = harkroom_server::routes::router(
-        state,
-        &[],
-        &harkroom_server::routes::TsOverrides::default(),
-    );
+    let app = harkroom_server::routes::router(state, &[]);
     let base = format!("http://{}", common::serve(app).await);
     let me = session(&admin, &owner, &format!("{t}-own-sess")).await;
 
@@ -657,14 +652,12 @@ async fn ui_action_lease_cannot_write_or_merge() {
         "시험 승인 행이 이 임대의 PR·head·스레드와 맞아야 한다"
     );
 
-    let up = harkroom_server::proxy::Upstream::new("http://127.0.0.1:0");
     let auth = harkroom_server::auth::AuthPools {
         read: admin.clone(),
         write: Some(admin.clone()),
     };
     let cors = std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None));
     let api = harkroom_server::core::api_checks::routes(
-        up.clone(),
         Some(admin.clone()),
         true,
         None,
@@ -677,11 +670,9 @@ async fn ui_action_lease_cannot_write_or_merge() {
     let approve = harkroom_server::core::msg_post::PostState {
         read: admin.clone(),
         write: admin.clone(),
-        up: up.clone(),
         implicit_ok: true,
     };
     let merge = harkroom_server::core::merge_checks::routes(
-        up,
         Some(admin.clone()),
         Some(admin.clone()),
         None,
@@ -844,7 +835,6 @@ async fn card_projection_is_read_only_and_not_pressable() {
     .unwrap();
 
     let state = harkroom_server::routes::AppState {
-        up: harkroom_server::proxy::Upstream::new("http://127.0.0.1:0"),
         pool: admin.clone(),
         write: Some(write.clone()),
         trust: Default::default(),
@@ -856,15 +846,12 @@ async fn card_projection_is_read_only_and_not_pressable() {
         read: admin.clone(),
         write: Some(write),
     };
-    let app = harkroom_server::routes::router(
-        state,
-        &[],
-        &harkroom_server::routes::TsOverrides::default(),
-    )
-    .merge(
-        harkroom_server::core::msg_read::routes(admin.clone(), auth.clone(), cors.clone()).router,
-    )
-    .merge(harkroom_server::core::msg_list::routes(admin.clone(), auth, cors).router);
+    let app = harkroom_server::routes::router(state, &[])
+        .merge(
+            harkroom_server::core::msg_read::routes(admin.clone(), auth.clone(), cors.clone())
+                .router,
+        )
+        .merge(harkroom_server::core::msg_list::routes(admin.clone(), auth, cors).router);
     let base = format!("http://{}", common::serve(app).await);
     let me = session(&admin, &owner, &format!("{t}-own-sess")).await;
     let h = [("authorization", me.as_str())];

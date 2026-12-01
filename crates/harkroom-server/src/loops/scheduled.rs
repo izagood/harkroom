@@ -9,7 +9,7 @@
 //! - DB 순간 오류는 `failed_reason` 을 찍지 않는다(되돌리고 다음 sweep 이 다시 한다 — TS 와 같다).
 //! - Rust 글 경로가 아직 TS 로 넘기는 글(링크 미리보기·글 승인 체에 걸리는 본문, TS 몫 스레드·부름)은 **보내지 않고 대기로 둔다**
 //!   (이번 sweep 에서만 건너뛴다). TS 백엔드를 지운 뒤(11-21)로는 그런 예약을 대신 보낼 쪽이 없다 — 대기로 남는다.
-use super::{GateResult, Side, run_gated};
+use super::{GateResult, run_gated};
 use crate::core::audience::audience_for;
 use crate::core::msg_post::{Origin, Outcome, PostBody, PostState, gate_sql, post_in_tx, ts_body};
 use serde_json::Value;
@@ -218,7 +218,6 @@ pub fn spawn(gate: PgPool, pool: PgPool, implicit_ok: bool) -> tokio::task::Join
         read: pool.clone(),
         write: pool.clone(),
         // 루프는 TS 로 넘길 요청이 없다 — `Outcome::ToTs` 는 대기로 둔다.
-        up: crate::proxy::Upstream::new("http://127.0.0.1:0"),
         implicit_ok,
     };
     tokio::spawn(async move {
@@ -226,7 +225,7 @@ pub fn spawn(gate: PgPool, pool: PgPool, implicit_ok: bool) -> tokio::task::Join
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             every.tick().await;
-            match run_gated(&gate, "scheduled", Side::Rust, || async {
+            match run_gated(&gate, "scheduled", || async {
                 sweep(&pool, &st).await.map(|_| ())
             })
             .await

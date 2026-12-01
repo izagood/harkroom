@@ -16,7 +16,6 @@ use crate::core::inbox_list::{
 use crate::core::inbox_threads::{thread_heads, thread_states};
 use crate::core::mcp::respond::minify;
 use crate::directory::{internal, json_err, json_ok};
-use crate::proxy::Upstream;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -27,8 +26,6 @@ use std::sync::Arc;
 pub struct InboxRestState {
     /// 읽기 풀 — SELECT 만 한다.
     pub pool: PgPool,
-    /// Rust 가 맡지 않는 요청을 넘길 TS.
-    pub up: Upstream,
 }
 
 /// 검사를 통과한 질의.
@@ -154,7 +151,7 @@ async fn inbox(
         return json_err(StatusCode::BAD_REQUEST, "invalid_request", "query: invalid");
     };
     let Some(v2) = v2 else {
-        return crate::proxy::forward(State(st.up.clone()), ConnectInfo(peer), req).await;
+        return crate::proxy::forward(ConnectInfo(peer), req).await;
     };
     // TS `capped = since === undefined && unread !== true`.
     if q.since.is_none() && !q.unread {

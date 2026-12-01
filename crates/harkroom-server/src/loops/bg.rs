@@ -6,7 +6,7 @@
 //! - 생산자(distill·cleanup·organize)는 아직 TS 다 — 문지기 이름을 `bg.produce` 로 따로 두어 이 루프(`bg`)의 주인과 상관없이 TS 가 돈다.
 //! - 이중 실행: 평소에는 문지기(이름 `bg`)가 한쪽만 돌린다. 이 sweep 은 `skip locked` 가 아니라 조건부 `update … where status = …` 다 —
 //!   두 쪽이 같은 줄을 동시에 고치면 늦은 쪽은 줄 잠금을 기다린 뒤 조건을 다시 보고(이미 `failed`·`skipped`) 건너뛴다. 한 줄은 한 번만 닫힌다.
-use super::{GateResult, Side, run_gated};
+use super::{GateResult, run_gated};
 use sqlx::PgPool;
 use std::time::Duration;
 
@@ -55,11 +55,7 @@ pub fn spawn(gate: PgPool, pool: PgPool) -> tokio::task::JoinHandle<()> {
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             every.tick().await;
-            match run_gated(&gate, "bg", Side::Rust, || async {
-                close(&pool).await.map(|_| ())
-            })
-            .await
-            {
+            match run_gated(&gate, "bg", || async { close(&pool).await.map(|_| ()) }).await {
                 GateResult::Gate(e) => eprintln!("loop bg: gate failed: {e}"),
                 GateResult::Sweep(e) => eprintln!("loop bg: sweep failed: {e}"),
                 _ => {}

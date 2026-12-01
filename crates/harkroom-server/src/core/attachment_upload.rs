@@ -50,7 +50,6 @@ pub struct UploadState {
     pub write: PgPool,
     pub storage: LocalStorage,
     pub max_bytes: u64,
-    pub up: crate::proxy::Upstream,
     /// 주소 단위 상한 `upload:{ip}`([`crate::rate_limit::UPLOAD`]) — 다른 주소 단위 줄과 같은 리미터를 나눠 쓴다.
     pub limiter: Arc<crate::rate_limit::RateLimiter>,
     pub trust: Arc<crate::trust_proxy::TrustProxy>,
@@ -167,7 +166,7 @@ pub async fn upload(
     };
     let req = Request::from_parts(parts, body);
     if (me.kind == "agent" && st.leak.is_none()) || !is_multipart_with_boundary(&req) {
-        return crate::proxy::forward(State(st.up.clone()), ConnectInfo(peer), req).await;
+        return crate::proxy::forward(ConnectInfo(peer), req).await;
     }
     let mut mp = match Multipart::from_request(req, &()).await {
         Ok(m) => m,
@@ -428,7 +427,6 @@ mod tests {
                 .unwrap(),
             storage: LocalStorage::new(dir).unwrap(),
             max_bytes: DEFAULT_MAX_BYTES,
-            up: crate::proxy::Upstream::new("http://127.0.0.1:1"),
             limiter: Arc::new(crate::rate_limit::RateLimiter::default()),
             trust: Arc::new(crate::trust_proxy::TrustProxy::None),
             leak: None,

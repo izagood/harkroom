@@ -29,7 +29,7 @@
 //! - 권한은 따로 본다([`PLAN_STALL_PRIVILEGES`]·[`PLAN_STALL_CLOCK_PRIVILEGES`]) — 없으면 멈춤 판정만 빠진다. 깨움은 글 올리기
 //!   권한이 더 있어야 한다(없으면 표시만).
 //! - 시간: [`STALL_HOURS_ENV`](기본 [`DEFAULT_STALL_HOURS`] 시간, 위임 유휴 기한과 같다).
-use super::{GateResult, Side, run_gated};
+use super::{GateResult, run_gated};
 use crate::core::invoke_gate;
 use crate::core::mcp::plan_write::MANAGER_BY;
 use crate::core::measure::{self, Event};
@@ -830,7 +830,7 @@ pub fn spawn(
                 continue;
             }
             let (p, s, st, ds) = (&pool, &mut seen, stall.as_mut(), dispose.as_mut());
-            match run_gated(&gate, "plan.progress", Side::Rust, || async move {
+            match run_gated(&gate, "plan.progress", || async move {
                 for e in sweep(p, s, st).await? {
                     if let Some(record) = record
                         && (progress || is_stall_event(&e))

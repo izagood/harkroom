@@ -411,7 +411,6 @@ pub async fn press(State(st): State<AppState>, Path(id): Path<String>, req: Requ
     let post_state = PostState {
         read: st.pool.clone(),
         write: write.clone(),
-        up: st.up.clone(),
         implicit_ok: false,
     };
     let mut meta = Map::new();

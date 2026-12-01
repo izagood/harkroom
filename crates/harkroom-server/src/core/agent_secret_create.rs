@@ -24,7 +24,7 @@
 //! 쓰기 풀 칸 권한: `GET` 은 [`AGENT_SECRET_CREATE_PRIVILEGES`] + 기동 키 확인. 두 POST 는 그 위에 [`CREATE_WRITE_PRIVILEGES`]
 //! (임대·소유자·원인 글 읽기, secret·secret_version·secret_grant·secret_access_log 쓰기, F4 의 접근 기록·봉투 읽기, `audit_log`)와 글 경로
 //! (`msg_post::MESSAGE_POST_PRIVILEGES`)까지. `automation.*` 은 읽지 않는다.
-//! - 두 겹 잠금: `HARKROOM_CORE=rust` 그리고 쓰기 풀에 권한이 다 있을 때만 선다(`main.rs`). 키 env 를 읽을 수 없으면
+//! - 잠금: 쓰기 풀에 권한이 다 있을 때만 선다(`main.rs`). 키 env 를 읽을 수 없으면
 //!   세 줄 모두 TS 에 남는다(TS 와 같이 키가 없거나 틀리면 `granted: false`). POST 두 줄의 권한이나 글 경로가 없으면 `GET` 만 선다.
 use crate::auth::{Account, RequireAccount};
 use crate::core::lease_read::{CreateLease, read_create_lease};

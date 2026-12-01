@@ -8,7 +8,7 @@
 //!
 //! 긴 폴(`inbox.poll` 이 서버에서 머무는 것)은 끊기지 않는다 — 상류 클라이언트(`proxy::Upstream`)와 앞단 서버 어디에도 요청 시간
 //! 제한이 없다(TS 쪽 제한이 그대로 정본).
-use crate::proxy::{self, Upstream};
+use crate::proxy;
 use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderValue, Request, Response, StatusCode, header};
@@ -62,7 +62,6 @@ pub const TURN_CANCEL: &[&str] = &["turn.cancel"];
 /// 라우트 상태 — 상류(TS)와 읽기 풀.
 #[derive(Clone)]
 pub struct McpState {
-    pub up: Upstream,
     pub pool: sqlx::PgPool,
     /// 쓰기 풀(C4b) — 도구 묶음마다 그 권한이 다 있을 때만. 없으면 그 묶음은 TS 가 답한다.
     pub writes: super::writes::McpWrites,
@@ -84,7 +83,7 @@ fn json(status: StatusCode, body: &'static str) -> Response<Body> {
 }
 
 pub async fn handle(
-    State(McpState { up, pool, writes }): State<McpState>,
+    State(McpState { pool, writes }): State<McpState>,
     ci: ConnectInfo<SocketAddr>,
     req: Request<Body>,
 ) -> Response<Body> {
@@ -380,7 +379,7 @@ pub async fn handle(
     if let Some(r) = lifecycle_reply(&parts.headers, &bytes, &pre) {
         return r;
     }
-    if let Some(r) = serve_pre(&up, ci, &parts.headers, &bytes, served, &tools, &pre).await {
+    if let Some(r) = serve_pre(ci, &parts.headers, &bytes, served, &tools, &pre).await {
         return r;
     }
     // Rust 가 답하지 않은 도구 호출 — 도구 이름과 인자 **키 이름**만 한 줄 남긴다(값·본문은 싣지 않는다). 예전에는 TS 로 넘겼다.
@@ -392,7 +391,7 @@ pub async fn handle(
             me.id
         );
     }
-    let _ = (up, ci, parts);
+    let _ = (ci, parts);
     super::ts_down::unsupported(&bytes).unwrap_or_else(proxy::closed)
 }
 
@@ -760,20 +759,18 @@ pub type Answer<'f> = dyn Fn(&'static str, serde_json::Value) -> AnswerFut + Syn
 
 /// 앞부분 없이([`Pre::NONE`]) [`serve_pre`] — 시험 줄이 쓴다.
 pub async fn serve(
-    up: &Upstream,
     ci: ConnectInfo<SocketAddr>,
     headers: &axum::http::HeaderMap,
     bytes: &[u8],
     served: &[&str],
     answer: &Answer<'_>,
 ) -> Option<Response<Body>> {
-    serve_pre(up, ci, headers, bytes, served, answer, &Pre::NONE).await
+    serve_pre(ci, headers, bytes, served, answer, &Pre::NONE).await
 }
 
 /// 한 요청을 Rust 가 답할 수 있으면 답을, 아니면 `None`(→ 원래 바이트를 TS 로). 순서: 갈림(`served`) → 전송 조건 → 입장 확인(TS) → 도구.
 /// 입장 확인이 거절하면 그 거절을 도구 답으로 싣는다(TS 의 감싸기와 같은 결과). 확인을 못 하면 TS 로 넘긴다.
 pub async fn serve_pre(
-    up: &Upstream,
     ci: ConnectInfo<SocketAddr>,
     headers: &axum::http::HeaderMap,
     bytes: &[u8],
@@ -821,7 +818,7 @@ pub async fn serve_pre(
             }
             a
         }
-        None => super::respond::admit(up, ci, headers, name, &args).await,
+        None => super::respond::admit(ci, headers, name, &args).await,
     };
     match admitted {
         // `bg.claim` 은 TS 의 스위치가 켜졌다고 들었을 때만 — 아니면 TS 가 답한다(`disabled` 는 TS 가 정본).
@@ -911,7 +908,6 @@ fn zod_reply(v: &serde_json::Value, pre: &Pre<'_>) -> Option<Response<Body>> {
 
 /// 코어 라우터 줄 — 표(`route_table`)로 붙여 CORS 대조 목록에 실린다. 같은 경로의 다른 메서드는 `ts_fallback` 으로 TS.
 pub fn routes(
-    up: Upstream,
     pool: sqlx::PgPool,
     writes: super::writes::McpWrites,
     auth: crate::auth::AuthPools,
@@ -932,7 +928,7 @@ pub fn routes(
         })
         .finish();
     crate::route_table::Routes {
-        router: t.router.with_state(McpState { up, pool, writes }),
+        router: t.router.with_state(McpState { pool, writes }),
         http: t.http,
         sockets: t.sockets,
     }

@@ -1,6 +1,6 @@
 //! S5.3 C3b-3c — 권한 카드 **거절**(deny)을 라우트에 잇는다. 판정·쓰기는 3b 코어([`super::decide_core::decide_deny`])다.
 //!
-//! 붙는 입구 셋(모두 `HARKROOM_CORE=rust` + 쓰기 풀 `ASK_PRIVILEGES` + 거절 두 겹 검사([`super::decide_core::deny_pool`])일 때만):
+//! 붙는 입구 셋(모두 쓰기 풀 `ASK_PRIVILEGES` + 거절 두 겹 검사([`super::decide_core::deny_pool`])일 때만):
 //! 1. `POST /agents/{id}/permission-requests/{requestId}/deny` — TS `permissionRequestRoutes.ts`.
 //! 2. `POST /channels/{id}/messages/{messageId}/ask-answer` 의 권한 카드 + `deny` — TS `messageRoutes.ts`. S5.5 d 부터 권한 카드의
 //!    **거울**도 맡는다([`card_target`]): 서버가 세운 진짜 거울이고 누른 사람이 원본 채널을 보면 원본 요청을 정하고(`via: mirror`),
@@ -515,7 +515,7 @@ pub async fn deny_route(
     };
     match rest_deny(&st, &me, &auth, &agent, &request).await {
         Taken::Done(r) => r,
-        Taken::Hand => to_ts(st.up.clone(), peer, parts, bytes).await,
+        Taken::Hand => to_ts(peer, parts, bytes).await,
     }
 }
 
@@ -947,7 +947,7 @@ async fn approve_route_with(
     };
     match rest_approve(&st, &me, &auth, &agent, &request, option, None).await {
         Taken::Done(r) => r,
-        Taken::Hand => to_ts(st.up.clone(), peer, parts, bytes).await,
+        Taken::Hand => to_ts(peer, parts, bytes).await,
     }
 }
 
@@ -1067,7 +1067,7 @@ pub async fn approve_once_merge_route(
     }
     // 빈 본문(`{}`)은 number 가 없어 위에서 400 — 여기 오면 언제나 객체다.
     let Some(once) = once_from_body(parsed.as_ref()) else {
-        return to_ts(st.up.clone(), peer, parts, bytes).await;
+        return to_ts(peer, parts, bytes).await;
     };
     match rest_approve(
         &st,
@@ -1081,14 +1081,14 @@ pub async fn approve_once_merge_route(
     .await
     {
         Taken::Done(r) => r,
-        Taken::Hand => to_ts(st.up.clone(), peer, parts, bytes).await,
+        Taken::Hand => to_ts(peer, parts, bytes).await,
     }
 }
 
 /// 그 밖의 `{decision}` — TS `params` zod(`approve|deny|approve-once|approve_once|approve_hour`)에 없는 낱말은 언제나 400
 /// (정확한 낱말은 위의 고정 경로가 먼저 받는다; 혹시 여기로 오면 TS 로 넘긴다).
 pub async fn other_decision_route(
-    axum::extract::State(st): axum::extract::State<std::sync::Arc<AskState>>,
+    axum::extract::State(_st): axum::extract::State<std::sync::Arc<AskState>>,
     crate::auth::RequireAccount(_me, _auth): crate::auth::RequireAccount,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     axum::extract::Path((_agent, _request, decision)): axum::extract::Path<(
@@ -1107,7 +1107,7 @@ pub async fn other_decision_route(
         decision.as_str(),
         "approve" | "deny" | "approve-once" | "approve_once" | "approve_hour"
     ) {
-        return to_ts(st.up.clone(), peer, parts, bytes).await;
+        return to_ts(peer, parts, bytes).await;
     }
     json_err(StatusCode::BAD_REQUEST, "bad_request", BAD_PARAMS)
 }

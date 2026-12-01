@@ -194,7 +194,6 @@ async fn loop_recalls_until_the_turn_declares_and_reads_only_that_turns_declarat
     let st = PostState {
         read: admin.clone(),
         write: admin.clone(),
-        up: harkroom_server::proxy::Upstream::new("http://127.0.0.1:0"),
         implicit_ok: false,
     };
     let e = Env {

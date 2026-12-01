@@ -7,7 +7,7 @@
 //! - 이중 실행: 평소에는 문지기(`run_gated`, 이름 `retention`)가 한쪽만 돌린다. 이 sweep 은 `skip locked` 가 아니라
 //!   `delete … where ctid in (… limit)` 이다 — 두 쪽이 같은 줄을 동시에 지우려 해도 뒤 쪽은 줄 잠금을 기다린 뒤 이미 지워진 줄을
 //!   건너뛴다(0건). 지우기는 멱등이라 겹쳐도 더 지워지거나 두 번 세어지는 것이 없다(시험이 보인다).
-use super::{GateResult, Side, run_gated};
+use super::{GateResult, run_gated};
 use sqlx::PgPool;
 use std::time::Duration;
 
@@ -123,7 +123,7 @@ pub fn spawn(gate: PgPool, pool: PgPool, delete_enabled: bool) -> tokio::task::J
             every.tick().await;
             let st = &mut state;
             let p = &pool;
-            match run_gated(&gate, "retention", Side::Rust, || async move {
+            match run_gated(&gate, "retention", || async move {
                 st.sweep(p, |m| eprintln!("{m}")).await.map(|_| ())
             })
             .await

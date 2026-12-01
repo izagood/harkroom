@@ -9,10 +9,10 @@
 //!
 //! 하는 일은 TS 와 같다: 채널에 바인딩된 repo 마다 `events` 로 변경을 기다리고, 바뀌었으면 `sync` → `objects/fetch` 로 로그를 받아
 //! `lease` 만 `active_lease` 에 접고 `projection_cursor` 를 전진시킨다. lease 가 바뀌면 `lease.changed` 를 낸다.
-//! 문지기 이름 `projection` — `server_loop` 에 줄이 없으면 `rust` 라 돈다(11-21 전에는 `ts` — 꺼짐).
+//! 문지기 이름 `projection`(advisory lock 키).
 //!
 //! HTTP 는 `crate::avcs_http` 클라이언트를 쓴다 — 주소 scheme 으로 `http://`(평문)·`https://`(TLS, 묶인 Mozilla 루트)를 고른다.
-use super::{GateResult, Side, run_gated};
+use super::{GateResult, run_gated};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use serde_json::{Value, json};
@@ -584,7 +584,7 @@ pub fn spawn(gate: PgPool, pool: PgPool) -> tokio::task::JoinHandle<()> {
             let (p, env) = (&pool, env_url.as_deref());
             let mut failed = false;
             let f = &mut failed;
-            match run_gated(&gate, "projection", Side::Rust, || async move {
+            match run_gated(&gate, "projection", || async move {
                 *f = cycle(p, env).await?;
                 Ok::<(), sqlx::Error>(())
             })
@@ -600,7 +600,7 @@ pub fn spawn(gate: PgPool, pool: PgPool) -> tokio::task::JoinHandle<()> {
                     failed = true;
                 }
                 // 주인이 아니거나 잠금을 못 잡았다 — 한 주기 쉬고 다시 본다.
-                GateResult::Locked | GateResult::NotOwner => tokio::time::sleep(POLL).await,
+                GateResult::Locked => tokio::time::sleep(POLL).await,
             }
             if failed {
                 tokio::time::sleep(backoff).await;

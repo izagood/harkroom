@@ -10,7 +10,7 @@
 //!   (`harkroom-preview.v1\0`)·CSP 문장은 TS 와 한 글자도 다르지 않다 — 두 코어가 같은 키로 서로의 토큰을 연다.
 //! - 서명 키는 DB 한 행(`preview_signing_key`)이고 처음 쓸 때 `insert … on conflict do nothing` 으로 만든다(쓰기 풀).
 //!   프로세스 안에서 한 번만 읽고, 실패한 읽기는 캐시하지 않는다(TS 와 같다).
-//! - 붙이는 조건: `HARKROOM_CORE=rust`·읽기 풀에 [`PREVIEW_READ_PRIVILEGES`]·쓰기 풀에 [`PREVIEW_WRITE_PRIVILEGES`]·
+//! - 붙이는 조건: 읽기 풀에 [`PREVIEW_READ_PRIVILEGES`]·쓰기 풀에 [`PREVIEW_WRITE_PRIVILEGES`]·
 //!   첨부 저장소(`ATTACHMENT_ROOT`). 하나라도 없으면 두 줄은 TS 에 남는다.
 use super::attachment_download::{TARGET_SQL, TargetRow, stream_file};
 use super::attachment_store::{LocalStorage, StoreError};

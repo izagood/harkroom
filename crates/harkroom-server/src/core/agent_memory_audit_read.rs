@@ -10,7 +10,6 @@ use super::mcp::mem_audit::audit_for;
 use super::mcp::mem_body::MAX_ITEMS;
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_ok};
-use crate::proxy::Upstream;
 use axum::extract::{Path, State};
 use axum::response::Response;
 use sqlx::PgPool;
@@ -29,7 +28,6 @@ const HUMAN_LIST_CAP: usize = MAX_ITEMS as usize;
 
 pub struct AuditReadState {
     pub read: PgPool,
-    pub up: Upstream,
 }
 
 pub async fn audit(

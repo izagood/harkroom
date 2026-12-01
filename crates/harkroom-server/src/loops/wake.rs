@@ -6,7 +6,7 @@
 //! - 이벤트는 커밋 뒤에 outbox 로 낸다(TS 와 같은 이름·모양): `message.updated`(닫힌 대기 줄) · 보고처가 있으면
 //!   `thread.reportWakes.changed`(값 없이 신호만) · `inbox.updated`(러너의 `inbox.poll` 을 깨운다). 신호가 실패해도 깨움은 이미 끝났다.
 //! - 한 건이 실패해도 나머지를 멈추지 않고, 행은 대기로 남아 다음 sweep 이 다시 시도한다(TS 와 같다).
-use super::{GateResult, Side, run_gated};
+use super::{GateResult, run_gated};
 use crate::core::audience::audience_for;
 use crate::core::msg_read::message_by_id;
 use serde_json::{Value, json};
@@ -185,11 +185,7 @@ pub fn spawn(gate: PgPool, pool: PgPool) -> tokio::task::JoinHandle<()> {
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             every.tick().await;
-            match run_gated(&gate, "wake", Side::Rust, || async {
-                sweep(&pool).await.map(|_| ())
-            })
-            .await
-            {
+            match run_gated(&gate, "wake", || async { sweep(&pool).await.map(|_| ()) }).await {
                 GateResult::Gate(e) => eprintln!("loop wake: gate failed: {e}"),
                 GateResult::Sweep(e) => eprintln!("loop wake: sweep failed: {e}"),
                 _ => {}

@@ -149,13 +149,13 @@ pub async fn produce_for(pool: &PgPool, day: &str, at_epoch: f64) -> Result<u64,
 
 /// 10분마다 문지기(`memory.daily`) 아래서.
 pub fn spawn(gate: PgPool, pool: PgPool) -> tokio::task::JoinHandle<()> {
-    use super::{GateResult, Side, run_gated};
+    use super::{GateResult, run_gated};
     tokio::spawn(async move {
         let mut every = tokio::time::interval(std::time::Duration::from_secs(600));
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             every.tick().await;
-            match run_gated(&gate, "memory.daily", Side::Rust, || async {
+            match run_gated(&gate, "memory.daily", || async {
                 let n = produce(&pool).await?;
                 if n > 0 {
                     eprintln!("loop memory.daily: queued={n}");

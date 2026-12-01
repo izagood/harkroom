@@ -361,7 +361,6 @@ async fn stall_reads_each_signal_keeps_a_clock_and_wakes_the_manager() {
         state.wake = Some(PostState {
             read: admin.clone(),
             write: admin.clone(),
-            up: harkroom_server::proxy::Upstream::new("http://127.0.0.1:0"),
             implicit_ok: false,
         });
         state

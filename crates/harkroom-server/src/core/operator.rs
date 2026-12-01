@@ -349,7 +349,7 @@ async fn run(core: Arc<OperatorCore>, socket: WebSocket, operator_id: String, to
     }
 }
 
-/// 오퍼레이터 라우터 — `HARKROOM_CORE=rust` 일 때 앞단 라우터에 합친다. 인증은 앞단 인증 층(오퍼레이터 토큰 `hkop_`)이다.
+/// 오퍼레이터 라우터 — 앞단 라우터에 합친다. 인증은 앞단 인증 층(오퍼레이터 토큰 `hkop_`)이다.
 ///
 /// `/operators*` REST 는 데스크톱이 교차 출처 `fetch`(Bearer)로 부른다(목록·등록 코드·능력·폐기). 그래서 CORS 층을 인증 층
 /// **바깥**에 `layer`(메서드 밖)로 건다 — 401·403 에도 머리가 실리고 프리플라이트(OPTIONS)도 이 층이 답한다(#2120 `/ws-ticket` 과 같은 길,

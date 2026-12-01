@@ -21,7 +21,6 @@
 //! - 비밀(토큰 해시·봉인된 서명 키·열린 키)은 기록하지 않는다. [`IngressTarget`] 의 Debug 는 가린다.
 use crate::core::automation_ingress_verify::{verify_bearer, verify_github_signature};
 use crate::directory::{internal, json_err};
-use crate::proxy::Upstream;
 use crate::secrets::secret_box::SecretBox;
 use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, Path, Request, State};
@@ -76,7 +75,6 @@ impl fmt::Debug for IngressTarget {
 
 pub struct HooksState {
     read: PgPool,
-    up: Upstream,
     write: Option<PgPool>,
     secret_box: Option<SecretBox>,
 }
@@ -89,10 +87,9 @@ impl fmt::Debug for HooksState {
 
 impl HooksState {
     /// 서명 키 상자는 TS 처럼 `HARKROOM_SECRET_KEY` 에서 한 번 읽는다(없으면 github 서명은 늘 실패 → 401).
-    pub fn new(read: PgPool, up: Upstream, write: Option<PgPool>) -> Self {
+    pub fn new(read: PgPool, write: Option<PgPool>) -> Self {
         Self {
             read,
-            up,
             write,
             secret_box: SecretBox::from_env(),
         }
@@ -958,7 +955,6 @@ async fn handle(
     };
     let to_ts = |parts, bytes| {
         crate::proxy::forward(
-            State(st.up.clone()),
             ConnectInfo(peer),
             Request::from_parts(parts, Body::from(bytes)),
         )
