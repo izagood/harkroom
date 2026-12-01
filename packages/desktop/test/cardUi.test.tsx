@@ -3,7 +3,8 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, act } from '@testing-library/react';
 import type { MessageRow } from '@harkroom/shared';
 import { HARKROOM_A2UI_CATALOG_ID, type A2uiComponent } from '@harkroom/shared/a2ui';
-import { AgentCardUi, CardUi, routePress, serverCardUi, type PressDeps } from '../src/components/CardUi';
+import { AgentCardUi, CardUi, grantMatchesMeta, routePress, serverCardUi, type PressDeps } from '../src/components/CardUi';
+import { isFlagOn } from '../src/lib/featureFlags';
 
 afterEach(() => {
   cleanup();
@@ -250,5 +251,83 @@ describe('designer 4774ce9f fixes', () => {
   it('C1: fixed caption per tier', () => {
     render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: askMeta })} deps={deps()} fallback={null} />);
     expect(screen.getByTestId('card-caption').textContent).toBeTruthy();
+  });
+});
+
+describe('Q4', () => {
+  afterEach(() => { try { localStorage.removeItem('harkroom.flag.cardUiB'); } catch { /* */ } });
+
+  it('cardUiB is on by default; "0"/"off" turns it off', () => {
+    localStorage.removeItem('harkroom.flag.cardUiB');
+    expect(isFlagOn('cardUiB')).toBe(true);
+    localStorage.setItem('harkroom.flag.cardUiB', '0');
+    expect(isFlagOn('cardUiB')).toBe(false);
+    localStorage.setItem('harkroom.flag.cardUiB', 'off');
+    expect(isFlagOn('cardUiB')).toBe(false);
+    localStorage.setItem('harkroom.flag.cardUiB', '1');
+    expect(isFlagOn('cardUiB')).toBe(true);
+  });
+
+  const permMeta = (ids: string[], extra: Record<string, unknown> = {}) => ({
+    kind: 'ask',
+    ask: { prompt: 'Run?', to: { kind: 'human' }, options: ids.map((id) => ({ id, label: id })), ...extra },
+    permissionRequest: { kind: 'tool', requestId: 'r1', agentId: 'agent-1', ownerAccountId: 'me' },
+  });
+  const grantTree = tree([
+    { id: 'root', component: 'Column', children: ['ok', 'turn', 'no'] },
+    { id: 'ok', component: 'GrantButton', grant: 'approve' },
+    { id: 'turn', component: 'GrantButton', grant: 'approve_turn' },
+    { id: 'no', component: 'GrantButton', grant: 'decline' },
+  ]);
+
+  it('approve_turn only when the ask offers approve_turn; press answers the ask with approve_turn', async () => {
+    expect(grantMatchesMeta('approve_turn', permMeta(['approve_mandate', 'deny']))).toBe(false);
+    expect(grantMatchesMeta('approve_turn', permMeta(['approve_mandate', 'approve_turn', 'deny']))).toBe(true);
+    const d = deps();
+    const m = msg({ meta: permMeta(['approve_mandate', 'approve_turn', 'deny']) });
+    render(<CardUi ui={grantTree} origin="server_grant" message={m} deps={d} fallback={null} />);
+    const btns = screen.getAllByTestId('card-grant');
+    expect(btns.map((b) => b.dataset.grant)).toEqual(['approve', 'approve_turn', 'decline']);
+    expect(btns[1]!.textContent).toBe('This turn only');
+    // one horizontal row
+    expect(screen.getAllByTestId('card-grant-row')).toHaveLength(1);
+    await act(async () => { fireEvent.click(btns[1]!); });
+    expect(d.answerAsk).toHaveBeenCalledWith(m.id, 'approve_turn', m.channelId);
+  });
+
+  it('approve_turn hidden without the option', () => {
+    render(<CardUi ui={grantTree} origin="server_grant" message={msg({ meta: permMeta(['approve_mandate', 'deny']) })} deps={deps()} fallback={null} />);
+    expect(screen.getAllByTestId('card-grant').map((b) => b.dataset.grant)).toEqual(['approve', 'decline']);
+  });
+
+  it('choice marks, hint, answered status line and disabled buttons', () => {
+    const answered = { ...askMeta, ask: { ...askMeta.ask, answeredWith: 'opt-no', answeredBy: 'someone-else-id', answeredAt: '2026-01-01T00:00:00Z' } };
+    render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: answered })} deps={deps()} fallback={null} />);
+    const marks = screen.getAllByTestId('card-choice-mark').map((e) => e.textContent);
+    expect(marks).toEqual(['○', '◉']);
+    expect(screen.getAllByTestId('card-choice').every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+    expect(screen.queryByTestId('card-choice-hint')).toBeNull();
+    const status = screen.getByTestId('card-status');
+    expect(status.dataset.state).toBe('answered');
+    expect(status.textContent).toContain('✓ No');
+    expect(screen.getByTestId('card-status-by').textContent).toContain('someone-');
+  });
+
+  it('open choice: hint shown, enabled; closed: closed status', () => {
+    render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: askMeta })} deps={deps()} fallback={null} />);
+    expect(screen.getByTestId('card-choice-hint')).toBeTruthy();
+    expect(screen.getAllByTestId('card-choice-mark').map((e) => e.textContent)).toEqual(['○', '○']);
+    expect(screen.queryByTestId('card-status')).toBeNull();
+    cleanup();
+    const closed = { ...askMeta, ask: { ...askMeta.ask, closedAt: '2026-01-01T00:00:00Z', closedReason: 'declined' } };
+    render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: closed })} deps={deps()} fallback={null} />);
+    expect(screen.getByTestId('card-status').dataset.state).toBe('closed');
+    expect(screen.getAllByTestId('card-choice').every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+  });
+
+  it('caption has no leading literal space/dot', () => {
+    render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: askMeta })} deps={deps()} fallback={null} />);
+    expect(screen.getByTestId('card-caption').textContent!.startsWith('·')).toBe(false);
+    expect(screen.getByTestId('card-caption').textContent!.startsWith(' ')).toBe(false);
   });
 });
