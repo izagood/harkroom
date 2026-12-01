@@ -299,7 +299,8 @@ class _CardUiViewState extends State<CardUiView> {
                 ),
                 const SizedBox(height: 8),
                 ],
-                if (root != null) _safeNode(context, router, byId, root),
+                // 그림 속 글자는 길게 눌러 고르고 복사한다(s283). 버튼·선택지·입력 칸은 [_node] 가 고르기에서 뺀다.
+                if (root != null) A2uiSelectable(child: _safeNode(context, router, byId, root)),
                 // ① 그림의 꼬리 한 줄 — 머리의 배지·캡션·힌트 세 줄을 대신한다(선택지 A안 #4, C1 고정 문구는 그대로 뜻을 지킨다).
                 if (agent && pressLabel == null)
                   Padding(
@@ -361,6 +362,14 @@ class _CardUiViewState extends State<CardUiView> {
 
   Widget _node(BuildContext context, CardPressRouter router, Map<String, Map> byId, Map c, int depth) {
     if (_folded(c)) return const SizedBox.shrink();
+    final w = _nodeInner(context, router, byId, c, depth);
+    // 누르는 것은 고르기에서 뺀다 — 길게 누른 버튼 글자가 골라지면 누름과 헷갈린다(s283).
+    return _pressable.contains(c['component']) ? A2uiUnselectable(child: w) : w;
+  }
+
+  static const _pressable = {'Button', 'ChoicePicker', 'TextField', 'BundleRow', 'GrantButton', 'AccountSelect'};
+
+  Widget _nodeInner(BuildContext context, CardPressRouter router, Map<String, Map> byId, Map c, int depth) {
     final t = context.t;
     final k = context.tokens;
     final id = c['id'] as String;

@@ -424,12 +424,34 @@ class _A2uiViewState extends State<A2uiView> {
       ),
       child: _FailScope(
         onFail: _fail,
-        child: A2uiSurface(key: ObjectKey(surface), surface: surface),
+        // 그림 속 글자는 길게 눌러 고르고 복사한다(s283) — 메시지 길게 누르기 시트보다 안쪽이 먼저 잡는다.
+        child: A2uiSelectable(child: A2uiSurface(key: ObjectKey(surface), surface: surface)),
       ),
     );
   }
 }
 
+
+/// 그림 속 글자(Text·Stat·Table·표 링크 칸)를 길게 눌러 고르고 복사하게 한다(s283, 12-01 실기기: 타일 글자를 복사할 길이
+/// 없었다). 메시지 줄 전체를 감싼 길게 누르기(행동 시트)보다 **안쪽이라 먼저 잡는다** — 그림 밖 본문을 길게 누르면
+/// 예전처럼 시트가 뜬다. 끌기는 고른 글자가 있을 때만 선택을 늘리므로 목록 세로 스크롤·표 가로 스크롤은 그대로다.
+/// 누르는 것(버튼·선택지·입력 칸)은 [A2uiUnselectable] 로 감싸 고르기에서 뺀다.
+class A2uiSelectable extends StatelessWidget {
+  const A2uiSelectable({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => SelectionArea(key: const Key('a2ui-selectable'), child: child);
+}
+
+/// 고르기에서 빼는 칸 — 버튼 글자가 길게 누르기로 골라지면 누름과 헷갈린다.
+class A2uiUnselectable extends StatelessWidget {
+  const A2uiUnselectable({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => SelectionContainer.disabled(child: child);
+}
 
 /// 그릴 수 없을 때의 점선 상자 한 줄(시안 9). 모르는 컴포넌트면 그 이름을, 아니면 「데이터가 올바르지 않다」.
 class A2uiRejected extends StatelessWidget {
