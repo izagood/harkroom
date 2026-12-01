@@ -1,3 +1,5 @@
+import 'package:flutter/widgets.dart';
+
 import '../api/agent_meta.dart';
 import '../api/models.dart';
 import 'agent_exchange.dart';
@@ -22,6 +24,27 @@ class FeedMessage extends FeedItem {
 
   /// 이 말 앞에서 **날짜가 바뀐다**(현지 시각 기준). 화면은 그 앞에 날짜 줄을 넣는다.
   final bool dayBreak;
+}
+
+/// 피드 줄의 위젯 키. **줄마다 메시지 id 로 고정한다**(채널·스레드 공용).
+///
+/// 키가 없으면 목록은 줄을 자리(번호)로 맞춘다. 누름 줄·새 답글이 붙어 자리가 하나씩 밀리면
+/// 같은 메시지의 줄이 새로 지어지고, 그 안의 상태(카드에서 누른 ✓ 등)가 사라졌다.
+ValueKey<String> feedItemKey(FeedItem item) => ValueKey(switch (item) {
+      FeedMessage(:final message) => 'm:${message.id}',
+      FeedProgressRun(:final run) => 'p:${run.first.id}',
+      FeedPastRun(:final key) => 'r:$key',
+      FeedExchange(:final key) => 'x:$key',
+    });
+
+/// [items] 를 [indexOf] 순서로 그리는 지연 목록이 키로 줄을 다시 찾게 한다(`findChildIndexCallback`).
+/// 키에 맞는 줄이 없으면 null — 목록은 그 줄을 버린다.
+int? Function(Key) feedIndexByKey(List<FeedItem> items, int Function(int itemIndex) indexOf) {
+  Map<Key, int>? byKey;
+  return (key) {
+    byKey ??= {for (var i = 0; i < items.length; i++) feedItemKey(items[i]): indexOf(i)};
+    return byKey![key];
+  };
 }
 
 /// 이어 말한 것으로 볼 시간. Slack·데스크탑과 같은 5분이다.

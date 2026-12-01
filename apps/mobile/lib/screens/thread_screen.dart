@@ -361,12 +361,16 @@ class _ThreadScreenState extends State<ThreadScreen> {
     void toggle() => setState(() {
           if (!_openExchanges.remove(item.key)) _openExchanges.add(item.key);
         });
-    final header = ExchangeRow(exchange: item.slot, open: open, onToggle: hit ? () {} : toggle);
+    final header = KeyedSubtree(
+      key: feedItemKey(item),
+      child: ExchangeRow(exchange: item.slot, open: open, onToggle: hit ? () {} : toggle),
+    );
     if (!open) return [header];
     final k = context.tokens;
     return [
       header,
       Container(
+        key: ValueKey('${feedItemKey(item).value}:open'),
         decoration: BoxDecoration(border: Border(left: BorderSide(color: k.borderAgent, width: 2))),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -506,7 +510,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
     // 아래로 붙는다(사양 목업과 같다).
     final rows = <Widget>[
       if (root != null)
-        _mark(root.id, buildFeedItem(context, FeedMessage(root)))
+        buildFeedItem(context, FeedMessage(root), mark: (row) => _mark(root!.id, row))
       // 원글을 끝내 못 찾았다(지워졌거나 둘 다에 없다) — 답글만 덩그러니 남지 않게 그 자리를 말한다.
       else if (load == LoadState.loaded)
         ThreadRootMissing(text: t.threadRootMissing),
