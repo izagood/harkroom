@@ -85,6 +85,16 @@ export function withUiCheck<T extends object>(message: T, ev: UiCheckEvent): T {
   };
 }
 
+/**
+ * 고친 글 이벤트(`message.updated`)에는 `uiState` 칸이 없다(s290 서버). 칸 없음을 「스위치 꺼짐 = 읽기 전용」으로
+ * 읽지 않도록 앞 행의 상태를 옮겨 싣는다. 이벤트에 칸이 있으면 그것이 정본이다.
+ */
+export function keepUiState<T extends object>(prev: unknown, next: T): T {
+  if (Object.hasOwn(next, 'uiState')) return next;
+  const cur = readUiState(prev);
+  return cur === undefined ? next : { ...next, uiState: cur };
+}
+
 /** 체크한 시각 — 오늘이면 `HH:mm`, 어제면 `yesterday(HH:mm)`, 그 전이면 `MM/DD`. 못 읽으면 빈 글. */
 export function checkedAtLabel(iso: string, yesterday: (time: string) => string, now: Date = new Date()): string {
   const d = new Date(iso);

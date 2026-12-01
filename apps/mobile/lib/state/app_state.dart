@@ -1219,10 +1219,19 @@ class AppState extends ChangeNotifier {
   void applyEvent(Map<String, Object?> event) {
     switch (event['type']) {
       case 'message.created':
-      case 'message.updated':
         final raw = event['message'];
         if (raw is! Map) return;
         _upsertMessage(MessageRow.fromJson(Map<String, Object?>.from(raw)));
+      case 'message.updated':
+        final raw = event['message'];
+        if (raw is! Map) return;
+        var row = MessageRow.fromJson(Map<String, Object?>.from(raw));
+        // 고친 글 이벤트에는 `uiState` 칸이 없다(s290 서버) — 칸 없음은 「꺼짐」이 아니므로 앞 행의 ✓ 상태를 지킨다.
+        if (!raw.containsKey('uiState')) {
+          final prev = _findMessage(row.channelId, row.id) ?? _liveRows[row.id];
+          if (prev?.uiState != null) row = row.withUiState(prev!.uiState);
+        }
+        _upsertMessage(row);
       case 'message.deleted':
         final channelId = event['channelId'];
         final messageId = event['messageId'];

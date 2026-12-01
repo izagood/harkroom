@@ -491,6 +491,12 @@ class MessageRow {
       if (comp is Map) ...Map<String, Object?>.from(comp),
       itemId: <String, Object?>{'checked': checked, 'actorId': actorId, 'updatedAt': updatedAt},
     };
+    return withUiState(next);
+  }
+
+  /// [uiState] 만 바꾼 사본. 서버의 `message.updated` 에는 `uiState` 칸이 없다(s290) — 고친 글 이벤트를 받으면
+  /// 앞 행의 상태를 이것으로 옮겨 실어, 칸 없음을 「스위치 꺼짐 = 읽기 전용」으로 읽지 않게 한다.
+  MessageRow withUiState(Map<String, Object?>? next) {
     return MessageRow(
       id: id,
       seq: seq,

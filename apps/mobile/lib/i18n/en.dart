@@ -1695,6 +1695,7 @@ class StringsEn implements Strings {
         'system.plan.autoOffUntilGone': 'Auto-run off · the end point no longer exists',
         'system.plan.autoOffRangeChanged': 'Auto-run off · a step in the approved range changed · to turn it on again, ask anew',
         'system.plan.autoOffUnreachable': 'Auto-run off · the manager agent can’t be called',
+        'system.uiCheck.allDone': 'All {total} checklist items done',
         'system.threadModel.clearedByAgent': '{accountId} cleared {agentId}\'s model in this thread (set by an agent). It runs on its default from the next turn.',
         'system.threadCredential.set': '{accountId} set {agentId}\'s credential in this thread to "{value}". From the next turn this thread\'s content goes over that connection.',
         'system.threadCredential.changed': '{accountId} changed {agentId}\'s credential in this thread to "{value}". From the next turn this thread\'s content, earlier conversation included, goes over that connection.',

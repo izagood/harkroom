@@ -9,6 +9,7 @@ import { useActiveStore } from '../src/state/communities';
 import { Controller } from '../src/state/controller';
 import { ApiError } from '../src/lib/api';
 import { checkedAtLabel } from '../src/lib/uiChecklist';
+import { systemLineShape, systemRecordIcon } from '../src/lib/systemLine';
 import { acc, fakeApi, msg } from './helpers/fakeApi';
 
 const checklist = {
@@ -135,6 +136,23 @@ describe('Checklist (A2UI v5)', () => {
       type: 'message.ui_state', messageId: 'm1', componentId: 'root', itemId: 'b', checked: true, actorId: 'u2', updatedAt: new Date().toISOString(),
     });
     expect('uiState' in useActiveStore.getState().messages['c1']![0]!).toBe(false);
+  });
+
+  it('message.updated without uiState keeps the stored check state (not read-only)', () => {
+    const at = new Date().toISOString();
+    useActiveStore.getState().upsertMessages('c1', [base({ root: { a: { checked: true, actorId: 'u1', updatedAt: at } } })]);
+    const c = new Controller(fakeApi());
+    const edited = { ...base(), body: 'edited' };
+    (c as unknown as { handleEvent: (e: unknown) => void }).handleEvent({ type: 'message.updated', message: edited });
+    const row = useActiveStore.getState().messages['c1']![0] as { body: string; uiState?: unknown };
+    expect(row.body).toBe('edited');
+    expect(row.uiState).toEqual({ root: { a: { checked: true, actorId: 'u1', updatedAt: at } } });
+  });
+
+  it('all-done system line is a ☑ record line with a translated text', () => {
+    const m = { kind: 'system' as const, meta: { i18n: { key: 'system.uiCheck.allDone', args: { total: 3 } } } };
+    expect(systemLineShape(m)).toBe('record');
+    expect(systemRecordIcon(m)).toBe('☑');
   });
 
   it('unknown actor shows a neutral label, never the raw id', () => {

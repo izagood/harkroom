@@ -5025,6 +5025,7 @@ export const en = {
   'system.plan.autoOffUntilGone': 'Auto-run off · the end point no longer exists',
   'system.plan.autoOffRangeChanged': 'Auto-run off · a step in the approved range changed · to turn it on again, ask anew',
   'system.plan.autoOffUnreachable': 'Auto-run off · the manager agent can’t be called',
+  'system.uiCheck.allDone': 'All {total} checklist items done',
   'system.merge.merged': '🔀 {repo}#{number} merged · {sha} (wrapper report)',
   'system.merge.mergedGranted': '🔀 {repo}#{number} merged · {sha} · permission: {granterId} (wrapper report)',
   'system.merge.queued': '📥 {repo}#{number} added to the merge queue · head {head} (wrapper report)',

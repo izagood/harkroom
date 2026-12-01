@@ -3088,6 +3088,7 @@ export const ko = {
   'system.plan.autoOffUntilGone': '자동 진행 꺼짐 · 끝점 단계가 없어졌다',
   'system.plan.autoOffRangeChanged': '자동 진행 꺼짐 · 허락한 범위의 단계가 바뀌었다 · 다시 켜려면 새로 「~까지 진행해」',
   'system.plan.autoOffUnreachable': '자동 진행 꺼짐 · 관리 에이전트를 부를 수 없다',
+  'system.uiCheck.allDone': '체크 목록 {total}개를 모두 끝냈다',
   'system.merge.merged': '🔀 {repo}#{number} 머지됨 · {sha} (래퍼 보고)',
   'system.merge.mergedGranted': '🔀 {repo}#{number} 머지됨 · {sha} · 권한: {granterId} (래퍼 보고)',
   'system.merge.queued': '📥 {repo}#{number} 머지 큐에 넣음 · head {head} (래퍼 보고)',

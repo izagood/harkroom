@@ -226,6 +226,36 @@ void main() {
     expect((state['b'] as Map)['checked'], isTrue);
   });
 
+  test('message.updated 에 uiState 칸이 없으면 앞 ✓ 상태를 지킨다(읽기 전용으로 바뀌지 않는다)', () {
+    final app = AppState(sessions: SessionStore.inMemory());
+    const at = '2026-11-02T00:00:00Z';
+    app.messages['c1'] = [
+      _msg(uiState: const {
+        'root': {
+          'a': {'checked': true, 'actorId': 'x', 'updatedAt': at},
+        },
+      }),
+    ];
+    app.applyEvent({
+      'type': 'message.updated',
+      'message': {
+        'id': 'm1',
+        'seq': 1,
+        'channelId': 'c1',
+        'authorId': 'agent',
+        'body': 'edited',
+        'kind': 'user',
+        'meta': const <String, Object?>{},
+        'createdAt': '2026-11-01T00:00:00Z',
+        'ui': _ui,
+        'uiOrigin': 'agent',
+      },
+    });
+    final row = app.messages['c1']!.single;
+    expect(row.body, 'edited');
+    expect(((row.uiState!['root'] as Map)['a'] as Map)['checked'], isTrue);
+  });
+
   test('시각 글 — 오늘 HH:mm, 어제 「어제 HH:mm」, 그 전 MM/DD', () {
     final t = stringsFor('ko');
     final now = DateTime(2026, 12, 2, 15);

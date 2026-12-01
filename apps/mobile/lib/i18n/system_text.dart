@@ -41,6 +41,7 @@ const Map<String, List<String>> systemI18nArgs = {
   'system.plan.autoOffUntilGone': [],
   'system.plan.autoOffRangeChanged': [],
   'system.plan.autoOffUnreachable': [],
+  'system.uiCheck.allDone': ['total'],
   'system.merge.mergedGranted': ['repo', 'number', 'sha', 'granterId'],
   'system.merge.queued': ['repo', 'number', 'head'],
   'system.merge.queuedGranted': ['repo', 'number', 'head', 'granterId'],

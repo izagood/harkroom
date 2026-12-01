@@ -34,7 +34,7 @@ import { usePrefsStore } from './prefsStore';
 import { detectLocale, isLocale, translator, type MessageKey, type Translate } from '../i18n';
 import { errorText } from '../lib/errorText';
 import { notifyThreadTurnsChanged } from '../lib/threadTurns';
-import { readUiCheckEvent } from '../lib/uiChecklist';
+import { keepUiState, readUiCheckEvent } from '../lib/uiChecklist';
 
 /**
  * 오퍼레이터 기동·자동 등록이 실패했을 때 다시 해 보는 간격(ms). 첫 값은 짧게 — 앱 재시작 직후 서버의 몇 초짜리
@@ -1007,10 +1007,12 @@ export class Controller {
         // 그 계정을 모르고, 작성자가 '…'로 표시된다. 디렉터리는 정적이 아니다.
         if (!store.accounts[e.message.authorId]) this.swallow(this.refreshAccounts());
         break;
-      case 'message.updated':
-        // 같은 id 로 덮어쓰면 upsert 가 제자리 교체한다.
-        store.upsertMessages(e.message.channelId, [e.message]);
+      case 'message.updated': {
+        // 같은 id 로 덮어쓰면 upsert 가 제자리 교체한다. 이 이벤트에는 `uiState` 가 없어 앞 행의 ✓ 상태를 지킨다.
+        const prev = (store.messages[e.message.channelId] ?? []).find((m) => m.id === e.message.id);
+        store.upsertMessages(e.message.channelId, [keepUiState(prev, e.message)]);
         break;
+      }
       case 'message.deleted': {
         /**
          * **지우면 수도 줄어야 한다.** 여기서 집계를 되돌리지 않아 `message.created` 만
