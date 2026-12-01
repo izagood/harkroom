@@ -326,7 +326,7 @@ void main() {
           ),
         ),
       ));
-      await tester.longPress(find.byKey(const Key('a2ui-stat-value-root')));
+      await tester.longPress(find.byKey(const Key('a2ui-status-badge-root')));
       await tester.pumpAndSettle();
       expect(find.text('Copy'), findsOneWidget);
       expect(find.byType(BottomSheet), findsNothing);
