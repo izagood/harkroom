@@ -111,6 +111,8 @@ enum Kind {
     Tool,
     Merge,
     Command,
+    /// MG3 — 「이 범위 안 머지」 사전 허락([`super::permission_scope`]). `repo` 를 받는다.
+    Scope,
 }
 
 #[derive(Debug, PartialEq)]
@@ -120,6 +122,7 @@ struct Args<'a> {
     command: Option<&'a str>,
     repo: Option<&'a str>,
     channel_id: &'a str,
+    thread: &'a str,
 }
 
 fn utf16_in(s: &str, min: usize, max: usize) -> bool {
@@ -145,6 +148,7 @@ fn parse(args: &Value) -> Option<Args<'_>> {
         "tool" => Kind::Tool,
         "merge" => Kind::Merge,
         "command" => Kind::Command,
+        "scope" => Kind::Scope,
         _ => return None,
     };
     let rule = opt_str(o, "rule", 1, 300)?;
@@ -158,7 +162,7 @@ fn parse(args: &Value) -> Option<Args<'_>> {
         return None;
     }
     let channel_id = o.get("channelId")?.as_str().filter(|s| is_uuid(s))?;
-    o.get("threadRootId")?.as_str().filter(|s| is_uuid(s))?;
+    let thread = o.get("threadRootId")?.as_str().filter(|s| is_uuid(s))?;
     opt_str(o, "model", 1, MODEL_ID_MAX)?;
     Some(Args {
         kind,
@@ -166,6 +170,7 @@ fn parse(args: &Value) -> Option<Args<'_>> {
         command,
         repo,
         channel_id,
+        thread,
     })
 }
 
@@ -359,7 +364,7 @@ pub async fn answer(read: &PgPool, me: &Account, args: &Value) -> Option<String>
         return Some(err("forbidden", "not a member of this dm channel"));
     }
     if (a.kind == Kind::Tool) != a.rule.is_some()
-        || (a.kind == Kind::Merge) != a.repo.is_some()
+        || matches!(a.kind, Kind::Merge | Kind::Scope) != a.repo.is_some()
         || (a.kind == Kind::Command) != a.command.is_some()
     {
         return Some(err(
@@ -378,6 +383,32 @@ pub async fn answer(read: &PgPool, me: &Account, args: &Value) -> Option<String>
     }
     match a.kind {
         Kind::Command => None,
+        // 거절은 여기서(읽기 풀), 카드는 [`accept`] 가 같은 판정을 다시 거쳐 세운다. 판정을 못 하면(읽기 칸 없음·DB 오류) 받지 않는다.
+        Kind::Scope => {
+            let repo = a.repo?;
+            if !repo.is_ascii() {
+                return Some(super::permission_scope::refusal("bad_repo"));
+            }
+            if repo_refusal(repo) == Some("org_wide") {
+                return Some(refusal("org_wide"));
+            }
+            match super::permission_scope::check(
+                read,
+                &me.id,
+                repo,
+                a.thread,
+                crate::core::msg_post::now_ms(),
+            )
+            .await
+            {
+                Some(Ok(_)) => None,
+                Some(Err(c)) => Some(super::permission_scope::refusal(c)),
+                None => Some(err(
+                    "scope_unavailable",
+                    "scope requests cannot be checked on this server right now",
+                )),
+            }
+        }
         Kind::Tool => tool_refusal(a.rule?).map(|c| err(c, rule_message(c))),
         Kind::Merge => repo_refusal(a.repo?).map(|c| match c {
             "org_wide" => err(
@@ -641,7 +672,7 @@ fn accepted_target(a: &Args<'_>) -> Result<Option<Target>, &'static str> {
             };
             Ok(Some((t.clone(), "repo.merge", t, Vec::new())))
         }
-        Kind::Command => Ok(None),
+        Kind::Command | Kind::Scope => Ok(None),
     }
 }
 
@@ -807,7 +838,18 @@ pub async fn accept(
     }
     // P6-2c: kind=command 는 정확한 명령 판정 → 파일 해시 맞추기(TS `openCommandRequest` 의 앞 두 걸음).
     let mut files: Option<Vec<pcmd::MatchedFile>> = None;
-    let (target, cap, scope, warnings) = if a.kind == Kind::Command {
+    // MG3: 범위 청은 [`answer`] 와 같은 판정을 다시 거친다(그 사이 자동 진행이 꺼졌을 수 있다). 값은 계획판 행에서만 온다.
+    let scope_ready = if a.kind == Kind::Scope {
+        match super::permission_scope::check(read, &me.id, a.repo?, a.thread, now_ms()).await? {
+            Ok(r) => Some(r),
+            Err(c) => return Some(super::permission_scope::refusal(c)),
+        }
+    } else {
+        None
+    };
+    let (target, cap, scope, warnings) = if let Some(r) = &scope_ready {
+        (r.scope.clone(), "", String::new(), Vec::new())
+    } else if a.kind == Kind::Command {
         match accepted_command(a.command?, command_files) {
             Ok(Some((cmd, w, f))) => {
                 files = Some(f);
@@ -858,7 +900,8 @@ pub async fn accept(
     let now = now_ms();
     let (now_iso, expires_iso) = (iso_ms(now), iso_ms(now + pc::PERMISSION_REQUEST_TTL_MS));
     // W4(P6-2b): 요청을 낸 턴의 위임 — 그 원인으로 받은 살아 있는 턴 임대의 것(TS `mandateForAgentPost`). 오퍼레이터를 거치지 않은 부름이면 없다.
-    let mandate: Option<String> = match cause.filter(|_| operator) {
+    // 범위 청의 줄은 누를 때 계획판의 자동 진행 위임장에 선다 — 요청 줄·카드에는 턴의 위임을 싣지 않는다.
+    let mandate: Option<String> = match cause.filter(|_| operator && scope_ready.is_none()) {
         Some(c) => {
             let mut conn = st.write.acquire().await.ok()?;
             crate::core::cause_link::mandate_for_agent_post(&mut conn, &me.id, c, now, iso_ms)
@@ -868,7 +911,9 @@ pub async fn accept(
         None => None,
     };
     let thread = args.get("threadRootId")?.as_str()?;
-    let live: Option<Option<i64>> = if files.is_some() {
+    let live: Option<Option<i64>> = if scope_ready.is_some() {
+        None
+    } else if files.is_some() {
         sqlx::query_scalar(COMMAND_LIVE_SQL)
             .bind(&me.id)
             .bind(a.channel_id)
@@ -900,6 +945,7 @@ pub async fn accept(
         Kind::Tool => "tool",
         Kind::Merge => "merge",
         Kind::Command => "command",
+        Kind::Scope => "scope",
     };
     let pending: Option<(String, Option<String>)> = sqlx::query_as(PENDING_SQL)
         .bind(&me.id)
@@ -922,8 +968,22 @@ pub async fn accept(
         Some(m) => Some((m, card_mandate_meta(read, m, a.channel_id).await?)),
         None => None,
     };
-    let (card_body, meta) = match &files {
-        Some(f) => {
+    let (card_body, meta) = match (&scope_ready, &files) {
+        (Some(r), _) => {
+            use super::permission_scope as ps;
+            let pr_meta = ps::request_meta(
+                &me.id,
+                owner.as_deref(),
+                r,
+                thread,
+                reason,
+                &now_iso,
+                &expires_iso,
+            );
+            let body = ps::card_body(&format!("@{}", me.handle), r, reason);
+            (body, ps::card_meta(pr_meta))
+        }
+        (None, Some(f)) => {
             let pr_meta = command_request_meta(
                 &me.id,
                 owner.as_deref(),
@@ -950,7 +1010,7 @@ pub async fn accept(
             }
             (body, m)
         }
-        None => {
+        (None, None) => {
             let pr_meta = pc::plain_request_meta(
                 kind,
                 &me.id,

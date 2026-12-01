@@ -34,6 +34,7 @@ pub mod note;
 pub mod objective;
 pub mod operator_only;
 pub mod permission_request;
+pub mod permission_scope;
 pub mod piece_verdict;
 pub mod plan_auto;
 pub mod plan_input;

@@ -737,6 +737,7 @@ async fn write_plan(
             .bind(root)
             .execute(&mut *tx)
             .await?;
+        crate::core::merge_scope::revoke_for_thread(&mut tx, root, None, "plan_changed").await?;
     }
     // 답(보는 사람 맵)과 이벤트(청중 맵)에 쓸 사실 — 앞 판·새 판의 연결 전부.
     let mut all = roots;

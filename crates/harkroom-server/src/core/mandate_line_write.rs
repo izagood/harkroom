@@ -84,6 +84,9 @@ pub enum LineKind {
     MergeStanding,
     /// S5.4 15d — 머지 거절 카드의 [이번 한 번] — cap `merge`, limits 는 [`LineArgs::merge_once`](TS `{ pr, head, uses: 1, ghUser, ciOverride }`).
     MergeOnce,
+    /// MG3 — 범위 줄. cap `merge`, limits 는 [`LineArgs::merge_once`] 에 실어 온 값 그대로([`super::merge_scope::Limits`]),
+    /// `agent_ids` 는 언제나 요청한 에이전트 하나다.
+    MergeScope,
 }
 
 impl LineKind {
@@ -91,7 +94,7 @@ impl LineKind {
     pub fn cap(self) -> &'static str {
         match self {
             LineKind::Command { .. } => "command",
-            LineKind::MergeStanding | LineKind::MergeOnce => "merge",
+            LineKind::MergeStanding | LineKind::MergeOnce | LineKind::MergeScope => "merge",
             LineKind::Standing | LineKind::Turn => "tool",
         }
     }
@@ -112,7 +115,7 @@ pub struct LineArgs<'a> {
     pub now: &'a str,
     /// Standing 일 때 grant 기한 ISO.
     pub until: Option<&'a str>,
-    /// MergeOnce 일 때 줄의 limits(TS `{ pr, head, uses: 1, ghUser, ciOverride }`).
+    /// MergeOnce·MergeScope 일 때 줄의 limits(TS `{ pr, head, uses: 1, ghUser, ciOverride }`).
     pub merge_once: Option<&'a serde_json::Value>,
 }
 
@@ -231,7 +234,7 @@ pub async fn add_line_from_request(
                 return Ok(failed(m, cap, "bad_scope", Some(code.to_string())));
             }
         },
-        LineKind::MergeStanding | LineKind::MergeOnce => {
+        LineKind::MergeStanding | LineKind::MergeOnce | LineKind::MergeScope => {
             match super::mandate_lines_read::merge_scope(a.target) {
                 Some(scope) => scope,
                 None => return Ok(failed(m, cap, "bad_scope", Some("bad_repo".to_string()))),
@@ -263,7 +266,7 @@ pub async fn add_line_from_request(
         return Ok(failed(m, cap, "mandate_invalid", None));
     }
     let limits = match a.kind {
-        LineKind::MergeOnce => {
+        LineKind::MergeOnce | LineKind::MergeScope => {
             let Some(l) = a.merge_once else {
                 return Ok(failed(m, cap, "no_once", None));
             };
@@ -327,7 +330,7 @@ async fn write_line(
         .await?;
     let narrow = match &m_owner {
         Some((o,)) if a.actor_id != o => true,
-        _ => a.kind == LineKind::Turn,
+        _ => matches!(a.kind, LineKind::Turn | LineKind::MergeScope),
     };
     let row: Option<(String, String, bool)> = sqlx::query_as(sql().mandate.as_str())
         .bind(m)

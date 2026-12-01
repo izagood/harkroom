@@ -213,6 +213,7 @@ async fn set(
             .fetch_one(&mut *tx)
             .await?;
     let doc: Value = serde_json::from_str(&doc).unwrap_or(Value::Null);
+    crate::core::merge_scope::revoke_for_thread(&mut tx, root, Some(agent), "manager").await?;
     emit_changed(&mut tx, &channel, root, rev, &doc, agent).await?;
     tx.commit().await?;
     Ok(Ok(On {
