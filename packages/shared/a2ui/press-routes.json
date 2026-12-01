@@ -15,7 +15,8 @@
     { "grant": "decline", "route": "grant_decline" },
     { "grant": "reapprove", "route": "grant_reapprove" },
     { "grant": "grant_7d", "route": "merge_denial_grant" },
-    { "grant": "approve_once", "route": "permission_approve_once" }
+    { "grant": "approve_once", "route": "permission_approve_once" },
+    { "grant": "approve_turn", "route": "grant_approve_turn" }
   ],
   "cases": [
     { "origin": "agent", "component": "Button", "route": "ui_action" },

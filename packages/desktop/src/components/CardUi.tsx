@@ -16,7 +16,7 @@ import {
 } from '@harkroom/shared/a2ui';
 import { getController } from '../state/controller';
 import { useActiveStore } from '../state/communities';
-import { useT } from '../i18n/useT';
+import { useLocale, useT } from '../i18n/useT';
 import { A2uiPicture, A2uiStat, A2uiTable, A2uiText, RejectBox, judgeTree } from './A2uiPicture';
 import { readMergeDenial } from './MergeDenialPanel';
 import { readPermissionOnce } from './PermissionOncePanel';
@@ -77,6 +77,9 @@ export function grantMatchesMeta(grant: unknown, meta: Record<string, unknown>):
       return readMergeDenial(meta) !== null;
     case 'approve_once':
       return readPermissionOnce(meta) !== null;
+    case 'approve_turn':
+      // 옛 권한 카드의 [이번 턴만] 과 같다 — 같은 글의 ask 가 그 선택지를 내밀 때만.
+      return readAskMeta(meta)?.options.some((o) => o.id === PERMISSION_CARD_OPTION.approveTurn) ?? false;
   }
 }
 
@@ -159,6 +162,7 @@ export function routePress(p: Press, deps: PressDeps): Promise<unknown> | null {
           relaxChecks: ci, number: d.number, headSha: d.headSha, ...(ci ? { failedChecks: d.failedChecks } : {}),
         });
       }
+      if (grant === 'approve_turn') return deps.answerAsk(m.id, PERMISSION_CARD_OPTION.approveTurn, m.channelId);
       const opt = permissionOptionFor(grant, m.meta);
       return opt ? deps.answerAsk(m.id, opt, m.channelId) : null;
     }
@@ -191,8 +195,12 @@ export function ownerIdOf(meta: Record<string, unknown>): string | null {
  * 공통 골격 + 등급 배지 + 고정 캡션(C1). server_grant 는 첫 줄이 warning-surface 봉인이고, 에이전트 글(agent-*)은
  * 그 **아래**다(designer Q2-3). 노란 띠·채운 버튼도 server_grant 에만.
  */
-export function CardFrame({ origin, children, agentText, agentName, ownerName }: {
+export function CardFrame({ origin, children, agentText, agentName, ownerName, mine = false, status }: {
   origin: A2uiOrigin; children: ReactNode; agentText?: ReactNode; agentName?: string; ownerName?: string;
+  /** ② 선택 카드가 지금 나를 기다린다 — 주황(warning) 띠(designer Q4-c). */
+  mine?: boolean;
+  /** 눌린 뒤·닫힌 뒤의 상태 줄(designer Q4-a). */
+  status?: ReactNode;
 }) {
   const t = useT();
   const grant = origin === 'server_grant';
@@ -206,7 +214,8 @@ export function CardFrame({ origin, children, agentText, agentName, ownerName }:
     <div
       data-testid="card-frame"
       data-origin={origin}
-      className={`mt-2 w-fit min-w-[min(320px,100%)] max-w-full overflow-hidden rounded-row border border-border bg-surface-raised text-body ${grant ? 'border-l-4 border-l-warning-border' : ''}`}
+      data-mine={mine ? 'true' : undefined}
+      className={`mt-2 w-fit min-w-[min(320px,100%)] max-w-full overflow-hidden rounded-row border border-border bg-surface-raised text-body ${grant || mine ? 'border-l-4 border-l-warning-border' : ''}`}
     >
       {grant && (
         <div data-testid="card-seal" className="bg-warning-surface px-3.5 py-1.5 text-meta font-medium text-warning">
@@ -218,9 +227,13 @@ export function CardFrame({ origin, children, agentText, agentName, ownerName }:
       <div data-testid="card-head" className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3.5 pt-2.5 text-meta text-fg-muted">
         <span data-testid="card-badge" className="rounded-sm border border-border-strong px-1 font-bold">{b.glyph}</span>
         <span className={grant ? 'font-medium text-fg' : ''}>{t(b.key)}</span>
-        <span data-testid="card-caption" className="text-fg-subtle">· {caption}</span>
+        <span aria-hidden="true" className="text-fg-subtle">·</span>
+        <span data-testid="card-caption" className="text-fg-subtle">{caption}</span>
       </div>
-      <div className="px-3.5 pb-3 pt-2">{children}</div>
+      <div className="px-3.5 pb-3 pt-2">
+        {children}
+        {status}
+      </div>
     </div>
   );
 }
@@ -235,6 +248,10 @@ interface Ctx {
   byId: Map<string, A2uiComponent>;
   ghUser: string;
   setGhUser(v: string): void;
+  /** ask 가 답해졌거나 닫혔다 — 누를 것은 모두 죽는다(designer Q4-d). */
+  settled: boolean;
+  /** 답해진 선택지의 위치(ChoicePicker ◉). */
+  answeredIndex: number | null;
 }
 const CardCtx = createContext<Ctx | null>(null);
 
@@ -289,7 +306,12 @@ function Node({ id }: { id: string }) {
     case 'Column':
       return (
         <div data-a2ui="Column" className="flex min-w-0 flex-col gap-2.5">
-          {(node.children ?? []).map((c) => <Node key={c} id={c} />)}
+          {groupGrants(node.children ?? [], ctx.byId).map((g) => (typeof g === 'string'
+            ? <Node key={g} id={g} />
+            // 결정 버튼(승인·거절 …)은 한 가로 줄(designer Q4-e).
+            : <div key={g.join('|')} data-testid="card-grant-row" className="flex flex-wrap items-start gap-2">
+                {g.map((c) => <Node key={c} id={c} />)}
+              </div>))}
         </div>
       );
     case 'Text':
@@ -325,7 +347,7 @@ function CardButton({ node }: { node: A2uiComponent }) {
   const inert = pressRoute(ctx.origin, 'Button') === 'plan_start' && ctx.host !== 'plan';
   return (
     <div>
-      <button type="button" data-testid="card-button" disabled={busy || inert} className={btnClass(ctx.origin)} onClick={() => press(node)}>
+      <button type="button" data-testid="card-button" disabled={busy || inert || ctx.settled} className={btnClass(ctx.origin)} onClick={() => press(node)}>
         {String(node.label ?? '')}
       </button>
       <PressError kind={failed} />
@@ -334,19 +356,26 @@ function CardButton({ node }: { node: A2uiComponent }) {
 }
 
 function CardChoice({ node }: { node: A2uiComponent }) {
+  const t = useT();
   const ctx = useCard();
   const { press, busy, failed } = usePress();
+  const [picked, setPicked] = useState<number | null>(null);
+  // 서버 층은 meta 의 답, 아니면 방금 누른 것이 ◉(designer Q4-b).
+  const on = ctx.answeredIndex ?? picked;
   return (
     <div data-a2ui="ChoicePicker">
       {typeof node.label === 'string' && <div className="mb-1 text-meta text-fg-muted">{node.label}</div>}
       <div className="flex flex-wrap gap-1.5">
         {(node.options ?? []).map((o, i) => (
-          <button key={i} type="button" data-testid="card-choice" disabled={busy} className={btnClass(ctx.origin)}
-            onClick={() => press(node, { index: i })}>
+          <button key={i} type="button" data-testid="card-choice" aria-pressed={on === i} disabled={busy || ctx.settled}
+            className={btnClass(ctx.origin)}
+            onClick={() => { setPicked(i); press(node, { index: i }); }}>
+            <span aria-hidden="true" data-testid="card-choice-mark" className="mr-1">{on === i ? '◉' : '○'}</span>
             {o.label}
           </button>
         ))}
       </div>
+      {!ctx.settled && <p data-testid="card-choice-hint" className="mt-1 text-meta text-fg-subtle">{t('cardUi.choiceHint')}</p>}
       <PressError kind={failed} />
     </div>
   );
@@ -367,7 +396,7 @@ export function TextField({ node }: { node: A2uiComponent }) {
         onChange={(e) => setText([...e.target.value].slice(0, ASK_TEXT_MAX_CHARS).join(''))}
         className="min-h-[3em] rounded-row border border-border bg-surface px-2 py-1 text-body text-fg"
       />
-      <button type="button" data-testid="card-textfield-send" disabled={busy || !text.trim()} className={`self-start ${btnClass(ctx.origin)}`}
+      <button type="button" data-testid="card-textfield-send" disabled={busy || ctx.settled || !text.trim()} className={`self-start ${btnClass(ctx.origin)}`}
         onClick={() => press(node, { text })}>
         {t('cardUi.send')}
       </button>
@@ -424,7 +453,7 @@ export function GrantButton({ node }: { node: A2uiComponent }) {
   if (!grantMatchesMeta(node.grant, ctx.message.meta)) return null;
   return (
     <div>
-      <button type="button" data-testid="card-grant" data-grant={node.grant} disabled={busy}
+      <button type="button" data-testid="card-grant" data-grant={node.grant} disabled={busy || ctx.settled}
         className={btnClass(ctx.origin, node.grant === 'decline')}
         onClick={() => press(node)}>
         {t(`cardUi.grant.${node.grant}`)}
@@ -476,6 +505,7 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
 }) {
   const verdict = useMemo(() => judgeTree(ui, origin), [ui, origin]);
   const accounts = useActiveStore((s) => s.accounts);
+  const myId = useActiveStore((s) => s.me?.id ?? null);
   const [ghUser, setGhUser] = useState('');
   const usedDeps = useMemo(() => deps ?? defaultPressDeps(), [deps]);
   if (!verdict.ok) return <>{fallback}</>;
@@ -485,11 +515,24 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   const agentIds = top.filter((id) => id.startsWith('agent-') && verdict.byId.get(id)?.component === 'Text');
   const byId = new Map(verdict.byId);
   if (root && agentIds.length > 0) byId.set(A2UI_ROOT_ID, { ...root, children: top.filter((id) => !agentIds.includes(id)) });
-  const ctx: Ctx = { origin, host, message, deps: usedDeps, byId, ghUser, setGhUser };
+  // 서버 층만 같은 글의 ask 상태를 본다 — 에이전트 그림의 누름은 ask 와 무관하다.
+  const ask = origin === 'agent' ? null : readAskMeta(message.meta);
+  const answered = ask?.answeredWith != null;
+  const closed = ask?.closedAt != null;
+  const settled = answered || closed;
+  const answeredIndex = answered && ask ? ask.options.findIndex((o) => o.id === ask.answeredWith) : -1;
+  const ctx: Ctx = {
+    origin, host, message, deps: usedDeps, byId, ghUser, setGhUser, settled,
+    answeredIndex: answeredIndex >= 0 ? answeredIndex : null,
+  };
   const ownerId = ownerIdOf(message.meta);
+  const mine = origin === 'server_choice' && !!ask && !settled && askIsForMe(ask.to, myId);
+  const status = ask && settled
+    ? <CardStatus ask={ask} myId={myId} nameOf={(id) => nameOf(accounts, id)} />
+    : undefined;
   return (
     <CardCtx.Provider value={ctx}>
-      <CardFrame origin={origin} agentName={nameOf(accounts, message.authorId)} ownerName={ownerId ? nameOf(accounts, ownerId) : undefined} agentText={agentIds.length > 0 ? agentIds.map((id) => <Node key={id} id={id} />) : undefined}>
+      <CardFrame origin={origin} mine={mine} status={status} agentName={nameOf(accounts, message.authorId)} ownerName={ownerId ? nameOf(accounts, ownerId) : undefined} agentText={agentIds.length > 0 ? agentIds.map((id) => <Node key={id} id={id} />) : undefined}>
         <Node id={A2UI_ROOT_ID} />
       </CardFrame>
     </CardCtx.Provider>
@@ -507,6 +550,57 @@ export function AgentCardUi({ message, deps }: { message: MessageRow; deps?: Pre
     return <A2uiPicture ui={message.ui} />;
   }
   return <CardUi ui={message.ui} origin="agent" message={message} deps={deps} fallback={<RejectBox />} />;
+}
+
+type AskState = NonNullable<ReturnType<typeof readAskMeta>>;
+
+/** AskCard 의 `isForMe` 와 같다 — 'human' 은 사람 아무나라 사람인 나에게는 내 차례다. */
+function askIsForMe(to: AskState['to'], myId: string | null): boolean {
+  if (!myId) return false;
+  return to.kind === 'human' ? true : (to as { accountId?: unknown }).accountId === myId;
+}
+
+/** Column 아이들 중 이어진 GrantButton 을 한 묶음으로. */
+function groupGrants(children: string[], byId: Map<string, A2uiComponent>): (string | string[])[] {
+  const out: (string | string[])[] = [];
+  for (const c of children) {
+    if (byId.get(c)?.component === 'GrantButton') {
+      const last = out[out.length - 1];
+      if (Array.isArray(last)) last.push(c);
+      else out.push([c]);
+    } else {
+      out.push(c);
+    }
+  }
+  return out;
+}
+
+/** 「✓ {label} {time}」(남이 답했으면 · 누가) 또는 닫힌 줄 — 같은 글의 ask meta 에서만(새 요청 없음). */
+function CardStatus({ ask, myId, nameOf: name }: { ask: AskState; myId: string | null; nameOf(id: string): string }) {
+  const t = useT();
+  const locale = useLocale();
+  const timeOf = (iso: string | undefined) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+  };
+  if (ask.answeredWith != null) {
+    const label = ask.options.find((o) => o.id === ask.answeredWith)?.label ?? t('cardUi.status.answeredText');
+    const by = ask.answeredBy && ask.answeredBy !== myId ? name(ask.answeredBy) : null;
+    return (
+      <p role="status" data-testid="card-status" data-state="answered" className="mt-2 text-meta text-fg-muted">
+        {t('cardUi.status.answered', { label, time: timeOf(ask.answeredAt) })}
+        {by && <span data-testid="card-status-by"> · {t('cardUi.status.by', { name: by })}</span>}
+      </p>
+    );
+  }
+  const by = ask.closedBy && ask.closedBy !== myId ? name(ask.closedBy) : null;
+  return (
+    <p role="status" data-testid="card-status" data-state="closed" className="mt-2 text-meta text-fg-muted">
+      {t('cardUi.status.closed', { time: timeOf(ask.closedAt) })}
+      {by && <span data-testid="card-status-by"> · {t('cardUi.status.by', { name: by })}</span>}
+    </p>
+  );
 }
 
 function nameOf(accounts: Record<string, { displayName?: string | null; handle?: string } | undefined>, id: string): string {
