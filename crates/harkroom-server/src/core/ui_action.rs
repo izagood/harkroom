@@ -78,13 +78,13 @@ fn limiter() -> &'static crate::rate_limit::RateLimiter {
     L.get_or_init(crate::rate_limit::RateLimiter::default)
 }
 
-/// 이 턴의 원인 글(`cause`)이 그림 버튼 누름 줄인가. 모르면(없음·읽기 실패) 거짓 — 거짓이면 다른 판정이 그대로 돈다.
+/// 이 턴의 원인 글(`cause`)이 그림 버튼 누름 줄(또는 체크 목록 알림 줄 `meta.uiCheck`)인가. 모르면(없음·읽기 실패) 거짓 — 거짓이면 다른 판정이 그대로 돈다.
 pub async fn cause_is_ui_action(read: &PgPool, cause: Option<&str>) -> bool {
     let Some(c) = cause.filter(|c| is_zod_uuid(c)) else {
         return false;
     };
     sqlx::query_scalar::<_, bool>(
-        "select m.kind = 'system' and m.meta ? 'uiAction' from message m where m.id = $1::uuid",
+        "select m.kind = 'system' and m.meta ?| array['uiAction', 'uiCheck'] from message m where m.id = $1::uuid",
     )
     .bind(c)
     .fetch_optional(read)
@@ -202,7 +202,7 @@ pub fn plain_notice_text(label: &str) -> String {
         .collect()
 }
 
-const MESSAGE_SQL: &str = "select m.channel_id::text, coalesce(m.thread_root_id, m.id)::text, m.author_id::text, \
+pub(crate) const MESSAGE_SQL: &str = "select m.channel_id::text, coalesce(m.thread_root_id, m.id)::text, m.author_id::text, \
         a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null, m.kind, m.ui, \
         coalesce((extract(epoch from m.edited_at) * 1000)::int8, 0), m.principal_account_id::text, \
         ch.archived_at is not null, m.meta \
@@ -210,12 +210,12 @@ const MESSAGE_SQL: &str = "select m.channel_id::text, coalesce(m.thread_root_id,
   where m.id = $1::uuid and m.deleted_at is null";
 
 /// 누른 버튼의 글이 누름 줄을 몇 번 거쳐 왔나 — 글 → 그 글을 쓴 턴의 원인(`cause_message_id`) 이 누름 줄이면 그 줄이 가리킨 버튼 글로.
-const CHAIN_SQL: &str = "with recursive w (mid, hop, n) as ( \
+pub(crate) const CHAIN_SQL: &str = "with recursive w (mid, hop, n) as ( \
         select m.cause_message_id, 0, 0 from message m where m.id = $1::uuid \
         union all \
         select b.cause_message_id, w.hop + 1, w.n + 1 \
-          from w join message l on l.id = w.mid and l.kind = 'system' and l.meta ? 'uiAction' \
-          join message b on b.id = nullif(l.meta->'uiAction'->>'messageId', '')::uuid \
+          from w join message l on l.id = w.mid and l.kind = 'system' and l.meta ?| array['uiAction', 'uiCheck'] \
+          join message b on b.id = nullif(coalesce(l.meta->'uiAction'->>'messageId', l.meta->'uiCheck'->>'messageId'), '')::uuid \
          where w.hop < 10) \
      select coalesce(max(n), 0)::int8 from w";
 

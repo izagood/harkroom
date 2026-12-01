@@ -139,11 +139,11 @@ const READ_CREATE_LEASE_SQL: &str = "select l.id::text, l.agent_id::text, l.oper
             c.owner_account_id::text as owner_id, \
             coalesce(o.deleted_at is not null or o.disabled_at is not null, true) as owner_inactive, \
             m.author_id::text as cause_author_id, \
-            case when m.meta ? 'uiAction' then 'ui_action' else a.kind end as cause_kind, \
+            case when m.meta ?| array['uiAction', 'uiCheck'] then 'ui_action' else a.kind end as cause_kind, \
             case when m.meta ? 'ask' and m.meta->'ask'->>'mirrorOf' is null and m.meta->'ask'->>'answeredVia' is null \
                  then m.author_id::text end as cause_ask_author_id, \
             m.meta->'ask'->>'answeredBy' as ask_answered_by, ans.kind as ask_answerer_kind, \
-            coalesce(m.meta ? 'uiAction', false) as cause_ui_action \
+            coalesce(m.meta ?| array['uiAction', 'uiCheck'], false) as cause_ui_action \
        from secret_turn_lease l \
        left join agent_config c on c.account_id = l.agent_id \
        left join account o on o.id = c.owner_account_id \

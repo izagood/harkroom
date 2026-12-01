@@ -32,13 +32,39 @@ pub enum TargetWake {
 pub struct UiActionWake {
     /// 누른 사람(줄 글쓴이) 계정 id.
     pub by: Option<String>,
-    /// `{messageId, componentId, label, value}` JSON 한 줄.
+    /// `{messageId, componentId, label, value}` JSON 한 줄. 체크 목록 알림이면 `{messageId, componentId, total}`.
     pub data: String,
+    /// 체크 목록(`Checklist`, `notify = all_done`)이 다 찼다는 알림 줄(`meta.uiCheck`)이다 — 누름이 아니다.
+    pub all_done: bool,
 }
 
 /// 누름 줄 → [`UiActionWake`]. 줄이 누름 꼴이 아니면(`meta.uiAction` 없음) `None` — 그때는 보통 멘션처럼 뜬다.
 pub fn ui_action_wake(mention: &Value) -> Option<UiActionWake> {
-    let ua = mention.get("meta")?.get("uiAction")?.as_object()?;
+    let by = || {
+        mention
+            .get("authorId")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let meta = mention.get("meta")?;
+    // 체크 목록 알림 줄 — 라벨은 줄에 없다. 항목별 상태는 `message.read` 의 `uiState`(계정 id 만)로 읽는다.
+    if let Some(uc) = meta.get("uiCheck").and_then(Value::as_object) {
+        let pick = |k: &str| uc.get(k).and_then(Value::as_str).unwrap_or_default();
+        let data = serde_json::json!({
+            "messageId": pick("messageId"),
+            "componentId": pick("componentId"),
+            "total": uc.get("total").and_then(Value::as_u64).unwrap_or(0),
+        })
+        .to_string()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e");
+        return Some(UiActionWake {
+            by: by(),
+            data,
+            all_done: true,
+        });
+    }
+    let ua = meta.get("uiAction")?.as_object()?;
     let pick = |k: &str| ua.get(k).and_then(Value::as_str).unwrap_or_default();
     let data = serde_json::json!({
         "messageId": pick("messageId"),
@@ -50,11 +76,9 @@ pub fn ui_action_wake(mention: &Value) -> Option<UiActionWake> {
     .replace('<', "\\u003c")
     .replace('>', "\\u003e");
     Some(UiActionWake {
-        by: mention
-            .get("authorId")
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        by: by(),
         data,
+        all_done: false,
     })
 }
 

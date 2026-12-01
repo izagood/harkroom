@@ -282,13 +282,22 @@ async fn message_read(pool: &PgPool, me: &Account, args: &Value) -> Option<Strin
     {
         return Some(err("forbidden", "not a member of this dm channel"));
     }
-    let rows: Vec<String> =
+    let mut rows: Vec<String> =
         crate::core::msg_list::rows_for_mcp(pool, channel, since, limit, thread)
             .await
             .ok()?
             .iter()
             .map(|r| minify(r))
             .collect();
+    // 체크 목록 ✓ 상태 — Checklist 가 든 글에만 `uiState`(계정 id 만)를 붙인다. 스위치가 꺼져 있으면 아무것도 하지 않는다.
+    if crate::core::ui_check::switch_on()
+        && rows.iter().any(|r| r.contains("\"Checklist\""))
+        && let Ok(mut conn) = pool.acquire().await
+    {
+        for r in rows.iter_mut().filter(|r| r.contains("\"Checklist\"")) {
+            crate::core::ui_check::attach(&mut conn, r).await;
+        }
+    }
     let arr = denormalize_marked(pool, &rows).await?;
     Some(text_result(&format!("{{\"messages\":{arr}}}")))
 }

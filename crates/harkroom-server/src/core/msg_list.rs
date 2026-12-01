@@ -690,6 +690,7 @@ pub(crate) async fn read_list_row(
     attach_plan_progress(conn, &mut rows, false).await?;
     let [mut row] = rows;
     super::card_ui::attach(&mut row.body);
+    super::ui_check::attach(conn, &mut row.body).await;
     Ok(Some(row.body))
 }
 
@@ -796,6 +797,13 @@ async fn fetch_rows_with(
     // R5 카드 B(Q1): 모든 행에 출처 도장·서버 투영을 붙인다 — 읽을 때만, 저장하지 않는다.
     for r in rows.iter_mut() {
         super::card_ui::attach(&mut r.body);
+    }
+    // 체크 목록 ✓ 상태(`uiState`) — 스위치가 켜져 있을 때만. Checklist 가 든 행만 DB 를 묻는다.
+    if super::ui_check::switch_on() {
+        let mut conn = pool.acquire().await?;
+        for r in rows.iter_mut() {
+            super::ui_check::attach(&mut conn, &mut r.body).await;
+        }
     }
 
     Ok(rows)

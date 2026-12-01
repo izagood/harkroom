@@ -128,6 +128,13 @@ fn ui_arg(args: &Value) -> Result<Option<Value>, String> {
         }
         Some(v) => v.clone(),
     };
+    // 체크 목록(카탈로그 v5)은 스위치가 켜져 있을 때만 받는다 — 꺼져 있으면 검증기가 알든 모르든 여기서 거절한다.
+    if crate::core::ui_check::has_checklist(&v) && !crate::core::ui_check::switch_on() {
+        return Err(ui_err(&a2ui_check::UiReject {
+            code: "unsupported",
+            id: None,
+        }));
+    }
     a2ui_check::check_ui_for(&v, a2ui_check::UiUse::Agent).map_err(|r| ui_err(&r))?;
     Ok(Some(v))
 }
@@ -3059,6 +3066,19 @@ mod tests {
             assert_eq!(inner["error"]["code"], "ui_invalid");
             inner["error"].clone()
         };
+        // 체크 목록은 스위치(`HARKROOM_UI_CHECKLIST`, 기본 꺼짐)가 꺼져 있으면 검증기에 닿기 전에 거절한다.
+        let list = json!([
+            good[0].clone(),
+            {"version": good[1]["version"].clone(), "updateComponents": {
+                "surfaceId": good[1]["updateComponents"]["surfaceId"].clone(),
+                "components": [{"id": "root", "component": "Checklist",
+                                "items": [{"id": "one", "label": "One"}]}]}}
+        ]);
+        assert!(!crate::core::ui_check::switch_on());
+        assert_eq!(
+            reason(ui_arg(&json!({ "ui": list })))["reason"],
+            "unsupported"
+        );
         // 스키마 거절 — 원문(본문 글자)은 오류에 없다.
         let mut bad = good.clone();
         let secret = "ZZ-ui-original-text-ZZ";

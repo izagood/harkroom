@@ -309,6 +309,12 @@ pub const MOVED_WRITE: &[Moved] = &[
         path: "/messages/{id}/ui-action",
         route: || axum::routing::post(crate::core::ui_action::press),
     },
+    // 체크 목록 ✓(`core/ui_check.rs`) — 사람 세션만. 스위치가 꺼져 있으면 404. 상한은 Rust 프로세스 리미터가 센다.
+    Moved {
+        key: "POST /messages/{id}/ui-check",
+        path: "/messages/{id}/ui-check",
+        route: || axum::routing::post(crate::core::ui_check::check),
+    },
     Moved {
         key: "POST /admin/reports/{id}/resolve",
         path: "/admin/reports/{id}/resolve",

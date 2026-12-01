@@ -654,7 +654,7 @@ mod tests {
             })
             .collect();
         stampers.sort();
-        assert_eq!(stampers, ["src/core/ui_action.rs"]);
+        assert_eq!(stampers, ["src/core/ui_action.rs", "src/core/ui_check.rs"]);
 
         let golden: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(root.join("golden/sql_fragments.json")).expect("read golden"),
