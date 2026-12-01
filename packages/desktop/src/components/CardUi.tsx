@@ -593,6 +593,13 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
     ? { label: pressKey.slice(pressKey.indexOf('\u0000') + 1), at: new Date(pressKey.slice(0, pressKey.indexOf('\u0000'))) }
     : origin === 'agent' ? done : null;
   ctx.folded = !!pressed;
+  // 접혀서 그릴 것이 하나도 안 남은 뿌리는 그리지 않는다 — 빈 Column 자리만큼 머리와 「✓」 상태 줄 사이가 뜨던 것(#2678 캡처).
+  const foldsAway = (c: A2uiComponent): boolean =>
+    c.component === 'Column'
+      ? (c.children ?? []).every((id) => { const n = byId.get(id); return !n || foldsAway(n); })
+      : (ctx.folded && (c.component === 'Button' || c.component === 'ChoicePicker'))
+        || (settled && (c.component === 'ChoicePicker' || c.component === 'TextField'));
+  const bodyGone = !!root && (ctx.folded || settled) && foldsAway(byId.get(A2UI_ROOT_ID) ?? root);
   const ownerId = ownerIdOf(message.meta);
   const mine = origin === 'server_choice' && !!ask && !settled && askIsForMe(ask.to, myId);
   const status = ask && settled
@@ -602,7 +609,7 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   return (
     <CardCtx.Provider value={ctx}>
       <CardFrame origin={origin} mine={mine} status={status} foot={foot} agentName={nameOf(accounts, message.authorId)} ownerName={ownerId ? nameOf(accounts, ownerId) : undefined} agentText={agentIds.length > 0 ? agentIds.map((id) => <Node key={id} id={id} />) : undefined}>
-        <Node id={A2UI_ROOT_ID} />
+        {!bodyGone && <Node id={A2UI_ROOT_ID} />}
       </CardFrame>
     </CardCtx.Provider>
   );
@@ -657,7 +664,7 @@ function CardStatus({ ask, myId, nameOf: name }: { ask: AskState; myId: string |
     const label = ask.options.find((o) => o.id === ask.answeredWith)?.label ?? t('cardUi.status.answeredText');
     const by = ask.answeredBy && ask.answeredBy !== myId ? name(ask.answeredBy) : null;
     return (
-      <p role="status" data-testid="card-status" data-state="answered" className="mt-2 text-meta text-fg-muted">
+      <p role="status" data-testid="card-status" data-state="answered" className="mt-2 first:mt-0 text-meta text-fg-muted">
         {t('cardUi.status.answered', { label, time: timeOf(ask.answeredAt) })}
         {by && <span data-testid="card-status-by"> · {t('cardUi.status.by', { name: by })}</span>}
       </p>
@@ -665,7 +672,7 @@ function CardStatus({ ask, myId, nameOf: name }: { ask: AskState; myId: string |
   }
   const by = ask.closedBy && ask.closedBy !== myId ? name(ask.closedBy) : null;
   return (
-    <p role="status" data-testid="card-status" data-state="closed" className="mt-2 text-meta text-fg-muted">
+    <p role="status" data-testid="card-status" data-state="closed" className="mt-2 first:mt-0 text-meta text-fg-muted">
       {t('cardUi.status.closed', { time: timeOf(ask.closedAt) })}
       {by && <span data-testid="card-status-by"> · {t('cardUi.status.closedBy', { name: by })}</span>}
     </p>
@@ -677,7 +684,7 @@ function PressedStatus({ label, at, who }: { label: string; at: Date; who: strin
   const locale = useLocale();
   const time = Number.isNaN(at.getTime()) ? '' : at.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
   return (
-    <p role="status" data-testid="card-status" data-state="pressed" className="mt-2 flex flex-wrap items-baseline gap-x-1.5 text-meta text-fg-muted">
+    <p role="status" data-testid="card-status" data-state="pressed" className="mt-2 first:mt-0 flex flex-wrap items-baseline gap-x-1.5 text-meta text-fg-muted">
       <span aria-hidden="true" className="font-semibold text-success">✓</span>
       <span className="font-medium text-fg">{label}</span>
       <span>· {[who, time].filter(Boolean).join(' ')}</span>

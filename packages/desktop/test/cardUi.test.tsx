@@ -315,6 +315,13 @@ describe('Q4', () => {
     expect(screen.getByTestId('card-status-by').textContent).toContain('someone-');
   });
 
+  it('f1: folded ask with nothing left renders no empty Column above the status line', () => {
+    const answered = { ...askMeta, ask: { ...askMeta.ask, answeredWith: 'opt-no', answeredAt: '2026-01-01T00:00:00Z' } };
+    const { container } = render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: answered })} deps={deps()} fallback={null} />);
+    expect(container.querySelector('[data-a2ui="Column"]')).toBeNull();
+    expect(screen.getByTestId('card-status').className).toContain('first:mt-0');
+  });
+
   it('open choice: hint shown, enabled; closed: closed status', () => {
     render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: askMeta })} deps={deps()} fallback={null} />);
     expect(screen.getByTestId('card-choice-hint')).toBeTruthy();

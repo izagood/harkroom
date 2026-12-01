@@ -123,13 +123,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(app.threadLoad['root'], LoadState.loaded);
 
-    // 누르면 카드 안에 「✓ Start 시각」이 서고 흐려진다.
+    // 누르면 카드가 접혀 버튼이 걷히고 「✓ Start 시각」만 남는다(선택지 A안 #5).
     await tester.tap(find.byKey(const Key('card-button-go')));
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
     await tester.pump();
     expect(_pressed, 1);
     expect(find.byKey(const Key('card-status')), findsOneWidget);
-    expect(find.byKey(const Key('card-dimmed')), findsOneWidget);
+    expect(find.byKey(const Key('card-button-go')), findsNothing);
 
     // 서버가 카드 아래에 누름 시스템 줄을 붙인다(R5 설계) — 줄 자리가 하나씩 밀린다.
     app.applyEvent({
@@ -142,6 +142,6 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
 
     expect(find.byKey(const Key('card-status')), findsOneWidget);
-    expect(find.byKey(const Key('card-dimmed')), findsOneWidget);
+    expect(find.byKey(const Key('card-button-go')), findsNothing);
   });
 }
