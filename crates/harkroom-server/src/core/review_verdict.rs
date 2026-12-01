@@ -366,7 +366,8 @@ pub struct Now<'a> {
 /// 마지막 줄이 지금 PR 의 게이트를 채우는가(순수 판정 — 머지 판정이 쓸 자리, 이 판에서는 부르는 곳이 없다).
 /// - 마지막 줄만 본다: 막음이면 앞선 OK 가 있어도 없는 것이다.
 /// - 검토자가 머지를 부른 에이전트이거나 PR 을 만든 에이전트면 없는 것이다.
-/// - 이어지는 조건: head 가 같다, 또는 「diffId 가 양쪽 다 비지 않고 같으며 base 이름도 같다」. diffId 가 빈 값이면 head 만 본다.
+/// - 이어지는 조건: base 이름이 같고, 거기에 head 가 같거나 「diffId 가 양쪽 다 비지 않고 같다」. diffId 가 빈 값이면 head 만 본다.
+///   base 이름이 다르면 head 가 같아도 잇지 않는다 — 대상 브랜치를 돌리면 같은 head 로도 머지될 변경이 달라진다.
 pub fn standing(latest: Option<&Latest>, now: Now<'_>) -> Standing {
     let Some(l) = latest else {
         return Standing::Missing("none");
@@ -381,13 +382,16 @@ pub fn standing(latest: Option<&Latest>, now: Now<'_>) -> Standing {
     if same(&l.reviewer_id, now.merger) || now.author.is_some_and(|a| same(&l.reviewer_id, a)) {
         return Standing::Missing("self_review");
     }
+    if l.base_ref != now.base_ref {
+        return Standing::Missing("stale");
+    }
     if hex_ok(now.head, 40) && l.head == now.head {
         return Standing::Pass {
             id: l.id.clone(),
             by: Match::Head,
         };
     }
-    if hex_ok(&l.diff_id, 64) && l.diff_id == now.diff_id && l.base_ref == now.base_ref {
+    if hex_ok(&l.diff_id, 64) && l.diff_id == now.diff_id {
         return Standing::Pass {
             id: l.id.clone(),
             by: Match::DiffId,
@@ -610,12 +614,17 @@ mod tests {
             Standing::Missing("none")
         );
         assert_eq!(
-            standing(Some(&ok), now(&h, "", "release")),
+            standing(Some(&ok), now(&h, "", "main")),
             Standing::Pass {
                 id: "v1".into(),
                 by: Match::Head
             },
-            "head 가 같으면 이어진다"
+            "head·base 이름이 같으면 이어진다"
+        );
+        assert_eq!(
+            standing(Some(&ok), now(&h, &d, "release")),
+            Standing::Missing("stale"),
+            "base 이름이 다르면 head·diffId 가 같아도 잇지 않는다"
         );
         assert_eq!(
             standing(Some(&ok), now(&h2, &d, "main")),

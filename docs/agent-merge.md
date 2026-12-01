@@ -210,7 +210,7 @@ GitHub 의 `mergeStateStatus: UNSTABLE` 은 「초록이 아닌 체크가 있지
 - 무엇을 적나: 저장소·PR·head·diffId(변경 지문)·base 이름·base sha·게이트·판정·검토자·시각. head·diffId·base 는 오퍼레이터가
   gh 로 읽은 값이고 에이전트가 인자로 줄 수 없다. 읽는 사이 PR 이 움직이면 적지 않는다(`head_moved`).
 - 어떻게 세나: (저장소, PR, 게이트)의 **마지막** 줄 하나. 나중에 막음이 오면 앞선 OK 는 죽는다. 줄은 고치거나 지우지 못하고
-  7일 뒤에는 세지 않는다. 판정이 지금 PR 로 이어지는 조건은 head 가 같거나, diffId 가 비지 않고 같으며 base 이름도 같은 것이다.
+  7일 뒤에는 세지 않는다. 판정이 지금 PR 로 이어지는 조건은 base 이름이 같고, 거기에 head 가 같거나 diffId 가 비지 않고 같은 것이다(base 이름이 다르면 head 가 같아도 잇지 않는다).
   검토자가 머지를 부른 에이전트이거나 PR 을 만든 에이전트면 그 게이트는 없는 것으로 본다.
 - 켤 때 필요한 권한: 쓰기 역할에 `review_verdict` SELECT·INSERT(UPDATE·DELETE 는 주지 않는다).
 
