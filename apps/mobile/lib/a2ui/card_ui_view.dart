@@ -252,7 +252,7 @@ class _CardUiViewState extends State<CardUiView> {
                   ],
                 ),
                 const SizedBox(height: 8),
-                if (root != null) _node(context, router, byId, root, 0),
+                if (root != null) _safeNode(context, router, byId, root),
                 if (status != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
@@ -265,6 +265,17 @@ class _CardUiViewState extends State<CardUiView> {
       ),
     );
     return dimmed ? Opacity(key: const Key('card-dimmed'), opacity: 0.7, child: card) : card;
+  }
+
+  /// 트리를 그리다 예외가 나면 점선 상자 한 줄로 — **릴리스 빌드의 ErrorWidget 은 연회색 상자이고, 높이가 정해지지 않은
+  /// 피드 안에서는 100,000 논리 픽셀까지 커져 화면을 덮는다**(12-01 실기기, `spans` 만 있는 Text).
+  Widget _safeNode(BuildContext context, CardPressRouter router, Map<String, Map> byId, Map root) {
+    try {
+      return _node(context, router, byId, root, 0);
+    } catch (e, st) {
+      FlutterError.reportError(FlutterErrorDetails(exception: e, stack: st, library: 'card_ui_view'));
+      return const A2uiRejected();
+    }
   }
 
   Widget _node(BuildContext context, CardPressRouter router, Map<String, Map> byId, Map c, int depth) {
@@ -293,6 +304,8 @@ class _CardUiViewState extends State<CardUiView> {
           ],
         );
       case 'Text':
+        // v4 `spans`(링크 조각)는 예전 그림과 같은 [A2uiText] 로 — `text` 가 없으니 아래 평문 길로 가면 예외다.
+        if (c['spans'] is List) return KeyedSubtree(key: Key('card-text-$id'), child: A2uiText(c: c));
         // 평문 — 마크다운·자동 링크를 지나지 않는다(B9). agent- 글도 서버 글도 같은 Text 다.
         final variant = c['variant'];
         return Text(
@@ -306,6 +319,8 @@ class _CardUiViewState extends State<CardUiView> {
       case 'Table':
         final cols = (c['columns'] as List).cast<String>();
         final rows = (c['rows'] as List).cast<List>();
+        // v4 링크 칸(`{text, href}`)이 있으면 예전 그림의 표로 — 한 줄 글자로 이으면 Map 이 그대로 찍히고 링크도 죽는다.
+        if (rows.any((r) => r.any((v) => v is Map))) return A2uiTable(key: Key('card-table-$id'), c: c);
         return Text(
           [cols.join(' · '), for (final r in rows) r.join(' · ')].join('\n'),
           style: TextStyle(color: k.fg),
