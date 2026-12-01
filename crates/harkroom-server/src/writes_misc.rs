@@ -87,8 +87,10 @@ pub fn parse_claim(body: &Body, with_ttl: bool) -> Option<ClaimKey> {
 }
 
 #[allow(clippy::result_large_err)] // 거절이 곧 axum 응답이다(CI clippy 1.99).
-async fn agent_claim_gate(req: Request) -> Result<(Body, crate::auth::Account), Response> {
-    let (body, RequireAccount(me, _), _) = body_then::<RequireAccount>(req).await?;
+async fn agent_claim_gate(
+    req: Request,
+) -> Result<(Body, crate::auth::Account, Option<String>), Response> {
+    let (body, RequireAccount(me, auth), _) = body_then::<RequireAccount>(req).await?;
     if me.kind != "agent" {
         return Err(json_err(
             StatusCode::FORBIDDEN,
@@ -96,13 +98,13 @@ async fn agent_claim_gate(req: Request) -> Result<(Body, crate::auth::Account), 
             "thread claims are only for agent accounts",
         ));
     }
-    Ok((body, me))
+    Ok((body, me, auth.operator.map(|o| o.id)))
 }
 
 /// `POST /agent/thread-claims` — 잡기·하트비트. 남이 산 임대를 쥐었으면 409(`expiresAt` 실음), 에이전트별 동시 턴 상한
 /// ([`turn_cap`])이 찼으면 409 `agent_turn_cap`. `cache-control: no-store`.
 pub async fn claim(State(st): State<AppState>, req: Request) -> Response {
-    let (body, me) = tri!(agent_claim_gate(req).await);
+    let (body, me, operator) = tri!(agent_claim_gate(req).await);
     let Some(k) = parse_claim(&body, true) else {
         return json_err(StatusCode::BAD_REQUEST, "bad_request", CLAIM_BAD);
     };
@@ -122,6 +124,8 @@ pub async fn claim(State(st): State<AppState>, req: Request) -> Response {
     };
     let mut r = match db!(turn_cap::claim(pool, want, turn_cap::cap_from_env()).await) {
         turn_cap::Outcome::Held(at) => {
+            // 그림자: 스레드 집 규칙·최소 판을 요청 밖에서 잰다(응답은 그대로).
+            crate::core::thread_home::note(&me.id, &k.channel, &k.root, operator.as_deref());
             json_ok(json!({ "claimed": true, "expiresAt": at }).to_string())
         }
         turn_cap::Outcome::Taken(held) => conflict(json!({
@@ -145,7 +149,7 @@ pub async fn claim(State(st): State<AppState>, req: Request) -> Response {
 
 /// `POST /agent/thread-claims/release` — 멱등(이미 없거나 남의 것이어도 204, 남의 임대는 지우지 않는다).
 pub async fn release(State(st): State<AppState>, req: Request) -> Response {
-    let (body, me) = tri!(agent_claim_gate(req).await);
+    let (body, me, _) = tri!(agent_claim_gate(req).await);
     let Some(k) = parse_claim(&body, false) else {
         return json_err(StatusCode::BAD_REQUEST, "bad_request", CLAIM_BAD);
     };

@@ -1,0 +1,248 @@
+//! 기기 두 대가 같은 스레드를 잡을 때 — 스레드 임대는 한 대만 쥐고(`turn_cap::claim`), 스레드 집 판정(`thread_home::judge`)은
+//! 마지막 턴 임대 기기·붙어 있음·허용 표를 실제 스키마에서 읽는다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
+use harkroom_server::core::thread_home::{Home, THREAD_HOME_PRIVILEGES, judge};
+use harkroom_server::core::turn_cap::{Outcome, Want, claim};
+use sqlx::PgPool;
+
+async fn db() -> Option<PgPool> {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return None;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let missing = harkroom_server::write::missing_in(&pool, THREAD_HOME_PRIVILEGES, &[])
+        .await
+        .unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+    Some(pool)
+}
+
+async fn id(pool: &PgPool, sql: &'static str, binds: &[&str]) -> String {
+    let mut q = sqlx::query_scalar(sql);
+    for b in binds {
+        q = q.bind(*b);
+    }
+    q.fetch_one(pool).await.unwrap()
+}
+
+async fn run(pool: &PgPool, sql: &'static str, binds: &[&str]) {
+    let mut q = sqlx::query(sql);
+    for b in binds {
+        q = q.bind(*b);
+    }
+    q.execute(pool).await.unwrap();
+}
+
+struct World {
+    agent: String,
+    channel: String,
+    root: String,
+    /// 붙어 있는 기기 둘.
+    a: String,
+    b: String,
+}
+
+/// 사람·에이전트·채널·뿌리 글과, 방금 본(붙어 있는) 오퍼레이터 둘. `tag` 는 시험마다 달라야 한다.
+async fn world(pool: &PgPool, tag: &str) -> World {
+    const ACCOUNT: &str = "insert into account (kind, handle, display_name, login_id) \
+         values ($1, $2, $2, case when $1 = 'human' then $2 end) returning id::text";
+    const OPERATOR: &str = "insert into operator (owner_account_id, name, token_hash, last_seen_at, version) \
+         values ($1::uuid, $2, $2, now(), '0.5.200') returning id::text";
+    let human = id(pool, ACCOUNT, &["human", &format!("th_h_{tag}")]).await;
+    let agent = id(pool, ACCOUNT, &["agent", &format!("th_a_{tag}")]).await;
+    let channel = id(
+        pool,
+        "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'public', $2::uuid) returning id::text",
+        &[&format!("th-{tag}"), &human],
+    )
+    .await;
+    let root = id(
+        pool,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'root', 'user') returning id::text",
+        &[&channel, &human],
+    )
+    .await;
+    let a = id(pool, OPERATOR, &[&human, &format!("th-op-a-{tag}")]).await;
+    let b = id(pool, OPERATOR, &[&human, &format!("th-op-b-{tag}")]).await;
+    World {
+        agent,
+        channel,
+        root,
+        a,
+        b,
+    }
+}
+
+async fn allow(pool: &PgPool, agent: &str, op: &str) {
+    run(
+        pool,
+        "insert into agent_operator_allow (agent_id, operator_id) values ($1::uuid, $2::uuid)",
+        &[agent, op],
+    )
+    .await;
+}
+
+async fn home(pool: &PgPool, w: &World, asker: &str) -> Home {
+    judge(pool, &w.agent, &w.channel, &w.root, asker)
+        .await
+        .unwrap()
+        .expect("operator row")
+        .home
+}
+
+#[tokio::test]
+async fn two_devices_cannot_hold_one_thread_at_once() {
+    let Some(pool) = db().await else { return };
+    let w = world(&pool, "race").await;
+    // 기기마다 러너가 다르니 holder 도 다르다. 동시에 여럿이 잡아도 쥐는 것은 하나다.
+    let mut tasks = vec![];
+    for n in 0..8 {
+        let (pool, agent, channel, root) = (
+            pool.clone(),
+            w.agent.clone(),
+            w.channel.clone(),
+            w.root.clone(),
+        );
+        tasks.push(tokio::spawn(async move {
+            let holder = format!("device-{n}");
+            let want = Want {
+                agent: &agent,
+                channel: &channel,
+                root: &root,
+                holder: &holder,
+                ttl_secs: 90,
+            };
+            // 상한이 켜진 갈래와 꺼진 갈래를 섞는다.
+            let cap = if n % 2 == 0 { Some(16) } else { None };
+            claim(&pool, want, cap).await.unwrap()
+        }));
+    }
+    let mut held = 0;
+    for t in tasks {
+        match t.await.unwrap() {
+            Outcome::Held(_) => held += 1,
+            Outcome::Taken(at) => assert!(at.is_some()),
+            Outcome::Capped { .. } => panic!("cap 16 is not reached by one thread"),
+        }
+    }
+    assert_eq!(held, 1);
+}
+
+#[tokio::test]
+async fn home_is_the_device_of_the_last_turn() {
+    let Some(pool) = db().await else { return };
+    let w = world(&pool, "home").await;
+    allow(&pool, &w.agent, &w.a).await;
+    allow(&pool, &w.agent, &w.b).await;
+    // 돈 턴이 없는 스레드에는 집이 없다.
+    assert_eq!(home(&pool, &w, &w.b).await, Home::None);
+
+    lease_at(&pool, &w, &w.a, 10).await;
+    assert_eq!(home(&pool, &w, &w.a).await, Home::Same);
+    // 집이 붙어 있고 허용돼 있으면 다른 기기의 잡기는 막았을 잡기다.
+    assert_eq!(home(&pool, &w, &w.b).await, Home::WouldBlock);
+
+    // 집을 60초 넘게 못 봤으면 넘겨받는다.
+    run(
+        &pool,
+        "update operator set last_seen_at = now() - interval '61 seconds' where id = $1::uuid",
+        &[&w.a],
+    )
+    .await;
+    assert_eq!(home(&pool, &w, &w.b).await, Home::Takeover("home_away"));
+    run(
+        &pool,
+        "update operator set last_seen_at = now() where id = $1::uuid",
+        &[&w.a],
+    )
+    .await;
+    assert_eq!(home(&pool, &w, &w.b).await, Home::WouldBlock);
+
+    // 회수된 기기는 붙어 있지 않은 것이다.
+    run(
+        &pool,
+        "update operator set revoked_at = now() where id = $1::uuid",
+        &[&w.a],
+    )
+    .await;
+    assert_eq!(home(&pool, &w, &w.b).await, Home::Takeover("home_away"));
+    run(
+        &pool,
+        "update operator set revoked_at = null where id = $1::uuid",
+        &[&w.a],
+    )
+    .await;
+
+    // 허용에서 빠진 집은 집이 아니다.
+    run(
+        &pool,
+        "delete from agent_operator_allow where agent_id = $1::uuid and operator_id = $2::uuid",
+        &[&w.agent, &w.a],
+    )
+    .await;
+    assert_eq!(
+        home(&pool, &w, &w.b).await,
+        Home::Takeover("home_not_allowed")
+    );
+    allow(&pool, &w.agent, &w.a).await;
+
+    // 더 새 턴이 다른 기기에서 돌면 집이 옮겨 간다.
+    lease_at(&pool, &w, &w.b, 1).await;
+    assert_eq!(home(&pool, &w, &w.b).await, Home::Same);
+    assert_eq!(home(&pool, &w, &w.a).await, Home::WouldBlock);
+}
+
+#[tokio::test]
+async fn other_threads_and_agents_do_not_make_a_home() {
+    let Some(pool) = db().await else { return };
+    let w = world(&pool, "scope").await;
+    let other = world(&pool, "scope2").await;
+    allow(&pool, &w.agent, &w.a).await;
+    // 다른 스레드·다른 에이전트의 턴은 이 스레드의 집이 아니다.
+    lease_at(&pool, &other, &w.a, 5).await;
+    assert_eq!(home(&pool, &w, &w.b).await, Home::None);
+    // 묻는 오퍼레이터의 판도 같이 읽힌다. 모르는 오퍼레이터는 줄이 없다.
+    let j = judge(&pool, &w.agent, &w.channel, &w.root, &w.b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(j.version.as_deref(), Some("0.5.200"));
+    assert!(
+        judge(
+            &pool,
+            &w.agent,
+            &w.channel,
+            &w.root,
+            "00000000-0000-4000-8000-000000000001"
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+}
+
+/// 그 스레드에서 `op` 기기가 `age_min` 분 전에 돈(이미 끝난) 턴 임대 하나 — 원인 글도 함께 깐다.
+async fn lease_at(pool: &PgPool, w: &World, op: &str, age_min: i32) {
+    let cause = id(
+        pool,
+        "insert into message(channel_id, author_id, body, kind, thread_root_id) \
+         values ($1::uuid, $2::uuid, 'cause', 'user', $3::uuid) returning id::text",
+        &[&w.channel, &w.agent, &w.root],
+    )
+    .await;
+    sqlx::query(
+        "insert into secret_turn_lease (token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, \
+           created_at, expires_at, ended_at) \
+         values (gen_random_uuid()::text, $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, \
+           now() - make_interval(mins => $6), now() + interval '1 hour', now())",
+    )
+    .bind(&w.agent)
+    .bind(op)
+    .bind(&cause)
+    .bind(&w.channel)
+    .bind(&w.root)
+    .bind(age_min)
+    .execute(pool)
+    .await
+    .unwrap();
+}
