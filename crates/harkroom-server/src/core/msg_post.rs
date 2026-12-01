@@ -1384,6 +1384,20 @@ pub(crate) async fn post_tx(
     })
 }
 
+/// 그 글이 이 채널의 최상위 글인가(지워진 글도 센다) — [`post_in_tx`] 가 tx 첫 줄에서 재는 것과 같은 문장이다.
+pub(crate) async fn thread_root_in_channel(
+    conn: &mut sqlx::PgConnection,
+    root: &str,
+    channel: &str,
+) -> sqlx::Result<bool> {
+    Ok(sqlx::query(sql().root_of.as_str())
+        .bind(root)
+        .bind(channel)
+        .fetch_optional(conn)
+        .await?
+        .is_some())
+}
+
 /// TS `channel.kind = 'dm'` — 없는 채널은 거짓(insert 가 FK 로 실패한다, TS 와 같다).
 pub(crate) async fn channel_is_dm(read: &PgPool, channel: &str) -> sqlx::Result<bool> {
     let kind: Option<String> = sqlx::query_scalar(sql().channel_kind.as_str())

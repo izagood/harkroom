@@ -2026,6 +2026,13 @@ pub async fn answer_call(
     if !picks.is_empty() && !picks_ok {
         return None;
     }
+    // 채널을 볼 수 있는가를 **무엇을 읽기 전에** 잰다 — 아래의 대상 풀기·접속 읽기·계획 읽기는 답의 거절 코드로 드러나므로, 이 판정이
+    // 글을 세우는 길([`post_full`])에만 있으면 못 보는 채널에 대해서도 그 읽기의 결과가 나간다.
+    match channel_visible(&st.read, &me.id, &a.channel).await {
+        Ok(true) => {}
+        Ok(false) => return Some(err("forbidden", "not a member of this dm channel")),
+        Err(_) => return None,
+    }
     let keys: Vec<String> = to.iter().map(|t| call_key(t)).collect();
     let (ids, handles): (Vec<String>, Vec<String>) = keys.into_iter().partition(|k| is_uuid(k));
     let mut conn = st.read.acquire().await.ok()?;
@@ -2164,6 +2171,13 @@ pub async fn answer_call(
     let plan_doc: Option<Value> = match (expect, root.as_deref()) {
         (Expect::None, _) | (_, None) => None,
         (_, Some(r)) => {
+            // 계획은 스레드 뿌리만으로 읽힌다 — 그 뿌리가 이 채널의 최상위 글인지 먼저 본다(글 tx 의 첫 줄과 같은 판정). 아니면 다른
+            // 채널 스레드의 계획이 읽힌다.
+            match msg_post::thread_root_in_channel(&mut conn, r, &a.channel).await {
+                Ok(true) => {}
+                Ok(false) => return Some(err("bad_thread", BAD_THREAD)),
+                Err(_) => return None,
+            }
             let read: Result<Option<Value>, _> =
                 sqlx::query_scalar(crate::core::implicit_delegation::plan_doc_sql())
                     .bind(r)

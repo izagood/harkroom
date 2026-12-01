@@ -283,4 +283,126 @@ async fn team_in_to_expands_and_gates_each_member() {
     let big = call(json!({ "to": ["ct-big"], "expect": "none" })).await;
     assert!(big.contains("too_many_targets"), "{big}");
     assert_eq!(posted(&pool, &root).await, before);
+
+    // 볼 수 없는 채널 — 부른 쪽이 구성원이 아닌 비공개 채널의 스레드. 계획이 있는 스레드와 없는 스레드, 있는 단계와 없는 단계,
+    // 한 명을 적은 부름과 팀을 적은 부름이 **모두 같은 거절**이어야 한다(답으로 계획·단계가 있는지 가릴 수 없다).
+    let hidden: String = sqlx::query_scalar(
+        "insert into channel(name, kind, visibility, created_by) values ('ct-hidden', 'standard', 'private', $1::uuid) returning id::text",
+    )
+    .bind(&alice.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let hidden_root = |body: &'static str| {
+        let (pool, hidden, alice) = (&pool, &hidden, &alice);
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, $3, 'user') returning id::text",
+            )
+            .bind(hidden)
+            .bind(&alice.id)
+            .bind(body)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        }
+    };
+    let planned = hidden_root("planned").await;
+    let bare = hidden_root("bare").await;
+    sqlx::query(
+        "insert into thread_plan(root_id, channel_id, doc) values ($1::uuid, $2::uuid, $3::jsonb)",
+    )
+    .bind(&planned)
+    .bind(&hidden)
+    .bind(json!({ "goal": "g", "groups": [], "steps": [
+        { "id": "s1", "title": "one", "state": "active", "assigneeId": mate.id },
+    ]}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let call_in = |channel: &str, root: &str, extra: Value| {
+        let mut args = json!({ "channelId": channel, "threadRootId": root, "body": "해 줘", "expect": "report" });
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (st, who) = (&st, me.clone());
+        async move {
+            answer_call(st, &who, &args, None, None, false, true, false)
+                .await
+                .expect("answered")
+        }
+    };
+    let code = |result: &str| inner(result)["error"]["code"].as_str().map(str::to_owned);
+    for to in ["ct-mate", "ct-crew", "ct-nobody"] {
+        for (thread, step) in [(&planned, "s1"), (&planned, "s9"), (&bare, "s1")] {
+            let out = call_in(&hidden, thread, json!({ "to": [to], "planStepId": step })).await;
+            assert_eq!(
+                code(&out).as_deref(),
+                Some("forbidden"),
+                "{to} {step}: {out}"
+            );
+            // 구성원인 채널의 id 에 남의 채널 스레드를 실어도 그 스레드의 계획은 읽히지 않는다.
+            let out = call_in(&channel, thread, json!({ "to": [to], "planStepId": step })).await;
+            assert_ne!(code(&out).as_deref(), Some("no_plan"), "{to} {step}: {out}");
+            assert_ne!(
+                code(&out).as_deref(),
+                Some("unknown_item"),
+                "{to} {step}: {out}"
+            );
+            assert!(inner(&out)["delegationId"].is_null(), "{to} {step}: {out}");
+        }
+    }
+    for thread in [&planned, &bare] {
+        assert_eq!(posted(&pool, thread).await, 0);
+        assert!(rows(&pool, thread).await.is_empty());
+    }
+    let crossed = call_in(
+        &channel,
+        &planned,
+        json!({ "to": ["ct-mate"], "planStepId": "s1" }),
+    )
+    .await;
+    assert_eq!(code(&crossed).as_deref(), Some("bad_thread"), "{crossed}");
+
+    // 구성원이 되면 같은 부름이 계획을 읽는다 — 없는 단계·계획 없는 스레드는 그 까닭으로 거절되고, 팀을 펼친 부름의 의무는 적은 단계에 걸린다.
+    sqlx::query("insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)")
+        .bind(&hidden)
+        .bind(&me.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let unknown = call_in(
+        &hidden,
+        &planned,
+        json!({ "to": ["ct-crew"], "planStepId": "s9" }),
+    )
+    .await;
+    assert_eq!(code(&unknown).as_deref(), Some("unknown_item"), "{unknown}");
+    let no_plan = call_in(
+        &hidden,
+        &bare,
+        json!({ "to": ["ct-crew"], "planStepId": "s1" }),
+    )
+    .await;
+    assert_eq!(code(&no_plan).as_deref(), Some("no_plan"), "{no_plan}");
+    let linked = call_in(
+        &hidden,
+        &planned,
+        json!({ "to": ["ct-crew"], "planStepId": "s1" }),
+    )
+    .await;
+    assert_eq!(inner(&linked)["called"], json!([mate.id]), "{linked}");
+    assert_eq!(
+        rows(&pool, &planned).await,
+        vec![(mate.id.clone(), None)],
+        "{linked}"
+    );
+    let step: Option<String> = sqlx::query_scalar(
+        "select plan_step_id from team_delegation where thread_root_id = $1::uuid",
+    )
+    .bind(&planned)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(step.as_deref(), Some("s1"));
 }
