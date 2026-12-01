@@ -34,6 +34,7 @@ pub mod note;
 pub mod objective;
 pub mod operator_only;
 pub mod permission_request;
+pub mod piece_verdict;
 pub mod plan_auto;
 pub mod plan_input;
 pub mod plan_read;
@@ -154,6 +155,8 @@ pub const TOOLS: &[ToolSpec] = &[
     t("attachment.fetch", R, false),
     // LP1 — 끝 선언(글 없이). `message.post` 의 `objective` 칸과 같은 선언이다.
     t("objective.set", W, false),
+    // PX5 — 리더의 조각 판정(수락·재시도·버림). 스위치가 꺼져 있으면 `piece_verdict_disabled` 로만 답한다.
+    t("piece.verdict", W, false),
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {

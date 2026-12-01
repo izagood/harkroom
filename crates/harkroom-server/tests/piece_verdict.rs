@@ -1,7 +1,12 @@
 //! PX5 조각 판정 — 넘긴 쪽만·닫힌 조각에만·재시도 1번·수락/버림 뒤 재판정 불가를 실제 스키마에서 본다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다). 스위치 읽기는 단위 시험이 본다 —
 //! 여기서는 스위치 값을 인자로 넘긴다.
-use harkroom_server::core::piece_verdict::{Decided, Refusal, Verdict, decide_with};
+use harkroom_server::auth::Account;
+use harkroom_server::core::mcp::piece_verdict::answer_with;
+use harkroom_server::core::piece_verdict::{
+    Decided, PIECE_VERDICT_PRIVILEGES, Refusal, Verdict, decide_with,
+};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 
 /// (조각, 판정, 재시도 수, 판정한 계정, 판정한 작업)
@@ -213,4 +218,142 @@ async fn leader_judges_closed_pieces_within_limits() {
     assert_eq!(of(&failed).2, 1);
     assert!(got.iter().all(|r| r.3.as_deref() == Some(me.as_str())));
     assert!(got.iter().all(|r| r.4.as_deref() == Some(parent.as_str())));
+
+    // ── MCP `piece.verdict` — 쓰기 역할 풀로(권한 표가 맞는지도 같이 본다).
+    let w = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => pool.clone(),
+    };
+    let missing = harkroom_server::write::missing_in(&w, PIECE_VERDICT_PRIVILEGES, &[])
+        .await
+        .unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+    let acct = |id: &str, kind: &str| Account {
+        id: id.to_string(),
+        handle: "pv".into(),
+        display_name: "pv".into(),
+        kind: kind.into(),
+        is_admin: false,
+        role: "member".into(),
+        status: "active".into(),
+        status_text: None,
+        avatar_attachment_id: None,
+    };
+    let call = |who: Account, on: bool, args: Value| {
+        let (pool, w) = (pool.clone(), w.clone());
+        async move {
+            let text = answer_with(&pool, on.then_some(&w), &who, &args)
+                .await
+                .expect("answered");
+            let v: Value = serde_json::from_str(&text).unwrap();
+            serde_json::from_str::<Value>(v["content"][0]["text"].as_str().unwrap()).unwrap()
+        }
+    };
+    let t_done = piece(&pool, &channel, &root, &parent, &me, &me, "done").await;
+    let t_theirs = piece(&pool, &channel, &root, &parent, &other, &me, "done").await;
+    let t_done_delegation: String =
+        sqlx::query_scalar("select delegation_id::text from work where id = $1::uuid")
+            .bind(&t_done)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let t_theirs_delegation: String =
+        sqlx::query_scalar("select delegation_id::text from work where id = $1::uuid")
+            .bind(&t_theirs)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    // 꺼져 있으면(쓰기 풀 없음) 거절만 — 사람은 그 앞에서 걸린다. 아무것도 적지 않는다.
+    let v = call(
+        acct(&me, "agent"),
+        false,
+        json!({"workId": t_done, "verdict": "accept"}),
+    )
+    .await;
+    assert_eq!(v["error"]["code"], "piece_verdict_disabled");
+    let v = call(
+        acct(&alice, "human"),
+        true,
+        json!({"workId": t_done, "verdict": "accept"}),
+    )
+    .await;
+    assert_eq!(v["error"]["code"], "agent_only");
+    // 가리키는 칸은 하나만.
+    let v = call(acct(&me, "agent"), true, json!({"verdict": "accept"})).await;
+    assert_eq!(v["error"]["code"], "bad_request");
+    // 남의 조각은 없는 조각과 같은 답이다 — 작업 id 로든 위임 id 로든.
+    for args in [
+        json!({"workId": t_theirs, "verdict": "accept"}),
+        json!({"delegationId": t_theirs_delegation, "verdict": "accept"}),
+        json!({"workId": channel, "verdict": "accept"}),
+        json!({"delegationId": channel, "verdict": "accept"}),
+    ] {
+        let v = call(acct(&me, "agent"), true, args.clone()).await;
+        assert_eq!(v["error"]["code"], "piece_not_found", "{args}");
+    }
+    let v = call(
+        acct(&me, "agent"),
+        true,
+        json!({"workId": t_done, "verdict": "promote"}),
+    )
+    .await;
+    assert_eq!(v["error"]["code"], "combo_unimplemented");
+    assert_eq!(rows().await, 2, "거절은 줄을 남기지 않는다");
+    // 위임 id 로 재시도 → 작업 id 로 수락.
+    let v = call(
+        acct(&me, "agent"),
+        true,
+        json!({"delegationId": t_done_delegation, "verdict": "retry"}),
+    )
+    .await;
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["workId"], t_done.as_str());
+    assert_eq!(v["retryCount"], 1);
+    let v = call(
+        acct(&me, "agent"),
+        true,
+        json!({"workId": t_done, "verdict": "retry"}),
+    )
+    .await;
+    assert_eq!(v["error"]["code"], "retry_limit");
+    let v = call(
+        acct(&me, "agent"),
+        true,
+        json!({"workId": t_done, "verdict": "accept"}),
+    )
+    .await;
+    assert_eq!(
+        (v["ok"].clone(), v["verdict"].clone()),
+        (json!(true), json!("accept"))
+    );
+    let v = call(
+        acct(&me, "agent"),
+        true,
+        json!({"workId": t_done, "verdict": "discard"}),
+    )
+    .await;
+    assert_eq!(v["error"]["code"], "already_decided");
+    assert_eq!(rows().await, 3);
+    // 한 위임이 조각을 둘 낳았으면 작업 id 로 가리켜야 한다.
+    sqlx::query(
+        "insert into work (channel_id, thread_root_id, parent_id, root_id, assignee_account_id, requester_account_id, \
+                           delegation_id, state, closed_at) \
+         values ($1::uuid, $2::uuid, $3::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, 'done', now())",
+    )
+    .bind(&channel)
+    .bind(&root)
+    .bind(&parent)
+    .bind(&other)
+    .bind(&me)
+    .bind(&t_done_delegation)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let v = call(
+        acct(&me, "agent"),
+        true,
+        json!({"delegationId": t_done_delegation, "verdict": "accept"}),
+    )
+    .await;
+    assert_eq!(v["error"]["code"], "piece_ambiguous");
 }
