@@ -499,6 +499,15 @@ pub fn enable(pool: PgPool, post: Option<PostState>, stall: bool, notice: bool) 
     });
 }
 
+/// 위임자 알림(FX1b)이 켜져 있으면 그 알림을 쓰는 풀 — 꺼져 있으면 `None`. 못 잡힌 위임 감시가 턴이 안 선 위임을 알릴 때 읽는다.
+pub fn lead_notice_pool() -> Option<PgPool> {
+    let cfg = CONFIG.get()?;
+    if !cfg.notice {
+        return None;
+    }
+    cfg.post.as_ref().map(|st| st.write.clone())
+}
+
 /// 지금 도는 스위치 — 켜지 않았으면 `Off`. 턴 끝 판정이 닫기 규칙을 고를 때 읽는다.
 pub fn switch() -> Switch {
     match CONFIG.get() {

@@ -34,6 +34,11 @@
 //! 둘 다 말없이 끝난 턴과 **같은 사다리**([`decide`])를 탄다 — 다시 부르기 [`RECALL_MAX`] 번, 그 뒤 막힘 + 위임자 알림. 위임은 닫지 않는다.
 //! 기다림 근거(열린 카드·걸린 예약·열린 하위 위임·열린 PR 감시·도는 턴)가 있거나 만든 지 [`UNJUDGED_MAX_AGE_SEC`] 가 넘은 위임은 보지 않는다.
 //! 다시 부르면 `recalled_at` 이 지금으로 옮겨 가 다음 훑기는 그 뒤 [`UNCLAIMED_SEC`] 를 다시 기다린다. `shadow` 는 항목마다 한 번만 적는다.
+//!
+//! `shadow` 는 다시 부르지 않으므로 `no_turn` 위임은 사다리의 끝(위임자 알림)에 닿지 못하고 나이 닫힘(24시간)까지 조용히 남는다.
+//! 그래서 `shadow` 에서 `no_turn` 을 보면 위임자에게 알림 한 줄만 넣는다([`notify_no_turn`]) — 목적 루프의 위임자 알림이 켜져 있을 때만
+//! ([`super::objective_loop::lead_notice_pool`]), 그 알림과 같은 줄·같은 사건으로(작업 하나에 한 번). 다시 부르지 않고 횟수·막힘 칸도
+//! 건드리지 않는다. `on` 은 사다리가 알리므로 이 길을 타지 않는다. `lease_expired` 는 늦은 판정(`turn_end_judge::late_sweep`) 몫이다.
 //! 판정을 지난 턴(끝내기가 찍힌 임대) 뒤에 생긴 일 — 예컨대 카드 답으로 깨웠는데 턴이 안 선 경우 — 은 여기서 보지 않는다(옛 침묵 기한이 받쳤으나 D3 에서 걷었다 — 받치는 길이 없다).
 use super::measure;
 use super::msg_post::{
@@ -469,6 +474,10 @@ static CONFIG: OnceLock<Config> = OnceLock::new();
 static SHADOW_SEEN: Mutex<Option<HashSet<(String, String)>>> = Mutex::new(None);
 /// [`SHADOW_SEEN`] 상한 — 넘으면 비우고 다시 센다.
 const SHADOW_SEEN_MAX: usize = 4096;
+
+/// 이 프로세스가 턴이 안 선 것으로 이미 알린(또는 알릴 것이 없다고 본) (위임, 담당) — 훑을 때마다 같은 문장을 다시 돌리지 않는다.
+/// 정본은 작업 사건(`loop.lead_notified`)이다 — 이 집합이 비어도 두 번 알리지 않는다.
+static NO_TURN_NOTIFIED: Mutex<Option<HashSet<(String, String)>>> = Mutex::new(None);
 
 /// `shadow` 가 지금 기다리는 다시 보기 수.
 static SHADOW_RECHECKS: AtomicUsize = AtomicUsize::new(0);
@@ -931,13 +940,79 @@ pub async fn sweep_unjudged() -> usize {
         let Some(case) = unjudged_case(&case) else {
             continue;
         };
-        if cfg.post.is_none() && !shadow_first(&thread, &agent) {
-            continue;
+        if cfg.post.is_none() {
+            if case == "no_turn" {
+                no_turn_notice(cfg, &thread, &agent).await;
+            }
+            if !shadow_first(&thread, &agent) {
+                continue;
+            }
         }
         silent(cfg, &thread, &agent, Some(case), Turn::default()).await;
         n += 1;
     }
     n
+}
+
+/// (위임, 담당)을 이 프로세스가 처음 알리는가(처음이면 적어 둔다).
+fn no_turn_first(delegation: &str, agent: &str) -> bool {
+    let mut seen = NO_TURN_NOTIFIED.lock().unwrap_or_else(|e| e.into_inner());
+    let set = seen.get_or_insert_with(HashSet::new);
+    if set.len() >= SHADOW_SEEN_MAX {
+        set.clear();
+    }
+    set.insert((delegation.to_owned(), agent.to_owned()))
+}
+
+fn no_turn_forget(delegation: &str, agent: &str) {
+    let mut seen = NO_TURN_NOTIFIED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(set) = seen.as_mut() {
+        set.remove(&(delegation.to_owned(), agent.to_owned()));
+    }
+}
+
+/// `shadow` 감시가 `no_turn` 을 봤을 때 — 위임자 알림이 켜져 있으면 알린다. 실패는 로그 한 줄로 삼킨다.
+async fn no_turn_notice(cfg: &Config, thread: &str, agent: &str) {
+    let Some(write) = super::objective_loop::lead_notice_pool() else {
+        return;
+    };
+    if let Err(e) = notify_no_turn(&cfg.pool, &write, thread, agent).await {
+        eprintln!("delegation recall: no-turn notice failed ({})", kind_of(&e));
+    }
+}
+
+/// 담당의 턴이 서지 않은 위임을 위임자에게 알린다 — `read` 로 그 스레드·그 담당의 열린 위임 항목을 읽고([`CANDIDATE_SQL`]),
+/// 말없이 끝난 턴이라면 다시 부르거나 막았을 때만([`decide`] — 열린 PR 감시·도는 턴·이미 막힘은 뺀다) `write` 로 알림 한 줄을 넣는다.
+/// 옛 멈춤 알림이 이미 간 항목은 건너뛴다. 알림 줄을 넣었으면 `Some(true)`, 사건만 남겼으면(안 읽은 알림이 이미 있다)·이미 알렸으면
+/// `Some(false)`, 알릴 것이 없으면 `None`. 위임 항목은 고치지 않는다.
+pub async fn notify_no_turn(
+    read: &PgPool,
+    write: &PgPool,
+    thread: &str,
+    agent: &str,
+) -> sqlx::Result<Option<bool>> {
+    let row: Option<CandidateRow> = sqlx::query_as(CANDIDATE_SQL)
+        .bind(thread)
+        .bind(agent)
+        .fetch_optional(read)
+        .await?;
+    let Some(c) = row.map(candidate) else {
+        return Ok(None);
+    };
+    if c.stall_notified || !matches!(decide(Verdict::Silent, &c), Step::Recall(_) | Step::Block) {
+        return Ok(None);
+    }
+    if !no_turn_first(&c.delegation_id, agent) {
+        return Ok(Some(false));
+    }
+    match super::objective_stall::notify_lead_no_turn(write, &c.delegation_id, agent).await {
+        Ok(sent) => Ok(sent),
+        Err(e) => {
+            // 다음 훑기에서 다시 해 본다.
+            no_turn_forget(&c.delegation_id, agent);
+            Err(e)
+        }
+    }
 }
 
 /// 말없이 끝난 것으로 다룬다 — `case` 는 감시가 잡은 까닭(판정 자리에서 오면 `None`).
