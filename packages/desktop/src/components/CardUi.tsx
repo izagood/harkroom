@@ -396,7 +396,8 @@ function CardChoice({ node }: { node: A2uiComponent }) {
   );
   const { markFailed } = ctx;
   useEffect(() => { if (agent) markFailed(failed); }, [agent, failed, markFailed]);
-  if (ctx.folded) return null;
+  // 내가 누른 ① 그림, 또는 답했거나 닫힌 물음 — 선택지를 거두고 「✓ 라벨 시각」 상태 줄만 남긴다(모바일 #2669 `_folded` 와 같다).
+  if (ctx.folded || ctx.settled) return null;
   // 서버 층은 meta 의 답, 아니면 방금 누른 것이 고름(designer Q4-b).
   const on = ctx.answeredIndex ?? picked;
   // 선택지 A안(#1·#2) — 테두리 하나로 묶은 목록, 줄 사이 1px 선, 왼쪽 정렬, 줄 높이 36, 그린 원 18.
@@ -424,7 +425,7 @@ function CardChoice({ node }: { node: A2uiComponent }) {
         })}
       </div>
       {/* ② 선택 카드는 힌트 한 줄을 그대로 둔다 — ① 그림은 꼬리가 대신한다(선택지 A안 #4). */}
-      {!ctx.settled && !agent && <p data-testid="card-choice-hint" className="mt-1 text-meta text-fg-subtle">{t('cardUi.choiceHint')}</p>}
+      {!agent && <p data-testid="card-choice-hint" className="mt-1 text-meta text-fg-subtle">{t('cardUi.choiceHint')}</p>}
       {!agent && <PressError kind={failed} />}
     </div>
   );
@@ -433,8 +434,11 @@ function CardChoice({ node }: { node: A2uiComponent }) {
 export function TextField({ node }: { node: A2uiComponent }) {
   const t = useT();
   const ctx = useCard();
-  const { press, busy, failed } = usePress();
   const [text, setText] = useState('');
+  // 보낸 뒤 입력칸을 비운다 — 보내는 사이에 고쳐 쓴 글은 지우지 않는다(모바일 `_CardTextField` 와 같다).
+  const { press, busy, failed } = usePress((x) => { if (typeof x.text === 'string') setText((cur) => (cur === x.text ? '' : cur)); });
+  // 답했거나 닫힌 물음에서는 Reply 칸도 접는다 — 답은 상태 줄이 말한다(모바일 #2669 와 같다).
+  if (ctx.settled) return null;
   return (
     <div data-a2ui="TextField" className="flex flex-col gap-1">
       <textarea

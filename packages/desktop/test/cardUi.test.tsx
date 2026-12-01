@@ -303,13 +303,11 @@ describe('Q4', () => {
     expect(screen.getAllByTestId('card-grant').map((b) => b.dataset.grant)).toEqual(['approve', 'decline']);
   });
 
-  it('choice marks, hint, answered status line and disabled buttons', () => {
+  it('f1: answered ask folds the choices and hint, leaving only the ✓ status line', () => {
     const answered = { ...askMeta, ask: { ...askMeta.ask, answeredWith: 'opt-no', answeredBy: 'someone-else-id', answeredAt: '2026-01-01T00:00:00Z' } };
     render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: answered })} deps={deps()} fallback={null} />);
-    // 글자 ○/◉ 가 아니라 그린 원 — 고름은 data-on(선택지 A안 #2).
-    const marks = screen.getAllByTestId('card-choice-mark').map((e) => (e.dataset.on ? '◉' : '○'));
-    expect(marks).toEqual(['○', '◉']);
-    expect(screen.getAllByTestId('card-choice').every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+    expect(screen.queryByTestId('card-choice-list')).toBeNull();
+    expect(screen.queryByTestId('card-choice')).toBeNull();
     expect(screen.queryByTestId('card-choice-hint')).toBeNull();
     const status = screen.getByTestId('card-status');
     expect(status.dataset.state).toBe('answered');
@@ -326,7 +324,29 @@ describe('Q4', () => {
     const closed = { ...askMeta, ask: { ...askMeta.ask, closedAt: '2026-01-01T00:00:00Z', closedReason: 'declined' } };
     render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: closed })} deps={deps()} fallback={null} />);
     expect(screen.getByTestId('card-status').dataset.state).toBe('closed');
-    expect(screen.getAllByTestId('card-choice').every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+    expect(screen.queryByTestId('card-choice')).toBeNull();
+  });
+
+  const replyTree = tree([
+    { id: 'root', component: 'Column', children: ['choice', 'reply'] },
+    { id: 'choice', component: 'ChoicePicker', options: [{ label: 'Yes', value: '0' }, { label: 'No', value: '1' }] },
+    { id: 'reply', component: 'TextField', label: 'Reply' },
+  ]);
+
+  it('f1: Reply clears the field after a successful send; answered ask folds the Reply field too', async () => {
+    const d = deps();
+    render(<CardUi ui={replyTree} origin="server_choice" message={msg({ meta: askMeta })} deps={d} fallback={null} />);
+    const box = screen.getByTestId('card-textfield') as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: 'my answer' } });
+    expect(box.value).toBe('my answer');
+    await act(async () => { fireEvent.click(screen.getByTestId('card-textfield-send')); });
+    expect((screen.getByTestId('card-textfield') as HTMLTextAreaElement).value).toBe('');
+    cleanup();
+    const answered = { ...askMeta, ask: { ...askMeta.ask, answeredWith: 'opt-yes', answeredAt: '2026-01-01T00:00:00Z' } };
+    render(<CardUi ui={replyTree} origin="server_choice" message={msg({ meta: answered })} deps={deps()} fallback={null} />);
+    expect(screen.queryByTestId('card-textfield')).toBeNull();
+    expect(screen.queryByTestId('card-choice')).toBeNull();
+    expect(screen.getByTestId('card-status').dataset.state).toBe('answered');
   });
 
   it('B1: ② my turn uses the turn (orange) band, not the ③ warning band', () => {
