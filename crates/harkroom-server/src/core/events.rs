@@ -213,7 +213,9 @@ pub fn spawn_outbox_listener(pool: PgPool, listen_url: String, hub: Hub) {
                     continue;
                 };
                 match serde_json::from_str::<Value>(&text) {
-                    Ok(v) if to_workspace_event(&v) => {
+                    Ok(mut v) if to_workspace_event(&v) => {
+                        // 글 이벤트는 목록·읽기와 같은 서버 투영을 싣는다(R5 카드 B, Q4).
+                        super::card_ui::attach_event(&mut v);
                         RECEIVED.fetch_add(1, Ordering::Relaxed);
                         LAST_LAG_MS.store(lag.max(0.0) as i64, Ordering::Relaxed);
                         hub.emit(v);
