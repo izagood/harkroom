@@ -300,6 +300,44 @@ void main() {
       expect(find.text('채널에도 올렸다'), findsOneWidget);
     });
 
+    // s283: 그림(`ui`) 위를 길게 누르면 글자 고르기, 그림 밖 본문을 길게 누르면 예전처럼 행동 시트.
+    testWidgets('그림 위 길게 누르기는 글자 고르기, 본문 길게 누르기는 시트', (tester) async {
+      final server = _Server();
+      late AppState app;
+      await tester.runAsync(() async => app = await _open(server));
+      addTearDown(app.dispose);
+      final row = MessageRow.fromJson({
+        ..._row('u7', 7, 'o1', body: '본문 줄'),
+        'ui': [
+          {'version': '1.0', 'createSurface': {'surfaceId': 's', 'catalogId': 'https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json'}},
+          {'version': '1.0', 'updateComponents': {'surfaceId': 's', 'components': [
+            {'id': 'root', 'component': 'Stat', 'label': 's262 · NIC', 'value': '케이블 점검'},
+          ]}},
+        ],
+        'uiOrigin': 'agent',
+      });
+      await tester.pumpWidget(MaterialApp(
+        theme: harkroomTheme(Brightness.light),
+        home: I18n(
+          strings: stringsFor('ko'),
+          child: AppScope(
+            state: app,
+            child: Scaffold(body: Builder(builder: (c) => buildFeedItem(c, FeedMessage(row), onOpenThread: (_) {}))),
+          ),
+        ),
+      ));
+      await tester.longPress(find.byKey(const Key('a2ui-stat-value-root')));
+      await tester.pumpAndSettle();
+      expect(find.text('Copy'), findsOneWidget);
+      expect(find.byType(BottomSheet), findsNothing);
+      // 고르기를 거두고 본문을 길게 누르면 시트.
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      await tester.longPress(find.text('본문 줄'));
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsOneWidget);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
     testWidgets('시스템 글은 탭해도 스레드가 열리지 않는다(n2)', (tester) async {
       var opened = 0;
       await pump(tester, 's5', onOpenThread: () => opened++);
