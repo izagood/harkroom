@@ -789,23 +789,27 @@ class _A2uiTableState extends State<A2uiTable> {
     final t = context.t;
     final size = _baseSize(context);
     final c = widget.c;
-    final cols = (c['columns'] as List).cast<String>();
-    final rows = (c['rows'] as List).cast<List>();
+    // 칸 읽기는 `is` 확인 뒤에만 — checkUi 가 먼저 거르지만, build 안의 `as` 실패는 _safeNode 가 못 잡고 ErrorWidget 이 된다
+    // (#2669 security nit). 모양이 틀린 칸은 빈 칸으로 그린다.
+    final cols = [for (final v in (c['columns'] is List ? c['columns'] as List : const [])) v is String ? v : ''];
+    final rows = [for (final r in (c['rows'] is List ? c['rows'] as List : const [])) if (r is List) r];
     final shown = _open || rows.length <= A2uiTable.fold ? rows : rows.sublist(0, A2uiTable.fold);
-    final caption = c['caption'] as String?;
+    final caption = c['caption'] is String ? c['caption'] as String : null;
+    Object? at(List r, int i) => i < r.length ? r[i] : null;
     final cellSize = size * 0.95;
     Widget cell(Object? v, {bool head = false, required Key key}) {
       if (v is Map) {
+        final text = v['text'];
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          child: _A2uiLinkCell(text: v['text'] as String, href: parseA2uiHref(v['href']), size: cellSize, textKey: key),
+          child: _A2uiLinkCell(text: text is String ? text : '', href: parseA2uiHref(v['href']), size: cellSize, textKey: key),
         );
       }
       final isNum = v is num;
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         child: Text(
-          isNum ? _num(v) : v as String,
+          isNum ? _num(v) : (v is String ? v : ''),
           key: key,
           textAlign: isNum ? TextAlign.right : TextAlign.left,
           softWrap: !(head || isNum),
@@ -833,8 +837,8 @@ class _A2uiTableState extends State<A2uiTable> {
           TableRow(children: [
             for (var i = 0; i < cols.length; i++)
               Align(
-                alignment: shown[r][i] is num ? Alignment.centerRight : Alignment.centerLeft,
-                child: cell(shown[r][i], key: Key('a2ui-td-$id-$r-$i')),
+                alignment: at(shown[r], i) is num ? Alignment.centerRight : Alignment.centerLeft,
+                child: cell(at(shown[r], i), key: Key('a2ui-td-$id-$r-$i')),
               ),
           ]),
       ],
