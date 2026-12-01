@@ -399,14 +399,9 @@ class _CardUiViewState extends State<CardUiView> {
           ),
         );
       case 'Table':
-        final cols = (c['columns'] as List).cast<String>();
-        final rows = (c['rows'] as List).cast<List>();
-        // v4 링크 칸(`{text, href}`)이 있으면 예전 그림의 표로 — 한 줄 글자로 이으면 Map 이 그대로 찍히고 링크도 죽는다.
-        if (rows.any((r) => r.any((v) => v is Map))) return A2uiTable(key: Key('card-table-$id'), c: c);
-        return Text(
-          [cols.join(' · '), for (final r in rows) r.join(' · ')].join('\n'),
-          style: TextStyle(color: k.fg),
-        );
+        // 늘 예전 그림과 같은 격자(A2uiTable) — 칸을 「 · 」로 이은 글은 열이 안 맞아 읽기 어렵고, 링크 칸만 격자로
+        // 그리면 같은 표가 내용에 따라 모양이 바뀐다(f2).
+        return A2uiTable(key: Key('card-table-$id'), c: c);
       case 'Stat':
         return Text(
           [c['label'], c['value'], c['unit']].whereType<String>().where((s) => s.isNotEmpty).join(' '),

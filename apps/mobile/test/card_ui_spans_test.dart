@@ -97,4 +97,47 @@ void main() {
     final h = tester.getSize(find.byKey(const Key('card-ui-m1'))).height;
     expect(h, lessThan(200));
   });
+
+  testWidgets('f2: B 틀 안의 링크 없는 표도 격자(A2uiTable)로 그린다 — 칸을 「 · 」로 잇지 않는다', (tester) async {
+    final plain = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['tb', 'pick']},
+      {
+        'id': 'tb',
+        'component': 'Table',
+        'columns': ['PR', 'CI'],
+        'rows': [
+          ['#1', 'green'],
+          ['#2', 3],
+        ],
+      },
+      {'id': 'pick', 'component': 'ChoicePicker', 'options': [{'label': 'ok', 'value': '1'}, {'label': 'no', 'value': '2'}]},
+    ]);
+    expect(checkUi(plain).ok, isTrue);
+    await tester.pumpWidget(_host(AgentUiView(message: _msg(plain))));
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('card-table-tb')), findsOneWidget);
+    expect(find.byType(A2uiTable), findsOneWidget);
+    expect(find.byKey(const Key('a2ui-th-tb-0')), findsOneWidget);
+    expect(find.byKey(const Key('a2ui-td-tb-1-1')), findsOneWidget);
+    expect(find.textContaining('PR · CI'), findsNothing);
+  });
+
+  testWidgets('security nit: 모양이 틀린 표 칸(글자 아닌 text·짧은 줄·글자 아닌 머리)은 예외 없이 빈 칸', (tester) async {
+    // 검사를 거치지 않고 바로 들어온 표 — build 안의 `as String` 실패는 _safeNode 가 못 잡는다.
+    final bad = {
+      'id': 'tb',
+      'component': 'Table',
+      'columns': ['a', 7, 'c'],
+      'rows': [
+        [{'text': 5, 'href': 'https://example.com/x'}, true],
+        'not-a-row',
+      ],
+      'caption': 3,
+    };
+    await tester.pumpWidget(_host(A2uiTable(c: bad)));
+    expect(tester.takeException(), isNull);
+    expect(find.byType(ErrorWidget), findsNothing);
+    expect(find.byKey(const Key('a2ui-td-tb-0-2')), findsOneWidget);
+    expect(find.byKey(const Key('a2ui-td-tb-1-0')), findsNothing); // 줄이 아닌 것은 뺀다
+  });
 }

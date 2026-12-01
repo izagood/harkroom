@@ -489,9 +489,6 @@ abstract final class ReduceTransparency {
   }
 }
 
-/// 반투명 머리 밑의 몸통. [header](끊김 띠·모델 바처럼 늘 위에 서는 것)는 머리 바로 밑에 겹쳐 세우고,
-/// [builder] 의 목록은 화면 맨 위부터 그려 머리·[header] 밑으로 흐르게 한다. [builder] 가 받는 `top` 이
-/// 목록 위쪽에 비울 여백이다(머리 + [header] 높이) — 맨 위까지 굴려도 첫 줄이 가려지지 않는다.
 /// [GlassBody] 의 header 에 서는 띠의 바탕 — 머리([GlassAppBar])와 같은 반투명·흐림. 바탕 없이 겹쳐 서면 밑으로 흐르는
 /// 피드 글자 위에 칩만 떠서 본문을 가린다(12-01 실기기 「모델 · 모두 기본」). 「투명도 줄이기」·「대비 증가」면 불투명.
 class GlassStrip extends StatelessWidget {
@@ -530,6 +527,9 @@ class GlassStrip extends StatelessWidget {
       );
 }
 
+/// 반투명 머리 밑의 몸통. [header](끊김 띠·모델 바처럼 늘 위에 서는 것)는 머리 바로 밑에 겹쳐 세우고,
+/// [builder] 의 목록은 화면 맨 위부터 그려 머리·[header] 밑으로 흐르게 한다. [builder] 가 받는 `top` 이
+/// 목록 위쪽에 비울 여백이다(머리 + [header] 높이) — 맨 위까지 굴려도 첫 줄이 가려지지 않는다.
 class GlassBody extends StatefulWidget {
   const GlassBody({super.key, required this.header, required this.builder});
 
