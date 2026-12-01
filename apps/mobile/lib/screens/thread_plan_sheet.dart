@@ -111,6 +111,18 @@ class PlanChip extends StatelessWidget {
     };
     final base = compact ? '${p.done}/${p.total}' : t.planChip(p.done, p.total);
     final label = p.blocked > 0 ? '$base ${t.planChipBlocked(p.blocked)}' : base;
+    // 자리가 모자라면 꾸밈인 막대를 먼저 뺀다 — 말줄임이 끝의 「· 멈춤? n」(새 신호)부터 지우지 않게(designer n1).
+    return LayoutBuilder(builder: (context, box) {
+      final showBar = !compact && box.maxWidth >= widthOf(context, p, stalled: stalled);
+      return _chip(context, label, fg, bar, showBar);
+    });
+  }
+
+  Widget _chip(BuildContext context, String label, Color fg, Color bar, bool showBar) {
+    final t = context.t;
+    final k = context.tokens;
+    final p = progress;
+    final tone = planTone(p);
     return Semantics(
       label: [
         t.planChipSemantics(p.done, p.total),
@@ -139,7 +151,7 @@ class PlanChip extends StatelessWidget {
               style: TextStyle(color: fg, fontSize: HarkroomType.meta, fontWeight: FontWeight.w500),
             ),
           ),
-          if (!compact) ...[
+          if (showBar) ...[
             const SizedBox(width: 5),
             // 막대는 꾸밈이다(VoiceOver 는 위 라벨만 읽는다). 바탕에 묻히지 않게 1px 테두리를 둔다.
             Container(

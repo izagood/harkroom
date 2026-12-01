@@ -165,6 +165,16 @@ void main() {
       expect(out[2], '… and 3 more');
     });
 
+    test('긴 제목은 앱 줄에서 60글자 안으로 줄이고 「…」를 붙인다 — 서로게이트 쌍을 가르지 않는다', () {
+      final long = '가' * 58 + '😀😀😀';
+      final out = planStallText(stall({
+        'steps': [{'id': 's1', 'title': long, 'assigneeId': null, 'since': since1}],
+      }), accounts, en, now: now)!.split('\n');
+      expect(out[1], startsWith('- s1 ${'가' * 58}😀…'));
+      expect(planStallTitleShort('가' * 60), '가' * 60);
+      expect(planStallTitleShort('${'가' * 58} 나다'), '${'가' * 58}…');
+    });
+
     test('시스템 줄이 아니거나 단계 목록이 없거나(옛 줄) 모양이 틀리면 null — 본문으로', () {
       expect(planStallText(stall({}, kind: MessageKind.user), accounts, en, now: now), isNull);
       expect(planStallText(stall({'steps': null}), accounts, en, now: now), isNull);

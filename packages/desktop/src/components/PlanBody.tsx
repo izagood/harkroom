@@ -577,16 +577,19 @@ function Waiting({ ids, fromGroupId, actions, goTo, indent = false }: {
   );
 }
 
-/** 둘째 줄의 조각들. 구분점은 **조각 사이에만** 둔다 — 줄이 구분점으로 시작하거나 링크 밑줄에 섞이지 않게. */
+/**
+ * 둘째 줄의 조각들. 구분점은 **조각 사이에만** 두고 **앞 조각 끝에** 붙인다 — 좁은 폭에서 줄이 바뀌어도 새 줄이
+ * 「· @builder」처럼 구분점으로 시작하지 않게(까닭 상자 신호 줄과 같은 규칙). 링크 밑줄에도 섞이지 않는다.
+ */
 function RowParts({ parts }: { parts: ReactNode[] }) {
   const shown = parts.filter(Boolean);
   if (!shown.length) return null;
   return (
     <div data-testid="plan-row-sub" className="flex flex-wrap items-center gap-x-1 text-meta text-fg-muted">
       {shown.map((part, i) => (
-        <span key={i} className="inline-flex min-w-0 items-center gap-x-1">
-          {i > 0 && <span aria-hidden="true">·</span>}
+        <span key={i} data-testid="plan-row-part" className="inline-flex min-w-0 items-center gap-x-1">
           {part}
+          {i < shown.length - 1 && <span aria-hidden="true" className="shrink-0">·</span>}
         </span>
       ))}
     </div>
