@@ -107,8 +107,10 @@ def openssl(args, stdin):
     exe = os.environ.get("OPENSSL") or "openssl"
     try:
         # Output is captured and dropped: openssl's own messages never reach the log.
+        # The child does not inherit the key: it gets what it needs on stdin only.
+        env = {k: v for k, v in os.environ.items() if k != KEY_ENV}
         return subprocess.run(
-            [exe, *args], input=stdin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
+            [exe, *args], input=stdin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, env=env
         ).returncode
     except OSError:
         raise Refuse("cannot run openssl") from None

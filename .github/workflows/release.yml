@@ -793,6 +793,9 @@ jobs:
     needs: [prepare, linux-operator]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # 서명 키는 저장소 비밀이 아니라 이 environment 의 비밀이다. environment 는 배포 브랜치를 `main` 만
+    # 허용으로 묶어 둔다 — 다른 브랜치의 워크플로는 이 키를 받지 못한다. 키를 저장소 비밀로 옮기지 마라.
+    environment: operator-signing
     permissions:
       contents: read
     steps:
