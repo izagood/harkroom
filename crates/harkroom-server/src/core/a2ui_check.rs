@@ -661,7 +661,10 @@ fn grant_button_ok(v: &Value) -> bool {
 /// 링크 목적지(v4, shared `parseA2uiHref` 와 같은 규칙). 허용: `https://<host>[:port][/?#…]`(userinfo 없음),
 /// `harkroom://message/<uuid>`, `harkroom://plan/<uuid>[/s<n>]`. 그 밖은 `None` → `bad_link`.
 pub fn href_ok(href: &str) -> bool {
-    if href.chars().count() > HREF_MAX || href.is_empty() || !href.bytes().all(|b| (b'!'..=b'~').contains(&b)) {
+    if href.chars().count() > HREF_MAX
+        || href.is_empty()
+        || !href.bytes().all(|b| (b'!'..=b'~').contains(&b))
+    {
         return false;
     }
     if let Some(id) = href.strip_prefix("harkroom://message/") {
@@ -683,7 +686,8 @@ pub fn href_ok(href: &str) -> bool {
         Some((h, p)) => (h, Some(p)),
         None => (authority, None),
     };
-    let port_ok = port.is_none_or(|p| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()));
+    let port_ok =
+        port.is_none_or(|p| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()));
     let label_ok = |l: &str| {
         (1..=63).contains(&l.len())
             && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -716,14 +720,24 @@ fn links_of(c: &Map<String, Value>) -> Vec<(String, String)> {
     let mut out = Vec::new();
     match c.get("component").and_then(Value::as_str) {
         Some("Text") => {
-            for sp in c.get("spans").and_then(Value::as_array).into_iter().flatten() {
+            for sp in c
+                .get("spans")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
                 if let (Some(t), Some(h)) = (sp["text"].as_str(), sp["href"].as_str()) {
                     out.push((t.to_string(), h.to_string()));
                 }
             }
         }
         Some("Table") => {
-            for row in c.get("rows").and_then(Value::as_array).into_iter().flatten() {
+            for row in c
+                .get("rows")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
                 for cell in row.as_array().into_iter().flatten() {
                     if let (Some(t), Some(h)) = (cell["text"].as_str(), cell["href"].as_str()) {
                         out.push((t.to_string(), h.to_string()));
@@ -1150,7 +1164,10 @@ mod tests {
             k
         };
         assert_eq!(keys("Column"), ["children", "component", "id"]);
-        assert_eq!(keys("Text"), ["component", "id", "spans", "text", "variant"]);
+        assert_eq!(
+            keys("Text"),
+            ["component", "id", "spans", "text", "variant"]
+        );
         assert_eq!(
             keys("Table"),
             ["caption", "columns", "component", "id", "rows"]
