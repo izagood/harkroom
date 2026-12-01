@@ -17,7 +17,7 @@
 //! - **에이전트 글**(C1c-4a): PAT·오퍼레이터로 선 에이전트의 REST 글도 맡는다(원인·턴 id 가 없는 판). 회신권 「결과 한 번」 락
 //!   (`REPLY_LOCK_CLASS`)을 채널 락 앞에 잡고, 부름이 실제로 간 에이전트에게 회신권을 열고(`openReplyGrants`) 답글이면 받은
 //!   회신권을 닫는다(`closeReplyGrants`). 위임 키·깨움 선점·카드 닫기는 TS 와 같이 사람 글에만. 아직 TS 로 넘기는 것:
-//!   암묵 위임 쓰기 권한이 빠진 서버의 부름. 스위치 값이 없으면 TS 기본값으로 맡고, 암묵 위임은 [`implicit_delegation`] 이 적는다(C1c-4d).
+//!   암묵 위임 판정 기록 권한이 빠진 서버의 부름. 판정 기록은 [`implicit_delegation`] 이 적는다(C1c-4d) — 의무는 세우지 않는다.
 //! - **사슬 깊이·정체 홉·사슬 시작은 적지 않는다**(O2): 홉 수·사슬 나이로 부름을 막지 않게 된 뒤로(O1) 읽는 곳이 없다.
 //!   `message.mention_depth`·`stall_depth` 칸은 지웠고(마이그레이션 189), `chain_started_at` 은 기본값으로 남는다.
 //! - 순서(TS 와 같다): 본문 읽기(413·400·415) → 인증(401, `route_layer`) → 경로·본문 검사(400) → 쓰기 게이트(403 `forbidden`·
@@ -143,8 +143,8 @@ const MAX_ATTACHMENTS: usize = 10;
 pub struct PostState {
     pub read: PgPool,
     pub write: PgPool,
-    /// 쓰기 풀에 암묵 위임 칸([`implicit_delegation::IMPLICIT_DELEGATION_PRIVILEGES`])이 있는가(C1c-4d). 없으면 암묵 위임을 적을
-    /// 수 있는(모드가 꺼짐이 아닌) 에이전트 부름만 TS 로 넘긴다.
+    /// 쓰기 풀에 암묵 위임 칸([`implicit_delegation::IMPLICIT_DELEGATION_PRIVILEGES`])이 있는가(C1c-4d). 없으면 판정을 적을
+    /// 수 있는(위임 v2 가 켜진) 에이전트 부름만 TS 로 넘긴다.
     pub implicit_ok: bool,
 }
 
@@ -616,6 +616,7 @@ fn no_mention_calls(body: &str) -> mention_calls::Resolved {
         team_plans: Vec::new(),
         target_call: Vec::new(),
         channel_called: false,
+        skip_agent_fanout: false,
         call_meta: serde_json::Map::new(),
         missed: Vec::new(),
         missed_handles: Vec::new(),
@@ -761,7 +762,7 @@ pub(crate) async fn post_tx(
         )
         .await?
     };
-    // C2 — 글자 멘션 깨움 걷기. 스위치가 꺼져 있으면(기본) 아무것도 바뀌지 않는다. 게이트가 정한 부름에서 빼기만 한다.
+    // C2 — 글자 멘션 깨움 걷기. 에이전트가 글자로 적은 에이전트·팀 멘션은 깨우지 않는다. 게이트가 정한 부름에서 빼기만 한다.
     let mut calls = calls;
     let text_route = if origin.system || origin.server_notice || origin.plan_auto_stamp.is_some() {
         text_mention_wake::Route::System
@@ -778,7 +779,6 @@ pub(crate) async fn post_tx(
         text_mention_wake::Route::Text
     };
     let text_stripped = text_mention_wake::apply(
-        text_mention_wake::stripped(crate::env_once::get(&crate::env_once::TEXT_MENTION_WAKE)),
         if author_is_agent {
             text_mention_wake::Author::Agent
         } else {
@@ -807,17 +807,13 @@ pub(crate) async fn post_tx(
             message: "none of the called agents may be invoked — nothing was posted".into(),
         }));
     }
-    // 암묵 위임(C1c-4d) 모드 — 값이 없으면 TS 기본값(v2 꺼짐이면 off, 켜짐이면 shadow)이다. 쓰기 칸이 있을 때만 여기서 적는다
-    // (꺼짐이면 적을 것이 없다).
-    let implicit = implicit_delegation::mode_or_default(
-        v2,
-        crate::env_once::get(&crate::env_once::DELEGATION_IMPLICIT),
-    );
+    // 암묵 위임 판정 기록(C1c-4d) — 위임 v2 가 켜졌을 때만 적는다. 쓰기 칸이 있을 때만 여기서 적는다.
+    let implicit = v2;
     if author_is_agent
         && is_result
         && !origin.system
         && !calls.called_ids.is_empty()
-        && implicit != implicit_delegation::Mode::Off
+        && implicit
         && !st.implicit_ok
     {
         // 암묵 위임 쓰기 권한이 빠진 서버 — 이 갈래만 남긴다(권한이 빠진 기능의 처리는 따로 정한다).
@@ -1005,13 +1001,7 @@ pub(crate) async fn post_tx(
     let delegation_meta = call_open.is_some()
         || origin.meta.get("kind").and_then(Value::as_str) == Some("delegation");
     // TS `input.kind !== 'system'` — 시스템 줄은 부름이 있어도 암묵 위임으로 보지 않는다.
-    let implicit_ids = if let (true, true, false, false, mode) = (
-        author_is_agent,
-        is_result,
-        delegation_meta,
-        origin.system,
-        implicit,
-    ) {
+    if author_is_agent && is_result && !delegation_meta && !origin.system && implicit {
         let called: Vec<&String> = calls
             .called_ids
             .iter()
@@ -1019,7 +1009,6 @@ pub(crate) async fn post_tx(
             .collect();
         implicit_delegation::record(
             &mut tx,
-            mode,
             &implicit_delegation::Post {
                 message_id: &id,
                 channel_id: channel,
@@ -1028,13 +1017,9 @@ pub(crate) async fn post_tx(
                 normalized_body: &calls.normalized_body,
             },
             &called,
-            now_ms(),
-            iso_ms,
         )
-        .await?
-    } else {
-        Vec::new()
-    };
+        .await?;
+    }
     // TS `deletedRoot` — 머리가 지워져 있었으면 커밋 뒤 목록에 다시 물어 `message.updated` 로 되돌린다(아래).
     // TS `input.threadRootId && isReply` — 진행 줄은 머리 주인에게 가지 않고 지워진 머리도 되돌리지 않는다.
     let deleted_root = match (is_reply, root) {
@@ -1373,19 +1358,6 @@ pub(crate) async fn post_tx(
                 .filter(|c| crate::core::msg_read::is_uuid(c)),
             self_piece: origin.delegation.is_some(),
         });
-    }
-    // U4: 맨 앞 멘션이 세운 의무(암묵 위임 켜짐)에도 같은 그림자.
-    for d in &implicit_ids {
-        super::work_shadow::delegation_created(d);
-        super::measure::obligation_created(
-            d,
-            author,
-            channel,
-            root.unwrap_or(&id),
-            "mention",
-            "reply",
-            false,
-        );
     }
     Ok(Outcome::Posted {
         row,
