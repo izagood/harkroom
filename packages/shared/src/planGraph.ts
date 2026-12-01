@@ -278,12 +278,22 @@ export type PlanWait =
   | { kind: 'hold' }
   | { kind: 'time'; at: string };
 
+/**
+ * 용량이 어디서 왔나.
+ * - plan: 계획에 적은 `capacity`.
+ * - operator: 그 담당의 오퍼레이터가 알린 동시 턴 상한(서버의 에이전트별 상한과 견줘 작은 쪽, 16까지).
+ * - default: 둘 다 없어 1 — 오퍼레이터가 꺼졌거나 아직 상태를 알리지 않았다.
+ */
+export type PlanSeatSource = 'plan' | 'operator' | 'default';
+
 /** 담당 하나의 자리 — 진행 중(`used`)·용량(`capacity`)·자리 대기(`queued`). 사람은 없다. */
 export interface PlanSeat {
   assigneeId: string;
   used: number;
   capacity: number;
   queued: number;
+  /** 용량의 출처. 옛 서버면 없다. */
+  source?: PlanSeatSource;
 }
 
 /** 노드 id → 파생 상태. 키 순서는 그룹(문서 순서) 다음 단계(문서 순서)다. */

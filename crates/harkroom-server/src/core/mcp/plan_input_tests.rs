@@ -290,4 +290,14 @@ fn capacity_is_a_map_of_account_to_lines() {
     );
     let (_, p) = parse_item(&json!({ "threadRootId": R, "id": "s1" })).unwrap();
     assert_eq!(p.capacity, None);
+    // 계정 id 는 소문자로 맞춘다.
+    let upper = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA";
+    let (_, p) = parse_item(&json!({
+        "threadRootId": R, "type": "plan", "capacity": { upper: 2 },
+    }))
+    .unwrap();
+    assert_eq!(
+        p.capacity,
+        Some(vec![(upper.to_ascii_lowercase(), Some(2))])
+    );
 }

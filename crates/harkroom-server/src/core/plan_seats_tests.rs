@@ -13,6 +13,7 @@ fn dag_with(doc: &Value, humans: &[&str]) -> Dag {
         doc,
         &d,
         &humans.iter().map(|s| s.to_string()).collect(),
+        &HashMap::new(),
         NOW,
     )
 }
@@ -56,13 +57,15 @@ fn ready_steps_of_one_assignee_queue_behind_the_active_one() {
                 assignee: A.into(),
                 used: 1,
                 capacity: 1,
-                queued: 2
+                queued: 2,
+                source: Source::Default,
             },
             Seat {
                 assignee: B.into(),
                 used: 0,
                 capacity: 1,
-                queued: 0
+                queued: 0,
+                source: Source::Default,
             },
         ]
     );
@@ -255,5 +258,70 @@ fn unlinked_refs_warn_only_about_open_unlinked_ids() {
     assert_eq!(
         hints_json(&doc, None),
         r#","hints":{"unlinkedRefs":[{"id":"s4","refs":["s1"]}]}"#
+    );
+}
+
+#[test]
+fn capacity_comes_from_the_plan_then_the_operator_then_one() {
+    let doc = json!({ "groups": [], "capacity": { A: 2 }, "steps": [
+        step("s1", "active", Some(A), &[]),
+        step("s2", "pending", Some(B), &[]),
+        step("s3", "pending", Some(B), &[]),
+        step("s4", "pending", Some(B), &[]),
+        step("s5", "pending", Some(H), &[]),
+    ]});
+    let derived = derive_plan(&doc, &HashMap::new());
+    // 오퍼레이터가 A 는 8, B 는 2 를 알렸다. H 는 맡은 오퍼레이터를 모른다.
+    let dynamic: HashMap<String, usize> = [(A.to_string(), 8), (B.to_string(), 2)].into();
+    let d = derive_dag(&doc, &derived, &HashSet::new(), &dynamic, NOW);
+    let of = |a: &str| {
+        d.seats
+            .iter()
+            .find(|s| s.assignee == a)
+            .map(|s| (s.capacity, s.source, s.queued))
+    };
+    assert_eq!(of(A), Some((2, Source::Plan, 0)), "계획에 적은 값이 먼저다");
+    assert_eq!(of(B), Some((2, Source::Operator, 1)));
+    assert_eq!(of(H), Some((1, Source::Default, 0)));
+    assert!(d.steps["s2"].startable && d.steps["s3"].startable);
+    assert_eq!(seat(&d, "s4"), Some((1, Some("s3".into()))));
+    assert!(
+        d.seats_json()
+            .contains(r#""capacity":2,"queued":1,"source":"operator""#)
+    );
+    assert!(d.seats_json().contains(r#""source":"default""#));
+    assert!(d.seats_json().contains(r#""source":"plan""#));
+}
+
+#[test]
+fn dynamic_capacity_is_the_smaller_cap_and_never_above_sixteen() {
+    assert_eq!(dynamic_capacity(Some(4), Some(16)), 4);
+    assert_eq!(dynamic_capacity(Some(40), Some(16)), 16);
+    assert_eq!(dynamic_capacity(Some(40), Some(8)), 8);
+    // 오퍼레이터 상한 없음(0 으로 알림) → 서버 상한, 그것도 없으면 16.
+    assert_eq!(dynamic_capacity(None, Some(16)), 16);
+    assert_eq!(dynamic_capacity(None, Some(3)), 3);
+    assert_eq!(dynamic_capacity(None, None), MAX_CAPACITY);
+    assert_eq!(dynamic_capacity(Some(200), Some(256)), MAX_CAPACITY);
+    assert_eq!(dynamic_capacity(Some(u64::MAX), None), MAX_CAPACITY);
+}
+
+#[test]
+fn capacity_keys_match_the_assignee_whatever_the_case() {
+    let upper = A.to_ascii_uppercase().replace('1', "a");
+    let lower = upper.to_ascii_lowercase();
+    // 옛 판이 대문자 키로 적어 둔 문서 — 담당(소문자)과 맞는다.
+    let doc = json!({ "groups": [], "capacity": { upper.clone(): 3 }, "steps": [
+        step("s1", "pending", Some(&lower), &[]),
+    ]});
+    assert_eq!(capacity_of(&doc, &lower), 3);
+    assert_eq!(dag(&doc).seats[0].source, Source::Plan);
+    // 오퍼레이터 값의 열쇠는 소문자다 — 담당이 대문자로 적혀 있어도 찾는다.
+    let doc = json!({ "groups": [], "steps": [step("s1", "pending", Some(&upper), &[])] });
+    let derived = derive_plan(&doc, &HashMap::new());
+    let d = derive_dag(&doc, &derived, &HashSet::new(), &[(lower, 5)].into(), NOW);
+    assert_eq!(
+        (d.seats[0].capacity, d.seats[0].source),
+        (5, Source::Operator)
     );
 }

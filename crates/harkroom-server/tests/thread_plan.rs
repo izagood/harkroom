@@ -795,7 +795,8 @@ async fn capacity_is_written_and_seats_are_read() {
     assert_eq!(d["s5"]["startable"], true);
     assert_eq!(
         v["seats"],
-        json!([{ "assigneeId": fx.manager, "used": 1, "capacity": 1, "queued": 2 }])
+        json!([{ "assigneeId": fx.manager, "used": 1, "capacity": 1, "queued": 2, "source": "default" }]),
+        "맡은 오퍼레이터를 모르면 기본 1"
     );
     assert_eq!(v["progress"]["queued"], 2);
     assert_eq!(v["criticalPath"], json!(["s3", "s4"]));
@@ -818,6 +819,7 @@ async fn capacity_is_written_and_seats_are_read() {
     assert_eq!(v["derived"]["s3"]["startable"], true);
     assert_eq!(v["derived"]["s2"]["waits"][0]["pos"], 1);
     assert_eq!(v["seats"][0]["capacity"], 2);
+    assert_eq!(v["seats"][0]["source"], "plan");
     assert_eq!(v["progress"]["queued"], 1);
 
     // null 로 지우면 기본 1 로 돌아간다.
@@ -833,5 +835,74 @@ async fn capacity_is_written_and_seats_are_read() {
     let (_, _, doc) = plan_row(&admin, &root).await;
     assert_eq!(doc["capacity"], json!({}));
     assert_eq!(view().await["seats"][0]["capacity"], 1);
-    println!("thread_plan: 담당 용량 — 적기·지우기와 자리·줄·긴 사슬 읽기");
+
+    // DG2e — 계획에 적은 값이 없으면 그 담당을 맡은 오퍼레이터의 박동(`turns.max`)이 기본 용량이다.
+    use harkroom_server::core::operator_hub::OperatorHub;
+    use harkroom_server::core::thread_plan_read::plan_view_json_hub;
+    let hub = OperatorHub::new();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let reg = hub.add_operator("op-seat", tx);
+    let seat = |hub: OperatorHub| {
+        let (admin, human, root) = (admin.clone(), fx.human.clone(), root.clone());
+        async move {
+            let raw = plan_view_json_hub(&admin, &human, &root, false, Some(&hub))
+                .await
+                .unwrap();
+            serde_json::from_str::<Value>(&raw).unwrap()["plan"]["seats"][0].clone()
+        }
+    };
+    hub.on_operator_message(
+        &reg,
+        &json!({ "type": "hello", "protocol": 1, "capabilities": { "harnesses": ["claude"] },
+                 "runners": [{ "agentId": fx.manager, "runnerId": "r1", "pid": 1 }], "sessions": [] })
+        .to_string(),
+    );
+    // 붙었지만 아직 박동이 없다 — 모르는 것으로 본다.
+    let s = seat(hub.clone()).await;
+    assert_eq!(
+        (s["capacity"].as_u64(), s["source"].as_str()),
+        (Some(1), Some("default"))
+    );
+    hub.on_operator_message(
+        &reg,
+        r#"{"type":"status","status":{"turns":{"running":1,"max":3}}}"#,
+    );
+    let s = seat(hub.clone()).await;
+    assert_eq!(
+        (s["capacity"].as_u64(), s["source"].as_str()),
+        (Some(3), Some("operator"))
+    );
+    assert_eq!(s["queued"], 0, "자리 3 — 진행 1, 줄 선 둘이 다 들어간다");
+    // 상한 없음(0)으로 알리면 서버의 에이전트별 상한(기본 16)까지.
+    hub.on_operator_message(
+        &reg,
+        r#"{"type":"status","status":{"turns":{"running":1,"max":0}}}"#,
+    );
+    let s = seat(hub.clone()).await;
+    assert_eq!(
+        (s["capacity"].as_u64(), s["source"].as_str()),
+        (Some(16), Some("operator"))
+    );
+    // 계획에 적으면 그 값이 먼저다.
+    answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "type": "plan", "capacity": { fx.manager.to_ascii_uppercase(): 2 } }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    let (_, _, doc) = plan_row(&admin, &root).await;
+    assert_eq!(
+        doc["capacity"],
+        json!({ fx.manager.clone(): 2 }),
+        "키는 소문자로 적힌다"
+    );
+    let s = seat(hub.clone()).await;
+    assert_eq!(
+        (s["capacity"].as_u64(), s["source"].as_str()),
+        (Some(2), Some("plan"))
+    );
+    println!("thread_plan: 담당 용량 — 적기·지우기와 자리·줄·긴 사슬 읽기, 오퍼레이터 기본값");
 }

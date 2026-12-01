@@ -275,7 +275,7 @@ pub fn parse_doc(v: &Value) -> Option<Value> {
 }
 
 /// `capacity` = `z.record(uuid, int 1..=16)`(`nullable` 이면 값에 null 도 — 그 담당을 지운다). 담당 수는 쓰기 검사가 묶는다.
-/// 계정 id 는 소문자로 맞춘다(단계의 `assigneeId` 와 글자로 견준다).
+/// 계정 id 는 소문자로 맞춘다 — 같은 담당을 대소문자만 달리 두 번 적지 못하게(읽는 쪽은 대소문자를 가리지 않고 견준다).
 fn capacity(v: &Value, nullable: bool) -> Option<Vec<(String, Option<u64>)>> {
     let o = v.as_object()?;
     let mut out = Vec::with_capacity(o.len());
@@ -290,7 +290,7 @@ fn capacity(v: &Value, nullable: bool) -> Option<Vec<(String, Option<u64>)>> {
                     .filter(|n| (1..=crate::core::plan_seats::MAX_CAPACITY as u64).contains(n))?,
             ),
         };
-        out.push((k.clone(), n));
+        out.push((k.to_ascii_lowercase(), n));
     }
     Some(out)
 }

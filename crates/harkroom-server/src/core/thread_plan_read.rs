@@ -17,6 +17,7 @@
 //!   MCP `thread.plan` 읽기(`plan` 인자 없음)는 [`plan_view_json`] 을 같이 쓴다(`core/mcp/plan_read.rs`).
 use super::msg_list::{DerivedNode, Linked, Progress, derive_plan, linked_roots, plan_progress};
 use super::msg_read::channel_visible;
+use super::operator_hub::OperatorHub;
 use super::plan_progress::Clock;
 use super::plan_seats::{self, Dag};
 use crate::auth::RequireAccount;
@@ -252,6 +253,32 @@ async fn human_assignees(pool: &PgPool, doc: &Value) -> HashSet<String> {
         .unwrap_or_default()
 }
 
+/// 사람이 아닌 미완 담당마다 오퍼레이터가 알린 기본 용량(소문자 계정 id → 값). 맡은 오퍼레이터가 붙어 있지 않거나 박동이 없는
+/// 담당은 넣지 않는다 — 그 담당은 기본 1(`source: "default"`)로 보인다. 허브는 메모리라 서버가 막 다시 뜬 직후에도 그렇다.
+fn dynamic_capacities(
+    hub: Option<&OperatorHub>,
+    doc: &Value,
+    humans: &HashSet<String>,
+) -> HashMap<String, usize> {
+    let mut out = HashMap::new();
+    let Some(hub) = hub else { return out };
+    let turn_cap = super::turn_cap::cap_from_env();
+    for s in doc["steps"].as_array().into_iter().flatten() {
+        if let Some(a) = s["assigneeId"].as_str()
+            && s["state"].as_str() != Some("done")
+            && !humans.contains(a)
+        {
+            let key = a.to_ascii_lowercase();
+            if !out.contains_key(&key)
+                && let Some(max) = hub.turns_max_of(&key)
+            {
+                out.insert(key, plan_seats::dynamic_capacity(max, turn_cap));
+            }
+        }
+    }
+    out
+}
+
 type PlanRow = (
     String,         // root_id
     String,         // channel_id
@@ -350,12 +377,25 @@ pub async fn plan_view_json(
     plan_view_json_with(pool, viewer, root_id, stall_view_on()).await
 }
 
-/// [`plan_view_json`] 의 몸통 — `with_stalled` 면 멈춘 단계도 읽어 싣는다(스위치와 떼어 시험한다).
+/// [`plan_view_json`] 에서 멈춤 스위치만 뗀 것 — 오퍼레이터 허브는 프로세스의 것을 쓴다.
 pub async fn plan_view_json_with(
     pool: &PgPool,
     viewer: &str,
     root_id: &str,
     with_stalled: bool,
+) -> Result<String, sqlx::Error> {
+    let hub = super::operator_hub::process_hub();
+    plan_view_json_hub(pool, viewer, root_id, with_stalled, hub.as_ref()).await
+}
+
+/// [`plan_view_json`] 의 몸통 — `with_stalled` 면 멈춘 단계도 읽어 싣고, `hub` 가 있으면 담당 용량의 기본값을 거기서 읽는다
+/// (스위치·프로세스 허브와 떼어 시험한다).
+pub async fn plan_view_json_hub(
+    pool: &PgPool,
+    viewer: &str,
+    root_id: &str,
+    with_stalled: bool,
+    hub: Option<&OperatorHub>,
 ) -> Result<String, sqlx::Error> {
     let row: PlanRow = match sqlx::query_as(PLAN_SQL)
         .bind(root_id)
@@ -419,6 +459,7 @@ pub async fn plan_view_json_with(
         &doc,
         &derived,
         &humans,
+        &dynamic_capacities(hub, &doc, &humans),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64),
@@ -525,7 +566,7 @@ mod tests {
         // 못 보는 g2 가 끝났어도 s1 은 그것을 기다린다.
         // 옛 세 칸은 그대로이고, 단계 노드에만 DAG 칸이 뒤에 붙는다.
         let derived = derive_plan(&doc(), &map);
-        let dag = plan_seats::derive_dag(&doc(), &derived, &HashSet::new(), 0);
+        let dag = plan_seats::derive_dag(&doc(), &derived, &HashSet::new(), &HashMap::new(), 0);
         let d: Value = serde_json::from_str(&derived_json(&derived, &dag)).unwrap();
         assert_eq!(
             d,

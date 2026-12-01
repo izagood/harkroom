@@ -982,6 +982,29 @@ impl OperatorHub {
         self.lock().live.get(operator_id)?.status.clone()
     }
 
+    /// 그 에이전트를 지금 맡은 오퍼레이터가 마지막 박동으로 알린 동시 턴 상한(`turns.max`).
+    /// 맡은 오퍼레이터 = 붙어 있고, 그 에이전트의 러너가 떠 있거나 풀 에이전트로 알린 연결. 화면에 보일 값에만 쓴다(권한 근거가 아니다).
+    /// - `None` — 맡은 오퍼레이터가 붙어 있지 않거나 아직 박동이 없다.
+    /// - `Some(None)` — 붙어 있고 상한이 없다고 알렸다(`0`·칸 없음).
+    /// - `Some(Some(n))` — 상한 n. 여러 오퍼레이터가 맡았으면 가장 큰 값(상한 없음이 하나라도 있으면 상한 없음).
+    pub fn turns_max_of(&self, agent_id: &str) -> Option<Option<u64>> {
+        let s = self.lock();
+        let mut best: Option<Option<u64>> = None;
+        for e in s.live.values() {
+            if !(e.pool_agents.contains(agent_id) || e.runners.values().any(|a| a == agent_id)) {
+                continue;
+            }
+            let Some(status) = &e.status else { continue };
+            let max = status["turns"]["max"].as_u64().filter(|n| *n != 0);
+            best = Some(match (best, max) {
+                (None, m) => m,
+                (Some(None), _) | (Some(Some(_)), None) => None,
+                (Some(Some(a)), Some(b)) => Some(a.max(b)),
+            });
+        }
+        best
+    }
+
     /// TS `send` — 보냈는가까지. 오프라인·소켓이 죽었으면 false.
     pub fn send(&self, operator_id: &str, frame: &Value) -> bool {
         debug_assert!(
@@ -1242,6 +1265,19 @@ mod tests {
             r#"{"type":"status","status":{"turns":{"running":1}}}"#,
         );
         assert!(hub.status("op1").unwrap()["receivedAt"].is_string());
+        // 상한을 안 알린 박동 = 상한 없음. 맡지 않은 에이전트는 모른다.
+        assert_eq!(hub.turns_max_of("a1"), Some(None));
+        assert_eq!(hub.turns_max_of("a2"), None);
+        hub.on_operator_message(
+            &reg,
+            r#"{"type":"status","status":{"turns":{"running":1,"max":3}}}"#,
+        );
+        assert_eq!(hub.turns_max_of("a1"), Some(Some(3)));
+        hub.on_operator_message(
+            &reg,
+            r#"{"type":"status","status":{"turns":{"running":1,"max":0}}}"#,
+        );
+        assert_eq!(hub.turns_max_of("a1"), Some(None));
         // 틀린 박동은 앞 값을 두고 프레임도 내지 않는다.
         hub.on_operator_message(&reg, r#"{"type":"status","status":{}}"#);
         assert!(hub.status("op1").is_some());
@@ -1250,7 +1286,17 @@ mod tests {
         let types: Vec<String> = std::iter::from_fn(|| frames.try_recv().ok())
             .map(|(_, f)| f["type"].as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(types, ["runner.exited", "hello", "status", "runner.exited"]);
+        assert_eq!(
+            types,
+            [
+                "runner.exited",
+                "hello",
+                "status",
+                "status",
+                "status",
+                "runner.exited"
+            ]
+        );
     }
 
     #[test]

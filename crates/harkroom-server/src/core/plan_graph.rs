@@ -750,6 +750,8 @@ pub fn apply_plan_item(
                 .cloned()
                 .unwrap_or_default();
             for (who, n) in caps {
+                // 옛 판이 대소문자만 다르게 적어 둔 같은 담당의 키는 걷는다(`who` 는 소문자로 온다).
+                cur.retain(|k, _| k == who || !k.eq_ignore_ascii_case(who));
                 match n {
                     Some(n) => cur.insert(who.clone(), Value::from(*n)),
                     None => cur.remove(who),
