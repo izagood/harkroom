@@ -250,3 +250,23 @@ fn card_meta_for_ui_action() {
     assert!(!is_card_meta(&Value::Null));
     assert!(!is_card_meta(&json!({ "kind": "wake" })));
 }
+
+#[test]
+fn realtime_event_carries_same_projection_as_read() {
+    let meta = ask_meta();
+    let row = json!({ "id": "m1", "kind": "user", "ui": null, "meta": meta });
+    let mut body = row.to_string();
+    attach(&mut body);
+    let read: Value = serde_json::from_str(&body).unwrap();
+    for ty in ["message.created", "message.updated"] {
+        let mut e = json!({ "type": ty, "message": row, "audience": "all" });
+        attach_event(&mut e);
+        assert_eq!(e["message"]["uiOrigin"], read["uiOrigin"]);
+        assert_eq!(e["message"]["cardUi"], read["cardUi"]);
+        assert!(e["message"]["cardUi"].is_array());
+        assert!(e["message"]["ui"].is_null(), "message.ui is never written");
+    }
+    let mut other = json!({ "type": "message.deleted", "message": row });
+    attach_event(&mut other);
+    assert!(other["message"].get("cardUi").is_none());
+}

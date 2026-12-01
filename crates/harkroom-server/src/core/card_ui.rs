@@ -293,6 +293,30 @@ pub fn attach(body: &mut String) {
     }
 }
 
+/// 실시간 이벤트(`message.created`·`message.updated`)의 `message` 에 목록·읽기와 같은 `uiOrigin`·`cardUi` 를 붙인다(Q4).
+/// 같은 순수 함수다 — 보는 사람 값 없음(모든 받는 사람이 같은 트리). outbox 줄의 `message.ui` 는 그대로 둔다.
+pub fn attach_event(e: &mut Value) {
+    if !matches!(
+        e.get("type").and_then(Value::as_str),
+        Some("message.created" | "message.updated")
+    ) {
+        return;
+    }
+    let Some(m) = e.get_mut("message").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let null = Value::Null;
+    let kind = m.get("kind").and_then(Value::as_str).unwrap_or("");
+    let origin = ui_origin(
+        kind,
+        m.get("ui").unwrap_or(&null),
+        m.get("meta").unwrap_or(&null),
+    );
+    let card = project_card_ui(m.get("meta").unwrap_or(&null), origin);
+    m.insert("uiOrigin".into(), json!(origin));
+    m.insert("cardUi".into(), card.unwrap_or(Value::Null));
+}
+
 #[cfg(test)]
 #[path = "card_ui_tests.rs"]
 mod tests;
