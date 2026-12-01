@@ -643,6 +643,27 @@ pub struct PrGate {
     pub gh: GhFn,
     pub now: Arc<dyn Fn() -> u64 + Send + Sync>,
     pub first_seen: FirstSeen,
+    /// 다시 읽기 전 쉬는 길(ms). 시험은 세기만 한다.
+    pub sleep: Arc<dyn Fn(u64) + Send + Sync>,
+}
+
+/// GitHub 은 base 가 움직인 직후 `mergeStateStatus` 를 `UNKNOWN` 으로 준다(아직 계산 중). 머지 길은 그때 바로
+/// 거절하지 않고 이만큼 쉬고 다시 읽는다 — 상한은 `UNKNOWN_RECHECK_MAX` 번(합쳐 8초)이고 넘으면 그대로 거절한다.
+pub const UNKNOWN_RECHECK_MS: u64 = 2_000;
+pub const UNKNOWN_RECHECK_MAX: u32 = 4;
+
+/// 실제 쉬기 — `PrGate.sleep` 의 운영 값.
+pub fn thread_sleep(ms: u64) {
+    std::thread::sleep(std::time::Duration::from_millis(ms));
+}
+
+/// 아직 계산 중이라 판정을 못 한 거절인가 — OPEN·head 일치까지 지난 `not_mergeable` 이고 상태가 `UNKNOWN`(또는 빈 값).
+fn still_computing(pr: &PrView, verdict: &GateVerdict) -> bool {
+    verdict
+        .why
+        .as_ref()
+        .is_some_and(|w| w.code == "not_mergeable")
+        && matches!(pr.merge_state_status.as_deref(), None | Some("UNKNOWN"))
 }
 
 const PR_VIEW_FIELDS: &str =
@@ -973,6 +994,50 @@ impl PrGate {
             queue,
             verdict: Some(verdict),
             no_pr_checks,
+        }
+    }
+
+    /// 머지 길의 `inspect` — `mergeStateStatus` 가 `UNKNOWN` 이라 거절될 때만 쉬고 다시 읽는다(상한 있음).
+    /// 다시 읽을 때마다 관문 전체(state·head·큐·체크)를 새로 잰다. 끝까지 `UNKNOWN` 이면 거절 그대로이고 문구에 그 사실을 붙인다.
+    pub fn inspect_settled(
+        &self,
+        repo: &str,
+        number: u64,
+        env: &[(String, String)],
+        head_sha: &str,
+        relax_checks: bool,
+    ) -> PrInspection {
+        let mut tries = 0;
+        loop {
+            let got = self.inspect(repo, number, env, Some(head_sha), relax_checks);
+            let PrInspection::Ok {
+                pr,
+                queue,
+                verdict: Some(mut verdict),
+                no_pr_checks,
+            } = got
+            else {
+                return got;
+            };
+            let computing = still_computing(&pr, &verdict);
+            if computing && tries < UNKNOWN_RECHECK_MAX {
+                tries += 1;
+                (self.sleep)(UNKNOWN_RECHECK_MS);
+                continue;
+            }
+            if computing && let Some(w) = verdict.why.as_mut() {
+                w.message = format!(
+                    "{} — GitHub was still computing mergeability after {}s; nothing was merged, call the same command again",
+                    w.message,
+                    u64::from(tries) * UNKNOWN_RECHECK_MS / 1000
+                );
+            }
+            return PrInspection::Ok {
+                pr,
+                queue,
+                verdict: Some(verdict),
+                no_pr_checks,
+            };
         }
     }
 }
@@ -1390,6 +1455,7 @@ mod tests {
                 gh,
                 now: Arc::new(move || now),
                 first_seen: Arc::new(Mutex::new(HashMap::new())),
+                sleep: Arc::new(|_| {}),
             },
             calls,
         )
@@ -1495,6 +1561,100 @@ mod tests {
                 .ends_with("— could not read which checks are required")
         );
         assert_eq!(v.failing, vec!["lint".to_string()]);
+    }
+
+    /// `pr view` 답을 차례로 내는 관문(마지막 답은 되풀이). 쉰 ms 를 모은다.
+    fn seq_gate(views: Vec<&'static str>) -> (PrGate, Arc<Mutex<Vec<u64>>>) {
+        let slept = Arc::new(Mutex::new(Vec::new()));
+        let s2 = slept.clone();
+        let n = Arc::new(Mutex::new(0usize));
+        let q = json!({"data":{"repository":{"pullRequest":{"id":"PR_1","isMergeQueueEnabled":false,"isInMergeQueue":false,"mergeQueueEntry":null}}}}).to_string();
+        let gh: GhFn = Arc::new(move |args: &[String], _env: &[(String, String)]| {
+            let joined = args.join(" ");
+            if joined.contains("pr view") {
+                let mut i = n.lock().unwrap();
+                let mss = views[(*i).min(views.len() - 1)];
+                *i += 1;
+                return ok(&json!({"state":"OPEN","isDraft":false,"headRefOid":H,"baseRefName":"main","mergeStateStatus":mss,"statusCheckRollup":[{"name":"t","conclusion":"SUCCESS"}]}).to_string());
+            }
+            if joined.contains("isMergeQueueEnabled") {
+                return ok(&q);
+            }
+            ExecResult {
+                code: 1,
+                stdout: String::new(),
+                stderr: "unscripted".into(),
+            }
+        });
+        (
+            PrGate {
+                gh,
+                now: Arc::new(|| 0),
+                first_seen: Arc::new(Mutex::new(HashMap::new())),
+                sleep: Arc::new(move |ms| s2.lock().unwrap().push(ms)),
+            },
+            slept,
+        )
+    }
+
+    fn why_of(i: PrInspection) -> Option<Refusal> {
+        match i {
+            PrInspection::Ok {
+                verdict: Some(v), ..
+            } => v.why,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn settled_rereads_unknown_until_computed() {
+        // base 가 움직인 직후: UNKNOWN 두 번 뒤 CLEAN → 두 번 쉬고 통과한다.
+        let (g, slept) = seq_gate(vec!["UNKNOWN", "UNKNOWN", "CLEAN"]);
+        assert_eq!(why_of(g.inspect_settled("o/r", 5, &[], H, false)), None);
+        assert_eq!(*slept.lock().unwrap(), vec![UNKNOWN_RECHECK_MS; 2]);
+        // 다시 읽어 나온 확정 상태가 거절이면 그 거절이다(UNKNOWN 을 통과로 읽지 않는다).
+        let (g, slept) = seq_gate(vec!["UNKNOWN", "BEHIND"]);
+        let why = why_of(g.inspect_settled("o/r", 5, &[], H, false)).unwrap();
+        assert_eq!(why.message, "mergeStateStatus is BEHIND (need CLEAN)");
+        assert_eq!(slept.lock().unwrap().len(), 1);
+        // CI 를 건너뛰는 승인 길도 같다.
+        let (g, slept) = seq_gate(vec!["UNKNOWN", "UNSTABLE"]);
+        assert_eq!(why_of(g.inspect_settled("o/r", 5, &[], H, true)), None);
+        assert_eq!(slept.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn settled_gives_up_after_the_cap() {
+        let (g, slept) = seq_gate(vec!["UNKNOWN"]);
+        let why = why_of(g.inspect_settled("o/r", 5, &[], H, false)).unwrap();
+        assert_eq!(why.code, "not_mergeable");
+        assert_eq!(
+            why.message,
+            "mergeStateStatus is UNKNOWN (need CLEAN) — GitHub was still computing mergeability after 8s; nothing was merged, call the same command again"
+        );
+        assert_eq!(
+            *slept.lock().unwrap(),
+            vec![UNKNOWN_RECHECK_MS; UNKNOWN_RECHECK_MAX as usize]
+        );
+    }
+
+    #[test]
+    fn settled_does_not_wait_on_computed_states_and_status_never_waits() {
+        // 확정된 거절(BLOCKED)·통과(CLEAN)·head 어긋남은 쉬지 않는다.
+        for mss in ["BLOCKED", "CLEAN", "DIRTY"] {
+            let (g, slept) = seq_gate(vec![mss]);
+            g.inspect_settled("o/r", 5, &[], H, false);
+            assert!(slept.lock().unwrap().is_empty(), "{mss}");
+        }
+        let (g, slept) = seq_gate(vec!["UNKNOWN"]);
+        let why = why_of(g.inspect_settled("o/r", 5, &[], &"b".repeat(40), false)).unwrap();
+        assert_eq!(why.code, "head_moved");
+        assert!(slept.lock().unwrap().is_empty());
+        // 상태 읽기(`pr.status`·감시 폴러)는 기다리지 않는다.
+        let (g, slept) = seq_gate(vec!["UNKNOWN"]);
+        let why = why_of(g.inspect("o/r", 5, &[], None, false)).unwrap();
+        assert_eq!(why.message, "mergeStateStatus is UNKNOWN (need CLEAN)");
+        assert!(slept.lock().unwrap().is_empty());
     }
 
     #[test]

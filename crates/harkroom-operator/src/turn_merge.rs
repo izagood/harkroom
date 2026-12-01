@@ -331,11 +331,11 @@ impl Call<'_> {
                 }
             };
             let not_used = " — the one-time approval was not used";
-            match tm.gate.inspect(
+            match tm.gate.inspect_settled(
                 &self.repo,
                 self.number,
                 &self.env(&tok.token),
-                Some(&self.head_sha),
+                &self.head_sha,
                 p.relax_checks,
             ) {
                 PrInspection::ViewFailed(e) => {
@@ -543,7 +543,7 @@ impl Call<'_> {
         let (pr, queue, verdict, no_pr_checks) =
             match tm
                 .gate
-                .inspect(&self.repo, self.number, &env, Some(&self.head_sha), false)
+                .inspect_settled(&self.repo, self.number, &env, &self.head_sha, false)
             {
                 PrInspection::ViewFailed(ViewError::Unparseable) => {
                     self.report(
@@ -966,6 +966,7 @@ mod tests {
             }),
             now: Arc::new(|| 1_000),
             first_seen: Arc::new(Mutex::new(HashMap::new())),
+            sleep: Arc::new(|_| {}),
         };
         let tokens = GhTokens {
             exec: Arc::new(move |_f: &str, args: &[String], _e: &[(String, String)]| {
@@ -1172,6 +1173,100 @@ mod tests {
             !calls
                 .iter()
                 .any(|c| c.contains("--admin") || c.contains("--auto"))
+        );
+    }
+
+    /// base 가 방금 움직여 GitHub 이 `UNKNOWN` 을 주는 동안은 「머지 실패」를 남기지 않고 다시 읽는다(#2565 꼴).
+    #[test]
+    fn unknown_merge_state_is_reread_not_reported_failed() {
+        let script = |first: &'static str| {
+            tm(
+                vec![
+                    ("auth token -u bot", ok("tok-x")),
+                    (
+                        "mergeCommit",
+                        ok(&json!({"mergeCommit": {"oid": M}}).to_string()),
+                    ),
+                    ("statusCheckRollup", ok(&pr_json("OPEN", first))),
+                    ("isMergeQueueEnabled", ok(&queue(false, false))),
+                    ("pr merge", ok("")),
+                ],
+                Some("bot"),
+            )
+        };
+        // 첫 읽기만 UNKNOWN, 다음부터 CLEAN.
+        let (mut t, calls) = script("CLEAN");
+        let inner = t.gate.gh.clone();
+        let seen = Arc::new(Mutex::new(0u32));
+        let n = seen.clone();
+        t.gate.gh = Arc::new(move |args: &[String], env: &[(String, String)]| {
+            if args.first().map(String::as_str) == Some("pr")
+                && args.get(1).map(String::as_str) == Some("view")
+                && args.iter().any(|a| a.contains("statusCheckRollup"))
+            {
+                let mut n = n.lock().unwrap();
+                *n += 1;
+                if *n == 1 {
+                    return ok(&pr_json("OPEN", "UNKNOWN"));
+                }
+            }
+            inner(args, env)
+        });
+        let slept = Arc::new(Mutex::new(Vec::new()));
+        let s2 = slept.clone();
+        t.gate.sleep = Arc::new(move |ms| s2.lock().unwrap().push(ms));
+        let s = std_server((200, json!({"grantedBy": "grant"})));
+        let (v, e) = run(&t, &s, &good(), Some(&lease()));
+        assert!(!e, "{v}");
+        assert_eq!(v["merged"], true);
+        assert_eq!(s.body("/agent/merge-results")["result"], "merged");
+        assert_eq!(
+            s.paths()
+                .iter()
+                .filter(|p| *p == "/agent/merge-results")
+                .count(),
+            1
+        );
+        assert_eq!(
+            *slept.lock().unwrap(),
+            vec![crate::pr_gate::UNKNOWN_RECHECK_MS]
+        );
+        assert_eq!(*seen.lock().unwrap(), 2);
+        assert!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.starts_with("pr merge"))
+        );
+
+        // 끝까지 UNKNOWN 이면 상한까지만 쉬고 거절한다 — 머지하지 않는다.
+        let (mut t, calls) = script("UNKNOWN");
+        let slept = Arc::new(Mutex::new(Vec::new()));
+        let s2 = slept.clone();
+        t.gate.sleep = Arc::new(move |ms| s2.lock().unwrap().push(ms));
+        let s = std_server((200, json!({"grantedBy": "grant"})));
+        let (v, e) = run(&t, &s, &good(), Some(&lease()));
+        assert!(e, "{v}");
+        assert_eq!(v["error"]["code"], "not_mergeable");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("still computing mergeability after 8s"),
+            "{v}"
+        );
+        assert_eq!(
+            slept.lock().unwrap().len(),
+            crate::pr_gate::UNKNOWN_RECHECK_MAX as usize
+        );
+        assert_eq!(s.body("/agent/merge-results")["result"], "failed");
+        assert!(
+            !calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.starts_with("pr merge"))
         );
     }
 
