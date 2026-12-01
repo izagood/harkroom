@@ -1,19 +1,20 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
-  "title": "harkroom A2UI catalog v2 — message ui payload",
-  "description": "A message's `ui` field: an A2UI v1.0 message list (createSurface then updateComponents) that may only place components from the harkroom catalog. Data shape only — look and spacing belong to the client theme. Structural rules JSON Schema cannot say (unique ids, references, root, cycles, one surface) live in src/a2ui.ts — plus the v2 action rules: action count, label characters, distinct option values — and are pinned by cases.json. v3 (R5 card unification B, Q0) adds five server-only components (TextField, BundleRow, ScopeList, GrantButton, AccountSelect) and `x-harkroom-tiers`: the schema describes every component, while WHO may place WHICH component is the tier allowlist, checked before the schema (checkUiTier in src/a2ui.ts, code `unsupported`). The agent entrance is always the `agent` tier.",
+  "title": "harkroom A2UI catalog v5 — message ui payload",
+  "description": "A message's `ui` field: an A2UI v1.0 message list (createSurface then updateComponents) that may only place components from the harkroom catalog. Data shape only — look and spacing belong to the client theme. Structural rules JSON Schema cannot say (unique ids, references, root, cycles, one surface) live in src/a2ui.ts — plus the v2 action rules: action count, label characters, distinct option values — and are pinned by cases.json. v3 (R5 card unification B, Q0) adds five server-only components (TextField, BundleRow, ScopeList, GrantButton, AccountSelect) and `x-harkroom-tiers`: the schema describes every component, while WHO may place WHICH component is the tier allowlist, checked before the schema (checkUiTier in src/a2ui.ts, code `unsupported`). The agent entrance is always the `agent` tier. v4 adds links (Text spans, Table link cells; bad_link). v5 adds Checklist to the agent tier: a titled list of 1–20 items, each ticked by a person on its own route (not an action: it does not count toward too_many_actions and has no press-routes row). Item ids are distinct within the checklist (duplicate_option) and the title and item labels follow the label character rules (label_chars).",
   "x-harkroom-catalog": {
     "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
     "a2uiVersion": "1.0",
     "components": [
       "Column", "Text", "Table", "Stat", "Button", "ChoicePicker",
-      "TextField", "BundleRow", "ScopeList", "GrantButton", "AccountSelect"
+      "TextField", "BundleRow", "ScopeList", "GrantButton", "AccountSelect",
+      "Checklist"
     ]
   },
   "x-harkroom-tiers": {
-    "description": "Allowlists, not denylists (security B1). A component missing from a tier is refused at that tier with `unsupported`. `agent` is every ui an agent writes (message.post) and every stored message `ui` — a test pins it to the six v2 components so it never grows by accident. `server_choice` and `server_grant` trees are built by the server only (Q1 read-time projection) and are never stored in message.ui.",
-    "agent": ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker"],
+    "description": "Allowlists, not denylists (security B1). A component missing from a tier is refused at that tier with `unsupported`. `agent` is every ui an agent writes (message.post) and every stored message `ui` — a test pins it to the six v2 components plus the v5 Checklist (seven) so it never grows by accident. `server_choice` and `server_grant` trees are built by the server only (Q1 read-time projection) and are never stored in message.ui.",
+    "agent": ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker", "Checklist"],
     "server_choice": ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker", "TextField", "BundleRow"],
     "server_grant": ["Column", "Text", "Table", "Stat", "ScopeList", "GrantButton", "AccountSelect"]
   },
@@ -129,7 +130,8 @@
         "component": {
           "enum": [
             "Column", "Text", "Table", "Stat", "Button", "ChoicePicker",
-            "TextField", "BundleRow", "ScopeList", "GrantButton", "AccountSelect"
+            "TextField", "BundleRow", "ScopeList", "GrantButton", "AccountSelect",
+            "Checklist"
           ]
         }
       },
@@ -144,7 +146,8 @@
         { "if": { "properties": { "component": { "const": "BundleRow" } } }, "then": { "$ref": "#/$defs/BundleRow" } },
         { "if": { "properties": { "component": { "const": "ScopeList" } } }, "then": { "$ref": "#/$defs/ScopeList" } },
         { "if": { "properties": { "component": { "const": "GrantButton" } } }, "then": { "$ref": "#/$defs/GrantButton" } },
-        { "if": { "properties": { "component": { "const": "AccountSelect" } } }, "then": { "$ref": "#/$defs/AccountSelect" } }
+        { "if": { "properties": { "component": { "const": "AccountSelect" } } }, "then": { "$ref": "#/$defs/AccountSelect" } },
+        { "if": { "properties": { "component": { "const": "Checklist" } } }, "then": { "$ref": "#/$defs/Checklist" } }
       ]
     },
     "Column": {
@@ -327,6 +330,33 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "AccountSelect" }
+      }
+    },
+    "Checklist": {
+      "description": "v5 (agent tier): a list of items people tick off. Literal text only — no child, binding or action. Ticking an item goes through its own route, not press-routes, and is not an action (no too_many_actions count). Item ids are distinct within the checklist (structure check duplicate_option); the title and item labels follow the label character rules (label_chars). `notify` says whether the agent that drew it is woken when every item is ticked (default none).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "items"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "Checklist" },
+        "title": { "$ref": "#/$defs/shortText" },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9_-]{1,32}$" },
+              "label": { "type": "string", "minLength": 1, "maxLength": 200 }
+            }
+          }
+        },
+        "allowedClickers": { "$ref": "#/$defs/allowedClickers" },
+        "notify": { "enum": ["none", "all_done"], "default": "none" }
       }
     }
   }

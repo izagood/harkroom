@@ -1051,6 +1051,20 @@ class StringsKo implements Strings {
   @override
   String get a2uiResultWarn => '주의';
   @override
+  String get a2uiChecklistAllDone => '모두 끝';
+  @override
+  String get a2uiChecklistReadOnly => '보기만 할 수 있다 — 이 서버는 ✓를 저장하지 않는다';
+  @override
+  String get a2uiChecklistForbidden => '이 항목은 ✓할 수 없다';
+  @override
+  String get a2uiChecklistRateLimited => '잠시 뒤 다시 누를 수 있다';
+  @override
+  String get a2uiChecklistFailed => '저장하지 못했다';
+  @override
+  String get a2uiChecklistUnknownUser => '알 수 없는 사용자';
+  @override
+  String a2uiChecklistYesterday(String time) => '어제 $time';
+  @override
   String get a2uiTrendUp => '증가';
   @override
   String get a2uiTrendDown => '감소';
@@ -1682,6 +1696,7 @@ class StringsKo implements Strings {
         'system.plan.autoOffUntilGone': '자동 진행 꺼짐 · 끝점 단계가 없어졌다',
         'system.plan.autoOffRangeChanged': '자동 진행 꺼짐 · 허락한 범위의 단계가 바뀌었다 · 다시 켜려면 새로 「~까지 진행해」',
         'system.plan.autoOffUnreachable': '자동 진행 꺼짐 · 관리 에이전트를 부를 수 없다',
+        'system.uiCheck.allDone': '체크 목록 {total}개를 모두 끝냈다',
         'system.threadModel.clearedByAgent': '{accountId}님이 이 스레드에서 {agentId} 의 모델 지정을 풀었다(에이전트 지정). 다음 턴부터 기본값으로 돈다.',
         'system.threadCredential.set': '{accountId}님이 이 스레드에서 {agentId} 의 자격을 「{value}」(으)로 정했다. 다음 턴부터 이 스레드의 내용은 그 연결로 간다.',
         'system.threadCredential.changed': '{accountId}님이 이 스레드에서 {agentId} 의 자격을 「{value}」(으)로 바꿨다. 다음 턴부터 앞 대화를 포함해 이 스레드의 내용은 그 연결로 간다.',

@@ -475,6 +475,12 @@ export class ApiClient {
   uiAction(messageId: string, body: { componentId: string; value?: string; uiRev: number }): Promise<unknown> {
     return this.req('POST', `/messages/${messageId}/ui-action`, body);
   }
+  /** 에이전트 그림 Checklist 한 항목 체크(카탈로그 v5) — 사람 세션만. 404 면 서버가 이 기능을 모른다(읽기 전용으로). */
+  uiCheck(messageId: string, body: { componentId: string; itemId: string; checked: boolean }): Promise<{
+    componentId: string; itemId: string; checked: boolean; actorId: string; updatedAt: string;
+  }> {
+    return this.req('POST', `/messages/${messageId}/ui-check`, body);
+  }
   /** 답하지 않기로 한다 — 고른 것 없이 그 물음을 닫는다(2026-09-09). */
   closeAsk(channelId: string, messageId: string): Promise<MessageRow> {
     return this.req('POST', `/channels/${channelId}/messages/${messageId}/ask-close`, {});

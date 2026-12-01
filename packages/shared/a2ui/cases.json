@@ -1,5 +1,5 @@
 {
-  "_comment": "Contract cases for the message ui field (harkroom A2UI catalog v2). valid=true cases are also the renderer samples. code is the rejection code: 'too_large' for the byte cap (checked first), 'schema' for catalog.schema.json, otherwise checkUiStructure in src/a2ui.ts. TypeScript (test/a2uiCatalog.test.ts) checks this table; the server and both renderers read the same file. actions=true marks v2 pressable cases (Button, ChoicePicker): renderers without button support draw them as the rejection box. Every case is judged at the AGENT entrance (tier `agent`): order is size → tier (`unsupported`: a catalog component outside the agent allowlist, security B1) → schema → structure. Server-tier trees are pinned by tier-cases.json.",
+  "_comment": "Contract cases for the message ui field (harkroom A2UI catalog v5). valid=true cases are also the renderer samples. code is the rejection code: 'too_large' for the byte cap (checked first), 'schema' for catalog.schema.json, otherwise checkUiStructure in src/a2ui.ts. TypeScript (test/a2uiCatalog.test.ts) checks this table; the server and both renderers read the same file. actions=true marks v2 pressable cases (Button, ChoicePicker): renderers without button support draw them as the rejection box. v5 Checklist cases are not marked actions (a checklist is not an action: no too_many_actions count, no press route). Every case is judged at the AGENT entrance (tier `agent`): order is size → tier (`unsupported`: a catalog component outside the agent allowlist, security B1) → schema → structure. Server-tier trees are pinned by tier-cases.json.",
   "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
   "cases": [
     {
@@ -4832,6 +4832,513 @@
                 "component": "Text",
                 "text": "The cause was the row key.",
                 "variant": "body"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checklist",
+      "note": "v5: minimal Checklist — one item, no title",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Checklist",
+                "items": [
+                  {
+                    "id": "a",
+                    "label": "Check the deploy"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checklist-full",
+      "note": "v5: Checklist with title, notify all_done and allowedClickers requester, under a Column with a Text",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "t",
+                  "c"
+                ]
+              },
+              {
+                "id": "t",
+                "component": "Text",
+                "text": "Release prep"
+              },
+              {
+                "id": "c",
+                "component": "Checklist",
+                "title": "Before release",
+                "items": [
+                  {
+                    "id": "build",
+                    "label": "Build passes"
+                  },
+                  {
+                    "id": "docs",
+                    "label": "Docs updated"
+                  },
+                  {
+                    "id": "release-notes",
+                    "label": "Release notes"
+                  }
+                ],
+                "allowedClickers": "requester",
+                "notify": "all_done"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checklist-too-many-items",
+      "note": "v5: 21 items (max 20) — schema",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Checklist",
+                "items": [
+                  {
+                    "id": "i0",
+                    "label": "Item 0"
+                  },
+                  {
+                    "id": "i1",
+                    "label": "Item 1"
+                  },
+                  {
+                    "id": "i2",
+                    "label": "Item 2"
+                  },
+                  {
+                    "id": "i3",
+                    "label": "Item 3"
+                  },
+                  {
+                    "id": "i4",
+                    "label": "Item 4"
+                  },
+                  {
+                    "id": "i5",
+                    "label": "Item 5"
+                  },
+                  {
+                    "id": "i6",
+                    "label": "Item 6"
+                  },
+                  {
+                    "id": "i7",
+                    "label": "Item 7"
+                  },
+                  {
+                    "id": "i8",
+                    "label": "Item 8"
+                  },
+                  {
+                    "id": "i9",
+                    "label": "Item 9"
+                  },
+                  {
+                    "id": "i10",
+                    "label": "Item 10"
+                  },
+                  {
+                    "id": "i11",
+                    "label": "Item 11"
+                  },
+                  {
+                    "id": "i12",
+                    "label": "Item 12"
+                  },
+                  {
+                    "id": "i13",
+                    "label": "Item 13"
+                  },
+                  {
+                    "id": "i14",
+                    "label": "Item 14"
+                  },
+                  {
+                    "id": "i15",
+                    "label": "Item 15"
+                  },
+                  {
+                    "id": "i16",
+                    "label": "Item 16"
+                  },
+                  {
+                    "id": "i17",
+                    "label": "Item 17"
+                  },
+                  {
+                    "id": "i18",
+                    "label": "Item 18"
+                  },
+                  {
+                    "id": "i19",
+                    "label": "Item 19"
+                  },
+                  {
+                    "id": "i20",
+                    "label": "Item 20"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checklist-no-items",
+      "note": "v5: empty items (min 1) — schema",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Checklist",
+                "items": []
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checklist-bad-item-id",
+      "note": "v5: item id outside ^[a-z0-9_-]{1,32}$ (uppercase) — schema",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Checklist",
+                "items": [
+                  {
+                    "id": "Build",
+                    "label": "Build passes"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checklist-duplicate-item-id",
+      "note": "v5: two items share an id — duplicate_option (same code as ChoicePicker option values)",
+      "valid": false,
+      "code": "duplicate_option",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Checklist",
+                "items": [
+                  {
+                    "id": "a",
+                    "label": "First"
+                  },
+                  {
+                    "id": "a",
+                    "label": "Second"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checklist-label-too-long",
+      "note": "v5: item label 201 chars (max 200) — schema",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Checklist",
+                "items": [
+                  {
+                    "id": "a",
+                    "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checklist-label-bidi",
+      "note": "v5: RLO in an item label — label_chars",
+      "valid": false,
+      "code": "label_chars",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Checklist",
+                "items": [
+                  {
+                    "id": "a",
+                    "label": "ok"
+                  },
+                  {
+                    "id": "b",
+                    "label": "Ship‮log"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checklist-title-bidi",
+      "note": "v5: zero-width space in the title — label_chars",
+      "valid": false,
+      "code": "label_chars",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Checklist",
+                "title": "Re​lease",
+                "items": [
+                  {
+                    "id": "a",
+                    "label": "ok"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checklist-unknown-prop",
+      "note": "v5: unknown property (action) on Checklist — schema",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Checklist",
+                "items": [
+                  {
+                    "id": "a",
+                    "label": "ok"
+                  }
+                ],
+                "action": {
+                  "event": "x"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checklist-unknown-item-prop",
+      "note": "v5: unknown property (checked) on an item — schema",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Checklist",
+                "items": [
+                  {
+                    "id": "a",
+                    "label": "ok",
+                    "checked": true
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checklist-bad-notify",
+      "note": "v5: notify outside none|all_done — schema",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Checklist",
+                "items": [
+                  {
+                    "id": "a",
+                    "label": "ok"
+                  }
+                ],
+                "notify": "each"
               }
             ]
           }

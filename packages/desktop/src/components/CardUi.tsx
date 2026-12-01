@@ -20,6 +20,7 @@ import { useActiveStore } from '../state/communities';
 import { useLocale, useT } from '../i18n/useT';
 import { A2uiPicture, A2uiStat, A2uiTable, A2uiText, RejectBox, judgeTree } from './A2uiPicture';
 import { readMergeDenial } from './MergeDenialPanel';
+import { A2uiChecklist } from './A2uiChecklist';
 import { readPermissionOnce } from './PermissionOncePanel';
 
 /**
@@ -348,6 +349,8 @@ function Node({ id }: { id: string }) {
       return <A2uiTable node={node} />;
     case 'Stat':
       return <A2uiStat node={node} />;
+    case 'Checklist':
+      return <A2uiChecklist node={node} message={ctx.message} />;
     case 'Button':
       return <CardButton node={node} />;
     case 'ChoicePicker':
@@ -623,7 +626,7 @@ export function AgentCardUi({ message, deps }: { message: MessageRow; deps?: Pre
   if (!verdict.ok) return verdict.code === 'unsupported' ? <RejectBox plain /> : <RejectBox component={verdict.unknownComponent} />;
   // 누를 것이 없는 그림(Stat·Table 등)은 ① 틀 없이 지금 그림 그대로(designer Q2-1).
   if (![...verdict.byId.values()].some((c) => c.component === 'Button' || c.component === 'ChoicePicker')) {
-    return <A2uiPicture ui={message.ui} />;
+    return <A2uiPicture ui={message.ui} message={message} />;
   }
   return <CardUi ui={message.ui} origin="agent" message={message} deps={deps} fallback={<RejectBox />} />;
 }

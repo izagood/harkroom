@@ -1,4 +1,4 @@
-/// 메시지 `ui`(A2UI v1.0, harkroom 카탈로그 v4 — v4 는 Text spans·Table 링크 칸)를 **그리기 전에** 다시 본다.
+/// 메시지 `ui`(A2UI v1.0, harkroom 카탈로그 v5 — v4 는 Text spans·Table 링크 칸, v5 는 Checklist)를 **그리기 전에** 다시 본다.
 ///
 /// 순서는 계약(`packages/shared/src/a2ui.ts`)과 같다: 크기 → 스키마(`a2ui/catalog.schema.json`) →
 /// 구조(`checkUiStructure`). 거절 코드도 같은 낱말이다 — `cases.json` 시험이 그것을 못 박는다.
@@ -12,14 +12,15 @@ const harkroomA2uiCatalogId =
 const a2uiRootId = 'root';
 const a2uiMaxDepth = 8;
 const a2uiUiMaxBytes = 65536;
-/// 에이전트 층(security B1) — 메시지 `ui` 는 언제나 이 층이다. 이 앱의 스키마 검사도 이 6개만 안다.
-const harkroomA2uiComponents = ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker'];
+/// 에이전트 층(security B1) — 메시지 `ui` 는 언제나 이 층이다. v2 의 6개 + v5 Checklist.
+const harkroomA2uiComponents = ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist'];
 
 /// 카탈로그 v3 이 모양을 아는 컴포넌트 전부(서버 전용 5개 포함, R5 카드 통합 B). 층 검사가 「카탈로그에는 있지만
 /// 이 층에는 없는」 이름을 `unsupported` 로 거절하는 데 쓴다 — 카탈로그 밖 이름은 스키마 거절(`schema`)이다.
 const harkroomA2uiCatalogComponents = [
   'Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker',
   'TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect',
+  'Checklist',
 ];
 
 /// 누름 길 표(security B5①) — `packages/shared/a2ui/press-routes.json` 의 `routes` 와 같다(시험이 대조한다).
@@ -336,6 +337,18 @@ bool _component(Object? c) {
       return a2uiGrantKinds.contains(c['grant']);
     case 'AccountSelect':
       return _keysOnly(c, {'id', 'component'});
+    case 'Checklist':
+      // v5. 항목 1~20, 항목 id 는 actionValue 와 같은 낱말 꼴, label 1~200자.
+      if (!_keysOnly(c, {'id', 'component', 'title', 'items', 'allowedClickers', 'notify'})) return false;
+      if (c.containsKey('title') && !_str(c['title'], max: 200)) return false;
+      final items = c['items'];
+      if (items is! List || items.isEmpty || items.length > 20) return false;
+      for (final i in items) {
+        if (i is! Map || !_keysOnly(i, {'id', 'label'})) return false;
+        if (!_actionValue(i['id']) || !_str(i['label'], min: 1, max: 200)) return false;
+      }
+      if (c.containsKey('notify') && !const ['none', 'all_done'].contains(c['notify'])) return false;
+      return _clickers(c);
     default:
       return false;
   }
@@ -414,6 +427,17 @@ UiCheck checkUiStructure(List ui) {
         ((c['spans'] as List?) ?? const []).any((sp) => sp is Map && sp['text'] is String && _forbiddenLabel(sp['text'] as String))) {
       return UiCheck.fail('label_chars', c['id'] as String);
     }
+  }
+  // v5 Checklist. 제목·항목 라벨 글자 → 항목 id 중복(shared 와 같은 순서). 누르는 컴포넌트 개수에 세지 않는다.
+  final checklists = components.where((c) => c['component'] == 'Checklist').toList();
+  List<Map> itemsOf(Map c) => ((c['items'] as List?) ?? const []).cast<Map>();
+  for (final c in checklists) {
+    final labels = [if (c['title'] is String) c['title'] as String, for (final i in itemsOf(c)) i['label'] as String];
+    if (labels.any(_forbiddenLabel)) return UiCheck.fail('label_chars', c['id'] as String);
+  }
+  for (final c in checklists) {
+    final ids = [for (final i in itemsOf(c)) i['id']];
+    if (ids.toSet().length != ids.length) return UiCheck.fail('duplicate_option', c['id'] as String);
   }
   return const UiCheck.ok();
 }

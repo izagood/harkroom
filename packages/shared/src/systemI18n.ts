@@ -59,6 +59,8 @@ export const SYSTEM_I18N_ARGS = Object.freeze({
   'system.plan.autoOffUntilGone': [],
   'system.plan.autoOffRangeChanged': [],
   'system.plan.autoOffUnreachable': [],
+  // 체크 목록(카탈로그 v5 Checklist) notify: all_done 목록이 처음 다 찼다(s290). 라벨·제목은 싣지 않는다.
+  'system.uiCheck.allDone': ['total'],
   'system.merge.mergedGranted': ['repo', 'number', 'sha', 'granterId'],
   'system.merge.queued': ['repo', 'number', 'head'],
   'system.merge.queuedGranted': ['repo', 'number', 'head', 'granterId'],

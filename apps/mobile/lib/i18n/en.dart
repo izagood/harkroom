@@ -1049,6 +1049,20 @@ class StringsEn implements Strings {
   @override
   String get a2uiResultWarn => 'Heads-up';
   @override
+  String get a2uiChecklistAllDone => 'All done';
+  @override
+  String get a2uiChecklistReadOnly => 'View only here';
+  @override
+  String get a2uiChecklistForbidden => "You can't check this";
+  @override
+  String get a2uiChecklistRateLimited => 'Try again in a moment';
+  @override
+  String get a2uiChecklistFailed => "Couldn't save";
+  @override
+  String get a2uiChecklistUnknownUser => 'Unknown user';
+  @override
+  String a2uiChecklistYesterday(String time) => 'Yesterday $time';
+  @override
   String get a2uiTrendUp => 'up';
   @override
   String get a2uiTrendDown => 'down';
@@ -1681,6 +1695,7 @@ class StringsEn implements Strings {
         'system.plan.autoOffUntilGone': 'Auto-run off · the end point no longer exists',
         'system.plan.autoOffRangeChanged': 'Auto-run off · a step in the approved range changed · to turn it on again, ask anew',
         'system.plan.autoOffUnreachable': 'Auto-run off · the manager agent can’t be called',
+        'system.uiCheck.allDone': 'All {total} checklist items done',
         'system.threadModel.clearedByAgent': '{accountId} cleared {agentId}\'s model in this thread (set by an agent). It runs on its default from the next turn.',
         'system.threadCredential.set': '{accountId} set {agentId}\'s credential in this thread to "{value}". From the next turn this thread\'s content goes over that connection.',
         'system.threadCredential.changed': '{accountId} changed {agentId}\'s credential in this thread to "{value}". From the next turn this thread\'s content, earlier conversation included, goes over that connection.',

@@ -64,6 +64,25 @@ void main() {
     }
   });
 
+  test('v5 Checklist — 에이전트 층 7개, 서버 층에는 없다, 누름 길·누르는 컴포넌트 아님', () {
+    expect(harkroomA2uiComponents, ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist']);
+    expect(a2uiTiers['server_choice'], isNot(contains('Checklist')));
+    expect(a2uiTiers['server_grant'], isNot(contains('Checklist')));
+    expect(harkroomA2uiActionComponents, isNot(contains('Checklist')));
+    expect(a2uiPressRoute('agent', 'Checklist'), isNull);
+    // 같은 그림 안 Button 10개 + Checklist 는 too_many_actions 가 아니다.
+    final ui = _ui([
+      {'id': 'root', 'component': 'Column', 'children': [for (var i = 0; i < 10; i++) 'b$i', 'c']},
+      for (var i = 0; i < 10; i++) {'id': 'b$i', 'component': 'Button', 'label': 'B$i', 'value': 'v$i'},
+      {'id': 'c', 'component': 'Checklist', 'items': [{'id': 'a', 'label': 'A'}]},
+    ]);
+    expect(checkUi(ui).ok, isTrue);
+    final dup = checkUi(_ui([
+      {'id': 'root', 'component': 'Checklist', 'items': [{'id': 'a', 'label': 'A'}, {'id': 'a', 'label': 'B'}]},
+    ]));
+    expect((dup.code, dup.id), ('duplicate_option', 'root'));
+  });
+
   test('cases.json 표가 Dart 검증기와 맞다(코드까지)', () {
     expect(cases, isNotEmpty);
     for (final c in cases) {

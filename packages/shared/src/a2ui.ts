@@ -46,6 +46,14 @@
  *
  * 누름 길은 (출처 도장, 컴포넌트) 쌍의 **닫힌 표**(`a2ui/press-routes.json`, B5①)다. 표에 없는 쌍은 아무것도
  * 하지 않는다. 도장은 서버가 계산하는 값이지 트리 안 값이 아니다.
+ *
+ * ## v5 에서 더한 것 — Checklist (에이전트 층)
+ *
+ * 사람이 하나씩 체크하는 목록. `title?`(≤200자)·`items`(1~20개, `{id, label}` — id 는 `^[a-z0-9_-]{1,32}$`,
+ * label 1~200자)·`allowedClickers?`·`notify?`(`none` 기본 | `all_done`). 자식·바인딩·action 키는 없다.
+ * 체크는 자기 길(✓)로 가므로 누름 길 표(`press-routes.json`)에 없고, 누르는 컴포넌트 개수(`too_many_actions`)에도
+ * 세지 않는다. 구조 검사: 제목·항목 라벨은 버튼 라벨과 같은 금지 글자 표(`label_chars`), 항목 id 는 한 목록 안에서
+ * 서로 달라야 한다(`duplicate_option` — 선택지 값 중복과 같은 코드). 에이전트 층은 이로써 7개다(시험이 못 박는다).
  */
 
 /** createSurface 의 catalogId. 식별자일 뿐이라 이 URL 을 내려받지 않는다. */
@@ -65,10 +73,11 @@ export const HARKROOM_A2UI_COMPONENTS = [
   'ScopeList',
   'GrantButton',
   'AccountSelect',
+  'Checklist',
 ] as const;
 
 /** 에이전트 층 — 에이전트가 쓰는 `ui` 와 저장된 `message.ui` 는 언제나 이 층이다. 허용 목록(B1). */
-export const A2UI_AGENT_COMPONENTS = ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker'] as const;
+export const A2UI_AGENT_COMPONENTS = ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist'] as const;
 
 export const A2UI_TIER_NAMES = ['agent', 'server_choice', 'server_grant'] as const;
 export type A2uiTier = (typeof A2UI_TIER_NAMES)[number];
@@ -76,7 +85,7 @@ export type A2uiTier = (typeof A2UI_TIER_NAMES)[number];
 /** 층마다 쓸 수 있는 컴포넌트(스키마의 `x-harkroom-tiers` 와 같다 — 시험이 대조한다). 누적이 아니라 층마다 따로 적은 허용 목록이다. */
 export const A2UI_TIERS: Readonly<Record<A2uiTier, readonly HarkroomA2uiComponentName[]>> = {
   agent: A2UI_AGENT_COMPONENTS,
-  server_choice: [...A2UI_AGENT_COMPONENTS, 'TextField', 'BundleRow'],
+  server_choice: ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'TextField', 'BundleRow'],
   server_grant: ['Column', 'Text', 'Table', 'Stat', 'ScopeList', 'GrantButton', 'AccountSelect'],
 };
 
@@ -155,8 +164,19 @@ export interface A2uiComponent {
   label?: string;
   value?: string;
   options?: { label: string; value: string }[];
+  title?: string;
+  items?: A2uiChecklistItem[];
+  notify?: A2uiChecklistNotify;
   [key: string]: unknown;
 }
+
+/** Checklist 한 항목(v5). `id` 는 한 목록 안에서 서로 다르다(`duplicate_option`). */
+export interface A2uiChecklistItem {
+  id: string;
+  label: string;
+}
+/** Checklist 를 다 체크했을 때 그린 에이전트를 깨우나(v5). 기본 `none`. */
+export type A2uiChecklistNotify = 'none' | 'all_done';
 
 /** 표 칸 — 글자·수 또는 링크 칸 `{text, href}`(v4). */
 export type A2uiCell = string | number | A2uiLink;
@@ -387,6 +407,17 @@ export function checkUiStructure(payload: HarkroomUiPayload): UiCheck {
     if (c.component === 'Text' && (c.spans ?? []).some((sp) => hasForbiddenLabelChar(sp.text))) {
       return { ok: false, code: 'label_chars', id: c.id };
     }
+  }
+
+  // v5 Checklist. 제목·항목 라벨 글자(label_chars) → 항목 id 중복(duplicate_option) 순서. 누르는 컴포넌트가 아니라 개수에 세지 않는다.
+  const checklists = components.filter((c) => c.component === 'Checklist');
+  for (const c of checklists) {
+    const labels = [c.title, ...(c.items ?? []).map((i) => i.label)].filter((l): l is string => typeof l === 'string');
+    if (labels.some(hasForbiddenLabelChar)) return { ok: false, code: 'label_chars', id: c.id };
+  }
+  for (const c of checklists) {
+    const ids = (c.items ?? []).map((i) => i.id);
+    if (new Set(ids).size !== ids.length) return { ok: false, code: 'duplicate_option', id: c.id };
   }
 
   return { ok: true };

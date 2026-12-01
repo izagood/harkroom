@@ -919,6 +919,20 @@ abstract class Strings {
   String get a2uiResultOk;
   String get a2uiResultFail;
   String get a2uiResultWarn;
+  /// Checklist(카탈로그 v5) — 다 ✓ 했을 때 머리 오른쪽.
+  String get a2uiChecklistAllDone;
+  /// 서버가 ✓ 를 받지 않을 때(옛 서버·스위치 꺼짐·404) 목록 아래 조용한 한 줄.
+  String get a2uiChecklistReadOnly;
+  /// 403 — 이 사람은 ✓ 할 수 없다.
+  String get a2uiChecklistForbidden;
+  /// 429 — 너무 잦다.
+  String get a2uiChecklistRateLimited;
+  /// 그 밖의 실패.
+  String get a2uiChecklistFailed;
+  /// ✓ 한 사람을 계정 목록에서 못 찾을 때 — id 를 그대로 보이지 않는다.
+  String get a2uiChecklistUnknownUser;
+  /// 어제 ✓ 한 시각(`어제 09:30`).
+  String a2uiChecklistYesterday(String time);
   /// Stat trend 를 읽어 줄 때의 말(화면은 ▲▼– 만).
   String get a2uiTrendUp;
   String get a2uiTrendDown;
