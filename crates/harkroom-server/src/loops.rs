@@ -4,7 +4,8 @@
 //! 1. 풀에서 연결 하나를 빌려 `pg_try_advisory_lock(LOOP_LOCK_CLASS, hashtext(name))` — 못 잡으면 이 tick 은 건너뛴다.
 //! 2. 잡았으면 sweep 을 돌리고, 끝나면(실패해도) 같은 연결에서 잠금을 푼다.
 //!
-//! 옛 주인 표 `server_loop`(TS·Rust 중 누가 돌지)는 TS 가 없어져 뜻을 잃어 걷었다(마이그레이션 212).
+//! 옛 주인 표 `server_loop`(TS·Rust 중 누가 돌지)는 TS 가 없어져 더 읽지 않는다. 표 자체(170)는 옛 판이 롤링 중에 읽으므로
+//! 남겨 두고, drop 은 다음 릴리스의 별도 마이그레이션으로 한다.
 //! 옮긴 루프: [`wake`](C5b) · [`retention`](C5c) · [`mandate_idle`](C5c-2a) · [`permission_expire`](C5c-2b) · [`outbox_prune`](C5c-4) · [`delegation_deadline`](S5.4 L1) · [`projection`](decision 4).
 pub mod automation;
 pub mod bg;
