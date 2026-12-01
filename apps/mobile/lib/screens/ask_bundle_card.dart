@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../a2ui/card_ui_view.dart';
 import '../api/api_error.dart';
 import '../api/ask.dart';
 import '../api/models.dart';
@@ -381,6 +382,28 @@ class _BundleRow extends StatelessWidget {
                   style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8), minimumSize: const Size(0, 44)),
                   onPressed: onExpand,
                   child: Text(t.bundleExpandToDecide),
+                ),
+              ],
+            ),
+          // 깃발이 켜지고 원본 글의 cardUi 가 층 검사를 지나면 B 틀, 아니면 옛 카드(B6). 원본은 앱이 기존 API 로 읽은 글이다(B8).
+          BundleRowDecide() when root != null && showsServerCardUi(root!) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                CardUiView(
+                  key: Key('ask-bundle-cardui-${item.rootId}'),
+                  message: root!,
+                  origin: root!.uiOrigin!,
+                  tree: root!.cardUi!,
+                  answerOption: onDecide,
+                ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    key: Key('ask-bundle-original-${item.rootId}'),
+                    style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8), minimumSize: const Size(0, 44)),
+                    onPressed: goOriginal,
+                    child: Text(t.bundleOriginalThread),
+                  ),
                 ),
               ],
             ),

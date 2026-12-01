@@ -88,6 +88,7 @@ class CardUiView extends StatefulWidget {
     this.api,
     this.openSource,
     this.planStart,
+    this.answerOption,
   });
 
   final MessageRow message;
@@ -99,6 +100,9 @@ class CardUiView extends StatefulWidget {
   final ApiClient? api;
   final void Function(String rootId)? openSource;
   final Future<void> Function()? planStart;
+
+  /// 묶음 결정 줄에 끼울 때 — 선택지 답을 묶음 길로 보낸다([CardPressRouter.answerOption]).
+  final Future<void> Function(String optionId)? answerOption;
 
   @override
   State<CardUiView> createState() => _CardUiViewState();
@@ -122,6 +126,7 @@ class _CardUiViewState extends State<CardUiView> {
         host: widget.host,
         openSource: widget.openSource ?? (rootId) => openMessageLink(context, rootId),
         planStart: widget.planStart,
+        answerOption: widget.answerOption,
       );
 
   Future<void> _run(Future<bool> Function() f) async {

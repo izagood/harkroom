@@ -2,6 +2,9 @@
 // 서버가 언제나 빼는 줄(되돌릴 수 없음·링크)은 n 에서 빠지고, 다 빠지면 버튼이 숨는다.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:harkroom/a2ui/a2ui_check.dart';
+import 'package:harkroom/a2ui/card_flags.dart';
+import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/api_error.dart';
 import 'package:harkroom/api/ask.dart';
 import 'package:harkroom/api/models.dart';
@@ -13,6 +16,8 @@ import 'package:harkroom/session/session_store.dart';
 import 'package:harkroom/state/app_scope.dart';
 import 'package:harkroom/state/app_state.dart';
 import 'package:harkroom/theme.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 final _t0 = DateTime.utc(2026, 10, 10, 12);
 const _opts = [
@@ -46,6 +51,17 @@ class _FakeApp extends AppState {
   final bool decide;
   final DecideCheck? check;
   int acceptCalls = 0;
+  final List<String> httpCalls = [];
+  late final ApiClient _fakeApi = ApiClient(
+    baseUrl: 'http://h',
+    token: 't',
+    httpClient: MockClient((req) async {
+      httpCalls.add('${req.method} ${req.url.path}');
+      return http.Response('{}', 200);
+    }),
+  );
+  @override
+  ApiClient? get api => _fakeApi;
   final List<String> answered = [];
   final List<String> closed = [];
   final List<String> checkedChannels = [];
@@ -116,6 +132,43 @@ void main() {
     expect(app.answered, ['ct/m-bundle/r1/approve_new_mandate']);
     expect(find.byKey(const Key('ask-bundle-original-r1')), findsOneWidget);
     await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('Q4 결정 줄: 원본 글에 cardUi 가 있으면 B 틀로 그리고, 고르면 원본 글이 아니라 묶음 길로 보낸다', (tester) async {
+    final tree = [
+      {'version': '1.0', 'createSurface': {'surfaceId': 's1', 'catalogId': harkroomA2uiCatalogId}},
+      {'version': '1.0', 'updateComponents': {'surfaceId': 's1', 'components': [
+        {'id': 'root', 'component': 'Column', 'children': ['a', 'd']},
+        {'id': 'a', 'component': 'GrantButton', 'grant': 'approve'},
+        {'id': 'd', 'component': 'GrantButton', 'grant': 'decline'},
+      ]}},
+    ];
+    final plain = _perm('r1');
+    final root = MessageRow.fromJson({
+      'id': 'r1', 'seq': 1, 'channelId': 'cw', 'threadRootId': null, 'authorId': 'sec', 'kind': 'user',
+      'createdAt': _t0.toIso8601String(), 'body': plain.body, 'meta': plain.meta, 'uiOrigin': 'server_grant', 'cardUi': tree,
+    });
+    expect(checkUiForTier(tree, 'server_grant').ok, isTrue);
+    app = _FakeApp({'r1': root}, const [], decide: true, check: _canDecide);
+    CardUiFlags.cardUiB.value = true;
+    addTearDown(() => CardUiFlags.cardUiB.value = CardUiFlags.defaultCardUiB);
+    await pump(tester, ['r1']);
+    await tester.pump();
+    expect(find.byKey(const Key('ask-bundle-cardui-r1')), findsOneWidget);
+    expect(find.byKey(const Key('ask-option-r1-approve_new_mandate')), findsNothing);
+    expect(find.byKey(const Key('ask-bundle-original-r1')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('card-grant-approve')));
+    await tester.pumpAndSettle();
+    expect(app.answered, ['ct/m-bundle/r1/approve_new_mandate']);
+    expect(app.httpCalls, isEmpty);
+
+    // 깃발을 끄면 같은 원본이 옛 카드(B6 와 같은 길).
+    CardUiFlags.cardUiB.value = false;
+    app = _FakeApp({'r1': root}, const [], decide: true, check: _canDecide);
+    await pump(tester, ['r1']);
+    await tester.pump();
+    expect(find.byKey(const Key('ask-bundle-cardui-r1')), findsNothing);
+    expect(find.byKey(const Key('ask-option-r1-approve_new_mandate')), findsOneWidget);
   });
 
   testWidgets('권한 줄: 결정권이 없으면 버튼 없이 기다리는 줄만 선다', (tester) async {

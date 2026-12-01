@@ -26,6 +26,7 @@ class CardPressRouter {
     this.host = CardHost.message,
     this.openSource,
     this.planStart,
+    this.answerOption,
   });
 
   final ApiClient? api;
@@ -40,6 +41,13 @@ class CardPressRouter {
 
   /// 계획 보드의 시작 — 계획 보드 호스트에서만 불린다.
   final Future<void> Function()? planStart;
+
+  /// 묶음(askBundle) 결정 줄에 끼운 원본 카드 — 선택지 답을 원본 글이 아니라 묶음 길(`answerBundleItem`)로 보낸다.
+  /// 옛 결정 줄 AskCard 의 `embeddedAnswer` 와 같은 길이다. 글 답(TextField)은 묶음 길이 없어 보내지 않는다.
+  final Future<void> Function(String optionId)? answerOption;
+
+  Future<void> _answer(ApiClient a, String optionId) =>
+      answerOption != null ? answerOption!(optionId) : a.answerAsk(message.channelId, message.id, optionId);
 
   Map<String, Object?> get _meta => message.meta;
 
@@ -148,6 +156,7 @@ class CardPressRouter {
         return true;
       case 'ask_answer':
         if (name == 'TextField') {
+          if (answerOption != null) return false;
           final body = text?.trim() ?? '';
           if (body.isEmpty || a2uiCharCount(body) > askTextMaxChars || !askTakesText(_meta)) return false;
           await a.answerAskText(message.channelId, message.id, body);
@@ -156,7 +165,7 @@ class CardPressRouter {
         if (index == null) return false;
         final optionId = askOptionIdAt(index);
         if (optionId == null) return false;
-        await a.answerAsk(message.channelId, message.id, optionId);
+        await _answer(a, optionId);
         return true;
       case 'plan_start':
         if (host != CardHost.planBoard || planStart == null) return false;
@@ -177,14 +186,14 @@ class CardPressRouter {
         if (!grantMatches(grant)) return false;
         switch (grant) {
           case 'approve' || 'reapprove':
-            await a.answerAsk(message.channelId, message.id, _askOption(_approveOptionIds)!);
+            await _answer(a, _askOption(_approveOptionIds)!);
             return true;
           case 'approve_turn':
             // 옛 권한 카드의 [이번 턴만]과 같은 길 — 선택지 id 로 답한다.
-            await a.answerAsk(message.channelId, message.id, permOptApproveTurn);
+            await _answer(a, permOptApproveTurn);
             return true;
           case 'decline':
-            await a.answerAsk(message.channelId, message.id, _denyOptionId);
+            await _answer(a, _denyOptionId);
             return true;
           case 'grant_7d':
             final (agentId, denialId) = _mergeDenial()!;
