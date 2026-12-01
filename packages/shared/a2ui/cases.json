@@ -4067,6 +4067,545 @@
           }
         }
       ]
+    },
+    {
+      "name": "link-text-spans",
+      "note": "v4: Text spans with inline harkroom message, plan and https links",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "spans": [
+                  {
+                    "text": "card "
+                  },
+                  {
+                    "text": "026e8958",
+                    "href": "harkroom://message/026e8958-fdb5-4650-b80a-ba82ef9546fc"
+                  },
+                  {
+                    "text": ", plan "
+                  },
+                  {
+                    "text": "s7",
+                    "href": "harkroom://plan/48ae8cda-5bd4-45a0-ad0b-22dc536f0c95/s7"
+                  },
+                  {
+                    "text": ", docs "
+                  },
+                  {
+                    "text": "here",
+                    "href": "https://docs.example.com/a2ui?x=1#top"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "link-table-cell",
+      "note": "v4: table cell {text, href} next to plain cells",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Table",
+                "columns": [
+                  "PR",
+                  "card"
+                ],
+                "rows": [
+                  [
+                    "#2660",
+                    {
+                      "text": "card",
+                      "href": "harkroom://message/026e8958-fdb5-4650-b80a-ba82ef9546fc"
+                    }
+                  ],
+                  [
+                    2661,
+                    {
+                      "text": "plan",
+                      "href": "harkroom://plan/48ae8cda-5bd4-45a0-ad0b-22dc536f0c95"
+                    }
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "link-scheme-javascript",
+      "note": "v4: javascript: is not an allowed scheme",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Table",
+                "columns": [
+                  "PR"
+                ],
+                "rows": [
+                  [
+                    {
+                      "text": "#1",
+                      "href": "javascript:alert(1)"
+                    }
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "link-scheme-data",
+      "note": "v4: data: is not an allowed scheme",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "spans": [
+                  {
+                    "text": "see "
+                  },
+                  {
+                    "text": "this",
+                    "href": "data:text/html,<b>x</b>"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "link-scheme-file",
+      "note": "v4: file: is not an allowed scheme",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Table",
+                "columns": [
+                  "PR"
+                ],
+                "rows": [
+                  [
+                    {
+                      "text": "#1",
+                      "href": "file:///etc/passwd"
+                    }
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "link-scheme-http",
+      "note": "v4: plain http is not allowed",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "spans": [
+                  {
+                    "text": "see "
+                  },
+                  {
+                    "text": "this",
+                    "href": "http://example.com/x"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "link-scheme-uppercase",
+      "note": "v4: scheme must be lowercase https",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Table",
+                "columns": [
+                  "PR"
+                ],
+                "rows": [
+                  [
+                    {
+                      "text": "#1",
+                      "href": "HTTPS://example.com/x"
+                    }
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "link-https-userinfo",
+      "note": "v4: userinfo hides the real host (good.com@evil.com)",
+      "valid": false,
+      "code": "bad_link",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Table",
+                "columns": [
+                  "PR"
+                ],
+                "rows": [
+                  [
+                    {
+                      "text": "#1",
+                      "href": "https://good.example.com@evil.example.net/x"
+                    }
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "link-https-no-host",
+      "note": "v4: https with an empty host",
+      "valid": false,
+      "code": "bad_link",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "spans": [
+                  {
+                    "text": "see "
+                  },
+                  {
+                    "text": "this",
+                    "href": "https:///path/only"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "link-harkroom-unknown-path",
+      "note": "v4: only harkroom://message/<uuid> and plan/<uuid>[/<step>]",
+      "valid": false,
+      "code": "bad_link",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Table",
+                "columns": [
+                  "PR"
+                ],
+                "rows": [
+                  [
+                    {
+                      "text": "#1",
+                      "href": "harkroom://channel/48ae8cda-5bd4-45a0-ad0b-22dc536f0c95"
+                    }
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "link-harkroom-not-uuid",
+      "note": "v4: message id must be a lowercase uuid",
+      "valid": false,
+      "code": "bad_link",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "spans": [
+                  {
+                    "text": "see "
+                  },
+                  {
+                    "text": "this",
+                    "href": "harkroom://message/../../settings"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "link-text-bidi",
+      "note": "v4: link text with a bidi override is rejected like a label",
+      "valid": false,
+      "code": "label_chars",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Table",
+                "columns": [
+                  "PR"
+                ],
+                "rows": [
+                  [
+                    {
+                      "text": "ok‮gnp.exe",
+                      "href": "harkroom://message/026e8958-fdb5-4650-b80a-ba82ef9546fc"
+                    }
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "link-text-and-spans",
+      "note": "v4: Text takes text or spans, not both",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "x",
+                "spans": [
+                  {
+                    "text": "y"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "link-cell-extra-key",
+      "note": "v4: link cell is exactly {text, href}",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Table",
+                "columns": [
+                  "a"
+                ],
+                "rows": [
+                  [
+                    {
+                      "text": "t",
+                      "href": "harkroom://message/026e8958-fdb5-4650-b80a-ba82ef9546fc",
+                      "style": "button"
+                    }
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      ]
     }
   ]
 }

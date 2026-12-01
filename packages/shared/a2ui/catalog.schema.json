@@ -46,10 +46,38 @@
       "description": "Who may press. Narrowing only: thread_viewers (default — people who can see the thread) or requester (the person behind the turn that drew it, fixed by the server).",
       "enum": ["thread_viewers", "requester"]
     },
+    "href": {
+      "description": "Link target. Only https:// (opens in the system browser, destination host always shown next to the link) and harkroom:// (message/<id> or plan/<thread>/<step>, opens inside the app). Every other scheme (javascript:, data:, file:, http:, …) is rejected; the exact shape is checked in src/a2ui.ts (bad_link).",
+      "type": "string",
+      "minLength": 12,
+      "maxLength": 2000,
+      "pattern": "^(https://|harkroom://)[!-~]+$"
+    },
+    "link": {
+      "description": "A table cell that links somewhere: visible text plus target. Text is literal; label characters (bidi, zero-width) are rejected like button labels.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "href"],
+      "properties": {
+        "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "href": { "$ref": "#/$defs/href" }
+      }
+    },
+    "span": {
+      "description": "One run inside a Text with `spans`. With `href` the run is an inline link.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": {
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "href": { "$ref": "#/$defs/href" }
+      }
+    },
     "cell": {
       "oneOf": [
         { "type": "string", "maxLength": 500 },
-        { "type": "number" }
+        { "type": "number" },
+        { "$ref": "#/$defs/link" }
       ]
     },
     "createSurfaceMessage": {
@@ -136,14 +164,16 @@
       }
     },
     "Text": {
-      "description": "A run of plain text. `variant` is a semantic role (heading, body, caption); the client theme decides how it looks. Literal string only — no data binding in v1.",
+      "description": "A run of plain text. `variant` is a semantic role (heading, body, caption); the client theme decides how it looks. Literal string only — no data binding in v1. Exactly one of `text` (plain) or `spans` (runs, some of which may be inline links).",
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "component", "text"],
+      "required": ["id", "component"],
+      "oneOf": [{ "properties": { "text": true }, "required": ["text"] }, { "properties": { "spans": true }, "required": ["spans"] }],
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "Text" },
         "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "spans": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "$ref": "#/$defs/span" } },
         "variant": { "enum": ["heading", "body", "caption"] }
       }
     },
