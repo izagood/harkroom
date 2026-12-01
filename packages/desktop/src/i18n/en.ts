@@ -3719,6 +3719,7 @@ export const en = {
   'cardUi.status.answeredText': 'Answered in text',
   'cardUi.status.closed': 'Closed {time}',
   'cardUi.status.by': 'answered by {name}',
+  'cardUi.status.closedBy': 'closed by {name}',
   'cardUi.account.pick': 'Choose account',
   'cardUi.account.loading': 'Loading accounts…',
   'cardUi.account.failed': 'Couldn’t load the account list',

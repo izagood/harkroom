@@ -3,7 +3,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, act } from '@testing-library/react';
 import type { MessageRow } from '@harkroom/shared';
 import { HARKROOM_A2UI_CATALOG_ID, type A2uiComponent } from '@harkroom/shared/a2ui';
-import { AgentCardUi, CardUi, grantMatchesMeta, routePress, serverCardUi, type PressDeps } from '../src/components/CardUi';
+import { AgentCardUi, CardFrame, CardUi, grantMatchesMeta, routePress, serverCardUi, type PressDeps } from '../src/components/CardUi';
 import { isFlagOn } from '../src/lib/featureFlags';
 
 afterEach(() => {
@@ -326,6 +326,53 @@ describe('Q4', () => {
     render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: closed })} deps={deps()} fallback={null} />);
     expect(screen.getByTestId('card-status').dataset.state).toBe('closed');
     expect(screen.getAllByTestId('card-choice').every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+  });
+
+  it('B1: ② my turn uses the turn (orange) band, not the ③ warning band', () => {
+    render(<CardFrame origin="server_choice" mine>x</CardFrame>);
+    const f = screen.getByTestId('card-frame');
+    expect(f.className).toContain('border-l-state-turn');
+    expect(f.className).toContain('bg-accent-surface');
+    expect(f.className).not.toContain('warning');
+    cleanup();
+    render(<CardFrame origin="server_grant">x</CardFrame>);
+    expect(screen.getByTestId('card-frame').className).toContain('border-l-warning-border');
+  });
+
+  it('B3: closed by someone else says "closed by", not "answered by"', () => {
+    const closed = { ...askMeta, ask: { ...askMeta.ask, closedAt: '2026-01-01T00:00:00Z', closedBy: 'someone-else-id' } };
+    render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: closed })} deps={deps()} fallback={null} />);
+    const by = screen.getByTestId('card-status-by').textContent!;
+    expect(by).toContain('closed by');
+    expect(by).not.toContain('answered');
+  });
+
+  it('B4: agent Button press success → local ✓ label line and dimmed frame; refusal → none', async () => {
+    const ui = tree([
+      { id: 'root', component: 'Column', children: ['b'] },
+      { id: 'b', component: 'Button', label: 'Go', value: 'go' },
+    ]);
+    render(<AgentCardUi message={msg({ ui })} deps={deps()} />);
+    expect(screen.queryByTestId('card-status')).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByTestId('card-button')); });
+    const st = screen.getByTestId('card-status');
+    expect(st.dataset.state).toBe('pressed');
+    expect(st.textContent).toContain('✓ Go');
+    expect(screen.getByTestId('card-frame').dataset.dimmed).toBe('true');
+    cleanup();
+    const d = deps();
+    (d.uiAction as ReturnType<typeof vi.fn>).mockImplementation(async () => ({ status: 409, code: 'stale' }));
+    render(<AgentCardUi message={msg({ ui })} deps={d} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('card-button')); });
+    expect(screen.queryByTestId('card-status')).toBeNull();
+  });
+
+  it('n1: failed choice press reverts ◉', async () => {
+    const d = deps();
+    (d.answerAsk as ReturnType<typeof vi.fn>).mockImplementation(async () => { throw new Error('net'); });
+    render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: askMeta })} deps={d} fallback={null} />);
+    await act(async () => { fireEvent.click(screen.getAllByTestId('card-choice')[0]!); });
+    expect(screen.getAllByTestId('card-choice-mark').map((e) => e.textContent)).toEqual(['○', '○']);
   });
 
   it('caption has no leading literal space/dot', () => {

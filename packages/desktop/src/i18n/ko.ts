@@ -2162,6 +2162,7 @@ export const ko = {
   'cardUi.status.answeredText': '글로 답함',
   'cardUi.status.closed': '닫힘 {time}',
   'cardUi.status.by': '{name} 님이 답함',
+  'cardUi.status.closedBy': '{name} 님이 닫음',
   'cardUi.account.pick': '계정 고르기',
   'cardUi.account.loading': '계정을 불러오는 중…',
   'cardUi.account.failed': '계정 목록을 불러오지 못했습니다',

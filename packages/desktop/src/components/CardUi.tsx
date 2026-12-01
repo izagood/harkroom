@@ -199,10 +199,12 @@ export function ownerIdOf(meta: Record<string, unknown>): string | null {
  * 공통 골격 + 등급 배지 + 고정 캡션(C1). server_grant 는 첫 줄이 warning-surface 봉인이고, 에이전트 글(agent-*)은
  * 그 **아래**다(designer Q2-3). 노란 띠·채운 버튼도 server_grant 에만.
  */
-export function CardFrame({ origin, children, agentText, agentName, ownerName, mine = false, status }: {
+export function CardFrame({ origin, children, agentText, agentName, ownerName, mine = false, dimmed = false, status }: {
   origin: A2uiOrigin; children: ReactNode; agentText?: ReactNode; agentName?: string; ownerName?: string;
-  /** ② 선택 카드가 지금 나를 기다린다 — 주황(warning) 띠(designer Q4-c). */
+  /** ② 선택 카드가 지금 나를 기다린다 — 주황(state-turn) 띠. 노랑(warning)은 ③ 봉인만 갖는다(designer Q4 B1). */
   mine?: boolean;
+  /** ① 그림 버튼을 누른 뒤 — 띠를 흐리게(designer Q4 B4). */
+  dimmed?: boolean;
   /** 눌린 뒤·닫힌 뒤의 상태 줄(designer Q4-a). */
   status?: ReactNode;
 }) {
@@ -219,7 +221,8 @@ export function CardFrame({ origin, children, agentText, agentName, ownerName, m
       data-testid="card-frame"
       data-origin={origin}
       data-mine={mine ? 'true' : undefined}
-      className={`mt-2 w-fit min-w-[min(320px,100%)] max-w-full overflow-hidden rounded-row border border-border bg-surface-raised text-body ${grant || mine ? 'border-l-4 border-l-warning-border' : ''}`}
+      data-dimmed={dimmed ? 'true' : undefined}
+      className={`mt-2 w-fit min-w-[min(320px,100%)] max-w-full overflow-hidden rounded-row border border-border text-body ${grant ? 'border-l-4 border-l-warning-border bg-surface-raised' : mine ? 'border-l-4 border-l-state-turn bg-accent-surface' : 'bg-surface-raised'} ${dimmed ? 'opacity-70' : ''}`}
     >
       {grant && (
         <div data-testid="card-seal" className="bg-warning-surface px-3.5 py-1.5 text-meta font-medium text-warning">
@@ -256,6 +259,8 @@ interface Ctx {
   settled: boolean;
   /** 답해진 선택지의 위치(ChoicePicker ◉). */
   answeredIndex: number | null;
+  /** ① 그림 버튼 누름이 성공했다 — 로컬 「✓ 라벨 시각」(designer Q4 B4, 서버 값 없음). */
+  markDone(label: string): void;
 }
 const CardCtx = createContext<Ctx | null>(null);
 
@@ -273,7 +278,7 @@ function btnClass(origin: A2uiOrigin, outline = false): string {
     : `${btnBase} border border-border text-fg hover:bg-surface-hover`;
 }
 
-function usePress() {
+function usePress(onOk?: (extra: Partial<Press>) => void, onFail?: () => void) {
   const ctx = useCard();
   const [busy, setBusy] = useState(false);
   // 'rejected' = 서버가 답하고 거절({status,code} 또는 ApiError), 'network' = 닿지 못함.
@@ -283,8 +288,12 @@ function usePress() {
     if (!r) return;
     setBusy(true); setFailed(null);
     r.then(
-      (v) => { setBusy(false); if (v && typeof v === 'object' && 'status' in v && 'code' in v) setFailed('rejected'); },
-      (e: unknown) => { setBusy(false); setFailed(e && typeof e === 'object' && typeof (e as { status?: unknown }).status === 'number' ? 'rejected' : 'network'); },
+      (v) => {
+        setBusy(false);
+        if (v && typeof v === 'object' && 'status' in v && 'code' in v) { setFailed('rejected'); onFail?.(); }
+        else onOk?.(extra);
+      },
+      (e: unknown) => { setBusy(false); onFail?.(); setFailed(e && typeof e === 'object' && typeof (e as { status?: unknown }).status === 'number' ? 'rejected' : 'network'); },
     );
   };
   return { press, busy, failed };
@@ -346,13 +355,14 @@ function Node({ id }: { id: string }) {
 
 function CardButton({ node }: { node: A2uiComponent }) {
   const ctx = useCard();
-  const { press, busy, failed } = usePress();
+  const label = String(node.label ?? '');
+  const { press, busy, failed } = usePress(() => { if (ctx.origin === 'agent') ctx.markDone(label); });
   // 글 카드 안의 계획 시작은 요청이 없으므로(Q0 ①) 버튼도 죽여 둔다(designer Q2-7).
   const inert = pressRoute(ctx.origin, 'Button') === 'plan_start' && ctx.host !== 'plan';
   return (
     <div>
       <button type="button" data-testid="card-button" disabled={busy || inert || ctx.settled} className={btnClass(ctx.origin)} onClick={() => press(node)}>
-        {String(node.label ?? '')}
+        {label}
       </button>
       <PressError kind={failed} />
     </div>
@@ -362,8 +372,12 @@ function CardButton({ node }: { node: A2uiComponent }) {
 function CardChoice({ node }: { node: A2uiComponent }) {
   const t = useT();
   const ctx = useCard();
-  const { press, busy, failed } = usePress();
   const [picked, setPicked] = useState<number | null>(null);
+  // 누름이 실패하면 ◉ 를 되돌린다(designer Q4 n1).
+  const { press, busy, failed } = usePress(
+    (x) => { if (ctx.origin === 'agent' && typeof x.index === 'number') ctx.markDone(String(node.options?.[x.index]?.label ?? '')); },
+    () => setPicked(null),
+  );
   // 서버 층은 meta 의 답, 아니면 방금 누른 것이 ◉(designer Q4-b).
   const on = ctx.answeredIndex ?? picked;
   return (
@@ -511,6 +525,7 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   const accounts = useActiveStore((s) => s.accounts);
   const myId = useActiveStore((s) => s.me?.id ?? null);
   const [ghUser, setGhUser] = useState('');
+  const [done, setDone] = useState<{ label: string; at: Date } | null>(null);
   const usedDeps = useMemo(() => deps ?? defaultPressDeps(), [deps]);
   if (!verdict.ok) return <>{fallback}</>;
   const root = verdict.byId.get(A2UI_ROOT_ID);
@@ -528,15 +543,16 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   const ctx: Ctx = {
     origin, host, message, deps: usedDeps, byId, ghUser, setGhUser, settled,
     answeredIndex: answeredIndex >= 0 ? answeredIndex : null,
+    markDone: (label) => setDone({ label, at: new Date() }),
   };
   const ownerId = ownerIdOf(message.meta);
   const mine = origin === 'server_choice' && !!ask && !settled && askIsForMe(ask.to, myId);
   const status = ask && settled
     ? <CardStatus ask={ask} myId={myId} nameOf={(id) => nameOf(accounts, id)} />
-    : undefined;
+    : done ? <LocalDoneStatus label={done.label} at={done.at} /> : undefined;
   return (
     <CardCtx.Provider value={ctx}>
-      <CardFrame origin={origin} mine={mine} status={status} agentName={nameOf(accounts, message.authorId)} ownerName={ownerId ? nameOf(accounts, ownerId) : undefined} agentText={agentIds.length > 0 ? agentIds.map((id) => <Node key={id} id={id} />) : undefined}>
+      <CardFrame origin={origin} mine={mine} dimmed={!!done && !ask} status={status} agentName={nameOf(accounts, message.authorId)} ownerName={ownerId ? nameOf(accounts, ownerId) : undefined} agentText={agentIds.length > 0 ? agentIds.map((id) => <Node key={id} id={id} />) : undefined}>
         <Node id={A2UI_ROOT_ID} />
       </CardFrame>
     </CardCtx.Provider>
@@ -602,7 +618,18 @@ function CardStatus({ ask, myId, nameOf: name }: { ask: AskState; myId: string |
   return (
     <p role="status" data-testid="card-status" data-state="closed" className="mt-2 text-meta text-fg-muted">
       {t('cardUi.status.closed', { time: timeOf(ask.closedAt) })}
-      {by && <span data-testid="card-status-by"> · {t('cardUi.status.by', { name: by })}</span>}
+      {by && <span data-testid="card-status-by"> · {t('cardUi.status.closedBy', { name: by })}</span>}
+    </p>
+  );
+}
+
+/** ① 그림 버튼을 누른 뒤의 로컬 한 줄(designer Q4 B4) — 이 화면에서 내가 누른 것만, 서버 값 없음. */
+function LocalDoneStatus({ label, at }: { label: string; at: Date }) {
+  const t = useT();
+  const locale = useLocale();
+  return (
+    <p role="status" data-testid="card-status" data-state="pressed" className="mt-2 text-meta text-fg-muted">
+      {t('cardUi.status.answered', { label, time: at.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) })}
     </p>
   );
 }
