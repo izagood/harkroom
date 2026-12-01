@@ -110,6 +110,15 @@ async fn deleg(
     d
 }
 
+/// 그 위임의 위임 글 id.
+async fn deleg_msg(pool: &PgPool, d: &str) -> String {
+    sqlx::query_scalar("select message_id::text from team_delegation where id = $1::uuid")
+        .bind(d)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
 /// (결말, 대기 중 update 글 id, 나간 update 수).
 async fn item(pool: &PgPool, d: &str) -> (Option<String>, Option<String>, i32) {
     sqlx::query_as(
@@ -506,4 +515,127 @@ async fn late_report_on_a_closed_delegation_reaches_the_delegator_once() {
     assert!(age < 60, "closed_at 은 위임자가 닫은 때다: {age}");
     let m12 = report(&r12).await;
     assert_eq!(item(&pool, &d12).await.1, Some(m12));
+
+    // N4-7b — 위임자가 둘인 스레드. 보고는 **그 일을 넘긴 위임자**의 위임에만 붙는다(가장 최근 위임이 남의 것이어도).
+    let lead2 = agent(&pool, "lr-lead2", &alice).await;
+    let l2 = lead2.id.as_str();
+    // 이 턴을 깨운 글(`cause`)을 골라 쓰는 보고 — 오퍼레이터를 거친 요청의 원인 헤더다.
+    let report_woken = |root: &str, cause: &str, body: &str| {
+        let args =
+            json!({ "channelId": channel, "threadRootId": root, "body": body, "checks": ["봤다"] });
+        let (st, mate, pool, root, cause) =
+            (&st, mate.clone(), &pool, root.to_owned(), cause.to_owned());
+        async move {
+            let out = answer_report(st, &mate, &args, Some(&cause), None, true)
+                .await
+                .expect("reported");
+            assert!(!out.contains("\"isError\":true"), "{out}");
+            last_by(pool, &root, &mate.id).await
+        }
+    };
+    let closed = (Some("closed"), Some("delegator_close"));
+    let superseded = (Some("closed"), Some("superseded"));
+
+    // ⑬ 위임자 A 의 위임 글로 깬 턴의 늦은 보고 — 더 최근에 닫힌 B 의 위임이 아니라 A 의 위임에 붙고, B 는 깨어나지 않는다.
+    let r13 = thread(&pool, ch, &alice.id).await;
+    let a13 = deleg(&pool, ch, &r13, l, m, closed.0, closed.1, 1800, 3600).await;
+    let b13 = deleg(&pool, ch, &r13, l2, m, closed.0, closed.1, 600, 1200).await;
+    let m13 = report_woken(&r13, &deleg_msg(&pool, &a13).await, "하나 더 확인했다").await;
+    assert_eq!(item(&pool, &b13).await.1, None, "남의 위임에는 붙지 않는다");
+    assert_eq!(item(&pool, &a13).await.1, Some(m13.clone()));
+    flush().await;
+    assert_eq!(
+        inbox(&pool, l, &r13).await,
+        vec![(m13, "delegation_update".into())]
+    );
+    assert!(
+        inbox(&pool, l2, &r13).await.is_empty(),
+        "다른 위임자는 깨어나지 않는다"
+    );
+
+    // ⑭ 대체된(`superseded`) A 의 위임 글로 깬 턴 — A 에게 실을 위임이 없으면 **아무 데도 싣지 않는다**(B 의 최근 위임으로 흘리지 않는다).
+    let r14 = thread(&pool, ch, &alice.id).await;
+    let a14 = deleg(
+        &pool,
+        ch,
+        &r14,
+        l,
+        m,
+        superseded.0,
+        superseded.1,
+        1200,
+        3600,
+    )
+    .await;
+    let b14 = deleg(&pool, ch, &r14, l2, m, closed.0, closed.1, 600, 900).await;
+    report_woken(&r14, &deleg_msg(&pool, &a14).await, "하나 더 확인했다").await;
+    assert_eq!(item(&pool, &b14).await.1, None, "남의 위임에는 붙지 않는다");
+    assert_eq!(item(&pool, &a14).await.1, None, "대체된 의무는 싣지 않는다");
+    flush().await;
+    assert!(inbox(&pool, l2, &r14).await.is_empty());
+    assert!(inbox(&pool, l, &r14).await.is_empty());
+
+    // ⑮ 같은 위임자의 대체는 승계다 — A 의 옛(대체된) 위임 글로 깬 턴의 보고는 A 의 가장 최근 위임에 실린다. B 는 그대로다.
+    let r15 = thread(&pool, ch, &alice.id).await;
+    let old15 = deleg(
+        &pool,
+        ch,
+        &r15,
+        l,
+        m,
+        superseded.0,
+        superseded.1,
+        1200,
+        3600,
+    )
+    .await;
+    let b15 = deleg(&pool, ch, &r15, l2, m, closed.0, closed.1, 900, 1500).await;
+    let new15 = deleg(&pool, ch, &r15, l, m, closed.0, closed.1, 600, 1200).await;
+    let m15 = report_woken(&r15, &deleg_msg(&pool, &old15).await, "하나 더 확인했다").await;
+    assert_eq!(item(&pool, &new15).await.1, Some(m15));
+    assert_eq!(item(&pool, &old15).await.1, None);
+    assert_eq!(item(&pool, &b15).await.1, None);
+
+    // ⑯ 깨운 글을 모르고(예약으로 깬 턴 등) 창 안에 위임자가 둘이면 고를 근거가 없다 — 싣지 않는다.
+    let r16 = thread(&pool, ch, &alice.id).await;
+    let a16 = deleg(&pool, ch, &r16, l, m, closed.0, closed.1, 1800, 3600).await;
+    let b16 = deleg(&pool, ch, &r16, l2, m, closed.0, closed.1, 600, 1200).await;
+    report(&r16).await;
+    assert_eq!(item(&pool, &a16).await.1, None, "누구 것인지 모른다");
+    assert_eq!(item(&pool, &b16).await.1, None, "누구 것인지 모른다");
+    // 위임 글이 아닌 글로 깬 턴도 같다.
+    report_woken(&r16, &r16, "하나 더 확인했다").await;
+    assert_eq!(item(&pool, &a16).await.1, None);
+    assert_eq!(item(&pool, &b16).await.1, None);
+    // 본문이 위임자 한 쪽을 짚으면 그 위임자의 위임에 싣는다(더 최근의 남의 위임이 아니라).
+    let m16 = report_with(&r16, "@lr-lead 하나 더 확인했다").await;
+    assert_eq!(item(&pool, &a16).await.1, Some(m16));
+    assert_eq!(item(&pool, &b16).await.1, None);
+    // 둘 다 짚으면 다시 모른다 — 새로 싣지 않는다.
+    let before = item(&pool, &a16).await.1;
+    report_with(&r16, "@lr-lead @lr-lead2 하나 더 확인했다").await;
+    assert_eq!(item(&pool, &a16).await.1, before);
+    assert_eq!(item(&pool, &b16).await.1, None);
+    // 깨운 글이 본문보다 먼저다 — B 의 위임 글로 깬 턴이면 A 를 짚어도 B 의 위임에 싣는다.
+    let m16b = report_woken(&r16, &deleg_msg(&pool, &b16).await, "@lr-lead 참고").await;
+    assert_eq!(item(&pool, &b16).await.1, Some(m16b));
+
+    // ⑰ 창 밖에 닫힌 남의 위임은 모호함을 만들지 않는다 — 창 안의 위임자가 하나면 예전대로 싣는다.
+    let r17 = thread(&pool, ch, &alice.id).await;
+    let b17 = deleg(
+        &pool,
+        ch,
+        &r17,
+        l2,
+        m,
+        closed.0,
+        closed.1,
+        7 * 3600,
+        8 * 3600,
+    )
+    .await;
+    let a17 = deleg(&pool, ch, &r17, l, m, closed.0, closed.1, 600, 9 * 3600).await;
+    let m17 = report(&r17).await;
+    assert_eq!(item(&pool, &a17).await.1, Some(m17));
+    assert_eq!(item(&pool, &b17).await.1, None);
 }
