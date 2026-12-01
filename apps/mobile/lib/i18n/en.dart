@@ -1049,6 +1049,20 @@ class StringsEn implements Strings {
   @override
   String get a2uiResultWarn => 'Heads-up';
   @override
+  String get a2uiChecklistAllDone => 'All done';
+  @override
+  String get a2uiChecklistReadOnly => 'View only here';
+  @override
+  String get a2uiChecklistForbidden => "You can't check this";
+  @override
+  String get a2uiChecklistRateLimited => 'Try again in a moment';
+  @override
+  String get a2uiChecklistFailed => "Couldn't save";
+  @override
+  String get a2uiChecklistUnknownUser => 'Unknown user';
+  @override
+  String a2uiChecklistYesterday(String time) => 'Yesterday $time';
+  @override
   String get a2uiTrendUp => 'up';
   @override
   String get a2uiTrendDown => 'down';

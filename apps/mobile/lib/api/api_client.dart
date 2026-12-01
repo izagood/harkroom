@@ -653,6 +653,17 @@ class ApiClient {
         'uiRev': uiRev,
       });
 
+  /// 그림 속 Checklist 한 칸의 ✓(카탈로그 v5) — `POST /messages/{id}/ui-check`. 돌아오는 것은 서버가 적은 값
+  /// `{componentId, itemId, checked, actorId, updatedAt}` 이다. 404 = 서버가 이 길을 모른다(읽기 전용), 403 = 누를 수 없는 사람,
+  /// 429 = 너무 잦다 — 모두 [ApiError] 로 던진다.
+  Future<Map<String, Object?>> uiCheck(String messageId,
+          {required String componentId, required String itemId, required bool checked}) async =>
+      _obj(await _send('POST', '/messages/$messageId/ui-check', body: {
+        'componentId': componentId,
+        'itemId': itemId,
+        'checked': checked,
+      }));
+
   /// 머지 거절 카드의 [7일](데스크톱 `grantFromMergeDenial` 과 같은 길). 본문은 보내지 않는다 — scope·기한은 서버가 정한다.
   Future<Map<String, Object?>> grantFromMergeDenial(String agentId, String denialId) async =>
       _obj(await _send('POST', '/agents/$agentId/merge-denials/$denialId/grant'));

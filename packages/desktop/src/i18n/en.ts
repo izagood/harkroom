@@ -3733,6 +3733,15 @@ export const en = {
   'message.a2ui.result.fail': 'Failed',
   'message.a2ui.result.warn': 'Heads-up',
   'message.a2ui.moreRows': 'Show the remaining {n} rows',
+  'checklist.progressLabel': '{done} of {total} done',
+  'checklist.allDone': 'All done',
+  'checklist.readOnly': 'Read-only — this server doesn’t save checks',
+  'checklist.saving': 'Saving',
+  'checklist.forbidden': 'You can’t check this item',
+  'checklist.rateLimited': 'Too many changes — try again in a moment',
+  'checklist.failed': 'Couldn’t save the check',
+  'checklist.unknownActor': 'Unknown user',
+  'checklist.yesterday': 'Yesterday {time}',
 
   /**
    * 이름줄 버튼의 접근 가능한 이름. **`작성자` 를 앞에 붙이는 이유**가 그 자리 주석에

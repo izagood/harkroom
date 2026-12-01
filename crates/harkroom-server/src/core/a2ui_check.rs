@@ -20,6 +20,10 @@
 //! 에이전트 입구([`check_ui`]·[`check_ui_for`])는 언제나 [`UiTier::Agent`] 다. 누름 길 표(B5①)는 [`press_route`].
 //!
 //! 카탈로그 v4(링크): Text `spans`·Table 링크 칸 `{text, href}`. 목적지는 `https://`·`harkroom://` 만, 모양은 [`href_ok`](`bad_link`).
+//!
+//! 카탈로그 v5(Checklist, 에이전트 층만): `title?`·`items`(1~20, `{id, label}`)·`allowedClickers?`·`notify?`.
+//! 누르는 컴포넌트가 아니다 — [`ACTION_COMPONENTS`]·누름 길 표에 없고 `too_many_actions` 에 세지 않는다.
+//! 구조: 제목·항목 라벨 `label_chars` → 항목 id 중복 `duplicate_option`.
 
 use serde_json::{Map, Value};
 
@@ -29,7 +33,7 @@ pub const CATALOG_ID: &str =
 /// 간격 없는 JSON 의 UTF-8 바이트 상한(shared `A2UI_UI_MAX_BYTES`).
 pub const UI_MAX_BYTES: usize = 65_536;
 /// 카탈로그(스키마)가 모양을 아는 컴포넌트 전부. 누가 쓰나는 [`UiTier::allowed`].
-pub const COMPONENTS: [&str; 11] = [
+pub const COMPONENTS: [&str; 12] = [
     "Column",
     "Text",
     "Table",
@@ -41,10 +45,18 @@ pub const COMPONENTS: [&str; 11] = [
     "ScopeList",
     "GrantButton",
     "AccountSelect",
+    "Checklist",
 ];
 /// 에이전트 층 — 에이전트가 쓰는 `ui`, 저장된 `message.ui`. 허용 목록이다(B1). 늘리는 것은 보안 결정이다.
-pub const AGENT_COMPONENTS: [&str; 6] =
-    ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker"];
+pub const AGENT_COMPONENTS: [&str; 7] = [
+    "Column",
+    "Text",
+    "Table",
+    "Stat",
+    "Button",
+    "ChoicePicker",
+    "Checklist",
+];
 const SERVER_CHOICE_COMPONENTS: [&str; 8] = [
     "Column",
     "Text",
@@ -82,6 +94,10 @@ const SCOPE_FIELDS: [&str; 7] = [
 const TEXT_FIELD_PLACEHOLDER_MAX: usize = 80;
 const BUNDLE_ITEM_MAX: u64 = 49;
 const SCOPE_ROWS_MAX: usize = 12;
+const CHECKLIST_ITEMS_MIN: usize = 1;
+const CHECKLIST_ITEMS_MAX: usize = 20;
+const CHECKLIST_LABEL_MAX: usize = 200;
+const CHECKLIST_NOTIFY: [&str; 2] = ["none", "all_done"];
 
 /// 카탈로그 층(스키마 `x-harkroom-tiers`). 층마다 따로 적은 허용 목록이다 — 누적이 아니다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -441,6 +457,7 @@ fn component_ok(v: &Value) -> bool {
         Some("ScopeList") => scope_list_ok(v),
         Some("GrantButton") => grant_button_ok(v),
         Some("AccountSelect") => closed(v, &["id", "component"], &["id", "component"]).is_some(),
+        Some("Checklist") => checklist_ok(v),
         _ => false,
     }
 }
@@ -591,6 +608,36 @@ fn choice_ok(v: &Value) -> bool {
     options_ok
         && opt_ok(o, "label", action_label_ok)
         && opt_ok(o, "allowedClickers", |x| enum_ok(x, &CLICKERS))
+}
+
+/// v5 Checklist. 항목 id 는 actionValue 와 같은 낱말 꼴(`^[a-z0-9_-]{1,32}$`).
+fn checklist_ok(v: &Value) -> bool {
+    let Some(o) = closed(
+        v,
+        &[
+            "id",
+            "component",
+            "title",
+            "items",
+            "allowedClickers",
+            "notify",
+        ],
+        &["id", "component", "items"],
+    ) else {
+        return false;
+    };
+    let item_ok = |x: &Value| {
+        closed(x, &["id", "label"], &["id", "label"]).is_some_and(|i| {
+            action_value_ok(&i["id"]) && str_len_ok(&i["label"], 1, CHECKLIST_LABEL_MAX)
+        })
+    };
+    let items_ok = o["items"].as_array().is_some_and(|a| {
+        (CHECKLIST_ITEMS_MIN..=CHECKLIST_ITEMS_MAX).contains(&a.len()) && a.iter().all(item_ok)
+    });
+    items_ok
+        && opt_ok(o, "title", |x| str_len_ok(x, 0, SHORT_TEXT_MAX))
+        && opt_ok(o, "allowedClickers", |x| enum_ok(x, &CLICKERS))
+        && opt_ok(o, "notify", |x| enum_ok(x, &CHECKLIST_NOTIFY))
 }
 
 // ---- v3 서버 전용 컴포넌트(R5 카드 통합 B) ----
@@ -914,6 +961,39 @@ fn check_structure(ui: &Value) -> Result<(), UiReject> {
             return Err(reject_at("label_chars", &id_of(c)));
         }
     }
+    // v5 Checklist: 제목·항목 라벨 글자(label_chars) → 항목 id 중복(duplicate_option). 누르는 컴포넌트 개수에 세지 않는다.
+    let checklists: Vec<&&Map<String, Value>> = comps
+        .iter()
+        .filter(|c| c.get("component").and_then(Value::as_str) == Some("Checklist"))
+        .collect();
+    let items_of = |c: &Map<String, Value>| -> Vec<Value> {
+        c.get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    for c in &checklists {
+        let title_bad = c
+            .get("title")
+            .and_then(Value::as_str)
+            .is_some_and(has_forbidden_label_char);
+        let label_bad = items_of(c)
+            .iter()
+            .any(|i| i["label"].as_str().is_some_and(has_forbidden_label_char));
+        if title_bad || label_bad {
+            return Err(reject_at("label_chars", &id_of(c)));
+        }
+    }
+    for c in &checklists {
+        let ids: Vec<String> = items_of(c)
+            .iter()
+            .filter_map(|i| i["id"].as_str().map(str::to_string))
+            .collect();
+        let distinct: std::collections::HashSet<&String> = ids.iter().collect();
+        if distinct.len() != ids.len() {
+            return Err(reject_at("duplicate_option", &id_of(c)));
+        }
+    }
     Ok(())
 }
 
@@ -1030,7 +1110,15 @@ mod tests {
         assert_eq!(keys, ["agent", "server_choice", "server_grant"]);
         assert_eq!(
             AGENT_COMPONENTS,
-            ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker"]
+            [
+                "Column",
+                "Text",
+                "Table",
+                "Stat",
+                "Button",
+                "ChoicePicker",
+                "Checklist"
+            ]
         );
         assert_eq!(
             s["$defs"]["grantKind"]["enum"],
@@ -1228,6 +1316,37 @@ mod tests {
         assert_eq!(opts["minItems"].as_u64(), Some(OPTIONS_MIN as u64));
         assert_eq!(opts["maxItems"].as_u64(), Some(OPTIONS_MAX as u64));
         assert_eq!(d["allowedClickers"]["enum"], serde_json::json!(CLICKERS));
+        // v5 Checklist — 키·상한·notify 가 스키마와 같고, 누르는 컴포넌트·서버 층·누름 길 표에 없다.
+        assert_eq!(
+            keys("Checklist"),
+            [
+                "allowedClickers",
+                "component",
+                "id",
+                "items",
+                "notify",
+                "title"
+            ]
+        );
+        let items = &d["Checklist"]["properties"]["items"];
+        assert_eq!(items["minItems"].as_u64(), Some(CHECKLIST_ITEMS_MIN as u64));
+        assert_eq!(items["maxItems"].as_u64(), Some(CHECKLIST_ITEMS_MAX as u64));
+        assert_eq!(
+            items["items"]["properties"]["label"]["maxLength"].as_u64(),
+            Some(CHECKLIST_LABEL_MAX as u64)
+        );
+        assert_eq!(
+            items["items"]["properties"]["id"]["pattern"],
+            "^[a-z0-9_-]{1,32}$"
+        );
+        assert_eq!(
+            d["Checklist"]["properties"]["notify"]["enum"],
+            serde_json::json!(CHECKLIST_NOTIFY)
+        );
+        assert!(!ACTION_COMPONENTS.contains(&"Checklist"));
+        assert!(!SERVER_CHOICE_COMPONENTS.contains(&"Checklist"));
+        assert!(!SERVER_GRANT_COMPONENTS.contains(&"Checklist"));
+        assert!(PRESS_ROUTES.iter().all(|(_, c, _)| *c != "Checklist"));
         let ts = include_str!("../../../../packages/shared/src/a2ui.ts");
         assert!(ts.contains(&format!("export const A2UI_MAX_ACTIONS = {ACTIONS_MAX};")));
         for (a, b) in LABEL_FORBIDDEN {

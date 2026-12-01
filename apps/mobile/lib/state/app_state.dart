@@ -1239,6 +1239,24 @@ class AppState extends ChangeNotifier {
       case 'reaction.added':
       case 'reaction.removed':
         _applyReactionDelta(event);
+      case 'message.ui_state':
+        // Checklist 한 칸의 ✓ — 리액션처럼 델타로 온다. 채널 id 가 없으니 들고 있는 모든 목록에서 찾는다.
+        final messageId = event['messageId'];
+        final componentId = event['componentId'];
+        final itemId = event['itemId'];
+        final checked = event['checked'];
+        final actorId = event['actorId'];
+        final updatedAt = event['updatedAt'];
+        if (messageId is! String ||
+            componentId is! String ||
+            itemId is! String ||
+            checked is! bool ||
+            actorId is! String ||
+            updatedAt is! String) {
+          return;
+        }
+        applyUiCheck(messageId,
+            componentId: componentId, itemId: itemId, checked: checked, actorId: actorId, updatedAt: updatedAt);
       case 'thread.status':
         // 스레드 상태가 바뀌었다 — 리액션 칸은 리액션 이벤트로 따로 오고, 이것은 그 칸이 상태 칸인지만 알린다.
         final channelId = event['channelId'];
@@ -1426,6 +1444,44 @@ class AppState extends ChangeNotifier {
     unawaited(loadSavedSummary());
     for (final s in SavedState.values) {
       if (savedLoad[s] == LoadState.loaded) unawaited(loadSaved(s));
+    }
+  }
+
+  /// Checklist ✓ 하나를 들고 있는 행에 적는다(`message.ui_state` 이벤트, ui-check 응답). 모르는 글이면 버린다 —
+  /// 나중에 읽을 때 서버가 `uiState` 를 함께 준다. 더 늦은 시각의 값이 이미 있으면 덮지 않는다(이벤트·응답 순서가 바뀌어도).
+  void applyUiCheck(
+    String messageId, {
+    required String componentId,
+    required String itemId,
+    required bool checked,
+    required String actorId,
+    required String updatedAt,
+  }) {
+    MessageRow patch(MessageRow m) {
+      final comp = m.uiState?[componentId];
+      final held = comp is Map ? comp[itemId] : null;
+      final heldAt = held is Map ? DateTime.tryParse('${held['updatedAt']}') : null;
+      final at = DateTime.tryParse(updatedAt);
+      if (heldAt != null && at != null && heldAt.isAfter(at)) return m;
+      return m.withUiCheck(
+          componentId: componentId, itemId: itemId, checked: checked, actorId: actorId, updatedAt: updatedAt);
+    }
+
+    var changed = false;
+    for (final list in [...messages.values, ...threads.values]) {
+      final idx = list.indexWhere((m) => m.id == messageId);
+      if (idx < 0) continue;
+      list[idx] = patch(list[idx]);
+      changed = true;
+    }
+    final root = threadRoots[messageId];
+    if (root != null) {
+      threadRoots[messageId] = patch(root);
+      changed = true;
+    }
+    if (changed) {
+      _touch(messageId);
+      notifyListeners();
     }
   }
 

@@ -43,7 +43,7 @@ class AgentUiView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ui = message.ui;
-    if (!CardUiFlags.cardUiB.value || !checkUi(ui).ok || !_hasAction(ui!)) return A2uiView(ui: ui);
+    if (!CardUiFlags.cardUiB.value || !checkUi(ui).ok || !_hasAction(ui!)) return A2uiView(ui: ui, message: message, api: api);
     return CardUiView(message: message, origin: 'agent', tree: ui, api: api);
   }
 
@@ -367,7 +367,7 @@ class _CardUiViewState extends State<CardUiView> {
     return _pressable.contains(c['component']) ? A2uiUnselectable(child: w) : w;
   }
 
-  static const _pressable = {'Button', 'ChoicePicker', 'TextField', 'BundleRow', 'GrantButton', 'AccountSelect'};
+  static const _pressable = {'Button', 'ChoicePicker', 'TextField', 'BundleRow', 'GrantButton', 'AccountSelect', 'Checklist'};
 
   Widget _nodeInner(BuildContext context, CardPressRouter router, Map<String, Map> byId, Map c, int depth) {
     final t = context.t;
@@ -411,6 +411,13 @@ class _CardUiViewState extends State<CardUiView> {
         // 늘 예전 그림과 같은 격자(A2uiTable) — 칸을 「 · 」로 이은 글은 열이 안 맞아 읽기 어렵고, 링크 칸만 격자로
         // 그리면 같은 표가 내용에 따라 모양이 바뀐다(f2).
         return A2uiTable(key: Key('card-table-$id'), c: c);
+      case 'Checklist':
+        // 예전 그림과 같은 체크리스트 — 글(✓ 상태·id)은 범위로 건넨다.
+        return A2uiMessageScope(
+          message: widget.message,
+          api: widget.api,
+          child: A2uiChecklist(key: Key('card-checklist-$id'), c: Map<String, Object?>.from(c)),
+        );
       case 'Stat':
         return Text(
           [c['label'], c['value'], c['unit']].whereType<String>().where((s) => s.isNotEmpty).join(' '),

@@ -5,6 +5,7 @@ import { draftsStorage, stickyMentionsStorage } from '../lib/prefs';
 import type { AccountStatus, AccountView, AgentTeamRow, AttachmentRow, ChannelAutoMentionRow, ThreadAgentModelView, ChannelDoc, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, DmView, HandleGroupRow, InboxEntry, LeaseRow, MessageRow, PinRow, ProjectionStatus, SavedMessageRow, ServerVersion, ThreadStatusReaction, ThreadPlanProgress, ThreadPlanView } from '@harkroom/shared';
 import type { ObservedRunner, RunnerState } from '../lib/runnerLauncher';
 import type { NotifiedSummary } from '../lib/notified';
+import { withUiCheck, type UiCheckEvent } from '../lib/uiChecklist';
 
 /**
  * 작성창에 붙인 첨부 하나 — **올리는 중인 것까지** 담는다.
@@ -511,6 +512,8 @@ export interface AppState {
    */
   bumpThreadCounts(channelId: string, messageId: string, delta: 1 | -1, countsAsReply: boolean): void;
   applyReaction(channelId: string, messageId: string, emoji: string, accountId: string, on: boolean): void;
+  /** Checklist 체크 하나(`message.ui_state` 이벤트·`ui-check` 응답). 이벤트에 채널이 없어 모든 채널에서 그 글을 찾는다. */
+  applyUiCheck(ev: UiCheckEvent): void;
   /** 스레드 상태 리액션(D안, `thread.status` 이벤트)을 루트에 갈아 끼운다. `null` 이면 뗀다. */
   applyThreadStatus(channelId: string, rootId: string, statusReaction: ThreadStatusReaction | null): void;
   /** `thread.plan.changed`(P1) — 루트 행의 칩 값만 바꾼다(architect D-b). 패널 판은 rev 를 보고 따로 다시 받는다. */
@@ -717,6 +720,20 @@ export function createAppStore() {
         };
       });
       set({ messages: { ...get().messages, [channelId]: next } });
+    },
+    applyUiCheck: (ev) => {
+      const all = get().messages;
+      for (const [channelId, rows] of Object.entries(all)) {
+        const i = rows.findIndex((m) => m.id === ev.messageId);
+        if (i < 0) continue;
+        const next = withUiCheck(rows[i]!, ev);
+        if (next === rows[i]) return;
+        touch(ev.messageId);
+        const copy = rows.slice();
+        copy[i] = next;
+        set({ messages: { ...all, [channelId]: copy } });
+        return;
+      }
     },
     removeMessage: (channelId, messageId) => {
       // 지운 줄도 차례를 올린다 — 지우기 전에 보낸 페이지가 늦게 와서 그 줄을 되살리지 않게.

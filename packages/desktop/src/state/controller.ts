@@ -34,6 +34,7 @@ import { usePrefsStore } from './prefsStore';
 import { detectLocale, isLocale, translator, type MessageKey, type Translate } from '../i18n';
 import { errorText } from '../lib/errorText';
 import { notifyThreadTurnsChanged } from '../lib/threadTurns';
+import { readUiCheckEvent } from '../lib/uiChecklist';
 
 /**
  * 오퍼레이터 기동·자동 등록이 실패했을 때 다시 해 보는 간격(ms). 첫 값은 짧게 — 앱 재시작 직후 서버의 몇 초짜리
@@ -983,6 +984,15 @@ export class Controller {
 
   private handleEvent(e: WsServerEvent): void {
     const store = this.store.getState();
+    // Checklist 체크(카탈로그 v5). 공유 이벤트 타입이 아직 모를 수 있어 switch 밖에서 모양으로 읽는다.
+    if ((e as { type?: unknown }).type === 'message.ui_state') {
+      const ev = readUiCheckEvent(e);
+      if (ev) {
+        store.applyUiCheck(ev);
+        if (ev.actorId && !store.accounts[ev.actorId]) this.swallow(this.refreshAccounts());
+      }
+      return;
+    }
     switch (e.type) {
       case 'message.created':
         store.upsertMessages(e.message.channelId, [e.message]);

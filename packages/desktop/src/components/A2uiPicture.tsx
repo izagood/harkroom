@@ -26,6 +26,7 @@ import { savePlanOpen } from '../lib/threadPlan';
 import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
 import { openPlanStep } from './PlanRefChip';
+import { A2uiChecklist, ChecklistHost, type ChecklistDeps } from './A2uiChecklist';
 
 /**
  * 메시지 `ui`(A2UI v1.0, harkroom 카탈로그 v1: Column·Text·Table·Stat, v4 링크: Text spans·표 링크 칸)를 본문 아래에 그린다.
@@ -99,7 +100,7 @@ export function judgeTree(ui: unknown, tier: A2uiTier): UiVerdict {
   return { ok: true, byId };
 }
 
-const KNOWN = new Set(['Column', 'Text', 'Table', 'Stat']);
+const KNOWN = new Set(['Column', 'Text', 'Table', 'Stat', 'Checklist']);
 function findUnknownComponent(ui: unknown): string | undefined {
   try {
     const comps = (ui as HarkroomUiPayload)[1]?.updateComponents?.components;
@@ -181,6 +182,19 @@ const StatApi = {
       unit: z.string().optional(),
       delta: z.string().optional(),
       trend: z.enum(['up', 'down', 'flat']).optional(),
+    })
+    .strict(),
+};
+
+const ChecklistApi = {
+  name: 'Checklist',
+  schema: z
+    .object({
+      title: z.string().optional(),
+      items: z.array(z.object({ id: z.string(), label: z.string() }).strict()),
+      // 누가 누를 수 있나·다 끝나면 깨우나는 서버가 판정한다 — 그리는 쪽은 모양만 넘긴다(세밀한 값은 judgeUi 가 본다).
+      allowedClickers: z.unknown().optional(),
+      notify: z.unknown().optional(),
     })
     .strict(),
 };
@@ -345,7 +359,12 @@ const StatImpl = createComponentImplementation(StatApi, ({ props, context }) => 
   return context.componentModel.id === A2UI_ROOT_ID ? <StatusList>{row}</StatusList> : row;
 });
 
-const HARKROOM_COMPONENTS: ReactCatalogComponent[] = [ColumnImpl, TextImpl, TableImpl, StatImpl];
+// Checklist(v5)는 체크 판정에 컴포넌트 id 가 필요하다 — 라이브러리 props 에는 없어 context 의 원래 id 를 쓴다.
+const ChecklistImpl = createComponentImplementation(ChecklistApi, ({ props, context }) => (
+  <A2uiChecklist node={{ ...asNode('Checklist', props), id: context.componentModel.id }} />
+));
+
+const HARKROOM_COMPONENTS: ReactCatalogComponent[] = [ColumnImpl, TextImpl, TableImpl, StatImpl, ChecklistImpl];
 function harkroomCatalog() {
   return new Catalog<ReactCatalogComponent>(HARKROOM_A2UI_CATALOG_ID, '1.0', HARKROOM_COMPONENTS);
 }
@@ -369,7 +388,8 @@ export function loadIntoLibrary(ui: HarkroomUiPayload): LibraryVerdict {
   }
 }
 
-export function A2uiPicture({ ui }: { ui: unknown[] | null | undefined }) {
+/** `message` 는 Checklist(v5)의 체크 상태(`uiState`)와 쓰기 대상 글이다. 없으면 Checklist 는 읽기 전용이다. */
+export function A2uiPicture({ ui, message = null, checklistDeps }: { ui: unknown[] | null | undefined; message?: object | null; checklistDeps?: ChecklistDeps }) {
   const verdict = useMemo(() => {
     if (ui === null || ui === undefined) return null;
     const ours = judgeUi(ui);
@@ -378,7 +398,11 @@ export function A2uiPicture({ ui }: { ui: unknown[] | null | undefined }) {
   }, [ui]);
   if (verdict === null) return null;
   if (!verdict.ok) return <RejectBox component={'unknownComponent' in verdict ? verdict.unknownComponent : undefined} />;
-  const surface = <A2uiSurface surface={verdict.surface} />;
+  const surface = (
+    <ChecklistHost.Provider value={{ message, deps: checklistDeps }}>
+      <A2uiSurface surface={verdict.surface} />
+    </ChecklistHost.Provider>
+  );
   return (
     <PictureBoundary fallback={<RejectBox />}>
       <div

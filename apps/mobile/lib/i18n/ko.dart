@@ -1051,6 +1051,20 @@ class StringsKo implements Strings {
   @override
   String get a2uiResultWarn => '주의';
   @override
+  String get a2uiChecklistAllDone => '모두 끝';
+  @override
+  String get a2uiChecklistReadOnly => '보기만 할 수 있다 — 이 서버는 ✓를 저장하지 않는다';
+  @override
+  String get a2uiChecklistForbidden => '이 항목은 ✓할 수 없다';
+  @override
+  String get a2uiChecklistRateLimited => '잠시 뒤 다시 누를 수 있다';
+  @override
+  String get a2uiChecklistFailed => '저장하지 못했다';
+  @override
+  String get a2uiChecklistUnknownUser => '알 수 없는 사용자';
+  @override
+  String a2uiChecklistYesterday(String time) => '어제 $time';
+  @override
   String get a2uiTrendUp => '증가';
   @override
   String get a2uiTrendDown => '감소';

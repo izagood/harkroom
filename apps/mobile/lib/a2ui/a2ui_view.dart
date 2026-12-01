@@ -26,8 +26,12 @@ import 'package:a2ui_flutter/a2ui_flutter.dart';
 import 'package:flutter/material.dart';
 import 'package:json_schema_builder/json_schema_builder.dart' show Schema;
 
+import '../api/api_client.dart';
+import '../api/api_error.dart';
 import '../api/models.dart';
 import '../i18n/i18n.dart';
+import '../state/app_scope.dart';
+import '../time.dart' show clockLabel;
 import '../ui/tokens.dart';
 import '../screens/message_link.dart';
 import '../screens/thread_plan_sheet.dart';
@@ -98,6 +102,15 @@ final Map<String, void Function(Map<String, Object?> c)> _shapeChecks = {
     c['unit'] as String?;
     c['delta'] as String?;
     c['trend'] as String?;
+  },
+  'Checklist': (c) {
+    c['title'] as String?;
+    final items = c['items'] as List;
+    if (items.isEmpty) throw const FormatException('items');
+    for (final it in items) {
+      (it as Map)['id'] as String;
+      it['label'] as String;
+    }
   },
 };
 
@@ -256,6 +269,33 @@ final CatalogImplementation harkroomA2uiLibraryCatalog = CatalogImplementation(
         return metric ? _StatGrid(children: [stat]) : _StatusList(children: [stat]);
       }),
     ),
+    ComponentImplementation(
+      name: 'Checklist',
+      schema: Schema.object(
+        properties: {
+          'title': _shortText,
+          'items': Schema.fromMap({
+            'type': 'array',
+            'items': {
+              'type': 'object',
+              'properties': {
+                'id': {'type': 'string'},
+                'label': {'type': 'string'},
+              },
+              'required': ['id', 'label'],
+            },
+          }),
+          'allowedClickers': Schema.fromMap({}),
+          'notify': Schema.fromMap({}),
+        },
+        required: ['items'],
+      ),
+      // 누름은 고르기에서 뺀다 — 길게 누른 줄 글자가 골라지면 ✓ 누름과 헷갈린다(s283).
+      builder: _guard(
+        (context, node, c, props, buildChild) =>
+            A2uiUnselectable(child: A2uiChecklist(c: c)),
+      ),
+    ),
   ],
 );
 
@@ -366,9 +406,15 @@ A2uiLibraryResult feedA2uiLibrary(Object? ui, {CatalogImplementation? catalog}) 
 }
 
 class A2uiView extends StatefulWidget {
-  const A2uiView({super.key, required this.ui, @visibleForTesting this.catalog});
+  const A2uiView({super.key, required this.ui, this.message, this.api, @visibleForTesting this.catalog});
 
   final Object? ui;
+
+  /// 그림이 실린 글 — Checklist 가 ✓ 상태(`uiState`)와 글 id 를 여기서 읽는다. 없으면 체크리스트는 읽기 전용이다.
+  final MessageRow? message;
+
+  /// 시험이 넣는다. 없으면 [AppScope] 의 api.
+  final ApiClient? api;
 
   /// 시험용: 라이브러리에 등록할 카탈로그를 바꾼다(라이브러리 단계 거절을 재현할 때). 앱은 쓰지 않는다.
   final CatalogImplementation? catalog;
@@ -463,8 +509,344 @@ class _A2uiViewState extends State<A2uiView> {
       child: _FailScope(
         onFail: _fail,
         // 그림 속 글자는 길게 눌러 고르고 복사한다(s283) — 메시지 길게 누르기 시트보다 안쪽이 먼저 잡는다.
-        child: A2uiSelectable(child: A2uiSurface(key: ObjectKey(surface), surface: surface)),
+        child: A2uiMessageScope(
+          message: widget.message,
+          api: widget.api,
+          child: A2uiSelectable(child: A2uiSurface(key: ObjectKey(surface), surface: surface)),
+        ),
       ),
+    );
+  }
+
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Checklist(카탈로그 v5)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// 그림 안의 컴포넌트가 자기가 실린 글을 찾는 자리(Checklist 의 ✓ 상태·글 id). 라이브러리 빌더는 글을 모른다.
+class A2uiMessageScope extends InheritedWidget {
+  const A2uiMessageScope({
+    super.key,
+    required this.message,
+    this.api,
+    required super.child,
+  });
+  final MessageRow? message;
+  final ApiClient? api;
+
+  static A2uiMessageScope? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<A2uiMessageScope>();
+
+  @override
+  bool updateShouldNotify(A2uiMessageScope old) =>
+      !identical(old.message, message) || old.api != api;
+}
+
+/// ✓ 한 칸의 값(서버가 적은 것 또는 내가 막 누른 것).
+class _CheckEntry {
+  const _CheckEntry(
+    this.checked,
+    this.actorId,
+    this.at, {
+    this.pending = false,
+  });
+  final bool checked;
+  final String? actorId;
+  final DateTime? at;
+  final bool pending;
+
+  static _CheckEntry? read(Object? v) {
+    if (v is! Map || v['checked'] is! bool) return null;
+    final actor = v['actorId'];
+    return _CheckEntry(
+      v['checked'] as bool,
+      actor is String ? actor : null,
+      DateTime.tryParse('${v['updatedAt']}'),
+    );
+  }
+}
+
+/// ✓ 한 시각의 짧은 글: 오늘 `HH:mm`, 어제 `어제 HH:mm`, 그 전 `MM/DD`.
+String a2uiChecklistWhen(DateTime at, DateTime now, Strings t) {
+  final l = at.toLocal();
+  final n = now.toLocal();
+  final day = DateTime(l.year, l.month, l.day);
+  final today = DateTime(n.year, n.month, n.day);
+  if (day == today) return clockLabel(at);
+  if (day == DateTime(today.year, today.month, today.day - 1)) {
+    return t.a2uiChecklistYesterday(clockLabel(at));
+  }
+  return '${l.month.toString().padLeft(2, '0')}/${l.day.toString().padLeft(2, '0')}';
+}
+
+/// 체크리스트 — 줄 전체가 누름 칸(최소 44pt), ✓ 한 줄은 글자만 흐리고(취소선 없음) 아래에 「누가 · 언제」.
+/// 머리는 제목(있으면)·「n/m」·얇은 진행 막대, 다 ✓ 하면 「모두 끝」. 글의 `uiState` 가 없으면(옛 서버·스위치 꺼짐)
+/// 읽기 전용이고, 누르면 먼저 바꾸고(낙관) 서버가 거절하면 되돌린다.
+class A2uiChecklist extends StatefulWidget {
+  const A2uiChecklist({super.key, required this.c});
+  final Map<String, Object?> c;
+
+  @override
+  State<A2uiChecklist> createState() => _A2uiChecklistState();
+}
+
+class _A2uiChecklistState extends State<A2uiChecklist> {
+  /// 내가 누른 값 — 보내는 중(pending)이거나, 서버가 받았는데 가게(store)에 아직 안 적힌 것.
+  final Map<String, _CheckEntry> _local = {};
+
+  /// 404 를 받았다 — 이 서버는 ✓ 를 모른다. 이 뒤로 읽기 전용.
+  bool _gone = false;
+
+  /// 마지막 실패 문구(목록 아래 한 줄). 다시 누르면 지운다.
+  String? _error;
+
+  String get _componentId => widget.c['id'] as String;
+
+  Map<String, _CheckEntry> _server(MessageRow? m) {
+    final comp = m?.uiState?[_componentId];
+    if (comp is! Map) return const {};
+    return {
+      for (final e in comp.entries)
+        if (e.key is String && _CheckEntry.read(e.value) != null)
+          e.key as String: _CheckEntry.read(e.value)!,
+    };
+  }
+
+  _CheckEntry? _entryOf(String itemId, Map<String, _CheckEntry> server) {
+    final mine = _local[itemId];
+    final theirs = server[itemId];
+    if (mine == null) return theirs;
+    if (mine.pending || theirs == null) return mine;
+    // 서버 값이 내 값보다 늦거나 같으면 가게 쪽이 맞다.
+    if (theirs.at != null && mine.at != null && !theirs.at!.isBefore(mine.at!)) {
+      return theirs;
+    }
+    return mine;
+  }
+
+  Future<void> _toggle(
+    MessageRow message,
+    ApiClient api,
+    String itemId,
+    bool next,
+  ) async {
+    if (_local[itemId]?.pending ?? false) return;
+    final app = context.getInheritedWidgetOfExactType<AppScope>()?.notifier;
+    setState(() {
+      _error = null;
+      _local[itemId] = _CheckEntry(
+        next,
+        app?.me?.id,
+        DateTime.now().toUtc(),
+        pending: true,
+      );
+    });
+    try {
+      final res = await api.uiCheck(
+        message.id,
+        componentId: _componentId,
+        itemId: itemId,
+        checked: next,
+      );
+      if (!mounted) return;
+      final checked = res['checked'] is bool ? res['checked'] as bool : next;
+      final actor = res['actorId'] is String
+          ? res['actorId'] as String
+          : app?.me?.id;
+      final at = res['updatedAt'] is String
+          ? res['updatedAt'] as String
+          : DateTime.now().toUtc().toIso8601String();
+      if (app != null && actor != null) {
+        app.applyUiCheck(
+          message.id,
+          componentId: _componentId,
+          itemId: itemId,
+          checked: checked,
+          actorId: actor,
+          updatedAt: at,
+        );
+      }
+      setState(
+        () =>
+            _local[itemId] = _CheckEntry(checked, actor, DateTime.tryParse(at)),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      final t = context.t;
+      final status = e is ApiError ? e.status : null;
+      setState(() {
+        _local.remove(itemId);
+        if (status == 404) {
+          _gone = true;
+        } else {
+          _error = switch (status) {
+            403 => t.a2uiChecklistForbidden,
+            429 => t.a2uiChecklistRateLimited,
+            _ => t.a2uiChecklistFailed,
+          };
+        }
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    final k = context.tokens;
+    final scope = A2uiMessageScope.maybeOf(context);
+    final message = scope?.message;
+    final app = context.getInheritedWidgetOfExactType<AppScope>()?.notifier;
+    final api = scope?.api ?? app?.api;
+    final interactive =
+        !_gone && message != null && message.uiState != null && api != null;
+    final server = _server(message);
+    final items = [
+      for (final it in (widget.c['items'] as List).cast<Map>())
+        (id: it['id'] as String, label: it['label'] as String),
+    ];
+    final entries = {for (final it in items) it.id: _entryOf(it.id, server)};
+    final done = entries.values.where((e) => e?.checked ?? false).length;
+    final total = items.length;
+    final allDone = total > 0 && done == total;
+    final title = widget.c['title'];
+    final base = DefaultTextStyle.of(context).style.fontSize ?? 15;
+    final now = DateTime.now();
+
+    String who(String? id) {
+      if (id == null || app == null || !app.accounts.containsKey(id)) {
+        return t.a2uiChecklistUnknownUser;
+      }
+      return app.displayNameOf(id);
+    }
+
+    Widget row(({String id, String label}) it) {
+      final e = entries[it.id];
+      final checked = e?.checked ?? false;
+      final meta = checked && e != null && !e.pending
+          ? [
+              who(e.actorId),
+              if (e.at != null) a2uiChecklistWhen(e.at!, now, t),
+            ].join(' · ')
+          : null;
+      final color = interactive ? (checked ? k.fgMuted : k.fg) : k.fgMuted;
+      final box = Icon(
+        checked ? Icons.check_box : Icons.check_box_outline_blank,
+        size: 22,
+        color: interactive ? (checked ? k.accent : k.fgMuted) : k.fgSubtle,
+      );
+      return Semantics(
+        key: Key('a2ui-check-${it.id}'),
+        container: true,
+        checked: checked,
+        enabled: interactive,
+        label: it.label,
+        excludeSemantics: true,
+        onTap: interactive
+            ? () => _toggle(message, api, it.id, !checked)
+            : null,
+        child: InkWell(
+          onTap: interactive
+              ? () => _toggle(message, api, it.id, !checked)
+              : null,
+          borderRadius: BorderRadius.circular(6),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 44),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  box,
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 1),
+                          // 공백 없는 긴 낱말(URL 등)도 Expanded 폭에서 글자 단위로 줄을 넘긴다.
+                          child: Text(
+                            it.label,
+                            softWrap: true,
+                            style: TextStyle(color: color),
+                          ),
+                        ),
+                        if (meta != null)
+                          Text(
+                            meta,
+                            key: Key('a2ui-check-meta-${it.id}'),
+                            style: TextStyle(
+                              color: k.fgSubtle,
+                              fontSize: base * 0.8,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      key: Key('a2ui-checklist-$_componentId'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(
+              child: title is String && title.isNotEmpty
+                  ? Text(
+                      title,
+                      style: TextStyle(
+                        color: k.fg,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+            Text(
+              allDone
+                  ? '${t.a2uiChecklistAllDone} · $done/$total'
+                  : '$done/$total',
+              key: const Key('a2ui-checklist-count'),
+              style: TextStyle(
+                color: allDone ? k.success : k.fgMuted,
+                fontSize: base * 0.85,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(2),
+          child: LinearProgressIndicator(
+            value: total == 0 ? 0 : done / total,
+            minHeight: 3,
+            backgroundColor: k.surfaceSunken,
+            color: allDone ? k.success : k.accent,
+          ),
+        ),
+        const SizedBox(height: 4),
+        for (final it in items) row(it),
+        if (!interactive)
+          Text(
+            t.a2uiChecklistReadOnly,
+            key: const Key('a2ui-checklist-readonly'),
+            style: TextStyle(color: k.fgSubtle, fontSize: base * 0.8),
+          ),
+        if (interactive && _error != null)
+          Text(
+            _error!,
+            key: const Key('a2ui-checklist-error'),
+            style: TextStyle(color: k.danger, fontSize: base * 0.85),
+          ),
+      ],
     );
   }
 }

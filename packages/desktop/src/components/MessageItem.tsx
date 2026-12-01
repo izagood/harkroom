@@ -880,7 +880,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
               ? <p className="whitespace-pre-wrap break-words" data-testid="system-i18n-line">{systemLine}</p>
               : shownBody.trim() && <MessageBody body={shownBody} messageId={message.id} refIds={mentionRefs} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />}
             {/* 선언형 그림(A2UI 카탈로그 v1) — 본문 → 그림 → 첨부 → 리액션 순. 시스템 줄에는 그리지 않는다. */}
-            {!isSystem && (cardUiB ? <AgentCardUi message={message} /> : <A2uiPicture ui={message.ui} />)}
+            {!isSystem && (cardUiB ? <AgentCardUi message={message} /> : <A2uiPicture ui={message.ui} message={message} />)}
             {/* 카드 B(플래그 cardUiB) — server_* 출처이고 cardUi 가 맞으면 새 틀, 아니면 아래 옛 카드(B6). */}
             {serverCard && <CardUi ui={serverCard.ui} origin={serverCard.origin} message={message} fallback={null} />}
             {/* 선택지는 본문 **바로 아래**에 붙는다 — 답할 자리가 말 옆에 있어야 한다(규칙 05).

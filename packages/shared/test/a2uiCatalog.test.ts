@@ -133,8 +133,8 @@ describe('a2ui catalog v1 — cases.json', () => {
 describe('a2ui tiers — security B1 (agent entrance is an allowlist)', () => {
   const serverOnly = HARKROOM_A2UI_COMPONENTS.filter((n) => !(A2UI_AGENT_COMPONENTS as readonly string[]).includes(n));
 
-  it('the agent tier is the six v2 components, pinned (growing it is a security decision)', () => {
-    expect([...A2UI_AGENT_COMPONENTS]).toEqual(['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker']);
+  it('the agent tier is the six v2 components plus v5 Checklist, pinned (growing it is a security decision)', () => {
+    expect([...A2UI_AGENT_COMPONENTS]).toEqual(['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist']);
     expect(serverOnly).toEqual(['TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect']);
   });
 
@@ -260,7 +260,7 @@ describe('a2ui catalog v1 — the three pieces agree', () => {
   });
 
   it('pressable components carry no action, functionCall, child or binding keys (R5 security 4·7)', () => {
-    for (const name of ['Button', 'ChoicePicker', 'TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect']) {
+    for (const name of ['Button', 'ChoicePicker', 'TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect', 'Checklist']) {
       const keys = Object.keys(schema.$defs[name].properties).sort();
       expect(schema.$defs[name].additionalProperties, name).toBe(false);
       for (const banned of ['action', 'functionCall', 'child', 'checks', 'variant', 'userMessage', 'recordRef', 'url', 'href', 'path']) {
@@ -341,5 +341,27 @@ describe('a2ui v4 links — parseA2uiHref', () => {
     42,
   ])('rejects %s', (href) => {
     expect(parseA2uiHref(href)).toBeNull();
+  });
+});
+
+describe('a2ui v5 Checklist', () => {
+  it('shape is pinned: closed objects, 1..20 items, item id pattern, notify enum', () => {
+    const d = schema.$defs.Checklist;
+    expect(d.additionalProperties).toBe(false);
+    expect(Object.keys(d.properties).sort()).toEqual(['allowedClickers', 'component', 'id', 'items', 'notify', 'title']);
+    expect(d.required).toEqual(['id', 'component', 'items']);
+    expect(d.properties.title).toEqual({ $ref: '#/$defs/shortText' });
+    expect(d.properties.items).toMatchObject({ minItems: 1, maxItems: 20 });
+    expect(d.properties.items.items.additionalProperties).toBe(false);
+    expect(d.properties.items.items.properties.id.pattern).toBe('^[a-z0-9_-]{1,32}$');
+    expect(d.properties.items.items.properties.label).toMatchObject({ minLength: 1, maxLength: 200 });
+    expect(d.properties.notify.enum).toEqual(['none', 'all_done']);
+  });
+
+  it('is agent tier only, not an action, and has no press route', () => {
+    expect(A2UI_TIERS.agent).toContain('Checklist');
+    expect(A2UI_TIERS.server_choice).not.toContain('Checklist');
+    expect(A2UI_TIERS.server_grant).not.toContain('Checklist');
+    expect(A2UI_PRESS_ROUTES.some((r) => r.component === 'Checklist')).toBe(false);
   });
 });
