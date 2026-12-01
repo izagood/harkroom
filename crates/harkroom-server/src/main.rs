@@ -5731,6 +5731,7 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_thread_home(&pool).await;
             enable_work_route(&pool).await;
             enable_objective(&pool).await;
+            enable_piece_verdict(&pool).await;
             enable_ledger_mandate(&pool).await;
             enable_wake_write(&pool).await;
             Some(pool)
@@ -6297,6 +6298,26 @@ async fn enable_wake_cause(read: &sqlx::PgPool, write: Option<&sqlx::PgPool>) {
         }
     );
     wake_cause::enable(switch);
+}
+
+/// PX5 조각 판정 — MCP `piece.verdict` 가 판정 한 줄을 쓸 풀. 스위치 둘(`HARKROOM_SELF_SPLIT`·`HARKROOM_PIECE_VERDICT`)이 켜져 있을 때만
+/// 권한을 대조하고, 모자라면 켜지 않는다(그 도구는 `piece_verdict_disabled` 로 답한다). 꺼져 있으면 권한도 보지 않는다.
+async fn enable_piece_verdict(pool: &sqlx::PgPool) {
+    use harkroom_server::core::piece_verdict as pv;
+    if !pv::switch_from_env() {
+        return;
+    }
+    match write::missing_in(pool, pv::PIECE_VERDICT_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: piece verdict on");
+            pv::enable(pool.clone());
+        }
+        Ok(m) => {
+            eprintln!("front: piece verdict off — missing privileges {m:?}");
+            refuse_missing_grants(&m);
+        }
+        Err(_) => eprintln!("front: piece verdict off — privilege check failed"),
+    }
 }
 
 /// LP1 끝 선언 — `objective.set` 이 작업 사건 한 줄을 쓸 풀. 권한이 모자라면 켜지 않는다(그 도구만 `objective_unavailable` 로 답한다).

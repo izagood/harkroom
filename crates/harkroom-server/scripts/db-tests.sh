@@ -133,6 +133,10 @@ WORK_CLAIM_GRANTS=(
 TURN_CAP_GRANTS=(
   'insert, update, delete on agent_thread_claim'
 )
+# PX5 조각 판정(`core/piece_verdict.rs` PIECE_VERDICT_PRIVILEGES) — 판정 한 줄 넣기·재시도 뒤 고치기. 읽기(work·team_delegation)는 기본 select.
+PIECE_VERDICT_GRANTS=(
+  'select, insert, update on work_verdict'
+)
 WORK_GRANTS=(
   'insert, update on work'
   'insert on work_event'
@@ -186,6 +190,7 @@ grants_for() {
     measure) echo MEASURE_GRANTS ;;
     work_route) echo WORK_GRANTS ;;
     objective) echo WORK_GRANTS ;;
+    piece_verdict) echo PIECE_VERDICT_GRANTS ;;
     wake_mirror) echo WAKE_MIRROR_GRANTS ;;
     wake_write) echo WAKE_WRITE_GRANTS ;;
     wake_source | wake_cause) echo WAKE_WRITE_GRANTS ;;
