@@ -40,6 +40,8 @@ describe('A2uiPicture — v4 links', () => {
     expect(a.tagName).toBe('A');
     expect(a.getAttribute('data-a2ui-link')).toBe('https');
     expect(screen.getByTestId('a2ui-link-host').textContent).toContain('(docs.example.com)');
+    // host 는 방향 격리 — 같은 문단의 방향 글자가 host 표시를 뒤집지 못하게(security #1 겹 방어).
+    expect(screen.getByTestId('a2ui-link-host').querySelector('bdi[dir="ltr"]')?.textContent).toBe('(docs.example.com)');
     fireEvent.click(a);
     expect(open).toHaveBeenCalledWith('https://Docs.Example.com/x?y=1');
     expect(openMessage).not.toHaveBeenCalled();
@@ -69,6 +71,7 @@ describe('A2uiPicture — v4 links', () => {
     const host = screen.getByTestId('a2ui-link-host');
     expect(host.textContent).toBe('github.example.com');
     expect(host.className).toContain('block');
+    expect(host.querySelector('bdi[dir="ltr"]')?.textContent).toBe('github.example.com');
   });
 
   it.each(['javascript:alert(1)', 'http://example.com/x', 'https://good.example.com@evil.example.net/', `harkroom://channel/${MID}`])(

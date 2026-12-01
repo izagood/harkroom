@@ -308,7 +308,8 @@ export async function openA2uiLink(h: A2uiHref, failText: (href: string) => stri
 }
 
 /** 링크 한 개 — 밑줄 글자(버튼 모양 아님). https 면 목적지 host 를 늘 보인다(본문은 같은 줄 「 (host)」,
- *  표 칸 `stacked` 는 다음 줄에 작게 — 모바일 `_A2uiLinkCell` 과 같다). 목적지가 다시 보기에 걸리면 글자만. */
+ *  표 칸 `stacked` 는 다음 줄에 작게 — 모바일 `_A2uiLinkCell` 과 같다). 목적지가 다시 보기에 걸리면 글자만.
+ *  host 는 `<bdi dir="ltr">` 로 감싼다 — 같은 문단의 방향 글자가 host 표시를 뒤집지 못하게(검사기 label_chars 의 겹 방어). */
 function A2uiLink({ text, href, stacked = false }: { text: string; href: unknown; stacked?: boolean }) {
   const t = useT();
   const h = parseA2uiHref(href);
@@ -329,11 +330,12 @@ function A2uiLink({ text, href, stacked = false }: { text: string; href: unknown
       {h.kind === 'https' &&
         (stacked ? (
           <span data-testid="a2ui-link-host" className="block text-[0.85em] text-fg-muted">
-            {h.host}
+            <bdi dir="ltr">{h.host}</bdi>
           </span>
         ) : (
           <span data-testid="a2ui-link-host" className="text-[0.88em] text-fg-muted">
-            {' '}({h.host})
+            {' '}
+            <bdi dir="ltr">({h.host})</bdi>
           </span>
         ))}
     </>

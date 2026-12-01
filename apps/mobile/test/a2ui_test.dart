@@ -356,6 +356,8 @@ void main() {
       ]))));
       await tester.pumpAndSettle();
       expect(find.textContaining('(docs.example.com)', findRichText: true), findsOneWidget);
+      // host 는 LRI…PDI 로 격리한다 — 같은 문단의 방향 글자가 뒤집지 못하게(security #1 겹 방어).
+      expect(find.textContaining('\u2066(docs.example.com)\u2069', findRichText: true), findsOneWidget);
       await tester.tapOnText(find.textRange.ofSubstring('문서'));
       expect(opened, ['https://docs.example.com/x']);
     });

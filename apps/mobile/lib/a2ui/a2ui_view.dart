@@ -634,7 +634,8 @@ class _A2uiTextState extends State<_A2uiText> {
       ));
       if (href is A2uiHttpsHref) {
         children.add(TextSpan(
-          text: ' (${href.host})',
+          // LRI…PDI 로 감싼다 — 같은 문단의 방향 글자가 host 표시를 뒤집지 못하게(검사기 label_chars 의 겹 방어).
+          text: ' \u2066(${href.host})\u2069',
           style: TextStyle(fontSize: (style.fontSize ?? size) * 0.88, color: k.fgMuted),
         ));
       }
@@ -671,7 +672,7 @@ class _A2uiLinkCell extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(text, key: textKey, style: linkStyle),
-            if (host != null) Text(host, style: TextStyle(fontSize: size * 0.85, color: k.fgMuted)),
+            if (host != null) Text('\u2066$host\u2069', style: TextStyle(fontSize: size * 0.85, color: k.fgMuted)),
           ],
         ),
       ),
