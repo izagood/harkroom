@@ -84,10 +84,14 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
         );
     };
     let index = match flag(args, "--app-data") {
-        Some(dir) => match read_roots_index(dir) {
-            Ok(i) => i,
-            Err(e) => return (json!({"ok": false, "error": e}).to_string(), 1),
-        },
+        Some(dir) => {
+            // 디스크 비우기가 다른 커뮤니티의 뿌리를 지키려고 같은 색인을 다시 읽는다.
+            crate::disk_reclaim::note_index_dir(dir);
+            match read_roots_index(dir) {
+                Ok(i) => i,
+                Err(e) => return (json!({"ok": false, "error": e}).to_string(), 1),
+            }
+        }
         None => OperatorRootsIndex::default(),
     };
     let launch = match runner_launch(flag(args, "--runner-command"), rust_runner_beside_self()) {
@@ -617,6 +621,23 @@ pub fn spawn_server_link(
         std::env::var_os(crate::disk_reclaim::ENV_DIRS).as_deref(),
         std::path::PathBuf::from(&cleanup_home),
         root.to_path_buf(),
+        {
+            let env = |k: &str| std::env::var(k).ok();
+            vec![
+                crate::claude_accounts::claude_accounts_root(env, &cleanup_home),
+                crate::codex_accounts::codex_accounts_root(env, &cleanup_home),
+                crate::codex_accounts::system_codex_home(env, &cleanup_home),
+            ]
+        },
+        {
+            let cfg = cleanup_cfg.clone();
+            Box::new(move || {
+                (
+                    crate::workspace_cleanup::wire::working_dirs(&cfg),
+                    crate::disk_reclaim::indexed_community_roots(),
+                )
+            })
+        },
     );
     // 작업 폴더 청소(s21c5-4, TS run.ts 377·767). 주인 장부는 relay 가로채기 자리에, 서비스는 앱 소켓에 건다. 기동 1분 뒤·1시간마다 돈다.
     state.set_workspace_cleanup(crate::workspace_cleanup::wire::wire(

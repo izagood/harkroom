@@ -106,6 +106,16 @@ fn configured_agents(config: &LocalAgents) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
+/// 설정 파일에 적힌 에이전트 작업 폴더 — 디스크 비우기가 지키는 자리로 쓴다.
+pub fn working_dirs(config: &LocalAgents) -> Vec<PathBuf> {
+    configured_agents(config)
+        .into_iter()
+        .filter_map(|(_, wd)| wd)
+        .filter(|wd| !wd.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
 pub struct WireInputs {
     pub config: LocalAgents,
     pub app_data: PathBuf,
