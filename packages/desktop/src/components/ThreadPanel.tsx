@@ -25,6 +25,7 @@ import { ThreadParticipants } from './ThreadParticipants';
 import { DelegationChips } from './DelegationChips';
 import { threadDelegations } from '../lib/delegationDisplay';
 import { ThreadModelCollapsed, ThreadModelRow } from './ThreadModelRow';
+import { useThreadCredentialRows } from './ThreadCredentialChips';
 import { Composer } from './Composer';
 import { PaneResizer } from './PaneResizer';
 import { paneStorage, paneMaxWidth, MIN_THREAD_WIDTH, MAX_THREAD_WIDTH, MIN_CHANNEL_WIDTH } from '../lib/prefs';
@@ -133,6 +134,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       .filter((m) => m.id === threadRootId || m.threadRootId === threadRootId)
       .sort((a, b) => a.seq - b.seq);
   }, [channelMessages, activeChannelId, threadRootId]);
+  // 자격 고정 줄 — 접힌 칩과 칩 줄이 같은 값을 본다(s213). 글이 늘면(시스템 줄 포함) 다시 읽는다.
+  const credentials = useThreadCredentialRows(activeChannelId ?? null, threadRootId, thread.length);
   const planProgress = thread.find((m) => m.id === threadRootId)?.planProgress;
   const planShown = planTone(planProgress) !== 'empty';
 
@@ -557,7 +560,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         {/* 참여자 줄과 터미널 선택자는 **헤더**다 — 세션이 (에이전트, 스레드)당 하나이므로
             문이 달릴 자리가 여기다(규칙 06). */}
         <div className="ml-auto flex items-center gap-2">
-          <ThreadModelCollapsed rootId={threadRootId} expanded={modelsOpen} onToggle={() => setModelsOpen((v) => !v)} />
+          <ThreadModelCollapsed rootId={threadRootId} expanded={modelsOpen} onToggle={() => setModelsOpen((v) => !v)}
+            credentialPinned={(credentials.rows ?? []).length > 0} />
           <ThreadParticipants messages={thread} live={live} />
         </div>
         {/* ⧉ 새 창으로 떼어 낸다(판 3 주 진입점, × 왼쪽). **옮긴다**(W1): 창이 열리면 이 패널은 닫는다 —
@@ -598,7 +602,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       {/* 사슬은 헤더 **바로 아래**다 — "무엇을 기다리는가"는 대화를 읽기 전에 알아야 한다. */}
       {/* 모델 줄은 사슬보다 **위**다 — 이 스레드가 어떤 비용으로 도는지가 기다림보다 먼저 정해진다. */}
       {activeChannelId && (
-        <ThreadModelRow channelId={activeChannelId} rootId={threadRootId} thread={thread} expanded={modelsOpen} />
+        <ThreadModelRow channelId={activeChannelId} rootId={threadRootId} thread={thread} expanded={modelsOpen}
+          credentials={credentials.rows} onCredentialChanged={credentials.reload} />
       )}
       {/* 띠가 서는 동안 「…의 답을 기다린다」 줄은 뺀다 — 같은 사실을 띠의 내 차례·기다림 칸이 말하고, 누구를 기다리는지는
           서랍의 줄이 말한다. 교착만은 남긴다: 사람만 풀 수 있고 띠에는 그 칸이 없다. */}

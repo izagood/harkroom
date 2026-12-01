@@ -2,7 +2,8 @@
  * 스레드 머리의 모델 줄(결정 1·A, 10). 이 스레드에 나온 에이전트마다 칩 하나다.
  *
  * **지정이 하나도 없으면 줄을 세우지 않는다**(결정 10) — 머리줄의 `모델 · 모두 기본` 칩 하나로
- * 접고, 누르면 이 줄이 열린다. 대부분의 스레드는 기본값으로 돌고, 그 스레드마다 칩 줄이 서면
+ * 접고, 누르면 이 줄이 열린다. 자격 고정(CR7)도 지정으로 센다 — 첫 턴 뒤 고정된 자격이 접힌 칩 뒤에
+ * 숨으면 「이 스레드 내용이 어느 연결로 가나」를 아무도 못 본다(s213). 대부분의 스레드는 기본값으로 돌고, 그 스레드마다 칩 줄이 서면
  * 사람은 그 줄을 읽지 않게 된다.
  *
  * 누가 나왔나: 스레드 글의 작성자 중 에이전트 + 본문이 부른 에이전트(`<@id>` 토큰) + 지정이
@@ -14,6 +15,7 @@ import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
 import { AgentModelChip } from './AgentModelChip';
 import { ThreadCredentialChips } from './ThreadCredentialChips';
+import type { ThreadAgentCredentialRow } from '../lib/api';
 import { setByAgentHandle, threadRowFor } from '../lib/threadModels';
 import { useT } from '../i18n/useT';
 
@@ -27,14 +29,14 @@ export function threadAgentIds(thread: readonly MessageRow[], isAgent: (id: stri
   return [...seen];
 }
 
-/** 머리줄에 접힌 칩. 지정이 있으면 그리지 않는다(그때는 줄이 늘 서 있다). */
-export function ThreadModelCollapsed({ rootId, expanded, onToggle }: {
-  rootId: string; expanded: boolean; onToggle: () => void;
+/** 머리줄에 접힌 칩. 지정(모델 또는 자격 고정)이 있으면 그리지 않는다(그때는 줄이 늘 서 있다). */
+export function ThreadModelCollapsed({ rootId, expanded, onToggle, credentialPinned = false }: {
+  rootId: string; expanded: boolean; onToggle: () => void; credentialPinned?: boolean;
 }) {
   const t = useT();
   const rows = useActiveStore((s) => s.threadAgentModels[rootId]);
   // 아직 못 받았거나 지정이 있으면 접힌 칩이 없다.
-  if (!rows || rows.length > 0) return null;
+  if (!rows || rows.length > 0 || credentialPinned) return null;
   return (
     <button
       type="button"
@@ -48,18 +50,20 @@ export function ThreadModelCollapsed({ rootId, expanded, onToggle }: {
   );
 }
 
-export function ThreadModelRow({ channelId, rootId, thread, expanded }: {
+export function ThreadModelRow({ channelId, rootId, thread, expanded, credentials = null, onCredentialChanged = () => {} }: {
   channelId: string; rootId: string; thread: readonly MessageRow[]; expanded: boolean;
+  credentials?: readonly ThreadAgentCredentialRow[] | null; onCredentialChanged?: () => void;
 }) {
   const t = useT();
   const rows = useActiveStore((s) => s.threadAgentModels[rootId]);
   const accounts = useActiveStore((s) => s.accounts);
   const agentIds = useMemo(
-    () => threadAgentIds(thread, (id) => accounts[id]?.kind === 'agent', (rows ?? []).map((r) => r.agentId)),
-    [thread, accounts, rows],
+    () => threadAgentIds(thread, (id) => accounts[id]?.kind === 'agent',
+      [...(rows ?? []).map((r) => r.agentId), ...(credentials ?? []).map((r) => r.agentId)]),
+    [thread, accounts, rows, credentials],
   );
   if (!rows) return null;
-  if (rows.length === 0 && !expanded) return null;
+  if (rows.length === 0 && (credentials ?? []).length === 0 && !expanded) return null;
   if (agentIds.length === 0) return null;
 
   return (
@@ -83,12 +87,13 @@ export function ThreadModelRow({ channelId, rootId, thread, expanded }: {
             />
           );
         })}
-        {/* 자격 칩은 모델 칩 옆에 따로 선다(CR7 결정 5). 글이 늘면(시스템 줄 포함) 다시 읽는다. */}
+        {/* 자격 칩은 모델 칩 옆에 따로 선다(CR7 결정 5). 값은 패널이 읽어 준다 — 글이 늘면(시스템 줄 포함) 다시 읽는다. */}
         <ThreadCredentialChips
           channelId={channelId}
           rootId={rootId}
           agents={agentIds.map((id) => ({ id, handle: accounts[id]?.handle ?? id.slice(0, 8) }))}
-          refreshKey={thread.length}
+          rows={credentials}
+          onChanged={onCredentialChanged}
         />
       </div>
       {/* 무효는 실패가 아니다 — 경고 색으로, 왜(하네스가 무엇으로 바뀌었나)와 할 일([다시 고르기])을

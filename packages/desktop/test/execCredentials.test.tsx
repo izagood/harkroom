@@ -5,7 +5,13 @@ import type { MessageRow } from '@harkroom/shared';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { Controller, setController } from '../src/state/controller';
 import { AgentExecCredentials } from '../src/components/settings/AgentExecCredentials';
-import { ThreadCredentialChips } from '../src/components/ThreadCredentialChips';
+import { ThreadCredentialChips, useThreadCredentialRows } from '../src/components/ThreadCredentialChips';
+
+/** 패널처럼 훅으로 한 번 읽어 칩 줄에 넘긴다. */
+function Chips({ agents }: { agents: { id: string; handle: string }[] }) {
+  const { rows, reload } = useThreadCredentialRows('c1', 'r1', 0);
+  return <ThreadCredentialChips channelId="c1" rootId="r1" agents={agents} rows={rows} onChanged={reload} />;
+}
 import type { ExecCredentialRow } from '../src/lib/api';
 import { systemText } from '../src/lib/systemText';
 import { systemLineShape } from '../src/lib/systemLine';
@@ -82,11 +88,13 @@ describe('ThreadCredentialChips', () => {
       threadAgentCredentialOptions: vi.fn(async () => [{ id: 'k1', name: 'team key', kind: 'key', isDefault: true }]),
     });
     setController(new Controller(api));
-    render(<ThreadCredentialChips channelId="c1" rootId="r1" agents={[{ id: 'a1', handle: 'helper' }]} refreshKey={0} />);
+    render(<Chips agents={[{ id: 'a1', handle: 'helper' }]} />);
     fireEvent.click(await screen.findByTestId('thread-credential-chip-a1'));
     fireEvent.click(await screen.findByRole('radio'));
     fireEvent.click(screen.getByText('적용'));
     await waitFor(() => expect(api.setThreadAgentCredential).toHaveBeenCalledWith('c1', 'r1', 'a1', 'k1'));
+    // 바꾼 뒤 다시 읽는다 — 고정 표지가 바로 선다.
+    await waitFor(() => expect(api.threadAgentCredentials).toHaveBeenCalledTimes(2));
   });
 
   it('고르개는 Esc 와 바깥 누르기로 닫히고, Esc 면 칩으로 초점이 돌아온다', async () => {
@@ -95,7 +103,7 @@ describe('ThreadCredentialChips', () => {
       threadAgentCredentialOptions: vi.fn(async () => [{ id: 'k1', name: 'team key', kind: 'key', isDefault: true }]),
     });
     setController(new Controller(api));
-    render(<ThreadCredentialChips channelId="c1" rootId="r1" agents={[{ id: 'a1', handle: 'helper' }]} refreshKey={0} />);
+    render(<Chips agents={[{ id: 'a1', handle: 'helper' }]} />);
     const chip = await screen.findByTestId('thread-credential-chip-a1');
     fireEvent.click(chip);
     fireEvent.keyDown(await screen.findByTestId('thread-credential-picker-a1'), { key: 'Escape' });
@@ -113,7 +121,7 @@ describe('ThreadCredentialChips', () => {
   it('읽지 못하면(옛 서버) 아무것도 그리지 않는다', async () => {
     const api = fakeApi();
     setController(new Controller(api));
-    const { container } = render(<ThreadCredentialChips channelId="c1" rootId="r1" agents={[{ id: 'a1', handle: 'helper' }]} refreshKey={0} />);
+    const { container } = render(<Chips agents={[{ id: 'a1', handle: 'helper' }]} />);
     await waitFor(() => expect(api.threadAgentCredentials).toHaveBeenCalled());
     expect(container.textContent).toBe('');
   });
