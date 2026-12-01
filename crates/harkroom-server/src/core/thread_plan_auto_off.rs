@@ -29,6 +29,8 @@ pub const THREAD_PLAN_AUTO_OFF_PRIVILEGES: &[(&str, &str)] = &[
     ("thread_plan.root_id", "SELECT"),
     ("thread_plan.channel_id", "SELECT"),
     ("thread_plan.doc", "SELECT"),
+    // 연결 자식의 진행률은 문서가 아니라 요약 칸에서 센다(마이그 211).
+    ("thread_plan.digest", "SELECT"),
     ("thread_plan.rev", "SELECT"),
     ("thread_plan.updated_at", "SELECT"),
     ("thread_plan.updated_by", "SELECT"),

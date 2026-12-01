@@ -556,3 +556,180 @@ async fn hold_is_stamped_kept_and_cleared_by_item_writes() {
     assert!(out.contains("field_not_for_type"), "{out}");
     println!("thread_plan: 보류 칸 — 적은 때 찍기·잇기·풀기");
 }
+
+/// 마이그레이션 211 — 요약 칸(`digest`)으로 센 진행률·파생 상태가 문서로 센 것과 같고, 요약에는 판정이 읽는 칸만 있다.
+/// 문서를 고치면 DB 가 요약을 다시 만든다(생성 칸). 꼴이 어긋난 문서(null·배열 아님)도 쓰기를 막지 않는다.
+#[tokio::test]
+async fn digest_column_counts_the_same_as_the_doc() {
+    use harkroom_server::core::msg_list::{
+        Linked, Progress, derive_plan, linked_roots, plan_progress,
+    };
+    use std::collections::HashMap;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let fx = fixture(&admin, "digest").await;
+    let root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'plan', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    let child = "11111111-1111-4111-8111-111111111111";
+    let doc = json!({
+        "goal": "목표", "managerId": fx.manager, "next": "다음",
+        "groups": [
+            { "id": "g1", "title": "묶음 하나", "dependsOn": [] },
+            { "id": "g2", "title": "연결", "linkedRootId": child, "dependsOn": ["g1"] },
+            { "id": "g3", "title": "뒤", "dependsOn": ["g2", "s1"] },
+        ],
+        "steps": [
+            { "id": "s1", "title": "가".repeat(120), "state": "done", "groupId": "g1", "dependsOn": [],
+              "links": [{ "kind": "pr", "repo": "example/repo", "number": 1 }] },
+            { "id": "s2", "title": "둘", "state": "active", "groupId": "g1", "dependsOn": ["s1"], "assigneeId": fx.manager },
+            { "id": "s3", "title": "셋", "state": "blocked", "groupId": "g3", "dependsOn": [], "blockedReason": "까닭" },
+            { "id": "s4", "title": "넷", "state": "pending", "groupId": "g3", "dependsOn": ["s3"], "hold": "보류" },
+            { "id": "s5", "title": "다섯", "state": "pending", "dependsOn": ["g2"] },
+            { "id": "s6", "title": "여섯", "state": "pending", "dependsOn": [] },
+        ],
+    });
+    sqlx::query("insert into thread_plan (root_id, channel_id, doc, updated_by) values ($1::uuid, $2::uuid, $3::jsonb, $4::uuid)")
+        .bind(&root)
+        .bind(&fx.ch)
+        .bind(doc.to_string())
+        .bind(&fx.manager)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let read = || async {
+        let (digest, bytes, real): (String, i32, i32) = sqlx::query_as(
+            "select digest::text, doc_bytes, octet_length(doc::text) from thread_plan where root_id = $1::uuid",
+        )
+        .bind(&root)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert_eq!(bytes, real, "doc_bytes 가 문서 크기와 다르다");
+        serde_json::from_str::<Value>(&digest).unwrap()
+    };
+    let digest = read().await;
+    // 요약에는 판정이 읽는 칸만 있다 — 글(제목·사유·링크·담당)은 없다.
+    let keys = |v: &Value| -> Vec<String> { v.as_object().unwrap().keys().cloned().collect() };
+    assert_eq!(keys(&digest), ["groups", "steps"]);
+    for g in digest["groups"].as_array().unwrap() {
+        assert_eq!(keys(g), ["dependsOn", "id", "linkedRootId"]);
+    }
+    for s in digest["steps"].as_array().unwrap() {
+        assert_eq!(keys(s), ["dependsOn", "groupId", "id", "state"]);
+    }
+    let ids = |v: &Value, k: &str| -> Vec<String> {
+        v[k].as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(
+        ids(&digest, "steps"),
+        ids(&doc, "steps"),
+        "단계 순서가 문서와 다르다"
+    );
+    assert_eq!(ids(&digest, "groups"), ids(&doc, "groups"));
+    assert_eq!(linked_roots(&digest), linked_roots(&doc));
+    assert_eq!(linked_roots(&digest), [child]);
+
+    let all_done = Progress {
+        done: 2,
+        total: 2,
+        ..Default::default()
+    };
+    let some = Progress {
+        done: 1,
+        total: 3,
+        active: 1,
+        blocked: 1,
+        ..Default::default()
+    };
+    let maps: Vec<HashMap<String, Linked>> = vec![
+        HashMap::new(),
+        HashMap::from([(child.to_string(), Linked::Hidden)]),
+        HashMap::from([(child.to_string(), Linked::Shown(all_done))]),
+        HashMap::from([(child.to_string(), Linked::Shown(some))]),
+    ];
+    let mut seen = std::collections::HashSet::new();
+    for m in &maps {
+        assert_eq!(derive_plan(&digest, m), derive_plan(&doc, m));
+        let p = plan_progress(&digest, m);
+        assert_eq!(p, plan_progress(&doc, m));
+        seen.insert((p.done, p.total, p.active, p.blocked, p.waiting));
+    }
+    assert!(
+        seen.len() > 1,
+        "연결 그룹 상태가 진행률을 바꾸지 않는 fixture 다"
+    );
+
+    // 목록이 쓰는 두 문장(계획들 · 연결 자식들)이 실제 표에서 돌고, 문서 자리에 요약을 낸다.
+    let (plans_sql, children_sql) = harkroom_server::core::msg_list::plan_progress_sqls();
+    let roots = vec![root.clone()];
+    let (_, _, listed, _, _): (String, String, String, i64, String) = sqlx::query_as(plans_sql)
+        .bind(&roots)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&listed).unwrap(), digest);
+    let (_, _, as_child, _): (String, String, Option<String>, bool) = sqlx::query_as(children_sql)
+        .bind(&roots)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&as_child.unwrap()).unwrap(),
+        digest
+    );
+
+    // 문서를 고치면(요약을 모르는 쓰기) DB 가 요약을 다시 만든다.
+    sqlx::query("update thread_plan set doc = jsonb_set(doc, '{steps,5,state}', '\"done\"') where root_id = $1::uuid")
+        .bind(&root)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let after = read().await;
+    assert_eq!(after["steps"][5]["state"], "done");
+    assert_ne!(
+        plan_progress(&after, &maps[0]),
+        plan_progress(&digest, &maps[0])
+    );
+
+    // 꼴이 어긋난 문서도 쓰기를 막지 않고 빈 요약이 된다.
+    for odd in [
+        "null",
+        "{}",
+        r#"{"groups":1,"steps":"x"}"#,
+        r#"{"groups":[1,null],"steps":[[],"s"]}"#,
+    ] {
+        sqlx::query("update thread_plan set doc = $2::jsonb where root_id = $1::uuid")
+            .bind(&root)
+            .bind(odd)
+            .execute(&admin)
+            .await
+            .unwrap();
+        let d = read().await;
+        let odd_doc: Value = serde_json::from_str(odd).unwrap();
+        assert_eq!(
+            plan_progress(&d, &maps[0]),
+            plan_progress(&odd_doc, &maps[0]),
+            "{odd}"
+        );
+    }
+
+    // 진행 루프의 계획 고르기 문장이 돈다 — 후보 수는 읽은 수보다 작지 않다.
+    let rows: Vec<(String, String, String, i64)> =
+        sqlx::query_as(harkroom_server::loops::plan_progress::PLANS_SQL)
+            .fetch_all(&admin)
+            .await
+            .unwrap();
+    assert!(!rows.is_empty() && rows.iter().all(|r| r.3 >= rows.len() as i64));
+    println!("thread_plan: 요약 칸으로 센 진행률이 문서와 같다");
+}
