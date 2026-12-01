@@ -50,6 +50,24 @@ class AgentUiView extends StatelessWidget {
   static bool _hasAction(List<Object?> ui) => _components(ui).any((c) => const ['Button', 'ChoicePicker'].contains(c['component']));
 }
 
+/// 내가 이 에이전트 그림을 누른 기록 — 같은 스레드의 누름 시스템 줄(`meta.uiAction.messageId` = 이 글, 일으킨 계정 = 나,
+/// `uiRev` = 지금 그림 판). 서버는 (글, 컴포넌트, 누른 사람, 판)마다 한 번만 받는다(`ui_action.rs` already_clicked).
+/// 남이 누른 기록은 보지 않는다 — 그 카드는 나에게 아직 열려 있다.
+({String label, DateTime at})? myPressOf(Iterable<MessageRow> thread, MessageRow card, String? meId) {
+  if (meId == null) return null;
+  final rev = card.editedAt?.millisecondsSinceEpoch ?? 0;
+  for (final m in thread) {
+    if (m.kind != MessageKind.system || m.authorId != meId) continue;
+    final a = m.meta['uiAction'];
+    if (a is! Map || a['messageId'] != card.id) continue;
+    final r = a['uiRev'];
+    if (r is num && r.toInt() != rev) continue;
+    final label = a['label'];
+    if (label is String) return (label: label, at: m.createdAt);
+  }
+  return null;
+}
+
 /// 그 카드 권한의 소유자 계정 id — 같은 글 meta 에서만 읽는다(C1 캡션).
 String? cardOwnerIdOf(Map<String, Object?> meta) {
   for (final k in const ['mergeDenial', 'permissionOnce', 'permissionRequest']) {
@@ -119,9 +137,15 @@ class _CardUiViewState extends State<CardUiView> {
   /// 이 글 meta 의 물음이 답해졌을 때 고른 선택지 id.
   String? _chose;
 
-  /// ① 그림 버튼 누름이 성공한 뒤의 로컬 「✓ 라벨 시각」(designer Q4 B4, 서버 값 없음).
+  /// ① 그림 버튼 누름이 성공한 뒤의 로컬 「✓ 라벨 시각」(designer Q4 B4). 누름 줄이 도착하면 그 기록이 대신한다.
   String? _doneLabel;
   DateTime? _doneAt;
+
+  /// 보내는 중인 선택지 줄(그 줄 원 자리에 회전 표시, 나머지는 흐림 — 선택지 A안 #3).
+  int? _pendingIndex;
+
+  /// ① 그림 누름이 실패했다 — 꼬리에 danger 한 줄(A안 #3). 다시 누르면 지운다.
+  bool _failed = false;
 
   CardPressRouter _router(BuildContext context) => CardPressRouter(
         api: widget.api ?? context.getInheritedWidgetOfExactType<AppScope>()?.notifier?.api,
@@ -134,9 +158,13 @@ class _CardUiViewState extends State<CardUiView> {
       );
 
   /// 누름 하나를 돌린다. 요청이 나갔으면 true — 실패·막힘·이미 도는 중이면 false.
-  Future<bool> _run(Future<bool> Function() f, {String? doneLabel}) async {
+  Future<bool> _run(Future<bool> Function() f, {String? doneLabel, int? index}) async {
     if (_busy) return false;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _pendingIndex = index;
+      _failed = false;
+    });
     try {
       final ok = await f();
       // ① 에이전트 그림만 — ②·③ 은 같은 글 meta 의 답으로 상태 줄이 선다.
@@ -149,11 +177,21 @@ class _CardUiViewState extends State<CardUiView> {
       return ok;
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(context.t.cardPressFailed)));
+        // ① 그림은 꼬리에 한 줄로 말한다(A안 #3). ②·③ 은 머리가 있는 카드라 전처럼 토스트.
+        if (widget.origin == 'agent') {
+          setState(() => _failed = true);
+        } else {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(context.t.cardPressFailed)));
+        }
       }
       return false;
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _pendingIndex = null;
+        });
+      }
     }
   }
 
@@ -184,7 +222,14 @@ class _CardUiViewState extends State<CardUiView> {
     // Q4 — 물음의 상태는 같은 글의 meta 에서만 읽는다(새 서버 요청 없음).
     final ask = AskMeta.read(widget.message.meta);
     final meId = app?.me?.id;
-    _closed = ask != null && !ask.isOpen;
+    final agent = widget.origin == 'agent';
+    // ① 그림 — 내가 누른 기록(같은 스레드의 누름 줄)이 있으면 접는다(선택지 A안 #5). 기록이 오기 전에는 방금 누른 로컬 값.
+    final press = agent && app != null
+        ? myPressOf(app.threads[widget.message.threadRootId ?? widget.message.id] ?? const [], widget.message, meId)
+        : null;
+    final pressLabel = press?.label ?? (agent ? _doneLabel : null);
+    final pressAt = press?.at ?? _doneAt;
+    _closed = (ask != null && !ask.isOpen) || pressLabel != null;
     _chose = ask?.answeredWith;
     // ② 선택 카드가 나를 기다리면 주황(accent) 「내 차례」 — 노랑(warning)은 ③ 봉인만 갖는다(designer Q4 B1).
     // 「사람 아무나」도 사람인 나에게는 내 차례다(옛 ask_card·데스크톱 askIsForMe 와 같다, designer Q4 B2).
@@ -205,12 +250,9 @@ class _CardUiViewState extends State<CardUiView> {
       final time = _hm(_answeredAt(widget.message));
       final by = ask.answeredBy;
       status = (by != null && by != meId ? t.cardAnsweredBy(label, time, nameOf(by)) : t.cardAnswered(label, time)).replaceAll('  ', ' ').trim();
-    } else if (_closed) {
+    } else if (_closed && pressLabel == null) {
       status = t.askClosed;
-    } else if (ask == null && _doneLabel != null) {
-      status = t.cardAnswered(_doneLabel!, _hm(_doneAt));
     }
-    final dimmed = ask == null && _doneLabel != null;
     final card = Container(
       key: Key('card-ui-${widget.message.id}'),
       decoration: BoxDecoration(
@@ -235,6 +277,7 @@ class _CardUiViewState extends State<CardUiView> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (!agent) ...[
                 Wrap(
                   spacing: 6,
                   runSpacing: 2,
@@ -255,7 +298,33 @@ class _CardUiViewState extends State<CardUiView> {
                   ],
                 ),
                 const SizedBox(height: 8),
+                ],
                 if (root != null) _safeNode(context, router, byId, root),
+                // ① 그림의 꼬리 한 줄 — 머리의 배지·캡션·힌트 세 줄을 대신한다(선택지 A안 #4, C1 고정 문구는 그대로 뜻을 지킨다).
+                if (agent && pressLabel == null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(caption, key: const Key('card-caption'), style: TextStyle(fontSize: 12, color: k.fgMuted)),
+                  ),
+                if (agent && _failed && pressLabel == null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(t.cardPressFailed, key: const Key('card-press-failed'), style: TextStyle(fontSize: 12, color: k.danger)),
+                  ),
+                // 접힌 ① 그림 — 「✓ 라벨 · 누른 사람 시각」(A안 #5).
+                if (pressLabel != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text.rich(
+                      key: const Key('card-status'),
+                      TextSpan(children: [
+                        TextSpan(text: '✓ ', style: TextStyle(color: k.success, fontWeight: FontWeight.w600)),
+                        TextSpan(text: pressLabel, style: TextStyle(color: k.fg, fontWeight: FontWeight.w500)),
+                        TextSpan(text: ' · ${meId == null ? '' : nameOf(meId)} ${_hm(pressAt)}'.trimRight()),
+                      ]),
+                      style: TextStyle(fontSize: 13, color: k.fgMuted),
+                    ),
+                  ),
                 if (status != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
@@ -267,7 +336,7 @@ class _CardUiViewState extends State<CardUiView> {
         ],
       ),
     );
-    return dimmed ? Opacity(key: const Key('card-dimmed'), opacity: 0.7, child: card) : card;
+    return card;
   }
 
   /// 트리를 그리다 예외가 나면 점선 상자 한 줄로 — **릴리스 빌드의 ErrorWidget 은 연회색 상자이고, 높이가 정해지지 않은
@@ -283,7 +352,12 @@ class _CardUiViewState extends State<CardUiView> {
 
   /// 답했거나 닫힌 물음에서 접는 컴포넌트 — 선택지와 Reply 칸. 답은 아래 「✓ 라벨 시각」 상태 줄이 말한다
   /// (옛 AskCard 의 `showOptions = ask.isOpen` 과 같다, 12-01 실기기: 끈 채 남아 있어 안 접힌 것으로 보였다).
-  bool _folded(Map c) => _closed && (c['component'] == 'ChoicePicker' || c['component'] == 'TextField');
+  bool _folded(Map c) =>
+      _closed &&
+      (c['component'] == 'ChoicePicker' ||
+          c['component'] == 'TextField' ||
+          // 접힌 ① 그림은 버튼도 거둔다 — 남은 것은 물음과 ✓ 줄뿐이다(선택지 A안 #5).
+          (widget.origin == 'agent' && c['component'] == 'Button'));
 
   Widget _node(BuildContext context, CardPressRouter router, Map<String, Map> byId, Map c, int depth) {
     if (_folded(c)) return const SizedBox.shrink();
@@ -346,24 +420,41 @@ class _CardUiViewState extends State<CardUiView> {
         return button(label, live ? () => _run(() => router.press(c), doneLabel: label) : null, key: Key('card-button-$id'));
       case 'ChoicePicker':
         final opts = (c['options'] as List).cast<Map>();
-        // ○/◉ 표시 + 「하나를 고르면 바로 보냅니다」(designer b). 고른 것은 같은 글 meta 의 답으로 안다.
+        // 선택지 A안(#1·#2·#3) — 테두리 하나로 묶은 목록, 줄 사이 1px 선, 왼쪽 정렬, 줄 높이 44, 그린 원 18.
+        // 고른 것은 같은 글 meta 의 답으로 안다. ② 선택 카드는 힌트 한 줄을 그대로 둔다(① 그림은 꼬리가 대신한다).
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (!_closed)
+            if (!_closed && widget.origin != 'agent')
               Padding(
                 padding: const EdgeInsets.only(bottom: 6),
                 child: Text(t.cardChoiceHint, key: Key('card-choice-hint-$id'), style: TextStyle(fontSize: 12, color: k.fgMuted)),
               ),
-            for (var i = 0; i < opts.length; i++)
-              Padding(
-                padding: EdgeInsets.only(bottom: i == opts.length - 1 ? 0 : 6),
-                child: button(
-                  '${_chose != null && router.askOptionIdAt(i) == _chose ? '◉' : '○'} ${opts[i]['label'] as String}',
-                  () => _run(() => router.press(c, index: i), doneLabel: opts[i]['label'] as String),
-                  key: Key('card-choice-$id-$i'),
-                ),
+            Container(
+              key: Key('card-choice-list-$id'),
+              decoration: BoxDecoration(
+                border: Border.all(color: k.border),
+                borderRadius: BorderRadius.circular(HarkroomRadius.row),
               ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var i = 0; i < opts.length; i++)
+                    _ChoiceRow(
+                      key: Key('card-choice-$id-$i'),
+                      label: opts[i]['label'] as String,
+                      first: i == 0,
+                      on: (_chose != null && router.askOptionIdAt(i) == _chose) || _pendingIndex == i,
+                      pending: _busy && _pendingIndex == i,
+                      muted: _busy && _pendingIndex != i,
+                      onTap: _busy || _closed
+                          ? null
+                          : () => _run(() => router.press(c, index: i), doneLabel: opts[i]['label'] as String, index: i),
+                    ),
+                ],
+              ),
+            ),
           ],
         );
       case 'TextField':
@@ -432,6 +523,80 @@ class _CardUiViewState extends State<CardUiView> {
         );
     }
     return const SizedBox.shrink();
+  }
+}
+
+/// 선택지 한 줄(A안). 누르면 바탕이 hover, 보내는 중이면 원 자리에 회전 표시.
+class _ChoiceRow extends StatelessWidget {
+  const _ChoiceRow({
+    super.key,
+    required this.label,
+    required this.first,
+    required this.on,
+    required this.pending,
+    required this.muted,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool first;
+  final bool on;
+  final bool pending;
+  final bool muted;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final k = context.tokens;
+    final mark = pending
+        ? SizedBox(
+            width: 18,
+            height: 18,
+            child: Padding(
+              padding: const EdgeInsets.all(1),
+              child: CircularProgressIndicator(strokeWidth: 2, color: k.accent, backgroundColor: k.border),
+            ),
+          )
+        : Container(
+            width: 18,
+            height: 18,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(color: on ? k.accent : k.fgSubtle.withValues(alpha: muted ? 0.5 : 1), width: 1.5),
+            ),
+            child: on ? Container(width: 8, height: 8, decoration: BoxDecoration(shape: BoxShape.circle, color: k.accent)) : null,
+          );
+    return Semantics(
+      button: true,
+      selected: on,
+      enabled: onTap != null,
+      child: Material(
+        color: pending ? k.surfaceHover : Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          highlightColor: k.surfaceHover,
+          splashColor: Colors.transparent,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: first ? null : BoxDecoration(border: Border(top: BorderSide(color: k.border))),
+            child: Row(
+              children: [
+                mark,
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: TextStyle(color: muted ? k.fgMuted : k.fg, fontWeight: on ? FontWeight.w500 : null),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 

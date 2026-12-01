@@ -1743,7 +1743,7 @@ class StringsKo implements Strings {
   String get cardSealHeader => '🔒 서버 승인 · 하크룸이 확인한 요청';
 
   @override
-  String cardCaptionAgent(String agent) => '누르면 $agent에게 알림 · 권한은 열리지 않음';
+  String cardCaptionAgent(String agent) => '고르면 바로 $agent에게 보냄 · 권한은 열리지 않음';
 
   @override
   String get cardCaptionChoice => '고르면 답이 간다 · 권한은 열리지 않음';

@@ -91,11 +91,15 @@ class MessageTile extends StatelessWidget {
     final shape = systemLineShape(message);
     // 기록 줄(시스템 줄 C안) — 이름줄·얼굴 없이 아이콘 + 작은 한 줄. 화면 읽기에는 「시스템 알림」 이 먼저 간다(c2).
     if (shape == SystemLineShape.record) {
+      // 에이전트 그림 누름 줄은 누른 사람을 앞에 — 「✓ 누른 사람 · 「라벨」 · 방금」(선택지 A안 #6). 일으킨 계정이 곧 누른 사람이다.
+      final recordBody = message.meta['uiAction'] is Map
+          ? '${app.accounts.containsKey(message.authorId) ? app.displayNameOf(message.authorId) : t.systemAccountUnknown} · $body'
+          : body;
       return Padding(
         key: Key('message-${message.id}'),
         padding: const EdgeInsets.fromLTRB(HarkroomSize.gutter, 6, HarkroomSize.gutter, 6),
         child: Semantics(
-          label: '${t.systemNotice}: $body',
+          label: '${t.systemNotice}: $recordBody',
           excludeSemantics: true,
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -110,8 +114,8 @@ class MessageTile extends StatelessWidget {
                 child: Text.rich(
                   key: Key('system-record-${message.id}'),
                   TextSpan(children: [
-                    TextSpan(text: body),
-                    TextSpan(text: '  ${agoLabel(message.createdAt, DateTime.now().toUtc(), t)}',
+                    TextSpan(text: recordBody),
+                    TextSpan(text: '${message.meta['uiAction'] is Map ? ' · ' : '  '}${agoLabel(message.createdAt, DateTime.now().toUtc(), t)}',
                         style: TextStyle(color: k.fgMuted.withValues(alpha: 0.8))),
                   ]),
                   style: TextStyle(fontSize: HarkroomType.meta, color: k.fgMuted),

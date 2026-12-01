@@ -178,7 +178,7 @@ void main() {
     expect(s.calls.single, contains('ask-answer'));
   });
 
-  testWidgets('Q4 B4: ① 그림 버튼을 누르고 성공하면 로컬 「✓ 라벨 시각」 한 줄 + 흐림', (tester) async {
+  testWidgets('Q4 B4·선택지 A안 #5: ① 그림 버튼을 누르고 성공하면 버튼을 거두고 「✓ 라벨 · 시각」 한 줄로 접는다', (tester) async {
     final ui = _tree([
       {'id': 'root', 'component': 'Column', 'children': ['b']},
       {'id': 'b', 'component': 'Button', 'label': 'Go', 'value': 'go'},
@@ -187,13 +187,86 @@ void main() {
     final s = _Server();
     await tester.pumpWidget(_host(CardUiView(message: m, origin: 'agent', tree: ui, api: s.api)));
     expect(find.byKey(const Key('card-status')), findsNothing);
-    expect(find.byKey(const Key('card-dimmed')), findsNothing);
     await tester.tap(find.byKey(const Key('card-button-b')));
     await tester.pumpAndSettle();
     expect(s.calls.single, contains('ui-action'));
     final st = tester.widget<Text>(find.byKey(const Key('card-status')));
-    expect(st.data, startsWith('✓ Go '));
-    expect(find.byKey(const Key('card-dimmed')), findsOneWidget);
+    expect(st.textSpan!.toPlainText(), startsWith('✓ Go'));
+    expect(find.byKey(const Key('card-button-b')), findsNothing);
+    expect(find.byKey(const Key('card-caption')), findsNothing);
+  });
+
+  testWidgets('선택지 A안 #1·#4: ① 그림 ChoicePicker 는 목록 한 덩이, 머리 없이 꼬리 한 줄', (tester) async {
+    final ui = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['q', 'p']},
+      {'id': 'q', 'component': 'Text', 'text': 'Which?'},
+      {'id': 'p', 'component': 'ChoicePicker', 'options': [
+        {'label': 'Red', 'value': 'r'},
+        {'label': 'Blue', 'value': 'b'},
+      ]},
+    ]);
+    final s = _Server();
+    await tester.pumpWidget(_host(CardUiView(message: _msg(ui: ui), origin: 'agent', tree: ui, api: s.api)));
+    expect(find.byKey(const Key('card-grade-badge')), findsNothing);
+    expect(find.byKey(const Key('card-choice-hint-p')), findsNothing);
+    expect(find.byKey(const Key('card-choice-list-p')), findsOneWidget);
+    // 글자 ○ 가 아니라 그린 원 — 라벨만 글자다.
+    expect(find.text('Red'), findsOneWidget);
+    expect(find.textContaining('○'), findsNothing);
+    final caption = tester.widget<Text>(find.byKey(const Key('card-caption'))).data!;
+    expect(caption, 'Sends to a1 right away · opens no permission');
+    // 꼬리는 선택지 아래다.
+    expect(tester.getTopLeft(find.byKey(const Key('card-caption'))).dy,
+        greaterThan(tester.getTopLeft(find.byKey(const Key('card-choice-p-1'))).dy));
+    // 줄 높이 44 이상(터치 영역).
+    expect(tester.getSize(find.byKey(const Key('card-choice-p-0'))).height, greaterThanOrEqualTo(44));
+
+    await tester.tap(find.byKey(const Key('card-choice-p-1')));
+    await tester.pumpAndSettle();
+    expect(s.bodies.single, {'componentId': 'p', 'value': 'b', 'uiRev': 0});
+    expect(find.byKey(const Key('card-choice-list-p')), findsNothing);
+    expect(tester.widget<Text>(find.byKey(const Key('card-status'))).textSpan!.toPlainText(), startsWith('✓ Blue'));
+  });
+
+  test('선택지 A안 #5: 접는 근거는 내가 누른 이 카드·이 판의 누름 줄뿐이다', () {
+    final card = _msg(ui: _tree([{'id': 'root', 'component': 'Button', 'label': 'Go', 'value': 'go'}]));
+    MessageRow line(String by, {String messageId = 'm1', int rev = 0}) => MessageRow.fromJson({
+          'id': 'l-$by-$messageId-$rev',
+          'seq': 2,
+          'channelId': 'c1',
+          'threadRootId': 'm1',
+          'authorId': by,
+          'body': '「Go」',
+          'kind': 'system',
+          'meta': {
+            'uiAction': {'messageId': messageId, 'componentId': 'root', 'label': 'Go', 'value': 'go', 'uiRev': rev},
+          },
+          'createdAt': '2026-11-01T00:05:00Z',
+        });
+    expect(myPressOf([line('me')], card, 'me')?.label, 'Go');
+    // 남이 누른 것은 나에게 열려 있다.
+    expect(myPressOf([line('other')], card, 'me'), isNull);
+    // 다른 카드·옛 판의 누름은 이 카드를 접지 않는다.
+    expect(myPressOf([line('me', messageId: 'm2')], card, 'me'), isNull);
+    expect(myPressOf([line('me', rev: 5)], card, 'me'), isNull);
+    expect(myPressOf([line('me')], card, null), isNull);
+  });
+
+  testWidgets('선택지 A안 #3: ① 그림 누름이 실패하면 선택지를 되살리고 꼬리에 한 줄', (tester) async {
+    final ui = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['p']},
+      {'id': 'p', 'component': 'ChoicePicker', 'options': [
+        {'label': 'Red', 'value': 'r'},
+        {'label': 'Blue', 'value': 'b'},
+      ]},
+    ]);
+    final api = ApiClient(baseUrl: 'http://h', token: 't', httpClient: MockClient((_) async => http.Response('{"error":"x"}', 500)));
+    await tester.pumpWidget(_host(CardUiView(message: _msg(ui: ui), origin: 'agent', tree: ui, api: api)));
+    await tester.tap(find.byKey(const Key('card-choice-p-0')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('card-choice-list-p')), findsOneWidget);
+    expect(find.byKey(const Key('card-status')), findsNothing);
+    expect(find.byKey(const Key('card-press-failed')), findsOneWidget);
   });
 
   test('tier-cases.json 과 같은 판정', () {
@@ -396,7 +469,7 @@ void main() {
     expect(ko.cardSealHeader, '🔒 서버 승인 · 하크룸이 확인한 요청');
     expect(ko.cardGradeGrant, '③ 서버 승인');
     expect(ko.cardPressFailed, '보내지 못했다. 다시 누른다.');
-    expect(ko.cardCaptionAgent('bot'), '누르면 bot에게 알림 · 권한은 열리지 않음');
+    expect(ko.cardCaptionAgent('bot'), '고르면 바로 bot에게 보냄 · 권한은 열리지 않음');
   });
 
   test('designer Q3-4: 묶음 줄은 원본 질문, 없을 때만 번호', () {

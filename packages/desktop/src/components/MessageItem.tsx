@@ -45,6 +45,7 @@ import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
 import { systemText, chainBackstopText, loopStallText, planStallText } from '../lib/systemText';
 import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon } from '../lib/systemLine';
+import { isPressLine } from '../lib/cardPressLine';
 
 /**
  * 얼굴 슬롯의 칸 수. **폭이 고정되는 것이 이 숫자의 일**이다 — 참여자가 늘어도 요약 줄이
@@ -869,8 +870,11 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                           <span key={id} data-testid="plan-ready-title">{i > 0 && ' · '}{label}</span>
                         ))}
                       </>
+                    : isPressLine(message)
+                    /* 에이전트 그림 누름 줄 — 누른 사람을 앞에 「누른 사람 · 「라벨」 · 시각」(선택지 A안 #6). 일으킨 계정이 곧 누른 사람이다. */
+                    ? <>{author?.displayName || author?.handle || t('message.system.srLabel')} · {systemLine ?? shownBody}</>
                     : systemLine ?? shownBody}
-                  <span className="ml-1.5 text-fg-subtle">{time}</span>
+                  <span className="ml-1.5 text-fg-subtle">{isPressLine(message) ? '· ' : ''}{time}</span>
                 </p>
               : systemLine !== null
               ? <p className="whitespace-pre-wrap break-words" data-testid="system-i18n-line">{systemLine}</p>

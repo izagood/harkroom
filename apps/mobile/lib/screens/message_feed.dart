@@ -96,6 +96,20 @@ WakeState? wakeStateOfRow(MessageRow m, DateTime now) =>
 bool ownerCheckedWake(MessageRow m) =>
     m.reactions.any((r) => r.emoji == '✅' && r.accountIds.contains(m.authorId));
 
+/// 에이전트 그림을 **내가** 누른 기록 줄(`meta.uiAction`) 중, 그 카드가 같은 목록([visibleIds])에 있는 것을 뺀다 —
+/// 카드 안의 「✓ 라벨 · 누른 사람 시각」 줄이 대신한다(선택지 A안 #6). 카드가 목록 밖이거나 남이 누른 줄은 남긴다:
+/// 남이 누른 카드는 나에게 열려 있어 카드 안에 ✓ 가 없다.
+List<MessageRow> hideMyPressLinesUnderCards(List<MessageRow> rows, {required Set<String> visibleIds, String? meId}) {
+  if (meId == null) return rows;
+  bool covered(MessageRow m) {
+    if (m.kind != MessageKind.system || m.authorId != meId) return false;
+    final a = m.meta['uiAction'];
+    return a is Map && visibleIds.contains(a['messageId']);
+  }
+
+  return rows.any(covered) ? rows.where((m) => !covered(m)).toList(growable: false) : rows;
+}
+
 /// 메시지들을 그릴 줄로 바꾼다.
 ///
 /// 규칙은 둘뿐이다:

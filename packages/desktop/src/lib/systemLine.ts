@@ -31,6 +31,9 @@ export function systemLineShape(message: Pick<MessageRow, 'kind' | 'meta'>): Sys
 
 /** 기록 줄의 아이콘(시안 C) — 들어옴 ＋ · 나감/내보냄 − · 모델 ⚙ · 대기(앞 턴·조종) ⏳ · 넘겨받음 ↪ · 그 밖(옛 줄) •. */
 export function systemRecordIcon(message: Pick<MessageRow, 'meta'>): string {
+  // 에이전트 그림 누름 기록 — 카드 안 접힌 줄과 같은 ✓(선택지 A안 #6).
+  const ui = (message.meta as Record<string, unknown> | null | undefined)?.uiAction;
+  if (ui && typeof ui === 'object') return '✓';
   const key = parseSystemI18n((message.meta as Record<string, unknown> | undefined)?.i18n)?.key ?? '';
   if (key.startsWith('system.member.added')) return '＋';
   if (key.startsWith('system.member.')) return '−';

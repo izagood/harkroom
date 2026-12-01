@@ -3692,7 +3692,7 @@ export const en = {
   'cardUi.badge.choice': 'Choice',
   'cardUi.badge.grant': 'Server approval',
   'cardUi.seal': '🔒 Server approval · a request Harkroom verified',
-  'cardUi.caption.agent': 'Pressing notifies {agent} · opens no permission',
+  'cardUi.caption.agent': 'Sends to {agent} right away · opens no permission',
   'cardUi.caption.choice': 'Choosing sends your answer · opens no permission',
   'cardUi.caption.grant': 'Opens a permission · owner {owner} only',
   'cardUi.pressRejected': 'The server didn’t accept this',
