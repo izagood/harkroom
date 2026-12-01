@@ -1,5 +1,7 @@
-//! 위임 = 하위 작업 행 + 턴 끝 판정(D1) — **그림자만**. 기존 동작은 바꾸지 않는다.
+//! 위임 = 하위 작업 행 + 턴 끝 판정(D1) — 위임 옆에 작업 행을 **따라 적는다**. 위임의 닫힘·알림은 바꾸지 않는다.
 //!
+//! - 이름은 그림자지만 **여기서 적은 작업 행은 읽힌다**: 턴 끝 판정([`super::turn_end_judge`], `on` 이면 뿌리를 닫는다)·목적 루프
+//!   ([`super::objective_loop`], 열린 하위 작업을 기다릴 근거로 본다)·작업 잡기([`super::work_claim`]). 따라 적기를 놓치면 그 길들이 어긋난다.
 //! - 위임의 정본은 여전히 `team_delegation`·`team_delegation_item` 이다. 여기서는 그 옆에 `work` 행을 따라 적는다:
 //!   위임 글이 커밋된 뒤 [`delegation_created`] 가 위임자의 부모 작업을 찾거나 만들고 담당마다 하위 작업(`running`)을 세운다.
 //!   의무가 닫히는 자리마다(`measure::delegation_outcomes` 옆) [`delegation_closed`] 가 그 하위 작업을 닫고
@@ -13,7 +15,8 @@
 //! - 턴 끝 판정 [`judge`] 는 순수 함수다(사실 → 판정). 턴 끝 자리에서 사실을 읽어 판정을 적는 일은
 //!   [`super::turn_end_judge`] 가 한다(기록만).
 //! - 스위치 `HARKROOM_TURN_END_JUDGE`(`off` | `shadow`(기본) | `on`) — [`switch_from_env`]. `off` 면 그림자 기록을 켜지 않는다.
-//!   **이 단계에서 `on` 은 `shadow` 와 똑같이 돈다** — 판정에 따라 담당을 다시 부르는 일은 다음 단계에서 붙는다.
+//!   이 모듈의 따라 적기는 `on` 과 `shadow` 에서 똑같이 돈다. `on` 의 뒷일(뿌리 닫기·다시 부름)은 [`super::turn_end_judge`] 와
+//!   [`super::objective_loop`] 가 한다.
 use super::work::{self, NewWork};
 use serde_json::json;
 use sqlx::PgPool;
