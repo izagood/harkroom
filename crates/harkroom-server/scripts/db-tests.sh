@@ -64,7 +64,8 @@ OUTBOX_PRUNE_GRANTS=('delete on event_outbox')
 MEMORY_EMBED_GRANTS=('select, insert, delete on agent_memory_chunk')
 MEASURE_GRANTS=('insert on measure_event')
 WAKE_MIRROR_GRANTS=('select, insert, update on wake')
-WAKE_WRITE_GRANTS=('select, insert, update on wake' 'select on work' 'update (read_at) on inbox')
+# 끝의 수열 권한은 단독 쓰기(`write_alone`, WAKE_ALONE_SEQUENCES)만 쓴다 — inbox PK 수열에서 `wire_id` 를 뽑는다.
+WAKE_WRITE_GRANTS=('select, insert, update on wake' 'select on work' 'update (read_at) on inbox' 'usage on sequence inbox_id_seq')
 DEVICE_ALLOW_GRANTS=('select, insert, delete on agent_operator_allow')
 CLAIM_SEED_GRANTS=('select (token_hash), insert (token_hash) on claim_token')
 PUSH_GRANTS=(

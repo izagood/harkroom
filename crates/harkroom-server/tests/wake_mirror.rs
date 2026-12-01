@@ -63,6 +63,19 @@ async fn wakes(admin: &PgPool, inbox_id: i64) -> Vec<Row> {
     .unwrap()
 }
 
+/// (wire_id, 수정으로 생김, stale 알림 시각이 inbox 줄과 같은가)
+async fn wire(admin: &PgPool, inbox_id: i64) -> (Option<i64>, bool, bool) {
+    sqlx::query_as(
+        "select w.wire_id, w.via_edit, \
+                w.stale_notified_at is not distinct from (select stale_notified_at from inbox where id = w.inbox_id) \
+           from wake w where w.inbox_id = $1",
+    )
+    .bind(inbox_id)
+    .fetch_one(admin)
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn mirrors_agent_inbox_rows_once_and_closes_read_ones() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
@@ -127,6 +140,28 @@ async fn mirrors_agent_inbox_rows_once_and_closes_read_ones() {
     assert_eq!(wakes(&admin, on_root).await.len(), 1);
     assert_eq!(wakes(&admin, on_reply).await.len(), 1);
     assert!(wakes(&admin, for_human).await.is_empty());
+
+    // 칸 넷도 베낀다 — `wire_id` 는 inbox 줄 id. 옛 판이 칸 없이 쓴 줄(`wire_id` 빔)과 뒤늦게 찍힌 stale 시각은 다음 sweep 이 맞춘다.
+    assert_eq!(wire(&admin, on_reply).await, (Some(on_reply), false, true));
+    sqlx::query("update wake set wire_id = null where inbox_id = $1")
+        .bind(on_reply)
+        .execute(&admin)
+        .await
+        .unwrap();
+    sqlx::query("update inbox set stale_notified_at = now(), via_edit = true where id = $1")
+        .bind(on_reply)
+        .execute(&admin)
+        .await
+        .unwrap();
+    sweep(&w).await.unwrap();
+    assert_eq!(wire(&admin, on_reply).await, (Some(on_reply), true, true));
+    let stamped: bool =
+        sqlx::query_scalar("select stale_notified_at is not null from wake where inbox_id = $1")
+            .bind(on_reply)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert!(stamped);
 
     // 읽힌 inbox 행 → done + closed_at(= read_at). 안 읽힌 행은 그대로.
     sqlx::query("update inbox set read_at = now() where id = $1")
