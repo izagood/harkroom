@@ -4,6 +4,7 @@ use harkroom_server::core::decide_approve::{ApproveArgs, ApproveOutcome};
 use harkroom_server::core::decide_core::{Decision, lock_request};
 use harkroom_server::core::decide_scope::write_with;
 use harkroom_server::core::mcp::permission_scope as ps;
+use harkroom_server::core::mcp::plan_auto::clear_with;
 use harkroom_server::core::merge_scope::{Mode, Owners, revoke_now};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -430,4 +431,59 @@ async fn auto_off_revokes_and_an_old_card_no_longer_writes() {
     );
     assert!(live_lines(&admin, &f).await.is_empty());
     assert_eq!(status(&admin, &req3).await, "pending");
+}
+
+/// 관리 에이전트가 `auto: null` 로 끄는 길 — 끄기와 같은 tx 에서 줄이 회수되고 감사가 한 줄 남는다.
+#[tokio::test]
+async fn manager_off_revokes_in_the_same_tx() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let f = fixture(&admin, "c").await;
+    let at = auto_on(&admin, &f).await;
+    let (req, _, _) = card(&admin, &f, at).await;
+    assert_eq!(
+        code(&press(&admin, &f, &req, owner_press(&f)).await),
+        "granted"
+    );
+    assert_eq!(live_lines(&admin, &f).await.len(), 1);
+
+    // 관리자가 아닌 계정은 끄지 못하고 줄도 그대로다.
+    assert_eq!(
+        clear_with(&admin, &f.root, &f.other, true).await.unwrap(),
+        Err("not_manager")
+    );
+    assert_eq!(live_lines(&admin, &f).await.len(), 1);
+
+    assert_eq!(
+        clear_with(&admin, &f.root, &f.agent, true).await.unwrap(),
+        Ok(true)
+    );
+    assert!(live_lines(&admin, &f).await.is_empty());
+    let on: bool = sqlx::query_scalar(
+        "select auto_until is not null from thread_plan where root_id = $1::uuid",
+    )
+    .bind(&f.root)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert!(!on);
+    let audits: i64 = sqlx::query_scalar(
+        "select count(*) from audit_log where action = 'mandate.line.revoked' \
+           and detail->>'reason' = 'manager_off' and detail->>'thread' = $1 and actor_id = $2::uuid",
+    )
+    .bind(&f.root)
+    .bind(&f.agent)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(audits, 1);
+
+    // 이미 꺼져 있으면 아무것도 바꾸지 않는다.
+    assert_eq!(
+        clear_with(&admin, &f.root, &f.agent, true).await.unwrap(),
+        Ok(false)
+    );
 }

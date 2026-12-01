@@ -156,10 +156,15 @@ pub async fn revoke_for_thread(
     actor: Option<&str>,
     reason: &str,
 ) -> sqlx::Result<usize> {
-    if mode() == Mode::Off || !revoke_core_on() {
+    if !revoke_armed() {
         return Ok(0);
     }
     revoke_now(conn, root, actor, reason).await
+}
+
+/// 회수가 도는가 — 스위치가 `off` 가 아니고 회수 칸이 있다.
+pub fn revoke_armed() -> bool {
+    mode() != Mode::Off && revoke_core_on()
 }
 
 /// [`revoke_for_thread`] 의 몸통 — 스위치를 보지 않는다(시험이 직접 부른다).

@@ -231,7 +231,10 @@ GitHub 의 `mergeStateStatus: UNSTABLE` 은 「초록이 아닌 체크가 있지
 - 무엇이 서나: 자동 진행을 켠 글의 위임장에 줄 하나(cap `merge`, 그 에이전트 하나, 위 값 고정). 7일 grant 는 쓰지 않는다.
   같은 스레드·같은 저장소의 살아 있는 옛 범위 줄은 새 줄이 설 때 회수된다. 위임장 없이 켠 자동 진행에는 줄이 서지 않는다.
 - 언제 회수되나: 자동 진행이 꺼지는 모든 길(사람이 끔 · 관리자가 끔 · 범위 안 계획이 바뀜 · 끝점에 닿음 · 관리자를 부를 수
-  없음)에서 끄기와 같은 트랜잭션으로. 감사 `mandate.line.revoked` 에 까닭이 남는다.
+  없음)에서 끄기와 같은 트랜잭션으로. 관리자가 자동 진행을 다시 켜면(새 회차) 앞 회차의 줄도 회수된다. 감사
+  `mandate.line.revoked` 에 까닭이 남는다.
+- 스위치는 기동 때 한 번 읽는다 — 값을 바꾸면 서버를 재시작해야 반영된다. `off` 인 동안에는 회수가 돌지 않으므로, 줄이 서 있는
+  채로 `off` 로 내렸다 다시 올리면 그 사이 꺼진 자동 진행의 줄이 회수되지 않고 남을 수 있다(기한까지). 내리기 전에 자동 진행을 끈다.
 - 켤 때 필요한 권한(스위치가 `off` 가 아닐 때만 기동에서 대조한다. 없으면 승인은 `scope_unavailable` 로 거절되고 회수도 돌지 않는다):
   읽기 역할에 `thread_plan`(`root_id`·`doc`·`auto_until`·`auto_at`·`auto_range`) SELECT, 쓰기 역할에 그 다섯 칸과
   `thread_plan.auto_mandate` SELECT · `mandate_line`(`id`·`via`·`scope`·`limits`·`revoked_at`) SELECT ·
