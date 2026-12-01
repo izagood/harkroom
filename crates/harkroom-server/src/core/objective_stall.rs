@@ -32,8 +32,14 @@ pub const EVENT_RESUMED: &str = "loop.resumed";
 /// 위임받은 작업이 멈춰 위임자에게 알렸을 때 남기는 작업 사건(FX1b) — 작업 하나에 한 줄뿐이다.
 pub const EVENT_LEAD_NOTIFIED: &str = "loop.lead_notified";
 
-/// 위임자 알림(FX1b)에 더 드는 권한 — 멈춤 권한 위에. 없으면 알림만 빠지고 멈춤은 그대로다(위임 기한이 받친다).
+/// 위임자 알림(FX1b)이 쓰는 권한 — [`notify_lead`] 의 문장이 닿는 것 전부다(멈춤 권한에 기대지 않는다). 작업 행 잠금
+/// (`for update of w`)은 `work` 의 UPDATE 를 한 칸 이상 요구하고, 알린 사건은 `work_event` 에 넣는다.
+/// 없으면 `main.rs` 가 알림을 켜지 않는다 — 알림만 빠지고 멈춤은 그대로다.
 pub const LEAD_NOTICE_PRIVILEGES: &[(&str, &str)] = &[
+    ("work", "SELECT"),
+    ("work.state", "UPDATE"),
+    ("work_event", "SELECT"),
+    ("work_event", "INSERT"),
     ("team_delegation", "SELECT"),
     ("team_delegation_item", "SELECT"),
     ("inbox", "SELECT"),
@@ -247,6 +253,31 @@ mod tests {
         assert!(!body.contains('@') && !body.contains('\n'));
     }
 
+    /// 기동 때 대조하는 목록이 알림 문장이 닿는 것을 다 담는다 — 행 잠금(`work` UPDATE 한 칸)과 알린 사건 넣기까지.
+    /// 빠져 있으면 권한 없는 역할에서 켜진 채 알림마다 실패한다.
+    #[test]
+    fn lead_notice_privileges_cover_the_row_lock_and_the_event() {
+        let has = |t: &str, p: &str| LEAD_NOTICE_PRIVILEGES.contains(&(t, p));
+        assert!(LEAD_SQL.ends_with("for update of w"));
+        assert!(
+            LEAD_NOTICE_PRIVILEGES
+                .iter()
+                .any(|(t, p)| *p == "UPDATE" && (*t == "work" || t.starts_with("work."))),
+            "row lock needs UPDATE on work"
+        );
+        assert!(has("work_event", "INSERT"));
+        for t in [
+            "work",
+            "work_event",
+            "team_delegation",
+            "team_delegation_item",
+            "inbox",
+        ] {
+            assert!(has(t, "SELECT"), "{t}");
+        }
+        assert!(has("inbox", "INSERT") && has("event_outbox", "INSERT"));
+    }
+
     #[test]
     fn cap_card_is_the_same_ask_with_a_cap_mark() {
         let plain = card_meta("w1", 20, 1);
@@ -284,10 +315,12 @@ mod tests {
         for w in ["update ", "insert ", "delete ", " body", "token"] {
             assert!(!read.contains(w), "{w}");
         }
-        // 위임 표는 읽기만 — 의무 칸을 고치지 않는다(새 UPDATE 권한이 들지 않는다).
+        // 위임 표는 읽기만 — 의무 칸을 고치지 않는다. 고치는 권한은 작업 행 잠금에 드는 한 칸뿐이다.
         for (t, p) in LEAD_NOTICE_PRIVILEGES {
             assert!(
-                *p == "SELECT" || matches!(*t, "inbox" | "event_outbox") && *p == "INSERT",
+                *p == "SELECT"
+                    || matches!(*t, "inbox" | "event_outbox" | "work_event") && *p == "INSERT"
+                    || (*t, *p) == ("work.state", "UPDATE"),
                 "{t} {p}"
             );
         }
