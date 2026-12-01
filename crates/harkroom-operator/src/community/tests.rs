@@ -412,3 +412,62 @@ fn assign_synced_keeps_list_plus_link_assigns_and_resets() {
         assert_eq!(frames.synced_keep(), None);
     }
 }
+
+/// 끊긴 사이 서버에서 풀린 배정은 `Unassign` 을 못 받는다 — 다시 붙어 받은 묶음에 없으면 배정 집합에서 빠진다.
+#[test]
+fn assign_synced_drops_assignments_missing_after_reconnect() {
+    let (f, frames, sent) = setup();
+    let some = |_: &str| Some(LocalAgent::default());
+    frames.on_frame(
+        &assign(def("kept", CredentialScope::Community, None)),
+        &some,
+    );
+    frames.on_frame(
+        &assign(def("gone", CredentialScope::Community, Some("me"))),
+        &some,
+    );
+    // 같은 연결의 묶음 — 이 연결에서 받은 배정은 목록에 없어도 남는다.
+    frames.on_frame(
+        &ServerToOperatorFrame::AssignSynced { agent_ids: vec![] },
+        &some,
+    );
+    assert!(frames.is_assigned("kept") && frames.is_assigned("gone"));
+    assert!(frames.own_agent_attached(Some("me")));
+
+    // 끊겼다 다시 붙었다. 모양이 틀린 묶음으로는 빼지 않는다.
+    frames.reset_synced();
+    frames.on_frame(
+        &ServerToOperatorFrame::AssignSynced {
+            agent_ids: vec![String::new()],
+        },
+        &some,
+    );
+    assert!(frames.is_assigned("gone"), "못 받은 묶음으로는 빼지 않는다");
+
+    frames.on_frame(
+        &assign(def("kept", CredentialScope::Community, None)),
+        &some,
+    );
+    frames.on_frame(
+        &ServerToOperatorFrame::AssignSynced {
+            agent_ids: vec!["kept".into()],
+        },
+        &some,
+    );
+    assert!(frames.is_assigned("kept"));
+    assert!(!frames.is_assigned("gone"), "묶음에 없으면 배정에서 빠진다");
+    assert!(
+        !frames.own_agent_attached(Some("me")),
+        "빠진 배정의 주인도 같이 지운다"
+    );
+    assert!(frames.flush(WAIT));
+    assert_eq!(*lock(&f.restarts_seen), 0, "러너에는 신호를 보내지 않는다");
+    assert!(lock(&sent).is_empty());
+
+    // 서버가 다시 배정하면 다시 든다.
+    frames.on_frame(
+        &assign(def("gone", CredentialScope::Community, Some("me"))),
+        &some,
+    );
+    assert!(frames.is_assigned("gone"));
+}

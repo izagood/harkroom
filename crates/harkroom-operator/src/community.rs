@@ -595,9 +595,27 @@ impl AssignmentFrames {
                     eprintln!("assign.synced 를 버린다 — agentIds 모양이 틀렸다");
                     return true;
                 };
-                let mut st = lock(&self.synced);
-                keep.extend(st.this_link.iter().cloned());
-                st.keep = Some(keep);
+                {
+                    let mut st = lock(&self.synced);
+                    keep.extend(st.this_link.iter().cloned());
+                    st.keep = Some(keep.clone());
+                }
+                // 끊긴 사이 서버에서 풀린 배정(지운 에이전트 등)은 `Unassign` 을 못 받았다 — 묶음에 없으면 배정 집합에서 뺀다.
+                // 러너는 여기서 건드리지 않는다(회수는 채택 러너 길의 몫). 서버가 다시 `Assign` 을 보내면 그때 다시 든다.
+                let gone: Vec<String> = {
+                    let mut set = lock(&self.assigned);
+                    let gone: Vec<String> =
+                        set.iter().filter(|a| !keep.contains(*a)).cloned().collect();
+                    set.retain(|a| keep.contains(a));
+                    gone
+                };
+                if !gone.is_empty() {
+                    lock(&self.owners).retain(|a, _| keep.contains(a));
+                    eprintln!(
+                        "배정 묶음에 없는 에이전트 {}개를 배정 집합에서 뺀다",
+                        gone.len()
+                    );
+                }
                 true
             }
             _ => false,
