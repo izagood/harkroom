@@ -151,6 +151,10 @@ const CHILDREN_MAX: usize = 50;
 const TEXT_MAX: usize = 2000;
 const SHORT_TEXT_MAX: usize = 200;
 const CELL_MAX: usize = 500;
+/// v4 링크(shared `$defs.href`·`span`).
+const HREF_MIN: usize = 12;
+const HREF_MAX: usize = 2000;
+const SPANS_MAX: usize = 50;
 const COLUMNS_MAX: usize = 12;
 const ROWS_MAX: usize = 200;
 const STAT_VALUE_MAX: usize = 40;
@@ -452,15 +456,44 @@ fn column_ok(v: &Value) -> bool {
         .is_some_and(|c| (1..=CHILDREN_MAX).contains(&c.len()) && c.iter().all(id_ok))
 }
 
+/// `$defs.href` — 스킴(`https://`·`harkroom://`)과 출력 가능한 ASCII 만. 모양은 [`parse_href`](구조 단계, `bad_link`).
+fn href_schema_ok(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| {
+        (HREF_MIN..=HREF_MAX).contains(&s.chars().count())
+            && (s.starts_with("https://") || s.starts_with("harkroom://"))
+            && s.bytes().all(|b| (b'!'..=b'~').contains(&b))
+    })
+}
+
+/// `$defs.link` — 표 칸 `{text, href}`.
+fn link_cell_ok(v: &Value) -> bool {
+    closed(v, &["text", "href"], &["text", "href"])
+        .is_some_and(|o| str_len_ok(&o["text"], 1, CELL_MAX) && href_schema_ok(&o["href"]))
+}
+
+/// `$defs.span` — Text 의 `spans` 한 조각.
+fn span_ok(v: &Value) -> bool {
+    closed(v, &["text", "href"], &["text"])
+        .is_some_and(|o| str_len_ok(&o["text"], 1, TEXT_MAX) && opt_ok(o, "href", href_schema_ok))
+}
+
 fn text_ok(v: &Value) -> bool {
     let Some(o) = closed(
         v,
-        &["id", "component", "text", "variant"],
-        &["id", "component", "text"],
+        &["id", "component", "text", "spans", "variant"],
+        &["id", "component"],
     ) else {
         return false;
     };
-    str_len_ok(&o["text"], 1, TEXT_MAX)
+    // oneOf: text 또는 spans 중 하나만.
+    let body_ok = match (o.get("text"), o.get("spans")) {
+        (Some(t), None) => str_len_ok(t, 1, TEXT_MAX),
+        (None, Some(sp)) => sp
+            .as_array()
+            .is_some_and(|a| (1..=SPANS_MAX).contains(&a.len()) && a.iter().all(span_ok)),
+        _ => false,
+    };
+    body_ok
         && opt_ok(o, "variant", |x| {
             enum_ok(x, &["heading", "body", "caption"])
         })
@@ -475,7 +508,7 @@ fn table_ok(v: &Value) -> bool {
         return false;
     };
     let short = |x: &Value| str_len_ok(x, 0, SHORT_TEXT_MAX);
-    let cell = |x: &Value| x.is_number() || str_len_ok(x, 0, CELL_MAX);
+    let cell = |x: &Value| x.is_number() || str_len_ok(x, 0, CELL_MAX) || link_cell_ok(x);
     let columns_ok = o["columns"]
         .as_array()
         .is_some_and(|c| (1..=COLUMNS_MAX).contains(&c.len()) && c.iter().all(short));
@@ -624,6 +657,84 @@ fn grant_button_ok(v: &Value) -> bool {
 // ---- 구조(shared `checkUiStructure` 와 같은 순서) ----
 
 /// 스키마를 통과한 값에만 부른다.
+/// 링크 목적지(v4, shared `parseA2uiHref` 와 같은 규칙). 허용: `https://<host>[:port][/?#…]`(userinfo 없음),
+/// `harkroom://message/<uuid>`, `harkroom://plan/<uuid>[/s<n>]`. 그 밖은 `None` → `bad_link`.
+pub fn href_ok(href: &str) -> bool {
+    if href.chars().count() > HREF_MAX || href.is_empty() || !href.bytes().all(|b| (b'!'..=b'~').contains(&b)) {
+        return false;
+    }
+    if let Some(id) = href.strip_prefix("harkroom://message/") {
+        return is_lower_uuid(id);
+    }
+    if let Some(rest) = href.strip_prefix("harkroom://plan/") {
+        let (thread, step) = match rest.split_once('/') {
+            Some((t, s)) => (t, Some(s)),
+            None => (rest, None),
+        };
+        return is_lower_uuid(thread) && step.is_none_or(step_ok);
+    }
+    let Some(rest) = href.strip_prefix("https://") else {
+        return false;
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    let port_ok = port.is_none_or(|p| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()));
+    let label_ok = |l: &str| {
+        (1..=63).contains(&l.len())
+            && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+    };
+    !host.is_empty() && host.split('.').all(label_ok) && port_ok
+}
+
+fn is_lower_uuid(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => *c == b'-',
+            _ => c.is_ascii_digit() || (b'a'..=b'f').contains(c),
+        })
+}
+
+/// `s[1-9][0-9]{0,3}`
+fn step_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    (2..=5).contains(&b.len())
+        && b[0] == b's'
+        && (b'1'..=b'9').contains(&b[1])
+        && b[2..].iter().all(u8::is_ascii_digit)
+}
+
+/// 컴포넌트 하나에 든 링크 `(글자, 목적지)` — Text 의 spans·Table 칸(shared `a2uiLinksOf`).
+fn links_of(c: &Map<String, Value>) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    match c.get("component").and_then(Value::as_str) {
+        Some("Text") => {
+            for sp in c.get("spans").and_then(Value::as_array).into_iter().flatten() {
+                if let (Some(t), Some(h)) = (sp["text"].as_str(), sp["href"].as_str()) {
+                    out.push((t.to_string(), h.to_string()));
+                }
+            }
+        }
+        Some("Table") => {
+            for row in c.get("rows").and_then(Value::as_array).into_iter().flatten() {
+                for cell in row.as_array().into_iter().flatten() {
+                    if let (Some(t), Some(h)) = (cell["text"].as_str(), cell["href"].as_str()) {
+                        out.push((t.to_string(), h.to_string()));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 fn check_structure(ui: &Value) -> Result<(), UiReject> {
     use std::collections::{HashMap, VecDeque};
 
@@ -764,6 +875,17 @@ fn check_structure(ui: &Value) -> Result<(), UiReject> {
         let distinct: std::collections::HashSet<&String> = values.iter().collect();
         if distinct.len() != values.len() {
             return Err(reject_at("duplicate_option", &id_of(c)));
+        }
+    }
+    // v4 링크: 목적지 모양 → 보이는 글자(라벨 금지 글자) 순서.
+    for c in &comps {
+        for (text, href) in links_of(c) {
+            if !href_ok(&href) {
+                return Err(reject_at("bad_link", &id_of(c)));
+            }
+            if has_forbidden_label_char(&text) {
+                return Err(reject_at("label_chars", &id_of(c)));
+            }
         }
     }
     Ok(())
@@ -1026,7 +1148,7 @@ mod tests {
             k
         };
         assert_eq!(keys("Column"), ["children", "component", "id"]);
-        assert_eq!(keys("Text"), ["component", "id", "text", "variant"]);
+        assert_eq!(keys("Text"), ["component", "id", "spans", "text", "variant"]);
         assert_eq!(
             keys("Table"),
             ["caption", "columns", "component", "id", "rows"]
