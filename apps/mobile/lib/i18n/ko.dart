@@ -1043,6 +1043,14 @@ class StringsKo implements Strings {
   @override
   String get a2uiNoRows => '행 없음';
   @override
+  String get a2uiTodoHeading => '할 일';
+  @override
+  String get a2uiResultOk => '완료';
+  @override
+  String get a2uiResultFail => '실패';
+  @override
+  String get a2uiResultWarn => '주의';
+  @override
   String get a2uiTrendUp => '증가';
   @override
   String get a2uiTrendDown => '감소';

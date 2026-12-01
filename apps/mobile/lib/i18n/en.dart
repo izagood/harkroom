@@ -1041,6 +1041,14 @@ class StringsEn implements Strings {
   @override
   String get a2uiNoRows => 'No rows';
   @override
+  String get a2uiTodoHeading => 'To do';
+  @override
+  String get a2uiResultOk => 'Done';
+  @override
+  String get a2uiResultFail => 'Failed';
+  @override
+  String get a2uiResultWarn => 'Heads-up';
+  @override
   String get a2uiTrendUp => 'up';
   @override
   String get a2uiTrendDown => 'down';

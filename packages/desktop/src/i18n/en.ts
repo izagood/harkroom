@@ -3728,6 +3728,10 @@ export const en = {
   'message.a2ui.trend.down': 'down',
   'message.a2ui.trend.flat': 'no change',
   'message.a2ui.noRows': 'No rows',
+  'message.a2ui.todo': 'To do',
+  'message.a2ui.result.ok': 'Done',
+  'message.a2ui.result.fail': 'Failed',
+  'message.a2ui.result.warn': 'Heads-up',
   'message.a2ui.moreRows': 'Show the remaining {n} rows',
 
   /**

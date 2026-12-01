@@ -40,6 +40,10 @@ import { openPlanStep } from './PlanRefChip';
  * 서버와 같은 cases.json 계약)이 먼저, 그다음 라이브러리 처리기의 오류·throw. 어느 쪽이 거절해도 같은 거절 상자다.
  * 이어진 Stat 묶기(시안 5)는 스키마 밖 렌더러 규칙이라 Column 이 surface 에서 자식 id 의 종류를 찾아 묶는다
  * (모바일 `a2ui_flutter` 렌더러도 같은 규칙).
+ *
+ * 보고 성격(P4, designer 성격별 시안 A안): 스키마는 그대로 두고 **값·앞글자로** 가른다(`shapeOf`). 숫자 지표 Stat 은
+ * 타일, 글 값 Stat 은 목록 줄+배지, `☐ ` Text 는 「할 일」 상자, ✅/❌/⚠️ Text 는 결과 한 줄, 나머지는 글 그대로.
+ * 이어진 같은 성격은 한 덩이, 덩이 사이 12px. 판정 표는 `cases.json` 의 `shapes`(모바일과 같은 표).
  */
 
 const ajv = new Ajv2020({ strict: true, allErrors: false });
@@ -186,21 +190,92 @@ function asNode(type: string, props: unknown): A2uiComponent {
   return { id: '', component: type, ...(props as object) } as A2uiComponent;
 }
 
-/** 이어진 Stat 형제는 한 줄의 타일로 묶는다(설계 5). 종류는 surface 에서 id 로 찾는다. */
-export function groupChildren(ids: string[], typeOf: (id: string) => string | undefined): (string | string[])[] {
-  const out: (string | string[])[] = [];
-  for (const id of ids) {
-    const isStat = typeOf(id) === 'Stat';
-    const last = out[out.length - 1];
-    if (isStat && Array.isArray(last)) last.push(id);
-    else out.push(isStat ? [id] : id);
+/** 보고 그림의 성격(P4). 이름은 `cases.json` `shapes` 표의 shape 값과 같다. */
+export type A2uiShape = 'metric' | 'status' | 'todo' | 'result' | 'text';
+
+const METRIC_LEAD = new Set(['+', '-', '\u2212', '\u00b1', '~', '\u2248']);
+
+/**
+ * 컴포넌트 하나의 성격. 스키마는 그대로이고 렌더러가 값·앞글자로 가른다(모바일 `a2uiShapeOf` 와 같은 규칙).
+ * metric: Stat 값(앞뒤 공백 뺌)이 12자 이하이고 앞의 +·-·−·±·~·≈ 를 지난 첫 글자가 ASCII 숫자 · status: 그 밖의 Stat ·
+ * todo: `text`(spans 아님)가 앞 공백 뒤 `☐ ` 로 시작 · result: `text` 가 ✅·❌·⚠ 로 시작(U+FE0F 허용) · text: 그 밖.
+ */
+export function shapeOf(c: { component?: unknown; value?: unknown; text?: unknown; spans?: unknown }): A2uiShape {
+  if (c.component === 'Stat') {
+    if (typeof c.value !== 'string') return 'status';
+    const chars = Array.from(c.value.trim());
+    if (chars.length === 0 || chars.length > 12) return 'status';
+    let i = 0;
+    while (i < chars.length && METRIC_LEAD.has(chars[i]!)) i++;
+    const ch = chars[i];
+    return ch !== undefined && ch >= '0' && ch <= '9' && ch.length === 1 ? 'metric' : 'status';
   }
+  if (c.component === 'Text') {
+    if (typeof c.text !== 'string' || c.spans !== undefined) return 'text';
+    const s = c.text.trimStart();
+    if (s.startsWith('\u2610 ')) return 'todo';
+    if (resultKind(s) !== null) return 'result';
+  }
+  return 'text';
+}
+
+type ResultKind = 'ok' | 'fail' | 'warn';
+function resultKind(s: string): ResultKind | null {
+  if (s.startsWith('\u2705')) return 'ok';
+  if (s.startsWith('\u274c')) return 'fail';
+  if (s.startsWith('\u26a0')) return 'warn';
+  return null;
+}
+
+/** 이어진 같은 성격을 한 덩이로 묶는다(쓴 순서 유지). text 는 묶지 않는다(늘 하나). 결과는 자식 자리 묶음. */
+export function groupShapes(shapes: A2uiShape[]): { shape: A2uiShape; indexes: number[] }[] {
+  const out: { shape: A2uiShape; indexes: number[] }[] = [];
+  shapes.forEach((s, i) => {
+    const last = out[out.length - 1];
+    if (s !== 'text' && last !== undefined && last.shape === s) last.indexes.push(i);
+    else out.push({ shape: s, indexes: [i] });
+  });
   return out;
 }
 
 function StatRow({ children }: { children: ReactNode }) {
   return (
     <div data-testid="a2ui-stat-row" className="flex flex-wrap gap-2">
+      {children}
+    </div>
+  );
+}
+
+/** 상태 목록(P4 ②): 이어진 글 값 Stat 을 테두리 하나로, 줄 사이 1px. */
+function StatusList({ children }: { children: ReactNode }) {
+  return (
+    <div
+      data-testid="a2ui-status-list"
+      className="max-w-[560px] divide-y divide-border overflow-hidden rounded-[6px] border border-border bg-surface"
+    >
+      {children}
+    </div>
+  );
+}
+
+/** 「할 일」 상자(P4 ③): state-turn 왼선, accent-surface 면, 고정 머리, 줄마다 번호. */
+function TodoBox({ children }: { children: ReactNode }) {
+  const t = useT();
+  return (
+    <div
+      data-testid="a2ui-todo"
+      className="flex max-w-[560px] flex-col gap-1.5 rounded-[6px] border-l-[3px] border-state-turn bg-accent-surface px-3 pb-2 pt-1.5"
+    >
+      <div className="text-[0.8em] font-semibold text-state-turn">{t('message.a2ui.todo')}</div>
+      {children}
+    </div>
+  );
+}
+
+/** 결과 줄 묶음(P4 ④): 이어진 결과 줄은 4px 간격. */
+function ResultStack({ children }: { children: ReactNode }) {
+  return (
+    <div data-testid="a2ui-results" className="flex max-w-[560px] flex-col gap-1">
       {children}
     </div>
   );
@@ -213,22 +288,62 @@ const ColumnImpl = createComponentImplementation(ColumnApi, ({ props, buildChild
   const keys = props.children ?? [];
   const original = Array.isArray(rawIds) && rawIds.length === keys.length ? (rawIds as string[]) : keys;
   const keyOf = new Map(original.map((id, i) => [id, keys[i]!]));
-  const groups = groupChildren(original, (id) => context.surfaceComponents.get(id)?.type);
+  const propsOf = (id: string) => {
+    const m = context.surfaceComponents.get(id);
+    return m === undefined ? undefined : { component: m.type, ...(m.properties as object) };
+  };
+  const blocks = groupShapes(original.map((id) => {
+    const p = propsOf(id);
+    return p === undefined ? 'text' : shapeOf(p);
+  }));
+  const kid = (id: string) => <Fragment key={id}>{buildChild(keyOf.get(id)!)}</Fragment>;
   return (
-    <div data-a2ui="Column" className="flex min-w-0 flex-col gap-2.5">
-      {groups.map((g) =>
-        Array.isArray(g) ? (
-          <StatRow key={`stats:${g[0]}`}>{g.map((sid) => <Fragment key={sid}>{buildChild(keyOf.get(sid)!)}</Fragment>)}</StatRow>
-        ) : (
-          <Fragment key={g}>{buildChild(keyOf.get(g)!)}</Fragment>
-        ),
-      )}
+    <div data-a2ui="Column" className="flex min-w-0 flex-col gap-3">
+      {blocks.map((b) => {
+        const ids = b.indexes.map((i) => original[i]!);
+        const key = `${b.shape}:${ids[0]}`;
+        switch (b.shape) {
+          case 'metric':
+            return <StatRow key={key}>{ids.map(kid)}</StatRow>;
+          case 'status':
+            return <StatusList key={key}>{ids.map(kid)}</StatusList>;
+          case 'result':
+            return <ResultStack key={key}>{ids.map(kid)}</ResultStack>;
+          case 'todo':
+            // 번호가 필요해 Column 이 직접 그린다(같은 판정을 지난 값이다).
+            return (
+              <TodoBox key={key}>
+                {ids.map((id, j) => <A2uiTodoRow key={id} node={asNode('Text', propsOf(id))} n={j + 1} />)}
+              </TodoBox>
+            );
+          default:
+            return kid(ids[0]!);
+        }
+      })}
     </div>
   );
 });
-const TextImpl = createComponentImplementation(TextApi, ({ props }) => <A2uiText node={asNode('Text', props)} />);
+const TextImpl = createComponentImplementation(TextApi, ({ props, context }) => {
+  const node = asNode('Text', props);
+  const shape = shapeOf(node);
+  const root = context.componentModel.id === A2UI_ROOT_ID;
+  if (shape === 'result') {
+    const row = <A2uiResultRow node={node} />;
+    return root ? <ResultStack>{row}</ResultStack> : row;
+  }
+  if (shape === 'todo') {
+    const row = <A2uiTodoRow node={node} n={1} />;
+    return root ? <TodoBox>{row}</TodoBox> : row;
+  }
+  return <A2uiText node={node} />;
+});
 const TableImpl = createComponentImplementation(TableApi, ({ props }) => <A2uiTable node={asNode('Table', props)} />);
-const StatImpl = createComponentImplementation(StatApi, ({ props }) => <A2uiStat node={asNode('Stat', props)} />);
+const StatImpl = createComponentImplementation(StatApi, ({ props, context }) => {
+  const node = asNode('Stat', props);
+  if (shapeOf(node) === 'metric') return <A2uiStat node={node} />;
+  const row = <A2uiStatusRow node={node} />;
+  return context.componentModel.id === A2UI_ROOT_ID ? <StatusList>{row}</StatusList> : row;
+});
 
 const HARKROOM_COMPONENTS: ReactCatalogComponent[] = [ColumnImpl, TextImpl, TableImpl, StatImpl];
 function harkroomCatalog() {
@@ -236,7 +351,7 @@ function harkroomCatalog() {
 }
 
 export type LibraryVerdict =
-  | { ok: true; surface: SurfaceModel<ReactCatalogComponent>; rootType: string }
+  | { ok: true; surface: SurfaceModel<ReactCatalogComponent>; rootType: string; rootShape: A2uiShape }
   | { ok: false; code: 'library' };
 
 /** 우리 판정을 지난 payload 를 라이브러리 처리기에 넣는다. 오류가 하나라도 나면 거절이다(부분 렌더 없음). */
@@ -248,7 +363,7 @@ export function loadIntoLibrary(ui: HarkroomUiPayload): LibraryVerdict {
     const surface = processor.getSurface(ui[0].createSurface.surfaceId);
     const root = surface?.componentsModel.get(A2UI_ROOT_ID);
     if (surface === undefined || root === undefined) return { ok: false, code: 'library' };
-    return { ok: true, surface, rootType: root.type };
+    return { ok: true, surface, rootType: root.type, rootShape: shapeOf({ component: root.type, ...(root.properties as object) }) };
   } catch {
     return { ok: false, code: 'library' };
   }
@@ -270,8 +385,8 @@ export function A2uiPicture({ ui }: { ui: unknown[] | null | undefined }) {
         data-testid="a2ui-picture"
         className="mt-2 w-fit min-w-[min(320px,100%)] max-w-full rounded-row border border-border bg-surface-raised px-3.5 py-3"
       >
-        {/* 홀로 선 Stat 도 타일 한 줄로(시안 5). */}
-        {verdict.rootType === 'Stat' ? <StatRow>{surface}</StatRow> : surface}
+        {/* 홀로 선 숫자 Stat 도 타일 한 줄로(시안 5). 글 값 Stat 은 StatImpl 이 목록으로 감싼다. */}
+        {verdict.rootType === 'Stat' && verdict.rootShape === 'metric' ? <StatRow>{surface}</StatRow> : surface}
       </div>
     </PictureBoundary>
   );
@@ -397,6 +512,91 @@ export function A2uiStat({ node }: { node: A2uiComponent }) {
           {glyph && <span>{glyph} </span>}
           {delta}
         </div>
+      )}
+    </div>
+  );
+}
+
+/** 상태 목록의 한 줄(P4 ②): 라벨(muted) + 오른쪽 작은 중립 배지(value) / 아래 delta 본문 글. trend 기호는 그리지 않는다. */
+export function A2uiStatusRow({ node }: { node: A2uiComponent }) {
+  const label = str(node.label);
+  const unit = str(node.unit);
+  const value = `${str(node.value)}${unit ? ` ${unit}` : ''}`.trim();
+  const delta = str(node.delta);
+  return (
+    <div role="group" aria-label={[label, value, delta].filter(Boolean).join(', ')} data-a2ui="Stat" data-shape="status" className="px-2.5 py-2">
+      <div aria-hidden="true" className="flex items-center justify-between gap-2">
+        <span className="min-w-0 truncate text-[0.88em] text-fg-muted">{label}</span>
+        {value && (
+          <span data-testid="a2ui-status-badge" className="flex-none whitespace-nowrap rounded-full border border-border px-2 text-[0.8em] leading-[18px] text-fg-muted">
+            {value}
+          </span>
+        )}
+      </div>
+      {delta && (
+        <div aria-hidden="true" data-testid="a2ui-status-delta" className="mt-0.5 break-words text-fg">
+          {delta}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 할 일 한 줄(P4 ③): `☐ 동작 — 이유` → 번호 원 + 동작(굵게) / 이유(muted). 「 — 」가 없으면 전부 동작. */
+export function A2uiTodoRow({ node, n }: { node: A2uiComponent; n: number }) {
+  const t = useT();
+  const body = str(node.text).trimStart().slice(2).trimStart();
+  const cut = body.indexOf(' \u2014 ');
+  const act = cut < 0 ? body : body.slice(0, cut);
+  const why = cut < 0 ? '' : body.slice(cut + 3).trim();
+  return (
+    <div role="group" aria-label={[t('message.a2ui.todo'), act, why].filter(Boolean).join(', ')} data-a2ui="Text" data-shape="todo" className="flex items-start gap-2">
+      <span aria-hidden="true" className="mt-0.5 grid h-[18px] w-[18px] flex-none place-items-center rounded-full border-[1.5px] border-state-turn text-[0.72em] font-bold leading-none text-state-turn">
+        {n}
+      </span>
+      <div aria-hidden="true" className="min-w-0">
+        <div className="break-words font-semibold text-fg">{act}</div>
+        {why && <div className="break-words text-[0.92em] text-fg-muted">{why}</div>}
+      </div>
+    </div>
+  );
+}
+
+const RESULT_STYLE: Record<ResultKind, { glyph: string; face: string; ink: string }> = {
+  ok: { glyph: '\u2713', face: 'bg-success-surface', ink: 'text-success' },
+  fail: { glyph: '\u2715', face: 'bg-danger-surface', ink: 'text-danger' },
+  warn: { glyph: '!', face: 'bg-warning-surface', ink: 'text-warning' },
+};
+
+/** 결과 한 줄(P4 ④): ✅→✓ success · ❌→✕ danger · ⚠️→! warning 면. 마지막 「 · 」 뒤는 오른쪽 muted. */
+export function A2uiResultRow({ node }: { node: A2uiComponent }) {
+  const t = useT();
+  const raw = str(node.text).trimStart();
+  const kind = resultKind(raw) ?? 'warn';
+  let rest = raw.slice(1);
+  if (rest.startsWith('\ufe0f')) rest = rest.slice(1);
+  rest = rest.trim();
+  const cut = rest.lastIndexOf(' \u00b7 ');
+  const main = cut < 0 ? rest : rest.slice(0, cut);
+  const tail = cut < 0 ? '' : rest.slice(cut + 3).trim();
+  const st = RESULT_STYLE[kind];
+  return (
+    <div
+      role="group"
+      aria-label={[t(`message.a2ui.result.${kind}`), main, tail].filter(Boolean).join(', ')}
+      data-a2ui="Text"
+      data-shape="result"
+      data-result={kind}
+      className={`flex items-baseline gap-2 rounded-[6px] px-2.5 py-1.5 ${st.face}`}
+    >
+      <span aria-hidden="true" data-testid="a2ui-result-glyph" className={`w-[18px] flex-none text-center font-bold ${st.ink}`}>
+        {st.glyph}
+      </span>
+      <span aria-hidden="true" className="min-w-0 break-words font-semibold text-fg">{main}</span>
+      {tail && (
+        <span aria-hidden="true" className="ml-auto flex-none whitespace-nowrap text-[0.88em] text-fg-muted">
+          {tail}
+        </span>
       )}
     </div>
   );

@@ -2171,6 +2171,10 @@ export const ko = {
   'message.a2ui.trend.down': '감소',
   'message.a2ui.trend.flat': '변화 없음',
   'message.a2ui.noRows': '행 없음',
+  'message.a2ui.todo': '할 일',
+  'message.a2ui.result.ok': '완료',
+  'message.a2ui.result.fail': '실패',
+  'message.a2ui.result.warn': '주의',
   'message.a2ui.moreRows': '나머지 {n}행 보기',
 
   'message.authorLabel': '작성자 {name}',

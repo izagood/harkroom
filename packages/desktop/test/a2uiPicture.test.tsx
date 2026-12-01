@@ -4,7 +4,7 @@ import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MessageProcessor } from '@a2ui/web_core';
-import { A2uiPicture, judgeUi, loadIntoLibrary } from '../src/components/A2uiPicture';
+import { A2uiPicture, groupShapes, judgeUi, loadIntoLibrary, shapeOf, type A2uiShape } from '../src/components/A2uiPicture';
 import type { HarkroomUiPayload } from '@harkroom/shared/a2ui';
 import { HARKROOM_A2UI_CATALOG_ID, type A2uiComponent } from '@harkroom/shared/a2ui';
 
@@ -193,5 +193,75 @@ describe('A2uiPicture — @a2ui library agrees with cases.json', () => {
     const c = table.cases.find((x) => x.valid)!;
     render(<A2uiPicture ui={c.ui as unknown[]} />);
     expect(screen.getByTestId('a2ui-rejected')).toBeTruthy();
+  });
+});
+
+// P4 보고 성격: 판정 표(cases.json `shapes`)를 모바일과 같이 읽는다.
+const shapeTable = JSON.parse(
+  readFileSync(join(import.meta.dirname, '../../shared/a2ui/cases.json'), 'utf8'),
+) as {
+  shapes: {
+    items: { name: string; component: Record<string, unknown>; shape: A2uiShape }[];
+    runs: { name: string; children: A2uiShape[]; blocks: [A2uiShape, number][] }[];
+  };
+};
+
+describe('A2uiPicture — report shapes (P4)', () => {
+  it.each(shapeTable.shapes.items.map((c) => [c.name, c] as const))('shapeOf %s', (_n, c) => {
+    expect(shapeOf(c.component)).toBe(c.shape);
+  });
+
+  it.each(shapeTable.shapes.runs.map((r) => [r.name, r] as const))('groupShapes %s', (_n, r) => {
+    expect(groupShapes(r.children).map((b) => [b.shape, b.indexes.length])).toEqual(r.blocks);
+  });
+
+  it('draws only numbers as big tiles; word values become a list with small badges', () => {
+    const { container } = render(<A2uiPicture ui={payload([
+      { id: 'root', component: 'Column', children: ['r', 'w', 't1', 't2', 'm', 's1', 's2', 'x'] },
+      { id: 'r', component: 'Text', text: '✅ #2677 머지 · 22:31' },
+      { id: 'w', component: 'Text', text: '⚠️ rebase 필요' },
+      { id: 't1', component: 'Text', text: '☐ 머지 승인 — 카드 위' },
+      { id: 't2', component: 'Text', text: '☐ 캡처 확인' },
+      { id: 'm', component: 'Stat', label: '올라온 PR', value: '2/3', delta: 'P3 아직' },
+      { id: 's1', component: 'Stat', label: 'P1 · 줄 키', value: '#2677', delta: 'CI 10/11', trend: 'up' },
+      { id: 's2', component: 'Stat', label: 'jaebin 할 일', value: '없음' },
+      { id: 'x', component: 'Text', text: '원인은 줄 키다' },
+    ] as A2uiComponent[])} />);
+    // 숫자만 타일.
+    const tiles = screen.getByTestId('a2ui-stat-row').querySelectorAll('[data-a2ui="Stat"]');
+    expect(tiles).toHaveLength(1);
+    expect(tiles[0]!.textContent).toContain('2/3');
+    // 글 값은 한 목록, 값은 배지, trend 기호 없음.
+    const list = screen.getByTestId('a2ui-status-list');
+    expect(list.querySelectorAll('[data-shape="status"]')).toHaveLength(2);
+    expect(screen.getAllByTestId('a2ui-status-badge').map((b) => b.textContent)).toEqual(['#2677', '없음']);
+    expect(list.textContent).not.toContain('▲');
+    // 할 일 상자 하나, 번호·동작·이유.
+    const todo = screen.getByTestId('a2ui-todo');
+    expect(todo.querySelectorAll('[data-shape="todo"]')).toHaveLength(2);
+    expect(todo.textContent).toMatch(/할 일|To do/);
+    expect(todo.querySelector('[data-shape="todo"]')!.getAttribute('aria-label')).toMatch(/^(할 일|To do), 머지 승인, 카드 위$/);
+    // 결과 줄: 기호와 꼬리.
+    const results = screen.getByTestId('a2ui-results');
+    expect(Array.from(results.querySelectorAll('[data-result]')).map((e) => e.getAttribute('data-result'))).toEqual(['ok', 'warn']);
+    expect(screen.getAllByTestId('a2ui-result-glyph').map((g) => g.textContent)).toEqual(['✓', '!']);
+    expect(results.textContent).toContain('22:31');
+    expect(results.textContent).not.toContain('✅');
+    // 쓴 순서 유지: 결과 → 할 일 → 타일 → 목록 → 글.
+    const order = Array.from(container.querySelectorAll('[data-testid="a2ui-results"],[data-testid="a2ui-todo"],[data-testid="a2ui-stat-row"],[data-testid="a2ui-status-list"],[data-variant="body"]'))
+      .map((e) => e.getAttribute('data-testid') ?? 'text');
+    expect(order).toEqual(['a2ui-results', 'a2ui-todo', 'a2ui-stat-row', 'a2ui-status-list', 'text']);
+  });
+
+  it('wraps a lone word-value Stat, todo or result root in its block', () => {
+    render(<A2uiPicture ui={payload([{ id: 'root', component: 'Stat', label: '상태', value: '검토 중' }] as A2uiComponent[])} />);
+    expect(screen.getByTestId('a2ui-status-list')).toBeTruthy();
+    expect(screen.queryByTestId('a2ui-stat-row')).toBeNull();
+    cleanup();
+    render(<A2uiPicture ui={payload([{ id: 'root', component: 'Text', text: '☐ 머지 승인' }] as A2uiComponent[])} />);
+    expect(screen.getByTestId('a2ui-todo')).toBeTruthy();
+    cleanup();
+    render(<A2uiPicture ui={payload([{ id: 'root', component: 'Text', text: '❌ build-ios 실패 · a1b2c3d' }] as A2uiComponent[])} />);
+    expect(screen.getByTestId('a2ui-result-glyph').textContent).toBe('✕');
   });
 });

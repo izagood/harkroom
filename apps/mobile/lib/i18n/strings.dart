@@ -913,6 +913,12 @@ abstract class Strings {
   String get a2uiUnknownComponentTail;
   String a2uiMoreRows(int n);
   String get a2uiNoRows;
+  /// 보고 그림 「할 일」 상자의 고정 머리(Text 가 `☐ ` 로 시작할 때).
+  String get a2uiTodoHeading;
+  /// 결과 한 줄(✅/❌/⚠️)을 읽어 줄 때 앞에 붙는 말(화면은 ✓✕! 기호만).
+  String get a2uiResultOk;
+  String get a2uiResultFail;
+  String get a2uiResultWarn;
   /// Stat trend 를 읽어 줄 때의 말(화면은 ▲▼– 만).
   String get a2uiTrendUp;
   String get a2uiTrendDown;
