@@ -10,9 +10,15 @@
 //! - 오퍼레이터 데이터 디렉터리가 놓인 디스크의 여유가 [`RECLAIM_BELOW_BYTES`] 밑이다(못 재면 비우지 않는다)
 //! - 도는 `cargo`·`rustc` 프로세스가 없다(`ps` 를 못 돌리면 「있다」로 본다)
 //!
-//! 안전장치([`check_dir`]): 절대 경로가 아닌 것, `..` 이 든 것, 구성 요소가 [`MIN_COMPONENTS`] 개 미만인 것,
-//! 홈·데이터 디렉터리와 그 조상(`/` 포함)은 버린다. 폴더 자체가 심볼릭 링크면 버리고, 실제 경로로 풀어 한 번 더 본다.
-//! 내용물을 지울 때 심볼릭 링크를 따라가지 않는다(링크만 지운다).
+//! 안전장치([`check_dir`]): 절대 경로가 아닌 것, `..` 이 든 것, 구성 요소가 [`MIN_COMPONENTS`] 개 미만인 것은 버린다.
+//! 지키는 자리([`Protected`])는 두 갈래다:
+//! - `guard` — 그 자리와 같거나 그 조상(`/` 포함)이면 버린다: 홈, `~/.harkroom-agent`, 에이전트 작업 폴더.
+//!   (작업 폴더 **안**의 빌드 캐시는 비울 수 있어야 하므로 안쪽은 막지 않는다.)
+//! - `deny_inside` — 같거나 조상이거나 **안쪽**이어도 버린다: 오퍼레이터 데이터 디렉터리(설정·토큰·턴 비밀·작업 폴더),
+//!   claude·codex 계정 뿌리, 홈의 자격·설정 폴더([`HOME_DENY_INSIDE`]).
+//!
+//! 폴더 자체가 심볼릭 링크면 버리고, 실제 경로로 풀어 한 번 더 본다. `.git` 이 바로 밑에 있는 폴더(저장소·작업 트리의
+//! 뿌리)도 버린다. 내용물을 지울 때 심볼릭 링크를 따라가지 않는다(링크만 지운다).
 //!
 //! 경로는 이 기기의 로그에만 적는다 — 서버로 가는 값에는 싣지 않는다.
 
@@ -29,6 +35,56 @@ pub const INTERVAL: Duration = Duration::from_secs(300);
 /// 경로 구성 요소(루트 빼고)의 최소 수 — `/a/b` 같은 얕은 자리는 받지 않는다.
 pub const MIN_COMPONENTS: usize = 3;
 
+/// 홈 바로 밑에서 안쪽까지 지키는 폴더 — 로그인·키·도구 설정이 사는 자리다.
+pub const HOME_DENY_INSIDE: [&str; 8] = [
+    ".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config", ".claude", ".codex",
+];
+
+/// 지키는 자리. [`check_dir`] 가 경로 글자로만 견준다.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Protected {
+    /// 같거나 조상이면 거절(안쪽은 허용).
+    pub guard: Vec<PathBuf>,
+    /// 같거나 조상이거나 안쪽이면 거절.
+    pub deny_inside: Vec<PathBuf>,
+}
+
+impl Protected {
+    /// 이 기기의 지키는 자리. `working_dirs` 는 에이전트 작업 폴더(절대 경로가 아닌 것은 버린다).
+    pub fn for_device(
+        home: &Path,
+        data_dir: &Path,
+        account_roots: &[PathBuf],
+        working_dirs: &[PathBuf],
+    ) -> Self {
+        let mut guard = vec![home.to_path_buf(), home.join(".harkroom-agent")];
+        guard.extend(working_dirs.iter().filter(|p| p.is_absolute()).cloned());
+        let mut deny_inside = vec![data_dir.to_path_buf()];
+        deny_inside.extend(account_roots.iter().filter(|p| p.is_absolute()).cloned());
+        deny_inside.extend(HOME_DENY_INSIDE.iter().map(|n| home.join(n)));
+        Self { guard, deny_inside }
+    }
+
+    /// 실제 경로(canonicalize)로 푼 것을 덧붙인다 — 링크를 거쳐 닿는 길까지 막는다. 못 푸는(없는) 자리는 글자 그대로 둔다.
+    fn with_real_paths(&self) -> Self {
+        let widen = |v: &[PathBuf]| {
+            let mut out = v.to_vec();
+            for p in v {
+                if let Ok(real) = std::fs::canonicalize(p)
+                    && !out.contains(&real)
+                {
+                    out.push(real);
+                }
+            }
+            out
+        };
+        Self {
+            guard: widen(&self.guard),
+            deny_inside: widen(&self.deny_inside),
+        }
+    }
+}
+
 /// 환경 변수 값을 플랫폼 경로 구분자로 나눈다. 빈 칸은 버린다.
 pub fn parse_dirs(raw: Option<&OsStr>) -> Vec<PathBuf> {
     match raw {
@@ -40,7 +96,7 @@ pub fn parse_dirs(raw: Option<&OsStr>) -> Vec<PathBuf> {
 }
 
 /// 이 폴더를 비워도 되는가(경로 글자만 본다 — 디스크를 읽지 않는다). 안 되면 까닭.
-pub fn check_dir(dir: &Path, home: &Path, data_dir: &Path) -> Result<(), &'static str> {
+pub fn check_dir(dir: &Path, protected: &Protected) -> Result<(), &'static str> {
     if !dir.is_absolute() {
         return Err("절대 경로가 아니다");
     }
@@ -55,11 +111,15 @@ pub fn check_dir(dir: &Path, home: &Path, data_dir: &Path) -> Result<(), &'stati
         return Err("경로가 너무 얕다");
     }
     // `starts_with` 는 구성 요소 단위다 — 같은 자리와 조상(`/` 포함)을 함께 잡는다.
-    if home.starts_with(dir) {
-        return Err("홈이거나 홈의 조상이다");
+    if protected.guard.iter().any(|g| g.starts_with(dir)) {
+        return Err("지키는 자리이거나 그 조상이다");
     }
-    if data_dir.starts_with(dir) {
-        return Err("오퍼레이터 데이터 디렉터리이거나 그 조상이다");
+    if protected
+        .deny_inside
+        .iter()
+        .any(|d| d.starts_with(dir) || dir.starts_with(d))
+    {
+        return Err("지키는 자리이거나 그 조상·안쪽이다");
     }
     Ok(())
 }
@@ -115,13 +175,12 @@ pub fn empty_dir(dir: &Path, log: &dyn Fn(&str)) {
 }
 
 /// 목록에서 안전장치를 지난 폴더만 비운다. 비운 폴더 수를 돌려준다. 없는 폴더는 조용히 건너뛴다.
-pub fn reclaim(dirs: &[PathBuf], home: &Path, data_dir: &Path, log: &dyn Fn(&str)) -> usize {
-    // 실제 경로로도 본다 — 링크를 거쳐 홈·데이터 디렉터리에 닿는 길을 막는다.
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let (real_home, real_data) = (real(home), real(data_dir));
+pub fn reclaim(dirs: &[PathBuf], protected: &Protected, log: &dyn Fn(&str)) -> usize {
+    // 실제 경로로도 본다 — 링크를 거쳐 지키는 자리에 닿는 길을 막는다.
+    let real = protected.with_real_paths();
     let mut done = 0;
     for dir in dirs {
-        if let Err(why) = check_dir(dir, home, data_dir) {
+        if let Err(why) = check_dir(dir, protected) {
             log(&format!("디스크 비우기: 건너뜀 {} — {why}", dir.display()));
             continue;
         }
@@ -139,9 +198,17 @@ pub fn reclaim(dirs: &[PathBuf], home: &Path, data_dir: &Path, log: &dyn Fn(&str
         let Ok(resolved) = std::fs::canonicalize(dir) else {
             continue;
         };
-        if let Err(why) = check_dir(&resolved, &real_home, &real_data) {
+        if let Err(why) = check_dir(&resolved, &real) {
             log(&format!(
                 "디스크 비우기: 건너뜀 {} — 실제 경로: {why}",
+                dir.display()
+            ));
+            continue;
+        }
+        // 저장소·작업 트리의 뿌리 — 캐시 폴더가 아니다. (`.git` 은 폴더일 수도, 작업 트리의 파일일 수도 있다.)
+        if std::fs::symlink_metadata(resolved.join(".git")).is_ok() {
+            log(&format!(
+                "디스크 비우기: 건너뜀 {} — git 저장소의 뿌리다",
                 dir.display()
             ));
             continue;
@@ -173,18 +240,25 @@ fn free_at(data_dir: &Path) -> Option<u64> {
 }
 
 /// 한 번 재고, 조건이 맞으면 비운다.
-fn tick(dirs: &[PathBuf], home: &Path, data_dir: &Path, log: &dyn Fn(&str)) {
+fn tick(dirs: &[PathBuf], protected: &Protected, data_dir: &Path, log: &dyn Fn(&str)) {
     let before = free_at(data_dir);
     // 여유가 넉넉하면 `ps` 를 돌리지 않는다.
     if !should_reclaim(dirs.len(), before, false) || build_running() {
         return;
     }
-    let done = reclaim(dirs, home, data_dir, log);
+    let done = reclaim(dirs, protected, log);
     log(&describe(done, before, free_at(data_dir)));
 }
 
 /// 환경 변수를 읽어, 목록이 있으면 주기 스레드를 띄운다. 없으면 아무것도 하지 않는다. 프로세스와 함께 산다.
-pub fn start(raw: Option<&OsStr>, home: PathBuf, data_dir: PathBuf) {
+/// `working_dirs` 는 잴 때마다 다시 부른다 — 에이전트 작업 폴더는 도는 중에 바뀐다.
+pub fn start(
+    raw: Option<&OsStr>,
+    home: PathBuf,
+    data_dir: PathBuf,
+    account_roots: Vec<PathBuf>,
+    working_dirs: Box<dyn Fn() -> Vec<PathBuf> + Send>,
+) {
     let dirs = parse_dirs(raw);
     if dirs.is_empty() {
         return;
@@ -199,7 +273,9 @@ pub fn start(raw: Option<&OsStr>, home: PathBuf, data_dir: PathBuf) {
                 gb(Some(RECLAIM_BELOW_BYTES))
             ));
             loop {
-                tick(&dirs, &home, &data_dir, &log);
+                let protected =
+                    Protected::for_device(&home, &data_dir, &account_roots, &working_dirs());
+                tick(&dirs, &protected, &data_dir, &log);
                 std::thread::sleep(INTERVAL);
             }
         });
@@ -213,8 +289,25 @@ mod tests {
     const HOME: &str = "/h/u/me";
     const DATA: &str = "/h/u/me/app/data";
 
+    /// 고치기 전의 보호 범위 — 홈·데이터 디렉터리와 그 조상뿐.
+    fn base(home: &Path, data: &Path) -> Protected {
+        Protected::for_device(home, data, &[], &[])
+    }
+
+    fn device() -> Protected {
+        Protected::for_device(
+            Path::new(HOME),
+            Path::new(DATA),
+            &[
+                PathBuf::from("/h/u/me/.harkroom-agent/claude-accounts"),
+                PathBuf::from("/v/accts/codex"),
+            ],
+            &[PathBuf::from("/h/u/me/dev/repo"), PathBuf::from("rel/dir")],
+        )
+    }
+
     fn check(dir: &str) -> Result<(), &'static str> {
-        check_dir(Path::new(dir), Path::new(HOME), Path::new(DATA))
+        check_dir(Path::new(dir), &device())
     }
 
     fn tmp(name: &str) -> PathBuf {
@@ -255,13 +348,44 @@ mod tests {
     }
 
     #[test]
+    fn check_rejects_inside_protected_dirs() {
+        for bad in [
+            // 오퍼레이터 데이터 디렉터리 안 — 설정·토큰·턴 비밀·작업 폴더.
+            "/h/u/me/app/data/operator",
+            "/h/u/me/app/data/turn-secrets",
+            "/h/u/me/app/data/workspaces/a/target",
+            // `~/.harkroom-agent` 자체와 계정 뿌리(기본 자리·env 로 옮긴 자리)의 조상·자신·안쪽.
+            "/h/u/me/.harkroom-agent",
+            "/h/u/me/.harkroom-agent/claude-accounts",
+            "/h/u/me/.harkroom-agent/claude-accounts/a/b",
+            "/v/accts/codex",
+            "/v/accts/codex/one",
+            // 홈의 자격·설정 폴더.
+            "/h/u/me/.ssh",
+            "/h/u/me/.config/gh",
+            "/h/u/me/.claude/projects",
+            "/h/u/me/.codex",
+            // 에이전트 작업 폴더와 그 조상.
+            "/h/u/me/dev/repo",
+            "/h/u/me/dev",
+        ] {
+            assert!(check(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn check_accepts_deep_dirs_outside_and_under_home() {
         for ok in [
             "/x/y/z",
             "/x/y/z/w",
             "/h/u/me/cache",
-            "/h/u/me/app/data/cache",
             "/h/u/me2/a",
+            // 작업 폴더 **안**의 빌드 캐시, `~/.harkroom-agent` 안의 다른 자리, 이름이 비슷한 자리.
+            "/h/u/me/dev/repo/target",
+            "/h/u/me/.harkroom-agent/wt/x/target",
+            "/h/u/me/.cargo/registry",
+            "/h/u/me/.sshx",
+            "/h/u/me/app/data2",
         ] {
             assert_eq!(check(ok), Ok(()), "{ok}");
         }
@@ -303,12 +427,7 @@ mod tests {
         let lines = Mutex::new(Vec::new());
         let log = |l: &str| lines.lock().unwrap().push(l.to_string());
         let missing = root.join("missing");
-        let n = reclaim(
-            &[target.clone(), missing],
-            Path::new(HOME),
-            Path::new(DATA),
-            &log,
-        );
+        let n = reclaim(&[target.clone(), missing], &device(), &log);
         assert_eq!(n, 1);
         assert!(target.is_dir());
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
@@ -331,16 +450,85 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let log = |_: &str| {};
         // 폴더 자체가 링크다.
-        assert_eq!(reclaim(&[link], Path::new(HOME), Path::new(DATA), &log), 0);
+        assert_eq!(reclaim(&[link], &device(), &log), 0);
         // 홈·데이터 디렉터리(와 조상)는 목록에 있어도 비우지 않는다.
         let data = real.join("data");
         std::fs::create_dir_all(&data).unwrap();
-        assert_eq!(reclaim(std::slice::from_ref(&real), &real, &data, &log), 0);
         assert_eq!(
-            reclaim(&[real.clone(), data.clone()], Path::new(HOME), &data, &log),
+            reclaim(std::slice::from_ref(&real), &base(&real, &data), &log),
+            0
+        );
+        assert_eq!(
+            reclaim(
+                &[real.clone(), data.clone()],
+                &base(Path::new(HOME), &data),
+                &log
+            ),
             0
         );
         assert!(real.join("keep.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 지키는 자리 안은 목록에 있어도 그대로이고, 밖의 대상만 비워진다.
+    #[cfg(unix)]
+    #[test]
+    fn reclaim_keeps_protected_insides_and_empties_only_outside_targets() {
+        let root = tmp("wide");
+        let home = root.join("home");
+        let data = home.join("app/data");
+        let accounts = root.join("accts");
+        let work = home.join("dev/repo");
+        // 지켜야 하는 것들 — 저마다 파일 하나.
+        let kept = [
+            data.join("operator"),
+            data.join("turn-secrets/t1"),
+            accounts.join("one"),
+            home.join(".ssh"),
+            home.join(".config/gh"),
+            work.clone(),
+            home.join("dev/clone"),
+        ];
+        for d in &kept {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("keep.txt"), "k").unwrap();
+        }
+        // 작업 폴더가 아니어도 저장소의 뿌리는 지킨다.
+        std::fs::create_dir_all(home.join("dev/clone/.git")).unwrap();
+        // 링크를 거쳐 지키는 자리 안에 닿는 길.
+        let via = root.join("via");
+        std::os::unix::fs::symlink(&data, &via).unwrap();
+        // 비워도 되는 것들.
+        let (cache, target) = (root.join("cache"), work.join("target"));
+        for d in [&cache, &target] {
+            std::fs::create_dir_all(d.join("deep")).unwrap();
+            std::fs::write(d.join("deep/x.o"), "x").unwrap();
+        }
+
+        let protected = Protected::for_device(
+            &home,
+            &data,
+            std::slice::from_ref(&accounts),
+            std::slice::from_ref(&work),
+        );
+        let mut dirs: Vec<PathBuf> = kept.to_vec();
+        dirs.extend([
+            data.join("turn-secrets"),
+            accounts.clone(),
+            home.join("dev"),
+            via.join("operator"),
+            cache.clone(),
+            target.clone(),
+        ]);
+        let log = |_: &str| {};
+        assert_eq!(reclaim(&dirs, &protected, &log), 2);
+        for d in &kept {
+            assert!(d.join("keep.txt").exists(), "{}", d.display());
+        }
+        for d in [&cache, &target] {
+            assert!(d.is_dir());
+            assert_eq!(std::fs::read_dir(d).unwrap().count(), 0, "{}", d.display());
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
