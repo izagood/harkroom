@@ -196,6 +196,17 @@ fn permission_scope(pr: &Value) -> Vec<Value> {
     rows
 }
 
+/// 같은 글의 `meta.ask.options` 에 이 id 의 선택지가 있나.
+fn ask_has_option(meta: &Value, id: &str) -> bool {
+    meta.get("ask")
+        .and_then(|a| a.get("options"))
+        .and_then(Value::as_array)
+        .is_some_and(|os| {
+            os.iter()
+                .any(|o| o.get("id").and_then(Value::as_str) == Some(id))
+        })
+}
+
 fn grant_tree(meta: &Value) -> Option<Value> {
     let mut out = Vec::new();
     let mut scope = Vec::new();
@@ -215,6 +226,10 @@ fn grant_tree(meta: &Value) -> Option<Value> {
         match pr.get("status").and_then(Value::as_str) {
             None | Some("pending") => {
                 grants.extend(["approve", "decline"]);
+                // [이번 턴만] — 같은 글의 ask 선택지에 `approve_turn` 이 있을 때만(위임장 있는 tool 카드, Q4).
+                if ask_has_option(meta, "approve_turn") {
+                    grants.push("approve_turn");
+                }
                 if pr.get("once").is_some_and(Value::is_object) {
                     grants.push("approve_once");
                     account = true;

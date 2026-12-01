@@ -270,3 +270,51 @@ fn realtime_event_carries_same_projection_as_read() {
     attach_event(&mut other);
     assert!(other["message"].get("cardUi").is_none());
 }
+
+fn grants(tree: &Value) -> Vec<String> {
+    components(tree)
+        .iter()
+        .filter(|c| c["component"] == "GrantButton")
+        .map(|c| c["grant"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn tool_perm_meta(options: Value) -> Value {
+    json!({
+        "kind": "ask",
+        "ask": { "options": options, "to": { "kind": "human" }, "prompt": "p" },
+        "permissionRequest": {
+            "requestId": "r2", "agentId": "ag-1", "kind": "tool", "target": "Bash(git status)",
+            "channelId": "ch-1", "reason": "why"
+        }
+    })
+}
+
+#[test]
+fn approve_turn_button_only_when_ask_offers_it() {
+    let with = tool_perm_meta(json!([
+        { "id": "approve_mandate", "label": "m" },
+        { "id": "approve_turn", "label": "t" },
+        { "id": "deny", "label": "d" }
+    ]));
+    let tree = project_card_ui(&with, ui_origin("user", &Value::Null, &with)).unwrap();
+    assert_eq!(grants(&tree), ["approve", "decline", "approve_turn"]);
+    assert!(check_ui_tier(&tree, UiTier::ServerGrant).is_ok());
+
+    let without = tool_perm_meta(json!([
+        { "id": "approve_new_mandate", "label": "m" },
+        { "id": "deny", "label": "d" }
+    ]));
+    let tree = project_card_ui(&without, ui_origin("user", &Value::Null, &without)).unwrap();
+    assert_eq!(grants(&tree), ["approve", "decline"]);
+}
+
+#[test]
+fn approve_turn_not_on_decided_cards() {
+    let mut m = tool_perm_meta(
+        json!([{ "id": "approve_turn", "label": "t" }, { "id": "deny", "label": "d" }]),
+    );
+    m["permissionRequest"]["status"] = json!("approved");
+    let tree = project_card_ui(&m, ui_origin("user", &Value::Null, &m));
+    assert!(tree.map(|t| grants(&t)).unwrap_or_default().is_empty());
+}
