@@ -135,3 +135,160 @@ async fn follows_assignment_and_applies_the_personal_rule() {
     assert!(list(&w, &agent).await.unwrap().is_empty());
     assert_eq!(list(&w, &bystander).await.unwrap().len(), 1);
 }
+
+async fn pool_line(admin: &PgPool, agent: &str, op: &str, name: &str) {
+    let line: String = sqlx::query_scalar(
+        "insert into exec_credential (name, kind, harnesses, operator_id, pool_harness, pool_name) \
+         values ($1, 'pool', array['claude'], $2::uuid, 'claude', 'main') returning id::text",
+    )
+    .bind(format!("{name}-{}", &uuid_like()[..12]))
+    .bind(op)
+    .fetch_one(admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into agent_exec_credential (agent_id, credential_id) values ($1::uuid, $2::uuid)",
+    )
+    .bind(agent)
+    .bind(&line)
+    .execute(admin)
+    .await
+    .unwrap();
+}
+
+/// 더하기·빼기 — 등록 조건(배정·회수·개인 자격증명·그 기기에서 쓸 자격 줄), 「배정 ⊂ 허용」 맞추기, 배정 기기는 못 뺌.
+#[tokio::test]
+async fn extra_devices_are_added_only_when_they_can_run_the_agent() {
+    use harkroom_server::core::device_allow::{Refusal, add, remove, sync_mode_with};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let write_url =
+        std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or_else(|_| url.clone());
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = PgPool::connect(&write_url).await.unwrap();
+    let missing = harkroom_server::write::missing_in(
+        &w,
+        harkroom_server::core::device_allow::DEVICE_ALLOW_MANAGE_PRIVILEGES,
+        &[],
+    )
+    .await
+    .unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+
+    let owner = account(&admin, "human", "m-owner").await;
+    let other = account(&admin, "human", "m-other").await;
+    let agent = account(&admin, "agent", "m-agent").await;
+    let base = operator(&admin, &owner, "m-base").await;
+    let extra = operator(&admin, &owner, "m-extra").await;
+    let foreign = operator(&admin, &other, "m-foreign").await;
+    sqlx::query(
+        "insert into agent_config (account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+    )
+    .bind(&agent)
+    .bind(&owner)
+    .execute(&admin)
+    .await
+    .unwrap();
+    let ops = |rows: Vec<serde_json::Value>| {
+        let mut v: Vec<String> = rows
+            .iter()
+            .map(|r| r["operatorId"].as_str().unwrap().to_owned())
+            .collect();
+        v.sort();
+        v
+    };
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+
+    // 배정(기본 기기)이 없으면 더할 수 없다. 없는 기기·없는 에이전트는 not found.
+    assert_eq!(
+        add(&w, &agent, &extra, &owner).await.unwrap(),
+        Err(Refusal::NotAssigned)
+    );
+    assert_eq!(
+        add(&w, &agent, "00000000-0000-4000-8000-000000000009", &owner)
+            .await
+            .unwrap(),
+        Err(Refusal::NotFound)
+    );
+    assert_eq!(
+        add(&w, &owner, &extra, &owner).await.unwrap(),
+        Err(Refusal::NotFound)
+    );
+    assign(&admin, &agent, &base, &owner).await;
+    sync_mode_with(&w, Some(&agent), true).await.unwrap();
+
+    // 그 기기에서 쓸 자격 줄이 없으면 거절 — 다른 기기의 풀 줄은 세지 않는다.
+    assert_eq!(
+        add(&w, &agent, &extra, &owner).await.unwrap(),
+        Err(Refusal::NoCredential)
+    );
+    pool_line(&admin, &agent, &base, "m-base-pool").await;
+    assert_eq!(
+        add(&w, &agent, &extra, &owner).await.unwrap(),
+        Err(Refusal::NoCredential)
+    );
+    assert_eq!(ops(list(&w, &agent).await.unwrap()), vec![base.clone()]);
+    pool_line(&admin, &agent, &extra, "m-extra-pool").await;
+    assert_eq!(add(&w, &agent, &extra, &owner).await.unwrap(), Ok(()));
+    assert_eq!(add(&w, &agent, &extra, &owner).await.unwrap(), Ok(()));
+    assert_eq!(
+        ops(list(&w, &agent).await.unwrap()),
+        sorted(vec![base.clone(), extra.clone()])
+    );
+    // 배정된 기기 자신은 언제나 된다(이미 있는 줄).
+    assert_eq!(add(&w, &agent, &base, &owner).await.unwrap(), Ok(()));
+
+    // 회수된 기기·개인 자격증명 에이전트의 남의 기기는 거절.
+    pool_line(&admin, &agent, &foreign, "m-foreign-pool").await;
+    sqlx::query(
+        "update agent_config set credential_scope = 'personal' where account_id = $1::uuid",
+    )
+    .bind(&agent)
+    .execute(&admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        add(&w, &agent, &foreign, &owner).await.unwrap(),
+        Err(Refusal::PersonalForeign)
+    );
+    sqlx::query("update operator set revoked_at = now() where id = $1::uuid")
+        .bind(&foreign)
+        .execute(&admin)
+        .await
+        .unwrap();
+    assert_eq!(
+        add(&w, &agent, &foreign, &owner).await.unwrap(),
+        Err(Refusal::OperatorRevoked)
+    );
+
+    // 「배정 ⊂ 허용」 맞추기는 더한 줄을 두고, 사본 맞추기(스위치 꺼짐)는 지운다.
+    sync_mode_with(&w, Some(&agent), true).await.unwrap();
+    assert_eq!(list(&w, &agent).await.unwrap().len(), 2);
+
+    // 배정된 기기의 줄은 못 뺀다. 더한 줄은 빠지고, 없는 줄을 빼도 된다.
+    assert_eq!(
+        remove(&w, &agent, &base).await.unwrap(),
+        Err(Refusal::AssignedOperator)
+    );
+    assert_eq!(remove(&w, &agent, &extra).await.unwrap(), Ok(()));
+    assert_eq!(remove(&w, &agent, &extra).await.unwrap(), Ok(()));
+    assert_eq!(ops(list(&w, &agent).await.unwrap()), vec![base.clone()]);
+
+    // 배정이 없어지면 더한 줄도 같이 빠진다.
+    assert_eq!(add(&w, &agent, &extra, &owner).await.unwrap(), Ok(()));
+    sync_with(&w, Some(&agent)).await.unwrap();
+    assert_eq!(ops(list(&w, &agent).await.unwrap()), vec![base.clone()]);
+    assert_eq!(add(&w, &agent, &extra, &owner).await.unwrap(), Ok(()));
+    sqlx::query("delete from agent_assignment where agent_id = $1::uuid")
+        .bind(&agent)
+        .execute(&admin)
+        .await
+        .unwrap();
+    sync_mode_with(&w, Some(&agent), true).await.unwrap();
+    assert!(list(&w, &agent).await.unwrap().is_empty());
+}

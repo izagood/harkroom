@@ -3,6 +3,7 @@
 //!
 //! - **자격은 문장이 판정한다.** 그 작업의 담당 에이전트가 이 오퍼레이터의 허용 표(`agent_operator_allow`)에 있고, 오퍼레이터가
 //!   회수되지 않았고, 개인 자격증명 에이전트면 기기 소유자가 에이전트 소유자와 같아야 한다(`device_allow` 의 읽기 판정과 같은 규칙).
+//!   그리고 그 기기가 그 에이전트의 배정(`agent_assignment`)이어야 한다 — 추가 기기 줄만으로는 잡지 못한다.
 //!   부르는 쪽이 넘긴 값으로 자격을 넓힐 수 없다 — `agents` 인자는 후보를 **좁히기만** 한다.
 //! - **잡을 수 있는 작업**: 담당이 있고, 안 닫혔고(`open`·`running`·`waiting` — 턴이 서면 뿌리가 `running` 이 되므로 `open` 만 보면
 //!   두 번째 글부터 못 잡는다. 다만 `running`·`waiting` 은 **안 닫힌 하위 작업이 없을 때만** 후보다 — 조각으로 쪼개져 조각이 도는 동안의
@@ -38,6 +39,7 @@ pub const WORK_CLAIM_PRIVILEGES: &[(&str, &str)] = &[
     ("work", "SELECT"),
     ("work", "UPDATE"),
     ("agent_operator_allow", "SELECT"),
+    ("agent_assignment", "SELECT"),
     ("operator", "SELECT"),
     ("account", "SELECT"),
     ("agent_config", "SELECT"),
@@ -146,10 +148,14 @@ macro_rules! live {
 }
 
 /// 자격 술어 — 허용 줄 `al`·오퍼레이터 `o`·에이전트 `a`·설정 `cfg` 가 이미 이어져 있다고 본다. 잡기와 갱신이 같이 쓴다.
+/// 허용 줄만으로는 모자라다: 그 기기가 그 에이전트의 배정(기본 기기)이어야 한다. 추가 기기 줄은 기록일 뿐이고,
+/// 여러 기기 판정을 여는 단계에서 이 조건을 다시 본다.
 macro_rules! entitled {
     () => {
         "o.revoked_at is null and a.kind = 'agent' and a.deleted_at is null \
-         and (coalesce(cfg.credential_scope, 'none') <> 'personal' or cfg.owner_account_id = o.owner_account_id)"
+         and (coalesce(cfg.credential_scope, 'none') <> 'personal' or cfg.owner_account_id = o.owner_account_id) \
+         and exists (select 1 from agent_assignment aa \
+                      where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id)"
     };
 }
 

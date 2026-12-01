@@ -69,9 +69,33 @@ async fn operator(admin: &PgPool, owner: &str, name: &str) -> String {
     .unwrap()
 }
 
+/// 허용 줄 하나. 그 에이전트에 배정이 아직 없으면 이 기기를 배정(기본 기기)으로도 둔다 — 배정은 에이전트당 하나라서
+/// 같은 에이전트의 둘째 줄부터는 허용 줄만 생긴다(추가 기기). 배정을 옮기려면 [`assign`].
 async fn allow(admin: &PgPool, agent: &str, op: &str) {
     sqlx::query(
         "insert into agent_operator_allow (agent_id, operator_id) values ($1::uuid, $2::uuid)",
+    )
+    .bind(agent)
+    .bind(op)
+    .execute(admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into agent_assignment (agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $1::uuid) \
+         on conflict (agent_id) do nothing",
+    )
+    .bind(agent)
+    .bind(op)
+    .execute(admin)
+    .await
+    .unwrap();
+}
+
+/// 배정(기본 기기)을 이 기기로 옮긴다.
+async fn assign(admin: &PgPool, agent: &str, op: &str) {
+    sqlx::query(
+        "insert into agent_assignment (agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $1::uuid) \
+         on conflict (agent_id) do update set operator_id = excluded.operator_id",
     )
     .bind(agent)
     .bind(op)
@@ -306,8 +330,16 @@ async fn lease_renew_release_and_takeover() {
     let w1 = work(a, &t, Some(&agent), Some(&owner), "open", 10).await;
     let w2 = work(a, &t, Some(&agent), Some(&owner), "open", 5).await;
 
+    // 배정된 기기만 잡는다 — 둘째 기기는 허용 줄이 있어도 배정이 옮겨 와야 잡는다.
+    assert_eq!(
+        next(&db, &op2).await,
+        None,
+        "추가 기기 줄만으로는 못 잡는다"
+    );
     assert_eq!(next(&db, &op1).await, Some(w1.clone()));
+    assign(a, &agent, &op2).await;
     assert_eq!(next(&db, &op2).await, Some(w2.clone()));
+    assign(a, &agent, &op1).await;
     assert_eq!(next(&db, &op1).await, None);
 
     // 갱신은 내 줄만, 내가 말한 작업만.
@@ -353,6 +385,7 @@ async fn lease_renew_release_and_takeover() {
             .is_empty(),
         "끝난 임대는 갱신되지 않는다"
     );
+    assign(a, &agent, &op2).await;
     let again = claim_next_with(&db.w, true, &op2, 3, None, None)
         .await
         .unwrap()
@@ -394,6 +427,7 @@ async fn lease_renew_release_and_takeover() {
         .execute(a)
         .await
         .unwrap();
+    assign(a, &agent, &op1).await;
     assert_eq!(next(&db, &op1).await, Some(w2.clone()));
     assert_eq!(next(&db, &op1).await, None);
     let rows = claim_rows(a, &t).await;
@@ -575,6 +609,8 @@ async fn renew_rechecks_eligibility() {
     let stranger = account(a, "agent", "wc5-agent-stranger").await;
     for name in [
         "allow",
+        "unassigned",
+        "moved",
         "revoke",
         "personal",
         "deleted",
@@ -607,6 +643,19 @@ async fn renew_rechecks_eligibility() {
                     .execute(a)
                     .await
                     .unwrap();
+            }
+            // 배정이 없어졌다 — 허용 줄은 남아 있어도 갱신되지 않는다.
+            "unassigned" => {
+                sqlx::query("delete from agent_assignment where agent_id = $1::uuid")
+                    .bind(agent)
+                    .execute(a)
+                    .await
+                    .unwrap();
+            }
+            // 배정이 다른 기기로 옮겨 갔다 — 옛 기기는 추가 기기 줄만 남는다.
+            "moved" => {
+                let elsewhere = operator(a, &owner, "wc5-op-moved-to").await;
+                assign(a, agent, &elsewhere).await;
             }
             "revoke" => {
                 sqlx::query("update operator set revoked_at = now() where id = $1::uuid")
@@ -945,6 +994,16 @@ async fn pull_takes_only_work_with_unread_input() {
         .unwrap()
         .unwrap();
     assert!(none.is_empty());
+    // 추가 기기 줄만 있는(배정이 아닌) 기기도 빈 목록 — 에이전트 목록으로 좁히지 않고 물어도 같다.
+    let extra_op = operator(a, &owner, "wc8-extra").await;
+    allow(a, &agent, &extra_op).await;
+    for agents in [None, Some(std::slice::from_ref(&agent))] {
+        let none = pull_with(&db.w, true, &extra_op, 1, None, agents, 4)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(none.is_empty(), "추가 기기는 잡지 못한다");
+    }
 
     // 빈 칸 2개 → 앞에서부터 2개만. 상태가 waiting·running 이어도 안 읽힌 글이 있으면 후보다.
     let two = pull_with(&db.w, true, &op, 1, None, None, 2)
