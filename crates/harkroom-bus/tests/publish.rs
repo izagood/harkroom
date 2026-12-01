@@ -1,4 +1,5 @@
-//! 실제 Postgres 에 대고 쓰는 쪽 계약을 확인한다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 에는 DB 가 없다).
+//! 실제 Postgres 에 대고 쓰는 쪽 계약을 확인한다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
+//! CI 에서는 `db-tests` 잡이 `crates/harkroom-server/scripts/db-tests.sh` 끝에서 빈 DB 를 하나 만들어 돌린다.
 //! 시험마다 임시 schema 를 만들어 그 안에 마이그레이션 168 과 같은 표를 둔다 — 운영 표를 건드리지 않는다.
 
 use sqlx::postgres::{PgListener, PgPoolOptions};

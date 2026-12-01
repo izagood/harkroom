@@ -196,8 +196,29 @@ TESTS=(auth perm operator loops wake outbox_listener retention mandate_idle perm
   turn_lease inbox_list decide_core_db card_state_db relay_live turn_settle turn_cancel health scheduled stale migrate delegation_deadline
   ui_action automation_grant claim_seed automation_sweep hook_debounce thread_status thread_plan db_retry deny_accounts invoke_gate deny_channels deny_reset work measure device_allow wake_mirror wake_write
   work_route self_split agent_call_team agent_call_expect self_serve piece_verdict exec_combo exec_combo_pick agent_combo_credential exec_credential agent_exec_credential implicit_mention_obligation split_collect work_claim
-  memory_when memory_recall_event memory_set_similar thread_stat turn_cap scale_explain turn_end_judge delegation_recall wake_source wake_cause wake_orphan_close wake_redeliver objective objective_loop late_judge memory_hybrid pr_watch_queue ledger_mandate ledger_mandate_merge plan_dispose late_report)
-if [ "$#" -gt 0 ]; then TESTS=("$@"); fi
+  memory_when memory_recall_event memory_set_similar thread_stat turn_cap scale_explain turn_end_judge delegation_recall wake_source wake_cause wake_orphan_close wake_redeliver objective objective_loop late_judge memory_hybrid pr_watch_queue ledger_mandate ledger_mandate_merge plan_dispose late_report
+  plan_stall)
+
+# DB 가 있어야 도는데 위 목록에 **넣지 않은** 시험 — 까닭과 함께 여기 적는다. 셋 다 옛 TS 시험이 픽스처를 깔고 사례를 env
+# (`HARKROOM_AUDIENCE_CHANNELS`·`HARKROOM_MENTION_CASES`·`HARKROOM_FANOUT_CASES`)로 넘겨 답을 맞춰 보던 대조 시험이다. 넘겨 주던
+# 쪽이 TS 백엔드와 함께 없어져서 지금은 언제나 건너뛴다 — 목록에 넣으면 「건너뜀」으로 빨개진다. 혼자 돌게 고치면 위로 옮긴다.
+NOT_LISTED=(audience mention_calls mention_fanout)
+
+# 새 DB 시험 파일을 만들고 위 목록에 안 넣으면 CI 는 그 시험을 조용히 건너뛴 채 초록이 된다 — 여기서 막는다.
+# (주석이 아닌 줄에서 `HARKROOM_TEST_DATABASE_URL` 을 읽는 `tests/*.rs` 는 TESTS 나 NOT_LISTED 에 있어야 한다.)
+unlisted=()
+for f in "$here"/tests/*.rs; do
+  n="$(basename "$f" .rs)"
+  grep -v '^[[:space:]]*//' "$f" | grep -q 'HARKROOM_TEST_DATABASE_URL' || continue
+  case " ${TESTS[*]} ${NOT_LISTED[*]} " in *" $n "*) ;; *) unlisted+=("$n") ;; esac
+done
+if [ "${#unlisted[@]}" -gt 0 ]; then
+  echo "::error::DB 시험인데 scripts/db-tests.sh 의 TESTS 에 없다: ${unlisted[*]}"
+  exit 1
+fi
+
+all=1
+if [ "$#" -gt 0 ]; then TESTS=("$@"); all=0; fi
 
 # 1. 틀 DB — Rust 마이그레이션 실행기로 한 번만 만든다.
 admin "drop database if exists $TEMPLATE"
@@ -236,8 +257,28 @@ for name in "${TESTS[@]}"; do
   if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' <<<"$out"; then fail+=("$name(0 passed)"); continue; fi
 done
 
+# 2. 이벤트 버스 crate 의 DB 시험(`crates/harkroom-bus/tests/publish.rs` — 쓰는 쪽 계약). 시험이 자기 schema 를 만들어 쓰므로
+#    빈 DB 하나면 된다. 이 시험은 DB 가 없으면 표지 없이 돌아오므로 통과 수로 본다. 이름을 골라 돌릴 때는 건너뛴다.
+if [ "$all" -eq 1 ]; then
+  db=t_bus_publish
+  admin "drop database if exists $db"
+  admin "create database $db"
+  echo "::group::harkroom-bus tests/publish.rs"
+  set +e
+  out="$(HARKROOM_TEST_DATABASE_URL="$(url_for "$db")" cargo test --manifest-path "$here/../harkroom-bus/Cargo.toml" --locked ${CARGO_ARGS:-} --test publish -- --nocapture 2>&1)"
+  code=$?
+  set -e
+  echo "$out"
+  echo "::endgroup::"
+  if [ "$code" -ne 0 ]; then
+    fail+=("harkroom-bus/publish(exit $code)")
+  elif ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' <<<"$out"; then
+    fail+=("harkroom-bus/publish(0 passed)")
+  fi
+fi
+
 if [ "${#fail[@]}" -gt 0 ]; then
   echo "::error::Rust DB 시험 실패: ${fail[*]}"
   exit 1
 fi
-echo "Rust DB 시험 ${#TESTS[@]}개 통과"
+if [ "$all" -eq 1 ]; then echo "Rust DB 시험 ${#TESTS[@]}개 + harkroom-bus publish 통과"; else echo "Rust DB 시험 ${#TESTS[@]}개 통과"; fi
