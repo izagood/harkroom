@@ -243,3 +243,51 @@ fn hold_and_review_time_are_read_and_held_at_is_not() {
         parse_item(&json!({ "threadRootId": R, "id": "s1", "hold": "가".repeat(601) })).is_none()
     );
 }
+
+// ── DG2a: 담당 용량 ──
+
+#[test]
+fn capacity_is_a_map_of_account_to_lines() {
+    const A: &str = "11111111-1111-4111-8111-111111111111";
+    let got = parse_doc(&json!({ "goal": "목표", "capacity": { A: 3 } })).unwrap();
+    assert_eq!(got["capacity"], json!({ A: 3 }));
+    // 칸이 없으면 싣지 않는다 — 쓰기 길이 앞 판 값을 잇는다.
+    assert!(
+        parse_doc(&json!({ "goal": "목표" }))
+            .unwrap()
+            .get("capacity")
+            .is_none()
+    );
+    // 통째 쓰기는 숫자만 — null·0·17·소수·글자·계정 id 가 아닌 키는 받지 않는다.
+    for bad in [
+        json!({ A: null }),
+        json!({ A: 0 }),
+        json!({ A: 17 }),
+        json!({ A: 1.5 }),
+        json!({ A: "3" }),
+        json!({ "harkroom": 3 }),
+        json!([3]),
+    ] {
+        assert!(
+            parse_doc(&json!({ "goal": "목표", "capacity": bad })).is_none(),
+            "{bad}"
+        );
+    }
+
+    // 단계 하나 쓰기(type: plan)는 null 로 그 담당을 지운다.
+    let (_, p) = parse_item(&json!({
+        "threadRootId": R, "type": "plan", "capacity": { A: 16 },
+    }))
+    .unwrap();
+    assert_eq!(p.capacity, Some(vec![(A.to_string(), Some(16))]));
+    let (_, p) = parse_item(&json!({
+        "threadRootId": R, "type": "plan", "capacity": { A: null },
+    }))
+    .unwrap();
+    assert_eq!(p.capacity, Some(vec![(A.to_string(), None)]));
+    assert!(
+        parse_item(&json!({ "threadRootId": R, "type": "plan", "capacity": { A: 17 } })).is_none()
+    );
+    let (_, p) = parse_item(&json!({ "threadRootId": R, "id": "s1" })).unwrap();
+    assert_eq!(p.capacity, None);
+}

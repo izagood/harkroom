@@ -733,3 +733,105 @@ async fn digest_column_counts_the_same_as_the_doc() {
     assert!(!rows.is_empty() && rows.iter().all(|r| r.3 >= rows.len() as i64));
     println!("thread_plan: 요약 칸으로 센 진행률이 문서와 같다");
 }
+
+/// DG2a — 담당 용량과 자리. `thread.plan.item`(type: plan)으로 `capacity` 를 적으면 준 담당만 바뀌고, 계획 보기는 단계마다
+/// `waits`·`startable`·`blocks`·`critical` 과 `seats`·`criticalPath`·진행률 `queued` 를 싣는다. 사람 담당은 자리를 세지 않는다.
+#[tokio::test]
+async fn capacity_is_written_and_seats_are_read() {
+    use harkroom_server::core::mcp::plan_write::answer_item;
+    use harkroom_server::core::thread_plan_read::plan_view_json_with;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let fx = fixture(&admin, "seat").await;
+    let me = agent_account(&fx.manager, "tp_m_seat");
+    let root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'plan', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    let step = |id: &str, who: &str, state: &str, deps: Value| json!({ "id": id, "title": id, "state": state, "assigneeId": who, "links": [], "dependsOn": deps });
+    sqlx::query("insert into thread_plan (root_id, channel_id, doc, updated_by) values ($1::uuid, $2::uuid, $3::jsonb, $4::uuid)")
+        .bind(&root)
+        .bind(&fx.ch)
+        .bind(
+            json!({ "goal": "g", "managerId": fx.manager, "groups": [], "steps": [
+                step("s1", &fx.manager, "active", json!([])),
+                step("s2", &fx.manager, "pending", json!([])),
+                step("s3", &fx.manager, "pending", json!([])),
+                step("s4", &fx.manager, "pending", json!(["s3"])),
+                step("s5", &fx.human, "pending", json!([])),
+            ] })
+            .to_string(),
+        )
+        .bind(&fx.manager)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let view = || async {
+        let raw = plan_view_json_with(&admin, &fx.human, &root, false)
+            .await
+            .unwrap();
+        serde_json::from_str::<Value>(&raw).unwrap()["plan"].clone()
+    };
+
+    // 용량을 안 적었으면 1 — 진행 중인 s1 이 자리를 쥐고, s2·s3 은 줄을 선다. 사람의 s5 는 자리와 상관없이 시작 가능하다.
+    let v = view().await;
+    let d = &v["derived"];
+    assert_eq!(d["s2"]["derived"], "ready", "옛 칸은 그대로다");
+    assert_eq!(d["s2"]["startable"], false);
+    assert_eq!(d["s2"]["waits"][0]["kind"], "seat");
+    assert_eq!(d["s2"]["waits"][0]["assigneeId"], fx.manager.as_str());
+    assert_eq!(
+        d["s2"]["waits"][0]["pos"], 2,
+        "뒤따르는 단계가 많은 s3 이 먼저"
+    );
+    assert_eq!(d["s3"]["waits"][0]["pos"], 1);
+    assert_eq!(d["s3"]["blocks"], 1);
+    assert_eq!(d["s4"]["waits"][0], json!({ "kind": "dep", "id": "s3" }));
+    assert_eq!(d["s5"]["startable"], true);
+    assert_eq!(
+        v["seats"],
+        json!([{ "assigneeId": fx.manager, "used": 1, "capacity": 1, "queued": 2 }])
+    );
+    assert_eq!(v["progress"]["queued"], 2);
+    assert_eq!(v["criticalPath"], json!(["s3", "s4"]));
+
+    // 용량 2 — 줄 머리(s3)가 시작 가능해지고 s2 만 남는다.
+    let out = answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "type": "plan", "capacity": { fx.manager.clone(): 2 } }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    assert!(out.contains(r#"\"ok\":true"#), "용량 적기: {out}");
+    let (_, _, doc) = plan_row(&admin, &root).await;
+    assert_eq!(doc["capacity"], json!({ fx.manager.clone(): 2 }));
+    assert_eq!(doc["managerId"], fx.manager.as_str(), "관리자는 그대로다");
+    let v = view().await;
+    assert_eq!(v["derived"]["s3"]["startable"], true);
+    assert_eq!(v["derived"]["s2"]["waits"][0]["pos"], 1);
+    assert_eq!(v["seats"][0]["capacity"], 2);
+    assert_eq!(v["progress"]["queued"], 1);
+
+    // null 로 지우면 기본 1 로 돌아간다.
+    answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "type": "plan", "capacity": { fx.manager.clone(): null } }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    let (_, _, doc) = plan_row(&admin, &root).await;
+    assert_eq!(doc["capacity"], json!({}));
+    assert_eq!(view().await["seats"][0]["capacity"], 1);
+    println!("thread_plan: 담당 용량 — 적기·지우기와 자리·줄·긴 사슬 읽기");
+}
