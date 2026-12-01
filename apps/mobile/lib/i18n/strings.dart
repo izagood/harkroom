@@ -1471,6 +1471,9 @@ abstract class Strings {
 /// 무조건 빨개지고, 그 시험을 끄면 진짜로 번역이 빠진 키도 함께 통과한다. 예외를
 /// **값으로** 적어 두는 것이 시험을 끄는 것보다 낫다 — 늘어나면 눈에 보인다.
 const Set<String> i18nAllowSameAsEnglish = {
+  // 카드 B 상태 줄 — 기호·선택지 이름·시각·계정 이름뿐이라 두 언어가 같다(Q4 designer a).
+  'cardAnswered',
+  'cardAnsweredBy',
   // 번호·기호뿐인 계획판 표기 — 두 언어가 같다(데스크톱 `plan.sum.cycle`·`plan.row.pr`·`plan.why.pr`).
   'planSumCycle',
   'planRowPr',
