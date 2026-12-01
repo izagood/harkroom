@@ -338,7 +338,7 @@ void main() {
       expect(parseA2uiHref('harkroom://plan/$mid/s3'), isA<A2uiPlanHref>().having((h) => h.stepId, 'step', 's3'));
       for (final bad in [
         'javascript:alert(1)', 'http://example.com', 'data:text/html,x', 'file:///etc/passwd',
-        'https://good.com@evil.com/', 'https://', 'harkroom://channel/$mid', 'harkroom://message/${mid.toUpperCase()}',
+        'https://good.example.com@evil.example.net/', 'https://', 'harkroom://channel/$mid', 'harkroom://message/${mid.toUpperCase()}',
         'https://exa mple.com',
       ]) {
         expect(parseA2uiHref(bad), isNull, reason: bad);
@@ -374,7 +374,7 @@ void main() {
     });
 
     testWidgets('스킴·모양이 틀린 링크는 그림 전체를 거절한다(schema·bad_link) — 누를 것이 없다', (tester) async {
-      for (final href in ['javascript:alert(1)', 'https://a.com@b.com/']) {
+      for (final href in ['javascript:alert(1)', 'https://a.example.com@b.example.net/']) {
         await tester.pumpWidget(_host(A2uiView(ui: _ui([
           {'id': 'root', 'component': 'Text', 'spans': [{'text': '눌러', 'href': href}]},
         ]))));

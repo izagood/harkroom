@@ -59,7 +59,7 @@ describe('A2uiPicture — v4 links', () => {
     expect(screen.queryByTestId('a2ui-link-host')).toBeNull();
   });
 
-  it.each(['javascript:alert(1)', 'http://example.com/x', 'https://good.com@evil.com/', `harkroom://channel/${MID}`])(
+  it.each(['javascript:alert(1)', 'http://example.com/x', 'https://good.example.com@evil.example.net/', `harkroom://channel/${MID}`])(
     'bad target %s rejects the whole picture — nothing to click',
     (href) => {
       const { container } = render(<A2uiPicture ui={payload([{ id: 'root', component: 'Text', spans: [{ text: 'click', href }] }])} />);

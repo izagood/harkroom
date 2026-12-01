@@ -120,7 +120,7 @@ bool _forbiddenLabel(String s) => s.runes.any((cp) => a2uiLabelForbidden.any((r)
 
 /// 링크 목적지(카탈로그 v4, shared `parseA2uiHref` 와 같은 규칙). 허용 스킴은 `https://`·`harkroom://` 둘뿐이다.
 /// - `https://<host>[:port][/?#…]` — 시스템 브라우저로 연다. 렌더러는 링크 옆에 목적지 host 를 늘 보인다.
-///   userinfo(`@`)·빈 host·host 밖 글자는 거절(`https://good.com@evil.com` 꼴).
+///   userinfo(`@`)·빈 host·host 밖 글자는 거절(`https://good.example.com@evil.example.net` 꼴).
 /// - `harkroom://message/<uuid>` · `harkroom://plan/<스레드 uuid>[/<단계 id>]` — 앱 안에서 연다.
 /// 렌더러도 그리기 전에 다시 부른다 — null 이면 링크 없이 글자만 그린다.
 sealed class A2uiHref {
@@ -220,7 +220,7 @@ bool _actionValue(Object? v) => v is String && _valueRe.hasMatch(v);
 bool _clickers(Map c) => !c.containsKey('allowedClickers') || const ['thread_viewers', 'requester'].contains(c['allowedClickers']);
 
 /// `$defs.href` — 스킴(`https://`·`harkroom://`)과 출력 가능한 ASCII 만. 모양은 [parseA2uiHref](구조 단계, `bad_link`).
-final _hrefSchemaRe = RegExp(r'^(https://|harkroom://)[!-~]+$');
+final _hrefSchemaRe = RegExp(r'^(?:https|harkroom)://[!-~]+$');
 bool _hrefSchema(Object? v) => v is String && _len(v) >= 12 && _len(v) <= a2uiHrefMax && _hrefSchemaRe.hasMatch(v);
 
 /// `$defs.link` — 표 칸 `{text, href}`.
