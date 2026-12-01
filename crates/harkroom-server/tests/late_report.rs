@@ -161,7 +161,6 @@ async fn late_report_on_a_closed_delegation_reaches_the_delegator_once() {
     let st = PostState {
         read: pool.clone(),
         write: pool.clone(),
-        up: harkroom_server::proxy::Upstream::new("http://127.0.0.1:0"),
         implicit_ok: true,
     };
     let alice = mk(&pool, "lr-alice", "human").await;

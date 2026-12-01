@@ -29,7 +29,6 @@ use super::merge_approval_peek::str_len_ok;
 use super::msg_read::is_uuid;
 use crate::auth::RequireAccount;
 use crate::directory::json_err;
-use crate::proxy::Upstream;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -183,7 +182,6 @@ const TRAIL_SQL: &str = "select action from audit_log \
         and target = $1 and detail->>'leaseId' = $2 and (detail->>'number')::int = $3::bigint and detail->>'headSha' = $4";
 
 pub struct ResultsState {
-    pub up: Upstream,
     pub read: Option<sqlx::PgPool>,
     /// 받을 `failed` 보고(CI 거절 아님)를 Rust 가 적는 글 경로 — 쓰기 풀에 [`MERGE_RESULTS_WRITE_PRIVILEGES`] 까지 있을 때만.
     pub post: Option<super::msg_post::PostState>,
@@ -1167,7 +1165,7 @@ pub async fn results_route(
             Err(e) => return crate::directory::internal(e),
         }
     }
-    super::msg_post::to_ts(st.up.clone(), peer, parts, bytes).await
+    super::msg_post::to_ts(peer, parts, bytes).await
 }
 
 /// `merge-checks` 의 이른 거절(`lease_invalid`·`bad_repo`)을 Rust 가 답할 때 쓰기 풀에 있어야 하는 권한 — 임대 정본 문장
@@ -1184,7 +1182,6 @@ pub const MERGE_CHECKS_DENY_PRIVILEGES: &[(&str, &str)] = &[
 ];
 
 pub struct ChecksState {
-    pub up: Upstream,
     /// 이른 거절 경로 — 쓰기 풀에 [`MERGE_CHECKS_DENY_PRIVILEGES`] 가 다 있을 때만.
     pub deny: Option<sqlx::PgPool>,
     /// 흔한 허락 길 — 쓰기 풀에 [`MERGE_CHECKS_ALLOW_PRIVILEGES`] 까지 다 있을 때만.
@@ -2599,12 +2596,11 @@ pub async fn checks_route(
             Err(e) => return crate::directory::internal(e),
         }
     }
-    super::msg_post::to_ts(st.up.clone(), peer, parts, bytes).await
+    super::msg_post::to_ts(peer, parts, bytes).await
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn routes(
-    up: Upstream,
     checks_deny: Option<sqlx::PgPool>,
     checks_allow: Option<sqlx::PgPool>,
     checks_card: Option<sqlx::PgPool>,
@@ -2652,7 +2648,6 @@ pub fn routes(
         router: t
             .router
             .with_state(Arc::new(ChecksState {
-                up: up.clone(),
                 deny: checks_deny,
                 allow: checks_allow,
                 card: checks_card,
@@ -2661,7 +2656,6 @@ pub fn routes(
                 enforce: checks_enforce,
             }))
             .merge(rt.router.with_state(Arc::new(ResultsState {
-                up,
                 read: results_read,
                 post: results_post,
                 watch: results_watch,

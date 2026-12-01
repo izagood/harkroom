@@ -23,7 +23,6 @@ use super::merge_approval_peek::str_len_ok;
 use super::msg_read::is_uuid;
 use crate::auth::RequireAccount;
 use crate::directory::json_err;
-use crate::proxy::Upstream;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -194,7 +193,6 @@ pub fn key_mismatch_response() -> Response {
 }
 
 pub struct ChecksState {
-    pub up: Upstream,
     /// 임대 거절 경로 — 쓰기 풀에 [`API_CHECKS_DENY_PRIVILEGES`] 가 다 있을 때만.
     pub deny: Option<sqlx::PgPool>,
     /// 임대가 유효한 본체 — 거기에 [`API_CHECKS_ALLOW_PRIVILEGES`] 까지 다 있을 때만.
@@ -1049,12 +1047,11 @@ pub async fn checks_route(
             Err(e) => return crate::directory::internal(e),
         }
     }
-    super::msg_post::to_ts(st.up.clone(), peer, parts, bytes).await
+    super::msg_post::to_ts(peer, parts, bytes).await
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn routes(
-    up: Upstream,
     deny: Option<sqlx::PgPool>,
     allow: bool,
     card: Option<super::msg_post::PostState>,
@@ -1079,7 +1076,6 @@ pub fn routes(
         .finish();
     crate::route_table::Routes {
         router: t.router.with_state(Arc::new(ChecksState {
-            up,
             deny,
             allow,
             bump: bump && allow && card.is_some(),

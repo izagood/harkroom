@@ -19,7 +19,6 @@ use super::thread_plan_start::{
 };
 use crate::auth::{RequireAccount, Via};
 use crate::directory::{internal, json_err, json_ok};
-use crate::proxy::Upstream;
 use crate::write::{Body, fastify_body};
 use axum::body::to_bytes;
 use axum::extract::{ConnectInfo, Path, Request, State};
@@ -35,7 +34,6 @@ use std::sync::Arc;
 pub struct ManagerState {
     /// MCP 계획 쓰기가 켜진 쓰기 풀 — 판정·쓰기·답 읽기를 다 여기서 한다.
     pub write: PgPool,
-    pub up: Upstream,
     /// 자동 진행 끄기 알림을 올릴 글 경로 — 끄기 칸 권한([`super::thread_plan_auto_off::THREAD_PLAN_AUTO_OFF_PRIVILEGES`])과
     /// 글 올리기 권한이 다 있을 때만 있다. 없으면 그 갈래는 TS 에 남는다.
     pub post: Option<super::msg_post::PostState>,
@@ -153,7 +151,7 @@ pub async fn put_manager(
         }
         Ok(ManagerWrite::Refused { code, fields }) => return err_fields(status_of(code), &fields),
         Ok(ManagerWrite::Deleted) => return code_err(StatusCode::NOT_FOUND, "no_plan"),
-        Ok(ManagerWrite::ToTs) => return to_ts(st.up.clone(), peer, parts, bytes).await,
+        Ok(ManagerWrite::ToTs) => return to_ts(peer, parts, bytes).await,
         Err(e) => return internal(e),
     }
     match plan_view_json(w, &me.id, &root).await {
@@ -328,7 +326,7 @@ pub async fn post_start(
         None
     } else {
         let Some(p) = st.post.as_ref() else {
-            return to_ts(st.up.clone(), peer, parts, bytes).await;
+            return to_ts(peer, parts, bytes).await;
         };
         Some(p)
     };

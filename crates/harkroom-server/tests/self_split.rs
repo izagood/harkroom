@@ -83,7 +83,6 @@ async fn self_piece_opens_without_team_and_keeps_siblings() {
     let st = PostState {
         read: pool.clone(),
         write: pool.clone(),
-        up: harkroom_server::proxy::Upstream::new("http://127.0.0.1:0"),
         implicit_ok: false,
     };
     let alice = mk(&pool, "ss-alice", "human").await;

@@ -12,7 +12,6 @@ use crate::auth::{Account, RequireAccount};
 use crate::core::mcp::grant_writes::repo_grant_scope;
 use crate::directory::{internal, json_err, json_ok};
 use crate::lists::is_zod_uuid;
-use crate::proxy::Upstream;
 use crate::trust_proxy::TrustProxy;
 use crate::write::{AuditEntry, BODY_LIMIT, Body, emit_event, record_audit};
 use axum::body::to_bytes;
@@ -51,7 +50,6 @@ pub const ACCOUNT_GRANT_GIVE_PRIVILEGES: &[(&str, &str)] = &[
 pub struct AccountGrantGiveState {
     pub write: PgPool,
     pub trust: Arc<TrustProxy>,
-    pub up: Upstream,
 }
 
 #[derive(Debug, PartialEq)]

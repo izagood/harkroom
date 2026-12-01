@@ -5,7 +5,6 @@
 use harkroom_server::core::mcp::pr_watch::auto_watch_on_queued;
 use harkroom_server::core::msg_post::PostState;
 use harkroom_server::core::pr_watch_status::{Status, report_status};
-use harkroom_server::proxy::Upstream;
 use sqlx::PgPool;
 
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -72,7 +71,6 @@ async fn queue_watch_without_member_row_or_grant() {
     let st = PostState {
         read: admin.clone(),
         write: admin.clone(),
-        up: Upstream::new("http://127.0.0.1:1"),
         implicit_ok: false,
     };
     let human = one(&admin, "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text", &["qw_human"]).await;

@@ -7,8 +7,8 @@
 
   자리 채우기:
     @BIN@        Rust 오퍼레이터 실행 파일   예) /Applications/Harkroom.app/Contents/MacOS/harkroom-operator-rs
-    @RUNNER@     Node 러너(절대 경로, 선택)  — 앱 번들에는 Node 러너가 없다. 그 경로에 파일이 없으면 오퍼레이터는 @BIN@ 옆의
-                 harkroom-runner-rs(Rust 러너)만 띄운다. 이 줄(runner-command 인자와 값)은 빼도 된다.
+    @RUNNER@     러너 실행 파일(절대 경로, 선택) 예) /Applications/Harkroom.app/Contents/MacOS/harkroom-runner-rs
+                 — 그 경로에 파일이 없으면 오퍼레이터는 @BIN@ 옆의 harkroom-runner-rs 를 띄운다. 이 줄(runner-command 인자와 값)은 빼도 된다.
     @BASE_URL@   커뮤니티 주소               예) https://team.example.com
     @KEY@        커뮤니티 키(라벨용 이름)     — register 가 찍은 설정 경로의 `c/<8자>` 를 쓴다
     @USER@       로그인 사용자 이름
@@ -16,7 +16,7 @@
   쓰는 법:
     @BIN@ register https://<host> <코드>      # 먼저 등록한다 — 끝에 이 커뮤니티의 serve 명령을 보여 준다
     sed -e 's|@BIN@|/Applications/Harkroom.app/Contents/MacOS/harkroom-operator-rs|g' \
-        -e 's|@RUNNER@|/Applications/Harkroom.app/Contents/MacOS/harkroom-runner|g' \
+        -e 's|@RUNNER@|/Applications/Harkroom.app/Contents/MacOS/harkroom-runner-rs|g' \
         -e 's|@BASE_URL@|https://<host>|g' -e 's|@KEY@|<8자>|g' -e "s|@USER@|$(whoami)|g" \
         ops/operator.plist.template > ~/Library/LaunchAgents/dev.harkroom.operator.<8자>.plist
     launchctl load ~/Library/LaunchAgents/dev.harkroom.operator.<8자>.plist
@@ -51,7 +51,7 @@
   <key>EnvironmentVariables</key>
   <dict>
     <!-- launchd 는 로그인 셸의 PATH 를 물려받지 않는다. 오퍼레이터는 러너에 로그인 셸의 PATH 를 따로 캐내
-         넘기지만, Node 러너 사이드카가 셔뱅 스크립트라 **러너를 실행할 node** 가 여기서도 발견돼야 한다(#513). -->
+         넘기지만, 러너가 부를 하네스 CLI(와 그것을 돌릴 node 등)가 여기서도 발견되게 적어 둔다(#513). -->
     <key>PATH</key><string>/Users/@USER@/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     <!-- 뿌리(~/.harkroom-agent/c/<8자>)를 HOME 에서 잰다 — 앱과 같은 HOME 이면 앱이 나중에 떠도 같은 소켓을 보고 물러난다. -->
     <key>HOME</key><string>/Users/@USER@</string>

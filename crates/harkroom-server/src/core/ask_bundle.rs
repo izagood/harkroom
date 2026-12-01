@@ -320,7 +320,7 @@ pub async fn answer(
         None => None,
         Some(v) => match super::decide_routes::once_from_body(Some(v)) {
             Some(o) => Some(o),
-            None => return to_ts(st.up.clone(), peer, parts, bytes).await,
+            None => return to_ts(peer, parts, bytes).await,
         },
     };
     if let Some(r) = visible_or_403(&st, &me.id, &id).await {
@@ -371,7 +371,7 @@ pub async fn answer(
                 m,
             );
         }
-        Ok(BundleLine::Hand) => return to_ts(st.up.clone(), peer, parts, bytes).await,
+        Ok(BundleLine::Hand) => return to_ts(peer, parts, bytes).await,
         Err(e) => return internal(e),
     }
     match answer_root(&st, &root, &option, &me.id, None).await {
@@ -422,7 +422,7 @@ pub async fn accept_recommended(
         if !skip {
             match super::decide_routes::bundle_line(&st, &me, false, true, &item.root_id, "").await
             {
-                Ok(BundleLine::Hand) => return to_ts(st.up.clone(), peer, parts, bytes).await,
+                Ok(BundleLine::Hand) => return to_ts(peer, parts, bytes).await,
                 Ok(_) => {}
                 Err(e) => return internal(e),
             }

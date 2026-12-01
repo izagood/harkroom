@@ -76,7 +76,7 @@ compose 밖에서 따로 띄우고 `AVCS_BASE_URL` 로 가리킨다(§0, §5):
 │  채널/스레드/DM UI · WS 실시간 · 작업 현황판 │
 └──────────────┬───────────────────────────────┘
                │ REST + WebSocket
-┌─ workspace-server (Node, Fastify) ───────────┐
+┌─ workspace-server (Rust, axum) ──────────────┐
 │  REST(채널·스레드·메시지·멤버십)             │
 │  WebSocket(알림 푸시) · MCP(에이전트 표면)   │
 │  avcs 이벤트 구독 → lease 상태 투영          │
@@ -138,8 +138,8 @@ compose 밖에서 따로 띄우고 `AVCS_BASE_URL` 로 가리킨다(§0, §5):
 
 ```
 harkroom/
-  packages/server     # Fastify: REST + WS + MCP + avcs lease 투영
-  packages/agent      # 멘션 러너: PTY 안에서 harness CLI 를 돌린다
+  crates/harkroom-server    # 서버(Rust, 실행 파일 harkroom-server-rs): REST + WS + MCP + avcs lease 투영
+  crates/harkroom-runner    # 멘션 러너(Rust, 실행 파일 harkroom-runner-rs): PTY 안에서 harness CLI 를 돌린다
   crates/harkroom-operator  # 러너 프로세스의 소유자(Rust, 실행 파일 harkroom-operator-rs) (기계마다 하나; 서버에 붙어 배정을 받고, 앱과는 unix 소켓)
   packages/desktop    # Tauri 2 + React
   packages/shared     # 프로토콜 타입·스키마 (server/desktop/agent/operator 공유)
@@ -387,7 +387,7 @@ Buzz 의 "Agent runtimes 탐지 + Install" 목록은 **의도적으로 베끼지
 `claude mcp add --transport http harkroom .../mcp --header "Authorization: Bearer <PAT>"`)
 에이전트가 harkroom의 도구를 쓸 수 있지만, 그것은 **사람이 프롬프트할 때만** 움직인다.
 `@handle` 을 불렀을 때 찾아오게 하려면 `inbox.poll` 을 물고 대기하는 프로세스가 필요하다 —
-`packages/agent` 가 그 참조 구현이며, 사용자가 직접 실행하는 외부 프로세스다(§6의 "상주형
+`crates/harkroom-runner` 가 그 참조 구현이며(오퍼레이터가 띄운다), 서버 밖의 프로세스다(§6의 "상주형
 에이전트(서버 호스팅)" 제외와 모순되지 않는다: 서버는 여전히 에이전트 런타임을 모른다).
 
 ### 인증
@@ -443,7 +443,7 @@ Buzz 의 "Agent runtimes 탐지 + Install" 목록은 **의도적으로 베끼지
 
 ### 에러 처리
 
-- **업데이트로 에이전트 세션이 끊기지 않는다**: 종료 신호(SIGTERM)를 받으면 소켓을 닫기
+- **업데이트로 에이전트 세션이 끊기지 않는다**(TS 서버 시절 기록 — 파일 이름은 옛 TS 것): 종료 신호(SIGTERM)를 받으면 소켓을 닫기
   **전에** in-flight `inbox.poll`을 정상 타임아웃과 같은 모양(빈 결과 200)으로 마감하고
   (`lifecycle.ts`), 그 응답들이 빠질 때까지 최대 2초 기다린 뒤 닫는다. `/mcp`는
   `reply.hijack()`으로 raw 소켓을 가져가 Fastify `close()`의 in-flight 대기 대상에서
@@ -557,7 +557,7 @@ Buzz 의 "Agent runtimes 탐지 + Install" 목록은 **의도적으로 베끼지
   내려야 한다). 삽입 실패는 **fail-open**이다 — `audit_log` 하나가 로그인을 막으면 감사 공백보다
   나쁘다. 실패는 요청 로그에 남는다. 조회는 admin 전용 `GET /audit`(id 커서 — 같은 밀리초에
   여러 건이 들어오면 시각 커서는 항목을 건너뛴다).
-- **관측**: 요청 로깅은 pino(Fastify 기본)이고 레벨은 `LOG_LEVEL`(기본 `info`)이다. 로그로
+- **관측**(TS 서버 시절 기록 — Rust 서버는 stderr 한 줄 로그이고 `LOG_LEVEL` 을 읽지 않는다): 요청 로깅은 pino(Fastify 기본)였다. 로그로
   자격증명이 새지 않는 것이 이 층의 요구사항이다 — `authorization`·`cookie` 헤더는 redact하고,
   URL 쿼리의 `ticket`·`token`·`idempotency-key` 값은 `REDACTED`로 치환한다(`logging.ts`).
   WS 티켓은 URL에 실리므로(브라우저가 헤더를 못 붙인다) 이 치환이 없으면 "URL은 프록시 로그에
@@ -569,7 +569,7 @@ Buzz 의 "Agent runtimes 탐지 + Install" 목록은 **의도적으로 베끼지
 ### 테스트 전략
 
 - Vitest, 프로젝트 test 스크립트 단일 진입.
-- server: Fastify inject + 실제 Postgres(compose test DB) 라우트 통합 테스트.
+- server: `cargo test`(crates/harkroom-server) + 실제 Postgres 통합 시험(`crates/harkroom-server/scripts/db-tests.sh`).
 - avcs 어댑터(`avcs/client.ts`): **실제 `@izagood/avcs-server`를 in-process로 띄워**
   검증한다. 아래 "contract test 승격"이 완료된 상태다 — fake 상대로 통과하는 테스트는
   wire 드리프트를 잡지 못한다는 것을 실제로 겪었다(fake는 `204`/`{entries}`를 가정했고
@@ -675,4 +675,4 @@ harkroom 개발 워크스페이스를 harkroom 자신으로 운영할 수 있다
 7. **workspace-server를 업데이트(프로세스 교체)해도 에이전트 세션은 중단되지 않는다** —
    진행 중이던 `inbox.poll`은 빈 결과로 정상 마감되고, 교체된 인스턴스에서 같은 에이전트의
    다음 poll이 그동안 쌓인 inbox를 그대로 받으며, 교체를 가로지른 재시도는 메시지를
-   중복 생성하지 않는다 (`packages/server/test/restart.test.ts`)
+   중복 생성하지 않는다 (옛 TS `packages/server/test/restart.test.ts` 가 지키던 계약 — 그 시험은 TS 서버와 함께 빠졌다)

@@ -12,7 +12,7 @@
 //!   본문과 `failure.reason` 에 「디스크가 가득 찼다(남은 N GB)」를 적는다. 허브·배정·박동 중 하나라도 못 읽으면 옛 문장 그대로다.
 //!   실리는 것은 남은 용량 하나다 — 경로·기기 이름은 박동에 칸이 없다.
 //! - 한 번에 `STALE_SWEEP_BATCH` 묶음. 한 묶음의 실패는 기록만 하고 나머지를 계속한다.
-use super::{GateResult, Side, run_gated};
+use super::{GateResult, run_gated};
 use crate::core::audience::audience_for;
 use crate::core::msg_post::{self, Origin, Outcome, PostBody, PostState};
 use serde_json::{Map, Value, json};
@@ -273,7 +273,7 @@ pub fn spawn(gate: PgPool, st: PostState) -> tokio::task::JoinHandle<()> {
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             every.tick().await;
-            match run_gated(&gate, "stale", Side::Rust, || async {
+            match run_gated(&gate, "stale", || async {
                 sweep(&st, Opts::default()).await.map(|_| ())
             })
             .await

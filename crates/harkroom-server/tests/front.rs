@@ -1,40 +1,10 @@
 //! 앞단이 요청을 상류(TS 서버)로 그대로 넘기는지 — 가짜 상류를 띄워 받은 것을 그대로 되돌려 보게 한다.
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
-use harkroom_server::proxy::{Upstream, router};
+use harkroom_server::proxy::router;
 use harkroom_server::schema::{KNOWN_MIGRATIONS, compare};
 use std::net::SocketAddr;
 use tokio_tungstenite::tungstenite::handshake::client::generate_key;
-
-/// 받은 메서드·경로·헤더·본문을 JSON 비슷한 글로 되돌린다.
-async fn echo(req: Request<Body>) -> axum::response::Response {
-    let (parts, body) = req.into_parts();
-    let body = to_bytes(body, 1 << 20).await.unwrap();
-    let mut headers: Vec<String> = parts
-        .headers
-        .iter()
-        .map(|(k, v)| format!("{k}={}", v.to_str().unwrap_or("?")))
-        .collect();
-    headers.sort();
-    let text = format!(
-        "{} {}\n{}\n{}",
-        parts.method,
-        parts.uri,
-        headers.join("\n"),
-        String::from_utf8_lossy(&body)
-    );
-    axum::response::Response::builder()
-        .status(if parts.uri.path() == "/missing" {
-            404
-        } else {
-            200
-        })
-        .header("x-from", "upstream")
-        .header("connection", "close, x-secret-hop")
-        .header("x-secret-hop", "1")
-        .body(Body::from(text))
-        .unwrap()
-}
 
 async fn serve(app: axum::Router) -> SocketAddr {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -47,8 +17,8 @@ async fn serve(app: axum::Router) -> SocketAddr {
     a
 }
 
-async fn front_over(upstream: &str) -> SocketAddr {
-    serve(router(Upstream::new(upstream))).await
+async fn front_over() -> SocketAddr {
+    serve(router()).await
 }
 
 async fn send(
@@ -81,9 +51,8 @@ async fn send(
 
 #[tokio::test]
 async fn unserved_paths_and_upgrades_are_closed_with_404() {
-    // TS 넘김을 닫았다(11-21) — 상류가 살아 있어도 넘기지 않고 고정 404 `not_found` 로 답한다.
-    let up = serve(axum::Router::new().fallback(echo)).await;
-    let front = front_over(&format!("http://{up}")).await;
+    // TS 넘김을 닫았다(11-21) — 답하지 않는 경로는 고정 404 `not_found` 로 답한다.
+    let front = front_over().await;
     for (m, path) in [
         (Method::GET, "/readyz"),
         (Method::POST, "/missing?x=1"),
@@ -117,11 +86,7 @@ async fn unserved_paths_and_upgrades_are_closed_with_404() {
 
 #[tokio::test]
 async fn front_health_is_answered_here() {
-    let dead = {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        l.local_addr().unwrap()
-    };
-    let front = front_over(&format!("http://{dead}")).await;
+    let front = front_over().await;
     let (status, _, text) = send(front, Method::GET, "/front/healthz", &[], "").await;
     assert_eq!(status, 200);
     assert!(text.contains("\"front\":\"rust\""));
@@ -150,8 +115,6 @@ fn schema_compare_refuses_missing_and_tolerates_newer() {
 #[tokio::test]
 async fn core_table_closes_other_methods_on_same_path() {
     use harkroom_server::route_table::{Table, ts_fallback};
-    let up = serve(axum::Router::new().fallback(echo)).await;
-    let upstream = Upstream::new(&format!("http://{up}"));
     let core = || {
         Table::<()>::new()
             .get("/channels/{id}/messages", || async { "rust" })
@@ -165,11 +128,11 @@ async fn core_table_closes_other_methods_on_same_path() {
     };
 
     // 고침 없이 — 같은 경로의 POST 는 코어가 405 로 막는다(이 시험이 무엇을 지키는지).
-    let bare = serve(core().merge(router(upstream.clone()))).await;
+    let bare = serve(core().merge(router())).await;
     let (s, _, _) = send(bare, Method::POST, "/channels/c1/messages", &[], "{}").await;
     assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED);
 
-    let front = serve(ts_fallback(core(), upstream.clone()).merge(router(upstream))).await;
+    let front = serve(ts_fallback(core()).merge(router())).await;
     let (s, _, text) = send(front, Method::GET, "/channels/c1/messages", &[], "").await;
     assert_eq!(
         (s, text.as_str()),

@@ -7,7 +7,7 @@
 //! - 묶음이 꽉 찼으면 다음 묶음을 바로 돈다(TS 와 같다).
 //! - 이중 실행: 평소엔 문지기(이름 `mandate.idle`)가 한쪽만 돌린다. 그 아래에서도 행 단위 `skip locked` + `ended_at is null` 이
 //!   한 위임을 한 번만 끝낸다(감사 줄도 한 번). 카드 갱신은 `endedAt is null` 조건이라 두 번 써지지 않는다.
-use super::{GateResult, Side, run_gated};
+use super::{GateResult, run_gated};
 use crate::core::audience::audience_for;
 use crate::core::msg_read::message_by_id;
 use crate::write::{AuditEntry, record_audit};
@@ -153,7 +153,7 @@ pub fn spawn(gate: PgPool, pool: PgPool) -> tokio::task::JoinHandle<()> {
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             every.tick().await;
-            match run_gated(&gate, "mandate.idle", Side::Rust, || async {
+            match run_gated(&gate, "mandate.idle", || async {
                 sweep(&pool).await.map(|_| ())
             })
             .await

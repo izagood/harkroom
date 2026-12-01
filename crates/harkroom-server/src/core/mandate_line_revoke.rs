@@ -11,7 +11,6 @@ use super::ask_sync::announce_updated;
 use crate::auth::{Auth, Via};
 use crate::directory::{internal, json_err, json_ok};
 use crate::lists::is_zod_uuid;
-use crate::proxy::Upstream;
 use crate::write::{AuditEntry, record_audit};
 use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::StatusCode;
@@ -56,7 +55,6 @@ const CARD_SQL: &str = "update message m set meta = jsonb_set(m.meta, '{permissi
 
 pub struct MandateLineRevokeState {
     pub write: PgPool,
-    pub up: Upstream,
 }
 
 fn not_found() -> Response {
@@ -137,7 +135,7 @@ pub async fn delete_line(
         }
         // 상시 줄인지 없는 줄인지 — TS `listMandateLines` 판정(아직 쓴 것 없음).
         let req = Request::from_parts(parts, axum::body::Body::from(bytes));
-        return crate::proxy::forward(State(st.up.clone()), ConnectInfo(peer), req).await;
+        return crate::proxy::forward(ConnectInfo(peer), req).await;
     };
     record_audit(
         &st.write,

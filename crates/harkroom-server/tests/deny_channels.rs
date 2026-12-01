@@ -83,14 +83,12 @@ async fn app(pool: &PgPool) -> String {
         write: Some(pool.clone()),
     };
     let cors = Arc::new(harkroom_server::cors::Cors::from_env_value(None));
-    let up = || harkroom_server::proxy::Upstream::new("http://127.0.0.1:0");
     let store = std::env::temp_dir().join(format!("deny-channels-{}", std::process::id()));
     let r = channel_members::routes(
         channel_members::MembersState {
             post: msg_post::PostState {
                 read: pool.clone(),
                 write: pool.clone(),
-                up: up(),
                 implicit_ok: false,
             },
             trust: TrustProxy::None,

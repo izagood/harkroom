@@ -62,7 +62,6 @@ async fn app(pool: &PgPool) -> String {
     let r = agent_create::routes(
         agent_create::AgentCreateState {
             pool: pool.clone(),
-            up: harkroom_server::proxy::Upstream::new("http://127.0.0.1:0"),
             write: Some(pool.clone()),
             patch_write: None,
             patch_rename: false,
@@ -225,7 +224,6 @@ async fn app2(pool: &PgPool) -> String {
             account_grant_give::AccountGrantGiveState {
                 write: pool.clone(),
                 trust: trust.clone(),
-                up: harkroom_server::proxy::Upstream::new("http://127.0.0.1:0"),
             },
             auth(),
             cors.clone(),

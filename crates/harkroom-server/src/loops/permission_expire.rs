@@ -10,7 +10,7 @@
 //!   meta 의 시각 글자에 같이 쓴다(C5c-2a 와 같은 선택).
 //! - 이중 실행: 평소엔 문지기(이름 `permission.expire`)가 한쪽만 돌린다. 그 아래에서도 행 단위 `skip locked` + `status = 'pending'`
 //!   이 한 요청을 한 번만 만료하고(감사·깨움도 한 번), 카드 닫기는 `closedAt is null` 조건이라 두 번 써지지 않는다.
-use super::{GateResult, Side, run_gated};
+use super::{GateResult, run_gated};
 use crate::core::ask_sync::{announce_updated, sync_ask_mirrors, wake_asker};
 use crate::write::{AuditEntry, record_audit};
 use serde_json::json;
@@ -150,7 +150,7 @@ pub fn spawn(gate: PgPool, pool: PgPool) -> tokio::task::JoinHandle<()> {
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             every.tick().await;
-            match run_gated(&gate, "permission.expire", Side::Rust, || async {
+            match run_gated(&gate, "permission.expire", || async {
                 sweep(&pool).await.map(|_| ())
             })
             .await

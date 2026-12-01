@@ -76,7 +76,6 @@ async fn deadline_closed_pieces_wake_the_parent_once() {
     let st = PostState {
         read: pool.clone(),
         write: pool.clone(),
-        up: harkroom_server::proxy::Upstream::new("http://127.0.0.1:0"),
         implicit_ok: false,
     };
     let alice = mk(&pool, "sc-alice", "human").await;

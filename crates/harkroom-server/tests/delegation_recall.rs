@@ -153,7 +153,6 @@ async fn silent_delegate_is_recalled_twice_then_blocked_and_the_lead_is_told_onc
     let st = PostState {
         read: admin.clone(),
         write: admin.clone(),
-        up: harkroom_server::proxy::Upstream::new("http://127.0.0.1:0"),
         implicit_ok: false,
     };
     for n in 1..=RECALL_MAX {
@@ -611,7 +610,6 @@ async fn refined_judgment_skips_covered_turns_and_drops_stale_recall_lines() {
     let st = PostState {
         read: admin.clone(),
         write: admin.clone(),
-        up: harkroom_server::proxy::Upstream::new("http://127.0.0.1:0"),
         implicit_ok: false,
     };
     let (c, step) = commit_step(&admin, &root, &delegate, Verdict::Silent, by(other_s))

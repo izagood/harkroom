@@ -6,7 +6,7 @@
 //!   그때쯤이면 모든 프로세스가 이미 읽었다 — 리스너는 NOTIFY 를 받는 즉시 id 로 다시 읽는다.
 //! - 이중 실행: 평소에는 문지기(`run_gated`, 이름 `outbox.prune`)가 한쪽만 돌린다. 그 아래에서도 이 delete 는 멱등이다 — 두 쪽이
 //!   같은 줄을 동시에 지우려 하면 뒤 쪽은 줄 잠금을 기다린 뒤 이미 지워진 줄을 건너뛴다(0건). 지운 수의 합이 정확하다(시험이 보인다).
-use super::{GateResult, Side, run_gated};
+use super::{GateResult, run_gated};
 use sqlx::PgPool;
 use std::time::Duration;
 
@@ -40,7 +40,7 @@ pub fn spawn(gate: PgPool, pool: PgPool) -> tokio::task::JoinHandle<()> {
         loop {
             every.tick().await;
             let p = &pool;
-            match run_gated(&gate, "outbox.prune", Side::Rust, || async move {
+            match run_gated(&gate, "outbox.prune", || async move {
                 prune(p).await.map(|_| ())
             })
             .await

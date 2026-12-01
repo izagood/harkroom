@@ -17,7 +17,6 @@ use super::audience::audience_for;
 use super::msg_read::{channel_visible, is_uuid, message_by_id};
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err};
-use crate::proxy::Upstream;
 use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{StatusCode, header};
@@ -55,7 +54,6 @@ const TS_ONLY_MARKERS: &[&str] = &[
 pub struct AskState {
     pub read: PgPool,
     pub write: PgPool,
-    pub up: Upstream,
     /// C3b-3c — 권한 카드 **거절** 쓰기 풀([`super::decide_core::deny_pool`] 이 두 겹 검사로 준 것). `None` 이면 거절도 TS 가 맡는다.
     pub deny: Option<PgPool>,
     /// S5.3 B2 — 권한 카드 **승인**(소유자, tool 7일·command 1회/1시간) 쓰기 풀([`super::decide_approve::approve_pool`]). `None` 이면 TS.
@@ -717,13 +715,11 @@ where
 }
 
 pub(super) async fn to_ts(
-    up: Upstream,
     peer: SocketAddr,
     parts: axum::http::request::Parts,
     bytes: axum::body::Bytes,
 ) -> Response {
     crate::proxy::forward(
-        State(up),
         ConnectInfo(peer),
         Request::from_parts(parts, Body::from(bytes)),
     )
@@ -805,7 +801,7 @@ pub async fn answer(
     };
     match hand {
         Ok(false) => {}
-        Ok(true) => return to_ts(st.up.clone(), peer, parts, bytes).await,
+        Ok(true) => return to_ts(peer, parts, bytes).await,
         Err(e) => return internal(e),
     }
     let actor = me.id.clone();
@@ -854,7 +850,7 @@ pub async fn close(
     }
     match hand_plain_to_ts(&st.read, &message).await {
         Ok(false) => {}
-        Ok(true) => return to_ts(st.up.clone(), peer, parts, bytes).await,
+        Ok(true) => return to_ts(peer, parts, bytes).await,
         Err(e) => return internal(e),
     }
     let (actor, admin) = (me.id.clone(), me.is_admin);

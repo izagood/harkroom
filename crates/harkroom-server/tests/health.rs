@@ -1,4 +1,4 @@
-//! S5.4 H1 — `/healthz`·`/readyz`·`/metrics` 를 앞단이 TS 와 같은 경로·꼴·코드·인증으로 답하는지, 되돌림 env 가 먹는지.
+//! S5.4 H1 — `/healthz`·`/readyz`·`/metrics` 를 앞단이 TS 와 같은 경로·꼴·코드·인증으로 답하는지.
 //! DB 를 쓰는 `/metrics` 200 시험은 `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 mod common;
 
@@ -6,25 +6,8 @@ use axum::http::{Method, StatusCode};
 use common::{send, serve};
 use harkroom_server::auth::{MetricsToken, hash_token};
 use harkroom_server::health::{AVCS_STALL_MS, avcs_connected, canonical_avcs};
-use harkroom_server::proxy::Upstream;
-use harkroom_server::routes::{self, AppState, MOVED, OPEN, TsOverrides};
+use harkroom_server::routes::{self, AppState, MOVED, OPEN};
 use serde_json::Value;
-
-/// 가짜 TS — `/healthz` 는 TS 꼴로, 나머지는 `ts <path>`.
-async fn ts() -> String {
-    let app = axum::Router::new()
-        .route(
-            "/healthz",
-            axum::routing::get(|| async {
-                (
-                    [("content-type", "application/json")],
-                    r#"{"ok":true,"avcs":{"connected":true},"push":"ok","mail":"off","version":"9.9.9","commit":"abc1234","startedAt":"2026-01-01T00:00:00.000Z"}"#,
-                )
-            }),
-        )
-        .fallback(|req: axum::extract::Request| async move { format!("ts {}", req.uri().path()) });
-    format!("http://{}", serve(app).await)
-}
 
 fn lazy_pool(url: &str) -> sqlx::PgPool {
     sqlx::postgres::PgPoolOptions::new()
@@ -33,25 +16,19 @@ fn lazy_pool(url: &str) -> sqlx::PgPool {
         .unwrap()
 }
 
-async fn front(up: &str, pool: sqlx::PgPool, ts_env: &str) -> String {
-    front_with(up, pool, ts_env, None).await
+async fn front(pool: sqlx::PgPool) -> String {
+    front_with(pool, None).await
 }
 
-async fn front_with(
-    up: &str,
-    pool: sqlx::PgPool,
-    ts_env: &str,
-    metrics_token: Option<&str>,
-) -> String {
+async fn front_with(pool: sqlx::PgPool, metrics_token: Option<&str>) -> String {
     let state = AppState {
-        up: Upstream::new(up),
         pool,
         write: None,
         trust: Default::default(),
         cors: std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
         metrics_token: MetricsToken::from_env_value(metrics_token),
     };
-    let app = routes::router(state, MOVED, &TsOverrides::parse(Some(ts_env)));
+    let app = routes::router(state, MOVED);
     format!("http://{}", serve(app).await)
 }
 
@@ -98,7 +75,7 @@ fn assert_own_fields(v: &Value) {
 
 #[tokio::test]
 async fn healthz_is_open_and_does_not_borrow_version_from_ts() {
-    let base = front(&ts().await, lazy_pool(DEAD_DB), "").await;
+    let base = front(lazy_pool(DEAD_DB)).await;
     let (s, h, t) = send(&base, Method::GET, "/healthz", &[], "").await;
     assert_eq!(s, StatusCode::OK, "{t}");
     assert!(
@@ -119,7 +96,7 @@ async fn healthz_is_open_and_does_not_borrow_version_from_ts() {
 
 #[tokio::test]
 async fn healthz_without_ts_still_answers_all_fields() {
-    let base = front("http://127.0.0.1:1", lazy_pool(DEAD_DB), "").await;
+    let base = front(lazy_pool(DEAD_DB)).await;
     let (s, _, t) = send(&base, Method::GET, "/healthz", &[], "").await;
     assert_eq!(s, StatusCode::OK);
     let v: Value = serde_json::from_str(&t).unwrap();
@@ -144,7 +121,7 @@ async fn healthz_without_ts_still_answers_all_fields() {
 
 #[tokio::test]
 async fn readyz_is_open_and_500s_when_db_is_down() {
-    let base = front(&ts().await, lazy_pool(DEAD_DB), "").await;
+    let base = front(lazy_pool(DEAD_DB)).await;
     let (s, _, t) = send(&base, Method::GET, "/readyz", &[], "").await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
     let v: Value = serde_json::from_str(&t).unwrap();
@@ -153,7 +130,7 @@ async fn readyz_is_open_and_500s_when_db_is_down() {
 
 #[tokio::test]
 async fn metrics_requires_an_account() {
-    let base = front(&ts().await, lazy_pool(DEAD_DB), "").await;
+    let base = front(lazy_pool(DEAD_DB)).await;
     let (s, _, t) = send(&base, Method::GET, "/metrics", &[], "").await;
     assert_eq!(s, StatusCode::UNAUTHORIZED, "{t}");
 }
@@ -227,7 +204,7 @@ async fn metrics_and_readyz_with_db() {
         .execute(&pool)
         .await
         .unwrap();
-    let base = front(&ts().await, pool.clone(), "").await;
+    let base = front(pool.clone()).await;
     let (s, _, t) = send(&base, Method::GET, "/readyz", &[], "").await;
     assert_eq!((s, t.as_str()), (StatusCode::OK, r#"{"ok":true}"#));
     let auth = format!("Bearer {token}");
@@ -265,7 +242,7 @@ async fn metrics_and_readyz_with_db() {
     assert!(!t.contains("} 7\n"), "{t}");
 
     // 지표 전용 토큰(`HARKROOM_METRICS_TOKEN`) — `/metrics` 하나에만 통하고, 계정 토큰은 그대로 통한다.
-    let on = front_with(&ts().await, pool.clone(), "", Some(METRICS_TOKEN)).await;
+    let on = front_with(pool.clone(), Some(METRICS_TOKEN)).await;
     let scrape = format!("Bearer {METRICS_TOKEN}");
     let (s, _, t) = send(
         &on,
@@ -320,7 +297,7 @@ async fn metrics_and_readyz_with_db() {
     assert_eq!(s, StatusCode::OK, "{t}");
     // env 가 없거나 비었으면 전용 토큰 경로는 꺼진다(지금 동작 그대로).
     for off in [None, Some(""), Some("  ")] {
-        let base = front_with(&ts().await, pool.clone(), "", off).await;
+        let base = front_with(pool.clone(), off).await;
         let (s, _, _) = send(
             &base,
             Method::GET,

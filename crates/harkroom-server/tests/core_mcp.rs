@@ -6,7 +6,6 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use harkroom_server::auth::{Account, Auth};
 use harkroom_server::core::mcp::route::{AnswerFut, BODY_LIMIT, McpState, handle};
-use harkroom_server::proxy::Upstream;
 use http_body_util::BodyExt;
 use std::time::Duration;
 
@@ -47,7 +46,6 @@ async fn front() -> String {
         .route_layer(axum::middleware::from_fn(fake_auth))
         .with_state(McpState {
             writes: Default::default(),
-            up: Upstream,
             // 이 시험들의 요청은 Rust 가 답하는 도구에 닿지 않는다(닿아도 입장 확인이 TS 흉내에서 끝난다) — 연결하지 않는 풀.
             pool: sqlx::postgres::PgPoolOptions::new()
                 .connect_lazy("postgres://nobody@127.0.0.1:1/none")
@@ -162,11 +160,6 @@ async fn body_over_ts_limit_is_413() {
 
 // ── C4a-2 `serve` — 갈림 → 전송 조건 → 입장 확인(TS `/mcp/admit`) → 도구 답(SSE) ──
 
-/// 예전 상류(TS `/mcp/admit`) 자리 — 이제 아무 데도 잇지 않는다(넘김을 닫아 입장 확인을 물을 곳이 없다).
-fn no_upstream() -> Upstream {
-    Upstream
-}
-
 fn ci() -> axum::extract::ConnectInfo<std::net::SocketAddr> {
     axum::extract::ConnectInfo("127.0.0.1:9".parse().unwrap())
 }
@@ -204,7 +197,6 @@ fn stub(tool: &'static str, args: serde_json::Value) -> AnswerFut {
 async fn serve_without_local_admit_does_not_run_the_tool() {
     use harkroom_server::core::mcp::route::serve;
     let r = serve(
-        &no_upstream(),
         ci(),
         &mcp_headers(&[]),
         CALL.as_bytes(),
@@ -218,7 +210,6 @@ async fn serve_without_local_admit_does_not_run_the_tool() {
 #[tokio::test]
 async fn serve_declines_before_admit_when_not_ours() {
     use harkroom_server::core::mcp::route::serve;
-    let up = no_upstream();
     let h = mcp_headers(&[]);
     // 갈림 밖 · 빈 목록 · 전송 조건 실패 · 알림(id 없음) · 깨진 JSON — 모두 입장 확인 전에 `None`(부르는 쪽이 고정 답).
     let notif = r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"channel.list"}}"#;
@@ -230,7 +221,7 @@ async fn serve_declines_before_admit_when_not_ours() {
     ];
     for (hh, body, served) in cases {
         assert!(
-            serve(&up, ci(), hh, body.as_bytes(), served, &stub)
+            serve(ci(), hh, body.as_bytes(), served, &stub)
                 .await
                 .is_none(),
             "{body} {served:?}"
@@ -238,28 +229,14 @@ async fn serve_declines_before_admit_when_not_ours() {
     }
     let bad_accept = mcp_headers(&[("accept", "application/json")]);
     assert!(
-        serve(
-            &up,
-            ci(),
-            &bad_accept,
-            CALL.as_bytes(),
-            &["channel.list"],
-            &stub
-        )
-        .await
-        .is_none()
+        serve(ci(), &bad_accept, CALL.as_bytes(), &["channel.list"], &stub)
+            .await
+            .is_none()
     );
     let bad_ver = mcp_headers(&[("mcp-protocol-version", "1999-01-01")]);
     assert!(
-        serve(
-            &up,
-            ci(),
-            &bad_ver,
-            CALL.as_bytes(),
-            &["channel.list"],
-            &stub
-        )
-        .await
-        .is_none()
+        serve(ci(), &bad_ver, CALL.as_bytes(), &["channel.list"], &stub)
+            .await
+            .is_none()
     );
 }

@@ -17,7 +17,6 @@ use super::attachment_store::{LocalStorage, StoreError};
 use super::relay_routes::{Verdict, check_owner_or_admin};
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err};
-use crate::proxy::Upstream;
 use axum::body::Body;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderValue, StatusCode, header};
@@ -54,7 +53,6 @@ pub const AVATAR_SOURCE_HEADER: &str = "x-harkroom-avatar-source";
 pub struct AvatarReadState {
     pub read: PgPool,
     pub storage: LocalStorage,
-    pub up: Upstream,
 }
 
 /// `raster` 쿼리 판정. `Some(true)`: `raster=1` 하나, `Some(false)`: 없음, `None`: 그 밖의 꼴(zod 400).

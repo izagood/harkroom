@@ -46,7 +46,6 @@ use super::turn_settle;
 use super::wake_preempt;
 use crate::auth::{RequireAccount, Via};
 use crate::directory::{internal, json_err};
-use crate::proxy::Upstream;
 use crate::write::BODY_LIMIT;
 use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, Path, Request, State};
@@ -144,7 +143,6 @@ const MAX_ATTACHMENTS: usize = 10;
 pub struct PostState {
     pub read: PgPool,
     pub write: PgPool,
-    pub up: Upstream,
     /// 쓰기 풀에 암묵 위임 칸([`implicit_delegation::IMPLICIT_DELEGATION_PRIVILEGES`])이 있는가(C1c-4d). 없으면 암묵 위임을 적을
     /// 수 있는(모드가 꺼짐이 아닌) 에이전트 부름만 TS 로 넘긴다.
     pub implicit_ok: bool,
@@ -541,13 +539,11 @@ fn bad() -> Response {
 }
 
 pub(crate) async fn to_ts(
-    up: Upstream,
     peer: SocketAddr,
     parts: axum::http::request::Parts,
     bytes: axum::body::Bytes,
 ) -> Response {
     crate::proxy::forward(
-        State(up),
         ConnectInfo(peer),
         Request::from_parts(parts, Body::from(bytes)),
     )
@@ -1592,7 +1588,7 @@ pub async fn post(
     let human_session = me.kind == "human" && auth.via == Some(Via::Session);
     let author_is_agent = me.kind == "agent";
     if !(human_session || author_is_agent) {
-        return to_ts(st.up.clone(), peer, parts, bytes).await;
+        return to_ts(peer, parts, bytes).await;
     }
     if !is_uuid(&id) {
         return bad();
@@ -1609,11 +1605,11 @@ pub async fn post(
     };
     // 하네스 목록을 볼 수 없으면(오퍼레이터 코어가 TS) 고르기 글은 TS 몫이다 — 아직 아무것도 읽거나 쓰지 않았다.
     if !picks.is_empty() && !rs.models {
-        return to_ts(st.up.clone(), peer, parts, bytes).await;
+        return to_ts(peer, parts, bytes).await;
     }
     let chat_on = rs.chat_decide && rs.chat.is_some();
     if guard_to_ts(&input.body, chat_on) {
-        return to_ts(st.up.clone(), peer, parts, bytes).await;
+        return to_ts(peer, parts, bytes).await;
     }
     // 글 승인 판정은 사람 세션 글만(TS 라우트). 선택 카드를 링크한 글은 TS P5(`answerAskFromMessage`) 몫 — 쓰기 전에 넘긴다.
     // P3c — 선택 카드 글 답(TS P5 `answerAskFromMessage`)도 Rust 가 커밋 뒤에 한다(`chat_ask`). 카드 닫기는 그 뒤로 미룬다.
@@ -1711,7 +1707,7 @@ pub async fn post(
     {
         Err(e) => internal(e),
         // 세 사유를 400 하나로 합친다 — TS 와 같이, 남의 업로드 id 가 있는지 알리는 신호가 되지 않게.
-        Ok(Outcome::ToTs | Outcome::Rejected(_)) => to_ts(st.up.clone(), peer, parts, bytes).await,
+        Ok(Outcome::ToTs | Outcome::Rejected(_)) => to_ts(peer, parts, bytes).await,
         Ok(Outcome::BadThread) => json_err(
             StatusCode::BAD_REQUEST,
             "bad_thread",

@@ -356,7 +356,7 @@ pub async fn results_route(
         .unwrap_or_default();
     match report(&st.post, &me.id, operator, &b).await {
         Err(e) => internal(e),
-        Ok(Done::ToTs) => to_ts(st.post.up.clone(), peer, parts, bytes).await,
+        Ok(Done::ToTs) => to_ts(peer, parts, bytes).await,
         Ok(Done::Refused(s, code)) => {
             json_err(s, code, &format!("api result not recorded: {code}"))
         }

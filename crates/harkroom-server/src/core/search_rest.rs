@@ -13,7 +13,6 @@ use crate::auth::RequireAccount;
 use crate::core::mcp::respond::minify;
 use crate::core::mcp::search::{LIMIT, SEARCH_MAX_AUTHORS, SEARCH_MAX_OFFSET, has_more, sql};
 use crate::directory::{internal, json_err, json_ok};
-use crate::proxy::Upstream;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -24,8 +23,6 @@ use std::sync::Arc;
 pub struct SearchState {
     /// 읽기 풀 — SELECT 만 한다.
     pub pool: PgPool,
-    /// Rust 가 맡지 않는 요청을 넘길 TS.
-    pub up: Upstream,
 }
 
 /// 검사를 통과한 질의 — TS `searchMessages` 에 넘기는 값과 같다.

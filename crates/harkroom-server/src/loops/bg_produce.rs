@@ -369,7 +369,7 @@ pub fn spawn(
     enabled: bool,
     daily_max: i64,
 ) -> tokio::task::JoinHandle<()> {
-    use super::{GateResult, Side, run_gated};
+    use super::{GateResult, run_gated};
     tokio::spawn(async move {
         let mut producer = Producer::default();
         let mut every = tokio::time::interval(super::bg::BG_SWEEP_INTERVAL);
@@ -379,7 +379,7 @@ pub fn spawn(
             if !enabled {
                 continue;
             }
-            match run_gated(&gate, "bg.produce", Side::Rust, || async {
+            match run_gated(&gate, "bg.produce", || async {
                 let tick = Tick::read(&pool).await?;
                 if !producer.due(&tick) {
                     return Ok(());

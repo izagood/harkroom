@@ -5,9 +5,9 @@
 //! - 답: SSE 한 조각 `event: message\ndata: <JSON-RPC>\n\n` + SDK 와 같은 헤더([`sse`]).
 //! - 입장 확인: presence·leakGuard·백그라운드 허용 목록은 TS `/mcp/admit` 에 호출자 자신의 자격으로 묻는다([`admit`]).
 //!   그 답을 못 받으면(상류 오류·200 아님·모양 다름) **Rust 는 답하지 않고 원래 요청을 TS 로 넘긴다** — 확인을 건너뛰는 쪽으로 틀리지 않는다.
-use crate::proxy::{self, Upstream};
+use crate::proxy;
 use axum::body::{Body, to_bytes};
-use axum::extract::{ConnectInfo, State};
+use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, header};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
@@ -150,7 +150,6 @@ const ADMIT_HEADERS: &[&str] = &[
 ];
 
 pub async fn admit(
-    up: &Upstream,
     ci: ConnectInfo<SocketAddr>,
     orig: &HeaderMap,
     tool: &str,
@@ -169,7 +168,7 @@ pub async fn admit(
     let Ok(req) = req.body(Body::from(body)) else {
         return Admit::Unknown;
     };
-    let res = proxy::forward(State(up.clone()), ci, req).await;
+    let res = proxy::forward(ci, req).await;
     if res.status() != StatusCode::OK {
         return Admit::Unknown;
     }

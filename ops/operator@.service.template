@@ -1,12 +1,12 @@
 # 오퍼레이터를 systemd(user) 감독 하에 둔다 (docs/operations.md §8-1). 템플릿 유닛이다 — 인스턴스 하나 = 커뮤니티 하나.
 # macOS 의 ops/operator.plist.template 과 같은 내용이다. 오퍼레이터는 커뮤니티마다 하나(`serve --base-url`), 러너는 오퍼레이터가 띄운다.
 #
-# 자리 채우기: @BIN@ = Rust 오퍼레이터 실행 파일, @RUNNER@ = 러너 사이드카 절대 경로(빼면 배정을 받아도 러너를 못 띄운다).
+# 자리 채우기: @BIN@ = Rust 오퍼레이터 실행 파일, @RUNNER@ = 러너 실행 파일 harkroom-runner-rs 의 절대 경로(빼면 배정을 받아도 러너를 못 띄운다).
 # 커뮤니티 주소는 인스턴스마다 env 파일에 둔다 — 인스턴스 이름(%i)은 커뮤니티 키(register 가 찍은 설정 경로의 `c/<8자>`)다.
 #
 # 쓰는 법:
 #   @BIN@ register https://<host> <코드>          # 끝에 이 커뮤니티의 serve 명령을 보여 준다
-#   sed -e 's|@BIN@|/opt/harkroom/harkroom-operator-rs|g' -e 's|@RUNNER@|/opt/harkroom/harkroom-runner|g' \
+#   sed -e 's|@BIN@|/opt/harkroom/harkroom-operator-rs|g' -e 's|@RUNNER@|/opt/harkroom/harkroom-runner-rs|g' \
 #       'ops/operator@.service.template' > ~/.config/systemd/user/harkroom-operator@.service
 #   mkdir -p ~/.config/harkroom
 #   printf 'BASE_URL=https://<host>\nEXTRA_ARGS=\n' > ~/.config/harkroom/operator-<8자>.env
@@ -36,7 +36,7 @@ EnvironmentFile=%h/.config/harkroom/operator-%i.env
 ExecStart=@BIN@ serve --base-url ${BASE_URL} --runner-command @RUNNER@ $EXTRA_ARGS
 Restart=always
 RestartSec=10
-# 로그인 셸의 PATH 가 없다 — Node 러너(셔뱅 스크립트)를 실행할 node 와, 러너가 부를 하네스가 있는 자리를 적는다.
+# 로그인 셸의 PATH 가 없다 — 러너가 부를 하네스 CLI(와 그것을 돌릴 node 등)가 있는 자리를 적는다.
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 # 뿌리(~/.harkroom-agent/c/<8자>)를 HOME 에서 잰다 — user 유닛은 HOME 을 받지만 system 유닛으로 옮겨 쓸 때를 위해 적어 둔다.
 Environment=HOME=%h

@@ -118,7 +118,6 @@ async fn wake_reaches_manager_inbox() {
     let st = PostState {
         read: admin.clone(),
         write: admin.clone(),
-        up: harkroom_server::proxy::Upstream::new("http://127.0.0.1:0"),
         implicit_ok: false,
     };
     wake(&st, &root).await.unwrap();

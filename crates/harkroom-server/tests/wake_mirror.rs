@@ -2,7 +2,7 @@
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 //! - `HARKROOM_TEST_WRITE_DATABASE_URL` 이 있으면 sweep 은 그 역할(`WAKE_MIRROR_PRIVILEGES` 만 가진 쓰기 역할)로 돈다.
 use harkroom_server::loops::wake_mirror::{WAKE_MIRROR_PRIVILEGES, sweep};
-use harkroom_server::loops::{GateResult, Side, run_gated};
+use harkroom_server::loops::{GateResult, run_gated};
 use sqlx::PgPool;
 
 async fn account(admin: &PgPool, handle: &str, kind: &str) -> String {
@@ -94,10 +94,7 @@ async fn mirrors_agent_inbox_rows_once_and_closes_read_ones() {
     let for_human = inbox(&admin, &human, &root).await;
 
     // 문지기 아래서 돈다(줄이 없으면 주인은 rust).
-    let r = run_gated(&w, "wake.mirror", Side::Rust, || async {
-        sweep(&w).await.map(|_| ())
-    })
-    .await;
+    let r = run_gated(&w, "wake.mirror", || async { sweep(&w).await.map(|_| ()) }).await;
     assert!(matches!(r, GateResult::Ran), "{r:?}");
 
     // 에이전트 행은 한 줄씩 — 뿌리 글은 자기 id 가 스레드 뿌리, 답글은 뿌리 글.

@@ -1,4 +1,4 @@
-//! C4a-3 — Rust 가 답하는 읽기 도구. TS `mcpPlugin.ts` 의 같은 이름 도구와 **같은 글자**를 낸다(대조: `tests/contrast.rs` 의 MCP 줄).
+//! C4a-3 — Rust 가 답하는 읽기 도구. TS `mcpPlugin.ts` 의 같은 이름 도구와 **같은 글자**를 낸다.
 //!
 //! - 인자 모양은 TS zod 가 받는 것만 받는다. zod 가 거절할 꼴은 이 도구들에 오기 전에 공통 검증([`super::zod_gate`])이 SDK 글자로
 //!   답한다. 그 갈래가 확정하지 못한 꼴만 여기서 `None`(TS)이 된다. zod `z.object` 는 모르는 키를 버리므로 더 붙은 키는 받는다.

@@ -560,7 +560,7 @@ impl Stream {
     }
 }
 
-/// 코어 라우터 — `HARKROOM_CORE=rust` 일 때 앞단 라우터에 합친다. `/ws-ticket` 은 앞단 인증 층을 거친다(옮긴 줄과 같은 판정).
+/// 코어 라우터 — 앞단 라우터에 합친다. `/ws-ticket` 은 앞단 인증 층을 거친다(옮긴 줄과 같은 판정).
 pub fn router(
     core: Arc<Core>,
     auth: crate::auth::AuthPools,

@@ -1,6 +1,5 @@
 //! 자동화 sweep(S5.4) — TS `services/automations.ts` 의 `createAutomationSweeper`(`fireOneSchedule`·`deliverOne`·`refuseReason`·
-//! `pauseForRefusal`)를 옮긴다. 아래 TODO 는 모두 끝났다 — 주인(`server_loop` 의 `automation`)을 `rust` 로 넘기는 것은 운영 판단이다
-//! (문지기 기본값이 `ts` 라 띄워도 돌지 않는다. 두 서버가 같은 회차를 보내는 일은 없다).
+//! `pauseForRefusal`)를 옮긴다. 아래 TODO 는 모두 끝났다(문지기 잠금 아래서 돈다 — 두 서버가 같은 회차를 보내는 일은 없다).
 //!
 //! TS 한 sweep(15초마다, 문지기 이름 `automation`, 프로세스 안 겹침은 `running` 깃발 = 여기선 tick 이 직렬):
 //! 1. `fireOneSchedule` × 최대 20 — 한 건씩 자기 tx:
@@ -47,7 +46,7 @@
 //! 멈추지 않는다 — 다음 회차는 본문·부름이 달라 나갈 수 있다). 일정 쪽 `Fired::Left`(chrono-tz 가 모르는 tz·읽을 수 없는 trigger)는
 //! 자동화 id 를 로그에 남긴다 — 저장 때 zod·`Intl` 이 거르므로 닿기 어렵고, 멈춤(`paused_reason`)으로 바꾸려면 화면 문구가 함께
 //! 필요해 이 모듈에서 정하지 않는다.
-use super::{GateResult, Side, run_gated};
+use super::{GateResult, run_gated};
 use crate::core::audience::audience_for;
 use crate::core::msg_post::{Origin, Outcome, PostBody, PostState, gate_sql, post_in_tx};
 use serde_json::{Map, Value, json};
@@ -717,7 +716,6 @@ pub fn spawn(gate: PgPool, pool: PgPool, implicit_ok: bool) -> tokio::task::Join
     let st = PostState {
         read: pool.clone(),
         write: pool.clone(),
-        up: crate::proxy::Upstream::new("http://127.0.0.1:0"),
         implicit_ok,
     };
     tokio::spawn(async move {
@@ -725,7 +723,7 @@ pub fn spawn(gate: PgPool, pool: PgPool, implicit_ok: bool) -> tokio::task::Join
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             every.tick().await;
-            match run_gated(&gate, "automation", Side::Rust, || async {
+            match run_gated(&gate, "automation", || async {
                 sweep(&pool, &st).await.map(|_| ())
             })
             .await

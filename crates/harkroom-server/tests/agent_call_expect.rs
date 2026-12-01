@@ -89,7 +89,6 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
     let st = PostState {
         read: pool.clone(),
         write: pool.clone(),
-        up: harkroom_server::proxy::Upstream::new("http://127.0.0.1:0"),
         implicit_ok: true,
     };
     let alice = mk(&pool, "ce-alice", "human").await;
