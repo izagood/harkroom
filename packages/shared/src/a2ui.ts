@@ -188,7 +188,7 @@ export type A2uiHref =
 const UUID_RE = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const HARKROOM_MESSAGE_RE = new RegExp(`^harkroom://message/(${UUID_RE})$`);
 const HARKROOM_PLAN_RE = new RegExp(`^harkroom://plan/(${UUID_RE})(?:/(s[1-9][0-9]{0,3}))?$`);
-const HTTPS_RE = /^https:\/\/([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)*)(?::[0-9]{1,5})?(?:[/?#][!-~]*)?$/i;
+const HTTPS_RE = /^https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*)(?::[0-9]{1,5})?(?:[/?#][!-~]*)?$/i;
 export const A2UI_HREF_MAX = 2000;
 
 export function parseA2uiHref(href: unknown): A2uiHref | null {
@@ -382,6 +382,10 @@ export function checkUiStructure(payload: HarkroomUiPayload): UiCheck {
     for (const l of a2uiLinksOf(c)) {
       if (parseA2uiHref(l.href) === null) return { ok: false, code: 'bad_link', id: c.id };
       if (hasForbiddenLabelChar(l.text)) return { ok: false, code: 'label_chars', id: c.id };
+    }
+    // spans 는 한 문단으로 그린다 — 링크 아닌 조각의 bidi 글자가 뒤 링크·host 표시를 뒤집지 못하게 모든 조각에 건다.
+    if (c.component === 'Text' && (c.spans ?? []).some((sp) => hasForbiddenLabelChar(sp.text))) {
+      return { ok: false, code: 'label_chars', id: c.id };
     }
   }
 

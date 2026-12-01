@@ -149,7 +149,7 @@ const _uuidRe = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 final _hkMessageRe = RegExp('^harkroom://message/($_uuidRe)\$');
 final _hkPlanRe = RegExp('^harkroom://plan/($_uuidRe)(?:/(s[1-9][0-9]{0,3}))?\$');
 final _httpsRe = RegExp(
-  r'^https://([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)*)(?::[0-9]{1,5})?(?:[/?#][!-~]*)?$',
+  r'^https://([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*)(?::[0-9]{1,5})?(?:[/?#][!-~]*)?$',
   caseSensitive: false,
 );
 final _printableAsciiRe = RegExp(r'^[!-~]+$');
@@ -408,6 +408,11 @@ UiCheck checkUiStructure(List ui) {
     for (final l in a2uiLinksOf(c)) {
       if (parseA2uiHref(l.href) == null) return UiCheck.fail('bad_link', c['id'] as String);
       if (_forbiddenLabel(l.text)) return UiCheck.fail('label_chars', c['id'] as String);
+    }
+    // spans 는 한 문단으로 그린다 — 링크 아닌 조각의 bidi 글자가 뒤 링크·host 표시를 뒤집지 못하게 모든 조각에 건다.
+    if (c['component'] == 'Text' &&
+        ((c['spans'] as List?) ?? const []).any((sp) => sp is Map && sp['text'] is String && _forbiddenLabel(sp['text'] as String))) {
+      return UiCheck.fail('label_chars', c['id'] as String);
     }
   }
   return const UiCheck.ok();

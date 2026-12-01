@@ -903,6 +903,16 @@ fn check_structure(ui: &Value) -> Result<(), UiReject> {
                 return Err(reject_at("label_chars", &id_of(c)));
             }
         }
+        // spans 는 한 문단으로 그린다 — 링크 아닌 조각의 bidi 글자가 뒤 링크·host 표시를 뒤집지 못하게 모든 조각에 건다.
+        if c.get("component").and_then(Value::as_str) == Some("Text")
+            && c.get("spans")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .any(|sp| sp["text"].as_str().is_some_and(has_forbidden_label_char))
+        {
+            return Err(reject_at("label_chars", &id_of(c)));
+        }
     }
     Ok(())
 }
