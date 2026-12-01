@@ -64,10 +64,21 @@ pub const DEFAULT_STALL_HOURS: i64 = 6;
 /// 멈춤으로 볼 시간의 상한(30일).
 pub const MAX_STALL_HOURS: i64 = 24 * 30;
 
-/// 최근에 고친 계획 — 검사에 걸린 판(`flag_reason`)은 뺀다.
-pub const PLANS_SQL: &str = "select root_id::text, channel_id::text, doc::text from thread_plan \
-      where flag_reason is null and updated_at > now() - make_interval(days => 14) \
-      order by updated_at desc limit 50";
+/// 한 sweep 이 읽는 문서의 총량 상한(바이트, `thread_plan.doc_bytes` 합). [`PLANS_SQL`] 의 수와 같아야 한다(시험이 본다).
+/// 최근 순으로 이 총량에 드는 계획까지만 문서를 읽는다 — 맨 앞 한 장은 크기와 상관없이 읽는다.
+pub const MAX_PLAN_BYTES: i64 = 16 * 1024 * 1024;
+
+/// 최근에 고친 계획 — 검사에 걸린 판(`flag_reason`)은 뺀다. 후보([`MAX_PLANS`] 장)는 문서를 풀지 않고 크기 칸으로 고르고,
+/// 총량([`MAX_PLAN_BYTES`])에 드는 것만 문서를 읽는다. 넷째 칸은 후보 수다(읽은 수보다 크면 총량에 밀린 계획이 있다).
+pub const PLANS_SQL: &str = "select p.root_id::text, p.channel_id::text, p.doc::text, b.candidates::int8 \
+      from (select c.root_id, c.updated_at, c.doc_bytes, count(*) over () as candidates, \
+                   sum(c.doc_bytes::int8) over (order by c.updated_at desc, c.root_id) as run \
+              from (select root_id, updated_at, doc_bytes from thread_plan \
+                     where flag_reason is null and updated_at > now() - make_interval(days => 14) \
+                     order by updated_at desc, root_id limit 50) c) b \
+      join thread_plan p on p.root_id = b.root_id \
+     where b.run <= 16777216 or b.run = b.doc_bytes \
+     order by b.updated_at desc, b.root_id";
 
 /// 카드 글의 `meta.ask` — 지워진 글·권한 카드는 뺀다.
 pub const CARDS_SQL: &str = "select id::text, (meta->'ask')::text from message \
@@ -714,10 +725,21 @@ pub async fn sweep(
     seen: &mut Seen,
     stall: Option<&mut StallState>,
 ) -> Result<Vec<Event>, sqlx::Error> {
-    let rows: Vec<(String, String, String)> = sqlx::query_as(PLANS_SQL).fetch_all(pool).await?;
+    let rows: Vec<(String, String, String, i64)> =
+        sqlx::query_as(PLANS_SQL).fetch_all(pool).await?;
+    if let Some(candidates) = rows.first().map(|r| r.3)
+        && candidates > rows.len() as i64
+    {
+        eprintln!(
+            "loop plan.progress: byte budget ({MAX_PLAN_BYTES}) — read {} of {candidates} plans this sweep",
+            rows.len()
+        );
+    }
     let plans: Vec<(String, String, Value)> = rows
         .into_iter()
-        .filter_map(|(root, channel, doc)| Some((root, channel, serde_json::from_str(&doc).ok()?)))
+        .filter_map(|(root, channel, doc, _)| {
+            Some((root, channel, serde_json::from_str(&doc).ok()?))
+        })
         .collect();
     // 창 밖으로 나간 계획의 지난 기록은 버린다(메모리가 끝없이 크지 않게).
     seen.retain(|root, _| plans.iter().any(|(r, _, _)| r == root));
@@ -851,7 +873,10 @@ mod tests {
 
     #[test]
     fn sql_matches_constants_and_only_reads() {
-        assert!(PLANS_SQL.ends_with(&format!("limit {MAX_PLANS}")));
+        assert!(PLANS_SQL.contains(&format!("limit {MAX_PLANS}) c")));
+        // 문서는 크기 칸으로 고른 뒤에만 읽고, 총량 상한이 문장에 그대로 있다.
+        assert!(PLANS_SQL.contains(&format!("b.run <= {MAX_PLAN_BYTES} or b.run = b.doc_bytes")));
+        assert_eq!(PLANS_SQL.matches("doc::text").count(), 1);
         assert!(PLANS_SQL.contains(&format!("make_interval(days => {PLAN_WINDOW_DAYS})")));
         assert!(PLANS_SQL.contains("flag_reason is null"));
         for sql in [

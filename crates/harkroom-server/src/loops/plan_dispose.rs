@@ -160,11 +160,14 @@ fn uuids(ids: impl IntoIterator<Item = String>) -> Vec<String> {
 /// 훑기 한 번 — 남길 줄들. 읽기만 한다.
 pub async fn sweep(pool: &PgPool, state: &mut DisposeState) -> Result<Vec<Event>, sqlx::Error> {
     let started = std::time::Instant::now();
-    let rows: Vec<(String, String, String)> = sqlx::query_as(PLANS_SQL).fetch_all(pool).await?;
+    let rows: Vec<(String, String, String, i64)> =
+        sqlx::query_as(PLANS_SQL).fetch_all(pool).await?;
     let plans: Vec<(String, String, Value)> = rows
         .into_iter()
-        .filter(|(root, _, _)| is_uuid_shaped(root))
-        .filter_map(|(root, channel, doc)| Some((root, channel, serde_json::from_str(&doc).ok()?)))
+        .filter(|(root, _, _, _)| is_uuid_shaped(root))
+        .filter_map(|(root, channel, doc, _)| {
+            Some((root, channel, serde_json::from_str(&doc).ok()?))
+        })
         .collect();
     state
         .seen

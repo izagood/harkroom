@@ -181,7 +181,7 @@ fn children_sql() -> &'static str {
         format!(
             "select f.id::text, f.channel_id::text, f.doc::text, f.public_channel, ({visible}) as viewer_visible \
              from ({}) f join channel c on c.id = f.channel_id",
-            golden("plan_progress_children")
+            crate::core::msg_list::digest_frag(&golden("plan_progress_children"), " p.doc,")
         )
     })
 }

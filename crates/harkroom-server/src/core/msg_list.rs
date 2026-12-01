@@ -80,11 +80,11 @@ fn sql() -> &'static Sql {
                 "select p.root_id::text, p.channel_id::text, p.doc::text, p.rev::int8, {} \
                  from ({}) p",
                 crate::iso!("p.updated_at"),
-                frag("plan_progress_plans")
+                digest_frag(&frag("plan_progress_plans"), ", doc,")
             ),
             children: format!(
                 "select f.id::text, f.channel_id::text, f.doc::text, f.public_channel from ({}) f",
-                frag("plan_progress_children")
+                digest_frag(&frag("plan_progress_children"), " p.doc,")
             ),
             visible: format!(
                 "select {} as visible from channel c where c.id = $2::uuid",
@@ -241,6 +241,26 @@ fn str_list(v: &Value) -> Vec<&str> {
     v.as_array()
         .map(|a| a.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default()
+}
+
+/// 골든 문장이 읽는 문서 칸(`doc`)을 요약 칸(`digest`, 마이그 211)으로 바꾼다 — 칸 이름은 `doc` 그대로 내보낸다.
+/// 요약은 [`derive_plan`]·[`linked_roots`]·멈춘 단계 세기가 읽는 칸(그룹 id·dependsOn·linkedRootId, 단계 id·state·groupId·
+/// dependsOn)만 담으므로 진행률은 문서로 센 것과 같다. 목록 한 쪽·연결 자식처럼 **여러 계획을 한 번에** 읽는 길은 이 칸만 읽는다.
+/// `needle` 은 문장에서 문서 칸을 고르는 조각(앞뒤 구분자 포함)이고 한 번만 나와야 한다.
+pub(crate) fn digest_frag(frag: &str, needle: &str) -> String {
+    assert_eq!(
+        frag.matches(needle).count(),
+        1,
+        "golden fragment: {needle:?}"
+    );
+    frag.replacen(needle, &needle.replace("doc", "digest as doc"), 1)
+}
+
+/// 목록이 계획 진행률을 읽는 두 문장(계획들 · 연결 자식들, 둘 다 `$1` 루트들) — DB 시험이 실제 표에서 돌려 본다.
+#[doc(hidden)]
+pub fn plan_progress_sqls() -> (&'static str, &'static str) {
+    let s = sql();
+    (s.plans.as_str(), s.children.as_str())
 }
 
 /// 계획에 연결된 자식 스레드 id 들(그룹 순서, 중복 없음) — TS `linkedRoots`.
@@ -937,6 +957,9 @@ mod tests {
         assert!(s.has_older_feed.contains("m.seq < $2"));
         assert!(s.plans.contains("thread_plan"));
         assert!(s.children.contains("false as viewer_visible"));
+        // 여러 계획을 한 번에 읽는 두 문장은 문서가 아니라 요약 칸을 읽는다.
+        assert!(s.plans.contains("channel_id, digest as doc, rev"));
+        assert!(s.children.contains(" p.digest as doc,") && !s.children.contains("p.doc"));
     }
 
     #[test]

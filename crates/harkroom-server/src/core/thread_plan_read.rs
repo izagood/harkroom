@@ -119,7 +119,7 @@ fn children_sql() -> &'static str {
         format!(
             "select f.id::text, f.channel_id::text, f.doc::text, ({visible}) as viewer_visible \
              from ({}) f join channel c on c.id = f.channel_id",
-            frag("plan_progress_children")
+            super::msg_list::digest_frag(&frag("plan_progress_children"), " p.doc,")
         )
     })
 }
