@@ -33,6 +33,8 @@ pub(crate) struct Plan<'a> {
     pub(crate) close_on: CloseOn,
     /// 이 의무가 걸린 계획 단계(`team_delegation.plan_step_id`) — `agent.call` 만 채운다([`call_plan_step`]).
     pub(crate) plan_step_id: Option<&'a str>,
+    /// 이 위임이 건드릴 경로(정규화를 지난 것, [`super::delegation_paths`]) — 안 적었으면 빈 목록.
+    pub(crate) paths: &'a [String],
 }
 
 /// `agent.call` 의 의무 있는 부름(U1) — 담당은 글 tx 안의 멘션 판정이 정한다([`super::msg_post::Origin::call_obligation`]).
@@ -50,6 +52,8 @@ pub(crate) struct CallObligation<'a> {
     pub(crate) plan_doc: Option<&'a Value>,
     /// `expect` 를 비워 기본값(`report`)으로 선 의무인가 — 측정([`super::measure::obligation_created`])에만 쓴다.
     pub(crate) expect_omitted: bool,
+    /// `paths` 인자 — 부르는 쪽이 이미 정규화했다. 안 적었으면 빈 목록.
+    pub(crate) paths: &'a [String],
 }
 
 /// `agent.call` 의 의무가 걸리는 계획 단계. 순서: ① 인자(`planStepId`)가 그 계획에 있는 단계면 그것 → ② 담당마다
@@ -153,8 +157,25 @@ pub(crate) async fn insert_row(
     kind: &str,
     plan_step_id: Option<&str>,
     close_on: CloseOn,
+    paths: &[String],
 ) -> Result<String, sqlx::Error> {
     let s = sql();
+    // 경로를 적은 위임만 새 칸(212)을 이름으로 부른다 — 안 적은 위임은 아래 옛 문장 그대로라 칸이 없는 DB 에서도 돈다.
+    if !paths.is_empty() {
+        return sqlx::query_scalar(super::delegation_paths::INSERT_WITH_PATHS_SQL)
+            .bind(message_id)
+            .bind(team_id)
+            .bind(lead_id)
+            .bind(channel_id)
+            .bind(thread_root_id)
+            .bind(deadline_at)
+            .bind(kind)
+            .bind(plan_step_id)
+            .bind(close_on.as_str())
+            .bind(paths)
+            .fetch_one(&mut *conn)
+            .await;
+    }
     // 닫는 조건이 기본(`report`)이면 옛 문장 그대로다 — 새 칸(183)이 아직 없는 DB 에서도 돈다.
     let q = match close_on {
         CloseOn::Report => sqlx::query_scalar(s.insert.as_str()),
@@ -200,6 +221,7 @@ pub(crate) async fn create(
         "delegate",
         plan.plan_step_id,
         plan.close_on,
+        plan.paths,
     )
     .await?;
     for d in plan.delegate_ids {

@@ -258,6 +258,7 @@ pub async fn record(
                 "mention",
                 step.as_deref(),
                 delegate_write::CloseOn::Reply,
+                &[],
             )
             .await?;
             sqlx::query(s.item.as_str())

@@ -3552,6 +3552,18 @@ async fn main() {
             },
             None => false,
         };
+    // F1e-1 — `agent.call` 의 `paths` 는 위임 행에 경로 칸(212)이 있을 때만 받는다. 없으면 `paths` 를 준 부름만 거절된다.
+    if let (true, Some(w)) = (mcp_delegate_ok, &post_write) {
+        use harkroom_server::core::delegation_paths;
+        match write::missing_in(w, delegation_paths::PATHS_WRITE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => delegation_paths::enable_write(),
+            Ok(m) => eprintln!("front: delegation paths off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: delegation paths off — privilege check failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
     // S5.4 A3 — MCP `turn.wake` 는 MCP 글 칸에 더해 agent_wake 칸(`TURN_WAKE_PRIVILEGES`)까지 있을 때만. 없으면 TS 에 남는다.
     let mcp_wake_ok = mcp_post_ok
         && match &post_write {

@@ -599,6 +599,7 @@ async fn write(
             deadline_at: &deadline_at,
             close_on: delegate_write::CloseOn::Report,
             plan_step_id: None,
+            paths: &[],
         }),
         system: false,
         progress: false,

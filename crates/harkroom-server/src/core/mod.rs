@@ -92,6 +92,7 @@ pub mod decide_merge_once;
 pub mod decide_owner_notice;
 pub mod decide_routes;
 pub mod delegate_write;
+pub mod delegation_paths;
 pub mod delegation_recall;
 pub mod device_allow;
 pub mod dm_open;

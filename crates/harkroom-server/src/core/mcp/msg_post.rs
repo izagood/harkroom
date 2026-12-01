@@ -16,6 +16,7 @@ use crate::core::a2ui_check;
 use crate::core::audience::audience_for;
 use crate::core::cause_link;
 use crate::core::delegate_write;
+use crate::core::delegation_paths;
 use crate::core::msg_edit::MAX_MESSAGE_BODY_CHARS;
 use crate::core::msg_post::{self, Origin, Outcome, PostBody, PostState};
 use crate::core::msg_read::{channel_visible, is_uuid};
@@ -1447,6 +1448,7 @@ async fn post_full(
             plan_step: o.plan_step,
             plan_doc: o.plan_doc,
             expect_omitted: o.expect_omitted,
+            paths: o.paths,
         }),
         // C2 — `agent.call` 이 `to` 로 지은 머리 멘션은 도구가 만든 호출이다.
         tool_call: call.is_some(),
@@ -1862,6 +1864,8 @@ struct CallOblige<'a> {
     plan_doc: Option<&'a Value>,
     /// `expect` 를 비워 기본값으로 선 의무인가 — 측정에만 쓴다.
     expect_omitted: bool,
+    /// `paths` — 정규화를 지난 경로. 안 적었으면 빈 목록.
+    paths: &'a [String],
 }
 
 /// zod 가 받는 `agent.call` 인자.
@@ -1876,6 +1880,8 @@ struct CallArgs {
     plan_root: Option<String>,
     plan_group: Option<String>,
     plan_step: Option<String>,
+    /// `paths` — 받은 그대로(정규화 앞). 칸이 없거나 빈 배열이면 빈 목록.
+    paths: Vec<String>,
 }
 
 /// zod 가 받는 `agent.call` 인자. 틀린 꼴은 `None`.
@@ -1940,6 +1946,23 @@ fn parse_call(args: &Value) -> Option<CallArgs> {
         None => Vec::new(),
         Some(v) => parse_picks(v)?,
     };
+    // F1e-1 — 꼴(배열·개수·길이)만 여기서 본다. 글자·마디 규칙은 [`delegation_paths::normalize`] 가 거절 글과 함께 본다.
+    let paths = match o.get("paths") {
+        None => Vec::new(),
+        Some(Value::Array(list)) if list.len() <= delegation_paths::MAX_PATHS => {
+            let mut out = Vec::with_capacity(list.len());
+            for x in list {
+                let s = x.as_str()?;
+                let n = s.encode_utf16().count();
+                if n == 0 || n > delegation_paths::MAX_PATH_CHARS {
+                    return None;
+                }
+                out.push(s.to_owned());
+            }
+            out
+        }
+        Some(_) => return None,
+    };
     // 글 칸은 `message.post` 와 같은 규칙으로 읽되, 이 도구에 없는 키(첨부·채널 올리기)는 버린다.
     let mut post = Map::new();
     for k in ["channelId", "threadRootId", "body", "model"] {
@@ -1957,12 +1980,21 @@ fn parse_call(args: &Value) -> Option<CallArgs> {
         plan_root,
         plan_group,
         plan_step,
+        paths,
     })
 }
 
 /// 의무 없는 부름(`expect: "none"`)에 실을 수 없는 칸.
 const CALL_NEEDS_EXPECT_MSG: &str =
     "deadlineSec·planRootId·planGroupId·planStepId 는 expect 가 report 나 reply 일 때만 준다";
+/// `paths` 는 의무 있는 부름에만 적는다 — 알리기에는 순서를 볼 일이 없다.
+const CALL_PATHS_NEEDS_EXPECT_MSG: &str = "paths 는 expect 가 report 나 reply 일 때만 준다";
+/// 자기 조각에는 경로를 적지 않는다 — 같은 에이전트의 같은 스레드는 원래 턴 하나라 순서를 따로 볼 것이 없다.
+const CALL_PATHS_SELF_MSG: &str =
+    "paths 는 남에게 넘기는 일에만 준다 — to 가 나 하나뿐인 부름에서는 뺀다";
+/// 위임 행에 경로 칸이 아직 없는 서버.
+const CALL_PATHS_UNAVAILABLE_MSG: &str =
+    "이 서버는 아직 paths 를 받지 못한다 — paths 를 빼고 다시 부른다";
 /// `planStepId` 인데 그 스레드에 계획이 없다.
 const CALL_STEP_NO_PLAN_MSG: &str = "planStepId 를 줬지만 이 스레드에 계획이 없다 — planStepId 를 빼거나 thread.plan 으로 먼저 세운다";
 /// `planStepId` 가 그 스레드 계획에 없는 단계다.
@@ -2001,10 +2033,27 @@ pub async fn answer_call(
         plan_root,
         plan_group,
         plan_step,
+        paths: raw_paths,
     } = parse_call(args)?;
     if me.kind != "agent" {
         return Some(err("agent_only", "agent.call is for agents"));
     }
+    // F1e-1 — 경로는 아무것도 읽거나 쓰기 전에 정규화한다. 틀린 경로·받지 못하는 서버는 글을 세우지 않고 거절한다
+    // (경로 없이 조용히 세우면 부른 쪽은 적힌 줄 안다).
+    let paths = if raw_paths.is_empty() {
+        Vec::new()
+    } else {
+        if expect == Expect::None {
+            return Some(err("bad_request", CALL_PATHS_NEEDS_EXPECT_MSG));
+        }
+        match delegation_paths::normalize(&raw_paths) {
+            Ok(_) if !delegation_paths::write_ready() => {
+                return Some(err("paths_unavailable", CALL_PATHS_UNAVAILABLE_MSG));
+            }
+            Ok(p) => p,
+            Err(e) => return Some(err("bad_paths", e.message())),
+        }
+    };
     let plan = match (expect, &plan_root, &plan_group) {
         (Expect::None, None, None) if deadline_sec.is_none() && plan_step.is_none() => None,
         (Expect::None, _, _) => return Some(err("bad_request", CALL_NEEDS_EXPECT_MSG)),
@@ -2073,6 +2122,9 @@ pub async fn answer_call(
         && targets.not_called.iter().all(|(_, why)| *why == "self")
     {
         drop(conn);
+        if !paths.is_empty() {
+            return Some(err("bad_request", CALL_PATHS_SELF_MSG));
+        }
         let mut d = Map::new();
         for k in [
             "channelId",
@@ -2291,6 +2343,7 @@ pub async fn answer_call(
             plan_step: plan_step.as_deref(),
             plan_doc: plan_doc.as_ref(),
             expect_omitted,
+            paths: &paths,
         }),
     };
     post_full(
@@ -2796,6 +2849,27 @@ mod tests {
         // 등록된 스키마(zod 관문)도 같은 꼴을 받고 거른다.
         use crate::core::mcp::zod_gate::{Verdict, check};
         assert_eq!(check("agent.call", &step), Verdict::Pass);
+        // F1e-1 경로 칸 — 꼴(배열·16개·1~200자)만 여기서 거른다. 글자·마디는 정규화가 거절 글과 함께 본다.
+        assert!(c.paths.is_empty());
+        let with = json!({"channelId": ch, "threadRootId": ch, "to": ["a"], "body": "x", "paths": ["./src/a/", "no*"]});
+        assert_eq!(parse_call(&with).unwrap().paths, vec!["./src/a/", "no*"]);
+        assert_eq!(check("agent.call", &with), Verdict::Pass);
+        let empty =
+            json!({"channelId": ch, "threadRootId": ch, "to": ["a"], "body": "x", "paths": []});
+        assert!(parse_call(&empty).unwrap().paths.is_empty());
+        let many: Vec<String> = (0..17).map(|i| format!("p{i}")).collect();
+        for bad in [
+            json!("src"),
+            json!([1]),
+            json!([""]),
+            json!(["a".repeat(201)]),
+            json!(many),
+            Value::Null,
+        ] {
+            let v = json!({"channelId": ch, "threadRootId": ch, "to": ["a"], "body": "x", "paths": bad});
+            assert!(parse_call(&v).is_none(), "{v}");
+            assert!(matches!(check("agent.call", &v), Verdict::Reject(_)), "{v}");
+        }
         let v = json!({"channelId": ch, "to": ["a"], "body": "x", "planStepId": "s0"});
         assert!(matches!(check("agent.call", &v), Verdict::Reject(_)));
         let report = json!({"channelId": ch, "to": ["a"], "body": "x", "expect": "report"});
