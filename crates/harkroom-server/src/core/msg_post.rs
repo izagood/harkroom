@@ -1215,6 +1215,10 @@ pub(crate) async fn post_tx(
                     r,
                     &id,
                     &super::mention_parse::mentioned_ids(&calls.normalized_body),
+                    // N4-7b — 이 턴을 깨운 글(글 id 꼴일 때만). 위임 글이면 그 위임자의 위임에만 싣는다.
+                    origin
+                        .chain_cause
+                        .filter(|c| crate::core::msg_read::is_uuid(c)),
                 )
                 .await;
             }
