@@ -9,7 +9,9 @@
 //! - `critical` — 미완 단계의 가장 긴 사슬(단계 무게 1, 그룹 무게 0)에 든다. 사슬이 둘 이상의 단계일 때만 있다.
 //!
 //! 담당 자리:
-//! - 용량은 문서의 `capacity: { <계정 id>: N }`, 없으면 1. **사람은 세지 않는다**(자리 대기가 없다).
+//! - 용량은 문서의 `capacity: { <계정 id>: N }` → 없으면 그 담당 오퍼레이터가 알린 동시 턴 상한([`dynamic_capacity`]) →
+//!   그것도 모르면 1. 어디서 온 값인지는 자리의 `source`(`plan`·`operator`·`default`)가 싣는다. **사람은 세지 않는다**(자리 대기가 없다).
+//!   오퍼레이터 값은 부르는 쪽이 넘긴다(여기는 I/O 가 없다). 지금은 보여 주는 값이다 — 실제 동시 턴 수를 묶지 않는다.
 //! - 차지한 자리 = 그 담당의 `active` 단계 수(이 계획 안).
 //! - 줄 = 그 담당의 `pending` 단계 가운데 다른 기다림(`dep`·`hold`·`time`)이 없는 것. 순서는 `blocks` 큰 것 먼저, 같으면 문서 순서.
 //!   빈 자리만큼 앞에서부터 `startable`, 나머지는 `seat` 기다림(줄에서의 순번 `pos`, 바로 앞선 단계 `ahead`).
@@ -52,13 +54,35 @@ pub struct StepDag {
     pub critical: bool,
 }
 
-/// 담당 하나의 자리 — 차지(`used`)·용량(`capacity`)·줄(`queued`).
+/// 용량이 어디서 왔나.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// 계획에 적은 `capacity`.
+    Plan,
+    /// 그 담당의 오퍼레이터가 알린 동시 턴 상한.
+    Operator,
+    /// 둘 다 없다 — 오퍼레이터가 꺼졌거나(서버가 막 다시 뜬 직후 포함) 아직 박동이 없다. [`DEFAULT_CAPACITY`].
+    Default,
+}
+
+impl Source {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Plan => "plan",
+            Self::Operator => "operator",
+            Self::Default => "default",
+        }
+    }
+}
+
+/// 담당 하나의 자리 — 차지(`used`)·용량(`capacity`)·줄(`queued`)과 용량의 출처(`source`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seat {
     pub assignee: String,
     pub used: usize,
     pub capacity: usize,
     pub queued: usize,
+    pub source: Source,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -87,12 +111,51 @@ fn filled(v: &Value) -> bool {
     v.as_str().is_some_and(|s| !s.trim().is_empty())
 }
 
-/// 문서의 `capacity` 에서 그 담당의 동시 줄 수(1..=[`MAX_CAPACITY`]). 없거나 꼴이 틀리면 [`DEFAULT_CAPACITY`].
-pub fn capacity_of(doc: &Value, assignee: &str) -> usize {
-    doc["capacity"][assignee]
+/// 문서의 `capacity` 에 적힌 그 담당의 동시 줄 수(1..=[`MAX_CAPACITY`]). 없거나 꼴이 틀리면 `None`.
+/// 계정 id 는 대소문자를 가리지 않고 견준다(옛 판이 대문자 키로 적어 둔 문서도 읽는다).
+fn planned_capacity(doc: &Value, assignee: &str) -> Option<usize> {
+    let caps = doc["capacity"].as_object()?;
+    caps.get(assignee)
+        .or_else(|| {
+            caps.iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(assignee))
+                .map(|(_, v)| v)
+        })?
         .as_u64()
         .filter(|n| *n >= 1)
-        .map_or(DEFAULT_CAPACITY, |n| (n as usize).min(MAX_CAPACITY))
+        .map(|n| (n as usize).min(MAX_CAPACITY))
+}
+
+/// 문서만 본 동시 줄 수 — 적힌 값이 없으면 [`DEFAULT_CAPACITY`].
+pub fn capacity_of(doc: &Value, assignee: &str) -> usize {
+    planned_capacity(doc, assignee).unwrap_or(DEFAULT_CAPACITY)
+}
+
+/// 오퍼레이터가 알린 값에서 담당 하나의 기본 용량(1..=[`MAX_CAPACITY`]).
+/// `operator_max` 는 박동의 `turns.max`(`None` = 상한 없음), `turn_cap` 은 서버의 에이전트별 동시 턴 상한(`None` = 상한 없음).
+/// 둘 가운데 작은 값이고, 둘 다 상한이 없으면 [`MAX_CAPACITY`] 다. 오퍼레이터의 상한은 담당끼리 나누지 않는다.
+pub fn dynamic_capacity(operator_max: Option<u64>, turn_cap: Option<i64>) -> usize {
+    let cap = |n: u64| usize::try_from(n).unwrap_or(MAX_CAPACITY);
+    let op = operator_max.map_or(MAX_CAPACITY, cap);
+    let turn = turn_cap
+        .and_then(|n| u64::try_from(n).ok())
+        .map_or(MAX_CAPACITY, cap);
+    op.min(turn).clamp(1, MAX_CAPACITY)
+}
+
+/// 그 담당의 용량과 출처 — 계획에 적은 값 → 오퍼레이터 값(`dynamic`, 열쇠는 소문자 계정 id) → [`DEFAULT_CAPACITY`].
+pub fn resolve_capacity(
+    doc: &Value,
+    dynamic: &HashMap<String, usize>,
+    assignee: &str,
+) -> (usize, Source) {
+    if let Some(n) = planned_capacity(doc, assignee) {
+        return (n, Source::Plan);
+    }
+    match dynamic.get(&assignee.to_ascii_lowercase()) {
+        Some(n) => ((*n).clamp(1, MAX_CAPACITY), Source::Operator),
+        None => (DEFAULT_CAPACITY, Source::Default),
+    }
 }
 
 /// `reviewAt` 이 `now_ms`(epoch 밀리초)보다 뒤인가. 읽지 못하는 글자는 기다림이 아니다.
@@ -101,13 +164,15 @@ fn in_future(at: &str, now_ms: i64) -> bool {
 }
 
 /// 단계마다 `waits`·`startable`·`blocks`·`critical` 과 담당 자리. `derived` 는 같은 문서의 [`derive_plan`] 결과,
-/// `humans` 는 사람인 담당의 계정 id(소문자 그대로 견준다), `now_ms` 는 지금(epoch 밀리초).
+/// `humans` 는 사람인 담당의 계정 id(소문자 그대로 견준다), `dynamic` 은 오퍼레이터가 알린 담당별 기본 용량
+/// (소문자 계정 id → [`dynamic_capacity`], 오퍼레이터를 모르는 담당은 없다), `now_ms` 는 지금(epoch 밀리초).
 ///
 /// [`derive_plan`]: super::msg_list::derive_plan
 pub fn derive_dag(
     doc: &Value,
     derived: &[(String, DerivedNode)],
     humans: &HashSet<String>,
+    dynamic: &HashMap<String, usize>,
     now_ms: i64,
 ) -> Dag {
     let steps = arr(&doc["steps"]);
@@ -289,7 +354,7 @@ pub fn derive_dag(
             .collect();
         // 안정 정렬 — blocks 가 같으면 문서 순서가 남는다.
         line.sort_by_key(|sid| std::cmp::Reverse(out.get(*sid).map_or(0, |d| d.blocks)));
-        let capacity = capacity_of(doc, a);
+        let (capacity, source) = resolve_capacity(doc, dynamic, a);
         let free = capacity.saturating_sub(active.len());
         for (i, sid) in line.iter().enumerate().skip(free) {
             let ahead = if i > 0 {
@@ -310,6 +375,7 @@ pub fn derive_dag(
             used: active.len(),
             capacity,
             queued: line.len().saturating_sub(free),
+            source,
         });
     }
 
@@ -366,18 +432,19 @@ impl StepDag {
 }
 
 impl Dag {
-    /// `[{"assigneeId":…,"used":n,"capacity":n,"queued":n}]`.
+    /// `[{"assigneeId":…,"used":n,"capacity":n,"queued":n,"source":"plan"|"operator"|"default"}]`.
     pub fn seats_json(&self) -> String {
         let parts: Vec<String> = self
             .seats
             .iter()
             .map(|s| {
                 format!(
-                    r#"{{"assigneeId":{},"used":{},"capacity":{},"queued":{}}}"#,
+                    r#"{{"assigneeId":{},"used":{},"capacity":{},"queued":{},"source":"{}"}}"#,
                     q(&s.assignee),
                     s.used,
                     s.capacity,
-                    s.queued
+                    s.queued,
+                    s.source.as_str()
                 )
             })
             .collect();
