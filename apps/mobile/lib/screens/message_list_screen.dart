@@ -261,6 +261,11 @@ class _MessageListScreenState extends State<MessageListScreen> {
                       dividerLabel: t.channelNewDivider,
                       older: SliverList.builder(
                         itemCount: olderFeed.length + olderFailed.length + (top == null ? 0 : 1),
+                        // 키로 줄을 다시 찾는다 — 새 글이 붙어 번호가 밀려도 같은 줄의 상태가 산다.
+                        findChildIndexCallback: feedIndexByKey(
+                          olderFeed,
+                          (j) => olderFailed.length + (olderFeed.length - 1 - j),
+                        ),
                         itemBuilder: (context, i) => i == olderFeed.length + olderFailed.length
                             ? FeedTopRow(
                                 top: top!,
@@ -275,6 +280,7 @@ class _MessageListScreenState extends State<MessageListScreen> {
                           ? null
                           : SliverList.builder(
                               itemCount: newFeed.length + failed.length,
+                              findChildIndexCallback: feedIndexByKey(newFeed, (j) => j),
                               itemBuilder: (context, i) => i < newFeed.length
                                   ? _feedRow(context, newFeed[i])
                                   : FailedSendRow(item: failed[i - newFeed.length]),
@@ -352,7 +358,7 @@ Widget buildFeedItem(
   void Function(MessageRow)? onReplyInThread,
   Widget Function(Widget row)? mark,
 }) {
-  if (item is FeedProgressRun) return ProgressRow(item: item);
+  if (item is FeedProgressRun) return ProgressRow(key: feedItemKey(item), item: item);
   final feed = item as FeedMessage;
   final m = feed.message;
 
@@ -392,10 +398,15 @@ Widget buildFeedItem(
   // 찾은 줄 강조(`mark`)는 **줄에만** 씌운다 — 날짜 구분선까지 감싸면 구분선이 함께 번쩍여
   // 무엇을 찾았는지가 흐려진다(designer 찾기 F2 n1).
   if (mark != null) row = mark(row);
-  if (!feed.dayBreak) return row;
-  return Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [DayDivider(at: m.createdAt), row],
+  // 줄의 겉에 메시지 id 키를 단다([feedItemKey]) — 자리가 밀려도 같은 줄로 남아 카드 상태가 산다.
+  return KeyedSubtree(
+    key: feedItemKey(item),
+    child: !feed.dayBreak
+        ? row
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [DayDivider(at: m.createdAt), row],
+          ),
   );
 }
 
@@ -417,6 +428,7 @@ Widget buildPastRun(
 
   final first = run.items.first;
   return Column(
+    key: feedItemKey(run),
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       if (first is FeedMessage && first.dayBreak) DayDivider(at: first.message.createdAt),
