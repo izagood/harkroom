@@ -7,6 +7,7 @@
 //! - 지연 읽기: [`off_anchor_reader`] 는 #2005 [`off_anchor_evidence`] 를, [`report_promise_runner`] 는 #2005·#2006
 //!   [`report_promise_check`](사유를 `one_line` 으로 가리고 `@`→`＠`)를 **그대로** 부른다. 문구를 새로 짓지 않는다.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::turn_life::TurnLife;
@@ -22,6 +23,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct LiveTurn {
     life: Mutex<TurnLife>,
     canceled_by: Mutex<Option<String>>,
+    /// 끝난 차례를 러너가 SIGTERM 으로 거뒀다(성공 길) — 턴 종료 줄이 143 을 실패와 가르는 데만 쓴다.
+    reaped: AtomicBool,
 }
 
 impl LiveTurn {
@@ -29,7 +32,18 @@ impl LiveTurn {
         Self {
             life: Mutex::new(life),
             canceled_by: Mutex::new(None),
+            reaped: AtomicBool::new(false),
         }
+    }
+
+    /// 이 시도는 러너가 끝난 차례를 거둔 것으로 끝났다([`crate::turn_failure::ended_by_reclaim`]).
+    pub fn note_reaped(&self) {
+        self.reaped.store(true, Ordering::SeqCst);
+    }
+
+    /// 정상 회수로 끝났는가 — 임대를 잃었거나 사람이 [중단] 한 시도는 아니다(그 둘은 끝난 차례를 거둔 것이 아니다).
+    pub fn reaped(&self) -> bool {
+        self.reaped.load(Ordering::SeqCst) && !self.fenced_out() && self.canceled_by().is_none()
     }
 
     /// 턴 임대를 잃었다(정본 `onFenceLost` 의 `end.fencedOut = true`).

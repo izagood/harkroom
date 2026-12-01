@@ -31,7 +31,7 @@ use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// 접속마다의 쓰기 시간 제한. 인증은 됐지만 읽지 않는 접속 하나가 이벤트 흘리기(`broadcast_event`, 러너 종료를
 /// 기다리는 스레드에서 돈다)를 그 자리에 붙잡지 못하게 한다. 넘기면 그 접속은 끊는다 — 앱은 다시 붙는다.
@@ -208,6 +208,42 @@ pub fn check_hello(msg: &Value, token: &str) -> Result<(), DaemonError> {
     Ok(())
 }
 
+/// 데몬이 새로 뜬 직후의 창 — 이 안의 「토큰이 다르다」는 앞 데몬의 토큰을 쥔 앱 쪽 클라이언트가 한 번 더 붙어 본 것이다.
+pub const STALE_TOKEN_WINDOW: Duration = Duration::from_secs(5);
+/// 그 창 안에서 조용히 넘기는 거절 수 — 넘으면 다시 보통 줄로 찍는다(창 안에서 토큰을 계속 찍어 보는 것은 예상한 꼴이 아니다).
+pub const STALE_TOKEN_QUIET_MAX: u32 = 3;
+/// 조용히 넘긴 거절도 보고 싶을 때 켜는 env(`1`).
+pub const DEBUG_ENV: &str = "HARKROOM_OPERATOR_DEBUG";
+
+/// hello 거절을 로그에 어떻게 남길지.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelloRefusalLog {
+    /// 보통 줄(stderr) — 진짜 거절.
+    Loud(String),
+    /// 데몬 교체 직후의 예상된 거절 — debug 를 켰을 때만 찍는다.
+    Debug(String),
+}
+
+/// hello 거절 한 건의 로그 판정. `since_token` 은 이 데몬이 토큰을 받은 뒤 흐른 시간(아직 못 받았으면 `None`),
+/// `quiet_so_far` 는 이 창에서 이미 조용히 넘긴 건수다. **토큰 불일치만** 조용해진다 — 버전·role·첫 줄 위반은 언제나 보통 줄이다.
+pub fn hello_refusal_log(
+    e: &DaemonError,
+    since_token: Option<Duration>,
+    quiet_so_far: u32,
+) -> HelloRefusalLog {
+    let expected = e.code == DaemonErrorCode::Unauthorized
+        && since_token.is_some_and(|d| d < STALE_TOKEN_WINDOW)
+        && quiet_so_far < STALE_TOKEN_QUIET_MAX;
+    if expected {
+        HelloRefusalLog::Debug(format!(
+            "[debug] hello 거절(데몬 교체 직후 — 옛 토큰의 재접속): {}",
+            e.message
+        ))
+    } else {
+        HelloRefusalLog::Loud(format!("hello 거절: {}", e.message))
+    }
+}
+
 /// 파싱된 요청. 성공이면 (id, type, payload).
 pub fn parse_request(v: &Value) -> Result<(String, String, Option<Value>), DaemonError> {
     let Some(obj) = v.as_object() else {
@@ -256,6 +292,8 @@ pub type RunnerExitHook = Box<dyn Fn(&crate::runners::RunnerExit) + Send + Sync>
 pub struct ServerState {
     pub identity: DaemonIdentity,
     token: Mutex<String>,
+    /// 토큰을 받은 때와 그 뒤 조용히 넘긴 hello 거절 수([`hello_refusal_log`]).
+    token_set: Mutex<(Option<Instant>, u32)>,
     /// 러너 표(A3b). `listRunners` 의 원천이다.
     pub runners: Arc<RunnerTable>,
     /// 인증된 접속의 쓰는 쪽 — 이벤트가 여기로 흐른다.
@@ -332,6 +370,7 @@ impl ServerState {
             Self {
                 identity,
                 token: Mutex::new(String::new()),
+                token_set: Mutex::new((None, 0)),
                 runners,
                 authed: Mutex::new(HashMap::new()),
                 next_conn: AtomicU64::new(1),
@@ -651,6 +690,27 @@ impl ServerState {
 
     pub fn set_token(&self, token: String) {
         *self.token.lock().unwrap_or_else(|p| p.into_inner()) = token;
+        *self.token_set.lock().unwrap_or_else(|p| p.into_inner()) = (Some(Instant::now()), 0);
+    }
+
+    /// hello 거절을 로그에 남긴다 — 데몬 교체 직후의 토큰 불일치는 debug 로 내린다([`hello_refusal_log`]).
+    fn log_hello_refusal(&self, e: &DaemonError) {
+        let log = {
+            let mut g = self.token_set.lock().unwrap_or_else(|p| p.into_inner());
+            let log = hello_refusal_log(e, g.0.map(|t| t.elapsed()), g.1);
+            if matches!(log, HelloRefusalLog::Debug(_)) {
+                g.1 += 1;
+            }
+            log
+        };
+        match log {
+            HelloRefusalLog::Loud(line) => eprintln!("{line}"),
+            HelloRefusalLog::Debug(line) => {
+                if std::env::var(DEBUG_ENV).is_ok_and(|v| v == "1") {
+                    eprintln!("{line}");
+                }
+            }
+        }
     }
 
     fn token(&self) -> String {
@@ -1222,7 +1282,7 @@ fn serve_connection_in(state: &ServerState, mut stream: UnixStream, slot: Option
                             &writer,
                             &json!({ "type": "hello", "ok": false, "error": e }),
                         );
-                        eprintln!("hello 거절: {}", e.message);
+                        state.log_hello_refusal(&e);
                         return;
                     }
                 },
@@ -2015,6 +2075,44 @@ mod tests {
         // 꼬리는 다음 줄로 읽히지 않는다.
         let out = d.push(b"tail\n{}\n");
         assert_eq!(out, vec![Decoded::Ok(json!({}))]);
+    }
+
+    #[test]
+    fn stale_token_right_after_start_is_quiet_but_real_refusals_stay_loud() {
+        let unauthorized = err(DaemonErrorCode::Unauthorized, "토큰이 다르다");
+        let soon = Some(Duration::from_millis(300));
+        // 데몬 교체 직후의 토큰 불일치 — debug 로 내린다.
+        assert_eq!(
+            hello_refusal_log(&unauthorized, soon, 0),
+            HelloRefusalLog::Debug(
+                "[debug] hello 거절(데몬 교체 직후 — 옛 토큰의 재접속): 토큰이 다르다".into()
+            )
+        );
+        let loud = HelloRefusalLog::Loud("hello 거절: 토큰이 다르다".into());
+        // 창이 지난 뒤·토큰을 아직 못 받은 때·창 안에서 상한을 넘긴 때는 보통 줄이다.
+        assert_eq!(
+            hello_refusal_log(&unauthorized, Some(STALE_TOKEN_WINDOW), 0),
+            loud
+        );
+        assert_eq!(hello_refusal_log(&unauthorized, None, 0), loud);
+        assert_eq!(
+            hello_refusal_log(&unauthorized, soon, STALE_TOKEN_QUIET_MAX),
+            loud
+        );
+        // 토큰 불일치가 아닌 거절은 교체 직후에도 보통 줄이다.
+        for (code, msg) in [
+            (DaemonErrorCode::VersionMismatch, "프로토콜 버전이 다르다"),
+            (DaemonErrorCode::BadPayload, "모르는 role 이다: x"),
+            (
+                DaemonErrorCode::NotAuthenticated,
+                "첫 메시지는 hello 여야 한다",
+            ),
+        ] {
+            assert_eq!(
+                hello_refusal_log(&err(code, msg), soon, 0),
+                HelloRefusalLog::Loud(format!("hello 거절: {msg}"))
+            );
+        }
     }
 
     #[test]

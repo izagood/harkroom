@@ -60,6 +60,11 @@ impl InteractiveLife {
         self.exited
     }
 
+    /// 러너가 이 턴에 SIGTERM 을 보냈다(고아 회수·중단·물러남) — 종료 줄이 그 끝을 스스로 죽은 것과 가른다.
+    pub fn terminating(&self) -> bool {
+        self.terminating
+    }
+
     fn reclaim(&mut self, out: &mut Vec<Act>) {
         if self.exited || !self.spawned || self.terminating {
             return;

@@ -183,6 +183,16 @@ fn apply(live: &SharedLive, acts: Vec<Act>) {
     }
 }
 
+/// 터미널 턴 종료 줄. 러너가 SIGTERM 으로 거둔 턴(고아 회수·중단·물러남)의 143 은 「러너 회수」로 적는다 —
+/// 러너가 거두지 않은 143 과 다른 종료 코드는 그대로 둔다.
+fn end_line(exit_code: i32, reclaimed: bool) -> String {
+    if reclaimed && exit_code == crate::turn_run::SIGTERM_EXIT {
+        format!("[interactive] 인터랙티브 턴 종료 (exitCode={exit_code} — 러너 회수(SIGTERM))")
+    } else {
+        format!("[interactive] 인터랙티브 턴 종료 (exitCode={exit_code})")
+    }
+}
+
 /// PTY 콜백 — 입력 통로를 세션에 잇고, 출력을 세션에 밀고, spawn 을 알린다.
 struct Sink {
     session: Arc<SessionHandle>,
@@ -530,14 +540,14 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                 };
                 let result = run_pty_turn(&plan, opts, &mut sink);
                 drop(sink);
-                let acts = lock(&live).life.exit();
+                let (acts, reclaimed) = {
+                    let mut g = lock(&live);
+                    (g.life.exit(), g.life.terminating())
+                };
                 apply(&live, acts);
                 match &result {
                     Ok(r) => {
-                        eprintln!(
-                            "[interactive] 인터랙티브 턴 종료 (exitCode={})",
-                            r.exit_code
-                        );
+                        eprintln!("{}", end_line(r.exit_code, reclaimed));
                         let _ = done_tx.send(format!(
                             "인터랙티브 턴이 뜨자마자 끝났다 (exitCode={}) — 러너 로그를 확인해라",
                             r.exit_code
@@ -683,6 +693,23 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
 #[cfg(test)]
 mod roster_tests {
     use super::*;
+
+    #[test]
+    fn end_line_marks_only_runner_reclaimed_sigterm() {
+        assert_eq!(
+            end_line(143, true),
+            "[interactive] 인터랙티브 턴 종료 (exitCode=143 — 러너 회수(SIGTERM))"
+        );
+        // 러너가 거두지 않은 143·거둔 턴의 다른 종료 코드는 그대로 남는다.
+        assert_eq!(
+            end_line(143, false),
+            "[interactive] 인터랙티브 턴 종료 (exitCode=143)"
+        );
+        assert_eq!(
+            end_line(1, true),
+            "[interactive] 인터랙티브 턴 종료 (exitCode=1)"
+        );
+    }
 
     fn fresh() -> SharedLive {
         Arc::new(Mutex::new(Live {
