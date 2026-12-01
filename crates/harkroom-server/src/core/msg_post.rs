@@ -1361,6 +1361,17 @@ pub(crate) async fn post_tx(
             expect,
             omitted,
         );
+        // F1c-2a 뿌리 예산 그림자 — 이 부름을 거절했을 것인지 수치만 적는다(기록만, 꺼져 있으면 아무것도 안 한다).
+        super::root_budget::after_delegation(super::root_budget::Call {
+            delegation_id: d,
+            agent_id: author,
+            channel_id: channel,
+            thread_root_id: root.unwrap_or(&id),
+            cause_message_id: origin
+                .chain_cause
+                .filter(|c| crate::core::msg_read::is_uuid(c)),
+            self_piece: origin.delegation.is_some(),
+        });
     }
     // U4: 맨 앞 멘션이 세운 의무(암묵 위임 켜짐)에도 같은 그림자.
     for d in &implicit_ids {
