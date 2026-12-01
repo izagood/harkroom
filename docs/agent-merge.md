@@ -90,6 +90,9 @@ CI 오류를 고치는 PR 처럼 CI 가 빨간 채로 머지해야 할 때가 �
   CLEAN·UNSTABLE·HAS_HOOKS 일 때만 지나가고, DIRTY(충돌)·BEHIND·UNKNOWN·BLOCKED(리뷰 필수 같은 브랜치 보호)·draft 는 승인이 있어도 래퍼가
   거절한다. 이 거절은 승인을 쓰기 **전** 사전 확인에서 나므로 승인은 남고 거절 기록도 생기지 않는다. 필수 체크 빨강 때문에 생긴 BLOCKED 를
   가려 푸는 것은 다음 단계로 따로 설계한다.
+- **`UNKNOWN` 은 바로 거절하지 않는다.** base 가 방금 움직이면 GitHub 이 `mergeStateStatus` 를 잠깐 `UNKNOWN`(계산 중)으로 준다. 머지 길은
+  그때 2초 쉬고 관문 전체를 다시 읽는다(최대 4번, 합쳐 8초 — `pr_gate.rs` `inspect_settled`). 다시 읽어 나온 상태로 판정하고, 끝까지
+  `UNKNOWN` 이면 `not_mergeable` 로 거절한다(머지하지 않는다 — 같은 명령을 다시 부르면 된다). 상태 읽기(`pr.status`·PR 감시)는 기다리지 않는다.
 - 카드: 제목 「CI 실패 무시하고 이번 한 번 머지」, 실패 체크 이름(앱이 한 번 더 거르고 텍스트로만), PR 링크·head 9자. 체크박스·7일 버튼이 없다.
 - 승인 없이 비필수 체크를 무시하고 머지한 경우(`UNSTABLE`, 필수 체크 초록)도 같은 `ignoredChecks` 로 줄·감사에 이름이 남는다.
 

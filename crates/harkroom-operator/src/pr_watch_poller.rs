@@ -333,6 +333,7 @@ mod tests {
             }),
             now: Arc::new(|| 1_000),
             first_seen: Arc::new(Mutex::new(HashMap::new())),
+            sleep: Arc::new(|_| {}),
         };
         let tokens = GhTokens {
             exec: Arc::new(move |_f: &str, args: &[String], _e: &[(String, String)]| {

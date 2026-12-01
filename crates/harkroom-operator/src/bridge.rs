@@ -173,6 +173,7 @@ impl MergeHandlers {
                     .unwrap_or(0)
             }),
             first_seen: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            sleep: Arc::new(crate::pr_gate::thread_sleep),
         };
         let tokens = crate::pr_gate::GhTokens {
             exec,
