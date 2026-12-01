@@ -12,13 +12,18 @@ import type { ThreadAgentCredentialRow, ThreadCredentialOption } from '../lib/ap
 import { useT } from '../i18n/useT';
 import { useHostDocument } from '../lib/hostDocument';
 
-export function ThreadCredentialChips({ channelId, rootId, agents, refreshKey }: {
-  channelId: string; rootId: string; agents: readonly { id: string; handle: string }[]; refreshKey: number;
-}) {
-  const t = useT();
+/**
+ * 이 스레드의 자격 고정 줄을 읽는다. `null` 은 모름(아직 못 받음·옛 서버·읽기 실패)이다.
+ * 머리의 접힌 칩과 칩 줄이 **같은 값**을 봐야 해서 패널이 한 번 읽어 둘에 나눠 준다 — 고정이 하나라도
+ * 있으면 줄을 펴 둔다(모델 지정과 같은 규칙, CR7 후속 s213).
+ */
+export function useThreadCredentialRows(channelId: string | null, rootId: string | null, refreshKey: number): {
+  rows: ThreadAgentCredentialRow[] | null; reload: () => void;
+} {
   const [rows, setRows] = useState<ThreadAgentCredentialRow[] | null>(null);
   const [tick, setTick] = useState(0);
   useEffect(() => {
+    if (!channelId || !rootId) { setRows(null); return; }
     let live = true;
     (async () => {
       try {
@@ -30,13 +35,21 @@ export function ThreadCredentialChips({ channelId, rootId, agents, refreshKey }:
     })();
     return () => { live = false; };
   }, [channelId, rootId, refreshKey, tick]);
+  return { rows, reload: () => setTick((n) => n + 1) };
+}
+
+export function ThreadCredentialChips({ channelId, rootId, agents, rows, onChanged }: {
+  channelId: string; rootId: string; agents: readonly { id: string; handle: string }[];
+  rows: readonly ThreadAgentCredentialRow[] | null; onChanged: () => void;
+}) {
+  const t = useT();
   if (rows === null || agents.length === 0) return null;
   return (
     <>
       <span className="ml-1.5 text-meta text-fg-muted">{t('threadCred.rowLabel')}</span>
       {agents.map((a) => (
         <CredentialChip key={a.id} channelId={channelId} rootId={rootId} agentId={a.id} handle={a.handle}
-          row={rows.find((r) => r.agentId === a.id) ?? null} onChanged={() => setTick((n) => n + 1)} />
+          row={rows.find((r) => r.agentId === a.id) ?? null} onChanged={onChanged} />
       ))}
     </>
   );
