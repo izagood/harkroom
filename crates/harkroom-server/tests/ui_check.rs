@@ -280,6 +280,9 @@ async fn check_route_end_to_end() {
     assert_eq!(principal.as_deref(), Some(owner.as_str()));
     assert!(mandate.is_none());
     assert_eq!(meta["uiCheck"]["componentId"], "c");
+    // 시스템 줄 키는 `system.` 머리다 — 앱의 기록 줄 판정과 사전이 그 머리를 본다.
+    assert_eq!(meta["i18n"]["key"], "system.uiCheck.allDone");
+    assert_eq!(meta["i18n"]["args"]["total"], 2);
     let line_text = format!("{meta}{body}");
     assert!(
         !line_text.contains("Merge approved"),

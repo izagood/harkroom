@@ -566,7 +566,7 @@ async fn notify_once(
     );
     meta.insert(
         "i18n".into(),
-        json!({ "key": "uiCheck.allDone", "args": { "total": total } }),
+        json!({ "key": "system.uiCheck.allDone", "args": { "total": total } }),
     );
     let input = PostBody {
         body: format!("☑ {total}/{total}"),
