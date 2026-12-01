@@ -5788,6 +5788,7 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_work_shadow(&pool).await;
             enable_turn_end_judge(&pool).await;
             enable_work_run(&pool).await;
+            enable_path_wait(&pool).await;
             enable_device_allow(&pool).await;
             enable_thread_home(&pool).await;
             enable_work_route(&pool).await;
@@ -5851,6 +5852,26 @@ async fn enable_work_shadow(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: work shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: work shadow off — privilege check failed ({})",
+            e.as_database_error().map_or("io", |_| "db")
+        ),
+    }
+}
+
+/// F1e-2 그림자 — 스레드 임대를 잡을 때 「경로가 겹쳐 순서를 기다렸을 것」을 기록만 한다(`core/path_wait.rs`).
+/// 스위치가 꺼져 있거나 권한이 모자라면 켜지 않는다 — 스레드 임대는 그대로 돈다.
+async fn enable_path_wait(pool: &sqlx::PgPool) {
+    use harkroom_server::core::path_wait;
+    if !path_wait::switch_from_env() {
+        return;
+    }
+    match write::missing_in(pool, path_wait::PATH_WAIT_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: path wait shadow on (records only)");
+            path_wait::enable(pool.clone());
+        }
+        Ok(m) => eprintln!("front: path wait shadow off — missing privileges {m:?}"),
+        Err(e) => eprintln!(
+            "front: path wait shadow off — privilege check failed ({})",
             e.as_database_error().map_or("io", |_| "db")
         ),
     }

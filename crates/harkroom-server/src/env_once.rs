@@ -60,6 +60,8 @@ env_once! {
     PLAN_CALL_ACTIVE = "HARKROOM_PLAN_CALL_ACTIVE";
     /// 닫힌 위임에 늦게 온 결과 글 알림(`late_report::mode`) — `on`·`shadow` 만 뜻이 있다.
     LATE_REPORT_NOTIFY = "HARKROOM_LATE_REPORT_NOTIFY";
+    /// 경로 겹침 순서 대기 그림자(`path_wait::parse_switch`) — `shadow`·`on` 모두 기록만 한다.
+    PATH_WAIT = "HARKROOM_PATH_WAIT";
     /// 위임장 강제(`lease_read::mandate_switch`).
     MANDATE_ENFORCE = "HARKROOM_MANDATE_ENFORCE";
     /// 범위 허락 머지 스위치(`review_verdict::mode`) — `shadow`·`on` 일 때만 검토 판정을 적는 길이 붙는다.

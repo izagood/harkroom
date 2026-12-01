@@ -126,6 +126,8 @@ pub async fn claim(State(st): State<AppState>, req: Request) -> Response {
         turn_cap::Outcome::Held(at) => {
             // 그림자: 스레드 집 규칙·최소 판을 요청 밖에서 잰다(응답은 그대로).
             crate::core::thread_home::note(&me.id, &k.channel, &k.root, operator.as_deref());
+            // 그림자: 경로가 겹쳐 순서를 기다렸을 것인지 요청 밖에서 잰다(응답은 그대로).
+            crate::core::path_wait::note(&me.id, &k.channel, &k.root);
             json_ok(json!({ "claimed": true, "expiresAt": at }).to_string())
         }
         turn_cap::Outcome::Taken(held) => conflict(json!({
