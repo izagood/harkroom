@@ -6089,6 +6089,20 @@ async fn enable_device_allow(pool: &sqlx::PgPool) {
         Ok(m) if m.is_empty() => {
             eprintln!("front: device allow on");
             device_allow::enable(pool.clone());
+            if device_allow::switch_from_env() {
+                match write::missing_in(pool, device_allow::DEVICE_ALLOW_MANAGE_PRIVILEGES, &[])
+                    .await
+                {
+                    Ok(m) if m.is_empty() => {
+                        eprintln!("front: device allow manage on (shadow)");
+                        device_allow::enable_manage();
+                    }
+                    Ok(m) => {
+                        eprintln!("front: device allow manage off — missing privileges {m:?}")
+                    }
+                    Err(_) => eprintln!("front: device allow manage off — privilege check failed"),
+                }
+            }
             device_allow::sync(None);
         }
         Ok(m) => eprintln!("front: device allow off — missing privileges {m:?}"),

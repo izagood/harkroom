@@ -94,6 +94,16 @@ pub const MOVED: &[Moved] = &[
         path: "/accounts/agents/{id}/allowed-operators",
         route: || axum::routing::get(crate::core::device_allow::list_route),
     },
+    Moved {
+        key: "PUT /accounts/agents/{id}/allowed-operators/{operatorId}",
+        path: "/accounts/agents/{id}/allowed-operators/{operatorId}",
+        route: || axum::routing::put(crate::core::device_allow::add_route),
+    },
+    Moved {
+        key: "DELETE /accounts/agents/{id}/allowed-operators/{operatorId}",
+        path: "/accounts/agents/{id}/allowed-operators/{operatorId}",
+        route: || axum::routing::delete(crate::core::device_allow::remove_route),
+    },
     // P2b 인박스 「오늘」(`inbox_today.rs`) — ETag/304.
     Moved {
         key: "GET /inbox/today/open",
