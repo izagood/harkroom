@@ -38,6 +38,8 @@ pub const KIND_TURN_JUDGED: &str = "turn.judged";
 pub const KIND_TURN_CAP_WAIT: &str = "turn.cap_wait";
 /// 줄이 차서 버린 턴 끝 판정 — `value` 는 그 1분 동안 버린 수. `turn_end_judge::turn_ended`.
 pub const KIND_TURN_JUDGE_DROPPED: &str = "turn.judge_dropped";
+/// 줄이 차서 버린 글 → 작업 라우팅 — `value` 는 그 1분 동안 버린 수, `detail.queueMax` 는 줄 상한. `work_route::after_post`.
+pub const KIND_WORK_ROUTE_DROPPED: &str = "work.route_dropped";
 /// 늦은 판정이 주운 임대 한 건(FX2b) — `detail.case`(`unjudged`·`expired`·`resync`)·`detail.mode`(`shadow`·`on`). `ref_id` 는 임대 id.
 /// `turn_end_judge::late_sweep`.
 pub const KIND_TURN_JUDGE_LATE: &str = "turn.judge_late";

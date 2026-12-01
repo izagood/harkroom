@@ -9,7 +9,8 @@
 //! - **기존 트랜잭션 안에서 문장을 돌리지 않는다.** 요청 밖(`tokio::spawn`)에서 다른 연결로 돈다 — 실패는 로그 한 줄
 //!   (오류 갈래만)로 삼킨다. 기존 작업의 상태·`updated_at` 은 건드리지 않고, 신호(outbox)도 내지 않는다.
 //! - 새 작업 행에 글 본문을 베끼지 않는다(`title`·`body` 는 빈 채).
-//! - 라우팅은 프로세스 안에서 하나씩 돈다([`GATE`]) — 쓰기 풀 연결을 많아야 2개 쓴다.
+//! - 라우팅은 프로세스 안에서 하나씩 돈다([`GATE`]) — 쓰기 풀 연결을 많아야 2개 쓴다. 기다리는 라우팅은 [`QUEUE_MAX`] 까지만
+//!   줄을 서고(넘으면 버리고 센다), 한 건은 [`ROUTE_TIMEOUT`] 안에 못 끝내면 놓는다 — 느린 DB 뒤에 일이 끝없이 쌓이지 않는다.
 //! - (글, 에이전트)마다 한 번 — 같은 글로 두 번 돌아도 작업·사건이 늘지 않는다. (스레드, 에이전트) 자문 잠금 아래에서
 //!   「이 글의 사건이 이미 있는가」를 먼저 본다.
 //! - 스위치 `HARKROOM_WORK_ROUTE`(`off` | `shadow`(기본) | `on`) — [`switch_from_env`]. `on` 이면 글이 이미 열린 작업으로 갈 때
@@ -19,7 +20,9 @@ use super::msg_post::Outcome;
 use super::work::{self, NewWork};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// 그림자 라우팅이 쓰는 권한 — 작업 표 읽기·넣기 + 글·계정 읽기. 시퀀스는 `work::WORK_SEQUENCE_PRIVILEGES`.
 /// `work` 의 update 는 쓰지 않는다(기존 작업을 고치지 않는다). 없으면 `main.rs` 가 켜지 않는다(나머지는 그대로 돈다).
@@ -39,6 +42,12 @@ pub const WORK_ROUTE_ON_PRIVILEGES: &[(&str, &str)] = &[("work", "UPDATE")];
 pub const EVENT_ROUTED: &str = "message.routed";
 /// 스위치 환경 변수.
 pub const SWITCH_ENV: &str = "HARKROOM_WORK_ROUTE";
+/// 기다리는 라우팅 수 상한(도는 것 포함) — 라우팅은 하나씩 돌고([`GATE`]) 나머지는 여기까지만 줄을 선다.
+pub const QUEUE_MAX: usize = 256;
+/// 라우팅 한 건(글 하나)의 시간 상한 — 넘으면 그 건을 놓고 다음 건으로 간다. 잠금 트랜잭션은 떨어지며 되돌려진다.
+pub const ROUTE_TIMEOUT: Duration = Duration::from_secs(30);
+/// 버린 라우팅을 측정·로그에 적는 간격.
+const DROP_NOTE_EVERY: Duration = Duration::from_secs(60);
 
 /// 글 한 줄 — 채널, 스레드 뿌리(뿌리 글은 자기 자신), 작성자, `meta.kind`.
 const HEAD_SQL: &str = "select channel_id::text, coalesce(thread_root_id, id)::text, author_id::text, \
@@ -73,11 +82,16 @@ static TOUCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 /// 한 번에 도는 라우팅 수. 라우팅 하나는 잠금 연결을 쥔 채 `work` 쓰기에 연결을 하나 더 빌린다 — 글이 몰릴 때 저마다 잠금 연결을
 /// 쥐고 두 번째 연결을 기다리면 요청과 나눠 쓰는 쓰기 풀이 마른다. 하나씩 세우면 이 그림자가 쓰는 연결은 많아야 2개다.
 static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+/// 줄 선 라우팅 수(도는 것 포함).
+static PENDING: AtomicUsize = AtomicUsize::new(0);
+/// 버린 라우팅 수(아직 측정에 안 적은 것)와 마지막으로 적은 때.
+static DROPPED: AtomicU64 = AtomicU64::new(0);
+static DROP_NOTED: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// 라우팅을 켠다(프로세스에 한 번). 두 번째 부름은 무시한다. `on` 이면 열린 작업의 `updated_at` 도 고친다.
 pub fn enable(pool: PgPool, on: bool) {
     if POOL.set(pool).is_ok() {
-        TOUCH.store(on, std::sync::atomic::Ordering::Relaxed);
+        TOUCH.store(on, Ordering::Relaxed);
     }
 }
 
@@ -144,6 +158,54 @@ fn kind_of(e: &sqlx::Error) -> &'static str {
     e.as_database_error().map_or("io", |_| "db")
 }
 
+/// 줄 선 라우팅 하나 — 떨어질 때 수를 돌려놓는다.
+struct Queued;
+
+impl Queued {
+    /// 줄에 선다. [`QUEUE_MAX`] 를 넘으면 `None`.
+    fn enter() -> Option<Queued> {
+        if PENDING.fetch_add(1, Ordering::Relaxed) >= QUEUE_MAX {
+            PENDING.fetch_sub(1, Ordering::Relaxed);
+            return None;
+        }
+        Some(Queued)
+    }
+}
+
+impl Drop for Queued {
+    fn drop(&mut self) {
+        PENDING.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// 버린 라우팅을 센다. [`DROP_NOTE_EVERY`] 에 한 번, 그동안 버린 수를 측정 한 줄과 로그 한 줄로 남긴다(글 id 는 싣지 않는다).
+fn note_dropped() {
+    DROPPED.fetch_add(1, Ordering::Relaxed);
+    let now = Instant::now();
+    let Ok(mut at) = DROP_NOTED.lock() else {
+        return;
+    };
+    if at.is_some_and(|t| now.duration_since(t) < DROP_NOTE_EVERY) {
+        return;
+    }
+    *at = Some(now);
+    drop(at);
+    let n = DROPPED.swap(0, Ordering::Relaxed);
+    eprintln!("work route: queue full ({QUEUE_MAX}) — dropped {n}");
+    super::measure::record(super::measure::Event {
+        kind: super::measure::KIND_WORK_ROUTE_DROPPED,
+        value: Some(i64::try_from(n).unwrap_or(i64::MAX)),
+        detail: Some(json!({ "queueMax": QUEUE_MAX })),
+        ..Default::default()
+    });
+}
+
+/// [`GATE`] 아래에서 `work` 를 돈다 — `limit` 안에 못 끝내면 놓고 `None`(문은 풀린다). 문이 닫혔어도 `None`.
+async fn gated<T>(limit: Duration, work: impl std::future::Future<Output = T>) -> Option<T> {
+    let _one = GATE.acquire().await.ok()?;
+    tokio::time::timeout(limit, work).await.ok()
+}
+
 /// 글 올리기가 **돌아온 뒤**(커밋 뒤) 부른다 — 올라간 글이고 받은 계정이 있으면 요청 밖에서 라우팅을 적는다.
 /// 꺼져 있거나 글이 올라가지 않았으면 아무것도 하지 않는다.
 pub(crate) fn after_post(out: &Result<Outcome, sqlx::Error>) {
@@ -169,14 +231,18 @@ pub(crate) fn after_post(out: &Result<Outcome, sqlx::Error>) {
     else {
         return;
     };
+    let Some(queued) = Queued::enter() else {
+        note_dropped();
+        return;
+    };
     let notified = notified.clone();
     rt.spawn(async move {
-        let Ok(_one) = GATE.acquire().await else {
-            return;
-        };
-        let on = TOUCH.load(std::sync::atomic::Ordering::Relaxed);
-        if let Err(e) = route_with_mode(pool, &id, &notified, on).await {
-            eprintln!("work route: message.routed skipped ({})", kind_of(&e));
+        let _queued = queued;
+        let on = TOUCH.load(Ordering::Relaxed);
+        match gated(ROUTE_TIMEOUT, route_with_mode(pool, &id, &notified, on)).await {
+            Some(Ok(_)) => {}
+            Some(Err(e)) => eprintln!("work route: message.routed skipped ({})", kind_of(&e)),
+            None => eprintln!("work route: message.routed skipped (timeout)"),
         }
     });
 }
@@ -354,6 +420,30 @@ mod tests {
         assert!(TOUCH_SQL.starts_with("update work set updated_at = now() where"));
         assert!(TOUCH_SQL.ends_with("closed_at is null"));
         assert_eq!(WORK_ROUTE_ON_PRIVILEGES, &[("work", "UPDATE")]);
+    }
+
+    /// 줄은 [`QUEUE_MAX`] 까지만 — 넘는 라우팅은 서지 못하고, 하나가 빠지면 다시 선다.
+    #[test]
+    fn queue_holds_at_most_queue_max_waiters() {
+        let held: Vec<Queued> = (0..QUEUE_MAX)
+            .map(|_| Queued::enter().expect("room"))
+            .collect();
+        assert!(Queued::enter().is_none());
+        assert!(Queued::enter().is_none());
+        assert_eq!(PENDING.load(Ordering::Relaxed), QUEUE_MAX);
+        drop(held);
+        assert_eq!(PENDING.load(Ordering::Relaxed), 0);
+        assert!(Queued::enter().is_some());
+        assert_eq!(PENDING.load(Ordering::Relaxed), 0);
+    }
+
+    /// 끝나지 않는 라우팅은 시간 상한에서 놓이고 문이 풀린다 — 뒤에 선 라우팅이 돈다.
+    #[tokio::test]
+    async fn a_stuck_routing_lets_go_of_the_gate_at_the_time_limit() {
+        let stuck = gated(Duration::from_millis(20), std::future::pending::<()>()).await;
+        assert!(stuck.is_none());
+        assert_eq!(gated(ROUTE_TIMEOUT, async { 7 }).await, Some(7));
+        assert_eq!(GATE.available_permits(), 1);
     }
 
     #[test]
