@@ -1248,6 +1248,7 @@ pub(crate) async fn post_tx(
                     deadline_at: o.deadline_at,
                     close_on: o.close_on,
                     plan_step_id: step.as_deref(),
+                    paths: o.paths,
                 };
                 Some(delegate_write::create(&mut tx, on, &id, channel, root, author, &plan).await?)
             }
