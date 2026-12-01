@@ -56,7 +56,7 @@ pub const LOOP_NAMES: [&str; 18] = [
     "projection",
     // 깨움 거울(E1, `loops::wake_mirror`) — 그림자: inbox 를 `wake` 표로 베낄 뿐이다.
     "wake.mirror",
-    // 계획 진행(K1, `loops::plan_progress`) — 그림자: 판정의 갈래와 수만 기록한다. 스위치가 꺼져 있으면 뜨지 않는다.
+    // 계획 멈춤 판정(`loops::plan_progress`) — 단계별 시계와 수만 적는다. 스위치가 꺼져 있으면 뜨지 않는다.
     "plan.progress",
     // 기억 조각 채우기(기억 벡터 V3, `loops::memory_embed`) — 임베딩 설정과 조각 표가 있을 때만 뜬다.
     "memory.embed",

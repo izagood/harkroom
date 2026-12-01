@@ -6528,8 +6528,7 @@ async fn enable_memory_hybrid(
     }
 }
 
-/// 멈춤 판정(s65) 설정 — 스위치가 꺼졌거나 읽기·시계 권한이 없으면 `None`(멈춤 판정만 빠진다). 관리자 깨움은 `on` 이고
-/// 글 올리기 권한까지 있을 때만 붙는다(없으면 표시만 남는다).
+/// 멈춤 판정(s65) 설정 — 스위치가 꺼졌거나 읽기·시계 권한이 없으면 `None`(멈춤 판정만 빠진다).
 async fn plan_stall_config(
     pool: &sqlx::PgPool,
     mode: harkroom_server::loops::plan_progress::StallMode,
@@ -6550,34 +6549,9 @@ async fn plan_stall_config(
             return None;
         }
     }
-    let on = mode == pp::StallMode::On;
-    let mut wake = None;
-    if on {
-        let needed = [
-            harkroom_server::core::msg_post::MESSAGE_POST_PRIVILEGES,
-            pp::PLAN_STALL_WAKE_PRIVILEGES,
-        ]
-        .concat();
-        match write::missing_in(pool, &needed, pp::PLAN_STALL_WAKE_SEQUENCE_PRIVILEGES).await {
-            Ok(m) if m.is_empty() => {
-                wake = Some(harkroom_server::core::msg_post::PostState {
-                    read: pool.clone(),
-                    write: pool.clone(),
-                    implicit_ok: false,
-                });
-            }
-            Ok(m) => {
-                eprintln!("front: loop plan.progress stall wake off — missing privileges {m:?}")
-            }
-            Err(e) => {
-                eprintln!("front: loop plan.progress stall wake off — privilege check failed: {e}")
-            }
-        }
-    }
     Some(pp::StallConfig {
         after_sec: pp::stall_after_sec(std::env::var(pp::STALL_HOURS_ENV).ok().as_deref()),
-        on,
-        wake,
+        on: mode == pp::StallMode::On,
     })
 }
 
@@ -6658,9 +6632,7 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
         Ok(m) => eprintln!("front: loop wake.mirror off — missing privileges {m:?}"),
         Err(e) => eprintln!("front: loop wake.mirror off — privilege check failed: {e}"),
     }
-    // K1 — 계획 진행(그림자)과 멈춤 판정(s65). 스위치가 둘 다 꺼져 있으면(기본) 권한도 보지 않고 띄우지 않는다.
-    let progress =
-        plan_progress::shadow_enabled(std::env::var(plan_progress::SWITCH_ENV).ok().as_deref());
+    // 계획 멈춤 판정(s65). 이 스위치와 처분 그림자가 둘 다 꺼져 있으면(기본) 권한도 보지 않고 띄우지 않는다.
     let stall_mode = plan_progress::stall_mode(
         std::env::var(plan_progress::STALL_SWITCH_ENV)
             .ok()
@@ -6669,18 +6641,17 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     // HD0′ — 단계 처분 판정(그림자). 같은 루프의 tick 에 얹힌다.
     let dispose_shadow =
         plan_dispose::shadow_enabled(std::env::var(plan_dispose::SWITCH_ENV).ok().as_deref());
-    if progress || dispose_shadow || stall_mode != plan_progress::StallMode::Off {
+    if dispose_shadow || stall_mode != plan_progress::StallMode::Off {
         match write::missing_in(&pool, plan_progress::PLAN_PROGRESS_PRIVILEGES, &[]).await {
             Ok(m) if m.is_empty() => {
                 let stall = plan_stall_config(&pool, stall_mode).await;
                 let dispose = plan_dispose_state(&pool, dispose_shadow).await;
                 eprintln!(
-                    "front: loop plan.progress on (progress shadow {progress}; stall {stall_mode:?} after {:?}s, wake {}; dispose shadow {})",
+                    "front: loop plan.progress on (stall {stall_mode:?} after {:?}s; dispose shadow {})",
                     stall.as_ref().map(|c| c.after_sec),
-                    stall.as_ref().is_some_and(|c| c.wake.is_some()),
                     dispose.is_some()
                 );
-                plan_progress::spawn(gate.clone(), pool.clone(), progress, stall, dispose);
+                plan_progress::spawn(gate.clone(), pool.clone(), stall, dispose);
             }
             Ok(m) => eprintln!("front: loop plan.progress off — missing privileges {m:?}"),
             Err(e) => eprintln!("front: loop plan.progress off — privilege check failed: {e}"),
