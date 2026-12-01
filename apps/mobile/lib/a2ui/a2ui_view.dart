@@ -9,6 +9,10 @@
 /// 모양은 designer 시안(카탈로그 v1 채팅 그림, 모바일 375pt)을 따른다: 카드 raised·1px·8px, 이어진 Stat 형제는
 /// 두 칸 타일, trend 는 색 없이 ▲▼–, 표는 JSON 숫자만 오른쪽, 20행 접기, 0행은 「행 없음」. 새 색 토큰은 없다.
 /// 데스크톱(R2)과 같은 규칙이다 — 특히 Stat 묶기는 스키마에 없는 렌더러 규칙이라 둘이 같게 한다.
+///
+/// 보고 성격(P4, designer 성격별 시안 A안): 스키마는 그대로 두고 **값·앞글자로** 가른다([a2uiShapeOf]).
+/// 숫자 지표 Stat 은 타일, 글 값 Stat 은 목록 줄+배지, `☐ ` Text 는 「할 일」 상자, ✅/❌/⚠️ Text 는 결과 한 줄,
+/// 나머지는 글 그대로. 이어진 같은 성격은 한 덩이, 덩이 사이 12. 판정 표는 `cases.json` 의 `shapes`(데스크톱과 같은 표).
 library;
 
 import 'dart:async';
@@ -192,7 +196,19 @@ final CatalogImplementation harkroomA2uiLibraryCatalog = CatalogImplementation(
           }),
         },
       ),
-      builder: _guard((context, node, c, props, buildChild) => A2uiText(c: c)),
+      builder: _guard((context, node, c, props, buildChild) {
+        final shape = a2uiShapeOf({...c, 'component': 'Text'});
+        final Widget? row = switch (shape) {
+          A2uiShape.todo => _A2uiTodoRow(c: c, n: 1),
+          A2uiShape.result => _A2uiResultRow(c: c),
+          _ => null,
+        };
+        if (row == null) return A2uiText(c: c);
+        // Column 안이면 Column 이 덩이로 묶고 번호를 매긴다. 뿌리 하나면 여기서 상자로 감싼다.
+        final surface = A2uiSurface.maybeOf(context);
+        if (node.componentId != (surface?.rootId ?? a2uiRootId)) return row;
+        return shape == A2uiShape.todo ? _TodoBox(children: [row]) : _ResultStack(children: [row]);
+      }),
     ),
     ComponentImplementation(
       name: 'Table',
@@ -232,37 +248,59 @@ final CatalogImplementation harkroomA2uiLibraryCatalog = CatalogImplementation(
         required: ['label', 'value'],
       ),
       builder: _guard((context, node, c, props, buildChild) {
-        final stat = _A2uiStat(c: c);
-        // 뿌리가 Stat 하나여도 타일 묶음 한 칸으로 그린다(Column 안의 외톨이 Stat 과 같은 모양).
+        final metric = a2uiShapeOf({...c, 'component': 'Stat'}) == A2uiShape.metric;
+        final Widget stat = metric ? _A2uiStat(c: c) : _A2uiStatusRow(c: c);
+        // 뿌리가 Stat 하나여도 덩이 한 칸으로 그린다(Column 안의 외톨이 Stat 과 같은 모양).
         final surface = A2uiSurface.maybeOf(context);
-        return node.componentId == (surface?.rootId ?? a2uiRootId) ? _StatGrid(children: [stat]) : stat;
+        if (node.componentId != (surface?.rootId ?? a2uiRootId)) return stat;
+        return metric ? _StatGrid(children: [stat]) : _StatusList(children: [stat]);
       }),
     ),
   ],
 );
 
-/// Column: 자식은 id 로 표면의 컴포넌트 모델에서 타입을 찾아, 이어진 Stat 형제를 한 타일 줄로 묶는다(시안 5).
+/// Column: 자식은 id 로 표면의 컴포넌트 모델에서 타입·값을 찾아 성격([a2uiShapeOf])을 가르고, 이어진 같은 성격을
+/// 한 덩이로 묶는다(P4). 쓴 순서는 바꾸지 않는다. 덩이 사이 12.
 Widget _buildColumn(BuildContext context, ComponentProps props, ChildWidgetBuilder buildChild) {
   final nodes = props.children('children');
   final model = A2uiSurface.of(context).componentsModel;
-  final byId = <String, Map>{
-    for (final n in nodes) n.componentId: {'component': model.get(n.componentId)?.type ?? n.type},
-  };
+  final shapes = <A2uiShape>[
+    for (final n in nodes)
+      () {
+        final m = model.get(n.componentId);
+        if (m == null) return A2uiShape.text;
+        return a2uiShapeOf({..._plain(n.componentId, m.properties), 'component': m.type});
+      }(),
+  ];
+  final ids = [for (final n in nodes) n.componentId];
   final nodeById = {for (final n in nodes) n.componentId: n};
   Widget child(String id) {
     final n = nodeById[id]!;
     return KeyedSubtree(key: NodeKey(n.instanceId), child: buildChild(n));
   }
 
-  final groups = groupA2uiChildren([for (final n in nodes) n.componentId], byId);
+  // 할 일 줄은 덩이 안에서 번호가 필요해 Column 이 직접 그린다(같은 모양 검사를 지난 값이다).
+  Widget todo(String id, int n) {
+    final m = model.get(id)!;
+    return _A2uiTodoRow(key: Key('a2ui-todo-row-$id'), c: _plain(id, m.properties), n: n);
+  }
+
   final out = <Widget>[
-    for (final g in groups)
-      if (g is List<String>) _StatGrid(children: [for (final id in g) child(id)]) else child(g as String),
+    for (final b in groupA2uiShapes(shapes))
+      switch (b.shape) {
+        A2uiShape.metric => _StatGrid(children: [for (final i in b.indexes) child(ids[i])]),
+        A2uiShape.status => _StatusList(children: [for (final i in b.indexes) child(ids[i])]),
+        A2uiShape.todo => _TodoBox(children: [
+            for (var j = 0; j < b.indexes.length; j++) todo(ids[b.indexes[j]], j + 1),
+          ]),
+        A2uiShape.result => _ResultStack(children: [for (final i in b.indexes) child(ids[i])]),
+        A2uiShape.text => child(ids[b.indexes.single]),
+      },
   ];
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      for (var j = 0; j < out.length; j++) ...[if (j > 0) const SizedBox(height: 10), out[j]],
+      for (var j = 0; j < out.length; j++) ...[if (j > 0) const SizedBox(height: 12), out[j]],
     ],
   );
 }
@@ -530,15 +568,60 @@ class _DashedBorder extends CustomPainter {
   bool shouldRepaint(_DashedBorder old) => old.color != color;
 }
 
-/// 이어진 Stat 형제를 묶는다(시안 5). 결과는 id 하나 또는 Stat id 묶음.
-List<Object> groupA2uiChildren(List<String> ids, Map<String, Map> byId) {
-  final out = <Object>[];
-  for (final id in ids) {
-    final isStat = byId[id]?['component'] == 'Stat';
-    if (isStat && out.isNotEmpty && out.last is List<String>) {
-      (out.last as List<String>).add(id);
+/// 보고 그림의 성격(P4). 이름은 `cases.json` `shapes` 표의 shape 값과 같다.
+enum A2uiShape { metric, status, todo, result, text }
+
+const _metricLead = {'+', '-', '\u2212', '\u00b1', '~', '\u2248'};
+
+/// 컴포넌트 하나의 성격. 스키마는 그대로이고 렌더러가 값·앞글자로 가른다(데스크톱 `shapeOf` 와 같은 규칙).
+/// - metric: Stat 값(앞뒤 공백 뺌)이 12자 이하이고, 앞의 +·-·−·±·~·≈ 를 지난 첫 글자가 ASCII 숫자
+/// - status: 그 밖의 Stat
+/// - todo: `text`(spans 아님)가 앞 공백 뒤 `☐ ` 로 시작
+/// - result: `text` 가 앞 공백 뒤 ✅·❌·⚠ 로 시작(U+FE0F 허용)
+/// - text: 그 밖
+A2uiShape a2uiShapeOf(Map c) {
+  switch (c['component']) {
+    case 'Stat':
+      final v = c['value'];
+      if (v is! String) return A2uiShape.status;
+      final runes = v.trim().runes.toList();
+      if (runes.isEmpty || runes.length > 12) return A2uiShape.status;
+      var i = 0;
+      while (i < runes.length && _metricLead.contains(String.fromCharCode(runes[i]))) {
+        i++;
+      }
+      if (i < runes.length && runes[i] >= 0x30 && runes[i] <= 0x39) return A2uiShape.metric;
+      return A2uiShape.status;
+    case 'Text':
+      final t = c['text'];
+      if (t is! String || c['spans'] != null) return A2uiShape.text;
+      final s = t.trimLeft();
+      if (s.startsWith('\u2610 ')) return A2uiShape.todo;
+      if (_resultKind(s) != null) return A2uiShape.result;
+      return A2uiShape.text;
+  }
+  return A2uiShape.text;
+}
+
+/// 결과 한 줄의 종류: ok(✅)·fail(❌)·warn(⚠). 아니면 null.
+String? _resultKind(String s) {
+  if (s.startsWith('\u2705')) return 'ok';
+  if (s.startsWith('\u274c')) return 'fail';
+  if (s.startsWith('\u26a0')) return 'warn';
+  return null;
+}
+
+/// 덩이 하나: 같은 성격이 이어진 자식들의 자리(쓴 순서). text 는 묶지 않는다(늘 하나).
+typedef A2uiBlock = ({A2uiShape shape, List<int> indexes});
+
+List<A2uiBlock> groupA2uiShapes(List<A2uiShape> shapes) {
+  final out = <A2uiBlock>[];
+  for (var i = 0; i < shapes.length; i++) {
+    final s = shapes[i];
+    if (s != A2uiShape.text && out.isNotEmpty && out.last.shape == s) {
+      out.last.indexes.add(i);
     } else {
-      out.add(isStat ? <String>[id] : id);
+      out.add((shape: s, indexes: [i]));
     }
   }
   return out;
@@ -568,6 +651,213 @@ class _StatGrid extends StatelessWidget {
       children: [
         for (var j = 0; j < rows.length; j++) ...[if (j > 0) const SizedBox(height: 8), rows[j]],
       ],
+    );
+  }
+}
+
+/// 상태 목록(P4 ②): 이어진 글 값 Stat 을 테두리 하나로 묶고 줄 사이 1px.
+class _StatusList extends StatelessWidget {
+  const _StatusList({required this.children});
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final k = context.tokens;
+    return Container(
+      key: const Key('a2ui-status-list'),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: k.surface,
+        border: Border.all(color: k.border),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        for (var j = 0; j < children.length; j++) ...[
+          if (j > 0) Divider(height: 1, thickness: 1, color: k.border),
+          children[j],
+        ],
+      ]),
+    );
+  }
+}
+
+/// 상태 목록의 한 줄: 라벨(muted) + 오른쪽 작은 중립 배지(value) / 아래 delta 본문 글. trend 기호는 그리지 않는다.
+class _A2uiStatusRow extends StatelessWidget {
+  const _A2uiStatusRow({required this.c});
+  final Map c;
+
+  @override
+  Widget build(BuildContext context) {
+    final k = context.tokens;
+    final size = _baseSize(context);
+    final label = c['label'] as String;
+    final unit = (c['unit'] as String?) ?? '';
+    final value = '${c['value'] as String}${unit.isEmpty ? '' : ' $unit'}'.trim();
+    final delta = (c['delta'] as String?) ?? '';
+    final spoken = [label, value, delta].where((s) => s.isNotEmpty).join(', ');
+    return Semantics(
+      container: true,
+      label: spoken,
+      excludeSemantics: true,
+      child: Padding(
+        key: Key('a2ui-status-${c['id']}'),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+            Expanded(
+              child: Text(label,
+                  maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: size * 0.88, color: k.fgMuted)),
+            ),
+            if (value.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              Container(
+                key: Key('a2ui-status-badge-${c['id']}'),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+                decoration: BoxDecoration(
+                  border: Border.all(color: k.border),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(value, maxLines: 1, style: TextStyle(fontSize: size * 0.8, color: k.fgMuted)),
+              ),
+            ],
+          ]),
+          if (delta.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(delta, key: Key('a2ui-status-delta-${c['id']}'), style: TextStyle(color: k.fg)),
+            ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// 「할 일」 상자(P4 ③): state-turn 왼선 3, accent-surface 면, 고정 머리 「할 일」, 줄마다 번호.
+class _TodoBox extends StatelessWidget {
+  const _TodoBox({required this.children});
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final k = context.tokens;
+    final size = _baseSize(context);
+    return Container(
+      key: const Key('a2ui-todo'),
+      decoration: BoxDecoration(
+        color: k.accentSurface,
+        borderRadius: BorderRadius.circular(6),
+        border: Border(left: BorderSide(color: k.stateTurn, width: 3)),
+      ),
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text(context.t.a2uiTodoHeading,
+            style: TextStyle(fontSize: size * 0.8, fontWeight: FontWeight.w600, color: k.stateTurn)),
+        for (final c in children) Padding(padding: const EdgeInsets.only(top: 6), child: c),
+      ]),
+    );
+  }
+}
+
+/// 할 일 한 줄: `☐ 동작 — 이유` → 번호 원 + 동작(굵게) / 이유(muted). 「 — 」가 없으면 전부 동작.
+class _A2uiTodoRow extends StatelessWidget {
+  const _A2uiTodoRow({super.key, required this.c, required this.n});
+  final Map c;
+  final int n;
+
+  @override
+  Widget build(BuildContext context) {
+    final k = context.tokens;
+    final size = _baseSize(context);
+    final body = (c['text'] as String).trimLeft().substring(2).trimLeft();
+    final cut = body.indexOf(' \u2014 ');
+    final act = cut < 0 ? body : body.substring(0, cut);
+    final why = cut < 0 ? '' : body.substring(cut + 3).trim();
+    return Semantics(
+      container: true,
+      label: [context.t.a2uiTodoHeading, act, why].where((s) => s.isNotEmpty).join(', '),
+      excludeSemantics: true,
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Container(
+          width: 18,
+          height: 18,
+          margin: const EdgeInsets.only(top: 2, right: 8),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: k.stateTurn, width: 1.5)),
+          child: Text('$n', style: TextStyle(fontSize: 11, height: 1, fontWeight: FontWeight.w700, color: k.stateTurn)),
+        ),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(act, key: Key('a2ui-todo-act-${c['id']}'), style: TextStyle(fontWeight: FontWeight.w600, color: k.fg)),
+            if (why.isNotEmpty) Text(why, style: TextStyle(fontSize: size * 0.92, color: k.fgMuted)),
+          ]),
+        ),
+      ]),
+    );
+  }
+}
+
+/// 결과 줄 묶음(P4 ④): 이어진 결과 줄은 4 간격으로 붙인다.
+class _ResultStack extends StatelessWidget {
+  const _ResultStack({required this.children});
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => Column(
+        key: const Key('a2ui-results'),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var j = 0; j < children.length; j++) ...[if (j > 0) const SizedBox(height: 4), children[j]],
+        ],
+      );
+}
+
+/// 결과 한 줄: ✅→✓ success · ❌→✕ danger · ⚠️→! warning 면. 마지막 「 · 」 뒤는 오른쪽 muted.
+class _A2uiResultRow extends StatelessWidget {
+  const _A2uiResultRow({required this.c});
+  final Map c;
+
+  @override
+  Widget build(BuildContext context) {
+    final k = context.tokens;
+    final t = context.t;
+    final size = _baseSize(context);
+    final raw = (c['text'] as String).trimLeft();
+    final kind = _resultKind(raw)!;
+    var rest = raw.substring(1);
+    if (rest.startsWith('\ufe0f')) rest = rest.substring(1);
+    rest = rest.trim();
+    final cut = rest.lastIndexOf(' \u00b7 ');
+    final main = cut < 0 ? rest : rest.substring(0, cut);
+    final tail = cut < 0 ? '' : rest.substring(cut + 3).trim();
+    final (glyph, fg, bg, word) = switch (kind) {
+      'ok' => ('\u2713', k.success, k.successSurface, t.a2uiResultOk),
+      'fail' => ('\u2715', k.danger, k.dangerSurface, t.a2uiResultFail),
+      _ => ('!', k.warning, k.warningSurface, t.a2uiResultWarn),
+    };
+    return Semantics(
+      container: true,
+      label: [word, main, tail].where((s) => s.isNotEmpty).join(', '),
+      excludeSemantics: true,
+      child: Container(
+        key: Key('a2ui-result-${c['id']}'),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(6)),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          SizedBox(
+            width: 18,
+            child: Text(glyph,
+                key: Key('a2ui-result-glyph-${c['id']}'),
+                textAlign: TextAlign.center,
+                style: TextStyle(fontWeight: FontWeight.w700, color: fg)),
+          ),
+          const SizedBox(width: 8),
+          Expanded(child: Text(main, style: TextStyle(fontWeight: FontWeight.w600, color: k.fg))),
+          if (tail.isNotEmpty) ...[
+            const SizedBox(width: 8),
+            Text(tail, style: TextStyle(fontSize: size * 0.88, color: k.fgMuted)),
+          ],
+        ]),
+      ),
     );
   }
 }

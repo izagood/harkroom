@@ -124,7 +124,7 @@ void main() {
     await tester.pumpWidget(_host(A2uiView(ui: _tiles)));
     expect(find.byKey(const Key('a2ui-selectable')), findsOneWidget);
     expect(
-      find.ancestor(of: find.byKey(const Key('a2ui-stat-value-s1')), matching: find.byType(SelectionArea)),
+      find.ancestor(of: find.byKey(const Key('a2ui-status-badge-s1')), matching: find.byType(SelectionArea)),
       findsOneWidget,
     );
   });
@@ -132,7 +132,7 @@ void main() {
   testWidgets('Stat 타일을 길게 누르면 골라지고, 복사하면 라벨·값·변화·표 글자가 다 간다', (tester) async {
     _mockClipboard(tester);
     await tester.pumpWidget(_host(A2uiView(ui: _tiles)));
-    await _selectAllAndCopy(tester, find.byKey(const Key('a2ui-stat-value-s1')));
+    await _selectAllAndCopy(tester, find.byKey(const Key('a2ui-status-badge-s1')));
     expect(_clip, isNotNull);
     for (final s in ['Needs a hand', 's262 · w2 server NIC', 'Cable', '100M → 1G', 'Register', 'the report', 'check the cable']) {
       expect(_clip, contains(s));
@@ -142,7 +142,7 @@ void main() {
   testWidgets('안드로이드에서도 길게 눌러 고른다', (tester) async {
     _mockClipboard(tester);
     await tester.pumpWidget(_host(A2uiView(ui: _tiles)));
-    await _selectAllAndCopy(tester, find.byKey(const Key('a2ui-stat-value-s2')));
+    await _selectAllAndCopy(tester, find.byKey(const Key('a2ui-status-badge-s2')));
     expect(_clip, contains('Register'));
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
@@ -181,7 +181,7 @@ void main() {
         ),
       ),
     ));
-    final stat = find.byKey(const Key('a2ui-stat-value-s1')).first;
+    final stat = find.byKey(const Key('a2ui-status-badge-s1')).first;
     final before = tester.getTopLeft(stat).dy;
     await tester.drag(stat, const Offset(0, -300));
     await tester.pumpAndSettle();

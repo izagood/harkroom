@@ -4745,6 +4745,496 @@
           }
         }
       ]
+    },
+    {
+      "name": "report-shapes-mixed",
+      "note": "P4 report shapes: result, todo, metric, status and plain text siblings in one Column (see shapes)",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "r1",
+                  "r2",
+                  "t1",
+                  "t2",
+                  "m1",
+                  "m2",
+                  "s1",
+                  "s2",
+                  "x"
+                ]
+              },
+              {
+                "id": "r1",
+                "component": "Text",
+                "text": "✅ #2677 merged · 22:31"
+              },
+              {
+                "id": "r2",
+                "component": "Text",
+                "text": "⚠️ #2679 needs a rebase"
+              },
+              {
+                "id": "t1",
+                "component": "Text",
+                "text": "☐ Approve the merge — card above"
+              },
+              {
+                "id": "t2",
+                "component": "Text",
+                "text": "☐ Check the capture — dark mode only"
+              },
+              {
+                "id": "m1",
+                "component": "Stat",
+                "label": "CI",
+                "value": "10/11"
+              },
+              {
+                "id": "m2",
+                "component": "Stat",
+                "label": "Average build",
+                "value": "11.4",
+                "unit": "min",
+                "trend": "down",
+                "delta": "1.2"
+              },
+              {
+                "id": "s1",
+                "component": "Stat",
+                "label": "#2678 choice A",
+                "value": "in review",
+                "delta": "desktop fold added"
+              },
+              {
+                "id": "s2",
+                "component": "Stat",
+                "label": "P3 mobile",
+                "value": "waiting",
+                "delta": "rebase after #2678"
+              },
+              {
+                "id": "x",
+                "component": "Text",
+                "text": "The cause was the row key.",
+                "variant": "body"
+              }
+            ]
+          }
+        }
+      ]
     }
-  ]
+  ],
+  "shapes": {
+    "_comment": "Report shapes (P4, renderer rule — the schema does not change). Both renderers classify each component with the same rule and draw consecutive same-shape siblings of a Column as one block, keeping order; 'text' blocks are never merged. metric: Stat whose trimmed value is ≤12 code points and whose first char after leading +, -, −, ±, ~, ≈ is an ASCII digit. status: any other Stat. todo: Text with plain `text` that starts (after leading spaces) with '☐ '. result: Text with plain `text` that starts with ✅, ❌ or ⚠ (U+FE0F and spaces allowed). Everything else: text. runs lists child shapes of a Column and the expected blocks [shape, count].",
+    "items": [
+      {
+        "name": "int",
+        "component": {
+          "component": "Stat",
+          "label": "x",
+          "value": "3"
+        },
+        "shape": "metric"
+      },
+      {
+        "name": "fraction",
+        "component": {
+          "component": "Stat",
+          "label": "x",
+          "value": "2/3"
+        },
+        "shape": "metric"
+      },
+      {
+        "name": "percent",
+        "component": {
+          "component": "Stat",
+          "label": "x",
+          "value": "92%"
+        },
+        "shape": "metric"
+      },
+      {
+        "name": "signed",
+        "component": {
+          "component": "Stat",
+          "label": "x",
+          "value": "-1.2"
+        },
+        "shape": "metric"
+      },
+      {
+        "name": "plus",
+        "component": {
+          "component": "Stat",
+          "label": "x",
+          "value": "+12%"
+        },
+        "shape": "metric"
+      },
+      {
+        "name": "tilde",
+        "component": {
+          "component": "Stat",
+          "label": "x",
+          "value": "~5분"
+        },
+        "shape": "metric"
+      },
+      {
+        "name": "minus-sign",
+        "component": {
+          "component": "Stat",
+          "label": "x",
+          "value": "−3"
+        },
+        "shape": "metric"
+      },
+      {
+        "name": "clock",
+        "component": {
+          "component": "Stat",
+          "label": "x",
+          "value": "22:31"
+        },
+        "shape": "metric"
+      },
+      {
+        "name": "padded",
+        "component": {
+          "component": "Stat",
+          "label": "x",
+          "value": "  7 "
+        },
+        "shape": "metric"
+      },
+      {
+        "name": "twelve-chars",
+        "component": {
+          "component": "Stat",
+          "label": "x",
+          "value": "123456789012"
+        },
+        "shape": "metric"
+      },
+      {
+        "name": "thirteen-chars",
+        "component": {
+          "component": "Stat",
+          "label": "x",
+          "value": "1234567890123"
+        },
+        "shape": "status"
+      },
+      {
+        "name": "word",
+        "component": {
+          "component": "Stat",
+          "label": "x",
+          "value": "없음"
+        },
+        "shape": "status"
+      },
+      {
+        "name": "pr-number",
+        "component": {
+          "component": "Stat",
+          "label": "x",
+          "value": "#2677"
+        },
+        "shape": "status"
+      },
+      {
+        "name": "two-words",
+        "component": {
+          "component": "Stat",
+          "label": "x",
+          "value": "새 PR"
+        },
+        "shape": "status"
+      },
+      {
+        "name": "dot-words",
+        "component": {
+          "component": "Stat",
+          "label": "x",
+          "value": "라이트·다크"
+        },
+        "shape": "status"
+      },
+      {
+        "name": "version",
+        "component": {
+          "component": "Stat",
+          "label": "x",
+          "value": "v0.5.1"
+        },
+        "shape": "status"
+      },
+      {
+        "name": "empty",
+        "component": {
+          "component": "Stat",
+          "label": "x",
+          "value": ""
+        },
+        "shape": "status"
+      },
+      {
+        "name": "sign-only",
+        "component": {
+          "component": "Stat",
+          "label": "x",
+          "value": "+"
+        },
+        "shape": "status"
+      },
+      {
+        "name": "fullwidth-digit",
+        "component": {
+          "component": "Stat",
+          "label": "x",
+          "value": "３"
+        },
+        "shape": "status"
+      },
+      {
+        "name": "todo",
+        "component": {
+          "component": "Text",
+          "text": "☐ 시험 카드 확인 — 접혀 보이는지만"
+        },
+        "shape": "todo"
+      },
+      {
+        "name": "todo-leading-space",
+        "component": {
+          "component": "Text",
+          "text": "  ☐ 머지 승인"
+        },
+        "shape": "todo"
+      },
+      {
+        "name": "todo-heading",
+        "component": {
+          "component": "Text",
+          "text": "☐ 머지 승인",
+          "variant": "heading"
+        },
+        "shape": "todo"
+      },
+      {
+        "name": "todo-no-space",
+        "component": {
+          "component": "Text",
+          "text": "☐머지"
+        },
+        "shape": "text"
+      },
+      {
+        "name": "checked-box",
+        "component": {
+          "component": "Text",
+          "text": "☑ 끝남"
+        },
+        "shape": "text"
+      },
+      {
+        "name": "ok",
+        "component": {
+          "component": "Text",
+          "text": "✅ #2677 머지 · 22:31"
+        },
+        "shape": "result"
+      },
+      {
+        "name": "fail",
+        "component": {
+          "component": "Text",
+          "text": "❌ build-ios 실패"
+        },
+        "shape": "result"
+      },
+      {
+        "name": "warn-fe0f",
+        "component": {
+          "component": "Text",
+          "text": "⚠️ rebase 필요"
+        },
+        "shape": "result"
+      },
+      {
+        "name": "warn-bare",
+        "component": {
+          "component": "Text",
+          "text": "⚠ rebase 필요"
+        },
+        "shape": "result"
+      },
+      {
+        "name": "ok-leading-space",
+        "component": {
+          "component": "Text",
+          "text": " ✅머지"
+        },
+        "shape": "result"
+      },
+      {
+        "name": "emoji-mid",
+        "component": {
+          "component": "Text",
+          "text": "머지 ✅"
+        },
+        "shape": "text"
+      },
+      {
+        "name": "plain",
+        "component": {
+          "component": "Text",
+          "text": "원인은 줄 키다"
+        },
+        "shape": "text"
+      },
+      {
+        "name": "caption",
+        "component": {
+          "component": "Text",
+          "text": "소유자 할 일: 없음",
+          "variant": "caption"
+        },
+        "shape": "text"
+      },
+      {
+        "name": "spans-todo",
+        "component": {
+          "component": "Text",
+          "spans": [
+            {
+              "text": "☐ 링크 보기"
+            }
+          ]
+        },
+        "shape": "text"
+      },
+      {
+        "name": "table",
+        "component": {
+          "component": "Table",
+          "columns": [
+            "a"
+          ],
+          "rows": []
+        },
+        "shape": "text"
+      }
+    ],
+    "runs": [
+      {
+        "name": "captures-1",
+        "children": [
+          "text",
+          "metric",
+          "status",
+          "text",
+          "status",
+          "status",
+          "text",
+          "status",
+          "status",
+          "status",
+          "text",
+          "text"
+        ],
+        "blocks": [
+          [
+            "text",
+            1
+          ],
+          [
+            "metric",
+            1
+          ],
+          [
+            "status",
+            1
+          ],
+          [
+            "text",
+            1
+          ],
+          [
+            "status",
+            2
+          ],
+          [
+            "text",
+            1
+          ],
+          [
+            "status",
+            3
+          ],
+          [
+            "text",
+            1
+          ],
+          [
+            "text",
+            1
+          ]
+        ]
+      },
+      {
+        "name": "mixed",
+        "children": [
+          "result",
+          "result",
+          "todo",
+          "todo",
+          "metric",
+          "metric",
+          "status",
+          "status",
+          "text"
+        ],
+        "blocks": [
+          [
+            "result",
+            2
+          ],
+          [
+            "todo",
+            2
+          ],
+          [
+            "metric",
+            2
+          ],
+          [
+            "status",
+            2
+          ],
+          [
+            "text",
+            1
+          ]
+        ]
+      }
+    ]
+  }
 }

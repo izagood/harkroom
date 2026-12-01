@@ -137,13 +137,88 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  test('groupA2uiChildren: 이어진 Stat 만 묶는다', () {
-    final byId = <String, Map>{
-      'a': {'component': 'Stat'}, 'b': {'component': 'Stat'}, 't': {'component': 'Text'}, 'c': {'component': 'Stat'},
-    };
-    expect(groupA2uiChildren(['a', 'b', 't', 'c'], byId), [
-      ['a', 'b'], 't', ['c'],
-    ]);
+  // P4 보고 성격: 판정 표(cases.json `shapes`)를 데스크톱과 같이 읽는다.
+  final shapes = (jsonDecode(File('../../packages/shared/a2ui/cases.json').readAsStringSync()) as Map)['shapes'] as Map;
+
+  test('a2uiShapeOf: cases.json shapes.items 와 같다', () {
+    final items = (shapes['items'] as List).cast<Map>();
+    expect(items, isNotEmpty);
+    for (final it in items) {
+      expect(a2uiShapeOf(it['component'] as Map).name, it['shape'], reason: it['name'] as String);
+    }
+  });
+
+  test('groupA2uiShapes: cases.json shapes.runs 와 같다(이어진 같은 성격만 한 덩이, text 는 늘 따로)', () {
+    for (final r in (shapes['runs'] as List).cast<Map>()) {
+      final got = groupA2uiShapes([
+        for (final n in (r['children'] as List).cast<String>()) A2uiShape.values.byName(n),
+      ]);
+      expect([for (final b in got) [b.shape.name, b.indexes.length]], r['blocks'], reason: r['name'] as String);
+    }
+  });
+
+  testWidgets('P4: 글 값 Stat 은 목록 줄+배지, ☐ 는 할 일 상자, ✅ 는 결과 줄 — 큰 글씨 타일은 숫자만', (tester) async {
+    await tester.pumpWidget(_host(A2uiView(
+      ui: _ui([
+        {'id': 'root', 'component': 'Column', 'children': ['r', 'w', 't1', 't2', 'm', 's1', 's2', 'x']},
+        {'id': 'r', 'component': 'Text', 'text': '✅ #2677 머지 · 22:31'},
+        {'id': 'w', 'component': 'Text', 'text': '⚠️ rebase 필요'},
+        {'id': 't1', 'component': 'Text', 'text': '☐ 머지 승인 — 카드 위'},
+        {'id': 't2', 'component': 'Text', 'text': '☐ 캡처 확인'},
+        {'id': 'm', 'component': 'Stat', 'label': '올라온 PR', 'value': '2/3', 'delta': 'P3 아직'},
+        {'id': 's1', 'component': 'Stat', 'label': 'P1 · 줄 키', 'value': '#2677', 'delta': 'CI 10/11', 'trend': 'up'},
+        {'id': 's2', 'component': 'Stat', 'label': '소유자 할 일', 'value': '없음'},
+        {'id': 'x', 'component': 'Text', 'text': '원인은 줄 키다'},
+      ]),
+    )));
+    expect(tester.takeException(), isNull);
+    // 숫자만 타일.
+    expect(find.byKey(const Key('a2ui-stat-grid')), findsOneWidget);
+    expect(find.byKey(const Key('a2ui-stat-m')), findsOneWidget);
+    expect(find.byKey(const Key('a2ui-stat-s1')), findsNothing);
+    // 글 값은 한 목록, 값은 작은 배지, trend 기호 없음.
+    expect(find.byKey(const Key('a2ui-status-list')), findsOneWidget);
+    expect(find.byKey(const Key('a2ui-status-badge-s1')), findsOneWidget);
+    final badge = tester.widget<Text>(
+        find.descendant(of: find.byKey(const Key('a2ui-status-badge-s1')), matching: find.byType(Text)));
+    expect(badge.style!.fontSize, lessThan(15));
+    expect(find.textContaining('▲'), findsNothing);
+    expect(find.byKey(const Key('a2ui-status-delta-s1')), findsOneWidget);
+    // 할 일 상자 하나에 두 줄, 동작·이유가 갈린다.
+    expect(find.byKey(const Key('a2ui-todo')), findsOneWidget);
+    expect(find.text('할 일'), findsOneWidget);
+    expect(find.text('머지 승인'), findsOneWidget);
+    expect(find.text('카드 위'), findsOneWidget);
+    expect(find.text('2'), findsOneWidget);
+    // 결과 줄: 이모지 대신 기호, 마지막 「 · 」 뒤는 따로.
+    expect(find.byKey(const Key('a2ui-results')), findsOneWidget);
+    expect(find.text('#2677 머지'), findsOneWidget);
+    expect(find.text('22:31'), findsOneWidget);
+    expect(tester.widget<Text>(find.byKey(const Key('a2ui-result-glyph-r'))).data, '✓');
+    expect(tester.widget<Text>(find.byKey(const Key('a2ui-result-glyph-w'))).data, '!');
+    // 쓴 순서 유지: 결과 → 할 일 → 타일 → 목록 → 글.
+    double y(String k) => tester.getTopLeft(find.byKey(Key(k))).dy;
+    expect(y('a2ui-results'), lessThan(y('a2ui-todo')));
+    expect(y('a2ui-todo'), lessThan(y('a2ui-stat-grid')));
+    expect(y('a2ui-stat-grid'), lessThan(y('a2ui-status-list')));
+    expect(tester.getTopLeft(find.text('원인은 줄 키다')).dy, greaterThan(y('a2ui-status-list')));
+  });
+
+  testWidgets('P4: 뿌리 하나짜리 글 값 Stat·할 일·결과도 덩이 모양', (tester) async {
+    await tester.pumpWidget(_host(A2uiView(ui: _ui([
+      {'id': 'root', 'component': 'Stat', 'label': '상태', 'value': '검토 중'},
+    ]))));
+    expect(find.byKey(const Key('a2ui-status-list')), findsOneWidget);
+    await tester.pumpWidget(_host(A2uiView(ui: _ui([
+      {'id': 'root', 'component': 'Text', 'text': '☐ 머지 승인'},
+    ]))));
+    expect(find.byKey(const Key('a2ui-todo')), findsOneWidget);
+    await tester.pumpWidget(_host(A2uiView(ui: _ui([
+      {'id': 'root', 'component': 'Text', 'text': '❌ build-ios 실패 · a1b2c3d'},
+    ]))));
+    expect(find.byKey(const Key('a2ui-results')), findsOneWidget);
+    expect(tester.widget<Text>(find.byKey(const Key('a2ui-result-glyph-root'))).data, '✕');
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('거절: 모르는 컴포넌트는 이름을 대고, 구조 실패는 「올바르지 않습니다」', (tester) async {
