@@ -48,6 +48,10 @@ env_once! {
     /// 허용 표 더하기·빼기 스위치(`device_allow::parse_switch`).
     MULTI_DEVICE = "HARKROOM_MULTI_DEVICE";
     UI_CHECKLIST = "HARKROOM_UI_CHECKLIST";
+    /// 스레드 집 규칙 그림자(`thread_home::parse_switch`).
+    THREAD_HOME = "HARKROOM_THREAD_HOME";
+    /// 오퍼레이터 최소 판(`thread_home::parse_version`) — 없으면 판정하지 않는다.
+    MIN_OPERATOR_VERSION = "HARKROOM_MIN_OPERATOR_VERSION";
     /// 하위 결과 모으기 스위치(`split_collect::enabled`).
     SPLIT_COLLECT = "HARKROOM_SPLIT_COLLECT";
     /// 멈춤 판정 스위치(`loops::plan_progress::stall_mode`) — 읽기 답이 멈춘 단계를 싣는지에 쓴다.
