@@ -11,6 +11,9 @@
 //!   (inbox `delegation_update`, 위임 글을 가리킨다 — 위임 다시 부르기의 멈춤 알림과 같은 줄. 옛 침묵 기한의 멈춤 알림은 D3 에서 걷었다). 헛돎 멈춤과 회차 상한 멈춤
 //!   둘 다 같다. **작업 하나에 한 번만** 알린다([`EVENT_LEAD_NOTIFIED`] 사건으로 가린다) — 위임자가 깨어나 담당을 다시 불러도 같은
 //!   작업이 또 멈출 때 다시 알리지 않는다(에이전트 둘이 서로 깨우며 도는 것을 막는다). 위임은 닫지 않는다.
+//! - 턴이 서지 않은 위임([`notify_lead_no_turn`]): 담당의 턴이 한 번도 서지 않으면 턴 끝 판정을 지나지 않아 위 길에 닿지 않는다.
+//!   못 잡힌 위임 감시([`super::delegation_recall`])가 그런 위임을 찾으면 같은 알림 한 줄을 넣는다 — 같은 사건으로 가리므로
+//!   작업 하나에 알림은 여전히 한 번이다.
 //! - 두 문장 모두 카드 글에서 작성자·스레드를 읽어 **그 작성자가 담당인, 그 스레드의 작업**에만 닿는다 — 표지의 작업 id 만으로는
 //!   남의 작업을 건드리지 못한다.
 use serde_json::{Map, Value, json};
@@ -156,6 +159,47 @@ pub async fn notify_lead(
     lease_id: &str,
     cap: bool,
 ) -> sqlx::Result<bool> {
+    notify(
+        pool,
+        work_id,
+        agent_id,
+        json!({ "cap": cap, "leaseId": lease_id }),
+    )
+    .await
+}
+
+/// 그 위임에서 그 담당이 맡은 열린 하위 작업 — `$1` 위임, `$2` 담당. (위임, 담당) 유일 색인이라 많아야 한 줄이다.
+pub const NO_TURN_WORK_SQL: &str = "select w.id::text from work w \
+      where w.delegation_id = $1::uuid and w.assignee_account_id = $2::uuid and w.closed_at is null limit 1";
+
+/// 담당의 턴이 한 번도 서지 않은 위임을 위임자에게 알린다 — [`notify_lead`] 와 같은 줄·같은 사건(작업 하나에 한 번)이다.
+/// 그 위임의 열린 하위 작업이 없으면(작업 판이 꺼져 있었다·이미 닫혔다) `None`, 있으면 알림 줄을 넣었는가.
+/// 사건에는 `noTurn: true` 를 싣는다(임대가 없다).
+pub async fn notify_lead_no_turn(
+    pool: &sqlx::PgPool,
+    delegation_id: &str,
+    agent_id: &str,
+) -> sqlx::Result<Option<bool>> {
+    let work: Option<String> = sqlx::query_scalar(NO_TURN_WORK_SQL)
+        .bind(delegation_id)
+        .bind(agent_id)
+        .fetch_optional(pool)
+        .await?;
+    let Some(work_id) = work else {
+        return Ok(None);
+    };
+    notify(pool, &work_id, agent_id, json!({ "noTurn": true }))
+        .await
+        .map(Some)
+}
+
+/// [`notify_lead`]·[`notify_lead_no_turn`] 의 몸통 — `extra` 는 사건에 더 싣는 칸(객체)이다.
+async fn notify(
+    pool: &sqlx::PgPool,
+    work_id: &str,
+    agent_id: &str,
+    extra: Value,
+) -> sqlx::Result<bool> {
     use super::delegation_recall::{NOTICE_SQL, notice_exists_sql};
     let mut tx = pool.begin().await?;
     let row: Option<(String, String)> = sqlx::query_as(LEAD_SQL)
@@ -171,7 +215,10 @@ pub async fn notify_lead(
         .bind(&message)
         .fetch_one(&mut *tx)
         .await?;
-    let p = json!({ "leadId": lead, "messageId": message, "cap": cap, "sent": !exists, "leaseId": lease_id });
+    let mut p = json!({ "leadId": lead, "messageId": message, "sent": !exists });
+    if let (Some(p), Value::Object(extra)) = (p.as_object_mut(), extra) {
+        p.extend(extra);
+    }
     sqlx::query("insert into work_event (work_id, kind, actor_account_id, payload) values ($1::uuid, $2, null::uuid, $3::jsonb)")
         .bind(work_id)
         .bind(EVENT_LEAD_NOTIFIED)
@@ -329,6 +376,20 @@ mod tests {
             crate::core::delegation_recall::NOTICE_SQL
                 .contains("values ($1::uuid, $2::uuid, 'delegation_update')")
         );
+    }
+
+    /// 턴이 안 선 위임의 작업 찾기는 읽기만 하고, 그 위임·그 담당의 열린 작업에만 닿는다 — 알림 권한 밖의 것을 읽지 않는다.
+    #[test]
+    fn no_turn_work_lookup_reads_only_the_delegates_open_work() {
+        let sql = NO_TURN_WORK_SQL.to_ascii_lowercase();
+        assert!(sql.starts_with("select w.id::text from work w "));
+        assert!(sql.contains(
+            "w.delegation_id = $1::uuid and w.assignee_account_id = $2::uuid and w.closed_at is null"
+        ));
+        for w in ["update ", "insert ", "delete ", " join "] {
+            assert!(!sql.contains(w), "{w}");
+        }
+        assert!(LEAD_NOTICE_PRIVILEGES.contains(&("work", "SELECT")));
     }
 
     #[test]
