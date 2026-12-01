@@ -41,6 +41,7 @@ const a2uiGrantRoutes = <(String, String)>[
   ('reapprove', 'grant_reapprove'),
   ('grant_7d', 'merge_denial_grant'),
   ('approve_once', 'permission_approve_once'),
+  ('approve_turn', 'grant_approve_turn'),
 ];
 
 /// 누름 길 찾기. 표에 없는 쌍은 null — 부르는 쪽은 아무것도 하지 않는다(대체 길 없음).
@@ -84,7 +85,7 @@ UiCheck checkUiAgentTier(Object? ui) => checkUiTier(ui, 'agent');
 const harkroomA2uiActionComponents = ['Button', 'ChoicePicker', 'TextField', 'GrantButton'];
 
 /// GrantButton `grant` 낱말(카탈로그 `grantKind`). 이 밖의 값은 스키마 거절이다.
-const a2uiGrantKinds = ['approve', 'decline', 'reapprove', 'grant_7d', 'approve_once'];
+const a2uiGrantKinds = ['approve', 'decline', 'reapprove', 'grant_7d', 'approve_once', 'approve_turn'];
 const a2uiScopeFields = ['repo', 'pr', 'head', 'rule', 'account', 'channel', 'expires'];
 const a2uiMaxActions = 10;
 

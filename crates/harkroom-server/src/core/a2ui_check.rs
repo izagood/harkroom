@@ -66,12 +66,13 @@ const SERVER_GRANT_COMPONENTS: [&str; 7] = [
 /// 서버 권한 카드를 대신하지 않고, 누르면 그린 에이전트 턴을 깨울 뿐이다.
 pub const ACTION_COMPONENTS: [&str; 4] = ["Button", "ChoicePicker", "TextField", "GrantButton"];
 /// GrantButton 의 `grant` — 리터럴 낱말만(레코드 id·URL·식 없음, security B2).
-pub const GRANT_KINDS: [&str; 5] = [
+pub const GRANT_KINDS: [&str; 6] = [
     "approve",
     "decline",
     "reapprove",
     "grant_7d",
     "approve_once",
+    "approve_turn",
 ];
 const SCOPE_FIELDS: [&str; 7] = [
     "repo", "pr", "head", "rule", "account", "channel", "expires",
@@ -125,12 +126,13 @@ pub const PRESS_ROUTES: [(&str, &str, &str); 7] = [
 ];
 
 /// GrantButton `grant` → 지금의 사람 세션 라우트 이름(press-routes.json `grantRoutes`). 레코드 id·head 는 같은 글의 meta 에서(B2).
-pub const GRANT_ROUTES: [(&str, &str); 5] = [
+pub const GRANT_ROUTES: [(&str, &str); 6] = [
     ("approve", "grant_approve"),
     ("decline", "grant_decline"),
     ("reapprove", "grant_reapprove"),
     ("grant_7d", "merge_denial_grant"),
     ("approve_once", "permission_approve_once"),
+    ("approve_turn", "grant_approve_turn"),
 ];
 
 /// 누름 길 찾기. 표에 없는 쌍은 `None` — 부르는 쪽은 아무것도 하지 않는다(대체 길 없음).
