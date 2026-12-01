@@ -17,7 +17,6 @@ fn readonly_rules_are_single_tokens() {
         "grant_delegate",
         "permission_request",
         "secret_mount",
-        "message_delegate",
         "agent_call",
         "skill_propose",
     ] {

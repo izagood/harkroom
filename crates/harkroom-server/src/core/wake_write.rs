@@ -1,7 +1,9 @@
 //! 깨움 행 같이 쓰기(EA) — 에이전트 `inbox` 줄을 넣는 자리가 **같은 트랜잭션**에서 `wake` 행(181)도 쓴다.
 //!
-//! - 스위치 `HARKROOM_WAKE_WRITE`(`off`(기본) | `on`). 꺼져 있으면 이 모듈은 아무 문장도 돌지 않는다. 정본은 여전히 `inbox` 이고
-//!   `wake` 를 읽어 판단하는 경로는 없다 — 켜도 턴·알림·판정은 달라지지 않는다.
+//! - 스위치 `HARKROOM_WAKE_WRITE`(`off`(기본) | `on`). 꺼져 있으면 이 모듈은 아무 문장도 돌지 않는다. `inbox` 줄은 그대로 쓰인다.
+//! - **이 행은 읽힌다.** 깨움 전달([`super::wake_deliver`])이 대기 행을 오퍼레이터로 보내고, 턴 원천([`super::wake_source`],
+//!   `HARKROOM_WAKE_SOURCE=wake`)·임대 원인 판정([`super::wake_cause`], `HARKROOM_WAKE_CAUSE`)·작업 잡기([`super::work_claim`])가
+//!   열린 깨움 행으로 거른다. 그 길들이 켜져 있으면 여기서 빠뜨린 줄은 거울이 채울 때까지 그 길에 보이지 않는다.
 //! - 행 모양과 중복 방지 키는 거울 루프([`crate::loops::wake_mirror`])와 같다: inbox 행 하나 = `wake.inbox_id` 하나
 //!   (`on conflict (inbox_id) do nothing`). 여기서 먼저 쓴 줄은 거울이 다시 넣지 않고, 여기서 빠뜨린 줄은 거울이 뒤늦게 채운다.
 //!   거울과 다른 점은 `work_id` 하나다 — 그 스레드에서 그 에이전트가 맡은 열린 작업 가운데 가장 새것을 적는다(없으면 빈다).
