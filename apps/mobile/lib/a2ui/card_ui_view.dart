@@ -133,8 +133,9 @@ class _CardUiViewState extends State<CardUiView> {
         answerOption: widget.answerOption,
       );
 
-  Future<void> _run(Future<bool> Function() f, {String? doneLabel}) async {
-    if (_busy) return;
+  /// 누름 하나를 돌린다. 요청이 나갔으면 true — 실패·막힘·이미 도는 중이면 false.
+  Future<bool> _run(Future<bool> Function() f, {String? doneLabel}) async {
+    if (_busy) return false;
     setState(() => _busy = true);
     try {
       final ok = await f();
@@ -145,10 +146,12 @@ class _CardUiViewState extends State<CardUiView> {
           _doneAt = DateTime.now();
         });
       }
+      return ok;
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(context.t.cardPressFailed)));
       }
+      return false;
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -252,7 +255,7 @@ class _CardUiViewState extends State<CardUiView> {
                   ],
                 ),
                 const SizedBox(height: 8),
-                if (root != null) _node(context, router, byId, root, 0),
+                if (root != null) _safeNode(context, router, byId, root),
                 if (status != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
@@ -267,7 +270,23 @@ class _CardUiViewState extends State<CardUiView> {
     return dimmed ? Opacity(key: const Key('card-dimmed'), opacity: 0.7, child: card) : card;
   }
 
+  /// 트리를 그리다 예외가 나면 점선 상자 한 줄로 — **릴리스 빌드의 ErrorWidget 은 연회색 상자이고, 높이가 정해지지 않은
+  /// 피드 안에서는 100,000 논리 픽셀까지 커져 화면을 덮는다**(12-01 실기기, `spans` 만 있는 Text).
+  Widget _safeNode(BuildContext context, CardPressRouter router, Map<String, Map> byId, Map root) {
+    try {
+      return _node(context, router, byId, root, 0);
+    } catch (e, st) {
+      FlutterError.reportError(FlutterErrorDetails(exception: e, stack: st, library: 'card_ui_view'));
+      return const A2uiRejected();
+    }
+  }
+
+  /// 답했거나 닫힌 물음에서 접는 컴포넌트 — 선택지와 Reply 칸. 답은 아래 「✓ 라벨 시각」 상태 줄이 말한다
+  /// (옛 AskCard 의 `showOptions = ask.isOpen` 과 같다, 12-01 실기기: 끈 채 남아 있어 안 접힌 것으로 보였다).
+  bool _folded(Map c) => _closed && (c['component'] == 'ChoicePicker' || c['component'] == 'TextField');
+
   Widget _node(BuildContext context, CardPressRouter router, Map<String, Map> byId, Map c, int depth) {
+    if (_folded(c)) return const SizedBox.shrink();
     final t = context.t;
     final k = context.tokens;
     final id = c['id'] as String;
@@ -288,11 +307,13 @@ class _CardUiViewState extends State<CardUiView> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             for (final ch in (c['children'] as List).cast<String>())
-              if (byId[ch] != null)
+              if (byId[ch] != null && !_folded(byId[ch]!))
                 Padding(padding: const EdgeInsets.only(bottom: 6), child: _node(context, router, byId, byId[ch]!, depth + 1)),
           ],
         );
       case 'Text':
+        // v4 `spans`(링크 조각)는 예전 그림과 같은 [A2uiText] 로 — `text` 가 없으니 아래 평문 길로 가면 예외다.
+        if (c['spans'] is List) return KeyedSubtree(key: Key('card-text-$id'), child: A2uiText(c: c));
         // 평문 — 마크다운·자동 링크를 지나지 않는다(B9). agent- 글도 서버 글도 같은 Text 다.
         final variant = c['variant'];
         return Text(
@@ -306,6 +327,8 @@ class _CardUiViewState extends State<CardUiView> {
       case 'Table':
         final cols = (c['columns'] as List).cast<String>();
         final rows = (c['rows'] as List).cast<List>();
+        // v4 링크 칸(`{text, href}`)이 있으면 예전 그림의 표로 — 한 줄 글자로 이으면 Map 이 그대로 찍히고 링크도 죽는다.
+        if (rows.any((r) => r.any((v) => v is Map))) return A2uiTable(key: Key('card-table-$id'), c: c);
         return Text(
           [cols.join(' · '), for (final r in rows) r.join(' · ')].join('\n'),
           style: TextStyle(color: k.fg),
@@ -416,7 +439,8 @@ class _CardTextField extends StatefulWidget {
   const _CardTextField({super.key, required this.label, required this.placeholder, required this.send});
   final String label;
   final String? placeholder;
-  final Future<void> Function(String text)? send;
+  /// 보냈으면 true — 그때만 입력칸을 비운다(실패하면 쓴 글을 남겨 다시 보내게).
+  final Future<bool> Function(String text)? send;
 
   @override
   State<_CardTextField> createState() => _CardTextFieldState();
@@ -431,6 +455,13 @@ class _CardTextFieldState extends State<_CardTextField> {
     super.dispose();
   }
 
+  Future<void> _send() async {
+    final text = _c.text;
+    final ok = await widget.send!(text);
+    // 보내는 사이 더 쓴 글은 지우지 않는다.
+    if (ok && mounted && _c.text == text) _c.clear();
+  }
+
   @override
   Widget build(BuildContext context) => Row(
         children: [
@@ -440,7 +471,7 @@ class _CardTextFieldState extends State<_CardTextField> {
               decoration: InputDecoration(labelText: widget.label, hintText: widget.placeholder),
             ),
           ),
-          TextButton(onPressed: widget.send == null ? null : () => widget.send!(_c.text), child: Text(context.t.cardTextSend)),
+          TextButton(onPressed: widget.send == null ? null : _send, child: Text(context.t.cardTextSend)),
         ],
       );
 }

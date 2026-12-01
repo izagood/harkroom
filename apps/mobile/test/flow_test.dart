@@ -13,6 +13,7 @@ import 'package:harkroom/screens/message_tile.dart';
 import 'package:harkroom/screens/thread_screen.dart';
 import 'package:harkroom/session/session_store.dart';
 import 'package:harkroom/state/app_state.dart';
+import 'package:harkroom/ui/parts.dart' show GlassStrip;
 import 'package:harkroom/ui/tokens.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -500,6 +501,11 @@ void main() {
     expect(find.byKey(const Key('mention-candidate-forge')), findsOneWidget);
 
     // 지정이 없으면 접힌 칩 하나 → 누르면 에이전트 칩.
+    // 칩은 머리 밑에 겹쳐 서므로 바탕 띠(GlassStrip) 안에 있어야 한다 — 맨몸이면 밑으로 흐르는 본문을 가린다.
+    expect(
+      find.ancestor(of: find.byKey(const Key('thread-models-collapsed')), matching: find.byType(GlassStrip)),
+      findsOneWidget,
+    );
     await tester.tap(find.byKey(const Key('thread-models-collapsed')));
     await _settle(tester);
     await tester.tap(find.byKey(const Key('thread-model-chip-forge')));

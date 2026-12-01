@@ -5,6 +5,7 @@ import '../i18n/i18n.dart';
 import '../mention/mention.dart';
 import '../mention/mention_suggest.dart';
 import '../state/app_scope.dart';
+import '../ui/parts.dart' show GlassStrip;
 import '../ui/tokens.dart';
 
 /// 스레드 × 에이전트 모델 지정(서버 079 · 소유자 승인 결정 1~13)의 모바일 화면.
@@ -772,20 +773,20 @@ class _ThreadModelBarState extends State<ThreadModelBar> {
     final ids = {...widget.agentIds, ...rows.map((r) => r.agentId)}.toList();
     if (ids.isEmpty) return const SizedBox.shrink();
     if (rows.isEmpty && !_open) {
-      return Align(
+      return GlassStrip(child: Align(
         alignment: Alignment.centerLeft,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
           child: ActionChip(
             key: const Key('thread-models-collapsed'),
             label: Text(t.modelAllDefault),
             onPressed: () => setState(() => _open = true),
           ),
         ),
-      );
+      ));
     }
     final anyStale = rows.any((r) => r.stale);
-    return Column(
+    return GlassStrip(child: Column(
       key: const Key('thread-models'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -882,7 +883,7 @@ class _ThreadModelBarState extends State<ThreadModelBar> {
             ),
           ),
       ],
-    );
+    ));
   }
 }
 

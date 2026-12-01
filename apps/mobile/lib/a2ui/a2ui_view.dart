@@ -192,7 +192,7 @@ final CatalogImplementation harkroomA2uiLibraryCatalog = CatalogImplementation(
           }),
         },
       ),
-      builder: _guard((context, node, c, props, buildChild) => _A2uiText(c: c)),
+      builder: _guard((context, node, c, props, buildChild) => A2uiText(c: c)),
     ),
     ComponentImplementation(
       name: 'Table',
@@ -575,15 +575,16 @@ Future<void> a2uiOpenLink(BuildContext context, A2uiHref href) async {
   }
 }
 
-class _A2uiText extends StatefulWidget {
-  const _A2uiText({required this.c});
+/// 글자 한 덩이(`text` 또는 v4 `spans`). B 틀([CardUiView])도 `spans` 를 이것으로 그린다 — 두 곳의 링크 규칙이 갈라지지 않게.
+class A2uiText extends StatefulWidget {
+  const A2uiText({super.key, required this.c});
   final Map c;
 
   @override
-  State<_A2uiText> createState() => _A2uiTextState();
+  State<A2uiText> createState() => _A2uiTextState();
 }
 
-class _A2uiTextState extends State<_A2uiText> {
+class _A2uiTextState extends State<A2uiText> {
   final _recognizers = <TapGestureRecognizer>[];
 
   void _dropRecognizers() {

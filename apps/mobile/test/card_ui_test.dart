@@ -116,7 +116,7 @@ void main() {
     expect(jsonEncode(s.bodies.single), contains('approve_turn'));
   });
 
-  testWidgets('Q4 답한 ② 카드: ○/◉, 상태 줄, 버튼 꺼짐, 남이 답하면 id 앞 8자', (tester) async {
+  testWidgets('Q4 답한 ② 카드: 선택지 접힘, 상태 줄, 남이 답하면 id 앞 8자', (tester) async {
     final card = _tree([
       {'id': 'root', 'component': 'Column', 'children': ['p']},
       {'id': 'p', 'component': 'ChoicePicker', 'label': 'Pick', 'options': [
@@ -140,14 +140,14 @@ void main() {
     expect(showsServerCardUi(m), isTrue);
     final s = _Server();
     await tester.pumpWidget(_host(CardUiView(message: m, origin: 'server_choice', tree: card, api: s.api)));
-    expect(find.text('○ Red'), findsOneWidget);
-    expect(find.text('◉ Blue'), findsOneWidget);
+    // 답하면 접는다(12-01) — 선택지 대신 상태 줄이 고른 것을 말한다.
+    expect(find.text('○ Red'), findsNothing);
+    expect(find.text('◉ Blue'), findsNothing);
     expect(find.byKey(const Key('card-choice-hint-p')), findsNothing);
     final status = tester.widget<Text>(find.byKey(const Key('card-status'))).data!;
     expect(status, startsWith('✓ Blue '));
     expect(status, endsWith(' · acct-012'));
-    await tester.tap(find.byKey(const Key('card-choice-p-0')));
-    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('card-choice-p-0')), findsNothing);
     expect(s.calls, isEmpty);
   });
 
