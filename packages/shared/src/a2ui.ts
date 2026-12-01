@@ -174,7 +174,7 @@ export interface A2uiSpan {
  * 링크 목적지(v4) — 허용 스킴은 `https://` 와 `harkroom://` 둘뿐이다. 스키마가 스킴을 거르고, 여기서 모양을 본다.
  *
  * - `https://<host>[:port][/…]` — 시스템 브라우저로 연다. 렌더러는 링크 옆에 **목적지 host 를 늘 보인다**(보이는
- *   글자와 목적지가 갈라지는 길). userinfo(`@`)·빈 host·host 밖 글자는 거절한다 — `https://good.com@evil.com` 꼴.
+ *   글자와 목적지가 갈라지는 길). userinfo(`@`)·빈 host·host 밖 글자는 거절한다 — `https://good.example.com@evil.example.net` 꼴.
  * - `harkroom://message/<uuid>` · `harkroom://plan/<스레드 uuid>[/<단계 id>]` — 앱 안에서 연다. 그 밖 경로는 거절.
  *
  * 서버(Rust)·모바일(Dart)이 같은 규칙을 쓴다(cases.json 의 `bad_link`). 렌더러도 그리기 전에 다시 부른다 —

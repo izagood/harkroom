@@ -4351,7 +4351,7 @@
     },
     {
       "name": "link-https-userinfo",
-      "note": "v4: userinfo hides the real host (good.com@evil.com)",
+      "note": "v4: userinfo hides the real host (good.example.com@evil.example.net)",
       "valid": false,
       "code": "bad_link",
       "ui": [

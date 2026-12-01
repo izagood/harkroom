@@ -51,7 +51,7 @@
       "type": "string",
       "minLength": 12,
       "maxLength": 2000,
-      "pattern": "^(https://|harkroom://)[!-~]+$"
+      "pattern": "^(?:https|harkroom)://[!-~]+$"
     },
     "link": {
       "description": "A table cell that links somewhere: visible text plus target. Text is literal; label characters (bidi, zero-width) are rejected like button labels.",
