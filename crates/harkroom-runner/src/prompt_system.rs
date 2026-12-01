@@ -670,6 +670,15 @@ pub const FEATURE_CATALOG: &[FeatureEntry] = &[
         ],
     },
     FeatureEntry {
+        id: "reviewRecord",
+        tools: &["review.record"],
+        needs_secret_create: false,
+        lines: &[
+            "`review.record`(repo·number·gate·verdict): 내가 검토자인 게이트의 판정(ok·block)을 서버 기록으로 남긴다 — head·diffId·base 는 오퍼레이터가 직접 읽어 채우고 인자로 줄 수 없다.",
+            "OK 기록은 검토를 마친 head에서만 적는다 — 적기 전에 `pr.status` 로 head 가 검토한 것과 같은지 본다. `not_reviewer`·`disabled` 면 적히지 않은 것이니 판정은 글로 남긴다.",
+        ],
+    },
+    FeatureEntry {
         id: "grantList",
         tools: &["grant.list"],
         needs_secret_create: false,

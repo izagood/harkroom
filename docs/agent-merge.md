@@ -198,6 +198,22 @@ GitHub 의 `mergeStateStatus: UNSTABLE` 은 「초록이 아닌 체크가 있지
 `no_repo_access` 로 답한다. 권한을 더 줘도 풀리지 않으므로 카드를 세우지 않고, 에이전트는 PR 번호·head sha 를 적어 사람에게
 넘긴다. gh 오류 원문은 서버 보고(`merge-results` 의 `error`, 시스템 줄 meta)에만 남고 에이전트 답에는 싣지 않는다.
 
+## 검토 판정 기록 (`review.record`)
+
+검토 게이트(예: security)의 OK/막음을 채팅 글이 아니라 서버 기록으로 남기는 길이다. **이 기록은 아직 머지 판정에 쓰이지
+않는다** — 적기만 한다.
+
+- 스위치 `HARKROOM_MERGE_SCOPE`(`off` 기본 · `shadow` · `on`, 기동 때 읽는다). `off` 면 적는 길(`POST /agent/review-verdicts`)이
+  없고 도구는 `disabled` 로 답한다. 머지 판정은 값과 상관없이 지금과 같다.
+- 누가 적나: `HARKROOM_REVIEW_GATES`(`security=<계정 id>,<계정 id>;designer=<계정 id>`)에 적힌 계정만, 자기 게이트에만.
+  서버는 턴 임대의 에이전트로 검토자를 정한다. 값이 없거나 꼴이 틀리면 아무도 적지 못한다.
+- 무엇을 적나: 저장소·PR·head·diffId(변경 지문)·base 이름·base sha·게이트·판정·검토자·시각. head·diffId·base 는 오퍼레이터가
+  gh 로 읽은 값이고 에이전트가 인자로 줄 수 없다. 읽는 사이 PR 이 움직이면 적지 않는다(`head_moved`).
+- 어떻게 세나: (저장소, PR, 게이트)의 **마지막** 줄 하나. 나중에 막음이 오면 앞선 OK 는 죽는다. 줄은 고치거나 지우지 못하고
+  7일 뒤에는 세지 않는다. 판정이 지금 PR 로 이어지는 조건은 head 가 같거나, diffId 가 비지 않고 같으며 base 이름도 같은 것이다.
+  검토자가 머지를 부른 에이전트이거나 PR 을 만든 에이전트면 그 게이트는 없는 것으로 본다.
+- 켤 때 필요한 권한: 쓰기 역할에 `review_verdict` SELECT·INSERT(UPDATE·DELETE 는 주지 않는다).
+
 ## 한계
 
 - **codex·opencode·kilo·pi 에는 deny/allow 문법이 없다.** 그 하네스에서는 프롬프트의 "머지는 래퍼로만" 지시가

@@ -62,6 +62,10 @@ env_once! {
     LATE_REPORT_NOTIFY = "HARKROOM_LATE_REPORT_NOTIFY";
     /// 위임장 강제(`lease_read::mandate_switch`).
     MANDATE_ENFORCE = "HARKROOM_MANDATE_ENFORCE";
+    /// 범위 허락 머지 스위치(`review_verdict::mode`) — `shadow`·`on` 일 때만 검토 판정을 적는 길이 붙는다.
+    MERGE_SCOPE = "HARKROOM_MERGE_SCOPE";
+    /// 게이트별 검토자 계정 id 목록(`review_verdict::Gates::from_env`).
+    REVIEW_GATES = "HARKROOM_REVIEW_GATES";
     /// avcs 서버 env 값(빈 값 거르기는 쓰는 쪽이 한다).
     AVCS_BASE_URL = "AVCS_BASE_URL";
     /// 첨부 상한(`attachment_upload::max_bytes_from_env`).

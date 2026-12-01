@@ -81,7 +81,7 @@ fn grant_sql() -> &'static str {
 }
 
 /// TS `repoGrantFor` — 정확 scope 와 조직 scope `repo:<owner>/*`.
-async fn has_grant(
+pub(crate) async fn has_grant(
     w: &PgPool,
     cap: &str,
     agent: &str,

@@ -151,6 +151,7 @@ pub const TOOLS: &[ToolSpec] = &[
     t("secret.rotate", O, false),
     t("attachment.upload", O, false),
     t("pr.status", O, false),
+    t("review.record", O, false),
     t("pr.watch", W, false),
     t("attachment.fetch", R, false),
     // LP1 — 끝 선언(글 없이). `message.post` 의 `objective` 칸과 같은 선언이다.

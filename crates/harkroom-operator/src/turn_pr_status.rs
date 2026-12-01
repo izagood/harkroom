@@ -33,7 +33,7 @@ const SERVER_DENIALS: [&str; 5] = [
     "not_granted",
 ];
 
-fn message(code: &str) -> &'static str {
+pub(crate) fn message(code: &str) -> &'static str {
     match code {
         "bad_request" => "pr.status needs repo (owner/name) and a positive PR number",
         "bad_repo" => "not a repository name",
@@ -59,12 +59,12 @@ fn message(code: &str) -> &'static str {
     }
 }
 
-type Out = Result<Value, Value>;
+pub(crate) type Out = Result<Value, Value>;
 
 fn fail(code: &str) -> Out {
     fail_with(code, message(code))
 }
-fn fail_with(code: &str, msg: &str) -> Out {
+pub(crate) fn fail_with(code: &str, msg: &str) -> Out {
     Err(json!({"error": {"code": code, "message": msg}}))
 }
 
@@ -206,7 +206,7 @@ pub struct TurnPrStatus {
 
 impl TurnPrStatus {
     /// ③ 서버 허락. 200·`allowed: true`·저장소 모양이 다 맞을 때만 그 저장소를 돌려준다 — 그 밖은 전부 거절.
-    fn ask_server(
+    pub(crate) fn ask_server(
         lease: &TurnLease,
         repo: &str,
         number: u64,
@@ -243,7 +243,7 @@ impl TurnPrStatus {
 
     /// 지금 PR diff 의 지문. 모르면 빈 값 — gh 가 거절했거나(큰 diff 는 HTTP 406), 시간이 넘었거나, 출력이 gh 출력
     /// 상한에 닿아 잘렸을 수 있을 때다. 잘린 diff 로 지문을 내면 뒤쪽이 달라도 같다고 나오므로 내지 않는다.
-    fn diff_id(&self, repo: &str, number: u64, env: &[(String, String)]) -> String {
+    pub(crate) fn diff_id(&self, repo: &str, number: u64, env: &[(String, String)]) -> String {
         let args = [
             "pr",
             "diff",
