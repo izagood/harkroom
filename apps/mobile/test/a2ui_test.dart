@@ -326,4 +326,61 @@ void main() {
       '이 그림은 표시할 수 없습니다 · 그림 데이터가 올바르지 않습니다',
     );
   });
+
+  // 카탈로그 v4 링크 -------------------------------------------------------------------------------------------
+  group('v4 링크', () {
+    const mid = 'abcdef12-2222-4333-8444-555555555555';
+    tearDown(() => a2uiLinkOpenerForTest = null);
+
+    test('parseA2uiHref — 허용 둘·나머지 거절', () {
+      expect(parseA2uiHref('https://example.com/a?b#c'), isA<A2uiHttpsHref>().having((h) => h.host, 'host', 'example.com'));
+      expect(parseA2uiHref('harkroom://message/$mid'), isA<A2uiMessageHref>());
+      expect(parseA2uiHref('harkroom://plan/$mid/s3'), isA<A2uiPlanHref>().having((h) => h.stepId, 'step', 's3'));
+      for (final bad in [
+        'javascript:alert(1)', 'http://example.com', 'data:text/html,x', 'file:///etc/passwd',
+        'https://good.com@evil.com/', 'https://', 'harkroom://channel/$mid', 'harkroom://message/${mid.toUpperCase()}',
+        'https://exa mple.com',
+      ]) {
+        expect(parseA2uiHref(bad), isNull, reason: bad);
+      }
+    });
+
+    testWidgets('Text spans 링크를 누르면 그 목적지로 열고 host 를 옆에 보인다', (tester) async {
+      final opened = <String>[];
+      a2uiLinkOpenerForTest = (_, h) async => opened.add(h.href);
+      await tester.pumpWidget(_host(A2uiView(ui: _ui([
+        {'id': 'root', 'component': 'Text', 'spans': [
+          {'text': '자세히: '},
+          {'text': '문서', 'href': 'https://docs.example.com/x'},
+        ]},
+      ]))));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('(docs.example.com)', findRichText: true), findsOneWidget);
+      await tester.tapOnText(find.textRange.ofSubstring('문서'));
+      expect(opened, ['https://docs.example.com/x']);
+    });
+
+    testWidgets('표 링크 칸을 누르면 harkroom 메시지로 간다', (tester) async {
+      final opened = <A2uiHref>[];
+      a2uiLinkOpenerForTest = (_, h) async => opened.add(h);
+      await tester.pumpWidget(_host(A2uiView(ui: _ui([
+        {'id': 'root', 'component': 'Table', 'columns': ['PR', '글'], 'rows': [
+          ['#1', {'text': '보고', 'href': 'harkroom://message/$mid'}],
+        ]},
+      ]))));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('보고'));
+      expect(opened.single, isA<A2uiMessageHref>().having((h) => h.messageId, 'id', mid));
+    });
+
+    testWidgets('스킴·모양이 틀린 링크는 그림 전체를 거절한다(schema·bad_link) — 누를 것이 없다', (tester) async {
+      for (final href in ['javascript:alert(1)', 'https://a.com@b.com/']) {
+        await tester.pumpWidget(_host(A2uiView(ui: _ui([
+          {'id': 'root', 'component': 'Text', 'spans': [{'text': '눌러', 'href': href}]},
+        ]))));
+        await tester.pumpAndSettle();
+        expect(find.text('눌러', findRichText: true), findsNothing, reason: href);
+      }
+    });
+  });
 }

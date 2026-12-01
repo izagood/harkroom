@@ -1,4 +1,4 @@
-/// 메시지 `ui`(A2UI v1.0, harkroom 카탈로그 v1)를 **그리기 전에** 다시 본다.
+/// 메시지 `ui`(A2UI v1.0, harkroom 카탈로그 v4 — v4 는 Text spans·Table 링크 칸)를 **그리기 전에** 다시 본다.
 ///
 /// 순서는 계약(`packages/shared/src/a2ui.ts`)과 같다: 크기 → 스키마(`a2ui/catalog.schema.json`) →
 /// 구조(`checkUiStructure`). 거절 코드도 같은 낱말이다 — `cases.json` 시험이 그것을 못 박는다.
@@ -118,6 +118,70 @@ const a2uiLabelForbidden = <List<int>>[
 
 bool _forbiddenLabel(String s) => s.runes.any((cp) => a2uiLabelForbidden.any((r) => cp >= r[0] && cp <= r[1]));
 
+/// 링크 목적지(카탈로그 v4, shared `parseA2uiHref` 와 같은 규칙). 허용 스킴은 `https://`·`harkroom://` 둘뿐이다.
+/// - `https://<host>[:port][/?#…]` — 시스템 브라우저로 연다. 렌더러는 링크 옆에 목적지 host 를 늘 보인다.
+///   userinfo(`@`)·빈 host·host 밖 글자는 거절(`https://good.com@evil.com` 꼴).
+/// - `harkroom://message/<uuid>` · `harkroom://plan/<스레드 uuid>[/<단계 id>]` — 앱 안에서 연다.
+/// 렌더러도 그리기 전에 다시 부른다 — null 이면 링크 없이 글자만 그린다.
+sealed class A2uiHref {
+  const A2uiHref(this.href);
+  final String href;
+}
+
+class A2uiHttpsHref extends A2uiHref {
+  const A2uiHttpsHref(super.href, this.host);
+  final String host;
+}
+
+class A2uiMessageHref extends A2uiHref {
+  const A2uiMessageHref(super.href, this.messageId);
+  final String messageId;
+}
+
+class A2uiPlanHref extends A2uiHref {
+  const A2uiPlanHref(super.href, this.threadRootId, this.stepId);
+  final String threadRootId;
+  final String? stepId;
+}
+
+const a2uiHrefMax = 2000;
+const _uuidRe = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+final _hkMessageRe = RegExp('^harkroom://message/($_uuidRe)\$');
+final _hkPlanRe = RegExp('^harkroom://plan/($_uuidRe)(?:/(s[1-9][0-9]{0,3}))?\$');
+final _httpsRe = RegExp(
+  r'^https://([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)*)(?::[0-9]{1,5})?(?:[/?#][!-~]*)?$',
+  caseSensitive: false,
+);
+final _printableAsciiRe = RegExp(r'^[!-~]+$');
+
+A2uiHref? parseA2uiHref(Object? href) {
+  if (href is! String || href.length > a2uiHrefMax || !_printableAsciiRe.hasMatch(href)) return null;
+  final m = _hkMessageRe.firstMatch(href);
+  if (m != null) return A2uiMessageHref(href, m.group(1)!);
+  final p = _hkPlanRe.firstMatch(href);
+  if (p != null) return A2uiPlanHref(href, p.group(1)!, p.group(2));
+  final h = _httpsRe.firstMatch(href);
+  if (h != null) return A2uiHttpsHref(href, h.group(1)!.toLowerCase());
+  return null;
+}
+
+/// 컴포넌트 하나에 든 링크 `(text, href)` 전부(Text 의 spans·Table 칸).
+List<({String text, String href})> a2uiLinksOf(Map c) {
+  final out = <({String text, String href})>[];
+  if (c['component'] == 'Text') {
+    for (final sp in (c['spans'] as List?) ?? const []) {
+      if (sp is Map && sp['href'] is String) out.add((text: sp['text'] as String, href: sp['href'] as String));
+    }
+  } else if (c['component'] == 'Table') {
+    for (final row in (c['rows'] as List?) ?? const []) {
+      for (final cell in row as List) {
+        if (cell is Map) out.add((text: cell['text'] as String, href: cell['href'] as String));
+      }
+    }
+  }
+  return out;
+}
+
 class UiCheck {
   const UiCheck.ok()
       : ok = true,
@@ -155,6 +219,21 @@ bool _actionLabel(Object? v) => _str(v, min: 1, max: 40);
 bool _actionValue(Object? v) => v is String && _valueRe.hasMatch(v);
 bool _clickers(Map c) => !c.containsKey('allowedClickers') || const ['thread_viewers', 'requester'].contains(c['allowedClickers']);
 
+/// `$defs.href` — 스킴(`https://`·`harkroom://`)과 출력 가능한 ASCII 만. 모양은 [parseA2uiHref](구조 단계, `bad_link`).
+final _hrefSchemaRe = RegExp(r'^(https://|harkroom://)[!-~]+$');
+bool _hrefSchema(Object? v) => v is String && _len(v) >= 12 && _len(v) <= a2uiHrefMax && _hrefSchemaRe.hasMatch(v);
+
+/// `$defs.link` — 표 칸 `{text, href}`.
+bool _linkCell(Map m) =>
+    _keysOnly(m, {'text', 'href'}) && m.containsKey('href') && _str(m['text'], min: 1, max: 500) && _hrefSchema(m['href']);
+
+/// `$defs.span` — Text 의 `spans` 한 조각.
+bool _span(Object? v) =>
+    v is Map &&
+    _keysOnly(v, {'text', 'href'}) &&
+    _str(v['text'], min: 1, max: 2000) &&
+    (!v.containsKey('href') || _hrefSchema(v['href']));
+
 /// 스키마 단계. 통과하면 true.
 bool checkUiSchema(Object? ui) {
   if (ui is! List || ui.length != 2) return false;
@@ -185,8 +264,16 @@ bool _component(Object? c) {
       final ch = c['children'];
       return ch is List && ch.isNotEmpty && ch.length <= 50 && ch.every(_isId);
     case 'Text':
-      if (!_keysOnly(c, {'id', 'component', 'text', 'variant'})) return false;
-      if (!_str(c['text'], min: 1, max: 2000)) return false;
+      if (!_keysOnly(c, {'id', 'component', 'text', 'spans', 'variant'})) return false;
+      // v4: text 또는 spans 중 하나만(oneOf).
+      final hasText = c.containsKey('text');
+      final hasSpans = c.containsKey('spans');
+      if (hasText == hasSpans) return false;
+      if (hasText && !_str(c['text'], min: 1, max: 2000)) return false;
+      if (hasSpans) {
+        final sp = c['spans'];
+        if (sp is! List || sp.isEmpty || sp.length > 50 || !sp.every(_span)) return false;
+      }
       return !c.containsKey('variant') || const ['heading', 'body', 'caption'].contains(c['variant']);
     case 'Table':
       if (!_keysOnly(c, {'id', 'component', 'caption', 'columns', 'rows'})) return false;
@@ -200,6 +287,10 @@ bool _component(Object? c) {
         if (r is! List || r.length > 12) return false;
         for (final cell in r) {
           if (cell is num) continue;
+          if (cell is Map) {
+            if (!_linkCell(cell)) return false;
+            continue;
+          }
           if (!_str(cell, max: 500)) return false;
         }
       }
@@ -311,6 +402,13 @@ UiCheck checkUiStructure(List ui) {
   for (final c in actions) {
     final values = [for (final o in optionsOf(c)) o['value']];
     if (values.toSet().length != values.length) return UiCheck.fail('duplicate_option', c['id'] as String);
+  }
+  // v4 링크. 목적지 모양 → 보이는 글자(라벨 금지 글자) 순서.
+  for (final c in components) {
+    for (final l in a2uiLinksOf(c)) {
+      if (parseA2uiHref(l.href) == null) return UiCheck.fail('bad_link', c['id'] as String);
+      if (_forbiddenLabel(l.text)) return UiCheck.fail('label_chars', c['id'] as String);
+    }
   }
   return const UiCheck.ok();
 }

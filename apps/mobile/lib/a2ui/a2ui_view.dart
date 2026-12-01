@@ -1,4 +1,4 @@
-/// 메시지 `ui` 그림(harkroom A2UI 카탈로그 v1: Column·Text·Table·Stat)을 **a2ui_flutter 라이브러리를 거쳐** 그린다.
+/// 메시지 `ui` 그림(harkroom A2UI 카탈로그 v1: Column·Text·Table·Stat, v4 링크)을 **a2ui_flutter 라이브러리를 거쳐** 그린다.
 ///
 /// 문은 둘이다. ① 우리 검증기 [checkUi](크기 → 스키마 → 구조, 서버와 같은 `cases.json` 계약)가 먼저 본다.
 /// ② 통과하면 a2ui_core 의 [MessageProcessor] 에 harkroom 카탈로그([harkroomA2uiLibraryCatalog])를 등록해
@@ -11,7 +11,11 @@
 /// 데스크톱(R2)과 같은 규칙이다 — 특히 Stat 묶기는 스키마에 없는 렌더러 규칙이라 둘이 같게 한다.
 library;
 
+import 'dart:async';
 import 'dart:convert';
+
+import 'package:flutter/gestures.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'package:a2ui_core/a2ui_core.dart';
 import 'package:a2ui_flutter/a2ui_flutter.dart';
@@ -21,6 +25,8 @@ import 'package:json_schema_builder/json_schema_builder.dart' show Schema;
 import '../api/models.dart';
 import '../i18n/i18n.dart';
 import '../ui/tokens.dart';
+import '../screens/message_link.dart';
+import '../screens/thread_plan_sheet.dart';
 import 'a2ui_check.dart';
 
 /// 이 글에 `ui` 그림을 그리는가. 시스템 줄은 서버가 만든 기록이라 그림을 싣지 않는다 — 실려 와도
@@ -60,13 +66,23 @@ Map<String, Object?> _plain(String id, Map<String, Object?> props) => {
 final Map<String, void Function(Map<String, Object?> c)> _shapeChecks = {
   'Column': (c) => (c['children'] as List).cast<String>(),
   'Text': (c) {
-    c['text'] as String;
+    c['text'] as String?;
+    for (final sp in (c['spans'] as List?) ?? const []) {
+      (sp as Map)['text'] as String;
+      sp['href'] as String?;
+    }
+    if (c['text'] == null && c['spans'] == null) throw const FormatException('text');
     c['variant'] as String?;
   },
   'Table': (c) {
     (c['columns'] as List).cast<String>();
     for (final r in (c['rows'] as List).cast<List>()) {
       for (final v in r) {
+        if (v is Map) {
+          v['text'] as String;
+          v['href'] as String;
+          continue;
+        }
         if (v is! String && v is! num) throw const FormatException('cell');
       }
     }
@@ -160,11 +176,21 @@ final CatalogImplementation harkroomA2uiLibraryCatalog = CatalogImplementation(
       schema: Schema.object(
         properties: {
           'text': Schema.fromMap({'type': 'string', 'maxLength': 2000}),
+          'spans': Schema.fromMap({
+            'type': 'array',
+            'items': {
+              'type': 'object',
+              'properties': {
+                'text': {'type': 'string'},
+                'href': {'type': 'string'},
+              },
+              'required': ['text'],
+            },
+          }),
           'variant': Schema.fromMap({
             'enum': ['body', 'heading', 'caption'],
           }),
         },
-        required: ['text'],
       ),
       builder: _guard((context, node, c, props, buildChild) => _A2uiText(c: c)),
     ),
@@ -182,7 +208,7 @@ final CatalogImplementation harkroomA2uiLibraryCatalog = CatalogImplementation(
             'items': {
               'type': 'array',
               'items': {
-                'type': ['string', 'number'],
+                'type': ['string', 'number', 'object'],
               },
             },
           }),
@@ -526,12 +552,56 @@ class _StatGrid extends StatelessWidget {
 
 double _baseSize(BuildContext context) => DefaultTextStyle.of(context).style.fontSize ?? 15;
 
-class _A2uiText extends StatelessWidget {
+// ---------------------------------------------------------------------------------------------------------------
+// 링크(카탈로그 v4)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// 링크를 여는 길. 시험이 바꿔 끼운다 — 기본은 [a2uiOpenLink].
+@visibleForTesting
+Future<void> Function(BuildContext context, A2uiHref href)? a2uiLinkOpenerForTest;
+
+/// 그리기 직전에 목적지를 **다시** 본 것만 연다: https → 시스템 브라우저(외부 앱),
+/// `harkroom://message` → 앱 안 그 메시지, `harkroom://plan` → 계획판 시트.
+Future<void> a2uiOpenLink(BuildContext context, A2uiHref href) async {
+  final o = a2uiLinkOpenerForTest;
+  if (o != null) return o(context, href);
+  switch (href) {
+    case A2uiHttpsHref():
+      await launchUrl(Uri.parse(href.href), mode: LaunchMode.externalApplication);
+    case A2uiMessageHref(:final messageId):
+      await openMessageLink(context, messageId);
+    case A2uiPlanHref(:final threadRootId, :final stepId):
+      await openThreadPlanSheet(context, threadRootId, focusStepId: stepId);
+  }
+}
+
+class _A2uiText extends StatefulWidget {
   const _A2uiText({required this.c});
   final Map c;
 
   @override
+  State<_A2uiText> createState() => _A2uiTextState();
+}
+
+class _A2uiTextState extends State<_A2uiText> {
+  final _recognizers = <TapGestureRecognizer>[];
+
+  void _dropRecognizers() {
+    for (final r in _recognizers) {
+      r.dispose();
+    }
+    _recognizers.clear();
+  }
+
+  @override
+  void dispose() {
+    _dropRecognizers();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final c = widget.c;
     final k = context.tokens;
     final size = _baseSize(context);
     final style = switch (c['variant']) {
@@ -539,8 +609,68 @@ class _A2uiText extends StatelessWidget {
       'caption' => TextStyle(fontSize: size * 0.88, color: k.fgMuted),
       _ => TextStyle(color: k.fg),
     };
-    // 글자 그대로 — 마크다운·링크를 지나지 않는다.
-    return Text(c['text'] as String, style: style);
+    final spans = c['spans'] as List?;
+    if (spans == null) {
+      // 글자 그대로 — 마크다운·링크를 지나지 않는다.
+      return Text(c['text'] as String, style: style);
+    }
+    // v4 spans: 조각마다 글자 그대로. href 가 다시 보기를 통과한 조각만 링크(밑줄 글자, 버튼 모양 아님).
+    // https 면 목적지 host 를 바로 옆에 늘 보인다(보이는 글자와 목적지가 갈라지는 길을 막는다).
+    _dropRecognizers();
+    final children = <InlineSpan>[];
+    for (final sp in spans.cast<Map>()) {
+      final text = sp['text'] as String;
+      final href = parseA2uiHref(sp['href']);
+      if (href == null) {
+        children.add(TextSpan(text: text));
+        continue;
+      }
+      final r = TapGestureRecognizer()..onTap = () => unawaited(a2uiOpenLink(context, href));
+      _recognizers.add(r);
+      children.add(TextSpan(
+        text: text,
+        recognizer: r,
+        style: TextStyle(color: k.link, decoration: TextDecoration.underline, decorationColor: k.link),
+      ));
+      if (href is A2uiHttpsHref) children.add(TextSpan(text: ' (${href.host})', style: TextStyle(color: k.fgMuted)));
+    }
+    return Text.rich(TextSpan(children: children), style: style);
+  }
+}
+
+/// 표의 링크 칸. 밑줄 글자 + https 면 목적지 host 를 다음 줄에 늘 보인다.
+class _A2uiLinkCell extends StatelessWidget {
+  const _A2uiLinkCell({required this.text, required this.href, required this.size, required this.textKey});
+  final String text;
+  final A2uiHref? href;
+  final double size;
+  final Key textKey;
+
+  @override
+  Widget build(BuildContext context) {
+    final k = context.tokens;
+    final h = href;
+    if (h == null) {
+      return Text(text, key: textKey, style: TextStyle(fontSize: size, color: k.fg));
+    }
+    final host = h is A2uiHttpsHref ? h.host : null;
+    final linkStyle =
+        TextStyle(fontSize: size, color: k.link, decoration: TextDecoration.underline, decorationColor: k.link);
+    return Semantics(
+      link: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => unawaited(a2uiOpenLink(context, h)),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(text, key: textKey, style: linkStyle),
+            if (host != null) Text(host, style: TextStyle(fontSize: size * 0.85, color: k.fgMuted)),
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -636,6 +766,12 @@ class _A2uiTableState extends State<A2uiTable> {
     final caption = c['caption'] as String?;
     final cellSize = size * 0.95;
     Widget cell(Object? v, {bool head = false, required Key key}) {
+      if (v is Map) {
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: _A2uiLinkCell(text: v['text'] as String, href: parseA2uiHref(v['href']), size: cellSize, textKey: key),
+        );
+      }
       final isNum = v is num;
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
