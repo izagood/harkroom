@@ -133,8 +133,9 @@ class _CardUiViewState extends State<CardUiView> {
         answerOption: widget.answerOption,
       );
 
-  Future<void> _run(Future<bool> Function() f, {String? doneLabel}) async {
-    if (_busy) return;
+  /// 누름 하나를 돌린다. 요청이 나갔으면 true — 실패·막힘·이미 도는 중이면 false.
+  Future<bool> _run(Future<bool> Function() f, {String? doneLabel}) async {
+    if (_busy) return false;
     setState(() => _busy = true);
     try {
       final ok = await f();
@@ -145,10 +146,12 @@ class _CardUiViewState extends State<CardUiView> {
           _doneAt = DateTime.now();
         });
       }
+      return ok;
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(context.t.cardPressFailed)));
       }
+      return false;
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -278,7 +281,12 @@ class _CardUiViewState extends State<CardUiView> {
     }
   }
 
+  /// 답했거나 닫힌 물음에서 접는 컴포넌트 — 선택지와 Reply 칸. 답은 아래 「✓ 라벨 시각」 상태 줄이 말한다
+  /// (옛 AskCard 의 `showOptions = ask.isOpen` 과 같다, 12-01 실기기: 끈 채 남아 있어 안 접힌 것으로 보였다).
+  bool _folded(Map c) => _closed && (c['component'] == 'ChoicePicker' || c['component'] == 'TextField');
+
   Widget _node(BuildContext context, CardPressRouter router, Map<String, Map> byId, Map c, int depth) {
+    if (_folded(c)) return const SizedBox.shrink();
     final t = context.t;
     final k = context.tokens;
     final id = c['id'] as String;
@@ -299,7 +307,7 @@ class _CardUiViewState extends State<CardUiView> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             for (final ch in (c['children'] as List).cast<String>())
-              if (byId[ch] != null)
+              if (byId[ch] != null && !_folded(byId[ch]!))
                 Padding(padding: const EdgeInsets.only(bottom: 6), child: _node(context, router, byId, byId[ch]!, depth + 1)),
           ],
         );
@@ -431,7 +439,8 @@ class _CardTextField extends StatefulWidget {
   const _CardTextField({super.key, required this.label, required this.placeholder, required this.send});
   final String label;
   final String? placeholder;
-  final Future<void> Function(String text)? send;
+  /// 보냈으면 true — 그때만 입력칸을 비운다(실패하면 쓴 글을 남겨 다시 보내게).
+  final Future<bool> Function(String text)? send;
 
   @override
   State<_CardTextField> createState() => _CardTextFieldState();
@@ -446,6 +455,13 @@ class _CardTextFieldState extends State<_CardTextField> {
     super.dispose();
   }
 
+  Future<void> _send() async {
+    final text = _c.text;
+    final ok = await widget.send!(text);
+    // 보내는 사이 더 쓴 글은 지우지 않는다.
+    if (ok && mounted && _c.text == text) _c.clear();
+  }
+
   @override
   Widget build(BuildContext context) => Row(
         children: [
@@ -455,7 +471,7 @@ class _CardTextFieldState extends State<_CardTextField> {
               decoration: InputDecoration(labelText: widget.label, hintText: widget.placeholder),
             ),
           ),
-          TextButton(onPressed: widget.send == null ? null : () => widget.send!(_c.text), child: Text(context.t.cardTextSend)),
+          TextButton(onPressed: widget.send == null ? null : _send, child: Text(context.t.cardTextSend)),
         ],
       );
 }
