@@ -531,6 +531,44 @@ fn normalize_iso(s: &str) -> Option<String> {
 
 // ---- 허브 ----
 
+/// 이 연결에 실린 담당 수 — 러너가 떠 있거나 풀 에이전트로 알린 에이전트(겹치면 한 번). 로그에는 수만 싣는다.
+fn carried_agents(e: &LiveOperator) -> usize {
+    let mut seen: HashSet<&str> = e.pool_agents.iter().map(String::as_str).collect();
+    seen.extend(e.runners.values().map(String::as_str));
+    seen.len()
+}
+
+/// 연결의 첫 hello 로그 한 줄. `op`·`conn` 이 첫 박동 줄과 같은 키다. 에이전트 id·기기 표지·능력은 싣지 않는다.
+fn first_hello_line(op: &str, e: &LiveOperator, now: Instant) -> String {
+    format!(
+        "core: operator hello op={op} conn={} sinceConnectMs={} agents={}",
+        e.conn,
+        now.saturating_duration_since(e.since).as_millis(),
+        carried_agents(e),
+    )
+}
+
+/// 연결의 첫 박동 로그 한 줄(두 번째 박동부터는 없다). `turns` 는 [`parse_operator_status`] 를 지난 값이다.
+/// `turnsMax` 는 알린 상한이고, 안 알렸거나 `0`(상한 없음)이면 `null` 이다. hello 없이 박동이 먼저 오면 `sinceHelloMs=null`.
+fn first_status_line(op: &str, e: &LiveOperator, turns: Option<&Value>, now: Instant) -> String {
+    let num = |n: Option<u128>| n.map_or_else(|| "null".to_owned(), |n| n.to_string());
+    let max = turns
+        .and_then(|t| t.get("max"))
+        .and_then(Value::as_u64)
+        .map(u128::from);
+    let since_hello = e
+        .hello_at
+        .map(|h| now.saturating_duration_since(h).as_millis());
+    format!(
+        "core: operator first status op={op} conn={} sinceConnectMs={} sinceHelloMs={} turnsMax={} agents={}",
+        e.conn,
+        now.saturating_duration_since(e.since).as_millis(),
+        num(since_hello),
+        num(max),
+        carried_agents(e),
+    )
+}
+
 struct LiveOperator {
     conn: u64,
     tx: mpsc::UnboundedSender<OpOut>,
@@ -544,6 +582,10 @@ struct LiveOperator {
     runners: HashMap<String, String>,
     /// 마지막 박동(허용한 칸만 + `receivedAt`).
     status: Option<Value>,
+    /// 이 연결이 선 때 — 첫 hello·첫 박동까지 걸린 시간을 로그에 적는 데만 쓴다.
+    since: Instant,
+    /// 이 연결의 첫 hello 를 받은 때(로그는 연결마다 한 번).
+    hello_at: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -706,6 +748,8 @@ impl OperatorHub {
                     pool_agents: HashSet::new(),
                     runners: HashMap::new(),
                     status: None,
+                    since: Instant::now(),
+                    hello_at: None,
                 },
             );
             // 쉬는 상한 장부(끊긴 오퍼레이터의 것)는 여기서 치운다 — 남는 것은 붙어 있거나 아직 식지 않은 것뿐이다.
@@ -756,10 +800,17 @@ impl OperatorHub {
     /// `reg` 로 부르는 까닭: 교체된 앞 소켓이 닫히기 전에 보낸 프레임이 새 연결의 상태를 덮지 않게(TS 는 id 로만 찾는다 —
     /// 같은 틱 안에서 앞 소켓의 메시지가 더 오지 않는 Node 와 달리, 여기는 앞 소켓의 루프가 아직 돌 수 있다).
     pub fn on_operator_message(&self, reg: &Registration, raw: &str) {
-        let Some(frame) = parse_operator_frame(raw) else {
-            return;
-        };
+        if let Some(line) = self.take_operator_message(reg, raw) {
+            eprintln!("{line}");
+        }
+    }
+
+    /// [`on_operator_message`](Self::on_operator_message) 의 몸통. 돌려주는 것은 남길 로그 한 줄이다 — 연결마다 첫 hello 와
+    /// 첫 박동에만 있다(서버가 다시 뜬 뒤 「다시 붙음 → 첫 박동」 사이가 얼마였는지 재는 데 쓴다). 잠금 밖에서 찍는다.
+    fn take_operator_message(&self, reg: &Registration, raw: &str) -> Option<String> {
+        let frame = parse_operator_frame(raw)?;
         let id = &reg.operator_id;
+        let mut note = None;
         {
             let mut s = self.lock();
             let State {
@@ -768,17 +819,13 @@ impl OperatorHub {
                 work_caps,
                 work_tx,
             } = &mut *s;
-            let Some(entry) = live.get_mut(id).filter(|e| e.conn == reg.conn) else {
-                return;
-            };
+            let entry = live.get_mut(id).filter(|e| e.conn == reg.conn)?;
             let kind = frame.get("type").and_then(Value::as_str).unwrap_or("");
             // `work.*` 는 오퍼레이터별 상한으로 가른 뒤 **일꾼 전용 줄**로만 보낸다([`super::work_frame_cap`]). 모든 프레임이
             // 다니는 구독 줄(`frames`)·릴레이 피드에는 싣지 않는다 — 읽는 곳이 일꾼뿐이고, 섞이면 다른 프레임이 몰릴 때 일꾼이
             // 남의 잡기·갱신을 놓친다.
             if kind.starts_with("work.") {
-                let Some(queue) = work_tx.as_ref() else {
-                    return;
-                };
+                let queue = work_tx.as_ref()?;
                 let now = Instant::now();
                 let cap = work_caps
                     .entry(id.clone())
@@ -789,7 +836,7 @@ impl OperatorHub {
                     use mpsc::error::TrySendError;
                     let item = (id.clone(), Arc::new(frame.take().unwrap_or_default()));
                     match queue.try_send(item) {
-                        Ok(()) => return,
+                        Ok(()) => return None,
                         Err(TrySendError::Full((_, f))) => {
                             verdict = cap.overflow();
                             frame = Arc::into_inner(f);
@@ -797,7 +844,7 @@ impl OperatorHub {
                         // 일꾼이 끝났다 — 답할 곳이 없다.
                         Err(TrySendError::Closed(_)) => {
                             cap.done();
-                            return;
+                            return None;
                         }
                     }
                 }
@@ -818,7 +865,7 @@ impl OperatorHub {
                         ));
                     }
                 }
-                return;
+                return None;
             }
             match kind {
                 "hello" => {
@@ -850,6 +897,11 @@ impl OperatorHub {
                             refusals.remove(aid);
                         }
                     }
+                    if entry.hello_at.is_none() {
+                        let now = Instant::now();
+                        entry.hello_at = Some(now);
+                        note = Some(first_hello_line(id, entry, now));
+                    }
                 }
                 "capabilities" => {
                     entry.capabilities = frame.get("capabilities").cloned();
@@ -860,8 +912,16 @@ impl OperatorHub {
                     let Some(Value::Object(mut st)) =
                         frame.get("status").and_then(parse_operator_status)
                     else {
-                        return;
+                        return None;
                     };
+                    if entry.status.is_none() {
+                        note = Some(first_status_line(
+                            id,
+                            entry,
+                            st.get("turns"),
+                            Instant::now(),
+                        ));
+                    }
                     st.insert("receivedAt".into(), json!(now_iso()));
                     entry.status = Some(Value::Object(st));
                 }
@@ -905,6 +965,7 @@ impl OperatorHub {
         let frame = Arc::new(frame);
         self.feed(LinkEvent::Frame(id.clone(), frame.clone()));
         let _ = self.frames.send((id.clone(), frame));
+        note
     }
 
     /// 잡기 일꾼의 줄을 연다(프로세스에 하나 — 다시 부르면 앞 줄은 닫힌다). 상한을 지난 `work.*` 프레임만 온 순서대로
@@ -1239,6 +1300,86 @@ mod tests {
         );
         assert!(normalize_iso("2026-02-30T00:00:00Z").is_none());
         assert!(normalize_iso("2026-11-14T11:16:37").is_none());
+    }
+
+    /// 로그 줄에서 시간 칸(`…Ms=숫자`)의 값을 `_` 로 바꾼다 — 나머지는 글자 그대로 견준다.
+    fn without_ms(line: &str) -> String {
+        line.split(' ')
+            .map(|w| match w.split_once("Ms=") {
+                Some((k, v)) if v != "null" => {
+                    assert!(v.parse::<u64>().is_ok(), "{w}");
+                    format!("{k}Ms=_")
+                }
+                _ => w.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn first_hello_and_first_status_are_noted_once_per_connection() {
+        let (hub, reg, _rx) = hub_with("op1");
+        let hello = r#"{"type":"hello","protocol":1,"capabilities":{"harnesses":["claude"]},"platform":"linux","runners":[{"agentId":"a1","runnerId":"r1","pid":1},{"agentId":"a1","runnerId":"r2","pid":2}],"poolAgents":["a1","a2"],"sessions":[]}"#;
+        let conn = reg.conn;
+        let line = hub.take_operator_message(&reg, hello).unwrap();
+        assert_eq!(
+            without_ms(&line),
+            format!("core: operator hello op=op1 conn={conn} sinceConnectMs=_ agents=2")
+        );
+        // 수만 싣는다 — 에이전트 id·기기 표지·능력은 줄에 없다.
+        for hidden in ["a1", "a2", "r1", "linux", "claude"] {
+            assert!(!line.contains(hidden), "{line}");
+        }
+        // 같은 연결의 두 번째 hello·박동이 아닌 프레임은 줄이 없다.
+        assert!(hub.take_operator_message(&reg, hello).is_none());
+        assert!(
+            hub.take_operator_message(&reg, r#"{"type":"runner.parked","agentId":"a3"}"#)
+                .is_none()
+        );
+        // 틀린 박동은 첫 박동으로 치지 않는다.
+        assert!(
+            hub.take_operator_message(&reg, r#"{"type":"status","status":{}}"#)
+                .is_none()
+        );
+        let beat = r#"{"type":"status","status":{"turns":{"running":1,"max":21},"agents":[{"agentId":"a1","turns":1}]}}"#;
+        let line = hub.take_operator_message(&reg, beat).unwrap();
+        assert_eq!(
+            without_ms(&line),
+            format!(
+                "core: operator first status op=op1 conn={conn} sinceConnectMs=_ sinceHelloMs=_ turnsMax=21 agents=3"
+            )
+        );
+        assert!(!line.contains("a1"), "{line}");
+        assert!(hub.take_operator_message(&reg, beat).is_none());
+
+        // 다시 붙으면(새 연결) 다시 한 번씩. hello 없이 온 박동·상한을 안 알린 박동은 null 로 적는다.
+        let (tx, _rx2) = mpsc::unbounded_channel();
+        let reg2 = hub.add_operator("op1", tx);
+        assert!(hub.take_operator_message(&reg, beat).is_none(), "앞 연결");
+        let line = hub
+            .take_operator_message(
+                &reg2,
+                r#"{"type":"status","status":{"turns":{"running":0}}}"#,
+            )
+            .unwrap();
+        assert_eq!(
+            without_ms(&line),
+            format!(
+                "core: operator first status op=op1 conn={} sinceConnectMs=_ sinceHelloMs=null turnsMax=null agents=0",
+                reg2.conn
+            )
+        );
+        let line = hub.take_operator_message(&reg2, hello).unwrap();
+        assert!(line.starts_with("core: operator hello op=op1 "), "{line}");
+        // 상한 없음(0)은 박동 파서가 null 로 바꾼다 — 줄에도 null.
+        let (hub, reg, _rx) = hub_with("op2");
+        let line = hub
+            .take_operator_message(
+                &reg,
+                r#"{"type":"status","status":{"turns":{"running":0,"max":0}}}"#,
+            )
+            .unwrap();
+        assert!(line.contains(" turnsMax=null "), "{line}");
     }
 
     #[test]
