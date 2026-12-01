@@ -81,7 +81,7 @@ export const A2UI_TIERS: Readonly<Record<A2uiTier, readonly HarkroomA2uiComponen
 };
 
 /** GrantButton 의 `grant` — 리터럴 낱말만(레코드 id·URL·식 없음, B2). */
-export const A2UI_GRANT_KINDS = ['approve', 'decline', 'reapprove', 'grant_7d', 'approve_once'] as const;
+export const A2UI_GRANT_KINDS = ['approve', 'decline', 'reapprove', 'grant_7d', 'approve_once', 'approve_turn'] as const;
 export type A2uiGrantKind = (typeof A2UI_GRANT_KINDS)[number];
 
 /** 누르는(또는 라벨을 단 입력) 컴포넌트. 한 `ui` 에 몇 개까지 있을 수 있나·라벨 글자 규칙의 대상. */
@@ -239,6 +239,7 @@ export const A2UI_GRANT_ROUTES: Readonly<Record<A2uiGrantKind, string>> = {
   reapprove: 'grant_reapprove',
   grant_7d: 'merge_denial_grant',
   approve_once: 'permission_approve_once',
+  approve_turn: 'grant_approve_turn',
 };
 
 /**

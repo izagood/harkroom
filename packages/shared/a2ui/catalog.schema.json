@@ -229,7 +229,7 @@
     },
     "grantKind": {
       "description": "Which human decision a GrantButton opens — a literal word only. No record id, URL, path or expression: the record (grant, denial, request) and head are read by the renderer from the SAME message's meta (security B2), never from the tree. press-routes.json maps each word to its existing human-session route.",
-      "enum": ["approve", "decline", "reapprove", "grant_7d", "approve_once"]
+      "enum": ["approve", "decline", "reapprove", "grant_7d", "approve_once", "approve_turn"]
     },
     "TextField": {
       "description": "Free-text answer on a server choice card (ask). server_choice tier only — never in an agent ui. No length, action or binding here: the cap is the ask answer cap, fixed by the client (security B3).",
