@@ -94,8 +94,8 @@ async fn stall_reads_each_signal_keeps_a_clock_and_wakes_the_manager() {
         .unwrap();
     assert!(missing.is_empty(), "{missing:?}");
 
-    let account =
-        "insert into account(handle, display_name, kind) values ($1, $1, $2) returning id::text";
+    let account = "insert into account(handle, display_name, kind, login_id) \
+         values ($1, $1, $2, case when $2 = 'human' then $1 end) returning id::text";
     let lead = one(&admin, account, &["ps_lead", "agent"]).await;
     let agent = one(&admin, account, &["ps_agent", "agent"]).await;
     let other = one(&admin, account, &["ps_other", "agent"]).await;
