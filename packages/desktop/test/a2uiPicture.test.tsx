@@ -224,7 +224,7 @@ describe('A2uiPicture — report shapes (P4)', () => {
       { id: 't2', component: 'Text', text: '☐ 캡처 확인' },
       { id: 'm', component: 'Stat', label: '올라온 PR', value: '2/3', delta: 'P3 아직' },
       { id: 's1', component: 'Stat', label: 'P1 · 줄 키', value: '#2677', delta: 'CI 10/11', trend: 'up' },
-      { id: 's2', component: 'Stat', label: 'jaebin 할 일', value: '없음' },
+      { id: 's2', component: 'Stat', label: '소유자 할 일', value: '없음' },
       { id: 'x', component: 'Text', text: '원인은 줄 키다' },
     ] as A2uiComponent[])} />);
     // 숫자만 타일.

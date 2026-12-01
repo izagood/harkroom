@@ -5114,7 +5114,7 @@
         "name": "caption",
         "component": {
           "component": "Text",
-          "text": "jaebin 할 일: 없음",
+          "text": "소유자 할 일: 없음",
           "variant": "caption"
         },
         "shape": "text"
