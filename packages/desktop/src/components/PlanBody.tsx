@@ -12,6 +12,7 @@ import {
 } from '../lib/threadPlan';
 import { agoLabel } from '../lib/time';
 import { PlanStartBox } from './PlanStartBox';
+import { CardMessageLink } from './CardMessageLink';
 import { useHostDocument, viewOf } from '../lib/hostDocument';
 import { useLocale, useT } from '../i18n/useT';
 
@@ -200,6 +201,29 @@ export function PlanBody({ plan, headActions, onLeave, onOpenMessage, onAsked }:
             {managerError && <span className="text-state-stuck">{t('plan.manager.failed')}</span>}
           </div>
         )}
+        {plan.auto && (() => {
+          // 자동 진행(auto.until) — 켜져 있는 동안 어디까지 허락됐는지 한 줄로(N14c). 끝점을 누르면 그 줄로 간다.
+          // 제목·이름은 남이 쓴 글이라 React 텍스트로만, 근거 글은 꼴 검사를 거치는 `CardMessageLink` 로만 그린다.
+          const auto = plan.auto;
+          const node = plan.doc.steps.find((s) => s.id === auto.until) ?? plan.doc.groups.find((g) => g.id === auto.until);
+          const by = auto.by && Object.hasOwn(accounts, auto.by) ? accounts[auto.by] : undefined;
+          return (
+            <div data-testid="plan-auto" className="flex min-w-0 items-center gap-1 text-meta text-fg-muted">
+              <span aria-hidden="true" className="shrink-0">⏩</span>
+              <span className="shrink-0">{t('plan.auto.label')}</span>
+              <button type="button" data-testid="plan-auto-until" onClick={() => goTo(auto.until)} title={node?.title}
+                className="min-w-0 truncate rounded-row px-0.5 text-left text-fg hover:bg-surface-sunken">
+                <span className="font-mono">{auto.until}</span>{node ? ` ${node.title}` : ''}
+              </button>
+              {by && <span className="shrink-0 whitespace-nowrap">· {t('plan.auto.by', { name: by.handle })}</span>}
+              {auto.sourceMessageId && (
+                <CardMessageLink messageId={auto.sourceMessageId} testId="plan-auto-source" className="shrink-0 underline decoration-dotted underline-offset-2">
+                  {t('plan.auto.source')}
+                </CardMessageLink>
+              )}
+            </div>
+          );
+        })()}
         <div data-testid="plan-chips" className="flex flex-wrap gap-1.5 py-1.5">
           {PLAN_CHIP_KINDS.flatMap((kind) => [
             <SummaryChip key={kind} kind={kind} n={lists[kind].length} visiting={cycle?.kind === kind ? cycle.index + 1 : null}

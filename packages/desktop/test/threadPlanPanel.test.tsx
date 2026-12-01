@@ -709,6 +709,21 @@ describe('크기·관리 에이전트', () => {
     fireEvent.change(screen.getByTestId('plan-manager-select'), { target: { value: '' } });
     expect(setPlanManager).toHaveBeenLastCalledWith('r1', null);
   });
+
+  it('자동 진행이 켜져 있으면 끝점·허락한 사람·근거 글을 한 줄로 보이고, 꺼져 있으면 없다', () => {
+    const src = '33333333-3333-4333-8333-333333333333';
+    const step = (base.doc.steps as Array<{ id: string; title: string }>)[0]!;
+    plans = { r1: view({ auto: { until: step.id, sourceMessageId: src, by: 'other', at: new Date().toISOString() } }) };
+    const { unmount } = render(<ThreadPlanButton rootId="r1" progress={row} />);
+    const line = screen.getByTestId('plan-auto');
+    expect(screen.getByTestId('plan-auto-until').textContent).toBe(`${step.id} ${step.title}`);
+    expect(line.textContent).toContain('pat');
+    expect(screen.getByTestId('plan-auto-source').getAttribute('href')).toBe(`harkroom://message/${src}`);
+    unmount();
+    plans = { r1: view({ auto: null }) };
+    render(<ThreadPlanButton rootId="r1" progress={row} />);
+    expect(screen.queryByTestId('plan-auto')).toBeNull();
+  });
 });
 
 describe('최신 답글 알약', () => {
