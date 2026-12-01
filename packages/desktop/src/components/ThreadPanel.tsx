@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { GalleryScopeContext } from './Attachments';
+import { hideMyPressLinesUnderCards } from '../lib/cardPressLine';
 import type { GalleryScope } from '../lib/imageGallery';
 import { getCommunityController, useActiveStore, useCommunityRegistry } from '../state/communities';
 import { getController } from '../state/controller';
@@ -619,7 +620,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
             다르게 보인다(`lib/progressGroup`·`lib/agentExchange`). 순서도 채널과 같아야 한다:
             진행을 먼저 접고 그 위에 주고받기를 접는다. */}
         {/* 지난 목적 확인 줄은 맨 끝에 접는다 — 앞 두 묶음이 낸 자리는 건드리지 않는다(`lib/loopWake`). */}
-        {foldLoopWakes(groupAgentExchanges(groupProgress(thread), isAgent, threadRootId ?? undefined)).map((slot) => (
+        {/* 내가 누른 에이전트 그림의 누름 줄은 그 카드가 이 스레드에 보이면 감춘다 — 카드 안 ✓ 가 대신한다(선택지 A안 #6). */}
+        {foldLoopWakes(groupAgentExchanges(groupProgress(hideMyPressLinesUnderCards(thread, me?.id)), isAgent, threadRootId ?? undefined)).map((slot) => (
           slot.kind === 'loopFold'
             ? <LoopFoldRow key={slot.messages[0]!.id} messages={slot.messages} />
             : slot.kind === 'progress'

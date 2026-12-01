@@ -303,12 +303,11 @@ describe('Q4', () => {
     expect(screen.getAllByTestId('card-grant').map((b) => b.dataset.grant)).toEqual(['approve', 'decline']);
   });
 
-  it('choice marks, hint, answered status line and disabled buttons', () => {
+  it('f1: answered ask folds the choices and hint, leaving only the ✓ status line', () => {
     const answered = { ...askMeta, ask: { ...askMeta.ask, answeredWith: 'opt-no', answeredBy: 'someone-else-id', answeredAt: '2026-01-01T00:00:00Z' } };
     render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: answered })} deps={deps()} fallback={null} />);
-    const marks = screen.getAllByTestId('card-choice-mark').map((e) => e.textContent);
-    expect(marks).toEqual(['○', '◉']);
-    expect(screen.getAllByTestId('card-choice').every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+    expect(screen.queryByTestId('card-choice-list')).toBeNull();
+    expect(screen.queryByTestId('card-choice')).toBeNull();
     expect(screen.queryByTestId('card-choice-hint')).toBeNull();
     const status = screen.getByTestId('card-status');
     expect(status.dataset.state).toBe('answered');
@@ -316,16 +315,45 @@ describe('Q4', () => {
     expect(screen.getByTestId('card-status-by').textContent).toContain('someone-');
   });
 
+  it('f1: folded ask with nothing left renders no empty Column above the status line', () => {
+    const answered = { ...askMeta, ask: { ...askMeta.ask, answeredWith: 'opt-no', answeredAt: '2026-01-01T00:00:00Z' } };
+    const { container } = render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: answered })} deps={deps()} fallback={null} />);
+    expect(container.querySelector('[data-a2ui="Column"]')).toBeNull();
+    expect(screen.getByTestId('card-status').className).toContain('first:mt-0');
+  });
+
   it('open choice: hint shown, enabled; closed: closed status', () => {
     render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: askMeta })} deps={deps()} fallback={null} />);
     expect(screen.getByTestId('card-choice-hint')).toBeTruthy();
-    expect(screen.getAllByTestId('card-choice-mark').map((e) => e.textContent)).toEqual(['○', '○']);
+    expect(screen.getAllByTestId('card-choice-mark').map((e) => (e.dataset.on ? '◉' : '○'))).toEqual(['○', '○']);
     expect(screen.queryByTestId('card-status')).toBeNull();
     cleanup();
     const closed = { ...askMeta, ask: { ...askMeta.ask, closedAt: '2026-01-01T00:00:00Z', closedReason: 'declined' } };
     render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: closed })} deps={deps()} fallback={null} />);
     expect(screen.getByTestId('card-status').dataset.state).toBe('closed');
-    expect(screen.getAllByTestId('card-choice').every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+    expect(screen.queryByTestId('card-choice')).toBeNull();
+  });
+
+  const replyTree = tree([
+    { id: 'root', component: 'Column', children: ['choice', 'reply'] },
+    { id: 'choice', component: 'ChoicePicker', options: [{ label: 'Yes', value: '0' }, { label: 'No', value: '1' }] },
+    { id: 'reply', component: 'TextField', label: 'Reply' },
+  ]);
+
+  it('f1: Reply clears the field after a successful send; answered ask folds the Reply field too', async () => {
+    const d = deps();
+    render(<CardUi ui={replyTree} origin="server_choice" message={msg({ meta: askMeta })} deps={d} fallback={null} />);
+    const box = screen.getByTestId('card-textfield') as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: 'my answer' } });
+    expect(box.value).toBe('my answer');
+    await act(async () => { fireEvent.click(screen.getByTestId('card-textfield-send')); });
+    expect((screen.getByTestId('card-textfield') as HTMLTextAreaElement).value).toBe('');
+    cleanup();
+    const answered = { ...askMeta, ask: { ...askMeta.ask, answeredWith: 'opt-yes', answeredAt: '2026-01-01T00:00:00Z' } };
+    render(<CardUi ui={replyTree} origin="server_choice" message={msg({ meta: answered })} deps={deps()} fallback={null} />);
+    expect(screen.queryByTestId('card-textfield')).toBeNull();
+    expect(screen.queryByTestId('card-choice')).toBeNull();
+    expect(screen.getByTestId('card-status').dataset.state).toBe('answered');
   });
 
   it('B1: ② my turn uses the turn (orange) band, not the ③ warning band', () => {
@@ -347,7 +375,7 @@ describe('Q4', () => {
     expect(by).not.toContain('answered');
   });
 
-  it('B4: agent Button press success → local ✓ label line and dimmed frame; refusal → none', async () => {
+  it('B4·A안 #5: agent Button press success → button folds into a ✓ label line; refusal → none', async () => {
     const ui = tree([
       { id: 'root', component: 'Column', children: ['b'] },
       { id: 'b', component: 'Button', label: 'Go', value: 'go' },
@@ -357,8 +385,9 @@ describe('Q4', () => {
     await act(async () => { fireEvent.click(screen.getByTestId('card-button')); });
     const st = screen.getByTestId('card-status');
     expect(st.dataset.state).toBe('pressed');
-    expect(st.textContent).toContain('✓ Go');
-    expect(screen.getByTestId('card-frame').dataset.dimmed).toBe('true');
+    expect(st.textContent).toContain('✓Go');
+    expect(screen.queryByTestId('card-button')).toBeNull();
+    expect(screen.queryByTestId('card-caption')).toBeNull();
     cleanup();
     const d = deps();
     (d.uiAction as ReturnType<typeof vi.fn>).mockImplementation(async () => ({ status: 409, code: 'stale' }));
@@ -372,7 +401,7 @@ describe('Q4', () => {
     (d.answerAsk as ReturnType<typeof vi.fn>).mockImplementation(async () => { throw new Error('net'); });
     render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: askMeta })} deps={d} fallback={null} />);
     await act(async () => { fireEvent.click(screen.getAllByTestId('card-choice')[0]!); });
-    expect(screen.getAllByTestId('card-choice-mark').map((e) => e.textContent)).toEqual(['○', '○']);
+    expect(screen.getAllByTestId('card-choice-mark').map((e) => (e.dataset.on ? '◉' : '○'))).toEqual(['○', '○']);
   });
 
   it('caption has no leading literal space/dot', () => {

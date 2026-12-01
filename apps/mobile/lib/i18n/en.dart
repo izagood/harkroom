@@ -1742,7 +1742,7 @@ class StringsEn implements Strings {
   String get cardSealHeader => '🔒 Server approval · a request Harkroom verified';
 
   @override
-  String cardCaptionAgent(String agent) => 'Pressing notifies $agent · opens no permission';
+  String cardCaptionAgent(String agent) => 'Sends to $agent right away · opens no permission';
 
   @override
   String get cardCaptionChoice => 'Choosing sends your answer · opens no permission';

@@ -442,7 +442,13 @@ class _ThreadScreenState extends State<ThreadScreen> {
     // 채널 화면에서 들어온 답글은 **말풍선이 되는 것만** 그린다(`progress`·`wake` 제외) —
     // 채널에서와 같은 기준이어야 같은 스레드가 두 화면에서 달라 보이지 않는다.
     // 원글은 상태층이 `threadRoots` 로 갈라 둔다 — `threads` 에는 답글만 있다.
-    final threadRows = app.threads[widget.rootId] ?? const <MessageRow>[];
+    final allThreadRows = app.threads[widget.rootId] ?? const <MessageRow>[];
+    // 내가 누른 에이전트 그림의 누름 줄은 그 카드가 이 스레드에 보이면 감춘다(카드 안 ✓ 가 대신한다, 선택지 A안 #6).
+    final threadRows = hideMyPressLinesUnderCards(
+      allThreadRows,
+      visibleIds: {?root?.id, for (final m in allThreadRows) m.id},
+      meId: app.me?.id,
+    );
     final built = buildFeed(threadRows);
     // 에이전트끼리의 주고받기를 **데스크톱과 같은 판정으로** 접는다(`agent_exchange.dart`). 판정은 원글까지
     // 넣어 돌린다 — 데스크톱 스레드 패널이 원글을 목록 첫 줄로 넣고 루트 id 를 주는 것과 같은 입력이어야

@@ -2135,7 +2135,7 @@ export const ko = {
   'cardUi.badge.choice': '선택',
   'cardUi.badge.grant': '서버 승인',
   'cardUi.seal': '🔒 서버 승인 · 하크룸이 확인한 요청',
-  'cardUi.caption.agent': '누르면 {agent}에게 알림 · 권한은 열리지 않음',
+  'cardUi.caption.agent': '고르면 바로 {agent}에게 보냄 · 권한은 열리지 않음',
   'cardUi.caption.choice': '고르면 답이 간다 · 권한은 열리지 않음',
   'cardUi.caption.grant': '권한을 연다 · 소유자 {owner}만',
   'cardUi.pressRejected': '서버가 받지 않았습니다',

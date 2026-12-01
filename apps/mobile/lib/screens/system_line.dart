@@ -32,6 +32,8 @@ SystemLineShape? systemLineShape(MessageRow m) {
 
 /// 기록 줄 아이콘 — 들어옴 ＋ · 나감/내보냄 − · 모델 ⚙ · 대기(앞 턴·조종) ⏳ · 넘겨받음 ↪ · 그 밖 •.
 String systemRecordIcon(MessageRow m) {
+  // 에이전트 그림 누름 기록 — 카드 안 접힌 줄과 같은 ✓(선택지 A안 #6).
+  if (m.meta['uiAction'] is Map) return '✓';
   final key = _i18nKey(m) ?? '';
   if (key.startsWith('system.member.added')) return '＋';
   if (key.startsWith('system.member.')) return '−';

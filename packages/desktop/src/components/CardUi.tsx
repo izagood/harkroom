@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   ASK_TEXT_MAX_CHARS,
   PERMISSION_CARD_OPTION,
@@ -15,6 +15,7 @@ import {
   type A2uiOrigin,
 } from '@harkroom/shared/a2ui';
 import { getController } from '../state/controller';
+import { myPressOf } from '../lib/cardPressLine';
 import { useActiveStore } from '../state/communities';
 import { useLocale, useT } from '../i18n/useT';
 import { A2uiPicture, A2uiStat, A2uiTable, A2uiText, RejectBox, judgeTree } from './A2uiPicture';
@@ -199,7 +200,7 @@ export function ownerIdOf(meta: Record<string, unknown>): string | null {
  * 공통 골격 + 등급 배지 + 고정 캡션(C1). server_grant 는 첫 줄이 warning-surface 봉인이고, 에이전트 글(agent-*)은
  * 그 **아래**다(designer Q2-3). 노란 띠·채운 버튼도 server_grant 에만.
  */
-export function CardFrame({ origin, children, agentText, agentName, ownerName, mine = false, dimmed = false, status }: {
+export function CardFrame({ origin, children, agentText, agentName, ownerName, mine = false, dimmed = false, status, foot }: {
   origin: A2uiOrigin; children: ReactNode; agentText?: ReactNode; agentName?: string; ownerName?: string;
   /** ② 선택 카드가 지금 나를 기다린다 — 주황(state-turn) 띠. 노랑(warning)은 ③ 봉인만 갖는다(designer Q4 B1). */
   mine?: boolean;
@@ -207,6 +208,8 @@ export function CardFrame({ origin, children, agentText, agentName, ownerName, m
   dimmed?: boolean;
   /** 눌린 뒤·닫힌 뒤의 상태 줄(designer Q4-a). */
   status?: ReactNode;
+  /** ① 그림의 꼬리 — 고정 캡션 아래에 덧붙는 줄(누름 실패 등). 접힌 카드에는 캡션째 없다. */
+  foot?: ReactNode;
 }) {
   const t = useT();
   const grant = origin === 'server_grant';
@@ -231,14 +234,21 @@ export function CardFrame({ origin, children, agentText, agentName, ownerName, m
       )}
       {/* B9: 에이전트가 쓴 글은 평문, 봉인 머리 아래·배지 줄 위. */}
       {agentText && <div data-testid="card-agent-text" className="px-3.5 pt-3">{agentText}</div>}
-      <div data-testid="card-head" className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3.5 pt-2.5 text-meta text-fg-muted">
-        <span data-testid="card-badge" className="rounded-sm border border-border-strong px-1 font-bold">{b.glyph}</span>
-        <span className={grant ? 'font-medium text-fg' : ''}>{t(b.key)}</span>
-        <span aria-hidden="true" className="text-fg-subtle">·</span>
-        <span data-testid="card-caption" className="text-fg-subtle">{caption}</span>
-      </div>
-      <div className="px-3.5 pb-3 pt-2">
+      {/* ① 그림은 머리(배지·캡션)가 없다 — 고정 캡션은 선택지 아래 꼬리 한 줄로 간다(선택지 A안 #4). ②·③ 은 그대로. */}
+      {origin !== 'agent' && (
+        <div data-testid="card-head" className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3.5 pt-2.5 text-meta text-fg-muted">
+          <span data-testid="card-badge" className="rounded-sm border border-border-strong px-1 font-bold">{b.glyph}</span>
+          <span className={grant ? 'font-medium text-fg' : ''}>{t(b.key)}</span>
+          <span aria-hidden="true" className="text-fg-subtle">·</span>
+          <span data-testid="card-caption" className="text-fg-subtle">{caption}</span>
+        </div>
+      )}
+      <div className={`px-3.5 pb-3 ${origin === 'agent' && !agentText ? 'pt-3' : 'pt-2'}`}>
         {children}
+        {origin === 'agent' && !status && (
+          <p data-testid="card-caption" className="mt-2 text-meta text-fg-muted">{caption}</p>
+        )}
+        {foot}
         {status}
       </div>
     </div>
@@ -259,8 +269,12 @@ interface Ctx {
   settled: boolean;
   /** 답해진 선택지의 위치(ChoicePicker ◉). */
   answeredIndex: number | null;
-  /** ① 그림 버튼 누름이 성공했다 — 로컬 「✓ 라벨 시각」(designer Q4 B4, 서버 값 없음). */
+  /** ① 그림 버튼 누름이 성공했다 — 로컬 「✓ 라벨 시각」(designer Q4 B4). 누름 줄이 오면 그 기록이 대신한다. */
   markDone(label: string): void;
+  /** ① 그림 누름이 실패했다 — 꼬리에 한 줄(선택지 A안 #3). null 이면 지운다. */
+  markFailed(kind: PressFailure | null): void;
+  /** 내가 누른 ① 그림 — 버튼·선택지를 거두고 ✓ 줄만 남긴다(선택지 A안 #5). */
+  folded: boolean;
 }
 const CardCtx = createContext<Ctx | null>(null);
 
@@ -359,6 +373,7 @@ function CardButton({ node }: { node: A2uiComponent }) {
   const { press, busy, failed } = usePress(() => { if (ctx.origin === 'agent') ctx.markDone(label); });
   // 글 카드 안의 계획 시작은 요청이 없으므로(Q0 ①) 버튼도 죽여 둔다(designer Q2-7).
   const inert = pressRoute(ctx.origin, 'Button') === 'plan_start' && ctx.host !== 'plan';
+  if (ctx.folded) return null;
   return (
     <div>
       <button type="button" data-testid="card-button" disabled={busy || inert || ctx.settled} className={btnClass(ctx.origin)} onClick={() => press(node)}>
@@ -372,29 +387,46 @@ function CardButton({ node }: { node: A2uiComponent }) {
 function CardChoice({ node }: { node: A2uiComponent }) {
   const t = useT();
   const ctx = useCard();
+  const agent = ctx.origin === 'agent';
   const [picked, setPicked] = useState<number | null>(null);
-  // 누름이 실패하면 ◉ 를 되돌린다(designer Q4 n1).
+  // 누름이 실패하면 ◉ 를 되돌린다(designer Q4 n1). ① 그림의 실패는 꼬리 한 줄로(선택지 A안 #3).
   const { press, busy, failed } = usePress(
-    (x) => { if (ctx.origin === 'agent' && typeof x.index === 'number') ctx.markDone(String(node.options?.[x.index]?.label ?? '')); },
+    (x) => { if (agent && typeof x.index === 'number') ctx.markDone(String(node.options?.[x.index]?.label ?? '')); },
     () => setPicked(null),
   );
-  // 서버 층은 meta 의 답, 아니면 방금 누른 것이 ◉(designer Q4-b).
+  const { markFailed } = ctx;
+  useEffect(() => { if (agent) markFailed(failed); }, [agent, failed, markFailed]);
+  // 내가 누른 ① 그림, 또는 답했거나 닫힌 물음 — 선택지를 거두고 「✓ 라벨 시각」 상태 줄만 남긴다(모바일 #2669 `_folded` 와 같다).
+  if (ctx.folded || ctx.settled) return null;
+  // 서버 층은 meta 의 답, 아니면 방금 누른 것이 고름(designer Q4-b).
   const on = ctx.answeredIndex ?? picked;
+  // 선택지 A안(#1·#2) — 테두리 하나로 묶은 목록, 줄 사이 1px 선, 왼쪽 정렬, 줄 높이 36, 그린 원 18.
   return (
     <div data-a2ui="ChoicePicker">
       {typeof node.label === 'string' && <div className="mb-1 text-meta text-fg-muted">{node.label}</div>}
-      <div className="flex flex-wrap gap-1.5">
-        {(node.options ?? []).map((o, i) => (
-          <button key={i} type="button" data-testid="card-choice" aria-pressed={on === i} disabled={busy || ctx.settled}
-            className={btnClass(ctx.origin)}
-            onClick={() => { setPicked(i); press(node, { index: i }); }}>
-            <span aria-hidden="true" data-testid="card-choice-mark" className="mr-1">{on === i ? '◉' : '○'}</span>
-            {o.label}
-          </button>
-        ))}
+      <div data-testid="card-choice-list" role="radiogroup" className="flex flex-col overflow-hidden rounded-row border border-border">
+        {(node.options ?? []).map((o, i) => {
+          const sel = on === i;
+          const pending = busy && picked === i;
+          const muted = busy && picked !== i;
+          return (
+            <button key={i} type="button" role="radio" data-testid="card-choice" aria-checked={sel} aria-pressed={sel} disabled={busy || ctx.settled}
+              className={`flex min-h-9 w-full items-center gap-2.5 px-3 py-[7px] text-left ${i > 0 ? 'border-t border-border' : ''} ${pending ? 'bg-surface-hover' : 'hover:bg-surface-hover'} ${muted ? 'text-fg-muted' : 'text-fg'} ${sel ? 'font-medium' : ''} disabled:cursor-default`}
+              onClick={() => { setPicked(i); press(node, { index: i }); }}>
+              {pending
+                ? <span aria-hidden="true" data-testid="card-choice-spin" className="m-px size-4 shrink-0 animate-spin rounded-full border-2 border-border border-t-accent" />
+                : <span aria-hidden="true" data-testid="card-choice-mark" data-on={sel ? 'true' : undefined}
+                    className={`grid size-[18px] shrink-0 place-items-center rounded-full border-[1.5px] ${sel ? 'border-accent' : 'border-fg-subtle'} ${muted ? 'opacity-50' : ''}`}>
+                    {sel && <span className="size-2 rounded-full bg-accent" />}
+                  </span>}
+              <span className="min-w-0 break-words">{o.label}</span>
+            </button>
+          );
+        })}
       </div>
-      {!ctx.settled && <p data-testid="card-choice-hint" className="mt-1 text-meta text-fg-subtle">{t('cardUi.choiceHint')}</p>}
-      <PressError kind={failed} />
+      {/* ② 선택 카드는 힌트 한 줄을 그대로 둔다 — ① 그림은 꼬리가 대신한다(선택지 A안 #4). */}
+      {!agent && <p data-testid="card-choice-hint" className="mt-1 text-meta text-fg-subtle">{t('cardUi.choiceHint')}</p>}
+      {!agent && <PressError kind={failed} />}
     </div>
   );
 }
@@ -402,8 +434,11 @@ function CardChoice({ node }: { node: A2uiComponent }) {
 export function TextField({ node }: { node: A2uiComponent }) {
   const t = useT();
   const ctx = useCard();
-  const { press, busy, failed } = usePress();
   const [text, setText] = useState('');
+  // 보낸 뒤 입력칸을 비운다 — 보내는 사이에 고쳐 쓴 글은 지우지 않는다(모바일 `_CardTextField` 와 같다).
+  const { press, busy, failed } = usePress((x) => { if (typeof x.text === 'string') setText((cur) => (cur === x.text ? '' : cur)); });
+  // 답했거나 닫힌 물음에서는 Reply 칸도 접는다 — 답은 상태 줄이 말한다(모바일 #2669 와 같다).
+  if (ctx.settled) return null;
   return (
     <div data-a2ui="TextField" className="flex flex-col gap-1">
       <textarea
@@ -526,6 +561,13 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   const myId = useActiveStore((s) => s.me?.id ?? null);
   const [ghUser, setGhUser] = useState('');
   const [done, setDone] = useState<{ label: string; at: Date } | null>(null);
+  const [pressFail, setPressFail] = useState<PressFailure | null>(null);
+  // ① 그림 — 같은 스레드의 내 누름 줄(선택지 A안 #5). 문자열로 골라 다른 글이 올 때마다 다시 그리지 않는다.
+  const pressKey = useActiveStore((s) => {
+    if (origin !== 'agent') return null;
+    const p = myPressOf(s.messages[message.channelId], message, s.me?.id);
+    return p ? `${p.at}\u0000${p.label}` : null;
+  });
   const usedDeps = useMemo(() => deps ?? defaultPressDeps(), [deps]);
   if (!verdict.ok) return <>{fallback}</>;
   const root = verdict.byId.get(A2UI_ROOT_ID);
@@ -544,16 +586,30 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
     origin, host, message, deps: usedDeps, byId, ghUser, setGhUser, settled,
     answeredIndex: answeredIndex >= 0 ? answeredIndex : null,
     markDone: (label) => setDone({ label, at: new Date() }),
+    markFailed: setPressFail,
+    folded: false,
   };
+  const pressed = pressKey
+    ? { label: pressKey.slice(pressKey.indexOf('\u0000') + 1), at: new Date(pressKey.slice(0, pressKey.indexOf('\u0000'))) }
+    : origin === 'agent' ? done : null;
+  ctx.folded = !!pressed;
+  // 접혀서 그릴 것이 하나도 안 남은 뿌리는 그리지 않는다 — 빈 Column 자리만큼 머리와 「✓」 상태 줄 사이가 뜨던 것(#2678 캡처).
+  const foldsAway = (c: A2uiComponent): boolean =>
+    c.component === 'Column'
+      ? (c.children ?? []).every((id) => { const n = byId.get(id); return !n || foldsAway(n); })
+      : (ctx.folded && (c.component === 'Button' || c.component === 'ChoicePicker'))
+        || (settled && (c.component === 'ChoicePicker' || c.component === 'TextField'));
+  const bodyGone = !!root && (ctx.folded || settled) && foldsAway(byId.get(A2UI_ROOT_ID) ?? root);
   const ownerId = ownerIdOf(message.meta);
   const mine = origin === 'server_choice' && !!ask && !settled && askIsForMe(ask.to, myId);
   const status = ask && settled
     ? <CardStatus ask={ask} myId={myId} nameOf={(id) => nameOf(accounts, id)} />
-    : done ? <LocalDoneStatus label={done.label} at={done.at} /> : undefined;
+    : pressed ? <PressedStatus label={pressed.label} at={pressed.at} who={myId ? nameOf(accounts, myId) : ''} /> : undefined;
+  const foot = origin === 'agent' && !pressed && pressFail ? <PressError kind={pressFail} /> : undefined;
   return (
     <CardCtx.Provider value={ctx}>
-      <CardFrame origin={origin} mine={mine} dimmed={!!done && !ask} status={status} agentName={nameOf(accounts, message.authorId)} ownerName={ownerId ? nameOf(accounts, ownerId) : undefined} agentText={agentIds.length > 0 ? agentIds.map((id) => <Node key={id} id={id} />) : undefined}>
-        <Node id={A2UI_ROOT_ID} />
+      <CardFrame origin={origin} mine={mine} status={status} foot={foot} agentName={nameOf(accounts, message.authorId)} ownerName={ownerId ? nameOf(accounts, ownerId) : undefined} agentText={agentIds.length > 0 ? agentIds.map((id) => <Node key={id} id={id} />) : undefined}>
+        {!bodyGone && <Node id={A2UI_ROOT_ID} />}
       </CardFrame>
     </CardCtx.Provider>
   );
@@ -608,7 +664,7 @@ function CardStatus({ ask, myId, nameOf: name }: { ask: AskState; myId: string |
     const label = ask.options.find((o) => o.id === ask.answeredWith)?.label ?? t('cardUi.status.answeredText');
     const by = ask.answeredBy && ask.answeredBy !== myId ? name(ask.answeredBy) : null;
     return (
-      <p role="status" data-testid="card-status" data-state="answered" className="mt-2 text-meta text-fg-muted">
+      <p role="status" data-testid="card-status" data-state="answered" className="mt-2 first:mt-0 text-meta text-fg-muted">
         {t('cardUi.status.answered', { label, time: timeOf(ask.answeredAt) })}
         {by && <span data-testid="card-status-by"> · {t('cardUi.status.by', { name: by })}</span>}
       </p>
@@ -616,20 +672,22 @@ function CardStatus({ ask, myId, nameOf: name }: { ask: AskState; myId: string |
   }
   const by = ask.closedBy && ask.closedBy !== myId ? name(ask.closedBy) : null;
   return (
-    <p role="status" data-testid="card-status" data-state="closed" className="mt-2 text-meta text-fg-muted">
+    <p role="status" data-testid="card-status" data-state="closed" className="mt-2 first:mt-0 text-meta text-fg-muted">
       {t('cardUi.status.closed', { time: timeOf(ask.closedAt) })}
       {by && <span data-testid="card-status-by"> · {t('cardUi.status.closedBy', { name: by })}</span>}
     </p>
   );
 }
 
-/** ① 그림 버튼을 누른 뒤의 로컬 한 줄(designer Q4 B4) — 이 화면에서 내가 누른 것만, 서버 값 없음. */
-function LocalDoneStatus({ label, at }: { label: string; at: Date }) {
-  const t = useT();
+/** 접힌 ① 그림 — 「✓ 라벨 · 누른 사람 시각」(선택지 A안 #5). 내 누름 줄이 있으면 그것, 오기 전에는 방금 누른 로컬 값. */
+function PressedStatus({ label, at, who }: { label: string; at: Date; who: string }) {
   const locale = useLocale();
+  const time = Number.isNaN(at.getTime()) ? '' : at.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
   return (
-    <p role="status" data-testid="card-status" data-state="pressed" className="mt-2 text-meta text-fg-muted">
-      {t('cardUi.status.answered', { label, time: at.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) })}
+    <p role="status" data-testid="card-status" data-state="pressed" className="mt-2 first:mt-0 flex flex-wrap items-baseline gap-x-1.5 text-meta text-fg-muted">
+      <span aria-hidden="true" className="font-semibold text-success">✓</span>
+      <span className="font-medium text-fg">{label}</span>
+      <span>· {[who, time].filter(Boolean).join(' ')}</span>
     </p>
   );
 }
