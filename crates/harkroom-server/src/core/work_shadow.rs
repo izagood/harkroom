@@ -160,16 +160,6 @@ pub async fn delegation_created_with(pool: &PgPool, delegation_id: &str) -> sqlx
     if delegates.is_empty() {
         return Ok(0);
     }
-    // F1e-1 — 위임 행에 적힌 경로를 하위 작업 행으로 옮겨 적는다(사본). 칸을 못 읽는 서버는 빈 채로 둔다.
-    let paths: Vec<String> = if super::delegation_paths::read_ready() {
-        sqlx::query_scalar(super::delegation_paths::READ_SQL)
-            .bind(delegation_id)
-            .fetch_optional(pool)
-            .await?
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
     // 위임자의 부모 작업 — 그 스레드에서 위임자가 맡은 열린 작업 가운데 가장 새것(위임자 자신이 받은 위임의 하위 작업일 수 있다).
     // F1a 자기 조각(담당 = 위임자)이면 앞서 세운 자기 조각의 작업은 부모로 잡지 않는다 — 조각끼리는 사슬이 아니라 형제다.
     let self_piece = delegates.iter().any(|d| d == &lead);
@@ -213,7 +203,6 @@ pub async fn delegation_created_with(pool: &PgPool, delegation_id: &str) -> sqlx
             requester_account_id: Some(&lead),
             due_at_iso: Some(&deadline),
             delegation_id: Some(delegation_id),
-            paths: &paths,
             ..Default::default()
         };
         // 이미 있으면(되풀이) `None` — 상태도 건드리지 않는다.

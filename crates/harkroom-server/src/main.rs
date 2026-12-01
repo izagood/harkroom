@@ -5847,14 +5847,6 @@ async fn enable_work_shadow(pool: &sqlx::PgPool) {
         Ok(m) if m.is_empty() => {
             eprintln!("front: work shadow on");
             work_shadow::enable(pool.clone());
-            // F1e-1 — 위임 행의 경로를 작업 행으로 옮겨 적는다. 칸을 못 읽으면 사본만 빈다.
-            use harkroom_server::core::delegation_paths;
-            if matches!(
-                write::missing_in(pool, delegation_paths::PATHS_READ_PRIVILEGES, &[]).await,
-                Ok(m) if m.is_empty()
-            ) {
-                delegation_paths::enable_read();
-            }
         }
         Ok(m) => eprintln!("front: work shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(

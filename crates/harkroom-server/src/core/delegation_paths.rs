@@ -1,7 +1,6 @@
 //! F1e-1 위임이 건드릴 경로 — `agent.call` 의 `paths` 인자를 정규화해 위임 행(`team_delegation.paths`, 마이그레이션 212)에 적는다.
 //!
-//! - **정본은 위임 행이다.** 작업 행(`work.paths`)은 커밋 뒤 따로 적히는 사본이라([`super::work_shadow`]) 늦거나 빠질 수 있다 —
-//!   경로가 겹치는 일의 순서를 볼 곳은 위임 행이다.
+//! - **적는 곳은 위임 행 하나다.** 작업 행(`work.paths`)으로는 옮겨 적지 않는다 — 경로가 겹치는 일의 순서를 볼 곳은 위임 행이다.
 //! - **이 모듈은 적기만 한다.** 경로로 무엇을 막거나 미루는 판정은 여기 없다. 경로를 안 적은 위임은 지금과 한 줄도 다르지 않다.
 //! - **정규화는 쓸 때 한 번**([`normalize`]): 앞의 `./`·`/` 와 끝의 `/` 를 떼고, 마디가 비었거나 `.`·`..` 이면 거절한다. 글자는
 //!   영숫자와 `._-/@+` 만(별표·공백·역슬래시 없음). 겹치는 것은 하나로 접는다. 저장소가 여럿이면 `저장소/경로` 로 적는 약속이다.
@@ -16,11 +15,8 @@ pub const MAX_PATH_CHARS: usize = 200;
 
 /// 위임 행에 경로를 적는 데 드는 권한(글 쓰기 풀). 칸이 없으면 확인이 실패하고 꺼진 채 남는다.
 pub const PATHS_WRITE_PRIVILEGES: &[(&str, &str)] = &[("team_delegation.paths", "INSERT")];
-/// 작업 행으로 옮겨 적을 때 읽는 권한(그림자 풀).
-pub const PATHS_READ_PRIVILEGES: &[(&str, &str)] = &[("team_delegation.paths", "SELECT")];
 
 static WRITE_READY: AtomicBool = AtomicBool::new(false);
-static READ_READY: AtomicBool = AtomicBool::new(false);
 
 /// 기동 때 [`PATHS_WRITE_PRIVILEGES`] 가 다 있으면 켠다.
 pub fn enable_write() {
@@ -32,25 +28,12 @@ pub fn write_ready() -> bool {
     WRITE_READY.load(Ordering::Relaxed)
 }
 
-/// 기동 때 [`PATHS_READ_PRIVILEGES`] 가 다 있으면 켠다.
-pub fn enable_read() {
-    READ_READY.store(true, Ordering::Relaxed);
-}
-
-/// 위임 행의 경로를 읽어 작업 행으로 옮길 수 있나.
-pub fn read_ready() -> bool {
-    READ_READY.load(Ordering::Relaxed)
-}
-
 /// 경로를 적은 위임 행을 만드는 문장 — [`super::delegate_write::insert_row`] 가 경로가 있을 때만 쓴다(없으면 옛 문장 그대로).
 /// `$1`~`$8` 은 옛 문장과 같고 `$9` 닫는 조건, `$10` 경로.
 pub const INSERT_WITH_PATHS_SQL: &str = "insert into team_delegation \
        (message_id, team_id, lead_account_id, channel_id, thread_root_id, deadline_at, kind, plan_step_id, close_on, paths) \
      values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::timestamptz, $7, $8, $9, $10::text[]) \
      returning id::text";
-
-/// 위임 행의 경로 읽기 — `$1` 위임 id.
-pub const READ_SQL: &str = "select paths from team_delegation where id = $1::uuid";
 
 /// 정규화가 거절한 까닭. [`PathError::message`] 가 응답에 실을 글이다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,6 +192,5 @@ mod tests {
     fn sql_names_the_column_once() {
         assert!(INSERT_WITH_PATHS_SQL.contains("close_on, paths)"));
         assert!(INSERT_WITH_PATHS_SQL.contains("$10::text[]"));
-        assert!(READ_SQL.contains("paths from team_delegation"));
     }
 }

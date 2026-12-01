@@ -1,5 +1,5 @@
 //! F1e-1 — `agent.call` 의 `paths` 가 정규화돼 위임 행(`team_delegation.paths`)에 적히는지, 틀린 경로·알리기·자기 조각·칸을 못 쓰는
-//! 서버에서는 아무것도 쓰지 않고 거절되는지, 위임 그림자가 그 경로를 하위 작업 행으로 옮겨 적는지를 실제 스키마에서 본다.
+//! 서버에서는 아무것도 쓰지 않고 거절되는지, 위임 그림자가 그 경로를 하위 작업 행으로 옮겨 적지 않는지를 실제 스키마에서 본다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 use harkroom_server::auth::Account;
 use harkroom_server::core::delegation_paths;
@@ -140,7 +140,6 @@ async fn paths_are_normalized_onto_the_delegation_row() {
     assert!(rows(&pool, &root).await[0].2.is_empty());
 
     delegation_paths::enable_write();
-    delegation_paths::enable_read();
     let before = thread_messages(&pool, &root).await;
 
     // 틀린 경로 — 하나라도 틀리면 아무것도 쓰지 않는다.
@@ -201,7 +200,7 @@ async fn paths_are_normalized_onto_the_delegation_row() {
     let all = rows(&pool, &root).await;
     assert!(all.iter().find(|r| r.0 == third).unwrap().2.is_empty());
 
-    // 위임 그림자 — 하위 작업 행에 같은 경로가 옮겨 적힌다. 경로 없는 위임의 작업은 빈 채다.
+    // 위임 그림자 — 경로는 하위 작업 행으로 옮겨 적지 않는다(적는 곳은 위임 행 하나다). 경로가 있든 없든 작업 행은 빈 채다.
     let work_paths = |deleg: String| {
         let pool = pool.clone();
         async move {
@@ -215,14 +214,7 @@ async fn paths_are_normalized_onto_the_delegation_row() {
         }
     };
     assert_eq!(delegation_created_with(&pool, &first).await.unwrap(), 1);
-    assert_eq!(
-        work_paths(first.clone()).await,
-        vec![vec![
-            "src/core".to_owned(),
-            "docs/a.md".into(),
-            "repo/@x/pkg+1".into()
-        ]]
-    );
+    assert_eq!(work_paths(first.clone()).await, vec![Vec::<String>::new()]);
     assert_eq!(delegation_created_with(&pool, &third).await.unwrap(), 1);
     assert_eq!(work_paths(third).await, vec![Vec::<String>::new()]);
 }
