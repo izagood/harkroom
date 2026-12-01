@@ -87,16 +87,16 @@ pub const DELEGATION_CLOSE_PRIVILEGES: &[(&str, &str)] = &[
     ("team_delegation_item.delegation_id", "SELECT"),
     ("team_delegation_item.delegate_account_id", "SELECT"),
     ("team_delegation_item.outcome", "SELECT"),
-    ("team_delegation_item.closed_at", "SELECT"),
     ("team_delegation.id", "SELECT"),
     ("team_delegation.lead_account_id", "SELECT"),
     ("team_delegation.thread_root_id", "SELECT"),
     ("team_delegation.notified_at", "SELECT"),
 ];
 
-/// 위임 줄 닫기 — TS `closeDelegationByDelegator` 와 같은 문장(`$1::uuid` 만 더함).
+/// 위임 줄 닫기. `closed_at` 은 **위임자가 닫은 때**다(N4-7) — 보고된 의무(`reported`)는 첫 보고 때 이미 `closed_at` 이 적혀 있어,
+/// 그것을 남기면 늦은 결과 글의 창([`crate::core::late_report`])이 닫은 때가 아니라 첫 보고 때부터 흘렀다.
 pub const CLOSE_ITEMS_SQL: &str = "update team_delegation_item i \
-            set outcome = 'closed', closed_reason = 'delegator_close', closed_at = coalesce(i.closed_at, now()), \
+            set outcome = 'closed', closed_reason = 'delegator_close', closed_at = now(), \
                 update_pending_message_id = null, update_pending_at = null \
            from team_delegation d \
           where d.id = i.delegation_id and d.lead_account_id = $1::uuid and d.thread_root_id = $2::uuid \
@@ -703,7 +703,6 @@ mod tests {
                 "team_delegation.lead_account_id",
                 "team_delegation.notified_at",
                 "team_delegation.thread_root_id",
-                "team_delegation_item.closed_at",
                 "team_delegation_item.delegate_account_id",
                 "team_delegation_item.delegation_id",
                 "team_delegation_item.outcome",

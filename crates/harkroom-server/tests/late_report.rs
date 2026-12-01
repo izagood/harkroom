@@ -1,6 +1,7 @@
 //! N4-6 — 닫힌 위임에 늦게 온 결과 글(`message.report`)이 위임자에게 가는 update 길에 실리는지 실제 스키마에서 본다
 //! (`core/late_report.rs` + 기한 스윕의 `flush_updates`). `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 //! 스위치 꺼짐·글자 판정은 단위 시험이 본다(env 는 프로세스에서 한 번만 읽힌다).
+//! N4-7 — 사람에게 쓴 보고(오판 꼴)는 싣지 않고, 위임자를 짚은 보고(맞는 꼴)는 싣는다 · 창은 위임자가 닫은 때부터.
 use harkroom_server::auth::Account;
 use harkroom_server::core::mcp::msg_post::{answer, answer_report};
 use harkroom_server::core::msg_post::PostState;
@@ -391,4 +392,119 @@ async fn late_report_on_a_closed_delegation_reaches_the_delegator_once() {
         .await
         .expect("reported");
     assert_eq!(item(&pool, &d9).await.1, None);
+
+    // 본문을 골라 쓰는 보고 — 멘션 꼴을 본다(N4-7).
+    let report_with = |root: &str, body: &str| {
+        let args =
+            json!({ "channelId": channel, "threadRootId": root, "body": body, "checks": ["봤다"] });
+        let (st, mate, pool, root) = (&st, mate.clone(), &pool, root.to_owned());
+        async move {
+            let out = answer_report(st, &mate, &args, None, None, false)
+                .await
+                .expect("reported");
+            assert!(!out.contains("\"isError\":true"), "{out}");
+            last_by(pool, &root, &mate.id).await
+        }
+    };
+
+    // ⑩ 오판 꼴 — 사람이 맡긴 일(위임 행 없음)을 끝내고 **그 사람에게** 쓴 보고는 같은 스레드의 남의 옛 위임에 싣지 않는다.
+    let r10 = thread(&pool, ch, &alice.id).await;
+    let d10 = deleg(
+        &pool,
+        ch,
+        &r10,
+        l,
+        m,
+        Some("closed"),
+        Some("delegator_close"),
+        94 * 60,
+        100 * 60,
+    )
+    .await;
+    report_with(&r10, "@lr-alice 판올림이 끝났습니다").await;
+    assert_eq!(item(&pool, &d10).await.1, None, "사람에게 쓴 글");
+    flush().await;
+    assert!(
+        inbox(&pool, l, &r10)
+            .await
+            .iter()
+            .all(|x| x.1 != "delegation_update"),
+        "옛 위임자는 깨어나지 않는다"
+    );
+    // 본문 가운데에서 사람을 불러도 같다(사람 멘션은 어디에 있든 부름이다).
+    report_with(&r10, "끝났습니다. 확인은 @lr-alice 가 한다").await;
+    assert_eq!(item(&pool, &d10).await.1, None);
+
+    // ⑪ 맞는 꼴 — 위임자를 짚은 늦은 보고는 싣는다. 사람을 함께 불러도 위임자를 짚었으면 싣는다.
+    for body in [
+        "@lr-lead CI 초록, 머지됐다",
+        "@lr-lead 끝났다. @lr-alice 할 일: 없음",
+    ] {
+        let r = thread(&pool, ch, &alice.id).await;
+        let d = deleg(
+            &pool,
+            ch,
+            &r,
+            l,
+            m,
+            Some("closed"),
+            Some("delegator_close"),
+            270,
+            600,
+        )
+        .await;
+        let got = report_with(&r, body).await;
+        assert_eq!(item(&pool, &d).await.1, Some(got), "{body}");
+    }
+    // 다른 에이전트만 짚은 글은 사람에게 쓴 글이 아니다 — 예전대로 싣는다.
+    let r11 = thread(&pool, ch, &alice.id).await;
+    let d11 = deleg(
+        &pool,
+        ch,
+        &r11,
+        l,
+        m,
+        Some("closed"),
+        Some("delegator_close"),
+        25,
+        600,
+    )
+    .await;
+    let m11 = report_with(&r11, "lr-other 가 본 것까지 확인했다 — 참고: @lr-other").await;
+    assert_eq!(item(&pool, &d11).await.1, Some(m11));
+
+    // ⑫ 창은 위임자가 닫은 때부터다 — 7시간 전에 보고된 의무를 위임자가 방금 닫았으면 그 뒤의 보고는 창 안이다.
+    let r12 = thread(&pool, ch, &alice.id).await;
+    let d12 = deleg(
+        &pool,
+        ch,
+        &r12,
+        l,
+        m,
+        Some("reported"),
+        None,
+        7 * 3600,
+        8 * 3600,
+    )
+    .await;
+    let closed: Vec<String> =
+        sqlx::query_scalar(harkroom_server::core::mcp::writes::CLOSE_ITEMS_SQL)
+            .bind(l)
+            .bind(&r12)
+            .bind(None::<String>)
+            .bind(None::<String>)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(closed, vec![d12.clone()]);
+    let age: i64 = sqlx::query_scalar(
+        "select extract(epoch from (now() - closed_at))::bigint from team_delegation_item where delegation_id = $1::uuid",
+    )
+    .bind(&d12)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(age < 60, "closed_at 은 위임자가 닫은 때다: {age}");
+    let m12 = report(&r12).await;
+    assert_eq!(item(&pool, &d12).await.1, Some(m12));
 }
