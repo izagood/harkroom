@@ -47,6 +47,9 @@ import { systemText, chainBackstopText, loopStallText, planStallText } from '../
 import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon } from '../lib/systemLine';
 import { isPressLine } from '../lib/cardPressLine';
 
+/** 새 입구 A2uiView 로 옮긴 서버 층(카드 통합 P2 server_choice · P3 server_grant). 여기 없는 층은 아직 CardUi 를 바로 부른다 — P4에서 이 갈림을 지운다. */
+const SERVER_TIERS_VIA_A2UI_VIEW: ReadonlySet<string> = new Set(['server_choice']);
+
 /**
  * 얼굴 슬롯의 칸 수. **폭이 고정되는 것이 이 숫자의 일**이다 — 참여자가 늘어도 요약 줄이
  * 길어지지 않아야 채널을 훑을 수 있다(identity 문서).
@@ -883,7 +886,9 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             {/* 에이전트 그림은 언제나 A2uiView 입구 하나(agent 층) — 플래그 분기 없음(카드 통합 P1). */}
             {!isSystem && <A2uiView tier="agent" message={message} />}
             {/* 카드 B(플래그 cardUiB) — server_* 출처이고 cardUi 가 맞으면 새 틀, 아니면 아래 옛 카드(B6). */}
-            {serverCard && <CardUi ui={serverCard.ui} origin={serverCard.origin} message={message} fallback={null} />}
+            {serverCard && (SERVER_TIERS_VIA_A2UI_VIEW.has(serverCard.origin)
+              ? <A2uiView tier={serverCard.origin} ui={serverCard.ui} message={message} fallback={null} />
+              : <CardUi ui={serverCard.ui} origin={serverCard.origin} message={message} fallback={null} />)}
             {/* 선택지는 본문 **바로 아래**에 붙는다 — 답할 자리가 말 옆에 있어야 한다(규칙 05).
                 형식을 못 알아보면 `AskCard` 가 스스로 아무것도 그리지 않는다. */}
             {/* 머지 거절 카드(P5) — 권한 칸은 서버 기록(meta.mergeDenial), 선택지는 그 아래 AskCard. */}

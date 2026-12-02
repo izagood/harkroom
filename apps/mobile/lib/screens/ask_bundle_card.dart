@@ -389,13 +389,7 @@ class _BundleRow extends StatelessWidget {
           BundleRowDecide() when root != null && showsServerCardUi(root!) => Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                CardUiView(
-                  key: Key('ask-bundle-cardui-${item.rootId}'),
-                  message: root!,
-                  origin: root!.uiOrigin!,
-                  tree: root!.cardUi!,
-                  answerOption: onDecide,
-                ),
+                serverCardEntry(root!, key: Key('ask-bundle-cardui-${item.rootId}'), answerOption: onDecide),
                 Align(
                   alignment: Alignment.centerRight,
                   child: TextButton(
