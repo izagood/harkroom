@@ -243,15 +243,29 @@ function buildMarks(view: EditorView): DecorationSet {
 
 const liveMarks = ViewPlugin.fromClass(class {
   decorations: DecorationSet;
+  /** 조합 중에 글이 바뀌어 장식을 옮기기만 하고 다시 짜지 않았다 — 조합이 끝난 첫 갱신에서 다시 짠다. */
+  deferred = false;
   constructor(view: EditorView) { this.decorations = buildMarks(view); }
   update(u: ViewUpdate) {
     /*
       **조합 중에는 장식을 다시 짜지 않는다.** 조합 중인 글자 둘레의 DOM 을 장식이 바꾸면
       입력기가 붙잡고 있던 자리를 잃어 글자가 튀거나 두 번 들어간다(CM6 도 조합 둘레를
       보호하지만, 기호를 숨기고 보이는 것은 바로 그 자리의 글자 수를 바꾼다).
+
+      **그래도 위치는 글을 따라 옮긴다**(`map`). 옛 판은 여기서 그냥 돌아가 장식이 옛 글의 자리에 남았다 — 숨긴
+      기호(`[`·`]`·`**`)의 자리가 그 앞에 친 글자 수만큼 어긋나 엉뚱한 글자를 숨기고(「프로젝트」→「프젝트」), 옅은
+      표시가 남의 글자에 걸렸다(「에이전트」의 전). 화면이 글과 달라지면 입력기가 고치는 DOM 을 CodeMirror 가 잘못
+      읽어 숨은 글자가 지워지거나 음절이 두 번 들어간다. 한글은 쉬지 않고 조합 중이라 다음 다시 짜기가 오지 않았다.
     */
-    if (u.view.composing) return;
-    if (u.docChanged || u.selectionSet || u.viewportChanged || syntaxTree(u.startState) !== syntaxTree(u.state)) {
+    if (u.view.composing) {
+      if (u.docChanged) {
+        this.decorations = this.decorations.map(u.changes);
+        this.deferred = true;
+      }
+      return;
+    }
+    if (this.deferred || u.docChanged || u.selectionSet || u.viewportChanged || syntaxTree(u.startState) !== syntaxTree(u.state)) {
+      this.deferred = false;
       this.decorations = buildMarks(u.view);
     }
   }
