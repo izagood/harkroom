@@ -523,6 +523,8 @@ where
             p.argv = argv;
             // 턴 프롬프트의 「지금 시각」 줄 — 시도마다 그 순간을 잰다(정본 `now: new Date()`).
             p.clock = Some(crate::local_clock::turn_clock_now);
+            let id_cause = lease_cause.clone();
+            p.lease_id_of = Some(Box::new(move || book.lease_id(&id_cause)));
             p.lease_dir_of = Some(Box::new(move || book.lease_dir(&lease_cause)));
             // 사람 부르기의 관문 통지(정본 `harkroom.fail(channelId, gateNotice, anchor, …)`) — 이 에이전트 묶음으로, 이 스레드에.
             let (gate_mcp, gate_channel, gate_anchor) =
