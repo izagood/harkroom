@@ -344,6 +344,9 @@ describe('Q4', () => {
     const d = deps();
     render(<CardUi ui={replyTree} origin="server_choice" message={msg({ meta: askMeta })} deps={d} fallback={null} />);
     const box = screen.getByTestId('card-textfield') as HTMLTextAreaElement;
+    // 글 답 칸 경계도 다른 조작 칸과 같은 fg-subtle(border-border 는 카드 면과 1.2~1.3:1 이라 안 보였다)
+    expect(box.className.split(/\s+/)).toContain('border-fg-subtle');
+    expect(box.className.split(/\s+/)).not.toContain('border-border');
     fireEvent.change(box, { target: { value: 'my answer' } });
     expect(box.value).toBe('my answer');
     await act(async () => { fireEvent.click(screen.getByTestId('card-textfield-send')); });

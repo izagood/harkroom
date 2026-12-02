@@ -462,7 +462,7 @@ export function TextField({ node }: { node: A2uiComponent }) {
           if (busy || !text.trim()) return;
           press(node, { text });
         }}
-        className="min-h-[3em] rounded-row border border-border bg-surface px-2 py-1 text-body text-fg"
+        className="min-h-[3em] rounded-row border border-fg-subtle bg-surface px-2 py-1 text-body text-fg"
       />
       <button type="button" data-testid="card-textfield-send" disabled={busy || ctx.settled || !text.trim()} className={`self-start ${btnClass(ctx.origin)}`}
         onClick={() => press(node, { text })}>
