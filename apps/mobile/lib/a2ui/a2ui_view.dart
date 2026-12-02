@@ -504,7 +504,7 @@ class _A2uiViewState extends State<A2uiView> {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
         color: k.surfaceRaised,
-        border: Border.all(color: k.border),
+        border: Border.all(color: k.borderStrong),
         borderRadius: BorderRadius.circular(8),
       ),
       child: _FailScope(
@@ -1060,7 +1060,7 @@ class _StatusList extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: k.surface,
-        border: Border.all(color: k.border),
+        border: Border.all(color: k.borderStrong),
         borderRadius: BorderRadius.circular(6),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -1425,7 +1425,7 @@ class _A2uiStat extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         decoration: BoxDecoration(
           color: k.surface,
-          border: Border.all(color: k.border),
+          border: Border.all(color: k.borderStrong),
           borderRadius: BorderRadius.circular(6),
         ),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1529,7 +1529,7 @@ class _A2uiTableState extends State<A2uiTable> {
     }
 
     final id = c['id'];
-    final line = BorderSide(color: k.border);
+    final line = BorderSide(color: k.borderStrong);
     // 글 열(숫자·링크 칸만 있지 않은 열)은 줄어들 수 있다 — 표가 카드 폭을 넘으면 글 열이 먼저 좁아져 줄바꿈된다([_FitTable]).
     final textCols = <int>{
       for (var i = 0; i < cols.length; i++)
@@ -1538,7 +1538,7 @@ class _A2uiTableState extends State<A2uiTable> {
     final table = Table(
       defaultColumnWidth: const IntrinsicColumnWidth(),
       columnWidths: {for (final i in textCols) i: const _WrapColumnWidth()},
-      border: TableBorder.all(color: k.border),
+      border: TableBorder.all(color: k.borderStrong),
       children: [
         TableRow(
           decoration: BoxDecoration(color: k.surfaceSunken),
