@@ -173,7 +173,7 @@ async fn writes_alone_without_an_inbox_row() {
     let after = inbox(&admin, &agent, &reply, "mention").await;
     assert!(after > wire);
     let mut tx = w.begin().await.unwrap();
-    write_now(&mut tx, &reply, std::slice::from_ref(&agent)).await;
+    write_now(&mut tx, &reply, std::slice::from_ref(&agent)).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(cols(&admin, after).await.0, Some(after));
     // 단독 행과 같이 쓴 행, 둘 다 열려 있다(여기서 거울을 돌리지 않는다 — 옆 시험의 줄까지 베낀다).
@@ -287,13 +287,13 @@ async fn writes_along_inbox_rows_in_the_same_transaction() {
 
     // 1) 되돌린 트랜잭션에서는 깨움도 남지 않는다 — 같은 트랜잭션이다.
     let mut tx = w.begin().await.unwrap();
-    write_now(&mut tx, &reply, std::slice::from_ref(&agent)).await;
+    write_now(&mut tx, &reply, std::slice::from_ref(&agent)).await.unwrap();
     tx.rollback().await.unwrap();
     assert!(wakes(&admin, mine).await.is_empty());
 
     // 2) 커밋하면 그 계정 것만 한 줄 — 스레드 뿌리와 작업이 찬다. 다른 계정·사람 줄은 건드리지 않는다.
     let mut tx = w.begin().await.unwrap();
-    write_now(&mut tx, &reply, &[agent.clone(), human.clone()]).await;
+    write_now(&mut tx, &reply, &[agent.clone(), human.clone()]).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(
         wakes(&admin, mine).await,
@@ -315,7 +315,7 @@ async fn writes_along_inbox_rows_in_the_same_transaction() {
 
     // 3) 다시 불러도, 거울이 돌아도 한 줄이다. 거울은 빠진 줄(다른 에이전트)만 채우고 작업은 비운 채 둔다.
     let mut tx = w.begin().await.unwrap();
-    write_now(&mut tx, &reply, std::slice::from_ref(&agent)).await;
+    write_now(&mut tx, &reply, std::slice::from_ref(&agent)).await.unwrap();
     tx.commit().await.unwrap();
     sweep(&w).await.unwrap();
     assert_eq!(wakes(&admin, mine).await.len(), 1);
@@ -331,7 +331,7 @@ async fn writes_along_inbox_rows_in_the_same_transaction() {
         .await
         .unwrap();
     let mut tx = w.begin().await.unwrap();
-    write_now(&mut tx, &reply, std::slice::from_ref(&agent)).await;
+    write_now(&mut tx, &reply, std::slice::from_ref(&agent)).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(wakes(&admin, mine).await[0].0, "delegation_update");
 
@@ -343,9 +343,13 @@ async fn writes_along_inbox_rows_in_the_same_transaction() {
     assert_eq!(wakes(&admin, theirs).await[0].1, "pending");
     assert_eq!(read_close(&w, &agent, &[mine]).await.unwrap(), 0);
 
-    // 6) 실패해도 부른 쪽 트랜잭션은 산다 — 글 id 가 틀린 꼴이면 문장이 실패하지만 savepoint 만 되돌린다.
+    // 6) 실패는 부른 쪽으로 올라온다(E3-5) — 글 id 가 틀린 꼴이면 오류를 돌려주고, 자기 savepoint 만 되돌려 트랜잭션은 쓸 수 있다.
     let mut tx = w.begin().await.unwrap();
-    write_now(&mut tx, "not-a-uuid", std::slice::from_ref(&agent)).await;
+    assert!(
+        write_now(&mut tx, "not-a-uuid", std::slice::from_ref(&agent))
+            .await
+            .is_err()
+    );
     let alive: i32 = sqlx::query_scalar("select 1")
         .fetch_one(&mut *tx)
         .await
@@ -353,9 +357,16 @@ async fn writes_along_inbox_rows_in_the_same_transaction() {
     assert_eq!(alive, 1);
     tx.commit().await.unwrap();
 
-    // 7) 트랜잭션 밖에서 불리면 아무것도 쓰지 않는다(던지지도 않는다).
+    // 7) 트랜잭션 밖에서 불리면 자기 트랜잭션으로 한 묶음을 쓴다(E3-5 — 빠뜨리면 채울 거울이 없다).
     let late = inbox(&admin, &agent, &root, "wake").await;
     let mut c = w.acquire().await.unwrap();
-    write_now(&mut c, &root, std::slice::from_ref(&agent)).await;
-    assert!(wakes(&admin, late).await.is_empty());
+    write_now(&mut c, &root, std::slice::from_ref(&agent))
+        .await
+        .unwrap();
+    let n: i64 = sqlx::query_scalar("select count(*) from wake where wire_id = $1")
+        .bind(late)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
 }

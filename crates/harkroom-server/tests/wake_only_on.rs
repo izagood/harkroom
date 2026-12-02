@@ -2,7 +2,7 @@
 //! (사람 줄은 그대로), 바꿔 적기가 깨움을 둘로 만들지 않는지, 되채움이 같은 번호·같은 계정으로 inbox 를 되살리는지.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 //! - `HARKROOM_TEST_WRITE_DATABASE_URL` 이 있으면 쓰기는 그 역할(`WAKE_ONLY_ON_GRANTS`)로 돈다.
-use harkroom_server::core::wake_only::{self, BACKFILL_PRIVILEGES, WAKE_ONLY_ON_PRIVILEGES};
+use harkroom_server::core::wake_only::{self, WAKE_ONLY_ON_PRIVILEGES};
 use harkroom_server::core::wake_write::write_mode;
 use sqlx::PgPool;
 
@@ -45,7 +45,7 @@ async fn write_site(w: &PgPool, msg: &str, rows: &[(&str, &str)]) -> Vec<i64> {
         ids.push(id);
     }
     let accounts: Vec<String> = rows.iter().map(|(a, _)| (*a).to_owned()).collect();
-    write_mode(&mut tx, msg, &accounts, true).await;
+    write_mode(&mut tx, msg, &accounts, true).await.unwrap();
     tx.commit().await.unwrap();
     ids
 }
@@ -77,7 +77,7 @@ async fn wake_rows(
 }
 
 #[tokio::test]
-async fn on_writes_wake_rows_only_and_backfills_back() {
+async fn on_writes_wake_rows_only() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
@@ -86,12 +86,7 @@ async fn on_writes_wake_rows_only_and_backfills_back() {
         std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or_else(|_| url.clone());
     let admin = PgPool::connect(&url).await.unwrap();
     let w = PgPool::connect(&write_url).await.unwrap();
-    let want: Vec<(&str, &str)> = WAKE_ONLY_ON_PRIVILEGES
-        .iter()
-        .chain(BACKFILL_PRIVILEGES)
-        .copied()
-        .collect();
-    let missing = harkroom_server::write::missing_in(&w, &want, &[])
+    let missing = harkroom_server::write::missing_in(&w, WAKE_ONLY_ON_PRIVILEGES, &[])
         .await
         .unwrap();
     assert!(missing.is_empty(), "write role lacks {missing:?}");
@@ -155,30 +150,7 @@ async fn on_writes_wake_rows_only_and_backfills_back() {
 
     // 3) 읽음 — 깨움 행에서 닫힌다(inbox 줄은 없다).
     assert_eq!(wake_only::mark_read(&w, &a, &[ids[0]]).await.unwrap(), 1);
-    // 갈음으로 닫힌 깨움은 되채우지 않는다.
-    sqlx::query("update wake set state = 'canceled', closed_at = now() where account_id = $1::uuid and message_id = $2::uuid and reason = 'thread_reply'")
-        .bind(&a)
-        .bind(&m3)
-        .execute(&admin)
-        .await
-        .unwrap();
-
-    // 4) 되채움 — 같은 번호·같은 계정. 열린 깨움은 안 읽은 줄, 닫힌(done) 깨움은 읽은 줄. 두 번째는 0.
-    let n = wake_only::backfill(&w).await.unwrap();
-    assert_eq!(n, 4, "m1·a(done) m1·b m2·a m3·a(mention)");
-    assert_eq!(
-        inbox_rows(&admin, &a, &m1).await,
-        vec![(ids[0], "mention".to_owned(), true)]
-    );
-    assert_eq!(
-        inbox_rows(&admin, &a, &m2).await,
-        vec![(first[0], "team_delegated".to_owned(), false)]
-    );
-    assert_eq!(inbox_rows(&admin, &a, &m3).await.len(), 1);
-    assert_eq!(wake_rows(&admin, &a, &m2).await[0].1, Some(first[0]));
-    assert_eq!(inbox_rows(&admin, &h, &m1).await.len(), 1);
-    assert_eq!(wake_only::backfill(&w).await.unwrap(), 0);
-    // 되채운 뒤 새 inbox 줄은 같은 수열에서 번호를 받아 겹치지 않는다.
+    // 사람 inbox 줄은 깨움 wire_id 와 같은 수열에서 번호를 받아 겹치지 않는다.
     let next = write_site(&w, &m1, &[(&h, "thread_reply")]).await;
     assert!(next[0] > ids[2]);
 }

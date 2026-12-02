@@ -22,8 +22,6 @@
 //!   - 갈음([`CANCEL_SUPERSEDED_SQL`])·수정 표시([`VIA_EDIT_SQL`])·오래 안 읽힘 표시([`STALE_MARK_RETURNING_SQL`])는 inbox 줄이 없으니
 //!     깨움 행에 직접 한다.
 //!   - 같이 쓰기가 실패하면 savepoint 가 통째로 되돌아가 inbox 줄이 남는다 — 그 줄은 `read` 처럼 거울이 깨움으로 채운다(잃지 않는다).
-//!   - 되채움([`BACKFILL_SQL`]): 값을 `on` 에서 `read`·`off` 로 내리면 기동 때 inbox 없는 깨움 행을 `id = wire_id` 로 inbox 에 한 번
-//!     되채운다(그 계정·그 글 그대로 — 새 계정 줄을 만들지 않는다).
 //! - 재기([`compare_ids`]): `read` 7일 동안 폴마다 inbox 길이 냈을 id 와 견줘, 다르면 로그 한 줄을 남긴다(id 만, 본문 없음).
 
 /// 스위치 환경 변수.
@@ -91,15 +89,6 @@ pub const WAKE_ONLY_ON_PRIVILEGES: &[(&str, &str)] = &[
     ("wake.inbox_id", "SELECT"),
 ];
 
-/// 되채움([`BACKFILL_SQL`])이 쓰기 풀에서 쓰는 권한.
-pub const BACKFILL_PRIVILEGES: &[(&str, &str)] = &[
-    ("inbox", "INSERT"),
-    ("inbox", "SELECT"),
-    ("wake", "SELECT"),
-    ("wake.inbox_id", "UPDATE"),
-    ("account", "SELECT"),
-];
-
 /// 에이전트 inbox 쓰기를 멈췄나(`on`) — 켜져 있으면 [`reads`] 도 켜져 있다.
 pub const fn writes() -> bool {
     true
@@ -148,28 +137,6 @@ pub const VIA_EDIT_SQL: &str = "update wake set via_edit = true \
 pub const STALE_MARK_RETURNING_SQL: &str = "update wake set stale_notified_at = now() \
       where wire_id = any($1::bigint[]) and stale_notified_at is null and state in ('pending', 'delivered') \
      returning wire_id";
-
-/// 되채움 — inbox 없는 에이전트 깨움 행(갈음으로 닫힌 것 빼고)을 `id = wire_id` 로 inbox 에 넣고 고리를 잇는다. 열린 깨움은 안 읽은
-/// 줄로, 닫힌 깨움은 닫힌 시각에 읽은 줄로. 같은 수열에서 나온 번호라 겹치지 않고, 겹쳐도 건너뛴다. 몇 번을 돌아도 같다.
-pub const BACKFILL_SQL: &str = "with b as (\
-       insert into inbox (id, account_id, message_id, reason, read_at, created_at, team_id, via_edit, stale_notified_at) \
-       overriding system value \
-       select w.wire_id, w.account_id, w.message_id, w.reason, \
-              case when w.state in ('pending', 'delivered') then null else w.closed_at end, \
-              w.created_at, w.team_id, w.via_edit, w.stale_notified_at \
-         from wake w join account a on a.id = w.account_id and a.kind = 'agent' \
-        where w.inbox_id is null and w.wire_id is not null and w.state <> 'canceled' \
-       on conflict (id) do nothing \
-       returning id) \
-     update wake w set inbox_id = b.id from b where w.wire_id = b.id and w.inbox_id is null";
-
-/// 되채움을 돈다 — 되채운 줄 수.
-pub async fn backfill(write: &sqlx::PgPool) -> Result<u64, sqlx::Error> {
-    Ok(sqlx::query(BACKFILL_SQL)
-        .execute(write)
-        .await?
-        .rows_affected())
-}
 
 /// 읽는 쪽이 깨움 행만 보나.
 pub const fn reads() -> bool {
@@ -647,17 +614,5 @@ mod tests {
             "message_id = $1::uuid and account_id = any($2::uuid[]) and inbox_id is null"
         ));
         assert!(STALE_MARK_RETURNING_SQL.starts_with(STALE_MARK_SQL));
-    }
-
-    #[test]
-    fn backfill_keeps_account_and_number() {
-        assert!(BACKFILL_SQL.contains("overriding system value"));
-        assert!(BACKFILL_SQL.contains("select w.wire_id, w.account_id, w.message_id, w.reason"));
-        assert!(BACKFILL_SQL.contains("a.id = w.account_id and a.kind = 'agent'"));
-        assert!(
-            BACKFILL_SQL
-                .contains("w.inbox_id is null and w.wire_id is not null and w.state <> 'canceled'")
-        );
-        assert!(BACKFILL_SQL.contains("on conflict (id) do nothing"));
     }
 }

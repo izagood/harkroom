@@ -55,7 +55,7 @@ async fn called(admin: &PgPool, who: &str, msg: &str, reason: &str) -> i64 {
     .fetch_one(&mut *tx)
     .await
     .unwrap();
-    write_now(&mut tx, msg, &[who.to_owned()]).await;
+    write_now(&mut tx, msg, &[who.to_owned()]).await.unwrap();
     tx.commit().await.unwrap();
     id
 }

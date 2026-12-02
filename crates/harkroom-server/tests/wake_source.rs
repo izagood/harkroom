@@ -97,11 +97,11 @@ async fn wake_source_serves_only_unread_rows_with_an_open_wake() {
             continue;
         }
         let mut tx = w.begin().await.unwrap();
-        write_now(&mut tx, m, std::slice::from_ref(&agent)).await;
+        write_now(&mut tx, m, std::slice::from_ref(&agent)).await.unwrap();
         tx.commit().await.unwrap();
     }
     let mut tx = w.begin().await.unwrap();
-    write_now(&mut tx, &theirs_msg, std::slice::from_ref(&other)).await;
+    write_now(&mut tx, &theirs_msg, std::slice::from_ref(&other)).await.unwrap();
     tx.commit().await.unwrap();
 
     // 내주는 id 는 inbox 줄의 id 그대로다 — 깨움이 없는 줄만 빠진다. 남의 줄은 섞이지 않는다.

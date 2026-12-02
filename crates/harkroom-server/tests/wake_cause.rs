@@ -48,7 +48,7 @@ async fn inbox(admin: &PgPool, who: &str, msg: &str, reason: &str) -> i64 {
 
 async fn mirror(w: &PgPool, msg: &str, who: &str) {
     let mut tx = w.begin().await.unwrap();
-    write_now(&mut tx, msg, &[who.to_owned()]).await;
+    write_now(&mut tx, msg, &[who.to_owned()]).await.unwrap();
     tx.commit().await.unwrap();
 }
 
