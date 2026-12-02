@@ -280,7 +280,8 @@ async fn reported_pieces_wake_once_with_the_table_in_the_inbox() {
     let rows = harkroom_server::core::inbox_list::list_inbox(
         &pool,
         &me.id,
-        harkroom_server::core::inbox_list::InboxQuery::Since(0),
+        // 에이전트 깨움은 깨움 행에서 읽는다(E3-5 — 옮긴 inbox 줄은 지워진다).
+        harkroom_server::core::inbox_list::InboxQuery::WakeOnly { unleased: false },
         false,
     )
     .await

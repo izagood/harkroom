@@ -73,6 +73,8 @@ WAKE_ONLY_ON_GRANTS=('select, insert, update on wake' 'select, insert, delete on
 WAKE_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
 # 같이 쓰기 시험(wake_write·wake_source)도 옮긴 inbox 줄을 지우는 같은 문장을 탄다.
 WAKE_WRITE_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
+# 위임 결말로 팀장을 깨우는 오퍼레이터 쓰기(turn_settle 등)도 같은 같이 쓰기 문장을 탄다.
+OPERATOR_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
 DEVICE_ALLOW_GRANTS=('select, insert, delete on agent_operator_allow')
 CLAIM_SEED_GRANTS=('select (token_hash), insert (token_hash) on claim_token')
 PUSH_GRANTS=(
