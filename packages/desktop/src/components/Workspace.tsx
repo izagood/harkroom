@@ -12,6 +12,7 @@ import { Rail, RAIL_W_PX, type RailPanel } from './Rail';
 import { Sidebar } from './Sidebar';
 import { SidebarToggleIcon } from './SidebarToggleIcon';
 import { ChannelPane } from './ChannelPane';
+import { MyTurnPane } from './MyTurnPane';
 import { AgentTower } from './AgentTower';
 import { Notice } from './Notice';
 import { SaveToast } from './SaveToast';
@@ -77,6 +78,13 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
    * 기억해 둘 값이라는 근거가 실제로 생기면 `prefs` 에 넣는다(지금 넣으면 추측이다).
    */
   const [railPanel, setRailPanel] = useState<RailPanel>('home');
+  /**
+   * 「내 차례」(s219) 화면이 본문을 빌렸나. **관제탑과 같은 규칙**이다: 채널로 가는 이동이 나면
+   * (`channelRevealSeq`) 내려놓는다 — 사이드바에서 채널을 눌렀는데 이 화면이 그대로 서 있으면
+   * 클릭이 안 먹은 것으로 읽힌다. 영속하지 않는다(다시 열면 채널에서 시작).
+   */
+  const myTurnOpen = useActiveStore((s) => s.myTurnOpen);
+  const setMyTurnOpen = useCallback((open: boolean) => useActiveStore.getState().set({ myTurnOpen: open }), []);
 
   /**
    * **누른 것은 반드시 보인다** — 본문 자리에 대한 그 규칙의 정본이다(2026-09-16).
@@ -96,6 +104,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
    */
   useEffect(() => {
     setRailPanel((p) => (p === 'agents' ? 'home' : p));
+    useActiveStore.getState().set({ myTurnOpen: false });
   }, [channelRevealSeq]);
 
   /**
@@ -453,6 +462,15 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
                 // `openMessage` 하나에 맡긴다(채널 전환·스레드 패널·실패 통지가 그 길이다).
                 setRailPanel('home');
                 void getController().openMessage(rootId);
+              }}
+            />
+          ) : myTurnOpen ? (
+            <MyTurnPane
+              onOpenThread={(messageId) => {
+                // 화면을 **먼저 내려놓고** 연다 — 이 화면이 본문을 쥔 채로 스레드를 열면 그 대화가
+                // 있는 채널이 가려진다(관제탑과 같은 이유). 이동은 `openMessage` 하나에 맡긴다.
+                setMyTurnOpen(false);
+                void getController().openMessage(messageId);
               }}
             />
           ) : (

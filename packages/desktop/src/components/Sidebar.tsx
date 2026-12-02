@@ -32,6 +32,7 @@ import { requestClaudeReauth } from '../lib/claudeAccounts';
 import { AgentGrid } from './settings/AgentGrid';
 import { Collab } from './Collab';
 import { SavedMessages } from './SavedMessages';
+import { useMyTurn } from '../lib/myTurn';
 import { useCollabProposals, type CollabFilter } from '../lib/collabProposals';
 // 띄울 권한 판정은 `lib/` 하나가 낸다 — 설정 › 에이전트가 같은 판정을 쓴다.
 // 설정 문의 판정도 한 벌이다(`lib/agentConfigGate.ts`) — 프로필·본문 멘션이 같은 함수를
@@ -635,6 +636,8 @@ export function Sidebar({
   const inboxUnread = useActiveStore((s) => s.unread);
   const reads = useActiveStore((s) => s.reads);
 
+  // 「내 차례」 화면이 서 있으면 그 줄만 칠한다 — 채널 줄까지 칠하면 지금 무엇을 보는지 말하지 못한다.
+  const myTurnActive = useActiveStore((s) => s.myTurnOpen) && panel !== 'agents';
   const row = (active: boolean) =>
     `flex w-full items-center gap-1.5 rounded-row px-2 py-1 text-left hover:bg-surface-raised ${active ? 'bg-surface-raised' : ''}`;
 
@@ -1316,7 +1319,7 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
       );
     }
     const ChannelButton = (
-      <button key={ch.id} className={row(ch.id === activeChannelId)} data-channel-row={ch.id}
+      <button key={ch.id} className={row(ch.id === activeChannelId && !myTurnActive)} data-channel-row={ch.id}
         onClick={(e) => openChannelFrom(e, ch.id, () => void getController().openChannel(ch.id))}>
         {/* private 채널은 '#' 대신 자물쇠다. 여기 이 표시가 없으면 사용자는 자기가 쓰는
             글이 전원에게 가는지 멤버에게만 가는지 화면 어디에서도 알 수 없다. */}
@@ -1801,6 +1804,12 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
         {panel === 'home' && (
         <>
         {/*
+          「내 차례」(s219, 소유자 2026-12-02 A안) — 홈 칸 **맨 위**. 여러 스레드에 흩어진, 내가 답할
+          카드를 한 곳에서 본다. 즐겨찾기보다 위인 이유: 채널은 내가 찾아가는 곳이고, 이 줄은 나를
+          기다리는 것이라 수가 늘 보여야 한다. 0 이면 수를 그리지 않는다(0 배지는 소음이다).
+        */}
+        <MyTurnRow active={myTurnActive} rowClass={row} />
+        {/*
           즐겨찾기가 **채널 위**에 선다(문서). 채널이 서른이면 매일 보는 셋과 반년째 안 본
           스물일곱이 같은 무게로 줄 서 있고, 이 묶음이 그것을 가른다 — 그 아래는 "가끔 뒤지는
           서랍"이 되어 길어지는 것이 더 이상 문제가 아니다. 비어 있으면 그리지 않는다.
@@ -2233,5 +2242,34 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
         */}
       </div>
     </aside>
+  );
+}
+
+/** 사이드바 「내 차례」 줄. 수는 `useMyTurn` 한 벌에서 온다 — 가운데 화면과 같은 순간을 본다. */
+function MyTurnRow({ active, rowClass }: { active: boolean; rowClass: (active: boolean) => string }) {
+  const t = useT();
+  const snapshot = useMyTurn(true);
+  const count = snapshot.kind === 'known' ? snapshot.open.items.length : 0;
+  // 옛 서버(길 없음)면 줄을 그리지 않는다 — 눌러도 「불러오지 못했다」만 서는 줄은 죽은 문이다.
+  if (snapshot.kind === 'absent') return null;
+  return (
+    <button
+      data-testid="sidebar-my-turn"
+      aria-current={active ? 'page' : undefined}
+      className={`${rowClass(active)} mb-1 ${active ? 'font-semibold text-accent-text' : ''}`}
+      onClick={() => useActiveStore.getState().set({ myTurnOpen: true })}
+    >
+      <span aria-hidden="true" className="text-fg-subtle">◉</span>
+      {t('myTurn.sidebar')}
+      {count > 0 && (
+        <span
+          data-testid="sidebar-my-turn-count"
+          aria-label={t('myTurn.badgeAria', { count })}
+          className="ml-auto shrink-0 rounded-full bg-accent px-1.5 text-meta font-semibold text-fg-on-strong"
+        >
+          {count}
+        </span>
+      )}
+    </button>
   );
 }
