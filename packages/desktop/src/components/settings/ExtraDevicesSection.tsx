@@ -1,0 +1,295 @@
+import { useCallback, useEffect, useState } from 'react';
+import type { OperatorView } from '@harkroom/shared';
+import type { MergeAccountsView } from '@harkroom/shared/operatorProtocol';
+import { getController } from '../../state/controller';
+import { ApiError, type AllowedOperatorsView } from '../../lib/api';
+import { useT } from '../../i18n/useT';
+import type { Translate } from '../../i18n';
+import { errorText } from '../../lib/errorText';
+import { operatorNameOf, operatorPickerLabels } from '../../lib/operatorName';
+
+/**
+ * MO6 — 「어디서 돌리나」 절 아래의 **추가로 돌릴 기기**(시안 v1 A안, jaebin D1~D4 12-02).
+ *
+ * - **서버가 `mode: 'on'` 이라 말할 때만 그린다**(D1). 꺼짐·shadow·옛 서버(`mode` 없음)·404·403 은 `null` — 그러면
+ *   이 절은 DOM 에 아무것도 남기지 않아 지금 화면과 글자 하나까지 같다. shadow 에서 더한 줄은 실제로 돌지 않으니 보여 주면 거짓이다.
+ * - 허용 표 라우트가 관리자 전용이라 이 절도 관리자에게만 선다(D3). 소유자는 지금 화면 그대로다.
+ * - 켜짐 점은 `GET /operators` 의 `online`(D4) — 배정 고르개와 같은 근거.
+ * - 재시작은 API 와 1:1: 머리 [전부 재시작]=쿼리 없이, 줄 메뉴 [이 기기만]=`?operatorId=`. 보낸 대수는 202 의 `operatorIds` 로 센다.
+ * - 409 `not_allowed_device` 면 안내를 띄우고 목록을 곧바로 다시 읽는다.
+ * - 남의 기기는 「소유자 아님」(security n1) — 머지 줄은 읽기만 한다(로그인 이름은 서버가 가린다).
+ */
+export type DevicesMode = 'off' | 'shadow' | 'on';
+
+/** 응답의 `mode` 를 읽는다 — 모르는 값·없는 칸은 `off`(옛 서버). */
+export function modeOf(view: Pick<AllowedOperatorsView, 'mode'> | null | undefined): DevicesMode {
+  return view?.mode === 'on' || view?.mode === 'shadow' ? view.mode : 'off';
+}
+
+export interface DeviceRow {
+  operatorId: string;
+  base: boolean;
+  online: boolean;
+  effective: boolean;
+  foreign: boolean;
+}
+
+/** 화면 줄 — 기본 기기(배정)를 맨 위에, 그다음 더한 순서. 기본 기기가 허용 표에 없어도(맞추기 전) 한 줄로 세운다. */
+export function deviceRows(
+  view: AllowedOperatorsView,
+  assignedOperatorId: string | null,
+  operators: OperatorView[],
+  myId: string | undefined,
+): DeviceRow[] {
+  const byId = new Map(operators.map((o) => [o.id, o]));
+  const ids = view.allowed.map((r) => r.operatorId);
+  if (assignedOperatorId && !ids.includes(assignedOperatorId)) ids.unshift(assignedOperatorId);
+  const ordered = assignedOperatorId ? [assignedOperatorId, ...ids.filter((i) => i !== assignedOperatorId)] : ids;
+  return ordered.map((id) => {
+    const op = byId.get(id);
+    const row = view.allowed.find((r) => r.operatorId === id);
+    return {
+      operatorId: id,
+      base: id === assignedOperatorId,
+      online: op?.online === true,
+      effective: row ? row.effective : true,
+      foreign: !!op && !!myId && op.ownerAccountId !== myId,
+    };
+  });
+}
+
+/** 더하기 거절 → 문장. 모르는 코드는 서버 문장으로. */
+export function addRefusalText(err: unknown, t: Translate): string {
+  if (err instanceof ApiError) {
+    if (err.code === 'personal_on_foreign_operator') return t('agents.devices.addRefusedPersonal');
+    if (err.code === 'no_credential_on_operator') return t('agents.devices.addRefusedCredential');
+    if (err.code === 'not_assigned') return t('agents.devices.addRefusedAssigned');
+  }
+  return t('agents.devices.failed', { reason: errorText(err, t) });
+}
+
+export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled }: {
+  agentId: string;
+  assignedOperatorId: string | null;
+  operators: OperatorView[] | 'error' | null;
+  isAdmin: boolean;
+  myId: string | undefined;
+  disabled?: boolean;
+}) {
+  const t = useT();
+  const [view, setView] = useState<AllowedOperatorsView | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ tone: 'ok' | 'warn' | 'danger'; text: string } | null>(null);
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [merge, setMerge] = useState<{ operatorId: string; data: MergeAccountsView | 'loading' | 'error' } | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [pick, setPick] = useState('');
+
+  const reload = useCallback(async () => {
+    if (!isAdmin) { setView(null); return; }
+    try {
+      setView(await getController().listAllowedOperators(agentId));
+    } catch {
+      // 404(꺼짐)·403·옛 서버 — 지금 화면 그대로 둔다.
+      setView(null);
+    }
+  }, [agentId, isAdmin]);
+
+  useEffect(() => {
+    setView(null); setNotice(null); setMenuFor(null); setMerge(null); setAdding(false); setPick('');
+    void reload();
+  }, [reload, assignedOperatorId]);
+
+  if (!view || modeOf(view) !== 'on' || !Array.isArray(operators)) return null;
+
+  const rows = deviceRows(view, assignedOperatorId, operators, myId);
+  const labels = operatorPickerLabels(operators);
+  const nameOf = (id: string) => labels.get(id) ?? operatorNameOf(operators.find((o) => o.id === id)) ?? t('agents.assignment.unknownOperator');
+  const running = rows.filter((r) => r.effective);
+  const online = running.filter((r) => r.online).length;
+  const addable = operators.filter((o) => !o.revokedAt && !rows.some((r) => r.operatorId === o.id));
+  const off = busy || !!disabled;
+
+  const notAllowed = async (operatorId: string) => {
+    setNotice({ tone: 'warn', text: t('agents.devices.notAllowed', { name: nameOf(operatorId) }) });
+    setMenuFor(null); setMerge(null);
+    await reload();
+  };
+
+  const restart = async (operatorId?: string) => {
+    setBusy(true); setNotice(null); setMenuFor(null);
+    try {
+      const res = await getController().restartAgent(agentId, operatorId);
+      if (operatorId) {
+        setNotice({ tone: 'ok', text: t('agents.devices.sentOne', { name: nameOf(operatorId) }) });
+      } else {
+        const sent = res.operatorIds?.length ?? 1;
+        setNotice({ tone: 'ok', text: t('agents.devices.sentAll', { n: String(running.length), sent: String(sent) }) });
+      }
+    } catch (err) {
+      if (operatorId && err instanceof ApiError && err.code === 'not_allowed_device') { await notAllowed(operatorId); return; }
+      setNotice({ tone: 'danger', text: t('agents.restart.failed') });
+    } finally { setBusy(false); }
+  };
+
+  const remove = async (operatorId: string) => {
+    setBusy(true); setNotice(null); setMenuFor(null);
+    try {
+      await getController().removeAllowedOperator(agentId, operatorId);
+      await reload();
+    } catch (err) {
+      setNotice({ tone: 'danger', text: t('agents.devices.failed', { reason: errorText(err, t) }) });
+    } finally { setBusy(false); }
+  };
+
+  const add = async () => {
+    if (!pick) return;
+    setBusy(true); setNotice(null);
+    try {
+      await getController().addAllowedOperator(agentId, pick);
+      setPick(''); setAdding(false);
+      await reload();
+    } catch (err) {
+      setNotice({ tone: 'danger', text: addRefusalText(err, t) });
+    } finally { setBusy(false); }
+  };
+
+  const showMerge = async (operatorId: string) => {
+    setMenuFor(null);
+    setMerge({ operatorId, data: 'loading' });
+    try {
+      const data = await getController().getMergeAccounts(agentId, operatorId);
+      setMerge({ operatorId, data });
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'not_allowed_device') { await notAllowed(operatorId); return; }
+      setMerge({ operatorId, data: 'error' });
+    }
+  };
+
+  const toneClass = { ok: 'text-success', warn: 'text-warning', danger: 'text-danger' } as const;
+
+  return (
+    <div className="mt-3 border-t border-border pt-3" data-testid="agent-extra-devices">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-meta font-medium text-fg-muted">{t('agents.devices.heading')}</span>
+        <span className="text-meta text-fg-subtle" data-testid="agent-extra-devices-count">
+          {t('agents.devices.count', { n: String(running.length), online: String(online) })}
+        </span>
+        <button
+          type="button"
+          className="ml-auto rounded-row border border-border px-2 py-1 text-meta font-medium text-fg hover:bg-surface-sunken disabled:opacity-50 max-sm:order-last max-sm:ml-0 max-sm:w-full"
+          disabled={off || running.length === 0}
+          onClick={() => void restart()}
+        >
+          {t('agents.devices.restartAll')}
+        </button>
+      </div>
+      <ul className="mt-2 rounded-row border border-border" aria-label={t('agents.devices.heading')}>
+        {rows.map((r) => (
+          <li key={r.operatorId} className="border-t border-border first:border-t-0" data-testid="agent-extra-device-row">
+            <div className="grid grid-cols-[10px_minmax(0,1fr)_auto] items-center gap-2 px-2 py-1.5">
+              <span
+                aria-hidden="true"
+                className={`h-2 w-2 rounded-full ${r.online ? 'bg-success' : 'border border-fg-subtle'}`}
+              />
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate text-meta text-fg" title={nameOf(r.operatorId)}>{nameOf(r.operatorId)}</span>
+                {r.base && <span className="shrink-0 rounded-full bg-success-surface px-1.5 text-meta text-success">{t('agents.devices.base')}</span>}
+                {!r.online && <span className="shrink-0 rounded-full bg-surface-sunken px-1.5 text-meta text-fg-muted">{t('agents.devices.offline')}</span>}
+                {!r.effective && <span className="shrink-0 rounded-full bg-warning-surface px-1.5 text-meta text-warning">{t('agents.devices.notEffective')}</span>}
+                {r.foreign && <span className="shrink-0 rounded-full bg-surface-sunken px-1.5 text-meta text-fg-muted">{t('agents.devices.notOwner')}</span>}
+              </span>
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={menuFor === r.operatorId}
+                aria-label={t('agents.devices.menu', { name: nameOf(r.operatorId) })}
+                className="rounded-row px-1.5 text-meta text-fg-muted hover:bg-surface-sunken disabled:opacity-50"
+                disabled={off}
+                onClick={() => setMenuFor(menuFor === r.operatorId ? null : r.operatorId)}
+              >
+                ⋯
+              </button>
+            </div>
+            {menuFor === r.operatorId && (
+              <div role="menu" className="mx-2 mb-2 w-fit min-w-[220px] rounded-row border border-border bg-surface text-meta shadow-md">
+                <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left text-fg hover:bg-surface-sunken disabled:opacity-50"
+                  disabled={!r.online || !r.effective} onClick={() => void restart(r.operatorId)}>
+                  {t('agents.devices.restartOne')}
+                </button>
+                <button type="button" role="menuitem" className="block w-full border-t border-border px-3 py-1.5 text-left text-fg hover:bg-surface-sunken"
+                  onClick={() => void showMerge(r.operatorId)}>
+                  {t('agents.devices.mergeLine')}
+                </button>
+                {!r.base && (
+                  <button type="button" role="menuitem" className="block w-full border-t border-border px-3 py-1.5 text-left text-danger hover:bg-surface-sunken"
+                    onClick={() => void remove(r.operatorId)}>
+                    {t('agents.devices.remove')}
+                  </button>
+                )}
+              </div>
+            )}
+            {merge?.operatorId === r.operatorId && (
+              <div className="mx-2 mb-2 rounded-row bg-surface-sunken px-2 py-1.5 text-meta" data-testid="agent-extra-device-merge">
+                {merge.data === 'loading' && <span className="text-fg-subtle">…</span>}
+                {merge.data === 'error' && <span className="text-danger">{t('agents.devices.failed', { reason: t('operators.listFailed') })}</span>}
+                {typeof merge.data === 'object' && (
+                  <>
+                    {merge.data.report && Object.keys(merge.data.report.byScope ?? {}).length > 0 ? (
+                      <ul>
+                        {Object.entries(merge.data.report.byScope ?? {}).map(([scope, login]) => (
+                          <li key={scope} className="font-mono text-fg">{r.foreign ? scope : `${scope} → ${login}`}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-fg-subtle">{t('agents.devices.mergeNone')}</p>
+                    )}
+                    <p className="mt-1 text-fg-subtle">{t(r.foreign ? 'agents.devices.mergeForeign' : 'agents.devices.mergeOwner')}</p>
+                  </>
+                )}
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+      {running.length >= 2 && (
+        <p className="mt-1 text-meta text-fg-subtle" data-testid="agent-extra-devices-model-hint">
+          {t('agents.devices.modelHint', { n: String(running.length) })}
+        </p>
+      )}
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        {!adding ? (
+          <button type="button" className="rounded-row px-1 text-meta font-medium text-accent hover:underline disabled:opacity-50"
+            disabled={off || addable.length === 0} onClick={() => setAdding(true)}>
+            {t('agents.devices.add')}
+          </button>
+        ) : (
+          <>
+            <select
+              aria-label={t('agents.devices.addPick')}
+              className="min-w-0 max-w-full rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
+              value={pick}
+              disabled={off}
+              onChange={(e) => setPick(e.target.value)}
+            >
+              <option value="">{t('agents.devices.addPick')}</option>
+              {addable.map((o) => (
+                <option key={o.id} value={o.id}>{labels.get(o.id)}{o.online ? '' : ` (${t('operators.offline')})`}</option>
+              ))}
+            </select>
+            <button type="button" className="rounded-row border border-border px-2 py-1 text-meta font-medium text-fg hover:bg-surface-sunken disabled:opacity-50"
+              disabled={off || !pick} onClick={() => void add()}>
+              {t('agents.devices.addAction')}
+            </button>
+          </>
+        )}
+      </div>
+      {notice && (
+        <p role={notice.tone === 'danger' ? 'alert' : 'status'} className={`mt-2 max-w-[68ch] text-meta ${toneClass[notice.tone]}`} data-testid="agent-extra-devices-notice">
+          {notice.text}
+        </p>
+      )}
+      <p className="mt-2 max-w-[68ch] text-meta text-fg-subtle">{t('agents.devices.baseNote')}</p>
+    </div>
+  );
+}

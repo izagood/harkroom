@@ -615,8 +615,24 @@ export class ApiClient {
    * 러너를 갈아 띄운다 — 배정은 두고 오퍼레이터가 SIGTERM 뒤 곧바로 다시 띄운다. 새 MCP·지시문을
    * 읽히려는 버튼이다. 멈춰 둔 에이전트·배정 없음·오퍼레이터 오프라인은 409.
    */
-  restartAgent(agentId: string): Promise<{ operatorId: string }> {
-    return this.req('POST', `/accounts/agents/${agentId}/restart`);
+  restartAgent(agentId: string, operatorId?: string): Promise<{ operatorId: string; operatorIds?: string[] }> {
+    // MO5: `operatorId` 를 주면 그 기기 하나만, 안 주면 기기 전부(문지기 켬일 때만 여럿). 목록 밖이면 409 `not_allowed_device`.
+    const q = operatorId ? `?operatorId=${encodeURIComponent(operatorId)}` : '';
+    return this.req('POST', `/accounts/agents/${agentId}/restart${q}`);
+  }
+
+  /**
+   * MO6 — 에이전트×기기 허용 표(관리자만, 꺼져 있으면 404). `mode` 는 서버가 지금 켠 상태다(D1): `on` 일 때만 더한 줄이
+   * 실제로 돈다. `mode` 를 모르는 옛 서버는 칸이 없다 — 화면은 그때 `off` 로 읽는다.
+   */
+  listAllowedOperators(agentId: string): Promise<AllowedOperatorsView> {
+    return this.req('GET', `/accounts/agents/${encodeURIComponent(agentId)}/allowed-operators`);
+  }
+  addAllowedOperator(agentId: string, operatorId: string): Promise<unknown> {
+    return this.req('PUT', `/accounts/agents/${encodeURIComponent(agentId)}/allowed-operators/${encodeURIComponent(operatorId)}`);
+  }
+  removeAllowedOperator(agentId: string, operatorId: string): Promise<unknown> {
+    return this.req('DELETE', `/accounts/agents/${encodeURIComponent(agentId)}/allowed-operators/${encodeURIComponent(operatorId)}`);
   }
 
   requestAgentStop(agentId: string): Promise<AgentView> {
@@ -1031,8 +1047,9 @@ export class ApiClient {
   decideCheck(agentId: string, channelId: string): Promise<DecideCheck> {
     return this.req('GET', `/agents/${encodeURIComponent(agentId)}/decide-check?channelId=${encodeURIComponent(channelId)}`);
   }
-  getMergeAccounts(agentId: string): Promise<import('@harkroom/shared/operatorProtocol').MergeAccountsView> {
-    return this.req('GET', `/agents/${encodeURIComponent(agentId)}/merge-accounts`);
+  getMergeAccounts(agentId: string, operatorId?: string): Promise<import('@harkroom/shared/operatorProtocol').MergeAccountsView & { operatorIds?: string[] }> {
+    const q = operatorId ? `?operatorId=${encodeURIComponent(operatorId)}` : '';
+    return this.req('GET', `/agents/${encodeURIComponent(agentId)}/merge-accounts${q}`);
   }
   /**
    * 권한 요청 카드의 [이번 한 번 머지](스레드 1b75d7a0). 소유자 사람 세션만. 저장소·PR·head 는 서버가 요청에 묶인 거절 기록에서
@@ -1714,3 +1731,17 @@ export interface ThreadAgentCredentialRow {
   setBy: string | null; setByKind: string; setAt: string;
 }
 export interface ThreadCredentialOption { id: string; name: string; kind: string; isDefault: boolean }
+
+/** MO6 — `GET /accounts/agents/{id}/allowed-operators` 한 줄. `effective` 가 false 면 줄은 있지만 지금 돌 수 없다(회수·남의 기기 개인 자격). */
+export interface AllowedOperatorRow {
+  agentId: string;
+  operatorId: string;
+  addedBy: string | null;
+  addedAt: string;
+  effective: boolean;
+}
+export interface AllowedOperatorsView {
+  allowed: AllowedOperatorRow[];
+  /** 서버 0.5.234~ (D1). 없으면 옛 서버 — `off` 로 읽는다. */
+  mode?: 'off' | 'shadow' | 'on';
+}

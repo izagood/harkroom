@@ -164,6 +164,23 @@ pub async fn list(pool: &PgPool, agent_id: &str) -> Result<Vec<Value>, sqlx::Err
     Ok(serde_json::from_str(&text).unwrap_or_default())
 }
 
+/// MO6(D1) — 화면이 「추가로 돌릴 기기」를 그릴지 가르는 칸. `on` 은 문지기가 허용 표로 판정할 때(더한 줄이 실제로 돈다),
+/// `shadow` 는 줄을 더하고 뺄 수만 있을 때(배정 하나만 돈다), 그 밖은 `off`. 스위치 글자가 아니라 **켜진 상태**를 말한다 —
+/// 권한이 모자라 켜지지 않았으면 글자가 `on` 이어도 `on` 이라 하지 않는다.
+pub fn mode_label(gate_on: bool, manage: bool) -> &'static str {
+    if gate_on {
+        "on"
+    } else if manage {
+        "shadow"
+    } else {
+        "off"
+    }
+}
+
+pub fn mode() -> &'static str {
+    mode_label(crate::core::gate_shadow::gate_on(), manage_on())
+}
+
 /// `GET /accounts/agents/{id}/allowed-operators` — 관리자만(`RequireAdmin`). 기능이 안 켜졌으면(권한 없음) 옮기지 않은 줄처럼 404.
 pub async fn list_route(
     _admin: crate::auth::RequireAdmin,
@@ -181,7 +198,9 @@ pub async fn list_route(
         );
     }
     match list(pool, &agent_id).await {
-        Ok(rows) => crate::directory::json_ok(serde_json::json!({ "allowed": rows }).to_string()),
+        Ok(rows) => crate::directory::json_ok(
+            serde_json::json!({ "allowed": rows, "mode": mode() }).to_string(),
+        ),
         Err(e) => crate::directory::internal(e),
     }
 }
@@ -440,6 +459,14 @@ pub fn withdraw_frame(agent: &str) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mode_label_says_on_only_when_the_gate_reads_the_allow_table() {
+        assert_eq!(mode_label(true, true), "on");
+        assert_eq!(mode_label(true, false), "on");
+        assert_eq!(mode_label(false, true), "shadow");
+        assert_eq!(mode_label(false, false), "off");
+    }
 
     #[test]
     fn privileges_stay_out_of_the_operator_core_gate() {
