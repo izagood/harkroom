@@ -325,7 +325,14 @@ pub const CLOSE_CHECK_UNREAD: &str = "i.read_at is null";
 fn close_check_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
-        super::wake_source::open_if_on(CLOSE_CHECK_SQL, CLOSE_CHECK_UNREAD, "i.id", "cw")
+        // 깨움 행 정본(E3-3)이면 담당의 안 읽힌 글은 깨움 행에서만 본다.
+        super::wake_only::alone_or(
+            CLOSE_CHECK_SQL,
+            "join inbox i on",
+            " i on",
+            1,
+            super::wake_source::open_if_on(CLOSE_CHECK_SQL, CLOSE_CHECK_UNREAD, "i.id", "cw"),
+        )
     })
 }
 

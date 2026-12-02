@@ -24,6 +24,12 @@ struct Sql {
     /// 턴 원천이 깨움 행일 때(EB, [`crate::core::wake_source`]) — 위 둘에 「열린 깨움이 있는 줄만」을 더한 것.
     unread_wake: String,
     unread_unleased_wake: String,
+    /// 깨움 행 정본(E3-2, [`crate::core::wake_only`]) — 열린 깨움 행에서 읽는다. 임대 갈래 둘.
+    wake_only: String,
+    wake_only_unleased: String,
+    /// 재기 — inbox 길(EB 갈래)이 냈을 id 만.
+    ids_wake: String,
+    ids_wake_unleased: String,
     unread_since: String,
     since: String,
     newest: String,
@@ -57,6 +63,11 @@ fn wrap(branch: &str) -> String {
         crate::iso!("t.\"readAt\""),
         crate::iso!("t.\"createdAt\""),
     )
+}
+
+/// 갈래 문장이 낼 id 만(재기, [`unread_ids_by_inbox`]).
+fn ids(branch: &str) -> String {
+    format!("select t.id::int8 from ({branch}) t order by t.id")
 }
 
 /// TS `listInboxSql({ unreadOnly: true, skipLeased: true })` — 정본 갈래의 마지막 `order by i.id` 앞에 TS 와 같은 거르기를 넣는다.
@@ -95,6 +106,12 @@ fn sql() -> &'static Sql {
             unread_unleased: wrap(&skip_leased(&frag("list_inbox_unread"))),
             unread_wake: wrap(&open_wake(&frag("list_inbox_unread"))),
             unread_unleased_wake: wrap(&open_wake(&skip_leased(&frag("list_inbox_unread")))),
+            wake_only: wrap(&crate::core::wake_only::poll_branch(&frag("list_inbox_unread"))),
+            wake_only_unleased: wrap(&crate::core::wake_only::poll_branch(&skip_leased(&frag(
+                "list_inbox_unread",
+            )))),
+            ids_wake: ids(&open_wake(&frag("list_inbox_unread"))),
+            ids_wake_unleased: ids(&open_wake(&skip_leased(&frag("list_inbox_unread")))),
             unread_since: wrap(&frag("list_inbox_unreadSince")),
             since: wrap(&frag("list_inbox_since")),
             newest: wrap(&frag("list_inbox_newest")),
@@ -158,6 +175,8 @@ pub enum InboxQuery {
     UnreadUnleased,
     /// 턴 원천이 깨움 행일 때의 에이전트 폴(EB) — 안 읽은 것 중 열린 깨움이 있는 것만. `unleased` 면 임대 걸린 줄도 뺀다.
     UnreadWake { unleased: bool },
+    /// 깨움 행 정본(E3-2) — 열린 깨움 행에서 읽는다(id = `wire_id`). `unleased` 면 임대 걸린 깨움을 뺀다.
+    WakeOnly { unleased: bool },
     /// `since` 만 — 그 id 뒤의 것 전부(읽은 것 포함).
     Since(i64),
     /// 둘 다 없음 — 최신 `limit` 줄(`before` 가 있으면 그 id 앞에서). 문장에는 `limit + 1` 을 넘긴다.
@@ -202,6 +221,14 @@ pub async fn list_inbox(
                 &s.unread_unleased_wake
             } else {
                 &s.unread_wake
+            };
+            sqlx::query_as(q.as_str()).bind(me).fetch_all(pool).await?
+        }
+        InboxQuery::WakeOnly { unleased } => {
+            let q = if unleased {
+                &s.wake_only_unleased
+            } else {
+                &s.wake_only
             };
             sqlx::query_as(q.as_str()).bind(me).fetch_all(pool).await?
         }
@@ -307,6 +334,24 @@ pub async fn list_inbox(
             InboxRow { id, body, root }
         })
         .collect())
+}
+
+/// 재기 — 깨움 행 정본이 아니었다면 inbox 길(EB 갈래: 안 읽은 줄 가운데 열린 깨움이 있는 것)이 냈을 id.
+pub async fn unread_ids_by_inbox(
+    pool: &PgPool,
+    me: &str,
+    unleased: bool,
+) -> sqlx::Result<Vec<i64>> {
+    let s = sql();
+    let q = if unleased {
+        &s.ids_wake_unleased
+    } else {
+        &s.ids_wake
+    };
+    sqlx::query_scalar(q.as_str())
+        .bind(me)
+        .fetch_all(pool)
+        .await
 }
 
 /// 기본 줄 한 행 — (본문 json, id, 팀 id, 메시지 id, 사유, 스레드 머리 id).
@@ -702,6 +747,33 @@ pub(crate) fn append_key(mut obj: String, key: &str, value_json: &str) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wake_only_reads_open_wakes_with_the_same_filters() {
+        let s = sql();
+        for (q, leased) in [(&s.wake_only, false), (&s.wake_only_unleased, true)] {
+            assert!(!q.contains("from inbox"), "{q}");
+            assert!(q.contains(
+                "from wake w where w.state in ('pending', 'delivered') and w.wire_id is not null) i"
+            ));
+            assert!(
+                q.contains("i.account_id = $1::uuid") && q.contains("cm_vis.account_id = $1::uuid")
+            );
+            assert!(q.contains("i.read_at is null") && !q.contains("$2"));
+            assert!(q.ends_with("order by t.id"));
+            assert_eq!(
+                q.contains("and (i.claimed_until is null or i.claimed_until < now())"),
+                leased
+            );
+        }
+        // 재기 문장은 inbox 길(EB 갈래) 그대로의 id 만.
+        for (q, leased) in [(&s.ids_wake, false), (&s.ids_wake_unleased, true)] {
+            assert!(q.starts_with("select t.id::int8 from (") && q.ends_with("order by t.id"));
+            assert!(q.contains(crate::core::wake_source::OPEN_WAKE_FILTER));
+            assert!(q.contains("from inbox i join message m"));
+            assert_eq!(q.contains("i.claimed_until"), leased);
+        }
+    }
 
     #[test]
     fn golden_sql_loads() {

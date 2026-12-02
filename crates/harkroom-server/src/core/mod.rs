@@ -221,6 +221,7 @@ pub mod ui_action;
 pub mod ui_check;
 pub mod wake_cause;
 pub mod wake_deliver;
+pub mod wake_only;
 pub mod wake_preempt;
 pub mod wake_redeliver;
 pub mod wake_source;

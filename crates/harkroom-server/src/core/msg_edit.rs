@@ -282,12 +282,11 @@ async fn edit_in_tx(
         )
         .await?;
         // 새로 넣은 사람 — 넣은 순서(inbox id 순)로. TS 의 `[...notified]` 순서와 같다.
-        let order: Vec<String> = sqlx::query_scalar(
-            "select account_id::text from inbox where message_id = $1::uuid order by id",
-        )
-        .bind(message)
-        .fetch_all(&mut *tx)
-        .await?;
+        // 깨움 행 정본(E3-3)이면 깨움 행도 합쳐 읽는다([`super::wake_only::notified_order_sql`]).
+        let order: Vec<String> = sqlx::query_scalar(super::wake_only::notified_order_sql())
+            .bind(message)
+            .fetch_all(&mut *tx)
+            .await?;
         let already: HashSet<String> = already.into_iter().collect();
         for id in order {
             if notified.contains(&id) && !already.contains(&id) && !fresh.contains(&id) {

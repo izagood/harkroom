@@ -94,6 +94,7 @@ async fn main() {
     let write = open_write_pool().await;
     enable_wake_source(&pool, write.as_ref()).await;
     enable_wake_cause(&pool, write.as_ref()).await;
+    enable_wake_only(&pool, write.as_ref()).await;
     if let (Some(hash), false) = (&claim, claim_seeded) {
         seed_claim_with_write_pool(write.as_ref(), hash).await;
     }
@@ -6404,6 +6405,59 @@ async fn enable_wake_readers(read: &sqlx::PgPool, write: Option<&sqlx::PgPool>) 
     }
     eprintln!("front: wake readers on");
     wake_source::enable_readers();
+}
+
+/// E3-2 깨움 행 정본 — 에이전트의 폴·읽음·임대를 깨움 행에서만. `HARKROOM_WAKE_ONLY` 가 `read`·`on` 이 아니면 켜지 않는다(`on` 은
+/// 이 판에서 `read` 와 같다). 턴 원천(EB)·나머지 읽는 곳(ED)이 켜져 있어야 하고, 두 풀에 깨움 표 칸 권한이 있어야 한다 — 하나라도
+/// 빠지면 켜지 않는다(그때는 지금처럼 inbox 줄에 열린 깨움이 있는지로 거른다). 임대·사슬 판정(`HARKROOM_WAKE_CAUSE`)도 `on` 이어야 한다.
+async fn enable_wake_only(read: &sqlx::PgPool, write: Option<&sqlx::PgPool>) {
+    use harkroom_server::core::{wake_cause, wake_only, wake_source};
+    let switch = wake_only::switch_from_env();
+    if switch == wake_only::Switch::Off {
+        return;
+    }
+    if !wake_source::enabled() || !wake_source::readers() {
+        eprintln!("front: wake only off — wake source or wake readers are off");
+        return;
+    }
+    // 임대·사슬 판정(EC)이 깨움 행을 읽고 있어야 한다 — 그 판정도 깨움 행 단독으로 옮긴다(E3-3).
+    if wake_cause::mode() != wake_cause::Switch::On {
+        eprintln!("front: wake only off — wake cause is not on");
+        return;
+    }
+    let Some(write) = write else {
+        eprintln!("front: wake only off — no write pool");
+        return;
+    };
+    for (name, pool, extra) in [
+        ("read", read, &[][..]),
+        ("write", write, wake_only::WAKE_ONLY_WRITE_PRIVILEGES),
+    ] {
+        let want: Vec<(&str, &str)> = wake_only::WAKE_ONLY_READ_PRIVILEGES
+            .iter()
+            .chain(extra.iter())
+            .copied()
+            .collect();
+        match write::missing_in(pool, &want, &[]).await {
+            Ok(m) if m.is_empty() => {}
+            Ok(m) => {
+                eprintln!("front: wake only off — {name} pool missing privileges {m:?}");
+                return;
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: wake only off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                return;
+            }
+        }
+    }
+    if switch == wake_only::Switch::On {
+        eprintln!("front: wake only on is not wired yet — reading only");
+    }
+    eprintln!("front: wake only read");
+    wake_only::enable();
 }
 
 /// EC 임대·사슬 판정 이전. `HARKROOM_WAKE_CAUSE` 가 `shadow`·`on` 이 아니면 켜지 않는다. 깨움 행 같이 쓰기가 꺼져 있거나,

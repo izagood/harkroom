@@ -458,7 +458,8 @@ fn inbox_ids(args: &Value) -> Option<Vec<i64>> {
 async fn inbox_read(write: &PgPool, me: &Account, args: &Value) -> Option<String> {
     let ids = inbox_ids(args)?;
     Some(
-        match crate::core::wake_write::mark_read(write, &me.id, &ids).await {
+        // 깨움 행 정본(E3-2)이면 에이전트는 깨움을 `wire_id` 로 닫는다([`crate::core::wake_only`]).
+        match crate::core::wake_only::mark_read_for(write, &me.id, &me.kind, &ids).await {
             Ok(n) => ok_text(&format!("{{\"read\":{n}}}")),
             Err(_) => internal(),
         },
