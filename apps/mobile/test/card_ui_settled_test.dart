@@ -151,7 +151,7 @@ void main() {
     final pickStyle = tester.widget<Text>(find.descendant(of: find.byKey(const Key('card-pick-anyway-m1')), matching: find.byType(Text))).style!;
     expect(pickStyle.color, HarkroomTokens.light.fgMuted);
     expect(pickStyle.decoration, TextDecoration.underline);
-    expect(pickStyle.decorationStyle, TextDecorationStyle.dashed);
+    expect(pickStyle.decorationStyle, TextDecorationStyle.dotted);
     await tester.tap(find.byKey(const Key('card-pick-anyway-m1')));
     await tester.pump();
     expect(find.byKey(const Key('card-pick-anyway-m1')), findsNothing);
