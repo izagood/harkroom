@@ -244,9 +244,6 @@ pub const OLDEST_UNREAD: &str = "select a.handle, round(extract(epoch from (now(
          or exists (select 1 from channel_member cm_vis where cm_vis.channel_id = ch.id and cm_vis.account_id = i.account_id)) \
      group by a.handle";
 
-/// [`OLDEST_UNREAD`] 의 「안 읽음」 조건.
-pub const OLDEST_UNREAD_MARK: &str = "i.read_at is null";
-
 /// 가장 오래 안 읽힌 줄 — 나머지 읽는 곳이 깨움 행을 볼 때는 깨움이 열린 줄만 센다.
 fn oldest_unread_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -361,13 +358,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn oldest_unread_wake_statement_adds_open_wake() {
-        let sql =
-            crate::core::wake_source::with_open(OLDEST_UNREAD, OLDEST_UNREAD_MARK, "i.id", "hw");
-        assert!(sql.contains(
-            "where i.read_at is null and exists (select 1 from wake hw where hw.inbox_id = i.id"
-        ));
+    fn oldest_unread_reads_agent_rows_from_wakes() {
+        let sql = oldest_unread_sql();
+        assert!(sql.contains(crate::core::wake_only::INBOX_SHAPE));
         assert!(sql.contains("and a.kind = 'agent'"));
-        assert_eq!(oldest_unread_sql(), OLDEST_UNREAD);
+        assert!(!sql.contains("from inbox i "));
     }
 }

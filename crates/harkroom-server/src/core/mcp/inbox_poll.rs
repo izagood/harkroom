@@ -328,19 +328,10 @@ async fn lease_entries(
 }
 
 /// 이 폴이 읽을 갈래 — `lease` 가 왔으면 임대 걸린 줄을 뺀다(TS `skipLeased: lease !== undefined`).
-/// 턴 원천이 깨움 행이면(EB, [`crate::core::wake_source`]) 에이전트는 열린 깨움이 있는 줄만 읽는다.
-/// 깨움 행 정본이면([`crate::core::wake_only`], E3-2) 열린 깨움 행에서 읽는다.
+/// 에이전트는 열린 깨움 행에서 읽는다([`crate::core::wake_only`]) — 사람은 inbox 줄이다.
 fn unread(me: &Account, leased: bool) -> InboxQuery {
     if me.kind == "agent" {
-        return InboxQuery::WakeOnly { unleased: leased };
-    }
-    unread_from(false, leased)
-}
-
-/// [`unread`] 의 몸 — `wake` 는 이 폴을 깨움 행에서 답하는가.
-fn unread_from(wake: bool, leased: bool) -> InboxQuery {
-    if wake {
-        InboxQuery::UnreadWake { unleased: leased }
+        InboxQuery::WakeOnly { unleased: leased }
     } else if leased {
         InboxQuery::UnreadUnleased
     } else {
@@ -688,23 +679,6 @@ mod tests {
         ] {
             assert_eq!(parse_lease(&bad), None, "{bad}");
         }
-        assert!(matches!(
-            unread_from(false, true),
-            InboxQuery::UnreadUnleased
-        ));
-        assert!(matches!(
-            unread_from(false, false),
-            InboxQuery::Unread { since: None }
-        ));
-        // 깨움 행 갈래도 임대 거르기를 그대로 따른다.
-        assert!(matches!(
-            unread_from(true, true),
-            InboxQuery::UnreadWake { unleased: true }
-        ));
-        assert!(matches!(
-            unread_from(true, false),
-            InboxQuery::UnreadWake { unleased: false }
-        ));
     }
 
     #[test]

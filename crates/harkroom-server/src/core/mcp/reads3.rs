@@ -22,7 +22,7 @@ pub(super) const RUN_OWNER_SQL: &str = "select m.author_id::text, (a.kind = 'age
 /// [`RUN_OWNER_SQL`] 에서 깨움 행 판을 만들 때 바꾸는 낱말.
 pub(super) const RUN_OWNER_FROM: &str = "from inbox i ";
 
-/// 돌릴 문장 — 나머지 읽는 곳이 깨움 행을 볼 때는 inbox 줄과 깨움 행을 함께 읽는다([`crate::core::wake_source::EITHER`]).
+/// 돌릴 문장 — 에이전트는 깨움 행, 사람은 inbox 줄에서 본다([`crate::core::wake_only::INBOX_SHAPE`]).
 pub(super) fn run_owner_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
@@ -215,11 +215,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn run_owner_wake_statement_reads_both_tables() {
-        let sql = crate::core::wake_source::either(RUN_OWNER_SQL, RUN_OWNER_FROM, " i ", 1);
-        assert!(sql.contains("from wake where state <> 'canceled') i "));
+    fn run_owner_reads_agent_rows_from_wakes() {
+        let sql = run_owner_sql();
+        assert!(sql.contains(crate::core::wake_only::INBOX_SHAPE));
         assert!(sql.contains("i.message_id = m.id and i.account_id = $2::uuid"));
-        assert_eq!(run_owner_sql(), RUN_OWNER_SQL);
     }
 
     #[test]

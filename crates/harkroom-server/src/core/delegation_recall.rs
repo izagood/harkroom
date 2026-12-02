@@ -68,11 +68,7 @@ pub const CANDIDATE_SQL: &str = candidate_sql!();
 pub const NOTICE_EXISTS_SQL: &str = "select exists (select 1 from inbox where account_id = $1::uuid and message_id = $2::uuid \
        and reason = 'delegation_update' and read_at is null)";
 
-/// [`NOTICE_EXISTS_SQL`] 에서 깨움 행 판을 만들 때 쓰는 자리 — 「안 읽음」 조건.
-pub const NOTICE_UNREAD: &str = "read_at is null";
-
-/// 알림 중복 검사 문장 — 나머지 읽는 곳이 깨움 행을 볼 때([`super::wake_source::readers`])는 위임자가 에이전트면 그 줄의 깨움이
-/// 열려 있을 때만 「이미 있다」로 본다. 위임자가 사람이면 그대로다(사람은 깨움 행이 없다).
+/// 알림 중복 검사 문장 — 위임자가 에이전트면 깨움 행에서, 사람이면 inbox 줄에서 본다([`super::wake_only::INBOX_SHAPE`]).
 pub fn notice_exists_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
@@ -294,19 +290,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn notice_check_wake_statement_leaves_human_leads_alone() {
-        let sql = crate::core::wake_source::with_open_for_agents(
-            NOTICE_EXISTS_SQL,
-            NOTICE_UNREAD,
-            "inbox.id",
-            "inbox.account_id",
-            "nw",
-        );
-        assert!(sql.contains(
-            "read_at is null and (exists (select 1 from wake nw where nw.inbox_id = inbox.id"
-        ));
-        assert!(sql.contains("or not exists (select 1 from account nw_k where nw_k.id = inbox.account_id and nw_k.kind = 'agent'))"));
-        assert_eq!(notice_exists_sql(), NOTICE_EXISTS_SQL);
+    fn notice_check_reads_agent_leads_from_wakes() {
+        let sql = notice_exists_sql();
+        // 사람 위임자는 inbox 줄, 에이전트 위임자는 깨움 행 — 둘 다 INBOX_SHAPE 안에 있다.
+        assert!(sql.contains(crate::core::wake_only::INBOX_SHAPE));
+        assert!(!sql.contains("from inbox where "));
     }
 
     fn cand() -> Candidate {

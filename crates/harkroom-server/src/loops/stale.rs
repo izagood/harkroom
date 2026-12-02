@@ -70,9 +70,6 @@ fn candidates_sql() -> &'static str {
     })
 }
 
-/// [`CANDIDATES_SQL`] 의 「안 읽음」 조건.
-pub const STALE_UNREAD: &str = "i.read_at is null";
-
 const MARK_SQL: &str = "update inbox set stale_notified_at = now() \
   where id = any($1) and stale_notified_at is null and read_at is null returning id";
 
@@ -328,12 +325,10 @@ mod tests {
     }
 
     #[test]
-    fn candidates_wake_statement_keeps_unread_and_adds_open_wake() {
-        let sql = crate::core::wake_source::with_open(CANDIDATES_SQL, STALE_UNREAD, "i.id", "sw");
-        assert!(sql.contains(
-            "where i.read_at is null and exists (select 1 from wake sw where sw.inbox_id = i.id"
-        ));
-        assert_eq!(candidates_sql(), CANDIDATES_SQL);
+    fn candidates_read_agent_rows_from_wakes() {
+        let sql = candidates_sql();
+        assert!(sql.contains(crate::core::wake_only::INBOX_SHAPE));
+        assert!(sql.contains("i.read_at is null"));
     }
 
     #[test]
