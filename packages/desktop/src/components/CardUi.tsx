@@ -564,11 +564,14 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   ui: unknown; origin: A2uiOrigin; message: MessageRow; host?: CardHost; deps?: PressDeps; fallback: ReactNode;
 }) {
   const verdict = useMemo(() => judgeTree(ui, origin), [ui, origin]);
+  const t = useT();
   const accounts = useActiveStore((s) => s.accounts);
   const myId = useActiveStore((s) => s.me?.id ?? null);
   const [ghUser, setGhUser] = useState('');
   const [done, setDone] = useState<{ label: string; at: Date } | null>(null);
   const [pressFail, setPressFail] = useState<PressFailure | null>(null);
+  // 글로 답해 닫힌(`replied`) ② 카드를 「그래도 고르기」로 다시 펼쳤다 — 옛 AskCard 의 `pickAnyway` 와 같다(소유자 지적 2026-12-02).
+  const [pickAnyway, setPickAnyway] = useState(false);
   // ① 그림 — 같은 스레드의 내 누름 줄(선택지 A안 #5). 문자열로 골라 다른 글이 올 때마다 다시 그리지 않는다.
   const pressKey = useActiveStore((s) => {
     if (origin !== 'agent') return null;
@@ -587,7 +590,10 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   const ask = origin === 'agent' ? null : readAskMeta(message.meta);
   const answered = ask?.answeredWith != null;
   const closed = ask?.closedAt != null;
-  const settled = answered || closed;
+  // 다시 열 수 있는 것은 **글로 답해 닫힌 ② 선택 카드**뿐이다 — 서버가 이 사유로 닫힌 카드의 늦은 답만 받는다
+  // (ask.rs `answer_ask_row`). 답한 카드·대체·만료·답하지 않기는 그대로 잠근다. 차례 강조(`mine`)는 주지 않는다: 차례는 이미 넘어갔다.
+  const canReopen = origin === 'server_choice' && !!ask && !answered && closed && ask.closedReason === 'replied' && askIsForMe(ask.to, myId);
+  const settled = answered || (closed && !(canReopen && pickAnyway));
   const answeredIndex = answered && ask ? ask.options.findIndex((o) => o.id === ask.answeredWith) : -1;
   const ctx: Ctx = {
     origin, host, message, deps: usedDeps, byId, ghUser, setGhUser, settled,
@@ -608,9 +614,17 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
         || (settled && (c.component === 'ChoicePicker' || c.component === 'TextField'));
   const bodyGone = !!root && (ctx.folded || settled) && foldsAway(byId.get(A2UI_ROOT_ID) ?? root);
   const ownerId = ownerIdOf(message.meta);
-  const mine = origin === 'server_choice' && !!ask && !settled && askIsForMe(ask.to, myId);
-  const status = ask && settled
-    ? <CardStatus ask={ask} myId={myId} nameOf={(id) => nameOf(accounts, id)} />
+  const mine = origin === 'server_choice' && !!ask && !answered && !closed && askIsForMe(ask.to, myId);
+  const reopen = canReopen && !pickAnyway && ask
+    ? (
+      <button type="button" data-testid="card-pick-anyway" onClick={() => setPickAnyway(true)}
+        className="mt-1 rounded-sm px-1 py-0.5 text-meta text-fg-subtle underline decoration-dotted underline-offset-2 hover:bg-surface-hover hover:text-fg-muted">
+        {t('speech.ask.pickAnyway', { n: ask.options.length })}
+      </button>
+    )
+    : null;
+  const status = ask && (answered || closed)
+    ? <><CardStatus ask={ask} myId={myId} nameOf={(id) => nameOf(accounts, id)} />{reopen}</>
     : pressed ? <PressedStatus label={pressed.label} at={pressed.at} who={myId ? nameOf(accounts, myId) : ''} /> : undefined;
   const foot = origin === 'agent' && !pressed && pressFail ? <PressError kind={pressFail} /> : undefined;
   return (

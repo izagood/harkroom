@@ -5,6 +5,7 @@ import type { MessageRow } from '@harkroom/shared';
 import { HARKROOM_A2UI_CATALOG_ID, type A2uiComponent } from '@harkroom/shared/a2ui';
 import { AgentCardUi, CardFrame, CardUi, grantMatchesMeta, routePress, serverCardUi, type PressDeps } from '../src/components/CardUi';
 import { isFlagOn } from '../src/lib/featureFlags';
+import { useActiveStore } from '../src/state/communities';
 
 afterEach(() => {
   cleanup();
@@ -332,6 +333,38 @@ describe('Q4', () => {
     render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: closed })} deps={deps()} fallback={null} />);
     expect(screen.getByTestId('card-status').dataset.state).toBe('closed');
     expect(screen.queryByTestId('card-choice')).toBeNull();
+  });
+
+  // 12-02: 사람이 스레드에 새 글을 써서 답 없이 닫힌(`replied`) ② 카드를 B 틀에서 다시 열 수 없었다(옛 AskCard 에는
+  // 「그래도 고르기」가 있었다). 서버는 이 사유로 닫힌 카드의 늦은 답만 받는다(ask.rs answer_ask_row).
+  it('replied-closed choice card: pick anyway reopens, the pick answers that card; others stay locked', async () => {
+    useActiveStore.setState({ me: { id: 'me' } as never });
+    try {
+      const closedBy = (closedReason: string, extra: object = {}) =>
+        ({ ...askMeta, ask: { ...askMeta.ask, closedAt: '2026-01-01T00:00:00Z', closedReason, ...extra } });
+      const d = deps();
+      const m = msg({ meta: closedBy('replied') });
+      render(<CardUi ui={askTree} origin="server_choice" message={m} deps={d} fallback={null} />);
+      expect(screen.getByTestId('card-status').dataset.state).toBe('closed');
+      expect(screen.queryByTestId('card-choice')).toBeNull();
+      fireEvent.click(screen.getByTestId('card-pick-anyway'));
+      expect(screen.queryByTestId('card-pick-anyway')).toBeNull();
+      await act(async () => { fireEvent.click(screen.getAllByTestId('card-choice')[1]!); });
+      expect(d.answerAsk).toHaveBeenCalledWith(m.id, 'opt-no', m.channelId);
+      for (const meta of [closedBy('replied', { answeredWith: 'opt-yes' }), closedBy('superseded'), closedBy('expired'), closedBy('declined')]) {
+        cleanup();
+        render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta })} deps={deps()} fallback={null} />);
+        expect(screen.queryByTestId('card-pick-anyway')).toBeNull();
+        expect(screen.queryByTestId('card-choice')).toBeNull();
+      }
+      // 나에게 온 카드가 아니면 다시 열 수 없다.
+      cleanup();
+      const other = { ...askMeta, ask: { ...askMeta.ask, to: { kind: 'account', accountId: 'someone' }, closedAt: '2026-01-01T00:00:00Z', closedReason: 'replied' } };
+      render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: other })} deps={deps()} fallback={null} />);
+      expect(screen.queryByTestId('card-pick-anyway')).toBeNull();
+    } finally {
+      useActiveStore.setState({ me: null });
+    }
   });
 
   const replyTree = tree([
