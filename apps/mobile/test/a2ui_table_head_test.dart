@@ -98,4 +98,45 @@ void main() {
     final numHead = tester.getRect(find.byKey(const Key('a2ui-th-ov-2'))).height;
     expect(numHead, lessThan(one * 1.5)); // 「n (K)」 가 한 줄(시험 글꼴은 글자마다 폭이 같아 짧은 머리로 본다)
   });
+  // 숫자 열 머리 폭(12-02 designer n1) — 넘친 표의 숫자 열 최소 폭은 머리 한 줄 폭을 96~140 으로 자른 값.
+  // 시험 글꼴은 글자마다 폭이 같아(한글 「응답 시간(밀리초)」 는 10글자 × 글꼴 크기라 실기기보다 넓다) 같은 폭대의 라틴 머리로 잰다.
+  Map<String, Object> overflowing(String id, String numHead) => {
+        'id': id,
+        'component': 'Table',
+        'columns': ['name', 'description of the change', numHead, 'owner', 'notes about it'],
+        'rows': [
+          ['alpha', 'a long description that wants a lot of room in the card', 7, 'someone', 'more words here too'],
+          ['beta', 'another long description that wants room', 12, 'other', 'and more words'],
+        ],
+      };
+  // 머리 글자를 한 줄로 놓을 때의 칸 폭(좌우 여백 8+8 포함).
+  double oneLine(WidgetTester tester, String key) =>
+      tester.renderObject<RenderParagraph>(find.byKey(Key(key))).getMaxIntrinsicWidth(double.infinity) + 16;
+
+  testWidgets('넘친 표에서 숫자 열 머리 한 줄 폭이 96~140 이면 한 줄로 선다(「응답 시간(밀리초)」 꼴)', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(375, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(_host(A2uiTable(c: overflowing('rt', 'resp (ms)')), width: 343));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('a2ui-table-overflow-rt')), findsOneWidget); // 전제: 가장 좁은 폭으로 놓였다
+    final w = oneLine(tester, 'a2ui-th-rt-2');
+    expect(w, inExclusiveRange(96, 140)); // 전제: 글 열 최소(96)로는 접히던 폭대
+    final one = tester.getRect(find.byKey(const Key('a2ui-th-rt-0'))).height;
+    expect(tester.getRect(find.byKey(const Key('a2ui-th-rt-2'))).height, lessThan(one * 1.5));
+  });
+
+  testWidgets('넘친 표에서 숫자 열 머리 한 줄 폭이 140 을 넘으면 140 안에서 접힌다', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(375, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(_host(A2uiTable(c: overflowing('lg', 'response time in ms')), width: 343));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('a2ui-table-overflow-lg')), findsOneWidget);
+    expect(oneLine(tester, 'a2ui-th-lg-2'), greaterThan(140)); // 전제
+    final head = tester.getRect(find.byKey(const Key('a2ui-th-lg-2')));
+    final one = tester.getRect(find.byKey(const Key('a2ui-th-lg-0'))).height;
+    expect(head.height, greaterThan(one * 1.5)); // 접혔다
+    expect(head.width + 16, lessThanOrEqualTo(140.5)); // 열이 140 을 넘어 넓어지지 않았다
+  });
 }
