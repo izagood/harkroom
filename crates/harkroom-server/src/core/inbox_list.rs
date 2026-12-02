@@ -496,6 +496,14 @@ fn outcome_json(timed_out: bool, items: &[String]) -> String {
     )
 }
 
+/// N10 — 모아 깨운 위임 글의 `meta.splitCollect`(`state = "collected"` 이고 표 `body` 가 있는 것만). 앞 조각은
+/// `{state: "collected", into}` 만 적혀 `body` 가 없어 빠진다 — 표는 마지막 조각 글 하나에만 실린다.
+const SPLIT_COLLECTED_SQL: &str = "select m.id::text, (m.meta::jsonb -> 'splitCollect')::text \
+       from message m \
+      where m.id = any($1::uuid[]) \
+        and m.meta::jsonb -> 'splitCollect' ->> 'state' = 'collected' \
+        and jsonb_typeof(m.meta::jsonb -> 'splitCollect' -> 'body') = 'string'";
+
 fn uniq(ids: impl Iterator<Item = String>) -> Vec<String> {
     let mut v: Vec<String> = ids.collect();
     v.sort();
@@ -520,8 +528,19 @@ async fn extras(pool: &PgPool, me: &str, rows: &[BaseRow]) -> sqlx::Result<Extra
                 .await?;
         let groups = group_outcomes(got);
         if !groups.is_empty() {
+            // N10 — 자기 쪼개기 조각을 모아 깨운 위임 글이면 조각별 결말 표(`meta.splitCollect`)를 결말에 함께 싣는다.
+            let collected: HashMap<String, String> = sqlx::query_as(SPLIT_COLLECTED_SQL)
+                .bind(&done_ids)
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .collect();
             for (mid, _, _, timed_out, items) in groups {
-                ex.outcomes.insert(mid, outcome_json(timed_out, &items));
+                let mut v = outcome_json(timed_out, &items);
+                if let Some(c) = collected.get(&mid) {
+                    v = append_key(v, "splitCollect", c);
+                }
+                ex.outcomes.insert(mid, v);
             }
         }
     }
