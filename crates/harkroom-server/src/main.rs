@@ -5713,6 +5713,12 @@ async fn main() {
         }
         harkroom_server::core::late_report::Mode::Off => {}
     }
+    // F1c-3 — 목적 닫기 연쇄 그림자 셈 스위치(`HARKROOM_ROOT_CASCADE`, 기본 꺼짐). `on` 도 그림자다. 켜졌을 때만 한 줄.
+    if harkroom_server::core::root_cascade::mode()
+        == harkroom_server::core::root_cascade::Mode::Shadow
+    {
+        eprintln!("front: root cascade shadow");
+    }
     // MG1 — 검토 판정 기록 스위치(`HARKROOM_MERGE_SCOPE`, 기본 꺼짐). 켜졌을 때만 한 줄.
     match harkroom_server::core::review_verdict::mode() {
         harkroom_server::core::review_verdict::Mode::On => eprintln!("front: merge scope on"),

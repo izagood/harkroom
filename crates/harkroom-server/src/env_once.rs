@@ -58,6 +58,8 @@ env_once! {
     PLAN_CALL_ACTIVE = "HARKROOM_PLAN_CALL_ACTIVE";
     /// 닫힌 위임에 늦게 온 결과 글 알림(`late_report::mode`) — `on`·`shadow` 만 뜻이 있다.
     LATE_REPORT_NOTIFY = "HARKROOM_LATE_REPORT_NOTIFY";
+    /// 목적 닫기 연쇄 그림자 셈(`root_cascade::mode`) — `shadow`·`on` 모두 셈만 한다.
+    ROOT_CASCADE = "HARKROOM_ROOT_CASCADE";
     /// 경로 겹침 순서 대기 그림자(`path_wait::parse_switch`) — `shadow`·`on` 모두 기록만 한다.
     PATH_WAIT = "HARKROOM_PATH_WAIT";
     /// 위임장 강제(`lease_read::mandate_switch`).

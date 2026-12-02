@@ -118,7 +118,7 @@ pub fn card_meta(work_id: &str, round: i32, idle: i32) -> Map<String, Value> {
 }
 
 /// 목적 닫기 — `$1` 카드 글, `$2` 표지의 작업 id, `$3` 답한 사람. 카드 작성자가 담당인 그 스레드의 열린 **뿌리** 작업만 닿는다.
-/// 닫으면 상태 사건 한 줄(`by: stall_card`)을 남기고 한 줄을 돌려준다.
+/// 닫으면 상태 사건 한 줄(`by: stall_card`)을 남기고 닫은 작업 id 한 줄을 돌려준다(이미 닫혔으면 0줄 — 연쇄 셈은 그때 돌지 않는다).
 pub const CLOSE_SQL: &str = "with m as ( \
        select author_id, coalesce(thread_root_id, id) as root from message where id = $1::uuid \
      ), o as ( \
@@ -132,7 +132,7 @@ pub const CLOSE_SQL: &str = "with m as ( \
      insert into work_event (work_id, kind, actor_account_id, payload) \
      select id, 'state', $3::uuid, \
             jsonb_build_object('from', from_state, 'to', 'canceled', 'by', 'stall_card', 'cardId', $1::text) from u \
-     returning 1";
+     returning work_id::text";
 
 /// 계속 — `$1` 카드 글, `$2` 표지의 작업 id, `$3` 답한 사람, `$4` 답의 갈래(`continue`·`text`). 카드 작성자가 담당인 그 스레드의
 /// 열린 작업의 회차 칸만 처음으로 돌린다(상태·닫힘은 건드리지 않는다).
@@ -251,12 +251,17 @@ pub async fn on_answer(
     actor: &str,
 ) -> sqlx::Result<bool> {
     if option == OPTION_CLOSE {
-        sqlx::query(CLOSE_SQL)
+        let closed: Option<String> = sqlx::query_scalar(CLOSE_SQL)
             .bind(card_id)
             .bind(work_id)
             .bind(actor)
-            .execute(conn)
+            .fetch_optional(&mut *conn)
             .await?;
+        // F1c-3 그림자 — 이번에 닫았을 때만, 연쇄였다면 무엇이 닫혔을지 센다(읽기만, 스위치 꺼짐이면 읽지도 않는다).
+        if let Some(root) = closed {
+            super::root_cascade::shadow(conn, super::root_cascade::mode(), &root, actor, card_id)
+                .await;
+        }
         return Ok(false);
     }
     let by = if option == OPTION_CONTINUE {

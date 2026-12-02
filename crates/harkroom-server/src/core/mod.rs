@@ -185,6 +185,7 @@ pub mod relay_live;
 pub mod relay_routes;
 pub mod review_verdict;
 pub mod root_budget;
+pub mod root_cascade;
 pub mod saved;
 pub mod search_rest;
 pub mod secret_device;
