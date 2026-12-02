@@ -73,7 +73,7 @@ void main() {
   });
 
   testWidgets('B 틀: spans 만 있는 Text·링크 표 칸을 예외 없이 그리고, 링크 글자가 보인다', (tester) async {
-    await tester.pumpWidget(_host(AgentUiView(message: _msg(_spansWithPicker))));
+    await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(_spansWithPicker))));
     expect(tester.takeException(), isNull);
     expect(find.byType(ErrorWidget), findsNothing);
     expect(find.byKey(const Key('card-ui-m1')), findsOneWidget);
@@ -113,7 +113,7 @@ void main() {
       {'id': 'pick', 'component': 'ChoicePicker', 'options': [{'label': 'ok', 'value': '1'}, {'label': 'no', 'value': '2'}]},
     ]);
     expect(checkUi(plain).ok, isTrue);
-    await tester.pumpWidget(_host(AgentUiView(message: _msg(plain))));
+    await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(plain))));
     expect(tester.takeException(), isNull);
     expect(find.byKey(const Key('card-table-tb')), findsOneWidget);
     expect(find.byType(A2uiTable), findsOneWidget);

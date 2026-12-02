@@ -3,7 +3,8 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, act } from '@testing-library/react';
 import type { MessageRow } from '@harkroom/shared';
 import { HARKROOM_A2UI_CATALOG_ID, type A2uiComponent } from '@harkroom/shared/a2ui';
-import { AgentCardUi, CardFrame, CardUi, grantMatchesMeta, routePress, serverCardUi, type PressDeps } from '../src/components/CardUi';
+import { A2uiView } from '../src/components/A2uiView';
+import { CardFrame, CardUi, grantMatchesMeta, routePress, serverCardUi, type PressDeps } from '../src/components/CardUi';
 import { isFlagOn } from '../src/lib/featureFlags';
 import { useActiveStore } from '../src/state/communities';
 
@@ -63,7 +64,7 @@ describe('agent tier (m.ui)', () => {
       { id: 't', component: 'Text', text: 'hi' },
       { id: 'g', component: 'GrantButton', grant: 'approve' },
     ]);
-    render(<AgentCardUi message={msg({ ui, meta: mergeOnceMeta })} deps={deps()} />);
+    render(<A2uiView tier="agent" message={msg({ ui, meta: mergeOnceMeta })} deps={deps()} />);
     expect(screen.getByTestId('a2ui-rejected')).toBeTruthy();
     expect(screen.queryByTestId('card-frame')).toBeNull();
     expect(screen.queryByTestId('card-grant')).toBeNull();
@@ -75,7 +76,7 @@ describe('agent tier (m.ui)', () => {
       { id: 'root', component: 'Column', children: ['b'] },
       { id: 'b', component: 'Button', label: 'Go', value: 'go' },
     ]);
-    render(<AgentCardUi message={msg({ ui })} deps={d} />);
+    render(<A2uiView tier="agent" message={msg({ ui })} deps={d} />);
     expect(screen.getByTestId('card-frame').dataset.origin).toBe('agent');
     await act(async () => { fireEvent.click(screen.getByTestId('card-button')); });
     expect(d.uiAction).toHaveBeenCalledWith('11111111-1111-4111-8111-111111111111', { componentId: 'b', uiRev: 0 });
@@ -181,7 +182,7 @@ describe('designer 4774ce9f fixes', () => {
   ]);
 
   it('Q2-1: no Button/ChoicePicker → no ① frame, plain picture', () => {
-    render(<AgentCardUi message={msg({ ui: statUi })} deps={deps()} />);
+    render(<A2uiView tier="agent" message={msg({ ui: statUi })} deps={deps()} />);
     expect(screen.queryByTestId('card-frame')).toBeNull();
     expect(screen.queryByTestId('a2ui-rejected')).toBeNull();
   });
@@ -191,7 +192,7 @@ describe('designer 4774ce9f fixes', () => {
       { id: 'root', component: 'Column', children: ['g'] },
       { id: 'g', component: 'GrantButton', grant: 'approve' },
     ]);
-    render(<AgentCardUi message={msg({ ui, meta: mergeOnceMeta })} deps={deps()} />);
+    render(<A2uiView tier="agent" message={msg({ ui, meta: mergeOnceMeta })} deps={deps()} />);
     const box = screen.getByTestId('a2ui-rejected');
     expect(box.querySelector('code')).toBeNull();
     expect(box.textContent).not.toContain('·');
@@ -231,7 +232,7 @@ describe('designer 4774ce9f fixes', () => {
       { id: 'root', component: 'Column', children: ['b'] },
       { id: 'b', component: 'Button', label: 'Go', value: 'go' },
     ]);
-    render(<AgentCardUi message={msg({ ui })} deps={d} />);
+    render(<A2uiView tier="agent" message={msg({ ui })} deps={d} />);
     await act(async () => { fireEvent.click(screen.getByTestId('card-button')); });
     expect(screen.getByTestId('card-press-rejected').className).not.toContain('text-danger');
     expect(screen.queryByTestId('card-press-error')).toBeNull();
@@ -439,7 +440,7 @@ describe('Q4', () => {
       { id: 'root', component: 'Column', children: ['b'] },
       { id: 'b', component: 'Button', label: 'Go', value: 'go' },
     ]);
-    render(<AgentCardUi message={msg({ ui })} deps={deps()} />);
+    render(<A2uiView tier="agent" message={msg({ ui })} deps={deps()} />);
     expect(screen.queryByTestId('card-status')).toBeNull();
     await act(async () => { fireEvent.click(screen.getByTestId('card-button')); });
     const st = screen.getByTestId('card-status');
@@ -450,7 +451,7 @@ describe('Q4', () => {
     cleanup();
     const d = deps();
     (d.uiAction as ReturnType<typeof vi.fn>).mockImplementation(async () => ({ status: 409, code: 'stale' }));
-    render(<AgentCardUi message={msg({ ui })} deps={d} />);
+    render(<A2uiView tier="agent" message={msg({ ui })} deps={d} />);
     await act(async () => { fireEvent.click(screen.getByTestId('card-button')); });
     expect(screen.queryByTestId('card-status')).toBeNull();
   });

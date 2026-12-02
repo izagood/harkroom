@@ -95,7 +95,7 @@ void main() {
 
   testWidgets('B 틀: 숫자 Stat 은 타일(delta·trend), 글 값 Stat 은 상태 배지, 고르기는 제목', (tester) async {
     await _phone(tester);
-    await tester.pumpWidget(_host(AgentUiView(message: _msg(_mixed))));
+    await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(_mixed))));
     expect(tester.takeException(), isNull);
     expect(find.byKey(const Key('card-ui-m1')), findsOneWidget);
     // 이어진 숫자 Stat 셋은 한 격자, 각 타일에 변화량·추세 기호.
@@ -119,7 +119,7 @@ void main() {
 
   testWidgets('B 틀 표: 긴 글 칸은 카드 안에서 줄바꿈되고, 넘치지 않으면 넘침 표시가 없다', (tester) async {
     await _phone(tester);
-    await tester.pumpWidget(_host(AgentUiView(message: _msg(_mixed))));
+    await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(_mixed))));
     await tester.pump();
     await tester.pump();
     final card = tester.getRect(find.byKey(const Key('card-ui-m1')));
@@ -136,7 +136,7 @@ void main() {
 
   testWidgets('B 틀 표: 숫자 열이 많아 카드보다 넓으면 가로로 밀고, 끝까지 밀 때까지 넘침 표시', (tester) async {
     await _phone(tester);
-    await tester.pumpWidget(_host(AgentUiView(message: _msg(_wide))));
+    await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(_wide))));
     await tester.pump();
     await tester.pump();
     final overflow = find.byKey(const Key('a2ui-table-overflow-t'));

@@ -33,22 +33,52 @@ bool showsServerCardUi(MessageRow m) =>
     m.cardUi != null &&
     checkUiForTier(m.cardUi, m.uiOrigin!).ok;
 
-/// 깃발이 켜졌을 때 메시지 `ui`(에이전트 층)를 그린다. 누르는 컴포넌트가 있고 검사를 지나면 B 틀 ①, 아니면 예전 그림
-/// ([A2uiView], 거절이면 그 점선 상자).
-class AgentUiView extends StatelessWidget {
-  const AgentUiView({super.key, required this.message, this.api});
+/// A2UI 그림의 입구 하나(카드 통합 P1) — 글 목록은 그림을 이것으로만 그린다. 데스크톱 `A2uiView.tsx` 와 같은 모양이다.
+///
+/// 층(tier)은 **데이터가 온 자리**로 정한다(security B1):
+/// - [A2uiTierView.agent] — 언제나 그 글의 `message.ui`. 트리를 인자로 받지 않는다.
+/// - [A2uiTierView.server] — 서버가 읽을 때 meta 에서 지은 `cardUi`(저장 안 함)만, 부르는 곳이 층과 함께 넘긴다.
+///
+/// 서버 전용 5종은 두 겹으로 막는다: ① `checkUiForTier` 층 허용 목록(거절이면 점선 상자),
+/// ② [CardUiView] 의 그리기 등록 — 5종은 server 층에서만 그린다([serverOnlyAllowed]).
+class A2uiTierView extends StatelessWidget {
+  const A2uiTierView.agent({super.key, required this.message, this.api})
+      : tier = 'agent',
+        tree = null;
+  const A2uiTierView.server({super.key, required this.tier, required List<Object?> this.tree, required this.message, this.api})
+      : assert(tier == 'server_choice' || tier == 'server_grant');
+
+  final String tier;
+  final List<Object?>? tree;
   final MessageRow message;
   final ApiClient? api;
 
   @override
   Widget build(BuildContext context) {
+    if (tier != 'agent') {
+      final t = tree!;
+      if (!checkUiForTier(t, tier).ok) return const SizedBox.shrink();
+      return CardUiView(message: message, origin: tier, tree: t, api: api);
+    }
     final ui = message.ui;
-    if (!CardUiFlags.cardUiB.value || !checkUi(ui).ok || !_hasAction(ui!)) return A2uiView(ui: ui, message: message, api: api);
+    // 거절·누를 것 없는 그림은 예전 그림([A2uiView], 거절이면 그 점선 상자). 누르는 칸이 있으면 B 틀 ①.
+    if (!checkUi(ui).ok || !_hasAction(ui!)) return A2uiView(ui: ui, message: message, api: api);
     return CardUiView(message: message, origin: 'agent', tree: ui, api: api);
   }
 
   static bool _hasAction(List<Object?> ui) => _components(ui).any((c) => const ['Button', 'ChoicePicker'].contains(c['component']));
 }
+
+/// 서버 전용 컴포넌트 — 층마다 그릴 수 있는 것(층 허용 목록 `x-harkroom-tiers` 와 같다). agent 층은 비어 있다.
+const _serverOnlyByTier = <String, Set<String>>{
+  'agent': {},
+  'server_choice': {'TextField', 'BundleRow'},
+  'server_grant': {'ScopeList', 'GrantButton', 'AccountSelect'},
+};
+const cardServerOnlyComponents = {'TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect'};
+
+/// 이 층에서 서버 전용 [component] 를 그려도 되는가(B1 둘째 겹).
+bool serverOnlyAllowed(String origin, String component) => _serverOnlyByTier[origin]?.contains(component) ?? false;
 
 /// 내가 이 에이전트 그림을 누른 기록 — 같은 스레드의 누름 시스템 줄(`meta.uiAction.messageId` = 이 글, 일으킨 계정 = 나,
 /// `uiRev` = 지금 그림 판). 서버는 (글, 컴포넌트, 누른 사람, 판)마다 한 번만 받는다(`ui_action.rs` already_clicked).
@@ -411,6 +441,11 @@ class _CardUiViewState extends State<CardUiView> {
               : OutlinedButton(key: key, style: OutlinedButton.styleFrom(minimumSize: tall).copyWith(side: outlineSide), onPressed: _busy || _closed ? null : onPressed, child: Text(label)),
         );
 
+    // B1 둘째 겹 — 서버 전용 5종은 그 층에 등록된 것만 그린다. 판정(①)에 구멍이 나도 agent 층에서는 칸이 없다.
+    final name = c['component'];
+    if (name is String && cardServerOnlyComponents.contains(name) && !serverOnlyAllowed(widget.origin, name)) {
+      return const SizedBox.shrink();
+    }
     switch (c['component']) {
       case 'Column':
         if (depth >= a2uiMaxDepth) return const SizedBox.shrink();

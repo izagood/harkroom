@@ -5,7 +5,8 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, within, act } from '@testing-library/react';
 import type { MessageRow } from '@harkroom/shared';
 import { HARKROOM_A2UI_CATALOG_ID, type A2uiComponent } from '@harkroom/shared/a2ui';
-import { AgentCardUi, type PressDeps } from '../src/components/CardUi';
+import { A2uiView } from '../src/components/A2uiView';
+import type { PressDeps } from '../src/components/CardUi';
 import { A2uiPicture } from '../src/components/A2uiPicture';
 
 afterEach(() => {
@@ -63,7 +64,7 @@ const mixed = tree([
 
 describe('B 틀 — 버튼·고르기 + 숫자 Stat + 글 값 Stat + 긴 칸 표', () => {
   it('숫자 Stat 은 한 타일 줄(delta·trend), 글 값 Stat 은 한 상태 목록의 배지', () => {
-    render(<AgentCardUi message={msg(mixed)} deps={deps()} />);
+    render(<A2uiView tier="agent" message={msg(mixed)} deps={deps()} />);
     expect(screen.getByTestId('card-frame').dataset.origin).toBe('agent');
     const rows = screen.getAllByTestId('a2ui-stat-row');
     expect(rows).toHaveLength(1);
@@ -77,14 +78,14 @@ describe('B 틀 — 버튼·고르기 + 숫자 Stat + 글 값 Stat + 긴 칸 표
   });
 
   it('고르기 제목은 목록 위', () => {
-    render(<AgentCardUi message={msg(mixed)} deps={deps()} />);
+    render(<A2uiView tier="agent" message={msg(mixed)} deps={deps()} />);
     const label = screen.getByText('T6 하나 고르기');
     const list = screen.getByTestId('card-choice-list');
     expect(label.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('표 글 칸은 최대 폭 안에서 줄바꿈(첫 열도), 숫자 칸은 줄바꿈 없음', () => {
-    render(<AgentCardUi message={msg(mixed)} deps={deps()} />);
+    render(<A2uiView tier="agent" message={msg(mixed)} deps={deps()} />);
     const texts = screen.getAllByTestId('a2ui-table-text');
     const long = texts.find((t) => t.textContent === LONG)!;
     expect(long.className).toContain('max-w-[24em]');
@@ -102,12 +103,12 @@ describe('B 틀 — 버튼·고르기 + 숫자 Stat + 글 값 Stat + 긴 칸 표
     const sizes = { scrollWidth: 300, clientWidth: 300 };
     vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(() => sizes.scrollWidth);
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => sizes.clientWidth);
-    const { unmount } = render(<AgentCardUi message={msg(mixed)} deps={deps()} />);
+    const { unmount } = render(<A2uiView tier="agent" message={msg(mixed)} deps={deps()} />);
     expect(screen.queryByTestId('a2ui-table-overflow')).toBeNull();
     unmount();
 
     sizes.scrollWidth = 520;
-    render(<AgentCardUi message={msg(mixed)} deps={deps()} />);
+    render(<A2uiView tier="agent" message={msg(mixed)} deps={deps()} />);
     const scroll = screen.getByTestId('a2ui-table-scroll');
     expect(screen.getByTestId('a2ui-table-overflow')).toBeTruthy();
     expect(scroll.dataset.overflow).toBe('true');
