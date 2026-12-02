@@ -9,6 +9,10 @@ use harkroom_server::loops::plan_progress::PLAN_PROGRESS_PRIVILEGES;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
+/// 스냅숏을 켠 훑기는 DB 의 계획 전부에 쓴다 — 「아무것도 쓰지 않는다」를 보는 시험과 한 DB 에서 같이 돌면 그 계획에도 적힌다.
+/// 두 시험을 차례로 돌린다.
+static SWEEP_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn one(admin: &PgPool, sql: &'static str, binds: &[&str]) -> String {
     let mut q = sqlx::query_scalar(sql);
     for b in binds {
@@ -60,6 +64,7 @@ fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
 
 #[tokio::test]
 async fn dispose_reads_each_ground_and_writes_nothing() {
+    let _serial = SWEEP_WRITES.lock().await;
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
@@ -418,6 +423,7 @@ async fn dispose_wake_needs_manager_by_to_invoke_manager() {
 /// 문서에서 끝난 단계는 다음 훑기 전에도 바로 빠진다.
 #[tokio::test]
 async fn dispose_snapshot_is_written_and_shown() {
+    let _serial = SWEEP_WRITES.lock().await;
     use harkroom_server::core::msg_list::latest_rows_with;
     use harkroom_server::core::thread_plan_read::plan_view_json_with;
     use harkroom_server::loops::plan_dispose::{
