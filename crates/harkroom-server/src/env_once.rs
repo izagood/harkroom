@@ -52,8 +52,8 @@ env_once! {
     MIN_OPERATOR_VERSION = "HARKROOM_MIN_OPERATOR_VERSION";
     /// 하위 결과 모으기 스위치(`split_collect::enabled`).
     SPLIT_COLLECT = "HARKROOM_SPLIT_COLLECT";
-    /// 멈춤 판정 스위치(`loops::plan_progress::stall_mode`) — 읽기 답이 멈춘 단계를 싣는지에 쓴다.
-    PLAN_STALL = "HARKROOM_PLAN_STALL";
+    /// 단계 처분 스위치(`loops::plan_dispose::mode`) — 읽기 답이 미처분 단계를 싣는지에 쓴다(`turn` 부터).
+    PLAN_DISPOSE = "HARKROOM_PLAN_DISPOSE";
     /// 위임이 선 계획 단계를 `active` 로(`mcp::plan_write::call_active_on`) — `on` 일 때만.
     PLAN_CALL_ACTIVE = "HARKROOM_PLAN_CALL_ACTIVE";
     /// 닫힌 위임에 늦게 온 결과 글 알림(`late_report::mode`) — `on`·`shadow` 만 뜻이 있다.

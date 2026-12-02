@@ -1,5 +1,9 @@
-//! 단계 처분 판정(HD0′)의 그림자 훑기 — 최근 계획판마다 끝나지 않은 단계의 처분을 계산하고(`core::plan_dispose`),
-//! **수와 꼴만** `measure_event` 에 남긴다. 계획 행·글·깨움은 쓰지 않는다. 계획 진행 루프(`loops::plan_progress`)의 같은 tick 에서 돈다.
+//! 단계 처분 판정(HD0′)의 훑기 — 최근 계획판마다 끝나지 않은 단계의 처분을 계산하고(`core::plan_dispose`),
+//! 수와 꼴을 `measure_event` 에 남긴다. 계획 진행 루프(`loops::plan_progress`)의 tick 에서 돈다.
+//!
+//! - 스냅숏(스위치 `turn` 부터, [`PLAN_DISPOSE_SNAPSHOT_PRIVILEGES`] 가 있을 때): 미처분 단계를 계획 행의 `dispose` 칸에 적는다
+//!   (`core::plan_dispose_snapshot` — 바뀔 때와 심박에만). 읽기 답(`core::thread_plan_read`·`core::msg_list`)이 그것을 싣는다.
+//!   `doc`·`rev`·`updated_at` 은 건드리지 않는다. 그림자(`shadow`)에서는 아무 행도 쓰지 않는다.
 //!
 //! - 스위치: [`SWITCH_ENV`] 가 `shadow`·`turn`·`on` 일 때([`mode`]). 기본은 꺼짐이고, 꺼져 있으면 아무것도 읽지 않는다.
 //!   `turn` 부터는 턴 끝 검사(HD2′, `core::objective_loop`)가 [`undisposed_for`] 로 한 스레드를 읽어 관리자를 다시 부른다.
@@ -12,6 +16,7 @@
 //! - 「불렀을지」는 훑기 시점의 근삿값이다 — 실제 다시 부름은 턴 끝 검사가 한다(스위치 `turn` 부터).
 use crate::core::measure::Event;
 use crate::core::plan_dispose::{self as judge, Facts, Recall};
+use crate::core::plan_dispose_snapshot::{self as snapshot, Snapshot};
 use crate::core::plan_progress::{self as progress, Card};
 use crate::core::wake_deliver::is_uuid_shaped;
 use crate::loops::plan_progress::{AGENTS_SQL, CARDS_SQL, LEASES_SQL, PLANS_SQL};
@@ -161,6 +166,53 @@ pub const PLAN_DISPOSE_ROOT_PRIVILEGES: &[(&str, &str)] = &[
     ("work.closed_at", "SELECT"),
 ];
 
+/// 스냅숏 칸을 읽고 쓰는 권한 — 없으면 스냅숏만 빠진다(화면 표시가 없다).
+pub const PLAN_DISPOSE_SNAPSHOT_PRIVILEGES: &[(&str, &str)] = &[
+    ("thread_plan.dispose", "SELECT"),
+    ("thread_plan.dispose", "UPDATE"),
+];
+
+/// 계획들의 스냅숏 칸 — (스레드, 칸).
+pub const SNAPS_SQL: &str =
+    "select root_id::text, dispose::text from thread_plan where root_id = any($1::uuid[])";
+
+/// 스냅숏 칸만 고친다 — `rev`·`updated_at`·`doc` 은 건드리지 않는다.
+pub const SNAP_WRITE_SQL: &str =
+    "update thread_plan set dispose = $2::jsonb where root_id = $1::uuid";
+
+/// 관리자를 부른 때를 스냅숏에 적는다(HD2′·HD3′) — 스냅숏에 있는 단계만, 한 문장으로(읽고 고쳐 쓰는 사이 훑기가 끼어들지 않게).
+/// `$2` 단계 id 들. 적힌 스냅숏이 없으면 아무 행도 바뀌지 않는다.
+pub const SNAP_WOKEN_SQL: &str = "update thread_plan p set dispose = jsonb_set(p.dispose, '{steps}',       (select coalesce(jsonb_object_agg(e.key, case when e.key = any($2::text[])                 then e.value || jsonb_build_object('wokenAt', extract(epoch from now())::int8) else e.value end), '{}'::jsonb)          from jsonb_each(p.dispose->'steps') e))       where p.root_id = $1::uuid and jsonb_typeof(p.dispose->'steps') = 'object'         and p.dispose->'steps' ?| $2::text[]";
+
+/// 스냅숏이 켜졌나 — 기동 때 한 번 정한다([`enable_snapshot`]). 턴 끝 검사가 부른 때를 적을지에 쓴다.
+static SNAP: OnceLock<()> = OnceLock::new();
+
+/// 스냅숏을 켠다(프로세스에 한 번). 스위치가 `turn`·`on` 이고 [`PLAN_DISPOSE_SNAPSHOT_PRIVILEGES`] 가 있을 때 `main.rs` 가 부른다.
+pub fn enable_snapshot() {
+    let _ = SNAP.set(());
+}
+
+/// 스냅숏이 켜졌나.
+pub fn snapshot_enabled() -> bool {
+    SNAP.get().is_some()
+}
+
+/// 관리자를 부른 때를 적는다 — 스냅숏이 꺼져 있거나 단계가 없으면 아무것도 하지 않는다. 실패는 로그 한 줄로 삼킨다(표시가 빠질 뿐이다).
+pub async fn note_woken(pool: &PgPool, root: &str, steps: &[(String, judge::Shape)]) {
+    if !snapshot_enabled() || steps.is_empty() || !is_uuid_shaped(root) {
+        return;
+    }
+    let ids: Vec<String> = steps.iter().map(|(id, _)| id.clone()).collect();
+    if let Err(e) = sqlx::query(SNAP_WOKEN_SQL)
+        .bind(root)
+        .bind(&ids)
+        .execute(pool)
+        .await
+    {
+        eprintln!("loop plan.progress: dispose woken note failed: {e}");
+    }
+}
+
 /// 지난 기록의 한 줄 — 요약에서 시간을 뺀 것.
 type Seen = (judge::Summary, &'static str, Option<bool>);
 
@@ -178,6 +230,8 @@ pub struct DisposeState {
     known: HashMap<String, HashSet<String>>,
     /// 이번 훑기에서 깨울 것 — [`take_wakes`] 가 꺼내 간다.
     wakes: Vec<Wake>,
+    /// 스냅숏을 적나([`PLAN_DISPOSE_SNAPSHOT_PRIVILEGES`], 스위치 `turn` 부터).
+    pub snap: bool,
 }
 
 impl DisposeState {
@@ -186,6 +240,12 @@ impl DisposeState {
             roots,
             ..Self::default()
         }
+    }
+
+    /// 스냅숏 쓰기를 켠다.
+    pub fn with_snapshot(mut self, on: bool) -> Self {
+        self.snap = on;
+        self
     }
 
     /// [`new`](Self::new) 에 훑기 깨움을 켠 것.
@@ -459,7 +519,7 @@ async fn gather(
     })
 }
 
-/// 훑기 한 번 — 남길 줄들. 읽기만 한다.
+/// 훑기 한 번 — 남길 줄들. 스냅숏이 켜져 있으면([`DisposeState::snap`]) 바뀐 계획의 `dispose` 칸을 고친다. 그 밖에는 읽기만 한다.
 pub async fn sweep(pool: &PgPool, state: &mut DisposeState) -> Result<Vec<Event>, sqlx::Error> {
     let started = std::time::Instant::now();
     let rows: Vec<(String, String, String, i64)> =
@@ -491,10 +551,35 @@ pub async fn sweep(pool: &PgPool, state: &mut DisposeState) -> Result<Vec<Event>
     } else {
         HashSet::new()
     };
+    let mut snaps: HashMap<String, Snapshot> = if state.snap {
+        let rows: Vec<(String, String)> = sqlx::query_as(SNAPS_SQL)
+            .bind(plans.iter().map(|(r, _, _)| r.clone()).collect::<Vec<_>>())
+            .fetch_all(pool)
+            .await?;
+        rows.into_iter()
+            .map(|(root, raw)| {
+                let v: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+                (root, Snapshot::parse(&v))
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
     let sweep_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
     let mut out = vec![];
     for (root, channel, doc) in &plans {
         let facts = g.facts(root);
+        // 스냅숏 — 그 사이 지워진 계획(행이 없다)은 건너뛴다.
+        if let Some(prev) = snaps.remove(root) {
+            let (next, dirty) = snapshot::tick(&prev, g.now, &judge::details(doc, &facts));
+            if dirty {
+                sqlx::query(SNAP_WRITE_SQL)
+                    .bind(root)
+                    .bind(next.to_json().to_string())
+                    .execute(pool)
+                    .await?;
+            }
+        }
         let summary = judge::summarize(&judge::dispose(doc, &facts), MAX_STEPS);
         let recall = judge::recall(
             doc,
@@ -759,5 +844,34 @@ mod tests {
                 .iter()
                 .all(|(n, p)| n.starts_with("work.") && *p == "SELECT")
         );
+    }
+
+    #[test]
+    fn snapshot_writes_touch_only_the_dispose_column() {
+        assert_eq!(
+            SNAP_WRITE_SQL,
+            "update thread_plan set dispose = $2::jsonb where root_id = $1::uuid"
+        );
+        assert!(SNAPS_SQL.starts_with("select ") && SNAPS_SQL.contains("any($1::uuid[])"));
+        for sql in [SNAP_WRITE_SQL, SNAP_WOKEN_SQL] {
+            assert!(sql.starts_with("update thread_plan"));
+            assert!(sql.contains("root_id = $1::uuid"));
+            // 판(`rev`)·고친 때·문서는 건드리지 않는다.
+            for w in ["rev", "updated_at", "doc"] {
+                assert!(!sql.contains(w), "{w}");
+            }
+        }
+        // 부른 때는 스냅숏에 이미 있는 단계에만 적는다.
+        assert!(SNAP_WOKEN_SQL.contains("p.dispose->'steps' ?| $2::text[]"));
+        assert_eq!(
+            PLAN_DISPOSE_SNAPSHOT_PRIVILEGES,
+            [
+                ("thread_plan.dispose", "SELECT"),
+                ("thread_plan.dispose", "UPDATE")
+            ]
+        );
+        // 그림자 상태는 스냅숏을 쓰지 않는다.
+        assert!(!DisposeState::new(true).snap && !DisposeState::waking(true).snap);
+        assert!(DisposeState::new(true).with_snapshot(true).snap);
     }
 }

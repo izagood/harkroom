@@ -102,7 +102,7 @@ pub const LATE_MAX_AGE_SEC: i32 = 24 * 60 * 60;
 /// 한 번 훑을 때 판정하는 임대 수 상한.
 pub const LATE_BATCH: i64 = 20;
 
-/// 사람에게 건 열린 카드(답도 닫힘도 없는 것) — 지워진 글·권한 카드는 뺀다(`loops::plan_progress::ASKING_SQL` 과 같은 규칙).
+/// 사람에게 건 열린 카드(답도 닫힘도 없는 것) — 지워진 글·권한 카드는 뺀다(`loops::plan_progress::CARDS_SQL` 과 같은 규칙).
 macro_rules! open_ask {
     ($agent:literal, $thread:literal) => {
         concat!(
