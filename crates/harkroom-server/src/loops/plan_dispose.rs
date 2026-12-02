@@ -203,6 +203,8 @@ impl DisposeState {
 pub struct Wake {
     pub root: String,
     pub manager: String,
+    /// 관리자를 적은 계정(`managerBy`) — 그 계정이 관리자를 부를 수 있을 때만 깨운다([`may_wake`]).
+    pub manager_by: String,
     /// 미처분 단계 — 새로 생긴 것이 앞이다, [`RECALL_STEPS`] 개까지.
     pub steps: Vec<(String, judge::Shape)>,
 }
@@ -230,6 +232,46 @@ pub fn fresh_undisposed(
         .filter(|(id, _)| known.is_none_or(|k| !k.contains(id)))
         .map(|(id, _)| id.clone())
         .collect()
+}
+
+/// 훑기 깨움의 호출 판정([`may_wake`])이 읽는 권한 — `invoke_gate::may_invoke`(멘션 판정)가 읽는 표다. 없으면 깨움을 켜지 않는다.
+pub const WAKE_GATE_PRIVILEGES: &[(&str, &str)] = &[
+    ("account", "SELECT"),
+    ("agent_config", "SELECT"),
+    ("agent_invoker", "SELECT"),
+    ("agent_owner_delegate", "SELECT"),
+    ("channel", "SELECT"),
+    ("channel_member", "SELECT"),
+];
+
+/// 서버가 관리자를 스스로 깨워도 되나 — 관리자를 적은 계정(`managerBy`)이 그 채널에서 관리자를 부를 수 있을 때만
+/// (`thread_plan_start` 의 「시작」 판정과 같은 꼴, 글 멘션과 같은 `may_invoke`). 관리자가 스스로 적었으면 통과다.
+/// `managerBy` 가 없거나 관리자가 에이전트가 아니면 깨우지 않는다. 판정 오류는 호출부가 깨우지 않는 쪽으로 읽는다.
+pub async fn may_wake(
+    pool: &PgPool,
+    channel: &str,
+    manager_by: Option<&str>,
+    manager: &str,
+) -> sqlx::Result<bool> {
+    use crate::core::invoke_gate::{Ctx, Via, invoke_facts, may_invoke};
+    let Some(by) = manager_by.filter(|b| is_uuid_shaped(b)) else {
+        return Ok(false);
+    };
+    if by.eq_ignore_ascii_case(manager) {
+        return Ok(true);
+    }
+    let mut conn = pool.acquire().await?;
+    let facts = invoke_facts(&mut conn, &[manager.to_string()]).await?;
+    let Some(f) = facts.get(manager) else {
+        return Ok(false);
+    };
+    let ctx = Ctx {
+        caller_id: by,
+        channel_id: channel,
+        via: Via::Mention,
+        reply_grant_thread_id: None,
+    };
+    may_invoke(&mut conn, f, &ctx).await
 }
 
 /// 자동 진행이 켜진 계획.
@@ -472,7 +514,19 @@ pub async fn sweep(pool: &PgPool, state: &mut DisposeState) -> Result<Vec<Event>
                 auto.contains(root),
                 state.primed,
             );
-            if !fresh.is_empty() && is_uuid_shaped(&manager) {
+            let manager_by = doc["managerBy"].as_str().map(str::to_lowercase);
+            let allowed = if fresh.is_empty() || !is_uuid_shaped(&manager) {
+                false
+            } else {
+                // 판정 오류는 깨우지 않는다(fail-closed) — 그림자 기록은 그대로 남긴다.
+                may_wake(pool, channel, manager_by.as_deref(), &manager)
+                    .await
+                    .unwrap_or_else(|e| {
+                        eprintln!("loop plan.progress: dispose wake gate failed: {e}");
+                        false
+                    })
+            };
+            if allowed && let Some(manager_by) = manager_by {
                 let mut steps: Vec<(String, judge::Shape)> = summary
                     .undisposed
                     .iter()
@@ -489,6 +543,7 @@ pub async fn sweep(pool: &PgPool, state: &mut DisposeState) -> Result<Vec<Event>
                 state.wakes.push(Wake {
                     root: root.clone(),
                     manager,
+                    manager_by,
                     steps,
                 });
             }

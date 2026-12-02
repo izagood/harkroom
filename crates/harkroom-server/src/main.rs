@@ -6766,7 +6766,21 @@ async fn plan_dispose_state(
         );
     }
     // HD3′ — 스위치 `on` 이면 훑기 깨움도 한다(실제로 부르는 것은 목적 루프가 `on` 이고 턴 끝 검사가 켜졌을 때만).
-    let waking = pd::mode(std::env::var(pd::SWITCH_ENV).ok().as_deref()) == pd::Mode::On;
+    // 깨움은 관리자를 적은 계정의 호출 판정(`WAKE_GATE_PRIVILEGES`)을 읽을 수 있을 때만.
+    let waking = pd::mode(std::env::var(pd::SWITCH_ENV).ok().as_deref()) == pd::Mode::On
+        && match write::missing_in(pool, pd::WAKE_GATE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: loop plan.progress dispose wake off — missing privileges {m:?}");
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: loop plan.progress dispose wake off — privilege check failed: {e}"
+                );
+                false
+            }
+        };
     Some(if waking {
         pd::DisposeState::waking(roots)
     } else {

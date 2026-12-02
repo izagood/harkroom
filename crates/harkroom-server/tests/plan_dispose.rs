@@ -1,7 +1,8 @@
 //! 단계 처분 판정의 그림자 훑기(`loops::plan_dispose`)가 실제 스키마에서 근거(단계가 적힌 열린 위임·담당의 턴 임대·단계에 단
 //! 카드·PR 감시·멈춤 카드·뿌리 작업)를 읽고, 아무것도 쓰지 않는지 본다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use harkroom_server::loops::plan_dispose::{
-    DisposeState, KIND_PLAN_DISPOSE, PLAN_DISPOSE_PRIVILEGES, PLAN_DISPOSE_ROOT_PRIVILEGES, sweep,
+    DisposeState, KIND_PLAN_DISPOSE, PLAN_DISPOSE_PRIVILEGES, PLAN_DISPOSE_ROOT_PRIVILEGES,
+    WAKE_GATE_PRIVILEGES, sweep, take_wakes,
 };
 use harkroom_server::loops::plan_progress::PLAN_PROGRESS_PRIVILEGES;
 use serde_json::{Value, json};
@@ -324,4 +325,90 @@ async fn dispose_reads_each_ground_and_writes_nothing() {
     assert_eq!(of_root(sweep(&admin, &mut state).await.unwrap()), 1);
     assert_eq!(of_root(sweep(&admin, &mut state).await.unwrap()), 0);
     assert_eq!(one(&admin, stamp, &[&root]).await, after_edit);
+}
+
+/// 훑기 깨움(HD3′)은 관리자를 적은 계정(`managerBy`)이 관리자를 부를 수 있을 때만 깨운다 — 부를 권한 없는 계정이 남의 에이전트를
+/// `managerId` 로 적으면 줄이 서지 않는다. 관리자 본인·관리자의 소유자가 적었으면 깨우고, `managerBy` 가 없으면 깨우지 않는다.
+#[tokio::test]
+async fn dispose_wake_needs_manager_by_to_invoke_manager() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let missing = harkroom_server::write::missing_in(&admin, WAKE_GATE_PRIVILEGES, &[])
+        .await
+        .unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+
+    let account = "insert into account(handle, display_name, kind, login_id) \
+         values ($1, $1, $2, case when $2 = 'human' then $1 end) returning id::text";
+    let owner = one(&admin, account, &["pdw_owner", "human"]).await;
+    let lead = one(&admin, account, &["pdw_lead", "agent"]).await;
+    let writer = one(&admin, account, &["pdw_writer", "agent"]).await;
+    run(
+        &admin,
+        "insert into agent_config(account_id, invoke_scope, owner_account_id) values ($1::uuid, 'owner', $2::uuid)",
+        &[&lead, &owner],
+    )
+    .await;
+    let ch = one(
+        &admin,
+        "insert into channel(name, kind) values ('pdw-rs', 'standard') returning id::text",
+        &[],
+    )
+    .await;
+    let root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'x', 'user') returning id::text",
+        &[&ch, &owner],
+    )
+    .await;
+    let doc = |by: Option<&str>, n: usize| {
+        let steps: Vec<Value> = (1..=n)
+            .map(|i| {
+                json!({"id": format!("s{i}"), "title": "t", "state": "pending", "assigneeId": lead,
+                "links": [], "dependsOn": []})
+            })
+            .collect();
+        let mut d = json!({"goal": "", "managerId": lead, "groups": [], "steps": steps});
+        if let Some(by) = by {
+            d["managerBy"] = json!(by);
+        }
+        d.to_string()
+    };
+    run(
+        &admin,
+        "insert into thread_plan(root_id, channel_id, doc) values ($1::uuid, $2::uuid, $3::jsonb)",
+        &[&root, &ch, &doc(Some(&writer), 1)],
+    )
+    .await;
+    let set = "update thread_plan set doc = $2::jsonb where root_id = $1::uuid";
+    let mut state = DisposeState::waking(true);
+    let wakes = async |state: &mut DisposeState| {
+        sweep(&admin, state).await.unwrap();
+        take_wakes(state)
+            .into_iter()
+            .filter(|w| w.root == root)
+            .collect::<Vec<_>>()
+    };
+    // 첫 훑기는 기준만.
+    assert!(wakes(&mut state).await.is_empty());
+    // 부를 권한 없는 계정이 적은 관리자 — 새 미처분이 생겨도 깨우지 않는다.
+    run(&admin, set, &[&root, &doc(Some(&writer), 2)]).await;
+    assert!(wakes(&mut state).await.is_empty());
+    // 관리자 본인이 적었으면 깨운다.
+    run(&admin, set, &[&root, &doc(Some(&lead), 3)]).await;
+    let w = wakes(&mut state).await;
+    assert_eq!(w.len(), 1);
+    assert_eq!(
+        (w[0].manager.as_str(), w[0].manager_by.as_str()),
+        (lead.as_str(), lead.as_str())
+    );
+    // 관리자의 소유자(호출 범위 owner)가 적었으면 깨운다.
+    run(&admin, set, &[&root, &doc(Some(&owner), 4)]).await;
+    assert_eq!(wakes(&mut state).await.len(), 1);
+    // 적은 계정이 없으면 깨우지 않는다.
+    run(&admin, set, &[&root, &doc(None, 5)]).await;
+    assert!(wakes(&mut state).await.is_empty());
 }
