@@ -430,7 +430,7 @@ pub(crate) async fn reveal_with(
         })
         .transpose()?;
 
-    let log = |result: &'static str, reason: Option<RevealDenial>, version: Option<i32>| {
+    let log = |result: &'static str, reason: Option<&'static str>, version: Option<i32>| {
         let (secret, lease) = (&secret, &lease);
         async move {
             let Some(s) = secret else {
@@ -446,7 +446,7 @@ pub(crate) async fn reveal_with(
                 .bind(lease.as_ref().map(|l| &l.channel_id))
                 .bind(lease.as_ref().map(|l| &l.thread_root_id))
                 .bind(result)
-                .bind(reason.map(RevealDenial::code))
+                .bind(reason)
                 .bind(now)
                 .execute(&st.write)
                 .await
@@ -455,7 +455,7 @@ pub(crate) async fn reveal_with(
     };
     macro_rules! deny {
         ($d:expr) => {{
-            log("denied", Some($d), None).await?;
+            log("denied", Some($d.code()), None).await?;
             return Ok(Revealed::Denied($d));
         }};
     }
@@ -482,6 +482,37 @@ pub(crate) async fn reveal_with(
         .await?;
     if let Some(d) = judge_grants(&grants, s.own_agent, &l.channel_id, operator_id) {
         deny!(d);
+    }
+    // MO4 기기 판정 — 에이전트 길과 조합 길이 둘 다 지난다(`secret_device` 머리말).
+    let mode = super::secret_device::mode();
+    if mode != super::secret_device::Mode::Off {
+        let (bound, unbound) =
+            super::secret_device::live_kinds(&grants, &l.channel_id, operator_id);
+        let device = match super::secret_device::read(&st.write, agent_id, operator_id, &s.id).await
+        {
+            Ok(d) => Some(d),
+            // 켜져 있으면 못 읽은 것을 통과로 읽지 않는다.
+            Err(e) if mode == super::secret_device::Mode::On => return Err(e),
+            Err(_) => {
+                eprintln!("core: secret device shadow read failed");
+                None
+            }
+        };
+        if let Some(d) = device
+            && !super::secret_device::allows(bound, unbound, d)
+        {
+            if mode == super::secret_device::Mode::On {
+                log("denied", Some(super::secret_device::DENY_REASON), None).await?;
+                return Ok(Revealed::Denied(RevealDenial::WrongOperator));
+            }
+            super::measure::record(super::secret_device::shadow_event(
+                &s.id,
+                agent_id,
+                operator_id,
+                bound,
+                unbound,
+            ));
+        }
     }
     let cur: Option<(i32, String)> = sqlx::query_as(CURRENT_SQL)
         .bind(&s.id)
