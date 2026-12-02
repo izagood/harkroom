@@ -187,6 +187,7 @@ pub mod review_verdict;
 pub mod root_budget;
 pub mod saved;
 pub mod search_rest;
+pub mod secret_device;
 pub mod secret_grant_give;
 pub mod secret_reveal;
 pub mod secret_writes;

@@ -54,6 +54,13 @@ pub const SECRET_GRANT_GIVE_PRIVILEGES: &[(&str, &str)] = &[
     ("audit_log.detail", "INSERT"),
 ];
 
+/// `operator: <기기 id>` 를 받는가 — 허용 표 관리(`HARKROOM_MULTI_DEVICE`)와 꺼내기 기기 판정(`HARKROOM_SECRET_DEVICE`)이 둘 다
+/// 켜져 있을 때만. 꺼져 있으면 지금처럼 400 이다.
+fn device_pick_on() -> bool {
+    super::device_allow::manage_on()
+        && super::secret_device::mode() != super::secret_device::Mode::Off
+}
+
 const EXPIRED_SQL: &str = "select 1 from secret where id = $1::uuid and expires_at <= now()";
 const AGENT_SQL: &str = "select a.id::text, asg.operator_id::text, c.owner_account_id::text from account a \
        left join agent_assignment asg on asg.agent_id = a.id \
@@ -72,6 +79,8 @@ struct Grant {
     agent_id: String,
     channel_id: Option<String>,
     current: bool,
+    /// MO4 — `operator: <기기 id>`: 소유자가 고른 기기 하나(그 에이전트에 배정됐거나 허용 표에 유효해야 한다).
+    device: Option<String>,
 }
 
 /// zod `grantBody` — 모르는 키는 버린다. 본문이 없으면 `{}`(TS `req.body ?? {}`).
@@ -91,16 +100,18 @@ fn parse(body: &Body) -> Option<Grant> {
         Some(Value::String(s)) if crate::lists::is_zod_uuid(s) => Some(s.clone()),
         _ => return None,
     };
-    let current = match o.get("operator") {
-        None => true,
-        Some(Value::String(s)) if s == "current" => true,
-        Some(Value::String(s)) if s == "any" => false,
+    let (current, device) = match o.get("operator") {
+        None => (true, None),
+        Some(Value::String(s)) if s == "current" => (true, None),
+        Some(Value::String(s)) if s == "any" => (false, None),
+        Some(Value::String(s)) if crate::lists::is_zod_uuid(s) => (false, Some(s.clone())),
         _ => return None,
     };
     Some(Grant {
         agent_id: agent_id.to_owned(),
         channel_id,
         current,
+        device,
     })
 }
 
@@ -126,7 +137,7 @@ pub async fn give(
             "only the secret owner can grant it",
         );
     }
-    let Some(g) = parse(&body) else {
+    let Some(g) = parse(&body).filter(|g| g.device.is_none() || device_pick_on()) else {
         // 문구는 TS(zod 오류 JSON)와 다르다 — 대조는 상태·코드만 본다.
         return json_err(StatusCode::BAD_REQUEST, "bad_request", "body: invalid");
     };
@@ -182,17 +193,34 @@ pub async fn give(
             "the agent is not assigned to an operator; assign it first or grant with operator: \"any\"",
         );
     }
-    let bound = if g.current { operator_id } else { None };
-    let grant_id: String = match sqlx::query_scalar(UPSERT_SQL)
+    let bound = if g.current {
+        operator_id
+    } else {
+        g.device.clone()
+    };
+    // MO4 — 기기를 고르면 그 기기가 이 에이전트에 열리는지 쓰기 문장 안에서 다시 읽는다. 없는·회수된·허용 안 된 기기는 같은 409.
+    let sql = if g.device.is_some() {
+        super::secret_device::GIVE_ON_DEVICE_SQL
+    } else {
+        UPSERT_SQL
+    };
+    let grant_id: String = match sqlx::query_scalar(sql)
         .bind(&id)
         .bind(&g.agent_id)
         .bind(&g.channel_id)
         .bind(&bound)
         .bind(&me.id)
-        .fetch_one(&st.write)
+        .fetch_optional(&st.write)
         .await
     {
-        Ok(v) => v,
+        Ok(Some(v)) => v,
+        Ok(None) => {
+            return json_err(
+                StatusCode::CONFLICT,
+                "operator_not_allowed",
+                "that operator cannot run this agent",
+            );
+        }
         Err(e) => return internal(e),
     };
     let ip = crate::writes_settings::ip_of(&parts, &st.trust);
@@ -487,6 +515,12 @@ mod tests {
         assert!(parse(&Body::None).is_none());
         assert!(parse(&Body::Text("x".into())).is_none());
         assert!(parse(&Body::Json(json!({ "agentId": A, "operator": "x" }))).is_none());
+        // MO4 — 기기 id 는 uuid 모양일 때만(켜졌는지는 `give` 가 본다).
+        let dev = parse(&Body::Json(json!({ "agentId": A, "operator": A }))).unwrap();
+        assert!(!dev.current);
+        assert_eq!(dev.device.as_deref(), Some(A));
+        assert!(ok.device.is_none() && any.device.is_none());
+        assert!(!device_pick_on());
         assert!(parse(&Body::Json(json!({ "agentId": A, "channelId": "nope" }))).is_none());
         assert!(parse(&Body::Json(json!({ "agentId": "nope" }))).is_none());
     }
