@@ -1502,7 +1502,7 @@ class _A2uiTableState extends State<A2uiTable> {
     final caption = c['caption'] is String ? c['caption'] as String : null;
     Object? at(List r, int i) => i < r.length ? r[i] : null;
     final cellSize = size * 0.95;
-    Widget cell(Object? v, {bool head = false, required Key key}) {
+    Widget cell(Object? v, {bool head = false, bool right = false, required Key key}) {
       if (v is Map) {
         final text = v['text'];
         return Padding(
@@ -1516,7 +1516,7 @@ class _A2uiTableState extends State<A2uiTable> {
         child: Text(
           isNum ? _num(v) : (v is String ? v : ''),
           key: key,
-          textAlign: isNum ? TextAlign.right : TextAlign.left,
+          textAlign: isNum || right ? TextAlign.right : TextAlign.left,
           softWrap: !isNum,
           style: TextStyle(
             fontSize: cellSize,
@@ -1535,6 +1535,11 @@ class _A2uiTableState extends State<A2uiTable> {
       for (var i = 0; i < cols.length; i++)
         if (rows.isEmpty || rows.any((r) => at(r, i) is String)) i,
     };
+    // 값이 모두 숫자인 열은 머리 칸도 오른쪽에 붙인다 — 머리만 왼쪽이면 눈이 칸마다 흔들린다(12-02 designer iOS nit 5).
+    final numCols = <int>{
+      for (var i = 0; i < cols.length; i++)
+        if (rows.isNotEmpty && rows.every((r) => at(r, i) is num)) i,
+    };
     final table = Table(
       defaultColumnWidth: const IntrinsicColumnWidth(),
       columnWidths: {for (final i in textCols) i: const _WrapColumnWidth()},
@@ -1542,7 +1547,17 @@ class _A2uiTableState extends State<A2uiTable> {
       children: [
         TableRow(
           decoration: BoxDecoration(color: k.surfaceSunken),
-          children: [for (var i = 0; i < cols.length; i++) cell(cols[i], head: true, key: Key('a2ui-th-$id-$i'))],
+          // 머리 칸은 세로 가운데 — 기본 top 이면 한글·라틴 머리의 줄 높이 차이가 2~3px 어긋나 보였다(12-02 designer iOS nit 3).
+          children: [
+            for (var i = 0; i < cols.length; i++)
+              TableCell(
+                verticalAlignment: TableCellVerticalAlignment.middle,
+                child: Align(
+                  alignment: numCols.contains(i) ? Alignment.centerRight : Alignment.centerLeft,
+                  child: cell(cols[i], head: true, right: numCols.contains(i), key: Key('a2ui-th-$id-$i')),
+                ),
+              ),
+          ],
         ),
         for (var r = 0; r < shown.length; r++)
           TableRow(children: [
