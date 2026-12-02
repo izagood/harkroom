@@ -707,7 +707,7 @@ export function A2uiTable({ node }: { node: A2uiComponent }) {
                         data-numeric={num ? 'true' : undefined}
                         className={`${cell} min-w-[4em] ${num ? 'whitespace-nowrap text-right tabular-nums' : 'text-left'}`}
                       >
-                        {num ? String(v) : <div data-testid="a2ui-table-text" className="max-w-[24em] break-words">{String(v)}</div>}
+                        {num ? String(v) : <div data-testid="a2ui-table-text" className="min-w-[7em] max-w-[24em] break-words">{String(v)}</div>}
                       </td>
                     );
                   })}
