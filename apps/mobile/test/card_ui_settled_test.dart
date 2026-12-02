@@ -12,6 +12,7 @@ import 'package:harkroom/session/session_store.dart';
 import 'package:harkroom/state/app_scope.dart';
 import 'package:harkroom/state/app_state.dart';
 import 'package:harkroom/theme.dart';
+import 'package:harkroom/ui/tokens.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
@@ -146,6 +147,11 @@ void main() {
     expect(find.byKey(const Key('card-status')), findsOneWidget);
     // 누르는 칸은 44pt 이상(designer n2)
     expect(tester.getSize(find.byKey(const Key('card-pick-anyway-m1'))).height, greaterThanOrEqualTo(44));
+    // 제목처럼 보이지 않게 흐린 글색 + 점선 밑줄(데스크톱과 같은 꼴, designer nit)
+    final pickStyle = tester.widget<Text>(find.descendant(of: find.byKey(const Key('card-pick-anyway-m1')), matching: find.byType(Text))).style!;
+    expect(pickStyle.color, HarkroomTokens.light.fgMuted);
+    expect(pickStyle.decoration, TextDecoration.underline);
+    expect(pickStyle.decorationStyle, TextDecorationStyle.dashed);
     await tester.tap(find.byKey(const Key('card-pick-anyway-m1')));
     await tester.pump();
     expect(find.byKey(const Key('card-pick-anyway-m1')), findsNothing);
