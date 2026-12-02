@@ -203,7 +203,8 @@ pub struct AuditEntry<'a> {
 }
 
 /// TS `recordAudit` — 실패해도 요청을 막지 않는다(기록만 남긴다).
-pub async fn record_audit(pool: &PgPool, e: AuditEntry<'_>) {
+/// 적었으면 참 — 실패는 로그 한 줄로 삼킨다. 대부분은 결과를 버리고, 그 줄에 기대는 답을 내는 곳만 본다(N8c 임대 발급).
+pub async fn record_audit(pool: &PgPool, e: AuditEntry<'_>) -> bool {
     let r = sqlx::query(
         "insert into audit_log (action, actor_id, actor_handle, target, ip, detail) \
          values ($1, $2::uuid, $3, $4, $5, $6::jsonb)",
@@ -216,13 +217,14 @@ pub async fn record_audit(pool: &PgPool, e: AuditEntry<'_>) {
     .bind(e.detail.to_string())
     .execute(pool)
     .await;
-    if let Err(err) = r {
+    if let Err(err) = &r {
         eprintln!(
             "front: audit record failed ({}): {}",
             e.action,
             err.as_database_error().map_or("io", |_| "db")
         );
     }
+    r.is_ok()
 }
 
 /// fastify 가 읽은 본문. `None` 은 TS 의 `req.body === undefined`(본문 없음)다.

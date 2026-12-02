@@ -211,7 +211,10 @@ pub async fn issue(
                     }),
                 ),
             };
-            record_audit(&st.write, entry).await;
+            // N8c — 목적 루프는 「끝 선언을 아는 러너인가」를 이 발급 줄의 caps 로 읽는다(`objective_loop::DECLARED_SQL`).
+            // 줄이 안 적혔으면 판정은 `no_caps` 로 건너뛰므로, 아래 건너뜀 알림도 싣지 않는다 — 실으면 러너는 대리 실패를 건너뛰고
+            // 루프는 맡지 않아 그 턴이 닫히지도 다시 불리지도 않는다. 알림이 없으면 러너의 대리 실패가 그대로 나간다(닫는 쪽).
+            let recorded = record_audit(&st.write, entry).await;
             // I2d — 잡은 줄에 이 턴을 적고(잡기 켬), 그 턴의 뿌리 작업을 running 으로(스위치). 요청 밖에서 돈다.
             super::work_run::turn_started(super::work_run::Started {
                 lease_id: i.lease_id.clone(),
@@ -227,7 +230,7 @@ pub async fn issue(
             });
             // FX1a — 목적 루프가 이 임대의 턴 끝을 맡으면(루프 `on` + 이 임대의 러너 표지) 알린다 — 러너가 담당 쪽 대리 실패를
             // 건너뛴다. 아니면 칸을 싣지 않는다(답 모양 그대로).
-            if super::objective_loop::covers(super::objective_loop::switch(), &caps) {
+            if recorded && super::objective_loop::covers(super::objective_loop::switch(), &caps) {
                 lease[super::objective_loop::LEASE_FIELD] = json!(true);
             }
             no_store(ok_json(&json!({ "lease": lease })))
