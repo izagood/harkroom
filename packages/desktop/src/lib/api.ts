@@ -1381,6 +1381,10 @@ export class ApiClient {
   createExecKeyCredential(name: string, keyLinkId: string, harnesses: string[]): Promise<{ id: string }> {
     return this.req('POST', '/exec/credentials', { name, kind: 'key', keyLinkId, harnesses });
   }
+  /** 풀 줄 이름 바꾸기(s308 ①) — 그 오퍼레이터의 주인만(관리자도 못 한다). 이름이 겹치면 409. */
+  async renameExecCredential(id: string, name: string): Promise<void> {
+    await this.req('PATCH', `/exec/credentials/${id}`, { name });
+  }
   /** 키 연결 목록 — 자격 줄을 만들 때 고를 재료. */
   async execKeyLinks(): Promise<ExecKeyLinkRow[]> {
     return (await this.req<{ keyLinks: ExecKeyLinkRow[] }>('GET', '/exec/key-links')).keyLinks;
