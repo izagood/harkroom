@@ -6471,11 +6471,17 @@ async fn enable_wake_readers(read: &sqlx::PgPool, write: Option<&sqlx::PgPool>) 
 }
 
 /// E3-2 깨움 행 정본 — 에이전트의 폴·읽음·임대를 깨움 행에서만. `HARKROOM_WAKE_ONLY` 가 `read`·`on` 이 아니면 켜지 않는다(`on` 은
-/// 이 판에서 `read` 와 같다). 턴 원천(EB)·나머지 읽는 곳(ED)이 켜져 있어야 하고, 두 풀에 깨움 표 칸 권한이 있어야 한다 — 하나라도
+/// 여기에 더해 에이전트 inbox 쓰기를 멈춘다, E3-4 — 같이 쓰기와 [`wake_only::WAKE_ONLY_ON_PRIVILEGES`] 가 있어야 한다). 턴 원천(EB)·나머지 읽는 곳(ED)이 켜져 있어야 하고, 두 풀에 깨움 표 칸 권한이 있어야 한다 — 하나라도
 /// 빠지면 켜지 않는다(그때는 지금처럼 inbox 줄에 열린 깨움이 있는지로 거른다). 임대·사슬 판정(`HARKROOM_WAKE_CAUSE`)도 `on` 이어야 한다.
 async fn enable_wake_only(read: &sqlx::PgPool, write: Option<&sqlx::PgPool>) {
     use harkroom_server::core::{wake_cause, wake_only, wake_source};
     let switch = wake_only::switch_from_env();
+    // 되채움(E3-4): `on` 이 아니면 inbox 없는 에이전트 깨움 행을 inbox 로 되채운다 — `on` 에서 값을 내렸을 때 옛 길이 그 부름을 보게.
+    if switch != wake_only::Switch::On
+        && let Some(w) = write
+    {
+        backfill_wake_only(w).await;
+    }
     if switch == wake_only::Switch::Off {
         return;
     }
@@ -6516,11 +6522,55 @@ async fn enable_wake_only(read: &sqlx::PgPool, write: Option<&sqlx::PgPool>) {
             }
         }
     }
+    wake_only::enable();
     if switch == wake_only::Switch::On {
-        eprintln!("front: wake only on is not wired yet — reading only");
+        // 쓰기 중단은 같이 쓰기가 옮긴 줄을 지운다 — 같이 쓰기가 꺼져 있으면 지울 자리가 없다.
+        if !harkroom_server::core::wake_write::enabled() {
+            eprintln!("front: wake only read — wake write is off, inbox writes kept");
+            return;
+        }
+        match write::missing_in(write, wake_only::WAKE_ONLY_ON_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => {
+                wake_only::enable_writes();
+                eprintln!("front: wake only on");
+                return;
+            }
+            Ok(m) => eprintln!("front: wake only read — write pool missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: wake only read — privilege check failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+        return;
     }
     eprintln!("front: wake only read");
-    wake_only::enable();
+}
+
+/// 되채움 — 권한이 없거나 실패하면 적고 지나간다(기동을 막지 않는다).
+async fn backfill_wake_only(write: &sqlx::PgPool) {
+    use harkroom_server::core::wake_only;
+    match write::missing_in(write, wake_only::BACKFILL_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {}
+        Ok(m) => {
+            eprintln!("front: wake backfill skipped — missing privileges {m:?}");
+            return;
+        }
+        Err(e) => {
+            eprintln!(
+                "front: wake backfill skipped ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            );
+            return;
+        }
+    }
+    match wake_only::backfill(write).await {
+        Ok(0) => {}
+        Ok(n) => eprintln!("front: wake backfill {n} rows"),
+        Err(e) => eprintln!(
+            "front: wake backfill failed ({})",
+            e.as_database_error().map_or("io", |_| "db")
+        ),
+    }
 }
 
 /// EC 임대·사슬 판정 이전. `HARKROOM_WAKE_CAUSE` 가 `shadow`·`on` 이 아니면 켜지 않는다. 깨움 행 같이 쓰기가 꺼져 있거나,

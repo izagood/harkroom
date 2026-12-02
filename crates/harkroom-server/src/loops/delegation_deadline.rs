@@ -168,6 +168,16 @@ pub async fn flush_updates(
         .await?;
         // 지운 줄의 깨움도 닫는다 — 갈음된 부름이 깨움 행에만 열려 남지 않게.
         crate::core::wake_write::cancel_deleted(conn, &dropped).await;
+        // 쓰기 중단(E3-4)이면 지울 inbox 줄이 없다 — 같은 걸러내기로 깨움 행을 닫는다.
+        if crate::core::wake_only::writes() {
+            sqlx::query(crate::core::wake_only::CANCEL_SUPERSEDED_SQL)
+                .bind(&lead)
+                .bind(&root)
+                .bind(&delegate)
+                .bind(&message)
+                .execute(&mut *conn)
+                .await?;
+        }
         let converted = sqlx::query(
             "update inbox set reason = 'delegation_update' \
               where account_id = $1::uuid and message_id = $2::uuid and reason in ('mention', 'delegation_update')",

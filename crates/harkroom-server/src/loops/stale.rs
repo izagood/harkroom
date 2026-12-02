@@ -182,12 +182,23 @@ async fn post_one(st: &PostState, group: &[Candidate]) -> Result<bool, sqlx::Err
     let is_dm = msg_post::channel_is_dm(&st.read, &head.channel).await?;
     let disk_free = disk_low_for(st, &head.account).await;
     let mut tx = st.write.begin().await?;
-    let marked: Vec<i64> = sqlx::query_scalar(MARK_SQL)
+    let mut marked: Vec<i64> = sqlx::query_scalar(MARK_SQL)
         .bind(&ids)
         .fetch_all(&mut *tx)
         .await?;
-    // 깨움 행 정본(E3-3)이면 후보를 깨움 행에서 읽으므로 깨움 행에도 표시한다 — 다음 sweep 이 같은 줄을 다시 고르지 않게.
-    if crate::core::wake_only::reads() {
+    // 쓰기 중단(E3-4)이면 에이전트 줄은 깨움 행에만 있다 — 깨움 행에 표시한 번호도 센다.
+    if crate::core::wake_only::writes() {
+        let woke: Vec<i64> = sqlx::query_scalar(crate::core::wake_only::STALE_MARK_RETURNING_SQL)
+            .bind(&ids)
+            .fetch_all(&mut *tx)
+            .await?;
+        marked.extend(
+            woke.into_iter()
+                .filter(|w| !marked.contains(w))
+                .collect::<Vec<_>>(),
+        );
+    } else if crate::core::wake_only::reads() {
+        // 깨움 행 정본(E3-3)이면 후보를 깨움 행에서 읽으므로 깨움 행에도 표시한다 — 다음 sweep 이 같은 줄을 다시 고르지 않게.
         sqlx::query(crate::core::wake_only::STALE_MARK_SQL)
             .bind(&ids)
             .execute(&mut *tx)

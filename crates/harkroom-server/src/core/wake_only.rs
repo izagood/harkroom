@@ -1,7 +1,7 @@
 //! 깨움 행 정본(E3) — 에이전트의 폴·읽음·임대를 **깨움 행(`wake`)에서만** 한다(E3-2). inbox 줄은 아직 같이 쓰이고 같이 읽음 처리된다.
 //!
 //! - 스위치 `HARKROOM_WAKE_ONLY`(`off`(기본) | `read` | `on`). `off` 면 이 모듈은 아무것도 바꾸지 않는다.
-//!   `on`(에이전트 inbox 쓰기 중단)은 뒤 단계(E3-4)가 붙인다 — 이 판에서는 `read` 와 같다.
+//!   `on`(E3-4)은 `read` 에 더해 **에이전트 inbox 쓰기를 멈춘다**([`writes`]) — 아래 「쓰기 중단」.
 //! - 켜는 조건(`main.rs`): 깨움 행 같이 쓰기·턴 원천(`HARKROOM_WAKE_SOURCE=wake`)·나머지 읽는 곳이 모두 켜져 있고, 두 풀에
 //!   [`WAKE_ONLY_READ_PRIVILEGES`]·쓰기 풀에 [`WAKE_ONLY_WRITE_PRIVILEGES`] 가 있을 때. 하나라도 빠지면 켜지 않는다 — 그때는 지금처럼 돈다.
 //! - 폴([`poll_branch`]): 골든 `list_inbox_unread` 의 `from inbox i join message m` 한 곳만 열린 깨움 행을 inbox 줄 모양으로 펼친 것으로
@@ -14,6 +14,16 @@
 //! - 판정·거르개(E3-3, [`alone`]): 「안 읽은 inbox 줄」·「이 글로 불렸나」를 읽던 문장의 `from inbox X` 를 [`INBOX_SHAPE`] —
 //!   사람 계정은 inbox 줄, 에이전트는 깨움 행(닫힌 `canceled` 는 뺌) — 로 바꾼다. 에이전트 줄은 inbox 표를 읽지 않는다.
 //!   칸 이름은 inbox 와 같아 나머지 문장은 그대로 돈다. 임대·사슬 판정(EC)은 [`crate::core::wake_cause::mode`] 가 `on` 으로 읽는다.
+//! - 쓰기 중단(E3-4, `on`): 에이전트 inbox 줄을 넣는 자리는 그대로 두고, 같은 트랜잭션의 같이 쓰기
+//!   ([`crate::core::wake_write::along`])가 그 줄을 깨움 행으로 옮긴 **직후 inbox 줄을 지운다**([`DETACH_SQL`]). 커밋되는 것은 깨움 행
+//!   하나다. `wire_id` 는 지운 inbox 줄의 id 라 같은 수열에서 나오고(새 수열·USAGE 권한 없음) 그 트랜잭션이 이미 내보낸 번호와 같다.
+//!   - 바꿔 적기([`MERGE_SQL`]): 옛 문장이 「있던 `mention` 줄을 위임 줄로 바꿔 적고, 없으면 새로 넣기」였던 자리는 이제 바꿔 적을
+//!     inbox 줄이 없어 새 줄을 넣는다 — 그 새 줄을 같은 (계정, 글)의 깨움 행(inbox 없는 것)에 사유만 맞추고 지운다. 깨움이 둘이 되지 않는다.
+//!   - 갈음([`CANCEL_SUPERSEDED_SQL`])·수정 표시([`VIA_EDIT_SQL`])·오래 안 읽힘 표시([`STALE_MARK_RETURNING_SQL`])는 inbox 줄이 없으니
+//!     깨움 행에 직접 한다.
+//!   - 같이 쓰기가 실패하면 savepoint 가 통째로 되돌아가 inbox 줄이 남는다 — 그 줄은 `read` 처럼 거울이 깨움으로 채운다(잃지 않는다).
+//!   - 되채움([`BACKFILL_SQL`]): 값을 `on` 에서 `read`·`off` 로 내리면 기동 때 inbox 없는 깨움 행을 `id = wire_id` 로 inbox 에 한 번
+//!     되채운다(그 계정·그 글 그대로 — 새 계정 줄을 만들지 않는다).
 //! - 재기([`compare_ids`]): `read` 7일 동안 폴마다 inbox 길이 냈을 id 와 견줘, 다르면 로그 한 줄을 남긴다(id 만, 본문 없음).
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -71,7 +81,104 @@ pub const WAKE_ONLY_WRITE_PRIVILEGES: &[(&str, &str)] = &[
     ("inbox.read_at", "SELECT"),
 ];
 
+/// `on`(쓰기 중단)이 쓰기 풀에서 더 쓰는 권한 — 옮긴 inbox 줄 지우기·깨움 행의 inbox 고리 풀기·바꿔 적기·수정 표시.
+pub const WAKE_ONLY_ON_PRIVILEGES: &[(&str, &str)] = &[
+    ("inbox", "DELETE"),
+    ("inbox", "SELECT"),
+    ("wake.inbox_id", "UPDATE"),
+    ("wake.reason", "UPDATE"),
+    ("wake.team_id", "UPDATE"),
+    ("wake.via_edit", "UPDATE"),
+    ("wake.inbox_id", "SELECT"),
+];
+
+/// 되채움([`BACKFILL_SQL`])이 쓰기 풀에서 쓰는 권한.
+pub const BACKFILL_PRIVILEGES: &[(&str, &str)] = &[
+    ("inbox", "INSERT"),
+    ("inbox", "SELECT"),
+    ("wake", "SELECT"),
+    ("wake.inbox_id", "UPDATE"),
+    ("account", "SELECT"),
+];
+
 static READ: AtomicBool = AtomicBool::new(false);
+static WRITE_ALONE: AtomicBool = AtomicBool::new(false);
+
+/// 쓰기 중단을 켠다(`on`, [`enable`] 뒤에 `main.rs` 가 권한을 본 뒤).
+pub fn enable_writes() {
+    WRITE_ALONE.store(true, Ordering::Relaxed);
+}
+
+/// 에이전트 inbox 쓰기를 멈췄나(`on`) — 켜져 있으면 [`reads`] 도 켜져 있다.
+pub fn writes() -> bool {
+    WRITE_ALONE.load(Ordering::Relaxed) && reads()
+}
+
+/// 글 `$1` 로 계정들 `$2` 에게 막 넣은 에이전트 inbox 줄 가운데, 같은 (계정, 글)에 inbox 없는 깨움 행이 있고 옛 문장이라면 그 줄을
+/// 바꿔 적었을 사유 짝이면 — 깨움 행의 사유(위임이면 팀도)를 맞추고 그 inbox 줄을 지운다. 옛 바꿔 적기 문장처럼 읽은 줄도 맞춘다
+/// (`delegate_inbox_convert`·위임 후속은 `read_at` 을 보지 않는다). 갈음으로 닫힌(`canceled`) 깨움은 고르지 않는다.
+pub const MERGE_SQL: &str = "with m as (\
+       update wake w set reason = i.reason, \
+              team_id = case when i.reason = 'team_delegated' then i.team_id else w.team_id end \
+         from inbox i \
+         join account a on a.id = i.account_id and a.kind = 'agent' \
+        where i.message_id = $1::uuid and i.account_id = any($2::uuid[]) \
+          and not exists (select 1 from wake x where x.inbox_id = i.id) \
+          and w.inbox_id is null and w.account_id = i.account_id and w.message_id = i.message_id \
+          and w.state <> 'canceled' \
+          and ((w.reason = 'mention' and i.reason in ('team_delegated', 'delegation_update')) \
+               or (w.reason = 'delegation_update' and i.reason = 'delegation_update')) \
+       returning i.id) \
+     delete from inbox d using m where d.id = m.id";
+
+/// 옮긴 에이전트 inbox 줄을 지우고 깨움 행의 inbox 고리를 푼다 — 글 `$1`·계정들 `$2` 로 묶인다. 깨움으로 옮겨진 줄만 지운다
+/// (옮기지 못한 줄은 남아 거울이 채운다). 사람 계정 줄은 건드리지 않는다.
+pub const DETACH_SQL: &str = "with d as (\
+       delete from inbox i using account a \
+        where a.id = i.account_id and a.kind = 'agent' \
+          and i.message_id = $1::uuid and i.account_id = any($2::uuid[]) \
+          and exists (select 1 from wake w where w.inbox_id = i.id) \
+       returning i.id) \
+     update wake w set inbox_id = null from d where w.inbox_id = d.id";
+
+/// 위임 후속 갈음(`delegation_deadline`) — 옛 문장이 지우던 「읽지 않은 `delegation_update` 줄」을 깨움 행에서 닫는다. 같은 걸러내기:
+/// 계정 `$1`·스레드 뿌리 `$2`·글쓴이 `$3`, 새 글 `$4` 는 뺀다. inbox 없는 열린 깨움만.
+pub const CANCEL_SUPERSEDED_SQL: &str = "update wake w set state = 'canceled', closed_at = now() \
+       from message m \
+      where w.account_id = $1::uuid and w.reason = 'delegation_update' and w.state in ('pending', 'delivered') \
+        and w.inbox_id is null \
+        and m.id = w.message_id and m.thread_root_id = $2::uuid and m.author_id = $3::uuid and w.message_id <> $4::uuid";
+
+/// 수정으로 새로 부른 계정 표시(`edit_via_edit`)를 깨움 행에도 — inbox 없는 행만(inbox 줄이 있으면 거울이 베낀다).
+pub const VIA_EDIT_SQL: &str = "update wake set via_edit = true \
+      where message_id = $1::uuid and account_id = any($2::uuid[]) and inbox_id is null";
+
+/// 오래 안 읽힘 표시 — [`STALE_MARK_SQL`] 에 표시한 번호를 돌려준다(쓰기 중단이면 inbox 문장이 0줄이라 이 번호로 센다).
+pub const STALE_MARK_RETURNING_SQL: &str = "update wake set stale_notified_at = now() \
+      where wire_id = any($1::bigint[]) and stale_notified_at is null and state in ('pending', 'delivered') \
+     returning wire_id";
+
+/// 되채움 — inbox 없는 에이전트 깨움 행(갈음으로 닫힌 것 빼고)을 `id = wire_id` 로 inbox 에 넣고 고리를 잇는다. 열린 깨움은 안 읽은
+/// 줄로, 닫힌 깨움은 닫힌 시각에 읽은 줄로. 같은 수열에서 나온 번호라 겹치지 않고, 겹쳐도 건너뛴다. 몇 번을 돌아도 같다.
+pub const BACKFILL_SQL: &str = "with b as (\
+       insert into inbox (id, account_id, message_id, reason, read_at, created_at, team_id, via_edit, stale_notified_at) \
+       overriding system value \
+       select w.wire_id, w.account_id, w.message_id, w.reason, \
+              case when w.state in ('pending', 'delivered') then null else w.closed_at end, \
+              w.created_at, w.team_id, w.via_edit, w.stale_notified_at \
+         from wake w join account a on a.id = w.account_id and a.kind = 'agent' \
+        where w.inbox_id is null and w.wire_id is not null and w.state <> 'canceled' \
+       on conflict (id) do nothing \
+       returning id) \
+     update wake w set inbox_id = b.id from b where w.wire_id = b.id and w.inbox_id is null";
+
+/// 되채움을 돈다 — 되채운 줄 수.
+pub async fn backfill(write: &sqlx::PgPool) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query(BACKFILL_SQL)
+        .execute(write)
+        .await?
+        .rows_affected())
+}
 
 /// 켠다(프로세스에 한 번, `main.rs` 가 앞 스위치·권한을 본 뒤).
 pub fn enable() {
@@ -498,5 +605,73 @@ mod tests {
         assert_eq!(compare_ids(&[], &[]), None);
         assert_eq!(compare_ids(&[3, 1], &[1]), Some((vec![3], vec![])));
         assert_eq!(compare_ids(&[1], &[5, 1, 4]), Some((vec![], vec![4, 5])));
+    }
+
+    #[test]
+    fn writes_need_reads_and_start_off() {
+        // 쓰기 중단은 읽기(read)가 켜진 뒤에만 뜻이 있다 — 프로세스 기본은 둘 다 꺼짐.
+        assert!(!writes());
+    }
+
+    #[test]
+    fn detach_deletes_only_moved_agent_rows_of_this_call() {
+        assert!(DETACH_SQL.contains("a.id = i.account_id and a.kind = 'agent'"));
+        assert!(DETACH_SQL.contains("i.message_id = $1::uuid and i.account_id = any($2::uuid[])"));
+        // 깨움으로 옮겨진 줄만 — 옮기지 못한 줄은 남아 거울이 채운다.
+        assert!(DETACH_SQL.contains("exists (select 1 from wake w where w.inbox_id = i.id)"));
+        assert!(
+            DETACH_SQL
+                .ends_with("update wake w set inbox_id = null from d where w.inbox_id = d.id")
+        );
+        assert_eq!(DETACH_SQL.matches("delete from inbox").count(), 1);
+    }
+
+    #[test]
+    fn merge_mirrors_the_old_convert_pairs() {
+        assert!(MERGE_SQL.contains("a.id = i.account_id and a.kind = 'agent'"));
+        assert!(MERGE_SQL.contains("i.message_id = $1::uuid and i.account_id = any($2::uuid[])"));
+        // 같은 계정·같은 글의 inbox 없는 깨움만, 갈음으로 닫힌 것은 빼고.
+        assert!(MERGE_SQL.contains(
+            "w.inbox_id is null and w.account_id = i.account_id and w.message_id = i.message_id"
+        ));
+        assert!(MERGE_SQL.contains("w.state <> 'canceled'"));
+        // `delegate_inbox_convert`(mention → team_delegated)·위임 후속(mention·delegation_update → delegation_update).
+        assert!(MERGE_SQL.contains(
+            "(w.reason = 'mention' and i.reason in ('team_delegated', 'delegation_update'))"
+        ));
+        assert!(
+            MERGE_SQL
+                .contains("(w.reason = 'delegation_update' and i.reason = 'delegation_update')")
+        );
+        assert!(MERGE_SQL.ends_with("delete from inbox d using m where d.id = m.id"));
+    }
+
+    #[test]
+    fn cancel_superseded_matches_the_old_delete() {
+        // 옛 문장: `x.account_id = $1 and x.reason = 'delegation_update' and x.read_at is null and m.thread_root_id = $2
+        // and m.author_id = $3 and x.message_id <> $4`.
+        assert!(CANCEL_SUPERSEDED_SQL.contains(
+            "w.account_id = $1::uuid and w.reason = 'delegation_update' and w.state in ('pending', 'delivered')"
+        ));
+        assert!(CANCEL_SUPERSEDED_SQL.contains(
+            "m.thread_root_id = $2::uuid and m.author_id = $3::uuid and w.message_id <> $4::uuid"
+        ));
+        assert!(CANCEL_SUPERSEDED_SQL.contains("w.inbox_id is null"));
+        assert!(VIA_EDIT_SQL.contains(
+            "message_id = $1::uuid and account_id = any($2::uuid[]) and inbox_id is null"
+        ));
+        assert!(STALE_MARK_RETURNING_SQL.starts_with(STALE_MARK_SQL));
+    }
+
+    #[test]
+    fn backfill_keeps_account_and_number() {
+        assert!(BACKFILL_SQL.contains("overriding system value"));
+        assert!(BACKFILL_SQL.contains("select w.wire_id, w.account_id, w.message_id, w.reason"));
+        assert!(BACKFILL_SQL.contains("a.id = w.account_id and a.kind = 'agent'"));
+        assert!(
+            BACKFILL_SQL
+                .contains("w.inbox_id is null and w.wire_id is not null and w.state <> 'canceled'")
+        );
+        assert!(BACKFILL_SQL.contains("on conflict (id) do nothing"));
     }
 }

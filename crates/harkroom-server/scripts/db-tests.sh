@@ -67,6 +67,9 @@ WAKE_MIRROR_GRANTS=('select, insert, update on wake')
 # 끝의 수열 권한은 단독 쓰기(`write_alone`, WAKE_ALONE_SEQUENCES)만 쓴다 — inbox PK 수열에서 `wire_id` 를 뽑는다.
 WAKE_WRITE_GRANTS=('select, insert, update on wake' 'select on work' 'update (read_at) on inbox' 'usage on sequence inbox_id_seq')
 WAKE_ONLY_GRANTS=('select, insert, update on wake' 'update (read_at, stale_notified_at) on inbox')
+# E3-4 쓰기 중단: 옮긴 inbox 줄을 지우고(delete), 되채움은 inbox 에 넣는다(insert). 같이 쓰기가 읽는 표(account·message·work). 시험이 흉내 내는 위임 바꿔 적기는 inbox 의 reason·team_id 를 고친다.
+WAKE_ONLY_ON_GRANTS=('select, insert, update on wake' 'select, insert, delete on inbox' 'update (read_at, stale_notified_at, reason, team_id) on inbox'
+  'select on account' 'select on message' 'select on work')
 DEVICE_ALLOW_GRANTS=('select, insert, delete on agent_operator_allow')
 CLAIM_SEED_GRANTS=('select (token_hash), insert (token_hash) on claim_token')
 PUSH_GRANTS=(
@@ -197,6 +200,7 @@ grants_for() {
     wake_write) echo WAKE_WRITE_GRANTS ;;
     wake_source | wake_cause) echo WAKE_WRITE_GRANTS ;;
     wake_only) echo WAKE_ONLY_GRANTS ;;
+    wake_only_on) echo WAKE_ONLY_ON_GRANTS ;;
     device_allow) echo DEVICE_ALLOW_GRANTS ;;
     push_loop) echo PUSH_GRANTS ;;
     turn_lease) echo TURN_LEASE_GRANTS ;;
@@ -220,7 +224,7 @@ TESTS=(auth perm operator loops wake outbox_listener retention mandate_idle perm
   ui_action automation_grant claim_seed automation_sweep hook_debounce thread_status thread_plan db_retry deny_accounts invoke_gate deny_channels deny_reset work measure device_allow wake_mirror wake_write
   work_route self_split agent_call_team agent_call_expect delegation_paths self_serve piece_verdict exec_combo exec_combo_pick agent_combo_credential exec_credential agent_exec_credential credential_pins implicit_mention_obligation split_collect work_claim
   memory_when memory_recall_event memory_set_similar thread_stat turn_cap scale_explain turn_end_judge wake_source wake_cause wake_orphan_close wake_redeliver objective objective_loop late_judge memory_hybrid pr_watch_queue ledger_mandate ledger_mandate_merge plan_dispose late_report
-  plan_stall ui_check ui_check_off thread_home root_budget delegation_no_turn_notice review_verdict ask_late_answer path_wait merge_scope text_mention_fanout gate_shadow secret_device root_cascade wake_only)
+  plan_stall ui_check ui_check_off thread_home root_budget delegation_no_turn_notice review_verdict ask_late_answer path_wait merge_scope text_mention_fanout gate_shadow secret_device root_cascade wake_only wake_only_on)
 
 # DB 가 있어야 도는데 위 목록에 **넣지 않은** 시험 — 까닭과 함께 여기 적는다. 셋 다 옛 TS 시험이 픽스처를 깔고 사례를 env
 # (`HARKROOM_AUDIENCE_CHANNELS`·`HARKROOM_MENTION_CASES`·`HARKROOM_FANOUT_CASES`)로 넘겨 답을 맞춰 보던 대조 시험이다. 넘겨 주던
