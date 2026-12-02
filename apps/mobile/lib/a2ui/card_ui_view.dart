@@ -344,7 +344,16 @@ class _CardUiViewState extends State<CardUiView> {
                     key: Key('card-pick-anyway-${widget.message.id}'),
                     style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, 44)),
                     onPressed: () => setState(() => _pickAnyway = true),
-                    child: Text(t.askPickAnyway(ask.options.length)),
+                    // 제목처럼 보이지 않게 — 데스크톱처럼 흐린 글색 + 점선 밑줄(누르는 것임을 알린다).
+                    child: Text(
+                      t.askPickAnyway(ask.options.length),
+                      style: TextStyle(
+                        color: k.fgMuted,
+                        decoration: TextDecoration.underline,
+                        decorationStyle: TextDecorationStyle.dashed,
+                        decorationColor: k.fgMuted,
+                      ),
+                    ),
                   ),
               ],
             ),
@@ -391,11 +400,15 @@ class _CardUiViewState extends State<CardUiView> {
     final grant = widget.origin == 'server_grant';
     // 모바일은 세로로 쌓고 꽉 찬 폭·높이 44(designer Q3-2). 채운 버튼은 server_grant 의 결정 버튼뿐, 거절은 outline(Q3-1).
     const tall = Size.fromHeight(44);
+    // 카드 안 outline 테두리는 fgSubtle(라디오 원과 같은 색, 바탕 대비 3:1 이상), 비활성은 border — 데스크톱 OUTLINE_BTN·
+    // `disabled:border-border` 와 같다. 앱 전체 outlinedButtonTheme 은 건드리지 않는다(다른 화면 버튼에 번지지 않게).
+    final outlineSide = WidgetStateProperty.resolveWith<BorderSide>(
+        (s) => BorderSide(color: s.contains(WidgetState.disabled) ? k.border : k.fgSubtle));
     Widget button(String label, VoidCallback? onPressed, {Key? key, bool outline = false}) => SizedBox(
           width: double.infinity,
           child: grant && !outline
               ? FilledButton(key: key, style: FilledButton.styleFrom(minimumSize: tall), onPressed: _busy || _closed ? null : onPressed, child: Text(label))
-              : OutlinedButton(key: key, style: OutlinedButton.styleFrom(minimumSize: tall), onPressed: _busy || _closed ? null : onPressed, child: Text(label)),
+              : OutlinedButton(key: key, style: OutlinedButton.styleFrom(minimumSize: tall).copyWith(side: outlineSide), onPressed: _busy || _closed ? null : onPressed, child: Text(label)),
         );
 
     switch (c['component']) {
@@ -475,7 +488,7 @@ class _CardUiViewState extends State<CardUiView> {
             Container(
               key: Key('card-choice-list-$id'),
               decoration: BoxDecoration(
-                border: Border.all(color: k.border),
+                border: Border.all(color: _busy || _closed ? k.border : k.fgSubtle),
                 borderRadius: BorderRadius.circular(HarkroomRadius.row),
               ),
               clipBehavior: Clip.antiAlias,
@@ -547,6 +560,7 @@ class _CardUiViewState extends State<CardUiView> {
           children: [
             OutlinedButton(
               key: Key('card-account-$id'),
+              style: ButtonStyle(side: outlineSide),
               onPressed: _busy || _closed
                   ? null
                   : () => _run(() async {

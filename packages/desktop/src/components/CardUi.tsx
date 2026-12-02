@@ -421,7 +421,7 @@ function CardChoice({ node }: { node: A2uiComponent }) {
           const muted = busy && picked !== i;
           return (
             <button key={i} type="button" role="radio" data-testid="card-choice" aria-checked={sel} aria-pressed={sel} disabled={busy || ctx.settled}
-              className={`flex min-h-9 w-full items-center gap-2.5 px-3 py-[7px] text-left ${i > 0 ? 'border-t border-border' : ''} ${pending ? 'bg-surface-hover' : 'hover:bg-surface-hover'} ${muted ? 'text-fg-muted' : 'text-fg'} ${sel ? 'font-medium' : ''} disabled:cursor-default`}
+              className={`flex min-h-9 w-full items-center gap-2.5 px-3 py-[7px] text-left ${i > 0 ? 'border-t border-border' : ''} ${pending ? 'bg-surface-hover' : 'hover:bg-surface-hover'} ${muted ? 'text-fg-muted' : 'text-fg'} ${sel ? 'font-medium' : ''} focus-visible:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent disabled:cursor-default`}
               onClick={() => { setPicked(i); press(node, { index: i }); }}>
               {pending
                 ? <span aria-hidden="true" data-testid="card-choice-spin" className="m-px size-4 shrink-0 animate-spin rounded-full border-2 border-border border-t-accent" />
@@ -485,7 +485,7 @@ export function BundleRow({ node }: { node: A2uiComponent }) {
   const prompt = typeof (item as { prompt?: unknown }).prompt === 'string' ? (item as { prompt: string }).prompt : '';
   return (
     <button type="button" data-testid="card-bundle-row" onClick={() => press(node)}
-      className="flex w-full items-center justify-between gap-2 rounded-row border border-fg-subtle px-2 py-1 text-left text-fg hover:bg-surface-hover">
+      className="flex w-full items-center justify-between gap-2 rounded-row border border-fg-subtle px-2 py-1 text-left text-fg hover:border-fg-muted hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
       <span className="truncate">{prompt || t('cardUi.bundleItem', { n: String((node.item ?? 0) + 1) })}</span>
       <span className="text-meta text-link">{t('cardUi.openSource')}</span>
     </button>
@@ -549,7 +549,7 @@ export function AccountSelect({ node: _node }: { node: A2uiComponent }) {
   };
   if (logins === null) {
     return (
-      <button type="button" data-testid="card-account-open" className={`${btnBase} border border-fg-subtle text-fg hover:bg-surface-hover`} onClick={load}>
+      <button type="button" data-testid="card-account-open" className={`${btnBase} ${OUTLINE_BTN}`} onClick={load}>
         {t('cardUi.account.pick')}
       </button>
     );

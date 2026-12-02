@@ -65,6 +65,12 @@ describe('카드 조작 경계 대비', () => {
     expect(list.className.split(/\s+/)).not.toContain('border-border');
     const second = list.querySelectorAll('button')[1] as HTMLElement;
     expect(second.className.split(/\s+/)).toContain('border-border');
+    // 선택지 줄 키보드 포커스: 목록이 overflow-hidden 이라 바깥 링은 잘린다 → 바탕 + 안쪽 링
+    for (const b of list.querySelectorAll('button')) {
+      const c = (b as HTMLElement).className.split(/\s+/);
+      for (const k of ['focus-visible:bg-surface-hover', 'focus-visible:outline-none', 'focus-visible:ring-2', 'focus-visible:ring-inset',
+        'focus-visible:ring-accent']) expect(c).toContain(k);
+    }
   });
 
   it('계정 고르기 열기 버튼·select 도 fg-subtle, 채운 결정 버튼은 그대로', async () => {
@@ -74,12 +80,25 @@ describe('카드 조작 경계 대비', () => {
       { id: 'grant-once', component: 'GrantButton', grant: 'approve_once' },
     ]);
     render(<CardUi ui={ui} origin="server_grant" message={msg(mergeOnceMeta)} deps={deps()} fallback={null} />);
-    expect(cls('card-account-open')).toContain('border-fg-subtle');
+    // 열기 버튼은 다른 outline 버튼과 같은 반응(hover 테두리·focus 링)
+    for (const k of ['border-fg-subtle', 'bg-surface-raised', 'hover:border-fg-muted', 'focus-visible:ring-2', 'focus-visible:ring-accent',
+      'disabled:border-border']) expect(cls('card-account-open')).toContain(k);
     expect(cls('card-grant')).toContain('bg-accent');
     expect(cls('card-grant')).not.toContain('border-fg-subtle');
     await act(async () => { fireEvent.click(screen.getByTestId('card-account-open')); });
     expect(cls('card-account-select')).toContain('border-fg-subtle');
     expect(cls('card-account-select')).not.toContain('border-border');
+  });
+
+  it('묶음 줄: fg-subtle 테두리에 hover 테두리·focus 링', () => {
+    const ui = tree([
+      { id: 'root', component: 'Column', children: ['row'] },
+      { id: 'row', component: 'BundleRow', item: 0 },
+    ]);
+    const meta = { kind: 'askBundle', askBundle: { items: [{ rootId: 'r1', prompt: 'Pick one', options: [] }] } };
+    render(<CardUi ui={ui} origin="server_choice" message={msg(meta)} deps={deps()} fallback={null} />);
+    const c = cls('card-bundle-row');
+    for (const k of ['border-fg-subtle', 'hover:border-fg-muted', 'focus-visible:ring-2', 'focus-visible:ring-accent']) expect(c).toContain(k);
   });
 
   // 클래스는 토큰이라 테마가 값을 바꾼다 — 라이트·다크 두 벌 모두 fg-subtle 이 카드 면(surface-raised)과 3:1 이상인지.
