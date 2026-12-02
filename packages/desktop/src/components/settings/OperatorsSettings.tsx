@@ -12,6 +12,8 @@ import { SettingsColumns, SettingsGrid, SettingsGroup, SettingsPage } from './pr
 import { OPERATOR_LABEL_MAX, operatorDisplayName, operatorFullName } from '../../lib/operatorName';
 import { normalizeOperatorLabel } from '@harkroom/shared';
 import { errorText } from '../../lib/errorText';
+import { operatorDisk } from '../../lib/operatorDisk';
+import { formatBytes } from '../../lib/workspaceCleanupView';
 
 /**
  * 설정 › Operators — 스펙 2026-09-20 §3.
@@ -219,6 +221,18 @@ export function OperatorsSettings({ onOpenSection }: {
                     순간의 값이고, 끊긴 오퍼레이터의 배정은 서버가 오프라인으로 그린다. */}
                 <span className={`mr-1 inline-block h-2 w-2 rounded-full ${op.online ? 'bg-success' : 'bg-fg-subtle'}`} />
                 {op.online ? t('operators.online') : t('operators.offline')}
+                {/* 디스크 여유(#2522 박동) — 붙어 있을 때만. 모자라면 무엇이 일어나는지를 같은 줄에 적는다(턴이 줄거나 실패한다). */}
+                {op.online && (() => {
+                  const disk = operatorDisk(op.status);
+                  if (!disk) return null;
+                  const tone = disk.level === 'low' ? 'text-danger' : disk.level === 'tight' ? 'text-warning' : '';
+                  return (
+                    <span className={`whitespace-nowrap ${tone}`} title={t('operators.diskTitle')} data-testid={`operator-disk-${op.id}`} data-level={disk.level}>
+                      {` · ${t('operators.disk', { free: formatBytes(disk.freeBytes), total: formatBytes(disk.totalBytes) })}`}
+                      {disk.level !== 'ok' && ` · ${t(disk.level === 'low' ? 'operators.diskLow' : 'operators.diskTight')}`}
+                    </span>
+                  );
+                })()}
                 {/* 상대 시각으로(UX ④c) — 초까지 찍은 절대 시각은 읽기 느리다. 전체 시각은 `title` 에. */}
                 {op.lastSeenAt && !op.online && (
                   <span title={dateTimeText(op.lastSeenAt, locale)}>

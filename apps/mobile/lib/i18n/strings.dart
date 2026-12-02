@@ -492,6 +492,9 @@ abstract class Strings {
   /// (데스크톱 `ask.loopStall.*`).
   String get loopStallHead;
   String loopStallBody(String handle, int idle, int round, int max);
+  String get loopStallCapHead;
+  String loopStallCapBody(String handle, int max);
+  String get loopStallCapContinue;
   String get loopStallPrompt;
   String get loopStallContinue;
   String get loopStallClose;
@@ -1715,6 +1718,9 @@ Map<String, String> stringsToMap(Strings s) => {
       'wakeLoopLast': s.wakeLoopLast,
       'loopStallHead': s.loopStallHead,
       'loopStallBody': s.loopStallBody('{handle}', 3, 5, 20),
+      'loopStallCapHead': s.loopStallCapHead,
+      'loopStallCapBody': s.loopStallCapBody('{handle}', 20),
+      'loopStallCapContinue': s.loopStallCapContinue,
       'loopStallPrompt': s.loopStallPrompt,
       'loopStallContinue': s.loopStallContinue,
       'loopStallClose': s.loopStallClose,

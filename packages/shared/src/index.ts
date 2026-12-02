@@ -1579,15 +1579,18 @@ export function readWakeLoop(wake: WakeMeta['wake'] | null | undefined): WakeLoo
 /** 목적 루프의 회차 상한 — 서버 `objective_loop.rs` 의 `ROUND_MAX` 와 같다. 멈춤 카드 표지에는 상한이 실리지 않아 화면이 이 값을 쓴다. */
 export const LOOP_ROUND_MAX = 20;
 
-/** 목적 확인 멈춤 카드의 표지(`meta.loopStall`). 서버만 싣는다. */
-export interface LoopStall { workId: string; round: number; idle: number }
+/**
+ * 목적 확인 멈춤 카드의 표지(`meta.loopStall`). 서버만 싣는다.
+ * `cap` 은 회차 상한(FX2c) 카드다 — 진전이 있었어도 사람의 새 글 없이 상한까지 불러 멈춘 것이라 「바뀐 것 없음」 문장을 쓰면 틀린다.
+ */
+export interface LoopStall { workId: string; round: number; idle: number; cap?: true }
 
 /** 멈춤 카드의 표지를 읽는다. 모양이 틀리면 `null` — 그때 화면은 서버 글자 그대로 그린다. */
 export function readLoopStall(meta: Record<string, unknown> | null | undefined): LoopStall | null {
   const s = meta?.loopStall as Partial<Record<keyof LoopStall, unknown>> | undefined;
   if (!s || typeof s !== 'object') return null;
   if (typeof s.workId !== 'string' || !loopCount(s.round) || !loopCount(s.idle)) return null;
-  return { workId: s.workId, round: s.round, idle: s.idle };
+  return { workId: s.workId, round: s.round, idle: s.idle, ...((s as { cap?: unknown }).cap === true ? { cap: true as const } : {}) };
 }
 
 /** 대기 줄의 「확인함 · 새로 없음」 표시. 러너가 달고, 서버가 그 시각을 적고, 화면이 그린다 — 줄 주인이 단 것만 뜻이 있다. */
