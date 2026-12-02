@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/a2ui/a2ui_check.dart';
-import 'package:harkroom/a2ui/card_flags.dart';
 import 'package:harkroom/a2ui/card_ui_view.dart';
 import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/models.dart';
@@ -81,8 +80,6 @@ Color _listBorder(WidgetTester tester) {
 }
 
 void main() {
-  setUp(() => CardUiFlags.cardUiB.value = true);
-  tearDown(() => CardUiFlags.cardUiB.value = CardUiFlags.defaultCardUiB);
 
   for (final (b, k) in [(Brightness.light, HarkroomTokens.light), (Brightness.dark, HarkroomTokens.dark)]) {
     testWidgets('$b: outline 버튼·선택지 목록 바깥은 fgSubtle, 누르는 중(비활성)엔 border', (tester) async {

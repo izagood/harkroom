@@ -5,7 +5,6 @@ import type { MessageRow } from '@harkroom/shared';
 import { HARKROOM_A2UI_CATALOG_ID, type A2uiComponent } from '@harkroom/shared/a2ui';
 import { A2uiView } from '../src/components/A2uiView';
 import { CardFrame, CardUi, grantMatchesMeta, routePress, serverCardUi, type PressDeps } from '../src/components/CardUi';
-import { isFlagOn } from '../src/lib/featureFlags';
 import { useActiveStore } from '../src/state/communities';
 
 afterEach(() => {
@@ -257,19 +256,6 @@ describe('designer 4774ce9f fixes', () => {
 });
 
 describe('Q4', () => {
-  afterEach(() => { try { localStorage.removeItem('harkroom.flag.cardUiB'); } catch { /* */ } });
-
-  it('cardUiB is on by default; "0"/"off" turns it off', () => {
-    localStorage.removeItem('harkroom.flag.cardUiB');
-    expect(isFlagOn('cardUiB')).toBe(true);
-    localStorage.setItem('harkroom.flag.cardUiB', '0');
-    expect(isFlagOn('cardUiB')).toBe(false);
-    localStorage.setItem('harkroom.flag.cardUiB', 'off');
-    expect(isFlagOn('cardUiB')).toBe(false);
-    localStorage.setItem('harkroom.flag.cardUiB', '1');
-    expect(isFlagOn('cardUiB')).toBe(true);
-  });
-
   const permMeta = (ids: string[], extra: Record<string, unknown> = {}) => ({
     kind: 'ask',
     ask: { prompt: 'Run?', to: { kind: 'human' }, options: ids.map((id) => ({ id, label: id })), ...extra },

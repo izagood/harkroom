@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/a2ui/a2ui_check.dart';
-import 'package:harkroom/a2ui/card_flags.dart';
 import 'package:harkroom/a2ui/card_press.dart';
 import 'package:harkroom/a2ui/card_ui_view.dart';
 import 'package:harkroom/api/api_client.dart';
@@ -82,10 +81,6 @@ final _permMeta = <String, Object?>{
 
 void main() {
   _p1Tests();
-  setUp(() => CardUiFlags.cardUiB.value = true);
-  tearDown(() => CardUiFlags.cardUiB.value = CardUiFlags.defaultCardUiB);
-
-  test('깃발 기본은 켜짐(Q4)', () => expect(CardUiFlags.defaultCardUiB, isTrue));
 
   testWidgets('Q4 approve_turn: 같은 글 선택지에 있을 때만 보이고 ask-answer 로 approve_turn 을 보낸다', (tester) async {
     final card = _tree([
@@ -326,12 +321,10 @@ void main() {
     ]);
     expect(showsServerCardUi(_msg(meta: _permMeta, uiOrigin: 'server_grant', cardUi: wrongTier)), isFalse);
     expect(showsServerCardUi(_msg(meta: _permMeta, cardUi: wrongTier)), isFalse); // 옛 서버: uiOrigin 없음
-    CardUiFlags.cardUiB.value = false;
-    final ok = _tree([
-      {'id': 'root', 'component': 'Column', 'children': ['g']},
-      {'id': 'g', 'component': 'GrantButton', 'grant': 'approve'},
-    ]);
-    expect(showsServerCardUi(_msg(meta: _permMeta, uiOrigin: 'server_grant', cardUi: ok)), isFalse);
+    // 판정을 못 지나면 입구도 그리지 않는다(security n1) — 부르는 쪽이 확인을 빼먹어도 옛 카드로 간다.
+    expect(serverCardEntry(_msg(meta: _permMeta, uiOrigin: 'server_grant')), isNull);
+    expect(serverCardEntry(_msg(meta: _permMeta, uiOrigin: 'server_grant', cardUi: wrongTier)), isNull);
+    expect(serverCardEntry(_msg(meta: _permMeta, cardUi: wrongTier)), isNull);
   });
 
   testWidgets('B3: 계정 목록은 누를 때만 받아 온다', (tester) async {
@@ -547,7 +540,7 @@ void _p1Tests() {
     expect(serverOnlyAllowed('nope', 'TextField'), isFalse);
   });
 
-  // 카드 통합 P2·P3: server_choice·server_grant 둘 다 새 입구(A2uiTierView.server)를 지나 CardUiView 를 그린다.
+  // 카드 통합 P2~P4: server_choice·server_grant 둘 다 새 입구(A2uiTierView.server)를 지나 CardUiView 를 그린다.
   testWidgets('serverCardEntry: server_choice·server_grant 은 A2uiTierView.server 를 지나 그린다', (tester) async {
     final choice = _tree([
       {'id': 'root', 'component': 'Column', 'children': ['p']},
@@ -566,7 +559,7 @@ void _p1Tests() {
     };
     for (final e in cases.entries) {
       expect(showsServerCardUi(e.value), isTrue, reason: e.key);
-      await tester.pumpWidget(_host(serverCardEntry(e.value, key: Key('entry-${e.key}'))));
+      await tester.pumpWidget(_host(serverCardEntry(e.value, key: Key('entry-${e.key}'))!));
       final viaTierView = find.byWidgetPredicate((w) => w is A2uiTierView && w.tier == e.key);
       expect(viaTierView, findsOneWidget, reason: e.key);
       expect(find.byType(CardUiView), findsOneWidget, reason: e.key);
