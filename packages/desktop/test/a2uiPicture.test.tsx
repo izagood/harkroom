@@ -87,6 +87,16 @@ describe('A2uiPicture — layout rules', () => {
     expect(cells[1]!.className).toContain('tabular-nums');
   });
 
+  it('right-aligns the header of an all-number column too (designer nit: CI head vs digits)', () => {
+    const { container } = render(<A2uiPicture ui={payload([
+      { id: 'root', component: 'Table', columns: ['name', 'CI', 'mixed'], rows: [['x', 11, 1], ['y', 7, 'n/a']] },
+    ])} />);
+    const heads = Array.from(container.querySelectorAll('th'));
+    expect(heads.map((th) => th.className.includes('text-right'))).toEqual([false, true, false]);
+    expect(heads.map((th) => th.className.includes('text-left'))).toEqual([true, false, true]);
+    expect(heads[1]!.className).toContain('whitespace-nowrap');
+  });
+
   it('folds after 20 rows and opens on click', () => {
     const rows = Array.from({ length: 25 }, (_, i) => [`r${i}`, i]);
     const { container } = render(<A2uiPicture ui={payload([
