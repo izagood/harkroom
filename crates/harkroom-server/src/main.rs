@@ -1914,18 +1914,13 @@ async fn main() {
     // 이 스위치 때문에 TS 로 넘어가는 요청이 없다.
     {
         let unset = |k: &str| std::env::var(k).map_or(true, |v| v.trim().is_empty());
-        // 암묵 위임은 위임 v2 가 켜졌을 때만 뜻이 있다 — v2 가 꺼졌으면(off) 그 줄은 거짓 경고다.
         // v2 값이 없을 때는 그 스위치 자체를 알린다(인박스가 그것 때문에 TS 로 간다. 글 쓰기는 v0 으로 맡는다).
-        match harkroom_server::loops::delegation_deadline::v2_switch(
+        if harkroom_server::loops::delegation_deadline::v2_switch(
             std::env::var("HARKROOM_DELEGATION_V2").ok().as_deref(),
-        ) {
-            Some(true) if unset("HARKROOM_DELEGATION_IMPLICIT") => eprintln!(
-                "front: implicit delegation defaults to shadow — HARKROOM_DELEGATION_IMPLICIT unset"
-            ),
-            None => {
-                eprintln!("front: delegation inbox to TS — HARKROOM_DELEGATION_V2 unset")
-            }
-            _ => {}
+        )
+        .is_none()
+        {
+            eprintln!("front: delegation inbox to TS — HARKROOM_DELEGATION_V2 unset")
         }
         if std::env::var("ATTACHMENT_MAX_BYTES").is_err() {
             eprintln!("front: attachment upload to TS — ATTACHMENT_MAX_BYTES unset");
@@ -3249,7 +3244,7 @@ async fn main() {
         }
         _ => None,
     };
-    // C1c-4d — 암묵 위임은 글 쓰기 풀에 그 칸(`IMPLICIT_DELEGATION_PRIVILEGES`)까지 있을 때만 Rust 가 적는다. 없으면 부름이 든 에이전트 글만 TS 에 남는다.
+    // C1c-4d — 암묵 위임 판정 기록은 글 쓰기 풀에 그 칸(`IMPLICIT_DELEGATION_PRIVILEGES`)까지 있을 때만 Rust 가 적는다. 없으면 부름이 든 에이전트 글만 TS 에 남는다.
     let implicit_ok = match &post_write {
         Some(w) => match write::missing_in(
             w,

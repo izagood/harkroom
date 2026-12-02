@@ -1,8 +1,9 @@
 //! C2 — **글자 멘션 깨움 걷기**. 에이전트가 쓴 글 본문의 `@handle` 은 에이전트를 깨우지 않는다(inbox 항목·깨움·회신권·암묵 위임을
 //! 만들지 않는다). 에이전트가 에이전트를 부르는 길은 `agent.call` 도구다.
 //!
-//! - 스위치 `HARKROOM_TEXT_MENTION_WAKE` — `off`·`0`·`false` 일 때만 걷는다. 없거나 그 밖의 값이면 지금 동작 그대로다
-//!   ([`apply`] 가 아무것도 건드리지 않는다).
+//! - 스위치가 없다 — 늘 걷는다(옛 `HARKROOM_TEXT_MENTION_WAKE` 는 읽지 않는다, FX3b).
+//! - 집합(`@group`)·`@channel` 은 받는 사람을 호출함 쓰기([`super::mention_fanout`])에서 펼치므로, 거기서 에이전트를 빼라는
+//!   표지(`skip_agent_fanout`)만 남긴다. 사람 수신자는 그대로 받는다.
 //! - 판정은 순수 함수 [`wakes`] 하나다(저자 종류·대상 종류·글이 생긴 길 → 깨움 여부).
 //! - **새 길을 열지 않는다** — 호출 게이트([`super::mention_calls::resolve`])가 이미 정한 부름에서 **빼기만** 한다.
 //! - 걷은 멘션은 C1 경고(`mention_not_called`, 이유 [`REASON`])로 부른 쪽에 돌아가고, 건수는 `measure_event` 에 갈래·수만 남는다.
@@ -39,15 +40,9 @@ pub enum Route {
     System,
 }
 
-/// 스위치 — `off`·`0`·`false` 만 걷음(참). 없거나 모르는 값이면 거짓(지금 동작).
-pub fn stripped(raw: Option<&str>) -> bool {
-    let v = raw.unwrap_or("").trim().to_lowercase();
-    v == "off" || v == "0" || v == "false"
-}
-
-/// 이 멘션이 대상을 깨우는가. `off` 는 [`stripped`] 결과다. 걷는 것은 「에이전트가 글자로 적은 에이전트·팀 멘션」 하나뿐이다.
-pub fn wakes(off: bool, author: Author, callee: Callee, route: Route) -> bool {
-    !(off && author == Author::Agent && callee != Callee::Human && route == Route::Text)
+/// 이 멘션이 대상을 깨우는가. 걷는 것은 「에이전트가 글자로 적은 에이전트·팀 멘션」 하나뿐이다.
+pub fn wakes(author: Author, callee: Callee, route: Route) -> bool {
+    !(author == Author::Agent && callee != Callee::Human && route == Route::Text)
 }
 
 /// 걷은 것 — 갈래별 수.
@@ -60,15 +55,9 @@ pub struct Stripped {
 /// 판정([`wakes`])대로 부름에서 에이전트 계정·팀을 뺀다. 사람 계정 부름은 그대로다. 뺀 계정은 `missed_handles` 에 [`REASON`] 으로 싣는다
 /// (게이트가 이미 막은 계정·글쓴이 자신은 싣지 않는다 — 앞의 것은 이미 `gate_denied` 경고가 있다).
 /// 뒤따르는 inbox 넣기·회신권·암묵 위임은 모두 `called_ids`·`team_plans`·`target_call` 만 보므로 뺀 대상에는 아무것도 서지 않는다.
-pub fn apply(
-    off: bool,
-    author: Author,
-    route: Route,
-    author_id: &str,
-    r: &mut Resolved,
-) -> Stripped {
+pub fn apply(author: Author, route: Route, author_id: &str, r: &mut Resolved) -> Stripped {
     let mut out = Stripped::default();
-    if !wakes(off, author, Callee::Agent, route) {
+    if !wakes(author, Callee::Agent, route) {
         let agents: Vec<(String, String)> = std::mem::take(&mut r.called_agents);
         r.called_ids
             .retain(|id| !agents.iter().any(|(a, _)| a == id));
@@ -82,7 +71,9 @@ pub fn apply(
             }
         }
     }
-    if !wakes(off, author, Callee::Team, route) {
+    if !wakes(author, Callee::Team, route) {
+        // 집합(`@group`)·`@channel` 은 받는 사람을 호출함 쓰기에서 펼친다 — 거기서 에이전트를 빼도록 표지만 남긴다.
+        r.skip_agent_fanout = true;
         let before = r.target_call.len();
         r.target_call.retain(|t| t.kind != TargetKind::Team);
         out.teams = before - r.target_call.len();
@@ -99,53 +90,32 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn switch_default_keeps_behavior() {
-        for keep in [
-            None,
-            Some(""),
-            Some("  "),
-            Some("on"),
-            Some("1"),
-            Some("weird"),
-        ] {
-            assert!(!stripped(keep), "{keep:?}");
-        }
-        for off in ["off", "0", "false", " OFF ", "False"] {
-            assert!(stripped(Some(off)), "{off}");
-        }
-    }
-
-    #[test]
     fn decision_table() {
         use Author as A;
         use Callee as C;
         use Route as R;
-        // (걷음 스위치, 저자, 대상, 길) → 깨움.
+        // (저자, 대상, 길) → 깨움.
         let table = [
-            // 스위치가 꺼져 있으면(기본) 전부 깨운다.
-            (false, A::Agent, C::Agent, R::Text, true),
-            (false, A::Agent, C::Team, R::Text, true),
-            (false, A::Human, C::Agent, R::Text, true),
             // 걷음 — 에이전트 글의 글자 멘션만 에이전트·팀을 못 깨운다.
-            (true, A::Agent, C::Agent, R::Text, false),
-            (true, A::Agent, C::Team, R::Text, false),
+            (A::Agent, C::Agent, R::Text, false),
+            (A::Agent, C::Team, R::Text, false),
             // ① 사람 글은 그대로.
-            (true, A::Human, C::Agent, R::Text, true),
-            (true, A::Human, C::Team, R::Text, true),
-            (true, A::Human, C::Human, R::Text, true),
+            (A::Human, C::Agent, R::Text, true),
+            (A::Human, C::Team, R::Text, true),
+            (A::Human, C::Human, R::Text, true),
             // ② 에이전트 글이 사람을 멘션.
-            (true, A::Agent, C::Human, R::Text, true),
+            (A::Agent, C::Human, R::Text, true),
             // ③ 도구가 만든 호출.
-            (true, A::Agent, C::Agent, R::Tool, true),
-            (true, A::Agent, C::Team, R::Tool, true),
-            (true, A::Agent, C::Human, R::Tool, true),
+            (A::Agent, C::Agent, R::Tool, true),
+            (A::Agent, C::Team, R::Tool, true),
+            (A::Agent, C::Human, R::Tool, true),
             // ④⑤ 시스템·자동 진행 줄.
-            (true, A::Agent, C::Agent, R::System, true),
-            (true, A::Human, C::Agent, R::System, true),
-            (true, A::Agent, C::Team, R::System, true),
+            (A::Agent, C::Agent, R::System, true),
+            (A::Human, C::Agent, R::System, true),
+            (A::Agent, C::Team, R::System, true),
         ];
-        for (off, a, c, r, want) in table {
-            assert_eq!(wakes(off, a, c, r), want, "{off} {a:?} {c:?} {r:?}");
+        for (a, c, r, want) in table {
+            assert_eq!(wakes(a, c, r), want, "{a:?} {c:?} {r:?}");
         }
     }
 
@@ -175,18 +145,11 @@ mod tests {
                 },
             ],
             channel_called: false,
+            skip_agent_fanout: false,
             call_meta: serde_json::Map::new(),
             missed: Vec::new(),
             missed_handles: vec![("blocked".into(), "gate_denied")],
         }
-    }
-
-    #[test]
-    fn switch_off_changes_nothing() {
-        let mut r = resolved();
-        let s = apply(false, Author::Agent, Route::Text, "me", &mut r);
-        assert_eq!(s, Stripped::default());
-        assert_eq!(r, resolved());
     }
 
     #[test]
@@ -197,7 +160,7 @@ mod tests {
             (Author::Agent, Route::System),
         ] {
             let mut r = resolved();
-            assert_eq!(apply(true, a, route, "me", &mut r), Stripped::default());
+            assert_eq!(apply(a, route, "me", &mut r), Stripped::default());
             assert_eq!(r, resolved(), "{a:?} {route:?}");
         }
     }
@@ -207,7 +170,7 @@ mod tests {
     #[test]
     fn agent_text_mentions_stripped_and_no_obligation_candidates() {
         let mut r = resolved();
-        let s = apply(true, Author::Agent, Route::Text, "me", &mut r);
+        let s = apply(Author::Agent, Route::Text, "me", &mut r);
         assert_eq!(
             s,
             Stripped {
@@ -219,6 +182,8 @@ mod tests {
         assert!(r.team_plans.is_empty());
         assert_eq!(r.target_call.len(), 1);
         assert_eq!(r.target_call[0].kind, TargetKind::Group);
+        // 집합은 남지만 펼칠 때 에이전트를 빼라는 표지가 선다.
+        assert!(r.skip_agent_fanout);
         // 경고 — 게이트가 막은 것은 옛 이유 그대로, 걷힌 것은 새 이유.
         assert_eq!(
             r.missed_handles,

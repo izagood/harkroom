@@ -118,6 +118,8 @@ pub struct Resolved {
     pub team_plans: Vec<TeamPlan>,
     pub target_call: Vec<Target>,
     pub channel_called: bool,
+    /// C2 — 집합(`@group`)·`@channel` 을 펼칠 때 에이전트는 빼라(에이전트가 글자로 적은 글). `text_mention_wake::apply` 만 켠다.
+    pub skip_agent_fanout: bool,
     /// 글 `meta` 에 얹는 칸 — TS 와 같은 키 순서.
     pub call_meta: Map<String, Value>,
     /// A1 측정 — 깨우지 못한 호출 (대상, 이유). 대상마다 한 줄. 판정에는 쓰지 않는다.
@@ -599,6 +601,7 @@ pub async fn resolve(conn: &mut PgConnection, input: &Input<'_>) -> Result<Resol
         team_plans,
         target_call,
         channel_called,
+        skip_agent_fanout: false,
         call_meta: meta,
         missed,
         missed_handles,
