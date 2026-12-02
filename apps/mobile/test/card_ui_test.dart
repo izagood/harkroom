@@ -81,6 +81,7 @@ final _permMeta = <String, Object?>{
 };
 
 void main() {
+  _p1Tests();
   setUp(() => CardUiFlags.cardUiB.value = true);
   tearDown(() => CardUiFlags.cardUiB.value = CardUiFlags.defaultCardUiB);
 
@@ -298,7 +299,7 @@ void main() {
     // uiOrigin 이 server_grant 라고 와도 m.ui 는 에이전트 층이다.
     final m = _msg(ui: ui, uiOrigin: 'server_grant', meta: _permMeta);
     expect(checkUi(ui).code, 'unsupported');
-    await tester.pumpWidget(_host(AgentUiView(message: m, api: _Server().api)));
+    await tester.pumpWidget(_host(A2uiTierView.agent(message: m, api: _Server().api)));
     expect(find.byKey(const Key('a2ui-rejected')), findsOneWidget);
     expect(find.byKey(const Key('card-grant-approve')), findsNothing);
   });
@@ -484,5 +485,65 @@ void main() {
     expect(bundlePromptOf(meta, 0), 'Merge #7?');
     expect(bundlePromptOf(meta, 1), isNull);
     expect(bundlePromptOf(meta, 5), isNull);
+  });
+}
+
+// 카드 통합 P1 — A2uiTierView 입구의 B1 두 겹. 에이전트 그림(m.ui)에 서버 전용 5종을 하나씩 넣는다.
+// 첫 겹은 층 판정(거절 상자), 둘째 겹은 그리기 등록(판정을 건너 CardUiView 에 바로 넣어도 5종의 칸이 없다).
+final _p1Meta = <String, Object?>{
+  ..._permMeta,
+  'permissionRequest': {
+    'kind': 'merge', 'requestId': 'req-1', 'agentId': 'agent-1', 'target': 'o/r', 'ownerAccountId': 'me',
+    'once': {'number': 7, 'headSha': 'abc123'},
+  },
+};
+final _p1Bundle = <String, Object?>{
+  'kind': 'askBundle',
+  'askBundle': {
+    'items': [
+      {'rootId': 'r1', 'prompt': 'P', 'options': <Object?>[]},
+    ],
+  },
+};
+final _p1ServerOnly = <(String, Map<String, Object?>, Map<String, Object?>, String)>[
+  ('TextField', {'component': 'TextField', 'label': 'Reply'}, const {}, 'card-textfield-x'),
+  ('BundleRow', {'component': 'BundleRow', 'item': 0}, _p1Bundle, 'card-bundle-x'),
+  ('ScopeList', {'component': 'ScopeList', 'rows': [{'field': 'repo', 'value': 'o/r'}]}, const {}, 'card-scope-x'),
+  ('GrantButton', {'component': 'GrantButton', 'grant': 'approve'}, _p1Meta, 'card-grant-approve'),
+  ('AccountSelect', {'component': 'AccountSelect'}, _p1Meta, 'card-account-x'),
+];
+
+void _p1Tests() {
+  for (final (name, node, meta, key) in _p1ServerOnly) {
+    final ui = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['b', 'x']},
+      {'id': 'b', 'component': 'Button', 'label': 'Go', 'value': 'go'},
+      {'id': 'x', ...node},
+    ]);
+    testWidgets('P1 첫 겹: m.ui 에 $name → 거절 상자, 누를 칸 0', (tester) async {
+      await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(ui: ui, meta: meta), api: _Server().api)));
+      expect(find.byKey(const Key('a2ui-rejected')), findsOneWidget);
+      expect(find.byType(ButtonStyleButton), findsNothing);
+      expect(find.byType(EditableText), findsNothing);
+      expect(find.byType(InkWell), findsNothing);
+    });
+    testWidgets('P1 둘째 겹: 판정을 건너도 agent 층에서 $name 는 그려지지 않는다', (tester) async {
+      await tester.pumpWidget(_host(CardUiView(message: _msg(ui: ui, meta: meta), origin: 'agent', tree: ui, api: _Server().api)));
+      expect(find.byKey(Key(key)), findsNothing);
+      expect(find.byType(EditableText), findsNothing);
+      // 에이전트 버튼 하나만 남는다.
+      expect(find.text('Go'), findsOneWidget);
+      expect(find.byKey(const Key('card-button-b')), findsOneWidget);
+    });
+  }
+  test('P1 등록 표: agent 층은 비고 server 층은 자기 것만', () {
+    for (final (name, _, _, _) in _p1ServerOnly) {
+      expect(serverOnlyAllowed('agent', name), isFalse);
+    }
+    expect(serverOnlyAllowed('server_choice', 'TextField'), isTrue);
+    expect(serverOnlyAllowed('server_choice', 'GrantButton'), isFalse);
+    expect(serverOnlyAllowed('server_grant', 'GrantButton'), isTrue);
+    expect(serverOnlyAllowed('server_grant', 'TextField'), isFalse);
+    expect(serverOnlyAllowed('nope', 'TextField'), isFalse);
   });
 }

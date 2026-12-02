@@ -19,7 +19,7 @@ import { myPressOf } from '../lib/cardPressLine';
 import { isSendEnter } from '../lib/enterSend';
 import { useActiveStore } from '../state/communities';
 import { useLocale, useT } from '../i18n/useT';
-import { A2uiPicture, A2uiTable, A2uiText, RejectBox, StatBlock, groupShapes, judgeTree, shapeOf } from './A2uiPicture';
+import { A2uiTable, A2uiText, RejectBox, StatBlock, groupShapes, judgeTree, shapeOf } from './A2uiPicture';
 import { readMergeDenial } from './MergeDenialPanel';
 import { A2uiChecklist } from './A2uiChecklist';
 import { readPermissionOnce } from './PermissionOncePanel';
@@ -362,19 +362,29 @@ function Node({ id }: { id: string }) {
       return <CardButton node={node} />;
     case 'ChoicePicker':
       return <CardChoice node={node} />;
-    case 'TextField':
-      return <TextField node={node} />;
-    case 'BundleRow':
-      return <BundleRow node={node} />;
-    case 'ScopeList':
-      return <ScopeList node={node} />;
-    case 'GrantButton':
-      return <GrantButton node={node} />;
-    case 'AccountSelect':
-      return <AccountSelect node={node} />;
-    default:
-      return null;
+    default: {
+      // 서버 전용 5종 — server 층에서만 렌더러가 등록돼 있다(B1 둘째 겹). agent 층이면 아무것도 그리지 않는다.
+      const R = serverOnlyRenderer(ctx.origin, node.component);
+      return R ? <R node={node} /> : null;
+    }
   }
+}
+
+type NodeRenderer = (p: { node: A2uiComponent }) => ReactNode;
+
+/**
+ * 서버 전용 컴포넌트의 렌더러 표 — 층마다 따로 둔다. agent 층 표는 비어 있다: 판정(`judgeTree`)을 지나온
+ * 트리라도 agent 층에서는 이 5종을 그릴 길이 없다. 층 허용 목록(`x-harkroom-tiers`)과 같은 모양이다.
+ */
+const SERVER_ONLY_RENDERERS: Readonly<Record<A2uiOrigin, Readonly<Record<string, NodeRenderer>>>> = {
+  agent: {},
+  server_choice: { TextField, BundleRow },
+  server_grant: { ScopeList, GrantButton, AccountSelect },
+};
+
+export function serverOnlyRenderer(origin: A2uiOrigin, component: string): NodeRenderer | null {
+  const table = SERVER_ONLY_RENDERERS[origin];
+  return Object.hasOwn(table, component) ? table[component]! : null;
 }
 
 function CardButton({ node }: { node: A2uiComponent }) {
@@ -414,14 +424,14 @@ function CardChoice({ node }: { node: A2uiComponent }) {
   return (
     <div data-a2ui="ChoicePicker">
       {typeof node.label === 'string' && <div className="mb-1 text-meta text-fg-muted">{node.label}</div>}
-      <div data-testid="card-choice-list" role="radiogroup" className="flex flex-col overflow-hidden rounded-row border border-fg-subtle">
+      <div data-testid="card-choice-list" role="radiogroup" data-busy={busy ? 'true' : undefined} className={`flex flex-col overflow-hidden rounded-row border ${busy ? 'border-border' : 'border-fg-subtle'}`}>
         {(node.options ?? []).map((o, i) => {
           const sel = on === i;
           const pending = busy && picked === i;
           const muted = busy && picked !== i;
           return (
             <button key={i} type="button" role="radio" data-testid="card-choice" aria-checked={sel} aria-pressed={sel} disabled={busy || ctx.settled}
-              className={`flex min-h-9 w-full items-center gap-2.5 px-3 py-[7px] text-left ${i > 0 ? 'border-t border-border' : ''} ${pending ? 'bg-surface-hover' : 'hover:bg-surface-hover'} ${muted ? 'text-fg-muted' : 'text-fg'} ${sel ? 'font-medium' : ''} focus-visible:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent disabled:cursor-default`}
+              className={`flex min-h-9 w-full items-center gap-2.5 px-3 py-[7px] text-left first:rounded-t-row last:rounded-b-row ${i > 0 ? 'border-t border-border' : ''} ${pending ? 'bg-surface-hover' : 'hover:bg-surface-hover'} ${muted ? 'text-fg-muted' : 'text-fg'} ${sel ? 'font-medium' : ''} focus-visible:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent disabled:cursor-default`}
               onClick={() => { setPicked(i); press(node, { index: i }); }}>
               {pending
                 ? <span aria-hidden="true" data-testid="card-choice-spin" className="m-px size-4 shrink-0 animate-spin rounded-full border-2 border-border border-t-accent" />
@@ -644,19 +654,6 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
       </CardFrame>
     </CardCtx.Provider>
   );
-}
-
-/** 에이전트 `ui` — agent 층. 서버 전용 컴포넌트가 섞이면 트리 전체 거절 상자. */
-export function AgentCardUi({ message, deps }: { message: MessageRow; deps?: PressDeps }) {
-  const verdict = useMemo(() => (message.ui == null ? null : judgeTree(message.ui, 'agent')), [message.ui]);
-  if (verdict === null) return null;
-  // 층 거절(서버 전용 컴포넌트가 섞임)이면 이름·업데이트 안내 없이 한 줄만(designer Q2-2).
-  if (!verdict.ok) return verdict.code === 'unsupported' ? <RejectBox plain /> : <RejectBox component={verdict.unknownComponent} />;
-  // 누를 것이 없는 그림(Stat·Table 등)은 ① 틀 없이 지금 그림 그대로(designer Q2-1).
-  if (![...verdict.byId.values()].some((c) => c.component === 'Button' || c.component === 'ChoicePicker')) {
-    return <A2uiPicture ui={message.ui} message={message} />;
-  }
-  return <CardUi ui={message.ui} origin="agent" message={message} deps={deps} fallback={<RejectBox />} />;
 }
 
 type AskState = NonNullable<ReturnType<typeof readAskMeta>>;
