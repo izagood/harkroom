@@ -1545,7 +1545,7 @@ class _A2uiTableState extends State<A2uiTable> {
       columnWidths: {
         for (final i in textCols) i: const _WrapColumnWidth(),
         // 숫자 열은 머리가 길면 숫자 폭에 맞춰 여러 줄로 접혔다(「크기(바이트)」 3줄, 12-02 designer iOS n2) —
-        // 넘쳐 가장 좁은 폭으로 둘 때도 머리는 [_minTextCol] 까지는 한 줄로 둔다.
+        // 넘쳐 가장 좁은 폭으로 둘 때도 머리는 한 줄 폭([_minNumCol]~[_maxNumCol])까지는 한 줄로 둔다.
         for (final i in numCols) i: const _NumColumnWidth(),
       },
       border: TableBorder.all(color: k.borderStrong),
@@ -1676,8 +1676,11 @@ class _WrapColumnWidth extends TableColumnWidth {
   double? flex(Iterable<RenderBox> cells) => 1;
 }
 
-/// 숫자 열의 폭: 내용 폭 그대로(줄지 않는다). 다만 가장 좁은 폭을 물으면 머리 낱말 폭이 아니라 [_minTextCol]
-/// (내용이 그보다 짧으면 내용 폭)까지는 지킨다 — 표가 넘쳐 [_FitTable] 이 가장 좁은 폭을 고를 때 긴 머리가 접히지 않게.
+/// 숫자 열의 폭: 내용 폭 그대로(줄지 않는다). 다만 가장 좁은 폭을 물으면 머리 낱말 폭이 아니라 머리 한 줄 폭을
+/// [_minNumCol]~[_maxNumCol] 로 자른 값(내용이 그보다 짧으면 내용 폭)까지는 지킨다 — 표가 넘쳐 [_FitTable] 이 가장 좁은
+/// 폭을 고를 때 긴 머리가 접히지 않게. 숫자 칸은 줄바꿈하지 않으므로 칸들의 한 줄 폭 중 가장 넓은 것이 곧 머리 한 줄 폭
+/// 이거나 가장 긴 숫자 폭이다(숫자는 [lo] 로 따로 지켜진다).
+/// 글 열 최소([_minTextCol])와 같은 96 이면 「응답 시간(밀리초)」 같은 머리가 2줄로 접혔다(12-02 designer n1).
 class _NumColumnWidth extends TableColumnWidth {
   const _NumColumnWidth();
 
@@ -1688,7 +1691,7 @@ class _NumColumnWidth extends TableColumnWidth {
       lo = math.max(lo, c.getMinIntrinsicWidth(double.infinity));
       hi = math.max(hi, c.getMaxIntrinsicWidth(double.infinity));
     }
-    return math.min(hi, math.max(lo, _minTextCol));
+    return math.min(hi, math.max(lo, hi.clamp(_minNumCol, _maxNumCol)));
   }
 
   @override
@@ -1702,6 +1705,11 @@ class _NumColumnWidth extends TableColumnWidth {
 }
 
 const _minTextCol = 96.0;
+
+/// 숫자 열이 넘친 표에서 머리를 한 줄로 지키는 폭의 아래·위(칸 안쪽 여백 포함). 위를 넘는 머리는 접힌다(의도) —
+/// 숫자 열 하나가 250pt 카드 안쪽의 절반 넘게 먹지 않게.
+const _minNumCol = 96.0;
+const _maxNumCol = 140.0;
 
 /// 표 폭 정하기: 내용 폭이 [maxWidth] 안이면 그대로, 넘치면 [maxWidth] 로 맞춰 글 열([_WrapColumnWidth])을 줄바꿈시킨다.
 /// 글 열이 다 줄어도 못 들어가면(열이 많거나 숫자 열이 넓다) 가장 좁은 폭으로 두고 가로로 민다.
