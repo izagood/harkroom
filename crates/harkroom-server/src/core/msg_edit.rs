@@ -299,6 +299,14 @@ async fn edit_in_tx(
                 .bind(&fresh)
                 .execute(&mut *tx)
                 .await?;
+            // 쓰기 중단(E3-4)이면 에이전트는 깨움 행에만 있다 — 수정 표시도 깨움 행에.
+            if super::wake_only::writes() {
+                sqlx::query(super::wake_only::VIA_EDIT_SQL)
+                    .bind(message)
+                    .bind(&fresh)
+                    .execute(&mut *tx)
+                    .await?;
+            }
         }
     }
     let Some(row) = message_by_id(&mut *tx, message).await? else {

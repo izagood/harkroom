@@ -123,7 +123,17 @@ async fn along_inner(
     conn: &mut PgConnection,
     message_id: &str,
     accounts: &[String],
+    alone: bool,
 ) -> Result<(), sqlx::Error> {
+    use super::wake_only::{DETACH_SQL, MERGE_SQL};
+    if alone {
+        // 쓰기 중단(E3-4): 바꿔 적을 inbox 줄이 없어 새로 넣은 줄은 있던 깨움에 맞추고 지운다.
+        sqlx::query(MERGE_SQL)
+            .bind(message_id)
+            .bind(accounts)
+            .execute(&mut *conn)
+            .await?;
+    }
     sqlx::query(ALONG_SQL)
         .bind(message_id)
         .bind(accounts)
@@ -134,6 +144,14 @@ async fn along_inner(
         .bind(accounts)
         .execute(&mut *conn)
         .await?;
+    if alone {
+        // 옮긴 inbox 줄을 지운다 — 커밋되는 것은 깨움 행 하나.
+        sqlx::query(DETACH_SQL)
+            .bind(message_id)
+            .bind(accounts)
+            .execute(&mut *conn)
+            .await?;
+    }
     Ok(())
 }
 
@@ -145,8 +163,19 @@ pub async fn along(conn: &mut PgConnection, message_id: &str, accounts: &[String
     write_now(conn, message_id, accounts).await;
 }
 
-/// [`along`] 의 몸 — 스위치를 보지 않는다(시험이 직접 부른다).
+/// [`along`] 의 몸 — 같이 쓰기 스위치를 보지 않는다(시험이 직접 부른다). 쓰기 중단([`super::wake_only::writes`])은 따른다.
 pub async fn write_now(conn: &mut PgConnection, message_id: &str, accounts: &[String]) {
+    write_mode(conn, message_id, accounts, super::wake_only::writes()).await;
+}
+
+/// [`write_now`] 의 몸 — `alone` 이면 옮긴 에이전트 inbox 줄을 지운다(E3-4, 시험이 직접 부른다). 실패하면 savepoint 째 되돌아가
+/// inbox 줄이 남는다(거울이 채운다).
+pub async fn write_mode(
+    conn: &mut PgConnection,
+    message_id: &str,
+    accounts: &[String],
+    alone: bool,
+) {
     if let Err(e) = sqlx::query("savepoint wake_write")
         .execute(&mut *conn)
         .await
@@ -154,7 +183,7 @@ pub async fn write_now(conn: &mut PgConnection, message_id: &str, accounts: &[St
         eprintln!("wake_write: skipped ({})", kind_of(&e));
         return;
     }
-    if let Err(e) = along_inner(conn, message_id, accounts).await {
+    if let Err(e) = along_inner(conn, message_id, accounts, alone).await {
         eprintln!("wake_write: failed ({})", kind_of(&e));
         if sqlx::query("rollback to savepoint wake_write")
             .execute(&mut *conn)
