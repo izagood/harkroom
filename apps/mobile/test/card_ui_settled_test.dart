@@ -144,6 +144,8 @@ void main() {
     await tester.pumpWidget(hostAsMe(CardUiView(message: _msg(closedBy('replied')), origin: 'server_choice', tree: _card, api: s.api)));
     expect(find.byKey(const Key('card-choice-p-1')), findsNothing);
     expect(find.byKey(const Key('card-status')), findsOneWidget);
+    // 누르는 칸은 44pt 이상(designer n2)
+    expect(tester.getSize(find.byKey(const Key('card-pick-anyway-m1'))).height, greaterThanOrEqualTo(44));
     await tester.tap(find.byKey(const Key('card-pick-anyway-m1')));
     await tester.pump();
     expect(find.byKey(const Key('card-pick-anyway-m1')), findsNothing);

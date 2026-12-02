@@ -235,7 +235,7 @@ class _AskCardState extends State<AskCard> {
             if (ask.isReplied && mine && !_pickAnyway)
               TextButton(
                 key: Key('ask-pick-anyway-${widget.message.id}'),
-                style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, 32)),
+                style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, 44)),
                 onPressed: () => setState(() => _pickAnyway = true),
                 child: Text(t.askPickAnyway(ask.options.length)),
               ),

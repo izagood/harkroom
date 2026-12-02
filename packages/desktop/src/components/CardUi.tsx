@@ -620,7 +620,7 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   const reopen = canReopen && !pickAnyway && ask
     ? (
       <button type="button" data-testid="card-pick-anyway" onClick={() => setPickAnyway(true)}
-        className="mt-1 rounded-sm px-1 py-0.5 text-meta text-fg-subtle underline decoration-dotted underline-offset-2 hover:bg-surface-hover hover:text-fg-muted">
+        className="mt-1 rounded-sm px-1 py-0.5 text-meta text-fg-muted underline decoration-dotted underline-offset-2 hover:bg-surface-hover hover:text-fg">
         {t('speech.ask.pickAnyway', { n: ask.options.length })}
       </button>
     )

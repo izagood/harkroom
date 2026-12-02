@@ -347,6 +347,9 @@ describe('Q4', () => {
       render(<CardUi ui={askTree} origin="server_choice" message={m} deps={d} fallback={null} />);
       expect(screen.getByTestId('card-status').dataset.state).toBe('closed');
       expect(screen.queryByTestId('card-choice')).toBeNull();
+      // 다시 여는 유일한 길이라 본문 대비(fg-muted, 4.5:1 이상)로 — fg-subtle 은 3.35~3.5:1 이었다(designer n1)
+      expect(screen.getByTestId('card-pick-anyway').className.split(/\s+/)).toEqual(expect.arrayContaining(['text-fg-muted', 'hover:text-fg']));
+      expect(screen.getByTestId('card-pick-anyway').className.split(/\s+/)).not.toContain('text-fg-subtle');
       fireEvent.click(screen.getByTestId('card-pick-anyway'));
       expect(screen.queryByTestId('card-pick-anyway')).toBeNull();
       await act(async () => { fireEvent.click(screen.getAllByTestId('card-choice')[1]!); });

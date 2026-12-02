@@ -228,8 +228,8 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
           <button
             type="button"
             data-testid="ask-pick-anyway"
-            className="rounded-sm px-1 py-0.5 text-meta text-fg-subtle underline decoration-dotted
-                       underline-offset-2 hover:bg-surface-hover hover:text-fg-muted"
+            className="rounded-sm px-1 py-0.5 text-meta text-fg-muted underline decoration-dotted
+                       underline-offset-2 hover:bg-surface-hover hover:text-fg"
             onClick={() => setPickAnyway(true)}
           >
             {t('speech.ask.pickAnyway', { n: ask.options.length })}
