@@ -35,7 +35,7 @@ bool showsServerCardUi(MessageRow m) =>
 
 /// 새 입구 [A2uiTierView.server] 로 옮긴 서버 층(카드 통합 P2 server_choice · P3 server_grant).
 /// 여기 없는 층은 아직 [CardUiView] 를 바로 부른다 — 둘 다 옮기면 P4에서 이 갈림을 지운다.
-const _serverTiersViaEntry = {'server_choice'};
+const _serverTiersViaEntry = {'server_choice', 'server_grant'};
 
 /// 글 목록·묶음 줄이 서버 카드를 그리는 자리 하나. [showsServerCardUi] 가 참일 때만 부른다.
 Widget serverCardEntry(MessageRow m, {Key? key, Future<void> Function(String optionId)? answerOption}) =>
