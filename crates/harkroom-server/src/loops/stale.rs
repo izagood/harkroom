@@ -62,11 +62,7 @@ fn candidates_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
         // 깨움 행 정본(E3-3)이면 에이전트 줄은 깨움 행에서만 본다(표시 칸도 깨움 행의 것).
-        crate::core::wake_only::alone(
-            CANDIDATES_SQL,
-            "from inbox i ",
-            " i ",
-            1)
+        crate::core::wake_only::alone(CANDIDATES_SQL, "from inbox i ", " i ", 1)
     })
 }
 

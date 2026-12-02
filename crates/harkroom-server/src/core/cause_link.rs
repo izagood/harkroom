@@ -42,10 +42,7 @@ fn sql() -> &'static Sql {
                 super::wake_cause::VERIFIED_LINK_SWAPS,
             ),
             principal: frag("cause_principal"),
-            reasons: super::wake_cause::swap(
-                &frag("cause_reasons"),
-                super::wake_cause::BARE_SWAPS,
-            ),
+            reasons: super::wake_cause::swap(&frag("cause_reasons"), super::wake_cause::BARE_SWAPS),
             mandate: frag("cause_mandate"),
             effective_model: frag("effective_model"),
         }
@@ -203,7 +200,8 @@ mod tests {
     #[test]
     fn cause_judgement_sql_is_pinned() {
         use sha2::{Digest, Sha256};
-        let v: Value = serde_json::from_str(include_str!("../../golden/sql_fragments.json")).unwrap();
+        let v: Value =
+            serde_json::from_str(include_str!("../../golden/sql_fragments.json")).unwrap();
         let g = |k: &str| v[k].as_str().unwrap().to_string();
         let (verified, reasons) = (g("cause_verified_link"), g("cause_reasons"));
         let s = sql();

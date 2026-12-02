@@ -25,9 +25,7 @@ pub(super) const RUN_OWNER_FROM: &str = "from inbox i ";
 /// 돌릴 문장 — 에이전트는 깨움 행, 사람은 inbox 줄에서 본다([`crate::core::wake_only::INBOX_SHAPE`]).
 pub(super) fn run_owner_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    S.get_or_init(|| {
-        crate::core::wake_only::alone(RUN_OWNER_SQL, RUN_OWNER_FROM, " i ", 1)
-    })
+    S.get_or_init(|| crate::core::wake_only::alone(RUN_OWNER_SQL, RUN_OWNER_FROM, " i ", 1))
 }
 
 const AUTOMATIONS_SQL: &str = "select a.id::text, a.name, a.channel_id::text, a.enabled, a.paused_reason, a.trigger::text, a.body, \

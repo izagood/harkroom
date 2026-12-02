@@ -731,8 +731,8 @@ mod tests {
             )));
             assert!(!sql.contains("pw.inbox_id"));
         }
-        // 꺼져 있으면 지금 문장이다.
-        assert_eq!(pull_sqls_now(), (PULL_CANDIDATE_SQL, PULL_CLAIM_SQL));
+        // 늘 깨움 행 판이다(E3-5).
+        assert_eq!(pull_sqls_now(), (c.as_str(), k.as_str()));
     }
 
     #[test]

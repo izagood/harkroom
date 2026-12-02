@@ -2,10 +2,10 @@
 //! 읽음·임대가 내 계정 깨움에만 걸리는지, 판정 문장(E3-3)이 깨움 행 모양에서 돌고 에이전트 inbox 줄을 읽지 않는지.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 //! - `HARKROOM_TEST_WRITE_DATABASE_URL` 이 있으면 쓰기는 그 역할(`WAKE_ONLY_WRITE_PRIVILEGES`)로 돈다.
-use harkroom_server::core::inbox_list::{InboxQuery, list_inbox, unread_ids_by_inbox};
+use harkroom_server::core::inbox_list::{InboxQuery, list_inbox};
 use harkroom_server::core::wake_only::{
     self, INBOX_SHAPE, NOTIFIED_ORDER_SQL, WAKE_ONLY_READ_PRIVILEGES, WAKE_ONLY_WRITE_PRIVILEGES,
-    alone, compare_ids,
+    alone,
 };
 use harkroom_server::core::wake_write::{write_alone, write_now};
 use sqlx::PgPool;
@@ -43,7 +43,7 @@ async fn message(admin: &PgPool, ch: &str, author: &str) -> String {
     .unwrap()
 }
 
-/// inbox 줄 하나 + 같은 트랜잭션의 깨움 행(같이 쓰기). 돌려주는 값은 inbox 줄 id(= wire_id).
+/// inbox 줄 하나 + 같은 트랜잭션의 깨움 행(같이 쓰기 — 옮긴 에이전트 inbox 줄은 지운다). 돌려주는 값은 그 줄 id(= wire_id).
 async fn called(admin: &PgPool, who: &str, msg: &str, reason: &str) -> i64 {
     let mut tx = admin.begin().await.unwrap();
     let id: i64 = sqlx::query_scalar(
@@ -106,13 +106,13 @@ async fn poll_lease_and_read_come_from_wake_rows() {
     let i2 = called(&admin, &a, &m2, "mention").await;
     // 볼 수 없는 채널의 부름 — 깨움 행이 열려 있어도 내주지 않는다(#1018 F1 거르기가 남아 있다).
     let i3 = called(&admin, &a, &m3, "mention").await;
-    // 깨움만 닫히고 inbox 줄은 안 읽힌 줄 — 깨움 행 정본은 내주지 않는다.
+    // 닫힌 깨움 — 내주지 않는다.
     sqlx::query("update wake set state = 'done', closed_at = now() where wire_id = $1")
         .bind(i2)
         .execute(&admin)
         .await
         .unwrap();
-    // inbox 줄 없는 깨움 행 — 깨움 행 정본만 내준다.
+    // inbox 줄 없이 쓴 깨움 행(단독 쓰기)도 같이 내준다.
     let mut tx = admin.begin().await.unwrap();
     let lone = write_alone(&mut tx, &a, &m2, "thread_reply", None, true)
         .await
@@ -136,13 +136,13 @@ async fn poll_lease_and_read_come_from_wake_rows() {
     // 거짓 viaEdit 은 키째 빠진다(inbox 길과 같은 모양).
     assert!(first.get("viaEdit").is_none());
 
-    // 재기: inbox 길은 i1 만 냈을 것이다 — 다른 것은 깨움 행에만 있는 줄 하나.
-    let by_inbox = unread_ids_by_inbox(&admin, &a, false).await.unwrap();
-    assert_eq!(by_inbox, vec![i1]);
-    assert_eq!(
-        compare_ids(&ids(&rows), &by_inbox),
-        Some((vec![lone], vec![]))
-    );
+    // 에이전트 inbox 줄은 남지 않는다 — 깨움 행으로 옮기고 지웠다.
+    let left: i64 = sqlx::query_scalar("select count(*) from inbox where account_id = $1::uuid")
+        .bind(&a)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
 
     // 임대 — 쥔 깨움은 임대 폴에서 빠지고, 놓으면 돌아온다.
     wake_only::lease(&w, &a, "runner-1", &[i1], 120_000)
@@ -165,16 +165,10 @@ async fn poll_lease_and_read_come_from_wake_rows() {
         .unwrap();
     assert_eq!(wake_state(&admin, i1).await.1, None);
 
-    // 읽음 — 깨움을 닫고 같은 번호의 inbox 줄도 읽음. 수는 번호 수(같은 번호는 한 번).
+    // 읽음 — 깨움을 닫는다. 수는 번호 수(같은 번호는 한 번).
     assert_eq!(wake_only::mark_read(&w, &a, &[i1, lone]).await.unwrap(), 2);
     assert_eq!(wake_state(&admin, i1).await.0, "done");
     assert_eq!(wake_state(&admin, lone).await.0, "done");
-    let read: bool = sqlx::query_scalar("select read_at is not null from inbox where id = $1")
-        .bind(i1)
-        .fetch_one(&admin)
-        .await
-        .unwrap();
-    assert!(read);
     // 두 번째는 0 — 수렴한다.
     assert_eq!(wake_only::mark_read(&w, &a, &[i1, lone]).await.unwrap(), 0);
     assert!(

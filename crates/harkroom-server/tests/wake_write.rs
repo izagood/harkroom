@@ -1,11 +1,11 @@
-//! 깨움 행 같이 쓰기(`core::wake_write`)를 실제 Postgres 로 본다 — 같은 트랜잭션에서 쓰이는지, 거울과 겹쳐도 한 줄인지,
-//! 작업을 채우는지, 읽음이 같이 닫는지, 실패해도 부른 쪽 트랜잭션이 사는지.
+//! 깨움 행 같이 쓰기(`core::wake_write`)를 실제 Postgres 로 본다 — 같은 트랜잭션에서 쓰이고 옮긴 에이전트 inbox 줄은 지우는지,
+//! 다시 불러도 한 줄인지, 작업을 채우는지, 읽음이 닫는지, 실패가 부른 쪽으로 올라오는지(E3-5).
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 //! - `HARKROOM_TEST_WRITE_DATABASE_URL` 이 있으면 쓰기는 그 역할(`WAKE_WRITE_PRIVILEGES` + inbox 읽음 칸)로 돈다.
+use harkroom_server::core::wake_only::mark_read;
 use harkroom_server::core::wake_write::{
-    WAKE_ALONE_SEQUENCES, WAKE_WRITE_PRIVILEGES, read_close, write_alone, write_now,
+    WAKE_ALONE_SEQUENCES, WAKE_WRITE_PRIVILEGES, write_alone, write_now,
 };
-use harkroom_server::loops::wake_mirror::sweep;
 use sqlx::PgPool;
 
 async fn account(admin: &PgPool, handle: &str, kind: &str) -> String {
@@ -44,28 +44,26 @@ async fn inbox(admin: &PgPool, who: &str, msg: &str, reason: &str) -> i64 {
     .unwrap()
 }
 
-/// (사유, 상태, 스레드 뿌리, 작업, 닫힘이 inbox 의 read_at 과 같은가)
+/// (사유, 상태, 스레드 뿌리, 작업, 닫혔나) — 번호(`wire_id` = 옮긴 inbox 줄 id)로 찾는다.
 type Row = (String, String, Option<String>, Option<String>, bool);
-async fn wakes(admin: &PgPool, inbox_id: i64) -> Vec<Row> {
+async fn wakes(admin: &PgPool, wire_id: i64) -> Vec<Row> {
     sqlx::query_as(
-        "select w.reason, w.state, w.thread_root_id::text, w.work_id::text, \
-                w.closed_at is not distinct from (select read_at from inbox where id = w.inbox_id) \
-           from wake w where w.inbox_id = $1",
+        "select w.reason, w.state, w.thread_root_id::text, w.work_id::text, w.closed_at is not null \
+           from wake w where w.wire_id = $1",
     )
-    .bind(inbox_id)
+    .bind(wire_id)
     .fetch_all(admin)
     .await
     .unwrap()
 }
 
-/// 칸 넷 — (wire_id, 팀, 수정으로 생김, stale 알림 시각이 inbox 줄과 같은가)
-async fn cols(admin: &PgPool, inbox_id: i64) -> (Option<i64>, Option<String>, bool, bool) {
+/// 칸 넷 — (wire_id, 팀, 수정으로 생김, stale 알림 시각이 찍혔나). 번호로 찾는다.
+async fn cols(admin: &PgPool, wire_id: i64) -> (Option<i64>, Option<String>, bool, bool) {
     sqlx::query_as(
-        "select w.wire_id, w.team_id::text, w.via_edit, \
-                w.stale_notified_at is not distinct from (select stale_notified_at from inbox where id = w.inbox_id) \
-           from wake w where w.inbox_id = $1",
+        "select w.wire_id, w.team_id::text, w.via_edit, w.stale_notified_at is not null \
+           from wake w where w.wire_id = $1",
     )
-    .bind(inbox_id)
+    .bind(wire_id)
     .fetch_one(admin)
     .await
     .unwrap()
@@ -173,10 +171,12 @@ async fn writes_alone_without_an_inbox_row() {
     let after = inbox(&admin, &agent, &reply, "mention").await;
     assert!(after > wire);
     let mut tx = w.begin().await.unwrap();
-    write_now(&mut tx, &reply, std::slice::from_ref(&agent)).await.unwrap();
+    write_now(&mut tx, &reply, std::slice::from_ref(&agent))
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(cols(&admin, after).await.0, Some(after));
-    // 단독 행과 같이 쓴 행, 둘 다 열려 있다(여기서 거울을 돌리지 않는다 — 옆 시험의 줄까지 베낀다).
+    // 단독 행과 같이 쓴 행, 둘 다 열려 있다.
     let (n, open): (i64, i64) = sqlx::query_as(
         "select count(*), count(*) filter (where state = 'pending') from wake where account_id = $1::uuid",
     )
@@ -287,13 +287,17 @@ async fn writes_along_inbox_rows_in_the_same_transaction() {
 
     // 1) 되돌린 트랜잭션에서는 깨움도 남지 않는다 — 같은 트랜잭션이다.
     let mut tx = w.begin().await.unwrap();
-    write_now(&mut tx, &reply, std::slice::from_ref(&agent)).await.unwrap();
+    write_now(&mut tx, &reply, std::slice::from_ref(&agent))
+        .await
+        .unwrap();
     tx.rollback().await.unwrap();
     assert!(wakes(&admin, mine).await.is_empty());
 
     // 2) 커밋하면 그 계정 것만 한 줄 — 스레드 뿌리와 작업이 찬다. 다른 계정·사람 줄은 건드리지 않는다.
     let mut tx = w.begin().await.unwrap();
-    write_now(&mut tx, &reply, &[agent.clone(), human.clone()]).await.unwrap();
+    write_now(&mut tx, &reply, &[agent.clone(), human.clone()])
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(
         wakes(&admin, mine).await,
@@ -302,48 +306,50 @@ async fn writes_along_inbox_rows_in_the_same_transaction() {
             "pending".to_owned(),
             Some(root.clone()),
             Some(work.clone()),
-            true
+            false
         )]
     );
     assert!(wakes(&admin, theirs).await.is_empty());
     assert!(wakes(&admin, for_human).await.is_empty());
-    // 칸 넷은 inbox 줄에서 온다 — `wire_id` 는 그 줄의 id 그대로.
+    // 칸 넷은 inbox 줄에서 온다 — `wire_id` 는 그 줄의 id 그대로. 옮긴 에이전트 줄은 지웠고 남·사람 줄은 남는다.
     assert_eq!(
         cols(&admin, mine).await,
         (Some(mine), Some(team.clone()), true, true)
     );
+    let kept: Vec<i64> =
+        sqlx::query_scalar("select id from inbox where id = any($1::bigint[]) order by id")
+            .bind(vec![mine, theirs, for_human])
+            .fetch_all(&admin)
+            .await
+            .unwrap();
+    assert_eq!(kept, vec![theirs, for_human]);
 
-    // 3) 다시 불러도, 거울이 돌아도 한 줄이다. 거울은 빠진 줄(다른 에이전트)만 채우고 작업은 비운 채 둔다.
+    // 3) 다시 불러도 한 줄이다(옮긴 inbox 줄이 없으니 더 쓸 것이 없다). 부르지 않은 계정(theirs)은 깨움이 생기지 않는다 —
+    //    빠진 줄을 채우던 거울은 없다.
     let mut tx = w.begin().await.unwrap();
-    write_now(&mut tx, &reply, std::slice::from_ref(&agent)).await.unwrap();
-    tx.commit().await.unwrap();
-    sweep(&w).await.unwrap();
-    assert_eq!(wakes(&admin, mine).await.len(), 1);
-    assert_eq!(wakes(&admin, mine).await[0].3, Some(work.clone()));
-    let t = wakes(&admin, theirs).await;
-    assert_eq!((t.len(), t[0].3.clone()), (1, None));
-    assert!(wakes(&admin, for_human).await.is_empty());
-
-    // 4) inbox 줄의 사유가 바뀌면(위임 줄 바꿔 적기) 깨움의 사유를 맞춘다.
-    sqlx::query("update inbox set reason = 'delegation_update' where id = $1")
-        .bind(mine)
-        .execute(&admin)
+    write_now(&mut tx, &reply, std::slice::from_ref(&agent))
         .await
         .unwrap();
-    let mut tx = w.begin().await.unwrap();
-    write_now(&mut tx, &reply, std::slice::from_ref(&agent)).await.unwrap();
     tx.commit().await.unwrap();
-    assert_eq!(wakes(&admin, mine).await[0].0, "delegation_update");
+    assert_eq!(wakes(&admin, mine).await.len(), 1);
+    assert_eq!(wakes(&admin, mine).await[0].3, Some(work.clone()));
+    assert!(wakes(&admin, theirs).await.is_empty());
+    assert!(wakes(&admin, for_human).await.is_empty());
 
-    // 5) 읽음 + 닫기 한 문장 — 남의 줄 id 를 섞어도 자기 것만 읽히고 닫힌다. 두 번째는 0.
-    let n = read_close(&w, &agent, &[mine, theirs]).await.unwrap();
+    // 4) 읽음(깨움 행) — 남의 번호를 섞어도 자기 것만 닫힌다. 두 번째는 0.
+    let n = mark_read(&w, &agent, &[mine, theirs]).await.unwrap();
     assert_eq!(n, 1);
     let a = wakes(&admin, mine).await;
     assert_eq!((a[0].1.as_str(), a[0].4), ("done", true));
-    assert_eq!(wakes(&admin, theirs).await[0].1, "pending");
-    assert_eq!(read_close(&w, &agent, &[mine]).await.unwrap(), 0);
+    let theirs_unread: bool = sqlx::query_scalar("select read_at is null from inbox where id = $1")
+        .bind(theirs)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert!(theirs_unread);
+    assert_eq!(mark_read(&w, &agent, &[mine]).await.unwrap(), 0);
 
-    // 6) 실패는 부른 쪽으로 올라온다(E3-5) — 글 id 가 틀린 꼴이면 오류를 돌려주고, 자기 savepoint 만 되돌려 트랜잭션은 쓸 수 있다.
+    // 5) 실패는 부른 쪽으로 올라온다(E3-5) — 글 id 가 틀린 꼴이면 오류를 돌려주고, 자기 savepoint 만 되돌려 트랜잭션은 쓸 수 있다.
     let mut tx = w.begin().await.unwrap();
     assert!(
         write_now(&mut tx, "not-a-uuid", std::slice::from_ref(&agent))
@@ -357,7 +363,7 @@ async fn writes_along_inbox_rows_in_the_same_transaction() {
     assert_eq!(alive, 1);
     tx.commit().await.unwrap();
 
-    // 7) 트랜잭션 밖에서 불리면 자기 트랜잭션으로 한 묶음을 쓴다(E3-5 — 빠뜨리면 채울 거울이 없다).
+    // 6) 트랜잭션 밖에서 불리면 자기 트랜잭션으로 한 묶음을 쓴다(E3-5 — 빠뜨리면 채울 거울이 없다).
     let late = inbox(&admin, &agent, &root, "wake").await;
     let mut c = w.acquire().await.unwrap();
     write_now(&mut c, &root, std::slice::from_ref(&agent))

@@ -32,8 +32,9 @@ const ITEM: &str = "insert into team_delegation_item(delegation_id, delegate_acc
      values ($1::uuid, $2::uuid, nullif($3, ''), case when $3 = '' then null else now() end)";
 const CHILD: &str = "insert into work(channel_id, thread_root_id, parent_id, root_id, assignee_account_id, delegation_id) \
      values ($1::uuid, $2::uuid, $3::uuid, $3::uuid, $4::uuid, $5::uuid) returning id::text";
-const INBOX: &str = "insert into inbox(account_id, message_id, reason, read_at) \
-     values ($1::uuid, $2::uuid, 'mention', case when $3 = 'read' then now() else null end)";
+const WAKE: &str = "insert into wake(account_id, message_id, reason, wire_id, state, closed_at) \
+     values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), \
+             case when $3 = 'read' then 'done' else 'pending' end, case when $3 = 'read' then now() else null end)";
 const LEASE: &str = "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, expires_at) \
      values (md5(random()::text), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, now() + interval '1 hour') returning id::text";
 
@@ -97,18 +98,18 @@ async fn shadow_tally_counts_only_the_roots_tree_and_changes_nothing() {
     exec(&admin, ITEM, &[&d3, &c, "done"]).await;
     one(&admin, CHILD, &[&ch, &root_msg, &root, &c, &d3]).await;
 
-    // 깨움: B 의 m1 안 읽은 줄(셈) · B 를 사람이 직접 부른 글(셈 밖) · C 의 m2 줄(다른 스레드 위임, 셈 밖).
-    exec(&admin, INBOX, &[&b, &m1, ""]).await;
+    // 깨움 행: B 의 m1 열린 깨움(셈) · B 를 사람이 직접 부른 글(셈 밖) · C 의 m2 줄(다른 스레드 위임, 셈 밖).
+    exec(&admin, WAKE, &[&b, &m1, ""]).await;
     let direct = one(&admin, MSG, &[&ch, &p, &root_msg]).await;
-    exec(&admin, INBOX, &[&b, &direct, ""]).await;
-    exec(&admin, INBOX, &[&c, &m2, ""]).await;
+    exec(&admin, WAKE, &[&b, &direct, ""]).await;
+    exec(&admin, WAKE, &[&c, &m2, ""]).await;
     // 임대: B 의 m1 원인(끊을 것) · B 의 사람 글 원인(판별 못 함 → skipped) · C 의 m2 원인(다른 스레드, 셈 밖).
     let l1 = one(&admin, LEASE, &[&b, &op, &m1, &ch, &root_msg]).await;
     one(&admin, LEASE, &[&b, &op, &direct, &ch, &root_msg]).await;
     one(&admin, LEASE, &[&c, &op, &m2, &ch, &other_thread]).await;
 
-    let inbox_b_m1: i64 = sqlx::query_scalar(
-        "select id from inbox where account_id = $1::uuid and message_id = $2::uuid",
+    let wire_b_m1: i64 = sqlx::query_scalar(
+        "select wire_id from wake where account_id = $1::uuid and message_id = $2::uuid",
     )
     .bind(&b)
     .bind(&m1)
@@ -125,7 +126,7 @@ async fn shadow_tally_counts_only_the_roots_tree_and_changes_nothing() {
     assert_eq!(t.channel_id, ch);
     assert_eq!(t.thread_root_id, root_msg);
     assert_eq!(t.obligations, vec![format!("{d1}:{b}")]);
-    assert_eq!(t.wakes, vec![inbox_b_m1.to_string()]);
+    assert_eq!(t.wakes, vec![wire_b_m1.to_string()]);
     assert_eq!(t.turns, vec![l1.clone()]);
     assert_eq!(t.skipped, 1);
 
@@ -167,7 +168,7 @@ async fn shadow_tally_counts_only_the_roots_tree_and_changes_nothing() {
     let (open_items, child_open, unread, live): (i64, bool, i64, i64) = sqlx::query_as(
         "select (select count(*) from team_delegation_item where delegation_id = $1::uuid and outcome is null), \
                 (select closed_at is null from work where id = $2::uuid), \
-                (select count(*) from inbox where account_id = $3::uuid and read_at is null), \
+                (select count(*) from wake where account_id = $3::uuid and state in ('pending', 'delivered')), \
                 (select count(*) from secret_turn_lease where agent_id = $3::uuid and ended_at is null)",
     )
     .bind(&d1)

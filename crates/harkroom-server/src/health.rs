@@ -249,11 +249,7 @@ fn oldest_unread_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
         // 깨움 행 정본(E3-3)이면 에이전트 줄은 깨움 행에서만 센다.
-        crate::core::wake_only::alone(
-            OLDEST_UNREAD,
-            "from inbox i ",
-            " i ",
-            1)
+        crate::core::wake_only::alone(OLDEST_UNREAD, "from inbox i ", " i ", 1)
     })
 }
 
@@ -362,6 +358,9 @@ mod tests {
         let sql = oldest_unread_sql();
         assert!(sql.contains(crate::core::wake_only::INBOX_SHAPE));
         assert!(sql.contains("and a.kind = 'agent'"));
-        assert!(!sql.contains("from inbox i "));
+        assert!(
+            !sql.replace(crate::core::wake_only::INBOX_SHAPE, "(shape)")
+                .contains("from inbox i ")
+        );
     }
 }

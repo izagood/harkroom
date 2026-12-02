@@ -279,23 +279,9 @@ pub(crate) fn kind_of(e: &sqlx::Error) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loops::wake_mirror::MIRROR_SQL;
 
     #[test]
-    fn switch_is_off_unless_on() {
-        assert!(!parse_switch(None));
-        assert!(!parse_switch(Some("")));
-        assert!(!parse_switch(Some("off")));
-        assert!(!parse_switch(Some("shadow")));
-        assert!(!parse_switch(Some("1")));
-        assert!(parse_switch(Some("on")));
-        assert!(parse_switch(Some(" ON ")));
-        // 프로세스 기본은 꺼짐이다(`enable` 을 부르는 곳은 `main.rs` 하나).
-        assert!(!enabled());
-    }
-
-    #[test]
-    fn same_shape_and_key_as_mirror() {
+    fn along_keeps_agent_filter_and_key() {
         // 거울과 같은 걸러내기·같은 중복 방지 키 — 한 inbox 줄은 어느 쪽이 먼저 쓰든 한 번만 들어간다.
         for part in [
             "join account a on a.id = i.account_id and a.kind = 'agent'",
@@ -305,7 +291,6 @@ mod tests {
             "on conflict (inbox_id) do nothing",
         ] {
             assert!(ALONG_SQL.contains(part), "{part}");
-            assert!(MIRROR_SQL.contains(part), "{part}");
         }
         assert!(ALONG_SQL.ends_with("on conflict (inbox_id) do nothing"));
         assert!(ALONG_SQL.contains("i.reason, i.id, i.created_at"));
@@ -314,12 +299,10 @@ mod tests {
     #[test]
     fn four_columns_come_from_the_inbox_row() {
         // `wire_id` 는 inbox 줄의 id 그대로다 — 러너에게 나가던 번호가 바뀌지 않는다.
-        for sql in [ALONG_SQL, MIRROR_SQL] {
-            assert!(sql.contains("wire_id, team_id, via_edit, stale_notified_at) "));
-            assert!(
-                sql.contains("i.created_at, i.id, i.team_id, i.via_edit, i.stale_notified_at ")
-            );
-        }
+        assert!(ALONG_SQL.contains("wire_id, team_id, via_edit, stale_notified_at) "));
+        assert!(
+            ALONG_SQL.contains("i.created_at, i.id, i.team_id, i.via_edit, i.stale_notified_at ")
+        );
     }
 
     #[test]

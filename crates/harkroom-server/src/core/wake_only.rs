@@ -242,14 +242,6 @@ mod tests {
     }
 
     #[test]
-    fn only_agents_read_from_wake_rows() {
-        assert!(pick(true, "agent"));
-        assert!(!pick(true, "human"));
-        assert!(!pick(false, "agent"));
-        assert!(!for_kind("agent"));
-    }
-
-    #[test]
     fn poll_reads_open_wakes_and_keeps_the_rest_of_the_statement() {
         let g = golden_unread();
         let out = poll_branch(&g);
@@ -352,10 +344,6 @@ mod tests {
         assert!(out.starts_with(&format!(
             "select 1 from {INBOX_SHAPE} i where i.read_at is null"
         )));
-        assert_eq!(
-            alone_or(sql, "from inbox i ", " i ", 1, sql.to_owned()),
-            sql
-        );
         let joined = alone(
             "select 1 from t join inbox i on i.x = t.x",
             "join inbox i on",
@@ -387,7 +375,6 @@ mod tests {
         );
         assert!(NOTIFIED_ORDER_SQL.contains(" union select account_id, wire_id from wake "));
         assert!(NOTIFIED_ORDER_SQL.ends_with("order by x.id"));
-        assert_eq!(notified_order_sql(), NOTIFIED_ORDER_INBOX_SQL);
         assert!(
             STALE_MARK_SQL.contains("wire_id = any($1::bigint[]) and stale_notified_at is null")
         );

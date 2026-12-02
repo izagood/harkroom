@@ -1,10 +1,11 @@
-//! 턴 원천 교체(`core::wake_source`, EB)를 실제 Postgres 로 본다 — 깨움 행 갈래가 「안 읽은 inbox 줄 가운데 열린 깨움이 있는 것」만,
-//! inbox 줄의 id 그대로 내주는지, 임대 거르기를 따르는지, 읽음이 둘을 같이 닫아 다시 나오지 않는지.
+//! 에이전트 폴·판정 원천(`core::wake_source`·`core::wake_only`, E3-5)을 실제 Postgres 로 본다 — 깨움 행만 읽어 `wire_id` 를 내주는지,
+//! 임대 거르기를 따르는지, 읽음이 깨움을 닫아 다시 나오지 않는지, 판정 문장(깨움 행 판)이 서버에서 준비되는지.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 //! - `HARKROOM_TEST_WRITE_DATABASE_URL` 이 있으면 쓰기는 그 역할(같이 쓰기 권한 + inbox 읽음 칸)로 돈다.
 use harkroom_server::core::inbox_list::{InboxQuery, list_inbox};
+use harkroom_server::core::wake_only::{alone, mark_read};
 use harkroom_server::core::wake_source::WAKE_SOURCE_PRIVILEGES;
-use harkroom_server::core::wake_write::{read_close, write_now};
+use harkroom_server::core::wake_write::write_now;
 use sqlx::PgPool;
 
 async fn account(admin: &PgPool, handle: &str, kind: &str) -> String {
@@ -49,12 +50,11 @@ async fn ids(pool: &PgPool, me: &str, q: InboxQuery) -> Vec<i64> {
         .collect()
 }
 
-const WAKE: InboxQuery = InboxQuery::UnreadWake { unleased: false };
-const WAKE_UNLEASED: InboxQuery = InboxQuery::UnreadWake { unleased: true };
-const INBOX: InboxQuery = InboxQuery::Unread { since: None };
+const WAKE: InboxQuery = InboxQuery::WakeOnly { unleased: false };
+const WAKE_UNLEASED: InboxQuery = InboxQuery::WakeOnly { unleased: true };
 
 #[tokio::test]
-async fn wake_source_serves_only_unread_rows_with_an_open_wake() {
+async fn wake_source_serves_only_open_wake_rows() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
@@ -78,68 +78,65 @@ async fn wake_source_serves_only_unread_rows_with_an_open_wake() {
     .await
     .unwrap();
     let mut rows = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..4 {
         let m = message(&admin, &ch, &human).await;
         rows.push((inbox(&admin, &agent, &m).await, m));
     }
     let theirs_msg = message(&admin, &ch, &human).await;
     let theirs = inbox(&admin, &other, &theirs_msg).await;
-    let (open, no_wake, closed, read_only, leased) =
-        (rows[0].0, rows[1].0, rows[2].0, rows[3].0, rows[4].0);
+    let (open, no_wake, closed, leased) = (rows[0].0, rows[1].0, rows[2].0, rows[3].0);
 
-    // 깨움 행이 하나도 없으면 깨움 행 갈래는 비어 있다. inbox 갈래는 다섯 줄 그대로다.
+    // 깨움 행이 하나도 없으면 비어 있다 — 에이전트 inbox 줄은 읽지 않는다.
     assert!(ids(&admin, &agent, WAKE).await.is_empty());
-    assert_eq!(ids(&admin, &agent, INBOX).await.len(), 5);
 
-    // `no_wake` 만 빼고 깨움 행을 쓴다(같이 쓰기와 같은 문장).
+    // `no_wake` 만 빼고 깨움 행으로 옮긴다(같이 쓰기와 같은 문장 — 옮긴 inbox 줄은 지운다).
     for (id, m) in &rows {
         if *id == no_wake {
             continue;
         }
         let mut tx = w.begin().await.unwrap();
-        write_now(&mut tx, m, std::slice::from_ref(&agent)).await.unwrap();
+        write_now(&mut tx, m, std::slice::from_ref(&agent))
+            .await
+            .unwrap();
         tx.commit().await.unwrap();
     }
     let mut tx = w.begin().await.unwrap();
-    write_now(&mut tx, &theirs_msg, std::slice::from_ref(&other)).await.unwrap();
+    write_now(&mut tx, &theirs_msg, std::slice::from_ref(&other))
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
+    let left: i64 = sqlx::query_scalar(
+        "select count(*) from inbox where account_id = any(array[$1::uuid, $2::uuid])",
+    )
+    .bind(&agent)
+    .bind(&other)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(left, 1, "only the row never moved stays in inbox");
 
-    // 내주는 id 는 inbox 줄의 id 그대로다 — 깨움이 없는 줄만 빠진다. 남의 줄은 섞이지 않는다.
-    assert_eq!(
-        ids(&admin, &agent, WAKE).await,
-        vec![open, closed, read_only, leased]
-    );
+    // 내주는 id 는 옮긴 inbox 줄의 id(= wire_id) 그대로다. 남의 줄은 섞이지 않는다.
+    assert_eq!(ids(&admin, &agent, WAKE).await, vec![open, closed, leased]);
     assert_eq!(ids(&admin, &other, WAKE).await, vec![theirs]);
 
     // 닫힌 깨움(done·canceled)은 내주지 않는다.
-    sqlx::query("update wake set state = 'canceled', closed_at = now() where inbox_id = $1")
+    sqlx::query("update wake set state = 'canceled', closed_at = now() where wire_id = $1")
         .bind(closed)
-        .execute(&admin)
-        .await
-        .unwrap();
-    assert_eq!(
-        ids(&admin, &agent, WAKE).await,
-        vec![open, read_only, leased]
-    );
-
-    // inbox 줄만 읽힌 줄(옛 읽음 문장)은 깨움이 열려 있어도 다시 내주지 않는다.
-    sqlx::query("update inbox set read_at = now() where id = $1")
-        .bind(read_only)
         .execute(&admin)
         .await
         .unwrap();
     assert_eq!(ids(&admin, &agent, WAKE).await, vec![open, leased]);
 
     // `delivered` 도 열린 깨움이다.
-    sqlx::query("update wake set state = 'delivered' where inbox_id = $1")
+    sqlx::query("update wake set state = 'delivered' where wire_id = $1")
         .bind(open)
         .execute(&admin)
         .await
         .unwrap();
     assert_eq!(ids(&admin, &agent, WAKE).await, vec![open, leased]);
 
-    // 임대 거르기는 inbox 갈래와 같다 — 살아 있는 임대가 걸린 줄을 뺀다.
-    sqlx::query("update inbox set claimed_by = 'r1', claimed_until = now() + interval '2 minutes' where id = $1")
+    // 임대 거르기 — 살아 있는 임대가 걸린 깨움을 뺀다.
+    sqlx::query("update wake set claimed_by = 'r1', claimed_until = now() + interval '2 minutes' where wire_id = $1")
         .bind(leased)
         .execute(&admin)
         .await
@@ -147,17 +144,17 @@ async fn wake_source_serves_only_unread_rows_with_an_open_wake() {
     assert_eq!(ids(&admin, &agent, WAKE_UNLEASED).await, vec![open]);
     assert_eq!(ids(&admin, &agent, WAKE).await, vec![open, leased]);
 
-    // 읽음(`inbox.read` 가 받는 것은 같은 id)은 inbox 줄과 깨움을 같이 닫는다 — 어느 갈래에서도 다시 나오지 않는다.
-    assert_eq!(read_close(&w, &agent, &[open]).await.unwrap(), 1);
+    // 읽음(같은 번호)은 깨움을 닫는다 — 다시 나오지 않는다.
+    assert_eq!(mark_read(&w, &agent, &[open]).await.unwrap(), 1);
     assert_eq!(ids(&admin, &agent, WAKE).await, vec![leased]);
-    let state: String = sqlx::query_scalar("select state from wake where inbox_id = $1")
+    let state: String = sqlx::query_scalar("select state from wake where wire_id = $1")
         .bind(open)
         .fetch_one(&admin)
         .await
         .unwrap();
     assert_eq!(state, "done");
-    // 남의 id 를 읽음으로 넘겨도 아무것도 바뀌지 않는다.
-    assert_eq!(read_close(&w, &agent, &[theirs]).await.unwrap(), 0);
+    // 남의 번호를 읽음으로 넘겨도 아무것도 바뀌지 않는다.
+    assert_eq!(mark_read(&w, &agent, &[theirs]).await.unwrap(), 0);
     assert_eq!(ids(&admin, &other, WAKE).await, vec![theirs]);
 }
 
@@ -182,12 +179,11 @@ async fn truth(pool: &PgPool, sql: &str, a: &str, b: &str) -> bool {
         .unwrap()
 }
 
-/// 나머지 읽는 곳(ED)의 깨움 행 판 문장을 실제 Postgres 로 본다 — 스위치가 꺼져 있으면 이 문장들은 한 번도 돌지 않는다.
+/// 나머지 읽는 곳(ED)의 깨움 행 판 문장을 실제 Postgres 로 본다 — 서버가 기동 때 같은 꼴로 바꿔 쓴다.
 #[tokio::test]
 async fn reader_wake_statements_prepare_and_follow_wake_rows() {
     use harkroom_server::core::wake_source::{
-        BARE_FROM, FACTS_FROM, GATE_AWAITING_FROM, WAKE_READER_PRIVILEGES, either, with_open,
-        with_open_for_agents,
+        BARE_FROM, FACTS_FROM, GATE_AWAITING_FROM, WAKE_READER_PRIVILEGES,
     };
     use harkroom_server::core::{ask, delegation_recall, turn_end_judge, work_claim};
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
@@ -203,14 +199,13 @@ async fn reader_wake_statements_prepare_and_follow_wake_rows() {
     let golden: serde_json::Value =
         serde_json::from_str(include_str!("../golden/sql_fragments.json")).unwrap();
     let g = |k: &str| golden[k].as_str().unwrap().to_owned();
-    let notice = with_open_for_agents(
+    let notice = alone(
         delegation_recall::NOTICE_EXISTS_SQL,
-        delegation_recall::NOTICE_UNREAD,
-        "inbox.id",
-        "inbox.account_id",
-        "nw",
+        "from inbox where ",
+        " ni where ",
+        1,
     );
-    let woken = either(ask::WOKEN_SQL, BARE_FROM, " ei where ", 1);
+    let woken = alone(ask::WOKEN_SQL, BARE_FROM, " ei where ", 1);
     let mut conn = admin.acquire().await.unwrap();
     for (name, sql) in [
         (
@@ -220,44 +215,44 @@ async fn reader_wake_statements_prepare_and_follow_wake_rows() {
         ("pull_claim", work_claim::PULL_CLAIM_WAKE_SQL.to_owned()),
         (
             "close_check",
-            with_open(
+            alone(
                 turn_end_judge::CLOSE_CHECK_SQL,
-                turn_end_judge::CLOSE_CHECK_UNREAD,
-                "i.id",
-                "cw",
+                "join inbox i on",
+                " i on",
+                1,
             ),
         ),
         (
             "stale",
-            with_open(
+            alone(
                 harkroom_server::loops::stale::CANDIDATES_SQL,
-                harkroom_server::loops::stale::STALE_UNREAD,
-                "i.id",
-                "sw",
+                "from inbox i ",
+                " i ",
+                1,
             ),
         ),
         (
             "oldest_unread",
-            with_open(
+            alone(
                 harkroom_server::health::OLDEST_UNREAD,
-                harkroom_server::health::OLDEST_UNREAD_MARK,
-                "i.id",
-                "hw",
+                "from inbox i ",
+                " i ",
+                1,
             ),
         ),
         ("notice", notice.clone()),
         ("woken", woken.clone()),
         (
             "gate",
-            either(&g("gate_awaiting"), GATE_AWAITING_FROM, " i\n", 1),
+            alone(&g("gate_awaiting"), GATE_AWAITING_FROM, " i\n", 1),
         ),
         (
             "already",
-            either(&g("edit_inbox_already"), BARE_FROM, " ei where ", 1),
+            alone(&g("edit_inbox_already"), BARE_FROM, " ei where ", 1),
         ),
         (
             "facts",
-            either(&g("thread_status_facts"), FACTS_FROM, " i join t ", 2),
+            alone(&g("thread_status_facts"), FACTS_FROM, " i join t ", 2),
         ),
     ] {
         prepares(&mut conn, name, &sql).await;
@@ -285,31 +280,30 @@ async fn reader_wake_statements_prepare_and_follow_wake_rows() {
             .unwrap()
         }
     };
-    let wake = |who: String, msg: String, inbox: Option<i64>, state: &'static str| {
+    let wake = |who: String, msg: String, state: &'static str| {
         let admin = admin.clone();
         async move {
-            sqlx::query(
-                "insert into wake(account_id, message_id, reason, inbox_id, state) values ($1::uuid, $2::uuid, 'delegation_update', $3, $4)",
+            sqlx::query_scalar::<_, i64>(
+                "insert into wake(account_id, message_id, reason, wire_id, state) \
+                 values ($1::uuid, $2::uuid, 'delegation_update', nextval(pg_get_serial_sequence('inbox', 'id')), $3) returning wire_id",
             )
             .bind(who)
             .bind(msg)
-            .bind(inbox)
             .bind(state)
-            .execute(&admin)
+            .fetch_one(&admin)
             .await
-            .unwrap();
+            .unwrap()
         }
     };
 
-    // 알림 중복 검사: 에이전트는 그 줄의 깨움이 열려 있을 때만, 사람은 inbox 줄만으로 「이미 있다」.
+    // 알림 중복 검사: 에이전트는 열린 깨움이 있을 때만(에이전트 inbox 줄은 보지 않는다), 사람은 inbox 줄로 「이미 있다」.
     let m1 = message(&admin, &ch, &human).await;
-    let row = put(agent.clone(), m1.clone()).await;
-    assert!(truth(&admin, delegation_recall::NOTICE_EXISTS_SQL, &agent, &m1).await);
+    put(agent.clone(), m1.clone()).await;
     assert!(!truth(&admin, &notice, &agent, &m1).await);
-    wake(agent.clone(), m1.clone(), Some(row), "pending").await;
+    let wire = wake(agent.clone(), m1.clone(), "pending").await;
     assert!(truth(&admin, &notice, &agent, &m1).await);
-    sqlx::query("update wake set state = 'done', closed_at = now() where inbox_id = $1")
-        .bind(row)
+    sqlx::query("update wake set state = 'done', closed_at = now() where wire_id = $1")
+        .bind(wire)
         .execute(&admin)
         .await
         .unwrap();
@@ -317,13 +311,13 @@ async fn reader_wake_statements_prepare_and_follow_wake_rows() {
     put(human.clone(), m1.clone()).await;
     assert!(truth(&admin, &notice, &human, &m1).await);
 
-    // 「이미 불렸나」: inbox 줄이 없어도 깨움 행이 있으면 불린 것이다. 지운 줄의 닫힌(canceled) 깨움은 세지 않는다.
+    // 「이미 불렸나」: 깨움 행이 있으면 불린 것이다. 갈음으로 닫힌(canceled) 깨움은 세지 않는다.
     let m2 = message(&admin, &ch, &human).await;
     assert!(!truth(&admin, &woken, &agent, &m2).await);
-    wake(agent.clone(), m2.clone(), None, "canceled").await;
+    wake(agent.clone(), m2.clone(), "canceled").await;
     assert!(!truth(&admin, &woken, &agent, &m2).await);
     let m3 = message(&admin, &ch, &human).await;
-    wake(agent.clone(), m3.clone(), None, "done").await;
+    wake(agent.clone(), m3.clone(), "done").await;
     assert!(truth(&admin, &woken, &agent, &m3).await);
     assert!(!truth(&admin, ask::WOKEN_SQL, &agent, &m3).await);
     put(human.clone(), m2.clone()).await;
