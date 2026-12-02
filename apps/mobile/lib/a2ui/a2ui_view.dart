@@ -17,6 +17,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -24,6 +25,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:a2ui_core/a2ui_core.dart';
 import 'package:a2ui_flutter/a2ui_flutter.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:json_schema_builder/json_schema_builder.dart' show Schema;
 
 import '../api/api_client.dart';
@@ -261,12 +263,11 @@ final CatalogImplementation harkroomA2uiLibraryCatalog = CatalogImplementation(
         required: ['label', 'value'],
       ),
       builder: _guard((context, node, c, props, buildChild) {
-        final metric = a2uiShapeOf({...c, 'component': 'Stat'}) == A2uiShape.metric;
-        final Widget stat = metric ? _A2uiStat(c: c) : _A2uiStatusRow(c: c);
+        final stat = a2uiStatOf(c);
         // 뿌리가 Stat 하나여도 덩이 한 칸으로 그린다(Column 안의 외톨이 Stat 과 같은 모양).
         final surface = A2uiSurface.maybeOf(context);
         if (node.componentId != (surface?.rootId ?? a2uiRootId)) return stat;
-        return metric ? _StatGrid(children: [stat]) : _StatusList(children: [stat]);
+        return a2uiStatBlock(a2uiShapeOf({...c, 'component': 'Stat'}), [stat]);
       }),
     ),
     ComponentImplementation(
@@ -1010,6 +1011,15 @@ List<A2uiBlock> groupA2uiShapes(List<A2uiShape> shapes) {
 }
 
 
+/// Stat 하나를 성격대로 — 숫자 지표는 타일([_A2uiStat]), 글 값은 상태 줄+배지([_A2uiStatusRow]).
+/// B 틀([CardUiView])도 이것을 그대로 쓴다 — 버튼·고르기가 섞인 그림도 같은 모양이어야 한다(12-02 mock2 T1·T2).
+Widget a2uiStatOf(Map c) =>
+    a2uiShapeOf({...c, 'component': 'Stat'}) == A2uiShape.metric ? _A2uiStat(c: c) : _A2uiStatusRow(c: c);
+
+/// 이어진 같은 성격 Stat 덩이 — metric 은 두 칸 타일 격자, status 는 테두리 하나의 상태 목록.
+Widget a2uiStatBlock(A2uiShape shape, List<Widget> children) =>
+    shape == A2uiShape.metric ? _StatGrid(children: children) : _StatusList(children: children);
+
 /// 모바일은 두 칸 타일(간격 8).
 class _StatGrid extends StatelessWidget {
   const _StatGrid({required this.children});
@@ -1455,6 +1465,29 @@ class A2uiTable extends StatefulWidget {
 class _A2uiTableState extends State<A2uiTable> {
   bool _open = false;
 
+  /// 카드 폭을 넘쳐 가로로 밀 수 있고 아직 오른쪽 끝이 아니면 true — 오른쪽 끝에 넘침 그늘을 둔다(12-02 mock2 T3).
+  final _h = ScrollController();
+  bool _more = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _h.addListener(_sync);
+  }
+
+  @override
+  void dispose() {
+    _h.dispose();
+    super.dispose();
+  }
+
+  void _sync() {
+    if (!mounted || !_h.hasClients) return;
+    final p = _h.position;
+    final more = p.hasContentDimensions && p.maxScrollExtent - p.pixels > 1;
+    if (more != _more) setState(() => _more = more);
+  }
+
   @override
   Widget build(BuildContext context) {
     final k = context.tokens;
@@ -1484,7 +1517,7 @@ class _A2uiTableState extends State<A2uiTable> {
           isNum ? _num(v) : (v is String ? v : ''),
           key: key,
           textAlign: isNum ? TextAlign.right : TextAlign.left,
-          softWrap: !(head || isNum),
+          softWrap: !isNum,
           style: TextStyle(
             fontSize: cellSize,
             color: k.fg,
@@ -1497,8 +1530,14 @@ class _A2uiTableState extends State<A2uiTable> {
 
     final id = c['id'];
     final line = BorderSide(color: k.border);
+    // 글 열(숫자·링크 칸만 있지 않은 열)은 줄어들 수 있다 — 표가 카드 폭을 넘으면 글 열이 먼저 좁아져 줄바꿈된다([_FitTable]).
+    final textCols = <int>{
+      for (var i = 0; i < cols.length; i++)
+        if (rows.isEmpty || rows.any((r) => at(r, i) is String)) i,
+    };
     final table = Table(
       defaultColumnWidth: const IntrinsicColumnWidth(),
+      columnWidths: {for (final i in textCols) i: const _WrapColumnWidth()},
       border: TableBorder.all(color: k.border),
       children: [
         TableRow(
@@ -1537,7 +1576,40 @@ class _A2uiTableState extends State<A2uiTable> {
           padding: const EdgeInsets.only(bottom: 4),
           child: Text(caption, key: Key('a2ui-caption-$id'), style: TextStyle(fontSize: size * 0.88, color: k.fgMuted)),
         ),
-      SingleChildScrollView(scrollDirection: Axis.horizontal, child: body),
+      LayoutBuilder(builder: (context, box) {
+        // 폭이 바뀌면 넘침도 다시 본다(첫 그림 포함 — 그 뒤에야 내용 폭을 안다).
+        WidgetsBinding.instance.addPostFrameCallback((_) => _sync());
+        final scroll = NotificationListener<ScrollMetricsNotification>(
+          onNotification: (_) {
+            WidgetsBinding.instance.addPostFrameCallback((_) => _sync());
+            return false;
+          },
+          child: SingleChildScrollView(
+            key: Key('a2ui-table-scroll-$id'),
+            controller: _h,
+            scrollDirection: Axis.horizontal,
+            child: _FitTable(maxWidth: box.maxWidth, child: body),
+          ),
+        );
+        return Stack(children: [
+          scroll,
+          if (_more)
+            Positioned(
+              right: 0,
+              top: 0,
+              bottom: 0,
+              child: IgnorePointer(
+                child: Container(
+                  key: Key('a2ui-table-overflow-$id'),
+                  width: 16,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(colors: [k.fg.withValues(alpha: 0), k.fg.withValues(alpha: 0.12)]),
+                  ),
+                ),
+              ),
+            ),
+        ]);
+      }),
       if (!_open && rows.length > A2uiTable.fold)
         Padding(
           padding: const EdgeInsets.only(top: 6),
@@ -1553,6 +1625,76 @@ class _A2uiTableState extends State<A2uiTable> {
           ),
         ),
     ]);
+  }
+}
+
+/// 글 열의 폭: 내용 폭까지 쓰되, 표가 넘치면 줄어든다(flex). 줄어도 [_minTextCol] 아래로는 안 간다(내용이 그보다
+/// 짧으면 내용 폭, 끊을 수 없는 낱말이 더 길면 그 낱말 폭).
+class _WrapColumnWidth extends TableColumnWidth {
+  const _WrapColumnWidth();
+
+  @override
+  double minIntrinsicWidth(Iterable<RenderBox> cells, double containerWidth) {
+    var lo = 0.0, hi = 0.0;
+    for (final c in cells) {
+      lo = math.max(lo, c.getMinIntrinsicWidth(double.infinity));
+      hi = math.max(hi, c.getMaxIntrinsicWidth(double.infinity));
+    }
+    return math.min(hi, math.max(lo, _minTextCol));
+  }
+
+  @override
+  double maxIntrinsicWidth(Iterable<RenderBox> cells, double containerWidth) {
+    var hi = 0.0;
+    for (final c in cells) {
+      hi = math.max(hi, c.getMaxIntrinsicWidth(double.infinity));
+    }
+    return hi;
+  }
+
+  @override
+  double? flex(Iterable<RenderBox> cells) => 1;
+}
+
+const _minTextCol = 96.0;
+
+/// 표 폭 정하기: 내용 폭이 [maxWidth] 안이면 그대로, 넘치면 [maxWidth] 로 맞춰 글 열([_WrapColumnWidth])을 줄바꿈시킨다.
+/// 글 열이 다 줄어도 못 들어가면(열이 많거나 숫자 열이 넓다) 가장 좁은 폭으로 두고 가로로 민다.
+class _FitTable extends SingleChildRenderObjectWidget {
+  const _FitTable({required this.maxWidth, required super.child});
+  final double maxWidth;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderFitTable(maxWidth);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderFitTable r) => r.maxWidth = maxWidth;
+}
+
+class _RenderFitTable extends RenderProxyBox {
+  _RenderFitTable(this._maxWidth);
+  double _maxWidth;
+  set maxWidth(double v) {
+    if (v == _maxWidth) return;
+    _maxWidth = v;
+    markNeedsLayout();
+  }
+
+  double _width() {
+    final natural = child!.getMaxIntrinsicWidth(double.infinity);
+    if (!_maxWidth.isFinite || natural <= _maxWidth) return natural;
+    return math.max(_maxWidth, child!.getMinIntrinsicWidth(double.infinity));
+  }
+
+  @override
+  void performLayout() {
+    final c = child;
+    if (c == null) {
+      size = constraints.smallest;
+      return;
+    }
+    c.layout(BoxConstraints.tightFor(width: _width()).enforce(constraints.loosen()), parentUsesSize: true);
+    size = constraints.constrain(c.size);
   }
 }
 

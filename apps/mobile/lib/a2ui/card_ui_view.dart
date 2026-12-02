@@ -386,12 +386,23 @@ class _CardUiViewState extends State<CardUiView> {
     switch (c['component']) {
       case 'Column':
         if (depth >= a2uiMaxDepth) return const SizedBox.shrink();
+        final kids = [
+          for (final ch in (c['children'] as List).cast<String>())
+            if (byId[ch] != null && !_folded(byId[ch]!)) byId[ch]!,
+        ];
+        // 이어진 같은 성격 Stat 은 예전 그림(A2uiView Column)처럼 한 덩이 — 숫자는 타일 격자, 글 값은 상태 목록(12-02 mock2
+        // T1·T2). Stat 밖은 하나씩 그대로 그린다.
+        final shapes = [for (final k in kids) k['component'] == 'Stat' ? a2uiShapeOf(k) : A2uiShape.text];
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            for (final ch in (c['children'] as List).cast<String>())
-              if (byId[ch] != null && !_folded(byId[ch]!))
-                Padding(padding: const EdgeInsets.only(bottom: 6), child: _node(context, router, byId, byId[ch]!, depth + 1)),
+            for (final b in groupA2uiShapes(shapes))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: b.shape == A2uiShape.text
+                    ? _node(context, router, byId, kids[b.indexes.single], depth + 1)
+                    : a2uiStatBlock(b.shape, [for (final i in b.indexes) a2uiStatOf(kids[i])]),
+              ),
           ],
         );
       case 'Text':
@@ -419,10 +430,8 @@ class _CardUiViewState extends State<CardUiView> {
           child: A2uiChecklist(key: Key('card-checklist-$id'), c: Map<String, Object?>.from(c)),
         );
       case 'Stat':
-        return Text(
-          [c['label'], c['value'], c['unit']].whereType<String>().where((s) => s.isNotEmpty).join(' '),
-          style: TextStyle(color: k.fg),
-        );
+        // 예전 그림과 같은 판정·위젯 — 홀로 선 Stat 도 덩이 한 칸(A2uiView 의 Stat 과 같다).
+        return a2uiStatBlock(a2uiShapeOf(c), [a2uiStatOf(c)]);
       case 'Button':
         final route = router.routeOf('Button');
         // plan_start 는 계획 보드에서만 요청이 된다 — 메시지 카드에서는 누를 수 없다(0 요청).
@@ -433,9 +442,16 @@ class _CardUiViewState extends State<CardUiView> {
         final opts = (c['options'] as List).cast<Map>();
         // 선택지 A안(#1·#2·#3) — 테두리 하나로 묶은 목록, 줄 사이 1px 선, 왼쪽 정렬, 줄 높이 44, 그린 원 18.
         // 고른 것은 같은 글 meta 의 답으로 안다. ② 선택 카드는 힌트 한 줄을 그대로 둔다(① 그림은 꼬리가 대신한다).
+        final pickLabel = c['label'];
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            // 고르기 제목 — 데스크톱 CardChoice 와 같이 목록 위 muted 한 줄(12-02 mock2 T6).
+            if (pickLabel is String && pickLabel.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Text(pickLabel, key: Key('card-choice-label-$id'), style: TextStyle(fontSize: 13, color: k.fgMuted)),
+              ),
             if (!_closed && widget.origin != 'agent')
               Padding(
                 padding: const EdgeInsets.only(bottom: 6),

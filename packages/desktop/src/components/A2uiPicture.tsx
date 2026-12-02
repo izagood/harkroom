@@ -1,4 +1,4 @@
-import { Component, Fragment, useMemo, useState, type ReactNode } from 'react';
+import { Component, Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { z } from 'zod';
 import { Catalog, MessageProcessor, type SurfaceModel } from '@a2ui/web_core';
 import {
@@ -270,6 +270,19 @@ function StatusList({ children }: { children: ReactNode }) {
       {children}
     </div>
   );
+}
+
+/**
+ * Stat 하나를 성격대로(숫자 지표는 타일, 글 값은 상태 줄+배지) 그린 덩이 — 이어진 같은 성격 Stat 은 한 덩이로 묶는다.
+ * B 틀(CardUi)도 이것을 그대로 쓴다 — 버튼·고르기가 섞인 그림도 같은 모양이어야 한다(12-02 mock2 T1·T2).
+ */
+export function StatBlock({ nodes }: { nodes: { id: string; node: A2uiComponent }[] }) {
+  const first = nodes[0];
+  if (first === undefined) return null;
+  if (shapeOf(first.node) === 'metric') {
+    return <StatRow>{nodes.map((n) => <A2uiStat key={n.id} node={n.node} />)}</StatRow>;
+  }
+  return <StatusList>{nodes.map((n) => <A2uiStatusRow key={n.id} node={n.node} />)}</StatusList>;
 }
 
 /** 「할 일」 상자(P4 ③): state-turn 왼선, accent-surface 면, 고정 머리, 줄마다 번호. */
@@ -635,16 +648,35 @@ export function A2uiTable({ node }: { node: A2uiComponent }) {
   const shown = open ? rows : rows.slice(0, A2UI_TABLE_FOLD);
   const rest = rows.length - shown.length;
   const cell = 'border border-border px-2 py-1 align-top';
+  // 숫자만 든 열은 줄바꿈하지 않는다. 글 열은 칸 폭에 상한을 두어 긴 칸이 줄바꿈된다(12-02 mock2 T3).
+  const numericCol = columns.map((_, i) => rows.length > 0 && rows.every((r) => typeof r[i] === 'number'));
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  // 카드 폭을 넘쳐 가로로 밀 수 있을 때만 오른쪽 끝에 넘침 표시(끝까지 밀면 사라진다).
+  const [more, setMore] = useState(false);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const sync = () => setMore(el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+    sync();
+    el.addEventListener('scroll', sync, { passive: true });
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(sync);
+    ro?.observe(el);
+    return () => {
+      el.removeEventListener('scroll', sync);
+      ro?.disconnect();
+    };
+  }, [open, rows.length, columns.length]);
   return (
     <div data-a2ui="Table" className="min-w-0">
       {caption && <div className="mb-1 text-[0.88em] text-fg-muted">{caption}</div>}
       {/* 넓은 표는 카드 안에서만 가로로 민다(시안 3). */}
-      <div data-testid="a2ui-table-scroll" className="overflow-x-auto">
+      <div className="relative">
+      <div ref={scrollRef} data-testid="a2ui-table-scroll" data-overflow={more ? 'true' : undefined} className="overflow-x-auto">
         <table aria-label={caption || undefined} className="border-collapse text-[0.95em]">
           <thead>
             <tr>
               {columns.map((col, i) => (
-                <th key={i} scope="col" className={`${cell} whitespace-nowrap bg-surface-sunken text-left font-semibold`}>
+                <th key={i} scope="col" className={`${cell} ${numericCol[i] ? 'whitespace-nowrap' : ''} bg-surface-sunken text-left font-semibold`}>
                   {col}
                 </th>
               ))}
@@ -673,9 +705,9 @@ export function A2uiTable({ node }: { node: A2uiComponent }) {
                       <td
                         key={i}
                         data-numeric={num ? 'true' : undefined}
-                        className={`${cell} min-w-[4em] ${num ? 'whitespace-nowrap text-right tabular-nums' : 'text-left'} ${i === 0 ? 'whitespace-nowrap' : ''}`}
+                        className={`${cell} min-w-[4em] ${num ? 'whitespace-nowrap text-right tabular-nums' : 'text-left'}`}
                       >
-                        {String(v)}
+                        {num ? String(v) : <div data-testid="a2ui-table-text" className="min-w-[7em] max-w-[24em] break-words">{String(v)}</div>}
                       </td>
                     );
                   })}
@@ -684,6 +716,14 @@ export function A2uiTable({ node }: { node: A2uiComponent }) {
             )}
           </tbody>
         </table>
+      </div>
+      {more && (
+        <div
+          aria-hidden="true"
+          data-testid="a2ui-table-overflow"
+          className="pointer-events-none absolute inset-y-0 right-0 w-5 bg-gradient-to-l from-fg/15 to-transparent"
+        />
+      )}
       </div>
       {rest > 0 && (
         <button
