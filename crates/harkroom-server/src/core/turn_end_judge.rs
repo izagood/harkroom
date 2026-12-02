@@ -475,6 +475,16 @@ pub async fn report_waits(pool: &PgPool, thread_root_id: &str, agent_id: &str) -
     }
 }
 
+/// 뿌리 작업이 이미 닫혔는지 — [`report_waits`] 앞에서 본다. 잠금 밖의 읽기라 경합은 [`close_root`] 가 잠금 아래에서 다시 거른다.
+async fn root_closed(pool: &PgPool, work_id: &str) -> sqlx::Result<bool> {
+    let closed: Option<bool> =
+        sqlx::query_scalar("select closed_at is not null from work where id = $1::uuid")
+            .bind(work_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(closed.unwrap_or(false))
+}
+
 /// 판정을 켠다(프로세스에 한 번). 두 번째 부름은 무시한다. `mode` 가 [`Mode::On`] 이면 판정대로 뿌리 작업을 닫는다.
 pub fn enable(pool: PgPool, mode: Mode) {
     if POOL.set(pool).is_ok() {
@@ -981,7 +991,11 @@ pub async fn judge_late(
     };
     let skip = match (mode, &target, close) {
         (Mode::On, Some(t), Some(c)) => {
-            if c.by == "report" && report_waits(pool, &thread, agent_id).await {
+            // 이미 닫힌 뿌리는 `closed` 가 먼저다 — 옛 턴을 다시 판정할 때 뒤에 선 위임을 「열린 것」으로 세지 않는다.
+            if c.by == "report"
+                && !root_closed(pool, &t.work_id).await?
+                && report_waits(pool, &thread, agent_id).await
+            {
                 Some(Skip::OpenUnder)
             } else {
                 close_root(pool, &t.work_id, agent_id, &thread, lease_id, c).await?
