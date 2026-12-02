@@ -721,7 +721,7 @@ export function A2uiTable({ node }: { node: A2uiComponent }) {
         <div
           aria-hidden="true"
           data-testid="a2ui-table-overflow"
-          className="pointer-events-none absolute inset-y-0 right-0 w-5 bg-gradient-to-l from-black/15 to-transparent"
+          className="pointer-events-none absolute inset-y-0 right-0 w-5 bg-gradient-to-l from-fg/15 to-transparent"
         />
       )}
       </div>
