@@ -177,6 +177,23 @@ pub fn account_pools(
         .collect()
 }
 
+/// 이 연결에서 마지막으로 올린 풀 이름(CR4). 붙을 때(hello) 새로 채우고, 붙어 있는 동안 바뀌면 다시 올린다.
+pub type AccountPools = std::collections::BTreeMap<String, Vec<String>>;
+
+/// 붙어 있는 동안 다시 올릴 프레임 — `last` 는 이 연결에서 마지막으로 올린 값(hello 포함)이다. `None` 이면 아직 hello 를
+/// 보내지 않은 것이므로 hello 에 맡긴다. 같으면 보내지 않는다. 다르면 `last` 를 바꾸고 `account.pools` 프레임을 낸다.
+pub fn pools_rereport(
+    last: &mut Option<AccountPools>,
+    now: AccountPools,
+) -> Option<OperatorToServerFrame> {
+    let prev = last.as_mut()?;
+    if *prev == now {
+        return None;
+    }
+    *prev = now.clone();
+    Some(OperatorToServerFrame::AccountPools { account_pools: now })
+}
+
 /// `echo "$PATH"` 출력에서 PATH 를 고른다 — 로그인 셸이 앞에 무엇을 찍든 마지막 줄이고, `/` 가 없으면 PATH 가 아니다.
 pub fn parse_login_path(stdout: &str) -> Option<String> {
     let line = stdout.trim().lines().last().unwrap_or("").trim();
@@ -219,6 +236,35 @@ pub fn read_login_path(shell: Option<&str>, timeout: Duration) -> Option<String>
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn pools_rereport_sends_only_when_changed() {
+        let pools = |names: &[&str]| -> AccountPools {
+            [(
+                "claude-code".to_string(),
+                names.iter().map(|n| n.to_string()).collect(),
+            )]
+            .into()
+        };
+        // hello 전에는 보내지 않는다 — hello 가 싣는다.
+        let mut last = None;
+        assert_eq!(pools_rereport(&mut last, pools(&["a"])), None);
+        assert_eq!(last, None);
+        // hello 에 실은 값과 같으면 보내지 않는다.
+        let mut last = Some(pools(&["a"]));
+        assert_eq!(pools_rereport(&mut last, pools(&["a"])), None);
+        // 바뀌면 한 번 보내고, 같은 값은 다시 보내지 않는다.
+        assert_eq!(
+            pools_rereport(&mut last, pools(&["a", "b"])),
+            Some(OperatorToServerFrame::AccountPools {
+                account_pools: pools(&["a", "b"])
+            })
+        );
+        assert_eq!(last, Some(pools(&["a", "b"])));
+        assert_eq!(pools_rereport(&mut last, pools(&["a", "b"])), None);
+        // 줄어도 바뀐 것이다.
+        assert!(pools_rereport(&mut last, pools(&[])).is_some());
+    }
     use super::*;
     use std::sync::Arc;
 

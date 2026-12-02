@@ -975,6 +975,40 @@ pub fn spawn_server_link(
     let labels = crate::hello::device_labels(app_launched, update_channel.as_deref());
     let assign_gen = hello_gen.clone();
     let hello_frames = std::sync::Arc::clone(&frames);
+    // 이 연결에서 마지막으로 올린 계정 풀 이름(CR4) — hello 가 새로 채우고(다시 붙으면 갈아 끼운다), 아래 일꾼이 바뀐 것만 다시 올린다.
+    let pools_sent: std::sync::Arc<std::sync::Mutex<Option<crate::hello::AccountPools>>> =
+        std::sync::Arc::default();
+    {
+        let (sent, pools_link, home) = (
+            std::sync::Arc::clone(&pools_sent),
+            link.clone(),
+            pools_home.clone(),
+        );
+        let _ = std::thread::Builder::new()
+            .name("account-pools".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(30));
+                    if !pools_link.connected() {
+                        continue;
+                    }
+                    let now =
+                        crate::hello::account_pools(&|k| std::env::var(k).ok(), Path::new(&home));
+                    let f = {
+                        let mut last = sent.lock().unwrap_or_else(|p| p.into_inner());
+                        crate::hello::pools_rereport(&mut last, now)
+                    };
+                    // 값(풀 이름)은 로그에 적지 않는다.
+                    if let Some(f) = f {
+                        let _ = pools_link.send(&f);
+                    }
+                }
+            });
+    }
+    let (hello_pools_sent, close_pools_sent) = (
+        std::sync::Arc::clone(&pools_sent),
+        std::sync::Arc::clone(&pools_sent),
+    );
     let hello = Box::new(move || {
         hello_gen.bump();
         let mut hello = crate::hello::build_hello_labeled(
@@ -993,10 +1027,10 @@ pub fn spawn_server_link(
         {
             *pool_agents = Some(hello_frames.pool_agents()).filter(|v| !v.is_empty());
             // 계정 풀 이름만(CR4) — 서버가 「쓸 자격」의 구독 풀 줄로 세운다. 값은 로그에 적지 않는다.
-            *account_pools = Some(crate::hello::account_pools(
-                &|k| std::env::var(k).ok(),
-                Path::new(&pools_home),
-            ));
+            let pools =
+                crate::hello::account_pools(&|k| std::env::var(k).ok(), Path::new(&pools_home));
+            *hello_pools_sent.lock().unwrap_or_else(|p| p.into_inner()) = Some(pools.clone());
+            *account_pools = Some(pools);
         }
         hello
     });
@@ -1322,6 +1356,8 @@ pub fn spawn_server_link(
     }));
     opts.on_close = Some(Box::new(move |reason: &str| {
         close_frames.reset_synced();
+        // 다음 연결의 hello 가 다시 싣는다 — 그 전에는 다시 올리지 않는다.
+        *close_pools_sent.lock().unwrap_or_else(|p| p.into_inner()) = None;
         eprintln!("서버와 끊겼다: {base_url} — {reason}");
         // 멈추는 길(`stopped`)은 끊김이 아니다 — 프로세스가 내려간다.
         if reason != "stopped" {

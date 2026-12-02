@@ -2,7 +2,8 @@
 //!
 //! 「쓸 자격」 화면의 구독 풀 묶음은 `pool` 줄을 그대로 그린다. 지금까지 그 줄은 오퍼레이터 주인이 손으로 만들어야 했다.
 //! 이제 오퍼레이터가 붙을 때 `accountPools`(하네스 → 풀 이름 목록)를 올리면 아직 줄이 없는 (오퍼레이터, 하네스, 이름)마다
-//! 한 줄을 세운다.
+//! 한 줄을 세운다. 붙어 있는 동안 풀이 바뀌면 오퍼레이터가 `account.pools` 프레임으로 다시 올린다 — 다시 붙지 않아도 새 풀의
+//! 줄이 선다. 받는 법·상한은 hello 와 같고, 한 오퍼레이터의 다시 올림은 [`REREPORT_MIN_GAP`] 안에 하나만 본다.
 //!
 //! - **받는 것은 이름뿐이다.** 하네스는 [`POOL_ANSWER_HARNESSES`] 에 있는 글자만, 이름은 [`pool_name_ok`] 인 것만 받는다.
 //!   그 밖의 칸·모양은 버린다. 하네스마다 [`MAX_REPORTED_POOLS`] 개까지만 본다.
@@ -21,7 +22,36 @@ use super::operator_hub::OperatorHub;
 use crate::write::{AuditEntry, record_audit};
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
+
+/// 풀 이름을 싣는 프레임 — 붙을 때의 `hello` 와, 붙어 있는 동안 바뀌었을 때의 `account.pools`. 둘 다 `accountPools` 칸을 읽는다.
+pub fn is_pool_report(frame: &Map<String, Value>) -> bool {
+    matches!(
+        frame.get("type").and_then(Value::as_str),
+        Some("hello" | "account.pools")
+    )
+}
+
+/// 한 오퍼레이터의 `account.pools` 를 이 간격 안에서는 하나만 본다(hello 는 늘 본다).
+pub const REREPORT_MIN_GAP: Duration = Duration::from_secs(10);
+
+/// 다시 올림을 볼지 — 앞에 본 때에서 [`REREPORT_MIN_GAP`] 이 지났거나 처음이면 보고, 본 때를 적는다.
+fn rereport_due(seen: &mut HashMap<String, Instant>, operator_id: &str, now: Instant) -> bool {
+    if seen
+        .get(operator_id)
+        .is_some_and(|t| now.saturating_duration_since(*t) < REREPORT_MIN_GAP)
+    {
+        return false;
+    }
+    // 표가 자라지 않게 — 오래된 것은 버린다.
+    if seen.len() >= 4096 {
+        seen.retain(|_, t| now.saturating_duration_since(*t) < REREPORT_MIN_GAP);
+    }
+    seen.insert(operator_id.to_owned(), now);
+    true
+}
 
 /// 이 일꾼이 쓰는 권한 — 전부 실행 자격 줄 관리 길(CR1)이 이미 쓰는 것이다(새 GRANT 없음).
 pub const POOL_REPORT_PRIVILEGES: &[(&str, &str)] = &[
@@ -103,7 +133,7 @@ pub async fn record(
     Ok(made)
 }
 
-/// 일꾼을 띄운다 — 허브의 hello 프레임을 받아 적는다. 권한이 없으면 이 기능만 끈다.
+/// 일꾼을 띄운다 — 허브의 hello·`account.pools` 프레임을 받아 적는다. 권한이 없으면 이 기능만 끈다.
 pub fn spawn(write: PgPool, hub: OperatorHub) {
     let mut frames = hub.subscribe_frames();
     tokio::spawn(async move {
@@ -118,13 +148,19 @@ pub fn spawn(write: PgPool, hub: OperatorHub) {
                 return;
             }
         }
+        let mut seen: HashMap<String, Instant> = HashMap::new();
         loop {
             let (operator_id, frame) = match frames.recv().await {
                 Ok(f) => f,
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => break,
             };
-            if frame.get("type").and_then(Value::as_str) != Some("hello") {
+            if !is_pool_report(&frame) {
+                continue;
+            }
+            if frame.get("type").and_then(Value::as_str) != Some("hello")
+                && !rereport_due(&mut seen, &operator_id, Instant::now())
+            {
                 continue;
             }
             let pools = reported_pools(&frame);
@@ -203,6 +239,44 @@ mod tests {
         ] {
             assert!(reported_pools(&frame(v)).is_empty());
         }
+    }
+
+    #[test]
+    fn hello_and_rereport_frames_are_pool_reports() {
+        assert!(is_pool_report(&frame(json!({"type": "hello"}))));
+        assert!(is_pool_report(&frame(
+            json!({"type": "account.pools", "accountPools": {"codex": ["default"]}})
+        )));
+        for t in [
+            "status",
+            "capabilities",
+            "accountPools",
+            "account_pools",
+            "",
+        ] {
+            assert!(!is_pool_report(&frame(json!({"type": t}))), "{t}");
+        }
+        assert!(!is_pool_report(&frame(json!({}))));
+        // 다시 올림도 같은 칸을 읽는다.
+        let f = frame(json!({"type": "account.pools", "accountPools": {"codex": ["default"]}}));
+        assert_eq!(
+            reported_pools(&f),
+            if POOL_ANSWER_HARNESSES.contains(&"codex") {
+                vec![("codex".to_string(), "default".to_string())]
+            } else {
+                vec![]
+            }
+        );
+    }
+
+    #[test]
+    fn rereport_is_seen_at_most_once_per_gap_per_operator() {
+        let mut seen = HashMap::new();
+        let t0 = Instant::now();
+        assert!(rereport_due(&mut seen, "op1", t0));
+        assert!(!rereport_due(&mut seen, "op1", t0 + Duration::from_secs(3)));
+        assert!(rereport_due(&mut seen, "op2", t0 + Duration::from_secs(3)));
+        assert!(rereport_due(&mut seen, "op1", t0 + REREPORT_MIN_GAP));
     }
 
     #[test]
