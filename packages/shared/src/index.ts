@@ -1693,6 +1693,12 @@ export interface FailureMeta {
     /** `provider_lane` 때만: 허용 목록의 까닭 코드(`PROVIDER_LANE_FAILURE_CODES`). 주소·비밀 이름·경로는 싣지 않는다. */
     laneCode?: ProviderLaneFailureCode;
     /**
+     * `provider_lane` 이고 까닭이 자격 줄 계열(`credential_blocked`·`wrong_channel`·`combo_*`)일 때만: 그 스레드에 이 에이전트로
+     * 고정된 실행 자격 줄 id(서버가 `thread_agent_credential` 에서 읽어 붙인다, 러너는 싣지 않는다). 화면이 그 줄을 고치러
+     * 바로 가는 데 쓴다. 고정이 없거나 줄이 지워졌으면 없다. 이름·주소는 싣지 않는다.
+     */
+    credentialId?: string;
+    /**
      * `account_gate` 의 **차례 주인** — 그 턴을 띄운 멘션을 쓴 사람(계정 id). 서버가 정한다:
      * 그 멘션이 이 에이전트를 실제로 깨웠고(inbox) 작성자가 사람일 때만 싣는다. 못 정하면 없다
      * (그래도 🙋 다 — 누구 차례인지 모를 뿐 사람이 풀어야 하는 것은 같다).

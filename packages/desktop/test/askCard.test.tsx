@@ -230,6 +230,7 @@ describe('AskCard — 글로 답함 · 새 질문으로 바뀜', () => {
 
   it('「그래도 고르기」를 펼치면 늦게 고를 수 있다', () => {
     render(<MessageItem message={askMessage(replied())} />);
+    expect(screen.getByTestId('ask-pick-anyway').className.split(/\s+/)).toContain('text-fg-muted');
     fireEvent.click(screen.getByTestId('ask-pick-anyway'));
     const option = screen.getByTestId('ask-option-edit') as HTMLButtonElement;
     expect(option.disabled).toBe(false);

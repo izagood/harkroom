@@ -132,6 +132,15 @@ impl LeaseBook {
             e.transcripts.insert(path);
         }
     }
+    /// 그 멘션이 받은 임대 id — 받은 임대(`Held`)일 때만. 턴 토큰 줄의 꼬리표(F1c-5)이지 토큰이 아니다.
+    pub fn lease_id(&self, cause: &str) -> Option<String> {
+        let m = self.map();
+        let e = m.get(cause)?;
+        if e.booked != Booked::Held {
+            return None;
+        }
+        e.lease_id.clone()
+    }
     /// 그 멘션의 임대 폴더(`<턴 비밀 뿌리>/<임대 id>`) — 받은 임대(`Held`)이고 id 가 안전할 때만. 가림 바늘을 지을 자리이지
     /// 토큰이 아니다. 다른 멘션·다른 에이전트의 폴더는 고를 수 없다(원인 → 그 원인의 임대 id 로만 짓는다).
     pub fn lease_dir(&self, cause: &str) -> Option<PathBuf> {

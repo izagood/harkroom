@@ -102,6 +102,7 @@ pub mod exec_combo;
 pub mod exec_combo_routes;
 pub mod exec_credential;
 pub mod exec_credential_routes;
+pub mod gate_shadow;
 pub mod grant_decide;
 pub mod grant_reads;
 pub mod implicit_delegation;

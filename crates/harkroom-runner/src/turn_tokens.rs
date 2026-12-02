@@ -127,8 +127,14 @@ pub fn read_turn_tokens(
     sum_claude_usage(BufReader::new(file).lines().map_while(Result::ok), since_ms)
 }
 
-/// 턴 끝 보고에 싣는 본문(`{ "tokens": { … } }`). 모델을 모르면 그 칸은 없다.
-pub fn activity_body(harness: AgentHarness, t: &TurnTokens, duration_ms: u64) -> Value {
+/// 턴 끝 보고에 싣는 본문(`{ "tokens": { … } }`). 모델·임대 id 를 모르면 그 칸은 없다.
+/// `lease_id` 는 이 턴의 임대 id(F1c-5) — 측정 줄을 임대(→ 원인 글)와 잇는 꼬리표다. 토큰 값이 아니다.
+pub fn activity_body(
+    harness: AgentHarness,
+    t: &TurnTokens,
+    duration_ms: u64,
+    lease_id: Option<&str>,
+) -> Value {
     let mut tokens = json!({
         "harness": harness.as_str(),
         "input": t.input,
@@ -140,6 +146,9 @@ pub fn activity_body(harness: AgentHarness, t: &TurnTokens, duration_ms: u64) ->
     });
     if let Some(m) = &t.model {
         tokens["model"] = json!(m);
+    }
+    if let Some(l) = lease_id.filter(|l| !l.is_empty()) {
+        tokens["turnLeaseId"] = json!(l);
     }
     json!({ "tokens": tokens })
 }

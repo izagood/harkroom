@@ -10,6 +10,7 @@ import { messageLinkFromMeta } from '../lib/link';
 import { CardMessageLink } from './CardMessageLink';
 import { useDecideCheck } from './useDecideCheck';
 import { serverCardClose } from '../lib/cardClose';
+import { isSendEnter } from '../lib/enterSend';
 import type { SectionId } from './settings/sections';
 
 /**
@@ -231,8 +232,8 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
           <button
             type="button"
             data-testid="ask-pick-anyway"
-            className="rounded-sm px-1 py-0.5 text-meta text-fg-subtle underline decoration-dotted
-                       underline-offset-2 hover:bg-surface-hover hover:text-fg-muted"
+            className="rounded-sm px-1 py-0.5 text-meta text-fg-muted underline decoration-dotted
+                       underline-offset-2 hover:bg-surface-hover hover:text-fg"
             onClick={() => setPickAnyway(true)}
           >
             {t('speech.ask.pickAnyway', { n: ask.options.length })}
@@ -346,8 +347,8 @@ function AskWriteAnswer({ messageId, channelId }: { messageId: string; channelId
             e.target.style.height = `${e.target.scrollHeight + 2}px`;
           }}
           onKeyDown={(e) => {
-            // 한글 조합을 끝내는 Enter 는 보내기가 아니다(keyCode 229 는 조합 중 WebKit 이 주는 값).
-            if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return;
+            // 한글 조합을 끝내는 Enter 는 보내기가 아니다(`isSendEnter` — 카드 답 칸과 같은 규칙).
+            if (!isSendEnter({ key: e.key, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing, keyCode: e.keyCode })) return;
             e.preventDefault();
             void send();
           }}

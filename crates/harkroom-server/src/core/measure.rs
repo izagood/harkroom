@@ -265,6 +265,15 @@ pub fn turn_tokens_event(account: &str, tokens: &Value) -> Option<Event> {
             detail.insert("model".into(), json!(m));
         }
     }
+    // F1c-5 — 이 턴의 임대 id(`secret_turn_lease.id`). uuid 꼴만 소문자로 싣고 아니면 버린다. 측정 꼬리표일 뿐이다 —
+    // 러너가 고른 값이므로 임대와 잇는 쪽이 `lease.agent_id = account_id` 를 같이 본다.
+    if let Some(l) = t
+        .get("turnLeaseId")
+        .and_then(Value::as_str)
+        .filter(|l| super::channels::is_uuid(l))
+    {
+        detail.insert("turnLeaseId".into(), json!(l.to_ascii_lowercase()));
+    }
     Some(Event {
         kind: KIND_TURN_TOKENS,
         account_id: Some(account.to_string()),
@@ -470,6 +479,23 @@ mod tests {
         let m = d["model"].as_str().unwrap();
         assert_eq!(m.chars().count(), MODEL_ID_MAX_CHARS);
         assert!(m.starts_with("mx"));
+    }
+
+    #[test]
+    fn turn_tokens_keeps_uuid_lease_id_only() {
+        let id = "0E5B1C2A-7F3D-4B8E-9A10-1234567890AB";
+        let e = turn_tokens_event("a1", &json!({ "input": 1, "turnLeaseId": id })).unwrap();
+        assert_eq!(e.detail.unwrap()["turnLeaseId"], id.to_ascii_lowercase());
+        for bad in [
+            json!("../x"),
+            json!("not-a-uuid"),
+            json!(7),
+            json!(""),
+            json!(format!("{id}0")),
+        ] {
+            let e = turn_tokens_event("a1", &json!({ "input": 1, "turnLeaseId": bad })).unwrap();
+            assert!(e.detail.unwrap().get("turnLeaseId").is_none(), "{bad}");
+        }
     }
 
     #[test]

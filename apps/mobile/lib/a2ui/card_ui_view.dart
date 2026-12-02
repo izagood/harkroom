@@ -342,7 +342,7 @@ class _CardUiViewState extends State<CardUiView> {
                 if (canReopen && !_pickAnyway)
                   TextButton(
                     key: Key('card-pick-anyway-${widget.message.id}'),
-                    style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, 32)),
+                    style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, 44)),
                     onPressed: () => setState(() => _pickAnyway = true),
                     child: Text(t.askPickAnyway(ask.options.length)),
                   ),

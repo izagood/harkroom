@@ -18,7 +18,8 @@
 //!   `agent_wake` 행)을 담당 이름으로 세운다. 전달은 기존 예약 루프가 한다. 그 줄에는 원인 사슬이 없다 — 다시 부른 턴은 사람의
 //!   권한(머지 등)을 물려받지 않는다. 에이전트가 건 `turn.wake` 가 있으면 그것이 먼저다(걸린 예약 = 기다림).
 //! - 회차: 사람의 새 글 없이 [`ROUND_MAX`] 번까지. 사람이 그 스레드에 글을 쓰면 1 부터 다시 센다. 간격은 진전 없는 회차 수에 따라
-//!   2 → 10 → 30 → 60분, 진전(상태 지문이 바뀜·사람 글)이 있으면 2분으로 돌아간다. 글만 쓴 것은 진전이 아니다.
+//!   2 → 10 → 30 → 60분, 진전(상태 지문이 바뀜·사람 글)이 있으면 2분으로 돌아간다. 담당이 그 스레드에 새 글을 쓴 것도
+//!   진전이다(N8a — 글·커밋만 하는 일이 약 42분 만에 멈춤 카드로 가던 것). 진전 없이 글만 되풀이하는 일은 회차 상한이 막는다.
 //! - 헛돎 멈춤(LP3, [`super::objective_stall`]): 진전 없는 회차가 [`STALL_IDLE`] 번 이어지면 다시 부르지 않는다. 뿌리 작업이면 담당
 //!   이름으로 사람 앞 카드 한 장([계속]/[목적 닫기])을 세우고 — 열린 카드가 기다릴 근거가 되어 루프가 쉰다 — 위임받은 작업이면 카드
 //!   없이 멈추고 위임자에게 알림 한 줄을 넣는다(FX1b, [`stall::notify_lead`] — 작업 하나에 한 번, 위임은 닫지 않는다). 알림 권한이
@@ -334,6 +335,11 @@ macro_rules! state_sql {
          coalesce((select string_agg(pw.id::text || '@' || pw.head || ':' || pw.state, ',' order by pw.id) \
                      from pr_watch_subscriber s join pr_watch pw on pw.id = s.watch_id \
                     where s.account_id = w.assignee_account_id and s.thread_root_id = w.thread_root_id), ''), \
+         (select count(*)::text || '@' || coalesce(max(am.created_at)::text, '') from message am \
+           where am.thread_root_id = w.thread_root_id and am.author_id = w.assignee_account_id \
+             and am.kind = 'user' and am.deleted_at is null \
+             and not (am.meta ? 'wake') and not (am.meta ? 'loopStall') \
+             and coalesce(am.meta->>'kind', '') <> 'failure'), \
          w.state)), \
        w.channel_id::text, w.source_message_id::text, w.title \
      from work w where w.id = $1::uuid and w.assignee_account_id = $2::uuid"
@@ -342,7 +348,9 @@ macro_rules! state_sql {
 
 /// 작업 하나의 회차 상태 — `$1` 작업, `$2` 담당. 그 담당의 작업이 아니면 0줄.
 /// 돌려주는 칸: 닫혔는가, 회차, 진전 없는 회차 수, 지난 지문, 지난 회차 뒤 사람 글이 있는가, 걸린 예약이 있는가, 지금 지문,
-/// 채널, 목적 글, 제목. 지문은 계획 판 번호·아래 작업 상태·PR 감시 head·작업 상태를 접은 md5 다(본문은 들어가지 않는다).
+/// 채널, 목적 글, 제목. 지문은 계획 판 번호·아래 작업 상태·PR 감시 head·담당이 그 스레드에 쓴 글(수·마지막 시각)·작업 상태를
+/// 접은 md5 다(본문은 들어가지 않는다). 담당 이름으로 서버가 세운 줄(예약 대기 줄 `wake`·멈춤 카드 `loopStall`)은 세지 않는다 —
+/// 루프가 스스로 세운 줄이 진전으로 읽히면 멈추지 않는다. 커밋은 PR 감시 head 로만 보인다(서버에 커밋 원본이 없다).
 pub const STATE_SQL: &str = state_sql!();
 /// [`STATE_SQL`] 에 작업 행 잠금을 붙인 것 — 회차를 올리는 트랜잭션에서 쓴다.
 pub const STATE_LOCKED_SQL: &str = concat!(state_sql!(), " for update of w");
@@ -1278,6 +1286,20 @@ mod tests {
         assert_eq!(meta["wake"]["loop"]["round"], 3);
         assert_eq!(meta["wake"]["loop"]["changed"], false);
         assert_eq!(meta["wake"]["wakeAt"], "2026-01-01T00:02:00.000Z");
+    }
+
+    #[test]
+    fn progress_mark_counts_the_assignee_posts_but_not_server_lines() {
+        for needle in [
+            "am.author_id = w.assignee_account_id",
+            "am.kind = 'user' and am.deleted_at is null",
+            "not (am.meta ? 'wake') and not (am.meta ? 'loopStall')",
+            // 러너가 꺼진 동안 서버가 담당 이름으로 세우는 stale 알림(`loops/stale.rs`, meta kind failure)은 진전이 아니다.
+            "coalesce(am.meta->>'kind', '') <> 'failure'",
+        ] {
+            assert!(STATE_SQL.contains(needle), "{needle}");
+        }
+        assert!(!STATE_SQL.contains("am.body"));
     }
 
     #[test]

@@ -289,6 +289,7 @@ void main() {
       expect(find.text('이건 다르게 해 줘'), findsOneWidget);
       expect(find.text('—'), findsNothing);
       expect(find.byKey(const Key('ask-option-1-a')), findsNothing);
+      expect(tester.getSize(find.byKey(const Key('ask-pick-anyway-1'))).height, greaterThanOrEqualTo(44));
       await tester.tap(find.byKey(const Key('ask-pick-anyway-1')));
       await tester.pump();
       expect(find.byKey(const Key('ask-option-1-a')), findsOneWidget);

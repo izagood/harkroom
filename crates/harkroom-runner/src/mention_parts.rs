@@ -368,6 +368,8 @@ pub fn recall_query(
 
 /// 이 멘션의 임대 폴더를 묻는 닫개.
 pub type LeaseDirFn<'a> = Box<dyn Fn() -> Option<PathBuf> + 'a>;
+/// 이 멘션이 받은 임대 id 를 시도를 준비할 때 묻는다(`LeaseBook::lease_id`, F1c-5).
+pub type LeaseIdFn<'a> = Box<dyn Fn() -> Option<String> + 'a>;
 
 /// 시도마다 PTY 옵션(주입 글 틀 포함)을 새로 짓는다.
 pub type PtyOptsFn<'a> = Box<dyn Fn() -> PtyTurnOptions + 'a>;
@@ -480,6 +482,8 @@ pub struct MentionParts<'a, P: PrepareIo, S: PtyTurnSink> {
     /// 이 멘션의 임대 폴더를 **시도를 준비할 때** 묻는다(임대는 짓개가 부품을 지은 뒤 받는다 — `LeaseBook::lease_dir`).
     /// `lease_dir` 가 있으면 그것이 먼저다.
     pub lease_dir_of: Option<LeaseDirFn<'a>>,
+    /// 이 멘션의 임대 id — 턴 끝 활동 보고의 토큰 줄 꼬리표(F1c-5). 없으면 그 칸 없이 보낸다.
+    pub lease_id_of: Option<LeaseIdFn<'a>>,
     /// 관문 통지(정본 `harkroom.fail(gateNotice…)`) — 사람 부르기가 턴마다 한 번 스레드에 남긴다. 없으면 남기지 않는다.
     pub post_gate_fail: Option<PostGateFailFn<'a>>,
     /// 정본 `harkroom.searchMemory`(recall 모드) — 없으면 recall 을 하지 않는다(기억 고정은 그대로).
@@ -563,6 +567,7 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             secrets: false,
             lease_dir: None,
             lease_dir_of: None,
+            lease_id_of: None,
             post_gate_fail: None,
             recall_search: None,
             record_recall: None,
@@ -1162,6 +1167,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 .lease_dir
                 .clone()
                 .or_else(|| self.lease_dir_of.as_ref().and_then(|f| f())),
+            lease_id: self.lease_id_of.as_ref().and_then(|f| f()),
             session_id,
             // pi 기록은 이 시도의 홈(lane 이면 스레드 홈)의 `sessions/` 에서만 찾는다(정본 `piSessionFile(turnPiHome, ..)`).
             homes: OwnedHomes {
