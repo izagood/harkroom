@@ -797,9 +797,21 @@ mod tests {
     #[test]
     fn open_items_are_newest_first_so_cap_keeps_newest() {
         let mut v = vec![
-            ("2026-12-01T00:00:00.000000Z".to_string(), "a".to_string(), 1),
-            ("2026-12-02T00:00:00.000000Z".to_string(), "a".to_string(), 2),
-            ("2026-12-02T00:00:00.000000Z".to_string(), "b".to_string(), 3),
+            (
+                "2026-12-01T00:00:00.000000Z".to_string(),
+                "a".to_string(),
+                1,
+            ),
+            (
+                "2026-12-02T00:00:00.000000Z".to_string(),
+                "a".to_string(),
+                2,
+            ),
+            (
+                "2026-12-02T00:00:00.000000Z".to_string(),
+                "b".to_string(),
+                3,
+            ),
         ];
         sort_newest_first(&mut v);
         assert_eq!(v.iter().map(|x| x.2).collect::<Vec<_>>(), vec![3, 2, 1]);
