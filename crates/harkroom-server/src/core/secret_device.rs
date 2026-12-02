@@ -22,6 +22,8 @@ pub const SWITCH_ENV: &str = "HARKROOM_SECRET_DEVICE";
 pub const KIND_SECRET_DEVICE: &str = "secret.device_shadow";
 /// `on` 에서 막았을 때 접근 기록(`secret_access_log.reason`)에 적는 사유 — 「기기 불일치」(`wrong_operator`)와 나눠 본다.
 pub const DENY_REASON: &str = "operator_not_allowed";
+/// `on` 에서 판정을 못 읽어 막았을 때 접근 기록의 사유(security n1).
+pub const CHECK_FAILED_REASON: &str = "device_check_failed";
 
 /// 판정이 읽는 칸(쓰기 풀). 하나라도 없으면 [`settle`] 이 켜지 않는다.
 pub const SECRET_DEVICE_PRIVILEGES: &[(&str, &str)] = &[

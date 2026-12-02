@@ -52,7 +52,7 @@ pub fn enable_suspend() {
 /// 더하기·빼기 스위치.
 pub const SWITCH_ENV: &str = "HARKROOM_MULTI_DEVICE";
 
-/// 스위치 글자 → 더하기·빼기를 여는가(순수). `on` 은 아직 `shadow` 와 같다.
+/// 스위치 글자 → 더하기·빼기를 여는가(순수). `on` 은 여기에 더해 문지기를 허용 표로 판정한다(`gate_shadow::parse_on`, MO2b).
 pub fn parse_switch(raw: Option<&str>) -> bool {
     matches!(
         raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),

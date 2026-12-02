@@ -54,10 +54,12 @@ pub const SECRET_GRANT_GIVE_PRIVILEGES: &[(&str, &str)] = &[
     ("audit_log.detail", "INSERT"),
 ];
 
-/// `operator: <기기 id>` 를 받는가 — 허용 표 관리(`HARKROOM_MULTI_DEVICE`)와 꺼내기 기기 판정(`HARKROOM_SECRET_DEVICE`)이 둘 다
-/// 켜져 있을 때만. 꺼져 있으면 지금처럼 400 이다.
+/// `operator: <기기 id>` 를 받는가 — 문지기 켬(`HARKROOM_MULTI_DEVICE=on`, MO2b)과 꺼내기 기기 판정(`HARKROOM_SECRET_DEVICE`)이
+/// 둘 다 켜져 있을 때만. 그림자(`shadow`)에서는 받지 않는다 — 그때 고른 부여가 켜는 순간 조용히 살아나지 않게(security n2).
+/// 꺼져 있으면 지금처럼 400 이다.
 fn device_pick_on() -> bool {
     super::device_allow::manage_on()
+        && super::gate_shadow::gate_on()
         && super::secret_device::mode() != super::secret_device::Mode::Off
 }
 

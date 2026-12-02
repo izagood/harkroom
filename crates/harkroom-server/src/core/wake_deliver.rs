@@ -100,10 +100,13 @@ pub async fn deliver(
         sent.clear();
         return Ok(0);
     }
-    let rows: Vec<PendingRow> = sqlx::query_as(PENDING_SQL)
-        .bind(&operators)
-        .fetch_all(pool)
-        .await?;
+    // MO2b 켬: 배정 ∪ 허용 표에 유효한 기기 전부에 보낸다(깨움은 힌트라 여러 기기에 가도 턴은 하나다 — 스레드·턴 임대).
+    let sql = if super::gate_shadow::gate_on() {
+        super::gate_shadow::PENDING_ON_SQL
+    } else {
+        PENDING_SQL
+    };
+    let rows: Vec<PendingRow> = sqlx::query_as(sql).bind(&operators).fetch_all(pool).await?;
     let current: HashSet<(String, String)> =
         rows.iter().map(|r| (r.0.clone(), r.7.clone())).collect();
     sent.retain(|k| current.contains(k));
@@ -136,7 +139,12 @@ pub async fn ack(pool: &PgPool, operator_id: &str, wake_id: &str) -> Result<u64,
     if !is_uuid_shaped(wake_id) {
         return Ok(0);
     }
-    Ok(sqlx::query(ACK_SQL)
+    let sql = if super::gate_shadow::gate_on() {
+        super::gate_shadow::ACK_ON_SQL
+    } else {
+        ACK_SQL
+    };
+    Ok(sqlx::query(sql)
         .bind(wake_id)
         .bind(operator_id)
         .execute(pool)

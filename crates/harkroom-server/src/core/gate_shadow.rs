@@ -15,6 +15,13 @@
 //! - 같은 열쇠는 [`NOTE_EVERY`](깨움은 [`WAKE_NOTE_EVERY`])에 한 번만 본다 — 거절된 러너가 되풀이해 물어도 읽기는 늘지 않는다.
 //! - 켜짐: `HARKROOM_MULTI_DEVICE` 가 `shadow`(또는 `on`)이고 쓰기 풀에 [`GATE_SHADOW_PRIVILEGES`] 가 다 있을 때만 `main.rs` 가
 //!   [`enable`] 한다. 꺼져 있으면 모든 부름이 아무것도 안 한다. 실패는 로그 한 줄뿐이다.
+//!
+//! **MO2b 켬(`HARKROOM_MULTI_DEVICE=on`)** — 네 문지기가 「배정 ∪ 허용 표에 유효」로 판정한다([`gate_on`]).
+//! - 배정 길은 그대로 먼저 읽는다. 배정이 없을 때만 이 파일의 쓰기 풀(권한을 본 풀)로 허용 표를 읽는다([`admits`]) — 읽기가
+//!   실패하면 받지 않는다(좁히는 쪽).
+//! - 정의 재전송은 배정 뒤에 허용만 된 에이전트를 더 보낸다([`extra_agents`]), 깨움은 [`PENDING_ON_SQL`]·[`ACK_ON_SQL`] 로 보낸다.
+//! - 켜면 그림자 측정은 멈춘다(갈린 것이 곧 판정이다).
+//! - `on` 을 원했는데 권한이 모자라면 `main.rs` 가 켜지 않고 크게 적는다 — 문지기는 배정만 본다(좁히는 쪽).
 use serde_json::json;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -122,16 +129,124 @@ pub const WAKE_SQL: &str = concat!(
     " limit 200"
 );
 
-static POOL: OnceLock<PgPool> = OnceLock::new();
+/// MO2b 켬 — 정의 재전송이 배정 말고 더 보낼 에이전트(기기 `$1`): 허용 표에 유효하고 배정은 아닌 것. 재전송과 같은 거르개.
+pub const EXTRA_AGENTS_SQL: &str = concat!(
+    "select al.agent_id::text from agent_operator_allow al \
+       join account ac on ac.id = al.agent_id and ac.kind = 'agent' and ac.deleted_at is null \
+       left join agent_config c on c.account_id = al.agent_id \
+      where al.operator_id = $1::uuid and c.stop_requested_at is null \
+        and not exists (select 1 from agent_assignment s where s.agent_id = al.agent_id and s.operator_id = $1::uuid) \
+        and ",
+    allowed!("al.agent_id", "$1::uuid"),
+    " order by al.added_at, al.agent_id"
+);
 
-/// 켠다(프로세스에 한 번).
-pub fn enable(pool: PgPool) {
-    let _ = POOL.set(pool);
+/// MO2b 켬 — 깨움을 보낼 후보: 배정된 기기 ∪ 허용 표에 유효한 기기(받겠다고 밝힌 `$1` 중). 칸·거르개·순서는
+/// `wake_deliver::PENDING_SQL` 과 같다.
+pub const PENDING_ON_SQL: &str = concat!(
+    "select w.id::text, w.account_id::text, w.message_id::text, w.channel_id::text, \
+            w.thread_root_id::text, w.work_id::text, w.reason, o.id::text \
+       from wake w cross join unnest($1::uuid[]) as o(id) \
+      where w.state = 'pending' \
+        and w.channel_id is not null and w.thread_root_id is not null \
+        and w.created_at > now() - interval '10 minutes' \
+        and (exists (select 1 from agent_assignment s where s.agent_id = w.account_id and s.operator_id = o.id) \
+             or ",
+    allowed!("w.account_id", "o.id"),
+    ") order by w.created_at, w.id limit 200"
+);
+
+/// MO2b 켬 — ack: 그 기기(`$2`)가 배정됐거나 허용 표에 유효할 때만 `delivered` 로.
+pub const ACK_ON_SQL: &str = concat!(
+    "update wake w set state = 'delivered' \
+      where w.id = $1::uuid and w.state = 'pending' \
+        and (exists (select 1 from agent_assignment s where s.agent_id = w.account_id and s.operator_id = $2::uuid) \
+             or ",
+    allowed!("w.account_id", "$2::uuid"),
+    ")"
+);
+
+/// MO2b 켬 — 기기에 묶인 비밀 부여 중 그 기기가 지금 배정이 아닌 것(켜는 순간 새로 살아나는 몫, security n2). 세기만 한다.
+pub const BOUND_OFF_ASSIGNMENT_SQL: &str = "select count(*) from secret_grant g \
+      where g.operator_id is not null \
+        and not exists (select 1 from agent_assignment s where s.agent_id = g.agent_id and s.operator_id = g.operator_id)";
+
+/// 켤 때 더 필요한 권한 — 깨움 ack(`wake` UPDATE)는 `wake_deliver` 가 이미 본다. 부여 세기는 [`BOUND_OFF_ASSIGNMENT_SQL`].
+pub const GATE_ON_PRIVILEGES: &[(&str, &str)] = &[
+    ("secret_grant.agent_id", "SELECT"),
+    ("secret_grant.operator_id", "SELECT"),
+];
+
+/// 스위치 글자 → 문지기를 허용 표로 켜는가(순수). `on` 만 켠다 — `shadow` 는 재기만 한다.
+pub fn parse_on(raw: Option<&str>) -> bool {
+    raw.map(|v| v.trim().eq_ignore_ascii_case("on"))
+        .unwrap_or(false)
 }
 
-/// 켜졌나.
+pub fn on_from_env() -> bool {
+    parse_on(crate::env_once::get(&crate::env_once::MULTI_DEVICE))
+}
+
+static POOL: OnceLock<PgPool> = OnceLock::new();
+static GATE_ON: OnceLock<()> = OnceLock::new();
+
+/// 켠다(프로세스에 한 번). `gate_on` 이면 네 문지기가 허용 표로 판정하고(MO2b), 아니면 재기만 한다(MO2a).
+pub fn enable(pool: PgPool, gate_on: bool) {
+    if POOL.set(pool).is_ok() && gate_on {
+        let _ = GATE_ON.set(());
+    }
+}
+
+/// 그림자가 재고 있나(켬이면 재지 않는다 — 갈린 것이 곧 판정이다).
 pub fn on() -> bool {
-    POOL.get().is_some()
+    POOL.get().is_some() && GATE_ON.get().is_none()
+}
+
+/// MO2b — 문지기가 허용 표로 판정하나.
+pub fn gate_on() -> bool {
+    POOL.get().is_some() && GATE_ON.get().is_some()
+}
+
+/// MO2b 켬일 때의 풀(권한을 본 쓰기 풀). 켜지지 않았으면 `None`.
+pub fn gate_pool() -> Option<&'static PgPool> {
+    if gate_on() { POOL.get() } else { None }
+}
+
+/// MO2b — 배정이 없는 (에이전트, 기기)를 허용 표로 받아들이는가. 켜져 있지 않으면 `false`(배정만 본다).
+/// 읽기가 실패하면 받지 않는다(좁히는 쪽) — 로그 한 줄.
+pub async fn admits(agent: &str, operator: &str) -> bool {
+    let Some(pool) = gate_pool() else {
+        return false;
+    };
+    if !is_uuid(agent) || !is_uuid(operator) {
+        return false;
+    }
+    match sqlx::query_as::<_, (bool, bool, bool)>(PAIR_SQL)
+        .bind(agent)
+        .bind(operator)
+        .fetch_one(pool)
+        .await
+    {
+        Ok((live, _, allowed)) => live && allowed,
+        Err(e) => {
+            log_err("gate", &e);
+            false
+        }
+    }
+}
+
+/// MO2b — 정의 재전송이 배정 말고 더 보낼 에이전트. 켜져 있지 않으면 빈 목록.
+pub async fn extra_agents(operator: &str) -> sqlx::Result<Vec<String>> {
+    let Some(pool) = gate_pool() else {
+        return Ok(vec![]);
+    };
+    if !is_uuid(operator) {
+        return Ok(vec![]);
+    }
+    sqlx::query_scalar(EXTRA_AGENTS_SQL)
+        .bind(operator)
+        .fetch_all(pool)
+        .await
 }
 
 /// 한 쌍의 판정(순수). 에이전트가 없으면 적지 않는다(허용 표로 판정해도 거절이다).
@@ -220,6 +335,9 @@ pub async fn judge_pair(
 
 /// 인증·중계가 (에이전트, 기기)를 **거절한** 뒤 부른다 — 기다리지 않는다.
 pub fn note_refused(gate: Gate, agent: &str, operator: &str) {
+    if !on() {
+        return;
+    }
     let Some(pool) = POOL.get() else { return };
     if !is_uuid(agent) || !is_uuid(operator) {
         return;
@@ -254,6 +372,9 @@ pub async fn judge_resync(pool: &PgPool, operator: &str) -> sqlx::Result<Vec<(St
 
 /// hello 에 대한 재전송을 마친 뒤 부른다 — 기다리지 않는다.
 pub fn note_resync(operator: &str) {
+    if !on() {
+        return;
+    }
     let Some(pool) = POOL.get() else { return };
     if !is_uuid(operator) {
         return;
@@ -297,6 +418,9 @@ pub async fn judge_wakes(
 
 /// 깨움 일꾼이 한 번 훑은 뒤 부른다(그 일꾼 안에서 기다린다 — 일꾼은 요청 밖이다). 꺼져 있으면 아무것도 안 한다.
 pub async fn note_wakes(operators: &[String]) {
+    if !on() {
+        return;
+    }
     let Some(pool) = POOL.get() else { return };
     match judge_wakes(pool, operators).await {
         Ok(rows) => {
@@ -387,6 +511,77 @@ mod tests {
                 .unwrap()
                 .get("wakeId")
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn on_only_for_the_word_on() {
+        assert!(parse_on(Some("on")));
+        assert!(parse_on(Some(" ON ")));
+        for raw in [
+            None,
+            Some(""),
+            Some("shadow"),
+            Some("off"),
+            Some("1"),
+            Some("true"),
+        ] {
+            assert!(!parse_on(raw), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn on_sqls_keep_the_assignment_and_the_mo1_predicate() {
+        for sql in [EXTRA_AGENTS_SQL, PENDING_ON_SQL, BOUND_OFF_ASSIGNMENT_SQL] {
+            let low = sql.to_ascii_lowercase();
+            assert!(low.starts_with("select "), "{sql}");
+            for w in ["insert ", "update ", "delete "] {
+                assert!(!low.contains(w), "{sql}");
+            }
+        }
+        for sql in [EXTRA_AGENTS_SQL, PENDING_ON_SQL, ACK_ON_SQL] {
+            assert!(sql.contains("gao.revoked_at is null"), "{sql}");
+            assert!(
+                sql.contains("gac.owner_account_id = gao.owner_account_id"),
+                "{sql}"
+            );
+        }
+        // 깨움 후보는 지금 보내는 길과 같은 칸·거르개·상한이다.
+        let d = super::super::wake_deliver::PENDING_SQL;
+        for f in [
+            "w.state = 'pending'",
+            "w.channel_id is not null and w.thread_root_id is not null",
+            "w.created_at > now() - interval '10 minutes'",
+            "order by w.created_at, w.id limit 200",
+            "w.thread_root_id::text, w.work_id::text, w.reason",
+        ] {
+            assert!(d.contains(f), "{f}");
+            assert!(PENDING_ON_SQL.contains(f), "{f}");
+        }
+        // 배정된 기기는 켜도 그대로 받는다(배정 ⊂ 받는 쪽).
+        assert!(PENDING_ON_SQL.contains(
+            "from agent_assignment s where s.agent_id = w.account_id and s.operator_id = o.id"
+        ));
+        assert!(ACK_ON_SQL.contains("s.operator_id = $2::uuid"));
+        assert!(ACK_ON_SQL.contains("w.state = 'pending'"));
+    }
+
+    #[tokio::test]
+    async fn off_admits_nothing() {
+        assert!(!gate_on());
+        assert!(gate_pool().is_none());
+        assert!(
+            !admits(
+                "00000000-0000-0000-0000-000000000001",
+                "00000000-0000-0000-0000-000000000002"
+            )
+            .await
+        );
+        assert!(
+            extra_agents("00000000-0000-0000-0000-000000000002")
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 

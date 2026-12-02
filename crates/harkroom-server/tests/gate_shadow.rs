@@ -2,7 +2,8 @@
 //! 기기 a 는 배정, b 는 허용만, c 는 아무것도 아님, d 는 허용됐지만 회수됨, e 는 남의 기기(허용됨).
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use harkroom_server::core::gate_shadow::{
-    GATE_SHADOW_PRIVILEGES, judge_pair, judge_resync, judge_wakes,
+    ACK_ON_SQL, BOUND_OFF_ASSIGNMENT_SQL, EXTRA_AGENTS_SQL, GATE_SHADOW_PRIVILEGES, PENDING_ON_SQL,
+    judge_pair, judge_resync, judge_wakes,
 };
 use sqlx::PgPool;
 
@@ -264,4 +265,100 @@ async fn wakes_would_go_to_every_allowed_capable_device() {
     )
     .await;
     assert!(mine(judge_wakes(&pool, &all).await.unwrap()).is_empty());
+}
+
+/// MO2b 켬 — 재전송이 더 보낼 에이전트·깨움 후보·ack 가 「배정 ∪ 허용 표에 유효」로 고르는지 실제 스키마에서 본다.
+#[tokio::test]
+async fn gate_on_sqls_pick_assigned_plus_effective_allowed_devices() {
+    let Some(pool) = db().await else { return };
+    let w = world(&pool, "gateon").await;
+    // 재전송: 배정 기기(a)에는 더 보낼 것이 없고(이미 배정으로 감), 허용만 된 기기(b·e)에는 이 에이전트를 더 보낸다.
+    let extra = |op: String| {
+        let pool = pool.clone();
+        let agent = w.agent.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(EXTRA_AGENTS_SQL)
+                .bind(&op)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .contains(&agent)
+        }
+    };
+    assert!(!extra(w.a.clone()).await);
+    assert!(extra(w.b.clone()).await);
+    assert!(!extra(w.c.clone()).await);
+    assert!(!extra(w.d.clone()).await, "회수된 기기는 받지 않는다");
+    assert!(extra(w.e.clone()).await);
+
+    let msg = id(
+        &pool,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'hi', 'user') returning id::text",
+        &[&w.channel, &w.agent],
+    )
+    .await;
+    let wake = id(
+        &pool,
+        "insert into wake(account_id, message_id, channel_id, thread_root_id, reason) \
+         values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'mention') returning id::text",
+        &[&w.agent, &msg, &w.channel, &w.root],
+    )
+    .await;
+    let all = vec![
+        w.a.clone(),
+        w.b.clone(),
+        w.c.clone(),
+        w.d.clone(),
+        w.e.clone(),
+    ];
+    type Row = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        String,
+    );
+    let rows: Vec<Row> = sqlx::query_as(PENDING_ON_SQL)
+        .bind(&all)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let mut got: Vec<String> = rows
+        .into_iter()
+        .filter(|r| r.0 == wake)
+        .map(|r| r.7)
+        .collect();
+    got.sort();
+    let mut want = vec![w.a.clone(), w.b.clone(), w.e.clone()];
+    want.sort();
+    assert_eq!(got, want);
+
+    // ack: 허용 밖 기기(c)는 못 닫고, 허용된 기기(b)는 닫는다.
+    let ack = |op: String| {
+        let pool = pool.clone();
+        let wake = wake.clone();
+        async move {
+            sqlx::query(ACK_ON_SQL)
+                .bind(&wake)
+                .bind(&op)
+                .execute(&pool)
+                .await
+                .unwrap()
+                .rows_affected()
+        }
+    };
+    assert_eq!(ack(w.c.clone()).await, 0);
+    assert_eq!(ack(w.d.clone()).await, 0);
+    assert_eq!(ack(w.b.clone()).await, 1);
+    assert_eq!(ack(w.a.clone()).await, 0, "이미 닫혔다");
+
+    // 부여 세기는 읽기만 하고 돈다.
+    let n: i64 = sqlx::query_scalar(BOUND_OFF_ASSIGNMENT_SQL)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(n >= 0);
 }

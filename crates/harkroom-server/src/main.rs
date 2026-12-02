@@ -6226,7 +6226,8 @@ async fn enable_device_allow(pool: &sqlx::PgPool) {
     }
 }
 
-/// MO2a 문지기 그림자(`core/gate_shadow.rs`) — `HARKROOM_MULTI_DEVICE` 가 켜져 있고 읽기 권한이 다 있을 때만. 인증·중계·정의 재전송·깨움은 그대로 돈다.
+/// MO2a 문지기 그림자·MO2b 켬(`core/gate_shadow.rs`) — `HARKROOM_MULTI_DEVICE` 가 켜져 있고 읽기 권한이 다 있을 때만. `shadow` 면 재기만,
+/// `on` 이면 인증·중계·정의 재전송·깨움이 「배정 ∪ 허용 표」로 판정한다.
 async fn enable_gate_shadow(pool: &sqlx::PgPool) {
     use harkroom_server::core::{device_allow, gate_shadow};
     if !device_allow::switch_from_env() {
@@ -6234,8 +6235,47 @@ async fn enable_gate_shadow(pool: &sqlx::PgPool) {
     }
     match write::missing_in(pool, gate_shadow::GATE_SHADOW_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => {
-            eprintln!("front: gate shadow on");
-            gate_shadow::enable(pool.clone());
+            // MO2b — `on` 이면 네 문지기가 허용 표로 판정한다. 허용 표 관리가 꺼졌거나 부여 세기 권한이 모자라면 켜지 않고
+            // 그림자로 내린다(크게 적는다 — 좁히는 쪽).
+            let want_on = gate_shadow::on_from_env();
+            let gate_on = want_on
+                && device_allow::manage_on()
+                && match write::missing_in(pool, gate_shadow::GATE_ON_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => true,
+                    Ok(m) => {
+                        eprintln!(
+                            "front: !!! device gate ON refused — missing privileges {m:?}; staying shadow"
+                        );
+                        false
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "front: !!! device gate ON refused — privilege check failed ({}); staying shadow",
+                            e.as_database_error().map_or("io", |_| "db")
+                        );
+                        false
+                    }
+                };
+            if want_on && !gate_on && !device_allow::manage_on() {
+                eprintln!(
+                    "front: !!! device gate ON refused — device allow manage is off; staying shadow"
+                );
+            }
+            if gate_on {
+                // security n2 — 켜는 순간 새로 살아나는 기기 지정 부여(그 기기가 배정이 아님)를 센다.
+                match sqlx::query_scalar::<_, i64>(gate_shadow::BOUND_OFF_ASSIGNMENT_SQL)
+                    .fetch_one(pool)
+                    .await
+                {
+                    Ok(n) => eprintln!(
+                        "front: !!! device gate ON — {n} device-bound secret grant(s) on non-assigned devices are now reachable"
+                    ),
+                    Err(_) => eprintln!("front: !!! device gate ON — bound grant count failed"),
+                }
+            } else {
+                eprintln!("front: gate shadow on");
+            }
+            gate_shadow::enable(pool.clone(), gate_on);
         }
         Ok(m) => eprintln!("front: gate shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(

@@ -235,11 +235,28 @@ pub async fn resolve_with(
                 Ok(Resolved::Ok(Box::new(auth)))
             }
             None => {
+                let op_id = auth.operator.as_ref().expect("set above").id.clone();
+                // MO2b 켬: 배정이 없으면 허용 표로 판정한다(읽기 실패는 거절).
+                if crate::core::gate_shadow::admits(agent_id, &op_id).await {
+                    let a: Option<AccountRow> = sqlx::query_as(concat!(
+                        "select ",
+                        account_cols!(),
+                        " from account a where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null"
+                    ))
+                    .bind(agent_id)
+                    .fetch_optional(pool)
+                    .await?;
+                    if let Some(a) = a {
+                        auth.account = Some(a.into());
+                        return Ok(Resolved::Ok(Box::new(auth)));
+                    }
+                    return Ok(Resolved::NotAssigned);
+                }
                 // MO2a 그림자: 허용 표로 판정했다면 받았을지 요청 밖에서 잰다(거절은 그대로).
                 crate::core::gate_shadow::note_refused(
                     crate::core::gate_shadow::Gate::Auth,
                     agent_id,
-                    &auth.operator.as_ref().expect("set above").id,
+                    &op_id,
                 );
                 Ok(Resolved::NotAssigned)
             }
