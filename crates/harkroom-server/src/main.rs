@@ -6056,6 +6056,29 @@ async fn enable_objective_loop(pool: &sqlx::PgPool) {
         if notice { ", lead notice" } else { "" }
     );
     ol::enable(pool.clone(), post, stall, notice);
+    // HD2′ — 턴 끝 처분 검사. 스위치가 `turn`·`on` 이고 처분 판정을 읽을 권한(계획 진행 + 처분)이 다 있을 때만.
+    {
+        use harkroom_server::loops::{plan_dispose as pd, plan_progress as pp};
+        if pd::mode(std::env::var(pd::SWITCH_ENV).ok().as_deref()) >= pd::Mode::Turn {
+            let need: Vec<(&str, &str)> = pp::PLAN_PROGRESS_PRIVILEGES
+                .iter()
+                .chain(pd::PLAN_DISPOSE_PRIVILEGES)
+                .copied()
+                .collect();
+            match write::missing_in(pool, &need, &[]).await {
+                Ok(m) if m.is_empty() => {
+                    pd::enable_turn();
+                    eprintln!("front: plan dispose turn-end check on");
+                }
+                Ok(m) => {
+                    eprintln!("front: plan dispose turn-end check off — missing privileges {m:?}")
+                }
+                Err(e) => eprintln!(
+                    "front: plan dispose turn-end check off — privilege check failed: {e}"
+                ),
+            }
+        }
+    }
 }
 
 /// 턴이 서지 않은 위임 감시 — 읽기 권한이 다 있을 때만 켠다. 턴 끝 판정이 켜진 뒤에 부른다. 알림은 목적 루프의 위임자 알림이

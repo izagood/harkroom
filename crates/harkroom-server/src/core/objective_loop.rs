@@ -35,9 +35,11 @@ use super::msg_post::{
     Origin, Outcome, PostBody, PostState, channel_is_dm, iso_ms, now_ms, post_in_tx,
 };
 use super::objective_stall::{self as stall, STALL_IDLE};
+use super::plan_dispose::Shape;
 use super::turn_end_judge::{Close, Judged, Skip, would_close};
 use super::work_shadow::{Facts, Verdict};
 use crate::core::audience::audience_for;
+use crate::loops::plan_dispose;
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use std::sync::OnceLock;
@@ -257,6 +259,25 @@ pub fn decide(j: &Judged, h: Holds) -> Step {
     }
 }
 
+/// [`decide`] 에 단계 처분(HD2′)을 얹은 것(순수). 관리자의 뿌리 작업이고 그 계획에 미처분 단계가 있으면(`undisposed`) 매듭·도는 턴·
+/// 안 읽힌 글 다음으로 앞선다 — 카드·하위 위임·예약·`waiting`·`done` 선언이 있어도 다시 부른다(`undisposed`). 단계가 안 적힌 기다림은
+/// 단계를 붙들지 못한다(단계에 단 카드·위임·PR 감시는 이미 처분 판정이 기다림·움직임으로 쳤다).
+pub fn decide_disposing(j: &Judged, h: Holds, undisposed: bool) -> Step {
+    let root = j.target.as_ref().is_some_and(|t| t.root);
+    let open = undisposed
+        && root
+        && j.capable
+        && !h.closed
+        && !h.live_turn
+        && j.verdict != Verdict::Settled
+        && j.skip != Some(Skip::PendingMessage);
+    if open {
+        Step::Recall("undisposed")
+    } else {
+        decide(j, h)
+    }
+}
+
 /// 간격(초) — 진전 없는 회차 수로 고른다.
 pub fn delay_sec(idle: i32) -> i64 {
     let i = usize::try_from(idle.max(0))
@@ -416,9 +437,15 @@ fn state(r: StateRow) -> State {
 
 /// 회차 상태 → 부를 것인가(순수). 닫혔으면 `closed`, 그 사이 예약이 걸렸으면 `wake`(기다림), 상한이면 `round_cap`.
 pub fn plan(s: &State) -> Result<Round, Step> {
+    plan_with(s, false)
+}
+
+/// [`plan`] 에 미처분 회차인가(`undisposed`, HD2′)를 더한 것 — 미처분 때문에 부르는 회차는 걸린 예약을 보고 물러나지 않는다
+/// (상관없는 예약으로 빠져나가는 길을 막는다). 닫힘·회차 상한은 그대로다.
+pub fn plan_with(s: &State, undisposed: bool) -> Result<Round, Step> {
     if s.closed {
         Err(Step::Skip("closed"))
-    } else if s.pending_wake {
+    } else if s.pending_wake && !undisposed {
         Err(Step::Wait("wake"))
     } else {
         next_round(
@@ -470,6 +497,21 @@ pub fn recall_body(s: &State, r: Round) -> String {
          막혔으면 message.fail 로 남긴다",
         r.round,
         if r.changed { "있음" } else { "없음" },
+    )
+}
+
+/// 미처분 단계를 대기 줄에 붙이는 꼬리(HD2′) — 단계 id 와 꼴만, 없으면 빈 글자. 멘션·링크는 넣지 않는다.
+pub fn undisposed_tail(steps: &[(String, Shape)]) -> String {
+    if steps.is_empty() {
+        return String::new();
+    }
+    let list: Vec<String> = steps
+        .iter()
+        .map(|(id, shape)| format!("{}({})", title_for_line(id), shape.as_str()))
+        .collect();
+    format!(
+        " · 처분 안 된 계획 단계: {} — 단계마다 넘기기(agent.call planStepId)·카드(message.ask planStepId)·보류(thread.plan.item hold·reviewAt)·끝 중 하나를 적는다",
+        list.join(", ")
     )
 }
 
@@ -573,6 +615,7 @@ pub async fn claim(
     agent_id: &str,
     lease_id: &str,
     stall: Option<bool>,
+    undisposed: bool,
 ) -> sqlx::Result<Option<(State, Result<Round, Step>)>> {
     let mut tx = pool.begin().await?;
     let row: Option<StateRow> = sqlx::query_as(STATE_LOCKED_SQL)
@@ -583,7 +626,7 @@ pub async fn claim(
     let Some(s) = row.map(state) else {
         return Ok(None);
     };
-    let planned = plan(&s);
+    let planned = plan_with(&s, undisposed);
     if let (Err(Step::Skip("round_cap")), Some(root)) = (planned, stall) {
         // 진전 칸·지문은 그대로 다시 적는다 — 닫힌 작업을 거르고(0줄) 멈춤 사건과 같은 트랜잭션에 묶는 데 쓴다.
         let done = sqlx::query(STALL_SQL)
@@ -664,8 +707,9 @@ pub async fn schedule(
     work_id: &str,
     s: &State,
     r: Round,
+    undisposed: &[(String, Shape)],
 ) -> sqlx::Result<bool> {
-    let body = recall_body(s, r);
+    let body = format!("{}{}", recall_body(s, r), undisposed_tail(undisposed));
     let wake_at = iso_ms(now_ms() + delay_sec(r.idle) * 1_000);
     let audience = audience_for(&st.write, &s.channel_id).await?.to_json();
     let is_dm = channel_is_dm(&st.write, &s.channel_id).await?;
@@ -859,7 +903,24 @@ pub async fn run_opts(
     if h.closed && !j.closed {
         return Ok(None);
     }
-    let step = decide(j, h);
+    // HD2′ — 관리자의 뿌리 턴이면 그 스레드 계획판의 미처분 단계를 읽는다. 못 읽으면 처분 없이 지금 규칙대로 간다.
+    let undisposed = if t.root && plan_dispose::turn_enabled() {
+        match plan_dispose::undisposed_for(pool, &j.thread_root_id, agent_id).await {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("objective loop: dispose check skipped ({})", kind_of(&e));
+                vec![]
+            }
+        }
+    } else {
+        vec![]
+    };
+    let step = decide_disposing(j, h, !undisposed.is_empty());
+    let undisposed = if step == Step::Recall("undisposed") {
+        undisposed
+    } else {
+        vec![]
+    };
     let noted = |step, round, posted| {
         Ok(Some(Noted {
             step,
@@ -872,7 +933,7 @@ pub async fn run_opts(
     }
     let Some(st) = post else {
         return match peek(pool, &t.work_id, agent_id).await? {
-            Some(s) => match plan(&s) {
+            Some(s) => match plan_with(&s, !undisposed.is_empty()) {
                 Ok(r) if stalled(r) => noted(stall_step(t.root), Some(r), None),
                 Ok(r) => noted(step, Some(r), None),
                 Err(Step::Skip("round_cap")) => noted(cap_step(t.root), None, None),
@@ -887,6 +948,7 @@ pub async fn run_opts(
         agent_id,
         lease_id,
         stall.then_some(t.root),
+        !undisposed.is_empty(),
     )
     .await?
     {
@@ -909,7 +971,17 @@ pub async fn run_opts(
             noted(Step::Stall(why), None, Some(posted))
         }
         Some((s, Ok(r))) => {
-            let posted = match schedule(st, &j.thread_root_id, agent_id, &t.work_id, &s, r).await {
+            let posted = match schedule(
+                st,
+                &j.thread_root_id,
+                agent_id,
+                &t.work_id,
+                &s,
+                r,
+                &undisposed,
+            )
+            .await
+            {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("objective loop: schedule failed ({})", kind_of(&e));
@@ -1281,6 +1353,86 @@ mod tests {
             source_message_id: Some("00000000-0000-4000-8000-000000000001".into()),
             title: "배포  확인\n@someone 에게".into(),
         }
+    }
+
+    #[test]
+    fn undisposed_steps_outrank_waits_but_not_knots_turns_or_unread() {
+        let h = Holds::default();
+        let wake = Facts {
+            scheduled_wake: true,
+            ..NONE
+        };
+        let ask = Facts {
+            open_ask: true,
+            ..NONE
+        };
+        let report = Facts {
+            posted_report: true,
+            ..NONE
+        };
+        let d = |f, root, declared, capable, h, u| {
+            decide_disposing(&judged(f, root, declared, capable), h, u)
+        };
+        let recall = Step::Recall("undisposed");
+        // 상관없는 예약·카드·`waiting`·`done` 선언·하위 작업·PR 감시로는 빠져나가지 못한다.
+        assert_eq!(d(wake, true, None, true, h, true), recall);
+        assert_eq!(d(ask, true, None, true, h, true), recall);
+        assert_eq!(
+            d(NONE, true, Some(Objective::Waiting), true, h, true),
+            recall
+        );
+        assert_eq!(d(NONE, true, Some(Objective::Done), true, h, true), recall);
+        let child = Holds {
+            open_child: true,
+            pr_watch: true,
+            ..h
+        };
+        assert_eq!(d(NONE, true, None, true, child, true), recall);
+        // 미처분이 없으면 지금 규칙 그대로.
+        assert_eq!(d(wake, true, None, true, h, false), Step::Wait("wake"));
+        // 매듭·도는 턴·닫힌 작업·위임받은 작업·끝 선언을 모르는 러너는 앞선다.
+        assert_eq!(d(report, true, None, true, h, true), Step::Close("report"));
+        let live = Holds {
+            live_turn: true,
+            ..h
+        };
+        assert_eq!(
+            d(NONE, true, None, true, live, true),
+            Step::Wait("live_turn")
+        );
+        let closed = Holds { closed: true, ..h };
+        assert_ne!(d(NONE, true, None, true, closed, true), recall);
+        assert_eq!(d(wake, false, None, true, h, true), Step::Wait("wake"));
+        assert_eq!(d(NONE, true, None, false, h, true), Step::Skip("no_caps"));
+        let mut j = judged(NONE, true, None, true);
+        j.skip = Some(Skip::PendingMessage);
+        assert_eq!(decide_disposing(&j, h, true), Step::Wait("pending_message"));
+    }
+
+    #[test]
+    fn undisposed_round_ignores_a_pending_wake_but_not_close_or_cap() {
+        let mut s = st();
+        s.pending_wake = true;
+        assert_eq!(plan_with(&s, false), Err(Step::Wait("wake")));
+        assert_eq!(plan_with(&s, true).map(|r| r.round), Ok(2));
+        s.closed = true;
+        assert_eq!(plan_with(&s, true), Err(Step::Skip("closed")));
+        let mut s = st();
+        s.round = ROUND_MAX;
+        assert_eq!(plan_with(&s, true), Err(Step::Skip("round_cap")));
+    }
+
+    #[test]
+    fn undisposed_tail_lists_ids_and_shapes_only() {
+        assert_eq!(undisposed_tail(&[]), "");
+        let t = undisposed_tail(&[
+            ("s3".into(), Shape::Startable),
+            ("s@9\n".into(), Shape::ReviewDue),
+        ]);
+        assert!(t.contains("s3(startable)"), "{t}");
+        assert!(t.contains("s9(review_due)"), "{t}");
+        assert!(!t.contains('@') && !t.contains('\n'), "{t}");
+        assert!(t.contains("planStepId") && t.contains("reviewAt"), "{t}");
     }
 
     #[test]

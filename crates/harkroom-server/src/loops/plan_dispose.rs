@@ -1,14 +1,15 @@
 //! 단계 처분 판정(HD0′)의 그림자 훑기 — 최근 계획판마다 끝나지 않은 단계의 처분을 계산하고(`core::plan_dispose`),
 //! **수와 꼴만** `measure_event` 에 남긴다. 계획 행·글·깨움은 쓰지 않는다. 계획 진행 루프(`loops::plan_progress`)의 같은 tick 에서 돈다.
 //!
-//! - 스위치: [`SWITCH_ENV`] 가 `shadow` 일 때만([`shadow_enabled`]). 기본은 꺼짐이고, 꺼져 있으면 아무것도 읽지 않는다.
+//! - 스위치: [`SWITCH_ENV`] 가 `shadow`·`turn`·`on` 일 때([`mode`]). 기본은 꺼짐이고, 꺼져 있으면 아무것도 읽지 않는다.
+//!   `turn` 부터는 턴 끝 검사(HD2′, `core::objective_loop`)가 [`undisposed_for`] 로 한 스레드를 읽어 관리자를 다시 부른다.
 //! - 읽기: 계획([`plan_progress::PLANS_SQL`]) → 단계에 단 카드 → 담당·관리자 중 에이전트 → 단계가 적힌 열린 위임
 //!   ([`STEP_DELEGATIONS_SQL`]) → 살아 있는 턴 임대 → 그 스레드에 열린 PR 감시([`WATCHED_SQL`]) → 열린 멈춤 카드
 //!   ([`STALL_CARDS_SQL`]) → 관리자의 뿌리 작업이 닫혔나([`CLOSED_ROOTS_SQL`], 그 권한이 있을 때만). 계획 수와 무관하게 조회는 고정 개수다.
 //! - 기록: 한 계획의 요약이 **지난 기록과 달라졌을 때만** 한 줄(`kind` = [`KIND_PLAN_DISPOSE`], `value` = 미처분 수).
 //!   `detail` 에 처분별 수·미처분 단계 id 와 꼴([`MAX_STEPS`] 개까지)·「관리자를 불렀을지」(`recall`)·뿌리 작업이 닫혔는지
 //!   (`rootClosed`, 못 읽으면 null)·이 훑기에 든 시간(`sweepMs`)을 싣는다. 미처분이 0 이 된 계획은 0 한 줄을 남기고 기록에서 뺀다.
-//! - 「불렀을지」는 훑기 시점의 근삿값이다 — 실제 다시 부름(턴 끝 검사)은 이 PR 에 없다.
+//! - 「불렀을지」는 훑기 시점의 근삿값이다 — 실제 다시 부름은 턴 끝 검사가 한다(스위치 `turn` 부터).
 use crate::core::measure::Event;
 use crate::core::plan_dispose::{self as judge, Facts, Recall};
 use crate::core::plan_progress::{self as progress, Card};
@@ -17,6 +18,7 @@ use crate::loops::plan_progress::{AGENTS_SQL, CARDS_SQL, LEASES_SQL, PLANS_SQL};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 /// 스위치 환경 변수 — `shadow` 만 켠다.
 pub const SWITCH_ENV: &str = "HARKROOM_PLAN_DISPOSE";
@@ -24,10 +26,97 @@ pub const KIND_PLAN_DISPOSE: &str = "plan.dispose";
 /// 한 줄에 싣는 미처분 단계 수.
 pub const MAX_STEPS: usize = 20;
 
-/// 스위치 값 → 그림자를 켜나. `shadow` 만 켠다(빈 값·모르는 값·`on` 은 꺼짐 — 켜는 갈래는 아직 없다).
-pub fn shadow_enabled(raw: Option<&str>) -> bool {
-    raw.map(str::trim) == Some("shadow")
+/// 스위치 단계 — 뒤로 갈수록 앞 단계를 포함한다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Mode {
+    /// 아무것도 읽지 않는다(기본).
+    Off,
+    /// 그림자 기록만(HD0′).
+    Shadow,
+    /// 그림자 + 턴 끝 검사(HD2′) — 관리자의 뿌리 턴이 끝날 때 미처분 단계가 있으면 예약이 있어도 다시 부른다.
+    Turn,
+    /// `turn` + 훑기 깨움(HD3′). 훑기 깨움이 들어오기 전에는 `turn` 과 같다.
+    On,
 }
+
+/// 스위치 값 → 단계. 빈 값·모르는 값은 꺼짐.
+pub fn mode(raw: Option<&str>) -> Mode {
+    match raw.map(str::trim) {
+        Some("shadow") => Mode::Shadow,
+        Some("turn") => Mode::Turn,
+        Some("on") => Mode::On,
+        _ => Mode::Off,
+    }
+}
+
+/// 스위치 값 → 그림자를 켜나. `shadow`·`turn`·`on` 이 켠다(턴 끝 검사를 켜도 그림자 기록은 그대로 남긴다).
+pub fn shadow_enabled(raw: Option<&str>) -> bool {
+    mode(raw) != Mode::Off
+}
+
+/// 턴 끝 검사(HD2′)가 켜졌나 — 기동 때 한 번 정한다([`enable_turn`]).
+static TURN: OnceLock<()> = OnceLock::new();
+
+/// 턴 끝 검사를 켠다(프로세스에 한 번). 스위치가 `turn`·`on` 이고 [`PLAN_DISPOSE_PRIVILEGES`] 가 있을 때 `main.rs` 가 부른다.
+pub fn enable_turn() {
+    let _ = TURN.set(());
+}
+
+/// 턴 끝 검사가 켜졌나.
+pub fn turn_enabled() -> bool {
+    TURN.get().is_some()
+}
+
+/// 턴 끝 다시 부름 줄에 싣는 미처분 단계 수.
+pub const RECALL_STEPS: usize = 10;
+
+/// 한 스레드 계획판(관리자 = `manager`)의 미처분 단계 — 관리자를 다시 불러야 할 때만 채운다(문서 순서, [`RECALL_STEPS`] 개까지).
+/// 계획이 없거나 관리자가 다르거나 멈춤 카드가 열려 있으면 빈 목록이다. 읽기만 한다.
+pub async fn undisposed_for(
+    pool: &PgPool,
+    root: &str,
+    manager: &str,
+) -> Result<Vec<(String, judge::Shape)>, sqlx::Error> {
+    if !is_uuid_shaped(root) || !is_uuid_shaped(manager) {
+        return Ok(vec![]);
+    }
+    let row: Option<(String, String)> = sqlx::query_as(PLAN_ONE_SQL)
+        .bind(root)
+        .fetch_optional(pool)
+        .await?;
+    let Some((channel, doc)) = row else {
+        return Ok(vec![]);
+    };
+    let Ok(doc) = serde_json::from_str::<Value>(&doc) else {
+        return Ok(vec![]);
+    };
+    let managed = doc["managerId"]
+        .as_str()
+        .is_some_and(|m| m.eq_ignore_ascii_case(manager));
+    if !managed {
+        return Ok(vec![]);
+    }
+    let plans = vec![(root.to_string(), channel, doc)];
+    let mut g = gather(pool, &plans, false).await?;
+    let facts = g.facts(root);
+    let doc = &plans[0].2;
+    let summary = judge::summarize(&judge::dispose(doc, &facts), RECALL_STEPS);
+    let recall = judge::recall(
+        doc,
+        &facts,
+        summary.undisposed_total,
+        g.stall_cards.contains(root),
+    );
+    Ok(if recall == Recall::Would {
+        summary.undisposed
+    } else {
+        vec![]
+    })
+}
+
+/// 계획 한 장 — (채널, 문서). 표시 금지된 계획은 읽지 않는다.
+pub const PLAN_ONE_SQL: &str = "select channel_id::text, doc::text from thread_plan \
+      where root_id = $1::uuid and flag_reason is null";
 
 /// 단계가 적힌 열린 위임 — (스레드, 단계 id). 누구에게 갔든 읽는다.
 pub const STEP_DELEGATIONS_SQL: &str = "select distinct d.thread_root_id::text, d.plan_step_id \
@@ -157,24 +246,38 @@ fn uuids(ids: impl IntoIterator<Item = String>) -> Vec<String> {
     set.into_iter().collect()
 }
 
-/// 훑기 한 번 — 남길 줄들. 읽기만 한다.
-pub async fn sweep(pool: &PgPool, state: &mut DisposeState) -> Result<Vec<Event>, sqlx::Error> {
-    let started = std::time::Instant::now();
-    let rows: Vec<(String, String, String, i64)> =
-        sqlx::query_as(PLANS_SQL).fetch_all(pool).await?;
-    let plans: Vec<(String, String, Value)> = rows
-        .into_iter()
-        .filter(|(root, _, _, _)| is_uuid_shaped(root))
-        .filter_map(|(root, channel, doc, _)| {
-            Some((root, channel, serde_json::from_str(&doc).ok()?))
-        })
-        .collect();
-    state
-        .seen
-        .retain(|root, _| plans.iter().any(|(r, _, _)| r == root));
-    if plans.is_empty() {
-        return Ok(vec![]);
+/// 계획들의 살아 있는 사실 — 계획 수와 무관하게 조회는 고정 개수다.
+struct Gathered {
+    now: i64,
+    cards: HashMap<String, Card>,
+    agents: HashSet<String>,
+    step_open: HashMap<String, HashSet<String>>,
+    turns: HashMap<String, HashSet<String>>,
+    watched: HashMap<String, HashSet<(String, i64)>>,
+    stall_cards: HashSet<String>,
+    /// (스레드, 계정) → 열린 뿌리 작업이 있나. `roots_priv` 가 없으면 비어 있다.
+    open_roots: HashMap<(String, String), bool>,
+}
+
+impl Gathered {
+    /// 한 계획의 사실 — 스레드 몫은 꺼내 간다.
+    fn facts(&mut self, root: &str) -> Facts {
+        Facts {
+            cards: self.cards.clone(),
+            agents: self.agents.clone(),
+            step_open: self.step_open.remove(root).unwrap_or_default(),
+            turns: self.turns.remove(root).unwrap_or_default(),
+            watched: self.watched.remove(root).unwrap_or_default(),
+            now: self.now,
+        }
     }
+}
+
+async fn gather(
+    pool: &PgPool,
+    plans: &[(String, String, Value)],
+    roots_priv: bool,
+) -> Result<Gathered, sqlx::Error> {
     let roots: Vec<String> = plans.iter().map(|(r, _, _)| r.clone()).collect();
     let now: i64 = sqlx::query_scalar(NOW_SQL).fetch_one(pool).await?;
     let card_ids = uuids(plans.iter().flat_map(|(_, _, d)| progress::card_ids(d)));
@@ -238,7 +341,7 @@ pub async fn sweep(pool: &PgPool, state: &mut DisposeState) -> Result<Vec<Event>
         .collect();
     // (스레드, 계정) → 열린 뿌리 작업이 있나.
     let mut open_roots: HashMap<(String, String), bool> = HashMap::new();
-    if state.roots && !agent_ids.is_empty() {
+    if roots_priv && !agent_ids.is_empty() {
         let found: Vec<(String, String, bool)> = sqlx::query_as(CLOSED_ROOTS_SQL)
             .bind(&roots)
             .bind(&agent_ids)
@@ -248,30 +351,54 @@ pub async fn sweep(pool: &PgPool, state: &mut DisposeState) -> Result<Vec<Event>
             open_roots.insert((root, account), open);
         }
     }
+    Ok(Gathered {
+        now,
+        cards,
+        agents,
+        step_open,
+        turns,
+        watched,
+        stall_cards,
+        open_roots,
+    })
+}
+
+/// 훑기 한 번 — 남길 줄들. 읽기만 한다.
+pub async fn sweep(pool: &PgPool, state: &mut DisposeState) -> Result<Vec<Event>, sqlx::Error> {
+    let started = std::time::Instant::now();
+    let rows: Vec<(String, String, String, i64)> =
+        sqlx::query_as(PLANS_SQL).fetch_all(pool).await?;
+    let plans: Vec<(String, String, Value)> = rows
+        .into_iter()
+        .filter(|(root, _, _, _)| is_uuid_shaped(root))
+        .filter_map(|(root, channel, doc, _)| {
+            Some((root, channel, serde_json::from_str(&doc).ok()?))
+        })
+        .collect();
+    state
+        .seen
+        .retain(|root, _| plans.iter().any(|(r, _, _)| r == root));
+    if plans.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut g = gather(pool, &plans, state.roots).await?;
     let sweep_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
     let mut out = vec![];
     for (root, channel, doc) in &plans {
-        let facts = Facts {
-            cards: cards.clone(),
-            agents: agents.clone(),
-            step_open: step_open.remove(root).unwrap_or_default(),
-            turns: turns.remove(root).unwrap_or_default(),
-            watched: watched.remove(root).unwrap_or_default(),
-            now,
-        };
+        let facts = g.facts(root);
         let summary = judge::summarize(&judge::dispose(doc, &facts), MAX_STEPS);
         let recall = judge::recall(
             doc,
             &facts,
             summary.undisposed_total,
-            stall_cards.contains(root),
+            g.stall_cards.contains(root),
         );
         // 관리자의 뿌리 작업이 다 닫혔나 — 뿌리 작업이 없거나 못 읽으면 모름.
         let root_closed = doc["managerId"]
             .as_str()
             .map(str::to_lowercase)
             .filter(|_| state.roots)
-            .and_then(|m| open_roots.get(&(root.clone(), m)).map(|open| !open));
+            .and_then(|m| g.open_roots.get(&(root.clone(), m)).map(|open| !open));
         out.extend(event_for(
             state,
             root,
@@ -294,12 +421,19 @@ mod tests {
     const CHANNEL: &str = "00000000-0000-4000-8000-000000000002";
 
     #[test]
-    fn switch_only_takes_shadow() {
-        assert!(shadow_enabled(Some("shadow")));
-        assert!(shadow_enabled(Some(" shadow ")));
-        for raw in [None, Some(""), Some("on"), Some("off"), Some("turn")] {
+    fn switch_steps_off_shadow_turn_on() {
+        assert_eq!(mode(Some("shadow")), Mode::Shadow);
+        assert_eq!(mode(Some(" turn ")), Mode::Turn);
+        assert_eq!(mode(Some("on")), Mode::On);
+        for raw in [None, Some(""), Some("off"), Some("ON"), Some("yes")] {
+            assert_eq!(mode(raw), Mode::Off, "{raw:?}");
             assert!(!shadow_enabled(raw), "{raw:?}");
         }
+        // 턴 끝 검사를 켜도 그림자 기록은 남는다.
+        for raw in ["shadow", "turn", "on"] {
+            assert!(shadow_enabled(Some(raw)), "{raw}");
+        }
+        assert!(Mode::Turn > Mode::Shadow && Mode::On > Mode::Turn);
     }
 
     #[test]
