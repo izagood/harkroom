@@ -336,9 +336,11 @@ mod tests {
         assert!(s.insert.starts_with("insert into team_delegation"));
         assert!(s.supersede.contains("closed_reason = 'superseded'"));
         assert!(s.supersede.contains("d.lead_account_id = $4::uuid"));
-        assert!(s.insert_close_on.contains("close_on)"));
-        assert!(s.insert_close_on.contains("$8)"));
-        assert!(!s.insert.contains("deadline_at") && !s.insert_close_on.contains("deadline_at"));
+        assert!(s.insert_close_on.contains("close_on, deadline_at)"));
+        assert!(s.insert_close_on.contains("$8, now()"));
+        // N9f 1단계: 판단에는 안 쓰지만 옛 판이 not null 로 읽으므로 아무 값으로 계속 적는다(바인드 없음).
+        assert!(s.insert.contains("deadline_at)") && s.insert_close_on.contains("deadline_at)"));
+        assert!(s.insert.contains("$7, now() + interval '1 day')"));
         assert!(!s.insert.contains("close_on"));
         assert!(s.settled.contains("notified_at = now()"));
         assert!(s.convert.contains("reason = 'team_delegated'"));

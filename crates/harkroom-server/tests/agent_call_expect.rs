@@ -290,19 +290,21 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
     assert!(v["message"]["meta"].get("kind").is_none(), "{plain}");
     assert_eq!(rows(&pool, &root).await.len(), 4);
 
-    // U3 — `expect` 를 비우면 일 넘기기(`report`)다: 의무가 서고(기한 칸은 비운다 — N9f), 내 앞 의무를 대체한다.
+    // U3 — `expect` 를 비우면 일 넘기기(`report`)다: 의무가 서고, 내 앞 의무를 대체한다.
+    // 기한 칸은 판단에 안 쓰지만 옛 판(롤링·되돌리기)이 not null 로 읽으므로 아무 값으로 채운다 — N9f 1단계.
     let omitted = call(&me, json!({ "to": ["ce-mate"] })).await;
     let v = inner(&omitted);
     assert!(v["delegationId"].is_string(), "{omitted}");
     assert_eq!(v["expect"], "report", "{omitted}");
     assert_eq!(v["message"]["meta"]["kind"], "delegation", "{omitted}");
-    let no_deadline: bool =
-        sqlx::query_scalar("select deadline_at is null from team_delegation where id = $1::uuid")
-            .bind(v["delegationId"].as_str().unwrap())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert!(no_deadline, "위임 기한 칸은 더 쓰지 않는다");
+    let has_deadline: bool = sqlx::query_scalar(
+        "select deadline_at is not null from team_delegation where id = $1::uuid",
+    )
+    .bind(v["delegationId"].as_str().unwrap())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(has_deadline, "옛 판이 읽도록 기한 칸은 계속 채운다");
     let r = rows(&pool, &root).await;
     assert_eq!(r.len(), 5, "{r:?}");
     assert_eq!(r[3].4.as_deref(), Some("closed"), "{r:?}");
