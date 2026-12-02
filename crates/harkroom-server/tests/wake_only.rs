@@ -254,6 +254,8 @@ async fn judge_statements_read_the_wake_shape() {
     let m1 = message(&admin, &ch, &h).await;
     let m2 = message(&admin, &ch, &h).await;
     let m3 = message(&admin, &ch, &h).await;
+    // 갈음 깨움은 따로 글 m4 에 둔다 — m2 에 두면 그 `write_now` 가 같은 글의 깨움 없는 줄(bare)까지 깨움으로 옮긴다.
+    let m4 = message(&admin, &ch, &h).await;
     // 사람 줄(깨움 행 없음) · 에이전트 줄 + 깨움 · 에이전트 inbox 줄만(깨움 없음) · 닫힌 깨움 · 갈음으로 닫힌 깨움.
     let ih = called(&admin, &h, &m1, "mention").await;
     let ia = called(&admin, &a, &m1, "mention").await;
@@ -271,7 +273,7 @@ async fn judge_statements_read_the_wake_shape() {
         .execute(&admin)
         .await
         .unwrap();
-    let canceled = called(&admin, &a, &m2, "dm").await;
+    let canceled = called(&admin, &a, &m4, "dm").await;
     sqlx::query("update wake set state = 'canceled', closed_at = now() where wire_id = $1")
         .bind(canceled)
         .execute(&admin)
