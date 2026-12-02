@@ -4,7 +4,7 @@
 //! - 입력 꼴은 [`super::plan_input`](zod 이식)이 본다. 애매하면 `None` → TS.
 //! - 판정 순서는 TS 와 같다: `agents_only` → 루트(`not_found`·`not_root`) → 가시성(`forbidden`) → 잠금(`for update`) →
 //!   새 판 만들기(guard 비교 / [`apply_plan_item`]) → 번호표(`plan_seq`) → 관리자(기본값·`invalid_manager`) → [`validate_plan`] →
-//!   연결 꼴(`invalid_linked_root`·`self_link`) → **새로 더한** 연결만 존재·가시성(`linked_thread_unavailable`) →
+//!   **새로 건** 단계 담당이 에이전트인지(`assignee_not_agent`, N9d) → 연결 꼴(`invalid_linked_root`·`self_link`) → **새로 더한** 연결만 존재·가시성(`linked_thread_unavailable`) →
 //!   쓰기 검사([`plan_texts`] → `scan_write`, 걸려도 저장하고 `flag_reason`) → 저장 → `thread_plan_link` 다시 쓰기 → 이벤트.
 //!   새 판은 **반드시** `validate_plan` 과 쓰기 검사를 지난 뒤에만 저장한다(security, A4b1 조건).
 //! - 관리자가 바뀌는데 자동 진행이 켜져 있으면 같은 tx 에서 끄고 커밋 뒤 끄기 알림(`noticePlanAutoOff`)을 올린다. 알림 글 경로
@@ -67,6 +67,10 @@ const MESSAGES: &[(&str, &str)] = &[
     (
         "invalid_manager",
         "managerId 는 이 채널을 볼 수 있는 에이전트 계정이어야 한다",
+    ),
+    (
+        "assignee_not_agent",
+        "단계의 assigneeId 는 에이전트 계정만 된다 — 사람 확인이 필요하면 「<사람>에게 확인 받기」 단계를 에이전트 담당으로 두고, 그 에이전트가 message.ask(planStepId) 카드를 세워 단계에 잇는다",
     ),
     (
         "manager_required",
@@ -197,6 +201,35 @@ fn manager_sql() -> &'static str {
             golden("channel_visible_c_p1uuid")
         )
     })
+}
+
+/// 새로 건 담당 중 쓸 수 있는 것 — 지워지지 않은 에이전트 계정. `$1` 담당들. 채널 가시성은 보지 않는다(담당을 먼저 적고
+/// 채널에 나중에 넣는 흐름을 막지 않는다 — 부르는 길이 따로 본다).
+const AGENT_ASSIGNEES_SQL: &str = "select a.id::text from account a \
+     where a.id = any($1::uuid[]) and a.kind = 'agent' and a.deleted_at is null";
+
+/// 이 쓰기가 **새로** 건 단계 담당(N9d) — 앞 판의 같은 단계와 담당이 같으면 옛 값이라 다시 따지지 않는다.
+/// 계획판은 에이전트들의 계획이라 담당은 에이전트만 받는다. 이미 저장된 옛 사람 담당 단계는 다른 칸을 고칠 때 막지 않는다.
+fn new_assignees(doc: &Value, before: Option<&Value>) -> Vec<String> {
+    let prev = |id: &str| -> Option<String> {
+        before?["steps"]
+            .as_array()?
+            .iter()
+            .find(|st| st["id"].as_str() == Some(id))
+            .and_then(|st| st["assigneeId"].as_str())
+            .map(str::to_ascii_lowercase)
+    };
+    let mut out: Vec<String> = Vec::new();
+    for st in doc["steps"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        let Some(a) = st["assigneeId"].as_str().map(str::to_ascii_lowercase) else {
+            continue;
+        };
+        let id = st["id"].as_str().unwrap_or("");
+        if prev(id).as_deref() != Some(a.as_str()) && !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    out
 }
 
 const LOCK_SQL: &str = concat!(
@@ -693,6 +726,21 @@ async fn write_plan(
     if let Err(e) = validate_plan(&doc) {
         tx.rollback().await?;
         return refuse(Refusal::plan(&e));
+    }
+    let fresh = new_assignees(&doc, before);
+    if !fresh.is_empty() {
+        let ok: Vec<String> = if fresh.iter().all(|a| crate::lists::is_zod_uuid(a)) {
+            sqlx::query_scalar(AGENT_ASSIGNEES_SQL)
+                .bind(&fresh)
+                .fetch_all(&mut *tx)
+                .await?
+        } else {
+            Vec::new()
+        };
+        if let Some(bad) = fresh.iter().find(|a| !ok.contains(a)) {
+            tx.rollback().await?;
+            return refuse(Refusal::id("assignee_not_agent", bad));
+        }
     }
     if let Some(r) = link_shape(&doc, root) {
         tx.rollback().await?;

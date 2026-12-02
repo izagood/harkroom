@@ -69,7 +69,7 @@ fn status_of(code: &str) -> StatusCode {
     match code {
         "not_found" | "not_root" | "forbidden" | "no_plan" => StatusCode::NOT_FOUND,
         "channel_archived" => StatusCode::FORBIDDEN,
-        "invalid_manager" | "if_rev_required" => StatusCode::BAD_REQUEST,
+        "invalid_manager" | "assignee_not_agent" | "if_rev_required" => StatusCode::BAD_REQUEST,
         _ => StatusCode::CONFLICT,
     }
 }

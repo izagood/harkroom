@@ -388,3 +388,39 @@ fn call_active_switch_defaults_off() {
     assert!(parse_call_active(Some("on")));
     assert!(parse_call_active(Some(" ON ")));
 }
+
+#[test]
+fn new_assignees_only_counts_changed_steps() {
+    let before = json!({ "steps": [
+        { "id": "s1", "assigneeId": OTHER },
+        { "id": "s2", "assigneeId": ME },
+    ]});
+    // s1 옛 담당 그대로(대소문자만 다름) · s2 담당 바뀜 · s3 새 단계 · s4 담당 없음.
+    let doc = json!({ "steps": [
+        { "id": "s1", "assigneeId": OTHER.to_ascii_uppercase() },
+        { "id": "s2", "assigneeId": OTHER },
+        { "id": "s3", "assigneeId": CHILD },
+        { "id": "s4" },
+    ]});
+    assert_eq!(
+        new_assignees(&doc, Some(&before)),
+        vec![OTHER.to_string(), CHILD.to_string()]
+    );
+    // 처음 세우는 판은 담당 전부가 새것이다(같은 계정은 한 번만).
+    let first = json!({ "steps": [
+        { "id": "s1", "assigneeId": ME },
+        { "id": "s2", "assigneeId": ME },
+    ]});
+    assert_eq!(new_assignees(&first, None), vec![ME.to_string()]);
+    // 옛 사람 담당 단계의 다른 칸만 고치면 따지지 않는다.
+    assert!(new_assignees(&before, Some(&before)).is_empty());
+}
+
+#[test]
+fn assignee_not_agent_has_message() {
+    assert!(
+        MESSAGES
+            .iter()
+            .any(|(c, m)| *c == "assignee_not_agent" && m.contains("message.ask"))
+    );
+}
