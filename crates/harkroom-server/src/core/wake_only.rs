@@ -1,53 +1,18 @@
-//! 깨움 행 정본(E3) — 에이전트의 폴·읽음·임대를 **깨움 행(`wake`)에서만** 한다(E3-2). inbox 줄은 아직 같이 쓰이고 같이 읽음 처리된다.
+//! 깨움 행 정본(E3) — 에이전트의 폴·읽음·임대·판정을 **깨움 행(`wake`)에서만** 한다. 에이전트 inbox 줄은 커밋되지 않는다(E3-4).
+//! E3-5 부터 스위치 없이 늘 이 길이다 — 기동 때 권한([`WAKE_ONLY_READ_PRIVILEGES`]·[`WAKE_ONLY_WRITE_PRIVILEGES`]·
+//! [`WAKE_ONLY_ON_PRIVILEGES`])이 모자라면 서버가 뜨지 않는다(`main.rs`).
 //!
-//! - 스위치 `HARKROOM_WAKE_ONLY`(`off`(기본) | `read` | `on`). `off` 면 이 모듈은 아무것도 바꾸지 않는다.
-//!   `on`(E3-4)은 `read` 에 더해 **에이전트 inbox 쓰기를 멈춘다**([`writes`]) — 아래 「쓰기 중단」.
-//! - 켜는 조건(`main.rs`): 깨움 행 같이 쓰기·턴 원천(`HARKROOM_WAKE_SOURCE=wake`)·나머지 읽는 곳이 모두 켜져 있고, 두 풀에
-//!   [`WAKE_ONLY_READ_PRIVILEGES`]·쓰기 풀에 [`WAKE_ONLY_WRITE_PRIVILEGES`] 가 있을 때. 하나라도 빠지면 켜지 않는다 — 그때는 지금처럼 돈다.
 //! - 폴([`poll_branch`]): 골든 `list_inbox_unread` 의 `from inbox i join message m` 한 곳만 열린 깨움 행을 inbox 줄 모양으로 펼친 것으로
-//!   바꾼다. 나머지 문장(지금 볼 수 있는 채널만 거르기·지운 글 거르기·칸 순서)은 그대로다. 내주는 id 는 `wire_id`(inbox 줄이 있으면 그
-//!   줄의 id 와 같다) — 러너·오퍼레이터 전선은 바뀌지 않는다. 사람 계정은 깨움 행이 없다 — 늘 inbox 로 읽는다([`for_kind`]).
-//! - 읽음([`READ_SQL`]): 내 계정의 그 `wire_id` 깨움을 닫고, 같은 번호의 내 inbox 줄도 읽음으로 바꾼다(한 문장). 둘 다
-//!   `account_id = 나` 로 묶인다.
-//! - 임대([`UNLEASE_SQL`]·[`LEASE_SQL`]): 깨움 행의 `claimed_by`·`claimed_until`(201)에 건다. inbox 줄의 임대도 그대로 건다 —
-//!   값을 `off` 로 내려도 잃는 것이 없게.
-//! - 판정·거르개(E3-3, [`alone`]): 「안 읽은 inbox 줄」·「이 글로 불렸나」를 읽던 문장의 `from inbox X` 를 [`INBOX_SHAPE`] —
-//!   사람 계정은 inbox 줄, 에이전트는 깨움 행(닫힌 `canceled` 는 뺌) — 로 바꾼다. 에이전트 줄은 inbox 표를 읽지 않는다.
-//!   칸 이름은 inbox 와 같아 나머지 문장은 그대로 돈다. 임대·사슬 판정(EC)은 [`crate::core::wake_cause::mode`] 가 `on` 으로 읽는다.
-//! - 쓰기 중단(E3-4, `on`): 에이전트 inbox 줄을 넣는 자리는 그대로 두고, 같은 트랜잭션의 같이 쓰기
-//!   ([`crate::core::wake_write::along`])가 그 줄을 깨움 행으로 옮긴 **직후 inbox 줄을 지운다**([`DETACH_SQL`]). 커밋되는 것은 깨움 행
-//!   하나다. `wire_id` 는 지운 inbox 줄의 id 라 같은 수열에서 나오고(새 수열·USAGE 권한 없음) 그 트랜잭션이 이미 내보낸 번호와 같다.
-//!   - 바꿔 적기([`MERGE_SQL`]): 옛 문장이 「있던 `mention` 줄을 위임 줄로 바꿔 적고, 없으면 새로 넣기」였던 자리는 이제 바꿔 적을
-//!     inbox 줄이 없어 새 줄을 넣는다 — 그 새 줄을 같은 (계정, 글)의 깨움 행(inbox 없는 것)에 사유만 맞추고 지운다. 깨움이 둘이 되지 않는다.
-//!   - 갈음([`CANCEL_SUPERSEDED_SQL`])·수정 표시([`VIA_EDIT_SQL`])·오래 안 읽힘 표시([`STALE_MARK_RETURNING_SQL`])는 inbox 줄이 없으니
-//!     깨움 행에 직접 한다.
-//!   - 같이 쓰기가 실패하면 savepoint 가 통째로 되돌아가 inbox 줄이 남는다 — 그 줄은 `read` 처럼 거울이 깨움으로 채운다(잃지 않는다).
-//! - 재기([`compare_ids`]): `read` 7일 동안 폴마다 inbox 길이 냈을 id 와 견줘, 다르면 로그 한 줄을 남긴다(id 만, 본문 없음).
-
-/// 스위치 환경 변수.
-pub const SWITCH_ENV: &str = "HARKROOM_WAKE_ONLY";
-
-/// 스위치 값.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Switch {
-    Off,
-    Read,
-    On,
-}
-
-/// 스위치 글자를 읽는다 — `read`·`on` 만 켬이다. 없거나 모르는 값이면 `off`. 앞뒤 공백·대소문자는 가리지 않는다.
-pub fn parse_switch(raw: Option<&str>) -> Switch {
-    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("read") => Switch::Read,
-        Some("on") => Switch::On,
-        _ => Switch::Off,
-    }
-}
-
-/// 환경 변수 [`SWITCH_ENV`] 에서 읽는다.
-pub fn switch_from_env() -> Switch {
-    parse_switch(std::env::var(SWITCH_ENV).ok().as_deref())
-}
+//!   바꾼다. 나머지 문장(지금 볼 수 있는 채널만 거르기·지운 글 거르기·칸 순서)은 그대로다. 내주는 id 는 `wire_id` — 러너·오퍼레이터
+//!   전선은 바뀌지 않는다. 사람 계정은 깨움 행이 없다 — 늘 inbox 로 읽는다.
+//! - 읽음([`READ_SQL`])·임대([`UNLEASE_SQL`]·[`LEASE_SQL`]): 내 계정의 그 `wire_id` 깨움에만 건다.
+//! - 판정·거르개([`alone`]): 「안 읽은 inbox 줄」·「이 글로 불렸나」를 읽던 문장의 `from inbox X` 를 [`INBOX_SHAPE`] —
+//!   사람 계정은 inbox 줄, 에이전트는 깨움 행(닫힌 `canceled` 는 뺌) — 로 바꾼다. 임대·사슬 판정은 [`crate::core::wake_cause`].
+//! - 쓰기(E3-4): 에이전트 inbox 줄을 넣는 자리는 그대로 두고, 같은 트랜잭션의 같이 쓰기([`crate::core::wake_write::along`])가
+//!   그 줄을 깨움 행으로 옮긴 **직후 inbox 줄을 지운다**([`DETACH_SQL`]). `wire_id` 는 지운 inbox 줄의 id(같은 수열).
+//!   - 바꿔 적기([`MERGE_SQL`]): 새로 넣은 줄을 같은 (계정, 글)의 깨움 행에 사유만 맞추고 지운다 — 깨움이 둘이 되지 않는다.
+//!   - 갈음([`CANCEL_SUPERSEDED_SQL`])·수정 표시([`VIA_EDIT_SQL`])·오래 안 읽힘 표시([`STALE_MARK_RETURNING_SQL`])는 깨움 행에 직접 한다.
+//!   - 같이 쓰기가 실패하면 부른 쪽 트랜잭션까지 오류가 올라간다(E3-5) — inbox 줄만 남는 일이 없다.
 
 /// 폴·읽음·판정 문장이 도는 풀(읽기·쓰기 둘 다)이 읽는 칸.
 pub const WAKE_ONLY_READ_PRIVILEGES: &[(&str, &str)] = &[
@@ -266,26 +231,6 @@ pub async fn lease(
     Ok(())
 }
 
-/// 두 길이 낸 id 를 견준다 — 같으면 `None`, 다르면 (깨움 길에만, inbox 길에만) 있는 id. 둘 다 오름차순으로 돌려준다.
-pub fn compare_ids(wake: &[i64], inbox: &[i64]) -> Option<(Vec<i64>, Vec<i64>)> {
-    let mut only_wake: Vec<i64> = wake
-        .iter()
-        .filter(|i| !inbox.contains(i))
-        .copied()
-        .collect();
-    let mut only_inbox: Vec<i64> = inbox
-        .iter()
-        .filter(|i| !wake.contains(i))
-        .copied()
-        .collect();
-    if only_wake.is_empty() && only_inbox.is_empty() {
-        return None;
-    }
-    only_wake.sort_unstable();
-    only_inbox.sort_unstable();
-    Some((only_wake, only_inbox))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,19 +239,6 @@ mod tests {
         let v: serde_json::Value =
             serde_json::from_str(include_str!("../../golden/sql_fragments.json")).unwrap();
         v["list_inbox_unread"].as_str().unwrap().to_owned()
-    }
-
-    #[test]
-    fn switch_is_off_unless_read_or_on() {
-        assert_eq!(parse_switch(None), Switch::Off);
-        assert_eq!(parse_switch(Some("")), Switch::Off);
-        assert_eq!(parse_switch(Some("off")), Switch::Off);
-        assert_eq!(parse_switch(Some("wake")), Switch::Off);
-        assert_eq!(parse_switch(Some("1")), Switch::Off);
-        assert_eq!(parse_switch(Some(" READ ")), Switch::Read);
-        assert_eq!(parse_switch(Some("on")), Switch::On);
-        // 프로세스 기본은 꺼짐이다(`enable` 을 부르는 곳은 `main.rs` 하나).
-        assert!(!reads());
     }
 
     #[test]
@@ -508,20 +440,6 @@ mod tests {
         assert!(
             moved[2].contains("and i.account_id = w.assignee_account_id and i.read_at is null")
         );
-    }
-
-    #[test]
-    fn compare_reports_only_differences() {
-        assert_eq!(compare_ids(&[1, 2], &[2, 1]), None);
-        assert_eq!(compare_ids(&[], &[]), None);
-        assert_eq!(compare_ids(&[3, 1], &[1]), Some((vec![3], vec![])));
-        assert_eq!(compare_ids(&[1], &[5, 1, 4]), Some((vec![], vec![4, 5])));
-    }
-
-    #[test]
-    fn writes_need_reads_and_start_off() {
-        // 쓰기 중단은 읽기(read)가 켜진 뒤에만 뜻이 있다 — 프로세스 기본은 둘 다 꺼짐.
-        assert!(!writes());
     }
 
     #[test]

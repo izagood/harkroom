@@ -337,28 +337,6 @@ fn unread(me: &Account, leased: bool) -> InboxQuery {
     unread_from(false, leased)
 }
 
-/// 재기(E3-2) — 깨움 행 정본으로 읽은 id 와 inbox 길이 냈을 id 를 견줘, 다르면 로그 한 줄(id 만). 읽기가 실패하면 조용히 넘어간다.
-async fn measure(
-    pool: &PgPool,
-    me: &Account,
-    leased: bool,
-    rows: &[crate::core::inbox_list::InboxRow],
-) {
-    if me.kind != "agent" {
-        return;
-    }
-    let Ok(inbox) = crate::core::inbox_list::unread_ids_by_inbox(pool, &me.id, leased).await else {
-        return;
-    };
-    let wake: Vec<i64> = rows.iter().map(|r| r.id).collect();
-    if let Some((only_wake, only_inbox)) = crate::core::wake_only::compare_ids(&wake, &inbox) {
-        eprintln!(
-            "wake_only: poll differs account={} wake_only={only_wake:?} inbox_only={only_inbox:?}",
-            me.id
-        );
-    }
-}
-
 /// [`unread`] 의 몸 — `wake` 는 이 폴을 깨움 행에서 답하는가.
 fn unread_from(wake: bool, leased: bool) -> InboxQuery {
     if wake {
@@ -581,7 +559,6 @@ async fn respond(
     let rows = list_inbox(pool, &me.id, unread(me, leased), false)
         .await
         .ok()?;
-    measure(pool, me, leased, &rows).await;
     let agent = me.kind == "agent";
     if !rows.is_empty() {
         return batch(pool, me, args, &rows, agent, version, leased).await;
