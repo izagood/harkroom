@@ -2017,43 +2017,18 @@ pub fn chain_followup_wake_sql() -> &'static str {
     S.get_or_init(|| super::wake_cause::swap(CHAIN_FOLLOWUP_SQL, super::wake_cause::BARE_SWAPS))
 }
 
-/// 그 원인 글이 이 에이전트를 후속 보고로 깨웠나 — `wake` 면 깨움 행에서 읽는다.
+/// 그 원인 글이 이 에이전트를 후속 보고로 깨웠나 — 깨움 행에서 읽는다.
 pub async fn chain_followup(
     pool: &sqlx::PgPool,
-    wake: bool,
     agent: &str,
     cause: Option<&str>,
 ) -> sqlx::Result<bool> {
-    let text = if wake {
-        chain_followup_wake_sql()
-    } else {
-        CHAIN_FOLLOWUP_SQL
-    };
-    let hit: Option<i32> = sqlx::query_scalar(text)
+    let hit: Option<i32> = sqlx::query_scalar(chain_followup_wake_sql())
         .bind(agent)
         .bind(cause)
         .fetch_optional(pool)
         .await?;
     Ok(hit.is_some())
-}
-
-/// 스위치([`super::wake_cause::mode`])대로 [`chain_followup`] 을 읽는다. `shadow` 면 답은 inbox 문장이고 갈릴 때만 적는다.
-async fn chain_followup_checked(
-    pool: &sqlx::PgPool,
-    agent: &str,
-    cause: Option<&str>,
-) -> sqlx::Result<bool> {
-    use super::wake_cause::{self, Switch};
-    let mode = wake_cause::mode();
-    let hit = chain_followup(pool, mode == Switch::On, agent, cause).await?;
-    if let (Switch::Shadow, Some(c)) = (mode, cause) {
-        let same = chain_followup(pool, true, agent, cause)
-            .await
-            .ok()
-            .map(|o| o == hit);
-        wake_cause::note("chain_followup", agent, c, same, json!(["followup"]));
-    }
-    Ok(hit)
 }
 
 /// TS `causeChainRoot` 의 재귀 문장($3 은 지금, 7일은 [`CAUSE_CHAIN_ROOT_MAX_AGE_MS`]).
@@ -2113,7 +2088,7 @@ async fn cause_chain_root(
     cause: Option<&str>,
     now: &str,
 ) -> sqlx::Result<Option<(String, Vec<String>)>> {
-    if chain_followup_checked(pool, agent, cause).await? {
+    if chain_followup(pool, agent, cause).await? {
         return Ok(None);
     }
     let r: Option<(String, Vec<String>)> = sqlx::query_as(cause_chain_sql())
