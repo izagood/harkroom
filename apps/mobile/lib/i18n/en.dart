@@ -1217,6 +1217,13 @@ class StringsEn implements Strings {
   String loopStallBody(String handle, int idle, int round, int max) =>
       '$handle checked the objective $idle times with no change, so automatic re-checks are paused (round $round/$max).';
   @override
+  String get loopStallCapHead => '⏸ Round limit reached — re-checks paused';
+  @override
+  String loopStallCapBody(String handle, int max) =>
+      '$handle was re-checked $max times without a new message from a person, so the round limit paused re-checks. This limit applies even when there was progress.';
+  @override
+  String get loopStallCapContinue => 'Continue — restart the round count';
+  @override
   String get loopStallPrompt => 'What should happen next?';
   @override
   String get loopStallContinue => 'Continue — re-check';

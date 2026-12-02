@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:harkroom/api/agent_meta.dart';
 import 'package:harkroom/api/models.dart';
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/i18n/system_text.dart';
@@ -215,6 +216,13 @@ void main() {
       expect(loopStallText(card(tag), accounts, en),
           '⏸ Objective checks paused\nmira checked the objective 3 times with no change, so automatic re-checks are paused (round 5/20).');
       expect(displayBody(card(tag), accounts, unknownMention: '?', unknownAccount: '?', t: ko), isNot(contains('harkroom://')));
+    });
+
+    test('회차 상한 카드(cap)는 상한 문장으로 — 「바뀐 것 없음」이 아니다', () {
+      final tag = {'workId': 'w1', 'round': 20, 'idle': 1, 'cap': true};
+      expect(loopStallText(card(tag), accounts, ko), '⏸ 회차 상한 — 다시 부르기 멈춤\n사람의 새 글 없이 mira 담당을 20번 다시 불러 회차 상한에 닿았습니다. 진전이 있어도 여기서 멈춥니다.');
+      expect(loopStallText(card(tag), accounts, en), startsWith('⏸ Round limit reached'));
+      expect(LoopStall.read({'loopStall': {'workId': 'w1', 'round': 20, 'idle': 1, 'cap': 'yes'}})!.cap, isFalse);
     });
 
     test('표지 모양이 틀리면 null — 본문으로 물러난다', () {

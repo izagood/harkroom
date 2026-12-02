@@ -210,5 +210,7 @@ String? loopStallText(MessageRow message, Map<String, AccountView> accounts, Str
   final s = LoopStall.read(message.meta);
   if (s == null) return null;
   final handle = (accounts[message.authorId]?.handle ?? t.systemAccountUnknown).replaceAll(_unsafe, ' ');
+  // 회차 상한 카드는 진전과 상관없이 멈춘다 — 「바뀐 것이 없어」로 적으면 틀린다(FX2c n5).
+  if (s.cap) return '${t.loopStallCapHead}\n${t.loopStallCapBody(handle, LoopStall.roundMax)}';
   return '${t.loopStallHead}\n${t.loopStallBody(handle, s.idle, s.round, LoopStall.roundMax)}';
 }

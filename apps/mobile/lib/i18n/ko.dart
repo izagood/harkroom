@@ -1218,6 +1218,12 @@ class StringsKo implements Strings {
   String loopStallBody(String handle, int idle, int round, int max) =>
       '$handle 이 목적을 $idle번 확인했지만 바뀐 것이 없어 다시 부르기를 멈췄습니다(회차 $round/$max).';
   @override
+  String get loopStallCapHead => '⏸ 회차 상한 — 다시 부르기 멈춤';
+  @override
+  String loopStallCapBody(String handle, int max) => '사람의 새 글 없이 $handle 담당을 $max번 다시 불러 회차 상한에 닿았습니다. 진전이 있어도 여기서 멈춥니다.';
+  @override
+  String get loopStallCapContinue => '계속 — 회차를 처음부터 다시 세기';
+  @override
   String get loopStallPrompt => '어떻게 할까요?';
   @override
   String get loopStallContinue => '계속 — 다시 부르기';

@@ -186,7 +186,8 @@ class _AskCardState extends State<AskCard> {
     final quote = ask.isReplied ? _replyQuote(app, widget.message, ask.replyMessageId) : null;
     // 목적 확인 멈춤 카드(`meta.loopStall`) — 서버 물음·선택지는 한국어 고정이라 선택지 id 로 사전을 찾는다.
     // 모르는 id 면 서버 글자 그대로다(데스크톱 AskCard 와 같다).
-    final loopStall = LoopStall.read(widget.message.meta) != null;
+    final stall = LoopStall.read(widget.message.meta);
+    final loopStall = stall != null;
 
     return Card(
       key: Key('ask-${widget.message.id}'),
@@ -256,7 +257,7 @@ class _AskCardState extends State<AskCard> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Align(alignment: Alignment.centerLeft, child: Text(_optionLabel(t, o, loopStall))),
+                          Align(alignment: Alignment.centerLeft, child: Text(_optionLabel(t, o, stall))),
                           if (_optionHint(t, o, loopStall) case final hint?)
                             Align(
                               alignment: Alignment.centerLeft,
@@ -654,17 +655,18 @@ class _AskCardState extends State<AskCard> {
 
   /// 고른 선택지의 이름. 서버가 모르는 id 를 주면 `null` — 지어내지 않는다.
   String? _chosenLabel(AskMeta ask) {
-    final loopStall = LoopStall.read(widget.message.meta) != null;
+    final stall = LoopStall.read(widget.message.meta);
     for (final o in ask.options) {
-      if (o.id == ask.answeredWith) return _optionLabel(context.t, o, loopStall);
+      if (o.id == ask.answeredWith) return _optionLabel(context.t, o, stall);
     }
     return null;
   }
 
-  static String _optionLabel(Strings t, AskOption o, bool loopStall) => !loopStall
+  static String _optionLabel(Strings t, AskOption o, LoopStall? stall) => stall == null
       ? o.label
       : switch (o.id) {
-          'continue' => t.loopStallContinue,
+          // 회차 상한 카드의 [계속]은 회차를 0 으로 돌린다 — 그 뜻을 이름에 적는다.
+          'continue' => stall.cap ? t.loopStallCapContinue : t.loopStallContinue,
           'close' => t.loopStallClose,
           _ => o.label,
         };

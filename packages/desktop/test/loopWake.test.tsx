@@ -138,4 +138,11 @@ describe('loopStallText', () => {
     expect(loopStallText(card({ kind: 'ask', loopStall: { round: 7 } }), accounts, nowT())).toBeNull();
     expect(loopStallText(card({ kind: 'ask' }), accounts, nowT())).toBeNull();
   });
+  it('회차 상한 카드(cap)는 「바뀐 것 없음」이 아니라 상한 문장으로', () => {
+    expect(readLoopStall({ loopStall: { workId: 'w', round: 20, idle: 1, cap: true } })).toEqual({ workId: 'w', round: 20, idle: 1, cap: true });
+    expect(readLoopStall({ loopStall: { workId: 'w', round: 20, idle: 1, cap: 'yes' } })).toEqual({ workId: 'w', round: 20, idle: 1 });
+    const ko = loopStallText(card({ kind: 'ask', loopStall: { workId: 'w', round: 20, idle: 1, cap: true } }), accounts, nowT());
+    expect(ko).toBe('⏸ 회차 상한 — 다시 부르기 멈춤\n사람의 새 글 없이 harkroom 담당을 20번 다시 불러 회차 상한에 닿았습니다. 진전이 있어도 여기서 멈춥니다.');
+    expect(ko).not.toContain('바뀐 것이 없어');
+  });
 });

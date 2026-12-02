@@ -74,7 +74,10 @@ export function loopStallText(
   const s = readLoopStall(message.meta);
   if (!s) return null;
   const handle = Object.hasOwn(accounts, message.authorId) ? accounts[message.authorId]?.handle : undefined;
-  const body = t('ask.loopStall.body', { handle: clean(handle ?? UNKNOWN_ACCOUNT_LABEL), idle: s.idle, round: s.round, max: LOOP_ROUND_MAX });
+  const name = clean(handle ?? UNKNOWN_ACCOUNT_LABEL);
+  // 회차 상한 카드는 진전과 상관없이 멈춘다 — 「바뀐 것이 없어」로 적으면 틀린다(FX2c n5).
+  if (s.cap) return `${t('ask.loopStall.capHead')}\n${t('ask.loopStall.capBody', { handle: name, max: LOOP_ROUND_MAX })}`;
+  const body = t('ask.loopStall.body', { handle: name, idle: s.idle, round: s.round, max: LOOP_ROUND_MAX });
   return `${t('ask.loopStall.head')}\n${body}`;
 }
 
