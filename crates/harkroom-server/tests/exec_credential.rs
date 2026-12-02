@@ -540,3 +540,97 @@ async fn operator_reported_pools_become_pool_rows() {
         .is_empty()
     );
 }
+
+#[tokio::test]
+async fn pool_row_rename_is_operator_owner_only() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let s = session();
+    let owner = mk(&pool, "xn-owner", "human", "member").await;
+    let other = mk(&pool, "xn-other", "human", "member").await;
+    let admin = mk(&pool, "xn-admin", "human", "admin").await;
+    let bot = agent(&pool, "xn-bot", &owner).await;
+    let dev = operator(&pool, "xn-dev", &owner).await;
+    let row = xc::create_credential(
+        &pool,
+        &owner,
+        &s,
+        &pool_input("xn-auto", &dev, "claude-code", "team"),
+    )
+    .await
+    .unwrap();
+    xc::create_credential(
+        &pool,
+        &owner,
+        &s,
+        &pool_input("xn-taken", &dev, "claude-code", "side"),
+    )
+    .await
+    .unwrap();
+    xc::allow_add(&pool, &owner, &s, &bot.id, &row)
+        .await
+        .unwrap();
+
+    // 남·관리자·에이전트는 못 바꾼다 — 줄이 있으면 Forbidden.
+    for who in [&other, &admin] {
+        assert!(matches!(
+            xc::rename_credential(&pool, who, &s, &row, "xn-stolen").await,
+            Err(ComboError::Forbidden)
+        ));
+    }
+    assert!(matches!(
+        xc::rename_credential(&pool, &bot, &s, &row, "xn-stolen").await,
+        Err(ComboError::Forbidden)
+    ));
+    // 로컬 줄은 주인도 못 바꾼다.
+    assert!(matches!(
+        xc::rename_credential(&pool, &owner, &s, &local_id(&pool).await, "xn-local").await,
+        Err(ComboError::Forbidden)
+    ));
+    // 없는 줄 · uuid 아님.
+    assert!(matches!(
+        xc::rename_credential(
+            &pool,
+            &owner,
+            &s,
+            "00000000-0000-4000-8000-000000000000",
+            "x"
+        )
+        .await,
+        Err(ComboError::NotFound)
+    ));
+    assert!(matches!(
+        xc::rename_credential(&pool, &owner, &s, "nope", "x").await,
+        Err(ComboError::Invalid(_))
+    ));
+    // 겹치는 이름은 Conflict.
+    assert!(matches!(
+        xc::rename_credential(&pool, &owner, &s, &row, "xn-taken").await,
+        Err(ComboError::Conflict)
+    ));
+
+    // 주인은 바꾼다 — 이름만 바뀌고 풀·허용 목록은 그대로다.
+    xc::rename_credential(&pool, &owner, &s, &row, "xn-회사 풀")
+        .await
+        .unwrap();
+    let rows = xc::list_credentials(&pool, &owner, &s).await.unwrap();
+    let r = by_name(&rows, "xn-회사 풀");
+    assert_eq!(r["id"], row.as_str());
+    assert_eq!(r["poolName"], "team");
+    assert_eq!(r["operatorId"], dev.as_str());
+    let (_, allowed) = xc::list_allowed(&pool, &owner, &s, &bot.id).await.unwrap();
+    assert!(allowed.iter().any(|a| a["id"] == row.as_str()));
+    // 바꾼 이름이 남은 오퍼레이터가 다시 올려도 새 줄이 서지 않는다((오퍼레이터, 하네스, 풀)로 묶인다).
+    let again = harkroom_server::core::operator_pools::record(
+        &pool,
+        &dev,
+        &[("claude-code".into(), "team".into())],
+        harkroom_server::core::operator_pools::MAX_OPERATOR_POOL_ROWS,
+    )
+    .await
+    .unwrap();
+    assert!(again.is_empty());
+}

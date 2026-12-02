@@ -4,6 +4,7 @@
 //! |---|---|
 //! | `GET /exec/credentials` | 사람 |
 //! | `POST /exec/credentials` | `key` = 소유자·관리자이면서 그 비밀의 소유자 · `pool` = 그 오퍼레이터의 소유자 |
+//! | `PATCH /exec/credentials/{id}` (`{ "name" }`) | `pool` 줄만 · 그 오퍼레이터의 소유자(관리자도 못 함) · `name` 칸 UPDATE GRANT 가 있을 때만 붙는다 |
 //! | `DELETE /exec/credentials/{id}` | `key` = 그 비밀의 소유자 · `pool` = 그 오퍼레이터의 소유자나 관리자 |
 //! | `GET /exec/agents/{agentId}/credentials` | 사람 |
 //! | `PUT`·`DELETE /exec/agents/{agentId}/credentials/{credentialId}` · `PUT …/default` | 그 에이전트의 소유자 |
@@ -59,6 +60,38 @@ pub async fn create_credential(
             )
             .await;
             json_ok(StatusCode::CREATED, json!({ "id": id }))
+        }
+        Err(e) => fail(e),
+    }
+}
+
+/// 풀 줄 이름 바꾸기 — 감사에는 id·종류만 싣는다(옛·새 줄 이름도, 풀 이름도 싣지 않는다).
+pub async fn rename_credential(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path(id): Path<String>,
+    parts: Parts,
+    raw: Bytes,
+) -> Response {
+    if !super::exec_combo::is_human(&me, &auth) {
+        return fail(ComboError::Forbidden);
+    }
+    let name = match body_json(&raw).and_then(|b| xc::parse_rename(&b)) {
+        Ok(v) => v,
+        Err(e) => return fail(e),
+    };
+    match xc::rename_credential(&st.write, &me, &auth, &id, &name).await {
+        Ok(()) => {
+            audit(
+                &st,
+                &parts,
+                &me,
+                "exec.credential.renamed",
+                &id,
+                json!({ "kind": "pool" }),
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => fail(e),
     }
@@ -152,16 +185,22 @@ pub async fn set_default(
     allow_done(&st, &parts, &me, action, &agent_id, &credential_id, res).await
 }
 
+/// `rename` = 쓰기 풀에 [`xc::EXEC_CREDENTIAL_RENAME_PRIVILEGES`] 가 있나. 없으면 이름 바꾸기 길만 붙이지 않는다(405).
 pub fn routes(
     st: ExecComboState,
     auth: crate::auth::AuthPools,
     cors: Arc<crate::cors::Cors>,
+    rename: bool,
 ) -> crate::route_table::Routes<()> {
     use crate::route_table::Table;
-    let t = Table::<Arc<ExecComboState>>::new()
+    let mut t = Table::<Arc<ExecComboState>>::new()
         .get("/exec/credentials", list_credentials)
         .post("/exec/credentials", create_credential)
-        .delete("/exec/credentials/{id}", delete_credential)
+        .delete("/exec/credentials/{id}", delete_credential);
+    if rename {
+        t = t.patch("/exec/credentials/{id}", rename_credential);
+    }
+    let t = t
         .get("/exec/agents/{agentId}/credentials", list_allowed)
         .put(
             "/exec/agents/{agentId}/credentials/{credentialId}",
