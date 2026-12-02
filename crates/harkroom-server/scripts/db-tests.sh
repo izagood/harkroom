@@ -69,6 +69,8 @@ WAKE_ONLY_GRANTS=('select, insert, update on wake' 'update (read_at, stale_notif
 # E3-4 쓰기 중단: 옮긴 inbox 줄을 지우고(delete), 되채움은 inbox 에 넣는다(insert). 같이 쓰기가 읽는 표(account·message·work). 시험이 흉내 내는 위임 바꿔 적기는 inbox 의 reason·team_id 를 고친다.
 WAKE_ONLY_ON_GRANTS=('select, insert, update on wake' 'select, insert, delete on inbox' 'update (read_at, stale_notified_at, reason, team_id) on inbox'
   'select on account' 'select on message' 'select on work')
+# E3-5: 깨움 같이 쓰기가 늘 켜지고 실패가 부른 쪽으로 올라간다 — inbox 줄을 넣는 루프(wake·permission_expire)도 같은 권한이 있어야 한다.
+WAKE_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
 DEVICE_ALLOW_GRANTS=('select, insert, delete on agent_operator_allow')
 CLAIM_SEED_GRANTS=('select (token_hash), insert (token_hash) on claim_token')
 PUSH_GRANTS=(
@@ -108,6 +110,7 @@ PERMISSION_EXPIRE_GRANTS=(
   'insert on audit_log'
   'insert on event_outbox'
   'usage on sequence event_outbox_id_seq'
+  "${WAKE_ONLY_ON_GRANTS[@]}"
 )
 DELEGATION_DEADLINE_GRANTS=(
   'update (notified_at) on team_delegation'
