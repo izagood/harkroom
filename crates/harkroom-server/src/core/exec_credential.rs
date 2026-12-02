@@ -36,6 +36,11 @@ pub const EXEC_CREDENTIAL_PRIVILEGES: &[(&str, &str)] = &[
     ("agent_exec_credential_set", "INSERT"),
 ];
 
+/// 자격 줄 이름 바꾸기(`PATCH /exec/credentials/{id}`)가 더 쓰는 권한 — **`name` 칸만** UPDATE. 따로 본다: 이 GRANT 가 늦어도
+/// 나머지 자격 길은 그대로 돌고 이름 바꾸기 길만 붙지 않는다.
+pub const EXEC_CREDENTIAL_RENAME_PRIVILEGES: &[(&str, &str)] =
+    &[("exec_credential.name", "UPDATE")];
+
 /// 소유자 판정·감사에 드는 권한 — 세 표 밖의 것. 오퍼레이터는 id·소유자·폐기 칸만 읽는다(토큰 해시는 읽지 않는다).
 pub const EXEC_CREDENTIAL_LOOKUP_PRIVILEGES: &[(&str, &str)] = &[
     ("exec_key_link", "SELECT"),
@@ -246,6 +251,14 @@ pub const CREDENTIAL_DELETE_SQL: &str = "delete from exec_credential c \
         or (c.kind = 'pool' and ($3::boolean or exists ( \
            select 1 from operator o where o.id = c.operator_id and o.owner_account_id = $1::uuid))))";
 
+/// 이름 바꾸기 — **풀 줄만, 그 오퍼레이터의 주인만**(`$1`). 관리자도 못 바꾼다: 풀 줄은 오퍼레이터가 올린 이름으로도 서고
+/// (`operator_pools`), 그 줄 이름은 기기 주인이 채널 멤버에게 내보이는 이름이다. 키·로컬 줄은 바꾸지 않는다.
+/// 바꾸는 칸은 `name` 하나다 — 풀 이름·오퍼레이터·하네스는 그대로다. 이름이 겹치면 unique 위반(→ `Conflict`).
+pub const CREDENTIAL_RENAME_SQL: &str = "update exec_credential c set name = $3::text \
+      where c.id = $2::uuid and c.kind = 'pool' \
+        and exists (select 1 from operator o where o.id = c.operator_id and o.owner_account_id = $1::uuid) \
+     returning c.id::text";
+
 /// 쓰는 사람(`$1`)이 그 에이전트(`$2`)의 소유자인가 — 허용 목록을 쓰는 모든 문장이 이 조각을 같이 건다.
 macro_rules! owns_agent {
     () => {
@@ -388,6 +401,52 @@ pub async fn delete_credential(
         .await?
         .rows_affected();
     if n > 0 {
+        return Ok(());
+    }
+    let exists: bool = sqlx::query_scalar(CREDENTIAL_EXISTS_SQL)
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+    Err(if exists {
+        ComboError::Forbidden
+    } else {
+        ComboError::NotFound
+    })
+}
+
+/// 이름 바꾸기 본문 `{ "name": … }` — 만들 때와 같은 이름 규칙(64자, 제어 문자 없음). 다른 칸은 받지 않는다.
+pub fn parse_rename(body: &Value) -> Result<String, ComboError> {
+    let obj = body.as_object().ok_or(ComboError::Invalid("name"))?;
+    if let Some(k) = obj.keys().find(|k| k.as_str() != "name") {
+        return Err(ComboError::Invalid(if k == "poolName" {
+            "poolName"
+        } else {
+            "body"
+        }));
+    }
+    obj.get("name")
+        .and_then(Value::as_str)
+        .and_then(|n| label(n, 64))
+        .ok_or(ComboError::Invalid("name"))
+}
+
+/// 풀 줄 이름 바꾸기. 줄이 없으면 `NotFound`, 있는데 못 바꾸면(남의 기기·키·로컬 줄) `Forbidden`, 이름이 겹치면 `Conflict`.
+pub async fn rename_credential(
+    pool: &PgPool,
+    account: &Account,
+    auth: &Auth,
+    id: &str,
+    name: &str,
+) -> Result<(), ComboError> {
+    let actor = human(account, auth)?;
+    uuid(id, "id")?;
+    let done: Option<String> = sqlx::query_scalar(CREDENTIAL_RENAME_SQL)
+        .bind(actor)
+        .bind(id)
+        .bind(name)
+        .fetch_optional(pool)
+        .await?;
+    if done.is_some() {
         return Ok(());
     }
     let exists: bool = sqlx::query_scalar(CREDENTIAL_EXISTS_SQL)
@@ -679,11 +738,50 @@ mod tests {
         assert!(!CREDENTIAL_DELETE_SQL.contains("'local'"));
     }
 
+    /// 이름 바꾸기는 풀 줄·오퍼레이터 주인에게만 걸리고 `name` 칸만 고친다.
+    #[test]
+    fn rename_is_pool_only_owner_only_and_name_only() {
+        let sql = CREDENTIAL_RENAME_SQL;
+        assert!(sql.contains("set name = $3::text"));
+        assert!(!sql.contains("pool_name ="));
+        assert!(sql.contains("c.kind = 'pool'"));
+        assert!(sql.contains("o.owner_account_id = $1::uuid"));
+        // 관리자 갈래가 없다.
+        assert!(!sql.contains("boolean"));
+    }
+
+    #[test]
+    fn rename_body_takes_only_a_name() {
+        assert_eq!(
+            parse_rename(&json!({"name": "  회사 풀 "})).unwrap(),
+            "회사 풀"
+        );
+        for bad in [
+            json!({}),
+            json!({"name": ""}),
+            json!({"name": "   "}),
+            json!({"name": "a\u{7}b"}),
+            json!({"name": "x".repeat(65)}),
+            json!({"name": 3}),
+            json!({"name": "ok", "poolName": "team"}),
+            json!({"name": "ok", "kind": "key"}),
+            json!("ok"),
+        ] {
+            assert!(parse_rename(&bad).is_err(), "{bad}");
+        }
+        assert!(parse_rename(&json!({"name": "x".repeat(64)})).is_ok());
+    }
+
     /// 표 권한 목록은 코드가 쓰는 문장과 맞는다 — 안 쓰는 권한(자격 줄 UPDATE·표지 DELETE)을 요구하지 않는다.
     #[test]
     fn privilege_list_matches_statements() {
         let has = |t: &str, p: &str| EXEC_CREDENTIAL_PRIVILEGES.contains(&(t, p));
         assert!(!has("exec_credential", "UPDATE"));
+        // 이름 바꾸기는 `name` 칸만 따로 청한다(표 전체 UPDATE 가 아니다).
+        assert_eq!(
+            EXEC_CREDENTIAL_RENAME_PRIVILEGES,
+            &[("exec_credential.name", "UPDATE")]
+        );
         assert!(!has("agent_exec_credential_set", "DELETE"));
         assert!(!has("agent_exec_credential_set", "UPDATE"));
         assert!(has("agent_exec_credential", "UPDATE"));
