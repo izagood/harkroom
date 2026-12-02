@@ -6758,33 +6758,6 @@ async fn enable_memory_hybrid(
     }
 }
 
-/// 멈춤 판정(s65) 설정 — 스위치가 꺼졌거나 읽기·시계 권한이 없으면 `None`(멈춤 판정만 빠진다).
-async fn plan_stall_config(
-    pool: &sqlx::PgPool,
-    mode: harkroom_server::loops::plan_progress::StallMode,
-) -> Option<harkroom_server::loops::plan_progress::StallConfig> {
-    use harkroom_server::loops::plan_progress as pp;
-    if mode == pp::StallMode::Off {
-        return None;
-    }
-    let needed = [pp::PLAN_STALL_PRIVILEGES, pp::PLAN_STALL_CLOCK_PRIVILEGES].concat();
-    match write::missing_in(pool, &needed, &[]).await {
-        Ok(m) if m.is_empty() => {}
-        Ok(m) => {
-            eprintln!("front: loop plan.progress stall off — missing privileges {m:?}");
-            return None;
-        }
-        Err(e) => {
-            eprintln!("front: loop plan.progress stall off — privilege check failed: {e}");
-            return None;
-        }
-    }
-    Some(pp::StallConfig {
-        after_sec: pp::stall_after_sec(std::env::var(pp::STALL_HOURS_ENV).ok().as_deref()),
-        on: mode == pp::StallMode::On,
-    })
-}
-
 /// 단계 처분 판정(HD0′ 그림자) 상태 — 스위치가 꺼졌거나 읽기 권한이 없으면 `None`(그 훑기만 빠진다). 뿌리 작업을 읽을 권한이
 /// 없으면 그 칸만 빠진다.
 async fn plan_dispose_state(
@@ -6831,11 +6804,34 @@ async fn plan_dispose_state(
                 false
             }
         };
-    Some(if waking {
-        pd::DisposeState::waking(roots)
-    } else {
-        pd::DisposeState::new(roots)
-    })
+    // 스냅숏(화면의 「손볼 곳」) — 스위치 `turn` 부터, `dispose` 칸을 읽고 쓸 수 있을 때만. 그림자(`shadow`)는 아무 행도 쓰지 않는다.
+    let snap = pd::mode(std::env::var(pd::SWITCH_ENV).ok().as_deref()) >= pd::Mode::Turn
+        && match write::missing_in(pool, pd::PLAN_DISPOSE_SNAPSHOT_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!(
+                    "front: loop plan.progress dispose snapshot off — missing privileges {m:?}"
+                );
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: loop plan.progress dispose snapshot off — privilege check failed: {e}"
+                );
+                false
+            }
+        };
+    if snap {
+        pd::enable_snapshot();
+    }
+    Some(
+        if waking {
+            pd::DisposeState::waking(roots)
+        } else {
+            pd::DisposeState::new(roots)
+        }
+        .with_snapshot(snap),
+    )
 }
 
 /// 서버 루프 전용 풀(문지기·sweep)을 따로 연다 — 루프 tick 은 문지기 연결 1 + sweep 연결 1 + 이벤트 연결 1 을 쓰는데 쓰기 풀은
@@ -6882,27 +6878,21 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
         Ok(m) => eprintln!("front: loop wake.mirror off — missing privileges {m:?}"),
         Err(e) => eprintln!("front: loop wake.mirror off — privilege check failed: {e}"),
     }
-    // 계획 멈춤 판정(s65). 이 스위치와 처분 그림자가 둘 다 꺼져 있으면(기본) 권한도 보지 않고 띄우지 않는다.
-    let stall_mode = plan_progress::stall_mode(
-        std::env::var(plan_progress::STALL_SWITCH_ENV)
-            .ok()
-            .as_deref(),
-    );
-    // HD0′ — 단계 처분 판정(그림자). 같은 루프의 tick 에 얹힌다.
+    // HD0′ — 단계 처분 판정(그림자·스냅숏·훑기 깨움). 스위치가 꺼져 있으면(기본) 권한도 보지 않고 띄우지 않는다.
     let dispose_shadow =
         plan_dispose::shadow_enabled(std::env::var(plan_dispose::SWITCH_ENV).ok().as_deref());
-    if dispose_shadow || stall_mode != plan_progress::StallMode::Off {
+    if dispose_shadow {
         match write::missing_in(&pool, plan_progress::PLAN_PROGRESS_PRIVILEGES, &[]).await {
-            Ok(m) if m.is_empty() => {
-                let stall = plan_stall_config(&pool, stall_mode).await;
-                let dispose = plan_dispose_state(&pool, dispose_shadow).await;
-                eprintln!(
-                    "front: loop plan.progress on (stall {stall_mode:?} after {:?}s; dispose shadow {})",
-                    stall.as_ref().map(|c| c.after_sec),
-                    dispose.is_some()
-                );
-                plan_progress::spawn(gate.clone(), pool.clone(), stall, dispose);
-            }
+            Ok(m) if m.is_empty() => match plan_dispose_state(&pool, dispose_shadow).await {
+                Some(dispose) => {
+                    eprintln!(
+                        "front: loop plan.progress on (dispose shadow true; snapshot {})",
+                        dispose.snap
+                    );
+                    plan_progress::spawn(gate.clone(), pool.clone(), dispose);
+                }
+                None => eprintln!("front: loop plan.progress off — dispose unavailable"),
+            },
             Ok(m) => eprintln!("front: loop plan.progress off — missing privileges {m:?}"),
             Err(e) => eprintln!("front: loop plan.progress off — privilege check failed: {e}"),
         }

@@ -171,6 +171,7 @@ pub mod permission_command;
 pub mod pickable_models;
 pub mod piece_verdict;
 pub mod plan_dispose;
+pub mod plan_dispose_snapshot;
 pub mod plan_graph;
 pub mod plan_progress;
 pub mod plan_seats;

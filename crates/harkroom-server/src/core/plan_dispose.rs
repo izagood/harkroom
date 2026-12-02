@@ -14,7 +14,7 @@
 //! - 미처분([`Disposition::Undisposed`]) — 위 어느 것도 없다. 꼴은 [`Shape`].
 //!
 //! 근거로 **안 치는 것**: 단계가 안 적힌 위임 · 관리자의 턴과 예약 · `waiting` 선언 · 단계에 안 단 카드 · 그 담당의 다른 단계에
-//! 걸린 신호. 멈춤 판정([`super::plan_progress::stall_views`])은 이것들을 담당의 모든 단계 신호로 친다 — 여기서는 뺀다.
+//! 걸린 신호.
 //! 사람이 맡은 단계는 열린 카드가 달려 있어야 기다림이다(없으면 미처분 — 관리자가 카드를 세우거나 보류한다).
 use super::plan_progress::{Card, dep_done, linked_group, step_assignee, step_cards, steps};
 use serde_json::Value;
@@ -105,6 +105,81 @@ fn step_prs(step: &Value) -> impl Iterator<Item = (String, i64)> + '_ {
         .filter_map(|l| Some((l["repo"].as_str()?.to_lowercase(), l["number"].as_i64()?)))
 }
 
+/// 단계 하나에서 서버가 본 근거 — 화면의 「무엇이 없었나」가 읽는다. 판정([`dispose`])과 같은 사실에서 센다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StepSignals {
+    /// 이 단계가 적힌 열린 위임이 있다.
+    pub delegation: bool,
+    /// 담당의 살아 있는 턴이 이 스레드에 있다(담당이 관리자·사람이면 판정은 이것을 근거로 치지 않는다).
+    pub turn: bool,
+    /// 단계에 단 카드가 열려 있다.
+    pub card: bool,
+    /// 단계에 단 PR 의 감시가 열려 있다.
+    pub watch: bool,
+    /// 앞 단계가 안 끝났다.
+    pub dep: bool,
+}
+
+/// 단계 하나의 근거를 센다.
+pub fn step_signals(doc: &Value, step: &Value, f: &Facts) -> StepSignals {
+    let id = step["id"].as_str().unwrap_or("");
+    StepSignals {
+        delegation: f.step_open.contains(id),
+        turn: step_assignee(doc, step).is_some_and(|w| f.turns.contains(&w)),
+        card: step_cards(step).any(|c| f.cards.get(&c) == Some(&Card::Open)),
+        watch: step_prs(step).any(|p| f.watched.contains(&p)),
+        dep: step["dependsOn"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|d| !d.as_str().is_some_and(|d| dep_done(doc, d))),
+    }
+}
+
+/// 보류·막힘을 다시 볼 때(epoch 초) — `reviewAt`, 없으면 적은 때(`heldAt`) + [`UNTIMED_HOLD_SEC`]. 둘 다 없으면 `None`.
+pub fn review_due_at(step: &Value) -> Option<i64> {
+    match (epoch(&step["reviewAt"]), epoch(&step["heldAt"])) {
+        (Some(at), _) => Some(at),
+        (None, Some(since)) => Some(since.saturating_add(UNTIMED_HOLD_SEC)),
+        (None, None) => None,
+    }
+}
+
+/// 미처분 단계 하나 — 스냅숏([`super::plan_dispose_snapshot`])이 적는 것.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detail {
+    pub id: String,
+    pub shape: Shape,
+    /// 판정한 때의 단계 상태 — 읽을 때 문서와 대조한다.
+    pub state: String,
+    pub signals: StepSignals,
+    /// [`Shape::ReviewDue`] 일 때 지난 그 시각.
+    pub review_at: Option<i64>,
+}
+
+/// 계획 한 장의 미처분 단계 — 문서 순서.
+pub fn details(doc: &Value, f: &Facts) -> Vec<Detail> {
+    let manager = doc["managerId"].as_str().map(str::to_lowercase);
+    steps(doc)
+        .iter()
+        .filter_map(|s| {
+            let id = s["id"].as_str()?;
+            let Disposition::Undisposed(shape) = dispose_step(doc, s, manager.as_deref(), f) else {
+                return None;
+            };
+            Some(Detail {
+                id: id.to_string(),
+                shape,
+                state: s["state"].as_str().unwrap_or("").to_string(),
+                signals: step_signals(doc, s, f),
+                review_at: (shape == Shape::ReviewDue)
+                    .then(|| review_due_at(s))
+                    .flatten(),
+            })
+        })
+        .collect()
+}
+
 /// 단계 하나를 판정한다. `manager` 는 계획의 관리자(소문자).
 fn dispose_step(doc: &Value, step: &Value, manager: Option<&str>, f: &Facts) -> Disposition {
     let state = step["state"].as_str().unwrap_or("");
@@ -138,12 +213,7 @@ fn dispose_step(doc: &Value, step: &Value, manager: Option<&str>, f: &Facts) -> 
     // 보류.
     let held = filled(&step["hold"]) || (state == "blocked" && filled(&step["blockedReason"]));
     if held {
-        let due = match (epoch(&step["reviewAt"]), epoch(&step["heldAt"])) {
-            (Some(at), _) => Some(at),
-            (None, Some(since)) => Some(since.saturating_add(UNTIMED_HOLD_SEC)),
-            (None, None) => None,
-        };
-        return match due {
+        return match review_due_at(step) {
             Some(at) if f.now >= at => Disposition::Undisposed(Shape::ReviewDue),
             Some(_) => Disposition::Held { untimed: false },
             None => Disposition::Held { untimed: true },
@@ -412,6 +482,34 @@ mod tests {
             s.shapes(),
             vec![("startable", 1), ("idle", 1), ("review_due", 2)]
         );
+    }
+
+    #[test]
+    fn details_carry_shape_state_signals_and_review_time() {
+        let d = doc(json!([
+            { "id": "s1", "title": "a", "state": "active", "assigneeId": MGR },
+            { "id": "s2", "title": "b", "state": "blocked", "assigneeId": MGR, "blockedReason": "x",
+              "reviewAt": "1970-01-02T00:00:00Z" },
+            { "id": "s3", "title": "c", "state": "active", "assigneeId": BOT },
+            { "id": "s4", "title": "d", "state": "done", "assigneeId": BOT },
+        ]));
+        let mut f = facts();
+        // 관리자의 턴은 근거로 안 치지만 본 사실로는 남는다. BOT 의 턴이 있으면 s3 은 움직임이라 빠진다.
+        f.turns.insert(MGR.into());
+        f.turns.insert(BOT.into());
+        let got = details(&d, &f);
+        assert_eq!(
+            got.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(),
+            vec!["s1", "s2"]
+        );
+        assert_eq!(
+            (got[0].shape, got[0].state.as_str()),
+            (Shape::Idle, "active")
+        );
+        assert!(got[0].signals.turn && !got[0].signals.delegation && !got[0].signals.dep);
+        assert_eq!(got[0].review_at, None);
+        assert_eq!(got[1].shape, Shape::ReviewDue);
+        assert_eq!(got[1].review_at, Some(86_400));
     }
 
     #[test]

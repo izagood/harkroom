@@ -988,6 +988,9 @@ pub async fn run_opts(
                     false
                 }
             };
+            if posted {
+                plan_dispose::note_woken(&st.write, &j.thread_root_id, &undisposed).await;
+            }
             noted(step, Some(r), Some(posted))
         }
         Some((_, Err(Step::Stall(why @ ("delegated" | "cap_delegated"))))) if notice => {
@@ -1063,9 +1066,15 @@ pub async fn sweep_recall(root: &str, manager: &str, steps: &[(String, Shape)]) 
     )
     .await;
     let res = match claimed {
-        Ok(Some((s, Ok(r)))) => schedule(st, root, manager, &work, &s, r, steps)
-            .await
-            .map(|_| ()),
+        Ok(Some((s, Ok(r)))) => match schedule(st, root, manager, &work, &s, r, steps).await {
+            Ok(posted) => {
+                if posted {
+                    plan_dispose::note_woken(&st.write, root, steps).await;
+                }
+                Ok(())
+            }
+            Err(e) => Err(e),
+        },
         Ok(Some((s, Err(Step::Stall(why @ ("card" | "cap_card")))))) => {
             let cap = why == "cap_card";
             let idle = if cap {

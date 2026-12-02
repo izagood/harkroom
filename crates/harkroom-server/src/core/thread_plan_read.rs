@@ -10,15 +10,16 @@
 //!   보는 사람 자리로 얹은 것이다. 판정은 `msg_list.rs` 의 [`derive_plan`]·[`plan_progress`](shared `planGraph.ts` 이식).
 //! - **읽기만 한다.** 읽기 풀만 쓰고 새 GRANT 가 없다. 필요한 SELECT 는 [`THREAD_PLAN_READ_PRIVILEGES`] — 없으면 `main.rs` 가
 //!   이 줄을 붙이지 않아 TS 에 남는다.
-//! - 멈춘 단계(s65): 멈춤 판정 스위치가 `on` 일 때만 계획 진행 루프가 적어 둔 표시(`thread_plan.stall`)를 따로 읽어, 멈춘 단계가
-//!   있으면 `stalled: { <단계 id>: { since, wokenAt } }` 를 덧붙인다([`stalled_json`]). 스위치가 꺼졌거나 멈춘 단계가 없으면 그
-//!   읽기도 키도 없다(답이 전과 같다). 표시는 루프의 추정이다 — 문서에서 그 단계가 이미 `active` 가 아니면 싣지 않는다.
+//! - 미처분 단계(「손볼 곳」): 처분 스위치가 `turn`·`on` 일 때만 처분 훑기가 적어 둔 스냅숏(`thread_plan.dispose`)을 따로 읽어,
+//!   미처분 단계가 있으면 `undisposed: { <단계 id>: { shape, since, wokenAt, reviewAt?, signals } }` 를 덧붙인다
+//!   (`plan_dispose_snapshot::view_json`). 스위치가 낮거나 미처분이 없으면 그 읽기도 키도 없다(답이 전과 같다). 문서에서 그 단계가
+//!   끝났거나 판정 때와 상태가 다르면 싣지 않는다. 옛 `stalled` 키는 더 싣지 않는다.
 //! - 계획 쓰기(`POST …/plan/start`·`PUT …/plan/manager`·`DELETE …/plan/auto`)와 MCP `thread.plan` 쓰기·`thread.plan.item` 은 TS 에 남긴다.
 //!   MCP `thread.plan` 읽기(`plan` 인자 없음)는 [`plan_view_json`] 을 같이 쓴다(`core/mcp/plan_read.rs`).
 use super::msg_list::{DerivedNode, Linked, Progress, derive_plan, linked_roots, plan_progress};
 use super::msg_read::channel_visible;
 use super::operator_hub::OperatorHub;
-use super::plan_progress::Clock;
+use super::plan_dispose_snapshot::{self as snapshot, Snapshot};
 use super::plan_seats::{self, Dag};
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_ok};
@@ -50,60 +51,13 @@ const PLAN_SQL: &str = concat!(
     " from thread_plan where root_id = $1::uuid"
 );
 
-/// 시계 칸과 DB 의 지금(epoch 초).
-const STALL_SQL: &str =
-    "select stall::text, extract(epoch from now())::int8 from thread_plan where root_id = $1::uuid";
+/// 스냅숏 칸과 DB 의 지금(epoch 초).
+const DISPOSE_SQL: &str = "select dispose::text, extract(epoch from now())::int8 from thread_plan where root_id = $1::uuid";
 
-/// epoch 초 → `toISOString` 꼴.
-fn iso(secs: i64) -> Option<String> {
-    chrono::DateTime::from_timestamp(secs, 0)
-        .map(|t| t.format("%Y-%m-%dT%H:%M:%S.000Z").to_string())
-}
-
-/// 지금 멈춘 것으로 보일 단계들(시계의 단계 순서) — 루프가 최근에 본 시계([`Clock::live`])의 표시만 믿고, 문서에서 지금 `active` 인
-/// 단계만 낸다(루프가 다음에 돌기 전에 끝났거나 막힌 단계는 멈춤이 아니다).
-fn stalled_steps<'a>(
-    doc: &'a Value,
-    clock: &'a Clock,
-    now: i64,
-) -> impl Iterator<Item = (&'a String, &'a super::plan_progress::StepClock)> {
-    let active = move |id: &str| {
-        doc["steps"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|s| s["id"].as_str() == Some(id) && s["state"].as_str() == Some("active"))
-    };
-    clock
-        .steps
-        .iter()
-        .filter(move |(id, s)| clock.live(now) && s.marked_at.is_some() && active(id))
-}
-
-/// 멈춘 단계 수 — 목록 행의 `planProgress.stalled` 가 싣는다([`stalled_json`] 과 같은 규칙으로 센다).
-pub(crate) fn stalled_count(doc: &Value, clock: &Clock, now: i64) -> usize {
-    stalled_steps(doc, clock, now).count()
-}
-
-/// 멈춘 단계 보기 `{ "<id>": { "since": …, "wokenAt": …|null } }` — 없으면 `None`. 고르는 규칙은 [`stalled_steps`] 다.
-pub(crate) fn stalled_json(doc: &Value, clock: &Clock, now: i64) -> Option<String> {
-    let parts: Vec<String> = stalled_steps(doc, clock, now)
-        .filter_map(|(id, s)| {
-            Some(format!(
-                r#"{}:{{"since":{},"wokenAt":{}}}"#,
-                q(id),
-                q(&iso(s.quiet_at)?),
-                opt_q(&s.woken_at.and_then(iso))
-            ))
-        })
-        .collect();
-    (!parts.is_empty()).then(|| format!("{{{}}}", parts.join(",")))
-}
-
-/// 읽기 답이 멈춘 단계를 싣나 — 멈춤 판정 스위치가 `on` 일 때만.
-pub(crate) fn stall_view_on() -> bool {
-    use crate::loops::plan_progress::{StallMode, stall_mode};
-    stall_mode(crate::env_once::get(&crate::env_once::PLAN_STALL)) == StallMode::On
+/// 읽기 답이 미처분 단계를 싣나 — 처분 스위치가 `turn`·`on` 일 때만.
+pub(crate) fn dispose_view_on() -> bool {
+    use crate::loops::plan_dispose::{Mode, mode};
+    mode(crate::env_once::get(&crate::env_once::PLAN_DISPOSE)) >= Mode::Turn
 }
 
 /// TS `childFacts(db, roots, viewerId)` — `$1` 자식 루트들, `$2` 보는 사람.
@@ -374,27 +328,27 @@ pub async fn plan_view_json(
     viewer: &str,
     root_id: &str,
 ) -> Result<String, sqlx::Error> {
-    plan_view_json_with(pool, viewer, root_id, stall_view_on()).await
+    plan_view_json_with(pool, viewer, root_id, dispose_view_on()).await
 }
 
-/// [`plan_view_json`] 에서 멈춤 스위치만 뗀 것 — 오퍼레이터 허브는 프로세스의 것을 쓴다.
+/// [`plan_view_json`] 에서 처분 스위치만 뗀 것 — 오퍼레이터 허브는 프로세스의 것을 쓴다.
 pub async fn plan_view_json_with(
     pool: &PgPool,
     viewer: &str,
     root_id: &str,
-    with_stalled: bool,
+    with_undisposed: bool,
 ) -> Result<String, sqlx::Error> {
     let hub = super::operator_hub::process_hub();
-    plan_view_json_hub(pool, viewer, root_id, with_stalled, hub.as_ref()).await
+    plan_view_json_hub(pool, viewer, root_id, with_undisposed, hub.as_ref()).await
 }
 
-/// [`plan_view_json`] 의 몸통 — `with_stalled` 면 멈춘 단계도 읽어 싣고, `hub` 가 있으면 담당 용량의 기본값을 거기서 읽는다
+/// [`plan_view_json`] 의 몸통 — `with_undisposed` 면 미처분 단계도 읽어 싣고, `hub` 가 있으면 담당 용량의 기본값을 거기서 읽는다
 /// (스위치·프로세스 허브와 떼어 시험한다).
 pub async fn plan_view_json_hub(
     pool: &PgPool,
     viewer: &str,
     root_id: &str,
-    with_stalled: bool,
+    with_undisposed: bool,
     hub: Option<&OperatorHub>,
 ) -> Result<String, sqlx::Error> {
     let row: PlanRow = match sqlx::query_as(PLAN_SQL)
@@ -436,9 +390,9 @@ pub async fn plan_view_json_hub(
         ),
         _ => "null".into(),
     };
-    // 멈춘 단계 — 이 읽기가 실패해도(쓰기 풀에 그 칸 권한이 없는 답 등) 계획 답은 그대로 낸다. 표시가 빠질 뿐이다.
-    let stalled = if with_stalled {
-        sqlx::query_as::<_, (String, i64)>(STALL_SQL)
+    // 미처분 단계 — 이 읽기가 실패해도(그 칸 권한이 없는 풀 등) 계획 답은 그대로 낸다. 표시가 빠질 뿐이다.
+    let undisposed = if with_undisposed {
+        sqlx::query_as::<_, (String, i64)>(DISPOSE_SQL)
             .bind(root_id)
             .fetch_optional(pool)
             .await
@@ -446,9 +400,9 @@ pub async fn plan_view_json_hub(
             .flatten()
             .and_then(|(raw, now)| {
                 let v: Value = serde_json::from_str(&raw).ok()?;
-                stalled_json(&doc, &Clock::parse(&v), now)
+                snapshot::view_json(&doc, &Snapshot::parse(&v), now)
             })
-            .map(|j| format!(r#","stalled":{j}"#))
+            .map(|j| format!(r#","undisposed":{j}"#))
             .unwrap_or_default()
     } else {
         String::new()
@@ -466,7 +420,7 @@ pub async fn plan_view_json_hub(
     );
     // 옛 키는 그 자리 그대로, 새 키(`seats`·`criticalPath`, 진행률의 `queued`)는 뒤에 붙는다.
     Ok(format!(
-        r#"{{"plan":{{"rootId":{},"channelId":{},"doc":{doc_text},"rev":{rev},"updatedAt":{},"updatedBy":{},"flagged":{flagged},"derived":{},"progress":{},"linked":{linked},"auto":{auto}{stalled},"seats":{},"criticalPath":{}}}}}"#,
+        r#"{{"plan":{{"rootId":{},"channelId":{},"doc":{doc_text},"rev":{rev},"updatedAt":{},"updatedBy":{},"flagged":{flagged},"derived":{},"progress":{},"linked":{linked},"auto":{auto}{undisposed},"seats":{},"criticalPath":{}}}}}"#,
         q(&root),
         q(&chan),
         q(&updated_at),
@@ -585,42 +539,6 @@ mod tests {
             .map(|(k, _)| k)
             .collect();
         assert_eq!(keys, ["g1", "g2", "g3", "s1", "s2"]);
-    }
-
-    #[test]
-    fn stalled_view_shows_only_marked_active_steps_of_a_live_clock() {
-        let now = 1_764_061_200; // 2025-11-25T09:00:00Z
-        let clock = Clock::parse(
-            &json!({"seenAt": now - 60, "lastWokenAt": now - 600, "steps": {
-                "s1": {"quietAt": now - 7 * 3600, "markedAt": now - 3600, "wokenAt": now - 600},
-                "s2": {"quietAt": now - 7 * 3600, "markedAt": now - 3600},
-                "s3": {"quietAt": now - 60},
-                "s4": {"quietAt": now - 7 * 3600, "markedAt": now - 3600}
-            }}),
-        );
-        let doc = json!({"steps": [
-            {"id": "s1", "state": "active"}, {"id": "s2", "state": "active"},
-            {"id": "s3", "state": "active"}, {"id": "s4", "state": "done"}
-        ]});
-        let v: Value = serde_json::from_str(&stalled_json(&doc, &clock, now).unwrap()).unwrap();
-        assert_eq!(
-            v,
-            json!({
-                "s1": {"since": "2025-11-25T02:00:00.000Z", "wokenAt": "2025-11-25T08:50:00.000Z"},
-                "s2": {"since": "2025-11-25T02:00:00.000Z", "wokenAt": null}
-            })
-        );
-        // 루프가 한 시간 넘게 안 본 시계(스위치를 껐다)는 믿지 않는다. 표시가 없으면 키도 없다.
-        assert_eq!(stalled_json(&doc, &clock, now + 2 * 3600), None);
-        assert_eq!(stalled_json(&doc, &Clock::default(), now), None);
-        assert_eq!(stalled_json(&json!({"steps": []}), &clock, now), None);
-        // 목록 행의 수는 같은 규칙으로 센다.
-        assert_eq!(
-            stalled_count(&doc, &clock, now),
-            v.as_object().unwrap().len()
-        );
-        assert_eq!(stalled_count(&doc, &clock, now + 2 * 3600), 0);
-        assert_eq!(stalled_count(&doc, &Clock::default(), now), 0);
     }
 
     #[test]

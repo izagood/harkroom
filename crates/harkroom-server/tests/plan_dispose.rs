@@ -1,5 +1,6 @@
 //! 단계 처분 판정의 그림자 훑기(`loops::plan_dispose`)가 실제 스키마에서 근거(단계가 적힌 열린 위임·담당의 턴 임대·단계에 단
-//! 카드·PR 감시·멈춤 카드·뿌리 작업)를 읽고, 아무것도 쓰지 않는지 본다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
+//! 카드·PR 감시·멈춤 카드·뿌리 작업)를 읽고, 그림자에서는 아무것도 쓰지 않는지, 스냅숏이 켜지면 `dispose` 칸만 고치고 읽기 답이
+//! 그것을 싣는지 본다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use harkroom_server::loops::plan_dispose::{
     DisposeState, KIND_PLAN_DISPOSE, PLAN_DISPOSE_PRIVILEGES, PLAN_DISPOSE_ROOT_PRIVILEGES,
     WAKE_GATE_PRIVILEGES, sweep, take_wakes,
@@ -7,6 +8,10 @@ use harkroom_server::loops::plan_dispose::{
 use harkroom_server::loops::plan_progress::PLAN_PROGRESS_PRIVILEGES;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+
+/// 스냅숏을 켠 훑기는 DB 의 계획 전부에 쓴다 — 「아무것도 쓰지 않는다」를 보는 시험과 한 DB 에서 같이 돌면 그 계획에도 적힌다.
+/// 두 시험을 차례로 돌린다.
+static SWEEP_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn one(admin: &PgPool, sql: &'static str, binds: &[&str]) -> String {
     let mut q = sqlx::query_scalar(sql);
@@ -59,6 +64,7 @@ fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
 
 #[tokio::test]
 async fn dispose_reads_each_ground_and_writes_nothing() {
+    let _serial = SWEEP_WRITES.lock().await;
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
@@ -117,7 +123,7 @@ async fn dispose_reads_each_ground_and_writes_nothing() {
         &[&root, &ch, &doc],
     )
     .await;
-    let stamp = "select rev::text || ' ' || updated_at::text || ' ' || coalesce(stall::text, '') from thread_plan where root_id = $1::uuid";
+    let stamp = "select rev::text || ' ' || updated_at::text || ' ' || dispose::text from thread_plan where root_id = $1::uuid";
     let before = one(&admin, stamp, &[&root]).await;
 
     // 근거가 하나도 없을 때 — 카드가 열린 s3 와 앞 단계를 기다리는 s5 는 기다림, s6 은 시각 없는 보류.
@@ -298,7 +304,7 @@ async fn dispose_reads_each_ground_and_writes_nothing() {
         Value::Null
     );
 
-    // 여기까지의 훑기는 계획을 쓰지 않았다(판 번호·고친 시각·시계 칸 그대로).
+    // 여기까지의 훑기는 계획을 쓰지 않았다(판 번호·고친 시각·스냅숏 칸 그대로 — 그림자는 스냅숏도 쓰지 않는다).
     assert_eq!(one(&admin, stamp, &[&root]).await, before);
 
     // 관리자가 사람이면 부르지 않고 수만 센다.
@@ -411,4 +417,196 @@ async fn dispose_wake_needs_manager_by_to_invoke_manager() {
     // 적은 계정이 없으면 깨우지 않는다.
     run(&admin, set, &[&root, &doc(None, 5)]).await;
     assert!(wakes(&mut state).await.is_empty());
+}
+
+/// 스냅숏(스위치 `turn` 부터) — 훑기가 미처분 단계를 `dispose` 칸에 적고(판·고친 때는 그대로), 읽기 답과 목록 행이 그것을 싣는다.
+/// 문서에서 끝난 단계는 다음 훑기 전에도 바로 빠진다.
+#[tokio::test]
+async fn dispose_snapshot_is_written_and_shown() {
+    let _serial = SWEEP_WRITES.lock().await;
+    use harkroom_server::core::msg_list::latest_rows_with;
+    use harkroom_server::core::thread_plan_read::plan_view_json_with;
+    use harkroom_server::loops::plan_dispose::{
+        PLAN_DISPOSE_SNAPSHOT_PRIVILEGES, enable_snapshot, note_woken,
+    };
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let missing = harkroom_server::write::missing_in(&admin, PLAN_DISPOSE_SNAPSHOT_PRIVILEGES, &[])
+        .await
+        .unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+    let account = "insert into account(handle, display_name, kind, login_id) \
+         values ($1, $1, $2, case when $2 = 'human' then $1 end) returning id::text";
+    let lead = one(&admin, account, &["ps_lead", "agent"]).await;
+    let agent = one(&admin, account, &["ps_agent", "agent"]).await;
+    let ch = one(
+        &admin,
+        "insert into channel(name, kind) values ('ps-rs', 'standard') returning id::text",
+        &[],
+    )
+    .await;
+    run(
+        &admin,
+        "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+        &[&ch, &lead],
+    )
+    .await;
+    let post = "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'x', 'user') returning id::text";
+    let root = one(&admin, post, &[&ch, &lead]).await;
+    // s1 진행(멈춤) · s2 시작 가능 · s3 다시 볼 때 지난 보류 · s4 앞 단계 기다림(미처분 아님).
+    let doc = json!({"goal": "", "managerId": lead, "managerBy": lead, "groups": [], "steps": [
+        {"id": "s1", "title": "a", "state": "active", "assigneeId": agent, "links": [], "dependsOn": []},
+        {"id": "s2", "title": "b", "state": "pending", "assigneeId": agent, "links": [], "dependsOn": []},
+        {"id": "s3", "title": "c", "state": "pending", "assigneeId": agent, "links": [], "dependsOn": [],
+         "hold": "나중에", "reviewAt": "2025-01-01T00:00:00.000Z"},
+        {"id": "s4", "title": "d", "state": "pending", "assigneeId": agent, "links": [], "dependsOn": ["s1"]}
+    ]})
+    .to_string();
+    run(
+        &admin,
+        "insert into thread_plan(root_id, channel_id, doc) values ($1::uuid, $2::uuid, $3::jsonb)",
+        &[&root, &ch, &doc],
+    )
+    .await;
+    let stamp =
+        "select rev::text || ' ' || updated_at::text from thread_plan where root_id = $1::uuid";
+    let snap = "select dispose::text from thread_plan where root_id = $1::uuid";
+    let before = one(&admin, stamp, &[&root]).await;
+    let read = async |sql: &'static str| -> Value {
+        serde_json::from_str(&one(&admin, sql, &[&root]).await).unwrap()
+    };
+
+    // 스냅숏이 꺼진 훑기는 칸을 건드리지 않는다.
+    sweep(&admin, &mut DisposeState::new(true)).await.unwrap();
+    assert_eq!(read(snap).await, json!({}));
+
+    let mut state = DisposeState::new(true).with_snapshot(true);
+    sweep(&admin, &mut state).await.unwrap();
+    let first = read(snap).await;
+    let steps = first["steps"].as_object().unwrap();
+    assert_eq!(
+        steps.keys().collect::<Vec<_>>(),
+        ["s1", "s2", "s3"],
+        "{first}"
+    );
+    assert_eq!(
+        (
+            &steps["s1"]["shape"],
+            &steps["s2"]["shape"],
+            &steps["s3"]["shape"]
+        ),
+        (&json!("idle"), &json!("startable"), &json!("review_due"))
+    );
+    assert_eq!(steps["s1"]["state"], "active");
+    assert_eq!(steps["s1"]["since"], first["at"]);
+    assert!(steps["s1"].get("wokenAt").is_none());
+    assert_eq!(steps["s3"]["reviewAt"], 1_735_689_600);
+    assert_eq!(steps["s1"]["sig"]["delegation"], false);
+    // 판 번호·고친 때는 그대로다.
+    assert_eq!(one(&admin, stamp, &[&root]).await, before);
+    // 바뀐 것이 없으면 다시 쓰지 않는다.
+    sweep(&admin, &mut state).await.unwrap();
+    assert_eq!(read(snap).await, first);
+
+    // 관리자를 부른 때 — 스냅숏에 있는 단계에만 적힌다(없는 단계는 생기지 않는다).
+    enable_snapshot();
+    let called = [
+        (
+            "s2".to_string(),
+            harkroom_server::core::plan_dispose::Shape::Startable,
+        ),
+        (
+            "s9".to_string(),
+            harkroom_server::core::plan_dispose::Shape::Idle,
+        ),
+    ];
+    note_woken(&admin, &root, &called).await;
+    let woken = read(snap).await;
+    assert!(woken["steps"]["s2"]["wokenAt"].as_i64().unwrap() >= first["at"].as_i64().unwrap());
+    assert!(woken["steps"]["s1"].get("wokenAt").is_none());
+    assert!(woken["steps"].get("s9").is_none());
+    assert_eq!(one(&admin, stamp, &[&root]).await, before);
+    // 다음 훑기는 부른 때와 처음 본 때를 이어 간다.
+    sweep(&admin, &mut state).await.unwrap();
+    assert_eq!(read(snap).await, woken);
+
+    // 읽기 답 — 켜져 있을 때만 미처분 단계가 실린다.
+    let view = |on: bool| {
+        let (admin, lead, root) = (admin.clone(), lead.clone(), root.clone());
+        async move {
+            let body = plan_view_json_with(&admin, &lead, &root, on).await.unwrap();
+            serde_json::from_str::<Value>(&body).unwrap()["plan"].clone()
+        }
+    };
+    assert!(view(false).await.get("undisposed").is_none());
+    let shown = view(true).await;
+    assert!(shown.get("stalled").is_none());
+    let un = shown["undisposed"].as_object().unwrap();
+    assert_eq!(un.len(), 3, "{shown}");
+    assert_eq!(un["s1"]["shape"], "idle");
+    assert!(un["s1"]["since"].as_str().unwrap().ends_with(".000Z"));
+    assert!(un["s1"]["wokenAt"].is_null());
+    assert!(un["s2"]["wokenAt"].as_str().unwrap().ends_with(".000Z"));
+    assert_eq!(un["s3"]["reviewAt"], "2025-01-01T00:00:00.000Z");
+    assert_eq!(un["s1"]["signals"]["turn"], false);
+
+    // 목록 행 — 켜져 있을 때만 머리 행의 planProgress 에 미처분 수가 실린다.
+    let listed = |on: bool| {
+        let (admin, ch, root) = (admin.clone(), ch.clone(), root.clone());
+        async move {
+            let rows = latest_rows_with(&admin, &ch, on).await.unwrap();
+            rows.iter()
+                .map(|r| serde_json::from_str::<Value>(r).unwrap())
+                .find(|r| r["id"] == root.as_str())
+                .unwrap()["planProgress"]
+                .clone()
+        }
+    };
+    let quiet = listed(false).await;
+    assert!(
+        quiet.is_object() && quiet.get("undisposed").is_none(),
+        "{quiet}"
+    );
+    assert_eq!(listed(true).await["undisposed"], 3);
+
+    // 문서에서 끝난 단계는 다음 훑기 전에도 바로 빠진다. s1 이 끝나면 s4 는 다음 훑기에서 새 미처분이 된다.
+    run(
+        &admin,
+        "update thread_plan set doc = jsonb_set(doc, '{steps,0,state}', '\"done\"') where root_id = $1::uuid",
+        &[&root],
+    )
+    .await;
+    assert_eq!(view(true).await["undisposed"].as_object().unwrap().len(), 2);
+    assert_eq!(listed(true).await["undisposed"], 2);
+    sweep(&admin, &mut state).await.unwrap();
+    let next = read(snap).await;
+    assert_eq!(
+        next["steps"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["s2", "s3", "s4"],
+        "{next}"
+    );
+    assert_eq!(
+        next["steps"]["s2"]["wokenAt"],
+        woken["steps"]["s2"]["wokenAt"]
+    );
+
+    // 미처분이 다 없어지면 빈 스냅숏을 적고 키도 사라진다.
+    run(
+        &admin,
+        "update thread_plan set doc = jsonb_set(doc, '{steps}', \
+           (select jsonb_agg(s || '{\"state\": \"done\"}') from jsonb_array_elements(doc->'steps') s)) where root_id = $1::uuid",
+        &[&root],
+    )
+    .await;
+    sweep(&admin, &mut state).await.unwrap();
+    assert_eq!(read(snap).await["steps"], json!({}));
+    assert!(view(true).await.get("undisposed").is_none());
+    assert_eq!(listed(true).await["undisposed"], 0);
 }
