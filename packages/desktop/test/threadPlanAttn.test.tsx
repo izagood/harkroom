@@ -117,10 +117,15 @@ describe('손볼 곳 화면', () => {
     fireEvent.click(screen.getByTestId('plan-attn-toggle'));
     expect(screen.getByTestId('plan-attn-toggle').getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByTestId('plan-attn-title').textContent).toBe('Active but nothing is running');
+    // 있는 근거는 한 줄씩, 없는 근거는 한 줄로 묶는다.
     const sig = screen.getAllByTestId('plan-attn-signal');
-    expect(sig.map((el) => `${el.getAttribute('data-signal')}=${el.getAttribute('data-on')}`)).toEqual(['delegation=false', 'turn=false', 'card=true', 'watch=false', 'dep=false']);
-    expect(sig[0]!.textContent).toBe('– Open delegation naming this step: none');
-    expect(sig[2]!.textContent).toBe('✓ Open card on this step: yes');
+    expect(sig.map((el) => el.getAttribute('data-signal'))).toEqual(['card']);
+    expect(sig[0]!.textContent).toBe('✓ Open card on this step: yes');
+    const none = screen.getAllByTestId('plan-attn-none');
+    expect(none.length).toBe(1);
+    expect(none[0]!.getAttribute('data-signals')).toBe('delegation turn watch dep');
+    expect(none[0]!.textContent).toBe('– None: delegation · turn · PR watch · earlier step');
+    expect(none[0]!.querySelectorAll('span.whitespace-nowrap').length).toBe(4);
     // 근거 줄에는 링크·버튼이 없다.
     expect(screen.getByTestId('plan-attn').querySelectorAll('a, button').length).toBe(0);
     expect(screen.getByTestId('plan-attn').className).not.toContain('border-dashed');

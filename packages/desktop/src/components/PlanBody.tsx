@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import type { PlanGroup, PlanStep, ThreadPlanProgress, ThreadPlanUndisposed, ThreadPlanView } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
@@ -291,7 +291,7 @@ interface RowActions {
   flash: string | null;
   ask: (stepId: string) => void;
   whyOpen: Record<string, boolean>;
-  /** 「멈춤?」으로 그릴 단계. */
+  /** 「손볼 곳」 꼬리표를 세울 단계. */
   attn: ReadonlySet<string>;
   goTo: (id: string, why?: boolean) => void;
   goToMessage: (id: string) => void;
@@ -502,7 +502,7 @@ const ATTN_SIGNALS = ['delegation', 'turn', 'card', 'watch', 'dep'] as const;
 
 /**
  * 「손볼 곳」 상자 — 서버 판정 그대로: 무슨 꼴인가, 그 단계에 무엇이 걸려 있었나(✓/–), 관리자를 언제 불렀나, 어떻게 고치나.
- * 근거는 있음/없음만 그린다 — 링크·이름을 붙이지 않는다(서버도 무엇인지는 싣지 않는다). 깨움 줄은 서버가 부른 때를 줬고
+ * 근거는 있음/없음만 그린다(있는 것은 한 줄씩, 없는 것은 한 줄로 묶는다) — 링크·이름을 붙이지 않는다(서버도 무엇인지는 싣지 않는다). 깨움 줄은 서버가 부른 때를 줬고
  * 관리자가 이 커뮤니티의 에이전트일 때만 선다.
  */
 function AttnBox({ mark, managerId }: { mark: ThreadPlanUndisposed; managerId: string | null }) {
@@ -513,6 +513,9 @@ function AttnBox({ mark, managerId }: { mark: ThreadPlanUndisposed; managerId: s
   const woken = mark.wokenAt ? Date.parse(mark.wokenAt) : NaN;
   const review = mark.reviewAt ? Date.parse(mark.reviewAt) : NaN;
   const signals = mark.signals;
+  const known = signals ? ATTN_SIGNALS.filter((k) => typeof signals[k] === 'boolean') : [];
+  const on = known.filter((k) => signals?.[k] === true);
+  const off = known.filter((k) => signals?.[k] === false);
   return (
     <div data-testid="plan-attn" className="mb-1 ml-8 mr-1.5 rounded-row border border-warning-border bg-surface-raised px-2.5 py-1.5 break-keep text-meta">
       <div data-testid="plan-attn-title" className="font-semibold text-warning">
@@ -521,12 +524,19 @@ function AttnBox({ mark, managerId }: { mark: ThreadPlanUndisposed; managerId: s
           : t(`plan.dispose.title.${mark.shape}`)}
       </div>
       <ul className="pl-1 text-fg-muted">
-        {signals && ATTN_SIGNALS.filter((k) => typeof signals[k] === 'boolean').map((k) => (
-          <li key={k} data-testid="plan-attn-signal" data-signal={k} data-on={signals[k] ? 'true' : 'false'}>
-            <span aria-hidden="true" className={signals[k] ? 'text-success' : 'text-fg-subtle'}>{signals[k] ? '✓' : '–'}</span>{' '}
-            {t(signals[k] ? 'plan.dispose.sig.on' : 'plan.dispose.sig.off', { what: t(`plan.dispose.sig.${k}`) })}
+        {on.map((k) => (
+          <li key={k} data-testid="plan-attn-signal" data-signal={k}>
+            <span aria-hidden="true">✓</span>{' '}{t('plan.dispose.sig.on', { what: t(`plan.dispose.sig.${k}`) })}
           </li>
         ))}
+        {off.length > 0 && (
+          <li data-testid="plan-attn-none" data-signals={off.join(' ')}>
+            <span aria-hidden="true" className="text-fg-subtle">–</span>{' '}{t('plan.dispose.sig.none')}
+            {off.map((k, i) => (
+              <Fragment key={k}>{' '}<span className="whitespace-nowrap">{i > 0 ? '· ' : ''}{t(`plan.dispose.sig.short.${k}`)}</span></Fragment>
+            ))}
+          </li>
+        )}
         {Number.isFinite(woken) && manager?.kind === 'agent' && (
           <li data-testid="plan-attn-woke">{t('plan.dispose.woke', { at: stallClockLabel(woken, now, locale), who: `@${manager.handle}` })}</li>
         )}
