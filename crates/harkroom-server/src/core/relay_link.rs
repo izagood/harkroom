@@ -69,7 +69,13 @@ pub fn db_assign_check(pool: sqlx::PgPool) -> AssignCheck {
             .bind(&agent)
             .fetch_optional(&pool)
             .await
-            .map(|r| r.is_some())
+            .map(|r| {
+                if r.is_none() {
+                    // MO2a 그림자: 허용 표로 판정했다면 붙였을지 잰다(거절은 그대로).
+                    super::gate_shadow::note_refused(super::gate_shadow::Gate::Relay, &agent, &op);
+                }
+                r.is_some()
+            })
             .map_err(|e| match e {
                 sqlx::Error::Io(_)
                 | sqlx::Error::PoolTimedOut

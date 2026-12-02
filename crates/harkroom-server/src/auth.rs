@@ -234,7 +234,15 @@ pub async fn resolve_with(
                 auth.account = Some(a.into());
                 Ok(Resolved::Ok(Box::new(auth)))
             }
-            None => Ok(Resolved::NotAssigned),
+            None => {
+                // MO2a 그림자: 허용 표로 판정했다면 받았을지 요청 밖에서 잰다(거절은 그대로).
+                crate::core::gate_shadow::note_refused(
+                    crate::core::gate_shadow::Gate::Auth,
+                    agent_id,
+                    &auth.operator.as_ref().expect("set above").id,
+                );
+                Ok(Resolved::NotAssigned)
+            }
         };
     }
 
