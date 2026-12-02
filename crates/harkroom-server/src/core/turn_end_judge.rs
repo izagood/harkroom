@@ -627,10 +627,7 @@ async fn follow(pool: &PgPool, lease: String, agent: String, late: Option<&'stat
     let looping = super::objective_loop::switch();
     match judge_late(pool, &lease, &agent, mode(), looping, late).await {
         Ok(Some(j)) => {
-            // DA — 말없이 끝난 담당을 다시 부른다(스위치 `HARKROOM_DELEGATION_RECALL`, 꺼져 있으면 아무것도 하지 않는다).
-            super::delegation_recall::after_judged(&agent, &j).await;
             // LP2 — 목적 루프: 기다릴 근거가 없으면 목적을 다시 넣어 다시 부른다(스위치 `HARKROOM_OBJECTIVE_LOOP`, 기본 꺼짐).
-            // DA 뒤에 돈다 — DA 가 예약을 걸었으면 그것이 기다림 근거다.
             super::objective_loop::after_judged(&agent, &lease, &j).await;
             // LP0 — 「루프였다면」 무엇을 했을지와 보통 글만으로 닫힌 수를 측정에 적는다(기록만).
             super::loop_shadow::after_judged(&agent, &lease, &j).await;

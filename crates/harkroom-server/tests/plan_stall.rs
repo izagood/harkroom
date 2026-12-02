@@ -1,10 +1,9 @@
 //! 계획 진행 루프의 멈춤 판정(`loops::plan_progress`)이 실제 스키마에서 신호를 읽고, 단계별 시계(`thread_plan.stall`)를 적고,
-//! 켜져 있으면 관리자를 깨우는지 본다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다. 계획·글은 시험이 직접 깐다.
+//! 누구도 깨우지 않는지 본다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다. 계획·글은 시험이 직접 깐다.
 use harkroom_server::core::msg_list::latest_rows_with;
-use harkroom_server::core::msg_post::PostState;
 use harkroom_server::core::thread_plan_read::plan_view_json_with;
 use harkroom_server::loops::plan_progress::{
-    PLAN_STALL_CLOCK_PRIVILEGES, PLAN_STALL_PRIVILEGES, Seen, StallState, sweep,
+    PLAN_STALL_CLOCK_PRIVILEGES, PLAN_STALL_PRIVILEGES, StallState, sweep,
 };
 use serde_json::Value;
 use sqlx::PgPool;
@@ -30,9 +29,7 @@ async fn run(admin: &PgPool, sql: &'static str, binds: &[&str]) {
 /// 그 계획의 (조용함, 멈춤) 수 — 새 기록으로 한 번 훑는다(같은 판정을 두 번 남기지 않는 규칙에 가리지 않게). 창은 한 시간이다.
 async fn counts(pool: &PgPool, root: &str) -> (i64, i64) {
     let mut state = StallState::new(HOUR);
-    let events = sweep(pool, &mut Seen::new(), Some(&mut state))
-        .await
-        .unwrap();
+    let events = sweep(pool, Some(&mut state)).await.unwrap();
     let of = |branch: &str| {
         events
             .iter()
@@ -82,7 +79,7 @@ async fn clock(admin: &PgPool, root: &str) -> Value {
 }
 
 #[tokio::test]
-async fn stall_reads_each_signal_keeps_a_clock_and_wakes_the_manager() {
+async fn stall_reads_each_signal_keeps_a_clock_and_wakes_nobody() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
@@ -310,14 +307,11 @@ async fn stall_reads_each_signal_keeps_a_clock_and_wakes_the_manager() {
 
     // 멈춤 판정을 끄면(권한 없음과 같은 길) 그 갈래는 남지 않고 시계도 건드리지 않는다.
     let kept = clock(&admin, &root).await;
-    let off = sweep(&admin, &mut Seen::new(), None).await.unwrap();
-    assert!(off.iter().all(|e| {
-        let branch = &e.detail.as_ref().unwrap()["branch"];
-        branch != "quiet" && branch != "would_stall"
-    }));
+    let off = sweep(&admin, None).await.unwrap();
+    assert!(off.is_empty());
     assert_eq!(clock(&admin, &root).await, kept);
 
-    // 읽기 답 — 켜져 있을 때만 멈춘 단계가 실린다. 아직 깨우지 않았으니 wokenAt 은 null 이다.
+    // 읽기 답 — 켜져 있을 때만 멈춘 단계가 실린다. 깨움은 없으니 wokenAt 은 null 이다.
     let view = |on: bool| {
         let (admin, lead, root) = (admin.clone(), lead.clone(), root.clone());
         async move {
@@ -355,229 +349,22 @@ async fn stall_reads_each_signal_keeps_a_clock_and_wakes_the_manager() {
     );
     assert_eq!(listed(true).await["stalled"], 1);
 
-    // 깨움이 켜졌다 — 관리자(에이전트) 이름의 시스템 줄 하나와 관리자 inbox 의 `wake` 한 줄. 줄은 부르지 않는다(멘션 없음).
-    let waking = || {
-        let mut state = StallState::new(HOUR);
-        state.wake = Some(PostState {
-            read: admin.clone(),
-            write: admin.clone(),
-            implicit_ok: false,
-        });
-        state
-    };
+    // 멈춘 단계가 있어도 글을 올리거나 관리자를 깨우지 않는다(LP5) — 표시만 남는다. 다시 움직이는 것은 목적 루프 몫이다.
+    let mut state = StallState::new(HOUR);
+    sweep(&admin, Some(&mut state)).await.unwrap();
     let lines =
         "select count(*)::text from message where thread_root_id = $1::uuid and meta ? 'planStall'";
-    let mut state = waking();
-    sweep(&admin, &mut Seen::new(), Some(&mut state))
-        .await
-        .unwrap();
-    assert_eq!(one(&admin, lines, &[&root]).await, "1");
-    let line: (String, String, String, String, String) = sqlx::query_as(
-        "select id::text, author_id::text, kind, body, meta::text from message \
-          where thread_root_id = $1::uuid and meta ? 'planStall'",
-    )
-    .bind(&root)
-    .fetch_one(&admin)
-    .await
-    .unwrap();
-    assert_eq!(
-        (line.1.as_str(), line.2.as_str()),
-        (lead.as_str(), "system")
-    );
-    assert!(
-        line.3.starts_with("멈춤?: ")
-            && line.3.contains("- s1 a ＠b (담당 ps_agent, ")
-            && line.3.contains(" UTC부터)"),
-        "{}",
-        line.3
-    );
-    let meta: Value = serde_json::from_str(&line.4).unwrap();
-    assert_eq!(meta["planStall"]["stepIds"], serde_json::json!(["s1"]));
-    assert_eq!(meta["planStall"]["managerId"], lead.as_str());
-    // 표지에는 앱이 그릴 단계가 실린다 — 담당은 계정 id, 시각은 시계 칸의 조용해진 때.
-    assert_eq!(meta["planStall"]["more"], 0);
-    let listed = &meta["planStall"]["steps"];
-    assert_eq!(listed.as_array().map(Vec::len), Some(1));
-    assert_eq!(listed[0]["id"], "s1");
-    assert_eq!(listed[0]["title"], "a @b");
-    assert_eq!(listed[0]["assigneeId"], agent.as_str());
-    let quiet_at = clock(&admin, &root).await["steps"]["s1"]["quietAt"]
-        .as_i64()
-        .unwrap();
-    assert_eq!(
-        listed[0]["since"].as_str().map(str::to_owned),
-        chrono::DateTime::from_timestamp(quiet_at, 0)
-            .map(|t| t.format("%Y-%m-%dT%H:%M:%S.000Z").to_string())
-    );
-    let inbox = "select string_agg(account_id::text || ' ' || reason, ',' order by reason) from inbox where message_id = $1::uuid and reason = 'wake'";
-    assert_eq!(one(&admin, inbox, &[&line.0]).await, format!("{lead} wake"));
+    assert_eq!(one(&admin, lines, &[&root]).await, "0");
+    let woken = "select count(*)::text from inbox where account_id = $1::uuid and reason = 'wake'";
+    assert_eq!(one(&admin, woken, &[&lead]).await, "0");
     let c = clock(&admin, &root).await;
     assert!(
-        c["steps"]["s1"]["wokenAt"].is_i64() && c["lastWokenAt"].is_i64(),
-        "{c}"
-    );
-    assert!(view(true).await["stalled"]["s1"]["wokenAt"].is_string());
-    // 같은 단계는 다시 깨우지 않는다 — 창이 지나도, 새 상태로 훑어도.
-    for _ in 0..2 {
-        let mut state = waking();
-        sweep(&admin, &mut Seen::new(), Some(&mut state))
-            .await
-            .unwrap();
-    }
-    run(
-        &admin,
-        "update thread_plan set stall = jsonb_set(stall, '{lastWokenAt}', to_jsonb(extract(epoch from now())::int8 - 7200)) where root_id = $1::uuid",
-        &[&root],
-    )
-    .await;
-    let mut state = waking();
-    sweep(&admin, &mut Seen::new(), Some(&mut state))
-        .await
-        .unwrap();
-    assert_eq!(one(&admin, lines, &[&root]).await, "1");
-
-    // 관리자가 사람이면 깨우지 않는다 — 표시만 남는다. (깨운 표시를 지워 다시 깨울 수 있는 꼴로 만든 뒤 본다.)
-    run(
-        &admin,
-        "update thread_plan set doc = jsonb_set(doc, '{managerId}', to_jsonb($2::text)), \
-           stall = stall #- '{steps,s1,wokenAt}' #- '{lastWokenAt}' where root_id = $1::uuid",
-        &[&root, &human],
-    )
-    .await;
-    let mut state = waking();
-    sweep(&admin, &mut Seen::new(), Some(&mut state))
-        .await
-        .unwrap();
-    assert_eq!(one(&admin, lines, &[&root]).await, "1");
-    let c = clock(&admin, &root).await;
-    assert!(
-        c["steps"]["s1"]["markedAt"].is_i64() && c["steps"]["s1"]["wokenAt"].is_null(),
-        "{c}"
-    );
-    // 쉬는(disabled) 관리자 에이전트도 깨우지 않는다. 다시 살아나면 깨운다.
-    run(
-        &admin,
-        "update thread_plan set doc = jsonb_set(doc, '{managerId}', to_jsonb($2::text)) where root_id = $1::uuid",
-        &[&root, &lead],
-    )
-    .await;
-    run(
-        &admin,
-        "update account set disabled_at = now() where id = $1::uuid",
-        &[&lead],
-    )
-    .await;
-    let mut state = waking();
-    sweep(&admin, &mut Seen::new(), Some(&mut state))
-        .await
-        .unwrap();
-    assert_eq!(one(&admin, lines, &[&root]).await, "1");
-    run(
-        &admin,
-        "update account set disabled_at = null where id = $1::uuid",
-        &[&lead],
-    )
-    .await;
-    let mut state = waking();
-    sweep(&admin, &mut Seen::new(), Some(&mut state))
-        .await
-        .unwrap();
-    assert_eq!(one(&admin, lines, &[&root]).await, "2");
-
-    // 부름 게이트 — 관리자를 누가 적었는지(`managerBy`)를 본다. 관리자를 주인(human)만 부를 수 있게 좁힌다.
-    let stranger = one(&admin, account, &["ps_stranger", "human"]).await;
-    run(
-        &admin,
-        "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
-        &[&ch, &stranger],
-    )
-    .await;
-    run(
-        &admin,
-        "insert into agent_config(account_id, invoke_scope, owner_account_id, trust_siblings) \
-         values ($1::uuid, 'owner', $2::uuid, false)",
-        &[&lead, &human],
-    )
-    .await;
-    // 적은 계정을 바꾸고 깨운 표시를 지운 뒤 한 번 훑은 줄 수.
-    let swept_as = |by: Option<String>| {
-        let (admin, root, waking) = (&admin, &root, &waking);
-        async move {
-            match &by {
-                Some(by) => {
-                    run(
-                        admin,
-                        "update thread_plan set doc = jsonb_set(doc, '{managerBy}', to_jsonb($2::text)), \
-                           stall = stall #- '{steps,s1,wokenAt}' #- '{lastWokenAt}' where root_id = $1::uuid",
-                        &[root, by],
-                    )
-                    .await
-                }
-                None => {
-                    run(
-                        admin,
-                        "update thread_plan set doc = doc - 'managerBy', \
-                           stall = stall #- '{steps,s1,wokenAt}' #- '{lastWokenAt}' where root_id = $1::uuid",
-                        &[root],
-                    )
-                    .await
-                }
-            }
-            let mut state = waking();
-            sweep(admin, &mut Seen::new(), Some(&mut state))
-                .await
-                .unwrap();
-            one(admin, lines, &[root]).await
-        }
-    };
-    // 부를 수 없는 사람이 적은 관리자는 깨우지 않는다 — 표시만 남는다.
-    assert_eq!(swept_as(Some(stranger.clone())).await, "2");
-    let c = clock(&admin, &root).await;
-    assert!(
-        c["steps"]["s1"]["markedAt"].is_i64() && c["steps"]["s1"]["wokenAt"].is_null(),
+        c["steps"]["s1"]["markedAt"].is_i64()
+            && c["steps"]["s1"]["wokenAt"].is_null()
+            && c["lastWokenAt"].is_null(),
         "{c}"
     );
     assert!(view(true).await["stalled"]["s1"]["wokenAt"].is_null());
-    // 적은 계정이 안 남은 판(이 칸이 생기기 전)도, 꼴이 틀린 값도 깨우지 않는다.
-    assert_eq!(swept_as(None).await, "2");
-    assert_eq!(swept_as(Some("nope".into())).await, "2");
-    // 부를 수 있는 사람(주인)이 적었으면 깨운다.
-    assert_eq!(swept_as(Some(human.clone())).await, "3");
-    // 그 사람이 채널을 못 보게 됐거나(비공개 채널에서 나감) 쉬는 계정이 되면 깨우지 않는다.
-    run(
-        &admin,
-        "update channel set visibility = 'private' where id = $1::uuid",
-        &[&ch],
-    )
-    .await;
-    run(
-        &admin,
-        "delete from channel_member where channel_id = $1::uuid and account_id = $2::uuid",
-        &[&ch, &human],
-    )
-    .await;
-    assert_eq!(swept_as(Some(human.clone())).await, "3");
-    run(
-        &admin,
-        "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
-        &[&ch, &human],
-    )
-    .await;
-    run(
-        &admin,
-        "update account set disabled_at = now() where id = $1::uuid",
-        &[&human],
-    )
-    .await;
-    assert_eq!(swept_as(Some(human.clone())).await, "3");
-    run(
-        &admin,
-        "update account set disabled_at = null where id = $1::uuid",
-        &[&human],
-    )
-    .await;
-    // 관리자가 스스로 적었으면 좁은 범위여도 깨운다.
-    assert_eq!(swept_as(Some(lead.clone())).await, "4");
 
     // 단계가 active 를 벗어나면 시계도 지워진다.
     run(
