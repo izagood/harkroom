@@ -1,7 +1,8 @@
 //! 위임 그림자(`core::work_shadow`, D1)를 실제 Postgres 로 본다 — 위임 → 부모·하위 작업 행(되풀이해도 한 번), 닫힘 → 상태·사건.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다. 쓰기는 `HARKROOM_TEST_WRITE_DATABASE_URL` 이 있으면 그 역할로 한다.
 use harkroom_server::core::work_shadow::{
-    EVENT_DELEGATION_CLOSED, delegation_closed_with, delegation_created_with, resync_closed_with,
+    EVENT_DELEGATION_CLOSED, RESYNC_SQL, delegation_closed_with, delegation_created_with,
+    resync_closed_with,
 };
 use sqlx::PgPool;
 
@@ -300,4 +301,20 @@ async fn resync_closes_children_whose_item_already_closed() {
             .get("resync")
             .is_none()
     );
+    // N8g — 이미 끝난 상태인데 closed_at 만 빈 행(a 를 그렇게 만든다)은 맞춤 후보에 들지 않는다.
+    // 들면 set_state 가 같은 상태라 아무것도 안 해 상한(100칸)을 영영 차지한다.
+    sqlx::query("update work set closed_at = null where id = $1::uuid")
+        .bind(&a_work)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let picked: Vec<(String, String, String, Option<String>)> = sqlx::query_as(RESYNC_SQL)
+        .bind(0)
+        .bind(i64::MAX)
+        .fetch_all(&w)
+        .await
+        .unwrap();
+    assert!(!picked.iter().any(|(d, who, _, _)| *d == deleg && *who == a));
+    resync_closed_with(&w, 0, 100).await.unwrap();
+    assert_eq!(state_of(a.clone()).await.1, "done");
 }

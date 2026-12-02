@@ -53,12 +53,15 @@ pub const RESYNC_MAX: i64 = 100;
 
 /// 놓친 닫힘 찾기 — `$1` 틈(초), `$2` 상한. 열린 하위 작업 가운데 그 (위임, 담당) 의무가 이미 닫힌 것.
 /// 돌려주는 칸: 위임 id, 담당, 결말, 닫힌 까닭. 아는 결말([`state_for`])만 고른다 — 모르는 결말은 닫을 수 없어 상한만 채운다.
+/// 이미 끝난 상태인데 `closed_at` 만 빈 행은 고르지 않는다(N8g) — `work::set_state` 는 같은 상태면 아무것도 하지 않으므로
+/// 그런 행이 앞에 쌓이면 상한을 영영 차지해 뒤 행이 맞춰지지 않는다.
 /// 새 권한은 없다: `work`·`team_delegation_item` 읽기는 [`WORK_SHADOW_PRIVILEGES`] 에 이미 있다.
 pub const RESYNC_SQL: &str = "select w.delegation_id::text, w.assignee_account_id::text, i.outcome, i.closed_reason \
        from work w \
        join team_delegation_item i \
          on i.delegation_id = w.delegation_id and i.delegate_account_id = w.assignee_account_id \
       where w.delegation_id is not null and w.closed_at is null \
+        and w.state not in ('done', 'failed', 'canceled') \
         and i.outcome in ('reported', 'done', 'failed', 'timeout', 'closed', 'canceled') \
         and coalesce(i.closed_at, w.created_at) < now() - make_interval(secs => $1::int) \
       order by w.created_at, w.id limit $2";
@@ -297,7 +300,8 @@ pub async fn resync_closed_with(pool: &PgPool, grace_sec: i32, max: i64) -> sqlx
         .await?;
     let mut n = 0;
     for (delegation, delegate, outcome, reason) in &missed {
-        n += close_children(
+        // 한 행의 실패가 회차 전체를 멈추지 않게 삼키고 다음 행으로 간다(N8g) — 실패한 행은 다음 회차에 다시 고른다.
+        match close_children(
             pool,
             delegation,
             Some(delegate),
@@ -305,7 +309,11 @@ pub async fn resync_closed_with(pool: &PgPool, grace_sec: i32, max: i64) -> sqlx
             reason.as_deref(),
             true,
         )
-        .await?;
+        .await
+        {
+            Ok(k) => n += k,
+            Err(e) => eprintln!("work shadow: resync row skipped ({})", kind_of(&e)),
+        }
     }
     Ok(n)
 }
@@ -457,6 +465,15 @@ mod tests {
         }
         assert!(RESYNC_SQL.contains("w.delegation_id is not null and w.closed_at is null"));
         assert!(RESYNC_SQL.contains("i.delegate_account_id = w.assignee_account_id"));
+        // N8g — 이미 끝난 상태의 행은 고르지 않는다(같은 상태면 set_state 가 아무것도 안 해 상한만 차지한다).
+        let excluded = RESYNC_SQL
+            .split("w.state not in (")
+            .nth(1)
+            .and_then(|r| r.split(')').next())
+            .unwrap();
+        for st in work::STATES.iter().filter(|s| work::is_closed(s)) {
+            assert!(excluded.contains(&format!("'{st}'")), "{st}");
+        }
         assert!(RESYNC_SQL.contains("limit $2"));
         let listed = RESYNC_SQL
             .split("i.outcome in (")
