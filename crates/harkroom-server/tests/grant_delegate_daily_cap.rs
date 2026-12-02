@@ -51,8 +51,17 @@ async fn system_lines(admin: &PgPool) -> i64 {
         .unwrap()
 }
 
+/// 도구 답 — MCP 봉투(`content[0].text`)면 그 안의 JSON 을 꺼낸다.
+fn body_of(out: &str) -> Value {
+    let v: Value = serde_json::from_str(out).unwrap();
+    match v.pointer("/content/0/text").and_then(Value::as_str) {
+        Some(t) => serde_json::from_str(t).unwrap(),
+        None => v,
+    }
+}
+
 fn code_of(out: &str) -> Option<String> {
-    let v: Value = serde_json::from_str(out).ok()?;
+    let v = body_of(out);
     v.pointer("/error/code")
         .and_then(Value::as_str)
         .map(str::to_owned)
@@ -131,7 +140,7 @@ async fn sixth_delegation_to_the_same_pair_is_rate_limited() {
         outs.push(out);
     }
     for (i, out) in outs.iter().take(5).enumerate() {
-        let v: Value = serde_json::from_str(out).unwrap();
+        let v = body_of(out);
         assert_eq!(v["pending"], json!(true), "#{}: {out}", i + 1);
         assert!(v["grantId"].is_string(), "#{}: {out}", i + 1);
     }
