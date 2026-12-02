@@ -1424,6 +1424,10 @@ async fn post_full(
         .await
         .ok()?;
     }
+    // s307 ② — 오퍼레이터를 거친 턴의 글이면 그 턴이 실제 쓴 자격 줄 id 를 싣는다(서버가 임대에서 읽는다).
+    if operator && me.kind == "agent" && kind != Kind::Notice {
+        turn_credential_meta(&st.write, &me.id, a.post.thread_root.as_deref(), &mut meta).await;
+    }
     let is_dm = msg_post::channel_is_dm(&st.read, &a.channel).await.ok()?;
     let audience = audience_for(&st.read, &a.channel).await.ok()?.to_json();
     let origin = Origin {
@@ -2478,6 +2482,33 @@ async fn fold_wakes_on_report(
     wake_preempt::announce(&mut tx, &signal).await?;
     tx.commit().await?;
     Ok(views)
+}
+
+/// 이 턴이 실제 쓴 자격 — 글쓴 에이전트의 그 스레드 살아 있는 임대 중 가장 최근 것의 `credential_id`(마이그레이션 217).
+/// 같은 스레드에서 같은 에이전트의 턴이 겹치면 최근 임대를 고른다. 이 쿼리는 글 tx 밖(쓰기 풀)에서 돈다 — 실패해도
+/// tx 를 깨지 않고 칸만 빠진다(표시용).
+const TURN_CREDENTIAL_SQL: &str = "select credential_id::text from secret_turn_lease \
+      where agent_id = $1::uuid and thread_root_id = $2::uuid and credential_id is not null \
+        and ended_at is null and expires_at > now() \
+      order by created_at desc limit 1";
+
+async fn turn_credential_meta(
+    w: &sqlx::PgPool,
+    agent: &str,
+    thread_root: Option<&str>,
+    meta: &mut Map<String, Value>,
+) {
+    let Some(root) = thread_root else { return };
+    let id: Option<String> = sqlx::query_scalar(TURN_CREDENTIAL_SQL)
+        .bind(agent)
+        .bind(root)
+        .fetch_optional(w)
+        .await
+        .ok()
+        .flatten();
+    if let Some(id) = id {
+        meta.insert("credentialId".into(), Value::String(id));
+    }
 }
 
 #[cfg(test)]

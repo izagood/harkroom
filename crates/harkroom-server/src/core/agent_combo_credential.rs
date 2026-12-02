@@ -453,6 +453,22 @@ pub async fn turn_credential(
     })
 }
 
+/// 이 턴이 실제 쓴 자격 줄 id 를 그 임대에 적는다(s307 ②, 마이그레이션 217). 표시용 칸이라 실패해도 턴을 막지 않는다 —
+/// 칸 권한(`update (credential_id)`)이 아직 없으면 기록만 남기고 넘어간다.
+pub(crate) const RECORD_LEASE_CREDENTIAL_SQL: &str =
+    "update secret_turn_lease set credential_id = $2::uuid where id = $1::uuid";
+
+async fn record_lease_credential(w: &PgPool, lease_id: &str, credential_id: &str) {
+    if let Err(e) = sqlx::query(RECORD_LEASE_CREDENTIAL_SQL)
+        .bind(lease_id)
+        .bind(credential_id)
+        .execute(w)
+        .await
+    {
+        eprintln!("exec-combo credential: lease credential not recorded: {e}");
+    }
+}
+
 /// 턴 답(새 해석) — 임대의 스레드·채널로 자격 줄을 고른다. 키는 값 사슬을 지난 뒤에만 고정하고 값을 내준다.
 async fn turn_chosen(
     st: &AgentSecretRevealState,
@@ -481,8 +497,14 @@ async fn turn_chosen(
             base_url,
             secret_id,
         }) => (id, base_url, secret_id),
-        Ok(c) => return Ok(Answer::Chosen(c)),
+        Ok(c) => {
+            if let Some(id) = c.id() {
+                record_lease_credential(&st.write, &lease.id, id).await;
+            }
+            return Ok(Answer::Chosen(c));
+        }
     };
+    let lease_id = lease.id.clone();
     let revealed = reveal_with(
         st,
         st.keyring.as_ref(),
@@ -516,6 +538,7 @@ async fn turn_chosen(
             {
                 return Ok(Answer::Raced);
             }
+            record_lease_credential(&st.write, &lease_id, &credential_id).await;
             Answer::CredentialKey {
                 credential_id,
                 base_url,
