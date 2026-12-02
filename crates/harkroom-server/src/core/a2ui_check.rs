@@ -24,6 +24,10 @@
 //! 카탈로그 v5(Checklist, 에이전트 층만): `title?`·`items`(1~20, `{id, label}`)·`allowedClickers?`·`notify?`.
 //! 누르는 컴포넌트가 아니다 — [`ACTION_COMPONENTS`]·누름 길 표에 없고 `too_many_actions` 에 세지 않는다.
 //! 구조: 제목·항목 라벨 `label_chars` → 항목 id 중복 `duplicate_option`.
+//!
+//! 카탈로그 v6(Row, 에이전트 층만): A2UI v1.0 기본 카탈로그 Row 의 표준 칸 그대로 — `children`(0~50)·`justify`·`align`.
+//! 표준의 자식 쪽 칸 `weight`(0 초과 ≤100)는 에이전트 층 컴포넌트 모두가 받는다([`component_ok`] 에서 먼저 본다).
+//! 구조는 Column 과 같다(children 로 나무를 이룬다).
 
 use serde_json::{Map, Value};
 
@@ -33,7 +37,7 @@ pub const CATALOG_ID: &str =
 /// 간격 없는 JSON 의 UTF-8 바이트 상한(shared `A2UI_UI_MAX_BYTES`).
 pub const UI_MAX_BYTES: usize = 65_536;
 /// 카탈로그(스키마)가 모양을 아는 컴포넌트 전부. 누가 쓰나는 [`UiTier::allowed`].
-pub const COMPONENTS: [&str; 12] = [
+pub const COMPONENTS: [&str; 13] = [
     "Column",
     "Text",
     "Table",
@@ -46,9 +50,10 @@ pub const COMPONENTS: [&str; 12] = [
     "GrantButton",
     "AccountSelect",
     "Checklist",
+    "Row",
 ];
 /// 에이전트 층 — 에이전트가 쓰는 `ui`, 저장된 `message.ui`. 허용 목록이다(B1). 늘리는 것은 보안 결정이다.
-pub const AGENT_COMPONENTS: [&str; 7] = [
+pub const AGENT_COMPONENTS: [&str; 8] = [
     "Column",
     "Text",
     "Table",
@@ -56,6 +61,7 @@ pub const AGENT_COMPONENTS: [&str; 7] = [
     "Button",
     "ChoicePicker",
     "Checklist",
+    "Row",
 ];
 const SERVER_CHOICE_COMPONENTS: [&str; 8] = [
     "Column",
@@ -98,6 +104,19 @@ const CHECKLIST_ITEMS_MIN: usize = 1;
 const CHECKLIST_ITEMS_MAX: usize = 20;
 const CHECKLIST_LABEL_MAX: usize = 200;
 const CHECKLIST_NOTIFY: [&str; 2] = ["none", "all_done"];
+/// v6 Row 표준 값(A2UI v1.0 기본 카탈로그).
+const ROW_JUSTIFY: [&str; 7] = [
+    "start",
+    "center",
+    "end",
+    "spaceBetween",
+    "spaceAround",
+    "spaceEvenly",
+    "stretch",
+];
+const ROW_ALIGN: [&str; 4] = ["start", "center", "end", "stretch"];
+/// v6 `weight` 상한(스키마 `$defs.weight.maximum`). 하한은 0 초과.
+const WEIGHT_MAX: f64 = 100.0;
 
 /// 카탈로그 층(스키마 `x-harkroom-tiers`). 층마다 따로 적은 허용 목록이다 — 누적이 아니다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -445,8 +464,30 @@ fn component_ok(v: &Value) -> bool {
     if !o.get("id").is_some_and(id_ok) {
         return false;
     }
-    match o.get("component").and_then(Value::as_str) {
+    // v6 표준 자식 쪽 칸 `weight` — 에이전트 층 컴포넌트만 받는다. 보고 나면 떼고 각 모양을 본다.
+    if let Some(w) = o.get("weight") {
+        let agent = o
+            .get("component")
+            .and_then(Value::as_str)
+            .is_some_and(|n| AGENT_COMPONENTS.contains(&n));
+        if !agent || !weight_ok(w) {
+            return false;
+        }
+        let mut rest = o.clone();
+        rest.remove("weight");
+        return component_shape_ok(&Value::Object(rest));
+    }
+    component_shape_ok(v)
+}
+
+fn weight_ok(v: &Value) -> bool {
+    v.as_f64().is_some_and(|w| w > 0.0 && w <= WEIGHT_MAX)
+}
+
+fn component_shape_ok(v: &Value) -> bool {
+    match v.get("component").and_then(Value::as_str) {
         Some("Column") => column_ok(v),
+        Some("Row") => row_ok(v),
         Some("Text") => text_ok(v),
         Some("Table") => table_ok(v),
         Some("Stat") => stat_ok(v),
@@ -473,6 +514,22 @@ fn column_ok(v: &Value) -> bool {
     o["children"]
         .as_array()
         .is_some_and(|c| (1..=CHILDREN_MAX).contains(&c.len()) && c.iter().all(id_ok))
+}
+
+/// v6 Row — 표준 칸만. children 은 0개도 된다(그리지 않음).
+fn row_ok(v: &Value) -> bool {
+    let Some(o) = closed(
+        v,
+        &["id", "component", "children", "justify", "align"],
+        &["id", "component", "children"],
+    ) else {
+        return false;
+    };
+    o["children"]
+        .as_array()
+        .is_some_and(|c| c.len() <= CHILDREN_MAX && c.iter().all(id_ok))
+        && opt_ok(o, "justify", |j| enum_ok(j, &ROW_JUSTIFY))
+        && opt_ok(o, "align", |a| enum_ok(a, &ROW_ALIGN))
 }
 
 /// `$defs.href` — 스킴(`https://`·`harkroom://`)과 출력 가능한 ASCII 만. 모양은 [`parse_href`](구조 단계, `bad_link`).
@@ -1117,7 +1174,8 @@ mod tests {
                 "Stat",
                 "Button",
                 "ChoicePicker",
-                "Checklist"
+                "Checklist",
+                "Row"
             ]
         );
         assert_eq!(
@@ -1261,14 +1319,14 @@ mod tests {
             k.sort();
             k
         };
-        assert_eq!(keys("Column"), ["children", "component", "id"]);
+        assert_eq!(keys("Column"), ["children", "component", "id", "weight"]);
         assert_eq!(
             keys("Text"),
-            ["component", "id", "spans", "text", "variant"]
+            ["component", "id", "spans", "text", "variant", "weight"]
         );
         assert_eq!(
             keys("Table"),
-            ["caption", "columns", "component", "id", "rows"]
+            ["caption", "columns", "component", "id", "rows", "weight"]
         );
         assert_eq!(
             keys("Stat"),
@@ -1279,9 +1337,38 @@ mod tests {
                 "label",
                 "trend",
                 "unit",
-                "value"
+                "value",
+                "weight"
             ]
         );
+        // v6 Row — 표준 칸만, 값 목록·상한이 스키마와 같다.
+        assert_eq!(
+            keys("Row"),
+            ["align", "children", "component", "id", "justify", "weight"]
+        );
+        assert_eq!(
+            d["Row"]["properties"]["justify"]["enum"],
+            serde_json::json!(ROW_JUSTIFY)
+        );
+        assert_eq!(
+            d["Row"]["properties"]["align"]["enum"],
+            serde_json::json!(ROW_ALIGN)
+        );
+        assert_eq!(
+            n(&d["Row"]["properties"]["children"]["maxItems"]),
+            CHILDREN_MAX
+        );
+        assert_eq!(d["weight"]["maximum"].as_f64(), Some(WEIGHT_MAX));
+        assert_eq!(d["weight"]["exclusiveMinimum"].as_f64(), Some(0.0));
+        for name in AGENT_COMPONENTS {
+            assert_eq!(
+                d[name]["properties"]["weight"]["$ref"], "#/$defs/weight",
+                "{name}"
+            );
+        }
+        for name in COMPONENTS.iter().filter(|n| !AGENT_COMPONENTS.contains(n)) {
+            assert!(d[*name]["properties"].get("weight").is_none(), "{name}");
+        }
     }
 
     /// v2 누르는 컴포넌트의 키·상한이 스키마와 같고, 라벨 금지 글자 표가 shared 와 같다(R5 security 4·7).
@@ -1301,11 +1388,25 @@ mod tests {
         };
         assert_eq!(
             keys("Button"),
-            ["allowedClickers", "component", "id", "label", "value"]
+            [
+                "allowedClickers",
+                "component",
+                "id",
+                "label",
+                "value",
+                "weight"
+            ]
         );
         assert_eq!(
             keys("ChoicePicker"),
-            ["allowedClickers", "component", "id", "label", "options"]
+            [
+                "allowedClickers",
+                "component",
+                "id",
+                "label",
+                "options",
+                "weight"
+            ]
         );
         assert_eq!(
             d["actionLabel"]["maxLength"].as_u64(),
@@ -1325,7 +1426,8 @@ mod tests {
                 "id",
                 "items",
                 "notify",
-                "title"
+                "title",
+                "weight"
             ]
         );
         let items = &d["Checklist"]["properties"]["items"];

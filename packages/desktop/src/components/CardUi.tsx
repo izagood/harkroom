@@ -20,6 +20,7 @@ import { isSendEnter } from '../lib/enterSend';
 import { useActiveStore } from '../state/communities';
 import { useLocale, useT } from '../i18n/useT';
 import { A2uiTable, A2uiText, RejectBox, StatBlock, groupShapes, judgeTree, shapeOf } from './A2uiPicture';
+import { A2uiRowBox, InRowCell } from './A2uiRow';
 import { readMergeDenial } from './MergeDenialPanel';
 import { A2uiChecklist } from './A2uiChecklist';
 import { readPermissionOnce } from './PermissionOncePanel';
@@ -334,8 +335,12 @@ function Node({ id }: { id: string }) {
   const node = ctx.byId.get(id);
   if (!node) return null;
   switch (node.component) {
+    case 'Row':
+      // v6: 직계 자식은 묶지 않는다(StatBlock·card-grant-row 없음) — Row 규칙(A2uiRow)대로 칸에 놓는다.
+      return <A2uiRowBox node={node} lookup={(c) => ctx.byId.get(c)} shape={shapeOf} render={(c) => <Node id={c} />} />;
     case 'Column':
       return (
+        <InRowCell.Provider value={false}>
         <div data-a2ui="Column" className="flex min-w-0 flex-col gap-2.5">
           {groupStats(groupGrants(node.children ?? [], ctx.byId), ctx.byId).map((g) => (typeof g === 'string'
             ? <Node key={g} id={g} />
@@ -347,6 +352,7 @@ function Node({ id }: { id: string }) {
                   {g.grants.map((c) => <Node key={c} id={c} />)}
                 </div>))}
         </div>
+        </InRowCell.Provider>
       );
     case 'Text':
       // B9: agent-* 는 평문(React 텍스트 노드, 자동 링크 없음) — A2uiText 는 원래 텍스트 노드로만 그린다.
@@ -631,7 +637,7 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   ctx.folded = !!pressed;
   // 접혀서 그릴 것이 하나도 안 남은 뿌리는 그리지 않는다 — 빈 Column 자리만큼 머리와 「✓」 상태 줄 사이가 뜨던 것(#2678 캡처).
   const foldsAway = (c: A2uiComponent): boolean =>
-    c.component === 'Column'
+    c.component === 'Column' || c.component === 'Row'
       ? (c.children ?? []).every((id) => { const n = byId.get(id); return !n || foldsAway(n); })
       : (ctx.folded && (c.component === 'Button' || c.component === 'ChoicePicker'))
         || (settled && (c.component === 'ChoicePicker' || c.component === 'TextField'));

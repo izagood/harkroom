@@ -18,6 +18,7 @@ import '../screens/message_link.dart' show openMessageLink;
 import '../state/app_scope.dart';
 import '../ui/tokens.dart';
 import 'a2ui_check.dart';
+import 'a2ui_row_layout.dart';
 import 'a2ui_view.dart';
 import 'card_press.dart';
 
@@ -433,6 +434,8 @@ class _CardUiViewState extends State<CardUiView> {
     return _pressable.contains(c['component']) ? A2uiUnselectable(child: w) : w;
   }
 
+  static bool _emptyRow(Map c) => c['component'] == 'Row' && ((c['children'] as List?)?.isEmpty ?? true);
+
   static const _pressable = {'Button', 'ChoicePicker', 'TextField', 'BundleRow', 'GrantButton', 'AccountSelect', 'Checklist'};
 
   Widget _nodeInner(BuildContext context, CardPressRouter router, Map<String, Map> byId, Map c, int depth) {
@@ -463,7 +466,7 @@ class _CardUiViewState extends State<CardUiView> {
         if (depth >= a2uiMaxDepth) return const SizedBox.shrink();
         final kids = [
           for (final ch in (c['children'] as List).cast<String>())
-            if (byId[ch] != null && !_folded(byId[ch]!)) byId[ch]!,
+            if (byId[ch] != null && !_folded(byId[ch]!) && !_emptyRow(byId[ch]!)) byId[ch]!,
         ];
         // 이어진 같은 성격 Stat 은 예전 그림(A2uiView Column)처럼 한 덩이 — 숫자는 타일 격자, 글 값은 상태 목록(12-02 mock2
         // T1·T2). Stat 밖은 하나씩 그대로 그린다.
@@ -478,6 +481,36 @@ class _CardUiViewState extends State<CardUiView> {
                     ? _node(context, router, byId, kids[b.indexes.single], depth + 1)
                     : a2uiStatBlock(b.shape, [for (final i in b.indexes) a2uiStatOf(kids[i])]),
               ),
+          ],
+        );
+      case 'Row':
+        // v6 표준 Row — 예전 그림(A2uiView)과 같은 줄 나누기([A2uiRowBox]). 직계 자식은 묶지 않는다(Stat 은 제 덩이 한 칸).
+        if (depth >= a2uiMaxDepth) return const SizedBox.shrink();
+        final kids = [
+          for (final ch in (c['children'] as List).cast<String>())
+            if (byId[ch] != null && !_folded(byId[ch]!) && !_emptyRow(byId[ch]!)) byId[ch]!,
+        ];
+        if (kids.isEmpty) return const SizedBox.shrink();
+        final justify = c['justify'];
+        final align = c['align'];
+        return A2uiRowBox(
+          key: Key('card-row-$id'),
+          justify: justify is String && a2uiRowJustifies.contains(justify) ? justify : 'start',
+          align: align is String ? align : 'stretch',
+          children: [
+            for (final kc in kids)
+              () {
+                final spec = a2uiRowSpecOf(kc, (cid) => byId[cid]);
+                final w = kc['weight'];
+                return A2uiRowSlot(
+                  key: ValueKey(kc['id']),
+                  min: spec.min,
+                  full: spec.full,
+                  button: spec.button,
+                  weight: w is num && w > 0 ? w.toDouble() : null,
+                  child: _node(context, router, byId, kc, depth + 1),
+                );
+              }(),
           ],
         );
       case 'Text':

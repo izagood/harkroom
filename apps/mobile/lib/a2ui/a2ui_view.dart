@@ -38,6 +38,7 @@ import '../ui/tokens.dart';
 import '../screens/message_link.dart';
 import '../screens/thread_plan_sheet.dart';
 import 'a2ui_check.dart';
+import 'a2ui_row_layout.dart';
 
 /// 이 글에 `ui` 그림을 그리는가. 시스템 줄은 서버가 만든 기록이라 그림을 싣지 않는다 — 실려 와도
 /// 그리지 않는다(데스크톱 MessageItem 의 `!isSystem` 과 같다, R5 security 조건 10).
@@ -75,6 +76,11 @@ Map<String, Object?> _plain(String id, Map<String, Object?> props) => {
 /// 실패하면 던진다 — [A2uiView] 가 받아 거절 상자로 바꾼다. 그래서 빌더 예외로 반쯤 그린 그림이 나오지 않는다.
 final Map<String, void Function(Map<String, Object?> c)> _shapeChecks = {
   'Column': (c) => (c['children'] as List).cast<String>(),
+  'Row': (c) {
+    (c['children'] as List).cast<String>();
+    c['justify'] as String?;
+    c['align'] as String?;
+  },
   'Text': (c) {
     c['text'] as String?;
     for (final sp in (c['spans'] as List?) ?? const []) {
@@ -191,6 +197,20 @@ final CatalogImplementation harkroomA2uiLibraryCatalog = CatalogImplementation(
       builder: _guard((context, node, c, props, buildChild) => _buildColumn(context, props, buildChild)),
     ),
     ComponentImplementation(
+      name: 'Row',
+      schema: Schema.object(
+        properties: {
+          'children': Schema.fromMap({r'$ref': r'common_types.json#/$defs/ChildList'}),
+          'justify': Schema.fromMap({'enum': a2uiRowJustifies}),
+          'align': Schema.fromMap({
+            'enum': ['start', 'center', 'end', 'stretch'],
+          }),
+        },
+        required: ['children'],
+      ),
+      builder: _guard((context, node, c, props, buildChild) => _buildRow(context, c, props, buildChild)),
+    ),
+    ComponentImplementation(
       name: 'Text',
       schema: Schema.object(
         properties: {
@@ -303,8 +323,12 @@ final CatalogImplementation harkroomA2uiLibraryCatalog = CatalogImplementation(
 /// Column: 자식은 id 로 표면의 컴포넌트 모델에서 타입·값을 찾아 성격([a2uiShapeOf])을 가르고, 이어진 같은 성격을
 /// 한 덩이로 묶는다(P4). 쓴 순서는 바꾸지 않는다. 덩이 사이 12.
 Widget _buildColumn(BuildContext context, ComponentProps props, ChildWidgetBuilder buildChild) {
-  final nodes = props.children('children');
   final model = A2uiSurface.of(context).componentsModel;
+  // 빈 Row 는 아무것도 그리지 않는다 — 덩이 사이 간격도 두지 않게 아예 뺀다(Row v1 6).
+  final nodes = [
+    for (final n in props.children('children'))
+      if (!_isEmptyRow(model.get(n.componentId))) n,
+  ];
   final shapes = <A2uiShape>[
     for (final n in nodes)
       () {
@@ -343,6 +367,94 @@ Widget _buildColumn(BuildContext context, ComponentProps props, ChildWidgetBuild
     children: [
       for (var j = 0; j < out.length; j++) ...[if (j > 0) const SizedBox(height: 12), out[j]],
     ],
+  );
+}
+
+bool _isEmptyRow(ComponentModel? m) =>
+    m != null && m.type == 'Row' && ((ComponentProps.unwrap(m.properties['children']) as List?)?.isEmpty ?? true);
+
+/// Row 자식 한 칸의 줄 나누기 규칙(designer Row v1 2-3절, 모바일): Text 96 · 숫자 Stat 112 · 글 값 Stat 160 ·
+/// Button/ChoicePicker 라벨 폭(줄이지 않음) · Table/Checklist 줄 전체 · Column/Row 는 자식 최소 폭 중 가장 큰 것
+/// (자식 하나라도 줄 전체면 줄 전체). [lookup] 은 id → `{...props, component}`.
+({double min, bool full, bool button}) a2uiRowSpecOf(
+  Map c,
+  Map? Function(String id) lookup, [
+  int depth = 0,
+]) {
+  final m = a2uiRowMinWidthsMobile;
+  switch (c['component']) {
+    case 'Table' || 'Checklist':
+      return (min: 0, full: true, button: false);
+    case 'Button' || 'ChoicePicker':
+      return (min: m['button']!, full: false, button: true);
+    case 'Stat':
+      final metric = a2uiShapeOf(c) == A2uiShape.metric;
+      return (min: metric ? m['metric']! : m['status']!, full: false, button: false);
+    case 'Column' || 'Row':
+      var min = 0.0;
+      if (depth > A2uiRowLimits.depth) return (min: min, full: false, button: false);
+      for (final id in (c['children'] as List? ?? const []).whereType<String>()) {
+        final kid = lookup(id);
+        if (kid == null) continue;
+        final s = a2uiRowSpecOf(kid, lookup, depth + 1);
+        if (s.full) return (min: 0, full: true, button: false);
+        min = math.max(min, s.min);
+      }
+      return (min: min, full: false, button: false);
+  }
+  return (min: m['text']!, full: false, button: false);
+}
+
+abstract final class A2uiRowLimits {
+  /// 겹친 Column/Row 를 몇 겹까지 따라가나(검증기의 깊이 상한 8 과 같다).
+  static const depth = 8;
+}
+
+/// Row(카탈로그 v6): 넘치면 줄바꿈(간격 8), weight·justify·align 은 [layoutA2uiRow] 와 [A2uiRowBox] 가 정한다.
+/// 직계 자식은 덩이로 묶지 않는다(Stat 은 타일 하나 그대로) — 다만 글 값 Stat·할 일·결과 줄은 뿌리 하나일 때처럼
+/// 제 상자 하나로 감싼다. 빈 children 이면 아무것도 그리지 않는다.
+Widget _buildRow(BuildContext context, Map<String, Object?> c, ComponentProps props, ChildWidgetBuilder buildChild) {
+  final model = A2uiSurface.of(context).componentsModel;
+  Map? lookup(String id) {
+    final m = model.get(id);
+    return m == null ? null : {..._plain(id, m.properties), 'component': m.type};
+  }
+
+  final nodes = [
+    for (final n in props.children('children'))
+      if (!_isEmptyRow(model.get(n.componentId))) n,
+  ];
+  if (nodes.isEmpty) return const SizedBox.shrink();
+  final kids = <Widget>[];
+  for (final n in nodes) {
+    final kc = lookup(n.componentId) ?? const {'component': 'Text'};
+    final spec = a2uiRowSpecOf(kc, lookup);
+    final w = kc['weight'];
+    Widget child = buildChild(n);
+    child = switch (a2uiShapeOf(kc)) {
+      A2uiShape.status => _StatusList(children: [child]),
+      A2uiShape.todo => _TodoBox(children: [child]),
+      A2uiShape.result => _ResultStack(children: [child]),
+      _ => child,
+    };
+    kids.add(KeyedSubtree(
+      key: NodeKey(n.instanceId),
+      child: A2uiRowSlot(
+        min: spec.min,
+        full: spec.full,
+        button: spec.button,
+        weight: w is num && w > 0 ? w.toDouble() : null,
+        child: child,
+      ),
+    ));
+  }
+  final justify = c['justify'];
+  final align = c['align'];
+  return A2uiRowBox(
+    key: Key('a2ui-row-${c['id']}'),
+    justify: justify is String && a2uiRowJustifies.contains(justify) ? justify : 'start',
+    align: align is String ? align : 'stretch',
+    children: kids,
   );
 }
 
@@ -394,7 +506,7 @@ A2uiLibraryResult feedA2uiLibrary(Object? ui, {CatalogImplementation? catalog}) 
       }
       final c = _plain(comp.id, comp.properties);
       check(c);
-      if (comp.type == 'Column') {
+      if (comp.type == 'Column' || comp.type == 'Row') {
         for (final id in (c['children'] as List).cast<String>()) {
           if (model.get(id) == null) return fail('missing child $id');
         }
@@ -1020,31 +1132,125 @@ Widget a2uiStatOf(Map c) =>
 Widget a2uiStatBlock(A2uiShape shape, List<Widget> children) =>
     shape == A2uiShape.metric ? _StatGrid(children: children) : _StatusList(children: children);
 
-/// 모바일은 두 칸 타일(간격 8).
+/// 숫자 지표 타일 격자(간격 8). 칸 수는 폭으로 정한다: `clamp(floor((폭+8)/(112+8)), 1, 2)` — 카드 폭에서는 늘 두 칸,
+/// Row 안의 좁은 Column 에서는 한 칸(designer Row v1 5). 한 줄의 타일은 높이를 맞춘다.
 class _StatGrid extends StatelessWidget {
   const _StatGrid({required this.children});
   final List<Widget> children;
 
   @override
-  Widget build(BuildContext context) {
-    final rows = <Widget>[];
-    for (var i = 0; i < children.length; i += 2) {
-      rows.add(IntrinsicHeight(
-        child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Expanded(child: children[i]),
-          const SizedBox(width: 8),
-          Expanded(child: i + 1 < children.length ? children[i + 1] : const SizedBox.shrink()),
-        ]),
-      ));
-    }
-    return Column(
-      key: const Key('a2ui-stat-grid'),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (var j = 0; j < rows.length; j++) ...[if (j > 0) const SizedBox(height: 8), rows[j]],
-      ],
-    );
+  Widget build(BuildContext context) => _StatGridBox(key: const Key('a2ui-stat-grid'), children: children);
+}
+
+class _StatGridBox extends MultiChildRenderObjectWidget {
+  const _StatGridBox({super.key, required super.children});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderStatGrid();
+}
+
+class _StatGridParentData extends ContainerBoxParentData<RenderBox> {}
+
+class _RenderStatGrid extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _StatGridParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _StatGridParentData> {
+  static const _gap = 8.0;
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _StatGridParentData) child.parentData = _StatGridParentData();
   }
+
+  List<RenderBox> get _kids {
+    final out = <RenderBox>[];
+    var c = firstChild;
+    while (c != null) {
+      out.add(c);
+      c = childAfter(c);
+    }
+    return out;
+  }
+
+  static int _cols(double width) =>
+      width.isFinite ? ((width + _gap) / (a2uiRowMinWidthsMobile['metric']! + _gap)).floor().clamp(1, 2) : 2;
+
+  static double _tile(double width, int cols) => math.max(0, (width - _gap * (cols - 1)) / cols);
+
+  @override
+  double computeMinIntrinsicWidth(double height) {
+    var w = 0.0;
+    for (final c in _kids) {
+      w = math.max(w, c.getMinIntrinsicWidth(height));
+    }
+    return w;
+  }
+
+  // 예전 두 칸 Row(Expanded 둘 + 8) 와 같은 값.
+  @override
+  double computeMaxIntrinsicWidth(double height) {
+    var w = 0.0;
+    for (final c in _kids) {
+      w = math.max(w, c.getMaxIntrinsicWidth(height));
+    }
+    return w * 2 + _gap;
+  }
+
+  double _height(double width, double Function(RenderBox c, double w) h) {
+    final kids = _kids;
+    final cols = _cols(width);
+    final tile = _tile(width, cols);
+    var total = 0.0;
+    for (var i = 0; i < kids.length; i += cols) {
+      var rh = 0.0;
+      for (var j = i; j < i + cols && j < kids.length; j++) {
+        rh = math.max(rh, h(kids[j], tile));
+      }
+      total += rh + (i > 0 ? _gap : 0);
+    }
+    return total;
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) => _height(width, (c, w) => c.getMinIntrinsicHeight(w));
+
+  @override
+  double computeMaxIntrinsicHeight(double width) => _height(width, (c, w) => c.getMaxIntrinsicHeight(w));
+
+  @override
+  Size computeDryLayout(covariant BoxConstraints constraints) =>
+      constraints.constrain(Size(constraints.maxWidth, _height(constraints.maxWidth, (c, w) => c.getMinIntrinsicHeight(w))));
+
+  @override
+  void performLayout() {
+    final kids = _kids;
+    final width = constraints.maxWidth;
+    final cols = _cols(width);
+    final tile = _tile(width, cols);
+    var y = 0.0;
+    for (var i = 0; i < kids.length; i += cols) {
+      if (i > 0) y += _gap;
+      final row = kids.sublist(i, math.min(i + cols, kids.length));
+      // 예전 IntrinsicHeight + stretch 와 같다: 줄 높이는 타일들의 intrinsic 높이 중 가장 큰 것.
+      var rh = 0.0;
+      for (final c in row) {
+        rh = math.max(rh, c.getMaxIntrinsicHeight(tile));
+      }
+      for (var j = 0; j < row.length; j++) {
+        row[j].layout(BoxConstraints.tightFor(width: tile, height: rh), parentUsesSize: true);
+        (row[j].parentData! as _StatGridParentData).offset = Offset(j * (tile + _gap), y);
+      }
+      y += rh;
+    }
+    size = constraints.constrain(Size(width, y));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) => defaultPaint(context, offset);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
 }
 
 /// 상태 목록(P4 ②): 이어진 글 값 Stat 을 테두리 하나로 묶고 줄 사이 1px.
