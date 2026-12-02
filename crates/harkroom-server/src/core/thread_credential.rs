@@ -5,6 +5,7 @@
 //! | `GET /channels/{id}/threads/{rootId}/agent-credentials` | 그 채널을 볼 수 있는 사람 |
 //! | `GET /channels/{id}/threads/{rootId}/agent-credentials/{agentId}/options` | 그 채널을 볼 수 있는 사람 |
 //! | `PUT /channels/{id}/threads/{rootId}/agent-credentials/{agentId}` `{ "credentialId": uuid }` | 그 채널에 글을 쓸 수 있는 사람 |
+//! | `GET /exec/credentials/{id}/pins` | 사람 — **볼 수 있는 채널의** 고정 줄만 싣는다 |
 //!
 //! - 고를 수 있는 것은 **그 에이전트의 소유자가 허용한 줄**(`agent_exec_credential`)이고 지금 하네스로 쓸 수 있는 것뿐이다
 //!   ([`super::agent_exec_credential::PICK_ALLOWED_SQL`] — 에이전트의 첫 지정과 같은 문).
@@ -87,6 +88,24 @@ const LIST_SQL: &str = concat!(
     "from thread_agent_credential t left join exec_credential c on c.id = t.credential_id ",
     "where t.thread_root_id = $1::uuid"
 );
+/// 자격 줄 하나가 고정된 곳(CR7 「자격 화면」) — `$1` 자격 줄 · `$2` 보는 사람. **보는 사람이 볼 수 있는 채널의 줄만** 싣는다
+/// (술어는 `channel_visible_c_p1uuid` 골든과 같은 꼴, `$2` 로). 볼 수 없는 채널의 고정은 개수로도 드러내지 않는다.
+/// 지워진 뿌리 글·지워진 에이전트는 빼고, 최근 것부터 200개.
+pub const PINS_SQL: &str = "select coalesce(json_agg(json_build_object(\
+       'threadRootId', x.thread_root_id, 'channelId', x.channel_id, 'agentId', x.agent_id, \
+       'agentHandle', x.handle, 'setByKind', x.set_by_kind, \
+       'setAt', to_char(x.set_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
+       order by x.set_at desc), '[]')::text \
+  from (select t.thread_root_id, m.channel_id, t.agent_id, a.handle, t.set_by_kind, t.set_at \
+          from thread_agent_credential t \
+          join message m on m.id = t.thread_root_id and m.deleted_at is null \
+          join channel c on c.id = m.channel_id \
+          join account a on a.id = t.agent_id and a.deleted_at is null \
+         where t.credential_id = $1::uuid \
+           and ((c.kind = 'standard' and c.visibility = 'public') \
+                or exists (select 1 from channel_member cm_vis \
+                            where cm_vis.channel_id = c.id and cm_vis.account_id = $2::uuid)) \
+         order by t.set_at desc limit 200) x";
 /// 그 에이전트에게 고를 수 있는 줄 — 소유자가 허용했고 지금 하네스로 쓸 수 있는 것. 고르는 데 드는 칸만 읽는다.
 pub const OPTIONS_SQL: &str = "select c.id::text, c.name, c.kind, x.is_default \
        from agent_exec_credential x join exec_credential c on c.id = x.credential_id \
@@ -243,6 +262,30 @@ pub async fn list(
         .await
     {
         Ok(rows) => json_ok(format!("{{\"agentCredentials\":{rows}}}")),
+        Err(e) => internal(e),
+    }
+}
+
+/// `GET /exec/credentials/{id}/pins` — 그 자격 줄이 어느 스레드·에이전트에 고정됐나(CR7).
+/// 사람만(에이전트·오퍼레이터 토큰 403). 없는 줄이면 빈 목록이다 — 줄이 있는지는 `GET /exec/credentials` 가 이미 보인다.
+pub async fn pins(
+    State(st): State<Arc<SetState>>,
+    RequireAccount(me, auth): RequireAccount,
+    Path(credential): Path<String>,
+) -> Response {
+    if !super::exec_combo::is_human(&me, &auth) {
+        return human_only();
+    }
+    if !crate::lists::is_zod_uuid(&credential) {
+        return bad_params();
+    }
+    match sqlx::query_scalar::<_, String>(PINS_SQL)
+        .bind(&credential)
+        .bind(&me.id)
+        .fetch_one(&st.post.write)
+        .await
+    {
+        Ok(rows) => json_ok(format!("{{\"pins\":{rows}}}")),
         Err(e) => internal(e),
     }
 }
@@ -504,6 +547,7 @@ pub fn routes(
     use crate::route_table::Table;
     let t = Table::<Arc<SetState>>::new()
         .get("/channels/{id}/threads/{rootId}/agent-credentials", list)
+        .get("/exec/credentials/{id}/pins", pins)
         .get(
             "/channels/{id}/threads/{rootId}/agent-credentials/{agentId}/options",
             list_options,
