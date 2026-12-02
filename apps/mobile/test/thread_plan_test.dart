@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/models.dart';
@@ -447,6 +448,28 @@ void main() {
 
       await tile(tester, MessageRow.fromJson(_rootRow(plan: plan(null))));
       expect(label(), '계획 1/5');
+    });
+
+    testWidgets('자리가 모자라면 꾸밈인 막대를 먼저 빼고 「· 멈춤? n」 글자를 남긴다', (tester) async {
+      const p = PlanCounts(done: 1, total: 5, blocked: 1);
+      Future<void> chip(double max) async {
+        await tester.pumpWidget(MaterialApp(
+          theme: harkroomTheme(Brightness.light),
+          builder: (context, child) => I18n(strings: stringsFor('ko'), child: child!),
+          home: Scaffold(body: Center(child: Row(mainAxisSize: MainAxisSize.min, children: [
+            ConstrainedBox(constraints: BoxConstraints(maxWidth: max), child: const PlanChip(progress: p, stalled: 2)),
+          ]))),
+        ));
+      }
+      final label = find.byKey(const Key('plan-chip-label-stalled'));
+      await chip(1000);
+      expect(find.byKey(const Key('plan-chip-bar')), findsOneWidget);
+      final full = tester.getSize(find.byType(PlanChip)).width;
+      // 막대 자리(5 + 28)보다 조금 모자란 폭 — 막대만 빠지고 글자는 다 보인다.
+      await chip(full - 20);
+      expect(find.byKey(const Key('plan-chip-bar')), findsNothing);
+      expect(tester.renderObject<RenderParagraph>(label).didExceedMaxLines, isFalse);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('폭 계산은 멈춤 글자만큼 넓다 — 320pt 에 막힘·멈춤이 같이 서도 넘치지 않는다', (tester) async {

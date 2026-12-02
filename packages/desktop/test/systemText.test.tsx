@@ -4,7 +4,7 @@ import { SYSTEM_I18N_ARGS, UNKNOWN_ACCOUNT_LABEL, type MessageRow } from '@harkr
 import { en } from '../src/i18n/en';
 import { ko } from '../src/i18n/ko';
 import { translator } from '../src/i18n';
-import { systemText, chainBackstopText, planStallText } from '../src/lib/systemText';
+import { systemText, chainBackstopText, planStallText, stallTitleShort } from '../src/lib/systemText';
 import { displayBody } from '../src/lib/mention';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { useActiveStore } from '../src/state/communities';
@@ -187,6 +187,16 @@ describe('planStallText — 「멈춤?」 깨움 줄을 앱 언어로', () => {
     expect(lines[1]).toBe(`- s1 a b {who} (assignee ${UNKNOWN_ACCOUNT_LABEL}, since 11:02)`);
     expect(lines[2]).toBe('… and 3 more');
     expect(out).not.toContain('zzz');
+  });
+
+  it('긴 제목은 앱 줄에서 60글자 안으로 줄이고 「…」를 붙인다 — 서로게이트 쌍을 가르지 않는다', () => {
+    const long = '가'.repeat(58) + '😀😀😀';
+    const out = planStallText(stall({
+      steps: [{ id: 's1', title: long, assigneeId: null, since: new Date(since1).toISOString() }],
+    }), accounts, tEn, 'en', now)!.split('\n');
+    expect(out[1]!.startsWith(`- s1 ${'가'.repeat(58)}😀…`)).toBe(true);
+    expect(stallTitleShort('가'.repeat(60))).toBe('가'.repeat(60));
+    expect(stallTitleShort(`${'가'.repeat(58)} 나다`)).toBe(`${'가'.repeat(58)}…`);
   });
 
   it('시스템 줄이 아니거나, 단계 목록이 없거나(옛 줄), 모양이 틀리면 그리지 않는다 — 본문으로', () => {

@@ -139,6 +139,9 @@ describe('패널', () => {
     expect(screen.getAllByTestId('plan-row-go-pr')[0]!.textContent).toBe('PR #7 ↗');
     expect(screen.getByTestId('plan-waiters').textContent!.startsWith('·')).toBe(false);
     expect(document.querySelector('[data-node="s1"] [data-testid="plan-row-sub"]')!.textContent).toBe('Done·@builder·PR #7 ↗·PR #8 ↗');
+    // 구분점은 앞 조각 끝에 붙는다 — 좁은 폭에서 줄이 바뀌어도 새 줄이 「·」로 시작하지 않게.
+    const pieces = Array.from(document.querySelectorAll('[data-node="s1"] [data-testid="plan-row-part"]')).map((e) => e.textContent!);
+    expect(pieces).toEqual(['Done·', '@builder·', 'PR #7 ↗·', 'PR #8 ↗']);
   });
 
   it('막힌 줄: 「막힘 · 사유」 는 한 줄로 줄이고 담당·까닭 토글은 그 아래 줄이다. 펴면 글자가 바뀐다', () => {

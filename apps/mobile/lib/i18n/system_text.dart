@@ -185,12 +185,22 @@ String? planStallText(MessageRow message, Map<String, AccountView> accounts, Str
     final sinceAt = since is String ? DateTime.tryParse(since) : null;
     if (sinceAt == null) return null;
     lines.add(t.planStallWakeStep(
-      id, title.replaceAll(_unsafe, ' '), assigneeId is String ? name(assigneeId) : null, planStallClock(sinceAt, at),
+      id, planStallTitleShort(title.replaceAll(_unsafe, ' ')), assigneeId is String ? name(assigneeId) : null, planStallClock(sinceAt, at),
     ));
   }
   if (more > 0) lines.add(t.planStallWakeMore(more));
   lines.add(t.planStallWakeTail);
   return lines.join('\n');
+}
+
+/// 앱 줄에 보이는 단계 제목의 글자 수 상한(데스크톱 `STALL_TITLE_SHOW`와 같다) — 8줄이 화면 반을 덮지 않게.
+const int planStallTitleShow = 60;
+
+/// 제목을 [planStallTitleShow] 글자(코드 포인트) 안으로 줄이고 넘치면 「…」를 붙인다 — 서로게이트 쌍을 가르지 않는다.
+String planStallTitleShort(String title) {
+  final runes = title.runes;
+  if (runes.length <= planStallTitleShow) return title;
+  return '${String.fromCharCodes(runes.take(planStallTitleShow - 1)).trimRight()}…';
 }
 
 /// 목적 확인 멈춤 카드(`meta.loopStall`)의 본문을 앱 언어로 적는다 — 서버 본문은 에이전트도 읽는 한국어 고정 문장이고
