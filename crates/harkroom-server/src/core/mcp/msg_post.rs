@@ -1306,6 +1306,7 @@ pub async fn answer_report(
     operator: bool,
 ) -> Option<String> {
     let (a, meta) = parse_report(args)?;
+    let thread = a.post.thread_root.clone().filter(|_| me.kind == "agent");
     let step = args.get("planStepId").and_then(Value::as_str);
     if step.is_some() {
         // TS 순서: 채널 가시성 → `planStepId` 인데 스레드 없음 `bad_request`.
@@ -1324,7 +1325,7 @@ pub async fn answer_report(
             return None;
         }
     }
-    post_with(
+    let resp = post_with(
         st,
         me,
         a,
@@ -1342,7 +1343,20 @@ pub async fn answer_report(
         None,
         None,
     )
-    .await
+    .await?;
+    // N9c — 보고는 받되, 목적 아래 열린 것(넘긴 일·내가 관리자인 계획의 안 끝난 단계)이 남았으면 뿌리가 닫히지 않고 기다린다는 것을
+    // 알린다. `planStepId` 로 이번에 끝낸 단계는 글이 선 뒤에 읽으므로 빠진다. 읽기가 실패하면 알림 없이 그대로 돌려준다.
+    let Some(thread) = thread else {
+        return Some(resp);
+    };
+    let hint = super::objective::open_under(&st.read, &thread, &me.id)
+        .await
+        .ok()
+        .and_then(super::objective::report_hint);
+    Some(match hint {
+        Some(h) => super::objective::with_hint(resp, &h),
+        None => resp,
+    })
 }
 
 /// 글이 선 뒤 계획판을 고치는 갈래(TS `threadPlanHooks.ts`).

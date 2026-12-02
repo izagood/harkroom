@@ -424,6 +424,9 @@ pub enum Skip {
     LiveTurn,
     /// 그 작업으로 라우팅된 글이 아직 안 읽혔다 — 턴이 곧 뜬다.
     PendingMessage,
+    /// 보고(`report`)로 닫을 판정인데 목적 아래 열린 것(넘긴 일·내가 관리자인 계획의 안 끝난 단계)이 남았다(N9c) —
+    /// 보고는 받되 뿌리는 닫지 않고 기다린다([`report_waits`]).
+    OpenUnder,
 }
 
 impl Skip {
@@ -434,6 +437,7 @@ impl Skip {
             Skip::OpenChild => "open_child",
             Skip::LiveTurn => "live_turn",
             Skip::PendingMessage => "pending_message",
+            Skip::OpenUnder => "open_under",
         }
     }
 }
@@ -454,6 +458,22 @@ pub fn close_guard(closed: bool, open_child: bool, live_turn: bool, pending: boo
 }
 /// 한 번에 도는 판정 수 — 요청과 나눠 쓰는 쓰기 풀에서 연결을 많아야 하나 쓴다.
 static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+/// 보고로 뿌리를 닫기 전에 목적 아래 열린 것을 본다(N9c) — `objective.set`·`message.post` 의 `done` 거절과 같은 판정
+/// ([`super::mcp::objective::open_under`]). 열린 것이 있으면 `true`(닫지 않고 기다린다). 읽기가 실패하면 그 종류만 남기고
+/// `false` — 이 검사 전과 같이 닫는다(권한이 모자란 서버에서 판정 전체를 멈추지 않는다).
+pub async fn report_waits(pool: &PgPool, thread_root_id: &str, agent_id: &str) -> bool {
+    match super::mcp::objective::open_under(pool, thread_root_id, agent_id).await {
+        Ok(o) => o.any(),
+        Err(e) => {
+            eprintln!(
+                "turn end judge: open-under read failed ({}) — closing on report as before",
+                kind_of(&e)
+            );
+            false
+        }
+    }
+}
 
 /// 판정을 켠다(프로세스에 한 번). 두 번째 부름은 무시한다. `mode` 가 [`Mode::On`] 이면 판정대로 뿌리 작업을 닫는다.
 pub fn enable(pool: PgPool, mode: Mode) {
@@ -961,7 +981,11 @@ pub async fn judge_late(
     };
     let skip = match (mode, &target, close) {
         (Mode::On, Some(t), Some(c)) => {
-            close_root(pool, &t.work_id, agent_id, &thread, lease_id, c).await?
+            if c.by == "report" && report_waits(pool, &thread, agent_id).await {
+                Some(Skip::OpenUnder)
+            } else {
+                close_root(pool, &t.work_id, agent_id, &thread, lease_id, c).await?
+            }
         }
         _ => None,
     };
@@ -1294,11 +1318,12 @@ mod tests {
             Skip::OpenChild,
             Skip::LiveTurn,
             Skip::PendingMessage,
+            Skip::OpenUnder,
         ]
         .iter()
         .map(|s| s.as_str())
         .collect();
-        assert_eq!(names.len(), 5);
+        assert_eq!(names.len(), 6);
     }
 
     /// 닫는 문장은 뿌리에만 닿는다 — 하위 작업(부모·위임이 있는 행)은 조건에서 빠진다.

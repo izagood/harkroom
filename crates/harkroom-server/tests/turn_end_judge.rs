@@ -558,6 +558,41 @@ async fn on_mode_closes_only_settled_roots() {
     assert_eq!((j.verdict, j.closed), (Verdict::WaitingOnHuman, false));
     assert_eq!(st(e.state(&t.work).await), open());
 
+    // ②′ N9c — 보고를 냈지만 그 에이전트가 관리자인 이 스레드 계획에 안 끝난 단계가 남았다 → 보고는 받되 뿌리는 닫지 않는다
+    // (`open_under`). 단계가 끝나면 같은 보고로 닫힌다. 실패는 열린 것이 있어도 그대로 닫힌다(위 ②).
+    let t = e.turn().await;
+    let plan = |state: &str| {
+        format!(
+            r#"{{"goal":"g","managerId":"{}","groups":[],"steps":[{{"id":"s1","title":"a","state":"{state}"}}]}}"#,
+            e.agent
+        )
+    };
+    sqlx::query(
+        "insert into thread_plan(root_id, channel_id, doc) values ($1::uuid, $2::uuid, $3::jsonb)",
+    )
+    .bind(&t.cause)
+    .bind(&e.ch)
+    .bind(plan("active"))
+    .execute(&e.admin)
+    .await
+    .unwrap();
+    e.says(&t, "user", r#"{"kind":"report"}"#).await;
+    e.read(&e.agent, &t.cause).await;
+    let j = e.finish(&t).await;
+    assert_eq!(j.verdict, Verdict::Settled);
+    assert_eq!((j.closed, j.skip), (false, Some(Skip::OpenUnder)));
+    assert_eq!(st(e.state(&t.work).await), open());
+    assert_eq!(e.events(&t.work).await[0]["closeSkipped"], "open_under");
+    sqlx::query("update thread_plan set doc = $2::jsonb where root_id = $1::uuid")
+        .bind(&t.cause)
+        .bind(plan("done"))
+        .execute(&e.admin)
+        .await
+        .unwrap();
+    let j = e.rejudge(&t).await;
+    assert_eq!((j.closed, j.skip), (true, None));
+    assert_eq!(st(e.state(&t.work).await), done(true));
+
     // ③ 위임 — 하위 작업은 이 판정이 닫지 않는다. 뿌리는 열린 하위 위임·안 끝난 하위 작업이 있는 동안 닫히지 않는다.
     let t = e.turn().await;
     let deleg_msg = e
