@@ -4522,6 +4522,27 @@ export const en = {
   'saved.tabOpen': 'To do',
 
   // ---------------------------------------------------------------------------
+  // myTurn — 「내 차례」 화면(s219). 여러 스레드에 걸친 열린 카드 모음.
+  'myTurn.title': 'My turn',
+  'myTurn.sidebar': 'My turn',
+  'myTurn.badgeAria': '{count} cards waiting for you',
+  'myTurn.group.permission': 'Permissions',
+  'myTurn.group.ask': 'Questions',
+  'myTurn.group.blocked': 'Blocked',
+  'myTurn.newMark': 'New',
+  'myTurn.stale.threadDone': 'Thread finished',
+  'myTurn.stale.newerCard': 'Newer card exists',
+  'myTurn.openThread': 'Open thread →',
+  'myTurn.pickInThread': 'Choose in thread →',
+  'myTurn.empty': 'Nothing for you to decide right now',
+  'myTurn.emptyHint': 'When an agent asks you something, it shows up here and as a count in the sidebar.',
+  'myTurn.truncated': 'There are more — older ones are in their threads',
+  'myTurn.loading': 'Loading…',
+  'myTurn.loadFailed': "Couldn't load — {reason}",
+  'myTurn.retry': 'Try again',
+  'myTurn.answerFailed': "Couldn't answer — {reason}",
+
+  // ---------------------------------------------------------------------------
   // status — **판정 이름이 아니라 한 벌의 어휘다**(`speech` 머리말의 세 번째 경우).
   //
   // 이 셋(`available`·`away`·`dnd`)의 이름을 **두 화면이 그린다**: 고르는 자리

@@ -157,6 +157,11 @@ export interface AppState {
    * 열린 미리보기(아티팩트) 패널의 첨부(④). 스레드 패널과 같은 오른쪽 자리에 선다. 커뮤니티 스토어라 커뮤니티를
    * 바꾸면 함께 닫힌다 — 다른 서버의 토큰으로 이 서버의 문서를 열 일이 없다.
    */
+  /**
+   * 「내 차례」(s219) 화면이 본문을 빌렸나. 사이드바 줄(칠)과 `Workspace`(본문)가 같은 값을 본다.
+   * 채널로 가는 이동(`channelRevealSeq`)이 나면 `Workspace` 가 내려놓는다. 영속하지 않는다.
+   */
+  myTurnOpen: boolean;
   artifactPreview: AttachmentRow | null;
   /**
    * 그 카드를 **어느 칸에서** 눌렀나(designer 수정 1). 미리보기가 열린 동안 내용 칸은 둘 — 누른 칸 + 미리보기 —
@@ -563,7 +568,7 @@ export const NO_TEAMS: AgentTeamRow[] = [];
 const initial = {
   me: null, accounts: {}, groups: [], teams: null, channels: [], dms: [], activeChannelId: null, threadRootId: null,
   messages: {}, typing: {}, hasMore: {}, firstPageLoading: {}, backfilling: {}, olderFailed: {}, unread: [], reads: {}, dividerSeq: {},
-  online: [], terminalTarget: null, channelSheetId: null, artifactPreview: null, artifactPreviewFrom: null, channelSheetTab: null, leases: [], connected: false, link: 'online' as AppState['link'], offlineSince: null, threadFetch: null as AppState['threadFetch'], serverVersion: null, workspaceIconUrl: null,
+  online: [], terminalTarget: null, channelSheetId: null, myTurnOpen: false, artifactPreview: null, artifactPreviewFrom: null, channelSheetTab: null, leases: [], connected: false, link: 'online' as AppState['link'], offlineSince: null, threadFetch: null as AppState['threadFetch'], serverVersion: null, workspaceIconUrl: null,
   projectionStatus: null, projectionStatusError: null,
   channelPrefs: {}, channelSections: null, pins: {}, channelDocs: {}, channelMembers: {}, channelAutoMentions: {}, threadAgentModels: {}, threadPlans: {}, threadPlanDenied: {}, planAsks: {}, planFocus: null, drafts: {}, stickyMentions: {}, uploads: {},
   history: [], historyIndex: -1, notices: [], attachmentSaving: {}, saveToast: null, gates: [], notifiedGaps: {}, projectionBannerDismissed: null, serverCompatBannerDismissed: null, operatorStartupIssue: null, operatorStartupBannerDismissed: null,

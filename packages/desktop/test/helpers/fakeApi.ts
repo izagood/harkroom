@@ -223,6 +223,7 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     // "부르지 않았다" 도 단언할 수 있다.
     savedMessages: vi.fn(async (_state: 'open' | 'done') => []),
     savedSummary: vi.fn(async () => ({ openCount: 0, messageIds: [] as string[] })),
+    inboxTodayOpen: vi.fn(async () => ({ items: [], truncated: false, counts: { running: 0, waiting: 0 }, seenAt: null })),
     saveMessage: vi.fn(),
     updateSavedMessage: vi.fn(),
     unsaveMessage: vi.fn(async () => undefined),

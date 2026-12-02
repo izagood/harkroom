@@ -14,6 +14,7 @@
   "GET /exec/agents/:p/credentials": "0.5.143",
   "GET /exec/credentials": "0.5.143",
   "GET /exec/key-links": "0.5.143",
+  "GET /inbox/today/open": "0.4.445",
   "GET /invites": "0.4.276",
   "GET /settings/memory-cleanup": "0.5.87",
   "GET /threads/:p/plan": "0.4.373",
