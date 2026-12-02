@@ -17,6 +17,8 @@ import { systemText } from '../src/lib/systemText';
 import { systemLineShape } from '../src/lib/systemLine';
 import { translator } from '../src/i18n';
 import { fakeApi } from './helpers/fakeApi';
+import { useActiveStore } from '../src/state/communities';
+import { ApiError } from '../src/lib/api';
 
 const cred = (id: string, kind: ExecCredentialRow['kind'], over: Partial<ExecCredentialRow> = {}): ExecCredentialRow => ({
   id, name: id, kind, harnesses: kind === 'local' ? [] : ['claude-code'], keyLinkId: null, operatorId: null, poolName: null, usable: true, ...over,
@@ -80,6 +82,70 @@ describe('AgentExecCredentials', () => {
     await screen.findByTestId('exec-credentials-error');
   });
 });
+
+describe('AgentExecCredentials 풀 줄 이름 바꾸기(N14e)', () => {
+  const POOL = cred('p1', 'pool', { name: 'claude-code pool a1b2c3', operatorId: 'op-mine', poolName: 'team' });
+  const OTHER = cred('p2', 'pool', { name: 'claude-code pool d4e5f6', operatorId: 'op-other', poolName: 'lab' });
+  const op = (id: string, ownerAccountId: string) => ({ id, ownerAccountId, name: id, createdAt: '', lastSeenAt: null, revokedAt: null, online: true });
+  beforeEach(() => useActiveStore.getState().set({ me: { id: 'me' } as never }));
+  afterEach(() => useActiveStore.getState().set({ me: null as never }));
+  const setup = (over: Record<string, unknown> = {}) => {
+    const api = fakeApi({
+      execCredentials: vi.fn(async () => [POOL, OTHER, LOCAL]),
+      agentExecCredentials: vi.fn(async () => ({ configured: false, credentials: [] })),
+      operators: vi.fn(async () => [op('op-mine', 'me'), op('op-other', 'admin-sees-it')]),
+      ...over,
+    } as never);
+    setController(new Controller(api));
+    render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit={false} />);
+    return api;
+  };
+
+  it('연필은 내가 주인인 오퍼레이터의 풀 줄에만 선다 — poolName 이 보여도(관리자) 남의 것에는 없다', async () => {
+    setup();
+    await screen.findByTestId('exec-credential-rename-p1');
+    expect(screen.queryByTestId('exec-credential-rename-p2')).toBeNull();
+  });
+
+  it('Enter 로 저장하고 앞뒤 공백을 깎는다, 안내 문구가 보인다', async () => {
+    const api = setup();
+    fireEvent.click(await screen.findByTestId('exec-credential-rename-p1'));
+    const input = screen.getByTestId('exec-credential-rename-input-p1');
+    expect(screen.getByText(/채널 멤버에게 보인다/)).toBeTruthy();
+    fireEvent.change(input, { target: { value: '  회사 풀 ' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(api.renameExecCredential).toHaveBeenCalledWith('p1', '회사 풀'));
+  });
+
+  it('Esc·빈 값은 요청 없이 닫는다', async () => {
+    const api = setup();
+    fireEvent.click(await screen.findByTestId('exec-credential-rename-p1'));
+    fireEvent.keyDown(screen.getByTestId('exec-credential-rename-input-p1'), { key: 'Escape' });
+    fireEvent.click(screen.getByTestId('exec-credential-rename-p1'));
+    const input = screen.getByTestId('exec-credential-rename-input-p1');
+    fireEvent.change(input, { target: { value: '   ' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(api.renameExecCredential).not.toHaveBeenCalled();
+    expect(screen.getByTestId('exec-credential-rename-p1')).toBeTruthy();
+  });
+
+  it('409 면 같은 이름이 있다고 알리고 친 글자를 그대로 둔다', async () => {
+    setup({ renameExecCredential: vi.fn(async () => { throw new ApiError(409, 'conflict', 'conflict'); }) });
+    fireEvent.click(await screen.findByTestId('exec-credential-rename-p1'));
+    const input = screen.getByTestId('exec-credential-rename-input-p1') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'dup' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect((await screen.findByTestId('exec-credential-rename-error-p1')).textContent).toContain('같은 이름');
+    expect(input.value).toBe('dup');
+  });
+
+  it('오퍼레이터 목록을 못 읽으면 연필만 빠지고 자격 칸은 선다', async () => {
+    setup({ operators: vi.fn(async () => { throw new Error('nope'); }) });
+    await screen.findByTestId('exec-credential-p1');
+    expect(screen.queryByTestId('exec-credential-rename-p1')).toBeNull();
+  });
+});
+
 
 describe('ThreadCredentialChips', () => {
   it('허용된 줄만 고르개에 서고, 고르면 PUT 한다', async () => {

@@ -6,17 +6,24 @@
  *   설정했는데 비었음 = 막힘(빨강 + 「배정 기기 로컬로 돌리기」 한 버튼 = 로컬 체크 + 기본).
  * - 못 쓰는 줄은 목록에서 빼지 않는다 — 「쓸 수 없음」으로 남긴다. 이 에이전트의 하네스로 못 쓰는 줄은 흐리게 + 까닭.
  * - 쓰기는 누를 때마다 바로 서버에 간다(저장 바와 따로다). 고칠 수 있는 사람은 그 에이전트의 소유자뿐이다.
+ * - 풀 줄 이름 바꾸기(N14e, 서버 s308 ①): 그 오퍼레이터의 **주인**에게만 연필이 선다. `poolName` 은 관리자에게도
+ *   오므로 그것으로 가르지 않고 `GET /operators` 의 `ownerAccountId` 로 가른다(관리자는 서버가 403). 편집은 Operators
+ *   이름 바꾸기와 같은 인라인 꼴이다 — Enter·칸 밖 = 저장, Esc = 취소, 비우면 그대로. 이름은 글자로만 그린다.
  */
 import { useCallback, useEffect, useState } from 'react';
 import { getController } from '../../state/controller';
-import type { ExecCredentialRow, ExecKeyLinkRow } from '../../lib/api';
+import { useActiveStore } from '../../state/communities';
+import { ApiError, type ExecCredentialRow, type ExecKeyLinkRow } from '../../lib/api';
 import { useT } from '../../i18n/useT';
 
 const KEY_HARNESSES = ['claude-code', 'codex', 'opencode', 'kilo', 'pi', 'omp'] as const;
 const KINDS = ['key', 'pool', 'local'] as const;
 type Kind = (typeof KINDS)[number];
 
-type Loaded = { all: ExecCredentialRow[]; allowed: ExecCredentialRow[]; configured: boolean };
+type Loaded = { all: ExecCredentialRow[]; allowed: ExecCredentialRow[]; configured: boolean; myOperators: ReadonlySet<string> };
+
+/** 서버의 이름 규칙(`label(n, 64)`)과 같은 길이 — 앞뒤 공백은 서버도 깎는다. */
+const CRED_NAME_MAX = 64;
 
 /** 이 하네스로 쓸 수 있는 줄인가 — `harnesses` 가 비면(로컬) 어느 하네스든 된다. */
 export function credentialFitsHarness(row: Pick<ExecCredentialRow, 'harnesses'>, harness: string): boolean {
@@ -30,15 +37,22 @@ export function AgentExecCredentials({ agentId, harness, canEdit }: { agentId: s
   const [failed, setFailed] = useState(false);
   const [creating, setCreating] = useState(false);
 
+  const myId = useActiveStore((s) => s.me?.id ?? null);
   const load = useCallback(async () => {
     try {
       const api = getController().api;
-      const [all, mine] = await Promise.all([api.execCredentials(), api.agentExecCredentials(agentId)]);
-      setData({ all, allowed: mine.credentials, configured: mine.configured });
+      // 오퍼레이터 목록은 연필을 세울지 정하는 데만 쓴다 — 못 읽으면 연필만 빠지고 자격 칸은 그대로 선다.
+      const [all, mine, ops] = await Promise.all([
+        api.execCredentials(),
+        api.agentExecCredentials(agentId),
+        api.operators().catch(() => []),
+      ]);
+      const myOperators = new Set(myId ? ops.filter((o) => o.ownerAccountId === myId).map((o) => o.id) : []);
+      setData({ all, allowed: mine.credentials, configured: mine.configured, myOperators });
     } catch {
       setData('error');
     }
-  }, [agentId]);
+  }, [agentId, myId]);
   useEffect(() => { setData(null); void load(); }, [load]);
 
   const run = async (fn: (api: ReturnType<typeof getController>['api']) => Promise<void>) => {
@@ -142,7 +156,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit }: { agentId: s
                               : api.allowAgentExecCredential(agentId, row.id)))}
                           />
                           <div className={`flex flex-wrap items-center gap-1.5 text-body font-medium ${dim ? 'opacity-50' : ''}`}>
-                            {name}
+                            {row.kind === 'pool' && row.operatorId !== null && data.myOperators.has(row.operatorId)
+                              ? <PoolRowName row={row} onSaved={load} />
+                              : name}
                             <span className="rounded-row border border-border px-1.5 text-meta font-normal text-fg-muted">{kindLabel(row.kind)}</span>
                             {!row.usable && (
                               <span className="rounded-row border border-danger-border bg-danger-surface px-1.5 text-meta font-normal text-danger">{t('execCred.unusable')}</span>
@@ -279,5 +295,80 @@ function CreateKeyCredential({ harness, onDone }: { harness: string; onDone: (ma
         <button type="submit" disabled={!ready} className="rounded-row bg-accent px-3 py-1 text-meta font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50">{t('execCred.create.submit')}</button>
       </div>
     </form>
+  );
+}
+
+/**
+ * 풀 줄 이름 — 오퍼레이터 주인에게만 연필이 선다(Operators 이름 바꾸기와 같은 꼴). 저장하면 목록을 다시 읽는다.
+ * 실패해도 친 글자는 그대로 둔다. 409 는 「같은 이름이 있다」, 그 밖(403·405·네트워크)은 한 줄로 알린다.
+ */
+function PoolRowName({ row, onSaved }: { row: ExecCredentialRow; onSaved: () => Promise<void> }) {
+  const t = useT();
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const cancel = () => { setDraft(null); setError(null); };
+  const save = async (raw: string) => {
+    if (saving) return;
+    const name = raw.trim();
+    // 비었거나 바뀐 것이 없으면 요청 없이 닫는다 — 칸 밖을 누를 때마다 감사가 쌓이지 않게.
+    if (name === '' || name === row.name) { cancel(); return; }
+    setSaving(true);
+    setError(null);
+    try {
+      await getController().api.renameExecCredential(row.id, name);
+      await onSaved();
+      setDraft(null);
+    } catch (e) {
+      setError(e instanceof ApiError && e.status === 409 ? t('execCred.rename.duplicate') : t('execCred.rename.failed'));
+    } finally {
+      setSaving(false);
+    }
+  };
+  if (draft === null) {
+    return (
+      <span className="group inline-flex min-w-0 items-center gap-1">
+        <span className="min-w-0 truncate">{row.name}</span>
+        <button
+          type="button"
+          data-testid={`exec-credential-rename-${row.id}`}
+          aria-label={t('execCred.rename.action', { name: row.name })}
+          title={t('execCred.rename.action', { name: row.name })}
+          className="shrink-0 rounded-row p-0.5 text-fg-subtle opacity-60 hover:bg-surface-sunken hover:opacity-100"
+          onClick={() => { setError(null); setDraft(row.name); }}
+        >
+          <svg aria-hidden width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M11.5 2.5l2 2L6 12H4v-2z" />
+          </svg>
+        </button>
+      </span>
+    );
+  }
+  const hintId = `exec-credential-rename-hint-${row.id}`;
+  return (
+    <span className="block w-full font-normal">
+      <input
+        autoFocus
+        data-testid={`exec-credential-rename-input-${row.id}`}
+        aria-label={t('execCred.rename.label')}
+        aria-describedby={hintId}
+        aria-invalid={error ? true : undefined}
+        className="w-full max-w-sm rounded-row border border-accent bg-surface px-2 py-1 font-medium text-fg"
+        maxLength={CRED_NAME_MAX}
+        value={draft}
+        disabled={saving}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => { setError(null); setDraft(e.target.value); }}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return; // 한글 조합 중 Enter 는 글자 확정이다
+          if (e.key === 'Enter') { e.preventDefault(); void save(draft); }
+          if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+        }}
+        // 실패한 뒤의 blur 는 다시 저장하지 않는다 — 빨간 줄을 읽는 사이 같은 요청이 되풀이된다.
+        onBlur={() => { if (!error) void save(draft); }}
+      />
+      <span id={hintId} className="mt-1 block text-meta text-fg-subtle">{t('execCred.rename.hint')}</span>
+      {error && <span role="alert" data-testid={`exec-credential-rename-error-${row.id}`} className="mt-1 block text-meta text-danger">{error}</span>}
+    </span>
   );
 }
