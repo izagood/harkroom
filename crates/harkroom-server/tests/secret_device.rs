@@ -67,7 +67,7 @@ async fn world(pool: &PgPool, tag: &str) -> World {
     let secret = id(
         pool,
         "insert into secret(name, kind, owner_account_id) values ($1, 'text', $2::uuid) returning id::text",
-        &[&format!("SD_{tag}"), &owner],
+        &[&format!("sd_{tag}"), &owner],
     )
     .await;
     let op = |n: &str| format!("sd-op-{n}-{tag}");
@@ -197,7 +197,7 @@ async fn removing_a_device_suspends_grants_bound_to_it() {
     let on_b = id(&pool, GRANT, &[&w.secret, &w.agent, &w.b, &w.owner]).await;
     let other = id(
         &pool,
-        "insert into secret(name, kind, owner_account_id) values ('SD_remove_2', 'text', $1::uuid) returning id::text",
+        "insert into secret(name, kind, owner_account_id) values ('sd_remove_2', 'text', $1::uuid) returning id::text",
         &[&w.owner],
     )
     .await;
