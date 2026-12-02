@@ -188,6 +188,7 @@ pub mod root_budget;
 pub mod root_cascade;
 pub mod saved;
 pub mod search_rest;
+pub mod secret_device;
 pub mod secret_grant_give;
 pub mod secret_reveal;
 pub mod secret_writes;

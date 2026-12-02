@@ -32,6 +32,23 @@ pub const DEVICE_ALLOW_MANAGE_PRIVILEGES: &[(&str, &str)] = &[
     ("exec_key_link", "SELECT"),
 ];
 
+/// MO4 — 빼기가 그 기기에 묶인 비밀 부여를 세우는 데 쓰는 칸(`secret_device::SUSPEND_ON_REMOVE_SQL`). 없으면 빼기는 그대로 되고
+/// 세우기만 빠진다(로그 한 줄) — 막는 곳은 꺼내기 판정이다.
+pub const DEVICE_ALLOW_SUSPEND_PRIVILEGES: &[(&str, &str)] = &[
+    ("secret_grant.agent_id", "SELECT"),
+    ("secret_grant.operator_id", "SELECT"),
+    ("secret_grant.suspended_at", "SELECT"),
+    ("secret_grant.suspended_at", "UPDATE"),
+    ("secret_grant.suspend_reason", "UPDATE"),
+];
+
+static SUSPEND: OnceLock<()> = OnceLock::new();
+
+/// 빼기의 부여 세우기를 켠다 — `main.rs` 가 [`DEVICE_ALLOW_SUSPEND_PRIVILEGES`] 를 본 뒤.
+pub fn enable_suspend() {
+    let _ = SUSPEND.set(());
+}
+
 /// 더하기·빼기 스위치.
 pub const SWITCH_ENV: &str = "HARKROOM_MULTI_DEVICE";
 
@@ -311,6 +328,7 @@ pub async fn remove(
     agent: &str,
     operator: &str,
 ) -> Result<Result<(), Refusal>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
     let done = sqlx::query(
         "delete from agent_operator_allow w where w.agent_id = $1::uuid and w.operator_id = $2::uuid \
            and not exists (select 1 from agent_assignment a \
@@ -318,8 +336,17 @@ pub async fn remove(
     )
     .bind(agent)
     .bind(operator)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    if done.rows_affected() > 0 && SUSPEND.get().is_some() {
+        // MO4 — 그 기기에 묶인 이 에이전트의 비밀 부여를 같은 트랜잭션에서 세운다(막는 곳은 꺼내기 판정이고, 이것은 화면 위생이다).
+        sqlx::query(super::secret_device::SUSPEND_ON_REMOVE_SQL)
+            .bind(agent)
+            .bind(operator)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
     if done.rows_affected() == 0 {
         let assigned: bool = sqlx::query_scalar(
             "select exists (select 1 from agent_assignment where agent_id = $1::uuid and operator_id = $2::uuid)",

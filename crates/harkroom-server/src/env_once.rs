@@ -43,6 +43,8 @@ env_once! {
     AGENT_TURN_CAP = "HARKROOM_AGENT_TURN_CAP";
     /// 허용 표 더하기·빼기 스위치(`device_allow::parse_switch`).
     MULTI_DEVICE = "HARKROOM_MULTI_DEVICE";
+    /// 비밀 꺼내기 기기 판정 스위치(`secret_device::parse_switch`).
+    SECRET_DEVICE = "HARKROOM_SECRET_DEVICE";
     UI_CHECKLIST = "HARKROOM_UI_CHECKLIST";
     /// 스레드 집 규칙 그림자(`thread_home::parse_switch`).
     THREAD_HOME = "HARKROOM_THREAD_HOME";

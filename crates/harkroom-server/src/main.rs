@@ -5822,6 +5822,7 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_work_run(&pool).await;
             enable_path_wait(&pool).await;
             enable_device_allow(&pool).await;
+            enable_secret_device(&pool).await;
             enable_thread_home(&pool).await;
             enable_gate_shadow(&pool).await;
             enable_work_route(&pool).await;
@@ -6173,6 +6174,21 @@ async fn enable_device_allow(pool: &sqlx::PgPool) {
                     Ok(m) if m.is_empty() => {
                         eprintln!("front: device allow manage on (shadow)");
                         device_allow::enable_manage();
+                        match write::missing_in(
+                            pool,
+                            device_allow::DEVICE_ALLOW_SUSPEND_PRIVILEGES,
+                            &[],
+                        )
+                        .await
+                        {
+                            Ok(m) if m.is_empty() => device_allow::enable_suspend(),
+                            Ok(m) => eprintln!(
+                                "front: device allow remove keeps bound secret grants — missing privileges {m:?}"
+                            ),
+                            Err(_) => eprintln!(
+                                "front: device allow remove keeps bound secret grants — privilege check failed"
+                            ),
+                        }
                     }
                     Ok(m) => {
                         eprintln!("front: device allow manage off — missing privileges {m:?}")
@@ -6207,6 +6223,44 @@ async fn enable_gate_shadow(pool: &sqlx::PgPool) {
             e.as_database_error().map_or("io", |_| "db")
         ),
     }
+}
+
+/// MO4 비밀 꺼내기 기기 판정(`core/secret_device.rs`). 허용 표 기능(`enable_device_allow`) 뒤에 부른다 — 그것이 꺼져 있으면 `on` 을
+/// 받지 않고 `shadow` 로 내리고, 읽기 권한이 모자라면 끈다. 어느 쪽이든 크게 적는다(조용히 모든 꺼내기를 막지 않는다).
+async fn enable_secret_device(pool: &sqlx::PgPool) {
+    use harkroom_server::core::{device_allow, secret_device};
+    let want = secret_device::switch_from_env();
+    if want == secret_device::Mode::Off {
+        return;
+    }
+    let privileges_ok = match write::missing_in(pool, secret_device::SECRET_DEVICE_PRIVILEGES, &[])
+        .await
+    {
+        Ok(m) if m.is_empty() => true,
+        Ok(m) => {
+            eprintln!(
+                "front: !!! secret device check OFF — missing privileges {m:?} (asked {want:?})"
+            );
+            false
+        }
+        Err(e) => {
+            eprintln!(
+                "front: !!! secret device check OFF — privilege check failed ({}) (asked {want:?})",
+                e.as_database_error().map_or("io", |_| "db")
+            );
+            false
+        }
+    };
+    let mode = secret_device::settle(want, device_allow::pool().is_some(), privileges_ok);
+    if mode != want && privileges_ok {
+        eprintln!(
+            "front: !!! secret device check lowered to {mode:?} — device allow table is off (asked {want:?})"
+        );
+    }
+    if mode != secret_device::Mode::Off {
+        eprintln!("front: secret device check {mode:?}");
+    }
+    secret_device::enable(mode);
 }
 
 /// 스레드 집 규칙·오퍼레이터 최소 판 그림자(`core/thread_home.rs`). 스위치가 둘 다 꺼져 있거나 권한이 모자라면 켜지 않는다 — 스레드 임대는 그대로 돈다.
