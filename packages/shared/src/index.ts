@@ -1247,6 +1247,12 @@ export interface MessageRow {
    */
   unresolvedFailureCount: number | null;
   /**
+   * 그중 **자격 줄 때문에** 막힌 것의 수(s307 ④) — `failure.code` 가 `provider_lane` 이고 `laneCode` 가 자격 계열
+   * (`credential_blocked`·`wrong_channel`·`combo_*`)인 실패. 해소 규칙은 `unresolvedFailureCount` 와 같다.
+   * 사람이 자격 줄을 고치면 풀리는 막힘이라 따로 센다. **선택 필드다** — 이 칸을 모르는 옛 서버·픽스처는 없다로 읽는다.
+   */
+  credentialFailureCount?: number | null;
+  /**
    * 스레드의 **마지막 말**의 종류. `'progress'` 일 때만 '도는 중'일 수 있다 —
    * 실제로 도는지는 `lastAuthorId` 의 생존을 아는 클라이언트가 판정한다.
    */
