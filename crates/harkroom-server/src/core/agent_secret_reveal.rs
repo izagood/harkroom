@@ -491,8 +491,20 @@ pub(crate) async fn reveal_with(
         let device = match super::secret_device::read(&st.write, agent_id, operator_id, &s.id).await
         {
             Ok(d) => Some(d),
-            // 켜져 있으면 못 읽은 것을 통과로 읽지 않는다.
-            Err(e) if mode == super::secret_device::Mode::On => return Err(e),
+            // 켜져 있으면 못 읽은 것을 통과로 읽지 않는다. 소유자 화면에 거절이 보이게 접근 기록을 먼저 남긴다(security n1).
+            Err(e) if mode == super::secret_device::Mode::On => {
+                if log(
+                    "denied",
+                    Some(super::secret_device::CHECK_FAILED_REASON),
+                    None,
+                )
+                .await
+                .is_err()
+                {
+                    eprintln!("core: secret device check-failed log write failed");
+                }
+                return Err(e);
+            }
             Err(_) => {
                 eprintln!("core: secret device shadow read failed");
                 None
