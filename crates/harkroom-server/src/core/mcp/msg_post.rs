@@ -2492,6 +2492,17 @@ const TURN_CREDENTIAL_SQL: &str = "select credential_id::text from secret_turn_l
         and ended_at is null and expires_at > now() \
       order by created_at desc limit 1";
 
+/// 그 (에이전트, 스레드)의 살아 있는 최근 임대가 쓴 자격 줄 id. 읽지 못하면 None(DB 시험이 부른다).
+pub async fn turn_used_credential(w: &sqlx::PgPool, agent: &str, root: &str) -> Option<String> {
+    sqlx::query_scalar(TURN_CREDENTIAL_SQL)
+        .bind(agent)
+        .bind(root)
+        .fetch_optional(w)
+        .await
+        .ok()
+        .flatten()
+}
+
 async fn turn_credential_meta(
     w: &sqlx::PgPool,
     agent: &str,
@@ -2499,14 +2510,7 @@ async fn turn_credential_meta(
     meta: &mut Map<String, Value>,
 ) {
     let Some(root) = thread_root else { return };
-    let id: Option<String> = sqlx::query_scalar(TURN_CREDENTIAL_SQL)
-        .bind(agent)
-        .bind(root)
-        .fetch_optional(w)
-        .await
-        .ok()
-        .flatten();
-    if let Some(id) = id {
+    if let Some(id) = turn_used_credential(w, agent, root).await {
         meta.insert("credentialId".into(), Value::String(id));
     }
 }

@@ -136,6 +136,119 @@ fn tag(a: &Answer) -> String {
     }
 }
 
+/// 그 임대에 적힌 「턴이 실제 쓴 자격」(s307 ②, 마이그레이션 217).
+async fn lease_credential(pool: &PgPool, lease: &str) -> Option<String> {
+    sqlx::query_scalar("select credential_id::text from secret_turn_lease where id = $1::uuid")
+        .bind(lease)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// s307 ② — 턴 답이 고른 자격 줄 id 가 그 턴의 임대에 적히고, 글 올리기 길은 그 (에이전트, 스레드)의
+/// 살아 있는 최근 임대에서 그 id 를 읽는다. 다른 에이전트·다른 스레드·끝난 임대·지운 줄이면 없다.
+#[tokio::test]
+async fn turn_records_the_credential_it_used_and_posts_read_it() {
+    use harkroom_server::core::mcp::msg_post::turn_used_credential;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let st = reveal::load_state(pool.clone())
+        .await
+        .unwrap()
+        .with_combo(true)
+        .with_credential(true);
+    let owner = one(
+        &pool,
+        "insert into account(handle, display_name, kind, login_id, role, is_admin) \
+         values ('tu-owner', 'tu-owner', 'human', 'tu-owner', 'member', false) returning id::text",
+        &[],
+    )
+    .await;
+    let bot = agent(&pool, "tu-bot", &owner).await;
+    let other = agent(&pool, "tu-other", &owner).await;
+    let ch = one(
+        &pool,
+        "insert into channel(name, kind) values ('tu-one', 'standard') returning id::text",
+        &[],
+    )
+    .await;
+    let op = one(
+        &pool,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, 'tu', 'tu-op-hash') returning id::text",
+        &[&owner],
+    )
+    .await;
+    let local = one(
+        &pool,
+        "select id::text from exec_credential where kind = 'local'",
+        &[],
+    )
+    .await;
+    let line = one(
+        &pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name) \
+         values ('tu-pool-line', 'pool', array['claude-code'], $1::uuid, 'claude-code', 'main') returning id::text",
+        &[&op],
+    )
+    .await;
+
+    // ── 1. 설정하지 않은 에이전트 — 로컬로 돌고, 임대에 로컬 줄 id 가 적힌다. 글 길은 그것을 읽는다.
+    let r1 = message(&pool, &ch, &owner).await;
+    let l1 = lease(&pool, "tu-tok-1", &bot, &op, &owner, &ch, &r1).await;
+    assert_eq!(lease_credential(&pool, &l1).await, None);
+    let a1 = cc::turn_credential(&st, &bot, &op, &l1, "tu-tok-1")
+        .await
+        .unwrap();
+    assert_eq!(tag(&a1), "local");
+    assert_eq!(lease_credential(&pool, &l1).await, Some(local.clone()));
+    assert_eq!(
+        turn_used_credential(&pool, &bot, &r1).await,
+        Some(local.clone())
+    );
+    // 같은 스레드의 다른 에이전트는 이 임대를 읽지 않는다.
+    assert_eq!(turn_used_credential(&pool, &other, &r1).await, None);
+
+    // ── 2. 풀 줄을 기본으로 둔 뒤 새 스레드 — 그 줄이 적히고, 그 스레드의 글은 그 줄을 읽는다(앞 스레드는 그대로 로컬).
+    allow(&pool, &bot, &line, true).await;
+    let r2 = message(&pool, &ch, &owner).await;
+    let l2 = lease(&pool, "tu-tok-2", &bot, &op, &owner, &ch, &r2).await;
+    let a2 = cc::turn_credential(&st, &bot, &op, &l2, "tu-tok-2")
+        .await
+        .unwrap();
+    assert_eq!(tag(&a2), "pool:main");
+    assert_eq!(lease_credential(&pool, &l2).await, Some(line.clone()));
+    assert_eq!(
+        turn_used_credential(&pool, &bot, &r2).await,
+        Some(line.clone())
+    );
+    assert_eq!(
+        turn_used_credential(&pool, &bot, &r1).await,
+        Some(local.clone())
+    );
+
+    // ── 3. 끝난 임대는 읽지 않는다.
+    run(
+        &pool,
+        "update secret_turn_lease set ended_at = now() where id = $1::uuid",
+        &[&l1],
+    )
+    .await;
+    assert_eq!(turn_used_credential(&pool, &bot, &r1).await, None);
+
+    // ── 4. 줄이 지워지면 임대 칸은 비고(set null) 임대 줄은 남는다. 글 길은 없음으로 읽는다.
+    run(
+        &pool,
+        "delete from exec_credential where id = $1::uuid",
+        &[&line],
+    )
+    .await;
+    assert_eq!(lease_credential(&pool, &l2).await, None);
+    assert_eq!(turn_used_credential(&pool, &bot, &r2).await, None);
+}
+
 #[tokio::test]
 async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_through() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
