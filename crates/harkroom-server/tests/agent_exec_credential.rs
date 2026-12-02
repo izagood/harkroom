@@ -622,3 +622,71 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
     run(&pool, "delete from message where id = $1::uuid", &[&r7]).await;
     assert_eq!(pinned(&pool, &r7, &bot).await, None);
 }
+
+/// s307 ③ — `message.fail` 이 자격 계열 실패에 싣는 「고칠 자격 id」는 그 (스레드, 에이전트)의 고정 줄이다.
+/// 다른 에이전트·다른 스레드의 고정은 읽지 않고, 줄이 지워져 비었으면(set null) 싣지 않는다.
+#[tokio::test]
+async fn failure_credential_id_is_the_thread_pin_of_that_agent() {
+    use harkroom_server::core::mcp::msg_post::pinned_credential;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let owner = one(
+        &pool,
+        "insert into account(handle, display_name, kind, login_id, role, is_admin) \
+         values ('fc-owner', 'fc-owner', 'human', 'fc-owner', 'member', false) returning id::text",
+        &[],
+    )
+    .await;
+    let bot = agent(&pool, "fc-bot", &owner).await;
+    let other = agent(&pool, "fc-other", &owner).await;
+    let ch = one(
+        &pool,
+        "insert into channel(name, kind) values ('fc-one', 'standard') returning id::text",
+        &[],
+    )
+    .await;
+    let root = message(&pool, &ch, &owner).await;
+    let root2 = message(&pool, &ch, &owner).await;
+    let op = one(
+        &pool,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, 'fc', 'fc-op-hash') returning id::text",
+        &[&owner],
+    )
+    .await;
+    let line = one(
+        &pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name) \
+         values ('fc-pool-line', 'pool', array['claude-code'], $1::uuid, 'claude-code', 'main') returning id::text",
+        &[&op],
+    )
+    .await;
+
+    // 고정이 없으면 없다.
+    assert_eq!(pinned_credential(&pool, &root, &bot).await, None);
+    run(
+        &pool,
+        "insert into thread_agent_credential(thread_root_id, agent_id, credential_id, set_by_kind) \
+         values ($1::uuid, $2::uuid, $3::uuid, 'turn')",
+        &[&root, &bot, &line],
+    )
+    .await;
+    assert_eq!(
+        pinned_credential(&pool, &root, &bot).await,
+        Some(line.clone())
+    );
+    // 같은 스레드의 다른 에이전트·같은 에이전트의 다른 스레드는 그 고정을 읽지 않는다.
+    assert_eq!(pinned_credential(&pool, &root, &other).await, None);
+    assert_eq!(pinned_credential(&pool, &root2, &bot).await, None);
+    // 줄이 지워지면 고정 줄은 남고(set null) 고칠 id 는 없다.
+    run(
+        &pool,
+        "delete from exec_credential where id = $1::uuid",
+        &[&line],
+    )
+    .await;
+    assert_eq!(pinned(&pool, &root, &bot).await.map(|p| p.0), Some(None));
+    assert_eq!(pinned_credential(&pool, &root, &bot).await, None);
+}
