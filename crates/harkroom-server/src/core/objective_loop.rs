@@ -1027,6 +1027,64 @@ pub async fn after_judged(agent_id: &str, lease_id: &str, j: &Judged) {
     }
 }
 
+/// 관리자가 그 스레드에서 맡은 열린 뿌리 작업(가장 최근 것).
+pub const ROOT_WORK_SQL: &str = "select id::text from work where parent_id is null and closed_at is null \
+      and thread_root_id = $1::uuid and assignee_account_id = $2::uuid order by created_at desc limit 1";
+
+/// 훑기 깨움(HD3′) — 턴 밖에서 미처분 단계가 새로 생긴 계획의 관리자를 그 뿌리 작업의 목적 루프 길로 한 번 부른다(턴 끝 검사와 같은
+/// 회차·간격·헛돎 멈춤을 탄다). 목적 루프가 `on` 이고 턴 끝 검사가 켜졌을 때만. 열린 뿌리 작업이 없으면 부르지 않는다
+/// (뿌리가 닫힌 스레드의 미처분은 그림자 `rootClosed` 로만 센다). 실패는 로그 한 줄로 삼킨다.
+pub async fn sweep_recall(root: &str, manager: &str, steps: &[(String, Shape)]) {
+    let Some(cfg) = CONFIG.get() else { return };
+    let Some(st) = cfg.post.as_ref() else { return };
+    if !plan_dispose::turn_enabled() {
+        return;
+    }
+    let work: Option<String> = match sqlx::query_scalar(ROOT_WORK_SQL)
+        .bind(root)
+        .bind(manager)
+        .fetch_optional(&cfg.pool)
+        .await
+    {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("objective loop: sweep recall skipped ({})", kind_of(&e));
+            return;
+        }
+    };
+    let Some(work) = work else { return };
+    let claimed = claim(
+        &st.write,
+        &work,
+        manager,
+        "plan.dispose",
+        cfg.stall.then_some(true),
+        true,
+    )
+    .await;
+    let res = match claimed {
+        Ok(Some((s, Ok(r)))) => schedule(st, root, manager, &work, &s, r, steps)
+            .await
+            .map(|_| ()),
+        Ok(Some((s, Err(Step::Stall(why @ ("card" | "cap_card")))))) => {
+            let cap = why == "cap_card";
+            let idle = if cap {
+                s.idle
+            } else {
+                s.idle.saturating_add(1)
+            };
+            post_card(st, root, manager, &work, &s, idle, cap)
+                .await
+                .map(|_| ())
+        }
+        Ok(_) => Ok(()),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = res {
+        eprintln!("objective loop: sweep recall failed ({})", kind_of(&e));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

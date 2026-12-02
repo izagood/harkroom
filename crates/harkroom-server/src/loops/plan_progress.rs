@@ -458,6 +458,11 @@ pub fn spawn(
                     for e in super::plan_dispose::sweep(p, ds).await? {
                         measure::record_with(record, e).await;
                     }
+                    // HD3′ — 훑기 깨움(스위치 `on`). 실패는 한 건씩 삼킨다.
+                    for w in super::plan_dispose::take_wakes(ds) {
+                        crate::core::objective_loop::sweep_recall(&w.root, &w.manager, &w.steps)
+                            .await;
+                    }
                 }
                 Ok::<(), sqlx::Error>(())
             })

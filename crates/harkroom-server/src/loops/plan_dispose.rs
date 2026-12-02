@@ -35,7 +35,7 @@ pub enum Mode {
     Shadow,
     /// 그림자 + 턴 끝 검사(HD2′) — 관리자의 뿌리 턴이 끝날 때 미처분 단계가 있으면 예약이 있어도 다시 부른다.
     Turn,
-    /// `turn` + 훑기 깨움(HD3′). 훑기 깨움이 들어오기 전에는 `turn` 과 같다.
+    /// `turn` + 훑기 깨움(HD3′) — 턴 밖에서 새로 미처분이 된 단계(시스템이 고쳐 시작 가능해짐·보류 시각 지남)가 생기면 관리자를 한 번 부른다.
     On,
 }
 
@@ -170,16 +170,70 @@ pub struct DisposeState {
     /// 뿌리 작업을 읽을 권한이 있나([`PLAN_DISPOSE_ROOT_PRIVILEGES`]).
     pub roots: bool,
     seen: HashMap<String, Seen>,
+    /// 훑기 깨움(HD3′, 스위치 `on`)을 하나.
+    pub wake: bool,
+    /// 첫 훑기를 마쳤나 — 첫 훑기는 기준만 적고 깨우지 않는다(켜는 날 모든 계획이 한꺼번에 깨지 않게).
+    primed: bool,
+    /// 계획 뿌리 id → 지난 훑기의 미처분 단계 id.
+    known: HashMap<String, HashSet<String>>,
+    /// 이번 훑기에서 깨울 것 — [`take_wakes`] 가 꺼내 간다.
+    wakes: Vec<Wake>,
 }
 
 impl DisposeState {
     pub fn new(roots: bool) -> Self {
         Self {
             roots,
-            seen: HashMap::new(),
+            ..Self::default()
+        }
+    }
+
+    /// [`new`](Self::new) 에 훑기 깨움을 켠 것.
+    pub fn waking(roots: bool) -> Self {
+        Self {
+            roots,
+            wake: true,
+            ..Self::default()
         }
     }
 }
+
+/// 훑기 깨움 한 건 — 관리자를 그 스레드 뿌리 작업의 목적 루프 길로 한 번 부른다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wake {
+    pub root: String,
+    pub manager: String,
+    /// 미처분 단계 — 새로 생긴 것이 앞이다, [`RECALL_STEPS`] 개까지.
+    pub steps: Vec<(String, judge::Shape)>,
+}
+
+/// 이번 훑기에서 깨울 것을 꺼낸다.
+pub fn take_wakes(state: &mut DisposeState) -> Vec<Wake> {
+    std::mem::take(&mut state.wakes)
+}
+
+/// 깨울 것인가(순수, HD3′) — 지난 훑기에 없던 미처분 단계가 생겼고, 관리자를 불렀을 것이고(`Would`), 관리자의 턴이 안 돌고,
+/// 자동 진행이 꺼져 있을 때. 첫 훑기(`primed` 아님)는 깨우지 않는다. 새로 생긴 단계 id 를 돌려준다.
+pub fn fresh_undisposed(
+    known: Option<&HashSet<String>>,
+    undisposed: &[(String, judge::Shape)],
+    recall: Recall,
+    manager_turn: bool,
+    auto: bool,
+    primed: bool,
+) -> Vec<String> {
+    if !primed || recall != Recall::Would || manager_turn || auto {
+        return vec![];
+    }
+    undisposed
+        .iter()
+        .filter(|(id, _)| known.is_none_or(|k| !k.contains(id)))
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// 자동 진행이 켜진 계획.
+pub const AUTO_SQL: &str = "select root_id::text from thread_plan where root_id = any($1::uuid[]) and auto_until is not null";
 
 /// 문서의 끝나지 않은 단계 담당(그룹 것 포함)과 관리자 id — 소문자, 겹칠 수 있다.
 pub fn account_ids(doc: &Value) -> Vec<String> {
@@ -382,6 +436,19 @@ pub async fn sweep(pool: &PgPool, state: &mut DisposeState) -> Result<Vec<Event>
         return Ok(vec![]);
     }
     let mut g = gather(pool, &plans, state.roots).await?;
+    state
+        .known
+        .retain(|root, _| plans.iter().any(|(r, _, _)| r == root));
+    let auto: HashSet<String> = if state.wake {
+        sqlx::query_scalar(AUTO_SQL)
+            .bind(plans.iter().map(|(r, _, _)| r.clone()).collect::<Vec<_>>())
+            .fetch_all(pool)
+            .await?
+            .into_iter()
+            .collect()
+    } else {
+        HashSet::new()
+    };
     let sweep_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
     let mut out = vec![];
     for (root, channel, doc) in &plans {
@@ -393,6 +460,40 @@ pub async fn sweep(pool: &PgPool, state: &mut DisposeState) -> Result<Vec<Event>
             summary.undisposed_total,
             g.stall_cards.contains(root),
         );
+        if state.wake
+            && let Some(manager) = doc["managerId"].as_str().map(str::to_lowercase)
+        {
+            let ids: HashSet<String> = summary.undisposed.iter().map(|(i, _)| i.clone()).collect();
+            let fresh = fresh_undisposed(
+                state.known.get(root),
+                &summary.undisposed,
+                recall,
+                manager_turn(&facts, &manager),
+                auto.contains(root),
+                state.primed,
+            );
+            if !fresh.is_empty() && is_uuid_shaped(&manager) {
+                let mut steps: Vec<(String, judge::Shape)> = summary
+                    .undisposed
+                    .iter()
+                    .filter(|(i, _)| fresh.contains(i))
+                    .chain(
+                        summary
+                            .undisposed
+                            .iter()
+                            .filter(|(i, _)| !fresh.contains(i)),
+                    )
+                    .cloned()
+                    .collect();
+                steps.truncate(RECALL_STEPS);
+                state.wakes.push(Wake {
+                    root: root.clone(),
+                    manager,
+                    steps,
+                });
+            }
+            state.known.insert(root.clone(), ids);
+        }
         // 관리자의 뿌리 작업이 다 닫혔나 — 뿌리 작업이 없거나 못 읽으면 모름.
         let root_closed = doc["managerId"]
             .as_str()
@@ -409,7 +510,13 @@ pub async fn sweep(pool: &PgPool, state: &mut DisposeState) -> Result<Vec<Event>
             sweep_ms,
         ));
     }
+    state.primed = true;
     Ok(out)
+}
+
+/// 관리자의 턴이 그 스레드에서 돌고 있나 — 돌면 그 턴 끝 검사(HD2′)가 맡는다.
+fn manager_turn(f: &Facts, manager: &str) -> bool {
+    f.turns.contains(manager)
 }
 
 #[cfg(test)]
@@ -434,6 +541,36 @@ mod tests {
             assert!(shadow_enabled(Some(raw)), "{raw}");
         }
         assert!(Mode::Turn > Mode::Shadow && Mode::On > Mode::Turn);
+    }
+
+    #[test]
+    fn sweep_wakes_only_on_fresh_undisposed_after_the_first_sweep() {
+        use crate::core::plan_dispose::Shape;
+        let u = vec![
+            ("s1".to_string(), Shape::Startable),
+            ("s2".to_string(), Shape::Idle),
+        ];
+        let known: HashSet<String> = ["s1".to_string()].into_iter().collect();
+        let fresh = |k, r, turn, auto, primed| fresh_undisposed(k, &u, r, turn, auto, primed);
+        // 새로 생긴 s2 만.
+        assert_eq!(
+            fresh(Some(&known), Recall::Would, false, false, true),
+            vec!["s2"]
+        );
+        // 처음 보는 계획이면 전부.
+        assert_eq!(
+            fresh(None, Recall::Would, false, false, true),
+            vec!["s1", "s2"]
+        );
+        // 첫 훑기·멈춤 카드·사람 관리자·도는 턴·자동 진행이면 깨우지 않는다.
+        assert!(fresh(None, Recall::Would, false, false, false).is_empty());
+        assert!(fresh(None, Recall::StallCard, false, false, true).is_empty());
+        assert!(fresh(None, Recall::NoAgentManager, false, false, true).is_empty());
+        assert!(fresh(None, Recall::Would, true, false, true).is_empty());
+        assert!(fresh(None, Recall::Would, false, true, true).is_empty());
+        // 이미 알던 것뿐이면 다시 깨우지 않는다.
+        let all: HashSet<String> = ["s1".to_string(), "s2".to_string()].into_iter().collect();
+        assert!(fresh(Some(&all), Recall::Would, false, false, true).is_empty());
     }
 
     #[test]
