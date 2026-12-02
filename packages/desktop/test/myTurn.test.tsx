@@ -10,7 +10,7 @@ import { chan, fakeApi } from './helpers/fakeApi';
 import { usePrefsStore } from '../src/state/prefsStore';
 
 /**
- * 「내 차례」(s219, jaebin 2026-12-02 A안) — 사이드바 줄 + 가운데 열린 카드 모음.
+ * 「내 차례」(s219, 소유자 2026-12-02 A안) — 사이드바 줄 + 가운데 열린 카드 모음.
  * Workspace 를 통째로 띄워 배선(줄 → 본문 → 스레드 열기 → 채널로 돌아감)을 잰다.
  */
 beforeEach(() => usePrefsStore.getState().setLocale('ko'));

@@ -4,7 +4,7 @@ import { getCommunityController, useCommunityRegistry } from '../state/communiti
 import { errorTextNow } from './errorText';
 
 /**
- * 「내 차례」(s219, jaebin 2026-12-02 A안) — 여러 스레드에 흩어진, **내가 답해야 하는 열린 카드**를
+ * 「내 차례」(s219, 소유자 2026-12-02 A안) — 여러 스레드에 흩어진, **내가 답해야 하는 열린 카드**를
  * 한 곳에 모은다. 서버 길은 이미 있다(`GET /inbox/today/open`, `inbox_today.rs`). 화면은 그 답을
  * 그대로 그리고, 묶음 순서만 여기서 정한다.
  *
