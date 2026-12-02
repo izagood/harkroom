@@ -26,7 +26,7 @@ pub(super) const RUN_OWNER_FROM: &str = "from inbox i ";
 pub(super) fn run_owner_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
-        crate::core::wake_source::either_if_on(RUN_OWNER_SQL, RUN_OWNER_FROM, " i ", 1)
+        crate::core::wake_only::alone(RUN_OWNER_SQL, RUN_OWNER_FROM, " i ", 1)
     })
 }
 

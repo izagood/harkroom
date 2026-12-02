@@ -252,13 +252,11 @@ fn oldest_unread_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
         // 깨움 행 정본(E3-3)이면 에이전트 줄은 깨움 행에서만 센다.
-        crate::core::wake_only::alone_or(
+        crate::core::wake_only::alone(
             OLDEST_UNREAD,
             "from inbox i ",
             " i ",
-            1,
-            crate::core::wake_source::open_if_on(OLDEST_UNREAD, OLDEST_UNREAD_MARK, "i.id", "hw"),
-        )
+            1)
     })
 }
 

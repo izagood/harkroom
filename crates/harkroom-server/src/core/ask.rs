@@ -962,7 +962,7 @@ pub const WOKEN_SQL: &str =
 fn woken_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
-        super::wake_source::either_if_on(WOKEN_SQL, super::wake_source::BARE_FROM, " ei where ", 1)
+        super::wake_only::alone(WOKEN_SQL, super::wake_source::BARE_FROM, " ei where ", 1)
     })
 }
 

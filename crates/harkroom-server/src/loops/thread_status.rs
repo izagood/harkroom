@@ -85,7 +85,7 @@ fn sql() -> &'static Sql {
             "select human_ask::text, failure::text, denied_mention::text, agent_wait::text, open_wake::text, \
                     open_report_wake::text, pending_mention::text, last::text, agent_involved, channel_id::text \
                from ({}) f",
-            crate::core::wake_source::either_if_on(
+            crate::core::wake_only::alone(
                 &g("thread_status_facts"),
                 crate::core::wake_source::FACTS_FROM,
                 " i join t ",

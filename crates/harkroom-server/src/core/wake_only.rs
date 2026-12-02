@@ -89,11 +89,6 @@ pub const WAKE_ONLY_ON_PRIVILEGES: &[(&str, &str)] = &[
     ("wake.inbox_id", "SELECT"),
 ];
 
-/// 에이전트 inbox 쓰기를 멈췄나(`on`) — 켜져 있으면 [`reads`] 도 켜져 있다.
-pub const fn writes() -> bool {
-    true
-}
-
 /// 글 `$1` 로 계정들 `$2` 에게 막 넣은 에이전트 inbox 줄 가운데, 같은 (계정, 글)에 inbox 없는 깨움 행이 있고 옛 문장이라면 그 줄을
 /// 바꿔 적었을 사유 짝이면 — 깨움 행의 사유(위임이면 팀도)를 맞추고 그 inbox 줄을 지운다. 옛 바꿔 적기 문장처럼 읽은 줄도 맞춘다
 /// (`delegate_inbox_convert`·위임 후속은 `read_at` 을 보지 않는다). 갈음으로 닫힌(`canceled`) 깨움은 고르지 않는다.
@@ -137,21 +132,6 @@ pub const VIA_EDIT_SQL: &str = "update wake set via_edit = true \
 pub const STALE_MARK_RETURNING_SQL: &str = "update wake set stale_notified_at = now() \
       where wire_id = any($1::bigint[]) and stale_notified_at is null and state in ('pending', 'delivered') \
      returning wire_id";
-
-/// 읽는 쪽이 깨움 행만 보나.
-pub const fn reads() -> bool {
-    true
-}
-
-/// 이 계정 종류의 폴·읽음·임대를 깨움 행에서 하나 — 켜져 있고 에이전트일 때만.
-pub fn for_kind(kind: &str) -> bool {
-    pick(reads(), kind)
-}
-
-/// [`for_kind`] 의 몸 — 스위치 값을 받는다(시험이 직접 부른다).
-pub fn pick(on: bool, kind: &str) -> bool {
-    on && kind == "agent"
-}
 
 /// 골든 `list_inbox_unread` 에서 바꾸는 낱말(정확히 한 번).
 pub const POLL_FROM: &str = "from inbox i join message m on m.id = i.message_id";
@@ -218,15 +198,6 @@ pub fn alone(sql: &str, from: &str, tail: &str, times: usize) -> String {
     sql.replace(from, &format!("{kw} {INBOX_SHAPE}{tail}"))
 }
 
-/// 켜져 있으면 [`alone`], 아니면 `otherwise`(지금 문장).
-pub fn alone_or(sql: &str, from: &str, tail: &str, times: usize, otherwise: String) -> String {
-    if reads() {
-        alone(sql, from, tail, times)
-    } else {
-        otherwise
-    }
-}
-
 /// 한 글로 부른 계정을 넣은 순서(번호 순)로 — inbox 줄과 깨움 행을 합친다(같은 번호는 한 번). 쓰는 트랜잭션 안에서 읽는다:
 /// 깨움 행은 같이 쓰기가 같은 트랜잭션에서 넣는다. inbox 줄도 읽는 까닭 — 같이 쓰기가 실패해 깨움 행이 아직 없는 에이전트를
 /// 빠뜨리지 않게(그 계정의 이벤트·수정 표시가 빠진다).
@@ -235,19 +206,6 @@ pub const NOTIFIED_ORDER_SQL: &str = "select x.account_id::text from (\
        union \
        select account_id, wire_id from wake where message_id = $1::uuid and state <> 'canceled' and wire_id is not null) x \
      order by x.id";
-
-/// 옛 순서 문장.
-pub const NOTIFIED_ORDER_INBOX_SQL: &str =
-    "select account_id::text from inbox where message_id = $1::uuid order by id";
-
-/// 켜져 있으면 [`NOTIFIED_ORDER_SQL`], 아니면 옛 문장.
-pub fn notified_order_sql() -> &'static str {
-    if reads() {
-        NOTIFIED_ORDER_SQL
-    } else {
-        NOTIFIED_ORDER_INBOX_SQL
-    }
-}
 
 /// 오래 안 읽힌 줄 표시 — 깨움 행에도 같은 시각을 찍는다(`$1` 은 inbox 문장이 표시한 번호들). 열린 깨움만.
 pub const STALE_MARK_SQL: &str = "update wake set stale_notified_at = now() \
@@ -274,7 +232,7 @@ pub async fn mark_read_for(
     kind: &str,
     ids: &[i64],
 ) -> Result<u64, sqlx::Error> {
-    if for_kind(kind) {
+    if kind == "agent" {
         mark_read(pool, account, ids).await
     } else {
         crate::core::wake_write::mark_read(pool, account, ids).await

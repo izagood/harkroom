@@ -153,7 +153,7 @@ pub async fn write_now(
     message_id: &str,
     accounts: &[String],
 ) -> Result<(), sqlx::Error> {
-    write_mode(conn, message_id, accounts, super::wake_only::writes()).await
+    write_mode(conn, message_id, accounts, true).await
 }
 
 /// [`write_now`] 의 몸 — `alone` 이면 옮긴 에이전트 inbox 줄을 지운다(E3-4, 시험이 직접 부른다). 한 묶음으로 돈다:

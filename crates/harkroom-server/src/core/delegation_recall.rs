@@ -76,20 +76,8 @@ pub const NOTICE_UNREAD: &str = "read_at is null";
 pub fn notice_exists_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
-        if super::wake_only::reads() {
-            // 깨움 행 정본(E3-3) — 위임자가 에이전트면 깨움 행에서만, 사람이면 inbox 줄에서 본다.
-            super::wake_only::alone(NOTICE_EXISTS_SQL, "from inbox where ", " ni where ", 1)
-        } else if super::wake_source::readers() {
-            super::wake_source::with_open_for_agents(
-                NOTICE_EXISTS_SQL,
-                NOTICE_UNREAD,
-                "inbox.id",
-                "inbox.account_id",
-                "nw",
-            )
-        } else {
-            NOTICE_EXISTS_SQL.to_owned()
-        }
+        // 깨움 행 정본(E3-3) — 위임자가 에이전트면 깨움 행에서만, 사람이면 inbox 줄에서 본다.
+        super::wake_only::alone(NOTICE_EXISTS_SQL, "from inbox where ", " ni where ", 1)
     })
 }
 

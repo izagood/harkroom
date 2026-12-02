@@ -17,21 +17,6 @@ pub const WAKE_SOURCE_PRIVILEGES: &[(&str, &str)] =
 /// 안 읽은 줄 문장의 `order by i.id` 앞에 끼우는 조건.
 pub const OPEN_WAKE_FILTER: &str = "and exists (select 1 from wake w where w.inbox_id = i.id and w.state in ('pending', 'delivered'))";
 
-/// 켜져 있나.
-pub const fn enabled() -> bool {
-    true
-}
-
-/// 이 계정 종류의 폴을 깨움 행에서 답하나 — 켜져 있고 에이전트일 때만.
-pub fn for_kind(kind: &str) -> bool {
-    pick(enabled(), kind)
-}
-
-/// [`for_kind`] 의 몸 — 스위치 값을 받는다(시험이 직접 부른다).
-pub fn pick(on: bool, kind: &str) -> bool {
-    on && kind == "agent"
-}
-
 /// 나머지 읽는 곳(ED)이 읽는 칸(표.칸, 권한) — 읽기 풀·쓰기 풀 둘 다에 있어야 켠다([`enable_readers`]).
 pub const WAKE_READER_PRIVILEGES: &[(&str, &str)] = &[
     ("wake.account_id", "SELECT"),
@@ -41,11 +26,6 @@ pub const WAKE_READER_PRIVILEGES: &[(&str, &str)] = &[
     ("wake.state", "SELECT"),
     ("inbox.id", "SELECT"),
 ];
-
-/// 나머지 읽는 곳이 깨움 행을 보나.
-pub const fn readers() -> bool {
-    true
-}
 
 /// 「안 읽은 inbox 줄」 조건(`marker`) 뒤에 「그 줄의 깨움이 열려 있다」를 붙인다 — 폴([`OPEN_WAKE_FILTER`])과 같은 줄만 남는다.
 /// `id` 는 그 문장에서 inbox 줄의 id 를 가리키는 글자(`i.id`·`inbox.id`), `tag` 는 문장마다 다른 별칭이다.
@@ -101,27 +81,6 @@ pub fn either(sql: &str, from: &str, tail: &str, times: usize) -> String {
         "wake_source: `{from}` appears {n} times, expected {times}"
     );
     sql.replace(from, &format!("from {EITHER}{tail}"))
-}
-
-/// 나머지 읽는 곳이 켜져 있으면 [`with_open`], 아니면 그대로.
-pub fn open_if_on(sql: &str, marker: &str, id: &str, tag: &str) -> String {
-    if readers() {
-        with_open(sql, marker, id, tag)
-    } else {
-        sql.to_owned()
-    }
-}
-
-/// 나머지 읽는 곳이 켜져 있으면 [`either`], 아니면 그대로. 깨움 행 정본(E3-3)이면 에이전트 줄은 깨움 행에서만 읽는다
-/// ([`crate::core::wake_only::alone`]).
-pub fn either_if_on(sql: &str, from: &str, tail: &str, times: usize) -> String {
-    if crate::core::wake_only::reads() {
-        crate::core::wake_only::alone(sql, from, tail, times)
-    } else if readers() {
-        either(sql, from, tail, times)
-    } else {
-        sql.to_owned()
-    }
 }
 
 #[cfg(test)]

@@ -249,11 +249,8 @@ pub const PULL_CANDIDATE_WAKE_SQL: &str = concat!(
 /// 지금 스위치대로의 pull 문장 짝 — 깨움 행 정본(E3-3, [`super::wake_only`])이면 담당의 안 읽힌 글을 깨움 행에서만 본다.
 pub fn pull_sqls_now() -> (&'static str, &'static str) {
     static S: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
-    if super::wake_only::reads() {
-        let (c, k) = S.get_or_init(pull_sqls_alone);
-        return (c.as_str(), k.as_str());
-    }
-    pull_sqls(super::wake_source::readers())
+    let (c, k) = S.get_or_init(pull_sqls_alone);
+    (c.as_str(), k.as_str())
 }
 
 /// [`pull_sqls_now`] 의 깨움 행 정본 판 — 깨움 조건 없는 문장의 `from inbox ib` 만 바꾼다.

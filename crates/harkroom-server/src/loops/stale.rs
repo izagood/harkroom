@@ -62,13 +62,11 @@ fn candidates_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
         // 깨움 행 정본(E3-3)이면 에이전트 줄은 깨움 행에서만 본다(표시 칸도 깨움 행의 것).
-        crate::core::wake_only::alone_or(
+        crate::core::wake_only::alone(
             CANDIDATES_SQL,
             "from inbox i ",
             " i ",
-            1,
-            crate::core::wake_source::open_if_on(CANDIDATES_SQL, STALE_UNREAD, "i.id", "sw"),
-        )
+            1)
     })
 }
 
@@ -200,24 +198,16 @@ async fn post_one(st: &PostState, group: &[Candidate]) -> Result<bool, sqlx::Err
         .bind(&ids)
         .fetch_all(&mut *tx)
         .await?;
-    // 쓰기 중단(E3-4)이면 에이전트 줄은 깨움 행에만 있다 — 깨움 행에 표시한 번호도 센다.
-    if crate::core::wake_only::writes() {
-        let woke: Vec<i64> = sqlx::query_scalar(crate::core::wake_only::STALE_MARK_RETURNING_SQL)
-            .bind(&ids)
-            .fetch_all(&mut *tx)
-            .await?;
-        marked.extend(
-            woke.into_iter()
-                .filter(|w| !marked.contains(w))
-                .collect::<Vec<_>>(),
-        );
-    } else if crate::core::wake_only::reads() {
-        // 깨움 행 정본(E3-3)이면 후보를 깨움 행에서 읽으므로 깨움 행에도 표시한다 — 다음 sweep 이 같은 줄을 다시 고르지 않게.
-        sqlx::query(crate::core::wake_only::STALE_MARK_SQL)
-            .bind(&ids)
-            .execute(&mut *tx)
-            .await?;
-    }
+    // 에이전트 줄은 깨움 행에만 있다(E3-4) — 깨움 행에 표시한 번호도 센다.
+    let woke: Vec<i64> = sqlx::query_scalar(crate::core::wake_only::STALE_MARK_RETURNING_SQL)
+        .bind(&ids)
+        .fetch_all(&mut *tx)
+        .await?;
+    marked.extend(
+        woke.into_iter()
+            .filter(|w| !marked.contains(w))
+            .collect::<Vec<_>>(),
+    );
     if marked.is_empty() {
         tx.commit().await?;
         return Ok(false);

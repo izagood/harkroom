@@ -465,7 +465,7 @@ pub(super) fn gate_awaiting_sql() -> &'static str {
     S.get_or_init(|| {
         let v: Value = serde_json::from_str(include_str!("../../../golden/sql_fragments.json"))
             .expect("golden/sql_fragments.json");
-        crate::core::wake_source::either_if_on(
+        crate::core::wake_only::alone(
             v["gate_awaiting"]
                 .as_str()
                 .expect("golden fragment gate_awaiting"),

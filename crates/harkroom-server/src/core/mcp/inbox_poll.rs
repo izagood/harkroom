@@ -331,10 +331,10 @@ async fn lease_entries(
 /// 턴 원천이 깨움 행이면(EB, [`crate::core::wake_source`]) 에이전트는 열린 깨움이 있는 줄만 읽는다.
 /// 깨움 행 정본이면([`crate::core::wake_only`], E3-2) 열린 깨움 행에서 읽는다.
 fn unread(me: &Account, leased: bool) -> InboxQuery {
-    if crate::core::wake_only::for_kind(&me.kind) {
+    if me.kind == "agent" {
         return InboxQuery::WakeOnly { unleased: leased };
     }
-    unread_from(crate::core::wake_source::for_kind(&me.kind), leased)
+    unread_from(false, leased)
 }
 
 /// 재기(E3-2) — 깨움 행 정본으로 읽은 id 와 inbox 길이 냈을 id 를 견줘, 다르면 로그 한 줄(id 만). 읽기가 실패하면 조용히 넘어간다.
@@ -344,7 +344,7 @@ async fn measure(
     leased: bool,
     rows: &[crate::core::inbox_list::InboxRow],
 ) {
-    if !crate::core::wake_only::for_kind(&me.kind) {
+    if me.kind != "agent" {
         return;
     }
     let Ok(inbox) = crate::core::inbox_list::unread_ids_by_inbox(pool, &me.id, leased).await else {
@@ -454,7 +454,7 @@ pub async fn answer_full(
         let w = lease_write?;
         lease_entries(w, &me.id, runner, holding).await.ok()?;
         // 깨움 행 정본이면 깨움 행에도 건다 — 폴은 깨움 행의 임대로 거른다. inbox 줄의 임대도 그대로 둔다(값을 `off` 로 내려도 잃지 않게).
-        if crate::core::wake_only::for_kind(&me.kind) {
+        if me.kind == "agent" {
             crate::core::wake_only::lease(w, &me.id, runner, holding, INBOX_LEASE_MS)
                 .await
                 .ok()?;
