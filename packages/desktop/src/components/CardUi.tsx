@@ -286,11 +286,13 @@ function useCard(): Ctx {
 }
 
 const btnBase = 'rounded px-2 py-1 font-medium disabled:opacity-60';
+// 조작 경계는 fg-subtle(라디오 원과 같은 값) — border-border 는 카드 면과 1.2~1.3:1 이라 안 보였다(WCAG 1.4.11 3:1).
+const OUTLINE_BTN = 'border border-fg-subtle bg-surface-raised text-fg hover:border-fg-muted hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface-raised disabled:border-border';
 function btnClass(origin: A2uiOrigin, outline = false): string {
   // 채운 버튼은 server_grant 의 결정 버튼뿐 — 거절은 outline(designer Q2-4).
   return origin === 'server_grant' && !outline
     ? `${btnBase} bg-accent text-fg-on-strong`
-    : `${btnBase} border border-border text-fg hover:bg-surface-hover`;
+    : `${btnBase} ${OUTLINE_BTN}`;
 }
 
 function usePress(onOk?: (extra: Partial<Press>) => void, onFail?: () => void) {
@@ -411,7 +413,7 @@ function CardChoice({ node }: { node: A2uiComponent }) {
   return (
     <div data-a2ui="ChoicePicker">
       {typeof node.label === 'string' && <div className="mb-1 text-meta text-fg-muted">{node.label}</div>}
-      <div data-testid="card-choice-list" role="radiogroup" className="flex flex-col overflow-hidden rounded-row border border-border">
+      <div data-testid="card-choice-list" role="radiogroup" className="flex flex-col overflow-hidden rounded-row border border-fg-subtle">
         {(node.options ?? []).map((o, i) => {
           const sel = on === i;
           const pending = busy && picked === i;
@@ -475,7 +477,7 @@ export function BundleRow({ node }: { node: A2uiComponent }) {
   const prompt = typeof (item as { prompt?: unknown }).prompt === 'string' ? (item as { prompt: string }).prompt : '';
   return (
     <button type="button" data-testid="card-bundle-row" onClick={() => press(node)}
-      className="flex w-full items-center justify-between gap-2 rounded-row border border-border px-2 py-1 text-left text-fg hover:bg-surface-hover">
+      className="flex w-full items-center justify-between gap-2 rounded-row border border-fg-subtle px-2 py-1 text-left text-fg hover:bg-surface-hover">
       <span className="truncate">{prompt || t('cardUi.bundleItem', { n: String((node.item ?? 0) + 1) })}</span>
       <span className="text-meta text-link">{t('cardUi.openSource')}</span>
     </button>
@@ -539,7 +541,7 @@ export function AccountSelect({ node: _node }: { node: A2uiComponent }) {
   };
   if (logins === null) {
     return (
-      <button type="button" data-testid="card-account-open" className={`${btnBase} border border-border text-fg hover:bg-surface-hover`} onClick={load}>
+      <button type="button" data-testid="card-account-open" className={`${btnBase} border border-fg-subtle text-fg hover:bg-surface-hover`} onClick={load}>
         {t('cardUi.account.pick')}
       </button>
     );
@@ -549,7 +551,7 @@ export function AccountSelect({ node: _node }: { node: A2uiComponent }) {
   return (
     <select data-testid="card-account-select" aria-label={t('cardUi.account.pick')} value={ctx.ghUser}
       onChange={(e) => ctx.setGhUser(e.target.value)}
-      className="rounded-row border border-border bg-surface px-2 py-1 text-body text-fg">
+      className="rounded-row border border-fg-subtle bg-surface px-2 py-1 text-body text-fg">
       <option value="">{t('cardUi.account.auto')}</option>
       {logins.map((l) => <option key={l} value={l}>{l}</option>)}
     </select>
@@ -618,7 +620,7 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   const reopen = canReopen && !pickAnyway && ask
     ? (
       <button type="button" data-testid="card-pick-anyway" onClick={() => setPickAnyway(true)}
-        className="mt-1 rounded-sm px-1 py-0.5 text-meta text-fg-subtle underline decoration-dotted underline-offset-2 hover:bg-surface-hover hover:text-fg-muted">
+        className="mt-1 rounded-sm px-1 py-0.5 text-meta text-fg-muted underline decoration-dotted underline-offset-2 hover:bg-surface-hover hover:text-fg">
         {t('speech.ask.pickAnyway', { n: ask.options.length })}
       </button>
     )
