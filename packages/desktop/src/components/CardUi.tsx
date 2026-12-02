@@ -18,7 +18,7 @@ import { getController } from '../state/controller';
 import { myPressOf } from '../lib/cardPressLine';
 import { useActiveStore } from '../state/communities';
 import { useLocale, useT } from '../i18n/useT';
-import { A2uiPicture, A2uiStat, A2uiTable, A2uiText, RejectBox, judgeTree } from './A2uiPicture';
+import { A2uiPicture, A2uiTable, A2uiText, RejectBox, StatBlock, groupShapes, judgeTree, shapeOf } from './A2uiPicture';
 import { readMergeDenial } from './MergeDenialPanel';
 import { A2uiChecklist } from './A2uiChecklist';
 import { readPermissionOnce } from './PermissionOncePanel';
@@ -334,12 +334,15 @@ function Node({ id }: { id: string }) {
     case 'Column':
       return (
         <div data-a2ui="Column" className="flex min-w-0 flex-col gap-2.5">
-          {groupGrants(node.children ?? [], ctx.byId).map((g) => (typeof g === 'string'
+          {groupStats(groupGrants(node.children ?? [], ctx.byId), ctx.byId).map((g) => (typeof g === 'string'
             ? <Node key={g} id={g} />
-            // 결정 버튼(승인·거절 …)은 한 가로 줄(designer Q4-e).
-            : <div key={g.join('|')} data-testid="card-grant-row" className="flex flex-wrap items-start gap-2">
-                {g.map((c) => <Node key={c} id={c} />)}
-              </div>))}
+            : 'stats' in g
+              // 이어진 같은 성격 Stat 은 예전 그림(A2uiPicture Column)처럼 한 덩이(12-02 mock2 T1·T2).
+              ? <StatBlock key={g.stats.join('|')} nodes={g.stats.map((id) => ({ id, node: ctx.byId.get(id)! }))} />
+              // 결정 버튼(승인·거절 …)은 한 가로 줄(designer Q4-e).
+              : <div key={g.grants.join('|')} data-testid="card-grant-row" className="flex flex-wrap items-start gap-2">
+                  {g.grants.map((c) => <Node key={c} id={c} />)}
+                </div>))}
         </div>
       );
     case 'Text':
@@ -348,7 +351,8 @@ function Node({ id }: { id: string }) {
     case 'Table':
       return <A2uiTable node={node} />;
     case 'Stat':
-      return <A2uiStat node={node} />;
+      // 예전 그림과 같은 판정·위젯 — 홀로 선 Stat 도 덩이 한 칸.
+      return <StatBlock nodes={[{ id, node }]} />;
     case 'Checklist':
       return <A2uiChecklist node={node} message={ctx.message} />;
     case 'Button':
@@ -652,6 +656,19 @@ function groupGrants(children: string[], byId: Map<string, A2uiComponent>): (str
     }
   }
   return out;
+}
+
+/** groupGrants 결과에서 이어진 같은 성격([shapeOf]) Stat 을 한 덩이로 묶는다. Stat 밖은 그대로. */
+function groupStats(items: (string | string[])[], byId: Map<string, A2uiComponent>): (string | { grants: string[] } | { stats: string[] })[] {
+  const shapes = items.map((g) => {
+    const n = typeof g === 'string' ? byId.get(g) : undefined;
+    return n?.component === 'Stat' ? shapeOf(n) : 'text';
+  });
+  return groupShapes(shapes).map((b) => {
+    const first = items[b.indexes[0]!]!;
+    if (b.shape === 'text') return typeof first === 'string' ? first : { grants: first };
+    return { stats: b.indexes.map((i) => items[i] as string) };
+  });
 }
 
 /** 「✓ {label} {time}」(남이 답했으면 · 누가) 또는 닫힌 줄 — 같은 글의 ask meta 에서만(새 요청 없음). */
