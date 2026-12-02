@@ -764,20 +764,24 @@ pub(crate) async fn post_tx(
     };
     // C2 — 글자 멘션 깨움 걷기. 에이전트가 글자로 적은 에이전트·팀 멘션은 깨우지 않는다. 게이트가 정한 부름에서 빼기만 한다.
     let mut calls = calls;
-    let text_route = if origin.system || origin.server_notice || origin.plan_auto_stamp.is_some() {
-        text_mention_wake::Route::System
-    } else if origin.tool_call
-        || origin.delegation.is_some()
-        || origin.call_obligation.is_some()
-        || origin.closes_delegation
-        || origin.service_call
-        || origin.meta.contains_key("ask")
-        || origin.meta.get("kind").and_then(Value::as_str) == Some("delegation")
-    {
-        text_mention_wake::Route::Tool
-    } else {
-        text_mention_wake::Route::Text
-    };
+    let text_route = text_mention_wake::route_of(text_mention_wake::Shape {
+        system: origin.system || origin.server_notice || origin.plan_auto_stamp.is_some(),
+        // `agent.call` — 머리 멘션(`tool_call`)·자기 조각(`delegation`)·의무 있는 부름(`call_obligation`)·위임 글.
+        agent_call: origin.tool_call
+            || origin.delegation.is_some()
+            || origin.call_obligation.is_some()
+            || origin.meta.get("kind").and_then(Value::as_str) == Some("delegation"),
+        result: origin.closes_delegation,
+        card: origin.service_call || origin.meta.contains_key("ask"),
+    });
+    // FX3c — `message.ask` 의 `to` 로 정한 받는 계정(`meta.ask.to.accountId`)은 도구 인자로 정한 대상이라 걷지 않는다.
+    let ask_to = origin
+        .meta
+        .get("ask")
+        .and_then(|a| a.get("to"))
+        .filter(|t| t.get("kind").and_then(Value::as_str) == Some("account"))
+        .and_then(|t| t.get("accountId"))
+        .and_then(Value::as_str);
     let text_stripped = text_mention_wake::apply(
         if author_is_agent {
             text_mention_wake::Author::Agent
@@ -786,6 +790,7 @@ pub(crate) async fn post_tx(
         },
         text_route,
         author,
+        ask_to,
         &mut calls,
     );
     super::measure::text_wake_stripped(author, channel, text_stripped);
