@@ -1,5 +1,5 @@
 {
-  "_comment": "Contract cases for the message ui field (harkroom A2UI catalog v5). valid=true cases are also the renderer samples. code is the rejection code: 'too_large' for the byte cap (checked first), 'schema' for catalog.schema.json, otherwise checkUiStructure in src/a2ui.ts. TypeScript (test/a2uiCatalog.test.ts) checks this table; the server and both renderers read the same file. actions=true marks v2 pressable cases (Button, ChoicePicker): renderers without button support draw them as the rejection box. v5 Checklist cases are not marked actions (a checklist is not an action: no too_many_actions count, no press route). Every case is judged at the AGENT entrance (tier `agent`): order is size → tier (`unsupported`: a catalog component outside the agent allowlist, security B1) → schema → structure. Server-tier trees are pinned by tier-cases.json.",
+  "_comment": "Contract cases for the message ui field (harkroom A2UI catalog v6). valid=true cases are also the renderer samples. code is the rejection code: 'too_large' for the byte cap (checked first), 'schema' for catalog.schema.json, otherwise checkUiStructure in src/a2ui.ts. TypeScript (test/a2uiCatalog.test.ts) checks this table; the server and both renderers read the same file. actions=true marks v2 pressable cases (Button, ChoicePicker): renderers without button support draw them as the rejection box. v5 Checklist cases are not marked actions (a checklist is not an action: no too_many_actions count, no press route). Every case is judged at the AGENT entrance (tier `agent`): order is size → tier (`unsupported`: a catalog component outside the agent allowlist, security B1) → schema → structure. Server-tier trees are pinned by tier-cases.json.",
   "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
   "cases": [
     {
@@ -5344,6 +5344,820 @@
           }
         }
       ]
+    },
+    {
+      "name": "row-stats",
+      "note": "v6: standard Row of three metric Stats, defaults (justify start, align stretch)",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Row",
+                "children": [
+                  "a",
+                  "b",
+                  "c"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Stat",
+                "label": "p95",
+                "value": "182ms",
+                "delta": "+12",
+                "trend": "up"
+              },
+              {
+                "id": "b",
+                "component": "Stat",
+                "label": "errors",
+                "value": "0.4%"
+              },
+              {
+                "id": "c",
+                "component": "Stat",
+                "label": "throughput",
+                "value": "1,240/s"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "row-title-button",
+      "note": "v6: heading + button, justify spaceBetween, align center",
+      "valid": true,
+      "actions": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Row",
+                "justify": "spaceBetween",
+                "align": "center",
+                "children": [
+                  "t",
+                  "b"
+                ]
+              },
+              {
+                "id": "t",
+                "component": "Text",
+                "text": "Release candidate v0.5.233",
+                "variant": "heading"
+              },
+              {
+                "id": "b",
+                "component": "Button",
+                "label": "Changes",
+                "value": "changes"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "row-weights",
+      "note": "v6: child-side weight 2:1 (Text and Stat), align start",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Row",
+                "align": "start",
+                "children": [
+                  "t",
+                  "s"
+                ]
+              },
+              {
+                "id": "t",
+                "component": "Text",
+                "text": "Latency rose a little after last night's deploy but stays under the 200ms baseline.",
+                "weight": 2
+              },
+              {
+                "id": "s",
+                "component": "Stat",
+                "label": "p95",
+                "value": "182ms",
+                "weight": 1
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "row-grid",
+      "note": "v6: Row of two weighted Columns (the standard grid), with a Table forced onto its own line",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "r",
+                  "tb"
+                ]
+              },
+              {
+                "id": "r",
+                "component": "Row",
+                "justify": "stretch",
+                "children": [
+                  "c1",
+                  "c2"
+                ]
+              },
+              {
+                "id": "c1",
+                "component": "Column",
+                "weight": 1,
+                "children": [
+                  "h1",
+                  "s1"
+                ]
+              },
+              {
+                "id": "c2",
+                "component": "Column",
+                "weight": 1,
+                "children": [
+                  "h2",
+                  "s2"
+                ]
+              },
+              {
+                "id": "h1",
+                "component": "Text",
+                "text": "Cluster A",
+                "variant": "heading"
+              },
+              {
+                "id": "s1",
+                "component": "Stat",
+                "label": "usage",
+                "value": "71%"
+              },
+              {
+                "id": "h2",
+                "component": "Text",
+                "text": "Cluster B",
+                "variant": "heading"
+              },
+              {
+                "id": "s2",
+                "component": "Stat",
+                "label": "usage",
+                "value": "88%"
+              },
+              {
+                "id": "tb",
+                "component": "Table",
+                "columns": [
+                  "job",
+                  "fails"
+                ],
+                "rows": [
+                  [
+                    "nightly",
+                    "3"
+                  ]
+                ],
+                "weight": 3
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "row-empty",
+      "note": "v6: empty Row children is allowed and draws nothing",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "t",
+                  "r"
+                ]
+              },
+              {
+                "id": "t",
+                "component": "Text",
+                "text": "Nothing to show side by side."
+              },
+              {
+                "id": "r",
+                "component": "Row",
+                "children": []
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "row-weight-fraction",
+      "note": "v6: weight may be fractional",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Row",
+                "children": [
+                  "a",
+                  "b"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Stat",
+                "label": "x",
+                "value": "1",
+                "weight": 0.5
+              },
+              {
+                "id": "b",
+                "component": "Stat",
+                "label": "y",
+                "value": "2",
+                "weight": 1.5
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "row-bad-justify",
+      "note": "v6: justify outside the 7 standard values",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Row",
+                "justify": "left",
+                "children": [
+                  "a"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "row-bad-align",
+      "note": "v6: align outside the 4 standard values",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Row",
+                "align": "baseline",
+                "children": [
+                  "a"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "row-template-children",
+      "note": "v6: template-object children (data model) are refused",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Row",
+                "children": {
+                  "componentId": "a",
+                  "path": "/items"
+                }
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "row-unknown-key",
+      "note": "v6: Row accepts standard fields only (no gap/style)",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Row",
+                "gap": 8,
+                "children": [
+                  "a"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "row-too-many-children",
+      "note": "v6: more than 50 children",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Row",
+                "children": [
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a",
+                  "a"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "weight-zero",
+      "note": "v6: weight must be > 0",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Row",
+                "children": [
+                  "a"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x",
+                "weight": 0
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "weight-negative",
+      "note": "v6: weight must be > 0",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Row",
+                "children": [
+                  "a"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x",
+                "weight": -1
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "weight-too-big",
+      "note": "v6: weight above 100",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Row",
+                "children": [
+                  "a"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x",
+                "weight": 101
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "weight-string",
+      "note": "v6: weight is a number",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Row",
+                "children": [
+                  "a"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x",
+                "weight": "2"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "row-unknown-child",
+      "note": "v6: Row child id that does not exist",
+      "valid": false,
+      "code": "unknown_child",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Row",
+                "children": [
+                  "a",
+                  "ghost"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "row-shared-child",
+      "note": "v6: a child listed by both a Row and a Column",
+      "valid": false,
+      "code": "shared_child",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "r",
+                  "a"
+                ]
+              },
+              {
+                "id": "r",
+                "component": "Row",
+                "children": [
+                  "a"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "row-cycle",
+      "note": "v6: two Rows that hold each other are unreachable from root",
+      "valid": false,
+      "code": "unreachable",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "x"
+              },
+              {
+                "id": "r1",
+                "component": "Row",
+                "children": [
+                  "r2"
+                ]
+              },
+              {
+                "id": "r2",
+                "component": "Row",
+                "children": [
+                  "r1"
+                ]
+              }
+            ]
+          }
+        }
+      ]
     }
   ],
   "shapes": {
@@ -5739,6 +6553,564 @@
           [
             "text",
             1
+          ]
+        ]
+      }
+    ]
+  },
+  "rowLayout": {
+    "_comment": "Row line breaking (renderer rule, designer Row v1 section 2-2 — same as CSS flex-wrap; the schema only has the standard Row fields). gap 8 both ways. min-widths per child kind: desktop text 96 · metric Stat 140 · status Stat 160 · Button 0 (label width, never shrunk) · Table/Checklist full line; mobile the same except metric Stat 112. A Column/Row child's min is the largest min of its children (full if any child is full). Per child: full → takes the whole line, weight ignored. effective weight = weight, or 1 when justify is stretch and the child has no weight. basis = weight>0 ? min(min, line) : min(max(content, min), line). Lines: greedy in order — a child joins the line if line is empty or used + gap + basis <= line. Inside a line free = line − Σbasis − gap·(n−1); if Σweight>0 free goes to weighted children by ratio and justify has no effect; otherwise justify places the line: start | center (free/2 first) | end (free first) | spaceBetween (extra free/(n−1) between, n=1 → start) | spaceAround (free/n per child, half at each end) | spaceEvenly (free/(n+1) before each and at the end). xs are left offsets inside the line. Compare with tolerance 0.01.",
+    "gap": 8,
+    "minWidths": {
+      "desktop": {
+        "text": 96,
+        "metric": 140,
+        "status": 160,
+        "button": 0
+      },
+      "mobile": {
+        "text": 96,
+        "metric": 112,
+        "status": 160,
+        "button": 0
+      }
+    },
+    "items": [
+      {
+        "name": "stats-mobile-start",
+        "line": 250,
+        "justify": "start",
+        "children": [
+          {
+            "min": 112,
+            "content": 112
+          },
+          {
+            "min": 112,
+            "content": 112
+          },
+          {
+            "min": 112,
+            "content": 112
+          }
+        ],
+        "lines": [
+          [
+            0,
+            1
+          ],
+          [
+            2
+          ]
+        ],
+        "widths": [
+          [
+            112,
+            112
+          ],
+          [
+            112
+          ]
+        ],
+        "xs": [
+          [
+            0,
+            120
+          ],
+          [
+            0
+          ]
+        ]
+      },
+      {
+        "name": "stats-mobile-stretch",
+        "line": 250,
+        "justify": "stretch",
+        "children": [
+          {
+            "min": 112,
+            "content": 112
+          },
+          {
+            "min": 112,
+            "content": 112
+          },
+          {
+            "min": 112,
+            "content": 112
+          }
+        ],
+        "lines": [
+          [
+            0,
+            1
+          ],
+          [
+            2
+          ]
+        ],
+        "widths": [
+          [
+            121,
+            121
+          ],
+          [
+            250
+          ]
+        ],
+        "xs": [
+          [
+            0,
+            129
+          ],
+          [
+            0
+          ]
+        ]
+      },
+      {
+        "name": "stats-desktop-stretch",
+        "line": 616,
+        "justify": "stretch",
+        "children": [
+          {
+            "min": 140,
+            "content": 150
+          },
+          {
+            "min": 140,
+            "content": 150
+          },
+          {
+            "min": 140,
+            "content": 150
+          }
+        ],
+        "lines": [
+          [
+            0,
+            1,
+            2
+          ]
+        ],
+        "widths": [
+          [
+            200,
+            200,
+            200
+          ]
+        ],
+        "xs": [
+          [
+            0,
+            208,
+            416
+          ]
+        ]
+      },
+      {
+        "name": "weight-2-1",
+        "line": 246,
+        "justify": "start",
+        "children": [
+          {
+            "min": 96,
+            "content": 400,
+            "weight": 2
+          },
+          {
+            "min": 112,
+            "content": 112,
+            "weight": 1
+          }
+        ],
+        "lines": [
+          [
+            0,
+            1
+          ]
+        ],
+        "widths": [
+          [
+            116,
+            122
+          ]
+        ],
+        "xs": [
+          [
+            0,
+            124
+          ]
+        ]
+      },
+      {
+        "name": "weighted-and-content",
+        "line": 250,
+        "justify": "center",
+        "children": [
+          {
+            "min": 96,
+            "content": 80
+          },
+          {
+            "min": 112,
+            "content": 112,
+            "weight": 1
+          }
+        ],
+        "lines": [
+          [
+            0,
+            1
+          ]
+        ],
+        "widths": [
+          [
+            96,
+            146
+          ]
+        ],
+        "xs": [
+          [
+            0,
+            104
+          ]
+        ]
+      },
+      {
+        "name": "table-alone",
+        "line": 250,
+        "justify": "start",
+        "children": [
+          {
+            "min": 96,
+            "content": 150
+          },
+          {
+            "min": 0,
+            "content": 0,
+            "weight": 3,
+            "full": true
+          },
+          {
+            "min": 0,
+            "content": 80
+          }
+        ],
+        "lines": [
+          [
+            0
+          ],
+          [
+            1
+          ],
+          [
+            2
+          ]
+        ],
+        "widths": [
+          [
+            150
+          ],
+          [
+            250
+          ],
+          [
+            80
+          ]
+        ],
+        "xs": [
+          [
+            0
+          ],
+          [
+            0
+          ],
+          [
+            0
+          ]
+        ]
+      },
+      {
+        "name": "long-text-wraps",
+        "line": 250,
+        "justify": "start",
+        "children": [
+          {
+            "min": 96,
+            "content": 400
+          },
+          {
+            "min": 0,
+            "content": 60
+          }
+        ],
+        "lines": [
+          [
+            0
+          ],
+          [
+            1
+          ]
+        ],
+        "widths": [
+          [
+            250
+          ],
+          [
+            60
+          ]
+        ],
+        "xs": [
+          [
+            0
+          ],
+          [
+            0
+          ]
+        ]
+      },
+      {
+        "name": "title-button-between",
+        "line": 250,
+        "justify": "spaceBetween",
+        "children": [
+          {
+            "min": 96,
+            "content": 120
+          },
+          {
+            "min": 0,
+            "content": 90
+          }
+        ],
+        "lines": [
+          [
+            0,
+            1
+          ]
+        ],
+        "widths": [
+          [
+            120,
+            90
+          ]
+        ],
+        "xs": [
+          [
+            0,
+            160
+          ]
+        ]
+      },
+      {
+        "name": "between-alone-is-start",
+        "line": 250,
+        "justify": "spaceBetween",
+        "children": [
+          {
+            "min": 96,
+            "content": 400
+          },
+          {
+            "min": 0,
+            "content": 90
+          }
+        ],
+        "lines": [
+          [
+            0
+          ],
+          [
+            1
+          ]
+        ],
+        "widths": [
+          [
+            250
+          ],
+          [
+            90
+          ]
+        ],
+        "xs": [
+          [
+            0
+          ],
+          [
+            0
+          ]
+        ]
+      },
+      {
+        "name": "center",
+        "line": 250,
+        "justify": "center",
+        "children": [
+          {
+            "min": 0,
+            "content": 60
+          },
+          {
+            "min": 0,
+            "content": 60
+          }
+        ],
+        "lines": [
+          [
+            0,
+            1
+          ]
+        ],
+        "widths": [
+          [
+            60,
+            60
+          ]
+        ],
+        "xs": [
+          [
+            61,
+            129
+          ]
+        ]
+      },
+      {
+        "name": "end",
+        "line": 250,
+        "justify": "end",
+        "children": [
+          {
+            "min": 0,
+            "content": 60
+          }
+        ],
+        "lines": [
+          [
+            0
+          ]
+        ],
+        "widths": [
+          [
+            60
+          ]
+        ],
+        "xs": [
+          [
+            190
+          ]
+        ]
+      },
+      {
+        "name": "space-evenly",
+        "line": 250,
+        "justify": "spaceEvenly",
+        "children": [
+          {
+            "min": 0,
+            "content": 50
+          },
+          {
+            "min": 0,
+            "content": 50
+          },
+          {
+            "min": 0,
+            "content": 50
+          }
+        ],
+        "lines": [
+          [
+            0,
+            1,
+            2
+          ]
+        ],
+        "widths": [
+          [
+            50,
+            50,
+            50
+          ]
+        ],
+        "xs": [
+          [
+            21,
+            100,
+            179
+          ]
+        ]
+      },
+      {
+        "name": "space-around",
+        "line": 250,
+        "justify": "spaceAround",
+        "children": [
+          {
+            "min": 0,
+            "content": 50
+          },
+          {
+            "min": 0,
+            "content": 50
+          }
+        ],
+        "lines": [
+          [
+            0,
+            1
+          ]
+        ],
+        "widths": [
+          [
+            50,
+            50
+          ]
+        ],
+        "xs": [
+          [
+            35.5,
+            164.5
+          ]
+        ]
+      },
+      {
+        "name": "min-over-line",
+        "line": 250,
+        "justify": "start",
+        "children": [
+          {
+            "min": 300,
+            "content": 300,
+            "weight": 1
+          },
+          {
+            "min": 0,
+            "content": 40
+          }
+        ],
+        "lines": [
+          [
+            0
+          ],
+          [
+            1
+          ]
+        ],
+        "widths": [
+          [
+            250
+          ],
+          [
+            40
+          ]
+        ],
+        "xs": [
+          [
+            0
+          ],
+          [
+            0
           ]
         ]
       }

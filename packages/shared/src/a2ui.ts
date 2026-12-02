@@ -54,6 +54,14 @@
  * 체크는 자기 길(✓)로 가므로 누름 길 표(`press-routes.json`)에 없고, 누르는 컴포넌트 개수(`too_many_actions`)에도
  * 세지 않는다. 구조 검사: 제목·항목 라벨은 버튼 라벨과 같은 금지 글자 표(`label_chars`), 항목 id 는 한 목록 안에서
  * 서로 달라야 한다(`duplicate_option` — 선택지 값 중복과 같은 코드). 에이전트 층은 이로써 7개다(시험이 못 박는다).
+ *
+ * ## v6 에서 더한 것 — Row (에이전트 층, A2UI v1.0 기본 카탈로그 Row 그대로)
+ *
+ * 표준 칸만 받는다: `children`(id 배열, 0~50개 — 템플릿 객체는 데이터 모델이 없어 스키마가 거절)·`justify`
+ * (start 기본·center·end·spaceBetween·spaceAround·spaceEvenly·stretch)·`align`(start·center·end·stretch 기본).
+ * 표준의 자식 쪽 칸 `weight`(양수)는 에이전트 층 컴포넌트 모두가 받는다(Row 직계 자식이 아니면 그림에 영향 없음).
+ * 구조 검사는 Column 과 같다(children 로 나무를 이룬다). 그리는 규칙(줄바꿈)은 [`layoutA2uiRow`] 와
+ * cases.json 의 `rowLayout` 이 정하고, 두 렌더러가 같은 표로 맞춘다. 에이전트 층은 이로써 8개다.
  */
 
 /** createSurface 의 catalogId. 식별자일 뿐이라 이 URL 을 내려받지 않는다. */
@@ -74,10 +82,11 @@ export const HARKROOM_A2UI_COMPONENTS = [
   'GrantButton',
   'AccountSelect',
   'Checklist',
+  'Row',
 ] as const;
 
 /** 에이전트 층 — 에이전트가 쓰는 `ui` 와 저장된 `message.ui` 는 언제나 이 층이다. 허용 목록(B1). */
-export const A2UI_AGENT_COMPONENTS = ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist'] as const;
+export const A2UI_AGENT_COMPONENTS = ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist', 'Row'] as const;
 
 export const A2UI_TIER_NAMES = ['agent', 'server_choice', 'server_grant'] as const;
 export type A2uiTier = (typeof A2UI_TIER_NAMES)[number];
@@ -167,7 +176,95 @@ export interface A2uiComponent {
   title?: string;
   items?: A2uiChecklistItem[];
   notify?: A2uiChecklistNotify;
+  justify?: A2uiRowJustify;
+  align?: A2uiRowAlign;
+  weight?: number;
   [key: string]: unknown;
+}
+
+/** Row `justify`(v6, 표준 값 그대로). 기본 `start`. */
+export const A2UI_ROW_JUSTIFY = ['start', 'center', 'end', 'spaceBetween', 'spaceAround', 'spaceEvenly', 'stretch'] as const;
+export type A2uiRowJustify = (typeof A2UI_ROW_JUSTIFY)[number];
+/** Row `align`(v6, 표준 값 그대로). 기본 `stretch`. */
+export const A2UI_ROW_ALIGN = ['start', 'center', 'end', 'stretch'] as const;
+export type A2uiRowAlign = (typeof A2UI_ROW_ALIGN)[number];
+
+/** Row 줄바꿈 간격(가로·세로). StatRow·card-grant-row 와 같다. */
+export const A2UI_ROW_GAP = 8;
+
+/** Row 자식 종류별 최소 폭(designer Row v1 2-3절, cases.json `rowLayout.minWidths` 와 같다). Table·Checklist 는 줄 전체. */
+export const A2UI_ROW_MIN_WIDTHS = {
+  desktop: { text: 96, metric: 140, status: 160, button: 0 },
+  mobile: { text: 96, metric: 112, status: 160, button: 0 },
+} as const;
+
+/** 줄 나누기 입력 — 자식 하나. `content` 는 내용 한 줄 폭, `full` 이면 줄을 혼자 쓴다(weight 무시). */
+export interface A2uiRowItem {
+  min: number;
+  content: number;
+  weight?: number;
+  full?: boolean;
+}
+export interface A2uiRowLine {
+  /** 이 줄에 놓인 자식 index(원래 순서). */
+  items: number[];
+  widths: number[];
+  /** 줄 안 왼쪽 끝에서의 위치. */
+  xs: number[];
+}
+
+/**
+ * Row 줄 나누기(designer Row v1 2-2절 = CSS flex-wrap). 데스크톱은 CSS 가 같은 규칙으로 그리고, 모바일은
+ * 같은 식을 Dart 로 옮겨 그린다. 둘 다 cases.json 의 `rowLayout` 기대값으로 맞춘다.
+ */
+export function layoutA2uiRow(children: readonly A2uiRowItem[], line: number, justify: A2uiRowJustify = 'start', gap = A2UI_ROW_GAP): A2uiRowLine[] {
+  const L = Math.max(0, line);
+  const weightOf = (c: A2uiRowItem) => (c.full ? 0 : c.weight !== undefined && c.weight > 0 ? c.weight : justify === 'stretch' ? 1 : 0);
+  const basisOf = (c: A2uiRowItem) => (c.full ? L : weightOf(c) > 0 ? Math.min(c.min, L) : Math.min(Math.max(c.content, c.min), L));
+  const lines: number[][] = [];
+  let cur: number[] = [];
+  let used = 0;
+  children.forEach((c, i) => {
+    const b = basisOf(c);
+    if (cur.length > 0 && used + gap + b > L) {
+      lines.push(cur);
+      cur = [];
+      used = 0;
+    }
+    used += cur.length > 0 ? gap + b : b;
+    cur.push(i);
+  });
+  if (cur.length > 0) lines.push(cur);
+  return lines.map((items) => {
+    const n = items.length;
+    const widths = items.map((i) => basisOf(children[i] as A2uiRowItem));
+    const free = Math.max(0, L - widths.reduce((a, b) => a + b, 0) - gap * (n - 1));
+    const ws = items.map((i) => weightOf(children[i] as A2uiRowItem));
+    const sumW = ws.reduce((a, b) => a + b, 0);
+    let lead = 0;
+    let extra = 0;
+    if (sumW > 0) {
+      items.forEach((_, k) => {
+        widths[k] = (widths[k] as number) + (free * (ws[k] as number)) / sumW;
+      });
+    } else if (justify === 'center') lead = free / 2;
+    else if (justify === 'end') lead = free;
+    else if (justify === 'spaceBetween') extra = n > 1 ? free / (n - 1) : 0;
+    else if (justify === 'spaceAround') {
+      extra = free / n;
+      lead = extra / 2;
+    } else if (justify === 'spaceEvenly') {
+      extra = free / (n + 1);
+      lead = extra;
+    }
+    const xs: number[] = [];
+    let x = lead;
+    widths.forEach((w) => {
+      xs.push(x);
+      x += w + gap + extra;
+    });
+    return { items, widths, xs };
+  });
 }
 
 /** Checklist 한 항목(v5). `id` 는 한 목록 안에서 서로 다르다(`duplicate_option`). */

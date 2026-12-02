@@ -1,20 +1,20 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
-  "title": "harkroom A2UI catalog v5 — message ui payload",
-  "description": "A message's `ui` field: an A2UI v1.0 message list (createSurface then updateComponents) that may only place components from the harkroom catalog. Data shape only — look and spacing belong to the client theme. Structural rules JSON Schema cannot say (unique ids, references, root, cycles, one surface) live in src/a2ui.ts — plus the v2 action rules: action count, label characters, distinct option values — and are pinned by cases.json. v3 (R5 card unification B, Q0) adds five server-only components (TextField, BundleRow, ScopeList, GrantButton, AccountSelect) and `x-harkroom-tiers`: the schema describes every component, while WHO may place WHICH component is the tier allowlist, checked before the schema (checkUiTier in src/a2ui.ts, code `unsupported`). The agent entrance is always the `agent` tier. v4 adds links (Text spans, Table link cells; bad_link). v5 adds Checklist to the agent tier: a titled list of 1–20 items, each ticked by a person on its own route (not an action: it does not count toward too_many_actions and has no press-routes row). Item ids are distinct within the checklist (duplicate_option) and the title and item labels follow the label character rules (label_chars).",
+  "title": "harkroom A2UI catalog v6 — message ui payload",
+  "description": "A message's `ui` field: an A2UI v1.0 message list (createSurface then updateComponents) that may only place components from the harkroom catalog. Data shape only — look and spacing belong to the client theme. Structural rules JSON Schema cannot say (unique ids, references, root, cycles, one surface) live in src/a2ui.ts — plus the v2 action rules: action count, label characters, distinct option values — and are pinned by cases.json. v3 (R5 card unification B, Q0) adds five server-only components (TextField, BundleRow, ScopeList, GrantButton, AccountSelect) and `x-harkroom-tiers`: the schema describes every component, while WHO may place WHICH component is the tier allowlist, checked before the schema (checkUiTier in src/a2ui.ts, code `unsupported`). The agent entrance is always the `agent` tier. v4 adds links (Text spans, Table link cells; bad_link). v5 adds Checklist to the agent tier: a titled list of 1–20 items, each ticked by a person on its own route (not an action: it does not count toward too_many_actions and has no press-routes row). Item ids are distinct within the checklist (duplicate_option) and the title and item labels follow the label character rules (label_chars). v6 adds the A2UI v1.0 basic-catalog Row to the agent tier with its standard fields only: `children` (literal id list, 0–50; the template-object form is refused because harkroom has no data model), `justify` (start default, center, end, spaceBetween, spaceAround, spaceEvenly, stretch) and `align` (start, center, end, stretch default), plus the standard child-side `weight` (positive) on every agent-tier component. Line breaking is a renderer rule pinned by cases.json `rowLayout`.",
   "x-harkroom-catalog": {
     "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
     "a2uiVersion": "1.0",
     "components": [
       "Column", "Text", "Table", "Stat", "Button", "ChoicePicker",
       "TextField", "BundleRow", "ScopeList", "GrantButton", "AccountSelect",
-      "Checklist"
+      "Checklist", "Row"
     ]
   },
   "x-harkroom-tiers": {
-    "description": "Allowlists, not denylists (security B1). A component missing from a tier is refused at that tier with `unsupported`. `agent` is every ui an agent writes (message.post) and every stored message `ui` — a test pins it to the six v2 components plus the v5 Checklist (seven) so it never grows by accident. `server_choice` and `server_grant` trees are built by the server only (Q1 read-time projection) and are never stored in message.ui.",
-    "agent": ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker", "Checklist"],
+    "description": "Allowlists, not denylists (security B1). A component missing from a tier is refused at that tier with `unsupported`. `agent` is every ui an agent writes (message.post) and every stored message `ui` — a test pins it to the six v2 components plus the v5 Checklist and the v6 Row (eight) so it never grows by accident. `server_choice` and `server_grant` trees are built by the server only (Q1 read-time projection) and are never stored in message.ui.",
+    "agent": ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker", "Checklist", "Row"],
     "server_choice": ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker", "TextField", "BundleRow"],
     "server_grant": ["Column", "Text", "Table", "Stat", "ScopeList", "GrantButton", "AccountSelect"]
   },
@@ -32,6 +32,12 @@
       "pattern": "^[A-Za-z0-9_-]{1,64}$"
     },
     "shortText": { "type": "string", "maxLength": 200 },
+    "weight": {
+      "description": "A2UI v1.0 child-side weight (v6): how a direct child of a Row shares the free width, like flex-grow. Ignored elsewhere (a card has no fixed height).",
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 100
+    },
     "actionLabel": {
       "description": "Literal text on a button or option. No child component, binding or expression. Control, format (Cf) and bidi characters are refused by the structure check (label_chars).",
       "type": "string",
@@ -131,7 +137,7 @@
           "enum": [
             "Column", "Text", "Table", "Stat", "Button", "ChoicePicker",
             "TextField", "BundleRow", "ScopeList", "GrantButton", "AccountSelect",
-            "Checklist"
+            "Checklist", "Row"
           ]
         }
       },
@@ -147,7 +153,8 @@
         { "if": { "properties": { "component": { "const": "ScopeList" } } }, "then": { "$ref": "#/$defs/ScopeList" } },
         { "if": { "properties": { "component": { "const": "GrantButton" } } }, "then": { "$ref": "#/$defs/GrantButton" } },
         { "if": { "properties": { "component": { "const": "AccountSelect" } } }, "then": { "$ref": "#/$defs/AccountSelect" } },
-        { "if": { "properties": { "component": { "const": "Checklist" } } }, "then": { "$ref": "#/$defs/Checklist" } }
+        { "if": { "properties": { "component": { "const": "Checklist" } } }, "then": { "$ref": "#/$defs/Checklist" } },
+        { "if": { "properties": { "component": { "const": "Row" } } }, "then": { "$ref": "#/$defs/Row" } }
       ]
     },
     "Column": {
@@ -158,6 +165,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "Column" },
+        "weight": { "$ref": "#/$defs/weight" },
         "children": {
           "type": "array",
           "minItems": 1,
@@ -175,6 +183,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "Text" },
+        "weight": { "$ref": "#/$defs/weight" },
         "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
         "spans": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "$ref": "#/$defs/span" } },
         "variant": { "enum": ["heading", "body", "caption"] }
@@ -188,6 +197,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "Table" },
+        "weight": { "$ref": "#/$defs/weight" },
         "caption": { "$ref": "#/$defs/shortText" },
         "columns": {
           "type": "array",
@@ -214,6 +224,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "Stat" },
+        "weight": { "$ref": "#/$defs/weight" },
         "label": { "$ref": "#/$defs/shortText" },
         "value": { "type": "string", "minLength": 1, "maxLength": 40 },
         "unit": { "type": "string", "maxLength": 20 },
@@ -229,6 +240,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "Button" },
+        "weight": { "$ref": "#/$defs/weight" },
         "label": { "$ref": "#/$defs/actionLabel" },
         "value": { "$ref": "#/$defs/actionValue" },
         "allowedClickers": { "$ref": "#/$defs/allowedClickers" }
@@ -242,6 +254,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "ChoicePicker" },
+        "weight": { "$ref": "#/$defs/weight" },
         "label": { "$ref": "#/$defs/actionLabel" },
         "options": {
           "type": "array",
@@ -340,6 +353,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "Checklist" },
+        "weight": { "$ref": "#/$defs/weight" },
         "title": { "$ref": "#/$defs/shortText" },
         "items": {
           "type": "array",
@@ -357,6 +371,24 @@
         },
         "allowedClickers": { "$ref": "#/$defs/allowedClickers" },
         "notify": { "enum": ["none", "all_done"], "default": "none" }
+      }
+    },
+    "Row": {
+      "description": "v6 (agent tier): A2UI v1.0 basic-catalog Row, standard fields only. Children left to right in order; when they do not fit the line they wrap (renderer rule, cases.json rowLayout). `justify` places each line (stretch = every child without a weight grows as weight 1); `align` places children within a line (stretch = equal height).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "children"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "Row" },
+        "weight": { "$ref": "#/$defs/weight" },
+        "children": {
+          "type": "array",
+          "maxItems": 50,
+          "items": { "$ref": "#/$defs/id" }
+        },
+        "justify": { "enum": ["start", "center", "end", "spaceBetween", "spaceAround", "spaceEvenly", "stretch"], "default": "start" },
+        "align": { "enum": ["start", "center", "end", "stretch"], "default": "stretch" }
       }
     }
   }

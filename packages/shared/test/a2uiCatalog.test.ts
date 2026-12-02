@@ -8,6 +8,13 @@ import {
   A2UI_GRANT_ROUTES,
   A2UI_PRESS_ROUTES,
   A2UI_ROOT_ID,
+  A2UI_ROW_ALIGN,
+  A2UI_ROW_GAP,
+  A2UI_ROW_JUSTIFY,
+  A2UI_ROW_MIN_WIDTHS,
+  layoutA2uiRow,
+  type A2uiRowItem,
+  type A2uiRowJustify,
   A2UI_TIERS,
   A2UI_TIER_NAMES,
   A2UI_UI_MAX_BYTES,
@@ -133,8 +140,8 @@ describe('a2ui catalog v1 — cases.json', () => {
 describe('a2ui tiers — security B1 (agent entrance is an allowlist)', () => {
   const serverOnly = HARKROOM_A2UI_COMPONENTS.filter((n) => !(A2UI_AGENT_COMPONENTS as readonly string[]).includes(n));
 
-  it('the agent tier is the six v2 components plus v5 Checklist, pinned (growing it is a security decision)', () => {
-    expect([...A2UI_AGENT_COMPONENTS]).toEqual(['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist']);
+  it('the agent tier is the six v2 components plus v5 Checklist and v6 Row, pinned (growing it is a security decision)', () => {
+    expect([...A2UI_AGENT_COMPONENTS]).toEqual(['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist', 'Row']);
     expect(serverOnly).toEqual(['TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect']);
   });
 
@@ -272,10 +279,10 @@ describe('a2ui catalog v1 — the three pieces agree', () => {
     expect(schema.$defs.allowedClickers.enum).toEqual(['thread_viewers', 'requester']);
   });
 
-  it('only Column can hold children (structure check relies on it)', () => {
+  it('only Column and Row can hold children (structure check relies on it)', () => {
     for (const name of HARKROOM_A2UI_COMPONENTS) {
       const hasChildren = 'children' in schema.$defs[name].properties;
-      expect(hasChildren, name).toBe(name === 'Column');
+      expect(hasChildren, name).toBe(name === 'Column' || name === 'Row');
     }
   });
 
@@ -348,7 +355,7 @@ describe('a2ui v5 Checklist', () => {
   it('shape is pinned: closed objects, 1..20 items, item id pattern, notify enum', () => {
     const d = schema.$defs.Checklist;
     expect(d.additionalProperties).toBe(false);
-    expect(Object.keys(d.properties).sort()).toEqual(['allowedClickers', 'component', 'id', 'items', 'notify', 'title']);
+    expect(Object.keys(d.properties).sort()).toEqual(['allowedClickers', 'component', 'id', 'items', 'notify', 'title', 'weight']);
     expect(d.required).toEqual(['id', 'component', 'items']);
     expect(d.properties.title).toEqual({ $ref: '#/$defs/shortText' });
     expect(d.properties.items).toMatchObject({ minItems: 1, maxItems: 20 });
@@ -363,5 +370,54 @@ describe('a2ui v5 Checklist', () => {
     expect(A2UI_TIERS.server_choice).not.toContain('Checklist');
     expect(A2UI_TIERS.server_grant).not.toContain('Checklist');
     expect(A2UI_PRESS_ROUTES.some((r) => r.component === 'Checklist')).toBe(false);
+  });
+});
+
+describe('a2ui v6 Row (A2UI v1.0 basic catalog, standard fields only)', () => {
+  it('shape is the standard Row: children · justify · align (+ child-side weight), nothing else', () => {
+    const d = schema.$defs.Row;
+    expect(d.additionalProperties).toBe(false);
+    expect(Object.keys(d.properties).sort()).toEqual(['align', 'children', 'component', 'id', 'justify', 'weight']);
+    expect(d.required).toEqual(['id', 'component', 'children']);
+    expect(d.properties.justify.enum).toEqual([...A2UI_ROW_JUSTIFY]);
+    expect(d.properties.justify.default).toBe('start');
+    expect(d.properties.align.enum).toEqual([...A2UI_ROW_ALIGN]);
+    expect(d.properties.align.default).toBe('stretch');
+    expect(d.properties.children).toMatchObject({ type: 'array', maxItems: 50 });
+    expect(schema.$defs.weight).toMatchObject({ type: 'number', exclusiveMinimum: 0, maximum: 100 });
+  });
+
+  it('every agent-tier component takes weight; server-only components do not', () => {
+    for (const name of HARKROOM_A2UI_COMPONENTS) {
+      const has = schema.$defs[name].properties.weight !== undefined;
+      expect(has, name).toBe((A2UI_TIERS.agent as readonly string[]).includes(name));
+    }
+  });
+
+  it('is agent tier only and has no press route', () => {
+    expect(A2UI_TIERS.server_choice).not.toContain('Row');
+    expect(A2UI_TIERS.server_grant).not.toContain('Row');
+    expect(A2UI_PRESS_ROUTES.some((r) => r.component === 'Row')).toBe(false);
+  });
+
+  const rowLayout = JSON.parse(readFileSync(join(A2UI_DIR, 'cases.json'), 'utf8')).rowLayout as {
+    gap: number;
+    minWidths: typeof A2UI_ROW_MIN_WIDTHS;
+    items: { name: string; line: number; justify: A2uiRowJustify; children: A2uiRowItem[]; lines: number[][]; widths: number[][]; xs: number[][] }[];
+  };
+
+  it('rowLayout constants match cases.json', () => {
+    expect(rowLayout.gap).toBe(A2UI_ROW_GAP);
+    expect(rowLayout.minWidths).toEqual(A2UI_ROW_MIN_WIDTHS);
+  });
+
+  it.each(rowLayout.items.map((c) => [c.name, c] as const))('rowLayout %s', (_n, c) => {
+    const got = layoutA2uiRow(c.children, c.line, c.justify);
+    expect(got.map((l) => l.items)).toEqual(c.lines);
+    got.forEach((l, i) => {
+      l.widths.forEach((w, k) => expect(w).toBeCloseTo(c.widths[i]?.[k] as number, 2));
+      l.xs.forEach((x, k) => expect(x).toBeCloseTo(c.xs[i]?.[k] as number, 2));
+      expect(l.widths.length).toBe(c.widths[i]?.length);
+    });
   });
 });

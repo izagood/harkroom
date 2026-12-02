@@ -1,0 +1,79 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:harkroom/a2ui/a2ui_check.dart';
+import 'package:harkroom/a2ui/a2ui_row_layout.dart';
+import 'package:harkroom/a2ui/card_ui_view.dart';
+import 'package:harkroom/api/models.dart';
+import 'package:harkroom/i18n/i18n.dart';
+import 'package:harkroom/theme.dart';
+
+/// 버튼이 섞인 Row 는 B 틀([CardUiView])로 간다 — 예전 그림과 같은 줄 나누기([A2uiRowBox]).
+List<Object?> _tree(List<Map<String, Object?>> components) => [
+      {'version': '1.0', 'createSurface': {'surfaceId': 's1', 'catalogId': harkroomA2uiCatalogId}},
+      {'version': '1.0', 'updateComponents': {'surfaceId': 's1', 'components': components}},
+    ];
+
+MessageRow _msg(List<Object?> ui) => MessageRow.fromJson({
+      'id': 'm1',
+      'seq': 1,
+      'channelId': 'c1',
+      'authorId': 'a1',
+      'body': 'b',
+      'kind': 'user',
+      'meta': const <String, Object?>{},
+      'createdAt': '2026-11-01T00:00:00Z',
+      'ui': ui,
+      'uiOrigin': 'agent',
+    });
+
+Widget _host(Widget child, double width) => MaterialApp(
+      theme: harkroomTheme(Brightness.light),
+      home: I18n(
+        strings: stringsFor('en'),
+        child: Scaffold(
+          body: SingleChildScrollView(
+            child: Align(alignment: Alignment.topLeft, child: SizedBox(width: width, child: child)),
+          ),
+        ),
+      ),
+    );
+
+List<Object?> _ui(String title) => _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['r', 'e', 'tail']},
+      {'id': 'r', 'component': 'Row', 'justify': 'spaceBetween', 'align': 'center', 'children': ['h', 'b']},
+      {'id': 'h', 'component': 'Text', 'text': title, 'variant': 'heading'},
+      {'id': 'b', 'component': 'Button', 'label': 'Go', 'value': 'go', 'allowedClickers': 'requester'},
+      {'id': 'e', 'component': 'Row', 'children': <String>[]},
+      {'id': 'tail', 'component': 'Text', 'text': 'tail'},
+    ]);
+
+void main() {
+  testWidgets('넓은 폭: Text + Button 이 한 줄에 나란히(spaceBetween)', (tester) async {
+    await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(_ui('Deploy'))), 640));
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('card-row-r')), findsOneWidget);
+    final row = tester.getRect(find.byKey(const Key('card-row-r')));
+    final h = tester.getRect(find.ancestor(of: find.byKey(const Key('card-text-h')), matching: find.byType(A2uiRowSlot)));
+    final b = tester.getRect(find.ancestor(of: find.byKey(const Key('card-button-b')), matching: find.byType(A2uiRowSlot)));
+    expect(h.center.dy, closeTo(b.center.dy, 0.01));
+    expect(h.left, row.left);
+    expect(b.right, closeTo(row.right, 0.01));
+    // 버튼은 라벨 폭(줄 전체로 늘지 않는다).
+    expect(b.width, lessThan(row.width / 2));
+    // 빈 Row 는 그리지 않는다.
+    expect(find.byKey(const Key('card-row-e')), findsNothing);
+  });
+
+  testWidgets('~250 폭: 긴 제목이면 버튼이 다음 줄로, 넘침 없음', (tester) async {
+    await tester.pumpWidget(
+        _host(A2uiTierView.agent(message: _msg(_ui('A rather long heading that needs the whole line'))), 276));
+    expect(tester.takeException(), isNull);
+    final row = tester.getRect(find.byKey(const Key('card-row-r')));
+    expect(row.width, inInclusiveRange(240, 276));
+    final h = tester.getRect(find.ancestor(of: find.byKey(const Key('card-text-h')), matching: find.byType(A2uiRowSlot)));
+    final b = tester.getRect(find.ancestor(of: find.byKey(const Key('card-button-b')), matching: find.byType(A2uiRowSlot)));
+    expect(h.width, closeTo(row.width, 0.01));
+    expect(b.top - h.bottom, closeTo(8, 0.01));
+    expect(b.right, lessThanOrEqualTo(row.right + 0.01));
+  });
+}
