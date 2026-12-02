@@ -265,7 +265,7 @@ function StatusList({ children }: { children: ReactNode }) {
   return (
     <div
       data-testid="a2ui-status-list"
-      className="max-w-[560px] divide-y divide-border overflow-hidden rounded-[6px] border border-border bg-surface"
+      className="max-w-[560px] divide-y divide-border overflow-hidden rounded-[6px] border border-border-strong bg-surface"
     >
       {children}
     </div>
@@ -420,7 +420,7 @@ export function A2uiPicture({ ui, message = null, checklistDeps }: { ui: unknown
     <PictureBoundary fallback={<RejectBox />}>
       <div
         data-testid="a2ui-picture"
-        className="mt-2 w-fit min-w-[min(320px,100%)] max-w-full rounded-row border border-border bg-surface-raised px-3.5 py-3"
+        className="mt-2 w-fit min-w-[min(320px,100%)] max-w-full rounded-row border border-border-strong bg-surface-raised px-3.5 py-3"
       >
         {/* 홀로 선 숫자 Stat 도 타일 한 줄로(시안 5). 글 값 Stat 은 StatImpl 이 목록으로 감싼다. */}
         {verdict.rootType === 'Stat' && verdict.rootShape === 'metric' ? <StatRow>{surface}</StatRow> : surface}
@@ -537,7 +537,7 @@ export function A2uiStat({ node }: { node: A2uiComponent }) {
       role="group"
       aria-label={spoken}
       data-a2ui="Stat"
-      className="min-w-[140px] max-w-[220px] flex-[1_1_140px] rounded-[6px] border border-border bg-surface px-2.5 py-2"
+      className="min-w-[140px] max-w-[220px] flex-[1_1_140px] rounded-[6px] border border-border-strong bg-surface px-2.5 py-2"
     >
       <div aria-hidden="true" className="truncate text-[0.88em] text-fg-muted">{label}</div>
       <div aria-hidden="true" className="text-[1.6em] font-[650] leading-tight tabular-nums text-fg">
@@ -647,7 +647,7 @@ export function A2uiTable({ node }: { node: A2uiComponent }) {
   const caption = str(node.caption);
   const shown = open ? rows : rows.slice(0, A2UI_TABLE_FOLD);
   const rest = rows.length - shown.length;
-  const cell = 'border border-border px-2 py-1 align-top';
+  const cell = 'border border-border-strong px-2 py-1 align-top';
   // 숫자만 든 열은 줄바꿈하지 않는다. 글 열은 칸 폭에 상한을 두어 긴 칸이 줄바꿈된다(12-02 mock2 T3).
   const numericCol = columns.map((_, i) => rows.length > 0 && rows.every((r) => typeof r[i] === 'number'));
   const scrollRef = useRef<HTMLDivElement | null>(null);
