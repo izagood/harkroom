@@ -454,6 +454,35 @@ async fn loop_recalls_until_the_turn_declares_and_reads_only_that_turns_declarat
         .unwrap();
     assert_eq!(n.step, Step::Close("report"));
 
+    // ⑧-2 담당이 그 스레드에 새 글을 쓰면 진전이다(N8a). 루프가 담당 이름으로 세운 예약 대기 줄은 진전으로 치지 않는다 —
+    // 2회차는 그 줄이 섰는데도 진전 없는 회차로 센다.
+    {
+        const FIRE: &str = "update agent_wake set fired_at = now() where account_id = $1::uuid and fired_at is null";
+        let t = e.turn(true).await;
+        e.says(&t, "{}").await;
+        let j = e.finish(&t, Switch::On).await;
+        for (says, want) in [
+            (false, (1, 0)),
+            (false, (2, 1)),
+            (true, (3, 0)),
+            (false, (4, 1)),
+        ] {
+            if says {
+                e.says(&t, "{}").await;
+            }
+            let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                n.round.map(|r| (r.round, r.idle)),
+                Some(want),
+                "says={says}"
+            );
+            exec(&admin, FIRE, &[&e.agent]).await;
+        }
+    }
+
     // ⑨ 헛돎 멈춤 — 진전 없는 회차가 3번 이어지면 다시 부르지 않고, 담당 이름으로 사람 앞 카드 한 장을 세운다.
     const FIRE: &str =
         "update agent_wake set fired_at = now() where account_id = $1::uuid and fired_at is null";
