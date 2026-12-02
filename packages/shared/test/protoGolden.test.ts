@@ -96,6 +96,7 @@ const p2OperatorToServer = [
   { type: 'work.release', workId: ID, attempts: 2, reason: 'released' },
   { type: 'work.pull', requestId: 'q5', slotGeneration: 3, max: 2, leaseSecs: 120, agents: [ID] },
   { type: 'work.pull', requestId: 'q6', slotGeneration: 0, max: 1 },
+  { type: 'account.pools', accountPools: { 'claude-code': ['work', 'home'], codex: [] } },
   { type: 'runner.announce', runnerId: RUNNER, sessions: [session] },
   { type: 'runner.announce', runnerId: RUNNER, sessions: [], caps: ['interactive'] as unknown as Extract<OperatorToServerFrame, { type: 'runner.announce' }>['caps'] },
   { type: 'session.started', runnerId: RUNNER, session },

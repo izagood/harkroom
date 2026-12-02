@@ -451,6 +451,16 @@
     "max": 1
    },
    {
+    "type": "account.pools",
+    "accountPools": {
+     "claude-code": [
+      "work",
+      "home"
+     ],
+     "codex": []
+    }
+   },
+   {
     "type": "runner.announce",
     "runnerId": "r-00000000-0000-4000-8000-000000000002",
     "sessions": [
