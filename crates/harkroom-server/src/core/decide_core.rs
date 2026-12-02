@@ -508,6 +508,8 @@ pub enum Decision {
     ApproveOnce,
     ApproveHour,
     ApproveTurn,
+    /// MG3 — 범위 카드의 [이 범위 안 머지 허락]. 범위 요청(kind `scope`)에서만 승인이다.
+    ApproveScope,
     Deny,
 }
 
@@ -520,6 +522,7 @@ pub fn option_decision(option: &str) -> Option<Decision> {
         "approve_once" => Decision::ApproveOnce,
         "approve_hour" => Decision::ApproveHour,
         "approve_turn" => Decision::ApproveTurn,
+        "approve_scope" => Decision::ApproveScope,
         "deny" => Decision::Deny,
         _ => return None,
     })
@@ -552,6 +555,11 @@ pub fn rust_takes(s: Shape<'_>) -> Option<Decision> {
     // P3 B6 — 글 승인(`via: chat`)도 같은 허용 목록이다. 글 승인 입구(msg_post)가 선택지를 deny·approve_once·
     // approve_new_mandate 로 좁혀 들어오고, 결정 쓰기는 버튼과 같은 길(줄 `via` 만 chat)이다.
     let d = option_decision(s.option)?;
+    // MG3 — 범위 요청(kind `scope`)과 범위 선택지는 꼴이 어긋나도 전부 Rust 가 받는다: 승인 쓰기의 범위 갈래
+    // ([`super::decide_scope::write`])가 줄을 쓰거나 쓰기 없이 거절한다. 다른 길로 넘기지 않는다(허용 방식).
+    if s.kind == "scope" || d == Decision::ApproveScope {
+        return Some(d);
+    }
     // S5.4 — `once` 는 머지 거절 카드의 [이번 한 번](거절 기록 있음, 15d 부터 위임장이 있어도)에만 쓰기로 이어진다.
     // 0-1 ② — 그 밖의 `approve_once` + `once`(tool·command 요청, 거절 기록 없는 merge)는 TS 가 쓰기 없이 409 `not_once` 로
     // 돌려보낸다 — Rust 가 같은 답을 한다. `once` 는 입구가 `approve_once` 일 때만 싣는다 — 다른 선택지에 붙은 꼴은 맡지 않는다.

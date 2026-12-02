@@ -3171,6 +3171,15 @@ async fn main() {
                 eprintln!("front: permission new mandate core on");
             }
         }
+        // MG3 — 범위 줄의 회수·승인이 쓰는 칸(fail-closed: 없으면 범위 카드 승인은 쓰기 없이 거절되고 회수도 돌지 않는다).
+        // 스위치가 꺼져 있으면 보지 않는다. 승인은 위임장 줄 칸(C1)도 켜져 있어야 한다.
+        if harkroom_server::core::merge_scope::mode()
+            != harkroom_server::core::merge_scope::Mode::Off
+            && harkroom_server::core::decide_scope::check_scope_core(w).await
+            && harkroom_server::core::decide_scope::scope_core_on()
+        {
+            eprintln!("front: merge scope approve on");
+        }
     }
     // P3 B5 — 글 승인 입구 스위치: 글 승인이 고를 수 있는 결정(거절·[이번 한 번]·위임장 세우기)이 Rust 에서 다 켜졌을 때만
     // 넓은 체에 걸린 REST 글을 Rust 가 맡는다(fail-closed — 하나라도 꺼지면 글째 TS).

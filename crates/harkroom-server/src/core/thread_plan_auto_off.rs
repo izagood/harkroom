@@ -163,6 +163,7 @@ async fn switch_off(w: &sqlx::PgPool, root: &str, actor: &str) -> sqlx::Result<O
         .fetch_one(&mut *tx)
         .await?;
     let doc: Value = serde_json::from_str(&doc).unwrap_or(Value::Null);
+    super::merge_scope::revoke_for_thread(&mut tx, root, Some(actor), "human").await?;
     super::mcp::plan_write::emit_changed(&mut tx, &channel, root, rev, &doc, actor).await?;
     tx.commit().await?;
     Ok(Some(true))

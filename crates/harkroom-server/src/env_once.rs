@@ -68,6 +68,8 @@ env_once! {
     MERGE_SCOPE = "HARKROOM_MERGE_SCOPE";
     /// 게이트별 검토자 계정 id 목록(`review_verdict::Gates::from_env`).
     REVIEW_GATES = "HARKROOM_REVIEW_GATES";
+    /// 범위 카드를 받는 저장소 owner 목록(`merge_scope::Owners::from_env`) — 비면 아무 저장소도 받지 않는다.
+    MERGE_SCOPE_OWNERS = "HARKROOM_MERGE_SCOPE_OWNERS";
     /// avcs 서버 env 값(빈 값 거르기는 쓰는 쪽이 한다).
     AVCS_BASE_URL = "AVCS_BASE_URL";
     /// 첨부 상한(`attachment_upload::max_bytes_from_env`).

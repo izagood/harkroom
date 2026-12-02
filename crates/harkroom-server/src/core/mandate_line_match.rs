@@ -420,7 +420,9 @@ async fn candidate_lines(
     let lines: Vec<Cand> = cands
         .into_iter()
         .filter(|l| {
+            // 범위 줄(MG3)은 임대 줄 갈래의 후보가 아니다 — 스레드·회차·게이트를 보는 제 갈래에서만 맞춘다.
             l.cap != "bypass"
+                && l.via != super::merge_scope::VIA
                 && l.agent_ids
                     .as_ref()
                     .is_none_or(|ids| ids.iter().any(|a| a == agent))

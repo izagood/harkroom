@@ -533,6 +533,7 @@ pub fn is_approve_option(option: &str) -> bool {
             | "approve_turn"
             | "approve_once"
             | "approve_hour"
+            | "approve_scope"
     )
 }
 
