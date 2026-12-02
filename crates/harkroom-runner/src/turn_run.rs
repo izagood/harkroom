@@ -30,6 +30,8 @@ pub struct RecordScrub<'a> {
     pub key: &'a str,
     pub session_id: Option<&'a str>,
     pub homes: TranscriptHomes<'a>,
+    /// 이 턴의 임대 id — 활동 보고의 토큰 줄에 꼬리표로 싣는다(F1c-5).
+    pub lease_id: Option<&'a str>,
 }
 
 /// 가림 목록을 지을 재료. 목록([`TurnSecrets`])은 **마운트 뒤·임대 끝 전**에 짓는다 — 하네스가 돈 뒤 정리 가드가
@@ -122,7 +124,7 @@ pub fn run_attempt<'a, L: RunnerLink>(
             })
             .map(|t| {
                 let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                crate::turn_tokens::activity_body(harness, &t, ms)
+                crate::turn_tokens::activity_body(harness, &t, ms, scrub.lease_id)
             });
         if let Err(e) = client.report_activity_with(tokens.as_ref()) {
             eprintln!(

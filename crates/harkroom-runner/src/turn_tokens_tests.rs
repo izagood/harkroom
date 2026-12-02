@@ -158,7 +158,7 @@ fn activity_body_carries_numbers_and_names_only() {
         messages: 5,
         model: None,
     };
-    let b = activity_body(AgentHarness::ClaudeCode, &t, 900);
+    let b = activity_body(AgentHarness::ClaudeCode, &t, 900, None);
     assert_eq!(
         b,
         json!({ "tokens": {
@@ -173,6 +173,11 @@ fn activity_body_carries_numbers_and_names_only() {
             ..t
         },
         1,
+        Some("lease-1"),
     );
     assert_eq!(with["tokens"]["model"], "model-a");
+    // F1c-5 — 임대 id 는 꼬리표 칸 하나로만 실린다. 빈 값은 칸 없이.
+    assert_eq!(with["tokens"]["turnLeaseId"], "lease-1");
+    let empty = activity_body(AgentHarness::ClaudeCode, &t, 1, Some(""));
+    assert!(empty["tokens"].get("turnLeaseId").is_none());
 }

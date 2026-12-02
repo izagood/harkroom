@@ -158,6 +158,7 @@ impl AttemptParts for Parts {
             cause: "m1".into(),
             secrets: self.secrets,
             lease_dir: Some(self.lease.clone()),
+            lease_id: None,
             session_id: None,
             homes: OwnedHomes::default(),
             lane_pre: self.lane_pre.clone(),
