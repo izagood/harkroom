@@ -5817,6 +5817,7 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_path_wait(&pool).await;
             enable_device_allow(&pool).await;
             enable_thread_home(&pool).await;
+            enable_gate_shadow(&pool).await;
             enable_work_route(&pool).await;
             enable_objective(&pool).await;
             enable_piece_verdict(&pool).await;
@@ -6178,6 +6179,25 @@ async fn enable_device_allow(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: device allow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: device allow off — privilege check failed ({})",
+            e.as_database_error().map_or("io", |_| "db")
+        ),
+    }
+}
+
+/// MO2a 문지기 그림자(`core/gate_shadow.rs`) — `HARKROOM_MULTI_DEVICE` 가 켜져 있고 읽기 권한이 다 있을 때만. 인증·중계·정의 재전송·깨움은 그대로 돈다.
+async fn enable_gate_shadow(pool: &sqlx::PgPool) {
+    use harkroom_server::core::{device_allow, gate_shadow};
+    if !device_allow::switch_from_env() {
+        return;
+    }
+    match write::missing_in(pool, gate_shadow::GATE_SHADOW_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: gate shadow on");
+            gate_shadow::enable(pool.clone());
+        }
+        Ok(m) => eprintln!("front: gate shadow off — missing privileges {m:?}"),
+        Err(e) => eprintln!(
+            "front: gate shadow off — privilege check failed ({})",
             e.as_database_error().map_or("io", |_| "db")
         ),
     }

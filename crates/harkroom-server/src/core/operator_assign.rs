@@ -80,6 +80,8 @@ async fn resync(core: Arc<OperatorCore>, operator_id: String) {
         &operator_id,
         &json!({ "type": "assign.synced", "agentIds": sent }),
     );
+    // MO2a 그림자: 허용 표로 골랐다면 무엇을 더 보내고 덜 보냈을지 잰다(보낸 것은 그대로).
+    super::gate_shadow::note_resync(&operator_id);
 }
 
 // ── 배정 줄(AC5 A1b, TS `assignmentRoutes.ts` 의 PUT·DELETE `/accounts/agents/:id/assignment`) ──

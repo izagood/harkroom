@@ -191,6 +191,10 @@ pub fn spawn(write: PgPool, hub: OperatorHub, every: Duration) {
                     if deliver(&write, &hub, &mut sent).await.is_err() {
                         eprintln!("core: wake delivery sweep failed");
                     }
+                    // MO2a 그림자: 허용 표로 골랐다면 어느 기기에 더·덜 보냈을지 잰다(보낸 것은 그대로).
+                    if super::gate_shadow::on() {
+                        super::gate_shadow::note_wakes(&hub.wake_capable_ids()).await;
+                    }
                     if redeliver
                         && super::wake_redeliver::sweep(&write, &mut tracker, std::time::Instant::now())
                             .await
