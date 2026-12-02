@@ -1033,7 +1033,7 @@ class StringsEn implements Strings {
   @override
   String planDisposeReviewDueAt(String at) => 'Review due — was to be revisited at $at';
   @override
-  String planDisposeSignal(String key, bool on) {
+  String planDisposeSignal(String key) {
     final what = switch (key) {
       'delegation' => 'Open delegation naming this step',
       'turn' => "Assignee's running turn",
@@ -1041,8 +1041,19 @@ class StringsEn implements Strings {
       'watch' => 'PR watch',
       _ => 'Waiting on an earlier step',
     };
-    return '$what: ${on ? 'yes' : 'none'}';
+    return '$what: yes';
   }
+
+  @override
+  String get planDisposeNone => 'None:';
+  @override
+  String planDisposeSignalShort(String key) => switch (key) {
+        'delegation' => 'delegation',
+        'turn' => 'turn',
+        'card' => 'card',
+        'watch' => 'PR watch',
+        _ => 'earlier step',
+      };
 
   @override
   String planDisposeSince(Duration quiet) {

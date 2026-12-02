@@ -683,7 +683,8 @@ void main() {
         expect(planUndisposedShapes.map(t.planDisposeTag).toSet().length, 6);
         expect(planUndisposedShapes.map(t.planDisposeTitle).toSet().length, 6);
         expect(planUndisposedShapes.map(t.planDisposeFix).toSet().length, 6);
-        expect({for (final key in planUndisposedSignals) t.planDisposeSignal(key, true)}.length, 5);
+        expect({for (final key in planUndisposedSignals) t.planDisposeSignal(key)}.length, 5);
+        expect({for (final key in planUndisposedSignals) t.planDisposeSignalShort(key)}.length, 5);
       }
     });
 
@@ -721,7 +722,14 @@ void main() {
       await tester.pump();
       expect(find.byKey(const Key('plan-attn-s3')), findsOneWidget);
       expect(tester.widget<Text>(find.byKey(const Key('plan-attn-title-s3'))).data, '진행인데 아무도 안 돌고 있다');
-      expect(tester.widget<Text>(find.byKey(const Key('plan-attn-signal-s3-delegation'))).data, '– 이 단계가 적힌 열린 위임 없음');
+      // 있는 근거는 한 줄씩, 없는 근거는 한 줄로 묶는다.
+      expect(find.byKey(const Key('plan-attn-signal-s3-delegation')), findsNothing);
+      final none = find.byKey(const Key('plan-attn-none-s3'));
+      expect(none, findsOneWidget);
+      expect(
+        tester.widgetList<Text>(find.descendant(of: none, matching: find.byType(Text))).map((w) => w.data!.replaceAll('\u00A0', ' ')).join(),
+        '– 없음: 위임 · 턴 · PR 감시 · 앞 단계',
+      );
       expect(tester.widget<Text>(find.byKey(const Key('plan-attn-signal-s3-card'))).data, '✓ 이 단계에 단 열린 카드 있음');
       expect(tester.widget<Text>(find.byKey(const Key('plan-attn-fix-s3'))).data, startsWith('담당을 다시 부르거나'));
       expect(find.descendant(of: find.byKey(const Key('plan-attn-s3')), matching: find.byType(InkWell)), findsNothing, reason: '근거 줄에는 링크가 없다');

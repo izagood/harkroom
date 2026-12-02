@@ -1947,7 +1947,7 @@ class _AttnLine extends StatelessWidget {
 }
 
 /// 「손볼 곳」 상자 — 서버 판정 그대로: 무슨 꼴인가, 그 단계에 무엇이 걸려 있었나(✓/–), 관리자를 언제 불렀나, 어떻게 고치나.
-/// 근거는 있음/없음만 그린다 — 링크·이름을 붙이지 않는다. 깨움 줄은 서버가 부른 때를 줬고 관리자가 이 커뮤니티의 에이전트일 때만 선다.
+/// 근거는 있음/없음만 그린다(있는 것은 한 줄씩, 없는 것은 한 줄로 묶는다) — 링크·이름을 붙이지 않는다. 깨움 줄은 서버가 부른 때를 줬고 관리자가 이 커뮤니티의 에이전트일 때만 선다.
 class _AttnBox extends StatelessWidget {
   const _AttnBox({required this.stepId, required this.mark, required this.manager});
 
@@ -1963,6 +1963,7 @@ class _AttnBox extends StatelessWidget {
     final meta = TextStyle(color: k.fgMuted, fontSize: HarkroomType.meta);
     final woken = mark.wokenAt;
     final review = mark.reviewAt;
+    final off = [for (final key in planUndisposedSignals) if (mark.signals[key] == false) key];
     return Container(
       key: Key('plan-attn-$stepId'),
       width: double.infinity,
@@ -1980,8 +1981,14 @@ class _AttnBox extends StatelessWidget {
           style: TextStyle(color: k.warning, fontSize: HarkroomType.meta, fontWeight: FontWeight.w600),
         ),
         for (final key in planUndisposedSignals)
-          if (mark.signals[key] case final bool on)
-            Text('${on ? '✓' : '–'} ${t.planDisposeSignal(key, on)}', key: Key('plan-attn-signal-$stepId-$key'), style: meta),
+          if (mark.signals[key] == true) Text('✓ ${t.planDisposeSignal(key)}', key: Key('plan-attn-signal-$stepId-$key'), style: meta),
+        if (off.isNotEmpty)
+          // 없는 근거는 한 줄로 묶는다 — 항목마다 조각으로 꺾여 낱말 중간에서 끊기지 않는다.
+          Wrap(key: Key('plan-attn-none-$stepId'), children: [
+            Text('– ${t.planDisposeNone}\u00A0'.replaceAll(' ', '\u00A0'), style: meta),
+            for (final (i, key) in off.indexed)
+              Text('${i > 0 ? '· ' : ''}${t.planDisposeSignalShort(key)}${i < off.length - 1 ? ' ' : ''}'.replaceAll(' ', '\u00A0'), style: meta),
+          ]),
         if (woken != null && manager != null && manager!.isAgent)
           Text('• ${t.planStallWoke(planStallClock(woken, now), '@${manager!.handle}')}', key: Key('plan-attn-woke-$stepId'), style: meta),
         Text(t.planDisposeFix(mark.shape), key: Key('plan-attn-fix-$stepId'), style: TextStyle(color: k.fg, fontSize: HarkroomType.meta)),

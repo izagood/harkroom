@@ -1037,7 +1037,7 @@ class StringsKo implements Strings {
   @override
   String planDisposeReviewDueAt(String at) => '다시 볼 때 지남 — $at에 다시 보기로 했다';
   @override
-  String planDisposeSignal(String key, bool on) {
+  String planDisposeSignal(String key) {
     final what = switch (key) {
       'delegation' => '이 단계가 적힌 열린 위임',
       'turn' => '담당의 도는 턴',
@@ -1045,8 +1045,19 @@ class StringsKo implements Strings {
       'watch' => 'PR 감시',
       _ => '앞 단계 기다림',
     };
-    return '$what ${on ? '있음' : '없음'}';
+    return '$what 있음';
   }
+
+  @override
+  String get planDisposeNone => '없음:';
+  @override
+  String planDisposeSignalShort(String key) => switch (key) {
+        'delegation' => '위임',
+        'turn' => '턴',
+        'card' => '카드',
+        'watch' => 'PR 감시',
+        _ => '앞 단계',
+      };
 
   @override
   String planDisposeSince(Duration quiet) {

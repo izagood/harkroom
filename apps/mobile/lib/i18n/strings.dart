@@ -866,8 +866,14 @@ abstract class Strings {
   /// 「다시 볼 때 지남 — {at}에 다시 보기로 했다」.
   String planDisposeReviewDueAt(String at);
 
-  /// 근거 한 줄 — [key] 는 `delegation`·`turn`·`card`·`watch`·`dep`, [on] 이면 「… 있음」.
-  String planDisposeSignal(String key, bool on);
+  /// 있는 근거 한 줄 「… 있음」 — [key] 는 `delegation`·`turn`·`card`·`watch`·`dep`.
+  String planDisposeSignal(String key);
+
+  /// 없는 근거를 묶은 줄의 머리 「없음:」.
+  String get planDisposeNone;
+
+  /// 묶은 줄에 쓰는 짧은 이름 — 「위임」·「턴」….
+  String planDisposeSignalShort(String key);
 
   /// 「7시간째」 — 가장 큰 단위 하나.
   String planDisposeSince(Duration quiet);
@@ -2176,9 +2182,10 @@ Map<String, String> stringsToMap(Strings s) => {
         'planDisposeFix.$shape': s.planDisposeFix(shape),
       },
       'planDisposeReviewDueAt': s.planDisposeReviewDueAt('{at}'),
+      'planDisposeNone': s.planDisposeNone,
       for (final key in const ['delegation', 'turn', 'card', 'watch', 'dep']) ...{
-        'planDisposeSignal.$key.on': s.planDisposeSignal(key, true),
-        'planDisposeSignal.$key.off': s.planDisposeSignal(key, false),
+        'planDisposeSignal.$key': s.planDisposeSignal(key),
+        'planDisposeSignalShort.$key': s.planDisposeSignalShort(key),
       },
       'planDisposeSince': s.planDisposeSince(const Duration(hours: 7)),
       'planDisposeJudged': s.planDisposeJudged('{since}'),
