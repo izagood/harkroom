@@ -272,7 +272,7 @@ impl BeforeCommit for Stamp {
             .bind(line_id)
             .execute(&mut **tx)
             .await?;
-            super::wake_write::along_one(tx, line_id, &self.agent).await;
+            super::wake_write::along_one(tx, line_id, &self.agent).await?;
             crate::write::emit_event(
                 tx,
                 &json!({ "type": "inbox.updated", "accountId": self.agent }),

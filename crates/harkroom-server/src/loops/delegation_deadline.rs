@@ -196,7 +196,7 @@ pub async fn flush_updates(
             .await?;
         }
         // 넣었든 바꿔 적었든 깨움 행을 맞춘다.
-        crate::core::wake_write::along_one(conn, &message, &lead).await;
+        crate::core::wake_write::along_one(conn, &message, &lead).await?;
         sqlx::query(
             "update team_delegation_item set update_count = update_count + 1 \
               where delegation_id = $1::uuid and delegate_account_id = $2::uuid",

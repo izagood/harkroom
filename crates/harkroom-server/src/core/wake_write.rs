@@ -9,8 +9,8 @@
 //!   거울과 다른 점은 `work_id` 하나다 — 그 스레드에서 그 에이전트가 맡은 열린 작업 가운데 가장 새것을 적는다(없으면 빈다).
 //! - 열쇠는 (글, 계정들)이다. inbox 줄을 어떤 문장으로 넣었든(골든 문장 포함) 그 뒤에 [`along`] 한 번이면 된다 —
 //!   그 글·그 계정의 inbox 줄 가운데 아직 깨움이 없는 것을 모두 옮기고, 사유가 바뀐 줄(위임 줄 바꿔 적기)은 사유를 맞춘다.
-//! - **부른 쪽 트랜잭션을 깨지 않는다.** savepoint 안에서 돌고, 실패하면 그 savepoint 만 되돌린 뒤 오류 종류만 적는다
-//!   (inbox 줄은 그대로 남는다 — 거울이 채운다). 트랜잭션 밖에서 불리면 savepoint 가 거절되어 아무것도 쓰지 않는다.
+//! - **실패는 부른 쪽으로 올린다**(E3-5). 한 묶음(트랜잭션 안이면 savepoint, 밖이면 자기 트랜잭션)으로 돌고, 실패하면 그 묶음을
+//!   되돌린 뒤 오류를 돌려준다. 거울 루프가 없어져 여기서 빠진 깨움을 뒤에 채울 길이 없기 때문이다.
 //! - 칸 넷(E3-1): `wire_id`(러너에게 나갈 숫자 id — inbox 줄이 있으면 그 줄의 id)·`team_id`·`via_edit`·`stale_notified_at` 을
 //!   inbox 줄에서 베낀다. 이 칸을 읽는 경로는 아직 없다.
 //! - 단독 쓰기([`write_alone`]): inbox 줄 없이 깨움 행 하나를 쓴다. `wire_id` 는 **inbox PK 수열**에서 뽑는다 — 숫자 공간이
@@ -134,47 +134,43 @@ async fn along_inner(
     Ok(())
 }
 
-/// inbox 줄을 넣은(또는 사유를 바꿔 적은) 직후, 같은 트랜잭션에서 부른다. 꺼져 있으면 아무것도 하지 않는다. 던지지 않는다.
-pub async fn along(conn: &mut PgConnection, message_id: &str, accounts: &[String]) {
-    if !enabled() || accounts.is_empty() {
-        return;
+/// inbox 줄을 넣은(또는 사유를 바꿔 적은) 직후, 같은 트랜잭션에서 부른다. 실패는 부른 쪽으로 올린다(E3-5) — 거울이 없어져
+/// 여기서 빠진 깨움을 뒤에 채울 길이 없다. 부른 쪽 트랜잭션이 통째로 되돌아가야 inbox 줄만 남는 일이 없다.
+pub async fn along(
+    conn: &mut PgConnection,
+    message_id: &str,
+    accounts: &[String],
+) -> Result<(), sqlx::Error> {
+    if accounts.is_empty() {
+        return Ok(());
     }
-    write_now(conn, message_id, accounts).await;
+    write_now(conn, message_id, accounts).await
 }
 
-/// [`along`] 의 몸 — 같이 쓰기 스위치를 보지 않는다(시험이 직접 부른다). 쓰기 중단([`super::wake_only::writes`])은 따른다.
-pub async fn write_now(conn: &mut PgConnection, message_id: &str, accounts: &[String]) {
-    write_mode(conn, message_id, accounts, super::wake_only::writes()).await;
+/// [`along`] 의 몸(시험이 직접 부른다). 쓰기 중단([`super::wake_only::writes`])은 따른다.
+pub async fn write_now(
+    conn: &mut PgConnection,
+    message_id: &str,
+    accounts: &[String],
+) -> Result<(), sqlx::Error> {
+    write_mode(conn, message_id, accounts, super::wake_only::writes()).await
 }
 
-/// [`write_now`] 의 몸 — `alone` 이면 옮긴 에이전트 inbox 줄을 지운다(E3-4, 시험이 직접 부른다). 실패하면 savepoint 째 되돌아가
-/// inbox 줄이 남는다(거울이 채운다).
+/// [`write_now`] 의 몸 — `alone` 이면 옮긴 에이전트 inbox 줄을 지운다(E3-4, 시험이 직접 부른다). 한 묶음으로 돈다:
+/// 트랜잭션 안이면 savepoint, 밖이면 자기 트랜잭션(`Connection::begin`). 실패하면 그 묶음째 되돌리고 **오류를 돌려준다**.
 pub async fn write_mode(
     conn: &mut PgConnection,
     message_id: &str,
     accounts: &[String],
     alone: bool,
-) {
-    if let Err(e) = sqlx::query("savepoint wake_write")
-        .execute(&mut *conn)
-        .await
-    {
-        eprintln!("wake_write: skipped ({})", kind_of(&e));
-        return;
-    }
-    if let Err(e) = along_inner(conn, message_id, accounts, alone).await {
+) -> Result<(), sqlx::Error> {
+    use sqlx::Connection;
+    let mut tx = conn.begin().await?;
+    if let Err(e) = along_inner(&mut tx, message_id, accounts, alone).await {
         eprintln!("wake_write: failed ({})", kind_of(&e));
-        if sqlx::query("rollback to savepoint wake_write")
-            .execute(&mut *conn)
-            .await
-            .is_err()
-        {
-            return;
-        }
+        return Err(e);
     }
-    let _ = sqlx::query("release savepoint wake_write")
-        .execute(&mut *conn)
-        .await;
+    tx.commit().await
 }
 
 /// inbox 줄을 지운 직후, 같은 트랜잭션(또는 같은 연결)에서 부른다. 꺼져 있으면 아무것도 하지 않는다. 던지지 않는다.
@@ -236,11 +232,12 @@ pub async fn write_alone(
 }
 
 /// [`along`] 의 계정 하나짜리.
-pub async fn along_one(conn: &mut PgConnection, message_id: &str, account: &str) {
-    if !enabled() {
-        return;
-    }
-    write_now(conn, message_id, &[account.to_owned()]).await;
+pub async fn along_one(
+    conn: &mut PgConnection,
+    message_id: &str,
+    account: &str,
+) -> Result<(), sqlx::Error> {
+    write_now(conn, message_id, &[account.to_owned()]).await
 }
 
 /// 자기 inbox 줄을 읽음으로 — 켜져 있으면 깨움도 같은 문장에서 닫는다. 돌려주는 수는 읽음으로 바뀐 inbox 줄 수.
