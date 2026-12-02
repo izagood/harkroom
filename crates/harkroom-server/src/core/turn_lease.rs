@@ -572,6 +572,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cause_wake_reads_no_inbox_rows() {
+        // 깨움 행 정본(E3-3)은 이 판정을 따로 옮기지 않는다 — 깨움 판(EC `on`)이 이미 inbox 표를 읽지 않는다.
+        let s = sql();
+        assert!(!s.cause_wake.contains("from inbox") && !s.cause_wake.contains("join inbox"));
+    }
+
+    #[test]
     fn golden_consts_match_ts_values() {
         let s = sql();
         assert_eq!(s.ttl_ms, 35 * 60_000);

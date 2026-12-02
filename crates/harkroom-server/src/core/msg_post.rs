@@ -1390,7 +1390,8 @@ async fn notified_in_order(
     if set.is_empty() && !hooked {
         return Ok(vec![]);
     }
-    sqlx::query_scalar("select account_id::text from inbox where message_id = $1::uuid order by id")
+    // 깨움 행 정본(E3-3)이면 깨움 행도 합쳐 읽는다([`super::wake_only::notified_order_sql`]).
+    sqlx::query_scalar(super::wake_only::notified_order_sql())
         .bind(message_id)
         .fetch_all(&mut *conn)
         .await

@@ -61,7 +61,14 @@ pub const CANDIDATES_SQL: &str = "select i.id, i.account_id::text, a.handle, m.c
 fn candidates_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
-        crate::core::wake_source::open_if_on(CANDIDATES_SQL, STALE_UNREAD, "i.id", "sw")
+        // 깨움 행 정본(E3-3)이면 에이전트 줄은 깨움 행에서만 본다(표시 칸도 깨움 행의 것).
+        crate::core::wake_only::alone_or(
+            CANDIDATES_SQL,
+            "from inbox i ",
+            " i ",
+            1,
+            crate::core::wake_source::open_if_on(CANDIDATES_SQL, STALE_UNREAD, "i.id", "sw"),
+        )
     })
 }
 
@@ -179,6 +186,13 @@ async fn post_one(st: &PostState, group: &[Candidate]) -> Result<bool, sqlx::Err
         .bind(&ids)
         .fetch_all(&mut *tx)
         .await?;
+    // 깨움 행 정본(E3-3)이면 후보를 깨움 행에서 읽으므로 깨움 행에도 표시한다 — 다음 sweep 이 같은 줄을 다시 고르지 않게.
+    if crate::core::wake_only::reads() {
+        sqlx::query(crate::core::wake_only::STALE_MARK_SQL)
+            .bind(&ids)
+            .execute(&mut *tx)
+            .await?;
+    }
     if marked.is_empty() {
         tx.commit().await?;
         return Ok(false);

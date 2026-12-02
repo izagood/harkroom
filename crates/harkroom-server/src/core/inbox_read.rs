@@ -90,7 +90,8 @@ pub async fn post_read(State(st): State<Arc<InboxReadState>>, req: Request) -> R
             );
         }
     };
-    match crate::core::wake_write::mark_read(&st.write, &me.id, &ids).await {
+    // 깨움 행 정본(E3-2)이면 에이전트는 깨움을 `wire_id` 로 닫는다([`crate::core::wake_only`]).
+    match crate::core::wake_only::mark_read_for(&st.write, &me.id, &me.kind, &ids).await {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => internal(e),
     }

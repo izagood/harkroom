@@ -140,9 +140,12 @@ pub fn open_if_on(sql: &str, marker: &str, id: &str, tag: &str) -> String {
     }
 }
 
-/// 나머지 읽는 곳이 켜져 있으면 [`either`], 아니면 그대로.
+/// 나머지 읽는 곳이 켜져 있으면 [`either`], 아니면 그대로. 깨움 행 정본(E3-3)이면 에이전트 줄은 깨움 행에서만 읽는다
+/// ([`crate::core::wake_only::alone`]).
 pub fn either_if_on(sql: &str, from: &str, tail: &str, times: usize) -> String {
-    if readers() {
+    if crate::core::wake_only::reads() {
+        crate::core::wake_only::alone(sql, from, tail, times)
+    } else if readers() {
         either(sql, from, tail, times)
     } else {
         sql.to_owned()
