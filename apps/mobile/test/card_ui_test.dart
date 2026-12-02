@@ -546,4 +546,33 @@ void _p1Tests() {
     expect(serverOnlyAllowed('server_grant', 'TextField'), isFalse);
     expect(serverOnlyAllowed('nope', 'TextField'), isFalse);
   });
+
+  // 카드 통합 P2: server_choice 은 새 입구(A2uiTierView.server)로, 아직 안 옮긴 층은 CardUiView 를 바로 그린다.
+  testWidgets('serverCardEntry: server_choice 은 A2uiTierView.server 를 지나 그린다', (tester) async {
+    final choice = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['p']},
+      {'id': 'p', 'component': 'ChoicePicker', 'label': 'Pick', 'options': [
+        {'label': 'Red', 'value': 'r'},
+        {'label': 'Blue', 'value': 'b'},
+      ]},
+    ]);
+    final grant = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['g2']},
+      {'id': 'g2', 'component': 'GrantButton', 'grant': 'approve'},
+    ]);
+    final cases = <String, MessageRow>{
+      'server_choice': _msg(meta: const {'kind': 'ask', 'ask': {'options': [{'id': 'o1', 'label': 'Red'}, {'id': 'o2', 'label': 'Blue'}]}}, uiOrigin: 'server_choice', cardUi: choice),
+      'server_grant': _msg(meta: _permMeta, uiOrigin: 'server_grant', cardUi: grant),
+    };
+    for (final e in cases.entries) {
+      expect(showsServerCardUi(e.value), isTrue, reason: e.key);
+      await tester.pumpWidget(_host(serverCardEntry(e.value, key: Key('entry-${e.key}'))));
+      final viaTierView = find.byWidgetPredicate((w) => w is A2uiTierView && w.tier == e.key);
+      expect(viaTierView, e.key == 'server_choice' ? findsOneWidget : findsNothing, reason: e.key);
+      expect(find.byType(CardUiView), findsOneWidget, reason: e.key);
+      final card = tester.widget<CardUiView>(find.byType(CardUiView));
+      expect(card.origin, e.key);
+      expect(find.byKey(Key('entry-${e.key}')), findsOneWidget);
+    }
+  });
 }

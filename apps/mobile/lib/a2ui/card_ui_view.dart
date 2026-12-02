@@ -33,6 +33,16 @@ bool showsServerCardUi(MessageRow m) =>
     m.cardUi != null &&
     checkUiForTier(m.cardUi, m.uiOrigin!).ok;
 
+/// 새 입구 [A2uiTierView.server] 로 옮긴 서버 층(카드 통합 P2 server_choice · P3 server_grant).
+/// 여기 없는 층은 아직 [CardUiView] 를 바로 부른다 — 둘 다 옮기면 P4에서 이 갈림을 지운다.
+const _serverTiersViaEntry = {'server_choice'};
+
+/// 글 목록·묶음 줄이 서버 카드를 그리는 자리 하나. [showsServerCardUi] 가 참일 때만 부른다.
+Widget serverCardEntry(MessageRow m, {Key? key, Future<void> Function(String optionId)? answerOption}) =>
+    _serverTiersViaEntry.contains(m.uiOrigin)
+        ? A2uiTierView.server(key: key, tier: m.uiOrigin!, tree: m.cardUi!, message: m, answerOption: answerOption)
+        : CardUiView(key: key, message: m, origin: m.uiOrigin!, tree: m.cardUi!, answerOption: answerOption);
+
 /// A2UI 그림의 입구 하나(카드 통합 P1) — 글 목록은 그림을 이것으로만 그린다. 데스크톱 `A2uiView.tsx` 와 같은 모양이다.
 ///
 /// 층(tier)은 **데이터가 온 자리**로 정한다(security B1):
@@ -44,8 +54,9 @@ bool showsServerCardUi(MessageRow m) =>
 class A2uiTierView extends StatelessWidget {
   const A2uiTierView.agent({super.key, required this.message, this.api})
       : tier = 'agent',
-        tree = null;
-  const A2uiTierView.server({super.key, required this.tier, required List<Object?> this.tree, required this.message, this.api})
+        tree = null,
+        answerOption = null;
+  const A2uiTierView.server({super.key, required this.tier, required List<Object?> this.tree, required this.message, this.api, this.answerOption})
       : assert(tier == 'server_choice' || tier == 'server_grant');
 
   final String tier;
@@ -53,12 +64,15 @@ class A2uiTierView extends StatelessWidget {
   final MessageRow message;
   final ApiClient? api;
 
+  /// 묶음 결정 줄에 끼울 때만(server 층) — [CardUiView.answerOption] 으로 넘긴다.
+  final Future<void> Function(String optionId)? answerOption;
+
   @override
   Widget build(BuildContext context) {
     if (tier != 'agent') {
       final t = tree!;
       if (!checkUiForTier(t, tier).ok) return const SizedBox.shrink();
-      return CardUiView(message: message, origin: tier, tree: t, api: api);
+      return CardUiView(message: message, origin: tier, tree: t, api: api, answerOption: answerOption);
     }
     final ui = message.ui;
     // 거절·누를 것 없는 그림은 예전 그림([A2uiView], 거절이면 그 점선 상자). 누르는 칸이 있으면 B 틀 ①.
@@ -380,7 +394,7 @@ class _CardUiViewState extends State<CardUiView> {
                       style: TextStyle(
                         color: k.fgMuted,
                         decoration: TextDecoration.underline,
-                        decorationStyle: TextDecorationStyle.dashed,
+                        decorationStyle: TextDecorationStyle.dotted,
                         decorationColor: k.fgMuted,
                       ),
                     ),
