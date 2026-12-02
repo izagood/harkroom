@@ -1002,30 +1002,74 @@ class StringsKo implements Strings {
   @override
   String get planStateHidden => '볼 수 없음';
   @override
-  String get planStalled => '멈춤?';
+  String planSumAttn(int n) => '손볼 곳 $n';
   @override
-  String planSumStalled(int n) => '멈춤? $n';
+  String planChipAttn(int n) => '· 손볼 곳 $n';
   @override
-  String planChipStalled(int n) => '· 멈춤? $n';
+  String planAttnSemantics(int n) => '손볼 곳 $n개';
   @override
-  String planStalledSemantics(int n) => '멈춤일 수 있음 $n개';
+  String planDisposeTag(String shape) => switch (shape) {
+        'idle' => '멈춤',
+        'startable' => '안 넘김',
+        'no_assignee' => '담당 없음',
+        'human_no_card' => '카드 없음',
+        'blocked_no_reason' => '까닭 없음',
+        _ => '다시 볼 때 지남',
+      };
   @override
-  String get planStateStalled => '멈춤일 수 있음';
+  String planDisposeTitle(String shape) => switch (shape) {
+        'idle' => '진행인데 아무도 안 돌고 있다',
+        'startable' => '시작할 수 있는데 안 넘겼다',
+        'no_assignee' => '담당이 없다',
+        'human_no_card' => '사람 차례인데 물은 카드가 없다',
+        'blocked_no_reason' => '막혔는데 까닭이 없다',
+        _ => '다시 볼 때가 지났다',
+      };
   @override
-  String planQuietFor(Duration quiet) {
-    final m = quiet.isNegative ? 0 : quiet.inMinutes;
-    final span = m < 60 ? '$m분' : (m < 24 * 60 ? '${m ~/ 60}시간' : '${m ~/ (24 * 60)}일');
-    return '$span째 신호 없음';
+  String planDisposeFix(String shape) => switch (shape) {
+        'idle' => '담당을 다시 부르거나, 기다리는 중이면 보류와 다시 볼 때를, 끝났으면 끝으로 적으면 사라진다.',
+        'startable' => '담당을 불러 시작하거나 보류로 적으면 사라진다.',
+        'no_assignee' => '에이전트 담당을 적으면 사라진다.',
+        'human_no_card' => '관리자가 이 단계로 카드를 세우거나 담당을 에이전트로 바꾸면 사라진다.',
+        'blocked_no_reason' => '까닭과 막은 것을 적으면 사라진다.',
+        _ => '보류를 풀거나, 새 다시 볼 때를 적거나, 끝으로 바꾸면 사라진다.',
+      };
+  @override
+  String planDisposeReviewDueAt(String at) => '다시 볼 때 지남 — $at에 다시 보기로 했다';
+  @override
+  String planDisposeSignal(String key) {
+    final what = switch (key) {
+      'delegation' => '이 단계가 적힌 열린 위임',
+      'turn' => '담당의 도는 턴',
+      'card' => '이 단계에 단 열린 카드',
+      'watch' => 'PR 감시',
+      _ => '앞 단계 기다림',
+    };
+    return '$what 있음';
   }
 
   @override
-  String get planStallTitle => '조용한 까닭 — 서버가 본 것';
+  String get planDisposeNone => '없음:';
   @override
-  String planStallSignals(String since) => '$since부터 신호 없음: 열린 위임 0 · 도는 턴 0 · 열린 카드 0 · 예약 0 · PR 감시 0';
+  String planDisposeSignalShort(String key) => switch (key) {
+        'delegation' => '위임',
+        'turn' => '턴',
+        'card' => '카드',
+        'watch' => 'PR 감시',
+        _ => '앞 단계',
+      };
+
+  @override
+  String planDisposeSince(Duration quiet) {
+    final m = quiet.isNegative ? 0 : quiet.inMinutes;
+    final span = m < 60 ? '$m분' : (m < 24 * 60 ? '${m ~/ 60}시간' : '${m ~/ (24 * 60)}일');
+    return '$span째';
+  }
+
+  @override
+  String planDisposeJudged(String since) => '$since부터 이 판정이다.';
   @override
   String planStallWoke(String at, String who) => '$at 관리자 $who 깨움';
-  @override
-  String get planStallHint => '실제로 기다리는 중이면 관리자가 막힘+까닭으로 바꾸면 이 표시가 사라집니다.';
   @override
   String planStallWakeHead(String manager, int hours) => '@$manager 멈춤?: $hours시간 넘게 신호(위임·턴·카드·예약·PR 감시)가 없는 ▶ 단계다.';
   @override

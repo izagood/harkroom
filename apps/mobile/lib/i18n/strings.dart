@@ -851,21 +851,34 @@ abstract class Strings {
   String get planStateReady;
   String get planStateHidden;
 
-  /// 「멈춤?」 — 진행 중인데 오래 신호가 없다는 **서버의 추정**이다. 사실이 아니라서 물음표를 뗄 수 없다.
-  String get planStalled;
-  String planSumStalled(int n);
-  String planChipStalled(int n);
-  String planStalledSemantics(int n);
+  /// 「손볼 곳」 — 서버 단계 처분 판정에서 미처분으로 남은 단계. 추정이 아니라 판정이라 물음표가 없다.
+  String planSumAttn(int n);
+  String planChipAttn(int n);
 
-  /// 낭독: 「멈춤일 수 있음」.
-  String get planStateStalled;
+  /// 낭독: 「손볼 곳 3개」.
+  String planAttnSemantics(int n);
 
-  /// 「7시간째 신호 없음」 — 가장 큰 단위 하나.
-  String planQuietFor(Duration quiet);
-  String get planStallTitle;
-  String planStallSignals(String since);
+  /// 꼴(`idle`·`startable`·`no_assignee`·`human_no_card`·`blocked_no_reason`·`review_due`)의 꼬리표·제목·고치는 법.
+  String planDisposeTag(String shape);
+  String planDisposeTitle(String shape);
+  String planDisposeFix(String shape);
+
+  /// 「다시 볼 때 지남 — {at}에 다시 보기로 했다」.
+  String planDisposeReviewDueAt(String at);
+
+  /// 있는 근거 한 줄 「… 있음」 — [key] 는 `delegation`·`turn`·`card`·`watch`·`dep`.
+  String planDisposeSignal(String key);
+
+  /// 없는 근거를 묶은 줄의 머리 「없음:」.
+  String get planDisposeNone;
+
+  /// 묶은 줄에 쓰는 짧은 이름 — 「위임」·「턴」….
+  String planDisposeSignalShort(String key);
+
+  /// 「7시간째」 — 가장 큰 단위 하나.
+  String planDisposeSince(Duration quiet);
+  String planDisposeJudged(String since);
   String planStallWoke(String at, String who);
-  String get planStallHint;
 
   /// 「멈춤?」 관리자 깨움 시스템 줄(`meta.planStall`) — 첫 줄 사유, 단계 줄, 넘친 수, 끝줄 할 일. [who] 가 없으면 「담당 모름」.
   String planStallWakeHead(String manager, int hours);
@@ -2160,16 +2173,23 @@ Map<String, String> stringsToMap(Strings s) => {
       'planStateWaiting': s.planStateWaiting,
       'planStateReady': s.planStateReady,
       'planStateHidden': s.planStateHidden,
-      'planStalled': s.planStalled,
-      'planSumStalled': s.planSumStalled(1),
-      'planChipStalled': s.planChipStalled(1),
-      'planStalledSemantics': s.planStalledSemantics(1),
-      'planStateStalled': s.planStateStalled,
-      'planQuietFor': s.planQuietFor(const Duration(hours: 7)),
-      'planStallTitle': s.planStallTitle,
-      'planStallSignals': s.planStallSignals('{since}'),
+      'planSumAttn': s.planSumAttn(1),
+      'planChipAttn': s.planChipAttn(1),
+      'planAttnSemantics': s.planAttnSemantics(1),
+      for (final shape in const ['idle', 'startable', 'no_assignee', 'human_no_card', 'blocked_no_reason', 'review_due']) ...{
+        'planDisposeTag.$shape': s.planDisposeTag(shape),
+        'planDisposeTitle.$shape': s.planDisposeTitle(shape),
+        'planDisposeFix.$shape': s.planDisposeFix(shape),
+      },
+      'planDisposeReviewDueAt': s.planDisposeReviewDueAt('{at}'),
+      'planDisposeNone': s.planDisposeNone,
+      for (final key in const ['delegation', 'turn', 'card', 'watch', 'dep']) ...{
+        'planDisposeSignal.$key': s.planDisposeSignal(key),
+        'planDisposeSignalShort.$key': s.planDisposeSignalShort(key),
+      },
+      'planDisposeSince': s.planDisposeSince(const Duration(hours: 7)),
+      'planDisposeJudged': s.planDisposeJudged('{since}'),
       'planStallWoke': s.planStallWoke('{at}', '{who}'),
-      'planStallHint': s.planStallHint,
       'planStallWakeHead': s.planStallWakeHead('{manager}', 6),
       'planStallWakeStep': s.planStallWakeStep('{id}', '{title}', '{who}', '{since}'),
       'planStallWakeStepNoWho': s.planStallWakeStep('{id}', '{title}', null, '{since}'),

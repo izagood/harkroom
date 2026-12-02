@@ -998,31 +998,75 @@ class StringsEn implements Strings {
   @override
   String get planStateHidden => 'Hidden';
   @override
-  String get planStalled => 'Stalled?';
+  String planSumAttn(int n) => 'Needs attention $n';
   @override
-  String planSumStalled(int n) => 'Stalled? $n';
+  String planChipAttn(int n) => '· $n need attention';
   @override
-  String planChipStalled(int n) => '· $n stalled?';
+  String planAttnSemantics(int n) => '$n need attention';
   @override
-  String planStalledSemantics(int n) => '$n possibly stalled';
+  String planDisposeTag(String shape) => switch (shape) {
+        'idle' => 'Idle',
+        'startable' => 'Not handed',
+        'no_assignee' => 'No assignee',
+        'human_no_card' => 'No card',
+        'blocked_no_reason' => 'No reason',
+        _ => 'Review due',
+      };
   @override
-  String get planStateStalled => 'possibly stalled';
+  String planDisposeTitle(String shape) => switch (shape) {
+        'idle' => 'Active but nothing is running',
+        'startable' => 'Ready but not handed to anyone',
+        'no_assignee' => 'Nobody owns this step',
+        'human_no_card' => "A person's turn with no open card",
+        'blocked_no_reason' => 'Blocked without a reason',
+        _ => 'The review time has passed',
+      };
   @override
-  String planQuietFor(Duration quiet) {
-    final m = quiet.isNegative ? 0 : quiet.inMinutes;
-    String unit(int n, String one) => '$n $one${n == 1 ? '' : 's'}';
-    final span = m < 60 ? unit(m, 'minute') : (m < 24 * 60 ? unit(m ~/ 60, 'hour') : unit(m ~/ (24 * 60), 'day'));
-    return 'No signal for $span';
+  String planDisposeFix(String shape) => switch (shape) {
+        'idle' => 'Call the assignee again, put it on hold with a review time if it is waiting, or mark it done — any of these clears this.',
+        'startable' => 'Call the assignee to start it, or put it on hold — either clears this.',
+        'no_assignee' => 'Setting an agent assignee clears this.',
+        'human_no_card' => 'This clears when the manager opens a card for this step or reassigns it to an agent.',
+        'blocked_no_reason' => 'Writing the reason and what blocks it clears this.',
+        _ => 'Lift the hold, set a new review time, or mark it done — any of these clears this.',
+      };
+  @override
+  String planDisposeReviewDueAt(String at) => 'Review due — was to be revisited at $at';
+  @override
+  String planDisposeSignal(String key) {
+    final what = switch (key) {
+      'delegation' => 'Open delegation naming this step',
+      'turn' => "Assignee's running turn",
+      'card' => 'Open card on this step',
+      'watch' => 'PR watch',
+      _ => 'Waiting on an earlier step',
+    };
+    return '$what: yes';
   }
 
   @override
-  String get planStallTitle => 'Why it looks stalled';
+  String get planDisposeNone => 'None:';
   @override
-  String planStallSignals(String since) => 'No signal since $since: delegations 0 · turns 0 · cards 0 · wakes 0 · PR watches 0';
+  String planDisposeSignalShort(String key) => switch (key) {
+        'delegation' => 'delegation',
+        'turn' => 'turn',
+        'card' => 'card',
+        'watch' => 'PR watch',
+        _ => 'earlier step',
+      };
+
+  @override
+  String planDisposeSince(Duration quiet) {
+    final m = quiet.isNegative ? 0 : quiet.inMinutes;
+    String unit(int n, String one) => '$n $one${n == 1 ? '' : 's'}';
+    final span = m < 60 ? unit(m, 'minute') : (m < 24 * 60 ? unit(m ~/ 60, 'hour') : unit(m ~/ (24 * 60), 'day'));
+    return 'for $span';
+  }
+
+  @override
+  String planDisposeJudged(String since) => 'In this state since $since.';
   @override
   String planStallWoke(String at, String who) => 'Woke manager $who at $at';
-  @override
-  String get planStallHint => 'If it is actually waiting, marking it blocked with a reason clears this.';
   @override
   String planStallWakeHead(String manager, int hours) =>
       '@$manager Stalled?: these ▶ steps have had no signal (delegation, turn, card, wake, PR watch) for over $hours hour${hours == 1 ? '' : 's'}.';

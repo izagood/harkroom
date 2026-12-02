@@ -264,25 +264,25 @@ void main() {
     });
 
     test('멈춤 수 — 없으면 모른다, 틀린 값은 버리고, 단계 수를 넘지 않는다', () {
-      PlanProgressMark? read(Object? stalled, {bool has = true}) =>
-          PlanProgressMark.fromJson({'done': 1, 'total': 5, 'active': 2, 'rev': 3, if (has) 'stalled': stalled});
-      expect(read(null, has: false)!.stalled, isNull);
-      expect(read(0)!.stalled, 0);
-      expect(read(2)!.stalled, 2);
-      expect(read(99)!.stalled, 5);
-      expect(read(-1)!.stalled, isNull);
-      expect(read('2')!.stalled, isNull);
-      expect(read(double.nan)!.stalled, isNull);
-      expect(read(double.infinity)!.stalled, isNull);
+      PlanProgressMark? read(Object? undisposed, {bool has = true}) =>
+          PlanProgressMark.fromJson({'done': 1, 'total': 5, 'active': 2, 'rev': 3, if (has) 'undisposed': undisposed});
+      expect(read(null, has: false)!.undisposed, isNull);
+      expect(read(0)!.undisposed, 0);
+      expect(read(2)!.undisposed, 2);
+      expect(read(99)!.undisposed, 5);
+      expect(read(-1)!.undisposed, isNull);
+      expect(read('2')!.undisposed, isNull);
+      expect(read(double.nan)!.undisposed, isNull);
+      expect(read(double.infinity)!.undisposed, isNull);
     });
 
     test('멈춤 수를 모르는 새 값은 같은 판일 때만 앞 수를 지킨다', () {
-      const prev = PlanProgressMark(done: 1, total: 5, rev: 3, stalled: 2);
-      final same = PlanProgressMark.fromEvent(3, {'done': 2, 'total': 5})!.keepStalled(prev);
-      expect((same.done, same.stalled), (2, 2));
-      expect(PlanProgressMark.fromEvent(4, {'done': 2, 'total': 5})!.keepStalled(prev).stalled, isNull, reason: '판이 바뀌면 옛 수를 믿지 않는다');
-      expect(const PlanProgressMark(done: 1, total: 5, rev: 3, stalled: 0).keepStalled(prev).stalled, 0, reason: '아는 값은 덮지 않는다');
-      expect(PlanProgressMark.fromEvent(3, {'done': 2, 'total': 5})!.keepStalled(null).stalled, isNull);
+      const prev = PlanProgressMark(done: 1, total: 5, rev: 3, undisposed: 2);
+      final same = PlanProgressMark.fromEvent(3, {'done': 2, 'total': 5})!.keepUndisposed(prev);
+      expect((same.done, same.undisposed), (2, 2));
+      expect(PlanProgressMark.fromEvent(4, {'done': 2, 'total': 5})!.keepUndisposed(prev).undisposed, isNull, reason: '판이 바뀌면 옛 수를 믿지 않는다');
+      expect(const PlanProgressMark(done: 1, total: 5, rev: 3, undisposed: 0).keepUndisposed(prev).undisposed, 0, reason: '아는 값은 덮지 않는다');
+      expect(PlanProgressMark.fromEvent(3, {'done': 2, 'total': 5})!.keepUndisposed(null).undisposed, isNull);
     });
 
     test('실시간 이벤트(멈춤 수 없음) — 같은 판이면 칩의 멈춤 수가 남고, 판이 바뀌면 사라진다', () async {
@@ -291,17 +291,17 @@ void main() {
       MessageRow row() => app.messages['c1']!.firstWhere((m) => m.id == _root);
       final list = app.messages['c1']!;
       final i = list.indexWhere((m) => m.id == _root);
-      list[i] = list[i].withPlanProgress(const PlanProgressMark(done: 1, total: 5, active: 1, rev: 3, stalled: 1));
+      list[i] = list[i].withPlanProgress(const PlanProgressMark(done: 1, total: 5, active: 1, rev: 3, undisposed: 1));
       void changed(int rev) => _emit(sock, {
             'type': 'thread.plan.changed', 'channelId': 'c1', 'rootId': _root, 'rev': rev,
             'progress': {'done': 1, 'total': 5, 'active': 1, 'blocked': 0, 'waiting': 0}, 'audience': 'all',
           });
       changed(3);
       await Future<void>.delayed(const Duration(milliseconds: 5));
-      expect(row().planProgress!.stalled, 1);
+      expect(row().planProgress!.undisposed, 1);
       changed(4);
       await Future<void>.delayed(const Duration(milliseconds: 5));
-      expect((row().planProgress!.rev, row().planProgress!.stalled), (4, null));
+      expect((row().planProgress!.rev, row().planProgress!.undisposed), (4, null));
     });
 
     test('thread.plan.changed 는 칩 값을 이벤트 그대로, 판은 받지 않는다', () async {
@@ -430,38 +430,38 @@ void main() {
       expect(tester.getTopLeft(chip).dx, lessThan(ago.dx));
     });
 
-    testWidgets('목록 칩 — 멈춤 수가 있으면 낱말로 덧붙이고, 0 이거나 모르면 없다', (tester) async {
-      Map<String, Object?> plan(Object? stalled, {int blocked = 0}) =>
-          {'done': 1, 'total': 5, 'active': 2, 'blocked': blocked, 'waiting': 0, 'rev': 3, 'stalled': ?stalled};
+    testWidgets('목록 칩 — 손볼 곳 수가 있으면 낱말로 덧붙이고, 0 이거나 모르면 없다', (tester) async {
+      Map<String, Object?> plan(Object? undisposed, {int blocked = 0}) =>
+          {'done': 1, 'total': 5, 'active': 2, 'blocked': blocked, 'waiting': 0, 'rev': 3, 'undisposed': ?undisposed};
       String label() => tester.widget<Text>(find.descendant(of: find.byKey(const Key('plan-chip-$_root')), matching: find.byType(Text))).textSpan!.toPlainText();
 
       await tile(tester, MessageRow.fromJson(_rootRow(plan: plan(2))));
-      expect(label(), '계획 1/5 · 멈춤? 2');
-      expect(find.byKey(const Key('plan-chip-label-stalled')), findsOneWidget);
+      expect(label(), '계획 1/5 · 손볼 곳 2');
+      expect(find.byKey(const Key('plan-chip-label-attn')), findsOneWidget);
 
       await tile(tester, MessageRow.fromJson(_rootRow(plan: plan(1, blocked: 1))));
-      expect(label(), '계획 1/5 · 막힘 1 · 멈춤? 1');
+      expect(label(), '계획 1/5 · 막힘 1 · 손볼 곳 1');
 
       await tile(tester, MessageRow.fromJson(_rootRow(plan: plan(0))));
       expect(label(), '계획 1/5');
-      expect(find.byKey(const Key('plan-chip-label-stalled')), findsNothing);
+      expect(find.byKey(const Key('plan-chip-label-attn')), findsNothing);
 
       await tile(tester, MessageRow.fromJson(_rootRow(plan: plan(null))));
       expect(label(), '계획 1/5');
     });
 
-    testWidgets('자리가 모자라면 꾸밈인 막대를 먼저 빼고 「· 멈춤? n」 글자를 남긴다', (tester) async {
+    testWidgets('자리가 모자라면 꾸밈인 막대를 먼저 빼고 「· 손볼 곳 n」 글자를 남긴다', (tester) async {
       const p = PlanCounts(done: 1, total: 5, blocked: 1);
       Future<void> chip(double max) async {
         await tester.pumpWidget(MaterialApp(
           theme: harkroomTheme(Brightness.light),
           builder: (context, child) => I18n(strings: stringsFor('ko'), child: child!),
           home: Scaffold(body: Center(child: Row(mainAxisSize: MainAxisSize.min, children: [
-            ConstrainedBox(constraints: BoxConstraints(maxWidth: max), child: const PlanChip(progress: p, stalled: 2)),
+            ConstrainedBox(constraints: BoxConstraints(maxWidth: max), child: const PlanChip(progress: p, undisposed: 2)),
           ]))),
         ));
       }
-      final label = find.byKey(const Key('plan-chip-label-stalled'));
+      final label = find.byKey(const Key('plan-chip-label-attn'));
       await chip(1000);
       expect(find.byKey(const Key('plan-chip-bar')), findsOneWidget);
       final full = tester.getSize(find.byType(PlanChip)).width;
@@ -481,14 +481,14 @@ void main() {
         home: Builder(builder: (context) {
           const p = PlanCounts(done: 1, total: 5, blocked: 1);
           plain = PlanChip.widthOf(context, p);
-          withStall = PlanChip.widthOf(context, p, stalled: 2);
+          withStall = PlanChip.widthOf(context, p, undisposed: 2);
           return const SizedBox();
         }),
       ));
       expect(withStall, greaterThan(plain));
 
       final row = {
-        ..._rootRow(plan: {'done': 1, 'total': 5, 'active': 2, 'blocked': 1, 'waiting': 0, 'rev': 3, 'stalled': 2}),
+        ..._rootRow(plan: {'done': 1, 'total': 5, 'active': 2, 'blocked': 1, 'waiting': 0, 'rev': 3, 'undisposed': 2}),
         'participantIds': ['a', 'b', 'c'],
         'replyCount': 128,
       };
@@ -634,8 +634,8 @@ void main() {
       return app;
     }
 
-    /// 진행 단계 s3 을 에이전트 담당으로 바꾸고 「멈춤?」 표시를 얹은 판.
-    Map<String, Object?> stalledPlan({Map<String, Object?>? stalled, String? managerId}) {
+    /// 진행 단계 s3 을 에이전트 담당으로 바꾸고 「손볼 곳」 표시(미처분)를 얹은 판.
+    Map<String, Object?> attnPlan({Map<String, Object?>? undisposed, String? managerId}) {
       final j = _planJson();
       final doc = j['doc']! as Map<String, Object?>;
       for (final st in (doc['steps']! as List).cast<Map<String, Object?>>()) {
@@ -643,101 +643,121 @@ void main() {
       }
       if (managerId != null) doc['managerId'] = managerId;
       final since = DateTime.now().toUtc().subtract(const Duration(hours: 7, minutes: 5)).toIso8601String();
-      j['stalled'] = stalled ?? {'s3': {'since': since, 'wokenAt': null}, 's1': {'since': since, 'wokenAt': null}};
+      j['undisposed'] = undisposed ??
+          {
+            's3': {'shape': 'idle', 'since': since, 'wokenAt': null, 'signals': {'delegation': false, 'turn': false, 'card': true, 'watch': false, 'dep': false}},
+            's1': {'shape': 'blocked_no_reason', 'since': since, 'wokenAt': null},
+          };
       return j;
     }
 
-    test('멈춤? 판정: 진행으로 그리는 줄만 세고, 시각을 못 읽는 표시는 버린다', () {
+    test('손볼 곳 판정: 끝난 줄·모르는 꼴·못 읽는 시각은 버리고 문서 순서로 센다', () {
       final since = DateTime.utc(2026, 11, 25, 2).toIso8601String();
-      final p = _view(stalledPlan(stalled: {
-        's3': {'since': since, 'wokenAt': 'nope'}, // 진행(에이전트 담당)
-        's1': {'since': since, 'wokenAt': null}, // 막힘 — 막힘만 보인다
-        's6': {'since': since, 'wokenAt': null}, // 끝
-        's4': {'since': 'nope', 'wokenAt': null},
-        'zz': {'since': since, 'wokenAt': null},
+      final p = _view(attnPlan(undisposed: {
+        's3': {'shape': 'idle', 'since': since, 'wokenAt': 'nope', 'signals': {'card': true, 'turn': 'x', 'other': true}}, // 진행
+        's1': {'shape': 'blocked_no_reason', 'since': since, 'wokenAt': null}, // 막힘 줄에도 선다
+        's6': {'shape': 'idle', 'since': since, 'wokenAt': null}, // 끝
+        's4': {'shape': 'idle', 'since': 'nope', 'wokenAt': null},
+        's5': {'shape': 'later_shape', 'since': since, 'wokenAt': null},
+        'zz': {'shape': 'idle', 'since': since, 'wokenAt': null},
       }));
-      expect(planStalledIds(p, 'me-1'), ['s3']);
-      expect(p.stalled['s3']!.wokenAt, isNull);
-      expect(p.stalled.containsKey('s4'), isFalse);
-      expect(planStalledIds(_view(), 'me-1'), isEmpty);
-      // 내 차례(담당이 나)면 멈춤이 아니다.
-      expect(planStalledIds(p, _agent), isEmpty);
+      expect(planUndisposedIds(p, 'me-1').toSet(), {'s1', 's3'});
+      expect(p.undisposed['s3']!.wokenAt, isNull);
+      expect(p.undisposed['s3']!.signals, {'card': true});
+      expect(p.undisposed.containsKey('s4'), isFalse);
+      expect(p.undisposed.containsKey('s5'), isFalse);
+      expect(planUndisposedIds(_view(), 'me-1'), isEmpty);
+      // 옛 서버의 `stalled` 는 읽지 않는다.
+      final old = _planJson()..['stalled'] = {'s3': {'since': since, 'wokenAt': null}};
+      expect(planUndisposedIds(_view(old), 'me-1'), isEmpty);
       final now = DateTime(2026, 11, 25, 17, 2);
       expect(planStallClock(DateTime(2026, 11, 25, 11, 2), now), '11:02');
       expect(planStallClock(DateTime(2026, 11, 24, 16, 40), now), '11-24 16:40');
-      expect(stringsFor('ko').planQuietFor(const Duration(hours: 7, minutes: 5)), '7시간째 신호 없음');
-      expect(stringsFor('ko').planQuietFor(const Duration(hours: 30)), '1일째 신호 없음');
-      expect(stringsFor('en').planQuietFor(const Duration(hours: 1)), 'No signal for 1 hour');
-      expect(stringsFor('en').planQuietFor(const Duration(minutes: -3)), 'No signal for 0 minutes');
+      expect(stringsFor('ko').planDisposeSince(const Duration(hours: 7, minutes: 5)), '7시간째');
+      expect(stringsFor('ko').planDisposeSince(const Duration(hours: 30)), '1일째');
+      expect(stringsFor('en').planDisposeSince(const Duration(hours: 1)), 'for 1 hour');
+      expect(stringsFor('en').planDisposeSince(const Duration(minutes: -3)), 'for 0 minutes');
+      // 꼴 6개마다 꼬리표·제목·고치는 법이 서로 다르다(빠진 꼴이 기본값으로 뭉치지 않는다).
+      for (final locale in ['ko', 'en']) {
+        final t = stringsFor(locale);
+        expect(planUndisposedShapes.map(t.planDisposeTag).toSet().length, 6);
+        expect(planUndisposedShapes.map(t.planDisposeTitle).toSet().length, 6);
+        expect(planUndisposedShapes.map(t.planDisposeFix).toSet().length, 6);
+        expect({for (final key in planUndisposedSignals) t.planDisposeSignal(key)}.length, 5);
+        expect({for (final key in planUndisposedSignals) t.planDisposeSignalShort(key)}.length, 5);
+      }
     });
 
-    testWidgets('멈춤?: 없으면 칩·꼬리표가 없다', (tester) async {
+    testWidgets('손볼 곳: 없으면 칩·꼬리표가 없다', (tester) async {
       await open(tester, _Server());
-      expect(find.byKey(const Key('plan-chip-stalled')), findsNothing);
-      expect(find.byKey(const Key('plan-chip-label-stalled')), findsNothing);
-      expect(find.byKey(const Key('plan-stall-toggle-s3')), findsNothing);
+      expect(find.byKey(const Key('plan-chip-attn')), findsNothing);
+      expect(find.byKey(const Key('plan-chip-label-attn')), findsNothing);
+      expect(find.byKey(const Key('plan-attn-toggle-s3')), findsNothing);
     });
 
-    testWidgets('멈춤?: 머리 칩·진행 칩 뒤의 칩·제목 아래 꼬리표가 서고, 막힘과 겹치면 막힘만. 누르면 까닭을 편다', (tester) async {
-      final s = _Server()..fallback = () => _json({'plan': stalledPlan()});
+    testWidgets('손볼 곳: 머리 칩·칩·제목 아래 꼴 꼬리표가 서고 막힘 줄에도 선다. 누르면 근거 상자를 편다', (tester) async {
+      final s = _Server()..fallback = () => _json({'plan': attnPlan()});
       await open(tester, s);
       // 시트 머리의 좁은 칩 — 막힘처럼 낱말로 쓴다.
-      expect(tester.widget<Text>(find.byKey(const Key('plan-chip-label-stalled'))).textSpan!.toPlainText(), '2/7 · 막힘 1 · 멈춤? 1');
-      final chip = find.byKey(const Key('plan-chip-stalled'));
+      expect(tester.widget<Text>(find.byKey(const Key('plan-chip-label-attn'))).textSpan!.toPlainText(), '2/7 · 막힘 1 · 손볼 곳 2');
+      final chip = find.byKey(const Key('plan-chip-attn'));
       expect(chip, findsOneWidget);
       expect(tester.getTopLeft(chip).dx, greaterThan(tester.getTopLeft(find.byKey(const Key('plan-chip-active'))).dx));
-      expect(tester.getTopLeft(chip).dx, lessThan(tester.getTopLeft(find.byKey(const Key('plan-chip-blocked'))).dx));
       // 줄: 진행 표지 그대로, 줄 바탕 없음, 꼬리표는 담당 줄보다 위.
       expect((tester.widget<Container>(find.byKey(const Key('plan-step-s3'))).decoration), isNull);
-      expect(find.byKey(const Key('plan-stall-toggle-s3')), findsOneWidget);
-      expect(find.byKey(const Key('plan-stall-toggle-s1')), findsNothing);
-      expect(tester.widget<Text>(find.byKey(const Key('plan-stall-quiet-s3'))).data, '7시간째 신호 없음');
-      expect(tester.getTopLeft(find.byKey(const Key('plan-stall-toggle-s3'))).dy, lessThan(tester.getTopLeft(find.byKey(const Key('plan-step-sub-s3'))).dy));
-      expect(find.bySemanticsLabel('멈춤일 수 있음, 7시간째 신호 없음'), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const Key('plan-attn-tag-s3'))).data, '멈춤 ›');
+      expect(tester.widget<Text>(find.byKey(const Key('plan-attn-tag-s1'))).data, '까닭 없음 ›');
+      expect(tester.widget<Text>(find.byKey(const Key('plan-attn-since-s3'))).data, '7시간째');
+      expect(tester.getTopLeft(find.byKey(const Key('plan-attn-toggle-s3'))).dy, lessThan(tester.getTopLeft(find.byKey(const Key('plan-step-sub-s3'))).dy));
+      expect(find.bySemanticsLabel('멈춤, 7시간째'), findsOneWidget);
       // 칩을 누르면 그 단계로 가고 차례가 붙는다.
       await tester.tap(chip);
       await tester.pump();
-      expect(find.text('? 멈춤? 1 · 1/1'), findsOneWidget);
-      expect(find.byKey(const ValueKey('plan-flash-s3-1')), findsOneWidget);
+      expect(find.textContaining('손볼 곳 2 · 1/2'), findsOneWidget);
       await tester.pump(const Duration(seconds: 3));
-      // 꼬리표를 누르면 「조용한 까닭」 — 관리자가 없으면 깨움 줄이 없다.
-      await tester.ensureVisible(find.byKey(const Key('plan-stall-toggle-s3')));
+      // 꼬리표를 누르면 근거 상자 — 근거는 있음/없음만, 관리자가 없으면 깨움 줄이 없다.
+      await tester.ensureVisible(find.byKey(const Key('plan-attn-toggle-s3')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('plan-stall-toggle-s3')));
+      await tester.tap(find.byKey(const Key('plan-attn-toggle-s3')));
       await tester.pump();
-      expect(find.byKey(const Key('plan-stall-s3')), findsOneWidget);
-      // 신호 줄은 항목 사이에서만 끊긴다 — 머리말 + 항목 다섯, 항목은 줄바꿈 없는 조각이고 구분점으로 시작하지 않는다.
-      final pieces = tester.widgetList<Text>(find.descendant(of: find.byKey(const Key('plan-stall-signals-s3')), matching: find.byType(Text))).toList();
-      expect(pieces.length, 6);
-      expect(pieces.first.data, endsWith('부터 신호 없음: '));
-      expect(pieces[1].data, '열린\u00A0위임\u00A00\u00A0· ');
-      expect(pieces.last.data, 'PR\u00A0감시\u00A00');
-      expect(pieces.skip(1).every((p) => p.softWrap == false && !p.data!.startsWith('·')), isTrue);
-      expect(find.byKey(const Key('plan-stall-woke-s3')), findsNothing);
-      await tester.tap(find.byKey(const Key('plan-stall-toggle-s3')));
+      expect(find.byKey(const Key('plan-attn-s3')), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const Key('plan-attn-title-s3'))).data, '진행인데 아무도 안 돌고 있다');
+      // 있는 근거는 한 줄씩, 없는 근거는 한 줄로 묶는다.
+      expect(find.byKey(const Key('plan-attn-signal-s3-delegation')), findsNothing);
+      final none = find.byKey(const Key('plan-attn-none-s3'));
+      expect(none, findsOneWidget);
+      expect(
+        tester.widgetList<Text>(find.descendant(of: none, matching: find.byType(Text))).map((w) => w.data!.replaceAll('\u00A0', ' ')).join(),
+        '– 없음: 위임 · 턴 · PR 감시 · 앞 단계',
+      );
+      expect(tester.widget<Text>(find.byKey(const Key('plan-attn-signal-s3-card'))).data, '✓ 이 단계에 단 열린 카드 있음');
+      expect(tester.widget<Text>(find.byKey(const Key('plan-attn-fix-s3'))).data, startsWith('담당을 다시 부르거나'));
+      expect(find.descendant(of: find.byKey(const Key('plan-attn-s3')), matching: find.byType(InkWell)), findsNothing, reason: '근거 줄에는 링크가 없다');
+      expect(find.byKey(const Key('plan-attn-woke-s3')), findsNothing);
+      await tester.tap(find.byKey(const Key('plan-attn-toggle-s3')));
       await tester.pump();
-      expect(find.byKey(const Key('plan-stall-s3')), findsNothing);
+      expect(find.byKey(const Key('plan-attn-s3')), findsNothing);
     });
 
-    testWidgets('멈춤?: 깨움 줄은 깨운 때가 있고 관리자가 에이전트일 때만', (tester) async {
+    testWidgets('손볼 곳: 깨움 줄은 깨운 때가 있고 관리자가 에이전트일 때만', (tester) async {
       final since = DateTime.now().toUtc().subtract(const Duration(hours: 7)).toIso8601String();
       final woken = DateTime.now().toUtc().subtract(const Duration(hours: 1)).toIso8601String();
-      final mark = {'s3': {'since': since, 'wokenAt': woken}};
+      final mark = {'s3': {'shape': 'idle', 'since': since, 'wokenAt': woken}};
       for (final (managerId, shown) in [(_agent, true), ('pat', false), (null, false)]) {
-        final s = _Server()..fallback = () => _json({'plan': stalledPlan(stalled: mark, managerId: managerId)});
+        final s = _Server()..fallback = () => _json({'plan': attnPlan(undisposed: mark, managerId: managerId)});
         await open(tester, s);
-        await tester.ensureVisible(find.byKey(const Key('plan-stall-toggle-s3')));
+        await tester.ensureVisible(find.byKey(const Key('plan-attn-toggle-s3')));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('plan-stall-toggle-s3')));
+        await tester.tap(find.byKey(const Key('plan-attn-toggle-s3')));
         await tester.pump();
-        expect(find.byKey(const Key('plan-stall-s3')), findsOneWidget);
-        expect(find.byKey(const Key('plan-stall-woke-s3')), shown ? findsOneWidget : findsNothing, reason: '$managerId');
-        if (shown) expect(tester.widget<Text>(find.byKey(const Key('plan-stall-woke-s3'))).data, contains('@builder'));
+        expect(find.byKey(const Key('plan-attn-s3')), findsOneWidget);
+        expect(find.byKey(const Key('plan-attn-woke-s3')), shown ? findsOneWidget : findsNothing, reason: '$managerId');
+        if (shown) expect(tester.widget<Text>(find.byKey(const Key('plan-attn-woke-s3'))).data, contains('@builder'));
         await tester.pumpWidget(const SizedBox());
       }
     });
 
-    testWidgets('멈춤?: 시트를 열 때마다 판을 다시 받는다(표시는 판 번호 없이 바뀐다)', (tester) async {
+    testWidgets('손볼 곳: 시트를 열 때마다 판을 다시 받는다(표시는 판 번호 없이 바뀐다)', (tester) async {
       final s = _Server();
       await open(tester, s);
       final before = s.planGets;
