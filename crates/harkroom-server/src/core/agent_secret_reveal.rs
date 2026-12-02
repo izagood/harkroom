@@ -302,7 +302,7 @@ pub(crate) fn no_store(mut r: Response) -> Response {
 
 #[derive(Clone)]
 pub(crate) struct Lease {
-    id: String,
+    pub(crate) id: String,
     agent_id: String,
     operator_id: String,
     pub(crate) channel_id: String,
