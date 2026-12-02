@@ -338,7 +338,8 @@ macro_rules! state_sql {
          (select count(*)::text || '@' || coalesce(max(am.created_at)::text, '') from message am \
            where am.thread_root_id = w.thread_root_id and am.author_id = w.assignee_account_id \
              and am.kind = 'user' and am.deleted_at is null \
-             and not (am.meta ? 'wake') and not (am.meta ? 'loopStall')), \
+             and not (am.meta ? 'wake') and not (am.meta ? 'loopStall') \
+             and coalesce(am.meta->>'kind', '') <> 'failure'), \
          w.state)), \
        w.channel_id::text, w.source_message_id::text, w.title \
      from work w where w.id = $1::uuid and w.assignee_account_id = $2::uuid"
@@ -1293,6 +1294,8 @@ mod tests {
             "am.author_id = w.assignee_account_id",
             "am.kind = 'user' and am.deleted_at is null",
             "not (am.meta ? 'wake') and not (am.meta ? 'loopStall')",
+            // 러너가 꺼진 동안 서버가 담당 이름으로 세우는 stale 알림(`loops/stale.rs`, meta kind failure)은 진전이 아니다.
+            "coalesce(am.meta->>'kind', '') <> 'failure'",
         ] {
             assert!(STATE_SQL.contains(needle), "{needle}");
         }
