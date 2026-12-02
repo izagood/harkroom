@@ -16,6 +16,7 @@ import {
 } from '@harkroom/shared/a2ui';
 import { getController } from '../state/controller';
 import { myPressOf } from '../lib/cardPressLine';
+import { isSendEnter } from '../lib/enterSend';
 import { useActiveStore } from '../state/communities';
 import { useLocale, useT } from '../i18n/useT';
 import { A2uiPicture, A2uiTable, A2uiText, RejectBox, StatBlock, groupShapes, judgeTree, shapeOf } from './A2uiPicture';
@@ -454,6 +455,13 @@ export function TextField({ node }: { node: A2uiComponent }) {
         placeholder={typeof node.placeholder === 'string' ? node.placeholder : t('cardUi.reply')}
         value={text}
         onChange={(e) => setText([...e.target.value].slice(0, ASK_TEXT_MAX_CHARS).join(''))}
+        onKeyDown={(e) => {
+          // Enter = 보내기(Send 와 같다), Shift+Enter = 줄바꿈. 한글 조합을 끝내는 Enter 는 보내지 않는다.
+          if (!isSendEnter({ key: e.key, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing, keyCode: e.keyCode })) return;
+          e.preventDefault();
+          if (busy || !text.trim()) return;
+          press(node, { text });
+        }}
         className="min-h-[3em] rounded-row border border-border bg-surface px-2 py-1 text-body text-fg"
       />
       <button type="button" data-testid="card-textfield-send" disabled={busy || ctx.settled || !text.trim()} className={`self-start ${btnClass(ctx.origin)}`}

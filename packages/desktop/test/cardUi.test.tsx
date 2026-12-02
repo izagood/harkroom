@@ -356,6 +356,26 @@ describe('Q4', () => {
     expect(screen.getByTestId('card-status').dataset.state).toBe('answered');
   });
 
+  it('Reply: Enter sends (same as Send), Shift+Enter and IME-composing Enter do not, empty Enter sends nothing', async () => {
+    const d = deps();
+    render(<CardUi ui={replyTree} origin="server_choice" message={msg({ meta: askMeta })} deps={d} fallback={null} />);
+    const box = screen.getByTestId('card-textfield') as HTMLTextAreaElement;
+    // 빈 칸 Enter 는 보내지 않는다.
+    expect(fireEvent.keyDown(box, { key: 'Enter' })).toBe(false);
+    expect(d.answerAskText).not.toHaveBeenCalled();
+    fireEvent.change(box, { target: { value: '  다른 길 ' } });
+    // Shift+Enter = 줄바꿈 — 막지 않고(기본 동작 유지) 보내지 않는다.
+    expect(fireEvent.keyDown(box, { key: 'Enter', shiftKey: true })).toBe(true);
+    // 한글 조합을 끝내는 Enter(isComposing·keyCode 229)는 보내지 않는다.
+    fireEvent.keyDown(box, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(box, { key: 'Enter', keyCode: 229 });
+    expect(d.answerAskText).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }); });
+    expect(d.answerAskText).toHaveBeenCalledTimes(1);
+    expect(d.answerAskText).toHaveBeenCalledWith(expect.any(String), '다른 길', expect.any(String));
+    expect((screen.getByTestId('card-textfield') as HTMLTextAreaElement).value).toBe('');
+  });
+
   it('B1: ② my turn uses the turn (orange) band, not the ③ warning band', () => {
     render(<CardFrame origin="server_choice" mine>x</CardFrame>);
     const f = screen.getByTestId('card-frame');
