@@ -239,7 +239,8 @@ async fn reported_pieces_wake_once_with_the_table_in_the_inbox() {
                 &args,
                 Some(&cause),
                 None,
-                false,
+                // 원인(`cause`)은 오퍼레이터를 거친 요청에서만 쓰인다(`chain_cause`) — 그래야 그 조각만 닫힌다(F1a).
+                true,
             )
             .await
             .expect("reported");
