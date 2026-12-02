@@ -19,29 +19,24 @@ import '../state/app_scope.dart';
 import '../ui/tokens.dart';
 import 'a2ui_check.dart';
 import 'a2ui_view.dart';
-import 'card_flags.dart';
 import 'card_press.dart';
 
 const _serverOrigins = ['server_choice', 'server_grant'];
 
-/// 이 글을 B 틀의 서버 카드로 그리는가. 깃발이 꺼졌거나, 서버 출처가 아니거나, `cardUi` 가 그 층 검사를 못 지나면 false —
+/// 이 글을 B 틀의 서버 카드로 그리는가. 서버 출처가 아니거나 `cardUi` 가 그 층 검사를 못 지나면 false —
 /// 부르는 쪽은 옛 카드를 그린다(B6).
 bool showsServerCardUi(MessageRow m) =>
-    CardUiFlags.cardUiB.value &&
     m.kind != MessageKind.system &&
     _serverOrigins.contains(m.uiOrigin) &&
     m.cardUi != null &&
     checkUiForTier(m.cardUi, m.uiOrigin!).ok;
 
-/// 새 입구 [A2uiTierView.server] 로 옮긴 서버 층(카드 통합 P2 server_choice · P3 server_grant).
-/// 여기 없는 층은 아직 [CardUiView] 를 바로 부른다 — 둘 다 옮기면 P4에서 이 갈림을 지운다.
-const _serverTiersViaEntry = {'server_choice', 'server_grant'};
-
-/// 글 목록·묶음 줄이 서버 카드를 그리는 자리 하나. [showsServerCardUi] 가 참일 때만 부른다.
-Widget serverCardEntry(MessageRow m, {Key? key, Future<void> Function(String optionId)? answerOption}) =>
-    _serverTiersViaEntry.contains(m.uiOrigin)
+/// 글 목록·묶음 줄이 서버 카드를 그리는 자리 하나 — 언제나 새 입구 [A2uiTierView.server] 를 지난다(카드 통합 P4).
+/// [showsServerCardUi] 를 스스로 확인하고, 아니면 null(부르는 쪽은 옛 카드, B6). 판정을 건너 부를 길은 없다(security n1).
+Widget? serverCardEntry(MessageRow m, {Key? key, Future<void> Function(String optionId)? answerOption}) =>
+    showsServerCardUi(m)
         ? A2uiTierView.server(key: key, tier: m.uiOrigin!, tree: m.cardUi!, message: m, answerOption: answerOption)
-        : CardUiView(key: key, message: m, origin: m.uiOrigin!, tree: m.cardUi!, answerOption: answerOption);
+        : null;
 
 /// A2UI 그림의 입구 하나(카드 통합 P1) — 글 목록은 그림을 이것으로만 그린다. 데스크톱 `A2uiView.tsx` 와 같은 모양이다.
 ///
@@ -141,6 +136,9 @@ List<Map> _components(List<Object?> ui) {
 
 /// 검사를 지난 트리 하나를 B 틀로 그린다. [origin] 은 서버가 찍은 도장(메시지 `ui` 는 `agent`).
 class CardUiView extends StatefulWidget {
+  /// 밖에서는 [A2uiTierView] 로만 그린다 — 층 판정을 건너 B 틀을 바로 세우는 길을 막는다(security n1).
+  /// 시험만 바로 부른다. 다른 파일이 부르면 `flutter analyze` 가 invalid_use_of_visible_for_testing_member 로 막는다.
+  @visibleForTesting
   const CardUiView({
     super.key,
     required this.message,

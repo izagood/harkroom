@@ -385,11 +385,11 @@ class _BundleRow extends StatelessWidget {
                 ),
               ],
             ),
-          // 깃발이 켜지고 원본 글의 cardUi 가 층 검사를 지나면 B 틀, 아니면 옛 카드(B6). 원본은 앱이 기존 API 로 읽은 글이다(B8).
+          // 원본 글의 cardUi 가 층 검사를 지나면 B 틀, 아니면 옛 카드(B6). 원본은 앱이 기존 API 로 읽은 글이다(B8).
           BundleRowDecide() when root != null && showsServerCardUi(root!) => Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                serverCardEntry(root!, key: Key('ask-bundle-cardui-${item.rootId}'), answerOption: onDecide),
+                serverCardEntry(root!, key: Key('ask-bundle-cardui-${item.rootId}'), answerOption: onDecide)!,
                 Align(
                   alignment: Alignment.centerRight,
                   child: TextButton(

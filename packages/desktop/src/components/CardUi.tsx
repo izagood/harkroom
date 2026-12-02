@@ -579,6 +579,9 @@ export function AccountSelect({ node: _node }: { node: A2uiComponent }) {
 /**
  * 트리를 층으로 판정해 틀 안에 그린다. 판정이 거절이면 `fallback` 을 그린다 — server 층은 옛 카드(B6),
  * agent 층은 트리 전체 거절 상자.
+ *
+ * @internal 화면은 `A2uiView` 입구로만 그린다(카드 통합 P4, security n1). `src/` 에서 이것을 가져다 쓰는 곳은
+ * `A2uiView.tsx` 하나뿐이어야 한다 — `test/cardUiBoundary.test.ts` 가 막는다. 시험만 바로 부른다.
  */
 export function CardUi({ ui, origin, message, host = 'message', deps, fallback }: {
   ui: unknown; origin: A2uiOrigin; message: MessageRow; host?: CardHost; deps?: PressDeps; fallback: ReactNode;

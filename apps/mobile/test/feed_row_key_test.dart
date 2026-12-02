@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/a2ui/a2ui_check.dart';
-import 'package:harkroom/a2ui/card_flags.dart';
 import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/screens/thread_screen.dart';
@@ -106,9 +105,7 @@ Future<AppState> _boot() async {
 void main() {
   setUp(() {
     _pressed = 0;
-    CardUiFlags.cardUiB.value = true;
   });
-  tearDown(() => CardUiFlags.cardUiB.value = CardUiFlags.defaultCardUiB);
 
   testWidgets('누름 줄이 붙은 뒤에도 카드의 ✓ 상태가 남는다', (tester) async {
     final app = (await tester.runAsync(_boot))!;

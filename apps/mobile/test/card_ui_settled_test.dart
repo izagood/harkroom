@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/a2ui/a2ui_check.dart';
-import 'package:harkroom/a2ui/card_flags.dart';
 import 'package:harkroom/a2ui/card_ui_view.dart';
 import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/models.dart';
@@ -88,8 +87,6 @@ Widget _host(Widget child) => MaterialApp(
 String _fieldText(WidgetTester tester) => tester.widget<TextField>(find.byType(TextField)).controller!.text;
 
 void main() {
-  setUp(() => CardUiFlags.cardUiB.value = true);
-  tearDown(() => CardUiFlags.cardUiB.value = CardUiFlags.defaultCardUiB);
 
   testWidgets('열린 ② 카드: 선택지·Reply 칸이 보인다', (tester) async {
     await tester.pumpWidget(_host(CardUiView(message: _msg(_ask()), origin: 'server_choice', tree: _card, api: _Server().api)));

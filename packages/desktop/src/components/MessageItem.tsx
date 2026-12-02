@@ -21,9 +21,8 @@ import { waitChainFromLinks, chainEnds } from '../lib/waitChain';
 import { FailureCard } from './FailureCard';
 import { ReportCard } from './ReportCard';
 import { MessageBody } from './MessageBody';
-import { CardUi, serverCardUi } from './CardUi';
+import { serverCardUi } from './CardUi';
 import { A2uiView } from './A2uiView';
-import { isFlagOn } from '../lib/featureFlags';
 import { Reactions } from './Reactions';
 import { MessageToolbar } from './MessageToolbar';
 import { Identity, StatusMark } from './Identity';
@@ -46,9 +45,6 @@ import { useT, useLocale } from '../i18n/useT';
 import { systemText, chainBackstopText, loopStallText, planStallText } from '../lib/systemText';
 import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon } from '../lib/systemLine';
 import { isPressLine } from '../lib/cardPressLine';
-
-/** 새 입구 A2uiView 로 옮긴 서버 층(카드 통합 P2 server_choice · P3 server_grant). 여기 없는 층은 아직 CardUi 를 바로 부른다 — P4에서 이 갈림을 지운다. */
-const SERVER_TIERS_VIA_A2UI_VIEW: ReadonlySet<string> = new Set(['server_choice', 'server_grant']);
 
 /**
  * 얼굴 슬롯의 칸 수. **폭이 고정되는 것이 이 숫자의 일**이다 — 참여자가 늘어도 요약 줄이
@@ -240,9 +236,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * 드물고 곧 문제이므로(간단한 일에 Opus, 어려운 일에 Fable) 그것만 눈에 보인다.
    */
   const model = readModelMeta(message.meta);
-  // 카드 B(R5) — 플래그가 꺼져 있으면 아무것도 바뀌지 않는다.
-  const cardUiB = isFlagOn('cardUiB');
-  const serverCard = cardUiB ? serverCardUi(message) : null;
+  // 카드 B(R5) — server_* 출처이고 cardUi 가 그 층 판정을 지나면 새 틀, 아니면 옛 카드(B6).
+  const serverCard = serverCardUi(message);
   // 자동화(064)가 쓴 글. 작성자는 만든 사람이고, 자동이라는 사실은 이 칩이 말한다.
   const automation = readAutomationMeta(message.meta);
   const avcsType = typeof message.meta.avcsType === 'string' ? message.meta.avcsType : null;
@@ -885,10 +880,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             {/* 선언형 그림(A2UI 카탈로그 v1) — 본문 → 그림 → 첨부 → 리액션 순. 시스템 줄에는 그리지 않는다. */}
             {/* 에이전트 그림은 언제나 A2uiView 입구 하나(agent 층) — 플래그 분기 없음(카드 통합 P1). */}
             {!isSystem && <A2uiView tier="agent" message={message} />}
-            {/* 카드 B(플래그 cardUiB) — server_* 출처이고 cardUi 가 맞으면 새 틀, 아니면 아래 옛 카드(B6). */}
-            {serverCard && (SERVER_TIERS_VIA_A2UI_VIEW.has(serverCard.origin)
-              ? <A2uiView tier={serverCard.origin} ui={serverCard.ui} message={message} fallback={null} />
-              : <CardUi ui={serverCard.ui} origin={serverCard.origin} message={message} fallback={null} />)}
+            {/* 카드 B — server_* 출처이고 cardUi 가 맞으면 A2uiView 입구 하나(서버 층), 아니면 아래 옛 카드(B6). */}
+            {serverCard && <A2uiView tier={serverCard.origin} ui={serverCard.ui} message={message} fallback={null} />}
             {/* 선택지는 본문 **바로 아래**에 붙는다 — 답할 자리가 말 옆에 있어야 한다(규칙 05).
                 형식을 못 알아보면 `AskCard` 가 스스로 아무것도 그리지 않는다. */}
             {/* 머지 거절 카드(P5) — 권한 칸은 서버 기록(meta.mergeDenial), 선택지는 그 아래 AskCard. */}
