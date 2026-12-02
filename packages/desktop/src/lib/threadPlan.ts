@@ -2,6 +2,7 @@
  * 스레드 계획판(P4·P5) 화면 판정 — 순수 함수만. 파생 상태는 서버가 준 `derived` 를 그대로 쓴다
  * (architect D-c: 앱에서 `derivePlan` 을 다시 돌리지 않는다 — 권한으로 거른 연결 맵은 서버만 안다).
  */
+import { PLAN_UNDISPOSED_SHAPES } from '@harkroom/shared';
 import type { PlanDerivedState, PlanDoc, PlanGroup, PlanProgress, PlanStep, ThreadPlanView } from '@harkroom/shared';
 
 /** 칩·띠의 색. 막힘만 빨강(D2) — 나머지는 진행 중/끝남 무채색 결이다. */
@@ -15,11 +16,11 @@ export function planTone(p: PlanProgress | null | undefined): PlanTone {
 }
 
 /**
- * 목록 칩의 「멈춤?」 수(s215 N14f — 모바일 `PlanProgressMark._stalledCount` 와 같은 규칙). 모르면 0 이다 — 칩은 0 이면 아무것도 덧붙이지 않는다.
- * 수가 아니거나 음수면 모르는 것으로 읽고, 단계 수를 넘으면 단계 수로 자른다(멈춘 단계는 그 계획의 단계다).
+ * 목록 칩의 「손볼 곳」 수(미처분 단계 — 모바일 `PlanProgressMark` 와 같은 규칙). 모르면 0 이다 — 칩은 0 이면 아무것도 덧붙이지 않는다.
+ * 수가 아니거나 음수면 모르는 것으로 읽고, 단계 수를 넘으면 단계 수로 자른다(미처분 단계는 그 계획의 단계다).
  */
-export function planStalledCount(p: (PlanProgress & { stalled?: unknown }) | null | undefined): number {
-  const v = p?.stalled;
+export function planUndisposedCount(p: (PlanProgress & { undisposed?: unknown }) | null | undefined): number {
+  const v = p?.undisposed;
   if (!p || typeof v !== 'number' || !Number.isFinite(v) || v < 0) return 0;
   return Math.min(Math.floor(v), p.total);
 }
@@ -95,14 +96,18 @@ export function planLists(plan: ThreadPlanView, me: string | null): Record<PlanC
 }
 
 /**
- * 「멈춤?」 단계(문서 순서) — 서버가 표시했고 **화면에서 진행(▶)으로 그리는** 줄만. 막힘·내 차례·끝과 겹치면 뺀다
- * (막힘은 누가 적은 사실이고 멈춤은 추정이라, 겹치면 사실만 보인다). 시각을 못 읽는 표시는 버린다.
+ * 「손볼 곳」 단계(문서 순서) — 서버가 미처분으로 판정한 줄. 끝난 줄·모르는 꼴·시각을 못 읽는 표시는 버린다
+ * (서버도 읽을 때 문서와 대조하지만, 화면이 든 판이 더 새로울 수 있다).
  */
-export function planStalledIds(plan: ThreadPlanView, me: string | null): string[] {
-  const marks = plan.stalled;
+export function planUndisposedIds(plan: ThreadPlanView, me: string | null): string[] {
+  const marks = plan.undisposed;
   if (!marks) return [];
   return planStepOrder(plan.doc)
-    .filter((s) => Object.hasOwn(marks, s.id) && Number.isFinite(Date.parse(marks[s.id]!.since)) && stepKind(plan, s, me) === 'active')
+    .filter((s) => {
+      if (!Object.hasOwn(marks, s.id)) return false;
+      const m = marks[s.id]!;
+      return (PLAN_UNDISPOSED_SHAPES as readonly string[]).includes(m.shape) && Number.isFinite(Date.parse(m.since)) && stepKind(plan, s, me) !== 'done';
+    })
     .map((s) => s.id);
 }
 
