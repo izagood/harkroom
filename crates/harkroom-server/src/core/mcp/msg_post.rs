@@ -732,6 +732,52 @@ const THREAD_AGENT_MODEL_STALE_SQL: &str = "select (t.harness is distinct from c
      from thread_agent_model t left join agent_config c on c.account_id = t.agent_id \
      where t.thread_root_id = $1::uuid and t.agent_id = $2::uuid";
 
+/// `provider_lane` 실패 중 **자격 줄 때문에** 막힌 까닭(s307 ③) — 이때만 그 스레드에 고정된 자격 id 를 `credentialId` 로 싣는다.
+/// 서버 자격 판정(`agent_exec_credential::Denial::code`)의 코드·풀 조합 길의 `combo_*`·키 줄 값 사슬의 `wrong_channel`.
+/// 그 밖의 까닭(주소 꼴·하네스 판·로그인 파일 등)은 자격 줄을 바꿔도 풀리지 않으므로 싣지 않는다.
+const CREDENTIAL_LANE_CODES: &[&str] = &[
+    "credential_blocked",
+    "wrong_channel",
+    "combo_pool_unknown",
+    "combo_not_allowed",
+    "combo_unusable",
+    "combo_thread_mismatch",
+    "combo_mode_mismatch",
+    "combo_bad_url",
+    "combo_bad_answer",
+];
+
+/// 그 스레드에 이 에이전트로 고정된 자격 줄 id(`thread_agent_credential`). 줄이 지워져 비었으면(set null) 없다.
+/// 그 표를 고치는 다른 길과 같이 **쓰기 풀**에서 읽는다 — 읽기 역할에는 이 표 권한이 없을 수 있다.
+const THREAD_PINNED_CREDENTIAL_SQL: &str = "select credential_id::text from thread_agent_credential \
+     where thread_root_id = $1::uuid and agent_id = $2::uuid and credential_id is not null";
+
+/// [`THREAD_PINNED_CREDENTIAL_SQL`] 을 읽는다. 못 읽으면(권한 없음·DB 오류) 없는 것으로 친다.
+pub async fn pinned_credential(pool: &sqlx::PgPool, root: &str, agent: &str) -> Option<String> {
+    sqlx::query_scalar(THREAD_PINNED_CREDENTIAL_SQL)
+        .bind(root)
+        .bind(agent)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// 이 실패에 고칠 자격 id 를 찾아야 하나 — 표지가 살아 있는 `provider_lane` 이고 까닭이 자격 계열일 때만.
+fn wants_credential(f: &FailArgs, keep_code: bool) -> bool {
+    keep_code
+        && f.code == Some("provider_lane")
+        && f.lane_code
+            .is_some_and(|l| CREDENTIAL_LANE_CODES.contains(&l))
+}
+
+/// `failure_meta` 가 만든 `failure` 에 `credentialId` 를 더한다.
+fn put_credential(meta: &mut Map<String, Value>, credential: &str) {
+    if let Some(Value::Object(failure)) = meta.get_mut("failure") {
+        failure.insert("credentialId".into(), Value::String(credential.into()));
+    }
+}
+
 /// 문자열 칸 `z.string().min(1).max(n).optional()` — 없으면 `Some(None)`, 틀린 꼴이면 `None`(→ TS 가 검증 오류를 낸다).
 fn opt_str(o: &Map<String, Value>, key: &str, max: usize) -> Option<Option<String>> {
     match o.get(key) {
@@ -887,7 +933,15 @@ pub async fn answer_fail(
             .ok()?,
         _ => None,
     };
-    let meta = failure_meta(&f, keep_code, awaiting.as_deref());
+    let mut meta = failure_meta(&f, keep_code, awaiting.as_deref());
+    // s307 ③: 자격 때문에 막힌 실패면 화면이 [자격 고치기]로 바로 갈 수 있게 그 스레드의 고정 줄 id 를 싣는다.
+    // 못 읽으면(권한 없음·DB 오류) 싣지 않고 실패 글은 그대로 올린다 — 이 칸 때문에 실패 보고가 막히면 안 된다.
+    if wants_credential(&f, keep_code)
+        && let Some(root) = &f.args.post.thread_root
+        && let Some(c) = pinned_credential(&st.write, root, &me.id).await
+    {
+        put_credential(&mut meta, &c);
+    }
     let hook = awaiting.map(|account| GateNotify { account });
     post_with(
         st,
@@ -2614,6 +2668,59 @@ mod tests {
         assert_eq!(
             closed_watch_view("i", "w", "m", Some("why"), true, None, "h"),
             r#"{"id":"i","reason":null,"wakeAt":"w","messageId":"m","threadRootId":"h"}"#
+        );
+    }
+
+    #[test]
+    fn credential_id_only_for_credential_lane_failures() {
+        let fail = |v: Value| parse_fail(&v).expect("fail");
+        let lane = |l: &str| {
+            fail(
+                json!({ "channelId": C, "body": "x", "retryable": false, "code": "provider_lane", "laneCode": l }),
+            )
+        };
+        // 자격 계열 까닭은 모두 허용 목록 안에 있다(목록 밖이면 parse_fail 이 TS 로 넘겨 이 칸에 닿지 않는다).
+        for l in CREDENTIAL_LANE_CODES {
+            assert!(
+                harkroom_proto::p1::PROVIDER_LANE_FAILURE_CODES.contains(l),
+                "{l}"
+            );
+            assert!(wants_credential(&lane(l), true), "{l}");
+            // 표지가 지워졌으면(keep_code false) 싣지 않는다.
+            assert!(!wants_credential(&lane(l), false), "{l}");
+        }
+        // 자격 줄을 바꿔도 안 풀리는 까닭에는 싣지 않는다.
+        for l in [
+            "lane_unset",
+            "bad_base_url",
+            "harness_version",
+            "harness_login_present",
+            "unknown",
+        ] {
+            assert!(!wants_credential(&lane(l), true), "{l}");
+        }
+        // 다른 표지에 laneCode 가 따라와도(meta 에서 버려진다) 싣지 않는다. 표지 없는 실패도.
+        assert!(!wants_credential(
+            &fail(
+                json!({ "channelId": C, "body": "x", "retryable": true, "code": "account_gate", "laneCode": "credential_blocked" })
+            ),
+            true
+        ));
+        assert!(!wants_credential(
+            &fail(
+                json!({ "channelId": C, "body": "x", "retryable": true, "laneCode": "credential_blocked" })
+            ),
+            true
+        ));
+        // 싣는 자리는 failure 안, laneCode 옆이다.
+        let f = lane("credential_blocked");
+        let mut m = failure_meta(&f, true, None);
+        put_credential(&mut m, R);
+        assert_eq!(
+            Value::Object(m),
+            json!({ "kind": "failure", "failure": {
+                "retryable": false, "code": "provider_lane", "laneCode": "credential_blocked", "credentialId": R
+            } })
         );
     }
 
