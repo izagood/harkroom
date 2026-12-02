@@ -408,7 +408,7 @@ async fn post_aged(admin: &PgPool, ch: &str, author: &str, meta: Value, age: &st
 /// `sweep` 수 단언에 이 카드들이 섞이지 않게.
 async fn stale_asks(admin: &PgPool, w: &PgPool, ch: &str, agent: &str, other: &str) {
     let owner: String = sqlx::query_scalar(
-        "insert into account(handle, display_name, kind) values ('pe_owner', 'pe_owner', 'human') returning id::text",
+        "insert into account(handle, display_name, kind, login_id) values ('pe_owner', 'pe_owner', 'human', 'pe_owner') returning id::text",
     )
     .fetch_one(admin)
     .await
