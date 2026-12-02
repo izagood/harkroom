@@ -133,8 +133,8 @@ async fn item(pool: &PgPool, d: &str) -> (Option<String>, Option<String>, i32) {
 /// 위임자의 그 스레드 inbox — (글 id, 까닭) 을 글 순서로.
 async fn inbox(pool: &PgPool, who: &str, root: &str) -> Vec<(String, String)> {
     sqlx::query_as(
-        "select x.message_id::text, x.reason from inbox x join message m on m.id = x.message_id \
-          where x.account_id = $1::uuid and m.thread_root_id = $2::uuid order by m.seq",
+        "select x.message_id::text, x.reason from wake x join message m on m.id = x.message_id \
+          where x.account_id = $1::uuid and x.state <> 'canceled' and m.thread_root_id = $2::uuid order by m.seq",
     )
     .bind(who)
     .bind(root)

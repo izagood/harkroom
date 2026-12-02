@@ -134,7 +134,7 @@ async fn open_meta(admin: &PgPool, msg: &str) -> Value {
 
 async fn inbox(admin: &PgPool, who: &str) -> Vec<(String, String)> {
     sqlx::query_as(
-        "select message_id::text, reason from inbox where account_id = $1::uuid order by id",
+        "select message_id::text, reason from wake where account_id = $1::uuid and state <> 'canceled' order by wire_id",
     )
     .bind(who)
     .fetch_all(admin)

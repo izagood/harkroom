@@ -42,7 +42,7 @@ async fn answered_with(admin: &PgPool, id: &str) -> Option<String> {
 
 async fn wakes(admin: &PgPool, agent: &str, id: &str) -> i64 {
     sqlx::query_scalar(
-        "select count(*) from inbox where account_id = $1::uuid and message_id = $2::uuid",
+        "select count(*) from wake where account_id = $1::uuid and message_id = $2::uuid and state <> 'canceled'",
     )
     .bind(agent)
     .bind(id)

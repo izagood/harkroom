@@ -32,8 +32,8 @@ async fn count(admin: &PgPool, sql: &'static str, binds: &[&str]) -> i64 {
     q.fetch_one(admin).await.unwrap()
 }
 
-const NOTICES: &str = "select count(*) from inbox where account_id = $1::uuid and message_id = $2::uuid \
-                       and reason = 'delegation_update'";
+const NOTICES: &str = "select count(*) from wake where account_id = $1::uuid and message_id = $2::uuid \
+                       and reason = 'delegation_update' and state <> 'canceled'";
 const EVENTS: &str = "select count(*) from work_event e join work w on w.id = e.work_id \
                       where w.delegation_id = $1::uuid and e.kind = 'loop.lead_notified'";
 
@@ -169,7 +169,8 @@ async fn lead_is_told_once_when_no_turn_ever_starts_for_the_delegate() {
     dr::sweep_unjudged().await;
     run(
         &admin,
-        "update inbox set read_at = now() where account_id = $1::uuid and message_id = $2::uuid",
+        "update wake set state = 'done', closed_at = now() where account_id = $1::uuid and message_id = $2::uuid \
+          and state in ('pending', 'delivered')",
         &[&lead, &call],
     )
     .await;

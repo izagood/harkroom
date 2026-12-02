@@ -42,7 +42,7 @@ impl Env {
             &[&self.ch, &self.human],
         )
         .await;
-        sqlx::query("insert into inbox(account_id, message_id, reason) values ($1::uuid, $2::uuid, 'mention')")
+        sqlx::query("insert into wake(account_id, message_id, reason, wire_id, state) values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')")
             .bind(&self.agent)
             .bind(&cause)
             .execute(&self.admin)
@@ -396,7 +396,7 @@ async fn ended_lease_is_judged_and_recorded_without_closing() {
 impl Env {
     /// 그 글의 인박스 행을 읽음으로 — 러너가 턴을 끝내며 하는 일이다.
     async fn read(&self, account: &str, message: &str) {
-        sqlx::query("update inbox set read_at = now() where account_id = $1::uuid and message_id = $2::uuid")
+        sqlx::query("update wake set state = 'done', closed_at = now() where account_id = $1::uuid and message_id = $2::uuid and state in ('pending', 'delivered')")
             .bind(account)
             .bind(message)
             .execute(&self.admin)
@@ -413,7 +413,7 @@ impl Env {
             &[&self.ch, author, meta, thread],
         )
         .await;
-        sqlx::query("insert into inbox(account_id, message_id, reason) values ($1::uuid, $2::uuid, 'mention')")
+        sqlx::query("insert into wake(account_id, message_id, reason, wire_id, state) values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')")
             .bind(to)
             .bind(&id)
             .execute(&self.admin)

@@ -33,8 +33,8 @@ async fn root(admin: &PgPool, ch: &str, author: &str) -> String {
 
 async fn wakes(admin: &PgPool, account: &str, thread: &str) -> i64 {
     sqlx::query_scalar(
-        "select count(*) from inbox i join message m on m.id = i.message_id \
-          where i.account_id = $1::uuid and i.reason = 'wake' and m.thread_root_id = $2::uuid",
+        "select count(*) from wake i join message m on m.id = i.message_id \
+          where i.account_id = $1::uuid and i.reason = 'wake' and i.state <> 'canceled' and m.thread_root_id = $2::uuid",
     )
     .bind(account)
     .bind(thread)

@@ -240,7 +240,9 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
     );
     // 담당의 부름은 위임 부름이고, 막힌 대상·접속하지 않은 대상에게는 부름이 없다.
     let inbox: Vec<(String, String)> =
-        sqlx::query_as("select account_id::text, reason from inbox where message_id = $1::uuid")
+        // 사람 부름은 inbox, 에이전트 부름은 깨움 행(E3-5)에 있다.
+        sqlx::query_as("select account_id::text, reason from inbox where message_id = $1::uuid \
+                        union all select account_id::text, reason from wake where message_id = $1::uuid and state <> 'canceled'")
             .bind(v["message"]["id"].as_str().unwrap())
             .fetch_all(&pool)
             .await

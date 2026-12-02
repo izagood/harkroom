@@ -71,6 +71,8 @@ WAKE_ONLY_ON_GRANTS=('select, insert, update on wake' 'select, insert, delete on
   'select on account' 'select on message' 'select on work')
 # E3-5: 깨움 같이 쓰기가 늘 켜지고 실패가 부른 쪽으로 올라간다 — inbox 줄을 넣는 루프(wake·permission_expire)도 같은 권한이 있어야 한다.
 WAKE_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
+# 같이 쓰기 시험(wake_write·wake_source)도 옮긴 inbox 줄을 지우는 같은 문장을 탄다.
+WAKE_WRITE_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
 DEVICE_ALLOW_GRANTS=('select, insert, delete on agent_operator_allow')
 CLAIM_SEED_GRANTS=('select (token_hash), insert (token_hash) on claim_token')
 PUSH_GRANTS=(
@@ -121,6 +123,7 @@ DELEGATION_DEADLINE_GRANTS=(
   'update (reason) on inbox'
   'insert on event_outbox'
   'usage on sequence event_outbox_id_seq'
+  "${WAKE_ONLY_ON_GRANTS[@]}"
 )
 HOOK_DEBOUNCE_GRANTS=(
   'update (enabled, next_at, paused_reason, updated_at) on automation'
@@ -161,6 +164,8 @@ UI_ACTION_GRANTS=(
   'select, insert, update on wake'
   'insert on event_outbox'
   'usage on sequence event_outbox_id_seq'
+  # E3-5: 같이 쓰기가 늘 켜지고 옮긴 에이전트 inbox 줄을 지운다 — 깨움 같이 쓰기 권한.
+  "${WAKE_ONLY_ON_GRANTS[@]}"
 )
 
 # 체크 목록 ✓(`core/ui_check.rs` UI_CHECK_PRIVILEGES) — ✓ 행·알림 행 + 깨움 줄(누름 줄과 같은 권한).
@@ -175,6 +180,8 @@ UI_CHECK_GRANTS=(
   'select, insert, update on wake'
   'insert on event_outbox'
   'usage on sequence event_outbox_id_seq'
+  # E3-5: 같이 쓰기가 늘 켜지고 옮긴 에이전트 inbox 줄을 지운다 — 깨움 같이 쓰기 권한.
+  "${WAKE_ONLY_ON_GRANTS[@]}"
 )
 
 # MCP `grant.delegate`(`core/mcp/grant_delegate.rs` GRANT_DELEGATE_PRIVILEGES) — 거절 감사 줄·대기 위임 upsert·`grant.changed`.
@@ -220,6 +227,7 @@ grants_for() {
     work) echo WORK_GRANTS ;;
     work_shadow) echo WORK_GRANTS ;;
     work_claim) echo WORK_CLAIM_GRANTS ;;
+    stale) echo WAKE_ONLY_GRANTS ;;
     turn_cap) echo TURN_CAP_GRANTS ;;
     ui_action) echo UI_ACTION_GRANTS ;;
     ui_check) echo UI_CHECK_GRANTS ;;

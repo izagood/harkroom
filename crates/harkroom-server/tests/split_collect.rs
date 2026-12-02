@@ -52,7 +52,7 @@ async fn agent(pool: &PgPool, handle: &str, owner: &Account) -> Account {
 
 async fn done_wakes(pool: &PgPool, who: &str) -> i64 {
     sqlx::query_scalar(
-        "select count(*) from inbox where account_id = $1::uuid and reason = 'delegation_done'",
+        "select count(*) from wake where account_id = $1::uuid and reason = 'delegation_done' and state <> 'canceled'",
     )
     .bind(who)
     .fetch_one(pool)
