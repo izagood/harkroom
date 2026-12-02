@@ -9,38 +9,17 @@
 //! - 사람 계정은 깨움 행이 없다 — 늘 inbox 로 읽는다([`for_kind`]).
 //! - 깨움 행 같이 쓰기([`crate::core::wake_write`])가 켜져 있어야 켠다. 꺼져 있으면 깨움 행이 거울 주기만큼 늦게 생겨 턴이 그만큼
 //!   늦어지고, 읽음이 깨움을 같이 닫지 않는다. 임대(`lease`)는 여전히 inbox 줄의 칸에 건다.
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 스위치 환경 변수.
-pub const SWITCH_ENV: &str = "HARKROOM_WAKE_SOURCE";
-
-/// 읽기 풀이 가져야 하는 권한(표.칸, 권한) — 없으면 `main.rs` 가 켜지 않는다.
 pub const WAKE_SOURCE_PRIVILEGES: &[(&str, &str)] =
     &[("wake.inbox_id", "SELECT"), ("wake.state", "SELECT")];
 
 /// 안 읽은 줄 문장의 `order by i.id` 앞에 끼우는 조건.
 pub const OPEN_WAKE_FILTER: &str = "and exists (select 1 from wake w where w.inbox_id = i.id and w.state in ('pending', 'delivered'))";
 
-static ON: AtomicBool = AtomicBool::new(false);
-
-/// 스위치 글자를 읽는다 — `wake` 만 켬이다. 없거나 모르는 값이면 `inbox`(기본). 앞뒤 공백·대소문자는 가리지 않는다.
-pub fn parse_switch(raw: Option<&str>) -> bool {
-    raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() == Some("wake")
-}
-
-/// 환경 변수 [`SWITCH_ENV`] 에서 읽는다.
-pub fn switch_from_env() -> bool {
-    parse_switch(std::env::var(SWITCH_ENV).ok().as_deref())
-}
-
-/// 켠다(프로세스에 한 번, `main.rs` 가 권한과 같이 쓰기 켬을 본 뒤).
-pub fn enable() {
-    ON.store(true, Ordering::Relaxed);
-}
-
 /// 켜져 있나.
-pub fn enabled() -> bool {
-    ON.load(Ordering::Relaxed)
+pub const fn enabled() -> bool {
+    true
 }
 
 /// 이 계정 종류의 폴을 깨움 행에서 답하나 — 켜져 있고 에이전트일 때만.
@@ -63,16 +42,9 @@ pub const WAKE_READER_PRIVILEGES: &[(&str, &str)] = &[
     ("inbox.id", "SELECT"),
 ];
 
-static READERS: AtomicBool = AtomicBool::new(false);
-
-/// 나머지 읽는 곳도 켠다(프로세스에 한 번, `main.rs` 가 [`enable`] 뒤에 두 풀의 권한을 보고).
-pub fn enable_readers() {
-    READERS.store(true, Ordering::Relaxed);
-}
-
 /// 나머지 읽는 곳이 깨움 행을 보나.
-pub fn readers() -> bool {
-    READERS.load(Ordering::Relaxed)
+pub const fn readers() -> bool {
+    true
 }
 
 /// 「안 읽은 inbox 줄」 조건(`marker`) 뒤에 「그 줄의 깨움이 열려 있다」를 붙인다 — 폴([`OPEN_WAKE_FILTER`])과 같은 줄만 남는다.

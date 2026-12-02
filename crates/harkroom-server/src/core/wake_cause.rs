@@ -16,7 +16,7 @@
 //!   임대가 거절된다.
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// 스위치 환경 변수.
 pub const SWITCH_ENV: &str = "HARKROOM_WAKE_CAUSE";
@@ -54,27 +54,9 @@ pub fn switch_from_env() -> Switch {
     parse_switch(std::env::var(SWITCH_ENV).ok().as_deref())
 }
 
-static MODE: AtomicU8 = AtomicU8::new(0);
-
-/// 켠다(프로세스에 한 번, `main.rs` 가 권한과 같이 쓰기 켬을 본 뒤).
-pub fn enable(s: Switch) {
-    MODE.store(
-        match s {
-            Switch::Off => 0,
-            Switch::Shadow => 1,
-            Switch::On => 2,
-        },
-        Ordering::Relaxed,
-    );
-}
-
 /// 지금 값.
-pub fn mode() -> Switch {
-    match MODE.load(Ordering::Relaxed) {
-        1 => Switch::Shadow,
-        2 => Switch::On,
-        _ => Switch::Off,
-    }
+pub const fn mode() -> Switch {
+    Switch::On
 }
 
 /// 깨움 행 문장이 표 이름 뒤에 붙이는 조건 — 지워진 inbox 줄의 깨움(`canceled`)은 「불렸다」가 아니다.

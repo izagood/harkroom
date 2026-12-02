@@ -25,7 +25,6 @@
 //!   - 되채움([`BACKFILL_SQL`]): 값을 `on` 에서 `read`·`off` 로 내리면 기동 때 inbox 없는 깨움 행을 `id = wire_id` 로 inbox 에 한 번
 //!     되채운다(그 계정·그 글 그대로 — 새 계정 줄을 만들지 않는다).
 //! - 재기([`compare_ids`]): `read` 7일 동안 폴마다 inbox 길이 냈을 id 와 견줘, 다르면 로그 한 줄을 남긴다(id 만, 본문 없음).
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 스위치 환경 변수.
 pub const SWITCH_ENV: &str = "HARKROOM_WAKE_ONLY";
@@ -101,17 +100,9 @@ pub const BACKFILL_PRIVILEGES: &[(&str, &str)] = &[
     ("account", "SELECT"),
 ];
 
-static READ: AtomicBool = AtomicBool::new(false);
-static WRITE_ALONE: AtomicBool = AtomicBool::new(false);
-
-/// 쓰기 중단을 켠다(`on`, [`enable`] 뒤에 `main.rs` 가 권한을 본 뒤).
-pub fn enable_writes() {
-    WRITE_ALONE.store(true, Ordering::Relaxed);
-}
-
 /// 에이전트 inbox 쓰기를 멈췄나(`on`) — 켜져 있으면 [`reads`] 도 켜져 있다.
-pub fn writes() -> bool {
-    WRITE_ALONE.load(Ordering::Relaxed) && reads()
+pub const fn writes() -> bool {
+    true
 }
 
 /// 글 `$1` 로 계정들 `$2` 에게 막 넣은 에이전트 inbox 줄 가운데, 같은 (계정, 글)에 inbox 없는 깨움 행이 있고 옛 문장이라면 그 줄을
@@ -180,14 +171,9 @@ pub async fn backfill(write: &sqlx::PgPool) -> Result<u64, sqlx::Error> {
         .rows_affected())
 }
 
-/// 켠다(프로세스에 한 번, `main.rs` 가 앞 스위치·권한을 본 뒤).
-pub fn enable() {
-    READ.store(true, Ordering::Relaxed);
-}
-
 /// 읽는 쪽이 깨움 행만 보나.
-pub fn reads() -> bool {
-    READ.load(Ordering::Relaxed)
+pub const fn reads() -> bool {
+    true
 }
 
 /// 이 계정 종류의 폴·읽음·임대를 깨움 행에서 하나 — 켜져 있고 에이전트일 때만.

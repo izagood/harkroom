@@ -19,12 +19,8 @@
 //! - 읽음: inbox 줄을 읽음으로 바꾸는 자리는 [`READ_CLOSE_SQL`] 한 문장으로 깨움도 같이 닫는다([`mark_read`]).
 //!   실패하면 옛 문장으로 다시 한다 — 읽음 처리는 스위치 때문에 실패하지 않는다.
 use sqlx::{PgConnection, PgPool};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 스위치 환경 변수.
-pub const SWITCH_ENV: &str = "HARKROOM_WAKE_WRITE";
-
-/// 같이 쓰기가 쓰는 권한(표, 권한) — 없으면 `main.rs` 가 켜지 않는다.
 pub const WAKE_WRITE_PRIVILEGES: &[(&str, &str)] = &[
     ("wake", "SELECT"),
     ("wake", "INSERT"),
@@ -39,26 +35,9 @@ pub const WAKE_WRITE_PRIVILEGES: &[(&str, &str)] = &[
 /// 만으로 번호가 매겨지므로 이 권한은 따로 줘야 한다.
 pub const WAKE_ALONE_SEQUENCES: &[(&str, &str)] = &[("inbox_id_seq", "USAGE")];
 
-static ON: AtomicBool = AtomicBool::new(false);
-
-/// 스위치 글자를 읽는다 — `on` 만 켬이다. 없거나 모르는 값이면 꺼짐(기본). 앞뒤 공백·대소문자는 가리지 않는다.
-pub fn parse_switch(raw: Option<&str>) -> bool {
-    raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() == Some("on")
-}
-
-/// 환경 변수 [`SWITCH_ENV`] 에서 읽는다.
-pub fn switch_from_env() -> bool {
-    parse_switch(std::env::var(SWITCH_ENV).ok().as_deref())
-}
-
-/// 같이 쓰기를 켠다(프로세스에 한 번, `main.rs` 가 권한을 본 뒤).
-pub fn enable() {
-    ON.store(true, Ordering::Relaxed);
-}
-
-/// 켜져 있나.
-pub fn enabled() -> bool {
-    ON.load(Ordering::Relaxed)
+/// E3-5 부터 늘 켜져 있다(스위치 걷음).
+pub const fn enabled() -> bool {
+    true
 }
 
 /// 글 `$1` 로 계정들 `$2` 에게 간 에이전트 inbox 줄 가운데 아직 깨움이 없는 것을 옮긴다. 거울 문장과 같은 모양 + `work_id`.
