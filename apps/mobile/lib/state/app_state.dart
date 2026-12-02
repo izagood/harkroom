@@ -1385,10 +1385,10 @@ class AppState extends ChangeNotifier {
     for (final list in [messages[channelId], ...threads.values]) {
       if (list == null) continue;
       final idx = list.indexWhere((m) => m.id == rootId);
-      if (idx >= 0) list[idx] = list[idx].withPlanProgress(mark?.keepStalled(list[idx].planProgress));
+      if (idx >= 0) list[idx] = list[idx].withPlanProgress(mark?.keepUndisposed(list[idx].planProgress));
     }
     final root = threadRoots[rootId];
-    if (root != null && root.channelId == channelId) threadRoots[rootId] = root.withPlanProgress(mark?.keepStalled(root.planProgress));
+    if (root != null && root.channelId == channelId) threadRoots[rootId] = root.withPlanProgress(mark?.keepUndisposed(root.planProgress));
     notifyListeners();
   }
 
@@ -1408,7 +1408,7 @@ class AppState extends ChangeNotifier {
     if (prev == null || !prev.planProgressKnown) return next;
     if (!next.planProgressKnown) return next.withPlanProgress(prev.planProgress);
     final mark = next.planProgress;
-    final kept = mark?.keepStalled(prev.planProgress);
+    final kept = mark?.keepUndisposed(prev.planProgress);
     return identical(kept, mark) ? next : next.withPlanProgress(kept);
   }
 

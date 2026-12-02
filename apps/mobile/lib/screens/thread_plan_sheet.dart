@@ -62,12 +62,12 @@ class PlanSummaryLayout {
     TextStyle replyStyle,
     PlanCounts p,
     int participants, {
-    int stalled = 0,
+    int undisposed = 0,
   }) =>
       resolve(
         width: width,
         reply: _textWidth(context, reply, replyStyle) + 1,
-        chip: PlanChip.widthOf(context, p, stalled: stalled),
+        chip: PlanChip.widthOf(context, p, undisposed: undisposed),
         participants: participants,
       );
 }
@@ -75,21 +75,21 @@ class PlanSummaryLayout {
 /// 계획 칩(D2) — 「계획 n/N」 + 작은 막대. **막힘만 빨강**이고 「· 막힘 n」 글자를 함께 단다.
 /// [compact] 는 시트 머리처럼 「계획」 글자와 막대를 뺀 꼴이다. 단계가 없으면 부르는 쪽이 그리지 않는다.
 class PlanChip extends StatelessWidget {
-  const PlanChip({super.key, required this.progress, this.compact = false, this.stalled = 0});
+  const PlanChip({super.key, required this.progress, this.compact = false, this.undisposed = 0});
 
   final PlanCounts progress;
   final bool compact;
 
   /// 「멈춤?」 단계 수 — 서버의 추정이라 노란 글자로 덧붙인다(면은 주지 않는다). 모르면 0. 막힘처럼 낱말로 쓴다(「· 멈춤? n」).
-  final int stalled;
+  final int undisposed;
 
   /// 칩 하나가 차지하는 폭(말줄임 없을 때) — 좁은 요약 줄이 무엇을 줄일지 정할 때 쓴다.
-  /// [stalled] 가 있으면 「· 멈춤? n」 글자만큼 넓다 — 그리는 글자와 같은 글자를 잰다.
-  static double widthOf(BuildContext context, PlanCounts p, {int stalled = 0}) {
+  /// [undisposed] 가 있으면 「· 손볼 곳 n」 글자만큼 넓다 — 그리는 글자와 같은 글자를 잰다.
+  static double widthOf(BuildContext context, PlanCounts p, {int undisposed = 0}) {
     final t = context.t;
     final base = t.planChip(p.done, p.total);
     final counts = p.blocked > 0 ? '$base ${t.planChipBlocked(p.blocked)}' : base;
-    final label = stalled > 0 ? '$counts ${t.planChipStalled(stalled)}' : counts;
+    final label = undisposed > 0 ? '$counts ${t.planChipAttn(undisposed)}' : counts;
     return _textWidth(context, label, const TextStyle(fontSize: HarkroomType.meta, fontWeight: FontWeight.w500)) + 12 + 5 + 28;
   }
 
@@ -113,7 +113,7 @@ class PlanChip extends StatelessWidget {
     final label = p.blocked > 0 ? '$base ${t.planChipBlocked(p.blocked)}' : base;
     // 자리가 모자라면 꾸밈인 막대를 먼저 뺀다 — 말줄임이 끝의 「· 멈춤? n」(새 신호)부터 지우지 않게(designer n1).
     return LayoutBuilder(builder: (context, box) {
-      final showBar = !compact && box.maxWidth >= widthOf(context, p, stalled: stalled);
+      final showBar = !compact && box.maxWidth >= widthOf(context, p, undisposed: undisposed);
       return _chip(context, label, fg, bar, showBar);
     });
   }
@@ -127,7 +127,7 @@ class PlanChip extends StatelessWidget {
       label: [
         t.planChipSemantics(p.done, p.total),
         if (p.blocked > 0) t.planBlockedSemantics(p.blocked),
-        if (stalled > 0) t.planStalledSemantics(stalled),
+        if (undisposed > 0) t.planAttnSemantics(undisposed),
       ].join(', '),
       excludeSemantics: true,
       child: Container(
@@ -141,10 +141,10 @@ class PlanChip extends StatelessWidget {
             child: Text.rich(
               TextSpan(children: [
                 TextSpan(text: label),
-                if (stalled > 0)
-                  TextSpan(text: ' ${t.planChipStalled(stalled)}', style: TextStyle(color: k.warning)),
+                if (undisposed > 0)
+                  TextSpan(text: ' ${t.planChipAttn(undisposed)}', style: TextStyle(color: k.warning, fontWeight: FontWeight.w600)),
               ]),
-              key: stalled > 0 ? const Key('plan-chip-label-stalled') : null,
+              key: undisposed > 0 ? const Key('plan-chip-label-attn') : null,
               maxLines: 1,
               softWrap: false,
               overflow: TextOverflow.ellipsis,
@@ -480,7 +480,7 @@ class _PlanSheetState extends State<_PlanSheet> {
   ({PlanRowKind kind, int index})? _cycle;
 
   /// 「멈춤?」 칩의 차례. 다른 칩을 누르면 지운다.
-  int? _stallCycle;
+  int? _attnCycle;
   final Map<String, ({String who, String? messageId})> _started = {};
   bool _managerFailed = false;
 
@@ -598,16 +598,16 @@ class _PlanSheetState extends State<_PlanSheet> {
     final index = nextCycleIndex(ids.length, _cycle?.kind == kind ? _cycle!.index : null);
     if (index < 0) return;
     _cycle = (kind: kind, index: index);
-    _stallCycle = null;
+    _attnCycle = null;
     _goTo(plan, ids[index], why: kind == PlanRowKind.blocked);
   }
 
-  void _pressStalled(ThreadPlanView plan, String? me) {
-    final ids = planStalledIds(plan, me);
-    final index = nextCycleIndex(ids.length, _stallCycle);
+  void _pressAttn(ThreadPlanView plan, String? me) {
+    final ids = planUndisposedIds(plan, me);
+    final index = nextCycleIndex(ids.length, _attnCycle);
     if (index < 0) return;
     _cycle = null;
-    _stallCycle = index;
+    _attnCycle = index;
     _goTo(plan, ids[index]);
   }
 
@@ -711,8 +711,8 @@ class _PlanSheetState extends State<_PlanSheet> {
                   app: app,
                   me: me,
                   cycle: _cycle,
-                  stallCycle: _stallCycle,
-                  onStalled: () => _pressStalled(plan!, me),
+                  attnCycle: _attnCycle,
+                  onAttn: () => _pressAttn(plan!, me),
                   managerFailed: _managerFailed,
                   onEditManager: () => unawaited(_pickManager(plan!)),
                   onStartAll: () => unawaited(_openStart(plan!, planReadyStepIds(plan, me), bulk: true)),
@@ -879,6 +879,8 @@ class _PlanSheetState extends State<_PlanSheet> {
           me: me,
           grouped: grouped,
           whyOpen: _whyOpen.contains(s.id),
+          attnOpen: _whyOpen.contains('attn:${s.id}'),
+          onToggleAttn: () => setState(() => _whyOpen.contains('attn:${s.id}') ? _whyOpen.remove('attn:${s.id}') : _whyOpen.add('attn:${s.id}')),
           onToggleWhy: () => setState(() => _whyOpen.contains(s.id) ? _whyOpen.remove(s.id) : _whyOpen.add(s.id)),
           onWaiting: (id) => _pressWaiting(plan, id),
           onGo: (id, why) => _goTo(plan, id, why: why),
@@ -892,7 +894,7 @@ class _PlanSheetState extends State<_PlanSheet> {
 
 class _SheetHead extends StatefulWidget {
   const _SheetHead({
-    super.key, required this.plan, required this.app, required this.me, required this.cycle, required this.stallCycle, required this.onStalled,
+    super.key, required this.plan, required this.app, required this.me, required this.cycle, required this.attnCycle, required this.onAttn,
     required this.onChip, required this.onPill, required this.onEditManager, required this.onStartAll, required this.managerFailed,
   });
 
@@ -900,8 +902,8 @@ class _SheetHead extends StatefulWidget {
   final AppState app;
   final String? me;
   final ({PlanRowKind kind, int index})? cycle;
-  final int? stallCycle;
-  final VoidCallback onStalled;
+  final int? attnCycle;
+  final VoidCallback onAttn;
   final void Function(Map<PlanRowKind, List<String>>, PlanRowKind) onChip;
   final ValueChanged<PlanPill> onPill;
   final VoidCallback onEditManager;
@@ -955,7 +957,7 @@ class _SheetHeadState extends State<_SheetHead> {
             child: Align(
               alignment: Alignment.centerLeft,
               child: plan != null && plan.progress.total > 0
-                  ? PlanChip(progress: plan.progress, compact: true, stalled: planStalledIds(plan, widget.me).length)
+                  ? PlanChip(progress: plan.progress, compact: true, undisposed: planUndisposedIds(plan, widget.me).length)
                   : null,
             ),
           ),
@@ -1054,14 +1056,14 @@ class _SheetHeadState extends State<_SheetHead> {
                         onTap: () => widget.onChip(lists, kind),
                       ),
                     ),
-                    // 진행의 일부라 진행 칩 바로 뒤에 둔다. 평소엔 없어야 할 상태라 0 이면 흐린 칩이 아니라 아예 없다.
-                    if (kind == PlanRowKind.active && planStalledIds(plan, widget.me).isNotEmpty)
+                    // 여러 상태에 걸친 판정이지만 자리는 진행 칩 바로 뒤 그대로 둔다(좁은 폭에서 맨 끝 칩은 밀려 안 보인다). 평소엔 없어야 할 상태라 0 이면 흐린 칩이 아니라 아예 없다.
+                    if (kind == PlanRowKind.active && planUndisposedIds(plan, widget.me).isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(right: 6),
-                        child: _StalledChip(
-                          n: planStalledIds(plan, widget.me).length,
-                          visiting: widget.stallCycle == null ? null : widget.stallCycle! + 1,
-                          onTap: widget.onStalled,
+                        child: _AttnChip(
+                          n: planUndisposedIds(plan, widget.me).length,
+                          visiting: widget.attnCycle == null ? null : widget.attnCycle! + 1,
+                          onTap: widget.onAttn,
                         ),
                       ),
                   ],
@@ -1393,7 +1395,7 @@ class _RowLink extends StatelessWidget {
 
 class _StepRow extends StatelessWidget {
   const _StepRow({
-    required this.plan, required this.step, required this.app, required this.me, required this.grouped, required this.whyOpen,
+    required this.plan, required this.step, required this.app, required this.me, required this.grouped, required this.whyOpen, required this.attnOpen, required this.onToggleAttn,
     required this.onToggleWhy, required this.onWaiting, required this.onGo, required this.onMessage, required this.onStart, required this.onAsk, this.started,
   });
 
@@ -1404,6 +1406,10 @@ class _StepRow extends StatelessWidget {
   final bool grouped;
   final bool whyOpen;
   final VoidCallback onToggleWhy;
+
+  /// 「손볼 곳」 상자 — 「막힌 까닭」 상자와 따로 열린다.
+  final bool attnOpen;
+  final VoidCallback onToggleAttn;
   final ValueChanged<String> onWaiting;
   final void Function(String id, bool why) onGo;
   final ValueChanged<String> onMessage;
@@ -1467,8 +1473,8 @@ class _StepRow extends StatelessWidget {
       if (kind == PlanRowKind.blocked)
         _RowLink(key: Key('plan-why-toggle-${step.id}'), text: whyOpen ? t.planWhyCollapse : t.planWhyToggle, color: k.stateStuck, onTap: onToggleWhy),
     ];
-    // 「멈춤?」 — 진행으로 그리는 줄에만(막힘·내 차례와 겹치면 그 사실만 보인다).
-    final stall = kind == PlanRowKind.active ? plan.stalled[step.id] : null;
+    // 「손볼 곳」 — 서버가 미처분으로 판정한 줄. 줄 상태(진행·막힘·내 차례)는 그대로 두고 꼬리표를 얹는다.
+    final attn = kind == PlanRowKind.done ? null : plan.undisposed[step.id];
     final node = plan.derived[step.id];
     final row = Container(
       key: Key('plan-step-${step.id}'),
@@ -1500,9 +1506,9 @@ class _StepRow extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: meta(k.stateStuck),
                 ),
-              // 꼬리표는 제목 아래 첫 줄이다 — 좁은 폭에서 담당·링크와 한 줄에 두면 「신호 없음」이 잘린다.
-              if (stall != null)
-                _StallLine(stepId: step.id, quiet: DateTime.now().toUtc().difference(stall.since), open: whyOpen, onTap: onToggleWhy),
+              // 꼬리표는 제목 아래 첫 줄이다 — 좁은 폭에서 담당·링크와 한 줄에 두면 꼬리표가 잘린다.
+              if (attn != null)
+                _AttnLine(stepId: step.id, shape: attn.shape, quiet: DateTime.now().toUtc().difference(attn.since), open: attnOpen, onTap: onToggleAttn),
               if (parts.isNotEmpty)
                 Wrap(
                   key: Key('plan-step-sub-${step.id}'),
@@ -1547,7 +1553,7 @@ class _StepRow extends StatelessWidget {
             Padding(padding: const EdgeInsets.only(left: 4, top: 2), child: ExcludeSemantics(child: Text('›', style: TextStyle(color: k.fgSubtle, fontSize: HarkroomType.body)))),
         ]),
         if (kind == PlanRowKind.blocked && whyOpen) _WhyBox(plan: plan, step: step, me: me, onGo: (id) => onGo(id, false), onMessage: onMessage),
-        if (stall != null && whyOpen) _StallBox(stepId: step.id, stall: stall, manager: plan.managerId == null ? null : app.accounts[plan.managerId]),
+        if (attn != null && attnOpen) _AttnBox(stepId: step.id, mark: attn, manager: plan.managerId == null ? null : app.accounts[plan.managerId]),
       ]),
     );
     if (press == null) return row;
@@ -1895,11 +1901,12 @@ class _WhyBox extends StatelessWidget {
   }
 }
 
-/// 줄의 「멈춤?」 꼬리표 + 「n시간째 신호 없음」 — 점선·노랑·면 없음(추정). 누르면 「조용한 까닭」을 줄 아래에 편다.
-class _StallLine extends StatelessWidget {
-  const _StallLine({required this.stepId, required this.quiet, required this.open, required this.onTap});
+/// 줄의 꼴 꼬리표(「멈춤」·「담당 없음」 …) + 「n시간째」 — 실선·경고색(판정). 누르면 근거 상자를 줄 아래에 편다.
+class _AttnLine extends StatelessWidget {
+  const _AttnLine({required this.stepId, required this.shape, required this.quiet, required this.open, required this.onTap});
 
   final String stepId;
+  final String shape;
   final Duration quiet;
   final bool open;
   final VoidCallback onTap;
@@ -1913,23 +1920,25 @@ class _StallLine extends StatelessWidget {
       button: true,
       expanded: open,
       excludeSemantics: true,
-      label: '${t.planStateStalled}, ${t.planQuietFor(quiet)}',
+      label: '${t.planDisposeTag(shape)}, ${t.planDisposeSince(quiet)}',
       onTap: onTap,
       child: InkWell(
-        key: Key('plan-stall-toggle-$stepId'),
+        key: Key('plan-attn-toggle-$stepId'),
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 3),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            CustomPaint(
-              foregroundPainter: _DashedBorder(color: k.warningBorder, radius: HarkroomRadius.sm + 1),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 5),
-                child: Text('${t.planStalled} ${open ? '⌃' : '›'}', style: style.copyWith(fontWeight: FontWeight.w600)),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5),
+              decoration: BoxDecoration(
+                color: open ? k.warningSurface : null,
+                border: Border.all(color: k.warningBorder),
+                borderRadius: BorderRadius.circular(HarkroomRadius.sm + 1),
               ),
+              child: Text('${t.planDisposeTag(shape)} ${open ? '⌃' : '›'}', key: Key('plan-attn-tag-$stepId'), style: style.copyWith(fontWeight: FontWeight.w600)),
             ),
             const SizedBox(width: 6),
-            Flexible(child: Text(t.planQuietFor(quiet), key: Key('plan-stall-quiet-$stepId'), maxLines: 1, softWrap: false, overflow: TextOverflow.ellipsis, style: style)),
+            Flexible(child: Text(t.planDisposeSince(quiet), key: Key('plan-attn-since-$stepId'), maxLines: 1, softWrap: false, overflow: TextOverflow.ellipsis, style: style)),
           ]),
         ),
       ),
@@ -1937,13 +1946,13 @@ class _StallLine extends StatelessWidget {
   }
 }
 
-/// 「조용한 까닭」 상자 — 서버가 본 것: 언제부터 신호가 없었나, 관리자를 언제 깨웠나. 깨움 줄은 서버가 깨운 때를 줬고
-/// 관리자가 이 커뮤니티의 에이전트일 때만 선다(관리자가 없거나 사람이면 표시만 있다).
-class _StallBox extends StatelessWidget {
-  const _StallBox({required this.stepId, required this.stall, required this.manager});
+/// 「손볼 곳」 상자 — 서버 판정 그대로: 무슨 꼴인가, 그 단계에 무엇이 걸려 있었나(✓/–), 관리자를 언제 불렀나, 어떻게 고치나.
+/// 근거는 있음/없음만 그린다 — 링크·이름을 붙이지 않는다. 깨움 줄은 서버가 부른 때를 줬고 관리자가 이 커뮤니티의 에이전트일 때만 선다.
+class _AttnBox extends StatelessWidget {
+  const _AttnBox({required this.stepId, required this.mark, required this.manager});
 
   final String stepId;
-  final PlanStall stall;
+  final PlanUndisposed mark;
   final AccountView? manager;
 
   @override
@@ -1952,49 +1961,39 @@ class _StallBox extends StatelessWidget {
     final k = context.tokens;
     final now = DateTime.now();
     final meta = TextStyle(color: k.fgMuted, fontSize: HarkroomType.meta);
-    final woken = stall.wokenAt;
+    final woken = mark.wokenAt;
+    final review = mark.reviewAt;
     return Container(
-      key: Key('plan-stall-$stepId'),
+      key: Key('plan-attn-$stepId'),
       width: double.infinity,
       margin: const EdgeInsets.only(top: 6, left: 28),
-      child: CustomPaint(
-        foregroundPainter: _DashedBorder(color: k.warningBorder, radius: HarkroomRadius.row),
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
-          decoration: BoxDecoration(color: k.surfaceRaised, borderRadius: BorderRadius.circular(HarkroomRadius.row)),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(t.planStallTitle, style: TextStyle(color: k.warning, fontSize: HarkroomType.meta, fontWeight: FontWeight.w600)),
-            // 한글은 글자마다 끊길 수 있다 — 신호 항목(「열린 위임 0」)을 조각으로 나눠 항목 사이에서만 줄이 바뀌게 한다.
-            Wrap(key: Key('plan-stall-signals-$stepId'), children: [
-              for (final (i, piece) in _stallPieces('• ${t.planStallSignals(planStallClock(stall.since, now))}').indexed)
-                Text(piece, softWrap: i == 0, style: meta),
-            ]),
-            if (woken != null && manager != null && manager!.isAgent)
-              Text('• ${t.planStallWoke(planStallClock(woken, now), '@${manager!.handle}')}', key: Key('plan-stall-woke-$stepId'), style: meta),
-            Text(t.planStallHint, style: TextStyle(color: k.fgSubtle, fontSize: HarkroomType.meta)),
-          ]),
-        ),
+      padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+      decoration: BoxDecoration(
+        color: k.surfaceRaised,
+        border: Border.all(color: k.warningBorder),
+        borderRadius: BorderRadius.circular(HarkroomRadius.row),
       ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(
+          mark.shape == 'review_due' && review != null ? t.planDisposeReviewDueAt(planStallClock(review, now)) : t.planDisposeTitle(mark.shape),
+          key: Key('plan-attn-title-$stepId'),
+          style: TextStyle(color: k.warning, fontSize: HarkroomType.meta, fontWeight: FontWeight.w600),
+        ),
+        for (final key in planUndisposedSignals)
+          if (mark.signals[key] case final bool on)
+            Text('${on ? '✓' : '–'} ${t.planDisposeSignal(key, on)}', key: Key('plan-attn-signal-$stepId-$key'), style: meta),
+        if (woken != null && manager != null && manager!.isAgent)
+          Text('• ${t.planStallWoke(planStallClock(woken, now), '@${manager!.handle}')}', key: Key('plan-attn-woke-$stepId'), style: meta),
+        Text(t.planDisposeFix(mark.shape), key: Key('plan-attn-fix-$stepId'), style: TextStyle(color: k.fg, fontSize: HarkroomType.meta)),
+        Text(t.planDisposeJudged(planStallClock(mark.since, now)), style: TextStyle(color: k.fgSubtle, fontSize: HarkroomType.meta)),
+      ]),
     );
   }
 }
 
-/// 신호 줄을 줄바꿈 단위로 가른다 — 머리말(「…부터 신호 없음:」)과 ` · ` 로 나뉜 항목들. 항목 안의 공백은 끊기지 않는 공백으로 바꾸고,
-/// 구분점은 앞 항목 끝에 붙여 줄이 구분점으로 시작하지 않게 한다. 머리말만 길면 꺾일 수 있다.
-List<String> _stallPieces(String line) {
-  final colon = line.indexOf(': ');
-  final head = colon < 0 ? null : line.substring(0, colon + 1);
-  final items = (colon < 0 ? line : line.substring(colon + 2)).split(' · ');
-  return [
-    if (head != null) '$head ',
-    for (var i = 0; i < items.length; i++) '${items[i].replaceAll(' ', '\u00A0')}${i < items.length - 1 ? '\u00A0· ' : ''}',
-  ];
-}
-
-/// 맨 위 「멈춤? n」 칩 — 점선 테두리에 면이 없다(추정). 누르면 그 단계들을 문서 순서로 돌아가며 간다.
-class _StalledChip extends StatelessWidget {
-  const _StalledChip({required this.n, required this.visiting, required this.onTap});
+/// 맨 위 「손볼 곳 n」 칩 — 실선 테두리에 경고 면(판정). 누르면 그 단계들을 문서 순서로 돌아가며 간다.
+class _AttnChip extends StatelessWidget {
+  const _AttnChip({required this.n, required this.visiting, required this.onTap});
 
   final int n;
   final int? visiting;
@@ -2004,14 +2003,14 @@ class _StalledChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.t;
     final k = context.tokens;
-    final label = visiting == null ? t.planSumStalled(n) : '${t.planSumStalled(n)} · ${t.planSumCycle(visiting!, n)}';
+    final label = visiting == null ? t.planSumAttn(n) : '${t.planSumAttn(n)} · ${t.planSumCycle(visiting!, n)}';
     return Semantics(
       button: true,
       excludeSemantics: true,
-      label: t.planStalledSemantics(n),
+      label: t.planAttnSemantics(n),
       onTap: onTap,
       child: InkWell(
-        key: const Key('plan-chip-stalled'),
+        key: const Key('plan-chip-attn'),
         customBorder: const StadiumBorder(),
         onTap: onTap,
         // 칩 모양은 작아도 누르는 자리는 44 다.
@@ -2020,12 +2019,14 @@ class _StalledChip extends StatelessWidget {
           child: Align(
             widthFactor: 1,
             heightFactor: 1,
-            child: CustomPaint(
-              foregroundPainter: _DashedBorder(color: k.warningBorder, radius: HarkroomRadius.full),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(9, 3, 10, 3),
-                child: Text('? $label', style: TextStyle(color: k.warning, fontSize: HarkroomType.meta, fontWeight: FontWeight.w600)),
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(9, 3, 10, 3),
+              decoration: BoxDecoration(
+                color: k.warningSurface,
+                border: Border.all(color: k.warningBorder),
+                borderRadius: BorderRadius.circular(HarkroomRadius.full),
               ),
+              child: Text('! $label', style: TextStyle(color: k.warning, fontSize: HarkroomType.meta, fontWeight: FontWeight.w600)),
             ),
           ),
         ),

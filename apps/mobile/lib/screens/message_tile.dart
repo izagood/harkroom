@@ -203,7 +203,7 @@ class MessageTile extends StatelessWidget {
                                   _replyStyle(k),
                                   message.planProgress!,
                                   math.min(3, message.participantIds.length),
-                                  stalled: message.planProgress!.stalled ?? 0,
+                                  undisposed: message.planProgress!.undisposed ?? 0,
                                 );
                                 return _summaryRow(context, app, t, k, layout.avatars, layout.replyMax, layout.chipMax);
                               },
@@ -270,7 +270,7 @@ class MessageTile extends StatelessWidget {
               child: PlanChip(
                 key: Key('plan-chip-${message.id}'),
                 progress: message.planProgress!,
-                stalled: message.planProgress!.stalled ?? 0,
+                undisposed: message.planProgress!.undisposed ?? 0,
               ),
             ),
           ),
