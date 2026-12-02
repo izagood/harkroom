@@ -92,7 +92,7 @@ async fn delegation_becomes_child_work_and_closes() {
     assert_eq!(kids.len(), 2);
     for k in &kids {
         assert_eq!(k.2, "running");
-        assert!(k.3);
+        assert!(!k.3, "위임 기한은 걷었다(N9f) — 하위 작업에 기한이 없다");
         assert_eq!(k.4.as_deref(), Some(deleg_msg.as_str()));
     }
     // 하위 작업의 원인 사람은 부모 작업(여기서는 비어 있다)이 아니라 위임 글의 행에서 온다.

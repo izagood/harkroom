@@ -139,15 +139,14 @@ pub fn delegation_created(delegation_id: &str) {
 /// [`delegation_created`] 의 몸통. 되풀이해도 같은 결과다 — 부모는 열린 행을 다시 찾고, 하위는 (위임, 담당) 유일 인덱스가 막는다.
 /// 새로 만든 하위 작업 수를 돌려준다. 위임 행이 없으면 0.
 pub async fn delegation_created_with(pool: &PgPool, delegation_id: &str) -> sqlx::Result<usize> {
-    let head: Option<(String, String, String, String, String)> = sqlx::query_as(
-        "select channel_id::text, thread_root_id::text, lead_account_id::text, message_id::text, \
-                to_char(deadline_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') \
+    let head: Option<(String, String, String, String)> = sqlx::query_as(
+        "select channel_id::text, thread_root_id::text, lead_account_id::text, message_id::text \
            from team_delegation where id = $1::uuid",
     )
     .bind(delegation_id)
     .fetch_optional(pool)
     .await?;
-    let Some((channel, thread, lead, message, deadline)) = head else {
+    let Some((channel, thread, lead, message)) = head else {
         return Ok(0);
     };
     let delegates: Vec<String> = sqlx::query_scalar(
@@ -201,7 +200,7 @@ pub async fn delegation_created_with(pool: &PgPool, delegation_id: &str) -> sqlx
             source_message_id: Some(&message),
             assignee_account_id: Some(d),
             requester_account_id: Some(&lead),
-            due_at_iso: Some(&deadline),
+            // 위임 기한(`deadline_at`)은 N9f 에서 걷었다 — 하위 작업에 기한을 싣지 않는다.
             delegation_id: Some(delegation_id),
             ..Default::default()
         };

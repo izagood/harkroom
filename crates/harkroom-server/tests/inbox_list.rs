@@ -359,7 +359,7 @@ async fn inbox_extras_match_ts_rules() {
     let h = by_msg(&handed);
     assert_eq!(
         h["delegatedBy"],
-        serde_json::json!({"leadHandle":"ix_lead","teamName":null,"deadlineAt":"2026-01-02T03:04:05.678Z"})
+        serde_json::json!({"leadHandle":"ix_lead","teamName":null})
     );
     assert!(h.get("startedIn").is_none() && h.get("canceledWakes").is_none());
     let p = by_msg(&peer);

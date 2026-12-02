@@ -211,7 +211,8 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
     .await;
     let v = inner(&asked);
     assert!(v["delegationId"].is_string(), "{asked}");
-    assert!(v["deadlineAt"].is_string(), "{asked}");
+    // N9f — 위임 기한은 걷었다: `deadlineSec` 을 줘도 받기만 하고 답에 기한을 싣지 않는다.
+    assert!(v.get("deadlineAt").is_none(), "{asked}");
     assert_eq!(v["expect"], "reply", "{asked}");
     assert_eq!(v["called"], json!([mate.id]), "{asked}");
     let why = |h: &str| {
@@ -289,28 +290,19 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
     assert!(v["message"]["meta"].get("kind").is_none(), "{plain}");
     assert_eq!(rows(&pool, &root).await.len(), 4);
 
-    // U3 — `expect` 를 비우면 일 넘기기(`report`)다: 의무가 서고 기한은 기본값(600초)이며, 내 앞 의무를 대체한다.
-    let before = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    // U3 — `expect` 를 비우면 일 넘기기(`report`)다: 의무가 서고(기한 칸은 비운다 — N9f), 내 앞 의무를 대체한다.
     let omitted = call(&me, json!({ "to": ["ce-mate"] })).await;
     let v = inner(&omitted);
     assert!(v["delegationId"].is_string(), "{omitted}");
     assert_eq!(v["expect"], "report", "{omitted}");
     assert_eq!(v["message"]["meta"]["kind"], "delegation", "{omitted}");
-    let left: i64 = sqlx::query_scalar(
-        "select extract(epoch from deadline_at)::bigint from team_delegation where id = $1::uuid",
-    )
-    .bind(v["delegationId"].as_str().unwrap())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(
-        (595..=660).contains(&(left - before)),
-        "기본 기한 600초: {}",
-        left - before
-    );
+    let no_deadline: bool =
+        sqlx::query_scalar("select deadline_at is null from team_delegation where id = $1::uuid")
+            .bind(v["delegationId"].as_str().unwrap())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(no_deadline, "위임 기한 칸은 더 쓰지 않는다");
     let r = rows(&pool, &root).await;
     assert_eq!(r.len(), 5, "{r:?}");
     assert_eq!(r[3].4.as_deref(), Some("closed"), "{r:?}");

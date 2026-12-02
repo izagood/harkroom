@@ -1497,7 +1497,6 @@ async fn post_full(
         call_obligation: oblige.map(|o| delegate_write::CallObligation {
             targets: o.targets,
             unreachable: o.unreachable,
-            deadline_at: o.deadline_at,
             close_on: o.close_on,
             plan_step: o.plan_step,
             plan_doc: o.plan_doc,
@@ -1649,12 +1648,11 @@ async fn post_full(
             }
             // C1 `agent.call` — 부른 대상·못 부른 대상. 게이트가 막은 대상은 글의 `meta.mentionDenied` 에서 읽는다(판정을 다시 하지 않는다).
             let mut call_extra = call.map(|c| c.result_extra(&row)).unwrap_or_default();
-            // U1 — 의무 있는 부름: 의무 id·기한을 싣고, 계획판 칸이 있으면 부모 계획의 그룹을 잇는다(위임은 이미 섰다 — 막혀도 되돌리지 않는다).
+            // U1 — 의무 있는 부름: 의무 id 를 싣고(기한 `deadlineAt` 은 N9f 에서 걷었다), 계획판 칸이 있으면 부모 계획의 그룹을 잇는다(위임은 이미 섰다 — 막혀도 되돌리지 않는다).
             if let (Some(o), Some(d)) = (oblige, &delegation_id) {
                 call_extra.push_str(&format!(
-                    ",\"delegationId\":{},\"deadlineAt\":{},\"expect\":{}",
+                    ",\"delegationId\":{},\"expect\":{}",
                     Value::from(d.as_str()),
-                    Value::from(o.deadline_at),
                     Value::from(o.close_on.as_str())
                 ));
                 if let (Some((parent, group)), Some(root)) = (o.plan, a.post.thread_root.as_deref())
@@ -1898,7 +1896,7 @@ fn call_key(raw: &str) -> String {
 enum Expect {
     /// 알리기 — 의무 없음. 적어야만 고른다(`expect: "none"`).
     None,
-    /// 담당의 `message.report`·`message.fail`·기한으로 닫히는 의무. `expect` 를 비우면 이것이다.
+    /// 담당의 `message.report`·`message.fail`·중단·24시간 자동 닫힘으로 닫히는 의무. `expect` 를 비우면 이것이다.
     Report,
     /// 담당의 첫 답글로 닫히는 의무(묻기).
     Reply,
@@ -1908,7 +1906,6 @@ enum Expect {
 struct CallOblige<'a> {
     targets: &'a [(String, String)],
     unreachable: &'a [String],
-    deadline_at: &'a str,
     close_on: delegate_write::CloseOn,
     /// (부모 계획 스레드, 그룹 id).
     plan: Option<(&'a str, &'a str)>,
@@ -2379,15 +2376,11 @@ pub async fn answer_call(
             picks,
         )
     });
-    let deadline_at = msg_post::iso_ms(
-        msg_post::now_ms() + deadline_sec.unwrap_or(super::delegate_gate::DEADLINE_DEFAULT) * 1000,
-    );
     let oblige = match expect {
         Expect::None => None,
         Expect::Report | Expect::Reply => Some(CallOblige {
             targets: &targets.agents,
             unreachable: &unreachable,
-            deadline_at: &deadline_at,
             close_on: if expect == Expect::Reply {
                 delegate_write::CloseOn::Reply
             } else {

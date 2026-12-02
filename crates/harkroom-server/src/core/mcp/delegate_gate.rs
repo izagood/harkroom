@@ -31,11 +31,10 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-/// TS `DELEGATION_DEADLINE_MIN_SEC`·`MAX_SEC`.
+/// `deadlineSec` 인자가 받는 범위(TS `DELEGATION_DEADLINE_MIN_SEC`·`MAX_SEC`). N9f 에서 위임 기한 칸(`deadline_at`)을 걷어
+/// 값은 어디에도 쓰지 않는다 — 옛 지시문·러너가 계속 보내므로 받기만 하고, 범위 밖이면 예전처럼 거절한다(답 모양 유지).
 pub(super) const DEADLINE_MIN: i64 = 60;
 pub(super) const DEADLINE_MAX: i64 = 6 * 60 * 60;
-/// TS `DELEGATION_DEADLINE_DEFAULT_SEC`.
-pub(super) const DEADLINE_DEFAULT: i64 = 10 * 60;
 
 /// TS `presence.online()` 의 DB 판 — 이 계정들 중 지금 접속한 것.
 pub(super) const ONLINE_SQL: &str = "select account_id::text from agent_presence where account_id = any($1::uuid[]) and expires_at > now()";
@@ -127,7 +126,6 @@ struct Args {
     root: String,
     to: Vec<String>,
     body: String,
-    deadline_sec: i64,
     /// 다듬은 모델 신고(빈 값이면 없음).
     model: Option<String>,
     /// 비지 않은 `agentModels`(zod 꼴만 본 것). 빈 배열은 없는 것과 같다.
@@ -205,13 +203,14 @@ fn parse(args: &Value) -> Option<Args> {
         }
         to.push(h.to_owned());
     }
-    let deadline_sec = match o.get("deadlineSec") {
-        None => DEADLINE_DEFAULT,
+    // `deadlineSec` 은 검사만 하고 버린다(N9f — [`DEADLINE_MIN`]).
+    match o.get("deadlineSec") {
+        None => {}
         Some(d @ Value::Number(_)) => {
-            super::tools::js_int(d).filter(|d| (DEADLINE_MIN..=DEADLINE_MAX).contains(d))?
+            super::tools::js_int(d).filter(|d| (DEADLINE_MIN..=DEADLINE_MAX).contains(d))?;
         }
         _ => return None,
-    };
+    }
     let model = match o.get("model") {
         None => None,
         Some(Value::String(m))
@@ -228,7 +227,6 @@ fn parse(args: &Value) -> Option<Args> {
         root,
         to,
         body,
-        deadline_sec,
         model,
         picks,
         plan,
@@ -553,12 +551,10 @@ async fn write(
         crate::core::agent_model_picks::AgentPicks::new(&a.channel, Some(&a.root), &me.id, picks)
             .also_notify(&delegate_ids)
     });
-    let deadline_at = msg_post::iso_ms(msg_post::now_ms() + a.deadline_sec * 1000);
     let mut delegation = serde_json::Map::new();
     delegation.insert("to".into(), Value::from(delegated.clone()));
     delegation.insert("open".into(), Value::from(delegate_ids.clone()));
     delegation.insert("unreachable".into(), Value::from(unreachable.clone()));
-    delegation.insert("deadlineAt".into(), Value::from(deadline_at.clone()));
     let mut meta = serde_json::Map::new();
     meta.insert("kind".into(), Value::from("delegation"));
     meta.insert("delegation".into(), Value::Object(delegation));
@@ -596,7 +592,6 @@ async fn write(
         call_obligation: None,
         delegation: Some(delegate_write::Plan {
             delegate_ids: &delegate_ids,
-            deadline_at: &deadline_at,
             close_on: delegate_write::CloseOn::Report,
             plan_step_id: None,
             paths: &[],
@@ -671,11 +666,10 @@ async fn write(
                 }
             }
             let inner = format!(
-                "{{\"message\":{row},\"delegationId\":{},\"delegated\":{},\"unreachable\":{},\"deadlineAt\":{}{plan_extra}}}",
+                "{{\"message\":{row},\"delegationId\":{},\"delegated\":{},\"unreachable\":{}{plan_extra}}}",
                 Value::from(delegation_id?),
                 Value::from(delegated),
-                Value::from(unreachable),
-                Value::from(deadline_at)
+                Value::from(unreachable)
             );
             Some(super::respond::text_result(&super::respond::minify(&inner)))
         }

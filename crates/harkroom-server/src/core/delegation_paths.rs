@@ -29,10 +29,10 @@ pub fn write_ready() -> bool {
 }
 
 /// 경로를 적은 위임 행을 만드는 문장 — [`super::delegate_write::insert_row`] 가 경로가 있을 때만 쓴다(없으면 옛 문장 그대로).
-/// `$1`~`$8` 은 옛 문장과 같고 `$9` 닫는 조건, `$10` 경로.
+/// `$1`~`$7` 은 옛 문장과 같고 `$8` 닫는 조건, `$9` 경로.
 pub const INSERT_WITH_PATHS_SQL: &str = "insert into team_delegation \
-       (message_id, team_id, lead_account_id, channel_id, thread_root_id, deadline_at, kind, plan_step_id, close_on, paths) \
-     values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::timestamptz, $7, $8, $9, $10::text[]) \
+       (message_id, team_id, lead_account_id, channel_id, thread_root_id, kind, plan_step_id, close_on, paths) \
+     values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7, $8, $9::text[]) \
      returning id::text";
 
 /// 정규화가 거절한 까닭. [`PathError::message`] 가 응답에 실을 글이다.
@@ -191,6 +191,7 @@ mod tests {
     #[test]
     fn sql_names_the_column_once() {
         assert!(INSERT_WITH_PATHS_SQL.contains("close_on, paths)"));
-        assert!(INSERT_WITH_PATHS_SQL.contains("$10::text[]"));
+        assert!(INSERT_WITH_PATHS_SQL.contains("$9::text[]"));
+        assert!(!INSERT_WITH_PATHS_SQL.contains("deadline_at"));
     }
 }

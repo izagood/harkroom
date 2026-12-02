@@ -27,8 +27,6 @@ pub const DELEGATE_WRITE_PRIVILEGES: &[(&str, &str)] = &[
 pub(crate) struct Plan<'a> {
     /// `to` 순서의 대상 계정 id(중복 없음).
     pub(crate) delegate_ids: &'a [String],
-    /// TS `deadlineAt.toISOString()`.
-    pub(crate) deadline_at: &'a str,
     /// 무엇으로 닫히나(마이그레이션 183) — 자기 조각은 언제나 [`CloseOn::Report`].
     pub(crate) close_on: CloseOn,
     /// 이 의무가 걸린 계획 단계(`team_delegation.plan_step_id`) — `agent.call` 만 채운다([`call_plan_step`]).
@@ -44,7 +42,6 @@ pub(crate) struct CallObligation<'a> {
     pub(crate) targets: &'a [(String, String)],
     /// 접속하지 않아 부르지 않은 대상의 handle — 글 `meta.delegation.unreachable` 에만 싣는다.
     pub(crate) unreachable: &'a [String],
-    pub(crate) deadline_at: &'a str,
     pub(crate) close_on: CloseOn,
     /// `planStepId` 인자 — 부르는 쪽이 그 스레드 계획에 있는 단계인지 이미 봤다.
     pub(crate) plan_step: Option<&'a str>,
@@ -153,7 +150,6 @@ pub(crate) async fn insert_row(
     lead_id: &str,
     channel_id: &str,
     thread_root_id: &str,
-    deadline_at: &str,
     kind: &str,
     plan_step_id: Option<&str>,
     close_on: CloseOn,
@@ -168,7 +164,6 @@ pub(crate) async fn insert_row(
             .bind(lead_id)
             .bind(channel_id)
             .bind(thread_root_id)
-            .bind(deadline_at)
             .bind(kind)
             .bind(plan_step_id)
             .bind(close_on.as_str())
@@ -187,7 +182,6 @@ pub(crate) async fn insert_row(
         .bind(lead_id)
         .bind(channel_id)
         .bind(thread_root_id)
-        .bind(deadline_at)
         .bind(kind)
         .bind(plan_step_id);
     match close_on {
@@ -217,7 +211,6 @@ pub(crate) async fn create(
         lead_id,
         channel_id,
         thread_root_id,
-        plan.deadline_at,
         "delegate",
         plan.plan_step_id,
         plan.close_on,
@@ -344,7 +337,8 @@ mod tests {
         assert!(s.supersede.contains("closed_reason = 'superseded'"));
         assert!(s.supersede.contains("d.lead_account_id = $4::uuid"));
         assert!(s.insert_close_on.contains("close_on)"));
-        assert!(s.insert_close_on.contains("$9)"));
+        assert!(s.insert_close_on.contains("$8)"));
+        assert!(!s.insert.contains("deadline_at") && !s.insert_close_on.contains("deadline_at"));
         assert!(!s.insert.contains("close_on"));
         assert!(s.settled.contains("notified_at = now()"));
         assert!(s.convert.contains("reason = 'team_delegated'"));
