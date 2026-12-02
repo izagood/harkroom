@@ -113,11 +113,9 @@ pub(super) async fn agent_view(
         .await
 }
 
-async fn operator_of(pool: &sqlx::PgPool, id: &str) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar("select operator_id::text from agent_assignment where agent_id = $1::uuid")
-        .bind(id)
-        .fetch_optional(pool)
-        .await
+/// 그 에이전트가 도는 기기 전부 — 배정 기기, 그리고 문지기 켬(MO2b)이면 허용 표에 유효한 기기(MO5).
+async fn devices_of(pool: &sqlx::PgPool, id: &str) -> Result<Vec<String>, sqlx::Error> {
+    super::gate_shadow::devices_for(pool, id).await
 }
 
 fn not_found() -> Response {
@@ -167,7 +165,8 @@ pub async fn list_agents(
     json_text(out)
 }
 
-/// `POST /accounts/agents/{id}/stop` — TS `requestAgentStop` + 감사 `agent.stop.requested` + 배정된 오퍼레이터에 `unassign{drain}`.
+/// `POST /accounts/agents/{id}/stop` — TS `requestAgentStop` + 감사 `agent.stop.requested` + 그 에이전트가 도는 기기 전부에 `unassign{drain}`
+/// (배정 기기, 문지기 켬이면 허용 표에 유효한 기기까지 — MO5).
 /// 배정 행은 남긴다(되돌리면 같은 곳에 다시 민다).
 pub async fn stop(
     State(core): State<Arc<OperatorCore>>,
@@ -213,7 +212,7 @@ pub async fn stop(
         },
     )
     .await;
-    if let Some(op) = db!(operator_of(&core.pool, &agent_id).await) {
+    for op in db!(devices_of(&core.pool, &agent_id).await) {
         core.hub.send(
             &op,
             &json!({ "type": "unassign", "agentId": agent_id, "drain": true }),
@@ -268,7 +267,8 @@ pub async fn stop_undo(
             },
         )
         .await;
-        if let Some(op) = db!(operator_of(&core.pool, &agent_id).await) {
+        let devices = db!(devices_of(&core.pool, &agent_id).await);
+        if !devices.is_empty() {
             let definition: Option<String> = db!(sqlx::query_scalar(DEFINITION_SQL)
                 .bind(&agent_id)
                 .fetch_optional(&core.pool)
@@ -276,10 +276,14 @@ pub async fn stop_undo(
             if let Some(def) =
                 definition.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok())
             {
-                core.hub.send(
-                    &op,
-                    &json!({ "type": "assign", "agentId": agent_id, "definition": def }),
-                );
+                // 맨 앞이 배정 기기다(`devices_for`) — 나머지는 허용으로만 받은 기기라 풀 표지를 단다.
+                for (i, op) in devices.iter().enumerate() {
+                    let def = super::operator_assign::mark_pool(def.clone(), i > 0);
+                    core.hub.send(
+                        op,
+                        &json!({ "type": "assign", "agentId": agent_id, "definition": def }),
+                    );
+                }
             }
         }
     }

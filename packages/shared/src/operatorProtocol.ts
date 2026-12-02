@@ -39,6 +39,8 @@ export interface AgentDefinition {
   credentialScope: 'personal' | 'community' | 'none';
   ownerAccountId: string | null;
   mcpServers: string[];
+  /** MO5 — 배정 없이 허용 표로만 이 기기에 온 정의(추가 기기)면 true. 러너를 상주시키지 않고 깨움 때만 빌린다. */
+  runnerPool?: boolean;
 }
 
 export type OperatorToServerFrame =

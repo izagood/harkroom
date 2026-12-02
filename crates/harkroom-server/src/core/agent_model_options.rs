@@ -6,10 +6,7 @@
 //! - 하네스 목록은 **오퍼레이터 코어가 Rust 일 때만** 같은 답이다 — 그때 TS 허브는 비어 능력 스냅숏(`operator_capability`)만 읽는다.
 //!   `main.rs` 는 오퍼레이터 코어가 켜졌을 때만 이 줄을 붙인다(MCP `agent.modelOptions` 와 같은 잠금).
 //! - 읽기 풀만 쓴다([`AGENT_MODEL_OPTIONS_PRIVILEGES`]).
-use super::mcp::model_options::{
-    ASSIGNMENT_SQL, HarnessModel, OPTS_SQL, SNAPSHOT_FRESH_SEC, SNAPSHOT_SQL, models_in,
-    read_pickable,
-};
+use super::mcp::model_options::{HarnessModel, OPTS_SQL, offered_models, read_pickable};
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err, json_ok};
 use axum::extract::{Path, State};
@@ -127,25 +124,10 @@ pub async fn model_options(
         return json_err(StatusCode::NOT_FOUND, "not_found", "no such agent");
     };
     let harness = harness.unwrap_or_else(|| "claude-code".into());
-    let operator: Option<String> = match sqlx::query_scalar(ASSIGNMENT_SQL)
-        .bind(&agent)
-        .fetch_optional(pool)
-        .await
-    {
-        Ok(o) => o,
+    // MO5 — 배정 기기 하나가 아니라 턴을 받을 수 있는 기기 전부가 밝힌 목록의 교집합.
+    let models = match offered_models(pool, &agent, &harness).await {
+        Ok(m) => m,
         Err(e) => return internal(e),
-    };
-    let models = match operator {
-        Some(op) => match sqlx::query_scalar::<_, Value>(SNAPSHOT_SQL)
-            .bind(&op)
-            .bind(SNAPSHOT_FRESH_SEC)
-            .fetch_optional(pool)
-            .await
-        {
-            Ok(b) => b.as_ref().and_then(|b| models_in(b, &harness)),
-            Err(e) => return internal(e),
-        },
-        None => None,
     };
     json_ok(body_text(
         &harness,

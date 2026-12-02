@@ -571,10 +571,14 @@ impl AssignmentFrames {
                     return true;
                 }
                 // 양쪽 동의(스펙 §3): 로컬 설정에 없으면 서버가 무엇을 내려도 띄우지 않는다.
-                let Some(l) = local(agent_id) else {
+                let Some(mut l) = local(agent_id) else {
                     eprintln!("배정을 거절한다: agent={agent_id} — 이 머신의 로컬 설정에 없다");
                     return true;
                 };
+                // MO5: 허용 표로만 온 추가 기기는 풀로 돈다(서버 표지) — 로컬에서 켠 풀은 그대로 둔다(켜기만, 끄지 않는다).
+                if definition.runner_pool {
+                    l.pool = true;
+                }
                 lock(&self.assigned).insert(agent_id.clone());
                 lock(&self.owners).insert(agent_id.clone(), definition.owner_account_id.clone());
                 self.push(Job::Assign(Box::new(definition.clone()), l));

@@ -26,8 +26,6 @@ const FIND_SQL: &str = "select id::text from account where lower(handle) = lower
 pub(crate) const OPTS_SQL: &str = "select c.harness, c.model, c.effort, c.agent_pickable_models \
        from account a left join agent_config c on c.account_id = a.id \
       where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null";
-pub(crate) const ASSIGNMENT_SQL: &str =
-    "select operator_id::text from agent_assignment where agent_id = $1::uuid";
 pub(crate) const SNAPSHOT_SQL: &str = "select body from operator_capability \
       where operator_id = $1::uuid and seen_at > now() - make_interval(secs => $2)";
 
@@ -86,6 +84,55 @@ fn narrow_models(raw: &Value) -> Option<Vec<HarnessModel>> {
             })
             .collect(),
     )
+}
+
+/// MO5 — 여러 기기가 밝힌 목록의 교집합: 모든 기기에 있는 모델만, 첫 목록 순서·이름표로. effort 는 밝힌 기기들의 교집합
+/// (아무도 밝히지 않았으면 `None`). 목록이 하나도 없으면 `None`(모름 — 고르기를 좁히지 않는다).
+pub fn intersect_models(sets: &[Vec<HarnessModel>]) -> Option<Vec<HarnessModel>> {
+    let (first, rest) = sets.split_first()?;
+    Some(
+        first
+            .iter()
+            .filter_map(|m| {
+                let mut efforts = m.efforts.clone();
+                for set in rest {
+                    let other = set.iter().find(|o| o.id == m.id)?;
+                    efforts = match (efforts, &other.efforts) {
+                        (Some(a), Some(b)) => {
+                            Some(a.into_iter().filter(|e| b.contains(e)).collect())
+                        }
+                        (a, b) => a.or_else(|| b.clone()),
+                    };
+                }
+                Some(HarnessModel {
+                    id: m.id.clone(),
+                    label: m.label.clone(),
+                    efforts,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// MO5 — 그 에이전트의 턴을 받을 수 있는 기기 전부(배정 + 문지기 켬이면 허용 표에 유효한 기기)가 밝힌 목록의 교집합.
+/// 스냅숏이 낡거나 그 하네스를 모르는 기기는 빼고 센다 — 아는 기기가 없으면 `None`(지금처럼 좁히지 않는다).
+pub(crate) async fn offered_models(
+    pool: &PgPool,
+    agent: &str,
+    harness: &str,
+) -> sqlx::Result<Option<Vec<HarnessModel>>> {
+    let mut sets = Vec::new();
+    for op in crate::core::gate_shadow::devices_for(pool, agent).await? {
+        let body: Option<Value> = sqlx::query_scalar(SNAPSHOT_SQL)
+            .bind(&op)
+            .bind(SNAPSHOT_FRESH_SEC)
+            .fetch_optional(pool)
+            .await?;
+        if let Some(ms) = body.as_ref().and_then(|b| models_in(b, harness)) {
+            sets.push(ms);
+        }
+    }
+    Ok(intersect_models(&sets))
 }
 
 /// TS `modelsIn` — 그 하네스가 밝힌 목록. 모르면 `None`.
@@ -241,23 +288,7 @@ pub async fn answer(pool: &PgPool, me: &Account, args: &Value) -> Option<String>
         return Some(unknown(handle));
     };
     let harness = harness.unwrap_or_else(|| "claude-code".into());
-    let operator: Option<String> = sqlx::query_scalar(ASSIGNMENT_SQL)
-        .bind(&agent_id)
-        .fetch_optional(pool)
-        .await
-        .ok()?;
-    let models = match operator {
-        Some(op) => {
-            let body: Option<Value> = sqlx::query_scalar(SNAPSHOT_SQL)
-                .bind(&op)
-                .bind(SNAPSHOT_FRESH_SEC)
-                .fetch_optional(pool)
-                .await
-                .ok()?;
-            body.as_ref().and_then(|b| models_in(b, &harness))
-        }
-        None => None,
-    };
+    let models = offered_models(pool, &agent_id, &harness).await.ok()?;
     let (picks, n) = pickable_text(&read_pickable(pickable.as_ref()), models.as_deref());
     // 조합은 켜진 서버에서만 — 그 풀(쓰기 역할)에 세 표 권한이 있는 것이 켜는 조건이다. 읽지 못하면 조합 없이 답한다.
     let combos = match crate::core::exec_combo::pool() {
@@ -340,6 +371,30 @@ mod tests {
         for col in ["account_pool", "key_link", "secret", "price"] {
             assert!(!COMBOS_SQL.contains(col), "{col}");
         }
+    }
+
+    #[test]
+    fn intersect_keeps_common_models_and_efforts() {
+        let m = |id: &str, e: Option<&[&str]>| HarnessModel {
+            id: id.into(),
+            label: None,
+            efforts: e.map(|e| e.iter().map(|s| s.to_string()).collect()),
+        };
+        assert_eq!(intersect_models(&[]), None);
+        let a = vec![m("opus", Some(&["low", "high"])), m("sonnet", None)];
+        assert_eq!(intersect_models(std::slice::from_ref(&a)), Some(a.clone()));
+        let b = vec![
+            m("sonnet", Some(&["low"])),
+            m("opus", Some(&["high", "max"])),
+        ];
+        assert_eq!(
+            intersect_models(&[a.clone(), b]),
+            Some(vec![
+                m("opus", Some(&["high"])),
+                m("sonnet", Some(&["low"]))
+            ])
+        );
+        assert_eq!(intersect_models(&[a, vec![m("haiku", None)]]), Some(vec![]));
     }
 
     #[test]
