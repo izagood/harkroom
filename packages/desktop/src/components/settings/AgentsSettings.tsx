@@ -36,6 +36,7 @@ import type { Translate } from '../../i18n';
 import { RunnerStatusLine, runnerStatusLabel } from '../RunnerStatus';
 import { AgentGrid } from './AgentGrid';
 import { LocalOperatorRow } from './LocalOperatorRow';
+import { ExtraDevicesSection } from './ExtraDevicesSection';
 import { ModelPicker } from './ModelPicker';
 import { AgentExecCredentials } from './AgentExecCredentials';
 import { hasOperatorLocalSurface, listLocalAgents, listLocalMcpServers, setLocalAgent } from '../../lib/operatorLocal';
@@ -3003,6 +3004,15 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     </div>
                   )}
                   <p className="mt-2 max-w-[68ch] text-meta text-fg-subtle">{t('agents.assignment.note')}</p>
+                  {/* MO6 — 문지기 켬(서버 `mode: 'on'`)일 때만 선다. 꺼짐·shadow 면 아무것도 그리지 않아 위 절이 지금 그대로다. */}
+                  <ExtraDevicesSection
+                    agentId={selected.id}
+                    assignedOperatorId={selected.assignment?.operatorId ?? null}
+                    operators={operators}
+                    isAdmin={isAdmin}
+                    myId={myId}
+                    disabled={busy || assigning}
+                  />
                   {/* 양쪽 동의의 둘째 절반 — 이 머신의 오퍼레이터 로컬 설정(스펙 §3 능력). */}
                   <LocalOperatorRow agentId={selected.id} disabled={busy} />
                 </div>
