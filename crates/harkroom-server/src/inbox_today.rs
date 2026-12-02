@@ -127,9 +127,17 @@ fn ok_json(v: &Value) -> Response {
 
 // ── 열린 것 ───────────────────────────────────────────────────────────
 
+/// 「내 차례」에서 막힘(실패 글·stuck 스레드)을 거르는 나이(Postgres interval). 막힘에는 닫을 상태 칸이 없어
+/// 목록에서만 뺀다(소유자 결정 2026-12-02). 선택 카드는 같은 나이에 sweep 이 닫고(`loops::permission_expire`),
+/// 여기서도 같은 나이로 거른다 — sweep 이 돌기 전·밀린 사이에도 목록이 같은 답을 낸다.
+pub const BLOCKED_STALE_AFTER: &str = crate::loops::permission_expire::ASK_STALE_AFTER;
+
 /// TS `openCtes()` — `$1` 계정(uuid), `$2` 사람인가.
 fn open_ctes() -> String {
     let vis = &frags().vis;
+    let ask_age = crate::loops::permission_expire::ASK_STALE_AFTER;
+    let denial_age = crate::loops::permission_expire::MERGE_DENIAL_ASK_STALE_AFTER;
+    let blocked_age = BLOCKED_STALE_AFTER;
     format!(
         "with r as (
     select distinct on (m.id) m.id, coalesce(m.thread_root_id, m.id) as root, m.channel_id, m.author_id,
@@ -145,11 +153,13 @@ fn open_ctes() -> String {
        and r.meta->'ask'->>'closedAt' is null
        and r.meta->'ask'->>'mirrorOf' is null
        and not (r.meta ? 'permissionRequest')
+       and r.created_at > now() - case when r.meta ? 'mergeDenial' then interval '{denial_age}' else interval '{ask_age}' end
        and ((r.meta->'ask'->'to'->>'kind' = 'human' and $2::boolean)
          or (r.meta->'ask'->'to'->>'kind' = 'account' and r.meta->'ask'->'to'->>'accountId' = $1::text))
   ), fails as (
     select r.* from r
      where $2::boolean and r.meta->>'kind' = 'failure'
+       and r.created_at > now() - interval '{blocked_age}'
        and not exists (
          select 1 from message x
           where (x.id = r.root or x.thread_root_id = r.root) and x.deleted_at is null and x.seq > r.seq
@@ -163,6 +173,7 @@ fn open_ctes() -> String {
        and {vis}
   ), st as (
     select ts.root_id, ts.status, ts.reason, ts.updated_at from thread_status ts join roots on roots.root = ts.root_id
+     where not (ts.status = 'stuck' and ts.updated_at <= now() - interval '{blocked_age}')
   )"
     )
 }
@@ -279,7 +290,8 @@ pub async fn open(
     }
 }
 
-async fn open_body(pool: &PgPool, account: &str, human: bool) -> Result<Value, sqlx::Error> {
+/// 본문(태그 없이). 시험이 목록 거름을 실제 DB 로 보려고 `pub`.
+pub async fn open_body(pool: &PgPool, account: &str, human: bool) -> Result<Value, sqlx::Error> {
     // TS `getSeenAt` — 밀리초 ISO 와 epoch 밀리초.
     let seen: Option<(String, i64)> = sqlx::query_as(concat!(
         "select ",
