@@ -247,10 +247,23 @@ fn outcome_label(outcome: &str) -> Option<&'static str> {
 pub fn delegation_section(outcome: &Value) -> Vec<String> {
     let items = arr_of(outcome, "items");
     let outcome_of = |i: &Value| value_text(i.get("outcome"));
-    let unresolved = items.iter().any(|i| {
-        let o = outcome_of(i);
-        o != "done" && o != "canceled"
-    });
+    // N10 — 모은 조각 중 하나라도 보고 없이 닫혔으면(fail·기한 등) 마지막 조각이 끝남이어도 미해결이다.
+    let piece_unresolved = outcome
+        .get("splitCollect")
+        .map(|c| arr_of(c, "pieces"))
+        .unwrap_or_default()
+        .iter()
+        .any(|p| {
+            !matches!(
+                value_text(p.get("outcome")).as_str(),
+                "reported" | "done" | "canceled"
+            )
+        });
+    let unresolved = piece_unresolved
+        || items.iter().any(|i| {
+            let o = outcome_of(i);
+            o != "done" && o != "canceled"
+        });
     let canceled: Vec<String> = items
         .iter()
         .filter(|i| outcome_of(i) == "canceled")
@@ -273,6 +286,16 @@ pub fn delegation_section(outcome: &Value) -> Vec<String> {
         let o = outcome_of(i);
         let label = outcome_label(&o).map(String::from).unwrap_or(o);
         out.push(format!("- @{} — {label}", str_of(i, "handle")));
+    }
+    // N10 — 자기 쪼개기 조각을 모아 한 번 깨운 것이면 위 목록은 마지막 조각 하나뿐이다. 조각별 결말 표를 그대로 싣는다.
+    if let Some(table) = outcome
+        .get("splitCollect")
+        .and_then(|c| c.get("body"))
+        .and_then(Value::as_str)
+        .filter(|b| !b.trim().is_empty())
+    {
+        out.push(String::new());
+        out.extend(table.trim_end().lines().map(String::from));
     }
     out.extend(
         [
