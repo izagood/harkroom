@@ -94,8 +94,7 @@ pub const MESSAGE_POST_PRIVILEGES: &[(&str, &str)] = &[
     ("agent_wake.canceled_at", "UPDATE"),
     ("agent_wake.canceled_by_message_id", "UPDATE"),
     ("message.meta", "UPDATE"),
-    // C1c-3d 담당 사람 글의 위임 활동 — 기한 밀기(`touchDelegationDeadline`)와 v1 대기 중 update.
-    ("team_delegation.deadline_at", "UPDATE"),
+    // C1c-3d 담당 사람 글의 위임 활동 — v1 대기 중 update. (기한 밀기는 N9f 에서 걷었다 — `deadline_at` 칸을 더 쓰지 않는다.)
     ("team_delegation_item.last_activity_at", "UPDATE"),
     ("team_delegation_item.update_pending_message_id", "UPDATE"),
     ("team_delegation_item.update_pending_at", "UPDATE"),
@@ -130,9 +129,6 @@ const SET_PRINCIPAL_SQL: &str = "update message set principal_account_id = $2::u
 pub(crate) const UI_ACTION_STAMP_SQL: &str =
     "update message set principal_account_id = $2::uuid, mandate_id = null where id = $1::uuid";
 
-/// TS `DELEGATION_SILENCE_SEC` — 담당 글 하나가 기한을 이만큼 뒤로 민다.
-const DELEGATION_SILENCE_SEC: i32 = 10 * 60;
-
 /// TS `REPLY_GRANT_TTL_SEC` — 결과를 끝내 안 낸 회신권이 닫히는 때(깨움·위임 상한 6h 와 같다).
 const REPLY_GRANT_TTL_SEC: i32 = 6 * 60 * 60;
 
@@ -162,7 +158,6 @@ struct Sql {
     guard_words: Vec<String>,
     root_of: String,
     root_author: String,
-    deleg_touch: String,
     deleg_pending: String,
     close_open: String,
     close_open_on_reply: String,
@@ -274,7 +269,6 @@ fn sql() -> &'static Sql {
             guard_words: serde_json::from_str(&frag("chat_approval_guard_words"))
                 .expect("chat_approval_guard_words"),
             root_of: frag("post_thread_root_of"),
-            deleg_touch: frag("delegation_touch_deadline"),
             deleg_pending: frag("delegation_v2_update_pending"),
             close_open: frag("close_reply_open"),
             close_open_on_reply: frag("close_reply_open_on_reply"),
@@ -887,7 +881,6 @@ pub(crate) async fn post_tx(
                 "to": open.iter().map(|(_, h)| h.as_str()).collect::<Vec<_>>(),
                 "open": open.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
                 "unreachable": o.unreachable,
-                "deadlineAt": o.deadline_at,
                 "closeOn": o.close_on.as_str(),
             }),
         );
@@ -1070,25 +1063,17 @@ pub(crate) async fn post_tx(
             .await?;
     }
     // TS `closeDelegationsForReply`(선점 뒤, 같은 tx) — 사람 글은 결과(`report`·`fail`)가 아니라 닫지 않고 깨우지 않는다:
-    // 기한만 밀고, v1 이면 「대기 중 update」로 적는다(턴 끝에 TS 스위퍼가 넘긴 쪽에 보낸다). 스위치 값이 없으면 v0 이다.
+    // v1 이면 「대기 중 update」로 적는다(턴 끝에 스위퍼가 넘긴 쪽에 보낸다). 스위치 값이 없으면 v0 이다. 기한 밀기는 걷었다(N9f).
     // 서버 알림 줄은 위임 의무를 닫지도 밀지도 않는다(TS `!input.serverNotice`).
     //
     // C3b-2c-2: 결과 글(`meta.kind` 가 `failure`·`report` — [`Origin::closes_delegation`])은 작성자가 담당인 안 닫힌 항목을 닫고,
     // 위임의 미결이 0 이 되면 위임자를 **한 번만** 깨운다(TS `notifyIfSettled` = [`turn_settle::notify_if_settled`]). 같은 tx 다.
-    // v0(`!on`): 결과 글은 기한을 밀지 않는다 · 결말 `failed`/`done`. v1(`on`): 기한을 먼저 밀고 · 결말 `failed`/`reported` ·
+    // v0(`!on`): 결말 `failed`/`done`. v1(`on`): 결말 `failed`/`reported` ·
     // 닫은 항목이 하나라도 있었으면 대기 중 update 를 적지 않는다.
     let mut deleg = wake_preempt::Preempted::default();
     let mut deleg_woke: Vec<String> = Vec::new();
     if let (false, Some(r), on) = (origin.server_notice, root, v2) {
         let closing = origin.closes_delegation && is_result;
-        if on || !closing {
-            sqlx::query(s.deleg_touch.as_str())
-                .bind(author)
-                .bind(r)
-                .bind(DELEGATION_SILENCE_SEC)
-                .execute(&mut *tx)
-                .await?;
-        }
         let mut had_open = false;
         if closing {
             let failure = origin.meta.get("kind").and_then(Value::as_str) == Some("failure");
@@ -1235,7 +1220,6 @@ pub(crate) async fn post_tx(
                 );
                 let plan = delegate_write::Plan {
                     delegate_ids: &ids,
-                    deadline_at: o.deadline_at,
                     close_on: o.close_on,
                     plan_step_id: step.as_deref(),
                     paths: o.paths,

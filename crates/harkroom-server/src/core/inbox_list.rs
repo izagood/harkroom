@@ -108,8 +108,7 @@ fn sql() -> &'static Sql {
                 frag("inbox_team_roster")
             ),
             handed: format!(
-                "select h.message_id::text, h.\"leadHandle\", h.\"teamName\", {} from ({}) h",
-                crate::iso!("h.\"deadlineAt\""),
+                "select h.message_id::text, h.\"leadHandle\", h.\"teamName\" from ({}) h",
                 frag("inbox_handed")
             ),
             // 안쪽 `order by w.wake_at` 을 겉에서 다시 건다(바깥 select 는 안쪽 순서를 지킨다는 보장이 없다).
@@ -550,13 +549,13 @@ async fn extras(pool: &PgPool, me: &str, rows: &[BaseRow]) -> sqlx::Result<Extra
             .map(|r| r.3.clone()),
     );
     if !handed_ids.is_empty() {
-        let got: Vec<(String, String, Option<String>, String)> = sqlx::query_as(s.handed.as_str())
+        let got: Vec<(String, String, Option<String>)> = sqlx::query_as(s.handed.as_str())
             .bind(&handed_ids)
             .fetch_all(pool)
             .await?;
-        for (mid, lead, team, deadline) in got {
+        for (mid, lead, team) in got {
             ex.handed
-                .insert(mid, delegated_by_json(&lead, team.as_deref(), &deadline));
+                .insert(mid, delegated_by_json(&lead, team.as_deref()));
         }
     }
     let call_ids = uniq(rows.iter().filter(|r| r.4 != "wake").map(|r| r.3.clone()));
@@ -599,13 +598,12 @@ async fn extras(pool: &PgPool, me: &str, rows: &[BaseRow]) -> sqlx::Result<Extra
     Ok(ex)
 }
 
-/// TS `row.delegatedBy = { leadHandle, teamName, deadlineAt }` 과 같은 키 순서.
-fn delegated_by_json(lead: &str, team: Option<&str>, deadline: &str) -> String {
+/// TS `row.delegatedBy = { leadHandle, teamName }` 과 같은 키 순서. 옛 `deadlineAt` 은 N9f 에서 걷었다(러너는 읽지 않는다).
+fn delegated_by_json(lead: &str, team: Option<&str>) -> String {
     format!(
-        "{{\"leadHandle\":{},\"teamName\":{},\"deadlineAt\":{}}}",
+        "{{\"leadHandle\":{},\"teamName\":{}}}",
         jstr(lead),
-        team.map_or_else(|| "null".into(), jstr),
-        jstr(deadline)
+        team.map_or_else(|| "null".into(), jstr)
     )
 }
 
@@ -793,8 +791,8 @@ mod tests {
     #[test]
     fn extras_json_keeps_ts_shape() {
         assert_eq!(
-            delegated_by_json("lead", None, "2026-01-01T00:00:00.000Z"),
-            r#"{"leadHandle":"lead","teamName":null,"deadlineAt":"2026-01-01T00:00:00.000Z"}"#
+            delegated_by_json("lead", None),
+            r#"{"leadHandle":"lead","teamName":null}"#
         );
         assert_eq!(
             canceled_wake_json("CI \"확인\"", "2026-01-01T00:00:00.000Z", None),

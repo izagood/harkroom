@@ -2392,7 +2392,8 @@ export interface DelegationMeta {
     open: string[];
     /** 러너가 없어 넘기지 못한 팀원의 handle 들. 없으면 빈 배열이다. */
     unreachable: string[];
-    deadlineAt: string;
+    /** 옛 위임 기한. 걷었다(N9f) — 새 위임 글에는 없고, 그 전 글에만 남아 있다. 읽지 않는다. */
+    deadlineAt?: string;
   };
 }
 
@@ -2431,8 +2432,8 @@ export interface InboxDelegatedBy {
   leadHandle: string;
   /** 팀장이 자기 팀원에게 넘긴 일의 팀 이름. 팀 밖 에이전트가 넘겼으면 null(162). */
   teamName: string | null;
-  /** 이 시각까지 답하지 않으면 무응답으로 닫힌다. */
-  deadlineAt: string;
+  /** 옛 위임 기한. 걷었다(N9f) — 서버가 더 싣지 않는다. 읽지 않는다. */
+  deadlineAt?: string;
 }
 
 /**
