@@ -115,18 +115,32 @@ fn gb(bytes: u64) -> String {
     format!("{:.1}GB", bytes as f64 / DISK_LOW_BYTES as f64)
 }
 
-/// 이 에이전트가 배정된 오퍼레이터가 지금 붙어 있고 그 박동의 디스크가 바닥이면 남은 바이트.
-/// 허브가 없거나(소켓이 꺼진 프로세스) 배정을 못 읽거나 박동이 없으면 `None` — 통지는 옛 문장으로 나간다.
+/// 이 에이전트가 도는 기기 가운데 지금 붙어 있는 것이 모두 디스크 바닥이면 그중 가장 넉넉한 남은 바이트.
+/// 기기는 배정 기기, 문지기 켬이면 허용 표에 유효한 기기까지(MO5) — 붙은 기기 하나라도 넉넉하면 디스크 탓이 아니다.
+/// 허브가 없거나(소켓이 꺼진 프로세스) 기기를 못 읽거나 붙은 기기가 없으면 `None` — 통지는 옛 문장으로 나간다.
 async fn disk_low_for(st: &PostState, account: &str) -> Option<u64> {
     let hub = crate::core::operator_hub::process_hub()?;
-    let op: Option<String> = sqlx::query_scalar(
-        "select operator_id::text from agent_assignment where agent_id = $1::uuid",
+    let devices = crate::core::gate_shadow::devices_for(&st.read, account)
+        .await
+        .ok()?;
+    all_low(
+        devices
+            .iter()
+            .filter_map(|op| hub.status(op))
+            .map(|s| disk_low(&s)),
     )
-    .bind(account)
-    .fetch_optional(&st.read)
-    .await
-    .ok()?;
-    disk_low(&hub.status(&op?)?)
+}
+
+/// 붙은 기기들의 디스크 판정을 접는다 — 하나라도 넉넉(`None`)하거나 붙은 기기가 없으면 `None`, 다 바닥이면 가장 큰 여유.
+pub fn all_low(each: impl Iterator<Item = Option<u64>>) -> Option<u64> {
+    let mut best: Option<u64> = None;
+    let mut any = false;
+    for low in each {
+        any = true;
+        let free = low?;
+        best = Some(best.map_or(free, |b| b.max(free)));
+    }
+    if any { best } else { None }
 }
 
 /// TS `failureFor` — 러너가 스스로 남기는 실패 통지와 같은 어휘. 디스크가 바닥이면(`disk_free`) 그 까닭을 적는다.
@@ -303,6 +317,14 @@ pub fn spawn(gate: PgPool, st: PostState) -> tokio::task::JoinHandle<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disk_blame_only_when_every_attached_device_is_low() {
+        assert_eq!(all_low(std::iter::empty()), None);
+        assert_eq!(all_low([Some(5)].into_iter()), Some(5));
+        assert_eq!(all_low([Some(5), Some(9)].into_iter()), Some(9));
+        assert_eq!(all_low([Some(5), None].into_iter()), None);
+    }
 
     #[test]
     fn candidates_wake_statement_keeps_unread_and_adds_open_wake() {

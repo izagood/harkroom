@@ -94,34 +94,76 @@ async fn operator_owner_ok(
     Ok(hit.is_some())
 }
 
-/// TS `mergeAccountsOf` — `{ operatorId, report }` json. 보고가 없으면 report null.
-async fn merge_accounts_of(pool: &sqlx::PgPool, agent_id: &str) -> Result<Value, sqlx::Error> {
-    let row: Option<(String, Option<String>)> = sqlx::query_as(concat!(
-        "select a.operator_id::text, case when r.reported_at is null then null else json_build_object(\
-           'logins', coalesce(r.logins, '[]'::jsonb), \
-           'byScope', coalesce(r.by_scope, '{}'::jsonb), \
-           'defaultGhUser', r.default_gh_user, \
-           'reach', coalesce(r.reach, '[]'::jsonb), \
-           'reportedAt', ",
-        crate::iso!("r.reported_at"),
-        ")::text end \
-           from agent_assignment a \
-           join operator o on o.id = a.operator_id and o.revoked_at is null \
-           left join operator_gh_report r on r.operator_id = a.operator_id \
-          where a.agent_id = $1::uuid"
-    ))
-    .bind(agent_id)
-    .fetch_optional(pool)
-    .await?;
-    Ok(match row {
-        None => json!({ "operatorId": null, "report": null }),
+/// 한 기기의 gh 보고 — 폐기된 기기면 줄이 없다.
+const REPORT_SQL: &str = concat!(
+    "select o.id::text, case when r.reported_at is null then null else json_build_object(\
+       'logins', coalesce(r.logins, '[]'::jsonb), \
+       'byScope', coalesce(r.by_scope, '{}'::jsonb), \
+       'defaultGhUser', r.default_gh_user, \
+       'reach', coalesce(r.reach, '[]'::jsonb), \
+       'reportedAt', ",
+    crate::iso!("r.reported_at"),
+    ")::text end \
+       from operator o \
+       left join operator_gh_report r on r.operator_id = o.id \
+      where o.id = $1::uuid and o.revoked_at is null"
+);
+
+/// TS `mergeAccountsOf` — `{ operatorId, report, operatorIds }` json. 보고가 없으면 report null.
+/// MO5 — `operatorIds` 는 그 에이전트가 도는 기기 전부(배정이 맨 앞, 문지기 켬이면 허용 표에 유효한 기기까지)다.
+/// `pick` 이 없으면 배정 기기, 있으면 그 기기(목록에 없으면 `None` → 409 `not_allowed_device`).
+async fn merge_accounts_of(
+    pool: &sqlx::PgPool,
+    agent_id: &str,
+    pick: Option<&str>,
+) -> Result<Option<Value>, sqlx::Error> {
+    let devices = super::gate_shadow::devices_for(pool, agent_id).await?;
+    let op = match pick {
+        None => devices.first().cloned(),
+        Some(p) if devices.iter().any(|d| d == p) => Some(p.to_owned()),
+        Some(_) => return Ok(None),
+    };
+    let row: Option<(String, Option<String>)> = match &op {
+        None => None,
+        Some(op) => {
+            sqlx::query_as(REPORT_SQL)
+                .bind(op)
+                .fetch_optional(pool)
+                .await?
+        }
+    };
+    Ok(Some(match row {
+        None => json!({ "operatorId": null, "report": null, "operatorIds": devices }),
         Some((op, report)) => {
             let report = report
                 .and_then(|r| serde_json::from_str::<Value>(&r).ok())
                 .unwrap_or(Value::Null);
-            json!({ "operatorId": op, "report": report })
+            json!({ "operatorId": op, "report": report, "operatorIds": devices })
         }
-    })
+    }))
+}
+
+/// `?operatorId=` 또는 본문 `operatorId` — 없으면 `Ok(None)`(배정 기기), uuid 면 그 기기, 그 밖이면 `Err`.
+fn pick_of(raw: Option<&str>) -> Result<Option<String>, ()> {
+    match raw {
+        None => Ok(None),
+        Some(v) if is_zod_uuid(v) => Ok(Some(v.to_ascii_lowercase())),
+        Some(_) => Err(()),
+    }
+}
+
+fn query_pick(query: Option<&str>) -> Option<&str> {
+    query?
+        .split('&')
+        .find_map(|p| p.strip_prefix("operatorId="))
+}
+
+fn not_allowed_device() -> Response {
+    json_err(
+        StatusCode::CONFLICT,
+        "not_allowed_device",
+        "그 기기에서는 이 에이전트가 돌지 않는다",
+    )
 }
 
 fn json_ok(v: &Value, no_store: bool) -> Response {
@@ -144,14 +186,21 @@ pub async fn get_accounts(
     State(core): State<Arc<OperatorCore>>,
     Path(agent_id): Path<String>,
     RequireAccount(_, auth): RequireAccount,
+    uri: axum::http::Uri,
 ) -> Response {
     if !is_zod_uuid(&agent_id) {
         return bad("bad_request", "agent id must be a uuid");
     }
+    let Ok(pick) = pick_of(query_pick(uri.query())) else {
+        return bad("bad_request", "operatorId must be a uuid");
+    };
     let Some((me, _)) = db!(owner_ok(&core.pool, &auth, &agent_id).await) else {
         return not_found();
     };
-    let mut accounts = db!(merge_accounts_of(&core.pool, &agent_id).await);
+    let Some(mut accounts) = db!(merge_accounts_of(&core.pool, &agent_id, pick.as_deref()).await)
+    else {
+        return not_allowed_device();
+    };
     // 그 머신의 로그인 이름(과 기본값)은 머신 주인에게만 보인다 — 줄(byScope)·닿음(reach)은 그대로.
     let op = accounts["operatorId"].as_str().map(str::to_owned);
     if let (Some(op), true) = (op, accounts["report"].is_object())
@@ -266,8 +315,18 @@ pub async fn put_line(
         return bad("bad_request", "ghUser 는 GitHub 로그인 이름이어야 한다");
     }
 
-    // 그 에이전트가 **지금 배정된** 오퍼레이터(폐기되지 않은 것)에만 보낸다.
-    let accounts = db!(merge_accounts_of(&core.pool, &agent_id).await);
+    // 그 에이전트가 **지금 도는** 기기(폐기되지 않은 것)에만 보낸다 — 본문 `operatorId` 가 없으면 배정 기기(MO5).
+    let Ok(pick) = pick_of(match parsed.get("operatorId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => Some(""),
+    }) else {
+        return bad("bad_request", "operatorId must be a uuid");
+    };
+    let Some(accounts) = db!(merge_accounts_of(&core.pool, &agent_id, pick.as_deref()).await)
+    else {
+        return not_allowed_device();
+    };
     let Some(operator_id) = accounts["operatorId"].as_str().map(str::to_owned) else {
         return json_err(
             StatusCode::CONFLICT,

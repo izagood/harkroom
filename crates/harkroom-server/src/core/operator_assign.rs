@@ -448,6 +448,14 @@ pub async fn delete_assignment(
     StatusCode::NO_CONTENT.into_response()
 }
 
+/// MO5 — 허용으로만 받은 기기(`extra`)에 보내는 정의에 풀 표지(`runnerPool: true`)를 단다. 배정 기기 것은 그대로.
+pub fn mark_pool(mut def: serde_json::Value, extra: bool) -> serde_json::Value {
+    if extra && let Some(o) = def.as_object_mut() {
+        o.insert("runnerPool".into(), serde_json::Value::Bool(true));
+    }
+    def
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,5 +481,12 @@ mod tests {
         }
         assert!(!RESYNC_SQL.contains("'runnerPool'"));
         assert!(RESYNC_EXTRA_SQL.contains("'runnerPool', true"));
+    }
+
+    #[test]
+    fn mark_pool_only_on_extra_devices() {
+        let d = serde_json::json!({ "agentId": "a" });
+        assert_eq!(mark_pool(d.clone(), false), d);
+        assert_eq!(mark_pool(d, true)["runnerPool"], true);
     }
 }

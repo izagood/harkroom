@@ -252,6 +252,48 @@ pub async fn allowed_devices(agent: &str) -> sqlx::Result<Vec<String>> {
         .await
 }
 
+/// MO5 — 그 에이전트(`$1`)가 배정 말고 더 돌 수 있는 기기: 허용 표에 유효하고 배정은 아닌 것. 먼저 더한 순.
+pub const EXTRA_DEVICES_SQL: &str = concat!(
+    "select al.operator_id::text from agent_operator_allow al \
+      where al.agent_id = $1::uuid \
+        and not exists (select 1 from agent_assignment s where s.agent_id = al.agent_id and s.operator_id = al.operator_id) \
+        and ",
+    allowed!("al.agent_id", "al.operator_id"),
+    " order by al.added_at, al.operator_id"
+);
+
+/// MO5 — 배정 말고 더 돌 수 있는 기기. 켜져 있지 않으면 빈 목록(배정만 본다).
+pub async fn extra_devices(agent: &str) -> sqlx::Result<Vec<String>> {
+    let Some(pool) = gate_pool() else {
+        return Ok(vec![]);
+    };
+    if !is_uuid(agent) {
+        return Ok(vec![]);
+    }
+    sqlx::query_scalar(EXTRA_DEVICES_SQL)
+        .bind(agent)
+        .fetch_all(pool)
+        .await
+}
+
+/// MO5 — 그 에이전트의 턴을 받을 수 있는 기기 전부: 배정된 기기(있으면 맨 앞) 다음에 [`extra_devices`].
+/// 멈춤·재시작·모델 목록·머지 줄·stale 이 「배정 기기 하나」 대신 이것을 본다. 꺼져 있으면 배정 하나뿐이다.
+pub async fn devices_for(pool: &PgPool, agent: &str) -> sqlx::Result<Vec<String>> {
+    let assigned: Option<String> = sqlx::query_scalar(
+        "select operator_id::text from agent_assignment where agent_id = $1::uuid",
+    )
+    .bind(agent)
+    .fetch_optional(pool)
+    .await?;
+    let mut out: Vec<String> = assigned.into_iter().collect();
+    for op in extra_devices(agent).await? {
+        if !out.contains(&op) {
+            out.push(op);
+        }
+    }
+    Ok(out)
+}
+
 /// MO2b — 정의 재전송이 배정 말고 더 보낼 에이전트. 켜져 있지 않으면 빈 목록.
 pub async fn extra_agents(operator: &str) -> sqlx::Result<Vec<String>> {
     let Some(pool) = gate_pool() else {
@@ -549,14 +591,24 @@ mod tests {
 
     #[test]
     fn on_sqls_keep_the_assignment_and_the_mo1_predicate() {
-        for sql in [EXTRA_AGENTS_SQL, PENDING_ON_SQL, BOUND_OFF_ASSIGNMENT_SQL] {
+        for sql in [
+            EXTRA_AGENTS_SQL,
+            EXTRA_DEVICES_SQL,
+            PENDING_ON_SQL,
+            BOUND_OFF_ASSIGNMENT_SQL,
+        ] {
             let low = sql.to_ascii_lowercase();
             assert!(low.starts_with("select "), "{sql}");
             for w in ["insert ", "update ", "delete "] {
                 assert!(!low.contains(w), "{sql}");
             }
         }
-        for sql in [EXTRA_AGENTS_SQL, PENDING_ON_SQL, ACK_ON_SQL] {
+        for sql in [
+            EXTRA_AGENTS_SQL,
+            EXTRA_DEVICES_SQL,
+            PENDING_ON_SQL,
+            ACK_ON_SQL,
+        ] {
             assert!(sql.contains("gao.revoked_at is null"), "{sql}");
             assert!(
                 sql.contains("gac.owner_account_id = gao.owner_account_id"),
@@ -582,7 +634,13 @@ mod tests {
         assert!(ACK_ON_SQL.contains("s.operator_id = $2::uuid"));
         assert!(ACK_ON_SQL.contains("w.state = 'pending'"));
         // MO5(security m1): 배정이 하나도 없는 에이전트는 허용 줄이 남아도 유효하지 않다.
-        for sql in [PAIR_SQL, EXTRA_AGENTS_SQL, PENDING_ON_SQL, ACK_ON_SQL] {
+        for sql in [
+            PAIR_SQL,
+            EXTRA_AGENTS_SQL,
+            EXTRA_DEVICES_SQL,
+            PENDING_ON_SQL,
+            ACK_ON_SQL,
+        ] {
             assert!(
                 sql.contains(
                     "exists (select 1 from agent_assignment gas where gas.agent_id = gal.agent_id)"

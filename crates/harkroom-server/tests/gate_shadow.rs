@@ -2,8 +2,8 @@
 //! 기기 a 는 배정, b 는 허용만, c 는 아무것도 아님, d 는 허용됐지만 회수됨, e 는 남의 기기(허용됨).
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use harkroom_server::core::gate_shadow::{
-    ACK_ON_SQL, BOUND_OFF_ASSIGNMENT_SQL, EXTRA_AGENTS_SQL, GATE_SHADOW_PRIVILEGES, PENDING_ON_SQL,
-    judge_pair, judge_resync, judge_wakes,
+    ACK_ON_SQL, BOUND_OFF_ASSIGNMENT_SQL, EXTRA_AGENTS_SQL, EXTRA_DEVICES_SQL,
+    GATE_SHADOW_PRIVILEGES, PAIR_SQL, PENDING_ON_SQL, judge_pair, judge_resync, judge_wakes,
 };
 use sqlx::PgPool;
 
@@ -361,4 +361,51 @@ async fn gate_on_sqls_pick_assigned_plus_effective_allowed_devices() {
         .await
         .unwrap();
     assert!(n >= 0);
+}
+
+#[tokio::test]
+async fn extra_devices_follow_the_allow_table_and_vanish_without_an_assignment() {
+    let Some(pool) = db().await else { return };
+    let w = world(&pool, "mo5").await;
+    let extras = || {
+        let (pool, agent) = (pool.clone(), w.agent.clone());
+        async move {
+            let mut v: Vec<String> = sqlx::query_scalar(EXTRA_DEVICES_SQL)
+                .bind(&agent)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            v.sort();
+            v
+        }
+    };
+    // 배정(a)은 빼고, 허용 표에 유효한 b·e 만. 아무것도 아닌 c·회수된 d 는 없다.
+    let mut want = vec![w.b.clone(), w.e.clone()];
+    want.sort();
+    assert_eq!(extras().await, want);
+    // 개인 자격증명이면 남의 기기(e)는 빠진다.
+    personal(&pool, &w.agent).await;
+    assert_eq!(extras().await, vec![w.b.clone()]);
+
+    // MO5(security m1): 배정을 모두 풀면 허용 줄이 남아도 어디서도 유효하지 않다.
+    run(
+        &pool,
+        "delete from agent_assignment where agent_id = $1::uuid",
+        &[&w.agent],
+    )
+    .await;
+    assert!(extras().await.is_empty());
+    let (live, assigned, allowed): (bool, bool, bool) = sqlx::query_as(PAIR_SQL)
+        .bind(&w.agent)
+        .bind(&w.b)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(live && !assigned && !allowed);
+    let n: Vec<String> = sqlx::query_scalar(EXTRA_AGENTS_SQL)
+        .bind(&w.b)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(!n.contains(&w.agent));
 }
