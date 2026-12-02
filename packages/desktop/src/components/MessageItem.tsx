@@ -48,7 +48,7 @@ import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon } 
 import { isPressLine } from '../lib/cardPressLine';
 
 /** 새 입구 A2uiView 로 옮긴 서버 층(카드 통합 P2 server_choice · P3 server_grant). 여기 없는 층은 아직 CardUi 를 바로 부른다 — P4에서 이 갈림을 지운다. */
-const SERVER_TIERS_VIA_A2UI_VIEW: ReadonlySet<string> = new Set(['server_choice']);
+const SERVER_TIERS_VIA_A2UI_VIEW: ReadonlySet<string> = new Set(['server_choice', 'server_grant']);
 
 /**
  * 얼굴 슬롯의 칸 수. **폭이 고정되는 것이 이 숫자의 일**이다 — 참여자가 늘어도 요약 줄이
