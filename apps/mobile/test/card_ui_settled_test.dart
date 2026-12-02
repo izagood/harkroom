@@ -8,6 +8,9 @@ import 'package:harkroom/a2ui/card_ui_view.dart';
 import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/models.dart';
 import 'package:harkroom/i18n/i18n.dart';
+import 'package:harkroom/session/session_store.dart';
+import 'package:harkroom/state/app_scope.dart';
+import 'package:harkroom/state/app_state.dart';
 import 'package:harkroom/theme.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -115,6 +118,51 @@ void main() {
     expect(find.byKey(const Key('card-choice-p-0')), findsNothing);
     expect(find.byType(TextField), findsNothing);
     expect(find.byKey(const Key('card-status')), findsOneWidget);
+  });
+
+  // 소유자 지적 2026-12-02: 사람이 스레드에 새 글을 써서 답 없이 닫힌(`replied`) 카드를 다시 열어 고를 수 없었다 — 옛 AskCard 의
+  // 「그래도 고르기」가 B 틀에 없었다. 서버는 이 사유로 닫힌 카드의 늦은 답을 받는다(ask.rs answer_ask_row).
+  Widget hostAsMe(Widget child) {
+    final app = AppState(sessions: SessionStore.inMemory())
+      ..me = const MeView(id: 'me', handle: 'me', displayName: 'Me', isAdmin: false);
+    return MaterialApp(
+      theme: harkroomTheme(Brightness.light),
+      home: I18n(strings: stringsFor('en'), child: AppScope(state: app, child: Scaffold(body: SingleChildScrollView(child: child)))),
+    );
+  }
+
+  Map<String, Object?> closedBy(String reason, {String? answeredWith}) {
+    final m = _ask(closedAt: '2026-12-01T09:00:00Z', answeredWith: answeredWith);
+    (m['ask'] as Map)
+      ..['to'] = {'kind': 'human'}
+      ..['closedReason'] = reason;
+    return m;
+  }
+
+  testWidgets('글로 답해 닫힌 ② 카드는 「그래도 고르기」로 다시 열어 고른다 — 답이 그 카드로 간다', (tester) async {
+    final s = _Server();
+    await tester.pumpWidget(hostAsMe(CardUiView(message: _msg(closedBy('replied')), origin: 'server_choice', tree: _card, api: s.api)));
+    expect(find.byKey(const Key('card-choice-p-1')), findsNothing);
+    expect(find.byKey(const Key('card-status')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('card-pick-anyway-m1')));
+    await tester.pump();
+    expect(find.byKey(const Key('card-pick-anyway-m1')), findsNothing);
+    await tester.tap(find.byKey(const Key('card-choice-p-1')));
+    await tester.pumpAndSettle();
+    expect(s.bodies.single, {'optionId': 'o2'});
+  });
+
+  testWidgets('답한 카드·대체·만료·답하지 않기로 닫힌 카드는 다시 열 수 없다', (tester) async {
+    for (final meta in [
+      closedBy('replied', answeredWith: 'o1'),
+      closedBy('superseded'),
+      closedBy('expired'),
+      closedBy('declined'),
+    ]) {
+      await tester.pumpWidget(hostAsMe(CardUiView(key: UniqueKey(), message: _msg(meta), origin: 'server_choice', tree: _card, api: _Server().api)));
+      expect(find.byKey(const Key('card-pick-anyway-m1')), findsNothing, reason: '$meta');
+      expect(find.byKey(const Key('card-choice-p-0')), findsNothing, reason: '$meta');
+    }
   });
 
   testWidgets('② 보내기가 성공하면 입력칸을 비운다', (tester) async {

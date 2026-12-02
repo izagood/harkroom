@@ -134,6 +134,10 @@ class _CardUiViewState extends State<CardUiView> {
   /// 답했거나 닫힌 물음 — 버튼을 모두 끈다(Q4 designer d). [build] 가 매번 다시 정한다.
   bool _closed = false;
 
+  /// 글로 답해 닫힌(`replied`) ② 선택 카드를 「그래도 고르기」로 다시 펼쳤다 — 옛 AskCard `_pickAnyway` 와 같다.
+  /// 서버는 이 사유로 닫힌 카드의 늦은 답만 받는다(ask.rs `answer_ask_row`). 화면에만 있는 값이라 다시 그리면(새 글 등) 유지된다.
+  bool _pickAnyway = false;
+
   /// 이 글 meta 의 물음이 답해졌을 때 고른 선택지 id.
   String? _chose;
 
@@ -229,11 +233,15 @@ class _CardUiViewState extends State<CardUiView> {
         : null;
     final pressLabel = press?.label ?? (agent ? _doneLabel : null);
     final pressAt = press?.at ?? _doneAt;
-    _closed = (ask != null && !ask.isOpen) || pressLabel != null;
-    _chose = ask?.answeredWith;
     // ② 선택 카드가 나를 기다리면 주황(accent) 「내 차례」 — 노랑(warning)은 ③ 봉인만 갖는다(designer Q4 B1).
     // 「사람 아무나」도 사람인 나에게는 내 차례다(옛 ask_card·데스크톱 askIsForMe 와 같다, designer Q4 B2).
     final to = ask?.to;
+    final forMe = meId != null && (to is AskAnyHuman || (to is AskAccount && to.accountId == meId));
+    // 글로 답해 닫힌 ② 카드만 다시 열 수 있다 — 답한 카드·대체·만료·답하지 않기는 그대로 잠근다(서버도 받지 않는다).
+    final canReopen = widget.origin == 'server_choice' && ask != null && ask.isReplied && forMe;
+    final reopened = canReopen && _pickAnyway;
+    _closed = (ask != null && !ask.isOpen && !reopened) || pressLabel != null;
+    _chose = ask?.answeredWith;
     final myTurn = widget.origin == 'server_choice' &&
         ask != null &&
         ask.isOpen &&
@@ -250,7 +258,7 @@ class _CardUiViewState extends State<CardUiView> {
       final time = _hm(_answeredAt(widget.message));
       final by = ask.answeredBy;
       status = (by != null && by != meId ? t.cardAnsweredBy(label, time, nameOf(by)) : t.cardAnswered(label, time)).replaceAll('  ', ' ').trim();
-    } else if (_closed && pressLabel == null) {
+    } else if (ask != null && !ask.isOpen && pressLabel == null) {
       status = t.askClosed;
     }
     final card = Container(
@@ -330,6 +338,13 @@ class _CardUiViewState extends State<CardUiView> {
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
                     child: Text(status, key: const Key('card-status'), style: TextStyle(fontSize: 12, color: k.fgMuted)),
+                  ),
+                if (canReopen && !_pickAnyway)
+                  TextButton(
+                    key: Key('card-pick-anyway-${widget.message.id}'),
+                    style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, 32)),
+                    onPressed: () => setState(() => _pickAnyway = true),
+                    child: Text(t.askPickAnyway(ask.options.length)),
                   ),
               ],
             ),
