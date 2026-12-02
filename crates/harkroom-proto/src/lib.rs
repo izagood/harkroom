@@ -266,6 +266,10 @@ pub mod p2 {
         pub credential_scope: CredentialScope,
         pub owner_account_id: Option<String>,
         pub mcp_servers: Vec<String>,
+        /// MO5 — 배정 없이 허용 표로만 이 기기에 온 정의(추가 기기)면 `true`: 러너를 상주시키지 않고 깨움 때만 빌린다(풀).
+        /// 옛 서버는 안 실으므로 기본 `false`, 옛 오퍼레이터는 모르는 칸이라 버린다.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub runner_pool: bool,
     }
 
     /// `protocol: 1` 만 받는 표지.

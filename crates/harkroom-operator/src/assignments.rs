@@ -1256,6 +1256,7 @@ mod tests {
             credential_scope: scope,
             owner_account_id: owner.map(str::to_string),
             mcp_servers: vec![],
+            runner_pool: false,
         }
     }
 

@@ -80,7 +80,8 @@ macro_rules! allowed {
             $op,
             " and gao.revoked_at is null \
                 and (coalesce(gac.credential_scope, 'none') <> 'personal' \
-                     or gac.owner_account_id = gao.owner_account_id))"
+                     or gac.owner_account_id = gao.owner_account_id) \
+                and exists (select 1 from agent_assignment gas where gas.agent_id = gal.agent_id))"
         )
     };
 }
@@ -233,6 +234,22 @@ pub async fn admits(agent: &str, operator: &str) -> bool {
             false
         }
     }
+}
+
+/// MO5(security m2) — 그 에이전트의 허용 줄이 있는 기기 전부(회수 여부와 무관, 거두기 대상). 켜져 있지 않으면 빈 목록.
+pub const ALLOWED_DEVICES_SQL: &str = "select operator_id::text from agent_operator_allow where agent_id = $1::uuid order by operator_id";
+
+pub async fn allowed_devices(agent: &str) -> sqlx::Result<Vec<String>> {
+    let Some(pool) = gate_pool() else {
+        return Ok(vec![]);
+    };
+    if !is_uuid(agent) {
+        return Ok(vec![]);
+    }
+    sqlx::query_scalar(ALLOWED_DEVICES_SQL)
+        .bind(agent)
+        .fetch_all(pool)
+        .await
 }
 
 /// MO2b — 정의 재전송이 배정 말고 더 보낼 에이전트. 켜져 있지 않으면 빈 목록.
@@ -564,6 +581,20 @@ mod tests {
         ));
         assert!(ACK_ON_SQL.contains("s.operator_id = $2::uuid"));
         assert!(ACK_ON_SQL.contains("w.state = 'pending'"));
+        // MO5(security m1): 배정이 하나도 없는 에이전트는 허용 줄이 남아도 유효하지 않다.
+        for sql in [PAIR_SQL, EXTRA_AGENTS_SQL, PENDING_ON_SQL, ACK_ON_SQL] {
+            assert!(
+                sql.contains(
+                    "exists (select 1 from agent_assignment gas where gas.agent_id = gal.agent_id)"
+                ),
+                "{sql}"
+            );
+        }
+        assert!(
+            ALLOWED_DEVICES_SQL
+                .to_ascii_lowercase()
+                .starts_with("select ")
+        );
     }
 
     #[tokio::test]

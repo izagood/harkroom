@@ -413,7 +413,28 @@ pub async fn remove_route(
         Ok(p) => p,
         Err(r) => return r,
     };
-    manage_answer(remove(pool, &agent, &operator).await)
+    let out = remove(pool, &agent, &operator).await;
+    if matches!(out, Ok(Ok(()))) {
+        // MO5(security m2): 문지기 켬이면 그 기기에 이미 내려간 정의를 바로 거둔다 — 다음 hello 까지 기다리지 않는다.
+        // 배정된 기기는 `remove` 가 거절하므로 여기 오는 기기는 허용으로만 받은 곳이다(없던 정의면 오퍼레이터가 무시한다).
+        withdraw_from(&operator, &agent);
+    }
+    manage_answer(out)
+}
+
+/// MO5(security m2) — 문지기 켬일 때 허용으로만 받은 기기에서 그 에이전트 정의를 거둔다(`unassign`, drain).
+/// 꺼져 있으면 아무것도 안 한다(허용만 된 기기에 정의를 보내지 않았다). 소켓이 없으면 다음 hello 재전송이 빼고 보낸다.
+pub fn withdraw_from(operator: &str, agent: &str) {
+    if !super::gate_shadow::gate_on() {
+        return;
+    }
+    if let Some(hub) = super::operator_hub::process_hub() {
+        hub.send(operator, &withdraw_frame(agent));
+    }
+}
+
+pub fn withdraw_frame(agent: &str) -> serde_json::Value {
+    serde_json::json!({ "type": "unassign", "agentId": agent, "drain": true })
 }
 
 #[cfg(test)]
