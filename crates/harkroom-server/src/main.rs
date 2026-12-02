@@ -5953,6 +5953,17 @@ async fn enable_objective_loop(pool: &sqlx::PgPool) {
     if switch == ol::Switch::Off {
         return;
     }
+    // N8b — `on` 을 골랐는데 권한이 모자라 `on` 으로 서지 못하면 크게 알리고, 보통 글만으로 뿌리 작업을 닫는 옛 규칙으로 몰래
+    // 돌아가지 않는다(`ol::mark_demoted`). 명시한 `shadow` 는 지금 규칙 그대로다.
+    let demote = |why: &str| {
+        if switch == ol::Switch::On {
+            eprintln!(
+                "front: WARNING objective loop requested on but not running on ({why}) — answered replies will not close root work; grant the privileges or set {}=shadow|off",
+                ol::SWITCH_ENV
+            );
+            ol::mark_demoted();
+        }
+    };
     let reads = [
         harkroom_server::core::loop_shadow::LOOP_SHADOW_PRIVILEGES,
         ol::LOOP_PRIVILEGES,
@@ -5962,10 +5973,12 @@ async fn enable_objective_loop(pool: &sqlx::PgPool) {
         Ok(m) if m.is_empty() => {}
         Ok(m) => {
             eprintln!("front: objective loop off — missing privileges {m:?}");
+            demote("missing read privileges");
             return;
         }
         Err(_) => {
             eprintln!("front: objective loop off — privilege check failed");
+            demote("privilege check failed");
             return;
         }
     }
@@ -5984,8 +5997,14 @@ async fn enable_objective_loop(pool: &sqlx::PgPool) {
                     implicit_ok: false,
                 });
             }
-            Ok(m) => eprintln!("front: objective loop stays shadow — missing privileges {m:?}"),
-            Err(_) => eprintln!("front: objective loop stays shadow — privilege check failed"),
+            Ok(m) => {
+                eprintln!("front: objective loop stays shadow — missing privileges {m:?}");
+                demote("missing write privileges");
+            }
+            Err(_) => {
+                eprintln!("front: objective loop stays shadow — privilege check failed");
+                demote("privilege check failed");
+            }
         }
     }
     // LP3 헛돎 멈춤 — `on` 이고 멈춤 권한(작업 닫기·사건·카드 푸시·카드 답)이 있을 때만. 없으면 회차 상한까지 그대로 돈다.

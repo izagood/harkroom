@@ -520,7 +520,27 @@ pub fn lead_notice_pool() -> Option<PgPool> {
     cfg.post.as_ref().map(|st| st.write.clone())
 }
 
-/// 지금 도는 스위치 — 켜지 않았으면 `Off`. 턴 끝 판정이 닫기 규칙을 고를 때 읽는다.
+/// 스위치가 `on` 인데 권한이 모자라 루프가 `on` 으로 서지 못했는가(N8b). 기동 때 한 번 정한다.
+static DEMOTED: OnceLock<()> = OnceLock::new();
+
+/// 스위치가 `on` 인데 루프가 `on` 으로 서지 못했다고 적는다(기동 때 한 번, N8b). 그 뒤 턴 끝 판정은 보통 글만으로 뿌리 작업을
+/// 닫지 않는다([`close_rule`]) — 운영자는 `on` 을 골랐으므로 몰래 옛 닫기(answered)로 돌아가지 않는다.
+pub fn mark_demoted() {
+    let _ = DEMOTED.set(());
+}
+
+/// 닫기 규칙에 쓸 스위치(순수, N8b). 스위치가 `on` 인데 강등됐으면(`demoted`) `on` 의 닫기 규칙을 쓴다 — 보통 글만으로 닫지 않고
+/// `done` 선언·보고·실패·취소로만 닫는다. 아니면 도는 스위치 그대로(`off`·명시한 `shadow` 는 지금 규칙).
+pub fn close_rule_for(sw: Switch, demoted: bool) -> Switch {
+    if demoted { Switch::On } else { sw }
+}
+
+/// [`close_rule_for`] 에 이 프로세스의 강등 여부를 넣은 것.
+pub fn close_rule(sw: Switch) -> Switch {
+    close_rule_for(sw, DEMOTED.get().is_some())
+}
+
+/// 지금 도는 스위치 — 켜지 않았으면 `Off`. 턴 끝 판정이 닫기 규칙을 고를 때 읽는다(강등이면 [`close_rule`] 을 거친다).
 pub fn switch() -> Switch {
     match CONFIG.get() {
         None => Switch::Off,
@@ -982,6 +1002,31 @@ mod tests {
         assert_eq!(parse_switch(Some("ON")), Switch::On);
         // 이 시험 프로세스는 켜지 않는다.
         assert_eq!(switch(), Switch::Off);
+    }
+
+    #[test]
+    fn demoted_on_keeps_on_close_rule() {
+        let answered = Facts {
+            posted_any: true,
+            ..NONE
+        };
+        let silent = judge(answered);
+        // 강등이 아니면 도는 스위치 그대로 — off·명시한 shadow 는 보통 글로 닫는다.
+        for sw in [Switch::Off, Switch::Shadow, Switch::On] {
+            assert_eq!(close_rule_for(sw, false), sw);
+        }
+        // `on` 을 골랐는데 강등됐으면(읽기 권한 부족으로 off, 쓰기 권한 부족으로 shadow) 보통 글만으로는 닫지 않는다.
+        for sw in [Switch::Off, Switch::Shadow] {
+            let rule = close_rule_for(sw, true);
+            assert_eq!(rule, Switch::On);
+            assert_eq!(close_for(rule, answered, silent, None), None);
+            assert_eq!(
+                close_for(rule, answered, silent, Some(Objective::Done)).map(|c| c.by),
+                Some("declared")
+            );
+        }
+        // 이 시험 프로세스는 강등을 적지 않는다.
+        assert_eq!(close_rule(Switch::Shadow), Switch::Shadow);
     }
 
     #[test]

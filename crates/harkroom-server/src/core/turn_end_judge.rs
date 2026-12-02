@@ -951,7 +951,12 @@ pub async fn judge_late(
         _ => super::objective_loop::declared(pool, lease_id, agent_id).await?,
     };
     let close = match &target {
-        Some(t) if t.root => super::objective_loop::close_for(looping, facts, verdict, declared),
+        Some(t) if t.root => super::objective_loop::close_for(
+            super::objective_loop::close_rule(looping),
+            facts,
+            verdict,
+            declared,
+        ),
         _ => None,
     };
     let skip = match (mode, &target, close) {
