@@ -3195,10 +3195,10 @@ export type ThreadPlanProgress = import('./planGraph.js').PlanProgress & {
    */
   updatedAt?: string;
   /**
-   * 「멈춤?」 단계 수(서버의 추정, s73 P4d). **없으면 「모른다」다** — 실시간 이벤트·쓰기 응답·옛 서버·판정이 꺼진 서버에는 없다.
-   * 화면은 [`planStalledCount`] 로 읽는다(수가 아니거나 음수면 모름, 단계 수를 넘으면 단계 수로 자른다).
+   * 「손볼 곳」 단계 수 — 서버의 단계 처분 판정에서 미처분으로 남은 단계. **없으면 「모른다」다** — 실시간 이벤트·쓰기 응답·옛 서버·
+   * 판정이 꺼진 서버에는 없다. 화면은 `planUndisposedCount` 로 읽는다(수가 아니거나 음수면 모름, 단계 수를 넘으면 단계 수로 자른다).
    */
-  stalled?: number;
+  undisposed?: number;
 };
 
 /** 연결 그룹 하나가 가리키는 자식 스레드. 볼 수 없거나 없는 스레드는 `hidden` 이고 채널·진행률을 싣지 않는다. */
@@ -3231,17 +3231,26 @@ export interface ThreadPlanView {
   /** 자동 진행. 꺼져 있으면 `null`, 옛 서버면 없다. 켠 근거는 사람 글이다. */
   auto?: ThreadPlanAuto | null;
   /**
-   * 「멈춤?」 — 진행 중인데 오래 신호가 없다고 **서버가 추정한** 단계(단계 id → 표시). 멈춘 단계가 없거나 판정이 꺼져 있으면
-   * 키가 없다. 사실이 아니라 추정이라 화면은 물음표와 점선으로 그린다.
+   * 「손볼 곳」 — 서버의 단계 처분 판정에서 **미처분**으로 남은 단계(단계 id → 꼴·근거). 미처분이 없거나 판정이 꺼져 있으면
+   * 키가 없다. 추정이 아니라 판정이라 화면은 실선으로 그린다.
    */
-  stalled?: Record<string, ThreadPlanStall>;
+  undisposed?: Record<string, ThreadPlanUndisposed>;
 }
 
-export interface ThreadPlanStall {
-  /** 신호가 없다고 보기 시작한 때. */
+/** 미처분 꼴 — 서버 `Shape` 그대로. 모르는 꼴은 화면이 그리지 않는다. */
+export const PLAN_UNDISPOSED_SHAPES = ['idle', 'startable', 'no_assignee', 'human_no_card', 'blocked_no_reason', 'review_due'] as const;
+export type PlanUndisposedShape = (typeof PLAN_UNDISPOSED_SHAPES)[number];
+
+export interface ThreadPlanUndisposed {
+  shape: PlanUndisposedShape;
+  /** 처음 미처분으로 본 때. */
   since: string;
-  /** 관리자를 깨운 때. 아직 안 깨웠거나 깨울 수 없으면 `null`. */
+  /** 관리자를 부른 때. 아직 안 불렀으면 `null`. */
   wokenAt: string | null;
+  /** 다시 보기로 한 때(`review_due` 꼴). */
+  reviewAt?: string;
+  /** 판정 근거 — 그 단계에 무엇이 걸려 있었나(있음/없음만. 무엇인지는 싣지 않는다). */
+  signals?: Partial<Record<'delegation' | 'turn' | 'card' | 'watch' | 'dep', boolean>>;
 }
 
 export interface ThreadPlanAuto {
