@@ -6685,7 +6685,7 @@ async fn plan_dispose_state(
 async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Embedder>>) {
     use harkroom_server::loops::{
         bg, bg_produce, delegation_deadline, mandate_idle, memory_embed, outbox_prune,
-        permission_expire, plan_dispose, plan_progress, retention, scheduled, wake, wake_mirror,
+        permission_expire, plan_dispose, plan_progress, retention, scheduled, wake,
     };
     let Some(url) = std::env::var("DATABASE_WRITE_URL")
         .ok()
@@ -6714,15 +6714,6 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
         }
         Ok(m) => eprintln!("front: loop wake off — missing privileges {m:?}"),
         Err(e) => eprintln!("front: loop wake off — privilege check failed: {e}"),
-    }
-    // E1 — 깨움 거울(그림자). inbox 를 `wake` 표로 베낄 뿐이라 꺼져 있어도 다른 것은 그대로 돈다.
-    match write::missing_in(&pool, wake_mirror::WAKE_MIRROR_PRIVILEGES, &[]).await {
-        Ok(m) if m.is_empty() => {
-            eprintln!("front: loop wake.mirror on");
-            wake_mirror::spawn(gate.clone(), pool.clone());
-        }
-        Ok(m) => eprintln!("front: loop wake.mirror off — missing privileges {m:?}"),
-        Err(e) => eprintln!("front: loop wake.mirror off — privilege check failed: {e}"),
     }
     // HD0′ — 단계 처분 판정(그림자·스냅숏·훑기 깨움). 스위치가 꺼져 있으면(기본) 권한도 보지 않고 띄우지 않는다.
     let dispose_shadow =
@@ -7072,10 +7063,10 @@ async fn push_sweeper(
 }
 
 /// Rust 로 옮긴 루프 수(wake·retention·mandate.idle·permission.expire·delegation.deadline·outbox.prune·projection·scheduled·
-/// automation·bg·push·stale·thread.status·thread.plan·bg.produce·wake.mirror·plan.progress·memory.embed = 18, `spawn_loops` 가 띄우는 순서) — 문지기 풀 크기. 한 루프는
+/// automation·bg·push·stale·thread.status·thread.plan·bg.produce·plan.progress·memory.embed = 17, `spawn_loops` 가 띄우는 순서) — 문지기 풀 크기. 한 루프는
 /// tick 동안 잠금 연결 하나를 쥐고(`projection` 은 저장소마다 long-poll 이라 오래 쥔다), 쉬는 연결은 [`LOOP_POOL_IDLE`] 뒤 닫힌다.
 /// 루프를 더하면 같이 올린다.
-const LOOP_GATE_CONNECTIONS: u32 = 18;
+const LOOP_GATE_CONNECTIONS: u32 = 17;
 /// sweep 풀 크기.
 const LOOP_SWEEP_CONNECTIONS: u32 = 3;
 /// 루프 풀에서 쉬는 연결을 닫기까지 — 가장 긴 루프 주기(retention 1시간)보다 길게 둔다. 짧으면(옛 30초) 주기가 그보다 긴
@@ -7147,7 +7138,6 @@ mod loop_pool_tests {
         }
         for every in [
             wake::WAKE_SWEEP_INTERVAL,
-            wake_mirror::WAKE_MIRROR_INTERVAL,
             plan_progress::PLAN_PROGRESS_INTERVAL,
             retention::RETENTION_SWEEP_INTERVAL,
             retention::RETENTION_FIRST_DELAY,

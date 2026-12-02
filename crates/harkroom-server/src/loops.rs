@@ -27,7 +27,6 @@ pub mod thread_plan;
 pub mod thread_plan_auto;
 pub mod thread_status;
 pub mod wake;
-pub mod wake_mirror;
 
 use sqlx::PgPool;
 use std::future::Future;
@@ -36,7 +35,7 @@ use std::future::Future;
 pub const LOOP_LOCK_CLASS: i32 = 0x4c4f_4f50;
 
 /// 루프 이름 — advisory lock 의 키(`hashtext(name)`).
-pub const LOOP_NAMES: [&str; 18] = [
+pub const LOOP_NAMES: [&str; 17] = [
     "wake",
     "delegation.deadline",
     "automation",
@@ -54,8 +53,6 @@ pub const LOOP_NAMES: [&str; 18] = [
     "thread.plan",
     // avcs 투영(decision 4, `loops::projection`).
     "projection",
-    // 깨움 거울(E1, `loops::wake_mirror`) — 그림자: inbox 를 `wake` 표로 베낄 뿐이다.
-    "wake.mirror",
     // 계획 진행 루프(`loops::plan_progress`) — 단계 처분 판정(그림자·스냅숏·훑기 깨움). 스위치가 꺼져 있으면 뜨지 않는다.
     "plan.progress",
     // 기억 조각 채우기(기억 벡터 V3, `loops::memory_embed`) — 임베딩 설정과 조각 표가 있을 때만 뜬다.

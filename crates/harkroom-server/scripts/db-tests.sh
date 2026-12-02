@@ -63,7 +63,6 @@ RETENTION_GRANTS=('delete on idempotency_key' 'delete on session')
 OUTBOX_PRUNE_GRANTS=('delete on event_outbox')
 MEMORY_EMBED_GRANTS=('select, insert, delete on agent_memory_chunk')
 MEASURE_GRANTS=('insert on measure_event')
-WAKE_MIRROR_GRANTS=('select, insert, update on wake')
 # 끝의 수열 권한은 단독 쓰기(`write_alone`, WAKE_ALONE_SEQUENCES)만 쓴다 — inbox PK 수열에서 `wire_id` 를 뽑는다.
 WAKE_WRITE_GRANTS=('select, insert, update on wake' 'select on work' 'update (read_at) on inbox' 'usage on sequence inbox_id_seq')
 WAKE_ONLY_GRANTS=('select, insert, update on wake' 'update (read_at, stale_notified_at) on inbox')
@@ -204,7 +203,6 @@ grants_for() {
     work_route) echo WORK_GRANTS ;;
     objective) echo WORK_GRANTS ;;
     piece_verdict) echo PIECE_VERDICT_GRANTS ;;
-    wake_mirror) echo WAKE_MIRROR_GRANTS ;;
     wake_write) echo WAKE_WRITE_GRANTS ;;
     wake_source | wake_cause) echo WAKE_WRITE_GRANTS ;;
     wake_only) echo WAKE_ONLY_GRANTS ;;
@@ -230,7 +228,7 @@ grants_for() {
 
 TESTS=(auth perm operator loops wake outbox_listener retention mandate_idle permission_expire bg bg_produce bg_write memory_daily outbox_prune memory_embed push_loop work_shadow
   turn_lease inbox_list decide_core_db card_state_db relay_live turn_settle turn_cancel health scheduled stale migrate delegation_deadline
-  ui_action automation_grant claim_seed automation_sweep hook_debounce thread_status thread_plan db_retry deny_accounts invoke_gate deny_channels deny_reset work measure device_allow wake_mirror wake_write
+  ui_action automation_grant claim_seed automation_sweep hook_debounce thread_status thread_plan db_retry deny_accounts invoke_gate deny_channels deny_reset work measure device_allow wake_write
   work_route self_split agent_call_team agent_call_expect delegation_paths delegation_queue self_serve piece_verdict exec_combo exec_combo_pick agent_combo_credential exec_credential agent_exec_credential credential_pins implicit_mention_obligation split_collect work_claim
   memory_when memory_recall_event memory_set_similar thread_stat turn_cap scale_explain turn_end_judge wake_source wake_cause wake_orphan_close wake_redeliver objective objective_loop late_judge memory_hybrid pr_watch_queue ledger_mandate ledger_mandate_merge plan_dispose late_report
   ui_check ui_check_off thread_home root_budget delegation_no_turn_notice review_verdict ask_late_answer path_wait merge_scope text_mention_fanout gate_shadow secret_device root_cascade wake_only wake_only_on
