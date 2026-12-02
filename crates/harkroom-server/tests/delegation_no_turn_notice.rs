@@ -1,4 +1,4 @@
-//! 턴이 서지 않은 위임(N4-2)을 실제 Postgres 로 본다 — 다시 부르기가 `shadow` 인 서버에서 담당의 턴이 한 번도 서지 않으면
+//! 턴이 서지 않은 위임(N4-2)을 실제 Postgres 로 본다 — 담당의 턴이 한 번도 서지 않으면
 //! 못 잡힌 위임 감시가 위임자에게 알림 한 줄을 넣는다(작업 하나에 한 번). `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 //!
 //! 프로세스 전역 설정(다시 부르기·목적 루프)을 켜므로 시험은 이 파일에 하나만 둔다.
@@ -119,8 +119,8 @@ async fn lead_is_told_once_when_no_turn_ever_starts_for_the_delegate() {
         assert_eq!(made, 1);
     }
 
-    // 운영과 같은 꼴 — 다시 부르기는 shadow(감시만), 목적 루프는 on + 멈춤 + 위임자 알림.
-    dr::enable(admin.clone(), None, true, false);
+    // 운영과 같은 꼴 — 감시 켬, 목적 루프는 on + 멈춤 + 위임자 알림.
+    dr::enable(admin.clone());
     let st = PostState {
         read: admin.clone(),
         write: admin.clone(),

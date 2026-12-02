@@ -6008,77 +6008,19 @@ async fn enable_objective_loop(pool: &sqlx::PgPool) {
     ol::enable(pool.clone(), post, stall, notice);
 }
 
-/// DA 위임 다시 부르기 — 스위치(`HARKROOM_DELEGATION_RECALL`, 기본 off)와 권한이 맞을 때만 켠다. 턴 끝 판정이 켜진 뒤에 부른다.
-/// `on` 인데 쓰기 권한이 모자라면 `shadow` 로 돈다. 읽기 권한도 없으면 켜지 않는다(나머지는 그대로).
-async fn enable_delegation_recall(pool: &sqlx::PgPool) {
+/// 턴이 서지 않은 위임 감시 — 읽기 권한이 다 있을 때만 켠다. 턴 끝 판정이 켜진 뒤에 부른다. 알림은 목적 루프의 위임자 알림이
+/// 켜져 있을 때만 나간다(`objective_loop::lead_notice_pool`). 기한 루프(`HARKROOM_DELEGATION_V2` 가 있을 때 뜬다)가 돈다.
+async fn enable_no_turn_sweep(pool: &sqlx::PgPool) {
     use harkroom_server::core::delegation_recall as dr;
-    let switch = dr::switch_from_env();
-    if switch == dr::Switch::Off {
-        return;
+    let needed = [dr::RECALL_PRIVILEGES, dr::UNJUDGED_PRIVILEGES].concat();
+    match write::missing_in(pool, &needed, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: no-turn delegation sweep on");
+            dr::enable(pool.clone());
+        }
+        Ok(m) => eprintln!("front: no-turn delegation sweep off — missing privileges {m:?}"),
+        Err(_) => eprintln!("front: no-turn delegation sweep off — privilege check failed"),
     }
-    match write::missing_in(pool, dr::RECALL_PRIVILEGES, &[]).await {
-        Ok(m) if m.is_empty() => {}
-        Ok(m) => {
-            eprintln!("front: delegation recall off — missing privileges {m:?}");
-            return;
-        }
-        Err(_) => {
-            eprintln!("front: delegation recall off — privilege check failed");
-            return;
-        }
-    }
-    let mut post = None;
-    if switch == dr::Switch::On {
-        let needed = [
-            harkroom_server::core::msg_post::MESSAGE_POST_PRIVILEGES,
-            dr::RECALL_ON_PRIVILEGES,
-        ]
-        .concat();
-        match write::missing_in(pool, &needed, dr::RECALL_ON_SEQUENCE_PRIVILEGES).await {
-            Ok(m) if m.is_empty() => {
-                post = Some(harkroom_server::core::msg_post::PostState {
-                    read: pool.clone(),
-                    write: pool.clone(),
-                    implicit_ok: false,
-                });
-            }
-            Ok(m) => eprintln!("front: delegation recall stays shadow — missing privileges {m:?}"),
-            Err(_) => eprintln!("front: delegation recall stays shadow — privilege check failed"),
-        }
-    }
-    eprintln!(
-        "front: delegation recall on ({})",
-        if post.is_some() {
-            "recalling"
-        } else {
-            "shadow"
-        }
-    );
-    // DB 못 잡힌 위임 감시 — 읽기 권한이 더 있어야 한다. 없으면 감시만 빠진다. 기한 루프(`HARKROOM_DELEGATION_V2` 가 있을 때 뜬다)가 돈다.
-    let sweep = match write::missing_in(pool, dr::UNJUDGED_PRIVILEGES, &[]).await {
-        Ok(m) if m.is_empty() => true,
-        Ok(m) => {
-            eprintln!("front: delegation recall sweep off — missing privileges {m:?}");
-            false
-        }
-        Err(_) => {
-            eprintln!("front: delegation recall sweep off — privilege check failed");
-            false
-        }
-    };
-    // N4-7 판정 보정(접힌 예약·나가기 전 다시 보기) — 읽기 권한이 더 있어야 한다. 없으면 보정 둘만 빠진다.
-    let refine = match write::missing_in(pool, dr::REFINE_PRIVILEGES, &[]).await {
-        Ok(m) if m.is_empty() => true,
-        Ok(m) => {
-            eprintln!("front: delegation recall refine off — missing privileges {m:?}");
-            false
-        }
-        Err(_) => {
-            eprintln!("front: delegation recall refine off — privilege check failed");
-            false
-        }
-    };
-    dr::enable(pool.clone(), post, sweep, refine);
 }
 
 /// F1c-2a 뿌리 예산 그림자 — 스위치(`HARKROOM_ROOT_BUDGET`, 기본 off)가 켜져 있고 읽기 권한이 다 있을 때만. 기록만 한다
@@ -6149,7 +6091,7 @@ async fn enable_turn_end_judge(pool: &sqlx::PgPool) {
                 if on { "closing" } else { "shadow" }
             );
             turn_end_judge::enable(pool.clone(), mode);
-            enable_delegation_recall(pool).await;
+            enable_no_turn_sweep(pool).await;
             enable_loop_shadow(pool).await;
             enable_root_budget(pool).await;
             enable_objective_loop(pool).await;
