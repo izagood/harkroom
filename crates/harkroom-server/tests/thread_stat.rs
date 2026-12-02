@@ -444,6 +444,20 @@ async fn credential_failure_count_counts_only_unresolved_credential_lanes() {
         "cf_bot",
     )
     .await;
+    // 해소 규칙 (c)「실패를 낸 계정 자신의 뒷말」 때문에, 같은 계정이 연달아 낸 실패는 앞의 것이 풀린다.
+    // 안 풀린 실패를 여럿 두려면 실패마다 다른 에이전트가 내야 한다.
+    let bot2 = one(
+        &db,
+        "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text",
+        "cf_bot2",
+    )
+    .await;
+    let bot3 = one(
+        &db,
+        "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text",
+        "cf_bot3",
+    )
+    .await;
     let ch = one(
         &db,
         "insert into channel(name, kind) values ($1, 'standard') returning id::text",
@@ -476,7 +490,7 @@ async fn credential_failure_count_counts_only_unresolved_credential_lanes() {
         format!(r#"{{"kind":"failure","failure":{{"code":"{code}","laneCode":"{lane}"}}}}"#)
     };
 
-    // 안 풀린 자격 실패 둘(사람이 되물어도 풀리지 않는다) + 자격이 아닌 provider_lane 하나.
+    // 안 풀린 자격 실패 둘(사람이 되물어도 풀리지 않는다) + 자격이 아닌 provider_lane 하나 — 세 계정이 하나씩 낸다.
     let stuck = put(None, alice.clone(), "user", "{}".into()).await;
     put(
         Some(stuck.clone()),
@@ -487,14 +501,14 @@ async fn credential_failure_count_counts_only_unresolved_credential_lanes() {
     .await;
     put(
         Some(stuck.clone()),
-        bot.clone(),
+        bot2.clone(),
         "user",
         lane("provider_lane", "combo_bad_url"),
     )
     .await;
     put(
         Some(stuck.clone()),
-        bot.clone(),
+        bot3.clone(),
         "user",
         lane("provider_lane", "lane_unset"),
     )
