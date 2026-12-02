@@ -11,6 +11,11 @@
 //!   그 글·그 계정의 inbox 줄 가운데 아직 깨움이 없는 것을 모두 옮기고, 사유가 바뀐 줄(위임 줄 바꿔 적기)은 사유를 맞춘다.
 //! - **부른 쪽 트랜잭션을 깨지 않는다.** savepoint 안에서 돌고, 실패하면 그 savepoint 만 되돌린 뒤 오류 종류만 적는다
 //!   (inbox 줄은 그대로 남는다 — 거울이 채운다). 트랜잭션 밖에서 불리면 savepoint 가 거절되어 아무것도 쓰지 않는다.
+//! - 칸 넷(E3-1): `wire_id`(러너에게 나갈 숫자 id — inbox 줄이 있으면 그 줄의 id)·`team_id`·`via_edit`·`stale_notified_at` 을
+//!   inbox 줄에서 베낀다. 이 칸을 읽는 경로는 아직 없다.
+//! - 단독 쓰기([`write_alone`]): inbox 줄 없이 깨움 행 하나를 쓴다. `wire_id` 는 **inbox PK 수열**에서 뽑는다 — 숫자 공간이
+//!   하나라 러너가 쥔 inbox 번호와 겹치지 않는다. 부르는 곳은 아직 없다(뒤 단계). 쓰기 역할에 그 수열의 USAGE 가 있어야 한다
+//!   ([`WAKE_ALONE_SEQUENCES`]).
 //! - 읽음: inbox 줄을 읽음으로 바꾸는 자리는 [`READ_CLOSE_SQL`] 한 문장으로 깨움도 같이 닫는다([`mark_read`]).
 //!   실패하면 옛 문장으로 다시 한다 — 읽음 처리는 스위치 때문에 실패하지 않는다.
 use sqlx::{PgConnection, PgPool};
@@ -29,6 +34,10 @@ pub const WAKE_WRITE_PRIVILEGES: &[(&str, &str)] = &[
     ("message", "SELECT"),
     ("work", "SELECT"),
 ];
+
+/// 단독 쓰기([`write_alone`])가 더 쓰는 수열 권한 — inbox PK 수열에서 `wire_id` 를 뽑는다. identity 칸은 `insert on inbox`
+/// 만으로 번호가 매겨지므로 이 권한은 따로 줘야 한다.
+pub const WAKE_ALONE_SEQUENCES: &[(&str, &str)] = &[("inbox_id_seq", "USAGE")];
 
 static ON: AtomicBool = AtomicBool::new(false);
 
@@ -53,13 +62,14 @@ pub fn enabled() -> bool {
 }
 
 /// 글 `$1` 로 계정들 `$2` 에게 간 에이전트 inbox 줄 가운데 아직 깨움이 없는 것을 옮긴다. 거울 문장과 같은 모양 + `work_id`.
-pub const ALONG_SQL: &str = "insert into wake (account_id, message_id, channel_id, thread_root_id, work_id, reason, inbox_id, created_at) \
+pub const ALONG_SQL: &str = "insert into wake (account_id, message_id, channel_id, thread_root_id, work_id, reason, inbox_id, created_at, \
+                        wire_id, team_id, via_edit, stale_notified_at) \
      select i.account_id, i.message_id, m.channel_id, coalesce(m.thread_root_id, m.id), \
             (select k.id from work k \
               where k.thread_root_id = coalesce(m.thread_root_id, m.id) \
                 and k.assignee_account_id = i.account_id and k.closed_at is null \
               order by k.created_at desc, k.id desc limit 1), \
-            i.reason, i.id, i.created_at \
+            i.reason, i.id, i.created_at, i.id, i.team_id, i.via_edit, i.stale_notified_at \
        from inbox i \
        join account a on a.id = i.account_id and a.kind = 'agent' \
        join message m on m.id = i.message_id \
@@ -73,6 +83,21 @@ pub const REASON_SQL: &str = "update wake w set reason = i.reason \
        from inbox i \
       where i.id = w.inbox_id and i.message_id = $1::uuid and i.account_id = any($2::uuid[]) \
         and w.reason <> i.reason";
+
+/// inbox 줄 없이 깨움 행 하나 — 계정 `$1`(에이전트만)·글 `$2`·사유 `$3`·팀 `$4`·수정으로 생김 `$5`. `wire_id` 는 inbox PK
+/// 수열에서 뽑는다(새 수열 금지). `inbox_id` 는 빈다. 작업·채널·스레드 뿌리는 [`ALONG_SQL`] 과 같은 식으로 채운다.
+/// 계정이 에이전트가 아니거나 글이 없으면 0줄이고, 그때는 수열도 쓰지 않는다.
+pub const ALONE_SQL: &str = "insert into wake (account_id, message_id, channel_id, thread_root_id, work_id, reason, wire_id, team_id, via_edit) \
+     select a.id, m.id, m.channel_id, coalesce(m.thread_root_id, m.id), \
+            (select k.id from work k \
+              where k.thread_root_id = coalesce(m.thread_root_id, m.id) \
+                and k.assignee_account_id = a.id and k.closed_at is null \
+              order by k.created_at desc, k.id desc limit 1), \
+            $3::text, nextval(pg_get_serial_sequence('inbox', 'id')::regclass), $4::uuid, $5::bool \
+       from account a \
+       join message m on m.id = $2::uuid \
+      where a.id = $1::uuid and a.kind = 'agent' \
+     returning wire_id";
 
 /// inbox 줄이 지워졌을 때(안 읽은 줄을 새 줄로 갈음) 그 줄의 열린 깨움을 `canceled` 로 닫는다 — 지워진 부름이 깨움 행에만
 /// 열린 채 남지 않게. `$1` 은 지워진 inbox 줄 id 들.
@@ -181,6 +206,27 @@ pub async fn cancel_now(conn: &mut PgConnection, inbox_ids: &[i64]) {
         .await;
 }
 
+/// inbox 줄 없이 깨움 행 하나를 쓴다([`ALONE_SQL`]) — 돌려주는 값은 그 행의 `wire_id`(계정이 에이전트가 아니거나 글이 없으면 `None`).
+/// 스위치를 보지 않고, savepoint 로 감싸지 않는다: 이 줄이 유일한 기록이라 실패는 부른 쪽이 알아야 한다.
+/// 부르는 곳은 아직 없다 — inbox 쓰기를 멈추는 뒤 단계가 쓴다.
+pub async fn write_alone(
+    conn: &mut PgConnection,
+    account: &str,
+    message_id: &str,
+    reason: &str,
+    team_id: Option<&str>,
+    via_edit: bool,
+) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar(ALONE_SQL)
+        .bind(account)
+        .bind(message_id)
+        .bind(reason)
+        .bind(team_id)
+        .bind(via_edit)
+        .fetch_optional(conn)
+        .await
+}
+
 /// [`along`] 의 계정 하나짜리.
 pub async fn along_one(conn: &mut PgConnection, message_id: &str, account: &str) {
     if !enabled() {
@@ -258,6 +304,30 @@ mod tests {
         }
         assert!(ALONG_SQL.ends_with("on conflict (inbox_id) do nothing"));
         assert!(ALONG_SQL.contains("i.reason, i.id, i.created_at"));
+    }
+
+    #[test]
+    fn four_columns_come_from_the_inbox_row() {
+        // `wire_id` 는 inbox 줄의 id 그대로다 — 러너에게 나가던 번호가 바뀌지 않는다.
+        for sql in [ALONG_SQL, MIRROR_SQL] {
+            assert!(sql.contains("wire_id, team_id, via_edit, stale_notified_at) "));
+            assert!(
+                sql.contains("i.created_at, i.id, i.team_id, i.via_edit, i.stale_notified_at ")
+            );
+        }
+    }
+
+    #[test]
+    fn alone_draws_from_the_inbox_sequence() {
+        // 새 수열을 만들지 않는다 — inbox PK 수열 하나가 숫자 공간이다.
+        assert!(ALONE_SQL.contains("nextval(pg_get_serial_sequence('inbox', 'id')::regclass)"));
+        assert_eq!(ALONE_SQL.matches("nextval").count(), 1);
+        assert!(!ALONE_SQL.contains("inbox_id"));
+        assert!(!ALONE_SQL.contains("from inbox"));
+        assert!(ALONE_SQL.contains("where a.id = $1::uuid and a.kind = 'agent'"));
+        assert!(ALONE_SQL.contains("k.assignee_account_id = a.id and k.closed_at is null"));
+        assert!(ALONE_SQL.ends_with("returning wire_id"));
+        assert_eq!(WAKE_ALONE_SEQUENCES, &[("inbox_id_seq", "USAGE")]);
     }
 
     #[test]
