@@ -403,8 +403,7 @@ fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>) -> Value {
         let tie = message_id.unwrap_or_else(|| root.clone());
         items.push((iso.clone(), tie, Value::Object(o)));
     }
-    // TS: createdAt 글자 → (messageId ?? threadRootId) 글자. 둘 다 자리 고정 꼴이라 바이트 순서와 localeCompare 가 같다.
-    items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    sort_newest_first(&mut items);
     let truncated = items.len() > TODAY_OPEN_MAX;
     let items: Vec<Value> = items
         .into_iter()
@@ -417,6 +416,14 @@ fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>) -> Value {
         "counts": { "running": running, "waiting": waiting },
         "seenAt": seen.map(|s| s.0.clone()),
     })
+}
+
+/// My turn 순서: **최신순**(createdAt 내림차순, 같으면 messageId ?? threadRootId 내림차순).
+/// 200개(`TODAY_OPEN_MAX`)에서 자를 때 남는 것이 **가장 새 카드**여야 한다 — 오름차순으로 자르면
+/// 카드가 쌓인 사람에게 새 카드가 안 보인다(소유자 2026-12-02 「최신순 기본」). 두 칸 모두 자리 고정
+/// 꼴(ISO·uuid)이라 바이트 순서가 시각·글자 순서와 같다.
+fn sort_newest_first<T>(items: &mut [(String, String, T)]) {
+    items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
 }
 
 // ── 끝난 것 ───────────────────────────────────────────────────────────
@@ -786,6 +793,29 @@ async fn mark_seen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_items_are_newest_first_so_cap_keeps_newest() {
+        let mut v = vec![
+            (
+                "2026-12-01T00:00:00.000000Z".to_string(),
+                "a".to_string(),
+                1,
+            ),
+            (
+                "2026-12-02T00:00:00.000000Z".to_string(),
+                "a".to_string(),
+                2,
+            ),
+            (
+                "2026-12-02T00:00:00.000000Z".to_string(),
+                "b".to_string(),
+                3,
+            ),
+        ];
+        sort_newest_first(&mut v);
+        assert_eq!(v.iter().map(|x| x.2).collect::<Vec<_>>(), vec![3, 2, 1]);
+    }
 
     #[test]
     fn b64url_round_trip_and_node_alphabets() {

@@ -107,7 +107,7 @@ export function useMyTurn(enabled: boolean): MyTurnSnapshot {
 /**
  * 묶음 순서: **권한 → 질문 → 막힘**. 사람 손이 가장 급한 것부터다 — 권한은 에이전트가 그 자리에
  * 멈춰 있고, 질문은 고르면 바로 풀리고, 막힘은 스레드를 읽어야 풀린다. 빈 묶음은 돌려주지
- * 않는다(그리지 않는다). 묶음 안의 순서는 서버가 준 그대로다.
+ * 않는다(그리지 않는다). 묶음 안의 순서는 서버가 준 그대로다 — 최신순(카드가 선 시각 내림차순, `inbox_today.rs` `sort_newest_first`).
  */
 export const MY_TURN_GROUPS = ['permission', 'ask', 'blocked'] as const;
 export type MyTurnKind = (typeof MY_TURN_GROUPS)[number];
