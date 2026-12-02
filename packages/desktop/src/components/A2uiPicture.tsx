@@ -648,7 +648,8 @@ export function A2uiTable({ node }: { node: A2uiComponent }) {
   const shown = open ? rows : rows.slice(0, A2UI_TABLE_FOLD);
   const rest = rows.length - shown.length;
   const cell = 'border border-border-strong px-2 py-1 align-top';
-  // 숫자만 든 열은 줄바꿈하지 않는다. 글 열은 칸 폭에 상한을 두어 긴 칸이 줄바꿈된다(12-02 mock2 T3).
+  // 숫자만 든 열은 줄바꿈하지 않고 머리 칸도 오른쪽에 붙인다(머리만 왼쪽이면 숫자 끝과 어긋난다 — 모바일과 같음).
+  // 머리가 줄바꿈되지 않으므로 숫자 열에 따로 최소 폭은 두지 않는다. 글 열은 칸 폭에 상한을 두어 긴 칸이 줄바꿈된다(12-02 mock2 T3).
   const numericCol = columns.map((_, i) => rows.length > 0 && rows.every((r) => typeof r[i] === 'number'));
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // 카드 폭을 넘쳐 가로로 밀 수 있을 때만 오른쪽 끝에 넘침 표시(끝까지 밀면 사라진다).
@@ -676,7 +677,12 @@ export function A2uiTable({ node }: { node: A2uiComponent }) {
           <thead>
             <tr>
               {columns.map((col, i) => (
-                <th key={i} scope="col" className={`${cell} ${numericCol[i] ? 'whitespace-nowrap' : ''} bg-surface-sunken text-left font-semibold`}>
+                <th
+                  key={i}
+                  scope="col"
+                  data-numeric={numericCol[i] ? 'true' : undefined}
+                  className={`${cell} ${numericCol[i] ? 'whitespace-nowrap text-right' : 'text-left'} bg-surface-sunken font-semibold`}
+                >
                   {col}
                 </th>
               ))}

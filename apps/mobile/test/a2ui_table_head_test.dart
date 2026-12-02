@@ -76,4 +76,26 @@ void main() {
     final headLeft = tester.getRect(f).left + rp.getOffsetForCaret(const TextPosition(offset: 0), Rect.zero).dx;
     expect(headLeft, lessThanOrEqualTo(cell.left + 1));
   });
+
+  testWidgets('넘친 표에서도 숫자 열 머리는 최소 폭까지 한 줄 — 숫자 폭에 맞춰 접히지 않는다(designer iOS n2)', (tester) async {
+    const wide = {
+      'id': 'ov',
+      'component': 'Table',
+      'columns': ['name', 'description of the change', 'n (K)', 'owner', 'notes about it'],
+      'rows': [
+        ['alpha', 'a long description that wants a lot of room in the card', 7, 'someone', 'more words here too'],
+        ['beta', 'another long description that wants room', 12, 'other', 'and more words'],
+      ],
+    };
+    await tester.binding.setSurfaceSize(const Size(375, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(_host(const A2uiTable(c: wide), width: 343));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    // 시험 전제: 표가 카드 폭을 넘쳐 가장 좁은 폭으로 놓였다(가로로 민다).
+    expect(find.byKey(const Key('a2ui-table-overflow-ov')), findsOneWidget);
+    final one = tester.getRect(find.byKey(const Key('a2ui-th-ov-0'))).height;
+    final numHead = tester.getRect(find.byKey(const Key('a2ui-th-ov-2'))).height;
+    expect(numHead, lessThan(one * 1.5)); // 「n (K)」 가 한 줄(시험 글꼴은 글자마다 폭이 같아 짧은 머리로 본다)
+  });
 }

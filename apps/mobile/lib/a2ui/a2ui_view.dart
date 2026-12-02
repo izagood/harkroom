@@ -1542,7 +1542,12 @@ class _A2uiTableState extends State<A2uiTable> {
     };
     final table = Table(
       defaultColumnWidth: const IntrinsicColumnWidth(),
-      columnWidths: {for (final i in textCols) i: const _WrapColumnWidth()},
+      columnWidths: {
+        for (final i in textCols) i: const _WrapColumnWidth(),
+        // 숫자 열은 머리가 길면 숫자 폭에 맞춰 여러 줄로 접혔다(「크기(바이트)」 3줄, 12-02 designer iOS n2) —
+        // 넘쳐 가장 좁은 폭으로 둘 때도 머리는 [_minTextCol] 까지는 한 줄로 둔다.
+        for (final i in numCols) i: const _NumColumnWidth(),
+      },
       border: TableBorder.all(color: k.borderStrong),
       children: [
         TableRow(
@@ -1669,6 +1674,31 @@ class _WrapColumnWidth extends TableColumnWidth {
 
   @override
   double? flex(Iterable<RenderBox> cells) => 1;
+}
+
+/// 숫자 열의 폭: 내용 폭 그대로(줄지 않는다). 다만 가장 좁은 폭을 물으면 머리 낱말 폭이 아니라 [_minTextCol]
+/// (내용이 그보다 짧으면 내용 폭)까지는 지킨다 — 표가 넘쳐 [_FitTable] 이 가장 좁은 폭을 고를 때 긴 머리가 접히지 않게.
+class _NumColumnWidth extends TableColumnWidth {
+  const _NumColumnWidth();
+
+  @override
+  double minIntrinsicWidth(Iterable<RenderBox> cells, double containerWidth) {
+    var lo = 0.0, hi = 0.0;
+    for (final c in cells) {
+      lo = math.max(lo, c.getMinIntrinsicWidth(double.infinity));
+      hi = math.max(hi, c.getMaxIntrinsicWidth(double.infinity));
+    }
+    return math.min(hi, math.max(lo, _minTextCol));
+  }
+
+  @override
+  double maxIntrinsicWidth(Iterable<RenderBox> cells, double containerWidth) {
+    var hi = 0.0;
+    for (final c in cells) {
+      hi = math.max(hi, c.getMaxIntrinsicWidth(double.infinity));
+    }
+    return hi;
+  }
 }
 
 const _minTextCol = 96.0;
