@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/a2ui/a2ui_check.dart';
 import 'package:harkroom/api/models.dart';
 import 'package:harkroom/a2ui/a2ui_view.dart';
+import 'package:harkroom/a2ui/a2ui_v9.dart';
 import 'package:harkroom/a2ui/card_ui_view.dart' show cardAgentDrawable;
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/theme.dart';
@@ -102,7 +103,7 @@ void main() {
       expect(tester.takeException(), isNull);
       // v2 누르는 컴포넌트(actions=true)는 이 앱이 아직 그리지 않는다(R5 P5 전) — 모르는 컴포넌트 점선 상자다.
       // v9 처럼 계약이 렌더러보다 먼저 는 컴포넌트도 이 앱이 그리기 전까지는 이름을 대는 점선 상자다.
-      if (c['valid'] == true && c['actions'] != true && !_usesUndrawable(c)) {
+      if (c['valid'] == true && c['actions'] != true && !_usesUndrawable(c) && !_hasPress(c)) {
         expect(find.byKey(const Key('a2ui-rejected')), findsNothing);
         expect(find.byKey(const Key('a2ui-card')), findsOneWidget);
       } else {
@@ -256,10 +257,10 @@ void main() {
     expect(find.text('응답 시간'), findsNothing); // 부분 렌더 없음
     final rich = tester.widget<Text>(find.byKey(const Key('a2ui-rejected-text')));
     expect(rich.textSpan!.toPlainText(),
-        '이 그림은 표시할 수 없습니다 · Chart는 이 앱이 모르는 컴포넌트입니다. 앱을 업데이트하면 보일 수 있습니다.');
+        '이 그림은 표시할 수 없습니다 · Chart — 이 앱이 모르는 컴포넌트입니다. 앱을 업데이트하면 보일 수 있습니다.');
     await tester.pumpWidget(_host(A2uiView(ui: unknown), locale: 'en'));
     expect(tester.widget<Text>(find.byKey(const Key('a2ui-rejected-text'))).textSpan!.toPlainText(),
-        "This picture can't be shown · Chart is a component this app doesn't know. Updating the app may show it.");
+        "This picture can't be shown · Chart — a component this app doesn't know. Updating the app may show it.");
     // 뿌리 없는 그림(구조 실패)
     await tester.pumpWidget(_host(A2uiView(ui: _ui([
       {'id': 'x', 'component': 'Text', 'text': 'hi'},
@@ -325,7 +326,7 @@ void main() {
   /// 지금은 없다 — 생기면 `name: 라이브러리 까닭` 을 넣는다.
   const knownLibraryMismatches = <String, String>{};
 
-  for (final c in cases.where((c) => c['valid'] == true && c['actions'] != true && !_usesUndrawable(c))) {
+  for (final c in cases.where((c) => c['valid'] == true && c['actions'] != true && !_usesUndrawable(c) && !_hasPress(c))) {
     final name = c['name'] as String;
     testWidgets('accept $name — 라이브러리 표면으로 그린다', (tester) async {
       final lib = feedA2uiLibrary(c['ui']);
@@ -345,7 +346,13 @@ void main() {
         find.descendant(
           of: find.byType(A2uiSurface),
           matching: find.byWidgetPredicate(
-            (w) => w is Text || (w.key is ValueKey<String> && (w.key as ValueKey<String>).value.startsWith('a2ui-image-')),
+            (w) =>
+                w is Text ||
+                // v9 — 글자 없이 아이콘·영상·소리 상자만 있는 그림.
+                w is A2uiIcon ||
+                w is A2uiVideo ||
+                w is A2uiAudio ||
+                (w.key is ValueKey<String> && (w.key as ValueKey<String>).value.startsWith('a2ui-image-')),
           ),
         ),
         findsWidgets,
@@ -492,6 +499,12 @@ void main() {
       }
     });
   });
+}
+
+/// 버튼·선택이 섞인 사례(`actions` 표시가 없는 v9 Modal trigger Button 포함) — [A2uiView] 가 아니라 B 틀([CardUiView])이 그린다.
+bool _hasPress(Map c) {
+  final comps = (((c['ui'] as List)[1] as Map)['updateComponents'] as Map)['components'] as List;
+  return comps.any((x) => x is Map && const ['Button', 'ChoicePicker'].contains(x['component']));
 }
 
 /// 이 앱이 아직 못 그리는 컴포넌트(계약에는 있음)를 쓴 사례. 렌더러가 들어오면 [cardAgentDrawable] 에 이름이 더해져 빠진다.

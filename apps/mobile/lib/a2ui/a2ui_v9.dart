@@ -1,0 +1,656 @@
+/// 카탈로그 v9 — A2UI 기본 카탈로그의 나머지 표시·배치 6개(List·Tabs·Modal·Icon·Video·AudioPlayer) 모바일 그림.
+///
+/// 두 입구가 같은 위젯을 쓴다: 누를 것 없는 그림(라이브러리를 거치는 [A2uiView])과 버튼이 섞인 카드([CardUiView]).
+/// 그래서 위젯은 자식을 **이미 만든 위젯**으로 받는다 — 노드를 어떻게 푸는지는 입구가 정한다.
+///
+/// 안전(#2793 security 조건):
+/// ① Video·AudioPlayer·포스터는 첨부 id 로 **기존 첨부 받기 길**(`/attachments/:id` + 로그인 헤더)에서만 받는다.
+///    원격 URL·`data:` 칸이 없다. 영상·소리는 사람이 [재생]을 누른 뒤에야 받는다.
+/// ② svgPath 는 그리기 직전에 글자 규칙·길이를 한 번 더 보고, 경로 해석기(path_parsing)로 [Path] 만 만든다 — 마크업이 없다.
+/// ③ Tabs 고르기·Modal 열고 닫기는 이 화면의 상태뿐이고 서버로 보내지 않는다.
+/// ④ 자동 재생 없음. 누른 뒤 한 번 받아 그 누름을 잇는 `play()` 만 부른다.
+library;
+
+import 'dart:async';
+
+import 'package:flutter/gestures.dart' show kTouchSlop;
+import 'package:flutter/material.dart';
+import 'package:path_parsing/path_parsing.dart';
+import 'package:video_player/video_player.dart';
+
+import '../api/api_client.dart';
+import '../i18n/i18n.dart';
+import '../state/app_scope.dart';
+import '../ui/tokens.dart';
+import 'a2ui_view.dart' show A2uiMessageScope;
+
+// ---------------------------------------------------------------------------------------------------------------
+// List
+// ---------------------------------------------------------------------------------------------------------------
+
+/// v9 List: 세로는 8 간격으로 쌓고, 가로는 줄을 바꾸지 않고 옆으로 민다(데스크톱과 같다).
+class A2uiList extends StatelessWidget {
+  const A2uiList({super.key, required this.children, this.direction, this.align});
+  final List<Widget> children;
+  final Object? direction;
+  final Object? align;
+
+  @override
+  Widget build(BuildContext context) {
+    if (direction == 'horizontal') {
+      return SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        primary: false,
+        child: Row(
+          crossAxisAlignment: switch (align) {
+            'center' => CrossAxisAlignment.center,
+            'end' => CrossAxisAlignment.end,
+            _ => CrossAxisAlignment.start,
+          },
+          children: [
+            for (var i = 0; i < children.length; i++) ...[if (i > 0) const SizedBox(width: 8), children[i]],
+          ],
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: switch (align) {
+        'start' => CrossAxisAlignment.start,
+        'center' => CrossAxisAlignment.center,
+        'end' => CrossAxisAlignment.end,
+        _ => CrossAxisAlignment.stretch,
+      },
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < children.length; i++) ...[if (i > 0) const SizedBox(height: 8), children[i]],
+      ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Tabs
+// ---------------------------------------------------------------------------------------------------------------
+
+/// v9 Tabs: 첫 탭을 먼저 보이고, 고른 탭의 자식만 만든다. 고르기는 이 화면 안의 상태뿐이다(③).
+class A2uiTabs extends StatefulWidget {
+  const A2uiTabs({super.key, required this.titles, required this.buildTab});
+  final List<String> titles;
+  final Widget Function(int index) buildTab;
+
+  @override
+  State<A2uiTabs> createState() => _A2uiTabsState();
+}
+
+class _A2uiTabsState extends State<A2uiTabs> {
+  int _at = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final k = context.tokens;
+    final at = _at < widget.titles.length ? _at : 0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        DecoratedBox(
+          decoration: BoxDecoration(border: Border(bottom: BorderSide(color: k.border))),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            primary: false,
+            child: Row(
+              children: [
+                for (var i = 0; i < widget.titles.length; i++)
+                  Semantics(
+                    selected: i == at,
+                    button: true,
+                    child: InkWell(
+                      key: Key('a2ui-tab-$i'),
+                      onTap: () => setState(() => _at = i),
+                      child: Container(
+                        constraints: const BoxConstraints(minHeight: 40),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          border: Border(
+                            bottom: BorderSide(color: i == at ? k.accent : Colors.transparent, width: 2),
+                          ),
+                        ),
+                        child: Text(
+                          widget.titles[i],
+                          style: TextStyle(
+                            color: i == at ? k.fg : k.fgMuted,
+                            fontWeight: i == at ? FontWeight.w600 : null,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        KeyedSubtree(key: ValueKey('a2ui-tab-body-$at'), child: widget.buildTab(at)),
+      ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Modal
+// ---------------------------------------------------------------------------------------------------------------
+
+/// v9 Modal: trigger 는 제자리에 그리고, 누르면 아래에서 겹창이 올라온다. 머리에 「{에이전트}이(가) 보낸 창」 —
+/// 앱이 띄운 창과 헷갈리지 않게. 열고 닫기는 이 화면 안에서만(③).
+///
+/// 겹창은 [OverlayPortal] 로 띄운다 — 새 경로(route)가 아니라서 그림의 상속 범위(라이브러리 표면·글 범위·테마)를
+/// 그대로 물려받는다. 뒤로 가기·바깥 누르기·[닫기]로 닫힌다.
+class A2uiModal extends StatefulWidget {
+  const A2uiModal({super.key, required this.trigger, required this.buildContent, this.from});
+  final Widget trigger;
+  final WidgetBuilder buildContent;
+
+  /// 보낸 에이전트 이름. 모르면 「에이전트가 보낸 창」.
+  final String? from;
+
+  @override
+  State<A2uiModal> createState() => _A2uiModalState();
+}
+
+class _A2uiModalState extends State<A2uiModal> {
+  final _overlay = OverlayPortalController(debugLabel: 'a2ui Modal');
+  Offset? _down;
+
+  void _open() {
+    if (_overlay.isShowing) return;
+    setState(_overlay.show);
+  }
+
+  void _close() {
+    if (!_overlay.isShowing || !mounted) return;
+    setState(_overlay.hide);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return OverlayPortal(
+      controller: _overlay,
+      overlayChildBuilder: (overlayContext) => _sheet(overlayContext),
+      child: PopScope(
+        canPop: !_overlay.isShowing,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _close();
+        },
+        // 누름 경쟁에 끼지 않는 [Listener] — trigger 가 Button 이면 그 버튼이 탭을 가져가도 창은 열린다.
+        // 끌기(스크롤)는 열지 않는다: 손을 뗀 자리가 누른 자리에서 18 안일 때만.
+        child: Listener(
+          key: const Key('a2ui-modal-trigger'),
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (e) => _down = e.position,
+          onPointerUp: (e) {
+            final d = _down;
+            _down = null;
+            if (d != null && (e.position - d).distance < kTouchSlop) _open();
+          },
+          onPointerCancel: (_) => _down = null,
+          child: Semantics(onTap: _open, child: widget.trigger),
+        ),
+      ),
+    );
+  }
+
+  Widget _sheet(BuildContext context) {
+    final k = context.tokens;
+    final t = context.t;
+    final from = widget.from;
+    final title = from != null && from.isNotEmpty ? t.a2uiModalFrom(from) : t.a2uiModalFromAgent;
+    final media = MediaQuery.of(context);
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: GestureDetector(
+            key: const Key('a2ui-modal-barrier'),
+            onTap: _close,
+            child: const ColoredBox(color: Color(0x66000000)),
+          ),
+        ),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: Material(
+            key: const Key('a2ui-modal-sheet'),
+            color: k.surfaceRaised,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: media.size.height * 0.8),
+              child: SafeArea(
+                top: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 4, 0),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Semantics(
+                              header: true,
+                              child: Text(
+                                title,
+                                key: const Key('a2ui-modal-title'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(color: k.fgMuted, fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            key: const Key('a2ui-modal-close'),
+                            tooltip: t.a2uiModalClose,
+                            onPressed: _close,
+                            icon: Icon(Icons.close, color: k.fgMuted),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Divider(height: 1, thickness: 1, color: k.border),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.all(16),
+                        child: widget.buildContent(context),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Icon
+// ---------------------------------------------------------------------------------------------------------------
+
+/// v9 Icon 표준 이름 → Material 아이콘(이미 앱에 있는 글꼴 — 원격 받기 없음).
+const a2uiIconData = <String, IconData>{
+  'accountCircle': Icons.account_circle_outlined,
+  'add': Icons.add,
+  'arrowBack': Icons.arrow_back,
+  'arrowForward': Icons.arrow_forward,
+  'attachFile': Icons.attach_file,
+  'calendarToday': Icons.calendar_today_outlined,
+  'call': Icons.call_outlined,
+  'camera': Icons.camera_alt_outlined,
+  'check': Icons.check,
+  'close': Icons.close,
+  'delete': Icons.delete_outline,
+  'download': Icons.download,
+  'edit': Icons.edit_outlined,
+  'event': Icons.event_outlined,
+  'error': Icons.error_outline,
+  'fastForward': Icons.fast_forward_outlined,
+  'favorite': Icons.favorite,
+  'favoriteOff': Icons.favorite_border,
+  'folder': Icons.folder_outlined,
+  'help': Icons.help_outline,
+  'home': Icons.home_outlined,
+  'info': Icons.info_outline,
+  'locationOn': Icons.location_on_outlined,
+  'lock': Icons.lock_outline,
+  'lockOpen': Icons.lock_open_outlined,
+  'mail': Icons.mail_outline,
+  'menu': Icons.menu,
+  'moreVert': Icons.more_vert,
+  'moreHoriz': Icons.more_horiz,
+  'notificationsOff': Icons.notifications_off_outlined,
+  'notifications': Icons.notifications_outlined,
+  'pause': Icons.pause,
+  'payment': Icons.payment_outlined,
+  'person': Icons.person_outline,
+  'phone': Icons.phone_outlined,
+  'photo': Icons.photo_outlined,
+  'play': Icons.play_arrow,
+  'print': Icons.print_outlined,
+  'refresh': Icons.refresh,
+  'rewind': Icons.fast_rewind_outlined,
+  'search': Icons.search,
+  'send': Icons.send_outlined,
+  'settings': Icons.settings_outlined,
+  'share': Icons.share_outlined,
+  'shoppingCart': Icons.shopping_cart_outlined,
+  'skipNext': Icons.skip_next,
+  'skipPrevious': Icons.skip_previous,
+  'star': Icons.star,
+  'starHalf': Icons.star_half,
+  'starOff': Icons.star_border,
+  'stop': Icons.stop,
+  'upload': Icons.upload,
+  'visibility': Icons.visibility_outlined,
+  'visibilityOff': Icons.visibility_off_outlined,
+  'volumeDown': Icons.volume_down_outlined,
+  'volumeMute': Icons.volume_mute_outlined,
+  'volumeOff': Icons.volume_off_outlined,
+  'volumeUp': Icons.volume_up_outlined,
+  'warning': Icons.warning_amber_outlined,
+};
+
+final _svgPathRe = RegExp(r'^[MmLlHhVvCcSsQqTtAaZzEe0-9.,+\- ]+$');
+
+/// svgPath 를 [Path] 로 — 글자 규칙·4000자를 그리기 직전에 다시 보고(②), 어긋나거나 해석이 안 되면 null.
+Path? a2uiSvgPath(Object? d) {
+  if (d is! String || d.isEmpty || d.length > 4000 || !_svgPathRe.hasMatch(d)) return null;
+  final b = _PathBuilder();
+  try {
+    writeSvgPathDataToPath(d, b);
+    // path_parsing 은 잘못된 경로를 StateError 로 알린다.
+    // ignore: avoid_catching_errors
+  } on StateError {
+    return null;
+  } on FormatException {
+    return null;
+  }
+  return b.path;
+}
+
+class _PathBuilder extends PathProxy {
+  final Path path = Path();
+  @override
+  void moveTo(double x, double y) => path.moveTo(x, y);
+  @override
+  void lineTo(double x, double y) => path.lineTo(x, y);
+  @override
+  void cubicTo(double x1, double y1, double x2, double y2, double x3, double y3) =>
+      path.cubicTo(x1, y1, x2, y2, x3, y3);
+  @override
+  void close() => path.close();
+}
+
+/// v9 Icon: 글 크기에 맞춘 정사각(20), 색은 본문 흐린 색. 그릴 수 없는 svgPath 는 빈 칸.
+class A2uiIcon extends StatelessWidget {
+  const A2uiIcon({super.key, required this.name});
+  final Object? name;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = context.tokens.fgMuted;
+    const size = 20.0;
+    final n = name;
+    if (n is String) return Icon(a2uiIconData[n] ?? Icons.help_outline, size: size, color: color);
+    if (n is Map) {
+      final p = a2uiSvgPath(n['svgPath']);
+      if (p == null) return const SizedBox.square(key: Key('a2ui-icon-empty'), dimension: size);
+      return SizedBox.square(
+        key: const Key('a2ui-icon-path'),
+        dimension: size,
+        child: CustomPaint(painter: _PathPainter(p, color)),
+      );
+    }
+    return const SizedBox.square(dimension: size);
+  }
+}
+
+class _PathPainter extends CustomPainter {
+  _PathPainter(this.path, this.color);
+  final Path path;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas
+      ..clipRect(Offset.zero & size)
+      ..scale(size.width / 24, size.height / 24)
+      ..drawPath(path, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(_PathPainter old) => !identical(path, old.path) || color != old.color;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Video · AudioPlayer
+// ---------------------------------------------------------------------------------------------------------------
+
+/// 시험이 바꿔 넣는다 — 실제 재생기 대신. 앱은 쓰지 않는다.
+@visibleForTesting
+VideoPlayerController Function(Uri uri, Map<String, String> headers)? a2uiMediaControllerForTest;
+
+ApiClient? _apiOf(BuildContext context) {
+  final scope = A2uiMessageScope.maybeOf(context);
+  final app = context.getInheritedWidgetOfExactType<AppScope>()?.notifier;
+  return scope?.api ?? app?.api;
+}
+
+/// 누른 뒤에만 첨부 길에서 받아 한 번 `play()` 하는 재생기 상태(Video·Audio 공용).
+mixin _TapToLoad<T extends StatefulWidget> on State<T> {
+  VideoPlayerController? controller;
+  bool loading = false;
+  bool failed = false;
+
+  String get attachmentId;
+
+  Future<void> load() async {
+    if (loading || controller != null) return;
+    final api = _apiOf(context);
+    if (api == null) {
+      setState(() => failed = true);
+      return;
+    }
+    setState(() {
+      loading = true;
+      failed = false;
+    });
+    final uri = Uri.parse(api.attachmentUrl(attachmentId));
+    final c = a2uiMediaControllerForTest?.call(uri, api.authHeaders) ??
+        VideoPlayerController.networkUrl(uri, httpHeaders: api.authHeaders);
+    try {
+      await c.initialize();
+      if (!mounted) {
+        unawaited(c.dispose());
+        return;
+      }
+      c.addListener(_tick);
+      setState(() {
+        controller = c;
+        loading = false;
+      });
+      // 사람이 방금 누른 [재생]을 잇는 한 번 — 자동 재생이 아니다(④).
+      unawaited(c.play());
+    } catch (_) {
+      unawaited(c.dispose());
+      if (mounted) {
+        setState(() {
+          loading = false;
+          failed = true;
+        });
+      }
+    }
+  }
+
+  void toggle() {
+    final c = controller;
+    if (c == null) return;
+    c.value.isPlaying ? c.pause() : c.play();
+  }
+
+  void _tick() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    controller?.removeListener(_tick);
+    unawaited(controller?.dispose());
+    super.dispose();
+  }
+}
+
+Widget _failedLine(BuildContext context) {
+  final k = context.tokens;
+  return Row(
+    key: const Key('a2ui-media-failed'),
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Icon(Icons.error_outline, size: 16, color: k.fgMuted),
+      const SizedBox(width: 6),
+      Flexible(child: Text(context.t.a2uiMediaFailed, style: TextStyle(color: k.fgMuted))),
+    ],
+  );
+}
+
+/// v9 Video: 포스터(있으면)만 먼저 첨부 길로 받고, 영상은 [재생]을 누른 뒤에 받는다. 16:9 상자, 칸 폭에 맞춘다.
+class A2uiVideo extends StatefulWidget {
+  const A2uiVideo({super.key, required this.c});
+  final Map<String, Object?> c;
+
+  @override
+  State<A2uiVideo> createState() => _A2uiVideoState();
+}
+
+class _A2uiVideoState extends State<A2uiVideo> with _TapToLoad<A2uiVideo> {
+  @override
+  String get attachmentId => widget.c['attachmentId'] as String;
+
+  @override
+  Widget build(BuildContext context) {
+    final k = context.tokens;
+    final t = context.t;
+    final desc = widget.c['description'] as String?;
+    final label = t.a2uiMediaPlay(desc ?? t.a2uiMediaVideo);
+    final c = controller;
+    Widget body;
+    if (c != null) {
+      final ratio = c.value.aspectRatio > 0 ? c.value.aspectRatio : 16 / 9;
+      body = GestureDetector(
+        key: const Key('a2ui-video-player'),
+        onTap: toggle,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            AspectRatio(aspectRatio: ratio, child: VideoPlayer(c)),
+            if (!c.value.isPlaying) const _PlayBadge(),
+          ],
+        ),
+      );
+    } else {
+      final poster = widget.c['posterAttachmentId'] as String?;
+      final api = _apiOf(context);
+      body = AspectRatio(
+        aspectRatio: 16 / 9,
+        child: Semantics(
+          button: true,
+          label: label,
+          excludeSemantics: true,
+          child: InkWell(
+            key: const Key('a2ui-video-play'),
+            onTap: failed ? null : load,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ColoredBox(color: k.surfaceSunken),
+                if (poster != null && api != null)
+                  Image.network(
+                    api.attachmentUrl(poster),
+                    key: const Key('a2ui-video-poster'),
+                    headers: api.authHeaders,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                  ),
+                Center(
+                  child: failed
+                      ? _failedLine(context)
+                      : loading
+                          ? const SizedBox.square(dimension: 28, child: CircularProgressIndicator(strokeWidth: 2))
+                          : const _PlayBadge(),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    return ClipRRect(key: Key('a2ui-video-${widget.c['id']}'), borderRadius: BorderRadius.circular(6), child: body);
+  }
+}
+
+class _PlayBadge extends StatelessWidget {
+  const _PlayBadge();
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: 48,
+        height: 48,
+        decoration: const BoxDecoration(color: Color(0x99000000), shape: BoxShape.circle),
+        child: const Icon(Icons.play_arrow, color: Color(0xFFFFFFFF), size: 28),
+      );
+}
+
+/// v9 AudioPlayer: 한 줄 — [재생] 단추·이름·진행 막대. 누른 뒤에만 받는다. 실패하면 「첨부를 받지 못했습니다」 한 줄.
+class A2uiAudio extends StatefulWidget {
+  const A2uiAudio({super.key, required this.c});
+  final Map<String, Object?> c;
+
+  @override
+  State<A2uiAudio> createState() => _A2uiAudioState();
+}
+
+class _A2uiAudioState extends State<A2uiAudio> with _TapToLoad<A2uiAudio> {
+  @override
+  String get attachmentId => widget.c['attachmentId'] as String;
+
+  @override
+  Widget build(BuildContext context) {
+    final k = context.tokens;
+    final t = context.t;
+    final desc = widget.c['description'] as String?;
+    final name = desc ?? t.a2uiMediaAudio;
+    if (failed) return KeyedSubtree(key: Key('a2ui-audio-${widget.c['id']}'), child: _failedLine(context));
+    final c = controller;
+    final playing = c?.value.isPlaying ?? false;
+    final dur = c?.value.duration.inMilliseconds ?? 0;
+    final pos = c?.value.position.inMilliseconds ?? 0;
+    return Container(
+      key: Key('a2ui-audio-${widget.c['id']}'),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+      decoration: BoxDecoration(
+        color: k.surfaceSunken,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(
+        children: [
+          IconButton(
+            key: const Key('a2ui-audio-play'),
+            tooltip: t.a2uiMediaPlay(name),
+            onPressed: loading ? null : (c == null ? load : toggle),
+            icon: loading
+                ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                : Icon(playing ? Icons.pause : Icons.play_arrow, color: k.fg),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: k.fg)),
+                const SizedBox(height: 4),
+                LinearProgressIndicator(
+                  value: dur > 0 ? (pos / dur).clamp(0.0, 1.0) : 0,
+                  minHeight: 3,
+                  backgroundColor: k.border,
+                  color: k.fgMuted,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
+    );
+  }
+}

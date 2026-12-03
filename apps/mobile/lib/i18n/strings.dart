@@ -927,6 +927,15 @@ abstract class Strings {
   String get a2uiRejectedInvalid;
   /// 모르는 컴포넌트 이름 **뒤에** 붙는 말(이름은 코드 글꼴로 따로 그린다).
   String get a2uiUnknownComponentTail;
+  /// v9 Modal 겹창 머리 — 누가 보낸 창인지(앱 창과 헷갈리지 않게).
+  String a2uiModalFrom(String name);
+  String get a2uiModalFromAgent;
+  String get a2uiModalClose;
+  /// v9 Video·AudioPlayer — 누르기 전에는 받지 않는다.
+  String get a2uiMediaVideo;
+  String get a2uiMediaAudio;
+  String a2uiMediaPlay(String what);
+  String get a2uiMediaFailed;
   String a2uiMoreRows(int n);
   String get a2uiNoRows;
   /// 보고 그림 「할 일」 상자의 고정 머리(Text 가 `☐ ` 로 시작할 때).

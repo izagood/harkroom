@@ -1,0 +1,227 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:harkroom/a2ui/a2ui_check.dart';
+import 'package:harkroom/a2ui/a2ui_v9.dart';
+import 'package:harkroom/a2ui/a2ui_view.dart';
+import 'package:harkroom/a2ui/card_ui_view.dart';
+import 'package:harkroom/api/api_client.dart';
+import 'package:harkroom/api/models.dart';
+import 'package:harkroom/i18n/i18n.dart';
+import 'package:harkroom/theme.dart';
+import 'package:video_player/video_player.dart';
+
+/// 카탈로그 v9 모바일 렌더러(List·Tabs·Modal·Icon·Video·AudioPlayer) — 두 입구(라이브러리 [A2uiView]·B 틀
+/// [CardUiView])가 같은 위젯으로 그리고, #2793 security 조건(첨부 길만·svgPath 재검사·로컬 상태·자동 재생 없음)을 지킨다.
+
+const _vid = '00000000-0000-4000-8000-0000000000a1';
+const _poster = '00000000-0000-4000-8000-0000000000a2';
+const _aud = '00000000-0000-4000-8000-0000000000a3';
+
+List<Object?> _ui(List<Map<String, Object?>> components) => [
+      {'version': '1.0', 'createSurface': {'surfaceId': 's', 'catalogId': harkroomA2uiCatalogId}},
+      {'version': '1.0', 'updateComponents': {'surfaceId': 's', 'components': components}},
+    ];
+
+MessageRow _msg(List<Object?> ui) => MessageRow.fromJson({
+      'id': 'm1',
+      'seq': 1,
+      'channelId': 'c1',
+      'authorId': 'a1',
+      'body': 'b',
+      'kind': 'user',
+      'meta': const <String, Object?>{},
+      'createdAt': '2026-12-01T00:00:00Z',
+      'ui': ui,
+      'uiOrigin': 'agent',
+    });
+
+Widget _host(Widget child, {String locale = 'ko'}) => MaterialApp(
+      theme: harkroomTheme(Brightness.light),
+      home: I18n(strings: stringsFor(locale), child: Scaffold(body: SingleChildScrollView(child: child))),
+    );
+
+final _api = ApiClient(baseUrl: 'https://harkroom.example.com', token: 't');
+
+void main() {
+  tearDown(() => a2uiMediaControllerForTest = null);
+
+  testWidgets('List·Icon: 세로 목록과 표준 이름 아이콘을 그린다', (tester) async {
+    final ui = _ui([
+      {'id': 'root', 'component': 'List', 'children': ['a', 'i']},
+      {'id': 'a', 'component': 'Text', 'text': 'first'},
+      {'id': 'i', 'component': 'Icon', 'name': 'warning'},
+    ]);
+    await tester.pumpWidget(_host(A2uiView(ui: ui)));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('a2ui-rejected')), findsNothing);
+    expect(find.byType(A2uiList), findsOneWidget);
+    expect(find.text('first'), findsOneWidget);
+    expect(find.byIcon(Icons.warning_amber_outlined), findsOneWidget);
+  });
+
+  test('svgPath 는 그리기 직전에 다시 본다 — 규칙 밖 글자·길이·해석 실패는 그리지 않는다', () {
+    expect(a2uiSvgPath('M4 4 L20 20 Z'), isNotNull);
+    expect(a2uiSvgPath('M0 0 url(x)'), isNull);
+    expect(a2uiSvgPath('<path d="M0 0"/>'), isNull);
+    expect(a2uiSvgPath('M${'1 ' * 2100}'), isNull);
+    expect(a2uiSvgPath(''), isNull);
+    expect(a2uiSvgPath(3), isNull);
+  });
+
+  testWidgets('Tabs: 첫 탭만 그리고, 누르면 이 화면 안에서 바뀐다', (tester) async {
+    final ui = _ui([
+      {
+        'id': 'root',
+        'component': 'Tabs',
+        'tabs': [
+          {'title': 'Summary', 'child': 'a'},
+          {'title': 'Details', 'child': 'b'},
+        ],
+      },
+      {'id': 'a', 'component': 'Text', 'text': 'sum body'},
+      {'id': 'b', 'component': 'Text', 'text': 'detail body'},
+    ]);
+    await tester.pumpWidget(_host(A2uiView(ui: ui)));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('sum body'), findsOneWidget);
+    expect(find.text('detail body'), findsNothing);
+    await tester.tap(find.byKey(const Key('a2ui-tab-1')));
+    await tester.pump();
+    expect(find.text('sum body'), findsNothing);
+    expect(find.text('detail body'), findsOneWidget);
+  });
+
+  testWidgets('Modal: trigger 를 누르면 겹창, 머리는 「에이전트가 보낸 창」, 닫기로 닫힌다', (tester) async {
+    final ui = _ui([
+      {'id': 'root', 'component': 'Modal', 'trigger': 't', 'content': 'c'},
+      {'id': 't', 'component': 'Text', 'text': 'open me'},
+      {'id': 'c', 'component': 'Text', 'text': 'inside'},
+    ]);
+    await tester.pumpWidget(_host(A2uiView(ui: ui)));
+    await tester.pump();
+    expect(find.text('inside'), findsNothing);
+    await tester.tap(find.text('open me'));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('inside'), findsOneWidget);
+    expect(find.text('에이전트가 보낸 창'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('a2ui-modal-close')));
+    await tester.pump();
+    expect(find.text('inside'), findsNothing);
+    // 바깥을 눌러도 닫힌다.
+    await tester.tap(find.text('open me'));
+    await tester.pump();
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pump();
+    expect(find.text('inside'), findsNothing);
+  });
+
+  testWidgets('Video: 누르기 전에는 영상을 받지 않고(포스터만), 누른 뒤 첨부 길 + 로그인 헤더로 한 번 받는다', (tester) async {
+    final calls = <(Uri, Map<String, String>)>[];
+    a2uiMediaControllerForTest = (uri, headers) {
+      calls.add((uri, headers));
+      // 시험 환경에는 재생기 플랫폼이 없다 — initialize 가 실패해 「받지 못했습니다」 줄로 간다.
+      return VideoPlayerController.networkUrl(uri, httpHeaders: headers);
+    };
+    final ui = _ui([
+      {'id': 'root', 'component': 'Video', 'attachmentId': _vid, 'posterAttachmentId': _poster, 'description': 'demo'},
+    ]);
+    await tester.pumpWidget(_host(A2uiView(ui: ui, api: _api)));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(calls, isEmpty);
+    final poster = tester.widget<Image>(find.byKey(const Key('a2ui-video-poster')));
+    expect((poster.image as NetworkImage).url, 'https://harkroom.example.com/attachments/$_poster');
+    await tester.tap(find.byKey(const Key('a2ui-video-play')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(calls, hasLength(1));
+    expect(calls.single.$1.toString(), 'https://harkroom.example.com/attachments/$_vid');
+    expect(calls.single.$2['authorization'], 'Bearer t');
+    expect(find.byKey(const Key('a2ui-media-failed')), findsOneWidget);
+    expect(find.text('첨부를 받지 못했습니다'), findsOneWidget);
+  });
+
+  testWidgets('AudioPlayer: 누른 뒤에만 받는다', (tester) async {
+    var n = 0;
+    a2uiMediaControllerForTest = (uri, headers) {
+      n++;
+      expect(uri.toString(), 'https://harkroom.example.com/attachments/$_aud');
+      return VideoPlayerController.networkUrl(uri, httpHeaders: headers);
+    };
+    final ui = _ui([
+      {'id': 'root', 'component': 'AudioPlayer', 'attachmentId': _aud, 'description': 'memo'},
+    ]);
+    await tester.pumpWidget(_host(A2uiView(ui: ui, api: _api), locale: 'en'));
+    await tester.pump();
+    expect(n, 0);
+    expect(find.text('memo'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('a2ui-audio-play')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(n, 1);
+    expect(find.text("Couldn't load the attachment"), findsOneWidget);
+  });
+
+  testWidgets('B 틀: 버튼이 섞인 v9 그림도 같은 위젯으로 그린다(Tabs 안 Button)', (tester) async {
+    final ui = _ui([
+      {
+        'id': 'root',
+        'component': 'Tabs',
+        'tabs': [
+          {'title': 'A', 'child': 'col'},
+          {'title': 'B', 'child': 'i'},
+        ],
+      },
+      {'id': 'col', 'component': 'List', 'children': ['x', 'go']},
+      {'id': 'x', 'component': 'Text', 'text': 'pick one'},
+      {'id': 'go', 'component': 'Button', 'label': 'Go', 'value': 'go'},
+      {'id': 'i', 'component': 'Icon', 'name': {'svgPath': 'M4 4 L20 20 Z'}},
+    ]);
+    expect(checkUi(ui).ok, isTrue);
+    await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(ui))));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(CardUiView), findsOneWidget);
+    expect(find.byKey(const Key('a2ui-rejected')), findsNothing);
+    expect(find.text('pick one'), findsOneWidget);
+    expect(find.text('Go'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('a2ui-tab-1')));
+    await tester.pump();
+    expect(find.byKey(const Key('a2ui-icon-path')), findsOneWidget);
+  });
+
+  testWidgets('B 틀 Modal: trigger Button 을 제자리에 그리고 누르면 겹창이 열린다', (tester) async {
+    final ui = _ui([
+      {'id': 'root', 'component': 'Modal', 'trigger': 't', 'content': 'c'},
+      {'id': 't', 'component': 'Button', 'label': 'Open', 'value': 'open'},
+      {'id': 'c', 'component': 'Column', 'children': ['x']},
+      {'id': 'x', 'component': 'Text', 'text': 'inside'},
+    ]);
+    await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(ui))));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(CardUiView), findsOneWidget);
+    expect(find.text('Open'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('a2ui-modal-trigger')));
+    await tester.pump();
+    expect(find.text('inside'), findsOneWidget);
+  });
+
+  testWidgets('n1: 버튼이 섞인 그림의 거절 상자는 Button 이 아니라 모르는 그 이름을 댄다', (tester) async {
+    final ui = _ui([
+      {'id': 'root', 'component': 'Column', 'children': ['go', 'ch']},
+      {'id': 'go', 'component': 'Button', 'label': 'Go', 'value': 'go'},
+      {'id': 'ch', 'component': 'Chart'},
+    ]);
+    // 계약 밖이라 검증기가 먼저 거절해도, 계약 안인데 앱이 모르는 이름이어도 같은 상자다 — 둘 다 Chart 를 댄다.
+    await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(ui))));
+    await tester.pump();
+    final text = tester.widget<Text>(find.byKey(const Key('a2ui-rejected-text'))).textSpan!.toPlainText();
+    expect(text, contains('Chart'));
+    expect(text, isNot(contains('Button')));
+    expect(text, contains('Chart — 이 앱이 모르는 컴포넌트입니다'));
+  });
+}

@@ -19,6 +19,7 @@ import '../state/app_scope.dart';
 import '../ui/tokens.dart';
 import 'a2ui_check.dart';
 import 'a2ui_row_layout.dart';
+import 'a2ui_v9.dart';
 import 'a2ui_view.dart';
 import 'card_press.dart';
 
@@ -75,8 +76,10 @@ class A2uiTierView extends StatelessWidget {
     if (!checkUi(ui).ok || !_hasAction(ui!)) return A2uiView(ui: ui, message: message, api: api);
     // 계약은 받지만 이 앱이 아직 못 그리는 컴포넌트(카탈로그가 렌더러보다 먼저 늘 때, v9 List 등)는 B 틀이 빈 자리로
     // 그리지 않게 예전 그림으로 보낸다 — 라이브러리가 이름을 대는 점선 상자로 거절한다.
-    if (_components(ui).any((c) => !cardAgentDrawable.contains(c['component']))) {
-      return A2uiView(ui: ui, message: message, api: api);
+    // 거절 상자는 **그 모르는 이름**을 댄다 — 라이브러리에 맡기면 B 틀 전용 Button 을 먼저 만나 엉뚱한 이름을 댄다(#2793 n1).
+    for (final c in _components(ui)) {
+      final name = c['component'];
+      if (!cardAgentDrawable.contains(name)) return A2uiRejected(component: name is String ? name : null);
     }
     return CardUiView(message: message, origin: 'agent', tree: ui, api: api);
   }
@@ -93,6 +96,7 @@ const _serverOnlyByTier = <String, Set<String>>{
 /// 이 앱의 B 틀이 에이전트 그림에서 실제로 그리는 컴포넌트. 렌더러를 더하면 여기에도 더한다.
 const cardAgentDrawable = {
   'Column', 'Row', 'Divider', 'Image', 'Card', 'Text', 'Table', 'Checklist', 'Stat', 'Button', 'ChoicePicker',
+  'List', 'Tabs', 'Modal', 'Icon', 'Video', 'AudioPlayer',
 };
 const cardServerOnlyComponents = {'TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect'};
 
@@ -555,6 +559,56 @@ class _CardUiViewState extends State<CardUiView> {
         // 늘 예전 그림과 같은 격자(A2uiTable) — 칸을 「 · 」로 이은 글은 열이 안 맞아 읽기 어렵고, 링크 칸만 격자로
         // 그리면 같은 표가 내용에 따라 모양이 바뀐다(f2).
         return A2uiTable(key: Key('card-table-$id'), c: c);
+      // v9 — 예전 그림과 같은 위젯([a2ui_v9.dart]). 자식은 이 트리의 [_node] 로 푼다(서버 전용 겹·접기 그대로).
+      case 'List':
+        if (depth >= a2uiMaxDepth) return const SizedBox.shrink();
+        return A2uiList(
+          key: Key('card-list-$id'),
+          direction: c['direction'],
+          align: c['align'],
+          children: [
+            for (final ch in (c['children'] as List).cast<String>())
+              if (byId[ch] != null && !_folded(byId[ch]!)) _node(context, router, byId, byId[ch]!, depth + 1),
+          ],
+        );
+      case 'Tabs':
+        if (depth >= a2uiMaxDepth) return const SizedBox.shrink();
+        final tabs = (c['tabs'] as List).cast<Map>();
+        return A2uiTabs(
+          key: Key('card-tabs-$id'),
+          titles: [for (final tab in tabs) tab['title'] as String],
+          buildTab: (i) {
+            final ch = byId[tabs[i]['child']];
+            return ch == null || _folded(ch) ? const SizedBox.shrink() : _node(context, router, byId, ch, depth + 1);
+          },
+        );
+      case 'Modal':
+        if (depth >= a2uiMaxDepth) return const SizedBox.shrink();
+        final trig = byId[c['trigger']];
+        final body = byId[c['content']];
+        if (trig == null || body == null) return const SizedBox.shrink();
+        final app = context.getInheritedWidgetOfExactType<AppScope>()?.notifier;
+        final author = widget.message.authorId;
+        return A2uiModal(
+          key: Key('card-modal-$id'),
+          from: app != null && app.accounts.containsKey(author) ? app.displayNameOf(author) : null,
+          trigger: _node(context, router, byId, trig, depth + 1),
+          buildContent: (ctx) => _node(ctx, router, byId, body, depth + 1),
+        );
+      case 'Icon':
+        return A2uiIcon(key: Key('card-icon-$id'), name: c['name']);
+      case 'Video':
+        return A2uiMessageScope(
+          message: widget.message,
+          api: widget.api,
+          child: A2uiVideo(key: Key('card-video-$id'), c: Map<String, Object?>.from(c)),
+        );
+      case 'AudioPlayer':
+        return A2uiMessageScope(
+          message: widget.message,
+          api: widget.api,
+          child: A2uiAudio(key: Key('card-audio-$id'), c: Map<String, Object?>.from(c)),
+        );
       case 'Checklist':
         // 예전 그림과 같은 체크리스트 — 글(✓ 상태·id)은 범위로 건넨다.
         return A2uiMessageScope(
