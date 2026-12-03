@@ -61,7 +61,7 @@ afterEach(() => {
 });
 
 describe('inline viewer', () => {
-  it('draws a script-free sandboxed iframe with the app-drawn label outside it', async () => {
+  it('draws a script-free sandboxed iframe with the app-drawn title row outside it', async () => {
     fakeController();
     render(<Attachments attachments={[page('p1', { height: 480 })]} />);
     expect(screen.queryByTestId('artifact-card')).toBeNull();
@@ -73,10 +73,13 @@ describe('inline viewer', () => {
     expect(frame.getAttribute('sandbox')).not.toContain('allow-scripts');
     expect(frame.getAttribute('src')).toBe('https://server.example.com/preview/p1');
     expect(frame.getAttribute('referrerpolicy')).toBe('no-referrer');
-    // 표지는 iframe 밖, 같은 상자 안에 앱이 그린다.
-    const badge = screen.getByTestId('inline-artifact-badge');
-    expect(badge.textContent).toBe('에이전트가 그린 HTML');
-    expect(frame.contains(badge)).toBe(false);
+    // 머리줄은 제목·판만 — 배지·[크게 보기]는 없다. 머리줄은 iframe 밖, 같은 상자 안에 앱이 그린다.
+    expect(screen.queryByTestId('inline-artifact-badge')).toBeNull();
+    expect(screen.queryByTestId('inline-artifact-open')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+    const version = screen.getByTestId('inline-artifact-version');
+    expect(frame.contains(version)).toBe(false);
+    expect(version.parentElement?.textContent).toContain('주간 도식');
     expect(screen.getByTestId('inline-artifact-box').getAttribute('data-height')).toBe('480');
   });
 
@@ -85,14 +88,6 @@ describe('inline viewer', () => {
     render(<Attachments attachments={[page('p1', { display: null })]} />);
     expect(screen.getByTestId('artifact-card')).toBeTruthy();
     expect(screen.queryByTestId('inline-artifact')).toBeNull();
-  });
-
-  it('[크게 보기] opens the side preview', () => {
-    const c = fakeController();
-    render(<Attachments attachments={[page('p1')]} />);
-    fireEvent.click(screen.getByTestId('inline-artifact-open'));
-    expect(c.openArtifactPreview).toHaveBeenCalledTimes(1);
-    expect(useAppStore.getState().artifactPreview?.id).toBe('p1');
   });
 
   it('drops the frame when it scrolls away and when the page navigates itself', async () => {
@@ -124,7 +119,7 @@ describe('inline viewer', () => {
     // 자리를 기다리는 화면 안 뷰어는 빈 판이 아니라 기다린다는 한 줄을 보인다(designer #1).
     const idle = screen.getAllByTestId('inline-artifact-state').filter((e) => e.getAttribute('data-state') === 'idle');
     expect(idle).toHaveLength(2);
-    expect(idle[0]!.textContent).toBe('화면에 띄운 미리보기가 많아 기다리는 중 — [크게 보기]로 바로 볼 수 있다');
+    expect(idle[0]!.textContent).toBe('화면에 띄운 미리보기가 많아 기다리는 중');
     setVisible(false, [observers[0]!]);
     await waitFor(() => expect(screen.getAllByTestId('inline-artifact-frame')).toHaveLength(INLINE_VIEWER_LIVE_MAX));
     expect(inlineSlotState()).toEqual({ live: INLINE_VIEWER_LIVE_MAX, waiting: 1 });
@@ -186,14 +181,11 @@ describe('inline viewer', () => {
     expect(observers[0]!.el?.ownerDocument).toBe(document);
   });
 
-  it('says Expand in English and leaves an off-screen idle box blank', () => {
+  it('shows the version in English and leaves an off-screen idle box blank', () => {
     usePrefsStore.getState().setLocale('en');
     fakeController();
     render(<Attachments attachments={[page('p1')]} />);
-    const btn = screen.getByTestId('inline-artifact-open');
-    expect(btn.textContent).toBe('Expand');
-    expect(btn.getAttribute('aria-label')).toBe('Expand 주간 도식');
-    expect(btn.className).toContain('min-h-6');
+    expect(screen.getByTestId('inline-artifact-version').textContent).toBe('v1');
     // 화면 밖에서 내려간 칸은 글 없이 둔다.
     expect(screen.getByTestId('inline-artifact-state').textContent).toBe('');
   });
