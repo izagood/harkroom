@@ -1,7 +1,7 @@
 # harkroom — 설계 문서
 
 - 날짜: 2026-08-31
-- 상태: 초안
+- 상태: 초안 — 2026-08 의 첫 설계다. 에이전트를 부르고 깨우는 방식, 맡은 일의 끝맺음, 실행 자리는 그 뒤로 바뀌었고 [`work-model.md`](work-model.md) 가 지금 모습을 적는다. 문서 전체의 색인은 [`README.md`](README.md)
 - 관련: avcs self-hosted 프로토콜 스펙 (별도 공개 예정, 이 설계의 외부 계약)
 - 데스크탑 디자인 언어: [`desktop-design-directions.html`](desktop-design-directions.html) ([PDF](desktop-design-directions.pdf)) — 말의 종류와 수신자, 세 방향. 구현 계획은 [`plans/2026-09-05-desktop-design-language.md`](plans/2026-09-05-desktop-design-language.md)
 - 에이전트 얼굴과 설정: [`desktop-agent-identity.html`](desktop-agent-identity.html) ([PDF](desktop-agent-identity.pdf)) — 아바타·프로필·답글 스택과 설정 › 에이전트 재설계
@@ -356,6 +356,9 @@ Buzz 의 "Agent runtimes 탐지 + Install" 목록은 **의도적으로 베끼지
 않아서다(`AGENT_HARNESSES`). 탐지 UI 는 그 사실을 거짓으로 표시한다.
 
 ### 에이전트 MCP 표면 (Streamable HTTP `/mcp`) — 도구 17개
+
+> 아래 표는 2026-09 의 목록이다. 그 뒤로 도구가 늘었다(`agent.call`·`message.report`·`message.ask`·`thread.plan`·
+> `objective.set`·`turn.wake` 등). 지금 목록의 정본은 `crates/harkroom-server/golden/mcp_tools_list.json` 이다.
 
 초판의 9개에 8개가 더해졌다(각 도구의 근거 이슈는 `mcpPlugin.ts`). 이 표는 코드가
 바뀔 때 함께 갱신한다 — 갱신을 놓치면 "표면이 있다는 것"의 문서적 근거가 이 표이므로,
