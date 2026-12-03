@@ -44,7 +44,7 @@ fn int_in(o: &Map<String, Value>, k: &str, lo: i64, hi: i64) -> Option<Option<i3
     }
 }
 
-/// 글 안 뷰어의 크기 힌트(px). 둘 다 비면 앱이 높이는 [`INLINE_HEIGHT_DEFAULT`], 폭은 글 칸 폭을 쓴다.
+/// 글 안 뷰어의 크기 힌트(px). 둘 다 비면 앱이 높이는 [`INLINE_HEIGHT_DEFAULT`], 폭은 640(칸이 좁으면 칸 폭)을 쓴다.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct InlineHint {
     pub(crate) height: Option<i32>,
@@ -94,7 +94,7 @@ pub const INLINE_HTML_MAX_BYTES: usize = 128 * 1024;
 pub const INLINE_HEIGHT_MIN: i64 = 120;
 pub const INLINE_HEIGHT_MAX: i64 = 720;
 pub const INLINE_HEIGHT_DEFAULT: i64 = 360;
-/// 글 안 뷰어 폭 힌트(px). 비면 앱은 글 칸 폭을 가득 쓰고, 글 칸보다 넓으면 글 칸 폭으로 줄인다. 상한은 저장 값의 울타리일 뿐
+/// 글 안 뷰어 폭 힌트(px). 비면 앱은 640(칸이 좁으면 칸 폭)을 쓰고, 글 칸보다 넓으면 글 칸 폭으로 줄인다. 상한은 저장 값의 울타리일 뿐
 /// 실제 상한은 글 칸 폭이다.
 pub const INLINE_WIDTH_MIN: i64 = 160;
 pub const INLINE_WIDTH_MAX: i64 = 1600;
