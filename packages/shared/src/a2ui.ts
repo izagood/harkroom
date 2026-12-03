@@ -71,6 +71,18 @@
  * - Card: 자식 하나(`child`, id 글자). 구조 검사는 `children` 과 똑같이 따라간다([`a2uiChildIds`]) — 부모 하나·
  *   고리·닿지 않음·깊이 8 이 그대로 걸린다. 그림은 테두리와 안쪽 여백뿐인 상자다(머리·표지·버튼 줄 없음) — 권한·머지
  *   카드처럼 보이지 않게. 서버 층(server_choice·server_grant)에는 넣지 않는다. 에이전트 층은 이로써 10개다.
+ *
+ * ## v8 에서 더한 것 — Image (에이전트 층, A2UI v1.0 기본 카탈로그 Image 에서 `url` 만 바꿈)
+ *
+ * 표준 `url` 대신 **첨부 id**(`attachmentId`, 소문자 uuid)만 받는다 — 외부 URL·`data:` 가 들어갈 칸이 없다.
+ * 표준 `description`(대체 글, 1~200자)은 여기서 **필수**이고 라벨과 같은 금지 글자 표(`label_chars`)를 탄다.
+ * `fit`(contain·cover·fill 기본·none·scaleDown)·`variant`(icon·avatar·smallFeature·mediumFeature 기본·largeFeature·header)는
+ * 표준 값 그대로다. variant 마다 고정 상자([`A2UI_IMAGE_SIZES`], cases.json `imageSizes`)에 그려 그림이 늦게 와도
+ * 줄 높이가 바뀌지 않는다.
+ *
+ * 첨부 참조는 모양만으론 못 본다 — **서버가 저장할 때** 그 id 가 같은 채널의 그림 첨부인지 본다(이 글의
+ * attachmentIds 이거나 같은 채널의 살아 있는 글에 이미 붙은 것, 형식은 [`A2UI_IMAGE_CONTENT_TYPES`]).
+ * 아니면 `ui_invalid`(reason `bad_image`). 렌더러는 기존 첨부 받기 길(로그인 세션·서명 URL)로만 바이트를 받는다.
  */
 
 /** createSurface 의 catalogId. 식별자일 뿐이라 이 URL 을 내려받지 않는다. */
@@ -94,6 +106,7 @@ export const HARKROOM_A2UI_COMPONENTS = [
   'Row',
   'Divider',
   'Card',
+  'Image',
 ] as const;
 
 /** 에이전트 층 — 에이전트가 쓰는 `ui` 와 저장된 `message.ui` 는 언제나 이 층이다. 허용 목록(B1). */
@@ -108,6 +121,7 @@ export const A2UI_AGENT_COMPONENTS = [
   'Row',
   'Divider',
   'Card',
+  'Image',
 ] as const;
 
 export const A2UI_TIER_NAMES = ['agent', 'server_choice', 'server_grant'] as const;
@@ -205,7 +219,42 @@ export interface A2uiComponent {
   justify?: A2uiRowJustify;
   align?: A2uiRowAlign;
   weight?: number;
+  /** Image 의 첨부 id(v8). */
+  attachmentId?: string;
+  /** Image 대체 글(v8, 필수). */
+  description?: string;
+  fit?: A2uiImageFit;
+  variant?: A2uiImageVariant;
   [key: string]: unknown;
+}
+
+/** Image `fit`(v8, 표준 값 그대로 — CSS object-fit). 기본 `fill`. */
+export const A2UI_IMAGE_FIT = ['contain', 'cover', 'fill', 'none', 'scaleDown'] as const;
+export type A2uiImageFit = (typeof A2UI_IMAGE_FIT)[number];
+/** Image `variant`(v8, 표준 값 그대로). 기본 `mediumFeature`. */
+export const A2UI_IMAGE_VARIANT = ['icon', 'avatar', 'smallFeature', 'mediumFeature', 'largeFeature', 'header'] as const;
+export type A2uiImageVariant = (typeof A2UI_IMAGE_VARIANT)[number];
+
+/**
+ * variant 마다 그리는 상자(v8, cases.json `imageSizes` 와 같다). `width: null` 은 칸 폭 전부(최대 폭은 `maxWidth`),
+ * 높이는 언제나 고정 — 그림이 오기 전과 뒤의 줄 높이가 같다. 값은 A2UI web_core 기본(icon 24·avatar 40·smallFeature 100·
+ * largeFeature 400·header 200)에서 채팅 카드 폭에 맞게 largeFeature 만 줄였다.
+ */
+export const A2UI_IMAGE_SIZES: Readonly<Record<A2uiImageVariant, { width: number; height: number; fluid?: boolean; round?: boolean }>> = {
+  icon: { width: 24, height: 24 },
+  avatar: { width: 40, height: 40, round: true },
+  smallFeature: { width: 100, height: 100 },
+  mediumFeature: { width: 360, height: 200, fluid: true },
+  largeFeature: { width: 560, height: 320, fluid: true },
+  header: { width: 560, height: 160, fluid: true },
+};
+
+/** 서버가 Image 로 받는 첨부 형식(v8). svg 는 넣지 않는다(문서라서). */
+export const A2UI_IMAGE_CONTENT_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const;
+
+/** 그림 안 Image 가 가리키는 첨부 id 전부(서버 참조 검증·렌더러가 쓴다). */
+export function a2uiImageAttachmentIds(components: readonly A2uiComponent[]): string[] {
+  return components.filter((c) => c.component === 'Image' && typeof c.attachmentId === 'string').map((c) => c.attachmentId as string);
 }
 
 /** Divider `axis`(v7, 표준 값 그대로). 기본 `horizontal`. */
@@ -396,7 +445,9 @@ export type UiRejectCode =
   | 'too_many_actions'
   | 'label_chars'
   | 'duplicate_option'
-  | 'bad_link';
+  | 'bad_link'
+  /** v8 — 서버만 낸다(저장 때 첨부 참조 검증). 모양 검사(이 파일)는 이 코드를 내지 않는다. */
+  | 'bad_image';
 
 export type UiCheck = { ok: true } | { ok: false; code: UiRejectCode; id?: string };
 
@@ -555,6 +606,13 @@ export function checkUiStructure(payload: HarkroomUiPayload): UiCheck {
   for (const c of checklists) {
     const ids = (c.items ?? []).map((i) => i.id);
     if (new Set(ids).size !== ids.length) return { ok: false, code: 'duplicate_option', id: c.id };
+  }
+
+  // v8 Image. 대체 글은 라벨과 같은 금지 글자 표(label_chars). 첨부 참조(같은 채널의 그림인가)는 서버가 저장 때 본다.
+  for (const c of components) {
+    if (c.component === 'Image' && typeof c.description === 'string' && hasForbiddenLabelChar(c.description)) {
+      return { ok: false, code: 'label_chars', id: c.id };
+    }
   }
 
   return { ok: true };

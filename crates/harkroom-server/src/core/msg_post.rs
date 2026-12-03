@@ -591,6 +591,12 @@ pub(crate) async fn to_ts(
     .await
 }
 
+/// A2UI v8 Image 첨부 참조 — 같은 채널의 지워지지 않은 글에 붙었고 형식이 그림 허용 목록인 첨부 id 만 돌려준다.
+/// content_type 은 업로드 때 클라이언트가 보낸 값이라 `;` 뒤 인자를 떼고 소문자로 견준다.
+const IMAGE_REF_SQL: &str = "select a.id::text from attachment a join message m on m.id = a.message_id \
+     where a.id = any($1::uuid[]) and m.channel_id = $2::uuid and m.deleted_at is null \
+     and lower(trim(split_part(a.content_type, ';', 1))) = any($3::text[])";
+
 pub(crate) enum Outcome {
     Replayed(String),
     BadAttachment,
@@ -967,6 +973,35 @@ pub(crate) async fn post_tx(
             .bind(attachment_ids)
             .execute(&mut *tx)
             .await?;
+    }
+    // A2UI v8 Image — 그림이 가리키는 첨부는 같은 채널의 살아 있는 글에 붙은 그림 첨부여야 한다(이 글의
+    // attachmentIds 는 바로 위에서 이 글에 붙었으니 같은 길로 걸린다). 남의 채널·없는 id·안 붙은 업로드·
+    // 그림 아닌 형식은 롤백하고 `ui_invalid`(reason bad_image). 모양은 입구(`a2ui_check`)가 이미 봤다.
+    if let Some(ui) = origin.ui.as_ref() {
+        let refs = super::a2ui_check::image_attachment_ids(ui);
+        if !refs.is_empty() {
+            let found: Vec<String> = sqlx::query_scalar(IMAGE_REF_SQL)
+                .bind(&refs)
+                .bind(channel)
+                .bind(
+                    super::a2ui_check::IMAGE_CONTENT_TYPES
+                        .iter()
+                        .map(|t| t.to_string())
+                        .collect::<Vec<String>>(),
+                )
+                .fetch_all(&mut *tx)
+                .await?;
+            if let Some(bad) = refs.iter().find(|r| !found.contains(r)) {
+                tx.rollback().await?;
+                return Ok(Outcome::Rejected(Rejection {
+                    status: 400,
+                    code: "ui_invalid".into(),
+                    message: format!(
+                        "ui 를 받지 않았다: bad_image (attachment {bad}) — Image 는 이 채널에 올린 그림 첨부(png·jpeg·gif·webp)의 id 만 받는다"
+                    ),
+                }));
+            }
+        }
     }
     let Some(mut row) = message_by_id(&mut *tx, &id).await? else {
         return Err(sqlx::Error::RowNotFound);

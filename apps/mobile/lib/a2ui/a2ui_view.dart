@@ -81,6 +81,12 @@ final Map<String, void Function(Map<String, Object?> c)> _shapeChecks = {
     c['align'] as String?;
   },
   'Divider': (c) => c['axis'] as String?,
+  'Image': (c) {
+    c['attachmentId'] as String;
+    c['description'] as String;
+    c['fit'] as String?;
+    c['variant'] as String?;
+  },
   // 빌더 쪽에서는 라이브러리가 `child` 를 노드로 풀어 둔다(문자열이 아니다) — 있는지만 본다. 모양은 [checkUi] 가 봤다.
   'Card': (c) {
     if (c['child'] == null) throw const FormatException('child');
@@ -217,6 +223,19 @@ final CatalogImplementation harkroomA2uiLibraryCatalog = CatalogImplementation(
         },
       ),
       builder: _guard((context, node, c, props, buildChild) => A2uiDivider(vertical: c['axis'] == 'vertical')),
+    ),
+    ComponentImplementation(
+      name: 'Image',
+      schema: Schema.object(
+        properties: {
+          'attachmentId': Schema.fromMap({'type': 'string'}),
+          'description': Schema.fromMap({'type': 'string', 'maxLength': 200}),
+          'fit': Schema.fromMap({'enum': a2uiImageFit}),
+          'variant': Schema.fromMap({'enum': a2uiImageVariant}),
+        },
+        required: ['attachmentId', 'description'],
+      ),
+      builder: _guard((context, node, c, props, buildChild) => A2uiImage(c: c)),
     ),
     ComponentImplementation(
       name: 'Card',
@@ -471,6 +490,90 @@ class A2uiCardBox extends StatelessWidget {
   }
 }
 
+/// v8 Image 상자(shared `A2UI_IMAGE_SIZES`·cases.json `imageSizes` 와 같다 — 시험이 대조한다). 폭·높이 모두 px 고정이고
+/// 칸보다 넓으면 칸 폭으로 줄인다. fluid = Row 안에서 자기 폭 대신 상태 최소 폭을 쓴다(칸에 맞춰 줄어드는 variant).
+const a2uiImageSizes = <String, ({double width, double height, bool fluid, bool round})>{
+  'icon': (width: 24, height: 24, fluid: false, round: false),
+  'avatar': (width: 40, height: 40, fluid: false, round: true),
+  'smallFeature': (width: 100, height: 100, fluid: false, round: false),
+  'mediumFeature': (width: 360, height: 200, fluid: true, round: false),
+  'largeFeature': (width: 560, height: 320, fluid: true, round: false),
+  'header': (width: 560, height: 160, fluid: true, round: false),
+};
+
+({double width, double height, bool fluid, bool round}) a2uiImageSizeOf(Object? variant) =>
+    a2uiImageSizes[variant] ?? a2uiImageSizes['mediumFeature']!;
+
+BoxFit a2uiImageBoxFit(Object? fit) => switch (fit) {
+  'contain' => BoxFit.contain,
+  'cover' => BoxFit.cover,
+  'none' => BoxFit.none,
+  'scaleDown' => BoxFit.scaleDown,
+  _ => BoxFit.fill,
+};
+
+/// v8 Image: 첨부 id 로 **기존 첨부 받기 길**(`/attachments/:id` + 로그인 헤더)에서만 바이트를 받는다. 외부 URL 은
+/// 칸이 없어 올 수 없다. variant 마다 고정 상자라 그림이 오기 전·뒤의 높이가 같다. 대체 글은 화면 읽기 라벨이다.
+class A2uiImage extends StatelessWidget {
+  const A2uiImage({super.key, required this.c});
+  final Map<String, Object?> c;
+
+  @override
+  Widget build(BuildContext context) {
+    final k = context.tokens;
+    final id = c['attachmentId'] as String;
+    final description = c['description'] as String;
+    final size = a2uiImageSizeOf(c['variant']);
+    final scope = A2uiMessageScope.maybeOf(context);
+    final app = context.getInheritedWidgetOfExactType<AppScope>()?.notifier;
+    final api = scope?.api ?? app?.api;
+    final placeholder = ColoredBox(color: k.surfaceSunken);
+    Widget img = api == null
+        ? placeholder
+        : Image.network(
+            api.attachmentUrl(id),
+            headers: api.authHeaders,
+            fit: a2uiImageBoxFit(c['fit']),
+            width: size.width,
+            height: size.height,
+            gaplessPlayback: true,
+            frameBuilder: (context, child, frame, sync) => frame == null && !sync ? placeholder : child,
+            // 받기 실패: 데스크톱처럼 같은 상자에 대체 글(높이 60 이상만). icon·avatar 는 빈 sunken 상자.
+            errorBuilder: (context, _, _) => ColoredBox(
+              key: const Key('a2ui-image-failed'),
+              color: k.surfaceSunken,
+              child: size.height >= 60
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Text(
+                          description,
+                          textAlign: TextAlign.center,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: HarkroomType.meta, height: HarkroomType.metaHeight, color: k.fgSubtle),
+                        ),
+                      ),
+                    )
+                  : const SizedBox.expand(),
+            ),
+          );
+    img = size.round ? ClipOval(child: img) : ClipRRect(borderRadius: BorderRadius.circular(6), child: img);
+    // 폭은 px 고정, 칸보다 넓으면 칸 폭(느슨한 제약 안의 SizedBox 는 최대 폭으로 줄어든다).
+    final Widget box = Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: SizedBox(width: size.width, height: size.height, child: img),
+    );
+    return Semantics(
+      key: Key('a2ui-image-${c['id']}'),
+      image: true,
+      label: description,
+      excludeSemantics: true,
+      child: box,
+    );
+  }
+}
+
 /// v7 Divider: 테마 구분선 색의 1px 줄. 가로는 폭 전체, 세로는 줄 높이(늘이지 않으면 24).
 class A2uiDivider extends StatelessWidget {
   const A2uiDivider({super.key, required this.vertical});
@@ -512,6 +615,10 @@ bool _isEmptyRow(ComponentModel? m) =>
     case 'Divider':
       // 구분선은 1px — 줄 나누기에서 자리를 거의 차지하지 않는다.
       return (min: 1, full: false, button: false);
+    case 'Image':
+      // 고정 폭 variant 는 그 폭, 폭을 채우는 variant 는 글 값 Stat 과 같은 최소 폭.
+      final size = a2uiImageSizeOf(c['variant']);
+      return (min: size.fluid ? m['status']! : size.width, full: false, button: false);
     case 'Column' || 'Row' || 'Card':
       var min = 0.0;
       if (depth > A2uiRowLimits.depth) return (min: min, full: false, button: false);
