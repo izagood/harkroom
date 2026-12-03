@@ -35,21 +35,30 @@ fn trimmed_len_ok(s: &str, max: usize) -> bool {
     (1..=max).contains(&n)
 }
 
-/// zod `z.enum(['inline']).optional()` · `z.number().int().min(120).max(720).optional()` — 글 안 뷰어 칸.
-/// 없으면 `Some(None)`, 있는데 꼴 밖이면 `None`.
-fn inline_args(o: &Map<String, Value>) -> Option<(Option<&str>, Option<Option<i32>>)> {
+/// 정수 칸 `z.number().int().min(lo).max(hi).optional()` — 없으면 `Some(None)`, 있는데 꼴 밖이면 `None`.
+/// 정수만 — `360.5` 는 `as_i64` 가 None 이라 걸린다.
+fn int_in(o: &Map<String, Value>, k: &str, lo: i64, hi: i64) -> Option<Option<i32>> {
+    match o.get(k) {
+        None => Some(None),
+        Some(v) => Some(Some(v.as_i64().filter(|n| (lo..=hi).contains(n))? as i32)),
+    }
+}
+
+/// 글 안 뷰어의 크기 힌트(px). 둘 다 비면 앱이 높이는 [`INLINE_HEIGHT_DEFAULT`], 폭은 640(칸이 좁으면 칸 폭)을 쓴다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct InlineHint {
+    pub(crate) height: Option<i32>,
+    pub(crate) width: Option<i32>,
+}
+
+/// zod `z.enum(['inline']).optional()` · `height` `z.number().int().min(120).max(720).optional()` ·
+/// `width` `z.number().int().min(160).max(1600).optional()` — 글 안 뷰어 칸.
+/// 없으면 그 칸이 `None`, 하나라도 꼴 밖이면 `None`.
+fn inline_args(o: &Map<String, Value>) -> Option<(Option<&str>, InlineHint)> {
     let display = opt(o, "display", |s| s == DISPLAY_INLINE)?;
-    let height = match o.get("height") {
-        None => None,
-        Some(v) => {
-            let h = v
-                .as_i64()
-                .filter(|h| (INLINE_HEIGHT_MIN..=INLINE_HEIGHT_MAX).contains(h))?;
-            // 정수만 — `360.5` 는 `as_i64` 가 None 이라 위에서 걸린다.
-            Some(Some(h as i32))
-        }
-    };
-    Some((display, height))
+    let height = int_in(o, "height", INLINE_HEIGHT_MIN, INLINE_HEIGHT_MAX)?;
+    let width = int_in(o, "width", INLINE_WIDTH_MIN, INLINE_WIDTH_MAX)?;
+    Some((display, InlineHint { height, width }))
 }
 
 /// zod 를 지나면 `(channelId, html 있음, attachmentId 있음)`.
@@ -85,6 +94,10 @@ pub const INLINE_HTML_MAX_BYTES: usize = 128 * 1024;
 pub const INLINE_HEIGHT_MIN: i64 = 120;
 pub const INLINE_HEIGHT_MAX: i64 = 720;
 pub const INLINE_HEIGHT_DEFAULT: i64 = 360;
+/// 글 안 뷰어 폭 힌트(px). 비면 앱은 640(칸이 좁으면 칸 폭)을 쓰고, 글 칸보다 넓으면 글 칸 폭으로 줄인다. 상한은 저장 값의 울타리일 뿐
+/// 실제 상한은 글 칸 폭이다.
+pub const INLINE_WIDTH_MIN: i64 = 160;
+pub const INLINE_WIDTH_MAX: i64 = 1600;
 
 /// TS `slugFilename` — 파일 이름에 못 쓰는 글자를 띄어쓰기로, 다듬고, 공백 묶음을 `-` 로, 80 UTF-16 단위까지. 비면 `preview`. 자른 자리가 서로게이트 쌍을 가르면 `None`(→ TS).
 pub fn slug_filename(title: &str) -> Option<String> {
@@ -169,15 +182,15 @@ struct Shape<'a> {
     model: Option<String>,
     artifact: Option<&'a str>,
     cover: Option<&'a str>,
-    /// 글 안 뷰어면 `Some(높이 힌트)`(힌트가 없으면 `Some(None)`).
-    inline: Option<Option<i32>>,
+    /// 글 안 뷰어면 `Some(크기 힌트)`(힌트가 없으면 두 칸이 빈 값).
+    inline: Option<InlineHint>,
 }
 
 /// 게시까지 맡는 모양을 고른다. `artifactId` 는 `revise`, `coverAttachmentId` 는 `cover`, `display` 는 `inline` 이
 /// 꺼져 있으면 `None`(→ TS).
 fn shape(args: &Value, revise: bool, cover: bool, inline: bool) -> Option<Shape<'_>> {
     let o = args.as_object()?;
-    let (display, height) = inline_args(o)?;
+    let (display, hint) = inline_args(o)?;
     if display.is_some() && !inline {
         return None;
     }
@@ -206,7 +219,7 @@ fn shape(args: &Value, revise: bool, cover: bool, inline: bool) -> Option<Shape<
         model,
         artifact,
         cover: cover_id,
-        inline: display.map(|_| height.flatten()),
+        inline: display.map(|_| hint),
     })
 }
 
@@ -317,12 +330,18 @@ pub async fn answer(read: &PgPool, me: &Account, args: &Value) -> Option<String>
             "give exactly one of html or attachmentId",
         ));
     }
-    // `height` 는 글 안 뷰어의 높이다 — `display: "inline"` 없이 주면 뜻이 없다(조용히 버리지 않는다).
+    // `height`·`width` 는 글 안 뷰어의 크기다 — `display: "inline"` 없이 주면 뜻이 없다(조용히 버리지 않는다).
     if let Some(o) = args.as_object()
-        && o.contains_key("height")
         && !o.contains_key("display")
     {
-        return Some(err("bad_request", "height is only for display:\"inline\""));
+        for k in ["height", "width"] {
+            if o.contains_key(k) {
+                return Some(err(
+                    "bad_request",
+                    &format!("{k} is only for display:\"inline\""),
+                ));
+            }
+        }
     }
     None
 }
@@ -435,6 +454,8 @@ mod tests {
         assert!(parse(&with("display", json!("inline"))).is_some());
         assert!(parse(&with("height", json!(120))).is_some());
         assert!(parse(&with("height", json!(720))).is_some());
+        assert!(parse(&with("width", json!(160))).is_some());
+        assert!(parse(&with("width", json!(1600))).is_some());
         // 거절하는 꼴.
         for bad in [
             with("display", json!("panel")),
@@ -444,17 +465,36 @@ mod tests {
             with("height", json!(721)),
             with("height", json!(360.5)),
             with("height", json!("360")),
+            with("width", json!(159)),
+            with("width", json!(1601)),
+            with("width", json!(320.5)),
+            with("width", json!("320")),
+            with("width", json!(null)),
         ] {
             assert!(parse(&bad).is_none(), "{bad}");
         }
         // 모양: 글 안 뷰어는 켜졌을 때만, 높이 힌트는 그대로 싣는다.
         let mut inl = with("display", json!("inline"));
         assert!(shape(&inl, true, true, false).is_none());
-        assert_eq!(shape(&inl, false, false, true).unwrap().inline, Some(None));
+        assert_eq!(
+            shape(&inl, false, false, true).unwrap().inline,
+            Some(InlineHint::default())
+        );
         inl["height"] = json!(480);
         assert_eq!(
             shape(&inl, false, false, true).unwrap().inline,
-            Some(Some(480))
+            Some(InlineHint {
+                height: Some(480),
+                width: None
+            })
+        );
+        inl["width"] = json!(320);
+        assert_eq!(
+            shape(&inl, false, false, true).unwrap().inline,
+            Some(InlineHint {
+                height: Some(480),
+                width: Some(320)
+            })
         );
         // 보통 시안은 그대로.
         assert_eq!(shape(&base, false, false, false).unwrap().inline, None);

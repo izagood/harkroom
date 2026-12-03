@@ -1065,12 +1065,20 @@ export interface AttachmentArtifactRef {
   display?: 'inline' | null;
   /** 글 안 뷰어 높이 힌트(px, 120~720). 비면 {@link INLINE_VIEWER_DEFAULT_HEIGHT}. */
   height?: number | null;
+  /**
+   * 글 안 뷰어 폭 힌트(px, 160~1600). 비면 앱의 기본 폭 640(칸이 좁으면 칸 폭). 글 칸보다 넓으면 앱이 글 칸 폭으로 줄인다.
+   * 옛 서버(222 전)는 싣지 않는다.
+   */
+  width?: number | null;
 }
 
 /** 글 안 뷰어 높이 힌트의 범위와 기본값(서버 `artifact.publish` 와 같은 값). */
 export const INLINE_VIEWER_MIN_HEIGHT = 120;
 export const INLINE_VIEWER_MAX_HEIGHT = 720;
 export const INLINE_VIEWER_DEFAULT_HEIGHT = 360;
+/** 글 안 뷰어 폭 힌트의 범위(서버 `artifact.publish` 와 같은 값). 상한은 저장 울타리일 뿐 — 그리는 상한은 글 칸 폭이다. */
+export const INLINE_VIEWER_MIN_WIDTH = 160;
+export const INLINE_VIEWER_MAX_WIDTH = 1600;
 
 /**
  * 채널 파일 색인의 한 줄(#232). `AttachmentRow` 에 "어느 메시지에서 왔는가"를 더한 것이다 —
@@ -1246,6 +1254,12 @@ export interface MessageRow {
    * 모를 때는 실패를 숨기는 쪽보다 남기는 쪽이 안전하다.
    */
   unresolvedFailureCount: number | null;
+  /**
+   * 그중 **자격 줄 때문에** 막힌 것의 수(s307 ④) — `failure.code` 가 `provider_lane` 이고 `laneCode` 가 자격 계열
+   * (`credential_blocked`·`wrong_channel`·`combo_*`)인 실패. 해소 규칙은 `unresolvedFailureCount` 와 같다.
+   * 사람이 자격 줄을 고치면 풀리는 막힘이라 따로 센다. **선택 필드다** — 이 칸을 모르는 옛 서버·픽스처는 없다로 읽는다.
+   */
+  credentialFailureCount?: number | null;
   /**
    * 스레드의 **마지막 말**의 종류. `'progress'` 일 때만 '도는 중'일 수 있다 —
    * 실제로 도는지는 `lastAuthorId` 의 생존을 아는 클라이언트가 판정한다.
@@ -2073,7 +2087,10 @@ export interface InboxTodayOpenItem {
   question: string;
   /** permission 의 이유 */
   reason?: string | null;
+  /** ask 의 선택지. 옛 머지 거절 카드(`mergeDenial`)는 언제나 빈 배열이다 — 그 결정은 스레드의 카드에서 한다. */
   options?: { id: string; label: string }[];
+  /** ask 일 때만, 옛 머지 거절 카드면 true(아니면 칸이 없다). 권한 결정이라 목록에서 바로 답하지 않는다. */
+  mergeDenial?: true;
   createdAt: string;
   isNew: boolean;
   /** UTC 달력 날짜 차(정수). 버전 태그가 UTC 날짜를 품어 날이 바뀌면 태그도 바뀐다. */
@@ -3201,9 +3218,11 @@ export type WsServerEvent =
    * 스레드 계획판이 바뀌었다(P1). `progress` 는 **청중 기준**으로 센다 — 연결 그룹은 부모 채널 청중이 다 볼 수 있는
    * 자식(public standard 채널이거나 같은 채널)만 열고 나머지는 볼 수 없음으로 센다. 그래서 사람마다 다를 수 없고
    * 목록 칩에 그대로 쓴다. 패널은 `GET /threads/:rootId/plan` 으로 자기 권한 값을 받는다. 계획이 지워졌으면 `rev`·`progress` 가 null.
+   * `progress.undisposed`(「손볼 곳」 단계 수)는 서버가 읽었을 때만 실린다 — 목록 행의 `planProgress.undisposed` 와 같은 셈이다.
+   * 없으면 「모른다」다(옛 서버·판정이 꺼진 서버).
    */
   | { type: 'thread.plan.changed'; channelId: string; rootId: string; rev: number | null;
-      progress: import('./planGraph.js').PlanProgress | null; audience: 'all' | string[] };
+      progress: (import('./planGraph.js').PlanProgress & { undisposed?: number }) | null; audience: 'all' | string[] };
 
 /** 채널 목록 행에 싣는 계획 진행률 — 진행률에 판 번호를 붙여 열린 패널이 다시 읽을지 견준다. */
 export type ThreadPlanProgress = import('./planGraph.js').PlanProgress & {
@@ -3214,8 +3233,8 @@ export type ThreadPlanProgress = import('./planGraph.js').PlanProgress & {
    */
   updatedAt?: string;
   /**
-   * 「손볼 곳」 단계 수 — 서버의 단계 처분 판정에서 미처분으로 남은 단계. **없으면 「모른다」다** — 실시간 이벤트·쓰기 응답·옛 서버·
-   * 판정이 꺼진 서버에는 없다. 화면은 `planUndisposedCount` 로 읽는다(수가 아니거나 음수면 모름, 단계 수를 넘으면 단계 수로 자른다).
+   * 「손볼 곳」 단계 수 — 서버의 단계 처분 판정에서 미처분으로 남은 단계. **없으면 「모른다」다** — 쓰기 응답·옛 서버·
+   * 판정이 꺼진 서버에는 없다(실시간 이벤트는 서버가 읽었을 때 싣는다). 화면은 `planUndisposedCount` 로 읽는다(수가 아니거나 음수면 모름, 단계 수를 넘으면 단계 수로 자른다).
    */
   undisposed?: number;
 };

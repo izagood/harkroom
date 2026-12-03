@@ -796,7 +796,13 @@ async fn write_plan(
     }
     let facts = child_facts(&mut tx, &all, me).await?;
     let audience_progress = plan_progress(&doc, &linked_map(&doc, &facts, Some(channel)));
-    emit(&mut tx, channel, root, Some((rev, &audience_progress))).await?;
+    emit(
+        &mut tx,
+        channel,
+        root,
+        Some((rev, &audience_progress, &doc)),
+    )
+    .await?;
     tx.commit().await?;
     Ok(Outcome::Written {
         id,
@@ -828,23 +834,79 @@ pub(crate) async fn emit_changed(
 ) -> sqlx::Result<()> {
     let facts = child_facts(&mut *conn, &linked_roots(doc), viewer).await?;
     let progress = plan_progress(doc, &linked_map(doc, &facts, Some(channel)));
-    emit(conn, channel, root, Some((rev, &progress))).await
+    emit(conn, channel, root, Some((rev, &progress, doc))).await
 }
 
-/// TS `emitPlanChanged` — 지웠으면 rev·progress 가 null.
+/// 스냅숏 칸과 DB 의 지금(epoch 초) — `$1` 루트.
+pub const EVENT_DISPOSE_SQL: &str = "select dispose::text, extract(epoch from now())::int8 from thread_plan where root_id = $1::uuid";
+
+/// 이벤트에 실을 「손볼 곳」 수 — 목록 행의 `planProgress.undisposed` 와 같은 셈(`view_count`)을 **새 판 문서**로 한다.
+/// 읽기는 세이브포인트 안에서 한다 — 실패해도(그 칸 권한이 없는 풀 등) 바깥 트랜잭션은 살고 수만 빠진다(`None`).
+pub async fn undisposed_with(
+    conn: &mut PgConnection,
+    sql: &'static str,
+    root: &str,
+    doc: &Value,
+) -> Option<usize> {
+    use crate::core::plan_dispose_snapshot::{Snapshot, view_count};
+    use sqlx::Acquire;
+    let mut sp = conn.begin().await.ok()?;
+    let read: sqlx::Result<Option<(String, i64)>> = sqlx::query_as(sql)
+        .bind(root)
+        .fetch_optional(&mut *sp)
+        .await;
+    match read {
+        Ok(row) => {
+            sp.commit().await.ok()?;
+            let (raw, now) = row?;
+            let snap = Snapshot::parse(&serde_json::from_str::<Value>(&raw).ok()?);
+            Some(view_count(doc, &snap, now))
+        }
+        Err(_) => {
+            let _ = sp.rollback().await;
+            None
+        }
+    }
+}
+
+/// [`undisposed_with`] 를 처분 스위치가 `turn`·`on` 일 때만 부른다(목록 행·읽기 답과 같은 조건).
+async fn event_undisposed(conn: &mut PgConnection, root: &str, doc: &Value) -> Option<usize> {
+    if !crate::core::thread_plan_read::dispose_view_on() {
+        return None;
+    }
+    undisposed_with(conn, EVENT_DISPOSE_SQL, root, doc).await
+}
+
+/// 이벤트의 `progress` — 「손볼 곳」 수는 읽었을 때만 붙는다(키가 없으면 「모른다」다).
+fn event_progress(p: &Progress, undisposed: Option<usize>) -> Value {
+    let mut v = progress_value(p);
+    if let (Some(n), Some(o)) = (undisposed, v.as_object_mut()) {
+        o.insert("undisposed".into(), n.into());
+    }
+    v
+}
+
+/// TS `emitPlanChanged` — 지웠으면 rev·progress 가 null. 판이 있으면 그 문서(`doc`)로 「손볼 곳」 수를 세어 싣는다.
 async fn emit(
     conn: &mut PgConnection,
     channel: &str,
     root: &str,
-    row: Option<(i64, &Progress)>,
+    row: Option<(i64, &Progress, &Value)>,
 ) -> sqlx::Result<()> {
     let audience = crate::core::audience::audience_on(&mut *conn, channel).await?;
+    let progress = match row {
+        Some((_, p, doc)) => Some(event_progress(
+            p,
+            event_undisposed(&mut *conn, root, doc).await,
+        )),
+        None => None,
+    };
     let event = json!({
         "type": "thread.plan.changed",
         "channelId": channel,
         "rootId": root,
-        "rev": row.map(|(r, _)| r),
-        "progress": row.map(|(_, p)| progress_value(p)),
+        "rev": row.map(|(r, _, _)| r),
+        "progress": progress,
         "audience": audience.to_json(),
     });
     crate::write::emit_event(conn, &event).await?;
@@ -1329,7 +1391,7 @@ pub(crate) async fn write_system(
         &mut tx,
         &channel,
         root,
-        Some((rev, &plan_progress(&doc, &map))),
+        Some((rev, &plan_progress(&doc, &map), &doc)),
     )
     .await?;
     tx.commit().await?;
@@ -1361,14 +1423,16 @@ pub(crate) async fn emit_linked(
     root: &str,
     rev: i64,
     progress: &Progress,
+    doc: &Value,
 ) -> sqlx::Result<()> {
     let audience = crate::core::audience::audience_on(&mut *conn, channel).await?;
+    let undisposed = event_undisposed(&mut *conn, root, doc).await;
     let event = json!({
         "type": "thread.plan.changed",
         "channelId": channel,
         "rootId": root,
         "rev": rev,
-        "progress": progress_value(progress),
+        "progress": event_progress(progress, undisposed),
         "audience": audience.to_json(),
         "via": "linked",
     });

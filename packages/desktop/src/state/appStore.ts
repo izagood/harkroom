@@ -608,6 +608,7 @@ export function keepThreadFacts(prev: MessageRow | undefined, next: MessageRow):
       openAskAccountIds: prev.openAskAccountIds, openAskLinks: prev.openAskLinks,
       openGateAccountIds: prev.openGateAccountIds,
       failureCount: prev.failureCount, unresolvedFailureCount: prev.unresolvedFailureCount,
+      credentialFailureCount: prev.credentialFailureCount,
       lastKind: prev.lastKind, lastAuthorId: prev.lastAuthorId,
     };
   }
@@ -705,7 +706,7 @@ export function createAppStore() {
       const rows = get().messages[channelId];
       if (!rows || !rows.some((m) => m.id === rootId)) return;
       touch(rootId);
-      // 실시간 이벤트에는 손볼 곳 수(`undisposed`)가 없다 — **같은 판**(rev)이면 앞 값의 수를 지킨다. 판이 바뀌었으면 모르는 채로 둔다(다음 목록 읽기가 채운다).
+      // 실시간 이벤트가 손볼 곳 수(`undisposed`)를 실으면 그 값을 그대로 쓴다. 없으면(옛 서버·판정 꺼짐) **같은 판**(rev)이면 앞 값의 수를 지킨다. 판이 바뀌었으면 모르는 채로 둔다(다음 목록 읽기가 채운다).
       const keepUndisposed = (prev: ThreadPlanProgress | null | undefined): ThreadPlanProgress | null =>
         planProgress && planProgress.undisposed === undefined && prev?.undisposed !== undefined && prev.rev === planProgress.rev
           ? { ...planProgress, undisposed: prev.undisposed }

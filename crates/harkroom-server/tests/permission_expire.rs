@@ -494,6 +494,20 @@ async fn stale_asks(admin: &PgPool, w: &PgPool, ch: &str, agent: &str, other: &s
     let before = harkroom_server::inbox_today::open_body(admin, &owner, true)
         .await
         .unwrap();
+    // 옛 머지 거절 카드는 표지만 싣고 선택지는 싣지 않는다. 보통 카드는 선택지를 그대로 싣는다.
+    let item = |id: &str| {
+        before["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["messageId"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(item(&denial_young)["mergeDenial"], json!(true));
+    assert_eq!(item(&denial_young)["options"], json!([]));
+    assert!(item(&young).get("mergeDenial").is_none());
+    assert_eq!(item(&young)["options"].as_array().unwrap().len(), 1);
     assert_eq!(listed(before), want);
 
     let mut got: Vec<String> = expire_stale_asks(w)

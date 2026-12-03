@@ -5,7 +5,7 @@ import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { Controller, setController } from '../src/state/controller';
 import { Attachments } from '../src/components/Attachments';
-import { clampInlineHeight } from '../src/components/InlineArtifact';
+import { clampInlineHeight, clampInlineWidth } from '../src/components/InlineArtifact';
 import { INLINE_VIEWER_LIVE_MAX, inlineSlotState, requestInlineSlot, resetInlineSlots } from '../src/lib/inlineViewerSlots';
 import { PREVIEW_PASS_HOLD_MS, PreviewPassCancelled, passPreview, previewPassState, resetPreviewPasses } from '../src/lib/previewAllowance';
 import { acc } from './helpers/fakeApi';
@@ -105,7 +105,16 @@ describe('inline viewer', () => {
     expect(inlineSlotState().live).toBe(0);
   });
 
-  it('keeps at most six frames alive and hands a freed slot to the next', async () => {
+  it('shows eight viewers in a row at once (2026-12-03: six hid the 5th and 6th of a burst)', () => {
+    // 한 스레드에 6~8장이 연달아 올라와도 다 보여야 한다 — 상한을 다시 낮추면 여기서 걸린다.
+    expect(INLINE_VIEWER_LIVE_MAX).toBeGreaterThanOrEqual(8);
+    const got: string[] = [];
+    for (let i = 0; i < 8; i++) requestInlineSlot(`b${i}`, () => got.push(`b${i}`));
+    expect(got).toHaveLength(8);
+    expect(inlineSlotState()).toEqual({ live: 8, waiting: 0 });
+  });
+
+  it('keeps at most INLINE_VIEWER_LIVE_MAX frames alive and hands a freed slot to the next', async () => {
     fakeController();
     const ids = Array.from({ length: INLINE_VIEWER_LIVE_MAX + 2 }, (_, i) => `p${i}`);
     render(<Attachments attachments={ids.map((id) => page(id))} />);
@@ -131,6 +140,29 @@ describe('inline viewer', () => {
     expect(clampInlineHeight(50)).toBe(120);
     expect(clampInlineHeight(5000)).toBe(720);
     expect(clampInlineHeight(480)).toBe(480);
+  });
+
+  it('takes a width hint with a floor of 160 and leaves the ceiling to the column', () => {
+    expect(clampInlineWidth(undefined)).toBeNull();
+    expect(clampInlineWidth(null)).toBeNull();
+    expect(clampInlineWidth(Number.NaN)).toBeNull();
+    expect(clampInlineWidth(50)).toBe(160);
+    expect(clampInlineWidth(320.4)).toBe(320);
+    // 상한은 두지 않는다 — 글 칸보다 넓으면 max-width: 100% 가 칸 폭으로 줄인다.
+    expect(clampInlineWidth(5000)).toBe(5000);
+  });
+
+  it('sizes the box to the width hint, capped at the column; without it keeps the default width', () => {
+    fakeController();
+    render(<Attachments attachments={[page('p1', { width: 1200 }), page('p2')]} />);
+    const [hinted, plain] = screen.getAllByTestId('inline-artifact');
+    expect(hinted!.style.width).toBe('1200px');
+    expect(hinted!.className).toContain('max-w-full');
+    expect(hinted!.className).not.toContain('w-[min(40rem,100%)]');
+    expect(hinted!.getAttribute('data-width')).toBe('1200');
+    expect(plain!.style.width).toBe('');
+    expect(plain!.className).toContain('w-[min(40rem,100%)]');
+    expect(plain!.hasAttribute('data-width')).toBe(false);
   });
 
   it('slot queue releases a waiting request without granting it', () => {

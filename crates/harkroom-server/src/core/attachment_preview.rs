@@ -54,6 +54,7 @@ pub const PREVIEW_READ_PRIVILEGES: &[(&str, &str)] = &[
     ("artifact_version.title", "SELECT"),
     ("artifact_version.display", "SELECT"),
     ("artifact_version.height", "SELECT"),
+    ("artifact_version.width", "SELECT"),
 ];
 
 /// 쓰기 역할이 서명 키를 만들고 읽는 데 필요한 권한.
@@ -104,7 +105,7 @@ fn csp_for(display: Option<&str>) -> &'static str {
 }
 
 const VERSION_SQL: &str = "select v.artifact_id::text, v.version, coalesce(v.title, a.title), a.title, \
-     (select max(v2.version) from artifact_version v2 where v2.artifact_id = v.artifact_id), v.display, v.height \
+     (select max(v2.version) from artifact_version v2 where v2.artifact_id = v.artifact_id), v.display, v.height, v.width \
      from artifact_version v join artifact a on a.id = v.artifact_id where v.attachment_id = $1::uuid";
 
 type VersionRow = (
@@ -114,6 +115,7 @@ type VersionRow = (
     String,
     Option<i32>,
     Option<String>,
+    Option<i32>,
     Option<i32>,
 );
 
@@ -355,7 +357,7 @@ pub async fn issue(
         Ok(v) => v,
         Err(e) => return internal(e),
     };
-    let Some((artifact_id, version, title, latest_title, latest, display, height)) =
+    let Some((artifact_id, version, title, latest_title, latest, display, height, width)) =
         version.filter(|_| is_html(&att.content_type))
     else {
         return json_err(
@@ -394,6 +396,7 @@ pub async fn issue(
             "latestTitle": latest_title,
             "display": display,
             "height": height,
+            "width": width,
         })
         .to_string(),
     );
@@ -574,7 +577,7 @@ mod tests {
         assert_eq!(csp_for(Some("inline")), INLINE_CSP);
         assert_eq!(csp_for(None), PREVIEW_CSP);
         assert_eq!(csp_for(Some("other")), PREVIEW_CSP);
-        assert!(VERSION_SQL.contains("v.display, v.height"));
+        assert!(VERSION_SQL.contains("v.display, v.height, v.width"));
         assert!(PREVIEW_READ_PRIVILEGES.contains(&("artifact_version.display", "SELECT")));
     }
 
