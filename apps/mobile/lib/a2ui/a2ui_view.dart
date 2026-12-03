@@ -75,7 +75,16 @@ Map<String, Object?> _plain(String id, Map<String, Object?> props) => {
 /// 타입마다 빌더가 기대하는 모양을 **그리기 전에** 동기로 확인한다(빌더가 쓰는 것과 같은 캐스트).
 /// 실패하면 던진다 — [A2uiView] 가 받아 거절 상자로 바꾼다. 그래서 빌더 예외로 반쯤 그린 그림이 나오지 않는다.
 final Map<String, void Function(Map<String, Object?> c)> _shapeChecks = {
-  'Column': (c) => (c['children'] as List).cast<String>(),
+  'Column': (c) {
+    (c['children'] as List).cast<String>();
+    c['justify'] as String?;
+    c['align'] as String?;
+  },
+  'Divider': (c) => c['axis'] as String?,
+  // 빌더 쪽에서는 라이브러리가 `child` 를 노드로 풀어 둔다(문자열이 아니다) — 있는지만 본다. 모양은 [checkUi] 가 봤다.
+  'Card': (c) {
+    if (c['child'] == null) throw const FormatException('child');
+  },
   'Row': (c) {
     (c['children'] as List).cast<String>();
     c['justify'] as String?;
@@ -191,10 +200,33 @@ final CatalogImplementation harkroomA2uiLibraryCatalog = CatalogImplementation(
       schema: Schema.object(
         properties: {
           'children': Schema.fromMap({r'$ref': r'common_types.json#/$defs/ChildList'}),
+          'justify': Schema.fromMap({'enum': a2uiRowJustifies}),
+          'align': Schema.fromMap({
+            'enum': ['start', 'center', 'end', 'stretch'],
+          }),
         },
         required: ['children'],
       ),
-      builder: _guard((context, node, c, props, buildChild) => _buildColumn(context, props, buildChild)),
+      builder: _guard((context, node, c, props, buildChild) => _buildColumn(context, c, props, buildChild)),
+    ),
+    ComponentImplementation(
+      name: 'Divider',
+      schema: Schema.object(
+        properties: {
+          'axis': Schema.fromMap({'enum': a2uiDividerAxis}),
+        },
+      ),
+      builder: _guard((context, node, c, props, buildChild) => A2uiDivider(vertical: c['axis'] == 'vertical')),
+    ),
+    ComponentImplementation(
+      name: 'Card',
+      schema: Schema.object(
+        properties: {
+          'child': Schema.fromMap({r'$ref': r'common_types.json#/$defs/ComponentId'}),
+        },
+        required: ['child'],
+      ),
+      builder: _guard((context, node, c, props, buildChild) => _buildCard(context, c, props, buildChild)),
     ),
     ComponentImplementation(
       name: 'Row',
@@ -322,7 +354,12 @@ final CatalogImplementation harkroomA2uiLibraryCatalog = CatalogImplementation(
 
 /// Column: 자식은 id 로 표면의 컴포넌트 모델에서 타입·값을 찾아 성격([a2uiShapeOf])을 가르고, 이어진 같은 성격을
 /// 한 덩이로 묶는다(P4). 쓴 순서는 바꾸지 않는다. 덩이 사이 12.
-Widget _buildColumn(BuildContext context, ComponentProps props, ChildWidgetBuilder buildChild) {
+Widget _buildColumn(
+  BuildContext context,
+  Map<String, Object?> c,
+  ComponentProps props,
+  ChildWidgetBuilder buildChild,
+) {
   final model = A2uiSurface.of(context).componentsModel;
   // 빈 Row 는 아무것도 그리지 않는다 — 덩이 사이 간격도 두지 않게 아예 뺀다(Row v1 6).
   final nodes = [
@@ -362,12 +399,94 @@ Widget _buildColumn(BuildContext context, ComponentProps props, ChildWidgetBuild
         A2uiShape.text => child(ids[b.indexes.single]),
       },
   ];
+  // v7 표준 justify·align. 기본(start·stretch)이면 v6 과 같은 그림이다.
   return Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisAlignment: a2uiColumnJustify(c['justify']),
+    crossAxisAlignment: a2uiColumnAlign(c['align']),
     children: [
       for (var j = 0; j < out.length; j++) ...[if (j > 0) const SizedBox(height: 12), out[j]],
     ],
   );
+}
+
+/// v7 Column `justify` → 세로 배치. 카드에는 고정 높이가 없어 늘어난 Row 칸 안에서만 차이가 난다. `stretch` 는 start.
+MainAxisAlignment a2uiColumnJustify(Object? v) => switch (v) {
+      'center' => MainAxisAlignment.center,
+      'end' => MainAxisAlignment.end,
+      'spaceBetween' => MainAxisAlignment.spaceBetween,
+      'spaceAround' => MainAxisAlignment.spaceAround,
+      'spaceEvenly' => MainAxisAlignment.spaceEvenly,
+      _ => MainAxisAlignment.start,
+    };
+
+/// v7 Column `align` → 가로 자리. 기본 stretch(v6 그대로).
+CrossAxisAlignment a2uiColumnAlign(Object? v) => switch (v) {
+      'start' => CrossAxisAlignment.start,
+      'center' => CrossAxisAlignment.center,
+      'end' => CrossAxisAlignment.end,
+      _ => CrossAxisAlignment.stretch,
+    };
+
+/// v7 Card: 테두리와 안쪽 여백뿐인 상자(머리·표지·버튼 줄 없음 — 권한·머지 카드처럼 보이지 않게).
+/// 자식 하나가 Stat·할 일·결과 줄이면 뿌리 하나일 때처럼 제 덩이로 감싼다.
+Widget _buildCard(BuildContext context, Map<String, Object?> c, ComponentProps props, ChildWidgetBuilder buildChild) {
+  final model = A2uiSurface.of(context).componentsModel;
+  final node = props.child('child');
+  Widget inner = const SizedBox.shrink();
+  if (node != null) {
+    final m = model.get(node.componentId);
+    final kc = m == null ? const {'component': 'Text'} : {..._plain(node.componentId, m.properties), 'component': m.type};
+    final built = buildChild(node);
+    inner = KeyedSubtree(
+      key: NodeKey(node.instanceId),
+      child: switch (a2uiShapeOf(kc)) {
+        A2uiShape.metric when kc['component'] == 'Stat' => _StatGrid(children: [built]),
+        A2uiShape.status when kc['component'] == 'Stat' => _StatusList(children: [built]),
+        A2uiShape.todo when kc['component'] == 'Text' => _TodoBox(children: [built]),
+        A2uiShape.result when kc['component'] == 'Text' => _ResultStack(children: [built]),
+        _ => built,
+      },
+    );
+  }
+  return A2uiCardBox(key: Key('a2ui-cardbox-${c['id']}'), child: inner);
+}
+
+/// Card 상자 — 테마 테두리·면 색, 둥근 6, 안쪽 12.
+class A2uiCardBox extends StatelessWidget {
+  const A2uiCardBox({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final k = context.tokens;
+    return Container(
+      decoration: BoxDecoration(
+        color: k.surface,
+        border: Border.all(color: k.border),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      padding: const EdgeInsets.all(12),
+      child: child,
+    );
+  }
+}
+
+/// v7 Divider: 테마 구분선 색의 1px 줄. 가로는 폭 전체, 세로는 줄 높이(늘이지 않으면 24).
+class A2uiDivider extends StatelessWidget {
+  const A2uiDivider({super.key, required this.vertical});
+  final bool vertical;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = context.tokens.border;
+    if (!vertical) return Divider(key: const Key('a2ui-divider-h'), height: 1, thickness: 1, color: color);
+    return Container(
+      key: const Key('a2ui-divider-v'),
+      width: 1,
+      constraints: const BoxConstraints(minHeight: 24),
+      color: color,
+    );
+  }
 }
 
 bool _isEmptyRow(ComponentModel? m) =>
@@ -390,10 +509,13 @@ bool _isEmptyRow(ComponentModel? m) =>
     case 'Stat':
       final metric = a2uiShapeOf(c) == A2uiShape.metric;
       return (min: metric ? m['metric']! : m['status']!, full: false, button: false);
-    case 'Column' || 'Row':
+    case 'Divider':
+      // 구분선은 1px — 줄 나누기에서 자리를 거의 차지하지 않는다.
+      return (min: 1, full: false, button: false);
+    case 'Column' || 'Row' || 'Card':
       var min = 0.0;
       if (depth > A2uiRowLimits.depth) return (min: min, full: false, button: false);
-      for (final id in (c['children'] as List? ?? const []).whereType<String>()) {
+      for (final id in a2uiChildIds(c)) {
         final kid = lookup(id);
         if (kid == null) continue;
         final s = a2uiRowSpecOf(kid, lookup, depth + 1);
@@ -506,8 +628,8 @@ A2uiLibraryResult feedA2uiLibrary(Object? ui, {CatalogImplementation? catalog}) 
       }
       final c = _plain(comp.id, comp.properties);
       check(c);
-      if (comp.type == 'Column' || comp.type == 'Row') {
-        for (final id in (c['children'] as List).cast<String>()) {
+      if (comp.type == 'Column' || comp.type == 'Row' || comp.type == 'Card') {
+        for (final id in a2uiChildIds(c)) {
           if (model.get(id) == null) return fail('missing child $id');
         }
       }

@@ -28,6 +28,10 @@
 //! 카탈로그 v6(Row, 에이전트 층만): A2UI v1.0 기본 카탈로그 Row 의 표준 칸 그대로 — `children`(0~50)·`justify`·`align`.
 //! 표준의 자식 쪽 칸 `weight`(0 초과 ≤100)는 에이전트 층 컴포넌트 모두가 받는다([`component_ok`] 에서 먼저 본다).
 //! 구조는 Column 과 같다(children 로 나무를 이룬다).
+//!
+//! 카탈로그 v7(에이전트 층만, A2UI v1.0 기본 카탈로그 그대로): Column 이 표준 `justify`·`align`(Row 와 같은 값)을 받고,
+//! Divider(`axis` horizontal·vertical)와 Card(자식 하나 `child`)를 더한다. Card 의 `child` 는 구조 검사에서
+//! `children` 과 똑같이 따라간다(부모 하나·고리·닿지 않음·깊이).
 
 use serde_json::{Map, Value};
 
@@ -37,7 +41,7 @@ pub const CATALOG_ID: &str =
 /// 간격 없는 JSON 의 UTF-8 바이트 상한(shared `A2UI_UI_MAX_BYTES`).
 pub const UI_MAX_BYTES: usize = 65_536;
 /// 카탈로그(스키마)가 모양을 아는 컴포넌트 전부. 누가 쓰나는 [`UiTier::allowed`].
-pub const COMPONENTS: [&str; 13] = [
+pub const COMPONENTS: [&str; 15] = [
     "Column",
     "Text",
     "Table",
@@ -51,9 +55,11 @@ pub const COMPONENTS: [&str; 13] = [
     "AccountSelect",
     "Checklist",
     "Row",
+    "Divider",
+    "Card",
 ];
 /// 에이전트 층 — 에이전트가 쓰는 `ui`, 저장된 `message.ui`. 허용 목록이다(B1). 늘리는 것은 보안 결정이다.
-pub const AGENT_COMPONENTS: [&str; 8] = [
+pub const AGENT_COMPONENTS: [&str; 10] = [
     "Column",
     "Text",
     "Table",
@@ -62,6 +68,8 @@ pub const AGENT_COMPONENTS: [&str; 8] = [
     "ChoicePicker",
     "Checklist",
     "Row",
+    "Divider",
+    "Card",
 ];
 const SERVER_CHOICE_COMPONENTS: [&str; 8] = [
     "Column",
@@ -115,6 +123,8 @@ const ROW_JUSTIFY: [&str; 7] = [
     "stretch",
 ];
 const ROW_ALIGN: [&str; 4] = ["start", "center", "end", "stretch"];
+/// v7 Divider `axis` 표준 값.
+const DIVIDER_AXIS: [&str; 2] = ["horizontal", "vertical"];
 /// v6 `weight` 상한(스키마 `$defs.weight.maximum`). 하한은 0 초과.
 const WEIGHT_MAX: f64 = 100.0;
 
@@ -488,6 +498,8 @@ fn component_shape_ok(v: &Value) -> bool {
     match v.get("component").and_then(Value::as_str) {
         Some("Column") => column_ok(v),
         Some("Row") => row_ok(v),
+        Some("Divider") => divider_ok(v),
+        Some("Card") => card_ok(v),
         Some("Text") => text_ok(v),
         Some("Table") => table_ok(v),
         Some("Stat") => stat_ok(v),
@@ -506,7 +518,7 @@ fn component_shape_ok(v: &Value) -> bool {
 fn column_ok(v: &Value) -> bool {
     let Some(o) = closed(
         v,
-        &["id", "component", "children"],
+        &["id", "component", "children", "justify", "align"],
         &["id", "component", "children"],
     ) else {
         return false;
@@ -514,6 +526,28 @@ fn column_ok(v: &Value) -> bool {
     o["children"]
         .as_array()
         .is_some_and(|c| (1..=CHILDREN_MAX).contains(&c.len()) && c.iter().all(id_ok))
+        && opt_ok(o, "justify", |j| enum_ok(j, &ROW_JUSTIFY))
+        && opt_ok(o, "align", |a| enum_ok(a, &ROW_ALIGN))
+}
+
+/// v7 Divider — 표준 칸 `axis` 만.
+fn divider_ok(v: &Value) -> bool {
+    let Some(o) = closed(v, &["id", "component", "axis"], &["id", "component"]) else {
+        return false;
+    };
+    opt_ok(o, "axis", |a| enum_ok(a, &DIVIDER_AXIS))
+}
+
+/// v7 Card — 자식 하나(`child`, id 글자)뿐. 머리·제목 칸이 없다(권한 카드 흉내 금지).
+fn card_ok(v: &Value) -> bool {
+    let Some(o) = closed(
+        v,
+        &["id", "component", "child"],
+        &["id", "component", "child"],
+    ) else {
+        return false;
+    };
+    id_ok(&o["child"])
 }
 
 /// v6 Row — 표준 칸만. children 은 0개도 된다(그리지 않음).
@@ -875,8 +909,10 @@ fn check_structure(ui: &Value) -> Result<(), UiReject> {
             .unwrap_or("")
             .to_string()
     };
+    // 자식 id — `children`(Column·Row) 다음에 `child`(Card, v7). shared `a2uiChildIds` 와 같은 순서.
     let children_of = |c: &Map<String, Value>| -> Vec<String> {
-        c.get("children")
+        let mut out: Vec<String> = c
+            .get("children")
             .and_then(Value::as_array)
             .map(|a| {
                 a.iter()
@@ -884,7 +920,11 @@ fn check_structure(ui: &Value) -> Result<(), UiReject> {
                     .map(str::to_string)
                     .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Some(child) = c.get("child").and_then(Value::as_str) {
+            out.push(child.to_string());
+        }
+        out
     };
 
     let mut by_id: HashMap<String, &Map<String, Value>> = HashMap::new();
@@ -1175,7 +1215,9 @@ mod tests {
                 "Button",
                 "ChoicePicker",
                 "Checklist",
-                "Row"
+                "Row",
+                "Divider",
+                "Card"
             ]
         );
         assert_eq!(
@@ -1319,7 +1361,25 @@ mod tests {
             k.sort();
             k
         };
-        assert_eq!(keys("Column"), ["children", "component", "id", "weight"]);
+        assert_eq!(
+            keys("Column"),
+            ["align", "children", "component", "id", "justify", "weight"]
+        );
+        // v7 Column 정렬은 Row 와 같은 값, Divider·Card 는 표준 칸만.
+        assert_eq!(
+            d["Column"]["properties"]["justify"]["enum"],
+            serde_json::json!(ROW_JUSTIFY)
+        );
+        assert_eq!(
+            d["Column"]["properties"]["align"]["enum"],
+            serde_json::json!(ROW_ALIGN)
+        );
+        assert_eq!(keys("Divider"), ["axis", "component", "id", "weight"]);
+        assert_eq!(
+            d["Divider"]["properties"]["axis"]["enum"],
+            serde_json::json!(DIVIDER_AXIS)
+        );
+        assert_eq!(keys("Card"), ["child", "component", "id", "weight"]);
         assert_eq!(
             keys("Text"),
             ["component", "id", "spans", "text", "variant", "weight"]

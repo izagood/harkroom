@@ -101,7 +101,7 @@ export function judgeTree(ui: unknown, tier: A2uiTier): UiVerdict {
   return { ok: true, byId };
 }
 
-const KNOWN = new Set(['Column', 'Text', 'Table', 'Stat', 'Checklist', 'Row']);
+const KNOWN = new Set(['Column', 'Text', 'Table', 'Stat', 'Checklist', 'Row', 'Divider', 'Card']);
 function findUnknownComponent(ui: unknown): string | undefined {
   try {
     const comps = (ui as HarkroomUiPayload)[1]?.updateComponents?.components;
@@ -163,7 +163,15 @@ const span = z.object({ text: z.string(), href: z.string().optional() }).strict(
 const cell = z.union([z.string(), z.number(), link]);
 // v6: 표준 자식 쪽 칸 `weight` 는 에이전트 층 컴포넌트 모두가 받는다(Row 직계 자식일 때만 그림에 쓴다).
 const weight = z.number().optional();
-const ColumnApi = { name: 'Column', schema: z.object({ children: z.array(z.string()), weight }).strict() };
+const ColumnApi = {
+  name: 'Column',
+  schema: z
+    .object({ children: z.array(z.string()), justify: z.string().optional(), align: z.string().optional(), weight })
+    .strict(),
+};
+// v7 표준 Divider·Card. Card 의 자식 하나(`child`)는 id 글자다.
+const DividerApi = { name: 'Divider', schema: z.object({ axis: z.string().optional(), weight }).strict() };
+const CardApi = { name: 'Card', schema: z.object({ child: z.string(), weight }).strict() };
 const RowApi = {
   name: 'Row',
   schema: z
@@ -340,7 +348,7 @@ const ColumnImpl = createComponentImplementation(ColumnApi, ({ props, buildChild
   const kid = (id: string) => <Fragment key={id}>{buildChild(keyOf.get(id)!)}</Fragment>;
   return (
     <InRowCell.Provider value={false}>
-    <div data-a2ui="Column" className="flex min-w-0 flex-col gap-3">
+    <div data-a2ui="Column" className={`flex min-w-0 flex-col gap-3${columnLayoutClass(context.componentModel.properties)}`}>
       {blocks.map((b) => {
         const ids = b.indexes.map((i) => original[i]!);
         const key = `${b.shape}:${ids[0]}`;
@@ -366,6 +374,51 @@ const ColumnImpl = createComponentImplementation(ColumnApi, ({ props, buildChild
     </InRowCell.Provider>
   );
 });
+/**
+ * v7 Column 표준 `justify`·`align` → flex 클래스. 기본(start·stretch)이면 빈 글자(v6 그림 그대로).
+ * 카드에는 고정 높이가 없어 `justify` 는 늘어난 Row 칸 안에서만 차이가 난다. `stretch` justify 는 start 와 같다.
+ */
+export function columnLayoutClass(p: unknown): string {
+  const o = (p ?? {}) as { justify?: unknown; align?: unknown };
+  const j: Record<string, string> = {
+    center: ' justify-center',
+    end: ' justify-end',
+    spaceBetween: ' justify-between',
+    spaceAround: ' justify-around',
+    spaceEvenly: ' justify-evenly',
+  };
+  const a: Record<string, string> = { start: ' items-start', center: ' items-center', end: ' items-end' };
+  return `${typeof o.justify === 'string' ? j[o.justify] ?? '' : ''}${typeof o.align === 'string' ? a[o.align] ?? '' : ''}`;
+}
+
+/** v7 Divider: 테마 구분선 색 1px. 가로는 폭 전체, 세로는 줄 높이(늘이지 않으면 24). */
+export function A2uiDivider({ vertical }: { vertical: boolean }) {
+  return vertical ? (
+    <div data-a2ui="Divider" data-axis="vertical" role="separator" aria-orientation="vertical" className="min-h-6 w-px self-stretch bg-border" />
+  ) : (
+    <div data-a2ui="Divider" data-axis="horizontal" role="separator" className="h-px w-full bg-border" />
+  );
+}
+
+/**
+ * v7 Card: 테두리와 안쪽 여백뿐인 상자 — 머리·표지·버튼 줄이 없어 권한·머지 카드처럼 보이지 않는다.
+ * 안쪽은 Row 칸처럼 「홀로 선」 자리다(글 값 Stat·할 일·결과 줄이 제 상자를 쓴다).
+ */
+export function A2uiCardBox({ children }: { children: ReactNode }) {
+  return (
+    <InRowCell.Provider value={true}>
+      <div data-a2ui="Card" className="min-w-0 rounded-[6px] border border-border bg-surface p-3">
+        {children}
+      </div>
+    </InRowCell.Provider>
+  );
+}
+
+const DividerImpl = createComponentImplementation(DividerApi, ({ props }) => <A2uiDivider vertical={props.axis === 'vertical'} />);
+const CardImpl = createComponentImplementation(CardApi, ({ props, buildChild }) => (
+  <A2uiCardBox>{buildChild(props.child)}</A2uiCardBox>
+));
+
 /** Row(v6): 자식을 묶지 않고 Row 규칙(A2uiRow)대로 칸에 놓는다. 종류·무게는 surface 에서 원래 id 로 찾는다. */
 const RowImpl = createComponentImplementation(RowApi, ({ props, buildChild, context }) => {
   const rawIds: unknown = context.componentModel.properties.children;
@@ -418,7 +471,16 @@ const ChecklistImpl = createComponentImplementation(ChecklistApi, ({ props, cont
   <A2uiChecklist node={{ ...asNode('Checklist', props), id: context.componentModel.id }} />
 ));
 
-const HARKROOM_COMPONENTS: ReactCatalogComponent[] = [ColumnImpl, TextImpl, TableImpl, StatImpl, ChecklistImpl, RowImpl];
+const HARKROOM_COMPONENTS: ReactCatalogComponent[] = [
+  ColumnImpl,
+  TextImpl,
+  TableImpl,
+  StatImpl,
+  ChecklistImpl,
+  RowImpl,
+  DividerImpl,
+  CardImpl,
+];
 function harkroomCatalog() {
   return new Catalog<ReactCatalogComponent>(HARKROOM_A2UI_CATALOG_ID, '1.0', HARKROOM_COMPONENTS);
 }

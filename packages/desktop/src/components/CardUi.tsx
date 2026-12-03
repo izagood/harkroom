@@ -9,6 +9,7 @@ import {
 import {
   A2UI_ROOT_ID,
   A2UI_GRANT_KINDS,
+  a2uiChildIds,
   pressRoute,
   type A2uiComponent,
   type A2uiGrantKind,
@@ -19,7 +20,18 @@ import { myPressOf } from '../lib/cardPressLine';
 import { isSendEnter } from '../lib/enterSend';
 import { useActiveStore } from '../state/communities';
 import { useLocale, useT } from '../i18n/useT';
-import { A2uiTable, A2uiText, RejectBox, StatBlock, groupShapes, judgeTree, shapeOf } from './A2uiPicture';
+import {
+  A2uiCardBox,
+  A2uiDivider,
+  A2uiTable,
+  A2uiText,
+  RejectBox,
+  StatBlock,
+  columnLayoutClass,
+  groupShapes,
+  judgeTree,
+  shapeOf,
+} from './A2uiPicture';
 import { A2uiRowBox, InRowCell } from './A2uiRow';
 import { readMergeDenial } from './MergeDenialPanel';
 import { A2uiChecklist } from './A2uiChecklist';
@@ -341,7 +353,7 @@ function Node({ id }: { id: string }) {
     case 'Column':
       return (
         <InRowCell.Provider value={false}>
-        <div data-a2ui="Column" className="flex min-w-0 flex-col gap-2.5">
+        <div data-a2ui="Column" className={`flex min-w-0 flex-col gap-2.5${columnLayoutClass(node)}`}>
           {groupStats(groupGrants(node.children ?? [], ctx.byId), ctx.byId).map((g) => (typeof g === 'string'
             ? <Node key={g} id={g} />
             : 'stats' in g
@@ -354,6 +366,11 @@ function Node({ id }: { id: string }) {
         </div>
         </InRowCell.Provider>
       );
+    case 'Divider':
+      return <A2uiDivider vertical={node.axis === 'vertical'} />;
+    case 'Card':
+      // v7 표준 Card — 테두리 상자뿐(권한 카드 머리·버튼 줄 흉내 없음).
+      return typeof node.child === 'string' ? <A2uiCardBox><Node id={node.child} /></A2uiCardBox> : null;
     case 'Text':
       // B9: agent-* 는 평문(React 텍스트 노드, 자동 링크 없음) — A2uiText 는 원래 텍스트 노드로만 그린다.
       return <A2uiText node={node} />;
@@ -637,8 +654,8 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   ctx.folded = !!pressed;
   // 접혀서 그릴 것이 하나도 안 남은 뿌리는 그리지 않는다 — 빈 Column 자리만큼 머리와 「✓」 상태 줄 사이가 뜨던 것(#2678 캡처).
   const foldsAway = (c: A2uiComponent): boolean =>
-    c.component === 'Column' || c.component === 'Row'
-      ? (c.children ?? []).every((id) => { const n = byId.get(id); return !n || foldsAway(n); })
+    c.component === 'Column' || c.component === 'Row' || c.component === 'Card'
+      ? a2uiChildIds(c).every((id) => { const n = byId.get(id); return !n || foldsAway(n); })
       : (ctx.folded && (c.component === 'Button' || c.component === 'ChoicePicker'))
         || (settled && (c.component === 'ChoicePicker' || c.component === 'TextField'));
   const bodyGone = !!root && (ctx.folded || settled) && foldsAway(byId.get(A2UI_ROOT_ID) ?? root);
