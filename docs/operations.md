@@ -647,6 +647,23 @@ register 가 보여 준 명령에 `--app-data <dir>` 이 붙어 있으면, 그 �
 색인(`operators.json`)이 정한 것이다(앱이 옛 단일 자리를 그대로 쓰게 적어 둔 legacy 칸 등). 감독 설정에도 그 인자를
 그대로 넣는다 — 빼면 오퍼레이터가 계산한 뿌리를 보고 "토큰이 없다(등록 전)"로 서버에 붙지 않는다.
 
+**한 기기에 같은 커뮤니티의 오퍼레이터를 둘 두려면** 둘째를 `--app-data <절대 경로>` 로 등록한다(기본 데이터 디렉터리가
+아닌 폴더). `register` 가 그 폴더의 색인에 뿌리 `<dir>/c/<8자>` 를 적으므로 토큰·소켓·설정이 첫째와 갈린다 —
+이 인자 없이 한 번 더 등록하면 뿌리가 같아서 **첫째의 등록을 덮는다.** 둘째에게 가는 명령(`serve`·`agent`·`account`·
+`doctor`)에는 늘 같은 `--app-data` 를 붙인다.
+
+```bash
+harkroom-operator-rs register https://<host> <코드> --name <둘째 이름> --app-data ~/.harkroom-op2
+harkroom-operator-rs agent add <agent-id> --base-url https://<host> --app-data ~/.harkroom-op2
+harkroom-operator-rs serve --base-url https://<host> --app-data ~/.harkroom-op2
+```
+
+- systemd 유닛 이름은 register 가 찍은 것을 쓴다. 커뮤니티 키(`<8자>`)의 env 파일을 첫째가 쓰고 있으면
+  `<8자>-<4자>` 로 안내한다 — 같은 이름으로 적으면 첫째의 env 파일을 덮는다.
+- 러너 상태(세션·워크스페이스)는 여전히 `AGENT_STATE_DIR`(기본 `~/.harkroom-agent`)다. **같은 에이전트를 두 오퍼레이터에
+  배정할 것이면** 둘째의 env 파일에 `AGENT_STATE_DIR=<다른 절대 경로>` 를 한 줄 더 적어 러너 상태도 가른다.
+  하네스 로그인(claude·codex 계정)은 HOME 의 것을 둘이 함께 쓴다.
+
 **옛 Node `run` 머신(앱 없음)은 그대로 옮겨지지 않는다.** 옛 단일 자리(`<데이터 디렉터리>/operator/operator.json`)는
 색인에 legacy 칸이 있을 때만 읽히는데, 그 칸은 앱이 뜰 때만 적는다. 앱이 없는 머신은 새로 `register` 한다.
 
