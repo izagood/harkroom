@@ -3695,7 +3695,7 @@ export const en = {
   'message.invokedAsPrincipalSelf': 'Called {handles} on your behalf',
   'message.openSkillApproval': 'Open the skill approval screen',
   'message.a2ui.rejected': 'This picture can’t be shown',
-  'message.a2ui.unknownComponent': ' is a component this app doesn’t know. Updating the app may show it.',
+  'message.a2ui.unknownComponent': ' — a component this app doesn’t know. Updating the app may show it.',
   'message.a2ui.invalid': 'the picture data is invalid',
   'cardUi.badge.agent': 'Agent button',
   'cardUi.badge.choice': 'Choice',

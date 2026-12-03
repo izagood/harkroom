@@ -2138,7 +2138,7 @@ export const ko = {
   'message.invokedAsPrincipalSelf': '{handles} — 내 권한으로 불렀다',
   'message.openSkillApproval': '스킬 승인 화면 열기',
   'message.a2ui.rejected': '이 그림은 표시할 수 없습니다',
-  'message.a2ui.unknownComponent': '는 이 앱이 모르는 컴포넌트입니다. 앱을 업데이트하면 보일 수 있습니다.',
+  'message.a2ui.unknownComponent': ' — 이 앱이 모르는 컴포넌트입니다. 앱을 업데이트하면 보일 수 있습니다.',
   'message.a2ui.invalid': '그림 데이터가 올바르지 않습니다',
   'cardUi.badge.agent': '에이전트 버튼',
   'cardUi.badge.choice': '선택',
