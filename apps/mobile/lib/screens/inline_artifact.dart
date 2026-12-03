@@ -23,9 +23,17 @@ import 'artifact_preview.dart';
 /// - 머리줄(제목·판·크게 보기)은 **WebView 밖에서 앱이 그린다** — 페이지가 앱 화면을 흉내 내도 이 경계는 진짜다.
 ///
 /// ## 크기
-/// - 높이는 에이전트 힌트(120~720, 기본 360). 넘치는 내용은 WebView 안에서 스크롤한다.
+/// - 높이는 에이전트 힌트(120~720, 기본 360)이되 **화면 높이의 60%** 를 넘지 않는다([inlineViewerHeight]).
+/// - 세로 끌기는 WebView 가 가져가지 않는다([inlineViewerGestures]) — 손가락이 뷰어에 닿아도 글 목록이 밀린다.
+///   넘치는 내용은 머리줄 [크게 보기]로 본다(데스크톱의 「길고 전체로 볼 것은 카드로」와 같은 결).
 /// - 폭은 힌트(160~1600) — 글 칸보다 넓으면 칸 폭으로 줄인다. 힌트가 없으면 640(칸이 좁으면 칸 폭).
-/// - 바탕은 흰색(페이지가 바탕을 안 정해도 다크 모드에서 글자가 묻히지 않게).
+/// - 바탕은 흰색(페이지가 바탕을 안 정해도 다크 모드에서 글자가 묻히지 않게) — **내용이 뜬 뒤에만**.
+///   불러오는 중·실패 칸은 테마색이다(다크 모드에서 흰 판이 번쩍이지 않게).
+///
+/// ## 실패
+/// 서명 발급이 실패하거나, 발급 뒤 WebView 가 첫 문서를 못 받으면(오프라인·60초 만료·4xx) 실패 칸에 사유 한 줄과
+/// [다시 불러오기]를 둔다. 다시 불러오기는 **새 서명 경로**를 받아 새 WebView 를 띄운다 — 이동 판정은 그 새 주소의
+/// 첫 로드만 받는 같은 규칙을 탄다.
 ///
 /// ## 자원
 /// 서명 경로는 칸이 만들어질 때 받는다(60초짜리라 쥐고 있지 않는다). 목록이 칸을 내리면 WebView 도 내려간다.
@@ -44,6 +52,20 @@ int clampInlineHeight(int? h) =>
 
 /// 폭 힌트. 없으면 null(→ 기본 폭). 하한만 두고 상한은 글 칸 폭이 정한다([inlineViewerWidth]).
 int? clampInlineWidth(int? w) => w?.clamp(inlineViewerMinWidth, inlineViewerMaxWidth);
+
+/// 화면 높이 대비 상한 비율. 폰에서 720 은 화면 전체보다 크다.
+const double inlineViewerMaxScreenFraction = 0.6;
+
+/// 실제로 그릴 높이 — 힌트(120~720)와 화면 높이의 60% 중 작은 것. 화면이 아주 작아도 120 아래로는 줄이지 않는다.
+double inlineViewerHeight(int? hint, double screenHeight) => math.min(
+      clampInlineHeight(hint).toDouble(),
+      math.max(inlineViewerMinHeight.toDouble(), screenHeight * inlineViewerMaxScreenFraction),
+    );
+
+/// WebView 가 가져갈 몸짓 — **가로 끌기만**. 세로 끌기는 글 목록에 남긴다. 시험이 이 집합을 고정한다.
+final Set<Factory<OneSequenceGestureRecognizer>> inlineViewerGestures = {
+  Factory<HorizontalDragGestureRecognizer>(HorizontalDragGestureRecognizer.new),
+};
 
 /// 실제로 그릴 폭 — 칸 폭([available])을 넘지 않는다.
 double inlineViewerWidth(int? hint, double available) {
@@ -66,8 +88,9 @@ bool decideInlineNavigation({
     ) ==
     PreviewNavigation.allow;
 
-/// 프레임 자리. 시험은 WebView(플랫폼 뷰) 대신 이것을 바꿔 끼운다.
-typedef InlineFrameBuilder = Widget Function(BuildContext context, String url);
+/// 프레임 자리. 시험은 WebView(플랫폼 뷰) 대신 이것을 바꿔 끼운다. [onLoadFailed] 는 첫 문서를 못 받았을 때 부른다.
+typedef InlineFrameBuilder = Widget Function(
+    BuildContext context, String url, void Function(PreviewLoadFailure failure) onLoadFailed);
 
 enum _Phase { loading, ready, failed }
 
@@ -87,18 +110,26 @@ class InlineArtifactView extends StatefulWidget {
 class _InlineArtifactViewState extends State<InlineArtifactView> {
   _Phase _phase = _Phase.loading;
   String? _url;
-  bool _started = false;
+  int _attempt = 0;
+
+  /// 실패 사유 한 줄(HTTP 상태·네트워크 오류).
+  String? _detail;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (!_started) {
-      _started = true;
-      _load();
-    }
+    if (_attempt == 0) _load();
   }
 
+  /// 처음과 [다시 불러오기] 때마다 **새 서명 경로**를 받는다 — 60초짜리라 만료는 다시 받을 사유다.
   Future<void> _load() async {
+    final mine = ++_attempt;
+    if (_phase != _Phase.loading || _detail != null) {
+      setState(() {
+        _phase = _Phase.loading;
+        _detail = null;
+      });
+    }
     final api = context.app.api;
     if (api == null) {
       setState(() => _phase = _Phase.failed);
@@ -106,27 +137,46 @@ class _InlineArtifactViewState extends State<InlineArtifactView> {
     }
     try {
       final ticket = await api.issuePreview(widget.attachment.id);
-      if (!mounted) return;
+      if (!mounted || mine != _attempt) return;
       setState(() {
         _url = api.previewUrl(ticket.path);
         _phase = _Phase.ready;
       });
-    } on ApiError {
-      if (mounted) setState(() => _phase = _Phase.failed);
-    } on Object {
-      if (mounted) setState(() => _phase = _Phase.failed);
+    } on ApiError catch (e) {
+      if (!mounted || mine != _attempt) return;
+      setState(() {
+        _phase = _Phase.failed;
+        _detail = 'HTTP ${e.status}';
+      });
+    } on Object catch (e) {
+      if (!mounted || mine != _attempt) return;
+      setState(() {
+        _phase = _Phase.failed;
+        _detail = e.runtimeType.toString();
+      });
     }
+  }
+
+  /// 서명 경로는 받았는데 WebView 가 첫 문서를 못 받았다 — 흰 빈 칸으로 두지 않는다.
+  void _loadFailed(PreviewLoadFailure failure) {
+    if (!mounted || _phase != _Phase.ready) return;
+    setState(() {
+      _phase = _Phase.failed;
+      _detail = failure.reason;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final t = context.t;
     final theme = Theme.of(context);
+    final k = context.tokens;
     final ref = widget.attachment.artifact!;
-    final height = clampInlineHeight(ref.height).toDouble();
+    final height = inlineViewerHeight(ref.height, MediaQuery.sizeOf(context).height);
     final version = ref.version > 1
         ? t.artifactVersionWithPrev.replaceAll('{v}', '${ref.version}').replaceAll('{prev}', '${ref.version - 1}')
         : t.artifactVersion.replaceAll('{v}', '${ref.version}');
+    final muted = theme.textTheme.bodySmall?.copyWith(color: k.fgMuted);
     return LayoutBuilder(builder: (context, constraints) {
       final width = inlineViewerWidth(ref.width, constraints.maxWidth);
       // 부모가 폭을 꽉 조여도 힌트 폭을 지키도록 왼쪽에 붙여 느슨하게 둔다.
@@ -146,27 +196,30 @@ class _InlineArtifactViewState extends State<InlineArtifactView> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // 머리줄 — 앱이 그린다. 누르면 기존 전체 화면 미리보기로 크게 본다.
+            // 머리줄 — 앱이 그린다. 누르면 기존 전체 화면 미리보기로 크게 본다. 누르기 쉬운 높이(44)를 지킨다.
             Semantics(
               button: true,
               label: '${t.artifactOpen} ${ref.title}',
               child: InkWell(
                 key: const Key('inline-artifact-expand'),
                 onTap: () => (widget.onExpand ?? openArtifactPreview)(context, widget.attachment),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
-                  child: Row(children: [
-                    Expanded(
-                      child: Text(ref.title,
-                          key: const Key('inline-artifact-title'),
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface)),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(version, style: theme.textTheme.bodySmall),
-                    const SizedBox(width: 4),
-                    ExcludeSemantics(child: Icon(Icons.open_in_full, size: 16, color: theme.hintColor)),
-                  ]),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
+                    child: Row(children: [
+                      Expanded(
+                        child: Text(ref.title,
+                            key: const Key('inline-artifact-title'),
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface)),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(version, style: theme.textTheme.bodySmall),
+                      const SizedBox(width: 4),
+                      ExcludeSemantics(child: Icon(Icons.open_in_full, size: 16, color: theme.hintColor)),
+                    ]),
+                  ),
                 ),
               ),
             ),
@@ -174,18 +227,39 @@ class _InlineArtifactViewState extends State<InlineArtifactView> {
             SizedBox(
               key: const Key('inline-artifact-box'),
               height: height,
+              // 흰 바탕은 내용이 뜬 뒤에만. 상태 칸은 테마색(다크 모드에서 흰 판이 번쩍이지 않게).
               child: ColoredBox(
-                color: Colors.white,
+                color: _phase == _Phase.ready ? Colors.white : k.surfaceSunken,
                 child: switch (_phase) {
-                  _Phase.ready => (widget.frameBuilder ?? _defaultFrame)(context, _url!),
+                  _Phase.ready => (widget.frameBuilder ?? _defaultFrame)(context, _url!, _loadFailed),
                   _Phase.loading => Center(
-                      child: Text(t.artifactLoading,
-                          key: const Key('inline-artifact-state-loading'), style: const TextStyle(color: Colors.black54))),
+                      child: Text(t.artifactLoading, key: const Key('inline-artifact-state-loading'), style: muted)),
                   _Phase.failed => Center(
-                      child: Text(t.artifactFailed,
-                          key: const Key('inline-artifact-state-failed'),
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(color: Colors.black54))),
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(mainAxisSize: MainAxisSize.min, children: [
+                          Text(t.artifactFailed,
+                              key: const Key('inline-artifact-state-failed'),
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.bodySmall?.copyWith(color: k.fg)),
+                          if (_detail != null) ...[
+                            const SizedBox(height: 2),
+                            Text(_detail!,
+                                key: const Key('inline-artifact-state-detail'),
+                                textAlign: TextAlign.center,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: muted),
+                          ],
+                          const SizedBox(height: 8),
+                          OutlinedButton(
+                            key: const Key('inline-artifact-reload'),
+                            onPressed: _load,
+                            child: Text(t.artifactReload),
+                          ),
+                        ]),
+                      ),
+                    ),
                 },
               ),
             ),
@@ -195,13 +269,15 @@ class _InlineArtifactViewState extends State<InlineArtifactView> {
     });
   }
 
-  Widget _defaultFrame(BuildContext context, String url) => _InlineWebView(key: ValueKey(url), url: url);
+  Widget _defaultFrame(BuildContext context, String url, void Function(PreviewLoadFailure) onLoadFailed) =>
+      _InlineWebView(key: ValueKey(url), url: url, onLoadFailed: onLoadFailed);
 }
 
 class _InlineWebView extends StatefulWidget {
-  const _InlineWebView({super.key, required this.url});
+  const _InlineWebView({super.key, required this.url, required this.onLoadFailed});
 
   final String url;
+  final void Function(PreviewLoadFailure failure) onLoadFailed;
 
   @override
   State<_InlineWebView> createState() => _InlineWebViewState();
@@ -226,17 +302,37 @@ class _InlineWebViewState extends State<_InlineWebView> {
         )
             ? NavigationDecision.navigate
             : NavigationDecision.prevent,
+        // 첫 문서를 못 받으면 사유를 칸에 올린다(전체 화면 미리보기와 같은 거르기). 하위 리소스 실패·첫 로드 뒤 실패는 무시.
+        onWebResourceError: (error) {
+          // iOS 가 웹 내용 프로세스를 죽이면(첫 로드 뒤라도) 칸이 비고, 같은 주소를 다시 띄우는 것은 이동 판정이
+          // 막는다 — 실패로 넘겨 [다시 불러오기](새 서명 경로)로 잇는다.
+          if (error.errorType == WebResourceErrorType.webContentProcessTerminated) {
+            widget.onLoadFailed(PreviewLoadFailure(
+                description: error.description.isEmpty ? 'WebContentProcessTerminated' : error.description));
+            return;
+          }
+          if (_initialLoaded || error.isForMainFrame == false) return;
+          // 우리가 막은 이동(prevent)도 iOS 에서는 "취소됨" 오류로 온다 — 그건 실패가 아니다.
+          if (error.errorCode == -999 /* NSURLErrorCancelled */) return;
+          widget.onLoadFailed(PreviewLoadFailure(description: error.description));
+        },
+        onHttpError: (error) {
+          if (_initialLoaded) return;
+          final status = error.response?.statusCode;
+          if (status == null || status < 400) return;
+          final failedUrl = error.request?.uri.toString();
+          if (failedUrl != null &&
+              failedUrl != widget.url &&
+              !decideInlineNavigation(requested: failedUrl, initial: widget.url, isMainFrame: true, initialLoaded: false)) {
+            return;
+          }
+          widget.onLoadFailed(PreviewLoadFailure(status: status));
+        },
         onPageFinished: (_) => _initialLoaded = true,
       ))
       ..loadRequest(Uri.parse(widget.url));
   }
 
-  // 칸 안에서 끌면 안쪽이 스크롤된다(넘치는 내용은 안에서 본다). 칸 밖을 끌면 글 목록이 스크롤된다.
-  static final _gestures = <Factory<OneSequenceGestureRecognizer>>{
-    Factory<VerticalDragGestureRecognizer>(VerticalDragGestureRecognizer.new),
-    Factory<HorizontalDragGestureRecognizer>(HorizontalDragGestureRecognizer.new),
-  };
-
   @override
-  Widget build(BuildContext context) => WebViewWidget(controller: _controller, gestureRecognizers: _gestures);
+  Widget build(BuildContext context) => WebViewWidget(controller: _controller, gestureRecognizers: inlineViewerGestures);
 }
