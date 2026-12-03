@@ -551,6 +551,7 @@ impl Watcher {
             parent,
             row.rev,
             &plan_progress(&row.doc, &map),
+            &row.doc,
         )
         .await?;
         tx.commit().await?;

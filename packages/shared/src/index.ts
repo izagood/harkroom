@@ -3201,9 +3201,11 @@ export type WsServerEvent =
    * 스레드 계획판이 바뀌었다(P1). `progress` 는 **청중 기준**으로 센다 — 연결 그룹은 부모 채널 청중이 다 볼 수 있는
    * 자식(public standard 채널이거나 같은 채널)만 열고 나머지는 볼 수 없음으로 센다. 그래서 사람마다 다를 수 없고
    * 목록 칩에 그대로 쓴다. 패널은 `GET /threads/:rootId/plan` 으로 자기 권한 값을 받는다. 계획이 지워졌으면 `rev`·`progress` 가 null.
+   * `progress.undisposed`(「손볼 곳」 단계 수)는 서버가 읽었을 때만 실린다 — 목록 행의 `planProgress.undisposed` 와 같은 셈이다.
+   * 없으면 「모른다」다(옛 서버·판정이 꺼진 서버).
    */
   | { type: 'thread.plan.changed'; channelId: string; rootId: string; rev: number | null;
-      progress: import('./planGraph.js').PlanProgress | null; audience: 'all' | string[] };
+      progress: (import('./planGraph.js').PlanProgress & { undisposed?: number }) | null; audience: 'all' | string[] };
 
 /** 채널 목록 행에 싣는 계획 진행률 — 진행률에 판 번호를 붙여 열린 패널이 다시 읽을지 견준다. */
 export type ThreadPlanProgress = import('./planGraph.js').PlanProgress & {
@@ -3214,8 +3216,8 @@ export type ThreadPlanProgress = import('./planGraph.js').PlanProgress & {
    */
   updatedAt?: string;
   /**
-   * 「손볼 곳」 단계 수 — 서버의 단계 처분 판정에서 미처분으로 남은 단계. **없으면 「모른다」다** — 실시간 이벤트·쓰기 응답·옛 서버·
-   * 판정이 꺼진 서버에는 없다. 화면은 `planUndisposedCount` 로 읽는다(수가 아니거나 음수면 모름, 단계 수를 넘으면 단계 수로 자른다).
+   * 「손볼 곳」 단계 수 — 서버의 단계 처분 판정에서 미처분으로 남은 단계. **없으면 「모른다」다** — 쓰기 응답·옛 서버·
+   * 판정이 꺼진 서버에는 없다(실시간 이벤트는 서버가 읽었을 때 싣는다). 화면은 `planUndisposedCount` 로 읽는다(수가 아니거나 음수면 모름, 단계 수를 넘으면 단계 수로 자른다).
    */
   undisposed?: number;
 };

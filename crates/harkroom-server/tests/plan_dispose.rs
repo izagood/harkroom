@@ -572,6 +572,40 @@ async fn dispose_snapshot_is_written_and_shown() {
     );
     assert_eq!(listed(true).await["undisposed"], 3);
 
+    // 실시간 이벤트(`thread.plan.changed`)에 싣는 수 — 쓰는 트랜잭션 안에서 **새 판 문서**로 센다(목록 행과 같은 셈).
+    {
+        use harkroom_server::core::mcp::plan_write::{EVENT_DISPOSE_SQL, undisposed_with};
+        let stored: Value = serde_json::from_str(&doc).unwrap();
+        let mut ended = stored.clone();
+        ended["steps"][0]["state"] = json!("done");
+        let mut tx = admin.begin().await.unwrap();
+        assert_eq!(
+            undisposed_with(&mut tx, EVENT_DISPOSE_SQL, &root, &stored).await,
+            Some(3)
+        );
+        // 아직 저장되지 않은 새 판에서 끝난 단계는 바로 빠진다.
+        assert_eq!(
+            undisposed_with(&mut tx, EVENT_DISPOSE_SQL, &root, &ended).await,
+            Some(2)
+        );
+        // 읽기가 실패해도(그 칸을 못 읽는 풀) 수만 빠지고 바깥 트랜잭션은 산다.
+        let broken =
+            "select no_such_column::text, 0::int8 from thread_plan where root_id = $1::uuid";
+        assert_eq!(undisposed_with(&mut tx, broken, &root, &stored).await, None);
+        let alive: i32 = sqlx::query_scalar("select 1")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(alive, 1);
+        // 계획 행이 없으면 모른다.
+        let nobody = "00000000-0000-0000-0000-000000000000";
+        assert_eq!(
+            undisposed_with(&mut tx, EVENT_DISPOSE_SQL, nobody, &stored).await,
+            None
+        );
+        tx.rollback().await.unwrap();
+    }
+
     // 문서에서 끝난 단계는 다음 훑기 전에도 바로 빠진다. s1 이 끝나면 s4 는 다음 훑기에서 새 미처분이 된다.
     run(
         &admin,
