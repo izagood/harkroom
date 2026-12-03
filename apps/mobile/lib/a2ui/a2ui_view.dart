@@ -1430,14 +1430,24 @@ class _A2uiStatusRow extends StatelessWidget {
             ),
             if (value.isNotEmpty) ...[
               const SizedBox(width: 8),
-              Container(
-                key: Key('a2ui-status-badge-${c['id']}'),
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
-                decoration: BoxDecoration(
-                  border: Border.all(color: k.border),
-                  borderRadius: BorderRadius.circular(999),
+              // 배지는 이름(Expanded)과 1:1 로 나눠 반을 넘지 않는다 — 좁은 폭(Card 안 등)에서 긴 값은 말줄임.
+              // Align 으로 오른쪽에 붙여 짧은 값은 지금처럼 줄 끝에 선다(데스크톱 max-w-[50%] truncate 와 같은 꼴).
+              Flexible(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Container(
+                    key: Key('a2ui-status-badge-${c['id']}'),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+                    decoration: BoxDecoration(
+                      border: Border.all(color: k.border),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(value,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: size * 0.8, color: k.fgMuted)),
+                  ),
                 ),
-                child: Text(value, maxLines: 1, style: TextStyle(fontSize: size * 0.8, color: k.fgMuted)),
               ),
             ],
           ]),

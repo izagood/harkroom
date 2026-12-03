@@ -675,7 +675,7 @@ export function A2uiStatusRow({ node }: { node: A2uiComponent }) {
       <div aria-hidden="true" className="flex items-center justify-between gap-2">
         <span className="min-w-0 truncate text-[0.88em] text-fg-muted">{label}</span>
         {value && (
-          <span data-testid="a2ui-status-badge" className="flex-none whitespace-nowrap rounded-full border border-border px-2 text-[0.8em] leading-[18px] text-fg-muted">
+          <span data-testid="a2ui-status-badge" className="min-w-0 max-w-[50%] truncate rounded-full border border-border px-2 text-[0.8em] leading-[18px] text-fg-muted">
             {value}
           </span>
         )}
