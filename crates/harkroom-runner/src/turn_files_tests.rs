@@ -42,6 +42,29 @@ fn extra_skips_harkroom_avcs_and_keeps_order() {
     assert_eq!(read_mcp_servers(&p).unwrap().len(), 4);
 }
 
+/// 프리셋 avcs 는 파일의 `avcs` 항목을 따른다 — 오퍼레이터가 뺀 기기에서만 뺀다. 못 읽는 파일은 전처럼 싣는다.
+#[test]
+fn codex_preset_avcs_follows_the_config_file() {
+    let d = tmp("avcs");
+    let with = d.join("with.json");
+    fs::write(
+        &with,
+        r#"{"mcpServers":{"harkroom":{"command":"/op"},"avcs":{"command":"avcs","args":["mcp"]}}}"#,
+    )
+    .unwrap();
+    assert!(codex_preset_avcs(&with));
+    let without = d.join("without.json");
+    fs::write(&without, r#"{"mcpServers":{"harkroom":{"command":"/op"}}}"#).unwrap();
+    assert!(!codex_preset_avcs(&without));
+    // 읽힌 빈 표도 「없다」다.
+    fs::write(d.join("empty.json"), "{}").unwrap();
+    assert!(!codex_preset_avcs(&d.join("empty.json")));
+    // 없는 파일·깨진 파일은 전과 같이 싣는다.
+    assert!(codex_preset_avcs(&d.join("none.json")));
+    fs::write(d.join("bad.json"), "{").unwrap();
+    assert!(codex_preset_avcs(&d.join("bad.json")));
+}
+
 #[test]
 fn missing_or_broken_file_is_refused_without_path_in_display() {
     let d = tmp("bad");

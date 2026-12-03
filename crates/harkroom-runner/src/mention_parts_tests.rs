@@ -984,8 +984,34 @@ fn attempt_command_carries_codex_extra_mcp() {
             assert!(argv.contains("mcp_servers.github.url="), "{argv}");
             // 프리셋 avcs·harkroom 은 그대로 — 파일의 avcs(`/bin/avcs`)를 추가로 겹쳐 싣지 않는다.
             assert!(!argv.contains("/bin/avcs"), "{argv}");
+            // 파일에 avcs 가 있으니 프리셋 avcs 가 실린다.
+            assert!(cmd.preset_avcs);
+            assert!(argv.contains("mcp_servers.avcs.command="), "{argv}");
         }
     }
+    // 오퍼레이터가 avcs 를 뺀 파일(이 기기 PATH 에 avcs 없음) — codex 프리셋도 avcs 를 싣지 않는다. 배선이 빠지면 빨개진다.
+    let bare = w.root.join("mcp-no-avcs.json");
+    std::fs::write(
+        &bare,
+        r#"{"mcpServers":{"harkroom":{"command":"/bin/op","args":["mcp-bridge"]},"github":{"url":"https://example.invalid/mcp"}}}"#,
+    )
+    .unwrap();
+    let bare_s: &'static str = Box::leak(bare.to_string_lossy().into_owned().into_boxed_str());
+    let mut p = parts(&w, &store, &stale, false);
+    p.harness = AgentHarness::Codex;
+    p.base.harness = AgentHarness::Codex;
+    p.base.mcp_config_path = bare_s;
+    p.codex_home = Some(PathBuf::from("/state/codex-home"));
+    p.prepare(&target(), None, true, "t-1").unwrap();
+    let cmd = p.command_for("t-1").unwrap();
+    assert!(!cmd.preset_avcs);
+    let argv = crate::turn_command::build_turn_command(&cmd, &BTreeMap::new(), Path::new("/home"))
+        .unwrap()
+        .args
+        .join(" ");
+    assert!(!argv.contains("mcp_servers.avcs."), "{argv}");
+    assert!(argv.contains("mcp_servers.harkroom.command="), "{argv}");
+    assert!(argv.contains("mcp_servers.github.url="), "{argv}");
     // 못 읽으면 빈 표로 띄운다(띄우기는 막지 않는다).
     let mut p = parts(&w, &store, &stale, false);
     p.harness = AgentHarness::Codex;
@@ -993,6 +1019,8 @@ fn attempt_command_carries_codex_extra_mcp() {
     p.base.mcp_config_path = "/nonexistent/mcp.json";
     p.prepare(&target(), None, true, "t-1").unwrap();
     assert!(p.command_for("t-1").unwrap().extra_mcp_servers.is_empty());
+    // 못 읽은 파일로는 avcs 를 빼지 않는다(전과 같다).
+    assert!(p.command_for("t-1").unwrap().preset_avcs);
 }
 
 /// o1: 기동 때 정한 opencode 격리 홈이 시도 명령 옵션까지 간다(`attempt_cmd`). 빠지면 opencode·kilo 턴은 조립에서 안 뜬다.

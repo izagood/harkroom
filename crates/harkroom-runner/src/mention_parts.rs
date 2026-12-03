@@ -394,6 +394,8 @@ struct Current {
     omp_thread: Option<crate::omp_home::OmpThreadDirs>,
     /// 이 시도에 실을 추가 MCP(harkroom·avcs 밖, 정본 `readTurnMcp`) — codex 만 argv 로 싣는다. 그 밖의 하네스는 빈 표.
     extra_mcp: Vec<(String, crate::turn_files::McpServerEntry)>,
+    /// 이 시도의 codex 프리셋이 avcs 를 싣는가 — 설정 파일을 따른다(`turn_files::codex_preset_avcs`).
+    preset_avcs: bool,
 }
 
 impl Current {
@@ -626,6 +628,14 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
                 );
                 Vec::new()
             })
+    }
+
+    /// 이 시도의 codex 프리셋이 avcs 를 싣는가 — 오퍼레이터가 이 기기에서 avcs 를 뺐으면(설정 파일에 없음) 싣지 않는다.
+    /// codex 가 아니거나 설정 경로가 없으면 `true`(다른 하네스는 이 값을 안 쓴다).
+    fn turn_preset_avcs(&self) -> bool {
+        self.harness != crate::adapter::AgentHarness::Codex
+            || self.base.mcp_config_path.is_empty()
+            || crate::turn_files::codex_preset_avcs(Path::new(self.base.mcp_config_path))
     }
 
     /// 이 시도의 감시 자리 — `spawn` 이 sink 와 감시 루프에 넘기는 것. `bind_live(Some)` 이 시도마다 새로 만든다.
@@ -1158,6 +1168,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             turn_pi_home,
             omp_thread,
             extra_mcp: self.turn_extra_mcp(),
+            preset_avcs: self.turn_preset_avcs(),
         });
         Ok(AttemptPrep {
             key: self.key.clone(),
@@ -1718,6 +1729,7 @@ fn attempt_cmd<'s>(
     cmd.pi_home = homes.pi;
     cmd.opencode_turn_config = homes.opencode_turn_config;
     cmd.extra_mcp_servers = &c.extra_mcp;
+    cmd.preset_avcs = c.preset_avcs;
     // omp: 러너 홈·스레드 자리·작업 폴더(조립이 cwd 가 작업 폴더 밖인지 본다). 스레드 자리가 없으면 조립에서 안 뜬다.
     if let Some(t) = c.omp_thread.as_ref() {
         cmd.omp_home = homes.omp;
