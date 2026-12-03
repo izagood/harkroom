@@ -525,6 +525,16 @@ export interface AppState {
   applyThreadPlanProgress(channelId: string, rootId: string, planProgress: ThreadPlanProgress | null): void;
   removeMessage(channelId: string, messageId: string): void;
   /**
+   * **페이지가 말한 범위에서 그 페이지에 없는 줄을 뺀다** — 끊긴 사이 지워진 줄이다(삭제 이벤트는 끊긴 소켓과
+   * 함께 지나갔다). `keep` 은 그 페이지에 실린 id, `scope` 는 그 페이지가 「이 안의 줄은 이것이 전부」라고
+   * 말한 범위다(seq `[lo, hi]`, `threadRootId` 가 있으면 그 스레드의 답글만). 페이지를 보낸 뒤(`asOf`) 실시간으로
+   * 닿은 줄은 빼지 않는다 — 그 페이지는 그 줄을 모른다. 뺀 줄을 돌려준다(부른 쪽이 답글 수·열린 스레드를 맞춘다).
+   */
+  pruneMissing(
+    channelId: string, keep: ReadonlySet<string>,
+    scope: { lo: number; hi: number; threadRootId?: string }, asOf: number,
+  ): MessageRow[];
+  /**
    * 사람이 고른 상태를 반영한다(#186). `online` 은 **건드리지 않는다** — 연결 여부는
    * presence 이벤트만이 정한다. 둘을 한 자리에서 갱신하면 상태 변경이 연결 표시를
    * 흔들어, 소켓이 멀쩡한 사람이 잠깐 회색으로 보인다.
@@ -751,6 +761,20 @@ export function createAppStore() {
       const rows = get().messages[channelId];
       if (!rows) return;
       set({ messages: { ...get().messages, [channelId]: rows.filter((m) => m.id !== messageId) } });
+    },
+    pruneMissing: (channelId, keep, scope, asOf) => {
+      const rows = get().messages[channelId];
+      if (!rows) return [];
+      const gone = rows.filter((m) => !keep.has(m.id)
+        && m.seq >= scope.lo && m.seq <= scope.hi
+        && (scope.threadRootId === undefined || m.threadRootId === scope.threadRootId)
+        && (liveTouched.get(m.id) ?? 0) <= asOf);
+      if (!gone.length) return gone;
+      const ids = new Set(gone.map((m) => m.id));
+      // 지운 줄도 차례를 올린다 — 더 먼저 보낸 페이지가 늦게 와서 되살리지 않게(`removeMessage` 와 같다).
+      for (const id of ids) touch(id);
+      set({ messages: { ...get().messages, [channelId]: rows.filter((m) => !ids.has(m.id)) } });
+      return gone;
     },
     applyStatus: (accountId, status, statusText) => {
       const cur = get().accounts[accountId];

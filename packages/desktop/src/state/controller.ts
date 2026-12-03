@@ -267,6 +267,51 @@ export class Controller {
     this.staleSinceReconnect.delete(channelId);
     // 이 페이지는 「가장 오래된 줄부터 최신까지」를 말한다(첫 페이지와 같다).
     if (page.messages.length) this.addCoverage(channelId, Math.min(...page.messages.map((m) => m.seq)), Infinity);
+    const gone = this.dropGone(channelId, page, Controller.pageScope(page.messages, Controller.SINCE_PAGE_LIMIT));
+    // 루트가 사라진 스레드를 열어 두지 않는다(`message.deleted` 와 같다).
+    const now = this.store.getState();
+    if (now.activeChannelId === channelId && gone.some((m) => m.id === now.threadRootId)) now.set({ threadRootId: null });
+    this.store.getState().upsertMessages(channelId, page.messages, page.asOf);
+  }
+
+  /**
+   * 「최신 N 줄」 페이지가 **이것이 전부라고 말하는 seq 범위**. 꽉 찬 페이지는 가장 오래된 줄부터, 덜 찬 페이지는
+   * 처음부터다. 위 끝은 두지 않는다 — 끊긴 사이 **맨 끝 줄**이 지워졌으면 받은 가장 새 줄보다 뒤에 있다. 조회를
+   * 보낸 뒤에 생긴 줄은 실시간 이벤트로 오고, 그런 줄은 `pruneMissing` 의 `asOf` 가 지킨다.
+   */
+  private static pageScope(rows: MessageRow[], limit: number): { lo: number; hi: number } {
+    return { lo: rows.length >= limit ? Math.min(...rows.map((m) => m.seq)) : -Infinity, hi: Infinity };
+  }
+
+  /**
+   * **다시 받은 페이지에 없는 줄을 손에서 뺀다**(끊긴 사이 지워진 글 — security P8). `upsertMessages` 는 받은
+   * 줄을 넣기만 해서, 삭제 이벤트를 놓친 줄은 다시 받아도 화면에 남았다. 하는 일은 `message.deleted` 이벤트와
+   * 같다: 줄을 빼고, 답글이면 뿌리의 수를 줄인다. 뿌리가 이 페이지에 실려 있으면 수는 건드리지 않는다 — 곧
+   * 넣을 그 줄이 서버가 센 수를 들고 있다. 뺀 줄을 돌려준다 — 열린 스레드를 닫을지는 부른 쪽이 정한다.
+   */
+  private dropGone(
+    channelId: string, page: MessagePage, scope: { lo: number; hi: number; threadRootId?: string },
+  ): MessageRow[] {
+    if (page.asOf === undefined) return [];
+    const keep = new Set(page.messages.map((m) => m.id));
+    const gone = this.store.getState().pruneMissing(channelId, keep, scope, page.asOf);
+    for (const m of gone) {
+      if (m.threadRootId && !keep.has(m.threadRootId)) {
+        this.store.getState().bumpThreadCounts(channelId, m.threadRootId, -1, countsAsReply(m.kind));
+      }
+    }
+    return gone;
+  }
+
+  /** 스레드 최신 페이지(뿌리 + 최신 답글 N)를 넣는다 — 그 페이지에 없는 답글·뿌리는 뺀다(`dropGone`). */
+  private applyThreadLatest(channelId: string, rootId: string, page: MessagePage): void {
+    const replies = page.messages.filter((m) => m.threadRootId === rootId);
+    this.dropGone(channelId, page, { ...Controller.pageScope(replies, Controller.SINCE_PAGE_LIMIT), threadRootId: rootId });
+    // 뿌리가 페이지에 없으면 뿌리도 지워진 것이다(답글이 남은 뿌리는 자리표시자 행으로 온다).
+    if (!page.messages.some((m) => m.id === rootId)) {
+      const root = (this.store.getState().messages[channelId] ?? []).find((m) => m.id === rootId);
+      if (root) this.dropGone(channelId, page, { lo: root.seq, hi: root.seq });
+    }
     this.store.getState().upsertMessages(channelId, page.messages, page.asOf);
   }
 
@@ -1323,7 +1368,7 @@ export class Controller {
     };
     let page;
     try {
-      page = await this.messagesPage(channelId, { thread: rootId });
+      page = await this.messagesPage(channelId, { thread: rootId, limit: Controller.SINCE_PAGE_LIMIT });
     } catch (e) {
       if (!here()) throw e;
       const status = e instanceof ApiError ? e.status : 0;
@@ -1338,8 +1383,13 @@ export class Controller {
       throw e;
     }
     if (!here()) return;
-    this.store.getState().upsertMessages(channelId, page.messages, page.asOf);
+    this.applyThreadLatest(channelId, rootId, page);
     if (this.store.getState().threadFetch?.rootId === rootId) this.store.getState().set({ threadFetch: null });
+    // 끊긴 사이 흔적까지 사라진 스레드 — 패널을 닫고 까닭을 말한다(`openThread` 의 같은 판정).
+    if (page.messages.length === 0) {
+      this.store.getState().set({ threadRootId: null });
+      this.store.getState().pushNotice(this.t()('notice.threadGone'));
+    }
   }
 
   /** 열린 스레드를 서버에서 못 받았다고 적는다(시안 ②④⑥). 소켓이 붙어 있으면 「응답 없음」이다. */
@@ -1808,7 +1858,11 @@ export class Controller {
     // 스레드 조회는 채널 열기를 **기다리지 않고 같이 낸다** — 예전에는 채널 조회가 끝난 뒤에야 물어
     // 다른 채널의 스레드(인박스에서 답글 열기)가 왕복 둘이었다. 두 응답은 같은 채널 목록에 upsert
     // 로 합쳐지므로 어느 쪽이 먼저 와도 결과가 같다. 패널은 채널 열기가 끝난 뒤에 세운다(위 이유).
-    const pagePromise = opts.prefetched ?? this.messagesPage(channelId, { thread: rootId, around: opts.aroundSeq });
+    // 창(`around`)이 아닌 조회는 「뿌리 + 최신 답글」이다 — 상한을 적어 보내야 그 페이지에 없는 답글을 지워진 것으로 읽을 수 있다.
+    const latest = !opts.prefetched && opts.aroundSeq === undefined;
+    const pagePromise = opts.prefetched ?? this.messagesPage(channelId, latest
+      ? { thread: rootId, limit: Controller.SINCE_PAGE_LIMIT }
+      : { thread: rootId, around: opts.aroundSeq });
     pagePromise.catch(() => undefined);
     // 「받아 둔 것」은 **답글**이다 — 뿌리만으로는 치지 않는다(designer s1). 같은 채널이면 뿌리는 거의
     // 늘 채널 목록에 있어서, 뿌리 한 줄로 패널을 세우면 `threadState` 가 `[뿌리]` 를 `done` 으로 읽어
@@ -1865,7 +1919,8 @@ export class Controller {
       );
       return;
     }
-    this.store.getState().upsertMessages(channelId, page.messages, page.asOf);
+    if (latest) this.applyThreadLatest(channelId, rootId, page);
+    else this.store.getState().upsertMessages(channelId, page.messages, page.asOf);
     if (stillOpen() && this.store.getState().threadFetch?.rootId === rootId) this.store.getState().set({ threadFetch: null });
     // 머리 줄의 모델 칩(079). 열기를 막지 않는다 — 못 받으면 키가 없어 칩이 서지 않을 뿐이다.
     this.swallow(this.loadThreadAgentModels(channelId, rootId));
@@ -2128,8 +2183,8 @@ export class Controller {
    * 그대로 둔다. 한 줄도 없으면 `false`(그 스레드는 없다 — 창이 빈 상태로 알린다, 판 3 3b).
    */
   async loadThreadForWindow(channelId: string, rootId: string): Promise<boolean> {
-    const page = await this.messagesPage(channelId, { thread: rootId });
-    this.store.getState().upsertMessages(channelId, page.messages, page.asOf);
+    const page = await this.messagesPage(channelId, { thread: rootId, limit: Controller.SINCE_PAGE_LIMIT });
+    this.applyThreadLatest(channelId, rootId, page);
     this.swallow(this.loadThreadAgentModels(channelId, rootId));
     return page.messages.length > 0;
   }
