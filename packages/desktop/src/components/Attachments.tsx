@@ -581,7 +581,7 @@ export function Attachments({ attachments, from = 'channel', message }: {
       {attachments.filter((a) => !covers.has(a.id)).map((a) => (
         <div key={a.id}>
           {a.artifact?.display === 'inline'
-            ? <InlineArtifact attachment={a} from={from} />
+            ? <InlineArtifact attachment={a} />
             : a.artifact
             ? <ArtifactCard attachment={a} from={from} cover={attachments.find((c) => c.id === a.artifact!.coverAttachmentId) ?? null} />
             : <Attachment attachment={a} message={message} />}

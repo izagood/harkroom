@@ -9,8 +9,8 @@
 //!   거울과 다른 점은 `work_id` 하나다 — 그 스레드에서 그 에이전트가 맡은 열린 작업 가운데 가장 새것을 적는다(없으면 빈다).
 //! - 열쇠는 (글, 계정들)이다. inbox 줄을 어떤 문장으로 넣었든(골든 문장 포함) 그 뒤에 [`along`] 한 번이면 된다 —
 //!   그 글·그 계정의 inbox 줄 가운데 아직 깨움이 없는 것을 모두 옮기고, 사유가 바뀐 줄(위임 줄 바꿔 적기)은 사유를 맞춘다.
-//! - **부른 쪽 트랜잭션을 깨지 않는다.** savepoint 안에서 돌고, 실패하면 그 savepoint 만 되돌린 뒤 오류 종류만 적는다
-//!   (inbox 줄은 그대로 남는다 — 거울이 채운다). 트랜잭션 밖에서 불리면 savepoint 가 거절되어 아무것도 쓰지 않는다.
+//! - **실패는 부른 쪽으로 올린다**(E3-5). 한 묶음(트랜잭션 안이면 savepoint, 밖이면 자기 트랜잭션)으로 돌고, 실패하면 그 묶음을
+//!   되돌린 뒤 오류를 돌려준다. 거울 루프가 없어져 여기서 빠진 깨움을 뒤에 채울 길이 없기 때문이다.
 //! - 칸 넷(E3-1): `wire_id`(러너에게 나갈 숫자 id — inbox 줄이 있으면 그 줄의 id)·`team_id`·`via_edit`·`stale_notified_at` 을
 //!   inbox 줄에서 베낀다. 이 칸을 읽는 경로는 아직 없다.
 //! - 단독 쓰기([`write_alone`]): inbox 줄 없이 깨움 행 하나를 쓴다. `wire_id` 는 **inbox PK 수열**에서 뽑는다 — 숫자 공간이
@@ -19,12 +19,8 @@
 //! - 읽음: inbox 줄을 읽음으로 바꾸는 자리는 [`READ_CLOSE_SQL`] 한 문장으로 깨움도 같이 닫는다([`mark_read`]).
 //!   실패하면 옛 문장으로 다시 한다 — 읽음 처리는 스위치 때문에 실패하지 않는다.
 use sqlx::{PgConnection, PgPool};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 스위치 환경 변수.
-pub const SWITCH_ENV: &str = "HARKROOM_WAKE_WRITE";
-
-/// 같이 쓰기가 쓰는 권한(표, 권한) — 없으면 `main.rs` 가 켜지 않는다.
 pub const WAKE_WRITE_PRIVILEGES: &[(&str, &str)] = &[
     ("wake", "SELECT"),
     ("wake", "INSERT"),
@@ -39,26 +35,9 @@ pub const WAKE_WRITE_PRIVILEGES: &[(&str, &str)] = &[
 /// 만으로 번호가 매겨지므로 이 권한은 따로 줘야 한다.
 pub const WAKE_ALONE_SEQUENCES: &[(&str, &str)] = &[("inbox_id_seq", "USAGE")];
 
-static ON: AtomicBool = AtomicBool::new(false);
-
-/// 스위치 글자를 읽는다 — `on` 만 켬이다. 없거나 모르는 값이면 꺼짐(기본). 앞뒤 공백·대소문자는 가리지 않는다.
-pub fn parse_switch(raw: Option<&str>) -> bool {
-    raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() == Some("on")
-}
-
-/// 환경 변수 [`SWITCH_ENV`] 에서 읽는다.
-pub fn switch_from_env() -> bool {
-    parse_switch(std::env::var(SWITCH_ENV).ok().as_deref())
-}
-
-/// 같이 쓰기를 켠다(프로세스에 한 번, `main.rs` 가 권한을 본 뒤).
-pub fn enable() {
-    ON.store(true, Ordering::Relaxed);
-}
-
-/// 켜져 있나.
-pub fn enabled() -> bool {
-    ON.load(Ordering::Relaxed)
+/// E3-5 부터 늘 켜져 있다(스위치 걷음).
+pub const fn enabled() -> bool {
+    true
 }
 
 /// 글 `$1` 로 계정들 `$2` 에게 간 에이전트 inbox 줄 가운데 아직 깨움이 없는 것을 옮긴다. 거울 문장과 같은 모양 + `work_id`.
@@ -155,47 +134,43 @@ async fn along_inner(
     Ok(())
 }
 
-/// inbox 줄을 넣은(또는 사유를 바꿔 적은) 직후, 같은 트랜잭션에서 부른다. 꺼져 있으면 아무것도 하지 않는다. 던지지 않는다.
-pub async fn along(conn: &mut PgConnection, message_id: &str, accounts: &[String]) {
-    if !enabled() || accounts.is_empty() {
-        return;
+/// inbox 줄을 넣은(또는 사유를 바꿔 적은) 직후, 같은 트랜잭션에서 부른다. 실패는 부른 쪽으로 올린다(E3-5) — 거울이 없어져
+/// 여기서 빠진 깨움을 뒤에 채울 길이 없다. 부른 쪽 트랜잭션이 통째로 되돌아가야 inbox 줄만 남는 일이 없다.
+pub async fn along(
+    conn: &mut PgConnection,
+    message_id: &str,
+    accounts: &[String],
+) -> Result<(), sqlx::Error> {
+    if accounts.is_empty() {
+        return Ok(());
     }
-    write_now(conn, message_id, accounts).await;
+    write_now(conn, message_id, accounts).await
 }
 
-/// [`along`] 의 몸 — 같이 쓰기 스위치를 보지 않는다(시험이 직접 부른다). 쓰기 중단([`super::wake_only::writes`])은 따른다.
-pub async fn write_now(conn: &mut PgConnection, message_id: &str, accounts: &[String]) {
-    write_mode(conn, message_id, accounts, super::wake_only::writes()).await;
+/// [`along`] 의 몸(시험이 직접 부른다). 쓰기 중단([`super::wake_only::writes`])은 따른다.
+pub async fn write_now(
+    conn: &mut PgConnection,
+    message_id: &str,
+    accounts: &[String],
+) -> Result<(), sqlx::Error> {
+    write_mode(conn, message_id, accounts, true).await
 }
 
-/// [`write_now`] 의 몸 — `alone` 이면 옮긴 에이전트 inbox 줄을 지운다(E3-4, 시험이 직접 부른다). 실패하면 savepoint 째 되돌아가
-/// inbox 줄이 남는다(거울이 채운다).
+/// [`write_now`] 의 몸 — `alone` 이면 옮긴 에이전트 inbox 줄을 지운다(E3-4, 시험이 직접 부른다). 한 묶음으로 돈다:
+/// 트랜잭션 안이면 savepoint, 밖이면 자기 트랜잭션(`Connection::begin`). 실패하면 그 묶음째 되돌리고 **오류를 돌려준다**.
 pub async fn write_mode(
     conn: &mut PgConnection,
     message_id: &str,
     accounts: &[String],
     alone: bool,
-) {
-    if let Err(e) = sqlx::query("savepoint wake_write")
-        .execute(&mut *conn)
-        .await
-    {
-        eprintln!("wake_write: skipped ({})", kind_of(&e));
-        return;
-    }
-    if let Err(e) = along_inner(conn, message_id, accounts, alone).await {
+) -> Result<(), sqlx::Error> {
+    use sqlx::Connection;
+    let mut tx = conn.begin().await?;
+    if let Err(e) = along_inner(&mut tx, message_id, accounts, alone).await {
         eprintln!("wake_write: failed ({})", kind_of(&e));
-        if sqlx::query("rollback to savepoint wake_write")
-            .execute(&mut *conn)
-            .await
-            .is_err()
-        {
-            return;
-        }
+        return Err(e);
     }
-    let _ = sqlx::query("release savepoint wake_write")
-        .execute(&mut *conn)
-        .await;
+    tx.commit().await
 }
 
 /// inbox 줄을 지운 직후, 같은 트랜잭션(또는 같은 연결)에서 부른다. 꺼져 있으면 아무것도 하지 않는다. 던지지 않는다.
@@ -257,11 +232,12 @@ pub async fn write_alone(
 }
 
 /// [`along`] 의 계정 하나짜리.
-pub async fn along_one(conn: &mut PgConnection, message_id: &str, account: &str) {
-    if !enabled() {
-        return;
-    }
-    write_now(conn, message_id, &[account.to_owned()]).await;
+pub async fn along_one(
+    conn: &mut PgConnection,
+    message_id: &str,
+    account: &str,
+) -> Result<(), sqlx::Error> {
+    write_now(conn, message_id, &[account.to_owned()]).await
 }
 
 /// 자기 inbox 줄을 읽음으로 — 켜져 있으면 깨움도 같은 문장에서 닫는다. 돌려주는 수는 읽음으로 바뀐 inbox 줄 수.
@@ -303,23 +279,9 @@ pub(crate) fn kind_of(e: &sqlx::Error) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loops::wake_mirror::MIRROR_SQL;
 
     #[test]
-    fn switch_is_off_unless_on() {
-        assert!(!parse_switch(None));
-        assert!(!parse_switch(Some("")));
-        assert!(!parse_switch(Some("off")));
-        assert!(!parse_switch(Some("shadow")));
-        assert!(!parse_switch(Some("1")));
-        assert!(parse_switch(Some("on")));
-        assert!(parse_switch(Some(" ON ")));
-        // 프로세스 기본은 꺼짐이다(`enable` 을 부르는 곳은 `main.rs` 하나).
-        assert!(!enabled());
-    }
-
-    #[test]
-    fn same_shape_and_key_as_mirror() {
+    fn along_keeps_agent_filter_and_key() {
         // 거울과 같은 걸러내기·같은 중복 방지 키 — 한 inbox 줄은 어느 쪽이 먼저 쓰든 한 번만 들어간다.
         for part in [
             "join account a on a.id = i.account_id and a.kind = 'agent'",
@@ -329,7 +291,6 @@ mod tests {
             "on conflict (inbox_id) do nothing",
         ] {
             assert!(ALONG_SQL.contains(part), "{part}");
-            assert!(MIRROR_SQL.contains(part), "{part}");
         }
         assert!(ALONG_SQL.ends_with("on conflict (inbox_id) do nothing"));
         assert!(ALONG_SQL.contains("i.reason, i.id, i.created_at"));
@@ -338,12 +299,10 @@ mod tests {
     #[test]
     fn four_columns_come_from_the_inbox_row() {
         // `wire_id` 는 inbox 줄의 id 그대로다 — 러너에게 나가던 번호가 바뀌지 않는다.
-        for sql in [ALONG_SQL, MIRROR_SQL] {
-            assert!(sql.contains("wire_id, team_id, via_edit, stale_notified_at) "));
-            assert!(
-                sql.contains("i.created_at, i.id, i.team_id, i.via_edit, i.stale_notified_at ")
-            );
-        }
+        assert!(ALONG_SQL.contains("wire_id, team_id, via_edit, stale_notified_at) "));
+        assert!(
+            ALONG_SQL.contains("i.created_at, i.id, i.team_id, i.via_edit, i.stale_notified_at ")
+        );
     }
 
     #[test]

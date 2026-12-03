@@ -14,7 +14,10 @@ type Opts = { since?: number; before?: number; thread?: string } | undefined;
 function fakeServer(rows: Record<string, MessageRow[]>) {
   const messages = vi.fn(async (channelId: string, opts?: Opts) => {
     const all = rows[channelId] ?? [];
-    if (opts?.before !== undefined || opts?.thread) return { messages: [], hasMore: false };
+    if (opts?.before !== undefined) return { messages: [], hasMore: false };
+    if (opts?.thread) {
+      return { messages: all.filter((m) => m.id === opts.thread || m.threadRootId === opts.thread).map((m) => ({ ...m })), hasMore: false };
+    }
     return { messages: all.filter((m) => m.seq > (opts?.since ?? 0)).map((m) => ({ ...m })), hasMore: false };
   });
   return { messages, rows };
@@ -110,5 +113,113 @@ describe('다시 붙은 뒤 맞추기 — 이미 받아 둔 줄의 반응·답�
     release();
     await flush();
     expect(row('c1', 'm1').body).toBe('고친 뒤');
+  });
+
+  it('끊긴 사이 지워진 줄은 다시 붙으면 열어 둔 채널에서 빠진다(security P8)', async () => {
+    const server = fakeServer({
+      c1: [
+        msg('m1', 'c1', 1, '물음'), msg('m2', 'c1', 2, '지워질 글'),
+        msg('m3', 'c1', 3, '지워질 답', 'u2', { threadRootId: 'm1' }),
+      ],
+    });
+    const { ws } = await boot(server);
+    expect(useAppStore.getState().messages.c1!.map((m) => m.id)).toEqual(['m1', 'm2', 'm3']);
+
+    ws.onDown('network');
+    // 끊긴 사이: m2·m3 이 지워지고 새 글 m4 가 올라왔다.
+    server.rows.c1 = [{ ...server.rows.c1![0]!, replyCount: 0, activityCount: 0 }, msg('m4', 'c1', 4, '새 글')];
+    ws.onOpen();
+    await flush();
+
+    expect(useAppStore.getState().messages.c1!.map((m) => m.id)).toEqual(['m1', 'm4']);
+    expect(row('c1', 'm1').replyCount).toBe(0);
+  });
+
+  it('보고 있지 않던 채널의 지워진 줄은 그 채널을 다시 열 때 빠진다', async () => {
+    const server = fakeServer({ c1: [msg('m1', 'c1', 1, 'a')], c2: [msg('n1', 'c2', 1, 'b'), msg('n2', 'c2', 2, '지워질 글')] });
+    const { c, ws } = await boot(server);
+    await c.openChannel('c2');
+    await c.openChannel('c1');
+    ws.onDown('network');
+    server.rows.c2 = [server.rows.c2![0]!];
+    ws.onOpen();
+    await flush();
+    await c.openChannel('c2');
+    expect(useAppStore.getState().messages.c2!.map((m) => m.id)).toEqual(['n1']);
+  });
+
+  it('채널의 글이 모두 지워졌으면 받아 둔 줄을 하나도 남기지 않는다', async () => {
+    const server = fakeServer({ c1: [msg('m1', 'c1', 1, 'a'), msg('m2', 'c1', 2, 'b')] });
+    const { ws } = await boot(server);
+    ws.onDown('network');
+    server.rows.c1 = [];
+    ws.onOpen();
+    await flush();
+    expect(useAppStore.getState().messages.c1).toEqual([]);
+  });
+
+  it('꽉 찬 최신 페이지는 그보다 오래된 줄을 지우지 않는다 — 그 페이지가 말하지 않은 자리다', async () => {
+    const many = Array.from({ length: 201 }, (_, i) => msg(`m${i + 1}`, 'c1', i + 1, `글 ${i + 1}`));
+    const server = fakeServer({ c1: many });
+    const { ws } = await boot(server);
+    ws.onDown('network');
+    // 최신 200 줄만 주는 서버: m1 은 페이지 밖(안 지워짐), m100 은 페이지 안에서 지워짐.
+    server.messages.mockImplementation(async (_c: string, opts?: Opts) => {
+      if ((opts?.since ?? 0) > 0 || opts?.before !== undefined || opts?.thread) return { messages: [], hasMore: false };
+      return { messages: many.filter((m) => m.id !== 'm100').slice(-200).map((m) => ({ ...m })), hasMore: true };
+    });
+    ws.onOpen();
+    await flush();
+    const ids = useAppStore.getState().messages.c1!.map((m) => m.id);
+    expect(ids).toContain('m1');
+    expect(ids).not.toContain('m100');
+    expect(ids).toHaveLength(200);
+  });
+
+  it('다시 받는 사이 실시간으로 온 새 줄은 늦게 온 페이지가 지우지 않는다', async () => {
+    const server = fakeServer({ c1: [msg('m1', 'c1', 1, '처음')] });
+    const { ws } = await boot(server);
+    ws.onDown('network');
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    server.messages.mockImplementation(async (_c: string, opts?: Opts) => {
+      if ((opts?.since ?? 0) > 0) return { messages: [], hasMore: false };
+      await held;
+      return { messages: [], hasMore: false };
+    });
+    ws.onOpen();
+    await flush();
+    ws.onEvent({ type: 'message.created', message: msg('m2', 'c1', 2, '방금 온 글'), audience: 'all' });
+    release();
+    await flush();
+    // m1 은 페이지에 없어 빠지고(지워짐), 조회를 보낸 뒤 온 m2 는 남는다.
+    expect(useAppStore.getState().messages.c1!.map((m) => m.id)).toEqual(['m2']);
+  });
+
+  it('열어 둔 스레드의 지워진 답글은 다시 붙으면 빠지고, 스레드가 통째로 사라졌으면 패널을 닫는다', async () => {
+    // 뿌리 r 은 최신 페이지 밖(옛 글)이라고 치려고 채널 페이지에는 싣지 않는다 — 스레드 조회로만 온다.
+    const thread = [
+      msg('r', 'c1', 1, '뿌리'),
+      msg('a1', 'c1', 2, '답 1', 'u2', { threadRootId: 'r' }),
+      msg('a2', 'c1', 3, '지워질 답', 'u2', { threadRootId: 'r' }),
+    ];
+    const server = fakeServer({ c1: thread });
+    const { c, ws } = await boot(server);
+    await c.openThread('r');
+    expect(useAppStore.getState().threadRootId).toBe('r');
+
+    ws.onDown('network');
+    server.rows.c1 = [thread[0]!, thread[1]!];
+    ws.onOpen();
+    await flush();
+    expect(useAppStore.getState().messages.c1!.map((m) => m.id)).toEqual(['r', 'a1']);
+    expect(useAppStore.getState().threadRootId).toBe('r');
+
+    ws.onDown('network');
+    server.rows.c1 = [];
+    ws.onOpen();
+    await flush();
+    expect(useAppStore.getState().messages.c1).toEqual([]);
+    expect(useAppStore.getState().threadRootId).toBeNull();
   });
 });

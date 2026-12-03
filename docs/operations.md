@@ -156,7 +156,7 @@ update projection_cursor set last_log_index = 0
 복구는 **해 본 적 있을 때만** 절차다. 다음을 실제로 밟아 확인한다.
 
 - [ ] 덤프를 **다른 데이터베이스 이름**으로 복구해 본다(운영 DB를 건드리지 않고 검증)
-- [ ] 복구본으로 서버를 띄우고 `GET /readyz` 200, `GET /healthz`의 `avcs.connected` 확인
+- [ ] 복구본으로 서버를 띄우고 `GET /readyz` 200, `GET /healthz`의 `avcs.connected` 확인(`avcs.configured` 가 `false` 면 주소가 없는 것이라 `false` 가 정상이다)
 - [ ] 로그인 → 채널 목록 → 메시지 히스토리가 보이는지
 - [ ] 에이전트 PAT로 `inbox.poll` 1회가 정상 응답하는지
 - [ ] 바인딩된 repo 의 커서가 전진하는지(`GET /projection/status`) — 채널을 보고 판정하지
@@ -229,7 +229,7 @@ AVCS_BASE_URL=https://your-avcs-server.example.com
 |---|---|---|
 | 사이드바 ACTIVE WORK 의 리스 목록 | `GET /leases` 가 늘 `{leases: []}` | `active_lease` 의 유일한 작성자가 `projection.ts` 의 `runOnce` |
 | `harkroom_projection_cursor` 메트릭 | 시계열이 **아예 없다**(0 이 아니라 없음) | `projection_cursor` 의 유일한 작성자가 같은 `runOnce` |
-| `GET /healthz` 의 `avcs.connected` | 항상 `false` | `main.ts` 의 `getAvcsStatus` 가 `DISABLED_PROJECTION_STATUS` 로 답한다 |
+| `GET /healthz` 의 `avcs` | `connected` 는 항상 `false`, `configured` 도 `false`(「미설정」) | 주소가 없으면 투영 루프가 `projection_status` 에 `configured = false` 를 쓰고 쉰다 |
 | 채팅 전부 — 채널·스레드·DM·검색·첨부·반응·WS·PAT·MCP·러너 릴레이 | **그대로 동작한다** | `buildServer.ts` 가 라우트 모듈에 avcs 클라이언트를 넘기지 않는다 |
 
 이 표에 **두 줄이 더 있었다.** "avcs 객체 → 채널 시스템 메시지 투영"과 "`harkroom` 시스템
@@ -322,8 +322,10 @@ AVCS_BASE_URL=https://your-avcs-server.example.com
 `/projection/status` 는 **투영이 돌고 있는가**다. 다른 사실이라 한 객체에 싣지 않는다 —
 붙어 있어도 폴링이 멈출 수 있고, 잠깐 끊겨도 투영은 곧 따라잡는다.
 
-**`/healthz` 만으로는 "투영을 끈 것"과 "켰는데 못 붙은 것"을 구분할 수 없다** — 둘 다
-`connected: false` 다(`main.ts` 의 `getAvcsStatus`). 그 구분은 `/projection/status` 의 `state` 가 한다:
+"투영을 끈 것"과 "켰는데 못 붙은 것"은 둘 다 `connected: false` 다. `/healthz` 는 그 둘을
+`avcs.configured` 로 가른다 — `false` 면 avcs 주소가 env 에도 앱 설정에도 없는 「미설정」이고(고장이 아니다),
+`true` 인데 `connected: false` 면 「끊김」이다. `null` 은 서버가 그 상태를 읽지 못했다는 뜻이다(이 칸이 없는
+옛 서버도 모름으로 읽는다). 더 자세한 구분은 `/projection/status` 의 `state` 가 한다:
 끈 것은 `unconfigured`, 켰는데 안 도는 것은 `stalled` 다. 감시를 붙인다면 `/healthz` 가
 아니라 이쪽을 봐야 한다.
 
@@ -371,7 +373,7 @@ docker compose exec -T embed python - < ops/embed/bench.py
 | **DB 풀이 찼나** | `harkroom_db_pool_waiting` — 0 보다 크게 머물면 풀 포화다(`harkroom_db_pool_total`·`_idle` 와 함께 본다). 이때 DB 를 거치는 요청과 `/readyz` 만 느려지고 `/healthz`·CPU·로그는 멀쩡하다. 풀은 최대 20개, 빈자리를 5초까지 기다린 뒤 실패한다(`db/pool.ts`) |
 | **투영이 멈췄나** | `harkroom_projection_cursor{repo=...}` — 값이 오르지 않으면 §3-B의 사일런트 스킵을 의심한다 |
 | **에이전트가 답하지 않나** | `harkroom_agent_oldest_unread_seconds{handle=...}` — 값이 커지면 그 에이전트의 **러너 프로세스가 죽었을 가능성이 가장 크다**. 서버는 정상이고 다른 지표도 정상인 채로 사용자만 답을 못 받는 상태다(2026-09-01 실제 발생). **답할 의무가 있는 계정만 센다** — 사람과, 정의(`agent_config`)가 없는 에이전트 계정은 없다(아래 §7) |
-| avcs 연결 상태 | `GET /healthz` → `avcs.connected` |
+| avcs 연결 상태 | `GET /healthz` → `avcs.connected`. `avcs.configured` 가 `false` 면 끊긴 것이 아니라 주소를 정하지 않은 것이다 |
 | **지금 도는 서버가 무슨 코드인가** | `GET /healthz` → `version`·`commit`·`startedAt` (아래 §7-A) |
 | 누가 무엇을 바꿨나 | `GET /audit` (admin) |
 | 개별 요청 | 컨테이너 로그(stderr) |
@@ -385,7 +387,7 @@ docker compose exec -T embed python - < ops/embed/bench.py
 
 ```
 $ curl -fsS http://localhost:3400/healthz
-{"ok":true,"avcs":{"connected":false},
+{"ok":true,"avcs":{"configured":false,"connected":false},
  "version":"0.1.174","commit":"bd06243","startedAt":"2026-09-10T09:12:03.114Z"}
 ```
 

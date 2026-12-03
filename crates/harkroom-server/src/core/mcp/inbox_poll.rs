@@ -328,41 +328,10 @@ async fn lease_entries(
 }
 
 /// 이 폴이 읽을 갈래 — `lease` 가 왔으면 임대 걸린 줄을 뺀다(TS `skipLeased: lease !== undefined`).
-/// 턴 원천이 깨움 행이면(EB, [`crate::core::wake_source`]) 에이전트는 열린 깨움이 있는 줄만 읽는다.
-/// 깨움 행 정본이면([`crate::core::wake_only`], E3-2) 열린 깨움 행에서 읽는다.
+/// 에이전트는 열린 깨움 행에서 읽는다([`crate::core::wake_only`]) — 사람은 inbox 줄이다.
 fn unread(me: &Account, leased: bool) -> InboxQuery {
-    if crate::core::wake_only::for_kind(&me.kind) {
-        return InboxQuery::WakeOnly { unleased: leased };
-    }
-    unread_from(crate::core::wake_source::for_kind(&me.kind), leased)
-}
-
-/// 재기(E3-2) — 깨움 행 정본으로 읽은 id 와 inbox 길이 냈을 id 를 견줘, 다르면 로그 한 줄(id 만). 읽기가 실패하면 조용히 넘어간다.
-async fn measure(
-    pool: &PgPool,
-    me: &Account,
-    leased: bool,
-    rows: &[crate::core::inbox_list::InboxRow],
-) {
-    if !crate::core::wake_only::for_kind(&me.kind) {
-        return;
-    }
-    let Ok(inbox) = crate::core::inbox_list::unread_ids_by_inbox(pool, &me.id, leased).await else {
-        return;
-    };
-    let wake: Vec<i64> = rows.iter().map(|r| r.id).collect();
-    if let Some((only_wake, only_inbox)) = crate::core::wake_only::compare_ids(&wake, &inbox) {
-        eprintln!(
-            "wake_only: poll differs account={} wake_only={only_wake:?} inbox_only={only_inbox:?}",
-            me.id
-        );
-    }
-}
-
-/// [`unread`] 의 몸 — `wake` 는 이 폴을 깨움 행에서 답하는가.
-fn unread_from(wake: bool, leased: bool) -> InboxQuery {
-    if wake {
-        InboxQuery::UnreadWake { unleased: leased }
+    if me.kind == "agent" {
+        InboxQuery::WakeOnly { unleased: leased }
     } else if leased {
         InboxQuery::UnreadUnleased
     } else {
@@ -454,7 +423,7 @@ pub async fn answer_full(
         let w = lease_write?;
         lease_entries(w, &me.id, runner, holding).await.ok()?;
         // 깨움 행 정본이면 깨움 행에도 건다 — 폴은 깨움 행의 임대로 거른다. inbox 줄의 임대도 그대로 둔다(값을 `off` 로 내려도 잃지 않게).
-        if crate::core::wake_only::for_kind(&me.kind) {
+        if me.kind == "agent" {
             crate::core::wake_only::lease(w, &me.id, runner, holding, INBOX_LEASE_MS)
                 .await
                 .ok()?;
@@ -581,7 +550,6 @@ async fn respond(
     let rows = list_inbox(pool, &me.id, unread(me, leased), false)
         .await
         .ok()?;
-    measure(pool, me, leased, &rows).await;
     let agent = me.kind == "agent";
     if !rows.is_empty() {
         return batch(pool, me, args, &rows, agent, version, leased).await;
@@ -711,23 +679,6 @@ mod tests {
         ] {
             assert_eq!(parse_lease(&bad), None, "{bad}");
         }
-        assert!(matches!(
-            unread_from(false, true),
-            InboxQuery::UnreadUnleased
-        ));
-        assert!(matches!(
-            unread_from(false, false),
-            InboxQuery::Unread { since: None }
-        ));
-        // 깨움 행 갈래도 임대 거르기를 그대로 따른다.
-        assert!(matches!(
-            unread_from(true, true),
-            InboxQuery::UnreadWake { unleased: true }
-        ));
-        assert!(matches!(
-            unread_from(true, false),
-            InboxQuery::UnreadWake { unleased: false }
-        ));
     }
 
     #[test]

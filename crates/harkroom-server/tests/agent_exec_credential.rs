@@ -70,7 +70,7 @@ async fn lease(
     .await
 }
 
-/// 허용 목록에 줄을 넣는다(「설정함」 표지도 같이 세운다).
+/// 허용 목록에 줄을 넣는다(「설정함」 표지도 같이 세운다). 풀 줄은 그 기기 주인이 넣은 것으로 적는다 — 판정이 그것만 센다.
 async fn allow(pool: &PgPool, agent: &str, credential: &str, default: bool) {
     run(
         pool,
@@ -81,9 +81,13 @@ async fn allow(pool: &PgPool, agent: &str, credential: &str, default: bool) {
     run(
         pool,
         if default {
-            "insert into agent_exec_credential(agent_id, credential_id, is_default) values ($1::uuid, $2::uuid, true)"
+            "insert into agent_exec_credential(agent_id, credential_id, is_default, added_by) \
+             select $1::uuid, c.id, true, (select o.owner_account_id from operator o where o.id = c.operator_id) \
+               from exec_credential c where c.id = $2::uuid"
         } else {
-            "insert into agent_exec_credential(agent_id, credential_id) values ($1::uuid, $2::uuid)"
+            "insert into agent_exec_credential(agent_id, credential_id, added_by) \
+             select $1::uuid, c.id, (select o.owner_account_id from operator o where o.id = c.operator_id) \
+               from exec_credential c where c.id = $2::uuid"
         },
         &[agent, credential],
     )
@@ -398,6 +402,27 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
     allow(&pool, &bot, &local, false).await;
     assert_eq!(turn(&bot, &op, &ch, &r1).await, "local");
 
+    // 풀 줄의 허용 줄은 그 기기 주인이 넣은 것만 센다 — 넣은 사람이 비었거나 남이면 새 스레드에서 풀리지 않는다.
+    let stranger = one(
+        &pool,
+        "insert into account(handle, display_name, kind, login_id, role, is_admin) \
+         values ('xc-stranger', 'xc-stranger', 'human', 'xc-stranger', 'member', false) returning id::text",
+        &[],
+    )
+    .await;
+    const ADDED_BY_SQL: &str = "update agent_exec_credential set added_by = nullif($3, '')::uuid \
+          where agent_id = $1::uuid and credential_id = $2::uuid";
+    for by in ["", stranger.as_str()] {
+        run(&pool, ADDED_BY_SQL, &[&bot, &pool_line, by]).await;
+        let rb = message(&pool, &ch, &admin).await;
+        assert_eq!(
+            turn(&bot, &op, &ch, &rb).await,
+            "combo_not_allowed",
+            "{by:?}"
+        );
+    }
+    run(&pool, ADDED_BY_SQL, &[&bot, &pool_line, &admin]).await;
+
     // ── 4. 풀 줄은 그 줄의 오퍼레이터만 — 다른 기기의 물음에는 막히고, 고정하지도 않는다.
     let r3 = message(&pool, &ch, &admin).await;
     assert_eq!(turn(&bot, &op2, &ch, &r3).await, "combo_unusable");
@@ -630,6 +655,62 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
         ]
     );
     assert!(tc::options(&pool, &caller).await.unwrap().is_empty());
+
+    // ── 6d. 사람의 바꿈과 시스템 줄은 한 트랜잭션이다 — 함께 서거나 함께 없다.
+    let post_st = harkroom_server::core::msg_post::PostState {
+        read: pool.clone(),
+        write: pool.clone(),
+        implicit_ok: true,
+    };
+    const LINES: &str = "select count(*)::text from message \
+         where thread_root_id = $1::uuid and meta ? 'threadAgentCredential'";
+    let rl = message(&pool, &ch, &admin).await;
+    assert_eq!(
+        tc::write_with_line(&post_st, &ch, &rl, &admin, &bot, &local, false)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        pinned(&pool, &rl, &bot).await,
+        Some((Some(local.clone()), "human".into()))
+    );
+    assert_eq!(one(&pool, LINES, &[&rl]).await, "1");
+    // 다른 줄로 — 앞 지정을 돌려주고 줄이 하나 더 선다.
+    assert_eq!(
+        tc::write_with_line(&post_st, &ch, &rl, &admin, &bot, &pool_line, true)
+            .await
+            .unwrap(),
+        Some(Some(local.clone()))
+    );
+    assert_eq!(one(&pool, LINES, &[&rl]).await, "2");
+    // 그 사이 같은 줄이 돼 있으면 줄을 남기지 않는다(바뀐 것이 없다).
+    assert_eq!(
+        tc::write_with_line(&post_st, &ch, &rl, &admin, &bot, &pool_line, true)
+            .await
+            .unwrap(),
+        Some(Some(pool_line.clone()))
+    );
+    assert_eq!(one(&pool, LINES, &[&rl]).await, "2");
+    // 쓰기가 실패하면(없는 자격 줄) 줄도 남지 않고 지정도 그대로다.
+    let rf = message(&pool, &ch, &admin).await;
+    let gone = one(&pool, "select gen_random_uuid()::text", &[]).await;
+    assert!(
+        tc::write_with_line(&post_st, &ch, &rf, &admin, &bot, &gone, false)
+            .await
+            .is_err()
+    );
+    assert_eq!(pinned(&pool, &rf, &bot).await, None);
+    assert_eq!(one(&pool, LINES, &[&rf]).await, "0");
+    assert_eq!(
+        one(
+            &pool,
+            "select count(*)::text from message where thread_root_id = $1::uuid",
+            &[&rf]
+        )
+        .await,
+        "0"
+    );
 
     // ── 7. 옛 조합 줄(203) — 고정 줄이 없는 스레드에서만 답이다. 고정된 스레드는 조합 줄을 보지 않는다.
     let combo = one(

@@ -1,7 +1,7 @@
 //! codex 턴 직전 준비(c1) — 정본 `mentionTurn.ts` 의 `deps.syncCodexAuth`(2661)·`deps.sweepCodexRules`(1694).
 //!
-//! 1. 활성 codex 계정에 격리 홈의 로그인 링크를 맞춘다(lane 러너는 안 한다 — 로그인이 아니라 그 턴 키로 돈다).
-//!    **실패해도 턴을 죽이지 않는다** — 기동 때 건 링크가 남아 직전 계정으로 돈다(정본과 같음).
+//! 1. 그 턴의 codex 홈(계정마다의 홈, 계정이 없으면 계정 없는 홈)의 로그인 링크를 맞춘다(lane 러너는 안 한다 — 로그인이
+//!    아니라 그 턴 키로 돈다). **실패해도 턴을 죽이지 않는다** — 앞서 건 링크가 남아 그 로그인으로 돈다(정본과 같음).
 //! 2. 남은 승인 명령 규칙 파일을 지운다(security F1) — Rust 러너는 아직 규칙 파일을 쓰지 않는다(`prepareCodexRules` 는 c2).
 //!    잰 판 밖이면 지우고, 지우다 실패하면 턴을 띄우지 않는다(정본은 await 가 던진다).
 
@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::adapter::AgentHarness;
-use crate::codex_home::sync_codex_auth;
 use crate::codex_rules::{
     CodexHookListEntry, CodexRulesDeps, CodexRulesError, ListHooksError, ListHooksOpts,
     PrepareCodexRules, codex_rules_path, list_codex_hooks, prepare_codex_rules, sweep_codex_rules,
@@ -72,12 +71,17 @@ impl CodexPrep {
         };
         match &pin.account {
             Some(account) => {
-                let (home, replaced) =
+                use crate::codex_home::AuthFileFix;
+                let (home, fix) =
                     crate::codex_home::ensure_codex_account_home(&pin.base, account, &self.env)?;
-                if replaced {
-                    log(
-                        "[codexHome] 계정 홈의 auth.json 이 일반 파일이었다 — 그 계정의 로그인 링크로 되돌렸다",
-                    );
+                match fix {
+                    AuthFileFix::None => {}
+                    AuthFileFix::WroteBack => log(
+                        "[codexHome] 계정 홈의 auth.json 이 일반 파일이었다 — 그 계정 원본에 되써 넣고 로그인 링크로 되돌렸다",
+                    ),
+                    AuthFileFix::Discarded => log(
+                        "[codexHome] 계정 홈의 auth.json 이 일반 파일이었다 — 버리고 그 계정의 로그인 링크로 되돌렸다",
+                    ),
                 }
                 Ok(home)
             }
@@ -97,21 +101,22 @@ impl CodexPrep {
 }
 
 impl CodexPrep {
-    /// 활성 codex 계정에 로그인 링크를 맞춘다(`sync_auth` 일 때만). 멘션 턴과 새 터미널 턴이 같이 쓴다.
-    /// **실패는 경고만** — 기동 때 건 링크가 남아 직전 계정으로 돈다(정본 `syncCodexAuth().catch(warn)`).
+    /// 이 자리의 로그인 링크를 맞춘다(`sync_auth` 일 때만). 멘션 턴과 새 터미널 턴이 같이 쓴다.
+    /// **실패는 경고만** — 앞서 건 링크가 남아 그 로그인으로 돈다(정본 `syncCodexAuth().catch(warn)`).
     ///
     /// 턴에 묶인 자리([`CodexPrep::for_turn`])는 **그 턴의 로그인으로만** 맞춘다(security S5) — 활성 계정을 다시 읽지 않는다.
+    /// 턴에 묶이지 않은 자리는 계정 없는 홈이다 — 시스템 로그인에만 맞추고, 활성 계정으로 돌리지 않는다.
     pub fn sync_link(&self, tag: &str, log: &dyn Fn(&str)) {
         if !self.sync_auth {
             return;
         }
         let res = match self.pin {
             Some(_) => self.sync_pinned(log).map(|_| ()),
-            None => sync_codex_auth(&self.home, &self.env).map(|_| ()),
+            None => crate::codex_home::sync_codex_system_auth(&self.home, &self.env),
         };
         if let Err(e) = res {
             log(&format!(
-                "[{tag}] codex 계정 링크 갱신 실패 — 직전 계정으로 돈다: {e}"
+                "[{tag}] codex 계정 링크 갱신 실패 — 직전 링크로 돈다: {e}"
             ));
         }
     }

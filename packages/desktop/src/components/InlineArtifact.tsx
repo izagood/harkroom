@@ -8,9 +8,8 @@ import {
 import { getController } from '../state/controller';
 import { passPreview, type PreviewPass } from '../lib/previewAllowance';
 import { requestInlineSlot } from '../lib/inlineViewerSlots';
-import { findAppWindow } from '../lib/appWindows';
+import { viewOf } from '../lib/hostDocument';
 import { useT } from '../i18n/useT';
-import { noteArtifactOpener } from './ArtifactPreview';
 
 /**
  * 글 안 뷰어(V2) — `artifact.publish` 에 `display: "inline"` 으로 올린 HTML 을 **글 안에 바로** 그린다.
@@ -21,14 +20,15 @@ import { noteArtifactOpener } from './ArtifactPreview';
  *   `allow-scripts`·`allow-same-origin` 은 주지 않는다. 서버도 inline 버전에는 스크립트 길 없는 CSP 를 단다(V1).
  * - 앱↔페이지 통로(postMessage 등)는 0 개다. 높이는 페이지가 아니라 에이전트가 준 힌트(120~720, 기본 360)로 정하고,
  *   넘치는 내용은 iframe 안에서 스크롤한다.
- * - 「에이전트가 그린 HTML」 표지와 [크게 보기]는 **iframe 밖에서 앱이 그린다** — 페이지가 앱 화면을 흉내 내도
- *   표지는 가릴 수 없다.
+ * - 칸의 테두리와 머리줄(제목·판)은 **iframe 밖에서 앱이 그린다** — 페이지가 앱 화면을 흉내 내도 그 경계는
+ *   가릴 수 없다. 「에이전트가 그린 HTML」 배지와 [크게 보기]는 두지 않는다(소유자 결정 2026-12-03 — 길고 전체로
+ *   볼 것은 미리보기 카드로 준다). 프레임은 스크립트·폼·상위 이동이 없어 안의 버튼 흉내는 눌러도 아무것도 하지 않는다.
  * - 첫 `load` 다음의 `load` 는 페이지 스스로의 이동으로 보고 프레임을 내린다(`ArtifactPreview` 와 같은 규칙).
  *
  * ## 자원
  * 화면 ±1장 안에 있을 때만 iframe 을 띄우고(IntersectionObserver), 동시에 6개까지만 둔다(`inlineViewerSlots`).
  * 화면 밖으로 나가면 내린다. 다시 들어오면 서명 경로를 새로 받는다(60초짜리라 쥐고 있지 않는다).
- * 자리를 기다리는 동안(idle)은 빈 판이 아니라 기다린다는 한 줄과 [크게 보기] 길을 보인다(designer #1).
+ * 자리를 기다리는 동안(idle)은 빈 판이 아니라 기다린다는 한 줄을 보인다(designer #1).
  *
  * ## 허용 칸
  * 데스크톱 내비게이션 훅의 미리보기 허용 칸은 앱 전역에 하나라, allow → src → 첫 `load` 를 `passPreview` 줄로
@@ -46,7 +46,7 @@ type Phase =
   | { kind: 'navigated' }
   | { kind: 'error' };
 
-export function InlineArtifact({ attachment, from }: { attachment: AttachmentRow; from: 'channel' | 'thread' }) {
+export function InlineArtifact({ attachment }: { attachment: AttachmentRow }) {
   const t = useT();
   const ref = attachment.artifact!;
   const height = clampInlineHeight(ref.height);
@@ -58,11 +58,15 @@ export function InlineArtifact({ attachment, from }: { attachment: AttachmentRow
   const key = useId();
 
   // 화면 ±1장 안인가. IntersectionObserver 가 없는 곳(옛 WebKit 등)에서는 늘 안으로 본다 — 상한 6개가 남는다.
+  // 관찰자는 **칸이 놓인 창**의 것을 쓴다(`viewOf(el.ownerDocument)`, `Menu` 와 같은 길). 새 창은 메인의 React 가
+  // 포털로 그리므로 전역 `IntersectionObserver` 는 메인 창 화면을 기준으로 잰다 — 새 창의 칸은 늘 「밖」이라
+  // 자리를 청하지 못하고 빈 판으로 남았다(2026-12-03).
   useEffect(() => {
     const el = boxRef.current;
     if (!el) return;
-    if (typeof IntersectionObserver === 'undefined') { setNear(true); return; }
-    const io = new IntersectionObserver(
+    const Io = (viewOf(el.ownerDocument) as Window & { IntersectionObserver?: typeof IntersectionObserver }).IntersectionObserver;
+    if (typeof Io === 'undefined') { setNear(true); return; }
+    const io = new Io(
       (entries) => { for (const e of entries) setNear(e.isIntersecting); },
       { rootMargin: '100% 0px 100% 0px' },
     );
@@ -97,28 +101,13 @@ export function InlineArtifact({ attachment, from }: { attachment: AttachmentRow
     return () => { alive = false; pass.current?.release(); pass.current = null; };
   }, [slot, attachment.id]);
 
-  const openLarge = (e: React.MouseEvent<HTMLButtonElement>) => {
-    const popped = findAppWindow({ kind: 'artifact', channelId: '', attachmentId: attachment.id });
-    if (popped) { popped.win.focus(); return; }
-    noteArtifactOpener(e.currentTarget, e.detail === 0);
-    getController().openArtifactPreview(attachment, from);
-  };
-
   return (
     <div className="w-[min(40rem,100%)] overflow-hidden rounded-card border border-border bg-surface" data-testid="inline-artifact">
       <div className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-meta">
-        <span className="shrink-0 rounded-row bg-surface-sunken px-1.5 text-fg-muted" data-testid="inline-artifact-badge">{t('artifact.inline.badge')}</span>
         <span className="min-w-0 flex-1 truncate text-fg" title={ref.title}>{ref.title}</span>
         <span className="shrink-0 text-meta text-fg-subtle" data-testid="inline-artifact-version">{ref.version > 1
           ? t('artifact.card.versionWithPrev', { version: ref.version, prev: ref.version - 1 })
           : t('artifact.card.version', { version: ref.version })}</span>
-        <button
-          type="button"
-          className="min-h-6 shrink-0 rounded-row px-1.5 py-0.5 text-fg-muted hover:bg-surface-sunken hover:text-fg"
-          onClick={openLarge}
-          aria-label={t('artifact.inline.openLargeAria', { title: ref.title })}
-          data-testid="inline-artifact-open"
-        >{t('artifact.inline.openLarge')}</button>
       </div>
       <div ref={boxRef} style={{ height }} className="relative bg-surface-sunken" data-testid="inline-artifact-box" data-height={height}>
         {phase.kind === 'ready' ? (

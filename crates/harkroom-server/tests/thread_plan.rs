@@ -150,7 +150,10 @@ async fn wake_reaches_manager_inbox() {
     );
 
     let inbox: Vec<String> =
-        sqlx::query_scalar("select account_id::text from inbox where message_id = $1::uuid")
+        sqlx::query_scalar(
+            "select account_id::text from inbox where message_id = $1::uuid \
+             union all select account_id::text from wake where message_id = $1::uuid and state <> 'canceled'",
+        )
             .bind(msg)
             .fetch_all(&admin)
             .await

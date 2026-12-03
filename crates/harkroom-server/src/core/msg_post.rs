@@ -179,17 +179,62 @@ const TS_THREAD_SQL: &str = "select not $2::bool and exists(select 1 from messag
                 and deleted_at is null and meta->>'kind' = 'ask' \
                 and meta->'ask'->>'answeredWith' is null and meta->'ask'->>'closedAt' is null)";
 
-/// F1a 자기 쪼개기 — 열린 의무(`$1`) 가운데 작성자(`$2`)가 자기에게 넘긴 조각이고 그 위임 글이 이 턴을 깨운 글(`$3`)인 것.
-/// 칸은 결말 닫기 줄이 이미 읽는 `team_delegation` 뿐이다.
-const SELF_PIECE_SQL: &str = "select id::text from team_delegation \
-          where id = any($1::uuid[]) and lead_account_id = $2::uuid and message_id = $3::uuid";
+/// 결과 글이 닫을 수 있는 열린 의무 하나 — 의무 id, 그 위임 글 id, 걸린 계획 단계.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OpenDuty {
+    pub(crate) id: String,
+    pub(crate) message_id: String,
+    pub(crate) plan_step: Option<String>,
+    /// 작성자가 자기에게 넘긴 조각인가(F1a 자기 쪼개기 — 넘긴 쪽 = 담당).
+    pub(crate) own_piece: bool,
+}
 
-/// 조각 턴의 결과 글이면 그 조각만, 아니면 전부(예전 그대로) — 순서는 `open` 의 것.
-fn narrow_to_self_piece(open: Vec<String>, piece: Vec<String>) -> Vec<String> {
-    if piece.is_empty() {
-        return open;
+/// 열린 의무들의 위임 글·단계를 읽는다(잠금은 앞 문장 `close_reply_open` 이 이미 잡았다).
+const OPEN_DUTY_SQL: &str = "select id::text, message_id::text, plan_step_id, lead_account_id = $2::uuid \
+          from team_delegation where id = any($1::uuid[]) order by created_at, id";
+
+/// 결과 글(`message.report`·`message.fail`)이 **어느** 열린 의무를 닫는가(s333). 예전에는 작성자가 담당인 그 스레드의 열린 의무를
+/// 전부 닫아, 다른 단계의 보고가 남의 의무를 닫았다. 이 턴을 깨운 글이 내 자기 조각의 위임 글이면 그 조각만 닫는다(F1a, 예전 그대로 —
+/// 위에서 받은 의무·다른 조각은 열린 채 남는다). 그 밖에 닫는 근거는 셋뿐이다:
+/// - ① 단계: 글이 가리킨 단계(`step`)와 **같은 단계**에 걸린 의무.
+/// - ② 위임 글: 이 턴을 깨운 글(`cause`)이 그 의무의 위임 글 — 그 위임 글에 단 답이다. 글이 단계를 가리켰고 의무도 단계에 걸렸는데
+///   둘이 다르면 답이 아니다(그 턴이 다른 일을 보고했다).
+/// - ③ 하나뿐: ①·②가 아무것도 못 고르고, 글이 **단계를 가리키지 않았고**, 열린 의무가 하나뿐이면 그것. `message.fail` 은 단계를
+///   실을 수 없고 예약으로 깨어난 턴은 위임 글이 원인이 아니다 — 그런 결과 글이 하나뿐인 의무를 영영 못 닫는 것을 막는다.
+///   글이 단계를 가리켰으면 이 길은 없다(다른 단계의 보고가 하나뿐인 의무를 닫던 것이 고치려는 바로 그 일이다).
+///
+/// 어느 것도 아니면 아무것도 닫지 않는다 — 그 글은 넘긴 쪽에 「update」로만 간다. 순서는 `open` 의 것.
+pub(crate) fn pick_closing(
+    open: &[OpenDuty],
+    cause: Option<&str>,
+    step: Option<&str>,
+) -> Vec<String> {
+    if let Some(piece) = open
+        .iter()
+        .find(|d| d.own_piece && cause == Some(d.message_id.as_str()))
+    {
+        return vec![piece.id.clone()];
     }
-    open.into_iter().filter(|d| piece.contains(d)).collect()
+    let by_step = |d: &OpenDuty| step.is_some() && d.plan_step.as_deref() == step;
+    let by_cause = |d: &OpenDuty| {
+        cause == Some(d.message_id.as_str())
+            && match (step, d.plan_step.as_deref()) {
+                (Some(s), Some(p)) => s == p,
+                _ => true,
+            }
+    };
+    let picked: Vec<String> = open
+        .iter()
+        .filter(|d| by_step(d) || by_cause(d))
+        .map(|d| d.id.clone())
+        .collect();
+    if !picked.is_empty() || step.is_some() {
+        return picked;
+    }
+    match open {
+        [only] => vec![only.id.clone()],
+        _ => picked,
+    }
 }
 
 /// 이 글이 TS `parseAskPick` 에서 **반드시 null** 인가(카드 답이 될 수 없는가) — 넓게 TS 로 보내는 쪽으로만 틀린다.
@@ -346,6 +391,8 @@ pub(crate) struct Origin<'a> {
     /// 결과를 닫는 글(`meta.kind` 가 `failure`·`report`, C3b-2c). 작성자가 담당인 **안 닫힌** 위임 항목이 이 스레드에 있으면 TS
     /// `closeDelegationsForReply` 가 그 항목을 닫고 위임자를 깨운다.
     pub(crate) closes_delegation: bool,
+    /// 결과 글이 가리킨 계획 단계(`message.report` 의 `planStepId`, 확인을 지난 것) — 어느 의무를 닫을지 고르는 데 쓴다([`pick_closing`]).
+    pub(crate) result_step: Option<&'a str>,
     /// 자기 조각(F1a, `agent.call` 의 `to` 가 나 하나) — 게이트를 지난 위임. 있으면 같은 tx 에서
     /// 의무를 만든다([`delegate_write`]). 위임 스위치 값이 없으면 v0 이다.
     pub(crate) delegation: Option<delegate_write::Plan<'a>>,
@@ -1092,24 +1139,31 @@ pub(crate) async fn post_tx(
                 .bind(r)
                 .fetch_all(&mut *tx)
                 .await?;
-            had_open = !open.is_empty();
-            // F1a — 이 턴을 깨운 글이 내 자기 조각의 위임 글이면 그 조각 의무만 닫는다(위에서 받은 의무·다른 조각은 그대로).
-            // 원인 값이 글 id 꼴이 아니면(백그라운드 표지 등) 묻지 않는다 — `::uuid` 캐스트 오류가 tx 를 깨지 않게.
+            // s333 — 어느 의무를 닫을지 고른다: 같은 단계에 걸린 의무, 이 턴을 깨운 위임 글의 의무, (둘 다 없을 때) 단계에 안 걸린 하나뿐인 의무.
+            // 못 고르면 아무것도 닫지 않고 아래 「대기 중 update」로 넘긴 쪽에 간다. 원인 값이 글 id 꼴이 아니면(백그라운드 표지 등) 쓰지 않는다.
             let woke_by = origin
                 .chain_cause
                 .filter(|c| author_is_agent && crate::core::msg_read::is_uuid(c));
-            let open = match woke_by {
-                Some(c) if open.len() > 1 => {
-                    let piece: Vec<String> = sqlx::query_scalar(SELF_PIECE_SQL)
+            let open = if open.is_empty() {
+                open
+            } else {
+                let duties: Vec<OpenDuty> =
+                    sqlx::query_as::<_, (String, String, Option<String>, bool)>(OPEN_DUTY_SQL)
                         .bind(&open)
                         .bind(author)
-                        .bind(c)
                         .fetch_all(&mut *tx)
-                        .await?;
-                    narrow_to_self_piece(open, piece)
-                }
-                _ => open,
+                        .await?
+                        .into_iter()
+                        .map(|(id, message_id, plan_step, own_piece)| OpenDuty {
+                            id,
+                            message_id,
+                            plan_step,
+                            own_piece,
+                        })
+                        .collect();
+                pick_closing(&duties, woke_by, origin.result_step)
             };
+            had_open = !open.is_empty();
             for d in open {
                 let closed = sqlx::query(item.as_str())
                     .bind(&d)
@@ -1391,7 +1445,7 @@ async fn notified_in_order(
         return Ok(vec![]);
     }
     // 깨움 행 정본(E3-3)이면 깨움 행도 합쳐 읽는다([`super::wake_only::notified_order_sql`]).
-    sqlx::query_scalar(super::wake_only::notified_order_sql())
+    sqlx::query_scalar(super::wake_only::NOTIFIED_ORDER_SQL)
         .bind(message_id)
         .fetch_all(&mut *conn)
         .await
@@ -1861,18 +1915,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn self_piece_report_closes_only_that_piece() {
-        let v = |xs: &[&str]| xs.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
-        // 조각 턴이 아니면(조각 없음) 예전 그대로 전부.
+    fn result_post_closes_only_the_duty_it_answers() {
+        let duty = |id: &str, step: Option<&str>, own: bool| OpenDuty {
+            id: id.into(),
+            message_id: format!("m-{id}"),
+            plan_step: step.map(str::to_owned),
+            own_piece: own,
+        };
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let none: Vec<String> = Vec::new();
+        // 다른 단계의 보고는 하나뿐인 의무도 닫지 않는다(s164 보고가 s231 의무를 닫던 일).
+        let one = [duty("a", Some("s231"), false)];
+        assert_eq!(pick_closing(&one, None, Some("s164")), none);
+        assert_eq!(pick_closing(&one, Some("m-a"), Some("s164")), none);
+        assert_eq!(pick_closing(&one, None, Some("s231")), v(&["a"]));
+        // 단계 없는 결과 글(fail 등)은 하나뿐인 의무를 닫는다.
+        assert_eq!(pick_closing(&one, None, None), v(&["a"]));
+        // 같은 담당의 의무 둘 — 한쪽 단계의 보고는 그쪽만, 단계도 위임 글도 못 대면 아무것도.
+        let two = [duty("a", Some("s1"), false), duty("b", Some("s2"), false)];
+        assert_eq!(pick_closing(&two, None, Some("s2")), v(&["b"]));
+        assert_eq!(pick_closing(&two, None, None), none);
+        assert_eq!(pick_closing(&two, Some("m-other"), None), none);
+        // 위임 글에 단 답 — 그 의무만. 단계에 안 걸린 의무는 글이 단계를 가리켜도 위임 글로 닫힌다.
+        assert_eq!(pick_closing(&two, Some("m-a"), None), v(&["a"]));
+        let mixed = [duty("a", None, false), duty("b", Some("s2"), false)];
+        assert_eq!(pick_closing(&mixed, Some("m-a"), Some("s9")), v(&["a"]));
         assert_eq!(
-            narrow_to_self_piece(v(&["up", "p1", "p2"]), v(&[])),
-            v(&["up", "p1", "p2"])
+            pick_closing(&mixed, Some("m-a"), Some("s2")),
+            v(&["a", "b"])
         );
-        // 조각 턴의 결과 글 — 그 조각만. 위에서 받은 의무·다른 조각은 남는다.
-        assert_eq!(
-            narrow_to_self_piece(v(&["up", "p1", "p2"]), v(&["p2"])),
-            v(&["p2"])
-        );
+        assert_eq!(pick_closing(&mixed, None, Some("s9")), none);
+        // F1a — 조각 턴의 결과 글은 그 조각만(같은 단계에 걸린 위의 의무·다른 조각은 그대로).
+        let pieces = [
+            duty("up", Some("s1"), false),
+            duty("p1", Some("s1"), true),
+            duty("p2", Some("s1"), true),
+        ];
+        assert_eq!(pick_closing(&pieces, Some("m-p2"), Some("s1")), v(&["p2"]));
+        assert_eq!(pick_closing(&pieces, Some("m-p2"), None), v(&["p2"]));
+        assert_eq!(pick_closing(&[], Some("m-a"), Some("s1")), none);
     }
 
     #[test]

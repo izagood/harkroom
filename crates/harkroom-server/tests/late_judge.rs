@@ -52,7 +52,7 @@ impl Env {
             )
             .await,
         };
-        sqlx::query("insert into inbox(account_id, message_id, reason) values ($1::uuid, $2::uuid, 'mention')")
+        sqlx::query("insert into wake(account_id, message_id, reason, wire_id, state) values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')")
             .bind(&self.agent)
             .bind(&cause)
             .execute(&self.admin)

@@ -289,8 +289,8 @@ async fn check_route_end_to_end() {
         "깨움 줄에 라벨을 싣지 않는다: {line_text}"
     );
     let woken: Vec<(String, String)> = sqlx::query_as(
-        "select i.account_id::text, i.reason from inbox i join message m on m.id = i.message_id \
-          where m.meta->'uiCheck'->>'messageId' = $1",
+        "select i.account_id::text, i.reason from wake i join message m on m.id = i.message_id \
+          where i.state <> 'canceled' and m.meta->'uiCheck'->>'messageId' = $1",
     )
     .bind(&pic)
     .fetch_all(&admin)
@@ -462,7 +462,7 @@ async fn all_done_line_is_not_a_human_cause() {
     .fetch_one(&admin)
     .await
     .unwrap();
-    sqlx::query("insert into inbox(account_id, message_id, reason) values ($1::uuid, $2::uuid, 'ui_action')")
+    sqlx::query("insert into wake(account_id, message_id, reason, wire_id, state) values ($1::uuid, $2::uuid, 'ui_action', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')")
         .bind(&agent)
         .bind(&line)
         .execute(&admin)

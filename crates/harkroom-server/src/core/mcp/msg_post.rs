@@ -1170,6 +1170,7 @@ async fn post_service(
         meta,
         server_notice: false,
         closes_delegation: false,
+        result_step: None,
         call_obligation: None,
         tool_call: false,
         delegation: None,
@@ -1512,6 +1513,11 @@ async fn post_full(
         meta,
         server_notice: kind == Kind::Notice,
         closes_delegation,
+        // s333 — `message.report` 의 `planStepId`(확인을 지난 것): 그 단계에 걸린 의무만 닫는다.
+        result_step: match plan_hook {
+            Some(PlanHook::Complete(step)) => Some(step),
+            _ => None,
+        },
         call_obligation: oblige.map(|o| delegate_write::CallObligation {
             targets: o.targets,
             unreachable: o.unreachable,

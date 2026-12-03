@@ -222,6 +222,8 @@ pub(crate) async fn create(
         // U1: **같은 넘긴 쪽**이 세운 앞 의무만 대체한다 — 남이 그 담당에게 넘긴 의무는 내 새 부름으로 닫히지 않는다.
         // F1a 자기 조각(담당 = 위임자)은 대체하지 않는다 — 내가 위에서 받은 의무와 앞서 세운 자기 조각이 열린 채 남는다.
         if v2 && d != lead_id {
+            // DQ1 그림자 — 대체되기 직전의 앞 의무(열림·보고됨, 턴이 돌고 있었나)를 다른 연결로 읽어 둔다. 꺼져 있으면 읽지 않는다.
+            let peeked = super::delegation_queue::peek(thread_root_id, d, lead_id).await;
             let closed: Vec<String> = sqlx::query_scalar(s.supersede.as_str())
                 .bind(thread_root_id)
                 .bind(d)
@@ -231,6 +233,8 @@ pub(crate) async fn create(
                 .await?;
             // A1 측정 — 위임 결말(새 위임이 앞 의무를 대체). 기록만.
             super::measure::delegation_outcomes(&closed, "closed", Some("superseded"));
+            // DQ1 그림자 — 실제로 대체된 앞 의무마다 한 줄. 기록만.
+            super::delegation_queue::note(&peeked, &closed, d, thread_root_id);
             // D1 그림자 — 대체된 앞 의무의 하위 작업을 접는다. 이 tx 밖(다른 연결)에서 돈다. 기록만.
             super::work_shadow::delegation_closed(&closed, Some(d), "closed", Some("superseded"));
             if !closed.is_empty() {
@@ -263,7 +267,7 @@ pub(crate) async fn create(
                 .await?;
         }
         // 넣었든 바꿔 적었든 깨움 행을 맞춘다(없으면 넣고, 사유가 바뀌었으면 고친다).
-        super::wake_write::along_one(conn, message_id, d).await;
+        super::wake_write::along_one(conn, message_id, d).await?;
     }
     Ok(id)
 }

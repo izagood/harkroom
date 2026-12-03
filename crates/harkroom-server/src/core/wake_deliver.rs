@@ -11,12 +11,16 @@
 //! - 다시 보내지 않기: 보낸 (깨움, 오퍼레이터) 쌍을 메모리에 쥔다(프로세스가 사는 동안 쌍마다 한 번). 후보에서 빠진 쌍은 버린다.
 //!   거기에 [`PENDING_SQL`] 이 [`MAX_AGE_MINUTES`] 분보다 오래된 행을 보지 않으므로, 재시작해도 옛 행을 몰아 보내지 않는다.
 //!   ack 를 놓친 행(구독이 밀렸거나 오퍼레이터가 답하지 않음)은 `pending` 으로 남고, inbox 가 읽히면 거울의 `CLOSE_SQL` 이 닫는다.
-//! - 권한([`WAKE_DELIVER_PRIVILEGES`])이 없으면 띄우지 않는다(조용히 꺼진다).
+//! - 권한([`WAKE_DELIVER_PRIVILEGES`])이 없으면 띄우지 않는다(한 줄 남기고 꺼진다). 떴으면 `core: wake delivery on` 한 줄을 남긴다.
+//! - 관측(N4-4) — 동작은 그대로 두고 측정([`super::measure`], 켜져 있을 때만)에 적는다. 글 내용은 싣지 않는다.
+//!   보낸 프레임마다 [`KIND_WAKE_FRAME_SENT`], 보낸 뒤 [`UNACKED_AFTER_SECS`] 초가 지나도 그 행이 `pending` 인 쌍은 한 번
+//!   [`KIND_WAKE_FRAME_UNACKED`](ack 프레임은 왔는데 행이 안 바뀐 것은 `ackSeen: true`), ack 구독이 밀려 건너뛴 프레임 수는
+//!   [`KIND_WAKE_ACK_LAGGED`]. 보낸 시각은 메모리에 쥐므로 프로세스가 다시 뜨면 그 전에 보낸 쌍은 재지 못한다.
 use super::operator_hub::OperatorHub;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::collections::HashSet;
-use std::time::Duration;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
 /// 훑는 주기 — 거울(`loops::wake_mirror`)과 같다.
@@ -25,6 +29,16 @@ pub const WAKE_DELIVER_INTERVAL: Duration = Duration::from_secs(15);
 pub const DELIVER_BATCH: i64 = 200;
 /// 이보다 오래된 대기 행은 보내지 않는다(분). [`PENDING_SQL`] 의 수와 같아야 한다(시험이 본다).
 pub const MAX_AGE_MINUTES: i64 = 10;
+
+/// 보낸 뒤 이만큼 지나도 `pending` 이면 「ack 없음」으로 한 번 적는다(초) — 훑는 주기의 두 배.
+pub const UNACKED_AFTER_SECS: u64 = 30;
+/// 측정 종류 — 보낸 프레임 하나. `ref_id` 는 깨움 id, `detail` 에 `operatorId`·`reason`.
+pub const KIND_WAKE_FRAME_SENT: &str = "wake.frame_sent";
+/// 측정 종류 — 보냈는데 [`UNACKED_AFTER_SECS`] 초 뒤에도 `pending` 인 (깨움, 오퍼레이터). `value` 는 기다린 초,
+/// `detail` 에 `operatorId`·`reason`·`ackSeen`(그 오퍼레이터의 ack 프레임을 받았는가).
+pub const KIND_WAKE_FRAME_UNACKED: &str = "wake.frame_unacked";
+/// 측정 종류 — ack 구독이 밀려 건너뛴 프레임 수(`value`). 구독은 오퍼레이터 프레임 전부를 받으므로 ack 만의 수는 아니다.
+pub const KIND_WAKE_ACK_LAGGED: &str = "wake.ack_lagged";
 
 /// 보낼 후보 — 붙어 있고 받겠다고 밝힌 오퍼레이터(`$1`)에 배정된 에이전트의 대기 깨움. 오래된 순.
 pub const PENDING_SQL: &str = "select w.id::text, w.account_id::text, w.message_id::text, w.channel_id::text, \
@@ -60,6 +74,123 @@ type PendingRow = (
     String,
 );
 
+#[derive(Debug)]
+struct SentAt {
+    at: Instant,
+    ack_seen: bool,
+    reported: bool,
+}
+
+/// 이미 보낸 (깨움, 오퍼레이터) 쌍 — 다시 보내지 않는 데 쓰고, 보낸 시각과 ack 프레임을 받았는지를 같이 쥔다(N4-4 관측).
+/// 깨움 전달 일꾼 하나가 혼자 쓴다. 크기는 후보 수([`DELIVER_BATCH`]) × 붙은 오퍼레이터 수를 넘지 않는다(후보에서 빠지면 버린다).
+#[derive(Debug, Default)]
+pub struct Sent {
+    pairs: HashMap<(String, String), SentAt>,
+}
+
+impl Sent {
+    pub fn clear(&mut self) {
+        self.pairs.clear();
+    }
+
+    /// 후보(`current`)에서 빠진 쌍을 버린다.
+    pub fn retain(&mut self, current: &HashSet<(String, String)>) {
+        self.pairs.retain(|k, _| current.contains(k));
+    }
+
+    pub fn contains(&self, key: &(String, String)) -> bool {
+        self.pairs.contains_key(key)
+    }
+
+    pub fn insert(&mut self, key: (String, String), at: Instant) {
+        self.pairs.insert(
+            key,
+            SentAt {
+                at,
+                ack_seen: false,
+                reported: false,
+            },
+        );
+    }
+
+    pub fn len(&self) -> usize {
+        self.pairs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pairs.is_empty()
+    }
+
+    /// 그 오퍼레이터가 그 깨움의 ack 프레임을 보냈다 — 보낸 적 없는 쌍이면 아무것도 안 한다.
+    pub fn note_ack(&mut self, operator_id: &str, wake_id: &str) {
+        if let Some(s) = self
+            .pairs
+            .get_mut(&(wake_id.to_owned(), operator_id.to_owned()))
+        {
+            s.ack_seen = true;
+        }
+    }
+
+    /// 아직 후보인 쌍이 보낸 지 `after` 를 넘겼으면 (기다린 초, ack 프레임을 받았는가) — 쌍마다 한 번만 돌려준다.
+    pub fn take_unacked(
+        &mut self,
+        key: &(String, String),
+        now: Instant,
+        after: Duration,
+    ) -> Option<(u64, bool)> {
+        let s = self.pairs.get_mut(key)?;
+        let waited = now.saturating_duration_since(s.at);
+        if s.reported || waited < after {
+            return None;
+        }
+        s.reported = true;
+        Some((waited.as_secs(), s.ack_seen))
+    }
+}
+
+/// 측정 한 줄(보냄) — 글 내용은 싣지 않는다.
+pub fn sent_event(
+    wake_id: &str,
+    agent_id: &str,
+    channel_id: &str,
+    thread_root_id: &str,
+    reason: &str,
+    operator_id: &str,
+) -> super::measure::Event {
+    super::measure::Event {
+        kind: KIND_WAKE_FRAME_SENT,
+        account_id: Some(agent_id.to_owned()),
+        channel_id: Some(channel_id.to_owned()),
+        thread_root_id: Some(thread_root_id.to_owned()),
+        ref_id: Some(wake_id.to_owned()),
+        value: None,
+        detail: Some(json!({ "operatorId": operator_id, "reason": reason })),
+    }
+}
+
+/// 측정 한 줄(ack 없음) — `waited` 는 보낸 뒤 지난 초.
+#[allow(clippy::too_many_arguments)]
+pub fn unacked_event(
+    wake_id: &str,
+    agent_id: &str,
+    channel_id: &str,
+    thread_root_id: &str,
+    reason: &str,
+    operator_id: &str,
+    waited: u64,
+    ack_seen: bool,
+) -> super::measure::Event {
+    super::measure::Event {
+        kind: KIND_WAKE_FRAME_UNACKED,
+        account_id: Some(agent_id.to_owned()),
+        channel_id: Some(channel_id.to_owned()),
+        thread_root_id: Some(thread_root_id.to_owned()),
+        ref_id: Some(wake_id.to_owned()),
+        value: Some(waited.min(i64::MAX as u64) as i64),
+        detail: Some(json!({ "operatorId": operator_id, "reason": reason, "ackSeen": ack_seen })),
+    }
+}
+
 /// 프레임 하나(P2 `wake`) — `workId` 는 있을 때만 싣는다.
 pub fn wake_frame(
     wake_id: &str,
@@ -90,10 +221,12 @@ pub fn is_uuid_shaped(s: &str) -> bool {
 }
 
 /// 한 번 훑는다 — 보낸 수. `sent` 는 이미 보낸 (깨움, 오퍼레이터) 쌍이다(후보에서 빠진 쌍은 여기서 버린다).
+/// 보낸 것과, 보낸 지 [`UNACKED_AFTER_SECS`] 초가 넘도록 후보에 남은 쌍을 측정에 적는다(`now` 기준).
 pub async fn deliver(
     pool: &PgPool,
     hub: &OperatorHub,
-    sent: &mut HashSet<(String, String)>,
+    sent: &mut Sent,
+    now: Instant,
 ) -> Result<usize, sqlx::Error> {
     let operators = hub.wake_capable_ids();
     if operators.is_empty() {
@@ -109,11 +242,18 @@ pub async fn deliver(
     let rows: Vec<PendingRow> = sqlx::query_as(sql).bind(&operators).fetch_all(pool).await?;
     let current: HashSet<(String, String)> =
         rows.iter().map(|r| (r.0.clone(), r.7.clone())).collect();
-    sent.retain(|k| current.contains(k));
+    sent.retain(&current);
+    let after = Duration::from_secs(UNACKED_AFTER_SECS);
     let mut n = 0;
     for (id, agent, message, channel, root, work, reason, operator) in rows {
         let key = (id, operator);
         if sent.contains(&key) {
+            // 보냈는데 아직 `pending` — ack 가 안 왔거나(구독 밀림·오퍼레이터 무응답) 왔어도 행을 못 바꿨다.
+            if let Some((waited, ack_seen)) = sent.take_unacked(&key, now, after) {
+                super::measure::record(unacked_event(
+                    &key.0, &agent, &channel, &root, &reason, &key.1, waited, ack_seen,
+                ));
+            }
             continue;
         }
         let frame = wake_frame(
@@ -127,7 +267,8 @@ pub async fn deliver(
         );
         // 받겠다고 밝힌 연결이 아니면(그 사이 다시 붙었으면) 보내지 않는다 — 다음에 다시 본다.
         if hub.send_wake(&key.1, &frame) {
-            sent.insert(key);
+            super::measure::record(sent_event(&key.0, &agent, &channel, &root, &reason, &key.1));
+            sent.insert(key, now);
             n += 1;
         }
     }
@@ -158,7 +299,7 @@ pub fn spawn(write: PgPool, hub: OperatorHub, every: Duration) {
     tokio::spawn(async move {
         match crate::write::missing_in(&write, WAKE_DELIVER_PRIVILEGES, &[]).await {
             Ok(m) if m.is_empty() => {}
-            // 그림자 기능이라 조용히 꺼진다(한 줄만).
+            // 꺼질 때도 한 줄은 남긴다.
             Ok(m) => {
                 eprintln!("core: wake delivery off (missing {})", m.join(", "));
                 return;
@@ -168,7 +309,9 @@ pub fn spawn(write: PgPool, hub: OperatorHub, every: Duration) {
                 return;
             }
         }
-        let mut sent = HashSet::new();
+        // N4-4 — 켜졌다는 줄. 없으면 「off 줄이 없으니 켜졌을 것」으로만 알 수 있었다.
+        eprintln!("core: wake delivery on (every {}s)", every.as_secs());
+        let mut sent = Sent::default();
         // N4-1 재전달 그림자 — 스위치·권한이 없으면 꺼진 채로 아래는 지금과 같다.
         let redeliver = super::wake_redeliver::start(&write).await;
         let mut tracker = super::wake_redeliver::Tracker::default();
@@ -184,6 +327,7 @@ pub fn spawn(write: PgPool, hub: OperatorHub, every: Duration) {
                         let Some(wake_id) = frame.get("wakeId").and_then(Value::as_str) else {
                             continue;
                         };
+                        sent.note_ack(&operator_id, wake_id);
                         match ack(&write, &operator_id, wake_id).await {
                             // N4-1 — 이 ack 가 `delivered` 로 바꾼 깨움만 잰다(그림자가 켜졌을 때).
                             Ok(1) if redeliver => tracker.note(wake_id, std::time::Instant::now()),
@@ -191,12 +335,19 @@ pub fn spawn(write: PgPool, hub: OperatorHub, every: Duration) {
                             Err(_) => eprintln!("core: wake ack write failed"),
                         }
                     }
-                    // 놓친 ack 는 `pending` 으로 남는다 — 그림자라 받아들인다(머리말).
-                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    // 놓친 ack 는 `pending` 으로 남는다(머리말) — 건너뛴 프레임 수를 남긴다(N4-4).
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        eprintln!("core: wake ack subscription lagged ({skipped} frames skipped)");
+                        super::measure::record(super::measure::Event {
+                            kind: KIND_WAKE_ACK_LAGGED,
+                            value: Some(skipped.min(i64::MAX as u64) as i64),
+                            ..Default::default()
+                        });
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
                 _ = tick.tick() => {
-                    if deliver(&write, &hub, &mut sent).await.is_err() {
+                    if deliver(&write, &hub, &mut sent, Instant::now()).await.is_err() {
                         eprintln!("core: wake delivery sweep failed");
                     }
                     // MO2a 그림자: 허용 표로 골랐다면 어느 기기에 더·덜 보냈을지 잰다(보낸 것은 그대로).
@@ -274,6 +425,73 @@ mod tests {
                 reason: "mention".into(),
             }
         );
+    }
+
+    #[test]
+    fn unacked_is_reported_once_after_the_window_and_only_for_sent_pairs() {
+        let t0 = Instant::now();
+        let after = Duration::from_secs(UNACKED_AFTER_SECS);
+        let key = |w: &str, o: &str| (w.to_owned(), o.to_owned());
+        let mut s = Sent::default();
+        // 보낸 적 없는 쌍은 재지 않는다.
+        assert_eq!(s.take_unacked(&key("w1", "op"), t0 + after, after), None);
+        s.insert(key("w1", "op"), t0);
+        s.insert(key("w2", "op"), t0);
+        assert_eq!(
+            s.take_unacked(&key("w1", "op"), t0 + Duration::from_secs(29), after),
+            None
+        );
+        assert_eq!(
+            s.take_unacked(&key("w1", "op"), t0 + Duration::from_secs(45), after),
+            Some((45, false))
+        );
+        // 한 번만.
+        assert_eq!(
+            s.take_unacked(&key("w1", "op"), t0 + Duration::from_secs(60), after),
+            None
+        );
+        // ack 프레임은 왔는데 행이 `pending` 으로 남은 쌍 — 다른 오퍼레이터의 ack 는 섞이지 않는다.
+        s.note_ack("other", "w2");
+        s.note_ack("op", "w9");
+        assert_eq!(s.len(), 2);
+        s.note_ack("op", "w2");
+        assert_eq!(
+            s.take_unacked(&key("w2", "op"), t0 + after, after),
+            Some((30, true))
+        );
+        // 후보에서 빠지면 버리고, 다시 후보가 되어 보내면 새로 잰다.
+        s.retain(&HashSet::from([key("w2", "op")]));
+        assert_eq!(s.len(), 1);
+        assert!(!s.contains(&key("w1", "op")));
+        s.insert(key("w1", "op"), t0 + Duration::from_secs(100));
+        assert_eq!(
+            s.take_unacked(&key("w1", "op"), t0 + Duration::from_secs(131), after),
+            Some((31, false))
+        );
+        s.clear();
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn events_carry_ids_and_reason_only() {
+        let e = sent_event("w", "a", "c", "r", "mention", "op");
+        assert_eq!(e.kind, "wake.frame_sent");
+        assert_eq!(e.ref_id.as_deref(), Some("w"));
+        assert_eq!(e.account_id.as_deref(), Some("a"));
+        assert_eq!(e.value, None);
+        assert_eq!(
+            e.detail.unwrap(),
+            json!({"operatorId": "op", "reason": "mention"})
+        );
+        let e = unacked_event("w", "a", "c", "r", "delegation", "op", 45, true);
+        assert_eq!(e.kind, "wake.frame_unacked");
+        assert_eq!(e.value, Some(45));
+        assert_eq!(
+            e.detail.unwrap(),
+            json!({"operatorId": "op", "reason": "delegation", "ackSeen": true})
+        );
+        // 훑는 주기보다 길어야 한 번 훑는 사이의 정상 ack 를 「없음」으로 세지 않는다.
+        assert!(UNACKED_AFTER_SECS > WAKE_DELIVER_INTERVAL.as_secs());
     }
 
     #[test]

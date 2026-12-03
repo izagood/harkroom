@@ -61,7 +61,7 @@ afterEach(() => {
 });
 
 describe('inline viewer', () => {
-  it('draws a script-free sandboxed iframe with the app-drawn label outside it', async () => {
+  it('draws a script-free sandboxed iframe with the app-drawn title row outside it', async () => {
     fakeController();
     render(<Attachments attachments={[page('p1', { height: 480 })]} />);
     expect(screen.queryByTestId('artifact-card')).toBeNull();
@@ -73,10 +73,13 @@ describe('inline viewer', () => {
     expect(frame.getAttribute('sandbox')).not.toContain('allow-scripts');
     expect(frame.getAttribute('src')).toBe('https://server.example.com/preview/p1');
     expect(frame.getAttribute('referrerpolicy')).toBe('no-referrer');
-    // 표지는 iframe 밖, 같은 상자 안에 앱이 그린다.
-    const badge = screen.getByTestId('inline-artifact-badge');
-    expect(badge.textContent).toBe('에이전트가 그린 HTML');
-    expect(frame.contains(badge)).toBe(false);
+    // 머리줄은 제목·판만 — 배지·[크게 보기]는 없다. 머리줄은 iframe 밖, 같은 상자 안에 앱이 그린다.
+    expect(screen.queryByTestId('inline-artifact-badge')).toBeNull();
+    expect(screen.queryByTestId('inline-artifact-open')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+    const version = screen.getByTestId('inline-artifact-version');
+    expect(frame.contains(version)).toBe(false);
+    expect(version.parentElement?.textContent).toContain('주간 도식');
     expect(screen.getByTestId('inline-artifact-box').getAttribute('data-height')).toBe('480');
   });
 
@@ -85,14 +88,6 @@ describe('inline viewer', () => {
     render(<Attachments attachments={[page('p1', { display: null })]} />);
     expect(screen.getByTestId('artifact-card')).toBeTruthy();
     expect(screen.queryByTestId('inline-artifact')).toBeNull();
-  });
-
-  it('[크게 보기] opens the side preview', () => {
-    const c = fakeController();
-    render(<Attachments attachments={[page('p1')]} />);
-    fireEvent.click(screen.getByTestId('inline-artifact-open'));
-    expect(c.openArtifactPreview).toHaveBeenCalledTimes(1);
-    expect(useAppStore.getState().artifactPreview?.id).toBe('p1');
   });
 
   it('drops the frame when it scrolls away and when the page navigates itself', async () => {
@@ -124,7 +119,7 @@ describe('inline viewer', () => {
     // 자리를 기다리는 화면 안 뷰어는 빈 판이 아니라 기다린다는 한 줄을 보인다(designer #1).
     const idle = screen.getAllByTestId('inline-artifact-state').filter((e) => e.getAttribute('data-state') === 'idle');
     expect(idle).toHaveLength(2);
-    expect(idle[0]!.textContent).toBe('화면에 띄운 미리보기가 많아 기다리는 중 — [크게 보기]로 바로 볼 수 있다');
+    expect(idle[0]!.textContent).toBe('화면에 띄운 미리보기가 많아 기다리는 중');
     setVisible(false, [observers[0]!]);
     await waitFor(() => expect(screen.getAllByTestId('inline-artifact-frame')).toHaveLength(INLINE_VIEWER_LIVE_MAX));
     expect(inlineSlotState()).toEqual({ live: INLINE_VIEWER_LIVE_MAX, waiting: 1 });
@@ -156,14 +151,41 @@ describe('inline viewer', () => {
     expect(v).toEqual(['v1', 'v3 · 이전 2개']);
   });
 
-  it('says Expand in English and leaves an off-screen idle box blank', () => {
+  it('watches with the observer of the window the box is drawn in (a thread in its own window)', async () => {
+    // 새 창은 메인의 React 가 포털로 그린다 — 칸의 문서는 메인이 아니다. 그 창의 관찰자를 써야 화면 안을 잰다.
+    fakeController();
+    const popupObservers: Io[] = [];
+    class PopupIo extends FakeIo {
+      constructor(cb: IntersectionObserverCallback) { super(cb); popupObservers.push(this.rec); }
+    }
+    const doc = document.implementation.createHTMLDocument('popup');
+    // 새 창의 window: 관찰자만 그 창의 것, 나머지(React 가 보는 HTMLIFrameElement 등)는 메인 것을 빌린다.
+    const popupView = new Proxy(window, {
+      get: (t, k) => (k === 'IntersectionObserver' ? PopupIo : Reflect.get(t, k)),
+    });
+    Object.defineProperty(doc, 'defaultView', { value: popupView });
+    const host = doc.createElement('div');
+    doc.body.appendChild(host);
+    render(<Attachments attachments={[page('p1')]} />, { container: host });
+    expect(popupObservers).toHaveLength(1);
+    expect(observers.filter((o) => !popupObservers.includes(o))).toHaveLength(0); // 메인 창 것은 하나도 안 불렸다
+    expect(popupObservers[0]!.el?.ownerDocument).toBe(doc);
+    setVisible(true, popupObservers);
+    await waitFor(() => expect(host.querySelector('[data-testid="inline-artifact-frame"]')).not.toBeNull());
+  });
+
+  it('keeps using the main window observer for a box in the main window', () => {
+    fakeController();
+    render(<Attachments attachments={[page('p1')]} />);
+    expect(observers).toHaveLength(1);
+    expect(observers[0]!.el?.ownerDocument).toBe(document);
+  });
+
+  it('shows the version in English and leaves an off-screen idle box blank', () => {
     usePrefsStore.getState().setLocale('en');
     fakeController();
     render(<Attachments attachments={[page('p1')]} />);
-    const btn = screen.getByTestId('inline-artifact-open');
-    expect(btn.textContent).toBe('Expand');
-    expect(btn.getAttribute('aria-label')).toBe('Expand 주간 도식');
-    expect(btn.className).toContain('min-h-6');
+    expect(screen.getByTestId('inline-artifact-version').textContent).toBe('v1');
     // 화면 밖에서 내려간 칸은 글 없이 둔다.
     expect(screen.getByTestId('inline-artifact-state').textContent).toBe('');
   });

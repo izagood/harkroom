@@ -54,7 +54,10 @@ async fn fan(
     .await
     .unwrap();
     let rows: Vec<String> =
-        sqlx::query_scalar("select account_id::text from inbox where message_id = $1::uuid")
+        sqlx::query_scalar(
+            "select account_id::text from inbox where message_id = $1::uuid \
+             union select account_id::text from wake where message_id = $1::uuid and state <> 'canceled'",
+        )
             .bind(&msg)
             .fetch_all(pool)
             .await

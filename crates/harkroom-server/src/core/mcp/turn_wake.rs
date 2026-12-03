@@ -400,6 +400,7 @@ pub async fn answer(
         server_notice: false,
         tool_call: false,
         closes_delegation: false,
+        result_step: None,
         call_obligation: None,
         delegation: None,
         system: false,

@@ -931,7 +931,9 @@ async fn unread(admin: &PgPool, (channel, root): &(String, String), by: &str, to
     .await
     .unwrap();
     sqlx::query(
-        "insert into inbox (account_id, message_id, reason) values ($1::uuid, $2::uuid, 'mention')",
+        // 에이전트의 안 읽힌 부름은 깨움 행에만 있다(E3-5). 번호는 inbox PK 수열에서 뽑는다.
+        "insert into wake (account_id, message_id, reason, wire_id, state) \
+         values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
     )
     .bind(to)
     .bind(&m)
@@ -1076,7 +1078,7 @@ async fn pull_takes_only_work_with_unread_input() {
     .execute(a)
     .await
     .unwrap();
-    sqlx::query("update inbox set read_at = now() where account_id = $1::uuid")
+    sqlx::query("update wake set state = 'done', closed_at = now() where account_id = $1::uuid and state in ('pending', 'delivered')")
         .bind(&agent)
         .execute(a)
         .await
@@ -1301,4 +1303,95 @@ async fn turn_start_notes_the_claim_and_moves_the_root() {
     assert_eq!(state_of(w.clone()).await, "done");
     // 남의 스레드 작업은 상태도 그대로다.
     assert_eq!(state_of(foreign.clone()).await, "open");
+}
+
+/// 잡기와 턴의 작업이 다른 행일 때 — 잡기는 그 스레드의 맨 앞 작업(사람이 시킨 것 먼저)을 고르고, 턴 끝 판정은 원인 글의 작업을 본다.
+/// 턴 시작이 잡은 작업을 `running` 으로 세우면 판정이 그 행을 보지 않아 `running` 으로 남는다 — 시작도 판정과 같은 규칙으로 찾는다.
+#[tokio::test]
+async fn turn_start_moves_the_judges_work_not_the_claimed_one() {
+    use harkroom_server::core::turn_end_judge::WORK_SQL;
+    use harkroom_server::core::work_claim::claim_narrowed_with;
+    use harkroom_server::core::work_run::{Started, turn_started_with};
+    let Some(db) = db().await else { return };
+    let a = &db.admin;
+    let owner = account(a, "human", "wc10-owner").await;
+    let agent = account(a, "agent", "wc10-agent").await;
+    let lead = account(a, "agent", "wc10-lead").await;
+    let op = operator(a, &owner, "wc10-op").await;
+    allow(a, &agent, &op).await;
+    let t = thread(a, &owner, "wc10-ch").await;
+    // 사람이 시킨 옛 뿌리(열림)와, 나중에 위임 글이 낳은 하위 작업(그 글이 이 턴의 원인).
+    let root = work(a, &t, Some(&agent), Some(&owner), "open", 10).await;
+    let lead_work = work(a, &t, Some(&lead), Some(&owner), "open", 20).await;
+    let cause = unread(a, &t, &lead, &agent).await;
+    let sub = child(a, &t, &lead_work, &agent, &[], None, 1).await;
+    sqlx::query(
+        "update work set source_message_id = $2::uuid, state = 'running' where id = $1::uuid",
+    )
+    .bind(&sub)
+    .bind(&cause)
+    .execute(a)
+    .await
+    .unwrap();
+
+    // 잡기는 옛 뿌리를 고른다.
+    let c = claim_narrowed_with(
+        &db.w,
+        true,
+        &op,
+        0,
+        None,
+        Some(std::slice::from_ref(&agent)),
+        Some(&t.1),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    assert_eq!(c.work_id, root);
+    // 턴 끝 판정은 원인 글이 낳은 하위 작업을 본다.
+    let (judged, is_root, via): (String, bool, String) = sqlx::query_as(WORK_SQL)
+        .bind(&t.1)
+        .bind(&agent)
+        .bind(&cause)
+        .fetch_one(a)
+        .await
+        .unwrap();
+    assert_eq!(
+        (judged.as_str(), is_root, via.as_str()),
+        (sub.as_str(), false, "source")
+    );
+
+    let l = lease(a, &agent, &op, &t, &cause).await;
+    let r = turn_started_with(
+        a,
+        true,
+        true,
+        &Started {
+            lease_id: l.clone(),
+            agent_id: agent.clone(),
+            operator_id: op.clone(),
+            thread_root_id: t.1.clone(),
+            cause_message_id: cause.clone(),
+            work: Some(held(&root, c.attempts)),
+        },
+    )
+    .await
+    .unwrap();
+    // 잡은 줄에는 턴이 적히지만(기록), 판정이 보지 않는 옛 뿌리는 `running` 이 되지 않는다.
+    assert_eq!(r, (true, false));
+    let state: String = sqlx::query_scalar("select state from work where id = $1::uuid")
+        .bind(&root)
+        .fetch_one(a)
+        .await
+        .unwrap();
+    assert_eq!(state, "open");
+    let moved: i64 = sqlx::query_scalar(
+        "select count(*) from work_event where work_id = any($1::uuid[]) and kind = 'state'",
+    )
+    .bind(vec![root.clone(), sub.clone()])
+    .fetch_one(a)
+    .await
+    .unwrap();
+    assert_eq!(moved, 0);
 }

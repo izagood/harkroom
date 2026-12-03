@@ -63,13 +63,18 @@ RETENTION_GRANTS=('delete on idempotency_key' 'delete on session')
 OUTBOX_PRUNE_GRANTS=('delete on event_outbox')
 MEMORY_EMBED_GRANTS=('select, insert, delete on agent_memory_chunk')
 MEASURE_GRANTS=('insert on measure_event')
-WAKE_MIRROR_GRANTS=('select, insert, update on wake')
 # 끝의 수열 권한은 단독 쓰기(`write_alone`, WAKE_ALONE_SEQUENCES)만 쓴다 — inbox PK 수열에서 `wire_id` 를 뽑는다.
 WAKE_WRITE_GRANTS=('select, insert, update on wake' 'select on work' 'update (read_at) on inbox' 'usage on sequence inbox_id_seq')
 WAKE_ONLY_GRANTS=('select, insert, update on wake' 'update (read_at, stale_notified_at) on inbox')
 # E3-4 쓰기 중단: 옮긴 inbox 줄을 지우고(delete), 되채움은 inbox 에 넣는다(insert). 같이 쓰기가 읽는 표(account·message·work). 시험이 흉내 내는 위임 바꿔 적기는 inbox 의 reason·team_id 를 고친다.
 WAKE_ONLY_ON_GRANTS=('select, insert, update on wake' 'select, insert, delete on inbox' 'update (read_at, stale_notified_at, reason, team_id) on inbox'
   'select on account' 'select on message' 'select on work')
+# E3-5: 깨움 같이 쓰기가 늘 켜지고 실패가 부른 쪽으로 올라간다 — inbox 줄을 넣는 루프(wake·permission_expire)도 같은 권한이 있어야 한다.
+WAKE_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
+# 같이 쓰기 시험(wake_write·wake_source)도 옮긴 inbox 줄을 지우는 같은 문장을 탄다.
+WAKE_WRITE_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
+# 위임 결말로 팀장을 깨우는 오퍼레이터 쓰기(turn_settle 등)도 같은 같이 쓰기 문장을 탄다.
+OPERATOR_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
 DEVICE_ALLOW_GRANTS=('select, insert, delete on agent_operator_allow')
 CLAIM_SEED_GRANTS=('select (token_hash), insert (token_hash) on claim_token')
 PUSH_GRANTS=(
@@ -109,6 +114,7 @@ PERMISSION_EXPIRE_GRANTS=(
   'insert on audit_log'
   'insert on event_outbox'
   'usage on sequence event_outbox_id_seq'
+  "${WAKE_ONLY_ON_GRANTS[@]}"
 )
 DELEGATION_DEADLINE_GRANTS=(
   'update (notified_at) on team_delegation'
@@ -119,6 +125,7 @@ DELEGATION_DEADLINE_GRANTS=(
   'update (reason) on inbox'
   'insert on event_outbox'
   'usage on sequence event_outbox_id_seq'
+  "${WAKE_ONLY_ON_GRANTS[@]}"
 )
 HOOK_DEBOUNCE_GRANTS=(
   'update (enabled, next_at, paused_reason, updated_at) on automation'
@@ -159,6 +166,8 @@ UI_ACTION_GRANTS=(
   'select, insert, update on wake'
   'insert on event_outbox'
   'usage on sequence event_outbox_id_seq'
+  # E3-5: 같이 쓰기가 늘 켜지고 옮긴 에이전트 inbox 줄을 지운다 — 깨움 같이 쓰기 권한.
+  "${WAKE_ONLY_ON_GRANTS[@]}"
 )
 
 # 체크 목록 ✓(`core/ui_check.rs` UI_CHECK_PRIVILEGES) — ✓ 행·알림 행 + 깨움 줄(누름 줄과 같은 권한).
@@ -173,6 +182,8 @@ UI_CHECK_GRANTS=(
   'select, insert, update on wake'
   'insert on event_outbox'
   'usage on sequence event_outbox_id_seq'
+  # E3-5: 같이 쓰기가 늘 켜지고 옮긴 에이전트 inbox 줄을 지운다 — 깨움 같이 쓰기 권한.
+  "${WAKE_ONLY_ON_GRANTS[@]}"
 )
 
 # MCP `grant.delegate`(`core/mcp/grant_delegate.rs` GRANT_DELEGATE_PRIVILEGES) — 거절 감사 줄·대기 위임 upsert·`grant.changed`.
@@ -204,9 +215,8 @@ grants_for() {
     work_route) echo WORK_GRANTS ;;
     objective) echo WORK_GRANTS ;;
     piece_verdict) echo PIECE_VERDICT_GRANTS ;;
-    wake_mirror) echo WAKE_MIRROR_GRANTS ;;
     wake_write) echo WAKE_WRITE_GRANTS ;;
-    wake_source | wake_cause) echo WAKE_WRITE_GRANTS ;;
+    wake_source) echo WAKE_WRITE_GRANTS ;;
     wake_only) echo WAKE_ONLY_GRANTS ;;
     wake_only_on) echo WAKE_ONLY_ON_GRANTS ;;
     device_allow) echo DEVICE_ALLOW_GRANTS ;;
@@ -219,6 +229,7 @@ grants_for() {
     work) echo WORK_GRANTS ;;
     work_shadow) echo WORK_GRANTS ;;
     work_claim) echo WORK_CLAIM_GRANTS ;;
+    stale) echo WAKE_ONLY_GRANTS ;;
     turn_cap) echo TURN_CAP_GRANTS ;;
     ui_action) echo UI_ACTION_GRANTS ;;
     ui_check) echo UI_CHECK_GRANTS ;;
@@ -230,11 +241,11 @@ grants_for() {
 
 TESTS=(auth perm operator loops wake outbox_listener retention mandate_idle permission_expire bg bg_produce bg_write memory_daily outbox_prune memory_embed push_loop work_shadow
   turn_lease inbox_list decide_core_db card_state_db relay_live turn_settle turn_cancel health scheduled stale migrate delegation_deadline
-  ui_action automation_grant claim_seed automation_sweep hook_debounce thread_status thread_plan db_retry deny_accounts invoke_gate deny_channels deny_reset work measure device_allow wake_mirror wake_write
-  work_route self_split agent_call_team agent_call_expect delegation_paths self_serve piece_verdict exec_combo exec_combo_pick agent_combo_credential exec_credential agent_exec_credential credential_pins implicit_mention_obligation split_collect work_claim
-  memory_when memory_recall_event memory_set_similar thread_stat turn_cap scale_explain turn_end_judge wake_source wake_cause wake_orphan_close wake_redeliver objective objective_loop late_judge memory_hybrid pr_watch_queue ledger_mandate ledger_mandate_merge plan_dispose late_report
+  ui_action automation_grant claim_seed automation_sweep hook_debounce thread_status thread_plan db_retry deny_accounts invoke_gate deny_channels deny_reset work measure device_allow wake_write
+  work_route self_split agent_call_team agent_call_expect delegation_paths delegation_queue self_serve piece_verdict exec_combo exec_combo_pick agent_combo_credential exec_credential agent_exec_credential credential_pins implicit_mention_obligation split_collect work_claim
+  memory_when memory_recall_event memory_set_similar thread_stat turn_cap scale_explain turn_end_judge wake_source wake_orphan_close wake_redeliver objective objective_loop late_judge memory_hybrid pr_watch_queue ledger_mandate ledger_mandate_merge plan_dispose late_report
   ui_check ui_check_off thread_home root_budget delegation_no_turn_notice review_verdict ask_late_answer path_wait merge_scope text_mention_fanout gate_shadow secret_device root_cascade wake_only wake_only_on
-  grant_delegate_daily_cap)
+  grant_delegate_daily_cap delegation_close_match)
 
 # DB 가 있어야 도는데 위 목록에 **넣지 않은** 시험 — 까닭과 함께 여기 적는다. 셋 다 옛 TS 시험이 픽스처를 깔고 사례를 env
 # (`HARKROOM_AUDIENCE_CHANNELS`·`HARKROOM_MENTION_CASES`·`HARKROOM_FANOUT_CASES`)로 넘겨 답을 맞춰 보던 대조 시험이다. 넘겨 주던
