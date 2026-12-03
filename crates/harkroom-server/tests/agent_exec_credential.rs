@@ -656,6 +656,62 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
     );
     assert!(tc::options(&pool, &caller).await.unwrap().is_empty());
 
+    // ── 6d. 사람의 바꿈과 시스템 줄은 한 트랜잭션이다 — 함께 서거나 함께 없다.
+    let post_st = harkroom_server::core::msg_post::PostState {
+        read: pool.clone(),
+        write: pool.clone(),
+        implicit_ok: true,
+    };
+    const LINES: &str = "select count(*)::text from message \
+         where thread_root_id = $1::uuid and meta ? 'threadAgentCredential'";
+    let rl = message(&pool, &ch, &admin).await;
+    assert_eq!(
+        tc::write_with_line(&post_st, &ch, &rl, &admin, &bot, &local, false)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        pinned(&pool, &rl, &bot).await,
+        Some((Some(local.clone()), "human".into()))
+    );
+    assert_eq!(one(&pool, LINES, &[&rl]).await, "1");
+    // 다른 줄로 — 앞 지정을 돌려주고 줄이 하나 더 선다.
+    assert_eq!(
+        tc::write_with_line(&post_st, &ch, &rl, &admin, &bot, &pool_line, true)
+            .await
+            .unwrap(),
+        Some(Some(local.clone()))
+    );
+    assert_eq!(one(&pool, LINES, &[&rl]).await, "2");
+    // 그 사이 같은 줄이 돼 있으면 줄을 남기지 않는다(바뀐 것이 없다).
+    assert_eq!(
+        tc::write_with_line(&post_st, &ch, &rl, &admin, &bot, &pool_line, true)
+            .await
+            .unwrap(),
+        Some(Some(pool_line.clone()))
+    );
+    assert_eq!(one(&pool, LINES, &[&rl]).await, "2");
+    // 쓰기가 실패하면(없는 자격 줄) 줄도 남지 않고 지정도 그대로다.
+    let rf = message(&pool, &ch, &admin).await;
+    let gone = one(&pool, "select gen_random_uuid()::text", &[]).await;
+    assert!(
+        tc::write_with_line(&post_st, &ch, &rf, &admin, &bot, &gone, false)
+            .await
+            .is_err()
+    );
+    assert_eq!(pinned(&pool, &rf, &bot).await, None);
+    assert_eq!(one(&pool, LINES, &[&rf]).await, "0");
+    assert_eq!(
+        one(
+            &pool,
+            "select count(*)::text from message where thread_root_id = $1::uuid",
+            &[&rf]
+        )
+        .await,
+        "0"
+    );
+
     // ── 7. 옛 조합 줄(203) — 고정 줄이 없는 스레드에서만 답이다. 고정된 스레드는 조합 줄을 보지 않는다.
     let combo = one(
         &pool,

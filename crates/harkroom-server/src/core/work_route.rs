@@ -12,7 +12,7 @@
 //! - **기존 트랜잭션 안에서 문장을 돌리지 않는다.** 요청 밖(`tokio::spawn`)에서 다른 연결로 돈다 — 실패는 로그 한 줄
 //!   (오류 갈래만)로 삼킨다. 기존 작업의 상태·`updated_at` 은 건드리지 않고, 신호(outbox)도 내지 않는다.
 //! - 새 작업 행에 글 본문을 베끼지 않는다(`title`·`body` 는 빈 채).
-//! - 라우팅은 프로세스 안에서 하나씩 돈다([`GATE`]) — 쓰기 풀 연결을 많아야 2개 쓴다. 기다리는 라우팅은 [`QUEUE_MAX`] 까지만
+//! - 라우팅은 프로세스 안에서 하나씩 돈다([`GATE`]) — 쓰기 풀 연결을 많아야 1개 쓴다(잠금·작업·사건이 한 트랜잭션). 기다리는 라우팅은 [`QUEUE_MAX`] 까지만
 //!   줄을 서고(넘으면 버리고 센다), 한 건은 [`ROUTE_TIMEOUT`] 안에 못 끝내면 놓는다 — 느린 DB 뒤에 일이 끝없이 쌓이지 않는다.
 //! - (글, 에이전트)마다 한 번 — 같은 글로 두 번 돌아도 작업·사건이 늘지 않는다. (스레드, 에이전트) 자문 잠금 아래에서
 //!   「이 글의 사건이 이미 있는가」를 먼저 본다.
@@ -82,8 +82,8 @@ const TOUCH_SQL: &str =
 static POOL: OnceLock<PgPool> = OnceLock::new();
 /// `on` 인가 — [`enable`] 이 정한다.
 static TOUCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// 한 번에 도는 라우팅 수. 라우팅 하나는 잠금 연결을 쥔 채 `work` 쓰기에 연결을 하나 더 빌린다 — 글이 몰릴 때 저마다 잠금 연결을
-/// 쥐고 두 번째 연결을 기다리면 요청과 나눠 쓰는 쓰기 풀이 마른다. 하나씩 세우면 이 그림자가 쓰는 연결은 많아야 2개다.
+/// 한 번에 도는 라우팅 수. 라우팅 하나는 잠금·쓰기를 한 트랜잭션(연결 하나)으로 한다 — 글이 몰릴 때 저마다 연결을 쥐면
+/// 요청과 나눠 쓰는 쓰기 풀이 마른다. 하나씩 세우면 이 그림자가 쓰는 연결은 많아야 1개다.
 static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 /// 줄 선 라우팅 수(도는 것 포함).
 static PENDING: AtomicUsize = AtomicUsize::new(0);
@@ -286,7 +286,8 @@ pub async fn route_with_mode(
         .fetch_all(pool)
         .await?;
     for agent in &agents {
-        // 잠금은 이 연결의 트랜잭션이 쥔다. 작업·사건 쓰기는 `work` 모듈이 다른 연결로 한다 — 잠금이 순서만 세운다.
+        // 잠금도 쓰기도 이 트랜잭션 하나다 — 새 작업·`updated_at`·라우팅 사건이 함께 서거나 함께 없다
+        // (사건을 못 쓰거나 [`ROUTE_TIMEOUT`] 에 놓이면 사건 없는 작업 행이 남지 않는다).
         let mut lock = pool.begin().await?;
         sqlx::query(LOCK_SQL)
             .bind(&thread)
@@ -313,7 +314,7 @@ pub async fn route_with_mode(
         let work_id = match &decision {
             Decision::Existing(id) => {
                 if on {
-                    sqlx::query(TOUCH_SQL).bind(id).execute(pool).await?;
+                    sqlx::query(TOUCH_SQL).bind(id).execute(&mut *lock).await?;
                 }
                 id.clone()
             }
@@ -326,7 +327,7 @@ pub async fn route_with_mode(
                     requester_account_id: Some(&author),
                     ..Default::default()
                 };
-                match work::create(pool, &root, Some(&author)).await? {
+                match work::create_on(&mut lock, &root, Some(&author)).await? {
                     Some(id) => id,
                     None => {
                         lock.commit().await?;
@@ -336,7 +337,7 @@ pub async fn route_with_mode(
             }
         };
         let p = payload(message_id, &decision);
-        work::append_event(pool, &work_id, EVENT_ROUTED, Some(&author), &p).await?;
+        work::append_event_on(&mut lock, &work_id, EVENT_ROUTED, Some(&author), &p).await?;
         lock.commit().await?;
         made.push((work_id, decision));
     }
