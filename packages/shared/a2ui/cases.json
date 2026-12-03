@@ -1,5 +1,5 @@
 {
-  "_comment": "Contract cases for the message ui field (harkroom A2UI catalog v7). valid=true cases are also the renderer samples. code is the rejection code: 'too_large' for the byte cap (checked first), 'schema' for catalog.schema.json, otherwise checkUiStructure in src/a2ui.ts. TypeScript (test/a2uiCatalog.test.ts) checks this table; the server and both renderers read the same file. actions=true marks v2 pressable cases (Button, ChoicePicker): renderers without button support draw them as the rejection box. v5 Checklist cases are not marked actions (a checklist is not an action: no too_many_actions count, no press route). Every case is judged at the AGENT entrance (tier `agent`): order is size → tier (`unsupported`: a catalog component outside the agent allowlist, security B1) → schema → structure. Server-tier trees are pinned by tier-cases.json.",
+  "_comment": "Contract cases for the message ui field (harkroom A2UI catalog v8). valid=true cases are also the renderer samples. code is the rejection code: 'too_large' for the byte cap (checked first), 'schema' for catalog.schema.json, otherwise checkUiStructure in src/a2ui.ts. TypeScript (test/a2uiCatalog.test.ts) checks this table; the server and both renderers read the same file. actions=true marks v2 pressable cases (Button, ChoicePicker): renderers without button support draw them as the rejection box. v5 Checklist cases are not marked actions (a checklist is not an action: no too_many_actions count, no press route). Every case is judged at the AGENT entrance (tier `agent`): order is size → tier (`unsupported`: a catalog component outside the agent allowlist, security B1) → schema → structure. Server-tier trees are pinned by tier-cases.json. v8 Image cases check shape only; whether the attachment id is an image of the same channel is checked by the server at store time (bad_image, not in this table).",
   "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
   "cases": [
     {
@@ -7079,6 +7079,510 @@
           }
         }
       ]
+    },
+    {
+      "name": "image-as-root",
+      "note": "v8: smallest Image — attachment id plus required alt text; fit/variant default to the standard fill/mediumFeature",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Image",
+                "attachmentId": "3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60718",
+                "description": "Build time per day, last two weeks"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "image-all-fields",
+      "note": "v8: every standard fit/variant field set",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Image",
+                "attachmentId": "3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60718",
+                "description": "Build time per day, last two weeks",
+                "fit": "contain",
+                "variant": "largeFeature"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "image-in-column",
+      "note": "v8: a heading, an image and a caption",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "h",
+                  "i",
+                  "c"
+                ]
+              },
+              {
+                "id": "h",
+                "component": "Text",
+                "variant": "heading",
+                "text": "Latency this week"
+              },
+              {
+                "id": "i",
+                "component": "Image",
+                "attachmentId": "3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60718",
+                "description": "Build time per day, last two weeks",
+                "fit": "cover",
+                "variant": "header"
+              },
+              {
+                "id": "c",
+                "component": "Text",
+                "variant": "caption",
+                "text": "p95 dropped after the cache change."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "image-avatar-row",
+      "note": "v8: avatar images beside text in a Row (weights)",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Row",
+                "align": "center",
+                "children": [
+                  "a",
+                  "t"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Image",
+                "attachmentId": "7b8c9d0e-1f2a-4b3c-8d4e-5f6a7b8c9d0e",
+                "description": "Reviewer avatar",
+                "variant": "avatar",
+                "fit": "cover"
+              },
+              {
+                "id": "t",
+                "component": "Text",
+                "text": "Reviewed and approved.",
+                "weight": 1
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "image-no-description",
+      "note": "v8: description (alt text) is required here",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Image",
+                "attachmentId": "3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60718"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "image-empty-description",
+      "note": "v8: description cannot be empty",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Image",
+                "attachmentId": "3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60718",
+                "description": ""
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "image-long-description",
+      "note": "v8: description is at most 200 characters",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Image",
+                "attachmentId": "3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60718",
+                "description": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "image-description-bidi",
+      "note": "v8: alt text follows the label character rules (bidi override)",
+      "valid": false,
+      "code": "label_chars",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Image",
+                "attachmentId": "3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60718",
+                "description": "safe ‮gnp.exe"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "image-no-attachment",
+      "note": "v8: attachmentId is required",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Image",
+                "description": "Build time per day, last two weeks"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "image-url-field",
+      "note": "v8: the standard url field is not accepted — only an attachment id",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Image",
+                "attachmentId": "3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60718",
+                "description": "Build time per day, last two weeks",
+                "url": "https://example.com/a.png"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "image-attachment-is-url",
+      "note": "v8: attachmentId must be a uuid, not a URL",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Image",
+                "attachmentId": "https://example.com/a.png",
+                "description": "Build time per day, last two weeks"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "image-attachment-data-uri",
+      "note": "v8: a data: URI has nowhere to go",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Image",
+                "attachmentId": "data:image/png;base64,iVBORw0KGgo=",
+                "description": "Build time per day, last two weeks"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "image-attachment-uppercase",
+      "note": "v8: attachment id is a lowercase uuid",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Image",
+                "attachmentId": "3F2A9C1E-5B7D-4E8F-A1B2-C3D4E5F60718",
+                "description": "Build time per day, last two weeks"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "image-bad-fit",
+      "note": "v8: fit is one of the standard values",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Image",
+                "attachmentId": "3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60718",
+                "description": "Build time per day, last two weeks",
+                "fit": "stretch"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "image-bad-variant",
+      "note": "v8: variant is one of the standard values",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Image",
+                "attachmentId": "3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60718",
+                "description": "Build time per day, last two weeks",
+                "variant": "hero"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "image-children",
+      "note": "v8: Image has no children",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Image",
+                "attachmentId": "3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60718",
+                "description": "Build time per day, last two weeks",
+                "children": []
+              }
+            ]
+          }
+        }
+      ]
     }
   ],
   "shapes": {
@@ -8036,5 +8540,36 @@
         ]
       }
     ]
+  },
+  "imageSizes": {
+    "_comment": "v8 Image box per variant (renderer rule; same as A2UI_IMAGE_SIZES in src/a2ui.ts). Every box has a fixed px width and height, and every box is capped at the cell width (max-width 100%), so the box is the same before and after the bytes arrive and does not follow the picture's aspect ratio. fluid = the box shrinks to the cell (in a Row it takes the status minimum, not its own width). round = circle crop (avatar).",
+    "icon": {
+      "width": 24,
+      "height": 24
+    },
+    "avatar": {
+      "width": 40,
+      "height": 40,
+      "round": true
+    },
+    "smallFeature": {
+      "width": 100,
+      "height": 100
+    },
+    "mediumFeature": {
+      "width": 360,
+      "height": 200,
+      "fluid": true
+    },
+    "largeFeature": {
+      "width": 560,
+      "height": 320,
+      "fluid": true
+    },
+    "header": {
+      "width": 560,
+      "height": 160,
+      "fluid": true
+    }
   }
 }

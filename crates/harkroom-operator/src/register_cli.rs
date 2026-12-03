@@ -13,16 +13,20 @@
 //! - 앱 데이터 자리: `HARKROOM_DATA_DIR`, 없으면 플랫폼 기본(`app.harkroom.desktop`).
 //!
 //! TS 와 다른 것(Rust 오퍼레이터의 자리 규칙 때문):
+//! - **`--app-data` 로 기본 자리가 아닌 폴더를 주면 그 폴더가 따로 도는 인스턴스의 자리다**(s337) — 색인에 이 커뮤니티가
+//!   없으면 뿌리를 `<dir>/c/<8자>` 로 잡아 `<dir>/operators.json` 에 적는다([`ensure_instance_root`]). 한 기기에 같은
+//!   커뮤니티의 오퍼레이터를 둘 등록하는 길이다. 적지 않으면 뿌리가 HOME 에서 계산돼 이미 있는 오퍼레이터와 같은 자리가 된다.
 //! - 파일을 쓰는 자리는 앱 데이터 폴더가 아니라 **그 커뮤니티의 뿌리**다(`resolve_community_root`, 색인 `operators.json` 을
 //!   먼저 본다). Rust 오퍼레이터(`serve`)가 읽는 자리가 거기다. `--home`·`--app-data` 는 `serve` 와 같은 뜻이다.
 use crate::forward::Transport;
-use crate::index::read_roots_index;
+use crate::index::{parse_index, read_roots_index, roots_index_path};
 use crate::local_agents::LocalAgents;
 use crate::local_register::{RegisterInput, claim_transport, register};
 use harkroom_roots::{
-    COMMUNITY_ROOT_HASH_LENGTH, CommunityRootResolution, DAEMON_PROTOCOL_VERSION,
-    OperatorRootsIndex, community_root_key, computed_community_root, daemon_endpoint_paths,
-    resolve_community_root, same_root,
+    COMMUNITY_ROOT_HASH_FALLBACK_LENGTH, COMMUNITY_ROOT_HASH_LENGTH, CommunityRootResolution,
+    DAEMON_PROTOCOL_VERSION, OperatorRootsIndex, SOCKET_PATH_LIMIT_BYTES, community_root_hash,
+    community_root_key, computed_community_root, daemon_endpoint_paths, resolve_community_root,
+    same_root,
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -33,7 +37,7 @@ use std::time::Duration;
 /// TS `APP_IDENTIFIER` — Tauri `identifier` 와 같다.
 pub const APP_IDENTIFIER: &str = "app.harkroom.desktop";
 
-pub const USAGE: &str = "사용법: harkroom-operator-rs register <baseUrl> <code> [--name <이름>]";
+pub const USAGE: &str = "사용법: harkroom-operator-rs register <baseUrl> <code> [--name <이름>] [--home <dir>] [--app-data <dir>]";
 
 /// 도는 오퍼레이터 답을 기다리는 시한. 그쪽이 claim(30초)을 하므로 그보다 넉넉히 둔다.
 pub const LIVE_TIMEOUT: Duration = Duration::from_secs(45);
@@ -146,6 +150,94 @@ pub fn register_root(home: &str, base_url: &str, app_data: &str) -> Result<Strin
             serde_json::to_string(&r).unwrap_or_default()
         )),
     }
+}
+
+/// 사람이 `--app-data` 로 **기본 자리가 아닌** 폴더를 줬나 — 그 폴더는 따로 도는 인스턴스의 자리다.
+/// 기본 자리(앱이 쓰는 폴더, `HARKROOM_DATA_DIR` 포함)를 그대로 적은 것은 인스턴스가 아니다 — 앱의 색인을 건드리지 않는다.
+pub fn instance_app_data<'a>(explicit: Option<&'a str>, default: &str) -> Option<&'a str> {
+    explicit.filter(|d| !same_root(d, default))
+}
+
+/// 인스턴스 폴더의 색인에 이 커뮤니티의 뿌리(`<app_data>/c/<8자>`)를 적는다. 이미 있으면 그대로 둔다(쓰지 않는다).
+///
+/// `serve`·`agent`·`account`·`doctor` 는 `--app-data` 의 색인으로 뿌리를 찾으므로, 여기서 한 줄 적어 두면 같은 인자로
+/// 모두 이 인스턴스를 본다. 색인이 깨졌으면 거절한다(빈 색인으로 치고 덮지 않는다). 모르는 칸은 그대로 둔다.
+/// **claim 앞에** 부른다 — 코드는 1회용이라, 등록한 뒤에 색인을 못 쓰면 등록이 길을 잃는다.
+pub fn ensure_instance_root(app_data: &str, base_url: &str) -> Result<String, String> {
+    if !app_data.starts_with('/') {
+        return Err(format!("--app-data 는 절대 경로여야 한다: {app_data}"));
+    }
+    let path = roots_index_path(app_data);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("오퍼레이터 색인을 못 열었다({e}): {path}")),
+    };
+    let index = match &text {
+        Some(t) => parse_index(t, &path)?,
+        None => OperatorRootsIndex::default(),
+    };
+    let key = community_root_key(base_url);
+    if let Some(e) = index.communities.get(key) {
+        return Ok(e.root.clone());
+    }
+    let taken = |r: &str| index.communities.values().any(|e| same_root(&e.root, r));
+    let at = |len: usize| {
+        Path::new(app_data)
+            .join("c")
+            .join(community_root_hash(key, len))
+            .to_string_lossy()
+            .into_owned()
+    };
+    let mut root = at(COMMUNITY_ROOT_HASH_LENGTH);
+    if taken(&root) {
+        root = at(COMMUNITY_ROOT_HASH_FALLBACK_LENGTH);
+        if taken(&root) {
+            return Err(format!(
+                "이 폴더의 뿌리 자리를 다른 커뮤니티가 쓴다: {root}"
+            ));
+        }
+    }
+    let socket = daemon_endpoint_paths(&root).socket_path;
+    if socket.len() > SOCKET_PATH_LIMIT_BYTES {
+        return Err(format!(
+            "--app-data 경로가 길다 — 소켓 경로가 {}바이트다(상한 {SOCKET_PATH_LIMIT_BYTES}): {socket}",
+            socket.len()
+        ));
+    }
+    let mut doc: Value = match &text {
+        Some(t) => serde_json::from_str(t)
+            .map_err(|e| format!("오퍼레이터 색인을 못 읽었다({e}): {path}"))?,
+        None => json!({"version": 1, "communities": {}}),
+    };
+    doc["communities"][key] = json!({ "root": root });
+    write_index(app_data, &path, &doc)?;
+    Ok(root)
+}
+
+/// 색인을 옆 파일에 쓰고 바꿔 끼운다(반쯤 쓰인 색인은 `serve` 가 거절한다). 폴더를 새로 만들면 0700 이다.
+fn write_index(app_data: &str, path: &str, doc: &Value) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let fail = |e: std::io::Error| format!("오퍼레이터 색인을 못 썼다({e}): {path}");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(app_data)
+        .map_err(fail)?;
+    let tmp = format!("{path}.{}.tmp", std::process::id());
+    let body = serde_json::to_string_pretty(doc).map_err(|e| format!("{e}"))? + "\n";
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(body.as_bytes()))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    written.map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        fail(e)
+    })
 }
 
 /// 도는 오퍼레이터에 `operatorRegister` 를 시킨다(TS `registerViaRunningOperator`).
@@ -309,7 +401,8 @@ pub enum Standing {
     App,
     /// 설치기(`ops/install.sh`)가 systemd user 유닛 `harkroom-operator@<키>` 를 깔아 두는 기기(Linux).
     Systemd {
-        /// 유닛 인스턴스 이름 — 커뮤니티 키(뿌리 `c/<8자>` 의 그 8자).
+        /// 유닛 인스턴스 이름 — 커뮤니티 키(뿌리 `c/<8자>` 의 그 8자). 그 이름의 env 파일을 이 기기의 **다른 오퍼레이터**가
+        /// 쓰고 있으면 `<8자>-<뿌리 해시 4자>` 다([`unit_name`]).
         key: String,
         base_url: String,
         /// 유닛 env 파일의 `EXTRA_ARGS`(색인이 정한 옛 뿌리면 `--app-data <dir>`, 아니면 빈 글).
@@ -330,27 +423,51 @@ pub fn community_unit_key(base_url: &str) -> String {
         .unwrap_or_default()
 }
 
-/// [`Standing`] 을 고른다. `linux` 는 `cfg!(target_os = "linux")`(시험이 바꿔 끼운다).
+/// 유닛 env 파일(`~/.config/harkroom/operator-<이름>.env`)의 `EXTRA_ARGS` 값. 줄이 없으면 빈 글이다.
+fn env_extra_args(text: &str) -> &str {
+    text.lines()
+        .find_map(|l| l.trim().strip_prefix("EXTRA_ARGS="))
+        .map(str::trim)
+        .unwrap_or("")
+}
+
+/// 이 뿌리의 유닛 인스턴스 이름. 커뮤니티 키의 env 파일이 없거나 이미 이 뿌리 것이면(`EXTRA_ARGS` 가 같다) 키 그대로다.
+/// **다른 뿌리 것이면**(한 기기에 같은 커뮤니티의 오퍼레이터가 둘) 키 뒤에 뿌리 해시 4자를 붙인다 — 키를 그대로 안내하면
+/// 그 줄을 따라 친 사람이 먼저 있던 오퍼레이터의 env 파일을 덮는다.
+pub fn unit_name(key: &str, root: &str, extra_args: &str, existing_env: Option<&str>) -> String {
+    match existing_env {
+        Some(text) if env_extra_args(text) != extra_args => {
+            format!("{key}-{}", community_root_hash(root, 4))
+        }
+        _ => key.to_string(),
+    }
+}
+
+/// [`Standing`] 을 고른다. `linux` 는 `cfg!(target_os = "linux")`(시험이 바꿔 끼운다). `env_file` 은 유닛 이름을 받아
+/// 그 env 파일의 글을 준다(없으면 `None`).
 pub fn standing_for(
     linux: bool,
     base_url: &str,
     root: &str,
     home: &str,
     app_data: &str,
+    env_file: &dyn Fn(&str) -> Option<String>,
 ) -> Standing {
     if !linux {
         return Standing::App;
     }
     let key = community_root_key(base_url);
     let computed = computed_community_root(home, key, COMMUNITY_ROOT_HASH_LENGTH);
+    let extra_args = if same_root(root, &computed) {
+        String::new()
+    } else {
+        format!("--app-data {app_data}")
+    };
+    let unit_key = community_unit_key(base_url);
     Standing::Systemd {
-        key: community_unit_key(base_url),
+        key: unit_name(&unit_key, root, &extra_args, env_file(&unit_key).as_deref()),
         base_url: key.to_string(),
-        extra_args: if same_root(root, &computed) {
-            String::new()
-        } else {
-            format!("--app-data {app_data}")
-        },
+        extra_args,
     }
 }
 
@@ -417,10 +534,13 @@ pub fn register_main(
     let Some(home) = args.home.clone().or_else(|| env("HOME")) else {
         return (String::new(), "HOME 을 모른다".to_string(), 2);
     };
-    let app_data = args
-        .app_data
-        .clone()
-        .unwrap_or_else(|| default_app_data(env, &home));
+    let default = default_app_data(env, &home);
+    if let Some(dir) = instance_app_data(args.app_data.as_deref(), &default)
+        && let Err(e) = ensure_instance_root(dir, &args.base_url)
+    {
+        return (String::new(), e, 1);
+    }
+    let app_data = args.app_data.clone().unwrap_or(default);
     match run_register(
         &args,
         &home,
@@ -445,6 +565,14 @@ pub fn register_main(
                 &r.root,
                 &home,
                 &app_data,
+                &|unit| {
+                    std::fs::read_to_string(
+                        Path::new(&home)
+                            .join(".config/harkroom")
+                            .join(format!("operator-{unit}.env")),
+                    )
+                    .ok()
+                },
             );
             (success_lines(&r, &cmd, &standing), String::new(), 0)
         }
@@ -655,7 +783,9 @@ mod tests {
             live: false,
             root: computed.clone(),
         };
-        let standing = standing_for(true, &format!("{URL}/"), &computed, home, "/h/app");
+        let standing = standing_for(true, &format!("{URL}/"), &computed, home, "/h/app", &|_| {
+            None
+        });
         assert_eq!(
             standing,
             Standing::Systemd {
@@ -681,7 +811,7 @@ mod tests {
             assert!(lines.contains(&want), "없다: {want}\n{lines}");
         }
         // 색인이 정한 옛 뿌리면 유닛도 그 뿌리를 봐야 한다.
-        let legacy = standing_for(true, URL, "/h/app", home, "/h/app");
+        let legacy = standing_for(true, URL, "/h/app", home, "/h/app", &|_| None);
         let Standing::Systemd { extra_args, .. } = &legacy else {
             panic!("systemd 가 아니다");
         };
@@ -689,7 +819,7 @@ mod tests {
         assert!(success_lines(&r, &cmd, &legacy).contains("'--app-data /h/app' >"));
         // 맥은 그대로 앱 안내다. 도는 오퍼레이터가 맡았으면 어느 쪽도 띄우는 법을 보이지 않는다.
         assert_eq!(
-            standing_for(false, URL, &computed, home, "/h/app"),
+            standing_for(false, URL, &computed, home, "/h/app", &|_| None),
             Standing::App
         );
         let live = Registered { live: true, ..r };
@@ -932,6 +1062,169 @@ mod tests {
         assert_eq!(e, "등록 실패(400): 코드가 만료됐다");
         assert!(fake.calls.lock().unwrap().is_empty());
         srv.join().unwrap();
+    }
+
+    /// s337 — 한 기기에 같은 커뮤니티의 오퍼레이터 둘. 둘째는 `--app-data` 로 준 폴더 안에 뿌리를 잡고, 첫째의 토큰·설정을 건드리지 않는다.
+    #[test]
+    fn a_second_instance_registers_beside_the_first() {
+        let d = Dir::new();
+        let default = format!("{}/app", d.p());
+        let first_args = parse_register_args(&s(&[URL, "C1"])).unwrap();
+        let first = run_register(
+            &first_args,
+            d.p(),
+            &default,
+            &Fake::ok(),
+            &|| "host".into(),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(first.root, computed_community_root(d.p(), URL, 8));
+
+        let inst = format!("{}/i2", d.p());
+        let args =
+            parse_register_args(&s(&[URL, "C2", "--name", "box-2", "--app-data", &inst])).unwrap();
+        let dir = instance_app_data(args.app_data.as_deref(), &default).unwrap();
+        let root = ensure_instance_root(dir, &args.base_url).unwrap();
+        assert_eq!(root, format!("{inst}/c/{}", community_unit_key(URL)));
+        let second_fake = Fake {
+            status: 201,
+            body: json!({"operator": {"id": "op-2", "name": "box-2"}, "token": "tok-2"})
+                .to_string(),
+            calls: Mutex::new(Vec::new()),
+        };
+        let second = run_register(
+            &args,
+            d.p(),
+            &inst,
+            &second_fake,
+            &|| "host".into(),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(second.root, root);
+        assert!(!second.live);
+        let two = LocalAgents::new(&second.root, URL);
+        assert_eq!(two.operator_token().as_deref(), Some("tok-2"));
+        assert_eq!(two.operator_id().as_deref(), Some("op-2"));
+        // 첫째는 그대로다.
+        let one = LocalAgents::new(&first.root, URL);
+        assert_eq!(one.operator_token().as_deref(), Some("tok-1"));
+        assert_eq!(one.operator_id().as_deref(), Some("op-1"));
+        // `serve`·`agent`·`account`·`doctor` 는 같은 `--app-data` 로 이 뿌리를 찾는다. 기본 자리는 여전히 첫째다.
+        assert_eq!(register_root(d.p(), URL, &inst).unwrap(), root);
+        assert_eq!(register_root(d.p(), URL, &default).unwrap(), first.root);
+        let cmd = serve_command("/b/op", None, URL, &root, d.p(), &inst);
+        assert_eq!(
+            cmd,
+            format!("/b/op serve --base-url {URL} --app-data {inst}")
+        );
+        // 다시 불러도 같은 뿌리이고 색인을 다시 쓰지 않는다.
+        let index = format!("{inst}/operators.json");
+        let before = std::fs::read_to_string(&index).unwrap();
+        assert_eq!(
+            ensure_instance_root(&inst, &format!("{URL}/")).unwrap(),
+            root
+        );
+        assert_eq!(std::fs::read_to_string(&index).unwrap(), before);
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &str| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&inst), mode(&index)), (0o700, 0o600));
+    }
+
+    #[test]
+    fn the_default_app_data_is_not_an_instance() {
+        assert_eq!(instance_app_data(None, "/h/app"), None);
+        assert_eq!(instance_app_data(Some("/h/app"), "/h/app"), None);
+        assert_eq!(instance_app_data(Some("/h/./app/"), "/h/app"), None);
+        assert_eq!(instance_app_data(Some("/h/i2"), "/h/app"), Some("/h/i2"));
+    }
+
+    #[test]
+    fn instance_root_keeps_the_index_it_found() {
+        let d = Dir::new();
+        let inst = format!("{}/i", d.p());
+        std::fs::create_dir_all(&inst).unwrap();
+        let index = format!("{inst}/operators.json");
+        // 다른 커뮤니티의 줄과 모르는 칸은 남는다.
+        std::fs::write(
+            &index,
+            json!({"version": 1, "note": "keep",
+                   "communities": {"https://other.example.com": {"root": "/o/r", "operatorId": "op-9", "x": 1}}})
+            .to_string(),
+        )
+        .unwrap();
+        let root = ensure_instance_root(&inst, URL).unwrap();
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&index).unwrap()).unwrap();
+        assert_eq!(doc["note"], "keep");
+        assert_eq!(
+            doc["communities"]["https://other.example.com"],
+            json!({"root": "/o/r", "operatorId": "op-9", "x": 1})
+        );
+        assert_eq!(doc["communities"][URL], json!({ "root": root }));
+        // 이미 있는 줄은 그 자리를 그대로 쓴다(옛 자리를 새 자리로 바꾸지 않는다).
+        assert_eq!(
+            ensure_instance_root(&inst, "https://other.example.com/").unwrap(),
+            "/o/r"
+        );
+        // 깨진 색인은 거절하고 덮지 않는다.
+        std::fs::write(&index, "{").unwrap();
+        assert!(ensure_instance_root(&inst, URL).is_err());
+        assert_eq!(std::fs::read_to_string(&index).unwrap(), "{");
+    }
+
+    #[test]
+    fn instance_root_refuses_relative_and_long_paths() {
+        assert_eq!(
+            ensure_instance_root("rel/dir", URL).unwrap_err(),
+            "--app-data 는 절대 경로여야 한다: rel/dir"
+        );
+        let d = Dir::new();
+        let long = format!("{}/{}", d.p(), "x".repeat(90));
+        let e = ensure_instance_root(&long, URL).unwrap_err();
+        assert!(e.starts_with("--app-data 경로가 길다"), "{e}");
+        assert!(!Path::new(&long).exists(), "거절이면 폴더도 만들지 않는다");
+    }
+
+    /// 커뮤니티 키의 env 파일을 다른 오퍼레이터가 쓰고 있으면 유닛 이름을 달리 안내한다 — 같은 이름이면 그 파일을 덮는다.
+    #[test]
+    fn a_second_instance_gets_its_own_unit_name() {
+        let key = community_unit_key(URL);
+        let root = "/h/i2/c/abcd";
+        let extra = "--app-data /h/i2";
+        assert_eq!(unit_name(&key, root, extra, None), key);
+        assert_eq!(
+            unit_name(
+                &key,
+                root,
+                extra,
+                Some("BASE_URL=x\nEXTRA_ARGS=--app-data /h/i2\n")
+            ),
+            key
+        );
+        let other = unit_name(&key, root, extra, Some("BASE_URL=x\nEXTRA_ARGS=\n"));
+        assert_eq!(other, format!("{key}-{}", community_root_hash(root, 4)));
+        assert_eq!(unit_name(&key, root, extra, Some("BASE_URL=x\n")), other);
+        // 기본 자리의 오퍼레이터는 자기 env 파일(EXTRA_ARGS 빈 값)을 만나도 키 그대로다.
+        assert_eq!(
+            unit_name(&key, "/h/r", "", Some("BASE_URL=x\nEXTRA_ARGS=\n")),
+            key
+        );
+        let standing = standing_for(true, URL, root, "/h", "/h/i2", &|unit| {
+            (unit == key).then(|| "BASE_URL=x\nEXTRA_ARGS=\n".to_string())
+        });
+        let r = Registered {
+            out: json!({"name": "box-2", "operatorId": "op-2", "baseUrl": URL}),
+            live: false,
+            root: root.to_string(),
+        };
+        let lines = success_lines(&r, "/b/op serve", &standing);
+        assert!(
+            lines.contains(&format!("> ~/.config/harkroom/operator-{other}.env")),
+            "{lines}"
+        );
+        assert!(lines.contains(&format!("enable --now harkroom-operator@{other}\n")));
+        assert!(!lines.contains(&format!("operator-{key}.env")), "{lines}");
     }
 
     #[test]

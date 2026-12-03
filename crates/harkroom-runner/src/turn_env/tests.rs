@@ -404,3 +404,98 @@ fn opencode_child_uses_only_isolated_xdg_home() {
         assert!(matches!(e, ChildEnvError::OpencodeHomeMissing), "{h:?}");
     }
 }
+
+fn git_keys() -> TurnKeys {
+    TurnKeys {
+        shell: "sh".into(),
+        bridge: "br".into(),
+    }
+}
+
+#[test]
+fn git_credential_env_is_added_after_existing_entries() {
+    let keys = git_keys();
+    let p = parent(&[
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "user.name"),
+        ("GIT_CONFIG_VALUE_0", "someone"),
+    ]);
+    let mut c = ChildEnvInput::new(ClaudeCode);
+    c.turn_keys = Some(&keys);
+    c.git_credential_bin = Some("/Apps/Hark room/it's/op");
+    let env = child_env(&c, &p, Path::new(HOME)).unwrap();
+    assert_eq!(env["GIT_CONFIG_COUNT"], "4");
+    assert_eq!(env[GIT_CREDENTIAL_AT_ENV], "1");
+    // 있던 줄은 그대로.
+    assert_eq!(env["GIT_CONFIG_KEY_0"], "user.name");
+    assert_eq!(env["GIT_CONFIG_VALUE_0"], "someone");
+    // github.com 에만: 비우기 → 우리 도우미 → 경로 넘기기.
+    let helper = "credential.https://github.com.helper";
+    assert_eq!(env["GIT_CONFIG_KEY_1"], helper);
+    assert_eq!(env["GIT_CONFIG_VALUE_1"], "");
+    assert_eq!(env["GIT_CONFIG_KEY_2"], helper);
+    assert_eq!(
+        env["GIT_CONFIG_VALUE_2"],
+        r#"!'/Apps/Hark room/it'\''s/op' git-credential"#
+    );
+    assert_eq!(
+        env["GIT_CONFIG_KEY_3"],
+        "credential.https://github.com.useHttpPath"
+    );
+    assert_eq!(env["GIT_CONFIG_VALUE_3"], "true");
+    // 토큰·계정 이름은 env 에 없다 — 도우미 경로뿐이다.
+    assert!(!env.contains_key("GH_TOKEN") && !env.contains_key("GITHUB_TOKEN"));
+}
+
+#[test]
+fn git_credential_env_needs_a_turn_key_and_skips_lane_turns() {
+    let keys = git_keys();
+    let none = |env: &BTreeMap<String, String>| {
+        !env.contains_key("GIT_CONFIG_COUNT") && !env.contains_key(GIT_CREDENTIAL_AT_ENV)
+    };
+    // 턴 열쇠가 없으면 도우미가 오퍼레이터에 물을 수 없다.
+    let mut c = ChildEnvInput::new(ClaudeCode);
+    c.git_credential_bin = Some("/op");
+    assert!(none(
+        &child_env(&c, &BTreeMap::new(), Path::new(HOME)).unwrap()
+    ));
+    // 오퍼레이터 실행 파일을 모르면 얹지 않는다.
+    let mut c = ChildEnvInput::new(ClaudeCode);
+    c.turn_keys = Some(&keys);
+    assert!(none(
+        &child_env(&c, &BTreeMap::new(), Path::new(HOME)).unwrap()
+    ));
+    c.git_credential_bin = Some("");
+    assert!(none(
+        &child_env(&c, &BTreeMap::new(), Path::new(HOME)).unwrap()
+    ));
+    // lane 턴은 사람 자격과 떼어 둔 턴이다.
+    let lane = BTreeMap::new();
+    let mut c = ChildEnvInput::new(ClaudeCode);
+    c.turn_keys = Some(&keys);
+    c.git_credential_bin = Some("/op");
+    c.provider_env = Some(&lane);
+    assert!(none(
+        &child_env(&c, &BTreeMap::new(), Path::new(HOME)).unwrap()
+    ));
+}
+
+#[test]
+fn git_credential_env_does_not_stack_on_its_own_entries() {
+    let mut env = BTreeMap::new();
+    add_git_credential_env(&mut env, "/old/op");
+    let first = env.clone();
+    add_git_credential_env(&mut env, "/old/op");
+    assert_eq!(env, first);
+    add_git_credential_env(&mut env, "/new/op");
+    assert_eq!(env["GIT_CONFIG_COUNT"], "3");
+    assert_eq!(env["GIT_CONFIG_VALUE_1"], "!'/new/op' git-credential");
+    // 그 뒤에 누가 줄을 더 얹었으면 걷지 않고 뒤에 잇는다(남의 줄을 지우지 않는다).
+    env.insert("GIT_CONFIG_COUNT".into(), "4".into());
+    env.insert("GIT_CONFIG_KEY_3".into(), "user.name".into());
+    env.insert("GIT_CONFIG_VALUE_3".into(), "x".into());
+    add_git_credential_env(&mut env, "/new/op");
+    assert_eq!(env["GIT_CONFIG_COUNT"], "7");
+    assert_eq!(env[GIT_CREDENTIAL_AT_ENV], "4");
+    assert_eq!(env["GIT_CONFIG_KEY_3"], "user.name");
+}

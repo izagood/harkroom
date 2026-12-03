@@ -567,6 +567,17 @@ impl RunnerLinkHandler for LinkHandler {
         if let Some(m) = &self.merge {
             let post = |p: &str, body: String| self.server_post(agent_id, p, body);
             let log = |l: &str| eprintln!("{l}");
+            // 턴 셸의 git 자격 — 머지와 같은 줄(`merge.byScope`)의 계정. 셸 열쇠 연결에만 답하고 서버로 나가지 않는다.
+            if let Some(r) = crate::turn_git_credential::maybe_handle(
+                &m.pr_status.tokens,
+                agent_id,
+                &req,
+                kind,
+                lease.as_ref(),
+                &log,
+            ) {
+                return Some(r);
+            }
             // 머지 길만 장부에 적는다(TS run.ts `noteGhUse`) — `pr.status`·`api.call` 은 적지 않는다.
             let merge_post = |p: &str, body: String| {
                 m.gh_ledger.note_merge_post(p, &body);
@@ -602,6 +613,10 @@ impl RunnerLinkHandler for LinkHandler {
             {
                 return Some(r);
             }
+        }
+        // 머지 손잡이가 없는 오퍼레이터에서도 `git.credential` 은 서버로 넘기지 않는다(위 블록이 받지 못한 경우).
+        if let Some(r) = crate::turn_git_credential::refuse_unavailable(&req) {
+            return Some(r);
         }
         // 작업 폴더 정리 보고(TS run.ts: turnApi 다음, turnUploads 앞). relay 에서만 받는다 — 판정은 owners 가 한다.
         if let Some(r) = self

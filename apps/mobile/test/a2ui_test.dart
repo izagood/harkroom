@@ -65,7 +65,7 @@ void main() {
   });
 
   test('v5 Checklist — 에이전트 층 7개, 서버 층에는 없다, 누름 길·누르는 컴포넌트 아님', () {
-    expect(harkroomA2uiComponents, ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist', 'Row', 'Divider', 'Card']);
+    expect(harkroomA2uiComponents, ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist', 'Row', 'Divider', 'Card', 'Image']);
     expect(a2uiTiers['server_choice'], isNot(contains('Checklist')));
     expect(a2uiTiers['server_grant'], isNot(contains('Checklist')));
     expect(harkroomA2uiActionComponents, isNot(contains('Checklist')));
@@ -335,8 +335,16 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('a2ui-rejected')), findsNothing);
       expect(find.byType(A2uiSurface), findsOneWidget);
-      // 뿌리 노드까지 실제로 그려졌다(빈 표면이 아니다).
-      expect(find.descendant(of: find.byType(A2uiSurface), matching: find.byType(Text)), findsWidgets);
+      // 뿌리 노드까지 실제로 그려졌다(빈 표면이 아니다). v8 Image 만 있는 그림은 글자 대신 그림 상자다.
+      expect(
+        find.descendant(
+          of: find.byType(A2uiSurface),
+          matching: find.byWidgetPredicate(
+            (w) => w is Text || (w.key is ValueKey<String> && (w.key as ValueKey<String>).value.startsWith('a2ui-image-')),
+          ),
+        ),
+        findsWidgets,
+      );
     });
   }
 
