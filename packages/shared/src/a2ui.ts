@@ -83,6 +83,22 @@
  * 첨부 참조는 모양만으론 못 본다 — **서버가 저장할 때** 그 id 가 같은 채널의 그림 첨부인지 본다(이 글의
  * attachmentIds 이거나 같은 채널의 살아 있는 글에 이미 붙은 것, 형식은 [`A2UI_IMAGE_CONTENT_TYPES`]).
  * 아니면 `ui_invalid`(reason `bad_image`). 렌더러는 기존 첨부 받기 길(로그인 세션·서명 URL)로만 바이트를 받는다.
+ *
+ * ## v9 에서 더한 것 — 기본 카탈로그의 나머지 표시·배치 6개 (에이전트 층)
+ *
+ * - List: 표준 `children`(id 배열 1~50, 템플릿 없음)·`direction`(vertical 기본·horizontal)·`align`(stretch 기본).
+ *   가로 List 는 줄을 바꾸지 않고 옆으로 흐른다(줄바꿈은 Row 몫).
+ * - Tabs: `tabs` 1~10개, 각각 글자 `title`(라벨 규칙)과 자식 id 하나 `child`. 탭 바꾸기는 보는 사람 화면 안에서만.
+ * - Modal: `trigger`(제자리에 그리는 id, 누르면 열림)·`content`(안에 그리는 id). 열고 닫기는 로컬이고 서버로 가지 않는다.
+ *   렌더러는 창 머리에 글쓴 에이전트를 적어 시스템·권한 창처럼 보이지 않게 한다.
+ * - Icon: 표준 `name` 낱말(앱 자체 아이콘으로 그림) 또는 `{ svgPath }`(24×24 안에 글자색으로 그리는 path `d` —
+ *   명령 글자·숫자만이라 URL·스크립트·스타일이 들어갈 수 없다).
+ * - Video·AudioPlayer: Image 처럼 표준 `url`·`posterUrl` 대신 `attachmentId`·`posterAttachmentId`. 서버가 저장할 때
+ *   같은 채널의 영상·소리 첨부인지([`A2UI_VIDEO_CONTENT_TYPES`]·[`A2UI_AUDIO_CONTENT_TYPES`]) 본다 — 아니면 `bad_media`
+ *   (포스터는 `bad_image`). 렌더러는 첨부 길로만 받고 자동 재생하지 않는다.
+ *
+ * 자식 참조(List children·Tabs child·Modal trigger/content)는 [`a2uiChildIds`] 가 모두 내놓아 구조 검사(부모 하나·
+ * 고리·닿지 않음·깊이)를 그대로 탄다. 에이전트 층은 이로써 17개다.
  */
 
 /** createSurface 의 catalogId. 식별자일 뿐이라 이 URL 을 내려받지 않는다. */
@@ -107,6 +123,12 @@ export const HARKROOM_A2UI_COMPONENTS = [
   'Divider',
   'Card',
   'Image',
+  'List',
+  'Tabs',
+  'Modal',
+  'Icon',
+  'Video',
+  'AudioPlayer',
 ] as const;
 
 /** 에이전트 층 — 에이전트가 쓰는 `ui` 와 저장된 `message.ui` 는 언제나 이 층이다. 허용 목록(B1). */
@@ -122,6 +144,12 @@ export const A2UI_AGENT_COMPONENTS = [
   'Divider',
   'Card',
   'Image',
+  'List',
+  'Tabs',
+  'Modal',
+  'Icon',
+  'Video',
+  'AudioPlayer',
 ] as const;
 
 export const A2UI_TIER_NAMES = ['agent', 'server_choice', 'server_grant'] as const;
@@ -225,6 +253,17 @@ export interface A2uiComponent {
   description?: string;
   fit?: A2uiImageFit;
   variant?: A2uiImageVariant;
+  /** List 방향(v9). */
+  direction?: A2uiListDirection;
+  /** Tabs 의 탭들(v9). */
+  tabs?: A2uiTab[];
+  /** Modal 의 여는 것·안 내용(v9). */
+  trigger?: string;
+  content?: string;
+  /** Icon 이름(v9) — 표준 낱말 또는 path. */
+  name?: A2uiIconName | { svgPath: string };
+  /** Video 포스터 그림 첨부 id(v9). */
+  posterAttachmentId?: string;
   [key: string]: unknown;
 }
 
@@ -257,17 +296,127 @@ export function a2uiImageAttachmentIds(components: readonly A2uiComponent[]): st
   return components.filter((c) => c.component === 'Image' && typeof c.attachmentId === 'string').map((c) => c.attachmentId as string);
 }
 
+/** 서버가 Video 로 받는 첨부 형식(v9). */
+export const A2UI_VIDEO_CONTENT_TYPES = ['video/mp4', 'video/webm', 'video/quicktime'] as const;
+/** 서버가 AudioPlayer 로 받는 첨부 형식(v9). */
+export const A2UI_AUDIO_CONTENT_TYPES = [
+  'audio/mpeg',
+  'audio/mp4',
+  'audio/ogg',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/webm',
+  'audio/aac',
+  'audio/flac',
+] as const;
+
+/** 그림 안 Video·AudioPlayer 가 가리키는 첨부(v9). 포스터는 그림 첨부로 [`a2uiImageAttachmentIds`] 쪽이 아니라 여기 `poster` 로 따로 준다. */
+export function a2uiMediaAttachmentRefs(
+  components: readonly A2uiComponent[],
+): { video: string[]; audio: string[]; poster: string[] } {
+  const out = { video: [] as string[], audio: [] as string[], poster: [] as string[] };
+  for (const c of components) {
+    if (c.component === 'Video' && typeof c.attachmentId === 'string') out.video.push(c.attachmentId);
+    if (c.component === 'Video' && typeof c.posterAttachmentId === 'string') out.poster.push(c.posterAttachmentId);
+    if (c.component === 'AudioPlayer' && typeof c.attachmentId === 'string') out.audio.push(c.attachmentId);
+  }
+  return out;
+}
+
+/** List `direction`(v9, 표준 값 그대로). 기본 `vertical`. */
+export const A2UI_LIST_DIRECTION = ['vertical', 'horizontal'] as const;
+export type A2uiListDirection = (typeof A2UI_LIST_DIRECTION)[number];
+
+/** Tabs 의 탭 하나(v9). */
+export interface A2uiTab {
+  title: string;
+  child: string;
+}
+
+/** Icon 표준 이름(v9, A2UI v1.0 기본 카탈로그 그대로 59개). */
+export const A2UI_ICON_NAMES = [
+  'accountCircle',
+  'add',
+  'arrowBack',
+  'arrowForward',
+  'attachFile',
+  'calendarToday',
+  'call',
+  'camera',
+  'check',
+  'close',
+  'delete',
+  'download',
+  'edit',
+  'event',
+  'error',
+  'fastForward',
+  'favorite',
+  'favoriteOff',
+  'folder',
+  'help',
+  'home',
+  'info',
+  'locationOn',
+  'lock',
+  'lockOpen',
+  'mail',
+  'menu',
+  'moreVert',
+  'moreHoriz',
+  'notificationsOff',
+  'notifications',
+  'pause',
+  'payment',
+  'person',
+  'phone',
+  'photo',
+  'play',
+  'print',
+  'refresh',
+  'rewind',
+  'search',
+  'send',
+  'settings',
+  'share',
+  'shoppingCart',
+  'skipNext',
+  'skipPrevious',
+  'star',
+  'starHalf',
+  'starOff',
+  'stop',
+  'upload',
+  'visibility',
+  'visibilityOff',
+  'volumeDown',
+  'volumeMute',
+  'volumeOff',
+  'volumeUp',
+  'warning',
+] as const;
+export type A2uiIconName = (typeof A2UI_ICON_NAMES)[number];
+
+/** Icon `svgPath` 에 쓸 수 있는 글자(v9) — path 명령·숫자·구분만. 스키마 pattern 과 같다. */
+export const A2UI_ICON_SVG_PATH_RE = /^[MmLlHhVvCcSsQqTtAaZzEe0-9.,+\- ]+$/;
+
 /** Divider `axis`(v7, 표준 값 그대로). 기본 `horizontal`. */
 export const A2UI_DIVIDER_AXIS = ['horizontal', 'vertical'] as const;
 export type A2uiDividerAxis = (typeof A2UI_DIVIDER_AXIS)[number];
 
 /**
- * 컴포넌트의 자식 id — `children`(Column·Row) 다음에 `child`(Card, v7). 구조 검사와 렌더러가 같은 순서로 따라간다.
+ * 컴포넌트의 자식 id — `children`(Column·Row·List) 다음에 `child`(Card, v7), `tabs[].child`(Tabs, v9),
+ * `trigger`·`content`(Modal, v9). 구조 검사와 렌더러가 같은 순서로 따라간다.
  */
-export function a2uiChildIds(c: Pick<A2uiComponent, 'children' | 'child'> | undefined): string[] {
+export function a2uiChildIds(
+  c: Pick<A2uiComponent, 'children' | 'child' | 'tabs' | 'trigger' | 'content'> | undefined,
+): string[] {
   if (!c) return [];
   const out = Array.isArray(c.children) ? [...c.children] : [];
   if (typeof c.child === 'string') out.push(c.child);
+  if (Array.isArray(c.tabs)) for (const t of c.tabs) if (t && typeof t.child === 'string') out.push(t.child);
+  if (typeof c.trigger === 'string') out.push(c.trigger);
+  if (typeof c.content === 'string') out.push(c.content);
   return out;
 }
 
@@ -447,7 +596,8 @@ export type UiRejectCode =
   | 'duplicate_option'
   | 'bad_link'
   /** v8 — 서버만 낸다(저장 때 첨부 참조 검증). 모양 검사(이 파일)는 이 코드를 내지 않는다. */
-  | 'bad_image';
+  | 'bad_image'
+  | 'bad_media';
 
 export type UiCheck = { ok: true } | { ok: false; code: UiRejectCode; id?: string };
 
@@ -608,9 +758,17 @@ export function checkUiStructure(payload: HarkroomUiPayload): UiCheck {
     if (new Set(ids).size !== ids.length) return { ok: false, code: 'duplicate_option', id: c.id };
   }
 
-  // v8 Image. 대체 글은 라벨과 같은 금지 글자 표(label_chars). 첨부 참조(같은 채널의 그림인가)는 서버가 저장 때 본다.
+  // v8 Image·v9 Video·AudioPlayer. 대체 글은 라벨과 같은 금지 글자 표(label_chars). 첨부 참조는 서버가 저장 때 본다.
   for (const c of components) {
-    if (c.component === 'Image' && typeof c.description === 'string' && hasForbiddenLabelChar(c.description)) {
+    const described = c.component === 'Image' || c.component === 'Video' || c.component === 'AudioPlayer';
+    if (described && typeof c.description === 'string' && hasForbiddenLabelChar(c.description)) {
+      return { ok: false, code: 'label_chars', id: c.id };
+    }
+  }
+
+  // v9 Tabs 제목(label_chars).
+  for (const c of components) {
+    if (c.component === 'Tabs' && (c.tabs ?? []).some((t) => typeof t.title === 'string' && hasForbiddenLabelChar(t.title))) {
       return { ok: false, code: 'label_chars', id: c.id };
     }
   }

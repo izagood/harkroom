@@ -974,21 +974,47 @@ pub(crate) async fn post_tx(
             .execute(&mut *tx)
             .await?;
     }
-    // A2UI v8 Image — 그림이 가리키는 첨부는 같은 채널의 살아 있는 글에 붙은 그림 첨부여야 한다(이 글의
-    // attachmentIds 는 바로 위에서 이 글에 붙었으니 같은 길로 걸린다). 남의 채널·없는 id·안 붙은 업로드·
-    // 그림 아닌 형식은 롤백하고 `ui_invalid`(reason bad_image). 모양은 입구(`a2ui_check`)가 이미 봤다.
+    // A2UI v8 Image·v9 Video·AudioPlayer — 그림이 가리키는 첨부는 같은 채널의 살아 있는 글에 붙은 첨부여야 하고
+    // 형식이 맞아야 한다(이 글의 attachmentIds 는 바로 위에서 이 글에 붙었으니 같은 길로 걸린다). 남의 채널·없는 id·
+    // 안 붙은 업로드·형식이 다른 첨부는 롤백하고 `ui_invalid`(그림·포스터는 reason bad_image, 영상·소리는 bad_media).
+    // 모양은 입구(`a2ui_check`)가 이미 봤다.
     if let Some(ui) = origin.ui.as_ref() {
-        let refs = super::a2ui_check::image_attachment_ids(ui);
-        if !refs.is_empty() {
+        use super::a2ui_check as a2;
+        let media = a2::media_attachment_refs(ui);
+        let mut images = a2::image_attachment_ids(ui);
+        for p in media.poster {
+            if !images.contains(&p) {
+                images.push(p);
+            }
+        }
+        let checks: [(Vec<String>, &[&str], &str, &str); 3] = [
+            (
+                images,
+                &a2::IMAGE_CONTENT_TYPES,
+                "bad_image",
+                "Image·Video 포스터는 이 채널에 올린 그림 첨부(png·jpeg·gif·webp)의 id 만 받는다",
+            ),
+            (
+                media.video,
+                &a2::VIDEO_CONTENT_TYPES,
+                "bad_media",
+                "Video 는 이 채널에 올린 영상 첨부(mp4·webm·quicktime)의 id 만 받는다",
+            ),
+            (
+                media.audio,
+                &a2::AUDIO_CONTENT_TYPES,
+                "bad_media",
+                "AudioPlayer 는 이 채널에 올린 소리 첨부(mpeg·mp4·ogg·wav·webm·aac·flac)의 id 만 받는다",
+            ),
+        ];
+        for (refs, types, reason, rule) in checks {
+            if refs.is_empty() {
+                continue;
+            }
             let found: Vec<String> = sqlx::query_scalar(IMAGE_REF_SQL)
                 .bind(&refs)
                 .bind(channel)
-                .bind(
-                    super::a2ui_check::IMAGE_CONTENT_TYPES
-                        .iter()
-                        .map(|t| t.to_string())
-                        .collect::<Vec<String>>(),
-                )
+                .bind(types.iter().map(|t| t.to_string()).collect::<Vec<String>>())
                 .fetch_all(&mut *tx)
                 .await?;
             if let Some(bad) = refs.iter().find(|r| !found.contains(r)) {
@@ -996,9 +1022,7 @@ pub(crate) async fn post_tx(
                 return Ok(Outcome::Rejected(Rejection {
                     status: 400,
                     code: "ui_invalid".into(),
-                    message: format!(
-                        "ui 를 받지 않았다: bad_image (attachment {bad}) — Image 는 이 채널에 올린 그림 첨부(png·jpeg·gif·webp)의 id 만 받는다"
-                    ),
+                    message: format!("ui 를 받지 않았다: {reason} (attachment {bad}) — {rule}"),
                 }));
             }
         }

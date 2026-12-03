@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/a2ui/a2ui_check.dart';
 import 'package:harkroom/api/models.dart';
 import 'package:harkroom/a2ui/a2ui_view.dart';
+import 'package:harkroom/a2ui/card_ui_view.dart' show cardAgentDrawable;
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/theme.dart';
 import 'package:harkroom/ui/tokens.dart';
@@ -65,7 +66,10 @@ void main() {
   });
 
   test('v5 Checklist — 에이전트 층 7개, 서버 층에는 없다, 누름 길·누르는 컴포넌트 아님', () {
-    expect(harkroomA2uiComponents, ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist', 'Row', 'Divider', 'Card', 'Image']);
+    expect(harkroomA2uiComponents, [
+      'Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist', 'Row', 'Divider', 'Card', 'Image',
+      'List', 'Tabs', 'Modal', 'Icon', 'Video', 'AudioPlayer', // v9
+    ]);
     expect(a2uiTiers['server_choice'], isNot(contains('Checklist')));
     expect(a2uiTiers['server_grant'], isNot(contains('Checklist')));
     expect(harkroomA2uiActionComponents, isNot(contains('Checklist')));
@@ -97,7 +101,8 @@ void main() {
       await tester.pumpWidget(_host(A2uiView(ui: c['ui'])));
       expect(tester.takeException(), isNull);
       // v2 누르는 컴포넌트(actions=true)는 이 앱이 아직 그리지 않는다(R5 P5 전) — 모르는 컴포넌트 점선 상자다.
-      if (c['valid'] == true && c['actions'] != true) {
+      // v9 처럼 계약이 렌더러보다 먼저 는 컴포넌트도 이 앱이 그리기 전까지는 이름을 대는 점선 상자다.
+      if (c['valid'] == true && c['actions'] != true && !_usesUndrawable(c)) {
         expect(find.byKey(const Key('a2ui-rejected')), findsNothing);
         expect(find.byKey(const Key('a2ui-card')), findsOneWidget);
       } else {
@@ -320,7 +325,7 @@ void main() {
   /// 지금은 없다 — 생기면 `name: 라이브러리 까닭` 을 넣는다.
   const knownLibraryMismatches = <String, String>{};
 
-  for (final c in cases.where((c) => c['valid'] == true && c['actions'] != true)) {
+  for (final c in cases.where((c) => c['valid'] == true && c['actions'] != true && !_usesUndrawable(c))) {
     final name = c['name'] as String;
     testWidgets('accept $name — 라이브러리 표면으로 그린다', (tester) async {
       final lib = feedA2uiLibrary(c['ui']);
@@ -487,4 +492,10 @@ void main() {
       }
     });
   });
+}
+
+/// 이 앱이 아직 못 그리는 컴포넌트(계약에는 있음)를 쓴 사례. 렌더러가 들어오면 [cardAgentDrawable] 에 이름이 더해져 빠진다.
+bool _usesUndrawable(Map c) {
+  final comps = (((c['ui'] as List)[1] as Map)['updateComponents'] as Map)['components'] as List;
+  return comps.any((x) => x is Map && !cardAgentDrawable.contains(x['component']));
 }

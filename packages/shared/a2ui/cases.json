@@ -7583,6 +7583,961 @@
           }
         }
       ]
+    },
+    {
+      "name": "list-vertical",
+      "note": "v9: List with the standard fields",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "List",
+                "children": [
+                  "a",
+                  "b"
+                ],
+                "direction": "vertical",
+                "align": "start"
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "one"
+              },
+              {
+                "id": "b",
+                "component": "Text",
+                "text": "two"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "list-horizontal-default-align",
+      "note": "v9: horizontal List, align defaults to stretch",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "List",
+                "children": [
+                  "a"
+                ],
+                "direction": "horizontal"
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "one"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "list-empty",
+      "note": "v9: List needs at least one child",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "List",
+                "children": []
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "list-template",
+      "note": "v9: no template children — harkroom has no data model yet",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "List",
+                "children": {
+                  "componentId": "a",
+                  "path": "/items"
+                }
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "list-bad-direction",
+      "note": "v9: direction is vertical or horizontal",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "List",
+                "children": [
+                  "a"
+                ],
+                "direction": "diagonal"
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "tabs-two",
+      "note": "v9: Tabs with two titled tabs",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Tabs",
+                "tabs": [
+                  {
+                    "title": "Summary",
+                    "child": "a"
+                  },
+                  {
+                    "title": "Details",
+                    "child": "b"
+                  }
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "s"
+              },
+              {
+                "id": "b",
+                "component": "Text",
+                "text": "d"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "tabs-empty",
+      "note": "v9: Tabs needs at least one tab",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Tabs",
+                "tabs": []
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "tabs-too-many",
+      "note": "v9: at most 10 tabs",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Tabs",
+                "tabs": [
+                  {
+                    "title": "t0",
+                    "child": "c0"
+                  },
+                  {
+                    "title": "t1",
+                    "child": "c1"
+                  },
+                  {
+                    "title": "t2",
+                    "child": "c2"
+                  },
+                  {
+                    "title": "t3",
+                    "child": "c3"
+                  },
+                  {
+                    "title": "t4",
+                    "child": "c4"
+                  },
+                  {
+                    "title": "t5",
+                    "child": "c5"
+                  },
+                  {
+                    "title": "t6",
+                    "child": "c6"
+                  },
+                  {
+                    "title": "t7",
+                    "child": "c7"
+                  },
+                  {
+                    "title": "t8",
+                    "child": "c8"
+                  },
+                  {
+                    "title": "t9",
+                    "child": "c9"
+                  },
+                  {
+                    "title": "t10",
+                    "child": "c10"
+                  }
+                ]
+              },
+              {
+                "id": "c0",
+                "component": "Text",
+                "text": "x"
+              },
+              {
+                "id": "c1",
+                "component": "Text",
+                "text": "x"
+              },
+              {
+                "id": "c2",
+                "component": "Text",
+                "text": "x"
+              },
+              {
+                "id": "c3",
+                "component": "Text",
+                "text": "x"
+              },
+              {
+                "id": "c4",
+                "component": "Text",
+                "text": "x"
+              },
+              {
+                "id": "c5",
+                "component": "Text",
+                "text": "x"
+              },
+              {
+                "id": "c6",
+                "component": "Text",
+                "text": "x"
+              },
+              {
+                "id": "c7",
+                "component": "Text",
+                "text": "x"
+              },
+              {
+                "id": "c8",
+                "component": "Text",
+                "text": "x"
+              },
+              {
+                "id": "c9",
+                "component": "Text",
+                "text": "x"
+              },
+              {
+                "id": "c10",
+                "component": "Text",
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "tabs-unknown-child",
+      "note": "v9: a tab child must exist",
+      "valid": false,
+      "code": "unknown_child",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Tabs",
+                "tabs": [
+                  {
+                    "title": "A",
+                    "child": "nope"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "tabs-shared-child",
+      "note": "v9: two tabs may not share one child (one parent)",
+      "valid": false,
+      "code": "shared_child",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Tabs",
+                "tabs": [
+                  {
+                    "title": "A",
+                    "child": "a"
+                  },
+                  {
+                    "title": "B",
+                    "child": "a"
+                  }
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "tabs-title-bidi",
+      "note": "v9: tab titles follow the label character rules",
+      "valid": false,
+      "code": "label_chars",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Tabs",
+                "tabs": [
+                  {
+                    "title": "A‮B",
+                    "child": "a"
+                  }
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "modal-button-trigger",
+      "note": "v9: Modal opened by a Button, content a Column",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Modal",
+                "trigger": "t",
+                "content": "c"
+              },
+              {
+                "id": "t",
+                "component": "Button",
+                "label": "Open",
+                "value": "open"
+              },
+              {
+                "id": "c",
+                "component": "Column",
+                "children": [
+                  "x"
+                ]
+              },
+              {
+                "id": "x",
+                "component": "Text",
+                "text": "inside"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "modal-missing-content",
+      "note": "v9: Modal needs both trigger and content",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Modal",
+                "trigger": "t"
+              },
+              {
+                "id": "t",
+                "component": "Text",
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "modal-self-trigger",
+      "note": "v9: a Modal cannot open itself (one parent per child)",
+      "valid": false,
+      "code": "shared_child",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "m"
+                ]
+              },
+              {
+                "id": "m",
+                "component": "Modal",
+                "trigger": "m",
+                "content": "c"
+              },
+              {
+                "id": "c",
+                "component": "Text",
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "icon-name",
+      "note": "v9: Icon by standard name",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Icon",
+                "name": "warning"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "icon-svg-path",
+      "note": "v9: Icon by inline svg path (path letters and numbers only)",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Icon",
+                "name": {
+                  "svgPath": "M12 2L2 22h20Z"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "icon-unknown-name",
+      "note": "v9: Icon names are the standard list",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Icon",
+                "name": "rocket"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "icon-svg-url",
+      "note": "v9: an svg path cannot carry a url",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Icon",
+                "name": {
+                  "svgPath": "url(https://example.com/x)"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "icon-binding",
+      "note": "v9: no data-binding form yet",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Icon",
+                "name": {
+                  "path": "/icon"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "video-attachment",
+      "note": "v9: Video by attachment id with poster and label",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Video",
+                "attachmentId": "3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60718",
+                "posterAttachmentId": "4a1b2c3d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+                "description": "Demo recording"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "video-url",
+      "note": "v9: Video has no url field",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Video",
+                "url": "https://example.com/v.mp4"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "video-poster-url",
+      "note": "v9: Video has no posterUrl field",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Video",
+                "attachmentId": "3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60718",
+                "posterUrl": "https://example.com/p.png"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "video-upper-uuid",
+      "note": "v9: attachment ids are lowercase uuids",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Video",
+                "attachmentId": "3F2A9C1E-5B7D-4E8F-A1B2-C3D4E5F60718"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "audio-attachment",
+      "note": "v9: AudioPlayer by attachment id",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "AudioPlayer",
+                "attachmentId": "3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60718",
+                "description": "Standup notes"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "audio-url",
+      "note": "v9: AudioPlayer has no url field",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "AudioPlayer",
+                "url": "https://example.com/a.mp3"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "audio-description-bidi",
+      "note": "v9: audio description follows the label character rules",
+      "valid": false,
+      "code": "label_chars",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "AudioPlayer",
+                "attachmentId": "3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60718",
+                "description": "a‮b"
+              }
+            ]
+          }
+        }
+      ]
     }
   ],
   "shapes": {

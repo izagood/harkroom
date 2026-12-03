@@ -157,6 +157,20 @@ describe('A2uiView agent tier — B9·옛 꼴', () => {
     expect(screen.getByTestId('a2ui-picture')).toBeTruthy();
   });
 
+  it('계약에는 있지만 이 앱이 아직 못 그리는 컴포넌트(v9 List)는 버튼과 섞여도 빈 자리 대신 거절 상자', () => {
+    const m = msg({
+      ui: tree([
+        { id: 'root', component: 'Column', children: ['l', 'b'] },
+        { id: 'l', component: 'List', children: ['t'] },
+        { id: 't', component: 'Text', text: 'x' },
+        { id: 'b', component: 'Button', label: 'Go', value: 'go' },
+      ]),
+    } as Partial<MessageRow>);
+    render(<A2uiView tier="agent" message={m} deps={deps()} />);
+    expect(screen.getByTestId('a2ui-rejected')).toBeTruthy();
+    expect(screen.queryByTestId('card-frame')).toBeNull();
+  });
+
   it('ui 없는 글은 아무것도 그리지 않는다', () => {
     const { container } = render(<A2uiView tier="agent" message={msg()} deps={deps()} />);
     expect(container.innerHTML).toBe('');

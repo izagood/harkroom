@@ -73,6 +73,11 @@ class A2uiTierView extends StatelessWidget {
     final ui = message.ui;
     // 거절·누를 것 없는 그림은 예전 그림([A2uiView], 거절이면 그 점선 상자). 누르는 칸이 있으면 B 틀 ①.
     if (!checkUi(ui).ok || !_hasAction(ui!)) return A2uiView(ui: ui, message: message, api: api);
+    // 계약은 받지만 이 앱이 아직 못 그리는 컴포넌트(카탈로그가 렌더러보다 먼저 늘 때, v9 List 등)는 B 틀이 빈 자리로
+    // 그리지 않게 예전 그림으로 보낸다 — 라이브러리가 이름을 대는 점선 상자로 거절한다.
+    if (_components(ui).any((c) => !cardAgentDrawable.contains(c['component']))) {
+      return A2uiView(ui: ui, message: message, api: api);
+    }
     return CardUiView(message: message, origin: 'agent', tree: ui, api: api);
   }
 
@@ -84,6 +89,10 @@ const _serverOnlyByTier = <String, Set<String>>{
   'agent': {},
   'server_choice': {'TextField', 'BundleRow'},
   'server_grant': {'ScopeList', 'GrantButton', 'AccountSelect'},
+};
+/// 이 앱의 B 틀이 에이전트 그림에서 실제로 그리는 컴포넌트. 렌더러를 더하면 여기에도 더한다.
+const cardAgentDrawable = {
+  'Column', 'Row', 'Divider', 'Image', 'Card', 'Text', 'Table', 'Checklist', 'Stat', 'Button', 'ChoicePicker',
 };
 const cardServerOnlyComponents = {'TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect'};
 
