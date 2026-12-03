@@ -5,7 +5,7 @@ import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { Controller, setController } from '../src/state/controller';
 import { Attachments } from '../src/components/Attachments';
-import { clampInlineHeight } from '../src/components/InlineArtifact';
+import { clampInlineHeight, clampInlineWidth } from '../src/components/InlineArtifact';
 import { INLINE_VIEWER_LIVE_MAX, inlineSlotState, requestInlineSlot, resetInlineSlots } from '../src/lib/inlineViewerSlots';
 import { PREVIEW_PASS_HOLD_MS, PreviewPassCancelled, passPreview, previewPassState, resetPreviewPasses } from '../src/lib/previewAllowance';
 import { acc } from './helpers/fakeApi';
@@ -131,6 +131,29 @@ describe('inline viewer', () => {
     expect(clampInlineHeight(50)).toBe(120);
     expect(clampInlineHeight(5000)).toBe(720);
     expect(clampInlineHeight(480)).toBe(480);
+  });
+
+  it('takes a width hint with a floor of 160 and leaves the ceiling to the column', () => {
+    expect(clampInlineWidth(undefined)).toBeNull();
+    expect(clampInlineWidth(null)).toBeNull();
+    expect(clampInlineWidth(Number.NaN)).toBeNull();
+    expect(clampInlineWidth(50)).toBe(160);
+    expect(clampInlineWidth(320.4)).toBe(320);
+    // 상한은 두지 않는다 — 글 칸보다 넓으면 max-width: 100% 가 칸 폭으로 줄인다.
+    expect(clampInlineWidth(5000)).toBe(5000);
+  });
+
+  it('sizes the box to the width hint, capped at the column; without it keeps the default width', () => {
+    fakeController();
+    render(<Attachments attachments={[page('p1', { width: 1200 }), page('p2')]} />);
+    const [hinted, plain] = screen.getAllByTestId('inline-artifact');
+    expect(hinted!.style.width).toBe('1200px');
+    expect(hinted!.className).toContain('max-w-full');
+    expect(hinted!.className).not.toContain('w-[min(40rem,100%)]');
+    expect(hinted!.getAttribute('data-width')).toBe('1200');
+    expect(plain!.style.width).toBe('');
+    expect(plain!.className).toContain('w-[min(40rem,100%)]');
+    expect(plain!.hasAttribute('data-width')).toBe(false);
   });
 
   it('slot queue releases a waiting request without granting it', () => {
