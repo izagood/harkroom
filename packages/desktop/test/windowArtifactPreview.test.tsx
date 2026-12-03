@@ -105,10 +105,17 @@ describe('새 창 안의 시안 카드', () => {
     await waitFor(() => expect(within(popup).getAllByTestId('artifact-card').length).toBeGreaterThan(0));
     click(within(popup).getAllByTestId('artifact-card')[0]!);
     await waitFor(() => expect(within(popup).getByTestId('artifact-panel')).toBeTruthy());
-    expect(within(popup).queryByTestId('thread-pane')).toBeNull();
+    // 스레드는 마운트한 채 감춘다(스크롤·포커스 복귀·로컬 상태를 지키려고) — 같은 DOM 노드가 돌아온다.
+    const pane = within(popup).getByTestId('thread-pane');
+    const body = within(popup).getByTestId('thread-window-body');
+    expect(body.hasAttribute('inert')).toBe(true);
+    expect(body.getAttribute('aria-hidden')).toBe('true');
     expect(c.openArtifactPreview).not.toHaveBeenCalled();
     expect(useAppStore.getState().artifactPreview).toBeNull();
     click(within(popup).getByTestId('artifact-panel-close'));
-    await waitFor(() => expect(within(popup).getByTestId('thread-pane')).toBeTruthy());
+    await waitFor(() => expect(within(popup).queryByTestId('artifact-panel')).toBeNull());
+    expect(within(popup).getByTestId('thread-pane')).toBe(pane);
+    expect(body.hasAttribute('inert')).toBe(false);
+    expect(body.getAttribute('aria-hidden')).toBeNull();
   });
 });

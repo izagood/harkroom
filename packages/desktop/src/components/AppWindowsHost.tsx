@@ -155,10 +155,26 @@ function ThreadWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; cha
       </div>
     );
   }
-  // 스레드 창(420)은 둘을 나란히 둘 폭이 없다 — 미리보기가 열린 동안 창을 채우고, × 로 닫으면 스레드로 돌아온다.
+  // 스레드 창(420)은 둘을 나란히 둘 폭이 없다 — 미리보기가 열린 동안 창을 덮고, × 로 닫으면 스레드로 돌아온다.
+  // 스레드는 **마운트한 채** 감춘다(designer 2026-12-03): 언마운트하면 스크롤 자리·키보드로 연 카드로의 포커스
+  // 복귀·「채널에도 올리기」 체크를 잃는다. `inert` 라 감춘 동안 포커스·키 입력을 받지 않는다(Esc 는 미리보기 몫).
+  const previewOpen = !!preview.attachment;
   return (
     <WindowViewProvider value={view}>
-      {preview.attachment ? <ArtifactPanel fill /> : <ThreadPanel />}
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        <div
+          className={`flex min-h-0 min-w-0 flex-1 flex-col ${previewOpen ? 'invisible' : ''}`}
+          inert={previewOpen}
+          aria-hidden={previewOpen || undefined}
+          data-testid="thread-window-body"
+        >
+          <ThreadPanel />
+        </div>
+        {/* 패널도 늘 마운트한다 — 닫히는 순간의 포커스 정리(`ArtifactPanel` 의 opener 효과)가 돌아야 한다. */}
+        <div className={previewOpen ? 'absolute inset-0 flex' : 'hidden'}>
+          <ArtifactPanel fill />
+        </div>
+      </div>
     </WindowViewProvider>
   );
 }
