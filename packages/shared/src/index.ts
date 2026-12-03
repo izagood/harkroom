@@ -2916,7 +2916,14 @@ export interface ServerVersion {
  */
 export interface ServerHealth extends ServerVersion {
   ok: true;
-  avcs: { connected: boolean };
+  avcs: {
+    connected: boolean;
+    /**
+     * avcs 주소가 정해져 있는가(env `AVCS_BASE_URL` 또는 앱 설정). `false` 면 `connected: false` 는 「끊김」이 아니라
+     * 「미설정」이다. `null` 은 서버가 그 상태를 못 읽어 모른다는 뜻이고, 옛 서버엔 이 칸이 없다.
+     */
+    configured?: boolean | null;
+  };
   /** 모바일 푸시(093). `off` 는 APNS_* 가 없다는 뜻, `degraded` 는 APNs 가 키를 거절했다는 뜻이다. 옛 서버엔 없다. */
   push?: 'off' | 'ok' | 'degraded';
   /** 초대 메일(149). `off` 면 SMTP 설정이 없다 — 초대는 화면에서 건넨다. 옛 서버엔 없다. */
