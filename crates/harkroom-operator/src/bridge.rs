@@ -614,6 +614,10 @@ impl RunnerLinkHandler for LinkHandler {
                 return Some(r);
             }
         }
+        // 머지 손잡이가 없는 오퍼레이터에서도 `git.credential` 은 서버로 넘기지 않는다(위 블록이 받지 못한 경우).
+        if let Some(r) = crate::turn_git_credential::refuse_unavailable(&req) {
+            return Some(r);
+        }
         // 작업 폴더 정리 보고(TS run.ts: turnApi 다음, turnUploads 앞). relay 에서만 받는다 — 판정은 owners 가 한다.
         if let Some(r) = self
             .cleanup_owners

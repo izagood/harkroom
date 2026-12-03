@@ -92,7 +92,15 @@ fn run(
             "git.credential is not available in this turn (no turn lease)",
         );
     }
-    match tokens.token_for(&repo) {
+    // **줄(`byScope`)에 맞은 저장소만** 답한다. 옛 기기 기본값(`ghUser` 하나)은 머지에서는 PR 하나를 짚어 부를 때 쓰이지만,
+    // 여기서 쓰면 턴이 닿는 모든 github.com 저장소에 그 한 계정의 토큰이 조용히 간다 — 줄 없음으로 답해 원래 도우미에 맡긴다.
+    let on_a_line = (tokens.gh_user_for)(&repo)
+        .is_some_and(|(_, scope)| crate::local_merge::is_merge_scope(&scope));
+    let Some((login, why)) = tokens.login_for(&repo).ok().filter(|_| on_a_line) else {
+        // 줄이 없는 저장소는 흔하다(턴이 닿는 모든 github 저장소가 묻는다) — 적지 않는다.
+        return fail("no_gh_user", crate::turn_pr_status::message("no_gh_user"));
+    };
+    match tokens.token_for_login(&login, &why) {
         Ok(t) => {
             log(&format!(
                 "git.credential: {repo} → {} agent={agent_id}",
@@ -101,41 +109,20 @@ fn run(
             Ok(json!({"repo": repo, "username": t.login, "password": t.token}))
         }
         Err(f) => {
-            // 줄이 없는 저장소는 흔하다(턴이 닿는 모든 github 저장소가 묻는다) — 그건 적지 않는다.
-            if f.code != "no_gh_user" {
-                log(&format!(
-                    "git.credential: {repo} 거절 {} agent={agent_id}",
-                    f.code
-                ));
-            }
+            log(&format!(
+                "git.credential: {repo} 거절 {} agent={agent_id}",
+                f.code
+            ));
             // 문구는 고정 문장으로 — 토큰 실패의 stderr·계정 이름은 싣지 않는다.
             fail(f.code, crate::turn_pr_status::message(f.code))
         }
     }
 }
 
-/// `git.credential` 이면 답하고 아니면 None. `lease` 는 `lookup_for(runner, agent, cause)` 결과.
-pub fn maybe_handle(
-    tokens: &GhTokens,
-    agent_id: &str,
-    req: &RunnerLinkRequest,
-    kind: RunnerLinkKind,
-    lease: Option<&TurnLease>,
-    log: &dyn Fn(&str),
-) -> Option<RunnerLinkResponse> {
-    if !is_git_credential_call(req) {
-        return None;
-    }
+fn reply(req: &RunnerLinkRequest, r: Out) -> Option<RunnerLinkResponse> {
     let RunnerLinkRequest::McpRequest { id, payload, .. } = req else {
         return None;
     };
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run(tokens, agent_id, payload, kind, lease, log)
-    }))
-    .unwrap_or_else(|_| {
-        log("git.credential: 실패 — 내부 오류(panic)");
-        fail("internal", "git.credential hit an internal error")
-    });
     let (v, is_error) = match r {
         Ok(v) => (v, false),
         Err(v) => (v, true),
@@ -150,6 +137,46 @@ pub fn maybe_handle(
             json!({"jsonrpc": "2.0", "id": payload.get("id").cloned().unwrap_or(Value::Null), "result": result}),
         ],
     })
+}
+
+/// 머지 손잡이가 없는 오퍼레이터(gh 길이 없다)에서도 `git.credential` 은 **여기서 끝낸다** — 서버로 넘기지 않는다.
+/// 명령 쪽은 이 답을 받아 사람의 원래 도우미에 되묻는다.
+pub fn refuse_unavailable(req: &RunnerLinkRequest) -> Option<RunnerLinkResponse> {
+    if !is_git_credential_call(req) {
+        return None;
+    }
+    reply(
+        req,
+        fail(
+            "unavailable",
+            "git.credential is not available on this operator",
+        ),
+    )
+}
+
+/// `git.credential` 이면 답하고 아니면 None. `lease` 는 `lookup_for(runner, agent, cause)` 결과.
+pub fn maybe_handle(
+    tokens: &GhTokens,
+    agent_id: &str,
+    req: &RunnerLinkRequest,
+    kind: RunnerLinkKind,
+    lease: Option<&TurnLease>,
+    log: &dyn Fn(&str),
+) -> Option<RunnerLinkResponse> {
+    if !is_git_credential_call(req) {
+        return None;
+    }
+    let RunnerLinkRequest::McpRequest { payload, .. } = req else {
+        return None;
+    };
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run(tokens, agent_id, payload, kind, lease, log)
+    }))
+    .unwrap_or_else(|_| {
+        log("git.credential: 실패 — 내부 오류(panic)");
+        fail("internal", "git.credential hit an internal error")
+    });
+    reply(req, r)
 }
 
 #[cfg(test)]
@@ -299,6 +326,55 @@ mod tests {
             *calls.lock().unwrap(),
             ["auth token -u gone-user", "auth token -u broken-user"]
         );
+    }
+
+    /// 옛 기기 기본값(`ghUser` 하나, byScope 없음)만 있는 기기 — 머지는 그 계정을 쓰지만 git 자격은 쓰지 않는다.
+    #[test]
+    fn a_device_default_account_is_never_used_for_git() {
+        let calls: Calls = Arc::new(Mutex::new(Vec::new()));
+        let c = calls.clone();
+        let merge = json!({"ghUser": "work-bot"});
+        let t = GhTokens {
+            exec: Arc::new(move |_f: &str, args: &[String], _e: &[(String, String)]| {
+                c.lock().unwrap().push(args.join(" "));
+                ExecResult {
+                    code: 0,
+                    stdout: WORK_TOKEN.into(),
+                    stderr: String::new(),
+                }
+            }),
+            gh_path: "/usr/bin/gh".into(),
+            home: "/h".into(),
+            gh_user_for: Arc::new(move |r: &str| pick_merge_gh_user(Some(&merge), r)),
+        };
+        // 머지 길은 이 기기에서 그 계정을 고른다(전제 확인) — 그래서 여기서 따로 막아야 한다.
+        assert_eq!(t.login_for("home-me/notes").unwrap().0, "work-bot");
+        for path in ["home-me/notes", "work-org/app"] {
+            let (body, is_error, logs) = call(&t, "github.com", path);
+            assert!(is_error, "{path}");
+            assert_eq!(body["error"]["code"], "no_gh_user", "{path}");
+            assert!(body.get("password").is_none());
+            assert!(logs.is_empty());
+        }
+        assert!(calls.lock().unwrap().is_empty(), "gh 를 부르지 않는다");
+    }
+
+    #[test]
+    fn without_merge_handlers_it_still_ends_here() {
+        let r = refuse_unavailable(&req(json!({"host": "github.com", "path": "home-me/notes"})))
+            .expect("서버로 넘기지 않는다");
+        let RunnerLinkResponse::McpResponse { messages, .. } = r else {
+            panic!("mcp.response 가 아니다");
+        };
+        assert_eq!(messages[0]["result"]["isError"], json!(true));
+        let text = messages[0]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(text.contains("unavailable"));
+        let other: RunnerLinkRequest = serde_json::from_value(json!({"type": "mcp.request", "id": "w1",
+            "payload": {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "pr.status", "arguments": {}}}}))
+        .unwrap();
+        assert!(refuse_unavailable(&other).is_none());
     }
 
     #[test]
