@@ -241,7 +241,7 @@ async fn exec_credential_writes_and_permissions() {
             &pool,
             &member,
             &s,
-            &pool_input("xr-pool-dead", &dead_op, "codex", "main")
+            &pool_input("xr-pool-dead", &dead_op, "claude-code", "main")
         )
         .await,
         Err(ComboError::Forbidden)
