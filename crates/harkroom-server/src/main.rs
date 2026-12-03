@@ -3677,6 +3677,11 @@ async fn main() {
         harkroom_server::core::mcp::artifact_write::ARTIFACT_COVER_PRIVILEGES,
     )
     .await;
+    let mcp_artifact_inline = artifact_extra(
+        "display",
+        harkroom_server::core::mcp::artifact_write::ARTIFACT_INLINE_PRIVILEGES,
+    )
+    .await;
     let mcp_skill_ok = mcp_post_ok
         && match &post_write {
             Some(w) => match write::missing_in(
@@ -5571,6 +5576,7 @@ async fn main() {
                                 storage,
                                 revise: mcp_artifact_revise,
                                 cover: mcp_artifact_cover,
+                                inline: mcp_artifact_inline,
                             },
                         )
                     }),

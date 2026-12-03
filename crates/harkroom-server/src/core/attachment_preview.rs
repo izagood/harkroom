@@ -52,6 +52,8 @@ pub const PREVIEW_READ_PRIVILEGES: &[(&str, &str)] = &[
     ("artifact_version.version", "SELECT"),
     ("artifact_version.attachment_id", "SELECT"),
     ("artifact_version.title", "SELECT"),
+    ("artifact_version.display", "SELECT"),
+    ("artifact_version.height", "SELECT"),
 ];
 
 /// 쓰기 역할이 서명 키를 만들고 읽는 데 필요한 권한.
@@ -79,11 +81,41 @@ pub const PREVIEW_CSP: &str = concat!(
     "frame-ancestors tauri://localhost http://tauri.localhost http://localhost:5173",
 );
 
+/// 글 안 뷰어(`display = 'inline'`) 버전을 여는 CSP. 스크립트 길이 하나도 없다 — `sandbox` 에 허용 값이 없고(스크립트·폼·팝업·
+/// 같은 origin 모두 막힘) `script-src` 가 없어 `default-src 'none'` 을 따른다. 외부 요청도 0 이다(그림·글꼴은 `data:` 만).
+/// 앱이 아니라 버전 행이 고른다 — 글 안 뷰어로 올린 페이지는 [크게 보기]로 열어도 이 CSP 다(시험이 지킨다).
+pub const INLINE_CSP: &str = concat!(
+    "sandbox; ",
+    "default-src 'none'; ",
+    "style-src 'unsafe-inline'; ",
+    "img-src data:; ",
+    "font-src data:; ",
+    "form-action 'none'; ",
+    "base-uri 'none'; ",
+    "frame-ancestors tauri://localhost http://tauri.localhost http://localhost:5173",
+);
+
+/// 버전 행이 고른 CSP — `inline` 이면 [`INLINE_CSP`], 그 밖(null)은 시안 [`PREVIEW_CSP`].
+fn csp_for(display: Option<&str>) -> &'static str {
+    match display {
+        Some("inline") => INLINE_CSP,
+        _ => PREVIEW_CSP,
+    }
+}
+
 const VERSION_SQL: &str = "select v.artifact_id::text, v.version, coalesce(v.title, a.title), a.title, \
-     (select max(v2.version) from artifact_version v2 where v2.artifact_id = v.artifact_id) \
+     (select max(v2.version) from artifact_version v2 where v2.artifact_id = v.artifact_id), v.display, v.height \
      from artifact_version v join artifact a on a.id = v.artifact_id where v.attachment_id = $1::uuid";
 
-type VersionRow = (String, i32, String, String, Option<i32>);
+type VersionRow = (
+    String,
+    i32,
+    String,
+    String,
+    Option<i32>,
+    Option<String>,
+    Option<i32>,
+);
 
 pub struct PreviewState {
     pub read: PgPool,
@@ -323,7 +355,7 @@ pub async fn issue(
         Ok(v) => v,
         Err(e) => return internal(e),
     };
-    let Some((artifact_id, version, title, latest_title, latest)) =
+    let Some((artifact_id, version, title, latest_title, latest, display, height)) =
         version.filter(|_| is_html(&att.content_type))
     else {
         return json_err(
@@ -360,6 +392,8 @@ pub async fn issue(
             "latestVersion": latest,
             "title": title,
             "latestTitle": latest_title,
+            "display": display,
+            "height": height,
         })
         .to_string(),
     );
@@ -399,11 +433,11 @@ pub async fn open(State(st): State<Arc<PreviewState>>, Path(token): Path<String>
     if !is_html(&att.content_type) || i64::from(att.size_bytes) > ARTIFACT_HTML_MAX_BYTES {
         return preview_not_found();
     }
-    match version_for(&st.read, &att.id).await {
-        Ok(Some(_)) => {}
+    let csp = match version_for(&st.read, &att.id).await {
+        Ok(Some(v)) => csp_for(v.5.as_deref()),
         Ok(None) => return preview_not_found(),
         Err(e) => return internal(e),
-    }
+    };
     let file = match st.storage.read(&att.storage_key).await {
         Ok(f) => f,
         Err(StoreError::Missing { path, .. }) => {
@@ -427,7 +461,7 @@ pub async fn open(State(st): State<Arc<PreviewState>>, Path(token): Path<String>
     let h = r.headers_mut();
     h.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(PREVIEW_CSP),
+        HeaderValue::from_static(csp),
     );
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -510,6 +544,38 @@ mod tests {
         assert!(!PREVIEW_CSP.contains("allow-same-origin"));
         assert!(PREVIEW_CSP.contains(&format!("script-src 'unsafe-inline' {SCRIPT_HOSTS}")));
         assert!(PREVIEW_CSP.contains("connect-src 'none'"));
+    }
+
+    #[test]
+    fn inline_csp_has_no_script_path() {
+        // 허용 값 없는 sandbox 가 첫 지시문이다 — 스크립트·폼·팝업·같은 origin 이 다 막힌다.
+        assert!(INLINE_CSP.starts_with("sandbox; default-src 'none'; "));
+        for banned in [
+            "allow-",
+            "script-src",
+            "unsafe-eval",
+            "https:",
+            "http://cdn",
+            "blob:",
+            "connect-src",
+        ] {
+            assert!(!INLINE_CSP.contains(banned), "{banned}");
+        }
+        for need in [
+            "style-src 'unsafe-inline'",
+            "img-src data:;",
+            "font-src data:;",
+            "form-action 'none'",
+            "base-uri 'none'",
+        ] {
+            assert!(INLINE_CSP.contains(need), "{need}");
+        }
+        // 버전 행이 고른다 — inline 만 좁은 CSP, 나머지는 시안 CSP 그대로.
+        assert_eq!(csp_for(Some("inline")), INLINE_CSP);
+        assert_eq!(csp_for(None), PREVIEW_CSP);
+        assert_eq!(csp_for(Some("other")), PREVIEW_CSP);
+        assert!(VERSION_SQL.contains("v.display, v.height"));
+        assert!(PREVIEW_READ_PRIVILEGES.contains(&("artifact_version.display", "SELECT")));
     }
 
     #[test]

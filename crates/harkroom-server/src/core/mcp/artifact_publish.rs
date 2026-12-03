@@ -35,6 +35,23 @@ fn trimmed_len_ok(s: &str, max: usize) -> bool {
     (1..=max).contains(&n)
 }
 
+/// zod `z.enum(['inline']).optional()` · `z.number().int().min(120).max(720).optional()` — 글 안 뷰어 칸.
+/// 없으면 `Some(None)`, 있는데 꼴 밖이면 `None`.
+fn inline_args(o: &Map<String, Value>) -> Option<(Option<&str>, Option<Option<i32>>)> {
+    let display = opt(o, "display", |s| s == DISPLAY_INLINE)?;
+    let height = match o.get("height") {
+        None => None,
+        Some(v) => {
+            let h = v
+                .as_i64()
+                .filter(|h| (INLINE_HEIGHT_MIN..=INLINE_HEIGHT_MAX).contains(h))?;
+            // 정수만 — `360.5` 는 `as_i64` 가 None 이라 위에서 걸린다.
+            Some(Some(h as i32))
+        }
+    };
+    Some((display, height))
+}
+
 /// zod 를 지나면 `(channelId, html 있음, attachmentId 있음)`.
 fn parse(args: &Value) -> Option<(&str, bool, bool)> {
     let Value::Object(o) = args else { return None };
@@ -53,11 +70,21 @@ fn parse(args: &Value) -> Option<(&str, bool, bool)> {
     opt(o, "artifactId", is_uuid)?;
     opt(o, "summary", |s| trimmed_len_ok(s, 500))?;
     opt(o, "model", |s| (1..=MODEL_ID_MAX).contains(&utf16(s)))?;
+    inline_args(o)?;
     Some((channel, html.is_some(), attachment.is_some()))
 }
 
 /// TS `ARTIFACT_PUBLISH_ARG_MAX_BYTES` — `html` 인자 상한(2MB).
 pub const ARTIFACT_PUBLISH_ARG_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+/// 글 안 뷰어로 그리라는 `display` 값. 그 밖의 값은 스키마가 거절한다(빼면 지금까지의 시안 카드).
+pub const DISPLAY_INLINE: &str = "inline";
+/// 글 안 뷰어 페이지 상한(128KiB) — `html` 글자든 미리 올린 첨부든 같다. 글마다 그려지므로 시안(5MB)보다 훨씬 작다.
+pub const INLINE_HTML_MAX_BYTES: usize = 128 * 1024;
+/// 글 안 뷰어 높이 힌트(px). 앱은 비면 [`INLINE_HEIGHT_DEFAULT`] 를 쓴다.
+pub const INLINE_HEIGHT_MIN: i64 = 120;
+pub const INLINE_HEIGHT_MAX: i64 = 720;
+pub const INLINE_HEIGHT_DEFAULT: i64 = 360;
 
 /// TS `slugFilename` — 파일 이름에 못 쓰는 글자를 띄어쓰기로, 다듬고, 공백 묶음을 `-` 로, 80 UTF-16 단위까지. 비면 `preview`. 자른 자리가 서로게이트 쌍을 가르면 `None`(→ TS).
 pub fn slug_filename(title: &str) -> Option<String> {
@@ -108,6 +135,8 @@ pub struct ArtifactWrite {
     pub revise: bool,
     /// [`super::artifact_write::ARTIFACT_COVER_PRIVILEGES`] 가 다 있으면 `coverAttachmentId`(표지)도 맡는다.
     pub cover: bool,
+    /// [`super::artifact_write::ARTIFACT_INLINE_PRIVILEGES`] 가 다 있으면 `display: "inline"`(글 안 뷰어)도 맡는다.
+    pub inline: bool,
 }
 
 /// 게시가 안 됐을 때 이 도구가 만든 업로드를 지우는 칸(TS `delete from attachment where id = $1 and message_id is null`).
@@ -140,11 +169,18 @@ struct Shape<'a> {
     model: Option<String>,
     artifact: Option<&'a str>,
     cover: Option<&'a str>,
+    /// 글 안 뷰어면 `Some(높이 힌트)`(힌트가 없으면 `Some(None)`).
+    inline: Option<Option<i32>>,
 }
 
-/// 게시까지 맡는 모양을 고른다. `artifactId` 는 `revise`, `coverAttachmentId` 는 `cover` 가 꺼져 있으면 `None`(→ TS).
-fn shape(args: &Value, revise: bool, cover: bool) -> Option<Shape<'_>> {
+/// 게시까지 맡는 모양을 고른다. `artifactId` 는 `revise`, `coverAttachmentId` 는 `cover`, `display` 는 `inline` 이
+/// 꺼져 있으면 `None`(→ TS).
+fn shape(args: &Value, revise: bool, cover: bool, inline: bool) -> Option<Shape<'_>> {
     let o = args.as_object()?;
+    let (display, height) = inline_args(o)?;
+    if display.is_some() && !inline {
+        return None;
+    }
     let s = |k: &str| o.get(k).and_then(Value::as_str);
     let artifact = s("artifactId");
     let cover_id = s("coverAttachmentId");
@@ -170,6 +206,7 @@ fn shape(args: &Value, revise: bool, cover: bool) -> Option<Shape<'_>> {
         model,
         artifact,
         cover: cover_id,
+        inline: display.map(|_| height.flatten()),
     })
 }
 
@@ -186,11 +223,14 @@ pub async fn publish(
     if let Some(r) = answer(&aw.post.read, me, args).await {
         return Some(r);
     }
-    let sh = shape(args, aw.revise, aw.cover)?;
+    let sh = shape(args, aw.revise, aw.cover, aw.inline)?;
     // html 글자로 받았으면 먼저 업로드 행으로 만든다(TS 와 같은 길). `uploaded` 는 실패 때 지울 `(id, 저장 키)`.
     let (html_id, uploaded) = match sh.page {
         Page::Attachment(a) => (a.to_owned(), None),
         Page::Html(html) => {
+            if sh.inline.is_some() && html.len() > INLINE_HTML_MAX_BYTES {
+                return Some(err("too_large", INLINE_TOO_LARGE));
+            }
             if html.len() > ARTIFACT_PUBLISH_ARG_MAX_BYTES {
                 return Some(err(
                     "too_large",
@@ -228,7 +268,8 @@ pub async fn publish(
         html_id.clone(),
         sh.summary,
     )
-    .with(sh.artifact.map(str::to_owned), sh.cover.map(str::to_owned));
+    .with(sh.artifact.map(str::to_owned), sh.cover.map(str::to_owned))
+    .inline(sh.inline);
     let mut attachment_ids = vec![html_id];
     attachment_ids.extend(sh.cover.map(str::to_owned));
     let post_body = crate::core::msg_post::PostBody {
@@ -258,6 +299,10 @@ pub async fn publish(
     out
 }
 
+/// 글 안 뷰어 페이지가 [`INLINE_HTML_MAX_BYTES`] 를 넘을 때의 문구 — 훅(미리 올린 첨부)도 같은 글자를 쓴다.
+pub(crate) const INLINE_TOO_LARGE: &str =
+    "inline html exceeds 128KiB — trim it or omit display to publish a full preview";
+
 pub async fn answer(read: &PgPool, me: &Account, args: &Value) -> Option<String> {
     let (channel, html, attachment) = parse(args)?;
     if !crate::core::channels::visible(read, &me.id, channel)
@@ -271,6 +316,13 @@ pub async fn answer(read: &PgPool, me: &Account, args: &Value) -> Option<String>
             "bad_request",
             "give exactly one of html or attachmentId",
         ));
+    }
+    // `height` 는 글 안 뷰어의 높이다 — `display: "inline"` 없이 주면 뜻이 없다(조용히 버리지 않는다).
+    if let Some(o) = args.as_object()
+        && o.contains_key("height")
+        && !o.contains_key("display")
+    {
+        return Some(err("bad_request", "height is only for display:\"inline\""));
     }
     None
 }
@@ -334,7 +386,7 @@ mod tests {
     fn shapes_published_here() {
         let one =
             json!({ "channelId": C, "title": " t ", "body": "b", "html": "<p>", "summary": " s " });
-        let sh = shape(&one, false, false).unwrap();
+        let sh = shape(&one, false, false, false).unwrap();
         assert_eq!(
             (sh.channel, &sh.page, sh.title.as_str(), sh.body, sh.root),
             (C, &Page::Html("<p>"), "t", "b", None)
@@ -343,28 +395,71 @@ mod tests {
         assert_eq!((sh.artifact, sh.cover), (None, None));
         // 미리 올린 페이지.
         let att = json!({ "channelId": C, "title": "t", "body": "b", "attachmentId": C });
-        assert_eq!(shape(&att, false, false).unwrap().page, Page::Attachment(C));
+        assert_eq!(
+            shape(&att, false, false, false).unwrap().page,
+            Page::Attachment(C)
+        );
         // 고쳐 올리기·표지는 켜졌을 때만.
         let mut rev = one.clone();
         rev["artifactId"] = json!(C);
-        assert!(shape(&rev, false, true).is_none());
-        assert_eq!(shape(&rev, true, false).unwrap().artifact, Some(C));
+        assert!(shape(&rev, false, true, false).is_none());
+        assert_eq!(shape(&rev, true, false, false).unwrap().artifact, Some(C));
         let mut cov = one.clone();
         cov["coverAttachmentId"] = json!(C);
-        assert!(shape(&cov, true, false).is_none());
-        assert_eq!(shape(&cov, false, true).unwrap().cover, Some(C));
+        assert!(shape(&cov, true, false, false).is_none());
+        assert_eq!(shape(&cov, false, true, false).unwrap().cover, Some(C));
         // 둘 다/둘 다 없음은 앞머리가 거절한다 — 여기선 맡지 않는다.
         let mut both = one.clone();
         both["attachmentId"] = json!(C);
-        assert!(shape(&both, true, true).is_none());
+        assert!(shape(&both, true, true, true).is_none());
         assert!(
             shape(
                 &json!({ "channelId": C, "title": "t", "body": "b" }),
+                true,
                 true,
                 true
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn inline_args_like_zod() {
+        let base = json!({ "channelId": C, "title": "t", "body": "b", "html": "<p>" });
+        let with = |k: &str, v: Value| {
+            let mut a = base.clone();
+            a[k] = v;
+            a
+        };
+        // 받는 꼴.
+        assert!(parse(&with("display", json!("inline"))).is_some());
+        assert!(parse(&with("height", json!(120))).is_some());
+        assert!(parse(&with("height", json!(720))).is_some());
+        // 거절하는 꼴.
+        for bad in [
+            with("display", json!("panel")),
+            with("display", json!("")),
+            with("display", json!(null)),
+            with("height", json!(119)),
+            with("height", json!(721)),
+            with("height", json!(360.5)),
+            with("height", json!("360")),
+        ] {
+            assert!(parse(&bad).is_none(), "{bad}");
+        }
+        // 모양: 글 안 뷰어는 켜졌을 때만, 높이 힌트는 그대로 싣는다.
+        let mut inl = with("display", json!("inline"));
+        assert!(shape(&inl, true, true, false).is_none());
+        assert_eq!(shape(&inl, false, false, true).unwrap().inline, Some(None));
+        inl["height"] = json!(480);
+        assert_eq!(
+            shape(&inl, false, false, true).unwrap().inline,
+            Some(Some(480))
+        );
+        // 보통 시안은 그대로.
+        assert_eq!(shape(&base, false, false, false).unwrap().inline, None);
+        assert_eq!(INLINE_HTML_MAX_BYTES, 128 * 1024);
+        assert!((INLINE_HEIGHT_MIN..=INLINE_HEIGHT_MAX).contains(&INLINE_HEIGHT_DEFAULT));
     }
 
     #[test]
