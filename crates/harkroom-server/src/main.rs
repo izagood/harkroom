@@ -768,17 +768,14 @@ async fn main() {
         }
         _ => None,
     };
-    // J2a — 실행 조합 관리 길(`/exec/*`, 사람만). 쓰기 풀에 세 표와 소유자 판정 칸 권한이 다 있을 때만 붙인다.
+    // API 키 연결 관리 길(`/exec/key-links`, 사람만). 쓰기 풀에 그 표와 소유자 판정 칸 권한이 다 있을 때만 붙인다.
     // 새 기능이라 GRANT 가 늦어도 기동은 막지 않는다(`refuse_missing_grants` 를 부르지 않는다) — 이 길만 닫힌다.
     let exec_combo = match &state.write {
         Some(w) => {
             use harkroom_server::core::exec_combo as k;
             let needed = [k::EXEC_COMBO_PRIVILEGES, k::EXEC_COMBO_LOOKUP_PRIVILEGES].concat();
             match write::missing_in(w, &needed, &[]).await {
-                Ok(m) if m.is_empty() => {
-                    k::enable(w.clone());
-                    Some(w.clone())
-                }
+                Ok(m) if m.is_empty() => Some(w.clone()),
                 Ok(m) => {
                     eprintln!("front: exec combo off — missing privileges {m:?}");
                     None
@@ -1095,34 +1092,8 @@ async fn main() {
             match write::missing_in(w, &k::privileges(), k::AGENT_SECRET_REVEAL_SEQUENCES).await {
                 Ok(m) if m.is_empty() => match k::load_state(w.clone()).await {
                     Ok(st) => {
-                        // J2c — 조합 자격 길(`/agent/exec-combo*`)은 조합 기능이 켜져 있고 그 칸 권한이 다 있을 때만 같이 붙는다.
-                        // 새 기능이라 GRANT 가 늦어도 기동은 막지 않는다 — 이 두 길만 닫힌다.
-                        use harkroom_server::core::agent_combo_credential as cc;
-                        let combo = exec_combo.is_some()
-                            && match write::missing_in(
-                                w,
-                                cc::AGENT_COMBO_CREDENTIAL_PRIVILEGES,
-                                &[],
-                            )
-                            .await
-                            {
-                                Ok(m) if m.is_empty() => true,
-                                Ok(m) => {
-                                    eprintln!(
-                                        "front: agent combo credential off — missing privileges {m:?}"
-                                    );
-                                    false
-                                }
-                                Err(e) => {
-                                    eprintln!(
-                                        "front: agent combo credential off — privilege check failed ({})",
-                                        e.as_database_error().map_or("io", |_| "db")
-                                    );
-                                    false
-                                }
-                            };
                         // CR2 — 자격 줄 해석(스레드 고정 → 에이전트 기본 → 로컬)은 자격 줄 기능(CR1)이 켜져 있고 그 칸 권한이
-                        // 다 있을 때만 켠다. 없으면 두 길은 지금까지의 조합 줄만 본다.
+                        // 다 있을 때만 켠다. 없으면 두 길(`/agent/exec-combo*`)을 붙이지 않는다.
                         use harkroom_server::core::agent_exec_credential as xc;
                         let credential = exec_credential.is_some()
                             && match write::missing_in(w, xc::AGENT_EXEC_CREDENTIAL_PRIVILEGES, &[])
@@ -1147,7 +1118,7 @@ async fn main() {
                             // 자격 고르기(`agent.call` 의 credentialId)·자격 목록(modelOptions)·사람 길이 이 풀로 판정한다.
                             xc::enable(w.clone());
                         }
-                        Some(st.with_combo(combo).with_credential(credential))
+                        Some(st.with_credential(credential))
                     }
                     Err(e) => {
                         eprintln!("front: agent secret reveal core off — secret keys: {e}");
@@ -4452,7 +4423,7 @@ async fn main() {
             core_routes.http.extend(me.http);
             core_routes.sockets.extend(me.sockets);
         }
-        // J2a — 실행 조합 관리 길. 권한이 다 있을 때만.
+        // API 키 연결 관리 길. 권한이 다 있을 때만.
         if let Some(write) = exec_combo {
             let xc = harkroom_server::core::exec_combo_routes::routes(
                 harkroom_server::core::exec_combo_routes::ExecComboState {

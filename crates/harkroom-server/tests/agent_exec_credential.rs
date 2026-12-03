@@ -126,10 +126,6 @@ async fn pinned(pool: &PgPool, root: &str, agent: &str) -> Option<(Option<String
 fn tag(a: &Answer) -> String {
     match a {
         Answer::LeaseInvalid => "lease_invalid".into(),
-        Answer::None => "legacy:none".into(),
-        Answer::Pool(_) => "legacy:pool".into(),
-        Answer::Denied(d) => format!("legacy:{}", d.code()),
-        Answer::Key { .. } => "legacy:key".into(),
         Answer::Secret(d) => format!("secret:{}", d.code()),
         Answer::Chosen(Chosen::Local { .. }) => "local".into(),
         Answer::Chosen(Chosen::Pool { name, .. }) => format!("pool:{name}"),
@@ -162,7 +158,6 @@ async fn turn_records_the_credential_it_used_and_posts_read_it() {
     let st = reveal::load_state(pool.clone())
         .await
         .unwrap()
-        .with_combo(true)
         .with_credential(true);
     let owner = one(
         &pool,
@@ -260,11 +255,9 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
         return;
     };
     let pool = PgPool::connect(&url).await.unwrap();
-    // 조합 길(203)도 같이 켠다 — 옛 조합 줄과 고정 줄이 함께 있을 때의 순서를 본다.
     let st = reveal::load_state(pool.clone())
         .await
         .unwrap()
-        .with_combo(true)
         .with_credential(true);
 
     let admin = one(
@@ -712,7 +705,7 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
         "0"
     );
 
-    // ── 7. 옛 조합 줄(203) — 고정 줄이 없는 스레드에서만 답이다. 고정된 스레드는 조합 줄을 보지 않는다.
+    // ── 7. 옛 조합 줄(203)이 남아 있어도 보지 않는다 — 그 줄이 있는 스레드도 없는 스레드와 같은 답이다.
     let combo = one(
         &pool,
         "insert into exec_combo(name, harness, model, account_pool) values ('xc-combo', 'claude-code', 'm', 'legacy') returning id::text",
@@ -735,8 +728,13 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
         )
         .await;
     }
-    assert_eq!(turn(&bot, &op, &ch, &r5).await, "legacy:pool");
-    assert_eq!(pinned(&pool, &r5, &bot).await, None);
+    let r5_plain = message(&pool, &ch, &admin).await;
+    let with_old_row = turn(&bot, &op, &ch, &r5).await;
+    assert_eq!(with_old_row, turn(&bot, &op, &ch, &r5_plain).await);
+    assert_eq!(
+        pinned(&pool, &r5, &bot).await,
+        pinned(&pool, &r5_plain, &bot).await
+    );
     assert_eq!(turn(&bot, &op, &ch, &r2).await, "pool:main");
 
     // ── 8. 오퍼레이터가 아직 읽지 못하는 하네스의 풀 — 로컬로 낮추지 않고 막는다.

@@ -115,11 +115,39 @@ pub struct Check {
     pub conclusion: String,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Default)]
 pub struct Status {
     pub state: String,
     pub head: String,
     pub checks: Vec<Check>,
+    /// 머지 큐에 들어 있는가 — 칸을 보내지 않는 오퍼레이터(옛 판)는 `None` 이고, 그때는 큐 판정을 하지 않는다.
+    pub in_queue: Option<bool>,
+    /// 큐에서 빠진 까닭(GitHub `RemovedFromMergeQueueEvent.reason`) — 오퍼레이터가 읽었을 때만. [`clean_reason`] 을 거친 글자다.
+    pub removed: Option<String>,
+}
+
+/// 까닭 글자의 상한(글자 수).
+pub const REMOVED_REASON_MAX: usize = 80;
+
+/// 큐에서 빠진 까닭을 시스템 줄에 실을 수 있는 글자로 줄인다 — ASCII 영숫자·`_`·공백만 남기고 [`REMOVED_REASON_MAX`] 자에서
+/// 자른다. 문장부호는 하나도 남지 않으므로 링크·참조·마크다운·멘션 꼴이 만들어지지 않는다(이 값은 바깥에서 온 글이고 스레드에
+/// 보인다. GitHub 의 까닭 값은 `FAILED_CHECKS` 같은 열거형 꼴이라 이 글자로 충분하다). 남는 것이 없으면 `None`.
+pub fn clean_reason(raw: &str) -> Option<String> {
+    let kept: String = raw
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ' ')
+        .collect();
+    let kept: String = kept
+        .split(' ')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(REMOVED_REASON_MAX)
+        .collect();
+    let kept = kept.trim_end().to_owned();
+    (!kept.is_empty()).then_some(kept)
 }
 
 /// zod 모양 그대로(남는 키는 버린다). 틀리면 None → 400.
@@ -153,10 +181,18 @@ pub fn parse_body(body: Option<&Value>) -> Option<Status> {
             conclusion: conclusion.to_owned(),
         });
     }
+    // 큐 칸 둘은 없어도 된다(옛 오퍼레이터). 모양이 틀리면 없는 것으로 본다 — 보고 전체를 거절하지 않는다.
+    let in_queue = o.get("inQueue").and_then(Value::as_bool);
+    let removed = o
+        .get("queueRemovedReason")
+        .and_then(Value::as_str)
+        .and_then(clean_reason);
     Some(Status {
         state: state.to_owned(),
         head: head.to_owned(),
         checks,
+        in_queue,
+        removed,
     })
 }
 
@@ -212,14 +248,55 @@ pub fn summarize(s: &Status) -> Status {
         state: s.state.to_uppercase(),
         head: s.head.clone(),
         checks,
+        in_queue: s.in_queue,
+        removed: s.removed.clone(),
     }
 }
 
+/// `last_status` 에 남는 모양. 큐 칸은 보낸 보고에만 실린다 — 안 보내는 오퍼레이터의 줄은 전과 글자 그대로다.
+/// 까닭은 싣지 않는다(바뀐 것 가르기에 끼지 않게 — 줄과 meta 에만 실린다).
 fn status_json(s: &Status) -> Value {
-    json!({
+    let mut v = json!({
         "state": s.state, "head": s.head,
         "checks": s.checks.iter().map(|c| json!({ "name": c.name, "conclusion": c.conclusion })).collect::<Vec<_>>(),
-    })
+    });
+    if let Some(q) = s.in_queue {
+        v["inQueue"] = json!(q);
+    }
+    v
+}
+
+/// 큐 감시(`merge_queue` · `until: merged`)인데 PR 은 열려 있고 큐 밖인가 — 큐에서 빠졌다고 볼 때만 참.
+///
+/// 한 번의 「큐 밖」으로는 끝내지 않는다: 앞 보고가 「큐 안」이었거나 앞 보고도 「큐 밖」이었을 때만이다. 큐에 넣은 직후 GitHub 이
+/// 아직 큐 칸을 채우지 않은 한 번의 읽기로 감시를 끝내지 않으려는 것이다(그 경우 한 주기 늦게 잡힌다).
+/// 큐 칸을 보내지 않는 오퍼레이터의 보고(`in_queue: None`)는 언제나 거짓이다.
+pub fn left_queue(source: &str, until: &str, last: Option<&Value>, sum: &Status) -> bool {
+    source == QUEUE_SOURCE
+        && until == "merged"
+        && sum.state == "OPEN"
+        && sum.in_queue == Some(false)
+        && last
+            .and_then(|l| l.get("inQueue"))
+            .is_some_and(Value::is_boolean)
+}
+
+/// 큐에서 빠진 줄 — PR 은 열려 있다. 까닭이 있으면 싣는다.
+pub fn dequeued_line(repo: &str, number: i32, sum: &Status, head: &str) -> String {
+    let short: String = sum.head.chars().take(9).collect();
+    let why = sum
+        .removed
+        .as_deref()
+        .map(|r| format!(" · 까닭: {r}"))
+        .unwrap_or_default();
+    let moved = if sum.head == head {
+        ""
+    } else {
+        " · head 가 바뀌었다"
+    };
+    format!(
+        "📤 {repo}#{number} 머지 큐에서 빠짐 — PR 은 열려 있다{why}{moved} · head {short} (머지 큐 감시)"
+    )
 }
 
 /// TS `nextState`.
@@ -345,7 +422,14 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
         .await?
         .flatten()
         .unwrap_or(true);
-    let end = next_state(&until, &head, &sum);
+    let last_json: Option<Value> = last.as_deref().and_then(|l| serde_json::from_str(l).ok());
+    // 큐에서 빠졌으면 감시를 끝낸다(`gone`) — 다시 넣으면 래퍼가 새 감시를 건다.
+    let dequeued = left_queue(&source, &until, last_json.as_ref(), &sum);
+    let end = if dequeued {
+        Some("gone")
+    } else {
+        next_state(&until, &head, &sum)
+    };
     let upd = sqlx::query(UPDATE_SQL)
         .bind(&id)
         .bind(&sum_text)
@@ -358,7 +442,15 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
     }
     let subs: Vec<(String, String, String, String)> =
         sqlx::query_as(SUBS_SQL).bind(&id).fetch_all(w).await?;
-    let watch_line = line(&repo, number, &sum, end, &head);
+    // 같은 감시에 손으로 건 구독이 같이 붙어 있으면 그쪽에는 보통 감시 줄이 간다 — 끝난 까닭은 닫힘이 아니라 큐 빠짐이다.
+    let watch_line = if dequeued {
+        format!(
+            "{} · 머지 큐에서 빠져 감시 끝",
+            line(&repo, number, &sum, None, &head)
+        )
+    } else {
+        line(&repo, number, &sum, end, &head)
+    };
     for (account, ch, thread, source) in subs {
         let queued = source == QUEUE_SOURCE;
         // 채널 판정은 글 읽기와 같다(공개 standard 채널이거나 멤버) — 멤버 행만 보면 공개 채널에서 일하는 에이전트가 빠진다.
@@ -367,9 +459,13 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
         {
             continue;
         }
-        let queue_end = (queued && end == Some("done"))
-            .then(|| queue_line(&repo, number, &sum, &head))
-            .flatten();
+        let queue_end = if queued && dequeued {
+            Some(dequeued_line(&repo, number, &sum, &head))
+        } else {
+            (queued && end == Some("done"))
+                .then(|| queue_line(&repo, number, &sum, &head))
+                .flatten()
+        };
         // 큐 감시가 끝났으면 넘긴 쪽도 깨운다 — 큐에 넣은 담당이 긴 예약으로 기다리는 동안 위임자가 멈춰 있지 않게.
         let leads: Vec<String> = if queue_end.is_some() {
             sqlx::query_scalar(LEADS_SQL)
@@ -382,13 +478,17 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
         };
         let body = queue_end.unwrap_or_else(|| watch_line.clone());
         let mut meta = Map::new();
-        meta.insert(
-            "prWatch".into(),
-            json!({
-                "watchId": id, "repo": repo, "number": number, "head": head, "until": until,
-                "state": end.unwrap_or("open"), "status": sum_json, "source": source,
-            }),
-        );
+        let mut pw = json!({
+            "watchId": id, "repo": repo, "number": number, "head": head, "until": until,
+            "state": end.unwrap_or("open"), "status": sum_json, "source": source,
+        });
+        if queued && dequeued {
+            pw["dequeued"] = json!(true);
+            if let Some(r) = &sum.removed {
+                pw["removedReason"] = json!(r);
+            }
+        }
+        meta.insert("prWatch".into(), pw);
         let audience = super::audience::audience_for(w, &ch).await?.to_json();
         let is_dm = channel_is_dm(w, &ch).await?;
         let input = PostBody {
@@ -540,7 +640,7 @@ mod tests {
         let st = |s: &str| Status {
             state: s.into(),
             head: sha(),
-            checks: vec![],
+            ..Status::default()
         };
         assert_eq!(
             queue_line("o/r", 3, &st("MERGED"), &sha()).as_deref(),
@@ -566,6 +666,127 @@ mod tests {
         assert!(
             LEADS_SQL
                 .contains("a.kind = 'agent' and a.disabled_at is null and a.deleted_at is null")
+        );
+    }
+
+    #[test]
+    fn left_queue_needs_a_queue_watch_an_open_pr_and_a_second_look() {
+        let st = |state: &str, q: Option<bool>| Status {
+            state: state.into(),
+            head: sha(),
+            in_queue: q,
+            ..Status::default()
+        };
+        let seen_in = json!({ "state": "OPEN", "head": sha(), "checks": [], "inQueue": true });
+        let seen_out = json!({ "state": "OPEN", "head": sha(), "checks": [], "inQueue": false });
+        let old = json!({ "state": "OPEN", "head": sha(), "checks": [] });
+        let out = st("OPEN", Some(false));
+        assert!(left_queue("merge_queue", "merged", Some(&seen_in), &out));
+        assert!(left_queue("merge_queue", "merged", Some(&seen_out), &out));
+        // 첫 보고·큐 칸을 본 적 없는 앞 보고 — 한 번의 「큐 밖」으로는 끝내지 않는다.
+        assert!(!left_queue("merge_queue", "merged", None, &out));
+        assert!(!left_queue("merge_queue", "merged", Some(&old), &out));
+        // 큐 안·칸 없음(옛 오퍼레이터)·닫힘·머지됨·손으로 건 감시·체크 감시는 아니다.
+        for s in [
+            st("OPEN", Some(true)),
+            st("OPEN", None),
+            st("CLOSED", Some(false)),
+            st("MERGED", Some(false)),
+        ] {
+            assert!(
+                !left_queue("merge_queue", "merged", Some(&seen_in), &s),
+                "{s:?}"
+            );
+        }
+        assert!(!left_queue("manual", "merged", Some(&seen_in), &out));
+        assert!(!left_queue("merge_queue", "checks", Some(&seen_in), &out));
+    }
+
+    #[test]
+    fn dequeued_line_carries_reason_and_head_move() {
+        let mut s = Status {
+            state: "OPEN".into(),
+            head: sha(),
+            in_queue: Some(false),
+            ..Status::default()
+        };
+        assert_eq!(
+            dequeued_line("o/r", 3, &s, &sha()),
+            "📤 o/r#3 머지 큐에서 빠짐 — PR 은 열려 있다 · head aaaaaaaaa (머지 큐 감시)"
+        );
+        s.removed = clean_reason("FAILED_CHECKS");
+        assert_eq!(
+            dequeued_line("o/r", 3, &s, &"b".repeat(40)),
+            "📤 o/r#3 머지 큐에서 빠짐 — PR 은 열려 있다 · 까닭: FAILED_CHECKS · head 가 바뀌었다 · head aaaaaaaaa (머지 큐 감시)"
+        );
+    }
+
+    #[test]
+    fn reason_keeps_plain_text_only() {
+        assert_eq!(
+            clean_reason("FAILED_CHECKS").as_deref(),
+            Some("FAILED_CHECKS")
+        );
+        // 문장부호는 전부 지운다.
+        assert_eq!(
+            clean_reason("CI failure: checks (2/3)").as_deref(),
+            Some("CI failure checks 23")
+        );
+        // 줄바꿈·제어 글자는 공백으로, 마크다운·멘션·꺾쇠는 지운다.
+        assert_eq!(
+            clean_reason("a\nb\t**c** <@x> [l](h) `k`").as_deref(),
+            Some("a b c x lh k")
+        );
+        // 링크·참조 꼴은 남지 않는다.
+        assert_eq!(
+            clean_reason("see https://example.com/a.b?c=1 o/r#5").as_deref(),
+            Some("see httpsexamplecomabc1 or5")
+        );
+        for raw in ["scheme://host/path", "o/r#5", "a.b:c"] {
+            let got = clean_reason(raw).unwrap_or_default();
+            assert!(
+                !got.contains([':', '/', '.', '#']),
+                "문장부호가 남았다: {got}"
+            );
+        }
+        assert_eq!(clean_reason("  \n "), None);
+        assert_eq!(clean_reason("@@@"), None);
+        assert_eq!(
+            clean_reason(&"x".repeat(200)).map(|s| s.len()),
+            Some(REMOVED_REASON_MAX)
+        );
+    }
+
+    #[test]
+    fn queue_fields_are_optional_and_never_refuse_a_report() {
+        let base = |extra: Value| {
+            let mut v = json!({ "state": "OPEN", "headRefOid": sha(), "checks": [] });
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            v
+        };
+        let p = |v: Value| parse_body(Some(&v)).expect("보고는 받는다");
+        assert_eq!(p(base(json!({}))).in_queue, None);
+        assert_eq!(p(base(json!({ "inQueue": false }))).in_queue, Some(false));
+        assert_eq!(p(base(json!({ "inQueue": "no" }))).in_queue, None);
+        let r = p(base(
+            json!({ "inQueue": false, "queueRemovedReason": "MANUAL\n@x" }),
+        ));
+        assert_eq!(r.removed.as_deref(), Some("MANUAL x"));
+        assert_eq!(p(base(json!({ "queueRemovedReason": 3 }))).removed, None);
+        // 큐 칸이 없는 보고의 저장 모양은 전과 같다(옛 오퍼레이터의 「바뀜」 판정이 흔들리지 않는다).
+        let plain = status_json(&summarize(&p(base(json!({})))));
+        assert_eq!(
+            plain,
+            json!({ "state": "OPEN", "head": sha(), "checks": [] })
+        );
+        let with = status_json(&summarize(&p(base(
+            json!({ "inQueue": true, "queueRemovedReason": "x" }),
+        ))));
+        assert_eq!(
+            with,
+            json!({ "state": "OPEN", "head": sha(), "checks": [], "inQueue": true })
         );
     }
 
@@ -605,6 +826,7 @@ mod tests {
             state: "OPEN".into(),
             head: sha(),
             checks: vec![c("a", "SUCCESS"), c("b", "FAILURE")],
+            ..Status::default()
         };
         assert_eq!(next_state("checks", &sha(), &s), Some("done"));
         assert_eq!(next_state("merged", &sha(), &s), None);
@@ -614,7 +836,7 @@ mod tests {
             ..Status {
                 state: "OPEN".into(),
                 head: sha(),
-                checks: vec![],
+                ..Status::default()
             }
         };
         assert_eq!(next_state("checks", &sha(), &p), None);
