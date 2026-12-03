@@ -472,12 +472,20 @@ class _CardUiViewState extends State<CardUiView> {
     // `disabled:border-border` 와 같다. 앱 전체 outlinedButtonTheme 은 건드리지 않는다(다른 화면 버튼에 번지지 않게).
     final outlineSide = WidgetStateProperty.resolveWith<BorderSide>(
         (s) => BorderSide(color: s.contains(WidgetState.disabled) ? k.border : k.fgSubtle));
-    Widget button(String label, VoidCallback? onPressed, {Key? key, bool outline = false}) => SizedBox(
-          width: double.infinity,
+    // 가로 List 칸 안에서는 제 폭 — 무한 폭 줄에서 꽉 찬 폭은 깨진다(designer #2796 막힘 2). 범위는 버튼이 놓인 자리에서
+    // 읽어야 해서(여기 context 는 카드 뿌리) Builder 로 한 번 감싼다.
+    Widget button(String label, VoidCallback? onPressed, {Key? key, bool outline = false}) => Builder(
+        builder: (context) {
+          // tall 은 Size.fromHeight(44) = 폭 무한 최소 크기라 가로 줄에서는 높이만 남긴다.
+          final row = A2uiHorizontalScope.of(context);
+          final min = row ? const Size(64, 44) : tall;
+          return SizedBox(
+          width: row ? null : double.infinity,
           child: grant && !outline
-              ? FilledButton(key: key, style: FilledButton.styleFrom(minimumSize: tall), onPressed: _busy || _closed ? null : onPressed, child: Text(label))
-              : OutlinedButton(key: key, style: OutlinedButton.styleFrom(minimumSize: tall).copyWith(side: outlineSide), onPressed: _busy || _closed ? null : onPressed, child: Text(label)),
-        );
+              ? FilledButton(key: key, style: FilledButton.styleFrom(minimumSize: min), onPressed: _busy || _closed ? null : onPressed, child: Text(label))
+              : OutlinedButton(key: key, style: OutlinedButton.styleFrom(minimumSize: min).copyWith(side: outlineSide), onPressed: _busy || _closed ? null : onPressed, child: Text(label)),
+          );
+        });
 
     // B1 둘째 겹 — 서버 전용 5종은 그 층에 등록된 것만 그린다. 판정(①)에 구멍이 나도 agent 층에서는 칸이 없다.
     final name = c['component'];

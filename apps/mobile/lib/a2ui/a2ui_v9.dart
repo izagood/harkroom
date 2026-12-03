@@ -39,18 +39,28 @@ class A2uiList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (direction == 'horizontal') {
+      // 가로 줄은 자식에게 폭 제한을 주지 않는다(옆으로 미는 줄) — 그대로 두면 꽉 찬 폭 버튼·Expanded·16:9 상자가 무한 폭에서
+      // 깨진다(designer #2796 막힘 2). 그래서 칸마다 화면 폭 80% 를 넘지 않게 묶고([A2uiHorizontalScope] 아래에서는 버튼·
+      // 열기 자리가 꽉 찬 폭 대신 제 폭으로 그린다 — 「[예] [아니오]」가 한 줄에 나란히).
+      final cap = MediaQuery.sizeOf(context).width * 0.8;
       return SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         primary: false,
-        child: Row(
-          crossAxisAlignment: switch (align) {
-            'center' => CrossAxisAlignment.center,
-            'end' => CrossAxisAlignment.end,
-            _ => CrossAxisAlignment.start,
-          },
-          children: [
-            for (var i = 0; i < children.length; i++) ...[if (i > 0) const SizedBox(width: 8), children[i]],
-          ],
+        child: A2uiHorizontalScope(
+          on: true,
+          child: Row(
+            crossAxisAlignment: switch (align) {
+              'center' => CrossAxisAlignment.center,
+              'end' => CrossAxisAlignment.end,
+              _ => CrossAxisAlignment.start,
+            },
+            children: [
+              for (var i = 0; i < children.length; i++) ...[
+                if (i > 0) const SizedBox(width: 8),
+                ConstrainedBox(constraints: BoxConstraints(maxWidth: cap), child: children[i]),
+              ],
+            ],
+          ),
         ),
       );
     }
@@ -67,6 +77,18 @@ class A2uiList extends StatelessWidget {
       ],
     );
   }
+}
+
+/// 가로 List 칸 안이면 true — 버튼·Modal 열기 자리가 꽉 찬 폭(`double.infinity`) 대신 제 폭으로 그린다.
+/// Modal 겹창 안은 다시 false 로 덮는다(시트는 화면 폭이라 꽉 찬 폭 버튼이 맞다).
+class A2uiHorizontalScope extends InheritedWidget {
+  const A2uiHorizontalScope({super.key, required this.on, required super.child});
+  final bool on;
+
+  static bool of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<A2uiHorizontalScope>()?.on ?? false;
+
+  @override
+  bool updateShouldNotify(A2uiHorizontalScope old) => old.on != on;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -116,7 +138,7 @@ class _A2uiTabsState extends State<A2uiTabs> {
                       key: Key('a2ui-tab-$i'),
                       onTap: () => setState(() => _at = i),
                       child: Container(
-                        constraints: const BoxConstraints(minHeight: 40),
+                        constraints: const BoxConstraints(minHeight: 44),
                         padding: const EdgeInsets.symmetric(horizontal: 12),
                         alignment: Alignment.center,
                         decoration: BoxDecoration(
@@ -217,7 +239,10 @@ class _A2uiModalState extends State<A2uiModal> {
             onTap: _open,
             child: widget.buttonLike
                 ? widget.trigger
-                : Row(
+                // n11 — 글자·아이콘 trigger 도 누르는 자리 높이 44.
+                : ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Flexible(child: widget.trigger),
@@ -226,6 +251,7 @@ class _A2uiModalState extends State<A2uiModal> {
                         child: Icon(Icons.open_in_new, key: const Key('a2ui-modal-open-mark'), size: 14, color: context.tokens.fgMuted),
                       ),
                     ],
+                  ),
                   ),
           ),
         ),
@@ -293,7 +319,7 @@ class _A2uiModalState extends State<A2uiModal> {
                     Flexible(
                       child: SingleChildScrollView(
                         padding: const EdgeInsets.all(16),
-                        child: widget.buildContent(context),
+                        child: A2uiHorizontalScope(on: false, child: Builder(builder: widget.buildContent)),
                       ),
                     ),
                   ],
@@ -320,13 +346,15 @@ class A2uiModalOpenLabel extends StatelessWidget {
     final k = context.tokens;
     return Container(
       constraints: const BoxConstraints(minHeight: 44),
-      width: double.infinity,
+      // 가로 List 칸 안에서는 제 폭(막힘 2), 그 밖에서는 카드 버튼처럼 꽉 찬 폭.
+      width: A2uiHorizontalScope.of(context) ? null : double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(
         border: Border.all(color: k.fgSubtle),
         borderRadius: BorderRadius.circular(HarkroomRadius.row),
       ),
       child: Row(
+        mainAxisSize: MainAxisSize.min,
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Flexible(child: Text(label, style: TextStyle(color: k.fg, fontWeight: FontWeight.w500), overflow: TextOverflow.ellipsis)),
@@ -638,7 +666,20 @@ class _A2uiVideoState extends State<A2uiVideo> with _TapToLoad<A2uiVideo> {
         ),
       );
     }
-    return ClipRRect(key: Key('a2ui-video-${widget.c['id']}'), borderRadius: BorderRadius.circular(6), child: body);
+    final clip = ClipRRect(key: Key('a2ui-video-${widget.c['id']}'), borderRadius: BorderRadius.circular(6), child: body);
+    if (desc == null || desc.isEmpty) return clip;
+    // n13 — 설명은 화면에도 아래 muted 한 줄로(데스크톱과 같다). 화면 읽기는 이미 [재생] 이름으로 읽으니 겹쳐 읽지 않는다.
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        clip,
+        const SizedBox(height: 4),
+        ExcludeSemantics(
+          child: Text(desc, key: const Key('a2ui-video-description'), style: TextStyle(fontSize: 12, color: k.fgMuted)),
+        ),
+      ],
+    );
   }
 }
 
@@ -683,7 +724,23 @@ class _A2uiAudioState extends State<A2uiAudio> with _TapToLoad<A2uiAudio> {
     final t = context.t;
     final desc = widget.c['description'] as String?;
     final name = desc ?? t.a2uiMediaAudio;
-    if (failed) return KeyedSubtree(key: Key('a2ui-audio-${widget.c['id']}'), child: _failedLine(context));
+    // n14 — 실패해도 어느 오디오였는지 이름을 남기고, 그 아래에 실패 줄.
+    if (failed) {
+      return Container(
+        key: Key('a2ui-audio-${widget.c['id']}'),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(color: k.surfaceSunken, borderRadius: BorderRadius.circular(6)),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(name, key: const Key('a2ui-audio-name'), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: k.fg)),
+            const SizedBox(height: 4),
+            _failedLine(context),
+          ],
+        ),
+      );
+    }
     final c = controller;
     final playing = c?.value.isPlaying ?? false;
     final dur = c?.value.duration.inMilliseconds ?? 0;

@@ -167,6 +167,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
     expect(n, 1);
     expect(find.text("Couldn't load the attachment"), findsOneWidget);
+    // n14 — 실패해도 어느 오디오였는지 이름이 남는다.
+    expect(find.text('memo'), findsOneWidget);
   });
 
   testWidgets('B 틀: 버튼이 섞인 v9 그림도 같은 위젯으로 그린다(Tabs 안 Button)', (tester) async {
@@ -390,6 +392,53 @@ void main() {
     init.complete();
     await tester.pump();
     handle.dispose();
+  });
+
+  testWidgets('막힘 2: 가로 List 안 Button·Modal(Text·Button)·Audio·Video 가 무한 폭에서 깨지지 않고, 버튼은 제 폭', (tester) async {
+    final ui = _ui([
+      {'id': 'root', 'component': 'List', 'direction': 'horizontal', 'children': ['yes', 'no', 'm', 'm2', 'au', 'vi']},
+      {'id': 'yes', 'component': 'Button', 'label': '예', 'value': 'y'},
+      {'id': 'no', 'component': 'Button', 'label': '아니오', 'value': 'n'},
+      {'id': 'm', 'component': 'Modal', 'trigger': 't', 'content': 'c'},
+      {'id': 't', 'component': 'Text', 'text': 'open me'},
+      {'id': 'c', 'component': 'Button', 'label': 'Inside', 'value': 'i'},
+      {'id': 'm2', 'component': 'Modal', 'trigger': 'b', 'content': 'c2'},
+      {'id': 'b', 'component': 'Button', 'label': 'More', 'value': 'more'},
+      {'id': 'c2', 'component': 'Text', 'text': 'more'},
+      {'id': 'au', 'component': 'AudioPlayer', 'attachmentId': _aud, 'description': 'memo'},
+      {'id': 'vi', 'component': 'Video', 'attachmentId': _vid, 'description': 'clip'},
+    ]);
+    await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(ui), api: _api)));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    final yes = tester.getSize(find.widgetWithText(OutlinedButton, '예'));
+    final screen = tester.getSize(find.byType(Scaffold));
+    expect(yes.width, lessThan(screen.width / 2)); // 꽉 찬 폭이 아니라 제 폭
+    expect(yes.height, greaterThanOrEqualTo(44));
+    expect(find.byKey(const Key('a2ui-modal-open-label-mark')), findsOneWidget);
+    // n11 — 글자 trigger 누르는 자리 높이 44 이상.
+    expect(tester.getSize(find.byKey(const Key('a2ui-modal-trigger')).first).height, greaterThanOrEqualTo(44));
+    // 겹창 안은 다시 꽉 찬 폭(시트 폭) 버튼.
+    await tester.tap(find.text('open me'));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    final inside = tester.getSize(find.widgetWithText(OutlinedButton, 'Inside'));
+    expect(inside.width, greaterThan(screen.width / 2));
+  });
+
+  testWidgets('n12·n13: 탭 줄 높이 44, Video 설명은 아래 muted 한 줄', (tester) async {
+    final ui = _ui([
+      {'id': 'root', 'component': 'Column', 'children': ['tb', 'vi']},
+      {'id': 'tb', 'component': 'Tabs', 'tabs': [{'title': 'One', 'child': 'x'}, {'title': 'Two', 'child': 'y'}]},
+      {'id': 'x', 'component': 'Text', 'text': 'x'},
+      {'id': 'y', 'component': 'Text', 'text': 'y'},
+      {'id': 'vi', 'component': 'Video', 'attachmentId': _vid, 'description': 'clip'},
+    ]);
+    await tester.pumpWidget(_host(A2uiView(ui: ui, api: _api)));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(tester.getSize(find.byKey(const Key('a2ui-tab-0'))).height, greaterThanOrEqualTo(44));
+    expect(find.byKey(const Key('a2ui-video-description')), findsOneWidget);
   });
 
   testWidgets('n1: 버튼이 섞인 그림의 거절 상자는 Button 이 아니라 모르는 그 이름을 댄다', (tester) async {
