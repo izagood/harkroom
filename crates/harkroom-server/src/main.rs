@@ -5828,6 +5828,7 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_turn_end_judge(&pool).await;
             enable_work_run(&pool).await;
             enable_path_wait(&pool).await;
+            enable_delegation_queue(&pool).await;
             enable_device_allow(&pool).await;
             enable_secret_device(&pool).await;
             enable_thread_home(&pool).await;
@@ -5913,6 +5914,26 @@ async fn enable_path_wait(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: path wait shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: path wait shadow off — privilege check failed ({})",
+            e.as_database_error().map_or("io", |_| "db")
+        ),
+    }
+}
+
+/// DQ1 그림자 — 같은 담당을 다시 불러 앞 의무가 대체될 때 「열린 의무였나·턴이 돌고 있었나」를 기록만 한다
+/// (`core/delegation_queue.rs`). 스위치가 꺼져 있거나 권한이 모자라면 켜지 않는다 — 위임은 그대로 선다.
+async fn enable_delegation_queue(pool: &sqlx::PgPool) {
+    use harkroom_server::core::delegation_queue;
+    if !delegation_queue::switch_from_env() {
+        return;
+    }
+    match write::missing_in(pool, delegation_queue::DELEGATION_QUEUE_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: delegation queue shadow on (records only)");
+            delegation_queue::enable(pool.clone());
+        }
+        Ok(m) => eprintln!("front: delegation queue shadow off — missing privileges {m:?}"),
+        Err(e) => eprintln!(
+            "front: delegation queue shadow off — privilege check failed ({})",
             e.as_database_error().map_or("io", |_| "db")
         ),
     }

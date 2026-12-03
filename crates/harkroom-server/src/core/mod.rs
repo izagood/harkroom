@@ -94,6 +94,7 @@ pub mod decide_routes;
 pub mod decide_scope;
 pub mod delegate_write;
 pub mod delegation_paths;
+pub mod delegation_queue;
 pub mod delegation_recall;
 pub mod device_allow;
 pub mod dm_open;
