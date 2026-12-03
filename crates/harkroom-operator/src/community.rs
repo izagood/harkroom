@@ -220,6 +220,12 @@ impl AssignmentDeps for SystemDeps {
             .count();
         s.in_use() + idle < max as usize
     }
+    fn runner_took_turn(&self, runner_id: &str) -> bool {
+        crate::turn_slots::TurnSlots::process()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take_took(runner_id)
+    }
 
     fn is_alive(&self, agent_id: &str) -> bool {
         self.runners
