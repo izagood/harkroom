@@ -37,7 +37,8 @@ class PlanProgressMark extends PlanCounts {
 
   final int rev;
 
-  /// 「손볼 곳」 단계 수(서버 처분 판정의 미처분). **null 은 「모른다」다** — 실시간 이벤트·쓰기 응답·옛 서버·판정이 꺼진 서버에는 없다.
+  /// 「손볼 곳」 단계 수(서버 처분 판정의 미처분). **null 은 「모른다」다** — 쓰기 응답·옛 서버·판정이 꺼진 서버에는 없다.
+  /// 실시간 이벤트는 서버가 실어 주면 있다(판이 바뀌어도 수가 끊기지 않는다).
   final int? undisposed;
 
   /// 실시간 이벤트에는 없다 — 없으면 rev 만 견준다.
@@ -68,10 +69,14 @@ class PlanProgressMark extends PlanCounts {
         );
 
   /// `thread.plan.changed` 의 값. 계획이 지워졌으면(rev null·progress null) null.
+  /// `progress.undisposed` 가 실려 오면 그 수를 쓴다 — 없으면(옛 서버·판정 꺼짐) 모르는 채로 두고 [keepUndisposed] 가 같은 판일 때만 앞 수를 지킨다.
   static PlanProgressMark? fromEvent(Object? rev, Object? progress) {
     final c = PlanCounts.fromJson(progress);
     if (c == null || rev is! num) return null;
-    return PlanProgressMark(done: c.done, total: c.total, active: c.active, blocked: c.blocked, waiting: c.waiting, rev: rev.toInt());
+    return PlanProgressMark(
+      done: c.done, total: c.total, active: c.active, blocked: c.blocked, waiting: c.waiting, rev: rev.toInt(),
+      undisposed: _undisposedCount(_at(progress, 'undisposed'), c.total),
+    );
   }
 }
 
