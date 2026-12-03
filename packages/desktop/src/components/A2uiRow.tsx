@@ -56,11 +56,17 @@ export function rowKindOf(node: RowNodeLike | undefined, lookup: RowLookup, shap
       return { full: false, min: MIN.button, button: true };
     case 'Stat':
       return { full: false, min: shape(node) === 'metric' ? MIN.metric : MIN.status, button: false };
+    case 'Divider':
+      // v7 구분선은 1px — 줄 나누기에서 자리를 거의 차지하지 않는다(모바일 `a2uiRowSpecOf` 와 같다).
+      return { full: false, min: 1, button: false };
     case 'Column':
-    case 'Row': {
+    case 'Row':
+    case 'Card': {
       let min = 0;
-      if (depth < 32 && Array.isArray(node.children)) {
-        for (const id of node.children as unknown[]) {
+      // 자식 id — `children`(Column·Row) 다음에 `child`(Card, v7).
+      const kids = [...(Array.isArray(node.children) ? (node.children as unknown[]) : []), node.child];
+      if (depth < 32) {
+        for (const id of kids) {
           if (typeof id !== 'string') continue;
           const k = rowKindOf(lookup(id), lookup, shape, depth + 1);
           if (k.full) return k;

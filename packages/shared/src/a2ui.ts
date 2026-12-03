@@ -62,6 +62,15 @@
  * 표준의 자식 쪽 칸 `weight`(양수)는 에이전트 층 컴포넌트 모두가 받는다(Row 직계 자식이 아니면 그림에 영향 없음).
  * 구조 검사는 Column 과 같다(children 로 나무를 이룬다). 그리는 규칙(줄바꿈)은 [`layoutA2uiRow`] 와
  * cases.json 의 `rowLayout` 이 정하고, 두 렌더러가 같은 표로 맞춘다. 에이전트 층은 이로써 8개다.
+ *
+ * ## v7 에서 더한 것 — Column 정렬·Divider·Card (에이전트 층, A2UI v1.0 기본 카탈로그 그대로)
+ *
+ * - Column 이 표준 `justify`·`align` 을 받는다(값과 기본은 Row 와 같다). 카드에는 고정 높이가 없어 `justify` 는
+ *   늘어난 Row 칸 안에서만 뜻이 있고, `align` 은 자식을 가로로 어디 둘지 정한다.
+ * - Divider: `axis`(horizontal 기본·vertical). 테마의 구분선 색 가는 줄.
+ * - Card: 자식 하나(`child`, id 글자). 구조 검사는 `children` 과 똑같이 따라간다([`a2uiChildIds`]) — 부모 하나·
+ *   고리·닿지 않음·깊이 8 이 그대로 걸린다. 그림은 테두리와 안쪽 여백뿐인 상자다(머리·표지·버튼 줄 없음) — 권한·머지
+ *   카드처럼 보이지 않게. 서버 층(server_choice·server_grant)에는 넣지 않는다. 에이전트 층은 이로써 10개다.
  */
 
 /** createSurface 의 catalogId. 식별자일 뿐이라 이 URL 을 내려받지 않는다. */
@@ -83,10 +92,23 @@ export const HARKROOM_A2UI_COMPONENTS = [
   'AccountSelect',
   'Checklist',
   'Row',
+  'Divider',
+  'Card',
 ] as const;
 
 /** 에이전트 층 — 에이전트가 쓰는 `ui` 와 저장된 `message.ui` 는 언제나 이 층이다. 허용 목록(B1). */
-export const A2UI_AGENT_COMPONENTS = ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist', 'Row'] as const;
+export const A2UI_AGENT_COMPONENTS = [
+  'Column',
+  'Text',
+  'Table',
+  'Stat',
+  'Button',
+  'ChoicePicker',
+  'Checklist',
+  'Row',
+  'Divider',
+  'Card',
+] as const;
 
 export const A2UI_TIER_NAMES = ['agent', 'server_choice', 'server_grant'] as const;
 export type A2uiTier = (typeof A2UI_TIER_NAMES)[number];
@@ -166,6 +188,10 @@ export interface A2uiComponent {
   id: string;
   component: HarkroomA2uiComponentName;
   children?: string[];
+  /** Card 의 자식 하나(v7). */
+  child?: string;
+  /** Divider 방향(v7). */
+  axis?: A2uiDividerAxis;
   columns?: string[];
   rows?: A2uiCell[][];
   text?: string;
@@ -182,10 +208,24 @@ export interface A2uiComponent {
   [key: string]: unknown;
 }
 
-/** Row `justify`(v6, 표준 값 그대로). 기본 `start`. */
+/** Divider `axis`(v7, 표준 값 그대로). 기본 `horizontal`. */
+export const A2UI_DIVIDER_AXIS = ['horizontal', 'vertical'] as const;
+export type A2uiDividerAxis = (typeof A2UI_DIVIDER_AXIS)[number];
+
+/**
+ * 컴포넌트의 자식 id — `children`(Column·Row) 다음에 `child`(Card, v7). 구조 검사와 렌더러가 같은 순서로 따라간다.
+ */
+export function a2uiChildIds(c: Pick<A2uiComponent, 'children' | 'child'> | undefined): string[] {
+  if (!c) return [];
+  const out = Array.isArray(c.children) ? [...c.children] : [];
+  if (typeof c.child === 'string') out.push(c.child);
+  return out;
+}
+
+/** Row·Column `justify`(v6·v7, 표준 값 그대로). 기본 `start`. */
 export const A2UI_ROW_JUSTIFY = ['start', 'center', 'end', 'spaceBetween', 'spaceAround', 'spaceEvenly', 'stretch'] as const;
 export type A2uiRowJustify = (typeof A2UI_ROW_JUSTIFY)[number];
-/** Row `align`(v6, 표준 값 그대로). 기본 `stretch`. */
+/** Row·Column `align`(v6·v7, 표준 값 그대로). 기본 `stretch`. */
 export const A2UI_ROW_ALIGN = ['start', 'center', 'end', 'stretch'] as const;
 export type A2uiRowAlign = (typeof A2UI_ROW_ALIGN)[number];
 
@@ -449,7 +489,7 @@ export function checkUiStructure(payload: HarkroomUiPayload): UiCheck {
   // 부모는 하나뿐이어야 한다(나무). 그래야 한 컴포넌트가 두 자리에 그려지지 않고 고리도 생기지 않는다.
   const parentOf = new Map<string, string>();
   for (const c of components) {
-    for (const child of c.children ?? []) {
+    for (const child of a2uiChildIds(c)) {
       if (!byId.has(child)) return { ok: false, code: 'unknown_child', id: child };
       if (child === A2UI_ROOT_ID) return { ok: false, code: 'root_is_child', id: c.id };
       if (parentOf.has(child)) return { ok: false, code: 'shared_child', id: child };
@@ -465,7 +505,7 @@ export function checkUiStructure(payload: HarkroomUiPayload): UiCheck {
     const id = queue.shift() as string;
     const depth = depthOf.get(id) as number;
     if (depth > A2UI_MAX_DEPTH) return { ok: false, code: 'too_deep', id };
-    for (const child of byId.get(id)?.children ?? []) {
+    for (const child of a2uiChildIds(byId.get(id))) {
       depthOf.set(child, depth + 1);
       queue.push(child);
     }

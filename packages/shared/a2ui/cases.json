@@ -1,5 +1,5 @@
 {
-  "_comment": "Contract cases for the message ui field (harkroom A2UI catalog v6). valid=true cases are also the renderer samples. code is the rejection code: 'too_large' for the byte cap (checked first), 'schema' for catalog.schema.json, otherwise checkUiStructure in src/a2ui.ts. TypeScript (test/a2uiCatalog.test.ts) checks this table; the server and both renderers read the same file. actions=true marks v2 pressable cases (Button, ChoicePicker): renderers without button support draw them as the rejection box. v5 Checklist cases are not marked actions (a checklist is not an action: no too_many_actions count, no press route). Every case is judged at the AGENT entrance (tier `agent`): order is size → tier (`unsupported`: a catalog component outside the agent allowlist, security B1) → schema → structure. Server-tier trees are pinned by tier-cases.json.",
+  "_comment": "Contract cases for the message ui field (harkroom A2UI catalog v7). valid=true cases are also the renderer samples. code is the rejection code: 'too_large' for the byte cap (checked first), 'schema' for catalog.schema.json, otherwise checkUiStructure in src/a2ui.ts. TypeScript (test/a2uiCatalog.test.ts) checks this table; the server and both renderers read the same file. actions=true marks v2 pressable cases (Button, ChoicePicker): renderers without button support draw them as the rejection box. v5 Checklist cases are not marked actions (a checklist is not an action: no too_many_actions count, no press route). Every case is judged at the AGENT entrance (tier `agent`): order is size → tier (`unsupported`: a catalog component outside the agent allowlist, security B1) → schema → structure. Server-tier trees are pinned by tier-cases.json.",
   "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
   "cases": [
     {
@@ -6153,6 +6153,927 @@
                 "children": [
                   "r1"
                 ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "row-too-deep",
+      "note": "Row nesting counts toward the depth cap like Column: 8 Rows + a Text puts the Text at depth 9",
+      "valid": false,
+      "code": "too_deep",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Row",
+                "children": [
+                  "n1"
+                ]
+              },
+              {
+                "id": "n1",
+                "component": "Row",
+                "children": [
+                  "n2"
+                ]
+              },
+              {
+                "id": "n2",
+                "component": "Row",
+                "children": [
+                  "n3"
+                ]
+              },
+              {
+                "id": "n3",
+                "component": "Row",
+                "children": [
+                  "n4"
+                ]
+              },
+              {
+                "id": "n4",
+                "component": "Row",
+                "children": [
+                  "n5"
+                ]
+              },
+              {
+                "id": "n5",
+                "component": "Row",
+                "children": [
+                  "n6"
+                ]
+              },
+              {
+                "id": "n6",
+                "component": "Row",
+                "children": [
+                  "n7"
+                ]
+              },
+              {
+                "id": "n7",
+                "component": "Row",
+                "children": [
+                  "n8"
+                ]
+              },
+              {
+                "id": "n8",
+                "component": "Text",
+                "text": "deep"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "column-justify-align",
+      "note": "v7: standard Column justify/align (same values as Row)",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Row",
+                "justify": "stretch",
+                "children": [
+                  "c1",
+                  "c2"
+                ]
+              },
+              {
+                "id": "c1",
+                "component": "Column",
+                "weight": 1,
+                "justify": "spaceBetween",
+                "align": "start",
+                "children": [
+                  "a",
+                  "b"
+                ]
+              },
+              {
+                "id": "c2",
+                "component": "Column",
+                "weight": 1,
+                "justify": "center",
+                "align": "center",
+                "children": [
+                  "s"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "Deploy window"
+              },
+              {
+                "id": "b",
+                "component": "Text",
+                "text": "Tonight 22:00 KST",
+                "variant": "caption"
+              },
+              {
+                "id": "s",
+                "component": "Stat",
+                "label": "ready",
+                "value": "3/4"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "divider-horizontal",
+      "note": "v7: Divider between two blocks (axis defaults to horizontal)",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "t1",
+                  "d",
+                  "t2"
+                ]
+              },
+              {
+                "id": "t1",
+                "component": "Text",
+                "text": "Before the change"
+              },
+              {
+                "id": "d",
+                "component": "Divider"
+              },
+              {
+                "id": "t2",
+                "component": "Text",
+                "text": "After the change"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "divider-vertical-in-row",
+      "note": "v7: vertical Divider between Row cells",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Row",
+                "align": "center",
+                "children": [
+                  "a",
+                  "d",
+                  "b"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Stat",
+                "label": "before",
+                "value": "240ms"
+              },
+              {
+                "id": "d",
+                "component": "Divider",
+                "axis": "vertical"
+              },
+              {
+                "id": "b",
+                "component": "Stat",
+                "label": "after",
+                "value": "182ms"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "card-single-child",
+      "note": "v7: Card wraps exactly one child (a Column) — a plain bordered box",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "h",
+                  "c"
+                ]
+              },
+              {
+                "id": "h",
+                "component": "Text",
+                "text": "Summary",
+                "variant": "heading"
+              },
+              {
+                "id": "c",
+                "component": "Card",
+                "child": "cc"
+              },
+              {
+                "id": "cc",
+                "component": "Column",
+                "children": [
+                  "t",
+                  "s"
+                ]
+              },
+              {
+                "id": "t",
+                "component": "Text",
+                "text": "The flaky test was a race in the fixture."
+              },
+              {
+                "id": "s",
+                "component": "Stat",
+                "label": "reruns",
+                "value": "0"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "card-row-weights",
+      "note": "v7: two Cards side by side in a Row with weights",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Row",
+                "children": [
+                  "c1",
+                  "c2"
+                ]
+              },
+              {
+                "id": "c1",
+                "component": "Card",
+                "weight": 1,
+                "child": "a"
+              },
+              {
+                "id": "c2",
+                "component": "Card",
+                "weight": 1,
+                "child": "b"
+              },
+              {
+                "id": "a",
+                "component": "Stat",
+                "label": "open PRs",
+                "value": "4"
+              },
+              {
+                "id": "b",
+                "component": "Stat",
+                "label": "merged today",
+                "value": "7"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "card-as-root",
+      "note": "v7: a Card can be the root",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Card",
+                "child": "t"
+              },
+              {
+                "id": "t",
+                "component": "Text",
+                "text": "Only one thing to say."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "card-depth-8",
+      "note": "v7: Card edges count toward depth: 7 Cards + a Text (depth 8) is the deepest allowed",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Card",
+                "child": "n1"
+              },
+              {
+                "id": "n1",
+                "component": "Card",
+                "child": "n2"
+              },
+              {
+                "id": "n2",
+                "component": "Card",
+                "child": "n3"
+              },
+              {
+                "id": "n3",
+                "component": "Card",
+                "child": "n4"
+              },
+              {
+                "id": "n4",
+                "component": "Card",
+                "child": "n5"
+              },
+              {
+                "id": "n5",
+                "component": "Card",
+                "child": "n6"
+              },
+              {
+                "id": "n6",
+                "component": "Card",
+                "child": "n7"
+              },
+              {
+                "id": "n7",
+                "component": "Text",
+                "text": "deep"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "card-too-deep",
+      "note": "v7: 8 Cards + a Text puts the Text at depth 9",
+      "valid": false,
+      "code": "too_deep",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Card",
+                "child": "n1"
+              },
+              {
+                "id": "n1",
+                "component": "Card",
+                "child": "n2"
+              },
+              {
+                "id": "n2",
+                "component": "Card",
+                "child": "n3"
+              },
+              {
+                "id": "n3",
+                "component": "Card",
+                "child": "n4"
+              },
+              {
+                "id": "n4",
+                "component": "Card",
+                "child": "n5"
+              },
+              {
+                "id": "n5",
+                "component": "Card",
+                "child": "n6"
+              },
+              {
+                "id": "n6",
+                "component": "Card",
+                "child": "n7"
+              },
+              {
+                "id": "n7",
+                "component": "Card",
+                "child": "n8"
+              },
+              {
+                "id": "n8",
+                "component": "Text",
+                "text": "deep"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "column-bad-justify",
+      "note": "v7: Column justify outside the standard values",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "justify": "top",
+                "children": [
+                  "a"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "column-bad-align",
+      "note": "v7: Column align outside the standard values",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "align": "left",
+                "children": [
+                  "a"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "divider-bad-axis",
+      "note": "v7: Divider axis is horizontal or vertical only",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "a",
+                  "d"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x"
+              },
+              {
+                "id": "d",
+                "component": "Divider",
+                "axis": "diagonal"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "divider-unknown-key",
+      "note": "v7: Divider has no color/thickness — look belongs to the theme",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "a",
+                  "d"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x"
+              },
+              {
+                "id": "d",
+                "component": "Divider",
+                "color": "#f00"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "card-no-child",
+      "note": "v7: Card requires child",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Card"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "card-children-list",
+      "note": "v7: Card takes one child, not a children list",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Card",
+                "child": "a",
+                "children": [
+                  "b"
+                ]
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x"
+              },
+              {
+                "id": "b",
+                "component": "Text",
+                "text": "y"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "card-unknown-key",
+      "note": "v7: Card has no title/header — it cannot pass for a permission card",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Card",
+                "child": "a",
+                "title": "Permission request"
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "card-unknown-child",
+      "note": "v7: Card child must exist",
+      "valid": false,
+      "code": "unknown_child",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Card",
+                "child": "ghost"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "card-shared-child",
+      "note": "v7: Card child counts as a parent edge (one parent only)",
+      "valid": false,
+      "code": "shared_child",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "c",
+                  "a"
+                ]
+              },
+              {
+                "id": "c",
+                "component": "Card",
+                "child": "a"
+              },
+              {
+                "id": "a",
+                "component": "Text",
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "card-root-is-child",
+      "note": "v7: Card cannot point back at root",
+      "valid": false,
+      "code": "root_is_child",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "c"
+                ]
+              },
+              {
+                "id": "c",
+                "component": "Card",
+                "child": "root"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "card-cycle",
+      "note": "v7: Cards pointing at each other are unreachable from root",
+      "valid": false,
+      "code": "unreachable",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "x"
+              },
+              {
+                "id": "c1",
+                "component": "Card",
+                "child": "c2"
+              },
+              {
+                "id": "c2",
+                "component": "Card",
+                "child": "c1"
               }
             ]
           }

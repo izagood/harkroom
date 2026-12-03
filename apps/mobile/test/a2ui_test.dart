@@ -65,7 +65,7 @@ void main() {
   });
 
   test('v5 Checklist — 에이전트 층 7개, 서버 층에는 없다, 누름 길·누르는 컴포넌트 아님', () {
-    expect(harkroomA2uiComponents, ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist', 'Row']);
+    expect(harkroomA2uiComponents, ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist', 'Row', 'Divider', 'Card']);
     expect(a2uiTiers['server_choice'], isNot(contains('Checklist')));
     expect(a2uiTiers['server_grant'], isNot(contains('Checklist')));
     expect(harkroomA2uiActionComponents, isNot(contains('Checklist')));

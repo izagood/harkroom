@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import {
   A2UI_AGENT_COMPONENTS,
+  A2UI_DIVIDER_AXIS,
+  a2uiChildIds,
   A2UI_GRANT_KINDS,
   A2UI_GRANT_ROUTES,
   A2UI_PRESS_ROUTES,
@@ -140,8 +142,19 @@ describe('a2ui catalog v1 — cases.json', () => {
 describe('a2ui tiers — security B1 (agent entrance is an allowlist)', () => {
   const serverOnly = HARKROOM_A2UI_COMPONENTS.filter((n) => !(A2UI_AGENT_COMPONENTS as readonly string[]).includes(n));
 
-  it('the agent tier is the six v2 components plus v5 Checklist and v6 Row, pinned (growing it is a security decision)', () => {
-    expect([...A2UI_AGENT_COMPONENTS]).toEqual(['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist', 'Row']);
+  it('the agent tier is the six v2 components plus v5 Checklist, v6 Row and v7 Divider·Card, pinned (growing it is a security decision)', () => {
+    expect([...A2UI_AGENT_COMPONENTS]).toEqual([
+      'Column',
+      'Text',
+      'Table',
+      'Stat',
+      'Button',
+      'ChoicePicker',
+      'Checklist',
+      'Row',
+      'Divider',
+      'Card',
+    ]);
     expect(serverOnly).toEqual(['TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect']);
   });
 
@@ -419,5 +432,42 @@ describe('a2ui v6 Row (A2UI v1.0 basic catalog, standard fields only)', () => {
       l.xs.forEach((x, k) => expect(x).toBeCloseTo(c.xs[i]?.[k] as number, 2));
       expect(l.widths.length).toBe(c.widths[i]?.length);
     });
+  });
+});
+
+describe('a2ui v7 Column justify·align, Divider, Card (A2UI v1.0 basic catalog, standard fields only)', () => {
+  const schema = JSON.parse(readFileSync(join(A2UI_DIR, 'catalog.schema.json'), 'utf8'));
+
+  it('Column takes the same justify/align values and defaults as Row', () => {
+    const col = schema.$defs.Column;
+    expect(col.properties.justify).toEqual(schema.$defs.Row.properties.justify);
+    expect(col.properties.align).toEqual(schema.$defs.Row.properties.align);
+  });
+
+  it('Divider has only the standard axis (plus weight)', () => {
+    const d = schema.$defs.Divider;
+    expect(Object.keys(d.properties).sort()).toEqual(['axis', 'component', 'id', 'weight']);
+    expect(d.properties.axis.enum).toEqual([...A2UI_DIVIDER_AXIS]);
+    expect(d.properties.axis.default).toBe('horizontal');
+  });
+
+  it('Card has exactly one child id and no title/header fields', () => {
+    const d = schema.$defs.Card;
+    expect(Object.keys(d.properties).sort()).toEqual(['child', 'component', 'id', 'weight']);
+    expect(d.required).toEqual(['id', 'component', 'child']);
+  });
+
+  it('a2uiChildIds walks children then child', () => {
+    expect(a2uiChildIds({ children: ['a', 'b'] })).toEqual(['a', 'b']);
+    expect(a2uiChildIds({ child: 'c' })).toEqual(['c']);
+    expect(a2uiChildIds(undefined)).toEqual([]);
+  });
+
+  it('Divider and Card are agent tier only and have no press route', () => {
+    for (const n of ['Divider', 'Card']) {
+      expect(A2UI_TIERS.server_choice).not.toContain(n);
+      expect(A2UI_TIERS.server_grant).not.toContain(n);
+      expect(A2UI_PRESS_ROUTES.some((r) => r.component === n)).toBe(false);
+    }
   });
 });

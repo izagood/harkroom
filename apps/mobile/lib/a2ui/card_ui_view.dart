@@ -471,8 +471,10 @@ class _CardUiViewState extends State<CardUiView> {
         // 이어진 같은 성격 Stat 은 예전 그림(A2uiView Column)처럼 한 덩이 — 숫자는 타일 격자, 글 값은 상태 목록(12-02 mock2
         // T1·T2). Stat 밖은 하나씩 그대로 그린다.
         final shapes = [for (final k in kids) k['component'] == 'Stat' ? a2uiShapeOf(k) : A2uiShape.text];
+        // v7 표준 justify·align — 기본(start·stretch)이면 예전 그림 그대로.
         return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisAlignment: a2uiColumnJustify(c['justify']),
+          crossAxisAlignment: a2uiColumnAlign(c['align']),
           children: [
             for (final b in groupA2uiShapes(shapes))
               Padding(
@@ -512,6 +514,17 @@ class _CardUiViewState extends State<CardUiView> {
                 );
               }(),
           ],
+        );
+      case 'Divider':
+        return A2uiDivider(key: Key('card-divider-$id'), vertical: c['axis'] == 'vertical');
+      case 'Card':
+        // v7 표준 Card — 테두리 상자뿐(권한 카드 머리·버튼 줄 흉내 없음). 자식 Stat 은 아래 Stat 길대로 제 덩이 한 칸.
+        if (depth >= a2uiMaxDepth) return const SizedBox.shrink();
+        final ch = byId[c['child']];
+        if (ch == null || _folded(ch)) return const SizedBox.shrink();
+        return A2uiCardBox(
+          key: Key('card-cardbox-$id'),
+          child: _node(context, router, byId, ch, depth + 1),
         );
       case 'Text':
         // v4 `spans`(링크 조각)는 예전 그림과 같은 [A2uiText] 로 — `text` 가 없으니 아래 평문 길로 가면 예외다.

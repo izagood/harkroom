@@ -1,4 +1,4 @@
-/// 메시지 `ui`(A2UI v1.0, harkroom 카탈로그 v6 — v4 는 Text spans·Table 링크 칸, v5 는 Checklist, v6 은 표준 Row·weight)를 **그리기 전에** 다시 본다.
+/// 메시지 `ui`(A2UI v1.0, harkroom 카탈로그 v6 — v4 는 Text spans·Table 링크 칸, v5 는 Checklist, v6 은 표준 Row·weight, v7 은 Column 정렬·Divider·Card)를 **그리기 전에** 다시 본다.
 ///
 /// 순서는 계약(`packages/shared/src/a2ui.ts`)과 같다: 크기 → 스키마(`a2ui/catalog.schema.json`) →
 /// 구조(`checkUiStructure`). 거절 코드도 같은 낱말이다 — `cases.json` 시험이 그것을 못 박는다.
@@ -12,21 +12,33 @@ const harkroomA2uiCatalogId =
 const a2uiRootId = 'root';
 const a2uiMaxDepth = 8;
 const a2uiUiMaxBytes = 65536;
-/// 에이전트 층(security B1) — 메시지 `ui` 는 언제나 이 층이다. v2 의 6개 + v5 Checklist + v6 Row.
-const harkroomA2uiComponents = ['Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist', 'Row'];
+/// 에이전트 층(security B1) — 메시지 `ui` 는 언제나 이 층이다. v2 의 6개 + v5 Checklist + v6 Row + v7 Divider·Card.
+const harkroomA2uiComponents = [
+  'Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist', 'Row', 'Divider', 'Card',
+];
 
 /// v6 Row 표준 값(A2UI v1.0 기본 카탈로그). 기본 justify=start, align=stretch.
 const a2uiRowJustify = ['start', 'center', 'end', 'spaceBetween', 'spaceAround', 'spaceEvenly', 'stretch'];
 const a2uiRowAlign = ['start', 'center', 'end', 'stretch'];
 /// v6 표준 자식 쪽 칸 `weight` 상한(스키마 `$defs.weight`). 하한은 0 초과.
 const a2uiWeightMax = 100;
+/// v7 Divider `axis` 표준 값. 기본 horizontal.
+const a2uiDividerAxis = ['horizontal', 'vertical'];
+
+/// 자식 id — `children`(Column·Row) 다음에 `child`(Card, v7). shared `a2uiChildIds` 와 같은 순서. 구조 검사·렌더러가 같이 쓴다.
+List<String> a2uiChildIds(Map? c) {
+  final out = <String>[...((c?['children'] as List?) ?? const []).whereType<String>()];
+  final child = c?['child'];
+  if (child is String) out.add(child);
+  return out;
+}
 
 /// 카탈로그 v3 이 모양을 아는 컴포넌트 전부(서버 전용 5개 포함, R5 카드 통합 B). 층 검사가 「카탈로그에는 있지만
 /// 이 층에는 없는」 이름을 `unsupported` 로 거절하는 데 쓴다 — 카탈로그 밖 이름은 스키마 거절(`schema`)이다.
 const harkroomA2uiCatalogComponents = [
   'Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker',
   'TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect',
-  'Checklist', 'Row',
+  'Checklist', 'Row', 'Divider', 'Card',
 ];
 
 /// 누름 길 표(security B5①) — `packages/shared/a2ui/press-routes.json` 의 `routes` 와 같다(시험이 대조한다).
@@ -285,9 +297,19 @@ bool _componentShape(Map c) {
       if (c.containsKey('align') && !a2uiRowAlign.contains(c['align'])) return false;
       return true;
     case 'Column':
-      if (!_keysOnly(c, {'id', 'component', 'children'})) return false;
+      if (!_keysOnly(c, {'id', 'component', 'children', 'justify', 'align'})) return false;
       final ch = c['children'];
-      return ch is List && ch.isNotEmpty && ch.length <= 50 && ch.every(_isId);
+      if (ch is! List || ch.isEmpty || ch.length > 50 || !ch.every(_isId)) return false;
+      if (c.containsKey('justify') && !a2uiRowJustify.contains(c['justify'])) return false;
+      if (c.containsKey('align') && !a2uiRowAlign.contains(c['align'])) return false;
+      return true;
+    case 'Divider':
+      if (!_keysOnly(c, {'id', 'component', 'axis'})) return false;
+      return !c.containsKey('axis') || a2uiDividerAxis.contains(c['axis']);
+    case 'Card':
+      // 자식 하나뿐, 머리·제목 칸 없음(권한 카드 흉내 금지).
+      if (!_keysOnly(c, {'id', 'component', 'child'})) return false;
+      return _isId(c['child']);
     case 'Text':
       if (!_keysOnly(c, {'id', 'component', 'text', 'spans', 'variant'})) return false;
       // v4: text 또는 spans 중 하나만(oneOf).
@@ -393,7 +415,7 @@ UiCheck checkUiStructure(List ui) {
   }
   if (!byId.containsKey(a2uiRootId)) return const UiCheck.fail('no_root');
 
-  List<String> childrenOf(Map? c) => ((c?['children'] as List?) ?? const []).cast<String>();
+  List<String> childrenOf(Map? c) => a2uiChildIds(c);
 
   final parentOf = <String, String>{};
   for (final c in components) {

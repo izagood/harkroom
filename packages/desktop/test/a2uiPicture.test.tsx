@@ -245,6 +245,8 @@ describe('A2uiPicture — report shapes (P4)', () => {
     const list = screen.getByTestId('a2ui-status-list');
     expect(list.querySelectorAll('[data-shape="status"]')).toHaveLength(2);
     expect(screen.getAllByTestId('a2ui-status-badge').map((b) => b.textContent)).toEqual(['#2677', '없음']);
+    // 배지는 줄의 반을 넘지 않고 긴 값은 말줄임(모바일 Flexible·ellipsis 와 같은 꼴).
+    for (const b of screen.getAllByTestId('a2ui-status-badge')) expect(b.className).toMatch(/\bmin-w-0\b.*\bmax-w-\[50%\].*\btruncate\b/);
     expect(list.textContent).not.toContain('▲');
     // 할 일 상자 하나, 번호·동작·이유.
     const todo = screen.getByTestId('a2ui-todo');
