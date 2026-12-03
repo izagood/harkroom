@@ -15,7 +15,7 @@ const LANGS = {
   en: { prefix: '', html: 'en', other: 'ko', otherLabel: '한국어', name: 'Harkroom',
         nav: { privacy: 'Privacy', terms: 'Terms', support: 'Support' }, date: (d) => d },
   ko: { prefix: '/ko', html: 'ko', other: 'en', otherLabel: 'English', name: 'Harkroom',
-        nav: { privacy: '개인정보 처리방침', terms: '이용약관', support: '지원' },
+        nav: { privacy: '개인정보 처리방침', terms: '이용약관', support: '지원·문의' },
         date: (d) => { const [y, m, dd] = d.split('-'); return `${y}년 ${+m}월 ${+dd}일`; } },
 };
 

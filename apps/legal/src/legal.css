@@ -1,4 +1,4 @@
-:root { --bg: #ffffff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e5e5ea; --link: #0a63c9; }
+:root { color-scheme: light dark; --bg: #ffffff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e5e5ea; --link: #0a63c9; }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #111113; --fg: #f2f2f4; --muted: #a1a1a8; --line: #2c2c31; --link: #6cb0ff; }
 }
@@ -7,7 +7,8 @@ html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Segoe UI", "Noto Sans KR", sans-serif; }
 header, main, footer { max-width: 760px; margin: 0 auto; padding: 0 16px; }
 header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding-top: 20px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
-header nav { display: flex; flex-wrap: wrap; gap: 4px 14px; flex: 1; }
+header .lang { margin-left: auto; }
+header nav { display: flex; flex-wrap: wrap; gap: 4px 14px; flex-basis: 100%; order: 3; }
 header a { color: var(--muted); text-decoration: none; font-size: 15px; }
 header a[aria-current="page"], header .brand { color: var(--fg); font-weight: 600; }
 main { padding-top: 8px; padding-bottom: 40px; word-break: keep-all; overflow-wrap: anywhere; }

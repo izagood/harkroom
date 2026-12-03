@@ -21,9 +21,9 @@ on:
       - .github/workflows/legal-image.yml
   workflow_dispatch:
 
+# 쓰기 권한은 밀기 job(`publish`)에만 준다 — PR 실행에는 붙지 않는다.
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: legal-image-${{ github.ref }}
@@ -38,10 +38,6 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
-
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       # PR 에서는 굽고 띄워 보기만 한다(푸시하지 않는다). 포크 PR 의 토큰으로는 밀 수도 없다.
       - name: 굽고 띄워 본다
@@ -78,15 +74,29 @@ jobs:
           done
           docker stop legal-check
 
-      - if: github.event_name != 'pull_request'
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+  # main push·dispatch 에서만 돈다. 검사(`build`)가 통과해야 민다.
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - if: github.event_name != 'pull_request'
-        name: 태그를 정한다
+      - name: 태그를 정한다
         id: tags
         run: |
           set -euo pipefail
@@ -95,8 +105,7 @@ jobs:
           if [ "${GITHUB_REF}" = "refs/heads/main" ]; then tags="$tags,${IMAGE}:main"; fi
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
 
-      - if: github.event_name != 'pull_request'
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: apps/legal
           platforms: linux/amd64,linux/arm64
