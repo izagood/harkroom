@@ -68,8 +68,8 @@ avcs 는 그 자리를 op 그래프로 바꾼다. 무엇을 하려 했는지(`in
 ### 층 2 — 판정: 승인은 서명이다
 
 승인 버튼을 누르면 **harkroom 서버가 자기 키로** 정규 문자열에 서명한다:
-`decision:<verdict>:<view>:<intentId>:<head>` (avcshub `packages/shared/src/proposal.ts` 의
-`decisionMessage`). 다른 intent 나 다른 head 로 재생할 수 없다.
+`decision:<verdict>:<view>:<intentId>:<head>` (avcshub 와 같은 정규 문자열).
+다른 intent 나 다른 head 로 재생할 수 없다.
 
 **왜 사람 키가 아니라 서버 키인가**(2026-09-10 결정, 소유자). 사람 키로 서명하면 개인키를 쥔
 클라이언트에서만 승인이 된다 — 데스크탑은 되지만 **모바일·웹 앱에서는 영영 안 된다.** 승인은
