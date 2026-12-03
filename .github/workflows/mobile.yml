@@ -33,6 +33,8 @@ permissions:
 # 사람은 아무도 없다.
 env:
   FLUTTER_VERSION: 3.47.5
+  # `testflight.yml` 과 같은 Xcode 다 — PR 에서 그 Xcode 로 빌드되는지 미리 본다. 둘을 함께 올린다.
+  XCODE_VERSION: '27.1'
 
 jobs:
   # 분석과 시험은 리눅스에서 돈다. 싸고 빠르며, Dart 코드에는 macOS 가 필요 없다.
@@ -61,7 +63,7 @@ jobs:
       - run: flutter test
         working-directory: apps/mobile
       # TestFlight 빌드 번호 고르기(바닥값 포함) — 틀리면 업로드가 거부된다.
-      - run: node --test tool/next-build-number.test.mjs
+      - run: node --test tool/next-build-number.test.mjs tool/testflight-external.test.mjs
         working-directory: apps/mobile
 
   # iOS 빌드는 macOS 러너여야 한다. **과금 배수가 붙으므로** paths 필터가 걸린 이 워크플로
@@ -70,10 +72,23 @@ jobs:
   # `--no-codesign`: 서명은 계획서 §9(TestFlight)의 일이고 그때 사람과 함께 연다. 지금
   # 확인할 것은 "이 코드가 iOS 로 빌드되는가" 하나다 — 서명 없이도 그 답은 나온다.
   build-ios:
-    runs-on: macos-latest
+    # 출시 빌드(`testflight.yml`)와 같은 러너·Xcode. App Store 는 2027년 4월부터 Xcode 27 빌드만 받는다.
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: select Xcode
+        run: |
+          set -eu
+          app="/Applications/Xcode_${XCODE_VERSION}.app"
+          if [ ! -d "$app" ]; then
+            echo "러너에 Xcode $XCODE_VERSION 이 없다 — 러너 이미지의 Xcode 목록을 보고 XCODE_VERSION 을 고친다." >&2
+            ls -d /Applications/Xcode_*.app >&2 || true
+            exit 1
+          fi
+          sudo xcode-select -s "$app/Contents/Developer"
+          xcodebuild -version
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
