@@ -279,7 +279,8 @@ pub async fn open(
     };
     let etag = etag_for(
         &me.id,
-        &format!("open|{sig}|{}|{day}", seen_txt.unwrap_or_default()),
+        // `open2`: 답의 꼴이 바뀌면(머지 거절 카드의 선택지를 뺌) 같은 데이터에도 태그가 달라야 옛 본문이 304 로 남지 않는다.
+        &format!("open2|{sig}|{}|{day}", seen_txt.unwrap_or_default()),
     );
     if not_modified(&headers, &etag) {
         return with_tag(StatusCode::NOT_MODIFIED.into_response(), &etag);
@@ -357,16 +358,25 @@ fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>) -> Value {
                 r.8.as_deref()
                     .and_then(|m| serde_json::from_str(m).ok())
                     .unwrap_or(Value::Null);
-            let opts: Vec<Value> = meta
-                .pointer("/ask/options")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .map(|x| json!({ "id": js_string(x.get("id")), "label": js_string(x.get("label")) }))
-                        .collect()
-                })
-                .unwrap_or_default();
+            // 옛 머지 거절 카드는 권한 결정이다 — 목록은 선택지를 싣지 않고 표지만 싣는다. 선택지가 없으면
+            // 이미 깔린 화면도 바로 답하기 단추를 그리지 않고 스레드로 보낸다(거기에 저장소·PR·head 칸이 있다).
+            let merge_denial = meta.get("mergeDenial").is_some();
+            let opts: Vec<Value> = if merge_denial {
+                vec![]
+            } else {
+                meta.pointer("/ask/options")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .map(|x| json!({ "id": js_string(x.get("id")), "label": js_string(x.get("label")) }))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
             o.insert("options".into(), Value::Array(opts));
+            if merge_denial {
+                o.insert("mergeDenial".into(), json!(true));
+            }
             let newer = asks
                 .iter()
                 .any(|x| x.1 != *id && x.2 == *root && x.4 == *author && x.6 > ms);
@@ -827,6 +837,52 @@ mod tests {
         ];
         sort_newest_first(&mut v);
         assert_eq!(v.iter().map(|x| x.2).collect::<Vec<_>>(), vec![3, 2, 1]);
+    }
+
+    fn ask_row(id: &str, meta: Value) -> OpenRow {
+        (
+            "ask".into(),
+            Some(id.into()),
+            "root".into(),
+            Some("ch".into()),
+            Some("author".into()),
+            "2026-12-02T00:00:00.000000Z".into(),
+            1,
+            0,
+            Some(meta.to_string()),
+            Some("q".into()),
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// 옛 머지 거절 카드는 표지만 싣고 선택지는 싣지 않는다 — 목록에서 바로 답할 수 없어야 한다. 보통 물음은 그대로다.
+    #[test]
+    fn merge_denial_card_carries_mark_and_no_options() {
+        let ask = json!({ "options": [{ "id": "retry", "label": "retry" }, { "id": "later", "label": "later" }] });
+        let rows = vec![
+            ask_row("a", json!({ "kind": "ask", "ask": ask })),
+            ask_row(
+                "b",
+                json!({ "kind": "ask", "ask": ask, "mergeDenial": { "repo": "o/r", "number": 1 } }),
+            ),
+        ];
+        let out = build_open(&rows, None);
+        let item = |id: &str| {
+            out["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["messageId"] == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(item("a")["options"].as_array().unwrap().len(), 2);
+        assert!(item("a").get("mergeDenial").is_none());
+        assert_eq!(item("b")["kind"], "ask");
+        assert_eq!(item("b")["options"], json!([]));
+        assert_eq!(item("b")["mergeDenial"], json!(true));
     }
 
     #[test]
