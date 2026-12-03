@@ -3,11 +3,11 @@
 - 날짜: 2026-08-31
 - 상태: 초안 — 2026-08 의 첫 설계다. 에이전트를 부르고 깨우는 방식, 맡은 일의 끝맺음, 실행 자리는 그 뒤로 바뀌었고 [`work-model.md`](work-model.md) 가 지금 모습을 적는다. 문서 전체의 색인은 [`README.md`](README.md)
 - 관련: avcs self-hosted 프로토콜 스펙 (별도 공개 예정, 이 설계의 외부 계약)
-- 데스크탑 디자인 언어: [`desktop-design-directions.html`](desktop-design-directions.html) ([PDF](desktop-design-directions.pdf)) — 말의 종류와 수신자, 세 방향. 구현 계획은 [`plans/2026-09-05-desktop-design-language.md`](plans/2026-09-05-desktop-design-language.md)
-- 에이전트 얼굴과 설정: [`desktop-agent-identity.html`](desktop-agent-identity.html) ([PDF](desktop-agent-identity.pdf)) — 아바타·프로필·답글 스택과 설정 › 에이전트 재설계
-- 나머지 여덟 곳: [`desktop-remaining-gaps.html`](desktop-remaining-gaps.html) ([PDF](desktop-remaining-gaps.pdf)) — 위 두 문서를 적용한 뒤 남는 사이드바 · 앱 전체 규칙 · 화면 제안
-- 레일: [`desktop-rail.html`](desktop-rail.html) ([PDF](desktop-rail.pdf)) — 사이드바 옆에 좁은 레일을 내고 DM · 에이전트를 옮긴다
-- 설정 › 에이전트 카드와 팀: [`desktop-agent-cards.html`](desktop-agent-cards.html) ([PDF](desktop-agent-cards.pdf)) — 세로 카드 · 러너 버전 · 팀을 같은 카드로
+- 데스크탑 디자인 언어: [`desktop-design-directions.html`](desktop-design-directions.html) — 말의 종류와 수신자, 세 방향. 구현 계획은 [`plans/2026-09-05-desktop-design-language.md`](plans/2026-09-05-desktop-design-language.md)
+- 에이전트 얼굴과 설정: [`desktop-agent-identity.html`](desktop-agent-identity.html) — 아바타·프로필·답글 스택과 설정 › 에이전트 재설계
+- 나머지 여덟 곳: [`desktop-remaining-gaps.html`](desktop-remaining-gaps.html) — 위 두 문서를 적용한 뒤 남는 사이드바 · 앱 전체 규칙 · 화면 제안
+- 레일: [`desktop-rail.html`](desktop-rail.html) — 사이드바 옆에 좁은 레일을 내고 DM · 에이전트를 옮긴다
+- 설정 › 에이전트 카드와 팀: [`desktop-agent-cards.html`](desktop-agent-cards.html) — 세로 카드 · 러너 버전 · 팀을 같은 카드로
 - 협업 탭: [`desktop-collab.html`](desktop-collab.html) — harkroom 가 avcs hub 자리에 선다(제안 트리 · 상태 · 결정). 상태는 avcs-server 의 `GET /reduced` 가 준다(0.7.0)
 - 허브 자리(제안 · 승인 · 배달): [`hub-seat.md`](hub-seat.md) — 위 문서가 "범위 밖"으로 남긴 칸. `repo` 레코드(`linked`/`hosted`) · 서명된 decision → `POST /integrate` · 배달 대상 N개, 그리고 네 서비스 도그푸딩 루프
 
@@ -468,8 +468,7 @@ Buzz 의 "Agent runtimes 탐지 + Install" 목록은 **의도적으로 베끼지
   여기서 막으면 네트워크가 불안한 클라이언트가 영구히 못 붙는다. 발화·조회는 건드리지 않는다
   (에이전트가 정상적으로 많이 부른다). 한계: **카운터는 인스턴스 로컬이고 재시작으로 리셋된다**
   (인스턴스 1개 전제). 앞단 프록시를 두면 `TRUST_PROXY=1`을 켜야 실제 클라이언트 주소로
-  계수된다 — **안 켜면 전체가 한 키를 공유해 서로를 밀어낸다. compose 기본 배포가 실제로 그
-  상태다**(모든 요청이 Docker 브리지 게이트웨이로 보인다 — 2026-09-01 실측, `operations.md` §8).
+  계수된다 — 안 켜면 주소별 제한이 주소 하나로 합쳐진다(`operations.md` §9).
   반대로 **프록시가 없는데 켜면 헤더 위조로 리밋을 무한히 우회할 수 있다**(요청마다 다른
   `X-Forwarded-For`를 보내면 매번 새 버킷이다). 그래서 기본값은 끔이고, 끈 상태에서 헤더가
   무시되는 것을 테스트로 고정했다.

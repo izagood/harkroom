@@ -1020,27 +1020,8 @@ VERDICT: **CONFIRMED (print 모드)**. TUI 모드(`/mcp` 로 손으로 connected
 **부가 발견 (표에는 없던 사실, §7 재검토 근거로 기록):** `--strict-mcp-config`
 플래그가 존재하고, 켜면 지정한 `--mcp-config` 파일의 서버만 남기고 그 외 전부
 차단된다. 이 단언은 처음엔 strict **켠** 쪽 출력만 근거로 삼았다는 지적을 받아
-strict **끈** 쪽도 별도로 재현했다(murmur 서버는 이번엔 안 띄우고 PAT 도 가짜값 —
-"murmur 연결 성공"이 아니라 "다른 전역 서버가 같이 뜨는가"만 보는 것이 목적):
-
-```
-$ MURMUR_PAT='murp_fake' claude -p --mcp-config /tmp/murmur-mcp.json \
-    --model haiku "list the names of your available MCP tools, names only"
-## Available MCP Tools
-### AVCS (38 tools)
-mcp__avcs__avcs_approval_record, mcp__avcs__avcs_blame, ... (38개 전부)
-### <사내 서버 A> (8 tools)
-### <개인 도구 B> (13 tools)
-### <메신저> (18 tools)
-### <브라우저 제어> (32 tools)
-### Requiring Authentication
-<문서 도구> · <메일> · <드라이브> ...
-(murmur 와 무관한 운영자 개인 서버라 이름은 옮기지 않는다 — 요점은 개수다)
-```
-
-즉 이 세션 운영자의 `~/.claude.json` 전역 MCP 서버(avcs 와, 개인 계정에 붙은 사내·
-메신저·브라우저·문서 서버 여섯 남짓)가 `--mcp-config`
-로 지정한 murmur 하나만 있을 때도 그대로 전부 딸려 나온다 — 예상대로였다,
+strict **끈** 쪽도 별도로 재현했다. 결론: strict 를 끄면 `--mcp-config` 로 서버 하나만 지정해도
+운영자의 전역 MCP 설정이 그대로 딸려 나온다 — 예상대로였다,
 **이 발견으로 spec §7 이 뒤집혔다(커밋 8a116fb) — 아래는 그 결과이지 열린 질문이 아니다.**
 초판 §7 은 "avcs MCP 도 물어야 하므로 strict 를 쓰지 않는다"고 적었는데 거짓 전제였다:
 설정 파일을 러너가 만들므로 avcs 를 그 안에 넣으면 된다(`avcs mcp`, stdio, env 없음 —
