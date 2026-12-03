@@ -931,6 +931,12 @@ abstract class Strings {
   String a2uiModalFrom(String name);
   String get a2uiModalFromAgent;
   String get a2uiModalClose;
+  /// Modal trigger 의 화면 읽기 힌트.
+  String get a2uiModalOpenHint;
+  /// 라벨 없는 ChoicePicker 가 Modal trigger 일 때 빌릴 라벨.
+  String get a2uiModalOpenFallback;
+  /// v9 Tabs 화면 읽기 힌트 — 「탭 i/n」.
+  String a2uiTabOf(int i, int n);
   /// v9 Video·AudioPlayer — 누르기 전에는 받지 않는다.
   String get a2uiMediaVideo;
   String get a2uiMediaAudio;

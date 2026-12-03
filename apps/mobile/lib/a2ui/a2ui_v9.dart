@@ -12,6 +12,7 @@
 library;
 
 import 'dart:async';
+import 'dart:ui' show SemanticsRole;
 
 import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:flutter/material.dart';
@@ -98,12 +99,19 @@ class _A2uiTabsState extends State<A2uiTabs> {
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             primary: false,
-            child: Row(
+            child: Semantics(
+              role: SemanticsRole.tabBar,
+              container: true,
+              explicitChildNodes: true,
+              child: Row(
               children: [
                 for (var i = 0; i < widget.titles.length; i++)
+                  // n5 — 화면 읽기에 「탭 i/n, 선택됨」을 알린다(모바일엔 Home/End 키가 없어 역할·순서 표시까지만).
                   Semantics(
+                    role: SemanticsRole.tab,
                     selected: i == at,
-                    button: true,
+                    container: true,
+                    hint: context.t.a2uiTabOf(i + 1, widget.titles.length),
                     child: InkWell(
                       key: Key('a2ui-tab-$i'),
                       onTap: () => setState(() => _at = i),
@@ -128,10 +136,15 @@ class _A2uiTabsState extends State<A2uiTabs> {
                   ),
               ],
             ),
+            ),
           ),
         ),
         const SizedBox(height: 8),
-        KeyedSubtree(key: ValueKey('a2ui-tab-body-$at'), child: widget.buildTab(at)),
+        Semantics(
+          role: SemanticsRole.tabPanel,
+          container: true,
+          child: KeyedSubtree(key: ValueKey('a2ui-tab-body-$at'), child: widget.buildTab(at)),
+        ),
       ],
     );
   }
@@ -147,9 +160,13 @@ class _A2uiTabsState extends State<A2uiTabs> {
 /// 겹창은 [OverlayPortal] 로 띄운다 — 새 경로(route)가 아니라서 그림의 상속 범위(라이브러리 표면·글 범위·테마)를
 /// 그대로 물려받는다. 뒤로 가기·바깥 누르기·[닫기]로 닫힌다.
 class A2uiModal extends StatefulWidget {
-  const A2uiModal({super.key, required this.trigger, required this.buildContent, this.from});
+  const A2uiModal({super.key, required this.trigger, required this.buildContent, this.from, this.buttonLike = false});
   final Widget trigger;
   final WidgetBuilder buildContent;
+
+  /// trigger 가 Button·ChoicePicker 라 이미 [A2uiModalOpenLabel](⧉ 달린 열기 자리)로 그려졌다 — 표지를 겹쳐 달지 않는다.
+  /// 아니면(글자·아이콘 등) trigger 뒤에 ⧉ 열기 표지를 단다(designer #2794 고칠 것 2).
+  final bool buttonLike;
 
   /// 보낸 에이전트 이름. 모르면 「에이전트가 보낸 창」.
   final String? from;
@@ -194,7 +211,23 @@ class _A2uiModalState extends State<A2uiModal> {
             if (d != null && (e.position - d).distance < kTouchSlop) _open();
           },
           onPointerCancel: (_) => _down = null,
-          child: Semantics(onTap: _open, child: widget.trigger),
+          child: Semantics(
+            button: true,
+            hint: context.t.a2uiModalOpenHint,
+            onTap: _open,
+            child: widget.buttonLike
+                ? widget.trigger
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(child: widget.trigger),
+                      const SizedBox(width: 4),
+                      ExcludeSemantics(
+                        child: Icon(Icons.open_in_new, key: const Key('a2ui-modal-open-mark'), size: 14, color: context.tokens.fgMuted),
+                      ),
+                    ],
+                  ),
+          ),
         ),
       ),
     );
@@ -270,6 +303,37 @@ class _A2uiModalState extends State<A2uiModal> {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Modal trigger 칸 아래의 Button·ChoicePicker — 라벨만 빌린 중립 outline 「열기 자리」(라벨 + ⧉).
+///
+/// 누를 수 있는 위젯이 아니다(버튼·제스처 없음): 누름은 바깥 trigger([A2uiModal]) 하나만 받는다 — 대화형 겹침이 없다.
+/// 서버 누름 길·접힘·✓ 상태 줄을 타지 않으므로 창을 닫은 뒤에도 그대로 남아 다시 열 수 있다(designer #2794 고칠 것 1).
+class A2uiModalOpenLabel extends StatelessWidget {
+  const A2uiModalOpenLabel({super.key, required this.label});
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final k = context.tokens;
+    return Container(
+      constraints: const BoxConstraints(minHeight: 44),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        border: Border.all(color: k.fgSubtle),
+        borderRadius: BorderRadius.circular(HarkroomRadius.row),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Flexible(child: Text(label, style: TextStyle(color: k.fg, fontWeight: FontWeight.w500), overflow: TextOverflow.ellipsis)),
+          const SizedBox(width: 6),
+          ExcludeSemantics(child: Icon(Icons.open_in_new, key: const Key('a2ui-modal-open-label-mark'), size: 16, color: k.fgMuted)),
+        ],
+      ),
     );
   }
 }
@@ -382,7 +446,8 @@ class A2uiIcon extends StatelessWidget {
     final color = context.tokens.fgMuted;
     const size = 20.0;
     final n = name;
-    if (n is String) return Icon(a2uiIconData[n] ?? Icons.help_outline, size: size, color: color);
+    // n4 — 표준 이름은 장식이다: 영문 이름(`accountCircle`)을 화면 읽기가 읽지 않게 뺀다.
+    if (n is String) return ExcludeSemantics(child: Icon(a2uiIconData[n] ?? Icons.help_outline, size: size, color: color));
     if (n is Map) {
       final p = a2uiSvgPath(n['svgPath']);
       if (p == null) return const SizedBox.square(key: Key('a2ui-icon-empty'), dimension: size);
@@ -565,9 +630,7 @@ class _A2uiVideoState extends State<A2uiVideo> with _TapToLoad<A2uiVideo> {
                 Center(
                   child: failed
                       ? _failedLine(context)
-                      : loading
-                          ? const SizedBox.square(dimension: 28, child: CircularProgressIndicator(strokeWidth: 2))
-                          : const _PlayBadge(),
+                      : _PlayBadge(loading: loading),
                 ),
               ],
             ),
@@ -580,14 +643,24 @@ class _A2uiVideoState extends State<A2uiVideo> with _TapToLoad<A2uiVideo> {
 }
 
 class _PlayBadge extends StatelessWidget {
-  const _PlayBadge();
+  const _PlayBadge({this.loading = false});
+
+  /// n3 — 받는 동안 재생 원 안에 스피너(큰 영상에서 눌러도 반응이 없어 보이지 않게).
+  final bool loading;
 
   @override
   Widget build(BuildContext context) => Container(
         width: 48,
         height: 48,
+        alignment: Alignment.center,
         decoration: const BoxDecoration(color: Color(0x99000000), shape: BoxShape.circle),
-        child: const Icon(Icons.play_arrow, color: Color(0xFFFFFFFF), size: 28),
+        child: loading
+            ? const SizedBox.square(
+                key: Key('a2ui-media-loading'),
+                dimension: 24,
+                child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFFFFFFFF)),
+              )
+            : const Icon(Icons.play_arrow, color: Color(0xFFFFFFFF), size: 28),
       );
 }
 
@@ -629,7 +702,7 @@ class _A2uiAudioState extends State<A2uiAudio> with _TapToLoad<A2uiAudio> {
             tooltip: t.a2uiMediaPlay(name),
             onPressed: loading ? null : (c == null ? load : toggle),
             icon: loading
-                ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                ? const SizedBox.square(key: Key('a2ui-media-loading'), dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
                 : Icon(playing ? Icons.pause : Icons.play_arrow, color: k.fg),
           ),
           Expanded(

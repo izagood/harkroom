@@ -1085,6 +1085,12 @@ class StringsEn implements Strings {
   @override
   String get a2uiModalFromAgent => 'Window from an agent';
   @override
+  String get a2uiModalOpenHint => 'Open window';
+  @override
+  String get a2uiModalOpenFallback => 'Open';
+  @override
+  String a2uiTabOf(int i, int n) => 'Tab $i of $n';
+  @override
   String get a2uiModalClose => 'Close';
   @override
   String get a2uiMediaVideo => 'Video';

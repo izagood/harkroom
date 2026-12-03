@@ -1087,11 +1087,17 @@ class StringsKo implements Strings {
   @override
   String get a2uiModalFromAgent => '에이전트가 보낸 창';
   @override
+  String get a2uiModalOpenHint => '창 열기';
+  @override
+  String get a2uiModalOpenFallback => '열기';
+  @override
+  String a2uiTabOf(int i, int n) => '탭 $i/$n';
+  @override
   String get a2uiModalClose => '닫기';
   @override
   String get a2uiMediaVideo => '영상';
   @override
-  String get a2uiMediaAudio => '소리';
+  String get a2uiMediaAudio => '오디오';
   @override
   String a2uiMediaPlay(String what) => '$what 재생';
   @override

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/a2ui/a2ui_check.dart';
@@ -8,6 +10,8 @@ import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/models.dart';
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/theme.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:video_player/video_player.dart';
 
 /// 카탈로그 v9 모바일 렌더러(List·Tabs·Modal·Icon·Video·AudioPlayer) — 두 입구(라이브러리 [A2uiView]·B 틀
@@ -193,21 +197,153 @@ void main() {
     expect(find.byKey(const Key('a2ui-icon-path')), findsOneWidget);
   });
 
-  testWidgets('B 틀 Modal: trigger Button 을 제자리에 그리고 누르면 겹창이 열린다', (tester) async {
+  testWidgets('B 틀 Modal: trigger Button 은 열기만 — 누름을 안 보내고, 「보냄」 캡션 없고, 닫은 뒤 다시 열린다', (tester) async {
+    final calls = <String>[];
+    final api = ApiClient(
+      baseUrl: 'http://h',
+      token: 't',
+      httpClient: MockClient((req) async {
+        calls.add('${req.method} ${req.url.path}');
+        return http.Response('{}', 200);
+      }),
+    );
     final ui = _ui([
       {'id': 'root', 'component': 'Modal', 'trigger': 't', 'content': 'c'},
       {'id': 't', 'component': 'Button', 'label': 'Open', 'value': 'open'},
       {'id': 'c', 'component': 'Column', 'children': ['x']},
       {'id': 'x', 'component': 'Text', 'text': 'inside'},
     ]);
-    await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(ui))));
+    await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(ui), api: api)));
     await tester.pump();
     expect(tester.takeException(), isNull);
     expect(find.byType(CardUiView), findsOneWidget);
-    expect(find.text('Open'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('a2ui-modal-trigger')));
+    // 라벨만 빌린 열기 자리 — 진짜 버튼(누름 길)이 아니다. 대화형 겹침 없음.
+    expect(find.byKey(const Key('card-modal-open-t')), findsOneWidget);
+    expect(find.byKey(const Key('card-button-t')), findsNothing);
+    expect(find.descendant(of: find.byKey(const Key('a2ui-modal-trigger')), matching: find.byType(ButtonStyleButton)), findsNothing);
+    expect(find.byKey(const Key('a2ui-modal-open-label-mark')), findsOneWidget);
+    // 글자 trigger 용 ⧉ 표지는 겹쳐 달지 않는다.
+    expect(find.byKey(const Key('a2ui-modal-open-mark')), findsNothing);
+    // trigger 밖에 서버로 갈 누름이 없다 — 「고르면 바로 …에게 보냄」 캡션을 달지 않는다.
+    expect(find.byKey(const Key('card-caption')), findsNothing);
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(find.text('inside'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('a2ui-modal-close')));
+      await tester.pumpAndSettle();
+      expect(find.text('inside'), findsNothing);
+      expect(find.text('Open'), findsOneWidget);
+      expect(find.byKey(const Key('card-status')), findsNothing);
+    }
+    expect(calls, isEmpty);
+  });
+
+  testWidgets('B 틀 Modal: ChoicePicker trigger 도 열기만, 다른 버튼 누름으로 카드가 접혀도 trigger 는 남는다', (tester) async {
+    final calls = <String>[];
+    final api = ApiClient(
+      baseUrl: 'http://h',
+      token: 't',
+      httpClient: MockClient((req) async {
+        calls.add('${req.method} ${req.url.path}');
+        return http.Response('{}', 200);
+      }),
+    );
+    final ui = _ui([
+      {'id': 'root', 'component': 'Column', 'children': ['m', 'm2', 'go']},
+      {'id': 'm', 'component': 'Modal', 'trigger': 't', 'content': 'c'},
+      {'id': 't', 'component': 'Button', 'label': 'Open', 'value': 'open'},
+      {'id': 'c', 'component': 'Text', 'text': 'inside'},
+      {'id': 'm2', 'component': 'Modal', 'trigger': 'p', 'content': 'c2'},
+      {
+        'id': 'p',
+        'component': 'ChoicePicker',
+        'label': 'Details',
+        'options': [
+          {'label': 'A', 'value': 'a'},
+          {'label': 'B', 'value': 'b'},
+        ],
+      },
+      {'id': 'c2', 'component': 'Text', 'text': 'more'},
+      {'id': 'go', 'component': 'Button', 'label': 'Go', 'value': 'go'},
+    ]);
+    expect(checkUi(ui).ok, isTrue);
+    await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(ui), api: api)));
     await tester.pump();
+    expect(tester.takeException(), isNull);
+    // ChoicePicker 는 제 라벨을 빌린 열기 자리 — 선택지 줄이 없다.
+    expect(find.byKey(const Key('card-modal-open-p')), findsOneWidget);
+    expect(find.text('Details'), findsOneWidget);
+    expect(find.byKey(const Key('card-choice-list-p')), findsNothing);
+    // trigger 밖에 진짜 버튼(Go)이 있으니 캡션은 그대로.
+    expect(find.byKey(const Key('card-caption')), findsOneWidget);
+    await tester.tap(find.text('Details'));
+    await tester.pumpAndSettle();
+    expect(find.text('more'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('a2ui-modal-close')));
+    await tester.pumpAndSettle();
+    expect(calls, isEmpty);
+    // 진짜 버튼을 누르면 서버로 가고 카드가 접힌다 — 그래도 두 trigger 는 남아 다시 열린다.
+    await tester.tap(find.text('Go'));
+    await tester.pumpAndSettle();
+    expect(calls, ['POST /messages/m1/ui-action']);
+    expect(find.byKey(const Key('card-button-go')), findsNothing);
+    expect(find.byKey(const Key('card-status')), findsOneWidget);
+    expect(find.text('Open'), findsOneWidget);
+    expect(find.text('Details'), findsOneWidget);
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
     expect(find.text('inside'), findsOneWidget);
+    expect(calls, hasLength(1));
+  });
+
+  testWidgets('Modal: 글자 trigger 에 ⧉ 열기 표지, 화면 읽기에 버튼·「창 열기」', (tester) async {
+    final handle = tester.ensureSemantics();
+    final ui = _ui([
+      {'id': 'root', 'component': 'Modal', 'trigger': 't', 'content': 'c'},
+      {'id': 't', 'component': 'Text', 'text': 'open me'},
+      {'id': 'c', 'component': 'Text', 'text': 'inside'},
+    ]);
+    await tester.pumpWidget(_host(A2uiView(ui: ui)));
+    await tester.pump();
+    expect(find.byKey(const Key('a2ui-modal-open-mark')), findsOneWidget);
+    expect(
+      tester.getSemantics(find.byKey(const Key('a2ui-modal-trigger'))),
+      matchesSemantics(isButton: true, hint: '창 열기', label: 'open me', hasTapAction: true),
+    );
+    handle.dispose();
+  });
+
+  testWidgets('n3·n4·n5: 받는 중 스피너, 표준 아이콘은 화면 읽기에서 빠짐, 탭은 역할·「탭 i/n」', (tester) async {
+    final handle = tester.ensureSemantics();
+    final init = Completer<void>();
+    a2uiMediaControllerForTest = (uri, headers) => _FakeController(uri, init.future);
+    final ui = _ui([
+      {
+        'id': 'root',
+        'component': 'Tabs',
+        'tabs': [
+          {'title': 'One', 'child': 'col'},
+          {'title': 'Two', 'child': 'x'},
+        ],
+      },
+      {'id': 'col', 'component': 'List', 'children': ['ic', 'v']},
+      {'id': 'ic', 'component': 'Icon', 'name': 'accountCircle'},
+      {'id': 'v', 'component': 'Video', 'attachmentId': _vid},
+      {'id': 'x', 'component': 'Text', 'text': 'two'},
+    ]);
+    await tester.pumpWidget(_host(A2uiView(ui: ui, message: _msg(ui), api: _api)));
+    await tester.pump();
+    expect(find.bySemanticsLabel(RegExp('accountCircle')), findsNothing);
+    final tab = tester.getSemantics(find.byKey(const Key('a2ui-tab-1')));
+    expect(tab.getSemanticsData().hint, '탭 2/2');
+    expect(find.byKey(const Key('a2ui-media-loading')), findsNothing);
+    await tester.tap(find.byKey(const Key('a2ui-video-play')));
+    await tester.pump();
+    expect(find.byKey(const Key('a2ui-media-loading')), findsOneWidget);
+    init.complete();
+    await tester.pump();
+    handle.dispose();
   });
 
   testWidgets('n1: 버튼이 섞인 그림의 거절 상자는 Button 이 아니라 모르는 그 이름을 댄다', (tester) async {
@@ -224,4 +360,16 @@ void main() {
     expect(text, isNot(contains('Button')));
     expect(text, contains('Chart — 이 앱이 모르는 컴포넌트입니다'));
   });
+}
+
+/// 받기를 시험이 정한 때까지 붙잡는 재생기 — 받는 동안의 모양(스피너)을 본다. 끝나면 실패로 떨어진다(플랫폼 없음).
+class _FakeController extends VideoPlayerController {
+  _FakeController(super.url, this._gate) : super.networkUrl();
+  final Future<void> _gate;
+
+  @override
+  Future<void> initialize() async {
+    await _gate;
+    throw StateError('no player in tests');
+  }
 }
