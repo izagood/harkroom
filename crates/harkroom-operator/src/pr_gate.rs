@@ -369,6 +369,21 @@ pub fn unstable_verdict(rc: &RequiredChecks, head_sha: &str) -> Result<Vec<Strin
 pub const QUEUE_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){id isMergeQueueEnabled isInMergeQueue mergeQueueEntry{position state}}}}";
 pub const ENQUEUE_MUTATION: &str = "mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{position state}}}";
 
+/// 머지 큐에서 마지막으로 빠진 까닭 — 타임라인의 마지막 `RemovedFromMergeQueueEvent` 하나.
+pub const REMOVED_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{reason}}}}}}";
+/// 까닭 글자의 상한 — 서버도 같은 길이에서 자르고 글자를 다시 거른다.
+pub const REMOVED_REASON_MAX: usize = 80;
+
+/// [`REMOVED_QUERY`] 답에서 까닭을 꺼낸다 — 사건이 없거나 까닭이 비었으면 None. 앞뒤 공백을 떼고 [`REMOVED_REASON_MAX`] 자까지.
+pub fn parse_removed_reason(stdout: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(stdout).ok()?;
+    let reason = v
+        .pointer("/data/repository/pullRequest/timelineItems/nodes/0/reason")?
+        .as_str()?
+        .trim();
+    (!reason.is_empty()).then(|| reason.chars().take(REMOVED_REASON_MAX).collect())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueEntry {
     pub position: Option<i64>,
@@ -704,6 +719,35 @@ impl PrGate {
             return None;
         }
         parse_queue_info(&r.stdout)
+    }
+
+    /// 큐에서 마지막으로 빠진 까닭을 읽는다(읽기 전용). 못 읽으면 None — 까닭 없이 보고한다.
+    pub fn removed_reason(
+        &self,
+        repo: &str,
+        number: u64,
+        env: &[(String, String)],
+    ) -> Option<String> {
+        let (owner, name) = Self::split(repo);
+        let r = (self.gh)(
+            &sv(&[
+                "api",
+                "graphql",
+                "-f",
+                &format!("query={REMOVED_QUERY}"),
+                "-f",
+                &format!("owner={owner}"),
+                "-f",
+                &format!("name={name}"),
+                "-F",
+                &format!("number={number}"),
+            ]),
+            env,
+        );
+        if r.code != 0 {
+            return None;
+        }
+        parse_removed_reason(&r.stdout)
     }
 
     fn view_raw(
@@ -1297,6 +1341,36 @@ mod tests {
         let rc = parse_required_checks(&required_json(H, json!([]), true)).unwrap();
         assert_eq!(unstable_verdict(&rc, H).unwrap_err().code, "not_mergeable");
         assert_eq!(parse_required_checks("{}"), None);
+    }
+
+    #[test]
+    fn removed_reason_parse() {
+        let one = |reason: Value| {
+            json!({"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[{"reason": reason}]}}}}})
+                .to_string()
+        };
+        assert_eq!(
+            parse_removed_reason(&one(json!("  failed checks \n"))).as_deref(),
+            Some("failed checks")
+        );
+        assert_eq!(
+            parse_removed_reason(&one(json!("x".repeat(200)))).map(|s| s.len()),
+            Some(REMOVED_REASON_MAX)
+        );
+        // 사건이 없거나, 까닭이 비었거나 글자가 아니거나, 답이 깨졌으면 없는 것이다.
+        for none in [
+            json!({"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[]}}}}})
+                .to_string(),
+            one(json!("   ")),
+            one(Value::Null),
+            one(json!(3)),
+            "{}".to_string(),
+            "not json".to_string(),
+        ] {
+            assert_eq!(parse_removed_reason(&none), None, "{none}");
+        }
+        assert!(REMOVED_QUERY.contains("REMOVED_FROM_MERGE_QUEUE_EVENT"));
+        assert!(REMOVED_QUERY.starts_with("query("), "읽기만 한다");
     }
 
     #[test]
