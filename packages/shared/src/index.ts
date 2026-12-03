@@ -1058,7 +1058,19 @@ export interface AttachmentArtifactRef {
   summary: string | null;
   /** 같은 글에 함께 붙은 표지 그림 첨부. 없으면 글 카드로만 그린다. */
   coverAttachmentId: string | null;
+  /**
+   * `inline` 이면 글 안 뷰어로 그린다(스크립트 없는 좁은 CSP 로 열린다). null·없음은 지금까지의 시안 카드다.
+   * 옛 서버(221 전)는 싣지 않는다.
+   */
+  display?: 'inline' | null;
+  /** 글 안 뷰어 높이 힌트(px, 120~720). 비면 {@link INLINE_VIEWER_DEFAULT_HEIGHT}. */
+  height?: number | null;
 }
+
+/** 글 안 뷰어 높이 힌트의 범위와 기본값(서버 `artifact.publish` 와 같은 값). */
+export const INLINE_VIEWER_MIN_HEIGHT = 120;
+export const INLINE_VIEWER_MAX_HEIGHT = 720;
+export const INLINE_VIEWER_DEFAULT_HEIGHT = 360;
 
 /**
  * 채널 파일 색인의 한 줄(#232). `AttachmentRow` 에 "어느 메시지에서 왔는가"를 더한 것이다 —
