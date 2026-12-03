@@ -121,7 +121,7 @@ async fn peek_matches_what_the_supersede_closes_and_changes_nothing() {
     .await
     .unwrap();
     sqlx::query(
-        "update team_delegation_item set outcome = 'closed', closed_reason = 'canceled', closed_at = now() \
+        "update team_delegation_item set outcome = 'closed', closed_reason = 'idle', closed_at = now() \
           where delegation_id = $1::uuid",
     )
     .bind(&closed)
