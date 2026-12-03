@@ -217,7 +217,7 @@ impl Step {
 }
 
 /// 판정 + 기다림 근거 + 선언 → 할 일(순수). 앞선 줄이 이긴다:
-/// 1. 매듭지었다(실패·보고·취소) → 끝.
+/// 1. 매듭지었다(실패·보고·취소) → 끝. 단 보고인데 목적 아래 열린 것이 남아 판정이 닫지 않았으면([`Skip::OpenUnder`]) 기다린다.
 /// 2. 열린 카드 · 열린 하위 위임 · 걸린 예약 → 기다린다(판정이 이미 갈랐다).
 /// 3. 아래 안 끝난 작업 · 열린 PR 감시 · 도는 다른 턴 · 안 읽힌 글 → 기다린다.
 /// 4. `done` 선언 — 뿌리 작업이면 끝. 위임받은 작업이면 끝이 아니다(위임은 보고로만 닫힌다) → 다시 부른다(`unreported`).
@@ -229,6 +229,10 @@ pub fn decide(j: &Judged, h: Holds) -> Step {
     let root = j.target.as_ref().is_some_and(|t| t.root);
     match j.verdict {
         Verdict::Settled if f.posted_fail => return Step::Close("fail"),
+        // N9c — 보고는 받았지만 목적 아래 열린 것이 남아 판정이 닫지 않았다 → 끝이 아니라 기다림.
+        Verdict::Settled if f.posted_report && j.skip == Some(Skip::OpenUnder) => {
+            return Step::Wait("open_under");
+        }
         Verdict::Settled if f.posted_report => return Step::Close("report"),
         Verdict::Settled => return Step::Close("canceled"),
         Verdict::WaitingOnHuman => return Step::Wait("ask"),
@@ -1313,6 +1317,24 @@ mod tests {
         let mut j = judged(answered, true, None, true);
         j.skip = Some(Skip::PendingMessage);
         assert_eq!(decide(&j, h), Step::Wait("pending_message"));
+        // N9c — 보고는 냈지만 목적 아래 열린 것이 남아 판정이 닫지 않았다 → 기다림. 실패·취소는 그대로 끝이다.
+        let reported = Facts {
+            posted_report: true,
+            posted_any: true,
+            ..NONE
+        };
+        let mut j = judged(reported, true, None, true);
+        assert_eq!(decide(&j, h), Step::Close("report"));
+        j.skip = Some(Skip::OpenUnder);
+        assert_eq!(decide(&j, h), Step::Wait("open_under"));
+        let failed = Facts {
+            posted_fail: true,
+            posted_any: true,
+            ..NONE
+        };
+        let mut j = judged(failed, true, None, true);
+        j.skip = Some(Skip::OpenUnder);
+        assert_eq!(decide(&j, h), Step::Close("fail"));
     }
 
     #[test]

@@ -121,6 +121,58 @@ pub fn refusal_text(o: OpenUnder) -> Option<String> {
     Some(super::respond::text_result(&v.to_string()))
 }
 
+/// 보고(`message.report`)를 받았지만 목적 아래 열린 것이 남았을 때 도구 결과에 싣는 알림(N9c, 순수). 열린 것이 없으면 `None`.
+/// 보고는 거절하지 않는다 — 턴 끝 판정이 뿌리를 닫지 않고 기다림으로 둔다([`crate::core::turn_end_judge::report_waits`]).
+pub fn report_hint(o: OpenUnder) -> Option<String> {
+    if !o.any() {
+        return None;
+    }
+    let mut open = Vec::new();
+    if o.child_work || o.sub_delegation {
+        open.push("넘긴 일이 아직 열려 있다".to_owned());
+    }
+    if o.plan_steps > 0 {
+        open.push(format!(
+            "네가 관리자인 계획에 안 끝난 단계가 {}개 있다",
+            o.plan_steps
+        ));
+    }
+    Some(format!(
+        "보고는 받았다 — 다만 {}. 이 스레드에서 맡은 일은 닫지 않고 「기다림」으로 둔다. 남은 일이 끝나면 다시 보고한다",
+        open.join(" · ")
+    ))
+}
+
+/// 글 쓰기 도구 결과(`{"content":[{"type":"text","text":<json>}]}`)의 안쪽 객체에 `hints` 한 줄을 더한다(순수).
+/// 안쪽이 객체가 아니거나 거절(`error`)이면 그대로 돌려준다.
+pub fn with_hint(resp: String, hint: &str) -> String {
+    let Ok(mut outer) = serde_json::from_str::<Value>(&resp) else {
+        return resp;
+    };
+    let Some(text) = outer
+        .pointer_mut("/content/0/text")
+        .and_then(|t| t.as_str().map(str::to_owned))
+    else {
+        return resp;
+    };
+    let Ok(Value::Object(mut inner)) = serde_json::from_str::<Value>(&text) else {
+        return resp;
+    };
+    if inner.contains_key("error") {
+        return resp;
+    }
+    match inner.get_mut("hints") {
+        Some(Value::Array(a)) => a.push(Value::from(hint)),
+        _ => {
+            inner.insert("hints".into(), json!([hint]));
+        }
+    }
+    if let Some(t) = outer.pointer_mut("/content/0/text") {
+        *t = Value::String(Value::Object(inner).to_string());
+    }
+    outer.to_string()
+}
+
 /// 목적 아래 열린 것을 읽는다.
 pub async fn open_under(pool: &PgPool, thread: &str, agent: &str) -> sqlx::Result<OpenUnder> {
     let (child_work, sub_delegation, plan_steps): (bool, bool, i64) =
@@ -318,5 +370,33 @@ mod tests {
                 "{p:?}"
             );
         }
+    }
+
+    #[test]
+    fn report_hint_only_when_open_and_rides_on_success() {
+        assert_eq!(report_hint(OpenUnder::default()), None);
+        let h = report_hint(OpenUnder {
+            child_work: false,
+            sub_delegation: true,
+            plan_steps: 2,
+        })
+        .expect("hint");
+        assert!(h.contains("넘긴 일") && h.contains("2개") && h.contains("기다림"));
+        // 성공 답에는 hints 가 붙고, 있던 hints 는 이어진다.
+        let ok = super::super::respond::text_result(r#"{"message":{"id":"m"}}"#);
+        let got: Value = serde_json::from_str(&with_hint(ok, "h1")).expect("json");
+        let inner: Value =
+            serde_json::from_str(got["content"][0]["text"].as_str().expect("text")).expect("inner");
+        assert_eq!(inner["hints"], json!(["h1"]));
+        assert_eq!(inner["message"]["id"], json!("m"));
+        let twice = super::super::respond::text_result(r#"{"hints":["a"]}"#);
+        let got: Value = serde_json::from_str(&with_hint(twice, "b")).expect("json");
+        let inner: Value =
+            serde_json::from_str(got["content"][0]["text"].as_str().expect("text")).expect("inner");
+        assert_eq!(inner["hints"], json!(["a", "b"]));
+        // 거절·모르는 꼴은 그대로.
+        let refused = super::super::respond::text_result(r#"{"error":{"code":"x"}}"#);
+        assert_eq!(with_hint(refused.clone(), "h"), refused);
+        assert_eq!(with_hint("nope".into(), "h"), "nope");
     }
 }
