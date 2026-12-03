@@ -77,9 +77,14 @@ export function refreshMyTurn(): Promise<void> {
 
 export function useMyTurn(enabled: boolean): MyTurnSnapshot {
   const key = useCommunityRegistry((s) => s.activeId);
-  const [snapshot, setSnapshot] = useState<MyTurnSnapshot>({ kind: 'checking' });
+  // 답에 그 커뮤니티 키를 붙여 둔다 — 커뮤니티를 바꾼 직후 첫 그림(effect 가 돌기 전 한 프레임)에
+  // 앞 커뮤니티의 수가 새 커뮤니티 이름 옆에 서지 않게. 키가 다르면 지금 키의 폴러 답(없으면 checking)을 쓴다.
+  const [state, setState] = useState<{ key: string; snapshot: MyTurnSnapshot }>(() => ({
+    key,
+    snapshot: polls.get(key)?.snapshot ?? { kind: 'checking' },
+  }));
   useEffect(() => {
-    setSnapshot(polls.get(key)?.snapshot ?? { kind: 'checking' });
+    setState({ key, snapshot: polls.get(key)?.snapshot ?? { kind: 'checking' } });
     if (!enabled) return;
     let poll = polls.get(key);
     if (!poll) {
@@ -92,16 +97,18 @@ export function useMyTurn(enabled: boolean): MyTurnSnapshot {
       void askOnce(key);
     }
     const mine = poll;
-    mine.listeners.add(setSnapshot);
+    const listener = (snapshot: MyTurnSnapshot) => setState({ key, snapshot });
+    mine.listeners.add(listener);
     return () => {
-      mine.listeners.delete(setSnapshot);
+      mine.listeners.delete(listener);
       if (mine.listeners.size) return;
       clearInterval(mine.timer);
       // 마지막 구독자가 떠나면 답을 버린다 — 다시 열었을 때 몇 분 전 목록이 먼저 서지 않게.
       if (polls.get(key) === mine) polls.delete(key);
     };
   }, [enabled, key]);
-  return enabled ? snapshot : { kind: 'checking' };
+  if (!enabled) return { kind: 'checking' };
+  return state.key === key ? state.snapshot : (polls.get(key)?.snapshot ?? { kind: 'checking' });
 }
 
 /**

@@ -137,6 +137,9 @@ describe('AgentExecCredentials 풀 줄 이름 바꾸기(N14e)', () => {
     fireEvent.keyDown(input, { key: 'Enter' });
     expect((await screen.findByTestId('exec-credential-rename-error-p1')).textContent).toContain('같은 이름');
     expect(input.value).toBe('dup');
+    // 오류일 때 테두리는 accent 가 아니라 danger 다(s317).
+    expect(input.className).toContain('border-danger');
+    expect(input.className).not.toContain('border-accent');
   });
 
   it('오퍼레이터 목록을 못 읽으면 연필만 빠지고 자격 칸은 선다', async () => {

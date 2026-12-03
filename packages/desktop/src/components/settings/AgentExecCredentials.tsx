@@ -155,7 +155,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit }: { agentId: s
                               ? api.disallowAgentExecCredential(agentId, row.id)
                               : api.allowAgentExecCredential(agentId, row.id)))}
                           />
-                          <div className={`flex flex-wrap items-center gap-1.5 text-body font-medium ${dim ? 'opacity-50' : ''}`}>
+                          <div className={`flex flex-wrap items-baseline gap-1.5 text-body font-medium ${dim ? 'opacity-50' : ''}`}>
                             {row.kind === 'pool' && row.operatorId !== null && data.myOperators.has(row.operatorId)
                               ? <PoolRowName row={row} onSaved={load} />
                               : name}
@@ -300,7 +300,8 @@ function CreateKeyCredential({ harness, onDone }: { harness: string; onDone: (ma
 
 /**
  * 풀 줄 이름 — 오퍼레이터 주인에게만 연필이 선다(Operators 이름 바꾸기와 같은 꼴). 저장하면 목록을 다시 읽는다.
- * 실패해도 친 글자는 그대로 둔다. 409 는 「같은 이름이 있다」, 그 밖(403·405·네트워크)은 한 줄로 알린다.
+ * 편집 칸은 줄 안에서 늘어나기만 한다(`flex-1`·`max-w-sm`) — `w-full` 이면 뒤의 「풀」 태그가 아랫줄로 밀린다.
+ * 실패해도 친 글자는 그대로 둔다(테두리는 danger). 409 는 「같은 이름이 있다」, 그 밖(403·405·네트워크)은 한 줄로 알린다.
  */
 function PoolRowName({ row, onSaved }: { row: ExecCredentialRow; onSaved: () => Promise<void> }) {
   const t = useT();
@@ -346,14 +347,14 @@ function PoolRowName({ row, onSaved }: { row: ExecCredentialRow; onSaved: () => 
   }
   const hintId = `exec-credential-rename-hint-${row.id}`;
   return (
-    <span className="block w-full font-normal">
+    <span className="flex min-w-0 max-w-sm flex-1 basis-48 flex-col font-normal">
       <input
         autoFocus
         data-testid={`exec-credential-rename-input-${row.id}`}
         aria-label={t('execCred.rename.label')}
         aria-describedby={hintId}
         aria-invalid={error ? true : undefined}
-        className="w-full max-w-sm rounded-row border border-accent bg-surface px-2 py-1 font-medium text-fg"
+        className={`w-full rounded-row border bg-surface px-2 py-1 font-medium text-fg ${error ? 'border-danger' : 'border-accent'}`}
         maxLength={CRED_NAME_MAX}
         value={draft}
         disabled={saving}
