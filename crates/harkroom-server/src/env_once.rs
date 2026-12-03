@@ -62,6 +62,8 @@ env_once! {
     ROOT_CASCADE = "HARKROOM_ROOT_CASCADE";
     /// 경로 겹침 순서 대기 그림자(`path_wait::parse_switch`) — `shadow`·`on` 모두 기록만 한다.
     PATH_WAIT = "HARKROOM_PATH_WAIT";
+    /// 같은 담당 다시 부르기 줄 세우기 그림자(`delegation_queue::parse_switch`) — `shadow`·`on` 모두 기록만 한다.
+    DELEGATION_QUEUE = "HARKROOM_DELEGATION_QUEUE";
     /// 위임장 강제(`lease_read::mandate_switch`).
     MANDATE_ENFORCE = "HARKROOM_MANDATE_ENFORCE";
     /// 범위 허락 머지 스위치(`review_verdict::mode`) — `shadow`·`on` 일 때만 검토 판정을 적는 길이 붙는다.
