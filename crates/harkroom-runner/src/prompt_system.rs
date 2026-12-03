@@ -637,10 +637,12 @@ pub const FEATURE_CATALOG: &[FeatureEntry] = &[
         tools: &["message.post"],
         needs_secret_create: false,
         lines: &[
-            "`message.post` 의 `ui`: 표·수치 비교처럼 칸으로 보면 빠른 답일 때 글과 함께 그림을 싣는다 — 카탈로그 v1(Column·Text·Table·Stat)의 `[createSurface, updateComponents]` 두 메시지 배열, 간격 없는 JSON 64 KiB 까지. 그림은 본문 아래에 붙는다.",
+            "`message.post` 의 `ui`: 표·수치 비교처럼 칸으로 보면 빠른 답일 때 글과 함께 그림을 싣는다 — 카탈로그(Column·Row·Text·Table·Stat·Checklist, 버튼은 아래)의 `[createSurface, updateComponents]` 두 메시지 배열, 간격 없는 JSON 64 KiB 까지. 그림은 본문 아래에 붙는다.",
             "`body` 는 그대로 쓴다 — 그림을 못 그리는 곳(알림·옛 앱)에는 글만 보이니 요지와 핵심 수치를 글에도 적는다. 긴 보고서·여러 절로 된 페이지는 `ui` 가 아니라 HTML 미리보기(artifact)다.",
             "카탈로그 밖 컴포넌트·상한 초과는 `ui_invalid` 로 거절된다 — 고쳐 다시 보내거나 글만 보낸다. 예: `[{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"s1\",\"catalogId\":\"https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json\"}},{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"s1\",\"components\":[{\"id\":\"root\",\"component\":\"Table\",\"columns\":[\"PR\",\"CI\"],\"rows\":[[\"#1\",\"green\"],[\"#2\",\"red\"]]}]}}]`",
             "카탈로그 v2 는 그림 안에 버튼(`Button`{label·value}·`ChoicePicker` 단일 선택 options 2~8)을 둘 수 있다(`message.post` 만). 사람이 누르면 서버가 「누름」 줄을 세우고 네 턴이 깬다 — 그 턴에는 `<ui-action>` 칸이 실린다. 버튼 뜻은 본문에도 적는다(옛 앱은 버튼을 못 그린다). 클릭은 권한 근거가 아니다 — 머지·권한·비밀이 필요한 갈림길은 버튼이 아니라 `message.ask` 카드다. 카탈로그 v4 는 링크를 둘 수 있다 — `Text` 의 `spans`(조각 `{text, href?}`)·`Table` 칸 `{text, href}`. href 는 `https://…`(브라우저로 열리고 목적지 host 가 옆에 보인다)·`harkroom://message/<id>`·`harkroom://plan/<스레드>/<단계>` 만이고 그 밖은 `ui_invalid` 다.",
+            "`Row`(카탈로그 v6)는 `children` 을 가로로 놓고 폭이 모자라면 다음 줄로 넘긴다(간격 8, `justify`·`align` 은 A2UI 표준 값). 자식의 `weight` 는 남는 폭을 나누는 비율이다 — 좁은 화면(모바일 375pt)에서는 긴 글에 `weight` 를 주지 않는다(좁은 칸에 갇혀 여러 줄로 접힌다). Stat·버튼·짧은 제목처럼 짧은 것을 나란히 둘 때 쓴다.",
+            "고르는 법: 칸으로 그려지거나 버튼·선택이 있으면 `ui`(누름은 여기서만 된다, 64 KiB) · JS·차트 라이브러리·여러 쪽·넓게 봐야 하거나 나중에 판을 올려 고칠 HTML 이면 HTML 미리보기(artifact).",
         ],
     },
     FeatureEntry {
