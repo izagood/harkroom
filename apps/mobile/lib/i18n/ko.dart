@@ -1911,6 +1911,9 @@ class StringsKo implements Strings {
   String get cardPressFailed => '보내지 못했다. 다시 누른다.';
 
   @override
+  String cardPressRejected(String code) => '보내지 못했다 — 서버 거절: $code';
+
+  @override
   String cardBundleRow(int n) => '질문 $n';
 
   @override

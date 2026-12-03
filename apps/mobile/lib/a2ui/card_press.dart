@@ -27,6 +27,7 @@ class CardPressRouter {
     this.openSource,
     this.planStart,
     this.answerOption,
+    this.answerAsk,
   });
 
   final ApiClient? api;
@@ -46,8 +47,15 @@ class CardPressRouter {
   /// 옛 결정 줄 AskCard 의 `embeddedAnswer` 와 같은 길이다. 글 답(TextField)은 묶음 길이 없어 보내지 않는다.
   final Future<void> Function(String optionId)? answerOption;
 
-  Future<void> _answer(ApiClient a, String optionId) =>
-      answerOption != null ? answerOption!(optionId) : a.answerAsk(message.channelId, message.id, optionId);
+  /// 선택지 답을 앱 상태 길로 보낸다(응답 글을 그 자리에서 반영 — 다른 화면에 갔다 오지 않아도 카드가 닫힌다).
+  /// 없으면(시험 등) api 로 바로 보낸다.
+  final Future<void> Function(String channelId, String messageId, String optionId)? answerAsk;
+
+  Future<void> _answer(ApiClient a, String optionId) => answerOption != null
+      ? answerOption!(optionId)
+      : answerAsk != null
+          ? answerAsk!(message.channelId, message.id, optionId)
+          : a.answerAsk(message.channelId, message.id, optionId);
 
   Map<String, Object?> get _meta => message.meta;
 
