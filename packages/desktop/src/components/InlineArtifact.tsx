@@ -6,7 +6,7 @@ import {
   type AttachmentRow,
 } from '@harkroom/shared';
 import { getController } from '../state/controller';
-import { allowPreviewOnce } from '../lib/previewAllowance';
+import { passPreview, type PreviewPass } from '../lib/previewAllowance';
 import { requestInlineSlot } from '../lib/inlineViewerSlots';
 import { findAppWindow } from '../lib/appWindows';
 import { useT } from '../i18n/useT';
@@ -28,6 +28,11 @@ import { noteArtifactOpener } from './ArtifactPreview';
  * ## 자원
  * 화면 ±1장 안에 있을 때만 iframe 을 띄우고(IntersectionObserver), 동시에 6개까지만 둔다(`inlineViewerSlots`).
  * 화면 밖으로 나가면 내린다. 다시 들어오면 서명 경로를 새로 받는다(60초짜리라 쥐고 있지 않는다).
+ * 자리를 기다리는 동안(idle)은 빈 판이 아니라 기다린다는 한 줄과 [크게 보기] 길을 보인다(designer #1).
+ *
+ * ## 허용 칸
+ * 데스크톱 내비게이션 훅의 미리보기 허용 칸은 앱 전역에 하나라, allow → src → 첫 `load` 를 `passPreview` 줄로
+ * 하나씩 지난다 — 여러 뷰어가 한꺼번에 떠도 서로의(그리고 옆 패널의) 칸을 덮지 않는다.
  */
 export function clampInlineHeight(h: number | null | undefined): number {
   if (typeof h !== 'number' || !Number.isFinite(h)) return INLINE_VIEWER_DEFAULT_HEIGHT;
@@ -74,6 +79,7 @@ export function InlineArtifact({ attachment, from }: { attachment: AttachmentRow
   }, [near, key]);
 
   // 자리를 받으면 서명 경로를 받아 띄운다. 자리를 잃으면 내린다.
+  const pass = useRef<PreviewPass | null>(null);
   useEffect(() => {
     if (!slot) { setPhase((p) => (p.kind === 'navigated' ? p : { kind: 'idle' })); return; }
     let alive = true;
@@ -81,11 +87,14 @@ export function InlineArtifact({ attachment, from }: { attachment: AttachmentRow
     setPhase({ kind: 'loading' });
     getController().issuePreview(attachment.id).then(async (ticket) => {
       if (!alive) return;
-      // src 를 넣기 전에 그 URL 하나만 내비게이션 훅에 허용해 둔다(`ArtifactPreview` 와 같다).
-      await allowPreviewOnce(ticket.url);
+      // src 를 넣기 전에 그 URL 하나만 내비게이션 훅에 허용해 둔다(`ArtifactPreview` 와 같다). 칸이 하나라 줄을 선다.
+      const p = passPreview(ticket.url);
+      pass.current = p;
+      await p.allowed;
       if (alive) setPhase({ kind: 'ready', url: ticket.url });
+      else p.release();
     }).catch(() => { if (alive) setPhase({ kind: 'error' }); });
-    return () => { alive = false; };
+    return () => { alive = false; pass.current?.release(); pass.current = null; };
   }, [slot, attachment.id]);
 
   const openLarge = (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -100,9 +109,12 @@ export function InlineArtifact({ attachment, from }: { attachment: AttachmentRow
       <div className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-meta">
         <span className="shrink-0 rounded-row bg-surface-sunken px-1.5 text-fg-muted" data-testid="inline-artifact-badge">{t('artifact.inline.badge')}</span>
         <span className="min-w-0 flex-1 truncate text-fg" title={ref.title}>{ref.title}</span>
+        <span className="shrink-0 text-meta text-fg-subtle" data-testid="inline-artifact-version">{ref.version > 1
+          ? t('artifact.card.versionWithPrev', { version: ref.version, prev: ref.version - 1 })
+          : t('artifact.card.version', { version: ref.version })}</span>
         <button
           type="button"
-          className="shrink-0 rounded-row px-1.5 text-fg-muted hover:bg-surface-sunken hover:text-fg"
+          className="min-h-6 shrink-0 rounded-row px-1.5 py-0.5 text-fg-muted hover:bg-surface-sunken hover:text-fg"
           onClick={openLarge}
           aria-label={t('artifact.inline.openLargeAria', { title: ref.title })}
           data-testid="inline-artifact-open"
@@ -122,11 +134,14 @@ export function InlineArtifact({ attachment, from }: { attachment: AttachmentRow
             className="h-full w-full border-0 bg-white"
             onLoad={() => {
               loads.current += 1;
+              // 첫 load 면 허용 칸을 다 쓴 것이다 — 줄의 다음 뷰어(또는 옆 패널)에게 넘긴다.
+              if (loads.current === 1) { pass.current?.release(); pass.current = null; }
               if (loads.current > 1) setPhase({ kind: 'navigated' });
             }}
           />
         ) : (
           <div className="flex h-full items-center justify-center p-4 text-center text-body text-fg-muted" data-testid="inline-artifact-state" data-state={phase.kind}>
+            {phase.kind === 'idle' && near && t('artifact.inline.waiting')}
             {phase.kind === 'loading' && t('artifact.panel.loading')}
             {phase.kind === 'navigated' && t('artifact.panel.navigated')}
             {phase.kind === 'error' && t('artifact.panel.failed')}

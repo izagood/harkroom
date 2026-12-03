@@ -2251,6 +2251,7 @@ export const ko = {
   'artifact.inline.badge': '에이전트가 그린 HTML',
   'artifact.inline.openLarge': '크게 보기',
   'artifact.inline.openLargeAria': '{title} 크게 보기',
+  'artifact.inline.waiting': '화면에 띄운 미리보기가 많아 기다리는 중 — [크게 보기]로 바로 볼 수 있다',
   'artifact.panel.loading': '불러오는 중…',
   'artifact.panel.tooLarge': '미리보기 한도를 넘는다({size}). 저장해서 볼 수 있다',
   'artifact.panel.forbidden': '이 미리보기를 볼 수 없다(채널 멤버가 아니다)',

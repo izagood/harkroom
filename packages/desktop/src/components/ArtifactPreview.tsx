@@ -7,7 +7,7 @@ import { ApiError } from '../lib/api';
 import { useT } from '../i18n/useT';
 import { formatSize, useSaveButtonLabel } from './Attachments';
 import { isMacOS, macTopBarMinHeight, macTrafficLightInset } from '../lib/platform';
-import { allowPreviewOnce } from '../lib/previewAllowance';
+import { passPreview, type PreviewPass } from '../lib/previewAllowance';
 import { PaneResizer } from './PaneResizer';
 import { openWindow } from '../lib/windowActions';
 import { Menu, type MenuItem } from './Menu';
@@ -138,16 +138,31 @@ export function ArtifactPanel({ fill = false, windowed }: {
     return () => ro.disconnect();
   }, [attachment, expanded]);
 
+  // 허용 칸 통행증 — 글 안 뷰어와 칸을 덮지 않게 allow → src → 첫 load 를 한 줄로 지난다(`passPreview`).
+  const pass = useRef<PreviewPass | null>(null);
+  useEffect(() => () => { pass.current?.release(); pass.current = null; }, []);
+  // 패널이 닫혀(첨부 없음) 프레임이 내려가면 첫 load 를 기다리지 않고 줄을 넘긴다 — 창으로 옮길 때 새 창이 막히지 않게.
+  useEffect(() => {
+    if (attachment) return;
+    attempt.current += 1; // 아직 받는 중인 서명 경로가 있으면 버린다(그 뒤에 줄을 쥐지 않게).
+    pass.current?.release();
+    pass.current = null;
+  }, [attachment]);
+
   const load = useCallback((target: AttachmentRow) => {
     const mine = ++attempt.current;
     loads.current = 0;
+    pass.current?.release();
+    pass.current = null;
     setPhase({ kind: 'loading' });
     getController().issuePreview(target.id).then(async (ticket) => {
       if (attempt.current !== mine) return;
       // src 를 넣기 **전에** 그 URL 하나를 내비게이션 훅에 한 번 허용해 둔다(A′). 실패하면 src 를 넣지 않는다 —
       // 넣으면 훅이 그 토큰 URL 을 시스템 브라우저로 넘긴다(`lib/previewAllowance.ts`).
-      await allowPreviewOnce(ticket.url);
-      if (attempt.current !== mine) return;
+      const p = passPreview(ticket.url);
+      pass.current = p;
+      await p.allowed;
+      if (attempt.current !== mine) { p.release(); return; }
       setPhase({ kind: 'ready', url: ticket.url, title: ticket.title });
     }).catch((err: unknown) => {
       if (attempt.current !== mine) return;
@@ -475,6 +490,8 @@ export function ArtifactPanel({ fill = false, windowed }: {
             style={frameStyle}
             onLoad={() => {
               loads.current += 1;
+              // 첫 load 면 허용 칸을 다 쓴 것이다 — 줄의 다음에게 넘긴다.
+              if (loads.current === 1) { pass.current?.release(); pass.current = null; }
               // 첫 load 는 우리가 띄운 문서다. 그 뒤의 load 는 페이지가 스스로 다른 곳으로 간 것이다.
               if (loads.current > 1) setPhase({ kind: 'navigated' });
             }}
