@@ -129,13 +129,14 @@ pub struct Status {
 /// 까닭 글자의 상한(글자 수).
 pub const REMOVED_REASON_MAX: usize = 80;
 
-/// 큐에서 빠진 까닭을 시스템 줄에 실을 수 있는 글자로 줄인다 — 영숫자·공백과 몇 가지 문장부호만 남기고 [`REMOVED_REASON_MAX`] 자에서
-/// 자른다. 줄바꿈·제어 글자·마크다운·멘션 글자는 남지 않는다(이 값은 GitHub 이 준 글이고 스레드에 보인다). 남는 것이 없으면 `None`.
+/// 큐에서 빠진 까닭을 시스템 줄에 실을 수 있는 글자로 줄인다 — ASCII 영숫자·`_`·공백만 남기고 [`REMOVED_REASON_MAX`] 자에서
+/// 자른다. 문장부호는 하나도 남지 않으므로 링크·참조·마크다운·멘션 꼴이 만들어지지 않는다(이 값은 바깥에서 온 글이고 스레드에
+/// 보인다. GitHub 의 까닭 값은 `FAILED_CHECKS` 같은 열거형 꼴이라 이 글자로 충분하다). 남는 것이 없으면 `None`.
 pub fn clean_reason(raw: &str) -> Option<String> {
     let kept: String = raw
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| c.is_ascii_alphanumeric() || " _-.,:()/#'".contains(*c))
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ' ')
         .collect();
     let kept: String = kept
         .split(' ')
@@ -723,14 +724,31 @@ mod tests {
     #[test]
     fn reason_keeps_plain_text_only() {
         assert_eq!(
+            clean_reason("FAILED_CHECKS").as_deref(),
+            Some("FAILED_CHECKS")
+        );
+        // 문장부호는 전부 지운다.
+        assert_eq!(
             clean_reason("CI failure: checks (2/3)").as_deref(),
-            Some("CI failure: checks (2/3)")
+            Some("CI failure checks 23")
         );
         // 줄바꿈·제어 글자는 공백으로, 마크다운·멘션·꺾쇠는 지운다.
         assert_eq!(
             clean_reason("a\nb\t**c** <@x> [l](h) `k`").as_deref(),
-            Some("a b c x l(h) k")
+            Some("a b c x lh k")
         );
+        // 링크·참조 꼴은 남지 않는다.
+        assert_eq!(
+            clean_reason("see https://example.com/a.b?c=1 o/r#5").as_deref(),
+            Some("see httpsexamplecomabc1 or5")
+        );
+        for raw in ["scheme://host/path", "o/r#5", "a.b:c"] {
+            let got = clean_reason(raw).unwrap_or_default();
+            assert!(
+                !got.contains([':', '/', '.', '#']),
+                "문장부호가 남았다: {got}"
+            );
+        }
         assert_eq!(clean_reason("  \n "), None);
         assert_eq!(clean_reason("@@@"), None);
         assert_eq!(
