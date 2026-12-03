@@ -68,8 +68,8 @@ avcs 는 그 자리를 op 그래프로 바꾼다. 무엇을 하려 했는지(`in
 ### 층 2 — 판정: 승인은 서명이다
 
 승인 버튼을 누르면 **harkroom 서버가 자기 키로** 정규 문자열에 서명한다:
-`decision:<verdict>:<view>:<intentId>:<head>` (avcshub `packages/shared/src/proposal.ts` 의
-`decisionMessage`). 다른 intent 나 다른 head 로 재생할 수 없다.
+`decision:<verdict>:<view>:<intentId>:<head>` (avcshub 와 같은 정규 문자열).
+다른 intent 나 다른 head 로 재생할 수 없다.
 
 **왜 사람 키가 아니라 서버 키인가**(2026-09-10 결정, 소유자). 사람 키로 서명하면 개인키를 쥔
 클라이언트에서만 승인이 된다 — 데스크탑은 되지만 **모바일·웹 앱에서는 영영 안 된다.** 승인은
@@ -121,8 +121,8 @@ harkroom 의 감사 기록(`recordAudit`)에 누가 눌렀는지 남기고, 승�
 3. 결과는 제안 줄의 칩으로(`PR #124 열림` · `배달 실패 · 재시도 3회`). 알림은 이미 있는
    실패 통지(`message.fail`)와 인박스 배지를 쓴다.
 
-`github-pr` 은 처음부터 짜지 않아도 된다 — avcshub `packages/api/src/integration/gitPort.ts` 에
-이 경로가 이미 있고, `--force` 류 인자를 금지하는 테스트(`FORBIDDEN_GIT_ARGS`)까지 붙어 있다.
+`github-pr` 은 처음부터 짜지 않아도 된다 — avcshub 에
+이 경로가 이미 있고, `--force` 류 인자를 금지하는 테스트까지 붙어 있다.
 
 **미러는 원격지면 무엇이든 되고, 동시에 여럿이어도 된다.** 대상이 목록이라는 것이 그 뜻이다 —
 GitHub 와 avcshub 를 함께 걸면 같은 체크포인트가 양쪽으로 나간다(멱등키가 대상별이므로 서로
@@ -208,5 +208,4 @@ fine-grained PAT 를 물려 두고 나머지를 먼저 굴릴 수 있다.
   막는 순 정렬 · "잠금은 그리지 않는다".
 - **avcs 프로토콜** — `docs/26-hub-protocol.md` §6: `POST /finalize`(head CAS),
   `POST /integrate`(판정 5종, `ticketId` 멱등), `GET /events`. `integration` 객체는 허브만 쓴다.
-- **avcshub** — `packages/api/src/integration/gitPort.ts`·`gitProjection.ts`(승인→git push),
-  `packages/shared/src/proposal.ts`(`decisionMessage`, 제안 트리 조립).
+- **avcshub** — 승인→git push 와 제안 트리 조립. avcshub 도 같은 조립을 한다.

@@ -145,8 +145,7 @@ codex resume 00000000-0000-0000-0000-000000000000 --ignore-user-config
 ```
 
 숨은 플래그가 아니라 정말 없다. 따라서 §5-2 결정 8 대로 **codex 인터랙티브 턴은 명확한
-에러로 거절한다** — 무방비로 열면 운영자 `~/.codex/config.toml` 의 개인 MCP(Slack·Gmail
-등)를 상속해, §7 이 멘션 턴에서 막은 구멍이 인터랙티브로 다시 열린다. `CODEX_HOME` 격리
+에러로 거절한다** — 운영자 개인 설정을 상속하는 길은 열지 않는다(§7 과 같은 결정). `CODEX_HOME` 격리
 대안은 §13.6 이 이미 기각했다(auth.json 과 sessions 가 같은 디렉터리라 로그인·resume 이
 함께 깨진다). 부기: `codex resume` 에는 `-a/--ask-for-approval` 이 **있다**(비대화형
 `codex exec resume` 에는 없다) — 서브커맨드마다 표면이 다르다는 Phase 1 교훈의 재확인.

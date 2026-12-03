@@ -5,7 +5,7 @@
 이 문서가 그 확정본이다. 2026-09-21 승인 — §11 의 결정 9개는 전부 제안대로.
 
 `design.md` §2 「daemon 과 server 의 경계 — 두 층은 붙지 않는다」를 **뒤집는다.** 그 결정의
-근거 셋에 §8 에서 각각 답한다. 권한 부분은 murmur 의 2026-09-19 제안(`harkroom://message/c5932bb4-8d9c-4f94-aa42-334b8cf5c258`)을
+근거 셋에 §8 에서 각각 답한다. 권한 부분은 murmur 의 2026-09-19 제안을
 그대로 흡수하고, 오퍼레이터가 생기면서 새로 필요해진 권한과 교차 불변식(§7)을 더한다.
 
 ## 1. 왜 — 서버를 옮겼는데 에이전트가 흔들린 이유는 역할 배분이다
@@ -126,8 +126,8 @@ create table operator (
   "communities": {
     "https://<host>": {
       "agents": {
-        "4527ba9a-…": { "workingDir": "~/dev/harkroom", "claudePool": "work" },
-        "fbccf9f8-…": { "workingDir": "~/dev/rcms" }
+        "<agentId-a>": { "workingDir": "~/dev/project-a", "claudePool": "pool-a" },
+        "<agentId-b>": { "workingDir": "~/dev/project-b" }
       }
     }
   }
@@ -362,10 +362,7 @@ credential_scope = 'personal'
 | `community` | 허용 | 허용(`agent.manage`) | 허용(`agent.manage`) |
 | `none` | 허용 | 허용(`agent.manage`) | 허용(`agent.manage`) |
 
-**호스트 테넌시와의 관계.** murmur 의 9/9 3편(같은 uid 러너끼리 평문 자격증명 공유)은 B 에서
-**범위가 줄지만 사라지지 않는다.** harkroom PAT 은 러너에서 없어진다(배정이 곧 인가). 남는 것은
-개인 MCP 토큰 — `CLAUDE_CONFIG_DIR` 은 여전히 러너 상태 디렉터리 옆에 있다. 그래서 순서는
-murmur 가 적은 그대로다: `mcp_server` 레지스트리 + `credential_scope` 는 호스트 테넌시
+**호스트 테넌시와의 관계.** 개인 자격 범위(`credential_scope`)와 `mcp_server` 레지스트리는 호스트 테넌시
 (`owner_account_id NOT NULL`, isolation 신고) 뒤에 켠다.
 
 ## 8. 기존 설계 문서와의 관계

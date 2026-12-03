@@ -541,8 +541,7 @@
     </div>
     <div class="col">
       <p>
-        첫 어댑터는 처음부터 쓰지 않아도 된다. avcshub의
-        <code>packages/api/src/integration/gitPort.ts</code>에 이 경로가 이미 구현되어 있고,
+        첫 어댑터는 처음부터 쓰지 않아도 된다. avcshub에 이 경로가 이미 구현되어 있고,
         <code>--force</code>류 인자를 금지하는 테스트까지 붙어 있다. 옮겨 오는 편이 다시 짜는 것보다 낫다.
       </p>
     </div>
@@ -647,7 +646,7 @@
       </div>
       <div class="story-body">
         <ol class="steps">
-          <li>회사 avcshub에 이미 있는 저장소는 <code>linked</code>로 둔다. 화면은 <b>똑같다</b>.</li>
+          <li>이미 쓰는 avcshub에 있는 저장소는 <code>linked</code>로 둔다. 화면은 <b>똑같다</b>.</li>
           <li>승인하면 harkroom가 판정하지 않고 <b>원격 <code>/integrate</code>에 릴레이</b>한다.</li>
           <li>판정도 배달도 원격이 한다. harkroom는 그 결과를 같은 줄에 그린다.</li>
           <li class="key">hosted 저장소에서 GitHub 토큰이 만료돼 배달이 실패한다.</li>
@@ -945,7 +944,7 @@
         <li><b>harkroom</b> — <code>packages/server/src/avcs/{client,projection,supervisor}.ts</code>(읽기 전용, <code>lease</code>만 투영), <code>projection_config</code>(041·042), 설정의 <code>ProjectionUrl.tsx</code>. <code>packages/server</code>는 이미 <code>@izagood/avcs</code>·<code>@izagood/avcs-server</code>를 의존성으로 갖고 있다(현재는 테스트에서만 사용).</li>
         <li><b>협업 탭</b> — <code>docs/desktop-collab.html</code>. 레일 다섯째 칸 · 줄이 말하는 넷 · 막는 순 정렬 · “잠금은 그리지 않는다”. 그 문서가 <em>“harkroom에서 제안을 만들고 결정하는 것은 범위 밖”</em>이라고 적어 둔 칸이 이 설계다.</li>
         <li><b>avcs 프로토콜</b> — <code>docs/26-hub-protocol.md §6</code>: <code>POST /finalize</code>(head CAS), <code>POST /integrate</code>(판정 5종, <code>ticketId</code> 멱등), <code>GET /events</code>. <code>integration</code> 객체는 <strong>허브만</strong> 쓸 수 있다 — 그것이 “허브 자리”의 정의다.</li>
-        <li><b>avcshub</b> — <code>packages/api/src/integration/gitPort.ts</code>·<code>gitProjection.ts</code>(승인→git 푸시, <code>--force</code> 금지 테스트 포함), <code>packages/shared/src/proposal.ts</code>(<code>decisionMessage</code>, 제안 트리 조립).</li>
+        <li><b>avcshub</b> — 승인→git 푸시(<code>--force</code> 금지 테스트 포함)와 제안 트리 조립. avcshub도 같은 조립을 한다.</li>
       </ul>
     </div>
   </section>
