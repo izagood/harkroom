@@ -471,12 +471,13 @@ set these by hand:
 ## Development
 
 Requirements: Node.js 22+, pnpm 11, Docker (tests start PostgreSQL in a container), and the Rust
-toolchain for the desktop app.
+toolchain (server, runner, operator and the desktop app).
 
 ### Repository layout
 
 ```
-packages/    server, desktop, agent, operator, shared — the pnpm/TypeScript workspace
+crates/      server, runner, operator and their shared crates — Rust, one Cargo project per crate
+packages/    desktop, shared, e2e — the pnpm/TypeScript workspace
 apps/        mobile — the Flutter client (pub/Dart), outside the pnpm workspace
 ```
 
@@ -503,9 +504,9 @@ pnpm --filter @harkroom/desktop tauri build  # distributable app
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute and [SECURITY.md](SECURITY.md) for
-reporting vulnerabilities. Design notes, the roadmap and the operations guide are under
-[`docs/`](docs/) (in Korean): [design](docs/design.md) · [roadmap](docs/roadmap.md) ·
-[operations](docs/operations.md).
+reporting vulnerabilities. Design notes and the operations guide are under [`docs/`](docs/) (in
+Korean) — start from the [index](docs/README.md): [how agents work](docs/work-model.md) ·
+[operations](docs/operations.md) · [first design](docs/design.md).
 
 ## License
 
