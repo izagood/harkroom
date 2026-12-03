@@ -785,8 +785,13 @@ async fn on_mode_closes_only_settled_roots() {
     let asking = e.turn().await; // 열린 카드가 있는 오래된 뿌리 → 그대로
     let parent = e.turn().await; // 안 끝난 하위 작업이 있는 오래된 뿌리 → 그대로
     let touched = e.turn().await; // 오래됐지만 방금 글이 온 뿌리(라우팅 on 이 시각을 고친다) → 그대로
-    for t in [&stale, &asking, &parent, &touched] {
+    let unread = e.turn().await; // 부른 글이 아직 안 읽힌 오래된 뿌리(턴이 곧 뜬다) → 하루로는 그대로
+    for t in [&stale, &asking, &parent, &touched, &unread] {
         assert!(end(&e.w, &t.lease, &t.token, &e.agent).await.unwrap());
+    }
+    // 러너는 턴을 끝내며 부른 글을 읽음으로 바꾼다 — `unread` 만 안 읽힌 채 둔다.
+    for t in [&stale, &asking, &parent, &touched] {
+        e.read(&e.agent, &t.cause).await;
     }
     e.says(&asking, "user", r#"{"kind":"ask","ask":{"options":[]}}"#)
         .await;
@@ -804,7 +809,7 @@ async fn on_mode_closes_only_settled_roots() {
     .await
     .unwrap()
     .expect("child");
-    for t in [&stale, &live, &asking, &parent, &touched] {
+    for t in [&stale, &live, &asking, &parent, &touched, &unread] {
         old(t.work.clone()).await;
     }
     old(kid.clone()).await;
@@ -824,7 +829,7 @@ async fn on_mode_closes_only_settled_roots() {
         st(e.state(&stale.work).await),
         (String::from("canceled"), true)
     );
-    for t in [&live, &asking, &parent, &touched] {
+    for t in [&live, &asking, &parent, &touched, &unread] {
         assert_eq!(st(e.state(&t.work).await), open(), "{}", t.work);
     }
     assert_eq!(st(e.state(&kid).await), open(), "하위 작업은 접지 않는다");
@@ -847,6 +852,56 @@ async fn on_mode_closes_only_settled_roots() {
     assert_eq!(fresh_after, fresh_before - 1);
     // 되풀이해도 더 접지 않는다.
     assert_eq!(sweep(&e.w, age, 500).await.unwrap(), 0);
+    // 라우팅된 글이 안 읽힌 뿌리 — 닫기의 `pending_message` 와 같은 확인이다. 하루로는 접지 않고, 기다리는 뿌리의 나이(7일)를
+    // 넘기면 접으며 까닭을 `unread` 로 적는다(끝없이 안 읽히는 글이 뿌리를 영영 열어 두지 않는다).
+    let aged = |work: String| {
+        let admin = e.admin.clone();
+        async move {
+            sqlx::query(
+                "update work set updated_at = now() - interval '8 days' where id = $1::uuid",
+            )
+            .bind(&work)
+            .execute(&admin)
+            .await
+            .unwrap();
+        }
+    };
+    let reason = |work: String| {
+        let admin = e.admin.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "select payload->>'reason' from work_event where work_id = $1::uuid and kind = $2",
+            )
+            .bind(&work)
+            .bind(EVENT_ROOT_SWEPT)
+            .fetch_one(&admin)
+            .await
+            .unwrap()
+        }
+    };
+    aged(unread.work.clone()).await;
+    assert_eq!(sweep(&e.w, age, 500).await.unwrap(), 1);
+    assert_eq!(
+        st(e.state(&unread.work).await),
+        (String::from("canceled"), true)
+    );
+    assert_eq!(reason(unread.work.clone()).await, "unread");
+    // 읽히면 보통 뿌리다 — 하루 나이로 접고 까닭은 `stale`. 남의 안 읽힌 줄(같은 글, 다른 계정)은 막지 않는다.
+    let seen = e.turn().await;
+    assert!(end(&e.w, &seen.lease, &seen.token, &e.agent).await.unwrap());
+    sqlx::query(
+        "insert into inbox(account_id, message_id, reason) values ($1::uuid, $2::uuid, 'mention')",
+    )
+    .bind(&e.human)
+    .bind(&seen.cause)
+    .execute(&e.admin)
+    .await
+    .unwrap();
+    old(seen.work.clone()).await;
+    assert_eq!(sweep(&e.w, age, 500).await.unwrap(), 0, "아직 안 읽혔다");
+    e.read(&e.agent, &seen.cause).await;
+    assert_eq!(sweep(&e.w, age, 500).await.unwrap(), 1);
+    assert_eq!(reason(seen.work.clone()).await, "stale");
 
     // ⑧ 닫힌 뿌리는 다시 열리지 않는다 — 뒤에 온 글도 새 위임도 **새 뿌리**를 세운다. 뒤 턴은 새 뿌리만 닫는다.
     let roots = |thread: String| {
@@ -996,6 +1051,7 @@ async fn on_mode_closes_only_settled_roots() {
     let undeclared = e.turn().await; // 선언이 `waiting` 이었다가 뒤 턴이 선언 없이 끝난 뿌리 → 보통 나이로 접는다
     for t in [&watched, &waiting, &undeclared] {
         assert!(end(&e.w, &t.lease, &t.token, &e.agent).await.unwrap());
+        e.read(&e.agent, &t.cause).await;
         old(t.work.clone()).await;
     }
     let watch = one(

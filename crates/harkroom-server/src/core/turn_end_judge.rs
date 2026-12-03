@@ -31,6 +31,8 @@
 //!   (살아 있는 임대·열린 카드·예약·열린 하위 위임·안 끝난 하위 작업이 하나도 없는) 뿌리를 `canceled` 로 접고 `root.swept` 사건을 남긴다.
 //!   기다리는 뿌리는 접지 않는다(FX2c): 열린 PR 감시가 붙은 뿌리는 뺀다(PR 감시 표를 읽을 수 있을 때 — [`sweep`]), 마지막 턴이
 //!   `waiting` 을 선언한 뿌리는 [`SWEEP_WAITING_AGE`] 를 넘겨야 접고 사건의 까닭을 `waiting` 으로 적는다(글·카드는 세우지 않는다).
+//!   그 작업으로 라우팅됐는데 아직 안 읽힌 글이 있는 뿌리(턴이 곧 뜬다 — 닫기의 [`Skip::PendingMessage`] 와 같은 확인)도 같은 나이를
+//!   넘겨야 접고 까닭을 `unread` 로 적는다. 끝없이 안 읽히는 글(러너가 사라진 담당)이 뿌리를 영영 열어 두지 않게 나이를 둔다.
 use super::work;
 pub use super::work_shadow::{Facts, Verdict, judge};
 use serde_json::{Value, json};
@@ -303,19 +305,29 @@ pub const OPEN_ROOTS_SQL: &str = concat!(
      from work w where w.parent_id is null and w.delegation_id is null and w.closed_at is null"
 );
 
+/// 그 작업(`w`)으로 라우팅됐는데 담당이 아직 안 읽은 글이 있는가 — 닫기([`CLOSE_CHECK_SQL`])와 옛 뿌리 정리([`SWEEP_SQL`])가 같이 쓴다.
+/// `join inbox i on` 은 돌릴 때 [`super::wake_only::alone`] 이 깨움 행을 읽게 바꾼다(문장마다 정확히 한 번 나와야 한다).
+macro_rules! routed_unread {
+    () => {
+        "exists (select 1 from work_event e join inbox i on i.message_id::text = e.payload->>'messageId' \
+                where e.work_id = w.id and e.kind = 'message.routed' \
+                  and i.account_id = w.assignee_account_id and i.read_at is null)"
+    };
+}
+
 /// 닫기 전에 보는 것 — `$1` 작업, `$2` 에이전트. 뿌리이고 그 에이전트가 맡은 작업일 때만 한 줄(그 행을 잠근다).
 /// 돌려주는 칸: 지금 상태, 닫혔는가, 아래에 안 끝난 작업이 있는가, 살아 있는 임대가 있는가, 라우팅됐는데 안 읽힌 글이 있는가.
-pub const CLOSE_CHECK_SQL: &str = "select w.state, w.closed_at is not null, \
+pub const CLOSE_CHECK_SQL: &str = concat!(
+    "select w.state, w.closed_at is not null, \
        exists (select 1 from work c where c.root_id = w.id and c.id <> w.id and c.closed_at is null), \
        exists (select 1 from secret_turn_lease tl \
                 where tl.agent_id = w.assignee_account_id and tl.thread_root_id = w.thread_root_id \
-                  and tl.ended_at is null and tl.expires_at > now()), \
-       exists (select 1 from work_event e join inbox i on i.message_id::text = e.payload->>'messageId' \
-                where e.work_id = w.id and e.kind = 'message.routed' \
-                  and i.account_id = w.assignee_account_id and i.read_at is null) \
-     from work w \
+                  and tl.ended_at is null and tl.expires_at > now()), ",
+    routed_unread!(),
+    " from work w \
     where w.id = $1::uuid and w.assignee_account_id = $2::uuid and w.parent_id is null and w.delegation_id is null \
-      for update of w";
+      for update of w"
+);
 
 /// 닫기 전 문장 — 담당이 에이전트면 안 읽힌 글을 깨움 행에서 본다([`super::wake_only::INBOX_SHAPE`], 폴이 내줄 줄과 같다).
 fn close_check_sql() -> &'static str {
@@ -323,6 +335,16 @@ fn close_check_sql() -> &'static str {
     S.get_or_init(|| {
         // 깨움 행 정본(E3-3)이면 담당의 안 읽힌 글은 깨움 행에서만 본다.
         super::wake_only::alone(CLOSE_CHECK_SQL, "join inbox i on", " i on", 1)
+    })
+}
+
+/// 정리 문장 — 닫기 전 문장([`close_check_sql`])처럼 담당이 에이전트면 안 읽힌 글을 깨움 행에서 본다. `watch` 는 [`SWEEP_WATCH_SQL`].
+fn sweep_sql_run(watch: bool) -> &'static str {
+    static S: [std::sync::OnceLock<String>; 2] =
+        [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
+    S[usize::from(watch)].get_or_init(|| {
+        let sql = if watch { SWEEP_WATCH_SQL } else { SWEEP_SQL };
+        super::wake_only::alone(sql, "join inbox i on", " i on", 1)
     })
 }
 
@@ -335,12 +357,15 @@ macro_rules! sweep_sql {
     ($watch:expr) => {
         concat!(
             "with stale as ( \
-       select w.id, w.state, j.waiting from work w \
+       select w.id, w.state, j.waiting, u.unread from work w \
         cross join lateral (select coalesce(( \
               select e.payload->>'declared' = 'waiting' from work_event e \
                where e.work_id = w.id and e.kind = 'turn.judged' order by e.id desc limit 1), false) as waiting) j \
+        cross join lateral (select ",
+            routed_unread!(),
+            " as unread) u \
         where w.parent_id is null and w.delegation_id is null and w.closed_at is null \
-          and w.updated_at < now() - make_interval(secs => case when j.waiting then $3::int else $1::int end) \
+          and w.updated_at < now() - make_interval(secs => case when j.waiting or u.unread then $3::int else $1::int end) \
           and not exists (select 1 from work c where c.root_id = w.id and c.id <> w.id and c.closed_at is null) \
           and not exists ( \
               select 1 from secret_turn_lease tl \
@@ -356,20 +381,22 @@ macro_rules! sweep_sql {
             " order by w.created_at, w.id limit $2 for update of w skip locked \
      ), closed as ( \
        update work w set state = 'canceled', updated_at = now(), closed_at = now() \
-         from stale s where w.id = s.id returning w.id, s.state as from_state, s.waiting \
+         from stale s where w.id = s.id returning w.id, s.state as from_state, s.waiting, s.unread \
      ), noted as ( \
        insert into work_event (work_id, kind, actor_account_id, payload) \
        select id, 'root.swept', null::uuid, jsonb_build_object('from', from_state, 'to', 'canceled', \
-              'reason', case when waiting then 'waiting' else 'stale' end) \
+              'reason', case when waiting then 'waiting' when unread then 'unread' else 'stale' end) \
          from closed returning 1 \
      ) select count(*)::int8 from noted"
         )
     };
 }
 
-/// 옛 뿌리 접기 — `$1` 나이(초), `$2` 한 번에 접는 수, `$3` `waiting` 을 선언한 뿌리의 나이(초). 고쳐진 지 오래됐고 움직임이 없는
+/// 옛 뿌리 접기 — `$1` 나이(초), `$2` 한 번에 접는 수, `$3` 기다리는 뿌리(`waiting` 을 선언했거나 라우팅된 글이 아직 안 읽힌 뿌리)의
+/// 나이(초). 고쳐진 지 오래됐고 움직임이 없는
 /// 뿌리만 `canceled` 로 접고, 접은 행마다 [`EVENT_ROOT_SWEPT`] 사건(앞 상태·까닭을 싣는다 — 되돌릴 근거)을 남긴다. 접은 수를 돌려준다.
 /// 「`waiting` 을 선언했다」는 그 작업의 마지막 판정 사건([`EVENT_TURN_JUDGED`])의 `declared` 로 읽는다 — 임대와 대조된 선언만이다.
+/// 까닭은 `waiting` · `unread`(안 읽힌 글이 있었다) · `stale` 가운데 하나다. 돌릴 때는 [`sweep_sql_run`] 을 쓴다(깨움 행을 읽게 바꾼 것).
 pub const SWEEP_SQL: &str = sweep_sql!("");
 
 /// [`SWEEP_SQL`] 에 「열린 PR 감시가 붙은 뿌리는 뺀다」를 더한 것(목적 루프의 기다림 근거 `loop_shadow::HOLDS_SQL` 과 같은 조건).
@@ -1035,14 +1062,15 @@ pub async fn judge_late(
     Ok(Some(judged))
 }
 
-/// 옛 뿌리 접기 한 번. 접은 수를 돌려준다. `waiting` 을 선언한 뿌리는 [`SWEEP_WAITING_AGE`](`age` 보다 짧지 않게)를 넘겨야 접고,
+/// 옛 뿌리 접기 한 번. 접은 수를 돌려준다. `waiting` 을 선언했거나 라우팅된 글이 아직 안 읽힌 뿌리는 [`SWEEP_WAITING_AGE`](`age` 보다
+/// 짧지 않게)를 넘겨야 접고,
 /// 목적 루프가 켜져 있으면(`shadow` 포함 — PR 감시 표 읽기 권한을 확인한 뒤다) 열린 PR 감시가 붙은 뿌리를 뺀다.
 pub async fn sweep(pool: &PgPool, age: Duration, max: i64) -> sqlx::Result<i64> {
     let watch = super::objective_loop::switch() != super::objective_loop::Switch::Off;
     sweep_with(pool, age, SWEEP_WAITING_AGE.max(age), max, watch).await
 }
 
-/// [`sweep`] 의 몸통 — `waiting_age` 는 `waiting` 을 선언한 뿌리의 나이, `watch` 면 열린 PR 감시가 붙은 뿌리를 뺀다([`SWEEP_WATCH_SQL`]).
+/// [`sweep`] 의 몸통 — `waiting_age` 는 기다리는 뿌리(`waiting` 선언·안 읽힌 라우팅 글)의 나이, `watch` 면 열린 PR 감시가 붙은 뿌리를 뺀다([`SWEEP_WATCH_SQL`]).
 pub async fn sweep_with(
     pool: &PgPool,
     age: Duration,
@@ -1051,7 +1079,7 @@ pub async fn sweep_with(
     watch: bool,
 ) -> sqlx::Result<i64> {
     let secs = |d: Duration| i32::try_from(d.as_secs()).unwrap_or(i32::MAX);
-    sqlx::query_scalar(if watch { SWEEP_WATCH_SQL } else { SWEEP_SQL })
+    sqlx::query_scalar(sweep_sql_run(watch))
         .bind(secs(age))
         .bind(max)
         .bind(secs(waiting_age))
@@ -1349,19 +1377,29 @@ mod tests {
                 "w.parent_id is null and w.delegation_id is null and w.closed_at is null"
             ));
             assert!(sql.contains("c.root_id = w.id and c.id <> w.id and c.closed_at is null"));
-            // 나이는 둘 — `waiting` 을 선언한 뿌리는 `$3`, 그 밖은 `$1`. 선언은 그 작업의 마지막 판정 사건에서 읽는다.
+            // 나이는 둘 — `waiting` 을 선언했거나 라우팅된 글이 안 읽힌 뿌리는 `$3`, 그 밖은 `$1`. 선언은 마지막 판정 사건에서 읽는다.
             assert!(sql.contains(
-                "make_interval(secs => case when j.waiting then $3::int else $1::int end)"
+                "make_interval(secs => case when j.waiting or u.unread then $3::int else $1::int end)"
             ));
+            // 안 읽힌 글 확인은 닫기와 같은 글자다 — 돌릴 때 깨움 행을 읽게 바뀐다(낱말이 정확히 한 번).
+            assert!(sql.contains(routed_unread!()) && CLOSE_CHECK_SQL.contains(routed_unread!()));
+            assert_eq!(sql.matches("join inbox i on").count(), 1);
             assert!(sql.contains(
                 "e.work_id = w.id and e.kind = 'turn.judged' order by e.id desc limit 1"
             ));
-            assert!(sql.contains("case when waiting then 'waiting' else 'stale' end"));
+            assert!(sql.contains(
+                "case when waiting then 'waiting' when unread then 'unread' else 'stale' end"
+            ));
             assert!(sql.contains("skip locked"));
             assert!(sql.contains("'canceled'") && sql.contains("'root.swept'"));
         }
         // 열린 PR 감시 제외는 한쪽 문장에만 — 루프의 기다림 근거와 같은 조건(그 담당 × 그 스레드 × 열린 감시).
         assert!(!SWEEP_SQL.contains("pr_watch"));
+        for watch in [false, true] {
+            let run = sweep_sql_run(watch);
+            assert!(!run.contains("join inbox i on") && run.contains("from wake w"));
+            assert_eq!(run.contains("pr_watch"), watch);
+        }
         assert!(
             SWEEP_WATCH_SQL.contains("pw.state = 'open' and ps.account_id = w.assignee_account_id")
         );
