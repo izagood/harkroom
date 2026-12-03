@@ -51,14 +51,18 @@ pub const EXEC_CREDENTIAL_LOOKUP_PRIVILEGES: &[(&str, &str)] = &[
     ("operator.id", "SELECT"),
     ("operator.owner_account_id", "SELECT"),
     ("operator.revoked_at", "SELECT"),
+    // 풀 줄은 그 에이전트가 배정된 기기의 것만 허용 목록에 넣는다.
+    ("agent_assignment.agent_id", "SELECT"),
+    ("agent_assignment.operator_id", "SELECT"),
     ("audit_log", "INSERT"),
 ];
 
 /// 키 자격을 쓸 수 있는 하네스 — 에이전트를 만들 때 받는 목록과 같다.
 pub const KEY_HARNESSES: &[&str] = &["claude-code", "codex", "opencode", "kilo", "pi", "omp"];
 
-/// 구독 풀이 있는 하네스(1차).
-pub const POOL_HARNESSES: &[&str] = &["claude-code", "codex"];
+/// 풀 줄을 만들 수 있는 하네스 — 서버가 풀 답을 줄 수 있는 하네스와 **같은 목록**이다. 답하지 못하는 하네스의 줄은 고를 수는
+/// 있는데 턴마다 막히는 줄이 되므로 만들지 않는다(오퍼레이터가 올린 이름도 같은 목록으로 거른다 — `operator_pools`).
+pub const POOL_HARNESSES: &[&str] = super::agent_exec_credential::POOL_ANSWER_HARNESSES;
 
 /// 풀 이름 문법 — 기기의 계정 풀 이름과 같다(소문자·숫자·`-`, 32자까지). 이 값은 나중에 러너 env 에 실린다.
 pub fn pool_name_ok(s: &str) -> bool {
@@ -192,7 +196,8 @@ impl CredentialInput {
 // ---------------------------------------------------------------------------------------------
 
 /// 자격 줄 JSON. `$1` = 보는 사람, `$2` = 관리자인가. 풀 이름·오퍼레이터 id 는 그 오퍼레이터의 소유자·관리자에게만 싣는다.
-/// `usable` — 키 줄은 연결의 비밀이 살아 있을 때, 풀 줄은 오퍼레이터가 폐기되지 않았을 때, 로컬은 언제나.
+/// `usable` — 키 줄은 연결의 비밀이 살아 있을 때, 풀 줄은 오퍼레이터가 폐기되지 않았고 줄의 하네스가 풀 답을 받는 하네스
+/// ([`POOL_HARNESSES`], 아래 글자와 같아야 한다 — 시험이 본다)일 때, 로컬은 언제나.
 macro_rules! credential_json {
     () => {
         "json_build_object(\
@@ -203,6 +208,7 @@ macro_rules! credential_json {
        'usable', case c.kind \
            when 'key' then k.secret_id is not null \
            when 'pool' then o.id is not null and o.revoked_at is null \
+                and coalesce(c.pool_harness in ('claude-code'), false) \
            else true end)"
     };
 }
@@ -267,11 +273,26 @@ macro_rules! owns_agent {
     };
 }
 
-/// 한 에이전트의 허용 목록 — 자격 줄 내용과 `isDefault`. `$3` = 에이전트.
+/// 풀 줄(`c`)의 기기가 그 에이전트가 **지금 배정된** 기기인가. 배정 안 된 기기의 풀은 턴마다 막히므로(판정이 턴의 오퍼레이터와
+/// 줄의 오퍼레이터를 견준다) 허용 목록에 넣지 않고, 배정이 옮겨 간 뒤 남은 줄은 못 쓰는 줄로 보인다.
+macro_rules! pool_on_assigned_device {
+    ($agent:literal) => {
+        concat!(
+            "exists (select 1 from agent_assignment asg where asg.agent_id = ",
+            $agent,
+            " and asg.operator_id = c.operator_id)"
+        )
+    };
+}
+
+/// 한 에이전트의 허용 목록 — 자격 줄 내용과 `isDefault`. `$3` = 에이전트. 배정 안 된 기기의 풀 줄은 `usable: false` 다.
 pub const ALLOW_LIST_SQL: &str = concat!(
     "select coalesce(json_agg((",
     credential_json!(),
     ")::jsonb || jsonb_build_object('isDefault', a.is_default) \
+              || case when c.kind = 'pool' and not ",
+    pool_on_assigned_device!("a.agent_id"),
+    " then jsonb_build_object('usable', false) else '{}'::jsonb end \
                 order by a.is_default desc, c.name), '[]'::json)::text \
            from agent_exec_credential a join",
     credential_from!(),
@@ -290,13 +311,16 @@ pub const ALLOW_MARK_SQL: &str = concat!(
     " on conflict (agent_id) do nothing"
 );
 
-/// 풀 줄은 **그 오퍼레이터의 주인만** 넣는다 — 풀 줄은 오퍼레이터가 올린 이름으로도 서므로(`operator_pools`), 줄이 있다는
-/// 것만으로는 기기 주인이 그 풀을 남의 에이전트에 내놓았다는 뜻이 아니다. 키·로컬 줄은 에이전트 주인이면 넣는다.
+/// 풀 줄은 **그 오퍼레이터의 주인만**, **그 에이전트가 배정된 기기의 것만** 넣는다 — 풀 줄은 오퍼레이터가 올린 이름으로도
+/// 서므로(`operator_pools`), 줄이 있다는 것만으로는 기기 주인이 그 풀을 남의 에이전트에 내놓았다는 뜻이 아니다. 배정 안 된
+/// 기기의 풀은 넣어도 턴마다 막힌다. 키·로컬 줄은 에이전트 주인이면 넣는다.
 pub const ALLOW_ADD_SQL: &str = concat!(
     "insert into agent_exec_credential (agent_id, credential_id, added_by) \
          select $2::uuid, c.id, $1::uuid from exec_credential c where c.id = $3::uuid \
-            and (c.kind <> 'pool' or exists (select 1 from operator o \
-                  where o.id = c.operator_id and o.owner_account_id = $1::uuid)) and ",
+            and (c.kind <> 'pool' or (exists (select 1 from operator o \
+                  where o.id = c.operator_id and o.owner_account_id = $1::uuid) and ",
+    pool_on_assigned_device!("$2::uuid"),
+    ")) and ",
     owns_agent!(),
     " on conflict (agent_id, credential_id) do update set added_at = agent_exec_credential.added_at \
          returning 1"
@@ -641,10 +665,31 @@ mod tests {
         }
     }
 
+    /// 만들 수 있는 풀 하네스·목록의 `usable`·허용 넣기가 같은 기준을 본다.
+    #[test]
+    fn pool_rows_follow_the_answerable_harnesses_and_the_assigned_device() {
+        use crate::core::agent_exec_credential::POOL_ANSWER_HARNESSES;
+        assert_eq!(POOL_HARNESSES, POOL_ANSWER_HARNESSES);
+        // `usable` 의 글자 목록은 상수와 같아야 한다 — 하네스를 더하면 여기서 깨져 문장도 같이 고치게 된다.
+        let quoted: Vec<String> = POOL_HARNESSES.iter().map(|h| format!("'{h}'")).collect();
+        let want = format!("c.pool_harness in ({})", quoted.join(", "));
+        assert!(CREDENTIAL_LIST_SQL.contains(&want), "{want}");
+        assert!(ALLOW_LIST_SQL.contains(&want), "{want}");
+        // 허용 넣기: 기기 주인 조건과 배정 조건이 풀 줄에만, 한 괄호 안에서 걸린다.
+        assert!(ALLOW_ADD_SQL.contains("(c.kind <> 'pool' or (exists (select 1 from operator o"));
+        assert!(ALLOW_ADD_SQL.contains(
+            "exists (select 1 from agent_assignment asg where asg.agent_id = $2::uuid and asg.operator_id = c.operator_id))) and "
+        ));
+        // 허용 목록: 배정이 옮겨 간 뒤 남은 풀 줄은 못 쓰는 줄로 보인다.
+        assert!(ALLOW_LIST_SQL.contains(
+            "case when c.kind = 'pool' and not exists (select 1 from agent_assignment asg where asg.agent_id = a.agent_id and asg.operator_id = c.operator_id) then jsonb_build_object('usable', false)"
+        ));
+    }
+
     #[test]
     fn pool_input_is_operator_harness_name() {
         let ok = CredentialInput::parse(&json!({
-            "name": "mac main", "kind": "pool", "operatorId": ID, "harness": "codex", "poolName": "main-2"
+            "name": "mac main", "kind": "pool", "operatorId": ID, "harness": "claude-code", "poolName": "main-2"
         }))
         .unwrap();
         assert_eq!(
@@ -652,18 +697,23 @@ mod tests {
             CredentialInput::Pool {
                 name: "mac main".into(),
                 operator_id: ID.into(),
-                harness: "codex".into(),
+                harness: "claude-code".into(),
                 pool_name: "main-2".into(),
             }
         );
         for (bad, field) in [
             // 오퍼레이터 없이 이름만으로는 못 만든다.
             (
-                json!({ "name": "p", "kind": "pool", "harness": "codex", "poolName": "main" }),
+                json!({ "name": "p", "kind": "pool", "harness": "claude-code", "poolName": "main" }),
                 "operatorId",
             ),
             (
                 json!({ "name": "p", "kind": "pool", "operatorId": ID, "poolName": "main" }),
+                "harness",
+            ),
+            // 서버가 풀 답을 주지 못하는 하네스 — 만들면 턴마다 막히는 줄이 된다.
+            (
+                json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "codex", "poolName": "main" }),
                 "harness",
             ),
             // 풀이 없는 하네스.
@@ -676,19 +726,19 @@ mod tests {
                 "harness",
             ),
             (
-                json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "codex", "poolName": "Main" }),
+                json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "claude-code", "poolName": "Main" }),
                 "poolName",
             ),
             (
-                json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "codex", "poolName": "a/b" }),
+                json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "claude-code", "poolName": "a/b" }),
                 "poolName",
             ),
             (
-                json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "codex", "poolName": "" }),
+                json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "claude-code", "poolName": "" }),
                 "poolName",
             ),
             (
-                json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "codex", "poolName": "main", "keyLinkId": ID }),
+                json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "claude-code", "poolName": "main", "keyLinkId": ID }),
                 "keyLinkId",
             ),
         ] {

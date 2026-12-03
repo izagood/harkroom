@@ -70,7 +70,7 @@ async fn lease(
     .await
 }
 
-/// 허용 목록에 줄을 넣는다(「설정함」 표지도 같이 세운다).
+/// 허용 목록에 줄을 넣는다(「설정함」 표지도 같이 세운다). 풀 줄은 그 기기 주인이 넣은 것으로 적는다 — 판정이 그것만 센다.
 async fn allow(pool: &PgPool, agent: &str, credential: &str, default: bool) {
     run(
         pool,
@@ -81,9 +81,13 @@ async fn allow(pool: &PgPool, agent: &str, credential: &str, default: bool) {
     run(
         pool,
         if default {
-            "insert into agent_exec_credential(agent_id, credential_id, is_default) values ($1::uuid, $2::uuid, true)"
+            "insert into agent_exec_credential(agent_id, credential_id, is_default, added_by) \
+             select $1::uuid, c.id, true, (select o.owner_account_id from operator o where o.id = c.operator_id) \
+               from exec_credential c where c.id = $2::uuid"
         } else {
-            "insert into agent_exec_credential(agent_id, credential_id) values ($1::uuid, $2::uuid)"
+            "insert into agent_exec_credential(agent_id, credential_id, added_by) \
+             select $1::uuid, c.id, (select o.owner_account_id from operator o where o.id = c.operator_id) \
+               from exec_credential c where c.id = $2::uuid"
         },
         &[agent, credential],
     )
@@ -397,6 +401,27 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
     assert_eq!(turn(&bot, &op, &ch, &r1).await, "combo_not_allowed");
     allow(&pool, &bot, &local, false).await;
     assert_eq!(turn(&bot, &op, &ch, &r1).await, "local");
+
+    // 풀 줄의 허용 줄은 그 기기 주인이 넣은 것만 센다 — 넣은 사람이 비었거나 남이면 새 스레드에서 풀리지 않는다.
+    let stranger = one(
+        &pool,
+        "insert into account(handle, display_name, kind, login_id, role, is_admin) \
+         values ('xc-stranger', 'xc-stranger', 'human', 'xc-stranger', 'member', false) returning id::text",
+        &[],
+    )
+    .await;
+    const ADDED_BY_SQL: &str = "update agent_exec_credential set added_by = nullif($3, '')::uuid \
+          where agent_id = $1::uuid and credential_id = $2::uuid";
+    for by in ["", stranger.as_str()] {
+        run(&pool, ADDED_BY_SQL, &[&bot, &pool_line, by]).await;
+        let rb = message(&pool, &ch, &admin).await;
+        assert_eq!(
+            turn(&bot, &op, &ch, &rb).await,
+            "combo_not_allowed",
+            "{by:?}"
+        );
+    }
+    run(&pool, ADDED_BY_SQL, &[&bot, &pool_line, &admin]).await;
 
     // ── 4. 풀 줄은 그 줄의 오퍼레이터만 — 다른 기기의 물음에는 막히고, 고정하지도 않는다.
     let r3 = message(&pool, &ch, &admin).await;

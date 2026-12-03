@@ -67,6 +67,24 @@ async fn operator(pool: &PgPool, name: &str, owner: &Account) -> String {
     .unwrap()
 }
 
+/// 그 에이전트를 그 기기에 배정한다(에이전트당 한 줄 — 있으면 옮긴다).
+async fn assign(pool: &PgPool, agent: &Account, operator_id: &str, by: &Account) {
+    sqlx::query("delete from agent_assignment where agent_id = $1::uuid")
+        .bind(&agent.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into agent_assignment (agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $3::uuid)",
+    )
+    .bind(&agent.id)
+    .bind(operator_id)
+    .bind(&by.id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 fn session() -> Auth {
     Auth {
         via: Some(Via::Session),
@@ -259,6 +277,18 @@ async fn exec_credential_writes_and_permissions() {
     xc::allow_add(&pool, &member, &s, &bot.id, &key)
         .await
         .unwrap();
+    // 풀 줄은 그 에이전트가 배정된 기기의 것만 넣는다 — 배정 전이거나 다른 기기에 배정돼 있으면 Forbidden.
+    assert!(matches!(
+        xc::allow_add(&pool, &member, &s, &bot.id, &pool_cred).await,
+        Err(ComboError::Forbidden)
+    ));
+    let spare_op = operator(&pool, "xr-spare-op", &member).await;
+    assign(&pool, &bot, &spare_op, &member).await;
+    assert!(matches!(
+        xc::allow_add(&pool, &member, &s, &bot.id, &pool_cred).await,
+        Err(ComboError::Forbidden)
+    ));
+    assign(&pool, &bot, &member_op, &member).await;
     xc::allow_add(&pool, &member, &s, &bot.id, &pool_cred)
         .await
         .unwrap();
@@ -268,6 +298,14 @@ async fn exec_credential_writes_and_permissions() {
     let (configured, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
     assert!(configured);
     assert_eq!(rows.len(), 2);
+    assert_eq!(by_name(&rows, "xr-pool")["usable"], true);
+    // 배정이 다른 기기로 옮겨 가면 남은 풀 줄은 못 쓰는 줄로 보인다(줄은 남는다). 돌아오면 다시 쓸 수 있다.
+    assign(&pool, &bot, &spare_op, &member).await;
+    let (_, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(by_name(&rows, "xr-pool")["usable"], false);
+    assert_eq!(by_name(&rows, "xr-key")["usable"], true);
+    assign(&pool, &bot, &member_op, &member).await;
 
     // ⑥ 기본 — 허용 목록에 있는 줄만, 에이전트당 하나.
     assert!(matches!(
@@ -464,6 +502,7 @@ async fn operator_reported_pools_become_pool_rows() {
         .await
         .unwrap();
     assert!(!configured && rows.is_empty());
+    assign(&pool, &own_bot, &dev, &owner).await;
     xc::allow_add(&pool, &owner, &s, &own_bot.id, &made[0])
         .await
         .unwrap();
@@ -570,6 +609,7 @@ async fn pool_row_rename_is_operator_owner_only() {
     )
     .await
     .unwrap();
+    assign(&pool, &bot, &dev, &owner).await;
     xc::allow_add(&pool, &owner, &s, &bot.id, &row)
         .await
         .unwrap();
