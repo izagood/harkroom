@@ -28,6 +28,8 @@ import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'keychain.dart';
+
 /// 이 기기에 보관된 커뮤니티 하나.
 class StoredCommunity {
   const StoredCommunity({
@@ -251,17 +253,15 @@ extension on String {
 class KeychainSessionStore extends SessionStore {
   KeychainSessionStore();
 
-  /// `first_unlock`: 기기가 한 번 잠금 해제된 뒤에야 읽힌다.
-  ///
-  /// 기본값(`unlocked`)이면 화면이 잠긴 동안 백그라운드에서 깨어난 코드가 세션을 **못
-  /// 읽는데**, 그때 앱은 그것을 "로그아웃"으로 오해한다. 푸시를 붙이면(다음 단계) 바로
-  /// 그 경로가 생기므로 지금 정해 둔다.
-  static const _options = IOSOptions(accessibility: KeychainAccessibility.first_unlock);
+  /// `first_unlock_this_device`: 기기가 한 번 잠금 해제된 뒤에 읽히고, 다른 기기로 옮겨지지 않는다
+  /// — 까닭은 [harkroomKeychainOptions].
+  static const _options = harkroomKeychainOptions;
   final _storage = const FlutterSecureStorage();
 
   @override
   Future<StoredSessions?> load() async {
     try {
+      await ensureKeychainMigrated(_storage);
       return StoredSessions.fromRaw(await _storage.read(key: _key, iOptions: _options));
     } on Object {
       // 읽기 실패는 "세션이 없다"로 떨어진다 — 다시 로그인하면 된다. 여기서 던지면
@@ -273,6 +273,7 @@ class KeychainSessionStore extends SessionStore {
   @override
   Future<void> save(StoredSessions sessions) async {
     try {
+      await ensureKeychainMigrated(_storage);
       await _storage.write(key: _key, value: jsonEncode(sessions.toJson()), iOptions: _options);
     } on Object catch (e) {
       throw SessionSaveFailure(e);
@@ -282,6 +283,7 @@ class KeychainSessionStore extends SessionStore {
   @override
   Future<void> clear() async {
     try {
+      await ensureKeychainMigrated(_storage);
       await _storage.delete(key: _key, iOptions: _options);
     } on Object {
       // 못 지우면 다음 기동에 다시 시도된다.

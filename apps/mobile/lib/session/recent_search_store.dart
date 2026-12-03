@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'keychain.dart';
+
 /// 최근 찾은 말. **이 기기에만** 둔다(서버로 보내지 않는다) — 커뮤니티마다 따로.
 ///
 /// 키체인에 두는 이유: 이 앱에는 다른 기기 저장소가 없고(의존성을 하나 더 들이지 않는다), 찾은 말은
@@ -32,7 +34,7 @@ abstract class RecentSearchStore {
 class KeychainRecentSearchStore extends RecentSearchStore {
   KeychainRecentSearchStore();
 
-  static const _options = IOSOptions(accessibility: KeychainAccessibility.first_unlock);
+  static const _options = harkroomKeychainOptions;
   final _storage = const FlutterSecureStorage();
 
   String _key(String communityKey) => 'harkroom.search.recent.$communityKey';
@@ -42,6 +44,7 @@ class KeychainRecentSearchStore extends RecentSearchStore {
   @override
   Future<String?> loadSort() async {
     try {
+      await ensureKeychainMigrated(_storage);
       return await _storage.read(key: _sortKey, iOptions: _options);
     } on Object {
       return null;
@@ -51,6 +54,7 @@ class KeychainRecentSearchStore extends RecentSearchStore {
   @override
   Future<void> saveSort(String sort) async {
     try {
+      await ensureKeychainMigrated(_storage);
       await _storage.write(key: _sortKey, value: sort, iOptions: _options);
     } on Object {
       /* 최근 찾은 말과 같다 — 못 쓰면 다음에 기본값으로 연다 */
@@ -60,6 +64,7 @@ class KeychainRecentSearchStore extends RecentSearchStore {
   @override
   Future<List<String>> load(String communityKey) async {
     try {
+      await ensureKeychainMigrated(_storage);
       final raw = await _storage.read(key: _key(communityKey), iOptions: _options);
       if (raw == null) return const [];
       final v = jsonDecode(raw);
@@ -72,6 +77,7 @@ class KeychainRecentSearchStore extends RecentSearchStore {
   @override
   Future<void> save(String communityKey, List<String> queries) async {
     try {
+      await ensureKeychainMigrated(_storage);
       await _storage.write(key: _key(communityKey), value: jsonEncode(queries), iOptions: _options);
     } on Object {
       /* 위와 같다 */
@@ -81,6 +87,7 @@ class KeychainRecentSearchStore extends RecentSearchStore {
   @override
   Future<void> delete(String communityKey) async {
     try {
+      await ensureKeychainMigrated(_storage);
       await _storage.delete(key: _key(communityKey), iOptions: _options);
     } on Object {
       /* 위와 같다 */
