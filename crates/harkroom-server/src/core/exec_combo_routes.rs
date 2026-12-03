@@ -1,19 +1,17 @@
-//! 실행 조합 관리 HTTP 길(J2a) — [`super::exec_combo`] 의 읽기·쓰기를 그대로 내놓는다. 화면은 아직 없다.
+//! API 키 연결 관리 HTTP 길 — [`super::exec_combo`] 의 읽기·쓰기를 그대로 내놓는다.
 //!
 //! | 줄 | 누가 |
 //! |---|---|
-//! | `GET /exec/combos` | 사람 |
-//! | `POST /exec/combos` · `PUT`·`DELETE /exec/combos/{id}` | 소유자·관리자인 사람 |
 //! | `GET`·`POST /exec/key-links` · `PUT`·`DELETE /exec/key-links/{id}` | 소유자·관리자인 사람(그 비밀의 소유자) |
-//! | `GET /exec/agents/{agentId}/combos` | 사람 |
-//! | `PUT`·`DELETE /exec/agents/{agentId}/combos/{comboId}` · `PUT …/default` | 그 에이전트의 소유자인 사람 |
+//!
+//! 옛 실행 조합 길(`/exec/combos`·`/exec/agents/{agentId}/combos…`)은 걷어 냈다 — 자격은 `/exec/credentials` 가 맡는다.
 //!
 //! - **판정은 전부 [`super::exec_combo`] 가 한다** — 이 파일은 요청을 풀고 답을 싸기만 한다. 에이전트 계정·오퍼레이터 토큰은
 //!   읽기도 403 이다. MCP 도구로는 내놓지 않는다.
 //! - 키 연결은 비밀을 **id 로** 받는다(`secretId`). 비밀 값은 읽지도 내보내지도 않는다.
 //! - 쓰기는 감사 로그에 남긴다(`exec.*`). 감사 기록이 실패해도 답은 바꾸지 않는다.
 //! - 권한이 없으면 `main.rs` 가 이 길을 붙이지 않는다 — 그때는 404 다(나머지 서버는 그대로 돈다).
-use super::exec_combo::{self as ec, ComboError, ComboInput, KeyLinkInput};
+use super::exec_combo::{self as ec, ComboError, KeyLinkInput};
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err};
 use crate::trust_proxy::TrustProxy;
@@ -94,92 +92,6 @@ pub(crate) async fn audit(
         },
     )
     .await;
-}
-
-// ── 조합 ──────────────────────────────────────────────────────────────
-
-pub async fn list_combos(State(st): St, RequireAccount(me, auth): RequireAccount) -> Response {
-    match ec::list_combos(&st.write, &me, &auth).await {
-        Ok(v) => json_ok(StatusCode::OK, json!({ "combos": v })),
-        Err(e) => fail(e),
-    }
-}
-
-pub async fn create_combo(
-    State(st): St,
-    RequireAccount(me, auth): RequireAccount,
-    parts: Parts,
-    raw: Bytes,
-) -> Response {
-    // 권한을 본문보다 먼저 본다 — 못 쓰는 계정에게 본문 오류를 알려 주지 않는다.
-    if !ec::can_manage(&me, &auth) {
-        return fail(ComboError::Forbidden);
-    }
-    let input = match body_json(&raw).and_then(|b| ComboInput::parse(&b)) {
-        Ok(v) => v,
-        Err(e) => return fail(e),
-    };
-    match ec::create_combo(&st.write, &me, &auth, &input).await {
-        Ok(id) => {
-            audit(
-                &st,
-                &parts,
-                &me,
-                "exec.combo.created",
-                &id,
-                json!({ "name": input.name }),
-            )
-            .await;
-            json_ok(StatusCode::CREATED, json!({ "id": id }))
-        }
-        Err(e) => fail(e),
-    }
-}
-
-pub async fn update_combo(
-    State(st): St,
-    RequireAccount(me, auth): RequireAccount,
-    Path(id): Path<String>,
-    parts: Parts,
-    raw: Bytes,
-) -> Response {
-    if !ec::can_manage(&me, &auth) {
-        return fail(ComboError::Forbidden);
-    }
-    let input = match body_json(&raw).and_then(|b| ComboInput::parse(&b)) {
-        Ok(v) => v,
-        Err(e) => return fail(e),
-    };
-    match ec::update_combo(&st.write, &me, &auth, &id, &input).await {
-        Ok(()) => {
-            audit(
-                &st,
-                &parts,
-                &me,
-                "exec.combo.updated",
-                &id,
-                json!({ "name": input.name }),
-            )
-            .await;
-            StatusCode::NO_CONTENT.into_response()
-        }
-        Err(e) => fail(e),
-    }
-}
-
-pub async fn delete_combo(
-    State(st): St,
-    RequireAccount(me, auth): RequireAccount,
-    Path(id): Path<String>,
-    parts: Parts,
-) -> Response {
-    match ec::delete_combo(&st.write, &me, &auth, &id).await {
-        Ok(()) => {
-            audit(&st, &parts, &me, "exec.combo.deleted", &id, json!({})).await;
-            StatusCode::NO_CONTENT.into_response()
-        }
-        Err(e) => fail(e),
-    }
 }
 
 // ── 키 연결 ───────────────────────────────────────────────────────────
@@ -267,88 +179,6 @@ pub async fn delete_key_link(
     }
 }
 
-// ── 에이전트 허용 목록 ────────────────────────────────────────────────
-
-pub async fn list_allowed(
-    State(st): St,
-    RequireAccount(me, auth): RequireAccount,
-    Path(agent_id): Path<String>,
-) -> Response {
-    match ec::list_allowed(&st.write, &me, &auth, &agent_id).await {
-        Ok(v) => json_ok(StatusCode::OK, json!({ "combos": v })),
-        Err(e) => fail(e),
-    }
-}
-
-pub async fn allow_add(
-    State(st): St,
-    RequireAccount(me, auth): RequireAccount,
-    Path((agent_id, combo_id)): Path<(String, String)>,
-    parts: Parts,
-) -> Response {
-    match ec::allow_add(&st.write, &me, &auth, &agent_id, &combo_id).await {
-        Ok(()) => {
-            audit(
-                &st,
-                &parts,
-                &me,
-                "exec.allow.added",
-                &agent_id,
-                json!({ "comboId": combo_id }),
-            )
-            .await;
-            StatusCode::NO_CONTENT.into_response()
-        }
-        Err(e) => fail(e),
-    }
-}
-
-pub async fn allow_remove(
-    State(st): St,
-    RequireAccount(me, auth): RequireAccount,
-    Path((agent_id, combo_id)): Path<(String, String)>,
-    parts: Parts,
-) -> Response {
-    match ec::allow_remove(&st.write, &me, &auth, &agent_id, &combo_id).await {
-        Ok(()) => {
-            audit(
-                &st,
-                &parts,
-                &me,
-                "exec.allow.removed",
-                &agent_id,
-                json!({ "comboId": combo_id }),
-            )
-            .await;
-            StatusCode::NO_CONTENT.into_response()
-        }
-        Err(e) => fail(e),
-    }
-}
-
-pub async fn set_default(
-    State(st): St,
-    RequireAccount(me, auth): RequireAccount,
-    Path((agent_id, combo_id)): Path<(String, String)>,
-    parts: Parts,
-) -> Response {
-    match ec::set_default(&st.write, &me, &auth, &agent_id, &combo_id).await {
-        Ok(()) => {
-            audit(
-                &st,
-                &parts,
-                &me,
-                "exec.allow.default_set",
-                &agent_id,
-                json!({ "comboId": combo_id }),
-            )
-            .await;
-            StatusCode::NO_CONTENT.into_response()
-        }
-        Err(e) => fail(e),
-    }
-}
-
 pub fn routes(
     st: ExecComboState,
     auth: crate::auth::AuthPools,
@@ -356,21 +186,10 @@ pub fn routes(
 ) -> crate::route_table::Routes<()> {
     use crate::route_table::Table;
     let t = Table::<Arc<ExecComboState>>::new()
-        .get("/exec/combos", list_combos)
-        .post("/exec/combos", create_combo)
-        .put("/exec/combos/{id}", update_combo)
-        .delete("/exec/combos/{id}", delete_combo)
         .get("/exec/key-links", list_key_links)
         .post("/exec/key-links", create_key_link)
         .put("/exec/key-links/{id}", update_key_link)
         .delete("/exec/key-links/{id}", delete_key_link)
-        .get("/exec/agents/{agentId}/combos", list_allowed)
-        .put("/exec/agents/{agentId}/combos/{comboId}", allow_add)
-        .delete("/exec/agents/{agentId}/combos/{comboId}", allow_remove)
-        .put(
-            "/exec/agents/{agentId}/combos/{comboId}/default",
-            set_default,
-        )
         .map(|r| {
             r.route_layer(axum::middleware::from_fn_with_state(
                 auth,
