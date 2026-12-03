@@ -1086,3 +1086,197 @@ async fn on_mode_closes_only_settled_roots() {
         (String::from("canceled"), true)
     );
 }
+
+/// 보고를 낸 턴이 **자기 뿌리**를 닫으려 할 때, 그 뿌리 아래 안 끝난 작업이 있으면 닫히지 않는다. 지키는 자리는 둘이다 —
+/// 판정의 앞 확인(`open_under`)과, 잠금 아래의 닫기 전 확인(`open_child`). 뒤쪽은 앞 확인을 지나쳐도(읽기 실패·경합) 남는
+/// 마지막 문이라 [`close_root`] 를 직접 불러 본다. 손자 작업(뿌리 칸으로만 이어진 행)도 같이 막는다.
+#[tokio::test]
+async fn report_does_not_close_own_root_over_open_child() {
+    use harkroom_server::core::turn_end_judge::{Close, Skip, TURN_CLOSE_PRIVILEGES, close_root};
+    use harkroom_server::core::work::{NewWork, create, set_state};
+    use harkroom_server::core::work_shadow::{delegation_closed_with, delegation_created_with};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => admin.clone(),
+    };
+    let missing = harkroom_server::write::missing_in(&w, TURN_CLOSE_PRIVILEGES, &[])
+        .await
+        .unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+    let human = one(
+        &admin,
+        "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text",
+        &["tejoc_rs_human"],
+    )
+    .await;
+    const AGENT: &str = "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text";
+    let agent = one(&admin, AGENT, &["tejoc_rs_agent"]).await;
+    let other = one(&admin, AGENT, &["tejoc_rs_other"]).await;
+    let op = one(
+        &admin,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, $2, md5(random()::text)) returning id::text",
+        &[&human, "tejoc-rs-op"],
+    )
+    .await;
+    let ch = one(
+        &admin,
+        "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'private', $2::uuid) returning id::text",
+        &["tejoc-rs", &human],
+    )
+    .await;
+    let e = Env {
+        admin: admin.clone(),
+        w,
+        human,
+        agent,
+        op,
+        ch,
+        mode: Mode::On,
+    };
+    let open = || (String::from("open"), false);
+    let report = Close {
+        by: "report",
+        state: "done",
+    };
+    let closes = |work: String| {
+        let admin = e.admin.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "select count(*) from work_event where work_id = $1::uuid and kind = 'state'",
+            )
+            .bind(&work)
+            .fetch_one(&admin)
+            .await
+            .unwrap()
+        }
+    };
+
+    // 위임자의 턴 — 일을 넘기고(하위 작업이 선다) 같은 턴에 보고까지 낸다.
+    let t = e.turn().await;
+    let deleg_msg = e
+        .reply(&t.cause, &e.agent, r#"{"kind":"delegation"}"#, &other)
+        .await;
+    let team = one(
+        &e.admin,
+        "insert into agent_team(name, created_by) values ($1, $2::uuid) returning id::text",
+        &["tejoc rs", &e.human],
+    )
+    .await;
+    let deleg = one(
+        &e.admin,
+        "insert into team_delegation(message_id, team_id, lead_account_id, channel_id, thread_root_id, deadline_at) \
+         values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, now() + interval '1 hour') returning id::text",
+        &[&deleg_msg, &team, &e.agent, &e.ch, &t.cause],
+    )
+    .await;
+    sqlx::query("insert into team_delegation_item(delegation_id, delegate_account_id) values ($1::uuid, $2::uuid)")
+        .bind(&deleg)
+        .bind(&other)
+        .execute(&e.admin)
+        .await
+        .unwrap();
+    assert_eq!(delegation_created_with(&e.w, &deleg).await.unwrap(), 1);
+    let child = one(
+        &e.admin,
+        "select id::text from work where delegation_id = $1::uuid",
+        &[&deleg],
+    )
+    .await;
+    let parent = one(
+        &e.admin,
+        "select parent_id::text from work where id = $1::uuid",
+        &[&child],
+    )
+    .await;
+    assert_eq!(parent, t.work, "하위 작업은 이 턴의 뿌리 밑에 선다");
+    e.says(&t, "user", r#"{"kind":"report"}"#).await;
+    e.read(&e.agent, &t.cause).await;
+
+    // ① 판정 — 보고라 닫을 판정(`report`)이지만 닫지 않는다. 하위 작업도 그대로다.
+    let j = e.finish(&t).await;
+    assert_eq!(j.verdict, Verdict::Settled);
+    assert_eq!(j.close, Some(report));
+    assert_eq!(
+        j.target.as_ref().map(|x| (x.work_id.as_str(), x.root)),
+        Some((t.work.as_str(), true))
+    );
+    assert_eq!((j.closed, j.skip), (false, Some(Skip::OpenUnder)));
+    assert_eq!(st(e.state(&t.work).await), open());
+    assert!(!e.state(&child).await.1);
+    assert_eq!(e.events(&t.work).await[0]["closeSkipped"], "open_under");
+
+    // ② 닫기 전 확인 — 앞 확인을 지나쳐 닫기에 닿아도 잠금 아래에서 `open_child` 로 막힌다. 상태도 사건도 그대로다.
+    let skip = close_root(&e.w, &t.work, &e.agent, &t.cause, &t.lease, report)
+        .await
+        .unwrap();
+    assert_eq!(skip, Some(Skip::OpenChild));
+    assert_eq!(st(e.state(&t.work).await), open());
+    assert_eq!(closes(t.work.clone()).await, 0);
+
+    // ③ 손자 — 하위 작업 밑에 선 작업은 뿌리 칸으로 이어진다. 하위 작업과 위임 의무가 닫힌 뒤에도 손자가 열려 있으면 뿌리는 안 닫힌다.
+    let grand = create(
+        &e.w,
+        &NewWork {
+            channel_id: &e.ch,
+            thread_root_id: &t.cause,
+            parent_id: Some(&child),
+            assignee_account_id: Some(&other),
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .unwrap()
+    .expect("grandchild work");
+    let grand_root = one(
+        &e.admin,
+        "select root_id::text from work where id = $1::uuid",
+        &[&grand],
+    )
+    .await;
+    assert_eq!(grand_root, t.work);
+    sqlx::query("update team_delegation_item set outcome = 'reported', closed_at = now() where delegation_id = $1::uuid")
+        .bind(&deleg)
+        .execute(&e.admin)
+        .await
+        .unwrap();
+    assert_eq!(
+        delegation_closed_with(&e.w, &deleg, None, "reported", None)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(e.state(&child).await.1);
+    assert!(!e.state(&grand).await.1, "위임 닫기는 손자를 닫지 않는다");
+    let skip = close_root(&e.w, &t.work, &e.agent, &t.cause, &t.lease, report)
+        .await
+        .unwrap();
+    assert_eq!(skip, Some(Skip::OpenChild));
+    let j = e.rejudge(&t).await;
+    assert_eq!((j.closed, j.skip), (false, Some(Skip::OpenUnder)));
+    assert_eq!(st(e.state(&t.work).await), open());
+    assert_eq!(closes(t.work.clone()).await, 0);
+
+    // ④ 아래가 다 끝나면 같은 보고로 닫힌다 — 닫힘 사건은 한 줄, 까닭은 `report`.
+    assert!(set_state(&e.w, &grand, "done", None).await.unwrap());
+    let j = e.rejudge(&t).await;
+    assert_eq!((j.closed, j.skip), (true, None));
+    assert_eq!(st(e.state(&t.work).await), (String::from("done"), true));
+    assert_eq!(closes(t.work.clone()).await, 1);
+    let by = one(
+        &e.admin,
+        "select payload->>'by' from work_event where work_id = $1::uuid and kind = 'state'",
+        &[&t.work],
+    )
+    .await;
+    assert_eq!(by, "report");
+    let skip = close_root(&e.w, &t.work, &e.agent, &t.cause, &t.lease, report)
+        .await
+        .unwrap();
+    assert_eq!(skip, Some(Skip::Closed));
+}
