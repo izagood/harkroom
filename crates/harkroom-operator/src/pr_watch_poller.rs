@@ -173,8 +173,8 @@ impl PrWatchPoller {
             }
         };
         let env = gh_env(&self.pr.home, Some(&tok.token));
-        let pr = match self.pr.gate.inspect(repo, number, &env, None, false) {
-            PrInspection::Ok { pr, .. } => pr,
+        let (pr, queue) = match self.pr.gate.inspect(repo, number, &env, None, false) {
+            PrInspection::Ok { pr, queue, .. } => (pr, queue),
             PrInspection::ViewFailed(_) => {
                 (self.log)(&format!("pr.watch: {repo}#{number} gh pr view 실패"));
                 return;
@@ -183,7 +183,18 @@ impl PrWatchPoller {
         let Some(picked) = pick_pr_status(&pr) else {
             return;
         };
-        let body = json!({"state": picked["state"], "headRefOid": picked["headRefOid"], "checks": picked["checks"]});
+        let mut body = json!({"state": picked["state"], "headRefOid": picked["headRefOid"], "checks": picked["checks"]});
+        // 큐 칸 — 큐 정보를 읽었을 때만 싣는다(열린 PR 에서만 읽힌다. 못 읽으면 칸이 없고 서버는 큐 판정을 하지 않는다).
+        // 큐를 쓰는 브랜치인데 큐 밖이면 마지막으로 빠진 까닭도 읽어 싣는다 — 빠졌다고 판정하고 줄을 세우는 것은 서버다.
+        if let Some(q) = &queue {
+            body["inQueue"] = json!(q.in_queue);
+            if q.enabled
+                && !q.in_queue
+                && let Some(reason) = self.pr.gate.removed_reason(repo, number, &env)
+            {
+                body["queueRemovedReason"] = json!(reason);
+            }
+        }
         let path = format!("/agent/pr-watches/{}/status", encode_component(id));
         match self.http(agent_id, "POST", &path, Some(body)) {
             Some((s, _)) if s < 400 => {}
@@ -306,6 +317,15 @@ mod tests {
     }
 
     fn setup(due: Value, view_fails: bool) -> T {
+        setup_with_queue(due, view_fails, None)
+    }
+
+    /// `queue`: (큐를 쓰는 브랜치인가, 큐 안인가, 마지막으로 빠진 까닭). None 이면 큐 정보를 못 읽는다(전과 같다).
+    fn setup_with_queue(
+        due: Value,
+        view_fails: bool,
+        queue: Option<(bool, bool, Option<&'static str>)>,
+    ) -> T {
         let execs: Seen = Arc::default();
         let logs: Seen = Arc::default();
         let forwards: Forwards = Arc::default();
@@ -321,6 +341,28 @@ mod tests {
                     .to_string(),
                     "",
                 ),
+                (Some("api"), Some("graphql")) => {
+                    let joined = args.join(" ");
+                    match queue {
+                        Some((enabled, inside, _)) if joined.contains("isMergeQueueEnabled") => res(
+                            0,
+                            &json!({"data": {"repository": {"pullRequest": {"id": "PR_1",
+                                "isMergeQueueEnabled": enabled, "isInMergeQueue": inside, "mergeQueueEntry": null}}}})
+                            .to_string(),
+                            "",
+                        ),
+                        Some((_, _, why)) if joined.contains("REMOVED_FROM_MERGE_QUEUE_EVENT") => {
+                            let nodes = why.map_or(json!([]), |w| json!([{"reason": w}]));
+                            res(
+                                0,
+                                &json!({"data": {"repository": {"pullRequest": {"timelineItems": {"nodes": nodes}}}}})
+                                    .to_string(),
+                                "",
+                            )
+                        }
+                        _ => res(1, "", "unexpected"),
+                    }
+                }
                 _ => res(1, "", "unexpected"),
             }
         };
@@ -419,6 +461,71 @@ mod tests {
                 .iter()
                 .any(|c| c.contains(&format!("pr view 7 -R {REPO}")))
         );
+    }
+
+    fn posted(t: &T) -> Value {
+        let fw = t.forwards.lock().unwrap();
+        let post = fw.iter().find(|f| f.1 == "POST").expect("POST 없음");
+        serde_json::from_str(post.3.as_deref().unwrap()).unwrap()
+    }
+
+    fn graphql_calls(t: &T, needle: &str) -> usize {
+        t.execs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.starts_with("api graphql") && c.contains(needle))
+            .count()
+    }
+
+    /// 큐 정보를 읽었으면 `inQueue` 를 싣는다. 큐 안이면 까닭은 묻지 않는다.
+    #[test]
+    fn in_queue_is_reported_without_asking_for_a_reason() {
+        let t = setup_with_queue(one_watch(), false, Some((true, true, Some("old reason"))));
+        t.poller.tick();
+        let body = posted(&t);
+        assert_eq!(body["inQueue"], true);
+        assert!(body.get("queueRemovedReason").is_none());
+        assert_eq!(graphql_calls(&t, "REMOVED_FROM_MERGE_QUEUE_EVENT"), 0);
+    }
+
+    /// 큐를 쓰는 브랜치인데 큐 밖 — `inQueue: false` 와 마지막으로 빠진 까닭. 까닭이 없으면 칸을 싣지 않는다.
+    #[test]
+    fn out_of_queue_carries_the_last_removal_reason() {
+        let t = setup_with_queue(
+            one_watch(),
+            false,
+            Some((true, false, Some("failed checks"))),
+        );
+        t.poller.tick();
+        let body = posted(&t);
+        assert_eq!(body["inQueue"], false);
+        assert_eq!(body["queueRemovedReason"], "failed checks");
+        assert_eq!(graphql_calls(&t, "REMOVED_FROM_MERGE_QUEUE_EVENT"), 1);
+
+        let t = setup_with_queue(one_watch(), false, Some((true, false, None)));
+        t.poller.tick();
+        let body = posted(&t);
+        assert_eq!(body["inQueue"], false);
+        assert!(body.get("queueRemovedReason").is_none());
+    }
+
+    /// 큐를 안 쓰는 브랜치 — 칸은 싣되(서버는 큐 감시에만 쓴다) 까닭을 읽으러 gh 를 더 부르지 않는다.
+    #[test]
+    fn branch_without_a_queue_asks_for_no_reason() {
+        let t = setup_with_queue(one_watch(), false, Some((false, false, Some("x"))));
+        t.poller.tick();
+        assert_eq!(posted(&t)["inQueue"], false);
+        assert_eq!(graphql_calls(&t, "REMOVED_FROM_MERGE_QUEUE_EVENT"), 0);
+    }
+
+    /// 큐 정보를 못 읽으면 칸이 없다 — 서버는 큐 판정을 하지 않는다(전과 같은 보고).
+    #[test]
+    fn unreadable_queue_info_sends_no_queue_field() {
+        let t = setup(one_watch(), false);
+        t.poller.tick();
+        let body = posted(&t);
+        assert!(body.get("inQueue").is_none() && body.get("queueRemovedReason").is_none());
     }
 
     /// 같은 계정의 토큰은 tick 하나에 한 번만 읽는다 — 감시·에이전트가 여럿이어도. 다음 tick 은 다시 읽는다.

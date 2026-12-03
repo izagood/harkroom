@@ -155,6 +155,13 @@ GitHub 의 `mergeStateStatus: UNSTABLE` 은 「초록이 아닌 체크가 있지
   (오류 아님, 아무것도 하지 않고 보고도 없다), 큐가 머지했으면 `not_open`(pr.state `MERGED`). 큐가 PR 을 빼냈으면(OPEN·큐에 없음)
   다시 부르는 것은 새 머지 요청이다 — 관문을 처음부터 다시 지난다. 이미 MERGED·CLOSED 인 PR 에는 「⛔ 머지 실패」 줄을 쓰지 않고
   기다리던 카드만 닫는다(`merge-closed`).
+- **큐에서 빠진 것은 서버가 알린다.** 큐에 넣으면 서버가 그 PR 에 감시를 걸고, 오퍼레이터 폴러가 60초마다 PR 상태와 함께
+  「큐에 있는지」(`inQueue`)를 보고한다. PR 은 열려 있는데 큐 밖이면(큐 CI 실패·충돌·손으로 뺌·head 바뀜) 서버가 감시를 끝내고
+  `📤 owner/repo#N 머지 큐에서 빠짐 — PR 은 열려 있다 · 까닭: … · head … (머지 큐 감시)` 줄을 세우며, 큐에 넣은 에이전트와 그 일을
+  넘긴 위임자를 깨운다. 까닭은 GitHub 타임라인의 마지막 `RemovedFromMergeQueueEvent.reason` 이다(읽지 못하면 줄에 없다).
+  넣은 직후의 한 번 읽기로 끝내지 않으려고 「큐 밖」 판정은 큐 칸이 실린 보고가 두 번 이어질 때만 한다 — 가장 빠르면 두 주기다.
+  **이 줄을 받은 에이전트는 다시 큐에 넣지 않는다** — 까닭을 먼저 확인해 보고한다(같은 까닭이면 다시 넣어도 또 빠진다).
+  큐 칸을 보내지 않는 옛 오퍼레이터에서는 이 줄이 서지 않는다(전처럼 감시가 만료된다).
 - 실측(10-16, 시험 저장소, 래퍼 본체 + 모의 서버): 큐 브랜치의 ready PR 은 `CLEAN` 으로 온다. 큐에 든 PR 에 다시 넣으면 GitHub 은
   `Pull request is already in the queue`(UNPROCESSABLE), head 가 바뀐 뒤 옛 head 로 넣으면 `expected head oid does not match the current head oid` 로 거절한다.
 - 이미 큐에 있는 PR 은 어느 길에서든 읽기 전용으로 알아보고 끝낸다: 1회 승인 사전 확인(승인을 쓰지 않는다), 권한 거절
