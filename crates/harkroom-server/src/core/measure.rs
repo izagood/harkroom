@@ -40,6 +40,9 @@ pub const KIND_TURN_CAP_WAIT: &str = "turn.cap_wait";
 pub const KIND_TURN_JUDGE_DROPPED: &str = "turn.judge_dropped";
 /// 줄이 차서 버린 글 → 작업 라우팅 — `value` 는 그 1분 동안 버린 수, `detail.queueMax` 는 줄 상한. `work_route::after_post`.
 pub const KIND_WORK_ROUTE_DROPPED: &str = "work.route_dropped";
+/// 잡은 작업(`work_claim`)과 그 턴의 작업(턴 끝 판정 규칙)이 다른 턴 한 건 — `ref_id` 는 임대 id, `detail.via` 는 턴의 작업을 찾은 길.
+/// `work_run::turn_started_with`(상태 스위치가 켜져 있을 때만).
+pub const KIND_WORK_CLAIM_MISMATCH: &str = "work.claim_mismatch";
 /// 늦은 판정이 주운 임대 한 건(FX2b) — `detail.case`(`unjudged`·`expired`·`resync`)·`detail.mode`(`shadow`·`on`). `ref_id` 는 임대 id.
 /// `turn_end_judge::late_sweep`.
 pub const KIND_TURN_JUDGE_LATE: &str = "turn.judge_late";
