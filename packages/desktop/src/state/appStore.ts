@@ -608,6 +608,7 @@ export function keepThreadFacts(prev: MessageRow | undefined, next: MessageRow):
       openAskAccountIds: prev.openAskAccountIds, openAskLinks: prev.openAskLinks,
       openGateAccountIds: prev.openGateAccountIds,
       failureCount: prev.failureCount, unresolvedFailureCount: prev.unresolvedFailureCount,
+      credentialFailureCount: prev.credentialFailureCount,
       lastKind: prev.lastKind, lastAuthorId: prev.lastAuthorId,
     };
   }
