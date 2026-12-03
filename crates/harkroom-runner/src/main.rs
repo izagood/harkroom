@@ -439,7 +439,25 @@ fn main() {
         }
     };
 
-    let ledger = Arc::new(Mutex::new(Ledger::new(&[], now_ms())));
+    // 앞 세대 러너가 끝냈지만 읽음 처리를 못 한 entry(오퍼레이터가 `HARKROOM_HANDOVER_DONE` 으로 심는다) — 처음부터
+    // 「끝났다」로 둔다. 다시 띄우지 않고 첫 폴에 읽음 처리만 한다.
+    let handover_done = {
+        let mut v: Vec<i64> = harkroom_runner::poll_loop::parse_entry_ids(
+            env.get("HARKROOM_HANDOVER_DONE").map(String::as_str),
+        )
+        .into_iter()
+        .collect();
+        v.sort_unstable();
+        v
+    };
+    if !handover_done.is_empty() {
+        eprintln!(
+            "[main] 앞 러너가 끝낸 entry {}개를 넘겨받았다 — 다시 띄우지 않고 읽음 처리만 한다",
+            handover_done.len()
+        );
+    }
+    let ledger = Arc::new(Mutex::new(Ledger::new(&handover_done, now_ms())));
+    let exit_ledger = Arc::clone(&ledger);
     let slots = MentionSlots::default();
     // 턴 비밀 뿌리는 오퍼레이터가 준 값 그대로(없으면 임대 값 가리기만 건너뛴다).
     let book = Arc::new(LeaseBook::with_life(
@@ -615,6 +633,24 @@ fn main() {
     if one_job && !harkroom_runner::cleanup_report::flush(SHUTDOWN_GRACE) {
         eprintln!("[shutdown] 폴더 정리가 유예 안에 끝나지 않았다");
     }
+    // 끝냈지만 읽음 처리를 못 한 entry(링크가 끊긴 사이 끝난 턴)를 마저 넘긴다 — 두면 다음 세대 러너가 같은 글에 턴을 또 띄운다.
+    harkroom_runner::exit_flush::flush_done_unread(
+        &exit_ledger,
+        &harkroom_runner::exit_flush::FlushDeps {
+            notify: &|holding, done| link.notify_poll_stopped(holding, done),
+            wait_link: &|limit| link.when_connected(limit),
+            mark_read: &|ids| {
+                clients
+                    .mcp()
+                    .mark_read(ids)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            },
+            now: &now_ms,
+            log: &|line| eprintln!("{line}"),
+        },
+        harkroom_runner::exit_flush::DONE_FLUSH_WAIT,
+    );
     link.stop();
     println!("종료");
 }
