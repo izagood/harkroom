@@ -602,7 +602,9 @@ class _CardUiViewState extends State<CardUiView> {
         return A2uiModal(
           key: Key('card-modal-$id'),
           from: app != null && app.accounts.containsKey(author) ? app.displayNameOf(author) : null,
-          buttonLike: const ['Button', 'ChoicePicker'].contains(trig['component']),
+          // trigger 아래 어디든 Button·ChoicePicker 가 있으면 그 열기 자리가 이미 ⧉ 를 단다 — 칸 뒤 표지를 겹치지 않는다(designer n8).
+          buttonLike: modalTriggerSubtree(byId, c['trigger'] as String)
+              .any((tid) => const ['Button', 'ChoicePicker'].contains(byId[tid]?['component'])),
           trigger: _node(context, router, byId, trig, depth + 1),
           buildContent: (ctx) => _node(ctx, router, byId, body, depth + 1),
         );
@@ -890,10 +892,25 @@ String _hm(DateTime? at) {
 @visibleForTesting
 Set<String> modalTriggerIds(Map<String, Map> byId) {
   final out = <String>{};
+  for (final c in byId.values) {
+    if (c['component'] == 'Modal' && c['trigger'] is String) out.addAll(modalTriggerSubtree(byId, c['trigger'] as String));
+  }
+  return out;
+}
+
+/// trigger 한 칸 아래 id(자신 포함). 안쪽 Modal 을 만나면 그 `trigger` 만 따라가고 `content` 는 세지 않는다 —
+/// content 는 겹창 안에서 원래 누름 길로 그려지기 때문이다(security n1, 렌더와 캡션 계산을 맞춘다).
+@visibleForTesting
+Set<String> modalTriggerSubtree(Map<String, Map> byId, String root) {
+  final out = <String>{};
   void walk(String? id, int depth) {
     if (id == null || depth > a2uiMaxDepth || !out.add(id)) return;
     final c = byId[id];
     if (c == null) return;
+    if (c['component'] == 'Modal') {
+      walk(c['trigger'] is String ? c['trigger'] as String : null, depth + 1);
+      return;
+    }
     final kids = c['children'];
     if (kids is List) {
       for (final ch in kids) {
@@ -908,14 +925,8 @@ Set<String> modalTriggerIds(Map<String, Map> byId) {
         walk(t is Map && t['child'] is String ? t['child'] as String : null, depth + 1);
       }
     }
-    if (c['component'] == 'Modal') {
-      walk(c['trigger'] is String ? c['trigger'] as String : null, depth + 1);
-      walk(c['content'] is String ? c['content'] as String : null, depth + 1);
-    }
   }
 
-  for (final c in byId.values) {
-    if (c['component'] == 'Modal' && c['trigger'] is String) walk(c['trigger'] as String, 0);
-  }
+  walk(root, 0);
   return out;
 }

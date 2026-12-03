@@ -164,7 +164,7 @@ class A2uiModal extends StatefulWidget {
   final Widget trigger;
   final WidgetBuilder buildContent;
 
-  /// trigger 가 Button·ChoicePicker 라 이미 [A2uiModalOpenLabel](⧉ 달린 열기 자리)로 그려졌다 — 표지를 겹쳐 달지 않는다.
+  /// trigger 아래(자손 포함)에 Button·ChoicePicker 가 있어 이미 [A2uiModalOpenLabel](⧉ 달린 열기 자리)로 그려졌다 — 표지를 겹쳐 달지 않는다.
   /// 아니면(글자·아이콘 등) trigger 뒤에 ⧉ 열기 표지를 단다(designer #2794 고칠 것 2).
   final bool buttonLike;
 

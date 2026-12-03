@@ -297,6 +297,52 @@ void main() {
     expect(calls, hasLength(1));
   });
 
+  testWidgets('B 틀 Modal: trigger 안 Modal 의 content 버튼은 진짜 버튼 — 캡션이 남는다(security n1)', (tester) async {
+    final ui = _ui([
+      {'id': 'root', 'component': 'Modal', 'trigger': 'inner', 'content': 'c'},
+      {'id': 'inner', 'component': 'Modal', 'trigger': 't', 'content': 'ic'},
+      {'id': 't', 'component': 'Text', 'text': 'open me'},
+      {'id': 'ic', 'component': 'Button', 'label': 'Send', 'value': 'send'},
+      {'id': 'c', 'component': 'Text', 'text': 'outer'},
+    ]);
+    final byId = <String, Map>{
+      for (final c in ((ui[1] as Map)['updateComponents'] as Map)['components'] as List) (c as Map)['id'] as String: c,
+    };
+    expect(modalTriggerIds(byId), {'inner', 't'});
+    await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(ui), api: _api)));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('card-caption')), findsOneWidget);
+  });
+
+  testWidgets('B 틀 Modal: Column 안 Button trigger 는 ⧉ 하나만(designer n8), 라벨 없는 ChoicePicker 는 「열기」(n9)', (tester) async {
+    final ui = _ui([
+      {'id': 'root', 'component': 'Column', 'children': ['m', 'm2']},
+      {'id': 'm', 'component': 'Modal', 'trigger': 'col', 'content': 'c'},
+      {'id': 'col', 'component': 'Column', 'children': ['hd', 'b']},
+      {'id': 'hd', 'component': 'Text', 'text': 'head'},
+      {'id': 'b', 'component': 'Button', 'label': 'Open', 'value': 'open'},
+      {'id': 'c', 'component': 'Text', 'text': 'inside'},
+      {'id': 'm2', 'component': 'Modal', 'trigger': 'p', 'content': 'c2'},
+      {
+        'id': 'p',
+        'component': 'ChoicePicker',
+        'options': [
+          {'label': 'A', 'value': 'a'},
+          {'label': 'B', 'value': 'b'},
+        ],
+      },
+      {'id': 'c2', 'component': 'Text', 'text': 'more'},
+    ]);
+    await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(ui), api: _api)));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('a2ui-modal-open-label-mark')), findsNWidgets(2));
+    expect(find.byKey(const Key('a2ui-modal-open-mark')), findsNothing);
+    expect(find.text('열기'), findsOneWidget);
+    expect(find.text('A'), findsNothing);
+  });
+
   testWidgets('Modal: 글자 trigger 에 ⧉ 열기 표지, 화면 읽기에 버튼·「창 열기」', (tester) async {
     final handle = tester.ensureSemantics();
     final ui = _ui([
