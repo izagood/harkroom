@@ -465,6 +465,12 @@ pub fn spawn_server_link(
     if login_path.is_none() {
         eprintln!("로그인 셸 PATH 를 못 읽었다 — 러너가 하네스를 못 찾을 수 있다");
     }
+    // 켜는 값(EE2) — env 가 있으면 env, 없으면 이 커뮤니티 `operator.json`. 뜰 때 한 번 읽고 러너에도 이 값을 넘긴다.
+    let switches = crate::switches::Switches::read(
+        |k| std::env::var(k).ok(),
+        local.read_config().ok().as_ref(),
+    );
+    eprintln!("{}", switches.log_line());
     // 머지·`pr.status` 가 쓸 몫(caps 클로저가 local·home 을 가져가기 전에 떼어 둔다).
     let merge_cfg = local.clone();
     // 배정 조정기가 쓸 몫(s21c-1b-2b) — 같은 이유로 먼저 떼어 둔다.
@@ -669,6 +675,7 @@ pub fn spawn_server_link(
             runners: std::sync::Arc::clone(&state.runners),
             link: std::sync::Arc::clone(&bridge.runner_link),
             local: assign_cfg.clone(),
+            wake_turn: switches.wake_turn.on,
             mcp_registry: operator_dir.join("mcp-servers.json"),
             claude_config: mcp.and_then(|m| m.claude_config_path().map(Path::to_path_buf)),
             oauth,
@@ -776,13 +783,10 @@ pub fn spawn_server_link(
     let work_claims = std::sync::Arc::new(std::sync::Mutex::new(
         crate::work_claims::WorkClaims::default(),
     ));
-    // I2d — 러너 링크 쪽에도 건다(턴 칸 답에 쥔 줄의 작업 id 를 싣는다). 좁히지 않은 잡기는 스위치(`HARKROOM_WORK_PULL=on`, 기본 꺼짐).
+    // I2d — 러너 링크 쪽에도 건다(턴 칸 답에 쥔 줄의 작업 id 를 싣는다). 좁히지 않은 잡기는 스위치(`HARKROOM_WORK_PULL=on`
+    // 또는 `operator.json` 의 `workPull`, 기본 꺼짐 — `switches.rs`).
     let _ = bridge.work_claims.set(std::sync::Arc::clone(&work_claims));
-    if crate::work_claims::pull_enabled(
-        std::env::var(crate::work_claims::WORK_PULL_ENV)
-            .ok()
-            .as_deref(),
-    ) {
+    if switches.work_pull.on {
         lock_claims(&work_claims).set_pull(true);
         eprintln!("잡기(I2d): 좁히지 않은 잡기 켬 — 빈 칸만큼 판에서 잡는다");
     }
@@ -1012,12 +1016,9 @@ pub fn spawn_server_link(
     let close_frames = std::sync::Arc::clone(&frames);
     let reap_runners = std::sync::Arc::clone(&state.runners);
     let wake_link = link.clone();
-    // E2b(스위치 `HARKROOM_WAKE_TURN=on`, 기본 꺼짐) — 깨움을 그 에이전트의 지금 세대 러너로 넘긴다.
-    let wake_forward_on = crate::wake_forward::enabled(
-        std::env::var(crate::wake_forward::WAKE_TURN_ENV)
-            .ok()
-            .as_deref(),
-    );
+    // E2b(스위치 `HARKROOM_WAKE_TURN=on` 또는 `operator.json` 의 `wakeTurn`, 기본 꺼짐 — `switches.rs`) — 깨움을 그 에이전트의
+    // 지금 세대 러너로 넘긴다.
+    let wake_forward_on = switches.wake_turn.on;
     let (wake_runners, wake_runner_link) = (
         std::sync::Arc::clone(&state.runners),
         std::sync::Arc::clone(&bridge_link_adopt),

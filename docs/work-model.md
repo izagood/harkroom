@@ -40,14 +40,19 @@
 
 - **폴** — 상주 러너는 `inbox.poll` 을 물고 기다린다.
 - **깨움 프레임** — 서버가 대기 중인 깨움 행을 그 에이전트가 배정된 오퍼레이터에 `wake` 프레임으로 보내고,
-  오퍼레이터가 받았다고 답하면(`wake.ack`) 전달된 것으로 적는다(`core/wake_deliver.rs`). 오퍼레이터에
-  `HARKROOM_WAKE_TURN=on` 이 있으면 그 프레임을 러너로 넘겨 폴 대기를 끊는다. 풀 러너(§5)는 이 프레임으로 빌려 온다.
+  오퍼레이터가 받았다고 답하면(`wake.ack`) 전달된 것으로 적는다(`core/wake_deliver.rs`). 오퍼레이터의
+  깨움 스위치가 켜져 있으면 그 프레임을 러너로 넘겨 폴 대기를 끊는다. 풀 러너(§5)는 이 프레임으로 빌려 온다.
 
 | 스위치 | 읽는 곳 | 기본 | 하는 일 |
 |---|---|---|---|
-| `HARKROOM_WAKE_TURN` | 오퍼레이터·러너 | 꺼짐 | 깨움 프레임을 러너로 넘겨 바로 잡게 한다 |
+| `HARKROOM_WAKE_TURN`(또는 `operator.json` 의 `wakeTurn`) | 오퍼레이터(러너에는 오퍼레이터가 넘긴다) | 꺼짐 | 깨움 프레임을 러너로 넘겨 바로 잡게 한다 |
 | `HARKROOM_WAKE_REDELIVER` | 서버 | `off` | 전달된 뒤 턴이 서지 않은 깨움을 센다(기록만) |
 | `HARKROOM_AGENT_TURN_CAP` | 서버 | `16` | 에이전트 하나가 동시에 잡을 수 있는 스레드 수(`0`·`off` 는 상한 없음) |
+
+오퍼레이터 쪽 스위치 둘(`HARKROOM_WAKE_TURN`·`HARKROOM_WORK_PULL`)은 env 대신 그 커뮤니티의 `operator.json` 최상위에
+`"wakeTurn": true`·`"workPull": true` 로도 켤 수 있다(`crates/harkroom-operator/src/switches.rs`). env 는 오퍼레이터를 띄운
+쪽이 그때 갖고 있던 값이라 앱이 판올림 뒤 스스로 다시 뜨면 빠질 수 있다 — 파일의 값은 판올림·재시작에도 남는다.
+env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으므로 파일을 고친 뒤에는 오퍼레이터를 다시 띄운다.
 
 ## 3. 작업과 끝맺기 — 턴이 끝났다고 일이 끝난 것은 아니다
 

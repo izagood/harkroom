@@ -260,6 +260,8 @@ pub const COORDINATOR_OWNED_ENV: &[&str] = &[
     "HARKROOM_PROVIDER_LANE",
     "HARKROOM_HANDOVER_HOLD",
     "HARKROOM_HANDOVER_DONE",
+    // 오퍼레이터가 뜰 때 읽은 값(env 또는 `operator.json`)을 늘 명시해 넘긴다(EE2, `switches.rs`).
+    "HARKROOM_WAKE_TURN",
 ];
 
 /// 러너 명령을 세운다 — 오퍼레이터 env 를 물려받되(`withUserEnv`) 조정기 몫 이름은 먼저 걷고, 요청 env 를 얹는다.

@@ -191,6 +191,10 @@ pub trait AssignmentDeps: Send + Sync {
     fn chrome_host(&self) -> bool {
         false
     }
+    /// 깨움 넘기기 스위치(EE2) — 오퍼레이터가 뜰 때 env·`operator.json` 에서 읽은 값. 기본은 꺼짐.
+    fn wake_turn(&self) -> bool {
+        false
+    }
     /// 러너 하나를 더 빌릴 턴 칸이 있는가(I1b). `idle_pool_runners` 는 떠 있지만 아직 턴을 안 잡았을 수 있는 풀 러너 id —
     /// 그것까지 쓴 칸으로 쳐야 몰린 깨움이 전부 빌리지 않는다. 기본은 있다(상한 없음).
     fn pool_room(&self, _idle_pool_runners: &[String]) -> bool {
@@ -612,6 +616,9 @@ impl AssignmentReconciler {
         // 늘 명시한다 — 키 모드에서 풀 모드로 바꿔 띄울 때 옛 값을 물려받지 않는다(security J2).
         put(PROVIDER_LANE_ENV, bit(eff_lane(local, over)));
         put(RUNNER_ONE_JOB_ENV, bit(pool_on(local)));
+        // 늘 명시한다(EE2) — 러너가 오퍼레이터 env 에 기대지 않고, 오퍼레이터가 읽은 값(env 또는 `operator.json`)과 같은 값으로 돈다.
+        let wake = crate::switches::wake_turn_env_value(self.deps.wake_turn());
+        put("HARKROOM_WAKE_TURN", wake);
         env
     }
 
@@ -1135,6 +1142,7 @@ mod tests {
         spawn_err: Mutex<Option<SpawnError>>,
         existing: Mutex<bool>,
         chrome: Mutex<bool>,
+        wake: Mutex<bool>,
         n: Mutex<u32>,
         owner_asked: Mutex<u32>,
         picks: Mutex<Vec<RunnerPick>>,
@@ -1248,6 +1256,9 @@ mod tests {
         }
         fn chrome_host(&self) -> bool {
             *self.chrome.lock().unwrap()
+        }
+        fn wake_turn(&self) -> bool {
+            *self.wake.lock().unwrap()
         }
         fn operator_owner_id(&self) -> Option<String> {
             *self.owner_asked.lock().unwrap() += 1;
@@ -1576,6 +1587,7 @@ mod tests {
             ("HARKROOM_CHROME_HOST", "0"),
             ("HARKROOM_PROVIDER_LANE", "0"),
             ("HARKROOM_RUNNER_ONE_JOB", "0"),
+            ("HARKROOM_WAKE_TURN", "off"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -1608,6 +1620,16 @@ mod tests {
         r.on_assign("u", def(CredentialScope::Community, None), None)
             .unwrap();
         assert_eq!(f.spawns.lock().unwrap()[0].1["HARKROOM_CHROME_HOST"], "1");
+    }
+
+    /// EE2 — 오퍼레이터가 읽은 깨움 스위치를 러너 env 에 늘 명시한다(켜졌으면 러너가 읽는 낱말 `on`).
+    #[test]
+    fn wake_turn_switch_is_passed_to_the_runner() {
+        let (f, r) = setup();
+        *f.wake.lock().unwrap() = true;
+        r.on_assign("u", def(CredentialScope::Community, None), None)
+            .unwrap();
+        assert_eq!(f.spawns.lock().unwrap()[0].1["HARKROOM_WAKE_TURN"], "on");
     }
 
     #[test]
