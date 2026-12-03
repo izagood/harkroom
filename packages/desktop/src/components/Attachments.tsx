@@ -12,6 +12,7 @@ import { ImageLightbox } from './ImageLightbox';
 import { useT, useLocale } from '../i18n/useT';
 import { useLatestKnownVersion, noteArtifactOpener } from './ArtifactPreview';
 import { findAppWindow } from '../lib/appWindows';
+import { InlineArtifact } from './InlineArtifact';
 
 /**
  * 그림을 연 **칸**의 넘겨 보기 범위 — 채널 본문(`ChannelPane`)과 스레드 패널(`ThreadPanel`)이 준다.
@@ -579,7 +580,9 @@ export function Attachments({ attachments, from = 'channel', message }: {
     <div className="mt-1 space-y-1">
       {attachments.filter((a) => !covers.has(a.id)).map((a) => (
         <div key={a.id}>
-          {a.artifact
+          {a.artifact?.display === 'inline'
+            ? <InlineArtifact attachment={a} from={from} />
+            : a.artifact
             ? <ArtifactCard attachment={a} from={from} cover={attachments.find((c) => c.id === a.artifact!.coverAttachmentId) ?? null} />
             : <Attachment attachment={a} message={message} />}
         </div>

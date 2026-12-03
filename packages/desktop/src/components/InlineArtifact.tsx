@@ -1,0 +1,138 @@
+import { useEffect, useId, useRef, useState } from 'react';
+import {
+  INLINE_VIEWER_DEFAULT_HEIGHT,
+  INLINE_VIEWER_MAX_HEIGHT,
+  INLINE_VIEWER_MIN_HEIGHT,
+  type AttachmentRow,
+} from '@harkroom/shared';
+import { getController } from '../state/controller';
+import { allowPreviewOnce } from '../lib/previewAllowance';
+import { requestInlineSlot } from '../lib/inlineViewerSlots';
+import { findAppWindow } from '../lib/appWindows';
+import { useT } from '../i18n/useT';
+import { noteArtifactOpener } from './ArtifactPreview';
+
+/**
+ * 글 안 뷰어(V2) — `artifact.publish` 에 `display: "inline"` 으로 올린 HTML 을 **글 안에 바로** 그린다.
+ * 기준: 계획 ②절, 소유자 결정 2026-12-03 「뷰어 안 스크립트 없음, 간단한 것은 글 안에 바로 그리기」.
+ *
+ * ## 격리
+ * - iframe `sandbox=""`(허용 값 없음): 스크립트·폼·팝업·같은 origin·상위 이동이 모두 막힌다.
+ *   `allow-scripts`·`allow-same-origin` 은 주지 않는다. 서버도 inline 버전에는 스크립트 길 없는 CSP 를 단다(V1).
+ * - 앱↔페이지 통로(postMessage 등)는 0 개다. 높이는 페이지가 아니라 에이전트가 준 힌트(120~720, 기본 360)로 정하고,
+ *   넘치는 내용은 iframe 안에서 스크롤한다.
+ * - 「에이전트가 그린 HTML」 표지와 [크게 보기]는 **iframe 밖에서 앱이 그린다** — 페이지가 앱 화면을 흉내 내도
+ *   표지는 가릴 수 없다.
+ * - 첫 `load` 다음의 `load` 는 페이지 스스로의 이동으로 보고 프레임을 내린다(`ArtifactPreview` 와 같은 규칙).
+ *
+ * ## 자원
+ * 화면 ±1장 안에 있을 때만 iframe 을 띄우고(IntersectionObserver), 동시에 6개까지만 둔다(`inlineViewerSlots`).
+ * 화면 밖으로 나가면 내린다. 다시 들어오면 서명 경로를 새로 받는다(60초짜리라 쥐고 있지 않는다).
+ */
+export function clampInlineHeight(h: number | null | undefined): number {
+  if (typeof h !== 'number' || !Number.isFinite(h)) return INLINE_VIEWER_DEFAULT_HEIGHT;
+  return Math.min(INLINE_VIEWER_MAX_HEIGHT, Math.max(INLINE_VIEWER_MIN_HEIGHT, Math.round(h)));
+}
+
+type Phase =
+  | { kind: 'idle' }
+  | { kind: 'loading' }
+  | { kind: 'ready'; url: string }
+  | { kind: 'navigated' }
+  | { kind: 'error' };
+
+export function InlineArtifact({ attachment, from }: { attachment: AttachmentRow; from: 'channel' | 'thread' }) {
+  const t = useT();
+  const ref = attachment.artifact!;
+  const height = clampInlineHeight(ref.height);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const [near, setNear] = useState(false);
+  const [slot, setSlot] = useState(false);
+  const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
+  const loads = useRef(0);
+  const key = useId();
+
+  // 화면 ±1장 안인가. IntersectionObserver 가 없는 곳(옛 WebKit 등)에서는 늘 안으로 본다 — 상한 6개가 남는다.
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    if (typeof IntersectionObserver === 'undefined') { setNear(true); return; }
+    const io = new IntersectionObserver(
+      (entries) => { for (const e of entries) setNear(e.isIntersecting); },
+      { rootMargin: '100% 0px 100% 0px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+
+  // 가까우면 자리를 청하고, 멀어지면 내놓는다.
+  useEffect(() => {
+    if (!near) { setSlot(false); return; }
+    let alive = true;
+    const release = requestInlineSlot(key, () => { if (alive) setSlot(true); });
+    return () => { alive = false; release(); setSlot(false); };
+  }, [near, key]);
+
+  // 자리를 받으면 서명 경로를 받아 띄운다. 자리를 잃으면 내린다.
+  useEffect(() => {
+    if (!slot) { setPhase((p) => (p.kind === 'navigated' ? p : { kind: 'idle' })); return; }
+    let alive = true;
+    loads.current = 0;
+    setPhase({ kind: 'loading' });
+    getController().issuePreview(attachment.id).then(async (ticket) => {
+      if (!alive) return;
+      // src 를 넣기 전에 그 URL 하나만 내비게이션 훅에 허용해 둔다(`ArtifactPreview` 와 같다).
+      await allowPreviewOnce(ticket.url);
+      if (alive) setPhase({ kind: 'ready', url: ticket.url });
+    }).catch(() => { if (alive) setPhase({ kind: 'error' }); });
+    return () => { alive = false; };
+  }, [slot, attachment.id]);
+
+  const openLarge = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const popped = findAppWindow({ kind: 'artifact', channelId: '', attachmentId: attachment.id });
+    if (popped) { popped.win.focus(); return; }
+    noteArtifactOpener(e.currentTarget, e.detail === 0);
+    getController().openArtifactPreview(attachment, from);
+  };
+
+  return (
+    <div className="w-[min(40rem,100%)] overflow-hidden rounded-card border border-border bg-surface" data-testid="inline-artifact">
+      <div className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-meta">
+        <span className="shrink-0 rounded-row bg-surface-sunken px-1.5 text-fg-muted" data-testid="inline-artifact-badge">{t('artifact.inline.badge')}</span>
+        <span className="min-w-0 flex-1 truncate text-fg" title={ref.title}>{ref.title}</span>
+        <button
+          type="button"
+          className="shrink-0 rounded-row px-1.5 text-fg-muted hover:bg-surface-sunken hover:text-fg"
+          onClick={openLarge}
+          aria-label={t('artifact.inline.openLargeAria', { title: ref.title })}
+          data-testid="inline-artifact-open"
+        >{t('artifact.inline.openLarge')}</button>
+      </div>
+      <div ref={boxRef} style={{ height }} className="relative bg-surface-sunken" data-testid="inline-artifact-box" data-height={height}>
+        {phase.kind === 'ready' ? (
+          <iframe
+            key={phase.url}
+            src={phase.url}
+            title={ref.title}
+            data-testid="inline-artifact-frame"
+            // 허용 값 없음 — 스크립트·폼·팝업·같은 origin 모두 막힌다. 위 머리 주석 참고.
+            sandbox=""
+            referrerPolicy="no-referrer"
+            loading="lazy"
+            className="h-full w-full border-0 bg-white"
+            onLoad={() => {
+              loads.current += 1;
+              if (loads.current > 1) setPhase({ kind: 'navigated' });
+            }}
+          />
+        ) : (
+          <div className="flex h-full items-center justify-center p-4 text-center text-body text-fg-muted" data-testid="inline-artifact-state" data-state={phase.kind}>
+            {phase.kind === 'loading' && t('artifact.panel.loading')}
+            {phase.kind === 'navigated' && t('artifact.panel.navigated')}
+            {phase.kind === 'error' && t('artifact.panel.failed')}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
