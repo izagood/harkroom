@@ -6,8 +6,12 @@
 //!   → 비밀번호 확인(해시가 없거나 틀리면 401 `invalid_credentials`) → 한 트랜잭션(관리자 잠금·마지막 관리자 409 →
 //!   내 행 잠금 → 주인인 에이전트가 있으면 409 `owns_agents` → 묘비 이름·이름·사진·로그인 id·비밀번호 지우기 → 푸시 기기·
 //!   세션 지우기 → PAT 거두기 → 내 오퍼레이터의 배정 지우기·오퍼레이터 폐기 → 예약 글 취소 → 자동화 지우기 →
-//!   API 연결·비밀 지우기) → 상한 비우기 → 폐기한 오퍼레이터 소켓 4401 로 끊기 + `operator.changed` → 사진 파일 정리
-//!   → 감사 `account.deleted`(handle 없이) → 204.
+//!   API 연결의 `api.call` 부여·API 연결·비밀 지우기 → 내가 건 차단 지우기) → 상한 비우기 → 폐기한 오퍼레이터 소켓 4401 로 끊기 + `operator.changed` → 사진 파일 정리
+//!   → 지워진 `api.call` 부여를 받았던 계정마다 `grant.changed` → 감사 `account.deleted`(handle 없이) → 204.
+//! - API 연결을 지울 때는 그 연결의 `api.call` 부여(scope `connector:<id>`)도 같이 지운다 — `DELETE /connectors/{id}`
+//!   ([`super::connectors_write`])와 같은 정리다. 남은 부여는 연결이 없어 쓸 수 없지만 누가 무엇을 받았는지가 남는다.
+//! - 계정은 행을 지우지 않고 표시만 하므로(soft delete) `account_block` 의 FK cascade 가 돌지 않는다. 최소 보관 원칙에 따라
+//!   **내가 건 차단**(`blocker_id = 나`)은 지운다. 남이 나를 차단한 행은 그 사람의 데이터라 남긴다. 신고 행도 남긴다.
 //! - **오퍼레이터 소켓**: TS 는 같은 프로세스의 허브를 불러 끊는다. 오퍼레이터 코어가 Rust 로 온 뒤로는 TS 허브가 비어
 //!   있어서 이 줄을 `operator_guard` 가 503 으로 막아 왔다. 이 줄은 오퍼레이터 코어와 **같은 허브**를 받아 직접 끊는다 —
 //!   그래서 `main.rs` 는 오퍼레이터 코어 블록 안에서만 붙인다. `operator.changed` 는 outbox 로 내서 다른 프로세스도 본다.
@@ -89,7 +93,16 @@ pub const ACCOUNT_DELETE_PRIVILEGES: &[(&str, &str)] = &[
     ("automation.ingress_token_hash", "UPDATE"),
     ("automation.ingress_secret_enc", "UPDATE"),
     ("api_connector", "DELETE"),
+    ("api_connector.id", "SELECT"),
     ("api_connector.owner_account_id", "SELECT"),
+    // 내 연결의 `api.call` 부여(`connectors_write::CONNECTORS_WRITE_PRIVILEGES` 와 같은 칸).
+    ("account_grant", "DELETE"),
+    ("account_grant.capability", "SELECT"),
+    ("account_grant.scope", "SELECT"),
+    ("account_grant.account_id", "SELECT"),
+    // 내가 건 차단.
+    ("account_block", "DELETE"),
+    ("account_block.blocker_id", "SELECT"),
     ("secret", "DELETE"),
     ("secret.owner_account_id", "SELECT"),
     // 옛 사진 정리(`release_files`) — 에이전트 지우기와 같은 묶음.
@@ -131,10 +144,14 @@ fn parse_password(body: Body) -> Option<String> {
     }
 }
 
-enum Outcome {
+/// [`delete_human_account`] 의 결과.
+#[derive(Debug)]
+pub enum Outcome {
     Deleted {
         avatar_ids: Vec<Option<String>>,
         revoked_operator_ids: Vec<String>,
+        /// 지운 `api.call` 부여를 받았던 계정(중복 없음, 정렬) — 커밋 뒤 `grant.changed` 를 낸다.
+        grant_changed_accounts: Vec<String>,
     },
     OwnsAgents(Vec<(String, String)>),
     LastAdmin,
@@ -151,8 +168,15 @@ fn tombstone_login_id() -> String {
     )
 }
 
+/// 내 연결의 `api.call` 부여 — 연결 행보다 **먼저** 지운다(scope 가 연결 id 를 가리킨다).
+/// scope 꼴은 `connectors_write` 의 `connector:<id>` 와 같다. 위임으로 받은 자식 줄도 같은 scope 라 여기서 같이 지워진다.
+const DELETE_CONNECTOR_GRANTS_SQL: &str = "delete from account_grant \
+  where capability = 'api.call' \
+    and scope in (select 'connector:' || id::text from api_connector where owner_account_id = $1::uuid) \
+  returning account_id::text";
+
 /// `deleteHumanAccount`. 계정이 없으면(이미 지웠거나 사람이 아님) TS 처럼 오류(500)다.
-async fn delete_human_account(pool: &PgPool, id: &str) -> Result<Outcome, sqlx::Error> {
+pub async fn delete_human_account(pool: &PgPool, id: &str) -> Result<Outcome, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let role: Option<String> = sqlx::query_scalar(
         "select role from account where id = $1::uuid and kind = 'human' and deleted_at is null",
@@ -236,8 +260,20 @@ async fn delete_human_account(pool: &PgPool, id: &str) -> Result<Outcome, sqlx::
         // 수신 키를 남기면 webhook 이 run 을 계속 쌓는다.
         "update automation set deleted_at = now(), enabled = false, ingress_token_hash = null, ingress_secret_enc = null \
           where owner_id = $1::uuid and deleted_at is null",
+    ] {
+        sqlx::query(sql).bind(id).execute(&mut *tx).await?;
+    }
+    let mut grant_changed_accounts: Vec<String> = sqlx::query_scalar(DELETE_CONNECTOR_GRANTS_SQL)
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+    grant_changed_accounts.sort();
+    grant_changed_accounts.dedup();
+    for sql in [
         "delete from api_connector where owner_account_id = $1::uuid",
         "delete from secret where owner_account_id = $1::uuid",
+        // 내가 건 차단만 — 남이 나를 차단한 행(blocked_id = 나)은 그 사람의 것이다.
+        "delete from account_block where blocker_id = $1::uuid",
     ] {
         sqlx::query(sql).bind(id).execute(&mut *tx).await?;
     }
@@ -247,6 +283,7 @@ async fn delete_human_account(pool: &PgPool, id: &str) -> Result<Outcome, sqlx::
     Ok(Outcome::Deleted {
         avatar_ids: vec![a, s],
         revoked_operator_ids,
+        grant_changed_accounts,
     })
 }
 
@@ -293,11 +330,12 @@ pub async fn delete_me(State(st): State<Arc<AccountDeleteState>>, req: Request) 
             "wrong password",
         );
     }
-    let (avatar_ids, revoked) = match delete_human_account(&st.write, &me.id).await {
+    let (avatar_ids, revoked, grant_changed) = match delete_human_account(&st.write, &me.id).await {
         Ok(Outcome::Deleted {
             avatar_ids,
             revoked_operator_ids,
-        }) => (avatar_ids, revoked_operator_ids),
+            grant_changed_accounts,
+        }) => (avatar_ids, revoked_operator_ids, grant_changed_accounts),
         Ok(Outcome::OwnsAgents(agents)) => {
             let agents: Vec<Value> = agents
                 .into_iter()
@@ -337,6 +375,26 @@ pub async fn delete_me(State(st): State<Arc<AccountDeleteState>>, req: Request) 
             }
             Err(e) => eprintln!(
                 "front: operator.changed event failed: {}",
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
+    // 내 연결의 부여를 잃은 계정 — `DELETE /connectors/{id}` 처럼 커밋 뒤에 알린다(실패해도 응답은 바꾸지 않는다).
+    if !grant_changed.is_empty() {
+        match st.write.acquire().await {
+            Ok(mut conn) => {
+                for a in &grant_changed {
+                    let ev = json!({ "type": "grant.changed", "accountId": a, "audience": "all" });
+                    if let Err(e) = emit_event(&mut conn, &ev).await {
+                        eprintln!(
+                            "front: grant.changed event failed: {}",
+                            e.as_database_error().map_or("io", |_| "db")
+                        );
+                    }
+                }
+            }
+            Err(e) => eprintln!(
+                "front: grant.changed event failed: {}",
                 e.as_database_error().map_or("io", |_| "db")
             ),
         }
@@ -436,6 +494,8 @@ mod tests {
             ("api_connector", "DELETE"),
             ("account.login_id", "UPDATE"),
             ("event_outbox", "INSERT"),
+            ("account_grant", "DELETE"),
+            ("account_block", "DELETE"),
         ] {
             assert!(ACCOUNT_DELETE_PRIVILEGES.contains(&p), "{p:?}");
         }
