@@ -52,6 +52,8 @@ pub const AGENT_EXEC_CREDENTIAL_PRIVILEGES: &[(&str, &str)] = &[
     ("agent_exec_credential_set", "SELECT"),
     ("operator.id", "SELECT"),
     ("operator.revoked_at", "SELECT"),
+    // 풀 줄의 허용 줄은 그 기기 주인이 넣은 것만 센다.
+    ("operator.owner_account_id", "SELECT"),
     ("exec_key_link.id", "SELECT"),
     ("exec_key_link.base_url", "SELECT"),
     ("exec_key_link.secret_id", "SELECT"),
@@ -71,6 +73,8 @@ pub const POOL_ANSWER_HARNESSES: &[&str] = &["claude-code"];
 
 /// 그 (에이전트, 스레드)의 자격 줄과 판정 재료를 한 문장으로 읽는다. **언제나 한 줄**이 나온다.
 /// `$1` 에이전트 · `$2` 스레드 뿌리(없으면 null — 고정 줄을 보지 않는다).
+/// `allowed` — 허용 목록에 있는 줄. **풀 줄은 그 허용 줄을 그 기기의 주인이 넣었을 때만** 센다(허용 넣기와 같은 조건을 내줄 때
+/// 한 번 더 본다 — 조건이 생기기 전에 들어간 줄·기기 주인이 바뀐 뒤 남은 줄이 풀리지 않게).
 pub const RESOLVE_SQL: &str = "with a as ( \
          select coalesce((select g.harness from agent_config g where g.account_id = $1::uuid), 'claude-code') as harness, \
                 exists (select 1 from agent_exec_credential_set s where s.agent_id = $1::uuid) as configured \
@@ -89,7 +93,9 @@ pub const RESOLVE_SQL: &str = "with a as ( \
        select k.src, c.id::text, c.kind, a.harness, a.configured, \
               (c.id is not null and (cardinality(c.harnesses) = 0 or a.harness = any (c.harnesses))) as harness_ok, \
               (c.id is not null and ((c.kind = 'local' and not a.configured) or exists ( \
-                 select 1 from agent_exec_credential x where x.agent_id = $1::uuid and x.credential_id = c.id))) as allowed, \
+                 select 1 from agent_exec_credential x where x.agent_id = $1::uuid and x.credential_id = c.id \
+                    and (c.kind <> 'pool' or exists (select 1 from operator w \
+                          where w.id = c.operator_id and w.owner_account_id = x.added_by))))) as allowed, \
               c.operator_id::text, \
               coalesce((select o.revoked_at is null from operator o where o.id = c.operator_id), false) as operator_live, \
               c.pool_harness, c.pool_name, l.base_url, l.secret_id::text, \
