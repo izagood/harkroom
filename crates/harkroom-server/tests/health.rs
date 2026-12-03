@@ -5,7 +5,9 @@ mod common;
 use axum::http::{Method, StatusCode};
 use common::{send, serve};
 use harkroom_server::auth::{MetricsToken, hash_token};
-use harkroom_server::health::{AVCS_STALL_MS, avcs_connected, canonical_avcs};
+use harkroom_server::health::{
+    AVCS_STALL_MS, AvcsHealth, avcs_connected, avcs_health, canonical_avcs,
+};
 use harkroom_server::routes::{self, AppState, MOVED, OPEN};
 use serde_json::Value;
 
@@ -86,8 +88,11 @@ async fn healthz_is_open_and_does_not_borrow_version_from_ts() {
     );
     let v: Value = serde_json::from_str(&t).unwrap();
     assert_eq!(v["ok"], true);
-    // avcs 도 TS 에서 옮겨 싣지 않는다 — 가짜 TS 는 `connected: true` 지만 앞단은 `projection_status` 를 본다(DB 가 죽었으니 false).
-    assert_eq!(v["avcs"], serde_json::json!({ "connected": false }));
+    // avcs 도 TS 에서 옮겨 싣지 않는다 — 가짜 TS 는 `connected: true` 지만 앞단은 `projection_status` 를 본다(DB 가 죽었으니 false, 설정 여부는 모름).
+    assert_eq!(
+        v["avcs"],
+        serde_json::json!({ "connected": false, "configured": null })
+    );
     // 가짜 TS 의 push·mail·version·commit(ok·off·9.9.9·abc1234)은 싣지 않는다.
     assert_ne!(v["version"], "9.9.9");
     assert_ne!(v["commit"], "abc1234");
@@ -101,7 +106,10 @@ async fn healthz_without_ts_still_answers_all_fields() {
     assert_eq!(s, StatusCode::OK);
     let v: Value = serde_json::from_str(&t).unwrap();
     assert_eq!(v["ok"], true);
-    assert_eq!(v["avcs"], serde_json::json!({ "connected": false }));
+    assert_eq!(
+        v["avcs"],
+        serde_json::json!({ "connected": false, "configured": null })
+    );
     assert!(v["version"].is_string(), "{t}");
     assert_own_fields(&v);
     let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
@@ -335,6 +343,48 @@ fn avcs_connected_needs_configured_connected_and_fresh_poll() {
     assert!(!avcs_connected(true, true, None, now));
     assert!(!avcs_connected(false, true, Some(now), now));
     assert!(!avcs_connected(true, false, Some(now), now));
+}
+
+/// `avcs.configured` 는 줄의 `configured` 그대로 — 주소가 없으면 「끊김」이 아니라 「미설정」으로 읽힌다. 줄을 못 읽으면 모름(`None`).
+#[test]
+fn avcs_health_tells_unconfigured_from_disconnected() {
+    let now = 10_000_000;
+    // 주소가 없다: 루프가 configured=false 를 쓴다.
+    assert_eq!(
+        avcs_health(Some((false, false, None)), now),
+        AvcsHealth {
+            connected: false,
+            configured: Some(false)
+        }
+    );
+    // 주소는 있는데 붙지 못했다 · 폴링이 낡았다 → 끊김.
+    for row in [
+        (true, false, Some(now)),
+        (true, true, Some(now - AVCS_STALL_MS - 1)),
+    ] {
+        assert_eq!(
+            avcs_health(Some(row), now),
+            AvcsHealth {
+                connected: false,
+                configured: Some(true)
+            }
+        );
+    }
+    assert_eq!(
+        avcs_health(Some((true, true, Some(now))), now),
+        AvcsHealth {
+            connected: true,
+            configured: Some(true)
+        }
+    );
+    // 줄이 없거나 DB 가 답하지 않았다 — 설정 여부를 지어내지 않는다.
+    assert_eq!(
+        avcs_health(None, now),
+        AvcsHealth {
+            connected: false,
+            configured: None
+        }
+    );
 }
 
 /// 요청 지표(s39 A) — `main.rs` 처럼 합친 라우터 바깥에 건 층이 경로 **틀**로 세고(원시 id 아님), 틀 밖은 `unmatched` 하나로.

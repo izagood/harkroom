@@ -11,7 +11,9 @@
 //!   - `avcs`: Rust 투영 루프(`loops::projection`)가 사이클마다 쓰는 `projection_status` 한 줄에서 읽는다 — TS `/healthz` 는
 //!     더 묻지 않는다(TS 를 끈 뒤엔 1초 시한만 남는 조회였다). `connected` 는 줄의 `configured && connected` 이고, 마지막 폴링이
 //!     [`AVCS_STALL_MS`](shared `PROJECTION_STALL_MS`, 5분)보다 오래됐으면 `false` — 루프가 멈춘 뒤 남은 낡은 `true` 를 믿지 않는다.
-//!     줄이 없거나·DB 가 [`AVCS_READ_TIMEOUT`] 안에 답하지 않거나·권한이 없으면 TS 기본값 `{ connected: false }`.
+//!     줄이 없거나·DB 가 [`AVCS_READ_TIMEOUT`] 안에 답하지 않거나·권한이 없으면 `connected` 는 TS 기본값 `false`.
+//!     `configured` 는 줄의 `configured` 그대로다 — avcs 주소가 env 에도 DB 에도 없으면 루프가 `false` 를 쓴다. 그때의
+//!     `connected: false` 는 「끊김」이 아니라 「미설정」이다. 줄을 못 읽었으면 `null`(모름) — 지어내지 않는다.
 //!     값은 [`AVCS_CACHE`] 동안 프로세스 안에 둔다(프로브가 DB 를 두드리지 않게).
 //! - `/metrics` 는 계정 인증(TS `requireAccount`). 요청 수·지연은 `http_metrics`(TS 와 같은 이름·라벨·버킷), 풀은 읽기(TS 와 같은 이름)·쓰기(`harkroom_db_write_pool_*`) 게이지,
 //!   임베딩 요청은 `embed_metrics`(`harkroom_embed_*`, 앞단에만 있다).
@@ -77,7 +79,14 @@ pub const AVCS_READ_TIMEOUT: Duration = Duration::from_millis(500);
 /// 읽은 값을 쥐고 있는 시간. 루프가 사이클마다(최소 25초) 쓰므로 이보다 짧으면 충분하다.
 pub const AVCS_CACHE: Duration = Duration::from_secs(5);
 
-static AVCS_CACHED: std::sync::Mutex<Option<(std::time::Instant, bool)>> =
+/// `/healthz` 의 `avcs` 칸. `configured` 가 `None` 이면 줄을 못 읽어 모른다는 뜻이다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AvcsHealth {
+    pub connected: bool,
+    pub configured: Option<bool>,
+}
+
+static AVCS_CACHED: std::sync::Mutex<Option<(std::time::Instant, AvcsHealth)>> =
     std::sync::Mutex::new(None);
 
 /// 줄 하나 → `connected`. `now_ms` 는 시험에서 고정한다.
@@ -90,7 +99,21 @@ pub fn avcs_connected(
     configured && connected && last_polled_at.is_some_and(|t| now_ms - t <= AVCS_STALL_MS)
 }
 
-async fn read_avcs(pool: &sqlx::PgPool) -> bool {
+/// 읽은 줄(`configured`·`connected`·`last_polled_at`) → `avcs` 칸. 줄이 없으면(`None`) 붙지 않았고 설정 여부는 모른다.
+pub fn avcs_health(row: Option<(bool, bool, Option<i64>)>, now_ms: i64) -> AvcsHealth {
+    match row {
+        Some((cfg, conn, polled)) => AvcsHealth {
+            connected: avcs_connected(cfg, conn, polled, now_ms),
+            configured: Some(cfg),
+        },
+        None => AvcsHealth {
+            connected: false,
+            configured: None,
+        },
+    }
+}
+
+async fn read_avcs(pool: &sqlx::PgPool) -> AvcsHealth {
     let row = tokio::time::timeout(
         AVCS_READ_TIMEOUT,
         sqlx::query_as::<_, (bool, bool, Option<i64>)>(
@@ -102,13 +125,10 @@ async fn read_avcs(pool: &sqlx::PgPool) -> bool {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
-    match row {
-        Ok(Ok(Some((cfg, conn, polled)))) => avcs_connected(cfg, conn, polled, now),
-        _ => false,
-    }
+    avcs_health(row.ok().and_then(Result::ok).flatten(), now)
 }
 
-async fn avcs_state(pool: &sqlx::PgPool) -> bool {
+async fn avcs_state(pool: &sqlx::PgPool) -> AvcsHealth {
     if let Some((at, v)) = *AVCS_CACHED.lock().unwrap_or_else(|e| e.into_inner())
         && at.elapsed() < AVCS_CACHE
     {
@@ -149,7 +169,8 @@ fn push_word() -> &'static str {
 
 /// TS `GET /healthz` — `ServerHealth`.
 pub async fn healthz(State(state): State<AppState>) -> Response {
-    let avcs = json!({ "connected": avcs_state(&state.pool).await });
+    let a = avcs_state(&state.pool).await;
+    let avcs = json!({ "connected": a.connected, "configured": a.configured });
     let mut out = Map::new();
     out.insert("ok".into(), Value::Bool(true));
     out.insert("avcs".into(), avcs);
