@@ -2079,7 +2079,10 @@ export interface InboxTodayOpenItem {
   question: string;
   /** permission 의 이유 */
   reason?: string | null;
+  /** ask 의 선택지. 옛 머지 거절 카드(`mergeDenial`)는 언제나 빈 배열이다 — 그 결정은 스레드의 카드에서 한다. */
   options?: { id: string; label: string }[];
+  /** ask 일 때만, 옛 머지 거절 카드면 true(아니면 칸이 없다). 권한 결정이라 목록에서 바로 답하지 않는다. */
+  mergeDenial?: true;
   createdAt: string;
   isNew: boolean;
   /** UTC 달력 날짜 차(정수). 버전 태그가 UTC 날짜를 품어 날이 바뀌면 태그도 바뀐다. */
