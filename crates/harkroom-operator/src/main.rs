@@ -1,4 +1,4 @@
-//! `harkroom-operator-rs` — `merge`(A1)·`serve`(A2, 앱 소켓 서버)·`mcp-bridge`(s21b-2b)·`api`(3d-3a)·`hook`(3d-3b-2a)·`register`(P1a)·`doctor`(L1a, 기기 점검)·`account`(L1a, 터미널 계정 로그인)·`update`(M1, 스스로 판 올리기)·`agent`(L1c, 돌릴 에이전트 목록)만 한다.
+//! `harkroom-operator-rs` — `merge`(A1)·`serve`(A2, 앱 소켓 서버)·`mcp-bridge`(s21b-2b)·`api`(3d-3a)·`hook`(3d-3b-2a)·`register`(P1a)·`doctor`(L1a, 기기 점검)·`account`(L1a, 터미널 계정 로그인)·`update`(M1, 스스로 판 올리기)·`agent`(L1c, 돌릴 에이전트 목록)·`git-credential`(턴 셸의 git 자격 도우미)만 한다.
 //! 나머지는 TS 오퍼레이터가 맡는다.
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -132,6 +132,11 @@ fn main() {
             std::process::exit(exit);
         }
         Some("hook") => hook_entry(&args[1..]),
+        Some("git-credential") => {
+            std::process::exit(harkroom_operator::git_credential_cli::git_credential_entry(
+                &args[1..],
+            ));
+        }
         Some("mcp-bridge") => {
             std::process::exit(harkroom_operator::mcp_bridge::mcp_bridge_main());
         }
@@ -196,7 +201,7 @@ fn main() {
         }
         other => {
             eprintln!(
-                "harkroom-operator-rs: {} is not implemented yet (only `merge`, `api`, `hook`, `mcp-bridge`, `register`, `doctor`, `update`, `account`, `agent`, `serve` and `--version`)",
+                "harkroom-operator-rs: {} is not implemented yet (only `merge`, `api`, `hook`, `mcp-bridge`, `register`, `doctor`, `update`, `account`, `agent`, `git-credential`, `serve` and `--version`)",
                 other.unwrap_or("(none)")
             );
             std::process::exit(2);

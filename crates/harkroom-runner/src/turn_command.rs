@@ -391,6 +391,7 @@ pub fn build_turn_command(
     input.turn_id = o.turn_id;
     input.provider_env = o.provider_env;
     input.gh_config_dir = gh.as_deref();
+    input.git_credential_bin = Some(o.operator_bin);
     input.turn_keys = o.turn_keys;
     input.opencode_turn_config = o.opencode_turn_config;
     input.gate_file = o.gate_file;
