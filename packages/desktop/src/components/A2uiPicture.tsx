@@ -28,6 +28,7 @@ import { getController } from '../state/controller';
 import { openPlanStep } from './PlanRefChip';
 import { A2uiChecklist, ChecklistHost, type ChecklistDeps } from './A2uiChecklist';
 import { A2uiRowBox, InRowCell, rowIsEmpty, useInRowCell, type RowNodeLike } from './A2uiRow';
+import { A2uiImage } from './A2uiImage';
 
 /**
  * 메시지 `ui`(A2UI v1.0, harkroom 카탈로그 v1: Column·Text·Table·Stat, v4 링크: Text spans·표 링크 칸)를 본문 아래에 그린다.
@@ -101,7 +102,7 @@ export function judgeTree(ui: unknown, tier: A2uiTier): UiVerdict {
   return { ok: true, byId };
 }
 
-const KNOWN = new Set(['Column', 'Text', 'Table', 'Stat', 'Checklist', 'Row', 'Divider', 'Card']);
+const KNOWN = new Set(['Column', 'Text', 'Table', 'Stat', 'Checklist', 'Row', 'Divider', 'Card', 'Image']);
 function findUnknownComponent(ui: unknown): string | undefined {
   try {
     const comps = (ui as HarkroomUiPayload)[1]?.updateComponents?.components;
@@ -172,6 +173,13 @@ const ColumnApi = {
 // v7 표준 Divider·Card. Card 의 자식 하나(`child`)는 id 글자다.
 const DividerApi = { name: 'Divider', schema: z.object({ axis: z.string().optional(), weight }).strict() };
 const CardApi = { name: 'Card', schema: z.object({ child: z.string(), weight }).strict() };
+// v8 Image — url 대신 첨부 id. 모양(uuid·대체 글 길이·표준 값)은 judgeUi 가 먼저 본다.
+const ImageApi = {
+  name: 'Image',
+  schema: z
+    .object({ attachmentId: z.string(), description: z.string(), fit: z.string().optional(), variant: z.string().optional(), weight })
+    .strict(),
+};
 const RowApi = {
   name: 'Row',
   schema: z
@@ -415,6 +423,9 @@ export function A2uiCardBox({ children }: { children: ReactNode }) {
 }
 
 const DividerImpl = createComponentImplementation(DividerApi, ({ props }) => <A2uiDivider vertical={props.axis === 'vertical'} />);
+const ImageImpl = createComponentImplementation(ImageApi, ({ props, context }) => (
+  <A2uiImage node={{ ...props, id: context.componentModel.id }} />
+));
 const CardImpl = createComponentImplementation(CardApi, ({ props, buildChild }) => (
   <A2uiCardBox>{buildChild(props.child)}</A2uiCardBox>
 ));
@@ -480,6 +491,7 @@ const HARKROOM_COMPONENTS: ReactCatalogComponent[] = [
   RowImpl,
   DividerImpl,
   CardImpl,
+  ImageImpl,
 ];
 function harkroomCatalog() {
   return new Catalog<ReactCatalogComponent>(HARKROOM_A2UI_CATALOG_ID, '1.0', HARKROOM_COMPONENTS);

@@ -1,4 +1,4 @@
-/// 메시지 `ui`(A2UI v1.0, harkroom 카탈로그 v6 — v4 는 Text spans·Table 링크 칸, v5 는 Checklist, v6 은 표준 Row·weight, v7 은 Column 정렬·Divider·Card)를 **그리기 전에** 다시 본다.
+/// 메시지 `ui`(A2UI v1.0, harkroom 카탈로그 v6 — v4 는 Text spans·Table 링크 칸, v5 는 Checklist, v6 은 표준 Row·weight, v7 은 Column 정렬·Divider·Card, v8 은 Image — url 대신 첨부 id)를 **그리기 전에** 다시 본다.
 ///
 /// 순서는 계약(`packages/shared/src/a2ui.ts`)과 같다: 크기 → 스키마(`a2ui/catalog.schema.json`) →
 /// 구조(`checkUiStructure`). 거절 코드도 같은 낱말이다 — `cases.json` 시험이 그것을 못 박는다.
@@ -12,9 +12,9 @@ const harkroomA2uiCatalogId =
 const a2uiRootId = 'root';
 const a2uiMaxDepth = 8;
 const a2uiUiMaxBytes = 65536;
-/// 에이전트 층(security B1) — 메시지 `ui` 는 언제나 이 층이다. v2 의 6개 + v5 Checklist + v6 Row + v7 Divider·Card.
+/// 에이전트 층(security B1) — 메시지 `ui` 는 언제나 이 층이다. v2 의 6개 + v5 Checklist + v6 Row + v7 Divider·Card + v8 Image.
 const harkroomA2uiComponents = [
-  'Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist', 'Row', 'Divider', 'Card',
+  'Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist', 'Row', 'Divider', 'Card', 'Image',
 ];
 
 /// v6 Row 표준 값(A2UI v1.0 기본 카탈로그). 기본 justify=start, align=stretch.
@@ -24,6 +24,10 @@ const a2uiRowAlign = ['start', 'center', 'end', 'stretch'];
 const a2uiWeightMax = 100;
 /// v7 Divider `axis` 표준 값. 기본 horizontal.
 const a2uiDividerAxis = ['horizontal', 'vertical'];
+/// v8 Image 표준 값(A2UI v1.0 기본 카탈로그). 기본 fit=fill, variant=mediumFeature.
+const a2uiImageFit = ['contain', 'cover', 'fill', 'none', 'scaleDown'];
+const a2uiImageVariant = ['icon', 'avatar', 'smallFeature', 'mediumFeature', 'largeFeature', 'header'];
+final _attachmentIdRe = RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$');
 
 /// 자식 id — `children`(Column·Row) 다음에 `child`(Card, v7). shared `a2uiChildIds` 와 같은 순서. 구조 검사·렌더러가 같이 쓴다.
 List<String> a2uiChildIds(Map? c) {
@@ -38,7 +42,7 @@ List<String> a2uiChildIds(Map? c) {
 const harkroomA2uiCatalogComponents = [
   'Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker',
   'TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect',
-  'Checklist', 'Row', 'Divider', 'Card',
+  'Checklist', 'Row', 'Divider', 'Card', 'Image',
 ];
 
 /// 누름 길 표(security B5①) — `packages/shared/a2ui/press-routes.json` 의 `routes` 와 같다(시험이 대조한다).
@@ -306,6 +310,15 @@ bool _componentShape(Map c) {
     case 'Divider':
       if (!_keysOnly(c, {'id', 'component', 'axis'})) return false;
       return !c.containsKey('axis') || a2uiDividerAxis.contains(c['axis']);
+    case 'Image':
+      // v8: url 대신 첨부 id(소문자 uuid)만 — 외부 URL·data: 가 들어갈 칸이 없다. 대체 글 필수.
+      if (!_keysOnly(c, {'id', 'component', 'attachmentId', 'description', 'fit', 'variant'})) return false;
+      final aid = c['attachmentId'];
+      if (aid is! String || !_attachmentIdRe.hasMatch(aid)) return false;
+      if (!_str(c['description'], min: 1, max: 200)) return false;
+      if (c.containsKey('fit') && !a2uiImageFit.contains(c['fit'])) return false;
+      if (c.containsKey('variant') && !a2uiImageVariant.contains(c['variant'])) return false;
+      return true;
     case 'Card':
       // 자식 하나뿐, 머리·제목 칸 없음(권한 카드 흉내 금지).
       if (!_keysOnly(c, {'id', 'component', 'child'})) return false;
@@ -484,6 +497,12 @@ UiCheck checkUiStructure(List ui) {
   for (final c in checklists) {
     final ids = [for (final i in itemsOf(c)) i['id']];
     if (ids.toSet().length != ids.length) return UiCheck.fail('duplicate_option', c['id'] as String);
+  }
+  // v8 Image. 대체 글은 라벨과 같은 금지 글자 표. 첨부 참조(같은 채널의 그림인가)는 서버가 저장 때 본다.
+  for (final c in components) {
+    if (c['component'] == 'Image' && c['description'] is String && _forbiddenLabel(c['description'] as String)) {
+      return UiCheck.fail('label_chars', c['id'] as String);
+    }
   }
   return const UiCheck.ok();
 }

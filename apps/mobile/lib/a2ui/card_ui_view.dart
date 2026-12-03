@@ -517,6 +517,9 @@ class _CardUiViewState extends State<CardUiView> {
         );
       case 'Divider':
         return A2uiDivider(key: Key('card-divider-$id'), vertical: c['axis'] == 'vertical');
+      case 'Image':
+        // v8 — 첨부 id 로 기존 첨부 받기 길에서만 그린다(외부 URL 칸 없음). 예전 그림과 같은 [A2uiImage].
+        return KeyedSubtree(key: Key('card-image-$id'), child: A2uiImage(c: Map<String, Object?>.from(c)));
       case 'Card':
         // v7 표준 Card — 테두리 상자뿐(권한 카드 머리·버튼 줄 흉내 없음). 자식 Stat 은 아래 Stat 길대로 제 덩이 한 칸.
         if (depth >= a2uiMaxDepth) return const SizedBox.shrink();

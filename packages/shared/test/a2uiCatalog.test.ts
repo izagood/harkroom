@@ -5,7 +5,12 @@ import { Ajv2020 } from 'ajv/dist/2020.js';
 import {
   A2UI_AGENT_COMPONENTS,
   A2UI_DIVIDER_AXIS,
+  A2UI_IMAGE_CONTENT_TYPES,
+  A2UI_IMAGE_FIT,
+  A2UI_IMAGE_SIZES,
+  A2UI_IMAGE_VARIANT,
   a2uiChildIds,
+  a2uiImageAttachmentIds,
   A2UI_GRANT_KINDS,
   A2UI_GRANT_ROUTES,
   A2UI_PRESS_ROUTES,
@@ -142,7 +147,7 @@ describe('a2ui catalog v1 — cases.json', () => {
 describe('a2ui tiers — security B1 (agent entrance is an allowlist)', () => {
   const serverOnly = HARKROOM_A2UI_COMPONENTS.filter((n) => !(A2UI_AGENT_COMPONENTS as readonly string[]).includes(n));
 
-  it('the agent tier is the six v2 components plus v5 Checklist, v6 Row and v7 Divider·Card, pinned (growing it is a security decision)', () => {
+  it('the agent tier is the six v2 components plus v5 Checklist, v6 Row, v7 Divider·Card and v8 Image, pinned (growing it is a security decision)', () => {
     expect([...A2UI_AGENT_COMPONENTS]).toEqual([
       'Column',
       'Text',
@@ -154,6 +159,7 @@ describe('a2ui tiers — security B1 (agent entrance is an allowlist)', () => {
       'Row',
       'Divider',
       'Card',
+      'Image',
     ]);
     expect(serverOnly).toEqual(['TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect']);
   });
@@ -469,5 +475,56 @@ describe('a2ui v7 Column justify·align, Divider, Card (A2UI v1.0 basic catalog,
       expect(A2UI_TIERS.server_grant).not.toContain(n);
       expect(A2UI_PRESS_ROUTES.some((r) => r.component === n)).toBe(false);
     }
+  });
+});
+
+describe('a2ui v8 Image (A2UI v1.0 basic catalog Image, attachment id instead of url)', () => {
+  const schema = JSON.parse(readFileSync(join(A2UI_DIR, 'catalog.schema.json'), 'utf8'));
+  const sizes = JSON.parse(readFileSync(join(A2UI_DIR, 'cases.json'), 'utf8')).imageSizes as Record<string, unknown>;
+
+  it('has the standard fields with attachmentId in place of url, and description required', () => {
+    const d = schema.$defs.Image;
+    expect(Object.keys(d.properties).sort()).toEqual(['attachmentId', 'component', 'description', 'fit', 'id', 'variant', 'weight']);
+    expect(d.additionalProperties).toBe(false);
+    expect(d.required).toEqual(['id', 'component', 'attachmentId', 'description']);
+    expect(d.properties.fit.enum).toEqual([...A2UI_IMAGE_FIT]);
+    expect(d.properties.fit.default).toBe('fill');
+    expect(d.properties.variant.enum).toEqual([...A2UI_IMAGE_VARIANT]);
+    expect(d.properties.variant.default).toBe('mediumFeature');
+  });
+
+  it('no field can carry a URL: attachmentId is a lowercase uuid only', () => {
+    const re = new RegExp(schema.$defs.Image.properties.attachmentId.pattern);
+    expect(re.test('3f2a9c1e-5b7d-4e8f-a1b2-c3d4e5f60718')).toBe(true);
+    for (const bad of ['https://example.com/a.png', 'data:image/png;base64,AAAA', '//example.com/a.png', '3F2A9C1E-5B7D-4E8F-A1B2-C3D4E5F60718', '']) {
+      expect(re.test(bad), bad).toBe(false);
+    }
+  });
+
+  it('box sizes are the shared table, every variant has a fixed height', () => {
+    const { _comment: _c, ...rest } = sizes;
+    expect(rest).toEqual(JSON.parse(JSON.stringify(A2UI_IMAGE_SIZES)));
+    expect(Object.keys(A2UI_IMAGE_SIZES)).toEqual([...A2UI_IMAGE_VARIANT]);
+    for (const v of A2UI_IMAGE_VARIANT) expect(A2UI_IMAGE_SIZES[v].height).toBeGreaterThan(0);
+  });
+
+  it('svg is not an accepted image type', () => {
+    expect([...A2UI_IMAGE_CONTENT_TYPES]).toEqual(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+  });
+
+  it('a2uiImageAttachmentIds lists every Image reference in order', () => {
+    expect(
+      a2uiImageAttachmentIds([
+        { id: 'root', component: 'Column', children: ['a', 'b'] },
+        { id: 'a', component: 'Image', attachmentId: 'x', description: 'a' },
+        { id: 'b', component: 'Image', attachmentId: 'y', description: 'b' },
+      ]),
+    ).toEqual(['x', 'y']);
+  });
+
+  it('Image is agent tier only and has no press route', () => {
+    expect(A2UI_TIERS.server_choice).not.toContain('Image');
+    expect(A2UI_TIERS.server_grant).not.toContain('Image');
+    expect(A2UI_PRESS_ROUTES.some((r) => r.component === 'Image')).toBe(false);
   });
 });
