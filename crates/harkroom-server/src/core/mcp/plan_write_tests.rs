@@ -424,3 +424,26 @@ fn assignee_not_agent_has_message() {
             .any(|(c, m)| *c == "assignee_not_agent" && m.contains("message.ask"))
     );
 }
+
+#[test]
+fn event_progress_adds_undisposed_only_when_read() {
+    let p = Progress {
+        done: 1,
+        total: 5,
+        active: 2,
+        blocked: 0,
+        waiting: 1,
+    };
+    // 못 읽었으면 키가 없다 — 화면은 「모른다」로 읽는다. 다른 칸은 그대로다.
+    let quiet = event_progress(&p, None);
+    assert_eq!(quiet, progress_value(&p));
+    assert!(quiet.get("undisposed").is_none());
+    // 읽었으면 0 도 싣는다(「없다」와 「모른다」는 다르다).
+    assert_eq!(event_progress(&p, Some(0))["undisposed"], 0);
+    let shown = event_progress(&p, Some(2));
+    assert_eq!(shown["undisposed"], 2);
+    assert_eq!(
+        (shown["done"].clone(), shown["total"].clone()),
+        (json!(1), json!(5))
+    );
+}

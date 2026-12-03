@@ -59,6 +59,10 @@ describe('실시간 이벤트가 손볼 곳 수를 지우지 않는다', () => {
     useAppStore.getState().applyThreadPlanProgress('c1', 'r1', { ...P, rev: 5 });
     expect(row()?.undisposed).toBeUndefined();
   });
+  it('판이 바뀌어도 이벤트가 수를 실었으면 그 수를 쓴다(깜빡이지 않는다)', () => {
+    useAppStore.getState().applyThreadPlanProgress('c1', 'r1', { ...P, rev: 5, undisposed: 1 });
+    expect(row()).toEqual({ ...P, rev: 5, undisposed: 1 });
+  });
   it('새 값에 수가 있으면 그 수를 쓴다 · 지우면 null', () => {
     useAppStore.getState().applyThreadPlanProgress('c1', 'r1', { ...P, undisposed: 0 });
     expect(row()?.undisposed).toBe(0);
