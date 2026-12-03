@@ -52,7 +52,9 @@ describe('A2uiPicture — cases.json', () => {
     },
   );
 
-  it.each(table.cases.filter((c) => c.valid && !c.actions && !usesUndrawable(c)).map((c) => [c.name, c] as const))('valid: %s draws', (_n, c) => {
+  // 누르는 칸(Button·ChoicePicker)이 섞인 그림은 A2uiView 가 CardUi 틀로 보낸다 — A2uiPicture 단독 사례가 아니다.
+  const usesPress = (c: UiCase) => /"component":"(Button|ChoicePicker)"/.test(JSON.stringify(c.ui));
+  it.each(table.cases.filter((c) => c.valid && !c.actions && !usesUndrawable(c) && !usesPress(c)).map((c) => [c.name, c] as const))('valid: %s draws', (_n, c) => {
     const { container } = render(<A2uiPicture ui={c.ui as unknown[]} />);
     expect(screen.queryByTestId('a2ui-rejected')).toBeNull();
     expect(screen.getByTestId('a2ui-picture')).toBeTruthy();
