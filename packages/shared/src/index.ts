@@ -1065,12 +1065,20 @@ export interface AttachmentArtifactRef {
   display?: 'inline' | null;
   /** 글 안 뷰어 높이 힌트(px, 120~720). 비면 {@link INLINE_VIEWER_DEFAULT_HEIGHT}. */
   height?: number | null;
+  /**
+   * 글 안 뷰어 폭 힌트(px, 160~1600). 비면 앱의 기본 폭(글 칸 폭까지). 글 칸보다 넓으면 앱이 글 칸 폭으로 줄인다.
+   * 옛 서버(222 전)는 싣지 않는다.
+   */
+  width?: number | null;
 }
 
 /** 글 안 뷰어 높이 힌트의 범위와 기본값(서버 `artifact.publish` 와 같은 값). */
 export const INLINE_VIEWER_MIN_HEIGHT = 120;
 export const INLINE_VIEWER_MAX_HEIGHT = 720;
 export const INLINE_VIEWER_DEFAULT_HEIGHT = 360;
+/** 글 안 뷰어 폭 힌트의 범위(서버 `artifact.publish` 와 같은 값). 상한은 저장 울타리일 뿐 — 그리는 상한은 글 칸 폭이다. */
+export const INLINE_VIEWER_MIN_WIDTH = 160;
+export const INLINE_VIEWER_MAX_WIDTH = 1600;
 
 /**
  * 채널 파일 색인의 한 줄(#232). `AttachmentRow` 에 "어느 메시지에서 왔는가"를 더한 것이다 —
