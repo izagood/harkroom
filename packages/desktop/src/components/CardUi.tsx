@@ -34,6 +34,7 @@ import {
 } from './A2uiPicture';
 import { A2uiRowBox, InRowCell } from './A2uiRow';
 import { A2uiImage } from './A2uiImage';
+import { A2uiAudio, A2uiAuthor, A2uiIcon, A2uiListBox, A2uiModalBox, A2uiTabsBox, A2uiVideo } from './A2uiV9';
 import { readMergeDenial } from './MergeDenialPanel';
 import { A2uiChecklist } from './A2uiChecklist';
 import { readPermissionOnce } from './PermissionOncePanel';
@@ -372,6 +373,21 @@ function Node({ id }: { id: string }) {
     case 'Image':
       // v8 — 첨부 id 로 기존 첨부 받기 길에서만 그린다(외부 URL 칸 없음).
       return <A2uiImage node={node} />;
+    case 'List':
+      // v9 — 칸 그림은 A2uiPicture 와 같은 위젯(A2uiV9).
+      return <A2uiListBox ids={node.children ?? []} direction={node.direction} align={node.align} render={(c) => <Node id={c} />} />;
+    case 'Tabs':
+      return <A2uiTabsBox tabs={node.tabs ?? []} render={(c) => <Node id={c} />} />;
+    case 'Modal':
+      return typeof node.trigger === 'string' && typeof node.content === 'string'
+        ? <A2uiModalBox trigger={<Node id={node.trigger} />} content={<Node id={node.content} />} />
+        : null;
+    case 'Icon':
+      return <A2uiIcon name={node.name} />;
+    case 'Video':
+      return <A2uiVideo node={node} />;
+    case 'AudioPlayer':
+      return <A2uiAudio node={node} />;
     case 'Card':
       // v7 표준 Card — 테두리 상자뿐(권한 카드 머리·버튼 줄 흉내 없음).
       return typeof node.child === 'string' ? <A2uiCardBox><Node id={node.child} /></A2uiCardBox> : null;
@@ -679,9 +695,11 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   const foot = origin === 'agent' && !pressed && pressFail ? <PressError kind={pressFail} /> : undefined;
   return (
     <CardCtx.Provider value={ctx}>
+      <A2uiAuthor.Provider value={message.authorId}>
       <CardFrame origin={origin} mine={mine} status={status} foot={foot} agentName={nameOf(accounts, message.authorId)} ownerName={ownerId ? nameOf(accounts, ownerId) : undefined} agentText={agentIds.length > 0 ? agentIds.map((id) => <Node key={id} id={id} />) : undefined}>
         {!bodyGone && <Node id={A2UI_ROOT_ID} />}
       </CardFrame>
+      </A2uiAuthor.Provider>
     </CardCtx.Provider>
   );
 }

@@ -1,6 +1,7 @@
 import { Component, Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { z } from 'zod';
 import { Catalog, MessageProcessor, type SurfaceModel } from '@a2ui/web_core';
+import { componentId } from '@a2ui/web_core/v1_0';
 import {
   A2uiSurface,
   createComponentImplementation,
@@ -29,6 +30,7 @@ import { openPlanStep } from './PlanRefChip';
 import { A2uiChecklist, ChecklistHost, type ChecklistDeps } from './A2uiChecklist';
 import { A2uiRowBox, InRowCell, rowIsEmpty, useInRowCell, type RowNodeLike } from './A2uiRow';
 import { A2uiImage } from './A2uiImage';
+import { A2uiAudio, A2uiAuthor, A2uiIcon, A2uiListBox, A2uiModalBox, A2uiTabsBox, A2uiVideo } from './A2uiV9';
 
 /**
  * 메시지 `ui`(A2UI v1.0, harkroom 카탈로그 v1: Column·Text·Table·Stat, v4 링크: Text spans·표 링크 칸)를 본문 아래에 그린다.
@@ -102,7 +104,11 @@ export function judgeTree(ui: unknown, tier: A2uiTier): UiVerdict {
   return { ok: true, byId };
 }
 
-const KNOWN = new Set(['Column', 'Text', 'Table', 'Stat', 'Checklist', 'Row', 'Divider', 'Card', 'Image']);
+const KNOWN = new Set([
+  'Column', 'Text', 'Table', 'Stat', 'Checklist', 'Row', 'Divider', 'Card', 'Image',
+  // v9(R1d)
+  'List', 'Tabs', 'Modal', 'Icon', 'Video', 'AudioPlayer',
+]);
 /**
  * 이 앱이 에이전트 그림에서 실제로 그리는 컴포넌트(누르는 Button·ChoicePicker 포함). 계약(카탈로그)이 렌더러보다 먼저
  * 늘어도(v9 List·Tabs 등) 빈 자리로 그리지 않고 이름을 대는 거절 상자로 막는 데 쓴다.
@@ -184,6 +190,31 @@ const ImageApi = {
   schema: z
     .object({ attachmentId: z.string(), description: z.string(), fit: z.string().optional(), variant: z.string().optional(), weight })
     .strict(),
+};
+// v9 — 모양(개수·글자·uuid·표준 값)은 judgeUi 가 먼저 본다.
+const ListApi = {
+  name: 'List',
+  schema: z.object({ children: z.array(z.string()), direction: z.string().optional(), align: z.string().optional(), weight }).strict(),
+};
+const TabsApi = {
+  name: 'Tabs',
+  schema: z.object({ tabs: z.array(z.object({ title: z.string(), child: componentId() }).strict()), weight }).strict(),
+};
+// trigger·content·tabs[].child 는 표준 자식 참조(ComponentId) 표시를 달아야 라이브러리가 자식 노드로 만든다.
+const ModalApi = { name: 'Modal', schema: z.object({ trigger: componentId(), content: componentId(), weight }).strict() };
+const IconApi = {
+  name: 'Icon',
+  schema: z.object({ name: z.union([z.string(), z.object({ svgPath: z.string() }).strict()]), weight }).strict(),
+};
+const VideoApi = {
+  name: 'Video',
+  schema: z
+    .object({ attachmentId: z.string(), posterAttachmentId: z.string().optional(), description: z.string().optional(), weight })
+    .strict(),
+};
+const AudioApi = {
+  name: 'AudioPlayer',
+  schema: z.object({ attachmentId: z.string(), description: z.string().optional(), weight }).strict(),
 };
 const RowApi = {
   name: 'Row',
@@ -435,6 +466,32 @@ const CardImpl = createComponentImplementation(CardApi, ({ props, buildChild }) 
   <A2uiCardBox>{buildChild(props.child)}</A2uiCardBox>
 ));
 
+/**
+ * v9 List·Tabs·Modal: 라이브러리는 자식 id 를 내부 키로 바꿔 넘긴다(Column 과 같다). 원래 id 는 componentModel 에서 찾는다.
+ * Tabs 의 `tabs[].child`·Modal 의 `trigger`/`content` 는 라이브러리가 자식으로 모르는 칸이라 원래 id 그대로 온다 —
+ * 그 id 로 buildChild 한다.
+ */
+const ListImpl = createComponentImplementation(ListApi, ({ props, buildChild, context }) => {
+  const rawIds: unknown = context.componentModel.properties.children;
+  const keys = props.children ?? [];
+  const original = Array.isArray(rawIds) && rawIds.length === keys.length ? (rawIds as string[]) : keys;
+  const keyOf = new Map(original.map((id, i) => [id, keys[i]!]));
+  return <A2uiListBox ids={original} direction={props.direction} align={props.align} render={(id) => buildChild(keyOf.get(id)!)} />;
+});
+const TabsImpl = createComponentImplementation(TabsApi, ({ props, buildChild }) => (
+  <A2uiTabsBox tabs={props.tabs} render={(id) => buildChild(id)} />
+));
+const ModalImpl = createComponentImplementation(ModalApi, ({ props, buildChild }) => (
+  <A2uiModalBox trigger={buildChild(props.trigger)} content={buildChild(props.content)} />
+));
+const IconImpl = createComponentImplementation(IconApi, ({ props }) => <A2uiIcon name={props.name} />);
+const VideoImpl = createComponentImplementation(VideoApi, ({ props, context }) => (
+  <A2uiVideo node={{ ...props, id: context.componentModel.id }} />
+));
+const AudioImpl = createComponentImplementation(AudioApi, ({ props, context }) => (
+  <A2uiAudio node={{ ...props, id: context.componentModel.id }} />
+));
+
 /** Row(v6): 자식을 묶지 않고 Row 규칙(A2uiRow)대로 칸에 놓는다. 종류·무게는 surface 에서 원래 id 로 찾는다. */
 const RowImpl = createComponentImplementation(RowApi, ({ props, buildChild, context }) => {
   const rawIds: unknown = context.componentModel.properties.children;
@@ -497,6 +554,12 @@ const HARKROOM_COMPONENTS: ReactCatalogComponent[] = [
   DividerImpl,
   CardImpl,
   ImageImpl,
+  ListImpl,
+  TabsImpl,
+  ModalImpl,
+  IconImpl,
+  VideoImpl,
+  AudioImpl,
 ];
 function harkroomCatalog() {
   return new Catalog<ReactCatalogComponent>(HARKROOM_A2UI_CATALOG_ID, '1.0', HARKROOM_COMPONENTS);
@@ -537,7 +600,9 @@ export function A2uiPicture({ ui, message = null, checklistDeps }: { ui: unknown
   if (verdict.rootEmpty) return null;
   const surface = (
     <ChecklistHost.Provider value={{ message, deps: checklistDeps }}>
-      <A2uiSurface surface={verdict.surface} />
+      <A2uiAuthor.Provider value={authorOf(message)}>
+        <A2uiSurface surface={verdict.surface} />
+      </A2uiAuthor.Provider>
     </ChecklistHost.Provider>
   );
   return (
@@ -551,6 +616,11 @@ export function A2uiPicture({ ui, message = null, checklistDeps }: { ui: unknown
       </div>
     </PictureBoundary>
   );
+}
+
+function authorOf(message: object | null): string | null {
+  const id = (message as { authorId?: unknown } | null)?.authorId;
+  return typeof id === 'string' ? id : null;
 }
 
 function str(v: unknown): string {
