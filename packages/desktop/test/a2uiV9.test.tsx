@@ -184,6 +184,65 @@ describe('Modal trigger — 열기만 한다(designer #2794 1·2번)', () => {
     expect(trig.querySelectorAll('[data-testid="a2ui-modal-open-mark"]').length).toBe(1);
     expect(trig.className).toContain('hover:bg-surface-hover');
   });
+
+  it('a Modal nested in a trigger: only its trigger counts — a real Button in its content still presses and keeps the caption (security n1)', async () => {
+    const d = pressDeps();
+    render(
+      <A2uiView
+        tier="agent"
+        deps={d}
+        message={agentMsg([
+          { id: 'root', component: 'Modal', trigger: 'inner', content: 'c' },
+          { id: 'inner', component: 'Modal', trigger: 't', content: 'ic' },
+          { id: 't', component: 'Text', text: 'Details' },
+          { id: 'ic', component: 'Button', label: 'Approve', value: 'ok' },
+          { id: 'c', component: 'Text', text: 'outer' },
+        ])}
+      />,
+    );
+    // 안쪽 창 content 의 진짜 버튼이 있으니 「보냄」 캡션이 남는다.
+    expect(screen.getByTestId('card-caption')).toBeTruthy();
+    const triggers = screen.getAllByTestId('a2ui-modal-trigger');
+    fireEvent.click(triggers[triggers.length - 1]!);
+    fireEvent.click(screen.getByTestId('card-button'));
+    await waitFor(() => expect(d.uiAction).toHaveBeenCalledTimes(1));
+  });
+
+  it('a Column trigger holding a Button carries one open mark, not two (designer n8)', () => {
+    render(
+      <A2uiView
+        tier="agent"
+        deps={pressDeps()}
+        message={agentMsg([
+          { id: 'root', component: 'Modal', trigger: 'col', content: 'c' },
+          { id: 'col', component: 'Column', children: ['h', 'b'] },
+          { id: 'h', component: 'Text', text: 'Plan' },
+          { id: 'b', component: 'Button', label: 'View', value: 'v' },
+          { id: 'c', component: 'Text', text: 'inside' },
+        ])}
+      />,
+    );
+    const trig = screen.getByTestId('a2ui-modal-trigger');
+    expect(trig.getAttribute('data-button-like')).toBe('true');
+    expect(trig.querySelectorAll('[data-testid="a2ui-modal-open-mark"]').length).toBe(1);
+  });
+
+  it('an unlabeled ChoicePicker trigger reads 「열기」/Open, not its first option (designer n9)', () => {
+    render(
+      <A2uiView
+        tier="agent"
+        deps={pressDeps()}
+        message={agentMsg([
+          { id: 'root', component: 'Modal', trigger: 'p', content: 'c' },
+          { id: 'p', component: 'ChoicePicker', options: [{ label: 'A', value: 'a' }, { label: 'B', value: 'b' }] },
+          { id: 'c', component: 'Text', text: 'inside' },
+        ])}
+      />,
+    );
+    const label = screen.getByTestId('a2ui-modal-open-button').textContent ?? '';
+    expect(label).toMatch(/열기|Open/);
+    expect(label).not.toContain('A');
+  });
 });
 
 describe('Tabs keys (v9, designer n5)', () => {

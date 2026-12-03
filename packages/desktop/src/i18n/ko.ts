@@ -2188,6 +2188,7 @@ export const ko = {
   'message.a2ui.modal.from': '{name}이(가) 보낸 창',
   'message.a2ui.modal.fromAgent': '에이전트가 보낸 창',
   'message.a2ui.modal.close': '닫기',
+  'message.a2ui.modal.open': '열기',
   'message.a2ui.media.video': '영상',
   'message.a2ui.media.audio': '오디오',
   'message.a2ui.media.play': '{what} 재생',
