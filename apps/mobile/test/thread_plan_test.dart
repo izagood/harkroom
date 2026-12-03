@@ -304,6 +304,31 @@ void main() {
       expect((row().planProgress!.rev, row().planProgress!.undisposed), (4, null));
     });
 
+    test('실시간 이벤트가 멈춤 수를 실어 오면 — 판이 바뀌어도 칩의 수가 끊기지 않고 새 수로 바뀐다', () async {
+      final s = _Server();
+      final (app, sock) = await _boot(s);
+      MessageRow row() => app.messages['c1']!.firstWhere((m) => m.id == _root);
+      final list = app.messages['c1']!;
+      final i = list.indexWhere((m) => m.id == _root);
+      list[i] = list[i].withPlanProgress(const PlanProgressMark(done: 1, total: 5, active: 1, rev: 3, undisposed: 1));
+      void changed(int rev, Object? undisposed) => _emit(sock, {
+            'type': 'thread.plan.changed', 'channelId': 'c1', 'rootId': _root, 'rev': rev,
+            'progress': {'done': 1, 'total': 5, 'active': 1, 'blocked': 0, 'waiting': 0, 'undisposed': undisposed}, 'audience': 'all',
+          });
+      changed(4, 2);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect((row().planProgress!.rev, row().planProgress!.undisposed), (4, 2));
+      changed(5, 0);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect((row().planProgress!.rev, row().planProgress!.undisposed), (5, 0), reason: '0 은 아는 값이다 — 칩에서 「손볼 곳」이 사라진다');
+      changed(6, 99);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(row().planProgress!.undisposed, 5, reason: '단계 수를 넘지 않는다');
+      changed(7, 'x');
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(row().planProgress!.undisposed, isNull, reason: '틀린 값은 모르는 것으로 읽는다');
+    });
+
     test('thread.plan.changed 는 칩 값을 이벤트 그대로, 판은 받지 않는다', () async {
       final s = _Server();
       final (app, sock) = await _boot(s);
