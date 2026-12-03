@@ -1081,7 +1081,27 @@ class StringsKo implements Strings {
   @override
   String get a2uiRejectedInvalid => '그림 데이터가 올바르지 않습니다';
   @override
-  String get a2uiUnknownComponentTail => '는 이 앱이 모르는 컴포넌트입니다. 앱을 업데이트하면 보일 수 있습니다.';
+  String get a2uiUnknownComponentTail => ' — 이 앱이 모르는 컴포넌트입니다. 앱을 업데이트하면 보일 수 있습니다.';
+  @override
+  String a2uiModalFrom(String name) => '$name이(가) 보낸 창';
+  @override
+  String get a2uiModalFromAgent => '에이전트가 보낸 창';
+  @override
+  String get a2uiModalOpenHint => '창 열기';
+  @override
+  String get a2uiModalOpenFallback => '열기';
+  @override
+  String a2uiTabOf(int i, int n) => '탭 $i/$n';
+  @override
+  String get a2uiModalClose => '닫기';
+  @override
+  String get a2uiMediaVideo => '영상';
+  @override
+  String get a2uiMediaAudio => '오디오';
+  @override
+  String a2uiMediaPlay(String what) => '$what 재생';
+  @override
+  String get a2uiMediaFailed => '첨부를 받지 못했습니다';
   @override
   String a2uiMoreRows(int n) => '나머지 $n행 보기';
   @override

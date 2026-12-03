@@ -1079,7 +1079,27 @@ class StringsEn implements Strings {
   @override
   String get a2uiRejectedInvalid => 'the picture data is invalid';
   @override
-  String get a2uiUnknownComponentTail => " is a component this app doesn't know. Updating the app may show it.";
+  String get a2uiUnknownComponentTail => " — a component this app doesn't know. Updating the app may show it.";
+  @override
+  String a2uiModalFrom(String name) => 'Window from $name';
+  @override
+  String get a2uiModalFromAgent => 'Window from an agent';
+  @override
+  String get a2uiModalOpenHint => 'Open window';
+  @override
+  String get a2uiModalOpenFallback => 'Open';
+  @override
+  String a2uiTabOf(int i, int n) => 'Tab $i of $n';
+  @override
+  String get a2uiModalClose => 'Close';
+  @override
+  String get a2uiMediaVideo => 'Video';
+  @override
+  String get a2uiMediaAudio => 'Audio';
+  @override
+  String a2uiMediaPlay(String what) => 'Play $what';
+  @override
+  String get a2uiMediaFailed => "Couldn't load the attachment";
   @override
   String a2uiMoreRows(int n) => 'Show the remaining $n rows';
   @override

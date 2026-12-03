@@ -24,6 +24,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'package:a2ui_core/a2ui_core.dart';
 import 'package:a2ui_flutter/a2ui_flutter.dart';
+import 'package:a2ui_flutter/basic_catalog.dart' show BasicComponents;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:json_schema_builder/json_schema_builder.dart' show Schema;
@@ -39,6 +40,7 @@ import '../screens/message_link.dart';
 import '../screens/thread_plan_sheet.dart';
 import 'a2ui_check.dart';
 import 'a2ui_row_layout.dart';
+import 'a2ui_v9.dart';
 
 /// 이 글에 `ui` 그림을 그리는가. 시스템 줄은 서버가 만든 기록이라 그림을 싣지 않는다 — 실려 와도
 /// 그리지 않는다(데스크톱 MessageItem 의 `!isSystem` 과 같다, R5 security 조건 10).
@@ -125,6 +127,37 @@ final Map<String, void Function(Map<String, Object?> c)> _shapeChecks = {
     c['unit'] as String?;
     c['delta'] as String?;
     c['trend'] as String?;
+  },
+  // v9 — 자식 칸은 모델에서는 id 문자열, 빌더에서는 라이브러리가 푼 노드다. 둘 다 받는다(모양은 [checkUi] 가 봤다).
+  'List': (c) {
+    if (c['children'] is! List) throw const FormatException('children');
+    c['direction'] as String?;
+    c['align'] as String?;
+  },
+  'Tabs': (c) {
+    final tabs = c['tabs'] as List;
+    if (tabs.isEmpty) throw const FormatException('tabs');
+    for (final tab in tabs) {
+      // 빌더 쪽 제목은 라이브러리가 푼 값(바인딩일 수 있다) — 글자로 읽히는지만 본다.
+      if (ComponentProps.asString((tab as Map)['title']) == null) throw const FormatException('title');
+      if (tab['child'] == null) throw const FormatException('child');
+    }
+  },
+  'Modal': (c) {
+    if (c['trigger'] == null || c['content'] == null) throw const FormatException('modal');
+  },
+  'Icon': (c) {
+    final n = c['name'];
+    if (n is! String && !(n is Map && n['svgPath'] is String)) throw const FormatException('name');
+  },
+  'Video': (c) {
+    c['attachmentId'] as String;
+    c['posterAttachmentId'] as String?;
+    c['description'] as String?;
+  },
+  'AudioPlayer': (c) {
+    c['attachmentId'] as String;
+    c['description'] as String?;
   },
   'Checklist': (c) {
     c['title'] as String?;
@@ -340,6 +373,74 @@ final CatalogImplementation harkroomA2uiLibraryCatalog = CatalogImplementation(
         if (node.componentId != (surface?.rootId ?? a2uiRootId)) return stat;
         return a2uiStatBlock(a2uiShapeOf({...c, 'component': 'Stat'}), [stat]);
       }),
+    ),
+    // v9 — 스키마는 라이브러리 기본 카탈로그 것(자식 참조를 노드로 풀게), 그림은 harkroom 위젯([a2ui_v9.dart]).
+    ComponentImplementation(
+      name: 'List',
+      schema: BasicComponents.list.schema,
+      builder: _guard((context, node, c, props, buildChild) => A2uiList(
+            direction: c['direction'],
+            align: c['align'],
+            children: [
+              for (final n in props.children('children')) KeyedSubtree(key: NodeKey(n.instanceId), child: buildChild(n)),
+            ],
+          )),
+    ),
+    ComponentImplementation(
+      name: 'Tabs',
+      schema: BasicComponents.tabs.schema,
+      builder: _guard((context, node, c, props, buildChild) {
+        final tabs = [for (final t in props.list('tabs')) t as Map];
+        return A2uiTabs(
+          titles: [for (final t in tabs) ComponentProps.asString(t['title']) ?? ''],
+          buildTab: (i) => switch (tabs[i]['child']) {
+            final ComponentNode<ComponentImplementation> n => KeyedSubtree(key: NodeKey(n.instanceId), child: buildChild(n)),
+            _ => const SizedBox.shrink(),
+          },
+        );
+      }),
+    ),
+    ComponentImplementation(
+      name: 'Modal',
+      schema: BasicComponents.modal.schema,
+      builder: _guard((context, node, c, props, buildChild) {
+        final trigger = props.child('trigger');
+        final content = props.child('content');
+        if (trigger == null || content == null) throw const FormatException('modal');
+        return A2uiModal(
+          from: a2uiAuthorName(context),
+          trigger: buildChild(trigger),
+          buildContent: (_) => buildChild(content),
+        );
+      }),
+    ),
+    ComponentImplementation(
+      name: 'Icon',
+      schema: BasicComponents.icon.schema,
+      builder: _guard((context, node, c, props, buildChild) => A2uiIcon(name: c['name'])),
+    ),
+    ComponentImplementation(
+      name: 'Video',
+      schema: Schema.object(
+        properties: {
+          'attachmentId': Schema.fromMap({'type': 'string'}),
+          'posterAttachmentId': Schema.fromMap({'type': 'string'}),
+          'description': _shortText,
+        },
+        required: ['attachmentId'],
+      ),
+      builder: _guard((context, node, c, props, buildChild) => A2uiVideo(c: c)),
+    ),
+    ComponentImplementation(
+      name: 'AudioPlayer',
+      schema: Schema.object(
+        properties: {
+          'attachmentId': Schema.fromMap({'type': 'string'}),
+          'description': _shortText,
+        },
+        required: ['attachmentId'],
+      ),
+      builder: _guard((context, node, c, props, buildChild) => A2uiAudio(c: c)),
     ),
     ComponentImplementation(
       name: 'Checklist',
@@ -735,7 +836,7 @@ A2uiLibraryResult feedA2uiLibrary(Object? ui, {CatalogImplementation? catalog}) 
       }
       final c = _plain(comp.id, comp.properties);
       check(c);
-      if (comp.type == 'Column' || comp.type == 'Row' || comp.type == 'Card') {
+      if (const {'Column', 'Row', 'Card', 'List', 'Tabs', 'Modal'}.contains(comp.type)) {
         for (final id in a2uiChildIds(c)) {
           if (model.get(id) == null) return fail('missing child $id');
         }
@@ -2197,3 +2298,11 @@ class _RenderFitTable extends RenderProxyBox {
 }
 
 String _num(num v) => v is int || v == v.roundToDouble() && v.abs() < 1e15 ? v.toInt().toString() : v.toString();
+
+/// 그림이 실린 글을 보낸 계정의 표시 이름(v9 Modal 머리). 모르면 null — 「에이전트가 보낸 창」.
+String? a2uiAuthorName(BuildContext context) {
+  final m = A2uiMessageScope.maybeOf(context)?.message;
+  final app = context.getInheritedWidgetOfExactType<AppScope>()?.notifier;
+  if (m == null || app == null || !app.accounts.containsKey(m.authorId)) return null;
+  return app.displayNameOf(m.authorId);
+}

@@ -19,6 +19,7 @@ import '../state/app_scope.dart';
 import '../ui/tokens.dart';
 import 'a2ui_check.dart';
 import 'a2ui_row_layout.dart';
+import 'a2ui_v9.dart';
 import 'a2ui_view.dart';
 import 'card_press.dart';
 
@@ -75,8 +76,10 @@ class A2uiTierView extends StatelessWidget {
     if (!checkUi(ui).ok || !_hasAction(ui!)) return A2uiView(ui: ui, message: message, api: api);
     // 계약은 받지만 이 앱이 아직 못 그리는 컴포넌트(카탈로그가 렌더러보다 먼저 늘 때, v9 List 등)는 B 틀이 빈 자리로
     // 그리지 않게 예전 그림으로 보낸다 — 라이브러리가 이름을 대는 점선 상자로 거절한다.
-    if (_components(ui).any((c) => !cardAgentDrawable.contains(c['component']))) {
-      return A2uiView(ui: ui, message: message, api: api);
+    // 거절 상자는 **그 모르는 이름**을 댄다 — 라이브러리에 맡기면 B 틀 전용 Button 을 먼저 만나 엉뚱한 이름을 댄다(#2793 n1).
+    for (final c in _components(ui)) {
+      final name = c['component'];
+      if (!cardAgentDrawable.contains(name)) return A2uiRejected(component: name is String ? name : null);
     }
     return CardUiView(message: message, origin: 'agent', tree: ui, api: api);
   }
@@ -93,6 +96,7 @@ const _serverOnlyByTier = <String, Set<String>>{
 /// 이 앱의 B 틀이 에이전트 그림에서 실제로 그리는 컴포넌트. 렌더러를 더하면 여기에도 더한다.
 const cardAgentDrawable = {
   'Column', 'Row', 'Divider', 'Image', 'Card', 'Text', 'Table', 'Checklist', 'Stat', 'Button', 'ChoicePicker',
+  'List', 'Tabs', 'Modal', 'Icon', 'Video', 'AudioPlayer',
 };
 const cardServerOnlyComponents = {'TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect'};
 
@@ -197,6 +201,10 @@ class _CardUiViewState extends State<CardUiView> {
   String? _doneLabel;
   DateTime? _doneAt;
 
+  /// Modal trigger 칸 아래(자손 전부)의 컴포넌트 id — 여기 있는 Button·ChoicePicker 는 열기만 한다(누름 길·접힘·✓ 없음).
+  /// [build] 가 매번 다시 정한다.
+  Set<String> _inTrigger = const {};
+
   /// 보내는 중인 선택지 줄(그 줄 원 자리에 회전 표시, 나머지는 흐림 — 선택지 A안 #3).
   int? _pendingIndex;
 
@@ -259,6 +267,10 @@ class _CardUiViewState extends State<CardUiView> {
     final byId = {for (final c in _components(widget.tree)) c['id'] as String: c};
     final router = _router(context);
     final root = byId[a2uiRootId];
+    _inTrigger = modalTriggerIds(byId);
+    // 서버로 갈 누름이 trigger 밖에 하나라도 있는가 — 없으면 「고르면 바로 …에게 보냄」 캡션을 달지 않는다(security #2794).
+    final sendsOutside = byId.values
+        .any((c) => const ['Button', 'ChoicePicker'].contains(c['component']) && !_inTrigger.contains(c['id']));
     final badge = switch (widget.origin) {
       'agent' => t.cardGradeAgent,
       'server_choice' => t.cardGradeChoice,
@@ -362,7 +374,7 @@ class _CardUiViewState extends State<CardUiView> {
                 // 그림 속 글자는 길게 눌러 고르고 복사한다(s283). 버튼·선택지·입력 칸은 [_node] 가 고르기에서 뺀다.
                 if (root != null) A2uiSelectable(child: _safeNode(context, router, byId, root)),
                 // ① 그림의 꼬리 한 줄 — 머리의 배지·캡션·힌트 세 줄을 대신한다(선택지 A안 #4, C1 고정 문구는 그대로 뜻을 지킨다).
-                if (agent && pressLabel == null)
+                if (agent && pressLabel == null && sendsOutside)
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
                     child: Text(caption, key: const Key('card-caption'), style: TextStyle(fontSize: 12, color: k.fgMuted)),
@@ -431,6 +443,8 @@ class _CardUiViewState extends State<CardUiView> {
   /// (옛 AskCard 의 `showOptions = ask.isOpen` 과 같다, 12-01 실기기: 끈 채 남아 있어 안 접힌 것으로 보였다).
   bool _folded(Map c) =>
       _closed &&
+      // Modal trigger 칸 아래는 접지 않는다 — 다른 누름으로 카드가 접혀도 창을 다시 열 수 있게.
+      !_inTrigger.contains(c['id']) &&
       (c['component'] == 'ChoicePicker' ||
           c['component'] == 'TextField' ||
           // 접힌 ① 그림은 버튼도 거둔다 — 남은 것은 물음과 ✓ 줄뿐이다(선택지 A안 #5).
@@ -458,12 +472,20 @@ class _CardUiViewState extends State<CardUiView> {
     // `disabled:border-border` 와 같다. 앱 전체 outlinedButtonTheme 은 건드리지 않는다(다른 화면 버튼에 번지지 않게).
     final outlineSide = WidgetStateProperty.resolveWith<BorderSide>(
         (s) => BorderSide(color: s.contains(WidgetState.disabled) ? k.border : k.fgSubtle));
-    Widget button(String label, VoidCallback? onPressed, {Key? key, bool outline = false}) => SizedBox(
-          width: double.infinity,
+    // 가로 List 칸 안에서는 제 폭 — 무한 폭 줄에서 꽉 찬 폭은 깨진다(designer #2796 막힘 2). 범위는 버튼이 놓인 자리에서
+    // 읽어야 해서(여기 context 는 카드 뿌리) Builder 로 한 번 감싼다.
+    Widget button(String label, VoidCallback? onPressed, {Key? key, bool outline = false}) => Builder(
+        builder: (context) {
+          // tall 은 Size.fromHeight(44) = 폭 무한 최소 크기라 가로 줄에서는 높이만 남긴다.
+          final row = A2uiHorizontalScope.of(context);
+          final min = row ? const Size(64, 44) : tall;
+          return SizedBox(
+          width: row ? null : double.infinity,
           child: grant && !outline
-              ? FilledButton(key: key, style: FilledButton.styleFrom(minimumSize: tall), onPressed: _busy || _closed ? null : onPressed, child: Text(label))
-              : OutlinedButton(key: key, style: OutlinedButton.styleFrom(minimumSize: tall).copyWith(side: outlineSide), onPressed: _busy || _closed ? null : onPressed, child: Text(label)),
-        );
+              ? FilledButton(key: key, style: FilledButton.styleFrom(minimumSize: min), onPressed: _busy || _closed ? null : onPressed, child: Text(label))
+              : OutlinedButton(key: key, style: OutlinedButton.styleFrom(minimumSize: min).copyWith(side: outlineSide), onPressed: _busy || _closed ? null : onPressed, child: Text(label)),
+          );
+        });
 
     // B1 둘째 겹 — 서버 전용 5종은 그 층에 등록된 것만 그린다. 판정(①)에 구멍이 나도 agent 층에서는 칸이 없다.
     final name = c['component'];
@@ -555,6 +577,59 @@ class _CardUiViewState extends State<CardUiView> {
         // 늘 예전 그림과 같은 격자(A2uiTable) — 칸을 「 · 」로 이은 글은 열이 안 맞아 읽기 어렵고, 링크 칸만 격자로
         // 그리면 같은 표가 내용에 따라 모양이 바뀐다(f2).
         return A2uiTable(key: Key('card-table-$id'), c: c);
+      // v9 — 예전 그림과 같은 위젯([a2ui_v9.dart]). 자식은 이 트리의 [_node] 로 푼다(서버 전용 겹·접기 그대로).
+      case 'List':
+        if (depth >= a2uiMaxDepth) return const SizedBox.shrink();
+        return A2uiList(
+          key: Key('card-list-$id'),
+          direction: c['direction'],
+          align: c['align'],
+          children: [
+            for (final ch in (c['children'] as List).cast<String>())
+              if (byId[ch] != null && !_folded(byId[ch]!)) _node(context, router, byId, byId[ch]!, depth + 1),
+          ],
+        );
+      case 'Tabs':
+        if (depth >= a2uiMaxDepth) return const SizedBox.shrink();
+        final tabs = (c['tabs'] as List).cast<Map>();
+        return A2uiTabs(
+          key: Key('card-tabs-$id'),
+          titles: [for (final tab in tabs) tab['title'] as String],
+          buildTab: (i) {
+            final ch = byId[tabs[i]['child']];
+            return ch == null || _folded(ch) ? const SizedBox.shrink() : _node(context, router, byId, ch, depth + 1);
+          },
+        );
+      case 'Modal':
+        if (depth >= a2uiMaxDepth) return const SizedBox.shrink();
+        final trig = byId[c['trigger']];
+        final body = byId[c['content']];
+        if (trig == null || body == null) return const SizedBox.shrink();
+        final app = context.getInheritedWidgetOfExactType<AppScope>()?.notifier;
+        final author = widget.message.authorId;
+        return A2uiModal(
+          key: Key('card-modal-$id'),
+          from: app != null && app.accounts.containsKey(author) ? app.displayNameOf(author) : null,
+          // trigger 아래 어디든 Button·ChoicePicker 가 있으면 그 열기 자리가 이미 ⧉ 를 단다 — 칸 뒤 표지를 겹치지 않는다(designer n8).
+          buttonLike: modalTriggerSubtree(byId, c['trigger'] as String)
+              .any((tid) => const ['Button', 'ChoicePicker'].contains(byId[tid]?['component'])),
+          trigger: _node(context, router, byId, trig, depth + 1),
+          buildContent: (ctx) => _node(ctx, router, byId, body, depth + 1),
+        );
+      case 'Icon':
+        return A2uiIcon(key: Key('card-icon-$id'), name: c['name']);
+      case 'Video':
+        return A2uiMessageScope(
+          message: widget.message,
+          api: widget.api,
+          child: A2uiVideo(key: Key('card-video-$id'), c: Map<String, Object?>.from(c)),
+        );
+      case 'AudioPlayer':
+        return A2uiMessageScope(
+          message: widget.message,
+          api: widget.api,
+          child: A2uiAudio(key: Key('card-audio-$id'), c: Map<String, Object?>.from(c)),
+        );
       case 'Checklist':
         // 예전 그림과 같은 체크리스트 — 글(✓ 상태·id)은 범위로 건넨다.
         return A2uiMessageScope(
@@ -565,6 +640,11 @@ class _CardUiViewState extends State<CardUiView> {
       case 'Stat':
         // 예전 그림과 같은 판정·위젯 — 홀로 선 Stat 도 덩이 한 칸(A2uiView 의 Stat 과 같다).
         return a2uiStatBlock(a2uiShapeOf(c), [a2uiStatOf(c)]);
+      case 'Button' when _inTrigger.contains(id):
+        return A2uiModalOpenLabel(key: Key('card-modal-open-$id'), label: c['label'] as String);
+      case 'ChoicePicker' when _inTrigger.contains(id):
+        final pl = c['label'];
+        return A2uiModalOpenLabel(key: Key('card-modal-open-$id'), label: pl is String && pl.isNotEmpty ? pl : t.a2uiModalOpenFallback);
       case 'Button':
         final route = router.routeOf('Button');
         // plan_start 는 계획 보드에서만 요청이 된다 — 메시지 카드에서는 누를 수 없다(0 요청).
@@ -813,4 +893,48 @@ String _hm(DateTime? at) {
   if (at == null) return '';
   final l = at.toLocal();
   return '${l.hour.toString().padLeft(2, '0')}:${l.minute.toString().padLeft(2, '0')}';
+}
+
+/// Modal trigger 칸 아래 컴포넌트 id 전부(trigger 자신 포함, 자손까지). 데스크톱 `InModalTrigger` 컨텍스트와 같은 범위 —
+/// 여기 있는 Button·ChoicePicker 는 열기 자리로만 그린다(catalog.schema.json Modal 설명).
+@visibleForTesting
+Set<String> modalTriggerIds(Map<String, Map> byId) {
+  final out = <String>{};
+  for (final c in byId.values) {
+    if (c['component'] == 'Modal' && c['trigger'] is String) out.addAll(modalTriggerSubtree(byId, c['trigger'] as String));
+  }
+  return out;
+}
+
+/// trigger 한 칸 아래 id(자신 포함). 안쪽 Modal 을 만나면 그 `trigger` 만 따라가고 `content` 는 세지 않는다 —
+/// content 는 겹창 안에서 원래 누름 길로 그려지기 때문이다(security n1, 렌더와 캡션 계산을 맞춘다).
+@visibleForTesting
+Set<String> modalTriggerSubtree(Map<String, Map> byId, String root) {
+  final out = <String>{};
+  void walk(String? id, int depth) {
+    if (id == null || depth > a2uiMaxDepth || !out.add(id)) return;
+    final c = byId[id];
+    if (c == null) return;
+    if (c['component'] == 'Modal') {
+      walk(c['trigger'] is String ? c['trigger'] as String : null, depth + 1);
+      return;
+    }
+    final kids = c['children'];
+    if (kids is List) {
+      for (final ch in kids) {
+        walk(ch is String ? ch : null, depth + 1);
+      }
+    }
+    final child = c['child'];
+    if (child is String) walk(child, depth + 1);
+    final tabs = c['tabs'];
+    if (tabs is List) {
+      for (final t in tabs) {
+        walk(t is Map && t['child'] is String ? t['child'] as String : null, depth + 1);
+      }
+    }
+  }
+
+  walk(root, 0);
+  return out;
 }
