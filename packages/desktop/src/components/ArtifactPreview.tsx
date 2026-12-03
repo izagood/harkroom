@@ -3,6 +3,7 @@ import { useHostDocument } from '../lib/hostDocument';
 import type { AttachmentRow } from '@harkroom/shared';
 import { getController } from '../state/controller';
 import { useActiveStore } from '../state/communities';
+import { useIsMainWindow, useWindowPreview, useWindowView } from '../state/windowView';
 import { ApiError } from '../lib/api';
 import { useT } from '../i18n/useT';
 import { formatSize, useSaveButtonLabel } from './Attachments';
@@ -98,11 +99,15 @@ export function ArtifactPanel({ fill = false, windowed }: {
   // 새 창 안이면 그 창의 문서를 듣는다(`lib/hostDocument`).
   const hostDoc = useHostDocument();
   const t = useT();
-  const fromStore = useActiveStore((s) => s.artifactPreview);
-  const attachment = windowed ? windowed.attachment : fromStore;
+  // 패널은 **선 창의** 미리보기를 그린다 — 메인이면 스토어, 채널·스레드 새 창이면 그 창이 쥔 것(`useWindowPreview`).
+  const preview = useWindowPreview();
+  const view = useWindowView();
+  const inMain = useIsMainWindow();
+  const closePreview = preview.close;
+  const attachment = windowed ? windowed.attachment : preview.attachment;
   // 저장 중(저장 창·받는 중)이면 [저장…]을 다시 못 누르고, 받는 동안은 칩과 같은 %를 말한다(designer #1475 n1).
   const save = useSaveButtonLabel(attachment?.id);
-  const channelId = useActiveStore((s) => s.activeChannelId);
+  const channelId = view.channelId;
   const [expanded, setExpanded] = useState(false);
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
   const loads = useRef(0);
@@ -190,7 +195,7 @@ export function ArtifactPanel({ fill = false, windowed }: {
     const o = opener;
     opener = null;
     if (o?.byKeyboard && o.el.isConnected) { o.el.focus(); return; }
-    const active = document.activeElement;
+    const active = hostDoc.activeElement;
     if (active instanceof HTMLElement && active.closest('[data-testid="artifact-card"]')) active.blur();
   }, [attachment]);
 
@@ -199,14 +204,14 @@ export function ArtifactPanel({ fill = false, windowed }: {
     닫으면. 채널에서 연 미리보기는 스레드 자리를 접어 두므로(`previewLayout`) 그대로 두면 새로 연 스레드가 보이지도
     않는다. 다른 카드를 누르는 것은 칸이 그대로이므로 닫지 않고 바꾼다.
   */
-  const place = useActiveStore((s) => `${s.activeChannelId ?? ''}/${s.threadRootId ?? ''}`);
+  const place = `${view.channelId ?? ''}/${view.threadRootId ?? ''}`;
   const openedAt = useRef<string | null>(null);
   useEffect(() => {
     if (windowed) return;
     if (!attachment) { openedAt.current = null; return; }
     if (openedAt.current === null) { openedAt.current = place; return; }
-    if (openedAt.current !== place) getController().closeArtifactPreview();
-  }, [attachment, place]);
+    if (openedAt.current !== place) closePreview();
+  }, [attachment, place, closePreview]);
 
   // 보이는 폭은 저장된 숫자와 다를 수 있다(끈 적 없으면 CSS 기본 폭, fill 이면 남는 폭) — 끌기의 원점은 보이는
   // 폭이어야 손잡이가 바로 따라온다.
@@ -230,11 +235,11 @@ export function ArtifactPanel({ fill = false, windowed }: {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       e.preventDefault();
       if (expanded) setExpanded(false);
-      else getController().closeArtifactPreview();
+      else closePreview();
     };
     hostDoc.addEventListener('keydown', onKey);
     return () => hostDoc.removeEventListener('keydown', onKey);
-  }, [attachment, expanded]);
+  }, [attachment, expanded, closePreview]);
 
   /*
     ⌘+/⌘−/⌘0 은 **새 창·⤢ 창 전체에서만** 미리보기 배율이다(designer 결정 표 #5). 옆 패널에서는 지금처럼 앱 배율이다 —
@@ -435,7 +440,8 @@ export function ArtifactPanel({ fill = false, windowed }: {
             data-testid="artifact-zoom-in"
           >+</button>
         </div>
-        {!windowed && (
+        {/* ⤢ 는 메인 창에서만 — 새 창은 창 자체를 키우면 되고, 덮개 머리줄의 신호등 자리 비우기는 메인 창 모양이다. */}
+        {!windowed && inMain && (
           <button
             type="button"
             className="inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-row text-body text-fg-muted hover:bg-surface-sunken"
@@ -457,7 +463,7 @@ export function ArtifactPanel({ fill = false, windowed }: {
             className="inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-row text-body text-fg-muted hover:bg-surface-sunken"
             onClick={() => {
               const r = openWindow({ kind: 'artifact', channelId, attachmentId: attachment.id }, { attachment });
-              if (r.kind === 'opened' || r.kind === 'focused') requestAnimationFrame(() => getController().closeArtifactPreview());
+              if (r.kind === 'opened' || r.kind === 'focused') requestAnimationFrame(() => closePreview());
             }}
             title={t('window.openArtifact')}
             aria-label={t('window.openArtifact')}
@@ -470,7 +476,7 @@ export function ArtifactPanel({ fill = false, windowed }: {
           <button
             type="button"
             className="inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-row text-name leading-none text-fg-muted hover:bg-surface-sunken"
-            onClick={() => getController().closeArtifactPreview()}
+            onClick={() => closePreview()}
             aria-label={t('artifact.panel.close')}
             data-testid="artifact-panel-close"
           >×</button>
