@@ -59,7 +59,7 @@ export function rowKindOf(node: RowNodeLike | undefined, lookup: RowLookup, shap
     case 'Image': {
       // v8 — 고정 폭 variant 는 그 폭, 폭을 채우는 variant 는 글 값 Stat 과 같은 최소 폭(모바일 `a2uiRowSpecOf` 와 같다).
       const v = typeof node.variant === 'string' && Object.hasOwn(A2UI_IMAGE_SIZES, node.variant) ? (node.variant as A2uiImageVariant) : 'mediumFeature';
-      return { full: false, min: A2UI_IMAGE_SIZES[v].width ?? MIN.status, button: false };
+      return { full: false, min: A2UI_IMAGE_SIZES[v].fluid ? MIN.status : A2UI_IMAGE_SIZES[v].width, button: false };
     }
     case 'Divider':
       // v7 구분선은 1px — 줄 나누기에서 자리를 거의 차지하지 않는다(모바일 `a2uiRowSpecOf` 와 같다).

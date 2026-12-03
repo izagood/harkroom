@@ -7,7 +7,7 @@ import { acquireAttachmentUrl, peekAttachmentUrl } from '../lib/attachmentUrlCac
  *
  * - 바이트는 기존 첨부 받기 길(`fetchAttachment` → objectURL, `attachmentUrlCache`)로만 받는다. 외부 URL·`data:`
  *   는 칸이 없어 올 수 없고, 서버는 저장 때 같은 채널의 그림 첨부인지 봤다.
- * - variant 마다 고정 상자(`A2UI_IMAGE_SIZES`) — 그림이 오기 전(sunken 바탕)과 뒤의 높이가 같다.
+ * - variant 마다 고정 상자(`A2UI_IMAGE_SIZES`, 폭·높이 px, 칸보다 넓으면 칸 폭) — 그림이 오기 전(sunken 바탕)과 뒤가 같다.
  * - `description` 은 대체 글(`alt`)이다. 받기에 실패하면 깨진 그림 대신 같은 상자에 대체 글을 보인다.
  */
 export const A2UI_IMAGE_OBJECT_FIT: Record<A2uiImageFit, CSSProperties['objectFit']> = {
@@ -59,9 +59,10 @@ export function A2uiImage({ node }: { node: { id?: string; attachmentId?: unknow
   const fit = A2UI_IMAGE_OBJECT_FIT[(typeof node.fit === 'string' && Object.hasOwn(A2UI_IMAGE_OBJECT_FIT, node.fit) ? node.fit : 'fill') as A2uiImageFit];
   const { url, failed } = useImageUrl(attachmentId);
   const box: CSSProperties = {
+    // 폭·높이 모두 px 고정이고 칸보다 넓으면 칸 폭으로 줄인다 — 그림 비율을 따라 넓어지지 않는다(받기 전·뒤 같은 상자).
     height: size.height,
-    width: size.width ?? '100%',
-    maxWidth: size.maxWidth ?? '100%',
+    width: size.width,
+    maxWidth: '100%',
   };
   const shape = size.round ? 'rounded-full' : 'rounded-[6px]';
   return (

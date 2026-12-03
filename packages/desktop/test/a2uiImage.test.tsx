@@ -44,11 +44,24 @@ describe('Image (v8)', () => {
     const box = screen.getByTestId('a2ui-image-root');
     // 그림이 오기 전에도 상자 높이가 정해져 있다(줄 높이가 바뀌지 않는다).
     expect(box.style.height).toBe('200px');
-    expect(box.style.maxWidth).toBe('360px');
+    // 폭도 px 고정(그림 비율로 넓어지지 않는다), 칸보다 넓으면 칸 폭.
+    expect(box.style.width).toBe('360px');
+    expect(box.style.maxWidth).toBe('100%');
     const img = await waitFor(() => screen.getByAltText('Build time chart') as HTMLImageElement);
     expect(img.getAttribute('src')).toMatch(/^blob:test\//);
     expect(img.style.objectFit).toBe('cover');
     expect(fetchAttachment).toHaveBeenCalledWith(AID);
+  });
+
+  it('large and header boxes are 560px wide, capped at the cell', () => {
+    for (const [variant, height] of [['largeFeature', '320px'], ['header', '160px']] as const) {
+      cleanup();
+      render(<A2uiPicture ui={payload([{ id: 'root', component: 'Image', attachmentId: AID, description: 'a', variant }])} />);
+      const box = screen.getByTestId('a2ui-image-root');
+      expect(box.style.width).toBe('560px');
+      expect(box.style.height).toBe(height);
+      expect(box.style.maxWidth).toBe('100%');
+    }
   });
 
   it('avatar is a 40×40 circle and defaults fit to the standard fill', async () => {

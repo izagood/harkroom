@@ -490,17 +490,18 @@ class A2uiCardBox extends StatelessWidget {
   }
 }
 
-/// v8 Image 상자(shared `A2UI_IMAGE_SIZES`·cases.json `imageSizes` 와 같다 — 시험이 대조한다). width null = 칸 폭.
-const a2uiImageSizes = <String, ({double? width, double height, double? maxWidth, bool round})>{
-  'icon': (width: 24, height: 24, maxWidth: null, round: false),
-  'avatar': (width: 40, height: 40, maxWidth: null, round: true),
-  'smallFeature': (width: 100, height: 100, maxWidth: null, round: false),
-  'mediumFeature': (width: null, height: 200, maxWidth: 360, round: false),
-  'largeFeature': (width: null, height: 320, maxWidth: null, round: false),
-  'header': (width: null, height: 160, maxWidth: null, round: false),
+/// v8 Image 상자(shared `A2UI_IMAGE_SIZES`·cases.json `imageSizes` 와 같다 — 시험이 대조한다). 폭·높이 모두 px 고정이고
+/// 칸보다 넓으면 칸 폭으로 줄인다. fluid = Row 안에서 자기 폭 대신 상태 최소 폭을 쓴다(칸에 맞춰 줄어드는 variant).
+const a2uiImageSizes = <String, ({double width, double height, bool fluid, bool round})>{
+  'icon': (width: 24, height: 24, fluid: false, round: false),
+  'avatar': (width: 40, height: 40, fluid: false, round: true),
+  'smallFeature': (width: 100, height: 100, fluid: false, round: false),
+  'mediumFeature': (width: 360, height: 200, fluid: true, round: false),
+  'largeFeature': (width: 560, height: 320, fluid: true, round: false),
+  'header': (width: 560, height: 160, fluid: true, round: false),
 };
 
-({double? width, double height, double? maxWidth, bool round}) a2uiImageSizeOf(Object? variant) =>
+({double width, double height, bool fluid, bool round}) a2uiImageSizeOf(Object? variant) =>
     a2uiImageSizes[variant] ?? a2uiImageSizes['mediumFeature']!;
 
 BoxFit a2uiImageBoxFit(Object? fit) => switch (fit) {
@@ -537,21 +538,32 @@ class A2uiImage extends StatelessWidget {
             height: size.height,
             gaplessPlayback: true,
             frameBuilder: (context, child, frame, sync) => frame == null && !sync ? placeholder : child,
+            // 받기 실패: 데스크톱처럼 같은 상자에 대체 글(높이 60 이상만). icon·avatar 는 빈 sunken 상자.
             errorBuilder: (context, _, _) => ColoredBox(
+              key: const Key('a2ui-image-failed'),
               color: k.surfaceSunken,
-              child: Center(child: Icon(Icons.broken_image_outlined, size: 16, color: k.fgSubtle)),
+              child: size.height >= 60
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Text(
+                          description,
+                          textAlign: TextAlign.center,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: HarkroomType.meta, height: HarkroomType.metaHeight, color: k.fgSubtle),
+                        ),
+                      ),
+                    )
+                  : const SizedBox.expand(),
             ),
           );
     img = size.round ? ClipOval(child: img) : ClipRRect(borderRadius: BorderRadius.circular(6), child: img);
-    Widget box = SizedBox(width: size.width ?? double.infinity, height: size.height, child: img);
-    if (size.maxWidth != null) {
-      box = Align(
-        alignment: AlignmentDirectional.centerStart,
-        child: ConstrainedBox(constraints: BoxConstraints(maxWidth: size.maxWidth!), child: box),
-      );
-    } else if (size.width != null) {
-      box = Align(alignment: AlignmentDirectional.centerStart, child: box);
-    }
+    // 폭은 px 고정, 칸보다 넓으면 칸 폭(느슨한 제약 안의 SizedBox 는 최대 폭으로 줄어든다).
+    final Widget box = Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: SizedBox(width: size.width, height: size.height, child: img),
+    );
     return Semantics(
       key: Key('a2ui-image-${c['id']}'),
       image: true,
@@ -605,8 +617,8 @@ bool _isEmptyRow(ComponentModel? m) =>
       return (min: 1, full: false, button: false);
     case 'Image':
       // 고정 폭 variant 는 그 폭, 폭을 채우는 variant 는 글 값 Stat 과 같은 최소 폭.
-      final w = a2uiImageSizeOf(c['variant']).width;
-      return (min: w ?? m['status']!, full: false, button: false);
+      final size = a2uiImageSizeOf(c['variant']);
+      return (min: size.fluid ? m['status']! : size.width, full: false, button: false);
     case 'Column' || 'Row' || 'Card':
       var min = 0.0;
       if (depth > A2uiRowLimits.depth) return (min: min, full: false, button: false);

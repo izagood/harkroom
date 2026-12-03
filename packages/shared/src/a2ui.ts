@@ -240,13 +240,13 @@ export type A2uiImageVariant = (typeof A2UI_IMAGE_VARIANT)[number];
  * 높이는 언제나 고정 — 그림이 오기 전과 뒤의 줄 높이가 같다. 값은 A2UI web_core 기본(icon 24·avatar 40·smallFeature 100·
  * largeFeature 400·header 200)에서 채팅 카드 폭에 맞게 largeFeature 만 줄였다.
  */
-export const A2UI_IMAGE_SIZES: Readonly<Record<A2uiImageVariant, { width: number | null; height: number; maxWidth?: number; round?: boolean }>> = {
+export const A2UI_IMAGE_SIZES: Readonly<Record<A2uiImageVariant, { width: number; height: number; fluid?: boolean; round?: boolean }>> = {
   icon: { width: 24, height: 24 },
   avatar: { width: 40, height: 40, round: true },
   smallFeature: { width: 100, height: 100 },
-  mediumFeature: { width: null, height: 200, maxWidth: 360 },
-  largeFeature: { width: null, height: 320 },
-  header: { width: null, height: 160 },
+  mediumFeature: { width: 360, height: 200, fluid: true },
+  largeFeature: { width: 560, height: 320, fluid: true },
+  header: { width: 560, height: 160, fluid: true },
 };
 
 /** 서버가 Image 로 받는 첨부 형식(v8). svg 는 넣지 않는다(문서라서). */

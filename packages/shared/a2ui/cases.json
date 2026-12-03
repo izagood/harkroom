@@ -8542,7 +8542,7 @@
     ]
   },
   "imageSizes": {
-    "_comment": "v8 Image box per variant (renderer rule; same as A2UI_IMAGE_SIZES in src/a2ui.ts). width null = the cell width, capped by maxWidth when given. Height is fixed so the row height does not change when the bytes arrive. round = circle crop (avatar).",
+    "_comment": "v8 Image box per variant (renderer rule; same as A2UI_IMAGE_SIZES in src/a2ui.ts). Every box has a fixed px width and height, and every box is capped at the cell width (max-width 100%), so the box is the same before and after the bytes arrive and does not follow the picture's aspect ratio. fluid = the box shrinks to the cell (in a Row it takes the status minimum, not its own width). round = circle crop (avatar).",
     "icon": {
       "width": 24,
       "height": 24
@@ -8557,17 +8557,19 @@
       "height": 100
     },
     "mediumFeature": {
-      "width": null,
+      "width": 360,
       "height": 200,
-      "maxWidth": 360
+      "fluid": true
     },
     "largeFeature": {
-      "width": null,
-      "height": 320
+      "width": 560,
+      "height": 320,
+      "fluid": true
     },
     "header": {
-      "width": null,
-      "height": 160
+      "width": 560,
+      "height": 160,
+      "fluid": true
     }
   }
 }
