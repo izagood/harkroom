@@ -20,7 +20,7 @@ import { useT } from '../i18n/useT';
  * - iframe `sandbox=""`(허용 값 없음): 스크립트·폼·팝업·같은 origin·상위 이동이 모두 막힌다.
  *   `allow-scripts`·`allow-same-origin` 은 주지 않는다. 서버도 inline 버전에는 스크립트 길 없는 CSP 를 단다(V1).
  * - 앱↔페이지 통로(postMessage 등)는 0 개다. 높이는 페이지가 아니라 에이전트가 준 힌트(120~720, 기본 360)로 정하고,
- *   넘치는 내용은 iframe 안에서 스크롤한다. 폭도 에이전트 힌트(160 이상)다 — 글 칸보다 넓으면 글 칸 폭으로 줄이고
+ *   넘치는 내용은 iframe 안에서 스크롤한다. 폭도 에이전트 힌트(160~1600)다 — 글 칸보다 넓으면 글 칸 폭으로 줄이고
  *   (`max-width: 100%`), 힌트가 없으면 지금처럼 `min(40rem, 칸 폭)` 이다(소유자 결정 2026-12-03 「높이·폭 둘 다」).
  * - 칸의 테두리와 머리줄(제목·판)은 **iframe 밖에서 앱이 그린다** — 페이지가 앱 화면을 흉내 내도 그 경계는
  *   가릴 수 없다. 「에이전트가 그린 HTML」 배지와 [크게 보기]는 두지 않는다(소유자 결정 2026-12-03 — 길고 전체로
@@ -28,7 +28,7 @@ import { useT } from '../i18n/useT';
  * - 첫 `load` 다음의 `load` 는 페이지 스스로의 이동으로 보고 프레임을 내린다(`ArtifactPreview` 와 같은 규칙).
  *
  * ## 자원
- * 화면 ±1장 안에 있을 때만 iframe 을 띄우고(IntersectionObserver), 동시에 6개까지만 둔다(`inlineViewerSlots`).
+ * 화면 ±1장 안에 있을 때만 iframe 을 띄우고(IntersectionObserver), 동시에 12개까지만 둔다(`inlineViewerSlots` 의 `INLINE_VIEWER_LIVE_MAX`).
  * 화면 밖으로 나가면 내린다. 다시 들어오면 서명 경로를 새로 받는다(60초짜리라 쥐고 있지 않는다).
  * 자리를 기다리는 동안(idle)은 빈 판이 아니라 기다린다는 한 줄을 보인다(designer #1).
  *
@@ -66,7 +66,7 @@ export function InlineArtifact({ attachment }: { attachment: AttachmentRow }) {
   const loads = useRef(0);
   const key = useId();
 
-  // 화면 ±1장 안인가. IntersectionObserver 가 없는 곳(옛 WebKit 등)에서는 늘 안으로 본다 — 상한 6개가 남는다.
+  // 화면 ±1장 안인가. IntersectionObserver 가 없는 곳(옛 WebKit 등)에서는 늘 안으로 본다 — 상한(`INLINE_VIEWER_LIVE_MAX`)이 남는다.
   // 관찰자는 **칸이 놓인 창**의 것을 쓴다(`viewOf(el.ownerDocument)`, `Menu` 와 같은 길). 새 창은 메인의 React 가
   // 포털로 그리므로 전역 `IntersectionObserver` 는 메인 창 화면을 기준으로 잰다 — 새 창의 칸은 늘 「밖」이라
   // 자리를 청하지 못하고 빈 판으로 남았다(2026-12-03).

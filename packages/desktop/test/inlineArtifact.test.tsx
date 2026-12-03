@@ -105,7 +105,16 @@ describe('inline viewer', () => {
     expect(inlineSlotState().live).toBe(0);
   });
 
-  it('keeps at most six frames alive and hands a freed slot to the next', async () => {
+  it('shows eight viewers in a row at once (2026-12-03: six hid the 5th and 6th of a burst)', () => {
+    // 한 스레드에 6~8장이 연달아 올라와도 다 보여야 한다 — 상한을 다시 낮추면 여기서 걸린다.
+    expect(INLINE_VIEWER_LIVE_MAX).toBeGreaterThanOrEqual(8);
+    const got: string[] = [];
+    for (let i = 0; i < 8; i++) requestInlineSlot(`b${i}`, () => got.push(`b${i}`));
+    expect(got).toHaveLength(8);
+    expect(inlineSlotState()).toEqual({ live: 8, waiting: 0 });
+  });
+
+  it('keeps at most INLINE_VIEWER_LIVE_MAX frames alive and hands a freed slot to the next', async () => {
     fakeController();
     const ids = Array.from({ length: INLINE_VIEWER_LIVE_MAX + 2 }, (_, i) => `p${i}`);
     render(<Attachments attachments={ids.map((id) => page(id))} />);
