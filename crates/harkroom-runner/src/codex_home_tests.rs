@@ -200,34 +200,6 @@ fn ensure_home_switches_between_known_places_only() {
     let _ = fs::remove_dir_all(&d);
 }
 
-#[test]
-fn sync_follows_active_account() {
-    let d = tmp("sync");
-    let home = d.join("h");
-    let sys = d.join("sys");
-    let acc = d.join("acc");
-    login(&sys);
-    login(&acc.join("work"));
-    let e = env(&[
-        ("HOME", "/h"),
-        ("CODEX_HOME", sys.to_str().unwrap()),
-        ("HARKROOM_CODEX_ACCOUNTS_DIR", acc.to_str().unwrap()),
-    ]);
-    assert_eq!(sync_codex_auth(&home, &e).unwrap(), None);
-    assert_eq!(
-        fs::read_link(home.join("auth.json")).unwrap(),
-        sys.join("auth.json")
-    );
-    fs::write(acc.join("active.json"), r#"{"active":"work"}"#).unwrap();
-    assert_eq!(sync_codex_auth(&home, &e).unwrap(), Some("work".into()));
-    assert_eq!(
-        fs::read_link(home.join("auth.json")).unwrap(),
-        acc.join("work/auth.json")
-    );
-    assert_eq!(codex_sessions_dir(&home), home.join("sessions"));
-    let _ = fs::remove_dir_all(&d);
-}
-
 /// 계정 둘 + 시스템 로그인이 있는 자리. (뿌리, 계정 없는 홈, env)
 fn two_accounts(name: &str) -> (PathBuf, PathBuf, Env) {
     let d = tmp(name);
@@ -249,7 +221,7 @@ fn two_accounts(name: &str) -> (PathBuf, PathBuf, Env) {
 fn account_homes_are_separate_and_never_repointed() {
     let (d, base, e) = two_accounts("acct-two");
     let (ha, ra) = ensure_codex_account_home(&base, "aa", &e).unwrap();
-    assert!(!ra);
+    assert_eq!(ra, AuthFileFix::None);
     assert_eq!(ha, d.join("state/codex-homes/aa"));
     let link_a = fs::read_link(ha.join("auth.json")).unwrap();
     assert_eq!(link_a, d.join("acc/aa/auth.json"));
@@ -278,13 +250,204 @@ fn account_home_repairs_wrong_link_and_regular_file() {
     // 다른 계정을 가리키는 링크 → 제 계정으로 고친다.
     fs::remove_file(&auth).unwrap();
     symlink(d.join("acc/bb/auth.json"), &auth).unwrap();
-    assert!(!ensure_codex_account_home(&base, "aa", &e).unwrap().1);
+    assert_eq!(
+        ensure_codex_account_home(&base, "aa", &e).unwrap().1,
+        AuthFileFix::None
+    );
     assert_eq!(fs::read_link(&auth).unwrap(), d.join("acc/aa/auth.json"));
-    // 일반 파일(codex 가 링크를 파일로 바꿔 쓴 것) → 링크로 되돌리고 알린다.
+    // 일반 파일(codex 가 링크를 파일로 바꿔 쓴 것) → 링크로 되돌리고 알린다. 계정 표시가 없는 파일은 되써 넣지 않는다.
     fs::remove_file(&auth).unwrap();
     fs::write(&auth, "{}").unwrap();
-    assert!(ensure_codex_account_home(&base, "aa", &e).unwrap().1);
+    assert_eq!(
+        ensure_codex_account_home(&base, "aa", &e).unwrap().1,
+        AuthFileFix::Discarded
+    );
+    assert_eq!(
+        fs::read_to_string(d.join("acc/aa/auth.json")).unwrap(),
+        "{}"
+    );
     assert_eq!(fs::read_link(&auth).unwrap(), d.join("acc/aa/auth.json"));
+    let _ = fs::remove_dir_all(&d);
+}
+
+fn auth_body(account_id: &str, refresh: &str) -> String {
+    format!(r#"{{"tokens":{{"account_id":"{account_id}","refresh_token":"{refresh}"}}}}"#)
+}
+
+/// 파일의 고친 시각을 지금에서 `secs_ago` 초 앞으로 둔다(파일 시각의 눈금에 기대지 않게).
+fn set_age(p: &Path, secs_ago: u64) {
+    let t = std::time::SystemTime::now() - std::time::Duration::from_secs(secs_ago);
+    fs::File::options()
+        .write(true)
+        .open(p)
+        .unwrap()
+        .set_modified(t)
+        .unwrap();
+}
+
+/// 계정 홈의 `auth.json` 을 일반 파일로 바꿔 놓는다(codex 가 갱신하며 링크를 파일로 바꿔 쓴 꼴). (원본, 홈의 파일)
+fn refreshed_file(
+    d: &Path,
+    base: &Path,
+    e: &Env,
+    src_body: &str,
+    body: &str,
+) -> (PathBuf, PathBuf) {
+    let src = d.join("acc/aa/auth.json");
+    fs::write(&src, src_body).unwrap();
+    set_age(&src, 600);
+    let (ha, _) = ensure_codex_account_home(base, "aa", e).unwrap();
+    let auth = ha.join("auth.json");
+    fs::remove_file(&auth).unwrap();
+    fs::write(&auth, body).unwrap();
+    set_age(&auth, 60);
+    (src, auth)
+}
+
+#[test]
+fn refreshed_regular_file_is_written_back_to_its_own_account() {
+    let (d, base, e) = two_accounts("acct-writeback");
+    let (src, auth) = refreshed_file(
+        &d,
+        &base,
+        &e,
+        &auth_body("acct-1", "old"),
+        &auth_body("acct-1", "new"),
+    );
+    let other = fs::read_to_string(d.join("acc/bb/auth.json")).unwrap();
+    assert_eq!(
+        ensure_codex_account_home(&base, "aa", &e).unwrap().1,
+        AuthFileFix::WroteBack
+    );
+    // 원본이 갱신된 내용이 되고, 홈은 다시 그 원본을 가리키는 링크다.
+    assert_eq!(
+        fs::read_to_string(&src).unwrap(),
+        auth_body("acct-1", "new")
+    );
+    assert_eq!(fs::read_link(&auth).unwrap(), src);
+    assert_eq!(
+        fs::symlink_metadata(&src).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    // 임시 파일이 남지 않고, 다른 계정 원본은 그대로다.
+    let names: Vec<_> = fs::read_dir(d.join("acc/aa"))
+        .unwrap()
+        .map(|x| x.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["auth.json"]);
+    assert_eq!(
+        fs::read_to_string(d.join("acc/bb/auth.json")).unwrap(),
+        other
+    );
+    // 다시 준비하면 고칠 것이 없다.
+    assert_eq!(
+        ensure_codex_account_home(&base, "aa", &e).unwrap().1,
+        AuthFileFix::None
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn regular_file_is_not_written_back_when_it_may_be_another_login() {
+    // 다른 로그인(account_id 가 다름) — 같은 이름의 자리에 다시 로그인한 것이다.
+    let (d, base, e) = two_accounts("acct-wb-other");
+    let (src, auth) = refreshed_file(
+        &d,
+        &base,
+        &e,
+        &auth_body("acct-2", "theirs"),
+        &auth_body("acct-1", "mine"),
+    );
+    assert_eq!(
+        ensure_codex_account_home(&base, "aa", &e).unwrap().1,
+        AuthFileFix::Discarded
+    );
+    assert_eq!(
+        fs::read_to_string(&src).unwrap(),
+        auth_body("acct-2", "theirs")
+    );
+    assert_eq!(fs::read_link(&auth).unwrap(), src);
+    let _ = fs::remove_dir_all(&d);
+
+    // 원본이 더 새것 — 그 계정을 다시 로그인했다.
+    let (d, base, e) = two_accounts("acct-wb-stale");
+    let (src, _) = refreshed_file(
+        &d,
+        &base,
+        &e,
+        &auth_body("acct-1", "relogin"),
+        &auth_body("acct-1", "stale"),
+    );
+    set_age(&src, 1);
+    assert_eq!(
+        ensure_codex_account_home(&base, "aa", &e).unwrap().1,
+        AuthFileFix::Discarded
+    );
+    assert_eq!(
+        fs::read_to_string(&src).unwrap(),
+        auth_body("acct-1", "relogin")
+    );
+    let _ = fs::remove_dir_all(&d);
+
+    // 원본에 계정 표시가 없다(API 키 로그인 등) — 견줄 수 없으면 넣지 않는다.
+    let (d, base, e) = two_accounts("acct-wb-noid");
+    let (src, _) = refreshed_file(&d, &base, &e, "{}", &auth_body("acct-1", "mine"));
+    assert_eq!(
+        ensure_codex_account_home(&base, "aa", &e).unwrap().1,
+        AuthFileFix::Discarded
+    );
+    assert_eq!(fs::read_to_string(&src).unwrap(), "{}");
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn regular_file_never_revives_a_missing_login_or_writes_through_a_link() {
+    // 원본이 없다(로그아웃·계정 삭제) — 되살리지 않는다.
+    let (d, base, e) = two_accounts("acct-wb-gone");
+    let (src, auth) = refreshed_file(
+        &d,
+        &base,
+        &e,
+        &auth_body("acct-1", "old"),
+        &auth_body("acct-1", "new"),
+    );
+    fs::remove_file(&src).unwrap();
+    assert_eq!(
+        ensure_codex_account_home(&base, "aa", &e).unwrap().1,
+        AuthFileFix::Discarded
+    );
+    assert!(fs::symlink_metadata(&src).is_err());
+    assert_eq!(fs::read_link(&auth).unwrap(), src);
+    let _ = fs::remove_dir_all(&d);
+
+    // 원본이 링크다 — 그 너머 파일도, 링크도 건드리지 않는다.
+    let (d, base, e) = two_accounts("acct-wb-link");
+    let (src, auth) = refreshed_file(
+        &d,
+        &base,
+        &e,
+        &auth_body("acct-1", "old"),
+        &auth_body("acct-1", "new"),
+    );
+    let real = d.join("real-auth.json");
+    fs::rename(&src, &real).unwrap();
+    symlink(&real, &src).unwrap();
+    // 홈의 파일이 방금 만든 링크보다도 새것이게 둔다 — 막는 것이 시각이 아니라 「원본이 링크」여야 한다.
+    fs::File::options()
+        .write(true)
+        .open(&auth)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+        .unwrap();
+    assert_eq!(
+        ensure_codex_account_home(&base, "aa", &e).unwrap().1,
+        AuthFileFix::Discarded
+    );
+    assert_eq!(fs::read_link(&src).unwrap(), real);
+    assert_eq!(
+        fs::read_to_string(&real).unwrap(),
+        auth_body("acct-1", "old")
+    );
     let _ = fs::remove_dir_all(&d);
 }
 
