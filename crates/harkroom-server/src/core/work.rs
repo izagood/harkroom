@@ -122,6 +122,17 @@ pub async fn create(
     actor: Option<&str>,
 ) -> sqlx::Result<Option<String>> {
     let mut tx = pool.begin().await?;
+    let id = create_on(&mut tx, w, actor).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// [`create`] 의 몸통 — 부르는 쪽의 트랜잭션 안에서 작업 행과 `created` 사건을 쓴다(커밋은 부르는 쪽 몫).
+pub async fn create_on(
+    conn: &mut sqlx::PgConnection,
+    w: &NewWork<'_>,
+    actor: Option<&str>,
+) -> sqlx::Result<Option<String>> {
     let sql = if w.delegation_id.is_some() {
         INSERT_DELEGATED_SQL
     } else {
@@ -144,18 +155,11 @@ pub async fn create(
         .bind(w.due_at_iso)
         .bind(w.parent_id)
         .bind(w.delegation_id);
-    let Some(id) = q.fetch_optional(&mut *tx).await? else {
+    let Some(id) = q.fetch_optional(&mut *conn).await? else {
         return Ok(None);
     };
     let payload = json!({ "parentId": w.parent_id, "assigneeId": w.assignee_account_id });
-    sqlx::query_scalar::<_, i64>(INSERT_EVENT_SQL)
-        .bind(&id)
-        .bind("created")
-        .bind(actor)
-        .bind(payload.to_string())
-        .fetch_one(&mut *tx)
-        .await?;
-    tx.commit().await?;
+    append_event_on(conn, &id, "created", actor, &payload).await?;
     Ok(Some(id))
 }
 
@@ -167,12 +171,24 @@ pub async fn append_event(
     actor: Option<&str>,
     payload: &Value,
 ) -> sqlx::Result<i64> {
+    let mut conn = pool.acquire().await?;
+    append_event_on(&mut conn, work_id, kind, actor, payload).await
+}
+
+/// [`append_event`] 를 부르는 쪽의 연결(트랜잭션)에서 — 앞선 쓰기와 함께 서거나 함께 없다.
+pub async fn append_event_on(
+    conn: &mut sqlx::PgConnection,
+    work_id: &str,
+    kind: &str,
+    actor: Option<&str>,
+    payload: &Value,
+) -> sqlx::Result<i64> {
     sqlx::query_scalar(INSERT_EVENT_SQL)
         .bind(work_id)
         .bind(kind)
         .bind(actor)
         .bind(payload.to_string())
-        .fetch_one(pool)
+        .fetch_one(conn)
         .await
 }
 
