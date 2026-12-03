@@ -17,7 +17,7 @@ import { ThreadStateBadge, UnknownThreadStateBadge } from './ThreadStateBadge';
 import { ThreadPlanButton } from './ThreadPlanButton';
 import { PlanAskBar } from './PlanRefChip';
 import { withAskLink } from '../lib/planRef';
-import { planTone } from '../lib/threadPlan';
+import { planTone, planUndisposedCount } from '../lib/threadPlan';
 import { threadState } from '../lib/threadState';
 import { WaitChainLine } from './WaitChain';
 import { waitChain } from '../lib/waitChain';
@@ -588,7 +588,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       {stripShown && (
         <ThreadProgressStrip
           progress={progress}
-          plan={planShown && planProgress ? { done: planProgress.done, total: planProgress.total } : null}
+          plan={planShown && planProgress ? { done: planProgress.done, total: planProgress.total, undisposed: planUndisposedCount(planProgress) } : null}
           onMyTurn={myTurnMessageId ? () => openWorkMessage(myTurnMessageId) : undefined}
           drawer={{ open: drawerShown, onToggle: () => setDrawerOpen(!drawerShown) }}
         />

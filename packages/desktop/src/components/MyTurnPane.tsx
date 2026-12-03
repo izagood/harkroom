@@ -139,7 +139,8 @@ function MyTurnCard({ item, onOpenThread }: { item: InboxTodayOpenItem; onOpenTh
       <span aria-hidden="true" className={`grid h-[22px] w-[22px] place-items-center rounded-row text-meta font-bold ${mark.tone}`}>
         {mark.glyph}
       </span>
-      <p className={`line-clamp-2 min-w-0 text-body font-semibold [overflow-wrap:anywhere] ${isRule ? 'font-mono text-meta' : ''}`} title={question}>
+      {/* 권한 규칙은 자르지 않는다 — 끝(`:*`·대상 인자)이 잘리면 무엇을 허락하는 카드인지 목록에서 잘못 읽힌다. 질문 글만 두 줄로 줄인다. */}
+      <p className={`min-w-0 text-body font-semibold [overflow-wrap:anywhere] ${isRule ? 'font-mono text-meta' : 'line-clamp-2'}`} title={question}>
         {item.isNew && <span className="sr-only">{t('myTurn.newMark')} · </span>}
         {question}
       </p>

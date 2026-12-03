@@ -77,6 +77,8 @@ describe('내 차례 — Workspace 배선', () => {
     const perm = within(pane).getByTestId('my-turn-card-permission');
     expect(within(perm).queryByRole('button', { name: '7일 허락' })).toBeNull();
     expect(within(perm).getByText('러너 풀 점검')).toBeTruthy();
+    // 권한 규칙은 두 줄로 자르지 않는다 — 끝(`:*`)이 잘리면 무엇을 허락하는지 잘못 읽힌다(s317).
+    expect(within(perm).getByText('Bash(kubectl get pods:*)').className).not.toContain('line-clamp');
     // 낡은 질문은 꼬리표와 함께 스레드로 보낸다.
     expect(within(pane).getByText('스레드 끝남')).toBeTruthy();
     expect(within(pane).getByText('스레드에서 고르기 →')).toBeTruthy();
