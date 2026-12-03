@@ -228,12 +228,13 @@ pub mod codex {
         serde_json::to_string(x).expect("문자열·문자열 배열 직렬화는 실패하지 않는다")
     }
 
-    /// avcs·harkroom 브릿지는 늘. `transport` 를 반드시 적는다(빠지면 MCP 설정 전체가 로드 실패, 0.154 실측).
+    /// harkroom 브릿지는 늘, avcs 는 `avcs` 가 참일 때만(오퍼레이터가 이 기기에서 avcs 를 뺐으면 거짓). `transport` 를 반드시 적는다(빠지면 MCP 설정 전체가 로드 실패, 0.154 실측).
     /// `env` 가 아니라 `env_vars`(이름만 — 값은 argv 에 안 오른다). `extra` 는 `codexMcpFlags` 결과(B3d-4)를 그대로 잇는다.
     /// `mcp_secrets`: 추가 MCP 의 비밀 값(bearer·헤더)이 자식 env 에 실린다 — 셸에서 `HARKROOM_MCP_*` 를 거른다.
     /// `moved_env`: 추가 stdio MCP 에서 자식 env 로 옮긴 이름 — 셸 `exclude` 에 이름 그대로 더한다(security #1945 낮음 2 조건 ③).
     pub fn mcp(
         operator_bin: &str,
+        avcs: bool,
         turn_keys: bool,
         mcp_secrets: bool,
         moved_env: &[String],
@@ -245,16 +246,19 @@ pub mod codex {
         if turn_keys {
             env_vars.push(RUNNER_TURN_KEY_BRIDGE_ENV);
         }
-        let mut out = v(&[
-            "-c",
-            "mcp_servers.avcs.transport=\"stdio\"",
-            "-c",
-            "mcp_servers.avcs.command=\"avcs\"",
-            "-c",
-            "mcp_servers.avcs.args=[\"mcp\"]",
-            "-c",
-            "mcp_servers.harkroom.transport=\"stdio\"",
-        ]);
+        let mut out = if avcs {
+            v(&[
+                "-c",
+                "mcp_servers.avcs.transport=\"stdio\"",
+                "-c",
+                "mcp_servers.avcs.command=\"avcs\"",
+                "-c",
+                "mcp_servers.avcs.args=[\"mcp\"]",
+            ])
+        } else {
+            Vec::new()
+        };
+        out.extend(v(&["-c", "mcp_servers.harkroom.transport=\"stdio\""]));
         out.push("-c".into());
         out.push(format!(
             "mcp_servers.harkroom.command={}",
@@ -888,7 +892,7 @@ mod tests {
 
     #[test]
     fn codex_mcp_bridge_and_env_vars_names_only() {
-        let r = codex::mcp("/a b/op", false, false, &[], &[]);
+        let r = codex::mcp("/a b/op", true, false, false, &[], &[]);
         assert!(r.contains(&"mcp_servers.avcs.transport=\"stdio\"".to_string()));
         assert!(r.contains(&"mcp_servers.harkroom.command=\"/a b/op\"".to_string()));
         assert!(r.contains(&"mcp_servers.harkroom.args=[\"mcp-bridge\"]".to_string()));
@@ -899,9 +903,14 @@ mod tests {
         assert!(ev.contains("HARKROOM_TURN_CAUSE") && ev.contains("HARKROOM_TURN_ID"));
         assert!(!ev.contains("HARKROOM_TURN_BRIDGE_KEY"));
         assert!(!r.iter().any(|x| x.starts_with("shell_environment_policy")));
+        // avcs 가 없는 기기: avcs 세 줄만 빠지고 나머지는 글자 그대로다.
+        let n = codex::mcp("/a b/op", false, false, false, &[], &[]);
+        assert!(!n.iter().any(|x| x.starts_with("mcp_servers.avcs.")));
+        assert_eq!(n[..], r[6..]);
 
         let k = codex::mcp(
             "/op",
+            true,
             true,
             false,
             &[],
@@ -920,17 +929,17 @@ mod tests {
 
         // 추가 MCP 비밀만 있어도 셸 거르기·우회 길 끄기가 붙는다.
         // 조건 ③: 옮긴 stdio env 이름은 셸 exclude 에 이름 그대로.
-        let mv = codex::mcp("/op", false, true, &["SHARED".to_string()], &[]);
+        let mv = codex::mcp("/op", true, false, true, &["SHARED".to_string()], &[]);
         assert!(
             mv.contains(
                 &"shell_environment_policy.exclude=[\"HARKROOM_MCP_*\",\"SHARED\"]".to_string()
             ),
             "{mv:?}"
         );
-        let m = codex::mcp("/op", false, true, &[], &[]);
+        let m = codex::mcp("/op", true, false, true, &[], &[]);
         assert!(m.contains(&"shell_environment_policy.exclude=[\"HARKROOM_MCP_*\"]".to_string()));
         assert!(m.contains(&"features.shell_snapshot=false".to_string()));
-        let both = codex::mcp("/op", true, true, &[], &[]);
+        let both = codex::mcp("/op", true, true, true, &[], &[]);
         assert!(both.contains(
             &"shell_environment_policy.exclude=[\"HARKROOM_TURN_BRIDGE_KEY\",\"HARKROOM_MCP_*\"]"
                 .to_string()

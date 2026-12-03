@@ -397,6 +397,9 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
             o.opencode_home = opencode_home.as_deref();
             o.pi_home = pi_home.as_deref();
             o.extra_mcp_servers = &extra_mcp;
+            // 오퍼레이터가 이 기기에서 avcs 를 뺐으면(PATH 에 없음) 프리셋도 싣지 않는다.
+            o.preset_avcs = harness != AgentHarness::Codex
+                || crate::turn_files::codex_preset_avcs(Path::new(&self.mcp_config));
             o.chrome = chrome_turn_for(
                 def.get("chromeEnabled").and_then(Value::as_bool),
                 Some(perm),
@@ -813,6 +816,15 @@ mod roster_tests {
                 .any(|a| a.starts_with("mcp_servers.github.")),
             "{:?}",
             plan.args
+        );
+        // 이 파일에는 avcs 가 없다(오퍼레이터가 뺀 기기) — 그 값을 실으면 프리셋 avcs 가 빠진다.
+        assert!(plan.args.iter().any(|a| a.starts_with("mcp_servers.avcs.")));
+        o.preset_avcs = crate::turn_files::codex_preset_avcs(&p);
+        let bare = build_turn_command(&o, &Default::default(), Path::new("/h")).unwrap();
+        assert!(
+            !bare.args.iter().any(|a| a.starts_with("mcp_servers.avcs.")),
+            "{:?}",
+            bare.args
         );
         // 못 읽으면 빈 표 + 경고(터미널은 연다).
         let seen = std::cell::RefCell::new(Vec::<String>::new());
