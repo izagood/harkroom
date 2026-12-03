@@ -44,14 +44,24 @@ pub struct LocalAgent {
     pub pool: bool,
 }
 
+/// 빈 훑기(훑어 띄운 러너가 턴을 하나도 잡지 않고 반납)가 `empty` 번 이어진 뒤의 훑기 간격 — 5→10→20→40→60분.
+/// 깨움으로 떴거나 턴을 잡았으면 `empty` 가 0 으로 돌아가 다시 5분이다.
+pub fn pool_sweep_after(empty: u32) -> u64 {
+    POOL_SWEEP_MS
+        .saturating_mul(1u64 << empty.min(8))
+        .min(POOL_SWEEP_MAX_MS)
+}
+
 fn pool_on(local: Option<&LocalAgent>) -> bool {
     local.is_some_and(|l| l.pool)
 }
 
 /// 러너에게 「할 일이 없으면 스스로 끝나라」고 알리는 env(풀 에이전트만 '1').
 pub const RUNNER_ONE_JOB_ENV: &str = "HARKROOM_RUNNER_ONE_JOB";
-/// 반납된 풀 에이전트를 이만큼마다 한 번 띄워 훑는다(깨움을 놓쳤을 때의 안전망).
+/// 반납된 풀 에이전트를 이만큼 뒤에 한 번 띄워 훑는다(깨움을 놓쳤을 때의 안전망). 빈 훑기가 이어지면 [`pool_sweep_after`] 만큼 늘어난다.
 pub const POOL_SWEEP_MS: u64 = 5 * 60_000;
+/// 빈 훑기가 이어질 때 훑기 간격이 늘어나는 상한.
+pub const POOL_SWEEP_MAX_MS: u64 = 60 * 60_000;
 /// 턴 칸이 차서 못 빌렸을 때 다시 보는 간격.
 pub const POOL_WAIT_RETRY_MS: u64 = 10_000;
 
@@ -186,6 +196,11 @@ pub trait AssignmentDeps: Send + Sync {
     fn pool_room(&self, _idle_pool_runners: &[String]) -> bool {
         true
     }
+    /// 그 러너가 떠 있는 동안 턴 칸을 한 번이라도 잡았는가(훑기 간격 판정). 한 번 물으면 그 기록은 지운다.
+    /// **기본은 참** — 모르면 일한 것으로 쳐서 훑기 간격을 늘리지 않는다.
+    fn runner_took_turn(&self, _runner_id: &str) -> bool {
+        true
+    }
     /// 이 오퍼레이터의 소유자 id. 모르면 None — personal 배정은 거절한다.
     fn operator_owner_id(&self) -> Option<String>;
     /// 하네스 MCP 설정 파일을 쓴다. 정의가 없는 이름이 있으면 `Err(missing)`.
@@ -266,6 +281,12 @@ struct State {
     /// 풀 러너가 떠 있는 동안 깨움이 온 에이전트. 그 러너가 이미 빈 폴을 보고 물러나는 중이었다면 그 깨움은 아무도 못 본다 —
     /// 코드 0 으로 끝났을 때 이 표지가 있으면 반납하지 않고 바로 다시 띄운다. 러너를 띄울 때 지운다.
     woke: HashSet<String>,
+    /// 지금 떠 있는 러너를 깨움이 아니라 훑기가 띄운 풀 에이전트. 그 러너가 턴을 안 잡고 반납하면 빈 훑기로 센다.
+    swept: HashSet<String>,
+    /// 이어진 빈 훑기 수 — 다음 훑기 간격([`pool_sweep_after`])을 정한다. 깨움으로 떴거나 턴을 잡았으면 지운다.
+    empty_sweeps: HashMap<String, u32>,
+    /// 다음 훑기 기한(ms). 이 시각이 지난 훑기는 턴 칸이 없어도 띄운다.
+    sweep_at: HashMap<String, u64>,
     /// 사람의 [재시작]·설정 변경으로 SIGTERM 을 보낸 풀 에이전트. 그 뒤의 코드 0 은 반납이 아니라 재기동이다.
     restarting: HashSet<String>,
     /// 다음 기동 모드(J2c 「다」, 에이전트마다) — 문지기가 조합과 러너 모드가 다를 때 적는다. **메모리에만** 둔다:
@@ -600,6 +621,9 @@ impl AssignmentReconciler {
             st.assigned.remove(agent_id);
             st.parked.remove(agent_id);
             st.woke.remove(agent_id);
+            st.swept.remove(agent_id);
+            st.empty_sweeps.remove(agent_id);
+            st.sweep_at.remove(agent_id);
             st.restarting.remove(agent_id);
             st.next_mode.remove(agent_id);
             st.respawns.remove(agent_id)
@@ -858,8 +882,13 @@ impl AssignmentReconciler {
     /// 러너가 죽었다. 배정이 살아 있으면 백오프 뒤 다시 띄운다. `reason` 은 러너 로그 꼬리로 가린 78 의 사유.
     pub fn on_runner_exit(&self, agent_id: &str, code: Option<i32>, reason: Option<&str>) {
         let now = self.deps.now_ms();
+        // 끝난 러너가 턴을 잡았는지는 잠금 밖에서 묻는다(물으면 그 기록이 지워진다 — 러너마다 한 번).
+        let ended = self.st().current_runner.get(agent_id).cloned();
+        let took_turn = ended.is_none_or(|id| self.deps.runner_took_turn(&id));
         let (entry, delay) = {
             let mut st = self.st();
+            // 훑기 표지는 이 끝남에만 쓴다 — 배정이 풀렸어도 걷는다.
+            let swept = st.swept.remove(agent_id);
             let Some(entry) = st.assigned.get(agent_id).cloned() else {
                 return;
             };
@@ -875,6 +904,7 @@ impl AssignmentReconciler {
             // 풀이 꺼진 에이전트는 이 갈래에 오지 않는다 — 예전 재기동 길 그대로다.
             if pool_on(entry.local.as_ref()) && code == Some(0) && (restarting || woke) {
                 st.backoff.remove(agent_id);
+                st.empty_sweeps.remove(agent_id);
                 drop(st);
                 self.deps.log(&format!(
                     "러너가 물러났다: agent={} — {}, 바로 다시 띄운다",
@@ -891,14 +921,37 @@ impl AssignmentReconciler {
             // 풀 에이전트가 할 일을 마치고 스스로 끝났다(코드 0) — 죽음이 아니라 반납이다. 다시 띄우지 않고 다음 깨움·훑기를 기다린다.
             if pool_on(entry.local.as_ref()) && code == Some(0) {
                 st.backoff.remove(agent_id);
+                // 훑어 띄운 러너가 턴을 하나도 안 잡고 돌아왔다 — 빈 훑기다. 그 밖(깨움으로 떴다·턴을 잡았다)은 처음 간격으로.
+                let empty = if swept && !took_turn {
+                    st.empty_sweeps
+                        .get(agent_id)
+                        .copied()
+                        .unwrap_or(0)
+                        .saturating_add(1)
+                } else {
+                    0
+                };
+                if empty == 0 {
+                    st.empty_sweeps.remove(agent_id);
+                } else {
+                    st.empty_sweeps.insert(agent_id.to_string(), empty);
+                }
+                let after = pool_sweep_after(empty);
                 st.parked.insert(agent_id.to_string(), now);
+                st.sweep_at
+                    .insert(agent_id.to_string(), now.saturating_add(after));
                 drop(st);
                 self.deps.log(&format!(
-                    "러너 반납(풀): agent={} — 깨움이 오거나 {}분 뒤 훑을 때 다시 띄운다",
+                    "러너 반납(풀): agent={} — 깨움이 오거나 {}분 뒤 훑을 때 다시 띄운다{}",
                     entry.definition.handle,
-                    POOL_SWEEP_MS / 60_000
+                    after / 60_000,
+                    if empty == 0 {
+                        String::new()
+                    } else {
+                        format!("(빈 훑기 {empty}번 이어짐)")
+                    }
                 ));
-                self.schedule_pool(agent_id, POOL_SWEEP_MS);
+                self.schedule_pool(agent_id, after);
                 return;
             }
             let last = st.last_spawn_at.get(agent_id).copied().unwrap_or(0);
@@ -941,7 +994,7 @@ impl AssignmentReconciler {
             Box::new(move || {
                 let Some(me) = me.upgrade() else { return };
                 me.st().respawns.remove(&id);
-                me.pool_borrow(&id);
+                me.pool_borrow(&id, false);
             }),
             ms,
         );
@@ -953,7 +1006,7 @@ impl AssignmentReconciler {
 
     /// 깨움이 왔다(I1b). 반납된 풀 에이전트면 칸을 빌려 러너를 띄운다. 그 밖에는 아무것도 하지 않는다.
     pub fn on_wake(&self, agent_id: &str) -> PoolWake {
-        self.pool_borrow(agent_id)
+        self.pool_borrow(agent_id, true)
     }
 
     /// 빌려 띄우는 러너의 기동 모드를 서버의 해석에 맞춘다(CR5) — 깨움은 스레드를 모르니 스레드 없이 묻는다.
@@ -972,9 +1025,10 @@ impl AssignmentReconciler {
         }
     }
 
-    fn pool_borrow(&self, agent_id: &str) -> PoolWake {
+    /// `from_wake` 는 깨움 프레임이 부른 것인가 — 예약(훑기·칸 재시도)이 불렀으면 거짓이다.
+    fn pool_borrow(&self, agent_id: &str, from_wake: bool) -> PoolWake {
         let now = self.deps.now_ms();
-        let (cur, parked_at, others) = {
+        let (cur, sweep_at, others) = {
             let mut st = self.st();
             let Some(cur) = st.assigned.get(agent_id).cloned() else {
                 return PoolWake::NotMine;
@@ -983,11 +1037,13 @@ impl AssignmentReconciler {
                 return PoolWake::Resident;
             }
             // 반납 표지가 없으면 러너가 떠 있거나 재기동·회수 길에 있다 — 그 길을 앞지르지 않는다(백오프를 건너뛰지 않게).
-            let Some(at) = st.parked.get(agent_id).copied() else {
+            if !st.parked.contains_key(agent_id) {
                 // 그 러너가 이미 빈 폴을 보고 물러나는 중일 수 있다 — 표지를 남겨, 코드 0 으로 끝나면 바로 다시 띄우게 한다.
                 st.woke.insert(agent_id.to_string());
                 return PoolWake::Running;
-            };
+            }
+            // 기한이 안 적혀 있으면(있을 수 없는 자리) 찬 것으로 본다 — 안전망 쪽으로.
+            let at = st.sweep_at.get(agent_id).copied().unwrap_or(0);
             let others: Vec<String> = st
                 .assigned
                 .iter()
@@ -1001,7 +1057,7 @@ impl AssignmentReconciler {
             (cur, at, others)
         };
         // 훑기 기한이 찬 것은 칸이 없어도 띄운다 — 러너가 제 차례를 기다린다(오늘의 상주 러너와 같다). 안전망이 칸에 막히지 않게.
-        let due = now.saturating_sub(parked_at) >= POOL_SWEEP_MS;
+        let due = now >= sweep_at;
         if !due && !self.deps.pool_room(&others) {
             self.schedule_pool(agent_id, POOL_WAIT_RETRY_MS);
             return PoolWake::WaitFull;
@@ -1009,7 +1065,17 @@ impl AssignmentReconciler {
         self.seed_boot_mode(agent_id);
         let handle = cur.definition.handle.clone();
         match self.on_assign(&cur.base_url, cur.definition, cur.local) {
-            Ok(AssignOutcome::Spawned) | Ok(AssignOutcome::Already) => PoolWake::Borrowed,
+            Ok(AssignOutcome::Spawned) | Ok(AssignOutcome::Already) => {
+                // 기한이 차서 예약이 띄운 것만 훑기다 — 깨움(칸이 나기를 기다린 깨움 포함)이 띄운 것은 빈 훑기로 세지 않는다.
+                let mut st = self.st();
+                if !from_wake && due {
+                    st.swept.insert(agent_id.to_string());
+                } else {
+                    st.swept.remove(agent_id);
+                    st.empty_sweeps.remove(agent_id);
+                }
+                PoolWake::Borrowed
+            }
             // 앞 세대가 물러나는 중 — `on_assign` 이 다시 띄우기를 예약했다.
             Ok(AssignOutcome::Retiring) => PoolWake::Running,
             other => {
@@ -1028,6 +1094,9 @@ impl AssignmentReconciler {
                     let still = st.assigned.contains_key(agent_id);
                     if still {
                         st.parked.insert(agent_id.to_string(), now);
+                        // 띄우기 실패의 재시도는 늘리지 않는다 — 늘 처음 간격이다.
+                        st.sweep_at
+                            .insert(agent_id.to_string(), now.saturating_add(POOL_SWEEP_MS));
                     }
                     still
                 };
@@ -1081,9 +1150,14 @@ mod tests {
         boot_asked: Mutex<u32>,
         /// 턴 칸이 찼다(풀 러너를 더 못 빌린다).
         pool_full: Mutex<bool>,
+        /// 끝난 러너가 턴 칸을 잡았었다고 답한다(훑기 간격).
+        took_turn: Mutex<bool>,
     }
 
     impl AssignmentDeps for Fake {
+        fn runner_took_turn(&self, _runner_id: &str) -> bool {
+            *self.took_turn.lock().unwrap()
+        }
         fn pool_room(&self, _idle: &[String]) -> bool {
             !*self.pool_full.lock().unwrap()
         }
@@ -2108,18 +2182,129 @@ mod tests {
         assert_eq!(r.on_wake("nope"), PoolWake::NotMine);
     }
 
+    /// 떠 있는 풀 러너가 할 일 없이 끝난다(코드 0).
+    fn park_again(f: &Fake, r: &AssignmentReconciler) {
+        f.kill("a1");
+        r.on_runner_exit("a1", Some(0), None);
+    }
+
     #[test]
-    fn parked_pool_runner_is_swept_every_five_minutes_without_a_wake() {
+    fn sweep_interval_doubles_up_to_an_hour() {
+        let mins: Vec<u64> = (0..7).map(|n| pool_sweep_after(n) / 60_000).collect();
+        assert_eq!(mins, [5, 10, 20, 40, 60, 60, 60]);
+        assert_eq!(pool_sweep_after(u32::MAX), POOL_SWEEP_MAX_MS);
+    }
+
+    #[test]
+    fn parked_pool_runner_is_swept_without_a_wake_and_empty_sweeps_back_off() {
         let (f, r) = parked();
         f.advance(POOL_SWEEP_MS - 1);
         assert_eq!(spawn_count(&f), 1);
         f.advance(1);
         assert_eq!(spawn_count(&f), 2);
-        // 훑은 러너도 할 일이 없으면 다시 반납하고, 다음 훑기가 또 온다.
-        f.kill("a1");
-        r.on_runner_exit("a1", Some(0), None);
+        // 훑은 러너가 턴을 하나도 안 잡고 반납하면 다음 훑기는 두 배 뒤다 — 5→10→20→40→60분, 그 뒤로는 60분.
+        let mut n = 2;
+        for mins in [10, 20, 40, 60, 60] {
+            park_again(&f, &r);
+            f.advance(mins * 60_000 - 1);
+            assert_eq!(spawn_count(&f), n, "{mins}분 전에는 띄우지 않는다");
+            f.advance(1);
+            n += 1;
+            assert_eq!(spawn_count(&f), n, "{mins}분에 훑는다");
+        }
+        assert!(
+            f.logs
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.contains("60분 뒤") && l.contains("빈 훑기"))
+        );
+    }
+
+    #[test]
+    fn a_wake_resets_the_sweep_interval() {
+        let (f, r) = parked();
         f.advance(POOL_SWEEP_MS);
+        park_again(&f, &r);
+        f.advance(POOL_SWEEP_MS * 2);
+        park_again(&f, &r);
         assert_eq!(spawn_count(&f), 3);
+        // 이제 20분 간격이다 — 그 사이 깨움이 오면 바로 뜨고, 그 러너가 반납한 뒤에는 다시 5분이다.
+        assert_eq!(r.on_wake("a1"), PoolWake::Borrowed);
+        park_again(&f, &r);
+        assert_eq!(spawn_count(&f), 4);
+        f.advance(POOL_SWEEP_MS - 1);
+        assert_eq!(spawn_count(&f), 4);
+        f.advance(1);
+        assert_eq!(spawn_count(&f), 5);
+    }
+
+    #[test]
+    fn a_sweep_that_found_work_resets_the_sweep_interval() {
+        let (f, r) = parked();
+        f.advance(POOL_SWEEP_MS);
+        park_again(&f, &r);
+        f.advance(POOL_SWEEP_MS * 2);
+        assert_eq!(spawn_count(&f), 3);
+        // 이번 훑기는 놓친 깨움을 찾았다(러너가 턴을 잡았다) — 깨움이 빠지고 있다는 뜻이니 다시 5분으로 본다.
+        *f.took_turn.lock().unwrap() = true;
+        park_again(&f, &r);
+        *f.took_turn.lock().unwrap() = false;
+        f.advance(POOL_SWEEP_MS);
+        assert_eq!(spawn_count(&f), 4);
+        // 그다음 빈 훑기는 다시 10분부터 늘어난다.
+        park_again(&f, &r);
+        f.advance(POOL_SWEEP_MS * 2 - 1);
+        assert_eq!(spawn_count(&f), 4);
+        f.advance(1);
+        assert_eq!(spawn_count(&f), 5);
+    }
+
+    #[test]
+    fn a_wake_that_waited_for_room_is_not_counted_as_an_empty_sweep() {
+        let (f, r) = parked();
+        *f.pool_full.lock().unwrap() = true;
+        assert_eq!(r.on_wake("a1"), PoolWake::WaitFull);
+        *f.pool_full.lock().unwrap() = false;
+        f.advance(POOL_WAIT_RETRY_MS);
+        assert_eq!(spawn_count(&f), 2);
+        park_again(&f, &r);
+        f.advance(POOL_SWEEP_MS);
+        assert_eq!(
+            spawn_count(&f),
+            3,
+            "깨움이 띄운 러너의 반납 뒤는 5분 그대로다"
+        );
+    }
+
+    #[test]
+    fn restart_and_unassign_forget_the_backed_off_interval() {
+        let (f, r) = parked();
+        f.advance(POOL_SWEEP_MS);
+        park_again(&f, &r);
+        f.advance(POOL_SWEEP_MS * 2);
+        assert_eq!(spawn_count(&f), 3);
+        // 훑어 띄운 러너를 사람이 재시작했다 — 다시 뜬 러너의 반납은 빈 훑기가 아니다.
+        assert!(r.restart("a1"));
+        park_again(&f, &r);
+        f.advance(0);
+        assert_eq!(spawn_count(&f), 4);
+        park_again(&f, &r);
+        f.advance(POOL_SWEEP_MS);
+        assert_eq!(spawn_count(&f), 5);
+        // 배정이 풀렸다 다시 오면 처음부터다.
+        park_again(&f, &r);
+        r.on_unassign("https://srv", "a1", true);
+        r.on_assign(
+            "https://srv",
+            def(CredentialScope::Community, None),
+            Some(pool()),
+        )
+        .unwrap();
+        park_again(&f, &r);
+        let n = spawn_count(&f);
+        f.advance(POOL_SWEEP_MS);
+        assert_eq!(spawn_count(&f), n + 1);
     }
 
     #[test]
@@ -2167,6 +2352,17 @@ mod tests {
         assert_eq!(spawn_count(&f), 1);
         f.advance(POOL_SWEEP_MS);
         assert_eq!(spawn_count(&f), 2);
+        // 간격이 늘어난 뒤의 훑기가 띄우기에 실패해도 재시도는 5분이다(늘어난 간격을 따르지 않는다).
+        *f.spawn_err.lock().unwrap() = None;
+        f.kill("a1");
+        r.on_runner_exit("a1", Some(0), None);
+        *f.spawn_err.lock().unwrap() = Some(SpawnError::Other("boom".into()));
+        f.advance(POOL_SWEEP_MS * 2);
+        assert_eq!(spawn_count(&f), 2);
+        *f.spawn_err.lock().unwrap() = None;
+        *f.pool_full.lock().unwrap() = true;
+        f.advance(POOL_SWEEP_MS);
+        assert_eq!(spawn_count(&f), 3, "재시도 기한이 차면 칸이 없어도 띄운다");
     }
 
     #[test]
