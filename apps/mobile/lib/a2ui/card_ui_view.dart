@@ -338,6 +338,17 @@ class _CardUiViewState extends State<CardUiView> {
       status = (by != null && by != meId ? t.cardAnsweredBy(label, time, nameOf(by)) : t.cardAnswered(label, time)).replaceAll('  ', ' ').trim();
     } else if (ask != null && !ask.isOpen && pressLabel == null) {
       status = t.askClosed;
+    } else if (pressLabel == null && permissionDecided(widget.message.meta)) {
+      // 다른 길로 결정된 권한 요청 — 버튼만 꺼 두면 고장으로 읽힌다(designer #2801). 있는 상태 문구를 쓴다.
+      final pr = widget.message.meta['permissionRequest'];
+      status = switch (pr is Map ? pr['status'] : null) {
+        'approved_once' => t.permStateOnce,
+        'granted' => t.permStateAdded,
+        'denied' => t.permStateDenied,
+        'expired' => t.permStateExpired,
+        'superseded' => t.permStateSuperseded,
+        _ => t.askClosed,
+      };
     }
     final card = Container(
       key: Key('card-ui-${widget.message.id}'),

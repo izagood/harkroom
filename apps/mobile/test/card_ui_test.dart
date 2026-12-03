@@ -147,6 +147,9 @@ void main() {
       final b = tester.widget<ButtonStyleButton>(find.byKey(Key(k)));
       expect(b.onPressed, isNull, reason: k);
     }
+    // 버튼만 꺼지면 고장으로 읽힌다 — 결정된 상태를 상태 줄로 보인다(designer #2801).
+    expect(find.byKey(const Key('card-status')), findsOneWidget);
+    expect(find.text('Approved just this once'), findsOneWidget);
     expect(s.calls, isEmpty);
   });
 
