@@ -33,6 +33,7 @@ import {
   shapeOf,
 } from './A2uiPicture';
 import { A2uiRowBox, InRowCell } from './A2uiRow';
+import { A2uiImage } from './A2uiImage';
 import { readMergeDenial } from './MergeDenialPanel';
 import { A2uiChecklist } from './A2uiChecklist';
 import { readPermissionOnce } from './PermissionOncePanel';
@@ -368,6 +369,9 @@ function Node({ id }: { id: string }) {
       );
     case 'Divider':
       return <A2uiDivider vertical={node.axis === 'vertical'} />;
+    case 'Image':
+      // v8 — 첨부 id 로 기존 첨부 받기 길에서만 그린다(외부 URL 칸 없음).
+      return <A2uiImage node={node} />;
     case 'Card':
       // v7 표준 Card — 테두리 상자뿐(권한 카드 머리·버튼 줄 흉내 없음).
       return typeof node.child === 'string' ? <A2uiCardBox><Node id={node.child} /></A2uiCardBox> : null;

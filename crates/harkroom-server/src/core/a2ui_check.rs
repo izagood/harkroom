@@ -32,6 +32,11 @@
 //! 카탈로그 v7(에이전트 층만, A2UI v1.0 기본 카탈로그 그대로): Column 이 표준 `justify`·`align`(Row 와 같은 값)을 받고,
 //! Divider(`axis` horizontal·vertical)와 Card(자식 하나 `child`)를 더한다. Card 의 `child` 는 구조 검사에서
 //! `children` 과 똑같이 따라간다(부모 하나·고리·닿지 않음·깊이).
+//!
+//! 카탈로그 v8(에이전트 층만): A2UI v1.0 기본 카탈로그 Image 에서 `url` 대신 `attachmentId`(소문자 uuid)만 받는다.
+//! 표준 `description`(대체 글)은 필수이고 `label_chars` 를 탄다. `fit`·`variant` 는 표준 값 그대로.
+//! 첨부 참조(같은 채널의 그림 첨부인가)는 모양 검사가 아니라 저장 때 DB 를 보고 판정한다([`image_attachment_ids`] →
+//! `msg_post`, 거절 `bad_image`).
 
 use serde_json::{Map, Value};
 
@@ -41,7 +46,7 @@ pub const CATALOG_ID: &str =
 /// 간격 없는 JSON 의 UTF-8 바이트 상한(shared `A2UI_UI_MAX_BYTES`).
 pub const UI_MAX_BYTES: usize = 65_536;
 /// 카탈로그(스키마)가 모양을 아는 컴포넌트 전부. 누가 쓰나는 [`UiTier::allowed`].
-pub const COMPONENTS: [&str; 15] = [
+pub const COMPONENTS: [&str; 16] = [
     "Column",
     "Text",
     "Table",
@@ -57,9 +62,10 @@ pub const COMPONENTS: [&str; 15] = [
     "Row",
     "Divider",
     "Card",
+    "Image",
 ];
 /// 에이전트 층 — 에이전트가 쓰는 `ui`, 저장된 `message.ui`. 허용 목록이다(B1). 늘리는 것은 보안 결정이다.
-pub const AGENT_COMPONENTS: [&str; 10] = [
+pub const AGENT_COMPONENTS: [&str; 11] = [
     "Column",
     "Text",
     "Table",
@@ -70,6 +76,7 @@ pub const AGENT_COMPONENTS: [&str; 10] = [
     "Row",
     "Divider",
     "Card",
+    "Image",
 ];
 const SERVER_CHOICE_COMPONENTS: [&str; 8] = [
     "Column",
@@ -125,6 +132,20 @@ const ROW_JUSTIFY: [&str; 7] = [
 const ROW_ALIGN: [&str; 4] = ["start", "center", "end", "stretch"];
 /// v7 Divider `axis` 표준 값.
 const DIVIDER_AXIS: [&str; 2] = ["horizontal", "vertical"];
+/// v8 Image `fit`·`variant` 표준 값.
+const IMAGE_FIT: [&str; 5] = ["contain", "cover", "fill", "none", "scaleDown"];
+const IMAGE_VARIANT: [&str; 6] = [
+    "icon",
+    "avatar",
+    "smallFeature",
+    "mediumFeature",
+    "largeFeature",
+    "header",
+];
+/// v8 Image 대체 글 상한(스키마 `$defs.Image.properties.description.maxLength`).
+const IMAGE_DESCRIPTION_MAX: usize = 200;
+/// v8 서버가 Image 로 받는 첨부 형식(shared `A2UI_IMAGE_CONTENT_TYPES`). svg 는 문서라서 뺀다.
+pub const IMAGE_CONTENT_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 /// v6 `weight` 상한(스키마 `$defs.weight.maximum`). 하한은 0 초과.
 const WEIGHT_MAX: f64 = 100.0;
 
@@ -500,6 +521,7 @@ fn component_shape_ok(v: &Value) -> bool {
         Some("Row") => row_ok(v),
         Some("Divider") => divider_ok(v),
         Some("Card") => card_ok(v),
+        Some("Image") => image_ok(v),
         Some("Text") => text_ok(v),
         Some("Table") => table_ok(v),
         Some("Stat") => stat_ok(v),
@@ -548,6 +570,50 @@ fn card_ok(v: &Value) -> bool {
         return false;
     };
     id_ok(&o["child"])
+}
+
+/// v8 Image — 표준 칸에서 `url` 을 `attachmentId`(소문자 uuid)로 바꿨다. 외부 URL·data: 가 들어갈 칸이 없다.
+fn image_ok(v: &Value) -> bool {
+    let Some(o) = closed(
+        v,
+        &[
+            "id",
+            "component",
+            "attachmentId",
+            "description",
+            "fit",
+            "variant",
+        ],
+        &["id", "component", "attachmentId", "description"],
+    ) else {
+        return false;
+    };
+    o["attachmentId"].as_str().is_some_and(is_lower_uuid)
+        && str_len_ok(&o["description"], 1, IMAGE_DESCRIPTION_MAX)
+        && opt_ok(o, "fit", |f| enum_ok(f, &IMAGE_FIT))
+        && opt_ok(o, "variant", |x| enum_ok(x, &IMAGE_VARIANT))
+}
+
+/// 그림 안 Image 가 가리키는 첨부 id 전부(중복 없이, 처음 나온 순서). [`check_ui`] 를 지난 값에 부른다 —
+/// 저장 때 같은 채널의 그림 첨부인지 DB 로 판정하는 입력이다(shared `a2uiImageAttachmentIds`).
+pub fn image_attachment_ids(ui: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let comps = ui
+        .get(1)
+        .and_then(|m| m.get("updateComponents"))
+        .and_then(|u| u.get("components"))
+        .and_then(Value::as_array);
+    for c in comps.into_iter().flatten() {
+        if c.get("component").and_then(Value::as_str) != Some("Image") {
+            continue;
+        }
+        if let Some(id) = c.get("attachmentId").and_then(Value::as_str)
+            && !out.iter().any(|x| x == id)
+        {
+            out.push(id.to_string());
+        }
+    }
+    out
 }
 
 /// v6 Row — 표준 칸만. children 은 0개도 된다(그리지 않음).
@@ -1091,6 +1157,16 @@ fn check_structure(ui: &Value) -> Result<(), UiReject> {
             return Err(reject_at("duplicate_option", &id_of(c)));
         }
     }
+    // v8 Image: 대체 글은 라벨과 같은 금지 글자 표(label_chars). 첨부 참조는 저장 때 DB 로 본다.
+    for c in &comps {
+        if c.get("component").and_then(Value::as_str) == Some("Image")
+            && c.get("description")
+                .and_then(Value::as_str)
+                .is_some_and(has_forbidden_label_char)
+        {
+            return Err(reject_at("label_chars", &id_of(c)));
+        }
+    }
     Ok(())
 }
 
@@ -1217,7 +1293,8 @@ mod tests {
                 "Checklist",
                 "Row",
                 "Divider",
-                "Card"
+                "Card",
+                "Image"
             ]
         );
         assert_eq!(
@@ -1380,6 +1457,35 @@ mod tests {
             serde_json::json!(DIVIDER_AXIS)
         );
         assert_eq!(keys("Card"), ["child", "component", "id", "weight"]);
+        // v8 Image: url 대신 attachmentId, 표준 fit·variant 값, 대체 글 상한.
+        assert_eq!(
+            keys("Image"),
+            [
+                "attachmentId",
+                "component",
+                "description",
+                "fit",
+                "id",
+                "variant",
+                "weight"
+            ]
+        );
+        assert_eq!(
+            d["Image"]["properties"]["fit"]["enum"],
+            serde_json::json!(IMAGE_FIT)
+        );
+        assert_eq!(
+            d["Image"]["properties"]["variant"]["enum"],
+            serde_json::json!(IMAGE_VARIANT)
+        );
+        assert_eq!(
+            n(&d["Image"]["properties"]["description"]["maxLength"]),
+            IMAGE_DESCRIPTION_MAX
+        );
+        assert_eq!(
+            d["Image"]["required"],
+            serde_json::json!(["id", "component", "attachmentId", "description"])
+        );
         assert_eq!(
             keys("Text"),
             ["component", "id", "spans", "text", "variant", "weight"]
