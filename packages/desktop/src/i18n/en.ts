@@ -3745,6 +3745,7 @@ export const en = {
   'message.a2ui.modal.from': 'Window from {name}',
   'message.a2ui.modal.fromAgent': 'Window from an agent',
   'message.a2ui.modal.close': 'Close',
+  'message.a2ui.modal.open': 'Open',
   'message.a2ui.media.video': 'Video',
   'message.a2ui.media.audio': 'Audio',
   'message.a2ui.media.play': 'Play {what}',

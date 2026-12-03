@@ -386,7 +386,7 @@ function Node({ id }: { id: string }) {
           <A2uiModalBox
             trigger={<Node id={node.trigger} />}
             content={<Node id={node.content} />}
-            buttonLike={['Button', 'ChoicePicker'].includes(ctx.byId.get(node.trigger)?.component ?? '')}
+            buttonLike={triggerHasButton(ctx.byId, node.trigger)}
           />
         )
         : null;
@@ -438,16 +438,45 @@ export function serverOnlyRenderer(origin: A2uiOrigin, component: string): NodeR
   return Object.hasOwn(table, component) ? table[component]! : null;
 }
 
-/** Modal trigger 칸 안의 Button·ChoicePicker — 라벨만 빌린 열기 자리(누름 길·접힘·✓ 상태 없음, 카탈로그 v9 계약). */
-function triggerLabel(node: A2uiComponent): string {
-  if (node.component === 'ChoicePicker') {
-    return typeof node.label === 'string' ? node.label : String(node.options?.[0]?.label ?? '');
+/**
+ * Modal trigger 칸이 그리는 id 들 — trigger 에서 자식을 따라가되, 그 아래 Modal 을 만나면 그 `trigger` 만 따라가고
+ * `content` 는 세지 않는다(content 는 겹창 안에서 InModalTrigger=false 로 그려져 원래 누름 길을 탄다).
+ * 모바일 `modalTriggerSubtree` 와 같은 규칙(security #2794 n1).
+ */
+export function modalTriggerSubtree(byId: ReadonlyMap<string, A2uiComponent>, triggerId: string, out = new Set<string>()): Set<string> {
+  const walk = (id: string) => {
+    if (out.has(id)) return;
+    out.add(id);
+    const c = byId.get(id);
+    if (c?.component === 'Modal') {
+      if (typeof c.trigger === 'string') walk(c.trigger);
+      return;
+    }
+    for (const k of a2uiChildIds(c)) walk(k);
+  };
+  walk(triggerId);
+  return out;
+}
+
+/** trigger 아래 어디든 Button·ChoicePicker 가 있다 — 그 자리가 이미 ⧉ 를 단 열기 꼴이라 칸 뒤 덧표지를 달지 않는다(designer n8). */
+function triggerHasButton(byId: ReadonlyMap<string, A2uiComponent>, triggerId: string): boolean {
+  for (const id of modalTriggerSubtree(byId, triggerId)) {
+    const k = byId.get(id)?.component;
+    if (k === 'Button' || k === 'ChoicePicker') return true;
   }
-  return String(node.label ?? '');
+  return false;
+}
+
+/** Modal trigger 칸 안의 Button·ChoicePicker — 라벨만 빌린 열기 자리(누름 길·접힘·✓ 상태 없음, 카탈로그 v9 계약). */
+function triggerLabel(node: A2uiComponent, fallback: string): string {
+  // 라벨 없는 ChoicePicker 는 첫 선택지 이름을 빌리지 않는다 — 그 선택지를 고르는 것처럼 읽힌다(designer n9).
+  const label = typeof node.label === 'string' ? node.label.trim() : '';
+  return label || fallback;
 }
 
 function CardButton({ node }: { node: A2uiComponent }) {
-  if (useContext(InModalTrigger)) return <A2uiModalOpenLabel label={triggerLabel(node)} />;
+  const t = useT();
+  if (useContext(InModalTrigger)) return <A2uiModalOpenLabel label={triggerLabel(node, t('message.a2ui.modal.open'))} />;
   return <PressButton node={node} />;
 }
 
@@ -469,7 +498,8 @@ function PressButton({ node }: { node: A2uiComponent }) {
 }
 
 function CardChoice({ node }: { node: A2uiComponent }) {
-  if (useContext(InModalTrigger)) return <A2uiModalOpenLabel label={triggerLabel(node)} />;
+  const t = useT();
+  if (useContext(InModalTrigger)) return <A2uiModalOpenLabel label={triggerLabel(node, t('message.a2ui.modal.open'))} />;
   return <PressChoice node={node} />;
 }
 
@@ -680,12 +710,7 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   if (root && agentIds.length > 0) byId.set(A2UI_ROOT_ID, { ...root, children: top.filter((id) => !agentIds.includes(id)) });
   // Modal trigger 아래 Button·ChoicePicker 는 열기만 한다 — 그것뿐이면 서버로 갈 누름이 없으니 보냄 캡션을 뺀다.
   const inTrigger = new Set<string>();
-  const walk = (id: string) => {
-    if (inTrigger.has(id)) return;
-    inTrigger.add(id);
-    for (const c of a2uiChildIds(byId.get(id))) walk(c);
-  };
-  for (const c of byId.values()) if (c.component === 'Modal' && typeof c.trigger === 'string') walk(c.trigger);
+  for (const c of byId.values()) if (c.component === 'Modal' && typeof c.trigger === 'string') modalTriggerSubtree(byId, c.trigger, inTrigger);
   const pressable = [...byId.entries()].some(([id, c]) => (c.component === 'Button' || c.component === 'ChoicePicker') && !inTrigger.has(id));
   // 서버 층만 같은 글의 ask 상태를 본다 — 에이전트 그림의 누름은 ask 와 무관하다.
   const ask = origin === 'agent' ? null : readAskMeta(message.meta);
