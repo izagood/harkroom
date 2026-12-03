@@ -243,6 +243,9 @@ class ArtifactRef {
     this.latestTitle,
     this.summary,
     this.coverAttachmentId,
+    this.display,
+    this.height,
+    this.width,
   });
 
   final String artifactId;
@@ -253,6 +256,15 @@ class ArtifactRef {
   final String? summary;
   final String? coverAttachmentId;
 
+  /// `inline` 이면 글 안 뷰어로 그린다(서버가 스크립트 없는 좁은 CSP 로 연다). null 은 지금까지의 카드다.
+  final String? display;
+
+  /// 글 안 뷰어 높이·폭 힌트(px). 비면 기본값 — 범위는 [clampInlineHeight]·[clampInlineWidth] 가 정한다.
+  final int? height;
+  final int? width;
+
+  bool get isInline => display == 'inline';
+
   static ArtifactRef fromJson(Map<String, Object?> j) => ArtifactRef(
         artifactId: _str(j['artifactId']),
         version: _int(j['version'], 1),
@@ -261,6 +273,9 @@ class ArtifactRef {
         latestTitle: j['latestTitle'] is String ? j['latestTitle']! as String : null,
         summary: j['summary'] is String ? j['summary']! as String : null,
         coverAttachmentId: j['coverAttachmentId'] is String ? j['coverAttachmentId']! as String : null,
+        display: j['display'] is String ? j['display']! as String : null,
+        height: j['height'] is num ? (j['height']! as num).round() : null,
+        width: j['width'] is num ? (j['width']! as num).round() : null,
       );
 }
 
