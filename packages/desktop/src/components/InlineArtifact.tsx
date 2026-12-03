@@ -9,6 +9,7 @@ import { getController } from '../state/controller';
 import { passPreview, type PreviewPass } from '../lib/previewAllowance';
 import { requestInlineSlot } from '../lib/inlineViewerSlots';
 import { findAppWindow } from '../lib/appWindows';
+import { viewOf } from '../lib/hostDocument';
 import { useT } from '../i18n/useT';
 import { noteArtifactOpener } from './ArtifactPreview';
 
@@ -58,11 +59,15 @@ export function InlineArtifact({ attachment, from }: { attachment: AttachmentRow
   const key = useId();
 
   // 화면 ±1장 안인가. IntersectionObserver 가 없는 곳(옛 WebKit 등)에서는 늘 안으로 본다 — 상한 6개가 남는다.
+  // 관찰자는 **칸이 놓인 창**의 것을 쓴다(`viewOf(el.ownerDocument)`, `Menu` 와 같은 길). 새 창은 메인의 React 가
+  // 포털로 그리므로 전역 `IntersectionObserver` 는 메인 창 화면을 기준으로 잰다 — 새 창의 칸은 늘 「밖」이라
+  // 자리를 청하지 못하고 빈 판으로 남았다(2026-12-03).
   useEffect(() => {
     const el = boxRef.current;
     if (!el) return;
-    if (typeof IntersectionObserver === 'undefined') { setNear(true); return; }
-    const io = new IntersectionObserver(
+    const Io = (viewOf(el.ownerDocument) as Window & { IntersectionObserver?: typeof IntersectionObserver }).IntersectionObserver;
+    if (typeof Io === 'undefined') { setNear(true); return; }
+    const io = new Io(
       (entries) => { for (const e of entries) setNear(e.isIntersecting); },
       { rootMargin: '100% 0px 100% 0px' },
     );

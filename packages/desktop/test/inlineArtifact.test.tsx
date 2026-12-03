@@ -156,6 +156,36 @@ describe('inline viewer', () => {
     expect(v).toEqual(['v1', 'v3 · 이전 2개']);
   });
 
+  it('watches with the observer of the window the box is drawn in (a thread in its own window)', async () => {
+    // 새 창은 메인의 React 가 포털로 그린다 — 칸의 문서는 메인이 아니다. 그 창의 관찰자를 써야 화면 안을 잰다.
+    fakeController();
+    const popupObservers: Io[] = [];
+    class PopupIo extends FakeIo {
+      constructor(cb: IntersectionObserverCallback) { super(cb); popupObservers.push(this.rec); }
+    }
+    const doc = document.implementation.createHTMLDocument('popup');
+    // 새 창의 window: 관찰자만 그 창의 것, 나머지(React 가 보는 HTMLIFrameElement 등)는 메인 것을 빌린다.
+    const popupView = new Proxy(window, {
+      get: (t, k) => (k === 'IntersectionObserver' ? PopupIo : Reflect.get(t, k)),
+    });
+    Object.defineProperty(doc, 'defaultView', { value: popupView });
+    const host = doc.createElement('div');
+    doc.body.appendChild(host);
+    render(<Attachments attachments={[page('p1')]} />, { container: host });
+    expect(popupObservers).toHaveLength(1);
+    expect(observers.filter((o) => !popupObservers.includes(o))).toHaveLength(0); // 메인 창 것은 하나도 안 불렸다
+    expect(popupObservers[0]!.el?.ownerDocument).toBe(doc);
+    setVisible(true, popupObservers);
+    await waitFor(() => expect(host.querySelector('[data-testid="inline-artifact-frame"]')).not.toBeNull());
+  });
+
+  it('keeps using the main window observer for a box in the main window', () => {
+    fakeController();
+    render(<Attachments attachments={[page('p1')]} />);
+    expect(observers).toHaveLength(1);
+    expect(observers[0]!.el?.ownerDocument).toBe(document);
+  });
+
   it('says Expand in English and leaves an off-screen idle box blank', () => {
     usePrefsStore.getState().setLocale('en');
     fakeController();
