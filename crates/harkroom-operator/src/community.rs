@@ -104,6 +104,8 @@ pub struct SystemDeps {
     pub runners: Arc<RunnerTable>,
     pub link: Arc<RunnerLinkServer>,
     pub local: LocalAgents,
+    /// 깨움 넘기기 스위치 — 오퍼레이터가 뜰 때 읽은 값(`switches.rs`). 러너에 그대로 넘긴다.
+    pub wake_turn: bool,
     pub mcp_registry: PathBuf,
     pub claude_config: Option<PathBuf>,
     pub oauth: Arc<McpOAuth>,
@@ -247,6 +249,10 @@ impl AssignmentDeps for SystemDeps {
 
     fn link_forget(&self, runner_id: &str) {
         self.link.forget(runner_id);
+    }
+
+    fn wake_turn(&self) -> bool {
+        self.wake_turn
     }
 
     fn command_hook(&self) -> bool {
