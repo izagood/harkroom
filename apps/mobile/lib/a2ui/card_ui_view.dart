@@ -10,6 +10,7 @@ library;
 import 'package:flutter/material.dart';
 
 import '../api/api_client.dart';
+import '../api/api_error.dart';
 import '../api/ask.dart';
 import '../api/models.dart';
 import '../api/permission_card.dart' show permOptApproveTurn;
@@ -121,6 +122,13 @@ bool serverOnlyAllowed(String origin, String component) => _serverOnlyByTier[ori
   return null;
 }
 
+/// 권한 요청 사본이 이미 끝났는가(`meta.permissionRequest.status` 가 pending 이 아님). 서버 칸으로만 읽는다.
+bool permissionDecided(Map<String, Object?> meta) {
+  final pr = meta['permissionRequest'];
+  final st = pr is Map ? pr['status'] : null;
+  return st is String && st != 'pending';
+}
+
 /// 그 카드 권한의 소유자 계정 id — 같은 글 meta 에서만 읽는다(C1 캡션).
 String? cardOwnerIdOf(Map<String, Object?> meta) {
   for (final k in const ['mergeDenial', 'permissionOnce', 'permissionRequest']) {
@@ -219,6 +227,8 @@ class _CardUiViewState extends State<CardUiView> {
         openSource: widget.openSource ?? (rootId) => openMessageLink(context, rootId),
         planStart: widget.planStart,
         answerOption: widget.answerOption,
+        // 앱의 api 를 쓸 때만 앱 상태 길로(응답 글을 그 자리에서 반영). 시험이 api 를 넣으면 그 api 로 바로.
+        answerAsk: widget.api == null ? context.getInheritedWidgetOfExactType<AppScope>()?.notifier?.answerAsk : null,
       );
 
   /// 누름 하나를 돌린다. 요청이 나갔으면 true — 실패·막힘·이미 도는 중이면 false.
@@ -239,13 +249,15 @@ class _CardUiViewState extends State<CardUiView> {
         });
       }
       return ok;
-    } catch (_) {
+    } catch (e) {
       if (mounted) {
         // ① 그림은 꼬리에 한 줄로 말한다(A안 #3). ②·③ 은 머리가 있는 카드라 전처럼 토스트.
         if (widget.origin == 'agent') {
           setState(() => _failed = true);
         } else {
-          ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(context.t.cardPressFailed)));
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+                content: Text(e is ApiError ? context.t.cardPressRejected(e.code) : context.t.cardPressFailed),
+              ));
         }
       }
       return false;
@@ -304,7 +316,9 @@ class _CardUiViewState extends State<CardUiView> {
     // 글로 답해 닫힌 ② 카드만 다시 열 수 있다 — 답한 카드·대체·만료·답하지 않기는 그대로 잠근다(서버도 받지 않는다).
     final canReopen = widget.origin == 'server_choice' && ask != null && ask.isReplied && forMe;
     final reopened = canReopen && _pickAnyway;
-    _closed = (ask != null && !ask.isOpen && !reopened) || pressLabel != null;
+    // ③ 권한 카드 — 선택지 답 없이 다른 길(글 승인·이번 한 번 머지 등)로 결정된 요청도 닫힌 카드다.
+    // 서버는 그 요청에 다시 답을 받지 않는다 — 버튼을 열어 두면 누를 때마다 거절 토스트만 남는다.
+    _closed = (ask != null && !ask.isOpen && !reopened) || pressLabel != null || permissionDecided(widget.message.meta);
     _chose = ask?.answeredWith;
     final myTurn = widget.origin == 'server_choice' &&
         ask != null &&

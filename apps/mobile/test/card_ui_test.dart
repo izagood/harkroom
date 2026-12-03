@@ -112,6 +112,44 @@ void main() {
     expect(jsonEncode(s.bodies.single), contains('approve_turn'));
   });
 
+  testWidgets('③ 권한 카드: 서버 거절이면 토스트에 서버 code 를 보인다', (tester) async {
+    final card = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['g']},
+      {'id': 'g', 'component': 'GrantButton', 'grant': 'approve'},
+    ]);
+    final api = ApiClient(
+      baseUrl: 'http://h',
+      token: 't',
+      httpClient: MockClient((req) async =>
+          http.Response(jsonEncode({'error': {'code': 'request_not_pending', 'message': 'x'}}), 409)),
+    );
+    final m = _msg(meta: _permMeta, uiOrigin: 'server_grant', cardUi: card);
+    await tester.pumpWidget(_host(CardUiView(message: m, origin: 'server_grant', tree: card, api: api)));
+    await tester.tap(find.byKey(const Key('card-grant-approve')));
+    await tester.pumpAndSettle();
+    expect(find.text('Not sent — server rejected: request_not_pending'), findsOneWidget);
+  });
+
+  testWidgets('③ 권한 카드: 다른 길로 결정된 요청(status≠pending)은 버튼이 꺼진다', (tester) async {
+    final card = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['g', 'o']},
+      {'id': 'g', 'component': 'GrantButton', 'grant': 'approve'},
+      {'id': 'o', 'component': 'GrantButton', 'grant': 'approve_once'},
+    ]);
+    final meta = {
+      ..._permMeta,
+      'permissionRequest': {...(_permMeta['permissionRequest']! as Map), 'status': 'approved_once'},
+    };
+    final s = _Server();
+    final m = _msg(meta: meta, uiOrigin: 'server_grant', cardUi: card);
+    await tester.pumpWidget(_host(CardUiView(message: m, origin: 'server_grant', tree: card, api: s.api)));
+    for (final k in ['card-grant-approve', 'card-grant-approve_once']) {
+      final b = tester.widget<ButtonStyleButton>(find.byKey(Key(k)));
+      expect(b.onPressed, isNull, reason: k);
+    }
+    expect(s.calls, isEmpty);
+  });
+
   testWidgets('Q4 답한 ② 카드: 선택지 접힘, 상태 줄, 남이 답하면 id 앞 8자', (tester) async {
     final card = _tree([
       {'id': 'root', 'component': 'Column', 'children': ['p']},

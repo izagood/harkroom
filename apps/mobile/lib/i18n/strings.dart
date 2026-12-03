@@ -923,6 +923,9 @@ abstract class Strings {
   /// 누름이 실패했을 때.
   String get cardPressFailed;
 
+  /// 누름이 서버에서 거절됐을 때 — 서버가 준 code 를 같이 보인다(무엇이 막았는지 사람이 알게).
+  String cardPressRejected(String code);
+
   String get a2uiRejected;
   String get a2uiRejectedInvalid;
   /// 모르는 컴포넌트 이름 **뒤에** 붙는 말(이름은 코드 글꼴로 따로 그린다).

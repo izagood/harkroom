@@ -1911,6 +1911,9 @@ class StringsEn implements Strings {
   String get cardPressFailed => 'Could not send. Try again.';
 
   @override
+  String cardPressRejected(String code) => 'Not sent — server rejected: $code';
+
+  @override
   String cardBundleRow(int n) => 'Question $n';
 
   @override
