@@ -34,7 +34,7 @@ import {
 } from './A2uiPicture';
 import { A2uiRowBox, InRowCell } from './A2uiRow';
 import { A2uiImage } from './A2uiImage';
-import { A2uiAudio, A2uiAuthor, A2uiIcon, A2uiListBox, A2uiModalBox, A2uiTabsBox, A2uiVideo } from './A2uiV9';
+import { A2uiAudio, A2uiAuthor, A2uiIcon, A2uiListBox, A2uiModalBox, A2uiModalOpenLabel, A2uiTabsBox, A2uiVideo, InModalTrigger } from './A2uiV9';
 import { readMergeDenial } from './MergeDenialPanel';
 import { A2uiChecklist } from './A2uiChecklist';
 import { readPermissionOnce } from './PermissionOncePanel';
@@ -217,7 +217,7 @@ export function ownerIdOf(meta: Record<string, unknown>): string | null {
  * 공통 골격 + 등급 배지 + 고정 캡션(C1). server_grant 는 첫 줄이 warning-surface 봉인이고, 에이전트 글(agent-*)은
  * 그 **아래**다(designer Q2-3). 노란 띠·채운 버튼도 server_grant 에만.
  */
-export function CardFrame({ origin, children, agentText, agentName, ownerName, mine = false, dimmed = false, status, foot }: {
+export function CardFrame({ origin, children, agentText, agentName, ownerName, mine = false, dimmed = false, status, foot, noCaption = false }: {
   origin: A2uiOrigin; children: ReactNode; agentText?: ReactNode; agentName?: string; ownerName?: string;
   /** ② 선택 카드가 지금 나를 기다린다 — 주황(state-turn) 띠. 노랑(warning)은 ③ 봉인만 갖는다(designer Q4 B1). */
   mine?: boolean;
@@ -227,6 +227,8 @@ export function CardFrame({ origin, children, agentText, agentName, ownerName, m
   status?: ReactNode;
   /** ① 그림의 꼬리 — 고정 캡션 아래에 덧붙는 줄(누름 실패 등). 접힌 카드에는 캡션째 없다. */
   foot?: ReactNode;
+  /** ① 그림에 서버로 가는 누름이 없다(Modal trigger 의 열기 버튼뿐) — 「고르면 바로 보냄」 캡션을 달지 않는다. */
+  noCaption?: boolean;
 }) {
   const t = useT();
   const grant = origin === 'server_grant';
@@ -262,7 +264,7 @@ export function CardFrame({ origin, children, agentText, agentName, ownerName, m
       )}
       <div className={`px-3.5 pb-3 ${origin === 'agent' && !agentText ? 'pt-3' : 'pt-2'}`}>
         {children}
-        {origin === 'agent' && !status && (
+        {origin === 'agent' && !status && !noCaption && (
           <p data-testid="card-caption" className="mt-2 text-meta text-fg-muted">{caption}</p>
         )}
         {foot}
@@ -380,7 +382,13 @@ function Node({ id }: { id: string }) {
       return <A2uiTabsBox tabs={node.tabs ?? []} render={(c) => <Node id={c} />} />;
     case 'Modal':
       return typeof node.trigger === 'string' && typeof node.content === 'string'
-        ? <A2uiModalBox trigger={<Node id={node.trigger} />} content={<Node id={node.content} />} />
+        ? (
+          <A2uiModalBox
+            trigger={<Node id={node.trigger} />}
+            content={<Node id={node.content} />}
+            buttonLike={['Button', 'ChoicePicker'].includes(ctx.byId.get(node.trigger)?.component ?? '')}
+          />
+        )
         : null;
     case 'Icon':
       return <A2uiIcon name={node.name} />;
@@ -430,7 +438,20 @@ export function serverOnlyRenderer(origin: A2uiOrigin, component: string): NodeR
   return Object.hasOwn(table, component) ? table[component]! : null;
 }
 
+/** Modal trigger 칸 안의 Button·ChoicePicker — 라벨만 빌린 열기 자리(누름 길·접힘·✓ 상태 없음, 카탈로그 v9 계약). */
+function triggerLabel(node: A2uiComponent): string {
+  if (node.component === 'ChoicePicker') {
+    return typeof node.label === 'string' ? node.label : String(node.options?.[0]?.label ?? '');
+  }
+  return String(node.label ?? '');
+}
+
 function CardButton({ node }: { node: A2uiComponent }) {
+  if (useContext(InModalTrigger)) return <A2uiModalOpenLabel label={triggerLabel(node)} />;
+  return <PressButton node={node} />;
+}
+
+function PressButton({ node }: { node: A2uiComponent }) {
   const ctx = useCard();
   const label = String(node.label ?? '');
   const { press, busy, failed } = usePress(() => { if (ctx.origin === 'agent') ctx.markDone(label); });
@@ -448,6 +469,11 @@ function CardButton({ node }: { node: A2uiComponent }) {
 }
 
 function CardChoice({ node }: { node: A2uiComponent }) {
+  if (useContext(InModalTrigger)) return <A2uiModalOpenLabel label={triggerLabel(node)} />;
+  return <PressChoice node={node} />;
+}
+
+function PressChoice({ node }: { node: A2uiComponent }) {
   const t = useT();
   const ctx = useCard();
   const agent = ctx.origin === 'agent';
@@ -652,6 +678,15 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   const agentIds = top.filter((id) => id.startsWith('agent-') && verdict.byId.get(id)?.component === 'Text');
   const byId = new Map(verdict.byId);
   if (root && agentIds.length > 0) byId.set(A2UI_ROOT_ID, { ...root, children: top.filter((id) => !agentIds.includes(id)) });
+  // Modal trigger 아래 Button·ChoicePicker 는 열기만 한다 — 그것뿐이면 서버로 갈 누름이 없으니 보냄 캡션을 뺀다.
+  const inTrigger = new Set<string>();
+  const walk = (id: string) => {
+    if (inTrigger.has(id)) return;
+    inTrigger.add(id);
+    for (const c of a2uiChildIds(byId.get(id))) walk(c);
+  };
+  for (const c of byId.values()) if (c.component === 'Modal' && typeof c.trigger === 'string') walk(c.trigger);
+  const pressable = [...byId.entries()].some(([id, c]) => (c.component === 'Button' || c.component === 'ChoicePicker') && !inTrigger.has(id));
   // 서버 층만 같은 글의 ask 상태를 본다 — 에이전트 그림의 누름은 ask 와 무관하다.
   const ask = origin === 'agent' ? null : readAskMeta(message.meta);
   const answered = ask?.answeredWith != null;
@@ -696,7 +731,7 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   return (
     <CardCtx.Provider value={ctx}>
       <A2uiAuthor.Provider value={message.authorId}>
-      <CardFrame origin={origin} mine={mine} status={status} foot={foot} agentName={nameOf(accounts, message.authorId)} ownerName={ownerId ? nameOf(accounts, ownerId) : undefined} agentText={agentIds.length > 0 ? agentIds.map((id) => <Node key={id} id={id} />) : undefined}>
+      <CardFrame origin={origin} mine={mine} status={status} foot={foot} noCaption={origin === 'agent' && !pressable} agentName={nameOf(accounts, message.authorId)} ownerName={ownerId ? nameOf(accounts, ownerId) : undefined} agentText={agentIds.length > 0 ? agentIds.map((id) => <Node key={id} id={id} />) : undefined}>
         {!bodyGone && <Node id={A2UI_ROOT_ID} />}
       </CardFrame>
       </A2uiAuthor.Provider>

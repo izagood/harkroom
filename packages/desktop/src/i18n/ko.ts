@@ -2189,7 +2189,7 @@ export const ko = {
   'message.a2ui.modal.fromAgent': '에이전트가 보낸 창',
   'message.a2ui.modal.close': '닫기',
   'message.a2ui.media.video': '영상',
-  'message.a2ui.media.audio': '소리',
+  'message.a2ui.media.audio': '오디오',
   'message.a2ui.media.play': '{what} 재생',
   'message.a2ui.media.playShort': '재생',
   'message.a2ui.media.failed': '첨부를 받지 못했습니다',

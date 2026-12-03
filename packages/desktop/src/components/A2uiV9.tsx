@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { A2UI_ICON_NAMES, A2UI_ICON_SVG_PATH_RE, type A2uiIconName } from '@harkroom/shared/a2ui';
 import { useT } from '../i18n/useT';
@@ -33,7 +33,34 @@ function usePostingName(): string {
   const accounts = useActiveStore((s) => s.accounts) as Record<string, { displayName?: string | null; handle?: string } | undefined>;
   if (!id) return '';
   const a = Object.hasOwn(accounts, id) ? accounts[id] : undefined;
-  return a?.displayName || a?.handle || id.slice(0, 8);
+  // 계정 목록에 없으면 id 조각 대신 「에이전트가 보낸 창」으로 떨어진다(designer n6).
+  return a?.displayName || a?.handle || '';
+}
+
+/**
+ * Modal trigger 칸 안이다 — 그 안의 Button·ChoicePicker 는 **열기만** 한다(카탈로그 v9 계약). 누름을 서버로 보내지 않고,
+ * 다른 누름으로 카드가 접혀도 사라지지 않으며, 라벨만 빌려 `A2uiModalOpenLabel` 로 그린다(designer #2794 1번).
+ */
+export const InModalTrigger = createContext(false);
+
+/**
+ * trigger 칸의 Button·ChoicePicker 자리 — 버튼 띠와 같은 중립 outline 꼴에 ⧉ 열기 표지. `<button>` 이 아니라 글자다:
+ * 누름은 바깥 trigger 칸(role=button) 하나만 받는다(대화형 요소 겹침 없음). 누름 배지·✓ 상태도 없다.
+ */
+export function A2uiModalOpenLabel({ label }: { label: string }) {
+  return (
+    <span
+      data-testid="a2ui-modal-open-button"
+      className="inline-flex items-center gap-1.5 rounded border border-fg-subtle bg-surface-raised px-2 py-1 font-medium text-fg group-hover/trigger:border-fg-muted group-hover/trigger:bg-surface-hover"
+    >
+      {label}
+      <OpenMark />
+    </span>
+  );
+}
+
+function OpenMark() {
+  return <span aria-hidden="true" data-testid="a2ui-modal-open-mark" className="text-meta text-fg-muted">⧉</span>;
 }
 
 const LIST_ALIGN: Record<string, string> = { start: 'items-start', center: 'items-center', end: 'items-end', stretch: 'items-stretch' };
@@ -66,6 +93,7 @@ export function A2uiListBox({ ids, direction, align, render }: {
 
 export function A2uiTabsBox({ tabs, render }: { tabs: { title: string; child: string }[]; render: (id: string) => ReactNode }) {
   const [at, setAt] = useState(0);
+  const base = useId();
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   const cur = Math.min(at, Math.max(tabs.length - 1, 0));
   const active = tabs[cur];
@@ -83,7 +111,9 @@ export function A2uiTabsBox({ tabs, render }: { tabs: { title: string; child: st
             ref={(el) => { refs.current[i] = el; }}
             type="button"
             role="tab"
+            id={`${base}-tab-${i}`}
             aria-selected={i === cur}
+            aria-controls={`${base}-panel`}
             tabIndex={i === cur ? 0 : -1}
             data-testid={`a2ui-tab-${i}`}
             className={`-mb-px flex-none cursor-pointer whitespace-nowrap border-0 border-b-2 bg-transparent px-2.5 py-1.5 ${
@@ -93,6 +123,8 @@ export function A2uiTabsBox({ tabs, render }: { tabs: { title: string; child: st
             onKeyDown={(e) => {
               if (e.key === 'ArrowRight') { e.preventDefault(); move(i + 1); }
               else if (e.key === 'ArrowLeft') { e.preventDefault(); move(i - 1); }
+              else if (e.key === 'Home') { e.preventDefault(); move(0); }
+              else if (e.key === 'End') { e.preventDefault(); move(tabs.length - 1); }
             }}
           >
             {tab.title}
@@ -100,7 +132,7 @@ export function A2uiTabsBox({ tabs, render }: { tabs: { title: string; child: st
         ))}
       </div>
       <InRowCell.Provider value={true}>
-        <div role="tabpanel" data-testid="a2ui-tabpanel" className="min-w-0 pt-2.5">
+        <div role="tabpanel" id={`${base}-panel`} aria-labelledby={`${base}-tab-${cur}`} data-testid="a2ui-tabpanel" className="min-w-0 pt-2.5">
           {active ? <div key={`${cur}:${active.child}`}>{render(active.child)}</div> : null}
         </div>
       </InRowCell.Provider>
@@ -108,7 +140,12 @@ export function A2uiTabsBox({ tabs, render }: { tabs: { title: string; child: st
   );
 }
 
-export function A2uiModalBox({ trigger, content }: { trigger: ReactNode; content: ReactNode }) {
+export function A2uiModalBox({ trigger, content, buttonLike = false }: {
+  trigger: ReactNode;
+  content: ReactNode;
+  /** trigger 가 Button·ChoicePicker 다 — 그 자리가 이미 열기 버튼 꼴(⧉ 포함)이라 덧표지를 달지 않는다. */
+  buttonLike?: boolean;
+}) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const who = usePostingName();
@@ -116,20 +153,29 @@ export function A2uiModalBox({ trigger, content }: { trigger: ReactNode; content
   const title = who ? t('message.a2ui.modal.from', { name: who }) : t('message.a2ui.modal.fromAgent');
   return (
     <div data-a2ui="Modal" className="min-w-0">
-      {/* trigger 칸 아무 데나 누르면 연다. trigger 안의 Button 은 제 누름을 따로 보낸다(계약: 열기는 서버로 안 간다). */}
+      {/*
+        trigger 칸 아무 데나 누르면 연다 — 열기는 서버로 안 간다. 칸 안의 Button·ChoicePicker 도 열기만 한다(InModalTrigger).
+        글자·아이콘 trigger 는 평문과 구별되게 hover 바탕 + ⧉ 표지를 단다(designer #2794 2번).
+      */}
       <div
         role="button"
         tabIndex={0}
         aria-haspopup="dialog"
         data-testid="a2ui-modal-trigger"
-        className="w-fit max-w-full cursor-pointer rounded-[6px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        data-button-like={buttonLike ? 'true' : undefined}
+        className={`group/trigger flex w-fit max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+          buttonLike ? '' : '-mx-1 px-1 hover:bg-surface-hover'
+        }`}
         onClick={() => setOpen(true)}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget) return;
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpen(true); }
         }}
       >
-        {trigger}
+        <InModalTrigger.Provider value={true}>
+          <div className="min-w-0">{trigger}</div>
+        </InModalTrigger.Provider>
+        {!buttonLike && <OpenMark />}
       </div>
       {open &&
         createPortal(
@@ -147,9 +193,11 @@ export function A2uiModalBox({ trigger, content }: { trigger: ReactNode; content
                   ✕
                 </button>
               </div>
-              <InRowCell.Provider value={true}>
-                <div className="min-w-0 overflow-auto p-4">{content}</div>
-              </InRowCell.Provider>
+              <InModalTrigger.Provider value={false}>
+                <InRowCell.Provider value={true}>
+                  <div className="min-w-0 overflow-auto p-4">{content}</div>
+                </InRowCell.Provider>
+              </InModalTrigger.Provider>
             </div>
           </Overlay>,
           hostDoc.body,
@@ -241,8 +289,8 @@ export function A2uiIcon({ name }: { name: unknown }) {
       <svg
         data-a2ui="Icon"
         data-icon={name}
-        role="img"
-        aria-label={name}
+        // 장식으로 둔다 — 영문 이름(`accountCircle`)을 화면 읽기가 그대로 읽지 않게(designer n4). 뜻은 옆 글자가 말한다.
+        aria-hidden="true"
         viewBox="0 0 24 24"
         fill="none"
         stroke="currentColor"
@@ -296,6 +344,21 @@ function str(v: unknown): string {
   return typeof v === 'string' ? v : '';
 }
 
+function PlayGlyph({ className }: { className: string }) {
+  return <svg aria-hidden="true" viewBox="0 0 24 24" className={className} fill="currentColor"><path d="M8 5.5l11 6.5-11 6.5z" /></svg>;
+}
+
+/** 받는 동안 재생 표시 자리에 도는 원(designer n3) — 카드 선택지 스피너와 같은 꼴. */
+function Spinner({ light = false }: { light?: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      data-testid="a2ui-media-spin"
+      className={`size-4 animate-spin rounded-full border-2 ${light ? 'border-white/40 border-t-white' : 'border-border border-t-accent'}`}
+    />
+  );
+}
+
 function MediaFailed() {
   const t = useT();
   return <p role="status" data-testid="a2ui-media-failed" className="text-meta text-fg-muted">ⓘ {t('message.a2ui.media.failed')}</p>;
@@ -339,7 +402,7 @@ export function A2uiVideo({ node }: { node: { id?: string; attachmentId?: unknow
           >
             {poster.url && <img src={poster.url} alt="" draggable={false} className="absolute inset-0 h-full w-full object-cover" />}
             <span className="relative grid h-11 w-11 place-items-center rounded-full bg-black/55 text-white group-hover:bg-black/70">
-              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="currentColor"><path d="M8 5.5l11 6.5-11 6.5z" /></svg>
+              {want && !video.failed ? <Spinner light /> : <PlayGlyph className="h-5 w-5" />}
             </span>
           </button>
         )}
@@ -384,7 +447,7 @@ export function A2uiAudio({ node }: { node: { id?: string; attachmentId?: unknow
           className="flex w-fit cursor-pointer items-center gap-1.5 rounded-row border border-border bg-transparent px-2.5 py-1 text-fg hover:bg-surface-sunken"
           onClick={() => setWant(true)}
         >
-          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="currentColor"><path d="M8 5.5l11 6.5-11 6.5z" /></svg>
+          {want && !audio.failed ? <Spinner /> : <PlayGlyph className="h-4 w-4" />}
           {t('message.a2ui.media.playShort')}
         </button>
       )}

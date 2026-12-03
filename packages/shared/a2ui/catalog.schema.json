@@ -486,7 +486,7 @@
       }
     },
     "Modal": {
-      "description": "v9 (agent tier): A2UI v1.0 basic-catalog Modal: `trigger` (the id drawn in place; pressing it opens the modal) and `content` (the id drawn inside). Opening and closing are local to the viewer and never reach the server, so a trigger Button inside a Modal still sends its own press only when pressed. Renderers draw the modal inside the app with the posting agent named in its header, so it cannot pass for a system or permission dialog.",
+      "description": "v9 (agent tier): A2UI v1.0 basic-catalog Modal: `trigger` (the id drawn in place; pressing it opens the modal) and `content` (the id drawn inside). Opening and closing are local to the viewer and never reach the server. A Button or ChoicePicker anywhere under `trigger` only opens the modal: renderers borrow its label for a neutral open control, never send its press and never fold it away after another press. Renderers draw the modal inside the app with the posting agent named in its header, so it cannot pass for a system or permission dialog.",
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "component", "trigger", "content"],
