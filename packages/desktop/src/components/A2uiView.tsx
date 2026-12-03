@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from 'react';
 import type { MessageRow } from '@harkroom/shared';
-import { A2uiPicture, RejectBox, judgeTree } from './A2uiPicture';
+import { A2UI_AGENT_COMPONENTS } from '@harkroom/shared/a2ui';
+import { A2UI_DESKTOP_DRAWABLE, A2uiPicture, RejectBox, judgeTree } from './A2uiPicture';
 import { CardUi, type CardHost, type PressDeps } from './CardUi';
 
 /**
@@ -38,6 +39,13 @@ function AgentView({ message, host, deps }: { message: MessageRow; host?: CardHo
   if (verdict === null) return null;
   // 층 거절(서버 전용 컴포넌트가 섞임)이면 이름·업데이트 안내 없이 한 줄만(designer Q2-2).
   if (!verdict.ok) return verdict.code === 'unsupported' ? <RejectBox plain /> : <RejectBox component={verdict.unknownComponent} />;
+  // 에이전트 층 계약은 받지만 이 앱이 아직 못 그리는 컴포넌트(카탈로그가 렌더러보다 먼저 늘 때) — 빈 자리 대신 이름을
+  // 대는 거절 상자. 서버 전용 5종은 여기서 보지 않는다(둘째 겹 — CardUi 의 층별 그리기 등록이 막는다).
+  const agentNames: readonly string[] = A2UI_AGENT_COMPONENTS;
+  const undrawable = [...verdict.byId.values()].find(
+    (c) => agentNames.includes(c.component) && !A2UI_DESKTOP_DRAWABLE.has(c.component),
+  );
+  if (undrawable) return <RejectBox component={undrawable.component} />;
   // 누를 것이 없는 그림(Stat·Table 등)은 ① 틀 없이 지금 그림 그대로(designer Q2-1).
   if (![...verdict.byId.values()].some((c) => c.component === 'Button' || c.component === 'ChoicePicker')) {
     return <A2uiPicture ui={message.ui} message={message} />;

@@ -11,6 +11,7 @@ import {
   A2UI_IMAGE_VARIANT,
   a2uiChildIds,
   a2uiImageAttachmentIds,
+  a2uiMediaAttachmentRefs,
   A2UI_GRANT_KINDS,
   A2UI_GRANT_ROUTES,
   A2UI_PRESS_ROUTES,
@@ -147,7 +148,7 @@ describe('a2ui catalog v1 — cases.json', () => {
 describe('a2ui tiers — security B1 (agent entrance is an allowlist)', () => {
   const serverOnly = HARKROOM_A2UI_COMPONENTS.filter((n) => !(A2UI_AGENT_COMPONENTS as readonly string[]).includes(n));
 
-  it('the agent tier is the six v2 components plus v5 Checklist, v6 Row, v7 Divider·Card and v8 Image, pinned (growing it is a security decision)', () => {
+  it('the agent tier is the six v2 components plus v5 Checklist, v6 Row, v7 Divider·Card, v8 Image and the v9 basic-catalog six, pinned (growing it is a security decision)', () => {
     expect([...A2UI_AGENT_COMPONENTS]).toEqual([
       'Column',
       'Text',
@@ -160,6 +161,12 @@ describe('a2ui tiers — security B1 (agent entrance is an allowlist)', () => {
       'Divider',
       'Card',
       'Image',
+      'List',
+      'Tabs',
+      'Modal',
+      'Icon',
+      'Video',
+      'AudioPlayer',
     ]);
     expect(serverOnly).toEqual(['TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect']);
   });
@@ -298,10 +305,13 @@ describe('a2ui catalog v1 — the three pieces agree', () => {
     expect(schema.$defs.allowedClickers.enum).toEqual(['thread_viewers', 'requester']);
   });
 
-  it('only Column and Row can hold children (structure check relies on it)', () => {
+  it('only Column, Row and List hold children; child references are exactly the ones a2uiChildIds walks (structure check relies on it)', () => {
     for (const name of HARKROOM_A2UI_COMPONENTS) {
-      const hasChildren = 'children' in schema.$defs[name].properties;
-      expect(hasChildren, name).toBe(name === 'Column' || name === 'Row');
+      const props = schema.$defs[name].properties;
+      expect('children' in props, name).toBe(name === 'Column' || name === 'Row' || name === 'List');
+      expect('child' in props, name).toBe(name === 'Card');
+      expect('tabs' in props, name).toBe(name === 'Tabs');
+      expect('trigger' in props && 'content' in props, name).toBe(name === 'Modal');
     }
   });
 
@@ -520,6 +530,30 @@ describe('a2ui v8 Image (A2UI v1.0 basic catalog Image, attachment id instead of
         { id: 'b', component: 'Image', attachmentId: 'y', description: 'b' },
       ]),
     ).toEqual(['x', 'y']);
+  });
+
+  it('v9 a2uiMediaAttachmentRefs splits video, audio and poster references', () => {
+    expect(
+      a2uiMediaAttachmentRefs([
+        { id: 'root', component: 'Column', children: ['v', 'a'] },
+        { id: 'v', component: 'Video', attachmentId: 'v1', posterAttachmentId: 'p1' },
+        { id: 'a', component: 'AudioPlayer', attachmentId: 'a1' },
+      ]),
+    ).toEqual({ video: ['v1'], audio: ['a1'], poster: ['p1'] });
+  });
+
+  it('v9 a2uiChildIds walks List children, Tabs tab children and Modal trigger/content', () => {
+    expect(a2uiChildIds({ children: ['a', 'b'] })).toEqual(['a', 'b']);
+    expect(a2uiChildIds({ tabs: [{ title: 'A', child: 'x' }, { title: 'B', child: 'y' }] })).toEqual(['x', 'y']);
+    expect(a2uiChildIds({ trigger: 't', content: 'c' })).toEqual(['t', 'c']);
+  });
+
+  it('v9 components are agent tier only and have no press route', () => {
+    for (const name of ['List', 'Tabs', 'Modal', 'Icon', 'Video', 'AudioPlayer'] as const) {
+      expect(A2UI_TIERS.server_choice).not.toContain(name);
+      expect(A2UI_TIERS.server_grant).not.toContain(name);
+      expect(A2UI_PRESS_ROUTES.some((r) => r.component === name)).toBe(false);
+    }
   });
 
   it('Image is agent tier only and has no press route', () => {

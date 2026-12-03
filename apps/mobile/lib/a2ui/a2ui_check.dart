@@ -15,6 +15,8 @@ const a2uiUiMaxBytes = 65536;
 /// 에이전트 층(security B1) — 메시지 `ui` 는 언제나 이 층이다. v2 의 6개 + v5 Checklist + v6 Row + v7 Divider·Card + v8 Image.
 const harkroomA2uiComponents = [
   'Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist', 'Row', 'Divider', 'Card', 'Image',
+  // v9 — 기본 카탈로그의 나머지 표시·배치 6개.
+  'List', 'Tabs', 'Modal', 'Icon', 'Video', 'AudioPlayer',
 ];
 
 /// v6 Row 표준 값(A2UI v1.0 기본 카탈로그). 기본 justify=start, align=stretch.
@@ -27,13 +29,38 @@ const a2uiDividerAxis = ['horizontal', 'vertical'];
 /// v8 Image 표준 값(A2UI v1.0 기본 카탈로그). 기본 fit=fill, variant=mediumFeature.
 const a2uiImageFit = ['contain', 'cover', 'fill', 'none', 'scaleDown'];
 const a2uiImageVariant = ['icon', 'avatar', 'smallFeature', 'mediumFeature', 'largeFeature', 'header'];
+/// v9 List `direction` 표준 값. 기본 vertical.
+const a2uiListDirection = ['vertical', 'horizontal'];
+/// v9 Icon 표준 이름(A2UI v1.0 기본 카탈로그, shared `A2UI_ICON_NAMES`).
+const a2uiIconNames = [
+  'accountCircle', 'add', 'arrowBack', 'arrowForward', 'attachFile', 'calendarToday', 'call', 'camera', 'check',
+  'close', 'delete', 'download', 'edit', 'event', 'error', 'fastForward', 'favorite', 'favoriteOff', 'folder',
+  'help', 'home', 'info', 'locationOn', 'lock', 'lockOpen', 'mail', 'menu', 'moreVert', 'moreHoriz',
+  'notificationsOff', 'notifications', 'pause', 'payment', 'person', 'phone', 'photo', 'play', 'print', 'refresh',
+  'rewind', 'search', 'send', 'settings', 'share', 'shoppingCart', 'skipNext', 'skipPrevious', 'star', 'starHalf',
+  'starOff', 'stop', 'upload', 'visibility', 'visibilityOff', 'volumeDown', 'volumeMute', 'volumeOff', 'volumeUp',
+  'warning',
+];
+/// v9 Icon `svgPath` — path 명령·숫자·구분 글자만(URL·스크립트가 들어갈 수 없다).
+final _svgPathRe = RegExp(r'^[MmLlHhVvCcSsQqTtAaZzEe0-9.,+\- ]+$');
 final _attachmentIdRe = RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$');
 
-/// 자식 id — `children`(Column·Row) 다음에 `child`(Card, v7). shared `a2uiChildIds` 와 같은 순서. 구조 검사·렌더러가 같이 쓴다.
+/// 자식 id — `children`(Column·Row·List) 다음에 `child`(Card, v7), `tabs[].child`(Tabs, v9), `trigger`·`content`
+/// (Modal, v9). shared `a2uiChildIds` 와 같은 순서. 구조 검사·렌더러가 같이 쓴다.
 List<String> a2uiChildIds(Map? c) {
   final out = <String>[...((c?['children'] as List?) ?? const []).whereType<String>()];
   final child = c?['child'];
   if (child is String) out.add(child);
+  final tabs = c?['tabs'];
+  if (tabs is List) {
+    for (final t in tabs) {
+      if (t is Map && t['child'] is String) out.add(t['child'] as String);
+    }
+  }
+  for (final k in const ['trigger', 'content']) {
+    final v = c?[k];
+    if (v is String) out.add(v);
+  }
   return out;
 }
 
@@ -43,6 +70,7 @@ const harkroomA2uiCatalogComponents = [
   'Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker',
   'TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect',
   'Checklist', 'Row', 'Divider', 'Card', 'Image',
+  'List', 'Tabs', 'Modal', 'Icon', 'Video', 'AudioPlayer',
 ];
 
 /// 누름 길 표(security B5①) — `packages/shared/a2ui/press-routes.json` 의 `routes` 와 같다(시험이 대조한다).
@@ -319,6 +347,52 @@ bool _componentShape(Map c) {
       if (c.containsKey('fit') && !a2uiImageFit.contains(c['fit'])) return false;
       if (c.containsKey('variant') && !a2uiImageVariant.contains(c['variant'])) return false;
       return true;
+    case 'List':
+      // v9: 표준 칸만, 템플릿(데이터 모델) 없음.
+      if (!_keysOnly(c, {'id', 'component', 'children', 'direction', 'align'})) return false;
+      final lch = c['children'];
+      if (lch is! List || lch.isEmpty || lch.length > 50 || !lch.every(_isId)) return false;
+      if (c.containsKey('direction') && !a2uiListDirection.contains(c['direction'])) return false;
+      if (c.containsKey('align') && !a2uiRowAlign.contains(c['align'])) return false;
+      return true;
+    case 'Tabs':
+      // v9: 탭 1~10개, 글자 제목(버튼 라벨 길이) + 자식 하나.
+      if (!_keysOnly(c, {'id', 'component', 'tabs'})) return false;
+      final tabs = c['tabs'];
+      if (tabs is! List || tabs.isEmpty || tabs.length > 10) return false;
+      return tabs.every(
+        (t) => t is Map && _keysOnly(t, {'title', 'child'}) && _str(t['title'], min: 1, max: 40) && _isId(t['child']),
+      );
+    case 'Modal':
+      // v9: 여는 것·안 내용 id 둘. 열고 닫기는 로컬.
+      if (!_keysOnly(c, {'id', 'component', 'trigger', 'content'})) return false;
+      return _isId(c['trigger']) && _isId(c['content']);
+    case 'Icon':
+      // v9: 표준 이름 또는 {svgPath}(path 글자만).
+      if (!_keysOnly(c, {'id', 'component', 'name'})) return false;
+      final n = c['name'];
+      if (n is String) return a2uiIconNames.contains(n);
+      if (n is Map && _keysOnly(n, {'svgPath'})) {
+        final d = n['svgPath'];
+        return d is String && d.isNotEmpty && d.length <= 4000 && _svgPathRe.hasMatch(d);
+      }
+      return false;
+    case 'Video':
+      // v9: url·posterUrl 대신 첨부 id. 대체 글은 선택.
+      if (!_keysOnly(c, {'id', 'component', 'attachmentId', 'posterAttachmentId', 'description'})) return false;
+      final vid = c['attachmentId'];
+      if (vid is! String || !_attachmentIdRe.hasMatch(vid)) return false;
+      if (c.containsKey('posterAttachmentId')) {
+        final p = c['posterAttachmentId'];
+        if (p is! String || !_attachmentIdRe.hasMatch(p)) return false;
+      }
+      return !c.containsKey('description') || _str(c['description'], min: 1, max: 200);
+    case 'AudioPlayer':
+      // v9: url 대신 첨부 id. 표준 description 은 선택.
+      if (!_keysOnly(c, {'id', 'component', 'attachmentId', 'description'})) return false;
+      final aud = c['attachmentId'];
+      if (aud is! String || !_attachmentIdRe.hasMatch(aud)) return false;
+      return !c.containsKey('description') || _str(c['description'], min: 1, max: 200);
     case 'Card':
       // 자식 하나뿐, 머리·제목 칸 없음(권한 카드 흉내 금지).
       if (!_keysOnly(c, {'id', 'component', 'child'})) return false;
@@ -498,9 +572,19 @@ UiCheck checkUiStructure(List ui) {
     final ids = [for (final i in itemsOf(c)) i['id']];
     if (ids.toSet().length != ids.length) return UiCheck.fail('duplicate_option', c['id'] as String);
   }
-  // v8 Image. 대체 글은 라벨과 같은 금지 글자 표. 첨부 참조(같은 채널의 그림인가)는 서버가 저장 때 본다.
+  // v9 Tabs 제목은 라벨과 같은 금지 글자 표.
   for (final c in components) {
-    if (c['component'] == 'Image' && c['description'] is String && _forbiddenLabel(c['description'] as String)) {
+    final tabs = c['tabs'];
+    if (c['component'] == 'Tabs' &&
+        tabs is List &&
+        tabs.any((t) => t is Map && t['title'] is String && _forbiddenLabel(t['title'] as String))) {
+      return UiCheck.fail('label_chars', c['id'] as String);
+    }
+  }
+  // v8 Image·v9 Video·AudioPlayer. 대체 글은 라벨과 같은 금지 글자 표. 첨부 참조는 서버가 저장 때 본다.
+  for (final c in components) {
+    final described = c['component'] == 'Image' || c['component'] == 'Video' || c['component'] == 'AudioPlayer';
+    if (described && c['description'] is String && _forbiddenLabel(c['description'] as String)) {
       return UiCheck.fail('label_chars', c['id'] as String);
     }
   }

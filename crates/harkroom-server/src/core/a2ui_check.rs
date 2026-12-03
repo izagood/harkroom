@@ -37,6 +37,11 @@
 //! 표준 `description`(대체 글)은 필수이고 `label_chars` 를 탄다. `fit`·`variant` 는 표준 값 그대로.
 //! 첨부 참조(같은 채널의 그림 첨부인가)는 모양 검사가 아니라 저장 때 DB 를 보고 판정한다([`image_attachment_ids`] →
 //! `msg_post`, 거절 `bad_image`).
+//!
+//! 카탈로그 v9(에이전트 층만): 기본 카탈로그의 나머지 표시·배치 6개 — List(`children`·`direction`·`align`),
+//! Tabs(`tabs` 1~10개, 제목 + 자식 하나), Modal(`trigger`·`content`, 열기는 로컬), Icon(표준 이름 또는 `{svgPath}`
+//! path 글자만), Video·AudioPlayer(`url` 대신 `attachmentId`, Video 포스터는 `posterAttachmentId`). 자식 참조는
+//! 구조 검사가 `children` 처럼 따라간다. 첨부 참조는 저장 때 DB 로 본다([`media_attachment_refs`], 거절 `bad_media`).
 
 use serde_json::{Map, Value};
 
@@ -46,7 +51,7 @@ pub const CATALOG_ID: &str =
 /// 간격 없는 JSON 의 UTF-8 바이트 상한(shared `A2UI_UI_MAX_BYTES`).
 pub const UI_MAX_BYTES: usize = 65_536;
 /// 카탈로그(스키마)가 모양을 아는 컴포넌트 전부. 누가 쓰나는 [`UiTier::allowed`].
-pub const COMPONENTS: [&str; 16] = [
+pub const COMPONENTS: [&str; 22] = [
     "Column",
     "Text",
     "Table",
@@ -63,9 +68,15 @@ pub const COMPONENTS: [&str; 16] = [
     "Divider",
     "Card",
     "Image",
+    "List",
+    "Tabs",
+    "Modal",
+    "Icon",
+    "Video",
+    "AudioPlayer",
 ];
 /// 에이전트 층 — 에이전트가 쓰는 `ui`, 저장된 `message.ui`. 허용 목록이다(B1). 늘리는 것은 보안 결정이다.
-pub const AGENT_COMPONENTS: [&str; 11] = [
+pub const AGENT_COMPONENTS: [&str; 17] = [
     "Column",
     "Text",
     "Table",
@@ -77,6 +88,12 @@ pub const AGENT_COMPONENTS: [&str; 11] = [
     "Divider",
     "Card",
     "Image",
+    "List",
+    "Tabs",
+    "Modal",
+    "Icon",
+    "Video",
+    "AudioPlayer",
 ];
 const SERVER_CHOICE_COMPONENTS: [&str; 8] = [
     "Column",
@@ -146,6 +163,87 @@ const IMAGE_VARIANT: [&str; 6] = [
 const IMAGE_DESCRIPTION_MAX: usize = 200;
 /// v8 서버가 Image 로 받는 첨부 형식(shared `A2UI_IMAGE_CONTENT_TYPES`). svg 는 문서라서 뺀다.
 pub const IMAGE_CONTENT_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+/// v9 List `direction` 표준 값.
+const LIST_DIRECTION: [&str; 2] = ["vertical", "horizontal"];
+/// v9 Tabs 탭 수 상한.
+const TABS_MAX: usize = 10;
+/// v9 Icon 표준 이름(A2UI v1.0 기본 카탈로그, shared `A2UI_ICON_NAMES`).
+const ICON_NAMES: [&str; 59] = [
+    "accountCircle",
+    "add",
+    "arrowBack",
+    "arrowForward",
+    "attachFile",
+    "calendarToday",
+    "call",
+    "camera",
+    "check",
+    "close",
+    "delete",
+    "download",
+    "edit",
+    "event",
+    "error",
+    "fastForward",
+    "favorite",
+    "favoriteOff",
+    "folder",
+    "help",
+    "home",
+    "info",
+    "locationOn",
+    "lock",
+    "lockOpen",
+    "mail",
+    "menu",
+    "moreVert",
+    "moreHoriz",
+    "notificationsOff",
+    "notifications",
+    "pause",
+    "payment",
+    "person",
+    "phone",
+    "photo",
+    "play",
+    "print",
+    "refresh",
+    "rewind",
+    "search",
+    "send",
+    "settings",
+    "share",
+    "shoppingCart",
+    "skipNext",
+    "skipPrevious",
+    "star",
+    "starHalf",
+    "starOff",
+    "stop",
+    "upload",
+    "visibility",
+    "visibilityOff",
+    "volumeDown",
+    "volumeMute",
+    "volumeOff",
+    "volumeUp",
+    "warning",
+];
+/// v9 Icon `svgPath` 길이 상한.
+const ICON_SVG_PATH_MAX: usize = 4000;
+/// v9 서버가 Video 로 받는 첨부 형식(shared `A2UI_VIDEO_CONTENT_TYPES`).
+pub const VIDEO_CONTENT_TYPES: [&str; 3] = ["video/mp4", "video/webm", "video/quicktime"];
+/// v9 서버가 AudioPlayer 로 받는 첨부 형식(shared `A2UI_AUDIO_CONTENT_TYPES`).
+pub const AUDIO_CONTENT_TYPES: [&str; 8] = [
+    "audio/mpeg",
+    "audio/mp4",
+    "audio/ogg",
+    "audio/wav",
+    "audio/x-wav",
+    "audio/webm",
+    "audio/aac",
+    "audio/flac",
+];
 /// v6 `weight` 상한(스키마 `$defs.weight.maximum`). 하한은 0 초과.
 const WEIGHT_MAX: f64 = 100.0;
 
@@ -522,6 +620,12 @@ fn component_shape_ok(v: &Value) -> bool {
         Some("Divider") => divider_ok(v),
         Some("Card") => card_ok(v),
         Some("Image") => image_ok(v),
+        Some("List") => list_ok(v),
+        Some("Tabs") => tabs_ok(v),
+        Some("Modal") => modal_ok(v),
+        Some("Icon") => icon_ok(v),
+        Some("Video") => video_ok(v),
+        Some("AudioPlayer") => audio_ok(v),
         Some("Text") => text_ok(v),
         Some("Table") => table_ok(v),
         Some("Stat") => stat_ok(v),
@@ -592,6 +696,150 @@ fn image_ok(v: &Value) -> bool {
         && str_len_ok(&o["description"], 1, IMAGE_DESCRIPTION_MAX)
         && opt_ok(o, "fit", |f| enum_ok(f, &IMAGE_FIT))
         && opt_ok(o, "variant", |x| enum_ok(x, &IMAGE_VARIANT))
+}
+
+/// v9 List — 표준 칸만. 템플릿 객체(데이터 모델)는 받지 않는다.
+fn list_ok(v: &Value) -> bool {
+    let Some(o) = closed(
+        v,
+        &["id", "component", "children", "direction", "align"],
+        &["id", "component", "children"],
+    ) else {
+        return false;
+    };
+    o["children"]
+        .as_array()
+        .is_some_and(|c| (1..=CHILDREN_MAX).contains(&c.len()) && c.iter().all(id_ok))
+        && opt_ok(o, "direction", |d| enum_ok(d, &LIST_DIRECTION))
+        && opt_ok(o, "align", |a| enum_ok(a, &ROW_ALIGN))
+}
+
+/// v9 Tabs — 탭 1~10개, 각각 글자 제목(버튼 라벨과 같은 길이)과 자식 하나.
+fn tabs_ok(v: &Value) -> bool {
+    let Some(o) = closed(
+        v,
+        &["id", "component", "tabs"],
+        &["id", "component", "tabs"],
+    ) else {
+        return false;
+    };
+    o["tabs"].as_array().is_some_and(|tabs| {
+        (1..=TABS_MAX).contains(&tabs.len())
+            && tabs.iter().all(|t| {
+                closed(t, &["title", "child"], &["title", "child"])
+                    .is_some_and(|t| action_label_ok(&t["title"]) && id_ok(&t["child"]))
+            })
+    })
+}
+
+/// v9 Modal — 여는 것(`trigger`)과 안 내용(`content`) id 둘. 열고 닫기는 보는 쪽 화면 안에서만.
+fn modal_ok(v: &Value) -> bool {
+    let keys = ["id", "component", "trigger", "content"];
+    let Some(o) = closed(v, &keys, &keys) else {
+        return false;
+    };
+    id_ok(&o["trigger"]) && id_ok(&o["content"])
+}
+
+/// v9 Icon — 표준 이름 낱말, 또는 `{svgPath}`(path 명령·숫자·구분 글자만 — URL·스크립트가 들어갈 수 없다).
+fn icon_ok(v: &Value) -> bool {
+    let keys = ["id", "component", "name"];
+    let Some(o) = closed(v, &keys, &keys) else {
+        return false;
+    };
+    match &o["name"] {
+        Value::String(n) => ICON_NAMES.contains(&n.as_str()),
+        n @ Value::Object(_) => closed(n, &["svgPath"], &["svgPath"]).is_some_and(|p| {
+            p["svgPath"].as_str().is_some_and(|d| {
+                (1..=ICON_SVG_PATH_MAX).contains(&d.len())
+                    && d.bytes()
+                        .all(|b| b"MmLlHhVvCcSsQqTtAaZzEe0123456789.,+- ".contains(&b))
+            })
+        }),
+        _ => false,
+    }
+}
+
+/// v9 Video — `url`·`posterUrl` 대신 첨부 id. 대체 글은 선택.
+fn video_ok(v: &Value) -> bool {
+    let Some(o) = closed(
+        v,
+        &[
+            "id",
+            "component",
+            "attachmentId",
+            "posterAttachmentId",
+            "description",
+        ],
+        &["id", "component", "attachmentId"],
+    ) else {
+        return false;
+    };
+    o["attachmentId"].as_str().is_some_and(is_lower_uuid)
+        && opt_ok(o, "posterAttachmentId", |p| {
+            p.as_str().is_some_and(is_lower_uuid)
+        })
+        && opt_ok(o, "description", |d| {
+            str_len_ok(d, 1, IMAGE_DESCRIPTION_MAX)
+        })
+}
+
+/// v9 AudioPlayer — `url` 대신 첨부 id. 표준 `description`(제목·요약)은 선택.
+fn audio_ok(v: &Value) -> bool {
+    let Some(o) = closed(
+        v,
+        &["id", "component", "attachmentId", "description"],
+        &["id", "component", "attachmentId"],
+    ) else {
+        return false;
+    };
+    o["attachmentId"].as_str().is_some_and(is_lower_uuid)
+        && opt_ok(o, "description", |d| {
+            str_len_ok(d, 1, IMAGE_DESCRIPTION_MAX)
+        })
+}
+
+/// 그림 안 영상·소리·포스터 첨부(v9). [`check_ui`] 를 지난 값에 부른다 — 저장 때 같은 채널의 영상·소리·그림
+/// 첨부인지 DB 로 판정하는 입력이다(shared `a2uiMediaAttachmentRefs`). 각 목록은 중복 없이 처음 나온 순서.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct MediaRefs {
+    pub video: Vec<String>,
+    pub audio: Vec<String>,
+    pub poster: Vec<String>,
+}
+
+pub fn media_attachment_refs(ui: &Value) -> MediaRefs {
+    let mut out = MediaRefs::default();
+    let push = |v: &mut Vec<String>, id: &str| {
+        if !v.iter().any(|x| x == id) {
+            v.push(id.to_string());
+        }
+    };
+    let comps = ui
+        .get(1)
+        .and_then(|m| m.get("updateComponents"))
+        .and_then(|u| u.get("components"))
+        .and_then(Value::as_array);
+    for c in comps.into_iter().flatten() {
+        let att = c.get("attachmentId").and_then(Value::as_str);
+        match c.get("component").and_then(Value::as_str) {
+            Some("Video") => {
+                if let Some(id) = att {
+                    push(&mut out.video, id);
+                }
+                if let Some(p) = c.get("posterAttachmentId").and_then(Value::as_str) {
+                    push(&mut out.poster, p);
+                }
+            }
+            Some("AudioPlayer") => {
+                if let Some(id) = att {
+                    push(&mut out.audio, id);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// 그림 안 Image 가 가리키는 첨부 id 전부(중복 없이, 처음 나온 순서). [`check_ui`] 를 지난 값에 부른다 —
@@ -975,7 +1223,8 @@ fn check_structure(ui: &Value) -> Result<(), UiReject> {
             .unwrap_or("")
             .to_string()
     };
-    // 자식 id — `children`(Column·Row) 다음에 `child`(Card, v7). shared `a2uiChildIds` 와 같은 순서.
+    // 자식 id — `children`(Column·Row·List) 다음에 `child`(Card, v7), `tabs[].child`(Tabs, v9),
+    // `trigger`·`content`(Modal, v9). shared `a2uiChildIds` 와 같은 순서.
     let children_of = |c: &Map<String, Value>| -> Vec<String> {
         let mut out: Vec<String> = c
             .get("children")
@@ -989,6 +1238,21 @@ fn check_structure(ui: &Value) -> Result<(), UiReject> {
             .unwrap_or_default();
         if let Some(child) = c.get("child").and_then(Value::as_str) {
             out.push(child.to_string());
+        }
+        for t in c
+            .get("tabs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(child) = t.get("child").and_then(Value::as_str) {
+                out.push(child.to_string());
+            }
+        }
+        for key in ["trigger", "content"] {
+            if let Some(child) = c.get(key).and_then(Value::as_str) {
+                out.push(child.to_string());
+            }
         }
         out
     };
@@ -1157,12 +1421,27 @@ fn check_structure(ui: &Value) -> Result<(), UiReject> {
             return Err(reject_at("duplicate_option", &id_of(c)));
         }
     }
-    // v8 Image: 대체 글은 라벨과 같은 금지 글자 표(label_chars). 첨부 참조는 저장 때 DB 로 본다.
+    // v8 Image·v9 Video·AudioPlayer: 대체 글은 라벨과 같은 금지 글자 표(label_chars). 첨부 참조는 저장 때 DB 로 본다.
+    // v9 Tabs 제목도 같은 표를 탄다.
     for c in &comps {
-        if c.get("component").and_then(Value::as_str) == Some("Image")
-            && c.get("description")
-                .and_then(Value::as_str)
-                .is_some_and(has_forbidden_label_char)
+        let tab_bad = c
+            .get("tabs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|t| t["title"].as_str().is_some_and(has_forbidden_label_char));
+        if c.get("component").and_then(Value::as_str) == Some("Tabs") && tab_bad {
+            return Err(reject_at("label_chars", &id_of(c)));
+        }
+    }
+    for c in &comps {
+        if matches!(
+            c.get("component").and_then(Value::as_str),
+            Some("Image" | "Video" | "AudioPlayer")
+        ) && c
+            .get("description")
+            .and_then(Value::as_str)
+            .is_some_and(has_forbidden_label_char)
         {
             return Err(reject_at("label_chars", &id_of(c)));
         }
@@ -1294,7 +1573,13 @@ mod tests {
                 "Row",
                 "Divider",
                 "Card",
-                "Image"
+                "Image",
+                "List",
+                "Tabs",
+                "Modal",
+                "Icon",
+                "Video",
+                "AudioPlayer"
             ]
         );
         assert_eq!(

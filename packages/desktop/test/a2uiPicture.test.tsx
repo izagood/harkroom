@@ -4,7 +4,7 @@ import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MessageProcessor } from '@a2ui/web_core';
-import { A2uiPicture, groupShapes, judgeUi, loadIntoLibrary, shapeOf, type A2uiShape } from '../src/components/A2uiPicture';
+import { A2UI_DESKTOP_DRAWABLE, A2uiPicture, groupShapes, judgeUi, loadIntoLibrary, shapeOf, type A2uiShape } from '../src/components/A2uiPicture';
 import type { HarkroomUiPayload } from '@harkroom/shared/a2ui';
 import { HARKROOM_A2UI_CATALOG_ID, type A2uiComponent } from '@harkroom/shared/a2ui';
 
@@ -39,7 +39,20 @@ describe('A2uiPicture — cases.json', () => {
     expect(container.textContent ?? '').not.toContain('{');
   });
 
-  it.each(table.cases.filter((c) => c.valid && !c.actions).map((c) => [c.name, c] as const))('valid: %s draws', (_n, c) => {
+  // 계약(cases.json)이 렌더러보다 먼저 늘 수 있다(v9). 이 앱이 아직 못 그리는 컴포넌트를 쓴 유효 사례는 빈 자리가 아니라
+  // 이름을 대는 거절 상자여야 한다 — 렌더러가 들어오면 그 사례는 아래 `draws` 쪽으로 옮겨 간다.
+  const usesUndrawable = (c: UiCase) =>
+    JSON.stringify(c.ui).match(/"component":"([A-Za-z]+)"/g)?.some((m) => !A2UI_DESKTOP_DRAWABLE.has(m.slice(13, -1))) ?? false;
+  it.each(table.cases.filter((c) => c.valid && !c.actions && usesUndrawable(c)).map((c) => [c.name, c] as const))(
+    'valid but not drawn by this app yet: %s → named rejection box',
+    (_n, c) => {
+      render(<A2uiPicture ui={c.ui as unknown[]} />);
+      expect(screen.getByTestId('a2ui-rejected')).toBeTruthy();
+      expect(screen.queryByTestId('a2ui-picture')).toBeNull();
+    },
+  );
+
+  it.each(table.cases.filter((c) => c.valid && !c.actions && !usesUndrawable(c)).map((c) => [c.name, c] as const))('valid: %s draws', (_n, c) => {
     const { container } = render(<A2uiPicture ui={c.ui as unknown[]} />);
     expect(screen.queryByTestId('a2ui-rejected')).toBeNull();
     expect(screen.getByTestId('a2ui-picture')).toBeTruthy();
