@@ -1445,7 +1445,7 @@ async fn notified_in_order(
         return Ok(vec![]);
     }
     // 깨움 행 정본(E3-3)이면 깨움 행도 합쳐 읽는다([`super::wake_only::notified_order_sql`]).
-    sqlx::query_scalar(super::wake_only::notified_order_sql())
+    sqlx::query_scalar(super::wake_only::NOTIFIED_ORDER_SQL)
         .bind(message_id)
         .fetch_all(&mut *conn)
         .await

@@ -41,7 +41,8 @@ async fn called(admin: &PgPool, ch: &str, author: &str, agent: &str, age: &str) 
     .await
     .unwrap();
     sqlx::query(
-        "insert into inbox(account_id, message_id, reason, created_at) values ($1::uuid, $2::uuid, 'mention', now() - $3::interval)",
+        "insert into wake(account_id, message_id, reason, wire_id, state, created_at) \
+         values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - $3::interval)",
     )
     .bind(agent)
     .bind(&m)
@@ -146,7 +147,7 @@ async fn turn_lease_like_ts() {
         let (agent, op) = dual.split_once(':').expect("<agent>:<operator>");
         // TS 와 **같은 차례**로, 넷씩 나란히 — 같은 부름을 두고 계속 맞붙는다. 출발은 TS 가 쥔 출발 잠금이 풀릴 때 같이 한다.
         let causes: Vec<String> = sqlx::query_scalar(
-            "select message_id::text from inbox where account_id = $1::uuid order by created_at, message_id",
+            "select message_id::text from wake where account_id = $1::uuid and state <> 'canceled' order by created_at, message_id",
         )
         .bind(agent)
         .fetch_all(&admin)
@@ -243,7 +244,7 @@ async fn turn_lease_like_ts() {
         Issue::NotInvoked
     );
     let read = called(&admin, &ch, &human, &agent, "1 minute").await;
-    sqlx::query("update inbox set read_at = now() where message_id = $1::uuid")
+    sqlx::query("update wake set state = 'done', closed_at = now() where message_id = $1::uuid")
         .bind(&read)
         .execute(&admin)
         .await

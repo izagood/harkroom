@@ -92,7 +92,7 @@ fn sql() -> &'static Sql {
             update: frag("edit_update"),
             already: format!(
                 "select a.account_id::text from ({}) a",
-                super::wake_source::either_if_on(
+                super::wake_only::alone(
                     &frag("edit_inbox_already"),
                     super::wake_source::BARE_FROM,
                     " ei where ",
@@ -283,7 +283,7 @@ async fn edit_in_tx(
         .await?;
         // 새로 넣은 사람 — 넣은 순서(inbox id 순)로. TS 의 `[...notified]` 순서와 같다.
         // 깨움 행 정본(E3-3)이면 깨움 행도 합쳐 읽는다([`super::wake_only::notified_order_sql`]).
-        let order: Vec<String> = sqlx::query_scalar(super::wake_only::notified_order_sql())
+        let order: Vec<String> = sqlx::query_scalar(super::wake_only::NOTIFIED_ORDER_SQL)
             .bind(message)
             .fetch_all(&mut *tx)
             .await?;
@@ -299,14 +299,12 @@ async fn edit_in_tx(
                 .bind(&fresh)
                 .execute(&mut *tx)
                 .await?;
-            // 쓰기 중단(E3-4)이면 에이전트는 깨움 행에만 있다 — 수정 표시도 깨움 행에.
-            if super::wake_only::writes() {
-                sqlx::query(super::wake_only::VIA_EDIT_SQL)
-                    .bind(message)
-                    .bind(&fresh)
-                    .execute(&mut *tx)
-                    .await?;
-            }
+            // 에이전트는 깨움 행에만 있다(E3-4) — 수정 표시도 깨움 행에.
+            sqlx::query(super::wake_only::VIA_EDIT_SQL)
+                .bind(message)
+                .bind(&fresh)
+                .execute(&mut *tx)
+                .await?;
         }
     }
     let Some(row) = message_by_id(&mut *tx, message).await? else {

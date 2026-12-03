@@ -231,7 +231,7 @@ async fn notify(
             .bind(&message)
             .execute(&mut *tx)
             .await?;
-        super::wake_write::along_one(&mut tx, &message, &lead).await;
+        super::wake_write::along_one(&mut tx, &message, &lead).await?;
         let out = super::wake_preempt::Preempted {
             woke: vec![lead],
             ..Default::default()

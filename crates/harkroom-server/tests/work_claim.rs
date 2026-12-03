@@ -931,7 +931,9 @@ async fn unread(admin: &PgPool, (channel, root): &(String, String), by: &str, to
     .await
     .unwrap();
     sqlx::query(
-        "insert into inbox (account_id, message_id, reason) values ($1::uuid, $2::uuid, 'mention')",
+        // 에이전트의 안 읽힌 부름은 깨움 행에만 있다(E3-5). 번호는 inbox PK 수열에서 뽑는다.
+        "insert into wake (account_id, message_id, reason, wire_id, state) \
+         values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
     )
     .bind(to)
     .bind(&m)
@@ -1076,7 +1078,7 @@ async fn pull_takes_only_work_with_unread_input() {
     .execute(a)
     .await
     .unwrap();
-    sqlx::query("update inbox set read_at = now() where account_id = $1::uuid")
+    sqlx::query("update wake set state = 'done', closed_at = now() where account_id = $1::uuid and state in ('pending', 'delivered')")
         .bind(&agent)
         .execute(a)
         .await

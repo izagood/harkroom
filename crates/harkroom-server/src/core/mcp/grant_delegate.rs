@@ -105,41 +105,14 @@ pub fn cause_wake_sql() -> &'static str {
     })
 }
 
-/// 그 글이 이 에이전트를 1시간 안에 깨웠나 — `wake` 면 깨움 행에서 읽는다.
-pub async fn cause_woke(
-    read: &sqlx::PgPool,
-    wake: bool,
-    agent: &str,
-    cause: &str,
-) -> sqlx::Result<bool> {
-    let text = if wake { cause_wake_sql() } else { CAUSE_SQL };
-    let hit: Option<i32> = sqlx::query_scalar(text)
+/// 그 글이 이 에이전트를 1시간 안에 깨웠나 — 깨움 행에서 읽는다.
+pub async fn cause_woke(read: &sqlx::PgPool, agent: &str, cause: &str) -> sqlx::Result<bool> {
+    let hit: Option<i32> = sqlx::query_scalar(cause_wake_sql())
         .bind(cause)
         .bind(agent)
         .fetch_optional(read)
         .await?;
     Ok(hit.is_some())
-}
-
-/// 스위치([`crate::core::wake_cause::mode`])대로 [`cause_woke`] 를 읽는다. `shadow` 면 답은 inbox 문장이고 갈릴 때만 적는다.
-async fn cause_woke_checked(read: &sqlx::PgPool, agent: &str, cause: &str) -> sqlx::Result<bool> {
-    use crate::core::wake_cause::{self, Switch};
-    let mode = wake_cause::mode();
-    let hit = cause_woke(read, mode == Switch::On, agent, cause).await?;
-    if mode == Switch::Shadow {
-        let same = cause_woke(read, true, agent, cause)
-            .await
-            .ok()
-            .map(|o| o == hit);
-        wake_cause::note(
-            "grant_cause",
-            agent,
-            cause,
-            same,
-            serde_json::json!(["woke"]),
-        );
-    }
-    Ok(hit)
 }
 
 /// TS 위임 줄 upsert(대기 — `suspended_at`·`pending_approval`).
@@ -604,7 +577,7 @@ pub async fn answer(
         if !crate::core::msg_read::is_uuid(c) {
             return None;
         }
-        if cause_woke_checked(read, &me.id, c).await.ok()? {
+        if cause_woke(read, &me.id, c).await.ok()? {
             return None;
         }
     }

@@ -62,18 +62,9 @@ fn candidates_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
         // 깨움 행 정본(E3-3)이면 에이전트 줄은 깨움 행에서만 본다(표시 칸도 깨움 행의 것).
-        crate::core::wake_only::alone_or(
-            CANDIDATES_SQL,
-            "from inbox i ",
-            " i ",
-            1,
-            crate::core::wake_source::open_if_on(CANDIDATES_SQL, STALE_UNREAD, "i.id", "sw"),
-        )
+        crate::core::wake_only::alone(CANDIDATES_SQL, "from inbox i ", " i ", 1)
     })
 }
-
-/// [`CANDIDATES_SQL`] 의 「안 읽음」 조건.
-pub const STALE_UNREAD: &str = "i.read_at is null";
 
 const MARK_SQL: &str = "update inbox set stale_notified_at = now() \
   where id = any($1) and stale_notified_at is null and read_at is null returning id";
@@ -200,24 +191,16 @@ async fn post_one(st: &PostState, group: &[Candidate]) -> Result<bool, sqlx::Err
         .bind(&ids)
         .fetch_all(&mut *tx)
         .await?;
-    // 쓰기 중단(E3-4)이면 에이전트 줄은 깨움 행에만 있다 — 깨움 행에 표시한 번호도 센다.
-    if crate::core::wake_only::writes() {
-        let woke: Vec<i64> = sqlx::query_scalar(crate::core::wake_only::STALE_MARK_RETURNING_SQL)
-            .bind(&ids)
-            .fetch_all(&mut *tx)
-            .await?;
-        marked.extend(
-            woke.into_iter()
-                .filter(|w| !marked.contains(w))
-                .collect::<Vec<_>>(),
-        );
-    } else if crate::core::wake_only::reads() {
-        // 깨움 행 정본(E3-3)이면 후보를 깨움 행에서 읽으므로 깨움 행에도 표시한다 — 다음 sweep 이 같은 줄을 다시 고르지 않게.
-        sqlx::query(crate::core::wake_only::STALE_MARK_SQL)
-            .bind(&ids)
-            .execute(&mut *tx)
-            .await?;
-    }
+    // 에이전트 줄은 깨움 행에만 있다(E3-4) — 깨움 행에 표시한 번호도 센다.
+    let woke: Vec<i64> = sqlx::query_scalar(crate::core::wake_only::STALE_MARK_RETURNING_SQL)
+        .bind(&ids)
+        .fetch_all(&mut *tx)
+        .await?;
+    marked.extend(
+        woke.into_iter()
+            .filter(|w| !marked.contains(w))
+            .collect::<Vec<_>>(),
+    );
     if marked.is_empty() {
         tx.commit().await?;
         return Ok(false);
@@ -338,12 +321,10 @@ mod tests {
     }
 
     #[test]
-    fn candidates_wake_statement_keeps_unread_and_adds_open_wake() {
-        let sql = crate::core::wake_source::with_open(CANDIDATES_SQL, STALE_UNREAD, "i.id", "sw");
-        assert!(sql.contains(
-            "where i.read_at is null and exists (select 1 from wake sw where sw.inbox_id = i.id"
-        ));
-        assert_eq!(candidates_sql(), CANDIDATES_SQL);
+    fn candidates_read_agent_rows_from_wakes() {
+        let sql = candidates_sql();
+        assert!(sql.contains(crate::core::wake_only::INBOX_SHAPE));
+        assert!(sql.contains("i.read_at is null"));
     }
 
     #[test]

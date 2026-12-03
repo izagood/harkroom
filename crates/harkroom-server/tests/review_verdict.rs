@@ -48,7 +48,7 @@ async fn agent_with_lease(
     .await
     .unwrap();
     sqlx::query(
-        "insert into inbox(account_id, message_id, reason) values ($1::uuid, $2::uuid, 'mention')",
+        "insert into wake(account_id, message_id, reason, wire_id, state) values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
     )
     .bind(&agent)
     .bind(&m)

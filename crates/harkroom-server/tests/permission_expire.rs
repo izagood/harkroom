@@ -106,7 +106,7 @@ async fn meta(admin: &PgPool, id: &str) -> Value {
 
 async fn inbox(admin: &PgPool, account: &str, message: &str) -> Vec<String> {
     sqlx::query_scalar(
-        "select reason from inbox where account_id = $1::uuid and message_id = $2::uuid order by id",
+        "select reason from wake where account_id = $1::uuid and message_id = $2::uuid and state <> 'canceled' order by wire_id",
     )
     .bind(account)
     .bind(message)

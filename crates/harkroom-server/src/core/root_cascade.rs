@@ -8,7 +8,8 @@
 //! 고르는 범위(검토 조건):
 //! - ⓐ 의무: `work.root_id` 가 그 뿌리이고, 그 하위 작업을 낳은 위임의 스레드가 **뿌리 스레드와 같은** 위임에서, 그 하위 작업 담당의
 //!   의무가 아직 열린 것(`outcome is null`)만.
-//! - ⓑ 깨움: 그 위임 글(`team_delegation.message_id`)로 그 담당에게 선 안 읽은 inbox 줄만 — 담당의 안 읽은 글 전부가 아니다.
+//! - ⓑ 깨움: 그 위임 글(`team_delegation.message_id`)로 그 담당에게 선 열린 깨움 행(`wake`, pending·delivered)만 — 담당의 안 읽은 글 전부가
+//!   아니다. 번호는 러너에게 나간 `wire_id`(E3-5 부터 에이전트 inbox 줄은 없다).
 //! - ⓒ 턴: 그 위임 글을 원인(`cause_message_id`)으로 그 담당에게 선 살아 있는 임대만. 같은 스레드에서 그 담당의 살아 있는 임대인데 원인이
 //!   그 위임 글이 아닌 것은 나무에 속하는지 판별할 수 없으므로 끊을 목록에 넣지 않고 `skipped` 수로만 센다.
 //! - 주체: 누른 사람이 뿌리의 원인 사람(`work.cause_account_id`), 뿌리 source 글의 사람 작성자, 또는 워크스페이스 관리자(`owner`·`admin`)
@@ -45,7 +46,7 @@ pub fn mode() -> Mode {
     parse_mode(crate::env_once::ROOT_CASCADE.as_deref())
 }
 
-/// 그림자 셈 — `$1` 뿌리 작업, `$2` 누른 사람. 한 줄: 채널, 뿌리 스레드, 연쇄 허락, 열린 의무(`위임:담당`), 접을 깨움(inbox id),
+/// 그림자 셈 — `$1` 뿌리 작업, `$2` 누른 사람. 한 줄: 채널, 뿌리 스레드, 연쇄 허락, 열린 의무(`위임:담당`), 접을 깨움(`wire_id`),
 /// 끊을 임대 id, 판별 못 한 임대 수. 읽기만 한다.
 pub const TALLY_SQL: &str = "with r as ( \
        select w.id, w.channel_id, w.thread_root_id, w.cause_account_id, w.source_message_id from work w \
@@ -57,8 +58,8 @@ pub const TALLY_SQL: &str = "with r as ( \
          join team_delegation_item i on i.delegation_id = d.id and i.delegate_account_id = c.assignee_account_id \
         where i.outcome is null \
      ), k as ( \
-       select n.id from inbox n join o on n.message_id = o.message_id and n.account_id = o.delegate_account_id \
-        where n.read_at is null \
+       select n.wire_id as id from wake n join o on n.message_id = o.message_id and n.account_id = o.delegate_account_id \
+        where n.state in ('pending', 'delivered') and n.wire_id is not null \
      ), l as ( \
        select s.id from secret_turn_lease s join o on s.cause_message_id = o.message_id and s.agent_id = o.delegate_account_id \
         where s.ended_at is null and s.expires_at > now() \
@@ -215,12 +216,16 @@ mod tests {
         assert!(TALLY_SQL.contains("d.thread_root_id = r.thread_root_id"));
         assert!(TALLY_SQL.contains("i.delegate_account_id = c.assignee_account_id"));
         assert!(TALLY_SQL.contains("where i.outcome is null"));
-        // ⓑ 그 위임 글로 그 담당에게 선 안 읽은 줄만.
+        // ⓑ 그 위임 글로 그 담당에게 선 열린 깨움 행만(번호는 wire_id).
         assert!(
             TALLY_SQL
                 .contains("n.message_id = o.message_id and n.account_id = o.delegate_account_id")
         );
-        assert!(TALLY_SQL.contains("n.read_at is null"));
+        assert!(TALLY_SQL.contains("from wake n join o"));
+        assert!(
+            TALLY_SQL.contains("n.state in ('pending', 'delivered') and n.wire_id is not null")
+        );
+        assert!(!TALLY_SQL.contains("from inbox"));
         // ⓒ 그 위임 글을 원인으로 그 담당에게 선 살아 있는 임대만. 나머지는 수만.
         assert!(
             TALLY_SQL.contains(

@@ -92,9 +92,7 @@ async fn main() {
         std::process::exit(1);
     }
     let write = open_write_pool().await;
-    enable_wake_source(&pool, write.as_ref()).await;
-    enable_wake_cause(&pool, write.as_ref()).await;
-    enable_wake_only(&pool, write.as_ref()).await;
+    require_wake(&pool, write.as_ref()).await;
     if let (Some(hash), false) = (&claim, claim_seeded) {
         seed_claim_with_write_pool(write.as_ref(), hash).await;
     }
@@ -5837,7 +5835,6 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_objective(&pool).await;
             enable_piece_verdict(&pool).await;
             enable_ledger_mandate(&pool).await;
-            enable_wake_write(&pool).await;
             Some(pool)
         }
         Ok(m) => {
@@ -6425,222 +6422,44 @@ async fn enable_ledger_mandate(pool: &sqlx::PgPool) {
     }
 }
 
-/// EA 깨움 행 같이 쓰기. `HARKROOM_WAKE_WRITE` 가 `on` 이 아니거나 권한이 모자라면 켜지 않는다 — inbox 길은 그대로 돈다.
-async fn enable_wake_write(pool: &sqlx::PgPool) {
-    use harkroom_server::core::wake_write;
-    if !wake_write::switch_from_env() {
-        return;
-    }
-    match write::missing_in(pool, wake_write::WAKE_WRITE_PRIVILEGES, &[]).await {
-        Ok(m) if m.is_empty() => {
-            eprintln!("front: wake write on");
-            wake_write::enable();
-        }
-        Ok(m) => eprintln!("front: wake write off — missing privileges {m:?}"),
-        Err(e) => eprintln!(
-            "front: wake write off — privilege check failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
-        ),
-    }
-}
-
-/// EB 턴 원천 교체. `HARKROOM_WAKE_SOURCE` 가 `wake` 가 아니면 켜지 않는다. 깨움 행 같이 쓰기가 꺼져 있거나 읽기 풀에 깨움 표 권한이
-/// 없어도 켜지 않는다 — 그때 에이전트 폴은 지금처럼 inbox 로 답한다. `read` 는 폴이 쓰는 읽기 풀이다.
-async fn enable_wake_source(read: &sqlx::PgPool, write: Option<&sqlx::PgPool>) {
-    use harkroom_server::core::{wake_source, wake_write};
-    if !wake_source::switch_from_env() {
-        return;
-    }
-    if !wake_write::enabled() {
-        eprintln!("front: wake source off — wake write is off");
-        return;
-    }
-    match write::missing_in(read, wake_source::WAKE_SOURCE_PRIVILEGES, &[]).await {
-        Ok(m) if m.is_empty() => {
-            eprintln!("front: wake source on");
-            wake_source::enable();
-            enable_wake_readers(read, write).await;
-        }
-        Ok(m) => eprintln!("front: wake source off — missing privileges {m:?}"),
-        Err(e) => eprintln!(
-            "front: wake source off — privilege check failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
-        ),
-    }
-}
-
-/// ED 나머지 읽는 곳. 턴 원천 교체(EB)가 켜졌을 때만 본다. 그 문장들이 도는 두 풀(읽기·쓰기) 가운데 하나라도 깨움 표 칸 권한이
-/// 없으면 켜지 않는다 — 그때 그 자리들은 지금처럼 inbox 만 읽고, 폴만 깨움 행에서 답한다.
-async fn enable_wake_readers(read: &sqlx::PgPool, write: Option<&sqlx::PgPool>) {
-    use harkroom_server::core::wake_source;
+/// E3-5 깨움 행이 유일한 원천이다 — 옛 스위치 넷(`HARKROOM_WAKE_WRITE`·`_SOURCE`·`_CAUSE`·`_ONLY`)과 inbox 되돌아가기 길은 없다.
+/// 두 풀에 깨움 행 권한이 모자라면 기동하지 않는다(깨움을 잃은 채 도는 것보다 낫다 — 되돌아갈 inbox 길이 없다).
+async fn require_wake(read: &sqlx::PgPool, write: Option<&sqlx::PgPool>) {
+    use harkroom_server::core::{wake_cause, wake_only, wake_source, wake_write};
     let Some(write) = write else {
-        eprintln!("front: wake readers off — no write pool");
-        return;
+        eprintln!("front: refusing to start — wake rows need the write pool");
+        std::process::exit(1);
     };
-    for (name, pool) in [("read", read), ("write", write)] {
-        match write::missing_in(pool, wake_source::WAKE_READER_PRIVILEGES, &[]).await {
+    let read_want: Vec<(&str, &str)> = wake_source::WAKE_SOURCE_PRIVILEGES
+        .iter()
+        .chain(wake_source::WAKE_READER_PRIVILEGES)
+        .chain(wake_cause::WAKE_CAUSE_PRIVILEGES)
+        .chain(wake_only::WAKE_ONLY_READ_PRIVILEGES)
+        .copied()
+        .collect();
+    let write_want: Vec<(&str, &str)> = read_want
+        .iter()
+        .chain(wake_write::WAKE_WRITE_PRIVILEGES)
+        .chain(wake_only::WAKE_ONLY_WRITE_PRIVILEGES)
+        .chain(wake_only::WAKE_ONLY_ON_PRIVILEGES)
+        .copied()
+        .collect();
+    for (name, pool, want) in [("read", read, &read_want), ("write", write, &write_want)] {
+        match write::missing_in(pool, want, &[]).await {
             Ok(m) if m.is_empty() => {}
             Ok(m) => {
-                eprintln!("front: wake readers off — {name} pool missing privileges {m:?}");
-                return;
+                eprintln!("front: refusing to start — {name} pool missing wake privileges {m:?}");
+                std::process::exit(1);
             }
             Err(e) => {
                 eprintln!(
-                    "front: wake readers off — privilege check failed ({})",
+                    "front: refusing to start — wake privilege check failed ({})",
                     e.as_database_error().map_or("io", |_| "db")
                 );
-                return;
+                std::process::exit(1);
             }
         }
     }
-    eprintln!("front: wake readers on");
-    wake_source::enable_readers();
-}
-
-/// E3-2 깨움 행 정본 — 에이전트의 폴·읽음·임대를 깨움 행에서만. `HARKROOM_WAKE_ONLY` 가 `read`·`on` 이 아니면 켜지 않는다(`on` 은
-/// 여기에 더해 에이전트 inbox 쓰기를 멈춘다, E3-4 — 같이 쓰기와 [`wake_only::WAKE_ONLY_ON_PRIVILEGES`] 가 있어야 한다). 턴 원천(EB)·나머지 읽는 곳(ED)이 켜져 있어야 하고, 두 풀에 깨움 표 칸 권한이 있어야 한다 — 하나라도
-/// 빠지면 켜지 않는다(그때는 지금처럼 inbox 줄에 열린 깨움이 있는지로 거른다). 임대·사슬 판정(`HARKROOM_WAKE_CAUSE`)도 `on` 이어야 한다.
-async fn enable_wake_only(read: &sqlx::PgPool, write: Option<&sqlx::PgPool>) {
-    use harkroom_server::core::{wake_cause, wake_only, wake_source};
-    let switch = wake_only::switch_from_env();
-    // 되채움(E3-4): `on` 이 아니면 inbox 없는 에이전트 깨움 행을 inbox 로 되채운다 — `on` 에서 값을 내렸을 때 옛 길이 그 부름을 보게.
-    if switch != wake_only::Switch::On
-        && let Some(w) = write
-    {
-        backfill_wake_only(w).await;
-    }
-    if switch == wake_only::Switch::Off {
-        return;
-    }
-    if !wake_source::enabled() || !wake_source::readers() {
-        eprintln!("front: wake only off — wake source or wake readers are off");
-        return;
-    }
-    // 임대·사슬 판정(EC)이 깨움 행을 읽고 있어야 한다 — 그 판정도 깨움 행 단독으로 옮긴다(E3-3).
-    if wake_cause::mode() != wake_cause::Switch::On {
-        eprintln!("front: wake only off — wake cause is not on");
-        return;
-    }
-    let Some(write) = write else {
-        eprintln!("front: wake only off — no write pool");
-        return;
-    };
-    for (name, pool, extra) in [
-        ("read", read, &[][..]),
-        ("write", write, wake_only::WAKE_ONLY_WRITE_PRIVILEGES),
-    ] {
-        let want: Vec<(&str, &str)> = wake_only::WAKE_ONLY_READ_PRIVILEGES
-            .iter()
-            .chain(extra.iter())
-            .copied()
-            .collect();
-        match write::missing_in(pool, &want, &[]).await {
-            Ok(m) if m.is_empty() => {}
-            Ok(m) => {
-                eprintln!("front: wake only off — {name} pool missing privileges {m:?}");
-                return;
-            }
-            Err(e) => {
-                eprintln!(
-                    "front: wake only off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
-                );
-                return;
-            }
-        }
-    }
-    wake_only::enable();
-    if switch == wake_only::Switch::On {
-        // 쓰기 중단은 같이 쓰기가 옮긴 줄을 지운다 — 같이 쓰기가 꺼져 있으면 지울 자리가 없다.
-        if !harkroom_server::core::wake_write::enabled() {
-            eprintln!("front: wake only read — wake write is off, inbox writes kept");
-            return;
-        }
-        match write::missing_in(write, wake_only::WAKE_ONLY_ON_PRIVILEGES, &[]).await {
-            Ok(m) if m.is_empty() => {
-                wake_only::enable_writes();
-                eprintln!("front: wake only on");
-                return;
-            }
-            Ok(m) => eprintln!("front: wake only read — write pool missing privileges {m:?}"),
-            Err(e) => eprintln!(
-                "front: wake only read — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
-            ),
-        }
-        return;
-    }
-    eprintln!("front: wake only read");
-}
-
-/// 되채움 — 권한이 없거나 실패하면 적고 지나간다(기동을 막지 않는다).
-async fn backfill_wake_only(write: &sqlx::PgPool) {
-    use harkroom_server::core::wake_only;
-    match write::missing_in(write, wake_only::BACKFILL_PRIVILEGES, &[]).await {
-        Ok(m) if m.is_empty() => {}
-        Ok(m) => {
-            eprintln!("front: wake backfill skipped — missing privileges {m:?}");
-            return;
-        }
-        Err(e) => {
-            eprintln!(
-                "front: wake backfill skipped ({})",
-                e.as_database_error().map_or("io", |_| "db")
-            );
-            return;
-        }
-    }
-    match wake_only::backfill(write).await {
-        Ok(0) => {}
-        Ok(n) => eprintln!("front: wake backfill {n} rows"),
-        Err(e) => eprintln!(
-            "front: wake backfill failed ({})",
-            e.as_database_error().map_or("io", |_| "db")
-        ),
-    }
-}
-
-/// EC 임대·사슬 판정 이전. `HARKROOM_WAKE_CAUSE` 가 `shadow`·`on` 이 아니면 켜지 않는다. 깨움 행 같이 쓰기가 꺼져 있거나,
-/// 판정 문장이 도는 두 풀(읽기·쓰기) 가운데 하나라도 깨움 표 칸 권한이 없으면 켜지 않는다 — 그때 판정은 지금처럼 inbox 를 읽는다.
-async fn enable_wake_cause(read: &sqlx::PgPool, write: Option<&sqlx::PgPool>) {
-    use harkroom_server::core::{wake_cause, wake_write};
-    let switch = wake_cause::switch_from_env();
-    if switch == wake_cause::Switch::Off {
-        return;
-    }
-    if !wake_write::enabled() {
-        eprintln!("front: wake cause off — wake write is off");
-        return;
-    }
-    let Some(write) = write else {
-        eprintln!("front: wake cause off — no write pool");
-        return;
-    };
-    for (name, pool) in [("read", read), ("write", write)] {
-        match write::missing_in(pool, wake_cause::WAKE_CAUSE_PRIVILEGES, &[]).await {
-            Ok(m) if m.is_empty() => {}
-            Ok(m) => {
-                eprintln!("front: wake cause off — {name} pool missing privileges {m:?}");
-                return;
-            }
-            Err(e) => {
-                eprintln!(
-                    "front: wake cause off — privilege check failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
-                );
-                return;
-            }
-        }
-    }
-    eprintln!(
-        "front: wake cause {}",
-        if switch == wake_cause::Switch::On {
-            "on"
-        } else {
-            "shadow"
-        }
-    );
-    wake_cause::enable(switch);
 }
 
 /// PX5 조각 판정 — MCP `piece.verdict` 가 판정 한 줄을 쓸 풀. 스위치 둘(`HARKROOM_SELF_SPLIT`·`HARKROOM_PIECE_VERDICT`)이 켜져 있을 때만
@@ -6866,7 +6685,7 @@ async fn plan_dispose_state(
 async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Embedder>>) {
     use harkroom_server::loops::{
         bg, bg_produce, delegation_deadline, mandate_idle, memory_embed, outbox_prune,
-        permission_expire, plan_dispose, plan_progress, retention, scheduled, wake, wake_mirror,
+        permission_expire, plan_dispose, plan_progress, retention, scheduled, wake,
     };
     let Some(url) = std::env::var("DATABASE_WRITE_URL")
         .ok()
@@ -6895,15 +6714,6 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
         }
         Ok(m) => eprintln!("front: loop wake off — missing privileges {m:?}"),
         Err(e) => eprintln!("front: loop wake off — privilege check failed: {e}"),
-    }
-    // E1 — 깨움 거울(그림자). inbox 를 `wake` 표로 베낄 뿐이라 꺼져 있어도 다른 것은 그대로 돈다.
-    match write::missing_in(&pool, wake_mirror::WAKE_MIRROR_PRIVILEGES, &[]).await {
-        Ok(m) if m.is_empty() => {
-            eprintln!("front: loop wake.mirror on");
-            wake_mirror::spawn(gate.clone(), pool.clone());
-        }
-        Ok(m) => eprintln!("front: loop wake.mirror off — missing privileges {m:?}"),
-        Err(e) => eprintln!("front: loop wake.mirror off — privilege check failed: {e}"),
     }
     // HD0′ — 단계 처분 판정(그림자·스냅숏·훑기 깨움). 스위치가 꺼져 있으면(기본) 권한도 보지 않고 띄우지 않는다.
     let dispose_shadow =
@@ -7253,10 +7063,10 @@ async fn push_sweeper(
 }
 
 /// Rust 로 옮긴 루프 수(wake·retention·mandate.idle·permission.expire·delegation.deadline·outbox.prune·projection·scheduled·
-/// automation·bg·push·stale·thread.status·thread.plan·bg.produce·wake.mirror·plan.progress·memory.embed = 18, `spawn_loops` 가 띄우는 순서) — 문지기 풀 크기. 한 루프는
+/// automation·bg·push·stale·thread.status·thread.plan·bg.produce·plan.progress·memory.embed = 17, `spawn_loops` 가 띄우는 순서) — 문지기 풀 크기. 한 루프는
 /// tick 동안 잠금 연결 하나를 쥐고(`projection` 은 저장소마다 long-poll 이라 오래 쥔다), 쉬는 연결은 [`LOOP_POOL_IDLE`] 뒤 닫힌다.
 /// 루프를 더하면 같이 올린다.
-const LOOP_GATE_CONNECTIONS: u32 = 18;
+const LOOP_GATE_CONNECTIONS: u32 = 17;
 /// sweep 풀 크기.
 const LOOP_SWEEP_CONNECTIONS: u32 = 3;
 /// 루프 풀에서 쉬는 연결을 닫기까지 — 가장 긴 루프 주기(retention 1시간)보다 길게 둔다. 짧으면(옛 30초) 주기가 그보다 긴
@@ -7328,7 +7138,6 @@ mod loop_pool_tests {
         }
         for every in [
             wake::WAKE_SWEEP_INTERVAL,
-            wake_mirror::WAKE_MIRROR_INTERVAL,
             plan_progress::PLAN_PROGRESS_INTERVAL,
             retention::RETENTION_SWEEP_INTERVAL,
             retention::RETENTION_FIRST_DELAY,

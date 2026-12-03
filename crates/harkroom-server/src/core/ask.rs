@@ -958,11 +958,11 @@ pub fn routes(
 pub const WOKEN_SQL: &str =
     "select exists(select 1 from inbox where account_id = $1::uuid and message_id = $2::uuid)";
 
-/// 돌릴 문장 — 나머지 읽는 곳이 깨움 행을 볼 때는 inbox 줄과 깨움 행을 함께 읽는다([`super::wake_source::EITHER`]).
+/// 돌릴 문장 — 에이전트는 깨움 행, 사람은 inbox 줄에서 본다([`super::wake_only::INBOX_SHAPE`]).
 fn woken_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
-        super::wake_source::either_if_on(WOKEN_SQL, super::wake_source::BARE_FROM, " ei where ", 1)
+        super::wake_only::alone(WOKEN_SQL, super::wake_source::BARE_FROM, " ei where ", 1)
     })
 }
 
@@ -971,15 +971,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn woken_wake_statement_reads_both_tables() {
-        let sql = crate::core::wake_source::either(
-            WOKEN_SQL,
-            crate::core::wake_source::BARE_FROM,
-            " ei where ",
-            1,
-        );
+    fn woken_reads_agent_rows_from_wakes() {
+        let sql = woken_sql();
+        assert!(sql.contains(crate::core::wake_only::INBOX_SHAPE));
         assert!(sql.ends_with(") ei where account_id = $1::uuid and message_id = $2::uuid)"));
-        assert_eq!(woken_sql(), WOKEN_SQL);
     }
 
     fn card(extra: Value) -> Value {

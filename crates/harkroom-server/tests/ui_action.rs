@@ -20,7 +20,7 @@ async fn account(admin: &PgPool, handle: &str, kind: &str) -> String {
     .unwrap()
 }
 
-/// 줄 하나 + 그 줄로 에이전트를 부른 inbox 한 줄.
+/// 줄 하나 + 그 줄로 에이전트를 부른 깨움 행 하나(E3-5: 에이전트는 inbox 줄 대신 깨움 행).
 #[allow(clippy::too_many_arguments)]
 async fn line(
     admin: &PgPool,
@@ -45,7 +45,8 @@ async fn line(
     .await
     .unwrap();
     sqlx::query(
-        "insert into inbox(account_id, message_id, reason) values ($1::uuid, $2::uuid, $3)",
+        "insert into wake(account_id, message_id, reason, wire_id, state) \
+         values ($1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
     )
     .bind(agent)
     .bind(&m)
@@ -329,8 +330,8 @@ async fn press_route_end_to_end() {
     assert_eq!(meta["uiAction"]["value"], "ok");
     assert!(!body.contains('@'), "{body}");
     let inbox: i64 = sqlx::query_scalar(
-        "select count(*) from inbox i join message m on m.id = i.message_id \
-          where i.account_id = $1::uuid and i.reason = 'ui_action' and m.meta->'uiAction'->>'messageId' = $2",
+        "select count(*) from wake i join message m on m.id = i.message_id \
+          where i.state <> 'canceled' and i.account_id = $1::uuid and i.reason = 'ui_action' and m.meta->'uiAction'->>'messageId' = $2",
     )
     .bind(&agent)
     .bind(&pic)
@@ -339,8 +340,8 @@ async fn press_route_end_to_end() {
     .unwrap();
     assert_eq!(inbox, 1);
     let others: i64 = sqlx::query_scalar(
-        "select count(*) from inbox i join message m on m.id = i.message_id \
-          where i.account_id <> $1::uuid and m.meta->'uiAction'->>'messageId' = $2",
+        "select count(*) from wake i join message m on m.id = i.message_id \
+          where i.state <> 'canceled' and i.account_id <> $1::uuid and m.meta->'uiAction'->>'messageId' = $2",
     )
     .bind(&agent)
     .bind(&pic)
@@ -429,10 +430,11 @@ async fn press_route_end_to_end() {
     );
 }
 
-/// 누름 줄 + 같은 줄에 inbox 행을 더 단다(조건 12 순서 시험용).
+/// 누름 줄 + 같은 줄에 깨움 행을 더 단다(조건 12 순서 시험용).
 async fn extra_inbox(admin: &PgPool, agent: &str, msg: &str, reason: &str) {
     sqlx::query(
-        "insert into inbox(account_id, message_id, reason) values ($1::uuid, $2::uuid, $3)",
+        "insert into wake(account_id, message_id, reason, wire_id, state) \
+         values ($1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
     )
     .bind(agent)
     .bind(msg)
@@ -524,7 +526,7 @@ async fn ui_branch_outranks_wake_branch() {
     .await;
     extra_inbox(&admin, &agent, &pressed, "wake").await;
     let n: i64 = sqlx::query_scalar(
-        "select count(*) from inbox where account_id = $1::uuid and message_id = $2::uuid and reason in ('ui_action', 'wake')",
+        "select count(*) from wake where state <> 'canceled' and account_id = $1::uuid and message_id = $2::uuid and reason in ('ui_action', 'wake')",
     )
     .bind(&agent)
     .bind(&pressed)

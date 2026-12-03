@@ -1,25 +1,10 @@
-//! 임대·사슬 판정 이전(EC) — 「이 글이 이 에이전트를 불렀나」를 `inbox` 대신 **깨움 행(`wake`, 181)** 에서 읽는다.
+//! 임대·사슬 판정(EC) — 「이 글이 이 에이전트를 불렀나」를 **깨움 행(`wake`, 181)** 에서 읽는다(E3-5 부터 늘 이 길이다).
 //!
-//! - 스위치 `HARKROOM_WAKE_CAUSE`(`off`(기본) | `shadow` | `on`).
-//!   - `off`: 이 모듈은 아무 문장도 돌지 않는다.
-//!   - `shadow`: 답은 여전히 inbox 문장이 정한다. 깨움 행 문장을 나란히 돌려 **답이 다를 때만** 측정 한 줄을 남긴다
-//!     ([`note`]). 같았던 횟수는 [`SAME_BATCH`] 번마다 한 줄로 모아 적는다(불일치 0 을 볼 때의 분모).
-//!   - `on`: 깨움 행 문장이 답한다. inbox 문장은 돌지 않는다.
-//! - 옮기는 문장은 다섯이다: 골든 `turn_lease_cause`(임대 원인)·`cause_verified_link`(사슬 고리)·`cause_reasons`(부른 사유),
+//! - 옮긴 문장은 다섯이다: 골든 `turn_lease_cause`(임대 원인)·`cause_verified_link`(사슬 고리)·`cause_reasons`(부른 사유),
 //!   머지 사슬의 후속 보고 검사, 권한 위임의 원인 확인. 골든은 고치지 않는다 — [`swap`] 이 inbox 를 읽는 낱말만 바꾼다
 //!   (표 이름, 그리고 임대 원인의 「안 읽음」 → 「열린 깨움」). 바꿀 낱말이 정확히 한 번 나오지 않으면 기동하지 않는다.
-//! - 닫힌(`canceled`) 깨움은 어느 문장도 세지 않는다 — 그 inbox 줄은 지워져서 inbox 문장에도 없다([`NOT_CANCELED`]).
-//!   읽어서 닫힌(`done`) 깨움은 센다 — 읽은 inbox 줄은 남아 있고 사슬 고리·사유는 그 줄을 읽는다.
-//! - 깨움 행은 계정·글·사유·만든 시각을 inbox 줄에서 그대로 베낀다. 그래서 판정에 쓰는 칸은 같다. `work_id`(근삿값)는 읽지 않는다.
+//! - 닫힌(`canceled`) 깨움은 어느 문장도 세지 않는다([`NOT_CANCELED`]). 읽어서 닫힌(`done`) 깨움은 센다.
 //! - 깨움 행은 에이전트 계정에만 있다. 다섯 문장은 모두 에이전트가 주체일 때만 돈다.
-//! - 깨움 행 같이 쓰기([`crate::core::wake_write`])가 켜져 있어야 켠다 — 꺼져 있으면 깨움 행이 거울 주기만큼 늦게 생겨 그 사이
-//!   임대가 거절된다.
-use serde_json::{Value, json};
-use sqlx::PgConnection;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-
-/// 스위치 환경 변수.
-pub const SWITCH_ENV: &str = "HARKROOM_WAKE_CAUSE";
 
 /// 판정 문장이 읽는 칸(표.칸, 권한) — 읽기 풀·쓰기 풀 둘 다에 있어야 켠다.
 pub const WAKE_CAUSE_PRIVILEGES: &[(&str, &str)] = &[
@@ -30,55 +15,7 @@ pub const WAKE_CAUSE_PRIVILEGES: &[(&str, &str)] = &[
     ("wake.created_at", "SELECT"),
 ];
 
-/// 같았던 비교를 이만큼 모아 한 줄로 적는다.
-pub const SAME_BATCH: u64 = 50;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Switch {
-    Off,
-    Shadow,
-    On,
-}
-
-/// 스위치 글자를 읽는다 — `shadow`·`on` 만 뜻이 있다. 없거나 모르는 값이면 `Off`(기본). 앞뒤 공백·대소문자는 가리지 않는다.
-pub fn parse_switch(raw: Option<&str>) -> Switch {
-    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("shadow") => Switch::Shadow,
-        Some("on") => Switch::On,
-        _ => Switch::Off,
-    }
-}
-
-/// 환경 변수 [`SWITCH_ENV`] 에서 읽는다.
-pub fn switch_from_env() -> Switch {
-    parse_switch(std::env::var(SWITCH_ENV).ok().as_deref())
-}
-
-static MODE: AtomicU8 = AtomicU8::new(0);
-
-/// 켠다(프로세스에 한 번, `main.rs` 가 권한과 같이 쓰기 켬을 본 뒤).
-pub fn enable(s: Switch) {
-    MODE.store(
-        match s {
-            Switch::Off => 0,
-            Switch::Shadow => 1,
-            Switch::On => 2,
-        },
-        Ordering::Relaxed,
-    );
-}
-
-/// 지금 값.
-pub fn mode() -> Switch {
-    match MODE.load(Ordering::Relaxed) {
-        1 => Switch::Shadow,
-        2 => Switch::On,
-        _ => Switch::Off,
-    }
-}
-
 /// 깨움 행 문장이 표 이름 뒤에 붙이는 조건 — 지워진 inbox 줄의 깨움(`canceled`)은 「불렸다」가 아니다.
-/// 「inbox 읽기 이전」([`super::wake_source::EITHER`])이 쓰는 조건과 같다.
 pub const NOT_CANCELED: &str = "state <> 'canceled'";
 
 /// 임대 원인 문장에서 바꾸는 낱말 — 표 이름 셋과 「안 읽음」. 본 줄은 열린 깨움만 읽으므로 `canceled` 조건이 따로 없다.
@@ -120,98 +57,15 @@ pub fn swap(sql: &str, swaps: &[(&str, &str)]) -> String {
     out
 }
 
-/// shadow 비교를 감싸는 savepoint — 깨움 행 문장이 실패해도 부른 쪽 트랜잭션을 깨지 않는다.
-/// 트랜잭션 밖이면 savepoint 가 거절된다(`false`) — 그때는 실패해도 깨질 트랜잭션이 없다.
-pub async fn guard(conn: &mut PgConnection) -> bool {
-    sqlx::query("savepoint wake_cause")
-        .execute(&mut *conn)
-        .await
-        .is_ok()
-}
-
-/// [`guard`] 를 닫는다. 비교 문장이 실패했으면 그 savepoint 까지만 되돌린다.
-pub async fn release(conn: &mut PgConnection, guarded: bool, ok: bool) {
-    if !guarded {
-        return;
-    }
-    if !ok
-        && sqlx::query("rollback to savepoint wake_cause")
-            .execute(&mut *conn)
-            .await
-            .is_err()
-    {
-        return;
-    }
-    let _ = sqlx::query("release savepoint wake_cause")
-        .execute(&mut *conn)
-        .await;
-}
-
-static SAME: AtomicU64 = AtomicU64::new(0);
-
-/// shadow 비교 결과를 적는다. `same` 이 `None` 이면 깨움 행 문장이 실패한 것이다. 글 본문·토큰은 싣지 않는다 —
-/// 어느 문장인지(`q`)와 갈린 칸 이름(`detail`)만이다.
-pub fn note(q: &'static str, agent: &str, message: &str, same: Option<bool>, detail: Value) {
-    use super::measure;
-    let event = |kind, value, detail| measure::Event {
-        kind,
-        account_id: Some(agent.to_owned()),
-        ref_id: Some(message.to_owned()),
-        value,
-        detail: Some(detail),
-        ..Default::default()
-    };
-    match same {
-        Some(true) => {
-            if let Some(n) = batch(SAME.fetch_add(1, Ordering::Relaxed) + 1) {
-                measure::record(measure::Event {
-                    kind: measure::KIND_WAKE_CAUSE_SAME,
-                    value: Some(n),
-                    ..Default::default()
-                });
-            }
-        }
-        Some(false) => measure::record(event(
-            measure::KIND_WAKE_CAUSE_MISMATCH,
-            None,
-            json!({ "q": q, "diff": detail }),
-        )),
-        None => measure::record(event(
-            measure::KIND_WAKE_CAUSE_MISMATCH,
-            None,
-            json!({ "q": q, "error": true }),
-        )),
-    }
-}
-
-/// 같았던 횟수가 묶음을 채웠으면 그 묶음 크기.
-fn batch(count: u64) -> Option<i64> {
-    count
-        .is_multiple_of(SAME_BATCH)
-        .then_some(SAME_BATCH as i64)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     fn golden(k: &str) -> String {
         let v: Value =
             serde_json::from_str(include_str!("../../golden/sql_fragments.json")).unwrap();
         v[k].as_str().unwrap().to_string()
-    }
-
-    #[test]
-    fn switch_is_off_unless_shadow_or_on() {
-        assert_eq!(parse_switch(None), Switch::Off);
-        assert_eq!(parse_switch(Some("")), Switch::Off);
-        assert_eq!(parse_switch(Some("off")), Switch::Off);
-        assert_eq!(parse_switch(Some("1")), Switch::Off);
-        assert_eq!(parse_switch(Some("wake")), Switch::Off);
-        assert_eq!(parse_switch(Some(" Shadow ")), Switch::Shadow);
-        assert_eq!(parse_switch(Some("ON")), Switch::On);
-        // 프로세스 기본은 꺼짐이다(`enable` 을 부르는 곳은 `main.rs` 하나).
-        assert_eq!(mode(), Switch::Off);
     }
 
     /// 옮긴 문장에서 바꾼 낱말을 되돌리면 골든과 글자 하나 다르지 않다 — 바꾼 낱말 밖의 조건을 더하거나 빼지 않았다.
@@ -296,14 +150,6 @@ mod tests {
             "select 1 from inbox where exists (select 1 from inbox x)",
             BARE_SWAPS,
         );
-    }
-
-    #[test]
-    fn same_checks_are_noted_once_per_batch() {
-        assert_eq!(batch(1), None);
-        assert_eq!(batch(SAME_BATCH - 1), None);
-        assert_eq!(batch(SAME_BATCH), Some(SAME_BATCH as i64));
-        assert_eq!(batch(SAME_BATCH * 3), Some(SAME_BATCH as i64));
     }
 
     #[test]
