@@ -56,6 +56,7 @@ const Map<String, List<String>> systemI18nArgs = {
   'system.merge.queuedCiOverride': ['repo', 'number', 'head', 'granterId', 'checks'],
   'system.merge.queuedCiOverrideGrew': ['repo', 'number', 'head', 'granterId', 'checks'],
   'system.merge.failed': ['repo', 'number', 'head'],
+  'system.merge.denied': ['repo', 'number', 'head', 'code'],
   'system.apiCall.done': ['connector', 'method', 'path', 'status'],
   'system.apiCall.doneGranted': ['connector', 'method', 'path', 'status', 'granterId'],
   'system.apiCall.unreachable': ['connector', 'method', 'path'],
