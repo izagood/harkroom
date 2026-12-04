@@ -102,6 +102,21 @@ void main() {
     expect(find.text('Specified only 4'), findsOneWidget);
   });
 
+  testWidgets('지정만에서 기본으로 되돌린 줄은 시트를 닫을 때까지 남는다', (tester) async {
+    final app = await _pump(tester, agents: 38, rows: [_row('a5', 'opus', 'high')]);
+    await tester.tap(find.byKey(const Key('thread-models-summary')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('thread-models-row-bota5')), findsOneWidget);
+    // 마지막 지정을 기본으로 되돌린다 — 줄이 사라지지도, 거르개가 전체로 튀지도 않는다.
+    app.threadAgentModels['r'] = const [];
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    app.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('thread-models-row-bota5')), findsOneWidget);
+    expect(find.byKey(const Key('thread-models-row-bota0')), findsNothing);
+    expect(find.text('에이전트 38 · 지정 0'), findsOneWidget);
+  });
+
   testWidgets('지정이 없으면 시트는 전체로 열린다', (tester) async {
     await _pump(tester, agents: 4, rows: const []);
     await tester.tap(find.byKey(const Key('thread-models-summary')));

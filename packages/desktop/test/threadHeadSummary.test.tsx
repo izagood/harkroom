@@ -88,6 +88,8 @@ describe('ThreadModelRow — 4명 이상이면 요약 칩 한 줄', () => {
     // 「스레드 지정」 꼬리도 뺀다 — 지정 행 이름이 먼저 잘리지 않게(designer F#1). 누가 정했는지는 title 로.
     expect(chip.textContent).toBe('opus▾');
     expect(chip.getAttribute('title')).toBe('스레드 지정');
+    // 칩에서 뺀 꼬리는 스크린리더 이름 끝에 남긴다(designer F 접근성 메모).
+    expect(chip.getAttribute('aria-label')).toMatch(/ · 스레드 지정$/);
     expect(within(panel).getByTestId('thread-credential-chip-a4').textContent).not.toContain('@agent-a4');
     fireEvent.click(chip);
     const picker = within(panel).getByTestId('model-picker');

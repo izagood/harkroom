@@ -281,8 +281,10 @@ function AgentTablePanel({ channelId, rootId, agentIds, rows, credentials, onCre
           const handle = a?.handle ?? id.slice(0, 8);
           const row = threadRowFor(rows, id);
           return (
-            <li key={id} data-testid={`thread-agents-row-${handle}`} className="flex flex-wrap items-center gap-1.5 border-t border-border px-1 py-1.5 first:border-t-0">
-              {a && <Identity account={a} className="h-5 w-5 text-[10px]" variant="avatar" />}
+            <li key={id} data-testid={`thread-agents-row-${handle}`} className="flex items-start gap-1.5 border-t border-border px-1 py-1.5 first:border-t-0">
+              {a && <Identity account={a} className="mt-px h-5 w-5 shrink-0 text-[10px]" variant="avatar" />}
+              {/* 아바타 오른쪽을 따로 감싸 접는다 — 좁아서 자격 칩이 둘째 줄로 내려가면 이름 시작점에 맞춰 선다(designer F 작은 것). */}
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
               <span className="min-w-[6rem] flex-1 truncate text-meta text-fg">@{handle}</span>
               <AgentModelChip
                 agentId={id}
@@ -299,6 +301,7 @@ function AgentTablePanel({ channelId, rootId, agentIds, rows, credentials, onCre
                 <CredentialChip channelId={channelId} rootId={rootId} agentId={id} handle={handle} inPanel
                   row={credentials.find((r) => r.agentId === id) ?? null} onChanged={onCredentialChanged} />
               )}
+              </div>
             </li>
           );
         })}

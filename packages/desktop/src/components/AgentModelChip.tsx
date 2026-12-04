@@ -90,7 +90,10 @@ export function AgentModelChip({
         aria-haspopup="dialog"
         aria-expanded={open}
         data-inherited={(inherited && set) || undefined}
-        aria-label={trigger ?? t('threadModel.chipLabel', { handle, value: label ?? t('threadModel.default') })}
+        // 패널 안에서는 꼬리가 칩에 안 보이니 스크린리더용 이름 끝에 붙인다(designer 검토 F 접근성 메모).
+        aria-label={trigger ?? `${t('threadModel.chipLabel', { handle, value: label ?? t('threadModel.default') })}${
+          inPanel && tail !== null ? ` · ${tail}` : ''
+        }`}
         // 단축키는 칩에 적는다 — 줄 끝의 힌트는 부른 직후에만 선다(designer 검토 4).
         // 패널 안에서는 「스레드 지정」 꼬리를 빼고(지정은 accent 바탕이 보여 준다) 누가 정했는지는 title 로 넘긴다(designer 검토 F#1).
         title={mode === 'composer' ? t('threadModel.chipHint') : inPanel && tail !== null ? tail : undefined}

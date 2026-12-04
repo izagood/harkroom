@@ -1036,6 +1036,10 @@ class _ThreadModelsSheet extends StatefulWidget {
 class _ThreadModelsSheetState extends State<_ThreadModelsSheet> {
   bool? _setOnly;
 
+  /// [지정만]에서 기본으로 되돌린 줄은 시트를 닫을 때까지 남긴다 — 고른 줄이 눈앞에서
+  /// 사라지면 놀란다(designer 검토 F 작은 것 2, 데스크톱과 같다). 시트가 닫히면 State 와 함께 사라진다.
+  final Set<String> _seen = {};
+
   @override
   Widget build(BuildContext context) {
     final t = context.t;
@@ -1043,10 +1047,12 @@ class _ThreadModelsSheetState extends State<_ThreadModelsSheet> {
     final rows = app.threadAgentModels[widget.rootId] ?? const <ThreadAgentModel>[];
     final ids = {...widget.agentIds, ...rows.map((r) => r.agentId)}.toList();
     final setIds = [for (final id in ids) if (_hasPick(_rowFor(rows, id))) id];
-    final setOnly = (_setOnly ?? setIds.isNotEmpty) && setIds.isNotEmpty;
+    _seen.addAll(setIds);
+    final listed = [for (final id in ids) if (_seen.contains(id)) id];
+    final setOnly = (_setOnly ?? listed.isNotEmpty) && listed.isNotEmpty;
     final shown = setOnly
-        ? setIds
-        : [...setIds, ...ids.where((id) => !setIds.contains(id))];
+        ? listed
+        : [...listed, ...ids.where((id) => !_seen.contains(id))];
     return ConstrainedBox(
       constraints: BoxConstraints(
         maxHeight: MediaQuery.of(context).size.height * 0.75,
