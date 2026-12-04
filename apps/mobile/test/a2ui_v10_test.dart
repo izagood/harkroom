@@ -293,7 +293,7 @@ void main() {
 
   testWidgets('ko 힌트 문구', (tester) async {
     await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(_form), api: _Server().api), lang: 'ko'));
-    expect(find.text('입력한 값은 이 채널 사람과 에이전트에게 보입니다'), findsOneWidget);
+    expect(find.text('입력한 값은 이 채널 사람과 에이전트에게 보인다'), findsOneWidget);
   });
 
   test('시각 범위 문구 ko·en', () {

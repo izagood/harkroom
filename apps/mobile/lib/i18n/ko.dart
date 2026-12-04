@@ -1911,7 +1911,7 @@ class StringsKo implements Strings {
   String get cardPressFailed => '보내지 못했다. 다시 누른다.';
 
   @override
-  String get a2uiValuesHint => '입력한 값은 이 채널 사람과 에이전트에게 보입니다';
+  String get a2uiValuesHint => '입력한 값은 이 채널 사람과 에이전트에게 보인다';
 
   @override
   String a2uiTimeOutOfRange(String min, String max) => '$min~$max 사이로 골라 주세요';
