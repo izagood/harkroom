@@ -123,6 +123,45 @@ where
     unreachable!("마지막 계정에서 반드시 돌아간다")
 }
 
+/// 풀 한도 알림(R4)의 판정 — 계정 축을 다 돌고도 **전부 사용량 한도**였을 때, 서버에 알릴 「이 풀이 다시 쓸 수 있게 되는 때」
+/// (epoch ms). `None` 이면 알리지 않는다.
+///
+/// - `server_pool`: 이 턴의 풀을 서버가 골랐는가(턴 칸 답에 풀이 실려 왔다). 아니면 알릴 자격 줄이 없다.
+/// - `last`: 축을 끝낸 오류의 판정. 한도가 아니면(계정 탓이 아닌 실패 포함) 풀이 소진된 것이 아니다.
+/// - `trail`: 축이 넘긴 칸들. 계정이 둘 이상이면 마지막 계정까지 들어 있고, 하나뿐이면 비어 있다(그때는 `last` 가 전부다).
+///   한도가 아닌 칸(관문·로그인 풀림·시한)이 하나라도 있으면 알리지 않는다 — 그 계정은 한도가 아니라 사람 손이 필요하다.
+/// - 때는 계정들 중 **가장 이른** 것이다(첫 계정이 풀리면 풀을 다시 쓸 수 있다). 풀리는 때를 읽지 못한 계정은 빼고 고르며,
+///   하나도 읽지 못했으면 알리지 않는다 — 언제까지인지 모르는 한도를 서버에 적지 않는다.
+/// - 그때가 지금보다 뒤가 아니면 알리지 않는다. 그 밖의 자르기(상한 등)는 서버 몫이다.
+pub fn pool_limit_until_ms(
+    server_pool: bool,
+    trail: &[AccountFailure],
+    last: Option<&FailureOf>,
+    now_ms: f64,
+    parse: &dyn Fn(&str, f64) -> Option<f64>,
+) -> Option<i64> {
+    let last = last.filter(|f| server_pool && f.kind == AccountFailureKind::Quota)?;
+    if trail.iter().any(|f| f.kind != AccountFailureKind::Quota) {
+        return None;
+    }
+    let texts: Vec<&str> = if trail.is_empty() {
+        last.resets_at.as_deref().into_iter().collect()
+    } else {
+        trail
+            .iter()
+            .filter_map(|f| f.resets_at.as_deref())
+            .collect()
+    };
+    let earliest = texts
+        .into_iter()
+        .filter_map(|t| parse(t, now_ms))
+        .filter(|ms| ms.is_finite())
+        .fold(None, |acc: Option<f64>, ms| {
+            Some(acc.map_or(ms, |a| a.min(ms)))
+        })?;
+    (earliest > now_ms).then_some(earliest as i64)
+}
+
 /// 한 시도의 끝 모양(표식 판정에 필요한 만큼만).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttemptEnd {
