@@ -150,4 +150,68 @@ void main() {
     expect(s, contains(' · 글로 '));
     expect(s, isNot(contains('approve_once')));
   });
+
+  testWidgets('n1: 409 mandate_unavailable 뒤 [이번 한 번 머지]가 채운 버튼, standing 은 outline — meta 가 다시 오면 풀린다', (tester) async {
+    final card = _tree(['approve', 'decline', 'approve_once']);
+    final api = _api(status: 409, code: 'mandate_unavailable');
+    await tester.pumpWidget(_host(CardUiView(message: _msg(_meta(['approve_new_mandate', 'deny']), card), origin: 'server_grant', tree: card, api: api)));
+    final before = tester.getRect(find.byKey(const Key('card-grant-approve')));
+    await tester.tap(find.byKey(const Key('card-grant-approve')));
+    await tester.pumpAndSettle();
+    expect(_filled(tester, 'approve'), isFalse);
+    expect(_filled(tester, 'approve_once'), isTrue);
+    expect(_filled(tester, 'decline'), isFalse);
+    // 자리는 그대로(까닭 줄이 붙어 카드 높이만 바뀐다) — 방금 누른 자리에 다른 버튼이 오지 않는다.
+    final after = tester.getRect(find.byKey(const Key('card-grant-approve')));
+    expect((after.left, after.width), (before.left, before.width));
+    expect(after.bottom, lessThan(tester.getRect(find.byKey(const Key('card-grant-approve_once'))).top + 1));
+    // 카드 meta 가 다시 오면 처음 상태로.
+    await tester.pumpWidget(_host(CardUiView(message: _msg(_meta(['approve_new_mandate', 'deny']), card), origin: 'server_grant', tree: card, api: api)));
+    expect(_filled(tester, 'approve'), isTrue);
+    expect(_filled(tester, 'approve_once'), isFalse);
+  });
+
+  testWidgets('n1: 다른 거절 코드(mandate_line_failed)는 주 버튼을 바꾸지 않는다', (tester) async {
+    final card = _tree(['approve', 'decline', 'approve_once']);
+    await tester.pumpWidget(_host(CardUiView(
+        message: _msg(_meta(['approve_mandate', 'deny']), card), origin: 'server_grant', tree: card, api: _api(status: 409, code: 'mandate_line_failed'))));
+    await tester.tap(find.byKey(const Key('card-grant-approve')));
+    await tester.pumpAndSettle();
+    expect(_filled(tester, 'approve'), isTrue);
+    expect(_filled(tester, 'approve_once'), isFalse);
+  });
+
+  testWidgets('n2: 닫힌 카드에서 고른 버튼에 ✓ — 글 승인(approve_once)', (tester) async {
+    final card = _tree(['approve', 'decline', 'approve_once']);
+    final meta = _meta(['approve_new_mandate', 'deny'], ask: {'answeredWith': 'approve_once', 'answeredBy': 'owner-1', 'answeredVia': 'chat'});
+    await tester.pumpWidget(_host(CardUiView(message: _msg(meta, card), origin: 'server_grant', tree: card, api: _api())));
+    expect(_label(tester, 'approve_once'), '✓ Merge this once');
+    expect(_label(tester, 'approve'), isNot(startsWith('✓')));
+    expect(_label(tester, 'decline'), isNot(startsWith('✓')));
+  });
+
+  testWidgets('n2: standing 답으로 닫힌 카드는 그 버튼에 ✓, 열린 카드에는 ✓ 없음', (tester) async {
+    final card = _tree(['approve', 'decline', 'approve_once']);
+    await tester.pumpWidget(_host(CardUiView(
+        message: _msg(_meta(['approve_mandate', 'deny'], ask: {'answeredWith': 'approve_mandate'}), card), origin: 'server_grant', tree: card, api: _api())));
+    expect(_label(tester, 'approve'), '✓ For this mandate');
+    expect(_label(tester, 'approve_once'), isNot(startsWith('✓')));
+    await tester.pumpWidget(_host(CardUiView(message: _msg(_meta(['approve_mandate', 'deny']), card), origin: 'server_grant', tree: card, api: _api())));
+    expect(_label(tester, 'approve'), 'For this mandate');
+  });
+
+  testWidgets('n4: 글 승인 줄 — 누구도 시각도 없으면 꼬리 「 · 」가 없다', (tester) async {
+    final card = _tree(['approve', 'decline', 'approve_once']);
+    final meta = _meta(['approve_new_mandate', 'deny'], ask: {'answeredWith': 'approve_once', 'answeredVia': 'chat'});
+    await tester.pumpWidget(_host(lang: 'ko', CardUiView(message: _msg(meta, card), origin: 'server_grant', tree: card, api: _api())));
+    expect(tester.widget<Text>(find.byKey(const Key('card-status'))).data, '✓ 이번 한 번 허락함');
+  });
+
+  testWidgets('① [다시 승인]도 보내는 standing 선택지 이름(만료 카드)', (tester) async {
+    final card = _tree(['reapprove']);
+    await tester.pumpWidget(_host(CardUiView(message: _msg(_meta(['approve_mandate', 'deny']), card), origin: 'server_grant', tree: card, api: _api())));
+    expect(_label(tester, 'reapprove'), 'For this mandate');
+    await tester.pumpWidget(_host(CardUiView(message: _msg(_meta(['approve', 'deny']), card), origin: 'server_grant', tree: card, api: _api())));
+    expect(_label(tester, 'reapprove'), isNot('For this mandate'));
+  });
 }
