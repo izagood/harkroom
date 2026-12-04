@@ -137,7 +137,7 @@ pub fn build_mention_target(
     anchor: &str,
     bundled: &[Value],
 ) -> MentionTarget {
-    let reason = str_of(entry, "reason");
+    let reason = legacy_reason(str_of(entry, "reason"));
     let meta = mention.get("meta").filter(|m| !m.is_null());
     let wake = match reason {
         "wake" => Some(TargetWake::Scheduled(wake_target(mention))),
@@ -177,6 +177,43 @@ pub fn build_mention_target(
             .unwrap_or(false)
             .then(|| mention.clone()),
     }
+}
+
+/// 부름 재설계(agent.call 하나로)의 새 inbox 사유를 옛 이름으로 접는다 — 서버가 새 이름을 쓰기 전에 러너가 둘 다 받게(P2).
+/// `call_received`=`team_delegated` · `call_done`=`delegation_done` · `call_update`=`delegation_update` ·
+/// `call_followup`=`delegation_followup`. 그 밖의 사유는 그대로.
+pub fn legacy_reason(reason: &str) -> &str {
+    match reason {
+        "call_received" => "team_delegated",
+        "call_done" => "delegation_done",
+        "call_update" => "delegation_update",
+        "call_followup" => "delegation_followup",
+        other => other,
+    }
+}
+
+/// 부름 결말 요약(`InboxDelegationSummary`)의 부름 id — 새 이름 `callId` 가 있으면 그것, 없으면 옛 `delegationId`·`id`.
+pub fn call_id_of(summary: &Value) -> Option<&str> {
+    ["callId", "delegationId", "id"].iter().find_map(|k| {
+        summary
+            .get(*k)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    })
+}
+
+/// 부름 결말 요약의 보고처(`reportTo: {channelId, threadRootId}`) — 둘 다 있어야 `Some`. 쓰임은 러너 안전줄(P3).
+pub fn call_report_to_of(summary: &Value) -> Option<(&str, &str)> {
+    let r = summary.get("reportTo")?;
+    let ch = r
+        .get("channelId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    let root = r
+        .get("threadRootId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    Some((ch, root))
 }
 
 #[cfg(test)]

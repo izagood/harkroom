@@ -414,6 +414,14 @@ void main() {
       expect(app.inboxUnread, 1);
     });
 
+    test('새 부름 사유(call_*)는 옛 위임 사유와 같은 값으로 읽는다', () {
+      expect(InboxReason.parse('call_received'), InboxReason.teamDelegated);
+      expect(InboxReason.parse('call_done'), InboxReason.delegationDone);
+      expect(InboxReason.parse('call_followup'), InboxReason.delegationDone);
+      expect(InboxReason.parse('call_update'),
+          InboxReason.parse('delegation_update'));
+    });
+
     test('깨움에는 작성자가 없다 — 사람의 발화가 아니다', () async {
       final app = await booted([
         {

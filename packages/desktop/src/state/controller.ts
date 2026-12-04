@@ -1638,12 +1638,18 @@ export class Controller {
       delegation_done: 'got results in',
       delegation_followup: 'got an update in',
       delegation_update: 'got an update in',
+      // 부름 재설계의 새 이름 — 옛 이름과 같은 말(서버가 새 이름을 쓰기 전에 먼저 받는다).
+      call_received: 'handed you work in',
+      call_done: 'got results in',
+      call_followup: 'got an update in',
+      call_update: 'got an update in',
     };
     const wanted: Record<InboxEntry['reason'], boolean> = {
       mention: prefs.mention, thread_reply: prefs.threadReply, dm: prefs.dm,
       wake: false, ask_answered: false, ask_closed: false, team_mention: false,
       team_delegated: false, delegation_done: false, delegation_followup: false,
       delegation_update: false,
+      call_received: false, call_done: false, call_followup: false, call_update: false,
     };
 
     for (const e of unread) {
