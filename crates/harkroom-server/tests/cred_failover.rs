@@ -8,6 +8,21 @@ use harkroom_server::core::agent_secret_reveal as reveal;
 use harkroom_server::core::cred_failover as cf;
 use sqlx::PgPool;
 
+/// 이 파일의 시험이 함께 쓰는 런타임 하나.
+///
+/// 넘김 줄 스위치(`cf::enable_line`)는 프로세스에 한 번만 서고 **처음 부른 시험의 풀**을 든다. 시험마다 런타임이
+/// 따로면(`#[tokio::test]`) 그 시험이 먼저 끝나 런타임이 내려간 뒤 다른 시험이 그 풀을 쓰다 io 오류로 깨진다
+/// (운영은 런타임이 하나라 해당 없음). 그래서 풀이 사는 런타임을 시험 전체가 같이 쓴다.
+fn rt() -> &'static tokio::runtime::Runtime {
+    static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    })
+}
+
 async fn one(pool: &PgPool, sql: &str, args: &[&str]) -> String {
     let mut q = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()));
     for a in args {
@@ -164,8 +179,12 @@ async fn startup(st: &reveal::AgentSecretRevealState, agent: &str, op: &str, roo
     }
 }
 
-#[tokio::test]
-async fn a_limited_row_fails_over_to_the_next_row_without_pinning() {
+#[test]
+fn a_limited_row_fails_over_to_the_next_row_without_pinning() {
+    rt().block_on(a_limited_row_fails_over_to_the_next_row_without_pinning_body());
+}
+
+async fn a_limited_row_fails_over_to_the_next_row_without_pinning_body() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
@@ -386,8 +405,12 @@ async fn a_limited_row_fails_over_to_the_next_row_without_pinning() {
 }
 
 /// 구독 한도 알림(`cf::report_quota`) — 표지는 그 임대가 턴 답에서 받은 풀 줄에만 선다.
-#[tokio::test]
-async fn a_quota_report_marks_only_the_row_its_lease_was_given() {
+#[test]
+fn a_quota_report_marks_only_the_row_its_lease_was_given() {
+    rt().block_on(a_quota_report_marks_only_the_row_its_lease_was_given_body());
+}
+
+async fn a_quota_report_marks_only_the_row_its_lease_was_given_body() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
@@ -564,8 +587,12 @@ async fn a_quota_report_marks_only_the_row_its_lease_was_given() {
 }
 
 /// 임대 발급 때 자격 적기(`cf::note_lease`) — 턴 답을 묻지 않는 풀 방식 턴의 임대에도 받은 줄과 넘김 줄이 남는다.
-#[tokio::test]
-async fn a_pool_turn_gets_its_row_and_line_at_lease_time() {
+#[test]
+fn a_pool_turn_gets_its_row_and_line_at_lease_time() {
+    rt().block_on(a_pool_turn_gets_its_row_and_line_at_lease_time_body());
+}
+
+async fn a_pool_turn_gets_its_row_and_line_at_lease_time_body() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
