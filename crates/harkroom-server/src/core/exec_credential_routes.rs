@@ -8,6 +8,7 @@
 //! | `DELETE /exec/credentials/{id}` | `key` = 그 비밀의 소유자 · `pool` = 그 오퍼레이터의 소유자나 관리자 |
 //! | `GET /exec/agents/{agentId}/credentials` | 사람 |
 //! | `PUT`·`DELETE /exec/agents/{agentId}/credentials/{credentialId}` · `PUT …/default` | 그 에이전트의 소유자 |
+//! | `GET /exec/agents/{agentId}/lines` (AG1 줄 상태) | 그 에이전트의 소유자·관리자 · 읽기 GRANT 가 다 있을 때만 붙는다 |
 //!
 //! - **판정은 전부 [`super::exec_credential`] 이 한다** — 이 파일은 요청을 풀고 답을 싸기만 한다. 에이전트 계정·오퍼레이터
 //!   토큰은 읽기도 403 이다. MCP 도구로는 내놓지 않는다.
@@ -217,12 +218,28 @@ pub async fn set_order(
     }
 }
 
+/// AG1 — 줄 상태 읽기. 판정은 [`super::exec_line_status`] 가 한다. 기기 판정이 켜져 있을 때만(`On`) 기기를 본다 —
+/// 값 꺼내기 사슬이 실제로 막는 것과 같은 조건이다(shadow 는 막지 않는다).
+pub async fn line_status(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path(agent_id): Path<String>,
+) -> Response {
+    let gate = super::secret_device::mode() == super::secret_device::Mode::On;
+    match super::exec_line_status::read(&st.write, &me, &auth, &agent_id, gate).await {
+        Ok(v) => json_ok(StatusCode::OK, v),
+        Err(e) => fail(e),
+    }
+}
+
 /// `rename` = 쓰기 풀에 [`xc::EXEC_CREDENTIAL_RENAME_PRIVILEGES`] 가 있나. 없으면 이름 바꾸기 길만 붙이지 않는다(405).
+/// `lines` = [`super::exec_line_status::LINE_STATUS_PRIVILEGES`] 가 있나. 없으면 줄 상태 길만 붙이지 않는다(404).
 pub fn routes(
     st: ExecComboState,
     auth: crate::auth::AuthPools,
     cors: Arc<crate::cors::Cors>,
     rename: bool,
+    lines: bool,
 ) -> crate::route_table::Routes<()> {
     use crate::route_table::Table;
     let mut t = Table::<Arc<ExecComboState>>::new()
@@ -231,6 +248,9 @@ pub fn routes(
         .delete("/exec/credentials/{id}", delete_credential);
     if rename {
         t = t.patch("/exec/credentials/{id}", rename_credential);
+    }
+    if lines {
+        t = t.get("/exec/agents/{agentId}/lines", line_status);
     }
     let t = t
         .get("/exec/agents/{agentId}/credentials", list_allowed)

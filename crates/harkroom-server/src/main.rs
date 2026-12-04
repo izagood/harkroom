@@ -839,6 +839,27 @@ async fn main() {
         }
         None => false,
     };
+    // AG1 — 줄 상태 읽기(`GET /exec/agents/{agentId}/lines`). 읽기 권한이 다 있을 때만. 없어도 나머지 자격 길은 돈다.
+    let exec_line_status = match &exec_credential {
+        Some(w) => {
+            use harkroom_server::core::exec_line_status as k;
+            match write::missing_in(w, k::LINE_STATUS_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => true,
+                Ok(m) => {
+                    eprintln!("front: exec line status off — missing privileges {m:?}");
+                    false
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: exec line status off — privilege check failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    );
+                    false
+                }
+            }
+        }
+        None => false,
+    };
     // S5.4 — API 연결 지우기(`DELETE /connectors/{id}`). 잠금: 쓰기 풀에 그 칸 권한이 다 있을 때만. PATCH 는 TS.
     let connectors_write = match &state.write {
         Some(w) => {
@@ -4499,6 +4520,7 @@ async fn main() {
                 auth.clone(),
                 state.cors.clone(),
                 exec_credential_rename,
+                exec_line_status,
             );
             core_routes.router = core_routes.router.merge(xc.router);
             core_routes.http.extend(xc.http);
