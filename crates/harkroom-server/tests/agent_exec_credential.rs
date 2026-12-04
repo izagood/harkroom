@@ -237,6 +237,36 @@ async fn turn_records_the_credential_it_used_and_posts_read_it() {
     .await;
     assert_eq!(turn_used_credential(&pool, &bot, &r1).await, None);
 
+    // ── KB1. 토큰 줄 꼬리표 — 임대에서 채널·스레드·자격 줄(과 종류)을 붙인다. 끝난 임대(l1)도 읽는다(턴 끝 보고는 끝난 뒤에 온다).
+    use harkroom_server::core::measure::{tag_turn_tokens, turn_tokens_event};
+    let tokens = |account: &str, lease: &str| {
+        turn_tokens_event(
+            account,
+            &serde_json::json!({ "input": 10, "output": 5, "turnLeaseId": lease }),
+        )
+        .unwrap()
+    };
+    let e1 = tag_turn_tokens(&pool, tokens(&bot, &l1)).await;
+    assert_eq!(e1.channel_id.as_deref(), Some(ch.as_str()));
+    assert_eq!(e1.thread_root_id.as_deref(), Some(r1.as_str()));
+    assert_eq!(e1.value, Some(15));
+    let d1 = e1.detail.unwrap();
+    assert_eq!(d1["credentialId"], local.as_str());
+    assert_eq!(d1["credentialKind"], "local");
+    let e2 = tag_turn_tokens(&pool, tokens(&bot, &l2)).await;
+    assert_eq!(e2.thread_root_id.as_deref(), Some(r2.as_str()));
+    let d2 = e2.detail.unwrap();
+    assert_eq!(d2["credentialId"], line.as_str());
+    assert_eq!(d2["credentialKind"], "pool");
+    // 남의 임대 id 를 적어 보내면 아무것도 붙지 않는다(줄은 그대로 남는다).
+    let ex = tag_turn_tokens(&pool, tokens(&other, &l2)).await;
+    assert_eq!(ex, tokens(&other, &l2));
+    // 임대 id 가 없는 줄(옛 러너)·없는 임대도 그대로다.
+    let plain = turn_tokens_event(&bot, &serde_json::json!({ "input": 1 })).unwrap();
+    assert_eq!(tag_turn_tokens(&pool, plain.clone()).await, plain);
+    let ghost = tokens(&bot, "00000000-0000-4000-8000-00000000dead");
+    assert_eq!(tag_turn_tokens(&pool, ghost.clone()).await, ghost);
+
     // ── 4. 줄이 지워지면 임대 칸은 비고(set null) 임대 줄은 남는다. 글 길은 없음으로 읽는다.
     run(
         &pool,
@@ -246,6 +276,11 @@ async fn turn_records_the_credential_it_used_and_posts_read_it() {
     .await;
     assert_eq!(lease_credential(&pool, &l2).await, None);
     assert_eq!(turn_used_credential(&pool, &bot, &r2).await, None);
+    // KB1 — 자격 줄이 지워진 임대는 스레드만 붙고 자격 칸은 없다.
+    let e4 = tag_turn_tokens(&pool, tokens(&bot, &l2)).await;
+    assert_eq!(e4.thread_root_id.as_deref(), Some(r2.as_str()));
+    let d4 = e4.detail.unwrap();
+    assert!(d4.get("credentialId").is_none() && d4.get("credentialKind").is_none());
 }
 
 #[tokio::test]

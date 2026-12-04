@@ -193,6 +193,24 @@ pub(crate) struct OpenDuty {
 const OPEN_DUTY_SQL: &str = "select id::text, message_id::text, plan_step_id, lead_account_id = $2::uuid \
           from team_delegation where id = any($1::uuid[]) order by created_at, id";
 
+/// 이 턴을 깨운 글 `$1` 이 작성자 `$2` 가 담당이던 **이미 닫힌** 의무의 위임 글인가 — 행이 있으면 그렇고, 값은 그 의무가 자기 조각
+/// (넘긴 쪽 = 담당)인지다. 내가 **넘긴** 일의 위임 글(담당이 남)은 걸리지 않는다 — 그 결말로 깬 턴의 보고는 예전처럼 내 의무를 닫는다.
+const CAUSE_DUTY_SQL: &str = "select d.lead_account_id = $2::uuid \
+          from team_delegation d join team_delegation_item i on i.delegation_id = d.id \
+         where d.message_id = $1::uuid and i.delegate_account_id = $2::uuid and i.outcome is not null \
+         limit 1";
+
+/// 깨운 글이 닫힌 의무의 위임 글일 때([`CAUSE_DUTY_SQL`]의 행) 「하나뿐」 길을 막는가. 남이 넘겼던 의무(대체·닫힘)면 언제나 막는다 —
+/// 그 턴은 그 옛 의무 때문에 떴다. 자기 조각이면 **실패 글만** 막는다: 조각 결말로 깬 턴의 보고는 위에서 받은 의무의 정상 결말이지만,
+/// 그 턴이 시작도 못 하고 낸 실패(임대 못 받음 등)가 위의 의무를 `failed` 로 닫으면 안 된다(열린 채 남아 담당이 다시 불린다).
+pub(crate) fn cause_blocks_only(closed_cause: Option<bool>, failure: bool) -> bool {
+    match closed_cause {
+        None => false,
+        Some(false) => true,
+        Some(true) => failure,
+    }
+}
+
 /// 결과 글(`message.report`·`message.fail`)이 **어느** 열린 의무를 닫는가(s333). 예전에는 작성자가 담당인 그 스레드의 열린 의무를
 /// 전부 닫아, 다른 단계의 보고가 남의 의무를 닫았다. 이 턴을 깨운 글이 내 자기 조각의 위임 글이면 그 조각만 닫는다(F1a, 예전 그대로 —
 /// 위에서 받은 의무·다른 조각은 열린 채 남는다). 그 밖에 닫는 근거는 셋뿐이다:
@@ -203,11 +221,15 @@ const OPEN_DUTY_SQL: &str = "select id::text, message_id::text, plan_step_id, le
 ///   실을 수 없고 예약으로 깨어난 턴은 위임 글이 원인이 아니다 — 그런 결과 글이 하나뿐인 의무를 영영 못 닫는 것을 막는다.
 ///   글이 단계를 가리켰으면 이 길은 없다(다른 단계의 보고가 하나뿐인 의무를 닫던 것이 고치려는 바로 그 일이다).
 ///
+///   이 턴을 깨운 글이 **닫힌 다른 의무의 위임 글**이면(`cause_other_duty`, [`cause_blocks_only`]) 이 길도 없다 — 대체된 위임의 보고나
+///   닫힌 조각의 결말로 깬 턴의 실패 글이, 남아 있던 하나뿐인 의무를 닫던 일을 막는다.
+///
 /// 어느 것도 아니면 아무것도 닫지 않는다 — 그 글은 넘긴 쪽에 「update」로만 간다. 순서는 `open` 의 것.
 pub(crate) fn pick_closing(
     open: &[OpenDuty],
     cause: Option<&str>,
     step: Option<&str>,
+    cause_other_duty: bool,
 ) -> Vec<String> {
     if let Some(piece) = open
         .iter()
@@ -232,7 +254,7 @@ pub(crate) fn pick_closing(
         return picked;
     }
     match open {
-        [only] => vec![only.id.clone()],
+        [only] if !cause_other_duty => vec![only.id.clone()],
         _ => picked,
     }
 }
@@ -393,6 +415,9 @@ pub(crate) struct Origin<'a> {
     pub(crate) closes_delegation: bool,
     /// 결과 글이 가리킨 계획 단계(`message.report` 의 `planStepId`, 확인을 지난 것) — 어느 의무를 닫을지 고르는 데 쓴다([`pick_closing`]).
     pub(crate) result_step: Option<&'a str>,
+    /// 의무 고르기에만 쓰는 원인(s362) — 러너가 스스로 올리는 `message.fail` 은 원인 헤더 없이 `mentionId` 만 싣는다. 헤더가 없을 때
+    /// 그 글이 닫힌 의무의 위임 글인지 보는 데만 쓰고([`cause_blocks_only`] — 닫기를 **막는** 쪽으로만), 사슬 고리·principal 에는 쓰지 않는다.
+    pub(crate) duty_cause: Option<&'a str>,
     /// 자기 조각(F1a, `agent.call` 의 `to` 가 나 하나) — 게이트를 지난 위임. 있으면 같은 tx 에서
     /// 의무를 만든다([`delegate_write`]). 위임 스위치 값이 없으면 v0 이다.
     pub(crate) delegation: Option<delegate_write::Plan<'a>>,
@@ -1220,7 +1245,22 @@ pub(crate) async fn post_tx(
                             own_piece,
                         })
                         .collect();
-                pick_closing(&duties, woke_by, origin.result_step)
+                // 깨운 글이 내가 담당이던 닫힌 의무의 위임 글인가. 러너가 스스로 올리는 실패 글은 원인 헤더가 없어 `mentionId` 로 본다.
+                let duty_cause = woke_by.or(origin
+                    .duty_cause
+                    .filter(|c| author_is_agent && crate::core::msg_read::is_uuid(c)));
+                let cause_other_duty = match duty_cause {
+                    Some(c) => cause_blocks_only(
+                        sqlx::query_scalar::<_, bool>(CAUSE_DUTY_SQL)
+                            .bind(c)
+                            .bind(author)
+                            .fetch_optional(&mut *tx)
+                            .await?,
+                        failure,
+                    ),
+                    None => false,
+                };
+                pick_closing(&duties, woke_by, origin.result_step, cause_other_duty)
             };
             had_open = !open.is_empty();
             for d in open {
@@ -1452,7 +1492,7 @@ pub(crate) async fn post_tx(
         );
         // F1c-2a 뿌리 예산 그림자 — 이 부름을 거절했을 것인지 수치만 적는다(기록만, 꺼져 있으면 아무것도 안 한다).
         super::root_budget::after_delegation(super::root_budget::Call {
-            delegation_id: d,
+            delegation_id: Some(d),
             agent_id: author,
             channel_id: channel,
             thread_root_id: root.unwrap_or(&id),
@@ -1986,34 +2026,66 @@ mod tests {
         let none: Vec<String> = Vec::new();
         // 다른 단계의 보고는 하나뿐인 의무도 닫지 않는다(s164 보고가 s231 의무를 닫던 일).
         let one = [duty("a", Some("s231"), false)];
-        assert_eq!(pick_closing(&one, None, Some("s164")), none);
-        assert_eq!(pick_closing(&one, Some("m-a"), Some("s164")), none);
-        assert_eq!(pick_closing(&one, None, Some("s231")), v(&["a"]));
+        assert_eq!(pick_closing(&one, None, Some("s164"), false), none);
+        assert_eq!(pick_closing(&one, Some("m-a"), Some("s164"), false), none);
+        assert_eq!(pick_closing(&one, None, Some("s231"), false), v(&["a"]));
         // 단계 없는 결과 글(fail 등)은 하나뿐인 의무를 닫는다.
-        assert_eq!(pick_closing(&one, None, None), v(&["a"]));
+        assert_eq!(pick_closing(&one, None, None, false), v(&["a"]));
         // 같은 담당의 의무 둘 — 한쪽 단계의 보고는 그쪽만, 단계도 위임 글도 못 대면 아무것도.
         let two = [duty("a", Some("s1"), false), duty("b", Some("s2"), false)];
-        assert_eq!(pick_closing(&two, None, Some("s2")), v(&["b"]));
-        assert_eq!(pick_closing(&two, None, None), none);
-        assert_eq!(pick_closing(&two, Some("m-other"), None), none);
+        assert_eq!(pick_closing(&two, None, Some("s2"), false), v(&["b"]));
+        assert_eq!(pick_closing(&two, None, None, false), none);
+        assert_eq!(pick_closing(&two, Some("m-other"), None, false), none);
         // 위임 글에 단 답 — 그 의무만. 단계에 안 걸린 의무는 글이 단계를 가리켜도 위임 글로 닫힌다.
-        assert_eq!(pick_closing(&two, Some("m-a"), None), v(&["a"]));
+        assert_eq!(pick_closing(&two, Some("m-a"), None, false), v(&["a"]));
         let mixed = [duty("a", None, false), duty("b", Some("s2"), false)];
-        assert_eq!(pick_closing(&mixed, Some("m-a"), Some("s9")), v(&["a"]));
         assert_eq!(
-            pick_closing(&mixed, Some("m-a"), Some("s2")),
+            pick_closing(&mixed, Some("m-a"), Some("s9"), false),
+            v(&["a"])
+        );
+        assert_eq!(
+            pick_closing(&mixed, Some("m-a"), Some("s2"), false),
             v(&["a", "b"])
         );
-        assert_eq!(pick_closing(&mixed, None, Some("s9")), none);
+        assert_eq!(pick_closing(&mixed, None, Some("s9"), false), none);
         // F1a — 조각 턴의 결과 글은 그 조각만(같은 단계에 걸린 위의 의무·다른 조각은 그대로).
         let pieces = [
             duty("up", Some("s1"), false),
             duty("p1", Some("s1"), true),
             duty("p2", Some("s1"), true),
         ];
-        assert_eq!(pick_closing(&pieces, Some("m-p2"), Some("s1")), v(&["p2"]));
-        assert_eq!(pick_closing(&pieces, Some("m-p2"), None), v(&["p2"]));
-        assert_eq!(pick_closing(&[], Some("m-a"), Some("s1")), none);
+        assert_eq!(
+            pick_closing(&pieces, Some("m-p2"), Some("s1"), false),
+            v(&["p2"])
+        );
+        assert_eq!(pick_closing(&pieces, Some("m-p2"), None, false), v(&["p2"]));
+        assert_eq!(pick_closing(&[], Some("m-a"), Some("s1"), false), none);
+        // 닫힌 다른 의무의 위임 글로 깬 턴(대체된 위임 · 닫힌 조각의 결말 깨움의 실패)의 결과 글은 하나뿐인 의무도 닫지 않는다.
+        let left = [duty("a", None, false)];
+        assert_eq!(pick_closing(&left, Some("m-gone"), None, true), none);
+        assert_eq!(pick_closing(&left, None, None, true), none);
+        // 위임 글이 아닌 글(사람 글·예약 줄)로 깬 턴은 예전처럼 하나뿐인 의무를 닫는다.
+        assert_eq!(pick_closing(&left, Some("m-wake"), None, false), v(&["a"]));
+        // 단계·위임 글로 고른 것은 이 표지와 무관하다.
+        let stepped = [duty("a", Some("s1"), false)];
+        assert_eq!(
+            pick_closing(&stepped, Some("m-gone"), Some("s1"), true),
+            v(&["a"])
+        );
+        assert_eq!(pick_closing(&left, Some("m-a"), None, true), v(&["a"]));
+    }
+
+    #[test]
+    fn closed_cause_blocks_the_only_duty_path() {
+        // 닫힌 의무의 위임 글이 아니면 막지 않는다.
+        assert!(!cause_blocks_only(None, false));
+        assert!(!cause_blocks_only(None, true));
+        // 남이 넘겼던 닫힌 의무(대체 등) — 보고도 실패도 막는다.
+        assert!(cause_blocks_only(Some(false), false));
+        assert!(cause_blocks_only(Some(false), true));
+        // 자기 조각 — 결말로 깬 턴의 보고는 위의 의무를 닫고, 실패만 막는다.
+        assert!(!cause_blocks_only(Some(true), false));
+        assert!(cause_blocks_only(Some(true), true));
     }
 
     #[test]

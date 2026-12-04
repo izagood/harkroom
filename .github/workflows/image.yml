@@ -39,6 +39,11 @@ name: 서버 이미지
 on:
   push:
     branches: [main]
+    # 처리방침·약관 쪽(`apps/legal`)만 바뀐 머지는 서버 이미지를 다시 굽지 않는다 — 그 이미지는
+    # `legal-image.yml` 이 따로 굽는다. 다른 경로가 하나라도 섞이면 평소처럼 돈다.
+    paths-ignore:
+      - apps/legal/**
+      - .github/workflows/legal-image.yml
   # 브랜치에서 이미지가 빌드되는지 확인할 수 있어야 한다(`gh workflow run "서버 이미지"
   # --ref <브랜치>`). main 이 아니면 `:sha-<7자>` 태그 하나만 나간다 — 아래 "태그를 정한다".
   workflow_dispatch:

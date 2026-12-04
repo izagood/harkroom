@@ -1,7 +1,9 @@
 //! 뿌리 예산 그림자(`core::root_budget`, F1c-2a)를 실제 Postgres 로 본다 — 나무의 열린 작업 수·사람 신호 뒤 턴 수·
 //! 다른 스레드에 세운 뿌리 수가 나무 안에서만 세어지는지. 읽기뿐이라 관리 연결로 한다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
-use harkroom_server::core::root_budget::{Call, OPEN_CAP, counts, observe};
+use harkroom_server::core::root_budget::{
+    Call, KIND_ROOT_TURNS, OPEN_CAP, Turn, counts, observe, observe_turn,
+};
 use sqlx::PgPool;
 
 async fn one(admin: &PgPool, sql: &'static str, binds: &[&str]) -> String {
@@ -112,7 +114,7 @@ async fn root_budget_counts_stay_inside_one_tree() {
     e.child(&r2, &t2, &a).await;
 
     let call = |thread: &'static str, agent: &'static str| Call {
-        delegation_id: "00000000-0000-4000-8000-000000000001",
+        delegation_id: Some("00000000-0000-4000-8000-000000000001"),
         agent_id: agent,
         channel_id: "",
         thread_root_id: thread,
@@ -190,7 +192,7 @@ async fn root_budget_counts_stay_inside_one_tree() {
         .unwrap();
     let ds: &'static str = Box::leak(deleg.into_boxed_str());
     let mut with = call(t1s, as_);
-    with.delegation_id = ds;
+    with.delegation_id = Some(ds);
     let (_, n) = counts(&e.admin, with).await.unwrap().unwrap();
     assert_eq!(n.open, 2);
     let (_, n) = counts(&e.admin, call(t1s, as_)).await.unwrap().unwrap();
@@ -212,4 +214,117 @@ async fn root_budget_counts_stay_inside_one_tree() {
     let ev = observe(&e.admin, call(t3, as_)).await.unwrap();
     assert_eq!(ev.value, Some(0));
     assert_eq!(ev.detail.unwrap()["branch"], "no_work");
+}
+
+/// KB2 — 턴이 시작되는 자리의 턴 수 판정. 깨운 글의 저자(사람·에이전트)와 상한에 따라 갈래가 갈린다.
+#[tokio::test]
+async fn root_turn_shadow_judges_at_turn_start() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let human = one(
+        &admin,
+        "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text",
+        &["rt_rs_human"],
+    )
+    .await;
+    let ch = one(
+        &admin,
+        "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'private', $2::uuid) returning id::text",
+        &["rt-rs", &human],
+    )
+    .await;
+    let a = one(
+        &admin,
+        "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text",
+        &["rt_rs_a"],
+    )
+    .await;
+    let b = one(
+        &admin,
+        "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text",
+        &["rt_rs_b"],
+    )
+    .await;
+    let e = Env { admin, human, ch };
+
+    // 사람 글 t 가 a 를 불러 뿌리가 섰고, a 의 글 am 이 b 를 불러 하위가 섰다.
+    let t = e.msg(&e.human, None).await;
+    let r = e.root(&t, &a, &t).await;
+    let am = e.msg(&a, Some(&t)).await;
+    let c = e.child(&r, &t, &b).await;
+    const LEASE: &str = "00000000-0000-4000-8000-0000000000aa";
+    let turn = |agent: &'static str, cause: &'static str| Turn {
+        lease_id: LEASE,
+        agent_id: agent,
+        channel_id: "",
+        thread_root_id: "",
+        cause_message_id: cause,
+        reissue: false,
+    };
+    let leak = |s: &String| -> &'static str { Box::leak(s.clone().into_boxed_str()) };
+    let (ts, ams, as_, bs) = (leak(&t), leak(&am), leak(&a), leak(&b));
+    let at = |agent: &'static str, cause: &'static str| Turn {
+        thread_root_id: ts,
+        ..turn(agent, cause)
+    };
+
+    // 상한이 없으면 수만 적는다.
+    for _ in 0..3 {
+        e.judged(&c).await;
+    }
+    let ev = observe_turn(&e.admin, at(bs, ams), None).await.unwrap();
+    assert_eq!(ev.kind, KIND_ROOT_TURNS);
+    assert_eq!((ev.value, ev.ref_id.as_deref()), (Some(0), Some(LEASE)));
+    let d = ev.detail.unwrap();
+    assert_eq!(d["branch"], "uncapped");
+    assert_eq!(d["turns"].as_i64(), Some(3));
+    assert_eq!(d["humanCaused"], false);
+    assert_eq!(d["rootId"], r);
+
+    // 상한 아래 — 통과. 상한에 닿으면 에이전트가 낳은 턴은 「거절했을 것」.
+    let ev = observe_turn(&e.admin, at(bs, ams), Some(4)).await.unwrap();
+    assert_eq!(ev.detail.unwrap()["branch"], "pass");
+    let ev = observe_turn(&e.admin, at(bs, ams), Some(3)).await.unwrap();
+    assert_eq!(ev.value, Some(1));
+    assert_eq!(ev.detail.unwrap()["branch"], "would_refuse");
+
+    // 같은 수라도 사람 글이 깨운 턴은 막지 않는다.
+    let ev = observe_turn(&e.admin, at(as_, ts), Some(3)).await.unwrap();
+    assert_eq!(ev.value, Some(0));
+    let d = ev.detail.unwrap();
+    assert_eq!(d["branch"], "human_pass");
+    assert_eq!(d["humanCaused"], true);
+
+    // 사람의 새 글이 오면 다시 센다.
+    sqlx::query("select pg_sleep(0.02)")
+        .execute(&e.admin)
+        .await
+        .unwrap();
+    e.msg(&e.human, Some(&t)).await;
+    let ev = observe_turn(&e.admin, at(bs, ams), Some(3)).await.unwrap();
+    let d = ev.detail.unwrap();
+    assert_eq!(
+        (d["branch"].as_str(), d["turns"].as_i64()),
+        (Some("pass"), Some(0))
+    );
+
+    // 작업이 없는 스레드의 턴 — `no_work`.
+    let t2 = leak(&e.msg(&e.human, None).await);
+    let ev = observe_turn(
+        &e.admin,
+        Turn {
+            thread_root_id: t2,
+            ..turn(as_, t2)
+        },
+        Some(3),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ev.value, Some(0));
+    let d = ev.detail.unwrap();
+    assert_eq!(d["branch"], "no_work");
+    assert_eq!(d["humanCaused"], true);
 }

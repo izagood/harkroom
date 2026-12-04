@@ -140,6 +140,22 @@ fn sql() -> &'static Sql {
     })
 }
 
+/// 끝난 임대 뒤의 새 부름인가(SF-A) — 이 (에이전트, 글)의 **가장 새 임대보다 뒤에 선** 열린 깨움 행이 있나.
+///
+/// - 깨움 행은 서버만 쓴다. 임대 하나는 자기보다 먼저 선 깨움을 모두 쓴 것으로 치므로, 깨움 행 하나로 받는 새 임대는 많아야 하나다
+///   (끝난 턴이 같은 깨움으로 임대를 다시 받는 길은 그대로 막혀 있다).
+/// - 임대의 `created_at` 은 밀리초로 자른 값이라, 같은 밀리초 안에서 임대보다 먼저 선 깨움이 「뒤」로 읽히지 않게 1ms 를 띄운다.
+/// - 읽는 칸은 원인 줄·앞 임대 문장이 이미 읽는 칸뿐이다(`wake` 의 계정·글·상태·시각, 임대의 `created_at`) — 새 GRANT 없음.
+const REWAKE_SQL: &str = "select 1 from wake w \
+     where w.account_id = $1::uuid and w.message_id = $2::uuid and w.state in ('pending', 'delivered') \
+       and w.created_at > $3::timestamptz \
+       and w.created_at >= (select max(l.created_at) from secret_turn_lease l \
+                             where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid) + interval '1 millisecond' \
+     limit 1";
+
+/// 한 (에이전트, 글)에 주는 임대의 상한(다시 주기 포함) — 새 부름 길이 깨움 행 수만큼만 열리지만, 그 수가 비정상으로 커져도 여기서 멈춘다.
+const MAX_LEASES_PER_CAUSE: i64 = 8;
+
 /// TS `sha256` — 토큰은 해시만 저장한다.
 fn sha256_hex(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
@@ -193,7 +209,7 @@ pub enum Issue {
     Ok(Issued),
     /// TS `not_invoked` — 이 에이전트가 최근에 그 글로 불리지 않았다(읽지 않은 6시간 안 인박스 항목 없음).
     NotInvoked,
-    /// TS `lease_used` — 그 부름에 이미 임대를 줬고 다시 주기 조건이 아니다.
+    /// TS `lease_used` — 그 부름에 이미 임대를 줬고 다시 주기 조건도, 새 부름([`REWAKE_SQL`])도 아니다.
     LeaseUsed,
 }
 
@@ -260,6 +276,7 @@ pub async fn issue(
         .await?
         .is_some();
     let mut reissue: Option<Reissue> = None;
+    let mut rewake = false;
     if used {
         let prior: Option<PriorRow> = sqlx::query_as(s.prior.as_str())
             .bind(agent_id)
@@ -283,24 +300,38 @@ pub async fn issue(
                 .is_some(),
             _ => false,
         };
-        if prior_ended
-            || prior_op != operator_id
-            || !(stale || claim_moved)
-            || total > s.max_reissues
-        {
-            tx.rollback().await?;
-            return Ok(Issue::LeaseUsed);
+        if prior_ended {
+            // 끝난 임대 뒤에 **새로 선** 열린 깨움 행이 있으면 새 부름이다(같은 글로 다시 깨운 것 — 예: 자기 조각의 결말 깨움).
+            // 다시 주기가 아니라 새 임대다: 오퍼레이터가 달라도 되고 `reissue_of` 는 비운다.
+            let rewoken = total < MAX_LEASES_PER_CAUSE
+                && sqlx::query(REWAKE_SQL)
+                    .bind(agent_id)
+                    .bind(cause_message_id)
+                    .bind(&min_inbox)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .is_some();
+            if !rewoken {
+                tx.rollback().await?;
+                return Ok(Issue::LeaseUsed);
+            }
+            rewake = true;
+        } else {
+            if prior_op != operator_id || !(stale || claim_moved) || total > s.max_reissues {
+                tx.rollback().await?;
+                return Ok(Issue::LeaseUsed);
+            }
+            sqlx::query(s.end_prior.as_str())
+                .bind(&prior_id)
+                .bind(&now)
+                .execute(&mut *tx)
+                .await?;
+            reissue = Some(Reissue {
+                old_lease_id: prior_id,
+                since_last_beat_sec: round_div(now_ms - last_beat_ms, 1000),
+                via: if stale { "stale_beat" } else { "thread_claim" },
+            });
         }
-        sqlx::query(s.end_prior.as_str())
-            .bind(&prior_id)
-            .bind(&now)
-            .execute(&mut *tx)
-            .await?;
-        reissue = Some(Reissue {
-            old_lease_id: prior_id,
-            since_last_beat_sec: round_div(now_ms - last_beat_ms, 1000),
-            via: if stale { "stale_beat" } else { "thread_claim" },
-        });
     }
     // TS 와 같은 차례: 위임장은 다시 주기 판정 뒤에 새로 계산한다(옛 임대에서 베끼지 않는다).
     // ⑤b: 원인 글·깨움 행에 키가 없으면 — 그 글이 키를 줄 수 있는 자동화 회차 글일 때 그 자동화의 위임장.
@@ -359,7 +390,7 @@ pub async fn issue(
         thread_root_id: Some(thread_root_id.clone()),
         ref_id: Some(cause_message_id.to_string()),
         value: Some(round_div(now_ms - inbox_ms, 1000).max(0)),
-        detail: Some(serde_json::json!({ "reissue": reissue.is_some() })),
+        detail: Some(serde_json::json!({ "reissue": reissue.is_some(), "rewake": rewake })),
     });
     Ok(Issue::Ok(Issued {
         lease_id,
@@ -518,6 +549,15 @@ mod tests {
         // 깨움 행 정본(E3-3)은 이 판정을 따로 옮기지 않는다 — 깨움 판(EC `on`)이 이미 inbox 표를 읽지 않는다.
         let s = sql();
         assert!(!s.cause.contains("from inbox") && !s.cause.contains("join inbox"));
+    }
+
+    #[test]
+    fn rewake_reads_only_open_wakes_newer_than_the_newest_lease() {
+        assert!(REWAKE_SQL.contains("w.account_id = $1::uuid and w.message_id = $2::uuid"));
+        assert!(REWAKE_SQL.contains("w.state in ('pending', 'delivered')"));
+        assert!(REWAKE_SQL.contains("max(l.created_at)"));
+        assert!(REWAKE_SQL.contains("l.agent_id = $1::uuid and l.cause_message_id = $2::uuid"));
+        assert!(!REWAKE_SQL.contains("inbox"));
     }
 
     #[test]
