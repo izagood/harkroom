@@ -1168,3 +1168,67 @@ async fn approve_refusals_write_nothing() {
     .unwrap();
     assert_eq!(mandates, 0, "merge: 위임장 키가 적혔다");
 }
+
+/// 223(머리 글 유일 조건 넓히기 첫 단계): 133 제약과 부분 unique `mandate_root_live_uidx` 가 함께 있을 때
+/// 옛 SQL(`on conflict (root_message_id)`)과 새 SQL(`… where ended_at is null`)이 **둘 다** 돈다 — 롤링 배포 중 옛 파드·새 파드가 겹쳐도
+/// 위임장 insert 가 깨지지 않는다는 근거. 새 SQL 은 골든 조각 그대로 쓰고, 옛 SQL 은 그 조건만 뺀 꼴이다.
+#[tokio::test]
+async fn mandate_root_conflict_old_and_new_both_run() {
+    let Some(url) = db_url() else { return };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let f = fixture(&pool, "list").await;
+    let golden: Value = serde_json::from_str(include_str!("../golden/sql_fragments.json")).unwrap();
+    let idx: Vec<String> = sqlx::query_scalar(
+        "select indexname::text from pg_indexes where tablename = 'mandate' \
+           and indexname in ('mandate_root_live_uidx', 'mandate_root_message_id_idx') order by 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        idx,
+        ["mandate_root_live_uidx", "mandate_root_message_id_idx"]
+    );
+    for key in [
+        "card_thread_insert",
+        "mandate_root_insert",
+        "mandate_keyless_insert",
+    ] {
+        let new = golden[key].as_str().unwrap().to_string();
+        assert!(
+            new.contains("on conflict (root_message_id) where ended_at is null do"),
+            "{key}"
+        );
+        let old = new.replace(" where ended_at is null do", " do");
+        for (form, sql) in [("new", &new), ("old", &old)] {
+            let root: String = sqlx::query_scalar(
+                "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, '@a go', 'user') returning id::text",
+            )
+            .bind(&f.channel)
+            .bind(&f.owner)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            // 처음은 새로 넣고, 같은 머리로 다시 하면 충돌 갈래(update·nothing)로 간다 — 행은 하나뿐이어야 한다.
+            for round in 0..2 {
+                let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+                    .bind(&f.owner)
+                    .bind(&root)
+                    .bind(&f.channel)
+                    .bind("2026-12-04T00:00:00Z");
+                if key != "mandate_keyless_insert" {
+                    q = q.bind(&f.owner);
+                }
+                let r = q.fetch_all(&pool).await;
+                assert!(r.is_ok(), "{key} {form} round {round}: {r:?}");
+            }
+            let n: i64 =
+                sqlx::query_scalar("select count(*) from mandate where root_message_id = $1::uuid")
+                    .bind(&root)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(n, 1, "{key} {form}");
+        }
+    }
+}
