@@ -233,6 +233,34 @@ async fn search(
 }
 
 /// 코어 라우터에 합칠 줄 — `msg_read.rs` 와 같은 길(인증은 `route_layer`, CORS 는 `layer`).
+/// DB 로캘의 ctype 이 C·POSIX 인가 — 그렇다면 pg_trgm 이 한글을 낱말 글자로 보지 않아(`show_trgm('페르소나')` 가 빈 배열)
+/// 본문 부분 일치 색인(`message_body_trgm_idx`)이 한글 검색어에 쓰이지 않는다. 고치는 법은 DB 를 ctype `C.utf8` 로 새로 만들어
+/// 옮기는 것이다(docs/operations.md 「DB 로캘(ctype) 이전」).
+pub fn ctype_blocks_hangul_trgm(ctype: &str) -> bool {
+    let c = ctype.trim();
+    c.eq_ignore_ascii_case("C") || c.eq_ignore_ascii_case("POSIX")
+}
+
+/// 기동 때 한 번 — 지금 DB 의 ctype 이 C·POSIX 면 경고 한 줄을 남긴다. 기동은 막지 않는다(조회가 실패해도 한 줄만 남기고 넘어간다).
+pub async fn warn_if_c_ctype(pool: &PgPool) {
+    let row = sqlx::query_scalar::<_, String>(
+        "select datctype::text from pg_database where datname = current_database()",
+    )
+    .fetch_one(pool)
+    .await;
+    match row {
+        Ok(c) if ctype_blocks_hangul_trgm(&c) => eprintln!(
+            "front: search warning — database ctype is {c}: the Korean substring search index does not work \
+             (see docs/operations.md, DB locale (ctype) migration)"
+        ),
+        Ok(_) => {}
+        Err(e) => eprintln!(
+            "front: search warning — database ctype check failed ({})",
+            e.as_database_error().map_or("io", |_| "db")
+        ),
+    }
+}
+
 pub fn routes(
     st: SearchState,
     auth: crate::auth::AuthPools,
@@ -261,6 +289,16 @@ pub fn routes(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn c_and_posix_ctype_block_hangul_trigrams() {
+        for c in ["C", "POSIX", "c", " posix "] {
+            assert!(super::ctype_blocks_hangul_trgm(c), "{c}");
+        }
+        for c in ["C.utf8", "C.UTF-8", "en_US.UTF-8", "ko_KR.utf8", ""] {
+            assert!(!super::ctype_blocks_hangul_trgm(c), "{c}");
+        }
+    }
+
     use super::*;
 
     const A: &str = "11111111-1111-4111-8111-111111111111";
