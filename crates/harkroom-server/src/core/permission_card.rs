@@ -9,8 +9,6 @@ use std::sync::OnceLock;
 pub const PERMISSION_GRANT_TTL_MS: i64 = 7 * 86_400_000;
 /// TS `PERMISSION_REQUEST_TTL_MS` — 요청에 답할 수 있는 시한(하루).
 pub const PERMISSION_REQUEST_TTL_MS: i64 = 86_400_000;
-/// TS `PERMISSION_REQUESTS_PER_DAY`.
-pub const PERMISSION_REQUESTS_PER_DAY: i64 = 20;
 
 /// 거절 기록의 PR·head·사유(TS `once` 칸).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -260,10 +258,6 @@ pub fn merge_card_meta(permission_request: Value, ci: bool) -> Map<String, Value
     m
 }
 
-/// TS `openPermissionRequest` 의 하루 상한 셈(`created_at > now - 1일`).
-pub const REQUEST_COUNT_SQL: &str = "select count(*)::bigint from permission_request \
-     where agent_id = $1::uuid and created_at > $2::timestamptz - interval '1 day'";
-
 /// TS `openPermissionRequest` 의 요청 줄(tool·merge · 위임 없음). 거절에서 오지 않은 요청은 `denial_id` 가 null.
 pub const REQUEST_INSERT_SQL: &str = "insert into permission_request \
      (agent_id, kind, target, reason, warnings, channel_id, thread_root_id, created_at, expires_at, denial_id, mandate_id) \
@@ -326,12 +320,6 @@ pub const REQUEST_WRITE_PRIVILEGES: &[(&str, &str)] = &[
     ("audit_log", "INSERT"),
 ];
 
-/// 요청 줄 세우기 결과.
-pub enum Opened {
-    Created { request_id: String },
-    TooMany,
-}
-
 /// 요청 하나 — 세우기 차례에 드는 값.
 #[derive(Debug)]
 pub struct NewRequest<'a> {
@@ -351,20 +339,14 @@ pub struct NewRequest<'a> {
     pub expires: &'a str,
 }
 
-/// TS `openPermissionRequest` 의 세우기 차례(tool·merge · 위임 없음): 하루 상한 → insert → supersede → 감사.
+/// TS `openPermissionRequest` 의 세우기 차례(tool·merge · 위임 없음): insert → supersede → 감사.
+/// 하루 상한은 없다(소유자 결정 2026-12-04, 「상한을 아예 없애」) — 같은 대상의 옛 요청은 supersede 가 닫고,
+/// 같은 스레드에 기다리는 카드가 있으면 부르는 쪽이 새 카드 대신 그 카드를 가리킨다(`pending`).
 /// 한 tx 안에서 부른다. `now`·`expires` 는 ISO 문자열(`expires = now + 하루`).
 pub async fn open_request(
     tx: &mut sqlx::PgConnection,
     r: &NewRequest<'_>,
-) -> Result<Opened, sqlx::Error> {
-    let n: i64 = sqlx::query_scalar(REQUEST_COUNT_SQL)
-        .bind(r.agent)
-        .bind(r.now)
-        .fetch_one(&mut *tx)
-        .await?;
-    if n >= PERMISSION_REQUESTS_PER_DAY {
-        return Ok(Opened::TooMany);
-    }
+) -> Result<String, sqlx::Error> {
     let id: String = sqlx::query_scalar(REQUEST_INSERT_SQL)
         .bind(r.agent)
         .bind(r.kind)
@@ -398,7 +380,7 @@ pub async fn open_request(
         ))
         .execute(&mut *tx)
         .await?;
-    Ok(Opened::Created { request_id: id })
+    Ok(id)
 }
 
 /// TS 감사 `detail` — `{ requestId, kind, target, warnings, channelId, threadRootId }`.
@@ -563,11 +545,6 @@ pub fn drop_new_mandate(meta: &mut Map<String, Value>) {
     {
         limits.remove("approve_new_mandate");
     }
-}
-
-/// TS `too_many` 거절 글.
-pub fn too_many_message() -> String {
-    format!("at most {PERMISSION_REQUESTS_PER_DAY} permission requests a day")
 }
 
 /// TS `enqueueAskPush` — golden `enqueue_ask_push` 조각 그대로.
@@ -886,7 +863,6 @@ mod tests {
         ));
         assert!(REQUEST_INSERT_SQL.contains("$5::text[]"));
         assert!(LINK_CARD_SQL.contains("card_message_id is null"));
-        assert_eq!(too_many_message(), "at most 20 permission requests a day");
         let d: Value = serde_json::from_str(&request_audit_detail(
             "r",
             "merge",

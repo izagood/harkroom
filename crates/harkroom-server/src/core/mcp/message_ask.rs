@@ -1176,7 +1176,7 @@ async fn merge_denial_answer(
     )))
 }
 
-/// TS `raisePermission`(merge · 거절에서 온 요청)의 첫 부름 — 요청 줄 세우기(하루 상한 → insert → supersede → 감사)를 tx 로 열어 둔 채
+/// TS `raisePermission`(merge · 거절에서 온 요청)의 첫 부름 — 요청 줄 세우기(insert → supersede → 감사)를 tx 로 열어 둔 채
 /// 카드를 세우고, 카드가 섰으면 커밋한 뒤 잇기·푸시. 위임 있는 턴은 그 위임을 요청 줄·카드에 싣는다(P6-4c). 쓰기 칸 없음·재생·TS 로 넘길 글은 tx 를 되돌리고 `None`(→ TS).
 #[allow(clippy::too_many_arguments)]
 async fn open_denial_card(
@@ -1324,7 +1324,7 @@ pub(super) const DENIAL_CARD_PATCH_PRIVILEGES: &[(&str, &str)] = &[
     ("message.meta", "UPDATE"),
 ];
 
-/// 머지 거절 카드의 요청 줄(하루 상한 → insert → supersede → 감사) → meta 의 requestId → 잇기 → 푸시를 **카드 글과 같은 tx** 에서 한다.
+/// 머지 거절 카드의 요청 줄(insert → supersede → 감사) → meta 의 requestId → 잇기 → 푸시를 **카드 글과 같은 tx** 에서 한다.
 /// 예전에는 요청 tx 를 열어 둔 채 카드를 따로 커밋해서, 요청 커밋이 실패하면 카드만 남고(→ TS 로 넘겨 또 카드) 재시도마다 카드가 늘었다.
 #[derive(Debug)]
 struct DenialRequestHook<'a> {
@@ -1342,21 +1342,6 @@ struct DenialRequestHook<'a> {
     request_id: std::sync::OnceLock<String>,
 }
 
-/// 하루 상한이면 카드를 되돌리는 거절(TS `too_many`).
-pub(super) fn denial_hook_outcome(
-    opened: crate::core::permission_card::Opened,
-) -> Result<String, crate::core::msg_post::Rejection> {
-    use crate::core::permission_card as pc;
-    match opened {
-        pc::Opened::Created { request_id } => Ok(request_id),
-        pc::Opened::TooMany => Err(crate::core::msg_post::Rejection {
-            status: 429,
-            code: "too_many".into(),
-            message: pc::too_many_message(),
-        }),
-    }
-}
-
 /// 소유자가 inbox 로 알림받지 않았으면 푸시(TS `raisePermission` 글 뒤).
 pub(super) fn denial_needs_push(owner: Option<&str>, notified: &HashSet<String>) -> bool {
     owner.is_some_and(|o| !notified.contains(o))
@@ -1371,7 +1356,7 @@ impl crate::core::msg_post::BeforeCommit for DenialRequestHook<'_> {
     ) -> crate::core::msg_post::BeforeCommitFuture<'b> {
         use crate::core::permission_card as pc;
         Box::pin(async move {
-            let opened = pc::open_request(
+            let request_id = pc::open_request(
                 tx,
                 &pc::NewRequest {
                     kind: "merge",
@@ -1388,10 +1373,6 @@ impl crate::core::msg_post::BeforeCommit for DenialRequestHook<'_> {
                 },
             )
             .await?;
-            let request_id = match denial_hook_outcome(opened) {
-                Ok(id) => id,
-                Err(rej) => return Ok(Some(rej)),
-            };
             sqlx::query(DENIAL_CARD_PATCH_SQL)
                 .bind(message_id)
                 .bind(&request_id)
@@ -1502,22 +1483,9 @@ mod tests {
         assert!(!Value::Object(meta).to_string().contains("\"ui\""));
     }
 
-    /// 머지 거절 카드: 요청 줄·잇기·푸시는 카드와 같은 tx 의 훅에서 — 하루 상한이면 카드까지 되돌리고(`too_many`), 카드만 남는 길이 없다.
+    /// 머지 거절 카드: 요청 줄·잇기·푸시는 카드와 같은 tx 의 훅에서 — 요청 줄이 실패하면 카드까지 되돌리고, 카드만 남는 길이 없다.
     #[test]
     fn denial_card_request_is_written_in_the_card_tx() {
-        use crate::core::permission_card::Opened;
-        assert_eq!(
-            denial_hook_outcome(Opened::Created {
-                request_id: "r".into()
-            }),
-            Ok("r".into())
-        );
-        let rej = denial_hook_outcome(Opened::TooMany).unwrap_err();
-        assert_eq!(rej.code, "too_many");
-        assert_eq!(
-            rej.message,
-            crate::core::permission_card::too_many_message()
-        );
         let notified: HashSet<String> = ["o".to_string()].into();
         assert!(!denial_needs_push(Some("o"), &notified));
         assert!(denial_needs_push(Some("p"), &notified));

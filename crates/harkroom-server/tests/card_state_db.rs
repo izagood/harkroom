@@ -219,7 +219,7 @@ async fn answered_card_and_ask_only_close() {
 /// 사람이 정한 줄(granted·denied)과 다른 스레드의 줄은 건드리지 않는다.
 #[tokio::test]
 async fn asking_again_supersedes_expired_and_lapsed_requests() {
-    use harkroom_server::core::permission_card::{NewRequest, Opened, open_request};
+    use harkroom_server::core::permission_card::{NewRequest, open_request};
     let Some(pool) = pool().await else { return };
     let agent: String = sqlx::query_scalar(
         "insert into account(handle, display_name, kind) values ('cs_again', 'cs_again', 'agent') returning id::text",
@@ -263,7 +263,7 @@ async fn asking_again_supersedes_expired_and_lapsed_requests() {
     }
 
     let mut tx = pool.begin().await.unwrap();
-    let opened = open_request(
+    let new_id = open_request(
         &mut tx,
         &NewRequest {
             kind: "tool",
@@ -282,9 +282,6 @@ async fn asking_again_supersedes_expired_and_lapsed_requests() {
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    let Opened::Created { request_id: new_id } = opened else {
-        panic!("request was not created");
-    };
 
     let mut seen = Vec::new();
     for ((tag, _, _), id) in seeds.iter().zip(&ids) {
