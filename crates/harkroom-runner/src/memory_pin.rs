@@ -141,7 +141,7 @@ fn utf16_len(s: &str) -> usize {
 }
 
 /// `toLocaleString('en-US')` — 세 자리마다 쉼표.
-fn num(n: usize) -> String {
+pub(crate) fn num(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {

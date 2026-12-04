@@ -3,7 +3,9 @@
 //! - 시각은 워크스페이스 설정(`workspace_profile.memory_cleanup_*`). 그 시각부터 [`SPREAD_SECS`] 안에서 에이전트마다 흩는다.
 //! - 넣기는 설정 시각 뒤 [`PRODUCE_SECS`] 안에만 한다(서버가 잠깐 내려가 있어도 그날을 잃지 않는다). (에이전트, 종류, 날짜) 유일 키라 하루 한 번이다.
 //! - 꺼져 있던 에이전트: 회차가 24시간 동안 대기한다. 그 사이 접속하면 한 번 집는다. 넘기면 닫히고 다음 날 것이 선다 — 쌓이지 않는다.
-//! - 건너뛰기: 지난 정리 뒤 기억 쓰기가 없고 정리 신호도 없으면 넣지 않는다.
+//! - 건너뛰기: 정리 신호가 없고, 지난 정리 뒤 쓴(새로 만들거나 고친) 기억이 [`DAILY_WRITES`]개보다 적으면 넣지 않는다.
+//!   쓴 것이 하나라도 있고 지난 정리가 [`DAILY_STALE_DAYS`]일 넘었으면 넣는다 — 적게 쓰는 에이전트도 한 주에 한 번은 본다.
+//!   기준은 「끝난 정리」 뒤라 건너뛴 날의 쓰기는 다음 날로 쌓인다(잃지 않는다).
 //! - 다른 백그라운드(증류·구조 정리)의 전역 스위치·하루 상한은 보지 않는다.
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -15,6 +17,12 @@ pub const PRODUCE_SECS: i32 = 4 * 60 * 60;
 pub const LARGE_CHARS: i32 = 5000;
 pub const UNDESCRIBED: i32 = 5;
 pub const SIMILAR_PAIRS: usize = 10;
+/// 「daily」 까닭의 문턱 — 지난 정리 뒤 쓴 기억(core 빼고, slug 하나는 한 번) 수. 분석(12-04): 회차 65%(54/83)가
+/// 아무것도 안 고치고 끝났다(회차당 약 12만 토큰) — 쓰기 한 번으로도 뜨던 까닭이 대부분이었다. 합치기·요약 채우기는
+/// 새 기억이 여럿 쌓여야 할 거리가 생긴다.
+pub const DAILY_WRITES: i32 = 5;
+/// 쓴 것이 [`DAILY_WRITES`] 보다 적어도 지난 정리가 이만큼 지났으면 넣는다.
+pub const DAILY_STALE_DAYS: i32 = 7;
 const NAME_SIMILARITY: f64 = 0.6;
 
 pub const MEMORY_DAILY_PRIVILEGES: &[(&str, &str)] = &[
@@ -37,13 +45,15 @@ const SLOT_SQL: &str = "with w as (select memory_cleanup_time as t, memory_clean
      select day::text, extract(epoch from at)::float8 from s \
       where now() >= at and now() < at + make_interval(secs => $1) order by at desc limit 1";
 
-type Candidate = (String, i32, i32, i32, i32, i32, bool, Vec<String>);
+/// (계정, core 길이, 활성 수, journal 수, 긴 것 수, 요약 없는 것 수, 지난 정리 뒤 쓴 기억 수, 지난 정리가 오래됐나, slug 들).
+type Candidate = (String, i32, i32, i32, i32, i32, i32, bool, Vec<String>);
 
 const CANDIDATES_SQL: &str = "select a.id::text, \
        coalesce((select char_length(value) from agent_memory where account_id = a.id and slug = 'core'), 0)::int, \
        m.active, m.journals, m.large, m.undescribed, \
-       exists (select 1 from agent_memory x where x.account_id = a.id and x.updated_at > l.at) \
-         or exists (select 1 from agent_memory_revision r where r.account_id = a.id and r.replaced_at > l.at) as dirty, \
+       (select count(*) from (select x.slug from agent_memory x where x.account_id = a.id and x.slug <> 'core' and x.updated_at > l.at \
+          union select r.slug from agent_memory_revision r where r.account_id = a.id and r.slug <> 'core' and r.replaced_at > l.at) w)::int as writes, \
+       l.at < now() - make_interval(days => $3) as stale, \
        m.slugs \
      from account a \
      join agent_config ac on ac.account_id = a.id and ac.harness = $1 and ac.memory_cleanup_on \
@@ -91,7 +101,7 @@ fn similar_pairs(slugs: &[String]) -> usize {
 
 /// 정리를 띄울 까닭 — 비면 그날은 띄우지 않는다.
 fn reasons(c: &Candidate) -> Vec<&'static str> {
-    let (_, core, active, journals, large, undescribed, dirty, slugs) = c;
+    let (_, core, active, journals, large, undescribed, writes, stale, slugs) = c;
     // 앞 세 신호는 옛 정리 생산자와 같은 판정.
     let mut r = super::bg_produce::cleanup_reasons(*core, *active, *journals, true);
     if *large > 0 {
@@ -103,7 +113,8 @@ fn reasons(c: &Candidate) -> Vec<&'static str> {
     if similar_pairs(slugs) >= SIMILAR_PAIRS {
         r.push("similar_pairs");
     }
-    if *dirty {
+    // 다른 신호가 있으면 그것만으로 띄운다 — 「daily」 는 다른 까닭이 없을 때 쓴 기억이 쌓였는지만 본다.
+    if *writes >= DAILY_WRITES || (*writes > 0 && *stale) {
         r.push("daily");
     }
     r
@@ -126,6 +137,7 @@ pub async fn produce_for(pool: &PgPool, day: &str, at_epoch: f64) -> Result<u64,
     let rows: Vec<Candidate> = sqlx::query_as(CANDIDATES_SQL)
         .bind(super::bg_produce::BG_HARNESS)
         .bind(LARGE_CHARS)
+        .bind(DAILY_STALE_DAYS)
         .fetch_all(pool)
         .await?;
     let mut n = 0;
@@ -176,26 +188,43 @@ pub fn spawn(gate: PgPool, pool: PgPool) -> tokio::task::JoinHandle<()> {
 mod tests {
     use super::*;
 
-    fn c(dirty: bool) -> Candidate {
-        ("a".into(), 0, 1, 0, 0, 0, dirty, vec![])
+    fn c(writes: i32, stale: bool) -> Candidate {
+        ("a".into(), 0, 1, 0, 0, 0, writes, stale, vec![])
     }
 
     #[test]
     fn nothing_to_do_means_no_run() {
-        assert!(reasons(&c(false)).is_empty());
-        assert_eq!(reasons(&c(true)), ["daily"]);
+        assert!(reasons(&c(0, false)).is_empty());
+        assert!(reasons(&c(0, true)).is_empty());
+        // 쓰기 몇 번으로는 띄우지 않는다 — 문턱에 닿거나 지난 정리가 오래됐을 때만.
+        assert!(reasons(&c(DAILY_WRITES - 1, false)).is_empty());
+        assert_eq!(reasons(&c(DAILY_WRITES, false)), ["daily"]);
+        assert_eq!(reasons(&c(1, true)), ["daily"]);
+        assert_eq!(DAILY_WRITES, 5);
+    }
+
+    /// 러너 정리 지시문의 「긴 기억」 문턱과 이 신호의 문턱이 같다 — 어긋나면 신호는 뜨는데 회차는 「한도 안」이라 둔다.
+    #[test]
+    fn large_threshold_matches_runner_prompt() {
+        let runner = include_str!("../../../harkroom-runner/src/memory_cache.rs");
+        assert!(
+            runner.contains(&format!(
+                "pub const LARGE_MEMORY_CHARS: u64 = {LARGE_CHARS};"
+            )),
+            "runner LARGE_MEMORY_CHARS != server LARGE_CHARS"
+        );
     }
 
     #[test]
     fn signals_run_without_writes() {
-        let mut x = c(false);
+        let mut x = c(0, false);
         x.4 = 1;
         x.5 = 5;
         assert_eq!(reasons(&x), ["large_items", "undescribed_items"]);
         x.5 = 4;
         assert_eq!(reasons(&x), ["large_items"]);
-        let mut y = c(false);
-        y.7 = (0..5).map(|i| format!("mem/area/topic-name-{i}")).collect();
+        let mut y = c(DAILY_WRITES - 1, false);
+        y.8 = (0..5).map(|i| format!("mem/area/topic-name-{i}")).collect();
         assert_eq!(reasons(&y), ["similar_pairs"]); // 5개 = 10짝
     }
 }

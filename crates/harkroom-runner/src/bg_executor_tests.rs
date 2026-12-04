@@ -303,6 +303,21 @@ fn cleanup_prompt_keeps_only_reason_codes() {
     assert!(bare.contains("할 일 — 정리: memory.audit"));
     // 깨진 [[링크]]도 정리 회차가 고친다 — 보관된 기억을 가리키는 것(`archived: true`)부터.
     assert!(bare.contains("`brokenLinks`") && bare.contains("`archived: true`"));
+    // 서버 audit 이 merge 기록에서 찾은 후속(`movedTo`)으로 고친다.
+    assert!(bare.contains("`movedTo`") && bare.contains("`[[movedTo]]`"));
+}
+
+#[test]
+fn cleanup_prompt_shrinks_large_items_to_signal_threshold() {
+    // 긴 기억 문턱은 정리 신호와 같은 상수다 — 저장 한도(8,000자)를 기준으로 「한도 안이라 둔다」고 하지 않게.
+    let p = bg_prompt(&job("cleanup", json!({ "reasons": ["large_items"] })));
+    let n = crate::memory_pin::num(crate::memory_cache::LARGE_MEMORY_CHARS as usize);
+    assert_eq!(n, "5,000");
+    assert!(p.contains(&format!("- {n}자 넘는 기억")), "{p}");
+    assert!(p.contains(&format!("{n}자 아래로")));
+    assert!(p.contains("저장 한도(8,000자) 안이어도 줄인다"));
+    // 증류·구조 정리에는 싣지 않는다.
+    assert!(!bg_prompt(&job("organize", json!({}))).contains("자 넘는 기억"));
 }
 
 #[test]

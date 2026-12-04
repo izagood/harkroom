@@ -370,11 +370,23 @@ const CLEANUP_BODY_REST: &[&str] = &[
     "- audit 의 `idleState`(60일 넘게 안 쓰인 상태 꼴·journal) → 되풀이할 교훈이 있으면 먼저 topic·procedure 로 증류하고 나머지는 memory.archive 로 묶어 보관한다.",
     "  보관은 300개까지다 — `items.archived` 와 더해 300을 넘으면 오래된 보관부터 지워지니 넘지 않는 만큼만 한다.",
     "- 곧 밀려날 journal → 되풀이할 교훈만 topic·procedure 로 증류하고 journal 은 둔다.",
-    "- audit 의 `brokenLinks`(어느 기억 `slug` 의 어느 `[[target]]` 이 없는 기억을 가리키나) → `archived: true` 면 합치거나 보관한 뒤 안 고친 링크다 — 살아 있는 후속 slug 를 찾아 그 링크만 고친다(memory.set, 나머지 본문 그대로). 후속을 모르겠으면 그대로 둔다.",
+    "- audit 의 `brokenLinks`(어느 기억 `slug` 의 어느 `[[target]]` 이 없는 기억을 가리키나) → `archived: true` 면 합치거나 보관한 뒤 안 고친 링크다.",
+    "  `movedTo` 가 있으면 merge 기록이 가리킨 살아 있는 후속이다 — 그 링크만 `[[movedTo]]` 로 고친다(memory.set, 나머지 본문 그대로).",
+    "  `movedTo` 가 없으면 보관만 된 것이다 — 본문을 읽어 후속이 분명할 때만 고치고, 모르겠으면 그대로 둔다.",
     "- 요약 없는 것 → 읽고 「언제 열어 볼지」 한 줄을 description 으로(memory.set, kind 도 같이, 본문 그대로).",
     "- core 가 길면: core 는 쓸 수 없다 — 손대지 않는다.",
     "확실하지 않으면 손대지 않는다. 고칠 땐 memory.get 의 updatedAt 을 ifUpdatedAt 으로 준다(그 사이 다른 턴이 고쳤으면 건너뛴다).",
 ];
+
+/// 긴 기억 줄 — 문턱은 정리 신호(`large_items`)와 같은 상수에서 끌어온다. 기억 한 개의 저장 한도(8,000자)를 기준으로 삼으면
+/// 신호는 매일 뜨는데 회차는 「한도 안」이라며 두는 일이 되풀이된다(분석 12-04: 긴 기억 17 → 14).
+fn large_line() -> String {
+    let n = crate::memory_pin::num(crate::memory_cache::LARGE_MEMORY_CHARS as usize);
+    format!(
+        "- {n}자 넘는 기억(audit `largest` 중 `chars` 가 {n} 넘는 것) → 저장 한도(8,000자) 안이어도 줄인다: 날짜·PR 번호·스레드 근거 같은 \
+         경위·진행 기록을 덜어 {n}자 아래로 맞추고, 되풀이할 규칙·사실·절차는 남긴다. 주제가 둘이면 `mem/*` 둘로 나눈다."
+    )
+}
 
 const TAIL: &[&str] = &[
     "",
@@ -421,6 +433,7 @@ pub fn bg_prompt(job: &BgJob) -> String {
                 "할 일 — 정리{why}: memory.audit 으로 후보(안 쓰임·비슷한 이름·비슷한 본문·곧 밀려날 journal·"
             ));
             lines.extend(CLEANUP_BODY_REST.iter().map(|s| (*s).to_owned()));
+            lines.push(large_line());
         }
     }
     lines.extend(TAIL.iter().map(|s| (*s).to_owned()));
