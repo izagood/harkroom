@@ -53,6 +53,20 @@ async fn called(admin: &PgPool, ch: &str, author: &str, agent: &str, age: &str) 
     m
 }
 
+/// 같은 글로 그 계정을 다시 깨운 깨움 행(지금 시각).
+async fn rewake(admin: &PgPool, account: &str, message: &str, state: &str) {
+    sqlx::query(
+        "insert into wake(account_id, message_id, reason, wire_id, state) \
+         values ($1::uuid, $2::uuid, 'delegation_done', nextval(pg_get_serial_sequence('inbox', 'id')), $3)",
+    )
+    .bind(account)
+    .bind(message)
+    .bind(state)
+    .execute(admin)
+    .await
+    .unwrap();
+}
+
 async fn live(admin: &PgPool, agent: &str, cause: &str) -> i64 {
     sqlx::query_scalar(
         "select count(*) from secret_turn_lease where agent_id = $1::uuid and cause_message_id = $2::uuid and ended_at is null",
@@ -307,6 +321,12 @@ async fn turn_lease_like_ts() {
     .await
     .unwrap();
     assert!(capped, "70분 상한");
+    // 위에서 발급 시각을 65분 전으로 민 것을 되돌린다 — 아래 「끝난 부름」 판정은 깨움이 임대보다 먼저 선 보통 순서를 본다.
+    sqlx::query("update secret_turn_lease set created_at = now() where id = $1::uuid")
+        .bind(&l1.lease_id)
+        .execute(&admin)
+        .await
+        .unwrap();
 
     // 끝내기: 토큰이 맞아야, 한 번만. 끝난 임대는 늘지 않는다.
     assert!(!end(&w, &l1.lease_id, "wrong", &agent).await.unwrap());
@@ -323,6 +343,148 @@ async fn turn_lease_like_ts() {
     assert_eq!(
         issue(&w, &agent, &op, &m1, None).await.unwrap(),
         Issue::LeaseUsed
+    );
+
+    // SF-A — 끝난 임대 **뒤에 새로 선** 열린 깨움 행은 새 부름이다(같은 글로 다시 깨움: 자기 조각의 결말 깨움).
+    // 닫힌 깨움은 새 부름이 아니다.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    rewake(&admin, &agent, &m1, "done").await;
+    rewake(&admin, &agent, &m1, "canceled").await;
+    assert_eq!(
+        issue(&w, &agent, &op, &m1, None).await.unwrap(),
+        Issue::LeaseUsed,
+        "닫힌 깨움은 새 부름이 아니다"
+    );
+    // 열린 깨움이 서면 새 임대 — 다른 오퍼레이터도 받고, 다시 주기가 아니다(reissue 없음).
+    rewake(&admin, &agent, &m1, "pending").await;
+    let r1 = ok(issue(&w, &agent, &op2, &m1, None).await.unwrap());
+    assert!(r1.reissue.is_none());
+    assert_ne!(r1.lease_id, l1.lease_id);
+    assert_eq!(live(&admin, &agent, &m1).await, 1);
+    let (r1_link, r1_principal): (Option<String>, Option<String>) = sqlx::query_as(
+        "select reissue_of::text, principal_account_id::text from secret_turn_lease where id = $1::uuid",
+    )
+    .bind(&r1.lease_id)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(r1_link, None);
+    assert_eq!(
+        r1_principal.as_deref(),
+        Some(human.as_str()),
+        "principal 은 글에서 다시 계산"
+    );
+    // 살아 있는 동안은 같은 깨움으로 또 못 받는다.
+    assert_eq!(
+        issue(&w, &agent, &op2, &m1, None).await.unwrap(),
+        Issue::LeaseUsed
+    );
+    // 끝난 뒤에도 못 받는다 — 그 깨움은 이 임대보다 먼저 섰다(깨움 하나에 새 임대 하나).
+    assert!(end(&w, &r1.lease_id, &r1.token, &agent).await.unwrap());
+    assert_eq!(
+        issue(&w, &agent, &op2, &m1, None).await.unwrap(),
+        Issue::LeaseUsed,
+        "깨움 하나에 새 임대 하나"
+    );
+    // 앞 임대가 살아 있을 때 선 깨움: 그 임대가 끝나기 전에는 못 받고, 끝나면 받는다.
+    let m_live = called(&admin, &ch, &human, &agent, "1 minute").await;
+    let lv = ok(issue(&w, &agent, &op, &m_live, None).await.unwrap());
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    rewake(&admin, &agent, &m_live, "delivered").await;
+    assert_eq!(
+        issue(&w, &agent, &op, &m_live, None).await.unwrap(),
+        Issue::LeaseUsed,
+        "앞 임대가 살아 있다"
+    );
+    assert!(end(&w, &lv.lease_id, &lv.token, &agent).await.unwrap());
+    let lv2 = ok(issue(&w, &agent, &op, &m_live, None).await.unwrap());
+    assert!(lv2.reissue.is_none());
+    assert_eq!(live(&admin, &agent, &m_live).await, 1);
+    // 남의 깨움 행은 세지 않는다.
+    assert!(end(&w, &lv2.lease_id, &lv2.token, &agent).await.unwrap());
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    rewake(&admin, &human, &m_live, "pending").await;
+    assert_eq!(
+        issue(&w, &agent, &op, &m_live, None).await.unwrap(),
+        Issue::LeaseUsed,
+        "남의 깨움 행"
+    );
+    // 한 글의 임대 상한(8) — 깨움 행이 아무리 서도 그 위로는 안 준다.
+    for _ in 0..6 {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        rewake(&admin, &agent, &m_live, "pending").await;
+        let x = ok(issue(&w, &agent, &op, &m_live, None).await.unwrap());
+        assert!(end(&w, &x.lease_id, &x.token, &agent).await.unwrap());
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    rewake(&admin, &agent, &m_live, "pending").await;
+    assert_eq!(
+        issue(&w, &agent, &op, &m_live, None).await.unwrap(),
+        Issue::LeaseUsed,
+        "한 글의 임대 상한"
+    );
+    // 운영 모양 — 에이전트가 쓴 위임 글(principal = 사람). 첫 깨움은 읽혀 닫히고, 그 뒤에 선 결말 깨움이 새 임대의 원인 줄이 된다.
+    let m_piece: String = sqlx::query_scalar(
+        "insert into message(channel_id, author_id, body, kind, principal_account_id) \
+         values ($1::uuid, $2::uuid, 'piece', 'user', $3::uuid) returning id::text",
+    )
+    .bind(&ch)
+    .bind(&agent)
+    .bind(&human)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into wake(account_id, message_id, reason, wire_id, state, created_at) \
+         values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - interval '1 minute')",
+    )
+    .bind(&agent)
+    .bind(&m_piece)
+    .execute(&admin)
+    .await
+    .unwrap();
+    let p1 = ok(issue(&w, &agent, &op, &m_piece, None).await.unwrap());
+    sqlx::query("update wake set state = 'done', closed_at = now() where message_id = $1::uuid")
+        .bind(&m_piece)
+        .execute(&admin)
+        .await
+        .unwrap();
+    assert!(end(&w, &p1.lease_id, &p1.token, &agent).await.unwrap());
+    assert_eq!(
+        issue(&w, &agent, &op, &m_piece, None).await.unwrap(),
+        Issue::NotInvoked,
+        "열린 깨움이 없으면 불리지 않은 것이다"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    rewake(&admin, &agent, &m_piece, "pending").await;
+    let p2 = ok(issue(&w, &agent, &op, &m_piece, None).await.unwrap());
+    assert!(p2.reissue.is_none());
+    let p2_principal: Option<String> = sqlx::query_scalar(
+        "select principal_account_id::text from secret_turn_lease where id = $1::uuid",
+    )
+    .bind(&p2.lease_id)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        p2_principal.as_deref(),
+        Some(human.as_str()),
+        "결말 깨움으로 받은 임대의 principal 은 글의 principal"
+    );
+    // 알려진 한계 — 다시 주기 상한은 그 글의 임대 전체를 센다: 임대가 셋이면 박동이 끊겨도 다시 주지 않는다.
+    assert!(end(&w, &p2.lease_id, &p2.token, &agent).await.unwrap());
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    rewake(&admin, &agent, &m_piece, "pending").await;
+    let p3 = ok(issue(&w, &agent, &op, &m_piece, None).await.unwrap());
+    sqlx::query("update secret_turn_lease set last_renewed_at = now() - interval '1 hour' where id = $1::uuid")
+        .bind(&p3.lease_id)
+        .execute(&admin)
+        .await
+        .unwrap();
+    assert_eq!(
+        issue(&w, &agent, &op, &m_piece, None).await.unwrap(),
+        Issue::LeaseUsed,
+        "임대 셋 뒤에는 다시 주기가 없다"
     );
 
     // 만료된 임대는 늘지 않는다.
