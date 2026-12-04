@@ -1,6 +1,6 @@
 // 카드 B(R5 Q2) — 층별 렌더러·누름 길(press-routes.json 닫힌 표). 계약: packages/shared/a2ui/press-routes.json.
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { render, screen, cleanup, fireEvent, act } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, act, within } from '@testing-library/react';
 import type { MessageRow } from '@harkroom/shared';
 import { HARKROOM_A2UI_CATALOG_ID, type A2uiComponent } from '@harkroom/shared/a2ui';
 import { A2uiView } from '../src/components/A2uiView';
@@ -570,11 +570,41 @@ describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시
     }) })} deps={deps()} fallback={null} />);
     const chosen = screen.getAllByTestId('card-grant').filter((b) => b.dataset.chosen === 'true');
     expect(chosen.map((b) => b.dataset.grant)).toEqual(['approve_once']);
-    expect(chosen[0]!.textContent).toBe('✓Merge just this once');
+    expect(chosen[0]!.textContent).toBe('✓Merge just this once (selected)');
+    // n5: ✓ 는 aria-hidden, 고름은 sr-only 글로 들린다
+    expect(within(chosen[0]!).getByTestId('card-grant-chosen-sr').className).toContain('sr-only');
     expect(chosen[0]!.hasAttribute('disabled')).toBe(true);
     cleanup();
     render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny'], { answeredWith: 'approve_new_mandate' }) })} deps={deps()} fallback={null} />);
     expect(screen.getAllByTestId('card-grant').filter((b) => b.dataset.chosen === 'true').map((b) => b.dataset.grant)).toEqual(['approve']);
+  });
+
+  it('B3: 서버 안내 칸 — 글 승인 = 이번 한 번 · 위임장 끝남 · 만들 수 없음, 열린 카드에만', () => {
+    const withNotes = (notes: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
+      const m = mergeMeta(['approve_new_mandate', 'deny'], extra);
+      return { ...m, permissionRequest: { ...m.permissionRequest, ...notes } };
+    };
+    const hints = () => screen.queryAllByTestId('card-grant-hint').map((p) => p.textContent);
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: withNotes({ chatApproves: 'approve_once', standingNote: 'mandate_ended' }) })} deps={deps()} fallback={null} />);
+    expect(hints()).toEqual([
+      "This thread's mandate has ended — [Start a mandate on this thread and add] starts a new one",
+      'Replying "approve" in this thread = [Merge just this once]',
+    ]);
+    // 결정 줄 아래 전체 폭
+    const box = screen.getByTestId('card-grant-hints');
+    expect(box.className).toContain('basis-full');
+    expect(box.parentElement!.dataset.testid).toBe('card-grant-row');
+    cleanup();
+    render(<CardUi ui={ended} origin="server_grant" message={msg({ meta: { ...withNotes({ chatApproves: 'approve_once', standingNote: 'thread_closed' }), ask: mergeMeta(['deny']).ask } })} deps={deps()} fallback={null} />);
+    expect(hints()[0]).toBe("A mandate can't be started on this thread — only this once can be decided");
+    cleanup();
+    // 칸이 없거나 모르는 값이면 줄 없음
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: withNotes({ chatApproves: 'approve_new_mandate', standingNote: 'x' }) })} deps={deps()} fallback={null} />);
+    expect(screen.queryByTestId('card-grant-hints')).toBeNull();
+    cleanup();
+    // 닫힌 카드에는 안내가 없다
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: withNotes({ chatApproves: 'approve_once' }, { answeredWith: 'approve_once' }) })} deps={deps()} fallback={null} />);
+    expect(screen.queryByTestId('card-grant-hints')).toBeNull();
   });
 
   it('n2: 열린 카드에는 ✓ 가 없다', () => {

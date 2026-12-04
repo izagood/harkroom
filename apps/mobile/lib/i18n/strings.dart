@@ -934,6 +934,9 @@ abstract class Strings {
   String get cardGrantErrMandateLineFailed;
   String get cardGrantErrNotOnce;
   String cardGrantErrOther(String code);
+  String get cardHintChatOnce;
+  String get cardHintMandateEnded;
+  String get cardHintThreadClosed;
   /// 글 「승인」으로 닫힌 권한 카드 상태 줄(시안 v1 ⑤) — 「✓ 이번 한 번 허락함 · 누구 · 글로 HH:MM」.
   String get cardGrantedOnce;
   String cardViaChat(String time);
@@ -2241,6 +2244,9 @@ Map<String, String> stringsToMap(Strings s) => {
       'cardGrantErrMandateLineFailed': s.cardGrantErrMandateLineFailed,
       'cardGrantErrNotOnce': s.cardGrantErrNotOnce,
       'cardGrantErrOther': s.cardGrantErrOther('x_code'),
+      'cardHintChatOnce': s.cardHintChatOnce,
+      'cardHintMandateEnded': s.cardHintMandateEnded,
+      'cardHintThreadClosed': s.cardHintThreadClosed,
       'cardGrantedOnce': s.cardGrantedOnce,
       'cardViaChat': s.cardViaChat('10:00'),
       'cardAccountPick': s.cardAccountPick,

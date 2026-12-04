@@ -260,3 +260,18 @@ class CardPressRouter {
     return false;
   }
 }
+
+
+/// B3 — 서버가 권한 카드 `permissionRequest` 에 실은 안내 칸.
+enum GrantHint { mandateEnded, threadClosed, chatOnce }
+
+/// `standingNote`(mandate_ended·thread_closed) → `chatApproves`(approve_once) 순. 모르는 값·칸 없음은 빈 목록.
+List<GrantHint> grantHints(Map<String, Object?>? meta) {
+  final pr = meta?['permissionRequest'];
+  if (pr is! Map) return const [];
+  return [
+    if (pr['standingNote'] == 'mandate_ended') GrantHint.mandateEnded
+    else if (pr['standingNote'] == 'thread_closed') GrantHint.threadClosed,
+    if (pr['chatApproves'] == 'approve_once') GrantHint.chatOnce,
+  ];
+}

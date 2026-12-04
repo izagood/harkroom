@@ -1932,6 +1932,12 @@ class StringsKo implements Strings {
 
   @override
   String cardGrantErrOther(String code) => '정하지 못했다: $code';
+  @override
+  String get cardHintChatOnce => '글로 「승인」 = [이번 한 번 머지]';
+  @override
+  String get cardHintMandateEnded => '이 스레드의 위임장은 끝났다 — [이 스레드로 위임장 만들고 더하기]는 새 위임장을 만든다';
+  @override
+  String get cardHintThreadClosed => '이 스레드에는 위임장을 만들 수 없다 — 이번 한 번만 정할 수 있다';
 
   @override
   String get cardGrantedOnce => '이번 한 번 허락함';

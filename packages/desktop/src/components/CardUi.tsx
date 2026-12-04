@@ -396,8 +396,43 @@ function GrantRow({ children }: { children: ReactNode }) {
       <div data-testid="card-grant-row" className="flex flex-wrap items-start gap-2">
         {children}
         {fail.kind && <div data-testid="card-grant-reason" className="basis-full"><PressError kind={fail.kind} code={fail.code} /></div>}
+        <GrantHints />
       </div>
     </GrantRowCtx.Provider>
+  );
+}
+
+/**
+ * 서버가 권한 카드 meta 에 실은 안내 칸(B3) → 결정 버튼 줄 아래 muted 한 줄씩. 열린 카드에만.
+ * - `chatApproves: approve_once` — 이 스레드에 글로 「승인」이라고 쓰면 [이번 한 번 머지]로 정해진다.
+ * - `standingNote` — `mandate_ended`(위임장이 끝나 [위임장 만들고 더하기]가 새 위임장을 만든다) · `thread_closed`(위임장을 만들 수 없다).
+ * 모르는 값은 그리지 않는다.
+ */
+export function grantHintKeys(meta: Record<string, unknown>): string[] {
+  const pr = meta.permissionRequest;
+  if (!pr || typeof pr !== 'object') return [];
+  const r = pr as Record<string, unknown>;
+  const out: string[] = [];
+  if (r.standingNote === 'mandate_ended') out.push('cardUi.hint.mandateEnded');
+  else if (r.standingNote === 'thread_closed') out.push('cardUi.hint.threadClosed');
+  if (r.chatApproves === 'approve_once') out.push('cardUi.hint.chatOnce');
+  return out;
+}
+
+function GrantHints() {
+  const t = useT();
+  const ctx = useCard();
+  if (ctx.origin !== 'server_grant' || ctx.settled) return null;
+  const keys = grantHintKeys(ctx.message.meta);
+  if (keys.length === 0) return null;
+  return (
+    <div data-testid="card-grant-hints" className="basis-full">
+      {keys.map((k) => (
+        <p key={k} data-testid="card-grant-hint" data-hint={k} className="text-meta text-fg-muted">
+          {t(k as Parameters<typeof t>[0])}
+        </p>
+      ))}
+    </div>
   );
 }
 
@@ -838,6 +873,8 @@ export function GrantButton({ node }: { node: A2uiComponent }) {
         onClick={() => press(node)}>
         {chosen && <span aria-hidden="true" className="mr-1 text-success">✓</span>}
         {t(grantLabelKey(node.grant, ctx.message.meta) as Parameters<typeof t>[0])}
+        {/* n5: ✓ 는 그림뿐이라 화면 읽기에는 「고름」을 글로 붙인다. */}
+        {chosen && <span data-testid="card-grant-chosen-sr" className="sr-only"> ({t('cardUi.grantChosen')})</span>}
       </button>
       {!row && <PressError kind={failed} code={code} />}
     </div>
