@@ -27,8 +27,11 @@ export function TerminalChip({ account, message, variant = 'chip' }: {
    * 보려는 것인지는 **눌린 메시지**만이 안다.
    */
   message: MessageRow;
-  /** `primary` 면 주 버튼 모양 [터미널 열기](폴더 신뢰 카드). 기본은 칩이다. */
-  variant?: 'chip' | 'primary';
+  /**
+   * `primary` 면 주 버튼 모양 [터미널 열기](폴더 신뢰 카드). `secondary` 면 테두리 있는 보조 버튼 —
+   * 카드 바탕이 칩과 같은 `surface-raised` 인 자리(느린 시작 카드)에서 글자로만 보이지 않게 한다. 기본은 칩이다.
+   */
+  variant?: 'chip' | 'primary' | 'secondary';
 }) {
   const me = useActiveStore((s) => s.me);
   const set = useActiveStore((s) => s.set);
@@ -73,10 +76,12 @@ export function TerminalChip({ account, message, variant = 'chip' }: {
           threadRootId: message.threadRootId ?? message.id,
         },
       })}
-      data-testid={variant === 'primary' ? 'terminal-chip-primary' : undefined}
+      data-testid={variant === 'primary' ? 'terminal-chip-primary' : variant === 'secondary' ? 'terminal-chip-secondary' : undefined}
       className={variant === 'primary'
         ? 'rounded-row bg-accent px-2 py-0.5 text-meta font-medium text-fg-on-strong hover:bg-accent-hover'
-        : 'rounded-row bg-surface-raised px-1.5 py-0.5 text-meta text-fg hover:bg-surface-hover'}
+        : variant === 'secondary'
+          ? 'rounded-row border border-border bg-surface px-1.5 py-0.5 text-meta text-fg hover:bg-surface-hover'
+          : 'rounded-row bg-surface-raised px-1.5 py-0.5 text-meta text-fg hover:bg-surface-hover'}
       title={t('terminal.chip.open', { handle: account.handle })}
     >
       {t(variant === 'primary' ? 'gate.terminal.open' : 'terminal.chip.label')}

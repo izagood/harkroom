@@ -185,10 +185,10 @@ describe('FailureCard — 폴더 신뢰·늦은 시작·풀림', () => {
     expect(open.className).toContain('bg-accent');
     expect(within(card).queryByText('터미널 보기')).toBeNull();
   });
-  it('폴더 신뢰: 터미널을 못 여는 사람에게는 빈 줄 대신 어디서 여는지 말한다', () => {
+  it('폴더 신뢰: 터미널을 못 여는 사람에게는 소유자가 답한다고 말한다', () => {
     render(<MessageItem message={failMsg(failMeta({ retryable: false, code: 'folder_trust' }), CODEX)} />);
     expect(screen.queryByTestId('terminal-chip-primary')).toBeNull();
-    expect(screen.getByTestId('gate-terminal-elsewhere').textContent).toBe('이 에이전트를 돌리는 맥에서 터미널을 열어야 합니다');
+    expect(screen.getByTestId('folder-trust-owner-answers').textContent).toBe('소유자가 이 에이전트를 돌리는 맥의 터미널에서 답해야 합니다');
   });
   it('늦은 시작: 회색 조용한 카드, 제목·줄과 [터미널 보기] 하나뿐', () => {
     render(<MessageItem message={failMsg(failMeta({ retryable: true, code: 'slow_start', what: '러너 문구' }))} />);
@@ -201,6 +201,10 @@ describe('FailureCard — 폴더 신뢰·늦은 시작·풀림', () => {
     expect(card.textContent).not.toContain('러너 문구');
     expect(within(card).getByText('터미널 보기')).toBeTruthy();
     expect(card.querySelectorAll('button')).toHaveLength(1);
+    // 카드 바탕(surface-raised)과 같은 면이 되지 않게 테두리 있는 보조 버튼이다(designer 고칠 것 1)
+    const chip = screen.getByTestId('terminal-chip-secondary');
+    expect(chip.className).toContain('border-border');
+    expect(chip.className).not.toContain('bg-surface-raised');
   });
   it('작성자 에이전트의 ✅ 면 한 줄로 접고 버튼을 다 숨긴다', () => {
     const cases: [string, string][] = [

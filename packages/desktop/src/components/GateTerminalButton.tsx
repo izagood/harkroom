@@ -103,22 +103,3 @@ async function agentOperatorName(agentId: string): Promise<string | null> {
   if (!opId) return null;
   return operatorNameOf((await Promise.resolve().then(() => getController().operators()).catch(() => null))?.find((o) => o.id === opId)) ?? null;
 }
-
-/**
- * 이 화면에서 터미널을 못 열 때의 한 줄 — 「<오퍼레이터>에서 터미널을 열어야 합니다」(이름을 모르면 이름 없는 문구).
- * 폴더 신뢰 카드가 `TerminalChip` 이 스스로 안 그려질 때 빈 행동 줄 대신 둔다.
- */
-export function TerminalElsewhereLine({ agentId }: { agentId: string }) {
-  const t = useT();
-  const [operatorName, setOperatorName] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
-    void agentOperatorName(agentId).then((n) => { if (alive) setOperatorName(n); });
-    return () => { alive = false; };
-  }, [agentId]);
-  return (
-    <span data-testid="gate-terminal-elsewhere" className="text-meta text-fg-muted">
-      {operatorName ? t('gate.terminal.elsewhere', { operator: operatorName }) : t('gate.terminal.elsewhereUnknown')}
-    </span>
-  );
-}

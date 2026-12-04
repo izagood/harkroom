@@ -2468,6 +2468,7 @@ export const ko = {
   'gate.terminal.missing': '이 맥의 풀 순서에서 그 계정을 찾지 못했습니다',
   'gate.terminal.elsewhere': '{operator}에서 터미널을 열어야 합니다',
   'gate.terminal.elsewhereUnknown': '이 에이전트를 돌리는 맥에서 터미널을 열어야 합니다',
+  'gate.folderTrust.ownerAnswers': '소유자가 이 에이전트를 돌리는 맥의 터미널에서 답해야 합니다',
   'gate.folderTrust.title': '폴더 신뢰 확인을 기다립니다',
   'gate.folderTrust.line': '터미널에 「이 폴더를 신뢰할지」 묻는 창이 떠 있습니다. 거기서 답하면 이 턴이 그 자리에서 이어집니다.',
   'gate.folderTrust.notifyBody': '@{agent} 가 폴더 신뢰 확인에서 멈췄습니다 — 눌러서 답하기',

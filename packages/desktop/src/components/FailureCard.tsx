@@ -6,7 +6,7 @@ import { useT } from '../i18n/useT';
 import { getController } from '../state/controller';
 import { threadRowFor } from '../lib/threadModels';
 import { AgentModelChip } from './AgentModelChip';
-import { GateTerminalButton, TerminalElsewhereLine } from './GateTerminalButton';
+import { GateTerminalButton } from './GateTerminalButton';
 import { laneCodeName, laneCodeText } from '../lib/laneCodes';
 import { providerLaneRecallable } from '@harkroom/shared/providerLane';
 import { useLocalLane } from '../lib/localLanes';
@@ -156,12 +156,12 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
       <div className="flex items-center gap-2 p-2 pt-1.5">
         {/* API 키 연결 에이전트는 아직 터미널을 못 연다 — 눌러도 안 되는 문을 그리지 않는다. 다른 자리(참여자 메뉴·터미널 칩)는
             「꺼 두고 보이기」지만, 실패 카드는 터미널 진입점이 아니라 고칠 곳([에이전트 설정 열기])을 가리키는 자리라 숨긴다. */}
-        {/* 폴더 신뢰는 이 턴의 터미널이 고칠 곳이라 주 버튼으로 세운다. 못 여는 사람에게는 빈 줄 대신 어디서 여는지 말한다. */}
+        {/* 폴더 신뢰는 이 턴의 터미널이 고칠 곳이라 주 버튼으로 세운다. 못 여는 사람은 어디서도 못 여니 「소유자가 답한다」고만 말한다. */}
         {folderTrust
           ? (canOpenTerminal(author, me)
             ? <TerminalChip account={author} message={message} variant="primary" />
-            : <TerminalElsewhereLine agentId={message.authorId} />)
-          : !lane && <TerminalChip account={author} message={message} />}
+            : <span data-testid="folder-trust-owner-answers" className="text-meta text-fg-muted">{t('gate.folderTrust.ownerAnswers')}</span>)
+          : !lane && <TerminalChip account={author} message={message} variant={slowStart ? 'secondary' : 'chip'} />}
         {(lane || laneAgent) && !recallable && onOpenSettings && (
           <button
             type="button"

@@ -4191,6 +4191,7 @@ export const en = {
   'gate.terminal.missing': "Couldn't find that account in this Mac's pool order",
   'gate.terminal.elsewhere': 'Open the terminal on {operator}',
   'gate.terminal.elsewhereUnknown': 'Open the terminal on the Mac that runs this agent',
+  'gate.folderTrust.ownerAnswers': 'The owner needs to answer in the terminal on the Mac that runs this agent',
   'gate.folderTrust.title': 'Waiting for folder trust confirmation',
   'gate.folderTrust.line': 'The terminal is asking whether to trust this folder. Answer there and this turn continues where it stopped.',
   'gate.folderTrust.notifyBody': '@{agent} stopped at a folder trust prompt — open it to answer',
