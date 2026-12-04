@@ -1,4 +1,4 @@
-import { createContext, useContext, useId, type ReactNode } from 'react';
+import { createContext, useContext, useId, useState, type ReactNode } from 'react';
 import {
   A2UI_INPUT_COMPONENTS,
   A2UI_TEXT_FIELD_DEFAULT_MAX_LENGTH,
@@ -59,8 +59,12 @@ export function getPath(data: DataModel, path: string): A2uiDataModelValue | und
   return cur;
 }
 
-/** 불변 갱신 — 중간 칸이 없거나 객체가 아니면 새 객체로 만든다. */
+/** 객체 원형을 건드리는 경로 예약어 — 이런 칸은 쓰지 않는다(security n3). */
+const RESERVED_SEGS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** 불변 갱신 — 중간 칸이 없거나 객체가 아니면 새 객체로 만든다. 경로 예약어가 섞이면 바꾸지 않는다. */
 export function setPath(data: DataModel, path: string, v: A2uiDataModelValue): DataModel {
+  if (segs(path).some((k) => RESERVED_SEGS.has(k))) return data;
   const [head, ...rest] = segs(path);
   if (head === undefined) return data;
   const next: DataModel = { ...data };
@@ -140,7 +144,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 function parseDate(v: Val): Date | null {
   if (typeof v === 'number') return new Date(v);
   if (typeof v !== 'string' || v === '') return null;
-  // 시각만(HH:MM)은 오늘 날짜에 붙인다.
+  // 시각만(HH:MM)은 1970-01-01 에 붙인다(시각만 쓰므로 날짜는 상관없다).
   const s = /^\d{2}:\d{2}$/.test(v) ? `1970-01-01T${v}` : v;
   const d = new Date(s);
   return Number.isNaN(d.getTime()) ? null : d;
@@ -272,7 +276,12 @@ const FIELD = 'rounded-row border border-fg-subtle bg-surface px-2 py-1 text-bod
 
 function CheckMessage({ id, msg }: { id: string; msg: string | null }) {
   if (msg === null) return null;
-  return <p id={id} data-testid="a2ui-check-message" className="text-meta text-fg-muted">ⓘ {msg}</p>;
+  return <p id={id} data-testid="a2ui-check-message" className="text-meta text-danger">ⓘ {msg}</p>;
+}
+
+/** Slider 값 표시 — step 이 없으면 소수 2자리까지만 보인다(값 자체는 그대로). */
+function sliderText(n: number): string {
+  return String(Math.round(n * 100) / 100);
 }
 
 function InputShell({ node, label, children, errId, err }: {
@@ -296,13 +305,16 @@ export function A2uiInput({ node, disabled = false }: { node: A2uiComponent; dis
   const ctx = useA2uiData();
   const locale = useLocale();
   const id = useId();
+  const [touched, setTouched] = useState(false);
   const errId = `${id}-err`;
   const path = bindPath(node);
   if (!path) return null;
   const label = String(node.label ?? '');
   const cur = readBound(ctx, path);
-  const err = failingCheck(ctx, node.checks, locale);
+  // 검사 실패 문구·aria-invalid 는 한 번 건드린 뒤(change/blur)에만 보인다 — 첫 화면이 오류로 가득하지 않게(designer #2).
+  const err = touched ? failingCheck(ctx, node.checks, locale) : null;
   const described = err !== null ? errId : undefined;
+  const touch = () => setTouched(true);
   const labelEl = <label htmlFor={id} className="text-meta text-fg-muted">{label}</label>;
   switch (node.component) {
     case 'CheckBox':
@@ -312,7 +324,7 @@ export function A2uiInput({ node, disabled = false }: { node: A2uiComponent; dis
             <input id={id} type="checkbox" data-testid="a2ui-checkbox" checked={cur === true} disabled={disabled}
               aria-invalid={err !== null} aria-describedby={described}
               className="size-4 accent-accent"
-              onChange={(e) => ctx.set(path, e.target.checked)} />
+              onBlur={touch} onChange={(e) => { touch(); ctx.set(path, e.target.checked); }} />
             <span>{label}</span>
           </label>
           <CheckMessage id={errId} msg={err} />
@@ -331,7 +343,8 @@ export function A2uiInput({ node, disabled = false }: { node: A2uiComponent; dis
         'aria-invalid': err !== null,
         'aria-describedby': described,
         className: FIELD,
-        onChange: (e: { target: { value: string } }) => ctx.set(path, [...e.target.value].slice(0, maxLength).join('')),
+        onBlur: touch,
+        onChange: (e: { target: { value: string } }) => { touch(); ctx.set(path, [...e.target.value].slice(0, maxLength).join('')); },
       };
       return (
         <InputShell node={node} label={labelEl} errId={errId} err={err}>
@@ -349,8 +362,8 @@ export function A2uiInput({ node, disabled = false }: { node: A2uiComponent; dis
         <InputShell node={node} label={labelEl} errId={errId} err={err}>
           <input id={id} type={type} data-testid="a2ui-datetime" value={typeof cur === 'string' ? cur : ''} disabled={disabled}
             min={typeof node.min === 'string' ? node.min : undefined} max={typeof node.max === 'string' ? node.max : undefined}
-            aria-invalid={err !== null} aria-describedby={described} className={`${FIELD} w-fit`}
-            onChange={(e) => ctx.set(path, e.target.value)} />
+            aria-invalid={err !== null} aria-describedby={described} className={`${FIELD} w-fit dark:[color-scheme:dark]`}
+            onBlur={touch} onChange={(e) => { touch(); ctx.set(path, e.target.value); }} />
         </InputShell>
       );
     }
@@ -359,11 +372,11 @@ export function A2uiInput({ node, disabled = false }: { node: A2uiComponent; dis
       const max = typeof node.max === 'number' ? node.max : 100;
       const n = typeof cur === 'number' ? cur : min;
       return (
-        <InputShell node={node} label={<div className="flex items-baseline justify-between gap-2">{labelEl}<output htmlFor={id} data-testid="a2ui-slider-value" className="text-meta tabular-nums text-fg">{n}</output></div>} errId={errId} err={err}>
+        <InputShell node={node} label={<div className="flex items-baseline justify-between gap-2">{labelEl}<output htmlFor={id} data-testid="a2ui-slider-value" className="text-meta tabular-nums text-fg">{typeof node.step === 'number' ? n : sliderText(n)}</output></div>} errId={errId} err={err}>
           <input id={id} type="range" data-testid="a2ui-slider" min={min} max={max} step={typeof node.step === 'number' ? node.step : 'any'}
             value={n} disabled={disabled} aria-invalid={err !== null} aria-describedby={described}
             className="w-full accent-accent"
-            onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v)) ctx.set(path, v); }} />
+            onBlur={touch} onChange={(e) => { touch(); const v = Number(e.target.value); if (Number.isFinite(v)) ctx.set(path, v); }} />
         </InputShell>
       );
     }
@@ -375,5 +388,5 @@ export function A2uiInput({ node, disabled = false }: { node: A2uiComponent; dis
 /** 입력 값을 싣는 버튼 옆의 고정 한 줄 — 입력한 값은 누름 줄로 이 채널 사람과 에이전트에게 보인다(security c1). */
 export function ValuesHint() {
   const t = useT();
-  return <p data-testid="a2ui-values-hint" className="mt-1 text-meta text-fg-subtle">{t('cardUi.valuesVisible')}</p>;
+  return <p data-testid="a2ui-values-hint" className="mt-1 text-meta text-fg-muted">{t('cardUi.valuesVisible')}</p>;
 }

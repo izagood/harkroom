@@ -562,7 +562,7 @@ function ServerButton({ node }: { node: A2uiComponent }) {
         {label}
       </button>
       {checkFail !== null && checkFail !== '' && (
-        <p id={`${node.id}-check`} data-testid="card-button-check" className="mt-1 text-meta text-fg-muted">ⓘ {checkFail}</p>
+        <p id={`${node.id}-check`} data-testid="card-button-check" className="mt-1 text-meta text-danger">ⓘ {checkFail}</p>
       )}
       {withValues && <ValuesHint />}
       <PressError kind={failed} />

@@ -11,6 +11,7 @@ import { A2uiView } from '../src/components/A2uiView';
 import { judgeTree } from '../src/components/A2uiPicture';
 import type { PressDeps } from '../src/components/CardUi';
 import { setExternalOpener } from '../src/lib/openExternal';
+import { setPath } from '../src/components/A2uiV10';
 
 afterEach(() => {
   cleanup();
@@ -111,10 +112,16 @@ describe('A2UI v10 inputs', () => {
     ]))} />);
     const btn = screen.getByTestId('card-button') as HTMLButtonElement;
     expect(btn.disabled).toBe(true);
-    expect(screen.getAllByText(/Need an email/).length).toBeGreaterThan(0);
+    // 버튼 아래 까닭은 처음부터, 입력 칸 문구는 건드리기 전엔 없다(designer #2).
+    expect(screen.getByTestId('card-button-check').textContent).toContain('Need an email');
+    expect(screen.queryByTestId('a2ui-check-message')).toBeNull();
+    expect(screen.getByLabelText('Email').getAttribute('aria-invalid')).toBe('false');
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'nope' } });
+    expect(screen.getByTestId('a2ui-check-message').textContent).toContain('Need an email');
+    expect(screen.getByLabelText('Email').getAttribute('aria-invalid')).toBe('true');
     fireEvent.click(btn);
     expect(d.uiAction).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'a@b.co' } });
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'a@example.com' } });
     expect(btn.disabled).toBe(false);
     expect(screen.queryByTestId('a2ui-check-message')).toBeNull();
   });
@@ -174,5 +181,16 @@ describe('v10 regex 평가 — 안전한 부분집합만', () => {
     expect(call('^b+$')).toBe(false);
     expect(call('^(a+)+$')).toBe(false);
     expect(call('(?i)A')).toBe(false);
+  });
+});
+
+describe('v10 데이터 모델 경로 예약어', () => {
+  it('setPath ignores reserved path segments', () => {
+    const base = { a: 'x' };
+    for (const p of ['/__proto__/polluted', '/constructor', '/a/prototype']) {
+      expect(setPath(base, p, 'y')).toBe(base);
+    }
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(setPath(base, '/b', 'y')).toEqual({ a: 'x', b: 'y' });
   });
 });
