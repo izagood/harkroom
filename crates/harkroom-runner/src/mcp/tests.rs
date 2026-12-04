@@ -311,3 +311,115 @@ fn note_plan_bg_shapes() {
     assert_eq!((j.day.as_str(), j.input.clone()), ("", json!({})));
     assert_eq!(c.claim_bg().unwrap(), None);
 }
+
+/// 서버의 `message.read` 를 흉내 내는 가짜 — since 뒤 오래된 순으로 limit 줄, `turnId` 를 알면(새 서버) 「작성자 = 부른 계정,
+/// `meta.turnId` = 그 턴」으로 거른다. 옛 서버는 `turnId` 를 버린다(zod strip).
+struct ThreadServer {
+    rows: Vec<Value>,
+    me: &'static str,
+    knows_turn: bool,
+    sent: Mutex<Vec<Value>>,
+}
+
+impl RunnerLink for &ThreadServer {
+    fn request(&self, req: LinkRequest) -> RunnerLinkResponse {
+        let LinkRequest::Mcp { payload } = req else {
+            panic!("http")
+        };
+        let id = payload.get("id").cloned();
+        let messages = match (payload["method"].as_str().unwrap(), id) {
+            ("notifications/initialized", None) => vec![],
+            ("initialize", Some(id)) => vec![json!({"jsonrpc":"2.0","id":id,"result":{
+                "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {}, "serverInfo": {"name":"s","version":"1"}}})],
+            ("tools/call", Some(id)) => {
+                let a = payload["params"]["arguments"].clone();
+                self.sent.lock().unwrap().push(a.clone());
+                let since = a["since"].as_i64().unwrap_or(0);
+                let limit = a["limit"].as_u64().unwrap() as usize;
+                let turn = a["turnId"].as_str().filter(|_| self.knows_turn);
+                let page: Vec<Value> = self
+                    .rows
+                    .iter()
+                    .filter(|m| m["seq"].as_i64().unwrap() > since)
+                    .filter(|m| {
+                        turn.is_none_or(|t| m["authorId"] == self.me && m["meta"]["turnId"] == t)
+                    })
+                    .take(limit)
+                    .cloned()
+                    .collect();
+                let text = json!({ "messages": page }).to_string();
+                vec![json!({"jsonrpc":"2.0","id":id,"result":{
+                    "content":[{"type":"text","text":text}], "isError": false}})]
+            }
+            other => panic!("unexpected {other:?}"),
+        };
+        RunnerLinkResponse::McpResponse {
+            id: "x".into(),
+            messages,
+        }
+    }
+}
+
+/// 실측 꼴(2026-12-04 응답 시험): 턴 시작 뒤 남 32명이 먼저 답하고 내 답이 33번째 줄이었다. 스레드 첫 쪽(30줄)만 읽던 턴 뒤 확인은
+/// 그 글을 못 보고 침묵 턴으로 판정해 대리 글을 한 번 더 올렸다.
+fn crowded_thread() -> Vec<Value> {
+    let mut rows: Vec<Value> = (1..=32)
+        .map(|i| {
+            json!({"id": format!("o{i}"), "seq": 100 + i, "channelId": "c", "threadRootId": "r",
+                "authorId": format!("other-{i}"), "kind": "text", "meta": {"turnId": format!("t-other-{i}")}})
+        })
+        .collect();
+    rows.push(
+        json!({"id": "mine", "seq": 133, "channelId": "c", "threadRootId": "r",
+        "authorId": "me", "kind": "text", "meta": {"turnId": "turn-me"}}),
+    );
+    rows
+}
+
+#[test]
+fn turn_posts_see_the_33rd_row_of_a_crowded_thread() {
+    use crate::turn_posts::count_own_posts_since;
+    let thread_page = crate::turn_prepare_io::THREAD_PAGE;
+    for knows_turn in [true, false] {
+        let s = ThreadServer {
+            rows: crowded_thread(),
+            me: "me",
+            knows_turn,
+            sent: Mutex::default(),
+        };
+        let c = HarkroomMcpClient::new(&s, "v");
+        let rows = c
+            .read_turn_posts("c", Some("r"), 100, "turn-me", thread_page)
+            .unwrap();
+        assert_eq!(
+            count_own_posts_since(&rows, "me", 100, Some("turn-me")),
+            1,
+            "knows_turn={knows_turn}"
+        );
+        assert_eq!(
+            s.sent.lock().unwrap()[0],
+            json!({"channelId":"c","threadRootId":"r","since":100,"limit":TURN_POSTS_LIMIT,"turnId":"turn-me"})
+        );
+        // 옛 길(스레드 첫 쪽)은 같은 스레드에서 내 글을 못 본다 — 이 시험이 막는 사고 그대로.
+        let old = c
+            .read_thread("c", Some("r"), Some(100), thread_page)
+            .unwrap();
+        assert_eq!(count_own_posts_since(&old, "me", 100, Some("turn-me")), 0);
+    }
+}
+
+#[test]
+fn turn_posts_fall_back_to_the_thread_page_without_a_turn_id() {
+    let s = ThreadServer {
+        rows: crowded_thread(),
+        me: "me",
+        knows_turn: true,
+        sent: Mutex::default(),
+    };
+    let c = HarkroomMcpClient::new(&s, "v");
+    c.read_turn_posts("c", Some("r"), 100, "", 30).unwrap();
+    assert_eq!(
+        s.sent.lock().unwrap()[0],
+        json!({"channelId":"c","threadRootId":"r","since":100,"limit":30})
+    );
+}

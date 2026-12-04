@@ -24,6 +24,8 @@ pub const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
 pub const MCP_CLIENT_NAME: &str = "harkroom-agent";
 /// 정본 `RUNNER_OPT_IN_INBOX_REASONS`(`@harkroom/shared`).
 pub const RUNNER_OPT_IN_INBOX_REASONS: [&str; 1] = ["delegation_update"];
+/// [`HarkroomMcpClient::read_turn_posts`] 가 한 번에 묻는 줄 수 — 서버가 턴으로 거르면 한 턴의 글은 이보다 훨씬 적다.
+pub const TURN_POSTS_LIMIT: u32 = 200;
 
 /// 정본 `isUnknownTool` — 서버가 그 도구를 모른다(옛 서버). **도구 이름까지** 맞춰 본다.
 pub fn is_unknown_tool(err: &HarkroomError, name: &str) -> bool {
@@ -449,6 +451,42 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
             args["since"] = json!(s);
         }
         Self::messages_of("message.read", self.call("message.read", args)?)
+    }
+
+    /// 이 턴이 앵커(스레드, 없으면 채널)에 `since` 뒤로 쓴 글 — `message.read` 의 `turnId` 갈래. 서버가 「작성자 = 나,
+    /// `meta.turnId` = 이 턴」으로 거르므로 스레드가 아무리 길어도 첫 쪽에 갇히지 않는다(30명이 한 스레드에 답하자 33번째 줄의 내 글을
+    /// 못 보고 침묵 턴으로 판정했다). `turnId` 를 모르는 옛 서버는 그 인자를 버리고 since 뒤 [`TURN_POSTS_LIMIT`] 줄을 준다 — 셈은
+    /// 받는 쪽이 작성자·턴으로 다시 가르니(`turn_posts`) 틀리지 않고, 못 보는 범위만 옛날보다 넓다. 턴 id 가 비었거나 이 묻기가 실패하면
+    /// 옛 길(since 뒤 `fallback_limit` 줄)로 한 번 더 읽는다.
+    pub fn read_turn_posts(
+        &self,
+        channel_id: &str,
+        thread_root_id: Option<&str>,
+        since: i64,
+        turn_id: &str,
+        fallback_limit: u32,
+    ) -> Result<Vec<Value>, HarkroomError> {
+        if !turn_id.is_empty() {
+            let mut args = json!({
+                "channelId": channel_id,
+                "since": since,
+                "limit": TURN_POSTS_LIMIT,
+                "turnId": turn_id,
+            });
+            if let Some(t) = thread_root_id {
+                args["threadRootId"] = json!(t);
+            }
+            match self
+                .call("message.read", args)
+                .and_then(|v| Self::messages_of("message.read", v))
+            {
+                Ok(rows) => return Ok(rows),
+                Err(e) => {
+                    eprintln!("[mentionTurn] 턴 발화 묻기 실패 — 스레드 쪽 읽기로 돌아간다: {e}")
+                }
+            }
+        }
+        self.read_thread(channel_id, thread_root_id, Some(since), fallback_limit)
     }
 
     /// 채널 전체(스레드 답 포함)에서 seq 커서 이후.
