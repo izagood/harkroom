@@ -54,7 +54,7 @@ jobs:
           fi
 
   # Rust 서버의 DB 시험(`tests/<이름>.rs`)을 TS 없이 돈다 — 틀 DB 는 Rust 마이그레이션 실행기가 만들고, 쓰기 풀을 쓰는 시험은
-  # 그 루프의 `*_PRIVILEGES` 만 가진 역할로 돈다(`crates/harkroom-server/scripts/db-tests.sh`). 옛 `bus-e2e` 잡(TS 서버를 띄워
+  # 그 루프의 `*_PRIVILEGES` 만 가진 역할로 돈다(`crates/harkroom-server/scripts/db-tests.sh`). 시험마다 프로세스·DB 가 따로다(cargo-nextest). 옛 `bus-e2e` 잡(TS 서버를 띄워
   # 대조하던 `rustFrontDb`·`eventBusRustE2e`)은 TS 백엔드와 함께 지웠다.
   db-tests:
     runs-on: ubuntu-latest
@@ -85,6 +85,19 @@ jobs:
             ~/.cargo/git
             crates/harkroom-server/target
           key: db-tests-${{ runner.os }}-${{ hashFiles('crates/harkroom-server/Cargo.lock') }}
+      # 시험을 하나마다 프로세스 하나로 돌리는 실행기(`scripts/db-tests.sh`). 판을 고정해 받는다.
+      - name: cargo-nextest 설치
+        # GitHub 릴리스 파일을 직접 받아 sha256 고정값으로 확인한 뒤 푼다(gitleaks 와 같은 기준).
+        env:
+          NEXTEST_VERSION: 0.9.152
+          NEXTEST_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+        run: |
+          set -euo pipefail
+          tgz="$RUNNER_TEMP/cargo-nextest.tar.gz"
+          curl -LsSfo "$tgz" "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${NEXTEST_SHA256}  $tgz" | sha256sum -c -
+          tar zxf "$tgz" -C "${CARGO_HOME:-$HOME/.cargo}/bin" cargo-nextest
+          cargo nextest --version
       - run: cargo build --manifest-path crates/harkroom-server/Cargo.toml --locked --bin harkroom-server-rs
       # 시험 바이너리를 먼저 지어 둔다 — 아래 스크립트가 시험마다 컴파일을 기다리지 않게.
       - run: cargo test --manifest-path crates/harkroom-server/Cargo.toml --locked --no-run

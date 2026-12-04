@@ -1,7 +1,7 @@
 //! 원장 위임장 판정(`HARKROOM_LEDGER_MANDATE=on`, G1)이 머지 판정 길을 **끝까지** 지나는지 실제 스키마에서 본다 —
 //! 임대 읽기 → 1회 승인 확인 → 관문(`resolve_for_merge`) → 줄 소모 → 감사·카드 기록·응답.
 //! 판정 갈래는 프로세스 전역이라 한 시험 안에서 차례로 본다: 꺼짐 → 켜짐 + 남이 깨운 턴 → 켜짐 + 소유자가 깨운 턴.
-//! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다. 위임 스위치(`HARKROOM_MANDATE_ENFORCE=on`)는 `scripts/db-tests.sh` 가 넣는다.
+//! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다. 위임 스위치(`HARKROOM_MANDATE_ENFORCE=on`)는 `.config/nextest.toml` 의 시험별 설정이 넣는다.
 use harkroom_server::core::lease_read::mandate_enforced_env;
 use harkroom_server::core::ledger_mandate;
 use harkroom_server::core::merge_checks::decide_with_all_pools;
@@ -60,7 +60,7 @@ async fn merge_judgement_uses_the_thread_mandate_only_for_owner_woken_turns() {
     assert_eq!(
         mandate_enforced_env(),
         Some(true),
-        "run with HARKROOM_MANDATE_ENFORCE=on (scripts/db-tests.sh sets it)"
+        "run with HARKROOM_MANDATE_ENFORCE=on (.config/nextest.toml sets it)"
     );
     let admin = PgPool::connect(&url).await.unwrap();
     const HUMAN: &str = "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text";
