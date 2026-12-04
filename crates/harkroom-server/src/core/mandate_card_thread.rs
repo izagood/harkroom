@@ -3,14 +3,19 @@
 //! 승인 tx(요청 줄을 잠근 뒤, 잠금 순서 6단계 다음) 안에서 부른다(P3 B4a — 소유자가 아닌 사람이면 맡긴 사람으로). 순서:
 //! 7. 카드 스레드의 **머리 글을 `for update of m`** 으로 잠근다 — 이 채널의 지워지지 않은 글이고, 자동화 글이 아니며, 소유자 본인이나
 //!    그 소유자의 에이전트가 쓴 글이어야 한다(W1 불변식: 위임 키는 그런 글에만). 아니면 `None`(→ `mandate_unavailable`).
-//! 8. 머리에 위임장이 있으면 그것이 지금 유효하고(`grant_valid_mandate_owner`) 주인·맡긴 사람이 같을 때만 활동 시각을 밀어 잇는다.
-//!    없으면 위임장을 upsert(`root_message_id` 충돌이면 활동만 민다)하고 주인·맡긴 사람·끝남을 대조한 뒤 머리 글에 키를 적는다.
+//! 8. 머리 키가 살아 있는 위임장을 가리키면 그것이 지금 유효하고(`grant_valid_mandate_owner`) 주인·맡긴 사람이 같을 때만 활동 시각을
+//!    밀어 잇는다. 키가 없거나 **끝난 위임장**을 가리키면(S2 B) 새 위임장을 upsert(살아 있는 행과 충돌이면 활동만 민다 — 끝난 행은
+//!    기록으로 남고 부딪히지 않는다)하고 주인·맡긴 사람·끝남을 대조한 뒤 머리 글 키를 새 위임장으로 적는다(끝난 키는 덮어쓴다).
 //!
 //! 새로 만든 위임장은 [`Made::inserted`] 로 돌려준다 — 호출자가 같은 tx 에 `mandate.created` 감사를 쓴다(TS 는 커밋 뒤에 쓰고 실패를 삼킨다).
 //! 문장은 모두 TS 상수의 골든이다(`packages/server/test/rustSqlFragments.test.ts`).
 use super::channels::frag;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+
+/// 위임장이 끝났는가(행이 없으면 끝나지 않은 것으로 본다 — 키는 FK `on delete set null` 이라 없는 행을 가리키지 않는다).
+const MANDATE_ENDED_SQL: &str =
+    "select exists (select 1 from mandate where id = $1::uuid and ended_at is not null)";
 
 /// TS `MANDATE_IDLE_MS`(7일).
 const MANDATE_IDLE: &str = "7 days";
@@ -122,6 +127,18 @@ pub async fn mandate_for_card_thread(
     if !own_author {
         return Ok(None);
     }
+    // S2 B — 끝난 위임장을 가리키는 머리 키는 없는 것으로 본다. 그 키가 다른 스레드의 위임장이어도 같다(에이전트 글은 원인 임대의
+    // 위임 키를 스레드를 가리지 않고 받는다 — `msg_post` 의 `mandate_for_agent_post`).
+    let root_mandate = match root_mandate {
+        Some(m) => {
+            let ended: bool = sqlx::query_scalar(MANDATE_ENDED_SQL)
+                .bind(&m)
+                .fetch_one(&mut *conn)
+                .await?;
+            (!ended).then_some(m)
+        }
+        None => None,
+    };
     if let Some(m) = root_mandate {
         let cutoff: String = sqlx::query_scalar("select ($1::timestamptz - $2::interval)::text")
             .bind(now)
