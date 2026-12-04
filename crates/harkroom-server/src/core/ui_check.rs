@@ -64,7 +64,7 @@ pub fn switch_on() -> bool {
 
 /// 이 라우트가 쓰기 풀로 쓰는 권한(표, 권한) — homelab `front-rw-grants.yaml` 의 쓰기 역할에 있어야 한다. 새로 필요한 것은
 /// `message_ui_check` SELECT·INSERT·UPDATE 와 `message_ui_check_notify` SELECT·INSERT 다(나머지는 누름 길과 같다).
-/// DB 시험 `scripts/db-tests.sh` 의 `UI_CHECK_GRANTS` 가 이 표만 가진 역할로 라우트를 끝까지 돈다.
+/// DB 시험 `scripts/db-test-grants.sh` 의 `UI_CHECK_GRANTS` 가 이 표만 가진 역할로 라우트를 끝까지 돈다.
 pub const UI_CHECK_PRIVILEGES: &[(&str, &str)] = &[
     ("message_ui_check", "SELECT"),
     ("message_ui_check", "INSERT"),

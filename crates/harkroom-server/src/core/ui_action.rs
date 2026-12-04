@@ -52,7 +52,7 @@ macro_rules! db {
 
 /// 이 라우트가 쓰기 풀로 쓰는 권한(표, 권한) — homelab `front-rw-grants.yaml` 의 쓰기 역할에 있어야 한다. 새로 필요한 것은
 /// `message_ui_action` INSERT 하나다(나머지 message INSERT·칸 UPDATE·idempotency_key·inbox·wake·event_outbox 는 이미 있다). DB 시험
-/// `scripts/db-tests.sh` 의 `UI_ACTION_GRANTS` 가 이 표만 가진 역할로 라우트를 끝까지 돈다.
+/// `scripts/db-test-grants.sh` 의 `UI_ACTION_GRANTS` 가 이 표만 가진 역할로 라우트를 끝까지 돈다.
 pub const UI_ACTION_PRIVILEGES: &[(&str, &str)] = &[
     ("message", "INSERT"),
     ("idempotency_key", "INSERT"),
