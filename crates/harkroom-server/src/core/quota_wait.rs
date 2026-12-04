@@ -3,6 +3,7 @@
 //! (`turn.wake` 와 같은 꼴)을 세운다. 턴 끝 판정은 걸린 예약을 기다림으로 읽는다(`turn_end_judge`).
 //!
 //! 스위치 `HARKROOM_QUOTA_WAIT=on`(기본 꺼짐). 꺼져 있으면 실패 글은 지금처럼 의무를 닫는다.
+//! `shadow` 면 같은 판정을 하되 측정 한 줄([`KIND_QUOTA_WAIT_SHADOW`])만 남긴다 — 실패 글은 꺼졌을 때처럼 의무를 닫고 대기 줄·예약은 없다.
 //! 사람의 새 발화 없이 이어진 대기가 `turn.wake` 의 연속 상한(20)에 닿으면 더 기다리지 않고 지금처럼 닫는다([`capped`]).
 //! 풀리는 때는 서버가 정한다 — 러너가 실은 값은 [`MIN_WAIT_MS`]~[`MAX_WAIT_MS`] 안으로 자른다(턴이 스스로 건 예약의 상한과 같다).
 
@@ -17,15 +18,54 @@ pub const MIN_WAIT_MS: i64 = 60_000;
 /// 가장 늦은 깨움 — 하루. 키 상한은 다음 KST 자정이라 늘 이 안이다.
 pub const MAX_WAIT_MS: i64 = 86_400_000;
 
-/// `on` 만 켠다(대소문자·앞뒤 공백 무시).
-pub fn parse_switch(raw: Option<&str>) -> bool {
-    matches!(
-        raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
-        Some("on")
-    )
+/// 측정 종류 — 스위치가 `shadow` 일 때, 켜져 있었다면 기다림이 됐을 실패 글 한 건.
+/// `detail.wait` 는 갈래(`key_cap` | `quota`), `detail.verdict` 는 `would_wait`(대기 줄을 세웠을 것) | `capped`(연속 상한에 닿아
+/// 켜져 있어도 닫았을 것), `detail.wakeAt` 은 깨웠을 시각. 켜졌을 때는 한 스레드에 대기 줄이 하나지만 이 줄은 실패 글마다 선다.
+pub const KIND_QUOTA_WAIT_SHADOW: &str = "quota.wait_shadow";
+
+/// 스위치의 방식.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    Off,
+    /// 판정만 적는다 — 의무는 지금처럼 닫히고 대기 줄·예약은 없다.
+    Shadow,
+    On,
 }
 
-pub fn switch_from_env() -> bool {
+/// 스위치 글자 → 방식(순수, 대소문자·앞뒤 공백 무시). `shadow`·`on` 이 아니면 꺼짐이다.
+pub fn parse_switch(raw: Option<&str>) -> Switch {
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("shadow") => Switch::Shadow,
+        Some("on") => Switch::On,
+        _ => Switch::Off,
+    }
+}
+
+/// `shadow` 판정 한 번의 측정 줄(순수). 글 본문·핸들은 싣지 않는다 — id 와 갈래·시각만.
+pub fn shadow_event(
+    agent: &str,
+    channel: &str,
+    thread: &str,
+    w: Wait,
+    capped: bool,
+    now: i64,
+) -> super::measure::Event {
+    super::measure::Event {
+        kind: KIND_QUOTA_WAIT_SHADOW,
+        account_id: Some(agent.to_owned()),
+        channel_id: Some(channel.to_owned()),
+        thread_root_id: Some(thread.to_owned()),
+        ref_id: None,
+        value: None,
+        detail: Some(json!({
+            "wait": w.tag(),
+            "verdict": if capped { "capped" } else { "would_wait" },
+            "wakeAt": iso_ms(wake_at_ms(w, now)),
+        })),
+    }
+}
+
+pub fn switch_from_env() -> Switch {
     parse_switch(crate::env_once::get(&crate::env_once::QUOTA_WAIT))
 }
 
@@ -178,11 +218,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn switch_is_on_only() {
-        assert!(parse_switch(Some(" ON ")));
-        for off in [None, Some(""), Some("shadow"), Some("off"), Some("1")] {
-            assert!(!parse_switch(off), "{off:?}");
+    fn switch_reads_shadow_and_on_and_anything_else_is_off() {
+        assert_eq!(parse_switch(Some(" ON ")), Switch::On);
+        assert_eq!(parse_switch(Some(" Shadow ")), Switch::Shadow);
+        for off in [
+            None,
+            Some(""),
+            Some("off"),
+            Some("1"),
+            Some("true"),
+            Some("shadow,on"),
+        ] {
+            assert_eq!(parse_switch(off), Switch::Off, "{off:?}");
         }
+    }
+
+    #[test]
+    fn shadow_line_carries_the_verdict_and_no_text() {
+        let now = 1_796_358_008_000;
+        let e = shadow_event("a", "c", "t", Wait::KeyCap, false, now);
+        assert_eq!(e.kind, KIND_QUOTA_WAIT_SHADOW);
+        assert_eq!(e.account_id.as_deref(), Some("a"));
+        assert_eq!(e.channel_id.as_deref(), Some("c"));
+        assert_eq!(e.thread_root_id.as_deref(), Some("t"));
+        let d = e.detail.unwrap();
+        assert_eq!(d["wait"], "key_cap");
+        assert_eq!(d["verdict"], "would_wait");
+        assert_eq!(d["wakeAt"], iso_ms(1_796_396_400_000));
+        let d = shadow_event("a", "c", "t", Wait::Until(now + 120_000), true, now)
+            .detail
+            .unwrap();
+        assert_eq!(d["wait"], "quota");
+        assert_eq!(d["verdict"], "capped");
+        assert_eq!(d.as_object().unwrap().len(), 3);
     }
 
     #[test]

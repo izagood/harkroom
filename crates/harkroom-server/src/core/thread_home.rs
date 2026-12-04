@@ -27,7 +27,8 @@ use std::time::{Duration, Instant};
 
 pub const SWITCH_ENV: &str = "HARKROOM_THREAD_HOME";
 pub const MIN_VERSION_ENV: &str = "HARKROOM_MIN_OPERATOR_VERSION";
-/// 최소 판 거절 스위치 — `on` 일 때만 거절한다. 그 밖의 값·없음은 지금처럼 그림자만이다.
+/// 최소 판 거절 스위치 — `on` 일 때만 거절한다. `shadow` 는 거절했을 잡기를 적기만 한다([`KIND_OPERATOR_WOULD_REFUSE`]).
+/// 그 밖의 값·없음은 꺼짐이다.
 pub const GATE_ENV: &str = "HARKROOM_MIN_OPERATOR_GATE";
 /// 집 기기를 이만큼 못 봤으면 떠난 것으로 본다.
 pub const HOME_AWAY_SECS: i32 = 60;
@@ -42,6 +43,9 @@ pub const KIND_OPERATOR_OUTDATED: &str = "operator.outdated_shadow";
 
 /// 측정 종류 — 최소 판 아래라 거절한 잡기(`detail.reason`: `below` | `unknown`).
 pub const KIND_OPERATOR_REFUSED: &str = "operator.outdated_refused";
+/// 측정 종류 — 거절 스위치가 `shadow` 일 때, 켜져 있었다면 거절했을 잡기(`detail.reason`: `below` | `unknown`).
+/// [`KIND_OPERATOR_OUTDATED`] 와 달리 거절과 같은 판정이다 — 잡기 **전에** 보고, 이미 쥔 임대의 하트비트는 세지 않는다.
+pub const KIND_OPERATOR_WOULD_REFUSE: &str = "operator.outdated_would_refuse";
 
 /// 이 판정이 읽는 것 — 쓰기는 없다(측정 줄은 `measure` 가 자기 권한으로 쓴다).
 pub const THREAD_HOME_PRIVILEGES: &[(&str, &str)] = &[
@@ -101,15 +105,35 @@ pub fn outdated(version: Option<&str>, min: [u64; 3]) -> Option<&'static str> {
     }
 }
 
-/// 거절 스위치 글자 → 거절하는가(순수). `on` 만 켠다.
-pub fn parse_gate(raw: Option<&str>) -> bool {
-    matches!(
-        raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
-        Some("on")
-    )
+/// 거절 스위치의 방식.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    Off,
+    /// 판정만 적는다 — 거절도 알림도 없다.
+    Shadow,
+    On,
 }
 
-pub fn gate_from_env() -> bool {
+impl Gate {
+    pub fn label(self) -> &'static str {
+        match self {
+            Gate::Off => "off",
+            Gate::Shadow => "shadow",
+            Gate::On => "on",
+        }
+    }
+}
+
+/// 거절 스위치 글자 → 방식(순수, 대소문자·앞뒤 공백 무시). `shadow`·`on` 이 아니면 꺼짐이다.
+pub fn parse_gate(raw: Option<&str>) -> Gate {
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("shadow") => Gate::Shadow,
+        Some("on") => Gate::On,
+        _ => Gate::Off,
+    }
+}
+
+pub fn gate_from_env() -> Gate {
     parse_gate(crate::env_once::get(&crate::env_once::MIN_OPERATOR_GATE))
 }
 
@@ -169,6 +193,7 @@ pub async fn gate_read(
 
 /// 잡기 **전에** 부른다 — `Some` 이면 409 `operator_outdated` 로 거절한다. 꺼져 있거나(스위치·최소 판·권한) 오퍼레이터를
 /// 거치지 않은 요청이면 `None`. 읽기가 실패해도 `None`(로그 한 줄).
+/// 스위치가 `shadow` 면 같은 판정을 하되 측정 한 줄([`KIND_OPERATOR_WOULD_REFUSE`])만 남기고 언제나 `None` 이다 — 거절·알림 없음.
 pub async fn gate(
     agent: &str,
     channel: &str,
@@ -179,9 +204,11 @@ pub async fn gate(
     let (Some(pool), Some(operator)) = (POOL.get(), operator) else {
         return None;
     };
-    if !gate_from_env() {
+    let mode = gate_from_env();
+    if mode == Gate::Off {
         return None;
     }
+    let shadow = mode == Gate::Shadow;
     let min = min_version_from_env()?;
     let ask = Ask {
         agent,
@@ -194,17 +221,22 @@ pub async fn gate(
         Ok(None) => None,
         Ok(Some(refused)) => {
             // 그림자 줄과 열쇠가 겹치지 않게 오퍼레이터 칸에 표지를 붙인다.
+            let tag = if shadow { "would_refuse" } else { "refused" };
             let key = (
                 agent.to_owned(),
                 root.to_owned(),
-                format!("refused:{operator}"),
+                format!("{tag}:{operator}"),
             );
             if due(key, Instant::now()) {
-                super::measure::record(refused_event(&refused, ask));
-                // 그 기기 소유자에게 알린다(기다리지 않는다 — 같은 기기·최소 판은 글 쓰기 멱등 열쇠가 한 줄로 막는다).
-                super::operator_outdated_notice::notify(agent, operator, &refused);
+                if shadow {
+                    super::measure::record(would_refuse_event(&refused, ask));
+                } else {
+                    super::measure::record(refused_event(&refused, ask));
+                    // 그 기기 소유자에게 알린다(기다리지 않는다 — 같은 기기·최소 판은 글 쓰기 멱등 열쇠가 한 줄로 막는다).
+                    super::operator_outdated_notice::notify(agent, operator, &refused);
+                }
             }
-            Some(refused)
+            (!shadow).then_some(refused)
         }
         Err(err) => {
             eprintln!(
@@ -218,8 +250,17 @@ pub async fn gate(
 
 /// 거절 한 번의 측정 줄(순수).
 pub fn refused_event(r: &Refused, ask: Ask<'_>) -> super::measure::Event {
+    gate_event(KIND_OPERATOR_REFUSED, r, ask)
+}
+
+/// `shadow` 에서 거절했을 잡기 한 번의 측정 줄(순수) — 거절 줄과 칸이 같고 종류만 다르다.
+pub fn would_refuse_event(r: &Refused, ask: Ask<'_>) -> super::measure::Event {
+    gate_event(KIND_OPERATOR_WOULD_REFUSE, r, ask)
+}
+
+fn gate_event(kind: &'static str, r: &Refused, ask: Ask<'_>) -> super::measure::Event {
     super::measure::Event {
-        kind: KIND_OPERATOR_REFUSED,
+        kind,
         account_id: Some(ask.agent.to_owned()),
         channel_id: Some(ask.channel.to_owned()),
         thread_root_id: Some(ask.root.to_owned()),
@@ -459,17 +500,43 @@ mod tests {
     }
 
     #[test]
-    fn gate_is_on_only_when_named_on() {
+    fn gate_reads_shadow_and_on_and_anything_else_is_off() {
         for (raw, want) in [
-            (None, false),
-            (Some(""), false),
-            (Some("shadow"), false),
-            (Some("1"), false),
-            (Some("true"), false),
-            (Some(" ON "), true),
+            (None, Gate::Off),
+            (Some(""), Gate::Off),
+            (Some("off"), Gate::Off),
+            (Some("1"), Gate::Off),
+            (Some("true"), Gate::Off),
+            (Some("shadow,on"), Gate::Off),
+            (Some(" Shadow "), Gate::Shadow),
+            (Some(" ON "), Gate::On),
         ] {
             assert_eq!(parse_gate(raw), want, "{raw:?}");
         }
+        assert_eq!(Gate::Shadow.label(), "shadow");
+    }
+
+    #[test]
+    fn would_refuse_line_matches_the_refused_line_except_for_its_kind() {
+        let ask = Ask {
+            agent: "a",
+            channel: "c",
+            root: "r",
+            holder: "h",
+            operator: "o",
+        };
+        let r = Refused {
+            reason: "below",
+            version: Some("0.5.99".into()),
+            min: "0.5.100".into(),
+        };
+        let (shadow, real) = (would_refuse_event(&r, ask), refused_event(&r, ask));
+        assert_eq!(shadow.kind, KIND_OPERATOR_WOULD_REFUSE);
+        assert_eq!(real.kind, KIND_OPERATOR_REFUSED);
+        assert_ne!(shadow.kind, KIND_OPERATOR_OUTDATED);
+        assert_eq!(shadow.ref_id.as_deref(), Some("o"));
+        assert_eq!(shadow.detail, real.detail);
+        assert_eq!(shadow.detail.unwrap()["min"], "0.5.100");
     }
 
     #[test]
