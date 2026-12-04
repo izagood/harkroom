@@ -917,7 +917,9 @@ pub async fn answer_fail(
         put_credential(&mut meta, &c);
     }
     let hook = awaiting.map(|account| GateNotify { account });
-    post_with(
+    // s362 — 러너가 스스로 올리는 실패 글은 원인 헤더가 없다. 그 턴을 띄운 글(`mentionId`)을 의무 고르기에만 넘긴다.
+    let duty_cause = f.mention_id.clone();
+    post_full(
         st,
         me,
         f.args,
@@ -934,6 +936,9 @@ pub async fn answer_fail(
         None,
         None,
         hook.as_ref(),
+        None,
+        None,
+        duty_cause.as_deref(),
     )
     .await
 }
@@ -1145,6 +1150,7 @@ async fn post_service(
         server_notice: false,
         closes_delegation: false,
         result_step: None,
+        duty_cause: None,
         call_obligation: None,
         tool_call: false,
         delegation: None,
@@ -1418,6 +1424,7 @@ async fn post_with(
         gate,
         None,
         None,
+        None,
     )
     .await
 }
@@ -1443,6 +1450,7 @@ async fn post_full(
     gate: Option<&GateNotify>,
     call: Option<&CallTargets>,
     oblige: Option<&CallOblige<'_>>,
+    duty_cause: Option<&str>,
 ) -> Option<String> {
     // TS `if (mirrorOf) await syncAskMirrors(pool, mirrorOf)` — 검사와 발행 사이에 원본이 정해졌으면 새 거울을 곧바로 닫는다.
     let mirror_root = meta
@@ -1492,6 +1500,8 @@ async fn post_full(
             Some(PlanHook::Complete(step)) => Some(step),
             _ => None,
         },
+        // s362 — 러너가 올리는 실패 글의 `mentionId`(오퍼레이터를 거친 요청만). 닫을 의무를 고를 때 막는 쪽으로만 쓴다.
+        duty_cause: duty_cause.filter(|_| operator),
         call_obligation: oblige.map(|o| delegate_write::CallObligation {
             targets: o.targets,
             unreachable: o.unreachable,
@@ -2225,14 +2235,21 @@ pub async fn answer_call(
     }
     if targets.agents.is_empty() {
         let names: Vec<String> = targets.not_called.iter().map(|(h, _)| h.clone()).collect();
-        return Some(refuse(
-            "not_callable",
+        // s362 ③ — 대상이 나 하나뿐이면 까닭을 말한다: 자기 조각은 `expect: "report"` 로만 선다(reply·none 은 자기에게 못 건다).
+        let only_self = !targets.not_called.is_empty()
+            && targets.not_called.iter().all(|(_, why)| *why == "self");
+        let text = if only_self {
+            format!(
+                "cannot call: {} — that is yourself. To split your own work into a piece, call yourself with expect: \"report\"",
+                names.join(", ")
+            )
+        } else {
             format!(
                 "cannot call: {} — not an agent you can call",
                 names.join(", ")
-            ),
-            names,
-        ));
+            )
+        };
+        return Some(refuse("not_callable", text, names));
     }
     // 의무는 접속한 담당에게만 선다 — 접속하지 않은 대상은 부르지 않고 `notCalled` 에 싣는다.
     let mut unreachable: Vec<String> = Vec::new();
@@ -2410,6 +2427,7 @@ pub async fn answer_call(
         None,
         Some(&targets),
         oblige.as_ref(),
+        None,
     )
     .await
 }
