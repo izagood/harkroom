@@ -2747,6 +2747,7 @@ export const en = {
   'execCred.loading': "Loading credentials…",
   'execCred.loadFailed': "Could not load credentials — the server may not have this feature enabled.",
   'execCred.saveFailed': "Could not change it — only this agent's owner can edit.",
+  'execCred.orderStale': "The list changed — reloaded. Reorder again.",
   'execCred.readOnly': "Only this agent's owner can edit.",
   'execCred.group.key': "API key links",
   'execCred.group.pool': "Subscription pools",

@@ -1686,6 +1686,7 @@ export const ko = {
   'execCred.loading': "자격을 불러오는 중…",
   'execCred.loadFailed': "자격을 불러오지 못했다 — 서버가 이 기능을 켜지 않았을 수 있다.",
   'execCred.saveFailed': "바꾸지 못했다 — 이 에이전트의 소유자만 고칠 수 있다.",
+  'execCred.orderStale': "목록이 바뀌었다 — 다시 불러왔다. 순서를 다시 바꿔라.",
   'execCred.readOnly': "이 에이전트의 소유자만 고칠 수 있다.",
   'execCred.group.key': "API 키 연결",
   'execCred.group.pool': "구독 풀",

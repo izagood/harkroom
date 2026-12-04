@@ -141,6 +141,28 @@ describe('AgentExecCredentials', () => {
       expect(api.setAgentExecCredentialOrder).not.toHaveBeenCalled();
     });
 
+    it('옛 서버에서 기본이 없는 목록이면 첫 줄에 「기본」·「지금 씀」을 붙이지 않는다(R6)', async () => {
+      setup([{ ...K1, isDefault: false }, { ...P1, isDefault: false }]);
+      await screen.findByTestId('exec-credentials-order');
+      expect(screen.queryByTestId('exec-credential-default-badge')).toBeNull();
+      expect(screen.getByTestId('exec-credential-k1').getAttribute('data-now')).toBe('false');
+      // 기본이 없으니 두 줄 모두 「맨 위로」(= 기본 정하기)가 선다.
+      expect(screen.getByTestId('exec-credential-top-k1')).toBeTruthy();
+      expect(screen.getByTestId('exec-credential-top-p1')).toBeTruthy();
+    });
+
+    it('순서 저장이 400 이면 「목록이 바뀌었다」고 적고 다시 읽는다, 그 밖의 실패는 소유자 문구다(R6)', async () => {
+      const api = setup([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }], {
+        setAgentExecCredentialOrder: vi.fn(async () => { throw new ApiError(400, 'bad_order', 'bad_order'); }),
+      });
+      fireEvent.click(await screen.findByTestId('exec-credential-down-p1'));
+      await screen.findByTestId('exec-credentials-stale');
+      expect(screen.queryByTestId('exec-credentials-save-failed')).toBeNull();
+      expect((api.agentExecCredentials as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThanOrEqual(2);
+      fireEvent.click(screen.getByTestId('exec-credential-remove-k1'));
+      await waitFor(() => expect(api.disallowAgentExecCredential).toHaveBeenCalled());
+    });
+
     it('안 넣은 줄은 「추가」로 넣는다, 하네스가 안 맞으면 꺼져 있다', async () => {
       const api = setup([{ ...P1, position: 0, isDefault: true }], {
         execCredentials: vi.fn(async () => [K1, cred('r1', 'key', { harnesses: ['codex'] }), P1, LOCAL]),
