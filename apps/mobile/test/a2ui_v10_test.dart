@@ -297,7 +297,7 @@ void main() {
   });
 
   test('시각 범위 문구 ko·en', () {
-    expect(stringsFor('ko').a2uiTimeOutOfRange('09:00', '12:00'), '09:00~12:00 사이로 골라 주세요');
+    expect(stringsFor('ko').a2uiTimeOutOfRange('09:00', '12:00'), '09:00~12:00 사이로 고른다');
     expect(stringsFor('en').a2uiTimeOutOfRange('09:00', '12:00'), 'Pick a time between 09:00 and 12:00');
   });
 
@@ -314,6 +314,19 @@ void main() {
     // 안전한 부분집합 밖(그룹 반복·인라인 플래그)은 평가하지 않고 검사 실패.
     expect(check({'call': 'regex', 'args': {'value': {'path': '/s'}, 'pattern': r'^(a+)+$'}}), isFalse);
     expect(check({'call': 'regex', 'args': {'value': {'path': '/s'}, 'pattern': r'(?i)A'}}), isFalse);
+    // 시작 고정이 아니거나 맨 바깥 가지는 평가하지 않는다.
+    expect(check({'call': 'regex', 'args': {'value': {'path': '/s'}, 'pattern': r'a'}}), isFalse);
+    expect(check({'call': 'regex', 'args': {'value': {'path': '/s'}, 'pattern': r'^x|a'}}), isFalse);
+    // 같은 (패턴, 값)은 메모에서 꺼낸다.
+    a2uiRegexMemoClear();
+    expect(a2uiRegexTest(r'^[a-z]{1,9}$', 'memo'), isTrue);
+    expect(a2uiRegexTest(r'^[a-z]{1,9}$', 'memo'), isTrue);
+    expect(a2uiRegexMemoSize, 1);
+    expect(a2uiRegexTest(r'^[a-z]{1,9}$', 'Memo'), isFalse);
+    expect(a2uiRegexMemoSize, 2);
+    // 경로 예약어 마디는 바인딩이 아니다.
+    expect(a2uiBindingPath({'path': '/form/__proto__'}), isNull);
+    expect(a2uiBindingPath({'path': '/form/protoType2'}), '/form/protoType2');
     expect(check({'call': 'length', 'args': {'value': {'path': '/s'}, 'max': 2}}), isFalse);
     expect(check({'call': 'numeric', 'args': {'value': {'path': '/n'}, 'min': 0, 'max': 2000}}), isTrue);
     expect(

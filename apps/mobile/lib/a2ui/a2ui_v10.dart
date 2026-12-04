@@ -61,9 +61,35 @@ class A2uiDataModel {
   }
 }
 
+/// regex 결과 메모 — 그릴 때마다 같은 (패턴, 값)을 다시 돌리지 않는다. 값이 바뀐 칸만 새로 평가된다.
+final _regexMemo = <String, bool>{};
+const _regexMemoMax = 256;
+
+/// 안전한 부분집합을 지난 패턴을 값에 맞춰 본다(메모). 예외면 false.
+bool a2uiRegexTest(String pattern, String value) {
+  final key = '$pattern\u0000$value';
+  final hit = _regexMemo[key];
+  if (hit != null) return hit;
+  bool r;
+  try {
+    r = RegExp(pattern, unicode: true).hasMatch(value);
+  } catch (_) {
+    r = false;
+  }
+  if (_regexMemo.length >= _regexMemoMax) _regexMemo.remove(_regexMemo.keys.first);
+  _regexMemo[key] = r;
+  return r;
+}
+
+/// 메모를 비운다(시험용).
+void a2uiRegexMemoClear() => _regexMemo.clear();
+
+/// 메모에 든 항목 수(시험용).
+int get a2uiRegexMemoSize => _regexMemo.length;
+
 /// `{path}` 바인딩의 경로. 아니면 null.
 String? a2uiBindingPath(Object? v) =>
-    v is Map && v.length == 1 && v['path'] is String && a2uiBindingPathRe.hasMatch(v['path'] as String) ? v['path'] as String : null;
+    v is Map && v.length == 1 && v['path'] is String && a2uiBindingPathOk(v['path'] as String) ? v['path'] as String : null;
 
 /// 값 하나를 푼다 — `{path}` 는 모델에서, `{call,args}` 는 함수로, 나머지는 그대로.
 Object? a2uiResolve(Object? v, A2uiDataModel dm, [int depth = 0]) {
@@ -105,11 +131,7 @@ Object? a2uiCall(Map call, A2uiDataModel dm, [int depth = 0]) {
       final p = args['pattern'];
       // 계약의 안전한 부분집합만 평가한다(옛 서버가 저장한 패턴이 와도). 아니면·예외면 검사 실패.
       if (p is! String || !a2uiRegexPatternSafe(p)) return false;
-      try {
-        return RegExp(p, unicode: true).hasMatch(a2uiPlain(arg('value')));
-      } catch (_) {
-        return false;
-      }
+      return a2uiRegexTest(p, a2uiPlain(arg('value')));
     case 'length':
       final n = a2uiPlain(arg('value')).runes.length;
       final mn = args['min'], mx = args['max'];
