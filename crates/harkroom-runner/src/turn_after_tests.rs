@@ -284,3 +284,58 @@ fn quit_early_fails_retryable_with_mention_and_masked_last_said() {
         );
     }
 }
+
+#[test]
+fn silent_turn_with_declared_done_only_reacts() {
+    // 글 없이 끝 선언(objective done)만 남긴 턴 — 실패 줄·대리 글 없이 ✅ 만 단다(사람·에이전트가 부른 턴 모두).
+    for caller in [NudgeCaller::Human, NudgeCaller::Agent] {
+        let mut io = Fake {
+            silent: SilentSaid {
+                last_said: Some("완료. 기억에 저장했다.".into()),
+                screen_ended: true,
+                declared_done: true,
+                ..SilentSaid::default()
+            },
+            ..Fake::default()
+        };
+        apply_after_turn(&plan(SilentPath::SilentTurn), &facts(caller), &mut io).unwrap();
+        assert_eq!(
+            io.calls,
+            vec!["silent_said", "off_anchor", "react c men ✅"],
+            "{caller:?}"
+        );
+        assert!(io.logs[0].contains("끝 선언"), "{:?}", io.logs);
+    }
+}
+
+#[test]
+fn silent_turn_without_declared_done_still_fails_the_human_call() {
+    // 선언이 없으면 예전과 같다 — 사람이 부른 턴은 「답을 남기지 못하고」 줄.
+    let mut io = Fake::default();
+    apply_after_turn(
+        &plan(SilentPath::SilentTurn),
+        &facts(NudgeCaller::Human),
+        &mut io,
+    )
+    .unwrap();
+    assert!(io.calls[2].starts_with("post c Some(\"root\") 답을 남기지 못하고"));
+}
+
+#[test]
+fn declared_done_does_not_hide_an_off_anchor_answer() {
+    let mut io = Fake {
+        off: Some("다른 스레드에 답했다".into()),
+        silent: SilentSaid {
+            declared_done: true,
+            ..SilentSaid::default()
+        },
+        ..Fake::default()
+    };
+    apply_after_turn(
+        &plan(SilentPath::SilentTurn),
+        &facts(NudgeCaller::Human),
+        &mut io,
+    )
+    .unwrap();
+    assert_eq!(io.calls[2], "post c Some(\"root\") 다른 스레드에 답했다");
+}

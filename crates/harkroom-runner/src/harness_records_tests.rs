@@ -363,6 +363,7 @@ fn opencode_commands_run_in_workspace() {
         cwd: None,
         codex_sessions_dir: Some(&tmp.0),
         opencode: call,
+        pi_home: None,
     };
     assert_eq!(
         read_harness_last_said(AgentHarness::Opencode, &opts).as_deref(),
@@ -401,6 +402,7 @@ fn codex_last_said_via_session_file() {
         cwd: None,
         codex_sessions_dir: Some(&sessions),
         opencode: call,
+        pi_home: None,
     };
     assert_eq!(
         read_harness_last_said(AgentHarness::Codex, &opts).as_deref(),
@@ -443,4 +445,159 @@ fn opencode_session_id_shape_is_checked_before_argv() {
     ] {
         assert!(!is_opencode_session_id(bad), "{bad}");
     }
+}
+
+// ───────────────────────── pi 세션 기록 ─────────────────────────
+
+/// pi 세션 기록 한 줄(실측 꼴 — 2026-12 pi 세션 jsonl 의 `type: message` 줄).
+fn pi_msg(at: i64, message: serde_json::Value) -> serde_json::Value {
+    json!({ "type": "message", "id": "a1", "parentId": "a0", "timestamp": iso(at), "message": message })
+}
+
+fn pi_turn(done_result: &str, last: serde_json::Value) -> String {
+    jl(&[
+        json!({ "type": "session", "timestamp": iso(T0) }),
+        pi_msg(
+            T0 + 1000,
+            json!({ "role": "user", "content": [{ "type": "text", "text": "부름" }] }),
+        ),
+        pi_msg(
+            T0 + 2000,
+            json!({
+                "role": "assistant", "stopReason": "toolUse",
+                "content": [
+                    { "type": "thinking", "thinking": "생각" },
+                    { "type": "text", "text": "저장했다." },
+                    { "type": "toolCall", "id": "t1", "name": "mcp__harkroom__objective_set",
+                      "arguments": { "objective": "done" } }
+                ]
+            }),
+        ),
+        pi_msg(
+            T0 + 3000,
+            json!({
+                "role": "toolResult", "toolCallId": "t1", "toolName": "mcp__harkroom__objective_set",
+                "content": [{ "type": "text", "text": done_result }],
+                "details": { "server": "harkroom", "tool": "objective.set" }, "isError": false
+            }),
+        ),
+        pi_msg(T0 + 4000, last),
+    ])
+}
+
+fn pi_stop(text: &str) -> serde_json::Value {
+    json!({
+        "role": "assistant", "stopReason": "stop",
+        "content": [{ "type": "thinking", "thinking": "끝" }, { "type": "text", "text": text }]
+    })
+}
+
+const DONE_OK: &str = r#"{"objective":"done","ok":true,"workId":"w1"}"#;
+
+#[test]
+fn pi_session_last_said_is_the_final_assistant_text() {
+    let text = pi_turn(DONE_OK, pi_stop("\n\n완료. 기억에 저장했다."));
+    assert_eq!(
+        last_said_from_pi_session(&text, T0).as_deref(),
+        Some("완료. 기억에 저장했다.")
+    );
+    // 이 턴 앞의 기록이면 끝말이 아니다.
+    assert_eq!(last_said_from_pi_session(&text, T0 + 5000), None);
+    // 마지막이 도구 결과·도구를 부르며 멈춘 assistant 면 아직 끝말이 없다.
+    let working = pi_turn(
+        DONE_OK,
+        json!({ "role": "toolResult", "content": [{ "type": "text", "text": "{}" }] }),
+    );
+    assert_eq!(last_said_from_pi_session(&working, T0), None);
+    let calling = pi_turn(
+        DONE_OK,
+        json!({ "role": "assistant", "stopReason": "toolUse", "content": [{ "type": "text", "text": "더" }] }),
+    );
+    assert_eq!(last_said_from_pi_session(&calling, T0), None);
+    // 글 조각이 없으면(생각만) 끝말도 없다.
+    let empty = pi_turn(
+        DONE_OK,
+        json!({ "role": "assistant", "stopReason": "stop", "content": [{ "type": "thinking", "thinking": "x" }] }),
+    );
+    assert_eq!(last_said_from_pi_session(&empty, T0), None);
+}
+
+#[test]
+fn pi_session_done_counts_only_an_accepted_objective_set() {
+    let text = pi_turn(DONE_OK, pi_stop("완료."));
+    assert!(pi_session_declared_done(&text, T0));
+    // 앞 턴의 선언은 이 턴의 것이 아니다.
+    assert!(!pi_session_declared_done(&text, T0 + 3500));
+    // 거절됐거나 waiting 이면 끝 선언이 아니다.
+    for body in [
+        r#"{"error":{"code":"objective_open","message":"x"}}"#,
+        r#"{"objective":"waiting","ok":true}"#,
+        r#"{"objective":"done","ok":false}"#,
+        "not json",
+    ] {
+        assert!(
+            !pi_session_declared_done(&pi_turn(body, pi_stop("끝")), T0),
+            "{body}"
+        );
+    }
+    // 다른 도구의 같은 꼴 결과는 세지 않는다.
+    let other = pi_turn(DONE_OK, pi_stop("끝"))
+        .replace("objective.set", "memory.set")
+        .replace("mcp__harkroom__objective_set", "mcp__harkroom__memory_set");
+    assert!(!pi_session_declared_done(&other, T0));
+}
+
+#[test]
+fn pi_records_are_read_from_the_turn_pi_home_only() {
+    let home = TempDir::new();
+    let sessions = home.0.join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(
+        sessions.join(format!("2026-09-21T14-13-20-000Z_{ID}.jsonl")),
+        pi_turn(DONE_OK, pi_stop("완료.")),
+    )
+    .unwrap();
+    let env = Env::new();
+    let opts = |pi_home| HarnessLastSaidOpts {
+        session_id: Some(ID),
+        since_ms: T0,
+        codex_sessions_dir: None,
+        cwd: None,
+        opencode: OpencodeCall {
+            command: Path::new("/nonexistent"),
+            env: &env,
+            cwd: Path::new("/nonexistent"),
+        },
+        pi_home,
+    };
+    assert_eq!(
+        read_harness_last_said(AgentHarness::Pi, &opts(Some(&home.0))).as_deref(),
+        Some("완료.")
+    );
+    assert_eq!(read_harness_last_said(AgentHarness::Pi, &opts(None)), None);
+    assert!(read_harness_declared_done(
+        AgentHarness::Pi,
+        Some(ID),
+        Some(&home.0),
+        T0
+    ));
+    assert!(!read_harness_declared_done(
+        AgentHarness::Pi,
+        None,
+        Some(&home.0),
+        T0
+    ));
+    assert!(!read_harness_declared_done(
+        AgentHarness::Pi,
+        Some(ID),
+        None,
+        T0
+    ));
+    // pi 기록을 읽는 하네스는 pi 뿐이다.
+    assert!(!read_harness_declared_done(
+        AgentHarness::Codex,
+        Some(ID),
+        Some(&home.0),
+        T0
+    ));
 }

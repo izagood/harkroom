@@ -186,6 +186,7 @@ fn no_report(_s: &[String], _t: i64) {}
 
 fn watch<'a>() -> MentionWatchInputs<'a> {
     MentionWatchInputs {
+        pi_home: None,
         key: "k".into(),
         me_id: "me".into(),
         channel_id: "c".into(),

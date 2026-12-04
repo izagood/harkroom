@@ -341,6 +341,8 @@ where
             omp_home: c.omp.as_ref().map(|o| o.home.clone()),
             // codex 끝말(rollout)은 러너 codex 홈에서만 찾는다(정본 `codexSessionsDir(deps.codexHome)`).
             codex_home: c.codex.as_ref().map(|x| x.home.clone()),
+            // pi 기록(`sessions/`)은 이 턴의 pi 홈(API 키 연결이면 스레드 홈)에서만 찾는다 — 띄울 때 쓰는 홈과 같은 계산.
+            pi_home: crate::mention_parts::turn_pi_home_for(harness, c.pi.as_ref(), None, &key),
             // 작업 폴더를 정한 뒤 채운다(아래).
             opencode: None,
             workspace_dir: None,

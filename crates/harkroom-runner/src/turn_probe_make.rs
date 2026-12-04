@@ -122,6 +122,7 @@ pub fn lane_harness_said(
     codex_home: Option<&Path>,
     opencode: Option<&OpencodeQuery>,
     cwd: Option<&Path>,
+    pi_home: Option<&Path>,
 ) -> Option<String> {
     let record = last_said_record_of(harness)?;
     let codex_dir = codex_home.map(crate::codex_home::codex_sessions_dir);
@@ -144,6 +145,7 @@ pub fn lane_harness_said(
             codex_sessions_dir: codex_dir.as_deref(),
             cwd,
             opencode: oc.call(),
+            pi_home,
         },
     )
 }
@@ -160,6 +162,8 @@ pub struct ProbeLoopConfig<'a, L: RunnerLink> {
     pub omp_home: Option<PathBuf>,
     /// codex 격리 홈 — lane 턴의 codex 끝말([`lane_harness_said`])을 찾는 자리. 그 밖은 `None`.
     pub codex_home: Option<PathBuf>,
+    /// 이 턴의 pi 홈(API 키 연결이면 스레드 홈) — pi 끝말·끝 선언을 그 `sessions/` 에서 읽는다. 그 밖은 `None`.
+    pub pi_home: Option<PathBuf>,
     /// opencode·kilo 차례 끝 조회 자리([`opencode_query`]). 그 밖의 하네스는 `None`.
     pub opencode: Option<Arc<OpencodeQuery>>,
     /// 그 스레드의 작업 폴더 — 화면 끝을 기록으로 확인할 때(codex 첫 턴) 세션을 이 폴더로 찾는다.
@@ -334,6 +338,7 @@ pub fn probe_make<'a, L: RunnerLink + 'a>(
             let said_records = records_of(c, ctx);
             let (lane_said, codex_home) = (c.lane_tui, c.codex_home.clone());
             let said_cwd = c.workspace_dir.clone();
+            let said_pi_home = c.pi_home.clone();
             let (key, me, ch2, root2, start_seq, turn_id) = (
                 c.key.clone(),
                 c.me_id.clone(),
@@ -366,6 +371,7 @@ pub fn probe_make<'a, L: RunnerLink + 'a>(
                                     codex_home.as_deref(),
                                     r.opencode.as_deref(),
                                     said_cwd.as_deref(),
+                                    said_pi_home.as_deref(),
                                 )
                             })
                             .flatten()
@@ -442,6 +448,7 @@ pub fn probe_make<'a, L: RunnerLink + 'a>(
                     let r = records_of(c, ctx);
                     let codex_home = c.codex_home.clone();
                     let cwd = c.workspace_dir.clone();
+                    let pi_home = c.pi_home.clone();
                     Box::new(move || {
                         lane_harness_said(
                             r.harness,
@@ -450,6 +457,19 @@ pub fn probe_make<'a, L: RunnerLink + 'a>(
                             codex_home.as_deref(),
                             r.opencode.as_deref(),
                             cwd.as_deref(),
+                            pi_home.as_deref(),
+                        )
+                    })
+                },
+                read_harness_done: {
+                    let r = records_of(c, ctx);
+                    let pi_home = c.pi_home.clone();
+                    Box::new(move || {
+                        crate::harness_records::read_harness_declared_done(
+                            r.harness,
+                            r.session_id.as_deref(),
+                            pi_home.as_deref(),
+                            r.since_ms,
                         )
                     })
                 },

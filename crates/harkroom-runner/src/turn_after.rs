@@ -30,6 +30,8 @@ pub struct SilentSaid {
     pub record_answer: Option<String>,
     /// 화면으로 끝을 알았다(`recordSaid === null && end.screenEnded`).
     pub screen_ended: bool,
+    /// 하네스 기록이 이 턴의 끝 선언(`objective.set` done)을 말한다 — 글은 없어도 맡은 일을 끝냈다고 서버에 남긴 턴이다.
+    pub declared_done: bool,
 }
 
 /// 이 턴의 고정 사실. 비밀을 담으므로 `Debug` 를 달지 않는다.
@@ -187,6 +189,17 @@ pub fn apply_after_turn(
 fn silent_turn(f: &AfterFacts<'_>, io: &mut impl AfterIo) -> Result<(), String> {
     let said = io.silent_said();
     let off = io.off_anchor();
+    // 끝 선언(`objective.set` done)을 남긴 턴은 말없이 끝난 턴이 아니다 — 실패 줄·대리 글 없이 ✅ 만 단다.
+    // 다른 스레드에 답한 정황이 있으면 그 링크가 더 쓸모 있으니 아래 갈래로 간다.
+    if said.declared_done && off.is_none() {
+        let line = quoted_line(said.last_said.as_deref(), f.pat, f.secrets);
+        io.log(&format!(
+            "[mentionTurn] {}: 글 없이 끝 선언(objective done)으로 끝났다 — ✅ 만 단다{}",
+            f.key,
+            said_tail(&line)
+        ));
+        return io.react(f.channel_id, f.mention_id, SILENT_ACK_EMOJI);
+    }
     let notice = silent_turn_notice(&SilentTurnInput {
         caller: f.caller,
         last_said: said.last_said.as_deref(),

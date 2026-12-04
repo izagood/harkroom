@@ -267,6 +267,8 @@ pub struct AfterCtx {
     pub screen_said: Option<String>,
     /// 화면으로 끝을 안 턴의 하네스 기록 끝말(`end.screen_record_said`).
     pub screen_record_said: Option<String>,
+    /// 화면으로 끝을 안 턴의 하네스 기록이 끝 선언(`objective.set` done)을 말했다(`end.screen_record_done`).
+    pub screen_record_done: bool,
     /// PTY 손잡이가 섰었다(정본 `end.controls !== null`) — 혼자 꺼진 턴 판정(`quit_before_finishing`)의 재료.
     pub had_pty: bool,
     /// 러너가 이 턴을 거뒀다(정본 `end.reclaimed`).
@@ -1488,6 +1490,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             screen_ended,
             screen_said,
             screen_record_said,
+            screen_record_done,
             had_pty,
             reclaimed,
             finished,
@@ -1498,6 +1501,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 w.end.screen_ended,
                 w.end.screen_said.clone(),
                 w.end.screen_record_said.clone(),
+                w.end.screen_record_done,
                 w.end.has_controls,
                 w.end.reclaimed,
                 w.end.finished,
@@ -1511,6 +1515,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 screen_ended,
                 screen_said,
                 screen_record_said,
+                screen_record_done,
                 had_pty,
                 reclaimed,
                 finished,
