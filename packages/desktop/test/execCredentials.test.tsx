@@ -120,6 +120,37 @@ describe('AgentExecCredentials', () => {
       expect(screen.queryByTestId('exec-credentials-head-down')).toBeNull();
     });
 
+    it('지금 쓰이는 줄의 종류를 알린다 — 키 줄이 1번이고 stdio MCP 가 붙어 있으면 목록에 경고', async () => {
+      const mount = (allowed: ExecCredentialRow[], laneActive = false) => {
+        const onHead = vi.fn();
+        setController(new Controller(fakeApi({
+          execCredentials: vi.fn(async () => [K1, DEAD, P1, LOCAL]),
+          agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: allowed })),
+        } as never)));
+        render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit laneActive={laneActive} onHead={onHead} stdioServers={['files']} />);
+        return onHead;
+      };
+      const keyFirst = mount([{ ...K1, position: 0, isDefault: true }, { ...P1, position: 1 }]);
+      expect((await screen.findByTestId('exec-credentials-stdio-warn')).textContent).toContain('files');
+      expect(keyFirst).toHaveBeenLastCalledWith('key');
+      cleanup();
+      // 풀 줄이 1번이면 키는 안 쓰인다 — 경고 없음.
+      const poolFirst = mount([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }]);
+      await screen.findByTestId('exec-credentials-order');
+      expect(screen.queryByTestId('exec-credentials-stdio-warn')).toBeNull();
+      expect(poolFirst).toHaveBeenLastCalledWith('pool');
+      cleanup();
+      // 못 쓰는 키 줄이 1번이면 쓰이는 줄이 없다.
+      const dead = mount([{ ...DEAD, position: 0, isDefault: true }, { ...P1, position: 1 }]);
+      await screen.findByTestId('exec-credentials-order');
+      expect(dead).toHaveBeenLastCalledWith(null);
+      cleanup();
+      // 기기 설정이 이기는 동안은 띠가 경고한다 — 목록에는 안 선다.
+      mount([{ ...K1, position: 0, isDefault: true }], true);
+      await screen.findByTestId('exec-credentials-order');
+      expect(screen.queryByTestId('exec-credentials-stdio-warn')).toBeNull();
+    });
+
     it('position 순서로 그리고 1번만 기본·지금 씀이다, Default 라디오는 없다', async () => {
       setup([{ ...K1, position: 1, isDefault: false }, { ...P1, position: 0, isDefault: true }]);
       await screen.findByTestId('exec-credentials-order');
