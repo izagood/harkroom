@@ -6108,24 +6108,43 @@ async fn enable_root_budget(pool: &sqlx::PgPool) {
     }
 }
 
-/// KB3 키 하루 상한 그림자 — 스위치(`HARKROOM_KEY_BUDGET`, 기본 off)가 켜져 있고 읽기 권한이 다 있을 때만. 기록만 한다
-/// (`on` 도 지금은 그림자다). 상한(`HARKROOM_KEY_DAILY_TOKEN_CAP`)이 없으면 켜져 있어도 판정하지 않는다.
+/// 키 하루 상한(KB3·KB4) — 스위치(`HARKROOM_KEY_BUDGET`, 기본 off)가 켜져 있고 읽기 권한이 다 있을 때만. `shadow` 는 기록만,
+/// `on` 은 상한에 닿은 키의 턴을 거절한다 — 임대에 자격을 적는 권한이 없으면 그림자로 내려간다(합이 비어 거절이 안 걸리므로).
+/// 상한(`HARKROOM_KEY_DAILY_TOKEN_CAP`)이 없으면 켜져 있어도 판정하지 않는다.
 async fn enable_key_budget(pool: &sqlx::PgPool) {
     use harkroom_server::core::key_budget;
-    if !key_budget::switch_from_env() {
+    let Some(mut mode) = key_budget::mode_from_env() else {
         return;
+    };
+    if mode == key_budget::Mode::On {
+        match write::missing_in(pool, key_budget::KEY_REFUSE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => {}
+            Ok(m) => {
+                eprintln!("front: key budget refusal off (shadow only) — missing privileges {m:?}");
+                mode = key_budget::Mode::Shadow;
+            }
+            Err(_) => {
+                eprintln!("front: key budget refusal off (shadow only) — privilege check failed");
+                mode = key_budget::Mode::Shadow;
+            }
+        }
     }
     match write::missing_in(pool, key_budget::KEY_BUDGET_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => {
             eprintln!(
-                "front: key budget on (shadow, cap {})",
+                "front: key budget on ({}, cap {})",
+                if mode == key_budget::Mode::On {
+                    "refusing"
+                } else {
+                    "shadow"
+                },
                 if key_budget::cap_from_env().is_some() {
                     "set"
                 } else {
                     "unset"
                 }
             );
-            key_budget::enable(pool.clone());
+            key_budget::enable(pool.clone(), mode);
         }
         Ok(m) => eprintln!("front: key budget off — missing privileges {m:?}"),
         Err(_) => eprintln!("front: key budget off — privilege check failed"),

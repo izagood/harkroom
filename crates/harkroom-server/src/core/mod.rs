@@ -180,6 +180,7 @@ pub mod plan_seats;
 pub mod pr_status_checks;
 pub mod pr_watch_due;
 pub mod pr_watch_status;
+pub mod quota_wait;
 pub mod raster_probe;
 pub mod relay;
 pub mod relay_attention;

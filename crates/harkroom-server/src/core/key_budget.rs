@@ -1,16 +1,22 @@
-//! 키 하루 상한 그림자(KB3) — **기록만 한다.** 자격 고르기·값 내주기·임대·응답은 하나도 고치지 않는다.
+//! 키 하루 상한(KB3 그림자 · KB4 거절). `shadow` 는 **기록만 한다** — 자격 고르기·값 내주기·임대·응답은 하나도 고치지 않는다.
+//! `on` 은 상한에 닿은 키의 값을 내주기 **전에** 그 턴을 `key_cap` 으로 거절한다([`gate`]).
+//! **비용 상한이지 보안 경계가 아니다** — 토큰 수는 러너가 말한 값이고, 줄을 안 보내면 합에서 빠진다. 실제 지출 상한은 공급자 쪽 한도다.
 //!
-//! - 자리: 턴이 쓸 키가 정해지는 자리(`POST /agent/exec-combo/credential` 이 키 줄의 값을 내준 **뒤**,
-//!   `agent_combo_credential::turn_chosen`). 그 턴이 실제 쓸 키를 아는 유일한 자리다. 풀·로컬 줄은 세지 않는다.
+//! - 자리: 턴이 쓸 키가 정해지는 자리(`POST /agent/exec-combo/credential`, `agent_combo_credential::turn_chosen`).
+//!   그 턴이 실제 쓸 키를 아는 유일한 자리다. 풀·로컬 줄은 세지 않는다. 그림자는 값을 내준 **뒤**, 거절은 값 사슬 **앞**이다.
 //! - 재는 것([`USAGE_SQL`]): 그 키(자격 줄 id)로 **오늘**(KST 자정부터) 적힌 턴 토큰 줄(`turn.tokens`, KB1 이 붙인
 //!   `detail.credentialId`)의 **가중 토큰** 합. 비율은 [`WEIGHTS`] — 단가 표 없이 고정 비율이다.
-//!   토큰 수는 러너가 말한 값이다 — 비용 상한일 뿐 보안 경계가 아니다. 도는 중인 턴은 합에 없다(끝나야 줄이 남는다).
+//!   **임대 하나에 한 줄만** 센다(그 임대의 가장 먼저 적힌 줄) — 한 임대로 줄을 여러 번 보내 같은 키를 쓰는 다른
+//!   에이전트의 턴을 거절시키지 못하게 한다. 도는 중인 턴은 합에 없다(끝나야 줄이 남는다).
 //! - 상한: [`CAP_ENV`] 하나(모든 키에 같은 값). **없으면 판정 자체를 하지 않는다** — 읽지도 적지도 않는다.
-//! - 측정 [`KIND_KEY_BUDGET`] 한 줄: `detail.branch`([`branch`]) 는 상한 아래면 `pass`, 닿았는데 그 턴을 깨운 글이
-//!   사람 것이면 `human_pass`(사람이 직접 부른 턴은 막지 않는다), 아니면 `would_refuse`. `value` 는 `would_refuse` 면 1.
-//!   `ref_id` 는 임대 id, `detail.used`·`detail.cap`·`detail.humanCaused`·`detail.credentialId`.
+//! - 측정 [`KIND_KEY_BUDGET`] 한 줄: `detail.branch`([`branch`]) 는 상한 아래면 `pass`, 닿았는데 사람이 직접 부른
+//!   턴이면 `human_pass`(막지 않는다), 아니면 `would_refuse`(그림자)·`refused`(`on`). `value` 는 뒤 둘이면 1.
+//!   `ref_id` 는 임대 id, `detail.used`·`detail.cap`·`detail.humanCaused`·`detail.credentialId`·`detail.enforced`.
+//! - 사람이 직접 부른 턴([`HUMAN_CAUSE_SQL`]): 깨운 글이 살아 있는 사람 계정의 사용자 글이고 자동화 글이 아니며,
+//!   그 임대가 그 글로 나온 **첫 임대**일 때만. 같은 글로 다시 나온 임대(결말 깨움·기한 알림·다시 주기)는 사람 턴이 아니다.
 //! - 켬: 스위치 [`SWITCH_ENV`](`shadow`·`on`, 없으면 꺼짐)이고 [`KEY_BUDGET_PRIVILEGES`] 가 다 있을 때(`main.rs`).
-//!   `on` 도 지금은 그림자다 — 거절 갈래는 기다림 길과 함께 들어온다.
+//!   `on` 은 [`KEY_REFUSE_PRIVILEGES`] 도 있어야 한다 — 없으면 토큰 줄에 키 꼬리표가 붙지 않아 합이 비므로 그림자로 내려간다.
+//! - 거절 판정이 읽지 못하면(DB 오류) **통과**시킨다 — 비용 상한이 턴을 막는 장애가 되지 않게.
 use super::measure;
 use serde_json::json;
 use sqlx::PgPool;
@@ -41,24 +47,45 @@ pub const KEY_BUDGET_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_turn_lease.cause_message_id", "SELECT"),
     ("message.id", "SELECT"),
     ("message.author_id", "SELECT"),
+    ("message.kind", "SELECT"),
+    ("message.meta", "SELECT"),
+    ("secret_turn_lease.created_at", "SELECT"),
     ("account.id", "SELECT"),
     ("account.kind", "SELECT"),
+    ("account.deleted_at", "SELECT"),
+    ("account.disabled_at", "SELECT"),
 ];
+
+/// 거절(`on`)에 더 드는 권한 — 임대에 그 턴의 자격 줄을 적는 칸. 이것이 없으면 토큰 줄에 키 꼬리표가 안 붙어
+/// 합이 늘 0 이다(거절이 조용히 안 걸린다).
+pub const KEY_REFUSE_PRIVILEGES: &[(&str, &str)] = &[("secret_turn_lease.credential_id", "UPDATE")];
+
+/// 상한에 닿은 키를 서버가 거절할 때의 코드 — 러너가 실패 글의 `laneCode` 로 그대로 싣는다.
+pub const KEY_CAP_CODE: &str = "key_cap";
 
 /// 그 키로 오늘(KST 자정부터) 쓴 가중 토큰 — `$1` 자격 줄 id(글자). 언제나 한 줄.
 /// 칸 값은 기록할 때 0..=2e9 의 수로만 들어간다(`measure::turn_tokens_event`).
-pub const USAGE_SQL: &str = "select (coalesce(sum( \
+/// 임대(`detail.turnLeaseId`)마다 가장 먼저 적힌 한 줄만 더한다 — 키 꼬리표는 임대에서 붙으므로 꼬리표가 있는 줄에는 늘 임대 id 가 있다.
+pub const USAGE_SQL: &str = "select (coalesce(sum(t.w), 0) / 100)::int8 from ( \
+     select distinct on (coalesce(detail->>'turnLeaseId', id::text)) ( \
          coalesce((detail->>'input')::int8, 0) * 100 \
        + coalesce((detail->>'output')::int8, 0) * 500 \
        + coalesce((detail->>'cacheWrite')::int8, 0) * 125 \
-       + coalesce((detail->>'cacheRead')::int8, 0) * 10), 0) / 100)::int8 \
+       + coalesce((detail->>'cacheRead')::int8, 0) * 10 ) as w \
        from measure_event \
       where kind = 'turn.tokens' \
         and created_at >= (date_trunc('day', now() at time zone 'Asia/Seoul') at time zone 'Asia/Seoul') \
-        and detail->>'credentialId' = $1";
+        and detail->>'credentialId' = $1 \
+      order by coalesce(detail->>'turnLeaseId', id::text), created_at, id) t";
 
-/// 그 임대의 턴을 깨운 글이 사람 것인가 — `$1` 임대 id, `$2` 그 임대의 에이전트. 임대가 그 에이전트 것이 아니면 0줄.
-pub const HUMAN_CAUSE_SQL: &str = "select a.kind = 'human' \
+/// 그 임대의 턴을 사람이 직접 불렀는가 — `$1` 임대 id, `$2` 그 임대의 에이전트. 임대가 그 에이전트 것이 아니면 0줄.
+/// 사람 원인 판정은 머지·권한 카드와 같은 꼴이다(살아 있는 사람 계정 · 사용자 글 · 자동화 글 아님).
+/// 거기에 「그 글로 나온 첫 임대」를 더한다 — 같은 글로 뒤에 나온 임대는 에이전트 쪽 다시 깨움이다.
+pub const HUMAN_CAUSE_SQL: &str = "select (a.kind = 'human' and m.kind = 'user' and not (m.meta ? 'automation') \
+            and a.deleted_at is null and a.disabled_at is null \
+            and not exists (select 1 from secret_turn_lease p \
+                             where p.agent_id = l.agent_id and p.cause_message_id = l.cause_message_id \
+                               and p.id <> l.id and p.created_at <= l.created_at)) \
        from secret_turn_lease l \
        join message m on m.id = l.cause_message_id \
        join account a on a.id = m.author_id \
@@ -88,28 +115,47 @@ pub fn cap_from_env() -> Option<i64> {
     parse_cap(crate::env_once::get(&crate::env_once::KEY_DAILY_TOKEN_CAP))
 }
 
-/// 스위치 글자 → 켜졌는가(순수). `shadow`·`on` 만 켠다 — `on` 도 지금은 그림자다.
-pub fn parse_switch(raw: Option<&str>) -> bool {
-    matches!(
-        raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
-        Some("shadow" | "on")
-    )
+/// 스위치의 두 단계.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// 기록만.
+    Shadow,
+    /// 상한에 닿으면 거절.
+    On,
+}
+
+/// 스위치 글자 → 단계(순수). `shadow`·`on` 만 켠다.
+pub fn parse_mode(raw: Option<&str>) -> Option<Mode> {
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("shadow") => Some(Mode::Shadow),
+        Some("on") => Some(Mode::On),
+        _ => None,
+    }
 }
 
 /// 환경에서 읽은 스위치.
-pub fn switch_from_env() -> bool {
-    parse_switch(std::env::var(SWITCH_ENV).ok().as_deref())
+pub fn mode_from_env() -> Option<Mode> {
+    parse_mode(std::env::var(SWITCH_ENV).ok().as_deref())
 }
 
-/// 판정의 갈래(순수). `used` 는 오늘 이미 쓴 가중 토큰, `human` 은 이 턴을 깨운 글이 사람 것인가.
-pub fn branch(used: i64, cap: i64, human: bool) -> &'static str {
+/// 판정의 갈래(순수). `used` 는 오늘 이미 쓴 가중 토큰, `human` 은 사람이 직접 부른 턴인가, `enforced` 는 거절 단계인가.
+pub fn branch(used: i64, cap: i64, human: bool, enforced: bool) -> &'static str {
     if used < cap {
         "pass"
     } else if human {
         "human_pass"
+    } else if enforced {
+        "refused"
     } else {
         "would_refuse"
     }
+}
+
+/// 다음 KST 자정(ms) — 하루 합이 0 으로 돌아가는 때(순수). KST 는 서머타임이 없다.
+pub fn next_reset_ms(now_ms: i64) -> i64 {
+    const DAY: i64 = 86_400_000;
+    const KST: i64 = 9 * 3_600_000;
+    (now_ms + KST).div_euclid(DAY) * DAY + DAY - KST
 }
 
 /// 키가 정해진 턴 하나.
@@ -123,28 +169,40 @@ pub struct Turn<'a> {
     pub credential_id: &'a str,
 }
 
-/// 측정 한 줄(순수). `human` 은 깨운 글의 저자가 사람인가(못 읽었으면 `None` — 판정에서는 사람 아님으로 본다).
-pub fn event(t: Turn<'_>, used: i64, cap: i64, human: Option<bool>) -> measure::Event {
-    let b = branch(used, cap, human.unwrap_or(false));
+/// 측정 한 줄(순수). `human` 은 사람이 직접 부른 턴인가(못 읽었으면 `None` — 판정에서는 사람 아님으로 본다).
+pub fn event(
+    t: Turn<'_>,
+    used: i64,
+    cap: i64,
+    human: Option<bool>,
+    enforced: bool,
+) -> measure::Event {
+    let b = branch(used, cap, human.unwrap_or(false), enforced);
     measure::Event {
         kind: KIND_KEY_BUDGET,
         account_id: Some(t.agent_id.to_string()),
         channel_id: Some(t.channel_id.to_string()),
         thread_root_id: Some(t.thread_root_id.to_string()),
         ref_id: Some(t.lease_id.to_string()),
-        value: Some(i64::from(b == "would_refuse")),
+        value: Some(i64::from(matches!(b, "would_refuse" | "refused"))),
         detail: Some(json!({
             "branch": b,
             "used": used,
             "cap": cap,
             "humanCaused": human,
             "credentialId": t.credential_id,
+            "enforced": enforced,
         })),
     }
 }
 
 /// 턴 하나의 측정 줄 — 오늘 쓴 양과 깨운 글의 저자를 읽고 [`event`] 로.
-pub async fn observe(pool: &PgPool, t: Turn<'_>, cap: i64) -> sqlx::Result<measure::Event> {
+pub async fn observe(
+    pool: &PgPool,
+    t: Turn<'_>,
+    cap: i64,
+    enforced: bool,
+) -> sqlx::Result<measure::Event> {
     let used: i64 = sqlx::query_scalar(USAGE_SQL)
         .bind(t.credential_id)
         .fetch_one(pool)
@@ -154,20 +212,61 @@ pub async fn observe(pool: &PgPool, t: Turn<'_>, cap: i64) -> sqlx::Result<measu
         .bind(t.agent_id)
         .fetch_optional(pool)
         .await?;
-    Ok(event(t, used, cap, human))
+    Ok(event(t, used, cap, human, enforced))
 }
 
-static POOL: OnceLock<PgPool> = OnceLock::new();
+static STATE: OnceLock<(PgPool, Mode)> = OnceLock::new();
 
-/// 그림자 측정을 켠다(프로세스에 한 번). 두 번째 부름은 무시한다.
-pub fn enable(pool: PgPool) {
-    let _ = POOL.set(pool);
+/// 판정을 켠다(프로세스에 한 번). 두 번째 부름은 무시한다.
+pub fn enable(pool: PgPool, mode: Mode) {
+    let _ = STATE.set((pool, mode));
 }
 
-/// 키 값을 내준 뒤 부른다 — 기다리지 않는다. 꺼져 있거나 상한이 없거나 런타임 밖이면 아무것도 하지 않는다.
+/// 거절 판정의 답.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    Pass,
+    /// 상한에 닿았고 사람이 직접 부른 턴이 아니다 — 값을 내주지 않는다.
+    Refuse,
+}
+
+/// 측정 줄 → 답(순수). `refused` 갈래만 거절이다.
+pub fn verdict(e: &measure::Event) -> Gate {
+    let refused = e.detail.as_ref().is_some_and(|d| d["branch"] == "refused");
+    if refused { Gate::Refuse } else { Gate::Pass }
+}
+
+/// 키 값 사슬 **앞**에서 부른다(`on` 일 때만 판정한다). 그림자·꺼짐·상한 없음은 바로 통과다.
+/// 판정한 줄은 여기서 적는다 — `on` 에서는 [`turn_key`] 가 또 적지 않는다. 읽지 못하면 통과시킨다.
+pub async fn gate(t: Turn<'_>) -> Gate {
+    let Some((pool, Mode::On)) = STATE.get() else {
+        return Gate::Pass;
+    };
+    let Some(cap) = cap_from_env() else {
+        return Gate::Pass;
+    };
+    match observe(pool, t, cap, true).await {
+        Ok(e) => {
+            let v = verdict(&e);
+            measure::record(e);
+            v
+        }
+        Err(err) => {
+            eprintln!(
+                "front: key budget gate skipped ({})",
+                err.as_database_error().map_or("io", |_| "db")
+            );
+            Gate::Pass
+        }
+    }
+}
+
+/// 키 값을 내준 뒤 부른다(그림자) — 기다리지 않는다. 꺼져 있거나 `on` 이거나 상한이 없거나 런타임 밖이면 아무것도 하지 않는다.
 /// 실패는 로그 한 줄(오류 갈래만)로 삼킨다.
 pub fn turn_key(t: Turn<'_>) {
-    let Some(pool) = POOL.get() else { return };
+    let Some((pool, Mode::Shadow)) = STATE.get() else {
+        return;
+    };
     let Some(cap) = cap_from_env() else { return };
     let Ok(rt) = tokio::runtime::Handle::try_current() else {
         return;
@@ -187,7 +286,7 @@ pub fn turn_key(t: Turn<'_>) {
             thread_root_id: &root,
             credential_id: &credential,
         };
-        match observe(pool, t, cap).await {
+        match observe(pool, t, cap, false).await {
             Ok(e) => measure::record(e),
             Err(err) => eprintln!(
                 "front: key budget shadow skipped ({})",
@@ -222,20 +321,59 @@ mod tests {
 
     #[test]
     fn switch_is_shadow_or_on() {
-        assert!(parse_switch(Some("shadow")));
-        assert!(parse_switch(Some(" ON ")));
+        assert_eq!(parse_mode(Some("shadow")), Some(Mode::Shadow));
+        assert_eq!(parse_mode(Some(" ON ")), Some(Mode::On));
         for off in [None, Some(""), Some("off"), Some("1"), Some("true")] {
-            assert!(!parse_switch(off), "{off:?}");
+            assert_eq!(parse_mode(off), None, "{off:?}");
         }
     }
 
     #[test]
     fn branch_refuses_only_agent_caused_turns_at_the_cap() {
-        assert_eq!(branch(0, 10, false), "pass");
-        assert_eq!(branch(9, 10, false), "pass");
-        assert_eq!(branch(10, 10, false), "would_refuse");
-        assert_eq!(branch(10, 10, true), "human_pass");
-        assert_eq!(branch(11, 10, true), "human_pass");
+        for enforced in [false, true] {
+            assert_eq!(branch(0, 10, false, enforced), "pass");
+            assert_eq!(branch(9, 10, false, enforced), "pass");
+            assert_eq!(branch(10, 10, true, enforced), "human_pass");
+            assert_eq!(branch(11, 10, true, enforced), "human_pass");
+        }
+        assert_eq!(branch(10, 10, false, false), "would_refuse");
+        assert_eq!(branch(10, 10, false, true), "refused");
+    }
+
+    #[test]
+    fn only_the_refused_branch_refuses() {
+        assert_eq!(verdict(&event(T, 12, 10, Some(false), true)), Gate::Refuse);
+        assert_eq!(verdict(&event(T, 12, 10, None, true)), Gate::Refuse);
+        assert_eq!(verdict(&event(T, 12, 10, Some(true), true)), Gate::Pass);
+        assert_eq!(verdict(&event(T, 9, 10, Some(false), true)), Gate::Pass);
+        // 그림자 줄은 거절이 아니다.
+        assert_eq!(verdict(&event(T, 12, 10, Some(false), false)), Gate::Pass);
+    }
+
+    #[test]
+    fn reset_is_the_next_kst_midnight() {
+        // 2026-12-04T04:20:08Z(KST 13:20) → 2026-12-04T15:00:00Z(KST 12-05 00:00).
+        assert_eq!(next_reset_ms(1_796_358_008_000), 1_796_396_400_000);
+        // 자정 정각이면 다음 날 자정이다.
+        assert_eq!(
+            next_reset_ms(1_796_396_400_000),
+            1_796_396_400_000 + 86_400_000
+        );
+        assert_eq!(next_reset_ms(1_796_396_399_999), 1_796_396_400_000);
+    }
+
+    #[test]
+    fn human_cause_matches_the_established_shape() {
+        for part in [
+            "a.kind = 'human' and m.kind = 'user' and not (m.meta ? 'automation')",
+            "a.deleted_at is null and a.disabled_at is null",
+            "p.cause_message_id = l.cause_message_id",
+            "l.agent_id = $2::uuid",
+        ] {
+            assert!(HUMAN_CAUSE_SQL.contains(part), "{part}");
+        }
+        // 임대당 한 줄.
+        assert!(USAGE_SQL.contains("distinct on (coalesce(detail->>'turnLeaseId', id::text))"));
     }
 
     #[test]
@@ -257,7 +395,7 @@ mod tests {
 
     #[test]
     fn event_carries_the_verdict() {
-        let e = event(T, 12, 10, Some(false));
+        let e = event(T, 12, 10, Some(false), false);
         assert_eq!(e.kind, KIND_KEY_BUDGET);
         assert_eq!(e.value, Some(1));
         assert_eq!(e.ref_id.as_deref(), Some(T.lease_id));
@@ -266,12 +404,21 @@ mod tests {
         assert_eq!(d["used"], 12);
         assert_eq!(d["cap"], 10);
         assert_eq!(d["credentialId"], T.credential_id);
+        assert_eq!(d["enforced"], false);
         // 깨운 글을 못 읽었으면 사람 아님으로 본다.
-        let e = event(T, 12, 10, None);
+        let e = event(T, 12, 10, None, false);
         assert_eq!(e.detail.unwrap()["branch"], "would_refuse");
-        let e = event(T, 12, 10, Some(true));
+        let e = event(T, 12, 10, Some(true), false);
         assert_eq!(e.value, Some(0));
         assert_eq!(e.detail.unwrap()["branch"], "human_pass");
-        assert_eq!(event(T, 3, 10, None).detail.unwrap()["branch"], "pass");
+        assert_eq!(
+            event(T, 3, 10, None, false).detail.unwrap()["branch"],
+            "pass"
+        );
+        let e = event(T, 12, 10, Some(false), true);
+        assert_eq!(e.value, Some(1));
+        let d = e.detail.unwrap();
+        assert_eq!(d["branch"], "refused");
+        assert_eq!(d["enforced"], true);
     }
 }

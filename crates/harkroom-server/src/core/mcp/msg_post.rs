@@ -691,6 +691,8 @@ struct FailArgs {
     account_rank: Option<i64>,
     /// zod `z.enum(PROVIDER_LANE_FAILURE_CODES)` — `code` 와 상관없이 받되 meta 에는 `provider_lane` 일 때만 붙는다.
     lane_code: Option<&'static str>,
+    /// s245 W-B — 러너가 실은 「풀리는 때」(ms). 한도 대기 길([`crate::core::quota_wait`])만 읽는다.
+    wait_until_ms: Option<i64>,
 }
 
 /// TS `FAILURE_CODES` 중 Rust 가 답하는 것 — 전부.
@@ -803,6 +805,12 @@ fn parse_fail(args: &Value) -> Option<FailArgs> {
     };
     let what = opt_str(o, "what", 500)?;
     let reason = opt_str(o, "reason", 1000)?;
+    // zod `z.string().datetime({ offset: true }).optional()` — 꼴은 zod 관문이 먼저 본다. 여기서는 서버가 읽는 꼴만 값으로 삼는다.
+    let wait_until_ms = match o.get("waitUntil") {
+        None => None,
+        Some(Value::String(s)) => wait_until(s),
+        _ => return None,
+    };
     match o.get("account") {
         None => {}
         Some(Value::String(a)) if a.encode_utf16().count() <= 80 => {}
@@ -826,7 +834,15 @@ fn parse_fail(args: &Value) -> Option<FailArgs> {
         pool_rank,
         account_rank,
         lane_code,
+        wait_until_ms,
     })
+}
+
+/// `waitUntil` → ms. 시간대 붙은 ISO 8601 을 읽고, 못 읽으면 없는 것으로 친다(그 실패는 기다림이 아니게 된다).
+fn wait_until(s: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|d| d.timestamp_millis())
 }
 
 /// zod `z.number().int().min(1).max(99)` — JSON 수 중 소수부 없는 1~99(`3.0` 도 int 로 받는다).
@@ -919,13 +935,34 @@ pub async fn answer_fail(
     let hook = awaiting.map(|account| GateNotify { account });
     // s362 — 러너가 스스로 올리는 실패 글은 원인 헤더가 없다. 그 턴을 띄운 글(`mentionId`)을 의무 고르기에만 넘긴다.
     let duty_cause = f.mention_id.clone();
-    post_full(
+    // s245 W-B — 기다리면 풀리는 실패(키 하루 상한·풀리는 때를 실은 한도)는 의무를 닫지 않고, 글이 선 뒤 대기 줄을 세운다.
+    // 스레드 밖 글은 대기 줄을 세울 자리가 없어 지금처럼 닫는다.
+    let wait = crate::core::quota_wait::switch_from_env()
+        .then(|| {
+            crate::core::quota_wait::classify(
+                f.code.filter(|_| keep_code),
+                f.lane_code,
+                f.wait_until_ms,
+            )
+        })
+        .flatten()
+        .zip(f.args.post.thread_root.clone())
+        .filter(|_| me.kind == "agent");
+    // 연속 상한(`turn.wake` 와 같은 20회)에 닿았으면 더 기다리지 않는다 — 지금처럼 닫는 실패로 사람에게 보인다.
+    let wait = match wait {
+        Some((w, root)) => {
+            (!crate::core::quota_wait::capped(&st.write, &root, &me.id).await).then_some((w, root))
+        }
+        None => None,
+    };
+    let channel = f.args.channel.clone();
+    let out = post_full(
         st,
         me,
         f.args,
         meta,
         Kind::User,
-        true,
+        wait.is_none(),
         false,
         cause,
         turn,
@@ -940,7 +977,28 @@ pub async fn answer_fail(
         None,
         duty_cause.as_deref(),
     )
-    .await
+    .await?;
+    // 거절 답(`{"error":…}`)이면 글이 서지 않았다 — 대기 줄도 세우지 않는다. 대기 줄을 못 세워도 실패 글의 답은 그대로 낸다.
+    if let Some((w, root)) = wait
+        && !is_error_result(&out)
+        && let Err(e) = crate::core::quota_wait::schedule(st, &channel, &root, &me.id, w).await
+    {
+        eprintln!("message.fail: quota wait line for {root} failed: {e}");
+    }
+    Some(out)
+}
+
+/// 도구 답이 거절(`{"error":{…}}`)인가 — [`err`] 가 지은 꼴.
+fn is_error_result(out: &str) -> bool {
+    serde_json::from_str::<Value>(out)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/content/0/text")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|v| v.get("error").is_some())
 }
 
 /// TS `notifyGateAwaiting` — 차례 주인이 이 글로 알림을 못 받는 자리(남이 세운 스레드에서 불렀다 등)면 같은 tx 에서

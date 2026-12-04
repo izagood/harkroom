@@ -37,6 +37,16 @@ fn quota_with_and_without_reset() {
 }
 
 #[test]
+fn key_cap_notice_does_not_send_people_to_settings() {
+    let n = provider_lane_notice("key_cap");
+    assert!(n.contains("하루 사용 상한") && n.contains("자정"));
+    assert!(!n.contains("API 주소"));
+    // 풀린 뒤에는 서버의 한도 대기 줄이 이어 준다 — 사람에게 다시 부르라고 하지 않는다.
+    assert!(!n.contains("다시 불러"));
+    assert!(!provider_lane_recallable("key_cap"));
+}
+
+#[test]
 fn provider_lane_splits_on_recallable_codes() {
     let r = provider_lane_notice("no_lease");
     assert!(r.starts_with("(이 멘션의 턴 임대가 없어"));

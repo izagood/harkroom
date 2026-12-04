@@ -66,6 +66,8 @@ env_once! {
     KEY_DAILY_TOKEN_CAP = "HARKROOM_KEY_DAILY_TOKEN_CAP";
     /// 경로 겹침 순서 대기 그림자(`path_wait::parse_switch`) — `shadow`·`on` 모두 기록만 한다.
     PATH_WAIT = "HARKROOM_PATH_WAIT";
+    /// 한도 대기 길(`quota_wait::parse_switch`) — `on` 이면 기다리면 풀리는 실패 글이 의무를 닫지 않고 대기 줄을 세운다.
+    QUOTA_WAIT = "HARKROOM_QUOTA_WAIT";
     /// 같은 담당 다시 부르기 줄 세우기 그림자(`delegation_queue::parse_switch`) — `shadow`·`on` 모두 기록만 한다.
     DELEGATION_QUEUE = "HARKROOM_DELEGATION_QUEUE";
     /// 위임장 강제(`lease_read::mandate_switch`).

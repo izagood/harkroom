@@ -125,6 +125,8 @@ pub enum Answer {
         base_url: String,
         reveal: zeroize::Zeroizing<String>,
     },
+    /// 그 키가 오늘 상한에 닿았다(`key_budget`, 스위치 `on`) — 값 사슬에 들어가지 않았고 스레드도 고정하지 않았다.
+    KeyCap,
     /// 값 사슬을 지나는 사이 그 스레드가 다른 자격으로 고정됐고, 서버가 한 번 다시 골라도 또 어긋났다 — 값을 내주지 않는다.
     Raced,
 }
@@ -210,6 +212,20 @@ async fn turn_chosen(
         }
     };
     let lease_id = lease.id.clone();
+    // KB4 — 스위치가 `on` 이고 이 키가 오늘 상한에 닿았으면(사람이 직접 부른 턴 제외) 값 사슬 앞에서 거절한다.
+    // 꺼짐·그림자·상한 없음은 바로 통과한다.
+    if super::key_budget::gate(super::key_budget::Turn {
+        lease_id: &lease_id,
+        agent_id,
+        channel_id: &channel,
+        thread_root_id: &root,
+        credential_id: &credential_id,
+    })
+    .await
+        == super::key_budget::Gate::Refuse
+    {
+        return Ok(Answer::KeyCap);
+    }
     let revealed = reveal_with(
         st,
         st.keyring.as_ref(),
@@ -244,7 +260,7 @@ async fn turn_chosen(
                 return Ok(Answer::Raced);
             }
             record_lease_credential(&st.write, &lease_id, &credential_id).await;
-            // KB3 — 이 키의 오늘 쓴 양을 상한과 견준 그림자 한 줄. 기록만 한다(꺼져 있거나 상한이 없으면 아무것도 안 한다) — 답은 그대로다.
+            // KB3 — 이 키의 오늘 쓴 양을 상한과 견준 그림자 한 줄. 기록만 한다(꺼져 있거나 `on` 이거나 상한이 없으면 아무것도 안 한다) — 답은 그대로다.
             super::key_budget::turn_key(super::key_budget::Turn {
                 lease_id: &lease_id,
                 agent_id,
@@ -322,6 +338,7 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
         )),
         Ok(Answer::Chosen(c)) => no_store(json_ok(xc::kind_body(&c))),
         Ok(Answer::Refused(d)) => denied_code(d.code()),
+        Ok(Answer::KeyCap) => denied_code(super::key_budget::KEY_CAP_CODE),
         Ok(Answer::CredentialKey {
             credential_id,
             base_url,
