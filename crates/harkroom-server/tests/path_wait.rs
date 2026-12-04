@@ -1,5 +1,5 @@
 //! F1e-2 그림자 — 「경로가 겹쳐 순서를 기다렸을 것」 판정(`core::path_wait`)을 실제 스키마에서 본다: 먼저 세워진 다른 담당의 열린
-//! 의무와 겹칠 때만 걸리고, 앞 의무가 닫히면 풀리고, 다른 스레드·같은 담당·경로 없는 의무는 걸지 않는다. SQL 의 겹침이 순수 함수
+//! 의무와 겹칠 때만 걸리고, 앞 의무가 닫히면 풀리고, 다른 스레드·같은 담당·경로 없는 의무·윗줄(넘긴 쪽이 맡은 의무)은 걸지 않는다. SQL 의 겹침이 순수 함수
 //! (`delegation_paths::overlaps`)와 같은 답을 내는지도 맞춘다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use harkroom_server::core::delegation_paths::overlaps;
 use harkroom_server::core::path_wait::{Judged, Verdict, event, judge, verdict};
@@ -38,8 +38,22 @@ impl Env {
         .await
     }
 
-    /// 위임 하나 — `age_secs` 초 전에 세워진 것으로 적는다(순서를 시험이 정한다).
+    /// 위임 하나 — `age_secs` 초 전에 세워진 것으로 적는다(순서를 시험이 정한다). 넘긴 쪽은 사람이다.
     async fn delegation(&self, root: &str, to: &str, paths: &[&str], age_secs: i32) -> String {
+        let human = self.human.clone();
+        self.delegation_from(root, &human, to, paths, age_secs)
+            .await
+    }
+
+    /// 넘긴 쪽(`lead`)을 정해 세우는 위임 — 에이전트가 받은 일을 다시 넘긴 나무를 만든다.
+    async fn delegation_from(
+        &self,
+        root: &str,
+        lead: &str,
+        to: &str,
+        paths: &[&str],
+        age_secs: i32,
+    ) -> String {
         let msg = one(
             &self.pool,
             "insert into message(channel_id, author_id, body, kind, thread_root_id) \
@@ -55,7 +69,7 @@ impl Env {
                      now() - make_interval(secs => $6)) returning id::text",
         )
         .bind(&msg)
-        .bind(&self.human)
+        .bind(lead)
         .bind(&self.ch)
         .bind(root)
         .bind(&paths)
@@ -187,4 +201,69 @@ async fn overlap_with_an_earlier_open_obligation_would_wait() {
     // 열린 의무가 없는 에이전트 — 0건, 적지 않는다.
     let ja = e.judged(&a, &root).await;
     assert_eq!((ja.open, ja.waiting, ja.blocker), (0, 0, None));
+
+    // 나무 — 사람 → 부모(p, 폴더) → 조각 x·y(그 아래 같은 파일)·z(다른 폴더). 윗줄(부모의 의무)은 「먼저 선 의무」로 세지 않는다:
+    // 부모는 조각의 결말을 기다리는 중이라, 그것까지 세면 위와 아래가 서로를 기다린다. 걸리는 것은 곁가지끼리뿐이다.
+    let (p, x, y, z) = (
+        e.agent("pw-p").await,
+        e.agent("pw-x").await,
+        e.agent("pw-y").await,
+        e.agent("pw-z").await,
+    );
+    let tree = e.thread().await;
+    let parent = e.delegation(&tree, &p, &["qa/shared"], 400).await;
+    let piece_x = e
+        .delegation_from(&tree, &p, &x, &["qa/shared/a.txt"], 300)
+        .await;
+    let piece_y = e
+        .delegation_from(&tree, &p, &y, &["qa/shared/a.txt"], 200)
+        .await;
+    e.delegation_from(&tree, &p, &z, &["qa/other"], 100).await;
+    // x: 먼저 선 것은 부모뿐 — 안 막힌다.
+    let jx = e.judged(&x, &tree).await;
+    assert!(event(&jx, &x, &e.ch, &tree).is_none());
+    assert_eq!((jx.open, jx.waiting, jx.blocker), (1, 0, None));
+    // y: 부모가 아니라 먼저 선 곁가지 x 에 걸린다.
+    let jy = e.judged(&y, &tree).await;
+    assert_eq!((jy.open, jy.waiting), (1, 1));
+    assert_eq!(jy.blocker.as_deref(), Some(piece_x.as_str()));
+    assert_eq!(verdict(jy.open, jy.waiting), Verdict::WouldBlock);
+    // z: 경로가 다르다 — 안 막힌다. 부모 자신도 안 막힌다.
+    let jz = e.judged(&z, &tree).await;
+    assert_eq!((jz.open, jz.waiting, jz.blocker), (1, 0, None));
+    let jp = e.judged(&p, &tree).await;
+    assert_eq!((jp.open, jp.waiting, jp.blocker), (1, 0, None));
+
+    // 두 층 아래 — y 가 다시 넘긴 조각 w 에게는 y 의 의무도, 그 위 부모의 의무도 윗줄이다. 곁가지 x 만 남는다.
+    let w = e.agent("pw-w").await;
+    e.delegation_from(&tree, &y, &w, &["qa/shared/a.txt"], 50)
+        .await;
+    let jw = e.judged(&w, &tree).await;
+    assert_eq!((jw.open, jw.waiting), (1, 1));
+    assert_eq!(jw.blocker.as_deref(), Some(piece_x.as_str()));
+    // x 가 닫히면 y·w 둘 다 풀린다(남은 겹침은 윗줄뿐이다).
+    e.report(&piece_x).await;
+    let jy = e.judged(&y, &tree).await;
+    assert_eq!((jy.open, jy.waiting, jy.blocker), (1, 0, None));
+    let jw = e.judged(&w, &tree).await;
+    assert_eq!((jw.open, jw.waiting, jw.blocker), (1, 0, None));
+
+    // 윗줄이 아닌 줄기는 그대로 센다 — 사람이 다른 담당(c)에게 먼저 맡긴 같은 폴더의 일은 조각 y 를 막는다.
+    // 부모(p)는 그 일보다 먼저 섰으므로 안 막힌다.
+    let other = e.delegation(&tree, &c, &["qa/shared"], 350).await;
+    let jy = e.judged(&y, &tree).await;
+    assert_eq!((jy.open, jy.waiting), (1, 1));
+    assert_eq!(jy.blocker.as_deref(), Some(other.as_str()));
+    let jp = e.judged(&p, &tree).await;
+    assert_eq!((jp.open, jp.waiting, jp.blocker), (1, 0, None));
+
+    // 서로 넘긴 고리(p → y, y → p)도 끝난다 — 같은 계정을 다시 밟지 않는다. p 가 y 에게서 받은 뒤 의무는 y 줄(윗줄)에 안 걸리고,
+    // 윗줄이 아닌 c 의 일에만 걸린다.
+    let back = e
+        .delegation_from(&tree, &y, &p, &["qa/shared/a.txt"], 20)
+        .await;
+    let jp = e.judged(&p, &tree).await;
+    assert_eq!((jp.open, jp.waiting), (2, 1));
+    assert_eq!(jp.blocker.as_deref(), Some(other.as_str()));
+    let _ = (parent, piece_y, back);
 }

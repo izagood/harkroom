@@ -5,7 +5,11 @@
 //!   「기다렸을 것」([`Verdict::WouldBlock`]), 일부만 겹치면 [`Verdict::Partial`](지나갔을 것 — 근삿값이 얼마나 거친지 보는 수),
 //!   하나도 안 겹치면 적지 않는다. 경로를 안 적은 의무는 겹치지 않는다 — 경로를 적은 위임끼리만의 일이다.
 //! - **읽는 곳은 위임 행이다.** 작업 행(`work.paths`)은 커밋 뒤 따로 적히는 사본이라 읽지 않는다.
-//! - **교착 없음**: 세운 시각(같으면 id) 순서 한 줄이라 서로를 기다리는 고리가 생기지 않는다.
+//! - **윗줄은 세지 않는다**: 그 의무를 넘긴 쪽이 같은 스레드에서 맡고 있는 열린 의무(와 그 의무를 넘긴 쪽의 것 — 위로 끝까지)는
+//!   「먼저 선 의무」가 아니다. 넘긴 쪽은 이 의무의 결말을 기다리는 중이라, 그것까지 세면 위와 아래가 서로를 기다린다.
+//!   그래서 걸리는 것은 **곁가지끼리**(같은 넘긴 쪽의 다른 조각·다른 줄기의 의무)뿐이다. 윗줄은 위임 행만으로 따라간다
+//!   (넘긴 쪽 → 그 계정이 담당인 먼저 선 열린 의무 → 그 넘긴 쪽 …). 작업 행의 부모 칸은 읽지 않는다(아래).
+//! - **교착 없음**: 세운 시각(같으면 id) 순서 한 줄이고 윗줄을 빼므로 서로를 기다리는 고리가 생기지 않는다.
 //! - **근삿값이다**: 임대는 (에이전트, 스레드) 단위라 그 턴이 어느 의무로 떴는지 가르지 못한다. 잡기와 하트비트도 같은 답
 //!   (`Held`)이라 가르지 못한다 — 그래서 (에이전트, 스레드)마다 [`NOTE_EVERY`] 에 한 번만 읽고, 수를 셀 때는 막은 위임 id
 //!   (`ref_id`)로 묶어 본다.
@@ -51,6 +55,8 @@ pub fn switch_from_env() -> bool {
 }
 
 /// `$1` 에이전트, `$2` 스레드 뿌리. 돌려주는 것: (열린 의무 수, 그중 앞선 의무와 겹친 수, 가장 먼저 걸린 의무를 막은 위임 id).
+/// 막는 후보에서 윗줄을 뺀다 — `up` 은 그 의무(`m`)를 넘긴 계정에서 시작해, 그 계정이 담당인 먼저 선 열린 의무의 넘긴 계정으로
+/// 거슬러 오른 계정 모음이다(`union` 이라 같은 계정을 다시 밟지 않아 끝난다). 그 계정들이 담당인 의무는 막는 것으로 세지 않는다.
 /// 겹침은 마디 단위 앞머리 겹침이다 — [`super::delegation_paths::overlaps`] 와 같은 뜻(시험이 맞춘다). `like` 는 `_` 가 와일드카드라 쓰지 않는다.
 pub const JUDGE_SQL: &str = "select count(*)::int8, \
             count(x.blocker)::int8, \
@@ -62,6 +68,17 @@ pub const JUDGE_SQL: &str = "select count(*)::int8, \
                   where p.thread_root_id = m.thread_root_id and p.id <> m.id \
                     and pi.outcome is null and pi.delegate_account_id <> $1::uuid \
                     and (p.created_at, p.id) < (m.created_at, m.id) \
+                    and not exists ( \
+                          with recursive up(acc) as ( \
+                            select m.lead_account_id \
+                            union \
+                            select q.lead_account_id \
+                              from up join team_delegation_item qi \
+                                     on qi.delegate_account_id = up.acc and qi.outcome is null \
+                                   join team_delegation q on q.id = qi.delegation_id \
+                             where q.thread_root_id = m.thread_root_id \
+                               and (q.created_at, q.id) < (m.created_at, m.id)) \
+                          select 1 from up where up.acc = pi.delegate_account_id) \
                     and exists ( \
                           select 1 from unnest(p.paths) as a(v), unnest(m.paths) as b(v) \
                            where a.v = b.v or starts_with(a.v, b.v || '/') or starts_with(b.v, a.v || '/')) \
@@ -253,5 +270,8 @@ mod tests {
         assert!(JUDGE_SQL.contains("unnest(p.paths)"));
         assert!(!JUDGE_SQL.contains("from work"));
         assert!(JUDGE_SQL.contains("pi.delegate_account_id <> $1::uuid"));
+        // 윗줄(넘긴 쪽이 맡은 의무)은 막는 후보가 아니다 — 위임 행만으로 거슬러 오른다.
+        assert!(JUDGE_SQL.contains("select m.lead_account_id"));
+        assert!(JUDGE_SQL.contains("up.acc = pi.delegate_account_id"));
     }
 }
