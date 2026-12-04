@@ -1229,6 +1229,40 @@ async fn mandate_root_conflict_old_and_new_both_run() {
                     .await
                     .unwrap();
             assert_eq!(n, 1, "{key} {form}");
+            // 끝난 행이 있는 머리: 133 제약이 남아 있는 동안은 새 꼴도 지금처럼 그 끝난 행과 부딪혀야 한다
+            // (23505 가 아니고, 새 행이 서지 않고, card_thread_insert 는 ended=true).
+            sqlx::query("update mandate set ended_at = now() where root_message_id = $1::uuid")
+                .bind(&root)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+                .bind(&f.owner)
+                .bind(&root)
+                .bind(&f.channel)
+                .bind("2026-12-04T00:01:00Z");
+            if key != "mandate_keyless_insert" {
+                q = q.bind(&f.owner);
+            }
+            let rows = q.fetch_all(&pool).await;
+            assert!(rows.is_ok(), "{key} {form} ended: {rows:?}");
+            let rows = rows.unwrap();
+            let n: i64 =
+                sqlx::query_scalar("select count(*) from mandate where root_message_id = $1::uuid")
+                    .bind(&root)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(n, 1, "{key} {form} ended");
+            match key {
+                "card_thread_insert" => {
+                    use sqlx::Row as _;
+                    assert_eq!(rows.len(), 1, "{key} {form} ended");
+                    assert!(rows[0].get::<bool, _>("ended"), "{key} {form} ended flag");
+                }
+                "mandate_keyless_insert" => assert!(rows.is_empty(), "{key} {form} ended"),
+                _ => {}
+            }
         }
     }
 }
