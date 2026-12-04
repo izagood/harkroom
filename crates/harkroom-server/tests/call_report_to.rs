@@ -1,0 +1,222 @@
+//! P1 — `agent.call` 의 보고처가 위임 행(`team_delegation.report_to_*`)과 위임 글 `meta.delegation.reportTo` 에 적히는지를 실제 스키마에서 본다:
+//! 인자(검사·앵커와 같으면 뺌·알리기 거절·칸 없는 서버 거절)와, 인자가 없을 때 원인 한 단계로 정하는 자동 결정
+//! (다른 스레드의 사람 글 → 그 스레드 · 같은 스레드 → 없음 · 내 위임 글의 결말 → 물려받기).
+//! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
+use harkroom_server::auth::Account;
+use harkroom_server::core::call_report_to;
+use harkroom_server::core::mcp::msg_post::answer_call;
+use harkroom_server::core::msg_post::PostState;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+async fn mk(pool: &PgPool, handle: &str, kind: &str) -> Account {
+    let id: String = sqlx::query_scalar(
+        "insert into account(handle, display_name, kind, login_id, role, is_admin) \
+         values ($1, $1, $2, case when $2 = 'human' then $1 end, 'member', false) returning id::text",
+    )
+    .bind(handle)
+    .bind(kind)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    Account {
+        id,
+        handle: handle.into(),
+        display_name: handle.into(),
+        kind: kind.into(),
+        is_admin: false,
+        role: "member".into(),
+        status: "online".into(),
+        status_text: None,
+        avatar_attachment_id: None,
+    }
+}
+
+async fn agent(pool: &PgPool, handle: &str, owner: &Account, online: bool) -> Account {
+    let a = mk(pool, handle, "agent").await;
+    sqlx::query(
+        "insert into agent_config(account_id, invoke_scope, owner_account_id) values ($1::uuid, 'owner', $2::uuid)",
+    )
+    .bind(&a.id)
+    .bind(&owner.id)
+    .execute(pool)
+    .await
+    .unwrap();
+    if online {
+        sqlx::query(
+            "insert into agent_presence(account_id, expires_at) values ($1::uuid, now() + interval '5 minutes')",
+        )
+        .bind(&a.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    a
+}
+
+/// 도구 결과(`content[0].text`)의 안쪽 JSON.
+fn inner(result: &str) -> Value {
+    let v: Value = serde_json::from_str(result).unwrap();
+    serde_json::from_str(v["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+/// 위임 id → (보고처 채널, 보고처 스레드).
+async fn report_to(pool: &PgPool, delegation: &str) -> (Option<String>, Option<String>) {
+    sqlx::query_as(
+        "select report_to_channel_id::text, report_to_root_id::text from team_delegation where id = $1::uuid",
+    )
+    .bind(delegation)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// 위임 id → 그 위임 글의 `meta.delegation.reportTo`.
+async fn meta_report_to(pool: &PgPool, delegation: &str) -> Value {
+    sqlx::query_scalar(
+        "select coalesce(m.meta -> 'delegation' -> 'reportTo', 'null'::jsonb) from team_delegation d \
+           join message m on m.id = d.message_id where d.id = $1::uuid",
+    )
+    .bind(delegation)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn post(pool: &PgPool, channel: &str, root: Option<&str>, author: &str) -> String {
+    sqlx::query_scalar(
+        "insert into message(channel_id, thread_root_id, author_id, body, kind) \
+         values ($1::uuid, $2::uuid, $3::uuid, 'x', 'user') returning id::text",
+    )
+    .bind(channel)
+    .bind(root)
+    .bind(author)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn report_to_is_recorded_from_argument_or_cause() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    // 스위치는 처음 읽힐 때 한 번만 읽힌다 — 이 바이너리의 시험은 이것 하나다.
+    unsafe {
+        std::env::set_var("HARKROOM_DELEGATION_V2", "on");
+        std::env::set_var("HARKROOM_DELEGATION_IMPLICIT", "off");
+    }
+    let pool = PgPool::connect(&url).await.unwrap();
+    let st = PostState {
+        read: pool.clone(),
+        write: pool.clone(),
+        implicit_ok: true,
+    };
+    let alice = mk(&pool, "rt-alice", "human").await;
+    let me = agent(&pool, "rt-me", &alice, true).await;
+    let _a = agent(&pool, "rt-a", &alice, true).await;
+    let _b = agent(&pool, "rt-b", &alice, true).await;
+    let _c = agent(&pool, "rt-c", &alice, true).await;
+    let channel: String = sqlx::query_scalar(
+        "insert into channel(name, kind, visibility, created_by) values ('rt-ch', 'standard', 'public', $1::uuid) returning id::text",
+    )
+    .bind(&alice.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // 작업 스레드(앵커)와 사람이 부른 다른 스레드(보고처 후보).
+    let work = post(&pool, &channel, None, &alice.id).await;
+    let task = post(&pool, &channel, None, &alice.id).await;
+    let task_reply = post(&pool, &channel, Some(&task), &alice.id).await;
+    let work_reply = post(&pool, &channel, Some(&work), &alice.id).await;
+    let call = |extra: Value, cause: Option<String>| {
+        let mut args = json!({ "channelId": channel, "threadRootId": work, "body": "해 줘" });
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (st, who) = (&st, me.clone());
+        async move {
+            answer_call(
+                st,
+                &who,
+                &args,
+                cause.as_deref(),
+                None,
+                cause.is_some(),
+                true,
+                false,
+            )
+            .await
+            .expect("answered")
+        }
+    };
+    let rt = |root: &str| json!({ "channelId": channel, "threadRootId": root });
+
+    // 칸을 쓸 수 있는지 확인되기 전 — 인자를 준 부름만 거절하고, 원인으로 정하는 자동 결정은 건너뛴다.
+    assert!(!call_report_to::write_ready());
+    let early = call(json!({ "to": ["rt-a"], "reportTo": rt(&task) }), None).await;
+    assert!(early.contains("report_to_unavailable"), "{early}");
+    let quiet = inner(&call(json!({ "to": ["rt-a"] }), Some(task_reply.clone())).await);
+    let d = quiet["delegationId"].as_str().expect("delegation");
+    assert_eq!(report_to(&pool, d).await, (None, None));
+
+    call_report_to::enable_write();
+
+    // 알리기에는 싣지 않는다 · 스레드 머리가 아니면 거절 · 자기 조각에는 싣지 않는다.
+    let none = call(
+        json!({ "to": ["rt-a"], "expect": "none", "reportTo": rt(&task) }),
+        None,
+    )
+    .await;
+    assert!(
+        none.contains("bad_request") && none.contains("reportTo"),
+        "{none}"
+    );
+    let not_head = call(json!({ "to": ["rt-a"], "reportTo": rt(&task_reply) }), None).await;
+    assert!(not_head.contains("bad_report_to"), "{not_head}");
+    let own = call(json!({ "to": ["rt-me"], "reportTo": rt(&task) }), None).await;
+    assert!(
+        own.contains("bad_request") && own.contains("reportTo"),
+        "{own}"
+    );
+
+    // 인자 — 위임 행과 위임 글 meta 둘 다에 적힌다.
+    let ok = inner(&call(json!({ "to": ["rt-a"], "reportTo": rt(&task) }), None).await);
+    let d1 = ok["delegationId"].as_str().expect("delegation").to_owned();
+    assert_eq!(
+        report_to(&pool, &d1).await,
+        (Some(channel.clone()), Some(task.clone()))
+    );
+    assert_eq!(meta_report_to(&pool, &d1).await, rt(&task));
+    // 앵커와 같은 보고처는 싣지 않는다.
+    let same = inner(&call(json!({ "to": ["rt-b"], "reportTo": rt(&work) }), None).await);
+    let d = same["delegationId"].as_str().expect("delegation");
+    assert_eq!(report_to(&pool, d).await, (None, None));
+    assert_eq!(meta_report_to(&pool, d).await, Value::Null);
+
+    // 자동 — 다른 스레드의 사람 글이 원인이면 그 스레드.
+    let auto = inner(&call(json!({ "to": ["rt-c"] }), Some(task_reply.clone())).await);
+    let d = auto["delegationId"].as_str().expect("delegation");
+    assert_eq!(
+        report_to(&pool, d).await,
+        (Some(channel.clone()), Some(task.clone()))
+    );
+    // 같은 스레드의 사람 글이면 없음.
+    let local = inner(&call(json!({ "to": ["rt-b"] }), Some(work_reply.clone())).await);
+    let d = local["delegationId"].as_str().expect("delegation");
+    assert_eq!(report_to(&pool, d).await, (None, None));
+    // 내 위임 글의 결말로 깬 턴(원인 = 그 위임 글) — 그 부름의 보고처를 물려받는다.
+    let d1_msg: String =
+        sqlx::query_scalar("select message_id::text from team_delegation where id = $1::uuid")
+            .bind(&d1)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let inherit = inner(&call(json!({ "to": ["rt-b"] }), Some(d1_msg)).await);
+    let d = inherit["delegationId"].as_str().expect("delegation");
+    assert_eq!(
+        report_to(&pool, d).await,
+        (Some(channel.clone()), Some(task.clone()))
+    );
+}
