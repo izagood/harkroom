@@ -766,6 +766,11 @@ enum InboxReason {
         'team_delegated' => InboxReason.teamDelegated,
         'delegation_done' => InboxReason.delegationDone,
         'delegation_followup' => InboxReason.delegationDone,
+        // 부름 재설계의 새 이름 — 옛 이름과 같은 값(서버가 새 이름을 쓰기 전에 먼저 받는다).
+        // `call_update` 는 옛 `delegation_update` 처럼 모르는 사유(unknown)로 둔다.
+        'call_received' => InboxReason.teamDelegated,
+        'call_done' => InboxReason.delegationDone,
+        'call_followup' => InboxReason.delegationDone,
         _ => InboxReason.unknown,
       };
 }

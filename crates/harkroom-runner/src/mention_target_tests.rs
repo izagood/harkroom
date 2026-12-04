@@ -205,3 +205,48 @@ fn ui_action_wake_carries_input_values() {
     let v: Value = serde_json::from_str(&ui_action_wake(&old).unwrap().data).unwrap();
     assert!(v.get("values").is_none());
 }
+
+#[test]
+fn call_reason_names_fold_into_legacy_branches() {
+    // 부름 재설계 P2 — 새 사유 이름이 옛 이름과 같은 칸을 싣는다.
+    let d = build_mention_target(
+        &json!({ "reason": "call_done", "delegation": {"o":1} }),
+        &mention(),
+        "r",
+        &[],
+    );
+    assert_eq!(d.delegation, Some(json!({"o":1})));
+    let b = build_mention_target(
+        &json!({ "reason": "call_received", "delegatedBy": {"by":1} }),
+        &mention(),
+        "r",
+        &[],
+    );
+    assert_eq!(b.delegated_by, Some(json!({"by":1})));
+    let f = build_mention_target(&json!({ "reason": "call_followup" }), &mention(), "r", &[]);
+    assert_eq!(f.delegation_followup, Some(mention()));
+    let u = build_mention_target(&json!({ "reason": "call_update" }), &mention(), "r", &[]);
+    assert_eq!(u.delegation_update, Some(mention()));
+    assert_eq!(super::legacy_reason("mention"), "mention");
+}
+
+#[test]
+fn call_summary_reads_new_and_old_names() {
+    use super::{call_id_of, call_report_to_of};
+    assert_eq!(
+        call_id_of(&json!({"callId": "c", "delegationId": "d"})),
+        Some("c")
+    );
+    assert_eq!(call_id_of(&json!({"delegationId": "d"})), Some("d"));
+    assert_eq!(call_id_of(&json!({"id": "i"})), Some("i"));
+    assert_eq!(call_id_of(&json!({})), None);
+    assert_eq!(
+        call_report_to_of(&json!({"reportTo": {"channelId": "c", "threadRootId": "t"}})),
+        Some(("c", "t"))
+    );
+    assert_eq!(
+        call_report_to_of(&json!({"reportTo": {"channelId": "c"}})),
+        None
+    );
+    assert_eq!(call_report_to_of(&json!({"reportTo": null})), None);
+}

@@ -23,7 +23,8 @@ pub const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
 /// 정본 `Client({ name })`.
 pub const MCP_CLIENT_NAME: &str = "harkroom-agent";
 /// 정본 `RUNNER_OPT_IN_INBOX_REASONS`(`@harkroom/shared`).
-pub const RUNNER_OPT_IN_INBOX_REASONS: [&str; 1] = ["delegation_update"];
+/// 새 이름 `call_update` 도 같이 밝힌다 — 서버는 모르는 사유 이름을 거절하지 않는다(문자열 32개까지).
+pub const RUNNER_OPT_IN_INBOX_REASONS: [&str; 2] = ["delegation_update", "call_update"];
 /// [`HarkroomMcpClient::read_turn_posts`] 가 한 번에 묻는 줄 수 — 서버가 턴으로 거르면 한 턴의 글은 이보다 훨씬 적다.
 pub const TURN_POSTS_LIMIT: u32 = 200;
 
