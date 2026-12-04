@@ -248,3 +248,20 @@ fn delegation_section_carries_split_collect_table() {
     );
     assert!(!plain.iter().any(|l| l.contains("자기 쪼개기")));
 }
+
+#[test]
+fn report_to_lines_for_call_says_main_report_goes_there() {
+    let r = json!({"channelId": "c1", "threadRootId": "t1"});
+    let out = report_to_lines_for(ReportSubject::Call, &r, None);
+    assert_eq!(out.len(), 3);
+    assert!(out[0].starts_with(
+        "(이 부름은 결과를 **다른 스레드에 보고하기로 했다** — channelId: c1 · threadRootId: t1"
+    ));
+    assert!(out[1].contains("harkroom://message/t1"));
+    assert!(out[1].ends_with("이 스레드에는 한 줄만 남겨라."));
+    assert_eq!(
+        report_to_lines_for(ReportSubject::Wake, &r, Some("m5")),
+        report_to_lines(&r, Some("m5")),
+        "예약 갈래는 옛 줄 그대로"
+    );
+}

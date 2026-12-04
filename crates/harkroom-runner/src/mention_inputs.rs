@@ -5,6 +5,7 @@
 //! - **보고처 약속은 그 멘션의 깨움에서만**([`report_promise`]): 대상(`MentionTarget`)의 깨움이 예약 깨움이고 보고처와 예약
 //!   seq 가 있을 때만 짓는다. 다른 멘션·다른 줄에서 가져올 길이 없다(인자가 그 대상 하나다). 옛 서버처럼 예약 seq 가 없으면
 //!   정본은 보고처 스레드의 마지막 seq 를 읽어 기준선으로 삼지만, 여기서는 판정을 접는다(`None`) — 근거 없이 경고하지 않는 쪽.
+//!   부름 결말(`delegation_done`·`call_done`)로 깬 턴도 그 결말 요약에 앵커와 다른 보고처가 있으면 약속을 짓는다(P3).
 //! - 지시문 파일은 지금 자리(`write_turn_system_prompt`)를 그대로 쓴다 — 이 파일은 재료만 짓는다.
 
 use serde_json::Value;
@@ -19,6 +20,7 @@ use crate::prompt_system::MergeApproved;
 use crate::rest::{ApiGrantInfo, MergeGrantInfo, ToolRuleSets};
 use crate::thread_model::{TurnModel, resolve_turn_model};
 use crate::turn_preset::{attaches_command_hook, attaches_post_tool_hook};
+use crate::turn_report::PromiseKind;
 use crate::turn_rules::safe_tool_allows;
 
 /// 멘션 하나에 대해 서버에서 읽은 것.
@@ -198,12 +200,21 @@ pub fn system_inputs(
     }
 }
 
-/// 보고처 약속 — **이 멘션의** 예약 깨움에 보고처와 예약 seq 가 있을 때만.
+/// 보고처 약속 — **이 멘션의** 예약 깨움에 보고처와 예약 seq 가 있을 때, 또는 **이 멘션이** 보고처 있는 부름의 결말일 때
+/// (부름 재설계 P3 — 기준선은 결말 글의 seq, 그 앞의 글은 보고로 치지 않는다).
 pub fn report_promise(target: &MentionTarget) -> Option<OwnedPromise> {
     let Some(TargetWake::Scheduled(w)) = &target.wake else {
-        return None;
+        let report_to = target.call_report_to()?;
+        return Some(OwnedPromise {
+            kind: PromiseKind::Call,
+            report_to,
+            base_seq: target.mention_row.get("seq").and_then(Value::as_i64)?,
+            scheduled_turn_id: None,
+            reason: String::new(),
+        });
     };
     Some(OwnedPromise {
+        kind: PromiseKind::Wake,
         report_to: w.report_to.clone()?,
         base_seq: w.scheduled_seq?,
         scheduled_turn_id: w.scheduled_turn_id.clone(),
