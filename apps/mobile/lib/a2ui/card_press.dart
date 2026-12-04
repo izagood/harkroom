@@ -8,7 +8,7 @@ library;
 import '../api/api_client.dart';
 import '../api/ask.dart' show askTakesText, askTextMaxChars;
 import '../api/models.dart';
-import '../api/permission_card.dart' show permOptApproveTurn;
+import '../api/permission_card.dart' show permOptApproveOnce, permOptApproveTurn;
 import 'a2ui_check.dart';
 
 /// 카드가 놓인 자리. 계획 보드에서만 plan_start 가 요청이 된다 — 메시지 카드에서는 0 요청이다.
@@ -90,13 +90,32 @@ class CardPressRouter {
   /// 채운(주) 버튼인가 — 한 카드에 하나만(시안 v1 ②, 소유자 결정 W4 유지 2026-12-04). 서버가 추천한 standing 선택지
   /// ([이 위임장 동안]·[위임장 만들고 더하기])가 있으면 그것, 없으면(위임장이 끝난 스레드·CI 카드) [이번 한 번 머지].
   /// 데스크톱 `CardUi.grantIsPrimary` 와 같다.
-  bool grantIsPrimary(Object? grant) => switch (grant) {
-        'approve' || 'reapprove' || 'grant_7d' => true,
-        'approve_once' => approveOptionId == null,
+  /// [mandateDown] = standing 답이 409 `mandate_unavailable` 로 거절된 뒤(카드의 화면 상태) — standing 버튼은 보조로 내리고
+  /// [이번 한 번 머지]를 채운다.
+  bool grantIsPrimary(Object? grant, {bool mandateDown = false}) => switch (grant) {
+        'approve' || 'reapprove' => !mandateDown,
+        'grant_7d' => true,
+        'approve_once' => mandateDown || approveOptionId == null,
         _ => false,
       };
 
-  /// 버튼 묶음 순서: 주 → 보조 → 거절(맨 끝). 데스크톱 `grantOrder` 와 같다.
+  /// 이 결정 버튼이 보내는 답이 이미 답해진 선택지(`ask.answeredWith`)인가 — 닫힌 카드에서 고른 버튼에 ✓ 를 단다.
+  /// 데스크톱 `grantIsAnswered` 와 같다. grant_7d 는 ask 답이 아니니 늘 false.
+  bool grantIsAnswered(Object? grant) {
+    final ask = _meta['ask'];
+    final chose = ask is Map ? ask['answeredWith'] : null;
+    if (chose is! String) return false;
+    return switch (grant) {
+      'approve' || 'reapprove' => approveOptionId == chose,
+      'decline' => _askOption(const [_denyOptionId]) == chose,
+      'approve_once' => chose == permOptApproveOnce,
+      'approve_turn' => chose == permOptApproveTurn,
+      _ => false,
+    };
+  }
+
+  /// 버튼 묶음 순서: 주 → 보조 → 거절(맨 끝). 데스크톱 `grantOrder` 와 같다. 409 뒤 주 버튼이 바뀌어도 순서·자리는
+  /// meta 만으로 정한다 — 방금 누른 자리에 다른 버튼이 오지 않게.
   int grantOrder(Object? grant) => grant == 'decline' ? 2 : grantIsPrimary(grant) ? 0 : 1;
 
   /// 같은 글 meta 의 선택지 id 중 [ids] 에 처음 맞는 것.

@@ -534,4 +534,91 @@ describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시
     expect(status).toContain('in chat');
     expect(status).not.toContain('Answered in text');
   });
+
+  it('n1: 409 mandate_unavailable 뒤 standing 버튼은 보조로, [이번 한 번 머지] 가 주 버튼 — 순서는 그대로, meta 가 다시 오면 풀린다', async () => {
+    const d = deps();
+    (d.answerAsk as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ status: 409, code: 'mandate_unavailable' } as never);
+    const m = msg({ meta: mergeMeta(['approve_new_mandate', 'deny']) });
+    const { rerender } = render(<CardUi ui={full} origin="server_grant" message={m} deps={d} fallback={null} />);
+    await act(async () => { fireEvent.click(screen.getAllByTestId('card-grant')[0]!); });
+    expect(shown()).toEqual([
+      ['approve', 'Start a mandate on this thread and add', false],
+      ['approve_once', 'Merge just this once', true],
+      ['decline', 'Decline', false],
+    ]);
+    // 같은 meta 로 다시 그려도 유지된다
+    rerender(<CardUi ui={full} origin="server_grant" message={m} deps={d} fallback={null} />);
+    expect(shown()[1]).toEqual(['approve_once', 'Merge just this once', true]);
+    // 카드 meta 가 다시 오면(새 객체) 처음 상태로
+    rerender(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny']) })} deps={d} fallback={null} />);
+    expect(shown()[0]).toEqual(['approve', 'Start a mandate on this thread and add', true]);
+    expect(shown().filter((r) => r[2])).toHaveLength(1);
+  });
+
+  it('n1: 다른 거절 코드(mandate_line_failed)는 주 버튼을 바꾸지 않는다', async () => {
+    const d = deps();
+    (d.answerAsk as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ status: 409, code: 'mandate_line_failed' } as never);
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_mandate', 'deny']) })} deps={d} fallback={null} />);
+    await act(async () => { fireEvent.click(screen.getAllByTestId('card-grant')[0]!); });
+    expect(shown()[0]).toEqual(['approve', 'For this mandate', true]);
+  });
+
+  it('n2: 닫힌 카드에서 고른 버튼에 ✓ — 글 승인(approve_once)·standing 답', () => {
+    useActiveStore.setState({ accounts: { 'owner-1': { handle: 'owner' } } } as never);
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny'], {
+      answeredWith: 'approve_once', answeredBy: 'owner-1', answeredAt: '2026-01-01T04:26:00Z', answeredVia: 'chat',
+    }) })} deps={deps()} fallback={null} />);
+    const chosen = screen.getAllByTestId('card-grant').filter((b) => b.dataset.chosen === 'true');
+    expect(chosen.map((b) => b.dataset.grant)).toEqual(['approve_once']);
+    expect(chosen[0]!.textContent).toBe('✓Merge just this once');
+    expect(chosen[0]!.hasAttribute('disabled')).toBe(true);
+    cleanup();
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny'], { answeredWith: 'approve_new_mandate' }) })} deps={deps()} fallback={null} />);
+    expect(screen.getAllByTestId('card-grant').filter((b) => b.dataset.chosen === 'true').map((b) => b.dataset.grant)).toEqual(['approve']);
+  });
+
+  it('n2: 열린 카드에는 ✓ 가 없다', () => {
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny']) })} deps={deps()} fallback={null} />);
+    expect(screen.getAllByTestId('card-grant').some((b) => b.dataset.chosen === 'true')).toBe(false);
+  });
+
+  it('n3: 거절 까닭은 버튼 칸이 아니라 결정 줄 아래 전체 폭(basis-full)에', async () => {
+    const d = deps();
+    (d.answerAsk as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ status: 409, code: 'mandate_unavailable' } as never);
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny']) })} deps={d} fallback={null} />);
+    await act(async () => { fireEvent.click(screen.getAllByTestId('card-grant')[0]!); });
+    const line = screen.getByTestId('card-press-rejected');
+    const holder = line.parentElement!;
+    expect(holder.dataset.testid).toBe('card-grant-reason');
+    expect(holder.className).toContain('basis-full');
+    expect(holder.parentElement!.dataset.testid).toBe('card-grant-row');
+    // 버튼 칸 안에는 없다
+    for (const b of screen.getAllByTestId('card-grant')) expect(b.parentElement!.contains(line)).toBe(false);
+    // 다른 버튼을 누르면 줄이 지워진다
+    (d.approvePermissionOnce as ReturnType<typeof vi.fn>).mockReturnValueOnce(new Promise(() => {}));
+    await act(async () => { fireEvent.click(screen.getAllByTestId('card-grant')[1]!); });
+    expect(screen.queryByTestId('card-press-rejected')).toBeNull();
+  });
+
+  it('n4: 글 승인 줄 — 누구도 시각도 없으면 꼬리 「 · 」 칸이 없다', () => {
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny'], {
+      answeredWith: 'approve_once', answeredVia: 'chat',
+    }) })} deps={deps()} fallback={null} />);
+    const status = screen.getByTestId('card-status');
+    expect(status.textContent).toBe('✓Allowed just this once');
+    expect(screen.queryByTestId('card-status-tail')).toBeNull();
+  });
+
+  it('① [다시 승인] 도 보내는 standing 선택지 이름을 쓴다(만료 카드)', () => {
+    const re = tree([
+      { id: 'root', component: 'Column', children: ['re'] },
+      { id: 're', component: 'GrantButton', grant: 'reapprove' },
+    ]);
+    render(<CardUi ui={re} origin="server_grant" message={msg({ meta: mergeMeta(['approve_mandate', 'deny']) })} deps={deps()} fallback={null} />);
+    expect(shown()).toEqual([['reapprove', 'For this mandate', true]]);
+    cleanup();
+    // 옛 `approve` 선택지뿐이면 일반 이름 그대로
+    render(<CardUi ui={re} origin="server_grant" message={msg({ meta: mergeMeta(['approve', 'deny']) })} deps={deps()} fallback={null} />);
+    expect(shown()).toEqual([['reapprove', 'Approve again', true]]);
+  });
 });

@@ -208,6 +208,8 @@ class _CardUiViewState extends State<CardUiView> {
     if (!identical(old.tree, widget.tree) || old.message.editedAt != widget.message.editedAt) {
       _dm = A2uiDataModel.fromTree(widget.tree);
     }
+    // 카드 meta 가 다시 오면 409 뒤 바꾼 주 버튼을 푼다.
+    if (!identical(old.message.meta, widget.message.meta)) _mandateDown = false;
   }
 
   String? _account;
@@ -241,6 +243,10 @@ class _CardUiViewState extends State<CardUiView> {
   /// ③ 결정 버튼 누름을 서버가 거절한 코드(409 `mandate_unavailable` 등) — 버튼 아래 ⓘ 까닭 한 줄(시안 v1 ③). 다시 누르면 지운다.
   String? _rejectCode;
 
+  /// standing 답([이 위임장 동안]·[위임장 만들고 더하기]·[다시 승인])이 409 `mandate_unavailable` 로 거절됐다 —
+  /// [이번 한 번 머지]가 채운 버튼이 되고 standing 은 outline 으로 내린다. meta 가 다시 오면 풀린다([didUpdateWidget]).
+  bool _mandateDown = false;
+
   CardPressRouter _router(BuildContext context) => CardPressRouter(
         api: widget.api ?? context.getInheritedWidgetOfExactType<AppScope>()?.notifier?.api,
         message: widget.message,
@@ -265,7 +271,7 @@ class _CardUiViewState extends State<CardUiView> {
       };
 
   /// 누름 하나를 돌린다. 요청이 나갔으면 true — 실패·막힘·이미 도는 중이면 false.
-  Future<bool> _run(Future<bool> Function() f, {String? doneLabel, int? index}) async {
+  Future<bool> _run(Future<bool> Function() f, {String? doneLabel, int? index, bool standing = false}) async {
     if (_busy) return false;
     setState(() {
       _busy = true;
@@ -290,7 +296,10 @@ class _CardUiViewState extends State<CardUiView> {
           setState(() => _failed = true);
         } else if (widget.origin == 'server_grant' && e is ApiError) {
           // ③ 결정 버튼 거절은 토스트 대신 버튼 아래 까닭 한 줄(데스크톱 PressError 와 같다).
-          setState(() => _rejectCode = e.code);
+          setState(() {
+            _rejectCode = e.code;
+            if (standing && e.code == 'mandate_unavailable') _mandateDown = true;
+          });
         } else {
           ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
                 content: Text(e is ApiError ? context.t.cardPressRejected(e.code) : context.t.cardPressFailed),
@@ -376,11 +385,13 @@ class _CardUiViewState extends State<CardUiView> {
       final by = ask.answeredBy;
       // 글 「승인」은 이번 한 번(`approve_once`)으로 닫힌다 — ask 선택지에 없으니 무엇을 허락했는지·누가·글로를 적는다(시안 v1 ⑤).
       final onceByChat = chose == permOptApproveOnce && !ask.options.any((o) => o.id == chose);
+      // 누구도 시각도 없으면 꼬리(「 · 글로」)를 붙이지 않는다.
+      final tail = by != null || time.isNotEmpty;
       status = onceByChat
           ? [
               '✓ ${t.cardGrantedOnce}',
               if (by != null) nameOf(by),
-              if (_answeredVia(widget.message) == 'chat') t.cardViaChat(time) else if (time.isNotEmpty) time,
+              if (tail && _answeredVia(widget.message) == 'chat') t.cardViaChat(time).trim() else if (time.isNotEmpty) time,
             ].join(' · ')
           : (by != null && by != meId ? t.cardAnsweredBy(label, time, nameOf(by)) : t.cardAnswered(label, time)).replaceAll('  ', ' ').trim();
     } else if (ask != null && !ask.isOpen && pressLabel == null) {
@@ -912,7 +923,10 @@ class _CardUiViewState extends State<CardUiView> {
         // B2 — 낱말이 같은 글 meta 와 맞지 않으면 버튼이 없다.
         if (!router.grantMatches(g)) return const SizedBox.shrink();
         // [승인]은 실제로 답할 선택지 이름(시안 v1 ①, 옛 줄 카드와 같은 문구).
+        // [다시 승인]도 같은 standing 선택지를 답한다 — 서버는 만료 카드에만 싣고 [승인]과 같이 오지 않는다(card_ui.rs).
         final label = switch (g) {
+          'approve' || 'reapprove' when router.approveOptionId == permOptApproveMandate => t.permApproveMandate,
+          'approve' || 'reapprove' when router.approveOptionId == permOptApproveNewMandate => t.permApproveNewMandate,
           'approve' => switch (router.approveOptionId) {
               permOptApproveMandate => t.permApproveMandate,
               permOptApproveNewMandate => t.permApproveNewMandate,
@@ -924,7 +938,11 @@ class _CardUiViewState extends State<CardUiView> {
           'approve_turn' => t.cardGrantApproveTurn,
           _ => t.cardGrantApproveOnce,
         };
-        return button(label, () => _run(() => router.press(c, account: _account)), key: Key('card-grant-$g'), outline: !router.grantIsPrimary(g));
+        // 닫힌 카드: 고른 버튼에 ✓(상태 줄만이 아니라 버튼에서도 무엇을 골랐는지 보이게).
+        final chosen = _closed && router.grantIsAnswered(g);
+        return button(chosen ? '✓ $label' : label,
+            () => _run(() => router.press(c, account: _account), standing: g == 'approve' || g == 'reapprove'),
+            key: Key('card-grant-$g'), outline: !router.grantIsPrimary(g, mandateDown: _mandateDown));
       case 'AccountSelect':
         if (router.onceAgentId == null) return const SizedBox.shrink();
         final accounts = _accounts;
