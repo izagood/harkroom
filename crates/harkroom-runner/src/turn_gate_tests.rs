@@ -461,7 +461,7 @@ fn tick(m: &mut PromptInjector, t: &mut Turn, from: u64, to: u64) {
     }
 }
 
-/// 19:18 rbln-infra 화면 — claude 의 폴더 신뢰 물음.
+/// claude 폴더 신뢰 물음 화면(실측 꼴).
 const TRUST: &[u8] = " Accessing workspace:\r\n Quick safety check: Is this a project you created or one you trust?\r\n \u{276f} 1. Yes, I trust this folder\r\n   2. No, exit\r\n Enter to confirm \u{b7} Esc to cancel".as_bytes();
 
 #[test]
