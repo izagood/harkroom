@@ -741,37 +741,37 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
         "0"
     );
 
-    // ── 7. 옛 조합 줄(203)이 남아 있어도 보지 않는다 — 그 줄이 있는 스레드도 없는 스레드와 같은 답이다.
-    let combo = one(
-        &pool,
-        "insert into exec_combo(name, harness, model, account_pool) values ('xc-combo', 'claude-code', 'm', 'legacy') returning id::text",
-        &[],
-    )
-    .await;
-    run(
-        &pool,
-        "insert into agent_exec_combo(agent_id, combo_id) values ($1::uuid, $2::uuid)",
-        &[&bot, &combo],
-    )
-    .await;
-    let r5 = message(&pool, &ch, &admin).await;
-    for root in [&r5, &r2] {
-        run(
-            &pool,
-            "insert into thread_agent_model(thread_root_id, agent_id, harness, model, combo_id) \
-             values ($1::uuid, $2::uuid, 'claude-code', 'm', $3::uuid)",
-            &[root, &bot, &combo],
-        )
-        .await;
-    }
-    let r5_plain = message(&pool, &ch, &admin).await;
-    let with_old_row = turn(&bot, &op, &ch, &r5).await;
-    assert_eq!(with_old_row, turn(&bot, &op, &ch, &r5_plain).await);
+    // ── 7. 옛 조합 자리(185·203)는 지워졌다(226) — 표 둘과 칸 하나가 없고, 키 연결 표는 남는다.
     assert_eq!(
-        pinned(&pool, &r5, &bot).await,
-        pinned(&pool, &r5_plain, &bot).await
+        one(
+            &pool,
+            "select count(*)::text from information_schema.tables \
+             where table_schema = current_schema() and table_name in ('exec_combo', 'agent_exec_combo')",
+            &[]
+        )
+        .await,
+        "0"
     );
-    assert_eq!(turn(&bot, &op, &ch, &r2).await, "pool:main");
+    assert_eq!(
+        one(
+            &pool,
+            "select count(*)::text from information_schema.columns \
+             where table_schema = current_schema() and table_name = 'thread_agent_model' and column_name = 'combo_id'",
+            &[]
+        )
+        .await,
+        "0"
+    );
+    assert_eq!(
+        one(
+            &pool,
+            "select count(*)::text from information_schema.tables \
+             where table_schema = current_schema() and table_name = 'exec_key_link'",
+            &[]
+        )
+        .await,
+        "1"
+    );
 
     // ── 8. 오퍼레이터가 아직 읽지 못하는 하네스의 풀 — 로컬로 낮추지 않고 막는다.
     run(
