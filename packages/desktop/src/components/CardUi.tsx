@@ -300,8 +300,10 @@ export function ownerIdOf(meta: Record<string, unknown>): string | null {
  * 공통 골격 + 등급 배지 + 고정 캡션(C1). server_grant 는 첫 줄이 warning-surface 봉인이고, 에이전트 글(agent-*)은
  * 그 **아래**다(designer Q2-3). 노란 띠·채운 버튼도 server_grant 에만.
  */
-export function CardFrame({ origin, children, agentText, agentName, ownerName, mine = false, dimmed = false, status, foot, noCaption = false }: {
+export function CardFrame({ origin, children, agentText, agentName, ownerName, mine = false, dimmed = false, status, foot, noCaption = false, size }: {
   origin: A2uiOrigin; children: ReactNode; agentText?: ReactNode; agentName?: string; ownerName?: string;
+  /** v11 — 에이전트 그림의 createSurface `width`·`height`. 폭은 글 칸을 넘지 않고, 높이는 고정 틀이라 넘치면 안에서 세로 스크롤. */
+  size?: { width?: number; height?: number };
   /** ② 선택 카드가 지금 나를 기다린다 — 주황(state-turn) 띠. 노랑(warning)은 ③ 봉인만 갖는다(designer Q4 B1). */
   mine?: boolean;
   /** ① 그림 버튼을 누른 뒤 — 띠를 흐리게(designer Q4 B4). */
@@ -327,7 +329,10 @@ export function CardFrame({ origin, children, agentText, agentName, ownerName, m
       data-origin={origin}
       data-mine={mine ? 'true' : undefined}
       data-dimmed={dimmed ? 'true' : undefined}
-      className={`mt-2 w-fit min-w-[min(320px,100%)] max-w-full overflow-hidden rounded-row border border-border text-body ${grant ? 'border-l-4 border-l-warning-border bg-surface-raised' : mine ? 'border-l-4 border-l-state-turn bg-accent-surface' : 'bg-surface-raised'} ${dimmed ? 'opacity-70' : ''}`}
+      data-width={size?.width}
+      data-height={size?.height}
+      style={size?.width !== undefined || size?.height !== undefined ? { width: size.width, height: size.height } : undefined}
+      className={`mt-2 ${size?.width === undefined ? 'w-fit min-w-[min(320px,100%)]' : ''} max-w-full ${size?.height === undefined ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden overscroll-contain'} rounded-row border border-border text-body ${grant ? 'border-l-4 border-l-warning-border bg-surface-raised' : mine ? 'border-l-4 border-l-state-turn bg-accent-surface' : 'bg-surface-raised'} ${dimmed ? 'opacity-70' : ''}`}
     >
       {grant && (
         <div data-testid="card-seal" className="bg-warning-surface px-3.5 py-1.5 text-meta font-medium text-warning">
@@ -973,7 +978,7 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
     <CardCtx.Provider value={ctx}>
       <A2uiData.Provider value={dataCtx}>
       <A2uiAuthor.Provider value={message.authorId}>
-      <CardFrame origin={origin} mine={mine} status={status} foot={foot} noCaption={origin === 'agent' && !pressable} agentName={nameOf(accounts, message.authorId)} ownerName={ownerId ? nameOf(accounts, ownerId) : undefined} agentText={agentIds.length > 0 ? agentIds.map((id) => <Node key={id} id={id} />) : undefined}>
+      <CardFrame origin={origin} size={origin === 'agent' ? surfaceSizeOf(ui) : undefined} mine={mine} status={status} foot={foot} noCaption={origin === 'agent' && !pressable} agentName={nameOf(accounts, message.authorId)} ownerName={ownerId ? nameOf(accounts, ownerId) : undefined} agentText={agentIds.length > 0 ? agentIds.map((id) => <Node key={id} id={id} />) : undefined}>
         {!bodyGone && <Node id={A2UI_ROOT_ID} />}
       </CardFrame>
       </A2uiAuthor.Provider>
@@ -1115,4 +1120,12 @@ export function serverCardUi(m: MessageRow): { origin: 'server_choice' | 'server
   const ui = (m as { cardUi?: unknown }).cardUi;
   if ((origin !== 'server_choice' && origin !== 'server_grant') || !Array.isArray(ui)) return null;
   return judgeTree(ui, origin).ok ? { origin, ui } : null;
+}
+
+/** v11 — 검증을 지난 에이전트 그림의 createSurface `width`·`height`(없으면 undefined). */
+function surfaceSizeOf(ui: unknown): { width?: number; height?: number } | undefined {
+  const cs = Array.isArray(ui) ? (ui[0] as { createSurface?: { width?: unknown; height?: unknown } } | undefined)?.createSurface : undefined;
+  const width = typeof cs?.width === 'number' ? cs.width : undefined;
+  const height = typeof cs?.height === 'number' ? cs.height : undefined;
+  return width === undefined && height === undefined ? undefined : { width, height };
 }

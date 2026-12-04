@@ -3,6 +3,11 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import {
+  a2uiSurfaceBox,
+  A2UI_SURFACE_WIDTH_MIN,
+  A2UI_SURFACE_WIDTH_MAX,
+  A2UI_SURFACE_HEIGHT_MIN,
+  A2UI_SURFACE_HEIGHT_MAX,
   A2UI_AGENT_COMPONENTS,
   A2UI_DIVIDER_AXIS,
   A2UI_IMAGE_CONTENT_TYPES,
@@ -622,5 +627,36 @@ describe('a2ui catalog v10 — inputs, bindings, functions', () => {
     expect(checkDataModel({ a: { b: { c: { d: { e: 1 } } } } })).toBe(false);
     expect(checkDataModel({ a: Number.POSITIVE_INFINITY })).toBe(false);
     expect(checkDataModel([])).toBe(false);
+  });
+});
+
+describe('a2ui v11 picture box size (createSurface width/height)', () => {
+  const schema = JSON.parse(readFileSync(join(A2UI_DIR, 'catalog.schema.json'), 'utf8'));
+  const table = JSON.parse(readFileSync(join(A2UI_DIR, 'cases.json'), 'utf8')).surfaceSize as {
+    rows: Array<{
+      width: number | null;
+      height: number | null;
+      column: number;
+      screen: number;
+      desktop: { width: number | null; height: number | null };
+      phone: { width: number; height: number | null };
+    }>;
+  };
+
+  it('schema ranges are the shared constants', () => {
+    const p = schema.$defs.createSurfaceMessage.properties.createSurface.properties;
+    expect(Object.keys(p).sort()).toEqual(['catalogId', 'height', 'surfaceId', 'width']);
+    expect([p.width.type, p.width.minimum, p.width.maximum]).toEqual(['integer', A2UI_SURFACE_WIDTH_MIN, A2UI_SURFACE_WIDTH_MAX]);
+    expect([p.height.type, p.height.minimum, p.height.maximum]).toEqual(['integer', A2UI_SURFACE_HEIGHT_MIN, A2UI_SURFACE_HEIGHT_MAX]);
+  });
+
+  it.each(table.rows.map((r, i) => [i, r] as const))('surfaceSize row %i', (_i, r) => {
+    const hint = { width: r.width, height: r.height };
+    expect(a2uiSurfaceBox(hint, r.column)).toEqual(r.desktop);
+    const phone = a2uiSurfaceBox(hint, r.column, r.screen);
+    // 폰의 기본 폭은 칸 폭이다.
+    expect(phone.width ?? r.column).toBe(r.phone.width);
+    if (r.phone.height === null) expect(phone.height).toBeNull();
+    else expect(phone.height).toBeCloseTo(r.phone.height, 6);
   });
 });

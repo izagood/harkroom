@@ -83,7 +83,8 @@ class A2uiTierView extends StatelessWidget {
       final name = c['component'];
       if (!cardAgentDrawable.contains(name)) return A2uiRejected(component: name is String ? name : null);
     }
-    return CardUiView(message: message, origin: 'agent', tree: ui, api: api);
+    return A2uiSurfaceSizeBox(
+        ui: ui, builder: (h) => CardUiView(message: message, origin: 'agent', tree: ui, api: api, boxHeight: h));
   }
 
   static bool _hasAction(List<Object?> ui) => _components(ui).any((c) => const ['Button', 'ChoicePicker'].contains(c['component']));
@@ -179,6 +180,7 @@ class CardUiView extends StatefulWidget {
     this.openSource,
     this.planStart,
     this.answerOption,
+    this.boxHeight,
   });
 
   final MessageRow message;
@@ -193,6 +195,10 @@ class CardUiView extends StatefulWidget {
 
   /// 묶음 결정 줄에 끼울 때 — 선택지 답을 묶음 길로 보낸다([CardPressRouter.answerOption]).
   final Future<void> Function(String optionId)? answerOption;
+
+  /// v11 createSurface `height` 로 정해진 상자 높이([A2uiSurfaceSizeBox]). 있으면 틀(테두리·바탕·모서리)은 이 높이로 고정하고
+  /// 안만 세로로 스크롤한다 — 머리줄도 같이 스크롤된다(데스크톱 CardFrame 과 같은 꼴, designer #2843).
+  final double? boxHeight;
 
   @override
   State<CardUiView> createState() => _CardUiViewState();
@@ -410,13 +416,14 @@ class _CardUiViewState extends State<CardUiView> {
     }
     final card = Container(
       key: Key('card-ui-${widget.message.id}'),
+      height: widget.boxHeight,
       decoration: BoxDecoration(
         color: k.surfaceRaised,
         border: Border.all(color: grant ? k.warningBorder : myTurn ? k.accent : k.border),
         borderRadius: BorderRadius.circular(HarkroomRadius.row),
       ),
       clipBehavior: Clip.antiAlias,
-      child: Column(
+      child: _boxScroll(Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (grant)
@@ -511,10 +518,14 @@ class _CardUiViewState extends State<CardUiView> {
             ),
           ),
         ],
-      ),
+      )),
     );
     return card;
   }
+
+  /// 높이가 정해진 상자면 틀 안쪽만 스크롤([A2uiBoxScroll]). 아니면 내용 그대로.
+  Widget _boxScroll(Widget body) =>
+      widget.boxHeight == null ? body : A2uiBoxScroll(key: const Key('a2ui-card-box-scroll'), child: body);
 
   /// 트리를 그리다 예외가 나면 점선 상자 한 줄로 — **릴리스 빌드의 ErrorWidget 은 연회색 상자이고, 높이가 정해지지 않은
   /// 피드 안에서는 100,000 논리 픽셀까지 커져 화면을 덮는다**(12-01 실기기, `spans` 만 있는 Text).

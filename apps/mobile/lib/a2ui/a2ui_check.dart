@@ -338,6 +338,43 @@ bool _span(Object? v) =>
     _str(v['text'], min: 1, max: 2000) &&
     (!v.containsKey('href') || _hrefSchema(v['href']));
 
+/// v11 — createSurface `width`·`height` 범위(스키마와 같다, 시험이 대조).
+const int a2uiSurfaceWidthMin = 160;
+const int a2uiSurfaceWidthMax = 1600;
+const int a2uiSurfaceHeightMin = 120;
+const int a2uiSurfaceHeightMax = 720;
+
+bool _intIn(Object? v, int min, int max) {
+  if (v is int) return v >= min && v <= max;
+  if (v is double) return v.isFinite && v == v.truncateToDouble() && v >= min && v <= max;
+  return false;
+}
+
+/// 폰에서 그림 높이 상한 = 화면 높이 × 이 비율(글 안 HTML 뷰어와 같은 값).
+const double a2uiSurfacePhoneScreenFraction = 0.6;
+
+/// v11 그림 상자 힌트 — 검증을 통과한 `ui` 의 createSurface `width`·`height`. 없으면 null.
+({int? width, int? height}) a2uiSurfaceHint(Object? ui) {
+  int? read(Object? v) => v is num && v.isFinite ? v.toInt() : null;
+  if (ui is! List || ui.isEmpty) return (width: null, height: null);
+  final create = ui[0];
+  final cs = create is Map ? create['createSurface'] : null;
+  if (cs is! Map) return (width: null, height: null);
+  return (width: read(cs['width']), height: read(cs['height']));
+}
+
+/// 그림 상자 — 렌더러 규칙(cases.json `surfaceSize`). 폭은 글 칸([column])을 넘지 않고, 없으면 칸 폭이다.
+/// 높이는 없으면 null(내용 높이), 있으면 고정 상자 — 폰이라 화면 높이의 60%(120 아래로는 안 줄임)로 묶는다.
+({double width, double? height}) a2uiSurfaceBox(({int? width, int? height}) hint, double column, double screen) {
+  final w = hint.width;
+  final width = w == null ? column : (w.toDouble() < column ? w.toDouble() : column);
+  final h = hint.height;
+  if (h == null) return (width: width, height: null);
+  final cap = screen * a2uiSurfacePhoneScreenFraction;
+  final capped = cap < a2uiSurfaceHeightMin ? a2uiSurfaceHeightMin.toDouble() : cap;
+  return (width: width, height: h.toDouble() < capped ? h.toDouble() : capped);
+}
+
 /// 스키마 단계. 통과하면 true.
 bool checkUiSchema(Object? ui) {
   // v10: 셋째 메시지 `updateDataModel` 은 선택(prefixItems 2~3).
@@ -347,8 +384,11 @@ bool checkUiSchema(Object? ui) {
   if (create is! Map || !_keysOnly(create, {'version', 'createSurface'})) return false;
   if (!_version(create['version'])) return false;
   final cs = create['createSurface'];
-  if (cs is! Map || !_keysOnly(cs, {'surfaceId', 'catalogId'})) return false;
+  if (cs is! Map || !_keysOnly(cs, {'surfaceId', 'catalogId', 'width', 'height'})) return false;
   if (!_isId(cs['surfaceId']) || cs['catalogId'] != harkroomA2uiCatalogId) return false;
+  // v11 — 그림 상자 크기(선택). JSON Schema `integer` 처럼 240.0 도 정수로 받는다.
+  if (cs.containsKey('width') && !_intIn(cs['width'], a2uiSurfaceWidthMin, a2uiSurfaceWidthMax)) return false;
+  if (cs.containsKey('height') && !_intIn(cs['height'], a2uiSurfaceHeightMin, a2uiSurfaceHeightMax)) return false;
 
   if (update is! Map || !_keysOnly(update, {'version', 'updateComponents'})) return false;
   if (!_version(update['version'])) return false;

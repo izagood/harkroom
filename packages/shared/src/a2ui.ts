@@ -114,6 +114,38 @@
  * 데이터는 보는 사람의 렌더러 상태에만 있고, 서버로는 Button 누름의 `values` 로만 간다.
  */
 
+/**
+ * ## v11 에서 더한 것 — 그림 상자 크기(createSurface `width`·`height`)
+ *
+ * HTML 글 안 뷰어처럼 에이전트가 그림 영역 크기를 정한다. 둘 다 선택이고 정수 px 다 — `width` 160~1600,
+ * `height` 120~720(범위 밖·정수 아님 = `schema`). 없으면 v10 그대로(폭 = 글 칸, 높이 = 내용만큼).
+ * 그리는 규칙은 [`a2uiSurfaceBox`](cases.json `surfaceSize` 표): 폭은 글 칸을 넘지 않고, 높이는 고정 상자라
+ * 내용이 짧으면 아래가 비고 길면 상자 안에서 세로로 스크롤된다. 폰은 높이를 화면의 60%(120 아래로는 안 줄임)로
+ * 묶는다 — 글 안 HTML 뷰어의 모바일 규칙과 같다.
+ */
+export const A2UI_SURFACE_WIDTH_MIN = 160;
+export const A2UI_SURFACE_WIDTH_MAX = 1600;
+export const A2UI_SURFACE_HEIGHT_MIN = 120;
+export const A2UI_SURFACE_HEIGHT_MAX = 720;
+/** 폰에서 높이 상한 = 화면 높이 × 이 비율(글 안 HTML 뷰어와 같은 값). */
+export const A2UI_SURFACE_PHONE_SCREEN_FRACTION = 0.6;
+
+/**
+ * 그림 상자 — 렌더러 규칙(cases.json `surfaceSize`). `width: null` 은 렌더러 기본 폭, `height: null` 은 내용 높이(스크롤 상자 없음)다.
+ * `screen` 은 폰에서만 준다(데스크톱은 높이를 그대로 쓴다).
+ */
+export function a2uiSurfaceBox(
+  hint: { width?: number | null; height?: number | null },
+  column: number,
+  screen?: number,
+): { width: number | null; height: number | null } {
+  // 폭이 없으면 null = 렌더러 기본(v10 — 데스크톱은 내용에 맞춤, 폰은 칸 폭).
+  const width = hint.width == null ? null : Math.min(hint.width, column);
+  if (hint.height == null) return { width, height: null };
+  const cap = screen === undefined ? Infinity : Math.max(A2UI_SURFACE_HEIGHT_MIN, screen * A2UI_SURFACE_PHONE_SCREEN_FRACTION);
+  return { width, height: Math.min(hint.height, cap) };
+}
+
 /** createSurface 의 catalogId. 식별자일 뿐이라 이 URL 을 내려받지 않는다. */
 export const HARKROOM_A2UI_CATALOG_ID =
   'https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json';
@@ -840,7 +872,7 @@ export function a2uiLinksOf(c: A2uiComponent): A2uiLink[] {
 }
 
 export type HarkroomUiPayload = [
-  { version: '1.0'; createSurface: { surfaceId: string; catalogId: string } },
+  { version: '1.0'; createSurface: { surfaceId: string; catalogId: string; /** v11 */ width?: number; /** v11 */ height?: number } },
   { version: '1.0'; updateComponents: { surfaceId: string; components: A2uiComponent[] } },
   /** v10 — 처음 데이터 모델(선택). */
   { version: '1.0'; updateDataModel: { surfaceId: string; path: '/'; value: Record<string, A2uiDataModelValue> } }?,
