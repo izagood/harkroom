@@ -2833,14 +2833,20 @@ class AppState extends ChangeNotifier {
   /// 카드가 409(이미 정해짐)를 받았으면 그 한 줄을 서버에서 다시 받아 맞춘다(2026-10-24). 화면이 열린 카드를
   /// 그리는데 눌러도 409 만 돌아오고 카드는 열린 채 남았다. 맞췄으면 `true` — 카드가 정해진 답을 보이므로
   /// 실패 토스트를 띄우지 않는다. 다른 오류·다시 받기 실패는 `false`(부르는 쪽이 전처럼 알린다).
+  ///
+  /// 다시 받은 카드가 **아직 열려 있으면** `false` 다(2026-12-04). 409 가 「이미 정해짐」만 뜻하지 않는다 — 위임장이 끝난
+  /// 스레드의 머지 카드는 409 `mandate_unavailable` 를 받고도 열린 채다. 그때 조용히 넘기면 눌러도 아무 일이 없는 것처럼 보였다.
   Future<bool> _settleAsk(ApiError e, String messageId) async {
     if (e.status != 409) return false;
+    final MessageRow row;
     try {
-      _upsertMessage(await _api!.message(messageId));
-      return true;
+      row = await _api!.message(messageId);
     } on Object {
       return false;
     }
+    _upsertMessage(row);
+    final ask = AskMeta.read(row.meta);
+    return ask == null || !ask.isOpen;
   }
 
   /// 묶음 카드의 줄 하나를 원본에서 새로 읽는다 — 캐시를 쓰지 않는다(원본이 다른 채널이면 이 기기에 새 판이 안 온다).
