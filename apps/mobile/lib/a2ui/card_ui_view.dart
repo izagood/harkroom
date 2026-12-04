@@ -541,7 +541,7 @@ class _CardUiViewState extends State<CardUiView> {
     // v10 — agent 층 TextField 는 `value` 바인딩 입력이다(서버로 보내지 않는다, 값은 [_dm] 에만).
     final boundInput = widget.origin == 'agent' && a2uiInputComponents.contains(name) && a2uiBindingPath(c['value']) != null;
     if (boundInput) {
-      return A2uiInput(c: c, dm: _dm, enabled: !_busy && !_closed, onChanged: () => setState(() {}));
+      return A2uiInput(key: ValueKey('a2ui-input-$id'), c: c, dm: _dm, enabled: !_busy && !_closed, onChanged: () => setState(() {}));
     }
     if (name is String && cardServerOnlyComponents.contains(name) && !serverOnlyAllowed(widget.origin, name)) {
       return const SizedBox.shrink();
@@ -730,19 +730,30 @@ class _CardUiViewState extends State<CardUiView> {
         final live = route != null && (route != 'plan_start' || widget.host == CardHost.planBoard);
         final label = c['label'] as String;
         // v10 — 검사(`checks`)가 하나라도 실패하면 끈다(서버도 values 를 다시 본다). `context` 는 누를 때의 입력 값.
-        final blocked = a2uiFailingCheck(c['checks'], _dm) != null;
+        final fail = a2uiFailingCheck(c['checks'], _dm);
+        final blocked = fail != null;
         final hasValues = c['context'] is Map;
         final b = button(
           label,
           live && !blocked
-              ? () => _run(() => router.press(c, values: a2uiContextValues(c, _dm)), doneLabel: label)
+              ? () => _run(() => router.press(c, values: a2uiContextValues(c, _dm, byId.values)), doneLabel: label)
               : null,
           key: Key('card-button-$id'),
         );
-        if (!hasValues) return b;
+        // 꺼진 까닭은 처음부터 버튼 바로 밑에 보인다(입력 칸과 달리 「건드림」을 기다리지 않는다 — 데스크톱과 같다).
+        final why = fail != null && fail.isNotEmpty;
+        if (!hasValues && !why) return b;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [b, A2uiValuesHint(key: Key('card-values-hint-$id'))],
+          children: [
+            b,
+            if (why)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text('ⓘ $fail', key: Key('card-button-check-$id'), style: TextStyle(fontSize: 12, color: k.danger)),
+              ),
+            if (hasValues) A2uiValuesHint(key: Key('card-values-hint-$id')),
+          ],
         );
       case 'ChoicePicker':
         final opts = (c['options'] as List).cast<Map>();

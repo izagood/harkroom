@@ -194,13 +194,34 @@ String? a2uiFailingCheck(Object? checks, A2uiDataModel dm) {
   return null;
 }
 
+/// 입력이 데이터 모델에 값이 없을 때 쓰는 기본값 — 데스크톱과 같다(CheckBox false, Slider min 또는 0, 나머지 빈 글자).
+Object? a2uiInputDefault(Map input) => switch (input['component']) {
+      'CheckBox' => false,
+      'Slider' => input['min'] is num ? input['min'] : 0,
+      _ => '',
+    };
+
 /// Button `context` → 누름 `values`. 없으면 null.
-Map<String, Object?>? a2uiContextValues(Map button, A2uiDataModel dm) {
+/// 값은 모델에서 읽고, 모델에 없으면 그 경로에 묶인 입력([components] 중)의 기본값. 그래도 없거나 객체(Map·List)면 null — 데스크톱과 같다.
+Map<String, Object?>? a2uiContextValues(Map button, A2uiDataModel dm, [Iterable<Map> components = const []]) {
   final ctx = button['context'];
   if (ctx is! Map || ctx.isEmpty) return null;
+  Object? valueAt(String path) {
+    var v = dm.get(path);
+    if (v == null) {
+      for (final c in components) {
+        if (a2uiInputComponents.contains(c['component']) && a2uiBindingPath(c['value']) == path) {
+          v = a2uiInputDefault(c);
+          break;
+        }
+      }
+    }
+    return v is Map || v is List ? null : v;
+  }
+
   return {
     for (final e in ctx.entries)
-      if (a2uiBindingPath(e.value) != null) e.key as String: dm.get(a2uiBindingPath(e.value)!),
+      if (a2uiBindingPath(e.value) != null) e.key as String: valueAt(a2uiBindingPath(e.value)!),
   };
 }
 
@@ -215,7 +236,8 @@ Map<String, Object?>? a2uiContextValues(Map button, A2uiDataModel dm) {
 }
 
 /// 입력 한 칸. 값은 [dm] 에서 읽고, 바꾸면 [onChanged] 로 부르는 쪽이 다시 그린다.
-class A2uiInput extends StatelessWidget {
+/// 검사 문구는 사람이 이 칸을 건드린 뒤(바꾸거나 포커스가 떠난 뒤)에만 보인다 — 처음 그림에서는 숨긴다.
+class A2uiInput extends StatefulWidget {
   const A2uiInput({super.key, required this.c, required this.dm, required this.onChanged, this.enabled = true});
   final Map c;
   final A2uiDataModel dm;
@@ -223,15 +245,38 @@ class A2uiInput extends StatelessWidget {
   final bool enabled;
 
   @override
+  State<A2uiInput> createState() => _A2uiInputState();
+}
+
+class _A2uiInputState extends State<A2uiInput> {
+  bool _touched = false;
+
+  Map get c => widget.c;
+  bool get enabled => widget.enabled;
+
+  @override
+  void didUpdateWidget(A2uiInput old) {
+    super.didUpdateWidget(old);
+    // 그림이 바뀌어 모델을 새로 시작하면 「건드림」도 처음으로.
+    if (!identical(old.dm, widget.dm)) _touched = false;
+  }
+
+  void _touch() {
+    if (!_touched && mounted) setState(() => _touched = true);
+  }
+
+  @override
   Widget build(BuildContext context) {
     final k = context.tokens;
+    final dm = widget.dm;
     final id = c['id'] as String;
     final path = a2uiBindingPath(c['value']);
     final label = c['label'] is String ? c['label'] as String : '';
     void put(Object? v) {
       if (path == null) return;
       dm.set(path, v);
-      onChanged();
+      _touched = true;
+      widget.onChanged();
     }
 
     final value = path == null ? null : dm.get(path);
@@ -243,20 +288,34 @@ class A2uiInput extends StatelessWidget {
             Expanded(child: Text(label, style: TextStyle(color: k.fg))),
           ]),
         ),
-      'TextField' => _A2uiTextInput(key: Key('card-input-$id'), c: c, initial: a2uiPlain(value), enabled: enabled, onChanged: put),
+      'TextField' => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (label.isNotEmpty) Text(label, style: TextStyle(fontSize: 13, color: k.fgMuted)),
+            _A2uiTextInput(key: Key('card-input-$id'), c: c, initial: a2uiPlain(value), enabled: enabled, onChanged: put),
+          ],
+        ),
       'Slider' => _slider(context, id, label, value, put),
       'DateTimeInput' => _dateTime(context, id, label, value, put),
       _ => const SizedBox.shrink(),
     };
-    final fail = a2uiFailingCheck(c['checks'], dm);
+    final fail = _touched ? a2uiFailingCheck(c['checks'], dm) : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        field,
+        // 포커스가 이 칸 안에서 떠나면 건드린 것으로 본다(이 Focus 자체는 포커스를 받지 않는다).
+        Focus(
+          canRequestFocus: false,
+          skipTraversal: true,
+          onFocusChange: (has) {
+            if (!has) _touch();
+          },
+          child: field,
+        ),
         if (fail != null && fail.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 2),
-            child: Text(fail, key: Key('card-check-$id'), style: TextStyle(fontSize: 12, color: k.danger)),
+            child: Text('ⓘ $fail', key: Key('card-check-$id'), style: TextStyle(fontSize: 12, color: k.danger)),
           ),
       ],
     );
@@ -268,10 +327,12 @@ class A2uiInput extends StatelessWidget {
     final mx = (c['max'] as num).toDouble();
     final step = c['step'];
     final v = (value is num ? value.toDouble() : mn).clamp(mn, mx);
+    // step 이 없으면 끌 때 값이 소수 끝까지 나온다 — 보이는 글자만 소수 둘째 자리까지(값은 그대로).
+    final shown = step is num ? v : (v * 100).round() / 100;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('$label · ${a2uiPlain(v)}', style: TextStyle(fontSize: 13, color: k.fgMuted)),
+        Text('$label · ${a2uiPlain(shown)}', style: TextStyle(fontSize: 13, color: k.fgMuted)),
         Slider(
           key: Key('card-slider-$id'),
           min: mn,
@@ -279,6 +340,7 @@ class A2uiInput extends StatelessWidget {
           divisions: step is num && step > 0 ? ((mx - mn) / step).round().clamp(1, 10000) : null,
           value: v,
           onChanged: enabled ? (x) => put(step is int && mn == mn.roundToDouble() ? x.round() : x) : null,
+          onChangeEnd: enabled ? (_) => _touch() : null,
         ),
       ],
     );
@@ -304,19 +366,35 @@ class A2uiInput extends StatelessWidget {
         if (init.isBefore(first)) init = first;
         if (init.isAfter(last)) init = last;
         d = await showDatePicker(context: context, initialDate: init, firstDate: first, lastDate: last);
-        if (d == null) return;
+        if (d == null) {
+          _touch();
+          return;
+        }
       }
       TimeOfDay? tod;
       if (time) {
         if (!context.mounted) return;
         tod = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(cur ?? now));
-        if (tod == null) return;
+        if (tod == null) {
+          _touch();
+          return;
+        }
       }
       final ds = d == null ? '' : '${d.year.toString().padLeft(4, '0')}-${two(d.month)}-${two(d.day)}';
       final ts = tod == null ? '' : '${two(tod.hour)}:${two(tod.minute)}';
       final out = date && time ? '${ds}T$ts' : date ? ds : ts;
       // 범위 밖(시각 고르기는 min·max 를 모른다)은 받지 않는다 — 같은 형식이라 글자 비교가 곧 순서다.
-      if ((mn != null && out.compareTo(mn) < 0) || (mx != null && out.compareTo(mx) > 0)) return;
+      // 버린 것을 말없이 넘기지 않는다: 고를 수 있는 범위를 알린다.
+      if ((mn != null && out.compareTo(mn) < 0) || (mx != null && out.compareTo(mx) > 0)) {
+        _touch();
+        if (!context.mounted) return;
+        String edge(String? s, String whenTimeOnly) => s == null ? (time && !date ? whenTimeOnly : '…') : s.replaceFirst('T', ' ');
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+          key: Key('card-datetime-range-$id'),
+          content: Text(context.t.a2uiTimeOutOfRange(edge(mn, '00:00'), edge(mx, '23:59'))),
+        ));
+        return;
+      }
       put(out);
     }
 
@@ -372,7 +450,7 @@ class _A2uiTextInputState extends State<_A2uiTextInput> {
       keyboardType: variant == 'number' ? const TextInputType.numberWithOptions(decimal: true, signed: true) : null,
       inputFormatters: [LengthLimitingTextInputFormatter(max)],
       decoration: InputDecoration(
-        labelText: c['label'] as String?,
+        // 이름표는 다른 입력과 같이 위 13pt 한 줄([A2uiInput]) — 여기는 placeholder 만.
         hintText: c['placeholder'] as String?,
         isDense: true,
       ),

@@ -924,6 +924,8 @@ abstract class Strings {
   String get cardPressFailed;
   /// v10 — 입력 값을 보내는 버튼 옆 한 줄(보낸 값은 채널 사람이 본다).
   String get a2uiValuesHint;
+  /// v10 — 시각만 고르는 DateTimeInput 에서 min·max 밖을 골라 버렸을 때.
+  String a2uiTimeOutOfRange(String min, String max);
 
   /// 누름이 서버에서 거절됐을 때 — 서버가 준 code 를 같이 보인다(무엇이 막았는지 사람이 알게).
   String cardPressRejected(String code);
@@ -2240,4 +2242,5 @@ Map<String, String> stringsToMap(Strings s) => {
       'cardScopeExpires': s.cardScopeField('expires'),
       'cardPressFailed': s.cardPressFailed,
       'a2uiValuesHint': s.a2uiValuesHint,
+      'a2uiTimeOutOfRange': s.a2uiTimeOutOfRange('{min}', '{max}'),
     };

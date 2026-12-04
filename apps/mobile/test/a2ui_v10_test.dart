@@ -120,15 +120,80 @@ void main() {
     expect(find.text('Hi Ann'), findsOneWidget);
   });
 
-  testWidgets('실패한 검사 — 문구가 보이고 버튼이 꺼진다, 지나면 켜진다', (tester) async {
+  testWidgets('실패한 검사 — 입력 문구는 건드린 뒤에만, 버튼 까닭은 처음부터 · 버튼이 꺼진다, 지나면 켜진다', (tester) async {
     await _pump(tester, _form);
-    expect(find.byKey(const Key('card-check-name')), findsOneWidget);
+    // 처음 그림 — 입력 밑 문구는 없다. 버튼 밑 까닭(ⓘ, danger)은 처음부터 있고 값 힌트보다 위다.
+    expect(find.byKey(const Key('card-check-name')), findsNothing);
+    final why = find.byKey(const Key('card-button-check-go'));
+    expect(why, findsOneWidget);
+    expect(tester.widget<Text>(why).data, 'ⓘ Name is required');
+    final danger = tester.widget<Text>(why).style!.color;
+    expect(tester.getTopLeft(why).dy, lessThan(tester.getTopLeft(find.byKey(const Key('card-values-hint-go'))).dy));
     OutlinedButton btn() => tester.widget<OutlinedButton>(find.byKey(const Key('card-button-go')));
     expect(btn().onPressed, isNull);
+    // 건드린 뒤(썼다가 지움) — 입력 밑에 ⓘ 문구, 같은 danger 색.
+    await tester.enterText(find.byKey(const Key('card-input-name')), 'A');
+    await tester.enterText(find.byKey(const Key('card-input-name')), '');
+    await tester.pump();
+    final check = find.byKey(const Key('card-check-name'));
+    expect(check, findsOneWidget);
+    expect(tester.widget<Text>(check).data, 'ⓘ Name is required');
+    expect(tester.widget<Text>(check).style!.color, danger);
     await tester.enterText(find.byKey(const Key('card-input-name')), 'Ann');
     await tester.pump();
     expect(find.byKey(const Key('card-check-name')), findsNothing);
+    expect(find.byKey(const Key('card-button-check-go')), findsNothing);
     expect(btn().onPressed, isNotNull);
+  });
+
+  testWidgets('포커스가 떠나면 건드린 것 — 바꾸지 않아도 문구가 보인다', (tester) async {
+    await _pump(tester, _form);
+    await tester.tap(find.byKey(const Key('card-input-name')));
+    await tester.pump();
+    expect(find.byKey(const Key('card-check-name')), findsNothing);
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
+    expect(find.byKey(const Key('card-check-name')), findsOneWidget);
+  });
+
+  testWidgets('TextField — 이름표는 위 한 줄, placeholder 는 hintText', (tester) async {
+    await _pump(tester, _form);
+    final tf = tester.widget<TextField>(find.descendant(of: find.byKey(const Key('card-input-name')), matching: find.byType(TextField)));
+    expect(tf.decoration!.labelText, isNull);
+    expect(tf.decoration!.hintText, 'Your name');
+    final label = tester.widget<Text>(find.text('Name'));
+    expect(label.style!.fontSize, 13);
+  });
+
+  testWidgets('Slider step 없음 — 보이는 값은 소수 둘째 자리까지', (tester) async {
+    await _pump(tester, _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['s']},
+      {'id': 's', 'component': 'Slider', 'label': 'Level', 'min': 0, 'max': 1, 'value': {'path': '/v'}},
+    ], {'v': 0.123456}));
+    expect(find.text('Level · 0.12'), findsOneWidget);
+  });
+
+  testWidgets('시각만 고르는 DateTimeInput — 범위 밖은 버리고 SnackBar 로 알린다', (tester) async {
+    await _pump(tester, _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['t']},
+      {
+        'id': 't',
+        'component': 'DateTimeInput',
+        'label': 'At',
+        'enableDate': false,
+        'enableTime': true,
+        'min': '09:00',
+        'max': '12:00',
+        'value': {'path': '/at'},
+      },
+    ], {'at': '18:30'}));
+    await tester.tap(find.byKey(const Key('card-datetime-t')));
+    await tester.pumpAndSettle();
+    // 고르기 창은 지금 값(18:30)으로 열린다 — 그대로 확인하면 범위 밖이다.
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.text('Pick a time between 09:00 and 12:00'), findsOneWidget);
+    expect(find.text('18:30'), findsOneWidget);
   });
 
   testWidgets('누름은 context 값을 values 로 보낸다 + 힌트', (tester) async {
@@ -143,6 +208,63 @@ void main() {
     final body = s.bodies.single as Map;
     expect(body['componentId'], 'go');
     expect(body['values'], {'name': 'Ann', 'agree': true, 'qty': 3});
+  });
+
+  test('context 값 — 모델에 없으면 묶인 입력의 기본값, 객체는 null(데스크톱과 같다)', () {
+    final comps = <Map>[
+      {'id': 'a', 'component': 'CheckBox', 'label': 'A', 'value': {'path': '/a'}},
+      {'id': 'b', 'component': 'Slider', 'label': 'B', 'min': 2, 'max': 9, 'value': {'path': '/b'}},
+      {'id': 'b0', 'component': 'Slider', 'label': 'B0', 'min': 0, 'max': 9, 'value': {'path': '/b0'}},
+      {'id': 'c', 'component': 'TextField', 'label': 'C', 'value': {'path': '/c'}},
+      {'id': 'd', 'component': 'DateTimeInput', 'label': 'D', 'value': {'path': '/d'}},
+    ];
+    final button = {
+      'id': 'go',
+      'component': 'Button',
+      'label': 'Go',
+      'context': {
+        'a': {'path': '/a'},
+        'b': {'path': '/b'},
+        'b0': {'path': '/b0'},
+        'c': {'path': '/c'},
+        'd': {'path': '/d'},
+        'obj': {'path': '/obj'},
+        'list': {'path': '/list'},
+        'none': {'path': '/none'},
+        'kept': {'path': '/kept'},
+      },
+    };
+    final dm = A2uiDataModel({'obj': {'x': 1}, 'list': [1, 2], 'kept': 'k'});
+    expect(a2uiContextValues(button, dm, comps), {
+      'a': false,
+      'b': 2,
+      'b0': 0,
+      'c': '',
+      'd': '',
+      'obj': null,
+      'list': null,
+      'none': null,
+      'kept': 'k',
+    });
+    expect(a2uiInputDefault({'component': 'Slider', 'max': 3}), 0);
+  });
+
+  testWidgets('누름 — 모델에 없는 입력 값은 기본값으로 보낸다', (tester) async {
+    final s = await _pump(tester, _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['agree', 'qty', 'go']},
+      {'id': 'agree', 'component': 'CheckBox', 'label': 'I agree', 'value': {'path': '/agree'}},
+      {'id': 'qty', 'component': 'Slider', 'label': 'Qty', 'min': 1, 'max': 10, 'step': 1, 'value': {'path': '/qty'}},
+      {
+        'id': 'go',
+        'component': 'Button',
+        'label': 'Send',
+        'value': 'send',
+        'context': {'agree': {'path': '/agree'}, 'qty': {'path': '/qty'}},
+      },
+    ], {'other': 'x'}));
+    await tester.tap(find.byKey(const Key('card-button-go')));
+    await tester.pumpAndSettle();
+    expect((s.bodies.single as Map)['values'], {'agree': false, 'qty': 1});
   });
 
   testWidgets('링크 버튼 — 기기에서 열고 서버를 부르지 않는다, host 를 보인다', (tester) async {
@@ -174,8 +296,13 @@ void main() {
     expect(find.text('입력한 값은 이 채널 사람과 에이전트에게 보입니다'), findsOneWidget);
   });
 
+  test('시각 범위 문구 ko·en', () {
+    expect(stringsFor('ko').a2uiTimeOutOfRange('09:00', '12:00'), '09:00~12:00 사이로 골라 주세요');
+    expect(stringsFor('en').a2uiTimeOutOfRange('09:00', '12:00'), 'Pick a time between 09:00 and 12:00');
+  });
+
   test('표시·검사 함수', () {
-    final dm = A2uiDataModel({'n': 1234.5, 'c': 1, 'd': '2026-12-04T09:05', 'e': 'a@b.co', 's': 'abc'});
+    final dm = A2uiDataModel({'n': 1234.5, 'c': 1, 'd': '2026-12-04T09:05', 'e': 'a@example.com', 's': 'abc'});
     expect(a2uiTextOf({'call': 'formatNumber', 'args': {'value': {'path': '/n'}, 'decimals': 1}}, dm), '1,234.5');
     expect(a2uiTextOf({'call': 'formatCurrency', 'args': {'value': 1234, 'currency': 'USD'}}, dm), r'$1,234.00');
     expect(a2uiTextOf({'call': 'formatDate', 'args': {'value': {'path': '/d'}, 'format': 'datetime'}}, dm), '2026-12-04 09:05');

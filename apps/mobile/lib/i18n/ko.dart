@@ -1914,6 +1914,9 @@ class StringsKo implements Strings {
   String get a2uiValuesHint => '입력한 값은 이 채널 사람과 에이전트에게 보입니다';
 
   @override
+  String a2uiTimeOutOfRange(String min, String max) => '$min~$max 사이로 골라 주세요';
+
+  @override
   String cardPressRejected(String code) => '보내지 못했다 — 서버 거절: $code';
 
   @override
