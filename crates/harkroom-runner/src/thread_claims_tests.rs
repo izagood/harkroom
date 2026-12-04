@@ -126,6 +126,46 @@ fn heartbeat_taken_fences_once_and_stops() {
     assert!(c.fenced(), "다시 내려가지 않는다");
 }
 
+/// 판 거절(`Outdated`): 새 잡기는 `Busy` 이고 열쇠를 남기지 않아, 판이 올라가면 다음 폴에 잡힌다.
+#[test]
+fn outdated_refusal_is_busy_and_recovers() {
+    let f = Fake::with(vec![Ok(ClaimOutcome::Outdated), Ok(ClaimOutcome::Outdated)]);
+    let tc = claims(&f);
+    assert!(matches!(tc.hold("c", "t", None), ClaimHold::Busy));
+    assert_eq!(tc.held_count(), 0, "거절이면 열쇠를 남기지 않는다");
+    assert!(matches!(tc.hold("c", "t", None), ClaimHold::Busy));
+    assert_eq!(
+        f.releases.load(Ordering::SeqCst),
+        0,
+        "쥔 적이 없어 놓지 않는다"
+    );
+    drop(held(tc.hold("c", "t", None)));
+}
+
+/// 박동이 판 거절을 받아도 잃음이 아니다 — 도는 턴을 접지 않고 박동을 잇는다.
+#[test]
+fn heartbeat_outdated_does_not_fence() {
+    let f = Fake::with(vec![
+        Ok(ClaimOutcome::Held),
+        Ok(ClaimOutcome::Outdated),
+        Ok(ClaimOutcome::Outdated),
+    ]);
+    let tc = claims(&f);
+    let hits = Arc::new(AtomicU32::new(0));
+    let h2 = Arc::clone(&hits);
+    let c = held(tc.hold(
+        "c",
+        "t",
+        Some(Arc::new(move || {
+            h2.fetch_add(1, Ordering::SeqCst);
+        })),
+    ));
+    std::thread::sleep(Duration::from_millis(40));
+    assert!(!c.fenced());
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "잃음 알림 없음");
+    assert!(f.claims.load(Ordering::SeqCst) > 3, "박동은 계속 민다");
+}
+
 /// 일시 오류로는 잃지 않는다.
 #[test]
 fn transient_heartbeat_error_does_not_fence() {

@@ -69,6 +69,7 @@ pub struct ThreadClaims<C: ClaimClient + 'static> {
     heartbeat: Duration,
     held: Arc<Mutex<HashSet<String>>>,
     warned_unsupported: AtomicBool,
+    warned_outdated: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -88,6 +89,7 @@ impl<C: ClaimClient + 'static> ThreadClaims<C> {
             heartbeat,
             held: Arc::default(),
             warned_unsupported: AtomicBool::new(false),
+            warned_outdated: AtomicBool::new(false),
         }
     }
 
@@ -113,6 +115,16 @@ impl<C: ClaimClient + 'static> ThreadClaims<C> {
         match outcome {
             ClaimOutcome::Taken => {
                 lock(&self.held).remove(&key);
+                ClaimHold::Busy
+            }
+            ClaimOutcome::Outdated => {
+                // 띄우지 않는다. 읽음 처리도 하지 않는다 — 오퍼레이터 판을 올리면 다음 폴에 저절로 잡힌다.
+                lock(&self.held).remove(&key);
+                if !self.warned_outdated.swap(true, Ordering::SeqCst) {
+                    eprintln!(
+                        "[threadClaims] 서버가 이 기기의 오퍼레이터 판이 낮다고 새 스레드 임대를 거절했다(operator_outdated) — 앱을 업데이트할 때까지 새 턴을 띄우지 않는다"
+                    );
+                }
                 ClaimHold::Busy
             }
             ClaimOutcome::Unsupported => {
@@ -172,8 +184,11 @@ impl<C: ClaimClient + 'static> ThreadClaims<C> {
                     }
                     false
                 }
-                // 일시 오류는 다음 박동이 민다(만료 전에 두 번 더).
-                _ => true,
+                // 판 거절(`Outdated`)은 잃음이 아니다 — 서버는 쥔 임대의 박동을 판과 상관없이 받지만,
+                // 그 예외가 빗나가도 도는 턴을 여기서 끊지 않는다. 일시 오류는 다음 박동이 민다(만료 전에 두 번 더).
+                Ok(ClaimOutcome::Outdated)
+                | Ok(ClaimOutcome::Held | ClaimOutcome::Unsupported)
+                | Err(_) => true,
             }
         });
         HeldClaim {
