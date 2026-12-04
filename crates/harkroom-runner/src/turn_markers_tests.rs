@@ -100,6 +100,7 @@ fn sink_answers_from_files_and_files_go_away_on_drop() {
             key: "k",
             confirm: None,
             human: None,
+            injected: None,
         };
         // 브릿지가 표식을 만들기 전에는 안 섰다.
         assert!(!s.wait_for_ready());
@@ -133,6 +134,7 @@ fn sink_without_markers_defers_to_inner() {
         key: "k",
         confirm: None,
         human: None,
+        injected: None,
     };
     assert!(s.wait_for_ready());
     assert_eq!(s.gate_signal(), 99);
@@ -151,6 +153,7 @@ fn sink_confirm_probe_uses_given_evidence() {
         key: "k",
         confirm: Some(&no),
         human: None,
+        injected: None,
     };
     assert!(!s.confirm_probe(), "증거가 없으면 거짓");
     let yes = || true;
@@ -171,10 +174,30 @@ fn sink_attention_calls_human() {
         key: "k",
         confirm: None,
         human: Some(&human),
+        injected: None,
     };
     s.on_attention("SCREEN", AttentionKind::Gate);
     assert_eq!(
         seen.borrow().as_slice(),
         &[("SCREEN".to_string(), AttentionKind::Gate)]
     );
+}
+
+/// 2-c: 프롬프트가 들어가면 `injected` 가 받는다(관문 해소 ✅ 를 다는 자리).
+#[test]
+fn sink_injected_calls_hook() {
+    let m = TurnMarkers::default();
+    let mut inner = Inner::default();
+    let n = std::cell::Cell::new(0);
+    let hook = || n.set(n.get() + 1);
+    let mut s = MarkerSink {
+        inner: &mut inner,
+        markers: &m,
+        key: "k",
+        confirm: None,
+        human: None,
+        injected: Some(&hook),
+    };
+    s.on_injected();
+    assert_eq!(n.get(), 1);
 }

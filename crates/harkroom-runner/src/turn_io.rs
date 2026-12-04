@@ -308,11 +308,13 @@ impl<P: TurnPoster> GateIo for TurnIo<P> {
             f();
         }
     }
-    fn post_gate_fail(&mut self, fail: GateFail) {
+    fn post_gate_fail(&mut self, fail: GateFail) -> Option<String> {
         let opts = gate_fail_opts(&fail);
         if let Err(e) = self.poster.fail(&fail.body, &opts) {
             self.line(&format!("관문 통지 실패 — {e}"));
         }
+        // 이 poster 는 글 id 를 돌려주지 않는다 — 해소 표시(✅)는 멘션 턴 길(`mention_parts::HumanIo`)이 단다.
+        None
     }
     fn ledger_claim(&mut self, account_label: &str, session_key: &str) -> Option<bool> {
         let l = self.ledger.as_ref()?;

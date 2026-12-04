@@ -571,6 +571,18 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
         thread_root_id: Option<&str>,
         opts: &FailOpts,
     ) -> Result<i64, HarkroomError> {
+        self.fail_message(channel_id, body, thread_root_id, opts)
+            .map(|(seq, _)| seq)
+    }
+
+    /// [`Self::fail`] 과 같되 세운 글의 id 도 돌려준다(관문이 풀리면 그 줄에 ✅ 를 단다). 응답에 id 가 없으면 `None`.
+    pub fn fail_message(
+        &self,
+        channel_id: &str,
+        body: &str,
+        thread_root_id: Option<&str>,
+        opts: &FailOpts,
+    ) -> Result<(i64, Option<String>), HarkroomError> {
         let mut m = Map::new();
         m.insert("channelId".into(), json!(channel_id));
         m.insert("body".into(), json!(body));
@@ -588,10 +600,12 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
         if let Some(r) = opts.claude_account_rank {
             m.insert("claudeAccountRank".into(), json!(r));
         }
-        Self::seq_of(
-            "message.fail",
-            &self.call("message.fail", Value::Object(m))?,
-        )
+        let v = self.call("message.fail", Value::Object(m))?;
+        let id = v
+            .pointer("/message/id")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        Ok((Self::seq_of("message.fail", &v)?, id))
     }
 
     /// inbox entry id 로 읽음 처리(`inbox.read`). 빈 목록이면 부르지 않는다.

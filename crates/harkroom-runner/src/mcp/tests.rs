@@ -423,3 +423,19 @@ fn turn_posts_fall_back_to_the_thread_page_without_a_turn_id() {
         json!({"channelId":"c","threadRootId":"r","since":100,"limit":30})
     );
 }
+
+#[test]
+fn fail_message_returns_posted_id_for_gate_resolved_mark() {
+    let f = Fake::with(vec![
+        ok(json!({"message":{"seq":9,"id":"m-9"}})),
+        ok(json!({"message":{"seq":10}})),
+    ]);
+    let c = HarkroomMcpClient::new(&f, "v");
+    let o = FailOpts::default();
+    assert_eq!(
+        c.fail_message("c", "b", Some("r"), &o).unwrap(),
+        (9, Some("m-9".to_string()))
+    );
+    // id 가 없는 응답(옛 모양)은 seq 만 — 해소 표시는 달지 않는다.
+    assert_eq!(c.fail_message("c", "b", None, &o).unwrap(), (10, None));
+}
