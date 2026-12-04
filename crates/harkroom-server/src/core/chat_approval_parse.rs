@@ -245,6 +245,14 @@ pub fn is_explicit_approval(body: &str) -> bool {
     read_chat_body(body).is_some_and(|r| approve_explicit_final(&strip_tail(&r.rest)))
 }
 
+/// 글 본문이 가리킨 메시지 링크(`harkroom://message/<id>`, 마크다운 링크 포함)의 id — 인용·코드 안 링크는 빼고 소문자·중복 없이.
+/// 2,000자 넘는 글은 빈 목록이다([`read_chat_body`] 와 같은 한도). 카드를 글로 닫을 때 「이 글이 그 카드를 가리켰나」를 본다.
+pub fn linked_message_ids(body: &str) -> Vec<String> {
+    read_chat_body(body)
+        .map(|b| dedupe(b.ids))
+        .unwrap_or_default()
+}
+
 fn dedupe(ids: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(ids.len());
     for id in ids {
@@ -434,6 +442,30 @@ mod tests {
         parse_chat_approval(s).map(|p| (p.action, p.block))
     }
     const A: Option<ChatAction> = Some(ChatAction::Approve);
+
+    #[test]
+    fn linked_ids_only_from_live_links() {
+        let a = "0b1c2d3e-0000-4000-8000-00000000000a";
+        let b = "0b1c2d3e-0000-4000-8000-00000000000b";
+        // 링크 없는 글 — 빈 목록(카드를 닫지 않는다).
+        assert!(linked_message_ids("@alice 이건 왜 필요해?").is_empty());
+        // 맨 링크·마크다운 링크, 대문자는 소문자로, 중복은 하나로.
+        let body = format!(
+            "harkroom://message/{} 그리고 [카드](harkroom://message/{b}) harkroom://message/{a}",
+            a.to_uppercase()
+        );
+        // 마크다운 링크를 먼저 뽑으므로 순서는 보지 않는다.
+        let mut got = linked_message_ids(&body);
+        got.sort();
+        assert_eq!(got, vec![a.to_string(), b.to_string()]);
+        // 인용·코드 안 링크는 치지 않는다.
+        assert!(
+            linked_message_ids(&format!(
+                "> harkroom://message/{a}\n`harkroom://message/{b}` 뭐야"
+            ))
+            .is_empty()
+        );
+    }
 
     #[test]
     fn approve_basic() {
