@@ -1428,6 +1428,27 @@ abstract class Strings {
   /// 모델 지정(서버 079): 무효 지정을 다시 고른다.
   String get modelRepick;
 
+  /// 모델 요약 칩(에이전트 4명 이상): 지정이 하나도 없을 때.
+  String get modelSummaryAllDefault;
+
+  /// 모델 요약 칩의 머리(`모델 opus·high 2 · 기본 36`).
+  String get modelSummaryHead;
+
+  /// 모델 요약 칩: 기본으로 도는 에이전트 수. {n} 은 수.
+  String get modelSummaryDefaultCount;
+
+  /// 모델 요약 칩: 지정 값이 셋보다 많을 때 종류 수로 접는다. {n} 은 종류 수.
+  String get modelSummaryKinds;
+
+  /// 모델 요약 시트 머리. {total} 은 에이전트 수, {set} 은 지정 수.
+  String get modelSummarySheetHeader;
+
+  /// 모델 요약 시트 거르개: 지정된 것만. {n} 은 수.
+  String get modelFilterSetOnly;
+
+  /// 모델 요약 시트 거르개: 전부. {n} 은 수.
+  String get modelFilterAll;
+
   /// 소켓이 붙어 있다.
   String get connectionOnline;
 
@@ -2001,6 +2022,13 @@ Map<String, String> stringsToMap(Strings s) => {
       'modelClearThread': s.modelClearThread,
       'modelStaleDetail': s.modelStaleDetail,
       'modelRepick': s.modelRepick,
+      'modelSummaryAllDefault': s.modelSummaryAllDefault,
+      'modelSummaryHead': s.modelSummaryHead,
+      'modelSummaryDefaultCount': s.modelSummaryDefaultCount,
+      'modelSummaryKinds': s.modelSummaryKinds,
+      'modelSummarySheetHeader': s.modelSummarySheetHeader,
+      'modelFilterSetOnly': s.modelFilterSetOnly,
+      'modelFilterAll': s.modelFilterAll,
       'connectionOnline': s.connectionOnline,
       'connectionConnecting': s.connectionConnecting,
       'connectionReconnecting': s.connectionReconnecting,

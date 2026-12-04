@@ -180,6 +180,11 @@ const ALLOWED: { file: string; contains: string; why: string }[] = [
     why: '같은 쌍 — h-5 상자에는 10px 글리프',
   },
   {
+    file: 'components/ThreadModelRow.tsx',
+    contains: '<Identity account={a} className="h-5 w-5 text-[10px]"',
+    why: '같은 쌍 — 에이전트 표 패널 행의 h-5 얼굴',
+  },
+  {
     file: 'components/MessageItem.tsx',
     contains: '<Identity account={account} className="h-4 w-4 text-[8px]" variant="avatar" />',
     why: '겹친 참여자 아바타(h-4)의 글리프 — 더 작은 상자에는 더 작은 글리프',

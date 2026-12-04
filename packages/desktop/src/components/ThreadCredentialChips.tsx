@@ -55,7 +55,7 @@ export function ThreadCredentialChips({ channelId, rootId, agents, rows, onChang
   );
 }
 
-function CredentialChip({ channelId, rootId, agentId, handle, row, onChanged }: {
+export function CredentialChip({ channelId, rootId, agentId, handle, row, onChanged }: {
   channelId: string; rootId: string; agentId: string; handle: string; row: ThreadAgentCredentialRow | null; onChanged: () => void;
 }) {
   const t = useT();

@@ -5,7 +5,7 @@ import '../i18n/i18n.dart';
 import '../mention/mention.dart';
 import '../mention/mention_suggest.dart';
 import '../state/app_scope.dart';
-import '../ui/parts.dart' show GlassStrip;
+import '../ui/parts.dart' show GlassStrip, HarkroomAvatar;
 import '../ui/tokens.dart';
 
 /// 스레드 × 에이전트 모델 지정(서버 079 · 소유자 승인 결정 1~13)의 모바일 화면.
@@ -747,6 +747,10 @@ class _ModelSheetState extends State<_ModelSheet> {
 }
 
 /// 스레드 머리의 모델 줄(결정 1·A·9·10). 지정이 없으면 `모델 · 모두 기본` 칩 하나로 접힌다.
+///
+/// 에이전트가 [threadModelSummaryMin] 명 이상이면 에이전트마다 칩을 세우지 않고 **요약 한 줄**
+/// (`모델 opus·high 2 · 기본 36 ▾`)로 접는다 — 38명이면 지정된 칩을 찾으려 끝까지 밀어야 했다.
+/// 누르면 바텀시트에서 지정된 것부터 보고 바꾼다(디자인 B).
 class ThreadModelBar extends StatefulWidget {
   const ThreadModelBar({
     super.key,
@@ -761,17 +765,162 @@ class ThreadModelBar extends StatefulWidget {
   State<ThreadModelBar> createState() => _ThreadModelBarState();
 }
 
+/// 이 수 이상이면 모델 줄이 요약 한 줄로 접힌다. 그 밑은 예전처럼 에이전트마다 칩이다.
+const int threadModelSummaryMin = 4;
+
+ThreadAgentModel? _rowFor(List<ThreadAgentModel> rows, String id) {
+  ThreadAgentModel? row;
+  for (final r in rows) {
+    if (r.agentId == id) row = r;
+  }
+  return row;
+}
+
+/// 행이 스레드 지정을 갖는가 — 두 축이 다 비면 기본이다.
+bool _hasPick(ThreadAgentModel? r) => formatModelPick(r?.model, r?.effort) != null;
+
+/// 요약 칩 글자. 값은 `model·effort` 로 묶어 세고 많은 것부터, 셋보다 많으면 `지정 N종` 으로 접는다.
+String threadModelSummaryLabel(
+  Strings t,
+  List<String> ids,
+  List<ThreadAgentModel> rows,
+) {
+  final counts = <String, int>{};
+  var set = 0;
+  for (final id in ids) {
+    final r = _rowFor(rows, id);
+    if (!_hasPick(r)) continue;
+    set++;
+    final key = [r!.model, r.effort]
+        .whereType<String>()
+        .where((s) => s.isNotEmpty)
+        .join('·');
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  if (set == 0) return t.modelSummaryAllDefault;
+  final groups = counts.entries.toList()
+    ..sort((a, b) => b.value.compareTo(a.value));
+  final parts = <String>[
+    if (groups.length > 3)
+      '${t.modelSummaryKinds.replaceAll('{n}', '${groups.length}')} $set'
+    else
+      for (final g in groups) '${g.key} ${g.value}',
+    if (ids.length - set > 0)
+      t.modelSummaryDefaultCount.replaceAll('{n}', '${ids.length - set}'),
+  ];
+  return '${t.modelSummaryHead} ${parts.join(' · ')}';
+}
+
+/// 스레드 칩 하나를 눌렀을 때 — 바텀시트로 고르고 스레드 지정을 바꾼다. 줄과 요약 시트가 같이 쓴다.
+Future<void> _pickThreadModel(
+  BuildContext context, {
+  required String channelId,
+  required String rootId,
+  required String agentId,
+  required String handle,
+  ThreadAgentModel? row,
+}) async {
+  final result = await showAgentModelSheet(
+    context,
+    agentId: agentId,
+    handle: handle,
+    current: row == null ? null : (model: row.model, effort: row.effort),
+    forThread: true,
+  );
+  if (result == null || !context.mounted) return;
+  await context.app.setThreadAgentModel(
+    channelId,
+    rootId,
+    agentId,
+    result.reset ? null : result.value.model,
+    result.reset ? null : result.value.effort,
+  );
+}
+
 class _ThreadModelBarState extends State<ThreadModelBar> {
   bool _open = false;
 
   @override
   Widget build(BuildContext context) {
-    final t = context.t;
     final app = context.app;
     final rows = app.threadAgentModels[widget.rootId];
     if (rows == null) return const SizedBox.shrink();
     final ids = {...widget.agentIds, ...rows.map((r) => r.agentId)}.toList();
     if (ids.isEmpty) return const SizedBox.shrink();
+    if (ids.length >= threadModelSummaryMin) return _summary(context, ids, rows);
+    return _perAgent(context, ids, rows);
+  }
+
+  Widget _summary(
+    BuildContext context,
+    List<String> ids,
+    List<ThreadAgentModel> rows,
+  ) {
+    final t = context.t;
+    final scheme = Theme.of(context).colorScheme;
+    return GlassStrip(child: Column(
+      key: const Key('thread-models'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              key: const Key('thread-models-summary'),
+              borderRadius: BorderRadius.circular(8),
+              onTap: () => showModalBottomSheet<void>(
+                context: context,
+                useRootNavigator: true,
+                isScrollControlled: true,
+                showDragHandle: true,
+                builder: (_) => _ThreadModelsSheet(
+                  channelId: widget.channelId,
+                  rootId: widget.rootId,
+                  agentIds: ids,
+                ),
+              ),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+                decoration: BoxDecoration(
+                  border: Border.all(color: scheme.outline),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        threadModelSummaryLabel(t, ids, rows),
+                        key: const Key('thread-models-summary-label'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        softWrap: false,
+                      ),
+                    ),
+                    Icon(
+                      Icons.arrow_drop_down,
+                      size: 20,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        _staleWarnings(context, rows),
+      ],
+    ));
+  }
+
+  Widget _perAgent(
+    BuildContext context,
+    List<String> ids,
+    List<ThreadAgentModel> rows,
+  ) {
+    final t = context.t;
+    final app = context.app;
     if (rows.isEmpty && !_open) {
       return GlassStrip(child: Align(
         alignment: Alignment.centerLeft,
@@ -785,7 +934,6 @@ class _ThreadModelBarState extends State<ThreadModelBar> {
         ),
       ));
     }
-    final anyStale = rows.any((r) => r.stale);
     return GlassStrip(child: Column(
       key: const Key('thread-models'),
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -799,10 +947,7 @@ class _ThreadModelBarState extends State<ThreadModelBar> {
               for (final id in ids)
                 Builder(
                   builder: (context) {
-                    ThreadAgentModel? row;
-                    for (final r in rows) {
-                      if (r.agentId == id) row = r;
-                    }
+                    final row = _rowFor(rows, id);
                     final handle = app.accounts[id]?.handle ?? '';
                     final value = formatModelPick(row?.model, row?.effort);
                     return Padding(
@@ -817,25 +962,14 @@ class _ThreadModelBarState extends State<ThreadModelBar> {
                         stale: row?.stale ?? false,
                         threadTail: true,
                         setByAgent: setByAgentHandle(row, app.accounts),
-                        onPressed: () async {
-                          final result = await showAgentModelSheet(
-                            context,
-                            agentId: id,
-                            handle: handle,
-                            current: row == null
-                                ? null
-                                : (model: row.model, effort: row.effort),
-                            forThread: true,
-                          );
-                          if (result == null || !context.mounted) return;
-                          await context.app.setThreadAgentModel(
-                            widget.channelId,
-                            widget.rootId,
-                            id,
-                            result.reset ? null : result.value.model,
-                            result.reset ? null : result.value.effort,
-                          );
-                        },
+                        onPressed: () => _pickThreadModel(
+                          context,
+                          channelId: widget.channelId,
+                          rootId: widget.rootId,
+                          agentId: id,
+                          handle: handle,
+                          row: row,
+                        ),
                       ),
                     );
                   },
@@ -843,47 +977,164 @@ class _ThreadModelBarState extends State<ThreadModelBar> {
             ],
           ),
         ),
-        if (anyStale)
+        _staleWarnings(context, rows),
+      ],
+    ));
+  }
+
+  Widget _staleWarnings(BuildContext context, List<ThreadAgentModel> rows) {
+    final t = context.t;
+    final app = context.app;
+    if (!rows.any((r) => r.stale)) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Wrap(
+        key: const Key('thread-models-stale'),
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        children: [
+          for (final r in rows.where((r) => r.stale)) ...[
+            Text(
+              '@${app.accounts[r.agentId]?.handle ?? ''} — ${t.modelStaleDetail.replaceAll('{harness}', r.currentHarness)}',
+              style: TextStyle(color: warningColor(context)),
+            ),
+            TextButton(
+              key: Key(
+                'thread-model-repick-${app.accounts[r.agentId]?.handle ?? ''}',
+              ),
+              onPressed: () => _pickThreadModel(
+                context,
+                channelId: widget.channelId,
+                rootId: widget.rootId,
+                agentId: r.agentId,
+                handle: app.accounts[r.agentId]?.handle ?? '',
+              ),
+              child: Text(t.modelRepick),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 요약 칩을 누르면 열리는 시트 — 머리(`에이전트 38 · 지정 14`), 거르개([지정만 N] / [전체 N]), 줄.
+/// 지정된 줄이 먼저, 나머지는 원래 순서다. 줄의 칩은 줄의 것과 같아 여기서도 바꾼다.
+class _ThreadModelsSheet extends StatefulWidget {
+  const _ThreadModelsSheet({
+    required this.channelId,
+    required this.rootId,
+    required this.agentIds,
+  });
+  final String channelId;
+  final String rootId;
+  final List<String> agentIds;
+  @override
+  State<_ThreadModelsSheet> createState() => _ThreadModelsSheetState();
+}
+
+class _ThreadModelsSheetState extends State<_ThreadModelsSheet> {
+  bool? _setOnly;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    final app = context.app;
+    final rows = app.threadAgentModels[widget.rootId] ?? const <ThreadAgentModel>[];
+    final ids = {...widget.agentIds, ...rows.map((r) => r.agentId)}.toList();
+    final setIds = [for (final id in ids) if (_hasPick(_rowFor(rows, id))) id];
+    final setOnly = (_setOnly ?? setIds.isNotEmpty) && setIds.isNotEmpty;
+    final shown = setOnly
+        ? setIds
+        : [...setIds, ...ids.where((id) => !setIds.contains(id))];
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.75,
+      ),
+      child: Column(
+        key: const Key('thread-models-sheet'),
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Wrap(
-              key: const Key('thread-models-stale'),
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 8,
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text(
+              t.modelSummarySheetHeader
+                  .replaceAll('{total}', '${ids.length}')
+                  .replaceAll('{set}', '${setIds.length}'),
+              key: const Key('thread-models-sheet-header'),
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: SegmentedButton<bool>(
+              key: const Key('thread-models-filter'),
+              showSelectedIcon: false,
+              segments: [
+                ButtonSegment(
+                  value: true,
+                  label: Text(
+                    t.modelFilterSetOnly.replaceAll('{n}', '${setIds.length}'),
+                    key: const Key('thread-models-filter-set'),
+                  ),
+                ),
+                ButtonSegment(
+                  value: false,
+                  label: Text(
+                    t.modelFilterAll.replaceAll('{n}', '${ids.length}'),
+                    key: const Key('thread-models-filter-all'),
+                  ),
+                ),
+              ],
+              selected: {setOnly},
+              onSelectionChanged: (s) => setState(() => _setOnly = s.first),
+            ),
+          ),
+          Flexible(
+            child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
               children: [
-                for (final r in rows.where((r) => r.stale)) ...[
-                  Text(
-                    '@${app.accounts[r.agentId]?.handle ?? ''} — ${t.modelStaleDetail.replaceAll('{harness}', r.currentHarness)}',
-                    style: TextStyle(color: warningColor(context)),
-                  ),
-                  TextButton(
-                    key: Key(
-                      'thread-model-repick-${app.accounts[r.agentId]?.handle ?? ''}',
-                    ),
-                    onPressed: () async {
-                      final result = await showAgentModelSheet(
-                        context,
-                        agentId: r.agentId,
-                        handle: app.accounts[r.agentId]?.handle ?? '',
-                        forThread: true,
-                      );
-                      if (result == null || !context.mounted) return;
-                      await context.app.setThreadAgentModel(
-                        widget.channelId,
-                        widget.rootId,
-                        r.agentId,
-                        result.reset ? null : result.value.model,
-                        result.reset ? null : result.value.effort,
-                      );
-                    },
-                    child: Text(t.modelRepick),
-                  ),
-                ],
+                for (final id in shown)
+                  Builder(builder: (context) {
+                    final row = _rowFor(rows, id);
+                    final handle = app.accounts[id]?.handle ?? '';
+                    return Padding(
+                      key: Key('thread-models-row-$handle'),
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(
+                        children: [
+                          HarkroomAvatar(id: id, name: handle),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: _ModelChip(
+                              key: Key('thread-models-sheet-chip-$handle'),
+                              handle: handle,
+                              value: formatModelPick(row?.model, row?.effort),
+                              stale: row?.stale ?? false,
+                              threadTail: true,
+                              setByAgent: setByAgentHandle(row, app.accounts),
+                              onPressed: () => _pickThreadModel(
+                                context,
+                                channelId: widget.channelId,
+                                rootId: widget.rootId,
+                                agentId: id,
+                                handle: handle,
+                                row: row,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
               ],
             ),
           ),
-      ],
-    ));
+        ],
+      ),
+    );
   }
 }
 

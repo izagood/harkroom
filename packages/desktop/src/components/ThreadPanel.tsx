@@ -110,6 +110,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       : null;
   // 접힌 `모델 · 모두 기본` 칩을 눌러 연 줄(결정 10). 스레드를 바꾸면 다시 접는다.
   const [modelsOpen, setModelsOpen] = useState(false);
+  // 에이전트 표 패널(4명 이상) — 요약 칩과 아바타 `+N` 이 같이 연다.
+  const [agentsPanelOpen, setAgentsPanelOpen] = useState(false);
   // 계획판 버튼이 서 있는가·패널이 열렸는가 — 「최신 답글」 알약이 그 자리를 비킨다(W5).
   const [planOpen, setPlanOpen] = useState(false);
   useEffect(() => { setModelsOpen(false); }, [threadRootId]);
@@ -576,7 +578,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         <div className="ml-auto flex items-center gap-2">
           <ThreadModelCollapsed rootId={threadRootId} expanded={modelsOpen} onToggle={() => setModelsOpen((v) => !v)}
             credentialPinned={(credentials.rows ?? []).length > 0} />
-          <ThreadParticipants messages={thread} live={live} />
+          <ThreadParticipants messages={thread} live={live} onMore={() => { setModelsOpen(true); setAgentsPanelOpen(true); }} />
         </div>
         {/* ⧉ 새 창으로 떼어 낸다(판 3 주 진입점, × 왼쪽). **옮긴다**(W1): 창이 열리면 이 패널은 닫는다 —
             그래야 패널에서 바로 다른 스레드를 연다. 초안은 키가 `thread:<뿌리>` 라 창으로 따라간다(③). */}
@@ -617,7 +619,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       {/* 모델 줄은 사슬보다 **위**다 — 이 스레드가 어떤 비용으로 도는지가 기다림보다 먼저 정해진다. */}
       {activeChannelId && (
         <ThreadModelRow channelId={activeChannelId} rootId={threadRootId} thread={thread} expanded={modelsOpen}
-          credentials={credentials.rows} onCredentialChanged={credentials.reload} />
+          credentials={credentials.rows} onCredentialChanged={credentials.reload}
+          panelOpen={agentsPanelOpen} onPanelOpenChange={setAgentsPanelOpen} />
       )}
       {/* 띠가 서는 동안 「…의 답을 기다린다」 줄은 뺀다 — 같은 사실을 띠의 내 차례·기다림 칸이 말하고, 누구를 기다리는지는
           서랍의 줄이 말한다. 교착만은 남긴다: 사람만 풀 수 있고 띠에는 그 칸이 없다. */}

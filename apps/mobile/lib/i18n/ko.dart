@@ -219,6 +219,27 @@ class StringsKo implements Strings {
   String get modelRepick => "다시 고르기";
 
   @override
+  String get modelSummaryAllDefault => '모델 모두 기본';
+
+  @override
+  String get modelSummaryHead => '모델';
+
+  @override
+  String get modelSummaryDefaultCount => '기본 {n}';
+
+  @override
+  String get modelSummaryKinds => '지정 {n}종';
+
+  @override
+  String get modelSummarySheetHeader => '에이전트 {total} · 지정 {set}';
+
+  @override
+  String get modelFilterSetOnly => '지정만 {n}';
+
+  @override
+  String get modelFilterAll => '전체 {n}';
+
+  @override
   String get connectionOnline => '연결됨';
 
   @override
