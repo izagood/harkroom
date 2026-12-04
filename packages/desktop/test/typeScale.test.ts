@@ -181,7 +181,7 @@ const ALLOWED: { file: string; contains: string; why: string }[] = [
   },
   {
     file: 'components/ThreadModelRow.tsx',
-    contains: '<Identity account={a} className="h-5 w-5 text-[10px]"',
+    contains: '<Identity account={a} className="mt-px h-5 w-5 shrink-0 text-[10px]"',
     why: '같은 쌍 — 에이전트 표 패널 행의 h-5 얼굴',
   },
   {
