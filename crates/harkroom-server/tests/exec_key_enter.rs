@@ -214,6 +214,23 @@ async fn key_entry_builds_the_whole_line_in_one_transaction() {
         enter(&pool, &as_agent, &bot, body.clone()).await,
         Err(ke::EnterError::Combo(ComboError::Forbidden))
     ));
+    // 주인인 사람이라도 PAT 로 선 요청은 거절 — 이 길은 로그인 세션만 받는다.
+    {
+        let secret_id = one(&pool, ke::NEW_ID_SQL, &[]).await;
+        let pat = Auth {
+            via: Some(Via::Pat),
+            ..Auth::default()
+        };
+        let s = ke::Sealed {
+            secret_id: &secret_id,
+            sealed: "ke-sealed-marker",
+            size_bytes: 6,
+        };
+        assert!(matches!(
+            ke::enter(&pool, &me, &pat, &bot, &body, s).await,
+            Err(ke::EnterError::Combo(ComboError::Forbidden))
+        ));
+    }
     // 공급자가 하네스와 안 맞음 · 주인이지만 관리자가 아닌 사람의 직접 주소 — 거절이고 남는 것이 없다.
     assert!(matches!(
         enter(

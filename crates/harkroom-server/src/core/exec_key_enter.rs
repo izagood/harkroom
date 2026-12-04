@@ -213,6 +213,12 @@ pub fn gate_open(mode: super::secret_device::Mode) -> bool {
     mode == super::secret_device::Mode::On
 }
 
+/// 이 길에 들어올 수 있나 — **사람의 로그인 세션만**. 사람 PAT 는 받지 않는다: 값을 넣는 길이라, PAT 를 쥔
+/// 스크립트·에이전트가 키 줄을 세우지 못하게 한다(다른 실행 자격 길의 `is_human` 보다 좁다).
+pub fn session_human(account: &Account, auth: &Auth) -> bool {
+    super::exec_combo::is_human(account, auth) && auth.via == Some(crate::auth::Via::Session)
+}
+
 /// 이미 봉인한 값 — 봉인은 길(route)이 키링으로 한다. 이 모듈은 값을 보지 않는다.
 #[derive(Debug, Clone, Copy)]
 pub struct Sealed<'a> {
@@ -259,6 +265,9 @@ pub async fn enter(
     s: Sealed<'_>,
 ) -> Result<Entered, EnterError> {
     use super::exec_credential as xc;
+    if !session_human(account, auth) {
+        return Err(ComboError::Forbidden.into());
+    }
     let actor = super::exec_combo::human(account, auth)?;
     super::exec_combo::uuid(agent_id, "agentId")?;
     let mut tx = pool.begin().await?;
@@ -374,7 +383,7 @@ pub async fn load_state(
 }
 
 /// `POST /exec/agents/{agentId}/keys` — `{ provider | baseUrl, value }` → 201 `{ id }`(자격 줄 id).
-/// 순서: 사람 → 기기 판정 켜짐 → 속도 제한 → 값 꼴 → 한 tx. 감사에는 줄 id·공급자·하네스만 싣는다(값·주소 없음).
+/// 순서: 사람의 로그인 세션(PAT 아님) → 기기 판정 켜짐 → 속도 제한 → 값 꼴 → 한 tx. 감사에는 줄 id·공급자·하네스만 싣는다(값·주소 없음).
 pub async fn enter_route(
     axum::extract::State(st): axum::extract::State<std::sync::Arc<KeyEnterState>>,
     crate::auth::RequireAccount(me, auth): crate::auth::RequireAccount,
@@ -385,7 +394,7 @@ pub async fn enter_route(
     use super::exec_combo_routes::{body_json, fail, json_ok};
     use crate::directory::json_err;
     use axum::http::StatusCode;
-    if !super::exec_combo::is_human(&me, &auth) {
+    if !session_human(&me, &auth) {
         return fail(ComboError::Forbidden);
     }
     if !gate_open(super::secret_device::mode()) {
@@ -625,6 +634,24 @@ mod tests {
         }
         assert!(SECRET_INSERT_SQL.contains("exec_entered"));
         assert!(GRANT_INSERT_SQL.contains("null, null"));
+    }
+
+    #[test]
+    fn only_a_login_session_of_a_person_gets_in() {
+        let with = |via| Auth {
+            via: Some(via),
+            ..Auth::default()
+        };
+        let m = account("human", "member");
+        assert!(session_human(&m, &with(Via::Session)));
+        assert!(!session_human(&m, &with(Via::Pat)));
+        assert!(!session_human(&m, &with(Via::Operator)));
+        assert!(!session_human(&m, &Auth::default()));
+        assert!(!session_human(
+            &account("agent", "member"),
+            &with(Via::Session)
+        ));
+        assert!(!session_human(&account("human", "owner"), &with(Via::Pat)));
     }
 
     #[test]
