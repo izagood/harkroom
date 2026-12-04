@@ -456,3 +456,82 @@ describe('Q4', () => {
     expect(screen.getByTestId('card-caption').textContent!.startsWith(' ')).toBe(false);
   });
 });
+
+describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시안 v1)', () => {
+  const mergeMeta = (ids: string[], extra: Record<string, unknown> = {}) => ({
+    kind: 'ask',
+    ask: { prompt: 'Merge?', to: { kind: 'human' }, options: ids.map((id) => ({ id, label: id, ...(id.startsWith('approve_') ? { recommended: true } : {}) })), ...extra },
+    permissionRequest: {
+      kind: 'merge', requestId: 'req-1', agentId: 'agent-1', target: 'o/r', ownerAccountId: 'me',
+      once: { number: 7, headSha: 'abc123' },
+    },
+  });
+  // 서버 grant_tree 가 싣는 순서 그대로: approve → decline → approve_once
+  const full = tree([
+    { id: 'root', component: 'Column', children: ['ok', 'no', 'once'] },
+    { id: 'ok', component: 'GrantButton', grant: 'approve' },
+    { id: 'no', component: 'GrantButton', grant: 'decline' },
+    { id: 'once', component: 'GrantButton', grant: 'approve_once' },
+  ]);
+  // 위임장이 끝난 스레드(안 A 뒤) — 서버가 [승인]을 싣지 않는다
+  const ended = tree([
+    { id: 'root', component: 'Column', children: ['no', 'once'] },
+    { id: 'no', component: 'GrantButton', grant: 'decline' },
+    { id: 'once', component: 'GrantButton', grant: 'approve_once' },
+  ]);
+  const shown = () => screen.getAllByTestId('card-grant').map((b) => [b.dataset.grant, b.textContent, b.dataset.primary === 'true']);
+
+  it('위임장 없음: [승인] 은 「위임장 만들고 더하기」 이름, 주 버튼 하나, 거절은 맨 끝', () => {
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny']) })} deps={deps()} fallback={null} />);
+    expect(shown()).toEqual([
+      ['approve', 'Start a mandate on this thread and add', true],
+      ['approve_once', 'Merge just this once', false],
+      ['decline', 'Decline', false],
+    ]);
+  });
+
+  it('위임장 살아 있음: 「이 위임장 동안」 이 주 버튼', () => {
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_mandate', 'deny']) })} deps={deps()} fallback={null} />);
+    expect(shown()[0]).toEqual(['approve', 'For this mandate', true]);
+    expect(shown().filter((r) => r[2])).toHaveLength(1);
+  });
+
+  it('위임장 끝남·CI 카드: [이번 한 번 머지] 가 주 버튼으로 올라온다', () => {
+    render(<CardUi ui={ended} origin="server_grant" message={msg({ meta: mergeMeta(['deny']) })} deps={deps()} fallback={null} />);
+    expect(shown()).toEqual([
+      ['approve_once', 'Merge just this once', true],
+      ['decline', 'Decline', false],
+    ]);
+  });
+
+  it('409 mandate_unavailable → 까닭 한 줄, 모르는 코드는 코드를 적는다, 이미 정해진 카드는 줄 없음', async () => {
+    for (const [code, want] of [
+      ['mandate_unavailable', /mandate has ended/],
+      ['weird_code', /Couldn't decide: weird_code/],
+      ['already_decided', null],
+    ] as const) {
+      const d = deps();
+      (d.answerAsk as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ status: 409, code } as never);
+      render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny']) })} deps={d} fallback={null} />);
+      await act(async () => { fireEvent.click(screen.getAllByTestId('card-grant')[0]!); });
+      expect(d.answerAsk).toHaveBeenCalledWith(expect.any(String), 'approve_new_mandate', expect.any(String));
+      const line = screen.queryByTestId('card-press-rejected');
+      if (want) expect(line?.textContent).toMatch(want);
+      else expect(line).toBeNull();
+      cleanup();
+    }
+  });
+
+  it('글 「승인」 으로 닫힌 카드: 무엇을 허락했는지·누가·글로', () => {
+    useActiveStore.setState({ accounts: { 'owner-1': { handle: 'owner' } } } as never);
+    const meta = mergeMeta(['approve_new_mandate', 'deny'], {
+      answeredWith: 'approve_once', answeredBy: 'owner-1', answeredAt: '2026-01-01T04:26:00Z', answeredVia: 'chat',
+    });
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta })} deps={deps()} fallback={null} />);
+    const status = screen.getByTestId('card-status').textContent ?? '';
+    expect(status).toContain('Allowed just this once');
+    expect(status).toContain('owner');
+    expect(status).toContain('in chat');
+    expect(status).not.toContain('Answered in text');
+  });
+});

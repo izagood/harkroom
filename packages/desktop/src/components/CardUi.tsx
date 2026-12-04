@@ -133,6 +133,42 @@ function permissionOptionFor(grant: 'approve' | 'decline' | 'reapprove', meta: R
   return null;
 }
 
+/**
+ * 결정 버튼의 이름 — [승인]은 실제로 답할 선택지 이름을 쓴다(옛 줄 카드 `MandateLineBody` 와 같은 키).
+ * 같은 「승인」이 위임장 줄(7일)과 이번 한 번으로 갈리던 것을 화면에서 드러낸다.
+ */
+export function grantLabelKey(grant: A2uiGrantKind, meta: Record<string, unknown>): string {
+  if (grant === 'approve') {
+    const opt = permissionOptionFor('approve', meta);
+    if (opt === PERMISSION_CARD_OPTION.approveMandate) return 'mandateCard.approveMandate';
+    if (opt === PERMISSION_CARD_OPTION.approveNewMandate) return 'mandateCard.approveNew';
+  }
+  return `cardUi.grant.${grant}`;
+}
+
+/**
+ * 채운(주) 버튼인가 — 한 카드에 하나만. 서버가 추천한 standing 선택지([이 위임장 동안]·[위임장 만들고 더하기])가
+ * 있으면 그것이고, 없으면(위임장이 끝난 스레드·CI 카드) [이번 한 번 머지]다(소유자 결정 W4 유지, 2026-12-04).
+ */
+export function grantIsPrimary(grant: A2uiGrantKind, meta: Record<string, unknown>): boolean {
+  switch (grant) {
+    case 'approve':
+    case 'reapprove':
+    case 'grant_7d':
+      return true;
+    case 'approve_once':
+      return permissionOptionFor('approve', meta) === null;
+    default:
+      return false;
+  }
+}
+
+/** 버튼 묶음의 순서: 주 버튼 → 보조 → 거절(맨 끝). 같은 무리 안은 서버 순서 그대로. */
+export function grantOrder(grant: A2uiGrantKind, meta: Record<string, unknown>): number {
+  if (grant === 'decline') return 2;
+  return grantIsPrimary(grant, meta) ? 0 : 1;
+}
+
 export interface Press {
   origin: A2uiOrigin;
   host: CardHost;
@@ -338,30 +374,63 @@ function usePress(onOk?: (extra: Partial<Press>) => void, onFail?: () => void) {
   const [busy, setBusy] = useState(false);
   // 'rejected' = 서버가 답하고 거절({status,code} 또는 ApiError), 'network' = 닿지 못함.
   const [failed, setFailed] = useState<PressFailure | null>(null);
+  // 거절 코드(409 `mandate_unavailable` 등) — server_grant 버튼이 까닭 한 줄을 고르는 데 쓴다.
+  const [code, setCode] = useState<string | null>(null);
   const press = (node: A2uiComponent, extra: Partial<Press> = {}) => {
     const r = routePress({ origin: ctx.origin, host: ctx.host, message: ctx.message, node, ghUser: ctx.ghUser || undefined, ...extra }, ctx.deps);
     if (!r) return;
-    setBusy(true); setFailed(null);
+    setBusy(true); setFailed(null); setCode(null);
     r.then(
       (v) => {
         setBusy(false);
-        if (v && typeof v === 'object' && 'status' in v && 'code' in v) { setFailed('rejected'); onFail?.(); }
+        if (v && typeof v === 'object' && 'status' in v && 'code' in v) { setCode(rejectCode(v)); setFailed('rejected'); onFail?.(); }
         else onOk?.(extra);
       },
-      (e: unknown) => { setBusy(false); onFail?.(); setFailed(e && typeof e === 'object' && typeof (e as { status?: unknown }).status === 'number' ? 'rejected' : 'network'); },
+      (e: unknown) => { setBusy(false); onFail?.(); setCode(rejectCode(e)); setFailed(e && typeof e === 'object' && typeof (e as { status?: unknown }).status === 'number' ? 'rejected' : 'network'); },
     );
   };
-  return { press, busy, failed };
+  return { press, busy, failed, code };
+}
+
+function rejectCode(v: unknown): string | null {
+  const c = v && typeof v === 'object' ? (v as { code?: unknown }).code : undefined;
+  return typeof c === 'string' && c ? c : null;
+}
+
+/**
+ * 결정 버튼 거절 코드 → 까닭 한 줄(designer 시안 v1 표). null = 줄 없음(다시 받은 카드가 결과를 보여 준다).
+ * 코드를 모르면 일반 「서버가 받지 않았습니다」.
+ */
+export function grantRejectKey(code: string | null): string | null | undefined {
+  switch (code) {
+    case 'already_answered':
+    case 'already_decided':
+    case 'superseded':
+      return null;
+    case 'mandate_unavailable':
+      return 'cardUi.grantErr.mandateUnavailable';
+    case 'mandate_line_failed':
+      return 'cardUi.grantErr.mandateLineFailed';
+    case 'not_once':
+      return 'cardUi.grantErr.notOnce';
+    case 'forbidden':
+      return 'mandateCard.errForbidden';
+    default:
+      return undefined;
+  }
 }
 
 type PressFailure = 'rejected' | 'network';
 
 /** 서버 거절은 muted ⓘ 한 줄, 빨강은 연결 실패에만(designer Q2-6). */
-function PressError({ kind }: { kind: PressFailure | null }) {
+function PressError({ kind, code = null }: { kind: PressFailure | null; code?: string | null }) {
   const t = useT();
   if (!kind) return null;
   if (kind === 'rejected') {
-    return <p role="status" data-testid="card-press-rejected" className="mt-1 text-meta text-fg-muted">ⓘ {t('cardUi.pressRejected')}</p>;
+    const key = grantRejectKey(code);
+    if (key === null) return null;
+    const text = key ? t(key as Parameters<typeof t>[0]) : code ? t('cardUi.grantErr.other', { code }) : t('cardUi.pressRejected');
+    return <p role="status" data-testid="card-press-rejected" data-code={code ?? undefined} className="mt-1 text-meta text-fg-muted">ⓘ {text}</p>;
   }
   return <p role="alert" data-testid="card-press-error" className="mt-1 text-meta text-danger">{t('cardUi.pressFailed')}</p>;
 }
@@ -385,7 +454,7 @@ function Node({ id }: { id: string }) {
               ? <StatBlock key={g.stats.join('|')} nodes={g.stats.map((id) => ({ id, node: ctx.byId.get(id)! }))} />
               // 결정 버튼(승인·거절 …)은 한 가로 줄(designer Q4-e).
               : <div key={g.grants.join('|')} data-testid="card-grant-row" className="flex flex-wrap items-start gap-2">
-                  {g.grants.map((c) => <Node key={c} id={c} />)}
+                  {sortGrants(g.grants, ctx.byId, ctx.message.meta).map((c) => <Node key={c} id={c} />)}
                 </div>))}
         </div>
         </InRowCell.Provider>
@@ -700,17 +769,18 @@ export function ScopeList({ node }: { node: A2uiComponent }) {
 export function GrantButton({ node }: { node: A2uiComponent }) {
   const t = useT();
   const ctx = useCard();
-  const { press, busy, failed } = usePress();
+  const { press, busy, failed, code } = usePress();
   // B2: 결정 종류가 이 글의 meta 와 맞지 않으면 버튼 없음.
   if (!grantMatchesMeta(node.grant, ctx.message.meta)) return null;
+  const primary = grantIsPrimary(node.grant, ctx.message.meta);
   return (
     <div>
-      <button type="button" data-testid="card-grant" data-grant={node.grant} disabled={busy || ctx.settled}
-        className={btnClass(ctx.origin, node.grant === 'decline')}
+      <button type="button" data-testid="card-grant" data-grant={node.grant} data-primary={primary ? 'true' : undefined} disabled={busy || ctx.settled}
+        className={btnClass(ctx.origin, !primary)}
         onClick={() => press(node)}>
-        {t(`cardUi.grant.${node.grant}`)}
+        {t(grantLabelKey(node.grant, ctx.message.meta) as Parameters<typeof t>[0])}
       </button>
-      <PressError kind={failed} />
+      <PressError kind={failed} code={code} />
     </div>
   );
 }
@@ -871,6 +941,15 @@ function groupGrants(children: string[], byId: Map<string, A2uiComponent>): (str
   return out;
 }
 
+/** 이어진 GrantButton 묶음을 주 버튼 → 보조 → 거절 순으로(시안 v1). 같은 무리 안은 서버 순서 그대로(안정 정렬). */
+function sortGrants(ids: string[], byId: Map<string, A2uiComponent>, meta: Record<string, unknown>): string[] {
+  const rank = (id: string) => {
+    const g = byId.get(id)?.grant;
+    return grantMatchesMeta(g, meta) ? grantOrder(g, meta) : 1;
+  };
+  return ids.map((id, i) => ({ id, i, r: rank(id) })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.id);
+}
+
 /** groupGrants 결과에서 이어진 같은 성격([shapeOf]) Stat 을 한 덩이로 묶는다. Stat 밖은 그대로. */
 function groupStats(items: (string | string[])[], byId: Map<string, A2uiComponent>): (string | { grants: string[] } | { stats: string[] })[] {
   const shapes = items.map((g) => {
@@ -884,6 +963,11 @@ function groupStats(items: (string | string[])[], byId: Map<string, A2uiComponen
   });
 }
 
+/** ask 선택지에 없는 결정 답 → 「무엇을 허락했는지」 이름표 키. 모르는 값이면 null(「글로 답함」). */
+function grantAnsweredKey(id: string | undefined): 'cardUi.status.grantedOnce' | null {
+  return id === 'approve_once' ? 'cardUi.status.grantedOnce' : null;
+}
+
 /** 「✓ {label} {time}」(남이 답했으면 · 누가) 또는 닫힌 줄 — 같은 글의 ask meta 에서만(새 요청 없음). */
 function CardStatus({ ask, myId, nameOf: name }: { ask: AskState; myId: string | null; nameOf(id: string): string }) {
   const t = useT();
@@ -894,7 +978,22 @@ function CardStatus({ ask, myId, nameOf: name }: { ask: AskState; myId: string |
     return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
   };
   if (ask.answeredWith != null) {
-    const label = ask.options.find((o) => o.id === ask.answeredWith)?.label ?? t('cardUi.status.answeredText');
+    const opt = ask.options.find((o) => o.id === ask.answeredWith)?.label;
+    // 글 「승인」은 이번 한 번(`approve_once`)으로 닫힌다 — ask 선택지에 없으니 grant 이름표로 무엇을 허락했는지 적는다(시안 v1 ⑤).
+    const granted = opt === undefined ? grantAnsweredKey(ask.answeredWith) : null;
+    if (granted) {
+      const who = ask.answeredBy ? name(ask.answeredBy) : '';
+      const time = timeOf(ask.answeredAt);
+      const when = ask.answeredVia === 'chat' ? t('cardUi.status.viaChat', { time }) : time;
+      return (
+        <p role="status" data-testid="card-status" data-state="answered" className="mt-2 first:mt-0 flex flex-wrap items-baseline gap-x-1.5 text-meta text-fg-muted">
+          <span aria-hidden="true" className="font-semibold text-success">✓</span>
+          <span className="font-medium text-fg">{t(granted)}</span>
+          <span>· {[who, when].filter(Boolean).join(' · ')}</span>
+        </p>
+      );
+    }
+    const label = opt ?? t('cardUi.status.answeredText');
     const by = ask.answeredBy && ask.answeredBy !== myId ? name(ask.answeredBy) : null;
     return (
       <p role="status" data-testid="card-status" data-state="answered" className="mt-2 first:mt-0 text-meta text-fg-muted">
