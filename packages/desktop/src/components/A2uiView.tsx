@@ -3,6 +3,7 @@ import type { MessageRow } from '@harkroom/shared';
 import { A2UI_AGENT_COMPONENTS } from '@harkroom/shared/a2ui';
 import { A2UI_DESKTOP_DRAWABLE, A2uiPicture, RejectBox, judgeTree } from './A2uiPicture';
 import { CardUi, type CardHost, type PressDeps } from './CardUi';
+import { isA2uiInput } from './A2uiV10';
 
 /**
  * A2UI 그림의 입구 하나(카드 통합 P1). 글 목록·계획판은 그림을 이것으로만 그린다.
@@ -47,7 +48,11 @@ function AgentView({ message, host, deps }: { message: MessageRow; host?: CardHo
   );
   if (undrawable) return <RejectBox component={undrawable.component} />;
   // 누를 것이 없는 그림(Stat·Table 등)은 ① 틀 없이 지금 그림 그대로(designer Q2-1).
-  if (![...verdict.byId.values()].some((c) => c.component === 'Button' || c.component === 'ChoicePicker')) {
+  // v10: 입력 칸·바인딩 글(Text.text 가 {path}·함수)·데이터 모델이 있으면 CardUi 가 그린다(보는 사람의 데이터 모델).
+  const v10 = Array.isArray(message.ui) && message.ui.length > 2;
+  if (!v10 && ![...verdict.byId.values()].some((c) =>
+    c.component === 'Button' || c.component === 'ChoicePicker' || isA2uiInput(c)
+    || (c.component === 'Text' && c.text !== undefined && typeof c.text !== 'string'))) {
     return <A2uiPicture ui={message.ui} message={message} />;
   }
   return <CardUi ui={message.ui} origin="agent" message={message} host={host} deps={deps} fallback={<RejectBox />} />;

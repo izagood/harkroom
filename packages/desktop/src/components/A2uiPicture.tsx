@@ -115,7 +115,11 @@ const KNOWN = new Set([
  * 이 앱이 에이전트 그림에서 실제로 그리는 컴포넌트(누르는 Button·ChoicePicker 포함). 계약(카탈로그)이 렌더러보다 먼저
  * 늘어도(v9 List·Tabs 등) 빈 자리로 그리지 않고 이름을 대는 거절 상자로 막는 데 쓴다.
  */
-export const A2UI_DESKTOP_DRAWABLE: ReadonlySet<string> = new Set([...KNOWN, 'Button', 'ChoicePicker']);
+export const A2UI_DESKTOP_DRAWABLE: ReadonlySet<string> = new Set([
+  ...KNOWN, 'Button', 'ChoicePicker',
+  // v10(R2d) 입력 4종 — CardUi 가 그린다(A2uiV10).
+  'CheckBox', 'TextField', 'DateTimeInput', 'Slider',
+]);
 function findUnknownComponent(ui: unknown): string | undefined {
   try {
     const comps = (ui as HarkroomUiPayload)[1]?.updateComponents?.components;

@@ -2151,6 +2151,7 @@ export const ko = {
   'cardUi.pressFailed': '보내지 못했습니다. 다시 눌러 주세요.',
   'cardUi.reply': '답 쓰기',
   'cardUi.send': '보내기',
+  'cardUi.valuesVisible': '입력한 값은 이 채널 사람과 에이전트에게 보입니다',
   'cardUi.bundleItem': '질문 {n}',
   'cardUi.openSource': '원래 카드 열기',
   'cardUi.scope.repo': '저장소',

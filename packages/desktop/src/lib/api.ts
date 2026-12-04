@@ -480,7 +480,7 @@ export class ApiClient {
     return this.req('POST', `/channels/${channelId}/messages/${messageId}/ask-answer`, { text });
   }
   /** 에이전트 그림 버튼 누름(R5 P4) — 사람 세션만. 값은 서버가 저장된 `ui` 에서 다시 꺼낸다. */
-  uiAction(messageId: string, body: { componentId: string; value?: string; uiRev: number }): Promise<unknown> {
+  uiAction(messageId: string, body: { componentId: string; value?: string; values?: Record<string, string | number | boolean | null>; uiRev: number }): Promise<unknown> {
     return this.req('POST', `/messages/${messageId}/ui-action`, body);
   }
   /** 에이전트 그림 Checklist 한 항목 체크(카탈로그 v5) — 사람 세션만. 404 면 서버가 이 기능을 모른다(읽기 전용으로). */

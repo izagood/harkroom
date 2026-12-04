@@ -14,6 +14,7 @@ import {
   type A2uiComponent,
   type A2uiGrantKind,
   type A2uiOrigin,
+  type A2uiPressValues,
 } from '@harkroom/shared/a2ui';
 import { getController } from '../state/controller';
 import { myPressOf } from '../lib/cardPressLine';
@@ -30,6 +31,7 @@ import {
   columnLayoutClass,
   groupShapes,
   judgeTree,
+  openA2uiLink,
   shapeOf,
 } from './A2uiPicture';
 import { A2uiRowBox, InRowCell } from './A2uiRow';
@@ -38,6 +40,21 @@ import { A2uiAudio, A2uiAuthor, A2uiIcon, A2uiListBox, A2uiModalBox, A2uiModalOp
 import { readMergeDenial } from './MergeDenialPanel';
 import { A2uiChecklist } from './A2uiChecklist';
 import { readPermissionOnce } from './PermissionOncePanel';
+import {
+  A2uiData,
+  A2uiInput,
+  ValuesHint,
+  carriesValues,
+  failingCheck,
+  initialDataModel,
+  isA2uiInput,
+  linkButtonHref,
+  pressValues,
+  resolveText,
+  setPath,
+  type A2uiDataCtx,
+  type DataModel,
+} from './A2uiV10';
 
 /**
  * 카드 B(R5, 플래그 `cardUiB` 뒤) — 한 틀(`CardFrame`) 안에 A2UI 트리를 층(tier)으로 그린다.
@@ -52,7 +69,7 @@ export type CardHost = 'message' | 'plan';
 
 /** 누름이 실제로 부르는 것 — 시험이 갈아 끼운다. 기본은 컨트롤러의 기존 API 다. */
 export interface PressDeps {
-  uiAction(messageId: string, body: { componentId: string; value?: string; uiRev: number }): Promise<unknown>;
+  uiAction(messageId: string, body: { componentId: string; value?: string; values?: A2uiPressValues; uiRev: number }): Promise<unknown>;
   answerAsk(messageId: string, optionId: string, channelId: string): Promise<unknown>;
   answerAskText(messageId: string, text: string, channelId: string): Promise<unknown>;
   openMessage(messageId: string): Promise<unknown> | void;
@@ -127,6 +144,8 @@ export interface Press {
   text?: string;
   /** approve_once: AccountSelect 에서 고른 계정(없으면 오퍼레이터가 고른다). */
   ghUser?: string;
+  /** v10 Button `context` — 이 보는 사람의 입력 값(키 → 값). */
+  values?: A2uiPressValues;
 }
 
 /** 누름 길. 표에 없는 쌍·meta 에 없는 값은 아무것도 하지 않는다(요청 0). 보낸 요청의 약속을 돌려준다. */
@@ -143,7 +162,8 @@ export function routePress(p: Press, deps: PressDeps): Promise<unknown> | null {
         if (!opt) return null;
         return deps.uiAction(m.id, { componentId: p.node.id, value: opt.value, uiRev });
       }
-      return deps.uiAction(m.id, { componentId: p.node.id, uiRev });
+      // v10: context 가 있는 버튼은 입력 값을 함께 싣는다 — 서버가 저장된 그림의 입력 제약으로 다시 본다.
+      return deps.uiAction(m.id, { componentId: p.node.id, ...(p.values ? { values: p.values } : {}), uiRev });
     }
     case 'ask_answer': {
       const ask = readAskMeta(m.meta);
@@ -401,7 +421,12 @@ function Node({ id }: { id: string }) {
       return typeof node.child === 'string' ? <A2uiCardBox><Node id={node.child} /></A2uiCardBox> : null;
     case 'Text':
       // B9: agent-* 는 평문(React 텍스트 노드, 자동 링크 없음) — A2uiText 는 원래 텍스트 노드로만 그린다.
-      return <A2uiText node={node} />;
+      // v10: text 가 {path}·표시 함수면 이 자리에서 평가한 평문으로 바꿔 넘긴다.
+      return <CardText node={node} />;
+    case 'CheckBox':
+    case 'DateTimeInput':
+    case 'Slider':
+      return ctx.folded ? null : <A2uiInput node={node} disabled={ctx.settled} />;
     case 'Table':
       return <A2uiTable node={node} />;
     case 'Stat':
@@ -414,6 +439,8 @@ function Node({ id }: { id: string }) {
     case 'ChoicePicker':
       return <CardChoice node={node} />;
     default: {
+      // v10: agent 층 TextField 는 {path} 에 묶인 입력 칸이다(server_choice 의 답 칸과 이름만 같다).
+      if (ctx.origin === 'agent' && node.component === 'TextField') return ctx.folded ? null : <A2uiInput node={node} disabled={ctx.settled} />;
       // 서버 전용 5종 — server 층에서만 렌더러가 등록돼 있다(B1 둘째 겹). agent 층이면 아무것도 그리지 않는다.
       const R = serverOnlyRenderer(ctx.origin, node.component);
       return R ? <R node={node} /> : null;
@@ -474,6 +501,13 @@ function triggerLabel(node: A2uiComponent, fallback: string): string {
   return label || fallback;
 }
 
+function CardText({ node }: { node: A2uiComponent }) {
+  const data = useContext(A2uiData);
+  const locale = useLocale();
+  if (typeof node.text === 'string' || node.text === undefined) return <A2uiText node={node} />;
+  return <A2uiText node={{ ...node, text: resolveText(data, node.text, locale) ?? '' }} />;
+}
+
 function CardButton({ node }: { node: A2uiComponent }) {
   const t = useT();
   if (useContext(InModalTrigger)) return <A2uiModalOpenLabel label={triggerLabel(node, t('message.a2ui.modal.open'))} />;
@@ -481,17 +515,56 @@ function CardButton({ node }: { node: A2uiComponent }) {
 }
 
 function PressButton({ node }: { node: A2uiComponent }) {
+  if (node.action !== undefined) return <LinkButton node={node} />;
+  return <ServerButton node={node} />;
+}
+
+/**
+ * v10 링크 버튼(`action.functionCall` openUrl) — 이 자리에서 연다. 서버로 가는 요청은 없다(누름 길 없음).
+ * 목적지는 Text 링크(v4)와 같은 규칙으로 다시 본다: https·harkroom:// 만, https 는 목적지 host 를 늘 보인다.
+ */
+function LinkButton({ node }: { node: A2uiComponent }) {
+  const t = useT();
   const ctx = useCard();
+  const h = linkButtonHref(node);
+  const label = String(node.label ?? '');
+  if (!h) return null;
+  return (
+    <div data-a2ui="LinkButton">
+      <button type="button" data-testid="card-link-button" className={btnClass(ctx.origin)}
+        onClick={() => { void openA2uiLink(h, (href) => t('chat.openLinkFailed', { href })); }}>
+        {label} <span aria-hidden="true">↗</span>
+      </button>
+      {h.kind === 'https' && (
+        <span data-testid="card-link-host" className="ml-1.5 text-meta text-fg-muted"><bdi dir="ltr">{h.host}</bdi></span>
+      )}
+    </div>
+  );
+}
+
+function ServerButton({ node }: { node: A2uiComponent }) {
+  const ctx = useCard();
+  const data = useContext(A2uiData);
+  const locale = useLocale();
   const label = String(node.label ?? '');
   const { press, busy, failed } = usePress(() => { if (ctx.origin === 'agent') ctx.markDone(label); });
   // 글 카드 안의 계획 시작은 요청이 없으므로(Q0 ①) 버튼도 죽여 둔다(designer Q2-7).
   const inert = pressRoute(ctx.origin, 'Button') === 'plan_start' && ctx.host !== 'plan';
   if (ctx.folded) return null;
+  // v10: checks 가 하나라도 실패하면 누르지 못한다(클라이언트만 — 서버는 values 를 따로 다시 본다).
+  const checkFail = data ? failingCheck(data, node.checks, locale) : null;
+  const withValues = ctx.origin === 'agent' && carriesValues(node);
   return (
     <div>
-      <button type="button" data-testid="card-button" disabled={busy || inert || ctx.settled} className={btnClass(ctx.origin)} onClick={() => press(node)}>
+      <button type="button" data-testid="card-button" disabled={busy || inert || ctx.settled || checkFail !== null} className={btnClass(ctx.origin)}
+        aria-describedby={checkFail !== null ? `${node.id}-check` : undefined}
+        onClick={() => press(node, data ? { values: pressValues(data, node.context) } : {})}>
         {label}
       </button>
+      {checkFail !== null && checkFail !== '' && (
+        <p id={`${node.id}-check`} data-testid="card-button-check" className="mt-1 text-meta text-danger">ⓘ {checkFail}</p>
+      )}
+      {withValues && <ValuesHint />}
       <PressError kind={failed} />
     </div>
   );
@@ -701,6 +774,14 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
     return p ? `${p.at}\u0000${p.label}` : null;
   });
   const usedDeps = useMemo(() => deps ?? defaultPressDeps(), [deps]);
+  // v10 데이터 모델 — 이 보는 사람의 그림 안에만 산다. 처음 값은 셋째 메시지 updateDataModel.
+  const [data, setData] = useState<DataModel>(() => (origin === 'agent' ? initialDataModel(ui) : {}));
+  const dataCtx = useMemo<A2uiDataCtx | null>(
+    () => (verdict.ok && origin === 'agent'
+      ? { data, set: (path, v) => setData((cur) => setPath(cur, path, v)), byId: verdict.byId }
+      : null),
+    [verdict, origin, data],
+  );
   if (!verdict.ok) return <>{fallback}</>;
   const root = verdict.byId.get(A2UI_ROOT_ID);
   // B9: 뿌리 Column 의 agent-* Text 는 봉인 머리 밖으로 뺀다.
@@ -711,7 +792,8 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   // Modal trigger 아래 Button·ChoicePicker 는 열기만 한다 — 그것뿐이면 서버로 갈 누름이 없으니 보냄 캡션을 뺀다.
   const inTrigger = new Set<string>();
   for (const c of byId.values()) if (c.component === 'Modal' && typeof c.trigger === 'string') modalTriggerSubtree(byId, c.trigger, inTrigger);
-  const pressable = [...byId.entries()].some(([id, c]) => (c.component === 'Button' || c.component === 'ChoicePicker') && !inTrigger.has(id));
+  // v10 링크 버튼(action)은 이 자리에서 열 뿐 — 서버로 가는 누름이 아니다.
+  const pressable = [...byId.entries()].some(([id, c]) => ((c.component === 'Button' && c.action === undefined) || c.component === 'ChoicePicker') && !inTrigger.has(id));
   // 서버 층만 같은 글의 ask 상태를 본다 — 에이전트 그림의 누름은 ask 와 무관하다.
   const ask = origin === 'agent' ? null : readAskMeta(message.meta);
   const answered = ask?.answeredWith != null;
@@ -736,7 +818,7 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   const foldsAway = (c: A2uiComponent): boolean =>
     c.component === 'Column' || c.component === 'Row' || c.component === 'Card'
       ? a2uiChildIds(c).every((id) => { const n = byId.get(id); return !n || foldsAway(n); })
-      : (ctx.folded && (c.component === 'Button' || c.component === 'ChoicePicker'))
+      : (ctx.folded && (c.component === 'Button' || c.component === 'ChoicePicker' || (origin === 'agent' && isA2uiInput(c))))
         || (settled && (c.component === 'ChoicePicker' || c.component === 'TextField'));
   const bodyGone = !!root && (ctx.folded || settled) && foldsAway(byId.get(A2UI_ROOT_ID) ?? root);
   const ownerId = ownerIdOf(message.meta);
@@ -755,11 +837,13 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   const foot = origin === 'agent' && !pressed && pressFail ? <PressError kind={pressFail} /> : undefined;
   return (
     <CardCtx.Provider value={ctx}>
+      <A2uiData.Provider value={dataCtx}>
       <A2uiAuthor.Provider value={message.authorId}>
       <CardFrame origin={origin} mine={mine} status={status} foot={foot} noCaption={origin === 'agent' && !pressable} agentName={nameOf(accounts, message.authorId)} ownerName={ownerId ? nameOf(accounts, ownerId) : undefined} agentText={agentIds.length > 0 ? agentIds.map((id) => <Node key={id} id={id} />) : undefined}>
         {!bodyGone && <Node id={A2UI_ROOT_ID} />}
       </CardFrame>
       </A2uiAuthor.Provider>
+      </A2uiData.Provider>
     </CardCtx.Provider>
   );
 }

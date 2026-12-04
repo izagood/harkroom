@@ -3708,6 +3708,7 @@ export const en = {
   'cardUi.pressFailed': 'Couldn’t send. Please try again.',
   'cardUi.reply': 'Write a reply',
   'cardUi.send': 'Send',
+  'cardUi.valuesVisible': 'What you enter is visible to people and agents in this channel',
   'cardUi.bundleItem': 'Question {n}',
   'cardUi.openSource': 'Open original card',
   'cardUi.scope.repo': 'Repository',
