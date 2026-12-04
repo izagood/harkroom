@@ -17,6 +17,8 @@ const harkroomA2uiComponents = [
   'Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist', 'Row', 'Divider', 'Card', 'Image',
   // v9 — 기본 카탈로그의 나머지 표시·배치 6개.
   'List', 'Tabs', 'Modal', 'Icon', 'Video', 'AudioPlayer',
+  // v10 — 입력 4개(값은 보는 사람의 렌더러 상태에만, 서버로는 Button 누름 `values` 로만).
+  'CheckBox', 'TextField', 'DateTimeInput', 'Slider',
 ];
 
 /// v6 Row 표준 값(A2UI v1.0 기본 카탈로그). 기본 justify=start, align=stretch.
@@ -43,6 +45,30 @@ const a2uiIconNames = [
 ];
 /// v9 Icon `svgPath` — path 명령·숫자·구분 글자만(URL·스크립트가 들어갈 수 없다).
 final _svgPathRe = RegExp(r'^[MmLlHhVvCcSsQqTtAaZzEe0-9.,+\- ]+$');
+/// v10 입력 컴포넌트. 누르는 컴포넌트가 아니다(too_many_actions 에 세지 않는다) — 그림 하나에 [a2uiMaxInputs] 개까지.
+const a2uiInputComponents = ['CheckBox', 'TextField', 'DateTimeInput', 'Slider'];
+const a2uiMaxInputs = 20;
+/// v10 TextField `variant`. 가려 쓰는(obscured·password) 값은 없다 — 피싱.
+const a2uiTextFieldVariants = ['shortText', 'longText', 'number'];
+const a2uiTextFieldMaxLengthDefault = 200;
+/// v10 데이터 모델 상한(직렬화 바이트·중첩·잎 글자).
+const a2uiDataModelMaxBytes = 8192;
+const a2uiDataModelMaxDepth = 4;
+const a2uiDataModelLeafMax = 1000;
+/// v10 함수 호출 중첩 상한.
+const a2uiFunctionMaxDepth = 4;
+/// v10 바인딩 경로 `/a/b`(`~` 이스케이프 없음, 깊이 ≤ 4).
+final a2uiBindingPathRe = RegExp(r'^(/[A-Za-z0-9_-]{1,32}){1,4}$');
+/// 데이터 모델 키 — 바인딩 경로 한 마디와 같은 꼴.
+final _dataKeyRe = RegExp(r'^[A-Za-z0-9_-]{1,32}$');
+final _contextKeyRe = RegExp(r'^[a-z][A-Za-z0-9_]{0,31}$');
+final _currencyRe = RegExp(r'^[A-Z]{3}$');
+final _dateRe = RegExp(r'^\d{4}-\d{2}-\d{2}$');
+final _timeRe = RegExp(r'^\d{2}:\d{2}$');
+final _dateTimeRe = RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$');
+const a2uiCheckFunctions = ['required', 'regex', 'length', 'numeric', 'email', 'and', 'or', 'not'];
+const a2uiDisplayFunctions = ['formatString', 'formatNumber', 'formatCurrency', 'formatDate', 'pluralize'];
+const a2uiDateFormats = ['short', 'medium', 'long', 'time', 'datetime'];
 final _attachmentIdRe = RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$');
 
 /// 자식 id — `children`(Column·Row·List) 다음에 `child`(Card, v7), `tabs[].child`(Tabs, v9), `trigger`·`content`
@@ -71,6 +97,7 @@ const harkroomA2uiCatalogComponents = [
   'TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect',
   'Checklist', 'Row', 'Divider', 'Card', 'Image',
   'List', 'Tabs', 'Modal', 'Icon', 'Video', 'AudioPlayer',
+  'CheckBox', 'DateTimeInput', 'Slider',
 ];
 
 /// 누름 길 표(security B5①) — `packages/shared/a2ui/press-routes.json` 의 `routes` 와 같다(시험이 대조한다).
@@ -287,7 +314,8 @@ bool _span(Object? v) =>
 
 /// 스키마 단계. 통과하면 true.
 bool checkUiSchema(Object? ui) {
-  if (ui is! List || ui.length != 2) return false;
+  // v10: 셋째 메시지 `updateDataModel` 은 선택(prefixItems 2~3).
+  if (ui is! List || ui.length < 2 || ui.length > 3) return false;
   final create = ui[0];
   final update = ui[1];
   if (create is! Map || !_keysOnly(create, {'version', 'createSurface'})) return false;
@@ -303,7 +331,34 @@ bool checkUiSchema(Object? ui) {
   if (!_isId(uc['surfaceId'])) return false;
   final comps = uc['components'];
   if (comps is! List || comps.isEmpty || comps.length > 100) return false;
-  return comps.every(_component);
+  if (!comps.every(_component)) return false;
+  if (ui.length == 3) {
+    final dm = ui[2];
+    if (dm is! Map || !_keysOnly(dm, {'version', 'updateDataModel'}) || !_version(dm['version'])) return false;
+    final u = dm['updateDataModel'];
+    if (u is! Map || !_keysOnly(u, {'surfaceId', 'path', 'value'})) return false;
+    // path 는 "/" 만, value 는 객체. 크기·중첩·잎·키는 구조 단계(bad_data_model).
+    if (!_isId(u['surfaceId']) || u['path'] != '/' || u['value'] is! Map) return false;
+  }
+  return true;
+}
+
+/// v10 입력 라벨(1~100자). 금지 글자는 구조 단계 `label_chars`.
+bool _inputLabel(Object? v) => _str(v, min: 1, max: 100);
+
+/// v10 입력 `value` — 있으면 객체(리터럴 거절). 경로 규칙·에이전트 층 필수는 구조 단계(bad_binding).
+bool _valueShape(Map c) => !c.containsKey('value') || c['value'] is Map;
+
+bool _sliderNum(Object? v) => v is num && v.isFinite && v.abs() <= 1e9;
+
+/// v10 `checks` 모양: 0~5개, `{condition, message}`. 함수·글자 규칙은 구조 단계.
+bool _checksShape(Map c) {
+  if (!c.containsKey('checks')) return true;
+  final ch = c['checks'];
+  if (ch is! List || ch.length > 5) return false;
+  return ch.every(
+    (x) => x is Map && _keysOnly(x, {'condition', 'message'}) && x.containsKey('condition') && _str(x['message'], min: 1, max: 200),
+  );
 }
 
 bool _weight(Object? v) => v is num && v.isFinite && v > 0 && v <= a2uiWeightMax;
@@ -403,7 +458,8 @@ bool _componentShape(Map c) {
       final hasText = c.containsKey('text');
       final hasSpans = c.containsKey('spans');
       if (hasText == hasSpans) return false;
-      if (hasText && !_str(c['text'], min: 1, max: 2000)) return false;
+      // v10: text 는 글자·{path}·표시 함수 호출. 바인딩·함수 모양은 구조 단계(bad_binding·bad_function).
+      if (hasText && c['text'] is! Map && !_str(c['text'], min: 1, max: 2000)) return false;
       if (hasSpans) {
         final sp = c['spans'];
         if (sp is! List || sp.isEmpty || sp.length > 50 || !sp.every(_span)) return false;
@@ -436,8 +492,23 @@ bool _componentShape(Map c) {
       if (c.containsKey('delta') && !_str(c['delta'], max: 40)) return false;
       return !c.containsKey('trend') || const ['up', 'down', 'flat'].contains(c['trend']);
     case 'Button':
-      if (!_keysOnly(c, {'id', 'component', 'label', 'value', 'allowedClickers'})) return false;
-      return _actionLabel(c['label']) && _actionValue(c['value']) && _clickers(c);
+      if (!_keysOnly(c, {'id', 'component', 'label', 'value', 'allowedClickers', 'context', 'action', 'checks'})) {
+        return false;
+      }
+      if (!_actionLabel(c['label']) || !_clickers(c) || !_checksShape(c)) return false;
+      // v10: 링크 버튼(`action.functionCall`)은 value·context 가 없다. 그 밖에는 value 필수.
+      if (c.containsKey('action')) {
+        final a = c['action'];
+        return a is Map && _keysOnly(a, {'functionCall'}) && a['functionCall'] is Map &&
+            !c.containsKey('value') && !c.containsKey('context');
+      }
+      if (!_actionValue(c['value'])) return false;
+      if (c.containsKey('context')) {
+        final ctx = c['context'];
+        if (ctx is! Map || ctx.isEmpty || ctx.length > 10) return false;
+        if (!ctx.keys.every((k) => k is String && _contextKeyRe.hasMatch(k))) return false;
+      }
+      return true;
     case 'ChoicePicker':
       if (!_keysOnly(c, {'id', 'component', 'label', 'options', 'allowedClickers'})) return false;
       if (c.containsKey('label') && !_actionLabel(c['label'])) return false;
@@ -449,9 +520,40 @@ bool _componentShape(Map c) {
       }
       return _clickers(c);
     case 'TextField':
-      if (!_keysOnly(c, {'id', 'component', 'label', 'placeholder'})) return false;
-      if (!_actionLabel(c['label'])) return false;
+      // v3 서버 층(label·placeholder) + v10 에이전트 입력(value·variant·maxLength·checks). 가려 쓰는 variant 없음(피싱).
+      if (!_keysOnly(c, {'id', 'component', 'label', 'placeholder', 'value', 'variant', 'maxLength', 'checks'})) {
+        return false;
+      }
+      if (!_inputLabel(c['label']) || !_valueShape(c) || !_checksShape(c)) return false;
+      if (c.containsKey('variant') && !a2uiTextFieldVariants.contains(c['variant'])) return false;
+      if (c.containsKey('maxLength')) {
+        final m = c['maxLength'];
+        if (m is! int || m < 1 || m > 1000) return false;
+      }
       return !c.containsKey('placeholder') || _str(c['placeholder'], max: 80);
+    case 'CheckBox':
+      if (!_keysOnly(c, {'id', 'component', 'label', 'value', 'checks'})) return false;
+      return _inputLabel(c['label']) && _valueShape(c) && _checksShape(c);
+    case 'DateTimeInput':
+      if (!_keysOnly(c, {'id', 'component', 'label', 'value', 'checks', 'enableDate', 'enableTime', 'min', 'max'})) {
+        return false;
+      }
+      if (!_inputLabel(c['label']) || !_valueShape(c) || !_checksShape(c)) return false;
+      for (final k in const ['enableDate', 'enableTime']) {
+        if (c.containsKey(k) && c[k] is! bool) return false;
+      }
+      for (final k in const ['min', 'max']) {
+        if (c.containsKey(k) && c[k] is! String) return false;
+      }
+      return true;
+    case 'Slider':
+      if (!_keysOnly(c, {'id', 'component', 'label', 'value', 'checks', 'min', 'max', 'step'})) return false;
+      if (!_inputLabel(c['label']) || !_valueShape(c) || !_checksShape(c)) return false;
+      // |x| ≤ 1e9 유한 수, step > 0 은 스키마. min < max·칸 수는 구조(bad_input).
+      if (!_sliderNum(c['min']) || !_sliderNum(c['max'])) return false;
+      if (!c.containsKey('step')) return true;
+      final step = c['step'];
+      return _sliderNum(step) && (step as num) > 0;
     case 'BundleRow':
       if (!_keysOnly(c, {'id', 'component', 'item'})) return false;
       final item = c['item'];
@@ -488,7 +590,9 @@ bool _componentShape(Map c) {
 }
 
 /// 스키마를 **통과한** 값의 구조 규칙. `a2ui.ts` 의 `checkUiStructure` 와 같은 순서로 첫 위반에서 멈춘다.
-UiCheck checkUiStructure(List ui) {
+///
+/// [requireInputBinding] — 에이전트 층: 입력은 모두 value `{path}` 가 있어야 한다(서버 층 답 상자 TextField 는 없다).
+UiCheck checkUiStructure(List ui, {bool requireInputBinding = false}) {
   final create = (ui[0] as Map)['createSurface'] as Map;
   final update = (ui[1] as Map)['updateComponents'] as Map;
   if (create['surfaceId'] != update['surfaceId']) return const UiCheck.fail('surface_mismatch');
@@ -538,7 +642,10 @@ UiCheck checkUiStructure(List ui) {
   }
 
   // v2 누르는 컴포넌트. 개수 → 라벨 글자 → 선택지 값 중복(shared 와 같은 순서).
-  final actions = components.where((c) => harkroomA2uiActionComponents.contains(c['component'])).toList();
+  // v10 에이전트 TextField(value 바인딩이 있는 것)는 입력이지 누르는 컴포넌트가 아니다.
+  final actions = components
+      .where((c) => harkroomA2uiActionComponents.contains(c['component']) && !(c['component'] == 'TextField' && c.containsKey('value')))
+      .toList();
   if (actions.length > a2uiMaxActions) return const UiCheck.fail('too_many_actions');
   List<Map> optionsOf(Map c) => ((c['options'] as List?) ?? const []).cast<Map>();
   for (final c in actions) {
@@ -588,7 +695,261 @@ UiCheck checkUiStructure(List ui) {
       return UiCheck.fail('label_chars', c['id'] as String);
     }
   }
+  return _checkV10(ui, components, requireInputBinding);
+}
+
+/// v10 구조 규칙: 입력 → 바인딩 → 함수 → Button context → 데이터 모델.
+UiCheck _checkV10(List ui, List<Map> components, bool requireInputBinding) {
+  final inputs = components.where((c) => a2uiInputComponents.contains(c['component'])).toList();
+  if (inputs.length > a2uiMaxInputs) return const UiCheck.fail('too_many_inputs');
+  final boundPaths = <String>{};
+  for (final c in inputs) {
+    final id = c['id'] as String;
+    final label = c['label'];
+    if (label is String && _forbiddenLabel(label)) return UiCheck.fail('label_chars', id);
+    // 에이전트 층은 value {path} 필수. 서버 층 TextField(답 상자)는 값 칸이 없다.
+    if (c.containsKey('value') || requireInputBinding) {
+      final v = c['value'];
+      if (!_binding(v)) return UiCheck.fail('bad_binding', id);
+      boundPaths.add((v as Map)['path'] as String);
+    }
+    final bad = _inputRules(c);
+    if (bad != null) return UiCheck.fail(bad, id);
+    final f = _checksRules(c);
+    if (f != null) return UiCheck.fail(f, id);
+  }
+  for (final c in components) {
+    final id = c['id'] as String;
+    if (c['component'] == 'Text' && c['text'] is Map) {
+      final t = c['text'] as Map;
+      if (t.containsKey('call')) {
+        final e = _call(t, a2uiDisplayFunctions, 1);
+        if (e != null) return UiCheck.fail(e, id);
+      } else if (!_binding(t)) {
+        return UiCheck.fail('bad_binding', id);
+      }
+    }
+    if (c['component'] == 'Button') {
+      final f = _checksRules(c);
+      if (f != null) return UiCheck.fail(f, id);
+      final a = c['action'];
+      if (a is Map) {
+        final e = _call(a['functionCall'], const ['openUrl'], 1);
+        if (e != null) return UiCheck.fail(e, id);
+      }
+      final ctx = c['context'];
+      if (ctx is Map) {
+        for (final v in ctx.values) {
+          if (!_binding(v)) return UiCheck.fail('bad_binding', id);
+        }
+        for (final v in ctx.values) {
+          if (!boundPaths.contains((v as Map)['path'])) return UiCheck.fail('unbound_context', id);
+        }
+      }
+    }
+  }
+  if (ui.length == 3) {
+    final create = (ui[0] as Map)['createSurface'] as Map;
+    final dm = (ui[2] as Map)['updateDataModel'] as Map;
+    if (dm['surfaceId'] != create['surfaceId']) return const UiCheck.fail('surface_mismatch');
+    if (!_dataModelOk(dm)) return const UiCheck.fail('bad_data_model');
+  }
   return const UiCheck.ok();
+}
+
+/// `{path}` 꼴 바인딩 — 키는 path 하나, 경로 규칙([a2uiBindingPathRe]).
+bool _binding(Object? v) => v is Map && v.length == 1 && v['path'] is String && a2uiBindingPathRe.hasMatch(v['path'] as String);
+
+bool _finite(Object? v) => v is num && v.isFinite;
+
+/// 입력마다의 값 규칙. 어기면 `bad_input`.
+String? _inputRules(Map c) {
+  switch (c['component']) {
+    case 'DateTimeInput':
+      final d = c['enableDate'] != false;
+      final t = c['enableTime'] == true;
+      if (!d && !t) return 'bad_input';
+      final re = d && t ? _dateTimeRe : (d ? _dateRe : _timeRe);
+      final min = c['min'];
+      final max = c['max'];
+      for (final v in [min, max]) {
+        if (v != null && !_dateTimeValid(v as String, re, d, t)) return 'bad_input';
+      }
+      // 같은 꼴(0 채운 고정 길이)이라 글자 비교가 곧 시각 비교다.
+      if (min is String && max is String && min.compareTo(max) > 0) return 'bad_input';
+      return null;
+    case 'Slider':
+      final min = c['min'] as num;
+      final max = c['max'] as num;
+      if (!_finite(min) || !_finite(max) || min.abs() > 1e9 || max.abs() > 1e9 || min >= max) return 'bad_input';
+      if (c.containsKey('step')) {
+        final step = c['step'] as num;
+        if (!_finite(step) || step <= 0 || (max - min) / step > 10000) return 'bad_input';
+      }
+      return null;
+  }
+  return null;
+}
+
+bool _dateTimeValid(String v, RegExp re, bool date, bool time) {
+  if (!re.hasMatch(v)) return false;
+  if (date) {
+    final y = int.parse(v.substring(0, 4));
+    final m = int.parse(v.substring(5, 7));
+    final day = int.parse(v.substring(8, 10));
+    if (m < 1 || m > 12 || day < 1) return false;
+    final dim = DateTime.utc(y, m + 1, 0).day;
+    if (day > dim) return false;
+  }
+  if (time) {
+    final hm = v.substring(v.length - 5);
+    final h = int.parse(hm.substring(0, 2));
+    final mi = int.parse(hm.substring(3, 5));
+    if (h > 23 || mi > 59) return false;
+  }
+  return true;
+}
+
+/// `checks` 규칙: 조건은 검사 함수 호출, 메시지는 라벨 금지 글자 표.
+String? _checksRules(Map c) {
+  for (final ch in (c['checks'] as List?) ?? const []) {
+    final m = ch as Map;
+    final e = _call(m['condition'], a2uiCheckFunctions, 1);
+    if (e != null) return e;
+    if (_forbiddenLabel(m['message'] as String)) return 'label_chars';
+  }
+  return null;
+}
+
+/// 함수 호출 `{call, args}` 하나. 이름·인자는 닫힌 표, 중첩 ≤ [a2uiFunctionMaxDepth]. 맞으면 null, 아니면 거절 코드.
+String? _call(Object? v, List<String> allowed, int depth) {
+  if (depth > a2uiFunctionMaxDepth) return 'bad_function';
+  if (v is! Map || !_keysOnly(v, {'call', 'args'})) return 'bad_function';
+  final name = v['call'];
+  final args = v['args'];
+  if (name is! String || !allowed.contains(name) || args is! Map) return 'bad_function';
+  final spec = _fnArgs[name]!;
+  for (final k in args.keys) {
+    if (!spec.containsKey(k)) return 'bad_function';
+  }
+  for (final e in spec.entries) {
+    final (required, rule) = e.value;
+    if (!args.containsKey(e.key)) {
+      if (required) return 'bad_function';
+      continue;
+    }
+    final a = args[e.key];
+    switch (rule) {
+      case _Arg.calls:
+        if (a is! List || a.length < 2 || a.length > 5) return 'bad_function';
+        for (final x in a) {
+          final r = _call(x, a2uiCheckFunctions, depth + 1);
+          if (r != null) return r;
+        }
+      case _Arg.call:
+        final r = _call(a, a2uiCheckFunctions, depth + 1);
+        if (r != null) return r;
+      default:
+        if (a is Map) {
+          // 리터럴 대신 {path}. 경로가 틀리면 bad_binding.
+          if (!a.containsKey('path') || !_bindableArg(rule)) return 'bad_function';
+          if (!_binding(a)) return 'bad_binding';
+          continue;
+        }
+        if (!_literalArg(rule, a)) return 'bad_function';
+    }
+  }
+  if (name == 'openUrl' && parseA2uiHref(args['url']) == null) return 'bad_link';
+  if (name == 'length' || name == 'numeric') {
+    final lo = args['min'];
+    final hi = args['max'];
+    if (lo is num && hi is num && lo > hi) return 'bad_function';
+  }
+  return null;
+}
+
+enum _Arg { any, pattern, count, number, string1000, decimals, boolean, currency, dateFormat, string200, url, call, calls }
+
+bool _bindableArg(_Arg r) => r == _Arg.any;
+
+final _slotRe = RegExp(r'\$\{([^}]*)\}');
+
+bool _literalArg(_Arg r, Object? a) {
+  switch (r) {
+    case _Arg.any:
+      return a is String || _finite(a) || a is bool || a == null;
+    case _Arg.pattern:
+      if (!_str(a, min: 1, max: 100)) return false;
+      try {
+        RegExp(a as String, unicode: true);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    case _Arg.count:
+      return a is int && a >= 0 && a <= 1000;
+    case _Arg.number:
+      return _finite(a);
+    case _Arg.string1000:
+      // formatString: `${/path}` 칸만. 칸 안이 경로가 아니거나 닫히지 않은 `${` 는 거절.
+      if (a is! String || _len(a) > 1000) return false;
+      if (_slotRe.allMatches(a).any((m) => !a2uiBindingPathRe.hasMatch(m.group(1)!))) return false;
+      return !a.replaceAll(_slotRe, '').contains(r'${');
+    case _Arg.decimals:
+      return a is int && a >= 0 && a <= 10;
+    case _Arg.boolean:
+      return a is bool;
+    case _Arg.currency:
+      return a is String && _currencyRe.hasMatch(a);
+    case _Arg.dateFormat:
+      return a2uiDateFormats.contains(a);
+    case _Arg.string200:
+      return _str(a, max: 200);
+    case _Arg.url:
+      return a is String; // 목적지 모양은 [_call] 끝에서 본다(bad_link).
+    case _Arg.call:
+    case _Arg.calls:
+      return false;
+  }
+}
+
+/// 함수 14개의 인자 표: 이름 → (필수인가, 규칙).
+const _fnArgs = <String, Map<String, (bool, _Arg)>>{
+  'required': {'value': (true, _Arg.any)},
+  'regex': {'value': (true, _Arg.any), 'pattern': (true, _Arg.pattern)},
+  'length': {'value': (true, _Arg.any), 'min': (false, _Arg.count), 'max': (false, _Arg.count)},
+  'numeric': {'value': (true, _Arg.any), 'min': (false, _Arg.number), 'max': (false, _Arg.number)},
+  'email': {'value': (true, _Arg.any)},
+  'and': {'values': (true, _Arg.calls)},
+  'or': {'values': (true, _Arg.calls)},
+  'not': {'value': (true, _Arg.call)},
+  'formatString': {'value': (true, _Arg.string1000)},
+  'formatNumber': {'value': (true, _Arg.any), 'decimals': (false, _Arg.decimals), 'grouping': (false, _Arg.boolean)},
+  'formatCurrency': {'value': (true, _Arg.any), 'currency': (true, _Arg.currency)},
+  'formatDate': {'value': (true, _Arg.any), 'format': (false, _Arg.dateFormat)},
+  'pluralize': {
+    'value': (true, _Arg.any),
+    'zero': (false, _Arg.string200),
+    'one': (true, _Arg.string200),
+    'other': (true, _Arg.string200),
+  },
+  'openUrl': {'url': (true, _Arg.url)},
+};
+
+/// 데이터 모델: path "/", 값은 객체, 직렬화 ≤ 8192 바이트, 중첩 ≤ 4, 잎은 글자(≤1000)·유한 수·bool·null, 배열 없음.
+bool _dataModelOk(Map dm) {
+  final v = dm['value'] as Map;
+  if (utf8.encode(jsonEncode(v)).length > a2uiDataModelMaxBytes) return false;
+  bool node(Object? x, int depth) {
+    if (x is Map) {
+      if (depth > a2uiDataModelMaxDepth) return false;
+      return x.entries.every((e) => e.key is String && _dataKeyRe.hasMatch(e.key as String) && node(e.value, depth + 1));
+    }
+    if (x is String) return _len(x) <= a2uiDataModelLeafMax;
+    if (x is num) return x.isFinite;
+    return x is bool || x == null;
+  }
+  return node(v, 1);
 }
 
 /// 크기 → 층(에이전트) → 스키마 → 구조. 메시지 `ui` 렌더러가 부르는 한 곳.
@@ -600,10 +961,6 @@ UiCheck checkUiForTier(Object? ui, String tier) {
   if (!size.ok) return size;
   final tier_ = checkUiTier(ui, tier);
   if (!tier_.ok) return tier_;
-  return _schemaThenStructure(ui);
-}
-
-UiCheck _schemaThenStructure(Object? ui) {
   if (!checkUiSchema(ui)) return const UiCheck.fail('schema');
-  return checkUiStructure(ui! as List);
+  return checkUiStructure(ui! as List, requireInputBinding: tier == 'agent');
 }

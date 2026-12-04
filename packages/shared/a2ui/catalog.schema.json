@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
-  "title": "harkroom A2UI catalog v9 — message ui payload",
-  "description": "A message's `ui` field: an A2UI v1.0 message list (createSurface then updateComponents) that may only place components from the harkroom catalog. Data shape only — look and spacing belong to the client theme. Structural rules JSON Schema cannot say (unique ids, references, root, cycles, one surface) live in src/a2ui.ts — plus the v2 action rules: action count, label characters, distinct option values — and are pinned by cases.json. v3 (R5 card unification B, Q0) adds five server-only components (TextField, BundleRow, ScopeList, GrantButton, AccountSelect) and `x-harkroom-tiers`: the schema describes every component, while WHO may place WHICH component is the tier allowlist, checked before the schema (checkUiTier in src/a2ui.ts, code `unsupported`). The agent entrance is always the `agent` tier. v4 adds links (Text spans, Table link cells; bad_link). v5 adds Checklist to the agent tier: a titled list of 1–20 items, each ticked by a person on its own route (not an action: it does not count toward too_many_actions and has no press-routes row). Item ids are distinct within the checklist (duplicate_option) and the title and item labels follow the label character rules (label_chars). v6 adds the A2UI v1.0 basic-catalog Row to the agent tier with its standard fields only: `children` (literal id list, 0–50; the template-object form is refused because harkroom has no data model), `justify` (start default, center, end, spaceBetween, spaceAround, spaceEvenly, stretch) and `align` (start, center, end, stretch default), plus the standard child-side `weight` (positive) on every agent-tier component. Line breaking is a renderer rule pinned by cases.json `rowLayout`. v7 adds the basic-catalog Divider (`axis`) and Card (one literal `child` id, walked by the structure check like `children`) to the agent tier, and the standard `justify`/`align` to Column. v8 adds the basic-catalog Image to the agent tier with `attachmentId` (an uploaded image attachment id) in place of `url`, plus the standard `description` (required alt text), `fit` and `variant`. External URLs and data: URIs have no field to live in; the server checks at store time that the id is an image attachment of the same channel (bad_image), and renderers fetch the bytes only through the existing attachment route. v9 adds the rest of the basic-catalog display and layout components to the agent tier: List (`children`, `direction`, `align`), Tabs (`tabs`: title + one child id each), Modal (`trigger` + `content` ids; opening is local to the viewer and never reaches the server), Icon (standard `name` enum or a bare `svgPath` drawn inline — no fetch), Video and AudioPlayer with `attachmentId` in place of `url` (same-channel video/audio attachment, bad_media) and Video `posterAttachmentId` in place of `posterUrl`. Every child reference (List children, Tabs child, Modal trigger/content) is walked by the structure check like `children`.",
+  "title": "harkroom A2UI catalog v10 — message ui payload",
+  "description": "A message's `ui` field: an A2UI v1.0 message list (createSurface then updateComponents) that may only place components from the harkroom catalog. Data shape only — look and spacing belong to the client theme. Structural rules JSON Schema cannot say (unique ids, references, root, cycles, one surface) live in src/a2ui.ts — plus the v2 action rules: action count, label characters, distinct option values — and are pinned by cases.json. v3 (R5 card unification B, Q0) adds five server-only components (TextField, BundleRow, ScopeList, GrantButton, AccountSelect) and `x-harkroom-tiers`: the schema describes every component, while WHO may place WHICH component is the tier allowlist, checked before the schema (checkUiTier in src/a2ui.ts, code `unsupported`). The agent entrance is always the `agent` tier. v4 adds links (Text spans, Table link cells; bad_link). v5 adds Checklist to the agent tier: a titled list of 1–20 items, each ticked by a person on its own route (not an action: it does not count toward too_many_actions and has no press-routes row). Item ids are distinct within the checklist (duplicate_option) and the title and item labels follow the label character rules (label_chars). v6 adds the A2UI v1.0 basic-catalog Row to the agent tier with its standard fields only: `children` (literal id list, 0–50; the template-object form is refused because harkroom has no data model), `justify` (start default, center, end, spaceBetween, spaceAround, spaceEvenly, stretch) and `align` (start, center, end, stretch default), plus the standard child-side `weight` (positive) on every agent-tier component. Line breaking is a renderer rule pinned by cases.json `rowLayout`. v7 adds the basic-catalog Divider (`axis`) and Card (one literal `child` id, walked by the structure check like `children`) to the agent tier, and the standard `justify`/`align` to Column. v8 adds the basic-catalog Image to the agent tier with `attachmentId` (an uploaded image attachment id) in place of `url`, plus the standard `description` (required alt text), `fit` and `variant`. External URLs and data: URIs have no field to live in; the server checks at store time that the id is an image attachment of the same channel (bad_image), and renderers fetch the bytes only through the existing attachment route. v9 adds the rest of the basic-catalog display and layout components to the agent tier: List (`children`, `direction`, `align`), Tabs (`tabs`: title + one child id each), Modal (`trigger` + `content` ids; opening is local to the viewer and never reaches the server), Icon (standard `name` enum or a bare `svgPath` drawn inline — no fetch), Video and AudioPlayer with `attachmentId` in place of `url` (same-channel video/audio attachment, bad_media) and Video `posterAttachmentId` in place of `posterUrl`. Every child reference (List children, Tabs child, Modal trigger/content) is walked by the structure check like `children`. v10 adds the inputs CheckBox, TextField, DateTimeInput and Slider to the agent tier. Every input `value` is a binding `{path}` (path rule `^(/[A-Za-z0-9_-]{1,32}){1,4}$`, bad_binding); an agent-tier input without `value` is bad_binding (the server ask TextField form has none). Text.text may also be a binding or a display function call. Button gets `context` (key to input binding, sent as `values` on press; every path must be an input `value` path in the same tree, unbound_context), `checks`, and the link form `action: {functionCall: openUrl}` (no value, context, checks or allowedClickers; the url follows the href rule, bad_link). Function calls `{call, args}` are shape-only here; the 14 names, closed args, where each may appear and nesting (at most 4) are checked in src/a2ui.ts (bad_function). An optional third message `updateDataModel` (path `/`, object value) seeds the bound values: serialized at most 8192 bytes, nesting at most 4, keys are path segments, no arrays, string leaves at most 1000 chars (bad_data_model). Input ranges and formats: bad_input. At most 20 inputs per tree (too_many_inputs); inputs are not actions.",
   "x-harkroom-catalog": {
     "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
     "a2uiVersion": "1.0",
@@ -10,21 +10,23 @@
       "Column", "Text", "Table", "Stat", "Button", "ChoicePicker",
       "TextField", "BundleRow", "ScopeList", "GrantButton", "AccountSelect",
       "Checklist", "Row", "Divider", "Card", "Image",
-      "List", "Tabs", "Modal", "Icon", "Video", "AudioPlayer"
+      "List", "Tabs", "Modal", "Icon", "Video", "AudioPlayer",
+      "CheckBox", "DateTimeInput", "Slider"
     ]
   },
   "x-harkroom-tiers": {
-    "description": "Allowlists, not denylists (security B1). A component missing from a tier is refused at that tier with `unsupported`. `agent` is every ui an agent writes (message.post) and every stored message `ui` — a test pins it to the six v2 components plus the v5 Checklist, the v6 Row, the v7 Divider and Card and the v8 Image (eleven) so it never grows by accident. `server_choice` and `server_grant` trees are built by the server only (Q1 read-time projection) and are never stored in message.ui.",
-    "agent": ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker", "Checklist", "Row", "Divider", "Card", "Image", "List", "Tabs", "Modal", "Icon", "Video", "AudioPlayer"],
+    "description": "Allowlists, not denylists (security B1). A component missing from a tier is refused at that tier with `unsupported`. `agent` is every ui an agent writes (message.post) and every stored message `ui` — a test pins it to the six v2 components plus the v5 Checklist, the v6 Row, the v7 Divider and Card and the v8 Image (eleven), the v9 display components and the v10 inputs so it never grows by accident. `server_choice` and `server_grant` trees are built by the server only (Q1 read-time projection) and are never stored in message.ui.",
+    "agent": ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker", "Checklist", "Row", "Divider", "Card", "Image", "List", "Tabs", "Modal", "Icon", "Video", "AudioPlayer", "CheckBox", "TextField", "DateTimeInput", "Slider"],
     "server_choice": ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker", "TextField", "BundleRow"],
     "server_grant": ["Column", "Text", "Table", "Stat", "ScopeList", "GrantButton", "AccountSelect"]
   },
   "type": "array",
   "minItems": 2,
-  "maxItems": 2,
+  "maxItems": 3,
   "prefixItems": [
     { "$ref": "#/$defs/createSurfaceMessage" },
-    { "$ref": "#/$defs/updateComponentsMessage" }
+    { "$ref": "#/$defs/updateComponentsMessage" },
+    { "$ref": "#/$defs/updateDataModelMessage" }
   ],
   "items": false,
   "$defs": {
@@ -129,6 +131,63 @@
         }
       }
     },
+    "updateDataModelMessage": {
+      "description": "v10 optional third message: the surface's initial data model. It lives only in the viewer's renderer state; values reach the server only through a Button press `values`. Size, depth, keys and leaves are checked in src/a2ui.ts (bad_data_model).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "updateDataModel"],
+      "properties": {
+        "version": { "const": "1.0" },
+        "updateDataModel": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["surfaceId", "path", "value"],
+          "properties": {
+            "surfaceId": { "$ref": "#/$defs/id" },
+            "path": { "const": "/" },
+            "value": { "type": "object" }
+          }
+        }
+      }
+    },
+    "binding": {
+      "description": "v10 data binding: exactly the key `path`. The path rule (`^(/[A-Za-z0-9_-]{1,32}){1,4}$`, no ~ escapes) is checked in src/a2ui.ts (bad_binding).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": { "path": { "type": "string", "minLength": 1, "maxLength": 200 } }
+    },
+    "functionCall": {
+      "description": "v10 client function call, shape only. The 14 names, their closed args (literal, binding or nested call), where each may appear and the nesting limit (4) are checked in src/a2ui.ts (bad_function).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["call"],
+      "properties": {
+        "call": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "args": { "type": "object", "maxProperties": 8 }
+      }
+    },
+    "checks": {
+      "description": "v10 validation checks. When a condition fails the client shows the message (inputs) or disables the button. Client-only: the server re-validates pressed values. Messages follow the label character rules (label_chars).",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["condition", "message"],
+        "properties": {
+          "condition": { "$ref": "#/$defs/functionCall" },
+          "message": { "type": "string", "minLength": 1, "maxLength": 200 }
+        }
+      }
+    },
+    "inputLabel": {
+      "description": "v10 input label: literal text, label character rules (label_chars).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
     "component": {
       "type": "object",
       "required": ["id", "component"],
@@ -139,7 +198,8 @@
             "Column", "Text", "Table", "Stat", "Button", "ChoicePicker",
             "TextField", "BundleRow", "ScopeList", "GrantButton", "AccountSelect",
             "Checklist", "Row", "Divider", "Card", "Image",
-            "List", "Tabs", "Modal", "Icon", "Video", "AudioPlayer"
+            "List", "Tabs", "Modal", "Icon", "Video", "AudioPlayer",
+            "CheckBox", "DateTimeInput", "Slider"
           ]
         }
       },
@@ -165,7 +225,10 @@
         { "if": { "properties": { "component": { "const": "Modal" } } }, "then": { "$ref": "#/$defs/Modal" } },
         { "if": { "properties": { "component": { "const": "Icon" } } }, "then": { "$ref": "#/$defs/Icon" } },
         { "if": { "properties": { "component": { "const": "Video" } } }, "then": { "$ref": "#/$defs/Video" } },
-        { "if": { "properties": { "component": { "const": "AudioPlayer" } } }, "then": { "$ref": "#/$defs/AudioPlayer" } }
+        { "if": { "properties": { "component": { "const": "AudioPlayer" } } }, "then": { "$ref": "#/$defs/AudioPlayer" } },
+        { "if": { "properties": { "component": { "const": "CheckBox" } } }, "then": { "$ref": "#/$defs/CheckBox" } },
+        { "if": { "properties": { "component": { "const": "DateTimeInput" } } }, "then": { "$ref": "#/$defs/DateTimeInput" } },
+        { "if": { "properties": { "component": { "const": "Slider" } } }, "then": { "$ref": "#/$defs/Slider" } }
       ]
     },
     "Column": {
@@ -188,7 +251,7 @@
       }
     },
     "Text": {
-      "description": "A run of plain text. `variant` is a semantic role (heading, body, caption); the client theme decides how it looks. Literal string only — no data binding in v1. Exactly one of `text` (plain) or `spans` (runs, some of which may be inline links).",
+      "description": "A run of plain text. `variant` is a semantic role (heading, body, caption); the client theme decides how it looks. `text` is a literal string or (v10) a binding `{path}` or a display function call. Exactly one of `text` (plain) or `spans` (runs, some of which may be inline links).",
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "component"],
@@ -197,7 +260,13 @@
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "Text" },
         "weight": { "$ref": "#/$defs/weight" },
-        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "text": {
+          "anyOf": [
+            { "type": "string", "minLength": 1, "maxLength": 2000 },
+            { "$ref": "#/$defs/binding" },
+            { "$ref": "#/$defs/functionCall" }
+          ]
+        },
         "spans": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "$ref": "#/$defs/span" } },
         "variant": { "enum": ["heading", "body", "caption"] }
       }
@@ -246,17 +315,35 @@
       }
     },
     "Button": {
-      "description": "A press that wakes the agent that drew it, once per person. No action, functionCall, child or binding: what the agent receives ({componentId, label, value}) is rebuilt by the server from the stored ui.",
+      "description": "A press that wakes the agent that drew it, once per person. No child and no label binding: what the agent receives ({componentId, label, value, values}) is rebuilt by the server from the stored ui. v10: `context` (key to input binding, sent as `values` on press), `checks` (client-only disable), or instead of `value` the link form `action: {functionCall: openUrl}` that opens locally and never reaches the server (no value, context, checks or allowedClickers).",
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "component", "label", "value"],
+      "required": ["id", "component", "label"],
+      "oneOf": [
+        { "properties": { "value": true, "action": false }, "required": ["value"] },
+        { "properties": { "action": true, "value": false, "context": false, "checks": false, "allowedClickers": false }, "required": ["action"] }
+      ],
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "Button" },
         "weight": { "$ref": "#/$defs/weight" },
         "label": { "$ref": "#/$defs/actionLabel" },
         "value": { "$ref": "#/$defs/actionValue" },
-        "allowedClickers": { "$ref": "#/$defs/allowedClickers" }
+        "allowedClickers": { "$ref": "#/$defs/allowedClickers" },
+        "context": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 10,
+          "propertyNames": { "pattern": "^[a-z][A-Za-z0-9_]{0,31}$" },
+          "additionalProperties": { "$ref": "#/$defs/binding" }
+        },
+        "checks": { "$ref": "#/$defs/checks" },
+        "action": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["functionCall"],
+          "properties": { "functionCall": { "$ref": "#/$defs/functionCall" } }
+        }
       }
     },
     "ChoicePicker": {
@@ -291,15 +378,69 @@
       "enum": ["approve", "decline", "reapprove", "grant_7d", "approve_once", "approve_turn"]
     },
     "TextField": {
-      "description": "Free-text answer on a server choice card (ask). server_choice tier only — never in an agent ui. No length, action or binding here: the cap is the ask answer cap, fixed by the client (security B3).",
+      "description": "Free text, two forms. The server ask form (server_choice tier): label and placeholder, no value; the cap is the ask answer cap, fixed by the client (security B3). The v10 agent input: `value` binding (required at the agent tier, bad_binding), `variant` shortText|longText|number (no obscured/password variant: phishing), `maxLength` 1..1000 (default 200), `checks`.",
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "component", "label"],
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "TextField" },
-        "label": { "$ref": "#/$defs/actionLabel" },
-        "placeholder": { "type": "string", "maxLength": 80 }
+        "weight": { "$ref": "#/$defs/weight" },
+        "label": { "$ref": "#/$defs/inputLabel" },
+        "placeholder": { "type": "string", "maxLength": 80 },
+        "value": { "$ref": "#/$defs/binding" },
+        "variant": { "enum": ["shortText", "longText", "number"], "default": "shortText" },
+        "maxLength": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 200 },
+        "checks": { "$ref": "#/$defs/checks" }
+      }
+    },
+    "CheckBox": {
+      "description": "v10 (agent tier): a boolean bound to `value` (required at the agent tier, bad_binding).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "label"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "CheckBox" },
+        "weight": { "$ref": "#/$defs/weight" },
+        "label": { "$ref": "#/$defs/inputLabel" },
+        "value": { "$ref": "#/$defs/binding" },
+        "checks": { "$ref": "#/$defs/checks" }
+      }
+    },
+    "DateTimeInput": {
+      "description": "v10 (agent tier): a date and/or time bound to `value`. Not both enable flags false; `min`/`max` are literal strings in the picker's format (date YYYY-MM-DD, time HH:MM, both YYYY-MM-DDTHH:MM) and min <= max (bad_input).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "label"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "DateTimeInput" },
+        "weight": { "$ref": "#/$defs/weight" },
+        "label": { "$ref": "#/$defs/inputLabel" },
+        "value": { "$ref": "#/$defs/binding" },
+        "enableDate": { "type": "boolean", "default": true },
+        "enableTime": { "type": "boolean", "default": false },
+        "min": { "type": "string", "maxLength": 16 },
+        "max": { "type": "string", "maxLength": 16 },
+        "checks": { "$ref": "#/$defs/checks" }
+      }
+    },
+    "Slider": {
+      "description": "v10 (agent tier): a number bound to `value`. min < max and (max - min) / step <= 10000 (bad_input).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "label", "min", "max"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "Slider" },
+        "weight": { "$ref": "#/$defs/weight" },
+        "label": { "$ref": "#/$defs/inputLabel" },
+        "value": { "$ref": "#/$defs/binding" },
+        "min": { "type": "number", "minimum": -1000000000, "maximum": 1000000000 },
+        "max": { "type": "number", "minimum": -1000000000, "maximum": 1000000000 },
+        "step": { "type": "number", "exclusiveMinimum": 0 },
+        "checks": { "$ref": "#/$defs/checks" }
       }
     },
     "BundleRow": {

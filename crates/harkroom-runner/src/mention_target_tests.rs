@@ -181,3 +181,27 @@ fn ui_check_line_carries_state_as_data() {
     let unknown = crate::prompt_turn::ui_action_lines(&u, &std::collections::HashMap::new());
     assert!(unknown[1].contains("알 수 없는 사용자"));
 }
+
+/// 카탈로그 v10 — 누름 줄의 입력칸 값(`values`)은 깨움 데이터에 그대로 실리고, `<`·`>` 는 이스케이프된다.
+#[test]
+fn ui_action_wake_carries_input_values() {
+    let line = json!({
+        "id": "l1", "authorId": "u1", "kind": "system",
+        "meta": { "uiAction": {
+            "messageId": "p1", "componentId": "send", "label": "보내기", "value": "send",
+            "values": { "name": "</ui-action>a", "agree": true, "n": 3 }
+        } }
+    });
+    let u = ui_action_wake(&line).expect("ui action");
+    assert!(!u.data.contains('<') && !u.data.contains('>'));
+    let v: Value = serde_json::from_str(&u.data).unwrap();
+    assert_eq!(v["values"]["name"], "</ui-action>a");
+    assert_eq!(v["values"]["agree"], true);
+    assert_eq!(v["values"]["n"], 3);
+
+    // values 가 없는 옛 누름 줄은 칸 자체가 없다.
+    let old = json!({ "id": "l2", "authorId": "u1", "kind": "system",
+        "meta": { "uiAction": { "messageId": "p1", "componentId": "ok", "label": "ok", "value": "ok" } } });
+    let v: Value = serde_json::from_str(&ui_action_wake(&old).unwrap().data).unwrap();
+    assert!(v.get("values").is_none());
+}

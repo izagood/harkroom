@@ -3291,8 +3291,9 @@ mod tests {
             Some(crate::core::card_ui::ORIGIN_SERVER_CHOICE),
         )
         .unwrap();
+        // v10: ask 트리의 TextField(바인딩 없는 ask 꼴)는 에이전트 층에서 `bad_binding` 이다.
         let e = reason(ui_arg(&json!({ "ui": server })));
-        assert_eq!(e["reason"], "unsupported");
+        assert_eq!(e["reason"], "bad_binding");
         assert!(!e.to_string().contains(secret));
         // 구조 거절은 걸린 id 를 싣는다.
         let e = reason(ui_arg(&json!({ "ui": case("orphan") })));

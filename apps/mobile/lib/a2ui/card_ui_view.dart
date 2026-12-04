@@ -81,7 +81,11 @@ class A2uiTierView extends StatelessWidget {
     for (final c in _components(ui)) {
       final name = c['component'];
       if (!cardAgentDrawable.contains(name)) return A2uiRejected(component: name is String ? name : null);
+      // v10 바인딩·함수(Text {path}·호출, Button context·action·checks)는 렌더러(R2m) 전까지 B 틀이 그리지 않는다 —
+      // 평문 Text 길이 죽거나, 링크 버튼이 서버 누름으로 가면 안 된다.
+      if (cardUsesV10(c)) return A2uiRejected(component: name is String ? name : null);
     }
+    if (ui.length > 2) return const A2uiRejected();
     return CardUiView(message: message, origin: 'agent', tree: ui, api: api);
   }
 
@@ -99,6 +103,10 @@ const cardAgentDrawable = {
   'Column', 'Row', 'Divider', 'Image', 'Card', 'Text', 'Table', 'Checklist', 'Stat', 'Button', 'ChoicePicker',
   'List', 'Tabs', 'Modal', 'Icon', 'Video', 'AudioPlayer',
 };
+/// v10 데이터 바인딩·함수를 쓰는 컴포넌트인가. 이 앱의 B 틀은 아직 이것을 그리지 않는다(R2m 에서 렌더러와 같이 뺀다).
+bool cardUsesV10(Map c) =>
+    (c['component'] == 'Text' && c['text'] is Map) ||
+    (c['component'] == 'Button' && (c.containsKey('context') || c.containsKey('action') || c.containsKey('checks')));
 const cardServerOnlyComponents = {'TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect'};
 
 /// 이 층에서 서버 전용 [component] 를 그려도 되는가(B1 둘째 겹).
