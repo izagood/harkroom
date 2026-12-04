@@ -84,6 +84,8 @@ pub async fn startup_credential(
     operator_id: &str,
     root: Option<&str>,
 ) -> sqlx::Result<Startup> {
+    // AG3 그림자 — 새 고르기 규칙이 냈을 답을 따로 견줘 적는다(꺼져 있으면 아무것도 안 한다). 답은 그대로다.
+    super::run_resolve::shadow(&st.write, agent_id, operator_id, root, None);
     Ok(Startup::Chosen(
         super::cred_failover::choose(
             &st.write,
@@ -153,6 +155,13 @@ pub async fn turn_credential(
     // 값 사슬을 지나는 사이 다른 자격으로 고정됐으면(사람이 그 사이 바꿨거나 다른 턴이 먼저 적었다) 서버가
     // 한 번 다시 고른다 — 두 번째는 고정 줄로 풀린다. 오퍼레이터는 503 을 다시 묻지 않고 그 턴을 실패시키므로
     // 여기서 흡수한다. 두 번 다 어긋나면 그대로 `Raced` 다.
+    super::run_resolve::shadow(
+        &st.write,
+        agent_id,
+        operator_id,
+        Some(&lease.thread_root_id),
+        Some(&lease.channel_id),
+    );
     let mut answer = Answer::Raced;
     for _ in 0..RACE_TRIES {
         answer = turn_chosen(st, agent_id, operator_id, lease.clone(), now_ms, &now).await?;
