@@ -839,6 +839,39 @@ async fn main() {
         }
         None => false,
     };
+    // K1 — 키 넣기 한 동작(`POST /exec/agents/{agentId}/keys`). 권한·키링이 다 있을 때만. 없어도 나머지 자격 길은 돈다.
+    let exec_key_enter = match &exec_credential {
+        Some(w) => {
+            use harkroom_server::core::exec_key_enter as k;
+            match write::missing_in(w, &k::privileges(), &[]).await {
+                Ok(m) if m.is_empty() => {
+                    match k::load_state(w.clone(), state.trust.clone()).await {
+                        Ok(Some(st)) => Some(st),
+                        Ok(None) => {
+                            eprintln!("front: exec key enter off — secret store has no usable key");
+                            None
+                        }
+                        Err(e) => {
+                            eprintln!("front: exec key enter off — {e}");
+                            None
+                        }
+                    }
+                }
+                Ok(m) => {
+                    eprintln!("front: exec key enter off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: exec key enter off — privilege check failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
+    };
     // AG1 — 줄 상태 읽기(`GET /exec/agents/{agentId}/lines`). 읽기 권한이 다 있을 때만. 없어도 나머지 자격 길은 돈다.
     let exec_line_status = match &exec_credential {
         Some(w) => {
@@ -4522,6 +4555,14 @@ async fn main() {
                 exec_credential_rename,
                 exec_line_status,
             );
+            core_routes.router = core_routes.router.merge(xc.router);
+            core_routes.http.extend(xc.http);
+            core_routes.sockets.extend(xc.sockets);
+        }
+        // K1 — 키 넣기 한 동작. 권한·키링이 다 있을 때만.
+        if let Some(st) = exec_key_enter {
+            let xc =
+                harkroom_server::core::exec_key_enter::routes(st, auth.clone(), state.cors.clone());
             core_routes.router = core_routes.router.merge(xc.router);
             core_routes.http.extend(xc.http);
             core_routes.sockets.extend(xc.sockets);

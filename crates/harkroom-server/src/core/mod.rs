@@ -104,6 +104,7 @@ pub mod exec_combo;
 pub mod exec_combo_routes;
 pub mod exec_credential;
 pub mod exec_credential_routes;
+pub mod exec_key_enter;
 pub mod exec_line_status;
 pub mod gate_shadow;
 pub mod grant_decide;

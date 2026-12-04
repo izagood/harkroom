@@ -1,0 +1,343 @@
+//! K1 — 키 넣기 한 동작(`core/exec_key_enter.rs`)을 실제 스키마에서 본다: 한 tx 로 비밀·판·키 연결·키 줄·부여·허용 목록이 서고,
+//! 주인이 아니면 아무것도 남지 않고, 줄 상한을 지키고, 선 줄이 줄 상태 읽기(AG1)에서 「쓸 수 있음」으로 읽힌다.
+//! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
+use harkroom_server::auth::{Account, Auth, Via};
+use harkroom_server::core::exec_combo::ComboError;
+use harkroom_server::core::exec_key_enter as ke;
+use serde_json::json;
+use sqlx::PgPool;
+
+async fn one(pool: &PgPool, sql: &str, args: &[&str]) -> String {
+    let mut q = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()));
+    for a in args {
+        q = q.bind(*a);
+    }
+    q.fetch_one(pool).await.unwrap()
+}
+
+async fn count(pool: &PgPool, sql: &str, args: &[&str]) -> i64 {
+    let mut q = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()));
+    for a in args {
+        q = q.bind(*a);
+    }
+    q.fetch_one(pool).await.unwrap()
+}
+
+async fn run(pool: &PgPool, sql: &str, args: &[&str]) {
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()));
+    for a in args {
+        q = q.bind(*a);
+    }
+    q.execute(pool).await.unwrap();
+}
+
+fn person(id: &str, role: &str) -> Account {
+    Account {
+        id: id.to_owned(),
+        handle: "h".into(),
+        display_name: "H".into(),
+        kind: "human".into(),
+        is_admin: matches!(role, "owner" | "admin"),
+        role: role.into(),
+        status: "active".into(),
+        status_text: None,
+        avatar_attachment_id: None,
+    }
+}
+
+fn session() -> Auth {
+    Auth {
+        via: Some(Via::Session),
+        ..Auth::default()
+    }
+}
+
+async fn human(pool: &PgPool, handle: &str) -> String {
+    one(
+        pool,
+        "insert into account(handle, display_name, kind, login_id, role, is_admin) \
+         values ($1, $1, 'human', $1, 'member', false) returning id::text",
+        &[handle],
+    )
+    .await
+}
+
+async fn agent(pool: &PgPool, handle: &str, owner: &str, harness: &str) -> String {
+    let id = one(
+        pool,
+        "insert into account(handle, display_name, kind, role, is_admin) \
+         values ($1, $1, 'agent', 'member', false) returning id::text",
+        &[handle],
+    )
+    .await;
+    run(
+        pool,
+        "insert into agent_config(account_id, owner_account_id, harness) values ($1::uuid, $2::uuid, $3)",
+        &[&id, owner, harness],
+    )
+    .await;
+    id
+}
+
+/// 한 번 넣는다 — 봉인 글은 시험용 표식이다(봉인 자체는 길이 키링으로 한다).
+async fn enter(
+    pool: &PgPool,
+    who: &Account,
+    agent_id: &str,
+    body: serde_json::Value,
+) -> Result<(ke::Entered, String), ke::EnterError> {
+    let secret_id = one(pool, ke::NEW_ID_SQL, &[]).await;
+    let s = ke::Sealed {
+        secret_id: &secret_id,
+        sealed: "ke-sealed-marker",
+        size_bytes: 6,
+    };
+    ke::enter(pool, who, &session(), agent_id, &body, s)
+        .await
+        .map(|e| (e, secret_id))
+}
+
+const TOTALS: &str = "select (select count(*) from secret where name like 'exec-%') \
+     + (select count(*) from exec_key_link where name like 'exec:%') \
+     + (select count(*) from exec_credential where name like 'API key · %') \
+     + (select count(*) from secret_grant g join secret s on s.id = g.secret_id where s.name like 'exec-%')";
+
+#[tokio::test]
+async fn key_entry_builds_the_whole_line_in_one_transaction() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let owner = human(&pool, "ke-owner").await;
+    let other = human(&pool, "ke-other").await;
+    let bot = agent(&pool, "ke-bot", &owner, "claude-code").await;
+    let me = person(&owner, "member");
+    let body = json!({"provider": "anthropic", "value": "sk-test"});
+
+    // ── 1. 첫 넣기 — 로컬 줄이 맨 앞(기본)으로 같이 서고, 키 줄이 그 뒤에 선다.
+    let (done, secret_id) = enter(&pool, &me, &bot, body.clone()).await.unwrap();
+    assert_eq!(done.provider, Some("anthropic"));
+    assert_eq!(done.harness, "claude-code");
+    let row = one(
+        &pool,
+        "select json_build_object('owner', s.owner_account_id, 'entered', s.exec_entered, 'kind', s.kind, \
+                'url', k.base_url, 'harnesses', c.harnesses, 'ckind', c.kind, \
+                'sealed', (select v.sealed from secret_version v where v.secret_id = s.id and v.version = 1), \
+                'position', a.position, 'isDefault', a.is_default)::text \
+           from exec_credential c join exec_key_link k on k.id = c.key_link_id join secret s on s.id = k.secret_id \
+           join agent_exec_credential a on a.credential_id = c.id and a.agent_id = $2::uuid \
+          where c.id = $1::uuid",
+        &[&done.credential_id, &bot],
+    )
+    .await;
+    let v: serde_json::Value = serde_json::from_str(&row).unwrap();
+    assert_eq!(v["owner"], owner.as_str());
+    assert_eq!(v["entered"], true);
+    assert_eq!(v["kind"], "text");
+    assert_eq!(v["url"], "https://api.anthropic.com");
+    assert_eq!(v["harnesses"], json!(["claude-code"]));
+    assert_eq!(v["ckind"], "key");
+    assert_eq!(v["sealed"], "ke-sealed-marker");
+    assert_eq!(v["position"], 1);
+    assert_eq!(v["isDefault"], false);
+    // 부여: 이 에이전트·모든 채널·기기 안 고름, 넣은 사람 이름으로.
+    assert_eq!(
+        count(
+            &pool,
+            "select count(*) from secret_grant where secret_id = $1::uuid and agent_id = $2::uuid \
+               and channel_id is null and operator_id is null and granted_by = $3::uuid and suspended_at is null",
+            &[&secret_id, &bot, &owner],
+        )
+        .await,
+        1
+    );
+    // 로컬 줄이 0번·기본, 「설정함」 표지가 섰다.
+    assert_eq!(
+        count(
+            &pool,
+            "select count(*) from agent_exec_credential a join exec_credential c on c.id = a.credential_id \
+              where a.agent_id = $1::uuid and c.kind = 'local' and a.position = 0 and a.is_default",
+            &[&bot],
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "select count(*) from agent_exec_credential_set where agent_id = $1::uuid",
+            &[&bot],
+        )
+        .await,
+        1
+    );
+
+    // ── 2. 선 줄은 줄 상태 읽기에서 쓸 수 있는 키 줄로 읽힌다(기기 판정 꺼 놓고 — 기기 없이도 줄 모양을 본다).
+    let status = harkroom_server::core::exec_line_status::read(&pool, &me, &session(), &bot, false)
+        .await
+        .unwrap();
+    let line = status["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["id"] == done.credential_id.as_str())
+        .unwrap();
+    assert_eq!(line["kind"], "key");
+    assert_eq!(line["grant"]["scope"], "all");
+    assert!(!status.to_string().contains("ke-sealed-marker"));
+
+    // ── 3. 주인이 아니면 아무것도 남지 않는다 — 남의 에이전트·없는 에이전트·지워진 에이전트가 같은 거절이다.
+    let before = count(&pool, TOTALS, &[]).await;
+    let stranger = person(&other, "admin");
+    for target in [bot.as_str(), "00000000-0000-4000-8000-0000000000aa"] {
+        assert!(matches!(
+            enter(&pool, &stranger, target, body.clone()).await,
+            Err(ke::EnterError::Combo(ComboError::Forbidden))
+        ));
+    }
+    let gone = agent(&pool, "ke-gone", &owner, "claude-code").await;
+    run(
+        &pool,
+        "update account set deleted_at = now() where id = $1::uuid",
+        &[&gone],
+    )
+    .await;
+    assert!(matches!(
+        enter(&pool, &me, &gone, body.clone()).await,
+        Err(ke::EnterError::Combo(ComboError::Forbidden))
+    ));
+    // 에이전트 계정·오퍼레이터 토큰으로 선 요청도 거절.
+    let mut as_agent = person(&owner, "member");
+    as_agent.kind = "agent".into();
+    assert!(matches!(
+        enter(&pool, &as_agent, &bot, body.clone()).await,
+        Err(ke::EnterError::Combo(ComboError::Forbidden))
+    ));
+    // 주인인 사람이라도 PAT 로 선 요청은 거절 — 이 길은 로그인 세션만 받는다.
+    {
+        let secret_id = one(&pool, ke::NEW_ID_SQL, &[]).await;
+        let pat = Auth {
+            via: Some(Via::Pat),
+            ..Auth::default()
+        };
+        let s = ke::Sealed {
+            secret_id: &secret_id,
+            sealed: "ke-sealed-marker",
+            size_bytes: 6,
+        };
+        assert!(matches!(
+            ke::enter(&pool, &me, &pat, &bot, &body, s).await,
+            Err(ke::EnterError::Combo(ComboError::Forbidden))
+        ));
+    }
+    // 공급자가 하네스와 안 맞음 · 주인이지만 관리자가 아닌 사람의 직접 주소 — 거절이고 남는 것이 없다.
+    assert!(matches!(
+        enter(
+            &pool,
+            &me,
+            &bot,
+            json!({"provider": "openai", "value": "k"})
+        )
+        .await,
+        Err(ke::EnterError::Combo(ComboError::Invalid("provider")))
+    ));
+    assert!(matches!(
+        enter(
+            &pool,
+            &me,
+            &bot,
+            json!({"baseUrl": "https://gw.example.com", "value": "k"})
+        )
+        .await,
+        Err(ke::EnterError::Combo(ComboError::Forbidden))
+    ));
+    assert_eq!(count(&pool, TOTALS, &[]).await, before);
+
+    // ── 4. 뒤 단계가 실패하면 앞 단계도 남지 않는다 — 키 연결 이름이 이미 있으면(비밀·판을 넣은 뒤 실패) 통째로 되돌아간다.
+    let clash = one(&pool, ke::NEW_ID_SQL, &[]).await;
+    let (_, link_name, _) = ke::names(&clash, "Anthropic");
+    run(
+        &pool,
+        "insert into exec_key_link (name, base_url, secret_name) values ($1, 'https://gw.example.com', 'ke-clash')",
+        &[&link_name],
+    )
+    .await;
+    let dup = ke::Sealed {
+        secret_id: &clash,
+        sealed: "ke-sealed-marker",
+        size_bytes: 6,
+    };
+    assert!(matches!(
+        ke::enter(&pool, &me, &session(), &bot, &body, dup).await,
+        Err(ke::EnterError::Combo(ComboError::Conflict))
+    ));
+    assert_eq!(
+        count(
+            &pool,
+            "select count(*) from secret where id = $1::uuid",
+            &[&clash]
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "select count(*) from secret_version where secret_id = $1::uuid",
+            &[&clash]
+        )
+        .await,
+        0
+    );
+    run(
+        &pool,
+        "delete from exec_key_link where name = $1",
+        &[&link_name],
+    )
+    .await;
+    assert_eq!(count(&pool, TOTALS, &[]).await, before);
+
+    // ── 5. 주인이면서 관리자면 직접 주소를 넣을 수 있다. 두 번째 줄은 목록 끝에 선다.
+    let boss = person(&owner, "admin");
+    let (custom, _) = enter(
+        &pool,
+        &boss,
+        &bot,
+        json!({"baseUrl": "https://gw.example.com", "value": "k"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(custom.provider, None);
+    assert_eq!(
+        one(
+            &pool,
+            "select position::text from agent_exec_credential where agent_id = $1::uuid and credential_id = $2::uuid",
+            &[&bot, &custom.credential_id],
+        )
+        .await,
+        "2"
+    );
+
+    // ── 6. 줄 상한 — 여덟 줄까지. 아홉 번째는 거절이고 남는 것이 없다.
+    for _ in 2..ke::KEYS_PER_AGENT_MAX {
+        enter(&pool, &me, &bot, body.clone()).await.unwrap();
+    }
+    let full = count(&pool, TOTALS, &[]).await;
+    assert!(matches!(
+        enter(&pool, &me, &bot, body.clone()).await,
+        Err(ke::EnterError::TooMany)
+    ));
+    assert_eq!(count(&pool, TOTALS, &[]).await, full);
+    // 상한은 에이전트마다다 — 같은 주인의 다른 에이전트는 넣을 수 있다(하네스가 다르면 그 공급자로).
+    let bot2 = agent(&pool, "ke-bot2", &owner, "codex").await;
+    let (second, _) = enter(
+        &pool,
+        &me,
+        &bot2,
+        json!({"provider": "openai", "value": "k"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second.harness, "codex");
+}
