@@ -37,6 +37,14 @@ fn quota_with_and_without_reset() {
 }
 
 #[test]
+fn key_cap_notice_does_not_send_people_to_settings() {
+    let n = provider_lane_notice("key_cap");
+    assert!(n.contains("하루 사용 상한") && n.contains("자정"));
+    assert!(!n.contains("API 주소"));
+    assert!(!provider_lane_recallable("key_cap"));
+}
+
+#[test]
 fn provider_lane_splits_on_recallable_codes() {
     let r = provider_lane_notice("no_lease");
     assert!(r.starts_with("(이 멘션의 턴 임대가 없어"));

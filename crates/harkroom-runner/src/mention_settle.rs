@@ -337,7 +337,13 @@ pub fn settle(
         }
         TurnEnd::ProviderLane { code, recallable } => {
             deps.log(&format!("API 키 연결 실패 — 재시도하지 않는다: {code}"));
-            let (retryable, what, reason) = if recallable {
+            let (retryable, what, reason) = if code == crate::fail_text::KEY_CAP_CODE {
+                (
+                    true,
+                    "API 키 하루 상한에 닿아 턴을 띄우지 않았다",
+                    "상한은 한국 시각 자정에 풀린다 — 설정은 고칠 것이 없다",
+                )
+            } else if recallable {
                 (
                     true,
                     "턴 임대가 없어 턴을 띄우지 않았다",
