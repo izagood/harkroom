@@ -18,6 +18,7 @@
 //! - `/metrics` 는 계정 인증(TS `requireAccount`). 요청 수·지연은 `http_metrics`(TS 와 같은 이름·라벨·버킷), 풀은 읽기(TS 와 같은 이름)·쓰기(`harkroom_db_write_pool_*`) 게이지,
 //!   임베딩 요청은 `embed_metrics`(`harkroom_embed_*`, 앞단에만 있다).
 //!   기억 검색은 `memory_search_metrics`(`harkroom_memory_search_*`, 앞단에만 있다).
+//!   「또 적음」은 `memory_redup_metrics`(`harkroom_new_memory_*`·`harkroom_memory_rewrite_*`, 기억 조각 루프가 도는 앞단).
 //! - `/projection/status` 는 여기 없다: Rust 투영 루프가 쓰는 `projection_status` 줄을 `directory::projection_status` 가 읽는다.
 use crate::auth::RequireMetricsReader;
 use crate::routes::AppState;
@@ -262,6 +263,7 @@ pub async fn metrics(State(state): State<AppState>, _: RequireMetricsReader) -> 
     crate::http_metrics::render(&mut out);
     crate::embed_metrics::render(&mut out);
     crate::memory_search_metrics::render(&mut out);
+    crate::memory_redup_metrics::render(&mut out);
     crate::core::work_frame_cap::render(&mut out);
     let size = pool.size();
     let idle = pool.num_idle() as u32;

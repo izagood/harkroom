@@ -6865,8 +6865,31 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
             Ok(true) => {
                 match write::missing_in(&pool, memory_embed::MEMORY_EMBED_PRIVILEGES, &[]).await {
                     Ok(m) if m.is_empty() => {
-                        eprintln!("front: loop memory.embed on");
-                        memory_embed::spawn(gate.clone(), pool.clone(), embedder);
+                        // 「또 적음」 지표의 선택 권한 — 없으면 그 부분만 끈다(임베딩은 돈다).
+                        let table = matches!(
+                            write::missing_in(
+                                &pool,
+                                memory_embed::REDUP_TABLE_PRIVILEGES,
+                                memory_embed::REDUP_TABLE_SEQUENCES,
+                            )
+                            .await,
+                            Ok(m) if m.is_empty()
+                        );
+                        let rewrites = matches!(
+                            write::missing_in(&pool, memory_embed::REDUP_REVISION_PRIVILEGES, &[]).await,
+                            Ok(m) if m.is_empty()
+                        );
+                        eprintln!(
+                            "front: loop memory.embed on (redup table {}, rewrites {})",
+                            if table { "on" } else { "off" },
+                            if rewrites { "on" } else { "off" }
+                        );
+                        memory_embed::spawn(
+                            gate.clone(),
+                            pool.clone(),
+                            embedder,
+                            memory_embed::Redup { table, rewrites },
+                        );
                     }
                     Ok(m) => eprintln!("front: loop memory.embed off — missing privileges {m:?}"),
                     Err(e) => {
