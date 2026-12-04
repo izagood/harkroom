@@ -11,10 +11,11 @@
 //! - 질의 글·벡터·slug 는 로그에 남기지 않는다.
 use crate::embed::Embedder;
 use crate::embed_metrics::EmbedResult;
-use crate::memory_search_metrics::{self as msm, Fallback, Mode};
+use crate::memory_search_metrics::{self as msm, Fallback, Mode, Phase};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 pub const SWITCH_ENV: &str = "HARKROOM_MEMORY_HYBRID";
 pub const MIN_SIM_ENV: &str = "HARKROOM_MEMORY_HYBRID_MIN_SIM";
@@ -121,7 +122,12 @@ impl Hybrid {
         scope: Scope,
     ) -> VectorOutcome {
         let mode = Mode::of(scope.recall);
-        let v = match self.embedder.query_result(text).await {
+        let t = Instant::now();
+        let embedded = self.embedder.query_result(text).await;
+        if !matches!(embedded, Err(EmbedResult::BadInput)) {
+            msm::phase(mode, Phase::Embed, t.elapsed().as_secs_f64());
+        }
+        let v = match embedded {
             Ok(v) => v,
             // 빈 글은 보내지 않은 것이라 폴백으로 세지 않는다(낱말 쪽도 빈 질의는 일찍 끝난다).
             Err(EmbedResult::BadInput) => return VectorOutcome::default(),
@@ -131,6 +137,7 @@ impl Hybrid {
             }
         };
         let cfg = self.embedder.config();
+        let t = Instant::now();
         #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
         let rows = sqlx::query_as::<_, (String, f64)>(VECTOR_SQL)
             .bind(account_id)
@@ -142,6 +149,7 @@ impl Hybrid {
             .bind(POOL as i64)
             .fetch_all(read)
             .await;
+        msm::phase(mode, Phase::Vector, t.elapsed().as_secs_f64());
         match rows {
             Ok(r) => split_threshold(r, self.min_sim),
             Err(_) => {
