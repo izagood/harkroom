@@ -531,6 +531,52 @@ pub const CARD_THREAD_OPEN_SQL: &str = "select exists (select 1 from message m w
      and m.deleted_at is null and not (coalesce(m.meta, '{}'::jsonb) ? 'automation') \
      and (m.author_id = $3::uuid or exists (select 1 from agent_config c where c.account_id = m.author_id and c.owner_account_id = $3::uuid)))";
 
+/// 카드 스레드의 위임장이 **끝났는가** — 살아 있는 위임장이 이 머리에 없고(머리에 뿌리를 둔 살아 있는 행도, 머리 키가 가리키는 살아 있는
+/// 위임장도 없음), 끝난 위임장의 흔적이 있다(머리 키가 끝난 위임장을 가리키거나 이 머리에 뿌리를 둔 끝난 행). 그때 [이 스레드로 위임장
+/// 만들고 더하기]는 옛 위임장을 잇지 않고 **새 위임장**을 세운다(S2 B) — 카드가 그것을 알리는 안내 칸(`standingNote: mandate_ended`)을 싣는다.
+/// $1 머리.
+pub const CARD_THREAD_ENDED_SQL: &str = "select not exists (select 1 from mandate d where d.root_message_id = $1::uuid and d.ended_at is null) \
+     and not exists (select 1 from message m join mandate d on d.id = m.mandate_id where m.id = $1::uuid and d.ended_at is null) \
+     and (exists (select 1 from message m join mandate d on d.id = m.mandate_id where m.id = $1::uuid and d.ended_at is not null) \
+       or exists (select 1 from mandate d where d.root_message_id = $1::uuid and d.ended_at is not null))";
+
+/// 카드의 standing 선택지를 두고 앱이 버튼 아래에 띄울 안내(`permissionRequest.standingNote`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandingNote {
+    /// 이 스레드의 위임장은 끝났다 — [이 스레드로 위임장 만들고 더하기]가 새 위임장을 세운다.
+    MandateEnded,
+    /// 이 스레드에는 위임장을 세울 수 없다 — standing 선택지를 뺐고 [이번 한 번]만 남았다([`drop_new_mandate`]).
+    ThreadClosed,
+}
+
+impl StandingNote {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StandingNote::MandateEnded => "mandate_ended",
+            StandingNote::ThreadClosed => "thread_closed",
+        }
+    }
+}
+
+/// 머지 거절 카드의 안내 칸을 `permissionRequest` 에 싣는다. 글자는 앱이 i18n 으로 짓는다 — 서버는 뜻(값)만 적는다.
+/// - `chatApproves`: 이 카드 스레드에 글로 「승인」이라고 쓰면 정해지는 선택지(`chat_approval_decide::decide_one` — 거절 카드는 늘
+///   `approve_once`). CI 거절 카드는 글에 CI 낱말이 있어야 해서 싣지 않는다.
+/// - `standingNote`: [`StandingNote`].
+pub fn set_card_notes(meta: &mut Map<String, Value>, ci: bool, note: Option<StandingNote>) {
+    let Some(pr) = meta
+        .get_mut("permissionRequest")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    if !ci {
+        pr.insert("chatApproves".into(), json!("approve_once"));
+    }
+    if let Some(n) = note {
+        pr.insert("standingNote".into(), json!(n.as_str()));
+    }
+}
+
 /// 위임장을 세울 수 없는 스레드의 머지 거절 카드 — [이 스레드로 위임장 만들고 더하기]를 선택지와 줄 한도에서 뺀다.
 /// 누르면 늘 409 `mandate_unavailable` 이던 버튼이 추천으로 서 있었다. 남는 것은 once 칸의 [이번 한 번](주 버튼)과 [거절] — CI 카드와 같은 꼴이다.
 pub fn drop_new_mandate(meta: &mut Map<String, Value>) {
@@ -660,6 +706,42 @@ mod tests {
             merge_card_options(true, false),
             json!([{ "id": "deny", "label": "거절" }])
         );
+    }
+
+    #[test]
+    fn card_notes_say_chat_once_and_standing_note() {
+        let o = once("no_mandate_line", &[]);
+        let m = merge_request_meta("r", "a", Some("o"), "repo:a/b", "why", &o, "t0", "t1", None);
+        let mut meta = merge_card_meta(m, false);
+        set_card_notes(&mut meta, false, Some(StandingNote::MandateEnded));
+        assert_eq!(
+            meta["permissionRequest"]["chatApproves"],
+            json!("approve_once")
+        );
+        assert_eq!(
+            meta["permissionRequest"]["standingNote"],
+            json!("mandate_ended")
+        );
+        // 선택지·한도는 그대로다.
+        assert_eq!(
+            meta["ask"]["options"][0]["id"],
+            json!("approve_new_mandate")
+        );
+        let mut meta = merge_card_meta(
+            merge_request_meta("r", "a", Some("o"), "repo:a/b", "why", &o, "t0", "t1", None),
+            false,
+        );
+        set_card_notes(&mut meta, false, None);
+        assert!(meta["permissionRequest"].get("standingNote").is_none());
+        // CI 거절 카드 — 글 「승인」만으로는 정해지지 않는다.
+        let o = once("ci_not_green", &["test"]);
+        let mut meta = merge_card_meta(
+            merge_request_meta("r", "a", Some("o"), "repo:a/b", "why", &o, "t0", "t1", None),
+            true,
+        );
+        set_card_notes(&mut meta, true, None);
+        assert!(meta["permissionRequest"].get("chatApproves").is_none());
+        assert_eq!(StandingNote::ThreadClosed.as_str(), "thread_closed");
     }
 
     #[test]
