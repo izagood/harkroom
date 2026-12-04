@@ -232,6 +232,18 @@ void main() {
     expect(_answerIn(app.threads['root']), 'b');
   });
 
+  test('409 인데 다시 받은 카드가 아직 열려 있으면 던진다(위임장 끝난 스레드의 mandate_unavailable)', () async {
+    // 2026-12-04 운영: 위임장이 끝난 스레드의 머지 카드에서 승인 → 409 mandate_unavailable. 카드는 pending 그대로인데
+    // 앱이 「이미 정해짐」으로 삼켜 토스트도 변화도 없었다.
+    final server = _Server()..answerStatus = 409;
+    final app = await _boot(server);
+    addTearDown(app.dispose);
+    await app.openThread('c1', 'root');
+
+    await expectLater(app.answerAsk('c1', 'ask', 'a'), throwsA(isA<ApiError>()));
+    expect(_answerIn(app.threads['root']), isNull);
+  });
+
   test('409 뒤 다시 받기도 실패하면 전처럼 던진다(카드가 실패 토스트를 띄운다)', () async {
     final server = _Server()
       ..answerStatus = 409
