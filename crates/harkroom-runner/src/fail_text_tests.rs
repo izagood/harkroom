@@ -25,12 +25,16 @@ fn fixed_notices_match_canon() {
 #[test]
 fn quota_with_and_without_reset() {
     assert_eq!(
-        fail_body_text(&FailBody::Quota { resets_at: None }),
+        fail_body_text(&FailBody::Quota {
+            resets_at: None,
+            wait_until: None,
+        }),
         "(사용량 한도에 걸렸습니다 — 한도가 풀린 뒤 다시 불러 주세요)"
     );
     assert_eq!(
         fail_body_text(&FailBody::Quota {
-            resets_at: Some("11pm".into())
+            resets_at: Some("11pm".into()),
+            wait_until: None,
         }),
         "(사용량 한도에 걸렸습니다 — 11pm 에 풀립니다. 그 뒤에 다시 불러 주세요)"
     );

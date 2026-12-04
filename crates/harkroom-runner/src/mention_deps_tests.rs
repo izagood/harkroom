@@ -101,6 +101,34 @@ fn fail_posts_fixed_text_with_trail_without_names() {
     assert!(!body.contains("alice"), "계정 이름은 싣지 않는다: {body}");
     assert!(!opts.reason.as_deref().unwrap().contains("alice"));
     assert_eq!(opts.mention_id.as_deref(), Some("m1"));
+    assert_eq!(
+        opts.wait_until, None,
+        "한도 실패가 아니면 기다림을 싣지 않는다"
+    );
+}
+
+/// 한도 실패의 풀리는 때는 `waitUntil` 로 간다 — 본문 문구는 그대로다.
+#[test]
+fn quota_fail_carries_wait_until() {
+    let (mut io, mut h) = (Io::default(), Hooks::default());
+    {
+        let mut d = deps(&mut io, &mut h);
+        d.fail(&FailNotice {
+            body: FailBody::Quota {
+                resets_at: Some("7pm (UTC)".into()),
+                wait_until: Some("2026-09-28T19:00:00Z".into()),
+            },
+            retryable: true,
+            what: "w".into(),
+            reason: None,
+            code: None,
+            lane_code: None,
+        })
+        .unwrap();
+    }
+    let (_, body, _, opts) = &io.fails[0];
+    assert_eq!(opts.wait_until.as_deref(), Some("2026-09-28T19:00:00Z"));
+    assert!(body.contains("7pm (UTC)"), "{body}");
 }
 
 fn acct(dir: &std::path::Path) -> ClaudeAccount {

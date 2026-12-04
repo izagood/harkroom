@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde_json::Value;
 
-use super::tz::{civil_from_days, days_from_civil};
 use super::{ExtraWindow, Measured, UsageWindow, clamp_percent};
 
 /// 프로브 하나의 상한(TS `PROBE_TIMEOUT_MS`). claude 는 node 앱이라 뜨는 데 몇 초가 걸린다.
@@ -54,54 +53,8 @@ fn ensure_probe_dir(dir: &Path) {
 
 // ── Claude `/usage` ─────────────────────────────────────────────────────────────
 
-const MONTHS: [&str; 12] = [
-    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
-];
-const DAY_MS: f64 = 86_400_000.0;
-
-/// 그 시간대의 벽시계 시각 → epoch ms. TS `zonedToEpoch` 와 같게 추정값의 오프셋으로 한 번 보정한다
-/// (DST 경계 1시간 오차는 감수). `mo` 는 0부터.
-fn zoned_to_epoch(y: i64, mo: i64, d: i64, h: i64, mi: i64, tz: &str) -> Option<f64> {
-    let zone = super::tz::load(tz)?;
-    let guess_s = days_from_civil(y, mo + 1, d) * 86_400 + h * 3600 + mi * 60;
-    Some((guess_s - zone.offset_at(guess_s)) as f64 * 1000.0)
-}
-
-static RESET_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:([A-Za-z]{3})[a-z]*\.? (\d{1,2})(?:,? at)? )?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)\s*$")
-        .expect("reset regex")
-});
-
-/// TS `parseClaudeReset` — `resets Sep 29 at 5:29am (Asia/Seoul)` · `7pm (Asia/Seoul)` → epoch ms.
-/// 연도는 출력에 없으므로 지금 이후로 가장 가까운 해로 잡는다.
-pub fn parse_claude_reset(text: &str, now: f64) -> Option<f64> {
-    let m = RESET_RE.captures(text.trim())?;
-    let num = |i: usize| m.get(i).and_then(|g| g.as_str().parse::<i64>().ok());
-    let mut hour = num(3)? % 12;
-    if m[5].eq_ignore_ascii_case("pm") {
-        hour += 12;
-    }
-    let minute = num(4).unwrap_or(0);
-    let tz = &m[6];
-    let (mut year, now_m, now_d) = civil_from_days((now / DAY_MS).floor() as i64);
-    let dated = m.get(1).is_some();
-    let (month, day) = if let Some(mon) = m.get(1) {
-        let lower = mon.as_str().to_ascii_lowercase();
-        (MONTHS.iter().position(|x| *x == lower)? as i64, num(2)?)
-    } else {
-        // 날짜가 없으면 "오늘" — 이미 지났으면 내일이다.
-        (now_m - 1, now_d)
-    };
-    let mut at = zoned_to_epoch(year, month, day, hour, minute, tz)?;
-    if !dated && at < now {
-        at += DAY_MS;
-    }
-    if dated && at < now - DAY_MS {
-        year += 1;
-        at = zoned_to_epoch(year, month, day, hour, minute, tz)?;
-    }
-    Some(at)
-}
+/// 풀리는 때 글자 해석은 러너와 같이 쓴다(`harkroom-accounts`).
+pub use harkroom_accounts::reset_time::parse_claude_reset;
 
 static ANSI_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").expect("ansi regex"));

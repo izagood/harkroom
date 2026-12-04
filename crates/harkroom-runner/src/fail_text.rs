@@ -126,7 +126,7 @@ pub fn stall_notice(stall_ms: u64, screen_line: Option<&str>, screen: Option<&st
 pub fn fail_body_text(body: &FailBody) -> String {
     match body {
         FailBody::LeaseLost => LEASE_LOST_NOTICE.into(),
-        FailBody::Quota { resets_at } => quota_notice(resets_at.as_deref()),
+        FailBody::Quota { resets_at, .. } => quota_notice(resets_at.as_deref()),
         FailBody::SessionConflict => session_conflict_notice(),
         FailBody::ProviderLane { code } => provider_lane_notice(code),
         FailBody::ThreadModelRejected {
