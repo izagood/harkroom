@@ -47,7 +47,7 @@ impl Mode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fallback {
-    /// 질의 임베딩이 0.8초 시한을 넘겼다.
+    /// 질의 임베딩이 1.2초 시한을 넘겼다.
     EmbedTimeout,
     /// 임베딩 서비스가 준비 전이다.
     EmbedNotReady,
