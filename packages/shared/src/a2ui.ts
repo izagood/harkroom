@@ -224,6 +224,157 @@ export const A2UI_MAX_CALL_DEPTH = 4;
 export const A2UI_REGEX_PATTERN_MAX = 100;
 export const A2UI_FORMAT_STRING_MAX = 1000;
 
+/**
+ * regex 검사 패턴의 안전한 부분집합(v10). 서버는 선형 엔진(Rust regex)이지만 렌더러(JS·Dart `RegExp`)는
+ * 되돌아가며 찾는 엔진이라, 세 곳이 같은 문법만 받고 되돌아감이 폭발하지 않는 꼴만 받는다:
+ * - 반복자(`* + ? {n} {n,} {n,m}`)는 한 글자 단위(글자·이스케이프·`[...]`·`.`)에만. 그룹·앵커·반복자 뒤 반복은 거절(게으른 `?` 포함).
+ * - 그룹은 `(` 와 `(?:` 만 — 전후방 탐색·인라인 플래그·이름 그룹 거절. 역참조(`\1`)·그 밖의 이스케이프 거절.
+ * - 이스케이프는 `\d\D\w\W\s\S\n\t` 와 문법 글자 `\^$.|?*+()[]{}`(문자 집합 안에서는 `\-` 도).
+ * - 문자 집합 안 `[`·`&&`·`~~` 거절, `-` 는 맨 앞·맨 뒤 또는 두 글자 사이 범위로만.
+ * - 선택 지점 상한: 무한 반복(`* + {n,}`)은 1개까지. 유한 반복의 폭(`?`=2, `{n,m}`=m-n+1)과 `|` 가지 수의 곱은
+ *   무한 반복이 있으면 16, 없으면 1024 이하. `{}` 숫자는 0..=100.
+ * 세 곳(shared·서버·모바일)이 이 규칙을 같은 순서로 판정한다(cases.json 이 고정).
+ */
+export const A2UI_REGEX_REPEAT_MAX = 100;
+const RX_SYNTAX = '^$\\.|?*+()[]{}';
+const RX_CLASS_ESC = 'dDwWsS';
+
+export function a2uiRegexPatternSafe(p: string): boolean {
+  const cs = Array.from(p);
+  const n = cs.length;
+  let i = 0;
+  let unbounded = 0;
+  let product = 1;
+  const alts: number[] = [1];
+  let quantifiable = false;
+  const bad = (c: string): boolean => {
+    const cp = c.codePointAt(0) ?? 0;
+    return cp < 0x20 || cp === 0x7f || (cp >= 0xd800 && cp <= 0xdfff);
+  };
+  const mul = (k: number): boolean => {
+    product *= k;
+    return product <= 1024;
+  };
+  while (i < n) {
+    const c = cs[i];
+    if (c === '(') {
+      if (cs[i + 1] === '?') {
+        if (cs[i + 2] !== ':') return false;
+        i += 3;
+      } else i += 1;
+      alts.push(1);
+      quantifiable = false;
+    } else if (c === ')') {
+      if (alts.length < 2) return false;
+      if (!mul(alts.pop() as number)) return false;
+      i += 1;
+      quantifiable = false;
+    } else if (c === '|') {
+      alts[alts.length - 1] += 1;
+      i += 1;
+      quantifiable = false;
+    } else if (c === '^' || c === '$') {
+      i += 1;
+      quantifiable = false;
+    } else if (c === '*' || c === '+' || c === '?' || c === '{') {
+      if (!quantifiable) return false;
+      quantifiable = false;
+      if (c === '*' || c === '+') {
+        unbounded += 1;
+        i += 1;
+      } else if (c === '?') {
+        if (!mul(2)) return false;
+        i += 1;
+      } else {
+        let j = i + 1;
+        const num = (): number | null => {
+          let s = '';
+          while (j < n && cs[j] >= '0' && cs[j] <= '9' && s.length < 4) s += cs[j++];
+          if (s.length < 1 || s.length > 3) return null;
+          const v = Number(s);
+          return v <= A2UI_REGEX_REPEAT_MAX ? v : null;
+        };
+        const lo = num();
+        if (lo === null) return false;
+        if (cs[j] === '}') {
+          j += 1;
+        } else if (cs[j] === ',') {
+          j += 1;
+          if (cs[j] === '}') {
+            unbounded += 1;
+            j += 1;
+          } else {
+            const hi = num();
+            if (hi === null || hi < lo || cs[j] !== '}') return false;
+            j += 1;
+            if (!mul(hi - lo + 1)) return false;
+          }
+        } else return false;
+        i = j;
+      }
+    } else if (c === '[') {
+      i += 1;
+      if (cs[i] === '^') i += 1;
+      let items = 0;
+      for (;;) {
+        if (i >= n) return false;
+        const d = cs[i];
+        if (d === ']') {
+          if (items === 0) return false;
+          i += 1;
+          break;
+        }
+        // 한 원소 읽기: [single, 코드값, 맨몸 '-' 인가]
+        const atom = (): [boolean, number, boolean] | null => {
+          const e = cs[i];
+          if (e === undefined || e === '[' || e === ']' || bad(e)) return null;
+          if ((e === '&' && cs[i + 1] === '&') || (e === '~' && cs[i + 1] === '~')) return null;
+          if (e === '\\') {
+            const f = cs[i + 1];
+            if (f === undefined) return null;
+            i += 2;
+            if (RX_CLASS_ESC.includes(f)) return [false, 0, false];
+            if (f === 'n') return [true, 10, false];
+            if (f === 't') return [true, 9, false];
+            if (RX_SYNTAX.includes(f) || f === '-') return [true, f.codePointAt(0) as number, false];
+            return null;
+          }
+          i += 1;
+          return [true, e.codePointAt(0) as number, e === '-'];
+        };
+        if (d === '-' && !(items === 0 || cs[i + 1] === ']')) return false;
+        const a = atom();
+        if (!a) return false;
+        items += 1;
+        if (cs[i] === '-' && i + 1 < n && cs[i + 1] !== ']') {
+          if (!a[0] || a[2]) return false;
+          i += 1;
+          if (cs[i] === '-') return false;
+          const b = atom();
+          if (!b || !b[0] || b[1] < a[1]) return false;
+          if (cs[i] === '-' && cs[i + 1] !== ']') return false;
+        }
+      }
+      quantifiable = true;
+    } else if (c === '\\') {
+      const f = cs[i + 1];
+      if (f === undefined) return false;
+      if (!(RX_CLASS_ESC.includes(f) || f === 'n' || f === 't' || RX_SYNTAX.includes(f))) return false;
+      i += 2;
+      quantifiable = true;
+    } else if (c === ']' || c === '}' || bad(c)) {
+      return false;
+    } else {
+      i += 1;
+      quantifiable = true;
+    }
+  }
+  if (alts.length !== 1) return false;
+  if (!mul(alts[0])) return false;
+  if (unbounded > 1) return false;
+  return product <= (unbounded === 1 ? 16 : 1024);
+}
+
 /** `{path}` 바인딩(v10). */
 export interface A2uiBinding {
   path: string;
@@ -1016,6 +1167,7 @@ function checkArg(kind: ArgKind, v: unknown, place: CallPlace, depth: number): U
       return null;
     case 'pattern':
       if (typeof v !== 'string' || v.length < 1 || v.length > A2UI_REGEX_PATTERN_MAX) return 'bad_function';
+      if (!a2uiRegexPatternSafe(v)) return 'bad_function';
       try {
         new RegExp(v, 'u');
         return null;

@@ -1896,6 +1896,209 @@ fn format_string_slots_ok(s: &str) -> bool {
     true
 }
 
+const REGEX_REPEAT_MAX: u32 = 100;
+const RX_SYNTAX: &str = "^$\\.|?*+()[]{}";
+const RX_CLASS_ESC: &str = "dDwWsS";
+
+/// regex 검사 패턴의 안전한 부분집합(shared `a2uiRegexPatternSafe` 와 같은 규칙·같은 순서).
+/// 렌더러(JS·Dart)는 되돌아가며 찾는 엔진이라 중첩 반복 꼴과 세 엔진이 다르게 읽는 문법을 막는다.
+fn regex_pattern_safe(p: &str) -> bool {
+    let cs: Vec<char> = p.chars().collect();
+    let n = cs.len();
+    let at = |k: usize| cs.get(k).copied();
+    let bad = |c: char| (c as u32) < 0x20 || c as u32 == 0x7f;
+    let mut i = 0usize;
+    let mut unbounded = 0u32;
+    let mut product: u64 = 1;
+    let mut alts: Vec<u64> = vec![1];
+    let mut quantifiable = false;
+    macro_rules! mul {
+        ($k:expr) => {{
+            product = product.saturating_mul($k);
+            if product > 1024 {
+                return false;
+            }
+        }};
+    }
+    while i < n {
+        let c = cs[i];
+        match c {
+            '(' => {
+                if at(i + 1) == Some('?') {
+                    if at(i + 2) != Some(':') {
+                        return false;
+                    }
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+                alts.push(1);
+                quantifiable = false;
+            }
+            ')' => {
+                if alts.len() < 2 {
+                    return false;
+                }
+                let a = alts.pop().unwrap_or(1);
+                mul!(a);
+                i += 1;
+                quantifiable = false;
+            }
+            '|' => {
+                if let Some(last) = alts.last_mut() {
+                    *last += 1;
+                }
+                i += 1;
+                quantifiable = false;
+            }
+            '^' | '$' => {
+                i += 1;
+                quantifiable = false;
+            }
+            '*' | '+' | '?' | '{' => {
+                if !quantifiable {
+                    return false;
+                }
+                quantifiable = false;
+                if c == '*' || c == '+' {
+                    unbounded += 1;
+                    i += 1;
+                } else if c == '?' {
+                    mul!(2);
+                    i += 1;
+                } else {
+                    let mut j = i + 1;
+                    let num = |j: &mut usize| -> Option<u32> {
+                        let mut s = String::new();
+                        while let Some(d) = cs.get(*j).copied().filter(char::is_ascii_digit) {
+                            if s.len() >= 4 {
+                                break;
+                            }
+                            s.push(d);
+                            *j += 1;
+                        }
+                        if s.is_empty() || s.len() > 3 {
+                            return None;
+                        }
+                        s.parse::<u32>().ok().filter(|v| *v <= REGEX_REPEAT_MAX)
+                    };
+                    let Some(lo) = num(&mut j) else { return false };
+                    match at(j) {
+                        Some('}') => j += 1,
+                        Some(',') => {
+                            j += 1;
+                            if at(j) == Some('}') {
+                                unbounded += 1;
+                                j += 1;
+                            } else {
+                                let Some(hi) = num(&mut j) else { return false };
+                                if hi < lo || at(j) != Some('}') {
+                                    return false;
+                                }
+                                j += 1;
+                                mul!(u64::from(hi - lo + 1));
+                            }
+                        }
+                        _ => return false,
+                    }
+                    i = j;
+                }
+            }
+            '[' => {
+                i += 1;
+                if at(i) == Some('^') {
+                    i += 1;
+                }
+                let mut items = 0usize;
+                // 한 원소: (한 글자인가, 코드값, 맨몸 '-' 인가)
+                let atom = |i: &mut usize| -> Option<(bool, u32, bool)> {
+                    let e = cs.get(*i).copied()?;
+                    if e == '[' || e == ']' || bad(e) {
+                        return None;
+                    }
+                    let next = cs.get(*i + 1).copied();
+                    if (e == '&' && next == Some('&')) || (e == '~' && next == Some('~')) {
+                        return None;
+                    }
+                    if e == '\\' {
+                        let f = next?;
+                        *i += 2;
+                        if RX_CLASS_ESC.contains(f) {
+                            return Some((false, 0, false));
+                        }
+                        if f == 'n' {
+                            return Some((true, 10, false));
+                        }
+                        if f == 't' {
+                            return Some((true, 9, false));
+                        }
+                        if RX_SYNTAX.contains(f) || f == '-' {
+                            return Some((true, f as u32, false));
+                        }
+                        return None;
+                    }
+                    *i += 1;
+                    Some((true, e as u32, e == '-'))
+                };
+                loop {
+                    let Some(d) = at(i) else { return false };
+                    if d == ']' {
+                        if items == 0 {
+                            return false;
+                        }
+                        i += 1;
+                        break;
+                    }
+                    if d == '-' && !(items == 0 || at(i + 1) == Some(']')) {
+                        return false;
+                    }
+                    let Some(a) = atom(&mut i) else { return false };
+                    items += 1;
+                    if at(i) == Some('-') && i + 1 < n && at(i + 1) != Some(']') {
+                        if !a.0 || a.2 {
+                            return false;
+                        }
+                        i += 1;
+                        if at(i) == Some('-') {
+                            return false;
+                        }
+                        let Some(b) = atom(&mut i) else { return false };
+                        if !b.0 || b.1 < a.1 {
+                            return false;
+                        }
+                        if at(i) == Some('-') && at(i + 1) != Some(']') {
+                            return false;
+                        }
+                    }
+                }
+                quantifiable = true;
+            }
+            '\\' => {
+                let Some(f) = at(i + 1) else { return false };
+                if !(RX_CLASS_ESC.contains(f) || f == 'n' || f == 't' || RX_SYNTAX.contains(f)) {
+                    return false;
+                }
+                i += 2;
+                quantifiable = true;
+            }
+            ']' | '}' => return false,
+            _ if bad(c) => return false,
+            _ => {
+                i += 1;
+                quantifiable = true;
+            }
+        }
+    }
+    if alts.len() != 1 {
+        return false;
+    }
+    mul!(alts[0]);
+    if unbounded > 1 {
+        return false;
+    }
+    product <= if unbounded == 1 { 16 } else { 1024 }
+}
+
 /// JS `new RegExp(p, 'u')` 의 근사 — Rust regex 로 컴파일되면 받는다(크기 상한 둠).
 fn regex_pattern_ok(p: &str) -> bool {
     regex::RegexBuilder::new(p)
@@ -1960,11 +2163,11 @@ fn check_arg(kind: Arg, v: &Value, place: Place, depth: usize) -> Option<&'stati
             };
             a.iter().find_map(|x| check_call(x, place, depth + 1))
         }
-        Arg::Pattern => {
-            fail(v.as_str().is_some_and(|p| {
-                (1..=REGEX_PATTERN_MAX).contains(&js_len(p)) && regex_pattern_ok(p)
-            }))
-        }
+        Arg::Pattern => fail(v.as_str().is_some_and(|p| {
+            (1..=REGEX_PATTERN_MAX).contains(&js_len(p))
+                && regex_pattern_safe(p)
+                && regex_pattern_ok(p)
+        })),
         Arg::Int1000 => fail(int_upto(v, LENGTH_ARG_MAX)),
         Arg::Number => fail(v.as_f64().is_some_and(f64::is_finite)),
         Arg::Decimals => fail(int_upto(v, DECIMALS_MAX)),
@@ -2792,6 +2995,7 @@ mod tests {
             format!("export const A2UI_DATA_MODEL_STRING_MAX = {DATA_LEAF_MAX};"),
             format!("export const A2UI_MAX_CALL_DEPTH = {FUNCTION_DEPTH_MAX};"),
             format!("export const A2UI_REGEX_PATTERN_MAX = {REGEX_PATTERN_MAX};"),
+            format!("export const A2UI_REGEX_REPEAT_MAX = {REGEX_REPEAT_MAX};"),
             format!("export const A2UI_FORMAT_STRING_MAX = {FORMAT_STRING_MAX};"),
             "export const A2UI_BINDING_PATH_RE = /^(\\/[A-Za-z0-9_-]{1,32}){1,4}$/;".to_string(),
             "export const A2UI_SLIDER_MAX_STEPS = 10_000;".to_string(),
