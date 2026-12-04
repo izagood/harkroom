@@ -224,6 +224,15 @@ pub async fn issue(
                 cause_message_id: cause.clone(),
                 work: passed_work,
             });
+            // KB2 — 뿌리 나무의 턴 수 판정 그림자. 기록만 한다(꺼져 있으면 아무것도 안 한다) — 임대·답은 그대로다.
+            super::root_budget::turn_started(super::root_budget::Turn {
+                lease_id: &i.lease_id,
+                agent_id: &agent_id,
+                channel_id: &i.channel_id,
+                thread_root_id: &i.thread_root_id,
+                cause_message_id: &cause,
+                reissue: i.reissue.is_some(),
+            });
             let mut lease = json!({
                 "id": i.lease_id, "token": i.token, "channelId": i.channel_id,
                 "threadRootId": i.thread_root_id, "expiresAt": i.expires_at,

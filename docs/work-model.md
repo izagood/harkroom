@@ -128,6 +128,7 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 | `HARKROOM_SPLIT_COLLECT` | 꺼짐 | 열린 조각이 0 이 되는 순간 쪼갠 쪽을 깨운다 |
 | `HARKROOM_PIECE_VERDICT` | 꺼짐 | 닫힌 조각에 받아들임·다시·버림을 적는 도구 `piece.verdict` |
 | `HARKROOM_ROOT_BUDGET` · `HARKROOM_ROOT_CASCADE` · `HARKROOM_PATH_WAIT` | 꺼짐 | 뿌리 작업의 예산, 목적이 닫힐 때의 연쇄, 경로가 겹치는 일의 순서 — 지금은 기록만 한다 |
+| `HARKROOM_ROOT_TURN_CAP` | 없음 | 뿌리 예산이 켜져 있을 때 턴이 시작될 때마다 적는 「사람 글 뒤 턴 수」 줄의 판정 상한(1~10000). 없으면 수만 적는다 — 기록만 한다 |
 
 ## 7. 머지
 
