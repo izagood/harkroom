@@ -6644,6 +6644,14 @@ async fn enable_memory_hybrid(
             return;
         }
     };
+    let search_min_sim =
+        match mh::search_min_sim(std::env::var(mh::SEARCH_MIN_SIM_ENV).ok().as_deref()) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("front: memory hybrid off — {e}");
+                return;
+            }
+        };
     match harkroom_server::loops::memory_embed::table_exists(pool).await {
         Ok(true) => {}
         Ok(false) => {
@@ -6657,10 +6665,13 @@ async fn enable_memory_hybrid(
     }
     match write::missing_in(pool, mh::HYBRID_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => {
-            eprintln!("front: memory hybrid on (min similarity {min_sim})");
+            eprintln!(
+                "front: memory hybrid on (min similarity {min_sim}, search {search_min_sim})"
+            );
             mh::enable(mh::Hybrid {
                 embedder: embedder.clone(),
                 min_sim,
+                search_min_sim,
             });
         }
         Ok(m) => eprintln!("front: memory hybrid off — missing privileges {m:?}"),

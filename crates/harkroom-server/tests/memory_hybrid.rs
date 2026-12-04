@@ -100,6 +100,7 @@ async fn hybrid(base: &str, min_sim: f64, ready: bool) -> Hybrid {
     Hybrid {
         embedder: e,
         min_sim,
+        search_min_sim: min_sim,
     }
 }
 
