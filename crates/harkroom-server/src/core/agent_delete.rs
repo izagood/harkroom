@@ -5,6 +5,8 @@
 //!   지우지 않은 에이전트인가(404 `no such agent`) → 한 트랜잭션(사진 칸 비우기·묘비 이름·PAT 거두기·팀원·자동멘션·배정·
 //!   비밀 grant 정지·호출자·대리·MCP·대기 wake 취소·기억·푸시 기기) → 옛 사진 파일 정리 → `avatar.changed` →
 //!   감사 `agent.deleted {handle, revokedPats}` → 204.
+//! - K2c: 같은 tx 에서 이 에이전트만 쓰던 「키 넣기」 줄의 키(비밀)를 같이 지운다(`exec_key_remove::drop_for_agent`) —
+//!   그 권한이 없으면 건너뛴다. 감사에 `keysDeleted`(수)만 더한다.
 //! - 쓰기 권한은 [`AGENT_DELETE_PRIVILEGES`] — 없으면 `main.rs` 가 이 줄을 붙이지 않아 TS 에 남는다.
 use super::attachment_store::LocalStorage;
 use crate::auth::Auth;
@@ -122,6 +124,15 @@ pub struct Removed {
     avatar_ids: Vec<Option<String>>,
     /// 지워진 배정의 오퍼레이터(없었으면 빈 목록).
     operator_ids: Vec<String>,
+    /// 같이 지운 「키 넣기」 키 수(K2c — 꺼져 있으면 0).
+    keys_deleted: u64,
+}
+
+impl Removed {
+    /// 같이 지운 「키 넣기」 키 수.
+    pub fn keys_deleted(&self) -> u64 {
+        self.keys_deleted
+    }
 }
 
 /// 지운 에이전트를 맡던 오퍼레이터에 보내는 프레임 — 기다리지 않고 거둔다(`drain: false`). 지운 계정의 러너는
@@ -153,6 +164,8 @@ async fn delete_agent_account(pool: &PgPool, id: &str) -> Result<Option<Removed>
         return Ok(None);
     };
     let mut tx = pool.begin().await?;
+    // K2c — 목록 잠금은 계정 행 잠금보다 먼저 잡는다(넣기와 같은 순서). 꺼져 있으면 아무것도 안 한다.
+    super::exec_key_remove::lock_agent(&mut tx, id).await?;
     let pics: Option<(Option<String>, Option<String>)> = sqlx::query_as(
         "select avatar_attachment_id::text, avatar_source_attachment_id::text from account \
           where id = $1::uuid for update",
@@ -197,6 +210,8 @@ async fn delete_agent_account(pool: &PgPool, id: &str) -> Result<Option<Removed>
     ] {
         sqlx::query(sql).bind(id).execute(&mut *tx).await?;
     }
+    // K2c — 이 에이전트만 쓰던 「키 넣기」 줄은 키(비밀)까지 같이 지운다. 다른 목록이 쓰는 줄은 남는다.
+    let keys_deleted = super::exec_key_remove::drop_for_agent(&mut tx, id).await?;
     tx.commit().await?;
     // H1 허용 표(기록만) — 지워진 배정을 따라 맞춘다.
     super::device_allow::sync(Some(id));
@@ -206,6 +221,7 @@ async fn delete_agent_account(pool: &PgPool, id: &str) -> Result<Option<Removed>
         revoked_pats,
         avatar_ids: vec![a, s],
         operator_ids,
+        keys_deleted,
     }))
 }
 
@@ -272,7 +288,11 @@ pub async fn delete_agent(
             actor_handle: Some(&actor.handle),
             target: Some(&id),
             ip: ip.as_deref(),
-            detail: json!({ "handle": removed.handle, "revokedPats": removed.revoked_pats }),
+            detail: json!({
+                "handle": removed.handle,
+                "revokedPats": removed.revoked_pats,
+                "keysDeleted": removed.keys_deleted,
+            }),
         },
     )
     .await;

@@ -211,4 +211,62 @@ async fn removing_an_entered_line_deletes_its_key_when_no_list_uses_it() {
         one(&pool, LEFT, &[&se, &e.credential_id]).await,
         "1,1,1,1,1"
     );
+
+    // ── 6. 에이전트 지우기(K2c) — 꺼져 있으면 키는 남는다.
+    use harkroom_server::core::agent_delete::remove_agent;
+    assert!(!kr::agent_drop_enabled());
+    let bot3 = agent(&pool, "kr-bot3", &owner, "claude-code").await;
+    let (f, sf) = enter(&pool, &me, &bot3, body.clone()).await.unwrap();
+    let gone = remove_agent(&pool, &bot3).await.unwrap().unwrap();
+    assert_eq!(gone.keys_deleted(), 0);
+    assert_eq!(
+        one(&pool, LEFT, &[&sf, &f.credential_id]).await,
+        "1,1,1,1,1"
+    );
+
+    kr::enable_agent_drop();
+
+    // ── 7. 켜진 뒤 — 그 에이전트만 쓰던 키는 전부 사라지고, 다른 목록이 쓰는 줄·옛 키 줄은 남는다.
+    let bot4 = agent(&pool, "kr-bot4", &owner, "claude-code").await;
+    let (g, sg) = enter(&pool, &me, &bot4, body.clone()).await.unwrap();
+    let (h, sh) = enter(&pool, &me, &bot4, body.clone()).await.unwrap();
+    xc::allow_add(&pool, &me, &s, &bot2, &h.credential_id)
+        .await
+        .unwrap();
+    let (i, si) = enter(&pool, &me, &bot4, body.clone()).await.unwrap();
+    run(
+        &pool,
+        "update secret set exec_entered = false where id = $1::uuid",
+        &[&si],
+    )
+    .await;
+    let gone = remove_agent(&pool, &bot4).await.unwrap().unwrap();
+    assert_eq!(gone.keys_deleted(), 1);
+    assert_eq!(
+        one(&pool, LEFT, &[&sg, &g.credential_id]).await,
+        "0,0,0,0,0"
+    );
+    assert_eq!(
+        one(&pool, LEFT, &[&sh, &h.credential_id]).await,
+        "1,1,1,1,1"
+    );
+    assert_eq!(
+        one(&pool, LEFT, &[&si, &i.credential_id]).await,
+        "1,1,1,1,1"
+    );
+    // 다른 목록이 쓰는 줄은 지운 에이전트 목록에서만 빠졌다 — 남은 목록에서 빼면 그때 지워진다.
+    assert_eq!(
+        count(
+            &pool,
+            "select count(*) from agent_exec_credential where agent_id = $1::uuid and credential_id = $2::uuid",
+            &[&bot4, &h.credential_id]
+        )
+        .await,
+        0
+    );
+    assert!(
+        xc::allow_remove_drop(&pool, &me, &s, &bot2, &h.credential_id)
+            .await
+            .unwrap()
+    );
 }

@@ -876,7 +876,18 @@ async fn main() {
     if let Some(w) = &exec_credential {
         use harkroom_server::core::exec_key_remove as k;
         match write::missing_in(w, k::KEY_REMOVE_PRIVILEGES, &[]).await {
-            Ok(m) if m.is_empty() => k::enable(),
+            Ok(m) if m.is_empty() => {
+                k::enable();
+                // K2c — 에이전트를 지울 때도 같이 지운다. 권한이 더 필요하다 — 없으면 이것만 꺼진다.
+                match write::missing_in(w, k::AGENT_DROP_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => k::enable_agent_drop(),
+                    Ok(m) => eprintln!("front: exec key agent drop off — missing privileges {m:?}"),
+                    Err(e) => eprintln!(
+                        "front: exec key agent drop off — privilege check failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    ),
+                }
+            }
             Ok(m) => eprintln!("front: exec key remove off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: exec key remove off — privilege check failed ({})",
