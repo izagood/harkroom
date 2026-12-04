@@ -11,8 +11,12 @@
 --
 -- **null 을 허용하고 기본값이 없다**(expand-only, docs/operations.md §12). 롤링 배포 중 옛 파드는 이 칸을 모르고
 -- 글을 쓴다 — 그 글은 null 로 남는다. 기본값 없는 null 칸 추가는 표를 다시 쓰지 않는다(카탈로그만 고친다).
--- check 는 `not valid` 로 더한 뒤 따로 검증한다: 더하는 순간에는 표를 훑지 않아 강한 잠금을 쥐는 시간이 짧고,
--- 검증은 쓰기를 막지 않는 잠금으로 훑는다(모든 행이 null 이라 통과한다).
+-- check 는 `not valid` 로 더한 뒤 따로 검증한다(모든 행이 null 이라 통과한다).
+--
+-- **잠금**: 실행기는 이 파일을 트랜잭션 하나로 돌린다. 첫 `alter table` 이 잡은 ACCESS EXCLUSIVE 잠금이
+-- commit 까지 풀리지 않으므로, 검증이 표를 한 번 훑는 동안에도 message 의 읽기·쓰기가 기다린다.
+-- `lock_timeout` 은 잠금을 얻을 때만 걸리고 훑는 시간에는 걸리지 않는다. 훑기는 행마다 null 하나를 보는
+-- 값싼 일이지만 message 는 가장 큰 표다 — 판올림할 때 이 잠깐의 멈춤을 알고 올린다.
 alter table message add column lane text;
 alter table message
   add constraint message_lane_check check (lane is null or lane in ('human', 'work')) not valid;
