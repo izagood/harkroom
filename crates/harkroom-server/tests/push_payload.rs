@@ -140,3 +140,16 @@ fn collapse_and_thread_keys_match_ts() {
         assert_eq!(got, r["out"].as_str().unwrap(), "{r}");
     }
 }
+
+/// 폴더 신뢰 확인(`folder_trust`)은 계정 관문과 같은 `gate` — 사람이 한 번 답하면 풀리는 내 차례다.
+#[test]
+fn folder_trust_is_gate() {
+    let got = classify_push(&ClassifyInput {
+        reason: PushReason::ThreadReply,
+        author_is_agent: true,
+        meta_kind: Some("failure"),
+        failure_code: Some("folder_trust"),
+        mine_thread: true,
+    });
+    assert_eq!(got, PushKind::Gate);
+}

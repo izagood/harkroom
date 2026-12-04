@@ -399,6 +399,49 @@ pub fn unconfirmed_fail(ranks: GateRanks) -> GateFail {
     }
 }
 
+/// 턴 시작 때 **폴더 신뢰 물음**이 떠 있다(`folder_trust`) — 계정 관문과 가른다(시안 v1). 사람이 그 터미널에서 한 번 답하면 풀린다.
+pub const FOLDER_TRUST_CODE: &str = "folder_trust";
+/// 턴 시작 상한에 닿았는데 물음이 없다(`slow_start`) — 사람 할 일이 없는 정보 줄이다. 서버는 ⏳ 로 세고 푸시를 보내지 않는다.
+pub const SLOW_START_CODE: &str = "slow_start";
+
+/// 폴더 신뢰 통지 본문 — 「풀 N · 계정 N」·폴더 경로를 싣지 않는다(폴더 문제는 계정과 무관하고, 경로는 사람 이름일 수 있다).
+pub fn folder_trust_notice() -> String {
+    "(터미널이 폴더 신뢰 확인을 기다려 멈췄습니다 — 이 스레드의 터미널에서 「이 폴더를 신뢰할지」에 답하면 이 턴이 그 자리에서 이어집니다.)".into()
+}
+
+/// 느린 시작 통지 본문 — **물음이 없다.** 답하라고 쓰지 않는다.
+pub fn slow_start_notice() -> String {
+    "(시작이 늦어지고 있습니다 — 1분 넘게 입력 칸이 뜨지 않았고 화면에 물음은 없습니다. 보통 기다리면 그 자리에서 이어집니다.)".into()
+}
+
+/// 폴더 신뢰 통지 한 장 — 차례 주인을 정할 멘션은 싣고 순번은 싣지 않는다.
+pub fn folder_trust_fail(mention_id: &str) -> GateFail {
+    GateFail {
+        body: folder_trust_notice(),
+        what: "하네스가 폴더 신뢰 확인을 기다린다",
+        reason: "그 터미널에서 「이 폴더를 신뢰할지」에 답하면 이 턴이 그 자리에서 이어진다",
+        retryable: false,
+        code: Some(FOLDER_TRUST_CODE),
+        mention_id: Some(mention_id.to_owned()),
+        claude_pool_rank: None,
+        claude_account_rank: None,
+    }
+}
+
+/// 느린 시작 통지 한 장 — 차례 주인도 순번도 없다(사람 차례가 아니다).
+pub fn slow_start_fail() -> GateFail {
+    GateFail {
+        body: slow_start_notice(),
+        what: "하네스 시작이 늦다",
+        reason: "1분 넘게 입력 칸이 뜨지 않았고 화면에 물음은 없다 — 보통 기다리면 그 자리에서 이어진다",
+        retryable: false,
+        code: Some(SLOW_START_CODE),
+        mention_id: None,
+        claude_pool_rank: None,
+        claude_account_rank: None,
+    }
+}
+
 /// 관문이 선 계정의 **순번**(칩 ②, 2026-11-12). 계정·풀 이름은 사람 이름일 수 있어 서버 글에 싣지 않는다(#1039).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GateRanks {

@@ -191,9 +191,10 @@ fn ready_timeout_with_attention_calls_and_keeps_waiting() {
     let mut h = Hooks::default();
     let acts = run(&mut m, &mut h, 0, 3_000);
     assert_eq!(acts.len(), 1);
+    // 화면에 물음이 없다 — 관문이 아니라 느린 시작으로 부른다(2-b).
     assert!(matches!(
         acts[0],
-        (1_000, Action::Attention(_, AttentionKind::Startup))
+        (1_000, Action::Attention(_, AttentionKind::StartupQuiet))
     ));
     // 사람이 지나면 이어진다.
     m.on_data(3_100, READY, &mut h);
@@ -672,5 +673,31 @@ fn resend_decision_reads_the_screen() {
     assert_eq!(
         resend_decision("Thinking… (esc to interrupt)", None, None, None),
         Resend::Unknown
+    );
+}
+
+/// 상한에 닿았을 때 물음이 **보이면** 시작 관문으로, 안 보이면 느린 시작으로 부른다(2-b — 무조건 계정 관문 그만).
+#[test]
+fn ready_timeout_splits_question_from_quiet() {
+    let kind_after = |screen: &[u8]| {
+        let mut o = opts("x");
+        o.attention = true;
+        o.ready_timeout_ms = 1_000;
+        let mut m = PromptInjector::new(o);
+        let mut h = Hooks::default();
+        let mut acts = m.on_data(10, screen, &mut h);
+        acts.extend(run(&mut m, &mut h, 11, 3_000).into_iter().map(|(_, a)| a));
+        acts.into_iter()
+            .find_map(|a| match a {
+                Action::Attention(_, k) => Some(k),
+                _ => None,
+            })
+            .expect("attention")
+    };
+    let trust = " Quick safety check: Is this a project you created or one you trust?\r\n \u{276f} 1. Yes, I trust this folder\r\n   2. No, exit\r\n Enter to confirm".as_bytes();
+    assert_eq!(kind_after(trust), AttentionKind::Startup);
+    assert_eq!(
+        kind_after(b"Welcome back\r\nloading..."),
+        AttentionKind::StartupQuiet
     );
 }
