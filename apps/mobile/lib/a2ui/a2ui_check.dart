@@ -59,6 +59,32 @@ const a2uiDataModelLeafMax = 1000;
 const a2uiFunctionMaxDepth = 4;
 /// v10 바인딩 경로 `/a/b`(`~` 이스케이프 없음, 깊이 ≤ 4).
 final a2uiBindingPathRe = RegExp(r'^(/[A-Za-z0-9_-]{1,32}){1,4}$');
+/// 바인딩 경로에 쓸 수 없는 마디(shared `A2UI_BINDING_PATH_RESERVED`).
+const a2uiBindingPathReserved = ['__proto__', 'constructor', 'prototype'];
+/// 바인딩 경로 규칙(shared `a2uiBindingPathOk`): [a2uiBindingPathRe] + 예약어 마디 거절.
+bool a2uiBindingPathOk(String p) =>
+    a2uiBindingPathRe.hasMatch(p) && !p.substring(1).split('/').any(a2uiBindingPathReserved.contains);
+/// 그림 하나의 checks 안 regex 호출 상한(shared `A2UI_MAX_REGEX_CALLS`, too_many_regex).
+const a2uiMaxRegexCalls = 20;
+
+/// 함수 호출 트리 안 regex 호출 수(shared `a2uiCountRegexCalls`).
+int a2uiCountRegexCalls(Object? call) {
+  if (call is! Map || call['call'] is! String) return 0;
+  var n = call['call'] == 'regex' ? 1 : 0;
+  final args = call['args'];
+  if (args is Map) {
+    for (final v in args.values) {
+      if (v is List) {
+        for (final x in v) {
+          n += a2uiCountRegexCalls(x);
+        }
+      } else {
+        n += a2uiCountRegexCalls(v);
+      }
+    }
+  }
+  return n;
+}
 /// 데이터 모델 키 — 바인딩 경로 한 마디와 같은 꼴.
 final _dataKeyRe = RegExp(r'^[A-Za-z0-9_-]{1,32}$');
 final _contextKeyRe = RegExp(r'^[a-z][A-Za-z0-9_]{0,31}$');
@@ -748,6 +774,13 @@ UiCheck _checkV10(List ui, List<Map> components, bool requireInputBinding) {
       }
     }
   }
+  var regexCalls = 0;
+  for (final c in components) {
+    for (final ch in (c['checks'] as List?) ?? const []) {
+      if (ch is Map) regexCalls += a2uiCountRegexCalls(ch['condition']);
+    }
+  }
+  if (regexCalls > a2uiMaxRegexCalls) return const UiCheck.fail('too_many_regex');
   if (ui.length == 3) {
     final create = (ui[0] as Map)['createSurface'] as Map;
     final dm = (ui[2] as Map)['updateDataModel'] as Map;
@@ -758,7 +791,7 @@ UiCheck _checkV10(List ui, List<Map> components, bool requireInputBinding) {
 }
 
 /// `{path}` 꼴 바인딩 — 키는 path 하나, 경로 규칙([a2uiBindingPathRe]).
-bool _binding(Object? v) => v is Map && v.length == 1 && v['path'] is String && a2uiBindingPathRe.hasMatch(v['path'] as String);
+bool _binding(Object? v) => v is Map && v.length == 1 && v['path'] is String && a2uiBindingPathOk(v['path'] as String);
 
 bool _finite(Object? v) => v is num && v.isFinite;
 
@@ -929,6 +962,7 @@ bool a2uiRegexPatternSafe(String p) {
     return (true, e.runes.first, e == '-', k + 1);
   }
 
+  if (at(0) != '^') return false;
   while (i < n) {
     final c = cs[i];
     if (c == '(') {
@@ -946,6 +980,7 @@ bool a2uiRegexPatternSafe(String p) {
       i += 1;
       quantifiable = false;
     } else if (c == '|') {
+      if (alts.length < 2) return false;
       alts[alts.length - 1] += 1;
       i += 1;
       quantifiable = false;
@@ -1050,7 +1085,7 @@ bool _literalArg(_Arg r, Object? a) {
     case _Arg.string1000:
       // formatString: `${/path}` 칸만. 칸 안이 경로가 아니거나 닫히지 않은 `${` 는 거절.
       if (a is! String || _len(a) > 1000) return false;
-      if (_slotRe.allMatches(a).any((m) => !a2uiBindingPathRe.hasMatch(m.group(1)!))) return false;
+      if (_slotRe.allMatches(a).any((m) => !a2uiBindingPathOk(m.group(1)!))) return false;
       return !a.replaceAll(_slotRe, '').contains(r'${');
     case _Arg.decimals:
       return a is int && a >= 0 && a <= 10;

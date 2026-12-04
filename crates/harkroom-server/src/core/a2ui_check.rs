@@ -1742,7 +1742,32 @@ pub fn binding_path_ok(p: &str) -> bool {
             (1..=32).contains(&s.len())
                 && s.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                && !BINDING_PATH_RESERVED.contains(s)
         })
+}
+
+/// 바인딩 경로에 쓸 수 없는 마디(shared `A2UI_BINDING_PATH_RESERVED`).
+const BINDING_PATH_RESERVED: [&str; 3] = ["__proto__", "constructor", "prototype"];
+
+/// 그림 하나의 checks 안 regex 호출 상한(shared `A2UI_MAX_REGEX_CALLS`, too_many_regex).
+const REGEX_CALLS_MAX: usize = 20;
+
+/// 함수 호출 트리 안 regex 호출 수(shared `a2uiCountRegexCalls`).
+fn count_regex_calls(call: &Value) -> usize {
+    let Some(name) = call.get("call").and_then(Value::as_str) else {
+        return 0;
+    };
+    let own = usize::from(name == "regex");
+    own + call
+        .get("args")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|m| m.values())
+        .map(|v| match v {
+            Value::Array(a) => a.iter().map(count_regex_calls).sum(),
+            _ => count_regex_calls(v),
+        })
+        .sum::<usize>()
 }
 
 /// 함수가 놓인 자리(shared `CallPlace`).
@@ -1920,6 +1945,9 @@ fn regex_pattern_safe(p: &str) -> bool {
             }
         }};
     }
+    if at(0) != Some('^') {
+        return false;
+    }
     while i < n {
         let c = cs[i];
         match c {
@@ -1945,6 +1973,9 @@ fn regex_pattern_safe(p: &str) -> bool {
                 quantifiable = false;
             }
             '|' => {
+                if alts.len() < 2 {
+                    return false;
+                }
                 if let Some(last) = alts.last_mut() {
                     *last += 1;
                 }
@@ -2371,6 +2402,19 @@ fn check_v10(ui: &Value, comps: &[&Map<String, Value>], tier: UiTier) -> Result<
                 }
             }
         }
+    }
+    let regex_calls: usize = comps
+        .iter()
+        .flat_map(|c| {
+            c.get("checks")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        })
+        .map(|ch| count_regex_calls(&ch["condition"]))
+        .sum();
+    if regex_calls > REGEX_CALLS_MAX {
+        return Err(reject("too_many_regex"));
     }
     if let Some(dm) = ui.get(2)
         && !data_model_ok(&dm["updateDataModel"]["value"])
@@ -2996,6 +3040,8 @@ mod tests {
             format!("export const A2UI_MAX_CALL_DEPTH = {FUNCTION_DEPTH_MAX};"),
             format!("export const A2UI_REGEX_PATTERN_MAX = {REGEX_PATTERN_MAX};"),
             format!("export const A2UI_REGEX_REPEAT_MAX = {REGEX_REPEAT_MAX};"),
+            format!("export const A2UI_MAX_REGEX_CALLS = {REGEX_CALLS_MAX};"),
+            "export const A2UI_BINDING_PATH_RESERVED: readonly string[] = ['__proto__', 'constructor', 'prototype'];".to_string(),
             format!("export const A2UI_FORMAT_STRING_MAX = {FORMAT_STRING_MAX};"),
             "export const A2UI_BINDING_PATH_RE = /^(\\/[A-Za-z0-9_-]{1,32}){1,4}$/;".to_string(),
             "export const A2UI_SLIDER_MAX_STEPS = 10_000;".to_string(),
