@@ -9,7 +9,7 @@
 //! **이 묶음은 아무것도 쓰지 않는다** — TS 도 이 거절들에서는 쓰지 않는다(감사 줄 없음). 그래서 쓰기 권한 표가 없고 읽기 풀로만 답한다.
 //!
 //! - **TS 로 넘기는 것**(`None`): zod 가 받지 않을 인자 · 받아들여지는 규칙·저장소·명령
-//!   (이미 있는 grant·기다리는 요청·하루 상한·요청 줄·카드 글은 TS) · 머리가 `gh`·`git` 인 Bash 규칙(`checkGh`·`checkGitPush`) ·
+//!   (이미 있는 grant·기다리는 요청·요청 줄·카드 글은 TS) · 머리가 `gh`·`git` 인 Bash 규칙(`checkGh`·`checkGitPush`) ·
 //!   ASCII 밖 글자가 든 규칙·저장소(JS `trim`·`toLowerCase` 와 맞추지 않는다) · DB 오류.
 use super::tools::err;
 use crate::auth::Account;
@@ -816,7 +816,7 @@ fn refusal(code: &'static str) -> String {
 }
 
 /// P6-2a — [`answer`] 가 `None`(받아들여지는 tool·merge 요청)일 때 TS `raisePermission`·`openPermissionRequest` 를 대신한다:
-/// 이미 있는 grant → `alreadyGranted` / 기다리는 요청 → `existing` / 그 밖은 하루 상한 → 요청 줄 → 감사 → 카드 글 → 잇기 → 푸시를
+/// 이미 있는 grant → `alreadyGranted` / 기다리는 요청 → `existing` / 그 밖은 요청 줄 → 감사 → 카드 글 → 잇기 → 푸시를
 /// **카드 글과 같은 tx** 로, 커밋 뒤 대체된 옛 카드 닫기(P6-2b). 위임 있는 턴이면 요청 줄에 `mandate_id`, 카드에 위임장 칩·[이 위임장 동안]
 /// 선택지(P6-2b). 대체한 옛 카드가 묶음에 담겨 있으면 새 카드를 그 묶음의 줄로 옮긴다(0-1 ④). `None`(→ TS): kind=command · ASCII 밖 · 쓰기/읽기 칸 없음 ·
 /// 글 올리기 풀 없음 · DB 오류.
@@ -1086,7 +1086,7 @@ pub async fn accept(
     )))
 }
 
-/// 요청 줄(하루 상한 → insert → supersede → 감사) → meta 의 requestId → 잇기 → 푸시를 카드 글과 같은 tx 에서(머지 거절 카드와 같은 꼴).
+/// 요청 줄(insert → supersede → 감사) → meta 의 requestId → 잇기 → 푸시를 카드 글과 같은 tx 에서(머지 거절 카드와 같은 꼴).
 #[derive(Debug)]
 struct RequestHook<'a> {
     req: crate::core::permission_card::NewRequest<'a>,
@@ -1105,14 +1105,10 @@ impl crate::core::msg_post::BeforeCommit for RequestHook<'_> {
         message_id: &'b str,
         notified: &'b std::collections::HashSet<String>,
     ) -> crate::core::msg_post::BeforeCommitFuture<'b> {
-        use super::message_ask::{DENIAL_CARD_PATCH_SQL, denial_hook_outcome, denial_needs_push};
+        use super::message_ask::{DENIAL_CARD_PATCH_SQL, denial_needs_push};
         use crate::core::permission_card as pc;
         Box::pin(async move {
-            let opened = pc::open_request(tx, &self.req).await?;
-            let request_id = match denial_hook_outcome(opened) {
-                Ok(id) => id,
-                Err(rej) => return Ok(Some(rej)),
-            };
+            let request_id = pc::open_request(tx, &self.req).await?;
             if let Some(d) = &self.file_digests {
                 sqlx::query(COMMAND_DIGESTS_SQL)
                     .bind(&request_id)
