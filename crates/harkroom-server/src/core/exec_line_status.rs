@@ -357,6 +357,45 @@ pub fn answer(m: &Material, device_gate: bool) -> Value {
     })
 }
 
+/// [`STATUS_SQL`] 을 읽는다. 에이전트가 없거나 보는 사람 조건이 안 맞으면 `None`(둘을 가르지 않는다).
+pub async fn material(
+    pool: &sqlx::PgPool,
+    agent_id: &str,
+    viewer: &str,
+    manage: bool,
+) -> Result<Option<Material>, sqlx::Error> {
+    let text: Option<String> = sqlx::query_scalar(STATUS_SQL)
+        .bind(agent_id)
+        .bind(viewer)
+        .bind(manage)
+        .fetch_optional(pool)
+        .await?;
+    match text {
+        None => Ok(None),
+        Some(t) => serde_json::from_str(&t)
+            .map(Some)
+            .map_err(|e| sqlx::Error::Decode(Box::new(e))),
+    }
+}
+
+/// `GET /exec/agents/{agentId}/lines` 의 답. 사람만 — 그 에이전트의 주인이거나 관리자가 아니면 `Forbidden`
+/// (에이전트가 없는 것과 가르지 않는다).
+pub async fn read(
+    pool: &sqlx::PgPool,
+    account: &crate::auth::Account,
+    auth: &crate::auth::Auth,
+    agent_id: &str,
+    device_gate: bool,
+) -> Result<Value, super::exec_combo::ComboError> {
+    use super::exec_combo::{ComboError, can_manage, human, uuid};
+    let viewer = human(account, auth)?;
+    uuid(agent_id, "agentId")?;
+    match material(pool, agent_id, viewer, can_manage(account, auth)).await? {
+        Some(m) => Ok(answer(&m, device_gate)),
+        None => Err(ComboError::Forbidden),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
