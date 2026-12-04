@@ -1920,6 +1920,24 @@ class StringsKo implements Strings {
   String cardPressRejected(String code) => '보내지 못했다 — 서버 거절: $code';
 
   @override
+  String get cardGrantErrMandateUnavailable => '이 스레드에는 위임장을 만들 수 없다 — 위임장이 끝났거나 소유자가 연 스레드가 아니다. [이번 한 번 머지]로 정한다.';
+
+  @override
+  String get cardGrantErrMandateLineFailed => '위임장에 머지 줄을 더하지 못했다. 다시 누르거나 [이번 한 번 머지]로 정한다.';
+
+  @override
+  String get cardGrantErrNotOnce => '이번 한 번으로 정할 PR·head 가 카드에 없다.';
+
+  @override
+  String cardGrantErrOther(String code) => '정하지 못했다: $code';
+
+  @override
+  String get cardGrantedOnce => '이번 한 번 허락함';
+
+  @override
+  String cardViaChat(String time) => '글로 $time';
+
+  @override
   String cardBundleRow(int n) => '질문 $n';
 
   @override

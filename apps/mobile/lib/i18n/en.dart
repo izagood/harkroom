@@ -1920,6 +1920,24 @@ class StringsEn implements Strings {
   String cardPressRejected(String code) => 'Not sent — server rejected: $code';
 
   @override
+  String get cardGrantErrMandateUnavailable => "A mandate can't be started on this thread — its mandate has ended, or the owner didn't start it. Decide with [Merge this once].";
+
+  @override
+  String get cardGrantErrMandateLineFailed => "Couldn't add the merge line to the mandate. Try again, or decide with [Merge this once].";
+
+  @override
+  String get cardGrantErrNotOnce => 'This card has no PR and head to approve just once.';
+
+  @override
+  String cardGrantErrOther(String code) => "Couldn't decide: $code";
+
+  @override
+  String get cardGrantedOnce => 'Allowed just this once';
+
+  @override
+  String cardViaChat(String time) => 'in chat $time';
+
+  @override
   String cardBundleRow(int n) => 'Question $n';
 
   @override

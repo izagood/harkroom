@@ -84,6 +84,21 @@ class CardPressRouter {
     }
   }
 
+  /// [승인]이 실제로 답할 선택지 id(`approve_mandate`→`approve_new_mandate`→`approve`). 없으면 null.
+  String? get approveOptionId => _askOption(_approveOptionIds);
+
+  /// 채운(주) 버튼인가 — 한 카드에 하나만(시안 v1 ②, 소유자 결정 W4 유지 2026-12-04). 서버가 추천한 standing 선택지
+  /// ([이 위임장 동안]·[위임장 만들고 더하기])가 있으면 그것, 없으면(위임장이 끝난 스레드·CI 카드) [이번 한 번 머지].
+  /// 데스크톱 `CardUi.grantIsPrimary` 와 같다.
+  bool grantIsPrimary(Object? grant) => switch (grant) {
+        'approve' || 'reapprove' || 'grant_7d' => true,
+        'approve_once' => approveOptionId == null,
+        _ => false,
+      };
+
+  /// 버튼 묶음 순서: 주 → 보조 → 거절(맨 끝). 데스크톱 `grantOrder` 와 같다.
+  int grantOrder(Object? grant) => grant == 'decline' ? 2 : grantIsPrimary(grant) ? 0 : 1;
+
   /// 같은 글 meta 의 선택지 id 중 [ids] 에 처음 맞는 것.
   String? _askOption(List<String> ids) {
     final ask = _meta['ask'];

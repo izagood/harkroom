@@ -112,7 +112,7 @@ void main() {
     expect(jsonEncode(s.bodies.single), contains('approve_turn'));
   });
 
-  testWidgets('③ 권한 카드: 서버 거절이면 토스트에 서버 code 를 보인다', (tester) async {
+  testWidgets('③ 권한 카드: 모르는 거절 코드는 버튼 아래 ⓘ 한 줄에 code 를 그대로 보인다(시안 v1 ③)', (tester) async {
     final card = _tree([
       {'id': 'root', 'component': 'Column', 'children': ['g']},
       {'id': 'g', 'component': 'GrantButton', 'grant': 'approve'},
@@ -127,7 +127,7 @@ void main() {
     await tester.pumpWidget(_host(CardUiView(message: m, origin: 'server_grant', tree: card, api: api)));
     await tester.tap(find.byKey(const Key('card-grant-approve')));
     await tester.pumpAndSettle();
-    expect(find.text('Not sent — server rejected: request_not_pending'), findsOneWidget);
+    expect(find.text("ⓘ Couldn't decide: request_not_pending"), findsOneWidget);
   });
 
   testWidgets('③ 권한 카드: 다른 길로 결정된 요청(status≠pending)은 버튼이 꺼진다', (tester) async {
