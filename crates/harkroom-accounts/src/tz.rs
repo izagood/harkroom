@@ -1,5 +1,7 @@
 //! IANA 시간대의 UTC 오프셋 — TS `cliUsage.ts` 의 `zonedToEpoch` 가 `Intl.DateTimeFormat` 으로 재던 값.
 //!
+//! 오퍼레이터(한도 사용률 읽기)와 러너(한도가 풀리는 때)가 같이 쓴다 — 원래 오퍼레이터의 `provider_usage/tz.rs` 였다.
+//!
 //! 새 의존(chrono-tz 등)을 들이지 않고 OS 의 zoneinfo(TZif, RFC 8536)를 직접 읽는다. 명시 전이 뒤의
 //! 시각은 파일 끝 POSIX TZ 규칙(`PST8PDT,M3.2.0,M11.1.0` 꼴, `M` 규칙만)으로 잰다. 못 읽으면 `None`
 //! — TS 가 모르는 시간대에서 `null` 을 내는 것과 같다.
@@ -8,7 +10,7 @@ use std::path::PathBuf;
 
 /// 그레고리력 날짜 → 1970-01-01 부터의 일 수(Howard Hinnant days_from_civil). `d` 가 달을 넘쳐도
 /// 선형으로 이어진다(`Date.UTC` 의 넘침과 같다).
-pub(super) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let yy = if m <= 2 { y - 1 } else { y };
     let era = yy.div_euclid(400);
     let yoe = yy - era * 400;
@@ -19,7 +21,7 @@ pub(super) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// 일 수 → (연, 월 1~12, 일).
-pub(super) fn civil_from_days(z: i64) -> (i64, i64, i64) {
+pub fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -53,7 +55,7 @@ fn zone_path(name: &str) -> Option<PathBuf> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Zone {
+pub struct Zone {
     trans: Vec<i64>,
     idx: Vec<u8>,
     offs: Vec<i64>,
@@ -82,12 +84,12 @@ fn be(b: &[u8], at: usize, n: usize) -> Option<i64> {
     })
 }
 
-pub(super) fn load(name: &str) -> Option<Zone> {
+pub fn load(name: &str) -> Option<Zone> {
     let bytes = std::fs::read(zone_path(name)?).ok()?;
     parse_tzif(&bytes)
 }
 
-pub(super) fn parse_tzif(b: &[u8]) -> Option<Zone> {
+pub fn parse_tzif(b: &[u8]) -> Option<Zone> {
     if b.get(0..4)? != b"TZif" {
         return None;
     }
@@ -258,7 +260,7 @@ impl Rule {
 
 impl Zone {
     /// UTC 시각 `t`(초)에서의 UTC 오프셋(초).
-    pub(super) fn offset_at(&self, t: i64) -> i64 {
+    pub fn offset_at(&self, t: i64) -> i64 {
         match self.trans.iter().rposition(|&x| x <= t) {
             None => match &self.rule {
                 // 전이가 하나도 없으면(slim 파일) 꼬리 규칙이 모든 시각을 맡는다.

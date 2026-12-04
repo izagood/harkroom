@@ -222,6 +222,22 @@ fn fail_carries_only_present_fields() {
 }
 
 #[test]
+fn fail_carries_wait_until_when_present() {
+    let f = Fake::with(vec![ok(json!({"message":{"seq":9}}))]);
+    let c = HarkroomMcpClient::new(&f, "v");
+    let opts = FailOpts {
+        retryable: true,
+        wait_until: Some("2026-09-28T19:00:00Z".into()),
+        ..Default::default()
+    };
+    c.fail("c", "b", None, &opts).unwrap();
+    assert_eq!(
+        f.tool_calls()[0]["arguments"],
+        json!({"channelId":"c","body":"b","retryable":true,"waitUntil":"2026-09-28T19:00:00Z"})
+    );
+}
+
+#[test]
 fn memory_and_reads() {
     let f = Fake::with(vec![
         ok(json!({"slugs":["mem/a","core"]})),

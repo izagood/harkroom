@@ -43,6 +43,9 @@ pub struct FailOpts {
     pub claude_pool_rank: Option<u32>,
     /// `account_gate` 때만 — 그 풀 안 계정 순번(1부터).
     pub claude_account_rank: Option<u32>,
+    /// 기다리면 풀리는 실패(구독 사용량 한도)의 풀리는 때 — RFC 3339. 서버가 한도 대기(`quota_wait`)로 읽는다.
+    /// 풀리는 때를 못 읽었으면 싣지 않는다(그 실패는 기다림이 아니다).
+    pub wait_until: Option<String>,
 }
 
 /// `inbox.poll` 의 임대 인자(정본 `pollInbox` 의 `lease`). 계정 순서(`claudeLane`)는 칩 ②부터 싣지 않는다.
@@ -540,6 +543,7 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
         put(&mut m, "code", &opts.code);
         put(&mut m, "laneCode", &opts.lane_code);
         put(&mut m, "mentionId", &opts.mention_id);
+        put(&mut m, "waitUntil", &opts.wait_until);
         if let Some(r) = opts.claude_pool_rank {
             m.insert("claudePoolRank".into(), json!(r));
         }

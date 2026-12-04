@@ -14,7 +14,7 @@ use crate::account_marks;
 use crate::fail_text::{account_trail_reason, fail_body_text, with_account_trail};
 use crate::mcp::{FailOpts, HarkroomMcpClient};
 use crate::mention_run::RunDeps;
-use crate::mention_settle::{FailNotice, LeaseState, SettleDeps};
+use crate::mention_settle::{FailBody, FailNotice, LeaseState, SettleDeps};
 use crate::rest::{HarkroomRestClient, LeaseOutcome, RunnerLink, TurnLease};
 use crate::turn_policy::AttemptError;
 
@@ -147,6 +147,10 @@ impl<I: MentionIo, H: MentionHooks> SettleDeps for MentionDeps<'_, I, H> {
             code: notice.code.map(str::to_string),
             lane_code: notice.lane_code.clone(),
             mention_id: Some(self.mention_id.clone()),
+            wait_until: match &notice.body {
+                FailBody::Quota { wait_until, .. } => wait_until.clone(),
+                _ => None,
+            },
             ..FailOpts::default()
         };
         self.io

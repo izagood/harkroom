@@ -93,6 +93,8 @@ pub enum FailBody {
     LeaseLost,
     Quota {
         resets_at: Option<String>,
+        /// 풀리는 때를 시각으로 읽은 값(RFC 3339) — `message.fail` 의 `waitUntil`. 글자를 못 읽으면 없다.
+        wait_until: Option<String>,
     },
     SessionConflict,
     ProviderLane {
@@ -308,8 +310,15 @@ pub fn settle(
                 None => "한도가 풀리는 시각을 읽지 못했다".to_string(),
                 Some(at) => format!("{at} 에 풀린다"),
             };
+            // 하네스가 적은 글자(`7pm (Asia/Seoul)`)를 시각으로 — 못 읽으면 지금처럼 기다림 없는 실패다.
+            let wait_until = resets_at.as_deref().and_then(|t| {
+                harkroom_accounts::reset_time::reset_wait_until(t, deps.now() as f64)
+            });
             let notice = FailNotice {
-                body: FailBody::Quota { resets_at },
+                body: FailBody::Quota {
+                    resets_at,
+                    wait_until,
+                },
                 retryable: true,
                 what: "사용량 한도로 답하지 못했다".into(),
                 reason: Some(reason),
