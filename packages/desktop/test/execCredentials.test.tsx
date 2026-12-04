@@ -196,6 +196,24 @@ describe('ThreadCredentialChips', () => {
   });
 });
 
+describe('system.credFailover', () => {
+  const line = (key: string): MessageRow => ({
+    kind: 'system', body: 'server body',
+    meta: { accountId: 'a1', credFailover: { kind: 'cred.failover', reason: 'quota', agentId: 'a1', from: { name: 'work sub', kind: 'pool' }, to: { name: 'team key', kind: 'key' } },
+      i18n: { key, args: { agentId: 'a1', from: 'work sub', to: 'team key' } } },
+  } as unknown as MessageRow);
+  const accounts = { a1: { handle: 'helper' } };
+  it('넘긴 턴을 앱 언어로 적고 기록 줄로 그린다', () => {
+    const ko = translator('ko');
+    const en = translator('en');
+    expect(systemText(line('system.credFailover.quota'), accounts, ko)).toBe('helper: 「work sub」 사용 한도 → 이 턴은 「team key」(으)로 실행');
+    expect(systemText(line('system.credFailover.keyCap'), accounts, ko)).toBe('helper: 「work sub」 키 예산 상한 → 이 턴은 「team key」(으)로 실행');
+    expect(systemText(line('system.credFailover.quota'), accounts, en)).toBe('helper: “work sub” hit its usage limit → this turn runs on “team key”');
+    expect(systemText(line('system.credFailover.keyCap'), accounts, en)).toBe('helper: “work sub” hit its key budget cap → this turn runs on “team key”');
+    expect(systemLineShape(line('system.credFailover.quota'))).toBe('record');
+  });
+});
+
 describe('system.threadCredential', () => {
   const line = (key: string): MessageRow => ({
     kind: 'system', body: 'server body',

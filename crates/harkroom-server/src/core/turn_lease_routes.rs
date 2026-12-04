@@ -233,6 +233,14 @@ pub async fn issue(
                 cause_message_id: &cause,
                 reissue: i.reissue.is_some(),
             });
+            // R2b — 넘김이 `on` 이면 이 임대에 턴이 쓸 풀·로컬 자격 줄을 적고, 넘긴 줄이면 스레드에 한 줄 남긴다(요청 밖).
+            super::cred_failover::turn_started(super::cred_failover::Turn {
+                lease_id: &i.lease_id,
+                agent_id: &agent_id,
+                operator_id: &operator_id,
+                channel_id: &i.channel_id,
+                thread_root_id: &i.thread_root_id,
+            });
             let mut lease = json!({
                 "id": i.lease_id, "token": i.token, "channelId": i.channel_id,
                 "threadRootId": i.thread_root_id, "expiresAt": i.expires_at,

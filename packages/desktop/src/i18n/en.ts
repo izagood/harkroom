@@ -5135,6 +5135,8 @@ export const en = {
   'system.permission.approvedByUser': '🔓 {actorId} approved a permission request from {agentId} (not the owner) · {kind} {target} · revoke it in Settings › Agents · {ownerId}',
   'system.operator.outdated': "⬆️ The operator on “{operatorName}” ({version}) is older than this server's minimum ({min}), so it can't take new turns — update the app on that device.",
   'system.operator.outdatedUnknown': "⬆️ The operator on “{operatorName}” didn't report a version, so it can't take new turns (minimum {min}) — update the app on that device.",
+  'system.credFailover.quota': '{agentId}: “{from}” hit its usage limit → this turn runs on “{to}”',
+  'system.credFailover.keyCap': '{agentId}: “{from}” hit its key budget cap → this turn runs on “{to}”',
   'system.skill.proposed': 'Skill proposed: {slug} — waiting for approval.',
   'system.skill.proposedFlagged': 'Skill proposed: {slug} — waiting for approval.\n⚠️ It was flagged by the write check ({reason}). Check the body before approving.',
   'system.chatApproval.negated': '⚠️ Not approved: the message says no, wait or cancel, so nothing was decided.',

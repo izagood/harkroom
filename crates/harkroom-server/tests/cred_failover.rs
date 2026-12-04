@@ -125,6 +125,18 @@ async fn lease_credential(pool: &PgPool, lease: &str) -> Option<String> {
         .unwrap()
 }
 
+/// 그 스레드에 선 넘김 줄 수.
+async fn failover_lines(pool: &PgPool, root: &str) -> i64 {
+    sqlx::query_scalar(
+        "select count(*) from message where thread_root_id = $1::uuid \
+            and kind = 'system' and meta -> 'credFailover' ->> 'kind' = 'cred.failover'",
+    )
+    .bind(root)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -160,6 +172,12 @@ async fn a_limited_row_fails_over_to_the_next_row_without_pinning() {
     };
     let pool = PgPool::connect(&url).await.unwrap();
     cf::enable(cf::Mode::On);
+    // 넘김 줄(C4) — 넘긴 턴마다 그 스레드에 시스템 줄 하나.
+    cf::enable_line(harkroom_server::core::msg_post::PostState {
+        read: pool.clone(),
+        write: pool.clone(),
+        implicit_ok: true,
+    });
     let st = reveal::load_state(pool.clone())
         .await
         .unwrap()
@@ -239,6 +257,40 @@ async fn a_limited_row_fails_over_to_the_next_row_without_pinning() {
     );
     // 기동 답도 같은 줄을 고른다(러너 방식·풀 이름이 턴 답과 어긋나지 않게).
     assert_eq!(startup(&st, &bot, &op, &r1).await, "pool:beta");
+
+    // ── 2′. 넘긴 턴의 스레드에 시스템 줄이 선다 — 같은 임대로 턴 답을 다시 물어도 줄은 하나다. 기동 답은 줄을 남기지 않는다.
+    assert_eq!(failover_lines(&pool, &r1).await, 1);
+    let again = cc::turn_credential(&st, &bot, &op, &l2, "fo-tok-2")
+        .await
+        .unwrap();
+    assert_eq!(tag(&again), "pool:beta");
+    assert_eq!(failover_lines(&pool, &r1).await, 1);
+    let (kind, author, meta): (String, String, serde_json::Value) = sqlx::query_as(
+        "select kind::text, author_id::text, meta from message \
+          where thread_root_id = $1::uuid and meta ? 'credFailover'",
+    )
+    .bind(&r1)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kind, "system");
+    assert_eq!(author, bot);
+    assert_eq!(meta["credFailover"]["kind"], "cred.failover");
+    assert_eq!(meta["credFailover"]["reason"], "quota");
+    assert_eq!(meta["credFailover"]["from"]["kind"], "pool");
+    assert_eq!(meta["credFailover"]["to"]["kind"], "pool");
+    assert_eq!(meta["i18n"]["key"], "system.credFailover.quota");
+    assert_eq!(meta["i18n"]["args"]["agentId"], bot.as_str());
+    // 줄 id·주소·비밀은 줄에 없다.
+    let text = meta.to_string();
+    assert!(!text.contains(&a) && !text.contains(&b), "{text}");
+    // 같은 스레드의 다음 턴(새 임대)이 또 넘어가면 그 턴의 줄이 하나 더 선다.
+    let l2b = lease(&pool, "fo-tok-2b", &bot, &op, &owner, &ch, &r1).await;
+    let a2b = cc::turn_credential(&st, &bot, &op, &l2b, "fo-tok-2b")
+        .await
+        .unwrap();
+    assert_eq!(tag(&a2b), "pool:beta");
+    assert_eq!(failover_lines(&pool, &r1).await, 2);
 
     // ── 3. 새 스레드 — 넘겨서 고른 줄로는 고정하지 않는다(기동 답·턴 답 모두).
     let r2 = message(&pool, &ch, &owner).await;
@@ -331,4 +383,290 @@ async fn a_limited_row_fails_over_to_the_next_row_without_pinning() {
     )
     .await;
     assert_eq!(kept, "quota");
+}
+
+/// 구독 한도 알림(`cf::report_quota`) — 표지는 그 임대가 턴 답에서 받은 풀 줄에만 선다.
+#[tokio::test]
+async fn a_quota_report_marks_only_the_row_its_lease_was_given() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    cf::enable(cf::Mode::On);
+    cf::enable_limit_report();
+    let st = reveal::load_state(pool.clone())
+        .await
+        .unwrap()
+        .with_credential(true);
+    let owner = one(
+        &pool,
+        "insert into account(handle, display_name, kind, login_id, role, is_admin) \
+         values ('lr-owner', 'lr-owner', 'human', 'lr-owner', 'member', false) returning id::text",
+        &[],
+    )
+    .await;
+    let bot = one(
+        &pool,
+        "insert into account(handle, display_name, kind, role, is_admin) \
+         values ('lr-bot', 'lr-bot', 'agent', 'member', false) returning id::text",
+        &[],
+    )
+    .await;
+    run(
+        &pool,
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+        &[&bot, &owner],
+    )
+    .await;
+    let ch = one(
+        &pool,
+        "insert into channel(name, kind) values ('lr-one', 'standard') returning id::text",
+        &[],
+    )
+    .await;
+    run(
+        &pool,
+        "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+        &[&ch, &bot],
+    )
+    .await;
+    let op = one(
+        &pool,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, 'lr', 'lr-op-hash') returning id::text",
+        &[&owner],
+    )
+    .await;
+    let other_op = one(
+        &pool,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, 'lr2', 'lr-op2-hash') returning id::text",
+        &[&owner],
+    )
+    .await;
+    let a = pool_line(&pool, &op, "lr-alpha").await;
+    let b = pool_line(&pool, &op, "lr-beta").await;
+    allow(&pool, &bot, &a, "0").await;
+    allow(&pool, &bot, &b, "1").await;
+    let marks = |id: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (String, bool, bool, bool)>(
+                "select reason, until > now(), until <= now() + interval '24 hours', \
+                        noted_at between now() - interval '1 minute' and now() \
+                   from exec_credential_limit where credential_id = $1::uuid",
+            )
+            .bind(id)
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let hour = 60 * 60 * 1000;
+
+    // ── 1. 턴 답을 받기 전의 임대에는 자격이 안 적혔다 — 알려도 아무 줄에도 서지 않는다.
+    let r1 = message(&pool, &ch, &owner).await;
+    let l1 = lease(&pool, "lr-tok-1", &bot, &op, &owner, &ch, &r1).await;
+    let report = |lease: String, root: String, until: i64| {
+        let (pool, bot, ch) = (pool.clone(), bot.clone(), ch.clone());
+        async move {
+            let l = cf::ReportLease {
+                id: &lease,
+                agent_id: &bot,
+                channel_id: &ch,
+                thread_root_id: &root,
+            };
+            cf::report_quota(&pool, &l, now_ms(), until).await.unwrap()
+        }
+    };
+    assert!(!report(l1.clone(), r1.clone(), now_ms() + hour).await);
+    assert_eq!(marks(a.clone()).await, None);
+
+    // ── 2. 턴 답이 풀 줄 alpha 를 줬다 — 그 줄에만 선다. 적은 때는 서버 시각이다.
+    let a1 = cc::turn_credential(&st, &bot, &op, &l1, "lr-tok-1")
+        .await
+        .unwrap();
+    assert_eq!(tag(&a1), "pool:lr-alpha");
+    assert!(report(l1.clone(), r1.clone(), now_ms() + hour).await);
+    assert_eq!(
+        marks(a.clone()).await,
+        Some(("quota".into(), true, true, true))
+    );
+    assert_eq!(marks(b.clone()).await, None);
+    // 표지가 섰으니 다음 턴은 다음 줄로 넘어간다.
+    assert_eq!(startup(&st, &bot, &op, &r1).await, "pool:lr-beta");
+
+    // ── 3. 더 이른 때를 다시 알려도 늦은 때가 남는다. 지난 때는 적지 않는다(DB 시각으로 다시 본다).
+    let until_before: String = one(
+        &pool,
+        "select until::text from exec_credential_limit where credential_id = $1::uuid",
+        &[&a],
+    )
+    .await;
+    assert!(report(l1.clone(), r1.clone(), now_ms() + hour / 2).await);
+    let until_after: String = one(
+        &pool,
+        "select until::text from exec_credential_limit where credential_id = $1::uuid",
+        &[&a],
+    )
+    .await;
+    assert_eq!(until_before, until_after);
+    assert!(!report(l1.clone(), r1.clone(), now_ms() - hour).await);
+
+    // ── 4. 아주 먼 때는 24시간 뒤로 잘린다(표의 검사에 걸리지 않는다).
+    let l2 = lease(&pool, "lr-tok-2", &bot, &op, &owner, &ch, &r1).await;
+    let a2 = cc::turn_credential(&st, &bot, &op, &l2, "lr-tok-2")
+        .await
+        .unwrap();
+    assert_eq!(tag(&a2), "pool:lr-beta");
+    assert!(report(l2.clone(), r1.clone(), now_ms() + 1000 * hour).await);
+    assert_eq!(
+        marks(b.clone()).await,
+        Some(("quota".into(), true, true, true))
+    );
+
+    // ── 5. 그 줄이 이제 다른 기기 것이면 서지 않는다. 키 줄에도 서지 않는다.
+    unlimit(&pool, &b).await;
+    run(
+        &pool,
+        "update exec_credential set operator_id = $2::uuid where id = $1::uuid",
+        &[&b, &other_op],
+    )
+    .await;
+    assert!(!report(l2.clone(), r1.clone(), now_ms() + hour).await);
+    assert_eq!(marks(b.clone()).await, None);
+    run(
+        &pool,
+        "update exec_credential set operator_id = $2::uuid where id = $1::uuid",
+        &[&b, &op],
+    )
+    .await;
+    let key: Option<String> =
+        sqlx::query_scalar("select id::text from exec_credential where kind = 'key' limit 1")
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    if let Some(key) = key {
+        run(
+            &pool,
+            "update secret_turn_lease set credential_id = $2::uuid where id = $1::uuid",
+            &[&l2, &key],
+        )
+        .await;
+        assert!(!report(l2.clone(), r1.clone(), now_ms() + hour).await);
+        assert_eq!(marks(key).await, None);
+    }
+}
+
+/// 임대 발급 때 자격 적기(`cf::note_lease`) — 턴 답을 묻지 않는 풀 방식 턴의 임대에도 받은 줄과 넘김 줄이 남는다.
+#[tokio::test]
+async fn a_pool_turn_gets_its_row_and_line_at_lease_time() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    cf::enable(cf::Mode::On);
+    cf::enable_limit_report();
+    cf::enable_line(harkroom_server::core::msg_post::PostState {
+        read: pool.clone(),
+        write: pool.clone(),
+        implicit_ok: true,
+    });
+    let st = reveal::load_state(pool.clone())
+        .await
+        .unwrap()
+        .with_credential(true);
+    let owner = one(
+        &pool,
+        "insert into account(handle, display_name, kind, login_id, role, is_admin) \
+         values ('ln-owner', 'ln-owner', 'human', 'ln-owner', 'member', false) returning id::text",
+        &[],
+    )
+    .await;
+    let bot = one(
+        &pool,
+        "insert into account(handle, display_name, kind, role, is_admin) \
+         values ('ln-bot', 'ln-bot', 'agent', 'member', false) returning id::text",
+        &[],
+    )
+    .await;
+    run(
+        &pool,
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+        &[&bot, &owner],
+    )
+    .await;
+    let ch = one(
+        &pool,
+        "insert into channel(name, kind) values ('ln-one', 'standard') returning id::text",
+        &[],
+    )
+    .await;
+    run(
+        &pool,
+        "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+        &[&ch, &bot],
+    )
+    .await;
+    let op = one(
+        &pool,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, 'ln', 'ln-op-hash') returning id::text",
+        &[&owner],
+    )
+    .await;
+    let a = pool_line(&pool, &op, "ln-alpha").await;
+    let b = pool_line(&pool, &op, "ln-beta").await;
+    allow(&pool, &bot, &a, "0").await;
+    allow(&pool, &bot, &b, "1").await;
+
+    // ── 1. 표지가 없으면 맨 앞 줄이 임대에 적히고 줄은 서지 않는다.
+    let r1 = message(&pool, &ch, &owner).await;
+    assert_eq!(startup(&st, &bot, &op, &r1).await, "pool:ln-alpha");
+    let l1 = lease(&pool, "ln-tok-1", &bot, &op, &owner, &ch, &r1).await;
+    assert_eq!(lease_credential(&pool, &l1).await, None);
+    let noted = cf::note_lease(&pool, &bot, &op, &l1, &ch, &r1)
+        .await
+        .unwrap();
+    assert_eq!(noted.as_deref(), Some(a.as_str()));
+    assert_eq!(
+        lease_credential(&pool, &l1).await.as_deref(),
+        Some(a.as_str())
+    );
+    assert_eq!(failover_lines(&pool, &r1).await, 0);
+
+    // ── 2. 그 임대의 한도 알림은 턴 답 없이도 그 줄에 선다.
+    let l = cf::ReportLease {
+        id: &l1,
+        agent_id: &bot,
+        channel_id: &ch,
+        thread_root_id: &r1,
+    };
+    assert!(
+        cf::report_quota(&pool, &l, now_ms(), now_ms() + 60 * 60 * 1000)
+            .await
+            .unwrap()
+    );
+
+    // ── 3. 다음 턴 — 기동 답이 다음 줄로 넘기고, 임대 발급 때 그 줄이 적히며 스레드에 줄 하나가 선다. 다시 불러도 하나다.
+    assert_eq!(startup(&st, &bot, &op, &r1).await, "pool:ln-beta");
+    assert_eq!(failover_lines(&pool, &r1).await, 0);
+    let l2 = lease(&pool, "ln-tok-2", &bot, &op, &owner, &ch, &r1).await;
+    let noted = cf::note_lease(&pool, &bot, &op, &l2, &ch, &r1)
+        .await
+        .unwrap();
+    assert_eq!(noted.as_deref(), Some(b.as_str()));
+    assert_eq!(
+        lease_credential(&pool, &l2).await.as_deref(),
+        Some(b.as_str())
+    );
+    assert_eq!(failover_lines(&pool, &r1).await, 1);
+    cf::note_lease(&pool, &bot, &op, &l2, &ch, &r1)
+        .await
+        .unwrap();
+    assert_eq!(failover_lines(&pool, &r1).await, 1);
+    // 앞 턴의 임대는 그대로다.
+    assert_eq!(
+        lease_credential(&pool, &l1).await.as_deref(),
+        Some(a.as_str())
+    );
 }

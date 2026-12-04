@@ -10,7 +10,8 @@ enum SystemLineShape { record, response }
 
 // runner: 러너 알림 줄(2026-11-02) — 누구의 요청에 대한 응답이 아니라 사람 멘션의 상태다.
 // plan: 계획판 「이제 시작 가능」 줄 — 계획 상태의 기록이다.
-final RegExp _recordKey = RegExp(r'^system\.(member|threadModel|runner|plan|uiCheck)\.');
+// credFailover: 실행 자격 넘김 줄(R2b) — 그 턴이 다른 자격으로 돌았다는 기록이다.
+final RegExp _recordKey = RegExp(r'^system\.(member|threadModel|credFailover|runner|plan|uiCheck)\.');
 
 String? _i18nKey(MessageRow m) {
   final tag = m.meta['i18n'];
@@ -38,7 +39,7 @@ String systemRecordIcon(MessageRow m) {
   if (key.startsWith('system.member.added')) return '＋';
   if (key.startsWith('system.member.')) return '−';
   if (key.startsWith('system.threadModel.')) return '⚙';
-  if (key == 'system.runner.fenced') return '↪';
+  if (key == 'system.runner.fenced' || key.startsWith('system.credFailover.')) return '↪';
   if (key.startsWith('system.plan.')) return '▶';
   if (key.startsWith('system.uiCheck.')) return '☑';
   if (key.startsWith('system.runner.')) return '⏳';

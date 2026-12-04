@@ -3393,6 +3393,36 @@ async fn main() {
             ),
         }
     }
+    // 실행 자격 넘김의 스레드 줄(넘긴 턴마다 한 줄) — 넘김이 `on` 이고 글 경로·이름 읽기 칸이 있을 때만.
+    // 없으면 넘김은 줄 없이 돈다(그때마다 로그 한 줄) — 켜기 전에 이 줄이 「on」 으로 찍히는지 본다.
+    {
+        use harkroom_server::core::cred_failover as cf;
+        if cf::mode() == Some(cf::Mode::On) {
+            let missing = match &post_write {
+                Some(w) => write::missing_in(w, cf::LINE_PRIVILEGES, &[])
+                    .await
+                    .map(|m| (m, Some(w))),
+                None => Ok((Vec::new(), None)),
+            };
+            match missing {
+                Ok((m, Some(w))) if m.is_empty() => {
+                    cf::enable_line(harkroom_server::core::msg_post::PostState {
+                        read: state.pool.clone(),
+                        write: w.clone(),
+                        implicit_ok,
+                    });
+                    eprintln!("front: credential failover line on");
+                }
+                Ok((_, None)) => {
+                    eprintln!("front: credential failover line off — no post path")
+                }
+                Ok((m, _)) => {
+                    eprintln!("front: credential failover line off — missing privileges {m:?}")
+                }
+                Err(_) => eprintln!("front: credential failover line off — privilege check failed"),
+            }
+        }
+    }
     if ask_owner_notice.is_some() {
         eprintln!(
             "front: permission non-owner approve core on (wired: {})",
@@ -6143,6 +6173,19 @@ async fn enable_cred_failover(pool: &sqlx::PgPool) {
                 if mode == cf::Mode::On { "on" } else { "shadow" }
             );
             cf::enable(mode);
+            // 풀·로컬 방식 턴은 턴 답을 묻지 않는다 — 임대 발급 때 받은 줄과 넘김 줄을 남긴다(`on` 만).
+            if mode == cf::Mode::On {
+                cf::enable_lease_note(pool.clone());
+            }
+            // 구독 한도 알림(`POST /agent/exec-combo/credential/limit`)은 임대에 적힌 자격 줄을 읽는다 — 그 권한이 없으면
+            // 넘김은 그대로 두고 알림만 적지 않는다.
+            match write::missing_in(pool, cf::LIMIT_REPORT_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => cf::enable_limit_report(),
+                Ok(m) => eprintln!("front: credential limit report off — missing privileges {m:?}"),
+                Err(_) => {
+                    eprintln!("front: credential limit report off — privilege check failed")
+                }
+            }
         }
         Ok(m) => eprintln!("front: credential failover off — missing privileges {m:?}"),
         Err(_) => eprintln!("front: credential failover off — privilege check failed"),
