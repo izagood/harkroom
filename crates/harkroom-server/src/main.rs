@@ -1117,6 +1117,7 @@ async fn main() {
                         if credential {
                             // 자격 고르기(`agent.call` 의 credentialId)·자격 목록(modelOptions)·사람 길이 이 풀로 판정한다.
                             xc::enable(w.clone());
+                            enable_cred_failover(w).await;
                         }
                         Some(st.with_credential(credential))
                     }
@@ -6125,6 +6126,26 @@ async fn enable_root_budget(pool: &sqlx::PgPool) {
         }
         Ok(m) => eprintln!("front: root budget off — missing privileges {m:?}"),
         Err(_) => eprintln!("front: root budget off — privilege check failed"),
+    }
+}
+
+/// 실행 자격 넘김 — 스위치(`HARKROOM_CRED_FAILOVER`, 기본 off)가 켜져 있고 한도 표지 표의 권한이 다 있을 때만.
+/// `shadow` 는 넘겼을 판정만 적고, `on` 은 한도인 줄을 건너뛰어 허용 목록의 다음 줄로 답한다.
+async fn enable_cred_failover(pool: &sqlx::PgPool) {
+    use harkroom_server::core::cred_failover as cf;
+    let Some(mode) = cf::mode_from_env() else {
+        return;
+    };
+    match write::missing_in(pool, cf::CRED_FAILOVER_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!(
+                "front: credential failover on ({})",
+                if mode == cf::Mode::On { "on" } else { "shadow" }
+            );
+            cf::enable(mode);
+        }
+        Ok(m) => eprintln!("front: credential failover off — missing privileges {m:?}"),
+        Err(_) => eprintln!("front: credential failover off — privilege check failed"),
     }
 }
 
