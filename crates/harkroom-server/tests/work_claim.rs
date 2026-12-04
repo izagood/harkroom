@@ -12,13 +12,9 @@ use sqlx::PgPool;
 struct Db {
     admin: PgPool,
     w: PgPool,
-    /// 이 파일의 시험은 한 번에 하나만 돈다([`GATE`]).
-    _gate: tokio::sync::MutexGuard<'static, ()>,
 }
 
-/// 쓰기 역할은 연결 수가 묶여 있다(`scripts/db-tests.sh` 의 `connection limit`). 동시 잡기 시험이 연결을 여럿 쓰므로
-/// 시험들이 나란히 돌면 그 한도를 넘는다 — 이 파일의 시험을 한 줄로 세우고 풀 크기도 한도 아래로 둔다.
-static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// 쓰기 역할은 연결 수가 묶여 있다(`scripts/db-test-runner.sh` 의 `connection limit 8`) — 동시 잡기 시험이 연결을 여럿 쓰므로 풀 크기를 한도 아래로 둔다.
 const WRITE_POOL_MAX: u32 = 6;
 
 async fn db() -> Option<Db> {
@@ -28,7 +24,6 @@ async fn db() -> Option<Db> {
     };
     let write_url =
         std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or_else(|_| url.clone());
-    let gate = GATE.lock().await;
     let admin = PgPool::connect(&url).await.unwrap();
     let w = sqlx::postgres::PgPoolOptions::new()
         .max_connections(WRITE_POOL_MAX)
@@ -39,11 +34,7 @@ async fn db() -> Option<Db> {
         .await
         .unwrap();
     assert!(missing.is_empty(), "{missing:?}");
-    Some(Db {
-        admin,
-        w,
-        _gate: gate,
-    })
+    Some(Db { admin, w })
 }
 
 async fn account(admin: &PgPool, kind: &str, handle: &str) -> String {

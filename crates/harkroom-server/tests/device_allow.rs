@@ -4,10 +4,6 @@
 use harkroom_server::core::device_allow::{DEVICE_ALLOW_PRIVILEGES, list, sync_with};
 use sqlx::PgPool;
 
-/// 이 파일의 두 시험은 같은 DB 에서 병렬로 돈다. 첫 시험의 전체 맞추기(`sync_with(None)`)는 모든 에이전트의 줄을 배정대로 되돌려
-/// 옆 시험이 방금 더한 줄까지 지우므로, 둘을 한 줄로 세운다.
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 async fn account(admin: &PgPool, kind: &str, tag: &str) -> String {
     sqlx::query_scalar(
         "insert into account (kind, handle, display_name, login_id) \
@@ -62,7 +58,6 @@ async fn follows_assignment_and_applies_the_personal_rule() {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
     };
-    let _one = ONE_AT_A_TIME.lock().await;
     let write_url =
         std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or_else(|_| url.clone());
     let admin = PgPool::connect(&url).await.unwrap();
@@ -169,7 +164,6 @@ async fn extra_devices_are_added_only_when_they_can_run_the_agent() {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
     };
-    let _one = ONE_AT_A_TIME.lock().await;
     let write_url =
         std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or_else(|_| url.clone());
     let admin = PgPool::connect(&url).await.unwrap();
