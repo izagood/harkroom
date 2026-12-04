@@ -181,6 +181,22 @@ describe('v10 regex 평가 — 안전한 부분집합만', () => {
     expect(call('^b+$')).toBe(false);
     expect(call('^(a+)+$')).toBe(false);
     expect(call('(?i)A')).toBe(false);
+    expect(call('a+')).toBe(false);
+    expect(call('^a|b')).toBe(false);
+  });
+
+  it('같은 (패턴, 값)은 메모에서 꺼낸다 — 값이 바뀔 때만 다시 평가', async () => {
+    const { regexTest } = await import('../src/components/A2uiV10');
+    const spy = vi.spyOn(RegExp.prototype, 'test');
+    try {
+      expect(regexTest('^[a-z]{1,9}$', 'memo')).toBe(true);
+      expect(regexTest('^[a-z]{1,9}$', 'memo')).toBe(true);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(regexTest('^[a-z]{1,9}$', 'Memo')).toBe(false);
+      expect(spy).toHaveBeenCalledTimes(2);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

@@ -1,5 +1,6 @@
 import { createContext, useContext, useId, useState, type ReactNode } from 'react';
 import {
+  A2UI_BINDING_PATH_RESERVED,
   A2UI_INPUT_COMPONENTS,
   A2UI_TEXT_FIELD_DEFAULT_MAX_LENGTH,
   a2uiRegexPatternSafe,
@@ -59,8 +60,8 @@ export function getPath(data: DataModel, path: string): A2uiDataModelValue | und
   return cur;
 }
 
-/** 객체 원형을 건드리는 경로 예약어 — 이런 칸은 쓰지 않는다(security n3). */
-const RESERVED_SEGS = new Set(['__proto__', 'constructor', 'prototype']);
+/** 객체 원형을 건드리는 경로 예약어 — 계약도 거절하지만 렌더러도 이런 칸은 쓰지 않는다(security n3). */
+const RESERVED_SEGS = new Set(A2UI_BINDING_PATH_RESERVED);
 
 /** 불변 갱신 — 중간 칸이 없거나 객체가 아니면 새 객체로 만든다. 경로 예약어가 섞이면 바꾸지 않는다. */
 export function setPath(data: DataModel, path: string, v: A2uiDataModelValue): DataModel {
@@ -150,6 +151,22 @@ function parseDate(v: Val): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+/** regex 결과 메모 — 그릴 때마다 같은 (패턴, 값)을 다시 돌리지 않는다. 값이 바뀐 칸만 새로 평가된다. */
+const REGEX_MEMO = new Map<string, boolean>();
+const REGEX_MEMO_MAX = 256;
+export function regexTest(pattern: string, v: string): boolean {
+  const key = `${pattern}\u0000${v}`;
+  const hit = REGEX_MEMO.get(key);
+  if (hit !== undefined) return hit;
+  const r = new RegExp(pattern, 'u').test(v);
+  if (REGEX_MEMO.size >= REGEX_MEMO_MAX) {
+    const oldest = REGEX_MEMO.keys().next().value;
+    if (oldest !== undefined) REGEX_MEMO.delete(oldest);
+  }
+  REGEX_MEMO.set(key, r);
+  return r;
+}
+
 /** 함수 하나를 평가한다. 모르는 이름·깊이 초과·예외는 undefined(그리지 않음 / 검사는 실패). */
 export function evalCall(ctx: A2uiDataCtx, c: A2uiFunctionCall, locale: string, depth: number): Val {
   if (depth > 4) return undefined;
@@ -165,8 +182,7 @@ export function evalCall(ctx: A2uiDataCtx, c: A2uiFunctionCall, locale: string, 
         // 계약의 안전한 부분집합만 평가한다(옛 서버가 저장한 패턴이 와도). 아니면·예외면 검사 실패.
         const pattern = String(a.pattern);
         if (!a2uiRegexPatternSafe(pattern)) return false;
-        const v = asText(operand(ctx, a.value));
-        return new RegExp(pattern, 'u').test(v);
+        return regexTest(pattern, asText(operand(ctx, a.value)));
       }
       case 'length': {
         const n = [...asText(operand(ctx, a.value))].length;
