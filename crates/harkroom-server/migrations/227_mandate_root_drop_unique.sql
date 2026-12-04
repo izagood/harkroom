@@ -1,0 +1,11 @@
+-- 위임장 머리 글 유일 조건 넓히기의 둘째 단계(contract). 133 의 `mandate_root_message_id_key UNIQUE (root_message_id)` 를 지운다.
+--
+-- 왜: 위임장이 끝난 스레드(7일 쉼·소유자가 끝냄)에서 카드 승인으로 새 위임장을 세운다(S2 B). 끝난 행은 기록으로 남기고, 살아 있는
+-- (ended_at is null) 행만 223 의 부분 unique index `mandate_root_live_uidx` 로 머리 글당 하나로 묶는다.
+--
+-- 전제: 223 이 들어간 판(그 판부터 위임장 insert 가 모두 `on conflict (root_message_id) where ended_at is null` 이다)이 운영에 올라 있어야
+-- 한다. 그보다 옛 판의 `on conflict (root_message_id)` 는 이 제약이 없으면 42P10 으로 실패한다 — 그러니 이 마이그레이션 뒤에는 223 이전
+-- 판으로 되돌리지 않는다.
+--
+-- 되돌리기: 제약 다시 걸기는 머리 글 하나에 위임장 행이 둘 이상 생기기 전까지만 된다(끝난 위임장 스레드에 새 위임장이 서면 안 된다).
+alter table mandate drop constraint if exists mandate_root_message_id_key;

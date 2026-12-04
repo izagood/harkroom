@@ -1169,18 +1169,19 @@ async fn approve_refusals_write_nothing() {
     assert_eq!(mandates, 0, "merge: 위임장 키가 적혔다");
 }
 
-/// 223(머리 글 유일 조건 넓히기 첫 단계): 133 제약과 부분 unique `mandate_root_live_uidx` 가 함께 있을 때
-/// 옛 SQL(`on conflict (root_message_id)`)과 새 SQL(`… where ended_at is null`)이 **둘 다** 돈다 — 롤링 배포 중 옛 파드·새 파드가 겹쳐도
-/// 위임장 insert 가 깨지지 않는다는 근거. 새 SQL 은 골든 조각 그대로 쓰고, 옛 SQL 은 그 조건만 뺀 꼴이다.
+/// 227(머리 글 유일 조건 넓히기 둘째 단계): 133 제약 `mandate_root_message_id_key` 가 빠지고 부분 unique `mandate_root_live_uidx` 만
+/// 남은 뒤에도 위임장 insert 골든 세 문장(`… on conflict (root_message_id) where ended_at is null …`)이 돈다. 살아 있는 행과는 부딪혀
+/// 행이 하나로 남고, 끝난 행만 있는 머리에는 **새 행이 선다**(S2 B). 223 이전 꼴(조건 없는 `on conflict (root_message_id)`)은 더는
+/// 돌지 않는다 — 그래서 227 뒤에는 223 이전 판으로 되돌리지 않는다(마이그레이션 머리 주석).
 #[tokio::test]
-async fn mandate_root_conflict_old_and_new_both_run() {
+async fn mandate_root_conflict_after_unique_dropped() {
     let Some(url) = db_url() else { return };
     let pool = PgPool::connect(&url).await.unwrap();
     let f = fixture(&pool, "list").await;
     let golden: Value = serde_json::from_str(include_str!("../golden/sql_fragments.json")).unwrap();
     let idx: Vec<String> = sqlx::query_scalar(
         "select indexname::text from pg_indexes where tablename = 'mandate' \
-           and indexname in ('mandate_root_live_uidx', 'mandate_root_message_id_idx') order by 1",
+           and indexname in ('mandate_root_live_uidx', 'mandate_root_message_id_idx', 'mandate_root_message_id_key') order by 1",
     )
     .fetch_all(&pool)
     .await
@@ -1189,80 +1190,96 @@ async fn mandate_root_conflict_old_and_new_both_run() {
         idx,
         ["mandate_root_live_uidx", "mandate_root_message_id_idx"]
     );
+    let new_root = || {
+        let (pool, channel, owner) = (pool.clone(), f.channel.clone(), f.owner.clone());
+        async move {
+            sqlx::query_scalar::<_, String>(
+            "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, '@a go', 'user') returning id::text",
+        )
+        .bind(channel)
+        .bind(owner)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        }
+    };
+    let count = |root: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "select count(*) from mandate where root_message_id = $1::uuid",
+            )
+            .bind(&root)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
     for key in [
         "card_thread_insert",
         "mandate_root_insert",
         "mandate_keyless_insert",
     ] {
-        let new = golden[key].as_str().unwrap().to_string();
+        let sql = golden[key].as_str().unwrap().to_string();
         assert!(
-            new.contains("on conflict (root_message_id) where ended_at is null do"),
+            sql.contains("on conflict (root_message_id) where ended_at is null do"),
             "{key}"
         );
-        let old = new.replace(" where ended_at is null do", " do");
-        for (form, sql) in [("new", &new), ("old", &old)] {
-            let root: String = sqlx::query_scalar(
-                "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, '@a go', 'user') returning id::text",
-            )
-            .bind(&f.channel)
-            .bind(&f.owner)
-            .fetch_one(&pool)
+        let run = |root: String, at: &'static str| {
+            let pool = pool.clone();
+            let sql = sql.clone();
+            let owner = f.owner.clone();
+            let channel = f.channel.clone();
+            async move {
+                let mut q = sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .bind(owner.clone())
+                    .bind(root)
+                    .bind(channel)
+                    .bind(at);
+                if key != "mandate_keyless_insert" {
+                    q = q.bind(owner);
+                }
+                q.fetch_all(&pool).await
+            }
+        };
+        let root = new_root().await;
+        // 처음은 새로 넣고, 같은 머리로 다시 하면 살아 있는 행과 부딪혀(update·nothing) 행은 하나뿐이다.
+        for round in 0..2 {
+            let r = run(root.clone(), "2026-12-04T00:00:00Z").await;
+            assert!(r.is_ok(), "{key} round {round}: {r:?}");
+        }
+        assert_eq!(count(root.clone()).await, 1, "{key}");
+        // 끝난 행만 있는 머리: 이제 끝난 행과 부딪히지 않고 새 살아 있는 행이 선다.
+        sqlx::query("update mandate set ended_at = now() where root_message_id = $1::uuid")
+            .bind(&root)
+            .execute(&pool)
             .await
             .unwrap();
-            // 처음은 새로 넣고, 같은 머리로 다시 하면 충돌 갈래(update·nothing)로 간다 — 행은 하나뿐이어야 한다.
-            for round in 0..2 {
-                let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
-                    .bind(&f.owner)
-                    .bind(&root)
-                    .bind(&f.channel)
-                    .bind("2026-12-04T00:00:00Z");
-                if key != "mandate_keyless_insert" {
-                    q = q.bind(&f.owner);
-                }
-                let r = q.fetch_all(&pool).await;
-                assert!(r.is_ok(), "{key} {form} round {round}: {r:?}");
-            }
-            let n: i64 =
-                sqlx::query_scalar("select count(*) from mandate where root_message_id = $1::uuid")
-                    .bind(&root)
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
-            assert_eq!(n, 1, "{key} {form}");
-            // 끝난 행이 있는 머리: 133 제약이 남아 있는 동안은 새 꼴도 지금처럼 그 끝난 행과 부딪혀야 한다
-            // (23505 가 아니고, 새 행이 서지 않고, card_thread_insert 는 ended=true).
-            sqlx::query("update mandate set ended_at = now() where root_message_id = $1::uuid")
-                .bind(&root)
-                .execute(&pool)
-                .await
-                .unwrap();
-            let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
-                .bind(&f.owner)
-                .bind(&root)
-                .bind(&f.channel)
-                .bind("2026-12-04T00:01:00Z");
-            if key != "mandate_keyless_insert" {
-                q = q.bind(&f.owner);
-            }
-            let rows = q.fetch_all(&pool).await;
-            assert!(rows.is_ok(), "{key} {form} ended: {rows:?}");
-            let rows = rows.unwrap();
-            let n: i64 =
-                sqlx::query_scalar("select count(*) from mandate where root_message_id = $1::uuid")
-                    .bind(&root)
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
-            assert_eq!(n, 1, "{key} {form} ended");
-            match key {
-                "card_thread_insert" => {
-                    use sqlx::Row as _;
-                    assert_eq!(rows.len(), 1, "{key} {form} ended");
-                    assert!(rows[0].get::<bool, _>("ended"), "{key} {form} ended flag");
-                }
-                "mandate_keyless_insert" => assert!(rows.is_empty(), "{key} {form} ended"),
-                _ => {}
-            }
+        let rows = run(root.clone(), "2026-12-04T00:01:00Z").await;
+        assert!(rows.is_ok(), "{key} ended: {rows:?}");
+        let rows = rows.unwrap();
+        assert_eq!(count(root.clone()).await, 2, "{key} ended → 새 행");
+        assert_eq!(rows.len(), 1, "{key} ended");
+        if key == "card_thread_insert" {
+            use sqlx::Row as _;
+            assert!(!rows[0].get::<bool, _>("ended"), "{key} ended flag");
+            assert!(rows[0].get::<bool, _>("inserted"), "{key} inserted");
         }
+        // 223 이전 꼴은 제약이 없어 PG 가 충돌 대상을 찾지 못한다(42P10).
+        let old = sql.replace(" where ended_at is null do", " do");
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(old))
+            .bind(&f.owner)
+            .bind(new_root().await)
+            .bind(&f.channel)
+            .bind("2026-12-04T00:02:00Z");
+        if key != "mandate_keyless_insert" {
+            q = q.bind(&f.owner);
+        }
+        let err = q.fetch_all(&pool).await.expect_err("223 이전 꼴");
+        assert_eq!(
+            err.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("42P10"),
+            "{key} old form"
+        );
     }
 }
