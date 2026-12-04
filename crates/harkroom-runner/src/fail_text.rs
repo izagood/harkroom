@@ -41,7 +41,7 @@ pub fn session_conflict_notice() -> String {
 pub fn provider_lane_notice(code: &str) -> String {
     if code == KEY_CAP_CODE {
         return "(이 API 키의 하루 사용 상한에 닿아 이 턴을 띄우지 않았습니다 — 설정은 고칠 것이 없습니다. \
-                상한은 한국 시각 자정에 풀립니다. 그 뒤에 다시 불러 주세요.)"
+                상한은 한국 시각 자정에 풀립니다.)"
             .into();
     }
     if provider_lane_recallable(code) {

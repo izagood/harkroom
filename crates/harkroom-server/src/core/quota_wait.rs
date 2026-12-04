@@ -3,6 +3,7 @@
 //! (`turn.wake` 와 같은 꼴)을 세운다. 턴 끝 판정은 걸린 예약을 기다림으로 읽는다(`turn_end_judge`).
 //!
 //! 스위치 `HARKROOM_QUOTA_WAIT=on`(기본 꺼짐). 꺼져 있으면 실패 글은 지금처럼 의무를 닫는다.
+//! 사람의 새 발화 없이 이어진 대기가 `turn.wake` 의 연속 상한(20)에 닿으면 더 기다리지 않고 지금처럼 닫는다([`capped`]).
 //! 풀리는 때는 서버가 정한다 — 러너가 실은 값은 [`MIN_WAIT_MS`]~[`MAX_WAIT_MS`] 안으로 자른다(턴이 스스로 건 예약의 상한과 같다).
 
 use super::audience::audience_for;
@@ -92,6 +93,24 @@ pub fn line_meta(w: Wait, wake_at: &str) -> Map<String, Value> {
 pub const PENDING_SQL: &str = "select exists (select 1 from agent_wake k join message m on m.id = k.message_id \
      where k.account_id = $1::uuid and k.fired_at is null and k.canceled_at is null \
        and coalesce(m.thread_root_id, m.id) = $2::uuid and m.meta->'wake' ? 'quotaWait')";
+
+/// 이 스레드에서 사람의 새 발화 없이 이미 연속 상한만큼 기다렸는가 — `turn.wake` 와 같은 셈·같은 상한이다
+/// (한도 대기 줄도 kind `wake` 라 같은 수에 든다). 닿았으면 더 기다리지 않고 실패로 닫아 사람에게 보인다.
+/// 못 읽으면 닿은 것으로 본다 — 상한 없는 되풀이 깨움보다 닫는 쪽이 안전하다.
+pub async fn capped(pool: &sqlx::PgPool, thread: &str, agent: &str) -> bool {
+    let n: sqlx::Result<i32> = sqlx::query_scalar(super::mcp::turn_wake::consecutive_sql())
+        .bind(thread)
+        .bind(agent)
+        .fetch_one(pool)
+        .await;
+    match n {
+        Ok(n) => n >= super::mcp::turn_wake::MAX_CONSECUTIVE_WAKES,
+        Err(e) => {
+            eprintln!("quota wait: consecutive wake count for {thread} failed: {e}");
+            true
+        }
+    }
+}
 
 /// 예약 행 — `$1` 담당, `$2` 채널, `$3` 대기 줄, `$4` 깨울 시각(대기 줄 meta 의 `wakeAt` 과 같은 값).
 const WAKE_SQL: &str = "insert into agent_wake (account_id, channel_id, message_id, wake_at) \

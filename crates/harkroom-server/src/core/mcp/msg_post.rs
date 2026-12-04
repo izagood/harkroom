@@ -948,6 +948,13 @@ pub async fn answer_fail(
         .flatten()
         .zip(f.args.post.thread_root.clone())
         .filter(|_| me.kind == "agent");
+    // 연속 상한(`turn.wake` 와 같은 20회)에 닿았으면 더 기다리지 않는다 — 지금처럼 닫는 실패로 사람에게 보인다.
+    let wait = match wait {
+        Some((w, root)) => {
+            (!crate::core::quota_wait::capped(&st.write, &root, &me.id).await).then_some((w, root))
+        }
+        None => None,
+    };
     let channel = f.args.channel.clone();
     let out = post_full(
         st,
