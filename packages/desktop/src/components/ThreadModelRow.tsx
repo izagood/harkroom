@@ -9,7 +9,7 @@
  * 누가 나왔나: 스레드 글의 작성자 중 에이전트 + 본문이 부른 에이전트(`<@id>` 토큰) + 지정이
  * 있는 에이전트. 지정이 있는데 스레드에 안 보이는 에이전트도 빼지 않는다 — 값이 걸려 있다.
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { MENTION_TOKEN_PATTERN, type MessageRow, type ThreadAgentModelView } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
@@ -19,6 +19,7 @@ import { Identity } from './Identity';
 import type { ThreadAgentCredentialRow } from '../lib/api';
 import { setByAgentHandle, threadRowFor } from '../lib/threadModels';
 import { useT } from '../i18n/useT';
+import { useHostDocument } from '../lib/hostDocument';
 
 export function threadAgentIds(thread: readonly MessageRow[], isAgent: (id: string) => boolean, setIds: readonly string[]): string[] {
   const seen = new Set<string>();
@@ -61,6 +62,11 @@ const SUMMARY_MAX_KINDS = 3;
 
 type T = ReturnType<typeof useT>;
 
+/** 많은 값부터(같으면 등장 순) — 모바일 요약과 같은 순서다(designer 검토 F 작은 것 1). */
+function byCount(counts: Map<string, number>): [string, number][] {
+  return [...counts].sort((a, b) => b[1] - a[1]);
+}
+
 /** 모델 요약 — 값별로 묶어 센다. 지정이 없으면 「모두 기본」. */
 export function modelSummary(t: T, agentIds: readonly string[], rows: readonly ThreadAgentModelView[]): string {
   const counts = new Map<string, number>();
@@ -75,7 +81,7 @@ export function modelSummary(t: T, agentIds: readonly string[], rows: readonly T
   if (set === 0) return t('threadHead.summary.allDefault');
   const parts = counts.size > SUMMARY_MAX_KINDS
     ? [t('threadHead.summary.kinds', { kinds: counts.size, n: set })]
-    : [...counts].map(([v, n]) => `${v} ${n}`);
+    : byCount(counts).map(([v, n]) => `${v} ${n}`);
   if (agentIds.length > set) parts.push(t('threadHead.summary.default', { n: agentIds.length - set }));
   return parts.join(' · ');
 }
@@ -94,7 +100,7 @@ export function credentialSummary(t: T, agentIds: readonly string[], rows: reado
   if (pinned === 0) return t('threadHead.summary.allDefault');
   const parts = counts.size > SUMMARY_MAX_KINDS
     ? [t('threadHead.summary.kinds', { kinds: counts.size, n: pinned })]
-    : [...counts].map(([name, n]) => t('threadHead.summary.pinned', { name, n }));
+    : byCount(counts).map(([name, n]) => t('threadHead.summary.pinned', { name, n }));
   if (agentIds.length > pinned) parts.push(t('threadHead.summary.default', { n: agentIds.length - pinned }));
   return parts.join(' · ');
 }
@@ -109,13 +115,15 @@ export function ThreadModelRow({ channelId, rootId, thread, expanded, credential
   const t = useT();
   const rows = useActiveStore((s) => s.threadAgentModels[rootId]);
   const accounts = useActiveStore((s) => s.accounts);
+  const summaryRef = useRef<HTMLButtonElement>(null);
   const agentIds = useMemo(
     () => threadAgentIds(thread, (id) => accounts[id]?.kind === 'agent',
       [...(rows ?? []).map((r) => r.agentId), ...(credentials ?? []).map((r) => r.agentId)]),
     [thread, accounts, rows, credentials],
   );
   if (!rows) return null;
-  if (rows.length === 0 && (credentials ?? []).length === 0 && !expanded) return null;
+  // 패널이 열려 있으면 마지막 지정을 풀어도 줄을 접지 않는다 — 패널이 눈앞에서 사라진다.
+  if (rows.length === 0 && (credentials ?? []).length === 0 && !expanded && !panelOpen) return null;
   if (agentIds.length === 0) return null;
 
   const summary = agentIds.length >= SUMMARY_FROM;
@@ -128,7 +136,9 @@ export function ThreadModelRow({ channelId, rootId, thread, expanded, credential
       {summary ? (
         /* 몇 명이든 한 줄이다 — 넘치면 뒤부터 「…」로 줄이고 ▾ 는 남긴다(시안 3절). */
         <button
+          ref={summaryRef}
           type="button"
+          data-agents-panel-toggle=""
           data-testid="thread-models-summary"
           aria-expanded={panelOpen}
           aria-label={t('threadHead.summary.aria', { summary: summaryText })}
@@ -170,7 +180,7 @@ export function ThreadModelRow({ channelId, rootId, thread, expanded, credential
       )}
       {summary && panelOpen && (
         <AgentTablePanel channelId={channelId} rootId={rootId} agentIds={agentIds} rows={rows}
-          credentials={credentials} onCredentialChanged={onCredentialChanged} onClose={() => onPanelOpenChange(false)} />
+          credentials={credentials} onCredentialChanged={onCredentialChanged} onClose={(refocus) => { onPanelOpenChange(false); if (refocus) summaryRef.current?.focus(); }} />
       )}
       {/* 무효는 실패가 아니다 — 경고 색으로, 왜(하네스가 무엇으로 바뀌었나)와 할 일([다시 고르기])을
           함께 둔다(designer 검토 3). 다시 고르기는 그 에이전트의 칩을 연다 — 고르개는 지금 하네스의
@@ -200,25 +210,47 @@ export function ThreadModelRow({ channelId, rootId, thread, expanded, credential
  */
 function AgentTablePanel({ channelId, rootId, agentIds, rows, credentials, onCredentialChanged, onClose }: {
   channelId: string; rootId: string; agentIds: readonly string[]; rows: readonly ThreadAgentModelView[];
-  credentials: readonly ThreadAgentCredentialRow[] | null; onCredentialChanged: () => void; onClose: () => void;
+  credentials: readonly ThreadAgentCredentialRow[] | null; onCredentialChanged: () => void;
+  /** `refocus` 면 포커스를 요약 칩으로 돌려준다(Esc). 바깥을 눌러 닫을 때는 누른 곳에 둔다. */
+  onClose: (refocus: boolean) => void;
 }) {
   const t = useT();
   const accounts = useActiveStore((s) => s.accounts);
+  const hostDoc = useHostDocument();
+  const ref = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
   const isSet = (id: string) => threadRowFor(rows, id) !== null || (credentials ?? []).some((r) => r.agentId === id);
   const setIds = agentIds.filter(isSet);
+  // [지정만]에서 기본으로 되돌린 행은 패널을 닫을 때까지 남긴다 — 고른 행이 눈앞에서 사라지면 놀란다(designer 검토 F 작은 것 2).
+  const seenSet = useRef(new Set<string>());
+  for (const id of setIds) seenSet.current.add(id);
+  const listed = (id: string) => isSet(id) || seenSet.current.has(id);
   const [onlySet, setOnlySet] = useState(setIds.length > 0);
   const [query, setQuery] = useState('');
-  const ordered = [...setIds, ...agentIds.filter((id) => !isSet(id))];
+  const ordered = [...agentIds.filter(listed), ...agentIds.filter((id) => !listed(id))];
   const q = query.trim().toLowerCase();
+  // 열 때 검색칸으로 — Esc 가 곧바로 먹고, 38명에서 이름부터 친다(designer 검토 F 3).
+  useEffect(() => { search.current?.focus(); }, []);
+  // 바깥을 누르면 닫는다. 행 안 고르개는 패널 흐름 안에 펴므로 안쪽이다. 요약 칩·아바타 `+N` 은 스스로 여닫는다.
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Element | null;
+      if (!ref.current || ref.current.contains(target)) return;
+      if (target?.closest?.('[data-agents-panel-toggle]')) return;
+      onClose(false);
+    };
+    hostDoc.addEventListener('mousedown', onDown);
+    return () => hostDoc.removeEventListener('mousedown', onDown);
+  }, [hostDoc, onClose]);
   const shown = ordered
-    .filter((id) => !onlySet || isSet(id))
+    .filter((id) => !onlySet || listed(id))
     .filter((id) => !q || (accounts[id]?.handle ?? '').toLowerCase().includes(q));
   const tab = (active: boolean) => `rounded-row px-2 py-0.5 text-meta ${active ? 'bg-accent-surface font-medium text-fg' : 'text-fg-muted hover:bg-surface-hover'}`;
   const title = t('threadHead.panel.title', { total: agentIds.length, set: setIds.length });
   return (
-    <div role="dialog" aria-label={title}
+    <div ref={ref} role="dialog" aria-label={title}
       data-testid="thread-agents-panel"
-      onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}
+      onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(true); } }}
       className="absolute left-4 right-4 top-full z-30 mt-1 max-w-[560px] rounded-card border border-border bg-surface-raised p-3 shadow-float">
       <div className="flex flex-wrap items-baseline gap-x-2">
         <span className="text-body font-semibold">{title}</span>
@@ -226,6 +258,7 @@ function AgentTablePanel({ channelId, rootId, agentIds, rows, credentials, onCre
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <input
+          ref={search}
           type="search"
           data-testid="thread-agents-search"
           value={query}
@@ -258,11 +291,12 @@ function AgentTablePanel({ channelId, rootId, agentIds, rows, credentials, onCre
                 stale={row?.stale ?? false}
                 setByAgent={setByAgentHandle(row, accounts)}
                 mode="thread"
+                inPanel
                 onApply={(v) => getController().setThreadAgentModel(channelId, rootId, id, v.model, v.effort)}
                 onReset={() => getController().setThreadAgentModel(channelId, rootId, id, null, null)}
               />
               {credentials !== null && (
-                <CredentialChip channelId={channelId} rootId={rootId} agentId={id} handle={handle}
+                <CredentialChip channelId={channelId} rootId={rootId} agentId={id} handle={handle} inPanel
                   row={credentials.find((r) => r.agentId === id) ?? null} onChanged={onCredentialChanged} />
               )}
             </li>

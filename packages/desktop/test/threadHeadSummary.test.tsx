@@ -1,7 +1,7 @@
 // 스레드 머리 — 에이전트가 많을 때 접기(시안 v1 안 B, 2026-12-04 승인).
 // 4명 이상이면 모델·자격 칩 줄 대신 요약 칩 한 줄 + 에이전트 표 패널, 아바타는 앞 8개(좁으면 5개) + `+N`.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup, within } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, within, act } from '@testing-library/react';
 import type { ThreadAgentModelView } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
@@ -75,6 +75,61 @@ describe('ThreadModelRow — 4명 이상이면 요약 칩 한 줄', () => {
     expect(rowsShown()).toEqual(['thread-agents-row-agent-a1']);
     // 행에는 기존 모델·자격 고르개가 그대로 선다.
     expect(within(panel).getByTestId('thread-credential-chip-a1')).toBeTruthy();
+  });
+
+  it('패널 행 칩은 이름을 빼고, 고르개를 행 아래 흐름 안에 편다(목록 스크롤에 잘리지 않게)', () => {
+    const agents = ids(5);
+    seed(agents, [modelRow('a3', 'opus', null)]);
+    render(<ThreadModelRow channelId="c1" rootId="r1" thread={threadOf(agents)} expanded={false}
+      credentials={[credRow('a4', 'local')]} panelOpen />);
+    const panel = screen.getByTestId('thread-agents-panel');
+    const chip = within(panel).getByTestId('model-chip-agent-a3');
+    expect(chip.textContent).not.toContain('@agent-a3');
+    expect(within(panel).getByTestId('thread-credential-chip-a4').textContent).not.toContain('@agent-a4');
+    fireEvent.click(chip);
+    const picker = within(panel).getByTestId('model-picker');
+    expect(picker.className).not.toContain('absolute');
+    expect(picker.className).toContain('basis-full');
+    fireEvent.click(within(panel).getByTestId('thread-credential-chip-a4'));
+    const credPicker = within(panel).getByTestId('thread-credential-picker-a4');
+    expect(credPicker.className).not.toContain('absolute');
+  });
+
+  it('열면 검색칸에 포커스, 바깥 mousedown 은 닫고 안쪽·요약 칩은 닫지 않는다, Esc 는 요약 칩으로 포커스를 돌린다', () => {
+    const agents = ids(5);
+    seed(agents);
+    const onOpen = vi.fn();
+    const { rerender } = render(<div><p data-testid="outside">x</p><ThreadModelRow channelId="c1" rootId="r1" thread={threadOf(agents)}
+      expanded={false} credentials={[]} panelOpen onPanelOpenChange={onOpen} /></div>);
+    expect(document.activeElement).toBe(screen.getByTestId('thread-agents-search'));
+    fireEvent.mouseDown(screen.getByTestId('thread-agents-search'));
+    fireEvent.mouseDown(screen.getByTestId('thread-models-summary'));
+    expect(onOpen).not.toHaveBeenCalled();
+    fireEvent.mouseDown(screen.getByTestId('outside'));
+    expect(onOpen).toHaveBeenCalledWith(false);
+    onOpen.mockClear();
+    rerender(<div><p data-testid="outside">x</p><ThreadModelRow channelId="c1" rootId="r1" thread={threadOf(agents)}
+      expanded={false} credentials={[]} panelOpen onPanelOpenChange={onOpen} /></div>);
+    fireEvent.keyDown(screen.getByTestId('thread-agents-search'), { key: 'Escape' });
+    expect(onOpen).toHaveBeenCalledWith(false);
+    expect(document.activeElement).toBe(screen.getByTestId('thread-models-summary'));
+  });
+
+  it('[지정만]에서 기본으로 되돌린 행은 패널을 닫을 때까지 남는다', () => {
+    const agents = ids(5);
+    seed(agents, [modelRow('a3', 'opus', null)]);
+    render(<ThreadModelRow channelId="c1" rootId="r1" thread={threadOf(agents)} expanded={false} credentials={[]} panelOpen />);
+    const rowsShown = () => screen.queryAllByTestId(/^thread-agents-row-/).map((e) => e.getAttribute('data-testid'));
+    expect(rowsShown()).toEqual(['thread-agents-row-agent-a3']);
+    act(() => { useAppStore.getState().set({ threadAgentModels: { r1: [] } }); });
+    expect(rowsShown()).toEqual(['thread-agents-row-agent-a3']);
+  });
+
+  it('요약은 많은 값부터 센다', () => {
+    const agents = ids(5);
+    seed(agents, [modelRow('a0', 'sonnet', null), modelRow('a1', 'opus', null), modelRow('a2', 'opus', null)]);
+    render(<ThreadModelRow channelId="c1" rootId="r1" thread={threadOf(agents)} expanded={false} credentials={[]} />);
+    expect(screen.getByTestId('thread-models-summary').textContent).toMatch(/^모델 opus 2 · sonnet 1 · /);
   });
 
   it('3명 이하는 지금처럼 칩을 편다', () => {

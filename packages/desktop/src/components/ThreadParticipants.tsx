@@ -96,6 +96,7 @@ export function ThreadParticipants({ messages, live, onMore }: {
         <button
           type="button"
           data-testid="participants-more"
+          data-agents-panel-toggle=""
           aria-label={t('threadHead.more', { n: agents.length })}
           onClick={onMore}
           className={`rounded-row px-1 text-meta text-fg-muted hover:bg-surface-hover ${rest > 0 ? '' : '@min-[560px]:hidden'}`}
