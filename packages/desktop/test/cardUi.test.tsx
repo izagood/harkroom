@@ -511,7 +511,7 @@ describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시
       ['already_decided', null],
     ] as const) {
       const d = deps();
-      d.answerAsk.mockResolvedValueOnce({ status: 409, code } as never);
+      (d.answerAsk as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ status: 409, code } as never);
       render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny']) })} deps={d} fallback={null} />);
       await act(async () => { fireEvent.click(screen.getAllByTestId('card-grant')[0]!); });
       expect(d.answerAsk).toHaveBeenCalledWith(expect.any(String), 'approve_new_mandate', expect.any(String));
