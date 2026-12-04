@@ -874,14 +874,171 @@ bool _bindableArg(_Arg r) => r == _Arg.any;
 
 final _slotRe = RegExp(r'\$\{([^}]*)\}');
 
+const a2uiRegexRepeatMax = 100;
+const _rxSyntax = r'^$\.|?*+()[]{}';
+const _rxClassEsc = 'dDwWsS';
+
+/// regex 검사 패턴의 안전한 부분집합(shared `a2uiRegexPatternSafe`·서버 `regex_pattern_safe` 와 같은 규칙·순서).
+/// 렌더러가 이 패턴을 되돌아가는 엔진(Dart `RegExp`)으로 돌리므로 중첩 반복 꼴과 엔진마다 다른 문법을 막는다.
+bool a2uiRegexPatternSafe(String p) {
+  final cs = p.runes.map(String.fromCharCode).toList();
+  final n = cs.length;
+  String? at(int k) => k >= 0 && k < n ? cs[k] : null;
+  bool bad(String c) {
+    final cp = c.runes.first;
+    return cp < 0x20 || cp == 0x7f || (cp >= 0xd800 && cp <= 0xdfff);
+  }
+
+  var i = 0;
+  var unbounded = 0;
+  var product = 1;
+  final alts = <int>[1];
+  var quantifiable = false;
+  bool mul(int k) {
+    product *= k;
+    return product <= 1024;
+  }
+
+  int? num(int start, void Function(int) setJ) {
+    var j = start;
+    final b = StringBuffer();
+    while (j < n && '0123456789'.contains(cs[j]) && b.length < 4) {
+      b.write(cs[j]);
+      j++;
+    }
+    setJ(j);
+    if (b.length < 1 || b.length > 3) return null;
+    final v = int.parse(b.toString());
+    return v <= a2uiRegexRepeatMax ? v : null;
+  }
+
+  // 문자 집합 원소 하나: (한 글자인가, 코드값, 맨몸 '-' 인가) 와 다음 위치. 못 읽으면 null.
+  (bool, int, bool, int)? atom(int k) {
+    final e = at(k);
+    if (e == null || e == '[' || e == ']' || bad(e)) return null;
+    final next = at(k + 1);
+    if ((e == '&' && next == '&') || (e == '~' && next == '~')) return null;
+    if (e == r'\') {
+      if (next == null) return null;
+      if (_rxClassEsc.contains(next)) return (false, 0, false, k + 2);
+      if (next == 'n') return (true, 10, false, k + 2);
+      if (next == 't') return (true, 9, false, k + 2);
+      if (_rxSyntax.contains(next) || next == '-') return (true, next.runes.first, false, k + 2);
+      return null;
+    }
+    return (true, e.runes.first, e == '-', k + 1);
+  }
+
+  while (i < n) {
+    final c = cs[i];
+    if (c == '(') {
+      if (at(i + 1) == '?') {
+        if (at(i + 2) != ':') return false;
+        i += 3;
+      } else {
+        i += 1;
+      }
+      alts.add(1);
+      quantifiable = false;
+    } else if (c == ')') {
+      if (alts.length < 2) return false;
+      if (!mul(alts.removeLast())) return false;
+      i += 1;
+      quantifiable = false;
+    } else if (c == '|') {
+      alts[alts.length - 1] += 1;
+      i += 1;
+      quantifiable = false;
+    } else if (c == '^' || c == r'$') {
+      i += 1;
+      quantifiable = false;
+    } else if (c == '*' || c == '+' || c == '?' || c == '{') {
+      if (!quantifiable) return false;
+      quantifiable = false;
+      if (c == '*' || c == '+') {
+        unbounded += 1;
+        i += 1;
+      } else if (c == '?') {
+        if (!mul(2)) return false;
+        i += 1;
+      } else {
+        var j = i + 1;
+        final lo = num(j, (v) => j = v);
+        if (lo == null) return false;
+        if (at(j) == '}') {
+          j += 1;
+        } else if (at(j) == ',') {
+          j += 1;
+          if (at(j) == '}') {
+            unbounded += 1;
+            j += 1;
+          } else {
+            final hi = num(j, (v) => j = v);
+            if (hi == null || hi < lo || at(j) != '}') return false;
+            j += 1;
+            if (!mul(hi - lo + 1)) return false;
+          }
+        } else {
+          return false;
+        }
+        i = j;
+      }
+    } else if (c == '[') {
+      i += 1;
+      if (at(i) == '^') i += 1;
+      var items = 0;
+      for (;;) {
+        final d = at(i);
+        if (d == null) return false;
+        if (d == ']') {
+          if (items == 0) return false;
+          i += 1;
+          break;
+        }
+        if (d == '-' && !(items == 0 || at(i + 1) == ']')) return false;
+        final a = atom(i);
+        if (a == null) return false;
+        i = a.$4;
+        items += 1;
+        if (at(i) == '-' && i + 1 < n && at(i + 1) != ']') {
+          if (!a.$1 || a.$3) return false;
+          i += 1;
+          if (at(i) == '-') return false;
+          final b = atom(i);
+          if (b == null || !b.$1 || b.$2 < a.$2) return false;
+          i = b.$4;
+          if (at(i) == '-' && at(i + 1) != ']') return false;
+        }
+      }
+      quantifiable = true;
+    } else if (c == r'\') {
+      final f = at(i + 1);
+      if (f == null) return false;
+      if (!(_rxClassEsc.contains(f) || f == 'n' || f == 't' || _rxSyntax.contains(f))) return false;
+      i += 2;
+      quantifiable = true;
+    } else if (c == ']' || c == '}' || bad(c)) {
+      return false;
+    } else {
+      i += 1;
+      quantifiable = true;
+    }
+  }
+  if (alts.length != 1) return false;
+  if (!mul(alts[0])) return false;
+  if (unbounded > 1) return false;
+  return product <= (unbounded == 1 ? 16 : 1024);
+}
+
 bool _literalArg(_Arg r, Object? a) {
   switch (r) {
     case _Arg.any:
       return a is String || _finite(a) || a is bool || a == null;
     case _Arg.pattern:
       if (!_str(a, min: 1, max: 100)) return false;
+      if (!a2uiRegexPatternSafe(a as String)) return false;
       try {
-        RegExp(a as String, unicode: true);
+        RegExp(a, unicode: true);
         return true;
       } catch (_) {
         return false;
