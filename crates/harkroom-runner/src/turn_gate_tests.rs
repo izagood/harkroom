@@ -443,7 +443,7 @@ impl Turn {
     }
 }
 
-/// 19:18 rbln-infra 그대로 — 60초 안에 입력창이 안 보여 시작 관문을 부르고, 사람이 누르자 입력창이 서서 넣는다.
+/// 실측 꼴 — 60초 안에 입력창이 안 보여 시작 관문을 부르고, 사람이 누르자 입력창이 서서 넣는다.
 fn startup_gate_injector() -> PromptInjector {
     PromptInjector::new(InjectPrompt {
         text: "x".into(),
