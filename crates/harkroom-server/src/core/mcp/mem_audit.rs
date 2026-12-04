@@ -52,6 +52,13 @@ const ARCHIVED_SQL: &str =
 
 /// merge 기록(판 `reason = 'merge'`, `detail.from`) — (옮겨 간 옛 slug, 합친 곳 into). 오래된 것부터 — 같은 옛 slug 가
 /// 여러 번 나오면 마지막 merge 가 이긴다. 깨진 `[[링크]]` 가 보관된 기억을 가리킬 때 살아 있는 후속(`movedTo`)을 찾는 데만 쓴다.
+/// 본문 임베딩이 가까운 짝(새 기억 → 가장 가까운 기존 기억) — 같은 계정, 둘 다 살아 있음, 짝마다 최고값 하나.
+const NEAR_SQL: &str = "select n.slug, n.nearest_slug, max(n.similarity) as sim from memory_new_nearest n \
+     join agent_memory a on a.account_id = n.account_id and a.slug = n.slug and a.archived_at is null \
+     join agent_memory b on b.account_id = n.account_id and b.slug = n.nearest_slug and b.archived_at is null \
+     where n.account_id = $1::uuid and n.similarity >= $2 \
+     group by n.slug, n.nearest_slug order by sim desc, n.slug limit $3";
+
 const MOVED_SQL: &str = "select f, slug from agent_memory_revision r \
        cross join lateral jsonb_array_elements_text(case when jsonb_typeof(r.detail -> 'from') = 'array' \
          then r.detail -> 'from' else '[]'::jsonb end) f \
@@ -717,9 +724,26 @@ pub async fn audit_for(
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
-    Ok(audit_text_moved(
-        &rows, &archived, &moved, patterns, now_ms, cap,
-    ))
+    let mut text = audit_text_moved(&rows, &archived, &moved, patterns, now_ms, cap);
+    // 본문 임베딩이 가까운 짝 — 검수 표(228)에서. 표·권한이 없으면(pgvector 없는 테넌트 등) 빈 목록이다.
+    let near: Vec<(String, String, f32)> = sqlx::query_as(NEAR_SQL)
+        .bind(account_id)
+        .bind(crate::loops::memory_daily::NEAR_SIMILARITY)
+        .bind(i64::try_from(cap).unwrap_or(i64::MAX))
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+    text.pop(); // 닫는 `}`
+    text.push_str(&format!(
+        ",\"nearDuplicates\":{}}}",
+        arr(&near, |(a, b, x)| format!(
+            "{{\"pair\":[{},{}],\"similarity\":{}}}",
+            s(a),
+            s(b),
+            js_num((f64::from(*x) * 100.0).round() / 100.0)
+        ))
+    ));
+    Ok(text)
 }
 
 #[cfg(test)]

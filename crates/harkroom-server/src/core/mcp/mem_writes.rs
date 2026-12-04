@@ -195,6 +195,10 @@ async fn get(read: &PgPool, write: &PgPool, me: &Account, args: &Value) -> Optio
     else {
         return Some(err("not_found", "memory not found"));
     };
+    if let Err(e) = record_read(write, me, &slug).await {
+        // 사건은 지표다 — 못 적어도(권한 없음 등) 읽기·read_count 는 그대로다.
+        eprintln!("[memory.get] 읽은 사건 기록 실패: {e}");
+    }
     let desc = description.filter(|d| !d.is_empty());
     if let Some(at) = flagged_at {
         let clean: Option<(String, Option<String>)> = match sqlx::query_as(
@@ -308,6 +312,22 @@ async fn recalled(write: &PgPool, me: &Account, args: &Value) -> Option<String> 
         eprintln!("[memory.recalled] 사건 기록 실패: {e}");
     }
     Some(ok_text("{\"ok\":true}"))
+}
+
+/// 읽은 사건(229) — 계정·기억·시각만. 본문·인자는 적지 않는다. 90일 지난 사건은 [`record_events`] 처럼 적을 때 지운다.
+async fn record_read(write: &PgPool, me: &Account, slug: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("insert into memory_read_event (account_id, slug) values ($1::uuid, $2)")
+        .bind(&me.id)
+        .bind(slug)
+        .execute(write)
+        .await?;
+    sqlx::query(
+        "delete from memory_read_event where account_id = $1::uuid and created_at < now() - interval '90 days'",
+    )
+    .bind(&me.id)
+    .execute(write)
+    .await?;
+    Ok(())
 }
 
 /// 실린 사건(턴·기억·계기·순위) — 순위는 러너가 실은 차례다. 같은 턴의 되풀이 보고는 한 줄로 남는다.

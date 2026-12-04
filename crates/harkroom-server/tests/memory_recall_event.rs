@@ -120,3 +120,47 @@ async fn recalled_records_events_per_turn() {
         .unwrap();
     assert_eq!(left, 0);
 }
+
+/// 읽은 사건 표(229): `memory.get` 이 성공할 때마다 계정·기억·시각 한 줄. 없는 기억은 적지 않고, 기억을 지우면 같이 지워진다.
+#[tokio::test]
+async fn get_records_read_events() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let me = agent(&pool, "mre_get").await;
+    let r = set(
+        &pool,
+        &me,
+        json!({ "slug": "mem/rd", "value": "v", "kind": "topic", "confirmNew": true }),
+    )
+    .await;
+    assert_eq!(r["ok"], true, "{r}");
+    for _ in 0..2 {
+        let r = call(&pool, &me, "memory.get", json!({ "slug": "mem/rd" })).await;
+        assert_eq!(r["slug"], "mem/rd", "{r}");
+    }
+    let r = call(&pool, &me, "memory.get", json!({ "slug": "mem/none" })).await;
+    assert_ne!(r["slug"], "mem/none");
+    let count = |pool: PgPool, id: String| async move {
+        sqlx::query_scalar::<_, i64>(
+            "select count(*) from memory_read_event where account_id = $1::uuid",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(count(pool.clone(), me.id.clone()).await, 2);
+    // 90일 지난 사건은 다음에 적을 때 지운다.
+    sqlx::query("update memory_read_event set created_at = now() - interval '91 days' where account_id = $1::uuid")
+        .bind(&me.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    call(&pool, &me, "memory.get", json!({ "slug": "mem/rd" })).await;
+    assert_eq!(count(pool.clone(), me.id.clone()).await, 1);
+    set(&pool, &me, json!({ "slug": "mem/rd", "value": null })).await;
+    assert_eq!(count(pool.clone(), me.id.clone()).await, 0);
+}

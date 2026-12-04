@@ -366,6 +366,7 @@ const CLEANUP_BODY_REST: &[&str] = &[
     "오래 안 고친 것·큰 것·요약 없음)를 받아 **하나씩 memory.get 으로 읽고** 판단한다.",
     "먼저 memory.lease 를 acquire 로 잡는다(`acquired: false` 면 아무것도 고치지 말고 「없음 — 다른 턴이 정리 중」으로 끝낸다). 끝나면 그 token 으로 release 한다.",
     "- 같은 주제 여럿 → memory.merge 한 번(into·from·value·kind). 경위는 버리고 되풀이할 사실만 남긴다.",
+    "- audit 의 `nearDuplicates`(본문 임베딩이 가까운 짝, `similarity` 높은 순) → 둘 다 읽고 같은 주제면 memory.merge, 다른 주제면 그대로 둔다.",
     "- 안 쓰는 것 → 지우지 말고 memory.archive. 한 스레드의 진행 상태로 보이는 것(delegation-*·review-* 등)이 끝난 일이면 보관한다.",
     "- audit 의 `idleState`(60일 넘게 안 쓰인 상태 꼴·journal) → 되풀이할 교훈이 있으면 먼저 topic·procedure 로 증류하고 나머지는 memory.archive 로 묶어 보관한다.",
     "  보관은 300개까지다 — `items.archived` 와 더해 300을 넘으면 오래된 보관부터 지워지니 넘지 않는 만큼만 한다.",
