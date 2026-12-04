@@ -307,4 +307,36 @@ async fn a_result_post_closes_only_the_duty_it_answers() {
         .await
         .expect("failed post");
     assert_eq!(item(&pool, &mine).await.0.as_deref(), Some("failed"));
+
+    // s245 W-B — 한도 대기 스위치(`HARKROOM_QUOTA_WAIT`)가 꺼져 있으면 키 상한·풀리는 때를 실은 실패도 지금처럼 닫고
+    // 대기 줄·예약을 세우지 않는다(켜진 길은 `quota_wait.rs`).
+    for extra in [
+        json!({ "code": "provider_lane", "laneCode": "key_cap" }),
+        json!({ "waitUntil": "2099-01-01T00:00:00+09:00" }),
+    ] {
+        let r6 = thread(&pool, ch, &alice.id).await;
+        let d6 = deleg(&pool, ch, &r6, l, m, None).await;
+        let mut fail =
+            json!({ "channelId": channel, "threadRootId": r6, "body": "한도", "retryable": true });
+        for (k, v) in extra.as_object().unwrap() {
+            fail[k] = v.clone();
+        }
+        let out = answer_fail(&st, &mate, &fail, None, None, true)
+            .await
+            .expect("failed post");
+        assert!(!out.contains("\"isError\":true"), "{out}");
+        assert_eq!(
+            item(&pool, &d6).await.0.as_deref(),
+            Some("failed"),
+            "{extra}"
+        );
+        let wakes: i64 = sqlx::query_scalar(
+            "select count(*) from agent_wake k join message m on m.id = k.message_id where m.thread_root_id = $1::uuid",
+        )
+        .bind(&r6)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(wakes, 0, "{extra}");
+    }
 }

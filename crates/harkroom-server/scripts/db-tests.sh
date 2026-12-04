@@ -244,7 +244,7 @@ TESTS=(auth perm operator loops wake outbox_listener retention mandate_idle perm
   ui_action automation_grant claim_seed automation_sweep hook_debounce thread_status thread_plan db_retry deny_accounts invoke_gate deny_channels deny_reset work measure device_allow wake_write
   work_route self_split agent_call_team agent_call_expect delegation_paths delegation_queue self_serve piece_verdict exec_combo exec_credential agent_exec_credential credential_pins implicit_mention_obligation split_collect work_claim
   memory_when memory_recall_event memory_set_similar thread_stat turn_cap scale_explain turn_end_judge wake_source wake_orphan_close wake_redeliver objective objective_loop late_judge memory_hybrid pr_watch_queue ledger_mandate ledger_mandate_merge plan_dispose late_report
-  ui_check ui_check_off thread_home root_budget delegation_no_turn_notice review_verdict ask_late_answer path_wait merge_scope text_mention_fanout gate_shadow secret_device root_cascade wake_only wake_only_on key_budget
+  ui_check ui_check_off thread_home root_budget delegation_no_turn_notice review_verdict ask_late_answer path_wait merge_scope text_mention_fanout gate_shadow secret_device root_cascade wake_only wake_only_on key_budget quota_wait
   grant_delegate_daily_cap delegation_close_match ui_image_ref ui_media_ref thread_credential_failure account_delete ask_reply_close)
 
 # DB 가 있어야 도는데 위 목록에 **넣지 않은** 시험 — 까닭과 함께 여기 적는다. 셋 다 옛 TS 시험이 픽스처를 깔고 사례를 env
