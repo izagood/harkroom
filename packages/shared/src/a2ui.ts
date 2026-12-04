@@ -256,7 +256,7 @@ export function a2uiRegexPatternSafe(p: string): boolean {
     return product <= 1024;
   };
   while (i < n) {
-    const c = cs[i];
+    const c = cs[i] as string;
     if (c === '(') {
       if (cs[i + 1] === '?') {
         if (cs[i + 2] !== ':') return false;
@@ -270,7 +270,7 @@ export function a2uiRegexPatternSafe(p: string): boolean {
       i += 1;
       quantifiable = false;
     } else if (c === '|') {
-      alts[alts.length - 1] += 1;
+      alts[alts.length - 1] = (alts[alts.length - 1] ?? 1) + 1;
       i += 1;
       quantifiable = false;
     } else if (c === '^' || c === '$') {
@@ -289,7 +289,7 @@ export function a2uiRegexPatternSafe(p: string): boolean {
         let j = i + 1;
         const num = (): number | null => {
           let s = '';
-          while (j < n && cs[j] >= '0' && cs[j] <= '9' && s.length < 4) s += cs[j++];
+          while (j < n && /^[0-9]$/.test(cs[j] ?? '') && s.length < 4) s += cs[j++] ?? '';
           if (s.length < 1 || s.length > 3) return null;
           const v = Number(s);
           return v <= A2UI_REGEX_REPEAT_MAX ? v : null;
@@ -370,7 +370,7 @@ export function a2uiRegexPatternSafe(p: string): boolean {
     }
   }
   if (alts.length !== 1) return false;
-  if (!mul(alts[0])) return false;
+  if (!mul(alts[0] ?? 1)) return false;
   if (unbounded > 1) return false;
   return product <= (unbounded === 1 ? 16 : 1024);
 }
