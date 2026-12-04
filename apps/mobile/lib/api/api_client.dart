@@ -9,6 +9,7 @@ import 'api_error.dart';
 import 'content_type.dart';
 import 'ask.dart';
 import 'models.dart';
+import '../perf_trace.dart';
 import 'thread_plan.dart';
 import 'permission_card.dart' show DecideCheck;
 
@@ -49,6 +50,7 @@ class ApiClient {
       throw NetworkError(e);
     }
     final res = await http.Response.fromStream(streamed);
+    PerfTrace.noteResponse(path, res.bodyBytes.length);
 
     // 204 는 본문이 없다. `jsonDecode('')` 는 던지므로 먼저 걸러야 한다.
     if (res.statusCode == 204 || res.bodyBytes.isEmpty) {

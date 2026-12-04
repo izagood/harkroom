@@ -26,6 +26,7 @@ import '../api/ws.dart';
 import '../api/ws_socket.dart';
 import '../mention/sticky.dart';
 import '../mention/usage.dart';
+import '../perf_trace.dart';
 import '../session/plan_fold_store.dart';
 import '../session/recent_search_store.dart';
 import '../session/session_store.dart';
@@ -2057,6 +2058,7 @@ class AppState extends ChangeNotifier {
       if (current == null) return false;
       final seen = current.map((m) => m.seq).toSet();
       final older = _pageRows(page.messages.where((m) => !seen.contains(m.seq)), mark);
+      PerfTrace.older(channelId, page.messages.length, older);
       if (older.isEmpty) return false;
       messages[channelId] = [...older, ...current]..sort((a, b) => a.seq.compareTo(b.seq));
       return true;

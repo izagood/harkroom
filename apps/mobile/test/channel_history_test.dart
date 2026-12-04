@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/api/api_client.dart';
+import 'package:harkroom/perf_trace.dart';
 import 'package:harkroom/screens/message_list_screen.dart';
 import 'package:harkroom/session/session_store.dart';
 import 'package:harkroom/state/app_state.dart';
@@ -43,6 +44,9 @@ class _Server {
   _Server(this.all);
   final List<Map<String, Object?>> all;
   final asked = <Map<String, String>>[];
+
+  /// `before` 요청마다 보낸 응답 본문 길이(바이트) — 계측(`PerfTrace`)이 센 값과 맞춰 본다.
+  final olderBytes = <int>[];
 
   /// 참이면 `before` 가 붙은 요청(이전 페이지)에 500 으로 답한다.
   bool failOlder = false;
@@ -100,7 +104,9 @@ class _Server {
           final pool = all.where((m) => before == null || (m['seq']! as int) < before).toList();
           final page = pool.length > limit ? pool.sublist(pool.length - limit) : pool;
           final hasMore = page.isNotEmpty && (page.first['seq']! as int) > 1;
-          return _json({'messages': page, 'hasMore': hasMore});
+          final res = _json({'messages': page, 'hasMore': hasMore});
+          if (before != null) olderBytes.add(res.bodyBytes.length);
+          return res;
         }
         if (path == '/ws-ticket') return _json({'ticket': 'tk'});
         return _json({'error': {'code': 'not_found', 'message': path}}, 404);
@@ -282,5 +288,50 @@ void main() {
     await booting;
     expect(app.phase, AppPhase.ready, reason: '옛 세션의 실패가 B 의 화면을 로그인으로 내리면 안 된다');
     expect((await store.load())?.communities, isNotEmpty, reason: 'B 의 보관본이 남아 있어야 한다');
+  });
+
+  group('PerfTrace(S0 계측)', () {
+    late List<String> lines;
+    setUp(() {
+      lines = [];
+      PerfTrace.reset();
+      PerfTrace.sink = lines.add;
+    });
+    tearDown(() {
+      PerfTrace.enabled = false;
+      PerfTrace.reset();
+    });
+
+    test('꺼져 있으면 아무것도 기록하지 않는다', () async {
+      PerfTrace.enabled = false;
+      final server = _Server(_channel(700, 1));
+      final app = await _open(server);
+      addTearDown(app.dispose);
+      expect(await app.loadOlder('c1'), isTrue);
+      expect(lines, isEmpty);
+      expect(PerfTrace.totals('c1'), isNull);
+    });
+
+    test('켜져 있으면 회수·바이트·행 수·본문 줄 증가를 센다', () async {
+      PerfTrace.enabled = true;
+      // 3000 줄 중 100 줄마다 최상위 → 첫 열기가 뒤채움을 maxBackfillPages 번 돈다.
+      final server = _Server(_channel(3000, 100));
+      final app = await _open(server);
+      addTearDown(app.dispose);
+      final n = server.olderBytes.length;
+      expect(n, AppState.maxBackfillPages);
+      expect(lines.length, n);
+      final t = PerfTrace.totals('c1')!;
+      expect(t['n'], n);
+      expect(t['bytes'], server.olderBytes.fold<int>(0, (a, b) => a + b));
+      expect(t['rows'], n * AppState.channelPageSize);
+      expect(t['feedAdded'], n * AppState.channelPageSize ~/ 100);
+      final last = jsonDecode(lines.last.substring('[harkroom.perf] '.length)) as Map<String, Object?>;
+      expect(last, containsPair('kind', 'loadOlder'));
+      expect(last, containsPair('rows', AppState.channelPageSize));
+      expect(last, containsPair('feedAdded', 5));
+      expect(last, containsPair('bytes', server.olderBytes.last));
+      expect(last, containsPair('n', n));
+    });
   });
 }

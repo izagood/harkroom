@@ -35,6 +35,7 @@ import { detectLocale, isLocale, translator, type MessageKey, type Translate } f
 import { errorText } from '../lib/errorText';
 import { notifyThreadTurnsChanged } from '../lib/threadTurns';
 import { keepUiState, readUiCheckEvent } from '../lib/uiChecklist';
+import { perfCount, perfJumpHighlighted, perfJumpStart } from '../lib/perfTrace';
 
 /**
  * 오퍼레이터 기동·자동 등록이 실패했을 때 다시 해 보는 간격(ms). 첫 값은 짧게 — 앱 재시작 직후 서버의 몇 초짜리
@@ -2006,6 +2007,7 @@ export class Controller {
    *    쓸데없는 왕복을 만들지 않는다는 규율(`searchJump.test.ts`)을 지킨다.
    */
   async openMessage(messageId: string, known?: MessageRow): Promise<void> {
+    perfJumpStart();
     let target: MessageRow;
     // 부르는 쪽이 그 행을 이미 들고 있으면(검색 결과) 선조회를 건너뛴다 — 왕복 하나가 준다. 쓰는
     // 것은 id·채널·seq·스레드 뿌리·alsoInChannel 뿐이고, 모두 메시지가 사는 동안 바뀌지 않는다.
@@ -2090,6 +2092,7 @@ export class Controller {
     }
     // 강조는 openChannel 이 지운 **뒤에** 건다. 순서가 뒤바뀌면 방금 건 강조를 스스로 지운다.
     this.store.getState().set({ highlightedMessageId: target.id });
+    perfJumpHighlighted();
   }
 
   /**
@@ -2136,6 +2139,7 @@ export class Controller {
     // 페이지를 부르는 계기는 스크롤 이벤트뿐이라 맨 위에서 멈췄다(`ChannelPane.maybeLoadOlder`, 스레드 36caac7a).
     // 피드 페이지는 받은 것이 있으면 곧 본문 줄이다 — 그 줄이 높이를 늘려 다음 손짓이 다시 닿는다.
     let page: MessagePage;
+    perfCount('loadOlder');
     try {
       page = await this.messagesPage(activeChannelId, { before: oldest, limit: FEED_PAGE_LIMIT, feed: true });
     } catch {
