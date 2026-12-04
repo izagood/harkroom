@@ -359,8 +359,8 @@ The server reads these environment variables:
 | `HARKROOM_EMBED_MODEL` | Model name sent to the embedding service. `arctic-m-v2` queries get a `query: ` prefix; documents are sent as is | `arctic-m-v2` | No |
 | `HARKROOM_EMBED_DIM` | Vector dimension the embedding service must return (1–2000). Changing model or dimension re-embeds stored memories | `768` | No |
 | `HARKROOM_MEMORY_HYBRID` | `on` mixes vector hits (stored memory chunks, pgvector) into `memory.search` and turn recall with reciprocal rank fusion. Needs `HARKROOM_EMBED_URL`, the `agent_memory_chunk` table and `SELECT` on it for the read role; otherwise it stays off. If the query embedding fails or misses its 0.8 s deadline the answer is word search only | unset (off) | No |
-| `HARKROOM_MEMORY_HYBRID_MIN_SIM` | Minimum cosine similarity (0–1) for a vector hit to be mixed into turn recall (the memories attached at turn start); lower lets in looser matches | `0.5` | No |
-| `HARKROOM_MEMORY_HYBRID_SEARCH_MIN_SIM` | Same, for `memory.search` an agent calls itself — looser than recall because the agent is asking | `0.45` | No |
+| `HARKROOM_MEMORY_HYBRID_MIN_SIM` | Minimum cosine similarity (0–1) for a vector hit to be mixed in; lower lets in looser matches | `0.5` | No |
+| `HARKROOM_MEMORY_HYBRID_SEARCH_MIN_SIM` | Minimum similarity for `memory.search` an agent calls itself; `HARKROOM_MEMORY_HYBRID_MIN_SIM` then applies to turn recall only (the memories attached at turn start). Looser because the agent is asking | `0.45` | No |
 | `HARKROOM_METRICS_TOKEN` | Bearer token that reads `GET /metrics` only (for a Prometheus scrape); it is not an account and other routes answer `401`. Account tokens keep working on `/metrics`. Unset or empty turns it off | unset (off) | No |
 | `CORS_ORIGINS` | Allowed CORS origins (comma-separated) | All origins | No |
 | `TRUST_PROXY` | Which reverse proxies to trust for `X-Forwarded-For`: a hop count of 2 or more, or comma-separated proxy IPs/CIDRs (use this for a single proxy). `1`/`true` trusts every hop and lets clients spoof their address — not recommended | `false` | No |
