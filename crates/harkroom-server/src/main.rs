@@ -6108,6 +6108,30 @@ async fn enable_root_budget(pool: &sqlx::PgPool) {
     }
 }
 
+/// KB3 키 하루 상한 그림자 — 스위치(`HARKROOM_KEY_BUDGET`, 기본 off)가 켜져 있고 읽기 권한이 다 있을 때만. 기록만 한다
+/// (`on` 도 지금은 그림자다). 상한(`HARKROOM_KEY_DAILY_TOKEN_CAP`)이 없으면 켜져 있어도 판정하지 않는다.
+async fn enable_key_budget(pool: &sqlx::PgPool) {
+    use harkroom_server::core::key_budget;
+    if !key_budget::switch_from_env() {
+        return;
+    }
+    match write::missing_in(pool, key_budget::KEY_BUDGET_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!(
+                "front: key budget on (shadow, cap {})",
+                if key_budget::cap_from_env().is_some() {
+                    "set"
+                } else {
+                    "unset"
+                }
+            );
+            key_budget::enable(pool.clone());
+        }
+        Ok(m) => eprintln!("front: key budget off — missing privileges {m:?}"),
+        Err(_) => eprintln!("front: key budget off — privilege check failed"),
+    }
+}
+
 /// LP0 목적 루프 그림자 측정 — 턴 끝 판정 뒤에 「루프였다면」 건수를 측정에 적는다(기록만). 읽기 권한이 모자라면 켜지 않는다.
 async fn enable_loop_shadow(pool: &sqlx::PgPool) {
     use harkroom_server::core::loop_shadow;
@@ -6162,6 +6186,7 @@ async fn enable_turn_end_judge(pool: &sqlx::PgPool) {
             enable_no_turn_sweep(pool).await;
             enable_loop_shadow(pool).await;
             enable_root_budget(pool).await;
+            enable_key_budget(pool).await;
             enable_objective_loop(pool).await;
             // FX2b 늦은 판정 — 스위치(`HARKROOM_LATE_JUDGE`, 기본 off). 읽는 것은 판정 권한 안이다. 위임 기한 루프가 돈다.
             let late = turn_end_judge::late_from_env();
