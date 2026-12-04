@@ -119,6 +119,10 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           </>
         );
         const tag = 'rounded-row border border-border px-1.5 text-meta font-normal text-fg-muted';
+        // 1번(기본) 줄이 못 쓰이면 서버는 그 턴을 막는다 — 넘김은 한도와 「이 기기엔 없는 풀」만 건너뛴다.
+        // 순서는 막지 않고(잠깐 못 쓰는 줄을 앞에 둔 순서도 뜻이 있다) 경고만 한다. 기기 설정이 이기는 동안은 띠가 답이다.
+        const head = ordered.find((r, i) => (canOrder ? i === 0 : r.isDefault === true));
+        const headDown = !laneActive && head !== undefined && (!head.usable || !credentialFitsHarness(head, harness));
         const iconBtn = 'inline-flex min-h-7 min-w-7 items-center justify-center rounded-row px-1.5 py-0.5 text-meta text-fg-muted hover:bg-surface-sunken disabled:opacity-30';
         return (
           <>
@@ -150,6 +154,11 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                     {t('execCred.note.blocked.action')}
                   </button>
                 )}
+              </div>
+            )}
+            {headDown && head && (
+              <div role="alert" data-testid="exec-credentials-head-down" className="rounded-row bg-warning-surface px-3 py-2 text-meta text-warning [overflow-wrap:anywhere]">
+                {t('execCred.note.headDown', { name: rowName(head) })}
               </div>
             )}
             {ordered.length > 0 && (

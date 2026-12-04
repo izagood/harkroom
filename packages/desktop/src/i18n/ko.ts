@@ -1706,6 +1706,7 @@ export const ko = {
   'execCred.empty.pool': "오퍼레이터가 올린 구독 풀이 아직 없다 — 기기에 계정 풀을 만들면 오퍼레이터가 다시 붙을 때 여기에 보인다",
   'execCred.note.unset.title': "배정 기기 로컬로 돈다(지금과 같음)",
   'execCred.note.unset.body': "아직 자격을 고른 적이 없다. 키나 구독 풀을 쓰려면 아래에서 체크한다 — 한 번 고르면 그때부터는 체크한 것만 쓴다.",
+  'execCred.note.headDown': "1번 줄을 지금 쓸 수 없다 — {name}. 이대로면 이 에이전트의 턴이 막힐 수 있다. 쓸 수 있는 줄을 1번으로 올린다.",
   'execCred.note.blocked.title': "막힘 — 이 에이전트는 지금 턴을 띄우지 않는다",
   'execCred.note.blocked.body': "고른 자격이 모두 지워졌다. 예전처럼 로컬로 대신 돌지 않는다.",
   'execCred.note.blocked.action': "배정 기기 로컬로 돌리기",

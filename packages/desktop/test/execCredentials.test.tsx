@@ -107,6 +107,19 @@ describe('AgentExecCredentials', () => {
       expect(screen.queryByText('지금 씀')).toBeNull();
     });
 
+    it('1번 줄이 못 쓰이면 목록 위에 경고 한 줄 — 쓸 수 있는 1번·기기 설정이 이기는 동안에는 없다', async () => {
+      setup([{ ...DEAD, position: 0, isDefault: true }, { ...P1, position: 1 }]);
+      expect((await screen.findByTestId('exec-credentials-head-down')).textContent).toContain('old key');
+      cleanup();
+      setup([{ ...P1, position: 0, isDefault: true }, { ...DEAD, position: 1 }]);
+      await screen.findByTestId('exec-credentials-order');
+      expect(screen.queryByTestId('exec-credentials-head-down')).toBeNull();
+      cleanup();
+      setup([{ ...DEAD, position: 0, isDefault: true }, { ...P1, position: 1 }], {}, true);
+      await screen.findByTestId('exec-credentials-order');
+      expect(screen.queryByTestId('exec-credentials-head-down')).toBeNull();
+    });
+
     it('position 순서로 그리고 1번만 기본·지금 씀이다, Default 라디오는 없다', async () => {
       setup([{ ...K1, position: 1, isDefault: false }, { ...P1, position: 0, isDefault: true }]);
       await screen.findByTestId('exec-credentials-order');
