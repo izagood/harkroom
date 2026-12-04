@@ -1787,6 +1787,7 @@ class StringsEn implements Strings {
         'system.merge.queuedCiOverride': '📥 {repo}#{number} added to the merge queue · head {head} · permission: {granterId} · CI-failure override · ignored: {checks} (wrapper report)',
         'system.merge.queuedCiOverrideGrew': '📥 {repo}#{number} added to the merge queue · head {head} · permission: {granterId} · CI-failure override · ignored: {checks} (more than when approved) (wrapper report)',
         'system.merge.failed': '⛔ {repo}#{number} merge failed · head {head} (wrapper report)',
+        'system.merge.denied': '⛔ {repo}#{number} merge denied · head {head} · {code} (wrapper check)',
         'system.apiCall.done': '🔌 {connector} {method} {path} · {status} (wrapper report)',
         'system.apiCall.doneGranted': '🔌 {connector} {method} {path} · {status} · permission: {granterId} (wrapper report)',
         'system.apiCall.unreachable': '🔌 {connector} {method} {path} · unreachable (wrapper report)',

@@ -3179,6 +3179,7 @@ export const ko = {
   'system.merge.queuedCiOverride': '📥 {repo}#{number} 머지 큐에 넣음 · head {head} · 권한: {granterId} · CI 실패 무시 승인 · 무시: {checks} (래퍼 보고)',
   'system.merge.queuedCiOverrideGrew': '📥 {repo}#{number} 머지 큐에 넣음 · head {head} · 권한: {granterId} · CI 실패 무시 승인 · 무시: {checks} (승인 뒤 늘어남) (래퍼 보고)',
   'system.merge.failed': '⛔ {repo}#{number} 머지 실패 · head {head} (래퍼 보고)',
+  'system.merge.denied': '⛔ {repo}#{number} 머지 거절 · head {head} · {code} (래퍼 판정)',
   'system.apiCall.done': '🔌 {connector} {method} {path} · {status} (래퍼 보고)',
   'system.apiCall.doneGranted': '🔌 {connector} {method} {path} · {status} · 권한: {granterId} (래퍼 보고)',
   'system.apiCall.unreachable': '🔌 {connector} {method} {path} · 닿지 않음 (래퍼 보고)',
