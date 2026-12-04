@@ -170,9 +170,16 @@ pub async fn allow_remove(
     Path((agent_id, credential_id)): Path<(String, String)>,
     parts: Parts,
 ) -> Response {
-    let res = xc::allow_remove(&st.write, &me, &auth, &agent_id, &credential_id).await;
-    let action = "exec.credential.allow_removed";
-    allow_done(&st, &parts, &me, action, &agent_id, &credential_id, res).await
+    // 「키 넣기」 줄이 어느 목록에도 안 남으면 그 키(비밀)까지 같은 tx 로 지워진다 — 감사에 그 사실만 남긴다(비밀 id·이름 없음).
+    match xc::allow_remove_drop(&st.write, &me, &auth, &agent_id, &credential_id).await {
+        Ok(key_deleted) => {
+            let detail = json!({ "credentialId": credential_id, "keyDeleted": key_deleted });
+            let action = "exec.credential.allow_removed";
+            audit(&st, &parts, &me, action, &agent_id, detail).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => fail(e),
+    }
 }
 
 pub async fn set_default(

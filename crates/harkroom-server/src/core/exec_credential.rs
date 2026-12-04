@@ -626,6 +626,10 @@ pub async fn allow_add(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
+    sqlx::query(super::exec_key_remove::CREDENTIAL_LOCK_SQL)
+        .bind(credential_id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(ALLOW_SEED_LOCAL_SQL)
         .bind(actor)
         .bind(agent_id)
@@ -655,6 +659,7 @@ pub async fn allow_add(
 }
 
 /// 허용 목록에서 빼기. 없던 줄이거나 소유자가 아니면 `Forbidden`. 표지는 건드리지 않는다 — 다 빼면 막힌 상태가 된다.
+/// 「키 넣기」로 만든 줄이 어느 목록에도 안 남으면 줄·연결·비밀을 같이 지운다([`allow_remove_drop`]).
 pub async fn allow_remove(
     pool: &PgPool,
     account: &Account,
@@ -662,19 +667,43 @@ pub async fn allow_remove(
     agent_id: &str,
     credential_id: &str,
 ) -> Result<(), ComboError> {
+    allow_remove_drop(pool, account, auth, agent_id, credential_id)
+        .await
+        .map(|_| ())
+}
+
+/// [`allow_remove`] 와 같고, 그 줄의 키(비밀)까지 지웠으면 `true` 를 돌려준다. 목록 잠금 → 줄 잠금 → 빼기 → 지우기가 한 tx 다.
+pub async fn allow_remove_drop(
+    pool: &PgPool,
+    account: &Account,
+    auth: &Auth,
+    agent_id: &str,
+    credential_id: &str,
+) -> Result<bool, ComboError> {
     let actor = human(account, auth)?;
     allow_ids(agent_id, credential_id)?;
+    let mut tx = pool.begin().await?;
+    sqlx::query(ALLOW_LOCK_SQL)
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(super::exec_key_remove::CREDENTIAL_LOCK_SQL)
+        .bind(credential_id)
+        .execute(&mut *tx)
+        .await?;
     let n = sqlx::query(ALLOW_REMOVE_SQL)
         .bind(actor)
         .bind(agent_id)
         .bind(credential_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?
         .rows_affected();
     if n == 0 {
         return Err(ComboError::Forbidden);
     }
-    Ok(())
+    let dropped = super::exec_key_remove::drop_if_orphan(&mut tx, actor, credential_id).await?;
+    tx.commit().await?;
+    Ok(dropped)
 }
 
 /// 기본 자격 정하기 — 허용 목록에 있는 줄만. 두 문장은 한 트랜잭션이다(에이전트당 기본은 많아야 하나).
@@ -688,6 +717,10 @@ pub async fn set_default(
     let actor = human(account, auth)?;
     allow_ids(agent_id, credential_id)?;
     let mut tx = pool.begin().await?;
+    sqlx::query(ALLOW_LOCK_SQL)
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(DEFAULT_CLEAR_SQL)
         .bind(actor)
         .bind(agent_id)
@@ -727,6 +760,10 @@ pub async fn set_order(
     let actor = human(account, auth)?;
     uuid(agent_id, "agentId")?;
     let mut tx = pool.begin().await?;
+    sqlx::query(ALLOW_LOCK_SQL)
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
     let have: Vec<String> = sqlx::query_scalar(ORDER_LOCK_SQL)
         .bind(actor)
         .bind(agent_id)
