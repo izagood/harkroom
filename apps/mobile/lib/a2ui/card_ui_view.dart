@@ -83,7 +83,7 @@ class A2uiTierView extends StatelessWidget {
       final name = c['component'];
       if (!cardAgentDrawable.contains(name)) return A2uiRejected(component: name is String ? name : null);
     }
-    return CardUiView(message: message, origin: 'agent', tree: ui, api: api);
+    return A2uiSurfaceSizeBox(ui: ui, child: CardUiView(message: message, origin: 'agent', tree: ui, api: api));
   }
 
   static bool _hasAction(List<Object?> ui) => _components(ui).any((c) => const ['Button', 'ChoicePicker'].contains(c['component']));

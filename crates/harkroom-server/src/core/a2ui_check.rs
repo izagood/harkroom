@@ -752,13 +752,26 @@ fn create_surface_ok(v: &Value) -> bool {
     }
     let Some(cs) = closed(
         &o["createSurface"],
-        &["surfaceId", "catalogId"],
+        &["surfaceId", "catalogId", "width", "height"],
         &["surfaceId", "catalogId"],
     ) else {
         return false;
     };
-    id_ok(&cs["surfaceId"]) && cs["catalogId"].as_str() == Some(CATALOG_ID)
+    id_ok(&cs["surfaceId"])
+        && cs["catalogId"].as_str() == Some(CATALOG_ID)
+        && opt_ok(cs, "width", |v| {
+            int_of(v).is_some_and(|w| (SURFACE_WIDTH_MIN..=SURFACE_WIDTH_MAX).contains(&w))
+        })
+        && opt_ok(cs, "height", |v| {
+            int_of(v).is_some_and(|h| (SURFACE_HEIGHT_MIN..=SURFACE_HEIGHT_MAX).contains(&h))
+        })
 }
+
+/// v11 — createSurface `width`·`height`(그림 상자 px, 선택). 스키마 `minimum`·`maximum` 과 같다(시험이 대조).
+pub const SURFACE_WIDTH_MIN: u64 = 160;
+pub const SURFACE_WIDTH_MAX: u64 = 1600;
+pub const SURFACE_HEIGHT_MIN: u64 = 120;
+pub const SURFACE_HEIGHT_MAX: u64 = 720;
 
 fn update_components_ok(v: &Value) -> bool {
     let Some(o) = closed(
@@ -2494,6 +2507,19 @@ mod tests {
 
     fn tier_named(n: &str) -> UiTier {
         *UiTier::ALL.iter().find(|t| t.name() == n).unwrap()
+    }
+
+    #[test]
+    fn surface_size_range_matches_schema() {
+        let s: Value = serde_json::from_str(include_str!(
+            "../../../../packages/shared/a2ui/catalog.schema.json"
+        ))
+        .unwrap();
+        let p = &s["$defs"]["createSurfaceMessage"]["properties"]["createSurface"]["properties"];
+        assert_eq!(p["width"]["minimum"].as_u64(), Some(SURFACE_WIDTH_MIN));
+        assert_eq!(p["width"]["maximum"].as_u64(), Some(SURFACE_WIDTH_MAX));
+        assert_eq!(p["height"]["minimum"].as_u64(), Some(SURFACE_HEIGHT_MIN));
+        assert_eq!(p["height"]["maximum"].as_u64(), Some(SURFACE_HEIGHT_MAX));
     }
 
     /// 서버 층 트리(tier-cases.json)도 TS 와 같은 판정·같은 코드다 — `grant` 에 id·URL·식은 schema 거절.

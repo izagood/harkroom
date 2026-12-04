@@ -76,4 +76,21 @@ void main() {
     expect(b.top - h.bottom, closeTo(8, 0.01));
     expect(b.right, lessThanOrEqualTo(row.right + 0.01));
   });
+
+  testWidgets('v11 크기: 버튼 카드도 폭은 칸까지, 높이는 고정 상자 안 스크롤', (tester) async {
+    final ui = _ui('Deploy');
+    (ui[0] as Map)['createSurface'] = {'surfaceId': 's1', 'catalogId': harkroomA2uiCatalogId, 'width': 1600, 'height': 120};
+    await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(ui)), 300));
+    expect(tester.takeException(), isNull);
+    final box = tester.getSize(find.byKey(const Key('a2ui-card-box')));
+    expect(box.width, 300);
+    expect(box.height, 120);
+    expect(find.byKey(const Key('a2ui-card-box-scroll')), findsOneWidget);
+    expect(find.byKey(const Key('card-button-b')), findsOneWidget);
+  });
+
+  testWidgets('v11 크기 없음: 상자 없이 그대로', (tester) async {
+    await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(_ui('Deploy'))), 300));
+    expect(find.byKey(const Key('a2ui-card-box')), findsNothing);
+  });
 }

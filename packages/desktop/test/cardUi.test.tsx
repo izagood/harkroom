@@ -413,6 +413,22 @@ describe('Q4', () => {
     expect(screen.getByTestId('card-frame').className).toContain('border-l-warning-border');
   });
 
+  it('v11 size: width caps at the column, height is a fixed frame that scrolls inside; absent keeps the fit box', () => {
+    render(<CardFrame origin="agent" size={{ width: 480, height: 240 }}>x</CardFrame>);
+    const f = screen.getByTestId('card-frame');
+    expect(f.style.width).toBe('480px');
+    expect(f.style.height).toBe('240px');
+    expect(f.className).toContain('max-w-full');
+    expect(f.className).toContain('overflow-y-auto');
+    expect(f.className).not.toContain('w-fit');
+    cleanup();
+    render(<CardFrame origin="agent">x</CardFrame>);
+    const g = screen.getByTestId('card-frame');
+    expect(g.getAttribute('style')).toBeNull();
+    expect(g.className).toContain('w-fit');
+    expect(g.className).toContain('overflow-hidden');
+  });
+
   it('B3: closed by someone else says "closed by", not "answered by"', () => {
     const closed = { ...askMeta, ask: { ...askMeta.ask, closedAt: '2026-01-01T00:00:00Z', closedBy: 'someone-else-id' } };
     render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: closed })} deps={deps()} fallback={null} />);

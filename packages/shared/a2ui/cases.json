@@ -1,5 +1,5 @@
 {
-  "_comment": "Contract cases for the message ui field (harkroom A2UI catalog v10). valid=true cases are also the renderer samples. code is the rejection code: 'too_large' for the byte cap (checked first), 'schema' for catalog.schema.json, otherwise checkUiStructure in src/a2ui.ts. TypeScript (test/a2uiCatalog.test.ts) checks this table; the server and both renderers read the same file. actions=true marks v2 pressable cases (Button, ChoicePicker): renderers without button support draw them as the rejection box. v5 Checklist cases are not marked actions (a checklist is not an action: no too_many_actions count, no press route). Every case is judged at the AGENT entrance (tier `agent`): order is size → tier (`unsupported`: a catalog component outside the agent allowlist, security B1) → schema → structure. Server-tier trees are pinned by tier-cases.json. v8 Image cases check shape only; whether the attachment id is an image of the same channel is checked by the server at store time (bad_image, not in this table). v10 adds inputs (CheckBox, TextField, DateTimeInput, Slider) with {path} bindings, function calls, an optional third updateDataModel message and Button context/action/checks; new codes bad_binding, bad_function, bad_data_model, bad_input, unbound_context, too_many_inputs (all from checkUiStructure). An input without a `value` binding is bad_binding at the agent tier (the server ask TextField form has none). openUrl urls follow the href rule (bad_link).",
+  "_comment": "Contract cases for the message ui field (harkroom A2UI catalog v11). valid=true cases are also the renderer samples. code is the rejection code: 'too_large' for the byte cap (checked first), 'schema' for catalog.schema.json, otherwise checkUiStructure in src/a2ui.ts. TypeScript (test/a2uiCatalog.test.ts) checks this table; the server and both renderers read the same file. actions=true marks v2 pressable cases (Button, ChoicePicker): renderers without button support draw them as the rejection box. v5 Checklist cases are not marked actions (a checklist is not an action: no too_many_actions count, no press route). Every case is judged at the AGENT entrance (tier `agent`): order is size → tier (`unsupported`: a catalog component outside the agent allowlist, security B1) → schema → structure. Server-tier trees are pinned by tier-cases.json. v8 Image cases check shape only; whether the attachment id is an image of the same channel is checked by the server at store time (bad_image, not in this table). v10 adds inputs (CheckBox, TextField, DateTimeInput, Slider) with {path} bindings, function calls, an optional third updateDataModel message and Button context/action/checks; new codes bad_binding, bad_function, bad_data_model, bad_input, unbound_context, too_many_inputs (all from checkUiStructure). An input without a `value` binding is bad_binding at the agent tier (the server ask TextField form has none). openUrl urls follow the href rule (bad_link). v11 adds the optional createSurface `width` (160-1600) and `height` (120-720) box size (out of range = schema); the renderer rule is the `surfaceSize` table.",
   "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
   "cases": [
     {
@@ -14226,6 +14226,323 @@
           }
         }
       ]
+    },
+    {
+      "name": "size-both",
+      "note": "v11 box width and height",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
+            "width": 480,
+            "height": 240
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "Sized picture."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "size-width-only",
+      "note": "v11 width only — height follows the content",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
+            "width": 160
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "Sized picture."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "size-height-only",
+      "note": "v11 height only — width is the column",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
+            "height": 720
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "Sized picture."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "size-edges",
+      "note": "v11 range edges",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
+            "width": 1600,
+            "height": 120
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "Sized picture."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "size-width-too-small",
+      "note": "v11 width below 160",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
+            "width": 159
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "Sized picture."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "size-width-too-large",
+      "note": "v11 width above 1600",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
+            "width": 1601
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "Sized picture."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "size-height-too-small",
+      "note": "v11 height below 120",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
+            "height": 119
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "Sized picture."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "size-height-too-large",
+      "note": "v11 height above 720",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
+            "height": 721
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "Sized picture."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "size-not-integer",
+      "note": "v11 width must be an integer",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
+            "width": 240.5
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "Sized picture."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "size-string",
+      "note": "v11 height must be a number",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
+            "height": "300"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "Sized picture."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "size-unknown-key",
+      "note": "v11 only width and height join createSurface",
+      "valid": false,
+      "code": "schema",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
+            "maxHeight": 300
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": "Sized picture."
+              }
+            ]
+          }
+        }
+      ]
     }
   ],
   "shapes": {
@@ -15214,5 +15531,80 @@
       "height": 160,
       "fluid": true
     }
+  },
+  "surfaceSize": {
+    "_comment": "v11 picture box (renderer rule; same as a2uiSurfaceBox in src/a2ui.ts). Inputs: createSurface width/height (null = absent), the message column width and the screen height (phone only). width absent = the v10 default (desktop: null, fit the content, at least min(320, column); phone: the column); given = min(width, column). height absent = null (content height, no scroll box); given = a box that tall which scrolls vertically inside; desktop uses the value as is, phone caps it at max(120, 60% of the screen height) (the inline HTML viewer rule).",
+    "rows": [
+      {
+        "width": null,
+        "height": null,
+        "column": 600,
+        "screen": 800,
+        "desktop": {
+          "width": null,
+          "height": null
+        },
+        "phone": {
+          "width": 600,
+          "height": null
+        }
+      },
+      {
+        "width": 480,
+        "height": 240,
+        "column": 600,
+        "screen": 800,
+        "desktop": {
+          "width": 480,
+          "height": 240
+        },
+        "phone": {
+          "width": 480,
+          "height": 240
+        }
+      },
+      {
+        "width": 1600,
+        "height": null,
+        "column": 343,
+        "screen": 667,
+        "desktop": {
+          "width": 343,
+          "height": null
+        },
+        "phone": {
+          "width": 343,
+          "height": null
+        }
+      },
+      {
+        "width": null,
+        "height": 720,
+        "column": 343,
+        "screen": 667,
+        "desktop": {
+          "width": null,
+          "height": 720
+        },
+        "phone": {
+          "width": 343,
+          "height": 400.2
+        }
+      },
+      {
+        "width": 160,
+        "height": 120,
+        "column": 343,
+        "screen": 150,
+        "desktop": {
+          "width": 160,
+          "height": 120
+        },
+        "phone": {
+          "width": 160,
+          "height": 120
+        }
+      }
+    ]
   }
 }

@@ -301,3 +301,42 @@ describe('A2uiPicture — report shapes (P4)', () => {
     expect(screen.getByTestId('a2ui-result-glyph').textContent).toBe('✕');
   });
 });
+
+describe('v11 picture box size (createSurface width/height)', () => {
+  function sized(size: { width?: unknown; height?: unknown }): unknown[] {
+    const ui = payload([{ id: 'root', component: 'Text', text: 'Sized.' } as A2uiComponent]);
+    (ui[0] as { createSurface: object }).createSurface = { ...(ui[0] as { createSurface: object }).createSurface, ...size };
+    return ui;
+  }
+
+  it('without a size the picture keeps the v10 box (fit the content, no scroll box)', () => {
+    render(<A2uiPicture ui={sized({})} />);
+    const box = screen.getByTestId('a2ui-picture');
+    expect(box.className).toContain('w-fit');
+    expect(box.className).not.toContain('overflow-y-auto');
+    expect(box.getAttribute('style')).toBeNull();
+  });
+
+  it('width caps at the column and height is a fixed box that scrolls inside', () => {
+    render(<A2uiPicture ui={sized({ width: 480, height: 240 })} />);
+    const box = screen.getByTestId('a2ui-picture');
+    expect(box.style.width).toBe('480px');
+    expect(box.style.height).toBe('240px');
+    expect(box.className).toContain('max-w-full');
+    expect(box.className).toContain('overflow-y-auto');
+    expect(box.className).not.toContain('w-fit');
+    expect(screen.getByText('Sized.')).toBeTruthy();
+  });
+
+  it('height alone keeps the content width', () => {
+    render(<A2uiPicture ui={sized({ height: 120 })} />);
+    const box = screen.getByTestId('a2ui-picture');
+    expect(box.className).toContain('w-fit');
+    expect(box.style.height).toBe('120px');
+  });
+
+  it('out of range is the rejection box', () => {
+    render(<A2uiPicture ui={sized({ width: 1601 })} />);
+    expect(screen.queryByTestId('a2ui-picture')).toBeNull();
+  });
+});

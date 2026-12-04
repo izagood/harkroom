@@ -579,7 +579,9 @@ export type LibraryVerdict =
 export function loadIntoLibrary(ui: HarkroomUiPayload): LibraryVerdict {
   try {
     const processor = new MessageProcessor<ReactCatalogComponent>([harkroomCatalog()]);
-    const errors = processor.processMessagesWithErrors(ui);
+    // v11 상자 크기는 harkroom 칸이다 — 라이브러리에는 표준 createSurface 만 넘긴다(크기는 A2uiPicture 가 그린다).
+    const { width: _w, height: _h, ...createSurface } = ui[0].createSurface;
+    const errors = processor.processMessagesWithErrors([{ ...ui[0], createSurface }, ...ui.slice(1)] as typeof ui);
     if (errors.length > 0) return { ok: false, code: 'library' };
     const surface = processor.getSurface(ui[0].createSurface.surfaceId);
     const root = surface?.componentsModel.get(A2UI_ROOT_ID);
@@ -611,11 +613,17 @@ export function A2uiPicture({ ui, message = null, checklistDeps }: { ui: unknown
       </A2uiAuthor.Provider>
     </ChecklistHost.Provider>
   );
+  // v11 — 에이전트가 정한 상자 크기. 폭은 글 칸을 넘지 않고(max-w-full), 높이는 고정 상자라 넘치면 안에서 세로 스크롤.
+  const { width, height } = (ui as unknown as HarkroomUiPayload)[0].createSurface;
+  const sized = width !== undefined || height !== undefined;
   return (
     <PictureBoundary fallback={<RejectBox />}>
       <div
         data-testid="a2ui-picture"
-        className="mt-2 w-fit min-w-[min(320px,100%)] max-w-full rounded-row border border-border-strong bg-surface-raised px-3.5 py-3"
+        data-width={width}
+        data-height={height}
+        style={sized ? { width, height } : undefined}
+        className={`mt-2 ${width === undefined ? 'w-fit min-w-[min(320px,100%)]' : ''} max-w-full ${height === undefined ? '' : 'overflow-y-auto overscroll-contain'} rounded-row border border-border-strong bg-surface-raised px-3.5 py-3`}
       >
         {/* 홀로 선 숫자 Stat 도 타일 한 줄로(시안 5). 글 값 Stat 은 StatImpl 이 목록으로 감싼다. */}
         {verdict.rootType === 'Stat' && verdict.rootShape === 'metric' ? <StatRow>{surface}</StatRow> : surface}

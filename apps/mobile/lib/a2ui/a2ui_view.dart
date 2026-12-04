@@ -822,6 +822,10 @@ A2uiLibraryResult feedA2uiLibrary(Object? ui, {CatalogImplementation? catalog}) 
     final known = (catalog ?? harkroomA2uiLibraryCatalog).components;
     // 라이브러리가 넘겨받은 값을 고쳐도 메시지 원본은 그대로 두게 깊은 복사를 넘긴다.
     final payload = jsonDecode(jsonEncode(ui)) as List;
+    // v11 상자 크기는 harkroom 칸이다 — 라이브러리에는 표준 createSurface 만 넘긴다(크기는 A2uiView 가 그린다).
+    ((payload[0] as Map)['createSurface'] as Map)
+      ..remove('width')
+      ..remove('height');
     final errors = processor.processMessagesWithErrors(payload);
     if (errors.isNotEmpty) return fail('processor: ${errors.first.error.code}: ${errors.first.error.message}');
     final surfaceId = ((payload[0] as Map)['createSurface'] as Map)['surfaceId'] as String;
@@ -845,6 +849,38 @@ A2uiLibraryResult feedA2uiLibrary(Object? ui, {CatalogImplementation? catalog}) 
     return A2uiLibraryResult._(processor, surface, null, null);
   } catch (e) {
     return fail('throws: $e');
+  }
+}
+
+/// v11 — 누르는 칸·입력이 있는 에이전트 그림(B 틀 카드)에 createSurface `width`·`height` 를 씌운다.
+/// 폭은 글 칸을 넘지 않고, 높이는 고정 상자라 넘치면 안에서 세로로 스크롤된다(폰은 화면 60% 상한). 크기가 없으면 [child] 그대로.
+class A2uiSurfaceSizeBox extends StatelessWidget {
+  const A2uiSurfaceSizeBox({super.key, required this.ui, required this.child});
+
+  final Object? ui;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final hint = a2uiSurfaceHint(ui);
+    if (hint.width == null && hint.height == null) return child;
+    final screen = MediaQuery.sizeOf(context).height;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final box = a2uiSurfaceBox(hint, constraints.maxWidth, screen);
+        return Align(
+          alignment: AlignmentDirectional.centerStart,
+          widthFactor: 1,
+          heightFactor: 1,
+          child: SizedBox(
+            key: const Key('a2ui-card-box'),
+            width: box.width,
+            height: box.height,
+            child: box.height == null ? child : SingleChildScrollView(key: const Key('a2ui-card-box-scroll'), child: child),
+          ),
+        );
+      },
+    );
   }
 }
 
@@ -940,6 +976,33 @@ class _A2uiViewState extends State<A2uiView> {
     final surface = _lib?.surface;
     if (_rejected || surface == null) return A2uiRejected(component: _component);
     final k = context.tokens;
+    final hint = a2uiSurfaceHint(widget.ui);
+    if (hint.width == null && hint.height == null) return _card(k, surface, null);
+    // v11 — 에이전트가 정한 상자 크기. 폭은 글 칸을 넘지 않고, 높이는 고정 상자(넘치면 안에서 세로 스크롤).
+    final screen = MediaQuery.sizeOf(context).height;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final box = a2uiSurfaceBox(hint, constraints.maxWidth, screen);
+        return Align(
+          alignment: AlignmentDirectional.centerStart,
+          widthFactor: 1,
+          heightFactor: 1,
+          child: SizedBox(
+            key: const Key('a2ui-box'),
+            width: box.width,
+            height: box.height,
+            child: _card(k, surface, box.height),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _card(HarkroomTokens k, SurfaceModel<ComponentImplementation> surface, double? height) {
+    Widget body = A2uiSelectable(child: A2uiSurface(key: ObjectKey(surface), surface: surface));
+    if (height != null) {
+      body = SingleChildScrollView(key: const Key('a2ui-box-scroll'), child: body);
+    }
     return Container(
       key: const Key('a2ui-card'),
       width: double.infinity,
@@ -955,7 +1018,7 @@ class _A2uiViewState extends State<A2uiView> {
         child: A2uiMessageScope(
           message: widget.message,
           api: widget.api,
-          child: A2uiSelectable(child: A2uiSurface(key: ObjectKey(surface), surface: surface)),
+          child: body,
         ),
       ),
     );
