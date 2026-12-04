@@ -25,7 +25,7 @@ pub const DEFAULT_DIM: usize = 768;
 /// 질의는 앞 500자만 보낸다 — 길수록 느려 시한을 넘긴다.
 pub const QUERY_CHARS: usize = 500;
 /// 저전력 CPU 에서 500자 질의 p95 가 2스레드 약 390ms, 경쟁이 심할 때 약 680ms 였다 — 그 위에 여유를 둔다.
-pub const QUERY_TIMEOUT: Duration = Duration::from_millis(800);
+pub const QUERY_TIMEOUT: Duration = Duration::from_millis(1200);
 /// 일괄 색인 한 요청의 개수와 시한.
 pub const BATCH_SIZE: usize = 16;
 pub const BATCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -463,7 +463,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn slow_query_gives_up_at_800ms() {
+    async fn slow_query_gives_up_at_1200ms() {
         let _g = SERIAL.lock().await;
         let (base, _rx) = fake(Duration::from_secs(3), "200 OK", ONE).await;
         let e = embedder(base);
