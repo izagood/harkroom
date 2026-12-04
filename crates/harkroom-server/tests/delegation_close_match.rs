@@ -2,7 +2,7 @@
 //! 한 스레드에 같은 담당의 의무가 둘일 때 한쪽 단계의 보고가 다른 쪽을 닫지 않고, 보통 글은 아무것도 닫지 않는다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use harkroom_server::auth::Account;
-use harkroom_server::core::mcp::msg_post::{answer, answer_report};
+use harkroom_server::core::mcp::msg_post::{answer, answer_fail, answer_report};
 use harkroom_server::core::msg_post::PostState;
 use serde_json::json;
 use sqlx::PgPool;
@@ -243,4 +243,68 @@ async fn a_result_post_closes_only_the_duty_it_answers() {
     let ma = report(&r2, None, None).await;
     let ia = item(&pool, &da).await;
     assert_eq!((ia.0.as_deref(), ia.1), (Some("reported"), Some(ma)));
+
+    // ③ s362 — 닫힌 다른 의무의 위임 글로 깬 턴. 닫힌 의무는 결말만 찍어 둔다(대체·보고 뒤).
+    let close = |d: &str| {
+        let (pool, d) = (&pool, d.to_owned());
+        async move {
+            sqlx::query(
+                "update team_delegation_item set outcome = 'reported', closed_at = now() where delegation_id = $1::uuid",
+            )
+            .bind(&d)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    };
+    // 대체된 옛 위임(남이 넘긴 것)으로 깬 턴의 보고는 하나뿐인 새 의무를 닫지 않고 update 로만 간다.
+    let r3 = thread(&pool, ch, &alice.id).await;
+    let old = deleg(&pool, ch, &r3, l, m, None).await;
+    close(&old).await;
+    let new = deleg(&pool, ch, &r3, l, m, None).await;
+    let old_msg = deleg_msg(&pool, &old).await;
+    let mo = report(&r3, None, Some(&old_msg)).await;
+    let inew = item(&pool, &new).await;
+    assert_eq!(
+        (inew.0, inew.2),
+        (None, Some(mo)),
+        "옛 위임의 보고는 새 의무를 닫지 않는다"
+    );
+    // 그 새 위임 글로 깬 턴의 보고는 닫는다.
+    let new_msg = deleg_msg(&pool, &new).await;
+    report(&r3, None, Some(&new_msg)).await;
+    assert_eq!(item(&pool, &new).await.0.as_deref(), Some("reported"));
+
+    // 자기 조각(넘긴 쪽 = 담당)이 닫힌 뒤 그 결말로 깬 턴: 러너의 실패 글(원인 헤더 없이 mentionId 만)은 위의 의무를 닫지 않는다.
+    let r4 = thread(&pool, ch, &alice.id).await;
+    let up = deleg(&pool, ch, &r4, l, m, None).await;
+    let piece = deleg(&pool, ch, &r4, m, m, None).await;
+    close(&piece).await;
+    let piece_msg = deleg_msg(&pool, &piece).await;
+    let fail = json!({ "channelId": channel, "threadRootId": r4, "body": "임대를 못 받았다", "retryable": true, "mentionId": piece_msg });
+    let out = answer_fail(&st, &mate, &fail, None, None, true)
+        .await
+        .expect("failed post");
+    assert!(!out.contains("\"isError\":true"), "{out}");
+    assert_eq!(
+        item(&pool, &up).await.0,
+        None,
+        "시작 못 한 턴의 실패가 위의 의무를 닫지 않는다"
+    );
+    // 같은 턴의 보고는 위의 의무의 정상 결말이다.
+    let mu = report(&r4, None, Some(&piece_msg)).await;
+    let iup = item(&pool, &up).await;
+    assert_eq!((iup.0.as_deref(), iup.1), (Some("reported"), Some(mu)));
+
+    // 내가 **넘긴** 일(담당이 남)의 위임 글로 깬 턴의 실패·보고는 예전처럼 하나뿐인 내 의무를 닫는다.
+    let r5 = thread(&pool, ch, &alice.id).await;
+    let mine = deleg(&pool, ch, &r5, l, m, None).await;
+    let given = deleg(&pool, ch, &r5, m, l, None).await;
+    close(&given).await;
+    let given_msg = deleg_msg(&pool, &given).await;
+    let fail = json!({ "channelId": channel, "threadRootId": r5, "body": "한도", "retryable": true, "mentionId": given_msg });
+    answer_fail(&st, &mate, &fail, None, None, true)
+        .await
+        .expect("failed post");
+    assert_eq!(item(&pool, &mine).await.0.as_deref(), Some("failed"));
 }
