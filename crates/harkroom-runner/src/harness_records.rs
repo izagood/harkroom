@@ -328,6 +328,76 @@ pub fn last_said_from_codex_rollout(text: &str, since_ms: i64) -> Option<String>
     None
 }
 
+/// pi 세션 기록의 마지막 말 — 이 턴(`since_ms` 뒤)에 도구 호출 없이 끝난 assistant 글의 `text` 조각들. 마지막 메시지가 도구 결과·
+/// 사용자 입력이거나 도구를 부르며 멈춘 assistant 면 아직 끝말이 아니다(`None`).
+pub fn last_said_from_pi_session(text: &str, since_ms: i64) -> Option<String> {
+    for rec in records_backward(text) {
+        if rec.get("type").and_then(Value::as_str) != Some("message") {
+            continue;
+        }
+        if record_at(&rec).is_none_or(|at| at < since_ms) {
+            return None;
+        }
+        let msg = rec.get("message")?;
+        if msg.get("role").and_then(Value::as_str) != Some("assistant") {
+            return None;
+        }
+        if msg.get("stopReason").and_then(Value::as_str) == Some("toolUse") {
+            return None;
+        }
+        return joined_text(msg.get("content")?.as_array()?, "text");
+    }
+    None
+}
+
+/// pi 세션 기록에서 이 턴(`since_ms` 뒤)에 harkroom `objective.set` 이 `done` 으로 받아들여졌는가 — 도구 결과
+/// (`role: toolResult`, 오류 아님)의 본문이 `{"objective":"done","ok":true,…}` 인 것만 센다. 부른 것만으로는 세지 않는다.
+pub fn pi_session_declared_done(text: &str, since_ms: i64) -> bool {
+    let objective_set = crate::pi_home::pi_tool_name("harkroom", "objective.set");
+    for rec in records_backward(text) {
+        if rec.get("type").and_then(Value::as_str) != Some("message") {
+            continue;
+        }
+        if record_at(&rec).is_none_or(|at| at < since_ms) {
+            return false;
+        }
+        let Some(msg) = rec.get("message") else {
+            continue;
+        };
+        if msg.get("role").and_then(Value::as_str) != Some("toolResult")
+            || msg.get("isError").and_then(Value::as_bool) == Some(true)
+        {
+            continue;
+        }
+        let details = msg.get("details");
+        let by_details = details
+            .and_then(|d| d.get("server"))
+            .and_then(Value::as_str)
+            == Some("harkroom")
+            && details.and_then(|d| d.get("tool")).and_then(Value::as_str) == Some("objective.set");
+        let by_name = msg.get("toolName").and_then(Value::as_str) == Some(objective_set.as_str());
+        if !(by_details || by_name) {
+            continue;
+        }
+        let Some(body) = msg
+            .get("content")
+            .and_then(Value::as_array)
+            .and_then(|c| joined_text(c, "text"))
+        else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&body) else {
+            continue;
+        };
+        if v.get("ok").and_then(Value::as_bool) == Some(true)
+            && v.get("objective").and_then(Value::as_str) == Some("done")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// `export` 의 마지막 메시지가 이 턴에 끝난 assistant(도구 호출 대기 아님)인가 — 끝말·턴 끝 공통 판정.
 fn opencode_last_message(json: &str) -> Option<Value> {
     let root: Value = serde_json::from_str(json).ok()?;
@@ -444,6 +514,8 @@ pub struct HarnessLastSaidOpts<'a> {
     /// 그 스레드 작업 폴더 — codex 세션 id 를 아직 모르는 첫 턴은 이 폴더로 이 턴의 rollout 을 찾는다(`find_codex_session_id`).
     pub cwd: Option<&'a Path>,
     pub opencode: OpencodeCall<'a>,
+    /// 이 턴의 pi 홈(API 키 연결이면 스레드 홈) — pi 기록은 이 안의 `sessions/` 에서만 찾는다. 없으면 pi 길은 `None`.
+    pub pi_home: Option<&'a Path>,
 }
 
 /// 정본 `readHarnessLastSaid` — 이 턴의 마지막 말. 못 읽으면 `None`(호출자는 화면 답으로 돌아간다).
@@ -469,7 +541,29 @@ pub fn read_harness_last_said(
             };
             last_said_from_opencode_export(&opencode_export(opts.opencode, &id)?, opts.since_ms)
         }
+        LastSaidRecord::PiSession => {
+            let file = crate::pi_home::pi_session_file(opts.pi_home?, opts.session_id?)?;
+            last_said_from_pi_session(&read_tail(&file)?, opts.since_ms)
+        }
     }
+}
+
+/// 이 턴에 끝 선언(`objective.set` done)이 받아들여졌다고 하네스 기록이 말하는가 — 지금은 pi 세션 기록만 읽는다. 못 읽으면 `false`.
+pub fn read_harness_declared_done(
+    harness: AgentHarness,
+    session_id: Option<&str>,
+    pi_home: Option<&Path>,
+    since_ms: i64,
+) -> bool {
+    if last_said_record_of(harness) != Some(LastSaidRecord::PiSession) {
+        return false;
+    }
+    let (Some(home), Some(id)) = (pi_home, session_id) else {
+        return false;
+    };
+    crate::pi_home::pi_session_file(home, id)
+        .and_then(|f| read_tail(&f))
+        .is_some_and(|t| pi_session_declared_done(&t, since_ms))
 }
 
 pub struct HarnessTurnEndOpts<'a> {

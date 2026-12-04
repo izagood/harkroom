@@ -95,6 +95,10 @@ pub trait ProbeIo {
     fn harness_said(&mut self) -> Option<String> {
         None
     }
+    /// 화면으로 끝을 안 턴에 하네스 기록이 이 턴의 끝 선언(`objective.set` done)을 말하는가. 못 읽으면 `false`.
+    fn harness_declared_done(&mut self) -> bool {
+        false
+    }
     /// 화면이 끝을 말했다고 적는다(정본 `console.log`).
     fn log_screen_ended(&mut self);
     /// 정본 `nudgeOrExpire` — 재촉을 보냈으면 `probe.lane_nudged_at_ms` 를 세운다.
@@ -199,6 +203,8 @@ pub fn probe_cycle(
         if probe.lane_nudged_at_ms == 0 {
             end.screen_record_said = io.harness_said().filter(|s| !s.trim().is_empty());
         }
+        // 끝 선언은 재촉 뒤에 했어도 선언이다 — 재촉과 상관없이 읽는다.
+        end.screen_record_done = io.harness_declared_done();
         io.log_screen_ended();
     }
     if spoke == Some(false) {

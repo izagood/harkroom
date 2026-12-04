@@ -85,6 +85,8 @@ pub struct EndState {
     pub screen_said: Option<String>,
     /// 화면으로 끝을 안 턴의 하네스 자체 기록 끝말(codex rollout·opencode export). 판정 재료 — 글로 나갈 때는 침묵 통지의 가림을 지난다.
     pub screen_record_said: Option<String>,
+    /// 화면으로 끝을 안 턴의 하네스 기록이 이 턴의 끝 선언(`objective.set` done)을 말한다 — 턴 뒤 침묵 통지가 실패 줄 대신 ✅ 만 단다.
+    pub screen_record_done: bool,
 }
 
 impl std::fmt::Debug for EndState {
@@ -115,6 +117,7 @@ impl std::fmt::Debug for EndState {
             .field("screen_ended", &self.screen_ended)
             .field("screen_said", &len(&self.screen_said))
             .field("screen_record_said", &len(&self.screen_record_said))
+            .field("screen_record_done", &self.screen_record_done)
             .finish()
     }
 }

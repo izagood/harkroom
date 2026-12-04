@@ -253,18 +253,20 @@ fn run_mention_call_in<'scope, 'a: 'scope, L, S, H>(
                 let inputs = d.inputs.view();
                 let said = d.last_said;
                 let said2 = said.clone();
-                let (screen_ended, screen_said, harness_said) = (
+                let (screen_ended, screen_said, harness_said, declared_done) = (
                     a.screen_ended,
                     a.screen_said.clone(),
                     a.screen_record_said.clone(),
+                    a.screen_record_done,
                 );
                 clients.after_turn(
                     &d.plan,
                     s,
                     &inputs,
                     Box::new(move || said.clone()),
-                    Box::new(move || {
-                        silent_said_of(
+                    Box::new(move || SilentSaid {
+                        declared_done,
+                        ..silent_said_of(
                             said2.clone(),
                             screen_ended,
                             screen_said.clone(),
@@ -426,5 +428,6 @@ pub fn silent_said_of(
         screen_answer: if no_record { screen_said } else { None },
         record_answer: harness_said,
         screen_ended: no_record && screen_ended,
+        declared_done: false,
     }
 }
