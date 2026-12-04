@@ -329,6 +329,35 @@ pub const ALLOW_ADD_SQL: &str = concat!(
          returning 1"
 );
 
+/// 넣기 앞 ① — 그 에이전트의 허용 목록 쓰기를 줄 세운다(tx 끝까지). 첫 넣기 둘이 겹쳐 기본 줄이 둘 서려는 틈을 막는다.
+pub const ALLOW_LOCK_SQL: &str =
+    "select pg_advisory_xact_lock(hashtextextended('exec-allow:' || $1::uuid::text, 0))";
+
+/// 넣기 앞 ② — **한 번도 설정하지 않은** 에이전트(표지 없음·목록 빔)의 첫 넣기에는 로컬 줄을 맨 앞(0)에 먼저 넣는다.
+/// 그때까지 로컬로 돌던 에이전트다 — 새 줄만 들어가면 로컬에 고정된 스레드가 `combo_not_allowed` 로 막힌다.
+/// 넣으려는 줄이 거절되면 같은 tx 라 이 줄도 남지 않는다.
+pub const ALLOW_SEED_LOCAL_SQL: &str = concat!(
+    "insert into agent_exec_credential (agent_id, credential_id, added_by, position) \
+         select $2::uuid, c.id, $1::uuid, 0 from exec_credential c \
+          where c.kind = 'local' \
+            and not exists (select 1 from agent_exec_credential_set s where s.agent_id = $2::uuid) \
+            and not exists (select 1 from agent_exec_credential p where p.agent_id = $2::uuid) and ",
+    owns_agent!(),
+    " on conflict (agent_id, credential_id) do nothing"
+);
+
+/// 넣기 뒤 — 기본 줄이 없으면 **맨 앞 줄**을 기본으로 세운다(있으면 아무것도 안 한다). 고르기는 기본 표지를 읽는다 —
+/// 표지 없이 줄만 들어가면 「설정함」인데 기본이 없어 새 스레드가 전부 막힌다. 순서는 [`ALLOW_LIST_SQL`] 과 같다.
+pub const ALLOW_PROMOTE_SQL: &str = concat!(
+    "update agent_exec_credential a set is_default = true \
+      where a.agent_id = $2::uuid \
+        and a.credential_id = (select f.credential_id from agent_exec_credential f \
+                                where f.agent_id = $2::uuid \
+                                order by f.position, f.added_at, f.credential_id limit 1) \
+        and not exists (select 1 from agent_exec_credential d where d.agent_id = $2::uuid and d.is_default) and ",
+    owns_agent!()
+);
+
 pub const ALLOW_REMOVE_SQL: &str = concat!(
     "delete from agent_exec_credential where agent_id = $2::uuid and credential_id = $3::uuid and ",
     owns_agent!()
@@ -580,6 +609,9 @@ fn allow_ids(agent_id: &str, credential_id: &str) -> Result<(), ComboError> {
 
 /// 허용 목록에 넣기(있으면 그대로) + 「설정함」 표지. 에이전트 소유자가 아니거나 자격 줄이 없거나, 풀 줄인데 그 오퍼레이터의
 /// 주인이 아니면 `Forbidden` — 그때는 표지도 서지 않는다.
+///
+/// 넣은 뒤에는 언제나 기본 줄이 하나 있다: 한 번도 설정하지 않은 에이전트의 첫 넣기는 로컬 줄을 맨 앞에 같이 넣고
+/// ([`ALLOW_SEED_LOCAL_SQL`]), 기본이 없으면 맨 앞 줄이 기본이 된다([`ALLOW_PROMOTE_SQL`]). 네 문장은 한 tx 다.
 pub async fn allow_add(
     pool: &PgPool,
     account: &Account,
@@ -590,6 +622,15 @@ pub async fn allow_add(
     let actor = human(account, auth)?;
     allow_ids(agent_id, credential_id)?;
     let mut tx = pool.begin().await?;
+    sqlx::query(ALLOW_LOCK_SQL)
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(ALLOW_SEED_LOCAL_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
     let hit = sqlx::query_scalar::<_, i32>(ALLOW_ADD_SQL)
         .bind(actor)
         .bind(agent_id)
@@ -599,6 +640,11 @@ pub async fn allow_add(
     if hit.is_none() {
         return Err(ComboError::Forbidden);
     }
+    sqlx::query(ALLOW_PROMOTE_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(ALLOW_MARK_SQL)
         .bind(actor)
         .bind(agent_id)
@@ -759,6 +805,27 @@ mod tests {
         }
         // 넣는 줄은 맨 뒤에 선다.
         assert!(ALLOW_ADD_SQL.contains("max(p.position) + 1"));
+    }
+
+    /// 넣은 뒤에는 기본 줄이 있다 — 미설정 에이전트의 첫 넣기만 로컬 줄을 같이 넣고, 기본은 없을 때만 맨 앞 줄에 세운다.
+    #[test]
+    fn first_add_leaves_a_default() {
+        let seed = ALLOW_SEED_LOCAL_SQL;
+        assert!(seed.contains("c.kind = 'local'"));
+        assert!(seed.contains("not exists (select 1 from agent_exec_credential_set s"));
+        assert!(seed.contains("not exists (select 1 from agent_exec_credential p"));
+        assert!(seed.contains("on conflict (agent_id, credential_id) do nothing"));
+        let promote = ALLOW_PROMOTE_SQL;
+        assert!(promote.contains("set is_default = true"));
+        assert!(promote.contains("order by f.position, f.added_at, f.credential_id limit 1"));
+        // 이미 있는 기본은 건드리지 않는다.
+        assert!(promote.contains(
+            "not exists (select 1 from agent_exec_credential d where d.agent_id = $2::uuid and d.is_default)"
+        ));
+        assert!(!promote.contains("is_default = false"));
+        for sql in [seed, promote] {
+            assert!(sql.contains("agent_id = $2::uuid"), "{sql}");
+        }
     }
 
     #[test]
@@ -936,6 +1003,8 @@ mod tests {
         assert!(POOL_INSERT_SQL.contains("o.revoked_at is null"));
         for sql in [
             ALLOW_ADD_SQL,
+            ALLOW_SEED_LOCAL_SQL,
+            ALLOW_PROMOTE_SQL,
             ALLOW_REMOVE_SQL,
             ALLOW_MARK_SQL,
             DEFAULT_CLEAR_SQL,

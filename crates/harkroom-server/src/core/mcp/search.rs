@@ -36,7 +36,7 @@ fn rows_sql(golden: &str) -> String {
     )
 }
 
-pub(crate) fn sql(recent: bool) -> &'static str {
+pub fn sql(recent: bool) -> &'static str {
     static S: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
     let s = S.get_or_init(|| {
         let f = crate::core::channels::frag;
@@ -54,14 +54,20 @@ pub(crate) fn sql(recent: bool) -> &'static str {
 pub const SEARCH_CONCURRENCY: usize = 2;
 /// 자리를 기다리는 시한 — 넘기면 `Busy`(503). 옛 질의가 자리를 쥐고 있어도 다음 타이핑은 곧 실패로 끝난다.
 const SEARCH_GATE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-/// 검색 문장 하나의 시한(`set local statement_timeout`). 넘기면 DB 가 문장을 끊고 `Timeout`(503) — 연결을 20초씩 쥐지 않는다.
+/// 검색 문장 하나의 시한(`statement_timeout`, 트랜잭션 범위). 넘기면 DB 가 문장을 끊고 `Timeout`(503) — 연결을 20초씩 쥐지 않는다.
 pub const SEARCH_STATEMENT_TIMEOUT_MS: u64 = 5_000;
-/// [`SEARCH_STATEMENT_TIMEOUT_MS`] 를 거는 문장(sqlx 는 글자로 지은 SQL 을 받지 않는다 — 값이 같은지는 시험이 본다).
-const SET_STATEMENT_TIMEOUT: &str = "set local statement_timeout = 5000";
+/// 검색 트랜잭션 머리에서 한 번 거는 설정 — [`SEARCH_STATEMENT_TIMEOUT_MS`] 와 `plan_cache_mode = force_custom_plan`.
+/// `set_config(…, true)` 는 `set local` 과 같다(그 트랜잭션에만 걸리고 연결이 풀로 돌아갈 때 남지 않는다). 둘을 한 문장으로 묶어 왕복을
+/// 늘리지 않는다. sqlx 는 글자로 지은 SQL 을 받지 않는다 — 값이 상수와 같은지는 시험이 본다.
+///
+/// 맞춤 계획을 강제하는 까닭: sqlx 는 검색 문장을 연결마다 prepared 로 재사용하는데, PG 는 같은 문장을 다섯 번 돌린 뒤 generic plan 으로
+/// 바꿀 수 있고 바뀌면 그 연결에서 계속 쓴다. generic plan 에선 `char_length($1) >= 3`·`$n is null or …` 범위 술어가 값으로 접히지 않아
+/// 짧은 낱말도 trigram 색인을 통째로 훑는다.
+pub const SEARCH_TX_SETUP: &str = "select set_config('statement_timeout', '5000', true), set_config('plan_cache_mode', 'force_custom_plan', true)";
 static SEARCH_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(SEARCH_CONCURRENCY);
 
 /// 검색 문장에 넣는 값 — 골든 문장의 `$1..$10` 순서.
-pub(crate) struct Binds<'a> {
+pub struct Binds<'a> {
     pub query: &'a str,
     pub me: &'a str,
     pub channel: Option<&'a str>,
@@ -76,7 +82,7 @@ pub(crate) struct Binds<'a> {
 }
 
 #[derive(Debug)]
-pub(crate) enum SearchFail {
+pub enum SearchFail {
     /// 검색 자리가 [`SEARCH_GATE_WAIT`] 안에 나지 않았다.
     Busy,
     /// 문장이 [`SEARCH_STATEMENT_TIMEOUT_MS`] 를 넘겨 DB 가 끊었다(SQLSTATE 57014).
@@ -88,15 +94,15 @@ fn is_statement_timeout(e: &sqlx::Error) -> bool {
     matches!(e, sqlx::Error::Database(d) if d.code().as_deref() == Some("57014"))
 }
 
-/// 검색 문장을 돌린다 — 동시 상한([`SEARCH_CONCURRENCY`]) 안에서, 문장 시한을 건 트랜잭션 하나로(`set local` 은 그 트랜잭션에만
-/// 걸리고 연결이 풀로 돌아갈 때 남지 않는다). REST `GET /search` 와 MCP `message.search` 가 같이 쓴다.
-pub(crate) async fn fetch_rows(pool: &PgPool, b: &Binds<'_>) -> Result<Vec<String>, SearchFail> {
+/// 검색 문장을 돌린다 — 동시 상한([`SEARCH_CONCURRENCY`]) 안에서, [`SEARCH_TX_SETUP`] 을 건 트랜잭션 하나로.
+/// REST `GET /search` 와 MCP `message.search` 가 같이 쓴다(DB 시험 `tests/search_custom_plan.rs` 도 부른다).
+pub async fn fetch_rows(pool: &PgPool, b: &Binds<'_>) -> Result<Vec<String>, SearchFail> {
     let _permit = match tokio::time::timeout(SEARCH_GATE_WAIT, SEARCH_GATE.acquire()).await {
         Ok(Ok(p)) => p,
         _ => return Err(SearchFail::Busy),
     };
     let mut tx = pool.begin().await.map_err(SearchFail::Db)?;
-    sqlx::query(SET_STATEMENT_TIMEOUT)
+    sqlx::query(SEARCH_TX_SETUP)
         .execute(&mut *tx)
         .await
         .map_err(SearchFail::Db)?;
@@ -325,10 +331,13 @@ mod tests {
     }
 
     #[test]
-    fn statement_timeout_matches_constant() {
+    fn tx_setup_matches_constants() {
         assert_eq!(
-            SET_STATEMENT_TIMEOUT,
-            format!("set local statement_timeout = {SEARCH_STATEMENT_TIMEOUT_MS}")
+            SEARCH_TX_SETUP,
+            format!(
+                "select set_config('statement_timeout', '{SEARCH_STATEMENT_TIMEOUT_MS}', true), \
+                 set_config('plan_cache_mode', 'force_custom_plan', true)"
+            )
         );
         // 클라이언트 GET 시한(20초)보다 한참 짧아야 사람이 「요청 실패」 대신 서버의 답을 받는다.
         const { assert!(SEARCH_STATEMENT_TIMEOUT_MS < 20_000) };
