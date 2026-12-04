@@ -24,6 +24,29 @@ fn cut(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
+/// 서버가 거절 기록 하루 상한에 걸렸다고 답한 거절(`denial_cap`) — 원래 거절 사유(`cause`)와 풀릴 수 있는 시각(`retryAt`)을
+/// 그대로 싣는다(짧은 글자만). 에이전트가 카드 없는 거절의 까닭을 지어내지 않게, 사람에게 넘기거나 그 시각 뒤에 다시 부르라고 적는다.
+fn denial_cap(cause: Option<&str>, retry_at: Option<&str>) -> Outcome {
+    let ok = |s: &&str| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_graphic());
+    let cause = cause.filter(ok);
+    let retry_at = retry_at.filter(ok);
+    let mut e = json!({
+        "code": "denial_cap",
+        "message": format!(
+            "merge not allowed: {} — the daily merge-denial cap is full, so no card can be raised before {}; do not guess another cause: hand the PR number and head sha to a person, or retry after that time",
+            cause.unwrap_or("denied"),
+            retry_at.unwrap_or("a slot frees up"),
+        ),
+    });
+    if let Some(c) = cause {
+        e["cause"] = json!(c);
+    }
+    if let Some(t) = retry_at {
+        e["retryAt"] = json!(t);
+    }
+    Err(json!({ "error": e }))
+}
+
 fn is_uuid(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 36
@@ -229,6 +252,17 @@ impl Call<'_> {
         error: Option<&str>,
         x: &Extra,
     ) -> Option<String> {
+        self.report_full(result, merge_sha, error, x).0
+    }
+
+    /// [`Self::report`] 와 같고, 거절 기록 상한에 걸렸으면 서버가 준 `denialCap.retryAt` 도 돌려준다.
+    fn report_full(
+        &self,
+        result: &str,
+        merge_sha: Option<&str>,
+        error: Option<&str>,
+        x: &Extra,
+    ) -> (Option<String>, Option<String>) {
         let mut b = json!({"headSha": self.head_sha, "result": result, "mergeSha": merge_sha, "error": error});
         if let Some(u) = &self.used_login {
             b["ghUserUsed"] = json!(u);
@@ -243,14 +277,20 @@ impl Call<'_> {
             b["noPrChecks"] = Value::Bool(true);
         }
         match (self.post)("/agent/merge-results", self.body(b)) {
-            Ok((201, text)) => serde_json::from_str::<Value>(&text)
-                .ok()
-                .and_then(|v| {
-                    v.get("denialId")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                })
-                .filter(|d| is_uuid(d)),
+            Ok((201, text)) => {
+                let v = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+                let denial = v
+                    .get("denialId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .filter(|d| is_uuid(d));
+                let cap = v
+                    .get("denialCap")
+                    .and_then(|c| c.get("retryAt"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                (denial, cap)
+            }
             other => {
                 let s = match other {
                     Ok((s, _)) => s.to_string(),
@@ -260,7 +300,7 @@ impl Call<'_> {
                     "merge: {}#{} {result} 보고가 서버에 닿지 않았다({s})",
                     self.repo, self.number
                 ));
-                None
+                (None, None)
             }
         }
     }
@@ -457,6 +497,10 @@ impl Call<'_> {
                     }
                 }
             }
+            if code == "denial_cap" {
+                let get = |k: &str| e.as_ref().and_then(|e| e.get(k)).and_then(Value::as_str);
+                return denial_cap(get("cause"), get("retryAt"));
+            }
             if let Some(d) = denial {
                 return Err(json!({"error": {
                     "code": code,
@@ -591,7 +635,7 @@ impl Call<'_> {
                 return fail_with(&why.code, &why.message, pr_info(&pr));
             }
             let ci_refusal = Self::ci_refusal_of(&verdict, &pr);
-            let denial = self.report(
+            let (denial, cap) = self.report_full(
                 "failed",
                 None,
                 Some(&format!("{}: {}", why.code, why.message)),
@@ -600,6 +644,17 @@ impl Call<'_> {
                     ..Extra::default()
                 },
             );
+            // CI 거절인데 거절 기록 상한에 걸려 카드용 기록이 없다 — 까닭과 시각을 그대로 돌려준다.
+            if denial.is_none()
+                && ci_refusal.is_some()
+                && let Some(t) = cap
+            {
+                let mut v = denial_cap(Some(&why.code), Some(&t));
+                if let Err(v) = &mut v {
+                    v["pr"] = pr_info(&pr)["pr"].clone();
+                }
+                return v;
+            }
             if let (Some(d), Some(_)) = (denial, ci_refusal) {
                 let mut v = json!({"error": {
                     "code": why.code,
@@ -1268,6 +1323,82 @@ mod tests {
                 .iter()
                 .any(|c| c.starts_with("pr merge"))
         );
+    }
+
+    #[test]
+    fn denial_cap_passes_cause_and_retry_at() {
+        let (t, calls) = tm(
+            vec![
+                ("auth token", ok("tok")),
+                ("statusCheckRollup", ok(&pr_json("OPEN", "CLEAN"))),
+                ("isMergeQueueEnabled", ok(&queue(false, false))),
+            ],
+            Some("bot"),
+        );
+        let s = std_server((
+            403,
+            json!({"error": {"code": "denial_cap", "cause": "no_mandate_line", "retryAt": "2026-01-02T00:00:00.000Z"}}),
+        ));
+        let (v, e) = run(&t, &s, &good(), Some(&lease()));
+        assert!(e);
+        assert_eq!(v["error"]["code"], "denial_cap");
+        assert_eq!(v["error"]["cause"], "no_mandate_line");
+        assert_eq!(v["error"]["retryAt"], "2026-01-02T00:00:00.000Z");
+        assert!(v["error"].get("denialId").is_none());
+        let m = v["error"]["message"].as_str().unwrap();
+        assert!(
+            m.contains("2026-01-02T00:00:00.000Z") && m.contains("do not guess"),
+            "{m}"
+        );
+        assert!(
+            !calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.starts_with("pr merge"))
+        );
+        // 이상한 값(공백·긴 글)은 싣지 않는다.
+        let s = std_server((
+            403,
+            json!({"error": {"code": "denial_cap", "cause": "a b", "retryAt": "x".repeat(65)}}),
+        ));
+        let (v, _) = run(&t, &s, &good(), Some(&lease()));
+        assert_eq!(v["error"]["code"], "denial_cap");
+        assert!(v["error"].get("cause").is_none());
+        assert!(v["error"].get("retryAt").is_none());
+    }
+
+    #[test]
+    fn ci_refusal_over_denial_cap_says_so() {
+        let red = json!({"state": "OPEN", "isDraft": false, "headRefOid": H, "baseRefName": "main", "mergeStateStatus": "CLEAN",
+            "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "FAILURE", "name": "ci", "workflowName": "w"}]}).to_string();
+        let (t, _) = tm(
+            vec![
+                ("auth token", ok("tok")),
+                ("statusCheckRollup", ok(&red)),
+                ("isMergeQueueEnabled", ok(&queue(false, false))),
+            ],
+            Some("bot"),
+        );
+        let s = Server::new(vec![
+            (
+                "/agent/merge-approvals/peek",
+                200,
+                json!({"approval": null}),
+            ),
+            ("/agent/merge-checks", 200, json!({})),
+            (
+                "/agent/merge-results",
+                201,
+                json!({"denialCap": {"retryAt": "2026-01-02T00:00:00.000Z"}}),
+            ),
+        ]);
+        let (v, e) = run(&t, &s, &good(), Some(&lease()));
+        assert!(e);
+        assert_eq!(v["error"]["code"], "denial_cap", "{v}");
+        assert_eq!(v["error"]["cause"], "ci_not_green");
+        assert_eq!(v["error"]["retryAt"], "2026-01-02T00:00:00.000Z");
+        assert_eq!(v["pr"]["state"], "OPEN");
     }
 
     #[test]
