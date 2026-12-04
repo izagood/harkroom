@@ -191,13 +191,83 @@ fn person_edit_result(r: io::Result<PersonEdit>) -> io::Result<()> {
     }
 }
 
-/// 기본 로그인 claude 의 신뢰 — 사람의 `<home>/.claude.json` 에 **이 작업 폴더 한 칸만**, 엄격한 길로 적는다.
-pub fn trust_for_claude_person(workspace_dir: &str, path: &Path) -> io::Result<()> {
-    person_edit_result(edit_person_json(path, |doc| put_trust(doc, workspace_dir)))
+/// 신뢰 칸을 적고 **남았는지 다시 읽어 본다** — 쓰는 사이 다른 쓰기가 끼면 칸이 사라질 수 있다.
+///
+/// 실측(2026-12-04): 한 계정에 턴 11개가 35초 안에 함께 떴다. 계정의 `.claude.json` 은 턴마다 러너가 신뢰를 적고 그 계정의
+/// claude 들도 쉬지 않고 통째로 다시 쓴다. 한 턴의 칸만 사라져 그 턴의 claude 가 폴더 신뢰 확인창에 섰고 사람이 눌러야 했다
+/// (그 칸은 러너가 적는 꼴이 아니라 claude 기본 꼴로 다시 생겼다 — 러너가 적은 칸이 지워졌다는 흔적).
+/// 그래서 [`edit_person_json`](읽은 뒤 바뀌었으면 다시 읽기 · 임시 파일 → rename)으로 적고, 쓴 뒤 다시 읽어 칸이 없으면
+/// 조금 쉬었다 다시 적는다. `Ok(true)` 는 이번에 적었다, `Ok(false)` 는 이미 적혀 있었다. 끝내 못 적으면 마지막 까닭을 돌려준다.
+fn trust_claude_json(
+    workspace_dir: &str,
+    path: &Path,
+    mut after_write: impl FnMut(&Path),
+) -> io::Result<Result<bool, &'static str>> {
+    let mut why = "";
+    for attempt in 0..TRUST_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(TRUST_RETRY_GAP);
+        }
+        match edit_person_json(path, |doc| put_trust(doc, workspace_dir))? {
+            PersonEdit::Unchanged => return Ok(Ok(attempt > 0)),
+            PersonEdit::Written => {
+                after_write(path);
+                if is_trusted(path, workspace_dir) {
+                    return Ok(Ok(true));
+                }
+                why = "적은 뒤 다른 쓰기가 신뢰 칸을 지웠다";
+            }
+            PersonEdit::Skipped(w) => {
+                why = w;
+                // 링크·일반 파일 아님은 기다려도 안 바뀐다 — 다시 적어 보지 않는다(쉬는 만큼 턴이 늦어진다).
+                if fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_file()) {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(Err(why))
 }
 
-/// TS `trustForClaude` — **이미 적혀 있으면 쓰지 않는다**(같은 파일을 보는 하네스와 경합하고, 하네스의 다른 상태를 덮을 위험).
+/// 신뢰를 다시 적어 볼 횟수와 그 사이 쉼 — 하네스가 설정을 통째로 다시 쓰는 데 걸리는 시간보다 길게.
+const TRUST_ATTEMPTS: usize = 3;
+const TRUST_RETRY_GAP: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// 지금 파일에 이 작업 폴더의 신뢰 칸이 있나.
+fn is_trusted(path: &Path, workspace_dir: &str) -> bool {
+    read_object(path)
+        .get("projects")
+        .and_then(|p| p.get(workspace_dir))
+        .and_then(|e| e.get("hasTrustDialogAccepted"))
+        == Some(&Value::Bool(true))
+}
+
+/// 기본 로그인 claude 의 신뢰 — 사람의 `<home>/.claude.json` 에 **이 작업 폴더 한 칸만**, 엄격한 길로 적는다.
+/// 못 적으면(링크·깨짐·계속 고쳐짐) 쓰지 않고 까닭을 돌려준다 — 사람 설정 위에 빈 문서를 쓰지 않는다.
+pub fn trust_for_claude_person(workspace_dir: &str, path: &Path) -> io::Result<()> {
+    match trust_claude_json(workspace_dir, path, |_| {})? {
+        Ok(_) => Ok(()),
+        Err(why) => Err(io::Error::other(format!(
+            "사람 설정 파일을 고치지 않았다 — {why}"
+        ))),
+    }
+}
+
+/// TS `trustForClaude` — 계정 폴더(격리)의 `.claude.json`. **이미 적혀 있으면 쓰지 않는다**(같은 파일을 보는 하네스와 경합하고,
+/// 하네스의 다른 상태를 덮을 위험). 같은 계정의 다른 턴·claude 와 함께 쓰는 파일이라 [`trust_claude_json`] 의 길로 적는다.
+/// 그 길로 끝내 못 적으면(링크·깨진 파일 등) 옛 길로 물러선다 — 격리 폴더라 깨진 파일은 최소 문서로 시작한다.
 pub fn trust_for_claude(workspace_dir: &str, path: &Path) -> io::Result<()> {
+    trust_for_claude_with(workspace_dir, path, |_| {})
+}
+
+fn trust_for_claude_with(
+    workspace_dir: &str,
+    path: &Path,
+    after_write: impl FnMut(&Path),
+) -> io::Result<()> {
+    if trust_claude_json(workspace_dir, path, after_write)?.is_ok() {
+        return Ok(());
+    }
     let mut doc = read_object(path);
     if !put_trust(&mut doc, workspace_dir) {
         return Ok(());
