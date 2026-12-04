@@ -141,6 +141,43 @@ async fn key_entry_builds_the_whole_line_in_one_transaction() {
     assert_eq!(v["sealed"], "ke-sealed-marker");
     assert_eq!(v["position"], 1);
     assert_eq!(v["isDefault"], false);
+    // 비밀 목록·한 줄 읽기(K2 표지): 키 넣기로 만든 비밀만 `execEntered: true`, 손으로 만든 비밀은 false.
+    let plain = one(
+        &pool,
+        "insert into secret (id, name, kind, description, owner_account_id) \
+         values (gen_random_uuid(), 'ke-plain', 'text', '', $1::uuid) returning id::text",
+        &[&owner],
+    )
+    .await;
+    let listed: Vec<(String, Option<String>)> =
+        sqlx::query_as(harkroom_server::core::secret_writes::LIST_SQL)
+            .bind(false)
+            .bind(&owner)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let listed: Vec<serde_json::Value> = listed
+        .iter()
+        .map(|(j, _)| serde_json::from_str(j).unwrap())
+        .collect();
+    let mark = |id: &str| {
+        listed
+            .iter()
+            .find(|s| s["id"] == id)
+            .map(|s| s["execEntered"].clone())
+    };
+    assert_eq!(mark(&secret_id), Some(json!(true)));
+    assert_eq!(mark(&plain), Some(json!(false)));
+    for (id, want) in [(&secret_id, true), (&plain, false)] {
+        let (j, _, _): (String, String, String) =
+            sqlx::query_as(harkroom_server::core::secrets_read::SECRET_SQL)
+                .bind(id.as_str())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let one_row: serde_json::Value = serde_json::from_str(&j).unwrap();
+        assert_eq!(one_row["execEntered"], want);
+    }
     // 부여: 이 에이전트·모든 채널·기기 안 고름, 넣은 사람 이름으로.
     assert_eq!(
         count(
