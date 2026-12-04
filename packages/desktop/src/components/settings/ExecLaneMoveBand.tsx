@@ -3,8 +3,11 @@
  *
  * - 이 기기의 로컬 설정(`useProviderLane`)에 API 키 설정(주소 + 비밀 이름)이 있을 때만 선다. 서버는 기기 설정을 읽지 못하므로
  *   옮기기는 이 기기의 앱에서 사람이 누를 때만 한다.
- * - **값은 옮기지 않는다.** 같은 비밀(id)과 같은 주소를 가리키는 키 연결·키 줄을 찾거나 만들고, 이 에이전트의 목록 맨 위에 둔 뒤
- *   (기기 설정이 지금까지 이기던 것과 같은 결과) **마지막에** 기기 설정을 지운다. 앞 단계가 하나라도 실패하면 기기 설정은 그대로다.
+ * - **값은 옮기지 않는다.** 같은 비밀(id)과 같은 주소를 가리키는 키 연결·키 줄을 찾거나 만들어 이 에이전트의 목록에 넣고
+ *   **마지막에** 기기 설정을 지운다. 앞 단계가 하나라도 실패하면 기기 설정은 그대로다.
+ * - **옮겨도 도는 자격이 바뀌지 않게 한다(s363 R6c).** 기기 설정은 로컬로 돌 때만 쓰인다(`execLocalRuns` — 목록 미설정이거나
+ *   1번이 로컬 줄). 그때는 옮긴 줄을 맨 위에 둔다(지금까지 이 설정으로 돌았다). 1번이 키 줄·풀 줄이면 기기 설정은 쓰이지
+ *   않던 것이니 목록 끝에 넣고 1번은 건드리지 않는다. 띠도 그때는 「지금 씀」을 달지 않고 쓰이지 않는다고 적는다.
  * - 옮길 수 없는 사람(그 비밀의 주인이 아님 등)에게도 막다른 길이 없게 「이 기기 설정만 지우기」를 둔다.
  */
 import { useState } from 'react';
@@ -12,7 +15,7 @@ import { getController } from '../../state/controller';
 import { ApiError } from '../../lib/api';
 import type { ProviderLaneState } from '../../lib/useProviderLane';
 import { useT } from '../../i18n/useT';
-import { credentialFitsHarness } from './AgentExecCredentials';
+import { credentialFitsHarness, execLocalRuns } from './AgentExecCredentials';
 
 /** 서버의 이름 규칙(`label(n, 64)`). */
 const NAME_MAX = 64;
@@ -24,8 +27,13 @@ export function laneRowName(secretName: string, baseUrl: string): string {
   return (host ? `${secretName} · ${host}` : secretName).slice(0, NAME_MAX);
 }
 
-export function ExecLaneMoveBand({ agentId, harness, lane, canEdit, onMoved, stdioServers = [], onOpenPermissions }: {
+export function ExecLaneMoveBand({ agentId, harness, lane, canEdit, onMoved, active = null, stdioServers = [], onOpenPermissions }: {
   agentId: string; harness: string; lane: ProviderLaneState; canEdit: boolean; onMoved: () => void;
+  /**
+   * 이 기기 설정이 지금 쓰이는가(목록이 알린 `execLocalRuns`). true = 「지금 씀」, false = 쓰이지 않는다고 적는다,
+   * null = 아직 모른다(목록을 못 읽음) — 어느 쪽도 말하지 않는다. 옮길 때의 순서는 이 값이 아니라 그때 다시 읽은 목록으로 정한다.
+   */
+  active?: boolean | null;
   /** 이 에이전트에 붙은 stdio MCP 서버 이름 — 기기 설정으로 도는 동안 키가 그 자식 프로세스에도 넘어간다(걷은 「모델 연결」 칸의 경고를 잇는다). */
   stdioServers?: readonly string[]; onOpenPermissions?: () => void;
 }) {
@@ -54,9 +62,14 @@ export function ExecLaneMoveBand({ agentId, harness, lane, canEdit, onMoved, std
       const rows = await api.execCredentials();
       const credId = rows.find((r) => r.kind === 'key' && r.keyLinkId === linkId && credentialFitsHarness(r, harness))?.id
         ?? (await api.createExecKeyCredential(name, linkId, [harness])).id;
+      // 넣기 전에 목록을 다시 읽는다 — 화면이 그린 뒤 다른 창에서 순서가 바뀌었을 수 있다.
+      const mine = await api.agentExecCredentials(agentId);
+      // 로컬로 돌던 에이전트는 지금까지 이 설정으로 돌았다 — 옮긴 줄을 맨 위(기본)에 둬야 도는 자격이 그대로다.
+      // 1번이 키 줄·풀 줄이면 이 설정은 쓰이지 않았다 — 맨 위로 올리면 도는 자격이 바뀌므로 끝에 넣기만 한다.
+      // 설정했는데 빈 목록은 밀어낼 1번이 없다 — 옮긴 줄이 1번이 된다.
+      const toTop = execLocalRuns(mine.configured, mine.credentials) || mine.credentials.length === 0;
       await api.allowAgentExecCredential(agentId, credId);
-      // 기기 설정은 지금까지 다른 자격보다 먼저였다 — 옮긴 줄을 맨 위(기본)에 둬서 도는 자격이 바뀌지 않게 한다.
-      await api.setAgentExecCredentialDefault(agentId, credId);
+      if (toTop) await api.setAgentExecCredentialDefault(agentId, credId);
       try {
         await lane.save(null);
       } catch (e) {
@@ -93,14 +106,17 @@ export function ExecLaneMoveBand({ agentId, harness, lane, canEdit, onMoved, std
     <section data-testid="exec-lane-band" className="space-y-2 rounded-row border border-border-strong bg-surface-raised px-4 py-3">
       <div className="flex flex-wrap items-baseline gap-1.5 text-body font-semibold">
         {t('execCred.lane.title')}
-        {/* 기기 설정이 남아 있는 동안은 이것이 실제로 도는 자격이다 — 목록의 「지금 씀」을 여기로 옮겨 단다. */}
-        <span data-testid="exec-lane-in-use" className="rounded-row bg-accent px-1.5 text-meta font-semibold text-fg-on-strong">{t('execCred.inUse')}</span>
+        {/* 로컬로 도는 동안은 이것이 실제로 도는 자격이다 — 목록의 「지금 씀」을 여기로 옮겨 단다. */}
+        {active === true && (
+          <span data-testid="exec-lane-in-use" className="rounded-row bg-accent px-1.5 text-meta font-semibold text-fg-on-strong">{t('execCred.inUse')}</span>
+        )}
       </div>
-      <p className="break-words text-meta text-fg-muted">
-        {t('execCred.lane.body', { baseUrl: cfg.baseUrl, secret: cfg.secretName })}
+      <p className="break-words text-meta text-fg-muted" data-testid="exec-lane-body">
+        {t(active === false ? 'execCred.lane.bodyIdle' : active === true ? 'execCred.lane.body' : 'execCred.lane.bodyUnknown', { baseUrl: cfg.baseUrl, secret: cfg.secretName })}
       </p>
-      <p className="text-meta text-fg-subtle">{t('execCred.lane.valueStays')}</p>
-      {stdioServers.length > 0 && (
+      <p className="text-meta text-fg-subtle">{t(active === false ? 'execCred.lane.valueStaysIdle' : active === true ? 'execCred.lane.valueStays' : 'execCred.lane.valueStaysUnknown')}</p>
+      {/* 쓰이지 않는 설정의 키는 턴에 넘어가지 않는다 — 그때는 경고하지 않는다(키 줄로 돌면 목록이 경고한다). */}
+      {active !== false && stdioServers.length > 0 && (
         <p data-testid="exec-lane-stdio-warn" className="rounded-row bg-warning-surface px-3 py-2 text-meta text-warning">
           {t('agents.lane.stdioWarn')}{' '}
           {t('agents.lane.stdioAttached', { n: stdioServers.length, names: stdioServers.join(', ') })}

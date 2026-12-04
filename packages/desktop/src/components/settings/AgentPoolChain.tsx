@@ -69,7 +69,7 @@ function AccountUsage({ a }: { a: PoolChainAccount }) {
 }
 
 export function AgentPoolChain({
-  chain, pools, defaultPool, state, ready, onChange, locked = false,
+  chain, pools, defaultPool, state, ready, onChange, locked = false, bypassed = false,
 }: {
   chain: readonly string[];
   /** 이 기기에 있는 풀. */
@@ -84,6 +84,12 @@ export function AgentPoolChain({
    * 막대는 그리지 않는다 — 둘 다 "이 순서가 지금 쓰인다"를 말한다. 이유와 할 일은 위의 띠가 말한다.
    */
   locked?: boolean;
+  /**
+   * 이 순서가 지금 쓰이지 않는다(s363 R6c) — 자격 목록의 1번이 키 줄·풀 줄이면 러너는 그 줄로 돌고 이 순서를 보지 않는다.
+   * 「쓰는 중」·상태 줄·사용량 막대를 걷고(셋 다 "이 순서가 지금 쓰인다"를 말한다) 한 줄로 그렇다고 적는다.
+   * `locked` 와 달리 **고칠 수는 있다** — 로컬 줄로 돌아갈 때 쓸 순서를 미리 맞춰 둘 수 있다.
+   */
+  bypassed?: boolean;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -157,7 +163,9 @@ export function AgentPoolChain({
   let status: string | null = null;
   /** 상태 줄의 칸 색(designer s3): 평소는 조용히, 뒤 풀로 내려왔으면 경고, 모두 소진·쓸 풀 없음은 위험. */
   let tone: 'quiet' | 'warning' | 'danger' = 'quiet';
-  if (locked) {
+  /** 칩·상태 줄·사용량을 그리지 않는 때 — 이 맥에서 안 쓰이거나(locked) 목록의 다른 줄이 먼저다(bypassed). */
+  const idle = locked || bypassed;
+  if (idle) {
     status = null;
   } else if (!chain.length) {
     status = defaultPool
@@ -209,11 +217,14 @@ export function AgentPoolChain({
           {status}
         </p>
       )}
+      {bypassed && !locked && (
+        <p data-testid="agent-pool-chain-bypassed" className="text-meta text-fg-muted">{t('agents.run.poolChain.bypassed')}</p>
+      )}
       {chain.length > 0 && (
         <ol className="space-y-1">
           {chain.map((pool, i) => {
             const entry = state?.entries[i];
-            const chip = !locked && entry && state && chain.length > 0 ? chipOf(entry, i, state) : null;
+            const chip = !idle && entry && state && chain.length > 0 ? chipOf(entry, i, state) : null;
             const dragged = drag?.from === i;
             // 놓일 자리 선: 위로 옮기면 그 자리 줄의 위, 아래로 옮기면 그 자리 줄의 아래.
             const dropLine = drag && drag.to !== drag.from && drag.to === i
@@ -239,7 +250,7 @@ export function AgentPoolChain({
                   )}
                   <span className="w-4 shrink-0 text-right tabular-nums text-fg-subtle">{i + 1}</span>
                   <span className="min-w-0 truncate font-medium text-fg">{pool}</span>
-                  {locked && (
+                  {idle && (
                     <span data-testid={`agent-pool-chain-chip-${pool}`}
                       className="shrink-0 rounded-sm bg-surface-raised px-1 text-fg-subtle">
                       {t('agents.run.poolChain.chip.unused')}
@@ -269,7 +280,7 @@ export function AgentPoolChain({
                       aria-label={t('agents.run.poolChain.remove', { pool })}>✕</button>
                   </span>}
                 </div>
-                {!locked && entry && entry.accounts.length > 0 && (
+                {!idle && entry && entry.accounts.length > 0 && (
                   <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 pl-6 text-fg-muted">
                     {entry.accounts.map((a) => <AccountUsage key={a.account} a={a} />)}
                   </div>
