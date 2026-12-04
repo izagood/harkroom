@@ -70,6 +70,8 @@ export function threadProgress(input: ThreadProgressInput): ThreadProgress {
   let failed = false;
   let failedBy: string | null = null;
   let gateMine = false;
+  // 늦은 시작(`slow_start`)은 막힘이 아니라 기다림으로 센다(`threadState` 와 같다).
+  let quiet = false;
   const dayStart = startOfDay(now);
 
   for (const m of messages) {
@@ -77,11 +79,13 @@ export function threadProgress(input: ThreadProgressInput): ThreadProgress {
     if (fm != null) {
       failed = true;
       failedBy = m.authorId;
-      gateMine = fm.code === 'account_gate' && myAccountId != null && fm.awaitingAccountId === myAccountId;
+      gateMine = (fm.code === 'account_gate' || fm.code === 'folder_trust') && myAccountId != null && fm.awaitingAccountId === myAccountId;
+      quiet = fm.code === 'slow_start';
     } else if (failed && (m.kind === 'progress' || m.kind === 'wake' || readReportMeta(m.meta) != null || m.authorId === failedBy)) {
       failed = false;
       failedBy = null;
       gateMine = false;
+      quiet = false;
     }
     if (readReportMeta(m.meta) != null) {
       lastDoneAt = m.createdAt;
@@ -96,12 +100,12 @@ export function threadProgress(input: ThreadProgressInput): ThreadProgress {
 
   return {
     myTurn: myAsks + (failed && gateMine ? 1 : 0),
-    blocked: (failed && !gateMine ? 1 : 0) + (plan?.blocked ?? 0),
+    blocked: (failed && !gateMine && !quiet ? 1 : 0) + (plan?.blocked ?? 0),
     running: turns.kind === 'known' ? turns.turns.length
       : turns.kind === 'unknown' ? null
         // `off`(읽는 길 없음)와 `checking`(첫 답 전)은 옛 판정으로 물러난다 — 머리 배지가 말하던 것과 같은 값이다.
         : (legacyRunning ? 1 : 0),
-    waiting: otherAsks + (wakes ?? 0) + (input.workWaiting ?? 0),
+    waiting: otherAsks + (failed && quiet ? 1 : 0) + (wakes ?? 0) + (input.workWaiting ?? 0),
     waitingUnknown: wakes === null,
     doneToday,
     lastDoneAt,

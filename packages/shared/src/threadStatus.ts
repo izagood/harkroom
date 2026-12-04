@@ -44,9 +44,10 @@ export interface ThreadStatusFacts {
   humanAsk: { askerId: string; prompt: string | null } | null;
   /**
    * 안 풀린 가장 최근 실패. `gate` 는 그 실패가 `account_gate`(턴 시작 때 계정 설정 확인 화면이
-   * 사람의 선택을 기다린다)인가다 — 사람이 한 번 답하면 풀리므로 🚨 가 아니라 🙋 다.
+   * 사람의 선택을 기다린다)인가다 — 사람이 한 번 답하면 풀리므로 🚨 가 아니라 🙋 다. `folder_trust` 도 같다.
+   * `code` 는 실패 갈래다 — `slow_start` 는 알림일 뿐이라 🚨 가 아니라 ⏳ 다.
    */
-  failure: { accountId: string; what: string | null; gate?: boolean } | null;
+  failure: { accountId: string; what: string | null; gate?: boolean; code?: string } | null;
   /** 가장 최근 말에 실린 막힌 부름(`mentionDenied`·`mentionChainCapped`) — 그 뒤에 말이 없을 때만. */
   deniedMention: { authorId: string; targets: string[] } | null;
   /** 에이전트에게 간 미답 물음·열린 위임. */
@@ -76,9 +77,9 @@ export interface ThreadStatusDecision {
  * 판정. **위에서부터 이긴다** — 하나의 스레드는 한 상태만 받는다.
  *
  * 1. 🙋 사람에게 간 미답 물음 — 답 한 번으로 풀리므로 가장 세다(`threadState` 와 같은 이유)
- *    · 안 풀린 실패가 `account_gate` 면 그것도 🙋 다(그 터미널에서 한 번 답하면 풀린다)
+ *    · 안 풀린 실패가 `account_gate`·`folder_trust` 면 그것도 🙋 다(그 터미널에서 한 번 답하면 풀린다)
  * 2. 🚨 안 풀린 실패 · 막힌 부름 · 마지막 말이 진행인데 그 에이전트가 죽었다
- * 3. ⏳ 에이전트를 기다리는 물음·위임 · 열린 깨움 · 이 스레드를 보고처로 둔 열린 깨움
+ * 3. ⏳ 에이전트를 기다리는 물음·위임 · 열린 깨움 · 이 스레드를 보고처로 둔 열린 깨움 · 늦은 시작(`slow_start`)
  * 4. 💬 마지막 말이 진행이고 그 에이전트가 살아 있다(모르면 살아 있다고 둔다)
  * 5. 👀 배달됐지만 아직 아무 말 없는 멘션
  * 6. ✅ 그 외 — 에이전트가 낀 스레드에서 열린 것이 없다
@@ -89,8 +90,11 @@ export function decideThreadStatus(f: ThreadStatusFacts, live: ReadonlySet<strin
   if (!f.agentInvolved) return null;
   if (f.humanAsk) return { status: 'my-turn', accountId: f.humanAsk.askerId, reason: f.humanAsk.prompt };
   // 관문 대기는 물음과 같은 결이다 — 사람이 한 번 답하면 풀린다(2026-10-02, 관문 대응 안 2).
-  if (f.failure?.gate) return { status: 'my-turn', accountId: f.failure.accountId, reason: f.failure.what };
-  if (f.failure) return { status: 'stuck', accountId: f.failure.accountId, reason: f.failure.what };
+  const slowStart = f.failure?.code === 'slow_start' ? f.failure : null;
+  if (f.failure && !slowStart && (f.failure.gate || f.failure.code === 'folder_trust')) {
+    return { status: 'my-turn', accountId: f.failure.accountId, reason: f.failure.what };
+  }
+  if (f.failure && !slowStart) return { status: 'stuck', accountId: f.failure.accountId, reason: f.failure.what };
   if (f.deniedMention) {
     return { status: 'stuck', accountId: f.deniedMention.authorId, reason: f.deniedMention.targets.join(', ') || null };
   }
@@ -103,6 +107,8 @@ export function decideThreadStatus(f: ThreadStatusFacts, live: ReadonlySet<strin
   // 보고처 깨움은 열린 깨움 **바로 뒤**다(designer 10-06). 사유는 시각뿐 — 상태 행은 채널 청중 전원이 보므로
   // 앵커의 사유·채널을 싣지 않는다(#1208 security n1).
   if (f.openReportWake) return { status: 'waiting', accountId: f.openReportWake.accountId, reason: f.openReportWake.wakeAt };
+  // 늦은 시작은 알림일 뿐이다 — 기다림의 결(⏳)이다. 막힘(막힌 부름·죽은 진행)은 이긴다.
+  if (slowStart) return { status: 'waiting', accountId: slowStart.accountId, reason: slowStart.what };
   if (lastProgress) return { status: 'running', accountId: lastProgress, reason: null };
   if (f.pendingMention) return { status: 'received', accountId: f.pendingMention.agentId, reason: null };
   const lastAgent = f.last && f.last.authorIsAgent ? f.last.authorId : null;

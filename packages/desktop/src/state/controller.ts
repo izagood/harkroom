@@ -1481,7 +1481,9 @@ export class Controller {
    */
   private async announceAccountGate(row: MessageRow): Promise<boolean> {
     const failure = readFailureMeta(row.meta);
-    if (failure?.code !== 'account_gate') return false;
+    // 폴더 신뢰(`folder_trust`)도 같은 결의 관문이다 — 순번이 없으니 제목은 그 확인의 이름이다.
+    const folderTrust = failure?.code === 'folder_trust';
+    if (failure?.code !== 'account_gate' && !folderTrust) return false;
     const store = this.store.getState();
     this.notifiedMessages.add(row.id);
     // 나에게 온 차례가 아니면 울리지 않는다(채널을 `all` 로 둔 다른 사람에게는 남의 관문이다).
@@ -1506,9 +1508,12 @@ export class Controller {
       // 원문(조직 설정 값)은 싣지 않는다 — 계정 이름표와 에이전트만.
       // 사람이 읽는 말이라 사전을 지난다(designer #1053 F3) — 한국어 화면에 영어 알림이 뜨지 않게.
       // 순번이 없으면 꼬리 없는 제목(designer #1978-2) — ko 「· 에이전트」 꼬리는 본문과 겹쳤다.
-      title: (label ? this.t()('gate.notify.title', { account: label }) : this.t()('gate.notify.titleNoAccount')) + this.communitySuffix(),
+      title: (folderTrust ? this.t()('gate.folderTrust.title')
+        : label ? this.t()('gate.notify.title', { account: label }) : this.t()('gate.notify.titleNoAccount')) + this.communitySuffix(),
       // handle 을 모르면 `@…` 대신 "에이전트가"로 떨어진다(designer #1053 nit).
-      body: author ? this.t()('gate.notify.body', { agent: author }) : this.t()('gate.notify.bodyNoAgent'),
+      body: folderTrust
+        ? (author ? this.t()('gate.folderTrust.notifyBody', { agent: author }) : this.t()('gate.folderTrust.notifyBodyNoAgent'))
+        : author ? this.t()('gate.notify.body', { agent: author }) : this.t()('gate.notify.bodyNoAgent'),
       target: this.notificationTarget(row.id),
     });
     return true;

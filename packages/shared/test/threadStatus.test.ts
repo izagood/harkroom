@@ -28,6 +28,25 @@ describe('decideThreadStatus — 위에서부터 이긴다', () => {
     // 관문이 아닌 실패는 그대로 막힘이다.
     expect(decideThreadStatus(f({ failure: { accountId: 'bot', what: 'x', gate: false } }), live)?.status).toBe('stuck');
   });
+  it('폴더 신뢰(folder_trust)도 관문과 같은 🙋 다', () => {
+    expect(decideThreadStatus(f({ failure: { accountId: 'bot', what: '폴더 신뢰', code: 'folder_trust' } }), live))
+      .toEqual({ status: 'my-turn', accountId: 'bot', reason: '폴더 신뢰' });
+    expect(decideThreadStatus(f({ failure: { accountId: 'bot', what: 'x', gate: true, code: 'folder_trust' } }), live)?.status)
+      .toBe('my-turn');
+  });
+  it('늦은 시작(slow_start)은 🚨 가 아니라 ⏳ — 막힘·사람 물음은 이긴다', () => {
+    const slow = { accountId: 'bot', what: '늦은 시작', code: 'slow_start' };
+    expect(decideThreadStatus(f({ failure: slow }), live))
+      .toEqual({ status: 'waiting', accountId: 'bot', reason: '늦은 시작' });
+    expect(decideThreadStatus(f({ failure: slow, deniedMention: { authorId: 'h', targets: ['bot'] } }), live)?.status)
+      .toBe('stuck');
+    expect(decideThreadStatus(f({
+      failure: slow, last: { kind: 'progress', authorId: 'bot', authorIsAgent: true },
+    }), new Set())?.status).toBe('stuck');
+    expect(decideThreadStatus(f({ failure: slow, humanAsk: { askerId: 'bot', prompt: 'q' } }), live)?.status).toBe('my-turn');
+    // 깨움이 열려 있으면 그쪽 사유가 앞선다.
+    expect(decideThreadStatus(f({ failure: slow, openWake: { accountId: 'bot', wakeAt: 't' } }), live)?.reason).toBe('t');
+  });
   it('마지막 말이 진행인데 러너가 죽었으면 막힘, 모르면 도는 중', () => {
     const progress = f({ last: { kind: 'progress', authorId: 'bot', authorIsAgent: true } });
     expect(decideThreadStatus(progress, new Set())?.status).toBe('stuck');

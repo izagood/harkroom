@@ -4191,6 +4191,15 @@ export const en = {
   'gate.terminal.missing': "Couldn't find that account in this Mac's pool order",
   'gate.terminal.elsewhere': 'Open the terminal on {operator}',
   'gate.terminal.elsewhereUnknown': 'Open the terminal on the Mac that runs this agent',
+  'gate.folderTrust.title': 'Waiting for folder trust confirmation',
+  'gate.folderTrust.line': 'The terminal is asking whether to trust this folder. Answer there and this turn continues where it stopped.',
+  'gate.folderTrust.notifyBody': '@{agent} stopped at a folder trust prompt — open it to answer',
+  'gate.folderTrust.notifyBodyNoAgent': 'An agent stopped at a folder trust prompt — open it to answer',
+  'slowStart.title': 'Slow to start',
+  'slowStart.line': "The input hasn't appeared for over a minute. No prompt is showing — it usually continues on its own.",
+  'gate.resolved.account': 'Setup prompt — answered, continued',
+  'gate.resolved.folderTrust': 'Folder trust — answered, continued',
+  'gate.resolved.slowStart': 'Started late, continued',
   /**
    * **화면 문구가 아니라 초안이다** — 눌러도 안 보내고 작성창을 채운다(그 자리 주석).
    * 그래서 사람이 보내기 전에 읽고 고칠 글이고, 말투가 부탁이다.

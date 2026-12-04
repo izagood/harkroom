@@ -1,12 +1,12 @@
 import { isAccountRank, isPoolRank, readFailureMeta, type MessageRow } from '@harkroom/shared';
 import { accountChipOf } from '../lib/accountChip';
 import { useActiveStore } from '../state/communities';
-import { TerminalChip } from './TerminalChip';
+import { TerminalChip, canOpenTerminal } from './TerminalChip';
 import { useT } from '../i18n/useT';
 import { getController } from '../state/controller';
 import { threadRowFor } from '../lib/threadModels';
 import { AgentModelChip } from './AgentModelChip';
-import { GateTerminalButton } from './GateTerminalButton';
+import { GateTerminalButton, TerminalElsewhereLine } from './GateTerminalButton';
 import { laneCodeName, laneCodeText } from '../lib/laneCodes';
 import { providerLaneRecallable } from '@harkroom/shared/providerLane';
 import { useLocalLane } from '../lib/localLanes';
@@ -41,6 +41,7 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
 }) {
   const t = useT();
   const author = useActiveStore((s) => s.accounts[message.authorId]);
+  const me = useActiveStore((s) => s.me);
   const setDraft = useActiveStore((s) => s.setDraft);
   const failure = readFailureMeta(message.meta);
   const rootId = message.threadRootId ?? message.id;
@@ -63,6 +64,29 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
   */
   const gate = failure.code === 'account_gate';
   /*
+    **폴더 신뢰**: 턴 시작 때 「이 폴더를 신뢰할지」 창이 사람을 기다린다. 관문과 같은 내 차례 카드지만 여는 곳은
+    계정 터미널이 아니라 **이 턴의 터미널**이다 — 그래서 계정 칩·계정 터미널·[다시 부르기]가 없다(designer v1).
+  */
+  const folderTrust = failure.code === 'folder_trust';
+  /* **늦은 시작**: 물음이 보이지 않는 알림일 뿐이다 — 회색 조용한 카드, [터미널 보기] 하나(designer v1 안 A). */
+  const slowStart = failure.code === 'slow_start';
+  /*
+    **풀렸다**(designer v1 안 2): 작성자 에이전트가 그 글에 ✅ 를 달았으면 관문 셋은 한 줄로 접고 버튼을 다 숨긴다.
+    사람의 ✅ 는 풀림의 증거가 아니다 — 작성자만 본다.
+  */
+  const resolvedKey = gate ? 'gate.resolved.account' as const
+    : folderTrust ? 'gate.resolved.folderTrust' as const
+    : slowStart ? 'gate.resolved.slowStart' as const : null;
+  if (resolvedKey && message.reactions?.some((r) => r.emoji === '✅' && r.accountIds.includes(message.authorId))) {
+    return (
+      <div data-testid="failure-card" data-resolved="true" className="mt-1.5 rounded-card border border-border bg-surface-raised">
+        <p data-testid="gate-resolved-line" className="px-3 py-1.5 text-meta font-semibold text-state-done">✓ {t(resolvedKey)}</p>
+      </div>
+    );
+  }
+  /* 내 차례 모양(주황)은 관문 둘이 같이 쓴다. */
+  const turnCard = gate || folderTrust;
+  /*
     관문이 선 계정은 **순번**으로만 온다(칩 ②) — 글은 턴 줄 칩과 같은 `accountChipOf` 로 만든다(「풀 2 · 계정 1」).
     순번이 없으면(옛 러너·기본 로그인) 계정 없이 말하는 줄로 물러선다. 옛 카드의 이름표는 169 가 지웠다.
   */
@@ -83,7 +107,7 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
     **API 키로 도는 에이전트의 그 밖의 실패**(designer n17) — 키는 받았는데 그 턴이 API 오류 등으로 끝났다. 가장 흔한 원인이 API 주소라
     그 연결을 가리키는 한 줄과 [에이전트 설정 열기]를 붙인다. 이 맥 설정만 안다(터미널 꺼짐과 같은 한계) — 서버 표지는 바꾸지 않는다.
   */
-  const laneAgent = localLane !== null && !lane && !gate;
+  const laneAgent = localLane !== null && !lane && !gate && !folderTrust && !slowStart;
   const scope = inThread ? `thread:${rootId}` : message.channelId;
 
   /* 폭 상한을 여기서 다시 두지 않는다 — 부모(`MessageItem` 의 본문 열)가 이미 상한을 쥐고
@@ -93,18 +117,27 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
     <div
       data-testid="failure-card"
       data-retryable={failure.retryable}
-      data-gate={gate || undefined}
-      className={`mt-1.5 rounded-card border ${gate ? 'border-state-turn bg-accent-surface' : 'border-state-stuck bg-danger-surface'}`}
+      data-gate={turnCard || undefined}
+      data-code={folderTrust || slowStart ? failure.code : undefined}
+      className={`mt-1.5 rounded-card border ${turnCard ? 'border-state-turn bg-accent-surface'
+        : slowStart ? 'border-border bg-surface-raised'
+        : 'border-state-stuck bg-danger-surface'}`}
     >
       <div className="flex items-baseline gap-2 px-3 pt-2">
-        <span className={`text-meta font-semibold ${gate ? 'text-state-turn' : 'text-state-stuck'}`}>
+        <span className={`text-meta font-semibold ${turnCard ? 'text-state-turn' : slowStart ? 'text-state-running' : 'text-state-stuck'}`}>
           {gate ? t('gate.card.title')
+            : folderTrust ? t('gate.folderTrust.title')
+            : slowStart ? t('slowStart.title')
             : lane ? t('agents.lane.failTitle', { handle: author?.handle ?? '' })
             : t('speech.failure.title')}
         </span>
-        {!gate && !lane && failure.what && <span className="text-meta text-fg-muted">{failure.what}</span>}
+        {!turnCard && !slowStart && !lane && failure.what && <span className="text-meta text-fg-muted">{failure.what}</span>}
       </div>
-      {gate ? (
+      {folderTrust ? (
+        <p data-testid="gate-card-line" className="px-3 pt-1 text-body text-fg-muted">{t('gate.folderTrust.line')}</p>
+      ) : slowStart ? (
+        <p data-testid="slow-start-line" className="px-3 pt-1 text-body text-fg-muted">{t('slowStart.line')}</p>
+      ) : gate ? (
         <p data-testid="gate-card-line" className="px-3 pt-1 text-body text-fg-muted">
           {gateChip
             ? gateLine(t('gate.card.line', { account: GATE_ACCOUNT_SLOT }), gateChip.label)
@@ -123,7 +156,12 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
       <div className="flex items-center gap-2 p-2 pt-1.5">
         {/* API 키 연결 에이전트는 아직 터미널을 못 연다 — 눌러도 안 되는 문을 그리지 않는다. 다른 자리(참여자 메뉴·터미널 칩)는
             「꺼 두고 보이기」지만, 실패 카드는 터미널 진입점이 아니라 고칠 곳([에이전트 설정 열기])을 가리키는 자리라 숨긴다. */}
-        {!lane && <TerminalChip account={author} message={message} />}
+        {/* 폴더 신뢰는 이 턴의 터미널이 고칠 곳이라 주 버튼으로 세운다. 못 여는 사람에게는 빈 줄 대신 어디서 여는지 말한다. */}
+        {folderTrust
+          ? (canOpenTerminal(author, me)
+            ? <TerminalChip account={author} message={message} variant="primary" />
+            : <TerminalElsewhereLine agentId={message.authorId} />)
+          : !lane && <TerminalChip account={author} message={message} />}
         {(lane || laneAgent) && !recallable && onOpenSettings && (
           <button
             type="button"
@@ -148,7 +186,7 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
           누르자마자 보내면 사람이 무엇이 나갈지 보지 못한 채 러너가 또 돈다. 한 번의 확인을 남긴다.
         */}
         {/* 모델 거절이면 [다시 부르기]를 숨긴다 — 같은 모델로 또 실패한다. */}
-        {failure.retryable && author && !modelRejected && (
+        {failure.retryable && author && !modelRejected && !folderTrust && !slowStart && (
           <button
             data-testid="failure-retry"
             className={recallable
