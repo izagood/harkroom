@@ -50,6 +50,16 @@ void main() {
     expect(displayBody(m, accounts, unknownMention: '@?', unknownAccount: '?', t: ko), 'mira님이 채널에 추가됐다.');
   });
 
+  test('실행 자격 넘김 줄 — 한도에 닿은 줄과 이 턴이 돈 줄(R2b)', () {
+    final args = {'agentId': id, 'from': 'work sub', 'to': 'team key'};
+    final quota = row({'key': 'system.credFailover.quota', 'args': args});
+    final cap = row({'key': 'system.credFailover.keyCap', 'args': args});
+    expect(systemText(quota, accounts, ko), 'mira: 「work sub」 사용 한도 → 이 턴은 「team key」(으)로 실행');
+    expect(systemText(cap, accounts, ko), 'mira: 「work sub」 키 예산 상한 → 이 턴은 「team key」(으)로 실행');
+    expect(systemText(quota, accounts, en), 'mira: “work sub” hit its usage limit → this turn runs on “team key”');
+    expect(systemText(cap, accounts, en), 'mira: “work sub” hit its key budget cap → this turn runs on “team key”');
+  });
+
   test('계정을 비운 1회 승인 줄은 「오퍼레이터가 고름」(designer n3)', () {
     final m = row({'key': 'system.merge.approvalUsedOperatorPick', 'args': {'repo': 'o/r', 'number': 7, 'head': 'abc123456'}});
     expect(systemText(m, accounts, ko), '🔓 o/r#7 1회 승인으로 머지 시도 · head abc123456 · gh (오퍼레이터가 고름)');

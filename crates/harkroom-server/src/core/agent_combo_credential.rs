@@ -1,4 +1,4 @@
-//! 오퍼레이터가 턴을 띄울 때 그 턴의 **실행 자격**을 서버에 묻는 두 길. 길 이름의 `exec-combo` 는 옛 이름이 남은 것이다 —
+//! 오퍼레이터가 턴을 띄울 때 그 턴의 **실행 자격**을 서버에 묻는 두 길과, 그 자격의 한도를 알리는 길 하나. 길 이름의 `exec-combo` 는 옛 이름이 남은 것이다 —
 //! 고르는 것은 자격 줄([`super::agent_exec_credential`])이다.
 //!
 //! - `GET /agent/exec-combo?threadRootId=` (기동 답) → `{comboId: null, credentialId, kind: "pool"|"key"|"none", accountPool}`.
@@ -6,6 +6,8 @@
 //! - `POST /agent/exec-combo/credential` `{leaseId, token}` (턴 답) → 풀이면 이름만, 키면 주소와 값.
 //!   인자는 임대뿐이다. 어느 스레드·자격·비밀인지는 **서버가 임대에서** 고른다 — 본문의 다른 칸(`secretId`·`comboId`·
 //!   `threadRootId`·`baseUrl`·`name`)은 읽지 않는다.
+//! - `POST /agent/exec-combo/credential/limit` `{leaseId, token, reason: "quota", untilMs}` (한도 알림) → `{ok, marked}`.
+//!   러너가 그 턴이 쓴 구독(풀) 줄의 사용 한도를 알린다. 줄은 **서버가 임대에서** 읽는다([`limit`]) — 몸에 줄 id 칸은 없다.
 //!
 //! 약속:
 //! - 고르는 순서는 스레드 고정 → 에이전트 기본 → 로컬(`kind: none`)이다. 답의 `comboId` 칸은 늘 `null` 이다(오퍼레이터와의
@@ -179,7 +181,7 @@ async fn record_lease_credential(w: &PgPool, lease_id: &str, credential_id: &str
 
 /// 임대의 스레드·채널로 자격 줄을 고른다. 키는 값 사슬을 지난 뒤에만 고정하고 값을 내준다.
 ///
-/// 넘김(`cred_failover`, 스위치 `on`)이 고른 줄은 스레드에 고정하지 않는다. 키가 오늘 상한에 닿아 거절되면 그 줄에 표지를 적고
+/// 넘김(`cred_failover`, 스위치 `on`)이 고른 줄은 스레드에 고정하지 않고, 그 턴이 그 줄을 받으면 스레드에 시스템 줄을 남긴다. 키가 오늘 상한에 닿아 거절되면 그 줄에 표지를 적고
 /// **같은 물음에서** 다시 고른다(줄마다 한 번). 다시 고른 줄이 키가 아니면 이 턴은 상한 답 그대로다 — 이 물음은 키 방식 러너의
 /// 것이라 풀·로컬 줄로는 돌 수 없다. 표지가 남았으니 다음 턴의 기동 답이 그 줄을 고른다.
 async fn turn_chosen(
@@ -218,6 +220,10 @@ async fn turn_chosen(
             Ok(c) => {
                 if let Some(id) = c.id() {
                     record_lease_credential(&st.write, &lease_id, id).await;
+                }
+                // 넘겨서 고른 줄이다 — 그 스레드에 한 줄 남긴다(같은 임대·같은 넘김은 한 줄, 실패해도 답은 그대로다).
+                if let Some(over) = &picked.over {
+                    cf::announce(agent_id, &lease_id, &channel, &root, over).await;
                 }
                 return Ok(Answer::Chosen(c));
             }
@@ -292,6 +298,10 @@ async fn turn_chosen(
                     return Ok(Answer::Raced);
                 }
                 record_lease_credential(&st.write, &lease_id, &credential_id).await;
+                // 넘겨서 고른 키다(값 사슬을 지났다) — 그 스레드에 한 줄 남긴다. 실패해도 답은 그대로다.
+                if let Some(over) = &picked.over {
+                    cf::announce(agent_id, &lease_id, &channel, &root, over).await;
+                }
                 // KB3 — 이 키의 오늘 쓴 양을 상한과 견준 그림자 한 줄. 기록만 한다(꺼져 있거나 `on` 이거나 상한이 없으면 아무것도 안 한다) — 답은 그대로다.
                 super::key_budget::turn_key(super::key_budget::Turn {
                     lease_id: &lease_id,
@@ -317,39 +327,100 @@ async fn turn_chosen(
     }
 }
 
-/// `POST /agent/exec-combo/credential`.
-pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Request) -> Response {
+/// 두 POST 길의 앞머리 — 몸을 읽고 오퍼레이터를 거친 에이전트인지 본다. 돌려주는 것은 (에이전트, 오퍼레이터, 몸).
+#[allow(clippy::result_large_err)]
+async fn through_operator_json(req: Request) -> Result<(String, String, Value), Response> {
     let (mut parts, body) = req.into_parts();
     let bytes = match axum::body::to_bytes(body, crate::write::BODY_LIMIT).await {
         Ok(b) => b,
         Err(_) => {
-            return json_err(
+            return Err(json_err(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "fst_err_ctp_body_too_large",
                 "Request body is too large",
-            );
+            ));
         }
     };
-    let parsed = match crate::write::fastify_body(&parts.headers, &bytes) {
-        Ok(p) => p,
-        Err(r) => return r,
-    };
-    let (me, auth) = match RequireAccount::from_request_parts(&mut parts, &()).await {
-        Ok(RequireAccount(me, auth)) => (me, auth),
-        Err(r) => return r,
-    };
+    let parsed = crate::write::fastify_body(&parts.headers, &bytes)?;
+    let RequireAccount(me, auth) = RequireAccount::from_request_parts(&mut parts, &()).await?;
     let op = match (&me.kind[..], auth.operator.as_ref()) {
-        ("agent", Some(op)) => op,
-        _ => return json_err(StatusCode::FORBIDDEN, "forbidden", FORBIDDEN),
+        ("agent", Some(op)) => op.id.clone(),
+        _ => return Err(json_err(StatusCode::FORBIDDEN, "forbidden", FORBIDDEN)),
+    };
+    let json = match parsed {
+        crate::write::Body::Json(v) => v,
+        crate::write::Body::None => json!({}),
+        crate::write::Body::Text(t) => Value::String(t),
+    };
+    Ok((me.id.clone(), op, json))
+}
+
+fn lease_invalid() -> Response {
+    no_store(json_err(
+        StatusCode::FORBIDDEN,
+        "lease_invalid",
+        "exec combo not usable: lease_invalid",
+    ))
+}
+
+/// 한도 알림의 몸에서 임대 밖의 두 칸(순수) — `reason` 은 `"quota"` 뿐이고 `untilMs` 는 정수(epoch ms)다.
+/// 자격 줄을 가리키는 칸은 없다 — 있어도 읽지 않는다.
+pub fn parse_limit(v: &Value) -> Option<i64> {
+    let o = v.as_object()?;
+    if o.get("reason")?.as_str()? != super::cred_failover::Limit::Quota.tag() {
+        return None;
+    }
+    o.get("untilMs")?.as_i64()
+}
+
+/// `POST /agent/exec-combo/credential/limit` `{leaseId, token, reason: "quota", untilMs}` → `{ok: true, marked}`.
+///
+/// 러너가 「이 턴이 쓴 구독(풀) 줄이 `untilMs` 까지 한도다」고 알린다. 인증은 턴 답 길과 같다(오퍼레이터를 거친 에이전트 +
+/// 살아 있는 임대). 표지는 **그 임대에 적힌 줄**(`secret_turn_lease.credential_id` — 턴 답이나 임대 발급 때 서버가 적는다)에만 선다 — 풀 줄이고 그 기기
+/// 것일 때만. 지난 때는 400 이고 24시간 뒤보다 늦은 때는 자른다. 스위치가 `on` 이 아니면 적지 않는다(`marked: false`).
+pub async fn limit(State(st): State<Arc<AgentSecretRevealState>>, req: Request) -> Response {
+    let (me, op, json) = match through_operator_json(req).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let bad = |m: &str| json_err(StatusCode::BAD_REQUEST, "bad_request", m);
+    let Some((lease_id, token)) = parse_body(&json) else {
+        return bad("leaseId and token are required");
+    };
+    let Some(until_ms) = parse_limit(&json) else {
+        return bad("reason must be \"quota\" and untilMs an integer");
+    };
+    let now_ms = super::msg_post::now_ms();
+    let now = super::msg_post::iso_ms(now_ms);
+    let lease = match read_lease(&st, &me, &op, &lease_id, &token, &now).await {
+        Err(e) => return internal(e),
+        Ok(None) => return lease_invalid(),
+        Ok(Some(l)) => l,
+    };
+    let Some(until_ms) = super::cred_failover::quota_until(now_ms, until_ms) else {
+        return no_store(bad("untilMs must be in the future"));
+    };
+    let lease = super::cred_failover::ReportLease {
+        id: &lease.id,
+        agent_id: &me,
+        channel_id: &lease.channel_id,
+        thread_root_id: &lease.thread_root_id,
+    };
+    match super::cred_failover::report_quota(&st.write, &lease, now_ms, until_ms).await {
+        Err(e) => internal(e),
+        Ok(marked) => no_store(json_ok(json!({"ok": true, "marked": marked}).to_string())),
+    }
+}
+
+/// `POST /agent/exec-combo/credential`.
+pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Request) -> Response {
+    let (me, op, json) = match through_operator_json(req).await {
+        Ok(x) => x,
+        Err(r) => return r,
     };
     if st.keyring.is_none() {
         return super::secret_writes::disabled(st.mismatch);
     }
-    let json = match &parsed {
-        crate::write::Body::Json(v) => v.clone(),
-        crate::write::Body::None => json!({}),
-        crate::write::Body::Text(t) => Value::String(t.clone()),
-    };
     let Some((lease_id, token)) = parse_body(&json) else {
         return json_err(
             StatusCode::BAD_REQUEST,
@@ -357,13 +428,9 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
             "leaseId and token are required",
         );
     };
-    match turn_credential(&st, &me.id, &op.id, &lease_id, &token).await {
+    match turn_credential(&st, &me, &op, &lease_id, &token).await {
         Err(e) => internal(e),
-        Ok(Answer::LeaseInvalid) => no_store(json_err(
-            StatusCode::FORBIDDEN,
-            "lease_invalid",
-            "exec combo not usable: lease_invalid",
-        )),
+        Ok(Answer::LeaseInvalid) => lease_invalid(),
         Ok(Answer::Secret(d)) => no_store(json_err(
             d.status(),
             d.code(),
@@ -391,11 +458,12 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
     }
 }
 
-/// 두 길 — `agent_secret_reveal::routes` 가 같은 상태·같은 층(auth·cors)으로 붙인다.
+/// 세 길 — `agent_secret_reveal::routes` 가 같은 상태·같은 층(auth·cors)으로 붙인다.
 pub fn table() -> crate::route_table::Table<Arc<AgentSecretRevealState>> {
     crate::route_table::Table::new()
         .get("/agent/exec-combo", startup)
         .post("/agent/exec-combo/credential", credential)
+        .post("/agent/exec-combo/credential/limit", limit)
 }
 
 #[cfg(test)]
@@ -414,5 +482,25 @@ mod tests {
         assert!(parse_body(&json!({"leaseId": LEASE, "token": ""})).is_none());
         assert!(parse_body(&json!({"leaseId": LEASE})).is_none());
         assert!(parse_body(&json!([])).is_none());
+    }
+
+    #[test]
+    fn limit_body_takes_quota_and_an_integer_time_only() {
+        let ok = json!({"reason": "quota", "untilMs": 1_800_000_000_000_i64, "credentialId": "x"});
+        assert_eq!(parse_limit(&ok), Some(1_800_000_000_000));
+        for bad in [
+            json!({"reason": "key_cap", "untilMs": 1}),
+            json!({"reason": "QUOTA", "untilMs": 1}),
+            json!({"reason": "", "untilMs": 1}),
+            json!({"untilMs": 1}),
+            json!({"reason": "quota"}),
+            json!({"reason": "quota", "untilMs": "1"}),
+            json!({"reason": "quota", "untilMs": 1.5}),
+            json!({"reason": "quota", "untilMs": null}),
+            json!({"reason": "quota", "untilMs": 18446744073709551615_u64}),
+            json!("quota"),
+        ] {
+            assert_eq!(parse_limit(&bad), None, "{bad}");
+        }
     }
 }

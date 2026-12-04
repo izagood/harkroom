@@ -483,6 +483,400 @@ pub async fn mark_key_cap(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------------------------
+// 구독 한도 알림 — 오퍼레이터가 「이 턴이 쓴 풀 줄이 한도에 닿았다」고 알린다(`POST /agent/exec-combo/credential/limit`)
+// ---------------------------------------------------------------------------------------------
+
+/// 한도 알림이 더 쓰는 권한 — 임대에 적힌 자격 줄(`secret_turn_lease.credential_id`, 마이그레이션 217)을 읽는다.
+/// 그 칸은 표시용이라 운영 GRANT 가 없을 수 있다 — 없으면 넘김은 그대로 켜지고 알림만 적지 않는다(`marked: false`).
+/// 표지 적기는 [`CRED_FAILOVER_PRIVILEGES`] 의 INSERT·UPDATE 다. DELETE 는 쓰지 않는다.
+pub const LIMIT_REPORT_PRIVILEGES: &[(&str, &str)] = &[
+    ("secret_turn_lease.id", "SELECT"),
+    ("secret_turn_lease.operator_id", "SELECT"),
+    ("secret_turn_lease.credential_id", "SELECT"),
+    ("exec_credential", "SELECT"),
+];
+
+/// 측정 종류 — 그림자에서 「적었을 구독 한도 표지」 한 줄.
+pub const KIND_LIMIT_SHADOW: &str = "cred.limit_report_shadow";
+
+/// 알림이 세울 수 있는 표지의 가장 긴 길이 — 표의 검사(`until <= noted_at + 25h`)보다 짧다.
+pub const QUOTA_MAX_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// 알린 「풀리는 때」 → 적을 때(순수). 지금이거나 지난 때는 `None`(부르는 쪽이 400), 24시간 뒤보다 늦으면 24시간 뒤로 자른다.
+pub fn quota_until(now_ms: i64, until_ms: i64) -> Option<i64> {
+    (until_ms > now_ms).then(|| until_ms.min(now_ms.saturating_add(QUOTA_MAX_MS)))
+}
+
+/// 그 임대(`$1`)가 **실제로 받은** 자격 줄 — 풀 줄이고 그 임대의 기기 것일 때만. 줄 id 는 서버가 임대에서 읽는다
+/// (부르는 쪽은 줄을 고르지 못한다). 키·로컬 줄, 자격이 안 적힌 임대는 줄이 없다.
+const LEASE_POOL_ROW: &str = "from secret_turn_lease l          join exec_credential c on c.id = l.credential_id         where l.id = $1::uuid and c.kind = 'pool' and c.operator_id = l.operator_id";
+
+/// 구독 한도 표지 — `$1` 임대 · `$2` 풀리는 때(ms). 적은 때는 서버 시각이고, 풀리는 때는 DB 시각으로 다시 본다
+/// (지난 때면 적지 않고, 24시간 뒤보다 늦으면 자른다). 더 늦게 풀리는 표지가 이미 있으면 그 때와 까닭을 둔다([`MARK_KEY_CAP_SQL`] 과 같다).
+pub fn mark_quota_sql() -> String {
+    format!(
+        "insert into exec_credential_limit as t (credential_id, reason, until, noted_at)          select c.id, 'quota', least(to_timestamp($2::bigint / 1000.0), now() + interval '24 hours'), now()            {LEASE_POOL_ROW} and to_timestamp($2::bigint / 1000.0) > now()          on conflict (credential_id) do update            set reason = case when t.until > excluded.until then t.reason else excluded.reason end,                until = greatest(t.until, excluded.until),                noted_at = now()"
+    )
+}
+
+/// 그림자가 읽는 줄 — 표지를 적었을 풀 줄의 id.
+pub fn quota_row_sql() -> String {
+    format!("select c.id::text {LEASE_POOL_ROW}")
+}
+
+static LIMIT_REPORT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// 한도 알림을 켠다(프로세스에 한 번) — `main.rs` 가 [`LIMIT_REPORT_PRIVILEGES`] 를 본 뒤 부른다.
+pub fn enable_limit_report() {
+    let _ = LIMIT_REPORT.set(());
+}
+
+pub fn limit_report_enabled() -> bool {
+    LIMIT_REPORT.get().is_some()
+}
+
+/// 알림을 낸 임대 — 부르는 쪽이 이미 확인한 것(이 에이전트·오퍼레이터의 살아 있는 임대).
+pub struct ReportLease<'a> {
+    pub id: &'a str,
+    pub agent_id: &'a str,
+    pub channel_id: &'a str,
+    pub thread_root_id: &'a str,
+}
+
+/// 그림자 한 줄(순수) — 적었을 표지. 줄 id 와 까닭·남은 길이뿐이다.
+pub fn limit_shadow_event(
+    lease: &ReportLease<'_>,
+    credential_id: &str,
+    now_ms: i64,
+    until_ms: i64,
+) -> super::measure::Event {
+    super::measure::Event {
+        kind: KIND_LIMIT_SHADOW,
+        account_id: Some(lease.agent_id.to_owned()),
+        channel_id: Some(lease.channel_id.to_owned()),
+        thread_root_id: Some(lease.thread_root_id.to_owned()),
+        ref_id: Some(credential_id.to_owned()),
+        value: Some(1),
+        detail: Some(serde_json::json!({
+            "reason": Limit::Quota.tag(),
+            "verdict": "would_mark",
+            "forMs": until_ms.saturating_sub(now_ms),
+        })),
+    }
+}
+
+/// 구독 한도 알림을 받는다 — 그 임대가 받은 풀 줄에 표지를 적었으면 `true`.
+///
+/// - 꺼짐(또는 알림 권한 없음): 아무것도 하지 않는다.
+/// - `shadow`: 적었을 줄이 있으면 측정 한 줄만 남긴다.
+/// - `on`: 표지를 적는다. 임대에 자격이 안 적혔거나 그 줄이 풀이 아니면 적지 않는다.
+///
+/// `until_ms` 는 [`quota_until`] 을 지난 값이어야 한다.
+pub async fn report_quota(
+    pool: &sqlx::PgPool,
+    lease: &ReportLease<'_>,
+    now_ms: i64,
+    until_ms: i64,
+) -> sqlx::Result<bool> {
+    if !limit_report_enabled() {
+        return Ok(false);
+    }
+    match mode() {
+        Some(Mode::On) => {
+            let done = sqlx::query(sqlx::AssertSqlSafe(mark_quota_sql()))
+                .bind(lease.id)
+                .bind(until_ms)
+                .execute(pool)
+                .await?;
+            Ok(done.rows_affected() > 0)
+        }
+        Some(Mode::Shadow) => {
+            let row: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(quota_row_sql()))
+                .bind(lease.id)
+                .fetch_optional(pool)
+                .await?;
+            if let Some(id) = row {
+                super::measure::record(limit_shadow_event(lease, &id, now_ms, until_ms));
+            }
+            Ok(false)
+        }
+        None => Ok(false),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 스레드 시스템 줄 — 넘긴 턴마다 한 줄(보안 조건 C4)
+// ---------------------------------------------------------------------------------------------
+
+/// 줄의 기계 종류(`meta.credFailover.kind`).
+pub const LINE_KIND: &str = "cred.failover";
+
+/// 줄에 싣는 자격 이름의 길이 상한(UTF-16 단위).
+const LABEL_MAX: usize = 60;
+
+/// 줄이 더 쓰는 권한 — 글 경로의 칸은 글 경로가 본다. 여기는 이름을 읽는 칸뿐이다.
+pub const LINE_PRIVILEGES: &[(&str, &str)] =
+    &[("exec_credential", "SELECT"), ("account", "SELECT")];
+
+/// 두 줄(`$1`·`$2`)의 이름과 종류 — 스레드 자격 줄(`thread_credential::change_line`)이 이미 스레드에 적는 이름이다.
+/// 주소·비밀 id·풀 계정 이름·기기 이름은 읽지 않는다.
+pub const LABELS_SQL: &str = "select c.id::text, c.name, c.kind from exec_credential c \
+      where c.id in ($1::uuid, $2::uuid)";
+
+const HANDLE_SQL: &str = "select handle from account where id = $1::uuid";
+
+static LINE_POST: std::sync::OnceLock<super::msg_post::PostState> = std::sync::OnceLock::new();
+
+/// 넘김 줄을 켠다(프로세스에 한 번) — `main.rs` 가 글 경로와 권한을 본 뒤 부른다.
+pub fn enable_line(post: super::msg_post::PostState) {
+    let _ = LINE_POST.set(post);
+}
+
+/// 넘김 줄이 켜졌는가.
+pub fn line_enabled() -> bool {
+    LINE_POST.get().is_some()
+}
+
+/// 멱등 열쇠 — 같은 턴(임대)의 같은 넘김(`from` → `to`)은 한 줄이다. 턴 답을 여러 번 물어도 줄은 하나다.
+pub fn line_key(lease_id: &str, over: &Over) -> String {
+    format!("cred-failover:{lease_id}:{}:{}", over.from, over.to)
+}
+
+/// 사람이 붙인 이름을 줄에 실을 꼴로 — 줄바꿈을 걷고 `@` 를 무력화하고 자른다.
+fn plain_label(s: &str) -> String {
+    let one: String = s
+        .chars()
+        .map(|c| match c {
+            '@' => '＠',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    super::api_results::js_slice(one.trim(), LABEL_MAX)
+}
+
+/// 줄에 보이는 자격 한 줄 — 이름과 종류(`pool`·`key`·`none`)뿐이다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Label {
+    pub name: String,
+    pub kind: String,
+}
+
+/// 넘김 줄의 본문과 meta(순수). 본문은 옛 앱·알림이 읽는 한국어 문장이고, 새 앱은 `meta.i18n` 으로 제 언어로 적는다.
+/// 싣는 것: 까닭 · 두 줄의 이름과 종류 · 에이전트 계정 id. 자격 줄 id·비밀·주소·기기는 싣지 않는다.
+pub fn failover_line(
+    agent: &str,
+    handle: &str,
+    reason: Limit,
+    from: &Label,
+    to: &Label,
+) -> (String, serde_json::Map<String, serde_json::Value>) {
+    use serde_json::json;
+    let (from_name, to_name) = (plain_label(&from.name), plain_label(&to.name));
+    let (key, why) = match reason {
+        Limit::Quota => ("system.credFailover.quota", "사용 한도"),
+        Limit::KeyCap => ("system.credFailover.keyCap", "키 예산 상한"),
+    };
+    let mut meta = serde_json::Map::new();
+    meta.insert("accountId".into(), json!(agent));
+    meta.insert(
+        "credFailover".into(),
+        json!({
+            "kind": LINE_KIND,
+            "reason": reason.tag(),
+            "agentId": agent,
+            "from": { "name": from_name, "kind": from.kind },
+            "to": { "name": to_name, "kind": to.kind },
+        }),
+    );
+    meta.insert(
+        "i18n".into(),
+        json!({ "key": key, "args": { "agentId": agent, "from": from_name, "to": to_name } }),
+    );
+    let body = format!(
+        "↪ {}: 「{from_name}」 {why} → 이 턴은 「{to_name}」(으)로 실행",
+        plain_label(handle)
+    );
+    (body, meta)
+}
+
+/// 넘긴 턴의 스레드에 시스템 줄 하나를 남긴다(스위치 `on`, 그 턴이 그 줄을 실제로 받은 뒤에 부른다).
+/// 같은 (임대, `from` → `to`)는 한 줄이다([`line_key`]). **실패해도 턴의 답을 바꾸지 않는다** — 흔적만 남긴다.
+pub async fn announce(agent_id: &str, lease_id: &str, channel: &str, root: &str, over: &Over) {
+    let Some(post) = LINE_POST.get() else {
+        eprintln!("front: credential failover line off — turn failed over without a thread line");
+        return;
+    };
+    match announce_on(post, agent_id, lease_id, channel, root, over).await {
+        Ok(true) => {}
+        Ok(false) => eprintln!("front: credential failover line not posted"),
+        Err(e) => eprintln!(
+            "front: credential failover line failed ({})",
+            e.as_database_error().map_or("io", |_| "db")
+        ),
+    }
+}
+
+/// [`announce`] 의 몸 — 줄이 섰으면(지금 올렸거나 이미 있으면) `true`.
+pub async fn announce_on(
+    post: &super::msg_post::PostState,
+    agent_id: &str,
+    lease_id: &str,
+    channel: &str,
+    root: &str,
+    over: &Over,
+) -> sqlx::Result<bool> {
+    use super::msg_post::{Origin, Outcome, PostBody, channel_is_dm, post_in_tx};
+    let rows: Vec<(String, String, String)> = sqlx::query_as(LABELS_SQL)
+        .bind(&over.from)
+        .bind(&over.to)
+        .fetch_all(&post.write)
+        .await?;
+    let label = |id: &str| {
+        rows.iter()
+            .find(|(i, _, _)| i == id)
+            .map(|(_, name, kind)| Label {
+                name: name.clone(),
+                kind: kind.clone(),
+            })
+    };
+    // 그 사이 줄이 지워졌으면 이름을 지어내지 않는다 — 줄 없이 흔적만 남긴다.
+    let (Some(from), Some(to)) = (label(&over.from), label(&over.to)) else {
+        return Ok(false);
+    };
+    let handle: Option<String> = sqlx::query_scalar(HANDLE_SQL)
+        .bind(agent_id)
+        .fetch_optional(&post.write)
+        .await?;
+    let (body, meta) = failover_line(
+        agent_id,
+        handle.as_deref().unwrap_or(""),
+        over.reason,
+        &from,
+        &to,
+    );
+    let audience = super::audience::audience_for(&post.write, channel)
+        .await?
+        .to_json();
+    let is_dm = channel_is_dm(&post.write, channel).await?;
+    let input = PostBody {
+        body,
+        attachment_ids: Vec::new(),
+        thread_root: Some(root.to_owned()),
+        also_in_channel: false,
+    };
+    let origin = Origin {
+        ui: None,
+        meta,
+        system: true,
+        server_notice: true,
+        no_mentions: true,
+        ..Origin::default()
+    };
+    let key = line_key(lease_id, over);
+    let out = post_in_tx(
+        post,
+        channel,
+        agent_id,
+        true,
+        &input,
+        Some(&key),
+        &audience,
+        is_dm,
+        &origin,
+    )
+    .await?;
+    Ok(matches!(out, Outcome::Posted { .. } | Outcome::Replayed(_)))
+}
+
+// ---------------------------------------------------------------------------------------------
+// 임대 발급 때 자격 적기 — 턴 답을 묻지 않는 턴(풀·로컬 방식 러너)의 임대에도 받은 줄과 넘김 줄을 남긴다
+// ---------------------------------------------------------------------------------------------
+
+static LEASE_NOTE: std::sync::OnceLock<sqlx::PgPool> = std::sync::OnceLock::new();
+
+/// 임대 발급 때 자격 적기를 켠다(프로세스에 한 번) — `main.rs` 가 넘김을 `on` 으로 켠 뒤 부른다.
+pub fn enable_lease_note(pool: sqlx::PgPool) {
+    let _ = LEASE_NOTE.set(pool);
+}
+
+/// 방금 발급된 임대.
+pub struct Turn<'a> {
+    pub lease_id: &'a str,
+    pub agent_id: &'a str,
+    pub operator_id: &'a str,
+    pub channel_id: &'a str,
+    pub thread_root_id: &'a str,
+}
+
+/// 임대가 발급됐다 — 요청 밖에서 [`note_lease`] 를 돌린다. 넘김이 `on` 이 아니면 아무것도 하지 않는다. 실패는 로그 한 줄이다.
+pub fn turn_started(t: Turn<'_>) {
+    if mode() != Some(Mode::On) {
+        return;
+    }
+    let (Some(pool), Ok(rt)) = (LEASE_NOTE.get(), tokio::runtime::Handle::try_current()) else {
+        return;
+    };
+    let pool = pool.clone();
+    let (lease, agent, op) = (
+        t.lease_id.to_owned(),
+        t.agent_id.to_owned(),
+        t.operator_id.to_owned(),
+    );
+    let (channel, root) = (t.channel_id.to_owned(), t.thread_root_id.to_owned());
+    rt.spawn(async move {
+        if let Err(e) = note_lease(&pool, &agent, &op, &lease, &channel, &root).await {
+            eprintln!(
+                "front: credential failover lease note failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            );
+        }
+    });
+}
+
+/// 그 임대의 턴이 쓸 자격 줄을 턴 답과 같은 고르기로 다시 골라, 키가 아닌 줄(풀·로컬)이면 임대에 적고 넘긴 줄이면 스레드에
+/// 한 줄 남긴다. 풀·로컬 방식 러너는 턴 답(`POST /agent/exec-combo/credential`)을 묻지 않는다 — 기동 답만 받고 돈다. 그래서
+/// 이 자리가 없으면 그 턴의 임대에는 받은 줄이 없고(한도 알림이 줄을 찾지 못한다) 넘김 줄도 서지 않는다.
+/// 키 줄은 건드리지 않는다 — 값 사슬을 지난 턴 답이 적는다. 적은 줄 id 를 돌려준다.
+pub async fn note_lease(
+    pool: &sqlx::PgPool,
+    agent_id: &str,
+    operator_id: &str,
+    lease_id: &str,
+    channel: &str,
+    root: &str,
+) -> sqlx::Result<Option<String>> {
+    use super::agent_exec_credential::{Chosen, PinWhen};
+    let picked = choose(
+        pool,
+        agent_id,
+        operator_id,
+        Some(root),
+        Some(channel),
+        PinWhen::Lease,
+    )
+    .await?;
+    let id = match &picked.verdict {
+        Ok(Chosen::Key { .. }) | Err(_) => return Ok(None),
+        Ok(c) => match c.id() {
+            Some(id) => id.to_owned(),
+            None => return Ok(None),
+        },
+    };
+    // 임대에 적지 못해도(칸 권한이 아직 없는 서버) 넘김 줄은 세운다 — 줄이 보안 조건이고 임대 칸은 한도 알림의 편의다.
+    let noted = sqlx::query(super::agent_combo_credential::RECORD_LEASE_CREDENTIAL_SQL)
+        .bind(lease_id)
+        .bind(&id)
+        .execute(pool)
+        .await;
+    if let Some(over) = &picked.over {
+        announce(agent_id, lease_id, channel, root, over).await;
+    }
+    noted?;
+    Ok(Some(id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::agent_exec_credential::Source;
@@ -763,6 +1157,69 @@ mod tests {
     }
 
     #[test]
+    fn reported_until_must_be_ahead_and_is_cut_at_a_day() {
+        let now = 1_800_000_000_000_i64;
+        assert_eq!(quota_until(now, now), None);
+        assert_eq!(quota_until(now, now - 1), None);
+        assert_eq!(quota_until(now, 0), None);
+        assert_eq!(quota_until(now, i64::MIN), None);
+        assert_eq!(quota_until(now, now + 1), Some(now + 1));
+        assert_eq!(
+            quota_until(now, now + QUOTA_MAX_MS),
+            Some(now + QUOTA_MAX_MS)
+        );
+        assert_eq!(
+            quota_until(now, now + QUOTA_MAX_MS + 1),
+            Some(now + QUOTA_MAX_MS)
+        );
+        assert_eq!(quota_until(now, i64::MAX), Some(now + QUOTA_MAX_MS));
+    }
+
+    #[test]
+    fn quota_mark_names_its_row_from_the_lease_only() {
+        let sql = mark_quota_sql();
+        // 줄은 임대에서 읽는다 — 묶는 값은 임대와 때 둘뿐이고, 풀 줄·그 기기 것만이다.
+        assert!(sql.contains("join exec_credential c on c.id = l.credential_id"));
+        assert!(
+            sql.contains("l.id = $1::uuid and c.kind = 'pool' and c.operator_id = l.operator_id")
+        );
+        assert!(!sql.contains("$3"));
+        assert!(sql.contains("select c.id, 'quota', least("));
+        assert!(sql.contains("now() + interval '24 hours'), now()"));
+        assert!(sql.contains("to_timestamp($2::bigint / 1000.0) > now()"));
+        assert!(sql.contains("until = greatest(t.until, excluded.until)"));
+        assert!(sql.contains("noted_at = now()"));
+        for s in [sql, quota_row_sql()] {
+            assert!(!s.to_ascii_lowercase().contains("delete"));
+        }
+        assert!(
+            LIMIT_REPORT_PRIVILEGES
+                .iter()
+                .chain(CRED_FAILOVER_PRIVILEGES)
+                .all(|(_, p)| ["SELECT", "INSERT", "UPDATE"].contains(p))
+        );
+    }
+
+    #[test]
+    fn limit_shadow_line_carries_ids_and_tags_only() {
+        let lease = ReportLease {
+            id: "lease",
+            agent_id: "agent",
+            channel_id: CH,
+            thread_root_id: "root",
+        };
+        let e = limit_shadow_event(&lease, "a", 1_000, 61_000);
+        assert_eq!(e.kind, KIND_LIMIT_SHADOW);
+        assert_eq!(e.ref_id.as_deref(), Some("a"));
+        assert_eq!(e.account_id.as_deref(), Some("agent"));
+        let d = e.detail.unwrap();
+        assert_eq!(d["reason"], "quota");
+        assert_eq!(d["verdict"], "would_mark");
+        assert_eq!(d["forMs"], 60_000);
+        assert_eq!(d.as_object().unwrap().len(), 3);
+    }
+
+    #[test]
     fn each_row_is_looked_at_once_and_the_list_is_capped() {
         let many: Vec<Candidate> = (0..MAX_CANDIDATES + 1)
             .map(|i| {
@@ -774,6 +1231,96 @@ mod tests {
         match walk(&many, OP, Some(CH)) {
             Outcome::Exhausted { skipped } => assert_eq!(skipped.len(), MAX_CANDIDATES),
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn failover_line_carries_names_kinds_and_reason_only() {
+        const AGENT: &str = "00000000-0000-4000-8000-0000000000a1";
+        let from = Label {
+            name: "work\nsub @all".into(),
+            kind: "pool".into(),
+        };
+        let to = Label {
+            name: "team key".into(),
+            kind: "key".into(),
+        };
+        let (body, meta) = failover_line(AGENT, "helper", Limit::Quota, &from, &to);
+        assert_eq!(
+            body,
+            "↪ helper: 「work sub ＠all」 사용 한도 → 이 턴은 「team key」(으)로 실행"
+        );
+        assert_eq!(meta["accountId"], AGENT);
+        let m = &meta["credFailover"];
+        assert_eq!(m["kind"], LINE_KIND);
+        assert_eq!(m["reason"], "quota");
+        assert_eq!(m["agentId"], AGENT);
+        assert_eq!(
+            m["from"],
+            serde_json::json!({ "name": "work sub ＠all", "kind": "pool" })
+        );
+        assert_eq!(
+            m["to"],
+            serde_json::json!({ "name": "team key", "kind": "key" })
+        );
+        assert_eq!(m.as_object().unwrap().len(), 5);
+        assert_eq!(meta["i18n"]["key"], "system.credFailover.quota");
+        assert_eq!(
+            meta["i18n"]["args"],
+            serde_json::json!({ "agentId": AGENT, "from": "work sub ＠all", "to": "team key" })
+        );
+        assert_eq!(meta.len(), 3);
+
+        let (body, meta) = failover_line(AGENT, "helper", Limit::KeyCap, &to, &from);
+        assert!(body.contains("「team key」 키 예산 상한 → 이 턴은"));
+        assert_eq!(meta["credFailover"]["reason"], "key_cap");
+        assert_eq!(meta["i18n"]["key"], "system.credFailover.keyCap");
+
+        // 긴 이름은 자른다.
+        let long = Label {
+            name: "가".repeat(200),
+            kind: "key".into(),
+        };
+        let (_, meta) = failover_line(AGENT, "helper", Limit::Quota, &long, &to);
+        assert_eq!(
+            meta["i18n"]["args"]["from"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            LABEL_MAX
+        );
+    }
+
+    #[test]
+    fn line_key_is_one_per_lease_and_pair() {
+        let over = |from: &str, to: &str| Over {
+            from: from.into(),
+            to: to.into(),
+            reason: Limit::Quota,
+        };
+        assert_eq!(line_key("L", &over("a", "b")), "cred-failover:L:a:b");
+        assert_eq!(
+            line_key("L", &over("a", "b")),
+            line_key("L", &over("a", "b"))
+        );
+        assert_ne!(
+            line_key("L", &over("a", "b")),
+            line_key("L", &over("a", "c"))
+        );
+        assert_ne!(
+            line_key("L", &over("a", "b")),
+            line_key("M", &over("a", "b"))
+        );
+        // 까닭은 열쇠에 없다 — 같은 턴의 같은 넘김은 까닭이 달리 읽혀도 한 줄이다.
+        let cap = Over {
+            reason: Limit::KeyCap,
+            ..over("a", "b")
+        };
+        assert_eq!(line_key("L", &cap), line_key("L", &over("a", "b")));
+        // 줄은 이름·종류만 읽는다.
+        for banned in ["base_url", "secret", "pool_name", "operator"] {
+            assert!(!LABELS_SQL.contains(banned), "{banned}");
         }
     }
 }

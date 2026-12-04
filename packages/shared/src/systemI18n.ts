@@ -93,6 +93,10 @@ export const SYSTEM_I18N_ARGS = Object.freeze({
   'system.permission.approvedByUser': ['actorId', 'agentId', 'kind', 'target', 'ownerId'],
   'system.operator.outdated': ['operatorName', 'version', 'min'],
   'system.operator.outdatedUnknown': ['operatorName', 'min'],
+  // 실행 자격 넘김(R2b, `crates/harkroom-server/src/core/cred_failover.rs`) — 한도에 닿은 줄(from) 대신 다음 줄(to)로 돈 턴마다 한 줄.
+  // from·to 는 자격 줄의 이름이다(스레드 자격 줄 `system.threadCredential.*` 의 value 와 같은 것).
+  'system.credFailover.quota': ['agentId', 'from', 'to'],
+  'system.credFailover.keyCap': ['agentId', 'from', 'to'],
   'system.skill.proposed': ['slug'],
   'system.skill.proposedFlagged': ['slug', 'reason'],
   'system.chatApproval.negated': [],
