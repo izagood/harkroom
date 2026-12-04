@@ -2,6 +2,7 @@ import { createContext, useContext, useId, type ReactNode } from 'react';
 import {
   A2UI_INPUT_COMPONENTS,
   A2UI_TEXT_FIELD_DEFAULT_MAX_LENGTH,
+  a2uiRegexPatternSafe,
   isA2uiBinding,
   isA2uiFunctionCall,
   parseA2uiHref,
@@ -157,8 +158,11 @@ export function evalCall(ctx: A2uiDataCtx, c: A2uiFunctionCall, locale: string, 
         return typeof v === 'string' ? v.trim() !== '' : true;
       }
       case 'regex': {
+        // 계약의 안전한 부분집합만 평가한다(옛 서버가 저장한 패턴이 와도). 아니면·예외면 검사 실패.
+        const pattern = String(a.pattern);
+        if (!a2uiRegexPatternSafe(pattern)) return false;
         const v = asText(operand(ctx, a.value));
-        return new RegExp(String(a.pattern), 'u').test(v);
+        return new RegExp(pattern, 'u').test(v);
       }
       case 'length': {
         const n = [...asText(operand(ctx, a.value))].length;
@@ -368,7 +372,7 @@ export function A2uiInput({ node, disabled = false }: { node: A2uiComponent; dis
   }
 }
 
-/** 입력 값을 싣는 버튼 옆의 한 줄 — 보낸 값은 같은 스레드의 누름 줄로 보인다. */
+/** 입력 값을 싣는 버튼 옆의 고정 한 줄 — 입력한 값은 누름 줄로 이 채널 사람과 에이전트에게 보인다(security c1). */
 export function ValuesHint() {
   const t = useT();
   return <p data-testid="a2ui-values-hint" className="mt-1 text-meta text-fg-subtle">{t('cardUi.valuesVisible')}</p>;

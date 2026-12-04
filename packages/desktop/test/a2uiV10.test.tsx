@@ -164,3 +164,15 @@ describe('A2UI v10 inputs', () => {
   });
 });
 
+
+describe('v10 regex 평가 — 안전한 부분집합만', () => {
+  it('부분집합 패턴은 평가하고, 밖의 패턴·예외는 검사 실패(false)', async () => {
+    const { evalCall } = await import('../src/components/A2uiV10');
+    const ctx = { data: { v: 'abc' }, set: () => {}, byId: new Map() } as never;
+    const call = (pattern: string) => evalCall(ctx, { call: 'regex', args: { value: 'aaa', pattern } }, 'en', 0);
+    expect(call('^a+$')).toBe(true);
+    expect(call('^b+$')).toBe(false);
+    expect(call('^(a+)+$')).toBe(false);
+    expect(call('(?i)A')).toBe(false);
+  });
+});
