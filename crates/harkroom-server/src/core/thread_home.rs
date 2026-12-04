@@ -10,6 +10,14 @@
 //!   같은 (에이전트, 스레드)·같은 오퍼레이터는 [`NOTE_EVERY`] 에 한 번만 본다(하트비트마다 읽지 않는다).
 //! - 읽기만 한다([`THREAD_HOME_PRIVILEGES`]). 권한이 모자라면 `main.rs` 가 켜지 않는다.
 //! - 스위치 [`SWITCH_ENV`]: 없으면 꺼짐 · `shadow` 는 적는다 · `on` 은 아직 막지 않고 `shadow` 로 읽는다.
+//!
+//! **최소 판 거절**([`gate`])은 그림자와 따로 켠다 — [`GATE_ENV`] 가 `on` 이고 [`MIN_VERSION_ENV`] 가 있을 때만 돈다.
+//!
+//! - 최소 판보다 낮거나 판을 모르는 오퍼레이터의 **새 잡기**를 잡기 전에 409 `operator_outdated` 로 거절한다.
+//! - **이미 쥔 임대의 하트비트는 거절하지 않는다**(`turn_cap` 과 같은 까닭) — 스위치를 켜거나 최소 판을 올려도 도는 턴은 끝까지 돈다.
+//! - 오퍼레이터를 거치지 않은 요청은 보지 않는다. 판을 읽지 못하면 통과시키고 로그 한 줄을 남긴다(판 판정은 호환 문지기이지
+//!   권한 문지기가 아니다 — 읽기 실패로 모든 턴을 세우지 않는다).
+//! - 거절은 측정 한 줄([`KIND_OPERATOR_REFUSED`], 같은 열쇠는 [`NOTE_EVERY`] 에 한 번)을 남긴다.
 use serde_json::json;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -18,6 +26,8 @@ use std::time::{Duration, Instant};
 
 pub const SWITCH_ENV: &str = "HARKROOM_THREAD_HOME";
 pub const MIN_VERSION_ENV: &str = "HARKROOM_MIN_OPERATOR_VERSION";
+/// 최소 판 거절 스위치 — `on` 일 때만 거절한다. 그 밖의 값·없음은 지금처럼 그림자만이다.
+pub const GATE_ENV: &str = "HARKROOM_MIN_OPERATOR_GATE";
 /// 집 기기를 이만큼 못 봤으면 떠난 것으로 본다.
 pub const HOME_AWAY_SECS: i32 = 60;
 /// 같은 열쇠를 다시 보기까지의 간격.
@@ -29,11 +39,16 @@ pub const KIND_THREAD_HOME: &str = "thread.home_shadow";
 /// 측정 종류 — 최소 판 아래 오퍼레이터의 잡기(`detail.reason`: `below` | `unknown`).
 pub const KIND_OPERATOR_OUTDATED: &str = "operator.outdated_shadow";
 
+/// 측정 종류 — 최소 판 아래라 거절한 잡기(`detail.reason`: `below` | `unknown`).
+pub const KIND_OPERATOR_REFUSED: &str = "operator.outdated_refused";
+
 /// 이 판정이 읽는 것 — 쓰기는 없다(측정 줄은 `measure` 가 자기 권한으로 쓴다).
 pub const THREAD_HOME_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_turn_lease", "SELECT"),
     ("operator", "SELECT"),
     ("agent_operator_allow", "SELECT"),
+    // 거절 판정의 하트비트 가르기 — 스레드 임대를 쓰는 풀은 이미 읽는다.
+    ("agent_thread_claim", "SELECT"),
 ];
 
 static POOL: OnceLock<PgPool> = OnceLock::new();
@@ -82,6 +97,132 @@ pub fn outdated(version: Option<&str>, min: [u64; 3]) -> Option<&'static str> {
         None => Some("unknown"),
         Some(v) if v < min => Some("below"),
         Some(_) => None,
+    }
+}
+
+/// 거절 스위치 글자 → 거절하는가(순수). `on` 만 켠다.
+pub fn parse_gate(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("on")
+    )
+}
+
+pub fn gate_from_env() -> bool {
+    parse_gate(crate::env_once::get(&crate::env_once::MIN_OPERATOR_GATE))
+}
+
+/// 거절 판정(순수). 이미 쥔 임대의 하트비트(`holds`)는 판과 상관없이 통과한다.
+pub fn gate_verdict(version: Option<&str>, holds: bool, min: [u64; 3]) -> Option<&'static str> {
+    if holds {
+        return None;
+    }
+    outdated(version, min)
+}
+
+/// 거절된 잡기 — 409 본문에 싣는다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    /// `below` | `unknown`.
+    pub reason: &'static str,
+    pub version: Option<String>,
+    pub min: String,
+}
+
+/// 묻는 오퍼레이터의 판과, 이 holder 가 이 스레드의 임대 줄을 이미 쥐고 있는지(만료됐어도 쥔 것 — `turn_cap` 과 같다).
+/// 오퍼레이터가 없으면 0줄.
+pub const GATE_SQL: &str = "select o.version,             exists (select 1 from agent_thread_claim c                      where c.agent_id = $1::uuid and c.channel_id = $2::uuid                        and c.thread_root_id = $3::uuid and c.holder = $4)        from operator o where o.id = $5::uuid";
+
+/// 잡기 하나.
+#[derive(Debug, Clone, Copy)]
+pub struct Ask<'a> {
+    pub agent: &'a str,
+    pub channel: &'a str,
+    pub root: &'a str,
+    pub holder: &'a str,
+    pub operator: &'a str,
+}
+
+/// 읽고 판정한다 — 쓰지 않는다. 오퍼레이터 줄이 없으면 통과(`None`).
+pub async fn gate_read(
+    pool: &PgPool,
+    ask: Ask<'_>,
+    min: [u64; 3],
+) -> sqlx::Result<Option<Refused>> {
+    let row: Option<(Option<String>, bool)> = sqlx::query_as(GATE_SQL)
+        .bind(ask.agent)
+        .bind(ask.channel)
+        .bind(ask.root)
+        .bind(ask.holder)
+        .bind(ask.operator)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.and_then(|(version, holds)| {
+        gate_verdict(version.as_deref(), holds, min).map(|reason| Refused {
+            reason,
+            version,
+            min: format!("{}.{}.{}", min[0], min[1], min[2]),
+        })
+    }))
+}
+
+/// 잡기 **전에** 부른다 — `Some` 이면 409 `operator_outdated` 로 거절한다. 꺼져 있거나(스위치·최소 판·권한) 오퍼레이터를
+/// 거치지 않은 요청이면 `None`. 읽기가 실패해도 `None`(로그 한 줄).
+pub async fn gate(
+    agent: &str,
+    channel: &str,
+    root: &str,
+    holder: &str,
+    operator: Option<&str>,
+) -> Option<Refused> {
+    let (Some(pool), Some(operator)) = (POOL.get(), operator) else {
+        return None;
+    };
+    if !gate_from_env() {
+        return None;
+    }
+    let min = min_version_from_env()?;
+    let ask = Ask {
+        agent,
+        channel,
+        root,
+        holder,
+        operator,
+    };
+    match gate_read(pool, ask, min).await {
+        Ok(None) => None,
+        Ok(Some(refused)) => {
+            // 그림자 줄과 열쇠가 겹치지 않게 오퍼레이터 칸에 표지를 붙인다.
+            let key = (
+                agent.to_owned(),
+                root.to_owned(),
+                format!("refused:{operator}"),
+            );
+            if due(key, Instant::now()) {
+                super::measure::record(refused_event(&refused, ask));
+            }
+            Some(refused)
+        }
+        Err(err) => {
+            eprintln!(
+                "front: min operator version gate read failed — claim let through ({})",
+                err.as_database_error().map_or("io", |_| "db")
+            );
+            None
+        }
+    }
+}
+
+/// 거절 한 번의 측정 줄(순수).
+pub fn refused_event(r: &Refused, ask: Ask<'_>) -> super::measure::Event {
+    super::measure::Event {
+        kind: KIND_OPERATOR_REFUSED,
+        account_id: Some(ask.agent.to_owned()),
+        channel_id: Some(ask.channel.to_owned()),
+        thread_root_id: Some(ask.root.to_owned()),
+        ref_id: Some(ask.operator.to_owned()),
+        value: None,
+        detail: Some(json!({ "reason": r.reason, "version": r.version, "min": r.min })),
     }
 }
 
@@ -315,6 +456,65 @@ mod tests {
     }
 
     #[test]
+    fn gate_is_on_only_when_named_on() {
+        for (raw, want) in [
+            (None, false),
+            (Some(""), false),
+            (Some("shadow"), false),
+            (Some("1"), false),
+            (Some("true"), false),
+            (Some(" ON "), true),
+        ] {
+            assert_eq!(parse_gate(raw), want, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn gate_refuses_new_claims_but_never_a_heartbeat() {
+        let min = [0, 5, 100];
+        assert_eq!(gate_verdict(Some("0.5.99"), false, min), Some("below"));
+        assert_eq!(gate_verdict(None, false, min), Some("unknown"));
+        assert_eq!(gate_verdict(Some("dev"), false, min), Some("unknown"));
+        assert_eq!(gate_verdict(Some("0.5.100"), false, min), None);
+        // 이미 쥔 임대의 하트비트는 판이 낮아도 통과한다 — 도는 턴을 끊지 않는다.
+        assert_eq!(gate_verdict(Some("0.5.99"), true, min), None);
+        assert_eq!(gate_verdict(None, true, min), None);
+    }
+
+    #[test]
+    fn refused_event_names_the_operator_and_the_floor() {
+        let r = Refused {
+            reason: "below",
+            version: Some("0.5.1".into()),
+            min: "0.5.2".into(),
+        };
+        let ask = Ask {
+            agent: "agent",
+            channel: "ch",
+            root: "root",
+            holder: "h",
+            operator: "op",
+        };
+        let e = refused_event(&r, ask);
+        assert_eq!(e.kind, KIND_OPERATOR_REFUSED);
+        assert_eq!(e.ref_id.as_deref(), Some("op"));
+        let d = e.detail.unwrap();
+        assert_eq!(
+            (d["reason"].as_str(), d["min"].as_str()),
+            (Some("below"), Some("0.5.2"))
+        );
+    }
+
+    #[test]
+    fn gate_without_enable_lets_everything_through() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        assert_eq!(rt.block_on(gate("a", "c", "r", "h", Some("o"))), None);
+        assert_eq!(rt.block_on(gate("a", "c", "r", "h", None)), None);
+    }
+
+    #[test]
     fn home_verdict_blocks_only_a_live_allowed_other_device() {
         assert_eq!(home_verdict("b", None), Home::None);
         assert_eq!(home_verdict("a", Some(("a", false, false))), Home::Same);
@@ -355,10 +555,12 @@ mod tests {
 
     #[test]
     fn judge_sql_only_reads() {
-        let low = JUDGE_SQL.to_ascii_lowercase();
-        assert!(low.starts_with("select "));
-        for w in ["insert ", "update ", "delete "] {
-            assert!(!low.contains(w));
+        for sql in [JUDGE_SQL, GATE_SQL] {
+            let low = sql.to_ascii_lowercase();
+            assert!(low.starts_with("select "));
+            for w in ["insert ", "update ", "delete "] {
+                assert!(!low.contains(w));
+            }
         }
         assert!(THREAD_HOME_PRIVILEGES.iter().all(|(_, p)| *p == "SELECT"));
     }

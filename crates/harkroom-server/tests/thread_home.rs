@@ -246,3 +246,88 @@ async fn lease_at(pool: &PgPool, w: &World, op: &str, age_min: i32) {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn gate_refuses_an_outdated_device_but_not_its_running_turn() {
+    use harkroom_server::core::thread_home::{Ask, gate_read};
+    let Some(pool) = db().await else { return };
+    let w = world(&pool, "gate").await;
+    // 오퍼레이터는 0.5.200 으로 선다(`world`).
+    let read = |holder: &str, operator: &str, min: [u64; 3]| {
+        let (pool, w_agent, w_channel, w_root, holder, operator) = (
+            pool.clone(),
+            w.agent.clone(),
+            w.channel.clone(),
+            w.root.clone(),
+            holder.to_owned(),
+            operator.to_owned(),
+        );
+        async move {
+            gate_read(
+                &pool,
+                Ask {
+                    agent: &w_agent,
+                    channel: &w_channel,
+                    root: &w_root,
+                    holder: &holder,
+                    operator: &operator,
+                },
+                min,
+            )
+            .await
+            .unwrap()
+        }
+    };
+    // 최소 판 이상이면 통과.
+    assert_eq!(read("runner-a", &w.a, [0, 5, 200]).await, None);
+    // 낮으면 새 잡기는 거절 — 본문에 실을 판과 최소 판이 온다.
+    let refused = read("runner-a", &w.a, [0, 5, 201]).await.expect("refused");
+    assert_eq!(refused.reason, "below");
+    assert_eq!(refused.version.as_deref(), Some("0.5.200"));
+    assert_eq!(refused.min, "0.5.201");
+
+    // 이미 쥔 임대의 하트비트는 통과한다 — 만료된 줄이어도.
+    let want = Want {
+        agent: &w.agent,
+        channel: &w.channel,
+        root: &w.root,
+        holder: "runner-a",
+        ttl_secs: 90,
+    };
+    assert!(matches!(
+        claim(&pool, want, None).await.unwrap(),
+        Outcome::Held(_)
+    ));
+    assert_eq!(read("runner-a", &w.a, [0, 5, 201]).await, None);
+    run(
+        &pool,
+        "update agent_thread_claim set expires_at = now() - interval '5 minutes' where agent_id = $1::uuid",
+        &[&w.agent],
+    )
+    .await;
+    assert_eq!(read("runner-a", &w.a, [0, 5, 201]).await, None);
+    // 같은 스레드라도 다른 holder 의 새 잡기는 거절.
+    assert!(read("runner-b", &w.b, [0, 5, 201]).await.is_some());
+
+    // 판을 모르는 기기도 거절(`unknown`).
+    run(
+        &pool,
+        "update operator set version = null where id = $1::uuid",
+        &[&w.b],
+    )
+    .await;
+    let unknown = read("runner-b", &w.b, [0, 5, 1]).await.expect("refused");
+    assert_eq!(unknown.reason, "unknown");
+    assert_eq!(unknown.version, None);
+
+    // 없는 오퍼레이터 줄은 판정하지 않는다(인증이 이미 걸렀다).
+    assert_eq!(
+        read(
+            "runner-x",
+            "00000000-0000-4000-8000-000000000000",
+            [9, 9, 9]
+        )
+        .await,
+        None
+    );
+}
