@@ -273,7 +273,24 @@ async fn line_status_reads_the_real_schema_and_judges_like_the_turn_does() {
         &[&secret, &bot, &owner],
     )
     .await;
+    // 지금 판이 없으면 부여가 있어도 못 쓴다(값 사슬의 `no_value`). 회수된 판·값이 지워진 판은 판으로 안 친다.
+    assert_eq!(on(&read(true).await, &key_line, &a), "no_value");
+    run(
+        &pool,
+        "insert into secret_version(secret_id, version, sealed, size_bytes, revoked_at) \
+         values ($1::uuid, 1, 'ls-sealed-1', 1, now()), ($1::uuid, 2, null, 0, null)",
+        &[&secret],
+    )
+    .await;
+    assert_eq!(on(&read(true).await, &key_line, &a), "no_value");
+    run(
+        &pool,
+        "insert into secret_version(secret_id, version, sealed, size_bytes) values ($1::uuid, 3, 'ls-sealed-3', 1)",
+        &[&secret],
+    )
+    .await;
     let v = read(true).await;
+    assert!(!v.to_string().contains("ls-sealed"));
     assert_eq!(on(&v, &key_line, &a), "ok");
     assert_eq!(on(&v, &key_line, &b), "device_not_allowed");
     assert_eq!(line(&v, &key_line)["grant"]["scope"], "all");
@@ -310,6 +327,35 @@ async fn line_status_reads_the_real_schema_and_judges_like_the_turn_does() {
     let v = read(true).await;
     assert_eq!(on(&v, &key_line, &a), "grant_other_device");
     assert_eq!(on(&v, &key_line, &b), "ok");
+
+    // ── 7b. 비밀이 만료됐거나 비밀 주인 계정이 꺼졌으면 못 쓴다(값 사슬의 `secret_expired`·`owner_inactive`).
+    run(
+        &pool,
+        "update secret set expires_at = now() - interval '1 minute' where id = $1::uuid",
+        &[&secret],
+    )
+    .await;
+    assert_eq!(on(&read(true).await, &key_line, &b), "secret_expired");
+    run(
+        &pool,
+        "update secret set expires_at = null where id = $1::uuid",
+        &[&secret],
+    )
+    .await;
+    run(
+        &pool,
+        "update account set disabled_at = now() where id = $1::uuid",
+        &[&owner],
+    )
+    .await;
+    assert_eq!(on(&read(true).await, &key_line, &b), "owner_inactive");
+    run(
+        &pool,
+        "update account set disabled_at = null where id = $1::uuid",
+        &[&owner],
+    )
+    .await;
+    assert_eq!(on(&read(true).await, &key_line, &b), "ok");
 
     // ── 8. 사람이 고정한 스레드 수 — 턴이 적은 고정은 세지 않는다.
     let ch = one(

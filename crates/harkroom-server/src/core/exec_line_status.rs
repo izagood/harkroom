@@ -33,6 +33,13 @@ pub const LINE_STATUS_PRIVILEGES: &[(&str, &str)] = &[
     ("agent_operator_allow.operator_id", "SELECT"),
     ("secret.id", "SELECT"),
     ("secret.owner_account_id", "SELECT"),
+    ("secret.expires_at", "SELECT"),
+    ("account.id", "SELECT"),
+    ("account.deleted_at", "SELECT"),
+    ("account.disabled_at", "SELECT"),
+    ("secret_version.secret_id", "SELECT"),
+    ("secret_version.sealed", "SELECT"),
+    ("secret_version.revoked_at", "SELECT"),
     ("secret_grant.secret_id", "SELECT"),
     ("secret_grant.agent_id", "SELECT"),
     ("secret_grant.channel_id", "SELECT"),
@@ -48,6 +55,7 @@ pub const LINE_STATUS_PRIVILEGES: &[(&str, &str)] = &[
 /// - `devices`: 배정 기기 ∪ 더한 기기(`agent_operator_allow`). `usable` 은 [`super::secret_device::DEVICE_SQL`] 과 같은 식.
 /// - `lines`: 허용 줄(목록 순서). 풀 줄의 `ownerAdded` 는 고르기([`super::agent_exec_credential::RESOLVE_SQL`])의 `allowed` 와
 ///   같은 조건(그 기기 주인이 넣은 줄). 키 줄의 `grants` 는 이 에이전트에게 걸린 그 비밀의 부여 전부.
+///   `secretExpired`·`ownerInactive`·`hasValue` 는 값 꺼내기 사슬의 비밀 읽기·지금 판 읽기와 같은 식이다.
 pub const STATUS_SQL: &str = "select json_build_object(\
      'harness', coalesce(g.harness, 'claude-code'), \
      'configured', exists (select 1 from agent_exec_credential_set s where s.agent_id = g.account_id), \
@@ -71,6 +79,11 @@ pub const STATUS_SQL: &str = "select json_build_object(\
           'poolHarness', c.pool_harness, 'poolName', c.pool_name, \
           'baseUrl', l.base_url, 'secretId', l.secret_id, \
           'secretOwner', (select x.owner_account_id from secret x where x.id = l.secret_id), \
+          'secretExpired', coalesce((select x.expires_at <= now() from secret x where x.id = l.secret_id), false), \
+          'ownerInactive', coalesce((select (o.deleted_at is not null or o.disabled_at is not null) \
+             from secret x join account o on o.id = x.owner_account_id where x.id = l.secret_id), false), \
+          'hasValue', exists (select 1 from secret_version v \
+             where v.secret_id = l.secret_id and v.revoked_at is null and v.sealed is not null), \
           'grants', coalesce((select json_agg(json_build_object(\
                'anyChannel', sg.channel_id is null, 'operatorId', sg.operator_id, \
                'suspended', sg.suspended_at is not null, 'reason', sg.suspend_reason)) \
@@ -122,6 +135,9 @@ pub struct LineRow {
     pub base_url: Option<String>,
     pub secret_id: Option<String>,
     pub secret_owner: Option<String>,
+    pub secret_expired: bool,
+    pub owner_inactive: bool,
+    pub has_value: bool,
     #[serde(default)]
     pub grants: Vec<GrantRow>,
     pub human_pins: i64,
@@ -153,6 +169,12 @@ pub enum Why {
     Unusable,
     /// 키 줄 — 키(비밀)가 없거나 주소가 틀렸다.
     NoKey,
+    /// 키 줄 — 비밀이 만료됐다.
+    SecretExpired,
+    /// 키 줄 — 비밀 주인 계정이 지워졌거나 꺼졌다.
+    OwnerInactive,
+    /// 키 줄 — 쓸 수 있는 값(판)이 없다.
+    NoValue,
     /// 키 줄 — 비밀이 이 에이전트 주인의 것이 아니다.
     NotOwnAgent,
     /// 키 줄 — 이 에이전트에게 주어지지 않았다.
@@ -174,6 +196,9 @@ impl Why {
             Why::NotOwnerAdded => "not_owner_added",
             Why::Unusable => "unusable",
             Why::NoKey => "no_key",
+            Why::SecretExpired => "secret_expired",
+            Why::OwnerInactive => "owner_inactive",
+            Why::NoValue => "no_value",
             Why::NotOwnAgent => "not_own_agent",
             Why::NotGranted => "not_granted",
             Why::GrantOtherDevice => "grant_other_device",
@@ -230,6 +255,13 @@ pub fn usable_on(
             if !url_ok || line.secret_id.is_none() {
                 return Err(Why::NoKey);
             }
+            // 값 꺼내기 사슬과 같은 순서: 만료 → 주인 비활성 → 부여 → 기기 → 지금 판.
+            if line.secret_expired {
+                return Err(Why::SecretExpired);
+            }
+            if line.owner_inactive {
+                return Err(Why::OwnerInactive);
+            }
             if line.grants.is_empty() {
                 return Err(Why::NotGranted);
             }
@@ -248,22 +280,23 @@ pub fn usable_on(
             if live.is_empty() {
                 return Err(Why::GrantSuspended);
             }
-            if !device_gate {
-                return Ok(());
+            if device_gate {
+                let dev = Device {
+                    usable: d.usable,
+                    assigned: d.assigned,
+                    allowed: d.allowed,
+                    own_device: d.owner.is_some() && d.owner == line.secret_owner,
+                };
+                let bound = live.iter().any(|g| g.operator_id.is_some());
+                let unbound = live.iter().any(|g| g.operator_id.is_none());
+                if !((bound && bound_ok(dev)) || (unbound && unbound_ok(dev))) {
+                    return Err(Why::DeviceNotAllowed);
+                }
             }
-            let dev = Device {
-                usable: d.usable,
-                assigned: d.assigned,
-                allowed: d.allowed,
-                own_device: d.owner.is_some() && d.owner == line.secret_owner,
-            };
-            let bound = live.iter().any(|g| g.operator_id.is_some());
-            let unbound = live.iter().any(|g| g.operator_id.is_none());
-            if (bound && bound_ok(dev)) || (unbound && unbound_ok(dev)) {
-                Ok(())
-            } else {
-                Err(Why::DeviceNotAllowed)
+            if !line.has_value {
+                return Err(Why::NoValue);
             }
+            Ok(())
         }
         _ => Err(Why::Unusable),
     }
@@ -430,6 +463,9 @@ mod tests {
             base_url: None,
             secret_id: None,
             secret_owner: None,
+            secret_expired: false,
+            owner_inactive: false,
+            has_value: false,
             grants: vec![],
             human_pins: 0,
         }
@@ -440,6 +476,7 @@ mod tests {
             base_url: Some("https://api.example.com".into()),
             secret_id: Some("s".into()),
             secret_owner: Some(OWNER.into()),
+            has_value: true,
             grants,
             ..line("key")
         }
@@ -515,6 +552,25 @@ mod tests {
         let mut nokey = key(vec![grant(None, false)]);
         nokey.secret_id = None;
         assert_eq!(usable_on(&m, &nokey, d1, true), Err(Why::NoKey));
+    }
+
+    #[test]
+    fn key_with_expired_secret_inactive_owner_or_no_value_is_not_usable() {
+        let m = mat(vec![]);
+        let (d1, d2) = (&m.devices[0], &m.devices[1]);
+        // 지금 판이 없으면 부여·기기가 다 맞아도 못 쓴다 — 기기 판정이 꺼져 있어도 같다.
+        let mut k = key(vec![grant(None, false)]);
+        k.has_value = false;
+        assert_eq!(usable_on(&m, &k, d1, true), Err(Why::NoValue));
+        assert_eq!(usable_on(&m, &k, d1, false), Err(Why::NoValue));
+        // 사슬 순서: 기기 판정이 판 읽기보다 먼저다.
+        assert_eq!(usable_on(&m, &k, d2, true), Err(Why::DeviceNotAllowed));
+        // 주인 비활성은 부여보다 먼저, 만료는 그보다 먼저.
+        let mut k = key(vec![]);
+        k.owner_inactive = true;
+        assert_eq!(usable_on(&m, &k, d1, true), Err(Why::OwnerInactive));
+        k.secret_expired = true;
+        assert_eq!(usable_on(&m, &k, d1, true), Err(Why::SecretExpired));
     }
 
     #[test]
