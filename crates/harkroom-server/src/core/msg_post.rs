@@ -1414,7 +1414,8 @@ pub(crate) async fn post_tx(
                 .await?;
         }
     }
-    // TS 라우트는 `inbox.updated` 뒤에 `closeAsksByReply` 를 부른다(사람 글만) — 이 답보다 앞선 열린 카드를 `replied` 로 닫는다.
+    // TS 라우트는 `inbox.updated` 뒤에 `closeAsksByReply` 를 부른다(사람 글만) — 이 답보다 앞선 열린 카드 중 **이 글이 링크로 가리킨
+    // 카드만** `replied` 로 닫는다(링크 없는 글은 아무 카드도 닫지 않는다).
     // 시스템 줄은 라우트를 거치지 않는다(서버가 바로 `postMessage` 를 부른다) — 카드를 닫지 않는다.
     if let (false, false, false, false, Some(r)) = (
         author_is_agent,
@@ -1427,7 +1428,7 @@ pub(crate) async fn post_tx(
             .get("seq")
             .and_then(Value::as_i64)
             .ok_or(sqlx::Error::RowNotFound)?;
-        ask_reply_close::close_by_reply(&mut tx, r, channel, seq, author, &id).await?;
+        ask_reply_close::close_by_reply(&mut tx, r, channel, seq, author, &id, body).await?;
     }
     tx.commit().await?;
     // D1 그림자 — 위임마다 하위 작업 행. 커밋 뒤에만 부른다(작업 행의 FK 가 글·위임 행을 본다). 기록만.
