@@ -133,16 +133,19 @@ macro_rules! pending_wake {
     };
 }
 
-/// 자기가 넘긴 열린 위임 — 자기 조각(담당 = 위임자)은 하위 위임이 아니다.
+/// 자기가 넘긴 열린 위임 — 자기 조각(담당 = 위임자)은 하위 위임이 아니다. 그 스레드에서 넘긴 것뿐 아니라 결과를 그 스레드로
+/// 돌려주기로 한 부름(보고처 `report_to_root_id`, P4)도 센다 — 다른 스레드에서 넘겼어도 보고처 쪽 목적은 그 부름을 기다리는 중이다.
 macro_rules! open_sub_delegation {
     ($agent:literal, $thread:literal) => {
         concat!(
             "exists (select 1 from team_delegation sd join team_delegation_item si on si.delegation_id = sd.id \
               where sd.lead_account_id = ",
             $agent,
-            " and sd.thread_root_id = ",
+            " and (sd.thread_root_id = ",
             $thread,
-            " and si.outcome is null and si.delegate_account_id <> sd.lead_account_id)"
+            " or sd.report_to_root_id = ",
+            $thread,
+            ") and si.outcome is null and si.delegate_account_id <> sd.lead_account_id)"
         )
     };
 }
@@ -1428,6 +1431,12 @@ mod tests {
             "coalesce(a.detail->>'threadRootId', l.thread_root_id::text) = l.thread_root_id::text"
         ));
         assert!(FACTS_SQL.contains("o.id <> l.id and o.created_at < l.ended_at"));
+        // P4 — 이 스레드로 보고하기로 한 다른 스레드의 부름도 열린 하위 위임으로 센다(두 판 모두).
+        for sql in [FACTS_SQL, LATE_FACTS_SQL] {
+            assert!(sql.contains(
+                "(sd.thread_root_id = l.thread_root_id or sd.report_to_root_id = l.thread_root_id)"
+            ));
+        }
     }
 
     /// 줄은 [`QUEUE_MAX`] 까지다 — 넘으면 서지 못하고, 떨어지면 자리가 돌아온다.

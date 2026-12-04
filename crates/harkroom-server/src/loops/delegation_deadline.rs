@@ -5,7 +5,8 @@
 //!   갈래(TS `expireOne`)를 걷었다. 말없이 끝난 담당은 목적 루프(`core::objective_loop`)가 다시 부르고, 멈추면 위임자에게
 //!   알린다(`core::objective_stall::notify_lead`). 판정을 놓친 턴 끝은 아래 늦은 판정이 줍는다. `deadline_at` 칸은 남아 있지만
 //!   이 루프는 읽지 않는다.
-//! - 15초마다: 못 잡힌 위임 감시(스위치) → 닫힘 훅을 놓친 하위 작업 맞춤 → 늦은 판정(스위치).
+//! - 15초마다: 못 잡힌 위임 감시(스위치) → 닫힘 훅을 놓친 하위 작업 맞춤 → 늦은 판정(스위치) → 닫힌 부름의 보고처 목적 다시 부르기
+//!   (P4, 목적 루프 `on`).
 //! - v1(`HARKROOM_DELEGATION_V2` 켜짐)이면 이어서 `sweepV2`: 자동 닫힘(idle·max_age) + 턴 끝 update 를 한 트랜잭션으로.
 //! - 신호(`inbox.updated`·`thread.reportWakes.changed`·대기 줄 `message.updated`)는 같은 트랜잭션의 outbox 로 — 커밋 뒤에만 나간다
 //!   ([`announce`]). TS 는 커밋 뒤에 직접 친다. 순서는 같다.
@@ -234,6 +235,9 @@ pub async fn sweep(pool: &PgPool, v2: bool) -> Result<(), sqlx::Error> {
     // FX2b — 판정을 놓친 턴 끝을 늦게 판정한다(60초에 한 번, 스위치 `HARKROOM_LATE_JUDGE` 가 꺼져 있으면 아무것도 하지 않는다).
     // 맞춤 뒤에 돈다 — 방금 뒤늦게 닫힌 아래 작업의 윗 작업을 다음 훑기에서 줍는다. 실패는 그 안에서 삼킨다.
     crate::core::turn_end_judge::late_sweep().await;
+    // P4 — 닫힌 부름의 보고처 목적을 다시 부른다(닫힌 지 3분이 지나도록 위임자가 보고처에 쓰지 않았을 때 한 번). 기한이 조용히 닫은
+    // 부름(idle·max_age)도 `notified_at` 을 찍으므로 여기서 보고처의 위임자가 깬다. 목적 루프가 `on` 이 아니면 아무것도 하지 않는다.
+    crate::core::objective_loop::sweep_report_to().await;
     if v2 {
         sweep_v2(pool).await?;
     }
