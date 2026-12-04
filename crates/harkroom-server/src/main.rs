@@ -99,6 +99,7 @@ async fn main() {
     // C5b — 서버 루프(예약 깨움). 여러 벌이 떠도 advisory lock 으로 한 tick 만 돈다(`loops.rs`).
     let embedder = spawn_embed();
     enable_memory_hybrid(&pool, embedder.as_ref()).await;
+    harkroom_server::core::search_rest::warn_if_c_ctype(&pool).await;
     if write.is_some() {
         spawn_loops(embedder).await;
     }

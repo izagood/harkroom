@@ -67,6 +67,8 @@ jobs:
           POSTGRES_USER: harkroom
           POSTGRES_PASSWORD: harkroom
           POSTGRES_DB: postgres
+          # 운영과 같은 로캘 — collate C·ctype C.utf8(한글 trigram 이 뽑힌다). docker-compose.yml 과 같은 값.
+          POSTGRES_INITDB_ARGS: "--locale-provider=libc --lc-collate=C --lc-ctype=C.utf8 -E UTF8"
         ports:
           - 5432:5432
         options: >-

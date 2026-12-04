@@ -370,6 +370,72 @@ docker compose exec -T embed python - < ops/embed/bench.py
 
 끄려면 `HARKROOM_EMBED_URL` 을 비운다. 조각은 본문 사본이 아니라 벡터와 자리만 담는다.
 
+## 6-2. DB 로캘(ctype) 이전 — 한글 부분 검색 색인
+
+본문 부분 일치 검색(`lower(body) like '%…%'`)은 trigram 색인(`message_body_trgm_idx`)을 탄다. 그런데 DB 의 **ctype 이 `C`(또는
+`POSIX`)면 pg_trgm 이 한글을 낱말 글자로 보지 않아** `show_trgm('페르소나')` 가 빈 배열이고, 한글 검색어는 색인을 못 타 `message`
+를 전부 훑는다(검색 문장 시한에 걸려 `search_timeout` 이 난다). 서버는 기동할 때 이것을 한 줄로 알린다:
+
+```
+front: search warning — database ctype is C: the Korean substring search index does not work (…)
+```
+
+ctype 은 DB 를 만들 때 정해지고 바꿀 수 없다. **ctype `C.utf8` 로 새 DB 를 만들어 옮긴다.** 정렬(collate)은 `C` 그대로 둔다 —
+text 색인의 순서가 바뀌지 않고, 바뀌는 것은 글자 분류뿐이다(한글 trigram 이 뽑히고, `lower()` 가 `É`→`é` 처럼 비ASCII 대문자도
+소문자로 바꾼다). 새로 띄우는 compose·CI 는 이미 이 값으로 initdb 한다(`POSTGRES_INITDB_ARGS`) — 이 절은 **있던 DB** 를 옮기는 법이다.
+
+확인:
+
+```sql
+select datcollate, datctype from pg_database where datname = current_database();  -- C / C 면 옮길 대상
+```
+
+### 먼저 — 리허설
+
+같은 이미지로 **따로 띄운** 인스턴스에 2절의 덤프를 아래 4~5 단계대로 복원해 본다. 잴 것: 덤프·복원 시간(색인 생성 포함),
+복원 뒤 크기, 새 DB 에서 `show_trgm('페르소나')` 가 비지 않는지, 검색 문장의 `EXPLAIN` 에 `BitmapOr`(본문 tsvector 색인 +
+trigram 색인)가 나오는지. 이 시간이 운영에서 쓰기가 멈추는 시간의 바탕이다. 이미지에 `C.utf8` 로캘이 있어야 한다(`locale -a`
+— 공식 debian·alpine 이미지에는 있다).
+
+### 절차
+
+쓰기를 멈추고 옮긴다. 옛 DB 는 **지우지 않는다** — 그것이 되돌리기다.
+
+1. 옛 DB 의 DB 단위 설정을 적어 둔다 — `pg_dump` 는 DB 자체에 붙은 것(`grant connect on database …`, `alter database … set …`)을
+   싣지 않는다: `select datacl from pg_database where datname = '<옛 DB>';`, `\drds`.
+2. 서버를 멈춘다(compose: `docker compose stop server`, 쿠버네티스: replicas 를 0 으로). 쓰는 것이 남지 않았는지
+   `pg_stat_activity` 로 본다.
+3. 새 DB 를 만든다 — 옛 DB 의 소유 역할로, `template0` 에서:
+
+   ```bash
+   createdb --template=template0 --locale-provider=libc --lc-collate=C --lc-ctype=C.utf8 -E UTF8 \
+     -O <소유 역할> <새 DB>
+   ```
+
+4. 옮긴다. 표의 권한(GRANT)은 덤프에 들어 있어 그대로 복원된다 — `--no-acl` 을 붙이지 않는다. 확장(`pg_trgm`·`vector`)은
+   먼저 슈퍼유저로 새 DB 에 `create extension` 해 두고, 소유 역할이 고칠 수 없는 확장 설명(`COMMENT ON EXTENSION`)은 복원 목록에서
+   뺀다 — 빼지 않으면 `must be owner of extension` 으로 `--exit-on-error` 가 멈춘다.
+
+   ```bash
+   pg_dump -Fc -U <소유 역할> <옛 DB> > before-ctype.dump      # 서버를 멈춘 뒤의 최종 덤프
+   pg_restore -l before-ctype.dump | grep -v 'COMMENT - EXTENSION' > before-ctype.toc
+   pg_restore -U <소유 역할> -d <새 DB> --exit-on-error -L before-ctype.toc before-ctype.dump
+   ```
+
+5. 1 에서 적은 DB 단위 권한·설정을 새 DB 에 다시 준다. 확인한다: `show_trgm('페르소나')` 가 비지 않음, `\di message*` 의 색인이
+   옛 DB 와 같음, 큰 표 몇 개의 `count(*)` 가 같음, `schema_migrations` 의 행 수가 같음.
+6. 서버의 DB 접속 주소(`DATABASE_URL` 과 따로 준 쓰기·마이그레이션 주소 전부)에서 DB 이름만 새 DB 로 바꾸고 서버를 올린다.
+   기동 로그에 위 `search warning` 줄이 **없어야** 한다. `/healthz` 와 한글 검색 한 번으로 확인한다.
+   주소를 바꾸기 어려우면 대신 이름을 맞바꾼다(`alter database <옛 DB> rename to <옛 DB>_c;` → `alter database <새 DB> rename to
+   <옛 DB>;`, 둘 다 접속이 없을 때만 된다).
+
+### 되돌리기와 정리
+
+- 되돌리기: 서버를 멈추고 접속 주소를 옛 DB 로 되돌려(이름을 맞바꿨으면 다시 맞바꿔) 올린다. **전환 뒤에 쓴 글은 옛 DB 에 없다**
+  — 되돌릴지는 전환 직후 확인에서 정한다.
+- 정리: 며칠 돌려 보고(검색 전후 수치까지 잰 뒤) 옛 DB 를 지운다(`dropdb <옛 DB>`). 그 전에 2절대로 새 DB 의 백업이 돌고
+  있는지 본다. 최종 덤프·목록 파일(`before-ctype.dump`·`.toc`)은 운영 데이터이니 옛 DB 를 지울 때 같이 지운다.
+
 ## 7. 관측 지점
 
 문제가 났을 때 먼저 볼 곳:
