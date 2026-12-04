@@ -689,6 +689,11 @@ pub fn spawn<S: PushSender>(
     })
 }
 
+/// 푸시를 보내지 않는 실패 줄 — 물음 없이 시작이 늦을 뿐인 `slow_start`.
+fn is_silent_failure(meta_kind: Option<&str>, failure_code: Option<&str>) -> bool {
+    meta_kind == Some("failure") && failure_code == Some("slow_start")
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -737,9 +742,4 @@ mod tests {
         assert!(!WRAPPED.pick.contains(';'));
         assert!(!WRAPPED.live.trim_end().ends_with(';'));
     }
-}
-
-/// 푸시를 보내지 않는 실패 줄 — 물음 없이 시작이 늦을 뿐인 `slow_start`.
-fn is_silent_failure(meta_kind: Option<&str>, failure_code: Option<&str>) -> bool {
-    meta_kind == Some("failure") && failure_code == Some("slow_start")
 }
