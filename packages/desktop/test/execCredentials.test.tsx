@@ -99,15 +99,22 @@ describe('AgentExecCredentials', () => {
     };
     const order = () => Array.from(screen.getByTestId('exec-credentials-order').children).map((el) => el.getAttribute('data-testid'));
 
-    it('기기 API 키 설정이 남아 있으면 1번은 기본만이고 지금 씀·강조는 세우지 않는다', async () => {
-      setup([{ ...K1, position: 1, isDefault: false }, { ...P1, position: 0, isDefault: true }], {}, true);
+    it('기기 API 키 설정이 남아 있고 1번이 로컬 줄이면 1번은 기본만이고 지금 씀·강조는 세우지 않는다(띠가 단다)', async () => {
+      setup([{ ...K1, position: 1, isDefault: false }, { ...LOCAL, position: 0, isDefault: true }], {}, true);
       await screen.findByTestId('exec-credentials-order');
-      expect(screen.getByTestId('exec-credential-p1').getAttribute('data-now')).toBe('false');
+      expect(screen.getByTestId(`exec-credential-${LOCAL.id}`).getAttribute('data-now')).toBe('false');
       expect(screen.getAllByTestId('exec-credential-default-badge')).toHaveLength(1);
       expect(screen.queryByText('지금 씀')).toBeNull();
     });
 
-    it('1번 줄이 못 쓰이면 목록 위에 경고 한 줄 — 쓸 수 있는 1번·기기 설정이 이기는 동안에는 없다', async () => {
+    it('기기 API 키 설정이 남아 있어도 1번이 풀 줄·키 줄이면 그 줄이 지금 씀이다 — 기기 설정은 안 쓰인다(s363 R6c)', async () => {
+      setup([{ ...K1, position: 1, isDefault: false }, { ...P1, position: 0, isDefault: true }], {}, true);
+      await screen.findByTestId('exec-credentials-order');
+      expect(screen.getByTestId('exec-credential-p1').getAttribute('data-now')).toBe('true');
+      expect(screen.getAllByText('지금 씀')).toHaveLength(1);
+    });
+
+    it('1번 줄이 못 쓰이면 목록 위에 경고 한 줄 — 쓸 수 있는 1번에는 없고, 기기 설정이 남아 있어도 선다(대신 돌지 않는다)', async () => {
       setup([{ ...DEAD, position: 0, isDefault: true }, { ...P1, position: 1 }]);
       expect((await screen.findByTestId('exec-credentials-head-down')).textContent).toContain('old key');
       cleanup();
@@ -116,8 +123,9 @@ describe('AgentExecCredentials', () => {
       expect(screen.queryByTestId('exec-credentials-head-down')).toBeNull();
       cleanup();
       setup([{ ...DEAD, position: 0, isDefault: true }, { ...P1, position: 1 }], {}, true);
-      await screen.findByTestId('exec-credentials-order');
-      expect(screen.queryByTestId('exec-credentials-head-down')).toBeNull();
+      const warn = await screen.findByTestId('exec-credentials-head-down');
+      // 탭을 열 때마다 그려지는 고정 안내다 — 스크린리더가 끼어들지 않게 role 을 달지 않는다(designer n1).
+      expect(warn.getAttribute('role')).toBeNull();
     });
 
     it('지금 쓰이는 줄의 종류를 알린다 — 키 줄이 1번이고 stdio MCP 가 붙어 있으면 목록에 경고', async () => {
@@ -132,22 +140,33 @@ describe('AgentExecCredentials', () => {
       };
       const keyFirst = mount([{ ...K1, position: 0, isDefault: true }, { ...P1, position: 1 }]);
       expect((await screen.findByTestId('exec-credentials-stdio-warn')).textContent).toContain('files');
-      expect(keyFirst).toHaveBeenLastCalledWith('key');
+      expect(keyFirst).toHaveBeenLastCalledWith('key', 'idle');
+      expect(screen.getByTestId('exec-credentials-stdio-warn').getAttribute('role')).toBeNull();
       cleanup();
       // 풀 줄이 1번이면 키는 안 쓰인다 — 경고 없음.
       const poolFirst = mount([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }]);
       await screen.findByTestId('exec-credentials-order');
       expect(screen.queryByTestId('exec-credentials-stdio-warn')).toBeNull();
-      expect(poolFirst).toHaveBeenLastCalledWith('pool');
+      expect(poolFirst).toHaveBeenLastCalledWith('pool', 'idle');
       cleanup();
       // 못 쓰는 키 줄이 1번이면 쓰이는 줄이 없다.
       const dead = mount([{ ...DEAD, position: 0, isDefault: true }, { ...P1, position: 1 }]);
       await screen.findByTestId('exec-credentials-order');
-      expect(dead).toHaveBeenLastCalledWith(null);
+      expect(dead).toHaveBeenLastCalledWith(null, 'idle');
       cleanup();
-      // 기기 설정이 이기는 동안은 띠가 경고한다 — 목록에는 안 선다.
+      // 기기 설정이 남아 있어도 1번이 키 줄이면 그 키 줄로 돈다 — 목록이 경고한다(띠는 안 쓰이는 설정이라 경고하지 않는다).
       mount([{ ...K1, position: 0, isDefault: true }], true);
+      expect(await screen.findByTestId('exec-credentials-stdio-warn')).toBeTruthy();
+      cleanup();
+      // 1번이 로컬 줄이면 로컬로 돈다고 알린다 — 기기 설정이 있으면 띠가 경고하고 목록에는 안 선다.
+      const localFirst = mount([{ ...LOCAL, position: 0, isDefault: true }, { ...K1, position: 1 }], true);
       await screen.findByTestId('exec-credentials-order');
+      expect(localFirst).toHaveBeenLastCalledWith('local', 'runs');
+      cleanup();
+      // 로컬 줄이 2번 이하여도 목록에 있으면 그 줄을 쓰던 스레드가 남는다 — `pinned` 로 알린다(띠가 경고를 잇는다).
+      const localLater = mount([{ ...P1, position: 0, isDefault: true }, { ...LOCAL, position: 1 }], true);
+      await screen.findByTestId('exec-credentials-order');
+      expect(localLater).toHaveBeenLastCalledWith('pool', 'pinned');
       expect(screen.queryByTestId('exec-credentials-stdio-warn')).toBeNull();
     });
 

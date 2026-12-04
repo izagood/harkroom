@@ -39,21 +39,56 @@ export function credentialFitsHarness(row: Pick<ExecCredentialRow, 'harnesses'>,
  * 상세 머리의 「API 키」 알약과 stdio MCP 경고가 이것으로 「키 줄로 돈다」를 안다.
  */
 export function execHeadKind(allowed: readonly ExecCredentialRow[], harness: string): ExecCredentialRow['kind'] | null {
+  const head = headRow(allowed);
+  return head && head.usable && credentialFitsHarness(head, harness) ? head.kind : null;
+}
+
+/** 1번 줄 — 새 서버는 `position` 이 가장 앞인 줄, 옛 서버는 기본 표지(`isDefault`)가 선 줄. 없으면 undefined. */
+function headRow(allowed: readonly ExecCredentialRow[]): ExecCredentialRow | undefined {
   const canOrder = allowed.length > 0 && allowed.every((r) => typeof r.position === 'number');
-  const head = canOrder
+  return canOrder
     ? [...allowed].sort((a, b) => (a.position as number) - (b.position as number))[0]
     : allowed.find((r) => r.isDefault === true);
-  return head && head.usable && credentialFitsHarness(head, harness) ? head.kind : null;
+}
+
+/**
+ * 이 에이전트가 「배정 기기 로컬」로 도는가(s363 R6c) — 목록을 한 번도 설정하지 않았거나 1번 줄이 로컬 줄일 때뿐이다.
+ * 이 기기의 API 키 설정과 계정 풀 순서는 **그때만** 쓰인다. 1번이 키 줄·풀 줄이면 그 줄로 돌고, 설정했는데 목록이
+ * 비었거나 1번이 못 쓰이면 턴이 막힌다 — 어느 쪽도 기기 설정으로 대신 돌지 않는다.
+ */
+export function execLocalRuns(configured: boolean, allowed: readonly ExecCredentialRow[]): boolean {
+  return !configured || headRow(allowed)?.kind === 'local';
+}
+
+/**
+ * 이 기기의 API 키 설정·계정 풀 순서가 쓰이는 정도. `execLocalRuns` 는 **새 스레드**가 무엇으로 도는지만 말한다 —
+ * 스레드는 처음 고른 줄을 계속 쓰므로, 로컬 줄이 목록에 남아 있으면 1번이 아니어도 그 줄로 도는 스레드가 있을 수 있다.
+ * - `runs`: 새 스레드도 로컬로 돈다(미설정이거나 1번이 로컬 줄)
+ * - `pinned`: 새 스레드는 1번 줄로 돌지만 로컬 줄이 목록에 있다 — 로컬 줄을 쓰던 스레드는 계속 기기 설정으로 돈다
+ * - `blocked`: 설정했는데 목록이 비었다 — 턴이 막혀 있고 기기 설정으로 대신 돌지 않는다
+ * - `idle`: 로컬 줄이 목록에 없다 — 어느 스레드도 기기 설정을 쓰지 않는다
+ */
+export type ExecLaneUse = 'runs' | 'pinned' | 'blocked' | 'idle';
+export function execLaneUse(configured: boolean, allowed: readonly ExecCredentialRow[]): ExecLaneUse {
+  if (execLocalRuns(configured, allowed)) return 'runs';
+  if (allowed.length === 0) return 'blocked';
+  return allowed.some((r) => r.kind === 'local') ? 'pinned' : 'idle';
 }
 
 export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = false, onHead, stdioServers = [], onOpenPermissions }: {
   agentId: string; harness: string; canEdit: boolean;
-  /** 목록을 읽거나 고칠 때마다 지금 쓰이는 줄의 종류를 알린다(`execHeadKind`). 못 읽으면 null. */
-  onHead?: (kind: ExecCredentialRow['kind'] | null) => void;
+  /**
+   * 목록을 읽거나 고칠 때마다 지금 쓰이는 줄의 종류(`execHeadKind`)와 기기 설정이 쓰이는 정도(`execLaneUse`)를 알린다.
+   * 못 읽으면 둘 다 null — 부모는 모르는 것으로 다룬다.
+   */
+  onHead?: (kind: ExecCredentialRow['kind'] | null, laneUse: ExecLaneUse | null) => void;
   /** 이 에이전트에 붙은 외부 stdio MCP 이름 — 키 줄로 돌 때 그 자식 프로세스에도 키가 넘어가므로 경고에 띄운다. */
   stdioServers?: readonly string[];
   onOpenPermissions?: () => void;
-  /** 이 기기에 API 키 설정이 남아 있다 — 그동안은 그 설정이 목록보다 먼저 쓰이므로 목록에 「지금 씀」을 세우지 않는다(띠가 대신 단다). */
+  /**
+   * 이 기기에 API 키 설정이 남아 있다. 그 설정은 로컬로 돌 때만 쓰인다(`execLocalRuns`) — 그때는 목록에 「지금 씀」을
+   * 세우지 않는다(띠가 대신 단다). 1번이 키 줄·풀 줄이면 기기 설정은 쓰이지 않으니 목록이 평소대로 그린다.
+   */
   laneActive?: boolean;
 }) {
   const t = useT();
@@ -81,7 +116,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   useEffect(() => { setData(null); void load(); }, [load]);
   useEffect(() => {
     if (data === null) return;
-    onHead?.(data === 'error' ? null : execHeadKind(data.allowed, harness));
+    if (data === 'error') onHead?.(null, null);
+    else onHead?.(execHeadKind(data.allowed, harness), execLaneUse(data.configured, data.allowed));
     // onHead 는 부모가 매 렌더 새로 만들 수 있다 — 목록이 바뀔 때만 알린다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, harness]);
@@ -141,11 +177,13 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
             {!row.usable && <span>{row.kind === 'key' ? t('execCred.unusable.key') : t('execCred.unusable.pool')}</span>}
           </>
         );
+        // 기기 설정이 실제로 쓰이는 때만 띠가 답이다 — 남아 있기만 하고 안 쓰이면 목록이 평소대로 말한다.
+        const laneWins = laneActive && execLocalRuns(data.configured, data.allowed);
         const tag = 'rounded-row border border-border px-1.5 text-meta font-normal text-fg-muted';
         // 1번(기본) 줄이 못 쓰이면 서버는 그 턴을 막는다 — 넘김은 한도와 「이 기기엔 없는 풀」만 건너뛴다.
-        // 순서는 막지 않고(잠깐 못 쓰는 줄을 앞에 둔 순서도 뜻이 있다) 경고만 한다. 기기 설정이 이기는 동안은 띠가 답이다.
+        // 순서는 막지 않고(잠깐 못 쓰는 줄을 앞에 둔 순서도 뜻이 있다) 경고만 한다. 기기 설정으로 도는 동안은 띠가 답이다.
         const head = ordered.find((r, i) => (canOrder ? i === 0 : r.isDefault === true));
-        const headDown = !laneActive && head !== undefined && (!head.usable || !credentialFitsHarness(head, harness));
+        const headDown = !laneWins && head !== undefined && (!head.usable || !credentialFitsHarness(head, harness));
         const iconBtn = 'inline-flex min-h-7 min-w-7 items-center justify-center rounded-row px-1.5 py-0.5 text-meta text-fg-muted hover:bg-surface-sunken disabled:opacity-30';
         return (
           <>
@@ -180,13 +218,14 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               </div>
             )}
             {headDown && head && (
-              <div role="alert" data-testid="exec-credentials-head-down" className="rounded-row bg-warning-surface px-3 py-2 text-meta text-warning [overflow-wrap:anywhere]">
+              <div data-testid="exec-credentials-head-down" className="rounded-row bg-warning-surface px-3 py-2 text-meta text-warning [overflow-wrap:anywhere]">
                 {t('execCred.note.headDown', { name: rowName(head) })}
               </div>
             )}
+            {/* 두 경고는 탭을 열 때마다 그려지는 고정 안내다 — 띠의 같은 경고처럼 role 을 달지 않는다(designer n1). */}
             {/* 키 줄로 돌 때도 키는 턴 env 로 하네스에 간다 — 기기 설정 때 띠가 하던 경고를 목록이 잇는다(security f1). */}
-            {!laneActive && stdioServers.length > 0 && execHeadKind(data.allowed, harness) === 'key' && (
-              <div role="alert" data-testid="exec-credentials-stdio-warn" className="rounded-row bg-warning-surface px-3 py-2 text-meta text-warning [overflow-wrap:anywhere]">
+            {!laneWins && stdioServers.length > 0 && execHeadKind(data.allowed, harness) === 'key' && (
+              <div data-testid="exec-credentials-stdio-warn" className="rounded-row bg-warning-surface px-3 py-2 text-meta text-warning [overflow-wrap:anywhere]">
                 {t('agents.lane.stdioWarn')}{' '}
                 {t('agents.lane.stdioAttached', { n: stdioServers.length, names: stdioServers.join(', ') })}
                 {onOpenPermissions && (
@@ -202,7 +241,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                   const first = i === 0;
                   // 옛 서버에는 순서가 없다 — 첫 줄이라고 기본이 아니다. 서버가 기본이라 한 줄만 기본이다.
                   const isDefault = canOrder ? first : row.isDefault === true;
-                  const inUse = !laneActive && isDefault && row.usable && fits;
+                  const inUse = !laneWins && isDefault && row.usable && fits;
                   return (
                     <li key={row.id} data-testid={`exec-credential-${row.id}`} data-now={inUse ? 'true' : 'false'}
                       className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${inUse ? 'border-accent bg-accent-surface' : !row.usable ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>

@@ -36,10 +36,99 @@ describe('ExecLaneMoveBand', () => {
     expect(onOpenPermissions).toHaveBeenCalled();
   });
 
-  it('기기 설정이 남아 있는 동안은 띠가 「지금 씀」을 단다', () => {
+  it('로컬로 도는 동안(목록 미설정·1번이 로컬 줄)은 띠가 「지금 씀」을 단다', () => {
+    setController(new Controller(fakeApi({})));
+    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={() => {}} use="runs" />);
+    expect(screen.getByTestId('exec-lane-in-use').textContent).toBe('지금 씀');
+    expect(screen.getByTestId('exec-lane-body').textContent).toContain('지금은 이 기기에서만 이 설정으로 돈다');
+  });
+
+  it('1번이 키 줄·풀 줄이면 쓰이지 않는다고 적는다 — 「지금 씀」·stdio 경고 없음(s363 R6c)', () => {
+    setController(new Controller(fakeApi({})));
+    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={() => {}} use="idle" stdioServers={['local-files']} />);
+    expect(screen.queryByTestId('exec-lane-in-use')).toBeNull();
+    expect(screen.getByTestId('exec-lane-body').textContent).toContain('지금은 쓰이지 않는다');
+    expect(screen.getByTestId('exec-lane-band').textContent).toContain('목록 끝에 넣고');
+    expect(screen.queryByTestId('exec-lane-stdio-warn')).toBeNull();
+  });
+
+  it('로컬 줄이 1번이 아니어도 목록에 남아 있으면 stdio 경고를 그대로 세운다 — 그 줄을 쓰던 스레드는 이 설정으로 돈다', () => {
+    setController(new Controller(fakeApi({})));
+    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={() => {}} use="pinned" stdioServers={['local-files']} />);
+    expect(screen.queryByTestId('exec-lane-in-use')).toBeNull();
+    const body = screen.getByTestId('exec-lane-body').textContent ?? '';
+    expect(body).toContain('새 스레드에는 쓰이지 않는다');
+    expect(body).toContain('계속 이 설정으로 돈다');
+    expect(screen.getByTestId('exec-lane-band').textContent).toContain('목록 끝에 넣고');
+    expect(screen.getByTestId('exec-lane-stdio-warn').textContent).toContain('local-files');
+  });
+
+  it('설정했는데 빈 목록(막힘)이면 1번을 말하지 않는다 — 옮긴 줄이 1번이 된다고 적는다', () => {
+    setController(new Controller(fakeApi({})));
+    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={() => {}} use="blocked" stdioServers={['local-files']} />);
+    expect(screen.queryByTestId('exec-lane-in-use')).toBeNull();
+    const text = screen.getByTestId('exec-lane-band').textContent ?? '';
+    expect(text).toContain('턴이 막혀 있다');
+    expect(text).toContain('목록 1번에 두고');
+    expect(text).not.toContain('1번이 먼저다');
+    expect(text).not.toContain('목록 끝에');
+    expect(screen.queryByTestId('exec-lane-stdio-warn')).toBeNull();
+  });
+
+  it('목록을 아직 모르면 「지금 씀」도 「쓰이지 않는다」도 말하지 않는다', () => {
     setController(new Controller(fakeApi({})));
     render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={() => {}} />);
-    expect(screen.getByTestId('exec-lane-in-use').textContent).toBe('지금 씀');
+    expect(screen.queryByTestId('exec-lane-in-use')).toBeNull();
+    const body = screen.getByTestId('exec-lane-body').textContent ?? '';
+    expect(body).not.toContain('쓰이지 않는다');
+    expect(body).not.toContain('이 설정으로 돈다');
+    expect(body).toContain(BASE);
+  });
+
+  it('옮기기: 1번이 키 줄·풀 줄이면 목록 끝에 넣기만 하고 기본을 바꾸지 않는다(s363 R6c)', async () => {
+    const order: string[] = [];
+    const pool: ExecCredentialRow = { id: 'p1', name: 'work', kind: 'pool', harnesses: ['claude-code'], keyLinkId: null, operatorId: 'o1', poolName: 'work', usable: true, position: 0, isDefault: true };
+    const api = fakeApi({
+      execKeyLinks: vi.fn(async () => []),
+      createExecKeyLink: vi.fn(async () => ({ id: 'l1' })),
+      execCredentials: vi.fn(async () => []),
+      createExecKeyCredential: vi.fn(async () => ({ id: 'c1' })),
+      agentExecCredentials: vi.fn(async () => { order.push('read'); return { configured: true, credentials: [pool] }; }),
+      allowAgentExecCredential: vi.fn(async () => { order.push('allow'); }),
+      setAgentExecCredentialDefault: vi.fn(async () => { order.push('default'); }),
+    } as never);
+    setController(new Controller(api));
+    const lane = laneState({ save: vi.fn(async () => { order.push('clear'); }) });
+    const onMoved = vi.fn();
+    // 화면이 「지금 씀」이라 알고 있어도(active) 옮길 때 다시 읽은 목록이 순서를 정한다.
+    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={lane} canEdit onMoved={onMoved} use="runs" />);
+    fireEvent.click(screen.getByTestId('exec-lane-move'));
+    await waitFor(() => expect(onMoved).toHaveBeenCalled());
+    expect(api.allowAgentExecCredential).toHaveBeenCalledWith('a1', 'c1');
+    expect(api.setAgentExecCredentialDefault).not.toHaveBeenCalled();
+    expect(order).toEqual(['read', 'allow', 'clear']);
+  });
+
+  it('옮기기: 1번이 로컬 줄이거나 설정했는데 빈 목록이면 맨 위에 둔다', async () => {
+    const local: ExecCredentialRow = { id: 'loc', name: 'local', kind: 'local', harnesses: [], keyLinkId: null, operatorId: null, poolName: null, usable: true, position: 0, isDefault: true };
+    for (const credentials of [[local], []]) {
+      const api = fakeApi({
+        execKeyLinks: vi.fn(async () => []),
+        createExecKeyLink: vi.fn(async () => ({ id: 'l1' })),
+        execCredentials: vi.fn(async () => []),
+        createExecKeyCredential: vi.fn(async () => ({ id: 'c1' })),
+        agentExecCredentials: vi.fn(async () => ({ configured: true, credentials })),
+        allowAgentExecCredential: vi.fn(async () => {}),
+        setAgentExecCredentialDefault: vi.fn(async () => {}),
+      } as never);
+      setController(new Controller(api));
+      const onMoved = vi.fn();
+      render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={onMoved} />);
+      fireEvent.click(screen.getByTestId('exec-lane-move'));
+      await waitFor(() => expect(onMoved).toHaveBeenCalled());
+      expect(api.setAgentExecCredentialDefault).toHaveBeenCalledWith('a1', 'c1');
+      cleanup();
+    }
   });
 
   it('기기 설정이 없으면 서지 않는다', () => {
@@ -48,13 +137,14 @@ describe('ExecLaneMoveBand', () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it('옮기기: 같은 비밀 id·같은 주소로 키 연결과 키 줄을 만들고 맨 위에 둔 뒤에야 기기 설정을 지운다', async () => {
+  it('옮기기(목록 미설정): 같은 비밀 id·같은 주소로 키 연결과 키 줄을 만들고 맨 위에 둔 뒤에야 기기 설정을 지운다', async () => {
     const order: string[] = [];
     const api = fakeApi({
       execKeyLinks: vi.fn(async () => []),
       createExecKeyLink: vi.fn(async () => { order.push('link'); return { id: 'l1' }; }),
       execCredentials: vi.fn(async () => []),
       createExecKeyCredential: vi.fn(async () => { order.push('cred'); return { id: 'c1' }; }),
+      agentExecCredentials: vi.fn(async () => ({ configured: false, credentials: [] })),
       allowAgentExecCredential: vi.fn(async () => { order.push('allow'); }),
       setAgentExecCredentialDefault: vi.fn(async () => { order.push('default'); }),
     });
@@ -81,6 +171,7 @@ describe('ExecLaneMoveBand', () => {
       createExecKeyLink: vi.fn(),
       execCredentials: vi.fn(async () => [keyRow('other', 'l9', ['opencode']), keyRow('c9', 'l9')]),
       createExecKeyCredential: vi.fn(),
+      agentExecCredentials: vi.fn(async () => ({ configured: false, credentials: [] })),
       allowAgentExecCredential: vi.fn(async () => {}),
       setAgentExecCredentialDefault: vi.fn(async () => {}),
     });
