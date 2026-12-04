@@ -75,6 +75,7 @@ export function ThreadWorkDrawer({ items, work, onOpenMessage, onClose }: {
           : d.awaitingId === null ? t('thread.work.awaitingAnyone') : t('thread.work.awaiting', { handle: name(d.awaitingId) });
       case 'gate': return t('thread.work.gate');
       case 'failure': return t('thread.work.failure');
+      case 'slowStart': return t('slowStart.title');
       case 'planBlocked': return t('thread.work.planBlocked', { count: d.count });
       case 'turn': return t('thread.work.turn');
       case 'turnUnknown': return t('thread.work.turnUnknown');

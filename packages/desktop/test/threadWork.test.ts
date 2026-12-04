@@ -66,6 +66,13 @@ describe('threadWorkItems', () => {
     expect(items[0]).toMatchObject({ group: 'myTurn', detail: { kind: 'gate' }, title: 'deploy', messageId: gate.id });
   });
 
+  it('폴더 신뢰는 내 차례, 늦은 시작은 기다림 줄이다', () => {
+    expect(build({ messages: [failure({ code: 'folder_trust', awaitingAccountId: 'me' })] })[0])
+      .toMatchObject({ group: 'myTurn', detail: { kind: 'gate' } });
+    expect(build({ messages: [failure({ code: 'slow_start' })] })[0])
+      .toMatchObject({ group: 'waiting', detail: { kind: 'slowStart' } });
+  });
+
   it('도는 턴의 「무엇을」은 그 에이전트의 안 끝난 작업 행, 없으면 마지막 진행 글에서 잇는다', () => {
     const progress = row({ kind: 'progress', body: 'building' });
     const turns = [{ agentAccountId: 'agent', startedAt: TODAY }];

@@ -1723,6 +1723,10 @@ export interface FailureMeta {
      * - `inject_unconfirmed`: 러너가 프롬프트를 붙여 넣었지만 하네스에 들어갔다는 증거를 찾지 못했고 화면은
      *   여전히 입력 칸이다. **답할 질문이 없다** — 그 터미널을 한 번 들여다보면 된다. `account_gate` 가
      *   아니므로 🙋 턴이 아니다(`awaitingAccountId`·순번을 싣지 않는다). 푸시도 긴급이 아닌 `check` 로 간다.
+     * - `folder_trust`: 하네스가 **턴 시작 때** 「이 폴더를 신뢰할지」 묻는 창에 서 있다. 사람이 이 턴의 터미널에서
+     *   한 번 답하면 그 턴이 이어진다 — `account_gate` 와 같은 결의 🙋(`awaitingAccountId` 의 차례)다. 계정 순번은 싣지 않는다.
+     * - `slow_start`: 1분 넘게 입력 칸이 뜨지 않았지만 보이는 물음은 없다. **알림일 뿐** — 사람이 할 일이 없어
+     *   🚨 가 아니라 ⏳ 다. 보통 기다리면 이어진다.
      */
     code?: FailureCode;
     /** `provider_lane` 때만: 허용 목록의 까닭 코드(`PROVIDER_LANE_FAILURE_CODES`). 주소·비밀 이름·경로는 싣지 않는다. */
@@ -1751,7 +1755,7 @@ export interface FailureMeta {
 }
 
 /** `FailureMeta.failure.code` 의 값들. 서버 `message.fail` 입력이 이 목록으로 받는다. */
-export const FAILURE_CODES = ['thread_model_rejected', 'account_gate', 'provider_lane', 'inject_unconfirmed'] as const;
+export const FAILURE_CODES = ['thread_model_rejected', 'account_gate', 'provider_lane', 'inject_unconfirmed', 'folder_trust', 'slow_start'] as const;
 export type FailureCode = (typeof FAILURE_CODES)[number];
 
 

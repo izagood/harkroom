@@ -3,7 +3,7 @@
 // 계획서에 이 어휘를 세우는 Task 가 없어 Task 5 가 우회해 두었던 자리를 여기서 닫는다
 // (`lib/agentExchange.ts::addressesHuman`). Task 6(`stuck`)·Task 7(교착)이 이것을 전제로 한다.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, cleanup, fireEvent } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, within } from '@testing-library/react';
 import type { FailureMeta, MessageRow } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
@@ -160,6 +160,78 @@ describe('FailureCard — 계정 관문', () => {
   });
   it('관문이 아닌 실패는 그대로 빨간 실패 카드다', () => {
     render(<MessageItem message={failMsg(failMeta({ retryable: true, what: 'x' }))} />);
+    expect(screen.getByTestId('failure-card').className).toContain('border-state-stuck');
+  });
+});
+
+// 폴더 신뢰·늦은 시작·풀림(designer v1).
+describe('FailureCard — 폴더 신뢰·늦은 시작·풀림', () => {
+  it('폴더 신뢰: 내 차례 모양·제목·줄, 계정 칩·계정 터미널·다시 부르기 없이 [터미널 열기] 주 버튼', () => {
+    render(<MessageItem message={failMsg(failMeta({
+      retryable: true, code: 'folder_trust', claudeAccountRank: 1, what: '러너 문구', reason: '러너 이유',
+    }))} />);
+    const card = screen.getByTestId('failure-card');
+    expect(card.getAttribute('data-gate')).toBe('true');
+    expect(card.className).toContain('border-state-turn');
+    expect(card.textContent).toContain('폴더 신뢰 확인을 기다립니다');
+    expect(screen.getByTestId('gate-card-line').textContent).toContain('이 폴더를 신뢰할지');
+    expect(screen.getByTestId('gate-card-line').querySelector('strong')).toBeNull();
+    expect(card.textContent).not.toContain('러너');
+    expect(screen.queryByTestId('failure-retry')).toBeNull();
+    expect(screen.queryByTestId('gate-terminal-open')).toBeNull();
+    expect(screen.queryByTestId('gate-terminal-account')).toBeNull();
+    const open = screen.getByTestId('terminal-chip-primary');
+    expect(open.textContent).toBe('터미널 열기');
+    expect(open.className).toContain('bg-accent');
+    expect(within(card).queryByText('터미널 보기')).toBeNull();
+  });
+  it('폴더 신뢰: 터미널을 못 여는 사람에게는 소유자가 답한다고 말한다', () => {
+    render(<MessageItem message={failMsg(failMeta({ retryable: false, code: 'folder_trust' }), CODEX)} />);
+    expect(screen.queryByTestId('terminal-chip-primary')).toBeNull();
+    expect(screen.getByTestId('folder-trust-owner-answers').textContent).toBe('소유자가 이 에이전트를 돌리는 맥의 터미널에서 답해야 합니다');
+  });
+  it('늦은 시작: 회색 조용한 카드, 제목·줄과 [터미널 보기] 하나뿐', () => {
+    render(<MessageItem message={failMsg(failMeta({ retryable: true, code: 'slow_start', what: '러너 문구' }))} />);
+    const card = screen.getByTestId('failure-card');
+    expect(card.getAttribute('data-gate')).toBeNull();
+    expect(card.className).toContain('border-border');
+    expect(card.className).not.toContain('border-state-stuck');
+    expect(card.textContent).toContain('시작이 늦어집니다');
+    expect(screen.getByTestId('slow-start-line').textContent).toContain('1분 넘게');
+    expect(card.textContent).not.toContain('러너 문구');
+    expect(within(card).getByText('터미널 보기')).toBeTruthy();
+    expect(card.querySelectorAll('button')).toHaveLength(1);
+    // 카드 바탕(surface-raised)과 같은 면이 되지 않게 테두리 있는 보조 버튼이다(designer 고칠 것 1)
+    const chip = screen.getByTestId('terminal-chip-secondary');
+    expect(chip.className).toContain('border-border');
+    expect(chip.className).not.toContain('bg-surface-raised');
+  });
+  it('작성자 에이전트의 ✅ 면 한 줄로 접고 버튼을 다 숨긴다', () => {
+    const cases: [string, string][] = [
+      ['account_gate', '설정 확인 — 풀려서 이어졌다'],
+      ['folder_trust', '폴더 신뢰 확인 — 풀려서 이어졌다'],
+      ['slow_start', '늦게 시작했지만 이어졌다'],
+    ];
+    for (const [code, line] of cases) {
+      cleanup();
+      const m = { ...failMsg(failMeta({ retryable: true, code: code as 'account_gate', claudeAccountRank: 1 })), reactions: [{ emoji: '✅', accountIds: [ME, FORGE] }] };
+      render(<MessageItem message={m} />);
+      const card = screen.getByTestId('failure-card');
+      expect(card.getAttribute('data-resolved')).toBe('true');
+      expect(screen.getByTestId('gate-resolved-line').textContent).toBe(`✓ ${line}`);
+      expect(card.querySelectorAll('button')).toHaveLength(0);
+    }
+  });
+  it('사람이 단 ✅ 로는 접히지 않는다', () => {
+    const m = { ...failMsg(failMeta({ retryable: false, code: 'folder_trust' })), reactions: [{ emoji: '✅', accountIds: [ME] }] };
+    render(<MessageItem message={m} />);
+    expect(screen.getByTestId('failure-card').getAttribute('data-resolved')).toBeNull();
+    expect(screen.queryByTestId('gate-resolved-line')).toBeNull();
+    expect(screen.getByTestId('terminal-chip-primary')).toBeTruthy();
+  });
+  it('관문이 아닌 실패는 ✅ 가 있어도 접지 않는다', () => {
+    const m = { ...failMsg(failMeta({ retryable: true })), reactions: [{ emoji: '✅', accountIds: [FORGE] }] };
+    render(<MessageItem message={m} />);
     expect(screen.getByTestId('failure-card').className).toContain('border-state-stuck');
   });
 });
