@@ -6413,7 +6413,7 @@ async fn enable_thread_home(pool: &sqlx::PgPool) {
         thread_home::min_version_from_env(),
     );
     if !home && min.is_none() {
-        if thread_home::gate_from_env() {
+        if thread_home::gate_from_env() != thread_home::Gate::Off {
             eprintln!(
                 "front: !!! min operator version gate OFF — {} is unset or unreadable",
                 thread_home::MIN_VERSION_ENV
@@ -6427,8 +6427,8 @@ async fn enable_thread_home(pool: &sqlx::PgPool) {
                 "front: thread home shadow {} · min operator version shadow {} · gate {}",
                 if home { "on" } else { "off" },
                 if min.is_some() { "on" } else { "off" },
-                if min.is_some() && thread_home::gate_from_env() {
-                    "on"
+                if min.is_some() {
+                    thread_home::gate_from_env().label()
                 } else {
                     "off"
                 }
