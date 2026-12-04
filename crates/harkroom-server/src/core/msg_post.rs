@@ -211,6 +211,14 @@ pub(crate) fn cause_blocks_only(closed_cause: Option<bool>, failure: bool) -> bo
     }
 }
 
+/// 깨운 글이 **닫힌 자기 조각**의 위임 글인데(`closed_cause == Some(true)`) 열린 자기 조각이 아직 남았으면, 이 결과 글은 아무 의무도
+/// 닫지 않는다(s367). 조각 하나의 결말로 깬 턴이 낸 보고가 위에서 받은 의무(단계가 같으면 남은 조각까지)를 닫아, 남은 조각이 끝나기 전에
+/// 위임이 닫히던 일을 막는다. 남은 조각은 저마다의 턴이 닫고, 마지막 조각 뒤에 깬 턴의 보고가 위의 의무를 닫는다. 글은 넘긴 쪽에
+/// 「update」로 간다.
+pub(crate) fn waits_for_pieces(closed_cause: Option<bool>, open: &[OpenDuty]) -> bool {
+    closed_cause == Some(true) && open.iter().any(|d| d.own_piece)
+}
+
 /// 결과 글(`message.report`·`message.fail`)이 **어느** 열린 의무를 닫는가(s333). 예전에는 작성자가 담당인 그 스레드의 열린 의무를
 /// 전부 닫아, 다른 단계의 보고가 남의 의무를 닫았다. 이 턴을 깨운 글이 내 자기 조각의 위임 글이면 그 조각만 닫는다(F1a, 예전 그대로 —
 /// 위에서 받은 의무·다른 조각은 열린 채 남는다). 그 밖에 닫는 근거는 셋뿐이다:
@@ -1249,18 +1257,22 @@ pub(crate) async fn post_tx(
                 let duty_cause = woke_by.or(origin
                     .duty_cause
                     .filter(|c| author_is_agent && crate::core::msg_read::is_uuid(c)));
-                let cause_other_duty = match duty_cause {
-                    Some(c) => cause_blocks_only(
+                let closed_cause = match duty_cause {
+                    Some(c) => {
                         sqlx::query_scalar::<_, bool>(CAUSE_DUTY_SQL)
                             .bind(c)
                             .bind(author)
                             .fetch_optional(&mut *tx)
-                            .await?,
-                        failure,
-                    ),
-                    None => false,
+                            .await?
+                    }
+                    None => None,
                 };
-                pick_closing(&duties, woke_by, origin.result_step, cause_other_duty)
+                if waits_for_pieces(closed_cause, &duties) {
+                    Vec::new()
+                } else {
+                    let cause_other_duty = cause_blocks_only(closed_cause, failure);
+                    pick_closing(&duties, woke_by, origin.result_step, cause_other_duty)
+                }
             };
             had_open = !open.is_empty();
             for d in open {
@@ -2086,6 +2098,26 @@ mod tests {
         // 자기 조각 — 결말로 깬 턴의 보고는 위의 의무를 닫고, 실패만 막는다.
         assert!(!cause_blocks_only(Some(true), false));
         assert!(cause_blocks_only(Some(true), true));
+    }
+
+    #[test]
+    fn closed_piece_cause_waits_for_open_pieces() {
+        let duty = |id: &str, own: bool| OpenDuty {
+            id: id.into(),
+            message_id: format!("m-{id}"),
+            plan_step: Some("s1".into()),
+            own_piece: own,
+        };
+        let parent = [duty("s", false)];
+        let with_piece = [duty("s", false), duty("q3", true)];
+        // 닫힌 자기 조각의 결말로 깼고 열린 조각이 남았다 — 닫지 않는다.
+        assert!(waits_for_pieces(Some(true), &with_piece));
+        // 마지막 조각 뒤(열린 조각 없음) — 예전처럼 위의 의무를 닫을 수 있다.
+        assert!(!waits_for_pieces(Some(true), &parent));
+        // 깨운 글이 닫힌 자기 조각이 아니면(위임 글·예약·남의 닫힌 의무) 이 판정은 끼지 않는다.
+        assert!(!waits_for_pieces(None, &with_piece));
+        assert!(!waits_for_pieces(Some(false), &with_piece));
+        assert!(!waits_for_pieces(Some(true), &[]));
     }
 
     #[test]

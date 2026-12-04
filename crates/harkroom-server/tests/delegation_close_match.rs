@@ -308,6 +308,39 @@ async fn a_result_post_closes_only_the_duty_it_answers() {
         .expect("failed post");
     assert_eq!(item(&pool, &mine).await.0.as_deref(), Some("failed"));
 
+    // s367 — 닫힌 자기 조각의 결말로 깬 턴인데 열린 조각이 남았다: 그 턴의 보고는 위의 의무도 남은 조각도 닫지 않는다
+    // (단계가 같아도). 남은 조각은 자기 위임 글로 깬 턴이 닫고, 마지막 조각 뒤의 보고가 위의 의무를 닫는다.
+    let r7 = thread(&pool, ch, &alice.id).await;
+    planned(&r7).await;
+    let up7 = deleg(&pool, ch, &r7, l, m, Some("s1")).await;
+    let q1 = deleg(&pool, ch, &r7, m, m, Some("s1")).await;
+    let q2 = deleg(&pool, ch, &r7, m, m, Some("s1")).await;
+    close(&q1).await;
+    let q1_msg = deleg_msg(&pool, &q1).await;
+    for step in [None, Some("s1")] {
+        let early = report(&r7, step, Some(&q1_msg)).await;
+        let iup = item(&pool, &up7).await;
+        assert_eq!(
+            (iup.0, iup.2),
+            (None, Some(early)),
+            "조각이 남았는데 위의 의무가 닫혔다({step:?})"
+        );
+        assert_eq!(
+            item(&pool, &q2).await.0,
+            None,
+            "남은 조각이 닫혔다({step:?})"
+        );
+    }
+    // 남은 조각의 위임 글로 깬 턴의 보고는 그 조각만 닫는다(F1a 그대로).
+    let q2_msg = deleg_msg(&pool, &q2).await;
+    report(&r7, None, Some(&q2_msg)).await;
+    assert_eq!(item(&pool, &q2).await.0.as_deref(), Some("reported"));
+    assert_eq!(item(&pool, &up7).await.0, None);
+    // 마지막 조각의 결말로 깬 턴의 보고 — 열린 조각이 없으니 위의 의무를 닫는다.
+    let last = report(&r7, Some("s1"), Some(&q2_msg)).await;
+    let iup = item(&pool, &up7).await;
+    assert_eq!((iup.0.as_deref(), iup.1), (Some("reported"), Some(last)));
+
     // s245 W-B — 한도 대기 스위치(`HARKROOM_QUOTA_WAIT`)가 꺼져 있으면 키 상한·풀리는 때를 실은 실패도 지금처럼 닫고
     // 대기 줄·예약을 세우지 않는다(켜진 길은 `quota_wait.rs`).
     for extra in [
