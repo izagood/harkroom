@@ -133,7 +133,7 @@ void main() {
 
   testWidgets('누름은 context 값을 values 로 보낸다 + 힌트', (tester) async {
     final s = await _pump(tester, _form);
-    expect(find.text('Submitted values are visible in this thread'), findsOneWidget);
+    expect(find.text('What you enter is visible to people and agents in this channel'), findsOneWidget);
     await tester.enterText(find.byKey(const Key('card-input-name')), 'Ann');
     await tester.tap(find.byKey(const Key('card-checkbox-agree')));
     await tester.pump();
@@ -171,7 +171,7 @@ void main() {
 
   testWidgets('ko 힌트 문구', (tester) async {
     await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(_form), api: _Server().api), lang: 'ko'));
-    expect(find.text('보낸 값은 이 스레드에 보입니다'), findsOneWidget);
+    expect(find.text('입력한 값은 이 채널 사람과 에이전트에게 보입니다'), findsOneWidget);
   });
 
   test('표시·검사 함수', () {
@@ -184,6 +184,9 @@ void main() {
     bool check(Map c) => a2uiCall(c, dm) == true;
     expect(check({'call': 'email', 'args': {'value': {'path': '/e'}}}), isTrue);
     expect(check({'call': 'regex', 'args': {'value': {'path': '/s'}, 'pattern': r'^a'}}), isTrue);
+    // 안전한 부분집합 밖(그룹 반복·인라인 플래그)은 평가하지 않고 검사 실패.
+    expect(check({'call': 'regex', 'args': {'value': {'path': '/s'}, 'pattern': r'^(a+)+$'}}), isFalse);
+    expect(check({'call': 'regex', 'args': {'value': {'path': '/s'}, 'pattern': r'(?i)A'}}), isFalse);
     expect(check({'call': 'length', 'args': {'value': {'path': '/s'}, 'max': 2}}), isFalse);
     expect(check({'call': 'numeric', 'args': {'value': {'path': '/n'}, 'min': 0, 'max': 2000}}), isTrue);
     expect(

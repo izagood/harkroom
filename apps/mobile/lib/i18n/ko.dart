@@ -1911,7 +1911,7 @@ class StringsKo implements Strings {
   String get cardPressFailed => '보내지 못했다. 다시 누른다.';
 
   @override
-  String get a2uiValuesHint => '보낸 값은 이 스레드에 보입니다';
+  String get a2uiValuesHint => '입력한 값은 이 채널 사람과 에이전트에게 보입니다';
 
   @override
   String cardPressRejected(String code) => '보내지 못했다 — 서버 거절: $code';

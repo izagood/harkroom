@@ -103,7 +103,8 @@ Object? a2uiCall(Map call, A2uiDataModel dm, [int depth = 0]) {
       return v != null && v != false && (v is! String || v.trim().isNotEmpty);
     case 'regex':
       final p = args['pattern'];
-      if (p is! String) return false;
+      // 계약의 안전한 부분집합만 평가한다(옛 서버가 저장한 패턴이 와도). 아니면·예외면 검사 실패.
+      if (p is! String || !a2uiRegexPatternSafe(p)) return false;
       try {
         return RegExp(p, unicode: true).hasMatch(a2uiPlain(arg('value')));
       } catch (_) {
@@ -380,7 +381,7 @@ class _A2uiTextInputState extends State<_A2uiTextInput> {
   }
 }
 
-/// 값을 보내는 버튼 옆 한 줄 — 보낸 값이 스레드에 보인다는 것을 미리 알린다.
+/// 값을 보내는 버튼 옆 고정 한 줄 — 입력한 값이 이 채널 사람과 에이전트에게 보인다는 것을 미리 알린다(security c1).
 class A2uiValuesHint extends StatelessWidget {
   const A2uiValuesHint({super.key});
 
