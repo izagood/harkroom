@@ -33,7 +33,8 @@ describe('검색 결과로 점프 — 창을 받아 강조가 걸린다', () => 
     expect(useAppStore.getState().highlightedMessageId).toBe('m-old');
   });
 
-  // 이미 실려 있으면 왕복을 만들지 않는다.
+  // 이미 받아 온 구간에 있으면 왕복을 만들지 않는다. (처음 여는 채널은 첫 페이지를 보기 전이라
+  // 실려 올지 모르므로 around 를 채널 열기와 함께 띄운다 — S3, `openMessageRoundTrips.test.ts`.)
   it('이미 목록에 있는 메시지에는 창을 다시 받지 않는다', async () => {
     const here = msg('m-here', 'c1', 5, '여기 있다');
     const messages = vi.fn(async (_id: string, _opts?: { around?: number; thread?: string }) =>
@@ -41,6 +42,8 @@ describe('검색 결과로 점프 — 창을 받아 강조가 걸린다', () => 
     const api = fakeApi({ messages, message: vi.fn(async () => here) });
     const c = new Controller(api, fakeWsFactory().makeWs);
     await c.start();
+    await c.openChannel('c1');
+    messages.mockClear();
 
     await c.openMessage('m-here');
 
