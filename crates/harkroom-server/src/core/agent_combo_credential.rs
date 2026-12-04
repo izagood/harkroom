@@ -244,6 +244,14 @@ async fn turn_chosen(
                 return Ok(Answer::Raced);
             }
             record_lease_credential(&st.write, &lease_id, &credential_id).await;
+            // KB3 — 이 키의 오늘 쓴 양을 상한과 견준 그림자 한 줄. 기록만 한다(꺼져 있거나 상한이 없으면 아무것도 안 한다) — 답은 그대로다.
+            super::key_budget::turn_key(super::key_budget::Turn {
+                lease_id: &lease_id,
+                agent_id,
+                channel_id: &channel,
+                thread_root_id: &root,
+                credential_id: &credential_id,
+            });
             Answer::CredentialKey {
                 credential_id,
                 base_url,
