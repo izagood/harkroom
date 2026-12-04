@@ -301,6 +301,8 @@ fn cleanup_prompt_keeps_only_reason_codes() {
     assert!(BG_ALLOWED_TOOLS.contains(&"mcp__harkroom__memory_audit"));
     let bare = bg_prompt(&job("cleanup", json!({})));
     assert!(bare.contains("할 일 — 정리: memory.audit"));
+    // 깨진 [[링크]]도 정리 회차가 고친다 — 보관된 기억을 가리키는 것(`archived: true`)부터.
+    assert!(bare.contains("`brokenLinks`") && bare.contains("`archived: true`"));
 }
 
 #[test]
