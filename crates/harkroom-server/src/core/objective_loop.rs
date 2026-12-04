@@ -1127,7 +1127,7 @@ pub async fn sweep_recall(root: &str, manager: &str, steps: &[(String, Shape)]) 
 /// 닫은 부름(깨움이 없던 것)도 여기서 보고처의 위임자가 깨어난다.
 /// 부름 하나에 한 번 — 작업 사건 [`EVENT_REPORT_TO`](`payload.callId`)를 먼저 적고 부른다. 걸린 예약이 있으면 회차 계획이 물러난다
 /// ([`plan`] 의 `wake`). 보고처는 부를 때 검사(볼 수 있는 채널의 스레드 머리)를 지난 값이고, 대기 줄은 위임자 이름으로
-/// [`post_in_tx`] 를 거친다 — 채널 멤버·가시성 검사를 그대로 탄다.
+/// [`post_in_tx`] 로 선다. 멤버·가시성 관문은 `post_in_tx` 가 아니라 세우기 직전의 `channel_visible`(위임자, 줄이 서는 채널) 한 줄이다.
 pub const REPORT_TO_GRACE_SEC: i32 = 3 * 60;
 /// 닫힌 지 이보다 오래된 부름은 보지 않는다(기동 직후 옛 부름을 한꺼번에 줍지 않게).
 pub const REPORT_TO_MAX_AGE_SEC: i32 = 60 * 60;
@@ -1138,11 +1138,12 @@ pub const EVENT_REPORT_TO: &str = "loop.reportTo";
 
 /// 보고처 목적을 다시 부를 닫힌 부름 — `$1` 유예 초, `$2` 나이 상한 초, `$3` 줄 수.
 /// 돌려주는 칸: 부름 id, 위임자, 보고처 채널, 보고처 스레드, 그 스레드에서 위임자가 맡은 가장 최근 열린 뿌리 작업.
-pub const REPORT_TO_DUE_SQL: &str = "select d.id::text, d.lead_account_id::text, d.report_to_channel_id::text, \
+pub const REPORT_TO_DUE_SQL: &str = "select d.id::text, d.lead_account_id::text, w.channel_id::text, \
             d.report_to_root_id::text, w.id::text \
        from team_delegation d \
-       join lateral (select rw.id from work rw where rw.parent_id is null and rw.closed_at is null \
-                        and rw.thread_root_id = d.report_to_root_id and rw.assignee_account_id = d.lead_account_id \
+       join lateral (select rw.id, rw.channel_id from work rw where rw.parent_id is null and rw.closed_at is null \
+                        and rw.thread_root_id = d.report_to_root_id and rw.channel_id = d.report_to_channel_id \
+                        and rw.assignee_account_id = d.lead_account_id \
                       order by rw.created_at desc limit 1) w on true \
       where d.report_to_root_id is not null and d.notified_at is not null \
         and d.notified_at <= now() - ($1::int * interval '1 second') \
@@ -1206,6 +1207,8 @@ async fn recall_report_to(
     work: &str,
 ) -> sqlx::Result<()> {
     // 보고처는 부를 때 검사를 지났지만 그 뒤 채널에서 빠졌을 수 있다 — 지금 볼 수 있는 채널일 때만 그 스레드에 줄을 세운다.
+    // `channel` 은 줄이 실제로 서는 작업 행의 채널이다(SQL 이 보고처 채널과 같은 것만 집는다). 이 한 줄이 관문이다 —
+    // 뒤의 `post_in_tx` 는 스레드 머리가 그 채널 것인지만 보고 멤버는 보지 않는다.
     // 못 보면 표지를 적지 않고 물러난다(나이 상한이 지나면 더 보지 않는다).
     if !super::msg_read::channel_visible(&st.write, lead, channel).await? {
         return Ok(());
@@ -1296,6 +1299,8 @@ mod tests {
             "m.author_id = d.lead_account_id and m.deleted_at is null and m.created_at >= d.notified_at",
             "tl.ended_at is null and tl.expires_at > now()",
             "rw.assignee_account_id = d.lead_account_id",
+            "rw.channel_id = d.report_to_channel_id",
+            "select d.id::text, d.lead_account_id::text, w.channel_id::text",
         ] {
             assert!(REPORT_TO_DUE_SQL.contains(needle), "{needle}");
         }
