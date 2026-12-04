@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -47,7 +48,10 @@ Widget _host(Widget child, {String locale = 'ko'}) => MaterialApp(
 final _api = ApiClient(baseUrl: 'https://harkroom.example.com', token: 't');
 
 void main() {
-  tearDown(() => a2uiMediaControllerForTest = null);
+  tearDown(() {
+    a2uiMediaControllerForTest = null;
+    a2uiMediaFetchForTest = null;
+  });
 
   testWidgets('List·Icon: 세로 목록과 표준 이름 아이콘을 그린다', (tester) async {
     final ui = _ui([
@@ -123,11 +127,16 @@ void main() {
   });
 
   testWidgets('Video: 누르기 전에는 영상을 받지 않고(포스터만), 누른 뒤 첨부 길 + 로그인 헤더로 한 번 받는다', (tester) async {
-    final calls = <(Uri, Map<String, String>)>[];
-    a2uiMediaControllerForTest = (uri, headers) {
-      calls.add((uri, headers));
+    final calls = <String>[];
+    final opened = <String>[];
+    a2uiMediaFetchForTest = (api, id) async {
+      calls.add(id);
+      return File('/nonexistent/$id.mp4');
+    };
+    a2uiMediaControllerForTest = (file) {
+      opened.add(file.path);
       // 시험 환경에는 재생기 플랫폼이 없다 — initialize 가 실패해 「받지 못했습니다」 줄로 간다.
-      return VideoPlayerController.networkUrl(uri, httpHeaders: headers);
+      return VideoPlayerController.file(file);
     };
     final ui = _ui([
       {'id': 'root', 'component': 'Video', 'attachmentId': _vid, 'posterAttachmentId': _poster, 'description': 'demo'},
@@ -141,20 +150,21 @@ void main() {
     await tester.tap(find.byKey(const Key('a2ui-video-play')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
-    expect(calls, hasLength(1));
-    expect(calls.single.$1.toString(), 'https://harkroom.example.com/attachments/$_vid');
-    expect(calls.single.$2['authorization'], 'Bearer t');
+    expect(calls, [_vid]);
+    // 첨부 주소를 재생기에 직접 넘기지 않고, 받은 파일(확장자 붙음)을 연다 — iOS 재생기는 Range 없는 http 를 못 연다.
+    expect(opened, ['/nonexistent/$_vid.mp4']);
     expect(find.byKey(const Key('a2ui-media-failed')), findsOneWidget);
     expect(find.text('첨부를 받지 못했습니다'), findsOneWidget);
   });
 
   testWidgets('AudioPlayer: 누른 뒤에만 받는다', (tester) async {
     var n = 0;
-    a2uiMediaControllerForTest = (uri, headers) {
+    a2uiMediaFetchForTest = (api, id) async {
       n++;
-      expect(uri.toString(), 'https://harkroom.example.com/attachments/$_aud');
-      return VideoPlayerController.networkUrl(uri, httpHeaders: headers);
+      expect(id, _aud);
+      return File('/nonexistent/$id.m4a');
     };
+    a2uiMediaControllerForTest = VideoPlayerController.file;
     final ui = _ui([
       {'id': 'root', 'component': 'AudioPlayer', 'attachmentId': _aud, 'description': 'memo'},
     ]);
@@ -365,7 +375,8 @@ void main() {
   testWidgets('n3·n4·n5: 받는 중 스피너, 표준 아이콘은 화면 읽기에서 빠짐, 탭은 역할·「탭 i/n」', (tester) async {
     final handle = tester.ensureSemantics();
     final init = Completer<void>();
-    a2uiMediaControllerForTest = (uri, headers) => _FakeController(uri, init.future);
+    a2uiMediaFetchForTest = (api, id) async => File('/nonexistent/$id.mp4');
+    a2uiMediaControllerForTest = (file) => _FakeController(file, init.future);
     final ui = _ui([
       {
         'id': 'root',
@@ -459,7 +470,7 @@ void main() {
 
 /// 받기를 시험이 정한 때까지 붙잡는 재생기 — 받는 동안의 모양(스피너)을 본다. 끝나면 실패로 떨어진다(플랫폼 없음).
 class _FakeController extends VideoPlayerController {
-  _FakeController(super.url, this._gate) : super.networkUrl();
+  _FakeController(super.file, this._gate) : super.file();
   final Future<void> _gate;
 
   @override

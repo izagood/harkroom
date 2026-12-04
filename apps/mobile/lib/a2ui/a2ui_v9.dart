@@ -12,6 +12,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io' show File;
 import 'dart:ui' show SemanticsRole;
 
 import 'package:flutter/gestures.dart' show kTouchSlop;
@@ -23,6 +24,7 @@ import '../api/api_client.dart';
 import '../i18n/i18n.dart';
 import '../state/app_scope.dart';
 import '../ui/tokens.dart';
+import 'a2ui_media_file.dart';
 import 'a2ui_view.dart' show A2uiMessageScope;
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -176,11 +178,13 @@ class _A2uiTabsState extends State<A2uiTabs> {
 // Modal
 // ---------------------------------------------------------------------------------------------------------------
 
-/// v9 Modal: trigger 는 제자리에 그리고, 누르면 아래에서 겹창이 올라온다. 머리에 「{에이전트}이(가) 보낸 창」 —
+/// v9 Modal: trigger 는 제자리에 그리고, 누르면 화면 가운데에 창이 뜬다. 머리에 「{에이전트}이(가) 보낸 창」 —
 /// 앱이 띄운 창과 헷갈리지 않게. 열고 닫기는 이 화면 안에서만(③).
 ///
-/// 겹창은 [OverlayPortal] 로 띄운다 — 새 경로(route)가 아니라서 그림의 상속 범위(라이브러리 표면·글 범위·테마)를
-/// 그대로 물려받는다. 뒤로 가기·바깥 누르기·[닫기]로 닫힌다.
+/// 겹창은 [OverlayPortal] 의 루트 겹층([OverlayChildLocation.rootOverlay])에 띄운다 — 새 경로(route)가 아니라서
+/// 그림의 상속 범위(라이브러리 표면·글 범위·테마)를 그대로 물려받고, 탭 바보다 위에 온다(탭 안 Navigator 의 겹층에
+/// 그리면 홈 탭 바가 창을 덮는다). 여백은 그림 자리의 MediaQuery 가 아니라 **화면(View)의 안전 영역**으로 잡는다 —
+/// 탭 안쪽 MediaQuery 는 아래 여백이 지워져 있어 홈 인디케이터에 붙는다. 뒤로 가기·바깥 누르기·[닫기]로 닫힌다.
 class A2uiModal extends StatefulWidget {
   const A2uiModal({super.key, required this.trigger, required this.buildContent, this.from, this.buttonLike = false});
   final Widget trigger;
@@ -215,6 +219,7 @@ class _A2uiModalState extends State<A2uiModal> {
   Widget build(BuildContext context) {
     return OverlayPortal(
       controller: _overlay,
+      overlayLocation: OverlayChildLocation.rootOverlay,
       overlayChildBuilder: (overlayContext) => _sheet(overlayContext),
       child: PopScope(
         canPop: !_overlay.isShowing,
@@ -264,71 +269,94 @@ class _A2uiModalState extends State<A2uiModal> {
     final t = context.t;
     final from = widget.from;
     final title = from != null && from.isNotEmpty ? t.a2uiModalFrom(from) : t.a2uiModalFromAgent;
-    final media = MediaQuery.of(context);
-    return Stack(
-      children: [
-        Positioned.fill(
-          child: GestureDetector(
-            key: const Key('a2ui-modal-barrier'),
-            onTap: _close,
-            child: const ColoredBox(color: Color(0x66000000)),
+    // 화면 전체의 안전 영역(상태 표시줄·홈 인디케이터·키보드). 그림 자리의 MediaQuery 는 탭 안이라 아래 여백이 0 이다.
+    final view = MediaQueryData.fromView(View.of(context));
+    final inset = EdgeInsets.fromLTRB(
+      view.padding.left + 16,
+      view.padding.top + 16,
+      view.padding.right + 16,
+      (view.viewInsets.bottom > view.padding.bottom ? view.viewInsets.bottom : view.padding.bottom) + 16,
+    );
+    // 화면 읽기: 창이 떠 있는 동안 그 뒤 글 화면은 읽히지 않는다(BlockSemantics) — 바깥 「닫기」와 창만 남는다.
+    return BlockSemantics(
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: Semantics(
+              label: t.a2uiModalClose,
+              button: true,
+              onTap: _close,
+              child: GestureDetector(
+                key: const Key('a2ui-modal-barrier'),
+                onTap: _close,
+                behavior: HitTestBehavior.opaque,
+                child: const ColoredBox(color: Color(0x66000000)),
+              ),
+            ),
           ),
-        ),
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 0,
-          child: Material(
-            key: const Key('a2ui-modal-sheet'),
-            color: k.surfaceRaised,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: media.size.height * 0.8),
-              child: SafeArea(
-                top: false,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 4, 0),
-                      child: Row(
+          Positioned.fill(
+            child: Padding(
+              padding: inset,
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 480),
+                  child: Semantics(
+                    scopesRoute: true,
+                    namesRoute: true,
+                    explicitChildNodes: true,
+                    label: title,
+                    child: Material(
+                      key: const Key('a2ui-modal-sheet'),
+                      color: k.surfaceRaised,
+                      elevation: 6,
+                      clipBehavior: Clip.antiAlias,
+                      borderRadius: BorderRadius.circular(12),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Expanded(
-                            child: Semantics(
-                              header: true,
-                              child: Text(
-                                title,
-                                key: const Key('a2ui-modal-title'),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(color: k.fgMuted, fontWeight: FontWeight.w600),
-                              ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 4, 4, 0),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Semantics(
+                                    header: true,
+                                    child: Text(
+                                      title,
+                                      key: const Key('a2ui-modal-title'),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(color: k.fgMuted, fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  key: const Key('a2ui-modal-close'),
+                                  tooltip: t.a2uiModalClose,
+                                  onPressed: _close,
+                                  icon: Icon(Icons.close, color: k.fgMuted),
+                                ),
+                              ],
                             ),
                           ),
-                          IconButton(
-                            key: const Key('a2ui-modal-close'),
-                            tooltip: t.a2uiModalClose,
-                            onPressed: _close,
-                            icon: Icon(Icons.close, color: k.fgMuted),
+                          Divider(height: 1, thickness: 1, color: k.border),
+                          Flexible(
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.all(16),
+                              child: A2uiHorizontalScope(on: false, child: Builder(builder: widget.buildContent)),
+                            ),
                           ),
                         ],
                       ),
                     ),
-                    Divider(height: 1, thickness: 1, color: k.border),
-                    Flexible(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.all(16),
-                        child: A2uiHorizontalScope(on: false, child: Builder(builder: widget.buildContent)),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -512,7 +540,11 @@ class _PathPainter extends CustomPainter {
 
 /// 시험이 바꿔 넣는다 — 실제 재생기 대신. 앱은 쓰지 않는다.
 @visibleForTesting
-VideoPlayerController Function(Uri uri, Map<String, String> headers)? a2uiMediaControllerForTest;
+VideoPlayerController Function(File file)? a2uiMediaControllerForTest;
+
+/// 시험이 바꿔 넣는다 — 첨부 받기 대신. 앱은 쓰지 않는다.
+@visibleForTesting
+Future<File> Function(ApiClient api, String attachmentId)? a2uiMediaFetchForTest;
 
 ApiClient? _apiOf(BuildContext context) {
   final scope = A2uiMessageScope.maybeOf(context);
@@ -521,6 +553,9 @@ ApiClient? _apiOf(BuildContext context) {
 }
 
 /// 누른 뒤에만 첨부 길에서 받아 한 번 `play()` 하는 재생기 상태(Video·Audio 공용).
+///
+/// 첨부 주소를 재생기에 직접 넘기지 않는다 — iOS 재생기는 Range(206)를 요구하는데 첨부 길은 200 전체만 낸다.
+/// 데스크톱처럼 통째로 받아(로그인 헤더) 확장자 붙은 임시 파일로 연다([a2uiMediaFile]).
 mixin _TapToLoad<T extends StatefulWidget> on State<T> {
   VideoPlayerController? controller;
   bool loading = false;
@@ -539,10 +574,11 @@ mixin _TapToLoad<T extends StatefulWidget> on State<T> {
       loading = true;
       failed = false;
     });
-    final uri = Uri.parse(api.attachmentUrl(attachmentId));
-    final c = a2uiMediaControllerForTest?.call(uri, api.authHeaders) ??
-        VideoPlayerController.networkUrl(uri, httpHeaders: api.authHeaders);
+    VideoPlayerController? c;
     try {
+      final file = await (a2uiMediaFetchForTest ?? a2uiMediaFile)(api, attachmentId);
+      if (!mounted) return;
+      c = a2uiMediaControllerForTest?.call(file) ?? VideoPlayerController.file(file);
       await c.initialize();
       if (!mounted) {
         unawaited(c.dispose());
@@ -556,7 +592,7 @@ mixin _TapToLoad<T extends StatefulWidget> on State<T> {
       // 사람이 방금 누른 [재생]을 잇는 한 번 — 자동 재생이 아니다(④).
       unawaited(c.play());
     } catch (_) {
-      unawaited(c.dispose());
+      if (c != null) unawaited(c.dispose());
       if (mounted) {
         setState(() {
           loading = false;
