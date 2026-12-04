@@ -30,6 +30,7 @@
   "POST /auth/password-reset-notices/ack": "0.4.122",
   "POST /channel-sections": "0.4.140",
   "POST /exec/credentials": "0.5.143",
+  "POST /exec/key-links": "0.5.143",
   "POST /invites/:p/resend": "0.4.278",
   "POST /messages/:p/ui-action": "0.5.178",
   "POST /messages/:p/ui-check": "0.5.202",

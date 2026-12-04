@@ -1410,6 +1410,10 @@ export class ApiClient {
   async renameExecCredential(id: string, name: string): Promise<void> {
     await this.req('PATCH', `/exec/credentials/${encodeURIComponent(id)}`, { name });
   }
+  /** 키 연결 만들기(s363 R6 — 기기 API 키 설정을 목록으로 옮길 때). 그 비밀의 주인이면서 소유자·관리자만. 값은 안 간다 — 주소와 비밀 id 뿐이다. */
+  createExecKeyLink(name: string, baseUrl: string, secretId: string): Promise<{ id: string }> {
+    return this.req('POST', '/exec/key-links', { name, baseUrl, secretId });
+  }
   /** 키 연결 목록 — 자격 줄을 만들 때 고를 재료. */
   async execKeyLinks(): Promise<ExecKeyLinkRow[]> {
     return (await this.req<{ keyLinks: ExecKeyLinkRow[] }>('GET', '/exec/key-links')).keyLinks;
@@ -1730,7 +1734,8 @@ export interface ExecCredentialRow {
   /** 허용 목록 안의 자리(0 이 맨 앞 = 기본). 서버 0.5.294~ — 없으면 옛 서버다. */
   position?: number;
 }
-export interface ExecKeyLinkRow { id: string; name: string }
+/** `baseUrl`·`secretId` 는 같은 연결이 이미 있는지 볼 때만 쓴다(s363 R6). */
+export interface ExecKeyLinkRow { id: string; name: string; baseUrl?: string; secretId?: string | null }
 /** 스레드 지정 한 줄 — 자격 줄이 지워졌으면 `credentialId`·`name`·`kind` 가 null 이다. */
 export interface ThreadAgentCredentialRow {
   threadRootId: string; agentId: string; credentialId: string | null; name: string | null; kind: string | null;

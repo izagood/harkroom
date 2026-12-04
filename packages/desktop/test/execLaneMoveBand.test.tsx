@@ -1,0 +1,138 @@
+// s363 R6 — 기기 API 키 설정을 자격 목록으로 옮기는 띠.
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { usePrefsStore } from '../src/state/prefsStore';
+import { Controller, setController } from '../src/state/controller';
+import { ExecLaneMoveBand, laneRowName } from '../src/components/settings/ExecLaneMoveBand';
+import type { ProviderLaneState } from '../src/lib/useProviderLane';
+import { ApiError, type ExecCredentialRow } from '../src/lib/api';
+import { fakeApi } from './helpers/fakeApi';
+
+const BASE = 'https://gw.example.com/anthropic';
+const laneState = (over: Partial<ProviderLaneState> = {}): ProviderLaneState => ({
+  available: true, present: true, lane: { baseUrl: BASE, secretName: 'lane-key' }, status: null,
+  pending: false, pendingSince: null,
+  secrets: [{ id: 's1', name: 'lane-key', expiresAt: null, granted: true, suspended: false, channelLimited: false, unreadable: false }],
+  secretsError: null, error: null, reload: vi.fn(), save: vi.fn(async () => {}), ...over,
+});
+const keyRow = (id: string, keyLinkId: string, harnesses = ['claude-code']): ExecCredentialRow => ({
+  id, name: id, kind: 'key', harnesses, keyLinkId, operatorId: null, poolName: null, usable: true,
+});
+
+beforeEach(() => usePrefsStore.getState().setLocale('ko'));
+afterEach(() => {
+  usePrefsStore.getState().setLocale('system');
+  cleanup();
+  setController(null as unknown as Controller);
+});
+
+describe('ExecLaneMoveBand', () => {
+  it('붙은 stdio MCP 가 있으면 키를 읽을 수 있다고 알리고 [권한 탭에서 떼기]를 둔다', () => {
+    setController(new Controller(fakeApi({})));
+    const onOpenPermissions = vi.fn();
+    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={() => {}} stdioServers={['local-files']} onOpenPermissions={onOpenPermissions} />);
+    expect(screen.getByTestId('exec-lane-stdio-warn').textContent).toContain('local-files');
+    fireEvent.click(screen.getByRole('button', { name: '권한 탭에서 떼기' }));
+    expect(onOpenPermissions).toHaveBeenCalled();
+  });
+
+  it('기기 설정이 남아 있는 동안은 띠가 「지금 씀」을 단다', () => {
+    setController(new Controller(fakeApi({})));
+    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={() => {}} />);
+    expect(screen.getByTestId('exec-lane-in-use').textContent).toBe('지금 씀');
+  });
+
+  it('기기 설정이 없으면 서지 않는다', () => {
+    setController(new Controller(fakeApi({})));
+    const { container } = render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState({ lane: null })} canEdit onMoved={() => {}} />);
+    expect(container.firstChild).toBeNull();
+  });
+
+  it('옮기기: 같은 비밀 id·같은 주소로 키 연결과 키 줄을 만들고 맨 위에 둔 뒤에야 기기 설정을 지운다', async () => {
+    const order: string[] = [];
+    const api = fakeApi({
+      execKeyLinks: vi.fn(async () => []),
+      createExecKeyLink: vi.fn(async () => { order.push('link'); return { id: 'l1' }; }),
+      execCredentials: vi.fn(async () => []),
+      createExecKeyCredential: vi.fn(async () => { order.push('cred'); return { id: 'c1' }; }),
+      allowAgentExecCredential: vi.fn(async () => { order.push('allow'); }),
+      setAgentExecCredentialDefault: vi.fn(async () => { order.push('default'); }),
+    });
+    setController(new Controller(api));
+    const lane = laneState({ save: vi.fn(async () => { order.push('clear'); }) });
+    const onMoved = vi.fn();
+    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={lane} canEdit onMoved={onMoved} />);
+    expect(screen.getByTestId('exec-lane-band').textContent).toContain(BASE);
+    fireEvent.click(screen.getByTestId('exec-lane-move'));
+    await waitFor(() => expect(onMoved).toHaveBeenCalled());
+    const name = laneRowName('lane-key', BASE);
+    expect(name).toBe('lane-key · gw.example.com');
+    expect(api.createExecKeyLink).toHaveBeenCalledWith(name, BASE, 's1');
+    expect(api.createExecKeyCredential).toHaveBeenCalledWith(name, 'l1', ['claude-code']);
+    expect(api.allowAgentExecCredential).toHaveBeenCalledWith('a1', 'c1');
+    expect(api.setAgentExecCredentialDefault).toHaveBeenCalledWith('a1', 'c1');
+    expect(lane.save).toHaveBeenCalledWith(null);
+    expect(order).toEqual(['link', 'cred', 'allow', 'default', 'clear']);
+  });
+
+  it('같은 연결·같은 줄이 이미 있으면 새로 만들지 않고 그것을 쓴다', async () => {
+    const api = fakeApi({
+      execKeyLinks: vi.fn(async () => [{ id: 'l9', name: 'gw', baseUrl: BASE, secretId: 's1' }]),
+      createExecKeyLink: vi.fn(),
+      execCredentials: vi.fn(async () => [keyRow('other', 'l9', ['opencode']), keyRow('c9', 'l9')]),
+      createExecKeyCredential: vi.fn(),
+      allowAgentExecCredential: vi.fn(async () => {}),
+      setAgentExecCredentialDefault: vi.fn(async () => {}),
+    });
+    setController(new Controller(api));
+    const onMoved = vi.fn();
+    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={onMoved} />);
+    fireEvent.click(screen.getByTestId('exec-lane-move'));
+    await waitFor(() => expect(onMoved).toHaveBeenCalled());
+    expect(api.createExecKeyLink).not.toHaveBeenCalled();
+    expect(api.createExecKeyCredential).not.toHaveBeenCalled();
+    expect(api.allowAgentExecCredential).toHaveBeenCalledWith('a1', 'c9');
+  });
+
+  it('앞 단계가 실패하면 기기 설정을 지우지 않고 까닭을 적는다', async () => {
+    const api = fakeApi({
+      execKeyLinks: vi.fn(async () => []),
+      createExecKeyLink: vi.fn(async () => { throw new ApiError(403, 'forbidden', 'forbidden'); }),
+    });
+    setController(new Controller(api));
+    const lane = laneState();
+    const onMoved = vi.fn();
+    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={lane} canEdit onMoved={onMoved} />);
+    fireEvent.click(screen.getByTestId('exec-lane-move'));
+    const err = await screen.findByTestId('exec-lane-error');
+    expect(err.textContent).toContain('그 비밀의 주인인 소유자·관리자만');
+    expect(err.textContent).toContain('이 기기의 설정은 그대로다');
+    expect(lane.save).not.toHaveBeenCalled();
+    expect(onMoved).not.toHaveBeenCalled();
+  });
+
+  it('허락된 내 비밀에 그 이름이 없으면 서버를 부르지 않는다', async () => {
+    const api = fakeApi({ execKeyLinks: vi.fn(async () => []) });
+    setController(new Controller(api));
+    const lane = laneState({ secrets: [] });
+    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={lane} canEdit onMoved={() => {}} />);
+    fireEvent.click(screen.getByTestId('exec-lane-move'));
+    expect((await screen.findByTestId('exec-lane-error')).textContent).toContain('lane-key');
+    expect(api.execKeyLinks).not.toHaveBeenCalled();
+    expect(lane.save).not.toHaveBeenCalled();
+  });
+
+  it('소유자가 아니면 옮기기 버튼이 없고, 「이 기기 설정만 지우기」는 확인 뒤에 지운다', async () => {
+    setController(new Controller(fakeApi({})));
+    const lane = laneState();
+    const onMoved = vi.fn();
+    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={lane} canEdit={false} onMoved={onMoved} />);
+    expect(screen.queryByTestId('exec-lane-move')).toBeNull();
+    expect(screen.getByTestId('exec-lane-owner-only')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('exec-lane-clear'));
+    expect(lane.save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('exec-lane-clear-go'));
+    await waitFor(() => expect(lane.save).toHaveBeenCalledWith(null));
+    await waitFor(() => expect(onMoved).toHaveBeenCalled());
+  });
+});

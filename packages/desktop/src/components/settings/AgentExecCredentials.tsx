@@ -1,6 +1,8 @@
 /**
  * 에이전트 상세 「실행」 탭 › 쓸 자격(CR7, designer 시안 v1 A·B).
  *
+ * - 옛 서버(`position` 없음)에서는 「기본」·「지금 씀」을 서버의 기본 표지(`isDefault`)로만 그린다 — 기본이 없는 목록의 첫 줄을
+ *   기본이라 부르지 않는다. 순서 저장이 400 이면(다른 창에서 목록이 바뀜) 「목록이 바뀌었다」고 적고 다시 읽는다(s363 R6).
  * - 2안(s363 R5): 이 에이전트가 쓸 자격을 **순서 있는 목록 하나**로 그린다 — 1번이 기본이다(Default 라디오 없음).
  *   순서는 ↑·↓ 로 바꾸고(`PUT …/credentials/order`, 목록 답에 `position` 이 올 때만 = 새 서버), 아직 안 넣은 줄은
  *   아래 「더할 수 있는 자격」에서 더한다. 옛 서버 앞에서는 ↑·↓ 대신 「맨 위로」(= 기본 정하기)만 선다.
@@ -32,11 +34,15 @@ export function credentialFitsHarness(row: Pick<ExecCredentialRow, 'harnesses'>,
   return row.harnesses.length === 0 || row.harnesses.includes(harness);
 }
 
-export function AgentExecCredentials({ agentId, harness, canEdit }: { agentId: string; harness: string; canEdit: boolean }) {
+export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = false }: {
+  agentId: string; harness: string; canEdit: boolean;
+  /** 이 기기에 API 키 설정이 남아 있다 — 그동안은 그 설정이 목록보다 먼저 쓰이므로 목록에 「지금 씀」을 세우지 않는다(띠가 대신 단다). */
+  laneActive?: boolean;
+}) {
   const t = useT();
   const [data, setData] = useState<Loaded | 'error' | null>(null);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<false | 'save' | 'stale'>(false);
   const [creating, setCreating] = useState(false);
 
   const myId = useActiveStore((s) => s.me?.id ?? null);
@@ -57,10 +63,10 @@ export function AgentExecCredentials({ agentId, harness, canEdit }: { agentId: s
   }, [agentId, myId]);
   useEffect(() => { setData(null); void load(); }, [load]);
 
-  const run = async (fn: (api: ReturnType<typeof getController>['api']) => Promise<void>) => {
+  const run = async (fn: (api: ReturnType<typeof getController>['api']) => Promise<void>, staleOn400 = false) => {
     setBusy(true);
     setFailed(false);
-    try { await fn(getController().api); } catch { setFailed(true); }
+    try { await fn(getController().api); } catch (e) { setFailed(staleOn400 && e instanceof ApiError && e.status === 400 ? 'stale' : 'save'); }
     await load();
     setBusy(false);
   };
@@ -82,7 +88,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit }: { agentId: s
       {!canEdit && <p className="text-meta text-fg-subtle">{t('execCred.readOnly')}</p>}
       {data === null && <p className="text-meta text-fg-muted">{t('execCred.loading')}</p>}
       {data === 'error' && <p role="note" data-testid="exec-credentials-error" className="text-meta text-fg-muted">{t('execCred.loadFailed')}</p>}
-      {failed && <p role="alert" className="text-meta text-danger">{t('execCred.saveFailed')}</p>}
+      {failed && <p role="alert" data-testid={failed === 'stale' ? 'exec-credentials-stale' : 'exec-credentials-save-failed'} className="text-meta text-danger">{t(failed === 'stale' ? 'execCred.orderStale' : 'execCred.saveFailed')}</p>}
       {data !== null && data !== 'error' && (() => {
         const allowedById = new Map(data.allowed.map((r) => [r.id, r]));
         const local = data.all.find((r) => r.kind === 'local');
@@ -98,7 +104,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit }: { agentId: s
           const [id] = next.splice(from, 1);
           if (id === undefined) return;
           next.splice(to, 0, id);
-          void run((api) => api.setAgentExecCredentialOrder(agentId, next));
+          // 400 = 보낸 줄 묶음이 서버의 허용 목록과 다르다(다른 창에서 더하거나 뺌) — 권한 문제와 갈라 적는다.
+          void run((api) => api.setAgentExecCredentialOrder(agentId, next), true);
         };
         const rowName = (row: ExecCredentialRow) => (row.kind === 'local' ? t('execCred.localName') : row.name);
         const meta = (row: ExecCredentialRow) => (
@@ -112,7 +119,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit }: { agentId: s
           </>
         );
         const tag = 'rounded-row border border-border px-1.5 text-meta font-normal text-fg-muted';
-        const iconBtn = 'rounded-row px-1.5 py-0.5 text-meta text-fg-muted hover:bg-surface-sunken disabled:opacity-30';
+        const iconBtn = 'inline-flex min-h-7 min-w-7 items-center justify-center rounded-row px-1.5 py-0.5 text-meta text-fg-muted hover:bg-surface-sunken disabled:opacity-30';
         return (
           <>
             {!data.configured && (
@@ -151,7 +158,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit }: { agentId: s
                   const fits = credentialFitsHarness(row, harness);
                   const name = rowName(row);
                   const first = i === 0;
-                  const inUse = first && row.usable && fits;
+                  // 옛 서버에는 순서가 없다 — 첫 줄이라고 기본이 아니다. 서버가 기본이라 한 줄만 기본이다.
+                  const isDefault = canOrder ? first : row.isDefault === true;
+                  const inUse = !laneActive && isDefault && row.usable && fits;
                   return (
                     <li key={row.id} data-testid={`exec-credential-${row.id}`} data-now={inUse ? 'true' : 'false'}
                       className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${inUse ? 'border-accent bg-accent-surface' : !row.usable ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>
@@ -162,7 +171,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit }: { agentId: s
                             ? <PoolRowName row={row} onSaved={load} />
                             : name}
                           <span className={tag}>{kindLabel(row.kind)}</span>
-                          {first && <span data-testid="exec-credential-default-badge" className="rounded-row bg-accent-surface px-1.5 text-meta font-semibold text-accent-text">{t('execCred.default')}</span>}
+                          {isDefault && <span data-testid="exec-credential-default-badge" className="rounded-row border border-accent bg-accent-surface px-1.5 text-meta font-semibold text-accent-text">{t('execCred.default')}</span>}
                           {inUse && <span className="rounded-row bg-accent px-1.5 text-meta font-semibold text-fg-on-strong">{t('execCred.inUse')}</span>}
                           {!row.usable && (
                             <span className="rounded-row border border-danger-border bg-danger-surface px-1.5 text-meta font-normal text-danger">{t('execCred.unusable')}</span>
@@ -184,11 +193,11 @@ export function AgentExecCredentials({ agentId, harness, canEdit }: { agentId: s
                               <button type="button" className={iconBtn} disabled={busy || i === ordered.length - 1} data-testid={`exec-credential-down-${row.id}`}
                                 aria-label={t('execCred.move.down', { name })} title={t('execCred.move.down', { name })} onClick={() => move(i, i + 1)}>↓</button>
                             </>
-                          ) : !first && row.usable && fits && (
-                            <button type="button" className="px-1.5 text-meta text-link hover:underline" disabled={busy} data-testid={`exec-credential-top-${row.id}`}
+                          ) : !isDefault && row.usable && fits && (
+                            <button type="button" className="min-h-7 px-1.5 text-meta text-link hover:underline" disabled={busy} data-testid={`exec-credential-top-${row.id}`}
                               aria-label={t('execCred.defaultAria', { name })} onClick={() => void run((api) => api.setAgentExecCredentialDefault(agentId, row.id))}>{t('execCred.move.top')}</button>
                           )}
-                          <button type="button" disabled={busy} className="px-1.5 text-meta text-link hover:underline" data-testid={`exec-credential-remove-${row.id}`}
+                          <button type="button" disabled={busy} className="min-h-7 px-1.5 text-meta text-link hover:underline" data-testid={`exec-credential-remove-${row.id}`}
                             aria-label={t('execCred.removeAria', { name })} onClick={() => void run((api) => api.disallowAgentExecCredential(agentId, row.id))}>
                             {t('execCred.remove')}
                           </button>

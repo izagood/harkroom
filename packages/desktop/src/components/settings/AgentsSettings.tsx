@@ -39,6 +39,7 @@ import { LocalOperatorRow } from './LocalOperatorRow';
 import { ExtraDevicesSection } from './ExtraDevicesSection';
 import { ModelPicker } from './ModelPicker';
 import { AgentExecCredentials } from './AgentExecCredentials';
+import { ExecLaneMoveBand } from './ExecLaneMoveBand';
 import { hasOperatorLocalSurface, listLocalAgents, listLocalMcpServers, setLocalAgent } from '../../lib/operatorLocal';
 import type { SectionId } from './sections';
 import { poolGateEditable, poolGateOf } from '../../lib/poolGate';
@@ -74,7 +75,7 @@ import { operatorNameOf, operatorPickerLabels } from '../../lib/operatorName';
 import { ImmediateBadge, PendingEditsContext, setLeaveGuard, type PendingHandlers, type RegisterPending } from './pendingEdits';
 import { errorText } from '../../lib/errorText';
 import { useProviderLane } from '../../lib/useProviderLane';
-import { CreateLaneFailure, CreateModelConnectionField, createLaneFailed, createLaneSelection, LANE_HARNESSES, LANE_ONLY_HARNESSES, laneModelRaw, ModelConnectionField, ModelConnectionStatus, type CreateLaneDraft, type CreateLaneSecret } from './ModelConnectionField';
+import { CreateLaneFailure, CreateModelConnectionField, createLaneFailed, createLaneSelection, LANE_HARNESSES, LANE_ONLY_HARNESSES, laneModelRaw, ModelConnectionStatus, type CreateLaneDraft, type CreateLaneSecret } from './ModelConnectionField';
 import type { CreateLaneResult } from '../../state/controller';
 import { hasCapability } from '../../lib/capabilities';
 
@@ -331,6 +332,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   const localPresence = useLocalAgentPresence(selected?.id ?? null);
   /** API 키 연결(이 맥 로컬 설정, `useProviderLane`). 상세에서만 읽는다 — 만들기에는 고를 대상이 없다. */
   const providerLane = useProviderLane(selected?.id ?? null);
+  /** 띠로 옮긴 뒤 자격 목록을 다시 읽게 하는 틱(s363 R6). */
+  const [execCredTick, setExecCredTick] = useState(0);
   /** 이 에이전트에 붙은 외부 stdio MCP(harkroom 제외) — API 키 연결의 키가 그 자식에도 넘어가므로 경고에 이름을 띄운다(security n1). */
   const [stdioServers, setStdioServers] = useState<string[]>([]);
   useEffect(() => {
@@ -2676,11 +2679,25 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 )}
 
                 {/* 쓸 자격(CR7 결정 2) — 모델 칸 바로 아래. 「무엇으로 도나」를 한 곳에서 읽는다. 저장 바와 따로 바로 쓴다. */}
+                {/* 기기 API 키 설정을 목록으로 옮기는 띠(s363 R6) — 이 기기에 그 설정이 있을 때만 선다. 옮기면 목록을 다시 읽는다. */}
+                {selected && (
+                  <ExecLaneMoveBand
+                    agentId={selected.id}
+                    harness={selected.harness}
+                    lane={providerLane}
+                    canEdit={myId !== undefined && selected.ownerAccountId === myId}
+                    onMoved={() => setExecCredTick((n) => n + 1)}
+                    stdioServers={stdioServers}
+                    onOpenPermissions={() => setDetailTab('permissions')}
+                  />
+                )}
                 {selected && (
                   <AgentExecCredentials
+                    key={`${selected.id}:${execCredTick}`}
                     agentId={selected.id}
                     harness={selected.harness}
                     canEdit={myId !== undefined && selected.ownerAccountId === myId}
+                    laneActive={providerLane.available && providerLane.present && providerLane.lane !== null}
                   />
                 )}
 
@@ -2854,30 +2871,9 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                       />
                     );
                   }
-                  if (!providerLane.available || !LANE_HARNESSES.includes(draft.harness)) return poolBlock || null;
-                  if (!providerLane.present) {
-                    return <>{poolBlock || null}<span className="mt-1 block text-meta text-fg-subtle">{t('agents.lane.notHere')}</span></>;
-                  }
-                  return (
-                    <ModelConnectionField
-                      harness={draft.harness}
-                      lane={providerLane}
-                      pool={poolBlock || null}
-                      stdioServers={stdioServers}
-                      label={label}
-                      onOpenSecrets={onOpenSection ? () => onOpenSection('secrets') : undefined}
-                      onOpenPermissions={() => setDetailTab('permissions')}
-                      onSaved={async (next) => {
-                        // 예전에 opencode lane 모델 칸에 붙이던 `harkroom-lane/` 머리가 남아 있으면 원문으로 고쳐 쓴다(2026-10-24).
-                        if (!next) return;
-                        const model = laneModelRaw(selected.model ?? null);
-                        if (!model) return;
-                        const updated = await getController().updateAgent(selected.id, { model });
-                        setSelected(updated);
-                        setAgents((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
-                      }}
-                    />
-                  );
+                  // 상세(s363 R6): 「모델 연결」 칸은 걷었다 — API 키는 위 자격 목록의 키 줄로 쓴다. 이 기기에 옛 API 키 설정이
+                  // 남아 있으면 위의 띠(`ExecLaneMoveBand`)가 목록으로 옮기게 한다. 여기는 계정 풀 순서만 남는다.
+                  return poolBlock || null;
                 })()}
 
                 {/* **어디서 돌리나 — 만들기의 기본값**(#856).
