@@ -222,6 +222,41 @@ impl LinkHandler {
     }
 }
 
+/// 임대 끝내기를 다시 보내는 시간 상한 — 서버 임대 TTL(35분)을 조금 넘긴다. 그 뒤로는 서버의 늦은 판정(만료)이 줍는다.
+const END_RETRY_BUDGET: std::time::Duration = std::time::Duration::from_secs(36 * 60);
+
+/// 다시 보낼 만한 끝내기 실패인가 — 전송 실패(서버에 안 닿음)·408·429·5xx. 4xx(404 포함)는 서버의 판정이라 다시 보내지 않는다.
+fn end_retryable(r: &Result<u16, String>) -> bool {
+    match r {
+        Err(_) => true,
+        Ok(s) => *s == 0 || *s == 408 || *s == 429 || *s >= 500,
+    }
+}
+
+/// 끝내기를 서버가 받을 때까지(또는 `budget` 을 다 쓸 때까지) 보낸다. 간격은 5초부터 두 배씩 60초까지.
+/// 돌려주는 값은 마지막 응답 상태(끝까지 전송 실패면 `None`). `retrying(n, 상태)` 는 다시 보내기 전에 불린다.
+fn end_until_accepted(
+    mut send: impl FnMut() -> Result<u16, String>,
+    mut sleep: impl FnMut(std::time::Duration),
+    budget: std::time::Duration,
+    mut retrying: impl FnMut(u32, String),
+) -> Option<u16> {
+    let mut waited = std::time::Duration::ZERO;
+    let mut delay = std::time::Duration::from_secs(5);
+    let mut n = 0u32;
+    loop {
+        let r = send();
+        if !end_retryable(&r) || waited + delay > budget {
+            return r.ok();
+        }
+        n += 1;
+        retrying(n, r.map_or_else(|e| e, |s| s.to_string()));
+        sleep(delay);
+        waited += delay;
+        delay = (delay * 2).min(std::time::Duration::from_secs(60));
+    }
+}
+
 impl LeaseIo {
     /// 장부가 돌려준 끝내기·늘리기를 이 커뮤니티 서버로 보낸다(오퍼레이터 자체 전달 — 러너 REST 허용 목록을 거치지 않는다).
     /// 늘리기면 새 만료 시각을 장부에 반영한다. 실패해도 임대는 서버에서 스스로 만료된다.
@@ -235,16 +270,38 @@ impl LeaseIo {
             (crate::forward::AGENT_HEADER.to_string(), c.agent_id.clone()),
             ("content-type".to_string(), "application/json".to_string()),
         ];
+        if !renew {
+            // 끝내기는 서버가 받을 때까지 다시 보낸다 — 서버가 잠깐 죽은 사이(503·no healthy upstream) 끝내기를 한 번에 버리면
+            // 임대가 35분 만료까지 남고, 그동안 턴 끝 판정(위임 다시 부르기·목적 루프)이 돌지 않는다(서버 13분 장애에 위임자 37분 무소식).
+            // 끝내기는 멱등이다 — 이미 끝났거나 만료됐으면 서버가 404 로 답하고 거기서 멈춘다.
+            let status = end_until_accepted(
+                || {
+                    self.transport
+                        .send("POST", &url, &headers, Some(c.body.clone().into_bytes()))
+                        .map(|r| r.status)
+                },
+                std::thread::sleep,
+                END_RETRY_BUDGET,
+                |n, s| {
+                    eprintln!(
+                        "turn-leases: 임대 {} 끝내기 응답 {s} — 다시 보낸다({n}회째)",
+                        c.lease_id
+                    )
+                },
+            );
+            if status != Some(204) && status != Some(404) {
+                let s = status.map_or_else(|| "응답 없음".to_string(), |s| s.to_string());
+                eprintln!(
+                    "turn-leases: 임대 {} 끝내기 응답 {s} — 포기한다(만료가 놓는다)",
+                    c.lease_id
+                );
+            }
+            return;
+        }
         let res = self
             .transport
             .send("POST", &url, &headers, Some(c.body.clone().into_bytes()));
         let Ok(r) = res else { return };
-        if !renew {
-            if r.status != 204 && r.status != 404 {
-                eprintln!("turn-leases: 임대 {} 끝내기 응답 {}", c.lease_id, r.status);
-            }
-            return;
-        }
         // 404 = 옛 서버거나 끝났거나 만료 — 늘리지 않는다. 서버가 판정의 정본이다.
         if r.status != 200 {
             if r.status != 404 {
@@ -867,6 +924,64 @@ pub fn build_bridge(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lease_end_retries_through_an_outage_until_the_server_answers() {
+        // 12-04: 서버가 13분 503 이던 사이 끝내기를 한 번에 버려 임대가 35분 만료까지 남았다.
+        let mut answers = vec![
+            Ok(503),
+            Err("connect refused".to_string()),
+            Ok(502),
+            Ok(204),
+        ]
+        .into_iter();
+        let mut slept = Vec::new();
+        let mut tries = Vec::new();
+        let got = super::end_until_accepted(
+            || answers.next().unwrap(),
+            |d| slept.push(d.as_secs()),
+            super::END_RETRY_BUDGET,
+            |n, s| tries.push((n, s)),
+        );
+        assert_eq!(got, Some(204));
+        assert_eq!(slept, vec![5, 10, 20]);
+        assert_eq!(tries.len(), 3);
+        assert_eq!(tries[1].1, "connect refused");
+    }
+
+    #[test]
+    fn lease_end_stops_at_the_server_verdict_and_at_the_budget() {
+        // 404(이미 끝남·만료)·400 은 서버 판정 — 다시 보내지 않는다.
+        for s in [204u16, 404, 400, 403] {
+            let mut calls = 0;
+            let got = super::end_until_accepted(
+                || {
+                    calls += 1;
+                    Ok(s)
+                },
+                |_| panic!("판정에는 기다리지 않는다"),
+                super::END_RETRY_BUDGET,
+                |_, _| {},
+            );
+            assert_eq!((got, calls), (Some(s), 1));
+        }
+        // 서버가 끝내 안 돌아오면 상한에서 멈춘다 — 간격은 60초에서 멈추고 합은 상한을 넘지 않는다.
+        let mut slept = std::time::Duration::ZERO;
+        let mut max = 0;
+        let got = super::end_until_accepted(
+            || Ok(503),
+            |d| {
+                slept += d;
+                max = max.max(d.as_secs());
+            },
+            super::END_RETRY_BUDGET,
+            |_, _| {},
+        );
+        assert_eq!(got, Some(503));
+        assert!(slept <= super::END_RETRY_BUDGET);
+        assert!(slept + std::time::Duration::from_secs(60) > super::END_RETRY_BUDGET);
+        assert_eq!(max, 60);
+    }
+
     use super::*;
     use crate::forward::HttpReply;
     use serde_json::json;
