@@ -5,6 +5,7 @@
 use harkroom_server::auth::Account;
 use harkroom_server::core::mcp::msg_post::{activate_called_step, answer, answer_call};
 use harkroom_server::core::msg_post::PostState;
+use harkroom_server::core::work_route::route_with;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -291,6 +292,40 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
     assert!(v.get("delegationId").is_none(), "{plain}");
     assert!(v["message"]["meta"].get("kind").is_none(), "{plain}");
     assert_eq!(rows(&pool, &root).await.len(), 4);
+    // 알리기 부름은 받은 에이전트에게 작업(목적)을 세우지 않는다 — 표지가 글에 남고, 라우팅은 빈 목록이다.
+    // 작업이 없으면 목적 루프가 잡을 목적이 없어 「목적을 다시 알림」 예약도 서지 않는다.
+    assert_eq!(v["message"]["meta"]["callExpect"], "none", "{plain}");
+    let plain_id = v["message"]["id"].as_str().unwrap().to_owned();
+    let made = route_with(&pool, &plain_id, std::slice::from_ref(&mate.id))
+        .await
+        .unwrap();
+    assert!(made.is_empty(), "{made:?}");
+    let works = |id: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "select count(*) from work w join work_event e on e.work_id = w.id \
+                  where e.payload->>'messageId' = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(works(plain_id.clone()).await, 0);
+    // 표지 없는 보통 글(알림이 아닌 글)은 예전처럼 라우팅된다.
+    let said = inner(&say(&alice, "그냥 글").await);
+    let said_id = said["message"]["id"].as_str().unwrap().to_owned();
+    assert!(
+        said["message"]["meta"].get("callExpect").is_none(),
+        "{said}"
+    );
+    let made = route_with(&pool, &said_id, std::slice::from_ref(&mate.id))
+        .await
+        .unwrap();
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!(works(said_id).await, 1);
 
     // U3 — `expect` 를 비우면 일 넘기기(`report`)다: 의무가 서고, 내 앞 의무를 대체한다.
     // 기한 칸은 판단에 안 쓰지만 옛 판(롤링·되돌리기)이 not null 로 읽으므로 아무 값으로 채운다 — N9f 1단계.
