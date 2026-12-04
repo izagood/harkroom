@@ -852,18 +852,20 @@ A2uiLibraryResult feedA2uiLibrary(Object? ui, {CatalogImplementation? catalog}) 
   }
 }
 
-/// v11 — 누르는 칸·입력이 있는 에이전트 그림(B 틀 카드)에 createSurface `width`·`height` 를 씌운다.
-/// 폭은 글 칸을 넘지 않고, 높이는 고정 상자라 넘치면 안에서 세로로 스크롤된다(폰은 화면 60% 상한). 크기가 없으면 [child] 그대로.
+/// v11 — 누르는 칸·입력이 있는 에이전트 그림(B 틀 카드)에 createSurface `width`·`height` 를 준다.
+/// 폭은 글 칸을 넘지 않고(폰 높이는 화면 60% 상한), 높이가 있으면 [builder] 에 그 높이를 넘긴다 — 카드가 **자기 틀 안**을
+/// 스크롤한다(테두리·바탕·모서리는 고정, designer #2843). 바깥을 스크롤 상자로 감싸면 짧을 땐 틀 아래 투명 빈칸,
+/// 길 땐 아래 테두리가 잘리고 스크롤하면 위 테두리가 사라진다. 크기가 없으면 `builder(null)` 그대로.
 class A2uiSurfaceSizeBox extends StatelessWidget {
-  const A2uiSurfaceSizeBox({super.key, required this.ui, required this.child});
+  const A2uiSurfaceSizeBox({super.key, required this.ui, required this.builder});
 
   final Object? ui;
-  final Widget child;
+  final Widget Function(double? height) builder;
 
   @override
   Widget build(BuildContext context) {
     final hint = a2uiSurfaceHint(ui);
-    if (hint.width == null && hint.height == null) return child;
+    if (hint.width == null && hint.height == null) return builder(null);
     final screen = MediaQuery.sizeOf(context).height;
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -876,12 +878,40 @@ class A2uiSurfaceSizeBox extends StatelessWidget {
             key: const Key('a2ui-card-box'),
             width: box.width,
             height: box.height,
-            child: box.height == null ? child : SingleChildScrollView(key: const Key('a2ui-card-box-scroll'), child: child),
+            child: builder(box.height),
           ),
         );
       },
     );
   }
+}
+
+/// v11 고정 상자 안쪽 — 세로 스크롤 + 스크롤 막대(designer #2843 n1: iOS 는 막대가 없으면 더 있는지 모른다).
+/// 막대는 내용이 넘칠 때만 그려진다. 컨트롤러를 따로 쥐어 피드의 PrimaryScrollController 와 엉키지 않게 한다.
+class A2uiBoxScroll extends StatefulWidget {
+  const A2uiBoxScroll({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<A2uiBoxScroll> createState() => _A2uiBoxScrollState();
+}
+
+class _A2uiBoxScrollState extends State<A2uiBoxScroll> {
+  final _controller = ScrollController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scrollbar(
+        controller: _controller,
+        thumbVisibility: true,
+        child: SingleChildScrollView(controller: _controller, child: widget.child),
+      );
 }
 
 class A2uiView extends StatefulWidget {
@@ -1001,7 +1031,7 @@ class _A2uiViewState extends State<A2uiView> {
   Widget _card(HarkroomTokens k, SurfaceModel<ComponentImplementation> surface, double? height) {
     Widget body = A2uiSelectable(child: A2uiSurface(key: ObjectKey(surface), surface: surface));
     if (height != null) {
-      body = SingleChildScrollView(key: const Key('a2ui-box-scroll'), child: body);
+      body = A2uiBoxScroll(key: const Key('a2ui-box-scroll'), child: body);
     }
     return Container(
       key: const Key('a2ui-card'),
