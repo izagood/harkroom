@@ -359,6 +359,10 @@ docker compose exec -T embed python - < ops/embed/bench.py
 3. 쓰기 역할에 준다: `grant select, insert, delete on agent_memory_chunk to <쓰기 역할>;` — `agent_memory` 읽기 권한도 있어야 한다.
    읽기 역할에도 `select` 를 준다.
 4. 서버를 다시 띄운다. 로그의 `front: loop memory.embed on` 뒤로 30초마다 50개씩 채운다(처음 한 번이 백필이다).
+5. (선택) 「같은 걸 또 적음」 검수 표: `grant insert, delete on memory_new_nearest to <쓰기 역할>;`
+   `grant usage on sequence memory_new_nearest_id_seq to <쓰기 역할>;` — 없으면 기동 로그가 `redup table off` 이고 히스토그램
+   (`harkroom_new_memory_nearest_similarity`)만 남는다. 같은 slug 문장 재추가(`harkroom_memory_rewrite_repeated_sentences`)는
+   `agent_memory_revision` 읽기 권한이 있어야 센다(`rewrites on`).
 
 끄려면 `HARKROOM_EMBED_URL` 을 비운다. 조각은 본문 사본이 아니라 벡터와 자리만 담는다.
 

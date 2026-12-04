@@ -62,6 +62,8 @@ WAKE_GRANTS=(
 RETENTION_GRANTS=('delete on idempotency_key' 'delete on session')
 OUTBOX_PRUNE_GRANTS=('delete on event_outbox')
 MEMORY_EMBED_GRANTS=('select, insert, delete on agent_memory_chunk')
+# 「또 적음」 지표 — 조각 권한 + 검수 표(`REDUP_TABLE_*`). 판 표 읽기는 pg_read_all_data 로 이미 있다.
+MEMORY_REDUP_GRANTS=('select, insert, delete on agent_memory_chunk' 'insert, delete on memory_new_nearest' 'usage on sequence memory_new_nearest_id_seq')
 MEASURE_GRANTS=('insert on measure_event')
 # 끝의 수열 권한은 단독 쓰기(`write_alone`, WAKE_ALONE_SEQUENCES)만 쓴다 — inbox PK 수열에서 `wire_id` 를 뽑는다.
 WAKE_WRITE_GRANTS=('select, insert, update on wake' 'select on work' 'update (read_at) on inbox' 'usage on sequence inbox_id_seq')
@@ -211,6 +213,7 @@ grants_for() {
     memory_daily) echo MEMORY_DAILY_GRANTS ;;
     outbox_prune) echo OUTBOX_PRUNE_GRANTS ;;
     memory_embed) echo MEMORY_EMBED_GRANTS ;;
+    memory_redup) echo MEMORY_REDUP_GRANTS ;;
     measure) echo MEASURE_GRANTS ;;
     work_route) echo WORK_GRANTS ;;
     objective) echo WORK_GRANTS ;;
@@ -239,7 +242,7 @@ grants_for() {
   esac
 }
 
-TESTS=(auth perm operator loops wake outbox_listener retention mandate_idle permission_expire bg bg_produce bg_write memory_daily outbox_prune memory_embed push_loop work_shadow
+TESTS=(auth perm operator loops wake outbox_listener retention mandate_idle permission_expire bg bg_produce bg_write memory_daily outbox_prune memory_embed memory_redup push_loop work_shadow
   turn_lease inbox_list decide_core_db card_state_db card_thread_open_db relay_live turn_settle turn_cancel health scheduled stale migrate delegation_deadline
   ui_action automation_grant claim_seed automation_sweep hook_debounce thread_status thread_plan db_retry deny_accounts invoke_gate deny_channels deny_reset work measure device_allow wake_write
   work_route self_split agent_call_team agent_call_expect delegation_paths delegation_queue self_serve piece_verdict exec_combo exec_credential agent_exec_credential credential_pins implicit_mention_obligation split_collect work_claim
