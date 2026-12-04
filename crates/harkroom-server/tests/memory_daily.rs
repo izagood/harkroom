@@ -240,3 +240,40 @@ async fn audit_broken_link_follows_merge_record() {
         ])
     );
 }
+
+/// 본문 임베딩이 가까운 짝(검수 표 228)을 audit 이 `nearDuplicates` 로 준다 — 문턱 넘는 것만, 둘 다 살아 있는 것만, 짝마다 최고값.
+#[tokio::test]
+async fn audit_lists_near_duplicates_from_redup_table() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let p = PgPool::connect(&url).await.unwrap();
+    let id = agent(&p, "md_near", "codex", false).await;
+    sqlx::query(
+        "insert into agent_memory (account_id, slug, value, kind, archived_at) values \
+           ($1::uuid, 'mem/a', 'a', 'topic', null), ($1::uuid, 'mem/b', 'b', 'topic', null), \
+           ($1::uuid, 'mem/c', 'c', 'topic', null), ($1::uuid, 'mem/gone', 'g', 'topic', now())",
+    )
+    .bind(&id)
+    .execute(&p)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into memory_new_nearest (account_id, slug, nearest_slug, similarity, model) values \
+           ($1::uuid, 'mem/b', 'mem/a', 0.83, 'm'), ($1::uuid, 'mem/b', 'mem/a', 0.91, 'm'), \
+           ($1::uuid, 'mem/c', 'mem/a', 0.79, 'm'), ($1::uuid, 'mem/c', 'mem/gone', 0.99, 'm')",
+    )
+    .bind(&id)
+    .execute(&p)
+    .await
+    .unwrap();
+    let text = harkroom_server::core::mcp::mem_audit::audit_for(&p, &id, &[], 30)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        v["nearDuplicates"],
+        serde_json::json!([{ "pair": ["mem/b", "mem/a"], "similarity": 0.91 }])
+    );
+}
