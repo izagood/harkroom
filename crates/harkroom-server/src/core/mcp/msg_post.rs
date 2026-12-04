@@ -937,7 +937,9 @@ pub async fn answer_fail(
     let duty_cause = f.mention_id.clone();
     // s245 W-B — 기다리면 풀리는 실패(키 하루 상한·풀리는 때를 실은 한도)는 의무를 닫지 않고, 글이 선 뒤 대기 줄을 세운다.
     // 스레드 밖 글은 대기 줄을 세울 자리가 없어 지금처럼 닫는다.
-    let wait = crate::core::quota_wait::switch_from_env()
+    // 스위치가 `shadow` 면 같은 판정을 측정 한 줄로만 남기고 지금처럼 닫는다(대기 줄·예약 없음).
+    let wait_mode = crate::core::quota_wait::switch_from_env();
+    let wait = (wait_mode != crate::core::quota_wait::Switch::Off)
         .then(|| {
             crate::core::quota_wait::classify(
                 f.code.filter(|_| keep_code),
@@ -951,7 +953,20 @@ pub async fn answer_fail(
     // 연속 상한(`turn.wake` 와 같은 20회)에 닿았으면 더 기다리지 않는다 — 지금처럼 닫는 실패로 사람에게 보인다.
     let wait = match wait {
         Some((w, root)) => {
-            (!crate::core::quota_wait::capped(&st.write, &root, &me.id).await).then_some((w, root))
+            let capped = crate::core::quota_wait::capped(&st.write, &root, &me.id).await;
+            if wait_mode == crate::core::quota_wait::Switch::Shadow {
+                crate::core::measure::record(crate::core::quota_wait::shadow_event(
+                    &me.id,
+                    &f.args.channel,
+                    &root,
+                    w,
+                    capped,
+                    msg_post::now_ms(),
+                ));
+                None
+            } else {
+                (!capped).then_some((w, root))
+            }
         }
         None => None,
     };

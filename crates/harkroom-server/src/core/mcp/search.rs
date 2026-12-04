@@ -48,6 +48,82 @@ pub(crate) fn sql(recent: bool) -> &'static str {
     if recent { &s.1 } else { &s.0 }
 }
 
+/// 동시에 도는 검색 문장의 상한(파드당). 읽기 풀(`READ_POOL_CONNECTIONS`)을 인증 확인 등 다른 요청과 같이 쓰므로, 검색이
+/// 풀을 다 쥐지 못하게 이보다 작게 둔다(`main.rs` 의 컴파일 검사). 한글 부분 일치처럼 색인을 못 타는 질의는 message 를
+/// 전부 훑어 수 초씩 연결을 쥔다 — 타이핑마다 검색이 나가면 풀이 막혀 로그인 확인까지 `pool timed out` 으로 실패했다.
+pub const SEARCH_CONCURRENCY: usize = 2;
+/// 자리를 기다리는 시한 — 넘기면 `Busy`(503). 옛 질의가 자리를 쥐고 있어도 다음 타이핑은 곧 실패로 끝난다.
+const SEARCH_GATE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// 검색 문장 하나의 시한(`set local statement_timeout`). 넘기면 DB 가 문장을 끊고 `Timeout`(503) — 연결을 20초씩 쥐지 않는다.
+pub const SEARCH_STATEMENT_TIMEOUT_MS: u64 = 5_000;
+/// [`SEARCH_STATEMENT_TIMEOUT_MS`] 를 거는 문장(sqlx 는 글자로 지은 SQL 을 받지 않는다 — 값이 같은지는 시험이 본다).
+const SET_STATEMENT_TIMEOUT: &str = "set local statement_timeout = 5000";
+static SEARCH_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(SEARCH_CONCURRENCY);
+
+/// 검색 문장에 넣는 값 — 골든 문장의 `$1..$10` 순서.
+pub(crate) struct Binds<'a> {
+    pub query: &'a str,
+    pub me: &'a str,
+    pub channel: Option<&'a str>,
+    pub thread: Option<&'a str>,
+    pub offset: i64,
+    pub authors: Option<&'a [String]>,
+    pub after: Option<&'a str>,
+    pub before: Option<&'a str>,
+    /// MCP 는 `null`(거르지 않음)을 넘긴다 — 문장이 `$10 is not true` 라 `None` 과 `Some(false)` 는 같은 결과다.
+    pub has_attachment: Option<bool>,
+    pub recent: bool,
+}
+
+#[derive(Debug)]
+pub(crate) enum SearchFail {
+    /// 검색 자리가 [`SEARCH_GATE_WAIT`] 안에 나지 않았다.
+    Busy,
+    /// 문장이 [`SEARCH_STATEMENT_TIMEOUT_MS`] 를 넘겨 DB 가 끊었다(SQLSTATE 57014).
+    Timeout,
+    Db(sqlx::Error),
+}
+
+fn is_statement_timeout(e: &sqlx::Error) -> bool {
+    matches!(e, sqlx::Error::Database(d) if d.code().as_deref() == Some("57014"))
+}
+
+/// 검색 문장을 돌린다 — 동시 상한([`SEARCH_CONCURRENCY`]) 안에서, 문장 시한을 건 트랜잭션 하나로(`set local` 은 그 트랜잭션에만
+/// 걸리고 연결이 풀로 돌아갈 때 남지 않는다). REST `GET /search` 와 MCP `message.search` 가 같이 쓴다.
+pub(crate) async fn fetch_rows(pool: &PgPool, b: &Binds<'_>) -> Result<Vec<String>, SearchFail> {
+    let _permit = match tokio::time::timeout(SEARCH_GATE_WAIT, SEARCH_GATE.acquire()).await {
+        Ok(Ok(p)) => p,
+        _ => return Err(SearchFail::Busy),
+    };
+    let mut tx = pool.begin().await.map_err(SearchFail::Db)?;
+    sqlx::query(SET_STATEMENT_TIMEOUT)
+        .execute(&mut *tx)
+        .await
+        .map_err(SearchFail::Db)?;
+    let rows = sqlx::query_scalar::<_, String>(sql(b.recent))
+        .bind(b.query)
+        .bind(LIMIT + 1)
+        .bind(b.me)
+        .bind(b.channel)
+        .bind(b.thread)
+        .bind(b.offset)
+        .bind(b.authors)
+        .bind(b.after)
+        .bind(b.before)
+        .bind(b.has_attachment)
+        .fetch_all(&mut *tx)
+        .await;
+    match rows {
+        Ok(r) => {
+            // 읽기만 했다 — 되돌려도 같다. 실패해도 연결은 풀이 정리한다.
+            let _ = tx.rollback().await;
+            Ok(r)
+        }
+        Err(e) if is_statement_timeout(&e) => Err(SearchFail::Timeout),
+        Err(e) => Err(SearchFail::Db(e)),
+    }
+}
+
 /// TS `searchHasMore`.
 pub(crate) fn has_more(fetched: usize, limit: i64, offset: i64) -> bool {
     fetched as i64 > limit && offset + limit <= SEARCH_MAX_OFFSET
@@ -157,20 +233,34 @@ pub async fn answer(pool: &PgPool, me: &Account, args: &Value) -> Option<String>
     let query = crate::core::mention_parse::normalize_search_query(pool, &a.query)
         .await
         .ok()?;
-    let rows: Vec<String> = sqlx::query_scalar::<_, String>(sql(a.recent))
-        .bind(&query)
-        .bind(LIMIT + 1)
-        .bind(&me.id)
-        .bind(a.channel.as_deref())
-        .bind(a.thread.as_deref())
-        .bind(a.offset)
-        .bind(a.authors.as_deref())
-        .bind(a.after.as_deref())
-        .bind(a.before.as_deref())
-        .bind(a.has_attachment)
-        .fetch_all(pool)
-        .await
-        .ok()?;
+    let binds = Binds {
+        query: &query,
+        me: &me.id,
+        channel: a.channel.as_deref(),
+        thread: a.thread.as_deref(),
+        offset: a.offset,
+        authors: a.authors.as_deref(),
+        after: a.after.as_deref(),
+        before: a.before.as_deref(),
+        has_attachment: a.has_attachment,
+        recent: a.recent,
+    };
+    let rows = match fetch_rows(pool, &binds).await {
+        Ok(r) => r,
+        Err(SearchFail::Busy) => {
+            return Some(err(
+                "search_busy",
+                "too many searches running — try again shortly",
+            ));
+        }
+        Err(SearchFail::Timeout) => {
+            return Some(err(
+                "search_timeout",
+                "search took too long — narrow the query (channel, author, date) or use a longer word",
+            ));
+        }
+        Err(SearchFail::Db(_)) => return None,
+    };
     let more = has_more(rows.len(), LIMIT, a.offset);
     let page: Vec<String> = rows
         .iter()
@@ -232,6 +322,16 @@ mod tests {
         let a = parse(&json!({ "query": "x", "after": "2026-11-15T00:00:00Z", "before": "2026-11-16T09:00-0500" })).unwrap();
         assert_eq!(a.after.as_deref(), Some("2026-11-15T00:00:00Z"));
         assert_eq!(a.before.as_deref(), Some("2026-11-16T09:00-0500"));
+    }
+
+    #[test]
+    fn statement_timeout_matches_constant() {
+        assert_eq!(
+            SET_STATEMENT_TIMEOUT,
+            format!("set local statement_timeout = {SEARCH_STATEMENT_TIMEOUT_MS}")
+        );
+        // 클라이언트 GET 시한(20초)보다 한참 짧아야 사람이 「요청 실패」 대신 서버의 답을 받는다.
+        const { assert!(SEARCH_STATEMENT_TIMEOUT_MS < 20_000) };
     }
 
     #[test]

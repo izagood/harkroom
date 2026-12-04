@@ -6434,7 +6434,7 @@ async fn enable_thread_home(pool: &sqlx::PgPool) {
         thread_home::min_version_from_env(),
     );
     if !home && min.is_none() {
-        if thread_home::gate_from_env() {
+        if thread_home::gate_from_env() != thread_home::Gate::Off {
             eprintln!(
                 "front: !!! min operator version gate OFF — {} is unset or unreadable",
                 thread_home::MIN_VERSION_ENV
@@ -6448,8 +6448,8 @@ async fn enable_thread_home(pool: &sqlx::PgPool) {
                 "front: thread home shadow {} · min operator version shadow {} · gate {}",
                 if home { "on" } else { "off" },
                 if min.is_some() { "on" } else { "off" },
-                if min.is_some() && thread_home::gate_from_env() {
-                    "on"
+                if min.is_some() {
+                    thread_home::gate_from_env().label()
                 } else {
                     "off"
                 }
@@ -7158,6 +7158,10 @@ const WRITE_POOL_CONNECTIONS: u32 = 4;
 /// | 쓰기(`DATABASE_WRITE_URL`) | 쓰기 풀 4 + 루프 문지기 16 + sweep 3 + 루프 outbox 리스너 1 | 24 | 48 |
 // 파드 2 대에서도 읽기 역할 한도(운영 12) 안 — 읽기 풀 + core 리스너 1. 늘리면 컴파일이 멈춘다.
 const _: () = assert!(2 * (READ_POOL_CONNECTIONS + 1) <= 12);
+// 검색은 읽기 풀의 일부만 쥔다 — 남은 자리로 인증 확인·목록 읽기가 돈다(검색 지연이 로그인 확인까지 막은 12-04 사건).
+const _: () = assert!(
+    (harkroom_server::core::mcp::search::SEARCH_CONCURRENCY as u32) < READ_POOL_CONNECTIONS
+);
 
 fn request_pool_options(max: u32) -> sqlx::postgres::PgPoolOptions {
     sqlx::postgres::PgPoolOptions::new()

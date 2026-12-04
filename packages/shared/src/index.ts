@@ -1127,6 +1127,9 @@ export function countsAsReply(kind: MessageRow['kind']): boolean {
   return kind !== 'progress' && kind !== 'wake';
 }
 
+/** 글의 칸 표지 값(`message.lane`, 마이그레이션 224의 check 와 같은 목록). */
+export type MessageLane = 'human' | 'work';
+
 export interface MessageRow {
   id: string;
   seq: number;
@@ -1283,6 +1286,12 @@ export interface MessageRow {
   planProgress?: ThreadPlanProgress | null;
   /** 스레드 답을 채널에도 함께 올린다(#231). threadRootId 가 없으면 이 값은 항상 false 다. */
   alsoInChannel: boolean;
+  /**
+   * 글의 칸 표지(마이그레이션 224) — 채팅(사람 칸)과 작업 로그를 가른다. `human` 은 사람이 읽을 글, `work` 는 작업 로그.
+   * 표지 없는 글(이 칸이 생기기 전 글, 표지를 찍지 않는 판이 쓴 글)은 `null` 이고 옛 서버는 키가 없다 — 둘 다
+   * 「모른다」이니 화면은 지금 규칙 그대로 다룬다.
+   */
+  lane?: MessageLane | null;
   /**
    * 지워진 시각. **거의 언제나 `null` 이다** — 지워진 메시지는 목록·검색·링크에서 아예
    * 빠지기 때문이다. 예외가 하나 있고, 이 필드가 있는 이유가 그것이다:
