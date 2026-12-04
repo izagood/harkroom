@@ -36,6 +36,12 @@ describe('ExecLaneMoveBand', () => {
     expect(onOpenPermissions).toHaveBeenCalled();
   });
 
+  it('기기 설정이 남아 있는 동안은 띠가 「지금 씀」을 단다', () => {
+    setController(new Controller(fakeApi({})));
+    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={() => {}} />);
+    expect(screen.getByTestId('exec-lane-in-use').textContent).toBe('지금 씀');
+  });
+
   it('기기 설정이 없으면 서지 않는다', () => {
     setController(new Controller(fakeApi({})));
     const { container } = render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState({ lane: null })} canEdit onMoved={() => {}} />);

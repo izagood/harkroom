@@ -86,7 +86,7 @@ describe('AgentExecCredentials', () => {
     const K1 = cred('k1', 'key', { name: 'team key' });
     const P1 = cred('p1', 'pool', { name: 'work' });
     const DEAD = cred('k2', 'key', { name: 'old key', usable: false });
-    const setup = (allowed: ExecCredentialRow[], over: Record<string, unknown> = {}) => {
+    const setup = (allowed: ExecCredentialRow[], over: Record<string, unknown> = {}, laneActive = false) => {
       const api = fakeApi({
         execCredentials: vi.fn(async () => [K1, DEAD, P1, LOCAL]),
         agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: allowed })),
@@ -94,10 +94,18 @@ describe('AgentExecCredentials', () => {
         ...over,
       } as never);
       setController(new Controller(api));
-      render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit />);
+      render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit laneActive={laneActive} />);
       return api;
     };
     const order = () => Array.from(screen.getByTestId('exec-credentials-order').children).map((el) => el.getAttribute('data-testid'));
+
+    it('기기 API 키 설정이 남아 있으면 1번은 기본만이고 지금 씀·강조는 세우지 않는다', async () => {
+      setup([{ ...K1, position: 1, isDefault: false }, { ...P1, position: 0, isDefault: true }], {}, true);
+      await screen.findByTestId('exec-credentials-order');
+      expect(screen.getByTestId('exec-credential-p1').getAttribute('data-now')).toBe('false');
+      expect(screen.getAllByTestId('exec-credential-default-badge')).toHaveLength(1);
+      expect(screen.queryByText('지금 씀')).toBeNull();
+    });
 
     it('position 순서로 그리고 1번만 기본·지금 씀이다, Default 라디오는 없다', async () => {
       setup([{ ...K1, position: 1, isDefault: false }, { ...P1, position: 0, isDefault: true }]);

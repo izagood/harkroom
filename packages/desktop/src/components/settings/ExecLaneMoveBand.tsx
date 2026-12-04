@@ -91,7 +91,11 @@ export function ExecLaneMoveBand({ agentId, harness, lane, canEdit, onMoved, std
   const btn = 'min-h-7 rounded-row border border-border-strong px-2.5 py-1 text-meta disabled:opacity-50';
   return (
     <section data-testid="exec-lane-band" className="space-y-2 rounded-row border border-border-strong bg-surface-raised px-4 py-3">
-      <div className="text-body font-semibold">{t('execCred.lane.title')}</div>
+      <div className="flex flex-wrap items-baseline gap-1.5 text-body font-semibold">
+        {t('execCred.lane.title')}
+        {/* 기기 설정이 남아 있는 동안은 이것이 실제로 도는 자격이다 — 목록의 「지금 씀」을 여기로 옮겨 단다. */}
+        <span data-testid="exec-lane-in-use" className="rounded-row bg-accent px-1.5 text-meta font-semibold text-fg-on-strong">{t('execCred.inUse')}</span>
+      </div>
       <p className="break-words text-meta text-fg-muted">
         {t('execCred.lane.body', { baseUrl: cfg.baseUrl, secret: cfg.secretName })}
       </p>

@@ -34,7 +34,11 @@ export function credentialFitsHarness(row: Pick<ExecCredentialRow, 'harnesses'>,
   return row.harnesses.length === 0 || row.harnesses.includes(harness);
 }
 
-export function AgentExecCredentials({ agentId, harness, canEdit }: { agentId: string; harness: string; canEdit: boolean }) {
+export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = false }: {
+  agentId: string; harness: string; canEdit: boolean;
+  /** 이 기기에 API 키 설정이 남아 있다 — 그동안은 그 설정이 목록보다 먼저 쓰이므로 목록에 「지금 씀」을 세우지 않는다(띠가 대신 단다). */
+  laneActive?: boolean;
+}) {
   const t = useT();
   const [data, setData] = useState<Loaded | 'error' | null>(null);
   const [busy, setBusy] = useState(false);
@@ -156,7 +160,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit }: { agentId: s
                   const first = i === 0;
                   // 옛 서버에는 순서가 없다 — 첫 줄이라고 기본이 아니다. 서버가 기본이라 한 줄만 기본이다.
                   const isDefault = canOrder ? first : row.isDefault === true;
-                  const inUse = isDefault && row.usable && fits;
+                  const inUse = !laneActive && isDefault && row.usable && fits;
                   return (
                     <li key={row.id} data-testid={`exec-credential-${row.id}`} data-now={inUse ? 'true' : 'false'}
                       className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${inUse ? 'border-accent bg-accent-surface' : !row.usable ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>

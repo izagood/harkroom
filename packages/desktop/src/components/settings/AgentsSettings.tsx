@@ -2697,6 +2697,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     agentId={selected.id}
                     harness={selected.harness}
                     canEdit={myId !== undefined && selected.ownerAccountId === myId}
+                    laneActive={providerLane.available && providerLane.present && providerLane.lane !== null}
                   />
                 )}
 
