@@ -423,6 +423,47 @@ async fn refused_device_owner_gets_one_dm_line_per_device_and_min() {
         .unwrap();
     assert_eq!(notices(&pool, &w.agent, &owner).await.0, 3);
 
+    // 에이전트 둘·같은 기기 — 같은 (소유자, 기기, 최소 판)은 에이전트가 몇이든 한 줄이다. 둘째 에이전트의 DM 도 서지 않는다.
+    let agent2: String = sqlx::query_scalar(
+        "insert into account (kind, handle, display_name) values ('agent', 'th_a2_notice', 'th_a2_notice') returning id::text",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for (op, min) in [(&w.a, "0.5.201"), (&w.b, "0.5.201"), (&w.a, "0.5.202")] {
+        send(&st, &agent2, op, &refused(min)).await.unwrap();
+    }
+    assert_eq!(notices(&pool, &agent2, &owner).await.0, 0);
+    assert_eq!(notices(&pool, &w.agent, &owner).await.0, 3);
+    let dms: i64 = sqlx::query_scalar(
+        "select count(*) from channel c join channel_member cm on cm.channel_id = c.id \
+          where c.kind = 'dm' and cm.account_id = $1::uuid",
+    )
+    .bind(&agent2)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(dms, 0);
+    // 최소 판이 바뀌면 새 줄 — 먼저 거절된 에이전트의 DM 에 서고, 다른 에이전트는 다시 모인다. 한꺼번에 와도 한 줄이다.
+    send(&st, &agent2, &w.a, &refused("0.5.210")).await.unwrap();
+    let (old, new) = (refused("0.5.210"), refused("0.5.211"));
+    let (r1, r2, r3) = tokio::join!(
+        send(&st, &w.agent, &w.a, &old),
+        send(&st, &w.agent, &w.a, &new),
+        send(&st, &agent2, &w.a, &new),
+    );
+    r1.unwrap();
+    r2.unwrap();
+    r3.unwrap();
+    let (mine, theirs) = (
+        notices(&pool, &w.agent, &owner).await.0,
+        notices(&pool, &agent2, &owner).await.0,
+    );
+    // 0.5.210 은 둘째 에이전트의 DM 에 한 줄, 0.5.211 은 둘 가운데 먼저 닿은 쪽에 한 줄.
+    assert!(theirs >= 1, "{theirs}");
+    assert_eq!(mine + theirs, 5);
+    let before = mine;
+
     // 판을 모르는 기기는 제 문구로.
     let unknown = Refused {
         reason: "unknown",
@@ -431,7 +472,7 @@ async fn refused_device_owner_gets_one_dm_line_per_device_and_min() {
     };
     send(&st, &w.agent, &w.b, &unknown).await.unwrap();
     let (n, last) = notices(&pool, &w.agent, &owner).await;
-    assert_eq!(n, 4);
+    assert_eq!(n, before + 1);
     assert_eq!(last.unwrap().2, "system.operator.outdatedUnknown");
 
     // 폐기된 기기·없는 기기는 알리지 않는다.
@@ -452,7 +493,7 @@ async fn refused_device_owner_gets_one_dm_line_per_device_and_min() {
     )
     .await
     .unwrap();
-    assert_eq!(notices(&pool, &w.agent, &owner).await.0, 4);
+    assert_eq!(notices(&pool, &w.agent, &owner).await.0, before + 1);
 
     // 알림은 부름이 아니다 — 그 줄로 깨움 행이 서지 않는다.
     let woke: i64 = sqlx::query_scalar(
