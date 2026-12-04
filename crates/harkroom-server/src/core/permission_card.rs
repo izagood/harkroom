@@ -581,7 +581,10 @@ impl StandingNote {
 ///   `approve_once`). CI 거절 카드는 글에 CI 낱말이 있어야 해서 싣지 않는다.
 /// - `standingNote`: [`StandingNote`].
 pub fn set_card_notes(meta: &mut Map<String, Value>, ci: bool, note: Option<StandingNote>) {
-    let Some(pr) = meta.get_mut("permissionRequest").and_then(Value::as_object_mut) else {
+    let Some(pr) = meta
+        .get_mut("permissionRequest")
+        .and_then(Value::as_object_mut)
+    else {
         return;
     };
     if !ci {
@@ -734,10 +737,19 @@ mod tests {
         let m = merge_request_meta("r", "a", Some("o"), "repo:a/b", "why", &o, "t0", "t1", None);
         let mut meta = merge_card_meta(m, false);
         set_card_notes(&mut meta, false, Some(StandingNote::MandateEnded));
-        assert_eq!(meta["permissionRequest"]["chatApproves"], json!("approve_once"));
-        assert_eq!(meta["permissionRequest"]["standingNote"], json!("mandate_ended"));
+        assert_eq!(
+            meta["permissionRequest"]["chatApproves"],
+            json!("approve_once")
+        );
+        assert_eq!(
+            meta["permissionRequest"]["standingNote"],
+            json!("mandate_ended")
+        );
         // 선택지·한도는 그대로다.
-        assert_eq!(meta["ask"]["options"][0]["id"], json!("approve_new_mandate"));
+        assert_eq!(
+            meta["ask"]["options"][0]["id"],
+            json!("approve_new_mandate")
+        );
         let mut meta = merge_card_meta(
             merge_request_meta("r", "a", Some("o"), "repo:a/b", "why", &o, "t0", "t1", None),
             false,
