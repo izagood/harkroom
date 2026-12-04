@@ -9,6 +9,8 @@
 //! - 「깨운 에이전트」는 글 올리기가 이미 계산한 값이다 — `Outcome::Posted.notified`(이 글로 `inbox` 행이 간 계정, 넣은 순서)에서
 //!   `account.kind = 'agent'` 인 것만 고른다. 본문을 다시 해석하지 않는다.
 //! - 위임 글(`meta.kind = 'delegation'`)은 건너뛴다 — 위임의 하위 작업은 다른 그림자(D1)가 세운다.
+//! - 알리기 부름 글(`agent.call` 의 `expect: "none"`, `meta.callExpect = 'none'`)도 건너뛴다 — 결말을 받지 않는 부름이라 받은
+//!   에이전트에게 작업(목적)을 세우지 않는다. 세우면 목적 루프가 「끝났다」 선언 없이 끝난 알림 턴을 「목적을 다시 알림」으로 다시 부른다.
 //! - **기존 트랜잭션 안에서 문장을 돌리지 않는다.** 요청 밖(`tokio::spawn`)에서 다른 연결로 돈다 — 실패는 로그 한 줄
 //!   (오류 갈래만)로 삼킨다. 기존 작업의 상태·`updated_at` 은 건드리지 않고, 신호(outbox)도 내지 않는다.
 //! - 새 작업 행에 글 본문을 베끼지 않는다(`title`·`body` 는 빈 채).
@@ -41,6 +43,10 @@ pub const WORK_ROUTE_PRIVILEGES: &[(&str, &str)] = &[
 /// `on` 에 더 드는 권한 — 열린 작업의 `updated_at` 고치기. 없으면 `shadow` 로 돈다.
 pub const WORK_ROUTE_ON_PRIVILEGES: &[(&str, &str)] = &[("work", "UPDATE")];
 
+/// 알리기 부름 표지 — `agent.call` 이 `expect: "none"` 글의 meta 에 싣는 키와 값.
+pub const CALL_EXPECT_META: &str = "callExpect";
+pub const CALL_EXPECT_NONE: &str = "none";
+
 /// 글이 작업으로 갔을 때 남기는 사건 종류.
 pub const EVENT_ROUTED: &str = "message.routed";
 /// 스위치 환경 변수.
@@ -52,9 +58,9 @@ pub const ROUTE_TIMEOUT: Duration = Duration::from_secs(30);
 /// 버린 라우팅을 측정·로그에 적는 간격.
 const DROP_NOTE_EVERY: Duration = Duration::from_secs(60);
 
-/// 글 한 줄 — 채널, 스레드 뿌리(뿌리 글은 자기 자신), 작성자, `meta.kind`.
+/// 글 한 줄 — 채널, 스레드 뿌리(뿌리 글은 자기 자신), 작성자, `meta.kind`, `meta.callExpect`.
 const HEAD_SQL: &str = "select channel_id::text, coalesce(thread_root_id, id)::text, author_id::text, \
-            coalesce(meta->>'kind', '') \
+            coalesce(meta->>'kind', ''), coalesce(meta->>'callExpect', '') \
        from message where id = $1::uuid";
 
 /// 받은 계정 가운데 에이전트만(id 순 — 되풀이해도 같은 순서).
@@ -139,9 +145,10 @@ impl Decision {
     }
 }
 
-/// 이 글을 라우팅하는가(순수) — 위임 글은 D1 그림자가 하위 작업을 세우므로 건너뛴다.
-pub fn routes(meta_kind: &str) -> bool {
-    meta_kind != "delegation"
+/// 이 글을 라우팅하는가(순수) — 위임 글은 D1 그림자가 하위 작업을 세우므로, 알리기 부름 글(`meta.callExpect = 'none'`)은
+/// 결말을 받지 않는 부름이라 건너뛴다.
+pub fn routes(meta_kind: &str, call_expect: &str) -> bool {
+    meta_kind != "delegation" && call_expect != CALL_EXPECT_NONE
 }
 
 /// 열린 작업 → 판정(순수). 열린 작업이 있으면 그 작업, 없으면 새로.
@@ -251,7 +258,7 @@ pub(crate) fn after_post(out: &Result<Outcome, sqlx::Error>) {
 }
 
 /// [`after_post`] 의 몸통. `notified` 는 이 글로 `inbox` 행이 간 계정이다(사람이 섞여 있어도 된다 — 에이전트만 고른다).
-/// 되풀이해도 같은 결과다. 새로 남긴 `(작업 id, 판정)` 을 에이전트 id 순으로 돌려준다. 글이 없거나 위임 글이면 빈 목록.
+/// 되풀이해도 같은 결과다. 새로 남긴 `(작업 id, 판정)` 을 에이전트 id 순으로 돌려준다. 글이 없거나 위임 글·알리기 부름 글이면 빈 목록.
 pub async fn route_with(
     pool: &PgPool,
     message_id: &str,
@@ -271,14 +278,14 @@ pub async fn route_with_mode(
     if notified.is_empty() {
         return Ok(made);
     }
-    let head: Option<(String, String, String, String)> = sqlx::query_as(HEAD_SQL)
+    let head: Option<(String, String, String, String, String)> = sqlx::query_as(HEAD_SQL)
         .bind(message_id)
         .fetch_optional(pool)
         .await?;
-    let Some((channel, thread, author, meta_kind)) = head else {
+    let Some((channel, thread, author, meta_kind, call_expect)) = head else {
         return Ok(made);
     };
-    if !routes(&meta_kind) {
+    if !routes(&meta_kind, &call_expect) {
         return Ok(made);
     }
     let agents: Vec<String> = sqlx::query_scalar(AGENTS_SQL)
@@ -374,10 +381,23 @@ mod tests {
 
     #[test]
     fn delegation_posts_are_left_to_the_delegation_shadow() {
-        assert!(!routes("delegation"));
+        assert!(!routes("delegation", ""));
         for k in ["", "report", "ask", "fail", "progress"] {
-            assert!(routes(k), "{k}");
+            assert!(routes(k, ""), "{k}");
         }
+    }
+
+    #[test]
+    fn notify_only_calls_make_no_work() {
+        // 알리기 부름 글은 어떤 kind 든 라우팅하지 않는다.
+        for k in ["", "report", "ask"] {
+            assert!(!routes(k, CALL_EXPECT_NONE), "{k}");
+        }
+        // 표지가 없거나 다른 값이면 예전 그대로다.
+        for e in ["", "report", "reply"] {
+            assert!(routes("", e), "{e}");
+        }
+        assert!(!routes("delegation", "report"));
     }
 
     #[test]

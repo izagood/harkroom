@@ -2449,6 +2449,15 @@ pub async fn answer_call(
             picks,
         )
     });
+    // 알리기(`expect: "none"`) 부름은 글 meta 에 표지를 남긴다 — 글 → 작업 라우팅([`crate::core::work_route`])이 이 글로 받은
+    // 에이전트마다 뿌리 작업(목적)을 세우지 않게 한다. 세우면 목적 루프가 「끝났다」 선언 없이 끝난 알림 턴을 다시 부른다.
+    let mut call_meta = Map::new();
+    if expect == Expect::None {
+        call_meta.insert(
+            crate::core::work_route::CALL_EXPECT_META.to_owned(),
+            Value::from(crate::core::work_route::CALL_EXPECT_NONE),
+        );
+    }
     let oblige = match expect {
         Expect::None => None,
         Expect::Report | Expect::Reply => Some(CallOblige {
@@ -2470,7 +2479,7 @@ pub async fn answer_call(
         st,
         me,
         a,
-        Map::new(),
+        call_meta,
         Kind::User,
         false,
         false,
