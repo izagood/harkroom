@@ -259,6 +259,32 @@ describe('SearchPalette', () => {
     }, { timeout: 1000 });
   });
 
+  it('늦게 온 옛 질의의 응답·실패는 새 질의의 결과를 덮지 않는다', async () => {
+    let rejectOld: (e: Error) => void = () => {};
+    let resolveOld: (v: unknown) => void = () => {};
+    const search = mockController.api.search as ReturnType<typeof vi.fn>;
+    search
+      .mockImplementationOnce(() => new Promise((res, rej) => { resolveOld = res; rejectOld = rej; }))
+      .mockResolvedValueOnce({ messages: [msg('m2', 'c1', 2, 'persona new', 'u2')], hasMore: false });
+
+    render(<SearchPalette open={true} onClose={vi.fn()} />);
+    const input = screen.getByLabelText('검색어 입력');
+
+    fireEvent.change(input, { target: { value: 'pers' } });
+    await waitFor(() => expect(search).toHaveBeenCalledTimes(1), { timeout: 1000 });
+    fireEvent.change(input, { target: { value: 'persona' } });
+    await waitFor(() => {
+      expect(screen.getByTestId('search-result').textContent).toContain('persona new');
+    }, { timeout: 1000 });
+
+    // 옛 질의가 이제야 실패(시한 초과)한다 — 오류 줄도, 빈 결과도 생기면 안 된다.
+    rejectOld(new Error('옛 질의 시한 초과'));
+    resolveOld({ messages: [], hasMore: false });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByTestId('search-result').textContent).toContain('persona new');
+  });
+
   it('입력마다 서버를 때리지 않는다(디바운스)', async () => {
     (mockController.api.search as ReturnType<typeof vi.fn>).mockResolvedValue({ messages: [], hasMore: false });
 
