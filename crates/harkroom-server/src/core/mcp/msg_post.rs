@@ -701,7 +701,15 @@ const RUST_FAILURE_CODES: &[&str] = &[
     "provider_lane",
     "inject_unconfirmed",
     "account_gate",
+    "folder_trust",
+    "slow_start",
 ];
+
+/// 사람이 그 터미널에서 한 번 답하면 풀리는 턴 시작 관문 — 차례 주인(`awaitingAccountId`)·🙋 를 받는다.
+/// `slow_start`(물음 없이 시작이 늦다)는 관문이 아니다 — 차례 주인 없이 ⏳ 로 센다(`loops::thread_status`).
+pub fn is_gate_code(c: &str) -> bool {
+    matches!(c, "account_gate" | "folder_trust")
+}
 
 /// TS `getThreadAgentModel(...)?.stale` — 그 스레드에 이 에이전트의 모델 지정이 있으면 `Some(stale)`.
 const THREAD_AGENT_MODEL_STALE_SQL: &str = "select (t.harness is distinct from coalesce(c.harness, 'claude-code')) \
@@ -865,10 +873,14 @@ fn failure_meta(f: &FailArgs, keep_code: bool, awaiting: Option<&str>) -> Map<St
     }
     if let Some(c) = f.code.filter(|_| keep_code) {
         failure.insert("code".into(), Value::String(c.into()));
+        // 폴더 신뢰 확인(`folder_trust`)도 사람이 한 번 답하면 풀리는 관문이라 차례 주인을 싣는다. 순번은 계정 관문만 —
+        // 폴더 문제는 계정과 무관하다(시안 v1).
+        if is_gate_code(c)
+            && let Some(a) = awaiting
+        {
+            failure.insert("awaitingAccountId".into(), Value::String(a.into()));
+        }
         if c == "account_gate" {
-            if let Some(a) = awaiting {
-                failure.insert("awaitingAccountId".into(), Value::String(a.into()));
-            }
             if let Some(r) = f.pool_rank {
                 failure.insert("claudePoolRank".into(), Value::from(r));
             }
@@ -912,7 +924,7 @@ pub async fn answer_fail(
     };
     // TS: `account_gate` 의 차례 주인은 서버가 정한다 — 그 턴을 띄운 멘션(`mentionId`, 없으면 원인 헤더)이 이 에이전트를 실제로
     // 깨웠고 작성자가 그 채널을 볼 수 있는 사람일 때만(`gateAwaitingAccount`). 못 정해도 표지는 남긴다.
-    let gate = keep_code && f.code == Some("account_gate");
+    let gate = keep_code && f.code.is_some_and(is_gate_code);
     let awaiting: Option<String> = match f.mention_id.as_deref().or(cause) {
         Some(source) if gate => sqlx::query_scalar(super::message_ask::gate_awaiting_sql())
             .bind(&me.id)
@@ -2907,6 +2919,23 @@ mod tests {
             Value::Object(failure_meta(&gate, true, None)),
             json!({ "kind": "failure", "failure": { "retryable": true, "code": "account_gate", "claudePoolRank": 1, "claudeAccountRank": 3 } })
         );
+        // folder_trust — 차례 주인은 싣고 순번은 버린다(폴더 문제는 계정과 무관). slow_start — 차례 주인도 없다.
+        let trust = parse_fail(&json!({
+            "channelId": C, "body": "x", "retryable": false, "code": "folder_trust",
+            "mentionId": R, "claudePoolRank": 1, "claudeAccountRank": 2
+        }))
+        .expect("folder_trust is rust");
+        assert_eq!(
+            Value::Object(failure_meta(&trust, true, Some(R))),
+            json!({ "kind": "failure", "failure": { "retryable": false, "code": "folder_trust", "awaitingAccountId": R } })
+        );
+        let slow = parse_fail(&json!({ "channelId": C, "body": "x", "retryable": false, "code": "slow_start" }))
+            .expect("slow_start is rust");
+        assert_eq!(
+            Value::Object(failure_meta(&slow, true, Some(R))),
+            json!({ "kind": "failure", "failure": { "retryable": false, "code": "slow_start" } })
+        );
+        assert!(is_gate_code("account_gate") && is_gate_code("folder_trust") && !is_gate_code("slow_start"));
         // Rust 가 맡는 다른 표지. keepCode 가 참이면 붙고, laneCode 는 provider_lane 에만 따라 붙는다.
         let meta = |v: Value, keep: bool| {
             Value::Object(failure_meta(&parse_fail(&v).expect("code"), keep, None))

@@ -429,3 +429,17 @@ fn without_new_code_strips_only_the_unconfirmed_code() {
     assert_eq!(without_new_code(&gate), None);
     assert_eq!(without_new_code(&FailOpts::default()), None);
 }
+
+/// 폴더 신뢰·느린 시작을 모르는 옛 서버에는 이 코드들 전에 쓰던 `account_gate` 로 다시 보낸다 — 전과 같게 보인다.
+#[test]
+fn without_new_code_falls_back_to_account_gate_for_startup_codes() {
+    for fail in [
+        crate::turn_notice::folder_trust_fail("m1"),
+        crate::turn_notice::slow_start_fail(),
+    ] {
+        let new = gate_fail_opts(&fail);
+        let old = without_new_code(&new).expect("옛 코드로 다시 보낸다");
+        assert_eq!(old.code.as_deref(), Some("account_gate"));
+        assert_eq!((old.what, old.mention_id), (new.what, new.mention_id));
+    }
+}

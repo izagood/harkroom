@@ -461,12 +461,22 @@ fn tick(m: &mut PromptInjector, t: &mut Turn, from: u64, to: u64) {
     }
 }
 
+/// 19:18 rbln-infra 화면 — claude 의 폴더 신뢰 물음.
+const TRUST: &[u8] = " Accessing workspace:\r\n Quick safety check: Is this a project you created or one you trust?\r\n \u{276f} 1. Yes, I trust this folder\r\n   2. No, exit\r\n Enter to confirm \u{b7} Esc to cancel".as_bytes();
+
 #[test]
 fn startup_gate_resolved_by_injection_reacts_once() {
     let (mut m, mut t) = (startup_gate_injector(), Turn::new(Some("fail-1")));
-    tick(&mut m, &mut t, 0, 3_000);
+    t.apply(m.on_data(10, TRUST, &mut NoHooks));
+    tick(&mut m, &mut t, 11, 3_000);
     assert_eq!(t.io.fails.len(), 1, "시작 관문 통지 한 줄");
-    assert_eq!(t.io.fails[0].code, Some("account_gate"));
+    // 신뢰 물음은 계정 관문이 아니라 폴더 신뢰 — 「계정 N」 순번·폴더 경로를 싣지 않고 「그 자리에서 이어진다」로 말한다.
+    let f = &t.io.fails[0];
+    assert_eq!(f.code, Some("folder_trust"));
+    assert_eq!(f.mention_id.as_deref(), Some("m1"));
+    assert_eq!((f.claude_pool_rank, f.claude_account_rank), (None, None));
+    assert!(!f.body.contains("계정") && !f.body.contains('/'), "{}", f.body);
+    assert!(f.body.contains("그 자리에서 이어집니다"));
     assert!(t.reacts.is_empty(), "풀리기 전엔 달지 않는다");
     // 사람이 지나 입력창이 다시 그려진다 → 넣는다 → 그 통지 줄에 ✅ 하나.
     let acts = m.on_data(3_100, READY, &mut NoHooks);
@@ -533,4 +543,40 @@ fn reaction_failure_is_logged_not_raised() {
     assert_eq!(t.react_logs.len(), 1);
     assert!(t.react_logs[0].contains("boom"));
     assert!(t.end.awaiting_human, "턴 상태는 그대로");
+}
+
+/// 물음 없이 상한에 닿으면 느린 시작 — 통지 코드 `slow_start`, 계정 표식·원장·터미널 열기는 하지 않는다. 들어가면 ✅.
+#[test]
+fn slow_start_notice_without_marks_and_resolves() {
+    let (mut m, mut t) = (startup_gate_injector(), Turn::new(Some("slow-1")));
+    t.io.ledger = Some(AttentionLedger::default());
+    t.io.can_watch = true;
+    tick(&mut m, &mut t, 0, 3_000);
+    assert_eq!(t.io.fails.len(), 1);
+    let f = &t.io.fails[0];
+    assert_eq!(f.code, Some("slow_start"));
+    assert_eq!((f.mention_id.as_deref(), f.claude_pool_rank, f.claude_account_rank), (None, None, None));
+    assert!(!f.body.contains("계정"), "{}", f.body);
+    assert_eq!((t.io.marks, t.io.arms, t.io.attention.len()), (0, 0, 0));
+    assert!(t.gate.held.is_none());
+    t.apply(m.on_data(3_100, READY, &mut NoHooks));
+    tick(&mut m, &mut t, 3_101, 6_000);
+    assert_eq!(t.reacts, vec![("slow-1".to_string(), "✅".to_string())]);
+}
+
+/// 느린 시작 통지 뒤에 물음이 뜨면 관문 통지를 한 번 더 남긴다 — ⏳ 로 두면 사람이 모른다. ✅ 는 새 통지에 단다.
+#[test]
+fn slow_start_then_question_upgrades_notice() {
+    let (mut m, mut t) = (startup_gate_injector(), Turn::new(Some("n-1")));
+    tick(&mut m, &mut t, 0, 1_500);
+    assert_eq!(t.io.fails.len(), 1);
+    t.io.notice_id = Some("n-2".into());
+    t.apply(m.on_data(1_600, TRUST, &mut NoHooks));
+    tick(&mut m, &mut t, 1_601, 5_000);
+    let codes: Vec<_> = t.io.fails.iter().map(|f| f.code).collect();
+    assert_eq!(codes, vec![Some("slow_start"), Some("folder_trust")]);
+    assert_eq!(t.io.marks, 1, "물음이 보인 뒤에는 시작 관문처럼 표식을 세운다");
+    t.apply(m.on_data(5_100, READY, &mut NoHooks));
+    tick(&mut m, &mut t, 5_101, 8_000);
+    assert_eq!(t.reacts, vec![("n-2".to_string(), "✅".to_string())]);
 }

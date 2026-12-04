@@ -152,6 +152,21 @@ pub enum AttentionKind {
     /// 주입 미확인(정본에 없다) — 넣은 프롬프트가 기록에 안 보이고 화면이 입력칸 그대로다. **확인 창이 보인 것이 아니다**:
     /// 물음이 없으니 계정 관문이 아니고, 계정 표식·원장(하네스 접기)·`account_gate` 코드를 쓰지 않는다.
     Unconfirmed,
+    /// 턴 시작 상한(60초)에 닿았는데 **화면에 물음이 없다** — 시작이 늦을 뿐이다(`slow_start`, 시안 v1 안 A).
+    /// 사람 할 일이 없으니 계정 표식·원장을 쓰지 않고 터미널도 열지 않는다. 뒤에 물음이 보이면 [`Self::Startup`] 으로 다시 온다.
+    StartupQuiet,
+}
+
+/// claude 의 폴더 신뢰 물음(「Yes, I trust this folder」·「Is this a project you created or one you trust?」·옛 「Do you trust
+/// the files in this folder?」). 계정 설정 화면(「I trust these settings」 등)과 가른다 — 폴더 문제는 계정과 무관하다.
+pub static FOLDER_TRUST_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"I trust this folder|Is this a project you created or one you trust|trust the files in this folder")
+        .expect("folder trust pattern")
+});
+
+/// 이 출력의 마지막 화면이 **폴더 신뢰 물음**인가 — [`looks_like_gate`] 처럼 입력창보다 뒤에 그려졌을 때만 참이다.
+pub fn looks_like_folder_trust(raw: &str) -> bool {
+    looks_like_gate(raw, Some(&FOLDER_TRUST_PATTERN), None)
 }
 
 /// SIGTERM → SIGKILL 유예(정본 `SIGKILL_GRACE_MS`).
