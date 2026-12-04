@@ -76,6 +76,10 @@ export function AgentModelChip({
           ? 'bg-accent-surface font-medium text-fg'
           : 'border border-dashed border-border text-fg-subtle';
 
+  const tail = set && (mode === 'thread' || inherited) && !stale
+    ? (setByAgent === null ? t('threadModel.threadSet')
+      : setByAgent ? t('threadModel.agentSet', { handle: setByAgent }) : t('threadModel.agentSetUnknown'))
+    : null;
   return (
     // 패널 안에서는 감싸개를 `contents` 로 풀어 칩과 고르개가 행(flex-wrap)의 항목이 되게 한다 — 고르개가 다음 줄을 통째로 쓴다.
     <span className={inPanel ? 'contents' : 'relative inline-flex'}>
@@ -88,7 +92,8 @@ export function AgentModelChip({
         data-inherited={(inherited && set) || undefined}
         aria-label={trigger ?? t('threadModel.chipLabel', { handle, value: label ?? t('threadModel.default') })}
         // 단축키는 칩에 적는다 — 줄 끝의 힌트는 부른 직후에만 선다(designer 검토 4).
-        title={mode === 'composer' ? t('threadModel.chipHint') : undefined}
+        // 패널 안에서는 「스레드 지정」 꼬리를 빼고(지정은 accent 바탕이 보여 준다) 누가 정했는지는 title 로 넘긴다(designer 검토 F#1).
+        title={mode === 'composer' ? t('threadModel.chipHint') : inPanel && tail !== null ? tail : undefined}
         onClick={() => setOpen(!open)}
         className={`inline-flex items-center gap-1 rounded-row px-1.5 py-0.5 text-meta ${style} ${
           highlight ? 'ring-2 ring-accent' : ''
@@ -98,11 +103,8 @@ export function AgentModelChip({
           <>
             {mode === 'thread' && !inPanel && <span className="text-fg-muted">@{handle} ·</span>}
             <span className={stale ? 'line-through' : undefined}>{label ?? t('threadModel.default')}</span>
-            {set && (mode === 'thread' || inherited) && !stale && (
-              <span className="text-fg-subtle" data-testid={setByAgent !== null ? 'model-chip-agent-set' : undefined}>
-                {setByAgent === null ? t('threadModel.threadSet')
-                  : setByAgent ? t('threadModel.agentSet', { handle: setByAgent }) : t('threadModel.agentSetUnknown')}
-              </span>
+            {tail !== null && !inPanel && (
+              <span className="text-fg-subtle" data-testid={setByAgent !== null ? 'model-chip-agent-set' : undefined}>{tail}</span>
             )}
             <span aria-hidden className="text-fg-subtle">▾</span>
           </>
@@ -240,7 +242,7 @@ function AgentModelPicker({ agentId, handle, value, mode, placement, clearsThrea
         <li>{t('threadModel.picker.costCache')}</li>
         <li>{t('threadModel.picker.costContext')}</li>
       </ul>
-      {mode === 'thread' && <p className="mb-2 text-meta text-fg-muted">{t('threadModel.picker.nextTurn')}</p>}
+      {mode === 'thread' && !inPanel && <p className="mb-2 text-meta text-fg-muted">{t('threadModel.picker.nextTurn')}</p>}
       {error && <p role="alert" className="mb-2 text-meta text-danger">{error}</p>}
       <div className="flex items-center justify-end gap-2">
         <button type="button" data-testid="model-reset" disabled={busy}

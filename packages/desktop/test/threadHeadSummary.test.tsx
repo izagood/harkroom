@@ -85,11 +85,15 @@ describe('ThreadModelRow — 4명 이상이면 요약 칩 한 줄', () => {
     const panel = screen.getByTestId('thread-agents-panel');
     const chip = within(panel).getByTestId('model-chip-agent-a3');
     expect(chip.textContent).not.toContain('@agent-a3');
+    // 「스레드 지정」 꼬리도 뺀다 — 지정 행 이름이 먼저 잘리지 않게(designer F#1). 누가 정했는지는 title 로.
+    expect(chip.textContent).toBe('opus▾');
+    expect(chip.getAttribute('title')).toBe('스레드 지정');
     expect(within(panel).getByTestId('thread-credential-chip-a4').textContent).not.toContain('@agent-a4');
     fireEvent.click(chip);
     const picker = within(panel).getByTestId('model-picker');
     expect(picker.className).not.toContain('absolute');
     expect(picker.className).toContain('basis-full');
+    expect(within(picker).queryByText('다음 턴부터 적용 — 도는 턴은 그대로다.')).toBeNull();
     fireEvent.click(within(panel).getByTestId('thread-credential-chip-a4'));
     const credPicker = within(panel).getByTestId('thread-credential-picker-a4');
     expect(credPicker.className).not.toContain('absolute');

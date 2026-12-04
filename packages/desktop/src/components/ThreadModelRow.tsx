@@ -283,7 +283,7 @@ function AgentTablePanel({ channelId, rootId, agentIds, rows, credentials, onCre
           return (
             <li key={id} data-testid={`thread-agents-row-${handle}`} className="flex flex-wrap items-center gap-1.5 border-t border-border px-1 py-1.5 first:border-t-0">
               {a && <Identity account={a} className="h-5 w-5 text-[10px]" variant="avatar" />}
-              <span className="min-w-0 flex-1 truncate text-meta text-fg">@{handle}</span>
+              <span className="min-w-[6rem] flex-1 truncate text-meta text-fg">@{handle}</span>
               <AgentModelChip
                 agentId={id}
                 handle={handle}
