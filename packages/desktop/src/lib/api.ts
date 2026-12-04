@@ -7,6 +7,7 @@ import type {
 import { AVATAR_SOURCE_HEADER, MENTION_EDIT_SKIPPED_HEADER, type AvatarCrop, type AvatarSourceMeta, type GrantRow, type Capability, type Role, type ApiAuthKind, type ApiConnectorView, type ApiGrantLimits, type ApiTokenForm, type ApiMethod, type ApiErrorDetail, type InboxTodayOpen } from '@harkroom/shared';
 import type { MemoryAudit, MemoryBatchResult, MemoryEdit, MemoryEntry, MemoryRevision } from './memoryList';
 import { readNotifiedHeaders, type NotifiedResult } from './notified';
+import { perfCount } from './perfTrace';
 
 /** `POST /attachments/:id/preview` 의 답. `latestTitle` 은 091(#1065) 서버부터 싣는다. */
 /** PUT 아바타에 싣는 사진 맞추기의 원본(첨부 id)과 고른 자리. */
@@ -191,6 +192,7 @@ export class ApiClient {
     method: string, path: string, body?: unknown, extra?: Record<string, string>,
     init?: { cache?: RequestCache },
   ): Promise<{ body: T; headers: Headers; status: number }> {
+    perfCount('api');
     const headers: Record<string, string> = { ...extra };
     if (body !== undefined) headers['content-type'] = 'application/json';
     if (this.token) headers.authorization = `Bearer ${this.token}`;

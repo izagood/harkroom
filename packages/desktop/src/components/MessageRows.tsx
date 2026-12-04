@@ -11,6 +11,7 @@ import type { Locale } from '../i18n';
 import { markFirstMessagePaint } from '../lib/bootTimings';
 import { useT } from '../i18n/useT';
 import { topRowShift, type HeldTopRow } from '../lib/holdTopRow';
+import { perfCount } from '../lib/perfTrace';
 
 /**
  * 채널 대화 줄들 — **화면에 보이는 줄과 그 앞뒤 버퍼만 마운트한다**(대화 불러오기 성능,
@@ -253,7 +254,7 @@ function VirtualRows({ slots, scrollRef, dividerBeforeId, locale, hasMore, skele
     box.querySelectorAll<HTMLElement>('[data-index]').forEach((node) => {
       virtualizer.resizeItem(Number(node.dataset.index), virtualizer.options.measureElement(node, undefined, virtualizer));
     });
-    if (virtualizer.scrollOffset !== null) el.scrollTop = virtualizer.scrollOffset;
+    if (virtualizer.scrollOffset !== null) { el.scrollTop = virtualizer.scrollOffset; perfCount('holdTopRow'); }
   });
 
   const items = virtualizer.getVirtualItems();

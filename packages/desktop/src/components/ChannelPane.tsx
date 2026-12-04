@@ -23,6 +23,7 @@ import { displayBody } from '../lib/mention';
 import { selectAccountNames } from '../lib/accountNames';
 import { mentionedHandles, mentionedIds } from '@harkroom/shared';
 import type { SectionId } from './settings/sections';
+import { perfCount } from '../lib/perfTrace';
 
 /**
  * 채널을 연 직후 **바닥에 붙여 두는 정착 창**(ms).
@@ -410,6 +411,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
     const next = anchoredScrollTop(held.anchor, node.offsetTop);
     if (!needsAnchorFix(el.scrollTop, next)) return;
     el.scrollTop = next;
+    perfCount('restoreAnchor');
     // 방금 **우리가** 옮긴 자리다 — 적어 두지 않으면 다음 스크롤을 "사람이 올렸다"로 읽는다.
     lastScrollTopRef.current = el.scrollTop;
     held.anchor = { top: node.offsetTop, offset: held.anchor.offset };
