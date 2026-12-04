@@ -320,3 +320,42 @@ fn approve_turn_not_on_decided_cards() {
     let tree = project_card_ui(&m, ui_origin("user", &Value::Null, &m));
     assert!(tree.map(|t| grants(&t)).unwrap_or_default().is_empty());
 }
+
+/// 머지 거절 카드(once 칸 있음) — ask 선택지는 서버가 지은 그대로.
+fn merge_once_meta(options: Value, status: Option<&str>) -> Value {
+    let mut m = perm_meta("why");
+    m["ask"]["options"] = options;
+    if let Some(s) = status {
+        m["permissionRequest"]["status"] = json!(s);
+    }
+    m
+}
+
+/// 선택지에 주 승인(`approve_mandate`·`approve_new_mandate`·`approve`)이 없는 카드 — CI 거절 카드, 그리고 위임장을 세울 수 없어
+/// [위임장 만들고 더하기]를 뺀 카드(`drop_new_mandate`, 끝난 위임장 스레드 포함). 앱은 [승인]을 눌러도 답할 선택지가 없어 요청을
+/// 보내지 않았다 — 서버가 [승인]을 싣지 않아 [이번 한 번]이 주 버튼으로 남는다.
+#[test]
+fn no_approve_button_without_standing_option() {
+    for opts in [
+        crate::core::permission_card::merge_card_options(true, false),
+        json!([{ "id": "deny", "label": "거절" }]),
+    ] {
+        let m = merge_once_meta(opts, None);
+        let tree = project_card_ui(&m, ui_origin("user", &Value::Null, &m)).unwrap();
+        assert_eq!(grants(&tree), ["decline", "approve_once"]);
+        assert!(check_ui_tier(&tree, UiTier::ServerGrant).is_ok());
+        let exp = merge_once_meta(json!([{ "id": "deny", "label": "거절" }]), Some("expired"));
+        let tree = project_card_ui(&exp, ui_origin("user", &Value::Null, &exp));
+        assert!(tree.map(|t| grants(&t)).unwrap_or_default().is_empty());
+    }
+    // 주 승인 선택지가 있으면 그대로 [승인]·[다시 승인]이 선다.
+    for id in ["approve_mandate", "approve_new_mandate", "approve"] {
+        let opts = json!([{ "id": id, "label": "a" }, { "id": "deny", "label": "거절" }]);
+        let m = merge_once_meta(opts.clone(), None);
+        let tree = project_card_ui(&m, ui_origin("user", &Value::Null, &m)).unwrap();
+        assert_eq!(grants(&tree), ["approve", "decline", "approve_once"]);
+        let exp = merge_once_meta(opts, Some("expired"));
+        let tree = project_card_ui(&exp, ui_origin("user", &Value::Null, &exp)).unwrap();
+        assert_eq!(grants(&tree), ["reapprove"]);
+    }
+}
