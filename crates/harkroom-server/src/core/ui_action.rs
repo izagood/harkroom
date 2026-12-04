@@ -11,8 +11,13 @@
 //! - 9 상한: 사람×스레드 분당 6 · 사람 시간당 60(프로세스 리미터), 누름 연쇄 3(누름으로 깬 턴이 그린 버튼을 또 누르는 고리).
 //! - 2′·13 누름 줄은 서버가 만드는 시스템 줄(`kind = 'system'`, `meta.uiAction`, 글쓴이 = 누른 사람, 부름 없음)이다. 위임 키를
 //!   찍지 않고(`mandate_id` null, 자동 진행 도장 없음) principal 만 누른 사람으로 적는다. 깨움은 inbox 사유 `ui_action` 한 줄이다.
+//! - v10 입력: Button 의 `context` 가 묶은 입력 값을 클라이언트가 `values` 로 보낸다. 키는 저장된 Button 의 context 키 안이어야
+//!   하고(밖이면 거절, 빠진 키는 null), 값은 **저장된 `ui`** 의 그 입력 모양으로 다시 잰다([`a2ui_check::input_value_ok`]).
+//!   링크 Button(`action`)은 서버로 누르지 않는다(404). 값은 `message_ui_action.values` 와 `meta.uiAction.values` 에 남는다 —
+//!   채널을 보는 사람(채팅 한 줄과 같은 범위)에게 보인다.
 //! - 권한 경로에서 이 줄을 빼는 곳은 `lease_read`(cause_kind·cause_ui_action)·골든 `grant_read_lease`·`turn_lease_cause` 다.
 use crate::auth::{RequireAccount, Via};
+use crate::core::a2ui_check;
 use crate::core::msg_post::{
     BeforeCommit, BeforeCommitFuture, Origin, Outcome, PostBody, PostState, Rejection,
 };
@@ -94,12 +99,32 @@ pub async fn cause_is_ui_action(read: &PgPool, cause: Option<&str>) -> bool {
     .unwrap_or(false)
 }
 
-/// 요청 본문 `{ componentId, value?, uiRev }`.
+/// 요청 본문 `{ componentId, value?, uiRev, values? }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Press {
     pub component_id: String,
     pub value: Option<String>,
     pub ui_rev: i64,
+    /// v10 — Button context 키 → 묶인 입력의 지금 값. 모양만 여기서, 입력에 맞는지는 [`resolve`].
+    pub values: Option<Map<String, Value>>,
+}
+
+/// `values` 키 수 상한(Button context 키 상한과 같다).
+pub const VALUES_MAX_KEYS: usize = 10;
+/// `values` 글자 값 상한(코드 포인트).
+pub const VALUE_TEXT_MAX: usize = 1000;
+
+/// `values` 값 하나의 모양 — 글자(≤1000, 제어 글자는 \n·\t 만)·참거짓·유한 수·null.
+fn press_value_ok(v: &Value) -> bool {
+    match v {
+        Value::Null | Value::Bool(_) => true,
+        Value::Number(n) => n.as_f64().is_some_and(f64::is_finite),
+        Value::String(s) => {
+            s.chars().count() <= VALUE_TEXT_MAX
+                && !s.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
+        }
+        _ => false,
+    }
 }
 
 pub fn parse_press(body: &Body) -> Result<Press, &'static str> {
@@ -107,7 +132,7 @@ pub fn parse_press(body: &Body) -> Result<Press, &'static str> {
         return Err("expected object");
     };
     if o.keys()
-        .any(|k| !matches!(k.as_str(), "componentId" | "value" | "uiRev"))
+        .any(|k| !matches!(k.as_str(), "componentId" | "value" | "uiRev" | "values"))
     {
         return Err("unknown key");
     }
@@ -130,10 +155,22 @@ pub fn parse_press(body: &Body) -> Result<Press, &'static str> {
         Some(n) if n >= 0 => n,
         _ => return Err("uiRev"),
     };
+    let values = match o.get("values") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(m))
+            if m.len() <= VALUES_MAX_KEYS
+                && m.iter()
+                    .all(|(k, v)| a2ui_check::context_key_ok(k) && press_value_ok(v)) =>
+        {
+            Some(m.clone())
+        }
+        _ => return Err("values"),
+    };
     Ok(Press {
         component_id,
         value,
         ui_rev,
+        values,
     })
 }
 
@@ -143,10 +180,48 @@ pub struct Resolved {
     pub label: String,
     pub value: String,
     pub requester_only: bool,
+    /// v10 — context 가 있는 Button 이면 context 키 전부(빠진 키는 null), 아니면 `None`.
+    pub values: Option<Map<String, Value>>,
+}
+
+/// Button `values` 를 저장된 `ui` 로 다시 잰다 — 키 ⊆ context 키, 값은 그 키가 묶은 입력에 맞아야 한다.
+fn resolve_values(
+    ui: &Value,
+    comp: &Value,
+    sent: Option<&Map<String, Value>>,
+) -> Result<Option<Map<String, Value>>, &'static str> {
+    let empty = Map::new();
+    let sent = sent.unwrap_or(&empty);
+    let Some(ctx) = comp.get("context").and_then(Value::as_object) else {
+        return if sent.is_empty() {
+            Ok(None)
+        } else {
+            Err("values")
+        };
+    };
+    if sent.keys().any(|k| !ctx.contains_key(k)) {
+        return Err("values");
+    }
+    let mut out = Map::new();
+    for (k, binding) in ctx {
+        let v = sent.get(k).cloned().unwrap_or(Value::Null);
+        if !v.is_null() {
+            let input = binding
+                .get("path")
+                .and_then(Value::as_str)
+                .and_then(|p| a2ui_check::input_bound_to(ui, p));
+            if !input.is_some_and(|i| a2ui_check::input_value_ok(i, &v)) {
+                return Err("values");
+            }
+        }
+        out.insert(k.clone(), v);
+    }
+    Ok(Some(out))
 }
 
 /// 저장된 `ui` 에서 그 컴포넌트를 찾아 라벨·값을 정한다. Button 은 클라이언트 값을 보지 않는다. ChoicePicker 는 고른 값이
-/// 옵션 안에 있어야 하고, 라벨은 그 옵션의 라벨이다. 못 찾으면 `None`(404).
+/// 옵션 안에 있어야 하고, 라벨은 그 옵션의 라벨이다. 못 찾으면 `None`(404). 링크 Button(`action`, v10)도 `None` 이다.
+/// v10 `values` 는 context 있는 Button 만 받는다([`resolve_values`]).
 pub fn resolve(ui: &Value, press: &Press) -> Option<Result<Resolved, &'static str>> {
     let comp = ui
         .get(1)?
@@ -158,12 +233,25 @@ pub fn resolve(ui: &Value, press: &Press) -> Option<Result<Resolved, &'static st
     let requester_only = comp["allowedClickers"].as_str() == Some("requester");
     let s = |v: &Value| v.as_str().map(str::to_string);
     match comp["component"].as_str()? {
-        "Button" => Some(Ok(Resolved {
-            label: s(&comp["label"])?,
-            value: s(&comp["value"])?,
-            requester_only,
-        })),
+        "Button" => {
+            if comp.get("action").is_some() {
+                return None;
+            }
+            let label = s(&comp["label"])?;
+            let value = s(&comp["value"])?;
+            Some(
+                resolve_values(ui, comp, press.values.as_ref()).map(|values| Resolved {
+                    label,
+                    value,
+                    requester_only,
+                    values,
+                }),
+            )
+        }
         "ChoicePicker" => {
+            if press.values.as_ref().is_some_and(|v| !v.is_empty()) {
+                return Some(Err("values"));
+            }
             let Some(want) = press.value.as_deref() else {
                 return Some(Err("value"));
             };
@@ -176,6 +264,7 @@ pub fn resolve(ui: &Value, press: &Press) -> Option<Result<Resolved, &'static st
                     label: s(&o["label"])?,
                     value: want.to_string(),
                     requester_only,
+                    values: None,
                 }),
                 None => Err("value"),
             })
@@ -219,8 +308,8 @@ pub(crate) const CHAIN_SQL: &str = "with recursive w (mid, hop, n) as ( \
          where w.hop < 10) \
      select coalesce(max(n), 0)::int8 from w";
 
-const CLICK_INSERT_SQL: &str = "insert into message_ui_action (message_id, component_id, actor_id, ui_rev, label, value, line_message_id) \
-     values ($1::uuid, $2, $3::uuid, $4, $5, $6, $7::uuid) \
+const CLICK_INSERT_SQL: &str = "insert into message_ui_action (message_id, component_id, actor_id, ui_rev, label, value, line_message_id, values) \
+     values ($1::uuid, $2, $3::uuid, $4, $5, $6, $7::uuid, $8::jsonb) \
      on conflict (message_id, component_id, actor_id, ui_rev) do nothing returning id::text";
 
 /// 커밋 앞 같은 tx: 누름 행 → 줄의 principal(위임 키는 찍지 않는다) → 그린 에이전트 inbox `ui_action` → 깨움 행.
@@ -232,6 +321,7 @@ struct Stamp {
     ui_rev: i64,
     label: String,
     value: String,
+    values: Option<Map<String, Value>>,
     agent: String,
 }
 
@@ -251,6 +341,11 @@ impl BeforeCommit for Stamp {
                 .bind(&self.label)
                 .bind(&self.value)
                 .bind(line_id)
+                .bind(
+                    self.values
+                        .as_ref()
+                        .map(|v| Value::Object(v.clone()).to_string()),
+                )
                 .fetch_optional(&mut **tx)
                 .await?;
             if inserted.is_none() {
@@ -414,17 +509,20 @@ pub async fn press(State(st): State<AppState>, Path(id): Path<String>, req: Requ
         implicit_ok: false,
     };
     let mut meta = Map::new();
-    meta.insert(
-        "uiAction".into(),
-        json!({
-            "messageId": id,
-            "componentId": press.component_id,
-            "label": resolved.label,
-            "value": resolved.value,
-            "uiRev": rev,
-            "agentId": agent,
-        }),
-    );
+    let mut ui_action = json!({
+        "messageId": id,
+        "componentId": press.component_id,
+        "label": resolved.label,
+        "value": resolved.value,
+        "uiRev": rev,
+        "agentId": agent,
+    });
+    // v10 — 다시 잰 입력 값. 에이전트가 받는 `{messageId, componentId, label, value, values}` 의 `values` 이고, 채널을 보는
+    // 사람(이 줄을 보는 범위)에게 보인다.
+    if let Some(v) = &resolved.values {
+        ui_action["values"] = Value::Object(v.clone());
+    }
+    meta.insert("uiAction".into(), ui_action);
     meta.insert(
         "i18n".into(),
         json!({ "key": "uiAction.pressed", "args": { "label": resolved.label } }),
@@ -442,6 +540,7 @@ pub async fn press(State(st): State<AppState>, Path(id): Path<String>, req: Requ
         ui_rev: rev,
         label: resolved.label.clone(),
         value: resolved.value.clone(),
+        values: resolved.values.clone(),
         agent: agent.clone(),
     };
     let origin = Origin {
@@ -514,6 +613,7 @@ mod tests {
             component_id: c.into(),
             value: v.map(str::to_string),
             ui_rev: 0,
+            values: None,
         }
     }
 
@@ -546,7 +646,8 @@ mod tests {
             Ok(Press {
                 component_id: "b".into(),
                 value: None,
-                ui_rev: 0
+                ui_rev: 0,
+                values: None,
             })
         );
         assert_eq!(
@@ -562,6 +663,99 @@ mod tests {
             ok(json!({"componentId":"b","uiRev":0,"value":"x".repeat(33)})),
             Err("value")
         );
+    }
+
+    fn form_ui() -> Value {
+        json!([
+            {"version":"1.0","createSurface":{"surfaceId":"s","catalogId":crate::core::a2ui_check::CATALOG_ID}},
+            {"version":"1.0","updateComponents":{"surfaceId":"s","components":[
+                {"id":"root","component":"Column","children":["name","agree","n","when","go","link"]},
+                {"id":"name","component":"TextField","label":"Name","value":{"path":"/f/name"},"maxLength":5},
+                {"id":"agree","component":"CheckBox","label":"Agree","value":{"path":"/f/agree"}},
+                {"id":"n","component":"Slider","label":"N","value":{"path":"/f/n"},"min":0,"max":10,"step":2},
+                {"id":"when","component":"DateTimeInput","label":"When","value":{"path":"/f/when"},"min":"2026-01-01"},
+                {"id":"go","component":"Button","label":"Send","value":"send","context":{
+                    "name":{"path":"/f/name"},"agree":{"path":"/f/agree"},"n":{"path":"/f/n"},"when":{"path":"/f/when"}}},
+                {"id":"link","component":"Button","label":"Docs","action":{"functionCall":{"call":"openUrl","args":{"url":"https://example.com"}}}}
+            ]}}
+        ])
+    }
+    fn press_values(c: &str, v: Value) -> Press {
+        let Value::Object(m) = v else { panic!() };
+        Press {
+            component_id: c.into(),
+            value: None,
+            ui_rev: 0,
+            values: Some(m),
+        }
+    }
+
+    /// v10 — values 는 저장된 Button context 키 안이고, 값은 저장된 입력 모양으로 다시 잰다.
+    #[test]
+    fn resolve_rechecks_values_against_stored_inputs() {
+        let form = form_ui();
+        assert_eq!(crate::core::a2ui_check::check_ui(&form), Ok(()));
+        // 맞는 값 — 빠진 키는 null 로 채운다.
+        let r = resolve(
+            &form,
+            &press_values("go", json!({"name":"Kim","agree":true,"n":4})),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            Value::Object(r.values.unwrap()),
+            json!({"name":"Kim","agree":true,"n":4,"when":null})
+        );
+        assert_eq!(r.value, "send");
+        let bad = |v: Value| resolve(&form, &press_values("go", v));
+        // 남는 키
+        assert_eq!(bad(json!({"name":"Kim","admin":true})), Some(Err("values")));
+        // 범위 밖·눈금 밖·날짜 범위 밖
+        assert_eq!(bad(json!({"n":12})), Some(Err("values")));
+        assert_eq!(bad(json!({"n":3})), Some(Err("values")));
+        assert_eq!(bad(json!({"when":"2025-12-31"})), Some(Err("values")));
+        // 너무 긺(maxLength 5)
+        assert_eq!(bad(json!({"name":"abcdef"})), Some(Err("values")));
+        // 틀린 형
+        assert_eq!(bad(json!({"agree":"yes"})), Some(Err("values")));
+        assert_eq!(bad(json!({"n":"4"})), Some(Err("values")));
+        // context 없는 버튼·ChoicePicker 에 values 는 거절
+        assert_eq!(
+            resolve(&ui(), &press_values("b", json!({"x":1}))),
+            Some(Err("values"))
+        );
+        assert_eq!(
+            resolve(
+                &ui(),
+                &Press {
+                    value: Some("a".into()),
+                    ..press_values("p", json!({"x":1}))
+                }
+            ),
+            Some(Err("values"))
+        );
+        // 링크 버튼은 서버로 누르지 않는다.
+        assert_eq!(resolve(&form, &press("link", None)), None);
+    }
+
+    #[test]
+    fn parse_press_values_shape() {
+        let ok = |v: Value| parse_press(&Body::Json(v));
+        let got = ok(
+            json!({"componentId":"go","uiRev":0,"values":{"a":"x\ny","b":true,"c":1.5,"d":null}}),
+        )
+        .unwrap();
+        assert_eq!(got.values.unwrap().len(), 4);
+        let bad = |values: Value| ok(json!({"componentId":"go","uiRev":0,"values":values}));
+        assert_eq!(bad(json!({"a":"x".repeat(1001)})), Err("values"));
+        assert!(bad(json!({"a":"x".repeat(1000)})).is_ok());
+        assert_eq!(bad(json!({"a":"bell\u{7}"})), Err("values"));
+        assert_eq!(bad(json!({"a":[1]})), Err("values"));
+        assert_eq!(bad(json!({"a":{"b":1}})), Err("values"));
+        assert_eq!(bad(json!({"Bad":1})), Err("values"));
+        assert_eq!(bad(json!("x")), Err("values"));
+        let eleven: Map<String, Value> = (0..11).map(|i| (format!("k{i}"), json!(i))).collect();
+        assert_eq!(bad(Value::Object(eleven)), Err("values"));
     }
 
     /// 조건 13 — 라벨이 멘션·링크·코드로 풀리지 않는다.

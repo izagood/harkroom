@@ -66,15 +66,20 @@ pub fn ui_action_wake(mention: &Value) -> Option<UiActionWake> {
     }
     let ua = meta.get("uiAction")?.as_object()?;
     let pick = |k: &str| ua.get(k).and_then(Value::as_str).unwrap_or_default();
-    let data = serde_json::json!({
+    let mut data = serde_json::json!({
         "messageId": pick("messageId"),
         "componentId": pick("componentId"),
         "label": pick("label"),
         "value": pick("value"),
-    })
-    .to_string()
-    .replace('<', "\\u003c")
-    .replace('>', "\\u003e");
+    });
+    // 카탈로그 v10: 입력칸 값(`values`) — 서버가 저장된 그림의 입력 제약으로 다시 검사한 것만 실린다.
+    if let Some(values) = ua.get("values").filter(|v| v.is_object()) {
+        data["values"] = values.clone();
+    }
+    let data = data
+        .to_string()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e");
     Some(UiActionWake {
         by: by(),
         data,

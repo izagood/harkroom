@@ -9,7 +9,7 @@ import 'package:harkroom/a2ui/a2ui_check.dart';
 import 'package:harkroom/api/models.dart';
 import 'package:harkroom/a2ui/a2ui_view.dart';
 import 'package:harkroom/a2ui/a2ui_v9.dart';
-import 'package:harkroom/a2ui/card_ui_view.dart' show cardAgentDrawable;
+import 'package:harkroom/a2ui/card_ui_view.dart' show cardAgentDrawable, cardUsesV10;
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/theme.dart';
 import 'package:harkroom/ui/tokens.dart';
@@ -70,6 +70,7 @@ void main() {
     expect(harkroomA2uiComponents, [
       'Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist', 'Row', 'Divider', 'Card', 'Image',
       'List', 'Tabs', 'Modal', 'Icon', 'Video', 'AudioPlayer', // v9
+      'CheckBox', 'TextField', 'DateTimeInput', 'Slider', // v10
     ]);
     expect(a2uiTiers['server_choice'], isNot(contains('Checklist')));
     expect(a2uiTiers['server_grant'], isNot(contains('Checklist')));
@@ -86,6 +87,29 @@ void main() {
       {'id': 'root', 'component': 'Checklist', 'items': [{'id': 'a', 'label': 'A'}, {'id': 'a', 'label': 'B'}]},
     ]));
     expect((dup.code, dup.id), ('duplicate_option', 'root'));
+  });
+
+  test('v10 — 서버 층 답 상자 TextField 는 바인딩 없이 지나고, 에이전트 층은 value {path} 필수', () {
+    final ask = _ui([
+      {'id': 'root', 'component': 'Column', 'children': ['tf']},
+      {'id': 'tf', 'component': 'TextField', 'label': 'Answer'},
+    ]);
+    expect(checkUiForTier(ask, 'server_choice').ok, isTrue);
+    final r = checkUi(ask);
+    expect((r.code, r.id), ('bad_binding', 'tf'));
+    final bound = _ui([
+      {'id': 'root', 'component': 'Column', 'children': ['tf']},
+      {'id': 'tf', 'component': 'TextField', 'label': 'Answer', 'value': {'path': '/a'}},
+    ]);
+    expect(checkUi(bound).ok, isTrue);
+  });
+
+  test('v10 — B 틀은 바인딩·함수 쓰는 Text·Button 을 그리지 않는다(R2m 전)', () {
+    expect(cardUsesV10({'component': 'Text', 'text': 'x'}), isFalse);
+    expect(cardUsesV10({'component': 'Text', 'text': {'path': '/a'}}), isTrue);
+    expect(cardUsesV10({'component': 'Button', 'label': 'B', 'value': 'v'}), isFalse);
+    expect(cardUsesV10({'component': 'Button', 'label': 'B', 'action': {}}), isTrue);
+    expect(cardUsesV10({'component': 'Button', 'label': 'B', 'value': 'v', 'context': {}}), isTrue);
   });
 
   test('cases.json 표가 Dart 검증기와 맞다(코드까지)', () {
@@ -508,7 +532,13 @@ bool _hasPress(Map c) {
 }
 
 /// 이 앱이 아직 못 그리는 컴포넌트(계약에는 있음)를 쓴 사례. 렌더러가 들어오면 [cardAgentDrawable] 에 이름이 더해져 빠진다.
+/// v10 Text `{path}` 바인딩도 렌더러(R2m) 전까지는 그리지 않는다(라이브러리가 값 없는 경로를 거절한다).
 bool _usesUndrawable(Map c) {
   final comps = (((c['ui'] as List)[1] as Map)['updateComponents'] as Map)['components'] as List;
-  return comps.any((x) => x is Map && !cardAgentDrawable.contains(x['component']));
+  return comps.any(
+    (x) =>
+        x is Map &&
+        (!cardAgentDrawable.contains(x['component']) ||
+            (x['component'] == 'Text' && x['text'] is Map && (x['text'] as Map).containsKey('path'))),
+  );
 }

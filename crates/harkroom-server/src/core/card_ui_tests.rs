@@ -222,10 +222,12 @@ fn attach_never_writes_ui() {
 
 #[test]
 fn agent_tier_refuses_server_trees() {
+    // ask 트리의 서버 층 컴포넌트는 TextField 뿐이다 — v10 부터 에이전트 층에도 있어서, 바인딩 없는 ask 꼴은
+    // 층(`unsupported`)이 아니라 `bad_binding` 으로 거절된다. 서버 트리를 에이전트 층으로 재는 실수는 여전히 빨갛다.
     let t = project_card_ui(&ask_meta(), Some(ORIGIN_SERVER_CHOICE)).unwrap();
     assert_eq!(
         check_ui_tier(&t, UiTier::Agent).unwrap_err().code,
-        "unsupported"
+        "bad_binding"
     );
     assert_eq!(
         a2ui_check::assert_server_tree(&t, UiUse::Agent)

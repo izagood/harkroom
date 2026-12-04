@@ -26,6 +26,13 @@ import {
   A2UI_TIERS,
   A2UI_TIER_NAMES,
   A2UI_UI_MAX_BYTES,
+  A2UI_TEXT_FIELD_VARIANTS,
+  A2UI_FUNCTION_NAMES,
+  A2UI_INPUT_COMPONENTS,
+  A2UI_BINDING_PATH_RE,
+  a2uiDateTimeFormat,
+  checkDataModel,
+  formatStringSlotsOk,
   HARKROOM_A2UI_CATALOG_ID,
   HARKROOM_A2UI_COMPONENTS,
   checkUiSize,
@@ -61,7 +68,8 @@ const table = JSON.parse(readFileSync(join(A2UI_DIR, 'cases.json'), 'utf8')) as 
 };
 
 // strict: 스키마에 오타(모르는 키워드)가 있으면 컴파일에서 죽는다 — 조용히 무시되는 규칙을 막는다.
-const ajv = new Ajv2020({ strict: true, allErrors: false });
+// strictTuples off: v10 payload is 2 or 3 messages (the third, updateDataModel, is optional), which strict tuples forbid.
+const ajv = new Ajv2020({ strict: true, strictTuples: false, allErrors: false });
 ajv.addKeyword('x-harkroom-catalog');
 ajv.addKeyword('x-harkroom-tiers');
 const validateSchema = ajv.compile(schema);
@@ -87,7 +95,7 @@ function judge(ui: unknown, tier: A2uiTier = 'agent'): { valid: true } | { valid
   const t = checkUiTier(ui, tier);
   if (!t.ok) return { valid: false, code: t.code };
   if (!validateSchema(ui)) return { valid: false, code: 'schema' };
-  const r = checkUiStructure(ui as HarkroomUiPayload);
+  const r = checkUiStructure(ui as HarkroomUiPayload, tier);
   return r.ok ? { valid: true } : { valid: false, code: r.code };
 }
 
@@ -126,6 +134,13 @@ describe('a2ui catalog v1 — cases.json', () => {
         'label_chars',
         'duplicate_option',
         'bad_link',
+        'bad_binding',
+        'bad_function',
+        'bad_data_model',
+        'bad_input',
+        'unbound_context',
+        'too_many_inputs',
+        'too_many_regex',
       ].sort(),
     );
   });
@@ -148,7 +163,7 @@ describe('a2ui catalog v1 — cases.json', () => {
 describe('a2ui tiers — security B1 (agent entrance is an allowlist)', () => {
   const serverOnly = HARKROOM_A2UI_COMPONENTS.filter((n) => !(A2UI_AGENT_COMPONENTS as readonly string[]).includes(n));
 
-  it('the agent tier is the six v2 components plus v5 Checklist, v6 Row, v7 Divider·Card, v8 Image and the v9 basic-catalog six, pinned (growing it is a security decision)', () => {
+  it('the agent tier is the six v2 components plus v5 Checklist, v6 Row, v7 Divider·Card, v8 Image the v9 basic-catalog six and the v10 inputs, pinned (growing it is a security decision)', () => {
     expect([...A2UI_AGENT_COMPONENTS]).toEqual([
       'Column',
       'Text',
@@ -167,8 +182,12 @@ describe('a2ui tiers — security B1 (agent entrance is an allowlist)', () => {
       'Icon',
       'Video',
       'AudioPlayer',
+      'CheckBox',
+      'TextField',
+      'DateTimeInput',
+      'Slider',
     ]);
-    expect(serverOnly).toEqual(['TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect']);
+    expect(serverOnly).toEqual(['BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect']);
   });
 
   it('tiers in the code and in the schema are the same allowlists, and every tier name is known', () => {
@@ -215,7 +234,11 @@ describe('a2ui tiers — tier-cases.json (server-built trees)', () => {
 
   it('every valid server tree is refused at the agent entrance (it can never be posted by an agent)', () => {
     for (const c of tierTable.cases.filter((x) => x.valid && x.name !== 'choice-plan-start')) {
-      expect(judge(c.ui, 'agent'), c.name).toEqual({ valid: false, code: 'unsupported' });
+      // v10: TextField is in the agent tier, so a tree whose only server-form piece is the ask TextField (no value
+      // binding) is refused by the structure check instead (bad_binding).
+      const comps = (c.ui as HarkroomUiPayload)[1].updateComponents.components;
+      const outside = comps.some((x) => !(A2UI_AGENT_COMPONENTS as readonly string[]).includes(x.component));
+      expect(judge(c.ui, 'agent'), c.name).toEqual({ valid: false, code: outside ? 'unsupported' : 'bad_binding' });
     }
   });
 
@@ -296,10 +319,15 @@ describe('a2ui catalog v1 — the three pieces agree', () => {
     for (const name of ['Button', 'ChoicePicker', 'TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect', 'Checklist']) {
       const keys = Object.keys(schema.$defs[name].properties).sort();
       expect(schema.$defs[name].additionalProperties, name).toBe(false);
+      // v10 opens exactly these: Button `action` (openUrl link form) and `checks`, TextField `variant` and `checks`.
+      const opened: Record<string, string[]> = { Button: ['action', 'checks'], TextField: ['variant', 'checks'] };
       for (const banned of ['action', 'functionCall', 'child', 'checks', 'variant', 'userMessage', 'recordRef', 'url', 'href', 'path']) {
+        if (opened[name]?.includes(banned)) continue;
         expect(keys, `${name}.${banned}`).not.toContain(banned);
       }
     }
+    expect(Object.keys(schema.$defs.Button.properties.action.properties)).toEqual(['functionCall']);
+    expect(schema.$defs.TextField.properties.variant.enum).toEqual([...A2UI_TEXT_FIELD_VARIANTS]);
     expect(schema.$defs.actionLabel).toMatchObject({ type: 'string', minLength: 1, maxLength: 40 });
     expect(schema.$defs.actionValue.pattern).toBe('^[a-z0-9_-]{1,32}$');
     expect(schema.$defs.allowedClickers.enum).toEqual(['thread_viewers', 'requester']);
@@ -560,5 +588,39 @@ describe('a2ui v8 Image (A2UI v1.0 basic catalog Image, attachment id instead of
     expect(A2UI_TIERS.server_choice).not.toContain('Image');
     expect(A2UI_TIERS.server_grant).not.toContain('Image');
     expect(A2UI_PRESS_ROUTES.some((r) => r.component === 'Image')).toBe(false);
+  });
+});
+
+describe('a2ui catalog v10 — inputs, bindings, functions', () => {
+  it('14 functions, 4 inputs, all inputs in the agent tier', () => {
+    expect(A2UI_FUNCTION_NAMES).toHaveLength(14);
+    for (const n of A2UI_INPUT_COMPONENTS) expect(A2UI_AGENT_COMPONENTS as readonly string[]).toContain(n);
+  });
+
+  it('binding path rule', () => {
+    for (const ok of ['/a', '/form/note', '/a/b/c/d', '/A_b-9']) expect(A2UI_BINDING_PATH_RE.test(ok), ok).toBe(true);
+    for (const bad of ['', '/', 'a', '/a/', '/a/b/c/d/e', '/a~1b', '/a b', `/${'x'.repeat(33)}`]) expect(A2UI_BINDING_PATH_RE.test(bad), bad).toBe(false);
+  });
+
+  it('formatString slots are ${/path} only', () => {
+    expect(formatStringSlotsOk('n = ${/form/n}, m = ${/m}')).toBe(true);
+    expect(formatStringSlotsOk('no slots')).toBe(true);
+    expect(formatStringSlotsOk('${1+1}')).toBe(false);
+    expect(formatStringSlotsOk('${/a')).toBe(false);
+  });
+
+  it('DateTimeInput formats follow the enable flags', () => {
+    expect(a2uiDateTimeFormat(true, false)?.test('2026-02-28')).toBe(true);
+    expect(a2uiDateTimeFormat(false, true)?.test('23:59')).toBe(true);
+    expect(a2uiDateTimeFormat(false, true)?.test('24:00')).toBe(false);
+    expect(a2uiDateTimeFormat(true, true)?.test('2026-02-28T09:30')).toBe(true);
+    expect(a2uiDateTimeFormat(false, false)).toBeNull();
+  });
+
+  it('data model: objects only, depth 4, finite numbers', () => {
+    expect(checkDataModel({ a: { b: { c: { d: 1 } } } })).toBe(true);
+    expect(checkDataModel({ a: { b: { c: { d: { e: 1 } } } } })).toBe(false);
+    expect(checkDataModel({ a: Number.POSITIVE_INFINITY })).toBe(false);
+    expect(checkDataModel([])).toBe(false);
   });
 });

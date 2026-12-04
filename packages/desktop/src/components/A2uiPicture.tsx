@@ -51,7 +51,8 @@ import { A2uiAudio, A2uiAuthor, A2uiIcon, A2uiListBox, A2uiModalBox, A2uiTabsBox
  * 이어진 같은 성격은 한 덩이, 덩이 사이 12px. 판정 표는 `cases.json` 의 `shapes`(모바일과 같은 표).
  */
 
-const ajv = new Ajv2020({ strict: true, allErrors: false });
+// v10: 메시지 수 2~3 (prefixItems 3칸 + minItems 2) — strict 의 「튜플은 길이 고정」 규칙만 끈다(shared 시험과 같다).
+const ajv = new Ajv2020({ strict: true, strictTuples: false, allErrors: false });
 ajv.addKeyword('x-harkroom-catalog');
 ajv.addKeyword('x-harkroom-tiers');
 const validateSchema = ajv.compile(catalogSchema);
@@ -97,7 +98,8 @@ export function judgeTree(ui: unknown, tier: A2uiTier): UiVerdict {
   if (!tc.ok) return { ok: false, code: tc.code, unknownComponent: findUnknownComponent(ui) };
   if (!validateSchema(ui)) return { ok: false, code: 'schema' };
   const payload = ui as HarkroomUiPayload;
-  const r = checkUiStructure(payload);
+  // v10: 입력 바인딩 규칙은 층마다 다르다(server_choice 의 답 칸 TextField 는 {path} 가 없다).
+  const r = checkUiStructure(payload, tier);
   if (!r.ok) return { ok: false, code: r.code };
   const byId = new Map<string, A2uiComponent>();
   for (const c of payload[1].updateComponents.components) byId.set(c.id, c);

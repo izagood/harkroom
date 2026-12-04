@@ -942,3 +942,137 @@ async fn card_projection_is_read_only_and_not_pressable() {
             .unwrap();
     assert_eq!(clicks, 0, "no press row for a card message");
 }
+
+/// v10 입력 값 — Button `context` 가 묶은 입력 값을 `values` 로 누르면 저장된 `ui` 로 다시 재서 받고(누름 행 `values`·
+/// `meta.uiAction.values`), 남는 키·범위 밖·너무 긴 글·틀린 형은 400, 링크 Button(`action`)은 404 다.
+#[tokio::test]
+async fn press_values_end_to_end() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let write_url = std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or(url.clone());
+    let write = PgPool::connect(&write_url).await.unwrap();
+    let t = format!("uv{}", std::process::id());
+    let owner = account(&admin, &format!("{t}-owner"), "human").await;
+    let agent = account(&admin, &format!("{t}-bot"), "agent").await;
+    sqlx::query(
+        "insert into agent_config(account_id, invoke_scope, owner_account_id) values ($1::uuid, 'owner', $2::uuid)",
+    )
+    .bind(&agent)
+    .bind(&owner)
+    .execute(&admin)
+    .await
+    .unwrap();
+    let ch: String = sqlx::query_scalar(
+        "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'public', $2::uuid) returning id::text",
+    )
+    .bind(format!("{t}-ch"))
+    .bind(&owner)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    for a in [&owner, &agent] {
+        sqlx::query(
+            "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+        )
+        .bind(&ch)
+        .bind(a)
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
+    let ui = serde_json::json!([
+        {"version":"1.0","createSurface":{"surfaceId":"s","catalogId":harkroom_server::core::a2ui_check::CATALOG_ID}},
+        {"version":"1.0","updateComponents":{"surfaceId":"s","components":[
+            {"id":"root","component":"Column","children":["name","agree","n","go","link"]},
+            {"id":"name","component":"TextField","label":"Name","value":{"path":"/f/name"},"maxLength":10},
+            {"id":"agree","component":"CheckBox","label":"Agree","value":{"path":"/f/agree"}},
+            {"id":"n","component":"Slider","label":"N","value":{"path":"/f/n"},"min":0,"max":10,"step":1},
+            {"id":"go","component":"Button","label":"Send","value":"send","context":{
+                "name":{"path":"/f/name"},"agree":{"path":"/f/agree"},"n":{"path":"/f/n"}}},
+            {"id":"link","component":"Button","label":"Docs","action":{"functionCall":{"call":"openUrl","args":{"url":"https://example.com"}}}}
+        ]}},
+        {"version":"1.0","updateDataModel":{"surfaceId":"s","path":"/","value":{"f":{"name":"","agree":false,"n":5}}}}
+    ]);
+    assert_eq!(harkroom_server::core::a2ui_check::check_ui(&ui), Ok(()));
+    let pic: String = sqlx::query_scalar(
+        "insert into message(channel_id, author_id, body, kind, ui) values ($1::uuid, $2::uuid, 'form', 'user', $3) returning id::text",
+    )
+    .bind(&ch)
+    .bind(&agent)
+    .bind(&ui)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let state = harkroom_server::routes::AppState {
+        pool: admin.clone(),
+        write: Some(write),
+        trust: Default::default(),
+        cors: std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+        metrics_token: harkroom_server::auth::MetricsToken::from_env_value(None),
+    };
+    let app = harkroom_server::routes::router(state, &[]);
+    let base = format!("http://{}", common::serve(app).await);
+    let me = session(&admin, &owner, &format!("{t}-own-sess")).await;
+
+    // 거절 — 남는 키 · 범위 밖 · 너무 긴 글 · 틀린 형 · 제어 글자. 행은 생기지 않는다.
+    for bad in [
+        r#"{"componentId":"go","uiRev":0,"values":{"name":"Kim","admin":true}}"#,
+        r#"{"componentId":"go","uiRev":0,"values":{"n":11}}"#,
+        r#"{"componentId":"go","uiRev":0,"values":{"n":2.5}}"#,
+        r#"{"componentId":"go","uiRev":0,"values":{"name":"abcdefghijk"}}"#,
+        r#"{"componentId":"go","uiRev":0,"values":{"agree":"yes"}}"#,
+        r#"{"componentId":"go","uiRev":0,"values":{"n":"5"}}"#,
+        r#"{"componentId":"go","uiRev":0,"values":{"name":"a\u0000b"}}"#,
+    ] {
+        let (s, b) = press(&base, &pic, &me, bad).await;
+        assert_eq!(
+            (s, b["error"]["code"].as_str()),
+            (400, Some("invalid_request")),
+            "{bad}: {b}"
+        );
+    }
+    // 링크 Button 은 서버로 누르지 않는다.
+    let (s, _) = press(&base, &pic, &me, r#"{"componentId":"link","uiRev":0}"#).await;
+    assert_eq!(s, 404);
+    let n: i64 =
+        sqlx::query_scalar("select count(*) from message_ui_action where message_id = $1::uuid")
+            .bind(&pic)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(n, 0);
+
+    // 맞는 값 → 201. 빠진 키는 null. 누름 행·meta 에 같은 값.
+    let (s, b) = press(
+        &base,
+        &pic,
+        &me,
+        r#"{"componentId":"go","uiRev":0,"values":{"name":"Kim\nLee","n":7}}"#,
+    )
+    .await;
+    assert_eq!(s, 201, "{b}");
+    let want = serde_json::json!({"name":"Kim\nLee","agree":null,"n":7});
+    let stored: serde_json::Value = sqlx::query_scalar(
+        "select values from message_ui_action where message_id = $1::uuid and component_id = 'go'",
+    )
+    .bind(&pic)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(stored, want);
+    let meta: serde_json::Value = sqlx::query_scalar(
+        "select meta from message where meta ? 'uiAction' and meta->'uiAction'->>'messageId' = $1",
+    )
+    .bind(&pic)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(meta["uiAction"]["values"], want);
+    assert_eq!(meta["uiAction"]["value"], "send");
+    println!(
+        "ui_action values: 201 저장·meta · 400 남는 키·범위·눈금·길이·형·제어 글자 · 404 링크"
+    );
+}
