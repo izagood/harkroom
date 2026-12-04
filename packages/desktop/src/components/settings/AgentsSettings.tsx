@@ -38,7 +38,7 @@ import { AgentGrid } from './AgentGrid';
 import { LocalOperatorRow } from './LocalOperatorRow';
 import { ExtraDevicesSection } from './ExtraDevicesSection';
 import { ModelPicker } from './ModelPicker';
-import { AgentExecCredentials, execHeadKind, execLocalRuns } from './AgentExecCredentials';
+import { AgentExecCredentials, execHeadKind, execLaneUse, type ExecLaneUse } from './AgentExecCredentials';
 import { ExecLaneMoveBand } from './ExecLaneMoveBand';
 import { hasOperatorLocalSurface, listLocalAgents, listLocalMcpServers, setLocalAgent } from '../../lib/operatorLocal';
 import type { SectionId } from './sections';
@@ -340,15 +340,15 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
    */
   const [keyHead, setKeyHead] = useState(false);
   /**
-   * 「배정 기기 로컬」로 도는가(s363 R6c, `execLocalRuns`) — 이 기기의 API 키 설정과 계정 풀 순서는 그때만 쓰인다.
+   * 이 기기의 API 키 설정과 계정 풀 순서가 쓰이는 정도(s363 R6c, `execLaneUse`) — 로컬 줄로 도는 스레드에만 쓰인다.
    * null = 아직 모른다(못 읽음). 모를 때는 「지금 씀」도 「쓰이지 않는다」도 말하지 않는다.
    */
-  const [localRuns, setLocalRuns] = useState<boolean | null>(null);
+  const [laneUse, setLaneUse] = useState<ExecLaneUse | null>(null);
   const headAgentId = selected?.id ?? null;
   const headHarness = selected?.harness ?? null;
   useEffect(() => {
     setKeyHead(false);
-    setLocalRuns(null);
+    setLaneUse(null);
     if (!headAgentId || !headHarness) return;
     let live = true;
     void (async () => {
@@ -356,7 +356,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
         const r = await getController().api.agentExecCredentials(headAgentId);
         if (!live) return;
         setKeyHead(execHeadKind(r.credentials, headHarness) === 'key');
-        setLocalRuns(execLocalRuns(r.configured, r.credentials));
+        setLaneUse(execLaneUse(r.configured, r.credentials));
       } catch { /* 못 읽으면 알약만 빠진다 */ }
     })();
     return () => { live = false; };
@@ -2187,9 +2187,9 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     })}
                   </span>
                 )}
-                {/* API 키로 도는 에이전트의 보라 칩(designer v3 ③) — 이 기기 설정으로 돌거나(로컬로 돌 때만 쓰인다) 목록의 1번이 키 줄일 때.
+                {/* API 키로 도는 에이전트의 보라 칩(designer v3 ③) — 새 스레드가 이 기기 설정으로 돌거나(모를 때 포함) 목록의 1번이 키 줄일 때.
                     격자 카드의 칩은 아직 이 기기 설정만 본다(카드마다 목록을 읽지 않는다). */}
-                {((providerLane.lane && localRuns !== false) || keyHead) && (
+                {((providerLane.lane && (laneUse === 'runs' || laneUse === null)) || keyHead) && (
                   <span data-testid="agent-header-lane" title={providerLane.pending ? t('agents.lane.pending') : undefined}
                     className={`rounded-full bg-surface-lane px-1.5 text-meta font-semibold text-fg-lane ${providerLane.pending ? 'opacity-70' : ''}`}>
                     {/* 대기 중이면 아직 적용 전이다 — 실행 탭을 열지 않아도 알게(designer n13). */}
@@ -2718,7 +2718,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     lane={providerLane}
                     canEdit={myId !== undefined && selected.ownerAccountId === myId}
                     onMoved={() => setExecCredTick((n) => n + 1)}
-                    active={localRuns}
+                    use={laneUse}
                     stdioServers={stdioServers}
                     onOpenPermissions={() => setDetailTab('permissions')}
                   />
@@ -2730,7 +2730,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     harness={selected.harness}
                     canEdit={myId !== undefined && selected.ownerAccountId === myId}
                     laneActive={laneActive}
-                    onHead={(kind, local) => { setKeyHead(kind === 'key'); setLocalRuns(local); }}
+                    onHead={(kind, use) => { setKeyHead(kind === 'key'); setLaneUse(use); }}
                     stdioServers={stdioServers}
                     onOpenPermissions={() => setDetailTab('permissions')}
                   />
@@ -2871,7 +2871,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                       ready={agentPool.ready}
                       onChange={(next) => void agentPool.setChain(next)}
                       locked={poolGate !== null && !poolGateEditable(poolGate)}
-                      bypassed={Boolean(selected) && localRuns === false}
+                      bypassed={selected && laneUse !== null && laneUse !== 'runs' ? laneUse : false}
                     />
                     {poolGate !== null && !poolGateEditable(poolGate) && agentPool.chain.length > 0 && (
                       <PoolGateKept busy={poolGateBusy || !agentPool.ready} onClear={() => void agentPool.setChain([])} />

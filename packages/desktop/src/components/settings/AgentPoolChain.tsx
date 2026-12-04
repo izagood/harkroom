@@ -88,8 +88,10 @@ export function AgentPoolChain({
    * 이 순서가 지금 쓰이지 않는다(s363 R6c) — 자격 목록의 1번이 키 줄·풀 줄이면 러너는 그 줄로 돌고 이 순서를 보지 않는다.
    * 「쓰는 중」·상태 줄·사용량 막대를 걷고(셋 다 "이 순서가 지금 쓰인다"를 말한다) 한 줄로 그렇다고 적는다.
    * `locked` 와 달리 **고칠 수는 있다** — 로컬 줄로 돌아갈 때 쓸 순서를 미리 맞춰 둘 수 있다.
+   * `blocked` 는 목록이 비어 턴이 막힌 때다(1번이 없으니 문구만 다르다). `pinned` 는 새 스레드에는 안 쓰이지만 로컬 줄을
+   * 쓰던 스레드가 계속 이 순서로 도는 때다 — 칩·상태 줄은 그대로 두고 한 줄만 더한다.
    */
-  bypassed?: boolean;
+  bypassed?: false | 'idle' | 'blocked' | 'pinned';
 }) {
   const t = useT();
   const locale = useLocale();
@@ -164,7 +166,7 @@ export function AgentPoolChain({
   /** 상태 줄의 칸 색(designer s3): 평소는 조용히, 뒤 풀로 내려왔으면 경고, 모두 소진·쓸 풀 없음은 위험. */
   let tone: 'quiet' | 'warning' | 'danger' = 'quiet';
   /** 칩·상태 줄·사용량을 그리지 않는 때 — 이 맥에서 안 쓰이거나(locked) 목록의 다른 줄이 먼저다(bypassed). */
-  const idle = locked || bypassed;
+  const idle = locked || bypassed === 'idle' || bypassed === 'blocked';
   if (idle) {
     status = null;
   } else if (!chain.length) {
@@ -218,7 +220,9 @@ export function AgentPoolChain({
         </p>
       )}
       {bypassed && !locked && (
-        <p data-testid="agent-pool-chain-bypassed" className="text-meta text-fg-muted">{t('agents.run.poolChain.bypassed')}</p>
+        <p data-testid="agent-pool-chain-bypassed" className="text-meta text-fg-muted">
+          {t(bypassed === 'blocked' ? 'agents.run.poolChain.bypassedBlocked' : bypassed === 'pinned' ? 'agents.run.poolChain.bypassedPinned' : 'agents.run.poolChain.bypassed')}
+        </p>
       )}
       {chain.length > 0 && (
         <ol className="space-y-1">

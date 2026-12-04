@@ -38,17 +38,40 @@ describe('ExecLaneMoveBand', () => {
 
   it('로컬로 도는 동안(목록 미설정·1번이 로컬 줄)은 띠가 「지금 씀」을 단다', () => {
     setController(new Controller(fakeApi({})));
-    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={() => {}} active />);
+    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={() => {}} use="runs" />);
     expect(screen.getByTestId('exec-lane-in-use').textContent).toBe('지금 씀');
     expect(screen.getByTestId('exec-lane-body').textContent).toContain('지금은 이 기기에서만 이 설정으로 돈다');
   });
 
   it('1번이 키 줄·풀 줄이면 쓰이지 않는다고 적는다 — 「지금 씀」·stdio 경고 없음(s363 R6c)', () => {
     setController(new Controller(fakeApi({})));
-    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={() => {}} active={false} stdioServers={['local-files']} />);
+    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={() => {}} use="idle" stdioServers={['local-files']} />);
     expect(screen.queryByTestId('exec-lane-in-use')).toBeNull();
     expect(screen.getByTestId('exec-lane-body').textContent).toContain('지금은 쓰이지 않는다');
     expect(screen.getByTestId('exec-lane-band').textContent).toContain('목록 끝에 넣고');
+    expect(screen.queryByTestId('exec-lane-stdio-warn')).toBeNull();
+  });
+
+  it('로컬 줄이 1번이 아니어도 목록에 남아 있으면 stdio 경고를 그대로 세운다 — 그 줄을 쓰던 스레드는 이 설정으로 돈다', () => {
+    setController(new Controller(fakeApi({})));
+    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={() => {}} use="pinned" stdioServers={['local-files']} />);
+    expect(screen.queryByTestId('exec-lane-in-use')).toBeNull();
+    const body = screen.getByTestId('exec-lane-body').textContent ?? '';
+    expect(body).toContain('새 스레드에는 쓰이지 않는다');
+    expect(body).toContain('계속 이 설정으로 돈다');
+    expect(screen.getByTestId('exec-lane-band').textContent).toContain('목록 끝에 넣고');
+    expect(screen.getByTestId('exec-lane-stdio-warn').textContent).toContain('local-files');
+  });
+
+  it('설정했는데 빈 목록(막힘)이면 1번을 말하지 않는다 — 옮긴 줄이 1번이 된다고 적는다', () => {
+    setController(new Controller(fakeApi({})));
+    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={laneState()} canEdit onMoved={() => {}} use="blocked" stdioServers={['local-files']} />);
+    expect(screen.queryByTestId('exec-lane-in-use')).toBeNull();
+    const text = screen.getByTestId('exec-lane-band').textContent ?? '';
+    expect(text).toContain('턴이 막혀 있다');
+    expect(text).toContain('목록 1번에 두고');
+    expect(text).not.toContain('1번이 먼저다');
+    expect(text).not.toContain('목록 끝에');
     expect(screen.queryByTestId('exec-lane-stdio-warn')).toBeNull();
   });
 
@@ -78,7 +101,7 @@ describe('ExecLaneMoveBand', () => {
     const lane = laneState({ save: vi.fn(async () => { order.push('clear'); }) });
     const onMoved = vi.fn();
     // 화면이 「지금 씀」이라 알고 있어도(active) 옮길 때 다시 읽은 목록이 순서를 정한다.
-    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={lane} canEdit onMoved={onMoved} active />);
+    render(<ExecLaneMoveBand agentId="a1" harness="claude-code" lane={lane} canEdit onMoved={onMoved} use="runs" />);
     fireEvent.click(screen.getByTestId('exec-lane-move'));
     await waitFor(() => expect(onMoved).toHaveBeenCalled());
     expect(api.allowAgentExecCredential).toHaveBeenCalledWith('a1', 'c1');

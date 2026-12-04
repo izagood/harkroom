@@ -60,13 +60,28 @@ export function execLocalRuns(configured: boolean, allowed: readonly ExecCredent
   return !configured || headRow(allowed)?.kind === 'local';
 }
 
+/**
+ * 이 기기의 API 키 설정·계정 풀 순서가 쓰이는 정도. `execLocalRuns` 는 **새 스레드**가 무엇으로 도는지만 말한다 —
+ * 스레드는 처음 고른 줄을 계속 쓰므로, 로컬 줄이 목록에 남아 있으면 1번이 아니어도 그 줄로 도는 스레드가 있을 수 있다.
+ * - `runs`: 새 스레드도 로컬로 돈다(미설정이거나 1번이 로컬 줄)
+ * - `pinned`: 새 스레드는 1번 줄로 돌지만 로컬 줄이 목록에 있다 — 로컬 줄을 쓰던 스레드는 계속 기기 설정으로 돈다
+ * - `blocked`: 설정했는데 목록이 비었다 — 턴이 막혀 있고 기기 설정으로 대신 돌지 않는다
+ * - `idle`: 로컬 줄이 목록에 없다 — 어느 스레드도 기기 설정을 쓰지 않는다
+ */
+export type ExecLaneUse = 'runs' | 'pinned' | 'blocked' | 'idle';
+export function execLaneUse(configured: boolean, allowed: readonly ExecCredentialRow[]): ExecLaneUse {
+  if (execLocalRuns(configured, allowed)) return 'runs';
+  if (allowed.length === 0) return 'blocked';
+  return allowed.some((r) => r.kind === 'local') ? 'pinned' : 'idle';
+}
+
 export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = false, onHead, stdioServers = [], onOpenPermissions }: {
   agentId: string; harness: string; canEdit: boolean;
   /**
-   * 목록을 읽거나 고칠 때마다 지금 쓰이는 줄의 종류(`execHeadKind`)와 로컬로 도는지(`execLocalRuns`)를 알린다.
+   * 목록을 읽거나 고칠 때마다 지금 쓰이는 줄의 종류(`execHeadKind`)와 기기 설정이 쓰이는 정도(`execLaneUse`)를 알린다.
    * 못 읽으면 둘 다 null — 부모는 모르는 것으로 다룬다.
    */
-  onHead?: (kind: ExecCredentialRow['kind'] | null, localRuns: boolean | null) => void;
+  onHead?: (kind: ExecCredentialRow['kind'] | null, laneUse: ExecLaneUse | null) => void;
   /** 이 에이전트에 붙은 외부 stdio MCP 이름 — 키 줄로 돌 때 그 자식 프로세스에도 키가 넘어가므로 경고에 띄운다. */
   stdioServers?: readonly string[];
   onOpenPermissions?: () => void;
@@ -102,7 +117,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   useEffect(() => {
     if (data === null) return;
     if (data === 'error') onHead?.(null, null);
-    else onHead?.(execHeadKind(data.allowed, harness), execLocalRuns(data.configured, data.allowed));
+    else onHead?.(execHeadKind(data.allowed, harness), execLaneUse(data.configured, data.allowed));
     // onHead 는 부모가 매 렌더 새로 만들 수 있다 — 목록이 바뀔 때만 알린다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, harness]);

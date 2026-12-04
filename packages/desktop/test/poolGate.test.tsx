@@ -157,7 +157,7 @@ describe('AgentPoolChain — 목록의 다른 줄이 먼저(s363 R6c)', () => {
   it('「쓰는 중」·상태 줄을 걷고 쓰이지 않는다고 적는다 — 순서는 고칠 수 있다', () => {
     const onChange = vi.fn();
     render(<AgentPoolChain chain={['work', 'personal']} pools={['work', 'personal', 'spare']} defaultPool="work"
-      state={null} ready onChange={onChange} bypassed />);
+      state={null} ready onChange={onChange} bypassed="idle" />);
     expect(screen.getByTestId('agent-pool-chain-bypassed').textContent).toContain('지금은 쓰이지 않는다');
     for (const pool of ['work', 'personal']) {
       expect(screen.getByTestId(`agent-pool-chain-chip-${pool}`).textContent).toBe('쓰이지 않음');
@@ -166,6 +166,20 @@ describe('AgentPoolChain — 목록의 다른 줄이 먼저(s363 R6c)', () => {
     expect(screen.queryByTestId('agent-pool-chain-status')).toBeNull();
     fireEvent.click(screen.getByLabelText(/personal.*위로|위로.*personal/));
     expect(onChange).toHaveBeenCalledWith(['personal', 'work']);
+  });
+
+  it('빈 목록(막힘)이면 1번을 말하지 않는다', () => {
+    render(<AgentPoolChain chain={['work']} pools={['work']} defaultPool="work" state={null} ready onChange={() => {}} bypassed="blocked" />);
+    const note = screen.getByTestId('agent-pool-chain-bypassed').textContent ?? '';
+    expect(note).toContain('고른 줄로만 돈다');
+    expect(note).not.toContain('1번');
+    expect(screen.getByTestId('agent-pool-chain-chip-work').textContent).toBe('쓰이지 않음');
+  });
+
+  it('로컬 줄을 쓰던 스레드가 남을 수 있으면 「쓰이지 않음」으로 걷지 않고 한 줄만 더한다', () => {
+    render(<AgentPoolChain chain={['work']} pools={['work']} defaultPool="work" state={null} ready onChange={() => {}} bypassed="pinned" />);
+    expect(screen.getByTestId('agent-pool-chain-bypassed').textContent).toContain('계속 이 순서로 돈다');
+    expect(screen.queryByText('쓰이지 않음')).toBeNull();
   });
 });
 

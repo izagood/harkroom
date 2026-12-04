@@ -140,19 +140,19 @@ describe('AgentExecCredentials', () => {
       };
       const keyFirst = mount([{ ...K1, position: 0, isDefault: true }, { ...P1, position: 1 }]);
       expect((await screen.findByTestId('exec-credentials-stdio-warn')).textContent).toContain('files');
-      expect(keyFirst).toHaveBeenLastCalledWith('key', false);
+      expect(keyFirst).toHaveBeenLastCalledWith('key', 'idle');
       expect(screen.getByTestId('exec-credentials-stdio-warn').getAttribute('role')).toBeNull();
       cleanup();
       // 풀 줄이 1번이면 키는 안 쓰인다 — 경고 없음.
       const poolFirst = mount([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }]);
       await screen.findByTestId('exec-credentials-order');
       expect(screen.queryByTestId('exec-credentials-stdio-warn')).toBeNull();
-      expect(poolFirst).toHaveBeenLastCalledWith('pool', false);
+      expect(poolFirst).toHaveBeenLastCalledWith('pool', 'idle');
       cleanup();
       // 못 쓰는 키 줄이 1번이면 쓰이는 줄이 없다.
       const dead = mount([{ ...DEAD, position: 0, isDefault: true }, { ...P1, position: 1 }]);
       await screen.findByTestId('exec-credentials-order');
-      expect(dead).toHaveBeenLastCalledWith(null, false);
+      expect(dead).toHaveBeenLastCalledWith(null, 'idle');
       cleanup();
       // 기기 설정이 남아 있어도 1번이 키 줄이면 그 키 줄로 돈다 — 목록이 경고한다(띠는 안 쓰이는 설정이라 경고하지 않는다).
       mount([{ ...K1, position: 0, isDefault: true }], true);
@@ -161,7 +161,12 @@ describe('AgentExecCredentials', () => {
       // 1번이 로컬 줄이면 로컬로 돈다고 알린다 — 기기 설정이 있으면 띠가 경고하고 목록에는 안 선다.
       const localFirst = mount([{ ...LOCAL, position: 0, isDefault: true }, { ...K1, position: 1 }], true);
       await screen.findByTestId('exec-credentials-order');
-      expect(localFirst).toHaveBeenLastCalledWith('local', true);
+      expect(localFirst).toHaveBeenLastCalledWith('local', 'runs');
+      cleanup();
+      // 로컬 줄이 2번 이하여도 목록에 있으면 그 줄을 쓰던 스레드가 남는다 — `pinned` 로 알린다(띠가 경고를 잇는다).
+      const localLater = mount([{ ...P1, position: 0, isDefault: true }, { ...LOCAL, position: 1 }], true);
+      await screen.findByTestId('exec-credentials-order');
+      expect(localLater).toHaveBeenLastCalledWith('pool', 'pinned');
       expect(screen.queryByTestId('exec-credentials-stdio-warn')).toBeNull();
     });
 
