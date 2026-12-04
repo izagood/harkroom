@@ -2767,6 +2767,7 @@ export const en = {
   'execCred.empty.pool': "No operator has reported subscription pools yet — create an account pool on the device and it shows up here the next time the operator connects",
   'execCred.note.unset.title': "Runs on the assigned device's local login (same as now)",
   'execCred.note.unset.body': "No credential has been chosen yet. Check a key or subscription pool below to use it — once you choose, only checked rows are used.",
+  'execCred.note.headDown': "Row 1 cannot be used right now — {name}. This agent's turns may be blocked as it stands. Move a usable row to the top.",
   'execCred.note.blocked.title': "Blocked — this agent does not start turns right now",
   'execCred.note.blocked.body': "Every chosen credential was deleted. It does not fall back to local as before.",
   'execCred.note.blocked.action': "Run on assigned device local",

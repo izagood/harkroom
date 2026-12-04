@@ -34,8 +34,25 @@ export function credentialFitsHarness(row: Pick<ExecCredentialRow, 'harnesses'>,
   return row.harnesses.length === 0 || row.harnesses.includes(harness);
 }
 
-export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = false }: {
+/**
+ * 목록에서 지금 쓰이는 줄의 종류 — 1번(옛 서버는 기본 표지) 줄이 쓸 수 있고 이 하네스에 맞을 때만. 없으면 null.
+ * 상세 머리의 「API 키」 알약과 stdio MCP 경고가 이것으로 「키 줄로 돈다」를 안다.
+ */
+export function execHeadKind(allowed: readonly ExecCredentialRow[], harness: string): ExecCredentialRow['kind'] | null {
+  const canOrder = allowed.length > 0 && allowed.every((r) => typeof r.position === 'number');
+  const head = canOrder
+    ? [...allowed].sort((a, b) => (a.position as number) - (b.position as number))[0]
+    : allowed.find((r) => r.isDefault === true);
+  return head && head.usable && credentialFitsHarness(head, harness) ? head.kind : null;
+}
+
+export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = false, onHead, stdioServers = [], onOpenPermissions }: {
   agentId: string; harness: string; canEdit: boolean;
+  /** 목록을 읽거나 고칠 때마다 지금 쓰이는 줄의 종류를 알린다(`execHeadKind`). 못 읽으면 null. */
+  onHead?: (kind: ExecCredentialRow['kind'] | null) => void;
+  /** 이 에이전트에 붙은 외부 stdio MCP 이름 — 키 줄로 돌 때 그 자식 프로세스에도 키가 넘어가므로 경고에 띄운다. */
+  stdioServers?: readonly string[];
+  onOpenPermissions?: () => void;
   /** 이 기기에 API 키 설정이 남아 있다 — 그동안은 그 설정이 목록보다 먼저 쓰이므로 목록에 「지금 씀」을 세우지 않는다(띠가 대신 단다). */
   laneActive?: boolean;
 }) {
@@ -62,6 +79,12 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
     }
   }, [agentId, myId]);
   useEffect(() => { setData(null); void load(); }, [load]);
+  useEffect(() => {
+    if (data === null) return;
+    onHead?.(data === 'error' ? null : execHeadKind(data.allowed, harness));
+    // onHead 는 부모가 매 렌더 새로 만들 수 있다 — 목록이 바뀔 때만 알린다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, harness]);
 
   const run = async (fn: (api: ReturnType<typeof getController>['api']) => Promise<void>, staleOn400 = false) => {
     setBusy(true);
@@ -119,6 +142,10 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           </>
         );
         const tag = 'rounded-row border border-border px-1.5 text-meta font-normal text-fg-muted';
+        // 1번(기본) 줄이 못 쓰이면 서버는 그 턴을 막는다 — 넘김은 한도와 「이 기기엔 없는 풀」만 건너뛴다.
+        // 순서는 막지 않고(잠깐 못 쓰는 줄을 앞에 둔 순서도 뜻이 있다) 경고만 한다. 기기 설정이 이기는 동안은 띠가 답이다.
+        const head = ordered.find((r, i) => (canOrder ? i === 0 : r.isDefault === true));
+        const headDown = !laneActive && head !== undefined && (!head.usable || !credentialFitsHarness(head, harness));
         const iconBtn = 'inline-flex min-h-7 min-w-7 items-center justify-center rounded-row px-1.5 py-0.5 text-meta text-fg-muted hover:bg-surface-sunken disabled:opacity-30';
         return (
           <>
@@ -149,6 +176,21 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                   >
                     {t('execCred.note.blocked.action')}
                   </button>
+                )}
+              </div>
+            )}
+            {headDown && head && (
+              <div role="alert" data-testid="exec-credentials-head-down" className="rounded-row bg-warning-surface px-3 py-2 text-meta text-warning [overflow-wrap:anywhere]">
+                {t('execCred.note.headDown', { name: rowName(head) })}
+              </div>
+            )}
+            {/* 키 줄로 돌 때도 키는 턴 env 로 하네스에 간다 — 기기 설정 때 띠가 하던 경고를 목록이 잇는다(security f1). */}
+            {!laneActive && stdioServers.length > 0 && execHeadKind(data.allowed, harness) === 'key' && (
+              <div role="alert" data-testid="exec-credentials-stdio-warn" className="rounded-row bg-warning-surface px-3 py-2 text-meta text-warning [overflow-wrap:anywhere]">
+                {t('agents.lane.stdioWarn')}{' '}
+                {t('agents.lane.stdioAttached', { n: stdioServers.length, names: stdioServers.join(', ') })}
+                {onOpenPermissions && (
+                  <>{' '}<button type="button" className="underline" onClick={onOpenPermissions}>{t('agents.lane.detachInPermissions')}</button></>
                 )}
               </div>
             )}

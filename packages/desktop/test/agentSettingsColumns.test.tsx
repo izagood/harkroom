@@ -58,6 +58,29 @@ describe('설정 폭 2b — 에이전트 편집 칸', () => {
     expect(run.querySelector('[data-settings-col="main"]')!.textContent).toContain('AI 설정');
   });
 
+  it('머리의 「API 키」 알약: 자격 목록의 1번이 쓸 수 있는 키 줄이면 선다(실행 탭을 열지 않아도) — 풀 줄이면 없다', async () => {
+    const row = (kind: 'key' | 'pool') => ({ id: 'c1', name: 'c1', kind, harnesses: ['claude-code'], keyLinkId: null, operatorId: null, poolName: null, usable: true, position: 0, isDefault: true });
+    const withHead = (kind: 'key' | 'pool') => setController({
+      listAgents: vi.fn(async () => [agent('rusalka')]),
+      listPats: vi.fn(async () => []),
+      listGrants: vi.fn(async () => []),
+      agentDefaults: vi.fn(async (): Promise<AgentDefaults> => ({ harness: 'claude-code', model: null, effort: null })),
+      agentMemory: vi.fn(async () => []),
+      refreshAccounts: vi.fn(async () => undefined),
+      api: { agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [row(kind)] })) },
+    } as unknown as Controller);
+    withHead('key');
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    expect((await screen.findByTestId('agent-header-lane')).textContent).toBe('API 키');
+    cleanup();
+    withHead('pool');
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    await screen.findByTestId('agent-glance');
+    await waitFor(() => expect(screen.queryByTestId('agent-header-lane')).toBeNull());
+  });
+
   it('권한: 권한 폼(주 칸) | 누가 부를 수 있나(둘째 칸)', async () => {
     render(<AgentsSettings />);
     fireEvent.click(await screen.findByTestId('agent-card-rusalka'));

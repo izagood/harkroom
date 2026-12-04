@@ -38,7 +38,7 @@ import { AgentGrid } from './AgentGrid';
 import { LocalOperatorRow } from './LocalOperatorRow';
 import { ExtraDevicesSection } from './ExtraDevicesSection';
 import { ModelPicker } from './ModelPicker';
-import { AgentExecCredentials } from './AgentExecCredentials';
+import { AgentExecCredentials, execHeadKind } from './AgentExecCredentials';
 import { ExecLaneMoveBand } from './ExecLaneMoveBand';
 import { hasOperatorLocalSurface, listLocalAgents, listLocalMcpServers, setLocalAgent } from '../../lib/operatorLocal';
 import type { SectionId } from './sections';
@@ -334,17 +334,39 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   const providerLane = useProviderLane(selected?.id ?? null);
   /** 띠로 옮긴 뒤 자격 목록을 다시 읽게 하는 틱(s363 R6). */
   const [execCredTick, setExecCredTick] = useState(0);
+  /**
+   * 자격 목록에서 지금 쓰이는 줄이 키 줄인가(s363 R6b) — 머리의 「API 키」 알약이 기기 설정뿐 아니라 키 줄로 돌 때도 서게 한다.
+   * 고르자마자 한 번 읽고(실행 탭을 열지 않아도 머리는 보인다), 그 뒤로는 목록이 읽힐 때마다 목록이 알린다(`onHead`).
+   */
+  const [keyHead, setKeyHead] = useState(false);
+  const headAgentId = selected?.id ?? null;
+  const headHarness = selected?.harness ?? null;
+  useEffect(() => {
+    setKeyHead(false);
+    if (!headAgentId || !headHarness) return;
+    let live = true;
+    void (async () => {
+      try {
+        const r = await getController().api.agentExecCredentials(headAgentId);
+        if (live) setKeyHead(execHeadKind(r.credentials, headHarness) === 'key');
+      } catch { /* 못 읽으면 알약만 빠진다 */ }
+    })();
+    return () => { live = false; };
+  }, [headAgentId, headHarness]);
+  const laneActive = providerLane.available && providerLane.present && providerLane.lane !== null;
+  /** 키가 턴 env 로 가는 길(기기 설정 또는 키 줄)로 도는가 — stdio MCP 경고를 세울지 정한다. */
+  const keyRun = providerLane.lane !== null || keyHead;
   /** 이 에이전트에 붙은 외부 stdio MCP(harkroom 제외) — API 키 연결의 키가 그 자식에도 넘어가므로 경고에 이름을 띄운다(security n1). */
   const [stdioServers, setStdioServers] = useState<string[]>([]);
   useEffect(() => {
     const names = (selected?.mcpServers ?? []).filter((n) => n !== 'harkroom');
-    if (!providerLane.lane || !names.length) { setStdioServers([]); return; }
+    if (!keyRun || !names.length) { setStdioServers([]); return; }
     let live = true;
     void listLocalMcpServers()
       .then((r) => { if (live) setStdioServers(names.filter((n) => r.servers.some((d) => d.name === n && d.transport === 'stdio'))); })
       .catch(() => { if (live) setStdioServers([]); });
     return () => { live = false; };
-  }, [selected?.mcpServers, providerLane.lane]);
+  }, [selected?.mcpServers, keyRun]);
   const poolGate = selected ? poolGateOf(selected.assignment?.operatorId ?? null, localPresence) : null;
   const [poolGateBusy, setPoolGateBusy] = useState(false);
   const [assignmentFlash, setAssignmentFlash] = useState(false);
@@ -2158,7 +2180,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   </span>
                 )}
                 {/* API 키 연결(designer v3 ③): 상세 머리에도 격자 카드와 같은 보라 칩. 이 맥 로컬 설정에서만 안다. */}
-                {providerLane.lane && (
+                {(providerLane.lane || keyHead) && (
                   <span data-testid="agent-header-lane" title={providerLane.pending ? t('agents.lane.pending') : undefined}
                     className={`rounded-full bg-surface-lane px-1.5 text-meta font-semibold text-fg-lane ${providerLane.pending ? 'opacity-70' : ''}`}>
                     {/* 대기 중이면 아직 적용 전이다 — 실행 탭을 열지 않아도 알게(designer n13). */}
@@ -2697,7 +2719,10 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     agentId={selected.id}
                     harness={selected.harness}
                     canEdit={myId !== undefined && selected.ownerAccountId === myId}
-                    laneActive={providerLane.available && providerLane.present && providerLane.lane !== null}
+                    laneActive={laneActive}
+                    onHead={(kind) => setKeyHead(kind === 'key')}
+                    stdioServers={stdioServers}
+                    onOpenPermissions={() => setDetailTab('permissions')}
                   />
                 )}
 
