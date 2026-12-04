@@ -50,6 +50,37 @@ const ROWS_SQL: &str = "select slug, value, description, kind, read_count::bigin
 const ARCHIVED_SQL: &str =
     "select slug from agent_memory where account_id = $1::uuid and archived_at is not null";
 
+/// merge 기록(판 `reason = 'merge'`, `detail.from`) — (옮겨 간 옛 slug, 합친 곳 into). 오래된 것부터 — 같은 옛 slug 가
+/// 여러 번 나오면 마지막 merge 가 이긴다. 깨진 `[[링크]]` 가 보관된 기억을 가리킬 때 살아 있는 후속(`movedTo`)을 찾는 데만 쓴다.
+const MOVED_SQL: &str = "select f, slug from agent_memory_revision r \
+       cross join lateral jsonb_array_elements_text(case when jsonb_typeof(r.detail -> 'from') = 'array' \
+         then r.detail -> 'from' else '[]'::jsonb end) f \
+     where r.account_id = $1::uuid and r.reason = 'merge' order by r.replaced_at, r.id";
+
+/// 후속을 따라가는 최대 걸음 — merge 가 여러 번 이어졌어도(a → b → c) 끝까지 가되 고리에 갇히지 않는다.
+const MOVED_HOPS: usize = 8;
+
+/// `[[:space:]]`·`[[=a=]]`·`[[.x.]]` — 정규식 꼴(POSIX 괄호 식)은 기억 링크가 아니다(분석 12-04: 깨진 링크 오탐).
+fn is_bracket_class(target: &str) -> bool {
+    let b = target.as_bytes();
+    b.len() >= 3 && matches!(b[0], b':' | b'=' | b'.') && b[b.len() - 1] == b[0]
+}
+
+/// 깨진 링크 글자 `target` 의 살아 있는 후속 — `moved`(옛 → into)를 따라가 지금 있는 기억에 닿으면 그 slug.
+/// 링크는 `mem/` 을 빼고 적을 수 있어 두 꼴을 다 본다. 닿지 못하면(보관만 했거나 후속도 보관됨) 없다.
+fn moved_to(target: &str, moved: &HashMap<String, String>, live: &HashSet<&str>) -> Option<String> {
+    let mut cur = moved
+        .get(target)
+        .or_else(|| moved.get(&format!("mem/{target}")))?;
+    for _ in 0..MOVED_HOPS {
+        if live.contains(cur.as_str()) {
+            return Some(cur.clone());
+        }
+        cur = moved.get(cur)?;
+    }
+    None
+}
+
 type RawRow = (
     String,
     String,
@@ -265,10 +296,23 @@ pub(crate) fn audit_text(
     ))
 }
 
-/// [`audit_text`] 에 목록 상한을 따로 준다 — 사람 화면(REST)은 TS `AUDIT_HUMAN_LIST_CAP`.
+/// merge 기록 없이 목록 상한만 준다(시험용).
+#[cfg(test)]
 pub(crate) fn audit_text_capped(
     rows: &[Row],
     archived: &[String],
+    patterns: &[String],
+    now_ms: i64,
+    cap: usize,
+) -> String {
+    audit_text_moved(rows, archived, &HashMap::new(), patterns, now_ms, cap)
+}
+
+/// 목록 상한(사람 화면 REST 는 TS `AUDIT_HUMAN_LIST_CAP`)과 merge 기록(옛 slug → into)을 준다 — 깨진 링크에 `movedTo` 가 붙는다.
+pub(crate) fn audit_text_moved(
+    rows: &[Row],
+    archived: &[String],
+    moved: &HashMap<String, String>,
     patterns: &[String],
     now_ms: i64,
     cap: usize,
@@ -285,8 +329,9 @@ pub(crate) fn audit_text_capped(
 
     let mut never_read: Vec<String> = vec![];
     let mut stale: Vec<(String, String)> = vec![];
-    // (기억, 링크 글자, 가리킨 기억이 보관돼 있나) — 보관이면 merge·archive 뒤 링크를 안 고친 것이라 살아 있는 후속으로 고친다.
-    let mut broken: Vec<(String, String, bool)> = vec![];
+    // (기억, 링크 글자, 가리킨 기억이 보관돼 있나, merge 기록이 가리킨 살아 있는 후속) — 보관이면 merge·archive 뒤 링크를
+    // 안 고친 것이라 살아 있는 후속으로 고친다.
+    let mut broken: Vec<(String, String, bool, Option<String>)> = vec![];
     let mut outdated: Vec<(String, String)> = vec![];
     let mut undescribed: Vec<String> = vec![];
     let mut flagged: Vec<(String, Option<String>)> = vec![];
@@ -334,10 +379,13 @@ pub(crate) fn audit_text_capped(
         let mut seen: HashSet<&str> = HashSet::new();
         for target in js_links(&r.value) {
             let exists = slugs.contains(target) || slugs.contains(format!("mem/{target}").as_str());
-            if !exists && seen.insert(target) {
+            if !exists && !is_bracket_class(target) && seen.insert(target) {
                 let in_archive = archived_slugs.contains(target)
                     || archived_slugs.contains(format!("mem/{target}").as_str());
-                broken.push((r.slug.clone(), target.to_owned(), in_archive));
+                let next = in_archive
+                    .then(|| moved_to(target, moved, &slugs))
+                    .flatten();
+                broken.push((r.slug.clone(), target.to_owned(), in_archive, next));
             }
         }
         let body = r.value.to_lowercase();
@@ -499,10 +547,12 @@ pub(crate) fn audit_text_capped(
     ));
     out.push_str(&format!(
         ",\"brokenLinks\":{}",
-        arr(&broken, |(a, b, c)| format!(
-            "{{\"slug\":{},\"target\":{},\"archived\":{c}}}",
+        arr(&broken, |(a, b, c, d)| format!(
+            "{{\"slug\":{},\"target\":{},\"archived\":{c}{}}}",
             s(a),
-            s(b)
+            s(b),
+            d.as_ref()
+                .map_or_else(String::new, |d| format!(",\"movedTo\":{}", s(d)))
         ))
     ));
     out.push_str(&format!(
@@ -642,7 +692,7 @@ pub(super) async fn answer(pool: &PgPool, me: &Account, args: &Value) -> Option<
 }
 
 /// 한 계정의 정리 후보(TS `auditMemory(pool, id, patterns, { cap })`) 의 JSON 글자. 판정은 늘 Rust 가 한다(`[[링크]]` 도 UTF-16 단위로 센다).
-pub(crate) async fn audit_for(
+pub async fn audit_for(
     pool: &PgPool,
     account_id: &str,
     patterns: &[String],
@@ -656,12 +706,20 @@ pub(crate) async fn audit_for(
         .bind(account_id)
         .fetch_all(pool)
         .await?;
+    let moved: HashMap<String, String> = sqlx::query_as::<_, (String, String)>(MOVED_SQL)
+        .bind(account_id)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .collect();
     let rows: Vec<Row> = raw.into_iter().map(into_row).collect();
     #[allow(clippy::cast_possible_truncation)]
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
-    Ok(audit_text_capped(&rows, &archived, patterns, now_ms, cap))
+    Ok(audit_text_moved(
+        &rows, &archived, &moved, patterns, now_ms, cap,
+    ))
 }
 
 #[cfg(test)]
@@ -767,6 +825,81 @@ mod tests {
             serde_json::json!([{ "ref": "#123", "slugs": ["mem/x/alpha-beta", "mem/y/alpha-beta", "mem/z"] }])
         );
         assert_eq!(v["largest"][0]["slug"], "mem/x/alpha-beta");
+    }
+
+    #[test]
+    fn broken_link_to_merged_target_carries_live_successor() {
+        // 보관된 대상이 merge 로 옮겨 갔으면 살아 있는 후속(`movedTo`)을 준다 — 이어진 merge(a → b → c)도 따라간다.
+        // 보관만 했거나 후속도 보관됐으면(살아 있는 곳에 못 닿으면) 붙이지 않는다. 고리에 갇히지 않는다.
+        let archived: Vec<String> = [
+            "mem/old",
+            "mem/mid",
+            "mem/solo",
+            "mem/loop1",
+            "mem/loop2",
+            "mem/dead",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let moved: HashMap<String, String> = [
+            ("mem/old", "mem/mid"),
+            ("mem/mid", "mem/new"),
+            ("mem/loop1", "mem/loop2"),
+            ("mem/loop2", "mem/loop1"),
+            ("mem/dead", "mem/mid-gone"),
+        ]
+        .iter()
+        .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+        .collect();
+        let rows = [
+            row(
+                "mem/a",
+                "[[old]] [[mem/solo]] [[mem/loop1]] [[mem/dead]] [[mem/never]]",
+            ),
+            row("mem/new", "x"),
+        ];
+        let v: Value = serde_json::from_str(&audit_text_moved(
+            &rows,
+            &archived,
+            &moved,
+            &[],
+            NOW,
+            LIST_CAP,
+        ))
+        .unwrap();
+        assert_eq!(
+            v["brokenLinks"],
+            serde_json::json!([
+                { "slug": "mem/a", "target": "old", "archived": true, "movedTo": "mem/new" },
+                { "slug": "mem/a", "target": "mem/solo", "archived": true },
+                { "slug": "mem/a", "target": "mem/loop1", "archived": true },
+                { "slug": "mem/a", "target": "mem/dead", "archived": true },
+                { "slug": "mem/a", "target": "mem/never", "archived": false },
+            ])
+        );
+    }
+
+    #[test]
+    fn regex_bracket_classes_are_not_links() {
+        // `[[:space:]]` 같은 정규식 꼴은 기억 링크가 아니다 — 깨진 링크로 세지 않는다.
+        let v = audit(
+            &[row(
+                "mem/a",
+                "grep '[[:space:]]' [[=e=]] [[.hyphen.]] [[:x]] [[mem/nope]]",
+            )],
+            &[],
+        );
+        assert_eq!(
+            v["brokenLinks"],
+            serde_json::json!([
+                { "slug": "mem/a", "target": ":x", "archived": false },
+                { "slug": "mem/a", "target": "mem/nope", "archived": false },
+            ])
+        );
+        assert!(
+            is_bracket_class(":alpha:") && !is_bracket_class("::") && !is_bracket_class("mem/a")
+        );
     }
 
     #[test]

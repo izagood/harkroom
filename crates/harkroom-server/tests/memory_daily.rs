@@ -2,7 +2,7 @@
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 use harkroom_server::core::mcp::bg_claim::claim;
 use harkroom_server::loops::memory_daily::{
-    MEMORY_DAILY_PRIVILEGES, SPREAD_SECS, produce, produce_for,
+    DAILY_WRITES, MEMORY_DAILY_PRIVILEGES, SPREAD_SECS, produce, produce_for,
 };
 use sqlx::PgPool;
 
@@ -113,17 +113,39 @@ async fn daily_cleanup_runs_once_and_skips_idle() {
             .contains("none")
     );
 
-    // 건너뛰기 — 끝난 정리 뒤 쓰기가 없으면 넣지 않고, 쓰기가 생기면 넣는다.
+    // 건너뛰기 — 끝난 정리 뒤 쓴 기억이 문턱보다 적으면 넣지 않고, 문턱에 닿으면 넣는다.
     sqlx::query("update bg_job set status = 'done', finished_at = now()")
         .execute(&p)
         .await
         .unwrap();
     assert_eq!(produce_for(&w, d2, now).await.unwrap(), 0);
-    sqlx::query("update agent_memory set updated_at = now() + interval '1 second' where account_id = $1::uuid")
+    // 한 기억을 여러 번 고쳐도 하나로 센다(판 기록 + 지금 행). core 는 세지 않는다.
+    for _ in 0..3 {
+        sqlx::query("update agent_memory set updated_at = now() + interval '1 second' where account_id = $1::uuid")
+            .bind(&on)
+            .execute(&p)
+            .await
+            .unwrap();
+        sqlx::query("insert into agent_memory_revision (account_id, slug, value, updated_at, replaced_at) values ($1::uuid, 'mem/a/b', 'old', now(), now() + interval '1 second')")
+            .bind(&on)
+            .execute(&p)
+            .await
+            .unwrap();
+    }
+    sqlx::query("insert into agent_memory (account_id, slug, value, updated_at) values ($1::uuid, 'core', 'c', now() + interval '1 second')")
         .bind(&on)
         .execute(&p)
         .await
         .unwrap();
+    assert_eq!(produce_for(&w, d2, now).await.unwrap(), 0);
+    for i in 1..DAILY_WRITES {
+        sqlx::query("insert into agent_memory (account_id, slug, value, description, kind, updated_at) values ($1::uuid, $2, 'v', 'd', 'topic', now() + interval '1 second')")
+            .bind(&on)
+            .bind(format!("mem/n/x{i}"))
+            .execute(&p)
+            .await
+            .unwrap();
+    }
     assert_eq!(produce_for(&w, d3, now).await.unwrap(), 1);
 
     // 24시간 넘게 안 집힌 것은 닫힌다.
@@ -174,4 +196,47 @@ async fn daily_cleanup_runs_once_and_skips_idle() {
             "{time} {tz}"
         );
     }
+}
+
+/// 깨진 `[[링크]]` 가 merge 로 보관된 기억을 가리키면 audit 이 merge 기록에서 살아 있는 후속(`movedTo`)을 찾아 준다.
+#[tokio::test]
+async fn audit_broken_link_follows_merge_record() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let p = PgPool::connect(&url).await.unwrap();
+    let id = agent(&p, "md_moved", "codex", false).await;
+    sqlx::query(
+        "insert into agent_memory (account_id, slug, value, kind, archived_at) values \
+           ($1::uuid, 'mem/old', 'o', 'topic', now()), ($1::uuid, 'mem/mid', 'm', 'topic', now()), \
+           ($1::uuid, 'mem/solo', 's', 'topic', now()), ($1::uuid, 'mem/new', 'n', 'topic', null), \
+           ($1::uuid, 'mem/linker', '[[old]] [[mem/solo]] [[:space:]]', 'topic', null)",
+    )
+    .bind(&id)
+    .execute(&p)
+    .await
+    .unwrap();
+    // old → mid, 그 뒤 mid → new. detail 꼴은 memory.merge 가 남기는 그대로.
+    sqlx::query(
+        "insert into agent_memory_revision (account_id, slug, value, updated_at, replaced_at, reason, detail) values \
+           ($1::uuid, 'mem/mid', 'x', now(), now() - interval '2 hours', 'merge', '{\"from\":[\"mem/old\"],\"created\":true}'), \
+           ($1::uuid, 'mem/new', 'x', now(), now() - interval '1 hour', 'merge', '{\"from\":[\"mem/mid\"],\"created\":false}'), \
+           ($1::uuid, 'mem/new', 'x', now(), now(), 'restore', '{\"from\":[\"mem/solo\"]}')",
+    )
+    .bind(&id)
+    .execute(&p)
+    .await
+    .unwrap();
+    let text = harkroom_server::core::mcp::mem_audit::audit_for(&p, &id, &[], 30)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        v["brokenLinks"],
+        serde_json::json!([
+            { "slug": "mem/linker", "target": "old", "archived": true, "movedTo": "mem/new" },
+            { "slug": "mem/linker", "target": "mem/solo", "archived": true },
+        ])
+    );
 }
