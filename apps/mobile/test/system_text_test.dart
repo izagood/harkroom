@@ -54,8 +54,8 @@ void main() {
     final args = {'agentId': id, 'from': 'work sub', 'to': 'team key'};
     final quota = row({'key': 'system.credFailover.quota', 'args': args});
     final cap = row({'key': 'system.credFailover.keyCap', 'args': args});
-    expect(systemText(quota, accounts, ko), 'mira: 「work sub」 사용 한도 → 이 턴은 「team key」(으)로 실행');
-    expect(systemText(cap, accounts, ko), 'mira: 「work sub」 키 예산 상한 → 이 턴은 「team key」(으)로 실행');
+    expect(systemText(quota, accounts, ko), 'mira: 「work sub」 사용 한도 도달 → 이 턴은 「team key」(으)로 실행');
+    expect(systemText(cap, accounts, ko), 'mira: 「work sub」 키 예산 상한 도달 → 이 턴은 「team key」(으)로 실행');
     expect(systemText(quota, accounts, en), 'mira: “work sub” hit its usage limit → this turn runs on “team key”');
     expect(systemText(cap, accounts, en), 'mira: “work sub” hit its key budget cap → this turn runs on “team key”');
   });

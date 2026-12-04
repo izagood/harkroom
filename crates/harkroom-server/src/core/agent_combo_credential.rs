@@ -6,7 +6,7 @@
 //! - `POST /agent/exec-combo/credential` `{leaseId, token}` (턴 답) → 풀이면 이름만, 키면 주소와 값.
 //!   인자는 임대뿐이다. 어느 스레드·자격·비밀인지는 **서버가 임대에서** 고른다 — 본문의 다른 칸(`secretId`·`comboId`·
 //!   `threadRootId`·`baseUrl`·`name`)은 읽지 않는다.
-//! - `POST /agent/exec-combo/credential/limit` `{leaseId, token, reason: "quota", untilMs}` (한도 알림) → `{ok, marked}`.
+//! - `POST /agent/exec-combo/credential/limit` `{leaseId, token, reason: "quota", untilMs, pool}` (한도 알림) → `{ok, marked}`.
 //!   러너가 그 턴이 쓴 구독(풀) 줄의 사용 한도를 알린다. 줄은 **서버가 임대에서** 읽는다([`limit`]) — 몸에 줄 id 칸은 없다.
 //!
 //! 약속:
@@ -363,21 +363,27 @@ fn lease_invalid() -> Response {
     ))
 }
 
-/// 한도 알림의 몸에서 임대 밖의 두 칸(순수) — `reason` 은 `"quota"` 뿐이고 `untilMs` 는 정수(epoch ms)다.
-/// 자격 줄을 가리키는 칸은 없다 — 있어도 읽지 않는다.
-pub fn parse_limit(v: &Value) -> Option<i64> {
+/// 한도 알림의 몸에서 임대 밖의 세 칸(순수) — `reason` 은 `"quota"` 뿐이고 `untilMs` 는 정수(epoch ms), `pool` 은 러너가
+/// 그 턴에 실제로 쓴 풀 이름(풀 이름 문법)이다. 자격 줄을 가리키는 칸은 없다 — 있어도 읽지 않는다. `pool` 은 줄을 고르지
+/// 않고 임대에 적힌 줄의 풀 이름과 **대조만** 한다([`super::cred_failover::mark_quota_sql`]). 없으면 거절이다 — 무엇으로
+/// 돌았는지 모르는 알림은 적지 않는다.
+pub fn parse_limit(v: &Value) -> Option<(i64, String)> {
     let o = v.as_object()?;
     if o.get("reason")?.as_str()? != super::cred_failover::Limit::Quota.tag() {
         return None;
     }
-    o.get("untilMs")?.as_i64()
+    let pool = o.get("pool")?.as_str()?;
+    if !super::exec_credential::pool_name_ok(pool) {
+        return None;
+    }
+    Some((o.get("untilMs")?.as_i64()?, pool.to_owned()))
 }
 
-/// `POST /agent/exec-combo/credential/limit` `{leaseId, token, reason: "quota", untilMs}` → `{ok: true, marked}`.
+/// `POST /agent/exec-combo/credential/limit` `{leaseId, token, reason: "quota", untilMs, pool}` → `{ok: true, marked}`.
 ///
 /// 러너가 「이 턴이 쓴 구독(풀) 줄이 `untilMs` 까지 한도다」고 알린다. 인증은 턴 답 길과 같다(오퍼레이터를 거친 에이전트 +
 /// 살아 있는 임대). 표지는 **그 임대에 적힌 줄**(`secret_turn_lease.credential_id` — 턴 답이나 임대 발급 때 서버가 적는다)에만 선다 — 풀 줄이고 그 기기
-/// 것일 때만. 지난 때는 400 이고 24시간 뒤보다 늦은 때는 자른다. 스위치가 `on` 이 아니면 적지 않는다(`marked: false`).
+/// 것이고 그 줄의 풀 이름이 `pool`(러너가 실제로 쓴 풀)과 같을 때만. 지난 때는 400 이고 24시간 뒤보다 늦은 때는 자른다. 스위치가 `on` 이 아니면 적지 않는다(`marked: false`).
 pub async fn limit(State(st): State<Arc<AgentSecretRevealState>>, req: Request) -> Response {
     let (me, op, json) = match through_operator_json(req).await {
         Ok(x) => x,
@@ -387,8 +393,8 @@ pub async fn limit(State(st): State<Arc<AgentSecretRevealState>>, req: Request) 
     let Some((lease_id, token)) = parse_body(&json) else {
         return bad("leaseId and token are required");
     };
-    let Some(until_ms) = parse_limit(&json) else {
-        return bad("reason must be \"quota\" and untilMs an integer");
+    let Some((until_ms, pool_name)) = parse_limit(&json) else {
+        return bad("reason must be \"quota\", untilMs an integer and pool a pool name");
     };
     let now_ms = super::msg_post::now_ms();
     let now = super::msg_post::iso_ms(now_ms);
@@ -406,7 +412,8 @@ pub async fn limit(State(st): State<Arc<AgentSecretRevealState>>, req: Request) 
         channel_id: &lease.channel_id,
         thread_root_id: &lease.thread_root_id,
     };
-    match super::cred_failover::report_quota(&st.write, &lease, now_ms, until_ms).await {
+    match super::cred_failover::report_quota(&st.write, &lease, &pool_name, now_ms, until_ms).await
+    {
         Err(e) => internal(e),
         Ok(marked) => no_store(json_ok(json!({"ok": true, "marked": marked}).to_string())),
     }
@@ -485,19 +492,28 @@ mod tests {
     }
 
     #[test]
-    fn limit_body_takes_quota_and_an_integer_time_only() {
-        let ok = json!({"reason": "quota", "untilMs": 1_800_000_000_000_i64, "credentialId": "x"});
-        assert_eq!(parse_limit(&ok), Some(1_800_000_000_000));
+    fn limit_body_takes_quota_an_integer_time_and_a_pool_name_only() {
+        let ok = json!({"reason": "quota", "untilMs": 1_800_000_000_000_i64, "pool": "main-2", "credentialId": "x"});
+        assert_eq!(
+            parse_limit(&ok),
+            Some((1_800_000_000_000, "main-2".to_owned()))
+        );
         for bad in [
-            json!({"reason": "key_cap", "untilMs": 1}),
-            json!({"reason": "QUOTA", "untilMs": 1}),
-            json!({"reason": "", "untilMs": 1}),
-            json!({"untilMs": 1}),
-            json!({"reason": "quota"}),
-            json!({"reason": "quota", "untilMs": "1"}),
-            json!({"reason": "quota", "untilMs": 1.5}),
-            json!({"reason": "quota", "untilMs": null}),
-            json!({"reason": "quota", "untilMs": 18446744073709551615_u64}),
+            json!({"pool": "main", "reason": "key_cap", "untilMs": 1}),
+            json!({"pool": "main", "reason": "QUOTA", "untilMs": 1}),
+            json!({"pool": "main", "reason": "", "untilMs": 1}),
+            json!({"pool": "main", "untilMs": 1}),
+            json!({"pool": "main", "reason": "quota"}),
+            json!({"pool": "main", "reason": "quota", "untilMs": "1"}),
+            json!({"pool": "main", "reason": "quota", "untilMs": 1.5}),
+            json!({"pool": "main", "reason": "quota", "untilMs": null}),
+            json!({"pool": "main", "reason": "quota", "untilMs": 18446744073709551615_u64}),
+            // 풀 이름이 없거나 문법 밖이면 거절 — 이름 없는 알림은 적지 않는다.
+            json!({"reason": "quota", "untilMs": 1}),
+            json!({"pool": "", "reason": "quota", "untilMs": 1}),
+            json!({"pool": "Main", "reason": "quota", "untilMs": 1}),
+            json!({"pool": "a/b", "reason": "quota", "untilMs": 1}),
+            json!({"pool": 1, "reason": "quota", "untilMs": 1}),
             json!("quota"),
         ] {
             assert_eq!(parse_limit(&bad), None, "{bad}");

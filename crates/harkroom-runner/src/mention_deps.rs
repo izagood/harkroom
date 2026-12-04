@@ -32,12 +32,17 @@ pub trait MentionIo {
     ) -> Result<(), String>;
     fn mark_read(&mut self, ids: &[i64]) -> Result<(), String>;
     fn issue_lease(&mut self, cause: &str) -> LeaseOutcome;
-    /// 이 턴의 계정 풀을 서버가 골랐는가(턴 칸 답에 풀이 실려 왔다, CR5). 기본은 아니다.
-    fn server_pool(&mut self) -> bool {
-        false
+    /// 이 턴의 계정 풀을 서버가 골랐으면 그 이름(턴 칸 답에 풀이 실려 왔다, CR5). 기본은 없다.
+    fn server_pool(&mut self) -> Option<String> {
+        None
     }
-    /// 풀 한도 알림(R4) — 한 번 보내고 다시 시도하지 않는다. `Ok(marked)` 또는 접힌 코드.
-    fn report_pool_limit(&mut self, _cause: &str, _until_ms: i64) -> Result<bool, String> {
+    /// 풀 한도 알림(R4) — 한 번 보내고 다시 시도하지 않는다. `pool` 은 이 턴이 실제로 쓴 풀 이름이다. `Ok(marked)` 또는 접힌 코드.
+    fn report_pool_limit(
+        &mut self,
+        _cause: &str,
+        _until_ms: i64,
+        _pool: &str,
+    ) -> Result<bool, String> {
         Err("unsupported".into())
     }
 }
@@ -81,13 +86,17 @@ impl<L: RunnerLink> MentionIo for LinkIo<'_, L> {
                 .issue_turn_lease(cause, self.log, self.claim_holder, work.as_ref())
         })
     }
-    fn server_pool(&mut self) -> bool {
-        self.thread_key
-            .is_some_and(|k| self.rest.slot_pool(k).is_some())
+    fn server_pool(&mut self) -> Option<String> {
+        self.thread_key.and_then(|k| self.rest.slot_pool(k))
     }
-    fn report_pool_limit(&mut self, cause: &str, until_ms: i64) -> Result<bool, String> {
+    fn report_pool_limit(
+        &mut self,
+        cause: &str,
+        until_ms: i64,
+        pool: &str,
+    ) -> Result<bool, String> {
         // 본문은 로그·오류에 싣지 않는다 — 상태만 접는다.
-        let res = self.rest.report_pool_limit(cause, until_ms);
+        let res = self.rest.report_pool_limit(cause, until_ms, pool);
         match res.status {
             200 => Ok(serde_json::from_str::<serde_json::Value>(&res.body)
                 .ok()
@@ -250,9 +259,12 @@ impl<I: MentionIo, H: MentionHooks> RunDeps<AttemptError> for MentionDeps<'_, I,
         last: Option<&FailureOf>,
         mention_id: &str,
     ) {
-        let server_pool = self.io.server_pool();
+        // 풀 이름은 이 턴이 실제로 쓴 것이다 — 서버가 임대에 적힌 줄의 이름과 대조한다.
+        let Some(pool) = self.io.server_pool() else {
+            return;
+        };
         let Some(until_ms) = pool_limit_until_ms(
-            server_pool,
+            true,
             trail,
             last,
             self.hooks.now() as f64,
@@ -261,7 +273,7 @@ impl<I: MentionIo, H: MentionHooks> RunDeps<AttemptError> for MentionDeps<'_, I,
             return;
         };
         // 최선 노력 — 한 번 보내고 로그 한 줄. 실패(옛 서버·임대 없음·안 닿음)는 이 턴의 결말을 바꾸지 않는다.
-        let line = match self.io.report_pool_limit(mention_id, until_ms) {
+        let line = match self.io.report_pool_limit(mention_id, until_ms, &pool) {
             Ok(marked) => format!("  {mention_id} 풀 한도를 서버에 알렸다 (marked={marked})"),
             Err(code) => format!("  {mention_id} 풀 한도를 알리지 못했다 — {code}"),
         };

@@ -14,8 +14,8 @@ struct Io {
     fails: Vec<(String, String, Option<String>, FailOpts)>,
     read: Vec<Vec<i64>>,
     lease: Option<LeaseOutcome>,
-    pool: bool,
-    limits: Vec<(String, i64)>,
+    pool: Option<String>,
+    limits: Vec<(String, i64, String)>,
     limit_fails: bool,
 }
 impl MentionIo for &mut Io {
@@ -31,11 +31,16 @@ impl MentionIo for &mut Io {
     fn issue_lease(&mut self, _cause: &str) -> LeaseOutcome {
         self.lease.take().unwrap_or(LeaseOutcome::None)
     }
-    fn server_pool(&mut self) -> bool {
-        self.pool
+    fn server_pool(&mut self) -> Option<String> {
+        self.pool.clone()
     }
-    fn report_pool_limit(&mut self, cause: &str, until_ms: i64) -> Result<bool, String> {
-        self.limits.push((cause.into(), until_ms));
+    fn report_pool_limit(
+        &mut self,
+        cause: &str,
+        until_ms: i64,
+        pool: &str,
+    ) -> Result<bool, String> {
+        self.limits.push((cause.into(), until_ms, pool.into()));
         if self.limit_fails {
             Err("http_404".into())
         } else {
@@ -348,14 +353,17 @@ fn pool_exhausted_reports_the_earliest_reset_once_and_only_logs_a_failure() {
     let logs = |h: &Hooks| h.events.iter().filter(|e| e.starts_with("log ")).count();
 
     let (mut io, mut h) = (Io::default(), Hooks::default());
-    io.pool = true;
+    io.pool = Some("team-a".into());
     deps(&mut io, &mut h).pool_exhausted(&trail, Some(&last), "m1");
-    assert_eq!(io.limits, vec![("m1".to_string(), 15 * 3_600_000)]);
+    assert_eq!(
+        io.limits,
+        vec![("m1".to_string(), 15 * 3_600_000, "team-a".to_string())]
+    );
     assert_eq!(logs(&h), 1);
 
     // 옛 서버(404) — 한 번만 부르고 로그 한 줄.
     let (mut io, mut h) = (Io::default(), Hooks::default());
-    io.pool = true;
+    io.pool = Some("team-a".into());
     io.limit_fails = true;
     deps(&mut io, &mut h).pool_exhausted(&trail, Some(&last), "m1");
     assert_eq!(io.limits.len(), 1);
@@ -369,7 +377,7 @@ fn pool_exhausted_reports_the_earliest_reset_once_and_only_logs_a_failure() {
     // 서버가 고른 풀이 아니다 · 풀리는 때를 모른다 — 부르지 않는다.
     let (mut io, mut h) = (Io::default(), Hooks::default());
     deps(&mut io, &mut h).pool_exhausted(&trail, Some(&last), "m1");
-    io.pool = true;
+    io.pool = Some("team-a".into());
     let unknown = FailureOf {
         kind: AccountFailureKind::Quota,
         resets_at: None,

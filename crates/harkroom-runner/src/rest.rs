@@ -748,13 +748,14 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
         )
     }
 
-    /// 풀 한도 알림(R4) — 이 턴(`cause`)의 풀이 `until_ms`(epoch ms)까지 전부 한도임을 한 번 알린다. 다시 시도하지 않는다.
+    /// 풀 한도 알림(R4) — 이 턴(`cause`)이 쓴 풀 `pool` 이 `until_ms`(epoch ms)까지 전부 한도임을 한 번 알린다. 다시 시도하지 않는다.
+    /// `pool` 은 이 턴이 실제로 쓴 풀 이름([`Self::slot_pool`])이다 — 서버가 임대에 적힌 줄과 대조한다.
     /// 답은 그대로 돌려준다(`status == 0` 은 링크 끊김) — 부른 쪽이 로그 한 줄로 끝낸다.
-    pub fn report_pool_limit(&self, cause: &str, until_ms: i64) -> HttpReply {
+    pub fn report_pool_limit(&self, cause: &str, until_ms: i64, pool: &str) -> HttpReply {
         self.forward(
             "POST",
             COMBO_CREDENTIAL_LIMIT_PATH,
-            Some(&json!({ "cause": cause, "untilMs": until_ms })),
+            Some(&json!({ "cause": cause, "untilMs": until_ms, "pool": pool })),
         )
     }
 
