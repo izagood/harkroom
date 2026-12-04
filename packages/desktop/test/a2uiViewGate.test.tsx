@@ -82,6 +82,12 @@ describe('A2uiView agent tier — 서버 전용 5종', () => {
     it(`둘째 겹: 층 판정이 뚫려도 ${s.name} 는 agent 층에서 그려지지 않는다`, () => {
       tierOff.on = true;
       render(<A2uiView tier="agent" message={agentWith(s)} deps={deps()} />);
+      if (s.name === 'TextField') {
+        // v10: TextField 는 에이전트 층 입력이다 — {path} 없는 답 칸 꼴은 구조 판정(bad_binding)이 거절한다.
+        expect(screen.getByTestId('a2ui-rejected')).toBeTruthy();
+        expect(pressables()).toBe(0);
+        return;
+      }
       expect(screen.queryByTestId('a2ui-rejected')).toBeNull();
       // 에이전트 버튼 하나만 남는다 — 5종의 칸은 0.
       expect(screen.getAllByTestId('card-button')).toHaveLength(1);
