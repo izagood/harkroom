@@ -115,6 +115,50 @@ pub fn part_mime(raw: Option<&str>) -> String {
     }
 }
 
+/// 내용 머리로 알아보는 영상·소리 형식 — 클라이언트가 `application/octet-stream` 으로 보낸 파일에만 쓴다
+/// (형식표가 낡은 오퍼레이터가 mp4·wav 를 그렇게 올려 A2UI Video·AudioPlayer 가 `bad_media` 로 거절됐다).
+/// 돌려주는 값은 전부 A2UI 허용 목록(`a2ui_check::VIDEO_CONTENT_TYPES`·`AUDIO_CONTENT_TYPES`) 안이다.
+/// 머리가 맞을 때만 바꾸고, 그 밖은 그대로 둔다(HTML·SVG 는 여기서 절대 나오지 않는다).
+pub fn sniff_media(head: &[u8]) -> Option<&'static str> {
+    if head.len() >= 12 && &head[4..8] == b"ftyp" {
+        // ISO BMFF — 주 브랜드로 가른다.
+        return Some(match &head[8..12] {
+            b"qt  " => "video/quicktime",
+            b"M4A " | b"M4B " | b"M4P " => "audio/mp4",
+            _ => "video/mp4",
+        });
+    }
+    if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WAVE" {
+        return Some("audio/wav");
+    }
+    if head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return Some("video/webm");
+    }
+    if head.starts_with(b"OggS") {
+        return Some("audio/ogg");
+    }
+    if head.starts_with(b"fLaC") {
+        return Some("audio/flac");
+    }
+    if head.starts_with(b"ID3") {
+        return Some("audio/mpeg");
+    }
+    if head.len() >= 2 && head[0] == 0xFF {
+        // MPEG 오디오 프레임 동기(11비트) — layer 칸 00 은 ADTS(AAC), 그 밖은 MP3.
+        if head[1] & 0xE0 == 0xE0 {
+            return Some(if head[1] & 0x06 == 0 {
+                "audio/aac"
+            } else {
+                "audio/mpeg"
+            });
+        }
+    }
+    None
+}
+
+/// [`sniff_media`] 가 보는 머리 길이.
+const SNIFF_HEAD: usize = 12;
+
 fn is_multipart_with_boundary(req: &Request<Body>) -> bool {
     let Some(ct) = req
         .headers()
@@ -207,7 +251,7 @@ pub async fn upload(
         }
     };
     let filename = field.file_name().unwrap_or_default().to_string();
-    let content_type = part_mime(
+    let mut content_type = part_mime(
         field
             .headers()
             .get(header::CONTENT_TYPE)
@@ -222,22 +266,34 @@ pub async fn upload(
             return internal_plain();
         }
     };
+    let mut head: Vec<u8> = Vec::with_capacity(SNIFF_HEAD);
     loop {
         match field.chunk().await {
-            Ok(Some(c)) => match w.append(c).await {
-                Ok(()) => {}
-                Err(WriteError::TooLarge) => return too_large(),
-                Err(WriteError::Store(e)) => {
-                    eprintln!("upload: storage write failed ({e})");
-                    return internal_plain();
+            Ok(Some(c)) => {
+                if head.len() < SNIFF_HEAD {
+                    let take = (SNIFF_HEAD - head.len()).min(c.len());
+                    head.extend_from_slice(&c[..take]);
                 }
-            },
+                match w.append(c).await {
+                    Ok(()) => {}
+                    Err(WriteError::TooLarge) => return too_large(),
+                    Err(WriteError::Store(e)) => {
+                        eprintln!("upload: storage write failed ({e})");
+                        return internal_plain();
+                    }
+                }
+            }
             Ok(None) => break,
             Err(e) => {
                 w.abort().await;
                 return e.into_response();
             }
         }
+    }
+    if content_type == "application/octet-stream"
+        && let Some(t) = sniff_media(&head)
+    {
+        content_type = t.to_string();
     }
     let stored = match w.commit().await {
         Ok(s) => s,
@@ -377,6 +433,42 @@ mod tests {
         let d = display_name(&emoji);
         assert_eq!(d.encode_utf16().count(), 255);
         assert!(d.ends_with('\u{FFFD}'));
+    }
+
+    #[test]
+    fn sniff_media_reads_container_heads() {
+        let ftyp = |brand: &[u8; 4]| {
+            let mut v = vec![0, 0, 0, 0x20];
+            v.extend_from_slice(b"ftyp");
+            v.extend_from_slice(brand);
+            v
+        };
+        assert_eq!(sniff_media(&ftyp(b"isom")), Some("video/mp4"));
+        assert_eq!(sniff_media(&ftyp(b"qt  ")), Some("video/quicktime"));
+        assert_eq!(sniff_media(&ftyp(b"M4A ")), Some("audio/mp4"));
+        assert_eq!(sniff_media(b"RIFF\x24\0\0\0WAVEfmt "), Some("audio/wav"));
+        assert_eq!(sniff_media(b"ID3\x04\0\0\0\0\0\0\0\0"), Some("audio/mpeg"));
+        assert_eq!(sniff_media(&[0xFF, 0xFB, 0x90, 0x00]), Some("audio/mpeg"));
+        assert_eq!(sniff_media(&[0xFF, 0xF1, 0x50, 0x80]), Some("audio/aac"));
+        assert_eq!(sniff_media(b"OggS\0\x02"), Some("audio/ogg"));
+        assert_eq!(sniff_media(b"fLaC\0\0\0\x22"), Some("audio/flac"));
+        assert_eq!(
+            sniff_media(&[0x1A, 0x45, 0xDF, 0xA3, 1]),
+            Some("video/webm")
+        );
+        // 모르는 머리·HTML·짧은 머리는 그대로 둔다.
+        assert_eq!(sniff_media(b"<!doctype html><p>"), None);
+        assert_eq!(sniff_media(b"RIFF\0\0\0\0AVI "), None);
+        assert_eq!(sniff_media(b"\0\0\0\x20ftyp"), None);
+        assert_eq!(sniff_media(b""), None);
+        // 고른 값은 전부 A2UI 허용 목록 안이다.
+        for h in [ftyp(b"isom"), ftyp(b"qt  "), ftyp(b"M4A ")] {
+            let t = sniff_media(&h).unwrap();
+            assert!(
+                crate::core::a2ui_check::VIDEO_CONTENT_TYPES.contains(&t)
+                    || crate::core::a2ui_check::AUDIO_CONTENT_TYPES.contains(&t)
+            );
+        }
     }
 
     #[test]
