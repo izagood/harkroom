@@ -590,6 +590,7 @@ async fn write(
         tool_call: false,
         closes_delegation: false,
         result_step: None,
+        duty_cause: None,
         call_obligation: None,
         delegation: Some(delegate_write::Plan {
             delegate_ids: &delegate_ids,
