@@ -3,7 +3,9 @@
 //! - 스위치 [`SWITCH_ENV`] 가 `on` 일 때만 돈다(기본 끔). 임베딩 설정이 없거나 조각 표·읽기 권한이 없으면 켜도 꺼진다(`main.rs`).
 //! - 질의 임베딩은 [`Embedder::query`] 다 — 준비 전·1.2초 초과·실패면 `None` 이고, 그러면 **낱말 결과 그대로** 답한다.
 //!   벡터 조회의 DB 오류도 같다(검색이 실패하지 않는다). 결과·지연은 `harkroom_embed_*{kind="query"}` 로 센다.
-//! - 유사도(코사인, 벡터가 길이 1 이라 `1 - <=>`)가 [`MIN_SIM_ENV`] 기준값 밑인 조각은 버린다 — 엉뚱한 기억이 섞이지 않게.
+//! - 유사도(코사인, 벡터가 길이 1 이라 `1 - <=>`)가 기준값 밑인 조각은 버린다 — 엉뚱한 기억이 섞이지 않게. 기준값은 턴마다
+//!   자동으로 실리는 recall([`MIN_SIM_ENV`], 기본 0.5)과 에이전트가 직접 부르는 검색([`SEARCH_MIN_SIM_ENV`], 기본 0.45)이 따로다 —
+//!   recall 은 묻지 않아도 실리니 잡음을 덜 받고, 직접 검색은 찾는 것이 분명하니 더 느슨하게 건진다.
 //! - 섞는 법은 RRF(순위 역수 합, k=[`RRF_K`]): 낱말 점수와 코사인은 눈금이 달라 더할 수 없으니 **순위만** 쓴다. 두 목록 모두에
 //!   든 기억이 위로 오고, 한쪽에만 있어도 그 목록 1등이면 올라온다. 벡터가 비면 순서가 낱말 순서와 같다.
 //! - 낱말 답으로 돌아갈 때마다(임베딩 실패·벡터 조회 DB 오류) `harkroom_memory_search_fallbacks_total` 을 세고 `warn` 한 줄을
@@ -18,9 +20,14 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 pub const SWITCH_ENV: &str = "HARKROOM_MEMORY_HYBRID";
+/// recall(턴 시작에 자동으로 실리는 것)의 기준값.
 pub const MIN_SIM_ENV: &str = "HARKROOM_MEMORY_HYBRID_MIN_SIM";
-/// 코사인 기준값 기본 — qa 비교로 다시 정한다.
+/// 직접 `memory.search` 의 기준값.
+pub const SEARCH_MIN_SIM_ENV: &str = "HARKROOM_MEMORY_HYBRID_SEARCH_MIN_SIM";
+/// recall 코사인 기준값 기본 — 운영 hit 의 68% 가 0.50~0.60 에 몰려 있어 내리면 잡음이 는다.
 pub const DEFAULT_MIN_SIM: f64 = 0.5;
+/// 직접 검색 기준값 기본 — 운영에서 0.45~0.5 로 버린 최고값이 있던 검색 응답이 34% 였다(소유자 결정 2026-12-04).
+pub const DEFAULT_SEARCH_MIN_SIM: f64 = 0.45;
 /// RRF 상수 — 원 논문(Cormack 2009)의 값. 클수록 순위 차이가 덜 벌어진다.
 pub const RRF_K: f64 = 60.0;
 /// 섞기 전에 각 목록에서 가져오는 수.
@@ -35,21 +42,33 @@ pub fn switch_on(raw: Option<&str>) -> bool {
         .is_some_and(|v| matches!(v.as_str(), "on" | "1" | "true"))
 }
 
-/// 기준값 — 없거나 비면 기본, 0..=1 밖이거나 숫자가 아니면 `Err`.
-pub fn min_sim(raw: Option<&str>) -> Result<f64, String> {
+fn parse_min_sim(raw: Option<&str>, env: &str, default: f64) -> Result<f64, String> {
     match raw.map(str::trim).filter(|v| !v.is_empty()) {
-        None => Ok(DEFAULT_MIN_SIM),
+        None => Ok(default),
         Some(v) => v
             .parse::<f64>()
             .ok()
             .filter(|f| (0.0..=1.0).contains(f))
-            .ok_or_else(|| format!("{MIN_SIM_ENV} must be a number in 0..1")),
+            .ok_or_else(|| format!("{env} must be a number in 0..1")),
     }
+}
+
+/// recall 기준값 — 없거나 비면 기본, 0..=1 밖이거나 숫자가 아니면 `Err`.
+pub fn min_sim(raw: Option<&str>) -> Result<f64, String> {
+    parse_min_sim(raw, MIN_SIM_ENV, DEFAULT_MIN_SIM)
+}
+
+/// 직접 검색 기준값 — 규칙은 [`min_sim`] 과 같다.
+pub fn search_min_sim(raw: Option<&str>) -> Result<f64, String> {
+    parse_min_sim(raw, SEARCH_MIN_SIM_ENV, DEFAULT_SEARCH_MIN_SIM)
 }
 
 pub struct Hybrid {
     pub embedder: Arc<Embedder>,
+    /// recall 기준값.
     pub min_sim: f64,
+    /// 직접 검색 기준값.
+    pub search_min_sim: f64,
 }
 
 static HYBRID: OnceLock<Hybrid> = OnceLock::new();
@@ -112,6 +131,15 @@ fn embed_fallback(r: EmbedResult) -> Fallback {
 }
 
 impl Hybrid {
+    /// 이 범위의 기준값 — recall 이면 [`Self::min_sim`], 직접 검색이면 [`Self::search_min_sim`].
+    pub fn threshold(&self, scope: Scope) -> f64 {
+        if scope.recall {
+            self.min_sim
+        } else {
+            self.search_min_sim
+        }
+    }
+
     /// 뜻이 가까운 기억 `(slug, 유사도)` — 유사도 내림차순. 임베딩·DB 어느 쪽이든 실패하면 빈 목록(낱말만 쓴다) —
     /// 그때 폴백 계수기를 세고 `warn` 한 줄을 남긴다.
     pub async fn vector_hits(
@@ -151,7 +179,7 @@ impl Hybrid {
             .await;
         msm::phase(mode, Phase::Vector, t.elapsed().as_secs_f64());
         match rows {
-            Ok(r) => split_threshold(r, self.min_sim),
+            Ok(r) => split_threshold(r, self.threshold(scope)),
             Err(_) => {
                 msm::fallback(mode, Fallback::VectorDb);
                 VectorOutcome::default()
@@ -212,7 +240,40 @@ mod tests {
         assert_eq!(min_sim(Some("0.62")), Ok(0.62));
         for bad in ["x", "-0.1", "1.5", "NaN"] {
             assert!(min_sim(Some(bad)).is_err(), "{bad}");
+            let e = search_min_sim(Some(bad)).unwrap_err();
+            assert!(e.starts_with(SEARCH_MIN_SIM_ENV), "{e}");
         }
+        // 직접 검색은 따로 정하고 기본이 recall 보다 낮다.
+        assert_eq!(search_min_sim(None), Ok(DEFAULT_SEARCH_MIN_SIM));
+        assert_eq!(search_min_sim(Some("0.4")), Ok(0.4));
+        const { assert!(DEFAULT_SEARCH_MIN_SIM < DEFAULT_MIN_SIM) };
+    }
+
+    #[test]
+    fn threshold_follows_scope() {
+        let h = Hybrid {
+            embedder: Arc::new(Embedder::new(crate::embed::EmbedConfig {
+                base: "http://127.0.0.1:9".into(),
+                model: "t".into(),
+                dim: 2,
+            })),
+            min_sim: 0.5,
+            search_min_sim: 0.45,
+        };
+        let recall = Scope {
+            recall: true,
+            include_archived: false,
+        };
+        let search = Scope {
+            recall: false,
+            include_archived: false,
+        };
+        assert_eq!(h.threshold(recall), 0.5);
+        assert_eq!(h.threshold(search), 0.45);
+        // 0.47 은 직접 검색에만 실린다.
+        let rows = || vec![("a".to_owned(), 0.47)];
+        assert!(split_threshold(rows(), h.threshold(recall)).hits.is_empty());
+        assert_eq!(split_threshold(rows(), h.threshold(search)).hits.len(), 1);
     }
 
     #[test]
