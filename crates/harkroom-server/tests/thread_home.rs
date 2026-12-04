@@ -331,3 +331,137 @@ async fn gate_refuses_an_outdated_device_but_not_its_running_turn() {
         None
     );
 }
+
+/// 거절된 기기의 소유자 알림 — 에이전트↔소유자 DM 에 시스템 줄 (알림 줄 수, 마지막 줄의 (kind, 본문, i18n 키)).
+async fn notices(
+    pool: &PgPool,
+    agent: &str,
+    owner: &str,
+) -> (i64, Option<(String, String, String)>) {
+    let n: i64 = sqlx::query_scalar(
+        "select count(*) from message m join channel c on c.id = m.channel_id \
+          where c.kind = 'dm' and m.author_id = $1::uuid and m.meta ? 'operatorOutdated' \
+            and exists (select 1 from channel_member cm where cm.channel_id = c.id and cm.account_id = $2::uuid)",
+    )
+    .bind(agent)
+    .bind(owner)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let last = sqlx::query_as(
+        "select m.kind, m.body, m.meta->'i18n'->>'key' from message m join channel c on c.id = m.channel_id \
+          where c.kind = 'dm' and m.author_id = $1::uuid and m.meta ? 'operatorOutdated' \
+          order by m.seq desc limit 1",
+    )
+    .bind(agent)
+    .fetch_optional(pool)
+    .await
+    .unwrap();
+    (n, last)
+}
+
+#[tokio::test]
+async fn refused_device_owner_gets_one_dm_line_per_device_and_min() {
+    use harkroom_server::core::decide_owner_notice::OWNER_NOTICE_PRIVILEGES;
+    use harkroom_server::core::msg_post::PostState;
+    use harkroom_server::core::operator_outdated_notice::{NOTICE_PRIVILEGES, send};
+    use harkroom_server::core::thread_home::Refused;
+    let Some(pool) = db().await else { return };
+    for need in [OWNER_NOTICE_PRIVILEGES, NOTICE_PRIVILEGES] {
+        let missing = harkroom_server::write::missing_in(&pool, need, &[])
+            .await
+            .unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+    let w = world(&pool, "notice").await;
+    let owner = id(
+        &pool,
+        "select owner_account_id::text from operator where id = $1::uuid",
+        &[&w.a],
+    )
+    .await;
+    let st = PostState {
+        read: pool.clone(),
+        write: pool.clone(),
+        implicit_ok: true,
+    };
+    let refused = |min: &str| Refused {
+        reason: "below",
+        version: Some("0.5.200".into()),
+        min: min.into(),
+    };
+    assert_eq!(notices(&pool, &w.agent, &owner).await.0, 0);
+
+    // 첫 거절 — DM 이 없으면 만들고 시스템 줄 하나. Rust 가 끝까지 쓴다(TS 로 넘기지 않는다).
+    send(&st, &w.agent, &w.a, &refused("0.5.201"))
+        .await
+        .unwrap();
+    let (n, last) = notices(&pool, &w.agent, &owner).await;
+    assert_eq!(n, 1);
+    let (kind, body, key) = last.expect("notice line");
+    assert_eq!(kind, "system");
+    assert!(
+        body.contains("th-op-a-notice") && body.contains("0.5.200") && body.contains("0.5.201")
+    );
+    assert_eq!(key, "system.operator.outdated");
+
+    // 같은 기기·같은 최소 판은 몇 번을 거절돼도 한 줄이다.
+    for _ in 0..3 {
+        send(&st, &w.agent, &w.a, &refused("0.5.201"))
+            .await
+            .unwrap();
+    }
+    assert_eq!(notices(&pool, &w.agent, &owner).await.0, 1);
+
+    // 다른 기기는 따로 한 줄, 최소 판이 오르면 새 줄.
+    send(&st, &w.agent, &w.b, &refused("0.5.201"))
+        .await
+        .unwrap();
+    assert_eq!(notices(&pool, &w.agent, &owner).await.0, 2);
+    send(&st, &w.agent, &w.a, &refused("0.5.202"))
+        .await
+        .unwrap();
+    assert_eq!(notices(&pool, &w.agent, &owner).await.0, 3);
+
+    // 판을 모르는 기기는 제 문구로.
+    let unknown = Refused {
+        reason: "unknown",
+        version: None,
+        min: "0.5.203".into(),
+    };
+    send(&st, &w.agent, &w.b, &unknown).await.unwrap();
+    let (n, last) = notices(&pool, &w.agent, &owner).await;
+    assert_eq!(n, 4);
+    assert_eq!(last.unwrap().2, "system.operator.outdatedUnknown");
+
+    // 폐기된 기기·없는 기기는 알리지 않는다.
+    run(
+        &pool,
+        "update operator set revoked_at = now() where id = $1::uuid",
+        &[&w.a],
+    )
+    .await;
+    send(&st, &w.agent, &w.a, &refused("0.5.204"))
+        .await
+        .unwrap();
+    send(
+        &st,
+        &w.agent,
+        "00000000-0000-4000-8000-000000000002",
+        &refused("0.5.204"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(notices(&pool, &w.agent, &owner).await.0, 4);
+
+    // 알림은 부름이 아니다 — 그 줄로 깨움 행이 서지 않는다.
+    let woke: i64 = sqlx::query_scalar(
+        "select count(*) from agent_wake k join message m on m.id = k.message_id \
+          where m.author_id = $1::uuid and m.meta ? 'operatorOutdated'",
+    )
+    .bind(&w.agent)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(woke, 0);
+}
