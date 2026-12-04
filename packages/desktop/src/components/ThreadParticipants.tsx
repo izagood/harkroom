@@ -25,7 +25,15 @@ import type { Liveness } from './../lib/threadState';
  *
  * 메시지의 `TerminalChip` 은 남겨 둔다 — 작은 화면에서 헤더가 먼저 접힌다.
  */
-export function ThreadParticipants({ messages, live }: { messages: MessageRow[]; live: Liveness }) {
+/** 머리에 펴는 아바타 수(시안 v1 안 B). 스레드 패널이 560px 보다 좁으면 `AVATAR_MAX_NARROW` 개만 — 나머지는 `+N`. */
+export const AVATAR_MAX = 8;
+export const AVATAR_MAX_NARROW = 5;
+
+export function ThreadParticipants({ messages, live, onMore }: {
+  messages: MessageRow[]; live: Liveness;
+  /** `+N` 을 누르면 — 에이전트 표 패널을 연다. */
+  onMore?: () => void;
+}) {
   const t = useT();
   const lanes = useLocalLanes();
   const accounts = useActiveStore((s) => s.accounts);
@@ -39,8 +47,13 @@ export function ThreadParticipants({ messages, live }: { messages: MessageRow[];
     // 시스템 줄의 author 는 참여자가 아니다(C안 c3) — 알림 대상 에이전트일 뿐 그 스레드에서 말하지 않았다.
     if (m.kind !== 'system' && !seen.includes(m.authorId) && accounts[m.authorId]?.kind === 'agent') seen.push(m.authorId);
   }
-  const agents = seen.map((id) => accounts[id]).filter((a): a is AccountView => a != null);
-  if (agents.length === 0) return null;
+  const all = seen.map((id) => accounts[id]).filter((a): a is AccountView => a != null);
+  if (all.length === 0) return null;
+  // 도는 에이전트를 앞으로 당긴다(시안 규칙 1) — 접힌 `+N` 뒤에 지금 일하는 쪽이 숨지 않게. 모르면 등장 순 그대로.
+  const agents = live === null ? all : [...all.filter((a) => live.has(a.id)), ...all.filter((a) => !live.has(a.id))];
+  const shown = agents.slice(0, AVATAR_MAX);
+  const rest = agents.length - shown.length;
+  const restNarrow = agents.length - Math.min(agents.length, AVATAR_MAX_NARROW);
 
   /**
    * 터미널을 열 수 있는 에이전트만 목록에 든다. 판정은 `TerminalChip` 과 **같아야 한다** —
@@ -60,14 +73,16 @@ export function ThreadParticipants({ messages, live }: { messages: MessageRow[];
   return (
     <div data-testid="thread-participants" className="flex items-center gap-1.5">
       <span className="flex -space-x-1" aria-hidden="true">
-        {agents.map((a) => (
+        {shown.map((a, i) => (
           <span
             key={a.id}
+            // 좁은 패널(<560px)에서는 앞 5개만 — 패널 뿌리(thread-pane)가 `@container` 다.
+            data-narrow-hidden={i >= AVATAR_MAX_NARROW || undefined}
             data-testid={`participant-${a.handle}`}
             // 모를 때는 흐리게 하지 않는다(위 주석).
             data-alive={live === null ? 'unknown' : live.has(a.id)}
             // #471: 아바타와 같은 곡률이 없으면 링이 각진 사각형으로 그려져 겹친 자리에 세로선이 생긴다.
-            className={`rounded-avatar ring-1 ring-surface-raised ${live !== null && !live.has(a.id) ? 'opacity-40' : ''}`}
+            className={`rounded-avatar ring-1 ring-surface-raised ${live !== null && !live.has(a.id) ? 'opacity-40' : ''} ${i >= AVATAR_MAX_NARROW ? '@max-[560px]:hidden' : ''}`}
           >
             {/* `h-5` 상자에는 10px 글리프가 짝이다(`Identity` 의 주석) — 이 자리만 9px 이라
                 같은 20px 원인데 인박스의 아바타보다 머리글자가 작았다. 4단과는 무관한
@@ -76,6 +91,20 @@ export function ThreadParticipants({ messages, live }: { messages: MessageRow[];
           </span>
         ))}
       </span>
+      {restNarrow > 0 && (
+        /* 넓을 때는 `+{rest}`, 좁을 때는 `+{restNarrow}` — 둘을 같은 자리에 두고 컨테이너 폭으로 하나만 보인다. */
+        <button
+          type="button"
+          data-testid="participants-more"
+          data-agents-panel-toggle=""
+          aria-label={t('threadHead.more', { n: agents.length })}
+          onClick={onMore}
+          className={`rounded-row px-1 text-meta text-fg-muted hover:bg-surface-hover ${rest > 0 ? '' : '@min-[560px]:hidden'}`}
+        >
+          {rest > 0 && <span data-testid="participants-more-wide" className="@max-[560px]:hidden">+{rest}</span>}
+          <span data-testid="participants-more-narrow" className={rest > 0 ? 'hidden @max-[560px]:inline' : ''}>+{restNarrow}</span>
+        </button>
+      )}
 
       {openable.length > 0 && (
         <div className="relative">

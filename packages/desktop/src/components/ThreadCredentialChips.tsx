@@ -55,8 +55,10 @@ export function ThreadCredentialChips({ channelId, rootId, agents, rows, onChang
   );
 }
 
-function CredentialChip({ channelId, rootId, agentId, handle, row, onChanged }: {
+export function CredentialChip({ channelId, rootId, agentId, handle, row, onChanged, inPanel = false }: {
   channelId: string; rootId: string; agentId: string; handle: string; row: ThreadAgentCredentialRow | null; onChanged: () => void;
+  /** 에이전트 표 패널의 행 안이다 — 이름을 빼고, 고르개를 행 아래 흐름 안에 편다(`AgentModelChip` 의 같은 prop). */
+  inPanel?: boolean;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -109,7 +111,7 @@ function CredentialChip({ channelId, rootId, agentId, handle, row, onChanged }: 
   };
 
   return (
-    <span ref={wrap} className="relative inline-block">
+    <span ref={wrap} className={inPanel ? 'contents' : 'relative inline-block'}>
       <button
         ref={chip}
         type="button"
@@ -118,15 +120,17 @@ function CredentialChip({ channelId, rootId, agentId, handle, row, onChanged }: 
         aria-expanded={open}
         title={pinned ? t('threadCred.pinned') : undefined}
         onClick={() => setOpen((v) => !v)}
-        className={`inline-flex items-center gap-1 whitespace-nowrap rounded-row border bg-surface-raised px-1.5 py-0.5 text-meta hover:bg-surface-hover ${pinned ? 'border-border-strong' : 'border-border'}`}
+        className={`inline-flex items-center gap-1 whitespace-nowrap rounded-row border bg-surface-raised px-1.5 py-0.5 text-meta hover:bg-surface-hover ${pinned ? 'border-border-strong' : 'border-border'} ${inPanel ? 'min-w-[8.5rem]' : ''}`}
       >
-        <span className="text-fg-muted">@{handle}</span> {value}
+        {!inPanel && <><span className="text-fg-muted">@{handle}</span>{' '}</>}{value}
         {pinned && <span className="text-fg-subtle">· {t('threadCred.pinned')}</span>}
       </button>
       {open && (
         <div role="dialog" aria-label={t('threadCred.picker.title', { handle })} data-testid={`thread-credential-picker-${agentId}`}
           onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }}
-          className="absolute left-0 top-full z-30 mt-1 w-80 max-w-[90vw] rounded-row border border-border bg-surface-raised p-3 shadow-lg">
+          className={inPanel
+            ? 'order-last mt-1 w-full basis-full rounded-row border border-border bg-surface p-3'
+            : 'absolute left-0 top-full z-30 mt-1 w-80 max-w-[90vw] rounded-row border border-border bg-surface-raised p-3 shadow-lg'}>
           <div className="text-body font-semibold">{t('threadCred.picker.title', { handle })}</div>
           <p className="mb-2 text-meta text-fg-muted">
             {pinned ? t('threadCred.picker.subChange', { name: value }) : t('threadCred.picker.subFirst')}

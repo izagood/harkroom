@@ -220,6 +220,27 @@ class StringsEn implements Strings {
   String get modelRepick => "Choose again";
 
   @override
+  String get modelSummaryAllDefault => 'Model all default';
+
+  @override
+  String get modelSummaryHead => 'Model';
+
+  @override
+  String get modelSummaryDefaultCount => 'default {n}';
+
+  @override
+  String get modelSummaryKinds => '{n} kinds specified';
+
+  @override
+  String get modelSummarySheetHeader => 'Agents {total} · specified {set}';
+
+  @override
+  String get modelFilterSetOnly => 'Specified only {n}';
+
+  @override
+  String get modelFilterAll => 'All {n}';
+
+  @override
   String get connectionOnline => 'Connected';
 
   @override

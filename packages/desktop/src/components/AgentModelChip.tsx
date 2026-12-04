@@ -22,7 +22,7 @@ const FIELD = 'w-full rounded-row border border-border bg-surface px-2 py-1 text
 
 export function AgentModelChip({
   agentId, handle, value, stale = false, inherited = false, setByAgent = null, highlight = false, mode, placement = 'below',
-  open: openProp, onOpenChange, onApply, onReset, trigger,
+  open: openProp, onOpenChange, onApply, onReset, trigger, inPanel = false,
 }: {
   agentId: string;
   handle: string;
@@ -53,6 +53,11 @@ export function AgentModelChip({
   onOpenChange?: (open: boolean) => void;
   onApply: (next: ModelValue) => void | Promise<unknown>;
   onReset: () => void | Promise<unknown>;
+  /**
+   * 에이전트 표 패널의 행 안이다(스레드 머리 F, designer 검토 1·2). 이름은 행이 이미 보이니 칩에서 빼고,
+   * 고르개는 칩 아래에 띄우지 않고 **행 아래 흐름 안에** 편다 — 패널 목록이 스크롤 상자라 띄우면 잘린다.
+   */
+  inPanel?: boolean;
 }) {
   const t = useT();
   const [openSelf, setOpenSelf] = useState(false);
@@ -71,8 +76,13 @@ export function AgentModelChip({
           ? 'bg-accent-surface font-medium text-fg'
           : 'border border-dashed border-border text-fg-subtle';
 
+  const tail = set && (mode === 'thread' || inherited) && !stale
+    ? (setByAgent === null ? t('threadModel.threadSet')
+      : setByAgent ? t('threadModel.agentSet', { handle: setByAgent }) : t('threadModel.agentSetUnknown'))
+    : null;
   return (
-    <span className="relative inline-flex">
+    // 패널 안에서는 감싸개를 `contents` 로 풀어 칩과 고르개가 행(flex-wrap)의 항목이 되게 한다 — 고르개가 다음 줄을 통째로 쓴다.
+    <span className={inPanel ? 'contents' : 'relative inline-flex'}>
       <button
         type="button"
         data-testid={trigger ? `model-trigger-${handle}` : `model-chip-${handle}`}
@@ -80,9 +90,13 @@ export function AgentModelChip({
         aria-haspopup="dialog"
         aria-expanded={open}
         data-inherited={(inherited && set) || undefined}
-        aria-label={trigger ?? t('threadModel.chipLabel', { handle, value: label ?? t('threadModel.default') })}
+        // 패널 안에서는 꼬리가 칩에 안 보이니 스크린리더용 이름 끝에 붙인다(designer 검토 F 접근성 메모).
+        aria-label={trigger ?? `${t('threadModel.chipLabel', { handle, value: label ?? t('threadModel.default') })}${
+          inPanel && tail !== null ? ` · ${tail}` : ''
+        }`}
         // 단축키는 칩에 적는다 — 줄 끝의 힌트는 부른 직후에만 선다(designer 검토 4).
-        title={mode === 'composer' ? t('threadModel.chipHint') : undefined}
+        // 패널 안에서는 「스레드 지정」 꼬리를 빼고(지정은 accent 바탕이 보여 준다) 누가 정했는지는 title 로 넘긴다(designer 검토 F#1).
+        title={mode === 'composer' ? t('threadModel.chipHint') : inPanel && tail !== null ? tail : undefined}
         onClick={() => setOpen(!open)}
         className={`inline-flex items-center gap-1 rounded-row px-1.5 py-0.5 text-meta ${style} ${
           highlight ? 'ring-2 ring-accent' : ''
@@ -90,13 +104,10 @@ export function AgentModelChip({
       >
         {trigger ? trigger : (
           <>
-            {mode === 'thread' && <span className="text-fg-muted">@{handle} ·</span>}
+            {mode === 'thread' && !inPanel && <span className="text-fg-muted">@{handle} ·</span>}
             <span className={stale ? 'line-through' : undefined}>{label ?? t('threadModel.default')}</span>
-            {set && (mode === 'thread' || inherited) && !stale && (
-              <span className="text-fg-subtle" data-testid={setByAgent !== null ? 'model-chip-agent-set' : undefined}>
-                {setByAgent === null ? t('threadModel.threadSet')
-                  : setByAgent ? t('threadModel.agentSet', { handle: setByAgent }) : t('threadModel.agentSetUnknown')}
-              </span>
+            {tail !== null && !inPanel && (
+              <span className="text-fg-subtle" data-testid={setByAgent !== null ? 'model-chip-agent-set' : undefined}>{tail}</span>
             )}
             <span aria-hidden className="text-fg-subtle">▾</span>
           </>
@@ -110,6 +121,7 @@ export function AgentModelChip({
           mode={mode}
           placement={placement}
           clearsThread={inherited && set}
+          inPanel={inPanel}
           onClose={() => setOpen(false)}
           onApply={onApply}
           onReset={onReset}
@@ -121,9 +133,9 @@ export function AgentModelChip({
 
 type PickerOptions = Omit<AgentModelOptions, 'harness'> & { harness: AgentModelOptions['harness'] | null };
 
-function AgentModelPicker({ agentId, handle, value, mode, placement, clearsThread, onClose, onApply, onReset }: {
+function AgentModelPicker({ agentId, handle, value, mode, placement, clearsThread, inPanel = false, onClose, onApply, onReset }: {
   agentId: string; handle: string; value: ModelValue | null; mode: 'thread' | 'composer';
-  placement: 'below' | 'above'; clearsThread: boolean; onClose: () => void;
+  placement: 'below' | 'above'; clearsThread: boolean; inPanel?: boolean; onClose: () => void;
   onApply: (next: ModelValue) => void | Promise<unknown>;
   onReset: () => void | Promise<unknown>;
 }) {
@@ -137,7 +149,7 @@ function AgentModelPicker({ agentId, handle, value, mode, placement, clearsThrea
   useLayoutEffect(() => {
     const el = ref.current;
     const parent = el?.parentElement;
-    if (!el || !parent) return;
+    if (!el || !parent || inPanel) return;
     const pane = el.closest('section') ?? hostDoc.body;
     const room = pane.getBoundingClientRect().right - parent.getBoundingClientRect().left;
     setAlignRight(room < el.offsetWidth);
@@ -195,9 +207,11 @@ function AgentModelPicker({ agentId, handle, value, mode, placement, clearsThrea
         // select 안의 Enter 는 목록을 닫는 데 쓰인다 — 버튼·입력에서만 적용한다.
         if (e.key === 'Enter' && (e.target as HTMLElement).tagName !== 'SELECT' && !busy) { e.preventDefault(); void apply(); }
       }}
-      className={`absolute ${alignRight ? 'right-0' : 'left-0'} z-30 w-80 rounded-card bg-surface-raised p-3 shadow-float ${
-        placement === 'above' ? 'bottom-full mb-1' : 'top-full mt-1'
-      }`}
+      className={inPanel
+        ? 'order-last mt-1 w-full basis-full rounded-card border border-border bg-surface p-3'
+        : `absolute ${alignRight ? 'right-0' : 'left-0'} z-30 w-80 rounded-card bg-surface-raised p-3 shadow-float ${
+          placement === 'above' ? 'bottom-full mb-1' : 'top-full mt-1'
+        }`}
       style={{ maxHeight: 'min(26rem, 60vh)', overflowY: 'auto' }}
     >
       <p className="mb-2 font-medium">
@@ -231,7 +245,7 @@ function AgentModelPicker({ agentId, handle, value, mode, placement, clearsThrea
         <li>{t('threadModel.picker.costCache')}</li>
         <li>{t('threadModel.picker.costContext')}</li>
       </ul>
-      {mode === 'thread' && <p className="mb-2 text-meta text-fg-muted">{t('threadModel.picker.nextTurn')}</p>}
+      {mode === 'thread' && !inPanel && <p className="mb-2 text-meta text-fg-muted">{t('threadModel.picker.nextTurn')}</p>}
       {error && <p role="alert" className="mb-2 text-meta text-danger">{error}</p>}
       <div className="flex items-center justify-end gap-2">
         <button type="button" data-testid="model-reset" disabled={busy}
