@@ -3688,6 +3688,18 @@ async fn main() {
             ),
         }
     }
+    // P1 — `agent.call` 의 보고처는 위임 행에 보고처 칸(231)이 있을 때만 적는다. 없으면 자동 결정은 건너뛰고 `reportTo` 를 준 부름만 거절된다.
+    if let (true, Some(w)) = (mcp_delegate_ok, &post_write) {
+        use harkroom_server::core::call_report_to;
+        match write::missing_in(w, call_report_to::REPORT_TO_WRITE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => call_report_to::enable_write(),
+            Ok(m) => eprintln!("front: call reportTo off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: call reportTo off — privilege check failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
     // S5.4 A3 — MCP `turn.wake` 는 MCP 글 칸에 더해 agent_wake 칸(`TURN_WAKE_PRIVILEGES`)까지 있을 때만. 없으면 TS 에 남는다.
     let mcp_wake_ok = mcp_post_ok
         && match &post_write {

@@ -1595,6 +1595,7 @@ async fn post_full(
             plan_doc: o.plan_doc,
             expect_omitted: o.expect_omitted,
             paths: o.paths,
+            report_to: o.report_to.clone(),
         }),
         // C2 — `agent.call` 이 `to` 로 지은 머리 멘션은 도구가 만든 호출이다.
         tool_call: call.is_some(),
@@ -2010,7 +2011,13 @@ struct CallOblige<'a> {
     expect_omitted: bool,
     /// `paths` — 정규화를 지난 경로. 안 적었으면 빈 목록.
     paths: &'a [String],
+    /// `reportTo` — 검사를 지난 (채널, 스레드 머리). 앵커와 같으면 이미 뺐다.
+    report_to: Option<(String, String)>,
 }
+
+/// 보고처가 그 채널의 스레드 머리인가 — `turn.wake` 의 `wake_report_head` 와 같은 문장.
+const REPORT_HEAD_SQL: &str = "select 1 from message where id = $1::uuid and channel_id = $2::uuid \
+       and thread_root_id is null and deleted_at is null";
 
 /// zod 가 받는 `agent.call` 인자.
 struct CallArgs {
@@ -2026,6 +2033,8 @@ struct CallArgs {
     plan_step: Option<String>,
     /// `paths` — 받은 그대로(정규화 앞). 칸이 없거나 빈 배열이면 빈 목록.
     paths: Vec<String>,
+    /// `reportTo` — (채널, 스레드 머리) 꼴만 본 것. 볼 수 있는지·스레드 머리인지는 [`answer_call`] 이 본다.
+    report_to: Option<(String, String)>,
 }
 
 /// zod 가 받는 `agent.call` 인자. 틀린 꼴은 `None`.
@@ -2107,6 +2116,21 @@ fn parse_call(args: &Value) -> Option<CallArgs> {
         }
         Some(_) => return None,
     };
+    // P1 — `turn.wake` 의 `reportTo` 와 같은 꼴: 두 칸 다 uuid, 다른 키 없음.
+    let report_to = match o.get("reportTo") {
+        None => None,
+        Some(Value::Object(r)) if r.len() == 2 => Some((
+            r.get("channelId")?
+                .as_str()
+                .filter(|s| is_uuid(s))?
+                .to_owned(),
+            r.get("threadRootId")?
+                .as_str()
+                .filter(|s| is_uuid(s))?
+                .to_owned(),
+        )),
+        Some(_) => return None,
+    };
     // 글 칸은 `message.post` 와 같은 규칙으로 읽되, 이 도구에 없는 키(첨부·채널 올리기)는 버린다.
     let mut post = Map::new();
     for k in ["channelId", "threadRootId", "body", "model"] {
@@ -2125,6 +2149,7 @@ fn parse_call(args: &Value) -> Option<CallArgs> {
         plan_group,
         plan_step,
         paths,
+        report_to,
     })
 }
 
@@ -2139,6 +2164,17 @@ const CALL_PATHS_SELF_MSG: &str =
 /// 위임 행에 경로 칸이 아직 없는 서버.
 const CALL_PATHS_UNAVAILABLE_MSG: &str =
     "이 서버는 아직 paths 를 받지 못한다 — paths 를 빼고 다시 부른다";
+/// `reportTo` 는 결말이 돌아오는 부름에만 — 알리기에는 돌려줄 결과가 없다.
+const CALL_REPORT_TO_NEEDS_EXPECT_MSG: &str = "reportTo 는 expect 가 report 나 reply 일 때만 준다";
+/// 자기 조각의 결과는 내 스레드로 모인다 — 보고처를 따로 두지 않는다.
+const CALL_REPORT_TO_SELF_MSG: &str =
+    "reportTo 는 남에게 넘기는 일에만 준다 — to 가 나 하나뿐인 부름에서는 뺀다";
+/// 위임 행에 보고처 칸이 아직 없는 서버.
+const CALL_REPORT_TO_UNAVAILABLE_MSG: &str =
+    "이 서버는 아직 reportTo 를 받지 못한다 — reportTo 를 빼고 다시 부른다";
+/// 보고처가 스레드 머리가 아니다.
+const CALL_REPORT_TO_HEAD_MSG: &str =
+    "reportTo.threadRootId 는 그 채널의 최상위 글(스레드 머리) id 여야 한다";
 /// `planStepId` 인데 그 스레드에 계획이 없다.
 const CALL_STEP_NO_PLAN_MSG: &str = "planStepId 를 줬지만 이 스레드에 계획이 없다 — planStepId 를 빼거나 thread.plan 으로 먼저 세운다";
 /// `planStepId` 가 그 스레드 계획에 없는 단계다.
@@ -2178,6 +2214,7 @@ pub async fn answer_call(
         plan_group,
         plan_step,
         paths: raw_paths,
+        report_to: raw_report_to,
     } = parse_call(args)?;
     if me.kind != "agent" {
         return Some(err("agent_only", "agent.call is for agents"));
@@ -2233,6 +2270,36 @@ pub async fn answer_call(
         Ok(false) => return Some(err("forbidden", "not a member of this dm channel")),
         Err(_) => return None,
     }
+    // P1 보고처 — `turn.wake` 의 검사와 같다: 볼 수 있는 채널의 스레드 머리. 앵커와 같으면 싣지 않는다.
+    let report_to = match raw_report_to {
+        None => None,
+        Some(_) if expect == Expect::None => {
+            return Some(err("bad_request", CALL_REPORT_TO_NEEDS_EXPECT_MSG));
+        }
+        Some((_, rt)) if root.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(&rt)) => None,
+        Some(_) if !crate::core::call_report_to::write_ready() => {
+            return Some(err("report_to_unavailable", CALL_REPORT_TO_UNAVAILABLE_MSG));
+        }
+        Some((rc, rt)) => {
+            match channel_visible(&st.read, &me.id, &rc).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Some(err("forbidden", "reportTo: not a member of that channel"));
+                }
+                Err(_) => return None,
+            }
+            match sqlx::query(REPORT_HEAD_SQL)
+                .bind(&rt)
+                .bind(&rc)
+                .fetch_optional(&st.read)
+                .await
+            {
+                Ok(Some(_)) => Some((rc, rt)),
+                Ok(None) => return Some(err("bad_report_to", CALL_REPORT_TO_HEAD_MSG)),
+                Err(_) => return None,
+            }
+        }
+    };
     let keys: Vec<String> = to.iter().map(|t| call_key(t)).collect();
     let (ids, handles): (Vec<String>, Vec<String>) = keys.into_iter().partition(|k| is_uuid(k));
     let mut conn = st.read.acquire().await.ok()?;
@@ -2268,6 +2335,9 @@ pub async fn answer_call(
         drop(conn);
         if !paths.is_empty() {
             return Some(err("bad_request", CALL_PATHS_SELF_MSG));
+        }
+        if report_to.is_some() {
+            return Some(err("bad_request", CALL_REPORT_TO_SELF_MSG));
         }
         let mut d = Map::new();
         for k in [
@@ -2500,6 +2570,7 @@ pub async fn answer_call(
             plan_doc: plan_doc.as_ref(),
             expect_omitted,
             paths: &paths,
+            report_to,
         }),
     };
     post_full(
