@@ -126,6 +126,51 @@ fn heartbeat_taken_fences_once_and_stops() {
     assert!(c.fenced(), "다시 내려가지 않는다");
 }
 
+/// 판 거절(`Outdated`): 새 잡기는 `Busy` 이고 열쇠를 남기지 않아, 판이 올라가면 다음 폴에 잡힌다.
+#[test]
+fn outdated_refusal_is_busy_and_recovers() {
+    let f = Fake::with(vec![Ok(ClaimOutcome::Outdated), Ok(ClaimOutcome::Outdated)]);
+    let tc = claims(&f);
+    assert!(matches!(tc.hold("c", "t", None), ClaimHold::Busy));
+    assert_eq!(tc.held_count(), 0, "거절이면 열쇠를 남기지 않는다");
+    assert!(matches!(tc.hold("c", "t", None), ClaimHold::Busy));
+    assert_eq!(
+        f.releases.load(Ordering::SeqCst),
+        0,
+        "쥔 적이 없어 놓지 않는다"
+    );
+    drop(held(tc.hold("c", "t", None)));
+}
+
+/// 박동이 판 거절(`Outdated`)을 받으면 `Taken` 처럼 잃음이다 — 알림 한 번, 박동은 멈춘다.
+#[test]
+fn heartbeat_outdated_fences_once_and_stops() {
+    let f = Fake::with(vec![
+        Ok(ClaimOutcome::Held),
+        Ok(ClaimOutcome::Held),
+        Ok(ClaimOutcome::Outdated),
+    ]);
+    let tc = claims(&f);
+    let hits = Arc::new(AtomicU32::new(0));
+    let h2 = Arc::clone(&hits);
+    let c = held(tc.hold(
+        "c",
+        "t",
+        Some(Arc::new(move || {
+            h2.fetch_add(1, Ordering::SeqCst);
+        })),
+    ));
+    let t = std::time::Instant::now();
+    while !c.fenced() {
+        assert!(t.elapsed() < Duration::from_secs(5), "잃음이 서야 한다");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let after = f.claims.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(40));
+    assert_eq!(f.claims.load(Ordering::SeqCst), after, "잃은 뒤 박동 없음");
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "알림 한 번");
+}
+
 /// 일시 오류로는 잃지 않는다.
 #[test]
 fn transient_heartbeat_error_does_not_fence() {
