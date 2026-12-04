@@ -11,7 +11,9 @@
 //!   `datetime({ offset: true })` 그대로 본다.
 use crate::auth::RequireAccount;
 use crate::core::mcp::respond::minify;
-use crate::core::mcp::search::{LIMIT, SEARCH_MAX_AUTHORS, SEARCH_MAX_OFFSET, has_more, sql};
+use crate::core::mcp::search::{
+    Binds, LIMIT, SEARCH_MAX_AUTHORS, SEARCH_MAX_OFFSET, SearchFail, fetch_rows, has_more,
+};
 use crate::directory::{internal, json_err, json_ok};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::StatusCode;
@@ -187,22 +189,36 @@ async fn search(
         Ok(s) => s,
         Err(e) => return internal(e),
     };
-    let rows: Vec<String> = match sqlx::query_scalar::<_, String>(sql(q.recent))
-        .bind(&query)
-        .bind(LIMIT + 1)
-        .bind(&me.id)
-        .bind(q.channel.as_deref())
-        .bind(q.thread.as_deref())
-        .bind(q.offset)
-        .bind(q.authors.as_deref())
-        .bind(q.after.as_deref())
-        .bind(q.before.as_deref())
-        .bind(q.has_attachment)
-        .fetch_all(&st.pool)
-        .await
-    {
+    let binds = Binds {
+        query: &query,
+        me: &me.id,
+        channel: q.channel.as_deref(),
+        thread: q.thread.as_deref(),
+        offset: q.offset,
+        authors: q.authors.as_deref(),
+        after: q.after.as_deref(),
+        before: q.before.as_deref(),
+        has_attachment: Some(q.has_attachment),
+        recent: q.recent,
+    };
+    // 느린 검색이 읽기 풀을 다 쥐지 못하게 상한·시한 안에서 돈다([`fetch_rows`]). 넘치면 503 — 앱은 다음 타이핑에서 다시 찾는다.
+    let rows: Vec<String> = match fetch_rows(&st.pool, &binds).await {
         Ok(r) => r,
-        Err(e) => return internal(e),
+        Err(SearchFail::Busy) => {
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "search_busy",
+                "too many searches running",
+            );
+        }
+        Err(SearchFail::Timeout) => {
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "search_timeout",
+                "search took too long",
+            );
+        }
+        Err(SearchFail::Db(e)) => return internal(e),
     };
     let more = has_more(rows.len(), LIMIT, q.offset);
     let page: Vec<String> = rows
