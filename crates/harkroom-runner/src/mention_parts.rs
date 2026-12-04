@@ -286,7 +286,11 @@ pub fn no_mount<'a>() -> MountFn<'a> {
     Box::new(|_cause: &str| Ok(()))
 }
 /// 관문 통지 닫개.
-pub type PostGateFailFn<'a> = Box<dyn Fn(&crate::turn_notice::GateFail) -> Result<(), String> + 'a>;
+/// 관문 통지 닫개 — 세운 글의 id 를 알면 돌려준다(해소 표시 ✅ 를 그 줄에 단다).
+pub type PostGateFailFn<'a> =
+    Box<dyn Fn(&crate::turn_notice::GateFail) -> Result<Option<String>, String> + 'a>;
+/// 글에 리액션을 다는 닫개(글 id·이모지) — 관문 해소 표시(2-c).
+pub type ReactFn<'a> = Box<dyn Fn(&str, &str) -> Result<(), String> + 'a>;
 
 /// 사람 부르기의 바깥 일(정본 `callHuman` 둘레) — 기본 로그인 길: 원장·계정 표식·관문 감시 없음, 통지는 스레드에, 화면은 앱으로.
 struct HumanIo<'x> {
@@ -297,14 +301,16 @@ struct HumanIo<'x> {
 
 impl crate::turn_gate::GateIo for HumanIo<'_> {
     fn mark_account_gate(&mut self) {}
-    fn post_gate_fail(&mut self, fail: crate::turn_notice::GateFail) {
-        if let Some(post) = self.post
-            && let Err(e) = post(&fail)
-        {
-            eprintln!(
-                "[mentionTurn] {}: 관문 통지 발화 실패(턴은 그대로 기다린다) — {e}",
-                self.key
-            );
+    fn post_gate_fail(&mut self, fail: crate::turn_notice::GateFail) -> Option<String> {
+        match self.post.map(|post| post(&fail))? {
+            Ok(id) => id,
+            Err(e) => {
+                eprintln!(
+                    "[mentionTurn] {}: 관문 통지 발화 실패(턴은 그대로 기다린다) — {e}",
+                    self.key
+                );
+                None
+            }
         }
     }
     fn ledger_claim(&mut self, _account_label: &str, _session_key: &str) -> Option<bool> {
@@ -490,6 +496,8 @@ pub struct MentionParts<'a, P: PrepareIo, S: PtyTurnSink> {
     pub lease_id_of: Option<LeaseIdFn<'a>>,
     /// 관문 통지(정본 `harkroom.fail(gateNotice…)`) — 사람 부르기가 턴마다 한 번 스레드에 남긴다. 없으면 남기지 않는다.
     pub post_gate_fail: Option<PostGateFailFn<'a>>,
+    /// 관문 해소 표시(2-c) — 시작 관문이 풀려 프롬프트가 들어가면 그 통지 줄에 ✅ 를 단다. 없으면 달지 않는다.
+    pub react_gate: Option<ReactFn<'a>>,
     /// 정본 `harkroom.searchMemory`(recall 모드) — 없으면 recall 을 하지 않는다(기억 고정은 그대로).
     pub recall_search: Option<RecallSearchFn<'a>>,
     /// 정본 `harkroom.recordRecall`(`memory.recalled`) — 성공한 턴 뒤, 실제로 실은 recall 만. 실패는 로그만.
@@ -573,6 +581,7 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             lease_dir_of: None,
             lease_id_of: None,
             post_gate_fail: None,
+            react_gate: None,
             recall_search: None,
             record_recall: None,
             read_note: None,
@@ -1393,6 +1402,17 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             args.relay,
             self.key.clone(),
         );
+        // 관문 해소 표시(2-c) — 프롬프트가 들어가면 이 시도가 세운 시작 관문 통지 줄에 ✅ 를 단다(실패는 로그만).
+        let (gate_ref, react_gate, react_key) =
+            (&gate_state, self.react_gate.as_ref(), self.key.clone());
+        let injected = move || {
+            let Some(react) = react_gate else { return };
+            crate::turn_gate::mark_gate_resolved(
+                &mut gate_ref.borrow_mut(),
+                |id, emoji| react(id, emoji),
+                |line| eprintln!("[mentionTurn] {react_key}: {line}"),
+            );
+        };
         let human = move |screen: &str, kind: crate::pty::AttentionKind| {
             let mut w = human_watch.lock().unwrap_or_else(|e| e.into_inner());
             let mut io = HumanIo {
@@ -1402,7 +1422,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             };
             crate::turn_gate::call_human(
                 &mut w.end,
-                &mut gate_state.borrow_mut(),
+                &mut gate_ref.borrow_mut(),
                 &human_ctx,
                 screen,
                 kind,
@@ -1432,6 +1452,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 key: &marker_key,
                 confirm: Some(&confirm_probe),
                 human: Some(&human),
+                injected: Some(&injected),
             };
             match args.relay {
                 Some(r) => {
