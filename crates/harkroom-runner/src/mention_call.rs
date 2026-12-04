@@ -230,12 +230,14 @@ fn run_mention_call_in<'scope, 'a: 'scope, L, S, H>(
         move |slot: LiveSlot, relay: &Option<Arc<SessionHandle>>| {
             let (ch, root) = (target.channel_id.clone(), target.thread_root_id.clone());
             let after_fn: AfterFn<'a> = Box::new(move |s: &TurnSecrets, a: &AfterCtx| {
-                // 정본 `readThread(channelId, anchor, turnStartSeq)` — 묶음 손님으로. 못 읽으면 턴 뒤 IO 를 접는다(best-effort,
+                // 정본 `readThread(channelId, anchor, turnStartSeq)` 를 턴으로 좁힌 묻기 — 묶음 손님으로. 못 읽으면 턴 뒤 IO 를 접는다(best-effort,
                 // 정본은 로그만 남기고 턴을 실패로 만들지 않는다).
-                let rows = match clients.mcp().read_thread(
+                // 스레드를 쪽으로 읽지 않고 「이 턴이 쓴 글」을 서버에 묻는다 — 첫 쪽(30줄) 밖의 발화를 침묵으로 보지 않게.
+                let rows = match clients.mcp().read_turn_posts(
                     &ch,
                     Some(&root),
-                    Some(a.ctx.turn_start_seq),
+                    a.ctx.turn_start_seq,
+                    &a.ctx.turn_id,
                     crate::turn_prepare_io::THREAD_PAGE,
                 ) {
                     Ok(r) => r,

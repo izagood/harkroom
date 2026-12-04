@@ -325,12 +325,15 @@ pub fn probe_make<'a, L: RunnerLink + 'a>(
             let client = c.client;
             let report = c.report_auth;
             let (ch, root) = (c.channel_id.clone(), c.anchor.clone());
+            let (spoke_since, spoke_turn) = (ctx.turn_start_seq, ctx.turn_id.clone());
+            // 턴 도중 「말했나」도 턴 뒤 확인과 같은 묻기다 — 스레드 첫 쪽만 읽으면 붐비는 스레드에서 내 글을 못 본다.
             let read_thread = Box::new(move || {
                 client
-                    .read_thread(
+                    .read_turn_posts(
                         &ch,
                         root.as_deref(),
-                        None,
+                        spoke_since,
+                        &spoke_turn,
                         crate::turn_prepare_io::THREAD_PAGE,
                     )
                     .map_err(|e| e.to_string())

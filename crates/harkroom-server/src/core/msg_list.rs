@@ -33,6 +33,9 @@ struct Sql {
     children: String,
     visible: String,
     read_list_row: String,
+    /// `message.read` 의 `turnId` 갈래 — 스레드·채널 since 문장에 「내가 그 턴에 쓴 글」 조건만 더한 것([`turn_scoped`]).
+    thread_since_turn: String,
+    since_turn: String,
 }
 
 /// 갈래 문장을 감싼다 — 행마다 (본문 json, id, seq, 머리인가). 갈래는 모두 seq 오름차순으로 끝나므로 겉 `order by` 가 같은 순서다.
@@ -91,8 +94,34 @@ fn sql() -> &'static Sql {
                 frag("channel_visible_c_p1uuid")
             ),
             read_list_row: wrap(&frag("read_list_row")),
+            thread_since_turn: wrap(&turn_scoped(
+                &frag("list_messages_threadSince"),
+                "m.seq > $3 and",
+                "$5",
+                "$6",
+            )),
+            since_turn: wrap(&turn_scoped(
+                &frag("list_messages_since"),
+                "m.seq > $2 and",
+                "$4",
+                "$5",
+            )),
         }
     })
+}
+
+/// since 갈래 문장에 「작성자 = 나, `meta.turnId` = 그 턴」 조건을 더한다 — 러너가 턴 뒤·턴 도중에 「이 턴이 무엇을 올렸나」를 물을 때
+/// 스레드 전체를 쪽으로 넘겨 읽지 않게(30명이 한 스레드에 답하면 첫 쪽 밖의 내 글을 못 봤다). 기준 조건(`anchor`)이 문장에 하나도 없으면
+/// 골든 문장이 바뀐 것이다 — 조용히 조건 없는 문장을 쓰지 않도록 시작할 때 터뜨린다.
+fn turn_scoped(branch: &str, anchor: &str, author: &str, turn: &str) -> String {
+    assert!(
+        branch.contains(anchor),
+        "turn_scoped: 기준 조건 `{anchor}` 이 없다"
+    );
+    branch.replace(
+        anchor,
+        &format!("{anchor} m.author_id = {author}::uuid and m.meta->>'turnId' = {turn} and"),
+    )
 }
 
 fn is_uuid(s: &str) -> bool {
@@ -825,13 +854,18 @@ pub async fn latest_rows_with(
 }
 
 /// MCP `message.read` — TS `listMessages(pool, channelId, { since, limit, threadRootId })` 의 행 JSON 글자들(가시성은 부른 쪽이 본다).
+/// `turn` 이 있으면 (나, 턴 id) — 그 턴이 이 채널(스레드)에 쓴 글만 since 뒤로 읽는다([`turn_scoped`]).
 pub(crate) async fn rows_for_mcp(
     pool: &PgPool,
     channel: &str,
     since: Option<i64>,
     limit: Option<i64>,
     thread: Option<String>,
+    turn: Option<(&str, &str)>,
 ) -> Result<Vec<String>, sqlx::Error> {
+    if let Some((me, turn_id)) = turn {
+        return turn_rows(pool, channel, since, limit, thread.as_deref(), me, turn_id).await;
+    }
     let q = Query {
         since,
         limit,
@@ -843,6 +877,46 @@ pub(crate) async fn rows_for_mcp(
         .into_iter()
         .map(|r| r.body)
         .collect())
+}
+
+/// [`rows_for_mcp`] 의 턴 갈래 — 진행률·카드 투영은 붙이지 않는다(러너는 작성자·seq·kind·`meta.turnId` 만 본다).
+async fn turn_rows(
+    pool: &PgPool,
+    channel: &str,
+    since: Option<i64>,
+    limit: Option<i64>,
+    thread: Option<&str>,
+    me: &str,
+    turn_id: &str,
+) -> Result<Vec<String>, sqlx::Error> {
+    let s = sql();
+    let since = since.unwrap_or(0);
+    let limit = limit.unwrap_or(200).min(500);
+    let q = |text: &'static str| {
+        sqlx::query_as::<_, (String, String, i64, Option<String>, bool)>(text).bind(channel)
+    };
+    let rows = match thread {
+        Some(t) => {
+            q(&s.thread_since_turn)
+                .bind(t)
+                .bind(since)
+                .bind(limit)
+                .bind(me)
+                .bind(turn_id)
+                .fetch_all(pool)
+                .await?
+        }
+        None => {
+            q(&s.since_turn)
+                .bind(since)
+                .bind(limit)
+                .bind(me)
+                .bind(turn_id)
+                .fetch_all(pool)
+                .await?
+        }
+    };
+    Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
 pub async fn list_messages(
@@ -956,6 +1030,25 @@ pub fn routes(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// 턴 갈래는 since 갈래에 「나·그 턴」 조건만 더한 것이다 — 스레드 문장은 머리·답 두 곳, 채널 문장은 한 곳.
+    #[test]
+    fn turn_scoped_since_adds_author_and_turn() {
+        let s = sql();
+        let cond =
+            |n: &str, t: &str| format!("m.author_id = {n}::uuid and m.meta->>'turnId' = {t} and");
+        assert_eq!(s.thread_since_turn.matches(&cond("$5", "$6")).count(), 2);
+        assert_eq!(s.since_turn.matches(&cond("$4", "$5")).count(), 1);
+        assert_eq!(
+            s.thread_since_turn
+                .replace(&format!(" {}", cond("$5", "$6")), ""),
+            s.thread_since
+        );
+        assert_eq!(
+            s.since_turn.replace(&format!(" {}", cond("$4", "$5")), ""),
+            s.since
+        );
+    }
 
     #[test]
     fn golden_sql_loads() {
