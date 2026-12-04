@@ -9,7 +9,7 @@ import 'package:harkroom/a2ui/a2ui_check.dart';
 import 'package:harkroom/api/models.dart';
 import 'package:harkroom/a2ui/a2ui_view.dart';
 import 'package:harkroom/a2ui/a2ui_v9.dart';
-import 'package:harkroom/a2ui/card_ui_view.dart' show cardAgentDrawable, cardUsesV10;
+import 'package:harkroom/a2ui/card_ui_view.dart' show cardAgentDrawable;
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/theme.dart';
 import 'package:harkroom/ui/tokens.dart';
@@ -104,12 +104,8 @@ void main() {
     expect(checkUi(bound).ok, isTrue);
   });
 
-  test('v10 — B 틀은 바인딩·함수 쓰는 Text·Button 을 그리지 않는다(R2m 전)', () {
-    expect(cardUsesV10({'component': 'Text', 'text': 'x'}), isFalse);
-    expect(cardUsesV10({'component': 'Text', 'text': {'path': '/a'}}), isTrue);
-    expect(cardUsesV10({'component': 'Button', 'label': 'B', 'value': 'v'}), isFalse);
-    expect(cardUsesV10({'component': 'Button', 'label': 'B', 'action': {}}), isTrue);
-    expect(cardUsesV10({'component': 'Button', 'label': 'B', 'value': 'v', 'context': {}}), isTrue);
+  test('v10 — B 틀은 입력 4종을 그린다(R2m)', () {
+    expect(cardAgentDrawable, containsAll(['CheckBox', 'TextField', 'DateTimeInput', 'Slider']));
   });
 
   test('cases.json 표가 Dart 검증기와 맞다(코드까지)', () {
@@ -532,13 +528,14 @@ bool _hasPress(Map c) {
 }
 
 /// 이 앱이 아직 못 그리는 컴포넌트(계약에는 있음)를 쓴 사례. 렌더러가 들어오면 [cardAgentDrawable] 에 이름이 더해져 빠진다.
-/// v10 Text `{path}` 바인딩도 렌더러(R2m) 전까지는 그리지 않는다(라이브러리가 값 없는 경로를 거절한다).
+/// v10(입력·바인딩 Text·데이터 모델)은 B 틀([A2uiTierView])만 그린다 — 예전 그림([A2uiView])에는 거절이다.
 bool _usesUndrawable(Map c) {
   final comps = (((c['ui'] as List)[1] as Map)['updateComponents'] as Map)['components'] as List;
   return comps.any(
     (x) =>
         x is Map &&
         (!cardAgentDrawable.contains(x['component']) ||
-            (x['component'] == 'Text' && x['text'] is Map && (x['text'] as Map).containsKey('path'))),
+            a2uiInputComponents.contains(x['component']) ||
+            (x['component'] == 'Text' && x['text'] is Map)),
   );
 }

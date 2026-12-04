@@ -20,6 +20,7 @@ import '../state/app_scope.dart';
 import '../ui/tokens.dart';
 import 'a2ui_check.dart';
 import 'a2ui_row_layout.dart';
+import 'a2ui_v10.dart';
 import 'a2ui_v9.dart';
 import 'a2ui_view.dart';
 import 'card_press.dart';
@@ -73,23 +74,24 @@ class A2uiTierView extends StatelessWidget {
       return CardUiView(message: message, origin: tier, tree: t, api: api, answerOption: answerOption);
     }
     final ui = message.ui;
-    // 거절·누를 것 없는 그림은 예전 그림([A2uiView], 거절이면 그 점선 상자). 누르는 칸이 있으면 B 틀 ①.
-    if (!checkUi(ui).ok || !_hasAction(ui!)) return A2uiView(ui: ui, message: message, api: api);
+    // 거절·누를 것 없는 그림은 예전 그림([A2uiView], 거절이면 그 점선 상자). 누르는 칸·입력·v10 바인딩이 있으면 B 틀 ①.
+    if (!checkUi(ui).ok || !(_hasAction(ui!) || _usesV10(ui))) return A2uiView(ui: ui, message: message, api: api);
     // 계약은 받지만 이 앱이 아직 못 그리는 컴포넌트(카탈로그가 렌더러보다 먼저 늘 때, v9 List 등)는 B 틀이 빈 자리로
     // 그리지 않게 예전 그림으로 보낸다 — 라이브러리가 이름을 대는 점선 상자로 거절한다.
     // 거절 상자는 **그 모르는 이름**을 댄다 — 라이브러리에 맡기면 B 틀 전용 Button 을 먼저 만나 엉뚱한 이름을 댄다(#2793 n1).
     for (final c in _components(ui)) {
       final name = c['component'];
       if (!cardAgentDrawable.contains(name)) return A2uiRejected(component: name is String ? name : null);
-      // v10 바인딩·함수(Text {path}·호출, Button context·action·checks)는 렌더러(R2m) 전까지 B 틀이 그리지 않는다 —
-      // 평문 Text 길이 죽거나, 링크 버튼이 서버 누름으로 가면 안 된다.
-      if (cardUsesV10(c)) return A2uiRejected(component: name is String ? name : null);
     }
-    if (ui.length > 2) return const A2uiRejected();
     return CardUiView(message: message, origin: 'agent', tree: ui, api: api);
   }
 
   static bool _hasAction(List<Object?> ui) => _components(ui).any((c) => const ['Button', 'ChoicePicker'].contains(c['component']));
+
+  /// v10 — 입력·바인딩 Text·데이터 모델은 예전 그림([A2uiView])이 그리지 않는다. 언제나 B 틀로 간다.
+  static bool _usesV10(List<Object?> ui) =>
+      ui.length > 2 ||
+      _components(ui).any((c) => a2uiInputComponents.contains(c['component']) || (c['component'] == 'Text' && c['text'] is Map));
 }
 
 /// 서버 전용 컴포넌트 — 층마다 그릴 수 있는 것(층 허용 목록 `x-harkroom-tiers` 와 같다). agent 층은 비어 있다.
@@ -102,11 +104,9 @@ const _serverOnlyByTier = <String, Set<String>>{
 const cardAgentDrawable = {
   'Column', 'Row', 'Divider', 'Image', 'Card', 'Text', 'Table', 'Checklist', 'Stat', 'Button', 'ChoicePicker',
   'List', 'Tabs', 'Modal', 'Icon', 'Video', 'AudioPlayer',
+  // v10 입력 — 값은 그림 안 데이터 모델([A2uiDataModel])에만 있다. TextField 는 `value` 바인딩이 있을 때만 agent 층 입력이다.
+  'CheckBox', 'TextField', 'DateTimeInput', 'Slider',
 };
-/// v10 데이터 바인딩·함수를 쓰는 컴포넌트인가. 이 앱의 B 틀은 아직 이것을 그리지 않는다(R2m 에서 렌더러와 같이 뺀다).
-bool cardUsesV10(Map c) =>
-    (c['component'] == 'Text' && c['text'] is Map) ||
-    (c['component'] == 'Button' && (c.containsKey('context') || c.containsKey('action') || c.containsKey('checks')));
 const cardServerOnlyComponents = {'TextField', 'BundleRow', 'ScopeList', 'GrantButton', 'AccountSelect'};
 
 /// 이 층에서 서버 전용 [component] 를 그려도 되는가(B1 둘째 겹).
@@ -199,6 +199,17 @@ class CardUiView extends StatefulWidget {
 }
 
 class _CardUiViewState extends State<CardUiView> {
+  /// v10 데이터 모델 — 이 그림(surface)의 화면 상태. 세 번째 메시지 `updateDataModel` 로 시작하고, 그림이 바뀌면 다시 시작한다.
+  late A2uiDataModel _dm = A2uiDataModel.fromTree(widget.tree);
+
+  @override
+  void didUpdateWidget(CardUiView old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.tree, widget.tree) || old.message.editedAt != widget.message.editedAt) {
+      _dm = A2uiDataModel.fromTree(widget.tree);
+    }
+  }
+
   String? _account;
   List<String>? _accounts;
   bool _busy = false;
@@ -290,7 +301,9 @@ class _CardUiViewState extends State<CardUiView> {
     _inTrigger = modalTriggerIds(byId);
     // 서버로 갈 누름이 trigger 밖에 하나라도 있는가 — 없으면 「고르면 바로 …에게 보냄」 캡션을 달지 않는다(security #2794).
     final sendsOutside = byId.values
-        .any((c) => const ['Button', 'ChoicePicker'].contains(c['component']) && !_inTrigger.contains(c['id']));
+        .any((c) => const ['Button', 'ChoicePicker'].contains(c['component']) &&
+            !_inTrigger.contains(c['id']) &&
+            !(c['component'] == 'Button' && a2uiButtonLink(c).link));
     final badge = switch (widget.origin) {
       'agent' => t.cardGradeAgent,
       'server_choice' => t.cardGradeChoice,
@@ -479,7 +492,7 @@ class _CardUiViewState extends State<CardUiView> {
       // Modal trigger 칸 아래는 접지 않는다 — 다른 누름으로 카드가 접혀도 창을 다시 열 수 있게.
       !_inTrigger.contains(c['id']) &&
       (c['component'] == 'ChoicePicker' ||
-          c['component'] == 'TextField' ||
+          a2uiInputComponents.contains(c['component']) ||
           // 접힌 ① 그림은 버튼도 거둔다 — 남은 것은 물음과 ✓ 줄뿐이다(선택지 A안 #5).
           (widget.origin == 'agent' && c['component'] == 'Button'));
 
@@ -492,7 +505,10 @@ class _CardUiViewState extends State<CardUiView> {
 
   static bool _emptyRow(Map c) => c['component'] == 'Row' && ((c['children'] as List?)?.isEmpty ?? true);
 
-  static const _pressable = {'Button', 'ChoicePicker', 'TextField', 'BundleRow', 'GrantButton', 'AccountSelect', 'Checklist'};
+  static const _pressable = {
+    'Button', 'ChoicePicker', 'TextField', 'BundleRow', 'GrantButton', 'AccountSelect', 'Checklist', 'CheckBox', 'DateTimeInput',
+    'Slider',
+  };
 
   Widget _nodeInner(BuildContext context, CardPressRouter router, Map<String, Map> byId, Map c, int depth) {
     final t = context.t;
@@ -522,6 +538,11 @@ class _CardUiViewState extends State<CardUiView> {
 
     // B1 둘째 겹 — 서버 전용 5종은 그 층에 등록된 것만 그린다. 판정(①)에 구멍이 나도 agent 층에서는 칸이 없다.
     final name = c['component'];
+    // v10 — agent 층 TextField 는 `value` 바인딩 입력이다(서버로 보내지 않는다, 값은 [_dm] 에만).
+    final boundInput = widget.origin == 'agent' && a2uiInputComponents.contains(name) && a2uiBindingPath(c['value']) != null;
+    if (boundInput) {
+      return A2uiInput(key: ValueKey('a2ui-input-$id'), c: c, dm: _dm, enabled: !_busy && !_closed, onChanged: () => setState(() {}));
+    }
     if (name is String && cardServerOnlyComponents.contains(name) && !serverOnlyAllowed(widget.origin, name)) {
       return const SizedBox.shrink();
     }
@@ -599,7 +620,9 @@ class _CardUiViewState extends State<CardUiView> {
         // 평문 — 마크다운·자동 링크를 지나지 않는다(B9). agent- 글도 서버 글도 같은 Text 다.
         final variant = c['variant'];
         return Text(
-          c['text'] as String,
+          // v10 — `{path}`·표시 함수는 이 그림의 데이터 모델로 푼 평문(링크·마크다운 없음).
+          // 글자가 없는 Text(검사를 건너 들어온 틀린 트리)는 예외 — [_safeNode] 가 점선 상자로 바꾼다.
+          a2uiTextOf(c['text'] as Object, _dm),
           key: Key('card-text-$id'),
           style: TextStyle(
             color: variant == 'caption' ? k.fgMuted : k.fg,
@@ -678,12 +701,60 @@ class _CardUiViewState extends State<CardUiView> {
       case 'ChoicePicker' when _inTrigger.contains(id):
         final pl = c['label'];
         return A2uiModalOpenLabel(key: Key('card-modal-open-$id'), label: pl is String && pl.isNotEmpty ? pl : t.a2uiModalOpenFallback);
+      case 'Button' when a2uiButtonLink(c).link:
+        // v10 링크 버튼 — 기기에서 열기만 한다(서버 누름 없음). 목적지는 Text 링크와 같은 다시 보기·여는 길, https 면 host 를 보인다.
+        final href = a2uiButtonLink(c).href;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Builder(builder: (context) {
+              final row = A2uiHorizontalScope.of(context);
+              return SizedBox(
+                width: row ? null : double.infinity,
+                child: OutlinedButton.icon(
+                  key: Key('card-link-$id'),
+                  style: OutlinedButton.styleFrom(minimumSize: row ? const Size(64, 44) : tall).copyWith(side: outlineSide),
+                  onPressed: href == null ? null : () => a2uiOpenLink(context, href),
+                  icon: const Icon(Icons.open_in_new, size: 16),
+                  label: Text(c['label'] as String),
+                ),
+              );
+            }),
+            if (href is A2uiHttpsHref)
+              Text('\u2066${href.host}\u2069', key: Key('card-link-host-$id'), style: TextStyle(fontSize: 12, color: k.fgMuted)),
+          ],
+        );
       case 'Button':
         final route = router.routeOf('Button');
         // plan_start 는 계획 보드에서만 요청이 된다 — 메시지 카드에서는 누를 수 없다(0 요청).
         final live = route != null && (route != 'plan_start' || widget.host == CardHost.planBoard);
         final label = c['label'] as String;
-        return button(label, live ? () => _run(() => router.press(c), doneLabel: label) : null, key: Key('card-button-$id'));
+        // v10 — 검사(`checks`)가 하나라도 실패하면 끈다(서버도 values 를 다시 본다). `context` 는 누를 때의 입력 값.
+        final fail = a2uiFailingCheck(c['checks'], _dm);
+        final blocked = fail != null;
+        final hasValues = c['context'] is Map;
+        final b = button(
+          label,
+          live && !blocked
+              ? () => _run(() => router.press(c, values: a2uiContextValues(c, _dm, byId.values)), doneLabel: label)
+              : null,
+          key: Key('card-button-$id'),
+        );
+        // 꺼진 까닭은 처음부터 버튼 바로 밑에 보인다(입력 칸과 달리 「건드림」을 기다리지 않는다 — 데스크톱과 같다).
+        final why = fail != null && fail.isNotEmpty;
+        if (!hasValues && !why) return b;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            b,
+            if (why)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text('ⓘ $fail', key: Key('card-button-check-$id'), style: TextStyle(fontSize: 12, color: k.danger)),
+              ),
+            if (hasValues) A2uiValuesHint(key: Key('card-values-hint-$id')),
+          ],
+        );
       case 'ChoicePicker':
         final opts = (c['options'] as List).cast<Map>();
         // 선택지 A안(#1·#2·#3) — 테두리 하나로 묶은 목록, 줄 사이 1px 선, 왼쪽 정렬, 줄 높이 44, 그린 원 18.
