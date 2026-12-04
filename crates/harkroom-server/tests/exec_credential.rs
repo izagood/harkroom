@@ -277,6 +277,30 @@ async fn exec_credential_writes_and_permissions() {
     xc::allow_add(&pool, &member, &s, &bot.id, &key)
         .await
         .unwrap();
+    // 한 번도 설정하지 않은 에이전트의 첫 넣기 — 그때까지 돌던 로컬 줄이 맨 앞(기본)에 같이 들어가고 새 줄은 그 뒤에 선다.
+    let (configured, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
+    assert!(configured);
+    let seeded: Vec<(String, i64, bool)> = rows
+        .iter()
+        .map(|r| {
+            (
+                r["id"].as_str().unwrap().to_owned(),
+                r["position"].as_i64().unwrap(),
+                r["isDefault"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seeded,
+        vec![(local.clone(), 0, true), (key.clone(), 1, false)]
+    );
+    // 기본 줄을 빼면 기본이 비고(빼기는 기본을 옮기지 않는다), 다음 넣기가 맨 앞 줄을 기본으로 세운다. 로컬은 다시 안 들어온다.
+    xc::allow_remove(&pool, &member, &s, &bot.id, &local)
+        .await
+        .unwrap();
+    let (_, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["isDefault"], false);
     // 풀 줄은 그 에이전트가 배정된 기기의 것만 넣는다 — 배정 전이거나 다른 기기에 배정돼 있으면 Forbidden.
     assert!(matches!(
         xc::allow_add(&pool, &member, &s, &bot.id, &pool_cred).await,
@@ -299,6 +323,9 @@ async fn exec_credential_writes_and_permissions() {
     assert!(configured);
     assert_eq!(rows.len(), 2);
     assert_eq!(by_name(&rows, "xr-pool")["usable"], true);
+    // 기본이 비어 있던 목록 — 넣은 줄이 아니라 맨 앞 줄(키)이 기본이 됐다. 거절된 넣기들은 아무것도 바꾸지 않았다.
+    assert_eq!(by_name(&rows, "xr-key")["isDefault"], true);
+    assert_eq!(by_name(&rows, "xr-pool")["isDefault"], false);
     // 배정이 다른 기기로 옮겨 가면 남은 풀 줄은 못 쓰는 줄로 보인다(줄은 남는다). 돌아오면 다시 쓸 수 있다.
     assign(&pool, &bot, &spare_op, &member).await;
     let (_, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
@@ -446,6 +473,8 @@ async fn exec_credential_writes_and_permissions() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["kind"], "local");
     assert_eq!(rows[0]["usable"], true);
+    // 설정했다가 비운 목록에 넣는 첫 줄도 기본이 된다.
+    assert_eq!(rows[0]["isDefault"], true);
     xc::allow_remove(&pool, &member, &s, &bot.id, &local)
         .await
         .unwrap();
@@ -575,7 +604,10 @@ async fn operator_reported_pools_become_pool_rows() {
     let (configured, rows) = xc::list_allowed(&pool, &owner, &s, &own_bot.id)
         .await
         .unwrap();
-    assert!(configured && rows.len() == 1);
+    // 첫 넣기라 로컬 줄이 맨 앞(기본)에 같이 들어갔다.
+    assert!(configured && rows.len() == 2);
+    assert_eq!(rows[0]["kind"], "local");
+    assert_eq!(rows[0]["isDefault"], true);
     // 로컬 줄은 지금처럼 에이전트 주인이면 넣는다.
     xc::allow_add(&pool, &other, &s, &other_bot.id, &local_id(&pool).await)
         .await
