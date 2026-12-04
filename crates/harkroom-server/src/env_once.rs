@@ -50,6 +50,8 @@ env_once! {
     THREAD_HOME = "HARKROOM_THREAD_HOME";
     /// 오퍼레이터 최소 판(`thread_home::parse_version`) — 없으면 판정하지 않는다.
     MIN_OPERATOR_VERSION = "HARKROOM_MIN_OPERATOR_VERSION";
+    /// 최소 판 아래 오퍼레이터의 새 잡기 거절(`thread_home::parse_gate`) — `on` 일 때만.
+    MIN_OPERATOR_GATE = "HARKROOM_MIN_OPERATOR_GATE";
     /// 하위 결과 모으기 스위치(`split_collect::enabled`).
     SPLIT_COLLECT = "HARKROOM_SPLIT_COLLECT";
     /// 단계 처분 스위치(`loops::plan_dispose::mode`) — 읽기 답이 미처분 단계를 싣는지에 쓴다(`turn` 부터).

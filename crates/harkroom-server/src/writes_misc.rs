@@ -102,7 +102,8 @@ async fn agent_claim_gate(
 }
 
 /// `POST /agent/thread-claims` — 잡기·하트비트. 남이 산 임대를 쥐었으면 409(`expiresAt` 실음), 에이전트별 동시 턴 상한
-/// ([`turn_cap`])이 찼으면 409 `agent_turn_cap`. `cache-control: no-store`.
+/// ([`turn_cap`])이 찼으면 409 `agent_turn_cap`, 최소 판 아래 오퍼레이터의 새 잡기면 409 `operator_outdated`
+/// (`thread_home::gate`, 스위치가 켜졌을 때만). `cache-control: no-store`.
 pub async fn claim(State(st): State<AppState>, req: Request) -> Response {
     let (body, me, operator) = tri!(agent_claim_gate(req).await);
     let Some(k) = parse_claim(&body, true) else {
@@ -122,6 +123,21 @@ pub async fn claim(State(st): State<AppState>, req: Request) -> Response {
         *r.status_mut() = StatusCode::CONFLICT;
         r
     };
+    // 최소 판 거절 — 잡기 전에 본다(이미 쥔 임대의 하트비트는 통과). 옛 러너는 409 를 「지금은 못 잡는다」로 읽고 다시 묻는다.
+    if let Some(refused) =
+        crate::core::thread_home::gate(&me.id, &k.channel, &k.root, &k.holder, operator.as_deref())
+            .await
+    {
+        let mut r = conflict(json!({
+            "error": { "code": "operator_outdated", "message": "this operator is below the minimum version this server accepts; update it" },
+            "reason": refused.reason,
+            "version": refused.version,
+            "min": refused.min,
+        }));
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return r;
+    }
     let mut r = match db!(turn_cap::claim(pool, want, turn_cap::cap_from_env()).await) {
         turn_cap::Outcome::Held(at) => {
             // 그림자: 스레드 집 규칙·최소 판을 요청 밖에서 잰다(응답은 그대로).
