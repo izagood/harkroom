@@ -136,6 +136,10 @@ on:
       - '.github/workflows/legal-image.yml'
       # 승격은 이미 나간 릴리즈를 옮길 뿐 앱에 한 바이트도 싣지 않는다(promote.yml 상단).
       - '.github/workflows/promote.yml'
+      # 소개 페이지(harkroom.com)도 앱·서버 어디에도 실리지 않는다. 제 이미지는
+      # `site-image.yml` 이 따로 굽는다.
+      - 'apps/site/**'
+      - '.github/workflows/site-image.yml'
       - 'LICENSE'
       - '.github/workflows/ci.yml'
       - '.github/ISSUE_TEMPLATE/**'
