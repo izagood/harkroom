@@ -131,6 +131,7 @@ fn tag(a: &Answer) -> String {
         Answer::Chosen(Chosen::Pool { name, .. }) => format!("pool:{name}"),
         Answer::Chosen(Chosen::Key { .. }) => "key-without-value".into(),
         Answer::Refused(d) => d.code().into(),
+        Answer::KeyCap => "key_cap".into(),
         Answer::CredentialKey { .. } => "key".into(),
         Answer::Raced => "raced".into(),
     }

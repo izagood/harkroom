@@ -107,6 +107,7 @@ export const PI_LANE_MEASURED_VERSIONS = ['1.4.0'] as const;
  * - 오퍼레이터가 정하는 것: `no_lease`(재기동한 러너)·`forbidden`·`bad_request`·`unavailable`
  * - 턴 자리에서 오퍼레이터가 실행 조합을 거절한 것(러너가 고정 목록으로만 받는다): `combo_pool_unknown`·`combo_not_allowed`·`combo_unusable`·`combo_thread_mismatch`·`combo_mode_mismatch`·`combo_bad_url`·`combo_bad_answer`
  * - 서버가 그 턴의 자격 줄을 막은 것(CR2): `credential_blocked`(설정했는데 고를 줄이 없거나 고정된 줄이 지워짐)·`wrong_channel`(그 채널에 부여가 없음)
+ * - 서버가 그 턴의 키를 하루 상한으로 막은 것(KB4): `key_cap`(그 키가 오늘 상한에 닿음 — 자정(KST)에 풀린다)
  * - 서버 비밀 꺼내기가 정하는 것: `not_granted`·`grant_suspended`·`lease_invalid`·`not_found`·`secret_expired`·`secret_store_disabled`·`rate_limited`
  */
 export const PROVIDER_LANE_FAILURE_CODES = [
@@ -114,7 +115,7 @@ export const PROVIDER_LANE_FAILURE_CODES = [
   'no_lease', 'forbidden', 'bad_request', 'unavailable',
   'not_granted', 'grant_suspended', 'lease_invalid', 'not_found', 'secret_expired', 'secret_store_disabled', 'rate_limited',
   'combo_pool_unknown', 'combo_not_allowed', 'combo_unusable', 'combo_thread_mismatch', 'combo_mode_mismatch', 'combo_bad_url', 'combo_bad_answer',
-  'wrong_channel', 'credential_blocked',
+  'wrong_channel', 'credential_blocked', 'key_cap',
   'unknown',
 ] as const;
 export type ProviderLaneFailureCode = (typeof PROVIDER_LANE_FAILURE_CODES)[number];

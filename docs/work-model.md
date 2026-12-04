@@ -129,8 +129,8 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 | `HARKROOM_PIECE_VERDICT` | 꺼짐 | 닫힌 조각에 받아들임·다시·버림을 적는 도구 `piece.verdict` |
 | `HARKROOM_ROOT_BUDGET` · `HARKROOM_ROOT_CASCADE` · `HARKROOM_PATH_WAIT` | 꺼짐 | 뿌리 작업의 예산, 목적이 닫힐 때의 연쇄, 경로가 겹치는 일의 순서 — 지금은 기록만 한다 |
 | `HARKROOM_ROOT_TURN_CAP` | 없음 | 뿌리 예산이 켜져 있을 때 턴이 시작될 때마다 적는 「사람 글 뒤 턴 수」 줄의 판정 상한(1~10000). 없으면 수만 적는다 — 기록만 한다 |
-| `HARKROOM_KEY_BUDGET` | 꺼짐 | API 키마다 오늘(KST 자정부터) 쓴 가중 토큰을 상한과 견준 줄을 턴이 키를 받을 때 적는다 — 지금은 기록만 한다 |
-| `HARKROOM_KEY_DAILY_TOKEN_CAP` | 없음 | 그 판정의 상한(키 하나의 하루 가중 토큰 — input 1 · output 5 · cacheWrite 1.25 · cacheRead 0.1). 없으면 판정하지 않는다 |
+| `HARKROOM_KEY_BUDGET` | 꺼짐 | API 키마다 오늘(KST 자정부터) 쓴 가중 토큰을 상한과 견준다. `shadow` 는 턴이 키를 받을 때 줄만 적고, `on` 은 상한에 닿은 키의 턴을 `key_cap` 으로 거절한다(사람이 직접 부른 턴은 통과). 비용 상한이지 보안 경계가 아니다 — 토큰 수는 러너가 말한 값이다 |
+| `HARKROOM_KEY_DAILY_TOKEN_CAP` | 없음 | 그 판정의 상한(키 하나의 하루 가중 토큰 — input 1 · output 5 · cacheWrite 1.25 · cacheRead 0.1, 임대 하나에 한 줄만 센다). 없으면 판정하지 않는다 |
 
 ## 7. 머지
 
