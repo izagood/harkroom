@@ -142,12 +142,12 @@ fn outdated_refusal_is_busy_and_recovers() {
     drop(held(tc.hold("c", "t", None)));
 }
 
-/// 박동이 판 거절을 받아도 잃음이 아니다 — 도는 턴을 접지 않고 박동을 잇는다.
+/// 박동이 판 거절(`Outdated`)을 받으면 `Taken` 처럼 잃음이다 — 알림 한 번, 박동은 멈춘다.
 #[test]
-fn heartbeat_outdated_does_not_fence() {
+fn heartbeat_outdated_fences_once_and_stops() {
     let f = Fake::with(vec![
         Ok(ClaimOutcome::Held),
-        Ok(ClaimOutcome::Outdated),
+        Ok(ClaimOutcome::Held),
         Ok(ClaimOutcome::Outdated),
     ]);
     let tc = claims(&f);
@@ -160,10 +160,15 @@ fn heartbeat_outdated_does_not_fence() {
             h2.fetch_add(1, Ordering::SeqCst);
         })),
     ));
+    let t = std::time::Instant::now();
+    while !c.fenced() {
+        assert!(t.elapsed() < Duration::from_secs(5), "잃음이 서야 한다");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let after = f.claims.load(Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(40));
-    assert!(!c.fenced());
-    assert_eq!(hits.load(Ordering::SeqCst), 0, "잃음 알림 없음");
-    assert!(f.claims.load(Ordering::SeqCst) > 3, "박동은 계속 민다");
+    assert_eq!(f.claims.load(Ordering::SeqCst), after, "잃은 뒤 박동 없음");
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "알림 한 번");
 }
 
 /// 일시 오류로는 잃지 않는다.

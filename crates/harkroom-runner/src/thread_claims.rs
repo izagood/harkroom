@@ -172,10 +172,12 @@ impl<C: ClaimClient + 'static> ThreadClaims<C> {
                 return false;
             }
             match s.client.claim(&s.channel_id, &s.root, &s.holder, ttl) {
-                Ok(ClaimOutcome::Taken) => {
+                // 박동이 받는 판 거절(`Outdated`)도 잃음이다 — 서버는 쥔 임대의 박동을 판과 상관없이
+                // 받으므로, 이 답은 그 임대를 더는 쥐고 있지 않다는 뜻이다. 닫힌 쪽으로 접는다.
+                Ok(ClaimOutcome::Taken | ClaimOutcome::Outdated) => {
                     if !s.lost.swap(true, Ordering::SeqCst) {
                         eprintln!(
-                            "[threadClaims] {}: 임대를 잃었다 — 박동이 끊긴 사이 다른 러너가 넘겨받았다. 이 턴을 접는다",
+                            "[threadClaims] {}: 임대를 잃었다 — 박동이 거절됐다(다른 러너가 넘겨받았거나 임대가 사라졌다). 이 턴을 접는다",
                             s.key
                         );
                         if let Some(f) = &on_lost {
@@ -184,11 +186,8 @@ impl<C: ClaimClient + 'static> ThreadClaims<C> {
                     }
                     false
                 }
-                // 판 거절(`Outdated`)은 잃음이 아니다 — 서버는 쥔 임대의 박동을 판과 상관없이 받지만,
-                // 그 예외가 빗나가도 도는 턴을 여기서 끊지 않는다. 일시 오류는 다음 박동이 민다(만료 전에 두 번 더).
-                Ok(ClaimOutcome::Outdated)
-                | Ok(ClaimOutcome::Held | ClaimOutcome::Unsupported)
-                | Err(_) => true,
+                // 일시 오류는 다음 박동이 민다(만료 전에 두 번 더).
+                Ok(ClaimOutcome::Held | ClaimOutcome::Unsupported) | Err(_) => true,
             }
         });
         HeldClaim {
