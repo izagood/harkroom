@@ -10,6 +10,7 @@
 use super::exec_combo::{ComboError, base_url_ok, can_manage};
 use crate::auth::{Account, Auth};
 use serde_json::Value;
+use sqlx::PgPool;
 
 /// 키 값 상한(바이트). API 키는 한 줄 글이다.
 pub const KEY_MAX_BYTES: usize = 4 * 1024;
@@ -46,13 +47,50 @@ pub fn provider(id: &str) -> Option<&'static Provider> {
     PROVIDERS.iter().find(|p| p.id == id)
 }
 
-/// 이 길이 더 쓰는 권한 — 새 칸. 나머지는 비밀 쓰기·부여·키 연결·자격 줄 길이 이미 가진 것을 쓴다(`main.rs` 가 함께 본다).
+/// 이 길이 쓰는 권한 전부 — homelab GRANT 와 같아야 한다. 코드가 실제로 쓰는 칸만 적는다. 새로 드는 것은
+/// `secret.exec_entered`(INSERT·SELECT)와 `secret_grant` 다섯 칸 INSERT 이고, 나머지는 비밀 쓰기·키 연결·자격 줄 길이 이미 쓰는 칸이다.
+/// 하나라도 없으면 `main.rs` 가 이 길만 붙이지 않는다(나머지 자격 길은 그대로 돈다).
 pub const EXEC_KEY_ENTER_PRIVILEGES: &[(&str, &str)] = &[
+    ("secret.id", "INSERT"),
+    ("secret.name", "INSERT"),
+    ("secret.kind", "INSERT"),
+    ("secret.filename", "INSERT"),
+    ("secret.description", "INSERT"),
+    ("secret.owner_account_id", "INSERT"),
     ("secret.exec_entered", "INSERT"),
+    ("secret.id", "SELECT"),
+    ("secret.name", "SELECT"),
+    ("secret.owner_account_id", "SELECT"),
     ("secret.exec_entered", "SELECT"),
-    ("secret_grant", "INSERT"),
+    ("secret_version.secret_id", "INSERT"),
+    ("secret_version.version", "INSERT"),
+    ("secret_version.sealed", "INSERT"),
+    ("secret_version.size_bytes", "INSERT"),
+    ("secret_version.created_by", "INSERT"),
+    ("exec_key_link", "SELECT"),
     ("exec_key_link", "INSERT"),
+    ("secret_grant.secret_id", "INSERT"),
+    ("secret_grant.agent_id", "INSERT"),
+    ("secret_grant.channel_id", "INSERT"),
+    ("secret_grant.operator_id", "INSERT"),
+    ("secret_grant.granted_by", "INSERT"),
+    ("agent_config.account_id", "SELECT"),
+    ("agent_config.owner_account_id", "SELECT"),
+    ("agent_config.harness", "SELECT"),
+    ("account.id", "SELECT"),
+    ("account.kind", "SELECT"),
+    ("account.deleted_at", "SELECT"),
+    ("audit_log", "INSERT"),
 ];
+
+/// 켤 때 보는 권한 전부 — 위 표 + 기동 키 확인.
+pub fn privileges() -> Vec<(&'static str, &'static str)> {
+    EXEC_KEY_ENTER_PRIVILEGES
+        .iter()
+        .chain(crate::secrets::verify::SECRET_KEY_CHECK_PRIVILEGES)
+        .copied()
+        .collect()
+}
 
 /// 받은 입력 — 값은 여기 싣지 않는다(따로 `Zeroizing` 으로 든다).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +193,294 @@ pub const SECRET_INSERT_SQL: &str = "insert into secret (id, name, kind, filenam
 /// 부여 — 이 에이전트·모든 채널·기기 안 고름. 새 비밀이라 겹칠 줄이 없다.
 pub const GRANT_INSERT_SQL: &str = "insert into secret_grant (secret_id, agent_id, channel_id, operator_id, granted_by) \
      values ($1::uuid, $2::uuid, null, null, $3::uuid)";
+
+/// 봉인 1판 — 비밀 줄과 같은 tx 다.
+pub const VERSION_INSERT_SQL: &str = "insert into secret_version (secret_id, version, sealed, size_bytes, created_by) \
+     values ($1::uuid, 1, $2, $3, $4::uuid)";
+
+/// 새 비밀 id — 봉인(AAD 에 id 가 든다)보다 먼저 정한다.
+pub const NEW_ID_SQL: &str = "select gen_random_uuid()::text";
+
+/// 계정마다 분당 10번 — 값 검사 응답을 돌려 가며 키를 맞춰 보는 것을 막는다.
+pub const RATE: crate::rate_limit::Rule = crate::rate_limit::Rule {
+    window_ms: 60_000,
+    max: 10,
+};
+
+/// 이 길을 여는 조건 — 기기 판정이 **실제로 막을 때만**(`On`). 이 길의 부여는 기기를 안 고르므로(= 내 기기 전부),
+/// 기기 판정이 꺼졌거나 기록만 하는 테넌트에서는 그 부여가 「도는 기기 어디서든」으로 읽힌다 — 그때는 넣지 않는다.
+pub fn gate_open(mode: super::secret_device::Mode) -> bool {
+    mode == super::secret_device::Mode::On
+}
+
+/// 이미 봉인한 값 — 봉인은 길(route)이 키링으로 한다. 이 모듈은 값을 보지 않는다.
+#[derive(Debug, Clone, Copy)]
+pub struct Sealed<'a> {
+    pub secret_id: &'a str,
+    pub sealed: &'a str,
+    pub size_bytes: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entered {
+    pub credential_id: String,
+    /// 공급자 id, 직접 주소면 `None`.
+    pub provider: Option<&'static str>,
+    pub harness: String,
+}
+
+#[derive(Debug)]
+pub enum EnterError {
+    Combo(ComboError),
+    /// 그 에이전트의 「키 넣기」 줄이 이미 [`KEYS_PER_AGENT_MAX`] 개다.
+    TooMany,
+}
+
+impl From<ComboError> for EnterError {
+    fn from(e: ComboError) -> Self {
+        Self::Combo(e)
+    }
+}
+impl From<sqlx::Error> for EnterError {
+    fn from(e: sqlx::Error) -> Self {
+        Self::Combo(e.into())
+    }
+}
+
+/// 한 tx 로 세운다: 목록 잠금 → 주인·하네스 다시 읽기 → 입력 풀기 → 줄 상한 → 비밀(주인 다시 봄) → 봉인 1판 → 키 연결 →
+/// 키 줄 → 부여 → 허용 목록 끝(한 번도 설정 안 했으면 로컬 줄 먼저, 기본이 없으면 맨 앞이 기본) → 「설정함」 표지.
+/// 어디서든 실패하면 아무것도 남지 않는다. 주인이 아닌 것·에이전트가 없는 것·지워진 것은 전부 `Forbidden` 이다.
+pub async fn enter(
+    pool: &PgPool,
+    account: &Account,
+    auth: &Auth,
+    agent_id: &str,
+    body: &Value,
+    s: Sealed<'_>,
+) -> Result<Entered, EnterError> {
+    use super::exec_credential as xc;
+    let actor = super::exec_combo::human(account, auth)?;
+    super::exec_combo::uuid(agent_id, "agentId")?;
+    let mut tx = pool.begin().await?;
+    sqlx::query(xc::ALLOW_LOCK_SQL)
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
+    let harness: String = sqlx::query_scalar(AGENT_HARNESS_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(ComboError::Forbidden)?;
+    let input = parse(body, account, auth, &harness)?;
+    let have: i64 = sqlx::query_scalar(ENTERED_COUNT_SQL)
+        .bind(agent_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if have >= KEYS_PER_AGENT_MAX {
+        return Err(EnterError::TooMany);
+    }
+    let (secret_name, link_name, line_name) = names(s.secret_id, &input.label);
+    sqlx::query_scalar::<_, i32>(SECRET_INSERT_SQL)
+        .bind(s.secret_id)
+        .bind(&secret_name)
+        .bind(actor)
+        .bind(agent_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(ComboError::Forbidden)?;
+    sqlx::query(VERSION_INSERT_SQL)
+        .bind(s.secret_id)
+        .bind(s.sealed)
+        .bind(s.size_bytes)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+    let link_id = sqlx::query_scalar::<_, String>(super::exec_combo::KEY_LINK_INSERT_SQL)
+        .bind(actor)
+        .bind(&link_name)
+        .bind(&input.base_url)
+        .bind(s.secret_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(ComboError::Forbidden)?;
+    let credential_id = sqlx::query_scalar::<_, String>(xc::KEY_INSERT_SQL)
+        .bind(actor)
+        .bind(&line_name)
+        .bind(&link_id)
+        .bind(&input.harnesses)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(ComboError::Forbidden)?;
+    sqlx::query(GRANT_INSERT_SQL)
+        .bind(s.secret_id)
+        .bind(agent_id)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(xc::ALLOW_SEED_LOCAL_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query_scalar::<_, i32>(xc::ALLOW_ADD_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .bind(&credential_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(ComboError::Forbidden)?;
+    sqlx::query(xc::ALLOW_PROMOTE_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(xc::ALLOW_MARK_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Entered {
+        credential_id,
+        provider: input.provider,
+        harness,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// HTTP 길
+// ---------------------------------------------------------------------------------------------
+
+pub struct KeyEnterState {
+    write: PgPool,
+    trust: std::sync::Arc<crate::trust_proxy::TrustProxy>,
+    keyring: crate::secrets::keyring::SecretKeyring,
+    limiter: crate::rate_limit::RateLimiter,
+}
+
+/// 기동 한 번: 키를 읽어 확인값과 맞춘다. 보관소가 꺼졌거나 키가 맞지 않으면 `Ok(None)` — 이 길을 붙이지 않는다.
+pub async fn load_state(
+    write: PgPool,
+    trust: std::sync::Arc<crate::trust_proxy::TrustProxy>,
+) -> Result<Option<KeyEnterState>, String> {
+    let v = crate::secrets::verify::load_verified_from_env(&write).await?;
+    Ok(v.and_then(|v| v.keyring).map(|keyring| KeyEnterState {
+        write,
+        trust,
+        keyring,
+        limiter: crate::rate_limit::RateLimiter::default(),
+    }))
+}
+
+/// `POST /exec/agents/{agentId}/keys` — `{ provider | baseUrl, value }` → 201 `{ id }`(자격 줄 id).
+/// 순서: 사람 → 기기 판정 켜짐 → 속도 제한 → 값 꼴 → 한 tx. 감사에는 줄 id·공급자·하네스만 싣는다(값·주소 없음).
+pub async fn enter_route(
+    axum::extract::State(st): axum::extract::State<std::sync::Arc<KeyEnterState>>,
+    crate::auth::RequireAccount(me, auth): crate::auth::RequireAccount,
+    axum::extract::Path(agent_id): axum::extract::Path<String>,
+    parts: axum::http::request::Parts,
+    raw: axum::body::Bytes,
+) -> axum::response::Response {
+    use super::exec_combo_routes::{body_json, fail, json_ok};
+    use crate::directory::json_err;
+    use axum::http::StatusCode;
+    if !super::exec_combo::is_human(&me, &auth) {
+        return fail(ComboError::Forbidden);
+    }
+    if !gate_open(super::secret_device::mode()) {
+        return json_err(
+            StatusCode::CONFLICT,
+            "device_gate_off",
+            "key entry needs the device check to be on",
+        );
+    }
+    let verdict = st.limiter.hit(&format!("exec-key:{}", me.id), RATE);
+    if !verdict.allowed {
+        return crate::rate_limit::too_many(verdict, false);
+    }
+    let body = match body_json(&raw) {
+        Ok(v) => v,
+        Err(e) => return fail(e),
+    };
+    let Some(value) = key_value(&body) else {
+        return fail(ComboError::Invalid("value"));
+    };
+    let secret_id: String = match sqlx::query_scalar(NEW_ID_SQL).fetch_one(&st.write).await {
+        Ok(v) => v,
+        Err(e) => return fail(e.into()),
+    };
+    let sealed = st.keyring.seal(
+        &value,
+        &crate::secrets::keyring::SecretAad {
+            secret_id: &secret_id,
+            version: 1,
+            kind: crate::secrets::keyring::SecretKind::Text,
+        },
+    );
+    let s = Sealed {
+        secret_id: &secret_id,
+        sealed: &sealed,
+        size_bytes: value.len() as i32,
+    };
+    match enter(&st.write, &me, &auth, &agent_id, &body, s).await {
+        Ok(done) => {
+            let ip = crate::writes_settings::ip_of(&parts, &st.trust);
+            crate::write::record_audit(
+                &st.write,
+                crate::write::AuditEntry {
+                    action: "exec.key.entered",
+                    actor_id: Some(&me.id),
+                    actor_handle: Some(&me.handle),
+                    target: Some(&agent_id),
+                    ip: ip.as_deref(),
+                    detail: serde_json::json!({
+                        "credentialId": done.credential_id,
+                        "provider": done.provider.unwrap_or("custom"),
+                        "harness": done.harness,
+                    }),
+                },
+            )
+            .await;
+            json_ok(
+                StatusCode::CREATED,
+                serde_json::json!({ "id": done.credential_id }),
+            )
+        }
+        Err(EnterError::Combo(e)) => fail(e),
+        Err(EnterError::TooMany) => json_err(
+            StatusCode::CONFLICT,
+            "too_many_keys",
+            "this agent already has the maximum number of entered keys",
+        ),
+    }
+}
+
+pub fn routes(
+    st: KeyEnterState,
+    auth: crate::auth::AuthPools,
+    cors: std::sync::Arc<crate::cors::Cors>,
+) -> crate::route_table::Routes<()> {
+    use crate::route_table::Table;
+    let t = Table::<std::sync::Arc<KeyEnterState>>::new()
+        .post("/exec/agents/{agentId}/keys", enter_route)
+        .map(|r| {
+            r.route_layer(axum::middleware::from_fn_with_state(
+                auth,
+                crate::auth::layer,
+            ))
+            .layer(axum::middleware::from_fn_with_state(
+                cors,
+                crate::cors::layer,
+            ))
+        })
+        .finish();
+    crate::route_table::Routes {
+        router: t.router.with_state(std::sync::Arc::new(st)),
+        http: t.http,
+        sockets: t.sockets,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -299,5 +625,14 @@ mod tests {
         }
         assert!(SECRET_INSERT_SQL.contains("exec_entered"));
         assert!(GRANT_INSERT_SQL.contains("null, null"));
+    }
+
+    #[test]
+    fn the_path_opens_only_when_the_device_check_really_blocks() {
+        use super::super::secret_device::Mode;
+        assert!(gate_open(Mode::On));
+        assert!(!gate_open(Mode::Off));
+        assert!(!gate_open(Mode::Shadow));
+        assert_eq!((RATE.window_ms, RATE.max), (60_000, 10));
     }
 }
