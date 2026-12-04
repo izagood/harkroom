@@ -1,4 +1,4 @@
-// 스레드 머리 — 에이전트가 많을 때 접기(시안 v1 안 B, 2026-12-04 jaebin 승인).
+// 스레드 머리 — 에이전트가 많을 때 접기(시안 v1 안 B, 2026-12-04 승인).
 // 4명 이상이면 모델·자격 칩 줄 대신 요약 칩 한 줄 + 에이전트 표 패널, 아바타는 앞 8개(좁으면 5개) + `+N`.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup, within } from '@testing-library/react';

@@ -114,7 +114,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   const [agentsPanelOpen, setAgentsPanelOpen] = useState(false);
   // 계획판 버튼이 서 있는가·패널이 열렸는가 — 「최신 답글」 알약이 그 자리를 비킨다(W5).
   const [planOpen, setPlanOpen] = useState(false);
-  useEffect(() => { setModelsOpen(false); }, [threadRootId]);
+  useEffect(() => { setModelsOpen(false); setAgentsPanelOpen(false); }, [threadRootId]);
 
   /**
    * 패널 폭. 사이드바와 같은 모양으로 **바꿀 때마다 저장**한다 — 드래그가 끝날 때
