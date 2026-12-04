@@ -542,9 +542,14 @@ pub fn plain_card_meta(permission_request: Value) -> Map<String, Value> {
 
 /// 카드 스레드에 위임장을 세울 수 있는가 — [`super::mandate_card_thread`] 의 머리 글 조건(소유자가 정할 때)을 잠그지 않고 읽는다:
 /// 이 채널의 지워지지 않은 글, 자동화 글 아님, 소유자 본인이나 그 소유자의 에이전트가 쓴 글. $1 머리 $2 채널 $3 소유자.
+/// 머리에 **끝난 위임장**이 걸려 있어도 세울 수 없다 — 머리 키가 끝난 위임장을 가리키면 잇기가 None 이고, 키가 비었어도 그 머리에
+/// 끝난 위임장 행이 있으면 insert 가 `root_message_id` 충돌로 그 끝난 행에 부딪혀 None 이다(둘 다 409 `mandate_unavailable`).
+/// 끝난 위임장 스레드에 새 위임장을 세우는 길(S2 B)이 들어오면 둘째 갈래는 그 길과 함께 푼다.
 pub const CARD_THREAD_OPEN_SQL: &str = "select exists (select 1 from message m where m.id = $1::uuid and m.channel_id = $2::uuid \
      and m.deleted_at is null and not (coalesce(m.meta, '{}'::jsonb) ? 'automation') \
-     and (m.author_id = $3::uuid or exists (select 1 from agent_config c where c.account_id = m.author_id and c.owner_account_id = $3::uuid)))";
+     and (m.author_id = $3::uuid or exists (select 1 from agent_config c where c.account_id = m.author_id and c.owner_account_id = $3::uuid)) \
+     and not exists (select 1 from mandate d where d.ended_at is not null \
+       and (d.id = m.mandate_id or (m.mandate_id is null and d.root_message_id = m.id))))";
 
 /// 위임장을 세울 수 없는 스레드의 머지 거절 카드 — [이 스레드로 위임장 만들고 더하기]를 선택지와 줄 한도에서 뺀다.
 /// 누르면 늘 409 `mandate_unavailable` 이던 버튼이 추천으로 서 있었다. 남는 것은 once 칸의 [이번 한 번](주 버튼)과 [거절] — CI 카드와 같은 꼴이다.

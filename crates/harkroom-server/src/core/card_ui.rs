@@ -207,6 +207,15 @@ fn ask_has_option(meta: &Value, id: &str) -> bool {
         })
 }
 
+/// [승인]·[다시 승인]이 답할 선택지 id — 데스크톱 `CardUi.permissionOptionFor`·모바일 `card_press._approveOptionIds` 와 같은 목록.
+const STANDING_OPTION_IDS: [&str; 3] = ["approve_mandate", "approve_new_mandate", "approve"];
+
+fn has_standing_option(meta: &Value) -> bool {
+    STANDING_OPTION_IDS
+        .iter()
+        .any(|id| ask_has_option(meta, id))
+}
+
 fn grant_tree(meta: &Value) -> Option<Value> {
     let mut out = Vec::new();
     let mut scope = Vec::new();
@@ -225,7 +234,13 @@ fn grant_tree(meta: &Value) -> Option<Value> {
         scope = permission_scope(pr);
         match pr.get("status").and_then(Value::as_str) {
             None | Some("pending") => {
-                grants.extend(["approve", "decline"]);
+                // [승인] — 누르면 같은 글의 ask 선택지 가운데 주 승인(`approve_mandate`→`approve_new_mandate`→`approve`)을 답한다
+                // (데스크톱 `permissionOptionFor`·모바일 `card_press`). 그런 선택지가 없는 카드(CI 거절 카드, 위임장을 세울 수
+                // 없어 [위임장 만들고 더하기]를 뺀 카드)에서는 눌러도 요청이 가지 않으니 싣지 않는다 — [이번 한 번]이 주 버튼이다.
+                if has_standing_option(meta) {
+                    grants.push("approve");
+                }
+                grants.push("decline");
                 // [이번 턴만] — 같은 글의 ask 선택지에 `approve_turn` 이 있을 때만(위임장 있는 tool 카드, Q4).
                 if ask_has_option(meta, "approve_turn") {
                     grants.push("approve_turn");
@@ -235,7 +250,8 @@ fn grant_tree(meta: &Value) -> Option<Value> {
                     account = true;
                 }
             }
-            Some("expired") => grants.push("reapprove"),
+            // [다시 승인]도 같은 선택지로 답한다 — 없으면 싣지 않는다.
+            Some("expired") if has_standing_option(meta) => grants.push("reapprove"),
             _ => {}
         }
     } else if let Some(md) = meta.get("mergeDenial").filter(|v| v.is_object()) {
