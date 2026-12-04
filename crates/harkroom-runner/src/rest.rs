@@ -24,6 +24,8 @@ pub const TURN_KEYS_PATH: &str = "/agent/turn-keys";
 pub const TURN_KEYS_END_PATH: &str = "/agent/turn-keys/end";
 pub const PROVIDER_LANE_MOUNT_PATH: &str = "/agent/provider-lane/mount";
 pub const CLEANUP_REPORT_PATH: &str = "/agent/cleanup-report";
+/// 풀 한도 알림 길(R4) — 오퍼레이터가 가로채 그 턴 임대로 서버의 같은 길에 알린다(러너에게는 임대가 없다).
+pub const COMBO_CREDENTIAL_LIMIT_PATH: &str = "/agent/exec-combo/credential/limit";
 
 /// 이 클라이언트가 링크에서 쓰는 표면. `LinkClient` 가 그대로 맞는다 — 시험은 가짜를 준다.
 pub trait RunnerLink: Send + Sync {
@@ -743,6 +745,17 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
             "POST",
             PROVIDER_LANE_MOUNT_PATH,
             Some(&json!({ "cause": cause })),
+        )
+    }
+
+    /// 풀 한도 알림(R4) — 이 턴(`cause`)이 쓴 풀 `pool` 이 `until_ms`(epoch ms)까지 전부 한도임을 한 번 알린다. 다시 시도하지 않는다.
+    /// `pool` 은 이 턴이 실제로 쓴 풀 이름([`Self::slot_pool`])이다 — 서버가 임대에 적힌 줄과 대조한다.
+    /// 답은 그대로 돌려준다(`status == 0` 은 링크 끊김) — 부른 쪽이 로그 한 줄로 끝낸다.
+    pub fn report_pool_limit(&self, cause: &str, until_ms: i64, pool: &str) -> HttpReply {
+        self.forward(
+            "POST",
+            COMBO_CREDENTIAL_LIMIT_PATH,
+            Some(&json!({ "cause": cause, "untilMs": until_ms, "pool": pool })),
         )
     }
 

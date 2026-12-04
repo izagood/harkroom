@@ -466,7 +466,7 @@ async fn a_quota_report_marks_only_the_row_its_lease_was_given() {
     // ── 1. 턴 답을 받기 전의 임대에는 자격이 안 적혔다 — 알려도 아무 줄에도 서지 않는다.
     let r1 = message(&pool, &ch, &owner).await;
     let l1 = lease(&pool, "lr-tok-1", &bot, &op, &owner, &ch, &r1).await;
-    let report = |lease: String, root: String, until: i64| {
+    let report = |lease: String, root: String, name: &'static str, until: i64| {
         let (pool, bot, ch) = (pool.clone(), bot.clone(), ch.clone());
         async move {
             let l = cf::ReportLease {
@@ -475,10 +475,12 @@ async fn a_quota_report_marks_only_the_row_its_lease_was_given() {
                 channel_id: &ch,
                 thread_root_id: &root,
             };
-            cf::report_quota(&pool, &l, now_ms(), until).await.unwrap()
+            cf::report_quota(&pool, &l, name, now_ms(), until)
+                .await
+                .unwrap()
         }
     };
-    assert!(!report(l1.clone(), r1.clone(), now_ms() + hour).await);
+    assert!(!report(l1.clone(), r1.clone(), "lr-alpha", now_ms() + hour).await);
     assert_eq!(marks(a.clone()).await, None);
 
     // ── 2. 턴 답이 풀 줄 alpha 를 줬다 — 그 줄에만 선다. 적은 때는 서버 시각이다.
@@ -486,7 +488,11 @@ async fn a_quota_report_marks_only_the_row_its_lease_was_given() {
         .await
         .unwrap();
     assert_eq!(tag(&a1), "pool:lr-alpha");
-    assert!(report(l1.clone(), r1.clone(), now_ms() + hour).await);
+    // 러너가 실제로 쓴 풀 이름이 임대 줄의 이름과 다르면 서지 않는다 — 이름으로 다른 줄(beta)을 고르지도 않는다.
+    assert!(!report(l1.clone(), r1.clone(), "lr-beta", now_ms() + hour).await);
+    assert_eq!(marks(a.clone()).await, None);
+    assert_eq!(marks(b.clone()).await, None);
+    assert!(report(l1.clone(), r1.clone(), "lr-alpha", now_ms() + hour).await);
     assert_eq!(
         marks(a.clone()).await,
         Some(("quota".into(), true, true, true))
@@ -502,7 +508,7 @@ async fn a_quota_report_marks_only_the_row_its_lease_was_given() {
         &[&a],
     )
     .await;
-    assert!(report(l1.clone(), r1.clone(), now_ms() + hour / 2).await);
+    assert!(report(l1.clone(), r1.clone(), "lr-alpha", now_ms() + hour / 2).await);
     let until_after: String = one(
         &pool,
         "select until::text from exec_credential_limit where credential_id = $1::uuid",
@@ -510,7 +516,7 @@ async fn a_quota_report_marks_only_the_row_its_lease_was_given() {
     )
     .await;
     assert_eq!(until_before, until_after);
-    assert!(!report(l1.clone(), r1.clone(), now_ms() - hour).await);
+    assert!(!report(l1.clone(), r1.clone(), "lr-alpha", now_ms() - hour).await);
 
     // ── 4. 아주 먼 때는 24시간 뒤로 잘린다(표의 검사에 걸리지 않는다).
     let l2 = lease(&pool, "lr-tok-2", &bot, &op, &owner, &ch, &r1).await;
@@ -518,7 +524,7 @@ async fn a_quota_report_marks_only_the_row_its_lease_was_given() {
         .await
         .unwrap();
     assert_eq!(tag(&a2), "pool:lr-beta");
-    assert!(report(l2.clone(), r1.clone(), now_ms() + 1000 * hour).await);
+    assert!(report(l2.clone(), r1.clone(), "lr-beta", now_ms() + 1000 * hour).await);
     assert_eq!(
         marks(b.clone()).await,
         Some(("quota".into(), true, true, true))
@@ -532,7 +538,7 @@ async fn a_quota_report_marks_only_the_row_its_lease_was_given() {
         &[&b, &other_op],
     )
     .await;
-    assert!(!report(l2.clone(), r1.clone(), now_ms() + hour).await);
+    assert!(!report(l2.clone(), r1.clone(), "lr-beta", now_ms() + hour).await);
     assert_eq!(marks(b.clone()).await, None);
     run(
         &pool,
@@ -552,7 +558,7 @@ async fn a_quota_report_marks_only_the_row_its_lease_was_given() {
             &[&l2, &key],
         )
         .await;
-        assert!(!report(l2.clone(), r1.clone(), now_ms() + hour).await);
+        assert!(!report(l2.clone(), r1.clone(), "lr-beta", now_ms() + hour).await);
         assert_eq!(marks(key).await, None);
     }
 }
@@ -642,7 +648,7 @@ async fn a_pool_turn_gets_its_row_and_line_at_lease_time() {
         thread_root_id: &r1,
     };
     assert!(
-        cf::report_quota(&pool, &l, now_ms(), now_ms() + 60 * 60 * 1000)
+        cf::report_quota(&pool, &l, "ln-alpha", now_ms(), now_ms() + 60 * 60 * 1000)
             .await
             .unwrap()
     );

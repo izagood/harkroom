@@ -14,6 +14,9 @@ struct Io {
     fails: Vec<(String, String, Option<String>, FailOpts)>,
     read: Vec<Vec<i64>>,
     lease: Option<LeaseOutcome>,
+    pool: Option<String>,
+    limits: Vec<(String, i64, String)>,
+    limit_fails: bool,
 }
 impl MentionIo for &mut Io {
     fn fail(&mut self, c: &str, b: &str, a: Option<&str>, o: &FailOpts) -> Result<(), String> {
@@ -27,6 +30,22 @@ impl MentionIo for &mut Io {
     }
     fn issue_lease(&mut self, _cause: &str) -> LeaseOutcome {
         self.lease.take().unwrap_or(LeaseOutcome::None)
+    }
+    fn server_pool(&mut self) -> Option<String> {
+        self.pool.clone()
+    }
+    fn report_pool_limit(
+        &mut self,
+        cause: &str,
+        until_ms: i64,
+        pool: &str,
+    ) -> Result<bool, String> {
+        self.limits.push((cause.into(), until_ms, pool.into()));
+        if self.limit_fails {
+            Err("http_404".into())
+        } else {
+            Ok(true)
+        }
     }
 }
 
@@ -310,4 +329,60 @@ fn before_fail_and_release_hooks() {
     }
     assert_eq!(h.events, ["executable_missing", "slot c:t", "ended c:t m1"]);
     assert_eq!(io.read, [vec![7]]);
+}
+
+/// 풀 한도 알림(R4): 서버가 고른 풀이 전부 한도였고 풀리는 때를 읽었을 때만 한 번 — 가장 이른 때로. 실패는 로그 한 줄뿐이다.
+#[test]
+fn pool_exhausted_reports_the_earliest_reset_once_and_only_logs_a_failure() {
+    use crate::account_failover::FailureOf;
+    let q = |name: &str, at: Option<&str>| AccountFailure {
+        account: Some(name.into()),
+        kind: AccountFailureKind::Quota,
+        resets_at: at.map(str::to_string),
+    };
+    let last = FailureOf {
+        kind: AccountFailureKind::Quota,
+        resets_at: Some("7pm (UTC)".into()),
+    };
+    // `now` 는 1970-01-01T00:00:01Z — 그날 3pm·7pm(UTC) 중 이른 쪽은 15시다.
+    let trail = [
+        q("a", Some("7pm (UTC)")),
+        q("b", Some("3pm (UTC)")),
+        q("c", None),
+    ];
+    let logs = |h: &Hooks| h.events.iter().filter(|e| e.starts_with("log ")).count();
+
+    let (mut io, mut h) = (Io::default(), Hooks::default());
+    io.pool = Some("team-a".into());
+    deps(&mut io, &mut h).pool_exhausted(&trail, Some(&last), "m1");
+    assert_eq!(
+        io.limits,
+        vec![("m1".to_string(), 15 * 3_600_000, "team-a".to_string())]
+    );
+    assert_eq!(logs(&h), 1);
+
+    // 옛 서버(404) — 한 번만 부르고 로그 한 줄.
+    let (mut io, mut h) = (Io::default(), Hooks::default());
+    io.pool = Some("team-a".into());
+    io.limit_fails = true;
+    deps(&mut io, &mut h).pool_exhausted(&trail, Some(&last), "m1");
+    assert_eq!(io.limits.len(), 1);
+    assert_eq!(logs(&h), 1);
+    assert!(
+        h.events.iter().any(|e| e.contains("http_404")),
+        "{:?}",
+        h.events
+    );
+
+    // 서버가 고른 풀이 아니다 · 풀리는 때를 모른다 — 부르지 않는다.
+    let (mut io, mut h) = (Io::default(), Hooks::default());
+    deps(&mut io, &mut h).pool_exhausted(&trail, Some(&last), "m1");
+    io.pool = Some("team-a".into());
+    let unknown = FailureOf {
+        kind: AccountFailureKind::Quota,
+        resets_at: None,
+    };
+    deps(&mut io, &mut h).pool_exhausted(&[], Some(&unknown), "m1");
+    assert!(io.limits.is_empty());
+    assert_eq!(logs(&h), 0);
 }

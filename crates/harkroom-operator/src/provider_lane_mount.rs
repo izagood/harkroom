@@ -353,6 +353,65 @@ pub fn mount(
     }
 }
 
+/// 풀 한도 알림(R4, `POST /agent/exec-combo/credential/limit {cause, untilMs, pool}`) — 러너가 계정 축을 다 돌고도 전부 한도였을 때
+/// 한 번 보낸다. 오퍼레이터가 그 턴 임대를 찾아 서버의 같은 길로 알린다(`turn_secrets::report_combo_limit`). 러너에게는
+/// 임대가 없으므로 본문에서 `cause`·`untilMs`·`pool`(러너가 그 턴에 실제로 쓴 풀 이름 — 계정 이름 꼴)만 읽는다.
+///
+/// - relay 에서만(브릿지·hook·wrapper 는 403). 러너 요청은 서버로 그대로 넘기지 않는다.
+/// - 최선 노력이다: 실패(임대 없음·옛 서버 404·서버 안 닿음)는 로그 한 줄과 코드 답으로 끝난다 — 다시 시도하지 않는다.
+/// - 답: 200 `{ok: true, marked}` · 400 `bad_request` · 409 `no_lease` · 그 밖 502 `<code>`.
+pub fn limit_report(
+    agent_id: &str,
+    req: &RunnerLinkRequest,
+    from: RunnerLinkKind,
+    report_for: &dyn Fn(&str, i64, &str) -> Result<bool, String>,
+    log: &dyn Fn(&str),
+) -> Option<RunnerLinkResponse> {
+    if !is_post_to(req, crate::turn_secrets::COMBO_CREDENTIAL_LIMIT_PATH) {
+        return None;
+    }
+    if from != RunnerLinkKind::Relay {
+        return Some(refuse(req, 403, "forbidden"));
+    }
+    let RunnerLinkRequest::HttpForward { body, .. } = req else {
+        return None;
+    };
+    let parsed = body
+        .as_deref()
+        .and_then(|b| serde_json::from_str::<Value>(b).ok());
+    let cause = parsed
+        .as_ref()
+        .and_then(|v| v.get("cause").and_then(Value::as_str).map(str::to_string))
+        .filter(|c| !c.is_empty() && c.chars().count() <= CAUSE_MAX);
+    let until_ms = parsed
+        .as_ref()
+        .and_then(|v| v.get("untilMs").and_then(Value::as_i64))
+        .filter(|t| *t > 0);
+    let pool = parsed
+        .as_ref()
+        .and_then(|v| v.get("pool").and_then(Value::as_str).map(str::to_string))
+        .filter(|p| harkroom_accounts::is_account_name(p));
+    let (Some(cause), Some(until_ms), Some(pool)) = (cause, until_ms, pool) else {
+        return Some(refuse(req, 400, "bad_request"));
+    };
+    match report_for(&cause, until_ms, &pool) {
+        Ok(marked) => {
+            log(&format!(
+                "exec-combo: agent={agent_id} 풀 한도를 서버에 알렸다 (marked={marked})"
+            ));
+            Some(answer(req, 200, json!({"ok": true, "marked": marked})))
+        }
+        Err(raw) => {
+            let code = mount_failure_code(&raw);
+            log(&format!(
+                "exec-combo: agent={agent_id} 풀 한도를 알리지 못했다 — {code}"
+            ));
+            let status = if code == "no_lease" { 409 } else { 502 };
+            Some(refuse(req, status, &code))
+        }
+    }
+}
+
 /// 마운트 실패 코드는 `^[a-z0-9_]{1,64}$` 만 그대로 싣고, 그 밖은 `unavailable` 로 접는다.
 fn mount_failure_code(raw: &str) -> String {
     let ok = !raw.is_empty()
@@ -915,6 +974,88 @@ mod tests {
                 !l.contains("lane-key") && !l.contains("g.example.com"),
                 "{l}"
             );
+        }
+    }
+
+    #[test]
+    fn limit_report_reads_cause_and_until_only_from_relay_and_folds_failures() {
+        let path = crate::turn_secrets::COMBO_CREDENTIAL_LIMIT_PATH;
+        let status_of = |r: Option<RunnerLinkResponse>| match r {
+            Some(RunnerLinkResponse::HttpResponse { status, body, .. }) => (status, body),
+            _ => panic!("답이 없다"),
+        };
+        let seen = RefCell::new(Vec::<(String, i64, String)>::new());
+        let ok = |c: &str, t: i64, p: &str| -> Result<bool, String> {
+            seen.borrow_mut().push((c.to_string(), t, p.to_string()));
+            Ok(true)
+        };
+        let nolog = |_: &str| {};
+        let good = fwd(
+            "POST",
+            path,
+            r#"{"cause":"m1","untilMs":1790000000000,"pool":"team-a"}"#,
+        );
+        let (st, body) = status_of(limit_report(
+            "a1",
+            &good,
+            RunnerLinkKind::Relay,
+            &ok,
+            &nolog,
+        ));
+        assert_eq!(st, 200);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"ok": true, "marked": true})
+        );
+        assert_eq!(
+            *seen.borrow(),
+            vec![("m1".to_string(), 1_790_000_000_000, "team-a".to_string())]
+        );
+        // 다른 길은 건드리지 않는다 · relay 가 아니면 403 · 본문이 틀리면 400 — 셋 다 서버에 알리지 않는다.
+        let other = fwd("POST", crate::turn_secrets::COMBO_CREDENTIAL_PATH, "{}");
+        assert!(limit_report("a1", &other, RunnerLinkKind::Relay, &ok, &nolog).is_none());
+        let (st, _) = status_of(limit_report(
+            "a1",
+            &good,
+            RunnerLinkKind::Bridge,
+            &ok,
+            &nolog,
+        ));
+        assert_eq!(st, 403);
+        for bad in [
+            r#"{"untilMs":5,"pool":"team-a"}"#,
+            r#"{"cause":"m1","pool":"team-a"}"#,
+            r#"{"cause":"m1","untilMs":"5","pool":"team-a"}"#,
+            r#"{"cause":"m1","untilMs":0,"pool":"team-a"}"#,
+            // 풀 이름이 없거나 이름 꼴이 아니면 알리지 않는다.
+            r#"{"cause":"m1","untilMs":5}"#,
+            r#"{"cause":"m1","untilMs":5,"pool":"../x"}"#,
+            r#"{"cause":"m1","untilMs":5,"pool":7}"#,
+            "x",
+        ] {
+            let (st, _) = status_of(limit_report(
+                "a1",
+                &fwd("POST", path, bad),
+                RunnerLinkKind::Relay,
+                &ok,
+                &nolog,
+            ));
+            assert_eq!(st, 400, "{bad}");
+        }
+        assert_eq!(seen.borrow().len(), 1);
+        // 실패는 코드 하나와 로그 한 줄 — 임대 없음 409, 그 밖(옛 서버 404 포함) 502.
+        for (raw, want) in [("no_lease", 409), ("http_404", 502), ("Bad Code", 502)] {
+            let lines = RefCell::new(Vec::<String>::new());
+            let fail = |_: &str, _: i64, _: &str| -> Result<bool, String> { Err(raw.into()) };
+            let (st, _) = status_of(limit_report(
+                "a1",
+                &good,
+                RunnerLinkKind::Relay,
+                &fail,
+                &|l| lines.borrow_mut().push(l.to_string()),
+            ));
+            assert_eq!(st, want, "{raw}");
+            assert_eq!(lines.borrow().len(), 1);
         }
     }
 

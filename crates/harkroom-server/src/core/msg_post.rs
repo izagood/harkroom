@@ -1843,6 +1843,18 @@ pub async fn post(
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
+    // 서버가 세우는 넘김 줄의 멱등 열쇠 이름 공간이다 — 같은 에이전트가 그 열쇠로 먼저 글을 써 줄을 「다시 보냄」으로
+    // 빠뜨리지 못하게, 글 쓰기 길에서는 받지 않는다.
+    if key
+        .as_deref()
+        .is_some_and(|k| k.starts_with(super::cred_failover::LINE_KEY_PREFIX))
+    {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "idempotency-key: reserved prefix",
+        );
+    }
     match post_in_tx(
         st,
         &id,

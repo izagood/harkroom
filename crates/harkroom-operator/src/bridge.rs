@@ -551,6 +551,22 @@ impl RunnerLinkHandler for LinkHandler {
         ) {
             return Some(r);
         }
+        // 풀 한도 알림(R4) — 그 턴 임대로 서버에 한 번 알린다. 최선 노력이라 실패는 로그 한 줄과 코드 답뿐이다.
+        let limit_report = |cause: &str, until_ms: i64, pool: &str| -> Result<bool, String> {
+            let Some(lease) = lock(&self.leases).lookup_for(runner_id, agent_id, Some(cause))
+            else {
+                return Err("no_lease".into());
+            };
+            let post = |p: &str, body: String| self.server_post(agent_id, p, body);
+            crate::turn_secrets::report_combo_limit(&lease, &post, until_ms, pool)
+        };
+        if let Some(r) =
+            crate::provider_lane_mount::limit_report(agent_id, &req, kind, &limit_report, &|l| {
+                eprintln!("{l}")
+            })
+        {
+            return Some(r);
+        }
         // 비밀 도구(TS turnSecrets — run.ts 순서: turnSlots → providerLaneMount → turnSecrets). 값은 임대 폴더로만 나간다.
         let secret_post = |p: &str, body: String| self.server_post(agent_id, p, body);
         if let Some(r) = crate::turn_secrets::maybe_handle(

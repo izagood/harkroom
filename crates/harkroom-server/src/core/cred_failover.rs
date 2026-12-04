@@ -512,17 +512,19 @@ pub fn quota_until(now_ms: i64, until_ms: i64) -> Option<i64> {
 /// (부르는 쪽은 줄을 고르지 못한다). 키·로컬 줄, 자격이 안 적힌 임대는 줄이 없다.
 const LEASE_POOL_ROW: &str = "from secret_turn_lease l          join exec_credential c on c.id = l.credential_id         where l.id = $1::uuid and c.kind = 'pool' and c.operator_id = l.operator_id";
 
-/// 구독 한도 표지 — `$1` 임대 · `$2` 풀리는 때(ms). 적은 때는 서버 시각이고, 풀리는 때는 DB 시각으로 다시 본다
+/// 구독 한도 표지 — `$1` 임대 · `$2` 풀리는 때(ms) · `$3` 러너가 그 턴에 실제로 쓴 풀 이름. 이름은 **대조만** 한다 —
+/// 임대에 적힌 줄의 풀 이름과 다르면(기동 답과 임대 발급 사이에 표지가 바뀌어 줄이 어긋났다) 적지 않는다. 이름으로 줄을 고르지 않는다.
+/// 적은 때는 서버 시각이고, 풀리는 때는 DB 시각으로 다시 본다
 /// (지난 때면 적지 않고, 24시간 뒤보다 늦으면 자른다). 더 늦게 풀리는 표지가 이미 있으면 그 때와 까닭을 둔다([`MARK_KEY_CAP_SQL`] 과 같다).
 pub fn mark_quota_sql() -> String {
     format!(
-        "insert into exec_credential_limit as t (credential_id, reason, until, noted_at)          select c.id, 'quota', least(to_timestamp($2::bigint / 1000.0), now() + interval '24 hours'), now()            {LEASE_POOL_ROW} and to_timestamp($2::bigint / 1000.0) > now()          on conflict (credential_id) do update            set reason = case when t.until > excluded.until then t.reason else excluded.reason end,                until = greatest(t.until, excluded.until),                noted_at = now()"
+        "insert into exec_credential_limit as t (credential_id, reason, until, noted_at)          select c.id, 'quota', least(to_timestamp($2::bigint / 1000.0), now() + interval '24 hours'), now()            {LEASE_POOL_ROW} and c.pool_name = $3 and to_timestamp($2::bigint / 1000.0) > now()          on conflict (credential_id) do update            set reason = case when t.until > excluded.until then t.reason else excluded.reason end,                until = greatest(t.until, excluded.until),                noted_at = now()"
     )
 }
 
-/// 그림자가 읽는 줄 — 표지를 적었을 풀 줄의 id.
+/// 그림자가 읽는 줄 — 표지를 적었을 풀 줄의 id(`$1` 임대 · `$2` 러너가 쓴 풀 이름 — 대조만).
 pub fn quota_row_sql() -> String {
-    format!("select c.id::text {LEASE_POOL_ROW}")
+    format!("select c.id::text {LEASE_POOL_ROW} and c.pool_name = $2")
 }
 
 static LIMIT_REPORT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -570,12 +572,14 @@ pub fn limit_shadow_event(
 ///
 /// - 꺼짐(또는 알림 권한 없음): 아무것도 하지 않는다.
 /// - `shadow`: 적었을 줄이 있으면 측정 한 줄만 남긴다.
-/// - `on`: 표지를 적는다. 임대에 자격이 안 적혔거나 그 줄이 풀이 아니면 적지 않는다.
+/// - `on`: 표지를 적는다. 임대에 자격이 안 적혔거나 그 줄이 풀이 아니거나, 그 줄의 풀 이름이 `pool_name`(러너가 그 턴에
+///   실제로 쓴 풀)과 다르면 적지 않는다.
 ///
 /// `until_ms` 는 [`quota_until`] 을 지난 값이어야 한다.
 pub async fn report_quota(
     pool: &sqlx::PgPool,
     lease: &ReportLease<'_>,
+    pool_name: &str,
     now_ms: i64,
     until_ms: i64,
 ) -> sqlx::Result<bool> {
@@ -587,6 +591,7 @@ pub async fn report_quota(
             let done = sqlx::query(sqlx::AssertSqlSafe(mark_quota_sql()))
                 .bind(lease.id)
                 .bind(until_ms)
+                .bind(pool_name)
                 .execute(pool)
                 .await?;
             Ok(done.rows_affected() > 0)
@@ -594,6 +599,7 @@ pub async fn report_quota(
         Some(Mode::Shadow) => {
             let row: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(quota_row_sql()))
                 .bind(lease.id)
+                .bind(pool_name)
                 .fetch_optional(pool)
                 .await?;
             if let Some(id) = row {
@@ -638,12 +644,15 @@ pub fn line_enabled() -> bool {
     LINE_POST.get().is_some()
 }
 
+/// 넘김 줄 멱등 열쇠의 머리 — 서버만 쓴다. 글 쓰기 HTTP 길은 이 머리로 시작하는 열쇠를 거절한다(`msg_post`).
+pub const LINE_KEY_PREFIX: &str = "cred-failover:";
+
 /// 멱등 열쇠 — 같은 턴(임대)의 같은 넘김(`from` → `to`)은 한 줄이다. 턴 답을 여러 번 물어도 줄은 하나다.
 pub fn line_key(lease_id: &str, over: &Over) -> String {
-    format!("cred-failover:{lease_id}:{}:{}", over.from, over.to)
+    format!("{LINE_KEY_PREFIX}{lease_id}:{}:{}", over.from, over.to)
 }
 
-/// 사람이 붙인 이름을 줄에 실을 꼴로 — 줄바꿈을 걷고 `@` 를 무력화하고 자른다.
+/// 사람이 붙인 이름을 줄에 실을 꼴로 — 줄바꿈을 걷고 `@` 를 무력화하고 자른다. 잘렸으면 끝이 `…` 다(상한 안에서).
 fn plain_label(s: &str) -> String {
     let one: String = s
         .chars()
@@ -653,7 +662,13 @@ fn plain_label(s: &str) -> String {
             c => c,
         })
         .collect();
-    super::api_results::js_slice(one.trim(), LABEL_MAX)
+    let one = one.trim();
+    if one.encode_utf16().count() <= LABEL_MAX {
+        return one.to_owned();
+    }
+    let mut cut = super::api_results::js_slice(one, LABEL_MAX - 1);
+    cut.push('…');
+    cut
 }
 
 /// 줄에 보이는 자격 한 줄 — 이름과 종류(`pool`·`key`·`none`)뿐이다.
@@ -675,8 +690,8 @@ pub fn failover_line(
     use serde_json::json;
     let (from_name, to_name) = (plain_label(&from.name), plain_label(&to.name));
     let (key, why) = match reason {
-        Limit::Quota => ("system.credFailover.quota", "사용 한도"),
-        Limit::KeyCap => ("system.credFailover.keyCap", "키 예산 상한"),
+        Limit::Quota => ("system.credFailover.quota", "사용 한도 도달"),
+        Limit::KeyCap => ("system.credFailover.keyCap", "키 예산 상한 도달"),
     };
     let mut meta = serde_json::Map::new();
     meta.insert("accountId".into(), json!(agent));
@@ -1183,7 +1198,10 @@ mod tests {
         assert!(
             sql.contains("l.id = $1::uuid and c.kind = 'pool' and c.operator_id = l.operator_id")
         );
-        assert!(!sql.contains("$3"));
+        // 러너가 쓴 풀 이름은 대조만 한다 — 줄을 고르는 조건(`l.credential_id`)은 그대로다.
+        assert!(sql.contains("and c.pool_name = $3 and to_timestamp("));
+        assert!(!sql.contains("$4"));
+        assert!(quota_row_sql().ends_with("c.operator_id = l.operator_id and c.pool_name = $2"));
         assert!(sql.contains("select c.id, 'quota', least("));
         assert!(sql.contains("now() + interval '24 hours'), now()"));
         assert!(sql.contains("to_timestamp($2::bigint / 1000.0) > now()"));
@@ -1248,7 +1266,7 @@ mod tests {
         let (body, meta) = failover_line(AGENT, "helper", Limit::Quota, &from, &to);
         assert_eq!(
             body,
-            "↪ helper: 「work sub ＠all」 사용 한도 → 이 턴은 「team key」(으)로 실행"
+            "↪ helper: 「work sub ＠all」 사용 한도 도달 → 이 턴은 「team key」(으)로 실행"
         );
         assert_eq!(meta["accountId"], AGENT);
         let m = &meta["credFailover"];
@@ -1272,7 +1290,7 @@ mod tests {
         assert_eq!(meta.len(), 3);
 
         let (body, meta) = failover_line(AGENT, "helper", Limit::KeyCap, &to, &from);
-        assert!(body.contains("「team key」 키 예산 상한 → 이 턴은"));
+        assert!(body.contains("「team key」 키 예산 상한 도달 → 이 턴은"));
         assert_eq!(meta["credFailover"]["reason"], "key_cap");
         assert_eq!(meta["i18n"]["key"], "system.credFailover.keyCap");
 
@@ -1282,14 +1300,11 @@ mod tests {
             kind: "key".into(),
         };
         let (_, meta) = failover_line(AGENT, "helper", Limit::Quota, &long, &to);
-        assert_eq!(
-            meta["i18n"]["args"]["from"]
-                .as_str()
-                .unwrap()
-                .chars()
-                .count(),
-            LABEL_MAX
-        );
+        let cut = meta["i18n"]["args"]["from"].as_str().unwrap();
+        assert_eq!(cut.chars().count(), LABEL_MAX);
+        // 잘린 이름은 끝이 `…` 다. 상한에 꼭 맞는 이름은 그대로다.
+        assert!(cut.ends_with('…'));
+        assert_eq!(plain_label(&"가".repeat(LABEL_MAX)), "가".repeat(LABEL_MAX));
     }
 
     #[test]

@@ -314,6 +314,9 @@ pub fn mount_for(
 
 /// 서버의 조합 턴 답 길(J2c — `POST /agent/exec-combo/credential {leaseId, token}`).
 pub const COMBO_CREDENTIAL_PATH: &str = "/agent/exec-combo/credential";
+/// 풀 자격 줄의 한도 알림 길(R4 — `POST /agent/exec-combo/credential/limit {leaseId, token, reason, untilMs, pool}`).
+/// 임대 칸은 [`COMBO_CREDENTIAL_PATH`] 와 같다([`with_lease`]).
+pub const COMBO_CREDENTIAL_LIMIT_PATH: &str = "/agent/exec-combo/credential/limit";
 /// 서버가 준 키 조합 주소의 길이 상한(C5).
 const COMBO_BASE_URL_MAX: usize = 500;
 
@@ -394,6 +397,37 @@ pub fn mount_combo(
         }
         _ => Err("combo_bad_answer".into()),
     }
+}
+
+/// 풀 한도 알림(R4) — 그 턴 임대와 함께 「이 풀 자격 줄은 `until_ms` 까지 한도다」를 서버에 한 번 알린다. 서버는 그 뒤
+/// 턴에 그 에이전트의 다음 허용 줄을 고른다. 다시 시도하지 않는다 — 실패는 코드 하나로 돌려주고 부른 쪽이 로그 한 줄로 끝낸다.
+///
+/// - `Ok(true)`/`Ok(false)`: 서버 답(200)의 `marked`.
+/// - 그 길이 없는 옛 서버(404)는 `Err("http_404")`, 서버가 안 닿으면 `unavailable`, 거절이면 서버 코드 그대로.
+pub fn report_combo_limit(
+    lease: &TurnLease,
+    post: Post<'_>,
+    until_ms: i64,
+    pool: &str,
+) -> Result<bool, String> {
+    let mut body = Map::new();
+    body.insert("reason".into(), Value::String("quota".into()));
+    body.insert("untilMs".into(), Value::from(until_ms));
+    // 러너가 그 턴에 실제로 쓴 풀 이름 — 서버가 임대에 적힌 줄의 이름과 대조한다(줄을 고르는 값이 아니다).
+    body.insert("pool".into(), Value::String(pool.into()));
+    let (status, text) = match post(COMBO_CREDENTIAL_LIMIT_PATH, with_lease(lease, body)) {
+        Ok(r) if r.0 != 0 => r,
+        _ => return Err("unavailable".into()),
+    };
+    let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if status != 200 {
+        return Err(parsed
+            .pointer("/error/code")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("http_{status}")));
+    }
+    Ok(parsed.get("marked").and_then(Value::as_bool) == Some(true))
 }
 
 /// 서버 REST 를 임대와 함께 부른다(TS `post`). `secret_in_body` 는 import 면 `already_granted` 로 바꿔 안내한다(n3·n5).
@@ -1156,6 +1190,47 @@ mod tests {
             json!({"leaseId": "L1", "token": "T1"})
         );
         let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn combo_limit_report_sends_the_same_lease_fields_plus_reason_and_until() {
+        let seen = RefCell::new(Vec::<(String, Value)>::new());
+        let answer = RefCell::new((200u16, r#"{"ok":true,"marked":true}"#.to_string()));
+        let post = |p: &str, b: String| {
+            seen.borrow_mut()
+                .push((p.to_string(), serde_json::from_str(&b).unwrap()));
+            Ok(answer.borrow().clone())
+        };
+        assert_eq!(
+            report_combo_limit(&lease(), &post, 1_790_000_000_000, "team-a"),
+            Ok(true)
+        );
+        let (p, b) = seen.borrow()[0].clone();
+        assert_eq!(p, COMBO_CREDENTIAL_LIMIT_PATH);
+        let l = lease();
+        assert_eq!(
+            b,
+            json!({"leaseId": l.lease_id, "token": l.token, "reason": "quota", "untilMs": 1_790_000_000_000i64, "pool": "team-a"})
+        );
+        *answer.borrow_mut() = (200, r#"{"ok":true,"marked":false}"#.into());
+        assert_eq!(report_combo_limit(&lease(), &post, 1, "team-a"), Ok(false));
+        // 옛 서버(404)·거절·안 닿음은 코드 하나 — 다시 부르지 않는다.
+        *answer.borrow_mut() = (404, "not found".into());
+        assert_eq!(
+            report_combo_limit(&lease(), &post, 1, "team-a"),
+            Err("http_404".into())
+        );
+        *answer.borrow_mut() = (403, r#"{"error":{"code":"lease_invalid"}}"#.into());
+        assert_eq!(
+            report_combo_limit(&lease(), &post, 1, "team-a"),
+            Err("lease_invalid".into())
+        );
+        assert_eq!(seen.borrow().len(), 4);
+        let down = |_: &str, _: String| -> Result<(u16, String), String> { Err("x".into()) };
+        assert_eq!(
+            report_combo_limit(&lease(), &down, 1, "team-a"),
+            Err("unavailable".into())
+        );
     }
 
     #[test]
