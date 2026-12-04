@@ -45,7 +45,10 @@ const ROWS_SQL: &str = "select slug, value, description, kind, read_count::bigin
        flagged_at is not null, flag_reason \
      from agent_memory where account_id = $1::uuid and archived_at is null order by slug";
 
-const ARCHIVED_SQL: &str = "select count(*)::bigint from agent_memory where account_id = $1::uuid and archived_at is not null";
+/// 보관된 기억의 slug — 수(`items.archived`)와, 깨진 `[[링크]]` 가 보관된 기억을 가리키는지(`brokenLinks[].archived`)를 가른다.
+/// 보관은 계정당 상한이 있어(`prune_archived`) 목록이 커지지 않는다.
+const ARCHIVED_SQL: &str =
+    "select slug from agent_memory where account_id = $1::uuid and archived_at is not null";
 
 type RawRow = (
     String,
@@ -253,7 +256,7 @@ fn parse_patterns(args: &Value) -> Option<Vec<String>> {
 #[cfg(test)]
 pub(crate) fn audit_text(
     rows: &[Row],
-    archived: i64,
+    archived: &[String],
     patterns: &[String],
     now_ms: i64,
 ) -> Option<String> {
@@ -265,12 +268,13 @@ pub(crate) fn audit_text(
 /// [`audit_text`] 에 목록 상한을 따로 준다 — 사람 화면(REST)은 TS `AUDIT_HUMAN_LIST_CAP`.
 pub(crate) fn audit_text_capped(
     rows: &[Row],
-    archived: i64,
+    archived: &[String],
     patterns: &[String],
     now_ms: i64,
     cap: usize,
 ) -> String {
     let slugs: HashSet<&str> = rows.iter().map(|r| r.slug.as_str()).collect();
+    let archived_slugs: HashSet<&str> = archived.iter().map(String::as_str).collect();
     let core = rows.iter().find(|r| r.slug == "core");
     let lowered: Vec<(String, String)> = patterns
         .iter()
@@ -281,7 +285,8 @@ pub(crate) fn audit_text_capped(
 
     let mut never_read: Vec<String> = vec![];
     let mut stale: Vec<(String, String)> = vec![];
-    let mut broken: Vec<(String, String)> = vec![];
+    // (기억, 링크 글자, 가리킨 기억이 보관돼 있나) — 보관이면 merge·archive 뒤 링크를 안 고친 것이라 살아 있는 후속으로 고친다.
+    let mut broken: Vec<(String, String, bool)> = vec![];
     let mut outdated: Vec<(String, String)> = vec![];
     let mut undescribed: Vec<String> = vec![];
     let mut flagged: Vec<(String, Option<String>)> = vec![];
@@ -330,7 +335,9 @@ pub(crate) fn audit_text_capped(
         for target in js_links(&r.value) {
             let exists = slugs.contains(target) || slugs.contains(format!("mem/{target}").as_str());
             if !exists && seen.insert(target) {
-                broken.push((r.slug.clone(), target.to_owned()));
+                let in_archive = archived_slugs.contains(target)
+                    || archived_slugs.contains(format!("mem/{target}").as_str());
+                broken.push((r.slug.clone(), target.to_owned(), in_archive));
             }
         }
         let body = r.value.to_lowercase();
@@ -492,8 +499,8 @@ pub(crate) fn audit_text_capped(
     ));
     out.push_str(&format!(
         ",\"brokenLinks\":{}",
-        arr(&broken, |(a, b)| format!(
-            "{{\"slug\":{},\"target\":{}}}",
+        arr(&broken, |(a, b, c)| format!(
+            "{{\"slug\":{},\"target\":{},\"archived\":{c}}}",
             s(a),
             s(b)
         ))
@@ -521,8 +528,9 @@ pub(crate) fn audit_text_capped(
     ));
     out.push_str(&format!(",\"truncated\":{truncated}"));
     out.push_str(&format!(
-        ",\"items\":{{\"active\":{},\"limit\":{MAX_ITEMS},\"archived\":{archived}}}",
-        rows.len()
+        ",\"items\":{{\"active\":{},\"limit\":{MAX_ITEMS},\"archived\":{}}}",
+        rows.len(),
+        archived.len()
     ));
     out.push_str(&format!(
         ",\"expiringJournal\":{}",
@@ -644,16 +652,16 @@ pub(crate) async fn audit_for(
         .bind(account_id)
         .fetch_all(pool)
         .await?;
-    let archived: i64 = sqlx::query_scalar(ARCHIVED_SQL)
+    let archived: Vec<String> = sqlx::query_scalar(ARCHIVED_SQL)
         .bind(account_id)
-        .fetch_one(pool)
+        .fetch_all(pool)
         .await?;
     let rows: Vec<Row> = raw.into_iter().map(into_row).collect();
     #[allow(clippy::cast_possible_truncation)]
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
-    Ok(audit_text_capped(&rows, archived, patterns, now_ms, cap))
+    Ok(audit_text_capped(&rows, &archived, patterns, now_ms, cap))
 }
 
 #[cfg(test)]
@@ -681,7 +689,7 @@ mod tests {
 
     fn audit(rows: &[Row], patterns: &[&str]) -> Value {
         let p: Vec<String> = patterns.iter().map(|s| (*s).to_owned()).collect();
-        serde_json::from_str(&audit_text(rows, 0, &p, NOW).unwrap()).unwrap()
+        serde_json::from_str(&audit_text(rows, &[], &p, NOW).unwrap()).unwrap()
     }
 
     #[test]
@@ -731,14 +739,14 @@ mod tests {
         let v = audit(&[core, a, b, c], &["  oldname "]);
         let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
         // serde_json 은 키를 정렬할 수 있으니 글자로도 본다.
-        let text = audit_text(&[row("core", "x")], 0, &[], NOW).unwrap();
+        let text = audit_text(&[row("core", "x")], &[], &[], NOW).unwrap();
         assert!(text.starts_with("{\"total\":1,\"core\":{\"length\":1,\"limit\":3000},\"neverRead\":[],\"stale\":[],\"brokenLinks\":[],\"similar\":[],\"outdated\":[],\"undescribed\":[],\"flagged\":[],\"truncated\":false,\"items\":{\"active\":1,\"limit\":200,\"archived\":0},\"expiringJournal\":[],\"similarBody\":[],\"sharedRefs\":[],\"old\":[],\"largest\":[],\"idleState\":[],\"usageCounts\":{\"judged\":0,\"neverRecalled\":0,\"recalledClipped\":0,\"unused\":0},\"neverRecalled\":[],\"recalledClipped\":[],\"unused\":[],\"usage\":[]}"));
         assert_eq!(keys.len(), 22);
         assert_eq!(v["neverRead"], serde_json::json!(["mem/x/alpha-beta"]));
         assert_eq!(v["undescribed"], serde_json::json!(["mem/x/alpha-beta"]));
         assert_eq!(
             v["brokenLinks"],
-            serde_json::json!([{ "slug": "mem/x/alpha-beta", "target": "mem/nope" }])
+            serde_json::json!([{ "slug": "mem/x/alpha-beta", "target": "mem/nope", "archived": false }])
         );
         assert_eq!(v["stale"][0]["slug"], "mem/y/alpha-beta");
         assert_eq!(v["old"][0]["updatedAt"], "2025-01-01T00:00:00.000Z");
@@ -762,15 +770,45 @@ mod tests {
     }
 
     #[test]
+    fn broken_link_says_whether_target_is_archived() {
+        // 보관된 기억을 가리키는 링크(merge·archive 뒤 안 고친 것)와 아예 없는 기억을 가리키는 링크를 가른다.
+        // `mem/` 을 뺀 링크도 보관된 `mem/…` 를 찾는다. 보관 수(`items.archived`)는 그 목록의 길이다.
+        let archived = vec!["mem/old".to_owned(), "mem/gone/short".to_owned()];
+        let text = audit_text(
+            &[
+                row(
+                    "mem/a",
+                    "[[mem/old]] [[gone/short]] [[mem/never]] [[mem/b]]",
+                ),
+                row("mem/b", "x"),
+            ],
+            &archived,
+            &[],
+            NOW,
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            v["brokenLinks"],
+            serde_json::json!([
+                { "slug": "mem/a", "target": "mem/old", "archived": true },
+                { "slug": "mem/a", "target": "gone/short", "archived": true },
+                { "slug": "mem/a", "target": "mem/never", "archived": false },
+            ])
+        );
+        assert_eq!(v["items"]["archived"], 2);
+    }
+
+    #[test]
     fn astral_link_counts_utf16_and_caps_truncate() {
-        assert!(audit_text(&[row("mem/a", "[[😀]]")], 0, &[], NOW).is_some());
+        assert!(audit_text(&[row("mem/a", "[[😀]]")], &[], &[], NOW).is_some());
         // UTF-16 단위로 센다 — 😀 128개(256 단위)는 잡히지 않고 127개(254 단위)는 잡힌다.
         assert!(js_links(&format!("[[{}]]", "😀".repeat(128))).is_empty());
         assert_eq!(js_links(&format!("[[{}]]", "😀".repeat(127))).len(), 1);
         assert_eq!(js_links(&format!("[[{}]]", "a".repeat(255))).len(), 1);
         assert!(js_links(&format!("[[{}]]", "a".repeat(256))).is_empty());
         assert_eq!(js_links("[[[a]] [[b c]] [[]] [[d]]"), vec!["[a", "d"]);
-        assert!(audit_text(&[row("mem/a", "😀 no links")], 0, &[], NOW).is_some());
+        assert!(audit_text(&[row("mem/a", "😀 no links")], &[], &[], NOW).is_some());
         let many: Vec<Row> = (0..31)
             .map(|i| {
                 let mut r = row(&format!("mem/n{i:02}"), "v");
@@ -920,11 +958,11 @@ mod tests {
             })
             .collect();
         let agent: Value =
-            serde_json::from_str(&audit_text_capped(&rows, 0, &[], NOW, LIST_CAP)).unwrap();
+            serde_json::from_str(&audit_text_capped(&rows, &[], &[], NOW, LIST_CAP)).unwrap();
         assert_eq!(agent["undescribed"].as_array().unwrap().len(), 30);
         assert_eq!(agent["truncated"], true);
         let human: Value =
-            serde_json::from_str(&audit_text_capped(&rows, 0, &[], NOW, 200)).unwrap();
+            serde_json::from_str(&audit_text_capped(&rows, &[], &[], NOW, 200)).unwrap();
         assert_eq!(human["undescribed"].as_array().unwrap().len(), 31);
         assert_eq!(human["truncated"], false);
     }
