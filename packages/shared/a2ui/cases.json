@@ -10845,7 +10845,7 @@
                         "value": {
                           "path": "/form/note"
                         },
-                        "pattern": "(a"
+                        "pattern": "^(a"
                       }
                     },
                     "message": "bad"
@@ -11673,7 +11673,7 @@
                         "value": {
                           "path": "/form/note"
                         },
-                        "pattern": "(?i)abc"
+                        "pattern": "^(?i)abc"
                       }
                     },
                     "message": "bad"
@@ -11725,7 +11725,7 @@
                         "value": {
                           "path": "/form/note"
                         },
-                        "pattern": "(?P<x>a)"
+                        "pattern": "^(?P<x>a)"
                       }
                     },
                     "message": "bad"
@@ -11777,7 +11777,7 @@
                         "value": {
                           "path": "/form/note"
                         },
-                        "pattern": "[[:alpha:]]"
+                        "pattern": "^[[:alpha:]]"
                       }
                     },
                     "message": "bad"
@@ -11829,7 +11829,7 @@
                         "value": {
                           "path": "/form/note"
                         },
-                        "pattern": "[a-z&&b]"
+                        "pattern": "^[a-z&&b]"
                       }
                     },
                     "message": "bad"
@@ -11881,7 +11881,7 @@
                         "value": {
                           "path": "/form/note"
                         },
-                        "pattern": "[\\d-z]"
+                        "pattern": "^[\\d-z]"
                       }
                     },
                     "message": "bad"
@@ -11933,7 +11933,7 @@
                         "value": {
                           "path": "/form/note"
                         },
-                        "pattern": "\\p{L}"
+                        "pattern": "^\\p{L}"
                       }
                     },
                     "message": "bad"
@@ -11985,12 +11985,1008 @@
                         "value": {
                           "path": "/form/note"
                         },
-                        "pattern": "a}"
+                        "pattern": "^a}"
                       }
                     },
                     "message": "bad"
                   }
                 ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-unanchored",
+      "note": "v10: regex patterns must start with ^",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "abc"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-anchor-not-first",
+      "note": "v10: regex patterns must start with ^ (an anchor inside a group is not enough)",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "(?:^a)"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-top-level-alt",
+      "note": "v10: a top-level | is rejected (branches only inside (?:…))",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "^a|b"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-top-level-alt-both-anchored",
+      "note": "v10: a top-level | is rejected even when both branches start with ^",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "^a|^b"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-anchored-group-alt",
+      "note": "v10: branches inside (?:…) after a leading ^ are accepted",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "^(?:a|bc)d$"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-calls-at-cap",
+      "note": "v10: 20 regex calls across all checks in one tree is accepted",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf0",
+                  "tf1"
+                ]
+              },
+              {
+                "id": "tf0",
+                "component": "TextField",
+                "label": "x",
+                "value": {
+                  "path": "/f0"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "or",
+                      "args": {
+                        "values": [
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    "message": "bad"
+                  },
+                  {
+                    "condition": {
+                      "call": "or",
+                      "args": {
+                        "values": [
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    "message": "bad"
+                  },
+                  {
+                    "condition": {
+                      "call": "or",
+                      "args": {
+                        "values": [
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              },
+              {
+                "id": "tf1",
+                "component": "TextField",
+                "label": "x",
+                "value": {
+                  "path": "/f1"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "or",
+                      "args": {
+                        "values": [
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f1"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f1"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f1"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f1"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f1"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-calls-over-cap",
+      "note": "v10: more than 20 regex calls across all checks in one tree is too_many_regex",
+      "valid": false,
+      "code": "too_many_regex",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf0",
+                  "tf1"
+                ]
+              },
+              {
+                "id": "tf0",
+                "component": "TextField",
+                "label": "x",
+                "value": {
+                  "path": "/f0"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "or",
+                      "args": {
+                        "values": [
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    "message": "bad"
+                  },
+                  {
+                    "condition": {
+                      "call": "or",
+                      "args": {
+                        "values": [
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    "message": "bad"
+                  },
+                  {
+                    "condition": {
+                      "call": "or",
+                      "args": {
+                        "values": [
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f0"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              },
+              {
+                "id": "tf1",
+                "component": "TextField",
+                "label": "x",
+                "value": {
+                  "path": "/f1"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "or",
+                      "args": {
+                        "values": [
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f1"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f1"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f1"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f1"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          },
+                          {
+                            "call": "regex",
+                            "args": {
+                              "value": {
+                                "path": "/f1"
+                              },
+                              "pattern": "^[a-z]{1,10}$"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    "message": "bad"
+                  },
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/f1"
+                        },
+                        "pattern": "^[a-z]{1,10}$"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "binding-path-reserved-proto",
+      "note": "v10: path segment __proto__ is reserved",
+      "valid": false,
+      "code": "bad_binding",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "cb"
+                ]
+              },
+              {
+                "id": "cb",
+                "component": "CheckBox",
+                "label": "x",
+                "value": {
+                  "path": "/form/__proto__"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "binding-path-reserved-constructor",
+      "note": "v10: path segment constructor is reserved",
+      "valid": false,
+      "code": "bad_binding",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "cb"
+                ]
+              },
+              {
+                "id": "cb",
+                "component": "CheckBox",
+                "label": "x",
+                "value": {
+                  "path": "/form/constructor"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "binding-path-reserved-prototype",
+      "note": "v10: path segment prototype is reserved",
+      "valid": false,
+      "code": "bad_binding",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "cb"
+                ]
+              },
+              {
+                "id": "cb",
+                "component": "CheckBox",
+                "label": "x",
+                "value": {
+                  "path": "/form/prototype"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "binding-path-reserved-lookalike",
+      "note": "v10: segments that only contain a reserved word are fine",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "cb"
+                ]
+              },
+              {
+                "id": "cb",
+                "component": "CheckBox",
+                "label": "x",
+                "value": {
+                  "path": "/form/protoType2"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "binding-path-reserved-format-slot",
+      "note": "v10: formatString slots follow the reserved path rule",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Text",
+                "text": {
+                  "call": "formatString",
+                  "args": {
+                    "value": "Hi ${/__proto__}"
+                  }
+                }
               }
             ]
           }

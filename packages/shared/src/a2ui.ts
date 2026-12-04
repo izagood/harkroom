@@ -109,6 +109,8 @@
  * 바인딩·표시 함수도 되고, Button 은 `context`(입력 바인딩만, unbound_context)·`checks`·링크 형태
  * `action: {functionCall: openUrl}` 을 갖는다. 함수 14개의 이름·닫힌 인자·자리·중첩(≤4)은 bad_function,
  * 입력 범위·꼴은 bad_input, 입력은 한 그림에 20개까지(too_many_inputs) — 누름이 아니라 A2UI_MAX_ACTIONS 에 세지 않는다.
+ * regex 패턴은 `^` 로 시작하는 안전한 부분집합이고(bad_function), checks 안 regex 호출은 한 그림에 20개까지(too_many_regex).
+ * 바인딩 경로는 예약어 마디(`A2UI_BINDING_PATH_RESERVED`)를 받지 않는다(bad_binding).
  * 데이터는 보는 사람의 렌더러 상태에만 있고, 서버로는 Button 누름의 `values` 로만 간다.
  */
 
@@ -199,6 +201,12 @@ export const A2UI_MAX_INPUTS = 20;
 
 /** v10 바인딩 path — `~` 이스케이프 없음, 깊이 ≤ 4. */
 export const A2UI_BINDING_PATH_RE = /^(\/[A-Za-z0-9_-]{1,32}){1,4}$/;
+/** 바인딩 경로에 쓸 수 없는 마디(경로 예약어) — 렌더러 데이터 모델의 객체 원형 이름. */
+export const A2UI_BINDING_PATH_RESERVED: readonly string[] = ['__proto__', 'constructor', 'prototype'];
+/** 바인딩 경로 규칙(v10): `A2UI_BINDING_PATH_RE` + 예약어 마디 거절. */
+export function a2uiBindingPathOk(p: string): boolean {
+  return A2UI_BINDING_PATH_RE.test(p) && !p.slice(1).split('/').some((s) => A2UI_BINDING_PATH_RESERVED.includes(s));
+}
 /** 데이터 모델 키 한 칸(= path 한 조각). */
 export const A2UI_DATA_MODEL_KEY_RE = /^[A-Za-z0-9_-]{1,32}$/;
 export const A2UI_DATA_MODEL_MAX_BYTES = 8192;
@@ -231,11 +239,25 @@ export const A2UI_FORMAT_STRING_MAX = 1000;
  * - 그룹은 `(` 와 `(?:` 만 — 전후방 탐색·인라인 플래그·이름 그룹 거절. 역참조(`\1`)·그 밖의 이스케이프 거절.
  * - 이스케이프는 `\d\D\w\W\s\S\n\t` 와 문법 글자 `\^$.|?*+()[]{}`(문자 집합 안에서는 `\-` 도).
  * - 문자 집합 안 `[`·`&&`·`~~` 거절, `-` 는 맨 앞·맨 뒤 또는 두 글자 사이 범위로만.
+ * - 시작 고정: 패턴은 `^` 로 시작하고, 맨 바깥 `|` 는 거절(가지는 `(?:…)` 안에서만).
  * - 선택 지점 상한: 무한 반복(`* + {n,}`)은 1개까지. 유한 반복의 폭(`?`=2, `{n,m}`=m-n+1)과 `|` 가지 수의 곱은
  *   무한 반복이 있으면 16, 없으면 1024 이하. `{}` 숫자는 0..=100.
  * 세 곳(shared·서버·모바일)이 이 규칙을 같은 순서로 판정한다(cases.json 이 고정).
  */
 export const A2UI_REGEX_REPEAT_MAX = 100;
+/** 그림 하나의 checks 에 들어갈 수 있는 regex 호출 수(v10, too_many_regex). */
+export const A2UI_MAX_REGEX_CALLS = 20;
+
+/** 함수 호출 트리 안 regex 호출 수(구조 검사를 지난 호출에 쓴다). */
+export function a2uiCountRegexCalls(call: unknown): number {
+  if (!isA2uiFunctionCall(call)) return 0;
+  let n = call.call === 'regex' ? 1 : 0;
+  for (const v of Object.values(call.args ?? {})) {
+    if (Array.isArray(v)) for (const x of v) n += a2uiCountRegexCalls(x);
+    else n += a2uiCountRegexCalls(v);
+  }
+  return n;
+}
 const RX_SYNTAX = '^$\\.|?*+()[]{}';
 const RX_CLASS_ESC = 'dDwWsS';
 
@@ -255,6 +277,7 @@ export function a2uiRegexPatternSafe(p: string): boolean {
     product *= k;
     return product <= 1024;
   };
+  if (cs[0] !== '^') return false;
   while (i < n) {
     const c = cs[i] as string;
     if (c === '(') {
@@ -270,6 +293,7 @@ export function a2uiRegexPatternSafe(p: string): boolean {
       i += 1;
       quantifiable = false;
     } else if (c === '|') {
+      if (alts.length < 2) return false;
       alts[alts.length - 1] = (alts[alts.length - 1] ?? 1) + 1;
       i += 1;
       quantifiable = false;
@@ -852,7 +876,8 @@ export type UiRejectCode =
   | 'bad_data_model'
   | 'bad_input'
   | 'unbound_context'
-  | 'too_many_inputs';
+  | 'too_many_inputs'
+  | 'too_many_regex';
 
 export type UiCheck = { ok: true } | { ok: false; code: UiRejectCode; id?: string };
 
@@ -1047,7 +1072,7 @@ function checkUiV10(
 
   const inputPaths = new Set<string>();
   for (const c of inputs) {
-    if (!isA2uiBinding(c.value) || !A2UI_BINDING_PATH_RE.test(c.value.path)) return { ok: false, code: 'bad_binding', id: c.id };
+    if (!isA2uiBinding(c.value) || !a2uiBindingPathOk(c.value.path)) return { ok: false, code: 'bad_binding', id: c.id };
     inputPaths.add(c.value.path);
     if (typeof c.label === 'string' && hasForbiddenLabelChar(c.label)) return { ok: false, code: 'label_chars', id: c.id };
     const bad = checkInputShape(c);
@@ -1064,7 +1089,7 @@ function checkUiV10(
       if (isA2uiFunctionCall(c.text)) {
         const r = checkCall(c.text, 'display', 1);
         if (r) return { ok: false, code: r, id: c.id };
-      } else if (!isA2uiBinding(c.text) || !A2UI_BINDING_PATH_RE.test(c.text.path)) {
+      } else if (!isA2uiBinding(c.text) || !a2uiBindingPathOk(c.text.path)) {
         return { ok: false, code: 'bad_binding', id: c.id };
       }
     }
@@ -1074,11 +1099,15 @@ function checkUiV10(
     }
     if (c.component === 'Button' && c.context) {
       for (const b of Object.values(c.context)) {
-        if (!A2UI_BINDING_PATH_RE.test(b.path)) return { ok: false, code: 'bad_binding', id: c.id };
+        if (!a2uiBindingPathOk(b.path)) return { ok: false, code: 'bad_binding', id: c.id };
         if (!inputPaths.has(b.path)) return { ok: false, code: 'unbound_context', id: c.id };
       }
     }
   }
+
+  let regexCalls = 0;
+  for (const c of components) for (const ch of c.checks ?? []) regexCalls += a2uiCountRegexCalls(ch.condition);
+  if (regexCalls > A2UI_MAX_REGEX_CALLS) return { ok: false, code: 'too_many_regex' };
 
   if (dataModel !== undefined && !checkDataModel(dataModel)) return { ok: false, code: 'bad_data_model' };
   return { ok: true };
@@ -1152,7 +1181,7 @@ function checkCall(call: unknown, place: CallPlace, depth: number): UiRejectCode
 function checkArg(kind: ArgKind, v: unknown, place: CallPlace, depth: number): UiRejectCode | null {
   switch (kind) {
     case 'operand':
-      if (isA2uiBinding(v)) return A2UI_BINDING_PATH_RE.test(v.path) ? null : 'bad_binding';
+      if (isA2uiBinding(v)) return a2uiBindingPathOk(v.path) ? null : 'bad_binding';
       if (typeof v === 'string') return v.length <= A2UI_DATA_MODEL_STRING_MAX ? null : 'bad_function';
       if (typeof v === 'number') return Number.isFinite(v) ? null : 'bad_function';
       return typeof v === 'boolean' || v === null ? null : 'bad_function';
@@ -1199,7 +1228,7 @@ function checkArg(kind: ArgKind, v: unknown, place: CallPlace, depth: number): U
 export function formatStringSlotsOk(s: string): boolean {
   const re = /\$\{([^}]*)\}/g;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(s)) !== null) if (!A2UI_BINDING_PATH_RE.test(m[1] as string)) return false;
+  while ((m = re.exec(s)) !== null) if (!a2uiBindingPathOk(m[1] as string)) return false;
   return !/\$\{(?![^}]*\})/.test(s);
 }
 

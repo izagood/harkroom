@@ -140,6 +140,7 @@ describe('a2ui catalog v1 — cases.json', () => {
         'bad_input',
         'unbound_context',
         'too_many_inputs',
+        'too_many_regex',
       ].sort(),
     );
   });
