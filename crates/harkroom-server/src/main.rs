@@ -884,6 +884,46 @@ async fn main() {
             ),
         }
     }
+    // K2b — 키 바꾸기(`PUT /exec/agents/{agentId}/keys/{credentialId}/value`). 권한·키링이 다 있을 때만. 없으면 이 길만 안 붙는다.
+    let exec_key_replace = match &exec_credential {
+        Some(w) => {
+            use harkroom_server::core::exec_key_replace as k;
+            match write::missing_in(w, &k::privileges(), &[]).await {
+                Ok(m) if m.is_empty() => {
+                    match harkroom_server::core::exec_key_enter::load_state(
+                        w.clone(),
+                        state.trust.clone(),
+                    )
+                    .await
+                    {
+                        Ok(Some(st)) => Some(st),
+                        Ok(None) => {
+                            eprintln!(
+                                "front: exec key replace off — secret store has no usable key"
+                            );
+                            None
+                        }
+                        Err(e) => {
+                            eprintln!("front: exec key replace off — {e}");
+                            None
+                        }
+                    }
+                }
+                Ok(m) => {
+                    eprintln!("front: exec key replace off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: exec key replace off — privilege check failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
+    };
     // AG1 — 줄 상태 읽기(`GET /exec/agents/{agentId}/lines`). 읽기 권한이 다 있을 때만. 없어도 나머지 자격 길은 돈다.
     let exec_line_status = match &exec_credential {
         Some(w) => {
@@ -4575,6 +4615,17 @@ async fn main() {
         if let Some(st) = exec_key_enter {
             let xc =
                 harkroom_server::core::exec_key_enter::routes(st, auth.clone(), state.cors.clone());
+            core_routes.router = core_routes.router.merge(xc.router);
+            core_routes.http.extend(xc.http);
+            core_routes.sockets.extend(xc.sockets);
+        }
+        // K2b — 키 바꾸기. 권한·키링이 다 있을 때만.
+        if let Some(st) = exec_key_replace {
+            let xc = harkroom_server::core::exec_key_replace::routes(
+                st,
+                auth.clone(),
+                state.cors.clone(),
+            );
             core_routes.router = core_routes.router.merge(xc.router);
             core_routes.http.extend(xc.http);
             core_routes.sockets.extend(xc.sockets);
