@@ -12,6 +12,7 @@ import { groupProgress } from '../lib/progressGroup';
 import { AgentExchange } from './AgentExchange';
 import { groupAgentExchanges, exchangeRows } from '../lib/agentExchange';
 import { foldLoopWakes } from '../lib/loopWake';
+import { credFoldKeyHiding, foldCredFailovers } from '../lib/credFailoverFold';
 import { LoopFoldRow } from './LoopFoldRow';
 import { ThreadStateBadge, UnknownThreadStateBadge } from './ThreadStateBadge';
 import { ThreadPlanButton } from './ThreadPlanButton';
@@ -364,6 +365,19 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   const highlightInThread = !!highlightedId && thread.some((m) => m.id === highlightedId);
   const jumpedForRef = useRef<string | null>(null);
   const jumpedThisCommitRef = useRef(false);
+  /**
+   * 펼쳐 둔 넘김 줄 묶음(`lib/credFailoverFold`). 스레드가 바뀌면 비운다. 강조 점프(검색·링크)의 대상이 숨은 줄이면
+   * 그 커밋에는 `foldCredFailovers` 가 `highlightedId` 로 바로 펼치고, 여기서 기억해 강조가 풀린 뒤에도 펼쳐 둔다.
+   */
+  const [credFoldOpen, setCredFoldOpen] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => { setCredFoldOpen(new Set()); }, [threadRootId]);
+  const toggleCredFold = useCallback((key: string) => {
+    setCredFoldOpen((prev) => { const next = new Set(prev); if (!next.delete(key)) next.add(key); return next; });
+  }, []);
+  const hidingKey = credFoldKeyHiding(thread, highlightedId);
+  useEffect(() => {
+    if (hidingKey !== null) setCredFoldOpen((prev) => (prev.has(hidingKey) ? prev : new Set(prev).add(hidingKey)));
+  }, [hidingKey]);
   useEffect(() => {
     if (!highlightedId) { jumpedForRef.current = null; return; }
     if (!highlightInThread || jumpedForRef.current === highlightedId) return;
@@ -626,8 +640,24 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
             진행을 먼저 접고 그 위에 주고받기를 접는다. */}
         {/* 지난 목적 확인 줄은 맨 끝에 접는다 — 앞 두 묶음이 낸 자리는 건드리지 않는다(`lib/loopWake`). */}
         {/* 내가 누른 에이전트 그림의 누름 줄은 그 카드가 이 스레드에 보이면 감춘다 — 카드 안 ✓ 가 대신한다(선택지 A안 #6). */}
-        {foldLoopWakes(groupAgentExchanges(groupProgress(hideMyPressLinesUnderCards(thread, me?.id)), isAgent, threadRootId ?? undefined)).map((slot) => (
-          slot.kind === 'loopFold'
+        {/* 같은 실행 자격 넘김 줄은 마지막 하나만 남긴다(「×N」) — 이웃하지 않아도 묶는다(`lib/credFailoverFold`). */}
+        {foldCredFailovers(foldLoopWakes(groupAgentExchanges(groupProgress(hideMyPressLinesUnderCards(thread, me?.id)), isAgent, threadRootId ?? undefined)), credFoldOpen, highlightedId).map((slot) => (
+          slot.kind === 'credFold'
+            ? (
+              <MessageItem
+                key={slot.message.id}
+                message={slot.message}
+                inThread
+                onOpenProfile={onOpenProfile}
+                onOpenSettings={onOpenSettings}
+                foldKey={slot.foldKey}
+                foldCount={slot.count}
+                foldFirstAt={slot.firstAt}
+                foldOpen={slot.open}
+                onFoldToggle={toggleCredFold}
+              />
+            )
+            : slot.kind === 'loopFold'
             ? <LoopFoldRow key={slot.messages[0]!.id} messages={slot.messages} />
             : slot.kind === 'progress'
             ? <ProgressRow key={slot.messages[0]!.id} messages={slot.messages} endedAt={slot.endedAt} />

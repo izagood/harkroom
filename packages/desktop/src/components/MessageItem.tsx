@@ -97,9 +97,18 @@ const MSG_NO_TEAMS: never[] = [];
  */
 export const MessageItem = memo(MessageItemImpl);
 
-function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSettings }: {
+function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSettings, foldKey, foldCount, foldFirstAt, foldOpen, onFoldToggle }: {
   message: MessageRow;
   inThread?: boolean;
+  /**
+   * 접힌 넘김 줄 묶음의 마지막 줄일 때(`lib/credFailoverFold`) — 줄 끝에 「×N · 첫 시각부터」 버튼을 단다.
+   * 값을 낱개로 받는다: 이 행은 `memo` 라 객체로 묶으면 그릴 때마다 새로 그려진다.
+   */
+  foldKey?: string;
+  foldCount?: number;
+  foldFirstAt?: string;
+  foldOpen?: boolean;
+  onFoldToggle?: (foldKey: string) => void;
   /** 멘션을 눌렀을 때 갈 곳(#279). 넘기지 않으면 멘션은 버튼이 아니다 — `MessageBody` 참고. */
   onOpenProfile?: (accountId: string) => void;
   onOpenSettings?: (section?: SectionId, targetId?: string) => void;
@@ -873,6 +882,17 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                     ? <>{author?.displayName || author?.handle || t('message.system.srLabel')} · {systemLine ?? shownBody}</>
                     : systemLine ?? shownBody}
                   <span className="ml-1.5 text-fg-subtle">{isPressLine(message) ? '· ' : ''}{time}</span>
+                  {foldKey !== undefined && foldCount !== undefined && foldCount > 1 && foldFirstAt && (
+                    /* 같은 넘김 줄 묶음 — 이 줄이 마지막이고 앞의 것은 숨었다. 누르면 숨긴 줄이 제자리에 펼쳐진다. */
+                    <button
+                      type="button"
+                      data-testid="cred-fold-toggle"
+                      aria-expanded={foldOpen === true}
+                      aria-label={t(foldOpen ? 'chat.credFold.hide' : 'chat.credFold.show', { count: foldCount - 1 })}
+                      onClick={() => onFoldToggle?.(foldKey)}
+                      className="ml-1.5 rounded-row px-1 text-fg-subtle hover:bg-surface-sunken hover:text-fg-muted"
+                    >{t('chat.credFold.tail', { count: foldCount, time: stampLabel(foldFirstAt, locale) })}</button>
+                  )}
                 </p>
               : systemLine !== null
               ? <p className="whitespace-pre-wrap break-words" data-testid="system-i18n-line">{systemLine}</p>
