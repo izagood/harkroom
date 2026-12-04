@@ -17,7 +17,7 @@ import { ChannelEmptyState } from './ChannelEmptyState';
 import { RunnerStatusLine } from './RunnerStatus';
 import { distanceFromBottom, isNearBottom, shouldPrefetchOlder } from '../lib/stickyBottom';
 import { appendedFromHere } from '../lib/ownSends';
-import { anchoredScrollTop, needsAnchorFix, pickAnchor, type ScrollAnchor } from '../lib/scrollAnchor';
+import { anchorShiftedScrollTop, pickAnchor, type ScrollAnchor } from '../lib/scrollAnchor';
 import { useLocale, useT } from '../i18n/useT';
 import { displayBody } from '../lib/mention';
 import { selectAccountNames } from '../lib/accountNames';
@@ -407,8 +407,10 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
     // `offsetTop` 이 0 이라 맨 위로 튄다. 기준은 그대로 두어, 창이 그 줄을 다시 그리면 다시 듣는다.
     const node = anchorRows().find((r) => r.dataset.anchorId === held.id);
     if (!node) return;
-    const next = anchoredScrollTop(held.anchor, node.offsetTop);
-    if (!needsAnchorFix(el.scrollTop, next)) return;
+    // **그 줄이 움직인 만큼만** 옮긴다. 줄이 그대로면 쓰지 않는다 — 마지막 scroll 이벤트 뒤에
+    // 바뀐 `scrollTop` 은 관성 스크롤(사람의 손)이고, 절대값으로 되쓰면 그것을 되감아 멈춘다(S2).
+    const next = anchorShiftedScrollTop(held.anchor, node.offsetTop, el.scrollTop);
+    if (next === null) return;
     el.scrollTop = next;
     // 방금 **우리가** 옮긴 자리다 — 적어 두지 않으면 다음 스크롤을 "사람이 올렸다"로 읽는다.
     lastScrollTopRef.current = el.scrollTop;
