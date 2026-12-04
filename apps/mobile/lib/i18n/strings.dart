@@ -929,6 +929,14 @@ abstract class Strings {
 
   /// 누름이 서버에서 거절됐을 때 — 서버가 준 code 를 같이 보인다(무엇이 막았는지 사람이 알게).
   String cardPressRejected(String code);
+  /// 결정 버튼 거절 까닭 한 줄(시안 v1 ③) — 데스크톱 `cardUi.grantErr.*` 와 같은 문구.
+  String get cardGrantErrMandateUnavailable;
+  String get cardGrantErrMandateLineFailed;
+  String get cardGrantErrNotOnce;
+  String cardGrantErrOther(String code);
+  /// 글 「승인」으로 닫힌 권한 카드 상태 줄(시안 v1 ⑤) — 「✓ 이번 한 번 허락함 · 누구 · 글로 HH:MM」.
+  String get cardGrantedOnce;
+  String cardViaChat(String time);
 
   String get a2uiRejected;
   String get a2uiRejectedInvalid;
@@ -2229,6 +2237,12 @@ Map<String, String> stringsToMap(Strings s) => {
       'cardGrantReapprove': s.cardGrantReapprove,
       'cardGrantSevenDays': s.cardGrantSevenDays,
       'cardGrantApproveOnce': s.cardGrantApproveOnce,
+      'cardGrantErrMandateUnavailable': s.cardGrantErrMandateUnavailable,
+      'cardGrantErrMandateLineFailed': s.cardGrantErrMandateLineFailed,
+      'cardGrantErrNotOnce': s.cardGrantErrNotOnce,
+      'cardGrantErrOther': s.cardGrantErrOther('x_code'),
+      'cardGrantedOnce': s.cardGrantedOnce,
+      'cardViaChat': s.cardViaChat('10:00'),
       'cardAccountPick': s.cardAccountPick,
       'cardAccountNone': s.cardAccountNone,
       'cardGrantApproveTurn': s.cardGrantApproveTurn,

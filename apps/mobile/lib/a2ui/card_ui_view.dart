@@ -13,7 +13,7 @@ import '../api/api_client.dart';
 import '../api/api_error.dart';
 import '../api/ask.dart';
 import '../api/models.dart';
-import '../api/permission_card.dart' show permOptApproveTurn;
+import '../api/permission_card.dart' show permOptApproveMandate, permOptApproveNewMandate, permOptApproveOnce, permOptApproveTurn;
 import '../i18n/i18n.dart';
 import '../screens/message_link.dart' show openMessageLink;
 import '../state/app_scope.dart';
@@ -238,6 +238,9 @@ class _CardUiViewState extends State<CardUiView> {
   /// ① 그림 누름이 실패했다 — 꼬리에 danger 한 줄(A안 #3). 다시 누르면 지운다.
   bool _failed = false;
 
+  /// ③ 결정 버튼 누름을 서버가 거절한 코드(409 `mandate_unavailable` 등) — 버튼 아래 ⓘ 까닭 한 줄(시안 v1 ③). 다시 누르면 지운다.
+  String? _rejectCode;
+
   CardPressRouter _router(BuildContext context) => CardPressRouter(
         api: widget.api ?? context.getInheritedWidgetOfExactType<AppScope>()?.notifier?.api,
         message: widget.message,
@@ -250,6 +253,17 @@ class _CardUiViewState extends State<CardUiView> {
         answerAsk: widget.api == null ? context.getInheritedWidgetOfExactType<AppScope>()?.notifier?.answerAsk : null,
       );
 
+  /// 결정 버튼 거절 코드 → 까닭 한 줄(designer 시안 v1 ③, 데스크톱 `grantRejectKey` 와 같다). null = 줄 없음 —
+  /// 이미 정해진 카드(already_*·superseded)는 다시 받은 카드가 결과를 보여 준다. 모르는 코드는 코드를 그대로 적는다.
+  String? _rejectText(Strings t) => switch (_rejectCode) {
+        null || 'already_answered' || 'already_decided' || 'superseded' => null,
+        'mandate_unavailable' => t.cardGrantErrMandateUnavailable,
+        'mandate_line_failed' => t.cardGrantErrMandateLineFailed,
+        'not_once' => t.cardGrantErrNotOnce,
+        'forbidden' => t.permErrForbidden,
+        final c => t.cardGrantErrOther(c),
+      };
+
   /// 누름 하나를 돌린다. 요청이 나갔으면 true — 실패·막힘·이미 도는 중이면 false.
   Future<bool> _run(Future<bool> Function() f, {String? doneLabel, int? index}) async {
     if (_busy) return false;
@@ -257,6 +271,7 @@ class _CardUiViewState extends State<CardUiView> {
       _busy = true;
       _pendingIndex = index;
       _failed = false;
+      _rejectCode = null;
     });
     try {
       final ok = await f();
@@ -273,6 +288,9 @@ class _CardUiViewState extends State<CardUiView> {
         // ① 그림은 꼬리에 한 줄로 말한다(A안 #3). ②·③ 은 머리가 있는 카드라 전처럼 토스트.
         if (widget.origin == 'agent') {
           setState(() => _failed = true);
+        } else if (widget.origin == 'server_grant' && e is ApiError) {
+          // ③ 결정 버튼 거절은 토스트 대신 버튼 아래 까닭 한 줄(데스크톱 PressError 와 같다).
+          setState(() => _rejectCode = e.code);
         } else {
           ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
                 content: Text(e is ApiError ? context.t.cardPressRejected(e.code) : context.t.cardPressFailed),
@@ -356,7 +374,15 @@ class _CardUiViewState extends State<CardUiView> {
               : ask.options.where((o) => o.id == chose).map((o) => o.label).firstOrNull ?? chose;
       final time = _hm(_answeredAt(widget.message));
       final by = ask.answeredBy;
-      status = (by != null && by != meId ? t.cardAnsweredBy(label, time, nameOf(by)) : t.cardAnswered(label, time)).replaceAll('  ', ' ').trim();
+      // 글 「승인」은 이번 한 번(`approve_once`)으로 닫힌다 — ask 선택지에 없으니 무엇을 허락했는지·누가·글로를 적는다(시안 v1 ⑤).
+      final onceByChat = chose == permOptApproveOnce && !ask.options.any((o) => o.id == chose);
+      status = onceByChat
+          ? [
+              '✓ ${t.cardGrantedOnce}',
+              if (by != null) nameOf(by),
+              if (_answeredVia(widget.message) == 'chat') t.cardViaChat(time) else if (time.isNotEmpty) time,
+            ].join(' · ')
+          : (by != null && by != meId ? t.cardAnsweredBy(label, time, nameOf(by)) : t.cardAnswered(label, time)).replaceAll('  ', ' ').trim();
     } else if (ask != null && !ask.isOpen && pressLabel == null) {
       status = t.askClosed;
     } else if (pressLabel == null && permissionDecided(widget.message.meta)) {
@@ -444,6 +470,11 @@ class _CardUiViewState extends State<CardUiView> {
                       style: TextStyle(fontSize: 13, color: k.fgMuted),
                     ),
                   ),
+                if (grant && _rejectText(t) != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text('ⓘ ${_rejectText(t)}', key: const Key('card-press-rejected'), style: TextStyle(fontSize: 12, color: k.fgMuted)),
+                  ),
                 if (status != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
@@ -503,6 +534,35 @@ class _CardUiViewState extends State<CardUiView> {
     return _pressable.contains(c['component']) ? A2uiUnselectable(child: w) : w;
   }
 
+  /// 결정 버튼 묶음 — 주 버튼(한 장)은 한 줄 전체, 나머지는 서버 순서대로 둘씩 반반, 거절은 맨 끝.
+  Widget _grantBlock(BuildContext context, CardPressRouter router, Map<String, Map> byId, List<Map> run, int depth) {
+    final sorted = [for (var i = 0; i < run.length; i++) (i, run[i])]
+      ..sort((a, b) {
+        final d = router.grantOrder(a.$2['grant']) - router.grantOrder(b.$2['grant']);
+        return d != 0 ? d : a.$1 - b.$1;
+      });
+    final primary = [for (final e in sorted) if (router.grantIsPrimary(e.$2['grant'])) e.$2];
+    final rest = [for (final e in sorted) if (!router.grantIsPrimary(e.$2['grant'])) e.$2];
+    Widget one(Map c) => _node(context, router, byId, c, depth + 1);
+    return Column(
+      key: const Key('card-grant-block'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final c in primary) Padding(padding: const EdgeInsets.only(bottom: 6), child: one(c)),
+        for (var i = 0; i < rest.length; i += 2)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: i + 1 < rest.length
+                ? Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [Expanded(child: one(rest[i])), const SizedBox(width: 8), Expanded(child: one(rest[i + 1]))],
+                  )
+                : one(rest[i]),
+          ),
+      ],
+    );
+  }
+
   static bool _emptyRow(Map c) => c['component'] == 'Row' && ((c['children'] as List?)?.isEmpty ?? true);
 
   static const _pressable = {
@@ -553,6 +613,25 @@ class _CardUiViewState extends State<CardUiView> {
           for (final ch in (c['children'] as List).cast<String>())
             if (byId[ch] != null && !_folded(byId[ch]!) && !_emptyRow(byId[ch]!)) byId[ch]!,
         ];
+        // ③ 결정 버튼 묶음(시안 v1 ②·⑦) — 이어진 GrantButton 을 주 → 보조 → 거절 순으로, 주 버튼은 가로 한 줄 전체,
+        // 보조는 아래 반반(360pt 에서 17자 이름도 잘리지 않게). 권한 트리에는 Stat 이 없으니 이 길에서는 하나씩 쌓는다.
+        if (grant && kids.any((k) => k['component'] == 'GrantButton')) {
+          final out = <Widget>[];
+          for (var i = 0; i < kids.length;) {
+            if (kids[i]['component'] != 'GrantButton') {
+              out.add(Padding(padding: const EdgeInsets.only(bottom: 6), child: _node(context, router, byId, kids[i], depth + 1)));
+              i++;
+              continue;
+            }
+            final run = <Map>[];
+            while (i < kids.length && kids[i]['component'] == 'GrantButton') {
+              if (router.grantMatches(kids[i]['grant'])) run.add(kids[i]);
+              i++;
+            }
+            if (run.isNotEmpty) out.add(_grantBlock(context, router, byId, run, depth));
+          }
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: out);
+        }
         // 이어진 같은 성격 Stat 은 예전 그림(A2uiView Column)처럼 한 덩이 — 숫자는 타일 격자, 글 값은 상태 목록(12-02 mock2
         // T1·T2). Stat 밖은 하나씩 그대로 그린다.
         final shapes = [for (final k in kids) k['component'] == 'Stat' ? a2uiShapeOf(k) : A2uiShape.text];
@@ -832,15 +911,20 @@ class _CardUiViewState extends State<CardUiView> {
         final g = c['grant'];
         // B2 — 낱말이 같은 글 meta 와 맞지 않으면 버튼이 없다.
         if (!router.grantMatches(g)) return const SizedBox.shrink();
+        // [승인]은 실제로 답할 선택지 이름(시안 v1 ①, 옛 줄 카드와 같은 문구).
         final label = switch (g) {
-          'approve' => t.cardGrantApprove,
+          'approve' => switch (router.approveOptionId) {
+              permOptApproveMandate => t.permApproveMandate,
+              permOptApproveNewMandate => t.permApproveNewMandate,
+              _ => t.cardGrantApprove,
+            },
           'decline' => t.cardGrantDecline,
           'reapprove' => t.cardGrantReapprove,
           'grant_7d' => t.cardGrantSevenDays,
           'approve_turn' => t.cardGrantApproveTurn,
           _ => t.cardGrantApproveOnce,
         };
-        return button(label, () => _run(() => router.press(c, account: _account)), key: Key('card-grant-$g'), outline: g == 'decline');
+        return button(label, () => _run(() => router.press(c, account: _account)), key: Key('card-grant-$g'), outline: !router.grantIsPrimary(g));
       case 'AccountSelect':
         if (router.onceAgentId == null) return const SizedBox.shrink();
         final accounts = _accounts;
@@ -984,6 +1068,13 @@ class _CardTextFieldState extends State<_CardTextField> {
           TextButton(onPressed: widget.send == null ? null : _send, child: Text(context.t.cardTextSend)),
         ],
       );
+}
+
+/// 어떤 길로 답했는가(`chat` = 글 승인) — 같은 글 meta 의 `ask.answeredVia`.
+String? _answeredVia(MessageRow m) {
+  final ask = m.meta['ask'];
+  final v = ask is Map ? ask['answeredVia'] : null;
+  return v is String ? v : null;
 }
 
 /// 답한 시각 — 같은 글 meta 의 `ask.answeredAt` 이 있으면 그것, 없으면 글이 고쳐진 시각(답이 글을 고친다).
