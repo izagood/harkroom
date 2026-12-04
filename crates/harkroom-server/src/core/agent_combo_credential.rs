@@ -83,7 +83,7 @@ pub async fn startup_credential(
     root: Option<&str>,
 ) -> sqlx::Result<Startup> {
     Ok(Startup::Chosen(
-        xc::choose(
+        super::cred_failover::choose(
             &st.write,
             agent_id,
             operator_id,
@@ -91,7 +91,8 @@ pub async fn startup_credential(
             None,
             xc::PinWhen::RootMember,
         )
-        .await?,
+        .await?
+        .verdict,
     ))
 }
 
@@ -177,6 +178,10 @@ async fn record_lease_credential(w: &PgPool, lease_id: &str, credential_id: &str
 }
 
 /// 임대의 스레드·채널로 자격 줄을 고른다. 키는 값 사슬을 지난 뒤에만 고정하고 값을 내준다.
+///
+/// 넘김(`cred_failover`, 스위치 `on`)이 고른 줄은 스레드에 고정하지 않는다. 키가 오늘 상한에 닿아 거절되면 그 줄에 표지를 적고
+/// **같은 물음에서** 다시 고른다(줄마다 한 번). 다시 고른 줄이 키가 아니면 이 턴은 상한 답 그대로다 — 이 물음은 키 방식 러너의
+/// 것이라 풀·로컬 줄로는 돌 수 없다. 표지가 남았으니 다음 턴의 기동 답이 그 줄을 고른다.
 async fn turn_chosen(
     st: &AgentSecretRevealState,
     agent_id: &str,
@@ -186,102 +191,130 @@ async fn turn_chosen(
     now: &str,
 ) -> sqlx::Result<Answer> {
     use super::agent_secret_reveal::RevealDenial;
+    use super::cred_failover as cf;
     let root = lease.thread_root_id.clone();
     let channel = lease.channel_id.clone();
-    let chosen = xc::choose(
-        &st.write,
-        agent_id,
-        operator_id,
-        Some(&root),
-        Some(&channel),
-        xc::PinWhen::Lease,
-    )
-    .await?;
-    let (credential_id, base_url, secret_id) = match chosen {
-        Err(d) => return Ok(Answer::Refused(d)),
-        Ok(xc::Chosen::Key {
-            id,
-            base_url,
-            secret_id,
-        }) => (id, base_url, secret_id),
-        Ok(c) => {
-            if let Some(id) = c.id() {
-                record_lease_credential(&st.write, &lease.id, id).await;
-            }
-            return Ok(Answer::Chosen(c));
-        }
-    };
     let lease_id = lease.id.clone();
-    // KB4 — 스위치가 `on` 이고 이 키가 오늘 상한에 닿았으면(사람이 직접 부른 턴 제외) 값 사슬 앞에서 거절한다.
-    // 꺼짐·그림자·상한 없음은 바로 통과한다.
-    if super::key_budget::gate(super::key_budget::Turn {
-        lease_id: &lease_id,
-        agent_id,
-        channel_id: &channel,
-        thread_root_id: &root,
-        credential_id: &credential_id,
-    })
-    .await
-        == super::key_budget::Gate::Refuse
-    {
-        return Ok(Answer::KeyCap);
-    }
-    let revealed = reveal_with(
-        st,
-        st.keyring.as_ref(),
-        agent_id,
-        operator_id,
-        Some(lease),
-        Sel::Id(&secret_id),
-        now_ms,
-        now,
-    )
-    .await?;
-    Ok(match revealed {
-        // 판정과 읽기 사이에 비밀이 지워졌다 — 이름으로 다시 찾지 않는다.
-        Revealed::Denied(RevealDenial::NotFound) => Answer::Refused(xc::Denial::Unusable),
-        // 부여·채널·속도 제한 등으로 막혔다 — 그 턴은 막힌다. 다른 줄·로컬로 넘어가지 않고, 스레드도 고정하지 않는다.
-        Revealed::Denied(d) => Answer::Secret(d),
-        Revealed::Ok {
-            secret,
-            version,
-            value,
-        } => {
-            if !xc::pin_after_reveal(
-                &st.write,
-                agent_id,
-                operator_id,
-                &root,
-                &channel,
-                &credential_id,
-            )
-            .await?
-            {
-                return Ok(Answer::Raced);
-            }
-            record_lease_credential(&st.write, &lease_id, &credential_id).await;
-            // KB3 — 이 키의 오늘 쓴 양을 상한과 견준 그림자 한 줄. 기록만 한다(꺼져 있거나 `on` 이거나 상한이 없으면 아무것도 안 한다) — 답은 그대로다.
-            super::key_budget::turn_key(super::key_budget::Turn {
-                lease_id: &lease_id,
-                agent_id,
-                channel_id: &channel,
-                thread_root_id: &root,
-                credential_id: &credential_id,
-            });
-            Answer::CredentialKey {
-                credential_id,
+    // 이 물음에서 상한으로 거절된 키 줄.
+    let mut capped: Vec<String> = Vec::new();
+    loop {
+        let picked = cf::choose(
+            &st.write,
+            agent_id,
+            operator_id,
+            Some(&root),
+            Some(&channel),
+            xc::PinWhen::Lease,
+        )
+        .await?;
+        let (credential_id, base_url, secret_id) = match picked.verdict {
+            Err(d) => return Ok(Answer::Refused(d)),
+            Ok(xc::Chosen::Key {
+                id,
                 base_url,
-                reveal: zeroize::Zeroizing::new(reveal_body(
-                    &secret.id,
-                    &secret.name,
-                    &secret.kind,
-                    secret.filename.as_deref(),
-                    version,
-                    value.as_bytes(),
-                )),
+                secret_id,
+            }) => (id, base_url, secret_id),
+            Ok(_) if !capped.is_empty() => return Ok(Answer::KeyCap),
+            Ok(c) => {
+                if let Some(id) = c.id() {
+                    record_lease_credential(&st.write, &lease_id, id).await;
+                }
+                return Ok(Answer::Chosen(c));
             }
+        };
+        // 이미 거절된 줄로 돌아왔다(넘길 줄이 없거나 넘기지 않는 스레드다) — 상한 답이다.
+        if capped.contains(&credential_id) {
+            return Ok(Answer::KeyCap);
         }
-    })
+        // KB4 — 스위치가 `on` 이고 이 키가 오늘 상한에 닿았으면(사람이 직접 부른 턴 제외) 값 사슬 앞에서 거절한다.
+        // 꺼짐·그림자·상한 없음은 바로 통과한다.
+        if super::key_budget::gate(super::key_budget::Turn {
+            lease_id: &lease_id,
+            agent_id,
+            channel_id: &channel,
+            thread_root_id: &root,
+            credential_id: &credential_id,
+        })
+        .await
+            == super::key_budget::Gate::Refuse
+        {
+            match cf::mode() {
+                Some(cf::Mode::On) if capped.len() < cf::MAX_CANDIDATES => {
+                    cf::mark_key_cap(&st.write, &credential_id, now_ms).await?;
+                    capped.push(credential_id);
+                    continue;
+                }
+                Some(cf::Mode::Shadow) => cf::shadow(
+                    &st.write,
+                    agent_id,
+                    operator_id,
+                    Some(&root),
+                    Some(&channel),
+                    Some(&credential_id),
+                ),
+                _ => {}
+            }
+            return Ok(Answer::KeyCap);
+        }
+        let revealed = reveal_with(
+            st,
+            st.keyring.as_ref(),
+            agent_id,
+            operator_id,
+            Some(lease.clone()),
+            Sel::Id(&secret_id),
+            now_ms,
+            now,
+        )
+        .await?;
+        return Ok(match revealed {
+            // 판정과 읽기 사이에 비밀이 지워졌다 — 이름으로 다시 찾지 않는다.
+            Revealed::Denied(RevealDenial::NotFound) => Answer::Refused(xc::Denial::Unusable),
+            // 부여·채널·속도 제한 등으로 막혔다 — 그 턴은 막힌다. 다른 줄·로컬로 넘어가지 않고, 스레드도 고정하지 않는다.
+            Revealed::Denied(d) => Answer::Secret(d),
+            Revealed::Ok {
+                secret,
+                version,
+                value,
+            } => {
+                // 넘겨서 고른 줄은 고정하지 않는다 — 앞 줄의 한도가 풀리면 그 줄로 돌아간다.
+                if picked.over.is_none()
+                    && !xc::pin_after_reveal(
+                        &st.write,
+                        agent_id,
+                        operator_id,
+                        &root,
+                        &channel,
+                        &credential_id,
+                    )
+                    .await?
+                {
+                    return Ok(Answer::Raced);
+                }
+                record_lease_credential(&st.write, &lease_id, &credential_id).await;
+                // KB3 — 이 키의 오늘 쓴 양을 상한과 견준 그림자 한 줄. 기록만 한다(꺼져 있거나 `on` 이거나 상한이 없으면 아무것도 안 한다) — 답은 그대로다.
+                super::key_budget::turn_key(super::key_budget::Turn {
+                    lease_id: &lease_id,
+                    agent_id,
+                    channel_id: &channel,
+                    thread_root_id: &root,
+                    credential_id: &credential_id,
+                });
+                Answer::CredentialKey {
+                    credential_id,
+                    base_url,
+                    reveal: zeroize::Zeroizing::new(reveal_body(
+                        &secret.id,
+                        &secret.name,
+                        &secret.kind,
+                        secret.filename.as_deref(),
+                        version,
+                        value.as_bytes(),
+                    )),
+                }
+            }
+        });
+    }
 }
 
 /// `POST /agent/exec-combo/credential`.
