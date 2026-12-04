@@ -6,7 +6,7 @@
 //! 누르면 늘 409 `mandate_unavailable` 이었다. S2 B(마이그레이션 227 로 `root_message_id` unique 를 지움) 뒤에는 끝난 위임장 스레드에서도
 //! 누름이 새 위임장을 세우므로 판정도 「세울 수 있다」다 — 두 답이 계속 같아야 한다.
 use harkroom_server::core::mandate_card_thread::mandate_for_card_thread;
-use harkroom_server::core::permission_card::CARD_THREAD_OPEN_SQL;
+use harkroom_server::core::permission_card::{CARD_THREAD_ENDED_SQL, CARD_THREAD_OPEN_SQL};
 use sqlx::PgPool;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -409,4 +409,66 @@ async fn c4_branches_count_and_card_open_follows_root_only() {
     assert!(after.contains(&("reply:b_live".into(), 2)), "{after:?}");
     // Y 머리 키가 새 위임장으로 옮겨져 root c 가 하나 준다.
     assert!(after.contains(&("root:c".into(), 1)), "{after:?}");
+}
+
+async fn ended(pool: &PgPool, head: &str) -> bool {
+    sqlx::query_scalar(CARD_THREAD_ENDED_SQL)
+        .bind(head)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// B3 — 카드 안내 `standingNote: mandate_ended` 의 판정. 살아 있는 위임장이 이 머리에 있으면(뿌리 행이든 머리 키든) 끝난 것이 아니고,
+/// 끝난 흔적(머리 키 → 끝난 위임장, 또는 이 머리에 뿌리를 둔 끝난 행)이 있어야 끝난 것이다. 끝난 뒤 새 위임장이 서면 다시 끝나지 않은 것이다.
+#[tokio::test]
+async fn card_thread_ended_follows_live_and_ended_mandates() {
+    let Some(pool) = pool().await else { return };
+    let f = fixture(&pool).await;
+    // 위임장 없음
+    let head = root(&pool, &f, &f.owner).await;
+    assert!(!ended(&pool, &head).await, "위임장 없음");
+    // 살아 있는 위임장(머리 키)
+    let head = root(&pool, &f, &f.owner).await;
+    mandate(&pool, &f, &head, false, true).await;
+    assert!(!ended(&pool, &head).await, "살아 있음");
+    // 머리 키 → 끝난 위임장
+    let head = root(&pool, &f, &f.owner).await;
+    mandate(&pool, &f, &head, true, true).await;
+    assert!(ended(&pool, &head).await, "머리 키 → 끝남");
+    // 키 없음 + 끝난 행
+    let head = root(&pool, &f, &f.owner).await;
+    mandate(&pool, &f, &head, true, false).await;
+    assert!(ended(&pool, &head).await, "키 없음 + 끝난 행");
+    // 끝난 행 + 새로 선 살아 있는 행(머리 키는 아직 끝난 것) — 누름이 살아 있는 행을 잇는다
+    let head = root(&pool, &f, &f.owner).await;
+    mandate(&pool, &f, &head, true, true).await;
+    mandate(&pool, &f, &head, false, false).await;
+    assert!(!ended(&pool, &head).await, "끝난 행 + 살아 있는 행");
+    // 머리 키 → 다른 스레드의 살아 있는 위임장(에이전트 글이 물려받은 키)
+    let head = root(&pool, &f, &f.owner).await;
+    let other = root(&pool, &f, &f.owner).await;
+    let live = mandate(&pool, &f, &other, false, true).await;
+    sqlx::query("update message set mandate_id = $2::uuid where id = $1::uuid")
+        .bind(&head)
+        .bind(&live)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!ended(&pool, &head).await, "머리 키 → 다른 스레드의 살아 있는 위임장");
+    // 끝난 스레드에서 누름이 새 위임장을 세우면 더는 끝나지 않은 것이다
+    let head = root(&pool, &f, &f.owner).await;
+    mandate(&pool, &f, &head, true, true).await;
+    assert!(ended(&pool, &head).await);
+    let mut tx = pool.begin().await.unwrap();
+    let now: String = sqlx::query_scalar("select now()::text")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    mandate_for_card_thread(&mut tx, &f.owner, &f.owner, &f.channel, &head, &now)
+        .await
+        .unwrap()
+        .expect("새 위임장");
+    tx.commit().await.unwrap();
+    assert!(!ended(&pool, &head).await, "새 위임장이 선 뒤");
 }
