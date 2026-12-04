@@ -713,7 +713,29 @@ pub async fn schedule(
     r: Round,
     undisposed: &[(String, Shape)],
 ) -> sqlx::Result<bool> {
-    let body = format!("{}{}", recall_body(s, r), undisposed_tail(undisposed));
+    schedule_with_tail(
+        st,
+        thread,
+        agent,
+        work_id,
+        s,
+        r,
+        &undisposed_tail(undisposed),
+    )
+    .await
+}
+
+/// [`schedule`] 의 몸통 — 대기 줄 본문 뒤에 붙일 꼬리를 받는다(미처분 단계·닫힌 부름의 보고처 안내).
+pub async fn schedule_with_tail(
+    st: &PostState,
+    thread: &str,
+    agent: &str,
+    work_id: &str,
+    s: &State,
+    r: Round,
+    tail: &str,
+) -> sqlx::Result<bool> {
+    let body = format!("{}{tail}", recall_body(s, r));
     let wake_at = iso_ms(now_ms() + delay_sec(r.idle) * 1_000);
     let audience = audience_for(&st.write, &s.channel_id).await?.to_json();
     let is_dm = channel_is_dm(&st.write, &s.channel_id).await?;
@@ -1098,6 +1120,131 @@ pub async fn sweep_recall(root: &str, manager: &str, steps: &[(String, Shape)]) 
     }
 }
 
+/// P4 보고처 목적 다시 부르기 — 닫힌 부름(`team_delegation.notified_at` 이 찍힌 것)의 보고처 스레드에서 위임자가 맡은 열린 뿌리
+/// 작업을 목적 루프 길로 한 번 부른다(결정 4). 닫힌 지 [`REPORT_TO_GRACE_SEC`] 가 지나도록 위임자가 그 보고처에 아무 글도 쓰지
+/// 않았고, 그곳에서 도는 턴도 없을 때만 — 그 사이에 결말로 깬 턴이 보고처에 보고했으면 부르지 않는다.
+/// 닫힘의 갈래(보고·실패·위임자가 닫음·기한 idle/max_age)를 가리지 않는다 — 모두 `notified_at` 을 찍는다. 그래서 기한이 조용히
+/// 닫은 부름(깨움이 없던 것)도 여기서 보고처의 위임자가 깨어난다.
+/// 부름 하나에 한 번 — 작업 사건 [`EVENT_REPORT_TO`](`payload.callId`)를 먼저 적고 부른다. 걸린 예약이 있으면 회차 계획이 물러난다
+/// ([`plan`] 의 `wake`). 보고처는 부를 때 검사(볼 수 있는 채널의 스레드 머리)를 지난 값이고, 대기 줄은 위임자 이름으로
+/// [`post_in_tx`] 를 거친다 — 채널 멤버·가시성 검사를 그대로 탄다.
+pub const REPORT_TO_GRACE_SEC: i32 = 3 * 60;
+/// 닫힌 지 이보다 오래된 부름은 보지 않는다(기동 직후 옛 부름을 한꺼번에 줍지 않게).
+pub const REPORT_TO_MAX_AGE_SEC: i32 = 60 * 60;
+/// 한 번 훑을 때 보는 부름 수 상한.
+pub const REPORT_TO_BATCH: i64 = 20;
+/// 보고처 다시 부르기를 적는 작업 사건(부름 하나에 한 번).
+pub const EVENT_REPORT_TO: &str = "loop.reportTo";
+
+/// 보고처 목적을 다시 부를 닫힌 부름 — `$1` 유예 초, `$2` 나이 상한 초, `$3` 줄 수.
+/// 돌려주는 칸: 부름 id, 위임자, 보고처 채널, 보고처 스레드, 그 스레드에서 위임자가 맡은 가장 최근 열린 뿌리 작업.
+pub const REPORT_TO_DUE_SQL: &str = "select d.id::text, d.lead_account_id::text, d.report_to_channel_id::text, \
+            d.report_to_root_id::text, w.id::text \
+       from team_delegation d \
+       join lateral (select rw.id from work rw where rw.parent_id is null and rw.closed_at is null \
+                        and rw.thread_root_id = d.report_to_root_id and rw.assignee_account_id = d.lead_account_id \
+                      order by rw.created_at desc limit 1) w on true \
+      where d.report_to_root_id is not null and d.notified_at is not null \
+        and d.notified_at <= now() - ($1::int * interval '1 second') \
+        and d.notified_at > now() - ($2::int * interval '1 second') \
+        and not exists (select 1 from team_delegation_item i where i.delegation_id = d.id and i.outcome is null) \
+        and not exists (select 1 from work_event e where e.work_id = w.id and e.kind = 'loop.reportTo' \
+                          and e.payload->>'callId' = d.id::text) \
+        and not exists (select 1 from message m where m.thread_root_id = d.report_to_root_id \
+                          and m.author_id = d.lead_account_id and m.deleted_at is null and m.created_at >= d.notified_at) \
+        and not exists (select 1 from secret_turn_lease tl where tl.agent_id = d.lead_account_id \
+                          and tl.thread_root_id = d.report_to_root_id and tl.ended_at is null and tl.expires_at > now()) \
+      order by d.notified_at limit $3";
+
+/// 부름 하나에 한 번 — 이미 적혔으면 0줄.
+const REPORT_TO_MARK_SQL: &str = "insert into work_event (work_id, kind, actor_account_id, payload) \
+     select $1::uuid, 'loop.reportTo', null::uuid, jsonb_build_object('callId', $2::text) \
+      where not exists (select 1 from work_event e where e.work_id = $1::uuid and e.kind = 'loop.reportTo' \
+                          and e.payload->>'callId' = $2::text)";
+
+/// 보고처 대기 줄 꼬리 — 닫힌 부름의 결과를 이 스레드에 보고하라는 안내. 링크는 부름 id 를 그대로 싣지 않는다(글 id 가 아니다).
+pub fn report_to_tail() -> &'static str {
+    " · 이 스레드로 보고하기로 한 부름(agent.call)이 닫혔다 — 그 결과를 이 스레드에 보고한다(message.report)"
+}
+
+/// [`REPORT_TO_DUE_SQL`] 한 줄.
+type ReportToRow = (String, String, String, String, String);
+
+/// 기한 루프가 15초마다 부른다. 목적 루프가 `on` 이 아니면 아무것도 하지 않는다. 실패는 로그 한 줄로 삼킨다.
+pub async fn sweep_report_to() {
+    let Some(cfg) = CONFIG.get() else { return };
+    let Some(st) = cfg.post.as_ref() else { return };
+    let due: Vec<ReportToRow> = match sqlx::query_as(REPORT_TO_DUE_SQL)
+        .bind(REPORT_TO_GRACE_SEC)
+        .bind(REPORT_TO_MAX_AGE_SEC)
+        .bind(REPORT_TO_BATCH)
+        .fetch_all(&st.write)
+        .await
+    {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("objective loop: report-to sweep skipped ({})", kind_of(&e));
+            return;
+        }
+    };
+    for (call, lead, channel, root, work) in due {
+        if let Err(e) = recall_report_to(st, cfg.stall, &call, &lead, &channel, &root, &work).await
+        {
+            eprintln!("objective loop: report-to recall failed ({})", kind_of(&e));
+        }
+    }
+}
+
+/// 부름 하나 — 표지를 적고(이미 있으면 물러난다), 회차를 잡아 대기 줄을 세운다. 멈출 회차면 멈춤 카드(뿌리 작업이다).
+async fn recall_report_to(
+    st: &PostState,
+    stall: bool,
+    call: &str,
+    lead: &str,
+    channel: &str,
+    root: &str,
+    work: &str,
+) -> sqlx::Result<()> {
+    // 보고처는 부를 때 검사를 지났지만 그 뒤 채널에서 빠졌을 수 있다 — 지금 볼 수 있는 채널일 때만 그 스레드에 줄을 세운다.
+    // 못 보면 표지를 적지 않고 물러난다(나이 상한이 지나면 더 보지 않는다).
+    if !super::msg_read::channel_visible(&st.write, lead, channel).await? {
+        return Ok(());
+    }
+    let marked = sqlx::query(REPORT_TO_MARK_SQL)
+        .bind(work)
+        .bind(call)
+        .execute(&st.write)
+        .await?;
+    if marked.rows_affected() == 0 {
+        return Ok(());
+    }
+    match claim(
+        &st.write,
+        work,
+        lead,
+        "call.reportTo",
+        stall.then_some(true),
+        false,
+    )
+    .await?
+    {
+        Some((s, Ok(r))) => {
+            schedule_with_tail(st, root, lead, work, &s, r, report_to_tail()).await?;
+        }
+        Some((s, Err(Step::Stall(why @ ("card" | "cap_card"))))) => {
+            let cap = why == "cap_card";
+            let idle = if cap {
+                s.idle
+            } else {
+                s.idle.saturating_add(1)
+            };
+            post_card(st, root, lead, work, &s, idle, cap).await?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1134,6 +1281,29 @@ mod tests {
             declared,
             capable,
         }
+    }
+
+    #[test]
+    fn report_to_sweep_reads_closed_calls_once() {
+        // 닫힌 부름만(열린 담당이 없고 notified_at 이 찍힌 것), 유예·나이 창, 부름 하나에 한 번(표지), 위임자가 이미 보고처에 썼거나
+        // 그곳에서 턴이 돌면 뺀다.
+        for needle in [
+            "d.report_to_root_id is not null and d.notified_at is not null",
+            "d.notified_at <= now() - ($1::int",
+            "d.notified_at > now() - ($2::int",
+            "i.outcome is null",
+            "e.kind = 'loop.reportTo'",
+            "m.author_id = d.lead_account_id and m.deleted_at is null and m.created_at >= d.notified_at",
+            "tl.ended_at is null and tl.expires_at > now()",
+            "rw.assignee_account_id = d.lead_account_id",
+        ] {
+            assert!(REPORT_TO_DUE_SQL.contains(needle), "{needle}");
+        }
+        assert!(REPORT_TO_MARK_SQL.contains("'loop.reportTo'"));
+        assert!(REPORT_TO_MARK_SQL.contains("where not exists"));
+        assert_eq!(EVENT_REPORT_TO, "loop.reportTo");
+        assert!(report_to_tail().contains("message.report"));
+        assert!(!report_to_tail().contains('@'));
     }
 
     #[test]
