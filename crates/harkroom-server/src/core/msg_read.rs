@@ -90,6 +90,64 @@ pub(crate) fn is_uuid(s: &str) -> bool {
         })
 }
 
+/// `GET /messages/{id}` 의 읽기·판정 몸통 — (행 JSON, 채널 id). 지운 것·없는 것 404, 그 채널을 볼 수 없으면 403.
+/// 점프 조회(`GET /messages/{id}/jump`, `msg_list.rs`)가 같은 판정을 그대로 쓴다. id 검사(400)는 부른 쪽이 먼저 한다.
+#[allow(clippy::result_large_err)] // 거절 응답을 그대로 돌려준다 — 부르는 곳이 둘뿐인 핸들러 몸통이다.
+pub(crate) async fn visible_message(
+    pool: &PgPool,
+    me: &str,
+    id: &str,
+) -> Result<(String, String), Response> {
+    let s = sql();
+    let row: Option<String> = match sqlx::query_scalar(s.by_id.as_str())
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return Err(internal(e)),
+    };
+    // 지워진 메시지도 404 — 문장이 `deleted_at is null` 로 거른다. 본문을 주면 삭제가 삭제가 아니다.
+    let Some(body) = row else {
+        return Err(json_err(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such message",
+        ));
+    };
+    let channel: String = match serde_json::from_str::<Value>(&body)
+        .ok()
+        .and_then(|v| v["channelId"].as_str().map(str::to_string))
+    {
+        Some(c) => c,
+        None => {
+            return Err(json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "internal error",
+            ));
+        }
+    };
+    // 없는 채널은 막지 않는다(TS 와 같다) — 메시지의 채널은 FK 라 실제로는 늘 있다.
+    let visible: Option<bool> = match sqlx::query_scalar(s.visible.as_str())
+        .bind(me)
+        .bind(&channel)
+        .fetch_optional(pool)
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => return Err(internal(e)),
+    };
+    if visible == Some(false) {
+        return Err(json_err(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "not a member of this dm channel",
+        ));
+    }
+    Ok((body, channel))
+}
+
 /// `GET /messages/{id}`.
 pub async fn get_message(
     State(pool): State<Arc<PgPool>>,
@@ -104,49 +162,10 @@ pub async fn get_message(
             "id: invalid uuid",
         );
     }
-    let s = sql();
-    let row: Option<String> = match sqlx::query_scalar(s.by_id.as_str())
-        .bind(&id)
-        .fetch_optional(pool.as_ref())
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => return internal(e),
-    };
-    // 지워진 메시지도 404 — 문장이 `deleted_at is null` 로 거른다. 본문을 주면 삭제가 삭제가 아니다.
-    let Some(body) = row else {
-        return json_err(StatusCode::NOT_FOUND, "not_found", "no such message");
-    };
-    let channel: String = match serde_json::from_str::<Value>(&body)
-        .ok()
-        .and_then(|v| v["channelId"].as_str().map(str::to_string))
-    {
-        Some(c) => c,
-        None => {
-            return json_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal",
-                "internal error",
-            );
-        }
-    };
-    // 없는 채널은 막지 않는다(TS 와 같다) — 메시지의 채널은 FK 라 실제로는 늘 있다.
-    let visible: Option<bool> = match sqlx::query_scalar(s.visible.as_str())
-        .bind(&me.id)
-        .bind(&channel)
-        .fetch_optional(pool.as_ref())
-        .await
-    {
+    let (body, _channel) = match visible_message(pool.as_ref(), &me.id, &id).await {
         Ok(v) => v,
-        Err(e) => return internal(e),
+        Err(r) => return r,
     };
-    if visible == Some(false) {
-        return json_err(
-            StatusCode::FORBIDDEN,
-            "forbidden",
-            "not a member of this dm channel",
-        );
-    }
     let mut body = body;
     super::card_ui::attach(&mut body);
     if super::ui_check::switch_on()

@@ -22,12 +22,16 @@ struct Sql {
     thread_since: String,
     thread_latest: String,
     around: String,
+    /// 점프 조회의 채널 창 — around 갈래에 본문 줄(feed) 조건만 더한 것([`feed_scoped`]).
+    around_feed: String,
     before: String,
     before_feed: String,
     since: String,
     latest: String,
     has_older_channel: String,
     has_older_feed: String,
+    /// 점프 조회의 hasNewer — `has_older_feed` 의 방향만 뒤집은 것.
+    has_newer_feed: String,
     has_older_thread: String,
     plans: String,
     children: String,
@@ -72,12 +76,14 @@ fn sql() -> &'static Sql {
             thread_since: wrap(&frag("list_messages_threadSince")),
             thread_latest: wrap(&frag("list_messages_threadLatest")),
             around: wrap(&frag("list_messages_around")),
+            around_feed: wrap(&feed_scoped(&frag("list_messages_around"))),
             before: wrap(&frag("list_messages_before")),
             before_feed: wrap(&frag("list_messages_beforeFeed")),
             since: wrap(&frag("list_messages_since")),
             latest: wrap(&frag("list_messages_latest")),
             has_older_channel: frag("has_older_channel"),
             has_older_feed: frag("has_older_feed"),
+            has_newer_feed: newer_of(&frag("has_older_feed")),
             has_older_thread: frag("has_older_thread"),
             plans: format!(
                 "select p.root_id::text, p.channel_id::text, p.doc::text, p.rev::int8, {} \
@@ -122,6 +128,32 @@ fn turn_scoped(branch: &str, anchor: &str, author: &str, turn: &str) -> String {
         anchor,
         &format!("{anchor} m.author_id = {author}::uuid and m.meta->>'turnId' = {turn} and"),
     )
+}
+
+/// 본문에 설 줄(뿌리, 또는 채널에도 올린 답글) — `list_messages_beforeFeed`·`has_older_feed` 와 같은 조건.
+const FEED_COND: &str = " and (m.thread_root_id is null or m.also_in_channel)";
+
+/// around 갈래의 위·아래 두 반쪽에 본문 줄 조건을 더한다. 반쪽 끝(`order by`)이 둘이 아니면 골든 문장이 바뀐 것이라 시작할 때 터뜨린다.
+fn feed_scoped(around: &str) -> String {
+    const OLDER: &str = "\n          order by m.seq desc limit $3)";
+    const NEWER: &str = "\n          order by m.seq limit $3)";
+    assert!(
+        around.matches(OLDER).count() == 1 && around.matches(NEWER).count() == 1,
+        "feed_scoped: around 반쪽 끝이 바뀌었다"
+    );
+    around
+        .replace(OLDER, &format!("{FEED_COND}{OLDER}"))
+        .replace(NEWER, &format!("{FEED_COND}{NEWER}"))
+}
+
+/// `has_older_feed`(`m.seq < $2`)를 hasNewer(`m.seq > $2`)로 뒤집는다.
+fn newer_of(older: &str) -> String {
+    assert_eq!(
+        older.matches("m.seq < $2").count(),
+        1,
+        "newer_of: 기준 조건이 바뀌었다"
+    );
+    older.replace("m.seq < $2", "m.seq > $2")
 }
 
 fn is_uuid(s: &str) -> bool {
@@ -793,7 +825,12 @@ async fn fetch_rows_with(
                 .await
         }
     } else if let Some(a) = q.around {
-        base(&s.around).bind(a).bind(half).fetch_all(pool).await
+        // feed+around 는 쿼리로 받지 않는다(`parse_query`) — 점프 조회만 만든다.
+        base(if q.feed { &s.around_feed } else { &s.around })
+            .bind(a)
+            .bind(half)
+            .fetch_all(pool)
+            .await
     } else if let Some(b) = q.before {
         base(if q.feed { &s.before_feed } else { &s.before })
             .bind(b)
@@ -999,6 +1036,176 @@ pub async fn list_messages(
     json_ok(out)
 }
 
+/// 점프 조회 한쪽(위·아래)의 기본 줄 수와 상한 — `?limit=` 로 조절한다.
+const JUMP_SIDE_DEFAULT: i64 = 50;
+const JUMP_SIDE_MAX: i64 = 100;
+
+/// 점프 조회의 쿼리 — `limit`(한쪽 줄 수, 1..=100, 넘으면 100) 하나만 받는다.
+fn parse_jump_query(raw: Option<&str>) -> Result<i64, &'static str> {
+    let mut side = JUMP_SIDE_DEFAULT;
+    for (k, v) in url::form_urlencoded::parse(raw.unwrap_or("").as_bytes()) {
+        match k.as_ref() {
+            "limit" => {
+                let n = js_number(&v);
+                if !(n.is_finite() && n.fract() == 0.0 && n >= 1.0) {
+                    return Err("limit: must be a positive integer");
+                }
+                side = (n.min(JUMP_SIDE_MAX as f64)) as i64;
+            }
+            _ => return Err("unknown query parameter (only limit)"),
+        }
+    }
+    Ok(side)
+}
+
+fn push_rows(out: &mut String, rows: &[Row]) {
+    out.push('[');
+    for (i, r) in rows.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&r.body);
+    }
+    out.push(']');
+}
+
+/// `GET /messages/{id}/jump` — 링크·저장 글로 건너뛸 때 한 번에 받는다(S4): 대상 행 + 그 채널의 본문 줄(feed) around 창
+/// (대상 seq 기준 위·아래 각 `limit` 줄, 위쪽은 기준 줄 포함) + `hasOlder`·`hasNewer`. 대상이 답글이면 채널 창의 기준은 그 뿌리 글이고,
+/// 스레드 around 창(`GET /channels/{id}/messages?thread=&around=` 와 같은 꼴, `hasMore` 는 false)과 `threadRootId` 를 함께 싣는다.
+/// 판정은 `GET /messages/{id}` 와 같다: 인증(401) → id 검사(400) → 쿼리(400) → 지운 것·없는 것 404 → 채널을 볼 수 없으면 403.
+pub async fn jump(
+    State(pool): State<Arc<PgPool>>,
+    RequireAccount(me, _): RequireAccount,
+    Path(id): Path<String>,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    if !is_uuid(&id) {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "id: invalid uuid",
+        );
+    }
+    let side = match parse_jump_query(raw.as_deref()) {
+        Ok(n) => n,
+        Err(m) => return json_err(StatusCode::BAD_REQUEST, "invalid_request", m),
+    };
+    let pool = pool.as_ref();
+    let (mut target, channel) = match super::msg_read::visible_message(pool, &me.id, &id).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let (seq, root) = match serde_json::from_str::<Value>(&target) {
+        Ok(v) => (
+            v["seq"].as_i64(),
+            v["threadRootId"].as_str().map(str::to_string),
+        ),
+        Err(_) => (None, None),
+    };
+    let Some(seq) = seq else {
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "internal error",
+        );
+    };
+    super::card_ui::attach(&mut target);
+    if super::ui_check::switch_on()
+        && let Ok(mut conn) = pool.acquire().await
+    {
+        super::ui_check::attach(&mut conn, &mut target).await;
+    }
+    // 채널 창의 기준 — 답글이면 뿌리 글의 seq(뿌리가 지워졌어도 행은 있다).
+    let anchor = match root.as_deref() {
+        None => seq,
+        Some(r) => {
+            match sqlx::query_scalar::<_, i64>(
+                "select seq::int8 from message where id = $1::uuid and channel_id = $2::uuid",
+            )
+            .bind(r)
+            .bind(&channel)
+            .fetch_optional(pool)
+            .await
+            {
+                Ok(Some(n)) => n,
+                Ok(None) => seq,
+                Err(e) => return internal(e),
+            }
+        }
+    };
+    let feed_q = Query {
+        around: Some(anchor),
+        feed: true,
+        limit: Some(side * 2),
+        ..Query::default()
+    };
+    let feed = match fetch_rows(pool, &channel, &feed_q).await {
+        Ok(r) => r,
+        Err(e) => return internal(e),
+    };
+    let s = sql();
+    let (has_older, has_newer) = match (feed.first(), feed.last()) {
+        (Some(first), Some(last)) => {
+            let older = exists(pool, &s.has_older_feed, (channel.as_str(), None, first.seq)).await;
+            let newer = exists(pool, &s.has_newer_feed, (channel.as_str(), None, last.seq)).await;
+            match (older, newer) {
+                (Ok(o), Ok(n)) => (o, n),
+                (Err(e), _) | (_, Err(e)) => return internal(e),
+            }
+        }
+        _ => (false, false),
+    };
+    let thread = match root.as_deref() {
+        None => None,
+        Some(r) => {
+            let q = Query {
+                thread: Some(r.to_string()),
+                around: Some(seq),
+                limit: Some(side * 2),
+                ..Query::default()
+            };
+            match fetch_rows(pool, &channel, &q).await {
+                Ok(rows) => Some(rows),
+                Err(e) => return internal(e),
+            }
+        }
+    };
+
+    let cap = target.len()
+        + feed.iter().map(|r| r.body.len() + 1).sum::<usize>()
+        + thread
+            .as_ref()
+            .map_or(0, |t| t.iter().map(|r| r.body.len() + 1).sum::<usize>())
+        + 256;
+    let mut out = String::with_capacity(cap);
+    out.push_str("{\"message\":");
+    out.push_str(&target);
+    out.push_str(",\"channelId\":");
+    out.push_str(&Value::from(channel.as_str()).to_string());
+    out.push_str(",\"threadRootId\":");
+    match root.as_deref() {
+        Some(r) => out.push_str(&Value::from(r).to_string()),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"feed\":{\"messages\":");
+    push_rows(&mut out, &feed);
+    out.push_str(",\"hasOlder\":");
+    out.push_str(if has_older { "true" } else { "false" });
+    out.push_str(",\"hasNewer\":");
+    out.push_str(if has_newer { "true" } else { "false" });
+    out.push_str("},\"thread\":");
+    match &thread {
+        Some(rows) => {
+            out.push_str("{\"messages\":");
+            push_rows(&mut out, rows);
+            out.push_str(",\"hasMore\":false}");
+        }
+        None => out.push_str("null"),
+    }
+    out.push('}');
+    json_ok(out)
+}
+
 /// 코어 라우터에 합칠 줄 — `msg_read.rs` 와 같은 길(인증은 `route_layer`, CORS 는 `layer`).
 pub fn routes(
     pool: PgPool,
@@ -1008,6 +1215,7 @@ pub fn routes(
     use crate::route_table::Table;
     let t = Table::<Arc<PgPool>>::new()
         .get("/channels/{id}/messages", list_messages)
+        .get("/messages/{id}/jump", jump)
         .map(|r| {
             r.route_layer(axum::middleware::from_fn_with_state(
                 auth,
@@ -1048,6 +1256,30 @@ mod tests {
             s.since_turn.replace(&format!(" {}", cond("$4", "$5")), ""),
             s.since
         );
+    }
+
+    /// 점프 조회의 채널 창은 around 갈래의 두 반쪽에만 본문 줄 조건을 더한 것이고, hasNewer 는 hasOlder 의 방향만 뒤집은 것이다.
+    #[test]
+    fn jump_feed_sql_is_around_plus_feed_cond() {
+        let s = sql();
+        assert_eq!(s.around_feed.matches(FEED_COND).count(), 2);
+        assert_eq!(s.around_feed.replace(FEED_COND, ""), s.around);
+        assert!(s.has_newer_feed.contains("m.seq > $2"));
+        assert_eq!(
+            s.has_newer_feed.replace("m.seq > $2", "m.seq < $2"),
+            s.has_older_feed
+        );
+    }
+
+    #[test]
+    fn jump_query_limit() {
+        assert_eq!(parse_jump_query(None), Ok(50));
+        assert_eq!(parse_jump_query(Some("limit=7")), Ok(7));
+        assert_eq!(parse_jump_query(Some("limit=500")), Ok(100));
+        assert!(parse_jump_query(Some("limit=0")).is_err());
+        assert!(parse_jump_query(Some("limit=1.5")).is_err());
+        assert!(parse_jump_query(Some("limit=x")).is_err());
+        assert!(parse_jump_query(Some("around=3")).is_err());
     }
 
     #[test]
