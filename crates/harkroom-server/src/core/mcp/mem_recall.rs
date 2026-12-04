@@ -9,7 +9,7 @@ use crate::core::mem_search::{
     Candidate, RecallHit, excluded_names_from, is_thread_state_slug, like_pattern, rank_recall,
     recall_terms, search_terms,
 };
-use crate::memory_search_metrics::{self as msm, Fallback, Mode};
+use crate::memory_search_metrics::{self as msm, Fallback, Mode, Phase};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -148,6 +148,7 @@ async fn plain(
         return Some(text_result("{\"hits\":[]}"));
     }
     let patterns: Vec<String> = terms.iter().map(|t| like_pattern(t)).collect();
+    let t_word = Instant::now();
     let fetch = if hybrid.is_some() {
         a.limit.max(mem_hybrid::POOL as i64)
     } else {
@@ -192,6 +193,7 @@ async fn plain(
             score,
         });
     }
+    msm::phase(Mode::Search, Phase::Word, t_word.elapsed().as_secs_f64());
     let vector = match hybrid {
         Some(h) => {
             h.vector_hits(
@@ -231,9 +233,11 @@ async fn plain(
         let extra = if missing.is_empty() {
             Some(Vec::new())
         } else {
+            let t = Instant::now();
             let e = extra_rows(read, &me.id, &missing, a.include_archived, a.include_value)
                 .await
                 .ok();
+            msm::phase(Mode::Search, Phase::Reread, t.elapsed().as_secs_f64());
             if e.is_none() {
                 msm::fallback(Mode::Search, Fallback::RereadDb);
             }
@@ -358,6 +362,7 @@ async fn recall(
     a: &Args<'_>,
     hybrid: Option<&Hybrid>,
 ) -> Option<String> {
+    let t_word = Instant::now();
     let names = sqlx::query(
         "select handle, display_name, kind from account where deleted_at is null and kind = 'human'",
     )
@@ -410,6 +415,7 @@ async fn recall(
         limit
     };
     let word = rank_recall(&terms, &cands, pool, focus_set.as_ref());
+    msm::phase(Mode::Recall, Phase::Word, t_word.elapsed().as_secs_f64());
     // 후속 턴(focus 가 있음)은 새 글의 뜻으로 찾는다 — 낱말 쪽 focus 게이트와 같은 뜻이다.
     let vector = match hybrid {
         Some(h) => {
@@ -448,7 +454,9 @@ async fn recall(
         let extra = if missing.is_empty() {
             Some(Vec::new())
         } else {
+            let t = Instant::now();
             let e = recall_extra(read, &me.id, &missing, &skip).await;
+            msm::phase(Mode::Recall, Phase::Reread, t.elapsed().as_secs_f64());
             if e.is_none() {
                 msm::fallback(Mode::Recall, Fallback::RereadDb);
             }
@@ -472,7 +480,8 @@ async fn recall(
                 slugs.push(h.slug().to_owned());
             }
         }
-        if !slugs.is_empty()
+        let t = Instant::now();
+        let failed = !slugs.is_empty()
             && sqlx::query(
                 "update agent_memory set recall_count = recall_count + 1, last_recalled_at = now() \
                  where account_id = $1::uuid and slug = any($2::text[])",
@@ -481,8 +490,11 @@ async fn recall(
             .bind(&slugs)
             .execute(write)
             .await
-            .is_err()
-        {
+            .is_err();
+        if !slugs.is_empty() {
+            msm::phase(Mode::Recall, Phase::Record, t.elapsed().as_secs_f64());
+        }
+        if failed {
             return Some(internal());
         }
     }
