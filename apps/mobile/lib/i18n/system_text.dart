@@ -71,6 +71,8 @@ const Map<String, List<String>> systemI18nArgs = {
   'system.secret.rotatedGenerated': ['agentId', 'name', 'version', 'type', 'ownerId'],
   'system.secret.rotatedImported': ['agentId', 'name', 'version', 'ownerId'],
   'system.permission.approvedByUser': ['actorId', 'agentId', 'kind', 'target', 'ownerId'],
+  'system.operator.outdated': ['operatorName', 'version', 'min'],
+  'system.operator.outdatedUnknown': ['operatorName', 'min'],
   'system.skill.proposed': ['slug'],
   'system.skill.proposedFlagged': ['slug', 'reason'],
   'system.chatApproval.negated': [],

@@ -3372,6 +3372,26 @@ async fn main() {
         _ => None,
     };
     harkroom_server::core::decide_owner_notice::set_owner_notice_core(ask_owner_notice.is_some());
+    // 최소 판 아래라 거절된 기기의 소유자 알림(DM 한 줄) — 글 경로·DM 칸·기기 읽기가 다 있을 때만. 없으면 거절은 알림 없이 돈다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::{decide_owner_notice as on, operator_outdated_notice as oo};
+        let missing = match write::missing_in(w, on::OWNER_NOTICE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => write::missing_in(w, oo::NOTICE_PRIVILEGES, &[]).await,
+            other => other,
+        };
+        match missing {
+            Ok(m) if m.is_empty() => oo::enable(harkroom_server::core::msg_post::PostState {
+                read: state.pool.clone(),
+                write: w.clone(),
+                implicit_ok,
+            }),
+            Ok(m) => eprintln!("front: operator outdated notice off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: operator outdated notice off — privilege check failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
     if ask_owner_notice.is_some() {
         eprintln!(
             "front: permission non-owner approve core on (wired: {})",

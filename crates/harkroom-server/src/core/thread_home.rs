@@ -18,6 +18,7 @@
 //! - 오퍼레이터를 거치지 않은 요청은 보지 않는다. 판을 읽지 못하면 통과시키고 로그 한 줄을 남긴다(판 판정은 호환 문지기이지
 //!   권한 문지기가 아니다 — 읽기 실패로 모든 턴을 세우지 않는다).
 //! - 거절은 측정 한 줄([`KIND_OPERATOR_REFUSED`], 같은 열쇠는 [`NOTE_EVERY`] 에 한 번)을 남긴다.
+//! - 거절된 기기의 소유자에게는 [`super::operator_outdated_notice`] 가 DM 한 줄로 알린다(글 쓰기 칸이 있을 때만).
 use serde_json::json;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -200,6 +201,8 @@ pub async fn gate(
             );
             if due(key, Instant::now()) {
                 super::measure::record(refused_event(&refused, ask));
+                // 그 기기 소유자에게 알린다(기다리지 않는다 — 같은 기기·최소 판은 글 쓰기 멱등 열쇠가 한 줄로 막는다).
+                super::operator_outdated_notice::notify(agent, operator, &refused);
             }
             Some(refused)
         }
