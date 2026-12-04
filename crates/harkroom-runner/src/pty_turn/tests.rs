@@ -696,5 +696,8 @@ fn ready_timeout_splits_question_from_quiet() {
     };
     let trust = " Quick safety check: Is this a project you created or one you trust?\r\n \u{276f} 1. Yes, I trust this folder\r\n   2. No, exit\r\n Enter to confirm".as_bytes();
     assert_eq!(kind_after(trust), AttentionKind::Startup);
-    assert_eq!(kind_after(b"Welcome back\r\nloading..."), AttentionKind::StartupQuiet);
+    assert_eq!(
+        kind_after(b"Welcome back\r\nloading..."),
+        AttentionKind::StartupQuiet
+    );
 }

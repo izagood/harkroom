@@ -693,10 +693,19 @@ pub fn spawn<S: PushSender>(
 mod tests {
     #[test]
     fn slow_start_failure_sends_no_push() {
-        assert!(super::is_silent_failure(Some("failure"), Some("slow_start")));
-        assert!(!super::is_silent_failure(Some("failure"), Some("folder_trust")));
+        assert!(super::is_silent_failure(
+            Some("failure"),
+            Some("slow_start")
+        ));
+        assert!(!super::is_silent_failure(
+            Some("failure"),
+            Some("folder_trust")
+        ));
         assert!(!super::is_silent_failure(Some("failure"), None));
-        assert!(!super::is_silent_failure(Some("report"), Some("slow_start")));
+        assert!(!super::is_silent_failure(
+            Some("report"),
+            Some("slow_start")
+        ));
     }
 
     use super::*;

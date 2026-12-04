@@ -2929,13 +2929,19 @@ mod tests {
             Value::Object(failure_meta(&trust, true, Some(R))),
             json!({ "kind": "failure", "failure": { "retryable": false, "code": "folder_trust", "awaitingAccountId": R } })
         );
-        let slow = parse_fail(&json!({ "channelId": C, "body": "x", "retryable": false, "code": "slow_start" }))
-            .expect("slow_start is rust");
+        let slow = parse_fail(
+            &json!({ "channelId": C, "body": "x", "retryable": false, "code": "slow_start" }),
+        )
+        .expect("slow_start is rust");
         assert_eq!(
             Value::Object(failure_meta(&slow, true, Some(R))),
             json!({ "kind": "failure", "failure": { "retryable": false, "code": "slow_start" } })
         );
-        assert!(is_gate_code("account_gate") && is_gate_code("folder_trust") && !is_gate_code("slow_start"));
+        assert!(
+            is_gate_code("account_gate")
+                && is_gate_code("folder_trust")
+                && !is_gate_code("slow_start")
+        );
         // Rust 가 맡는 다른 표지. keepCode 가 참이면 붙고, laneCode 는 provider_lane 에만 따라 붙는다.
         let meta = |v: Value, keep: bool| {
             Value::Object(failure_meta(&parse_fail(&v).expect("code"), keep, None))

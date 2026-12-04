@@ -475,7 +475,11 @@ fn startup_gate_resolved_by_injection_reacts_once() {
     assert_eq!(f.code, Some("folder_trust"));
     assert_eq!(f.mention_id.as_deref(), Some("m1"));
     assert_eq!((f.claude_pool_rank, f.claude_account_rank), (None, None));
-    assert!(!f.body.contains("계정") && !f.body.contains('/'), "{}", f.body);
+    assert!(
+        !f.body.contains("계정") && !f.body.contains('/'),
+        "{}",
+        f.body
+    );
     assert!(f.body.contains("그 자리에서 이어집니다"));
     assert!(t.reacts.is_empty(), "풀리기 전엔 달지 않는다");
     // 사람이 지나 입력창이 다시 그려진다 → 넣는다 → 그 통지 줄에 ✅ 하나.
@@ -555,7 +559,14 @@ fn slow_start_notice_without_marks_and_resolves() {
     assert_eq!(t.io.fails.len(), 1);
     let f = &t.io.fails[0];
     assert_eq!(f.code, Some("slow_start"));
-    assert_eq!((f.mention_id.as_deref(), f.claude_pool_rank, f.claude_account_rank), (None, None, None));
+    assert_eq!(
+        (
+            f.mention_id.as_deref(),
+            f.claude_pool_rank,
+            f.claude_account_rank
+        ),
+        (None, None, None)
+    );
     assert!(!f.body.contains("계정"), "{}", f.body);
     assert_eq!((t.io.marks, t.io.arms, t.io.attention.len()), (0, 0, 0));
     assert!(t.gate.held.is_none());
@@ -575,7 +586,10 @@ fn slow_start_then_question_upgrades_notice() {
     tick(&mut m, &mut t, 1_601, 5_000);
     let codes: Vec<_> = t.io.fails.iter().map(|f| f.code).collect();
     assert_eq!(codes, vec![Some("slow_start"), Some("folder_trust")]);
-    assert_eq!(t.io.marks, 1, "물음이 보인 뒤에는 시작 관문처럼 표식을 세운다");
+    assert_eq!(
+        t.io.marks, 1,
+        "물음이 보인 뒤에는 시작 관문처럼 표식을 세운다"
+    );
     t.apply(m.on_data(5_100, READY, &mut NoHooks));
     tick(&mut m, &mut t, 5_101, 8_000);
     assert_eq!(t.reacts, vec![("n-2".to_string(), "✅".to_string())]);
