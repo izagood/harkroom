@@ -1911,6 +1911,9 @@ class StringsEn implements Strings {
   String get cardPressFailed => 'Could not send. Try again.';
 
   @override
+  String get a2uiValuesHint => 'Submitted values are visible in this thread';
+
+  @override
   String cardPressRejected(String code) => 'Not sent — server rejected: $code';
 
   @override

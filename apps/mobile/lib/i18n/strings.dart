@@ -922,6 +922,8 @@ abstract class Strings {
   String cardScopeField(String field);
   /// 누름이 실패했을 때.
   String get cardPressFailed;
+  /// v10 — 입력 값을 보내는 버튼 옆 한 줄(보낸 값은 채널 사람이 본다).
+  String get a2uiValuesHint;
 
   /// 누름이 서버에서 거절됐을 때 — 서버가 준 code 를 같이 보인다(무엇이 막았는지 사람이 알게).
   String cardPressRejected(String code);
@@ -2237,4 +2239,5 @@ Map<String, String> stringsToMap(Strings s) => {
       'cardScopeRepo': s.cardScopeField('repo'),
       'cardScopeExpires': s.cardScopeField('expires'),
       'cardPressFailed': s.cardPressFailed,
+      'a2uiValuesHint': s.a2uiValuesHint,
     };

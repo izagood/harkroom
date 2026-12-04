@@ -646,10 +646,13 @@ class ApiClient {
 
   /// 에이전트 그림(`ui`)의 Button·ChoicePicker 누름(P5) — `POST /messages/{id}/ui-action`. 서버는 라벨·값을 **저장된 `ui`** 에서
   /// 다시 꺼낸다. 보내는 것은 컴포넌트 id·고른 값·세대(`uiRev` = 글의 `editedAt` 밀리초, 안 고쳤으면 0)뿐이다.
-  Future<void> uiAction(String messageId, {required String componentId, String? value, required int uiRev}) =>
+  /// [values] — v10 Button `context` 의 입력 값(키 → 지금 값). 서버가 저장된 그림의 입력 제약으로 다시 본다.
+  Future<void> uiAction(String messageId,
+          {required String componentId, String? value, Map<String, Object?>? values, required int uiRev}) =>
       _send('POST', '/messages/$messageId/ui-action', body: {
         'componentId': componentId,
         'value': ?value,
+        'values': ?values,
         'uiRev': uiRev,
       });
 

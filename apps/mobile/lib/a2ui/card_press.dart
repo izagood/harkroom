@@ -143,7 +143,8 @@ class CardPressRouter {
 
   /// 누름 하나. 요청을 보냈으면 true, 표·meta 가 막아 아무것도 안 했으면 false.
   /// [index] — ChoicePicker 선택지 자리. [text] — TextField 글. [account] — AccountSelect 로 고른 계정.
-  Future<bool> press(Map component, {int? index, String? text, String? account}) async {
+  /// [values] — v10 Button `context` 의 입력 값(그림 안 데이터 모델에서 읽은 것).
+  Future<bool> press(Map component, {int? index, String? text, String? account, Map<String, Object?>? values}) async {
     final name = component['component'];
     final id = component['id'];
     if (name is! String || id is! String) return false;
@@ -153,7 +154,7 @@ class CardPressRouter {
     switch (route) {
       case 'ui_action':
         if (name == 'Button') {
-          await a.uiAction(message.id, componentId: id, uiRev: _uiRev);
+          await a.uiAction(message.id, componentId: id, values: values, uiRev: _uiRev);
           return true;
         }
         final opts = component['options'];
