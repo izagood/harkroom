@@ -44,11 +44,11 @@ describe('AgentExecCredentials', () => {
     expect(screen.queryByTestId('exec-credentials-blocked')).toBeNull();
     expect(screen.getByTestId('exec-credentials-empty-pool').textContent).toContain('오퍼레이터가 올린 구독 풀이 아직 없다');
     expect(screen.getByText('배정 기기 로컬')).toBeTruthy();
-    // 하네스가 안 맞는 줄은 흐리게 + 까닭, 체크는 못 한다.
+    // 하네스가 안 맞는 줄은 흐리게 + 까닭, 더하지 못한다.
     expect(screen.getByTestId('exec-credential-router key').getAttribute('data-dim')).toBe('true');
     expect(screen.getByTestId('exec-credential-reason-router key').textContent).toContain('claude-code');
-    expect((screen.getByLabelText('router key') as HTMLInputElement).disabled).toBe(true);
-    fireEvent.click(screen.getByLabelText('team key'));
+    expect((screen.getByTestId('exec-credential-add-router key') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByTestId('exec-credential-add-team key'));
     await waitFor(() => expect(api.allowAgentExecCredential).toHaveBeenCalledWith('a1', 'team key'));
   });
 
@@ -80,6 +80,75 @@ describe('AgentExecCredentials', () => {
     setController(new Controller(fakeApi()));
     render(<AgentExecCredentials agentId="a1" harness="codex" canEdit />);
     await screen.findByTestId('exec-credentials-error');
+  });
+
+  describe('2안 — 순서 있는 한 목록(s363 R5)', () => {
+    const K1 = cred('k1', 'key', { name: 'team key' });
+    const P1 = cred('p1', 'pool', { name: 'work' });
+    const DEAD = cred('k2', 'key', { name: 'old key', usable: false });
+    const setup = (allowed: ExecCredentialRow[], over: Record<string, unknown> = {}) => {
+      const api = fakeApi({
+        execCredentials: vi.fn(async () => [K1, DEAD, P1, LOCAL]),
+        agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: allowed })),
+        setAgentExecCredentialOrder: vi.fn(async () => undefined),
+        ...over,
+      } as never);
+      setController(new Controller(api));
+      render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit />);
+      return api;
+    };
+    const order = () => Array.from(screen.getByTestId('exec-credentials-order').children).map((el) => el.getAttribute('data-testid'));
+
+    it('position 순서로 그리고 1번만 기본·지금 씀이다, Default 라디오는 없다', async () => {
+      setup([{ ...K1, position: 1, isDefault: false }, { ...P1, position: 0, isDefault: true }]);
+      await screen.findByTestId('exec-credentials-order');
+      expect(order()).toEqual(['exec-credential-p1', 'exec-credential-k1']);
+      expect(screen.getByTestId('exec-credential-p1').getAttribute('data-now')).toBe('true');
+      expect(screen.getByTestId('exec-credential-k1').getAttribute('data-now')).toBe('false');
+      expect(screen.getAllByTestId('exec-credential-default-badge')).toHaveLength(1);
+      expect(screen.queryByRole('radio')).toBeNull();
+      // 목록에 넣은 줄은 아래 「더할 수 있는 자격」에 다시 나오지 않는다.
+      expect(screen.getAllByTestId('exec-credential-p1')).toHaveLength(1);
+      expect(screen.getByTestId('exec-credential-add-local-1')).toBeTruthy();
+    });
+
+    it('↓ 는 줄 전부를 새 순서로 보낸다, 맨 위 ↑·맨 아래 ↓ 는 꺼져 있다', async () => {
+      const api = setup([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }]);
+      const down = await screen.findByTestId('exec-credential-down-p1');
+      expect((screen.getByTestId('exec-credential-up-p1') as HTMLButtonElement).disabled).toBe(true);
+      expect((screen.getByTestId('exec-credential-down-k1') as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(down);
+      await waitFor(() => expect(api.setAgentExecCredentialOrder).toHaveBeenCalledWith('a1', ['k1', 'p1']));
+    });
+
+    it('못 쓰는 1번 줄은 「지금 씀」이 아니다 — 못 씀으로 남고 뺄 수 있다', async () => {
+      const api = setup([{ ...DEAD, position: 0, isDefault: true }, { ...P1, position: 1 }]);
+      const row = await screen.findByTestId('exec-credential-k2');
+      expect(row.getAttribute('data-now')).toBe('false');
+      expect(row.textContent).toContain('쓸 수 없음');
+      expect(screen.getByTestId('exec-credential-p1').getAttribute('data-now')).toBe('false');
+      fireEvent.click(screen.getByTestId('exec-credential-remove-k2'));
+      await waitFor(() => expect(api.disallowAgentExecCredential).toHaveBeenCalledWith('a1', 'k2'));
+    });
+
+    it('옛 서버(position 없음)면 순서 길을 부르지 않는다 — 기본 줄이 맨 앞, 「맨 위로」는 기본 정하기다', async () => {
+      const api = setup([{ ...K1, isDefault: false }, { ...P1, isDefault: true }]);
+      await screen.findByTestId('exec-credentials-order');
+      expect(order()).toEqual(['exec-credential-p1', 'exec-credential-k1']);
+      expect(screen.queryByTestId('exec-credential-up-k1')).toBeNull();
+      fireEvent.click(screen.getByTestId('exec-credential-top-k1'));
+      await waitFor(() => expect(api.setAgentExecCredentialDefault).toHaveBeenCalledWith('a1', 'k1'));
+      expect(api.setAgentExecCredentialOrder).not.toHaveBeenCalled();
+    });
+
+    it('안 넣은 줄은 「추가」로 넣는다, 하네스가 안 맞으면 꺼져 있다', async () => {
+      const api = setup([{ ...P1, position: 0, isDefault: true }], {
+        execCredentials: vi.fn(async () => [K1, cred('r1', 'key', { harnesses: ['codex'] }), P1, LOCAL]),
+      });
+      fireEvent.click(await screen.findByTestId('exec-credential-add-k1'));
+      await waitFor(() => expect(api.allowAgentExecCredential).toHaveBeenCalledWith('a1', 'k1'));
+      expect((screen.getByTestId('exec-credential-add-r1') as HTMLButtonElement).disabled).toBe(true);
+    });
   });
 });
 
