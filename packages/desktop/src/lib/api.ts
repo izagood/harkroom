@@ -1427,6 +1427,10 @@ export class ApiClient {
   async setAgentExecCredentialDefault(agentId: string, credentialId: string): Promise<void> {
     await this.req('PUT', `/exec/agents/${agentId}/credentials/${credentialId}/default`);
   }
+  /** 허용 목록 순서 바꾸기(s363 R1) — 지금 목록의 줄 **전부**를 새 순서로 보낸다. 맨 앞 줄이 기본이 된다. 목록 답에 `position` 이 올 때만 부른다. */
+  async setAgentExecCredentialOrder(agentId: string, credentialIds: string[]): Promise<void> {
+    await this.req('PUT', `/exec/agents/${agentId}/credentials/order`, { credentialIds });
+  }
   /** 스레드 × 에이전트 자격 지정(CR2b). 풀 길은 없다. */
   async threadAgentCredentials(channelId: string, rootId: string): Promise<ThreadAgentCredentialRow[]> {
     return (await this.req<{ agentCredentials: ThreadAgentCredentialRow[] }>(
@@ -1723,6 +1727,8 @@ export class ApiClient {
 export interface ExecCredentialRow {
   id: string; name: string; kind: 'key' | 'pool' | 'local'; harnesses: string[];
   keyLinkId: string | null; operatorId: string | null; poolName: string | null; usable: boolean; isDefault?: boolean;
+  /** 허용 목록 안의 자리(0 이 맨 앞 = 기본). 서버 0.5.294~ — 없으면 옛 서버다. */
+  position?: number;
 }
 export interface ExecKeyLinkRow { id: string; name: string }
 /** 스레드 지정 한 줄 — 자격 줄이 지워졌으면 `credentialId`·`name`·`kind` 가 null 이다. */

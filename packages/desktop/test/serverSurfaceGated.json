@@ -40,5 +40,6 @@
   "PUT /channels/:p/threads/:p/agent-credentials/:p": "0.5.143",
   "PUT /exec/agents/:p/credentials/:p": "0.5.143",
   "PUT /exec/agents/:p/credentials/:p/default": "0.5.143",
+  "PUT /exec/agents/:p/credentials/order": "0.5.294",
   "PUT /settings/memory-cleanup": "0.5.87"
 }

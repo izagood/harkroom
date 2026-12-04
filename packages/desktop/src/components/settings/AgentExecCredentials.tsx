@@ -1,7 +1,9 @@
 /**
  * 에이전트 상세 「실행」 탭 › 쓸 자격(CR7, designer 시안 v1 A·B).
  *
- * - 자격 줄(API 키 연결 · 구독 풀 · 배정 기기 로컬) 가운데 이 에이전트가 쓸 것을 체크하고 기본 하나를 고른다.
+ * - 2안(s363 R5): 이 에이전트가 쓸 자격을 **순서 있는 목록 하나**로 그린다 — 1번이 기본이다(Default 라디오 없음).
+ *   순서는 ↑·↓ 로 바꾸고(`PUT …/credentials/order`, 목록 답에 `position` 이 올 때만 = 새 서버), 아직 안 넣은 줄은
+ *   아래 「더할 수 있는 자격」에서 더한다. 옛 서버 앞에서는 ↑·↓ 대신 「맨 위로」(= 기본 정하기)만 선다.
  * - 빈 상태는 둘이고 뜻이 반대다: 한 번도 설정 안 함(`configured: false`) = 로컬로 돈다(설명) ·
  *   설정했는데 비었음 = 막힘(빨강 + 「배정 기기 로컬로 돌리기」 한 버튼 = 로컬 체크 + 기본).
  * - 못 쓰는 줄은 목록에서 빼지 않는다 — 「쓸 수 없음」으로 남긴다. 이 에이전트의 하네스로 못 쓰는 줄은 흐리게 + 까닭.
@@ -85,7 +87,32 @@ export function AgentExecCredentials({ agentId, harness, canEdit }: { agentId: s
         const allowedById = new Map(data.allowed.map((r) => [r.id, r]));
         const local = data.all.find((r) => r.kind === 'local');
         const blocked = data.configured && data.allowed.length === 0;
-        const noDefault = data.allowed.length > 0 && !data.allowed.some((r) => r.isDefault);
+        // 순서 칸(`position`)은 새 서버만 싣는다 — 있을 때만 순서 바꾸기 길을 부른다. 없으면(옛 서버) 기본 줄을 맨 앞에 그린다.
+        const canOrder = data.allowed.length > 0 && data.allowed.every((r) => typeof r.position === 'number');
+        const ordered = [...data.allowed].sort((a, b) => (canOrder
+          ? (a.position as number) - (b.position as number)
+          : Number(b.isDefault === true) - Number(a.isDefault === true)));
+        const ids = ordered.map((r) => r.id);
+        const move = (from: number, to: number) => {
+          const next = [...ids];
+          const [id] = next.splice(from, 1);
+          if (id === undefined) return;
+          next.splice(to, 0, id);
+          void run((api) => api.setAgentExecCredentialOrder(agentId, next));
+        };
+        const rowName = (row: ExecCredentialRow) => (row.kind === 'local' ? t('execCred.localName') : row.name);
+        const meta = (row: ExecCredentialRow) => (
+          <>
+            {row.kind === 'local' && <span>{t('execCred.localMeta', { harness })}</span>}
+            {row.kind !== 'local' && row.harnesses.length > 0 && <span>{t('execCred.harnesses', { list: row.harnesses.join(' · ') })}</span>}
+            {row.kind === 'pool' && (row.poolName
+              ? <span>{t('execCred.poolMeta', { pool: row.poolName })}</span>
+              : <span>{t('execCred.poolHidden')}</span>)}
+            {!row.usable && <span>{row.kind === 'key' ? t('execCred.unusable.key') : t('execCred.unusable.pool')}</span>}
+          </>
+        );
+        const tag = 'rounded-row border border-border px-1.5 text-meta font-normal text-fg-muted';
+        const iconBtn = 'rounded-row px-1.5 py-0.5 text-meta text-fg-muted hover:bg-surface-sunken disabled:opacity-30';
         return (
           <>
             {!data.configured && (
@@ -118,86 +145,107 @@ export function AgentExecCredentials({ agentId, harness, canEdit }: { agentId: s
                 )}
               </div>
             )}
-            {noDefault && (
-              <p role="note" data-testid="exec-credentials-no-default" className="rounded-row border border-warning-border bg-warning-surface px-3 py-2 text-meta text-warning">
-                {t('execCred.note.noDefault')}
-              </p>
+            {ordered.length > 0 && (
+              <ol data-testid="exec-credentials-order" aria-label={t('execCred.title')} className="space-y-1.5">
+                {ordered.map((row, i) => {
+                  const fits = credentialFitsHarness(row, harness);
+                  const name = rowName(row);
+                  const first = i === 0;
+                  const inUse = first && row.usable && fits;
+                  return (
+                    <li key={row.id} data-testid={`exec-credential-${row.id}`} data-now={inUse ? 'true' : 'false'}
+                      className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${inUse ? 'border-accent bg-accent-surface' : !row.usable ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>
+                      <span aria-hidden className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-meta font-semibold ${inUse ? 'border-accent bg-accent text-fg-on-strong' : 'border-border text-fg-muted'}`}>{i + 1}</span>
+                      <div className="min-w-0 flex-1 basis-48">
+                        <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
+                          {row.kind === 'pool' && row.operatorId !== null && data.myOperators.has(row.operatorId)
+                            ? <PoolRowName row={row} onSaved={load} />
+                            : name}
+                          <span className={tag}>{kindLabel(row.kind)}</span>
+                          {first && <span data-testid="exec-credential-default-badge" className="rounded-row bg-accent-surface px-1.5 text-meta font-semibold text-accent-text">{t('execCred.default')}</span>}
+                          {inUse && <span className="rounded-row bg-accent px-1.5 text-meta font-semibold text-fg-on-strong">{t('execCred.inUse')}</span>}
+                          {!row.usable && (
+                            <span className="rounded-row border border-danger-border bg-danger-surface px-1.5 text-meta font-normal text-danger">{t('execCred.unusable')}</span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">{meta(row)}</div>
+                        {!fits && (
+                          <div data-testid={`exec-credential-reason-${row.id}`} className="text-meta text-fg-muted">
+                            {t('execCred.harnessMismatch', { harness })}
+                          </div>
+                        )}
+                      </div>
+                      {canEdit && (
+                        <div className="flex shrink-0 items-center gap-0.5 whitespace-nowrap">
+                          {canOrder ? (
+                            <>
+                              <button type="button" className={iconBtn} disabled={busy || first} data-testid={`exec-credential-up-${row.id}`}
+                                aria-label={t('execCred.move.up', { name })} title={t('execCred.move.up', { name })} onClick={() => move(i, i - 1)}>↑</button>
+                              <button type="button" className={iconBtn} disabled={busy || i === ordered.length - 1} data-testid={`exec-credential-down-${row.id}`}
+                                aria-label={t('execCred.move.down', { name })} title={t('execCred.move.down', { name })} onClick={() => move(i, i + 1)}>↓</button>
+                            </>
+                          ) : !first && row.usable && fits && (
+                            <button type="button" className="px-1.5 text-meta text-link hover:underline" disabled={busy} data-testid={`exec-credential-top-${row.id}`}
+                              aria-label={t('execCred.defaultAria', { name })} onClick={() => void run((api) => api.setAgentExecCredentialDefault(agentId, row.id))}>{t('execCred.move.top')}</button>
+                          )}
+                          <button type="button" disabled={busy} className="px-1.5 text-meta text-link hover:underline" data-testid={`exec-credential-remove-${row.id}`}
+                            aria-label={t('execCred.removeAria', { name })} onClick={() => void run((api) => api.disallowAgentExecCredential(agentId, row.id))}>
+                            {t('execCred.remove')}
+                          </button>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
             )}
+            <div className="pt-1 text-meta font-semibold text-fg-muted">{t('execCred.others')}</div>
             <div className="rounded-row border border-border bg-surface-raised">
               {KINDS.map((kind) => {
-                const rows = data.all.filter((r) => r.kind === kind);
+                const total = data.all.filter((r) => r.kind === kind).length;
+                const rows = data.all.filter((r) => r.kind === kind && !allowedById.has(r.id));
                 return (
                   <div key={kind} data-testid={`exec-credentials-group-${kind}`} className="border-t border-border first:border-t-0">
                     <div className="flex items-center gap-2 px-4 pb-1 pt-2 text-meta font-semibold text-fg-muted">
                       {groupLabel(kind)} <span className="font-normal text-fg-subtle">{rows.length}</span>
                     </div>
-                    {rows.length === 0 && kind !== 'local' && (
+                    {total === 0 && kind !== 'local' && (
                       <p data-testid={`exec-credentials-empty-${kind}`} className="px-4 pb-2 text-meta text-fg-subtle">
                         {kind === 'key' ? t('execCred.empty.key') : t('execCred.empty.pool')}
                       </p>
                     )}
+                    {total > 0 && rows.length === 0 && <p className="px-4 pb-2 text-meta text-fg-subtle">{t('execCred.others.allAdded')}</p>}
                     {rows.map((row) => {
-                      const allowed = allowedById.get(row.id);
-                      const checked = allowed !== undefined;
                       const fits = credentialFitsHarness(row, harness);
-                      const name = row.kind === 'local' ? t('execCred.localName') : row.name;
-                      const dim = !fits && !checked;
+                      const name = rowName(row);
+                      const dim = !fits;
                       return (
                         <div key={row.id} data-testid={`exec-credential-${row.id}`} data-dim={dim ? 'true' : 'false'}
-                          className="grid grid-cols-[22px_1fr_auto] items-start gap-x-3 gap-y-1 border-t border-border px-4 py-2 first:border-t-0">
-                          <input
-                            type="checkbox"
-                            className="mt-1 h-4 w-4 accent-accent"
-                            aria-label={name}
-                            checked={checked}
-                            disabled={!canEdit || busy || (!checked && (!fits || !row.usable))}
-                            onChange={() => void run((api) => (checked
-                              ? api.disallowAgentExecCredential(agentId, row.id)
-                              : api.allowAgentExecCredential(agentId, row.id)))}
-                          />
-                          <div className={`flex flex-wrap items-baseline gap-1.5 text-body font-medium ${dim ? 'opacity-50' : ''}`}>
-                            {row.kind === 'pool' && row.operatorId !== null && data.myOperators.has(row.operatorId)
-                              ? <PoolRowName row={row} onSaved={load} />
-                              : name}
-                            <span className="rounded-row border border-border px-1.5 text-meta font-normal text-fg-muted">{kindLabel(row.kind)}</span>
-                            {!row.usable && (
-                              <span className="rounded-row border border-danger-border bg-danger-surface px-1.5 text-meta font-normal text-danger">{t('execCred.unusable')}</span>
-                            )}
-                            {row.kind === 'local' && !data.configured && (
-                              <span className="rounded-row border border-dashed border-border px-1.5 text-meta font-normal text-fg-subtle">{t('execCred.runsNow')}</span>
-                            )}
+                          className="flex flex-wrap items-start gap-x-3 gap-y-1 border-t border-border px-4 py-2 first:border-t-0">
+                          <div className={`min-w-0 flex-1 basis-48 ${dim ? 'opacity-50' : ''}`}>
+                            <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
+                              {row.kind === 'pool' && row.operatorId !== null && data.myOperators.has(row.operatorId)
+                                ? <PoolRowName row={row} onSaved={load} />
+                                : name}
+                              <span className={tag}>{kindLabel(row.kind)}</span>
+                              {!row.usable && (
+                                <span className="rounded-row border border-danger-border bg-danger-surface px-1.5 text-meta font-normal text-danger">{t('execCred.unusable')}</span>
+                              )}
+                              {row.kind === 'local' && !data.configured && (
+                                <span className="rounded-row border border-dashed border-border px-1.5 text-meta font-normal text-fg-subtle">{t('execCred.runsNow')}</span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">{meta(row)}</div>
                           </div>
-                          <div className="row-span-2 flex items-center gap-1.5 whitespace-nowrap pt-0.5 text-meta text-fg-muted">
-                            {checked && !row.usable && canEdit ? (
-                              <button type="button" disabled={busy} className="text-link hover:underline"
-                                onClick={() => void run((api) => api.disallowAgentExecCredential(agentId, row.id))}>
-                                {t('execCred.remove')}
-                              </button>
-                            ) : (
-                              <label className="inline-flex items-center gap-1">
-                                <input
-                                  type="radio"
-                                  name={`exec-credential-default-${agentId}`}
-                                  className="accent-accent"
-                                  aria-label={t('execCred.defaultAria', { name })}
-                                  checked={allowed?.isDefault === true}
-                                  disabled={!canEdit || busy || !checked || !row.usable || !fits}
-                                  onChange={() => void run((api) => api.setAgentExecCredentialDefault(agentId, row.id))}
-                                />
-                                <span className={allowed?.isDefault ? 'rounded-row bg-accent-surface px-1.5 font-semibold text-accent-text' : ''}>{t('execCred.default')}</span>
-                              </label>
-                            )}
-                          </div>
-                          <div className={`col-start-2 flex flex-wrap gap-x-2 text-meta text-fg-muted ${dim ? 'opacity-50' : ''}`}>
-                            {row.kind === 'local' && <span>{t('execCred.localMeta', { harness })}</span>}
-                            {row.kind !== 'local' && row.harnesses.length > 0 && <span>{t('execCred.harnesses', { list: row.harnesses.join(' · ') })}</span>}
-                            {row.kind === 'pool' && (row.poolName
-                              ? <span>{t('execCred.poolMeta', { pool: row.poolName })}</span>
-                              : <span>{t('execCred.poolHidden')}</span>)}
-                            {!row.usable && <span>{row.kind === 'key' ? t('execCred.unusable.key') : t('execCred.unusable.pool')}</span>}
-                          </div>
+                          {canEdit && (
+                            <button type="button" data-testid={`exec-credential-add-${row.id}`} disabled={busy || !fits || !row.usable}
+                              aria-label={t('execCred.addAria', { name })} className="shrink-0 px-1.5 text-meta text-link hover:underline disabled:opacity-40 disabled:no-underline"
+                              onClick={() => void run((api) => api.allowAgentExecCredential(agentId, row.id))}>
+                              {t('execCred.add')}
+                            </button>
+                          )}
                           {!fits && (
-                            <div data-testid={`exec-credential-reason-${row.id}`} className="col-start-2 text-meta text-fg-muted">
+                            <div data-testid={`exec-credential-reason-${row.id}`} className="basis-full text-meta text-fg-muted">
                               {t('execCred.harnessMismatch', { harness })}
                             </div>
                           )}
