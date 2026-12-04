@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
 import type { AttachmentRow } from '@harkroom/shared';
 import { useActiveStore } from './communities';
+import type { AppState } from './appStore';
 import { getController, type OpenThreadOpts } from './controller';
 
 /**
@@ -36,6 +37,11 @@ export interface WindowView {
    * 카드는 스토어에 적고, 스토어 값은 메인 `Workspace` 의 패널만 그렸다.
    */
   preview?: WindowPreview;
+  /**
+   * **이 창의** 터미널 패널. 미리보기와 같은 까닭이다(2026-12-04 소유자 신고): 새 창 안의 「터미널」 칩은
+   * 스토어의 `terminalTarget` 에 적었고, 그 값은 메인 `Workspace` 의 `TerminalPanel` 만 그렸다. 없으면(메인) 스토어다.
+   */
+  terminal?: WindowTerminal;
   /** 이 창에서 스레드를 연다. 채널 창이면 자기 패널(W4), 메인이면 지금까지대로. */
   openThread(rootId: string, opts?: OpenThreadOpts): void;
   /** 이 창의 스레드를 닫는다. 스레드 창이면 창을 닫는다. */
@@ -49,6 +55,16 @@ export interface WindowPreview {
   attachment: AttachmentRow | null;
   from: PreviewFrom | null;
   open(attachment: AttachmentRow, from: PreviewFrom): void;
+  close(): void;
+}
+
+/** 터미널이 가리키는 자리 — 스토어의 `terminalTarget` 과 같은 모양(에이전트·채널·스레드). */
+export type TerminalTarget = NonNullable<AppState['terminalTarget']>;
+
+/** 창 하나의 터미널 자리 — 무엇을 열었고 어떻게 열고 닫나. */
+export interface WindowTerminal {
+  target: TerminalTarget | null;
+  open(target: TerminalTarget): void;
   close(): void;
 }
 
@@ -99,6 +115,39 @@ export function useLocalPreview(): WindowPreview {
   const open = useCallback((attachment: AttachmentRow, from: PreviewFrom) => setState({ attachment, from }), []);
   const close = useCallback(() => setState(null), []);
   return useMemo(() => ({ attachment: state?.attachment ?? null, from: state?.from ?? null, open, close }), [state, open, close]);
+}
+
+const MAIN_TERMINAL_ACTIONS = {
+  // 스토어의 `set` 을 지난다 — 그 터미널 자리의 관문 카드를 함께 내리는 곳이 거기 하나다(`appStore.set` 주석).
+  open: (target: TerminalTarget) => { useActiveStore.getState().set({ terminalTarget: target }); },
+  close: () => { useActiveStore.getState().set({ terminalTarget: null }); },
+};
+
+/** 이 창의 터미널 자리. 새 창이 자기 것을 쥐었으면 그것, 아니면 메인(스토어 `terminalTarget`). */
+export function useWindowTerminal(): WindowTerminal {
+  const provided = useContext(WindowViewContext)?.terminal;
+  const target = useActiveStore((s) => s.terminalTarget);
+  const main = useMemo<WindowTerminal>(() => ({ target, ...MAIN_TERMINAL_ACTIONS }), [target]);
+  return provided ?? main;
+}
+
+/**
+ * 새 창이 쥘 터미널 자리(창 안 상태). 열 때 그 자리의 관문 카드를 내리는 것은 메인과 같다 — 그 터미널을 연 것이
+ * 곧 관문에 응한 것이다(`appStore.set` 주석). 스토어의 `terminalTarget` 은 건드리지 않는다(메인 창의 자리다).
+ */
+export function useLocalTerminal(): WindowTerminal {
+  const [target, setTarget] = useState<TerminalTarget | null>(null);
+  const open = useCallback((next: TerminalTarget) => {
+    // 같은 자리를 다시 누르면 그대로 둔다 — 새 객체로 갈아 끼우면 의존성이 같아도 구독자가 다시 돈다.
+    setTarget((cur) => (cur && cur.agentAccountId === next.agentAccountId && cur.channelId === next.channelId
+      && cur.threadRootId === next.threadRootId ? cur : next));
+    const st = useActiveStore.getState();
+    const gates = st.gates.filter((g) => !(g.agentAccountId === next.agentAccountId
+      && g.channelId === next.channelId && g.threadRootId === next.threadRootId));
+    if (gates.length !== st.gates.length) st.set({ gates });
+  }, []);
+  const close = useCallback(() => setTarget(null), []);
+  return useMemo(() => ({ target, open, close }), [target, open, close]);
 }
 
 /** 메인 창인가 — 메인에만 있는 것(이력·뒤로 가기·사이드바)을 가를 때. */

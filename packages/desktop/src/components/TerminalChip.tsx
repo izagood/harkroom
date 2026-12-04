@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import type { AccountView, MessageRow } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
+import { useWindowTerminal } from '../state/windowView';
 import { useT } from '../i18n/useT';
 import { useLocalLane } from '../lib/localLanes';
 
@@ -34,7 +35,8 @@ export function TerminalChip({ account, message, variant = 'chip' }: {
   variant?: 'chip' | 'primary' | 'secondary';
 }) {
   const me = useActiveStore((s) => s.me);
-  const set = useActiveStore((s) => s.set);
+  // 누른 칩이 선 **창의** 터미널 자리 — 새 창 안 칩은 그 창에 연다(`useWindowTerminal`).
+  const terminal = useWindowTerminal();
   // 훅은 아래 두 `return null` 보다 먼저여야 한다.
   const t = useT();
   // API 키로 도는 에이전트(이 맥 설정)는 아직 터미널을 못 연다(designer v3 ⑥) — 문은 그리되 꺼 두고 까닭을 단다.
@@ -66,15 +68,13 @@ export function TerminalChip({ account, message, variant = 'chip' }: {
 
   return (
     <button
-      onClick={() => set({
-        terminalTarget: {
-          agentAccountId: account.id,
-          channelId: message.channelId,
-          // #98 앵커식: 채널 최상위 멘션(threadRootId 가 null)은 그 메시지 자신이 스레드
-          // 루트다. 러너(agent/main.ts)가 같은 식으로 세션의 스레드 키를 만들므로,
-          // 여기서 다른 식을 쓰면 패널이 그 세션을 영영 못 찾는다.
-          threadRootId: message.threadRootId ?? message.id,
-        },
+      onClick={() => terminal.open({
+        agentAccountId: account.id,
+        channelId: message.channelId,
+        // #98 앵커식: 채널 최상위 멘션(threadRootId 가 null)은 그 메시지 자신이 스레드
+        // 루트다. 러너(agent/main.ts)가 같은 식으로 세션의 스레드 키를 만들므로,
+        // 여기서 다른 식을 쓰면 패널이 그 세션을 영영 못 찾는다.
+        threadRootId: message.threadRootId ?? message.id,
       })}
       data-testid={variant === 'primary' ? 'terminal-chip-primary' : variant === 'secondary' ? 'terminal-chip-secondary' : undefined}
       className={variant === 'primary'
