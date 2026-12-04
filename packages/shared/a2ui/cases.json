@@ -10858,6 +10858,1146 @@
       ]
     },
     {
+      "name": "checks-regex-safe-bounded-pieces",
+      "note": "v10: regex safe subset — bounded choices (2x2x2) pass",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "^01[016789]-?\\d{3,4}-?\\d{4}$"
+                      }
+                    },
+                    "message": "ok"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-safe-one-unbounded",
+      "note": "v10: regex safe subset — one unbounded repeat passes",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "^[a-z0-9_]+$"
+                      }
+                    },
+                    "message": "ok"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-safe-class-dash-ends",
+      "note": "v10: regex safe subset — dash first/last in a class is literal",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "^[-a-z_.]{1,30}[a-]$"
+                      }
+                    },
+                    "message": "ok"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-safe-noncapture-alt",
+      "note": "v10: regex safe subset — non-capturing group without repeat passes",
+      "valid": true,
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "^(?:ab|cd)\\.x$"
+                      }
+                    },
+                    "message": "ok"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-group-repeat",
+      "note": "v10: regex safe subset — repeat on a group is rejected (nested repetition)",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "^(ab)+$"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-group-repeat-brace",
+      "note": "v10: regex safe subset — brace repeat on a group is rejected",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "^(?:a|b){2}$"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-two-unbounded",
+      "note": "v10: regex safe subset — more than one unbounded repeat is rejected",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "^\\w+@\\w*$"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-choice-budget",
+      "note": "v10: regex safe subset — unbounded + bounded width 21 > 16",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "^\\d+\\d{0,20}$"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-choice-budget-no-unbounded",
+      "note": "v10: regex safe subset — bounded widths 41x41 > 1024",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "^\\d{0,40}x{0,40}$"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-optional-chain",
+      "note": "v10: regex safe subset — 2^11 > 1024",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "^a?a?a?a?a?a?a?a?a?a?a?$"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-lazy",
+      "note": "v10: regex safe subset — repeat after a repeat (lazy) is rejected",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "^a+?$"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-repeat-anchor",
+      "note": "v10: regex safe subset — repeat on an anchor is rejected",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "^*a"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-repeat-over-max",
+      "note": "v10: regex safe subset — brace numbers are 0..=100",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "^a{101}$"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-backref",
+      "note": "v10: regex safe subset — back-reference is rejected",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "^(a)\\1$"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-lookahead",
+      "note": "v10: regex safe subset — lookaround is rejected",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "^(?=a)a$"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-inline-flag",
+      "note": "v10: regex safe subset — inline flags are rejected",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "(?i)abc"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-named-group",
+      "note": "v10: regex safe subset — named groups are rejected",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "(?P<x>a)"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-posix-class",
+      "note": "v10: regex safe subset — nested/POSIX classes are rejected",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "[[:alpha:]]"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-class-setop",
+      "note": "v10: regex safe subset — class set operations are rejected",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "[a-z&&b]"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-class-range-escape",
+      "note": "v10: regex safe subset — class escape as a range end is rejected",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "[\\d-z]"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-unknown-escape",
+      "note": "v10: regex safe subset — escapes outside the safe set are rejected",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "\\p{L}"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "checks-regex-lone-brace",
+      "note": "v10: regex safe subset — unescaped } is rejected",
+      "valid": false,
+      "code": "bad_function",
+      "ui": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s1",
+            "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+          }
+        },
+        {
+          "version": "1.0",
+          "updateComponents": {
+            "surfaceId": "s1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                  "tf"
+                ]
+              },
+              {
+                "id": "tf",
+                "component": "TextField",
+                "label": "Release note",
+                "value": {
+                  "path": "/form/note"
+                },
+                "checks": [
+                  {
+                    "condition": {
+                      "call": "regex",
+                      "args": {
+                        "value": {
+                          "path": "/form/note"
+                        },
+                        "pattern": "a}"
+                      }
+                    },
+                    "message": "bad"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "checks-too-deep",
       "note": "v10: function call nesting <= 4",
       "valid": false,
