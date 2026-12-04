@@ -331,6 +331,72 @@ async fn exec_credential_writes_and_permissions() {
         Err(ComboError::Forbidden)
     ));
 
+    // ⑥′ 순서 — 넣은 줄은 맨 뒤에 서고, 기본으로 정한 줄이 맨 앞(0)이다. 목록은 그 순서로 나온다.
+    let order = |rows: &[Value]| -> Vec<(String, i64, bool)> {
+        rows.iter()
+            .map(|r| {
+                (
+                    r["id"].as_str().unwrap().to_owned(),
+                    r["position"].as_i64().unwrap(),
+                    r["isDefault"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let (_, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
+    assert_eq!(
+        order(&rows),
+        vec![(pool_cred.clone(), 0, true), (key.clone(), 1, false)]
+    );
+    // 순서를 통째로 바꾸면 맨 앞 줄이 기본이 된다(기본은 여전히 하나).
+    xc::set_order(
+        &pool,
+        &member,
+        &s,
+        &bot.id,
+        &[key.clone(), pool_cred.clone()],
+    )
+    .await
+    .unwrap();
+    let (_, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
+    assert_eq!(
+        order(&rows),
+        vec![(key.clone(), 0, true), (pool_cred.clone(), 1, false)]
+    );
+    // 목록의 줄 전부가 아니면(빠짐·목록 밖 줄) 거절하고 아무것도 바꾸지 않는다.
+    for bad in [vec![key.clone()], vec![key.clone(), local.clone()]] {
+        assert!(matches!(
+            xc::set_order(&pool, &member, &s, &bot.id, &bad).await,
+            Err(ComboError::Invalid("credentialIds"))
+        ));
+    }
+    // 소유자가 아닌 사람(관리자여도)은 못 바꾼다.
+    assert!(matches!(
+        xc::set_order(
+            &pool,
+            &admin,
+            &s,
+            &bot.id,
+            &[pool_cred.clone(), key.clone()]
+        )
+        .await,
+        Err(ComboError::Forbidden)
+    ));
+    let (_, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
+    assert_eq!(
+        order(&rows),
+        vec![(key.clone(), 0, true), (pool_cred.clone(), 1, false)]
+    );
+    // 기본 정하기는 그 줄을 맨 앞으로 옮긴다 — 뒤 시험이 기대는 상태(풀 줄이 기본)로 되돌린다.
+    xc::set_default(&pool, &member, &s, &bot.id, &pool_cred)
+        .await
+        .unwrap();
+    let (_, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
+    assert_eq!(
+        order(&rows),
+        vec![(pool_cred.clone(), 0, true), (key.clone(), 1, false)]
+    );
+
     // ⑦ 못 쓰는 줄은 목록에 남고 `usable: false` 다 — 비밀이 지워진 키 줄, 폐기된 오퍼레이터의 풀 줄.
     sqlx::query("delete from secret where id = $1::uuid")
         .bind(&admin_key)

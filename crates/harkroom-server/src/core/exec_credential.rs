@@ -285,15 +285,16 @@ macro_rules! pool_on_assigned_device {
     };
 }
 
-/// 한 에이전트의 허용 목록 — 자격 줄 내용과 `isDefault`. `$3` = 에이전트. 배정 안 된 기기의 풀 줄은 `usable: false` 다.
+/// 한 에이전트의 허용 목록 — 자격 줄 내용과 `isDefault`·`position`(0 이 맨 앞). `$3` = 에이전트. 배정 안 된 기기의 풀 줄은
+/// `usable: false` 다. 줄은 목록 순서로 나온다([`ALLOW_ORDER`]).
 pub const ALLOW_LIST_SQL: &str = concat!(
     "select coalesce(json_agg((",
     credential_json!(),
-    ")::jsonb || jsonb_build_object('isDefault', a.is_default) \
+    ")::jsonb || jsonb_build_object('isDefault', a.is_default, 'position', a.position) \
               || case when c.kind = 'pool' and not ",
     pool_on_assigned_device!("a.agent_id"),
     " then jsonb_build_object('usable', false) else '{}'::jsonb end \
-                order by a.is_default desc, c.name), '[]'::json)::text \
+                order by a.position, a.is_default desc, a.added_at, a.credential_id), '[]'::json)::text \
            from agent_exec_credential a join",
     credential_from!(),
     "on c.id = a.credential_id where a.agent_id = $3::uuid"
@@ -315,8 +316,10 @@ pub const ALLOW_MARK_SQL: &str = concat!(
 /// 서므로(`operator_pools`), 줄이 있다는 것만으로는 기기 주인이 그 풀을 남의 에이전트에 내놓았다는 뜻이 아니다. 배정 안 된
 /// 기기의 풀은 넣어도 턴마다 막힌다. 키·로컬 줄은 에이전트 주인이면 넣는다.
 pub const ALLOW_ADD_SQL: &str = concat!(
-    "insert into agent_exec_credential (agent_id, credential_id, added_by) \
-         select $2::uuid, c.id, $1::uuid from exec_credential c where c.id = $3::uuid \
+    "insert into agent_exec_credential (agent_id, credential_id, added_by, position) \
+         select $2::uuid, c.id, $1::uuid, \
+                coalesce((select max(p.position) + 1 from agent_exec_credential p where p.agent_id = $2::uuid), 0) \
+           from exec_credential c where c.id = $3::uuid \
             and (c.kind <> 'pool' or (exists (select 1 from operator o \
                   where o.id = c.operator_id and o.owner_account_id = $1::uuid) and ",
     pool_on_assigned_device!("$2::uuid"),
@@ -346,6 +349,70 @@ pub const DEFAULT_SET_SQL: &str = concat!(
           where agent_id = $2::uuid and credential_id = $3::uuid and ",
     owns_agent!()
 );
+
+/// 기본 정하기 ③ — 새 기본 줄(`$3`)을 목록 맨 앞으로 옮기고 나머지는 지금 순서 그대로 0 부터 다시 매긴다.
+/// 맨 앞 줄이 기본 자격이라는 약속을 두 칸(`is_default`·`position`)이 같이 지킨다.
+pub const DEFAULT_FRONT_SQL: &str = concat!(
+    "update agent_exec_credential a set position = r.n \
+       from (select credential_id, (row_number() over (order by (credential_id = $3::uuid) desc, \
+                    position, is_default desc, added_at, credential_id) - 1)::integer as n \
+               from agent_exec_credential where agent_id = $2::uuid) r \
+      where a.agent_id = $2::uuid and a.credential_id = r.credential_id and ",
+    owns_agent!()
+);
+
+/// 순서 바꾸기 ① — 그 에이전트의 허용 줄을 잠그고 id 를 읽는다. 소유자가 아니면 한 줄도 안 나온다.
+pub const ORDER_LOCK_SQL: &str = concat!(
+    "select a.credential_id::text from agent_exec_credential a where a.agent_id = $2::uuid and ",
+    owns_agent!(),
+    " order by a.credential_id for update"
+);
+
+/// 순서 바꾸기 ② — 맨 앞이 아닌 줄의 기본 표시를 먼저 내린다(에이전트당 기본은 많아야 하나라, 한 문장으로 바꾸면
+/// 줄을 고치는 순서에 따라 유일 색인에 걸린다). `$3` = 새 순서의 id 배열.
+pub const ORDER_CLEAR_SQL: &str = concat!(
+    "update agent_exec_credential set is_default = false \
+      where agent_id = $2::uuid and is_default and credential_id <> ($3::text[])[1]::uuid and ",
+    owns_agent!()
+);
+
+/// 순서 바꾸기 ③ — 배열 자리대로 `position` 을 0 부터 적고 맨 앞 줄을 기본으로 한다.
+pub const ORDER_SET_SQL: &str = concat!(
+    "update agent_exec_credential a set position = (o.ord - 1)::integer, is_default = (o.ord = 1) \
+       from unnest($3::text[]) with ordinality as o(id, ord) \
+      where a.agent_id = $2::uuid and a.credential_id = o.id::uuid and ",
+    owns_agent!()
+);
+
+/// 한 번에 순서를 바꿀 수 있는 줄 수 — 허용 목록이 이보다 길면 순서 바꾸기는 거절된다.
+pub const ORDER_MAX: usize = 64;
+
+/// 순서 바꾸기 본문 `{ "credentialIds": [uuid, …] }` — 1~[`ORDER_MAX`]개, 겹침 없음. 다른 칸은 받지 않는다.
+pub fn parse_order(body: &Value) -> Result<Vec<String>, ComboError> {
+    const F: &str = "credentialIds";
+    let obj = body.as_object().ok_or(ComboError::Invalid(F))?;
+    if obj.keys().any(|k| k != F) {
+        return Err(ComboError::Invalid("body"));
+    }
+    let arr = obj
+        .get(F)
+        .and_then(Value::as_array)
+        .ok_or(ComboError::Invalid(F))?;
+    if arr.is_empty() || arr.len() > ORDER_MAX {
+        return Err(ComboError::Invalid(F));
+    }
+    let mut ids: Vec<String> = Vec::with_capacity(arr.len());
+    for v in arr {
+        let id = v.as_str().ok_or(ComboError::Invalid(F))?;
+        uuid(id, F)?;
+        let id = id.to_ascii_lowercase();
+        if ids.contains(&id) {
+            return Err(ComboError::Invalid(F));
+        }
+        ids.push(id);
+    }
+    Ok(ids)
+}
 
 // ---------------------------------------------------------------------------------------------
 // 읽기·쓰기
@@ -591,6 +658,54 @@ pub async fn set_default(
     if n == 0 {
         return Err(ComboError::Forbidden);
     }
+    sqlx::query(DEFAULT_FRONT_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .bind(credential_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// 허용 목록의 순서를 통째로 바꾼다 — 맨 앞 줄이 기본 자격이 된다. 에이전트 소유자인 사람만.
+/// `ids` 는 **지금 허용 목록의 줄 전부**여야 한다(빠지거나 목록에 없는 줄이 있으면 `Invalid` — 그 사이 목록이 바뀐 것이다).
+/// 소유자가 아니거나 목록이 비었으면 `Forbidden`. 줄을 더하거나 빼지 않는다.
+pub async fn set_order(
+    pool: &PgPool,
+    account: &Account,
+    auth: &Auth,
+    agent_id: &str,
+    ids: &[String],
+) -> Result<(), ComboError> {
+    let actor = human(account, auth)?;
+    uuid(agent_id, "agentId")?;
+    let mut tx = pool.begin().await?;
+    let have: Vec<String> = sqlx::query_scalar(ORDER_LOCK_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .fetch_all(&mut *tx)
+        .await?;
+    if have.is_empty() {
+        return Err(ComboError::Forbidden);
+    }
+    let mut want = ids.to_vec();
+    want.sort();
+    if want != have {
+        return Err(ComboError::Invalid("credentialIds"));
+    }
+    sqlx::query(ORDER_CLEAR_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .bind(ids)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(ORDER_SET_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .bind(ids)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -601,6 +716,50 @@ mod tests {
     use serde_json::json;
 
     const ID: &str = "00000000-0000-4000-8000-000000000001";
+
+    #[test]
+    fn order_body_is_a_full_list_of_distinct_ids() {
+        const ID2: &str = "00000000-0000-4000-8000-000000000002";
+        assert_eq!(
+            parse_order(&json!({ "credentialIds": [ID2, ID] })).unwrap(),
+            vec![ID2.to_owned(), ID.to_owned()]
+        );
+        for (bad, field) in [
+            (json!([ID]), "credentialIds"),
+            (json!({}), "credentialIds"),
+            (json!({ "credentialIds": [] }), "credentialIds"),
+            (json!({ "credentialIds": [ID, ID] }), "credentialIds"),
+            (json!({ "credentialIds": [ID, "x"] }), "credentialIds"),
+            (json!({ "credentialIds": [ID, 1] }), "credentialIds"),
+            (json!({ "credentialIds": [ID], "isDefault": true }), "body"),
+        ] {
+            assert!(
+                matches!(parse_order(&bad), Err(ComboError::Invalid(f)) if f == field),
+                "{bad}"
+            );
+        }
+        let many: Vec<String> = (0..=ORDER_MAX)
+            .map(|i| format!("00000000-0000-4000-8000-{i:012}"))
+            .collect();
+        assert!(parse_order(&json!({ "credentialIds": many[..ORDER_MAX] })).is_ok());
+        assert!(parse_order(&json!({ "credentialIds": many })).is_err());
+    }
+
+    #[test]
+    fn order_statements_touch_only_the_owners_agent() {
+        // 순서를 고치는 문장은 모두 「그 에이전트의 소유자」 조건을 단다.
+        for sql in [
+            DEFAULT_FRONT_SQL,
+            ORDER_LOCK_SQL,
+            ORDER_CLEAR_SQL,
+            ORDER_SET_SQL,
+        ] {
+            assert!(sql.contains("g.owner_account_id = $1::uuid"), "{sql}");
+            assert!(sql.contains("agent_id = $2::uuid"), "{sql}");
+        }
+        // 넣는 줄은 맨 뒤에 선다.
+        assert!(ALLOW_ADD_SQL.contains("max(p.position) + 1"));
+    }
 
     #[test]
     fn empty_list_is_local_only_when_never_configured() {

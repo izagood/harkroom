@@ -185,6 +185,38 @@ pub async fn set_default(
     allow_done(&st, &parts, &me, action, &agent_id, &credential_id, res).await
 }
 
+/// 허용 목록 순서 바꾸기 — 감사에는 줄 수만 싣는다.
+pub async fn set_order(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path(agent_id): Path<String>,
+    parts: Parts,
+    raw: Bytes,
+) -> Response {
+    if !super::exec_combo::is_human(&me, &auth) {
+        return fail(ComboError::Forbidden);
+    }
+    let ids = match body_json(&raw).and_then(|b| xc::parse_order(&b)) {
+        Ok(v) => v,
+        Err(e) => return fail(e),
+    };
+    match xc::set_order(&st.write, &me, &auth, &agent_id, &ids).await {
+        Ok(()) => {
+            audit(
+                &st,
+                &parts,
+                &me,
+                "exec.credential.order_set",
+                &agent_id,
+                json!({ "count": ids.len() }),
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => fail(e),
+    }
+}
+
 /// `rename` = 쓰기 풀에 [`xc::EXEC_CREDENTIAL_RENAME_PRIVILEGES`] 가 있나. 없으면 이름 바꾸기 길만 붙이지 않는다(405).
 pub fn routes(
     st: ExecComboState,
@@ -202,6 +234,7 @@ pub fn routes(
     }
     let t = t
         .get("/exec/agents/{agentId}/credentials", list_allowed)
+        .put("/exec/agents/{agentId}/credentials/order", set_order)
         .put(
             "/exec/agents/{agentId}/credentials/{credentialId}",
             allow_add,
