@@ -581,6 +581,21 @@ class _CardUiViewState extends State<CardUiView> {
                   )
                 : one(rest[i]),
           ),
+        // B3 — 서버가 실은 안내 칸(글 「승인」 = 이번 한 번 · 위임장 끝남 · 만들 수 없음). 열린 카드에만.
+        if (!_closed)
+          for (final h in grantHints(widget.message.meta))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(
+                switch (h) {
+                  GrantHint.mandateEnded => context.t.cardHintMandateEnded,
+                  GrantHint.threadClosed => context.t.cardHintThreadClosed,
+                  GrantHint.chatOnce => context.t.cardHintChatOnce,
+                },
+                key: Key('card-grant-hint-${h.name}'),
+                style: TextStyle(fontSize: 12, color: context.tokens.fgMuted),
+              ),
+            ),
       ],
     );
   }
@@ -605,16 +620,32 @@ class _CardUiViewState extends State<CardUiView> {
         (s) => BorderSide(color: s.contains(WidgetState.disabled) ? k.border : k.fgSubtle));
     // 가로 List 칸 안에서는 제 폭 — 무한 폭 줄에서 꽉 찬 폭은 깨진다(designer #2796 막힘 2). 범위는 버튼이 놓인 자리에서
     // 읽어야 해서(여기 context 는 카드 뿌리) Builder 로 한 번 감싼다.
-    Widget button(String label, VoidCallback? onPressed, {Key? key, bool outline = false}) => Builder(
+    // n6 — 닫힌 카드에서 고른 버튼(`chosen`)은 꺼져 있어도 흐리게 그리지 않는다(데스크톱 `disabled:opacity-100` 과 같다).
+    // 채운 버튼은 제 색을, 테두리 버튼은 글자 fg·테두리 success(✓ 와 같은 색)를 그대로 둔다.
+    final chosenSide = WidgetStatePropertyAll(BorderSide(color: k.success, width: 1.5));
+    Widget button(String label, VoidCallback? onPressed, {Key? key, bool outline = false, bool chosen = false}) => Builder(
         builder: (context) {
           // tall 은 Size.fromHeight(44) = 폭 무한 최소 크기라 가로 줄에서는 높이만 남긴다.
           final row = A2uiHorizontalScope.of(context);
           final min = row ? const Size(64, 44) : tall;
+          final cs = Theme.of(context).colorScheme;
           return SizedBox(
           width: row ? null : double.infinity,
           child: grant && !outline
-              ? FilledButton(key: key, style: FilledButton.styleFrom(minimumSize: min), onPressed: _busy || _closed ? null : onPressed, child: Text(label))
-              : OutlinedButton(key: key, style: OutlinedButton.styleFrom(minimumSize: min).copyWith(side: outlineSide), onPressed: _busy || _closed ? null : onPressed, child: Text(label)),
+              ? FilledButton(
+                  key: key,
+                  style: chosen
+                      ? FilledButton.styleFrom(minimumSize: min, disabledBackgroundColor: cs.primary, disabledForegroundColor: cs.onPrimary)
+                      : FilledButton.styleFrom(minimumSize: min),
+                  onPressed: _busy || _closed ? null : onPressed,
+                  child: Text(label))
+              : OutlinedButton(
+                  key: key,
+                  style: chosen
+                      ? OutlinedButton.styleFrom(minimumSize: min, disabledForegroundColor: k.fg).copyWith(side: chosenSide)
+                      : OutlinedButton.styleFrom(minimumSize: min).copyWith(side: outlineSide),
+                  onPressed: _busy || _closed ? null : onPressed,
+                  child: Text(label)),
           );
         });
 
@@ -953,7 +984,7 @@ class _CardUiViewState extends State<CardUiView> {
         final chosen = _closed && router.grantIsAnswered(g);
         return button(chosen ? '✓ $label' : label,
             () => _run(() => router.press(c, account: _account), standing: g == 'approve' || g == 'reapprove'),
-            key: Key('card-grant-$g'), outline: !router.grantIsPrimary(g, mandateDown: _mandateDown));
+            key: Key('card-grant-$g'), outline: !router.grantIsPrimary(g, mandateDown: _mandateDown), chosen: chosen);
       case 'AccountSelect':
         if (router.onceAgentId == null) return const SizedBox.shrink();
         final accounts = _accounts;

@@ -8,6 +8,7 @@ import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/models.dart';
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/theme.dart';
+import 'package:harkroom/ui/tokens.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
@@ -198,6 +199,42 @@ void main() {
     expect(_label(tester, 'approve_once'), isNot(startsWith('✓')));
     await tester.pumpWidget(_host(CardUiView(message: _msg(_meta(['approve_mandate', 'deny']), card), origin: 'server_grant', tree: card, api: _api())));
     expect(_label(tester, 'approve'), 'For this mandate');
+  });
+
+  testWidgets('n6: 닫힌 카드의 고른 버튼은 꺼져도 흐리지 않다 — 글자 fg·테두리 success, 안 고른 버튼은 그대로 꺼진 색', (tester) async {
+    final card = _tree(['approve', 'decline', 'approve_once']);
+    final meta = _meta(['approve_new_mandate', 'deny'], ask: {'answeredWith': 'approve_once', 'answeredBy': 'owner-1', 'answeredVia': 'chat'});
+    await tester.pumpWidget(_host(CardUiView(message: _msg(meta, card), origin: 'server_grant', tree: card, api: _api())));
+    const off = {WidgetState.disabled};
+    final chosen = tester.widget<OutlinedButton>(find.byKey(const Key('card-grant-approve_once')));
+    expect(chosen.onPressed, isNull);
+    final k = harkroomTheme(Brightness.light).extension<HarkroomTokens>()!;
+    expect(chosen.style!.foregroundColor!.resolve(off), k.fg);
+    expect(chosen.style!.side!.resolve(off)!.color, k.success);
+    final other = tester.widget<OutlinedButton>(find.byKey(const Key('card-grant-decline')));
+    expect(other.style!.side!.resolve(off)!.color, k.border);
+    expect(other.style!.foregroundColor?.resolve(off), isNot(k.fg));
+  });
+
+  testWidgets('B3: 서버 안내 칸 — 위임장 끝남 + 글 승인 = 이번 한 번, 열린 카드에만', (tester) async {
+    final card = _tree(['approve', 'decline', 'approve_once']);
+    Map<String, Object?> withNotes(Map<String, Object?> notes, {Map<String, Object?> ask = const {}}) {
+      final m = _meta(['approve_new_mandate', 'deny'], ask: ask);
+      return {...m, 'permissionRequest': {...(m['permissionRequest'] as Map<String, Object?>), ...notes}};
+    }
+    await tester.pumpWidget(_host(CardUiView(
+        message: _msg(withNotes({'chatApproves': 'approve_once', 'standingNote': 'mandate_ended'}), card), origin: 'server_grant', tree: card, api: _api()),
+        lang: 'ko'));
+    expect(tester.widget<Text>(find.byKey(const Key('card-grant-hint-mandateEnded'))).data, startsWith('이 스레드의 위임장은 끝났다'));
+    expect(tester.widget<Text>(find.byKey(const Key('card-grant-hint-chatOnce'))).data, '글로 「승인」 = [이번 한 번 머지]');
+    await tester.pumpWidget(_host(CardUiView(
+        message: _msg(withNotes({'standingNote': 'thread_closed', 'chatApproves': 'x'}), card), origin: 'server_grant', tree: card, api: _api())));
+    expect(find.byKey(const Key('card-grant-hint-threadClosed')), findsOneWidget);
+    expect(find.byKey(const Key('card-grant-hint-chatOnce')), findsNothing);
+    // 닫힌 카드에는 없다
+    await tester.pumpWidget(_host(CardUiView(
+        message: _msg(withNotes({'chatApproves': 'approve_once'}, ask: {'answeredWith': 'approve_once'}), card), origin: 'server_grant', tree: card, api: _api())));
+    expect(find.byKey(const Key('card-grant-hint-chatOnce')), findsNothing);
   });
 
   testWidgets('n4: 글 승인 줄 — 누구도 시각도 없으면 꼬리 「 · 」가 없다', (tester) async {

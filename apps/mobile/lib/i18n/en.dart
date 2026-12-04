@@ -1935,6 +1935,12 @@ class StringsEn implements Strings {
 
   @override
   String cardGrantErrOther(String code) => "Couldn't decide: $code";
+  @override
+  String get cardHintChatOnce => 'Replying "approve" in this thread = [Merge just this once]';
+  @override
+  String get cardHintMandateEnded => "This thread's mandate has ended — [Start a mandate on this thread and add] starts a new one";
+  @override
+  String get cardHintThreadClosed => "A mandate can't be started on this thread — only this once can be decided";
 
   @override
   String get cardGrantedOnce => 'Allowed just this once';
