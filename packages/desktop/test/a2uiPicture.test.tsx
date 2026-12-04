@@ -25,6 +25,12 @@ function payload(components: A2uiComponent[]): unknown[] {
   ];
 }
 
+/** v10 그림 — 셋째 메시지(데이터 모델)·입력 칸·{path}/함수 글. 라이브러리 단독 그림이 아니라 CardUi 가 그린다. */
+function usesV10Ui(ui: unknown): boolean {
+  const j = JSON.stringify(ui);
+  return (Array.isArray(ui) && ui.length > 2) || /"component":"(CheckBox|TextField|DateTimeInput|Slider)"/.test(j) || /"text":\{/.test(j);
+}
+
 describe('A2uiPicture — cases.json', () => {
   it('has both valid and invalid cases', () => {
     expect(table.cases.some((c) => c.valid)).toBe(true);
@@ -54,7 +60,9 @@ describe('A2uiPicture — cases.json', () => {
 
   // 누르는 칸(Button·ChoicePicker)이 섞인 그림은 A2uiView 가 CardUi 틀로 보낸다 — A2uiPicture 단독 사례가 아니다.
   const usesPress = (c: UiCase) => /"component":"(Button|ChoicePicker)"/.test(JSON.stringify(c.ui));
-  it.each(table.cases.filter((c) => c.valid && !c.actions && !usesUndrawable(c) && !usesPress(c)).map((c) => [c.name, c] as const))('valid: %s draws', (_n, c) => {
+  // v10(입력·바인딩 글·데이터 모델)도 A2uiView 가 CardUi 로 보낸다 — 보는 사람의 데이터 모델이 거기 산다(a2uiV10.test).
+  const usesV10 = (c: UiCase) => usesV10Ui(c.ui);
+  it.each(table.cases.filter((c) => c.valid && !c.actions && !usesUndrawable(c) && !usesPress(c) && !usesV10(c)).map((c) => [c.name, c] as const))('valid: %s draws', (_n, c) => {
     const { container } = render(<A2uiPicture ui={c.ui as unknown[]} />);
     expect(screen.queryByTestId('a2ui-rejected')).toBeNull();
     expect(screen.getByTestId('a2ui-picture')).toBeTruthy();
@@ -169,7 +177,8 @@ describe('A2uiPicture — layout rules', () => {
   });
 
   // security B1: 메시지 `ui` 는 언제나 에이전트 층이다. 서버 전용 컴포넌트가 섞이면 모양이 맞아도 트리 전체가 거절 상자다.
-  it.each(['GrantButton', 'ScopeList', 'AccountSelect', 'TextField', 'BundleRow'] as const)('a server-only %s in a message ui is the named box, no button', (name) => {
+  // TextField 는 v10 부터 에이전트 층 입력이다({path} 없는 답 칸 꼴은 bad_binding 거절 — cases.json).
+  it.each(['GrantButton', 'ScopeList', 'AccountSelect', 'BundleRow'] as const)('a server-only %s in a message ui is the named box, no button', (name) => {
     const c = table.cases.find((x) => x.name === `agent-refuses-${name.toLowerCase()}`);
     expect(c?.code).toBe('unsupported');
     expect(judgeUi(c?.ui)).toMatchObject({ ok: false, code: 'unsupported', unknownComponent: name });
@@ -194,7 +203,7 @@ describe('A2uiPicture — layout rules', () => {
 
 // 판정이 둘이다(우리 계약 → @a2ui/web_core 처리기). 계약이 받는 견본은 라이브러리도 받아야 한다.
 describe('A2uiPicture — @a2ui library agrees with cases.json', () => {
-  it.each(table.cases.filter((c) => c.valid && !c.actions).map((c) => [c.name, c] as const))('library accepts: %s', (_n, c) => {
+  it.each(table.cases.filter((c) => c.valid && !c.actions && !usesV10Ui(c.ui)).map((c) => [c.name, c] as const))('library accepts: %s', (_n, c) => {
     const r = loadIntoLibrary(c.ui as HarkroomUiPayload);
     expect(r.ok).toBe(true);
   });
