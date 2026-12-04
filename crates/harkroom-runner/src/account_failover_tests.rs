@@ -202,3 +202,99 @@ fn marks_clear_attention_only_when_delivered() {
         }
     );
 }
+
+/// 시험용 읽기 — 글자가 그대로 epoch ms 숫자다. 숫자가 아니면 못 읽은 것.
+fn ms_text(t: &str, _now: f64) -> Option<f64> {
+    t.parse().ok()
+}
+
+fn quota(account: &str, resets_at: Option<&str>) -> AccountFailure {
+    AccountFailure {
+        account: Some(account.into()),
+        kind: AccountFailureKind::Quota,
+        resets_at: resets_at.map(str::to_string),
+    }
+}
+
+fn quota_of(resets_at: Option<&str>) -> FailureOf {
+    FailureOf {
+        kind: AccountFailureKind::Quota,
+        resets_at: resets_at.map(str::to_string),
+    }
+}
+
+#[test]
+fn pool_limit_picks_the_earliest_known_reset_of_an_all_quota_lane() {
+    let trail = [
+        quota("a", Some("5000")),
+        quota("b", Some("3000")),
+        quota("c", None),
+        quota("d", Some("7pm?")),
+    ];
+    let last = quota_of(Some("7pm?"));
+    assert_eq!(
+        pool_limit_until_ms(true, &trail, Some(&last), 1000.0, &ms_text),
+        Some(3000)
+    );
+    // 계정이 하나뿐인 풀은 흔적이 비어 있다 — 축을 끝낸 오류가 전부다.
+    assert_eq!(
+        pool_limit_until_ms(true, &[], Some(&quota_of(Some("4000"))), 1000.0, &ms_text),
+        Some(4000)
+    );
+}
+
+#[test]
+fn pool_limit_is_not_reported_without_a_server_pool_a_known_future_time_or_full_quota() {
+    let trail = [quota("a", Some("5000")), quota("b", Some("3000"))];
+    let last = quota_of(Some("3000"));
+    // 서버가 고른 풀이 아니다.
+    assert_eq!(
+        pool_limit_until_ms(false, &trail, Some(&last), 1000.0, &ms_text),
+        None
+    );
+    // 풀리는 때를 하나도 읽지 못했다.
+    let unknown = [quota("a", None), quota("b", Some("soon"))];
+    assert_eq!(
+        pool_limit_until_ms(true, &unknown, Some(&quota_of(None)), 1000.0, &ms_text),
+        None
+    );
+    assert_eq!(
+        pool_limit_until_ms(true, &[], Some(&quota_of(None)), 1000.0, &ms_text),
+        None
+    );
+    // 가장 이른 때가 지금보다 뒤가 아니다(같아도 아니다).
+    assert_eq!(
+        pool_limit_until_ms(true, &trail, Some(&last), 3000.0, &ms_text),
+        None
+    );
+    assert_eq!(
+        pool_limit_until_ms(true, &trail, Some(&last), 2999.0, &ms_text),
+        Some(3000)
+    );
+    // 축이 계정 탓이 아닌 오류로 끝났다 · 한도가 아닌 칸이 섞였다 — 풀 소진이 아니다.
+    assert_eq!(
+        pool_limit_until_ms(true, &trail, None, 1000.0, &ms_text),
+        None
+    );
+    let gate = FailureOf {
+        kind: AccountFailureKind::Gate,
+        resets_at: None,
+    };
+    assert_eq!(
+        pool_limit_until_ms(true, &trail, Some(&gate), 1000.0, &ms_text),
+        None
+    );
+    let mixed = [
+        quota("a", Some("5000")),
+        AccountFailure {
+            account: Some("b".into()),
+            kind: AccountFailureKind::Credential,
+            resets_at: None,
+        },
+        quota("c", Some("3000")),
+    ];
+    assert_eq!(
+        pool_limit_until_ms(true, &mixed, Some(&last), 1000.0, &ms_text),
+        None
+    );
+}

@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::account_assign::ClaudeAccount;
 use crate::account_failover::{
-    AccountFailure, AccountFailureClass, AttemptEnd, Mark, marks_after, switch_log_line,
+    AccountFailure, AccountFailureClass, AttemptEnd, FailureOf, Mark, marks_after, switch_log_line,
     with_account_failover,
 };
 use crate::mention_admit::Launch;
@@ -67,6 +67,15 @@ pub trait RunDeps<E>: SettleDeps {
     fn auth(&mut self, account: &ClaudeAccount, mark: Mark);
     /// 계정 축 흔적 — 이어지는 실패 통지(`fail`)에 붙일 몫(정본 `withAccountTrail`·`accountTrailReason`). 축을 넘긴 적 없으면 빈 것.
     fn account_trail(&mut self, trail: &[AccountFailure]);
+    /// 계정 축이 계정 탓 실패로 끝났다(R4) — 전부 한도였으면 서버에 풀 한도를 한 번 알릴 자리. `last` 는 축을 끝낸 오류의
+    /// 판정이다. 최선 노력이라 결과를 돌려주지 않는다 — 이 턴의 결말은 알림과 무관하다. 기본은 아무것도 하지 않는다.
+    fn pool_exhausted(
+        &mut self,
+        _trail: &[AccountFailure],
+        _last: Option<&FailureOf>,
+        _mention_id: &str,
+    ) {
+    }
     /// 계정 축 소진 뒤, 통지보다 먼저(정본 `noticeHarnessLogin` → `exitIfUnrecoverable` — 물러날 수 있다).
     fn before_fail(&mut self, err: &E, mention_id: &str);
     /// 정본 `.finally` 의 자리 놓기와 감시 끝.
@@ -249,6 +258,8 @@ where
         deps.log(&format!("  {mention_id} 계정 축 소진: {line}"));
     }
     deps.account_trail(trail);
+    // 풀 한도 알림(R4) — 축이 끝난 바로 이 자리에서 한 번. 판정은 `pool_limit_until_ms`, 실패해도 결말은 그대로다.
+    deps.pool_exhausted(trail, err.account_failure().as_ref(), mention_id);
     err.into_turn_end()
 }
 
