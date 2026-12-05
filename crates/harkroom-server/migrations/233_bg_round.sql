@@ -30,6 +30,7 @@ alter table inbox add constraint inbox_reason_check
                     'delegation_update', 'ui_action', 'bg_round'));
 
 -- 회차 글을 세운다: 시스템 채널(없으면 만든다, 멤버 = 에이전트·소유자) → 뿌리 글(kind system, lane work) → inbox.
+-- meta.bgRound 에 회차 id·종류·날·입력을 싣는다 — 러너가 bg.claim 없이 이 글만 보고 지금 bg 프롬프트를 짓는다(R3).
 -- 이미 글이 있으면 그 글 id 를 돌려준다(멱등). queued 가 아닌 회차는 세우지 않는다(null).
 create function bg_round_open(p_job uuid) returns uuid
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -62,7 +63,7 @@ begin
   values (ch, j.account_id,
           '기억 정리 회차 ' || to_char(j.day, 'YYYY-MM-DD') || ' (' || j.kind || ')',
           'system', 'work',
-          jsonb_build_object('bgRound', jsonb_build_object('jobId', j.id, 'kind', j.kind)))
+          jsonb_build_object('bgRound', jsonb_build_object('jobId', j.id, 'kind', j.kind, 'day', j.day, 'input', j.input)))
   returning id into msg;
   update bg_job set message_id = msg where id = j.id;
   insert into inbox (account_id, message_id, reason) values (j.account_id, msg, 'bg_round');

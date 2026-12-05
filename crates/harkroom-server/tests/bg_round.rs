@@ -25,7 +25,7 @@ async fn inbox_read(p: &PgPool, msg: &str) -> bool {
 
 async fn new_job(p: &PgPool, agent: &str, day_offset: i32) -> String {
     sqlx::query_scalar(
-        "insert into bg_job (account_id, kind, day, not_before) values ($1::uuid, 'cleanup', current_date - $2, now()) returning id::text",
+        "insert into bg_job (account_id, kind, day, not_before, input) values ($1::uuid, 'cleanup', current_date - $2, now(), '{\"reasons\":[\"writes\"]}') returning id::text",
     )
     .bind(agent)
     .bind(day_offset)
@@ -114,6 +114,15 @@ async fn bg_round_moves_by_lease_report_and_sweep() {
         (kind.as_str(), lane.as_deref(), root, sys.as_deref()),
         ("system", Some("work"), None, Some(agent.as_str()))
     );
+    let meta: serde_json::Value =
+        sqlx::query_scalar("select meta->'bgRound' from message where id = $1::uuid")
+            .bind(&m1)
+            .fetch_one(&p)
+            .await
+            .unwrap();
+    assert_eq!(meta["jobId"], serde_json::json!(j1));
+    assert_eq!(meta["kind"], "cleanup");
+    assert_eq!(meta["input"]["reasons"], serde_json::json!(["writes"]));
     let members: Vec<String> = sqlx::query_scalar(
         "select cm.account_id::text from channel_member cm join message m on m.channel_id = cm.channel_id where m.id = $1::uuid order by 1",
     )
