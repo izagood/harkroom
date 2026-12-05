@@ -134,6 +134,34 @@ fn non_utterance(m: &Value) -> bool {
     s(m, "kind").is_some_and(|k| NON_UTTERANCE_KINDS.contains(&k))
 }
 
+/// s367 A — 자기 조각(자기 쪼개기)의 결말로 깬 턴의 `<your-task>`. 앵커 글은 「닫힌 조각의 지시」라서 그대로 할 일로 실으면
+/// 턴이 그 조각을 다시 하고 보고를 또 낸다. 지시 대신 이 글을 싣는다.
+pub const SELF_PIECE_SETTLED_TASK: &str = "(네가 스스로 나눈 조각이 끝나서 깬 턴이다. 그 조각의 지시는 **이미 끝난 일**이라 할 일로 싣지 않는다 — \
+     조각을 다시 하지 말고 조각 보고를 다시 내지도 마라. 조각의 결과는 이 스레드에 올라온 조각 보고에 있다. \
+     그것을 읽고 **이 스레드에서 위로부터 받은 일**(「이 스레드의 위임」의 넘겨받은 일, 없으면 너를 처음 부른 글)을 종합해 그 일의 결과를 한 번만 내라. \
+     아직 열린 조각이 남아 있으면 종합 결과를 내지 말고 그 조각의 결말을 기다린다)";
+/// 그 턴에서 앵커 글(끝난 조각의 지시)이 대화에 보일 때의 표시 — 「← 너를 부른 글」 대신.
+pub const SELF_PIECE_LINE_NOTE: &str = "끝난 네 조각의 지시 — 할 일이 아니다, 다시 하지 마라";
+
+/// 「자기 조각의 결말로 깬 턴」인가 — 결말 요약이 있고, 앵커 글(닫힌 위임의 위임 글)을 **내가 썼고**, 결말 항목(담당)이
+/// **전부 나**일 때만. 남에게 넘긴 위임의 결말 턴(담당에 남이 하나라도 있다)과 내 handle 을 모르는 턴은 예전 그대로다.
+fn self_piece_settled(o: &TurnPromptInput<'_>, anchor: Option<&Value>) -> bool {
+    let (Some(d), Some(a)) = (o.delegation, anchor) else {
+        return false;
+    };
+    let Some(me) = o.handles.get(o.me_id).filter(|h| !h.is_empty()) else {
+        return false;
+    };
+    let me = me.to_lowercase();
+    let items = d.get("items").and_then(Value::as_array);
+    s(a, "authorId") == Some(o.me_id)
+        && items.is_some_and(|i| {
+            !i.is_empty()
+                && i.iter()
+                    .all(|x| s(x, "handle").is_some_and(|h| h.to_lowercase() == me))
+        })
+}
+
 fn has_attachments(m: &Value) -> bool {
     m.get("attachments")
         .and_then(Value::as_array)
@@ -298,10 +326,16 @@ pub fn build_turn_prompt(o: &TurnPromptInput<'_>) -> TurnPrompt {
         thread_root_id: o.thread_root_id,
         me_handle,
     };
+    let self_piece = self_piece_settled(o, mention_row);
     let anchor_lines: Vec<String> = mention_row
         .map(|r| {
             vec![format!(
-                "(너를 부른 글: harkroom://message/{} · seq {}{})",
+                "({}: harkroom://message/{} · seq {}{})",
+                if self_piece {
+                    "끝난 조각의 지시(할 일 아님)"
+                } else {
+                    "너를 부른 글"
+                },
                 s(r, "id").unwrap_or(""),
                 seq(r),
                 after_mine(seq(r))
@@ -323,7 +357,11 @@ pub fn build_turn_prompt(o: &TurnPromptInput<'_>) -> TurnPrompt {
     let mut lines = omitted_lines;
     lines.extend(stale_lines);
     for m in shown {
-        let note = line_note(m, &note_ctx);
+        let note = if self_piece && s(m, "id") == o.mention_id {
+            Some(SELF_PIECE_LINE_NOTE.to_owned())
+        } else {
+            line_note(m, &note_ctx)
+        };
         lines.push(render_line(m, handles, note.as_deref()));
     }
 
@@ -439,7 +477,11 @@ pub fn build_turn_prompt(o: &TurnPromptInput<'_>) -> TurnPrompt {
     if let Some(t) = task {
         task_lines.push("<your-task>".to_owned());
         task_lines.extend(bundled_lines);
-        task_lines.push(neutralize_for_prompt(&render_line(t, handles, None)));
+        task_lines.push(if self_piece {
+            SELF_PIECE_SETTLED_TASK.to_owned()
+        } else {
+            neutralize_for_prompt(&render_line(t, handles, None))
+        });
         task_lines.push("</your-task>".to_owned());
         task_lines.extend(anchor_lines);
         task_lines.push(String::new());
