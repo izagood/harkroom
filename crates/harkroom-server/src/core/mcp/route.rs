@@ -117,9 +117,23 @@ pub async fn handle(
     let runner = super::bg_claim::runner(has_operator, &parts.headers);
     // P6-2c: 오퍼레이터가 잰 「정확한 명령」 파일 해시(TS `req.operator ? parseCommandFilesHeader(...) : null`).
     let command_files = command_files_header(has_operator, &parts.headers);
+    // 회차 글(R1 — 정리 회차를 보통 턴으로): cause 가 그 에이전트 회차의 뿌리 글이면 이 요청은 회차다 — `bg:<id>` 헤더와 같은 문지기
+    // (허용 목록·쓰기 상한·run_id)를 탄다. 찾지 못했으면(DB 오류) 보통 턴으로 열지 않고 닫는다.
+    let round_job = match (has_operator, cause.as_deref()) {
+        (true, Some(c)) if !bg_cause(&parts.headers) => {
+            match round_job_of(&pool, &me.id, c).await {
+                Ok(j) => j,
+                Err(_) => return json(StatusCode::SERVICE_UNAVAILABLE, ROUND_LOOKUP_FAILED),
+            }
+        }
+        _ => None,
+    };
+    let round_root = round_job.as_ref().and(cause.clone());
     let bg_job = (has_operator && bg_cause(&parts.headers))
         .then(|| bg_job_id(&parts.headers))
-        .flatten();
+        .flatten()
+        .or_else(|| round_job.clone());
+    let round_cause_header = round_job.as_ref().map(|j| format!("bg:{j}"));
     let tools = |tool: &'static str, args: serde_json::Value| -> AnswerFut {
         let bg_job = bg_job.clone();
         let (pool, me, cause, turn, writes, command_files) = (
@@ -131,6 +145,29 @@ pub async fn handle(
             command_files.clone(),
         );
         Box::pin(async move {
+            // 백그라운드 회차의 기억 쓰기 — 상한 예약·변경 기록을 감싼다. 다른 답보다 먼저 본다(회차 글 cause 는 uuid 라 보통 쓰기 길이 먼저 집을 수 있다). 권한이 없으면 답하지 않는다(감싸기 없이 쓰지 않는다).
+            if let Some(job) = bg_job
+                .as_deref()
+                .filter(|_| super::bg_write::is_write(tool))
+            {
+                let (mem, body, bg) = (
+                    writes.memory.as_ref()?,
+                    writes.memory_body.as_ref()?,
+                    writes.bg_write.as_ref()?,
+                );
+                return super::bg_write::answer(
+                    &pool,
+                    mem,
+                    body,
+                    bg,
+                    &me,
+                    job,
+                    turn.as_deref(),
+                    tool,
+                    &args,
+                )
+                .await;
+            }
             if tool == "turn.cancel" {
                 if !writes.relay_moved {
                     return None;
@@ -303,29 +340,6 @@ pub async fn handle(
             {
                 return r;
             }
-            // 백그라운드 회차의 기억 쓰기 — 상한 예약·변경 기록을 감싼다. 권한이 없으면 답하지 않는다(감싸기 없이 쓰지 않는다).
-            if let Some(job) = bg_job
-                .as_deref()
-                .filter(|_| super::bg_write::is_write(tool))
-            {
-                let (mem, body, bg) = (
-                    writes.memory.as_ref()?,
-                    writes.memory_body.as_ref()?,
-                    writes.bg_write.as_ref()?,
-                );
-                return super::bg_write::answer(
-                    &pool,
-                    mem,
-                    body,
-                    bg,
-                    &me,
-                    job,
-                    turn.as_deref(),
-                    tool,
-                    &args,
-                )
-                .await;
-            }
             // 회차의 정리 임대는 회차 시한까지만.
             let args = if bg_job.is_some() && tool == "memory.lease" {
                 super::bg_write::lease_args(args)
@@ -365,13 +379,16 @@ pub async fn handle(
         leak: writes.leak.as_deref(),
         agent_id: &me.id,
         operator_id: auth.operator.as_ref().map(|o| o.id.as_str()),
-        bg_cause: has_operator && bg_cause(&parts.headers),
+        bg_cause: has_operator && (bg_cause(&parts.headers) || round_job.is_some()),
         bg_pool: writes.bg_complete.as_ref(),
         bg_write: writes.bg_write.is_some(),
-        cause_header: parts
-            .headers
-            .get("x-harkroom-cause")
-            .and_then(|v| v.to_str().ok()),
+        cause_header: round_cause_header.as_deref().or_else(|| {
+            parts
+                .headers
+                .get("x-harkroom-cause")
+                .and_then(|v| v.to_str().ok())
+        }),
+        round_root: round_root.as_deref(),
         presence: writes.presence.get(),
         switches: writes.switches,
         read_pool: Some(&pool),
@@ -492,6 +509,21 @@ pub fn bg_cause(headers: &axum::http::HeaderMap) -> bool {
     v.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("bg:")) && is_uuid(&v[3..])
 }
 
+const ROUND_LOOKUP_FAILED: &str = r#"{"error":{"code":"bg_round_lookup_failed","message":"could not tell whether this turn is a background round"}}"#;
+
+/// cause 글이 이 에이전트 회차의 뿌리 글이면 그 회차 id(마이그 233 `bg_round_job`, SECURITY DEFINER — bg_job 칸 GRANT 가 늘지 않는다).
+pub async fn round_job_of(
+    pool: &sqlx::PgPool,
+    agent: &str,
+    cause: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, Option<String>>("select bg_round_job($1::uuid, $2::uuid)::text")
+        .bind(agent)
+        .bind(cause)
+        .fetch_one(pool)
+        .await
+}
+
 /// [`bg_cause`] 가 참인 헤더의 회차 id(소문자).
 fn bg_job_id(headers: &axum::http::HeaderMap) -> Option<String> {
     let v = headers.get("x-harkroom-cause")?.to_str().ok()?;
@@ -536,7 +568,9 @@ pub struct Pre<'a> {
     pub bg_pool: Option<&'a sqlx::PgPool>,
     /// 회차의 기억 쓰기를 Rust 가 답하는가([`super::bg_write`]).
     pub bg_write: bool,
-    /// cause 헤더 글자(`bg_cause` 가 참일 때 `bg:<uuid>`).
+    /// 회차 글 cause 로 온 회차면 그 뿌리 글 id — 그 스레드에 한해 `message.report` 를 연다(D3: 보고 글이 회차를 닫는다).
+    pub round_root: Option<&'a str>,
+    /// cause 헤더 글자(`bg_cause` 가 참일 때 `bg:<uuid>`). 회차 글 cause 면 서버가 지은 `bg:<회차 id>`.
     pub cause_header: Option<&'a str>,
     /// P2 — 있으면 입장 확인을 Rust 가 끝까지 한다([`local_admit`]). 없으면 TS `/mcp/admit`.
     pub presence: Option<&'a std::sync::Arc<crate::core::relay_live::PresenceMark>>,
@@ -618,6 +652,7 @@ impl Pre<'static> {
         bg_pool: None,
         bg_write: false,
         cause_header: None,
+        round_root: None,
         presence: None,
         switches: AdmitSwitches {
             delegation_v2: None,
@@ -684,7 +719,16 @@ async fn pre_admit(
             return Ok(Some(err.to_string()));
         }
     }
-    if pre.bg_cause && !BG_ALLOWED_TOOLS.contains(&tool) {
+    if pre.bg_cause && tool == "message.report" {
+        let root = args.get("threadRootId").and_then(serde_json::Value::as_str);
+        if pre.round_root.is_none() || root != pre.round_root {
+            let err = serde_json::json!({ "error": {
+                "code": "bg_report_not_round_thread",
+                "message": "회차 보고는 그 회차 스레드에만 쓸 수 있다",
+            }});
+            return Ok(Some(err.to_string()));
+        }
+    } else if pre.bg_cause && !BG_ALLOWED_TOOLS.contains(&tool) {
         let err = serde_json::json!({ "error": {
             "code": "bg_tool_not_allowed",
             "message": format!("백그라운드 회차에서는 {tool} 을 쓸 수 없다"),
@@ -1150,6 +1194,7 @@ mod tests {
             bg_pool: None,
             bg_write: false,
             cause_header: None,
+            round_root: None,
             presence: None,
             switches: AdmitSwitches::default(),
             read_pool: None,
@@ -1160,6 +1205,62 @@ mod tests {
         assert!(!admit_refused("bg.complete", &pre(true, false), &none));
         assert!(admit_refused("bg.complete", &pre(false, false), &none));
         assert!(!admit_refused("message.read", &pre(true, true), &none));
+    }
+
+    #[tokio::test]
+    async fn round_report_only_in_round_thread() {
+        let pre = |root: Option<&'static str>| Pre {
+            leak: None,
+            agent_id: "a",
+            operator_id: Some("o"),
+            bg_cause: true,
+            bg_pool: None,
+            bg_write: false,
+            cause_header: Some("bg:00000000-0000-4000-8000-000000000001"),
+            round_root: root,
+            presence: None,
+            switches: AdmitSwitches::default(),
+            read_pool: None,
+        };
+        let h = axum::http::HeaderMap::new();
+        let root = "00000000-0000-4000-8000-0000000000aa";
+        let code = |r: Option<String>| {
+            r.and_then(|s| {
+                serde_json::from_str::<serde_json::Value>(&s).ok()?["error"]["code"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+        };
+        // 회차 스레드의 보고는 통과한다.
+        let ok = pre_admit(
+            &pre(Some(root)),
+            &h,
+            "message.report",
+            &serde_json::json!({ "threadRootId": root }),
+        )
+        .await;
+        assert_eq!(ok.map(code), Ok(None));
+        // 다른 스레드·스레드 없음·옛 `bg:` 회차(뿌리 글 없음)는 막는다.
+        for (p, args) in [
+            (
+                pre(Some(root)),
+                serde_json::json!({ "threadRootId": "00000000-0000-4000-8000-0000000000bb" }),
+            ),
+            (pre(Some(root)), serde_json::json!({})),
+            (pre(None), serde_json::json!({ "threadRootId": root })),
+        ] {
+            let r = pre_admit(&p, &h, "message.report", &args).await;
+            assert_eq!(r.map(code), Ok(Some("bg_report_not_round_thread".into())));
+        }
+        // 그 밖의 쓰기 도구는 회차 글 cause 여도 지금처럼 막는다.
+        let r = pre_admit(
+            &pre(Some(root)),
+            &h,
+            "message.post",
+            &serde_json::json!({ "threadRootId": root }),
+        )
+        .await;
+        assert_eq!(r.map(code), Ok(Some("bg_tool_not_allowed".into())));
     }
 
     #[test]
