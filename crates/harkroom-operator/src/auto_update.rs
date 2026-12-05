@@ -9,10 +9,14 @@
 //!   않고 새 판이 있다는 줄만 찍는다(`--auto-update` 로 「다시 띄워 주는 것이 있다」고 알려 주면 바꾼다).
 //! - 도는 턴이 없을 때 바꾼다. 오래 비지 않으면 그때 바꾼다 — 러너는 오퍼레이터 재시작에 죽지 않는다.
 //! - 새 판이 뜨자마자 죽기를 되풀이하면 보관본(`.prev`)으로 되돌리고 그 판은 건너뛴다.
-use std::collections::BTreeMap;
+//! - 단계마다 서버에 `upgrade.progress` 를 낸다(받기·검증·풀기·재기동·성공·실패·되돌림). 재기동을 넘는 것(성공·되돌림)은
+//!   상태 파일의 쪽지(`notes`)로 남겨 **다시 뜬 프로세스**가 서버에 붙은 뒤에 낸다. 실패 까닭은 정해 둔 낱말뿐이다 —
+//!   오류 글(경로·주소가 섞일 수 있다)은 이 기기의 로그에만 남긴다.
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use harkroom_proto::p2::OperatorToServerFrame;
 use serde_json::{Value, json};
 
 use crate::update;
@@ -36,6 +40,10 @@ const IDLE_TICKS: u32 = 2;
 const HEALTHY_AFTER_S: u64 = 10 * 60;
 /// 건강해지기 전에 이만큼 다시 뜨면 되돌린다.
 const MAX_STARTS: u64 = 3;
+/// 다시 뜬 뒤 이만큼 버틴 다음에 쪽지(성공·되돌림)를 서버에 낸다 — 뜨자마자 죽는 판이 「성공」을 내지 않게.
+const REPORT_AFTER_S: u64 = 60;
+/// 재기동 프레임을 큐에 넣은 뒤 링크가 내보낼 틈.
+const RESTART_GRACE: Duration = Duration::from_secs(2);
 const STATE_FILE: &str = ".harkroom-update-state.json";
 const STATE_MAX_BYTES: u64 = 4 * 1024;
 
@@ -109,6 +117,64 @@ pub fn mode_for(args: &[String], app_launched: bool) -> Mode {
 pub struct State {
     pub pending: Option<Pending>,
     pub skip: Option<String>,
+    /// 다시 뜬 프로세스가 서버에 낼 쪽지 — 인스턴스마다 하나(마지막 것).
+    pub notes: BTreeMap<String, Note>,
+}
+
+/// 실패 까닭 — 서버에 가는 글은 이 낱말들뿐이다(소유자의 설정 화면에 보인다).
+pub const ERR_DOWNLOAD: &str = "download failed";
+pub const ERR_VERIFY: &str = "file size or sha256 mismatch";
+pub const ERR_SIGNATURE: &str = "manifest signature or format invalid";
+pub const ERR_INSTALL: &str = "install or self-check failed";
+pub const ERR_ROLLBACK: &str = "rollback failed";
+const ERRORS: &[&str] = &[
+    ERR_DOWNLOAD,
+    ERR_VERIFY,
+    ERR_SIGNATURE,
+    ERR_INSTALL,
+    ERR_ROLLBACK,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteStage {
+    /// 새 판으로 바꿨다 — 그 판으로 다시 떠서 붙으면 `healthy`.
+    Healthy,
+    /// 새 판(`to`)이 버티지 못해 `from` 으로 되돌렸다.
+    RolledBack,
+    /// 되돌리지 못했다 등 — `error` 가 까닭.
+    Failed,
+}
+
+impl NoteStage {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Healthy => "healthy",
+            Self::RolledBack => "rolled_back",
+            Self::Failed => "failed",
+        }
+    }
+    fn parse(s: &str) -> Option<Self> {
+        [Self::Healthy, Self::RolledBack, Self::Failed]
+            .into_iter()
+            .find(|k| k.wire() == s)
+    }
+}
+
+/// 재기동을 넘겨 전할 한 줄. `from` 은 앞 판, `to` 는 새 판이다(되돌림이면 `to` 가 되돌려진 판).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub stage: NoteStage,
+    pub from: String,
+    pub to: String,
+    pub error: Option<&'static str>,
+}
+
+const NOTES_MAX: usize = 8;
+
+fn put_note(notes: &mut BTreeMap<String, Note>, instance: &str, note: Note) {
+    if notes.len() < NOTES_MAX || notes.contains_key(instance) {
+        notes.insert(instance.to_string(), note);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,9 +231,35 @@ pub fn parse_state(text: &str) -> State {
                 .unwrap_or_default(),
         })
     })();
+    let notes = v
+        .get("notes")
+        .and_then(Value::as_object)
+        .map(|m| {
+            m.iter()
+                .filter(|(k, _)| instance_key_ok(k))
+                .filter_map(|(k, n)| {
+                    Some((
+                        k.clone(),
+                        Note {
+                            stage: NoteStage::parse(n.get("stage")?.as_str()?)?,
+                            from: version_field(n.get("from")?)?,
+                            to: version_field(n.get("to")?)?,
+                            // 정해 둔 낱말만 받는다 — 파일에 적힌 다른 글은 서버로 가지 않는다.
+                            error: n
+                                .get("error")
+                                .and_then(Value::as_str)
+                                .and_then(|e| ERRORS.iter().copied().find(|k| *k == e)),
+                        },
+                    ))
+                })
+                .take(NOTES_MAX)
+                .collect()
+        })
+        .unwrap_or_default();
     State {
         pending,
         skip: v.get("skip").and_then(version_field),
+        notes,
     }
 }
 
@@ -177,6 +269,9 @@ pub fn state_json(s: &State) -> String {
             "from": p.from, "to": p.to, "runner": p.runner, "starts": p.starts,
         })),
         "skip": s.skip,
+        "notes": s.notes.iter().map(|(k, n)| (k.clone(), json!({
+            "stage": n.stage.wire(), "from": n.from, "to": n.to, "error": n.error,
+        }))).collect::<serde_json::Map<String, Value>>(),
     })
     .to_string()
 }
@@ -228,6 +323,7 @@ pub fn on_start(state: &State, current: &str, instance: &str) -> StartVerdict {
         return StartVerdict::Go(Some(State {
             pending: None,
             skip: state.skip.clone(),
+            notes: state.notes.clone(),
         }));
     }
     let starts = p.starts.get(instance).copied().unwrap_or(0);
@@ -237,6 +333,7 @@ pub fn on_start(state: &State, current: &str, instance: &str) -> StartVerdict {
             next: State {
                 pending: None,
                 skip: Some(p.to.clone()),
+                notes: state.notes.clone(),
             },
         };
     }
@@ -247,6 +344,7 @@ pub fn on_start(state: &State, current: &str, instance: &str) -> StartVerdict {
     StartVerdict::Go(Some(State {
         pending: Some(next),
         skip: state.skip.clone(),
+        notes: state.notes.clone(),
     }))
 }
 
@@ -277,7 +375,13 @@ fn check_start(exe: &Path, runner: Option<&Path>, instance: &str, log: &dyn Fn(&
             }
             false
         }
-        StartVerdict::RollBack { pending, next } => {
+        StartVerdict::RollBack { pending, mut next } => {
+            let note = |stage, error| Note {
+                stage,
+                from: pending.from.clone(),
+                to: pending.to.clone(),
+                error,
+            };
             let mut done = update::restore_prev(exe);
             if done.is_ok()
                 && pending.runner
@@ -287,6 +391,8 @@ fn check_start(exe: &Path, runner: Option<&Path>, instance: &str, log: &dyn Fn(&
             }
             match done {
                 Ok(()) => {
+                    // 다시 뜬 이전 판이 서버에 알린다 — 이 프로세스는 붙기 전에 끝난다.
+                    put_note(&mut next.notes, instance, note(NoteStage::RolledBack, None));
                     let _ = write_state(exe, &next);
                     update::note_version(exe, &pending.from);
                     log(&format!(
@@ -299,6 +405,11 @@ fn check_start(exe: &Path, runner: Option<&Path>, instance: &str, log: &dyn Fn(&
                 }
                 Err(e) => {
                     // 되돌리지 못하면 이 판으로 계속 간다 — 표지는 지워 같은 시도를 되풀이하지 않는다.
+                    put_note(
+                        &mut next.notes,
+                        instance,
+                        note(NoteStage::Failed, Some(ERR_ROLLBACK)),
+                    );
                     let _ = write_state(exe, &next);
                     log(&format!(
                         "자동 업데이트: 되돌리지 못했다({e}) — 이 판으로 계속 간다"
@@ -426,14 +537,171 @@ fn jitter_s() -> u64 {
     (nanos ^ u64::from(std::process::id())) % 240
 }
 
-/// 루프를 띄운다. `turns_in_use` 는 지금 도는 턴의 수, `log` 는 오퍼레이터 로그.
+// ---- 서버에 알리기(`upgrade.progress`) ----
+
+/// 서버에 낼 한 줄. `saved` 면 상태 파일의 쪽지에서 온 것 — 보낸 뒤 쪽지를 지운다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub stage: &'static str,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub error: Option<&'static str>,
+    pub saved: bool,
+}
+
+impl Report {
+    fn live(
+        stage: &'static str,
+        from: &str,
+        to: Option<&str>,
+        error: Option<&'static str>,
+    ) -> Self {
+        Self {
+            stage,
+            from: Some(from.to_string()),
+            to: to.map(str::to_string),
+            error,
+            saved: false,
+        }
+    }
+
+    pub fn frame(&self) -> OperatorToServerFrame {
+        let s = |v: &Option<String>| v.as_ref().map(|v| Some(json!(v)));
+        OperatorToServerFrame::UpgradeProgress {
+            stage: json!(self.stage),
+            from: s(&self.from),
+            to: s(&self.to),
+            error: self.error.map(|e| Some(json!(e))),
+        }
+    }
+}
+
+/// 다시 뜬 프로세스가 쪽지를 낼지 정한다(순수). `None` 은 낼 것이 아니니 지워라.
+pub fn report_of(note: &Note, current: &str) -> Option<Report> {
+    // 성공 쪽지는 그 판으로 떠 있을 때만 참이다(그 사이 되돌렸거나 손으로 다른 판을 깔았으면 버린다).
+    if note.stage == NoteStage::Healthy && note.to != current {
+        return None;
+    }
+    Some(Report {
+        stage: note.stage.wire(),
+        from: Some(note.from.clone()),
+        to: Some(note.to.clone()),
+        error: note.error,
+        saved: true,
+    })
+}
+
+const OUTBOX_MAX: usize = 16;
+
+/// 아직 못 보낸 줄 — 서버와 끊겨 있으면 쌓아 두고 붙으면 차례로 낸다(넘치면 오래된 것부터 버린다).
+#[derive(Debug, Default)]
+pub struct Outbox(VecDeque<Report>);
+
+impl Outbox {
+    pub fn push(&mut self, r: Report) {
+        if self.0.len() >= OUTBOX_MAX {
+            self.0.pop_front();
+        }
+        self.0.push_back(r);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// 앞에서부터 보낸다. `send` 가 false 면(안 붙어 있다) 거기서 멈춘다. 보낸 줄은 `sent` 로 알린다.
+    pub fn flush(
+        &mut self,
+        send: &dyn Fn(&OperatorToServerFrame) -> bool,
+        sent: &mut dyn FnMut(&Report),
+    ) {
+        while let Some(r) = self.0.front() {
+            if !send(&r.frame()) {
+                return;
+            }
+            sent(r);
+            self.0.pop_front();
+        }
+    }
+}
+
+/// 서버로 보내는 길 — 큐에 넣었으면 true, 안 붙어 있으면 false.
+pub type SendFrame = Box<dyn Fn(&OperatorToServerFrame) -> bool + Send>;
+
+struct Reporter {
+    out: Outbox,
+    send: SendFrame,
+    exe: PathBuf,
+    instance: String,
+}
+
+impl Reporter {
+    fn say(&mut self, r: Report) {
+        self.out.push(r);
+        self.flush();
+    }
+
+    fn flush(&mut self) {
+        let (exe, instance) = (&self.exe, &self.instance);
+        self.out.flush(&*self.send, &mut |r| {
+            if r.saved {
+                let mut state = read_state(exe);
+                if state.notes.remove(instance).is_some() {
+                    let _ = write_state(exe, &state);
+                }
+            }
+        });
+    }
+
+    /// 이 인스턴스의 쪽지(성공·되돌림)를 꺼내 큐에 넣는다. 낼 것이 아닌 쪽지는 지운다.
+    fn pick_up_note(&mut self, current: &str) {
+        let mut state = read_state(&self.exe);
+        let Some(note) = state.notes.get(&self.instance) else {
+            return;
+        };
+        match report_of(note, current) {
+            Some(r) => self.say(r),
+            None => {
+                state.notes.remove(&self.instance);
+                let _ = write_state(&self.exe, &state);
+            }
+        }
+    }
+
+    /// 끝내기 직전 — 재기동을 알리고, 큐가 비었으면 링크가 내보낼 틈을 준다.
+    fn say_restart_then_wait(&mut self, from: &str, to: &str) {
+        self.say(Report::live("restart", from, Some(to), None));
+        if self.out.is_empty() {
+            std::thread::sleep(RESTART_GRACE);
+        }
+    }
+}
+
+/// 다시 뜬 뒤 낼 성공 쪽지를 적는다(이미 다른 쪽지가 있으면 덮는다).
+fn leave_healthy_note(state: &mut State, instance: &str, from: &str, to: &str) {
+    put_note(
+        &mut state.notes,
+        instance,
+        Note {
+            stage: NoteStage::Healthy,
+            from: from.to_string(),
+            to: to.to_string(),
+            error: None,
+        },
+    );
+}
+
+/// 루프를 띄운다. `turns_in_use` 는 지금 도는 턴의 수, `log` 는 오퍼레이터 로그, `root` 는 이 `serve` 의 커뮤니티 뿌리,
+/// `send` 는 서버 링크로 프레임을 내는 길이다.
 ///
 /// 바꾸는 데 성공하면 이 함수가 **프로세스를 끝낸다**(exit 0) — 감독이 새 바이너리로 다시 띄운다.
 #[cfg(unix)]
 pub fn spawn(
     mode: Mode,
+    root: &str,
     turns_in_use: Box<dyn Fn() -> usize + Send>,
     log: Box<dyn Fn(&str) + Send>,
+    send: SendFrame,
 ) {
     match mode {
         Mode::Off(why) => {
@@ -456,6 +724,12 @@ pub fn spawn(
             return;
         }
     };
+    let mut rep = Reporter {
+        out: Outbox::default(),
+        send,
+        exe: exe.clone(),
+        instance: instance_key(root),
+    };
     let _ = std::thread::Builder::new()
         .name("auto-update".into())
         .spawn(move || {
@@ -465,9 +739,17 @@ pub fn spawn(
             let mut sched = Schedule::new(mode, jitter_s());
             let mut manifest: Option<update::Manifest> = None;
             let mut healthy = false;
+            let mut picked_up = false;
+            let mut signature_said = false;
             loop {
                 std::thread::sleep(TICK);
                 let now = started.elapsed().as_secs();
+                if !picked_up && now >= REPORT_AFTER_S {
+                    picked_up = true;
+                    rep.pick_up_note(current);
+                }
+                // 끊겨 있어 못 낸 줄은 붙은 뒤의 주기에 낸다.
+                rep.flush();
                 if !healthy && now >= HEALTHY_AFTER_S {
                     healthy = true;
                     let state = read_state(&exe);
@@ -476,7 +758,7 @@ pub fn spawn(
                             &exe,
                             &State {
                                 pending: None,
-                                skip: state.skip,
+                                ..state
                             },
                         );
                     }
@@ -491,11 +773,22 @@ pub fn spawn(
                                 sched.checked(now, Ok(None));
                             }
                             Ok(found) => {
+                                signature_said = false;
                                 sched.checked(now, Ok(found.as_ref().map(|m| m.version.clone())));
                                 manifest = found;
                             }
-                            Err(e) => {
+                            Err((kind, e)) => {
                                 log(&format!("자동 업데이트: 확인 실패 — {e}"));
+                                // 서명·목록이 틀린 것은 서버에도 알린다(되풀이돼도 한 번). 받지 못한 것은 알리지 않는다.
+                                if kind == update::ProbeFail::Verify && !signature_said {
+                                    signature_said = true;
+                                    rep.say(Report::live(
+                                        "failed",
+                                        current,
+                                        None,
+                                        Some(ERR_SIGNATURE),
+                                    ));
+                                }
                                 sched.checked(now, Err(()));
                             }
                         }
@@ -514,6 +807,10 @@ pub fn spawn(
                                 "자동 업데이트: 디스크의 바이너리가 이미 {} 이다 — 끝내고 새 판으로 다시 뜬다",
                                 m.version
                             ));
+                            let mut state = read_state(&exe);
+                            leave_healthy_note(&mut state, &rep.instance, current, &m.version);
+                            let _ = write_state(&exe, &state);
+                            rep.say_restart_then_wait(current, &m.version);
                             std::process::exit(0);
                         }
                         if forced {
@@ -522,19 +819,33 @@ pub fn spawn(
                                 IDLE_WAIT_MAX_S / 60
                             ));
                         }
-                        let done = update::fetch_latest_files(m, &platform, runner.is_some())
-                            .and_then(|f| update::apply(&m.version, &exe, runner.as_deref(), &f));
+                        let to = Some(m.version.as_str());
+                        let mut stage = |s: &'static str| rep.say(Report::live(s, current, to, None));
+                        stage("download");
+                        let done = (|| {
+                            let got =
+                                update::download_latest_files(m, &platform, runner.is_some())
+                                    .map_err(|e| (ERR_DOWNLOAD, e))?;
+                            stage("verify");
+                            let files = got.verify().map_err(|e| (ERR_VERIFY, e))?;
+                            stage("unpack");
+                            update::apply(&m.version, &exe, runner.as_deref(), &files)
+                                .map_err(|e| (ERR_INSTALL, e))
+                        })();
                         match done {
                             Ok(_) => {
-                                let state = State {
+                                let before = read_state(&exe);
+                                let mut state = State {
                                     pending: Some(Pending {
                                         from: current.to_string(),
                                         to: m.version.clone(),
                                         runner: runner.is_some(),
                                         starts: BTreeMap::new(),
                                     }),
-                                    skip: read_state(&exe).skip,
+                                    skip: before.skip,
+                                    notes: before.notes,
                                 };
+                                leave_healthy_note(&mut state, &rep.instance, current, &m.version);
                                 if let Err(e) = write_state(&exe, &state) {
                                     log(&format!("자동 업데이트: {e}"));
                                 }
@@ -542,10 +853,13 @@ pub fn spawn(
                                     "자동 업데이트: {current} → {} 로 바꿨다 — 끝내고 새 판으로 다시 뜬다",
                                     m.version
                                 ));
+                                rep.say_restart_then_wait(current, &m.version);
                                 std::process::exit(0);
                             }
-                            Err(e) => {
+                            Err((why, e)) => {
+                                // 오류 글은 이 기기의 로그에만 — 서버에는 정해 둔 까닭만 간다.
                                 log(&format!("자동 업데이트: 바꾸지 못했다 — {e}"));
+                                rep.say(Report::live("failed", current, to, Some(why)));
                                 sched.failed(now);
                             }
                         }
@@ -672,6 +986,7 @@ mod tests {
                 starts: starts.iter().map(|(k, n)| (k.to_string(), *n)).collect(),
             }),
             skip: None,
+            notes: BTreeMap::new(),
         }
     }
 
@@ -707,7 +1022,8 @@ mod tests {
                     next,
                     State {
                         pending: None,
-                        skip: Some("1.2.4".into())
+                        skip: Some("1.2.4".into()),
+                        notes: BTreeMap::new(),
                     }
                 );
             }
@@ -725,8 +1041,28 @@ mod tests {
         let s = State {
             pending: pending(2).pending,
             skip: Some("1.2.2".into()),
+            notes: [
+                (ME.to_string(), note(NoteStage::Healthy, None)),
+                (
+                    OTHER.to_string(),
+                    note(NoteStage::Failed, Some(ERR_ROLLBACK)),
+                ),
+            ]
+            .into(),
         };
         assert_eq!(parse_state(&state_json(&s)), s);
+        // 쪽지의 까닭은 정해 둔 낱말만 읽는다 — 파일에 적힌 다른 글·모르는 단계·판 꼴이 아닌 값은 서버로 가지 않는다.
+        let odd = format!(
+            r#"{{"notes":{{"{ME}":{{"stage":"failed","from":"1.2.3","to":"1.2.4","error":"/home/u/secret"}},"{OTHER}":{{"stage":"download","from":"1.2.3","to":"1.2.4"}},"../x":{{"stage":"healthy","from":"1.2.3","to":"1.2.4"}}}}}}"#
+        );
+        assert_eq!(
+            parse_state(&odd).notes,
+            [(ME.to_string(), note(NoteStage::Failed, None))].into()
+        );
+        let bad_version = format!(
+            r#"{{"notes":{{"{ME}":{{"stage":"healthy","from":"1.2.3","to":"../../x"}}}}}}"#
+        );
+        assert!(parse_state(&bad_version).notes.is_empty());
         assert_eq!(
             parse_state(&state_json(&State::default())),
             State::default()
@@ -745,6 +1081,168 @@ mod tests {
         assert_eq!(parse_state(odd), pending(2));
         assert_eq!(instance_key("/home/u/.harkroom-agent/c/abcd1234").len(), 16);
         assert!(instance_key_ok(&instance_key("x")));
+    }
+
+    fn note(stage: NoteStage, error: Option<&'static str>) -> Note {
+        Note {
+            stage,
+            from: "1.2.3".into(),
+            to: "1.2.4".into(),
+            error,
+        }
+    }
+
+    #[test]
+    fn notes_survive_start_and_become_reports() {
+        // 뜰 때의 판정은 쪽지를 건드리지 않는다(세기·표지 지우기·되돌림 모두).
+        let mut s = pending(1);
+        s.notes.insert(ME.into(), note(NoteStage::Healthy, None));
+        for (state, current) in [(&s, "1.2.4"), (&s, "1.2.3")] {
+            match on_start(state, current, ME) {
+                StartVerdict::Go(Some(next)) => assert_eq!(next.notes, s.notes),
+                other => panic!("{other:?}"),
+            }
+        }
+        let mut full = pending(MAX_STARTS);
+        full.notes = s.notes.clone();
+        match on_start(&full, "1.2.4", ME) {
+            StartVerdict::RollBack { next, .. } => assert_eq!(next.notes, s.notes),
+            other => panic!("{other:?}"),
+        }
+        // 성공 쪽지는 그 판으로 떠 있을 때만 낸다.
+        let r = report_of(&note(NoteStage::Healthy, None), "1.2.4").unwrap();
+        assert_eq!(
+            serde_json::to_value(r.frame()).unwrap(),
+            json!({"type": "upgrade.progress", "stage": "healthy", "from": "1.2.3", "to": "1.2.4"})
+        );
+        assert!(r.saved);
+        assert_eq!(report_of(&note(NoteStage::Healthy, None), "1.2.3"), None);
+        // 되돌림은 이전 판으로 떠서 낸다.
+        let r = report_of(&note(NoteStage::RolledBack, None), "1.2.3").unwrap();
+        assert_eq!(r.stage, "rolled_back");
+        let r = report_of(&note(NoteStage::Failed, Some(ERR_ROLLBACK)), "1.2.4").unwrap();
+        assert_eq!(
+            serde_json::to_value(r.frame()).unwrap(),
+            json!({"type": "upgrade.progress", "stage": "failed", "from": "1.2.3", "to": "1.2.4", "error": ERR_ROLLBACK})
+        );
+        // 쪽지는 인스턴스 수 상한을 넘겨 쌓지 않는다(이미 있는 인스턴스는 덮는다).
+        let mut notes = BTreeMap::new();
+        for i in 0..NOTES_MAX + 3 {
+            put_note(
+                &mut notes,
+                &format!("{i:016x}"),
+                note(NoteStage::Healthy, None),
+            );
+        }
+        assert_eq!(notes.len(), NOTES_MAX);
+        put_note(
+            &mut notes,
+            &format!("{:016x}", 0),
+            note(NoteStage::RolledBack, None),
+        );
+        assert_eq!(notes[&format!("{:016x}", 0)].stage, NoteStage::RolledBack);
+    }
+
+    #[test]
+    fn outbox_holds_until_the_link_takes_it() {
+        let up = std::cell::Cell::new(false);
+        let wire = std::cell::RefCell::new(Vec::new());
+        let send = |f: &OperatorToServerFrame| {
+            if up.get() {
+                wire.borrow_mut().push(serde_json::to_value(f).unwrap());
+            }
+            up.get()
+        };
+        let mut out = Outbox::default();
+        let mut acked = Vec::new();
+        out.push(Report::live("download", "1.2.3", Some("1.2.4"), None));
+        out.push(Report::live(
+            "failed",
+            "1.2.3",
+            Some("1.2.4"),
+            Some(ERR_DOWNLOAD),
+        ));
+        out.push(report_of(&note(NoteStage::Healthy, None), "1.2.4").unwrap());
+        // 끊겨 있으면 아무것도 나가지 않고 남는다.
+        out.flush(&send, &mut |r| acked.push(r.stage));
+        assert!(wire.borrow().is_empty() && !out.is_empty());
+        // 붙으면 넣은 차례대로 나가고, 나간 줄만 알린다.
+        up.set(true);
+        out.flush(&send, &mut |r| acked.push(r.stage));
+        assert!(out.is_empty());
+        assert_eq!(acked, ["download", "failed", "healthy"]);
+        assert_eq!(
+            wire.borrow()[1],
+            json!({"type": "upgrade.progress", "stage": "failed", "from": "1.2.3", "to": "1.2.4", "error": ERR_DOWNLOAD})
+        );
+        // 판을 모르는 실패(서명)는 `to` 없이 나간다.
+        assert_eq!(
+            serde_json::to_value(
+                Report::live("failed", "1.2.3", None, Some(ERR_SIGNATURE)).frame()
+            )
+            .unwrap(),
+            json!({"type": "upgrade.progress", "stage": "failed", "from": "1.2.3", "error": ERR_SIGNATURE})
+        );
+        // 넘치면 오래된 것부터 버린다.
+        up.set(false);
+        for _ in 0..OUTBOX_MAX + 2 {
+            out.push(Report::live("verify", "1.2.3", Some("1.2.4"), None));
+        }
+        out.push(Report::live("restart", "1.2.3", Some("1.2.4"), None));
+        assert_eq!(out.0.len(), OUTBOX_MAX);
+        assert_eq!(out.0.back().unwrap().stage, "restart");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollback_leaves_a_note_and_the_reporter_clears_it_once_sent() {
+        let d = std::env::temp_dir().join(format!("hk-auto-update-note-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let exe = d.join("op");
+        std::fs::write(&exe, b"new").unwrap();
+        // 보관본이 없으면 되돌리지 못한다 — 실패 쪽지가 남고 이 판으로 계속 간다.
+        write_state(&exe, &pending(MAX_STARTS)).unwrap();
+        // `check_start` 는 구운 판과 맞춰 보므로, 지켜보는 판을 지금 판으로 둔다.
+        let mut st = pending(MAX_STARTS);
+        st.pending.as_mut().unwrap().to = update::current_version().to_string();
+        if update::parse_version(update::current_version()).is_some() {
+            write_state(&exe, &st).unwrap();
+            assert!(!check_start(&exe, None, ME, &|_| {}));
+            let n = &read_state(&exe).notes[ME];
+            assert_eq!((n.stage, n.error), (NoteStage::Failed, Some(ERR_ROLLBACK)));
+            // 보관본이 있으면 되돌리고 되돌림 쪽지를 남긴다.
+            std::fs::write(update::prev_path(&exe).unwrap(), b"old").unwrap();
+            write_state(&exe, &st).unwrap();
+            assert!(check_start(&exe, None, ME, &|_| {}));
+            assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+            assert_eq!(read_state(&exe).notes[ME].stage, NoteStage::RolledBack);
+        } else {
+            let mut s = State::default();
+            put_note(&mut s.notes, ME, note(NoteStage::RolledBack, None));
+            write_state(&exe, &s).unwrap();
+        }
+        // 다시 뜬 프로세스: 끊겨 있으면 쪽지가 남고, 보낸 뒤에야 지운다.
+        let up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let link = std::sync::Arc::clone(&up);
+        let mut rep = Reporter {
+            out: Outbox::default(),
+            send: Box::new(move |_| link.load(std::sync::atomic::Ordering::SeqCst)),
+            exe: exe.clone(),
+            instance: ME.into(),
+        };
+        rep.pick_up_note("0.0.1");
+        assert!(read_state(&exe).notes.contains_key(ME) && !rep.out.is_empty());
+        up.store(true, std::sync::atomic::Ordering::SeqCst);
+        rep.flush();
+        assert!(rep.out.is_empty() && read_state(&exe).notes.is_empty());
+        // 그 판이 아닌 성공 쪽지는 내지 않고 지운다.
+        let mut s = State::default();
+        put_note(&mut s.notes, ME, note(NoteStage::Healthy, None));
+        write_state(&exe, &s).unwrap();
+        rep.pick_up_note("9.9.9");
+        assert!(rep.out.is_empty() && read_state(&exe).notes.is_empty());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[cfg(unix)]

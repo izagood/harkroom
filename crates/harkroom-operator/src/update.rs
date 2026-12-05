@@ -547,19 +547,51 @@ pub fn probe(
     allow_downgrade: bool,
     hop: HopFn<'_>,
 ) -> Result<Option<Manifest>, String> {
+    probe_staged(pubkey_b64, current, target, allow_downgrade, hop).map_err(|(_, e)| e)
+}
+
+/// 확인이 어디서 틀어졌는가. 글(`String`)은 로그에만 남기고, 서버에 알릴 때는 이 갈래만 쓴다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeFail {
+    /// 목록·서명을 받지 못했다(네트워크·주소).
+    Fetch,
+    /// 받았지만 서명이 맞지 않거나 목록 꼴이 틀렸다.
+    Verify,
+    /// 키 없음·판 판정 거절.
+    Other,
+}
+
+/// `probe` 와 같고, 실패에 갈래를 붙인다.
+pub fn probe_staged(
+    pubkey_b64: Option<&str>,
+    current: &str,
+    target: Option<&str>,
+    allow_downgrade: bool,
+    hop: HopFn<'_>,
+) -> Result<Option<Manifest>, (ProbeFail, String)> {
     // 키가 없으면 네트워크에 나가기 전에 거절한다.
     if pubkey_b64.map(str::trim).is_none_or(str::is_empty) {
-        return Err("서명 키 없음 — 이 빌드에는 업데이트 서명 공개키가 없다".into());
+        return Err((
+            ProbeFail::Other,
+            "서명 키 없음 — 이 빌드에는 업데이트 서명 공개키가 없다".into(),
+        ));
     }
-    let manifest_bytes = fetch_checked(&asset_url(target, MANIFEST_NAME), MAX_MANIFEST_BYTES, hop)?;
+    let fetch = |e| (ProbeFail::Fetch, e);
+    let verify = |e| (ProbeFail::Verify, e);
+    let manifest_bytes =
+        fetch_checked(&asset_url(target, MANIFEST_NAME), MAX_MANIFEST_BYTES, hop).map_err(fetch)?;
     let sig = fetch_checked(
         &asset_url(target, &format!("{MANIFEST_NAME}.sig")),
         MAX_MANIFEST_BYTES,
         hop,
-    )?;
-    verify_signature(pubkey_b64, &manifest_bytes, &String::from_utf8_lossy(&sig))?;
-    let manifest = parse_manifest(&manifest_bytes)?;
-    if !check_target(current, &manifest.version, target, allow_downgrade)? {
+    )
+    .map_err(fetch)?;
+    verify_signature(pubkey_b64, &manifest_bytes, &String::from_utf8_lossy(&sig))
+        .map_err(verify)?;
+    let manifest = parse_manifest(&manifest_bytes).map_err(verify)?;
+    if !check_target(current, &manifest.version, target, allow_downgrade)
+        .map_err(|e| (ProbeFail::Other, e))?
+    {
         return Ok(None);
     }
     Ok(Some(manifest))
@@ -578,6 +610,30 @@ pub fn fetch_files(
     with_runner: bool,
     hop: HopFn<'_>,
 ) -> Result<Fetched, String> {
+    download_files(manifest, platform, with_runner, hop)?.verify()
+}
+
+/// 받기만 한 묶음 — **아직 맞춰 보지 않았다**. `verify` 를 거쳐야 `Fetched` 가 된다.
+pub struct Downloaded(Fetched);
+
+impl Downloaded {
+    /// 받은 바이트를 목록의 크기·sha256 과 맞춘다.
+    pub fn verify(self) -> Result<Fetched, String> {
+        verify_bytes(&self.0.operator.0, &self.0.operator.1)?;
+        if let Some((file, bytes)) = &self.0.runner {
+            verify_bytes(file, bytes)?;
+        }
+        Ok(self.0)
+    }
+}
+
+/// 목록의 제 플랫폼 파일을 받는다(맞추기는 `Downloaded::verify`). 받기와 검증을 따로 알릴 수 있게 나눴다.
+pub fn download_files(
+    manifest: &Manifest,
+    platform: &str,
+    with_runner: bool,
+    hop: HopFn<'_>,
+) -> Result<Downloaded, String> {
     let get = |role: &str| -> Result<(ManifestFile, Vec<u8>), String> {
         let file = pick_role(manifest, platform, role)?;
         // 파일은 목록과 같은 릴리스(목록의 판)에서 받는다.
@@ -586,7 +642,6 @@ pub fn fetch_files(
             file.size,
             hop,
         )?;
-        verify_bytes(file, &bytes)?;
         Ok((file.clone(), bytes))
     };
     // 러너 줄이 없으면 오퍼레이터를 받기 전에 거절한다.
@@ -594,28 +649,28 @@ pub fn fetch_files(
         pick_role(manifest, platform, ROLE_RUNNER)
             .map_err(|e| format!("{e} — 오퍼레이터만 바꾸면 러너와 판이 어긋난다"))?;
     }
-    Ok(Fetched {
+    Ok(Downloaded(Fetched {
         operator: get(ROLE_OPERATOR)?,
         runner: if with_runner {
             Some(get(ROLE_RUNNER)?)
         } else {
             None
         },
-    })
+    }))
 }
 
 /// 자동 루프의 확인 걸음 — 최신 릴리스의 목록을 구운 공개키로 검증한다(다운그레이드는 거절).
-pub fn probe_latest(current: &str) -> Result<Option<Manifest>, String> {
-    probe(PUBKEY_B64, current, None, false, &http_hop)
+pub fn probe_latest(current: &str) -> Result<Option<Manifest>, (ProbeFail, String)> {
+    probe_staged(PUBKEY_B64, current, None, false, &http_hop)
 }
 
-/// 자동 루프의 받기 걸음.
-pub fn fetch_latest_files(
+/// 자동 루프의 받기 걸음(검증 전).
+pub fn download_latest_files(
     manifest: &Manifest,
     platform: &str,
     with_runner: bool,
-) -> Result<Fetched, String> {
-    fetch_files(manifest, platform, with_runner, &http_hop)
+) -> Result<Downloaded, String> {
+    download_files(manifest, platform, with_runner, &http_hop)
 }
 
 /// 이 프로세스의 실행 파일 자리와, 그 옆에 러너가 있으면 러너 자리.
@@ -1055,9 +1110,27 @@ mod tests {
         // 다른 키로 서명된 목록·서명이 없는 목록은 판을 읽기 전에 거절한다.
         let other = STANDARD.encode(keypair().public_key().as_ref());
         assert!(probe(Some(&other), "1.2.2", None, false, &hop).is_err());
+        // 실패의 갈래 — 서명이 틀리면 Verify, 받지 못하면 Fetch, 키 없음·판 거절은 Other.
+        let kind = |r: Result<Option<Manifest>, (ProbeFail, String)>| r.err().map(|(k, _)| k);
+        assert_eq!(
+            kind(probe_staged(Some(&other), "1.2.2", None, false, &hop)),
+            Some(ProbeFail::Verify)
+        );
+        assert_eq!(
+            kind(probe_staged(Some(&key), "1.2.4", None, false, &hop)),
+            Some(ProbeFail::Other)
+        );
+        assert_eq!(
+            kind(probe_staged(None, "1.2.2", None, false, &hop)),
+            Some(ProbeFail::Other)
+        );
         let unsigned = [(MANIFEST_NAME, body.into_bytes())];
         let hop = serve_assets(&unsigned, &asked);
         assert!(probe(Some(&key), "1.2.2", None, false, &hop).is_err());
+        assert_eq!(
+            kind(probe_staged(Some(&key), "1.2.2", None, false, &hop)),
+            Some(ProbeFail::Fetch)
+        );
     }
 
     #[test]
@@ -1107,6 +1180,9 @@ mod tests {
         ];
         let hop = serve_assets(&wrong, &asked);
         assert!(fetch_files(&both, "linux-x86_64", true, &hop).is_err());
+        // 받기와 맞추기는 따로다 — 받기는 되고, 맞추기에서 거절한다.
+        let got = download_files(&both, "linux-x86_64", true, &hop);
+        assert!(got.is_ok_and(|d| d.verify().is_err()));
     }
 
     #[cfg(unix)]

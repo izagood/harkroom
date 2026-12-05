@@ -325,6 +325,7 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             #[cfg(unix)]
             crate::auto_update::spawn(
                 auto_update,
+                &root,
                 Box::new(|| {
                     crate::turn_slots::TurnSlots::process()
                         .lock()
@@ -332,6 +333,16 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                         .unwrap_or(0)
                 }),
                 Box::new(|line| eprintln!("{line}")),
+                // 업데이트 단계(`upgrade.progress`)를 내는 길 — 링크가 없거나(등록 전) 끊겨 있으면 false 고, 루프가 쌓아 둔다.
+                {
+                    let slot = std::sync::Arc::clone(&link_slot);
+                    Box::new(move |frame| {
+                        slot.lock()
+                            .ok()
+                            .and_then(|s| s.as_ref().map(|h| h.link.send(frame)))
+                            .unwrap_or(false)
+                    })
+                },
             );
             accept_loop(state, listener);
             if let Some(p) = &poller {
