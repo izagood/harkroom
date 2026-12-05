@@ -8,7 +8,8 @@ test-threads = 4
 fail-fast = false
 # 실패한 시험의 출력만 끝에 모아 보인다.
 failure-output = "final"
-status-level = "fail"
+# 통과한 시험도 이름을 한 줄씩 적는다 — 어떤 DB 시험이 실제로 돌았는지 CI 로그에서 읽힌다.
+status-level = "pass"
 final-status-level = "slow"
 slow-timeout = { period = "60s", terminate-after = 5 }
 
