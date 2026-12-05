@@ -1422,6 +1422,18 @@ export class ApiClient {
   agentExecCredentials(agentId: string): Promise<{ configured: boolean; credentials: ExecCredentialRow[] }> {
     return this.req('GET', `/exec/agents/${agentId}/credentials`);
   }
+  /**
+   * 줄 상태 읽기(AG1, 서버 0.5.317~) — 허용 줄마다 「어느 기기에서 쓸 수 있나」와 까닭, 사람이 고정한 스레드 수.
+   * 그 에이전트의 주인·관리자만 읽는다. 길이 없는 서버(404)는 null — 화면은 그 칸 없이 지금 목록대로 그린다.
+   */
+  async agentExecLines(agentId: string): Promise<ExecLinesView | null> {
+    try {
+      return await this.req<ExecLinesView>('GET', `/exec/agents/${agentId}/lines`);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }
+  }
   async allowAgentExecCredential(agentId: string, credentialId: string): Promise<void> {
     await this.req('PUT', `/exec/agents/${agentId}/credentials/${credentialId}`);
   }
@@ -1733,6 +1745,20 @@ export interface ExecCredentialRow {
   keyLinkId: string | null; operatorId: string | null; poolName: string | null; usable: boolean; isDefault?: boolean;
   /** 허용 목록 안의 자리(0 이 맨 앞 = 기본). 서버 0.5.294~ — 없으면 옛 서버다. */
   position?: number;
+}
+/** 줄 상태 답의 한 줄(AG1). `why` 는 서버의 까닭 코드다 — 모르는 코드는 화면이 뭉뚱그려 적는다. */
+export interface ExecLineStatus {
+  id: string; kind: string; position: number; isDefault: boolean;
+  devices: { operatorId: string; usable: boolean; why?: string }[];
+  /** 사람이 이 줄로 고정해 둔 스레드 수. */
+  humanPins: number;
+  /** 키 줄만 — 부여 요약. */
+  grant?: { scope: 'none' | 'suspended' | 'channels' | 'all'; suspendReason: string | null };
+}
+export interface ExecLinesView {
+  configured: boolean; harness: string; deviceGate: boolean;
+  lines: ExecLineStatus[];
+  devices: { operatorId: string; assigned: boolean; usable: boolean; newThread: { credentialId?: string | null; local?: boolean; blocked?: string } }[];
 }
 /** `baseUrl`·`secretId` 는 같은 연결이 이미 있는지 볼 때만 쓴다(s363 R6). */
 export interface ExecKeyLinkRow { id: string; name: string; baseUrl?: string; secretId?: string | null }
