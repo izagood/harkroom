@@ -455,13 +455,19 @@ impl RunnerLinkHandler for LinkHandler {
         let cause = s("cause").to_string();
         let (c, renew) = match s("type") {
             "secret.lease" => {
-                let dropped = lock(&self.leases).note(
+                // R2b — 서버가 발급 답에 실은 정리 회차 표지(러너가 옮김). 없으면 거짓.
+                let bg_round = notice
+                    .get("bgRound")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let dropped = lock(&self.leases).note_with(
                     runner_id,
                     agent_id,
                     &cause,
                     s("leaseId"),
                     s("token"),
                     s("expiresAt"),
+                    bg_round,
                 );
                 self.drop_secret_dirs(&dropped);
                 return;
@@ -516,7 +522,18 @@ impl RunnerLinkHandler for LinkHandler {
             RunnerLinkRequest::McpRequest { cause, .. } => cause.clone(),
             _ => None,
         };
-        let lease = lock(&self.leases).lookup_for(runner_id, agent_id, cause.as_deref());
+        let (lease, bg_round) = {
+            let l = lock(&self.leases);
+            (
+                l.lookup_for(runner_id, agent_id, cause.as_deref()),
+                l.bg_round_for(runner_id, agent_id, cause.as_deref()),
+            )
+        };
+        // R2b — 정리 회차 임대면 자격·쓰기 도구(git.credential·비밀·머지·pr.status·review.record·api.call)를 여기서 먼저
+        // 거절한다. git.credential 은 서버를 거치지 않으므로 이 겹이 그 길의 경계다.
+        if let Some(r) = crate::turn_bg_round::maybe_refuse(&req, bg_round, &|l| eprintln!("{l}")) {
+            return Some(r);
+        }
         let get = |a: &str, p: &str| self.server_get(a, p);
         if let Some(r) = self.peek.maybe_handle(
             runner_id,
@@ -1493,6 +1510,86 @@ mod tests {
             json!({"type":"secret.leaseEnded","cause":"nope"}),
         );
         assert_eq!(calls.len(), 2);
+    }
+
+    /// R2b — 정리 회차 임대(`bgRound`)면 git.credential·비밀·머지 도구를 서버로 내보내기 전에 거절한다. 보통 임대는 그대로.
+    #[test]
+    fn bg_round_lease_refuses_operator_tools_before_server() {
+        let tr = Arc::new(FakeTransport::default());
+        let (_srv, _tr0, b) = bridge();
+        let h = LinkHandler {
+            mux: Arc::clone(&b.mux),
+            hub: Arc::clone(&b.hub),
+            transport: tr.clone(),
+            base_url: "https://h.example/".into(),
+            token: "op".into(),
+            turn_keys: Arc::new(Mutex::new(TurnKeyLedger::new(|| 0, |_| {}))),
+            slots: Arc::new(Mutex::new(TurnSlots::new(None, || 0, |_| {}))),
+            leases: Arc::new(Mutex::new(TurnLeases::new(|| 0))),
+            secrets: None,
+            peek: Arc::new(TurnPeek::new(|| 0)),
+            merge: None,
+            poll_stopped: Arc::new(OnceLock::new()),
+            cleanup_owners: Arc::new(OnceLock::new()),
+            lane: lane_in_sync(),
+            work_claims: Arc::new(OnceLock::new()),
+            lane_gate_log: GateLog::default(),
+        };
+        let tool = |cause: &str, name: &str| RunnerLinkRequest::McpRequest {
+            id: "q1".into(),
+            payload: json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": {"name": name, "arguments": {"host": "github.com", "path": "o/r"}}}),
+            cause: Some(cause.into()),
+            cwd: None,
+            turn_id: None,
+            command_files: None,
+        };
+        let code_of = |r: Option<RunnerLinkResponse>| -> String {
+            let Some(RunnerLinkResponse::McpResponse { messages, .. }) = r else {
+                panic!("{r:?}");
+            };
+            let t = messages[0]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap();
+            let v: Value = serde_json::from_str(t).unwrap();
+            v["error"]["code"].as_str().unwrap_or("").to_string()
+        };
+        h.on_notice(
+            "r1",
+            "a1",
+            json!({"type":"secret.lease","cause":"round","leaseId":"L1","token":"tk","expiresAt":"2099-01-01T00:00:00.000Z","bgRound":true}),
+        );
+        h.on_notice(
+            "r1",
+            "a1",
+            json!({"type":"secret.lease","cause":"plain","leaseId":"L2","token":"tk","expiresAt":"2099-01-01T00:00:00.000Z"}),
+        );
+        let wrapper = RunnerLinkKind::Wrapper;
+        for name in [
+            "git.credential",
+            "secret.mount",
+            "repo.merge",
+            "pr.status",
+            "review.record",
+        ] {
+            assert_eq!(
+                code_of(h.on_request("r1", "a1", tool("round", name), wrapper)),
+                crate::turn_bg_round::CODE,
+                "{name}"
+            );
+        }
+        // 다른 에이전트가 같은 부름 열쇠를 써도 그 임대의 표지를 빌리지 않는다(임대가 없어 각 도구의 답).
+        assert_ne!(
+            code_of(h.on_request("r1", "a2", tool("round", "git.credential"), wrapper)),
+            crate::turn_bg_round::CODE
+        );
+        // 보통 임대 — 이 오퍼레이터엔 머지 손잡이가 없으니 git.credential 은 원래 답(`unavailable`).
+        assert_eq!(
+            code_of(h.on_request("r1", "a1", tool("plain", "git.credential"), wrapper)),
+            "unavailable"
+        );
+        // 회차 거절은 서버로 나가지 않는다.
+        assert!(tr.0.lock().unwrap().is_empty());
     }
 
     /// 비밀 꺼내기(`/agent/secrets/reveal`)에 값을 주는 가짜 서버.

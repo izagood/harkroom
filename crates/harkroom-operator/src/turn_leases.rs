@@ -36,6 +36,8 @@ impl std::fmt::Debug for TurnLease {
 struct Entry {
     lease: TurnLease,
     expires_at_ms: u64,
+    /// 서버가 정리 회차 임대로 판정했다(R2b, `secret.lease` 통지의 `bgRound`).
+    bg_round: bool,
 }
 
 /// 장부가 서버에 보내 달라고 돌려주는 요청. 본문에 토큰이 있다 — 찍지 않는다.
@@ -179,6 +181,23 @@ impl TurnLeases {
         token: &str,
         expires_at: &str,
     ) -> Vec<String> {
+        self.note_with(
+            runner_id, agent_id, cause, lease_id, token, expires_at, false,
+        )
+    }
+
+    /// [`note`](Self::note) + 정리 회차 표지(R2b). 표지는 서버 발급 답에서 러너가 옮긴 것이다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn note_with(
+        &mut self,
+        runner_id: &str,
+        agent_id: &str,
+        cause: &str,
+        lease_id: &str,
+        token: &str,
+        expires_at: &str,
+        bg_round: bool,
+    ) -> Vec<String> {
         let Some(expires_at_ms) = parse_iso_ms(expires_at) else {
             return Vec::new();
         };
@@ -203,9 +222,23 @@ impl TurnLeases {
                     agent_id: agent_id.to_string(),
                 },
                 expires_at_ms,
+                bg_round,
             },
         );
         dropped
+    }
+
+    /// 그 러너·그 에이전트·그 부름의 살아 있는 임대가 정리 회차 임대인가(R2b). 임대가 없으면 거짓 — 그때는 각 도구가
+    /// `no_lease` 로 거절한다.
+    pub fn bg_round_for(&self, runner_id: &str, agent_id: &str, cause: Option<&str>) -> bool {
+        let Some(c) = cause.filter(|c| !c.is_empty()) else {
+            return false;
+        };
+        self.leases
+            .get(&(runner_id.to_string(), c.to_string()))
+            .is_some_and(|e| {
+                e.bg_round && e.lease.agent_id == agent_id && e.expires_at_ms > (self.now)()
+            })
     }
 
     /// TS `lookup` — 그 러너·그 부름의 살아 있는 임대. 만료됐으면 없다.

@@ -11,7 +11,7 @@ struct Operator {
 }
 impl LeaseHandoff for Operator {
     fn heartbeat(&self, _cause: &str) {}
-    fn lease(&self, cause: &str, lease_id: &str, token: &str, _expires_at: &str) {
+    fn lease(&self, cause: &str, lease_id: &str, token: &str, _expires_at: &str, _bg: bool) {
         self.leased
             .borrow_mut()
             .push((cause.into(), lease_id.into(), token.into()));
@@ -53,6 +53,7 @@ fn lease_goes_to_operator_and_release_ends_that_cause_once() {
             id: "lease-1".into(),
             token: "tok-secret-value".into(),
             expires_at: "x".into(),
+            bg_round: false,
         },
     );
     assert_eq!(
@@ -90,6 +91,7 @@ fn lease() -> TurnLease {
         id: "l".into(),
         token: "t".into(),
         expires_at: "x".into(),
+        bg_round: false,
     }
 }
 
@@ -154,6 +156,7 @@ fn lease_of(id: &str) -> TurnLease {
         id: id.into(),
         token: "tok".into(),
         expires_at: "x".into(),
+        bg_round: false,
     }
 }
 
@@ -230,7 +233,7 @@ struct CheckingOperator {
 }
 impl LeaseHandoff for CheckingOperator {
     fn heartbeat(&self, _cause: &str) {}
-    fn lease(&self, _c: &str, _l: &str, _t: &str, _e: &str) {}
+    fn lease(&self, _c: &str, _l: &str, _t: &str, _e: &str, _bg: bool) {}
     fn lease_ended(&self, _cause: &str) {
         let body = std::fs::read_to_string(&self.transcript).unwrap();
         *self.masked_at_end.borrow_mut() = Some(!body.contains(&self.secret));

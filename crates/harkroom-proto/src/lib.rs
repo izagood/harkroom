@@ -177,6 +177,9 @@ pub mod p1 {
             lease_id: String,
             token: String,
             expires_at: String,
+            /// 서버가 정리 회차 임대로 판정했다(R2b). 옛 러너는 싣지 않는다 — 없으면 거짓.
+            #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+            bg_round: bool,
         },
         #[serde(rename = "secret.leaseEnded")]
         SecretLeaseEnded { cause: String },

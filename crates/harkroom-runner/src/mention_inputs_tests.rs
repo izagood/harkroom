@@ -295,7 +295,7 @@ impl crate::turn_attempt::LeaseNotice for SlowLink {
 }
 impl crate::mention_hooks::LeaseHandoff for SlowLink {
     fn heartbeat(&self, _cause: &str) {}
-    fn lease(&self, _cause: &str, _lease_id: &str, _token: &str, _expires_at: &str) {}
+    fn lease(&self, _cause: &str, _lease_id: &str, _token: &str, _expires_at: &str, _bg: bool) {}
     fn lease_ended(&self, _cause: &str) {}
 }
 impl AgentLink for &SlowLink {

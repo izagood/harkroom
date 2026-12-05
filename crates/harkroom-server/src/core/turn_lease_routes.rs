@@ -19,6 +19,9 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
 
+/// 발급 답의 정리 회차 표지 칸(R2b).
+pub const BG_ROUND_FIELD: &str = "bgRound";
+
 pub struct LeaseState {
     pub write: PgPool,
     pub trust: Arc<TrustProxy>,
@@ -249,6 +252,22 @@ pub async fn issue(
             // 건너뛴다. 아니면 칸을 싣지 않는다(답 모양 그대로).
             if recorded && super::objective_loop::covers(super::objective_loop::switch(), &caps) {
                 lease[super::objective_loop::LEASE_FIELD] = json!(true);
+            }
+            // R2b — 정리 회차 임대면(판정은 `bg_round_lease`, 임대 행 하나로만) 표지를 싣는다. 러너가 오퍼레이터에 옮기고,
+            // 오퍼레이터는 서버를 거치지 않는 도구(git 자격 등)까지 먼저 거절한다. 보통 임대는 칸을 싣지 않는다(답 모양 그대로).
+            // 판정을 못 읽으면 표지를 싣는다 — 오퍼레이터 쪽 자격 도구만 닫히고 턴은 그대로 돈다(닫는 쪽).
+            let bg_round = match super::lease_read::is_bg_round(&st.write, &i.lease_id).await {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!(
+                        "[turnLease] bg_round_lease 판정 실패 lease={} — 회차 표지를 싣는다: {e}",
+                        i.lease_id
+                    );
+                    true
+                }
+            };
+            if bg_round {
+                lease[BG_ROUND_FIELD] = json!(true);
             }
             no_store(ok_json(&json!({ "lease": lease })))
         }

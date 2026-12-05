@@ -128,7 +128,7 @@ impl LeaseNotice for Link {
 }
 impl LeaseHandoff for Link {
     fn heartbeat(&self, _cause: &str) {}
-    fn lease(&self, cause: &str, _lease_id: &str, _token: &str, _expires_at: &str) {
+    fn lease(&self, cause: &str, _lease_id: &str, _token: &str, _expires_at: &str, _bg: bool) {
         push(&self.leased, cause.into());
     }
     fn lease_ended(&self, cause: &str) {
@@ -576,6 +576,7 @@ fn each_attempt_notes_its_own_account_folder_transcript() {
             id: "l1".into(),
             token: "t".into(),
             expires_at: "x".into(),
+            bg_round: false,
         },
     );
     let mut fold = noting_outcome(

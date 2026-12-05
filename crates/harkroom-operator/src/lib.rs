@@ -88,6 +88,7 @@ pub mod status_beat;
 pub mod switches;
 pub mod tool_rules;
 pub mod turn_api;
+pub mod turn_bg_round;
 pub mod turn_command;
 pub mod turn_git_credential;
 pub mod turn_keys;
