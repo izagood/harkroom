@@ -160,8 +160,10 @@ async fn only_a_card_closed_by_a_reply_takes_a_late_answer() {
     assert!(hold_card(&admin, &mut conn, &id, &human).await.unwrap());
     assert_eq!(reason(id.clone()).await.as_deref(), Some("held"));
     assert_eq!(wakes(&admin, &agent, &id).await, 1);
-    // 이미 닫힌 카드는 다시 보류되지 않는다.
-    assert!(!hold_card(&admin, &mut conn, &id, &human).await.unwrap());
+    // 이미 보류한 카드를 다시 보류하면 닫기 길이 늘 그렇듯 지금 글을 그대로 돌려준다 — 다시 쓰지도 다시 깨우지도 않는다.
+    assert!(hold_card(&admin, &mut conn, &id, &human).await.unwrap());
+    assert_eq!(reason(id.clone()).await.as_deref(), Some("held"));
+    assert_eq!(wakes(&admin, &agent, &id).await, 1);
     assert!(
         answer_with_option(&admin, &mut conn, &id, &human, "b")
             .await
