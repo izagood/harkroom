@@ -352,12 +352,20 @@ impl LinkClient {
         });
     }
 
-    pub fn notify_secret_lease(&self, cause: &str, lease_id: &str, token: &str, expires_at: &str) {
+    pub fn notify_secret_lease(
+        &self,
+        cause: &str,
+        lease_id: &str,
+        token: &str,
+        expires_at: &str,
+        bg_round: bool,
+    ) {
         self.send_notice(&RunnerLinkNotice::SecretLease {
             cause: cause.into(),
             lease_id: lease_id.into(),
             token: token.into(),
             expires_at: expires_at.into(),
+            bg_round,
         });
     }
 

@@ -99,7 +99,7 @@ impl LeaseNotice for Link {
 }
 impl LeaseHandoff for Link {
     fn heartbeat(&self, _c: &str) {}
-    fn lease(&self, _c: &str, _l: &str, _t: &str, _e: &str) {}
+    fn lease(&self, _c: &str, _l: &str, _t: &str, _e: &str, _bg: bool) {}
     fn lease_ended(&self, _c: &str) {}
 }
 impl AgentLink for &'static Link {

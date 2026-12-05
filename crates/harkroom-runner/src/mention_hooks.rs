@@ -33,15 +33,15 @@ pub trait SchedulerHooks {
 
 /// 오퍼레이터에 턴 임대를 알리는 길(실물 `LinkClient`).
 pub trait LeaseHandoff {
-    fn lease(&self, cause: &str, lease_id: &str, token: &str, expires_at: &str);
+    fn lease(&self, cause: &str, lease_id: &str, token: &str, expires_at: &str, bg_round: bool);
     fn lease_ended(&self, cause: &str);
     /// 임대 늘리기 박동(정본 `notifyHeartbeat` → `relay.notifySecretLeaseHeartbeat`).
     fn heartbeat(&self, cause: &str);
 }
 
 impl LeaseHandoff for LinkClient {
-    fn lease(&self, cause: &str, lease_id: &str, token: &str, expires_at: &str) {
-        self.notify_secret_lease(cause, lease_id, token, expires_at);
+    fn lease(&self, cause: &str, lease_id: &str, token: &str, expires_at: &str, bg_round: bool) {
+        self.notify_secret_lease(cause, lease_id, token, expires_at, bg_round);
     }
     fn lease_ended(&self, cause: &str) {
         self.notify_secret_lease_ended(cause);
@@ -305,8 +305,13 @@ impl<O: LeaseHandoff, S: SchedulerHooks> MentionHooks for LinkHooks<'_, O, S> {
         })
     }
     fn lease_issued(&mut self, cause: &str, lease: TurnLease) {
-        self.operator
-            .lease(cause, &lease.id, &lease.token, &lease.expires_at);
+        self.operator.lease(
+            cause,
+            &lease.id,
+            &lease.token,
+            &lease.expires_at,
+            lease.bg_round,
+        );
         self.book.put(cause, Booked::Held, Some(&lease.id));
         self.cause = Some(cause.to_string());
         self.log("턴 임대를 받아 오퍼레이터에 맡겼다");

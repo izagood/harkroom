@@ -179,6 +179,9 @@ pub struct TurnLease {
     pub id: String,
     pub token: String,
     pub expires_at: String,
+    /// 서버가 이 임대를 정리 회차 임대로 판정했다(R2b, 발급 답의 `bgRound`). 오퍼레이터가 서버를 거치지 않는 도구(git 자격 등)를
+    /// 먼저 거절하는 데 쓴다. 옛 서버는 칸이 없어 거짓이다.
+    pub bg_round: bool,
 }
 
 impl std::fmt::Debug for TurnLease {
@@ -187,6 +190,7 @@ impl std::fmt::Debug for TurnLease {
             .field("id", &self.id)
             .field("token", &"<redacted>")
             .field("expires_at", &self.expires_at)
+            .field("bg_round", &self.bg_round)
             .finish()
     }
 }
@@ -519,6 +523,11 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
                 id,
                 token,
                 expires_at,
+                bg_round: lease
+                    .as_ref()
+                    .and_then(|l| l.get("bgRound"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             }),
             _ => LeaseOutcome::None,
         }

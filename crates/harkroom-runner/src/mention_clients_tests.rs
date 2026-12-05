@@ -195,7 +195,7 @@ fn heartbeat_goes_over_the_bundle_link_only() {
         fn lease_ended(&self, _c: &str) {}
     }
     impl crate::mention_hooks::LeaseHandoff for Op {
-        fn lease(&self, _c: &str, _l: &str, _t: &str, _e: &str) {}
+        fn lease(&self, _c: &str, _l: &str, _t: &str, _e: &str, _bg: bool) {}
         fn lease_ended(&self, _c: &str) {}
         fn heartbeat(&self, _c: &str) {
             self.beats.fetch_add(1, Ordering::SeqCst);
