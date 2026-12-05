@@ -704,7 +704,7 @@ jobs:
   #
   # 자가 갱신(M1): 오퍼레이터의 `update` 는 `operator-manifest.json` 과 그 서명(`.sig`)을 받아, 빌드에 구운
   # 공개키(`HARKROOM_UPDATE_PUBKEY` ← `ops/update-pubkey`)로 검증한 뒤 목록에 적힌 제 플랫폼 바이너리로 바꾼다.
-  # 그래서 이 잡은 묶음과 함께 **낱 바이너리**(`harkroom-operator-rs-linux-<arch>`)도 내놓고, 목록·서명은
+  # 그래서 이 잡은 묶음과 함께 **낱 바이너리**(`harkroom-operator-rs-linux-<arch>`·`harkroom-runner-rs-linux-<arch>`)도 내놓고, 목록·서명은
   # 아래 `linux-operator-manifest` 가 만든다. `SHA256SUMS` 는 지금처럼 `install.sh` 의 무결성 확인용이다.
   linux-operator:
     name: Linux 오퍼레이터 묶음을 만든다 (${{ matrix.arch }})
@@ -776,6 +776,8 @@ jobs:
           (cd "$RUNNER_TEMP/out" && sha256sum "$top.tar.gz" > "$top.tar.gz.sha256")
           # `update` 가 받는 낱 바이너리 — 묶음 안의 것과 같은 바이트다.
           install -m 755 "$stage/bin/harkroom-operator-rs" "$RUNNER_TEMP/out/harkroom-operator-rs-linux-${ARCH}"
+          # 러너도 낱 바이너리로 — 오퍼레이터는 옆의 러너를 같은 걸음에 바꾼다(목록에 러너가 없으면 거절한다).
+          install -m 755 "$stage/bin/harkroom-runner-rs" "$RUNNER_TEMP/out/harkroom-runner-rs-linux-${ARCH}"
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
@@ -828,7 +830,9 @@ jobs:
           python3 ops/operator-manifest.py build --version "${TAG#v}" \
             --out "$RUNNER_TEMP/manifest/operator-manifest.json" \
             "$RUNNER_TEMP/out/harkroom-operator-rs-linux-x86_64" \
-            "$RUNNER_TEMP/out/harkroom-operator-rs-linux-aarch64"
+            "$RUNNER_TEMP/out/harkroom-operator-rs-linux-aarch64" \
+            "$RUNNER_TEMP/out/harkroom-runner-rs-linux-x86_64" \
+            "$RUNNER_TEMP/out/harkroom-runner-rs-linux-aarch64"
           cat "$RUNNER_TEMP/manifest/operator-manifest.json"
 
       - name: 목록에 서명한다
@@ -926,7 +930,8 @@ jobs:
             --pubkey-file "$GITHUB_WORKSPACE/ops/update-pubkey" \
             --manifest operator-manifest.json --sig operator-manifest.json.sig --dir "$PWD"
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
-            harkroom-operator-rs-linux-x86_64 harkroom-operator-rs-linux-aarch64
+            harkroom-operator-rs-linux-x86_64 harkroom-operator-rs-linux-aarch64 \
+            harkroom-runner-rs-linux-x86_64 harkroom-runner-rs-linux-aarch64
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
             operator-manifest.json operator-manifest.json.sig
 

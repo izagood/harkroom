@@ -117,20 +117,7 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             .unwrap_or(option_env!("HARKROOM_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")))
             .to_string(),
     };
-    // 자동 업데이트(묶음) — 방금 바꾼 판이 뜨자마자 죽기를 되풀이하면 일을 시작하기 전에 이전 판으로 되돌리고 끝낸다.
     let auto_update = crate::auto_update::mode_for(args, flag(args, "--launch-nonce").is_some());
-    #[cfg(unix)]
-    if !matches!(auto_update, crate::auto_update::Mode::Off(_))
-        && let Ok((exe, runner)) = crate::update::self_paths()
-        && crate::auto_update::check_start(
-            &exe,
-            runner.as_deref(),
-            &crate::auto_update::instance_key(&root),
-            &|line| eprintln!("{line}"),
-        )
-    {
-        return (String::new(), 1);
-    }
     let state = ServerState::new(identity.clone(), launch);
     match claim(&root, &identity) {
         Ok(ClaimOutcome::Claimed {
@@ -138,6 +125,17 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             paths,
             token,
         }) => {
+            // 자동 업데이트(묶음) — 방금 바꾼 판이 뜨자마자 죽기를 되풀이하면 일을 시작하기 전에 이전 판으로 되돌리고 끝낸다.
+            // 자리를 쥔 뒤에만 센다: 이미 도는 오퍼레이터 옆에서 뜬 `serve`(occupied 로 곧 끝난다)는 「시작」이 아니고,
+            // 업데이트 상태 파일도 바이너리도 건드리지 않는다. 되돌렸으면 자리를 놓고(듣는 소켓을 닫는다) 끝낸다 —
+            // 남은 소켓 이름은 다음에 뜨는 프로세스가 잔해로 치운다.
+            #[cfg(unix)]
+            if crate::auto_update::rolled_back_on_start(auto_update, &root, &|line| {
+                eprintln!("{line}")
+            }) {
+                drop(listener);
+                return (String::new(), 1);
+            }
             state.set_token(token);
             // 러너 장부(s21c-2b-2) — 자리는 `<appDataDir>/operator/runners-v1.json`. Rust 의 appDataDir 은 커뮤니티 뿌리다
             // (TS `appDataDirFromSocket` = 소켓 두 단계 위 = 같은 폴더). 소켓을 쥔 뒤에 건다 — writer 는 이 오퍼레이터 하나다.

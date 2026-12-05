@@ -821,6 +821,10 @@ PAT 절에서 폐기한다.
 `자동 업데이트` 로 시작하는 줄이다. 공개키가 없는 빌드·앱 번들 안의 오퍼레이터(앱 업데이트가 맡는다)·개발 빌드에서는
 돌지 않는다. 끄려면 env 파일의 `EXTRA_ARGS` 에 `--no-auto-update` 를 더하거나 `HARKROOM_AUTO_UPDATE=off` 를 적는다.
 systemd 가 아닌 감독(다시 띄워 주는 것) 아래라면 `--auto-update` 로 켠다 — 감독이 없으면 새 판이 있다는 줄만 찍는다.
+오퍼레이터는 제 실행 파일이 있는 폴더(`<PREFIX>/bin`)에 쓸 수 있어야 스스로 바꾼다 — root 가 가진 PREFIX 에 깔고 다른
+사용자로 돌리면 확인 때마다 「바꾸지 못했다」 줄만 찍힌다(간격은 최대 6시간까지 늘어난다). 그런 설치는 자동 업데이트를
+끄고 손으로 올린다. 뜨는 횟수는 소켓 자리를 쥔 `serve` 만 센다 — 이미 도는 인스턴스 옆에서 `serve` 를 또 띄워도 되돌림에
+세지 않는다. 바꾸거나 되돌리면 `<PREFIX>/VERSION` 도 같은 판으로 고친다.
 손으로 올릴 때는 `harkroom-operator update`(같은 검증) 또는 `install.sh` 를 다시 돌린 뒤
 `systemctl --user restart 'harkroom-operator@*'` 다 — 어느 길이든 상태(`~/.harkroom-agent`)와 env 파일은 건드리지 않는다. 지울 때는 `sh install.sh --uninstall`(유닛·실행 파일·링크만 지우고 상태·env 는 남긴다).
 체크섬은 받다가 깨진 파일을 막는다. 출처 증명은 아니다 — 공식 릴리스 주소에서 받는다. glibc 2.35 미만·musl 은 소스 빌드다.

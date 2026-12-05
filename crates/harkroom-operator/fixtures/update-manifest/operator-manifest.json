@@ -3,14 +3,30 @@
     {
       "name": "harkroom-operator-rs-linux-aarch64",
       "platform": "linux-aarch64",
-      "sha256": "0deebfb82bd24b9178caa38421db991c8d16eb4652b4d974b7dc8bb2d2322ba2",
-      "size": 16
+      "role": "operator",
+      "sha256": "049fcb1b34550b9dcdb837c6cad1a46801383df840cb11bcc7dd3fb4fa19837f",
+      "size": 25
+    },
+    {
+      "name": "harkroom-runner-rs-linux-aarch64",
+      "platform": "linux-aarch64",
+      "role": "runner",
+      "sha256": "ec940a6aaaaf054943199277f8903b0ee797f1b6d2d87ecca01e7e75e6ae96bd",
+      "size": 23
     },
     {
       "name": "harkroom-operator-rs-linux-x86_64",
       "platform": "linux-x86_64",
-      "sha256": "8ef578d45f3f0c2ca40b997c748456bd04e7cd202549e0d0d174d630e288bbc1",
-      "size": 15
+      "role": "operator",
+      "sha256": "30b70996b78419953096f69eb56f2dc30b3316448fb6ed529067b79465393600",
+      "size": 24
+    },
+    {
+      "name": "harkroom-runner-rs-linux-x86_64",
+      "platform": "linux-x86_64",
+      "role": "runner",
+      "sha256": "00844e155db896c5617975f94349f5447c74571742ef88660cf8cd0408659e08",
+      "size": 22
     }
   ],
   "version": "1.2.3"
