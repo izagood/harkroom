@@ -470,7 +470,31 @@ class StringsEn implements Strings {
   String askPickAnyway(int n) => 'Pick anyway ($n)';
 
   @override
-  String get askDecline => 'Don\u2019t answer this';
+  String get askHold => 'Not now (hold)';
+
+  @override
+  String get askHoldWhy => 'The card stays \u2014 you can pick later';
+
+  @override
+  String get askHoldBusy => 'Holding\u2026';
+
+  @override
+  String askHeld(String time) => '\u23F8 On hold $time';
+
+  @override
+  String askHeldBy(String name) => 'held by $name';
+
+  @override
+  String get askHeldWhy => 'You can still pick';
+
+  @override
+  String get askHoldRejected => 'Couldn\u2019t hold \u2014 the card was answered or closed meanwhile';
+
+  @override
+  String get askHoldNotAllowed => 'This card can\u2019t be put on hold';
+
+  @override
+  String get bundleHold => 'Hold';
 
   @override
   String get askToYou => 'Waiting on you';

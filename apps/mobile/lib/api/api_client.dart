@@ -643,11 +643,14 @@ class ApiClient {
   ///
   /// 고르기만 있으면 그 작업을 그만두기로 한 사람에게 남는 수단이 **메시지를 지우는
   /// 것**뿐이고, 지우면 무엇을 물었는지까지 사라진다. 물음이 닫히는 길을 하나 더 둔다.
-  Future<MessageRow> closeAsk(String channelId, String messageId) async {
+  ///
+  /// [reason] 이 `held` 면 **보류**(「지금은 안 고름」)다 — 카드는 남고 늦은 답을 받는다. 없으면 옛 「답하지 않기」(`declined`).
+  /// 돌아온 행의 `ask.closedReason` 이 서버가 실제로 적은 까닭이다 — 화면은 그것으로만 그린다.
+  Future<MessageRow> closeAsk(String channelId, String messageId, {String? reason}) async {
     final res = await _send(
       'POST',
       '/channels/$channelId/messages/$messageId/ask-close',
-      body: const <String, Object?>{},
+      body: <String, Object?>{'reason': ?reason},
     );
     return MessageRow.fromJson(_obj(res));
   }

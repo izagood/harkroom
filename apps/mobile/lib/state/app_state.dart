@@ -2821,12 +2821,17 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 답하지 않기로 한다.
-  Future<void> closeAsk(String channelId, String messageId) async {
+  /// 카드를 **보류**한다(「지금은 안 고름」, `reason: held`). 돌아온 행으로 그 자리를 덮는다 — 화면은 그 행의
+  /// `ask.closedReason` 으로만 「보류함」을 그린다(200 이었다는 것만으로 그리지 않는다).
+  ///
+  /// 서버가 거절하면(409 — 보류할 수 없는 카드이거나 그 사이 답·닫힘) 그 한 줄을 다시 받아 맞추고 **오류는 그대로 던진다** —
+  /// 카드가 까닭 한 줄을 적는다.
+  Future<void> holdAsk(String channelId, String messageId) async {
     try {
-      _upsertMessage(await _api!.closeAsk(channelId, messageId));
+      _upsertMessage(await _api!.closeAsk(channelId, messageId, reason: 'held'));
     } on ApiError catch (e) {
-      if (!await _settleAsk(e, messageId)) rethrow;
+      await _settleAsk(e, messageId);
+      rethrow;
     }
   }
 
@@ -2865,10 +2870,10 @@ class AppState extends ChangeNotifier {
     return _bundleDecide = versionAtLeast(version, bundleDecideSince);
   }
 
-  /// 묶음 줄의 「답하지 않기」 — 원 카드의 그 버튼과 같은 문. 원본 채널 목록에 낱개 행을 넣지 않는다(묶음은 이벤트로 다시 읽는다).
-  Future<void> closeBundleRoot(String rootChannelId, String rootId) async {
-    await _api!.closeAsk(rootChannelId, rootId);
-  }
+  /// 묶음 줄의 「보류」 — 원 카드의 보류 줄과 같은 문(`reason: held`). 원본 채널 목록에 낱개 행을 넣지 않는다(묶음은 이벤트로
+  /// 다시 읽는다). 서버가 돌려준 원본 행을 그대로 낸다 — 줄은 그 행의 `ask.closedReason` 으로 그린다.
+  Future<MessageRow> holdBundleRoot(String rootChannelId, String rootId) =>
+      _api!.closeAsk(rootChannelId, rootId, reason: 'held');
 
   /// 묶음 카드의 한 줄에 답한다. 돌아온 묶음 행으로 덮으면 카드가 원본을 다시 읽는다.
   Future<void> answerBundleItem(String channelId, String bundleId, String rootId, String optionId) async {

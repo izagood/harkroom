@@ -1166,8 +1166,30 @@ abstract class Strings {
   /// 글로 답한 뒤에도 고를 수 있게 선택지를 다시 펼치는 단추. [n] 은 선택지 수.
   String askPickAnyway(int n);
 
-  /// 답하지 않기 버튼. **고르기만 있으면** 그만두려는 사람에게 남는 수단이 메시지를 지우는 것뿐이다.
-  String get askDecline;
+  /// 보류 줄(「지금은 안 고름」) — 카드 맨 끝의 한 줄. 옛 「답하지 않기」 자리다. [askHoldWhy] 는 그 아래 덧말.
+  String get askHold;
+  String get askHoldWhy;
+
+  /// 보류를 보내는 중.
+  String get askHoldBusy;
+
+  /// 보류한 카드의 상태 줄 머리. [time] 은 보류한 시각(hh:mm, 모르면 빈 글).
+  String askHeld(String time);
+
+  /// 보류한 카드 — 내가 답할 사람이 아닐 때 누가 보류했는지.
+  String askHeldBy(String name);
+
+  /// 보류한 카드 — 내가 답할 사람일 때의 덧말.
+  String get askHeldWhy;
+
+  /// 서버가 보류를 거절했다(409) — 그 사이 답이 왔거나 닫혔다.
+  String get askHoldRejected;
+
+  /// 서버가 보류를 거절했다(409 `hold_not_allowed`) — 보류할 수 없는 카드.
+  String get askHoldNotAllowed;
+
+  /// 묶음 줄의 보류 링크.
+  String get bundleHold;
 
   /// 나에게 온 물음. 강조해야 "내 차례"가 보인다.
   String get askToYou;
@@ -1921,7 +1943,15 @@ Map<String, String> stringsToMap(Strings s) => {
       'askExpired': s.askExpired,
       'askExpiredHint': s.askExpiredHint,
       'askPickAnyway': s.askPickAnyway(0),
-      'askDecline': s.askDecline,
+      'askHold': s.askHold,
+      'askHoldWhy': s.askHoldWhy,
+      'askHoldBusy': s.askHoldBusy,
+      'askHeld': s.askHeld(''),
+      'askHeldBy': s.askHeldBy(''),
+      'askHeldWhy': s.askHeldWhy,
+      'askHoldRejected': s.askHoldRejected,
+      'askHoldNotAllowed': s.askHoldNotAllowed,
+      'bundleHold': s.bundleHold,
       'askToYou': s.askToYou,
       'askToAnyone': s.askToAnyone,
       'bundleRemaining': s.bundleRemaining(0, 0),

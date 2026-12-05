@@ -78,6 +78,16 @@ bool askTakesText(Map<String, Object?> meta) =>
     !meta.containsKey('mergeDenial') &&
     !meta.containsKey('chainBackstop');
 
+/// 이 카드를 **보류**(「지금은 안 고름」, `ask-close` `reason: held`)할 수 있는가 — 서버 `may_hold` 와 같은 판정이다.
+/// 사람 아무나에게 간 보통 선택 카드뿐이다: 권한·머지 거절·사슬 카드, 멈춤 카드(`loopStall`), 특정 계정에게 간 카드
+/// (에이전트끼리의 카드 포함)는 아니다. 열려 있는지·내가 답할 사람인지는 부르는 쪽이 따로 본다.
+bool askHoldable(Map<String, Object?> meta) {
+  if (!askTakesText(meta) || meta.containsKey('loopStall')) return false;
+  final ask = meta['ask'];
+  final to = ask is Map ? ask['to'] : null;
+  return to is Map && to['kind'] == 'human';
+}
+
 class AskMeta {
   const AskMeta({
     required this.options,
@@ -116,7 +126,8 @@ class AskMeta {
   final String? closedAt;
   final String? closedBy;
 
-  /// 왜 닫혔나 — `declined`(답하지 않기)·`replied`(글로 답함, A′)·`superseded`(새 카드로 바뀜)·`expired`(권한 요청 시한 지남).
+  /// 왜 닫혔나 — `declined`(답하지 않기)·`held`(지금은 안 고름, 보류)·`replied`(글로 답함, A′)·`superseded`(새 카드로 바뀜)·
+  /// `expired`(권한 요청 시한 지남).
   /// 옛 서버는 싣지 않는다 — 그때는 `declined` 로 읽는다(전에는 닫힘이 그것 하나였다).
   final String? closedReason;
 
@@ -144,6 +155,13 @@ class AskMeta {
 
   /// 글로 답해 닫혔다 — 차례는 넘어갔지만 늦게 고를 수는 있다(서버가 받는다).
   bool get isReplied => answeredWith == null && closedAt != null && closedReason == 'replied';
+
+  /// 보류했다(「지금은 안 고름」) — 카드는 남고 늦게 고를 수 있다(서버가 `replied` 와 같은 길로 받는다).
+  /// **서버가 적은 `closedReason` 으로만 안다** — 요청이 200 이었다는 것만으로 보류라고 그리지 않는다.
+  bool get isHeld => answeredWith == null && closedAt != null && closedReason == 'held';
+
+  /// 닫혔지만 늦은 답을 받는 카드(`replied`·`held`) — 「그래도 고르기」로 다시 펼칠 수 있다.
+  bool get takesLateAnswer => isReplied || isHeld;
 
   /// 새 카드로 대신됐다 — 고를 것은 새 카드에 있다. 서버도 늦은 답을 받지 않는다.
   bool get isSuperseded => answeredWith == null && ((closedAt != null && closedReason == 'superseded') || _permissionEnd == 'superseded');
@@ -288,6 +306,12 @@ class BundleRowReplied extends BundleRowState {
   final String? noteBy;
 }
 
+/// 보류한 줄 — 「그래도 고르기」로 그 줄의 선택지를 다시 펼친다. 「추천대로」에는 들지 않는다(열린 줄만 센다).
+class BundleRowHeld extends BundleRowState {
+  const BundleRowHeld(this.ask);
+  final AskMeta ask;
+}
+
 class BundleRowSuperseded extends BundleRowState {
   const BundleRowSuperseded();
 }
@@ -328,6 +352,7 @@ BundleRowState bundleRowState(AskBundleItem item, Map<String, Object?>? root, {b
   if (ask.closedReason == 'replied') return BundleRowReplied(by: ask.closedBy, note: ask.replyNote, noteBy: ask.replyNoteBy);
   if (ask.isSuperseded) return const BundleRowSuperseded();
   if (ask.isExpired) return const BundleRowExpired();
+  if (ask.isHeld) return BundleRowHeld(ask);
   if (ask.closedAt != null) return const BundleRowDeclined();
   return BundleRowOpen(ask);
 }

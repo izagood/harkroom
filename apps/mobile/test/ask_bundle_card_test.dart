@@ -19,6 +19,11 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 final _t0 = DateTime.utc(2026, 10, 10, 12);
+const _heldAt = '2026-12-05T09:07:00Z';
+String _hm(String iso) {
+  final l = DateTime.parse(iso).toLocal();
+  return '${l.hour.toString().padLeft(2, '0')}:${l.minute.toString().padLeft(2, '0')}';
+}
 const _opts = [
   {'id': 'a', 'label': '줄인다', 'recommended': true},
   {'id': 'b', 'label': '그대로'},
@@ -77,8 +82,16 @@ class _FakeApp extends AppState {
     if (answerError != null) throw answerError!;
     answered.add('$channelId/$bundleId/$rootId/$optionId');
   }
+
+  /// 보류에 서버가 돌려줄 원본 행(없으면 보류된 행). [holdError] 가 있으면 던진다.
+  MessageRow? holdResult;
+  Object? holdError;
   @override
-  Future<void> closeBundleRoot(String rootChannelId, String rootId) async => closed.add('$rootChannelId/$rootId');
+  Future<MessageRow> holdBundleRoot(String rootChannelId, String rootId) async {
+    closed.add('$rootChannelId/$rootId');
+    if (holdError != null) throw holdError!;
+    return roots[rootId] = holdResult ?? _root(rootId, const {'closedAt': _heldAt, 'closedBy': 'me', 'closedReason': 'held'});
+  }
   @override
   Future<MessageRow> fetchMessage(String messageId) async => roots[messageId]!;
   @override
@@ -247,13 +260,86 @@ void main() {
     expect(find.byKey(const Key('ask-option-r1-approve_new_mandate')), findsNothing);
   });
 
-  testWidgets('보통 줄의 「답하지 않기」는 원본 채널의 그 카드를 닫는다', (tester) async {
-    app = _FakeApp({'r1': _root('r1')}, const []);
-    await pump(tester, ['r1']);
+  testWidgets('보통 줄의 「보류」는 원본 채널의 그 카드를 보류한다 — 「⏸ 보류함 · 시각」 + 「그래도 고르기」, 「추천대로」에서 빠진다', (tester) async {
+    app = _FakeApp({'r1': _root('r1'), 'r2': _root('r2')}, const []);
+    await pump(tester, ['r1', 'r2']);
     await tester.pump();
-    await tester.tap(find.byKey(const Key('ask-bundle-decline-r1')));
+    expect(find.text('답하지 않기'), findsNothing);
+    expect(find.text('남은 2개 추천대로'), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const Key('ask-bundle-hold-r1')), matching: find.text('보류')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('ask-bundle-hold-r1')));
+    await tester.pump();
     await tester.pump();
     expect(app.closed, ['cw/r1']);
+    expect(tester.widget<Text>(find.byKey(const Key('ask-bundle-held-r1'))).data, '⏸ 보류함 · ${_hm(_heldAt)}');
+    expect(find.byKey(const Key('ask-bundle-option-r1-a')), findsNothing);
+    expect(find.byKey(const Key('ask-bundle-hold-r1')), findsNothing);
+    // 보류한 줄은 「추천대로」의 n 에 들지 않는다.
+    expect(find.text('남은 1개 추천대로'), findsOneWidget);
+
+    // 「그래도 고르기」 — 그 줄의 선택지가 다시 서고 묶음 길로 답한다. 「보류」는 다시 서지 않는다.
+    expect(tester.getSize(find.byKey(const Key('ask-bundle-pick-anyway-r1'))).height, greaterThanOrEqualTo(44));
+    await tester.tap(find.byKey(const Key('ask-bundle-pick-anyway-r1')));
+    await tester.pump();
+    expect(find.byKey(const Key('ask-bundle-pick-anyway-r1')), findsNothing);
+    expect(find.byKey(const Key('ask-bundle-hold-r1')), findsNothing);
+    expect(find.text('남은 1개 추천대로'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('ask-bundle-option-r1-b')));
+    await tester.pump();
+    expect(app.answered, ['ct/m-bundle/r1/b']);
+  });
+
+  testWidgets('묶음 줄: 200 이어도 돌아온 원본이 보류가 아니면 「보류함」을 그리지 않는다', (tester) async {
+    app = _FakeApp({'r1': _root('r1')}, const [])
+      ..accounts['h2'] = const AccountView(id: 'h2', handle: 'tester', displayName: 'tester', isAgent: false, isDisabled: false, avatarAttachmentId: null)
+      ..holdResult = _root('r1', const {'answeredWith': 'b', 'answeredBy': 'h2'});
+    await pump(tester, ['r1']);
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('ask-bundle-hold-r1')));
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('보류함'), findsNothing);
+    expect(find.byKey(const Key('ask-bundle-held-r1')), findsNothing);
+    expect(find.byKey(const Key('ask-bundle-pick-anyway-r1')), findsNothing);
+    expect(find.textContaining('그대로'), findsOneWidget);
+  });
+
+  testWidgets('묶음 줄: 서버가 보류를 거절하면(409) 회색 안내 한 줄, 닿지 못하면 빨간 줄', (tester) async {
+    app = _FakeApp({'r1': _root('r1')}, const [])..holdError = ApiError(409, 'hold_not_allowed', 'x');
+    await pump(tester, ['r1']);
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('ask-bundle-hold-r1')));
+    await tester.pump();
+    await tester.pump();
+    expect(tester.widget<Text>(find.byKey(const Key('ask-bundle-note-hold-r1'))).data, contains('이 카드는 보류할 수 없다'));
+    expect(find.byKey(const Key('ask-bundle-error-r1')), findsNothing);
+    expect(find.byKey(const Key('ask-bundle-hold-r1')), findsOneWidget);
+
+    app.holdError = ApiError(409, 'already_answered', 'x');
+    await tester.tap(find.byKey(const Key('ask-bundle-hold-r1')));
+    await tester.pump();
+    await tester.pump();
+    expect(tester.widget<Text>(find.byKey(const Key('ask-bundle-note-hold-r1'))).data, contains('보류하지 못했다 — 그 사이 답이 왔거나 카드가 닫혔다'));
+
+    app.holdError = NetworkError('offline');
+    await tester.tap(find.byKey(const Key('ask-bundle-hold-r1')));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const Key('ask-bundle-note-hold-r1')), findsNothing);
+    expect(find.byKey(const Key('ask-bundle-error-r1')), findsOneWidget);
+    expect(find.textContaining('보류함'), findsNothing);
+  });
+
+  testWidgets('묶음 줄: 보류할 수 없는 원본(멈춤 카드·특정 계정 앞)에는 「보류」가 없다', (tester) async {
+    app = _FakeApp({
+      'r1': _row('r1', 'cw', 'sec', {'kind': 'ask', 'ask': {'options': _opts, 'to': {'kind': 'human'}}, 'loopStall': <String, Object?>{}}),
+      'r2': _row('r2', 'cw', 'sec', {'kind': 'ask', 'ask': {'options': _opts, 'to': {'kind': 'account', 'accountId': 'me'}}}),
+    }, const []);
+    await pump(tester, ['r1', 'r2']);
+    await tester.pump();
+    expect(find.byKey(const Key('ask-bundle-option-r1-a')), findsOneWidget);
+    expect(find.byKey(const Key('ask-bundle-hold-r1')), findsNothing);
+    expect(find.byKey(const Key('ask-bundle-hold-r2')), findsNothing);
   });
 
   testWidgets('「추천대로」는 5초 뒤에 한 번 보내고, 그 안에 취소하면 보내지 않는다(s2)', (tester) async {
