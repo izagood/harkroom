@@ -151,7 +151,12 @@ pub fn parse(
 /// 키 값 — 앞뒤 공백을 뗀 한 줄. 비었거나 [`KEY_MAX_BYTES`] 를 넘거나 공백·제어 문자가 섞였으면 `None`.
 /// 오류에는 값을 싣지 않는다.
 pub fn key_value(body: &Value) -> Option<zeroize::Zeroizing<Vec<u8>>> {
-    let s = body.get("value")?.as_str()?.trim();
+    key_line(body.get("value")?.as_str()?)
+}
+
+/// [`key_value`] 의 글 판정 — 키 바꾸기(`exec_key_replace`)도 같은 규칙을 쓴다.
+pub fn key_line(raw: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    let s = raw.trim();
     (!s.is_empty()
         && s.len() <= KEY_MAX_BYTES
         && !s.chars().any(|c| c.is_control() || c.is_whitespace()))
@@ -362,10 +367,10 @@ pub async fn enter(
 // ---------------------------------------------------------------------------------------------
 
 pub struct KeyEnterState {
-    write: PgPool,
-    trust: std::sync::Arc<crate::trust_proxy::TrustProxy>,
-    keyring: crate::secrets::keyring::SecretKeyring,
-    limiter: crate::rate_limit::RateLimiter,
+    pub(super) write: PgPool,
+    pub(super) trust: std::sync::Arc<crate::trust_proxy::TrustProxy>,
+    pub(super) keyring: crate::secrets::keyring::SecretKeyring,
+    pub(super) limiter: crate::rate_limit::RateLimiter,
 }
 
 /// 기동 한 번: 키를 읽어 확인값과 맞춘다. 보관소가 꺼졌거나 키가 맞지 않으면 `Ok(None)` — 이 길을 붙이지 않는다.
