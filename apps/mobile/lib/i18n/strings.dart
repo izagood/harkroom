@@ -1166,6 +1166,10 @@ abstract class Strings {
   /// 글로 답한 뒤에도 고를 수 있게 선택지를 다시 펼치는 단추. [n] 은 선택지 수.
   String askPickAnyway(int n);
 
+  /// 답하지 않기 버튼 — **보류할 수 없는 카드**(멈춤·특정 계정 앞 카드 등)에만 남는다. 없으면 그 카드를 닫을 길이
+  /// 메시지를 지우는 것뿐이다. 보류할 수 있는 카드는 [askHold] 줄이 그 자리다.
+  String get askDecline;
+
   /// 보류 줄(「지금은 안 고름」) — 카드 맨 끝의 한 줄. 옛 「답하지 않기」 자리다. [askHoldWhy] 는 그 아래 덧말.
   String get askHold;
   String get askHoldWhy;
@@ -1943,6 +1947,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'askExpired': s.askExpired,
       'askExpiredHint': s.askExpiredHint,
       'askPickAnyway': s.askPickAnyway(0),
+      'askDecline': s.askDecline,
       'askHold': s.askHold,
       'askHoldWhy': s.askHoldWhy,
       'askHoldBusy': s.askHoldBusy,

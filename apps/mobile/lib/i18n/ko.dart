@@ -474,6 +474,9 @@ class StringsKo implements Strings {
   String askPickAnyway(int n) => '그래도 고르기 ($n)';
 
   @override
+  String get askDecline => '답하지 않기';
+
+  @override
   String get askHold => '지금은 안 고름(보류)';
 
   @override

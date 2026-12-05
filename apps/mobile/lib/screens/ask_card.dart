@@ -343,6 +343,20 @@ class _AskCardState extends State<AskCard> {
                 style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
               ),
             if (canWrite) _writeBox(context, app),
+            // 보류할 수 없는 카드(멈춤·사슬·특정 계정 앞 카드 등)에는 옛 「답하지 않기」가 남는다 — 서버가 그 카드의 보류를
+            // 거절하므로(`hold_not_allowed`), 이 줄까지 빼면 닫을 길이 없어진다.
+            if (ask.isOpen && mine && !canHold)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  key: Key('ask-decline-${widget.message.id}'),
+                  onPressed: _busy
+                      ? null
+                      : () => _run(
+                          () => app.closeAsk(widget.message.channelId, widget.message.id)),
+                  child: Text(t.askDecline),
+                ),
+              ),
           ],
         ),
       ),

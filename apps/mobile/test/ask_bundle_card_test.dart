@@ -83,6 +83,10 @@ class _FakeApp extends AppState {
     answered.add('$channelId/$bundleId/$rootId/$optionId');
   }
 
+  final declined = <String>[];
+  @override
+  Future<void> closeBundleRoot(String rootChannelId, String rootId) async => declined.add('$rootChannelId/$rootId');
+
   /// 보류에 서버가 돌려줄 원본 행(없으면 보류된 행). [holdError] 가 있으면 던진다.
   MessageRow? holdResult;
   Object? holdError;
@@ -330,7 +334,7 @@ void main() {
     expect(find.textContaining('보류함'), findsNothing);
   });
 
-  testWidgets('묶음 줄: 보류할 수 없는 원본(멈춤 카드·특정 계정 앞)에는 「보류」가 없다', (tester) async {
+  testWidgets('묶음 줄: 보류할 수 없는 원본(멈춤 카드·특정 계정 앞)에는 「보류」 대신 옛 「답하지 않기」가 남는다', (tester) async {
     app = _FakeApp({
       'r1': _row('r1', 'cw', 'sec', {'kind': 'ask', 'ask': {'options': _opts, 'to': {'kind': 'human'}}, 'loopStall': <String, Object?>{}}),
       'r2': _row('r2', 'cw', 'sec', {'kind': 'ask', 'ask': {'options': _opts, 'to': {'kind': 'account', 'accountId': 'me'}}}),
@@ -340,6 +344,11 @@ void main() {
     expect(find.byKey(const Key('ask-bundle-option-r1-a')), findsOneWidget);
     expect(find.byKey(const Key('ask-bundle-hold-r1')), findsNothing);
     expect(find.byKey(const Key('ask-bundle-hold-r2')), findsNothing);
+    expect(find.descendant(of: find.byKey(const Key('ask-bundle-decline-r1')), matching: find.text('답하지 않기')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('ask-bundle-decline-r2')));
+    await tester.pump();
+    expect(app.declined, ['cw/r2']);
+    expect(app.closed, isEmpty);
   });
 
   testWidgets('「추천대로」는 5초 뒤에 한 번 보내고, 그 안에 취소하면 보내지 않는다(s2)', (tester) async {

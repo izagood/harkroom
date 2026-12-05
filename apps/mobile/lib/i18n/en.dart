@@ -470,6 +470,9 @@ class StringsEn implements Strings {
   String askPickAnyway(int n) => 'Pick anyway ($n)';
 
   @override
+  String get askDecline => 'Don\u2019t answer this';
+
+  @override
   String get askHold => 'Not now (hold)';
 
   @override

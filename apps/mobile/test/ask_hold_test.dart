@@ -259,8 +259,36 @@ void main() {
       await boot(tester, meta);
       expect(find.byKey(const Key('ask-hold-m1')), findsNothing, reason: '$meta');
       expect(find.text('지금은 안 고름(보류)'), findsNothing, reason: '$meta');
-      expect(find.text('답하지 않기'), findsNothing, reason: '$meta');
     }
+  });
+
+  testWidgets('보류할 수 없는 내 차례 카드에는 옛 「답하지 않기」가 남고, 누르면 까닭 없이 닫는다', (tester) async {
+    for (final meta in [
+      _meta(const {}, const {'loopStall': <String, Object?>{}}),
+      _meta(const {}, const {'chainBackstop': <String, Object?>{}}),
+      _meta(const {'to': {'kind': 'account', 'accountId': 'me-1'}}),
+    ]) {
+      await boot(tester, meta);
+      expect(find.byKey(const Key('ask-hold-m1')), findsNothing, reason: '$meta');
+      expect(find.descendant(of: find.byKey(const Key('ask-decline-m1')), matching: find.text('답하지 않기')), findsOneWidget,
+          reason: '$meta');
+    }
+    // 남에게 간 카드에는 둘 다 없다.
+    await boot(tester, _meta(const {'to': {'kind': 'account', 'accountId': 'agent-2'}}));
+    expect(find.byKey(const Key('ask-decline-m1')), findsNothing);
+
+    final stall = _meta(const {}, const {'loopStall': <String, Object?>{}});
+    await boot(tester, stall);
+    server.onClose = () async => _res(
+        _json(_meta(const {'closedAt': _heldAt, 'closedBy': 'me-1', 'closedReason': 'declined'}, const {'loopStall': <String, Object?>{}})),
+        200);
+    await tester.tap(find.byKey(const Key('ask-decline-m1')));
+    await tester.pumpAndSettle();
+    // 본문에 reason 을 싣지 않는다 — 서버가 옛 「답하지 않기」(declined)로 닫는다.
+    expect(server.closes, [<String, Object?>{}]);
+    expect(find.text('답 없이 닫혔다'), findsOneWidget);
+    expect(find.textContaining('보류함'), findsNothing);
+    expect(find.byKey(const Key('ask-decline-m1')), findsNothing);
   });
 
   testWidgets('전에 「답하지 않기」로 닫힌 카드는 그대로 「답 없이 닫혔다」', (tester) async {

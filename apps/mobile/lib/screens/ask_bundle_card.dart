@@ -253,6 +253,7 @@ class _AskBundleCardState extends State<AskBundleCard> {
                 onPick: (optionId) => _run(item.rootId, () => app.answerBundleItem(
                     widget.message.channelId, widget.message.id, item.rootId, optionId)),
                 onHold: (rootChannelId) => _hold(app, rootChannelId, item.rootId),
+                onDecline: (rootChannelId) => _run(item.rootId, () => app.closeBundleRoot(rootChannelId, item.rootId)),
                 onDecide: (optionId) => app.answerBundleItem(
                     widget.message.channelId, widget.message.id, item.rootId, optionId),
               ),
@@ -309,6 +310,7 @@ class _BundleRow extends StatelessWidget {
     required this.busy,
     required this.onPick,
     required this.onHold,
+    required this.onDecline,
     required this.onDecide,
     required this.collapsed,
     required this.onExpand,
@@ -327,6 +329,9 @@ class _BundleRow extends StatelessWidget {
   final bool busy;
   final void Function(String optionId) onPick;
   final void Function(String rootChannelId) onHold;
+
+  /// 보류할 수 없는 원본(멈춤·특정 계정 앞 카드 등)에 남는 옛 「답하지 않기」.
+  final void Function(String rootChannelId) onDecline;
 
   /// 보류한 줄을 「그래도 고르기」로 다시 펼쳤나 — 선택지는 다시 서지만 「보류」 링크는 다시 서지 않는다.
   final bool reopened;
@@ -415,6 +420,14 @@ class _BundleRow extends StatelessWidget {
                     style: linkStyle,
                     onPressed: busy || root == null ? null : () => onHold(root!.channelId),
                     child: Text(t.bundleHold),
+                  )
+                else
+                  // 보류할 수 없는 원본 — 옛 「답하지 않기」가 남는다(빼면 이 줄을 닫을 길이 없다).
+                  TextButton(
+                    key: Key('ask-bundle-decline-${item.rootId}'),
+                    style: linkStyle,
+                    onPressed: busy ? null : () => onDecline(root!.channelId),
+                    child: Text(t.askDecline),
                   ),
                 replyInThread(),
               ],
