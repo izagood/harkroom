@@ -10,3 +10,5 @@ description = "claude account pool resolution (L3c-3a) — Rust port of packages
 # 버전은 `=` 로 고정한다(Rust 전환 계획의 약속). 올리는 것은 따로 PR 로.
 [dependencies]
 serde_json = "=1.0.154"
+# 풀리는 때 글자 해석(reset_time.rs). 오퍼레이터·러너 lock 에 이미 있는 판이고 오퍼레이터와 같은 기능 칸이다.
+regex = { version = "=1.13.1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }

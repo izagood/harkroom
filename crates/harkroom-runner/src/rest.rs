@@ -24,6 +24,8 @@ pub const TURN_KEYS_PATH: &str = "/agent/turn-keys";
 pub const TURN_KEYS_END_PATH: &str = "/agent/turn-keys/end";
 pub const PROVIDER_LANE_MOUNT_PATH: &str = "/agent/provider-lane/mount";
 pub const CLEANUP_REPORT_PATH: &str = "/agent/cleanup-report";
+/// 풀 한도 알림 길(R4) — 오퍼레이터가 가로채 그 턴 임대로 서버의 같은 길에 알린다(러너에게는 임대가 없다).
+pub const COMBO_CREDENTIAL_LIMIT_PATH: &str = "/agent/exec-combo/credential/limit";
 
 /// 이 클라이언트가 링크에서 쓰는 표면. `LinkClient` 가 그대로 맞는다 — 시험은 가짜를 준다.
 pub trait RunnerLink: Send + Sync {
@@ -233,6 +235,9 @@ pub enum ClaimOutcome {
     Held,
     Taken,
     Unsupported,
+    /// 409 `operator_outdated` — 이 기기의 오퍼레이터가 서버의 최소 판보다 낮아 새 스레드를 못 잡는다.
+    /// 남이 쥔 것(`Taken`)이 아니다: 쥔 임대를 잃은 것으로 읽지 않는다.
+    Outdated,
 }
 
 /// 오퍼레이터가 판에서 잡아 쥔 줄(I2d) — 턴 임대 발급에 실어 서버가 그 줄에 턴을 적게 한다(기록).
@@ -323,6 +328,18 @@ pub const SLOT_REFUSAL_CODES: &[&str] = &[
     "wrong_channel",
     "credential_blocked",
 ];
+
+/// 스레드 임대 409 본문의 코드가 정확히 `operator_outdated` 인가. 본문이 없거나 못 읽으면 아니다(= 남이 쥠).
+fn claim_refused_outdated(body: &str) -> bool {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/error/code")
+                .and_then(Value::as_str)
+                .map(|c| c == "operator_outdated")
+        })
+        .unwrap_or(false)
+}
 
 /// 409 본문(`{"error":{"code":…}}`)의 코드가 고정 목록에 있으면 그 목록의 값을 돌려준다.
 fn slot_refusal_code(body: &str) -> Option<&'static str> {
@@ -587,7 +604,8 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
         }
     }
 
-    /// 스레드 임대. 200 잡음 · 409 남이 쥠 · 404 옛 서버. 그 밖(끊김·5xx)은 실패 — 띄울지는 호출자(fail-closed).
+    /// 스레드 임대. 200 잡음 · 409 남이 쥠(본문 코드가 `operator_outdated` 면 판이 낮아 거절) · 404 옛 서버.
+    /// 그 밖(끊김·5xx)은 실패 — 띄울지는 호출자(fail-closed).
     pub fn claim_thread(
         &self,
         channel_id: &str,
@@ -599,6 +617,7 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
         let res = self.forward("POST", "/agent/thread-claims", Some(&body));
         match res.status {
             200 => Ok(ClaimOutcome::Held),
+            409 if claim_refused_outdated(&res.body) => Ok(ClaimOutcome::Outdated),
             409 => Ok(ClaimOutcome::Taken),
             404 => Ok(ClaimOutcome::Unsupported),
             0 => Err(HarkroomError::new(
@@ -726,6 +745,17 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
             "POST",
             PROVIDER_LANE_MOUNT_PATH,
             Some(&json!({ "cause": cause })),
+        )
+    }
+
+    /// 풀 한도 알림(R4) — 이 턴(`cause`)이 쓴 풀 `pool` 이 `until_ms`(epoch ms)까지 전부 한도임을 한 번 알린다. 다시 시도하지 않는다.
+    /// `pool` 은 이 턴이 실제로 쓴 풀 이름([`Self::slot_pool`])이다 — 서버가 임대에 적힌 줄과 대조한다.
+    /// 답은 그대로 돌려준다(`status == 0` 은 링크 끊김) — 부른 쪽이 로그 한 줄로 끝낸다.
+    pub fn report_pool_limit(&self, cause: &str, until_ms: i64, pool: &str) -> HttpReply {
+        self.forward(
+            "POST",
+            COMBO_CREDENTIAL_LIMIT_PATH,
+            Some(&json!({ "cause": cause, "untilMs": until_ms, "pool": pool })),
         )
     }
 
@@ -1185,6 +1215,36 @@ mod tests {
         // 칸을 놓으면 잊는다.
         c.release_turn_slot("c/t1");
         assert_eq!(c.slot_pool("c/t1"), None);
+    }
+
+    /// 409 는 본문 코드가 정확히 `operator_outdated` 일 때만 판 거절이다 — 그 밖의 409 는 남이 쥠.
+    #[test]
+    fn thread_claim_409_splits_outdated_from_taken() {
+        let f = Fake::with(&[
+            (
+                409,
+                r#"{"error":{"code":"operator_outdated"},"reason":"below_min","version":"0.5.1","min":"0.5.200"}"#,
+            ),
+            (409, r#"{"error":{"code":"thread_claimed"}}"#),
+            (409, r#"{"error":"operator_outdated"}"#),
+            (409, "operator_outdated"),
+            (200, r#"{"error":{"code":"operator_outdated"}}"#),
+        ]);
+        let c = HarkroomRestClient::new(&f);
+        let mut got = Vec::new();
+        for _ in 0..5 {
+            got.push(c.claim_thread("c", "t", "h", 60).unwrap());
+        }
+        assert_eq!(
+            got,
+            [
+                ClaimOutcome::Outdated,
+                ClaimOutcome::Taken,
+                ClaimOutcome::Taken,
+                ClaimOutcome::Taken,
+                ClaimOutcome::Held,
+            ]
+        );
     }
 
     #[test]

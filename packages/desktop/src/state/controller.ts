@@ -34,6 +34,7 @@ import { usePrefsStore } from './prefsStore';
 import { detectLocale, isLocale, translator, type MessageKey, type Translate } from '../i18n';
 import { errorText } from '../lib/errorText';
 import { notifyThreadTurnsChanged } from '../lib/threadTurns';
+import { keepUiState, readUiCheckEvent } from '../lib/uiChecklist';
 
 /**
  * 오퍼레이터 기동·자동 등록이 실패했을 때 다시 해 보는 간격(ms). 첫 값은 짧게 — 앱 재시작 직후 서버의 몇 초짜리
@@ -266,6 +267,51 @@ export class Controller {
     this.staleSinceReconnect.delete(channelId);
     // 이 페이지는 「가장 오래된 줄부터 최신까지」를 말한다(첫 페이지와 같다).
     if (page.messages.length) this.addCoverage(channelId, Math.min(...page.messages.map((m) => m.seq)), Infinity);
+    const gone = this.dropGone(channelId, page, Controller.pageScope(page.messages, Controller.SINCE_PAGE_LIMIT));
+    // 루트가 사라진 스레드를 열어 두지 않는다(`message.deleted` 와 같다).
+    const now = this.store.getState();
+    if (now.activeChannelId === channelId && gone.some((m) => m.id === now.threadRootId)) now.set({ threadRootId: null });
+    this.store.getState().upsertMessages(channelId, page.messages, page.asOf);
+  }
+
+  /**
+   * 「최신 N 줄」 페이지가 **이것이 전부라고 말하는 seq 범위**. 꽉 찬 페이지는 가장 오래된 줄부터, 덜 찬 페이지는
+   * 처음부터다. 위 끝은 두지 않는다 — 끊긴 사이 **맨 끝 줄**이 지워졌으면 받은 가장 새 줄보다 뒤에 있다. 조회를
+   * 보낸 뒤에 생긴 줄은 실시간 이벤트로 오고, 그런 줄은 `pruneMissing` 의 `asOf` 가 지킨다.
+   */
+  private static pageScope(rows: MessageRow[], limit: number): { lo: number; hi: number } {
+    return { lo: rows.length >= limit ? Math.min(...rows.map((m) => m.seq)) : -Infinity, hi: Infinity };
+  }
+
+  /**
+   * **다시 받은 페이지에 없는 줄을 손에서 뺀다**(끊긴 사이 지워진 글 — security P8). `upsertMessages` 는 받은
+   * 줄을 넣기만 해서, 삭제 이벤트를 놓친 줄은 다시 받아도 화면에 남았다. 하는 일은 `message.deleted` 이벤트와
+   * 같다: 줄을 빼고, 답글이면 뿌리의 수를 줄인다. 뿌리가 이 페이지에 실려 있으면 수는 건드리지 않는다 — 곧
+   * 넣을 그 줄이 서버가 센 수를 들고 있다. 뺀 줄을 돌려준다 — 열린 스레드를 닫을지는 부른 쪽이 정한다.
+   */
+  private dropGone(
+    channelId: string, page: MessagePage, scope: { lo: number; hi: number; threadRootId?: string },
+  ): MessageRow[] {
+    if (page.asOf === undefined) return [];
+    const keep = new Set(page.messages.map((m) => m.id));
+    const gone = this.store.getState().pruneMissing(channelId, keep, scope, page.asOf);
+    for (const m of gone) {
+      if (m.threadRootId && !keep.has(m.threadRootId)) {
+        this.store.getState().bumpThreadCounts(channelId, m.threadRootId, -1, countsAsReply(m.kind));
+      }
+    }
+    return gone;
+  }
+
+  /** 스레드 최신 페이지(뿌리 + 최신 답글 N)를 넣는다 — 그 페이지에 없는 답글·뿌리는 뺀다(`dropGone`). */
+  private applyThreadLatest(channelId: string, rootId: string, page: MessagePage): void {
+    const replies = page.messages.filter((m) => m.threadRootId === rootId);
+    this.dropGone(channelId, page, { ...Controller.pageScope(replies, Controller.SINCE_PAGE_LIMIT), threadRootId: rootId });
+    // 뿌리가 페이지에 없으면 뿌리도 지워진 것이다(답글이 남은 뿌리는 자리표시자 행으로 온다).
+    if (!page.messages.some((m) => m.id === rootId)) {
+      const root = (this.store.getState().messages[channelId] ?? []).find((m) => m.id === rootId);
+      if (root) this.dropGone(channelId, page, { lo: root.seq, hi: root.seq });
+    }
     this.store.getState().upsertMessages(channelId, page.messages, page.asOf);
   }
 
@@ -714,6 +760,32 @@ export class Controller {
   /** 자동 이어 받기가 도는 채널. 같은 채널에서 둘이 겹쳐 같은 구간을 묻지 않게. */
   private autoFilling = new Set<string>();
 
+  /**
+   * 점프(`openMessage`)가 도는 채널마다, 그 점프가 대상을 강조한 **뒤에** 돌릴 뒤채움·자동 이어 받기(S3).
+   * 점프 중에 뒤채움(`before`)이 around 창과 같은 때 나가면 대상 창보다 먼저 목록을 흔든다 — 사람이 기다리는
+   * 것은 대상 자리다. 키가 없으면 곧바로 돈다(`afterJump`).
+   */
+  private jumpFills = new Map<string, Array<() => void>>();
+  /** `openChannel` 이 불릴 때마다 오른다 — 점프가 기다리는 사이 사람이 다른 곳으로 갔는지 가린다(`openMessage`). */
+  private navGen = 0;
+
+  /** 그 채널에서 점프가 돌고 있으면 `fn` 을 점프 끝으로 미루고, 아니면 곧바로 부른다. */
+  private afterJump(channelId: string, fn: () => void): void {
+    const queue = this.jumpFills.get(channelId);
+    if (queue) queue.push(fn);
+    else fn();
+  }
+
+  /** 점프를 시작한다 — 돌려준 함수를 강조 뒤에(실패해도) 부르면 미뤄 둔 일을 돌린다. */
+  private beginJump(channelId: string): () => void {
+    const queue: Array<() => void> = [];
+    this.jumpFills.set(channelId, queue);
+    return () => {
+      if (this.jumpFills.get(channelId) === queue) this.jumpFills.delete(channelId);
+      for (const fn of queue) fn();
+    };
+  }
+
   /** 본문에 서는 줄 수 — `ChannelPane` 이 본문에 그리는 것과 같은 기준(최상위·채널에도 올린 답글). */
   private feedRowCount(channelId: string): number {
     return (this.store.getState().messages[channelId] ?? []).filter((m) => !m.threadRootId || m.alsoInChannel).length;
@@ -983,6 +1055,15 @@ export class Controller {
 
   private handleEvent(e: WsServerEvent): void {
     const store = this.store.getState();
+    // Checklist 체크(카탈로그 v5). 공유 이벤트 타입이 아직 모를 수 있어 switch 밖에서 모양으로 읽는다.
+    if ((e as { type?: unknown }).type === 'message.ui_state') {
+      const ev = readUiCheckEvent(e);
+      if (ev) {
+        store.applyUiCheck(ev);
+        if (ev.actorId && !store.accounts[ev.actorId]) this.swallow(this.refreshAccounts());
+      }
+      return;
+    }
     switch (e.type) {
       case 'message.created':
         store.upsertMessages(e.message.channelId, [e.message]);
@@ -997,10 +1078,12 @@ export class Controller {
         // 그 계정을 모르고, 작성자가 '…'로 표시된다. 디렉터리는 정적이 아니다.
         if (!store.accounts[e.message.authorId]) this.swallow(this.refreshAccounts());
         break;
-      case 'message.updated':
-        // 같은 id 로 덮어쓰면 upsert 가 제자리 교체한다.
-        store.upsertMessages(e.message.channelId, [e.message]);
+      case 'message.updated': {
+        // 같은 id 로 덮어쓰면 upsert 가 제자리 교체한다. 이 이벤트에는 `uiState` 가 없어 앞 행의 ✓ 상태를 지킨다.
+        const prev = (store.messages[e.message.channelId] ?? []).find((m) => m.id === e.message.id);
+        store.upsertMessages(e.message.channelId, [keepUiState(prev, e.message)]);
         break;
+      }
       case 'message.deleted': {
         /**
          * **지우면 수도 줄어야 한다.** 여기서 집계를 되돌리지 않아 `message.created` 만
@@ -1311,7 +1394,7 @@ export class Controller {
     };
     let page;
     try {
-      page = await this.messagesPage(channelId, { thread: rootId });
+      page = await this.messagesPage(channelId, { thread: rootId, limit: Controller.SINCE_PAGE_LIMIT });
     } catch (e) {
       if (!here()) throw e;
       const status = e instanceof ApiError ? e.status : 0;
@@ -1326,8 +1409,13 @@ export class Controller {
       throw e;
     }
     if (!here()) return;
-    this.store.getState().upsertMessages(channelId, page.messages, page.asOf);
+    this.applyThreadLatest(channelId, rootId, page);
     if (this.store.getState().threadFetch?.rootId === rootId) this.store.getState().set({ threadFetch: null });
+    // 끊긴 사이 흔적까지 사라진 스레드 — 패널을 닫고 까닭을 말한다(`openThread` 의 같은 판정).
+    if (page.messages.length === 0) {
+      this.store.getState().set({ threadRootId: null });
+      this.store.getState().pushNotice(this.t()('notice.threadGone'));
+    }
   }
 
   /** 열린 스레드를 서버에서 못 받았다고 적는다(시안 ②④⑥). 소켓이 붙어 있으면 「응답 없음」이다. */
@@ -1419,7 +1507,9 @@ export class Controller {
    */
   private async announceAccountGate(row: MessageRow): Promise<boolean> {
     const failure = readFailureMeta(row.meta);
-    if (failure?.code !== 'account_gate') return false;
+    // 폴더 신뢰(`folder_trust`)도 같은 결의 관문이다 — 순번이 없으니 제목은 그 확인의 이름이다.
+    const folderTrust = failure?.code === 'folder_trust';
+    if (failure?.code !== 'account_gate' && !folderTrust) return false;
     const store = this.store.getState();
     this.notifiedMessages.add(row.id);
     // 나에게 온 차례가 아니면 울리지 않는다(채널을 `all` 로 둔 다른 사람에게는 남의 관문이다).
@@ -1444,9 +1534,12 @@ export class Controller {
       // 원문(조직 설정 값)은 싣지 않는다 — 계정 이름표와 에이전트만.
       // 사람이 읽는 말이라 사전을 지난다(designer #1053 F3) — 한국어 화면에 영어 알림이 뜨지 않게.
       // 순번이 없으면 꼬리 없는 제목(designer #1978-2) — ko 「· 에이전트」 꼬리는 본문과 겹쳤다.
-      title: (label ? this.t()('gate.notify.title', { account: label }) : this.t()('gate.notify.titleNoAccount')) + this.communitySuffix(),
+      title: (folderTrust ? this.t()('gate.folderTrust.title')
+        : label ? this.t()('gate.notify.title', { account: label }) : this.t()('gate.notify.titleNoAccount')) + this.communitySuffix(),
       // handle 을 모르면 `@…` 대신 "에이전트가"로 떨어진다(designer #1053 nit).
-      body: author ? this.t()('gate.notify.body', { agent: author }) : this.t()('gate.notify.bodyNoAgent'),
+      body: folderTrust
+        ? (author ? this.t()('gate.folderTrust.notifyBody', { agent: author }) : this.t()('gate.folderTrust.notifyBodyNoAgent'))
+        : author ? this.t()('gate.notify.body', { agent: author }) : this.t()('gate.notify.bodyNoAgent'),
       target: this.notificationTarget(row.id),
     });
     return true;
@@ -1545,12 +1638,18 @@ export class Controller {
       delegation_done: 'got results in',
       delegation_followup: 'got an update in',
       delegation_update: 'got an update in',
+      // 부름 재설계의 새 이름 — 옛 이름과 같은 말(서버가 새 이름을 쓰기 전에 먼저 받는다).
+      call_received: 'handed you work in',
+      call_done: 'got results in',
+      call_followup: 'got an update in',
+      call_update: 'got an update in',
     };
     const wanted: Record<InboxEntry['reason'], boolean> = {
       mention: prefs.mention, thread_reply: prefs.threadReply, dm: prefs.dm,
       wake: false, ask_answered: false, ask_closed: false, team_mention: false,
       team_delegated: false, delegation_done: false, delegation_followup: false,
       delegation_update: false,
+      call_received: false, call_done: false, call_followup: false, call_update: false,
     };
 
     for (const e of unread) {
@@ -1628,6 +1727,7 @@ export class Controller {
    */
   async openChannel(channelId: string, opts: { reveal?: boolean } = {}): Promise<void> {
     const store = this.store.getState();
+    this.navGen++;
     // 채널·스레드 열림은 이력에 추가한다. 뒤로/앞으로 이동은 pushHistory 를 안 부른다.
     store.pushHistory({ channelId, threadRootId: null });
     // 다른 곳으로 움직이면 이전 링크 강조는 뜻을 잃는다 — 남겨 두면 엉뚱한 메시지가 계속 빛난다.
@@ -1658,7 +1758,8 @@ export class Controller {
       await this.pullSinceOpened(channelId, since);
       this.settleReadPosition(channelId);
       // 다시 열 때 이전 받기가 실패해 있었거나 본문이 비었으면 뒤채움을 다시 돌린다(`autoFillOlder`).
-      this.swallow(this.autoFillOlder(channelId, { retryFailed: true }));
+      // 점프 중이면 대상 강조 뒤로 미룬다(`afterJump`).
+      this.afterJump(channelId, () => this.swallow(this.autoFillOlder(channelId, { retryFailed: true })));
       return;
     }
     const page = await this.firstPage(channelId);
@@ -1679,7 +1780,7 @@ export class Controller {
       });
     }
     markBoot('messages:applied');
-    if (since === 0) this.startBackfill(channelId, page);
+    if (since === 0) this.afterJump(channelId, () => this.startBackfill(channelId, page));
     await this.catchUpAfterFirstPage(channelId);
     // 응답을 기다리는 사이 사람이 다른 채널로 갔으면 읽음 처리하지 않는다 — 한 줄도 못 본 채널을
     // 읽었다고 적게 된다. 기동 때 복원한 채널이 늦게 도착하는 경우가 가장 흔하다. 돌아오면
@@ -1796,7 +1897,11 @@ export class Controller {
     // 스레드 조회는 채널 열기를 **기다리지 않고 같이 낸다** — 예전에는 채널 조회가 끝난 뒤에야 물어
     // 다른 채널의 스레드(인박스에서 답글 열기)가 왕복 둘이었다. 두 응답은 같은 채널 목록에 upsert
     // 로 합쳐지므로 어느 쪽이 먼저 와도 결과가 같다. 패널은 채널 열기가 끝난 뒤에 세운다(위 이유).
-    const pagePromise = opts.prefetched ?? this.messagesPage(channelId, { thread: rootId, around: opts.aroundSeq });
+    // 창(`around`)이 아닌 조회는 「뿌리 + 최신 답글」이다 — 상한을 적어 보내야 그 페이지에 없는 답글을 지워진 것으로 읽을 수 있다.
+    const latest = !opts.prefetched && opts.aroundSeq === undefined;
+    const pagePromise = opts.prefetched ?? this.messagesPage(channelId, latest
+      ? { thread: rootId, limit: Controller.SINCE_PAGE_LIMIT }
+      : { thread: rootId, around: opts.aroundSeq });
     pagePromise.catch(() => undefined);
     // 「받아 둔 것」은 **답글**이다 — 뿌리만으로는 치지 않는다(designer s1). 같은 채널이면 뿌리는 거의
     // 늘 채널 목록에 있어서, 뿌리 한 줄로 패널을 세우면 `threadState` 가 `[뿌리]` 를 `done` 으로 읽어
@@ -1853,7 +1958,8 @@ export class Controller {
       );
       return;
     }
-    this.store.getState().upsertMessages(channelId, page.messages, page.asOf);
+    if (latest) this.applyThreadLatest(channelId, rootId, page);
+    else this.store.getState().upsertMessages(channelId, page.messages, page.asOf);
     if (stillOpen() && this.store.getState().threadFetch?.rootId === rootId) this.store.getState().set({ threadFetch: null });
     // 머리 줄의 모델 칩(079). 열기를 막지 않는다 — 못 받으면 키가 없어 칩이 서지 않을 뿐이다.
     this.swallow(this.loadThreadAgentModels(channelId, rootId));
@@ -1928,10 +2034,13 @@ export class Controller {
    * 넷 중 서로를 기다릴 이유가 있는 것은 "대상이 어디 사는가"(메시지 조회) 하나뿐이다:
    *  - 대상이 **이미 스토어에 있으면** 메시지 조회를 건너뛴다(채널 열기의 증분이 최신화한다).
    *  - 스레드 조회는 채널·뿌리·seq 만 알면 되므로 채널 열기와 **동시에** 띄운다.
-   *  - around 창은 채널이 **이미 불러온 채널일 때만** 미리 띄운다. 그 채널의 열기는 증분
-   *    (새 것만)이라 옛 대상이 거기 실려 올 수 없고, 창이 꼭 필요하다는 것을 미리 안다.
-   *    처음 여는 채널은 최신 페이지에 대상이 있을 수 있어 지금까지처럼 **본 뒤에** 묻는다 —
-   *    쓸데없는 왕복을 만들지 않는다는 규율(`searchJump.test.ts`)을 지킨다.
+   *  - around 창도 대상이 이미 받아 온 구간(`coverage`)에 없으면 채널 열기와 **동시에** 띄운다(S3,
+   *    2026-12-04). 예전에는 이미 불러온 채널일 때만 그랬고, 처음 여는 채널은 첫 페이지를 본 뒤에
+   *    물어 링크 이동 하나가 왕복 셋을 차례로 기다렸다. 첫 페이지에 대상이 실려 오면 창 하나가
+   *    헛걸음이 되지만, 사람이 기다리는 왕복 하나를 줄이는 쪽을 택했다.
+   *  - 병합 순서는 응답이 오는 순서와 상관없이 늘 **첫 페이지 → 창**이다(창은 채널 열기를 기다린 뒤 넣는다).
+   *  - 기다리는 사이 사람이 다른 채널로 갔으면(`navGen`) 창·스레드·강조를 버린다.
+   *  - 뒤채움·자동 이어 받기는 강조 **뒤로** 미룬다(`afterJump`) — 대상 창과 경쟁하지 않게.
    */
   async openMessage(messageId: string, known?: MessageRow): Promise<void> {
     let target: MessageRow;
@@ -1968,7 +2077,7 @@ export class Controller {
      * `alsoInChannel` 답글은 채널에도 줄이 있으므로 지금처럼 받는다.
      */
     const wantsChannelWindow = !target.threadRootId || target.alsoInChannel;
-    const earlyAround = wantsChannelWindow && !covered() && this.loadedChannels.has(target.channelId)
+    const earlyAround = wantsChannelWindow && !covered()
       ? this.messagesPage(target.channelId, { around: target.seq })
       : null;
     const earlyThread = target.threadRootId
@@ -1978,7 +2087,29 @@ export class Controller {
     // 여는 동안 거절된 promise 가 처리되지 않은 거절로 떠오른다.
     earlyAround?.catch(() => undefined);
     earlyThread?.catch(() => undefined);
-    await this.openChannel(target.channelId, { reveal: !target.threadRootId });
+    const finishJump = this.beginJump(target.channelId);
+    try {
+      await this.jumpInto(target, wantsChannelWindow, covered, earlyAround, earlyThread);
+    } finally {
+      finishJump();
+    }
+  }
+
+  /** `openMessage` 의 채널 열기 이후 — 점프의 뒤채움 미루기(`beginJump`) 안에서 돈다. */
+  private async jumpInto(
+    target: MessageRow,
+    wantsChannelWindow: boolean,
+    covered: () => boolean,
+    earlyAround: Promise<MessagePage> | null,
+    earlyThread: Promise<MessagePage> | null,
+  ): Promise<void> {
+    const opening = this.openChannel(target.channelId, { reveal: !target.threadRootId });
+    // `openChannel` 은 동기 구간에서 `navGen` 을 올린다 — 그 값이 이 점프의 세대다.
+    const gen = this.navGen;
+    const stillHere = (): boolean =>
+      this.navGen === gen && this.store.getState().activeChannelId === target.channelId;
+    await opening;
+    if (!stillHere()) return;
     /**
      * 옛 메시지는 `openChannel` 이 불러온 **최신 페이지에 없다** — 강조할 DOM 이 없으니
      * 강조도 스크롤도 일어나지 않는다(검색 결과를 눌러도 아무 일이 없던 이유다). 그래서
@@ -1993,6 +2124,7 @@ export class Controller {
     if (wantsChannelWindow && !covered()) {
       try {
         const page = await (earlyAround ?? this.messagesPage(target.channelId, { around: target.seq }));
+        if (!stillHere()) return;
         this.store.getState().upsertMessages(target.channelId, page.messages, page.asOf);
         // 창이 말한 구간을 적는다 — 같은 자리로 다시 점프하면 창을 또 받지 않는다. 비어 왔으면
         // (지워진 자리) 그 seq 하나만 적어 둔다.
@@ -2009,12 +2141,14 @@ export class Controller {
     // 답글은 스레드 패널까지 연다 — 스레드 밖에서 보면 무엇에 대한 답인지 잃는다.
     // 대상의 seq 를 함께 준다: 스레드도 최신 페이지만 뜨므로, 주지 않으면 옛 답글은
     // 채널 쪽 창을 받아 놓고도 스레드 패널에는 없다(강조가 걸릴 DOM 이 그쪽이다).
+    if (!stillHere()) return;
     if (target.threadRootId) {
       // 채널을 **명시한다**: 여기서 활성 채널을 다시 읽으면 이 왕복 도중에 사람이 채널을
       // 옮긴 경우 엉뚱한 채널에 그 뿌리를 세운다(위 `openThread` 주석의 사고와 같은 모양).
       await this.openThread(target.threadRootId, {
         channelId: target.channelId, aroundSeq: target.seq, prefetched: earlyThread ?? undefined,
       });
+      if (!stillHere()) return;
     }
     // 강조는 openChannel 이 지운 **뒤에** 건다. 순서가 뒤바뀌면 방금 건 강조를 스스로 지운다.
     this.store.getState().set({ highlightedMessageId: target.id });
@@ -2116,8 +2250,8 @@ export class Controller {
    * 그대로 둔다. 한 줄도 없으면 `false`(그 스레드는 없다 — 창이 빈 상태로 알린다, 판 3 3b).
    */
   async loadThreadForWindow(channelId: string, rootId: string): Promise<boolean> {
-    const page = await this.messagesPage(channelId, { thread: rootId });
-    this.store.getState().upsertMessages(channelId, page.messages, page.asOf);
+    const page = await this.messagesPage(channelId, { thread: rootId, limit: Controller.SINCE_PAGE_LIMIT });
+    this.applyThreadLatest(channelId, rootId, page);
     this.swallow(this.loadThreadAgentModels(channelId, rootId));
     return page.messages.length > 0;
   }
@@ -2882,8 +3016,8 @@ export class Controller {
   }
 
   /** 러너 재시작(배정 유지). 실패를 삼키지 않는다 — 409 의 사유를 화면이 말한다. */
-  restartAgent(agentId: string): Promise<{ operatorId: string }> {
-    return this.api.restartAgent(agentId);
+  restartAgent(agentId: string, operatorId?: string): Promise<{ operatorId: string; operatorIds?: string[] }> {
+    return this.api.restartAgent(agentId, operatorId);
   }
 
   /** #129: 러너 종료 요청. 실패를 삼키지 않는다 — 요청이 갔는지 화면이 말해야 한다. */
@@ -3649,6 +3783,7 @@ export class Controller {
     const store = this.store.getState();
     // 뒤로·앞으로 이동도 채널을 새로 여는 것이다 — 접힘 기본값이 여기서 갈리면
     // 같은 채널이 어떻게 도착했는지에 따라 다르게 보인다(#217).
+    this.navGen++;
     store.set({ activeChannelId: channelId, threadRootId: null, highlightedMessageId: null });
     this.rememberChannel(channelId);
     const since = this.loadedChannels.has(channelId)
@@ -3785,7 +3920,10 @@ export class Controller {
     return this.api.deleteGrant(accountId, capability, scope);
   }
   approveDelegation(grantId: string): Promise<void> { return this.api.approveDelegation(grantId); }
-  getMergeAccounts(agentId: string) { return this.api.getMergeAccounts(agentId); }
+  getMergeAccounts(agentId: string, operatorId?: string) { return this.api.getMergeAccounts(agentId, operatorId); }
+  listAllowedOperators(agentId: string) { return this.api.listAllowedOperators(agentId); }
+  addAllowedOperator(agentId: string, operatorId: string) { return this.api.addAllowedOperator(agentId, operatorId); }
+  removeAllowedOperator(agentId: string, operatorId: string) { return this.api.removeAllowedOperator(agentId, operatorId); }
   approvePermissionOnce(agentId: string, requestId: string, body: { ghUser?: string; relaxChecks: boolean; number: number; headSha: string; failedChecks?: string[] }) {
     return this.api.approvePermissionOnce(agentId, requestId, body);
   }

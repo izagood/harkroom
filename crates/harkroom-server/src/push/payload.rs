@@ -115,7 +115,7 @@ pub fn classify_push(i: &ClassifyInput<'_>) -> PushKind {
     if i.meta_kind == Some("failure") {
         // 주입 미확인(`inject_unconfirmed`)은 답할 질문이 없는 "터미널 확인" 이라 긴급이 아닌 `check` 다.
         return match i.failure_code {
-            Some("account_gate") => PushKind::Gate,
+            Some("account_gate" | "folder_trust") => PushKind::Gate,
             Some("inject_unconfirmed") => PushKind::Check,
             _ => PushKind::Fail,
         };

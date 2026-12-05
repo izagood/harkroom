@@ -219,6 +219,27 @@ class StringsKo implements Strings {
   String get modelRepick => "다시 고르기";
 
   @override
+  String get modelSummaryAllDefault => '모델 모두 기본';
+
+  @override
+  String get modelSummaryHead => '모델';
+
+  @override
+  String get modelSummaryDefaultCount => '기본 {n}';
+
+  @override
+  String get modelSummaryKinds => '지정 {n}종';
+
+  @override
+  String get modelSummarySheetHeader => '에이전트 {total} · 지정 {set}';
+
+  @override
+  String get modelFilterSetOnly => '지정만 {n}';
+
+  @override
+  String get modelFilterAll => '전체 {n}';
+
+  @override
   String get connectionOnline => '연결됨';
 
   @override
@@ -1002,30 +1023,74 @@ class StringsKo implements Strings {
   @override
   String get planStateHidden => '볼 수 없음';
   @override
-  String get planStalled => '멈춤?';
+  String planSumAttn(int n) => '손볼 곳 $n';
   @override
-  String planSumStalled(int n) => '멈춤? $n';
+  String planChipAttn(int n) => '· 손볼 곳 $n';
   @override
-  String planChipStalled(int n) => '· 멈춤? $n';
+  String planAttnSemantics(int n) => '손볼 곳 $n개';
   @override
-  String planStalledSemantics(int n) => '멈춤일 수 있음 $n개';
+  String planDisposeTag(String shape) => switch (shape) {
+        'idle' => '멈춤',
+        'startable' => '안 넘김',
+        'no_assignee' => '담당 없음',
+        'human_no_card' => '카드 없음',
+        'blocked_no_reason' => '까닭 없음',
+        _ => '다시 볼 때 지남',
+      };
   @override
-  String get planStateStalled => '멈춤일 수 있음';
+  String planDisposeTitle(String shape) => switch (shape) {
+        'idle' => '진행인데 아무도 안 돌고 있다',
+        'startable' => '시작할 수 있는데 안 넘겼다',
+        'no_assignee' => '담당이 없다',
+        'human_no_card' => '사람 차례인데 물은 카드가 없다',
+        'blocked_no_reason' => '막혔는데 까닭이 없다',
+        _ => '다시 볼 때가 지났다',
+      };
   @override
-  String planQuietFor(Duration quiet) {
-    final m = quiet.isNegative ? 0 : quiet.inMinutes;
-    final span = m < 60 ? '$m분' : (m < 24 * 60 ? '${m ~/ 60}시간' : '${m ~/ (24 * 60)}일');
-    return '$span째 신호 없음';
+  String planDisposeFix(String shape) => switch (shape) {
+        'idle' => '담당을 다시 부르거나, 기다리는 중이면 보류와 다시 볼 때를, 끝났으면 끝으로 적으면 사라진다.',
+        'startable' => '담당을 불러 시작하거나 보류로 적으면 사라진다.',
+        'no_assignee' => '에이전트 담당을 적으면 사라진다.',
+        'human_no_card' => '관리자가 이 단계로 카드를 세우거나 담당을 에이전트로 바꾸면 사라진다.',
+        'blocked_no_reason' => '까닭과 막은 것을 적으면 사라진다.',
+        _ => '보류를 풀거나, 새 다시 볼 때를 적거나, 끝으로 바꾸면 사라진다.',
+      };
+  @override
+  String planDisposeReviewDueAt(String at) => '다시 볼 때 지남 — $at에 다시 보기로 했다';
+  @override
+  String planDisposeSignal(String key) {
+    final what = switch (key) {
+      'delegation' => '이 단계가 적힌 열린 위임',
+      'turn' => '담당의 도는 턴',
+      'card' => '이 단계에 단 열린 카드',
+      'watch' => 'PR 감시',
+      _ => '앞 단계 기다림',
+    };
+    return '$what 있음';
   }
 
   @override
-  String get planStallTitle => '조용한 까닭 — 서버가 본 것';
+  String get planDisposeNone => '없음:';
   @override
-  String planStallSignals(String since) => '$since부터 신호 없음: 열린 위임 0 · 도는 턴 0 · 열린 카드 0 · 예약 0 · PR 감시 0';
+  String planDisposeSignalShort(String key) => switch (key) {
+        'delegation' => '위임',
+        'turn' => '턴',
+        'card' => '카드',
+        'watch' => 'PR 감시',
+        _ => '앞 단계',
+      };
+
+  @override
+  String planDisposeSince(Duration quiet) {
+    final m = quiet.isNegative ? 0 : quiet.inMinutes;
+    final span = m < 60 ? '$m분' : (m < 24 * 60 ? '${m ~/ 60}시간' : '${m ~/ (24 * 60)}일');
+    return '$span째';
+  }
+
+  @override
+  String planDisposeJudged(String since) => '$since부터 이 판정이다.';
   @override
   String planStallWoke(String at, String who) => '$at 관리자 $who 깨움';
-  @override
-  String get planStallHint => '실제로 기다리는 중이면 관리자가 막힘+까닭으로 바꾸면 이 표시가 사라집니다.';
   @override
   String planStallWakeHead(String manager, int hours) => '@$manager 멈춤?: $hours시간 넘게 신호(위임·턴·카드·예약·PR 감시)가 없는 ▶ 단계다.';
   @override
@@ -1037,7 +1102,27 @@ class StringsKo implements Strings {
   @override
   String get a2uiRejectedInvalid => '그림 데이터가 올바르지 않습니다';
   @override
-  String get a2uiUnknownComponentTail => '는 이 앱이 모르는 컴포넌트입니다. 앱을 업데이트하면 보일 수 있습니다.';
+  String get a2uiUnknownComponentTail => ' — 이 앱이 모르는 컴포넌트입니다. 앱을 업데이트하면 보일 수 있습니다.';
+  @override
+  String a2uiModalFrom(String name) => '$name이(가) 보낸 창';
+  @override
+  String get a2uiModalFromAgent => '에이전트가 보낸 창';
+  @override
+  String get a2uiModalOpenHint => '창 열기';
+  @override
+  String get a2uiModalOpenFallback => '열기';
+  @override
+  String a2uiTabOf(int i, int n) => '탭 $i/$n';
+  @override
+  String get a2uiModalClose => '닫기';
+  @override
+  String get a2uiMediaVideo => '영상';
+  @override
+  String get a2uiMediaAudio => '오디오';
+  @override
+  String a2uiMediaPlay(String what) => '$what 재생';
+  @override
+  String get a2uiMediaFailed => '첨부를 받지 못했습니다';
   @override
   String a2uiMoreRows(int n) => '나머지 $n행 보기';
   @override
@@ -1050,6 +1135,20 @@ class StringsKo implements Strings {
   String get a2uiResultFail => '실패';
   @override
   String get a2uiResultWarn => '주의';
+  @override
+  String get a2uiChecklistAllDone => '모두 끝';
+  @override
+  String get a2uiChecklistReadOnly => '보기만 할 수 있다 — 이 서버는 ✓를 저장하지 않는다';
+  @override
+  String get a2uiChecklistForbidden => '이 항목은 ✓할 수 없다';
+  @override
+  String get a2uiChecklistRateLimited => '잠시 뒤 다시 누를 수 있다';
+  @override
+  String get a2uiChecklistFailed => '저장하지 못했다';
+  @override
+  String get a2uiChecklistUnknownUser => '알 수 없는 사용자';
+  @override
+  String a2uiChecklistYesterday(String time) => '어제 $time';
   @override
   String get a2uiTrendUp => '증가';
   @override
@@ -1203,6 +1302,12 @@ class StringsKo implements Strings {
   @override
   String loopStallBody(String handle, int idle, int round, int max) =>
       '$handle 이 목적을 $idle번 확인했지만 바뀐 것이 없어 다시 부르기를 멈췄습니다(회차 $round/$max).';
+  @override
+  String get loopStallCapHead => '⏸ 회차 상한 — 다시 부르기 멈춤';
+  @override
+  String loopStallCapBody(String handle, int max) => '사람의 새 글 없이 $handle 담당을 $max번 다시 불러 회차 상한에 닿았습니다. 진전이 있어도 여기서 멈춥니다.';
+  @override
+  String get loopStallCapContinue => '계속 — 회차를 처음부터 다시 세기';
   @override
   String get loopStallPrompt => '어떻게 할까요?';
   @override
@@ -1682,6 +1787,7 @@ class StringsKo implements Strings {
         'system.plan.autoOffUntilGone': '자동 진행 꺼짐 · 끝점 단계가 없어졌다',
         'system.plan.autoOffRangeChanged': '자동 진행 꺼짐 · 허락한 범위의 단계가 바뀌었다 · 다시 켜려면 새로 「~까지 진행해」',
         'system.plan.autoOffUnreachable': '자동 진행 꺼짐 · 관리 에이전트를 부를 수 없다',
+        'system.uiCheck.allDone': '체크 목록 {total}개를 모두 끝냈다',
         'system.threadModel.clearedByAgent': '{accountId}님이 이 스레드에서 {agentId} 의 모델 지정을 풀었다(에이전트 지정). 다음 턴부터 기본값으로 돈다.',
         'system.threadCredential.set': '{accountId}님이 이 스레드에서 {agentId} 의 자격을 「{value}」(으)로 정했다. 다음 턴부터 이 스레드의 내용은 그 연결로 간다.',
         'system.threadCredential.changed': '{accountId}님이 이 스레드에서 {agentId} 의 자격을 「{value}」(으)로 바꿨다. 다음 턴부터 앞 대화를 포함해 이 스레드의 내용은 그 연결로 간다.',
@@ -1702,6 +1808,7 @@ class StringsKo implements Strings {
         'system.merge.queuedCiOverride': '📥 {repo}#{number} 머지 큐에 넣음 · head {head} · 권한: {granterId} · CI 실패 무시 승인 · 무시: {checks} (래퍼 보고)',
         'system.merge.queuedCiOverrideGrew': '📥 {repo}#{number} 머지 큐에 넣음 · head {head} · 권한: {granterId} · CI 실패 무시 승인 · 무시: {checks} (승인 뒤 늘어남) (래퍼 보고)',
         'system.merge.failed': '⛔ {repo}#{number} 머지 실패 · head {head} (래퍼 보고)',
+        'system.merge.denied': '⛔ {repo}#{number} 머지 거절 · head {head} · {code} (래퍼 판정)',
         'system.apiCall.done': '🔌 {connector} {method} {path} · {status} (래퍼 보고)',
         'system.apiCall.doneGranted': '🔌 {connector} {method} {path} · {status} · 권한: {granterId} (래퍼 보고)',
         'system.apiCall.unreachable': '🔌 {connector} {method} {path} · 닿지 않음 (래퍼 보고)',
@@ -1717,6 +1824,10 @@ class StringsKo implements Strings {
         'system.secret.rotatedGenerated': '🔑 {agentId} 가 비밀을 회전했다(판 {version}): {name} · 서버가 만든 값({type}) · 이 채널로 자기에게만 부여 · 설정 › 나 › 비밀과 API · {ownerId}',
         'system.secret.rotatedImported': '🔑 {agentId} 가 비밀을 회전했다(판 {version}): {name} · 값을 에이전트가 정함(import) · 이 채널로 자기에게만 부여 · 설정 › 나 › 비밀과 API · {ownerId}',
         'system.permission.approvedByUser': '🔓 {actorId} 가 {agentId} 의 권한 요청을 승인했다(소유자 아님) · {kind} {target} · 설정 › 에이전트에서 거둘 수 있다 · {ownerId}',
+        'system.operator.outdated': '⬆️ 기기 「{operatorName}」의 오퍼레이터({version})가 이 서버의 최소 판({min})보다 낮아 새 턴을 맡지 못한다 — 그 기기에서 앱을 업데이트하면 다시 맡는다.',
+        'system.operator.outdatedUnknown': '⬆️ 기기 「{operatorName}」의 오퍼레이터가 판을 알리지 않아 새 턴을 맡지 못한다(최소 판 {min}) — 그 기기에서 앱을 업데이트하면 다시 맡는다.',
+        'system.credFailover.quota': '{agentId}: 「{from}」 사용 한도 도달 → 이 턴은 「{to}」(으)로 실행',
+        'system.credFailover.keyCap': '{agentId}: 「{from}」 키 예산 상한 도달 → 이 턴은 「{to}」(으)로 실행',
         'system.skill.proposed': '스킬이 제안됐다: {slug} — 승인을 기다린다.',
         'system.skill.proposedFlagged': '스킬이 제안됐다: {slug} — 승인을 기다린다.\n⚠️ 쓰기 검사에 걸렸다({reason}). 승인 전에 본문을 확인해라.',
         'system.chatApproval.negated': '⚠️ 승인 안 됨: 부정·보류하는 말이 있어 아무것도 정하지 않았다.',
@@ -1824,6 +1935,39 @@ class StringsKo implements Strings {
 
   @override
   String get cardPressFailed => '보내지 못했다. 다시 누른다.';
+
+  @override
+  String get a2uiValuesHint => '입력한 값은 이 채널 사람과 에이전트에게 보인다';
+
+  @override
+  String a2uiTimeOutOfRange(String min, String max) => '$min~$max 사이로 고른다';
+
+  @override
+  String cardPressRejected(String code) => '보내지 못했다 — 서버 거절: $code';
+
+  @override
+  String get cardGrantErrMandateUnavailable => '이 스레드에는 위임장을 만들 수 없다 — 위임장이 끝났거나 소유자가 연 스레드가 아니다. [이번 한 번 머지]로 정한다.';
+
+  @override
+  String get cardGrantErrMandateLineFailed => '위임장에 머지 줄을 더하지 못했다. 다시 누르거나 [이번 한 번 머지]로 정한다.';
+
+  @override
+  String get cardGrantErrNotOnce => '이번 한 번으로 정할 PR·head 가 카드에 없다.';
+
+  @override
+  String cardGrantErrOther(String code) => '정하지 못했다: $code';
+  @override
+  String get cardHintChatOnce => '글로 「승인」 = [이번 한 번 머지]';
+  @override
+  String get cardHintMandateEnded => '이 스레드의 위임장은 끝났다 — [이 스레드로 위임장 만들고 더하기]는 새 위임장을 만든다';
+  @override
+  String get cardHintThreadClosed => '이 스레드에는 위임장을 만들 수 없다 — 이번 한 번만 정할 수 있다';
+
+  @override
+  String get cardGrantedOnce => '이번 한 번 허락함';
+
+  @override
+  String cardViaChat(String time) => '글로 $time';
 
   @override
   String cardBundleRow(int n) => '질문 $n';

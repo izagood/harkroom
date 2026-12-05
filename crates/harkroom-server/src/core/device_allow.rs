@@ -32,10 +32,27 @@ pub const DEVICE_ALLOW_MANAGE_PRIVILEGES: &[(&str, &str)] = &[
     ("exec_key_link", "SELECT"),
 ];
 
+/// MO4 — 빼기가 그 기기에 묶인 비밀 부여를 세우는 데 쓰는 칸(`secret_device::SUSPEND_ON_REMOVE_SQL`). 없으면 빼기는 그대로 되고
+/// 세우기만 빠진다(로그 한 줄) — 막는 곳은 꺼내기 판정이다.
+pub const DEVICE_ALLOW_SUSPEND_PRIVILEGES: &[(&str, &str)] = &[
+    ("secret_grant.agent_id", "SELECT"),
+    ("secret_grant.operator_id", "SELECT"),
+    ("secret_grant.suspended_at", "SELECT"),
+    ("secret_grant.suspended_at", "UPDATE"),
+    ("secret_grant.suspend_reason", "UPDATE"),
+];
+
+static SUSPEND: OnceLock<()> = OnceLock::new();
+
+/// 빼기의 부여 세우기를 켠다 — `main.rs` 가 [`DEVICE_ALLOW_SUSPEND_PRIVILEGES`] 를 본 뒤.
+pub fn enable_suspend() {
+    let _ = SUSPEND.set(());
+}
+
 /// 더하기·빼기 스위치.
 pub const SWITCH_ENV: &str = "HARKROOM_MULTI_DEVICE";
 
-/// 스위치 글자 → 더하기·빼기를 여는가(순수). `on` 은 아직 `shadow` 와 같다.
+/// 스위치 글자 → 더하기·빼기를 여는가(순수). `on` 은 여기에 더해 문지기를 허용 표로 판정한다(`gate_shadow::parse_on`, MO2b).
 pub fn parse_switch(raw: Option<&str>) -> bool {
     matches!(
         raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
@@ -147,6 +164,23 @@ pub async fn list(pool: &PgPool, agent_id: &str) -> Result<Vec<Value>, sqlx::Err
     Ok(serde_json::from_str(&text).unwrap_or_default())
 }
 
+/// MO6(D1) — 화면이 「추가로 돌릴 기기」를 그릴지 가르는 칸. `on` 은 문지기가 허용 표로 판정할 때(더한 줄이 실제로 돈다),
+/// `shadow` 는 줄을 더하고 뺄 수만 있을 때(배정 하나만 돈다), 그 밖은 `off`. 스위치 글자가 아니라 **켜진 상태**를 말한다 —
+/// 권한이 모자라 켜지지 않았으면 글자가 `on` 이어도 `on` 이라 하지 않는다.
+pub fn mode_label(gate_on: bool, manage: bool) -> &'static str {
+    if gate_on {
+        "on"
+    } else if manage {
+        "shadow"
+    } else {
+        "off"
+    }
+}
+
+pub fn mode() -> &'static str {
+    mode_label(crate::core::gate_shadow::gate_on(), manage_on())
+}
+
 /// `GET /accounts/agents/{id}/allowed-operators` — 관리자만(`RequireAdmin`). 기능이 안 켜졌으면(권한 없음) 옮기지 않은 줄처럼 404.
 pub async fn list_route(
     _admin: crate::auth::RequireAdmin,
@@ -164,7 +198,9 @@ pub async fn list_route(
         );
     }
     match list(pool, &agent_id).await {
-        Ok(rows) => crate::directory::json_ok(serde_json::json!({ "allowed": rows }).to_string()),
+        Ok(rows) => crate::directory::json_ok(
+            serde_json::json!({ "allowed": rows, "mode": mode() }).to_string(),
+        ),
         Err(e) => crate::directory::internal(e),
     }
 }
@@ -311,6 +347,7 @@ pub async fn remove(
     agent: &str,
     operator: &str,
 ) -> Result<Result<(), Refusal>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
     let done = sqlx::query(
         "delete from agent_operator_allow w where w.agent_id = $1::uuid and w.operator_id = $2::uuid \
            and not exists (select 1 from agent_assignment a \
@@ -318,8 +355,17 @@ pub async fn remove(
     )
     .bind(agent)
     .bind(operator)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    if done.rows_affected() > 0 && SUSPEND.get().is_some() {
+        // MO4 — 그 기기에 묶인 이 에이전트의 비밀 부여를 같은 트랜잭션에서 세운다(막는 곳은 꺼내기 판정이고, 이것은 화면 위생이다).
+        sqlx::query(super::secret_device::SUSPEND_ON_REMOVE_SQL)
+            .bind(agent)
+            .bind(operator)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
     if done.rows_affected() == 0 {
         let assigned: bool = sqlx::query_scalar(
             "select exists (select 1 from agent_assignment where agent_id = $1::uuid and operator_id = $2::uuid)",
@@ -386,12 +432,41 @@ pub async fn remove_route(
         Ok(p) => p,
         Err(r) => return r,
     };
-    manage_answer(remove(pool, &agent, &operator).await)
+    let out = remove(pool, &agent, &operator).await;
+    if matches!(out, Ok(Ok(()))) {
+        // MO5(security m2): 문지기 켬이면 그 기기에 이미 내려간 정의를 바로 거둔다 — 다음 hello 까지 기다리지 않는다.
+        // 배정된 기기는 `remove` 가 거절하므로 여기 오는 기기는 허용으로만 받은 곳이다(없던 정의면 오퍼레이터가 무시한다).
+        withdraw_from(&operator, &agent);
+    }
+    manage_answer(out)
+}
+
+/// MO5(security m2) — 문지기 켬일 때 허용으로만 받은 기기에서 그 에이전트 정의를 거둔다(`unassign`, drain).
+/// 꺼져 있으면 아무것도 안 한다(허용만 된 기기에 정의를 보내지 않았다). 소켓이 없으면 다음 hello 재전송이 빼고 보낸다.
+pub fn withdraw_from(operator: &str, agent: &str) {
+    if !super::gate_shadow::gate_on() {
+        return;
+    }
+    if let Some(hub) = super::operator_hub::process_hub() {
+        hub.send(operator, &withdraw_frame(agent));
+    }
+}
+
+pub fn withdraw_frame(agent: &str) -> serde_json::Value {
+    serde_json::json!({ "type": "unassign", "agentId": agent, "drain": true })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mode_label_says_on_only_when_the_gate_reads_the_allow_table() {
+        assert_eq!(mode_label(true, true), "on");
+        assert_eq!(mode_label(true, false), "on");
+        assert_eq!(mode_label(false, true), "shadow");
+        assert_eq!(mode_label(false, false), "off");
+    }
 
     #[test]
     fn privileges_stay_out_of_the_operator_core_gate() {

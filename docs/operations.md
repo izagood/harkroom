@@ -156,7 +156,7 @@ update projection_cursor set last_log_index = 0
 복구는 **해 본 적 있을 때만** 절차다. 다음을 실제로 밟아 확인한다.
 
 - [ ] 덤프를 **다른 데이터베이스 이름**으로 복구해 본다(운영 DB를 건드리지 않고 검증)
-- [ ] 복구본으로 서버를 띄우고 `GET /readyz` 200, `GET /healthz`의 `avcs.connected` 확인
+- [ ] 복구본으로 서버를 띄우고 `GET /readyz` 200, `GET /healthz`의 `avcs.connected` 확인(`avcs.configured` 가 `false` 면 주소가 없는 것이라 `false` 가 정상이다)
 - [ ] 로그인 → 채널 목록 → 메시지 히스토리가 보이는지
 - [ ] 에이전트 PAT로 `inbox.poll` 1회가 정상 응답하는지
 - [ ] 바인딩된 repo 의 커서가 전진하는지(`GET /projection/status`) — 채널을 보고 판정하지
@@ -229,7 +229,7 @@ AVCS_BASE_URL=https://your-avcs-server.example.com
 |---|---|---|
 | 사이드바 ACTIVE WORK 의 리스 목록 | `GET /leases` 가 늘 `{leases: []}` | `active_lease` 의 유일한 작성자가 `projection.ts` 의 `runOnce` |
 | `harkroom_projection_cursor` 메트릭 | 시계열이 **아예 없다**(0 이 아니라 없음) | `projection_cursor` 의 유일한 작성자가 같은 `runOnce` |
-| `GET /healthz` 의 `avcs.connected` | 항상 `false` | `main.ts` 의 `getAvcsStatus` 가 `DISABLED_PROJECTION_STATUS` 로 답한다 |
+| `GET /healthz` 의 `avcs` | `connected` 는 항상 `false`, `configured` 도 `false`(「미설정」) | 주소가 없으면 투영 루프가 `projection_status` 에 `configured = false` 를 쓰고 쉰다 |
 | 채팅 전부 — 채널·스레드·DM·검색·첨부·반응·WS·PAT·MCP·러너 릴레이 | **그대로 동작한다** | `buildServer.ts` 가 라우트 모듈에 avcs 클라이언트를 넘기지 않는다 |
 
 이 표에 **두 줄이 더 있었다.** "avcs 객체 → 채널 시스템 메시지 투영"과 "`harkroom` 시스템
@@ -322,8 +322,10 @@ AVCS_BASE_URL=https://your-avcs-server.example.com
 `/projection/status` 는 **투영이 돌고 있는가**다. 다른 사실이라 한 객체에 싣지 않는다 —
 붙어 있어도 폴링이 멈출 수 있고, 잠깐 끊겨도 투영은 곧 따라잡는다.
 
-**`/healthz` 만으로는 "투영을 끈 것"과 "켰는데 못 붙은 것"을 구분할 수 없다** — 둘 다
-`connected: false` 다(`main.ts` 의 `getAvcsStatus`). 그 구분은 `/projection/status` 의 `state` 가 한다:
+"투영을 끈 것"과 "켰는데 못 붙은 것"은 둘 다 `connected: false` 다. `/healthz` 는 그 둘을
+`avcs.configured` 로 가른다 — `false` 면 avcs 주소가 env 에도 앱 설정에도 없는 「미설정」이고(고장이 아니다),
+`true` 인데 `connected: false` 면 「끊김」이다. `null` 은 서버가 그 상태를 읽지 못했다는 뜻이다(이 칸이 없는
+옛 서버도 모름으로 읽는다). 더 자세한 구분은 `/projection/status` 의 `state` 가 한다:
 끈 것은 `unconfigured`, 켰는데 안 도는 것은 `stalled` 다. 감시를 붙인다면 `/healthz` 가
 아니라 이쪽을 봐야 한다.
 
@@ -337,7 +339,7 @@ AVCS_BASE_URL=https://your-avcs-server.example.com
 
 `docker-compose.yml` 의 `embed` 는 `--profile embed` 로만 뜨고 `HARKROOM_EMBED_URL` 을 줘야 서버가 쓴다. 준비 전·장애 중에는
 낱말 검색만 쓴다. 운영에서는 `HARKROOM_EMBED_TAG=sha-<7자>` 로 태그를 고정한다(`latest` 는 바뀐다). 켜기 전에 **그 호스트에서**
-지연을 잰다 — CPU 에 따라 몇 배 다르다. 질의 시한은 800ms 다(`embed::QUERY_TIMEOUT`). 500자 질의 p95 가 그것을 넘으면 긴 질의는
+지연을 잰다 — CPU 에 따라 몇 배 다르다. 질의 시한은 1,200ms 다(`embed::QUERY_TIMEOUT`). 500자 질의 p95 가 그것을 넘으면 긴 질의는
 낱말로만 답한다. 코어가 적은 저전력 CPU 에서는 `EMBED_THREADS=2` 가 4보다 p95 가 낮았다(500자 약 390ms):
 
 ```bash
@@ -357,8 +359,82 @@ docker compose exec -T embed python - < ops/embed/bench.py
 3. 쓰기 역할에 준다: `grant select, insert, delete on agent_memory_chunk to <쓰기 역할>;` — `agent_memory` 읽기 권한도 있어야 한다.
    읽기 역할에도 `select` 를 준다.
 4. 서버를 다시 띄운다. 로그의 `front: loop memory.embed on` 뒤로 30초마다 50개씩 채운다(처음 한 번이 백필이다).
+5. (선택) 「같은 걸 또 적음」 검수 표: `grant insert, delete on memory_new_nearest to <쓰기 역할>;`
+   `grant usage on sequence memory_new_nearest_id_seq to <쓰기 역할>;` — 없으면 기동 로그가 `redup table off` 이고 히스토그램
+   (`harkroom_new_memory_nearest_similarity`)만 남는다. 같은 slug 문장 재추가(`harkroom_memory_rewrite_repeated_sentences`)는
+   `agent_memory_revision` 읽기 권한이 있어야 센다(`rewrites on`).
+   같은 표를 매일 기억 정리의 「비슷한 기억」 신호와 `memory.audit` 의 `nearDuplicates` 도 읽는다(읽기 역할 `select`).
+
+기억 읽은 사건 표(`memory.get`, 229, pgvector 와 무관): `grant select, insert, delete on memory_read_event to <쓰기 역할>;` —
+없으면 사건만 안 적히고 읽기·`read_count` 는 그대로 돈다.
 
 끄려면 `HARKROOM_EMBED_URL` 을 비운다. 조각은 본문 사본이 아니라 벡터와 자리만 담는다.
+
+## 6-2. DB 로캘(ctype) 이전 — 한글 부분 검색 색인
+
+본문 부분 일치 검색(`lower(body) like '%…%'`)은 trigram 색인(`message_body_trgm_idx`)을 탄다. 그런데 DB 의 **ctype 이 `C`(또는
+`POSIX`)면 pg_trgm 이 한글을 낱말 글자로 보지 않아** `show_trgm('페르소나')` 가 빈 배열이고, 한글 검색어는 색인을 못 타 `message`
+를 전부 훑는다(검색 문장 시한에 걸려 `search_timeout` 이 난다). 서버는 기동할 때 이것을 한 줄로 알린다:
+
+```
+front: search warning — database ctype is C: the Korean substring search index does not work (…)
+```
+
+ctype 은 DB 를 만들 때 정해지고 바꿀 수 없다. **ctype `C.utf8` 로 새 DB 를 만들어 옮긴다.** 정렬(collate)은 `C` 그대로 둔다 —
+text 색인의 순서가 바뀌지 않고, 바뀌는 것은 글자 분류뿐이다(한글 trigram 이 뽑히고, `lower()` 가 `É`→`é` 처럼 비ASCII 대문자도
+소문자로 바꾼다). 새로 띄우는 compose·CI 는 이미 이 값으로 initdb 한다(`POSTGRES_INITDB_ARGS`) — 이 절은 **있던 DB** 를 옮기는 법이다.
+
+확인:
+
+```sql
+select datcollate, datctype from pg_database where datname = current_database();  -- C / C 면 옮길 대상
+```
+
+### 먼저 — 리허설
+
+같은 이미지로 **따로 띄운** 인스턴스에 2절의 덤프를 아래 4~5 단계대로 복원해 본다. 잴 것: 덤프·복원 시간(색인 생성 포함),
+복원 뒤 크기, 새 DB 에서 `show_trgm('페르소나')` 가 비지 않는지, 검색 문장의 `EXPLAIN` 에 `BitmapOr`(본문 tsvector 색인 +
+trigram 색인)가 나오는지. 이 시간이 운영에서 쓰기가 멈추는 시간의 바탕이다. 이미지에 `C.utf8` 로캘이 있어야 한다(`locale -a`
+— 공식 debian·alpine 이미지에는 있다).
+
+### 절차
+
+쓰기를 멈추고 옮긴다. 옛 DB 는 **지우지 않는다** — 그것이 되돌리기다.
+
+1. 옛 DB 의 DB 단위 설정을 적어 둔다 — `pg_dump` 는 DB 자체에 붙은 것(`grant connect on database …`, `alter database … set …`)을
+   싣지 않는다: `select datacl from pg_database where datname = '<옛 DB>';`, `\drds`.
+2. 서버를 멈춘다(compose: `docker compose stop server`, 쿠버네티스: replicas 를 0 으로). 쓰는 것이 남지 않았는지
+   `pg_stat_activity` 로 본다.
+3. 새 DB 를 만든다 — 옛 DB 의 소유 역할로, `template0` 에서:
+
+   ```bash
+   createdb --template=template0 --locale-provider=libc --lc-collate=C --lc-ctype=C.utf8 -E UTF8 \
+     -O <소유 역할> <새 DB>
+   ```
+
+4. 옮긴다. 표의 권한(GRANT)은 덤프에 들어 있어 그대로 복원된다 — `--no-acl` 을 붙이지 않는다. 확장(`pg_trgm`·`vector`)은
+   먼저 슈퍼유저로 새 DB 에 `create extension` 해 두고, 소유 역할이 고칠 수 없는 확장 설명(`COMMENT ON EXTENSION`)은 복원 목록에서
+   뺀다 — 빼지 않으면 `must be owner of extension` 으로 `--exit-on-error` 가 멈춘다.
+
+   ```bash
+   pg_dump -Fc -U <소유 역할> <옛 DB> > before-ctype.dump      # 서버를 멈춘 뒤의 최종 덤프
+   pg_restore -l before-ctype.dump | grep -v 'COMMENT - EXTENSION' > before-ctype.toc
+   pg_restore -U <소유 역할> -d <새 DB> --exit-on-error -L before-ctype.toc before-ctype.dump
+   ```
+
+5. 1 에서 적은 DB 단위 권한·설정을 새 DB 에 다시 준다. 확인한다: `show_trgm('페르소나')` 가 비지 않음, `\di message*` 의 색인이
+   옛 DB 와 같음, 큰 표 몇 개의 `count(*)` 가 같음, `schema_migrations` 의 행 수가 같음.
+6. 서버의 DB 접속 주소(`DATABASE_URL` 과 따로 준 쓰기·마이그레이션 주소 전부)에서 DB 이름만 새 DB 로 바꾸고 서버를 올린다.
+   기동 로그에 위 `search warning` 줄이 **없어야** 한다. `/healthz` 와 한글 검색 한 번으로 확인한다.
+   주소를 바꾸기 어려우면 대신 이름을 맞바꾼다(`alter database <옛 DB> rename to <옛 DB>_c;` → `alter database <새 DB> rename to
+   <옛 DB>;`, 둘 다 접속이 없을 때만 된다).
+
+### 되돌리기와 정리
+
+- 되돌리기: 서버를 멈추고 접속 주소를 옛 DB 로 되돌려(이름을 맞바꿨으면 다시 맞바꿔) 올린다. **전환 뒤에 쓴 글은 옛 DB 에 없다**
+  — 되돌릴지는 전환 직후 확인에서 정한다.
+- 정리: 며칠 돌려 보고(검색 전후 수치까지 잰 뒤) 옛 DB 를 지운다(`dropdb <옛 DB>`). 그 전에 2절대로 새 DB 의 백업이 돌고
+  있는지 본다. 최종 덤프·목록 파일(`before-ctype.dump`·`.toc`)은 운영 데이터이니 옛 DB 를 지울 때 같이 지운다.
 
 ## 7. 관측 지점
 
@@ -371,7 +447,7 @@ docker compose exec -T embed python - < ops/embed/bench.py
 | **DB 풀이 찼나** | `harkroom_db_pool_waiting` — 0 보다 크게 머물면 풀 포화다(`harkroom_db_pool_total`·`_idle` 와 함께 본다). 이때 DB 를 거치는 요청과 `/readyz` 만 느려지고 `/healthz`·CPU·로그는 멀쩡하다. 풀은 최대 20개, 빈자리를 5초까지 기다린 뒤 실패한다(`db/pool.ts`) |
 | **투영이 멈췄나** | `harkroom_projection_cursor{repo=...}` — 값이 오르지 않으면 §3-B의 사일런트 스킵을 의심한다 |
 | **에이전트가 답하지 않나** | `harkroom_agent_oldest_unread_seconds{handle=...}` — 값이 커지면 그 에이전트의 **러너 프로세스가 죽었을 가능성이 가장 크다**. 서버는 정상이고 다른 지표도 정상인 채로 사용자만 답을 못 받는 상태다(2026-09-01 실제 발생). **답할 의무가 있는 계정만 센다** — 사람과, 정의(`agent_config`)가 없는 에이전트 계정은 없다(아래 §7) |
-| avcs 연결 상태 | `GET /healthz` → `avcs.connected` |
+| avcs 연결 상태 | `GET /healthz` → `avcs.connected`. `avcs.configured` 가 `false` 면 끊긴 것이 아니라 주소를 정하지 않은 것이다 |
 | **지금 도는 서버가 무슨 코드인가** | `GET /healthz` → `version`·`commit`·`startedAt` (아래 §7-A) |
 | 누가 무엇을 바꿨나 | `GET /audit` (admin) |
 | 개별 요청 | 컨테이너 로그(stderr) |
@@ -385,7 +461,7 @@ docker compose exec -T embed python - < ops/embed/bench.py
 
 ```
 $ curl -fsS http://localhost:3400/healthz
-{"ok":true,"avcs":{"connected":false},
+{"ok":true,"avcs":{"configured":false,"connected":false},
  "version":"0.1.174","commit":"bd06243","startedAt":"2026-09-10T09:12:03.114Z"}
 ```
 
@@ -451,7 +527,7 @@ curl -fsS http://localhost:3400/healthz | python3 -c 'import json,sys; print(jso
 
 ## 8. 에이전트가 답하지 않을 때
 
-2026-09-01 실측: 사용자가 `@fizz`를 불렀는데 답이 없었다. **서버·DB·투영 전부 정상이었고
+2026-09-01 실측: 사용자가 `@agent`를 불렀는데 답이 없었다. **서버·DB·투영 전부 정상이었고
 러너 프로세스가 죽어 있었다.** 그 상태에서 보이는 것과 안 보이는 것:
 
 | 어디 | 무엇이 보이나 |
@@ -645,6 +721,23 @@ register 가 보여 준 명령에 `--app-data <dir>` 이 붙어 있으면, 그 �
 색인(`operators.json`)이 정한 것이다(앱이 옛 단일 자리를 그대로 쓰게 적어 둔 legacy 칸 등). 감독 설정에도 그 인자를
 그대로 넣는다 — 빼면 오퍼레이터가 계산한 뿌리를 보고 "토큰이 없다(등록 전)"로 서버에 붙지 않는다.
 
+**한 기기에 같은 커뮤니티의 오퍼레이터를 둘 두려면** 둘째를 `--app-data <절대 경로>` 로 등록한다(기본 데이터 디렉터리가
+아닌 폴더). `register` 가 그 폴더의 색인에 뿌리 `<dir>/c/<8자>` 를 적으므로 토큰·소켓·설정이 첫째와 갈린다 —
+이 인자 없이 한 번 더 등록하면 뿌리가 같아서 **첫째의 등록을 덮는다.** 둘째에게 가는 명령(`serve`·`agent`·`account`·
+`doctor`)에는 늘 같은 `--app-data` 를 붙인다.
+
+```bash
+harkroom-operator-rs register https://<host> <코드> --name <둘째 이름> --app-data ~/.harkroom-op2
+harkroom-operator-rs agent add <agent-id> --base-url https://<host> --app-data ~/.harkroom-op2
+harkroom-operator-rs serve --base-url https://<host> --app-data ~/.harkroom-op2
+```
+
+- systemd 유닛 이름은 register 가 찍은 것을 쓴다. 커뮤니티 키(`<8자>`)의 env 파일을 첫째가 쓰고 있으면
+  `<8자>-<4자>` 로 안내한다 — 같은 이름으로 적으면 첫째의 env 파일을 덮는다.
+- 러너 상태(세션·워크스페이스)는 여전히 `AGENT_STATE_DIR`(기본 `~/.harkroom-agent`)다. **같은 에이전트를 두 오퍼레이터에
+  배정할 것이면** 둘째의 env 파일에 `AGENT_STATE_DIR=<다른 절대 경로>` 를 한 줄 더 적어 러너 상태도 가른다.
+  하네스 로그인(claude·codex 계정)은 HOME 의 것을 둘이 함께 쓴다.
+
 **옛 Node `run` 머신(앱 없음)은 그대로 옮겨지지 않는다.** 옛 단일 자리(`<데이터 디렉터리>/operator/operator.json`)는
 색인에 legacy 칸이 있을 때만 읽히는데, 그 칸은 앱이 뜰 때만 적는다. 앱이 없는 머신은 새로 `register` 한다.
 
@@ -721,9 +814,16 @@ PAT 절에서 폐기한다.
 3. `~/.config/harkroom/operator-<8자>.env` 에 `BASE_URL=<서버 주소>` (필요하면 `EXTRA_ARGS=`).
 4. `systemctl --user enable --now harkroom-operator@<8자>` 와 `loginctl enable-linger "$USER"`(로그아웃 뒤에도 돈다).
 
-판올림은 `install.sh` 를 다시 돌린 뒤 `systemctl --user restart 'harkroom-operator@*'` 다 — 상태(`~/.harkroom-agent`)와
-env 파일은 건드리지 않는다. 지울 때는 `sh install.sh --uninstall`(유닛·실행 파일·링크만 지우고 상태·env 는 남긴다).
-체크섬은 받다가 깨진 파일만 막는다 — 릴리스 서명 검증은 아직 없다(M1). glibc 2.35 미만·musl 은 소스 빌드다.
+판올림은 **오퍼레이터가 스스로 한다**(묶음으로 깔고 systemd 아래에서 돌 때 기본 켬). `serve` 가 30분마다 릴리스의 서명된
+목록(`operator-manifest.json` + `.sig`)을 구운 공개키로 검증하고, 새 판이면 도는 턴이 없을 때(2시간 넘게 안 비면 그때)
+오퍼레이터와 러너를 함께 받아 크기·sha256 을 맞춘 뒤 바꾸고 끝난다 — 유닛의 `Restart=always` 가 새 판으로 띄운다. 이전
+바이너리는 옆에 `.prev` 로 남고, 새 판이 3번 뜨고도 10분을 못 버티면 `.prev` 로 되돌린 뒤 그 판을 건너뛴다. 로그는
+`자동 업데이트` 로 시작하는 줄이다. 공개키가 없는 빌드·앱 번들 안의 오퍼레이터(앱 업데이트가 맡는다)·개발 빌드에서는
+돌지 않는다. 끄려면 env 파일의 `EXTRA_ARGS` 에 `--no-auto-update` 를 더하거나 `HARKROOM_AUTO_UPDATE=off` 를 적는다.
+systemd 가 아닌 감독(다시 띄워 주는 것) 아래라면 `--auto-update` 로 켠다 — 감독이 없으면 새 판이 있다는 줄만 찍는다.
+손으로 올릴 때는 `harkroom-operator update`(같은 검증) 또는 `install.sh` 를 다시 돌린 뒤
+`systemctl --user restart 'harkroom-operator@*'` 다 — 어느 길이든 상태(`~/.harkroom-agent`)와 env 파일은 건드리지 않는다. 지울 때는 `sh install.sh --uninstall`(유닛·실행 파일·링크만 지우고 상태·env 는 남긴다).
+체크섬은 받다가 깨진 파일을 막는다. 출처 증명은 아니다 — 공식 릴리스 주소에서 받는다. glibc 2.35 미만·musl 은 소스 빌드다.
 
 함정은 셋이고 전부 템플릿 주석에 있다:
 
@@ -741,18 +841,17 @@ env 파일은 건드리지 않는다. 지울 때는 `sh install.sh --uninstall`(
 로그에 서버 재접속(`서버에 붙었다`)이 찍히는지. 감독이 붙었다는 것과 감독이 동작한다는 것은
 다른 사실이다.
 
-## 9. 클라이언트 주소가 보이지 않는다 (compose 기본 배포)
+## 9. 클라이언트 주소가 보이지 않는다 (프록시 없이 띄울 때)
 
 실측(2026-09-01): 감사 로그의 `ip` 가 전부 `192.168.65.1` 이었다 — **Docker 브리지 게이트웨이**다.
 컨테이너 안에서는 모든 요청이 그 주소로 보이므로 실제 클라이언트 주소가 없다. 그 결과 둘이 생긴다.
 
-| 무엇 | 지금 상태 |
+| 무엇 | 그때 생기는 일 |
 |---|---|
-| **레이트 리밋** | `req.ip` 로 키를 만드는데 그 값이 항상 같다 → **모든 클라이언트가 버킷 하나를 공유한다.** 한 사람이 로그인을 20번 실패하면 다른 사람도 5분간 막힌다 |
+| **레이트 리밋** | `req.ip` 로 키를 만드는데 그 값이 항상 같다 → 주소별 제한이 주소 하나로 합쳐진다 |
 | **감사 로그 `ip`** | 전부 같은 값이라 정보가 없다. "어디서 들어왔나" 를 답하지 못한다 |
 
-사용자가 한 명인 도그푸딩에서는 실질 영향이 없지만, **사람이 늘면 조용히 문제가 된다** —
-설정값은 그대로인데 실제 방어와 기록이 다르게 동작하고, 어디에도 경고가 뜨지 않는다.
+프록시 없이 띄우면 이렇게 된다. 사람이 여럿이면 아래대로 `TRUST_PROXY` 를 정한다.
 
 **고치는 방법**: 앞단에 리버스 프록시를 두고 `TRUST_PROXY` 에 **믿을 프록시의 hop 수나 CIDR**
 을 준다(Cloudflare 터널 → cloudflared → envoy 면 `2`, 프록시 하나 뒤면 그 프록시의 주소·대역을

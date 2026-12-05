@@ -5,6 +5,7 @@ import { draftsStorage, stickyMentionsStorage } from '../lib/prefs';
 import type { AccountStatus, AccountView, AgentTeamRow, AttachmentRow, ChannelAutoMentionRow, ThreadAgentModelView, ChannelDoc, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, DmView, HandleGroupRow, InboxEntry, LeaseRow, MessageRow, PinRow, ProjectionStatus, SavedMessageRow, ServerVersion, ThreadStatusReaction, ThreadPlanProgress, ThreadPlanView } from '@harkroom/shared';
 import type { ObservedRunner, RunnerState } from '../lib/runnerLauncher';
 import type { NotifiedSummary } from '../lib/notified';
+import { withUiCheck, type UiCheckEvent } from '../lib/uiChecklist';
 
 /**
  * 작성창에 붙인 첨부 하나 — **올리는 중인 것까지** 담는다.
@@ -156,6 +157,11 @@ export interface AppState {
    * 열린 미리보기(아티팩트) 패널의 첨부(④). 스레드 패널과 같은 오른쪽 자리에 선다. 커뮤니티 스토어라 커뮤니티를
    * 바꾸면 함께 닫힌다 — 다른 서버의 토큰으로 이 서버의 문서를 열 일이 없다.
    */
+  /**
+   * 「내 차례」(s219) 화면이 본문을 빌렸나. 사이드바 줄(칠)과 `Workspace`(본문)가 같은 값을 본다.
+   * 채널로 가는 이동(`channelRevealSeq`)이 나면 `Workspace` 가 내려놓는다. 영속하지 않는다.
+   */
+  myTurnOpen: boolean;
   artifactPreview: AttachmentRow | null;
   /**
    * 그 카드를 **어느 칸에서** 눌렀나(designer 수정 1). 미리보기가 열린 동안 내용 칸은 둘 — 누른 칸 + 미리보기 —
@@ -511,11 +517,23 @@ export interface AppState {
    */
   bumpThreadCounts(channelId: string, messageId: string, delta: 1 | -1, countsAsReply: boolean): void;
   applyReaction(channelId: string, messageId: string, emoji: string, accountId: string, on: boolean): void;
+  /** Checklist 체크 하나(`message.ui_state` 이벤트·`ui-check` 응답). 이벤트에 채널이 없어 모든 채널에서 그 글을 찾는다. */
+  applyUiCheck(ev: UiCheckEvent): void;
   /** 스레드 상태 리액션(D안, `thread.status` 이벤트)을 루트에 갈아 끼운다. `null` 이면 뗀다. */
   applyThreadStatus(channelId: string, rootId: string, statusReaction: ThreadStatusReaction | null): void;
   /** `thread.plan.changed`(P1) — 루트 행의 칩 값만 바꾼다(architect D-b). 패널 판은 rev 를 보고 따로 다시 받는다. */
   applyThreadPlanProgress(channelId: string, rootId: string, planProgress: ThreadPlanProgress | null): void;
   removeMessage(channelId: string, messageId: string): void;
+  /**
+   * **페이지가 말한 범위에서 그 페이지에 없는 줄을 뺀다** — 끊긴 사이 지워진 줄이다(삭제 이벤트는 끊긴 소켓과
+   * 함께 지나갔다). `keep` 은 그 페이지에 실린 id, `scope` 는 그 페이지가 「이 안의 줄은 이것이 전부」라고
+   * 말한 범위다(seq `[lo, hi]`, `threadRootId` 가 있으면 그 스레드의 답글만). 페이지를 보낸 뒤(`asOf`) 실시간으로
+   * 닿은 줄은 빼지 않는다 — 그 페이지는 그 줄을 모른다. 뺀 줄을 돌려준다(부른 쪽이 답글 수·열린 스레드를 맞춘다).
+   */
+  pruneMissing(
+    channelId: string, keep: ReadonlySet<string>,
+    scope: { lo: number; hi: number; threadRootId?: string }, asOf: number,
+  ): MessageRow[];
   /**
    * 사람이 고른 상태를 반영한다(#186). `online` 은 **건드리지 않는다** — 연결 여부는
    * presence 이벤트만이 정한다. 둘을 한 자리에서 갱신하면 상태 변경이 연결 표시를
@@ -560,7 +578,7 @@ export const NO_TEAMS: AgentTeamRow[] = [];
 const initial = {
   me: null, accounts: {}, groups: [], teams: null, channels: [], dms: [], activeChannelId: null, threadRootId: null,
   messages: {}, typing: {}, hasMore: {}, firstPageLoading: {}, backfilling: {}, olderFailed: {}, unread: [], reads: {}, dividerSeq: {},
-  online: [], terminalTarget: null, channelSheetId: null, artifactPreview: null, artifactPreviewFrom: null, channelSheetTab: null, leases: [], connected: false, link: 'online' as AppState['link'], offlineSince: null, threadFetch: null as AppState['threadFetch'], serverVersion: null, workspaceIconUrl: null,
+  online: [], terminalTarget: null, channelSheetId: null, myTurnOpen: false, artifactPreview: null, artifactPreviewFrom: null, channelSheetTab: null, leases: [], connected: false, link: 'online' as AppState['link'], offlineSince: null, threadFetch: null as AppState['threadFetch'], serverVersion: null, workspaceIconUrl: null,
   projectionStatus: null, projectionStatusError: null,
   channelPrefs: {}, channelSections: null, pins: {}, channelDocs: {}, channelMembers: {}, channelAutoMentions: {}, threadAgentModels: {}, threadPlans: {}, threadPlanDenied: {}, planAsks: {}, planFocus: null, drafts: {}, stickyMentions: {}, uploads: {},
   history: [], historyIndex: -1, notices: [], attachmentSaving: {}, saveToast: null, gates: [], notifiedGaps: {}, projectionBannerDismissed: null, serverCompatBannerDismissed: null, operatorStartupIssue: null, operatorStartupBannerDismissed: null,
@@ -590,6 +608,7 @@ export function keepThreadFacts(prev: MessageRow | undefined, next: MessageRow):
       openAskAccountIds: prev.openAskAccountIds, openAskLinks: prev.openAskLinks,
       openGateAccountIds: prev.openGateAccountIds,
       failureCount: prev.failureCount, unresolvedFailureCount: prev.unresolvedFailureCount,
+      credentialFailureCount: prev.credentialFailureCount,
       lastKind: prev.lastKind, lastAuthorId: prev.lastAuthorId,
     };
   }
@@ -687,7 +706,12 @@ export function createAppStore() {
       const rows = get().messages[channelId];
       if (!rows || !rows.some((m) => m.id === rootId)) return;
       touch(rootId);
-      const next = rows.map((m) => (m.id === rootId ? { ...m, planProgress } : m));
+      // 실시간 이벤트가 손볼 곳 수(`undisposed`)를 실으면 그 값을 그대로 쓴다. 없으면(옛 서버·판정 꺼짐) **같은 판**(rev)이면 앞 값의 수를 지킨다. 판이 바뀌었으면 모르는 채로 둔다(다음 목록 읽기가 채운다).
+      const keepUndisposed = (prev: ThreadPlanProgress | null | undefined): ThreadPlanProgress | null =>
+        planProgress && planProgress.undisposed === undefined && prev?.undisposed !== undefined && prev.rev === planProgress.rev
+          ? { ...planProgress, undisposed: prev.undisposed }
+          : planProgress;
+      const next = rows.map((m) => (m.id === rootId ? { ...m, planProgress: keepUndisposed(m.planProgress) } : m));
       set({ messages: { ...get().messages, [channelId]: next } });
     },
     applyThreadStatus: (channelId, rootId, statusReaction) => {
@@ -718,12 +742,40 @@ export function createAppStore() {
       });
       set({ messages: { ...get().messages, [channelId]: next } });
     },
+    applyUiCheck: (ev) => {
+      const all = get().messages;
+      for (const [channelId, rows] of Object.entries(all)) {
+        const i = rows.findIndex((m) => m.id === ev.messageId);
+        if (i < 0) continue;
+        const next = withUiCheck(rows[i]!, ev);
+        if (next === rows[i]) return;
+        touch(ev.messageId);
+        const copy = rows.slice();
+        copy[i] = next;
+        set({ messages: { ...all, [channelId]: copy } });
+        return;
+      }
+    },
     removeMessage: (channelId, messageId) => {
       // 지운 줄도 차례를 올린다 — 지우기 전에 보낸 페이지가 늦게 와서 그 줄을 되살리지 않게.
       touch(messageId);
       const rows = get().messages[channelId];
       if (!rows) return;
       set({ messages: { ...get().messages, [channelId]: rows.filter((m) => m.id !== messageId) } });
+    },
+    pruneMissing: (channelId, keep, scope, asOf) => {
+      const rows = get().messages[channelId];
+      if (!rows) return [];
+      const gone = rows.filter((m) => !keep.has(m.id)
+        && m.seq >= scope.lo && m.seq <= scope.hi
+        && (scope.threadRootId === undefined || m.threadRootId === scope.threadRootId)
+        && (liveTouched.get(m.id) ?? 0) <= asOf);
+      if (!gone.length) return gone;
+      const ids = new Set(gone.map((m) => m.id));
+      // 지운 줄도 차례를 올린다 — 더 먼저 보낸 페이지가 늦게 와서 되살리지 않게(`removeMessage` 와 같다).
+      for (const id of ids) touch(id);
+      set({ messages: { ...get().messages, [channelId]: rows.filter((m) => !ids.has(m.id)) } });
+      return gone;
     },
     applyStatus: (accountId, status, statusText) => {
       const cur = get().accounts[accountId];

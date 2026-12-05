@@ -79,6 +79,9 @@ pub struct TurnProbeIo<'a, R: ProbeRecords, S: ProbeSink, T: TurnStateRecords, X
     pub read_recorded_end: ReadRecordedEnd<'a>,
     /// 하네스 자체 기록 끝말 읽개([`crate::turn_probe_make::lane_harness_said`]) — 화면 끝 때만 부른다.
     pub read_harness_said: Box<dyn FnMut() -> Option<String> + 'a>,
+    /// 하네스 기록이 이 턴의 끝 선언(`objective.set` done)을 말하는가([`crate::harness_records::read_harness_declared_done`]) —
+    /// 화면 끝 때만 부른다.
+    pub read_harness_done: Box<dyn FnMut() -> bool + 'a>,
     /// 화면 끝 감시가 걸린 감시 자리(정본 `idleWatch`) — 없으면 화면으로 끝을 읽지 않는다.
     pub screen_watch: Option<crate::turn_watch::Watch>,
     /// 화면 답 줄에서 뺄 작업 폴더(정본 `rec.workspaceDir`).
@@ -183,6 +186,9 @@ impl<R: ProbeRecords, S: ProbeSink, T: TurnStateRecords, X: ProbeRest> ProbeIo
     }
     fn harness_said(&mut self) -> Option<String> {
         (self.read_harness_said)()
+    }
+    fn harness_declared_done(&mut self) -> bool {
+        (self.read_harness_done)()
     }
     fn log_screen_ended(&mut self) {
         self.sink.log("화면이 차례 끝을 말했다");

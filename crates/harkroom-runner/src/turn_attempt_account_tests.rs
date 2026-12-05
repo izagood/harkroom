@@ -190,6 +190,7 @@ impl AttemptParts for Parts {
             cause: "m1".into(),
             secrets: false,
             lease_dir: None,
+            lease_id: None,
             session_id: Some("s".into()),
             homes,
             lane_pre: None,

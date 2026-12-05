@@ -1,4 +1,5 @@
-import { createContext, useContext, useMemo, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
+import type { AttachmentRow } from '@harkroom/shared';
 import { useActiveStore } from './communities';
 import { getController, type OpenThreadOpts } from './controller';
 
@@ -29,10 +30,26 @@ export interface WindowView {
    * `reserveLeft` 는 채널 열에 남길 최소 폭이다.
    */
   pane?: { width: number; min: number; reserveLeft: number; onWidth(next: number): void };
+  /**
+   * **이 창의** 미리보기(아티팩트) 패널. 새 창은 자기 것을 쥔다 — 없으면(메인) 스토어의 `artifactPreview` 다.
+   * 새 창 안의 카드를 눌렀는데 메인 창에 열리던 것(2026-12-03 소유자 신고)이 이것이 없어서였다:
+   * 카드는 스토어에 적고, 스토어 값은 메인 `Workspace` 의 패널만 그렸다.
+   */
+  preview?: WindowPreview;
   /** 이 창에서 스레드를 연다. 채널 창이면 자기 패널(W4), 메인이면 지금까지대로. */
   openThread(rootId: string, opts?: OpenThreadOpts): void;
   /** 이 창의 스레드를 닫는다. 스레드 창이면 창을 닫는다. */
   closeThread(): void;
+}
+
+export type PreviewFrom = 'channel' | 'thread';
+
+/** 창 하나의 미리보기 자리 — 무엇을 열었고(어느 칸의 카드에서) 어떻게 열고 닫나. */
+export interface WindowPreview {
+  attachment: AttachmentRow | null;
+  from: PreviewFrom | null;
+  open(attachment: AttachmentRow, from: PreviewFrom): void;
+  close(): void;
 }
 
 const WindowViewContext = createContext<WindowView | null>(null);
@@ -58,6 +75,30 @@ export function useWindowView(): WindowView {
     [channelId, threadRootId],
   );
   return provided ?? main;
+}
+
+const MAIN_PREVIEW_ACTIONS = {
+  open: (attachment: AttachmentRow, from: PreviewFrom) => { getController().openArtifactPreview(attachment, from); },
+  close: () => { getController().closeArtifactPreview(); },
+};
+
+/**
+ * 이 창의 미리보기 자리. 새 창이 자기 것을 쥐었으면 그것, 아니면 메인(스토어) — 메인은 지금까지와 같은 컨트롤러를 부른다.
+ */
+export function useWindowPreview(): WindowPreview {
+  const provided = useContext(WindowViewContext)?.preview;
+  const attachment = useActiveStore((s) => s.artifactPreview);
+  const from = useActiveStore((s) => (s.artifactPreview ? s.artifactPreviewFrom ?? 'channel' : null));
+  const main = useMemo<WindowPreview>(() => ({ attachment, from, ...MAIN_PREVIEW_ACTIONS }), [attachment, from]);
+  return provided ?? main;
+}
+
+/** 새 창이 쥘 미리보기 자리(창 안 상태). 같은 첨부를 다시 누르면 그대로 둔다 — 메인 `openArtifactPreview` 와 같다. */
+export function useLocalPreview(): WindowPreview {
+  const [state, setState] = useState<{ attachment: AttachmentRow; from: PreviewFrom } | null>(null);
+  const open = useCallback((attachment: AttachmentRow, from: PreviewFrom) => setState({ attachment, from }), []);
+  const close = useCallback(() => setState(null), []);
+  return useMemo(() => ({ attachment: state?.attachment ?? null, from: state?.from ?? null, open, close }), [state, open, close]);
 }
 
 /** 메인 창인가 — 메인에만 있는 것(이력·뒤로 가기·사이드바)을 가를 때. */

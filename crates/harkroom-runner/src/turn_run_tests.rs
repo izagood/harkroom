@@ -151,6 +151,7 @@ fn setup(w: &World) -> AttemptSetup<'_> {
                 claude_config_dir: Some(&w.cfg),
                 ..TranscriptHomes::default()
             },
+            lease_id: Some("lease-9"),
         },
     }
 }
@@ -368,6 +369,8 @@ fn activity_report_carries_turn_tokens_from_the_record() {
         (&t["cacheRead"], &t["cacheWrite"]),
         (&serde_json::json!(40), &serde_json::json!(0))
     );
+    // F1c-5 — 이 턴의 임대 id 가 토큰 줄 꼬리표로 실린다.
+    assert_eq!(t["turnLeaseId"], "lease-9");
     assert_eq!(t["messages"], 2);
     assert!(t["durationMs"].is_u64());
     assert!(

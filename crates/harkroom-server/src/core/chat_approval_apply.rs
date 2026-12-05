@@ -26,6 +26,10 @@ pub async fn close_after(post: &PostState, row: &str, actor: &str) {
     let Some(msg) = posted_from_row(row) else {
         return;
     };
+    let body = serde_json::from_str::<Value>(row)
+        .ok()
+        .and_then(|v| v.get("body").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_default();
     let r: sqlx::Result<()> = async {
         let mut tx = post.write.begin().await?;
         super::ask_reply_close::close_by_reply(
@@ -35,6 +39,7 @@ pub async fn close_after(post: &PostState, row: &str, actor: &str) {
             msg.seq,
             actor,
             &msg.id,
+            &body,
         )
         .await?;
         tx.commit().await

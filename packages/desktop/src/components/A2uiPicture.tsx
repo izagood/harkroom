@@ -1,6 +1,7 @@
-import { Component, Fragment, useMemo, useState, type ReactNode } from 'react';
+import { Component, Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { z } from 'zod';
 import { Catalog, MessageProcessor, type SurfaceModel } from '@a2ui/web_core';
+import { componentId } from '@a2ui/web_core/v1_0';
 import {
   A2uiSurface,
   createComponentImplementation,
@@ -26,6 +27,10 @@ import { savePlanOpen } from '../lib/threadPlan';
 import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
 import { openPlanStep } from './PlanRefChip';
+import { A2uiChecklist, ChecklistHost, type ChecklistDeps } from './A2uiChecklist';
+import { A2uiRowBox, InRowCell, rowIsEmpty, useInRowCell, type RowNodeLike } from './A2uiRow';
+import { A2uiImage } from './A2uiImage';
+import { A2uiAudio, A2uiAuthor, A2uiIcon, A2uiListBox, A2uiModalBox, A2uiTabsBox, A2uiVideo } from './A2uiV9';
 
 /**
  * 메시지 `ui`(A2UI v1.0, harkroom 카탈로그 v1: Column·Text·Table·Stat, v4 링크: Text spans·표 링크 칸)를 본문 아래에 그린다.
@@ -46,7 +51,8 @@ import { openPlanStep } from './PlanRefChip';
  * 이어진 같은 성격은 한 덩이, 덩이 사이 12px. 판정 표는 `cases.json` 의 `shapes`(모바일과 같은 표).
  */
 
-const ajv = new Ajv2020({ strict: true, allErrors: false });
+// v10: 메시지 수 2~3 (prefixItems 3칸 + minItems 2) — strict 의 「튜플은 길이 고정」 규칙만 끈다(shared 시험과 같다).
+const ajv = new Ajv2020({ strict: true, strictTuples: false, allErrors: false });
 ajv.addKeyword('x-harkroom-catalog');
 ajv.addKeyword('x-harkroom-tiers');
 const validateSchema = ajv.compile(catalogSchema);
@@ -92,14 +98,28 @@ export function judgeTree(ui: unknown, tier: A2uiTier): UiVerdict {
   if (!tc.ok) return { ok: false, code: tc.code, unknownComponent: findUnknownComponent(ui) };
   if (!validateSchema(ui)) return { ok: false, code: 'schema' };
   const payload = ui as HarkroomUiPayload;
-  const r = checkUiStructure(payload);
+  // v10: 입력 바인딩 규칙은 층마다 다르다(server_choice 의 답 칸 TextField 는 {path} 가 없다).
+  const r = checkUiStructure(payload, tier);
   if (!r.ok) return { ok: false, code: r.code };
   const byId = new Map<string, A2uiComponent>();
   for (const c of payload[1].updateComponents.components) byId.set(c.id, c);
   return { ok: true, byId };
 }
 
-const KNOWN = new Set(['Column', 'Text', 'Table', 'Stat']);
+const KNOWN = new Set([
+  'Column', 'Text', 'Table', 'Stat', 'Checklist', 'Row', 'Divider', 'Card', 'Image',
+  // v9(R1d)
+  'List', 'Tabs', 'Modal', 'Icon', 'Video', 'AudioPlayer',
+]);
+/**
+ * 이 앱이 에이전트 그림에서 실제로 그리는 컴포넌트(누르는 Button·ChoicePicker 포함). 계약(카탈로그)이 렌더러보다 먼저
+ * 늘어도(v9 List·Tabs 등) 빈 자리로 그리지 않고 이름을 대는 거절 상자로 막는 데 쓴다.
+ */
+export const A2UI_DESKTOP_DRAWABLE: ReadonlySet<string> = new Set([
+  ...KNOWN, 'Button', 'ChoicePicker',
+  // v10(R2d) 입력 4종 — CardUi 가 그린다(A2uiV10).
+  'CheckBox', 'TextField', 'DateTimeInput', 'Slider',
+]);
 function findUnknownComponent(ui: unknown): string | undefined {
   try {
     const comps = (ui as HarkroomUiPayload)[1]?.updateComponents?.components;
@@ -159,17 +179,65 @@ class PictureBoundary extends Component<{ children: ReactNode; fallback: ReactNo
 const link = z.object({ text: z.string(), href: z.string() }).strict();
 const span = z.object({ text: z.string(), href: z.string().optional() }).strict();
 const cell = z.union([z.string(), z.number(), link]);
-const ColumnApi = { name: 'Column', schema: z.object({ children: z.array(z.string()) }).strict() };
+// v6: 표준 자식 쪽 칸 `weight` 는 에이전트 층 컴포넌트 모두가 받는다(Row 직계 자식일 때만 그림에 쓴다).
+const weight = z.number().optional();
+const ColumnApi = {
+  name: 'Column',
+  schema: z
+    .object({ children: z.array(z.string()), justify: z.string().optional(), align: z.string().optional(), weight })
+    .strict(),
+};
+// v7 표준 Divider·Card. Card 의 자식 하나(`child`)는 id 글자다.
+const DividerApi = { name: 'Divider', schema: z.object({ axis: z.string().optional(), weight }).strict() };
+const CardApi = { name: 'Card', schema: z.object({ child: z.string(), weight }).strict() };
+// v8 Image — url 대신 첨부 id. 모양(uuid·대체 글 길이·표준 값)은 judgeUi 가 먼저 본다.
+const ImageApi = {
+  name: 'Image',
+  schema: z
+    .object({ attachmentId: z.string(), description: z.string(), fit: z.string().optional(), variant: z.string().optional(), weight })
+    .strict(),
+};
+// v9 — 모양(개수·글자·uuid·표준 값)은 judgeUi 가 먼저 본다.
+const ListApi = {
+  name: 'List',
+  schema: z.object({ children: z.array(z.string()), direction: z.string().optional(), align: z.string().optional(), weight }).strict(),
+};
+const TabsApi = {
+  name: 'Tabs',
+  schema: z.object({ tabs: z.array(z.object({ title: z.string(), child: componentId() }).strict()), weight }).strict(),
+};
+// trigger·content·tabs[].child 는 표준 자식 참조(ComponentId) 표시를 달아야 라이브러리가 자식 노드로 만든다.
+const ModalApi = { name: 'Modal', schema: z.object({ trigger: componentId(), content: componentId(), weight }).strict() };
+const IconApi = {
+  name: 'Icon',
+  schema: z.object({ name: z.union([z.string(), z.object({ svgPath: z.string() }).strict()]), weight }).strict(),
+};
+const VideoApi = {
+  name: 'Video',
+  schema: z
+    .object({ attachmentId: z.string(), posterAttachmentId: z.string().optional(), description: z.string().optional(), weight })
+    .strict(),
+};
+const AudioApi = {
+  name: 'AudioPlayer',
+  schema: z.object({ attachmentId: z.string(), description: z.string().optional(), weight }).strict(),
+};
+const RowApi = {
+  name: 'Row',
+  schema: z
+    .object({ children: z.array(z.string()), justify: z.string().optional(), align: z.string().optional(), weight })
+    .strict(),
+};
 const TextApi = {
   name: 'Text',
   schema: z
-    .object({ text: z.string().optional(), spans: z.array(span).optional(), variant: z.enum(['heading', 'body', 'caption']).optional() })
+    .object({ text: z.string().optional(), spans: z.array(span).optional(), variant: z.enum(['heading', 'body', 'caption']).optional(), weight })
     .strict(),
 };
 const TableApi = {
   name: 'Table',
   schema: z
-    .object({ columns: z.array(z.string()), rows: z.array(z.array(cell)), caption: z.string().optional() })
+    .object({ columns: z.array(z.string()), rows: z.array(z.array(cell)), caption: z.string().optional(), weight })
     .strict(),
 };
 const StatApi = {
@@ -181,6 +249,21 @@ const StatApi = {
       unit: z.string().optional(),
       delta: z.string().optional(),
       trend: z.enum(['up', 'down', 'flat']).optional(),
+      weight,
+    })
+    .strict(),
+};
+
+const ChecklistApi = {
+  name: 'Checklist',
+  schema: z
+    .object({
+      title: z.string().optional(),
+      items: z.array(z.object({ id: z.string(), label: z.string() }).strict()),
+      // 누가 누를 수 있나·다 끝나면 깨우나는 서버가 판정한다 — 그리는 쪽은 모양만 넘긴다(세밀한 값은 judgeUi 가 본다).
+      allowedClickers: z.unknown().optional(),
+      notify: z.unknown().optional(),
+      weight,
     })
     .strict(),
 };
@@ -251,11 +334,27 @@ function StatusList({ children }: { children: ReactNode }) {
   return (
     <div
       data-testid="a2ui-status-list"
-      className="max-w-[560px] divide-y divide-border overflow-hidden rounded-[6px] border border-border bg-surface"
+      className="max-w-[560px] divide-y divide-border overflow-hidden rounded-[6px] border border-border-strong bg-surface"
     >
       {children}
     </div>
   );
+}
+
+/**
+ * Stat 하나를 성격대로(숫자 지표는 타일, 글 값은 상태 줄+배지) 그린 덩이 — 이어진 같은 성격 Stat 은 한 덩이로 묶는다.
+ * B 틀(CardUi)도 이것을 그대로 쓴다 — 버튼·고르기가 섞인 그림도 같은 모양이어야 한다(12-02 mock2 T1·T2).
+ */
+export function StatBlock({ nodes }: { nodes: { id: string; node: A2uiComponent }[] }) {
+  const inRow = useInRowCell();
+  const first = nodes[0];
+  if (first === undefined) return null;
+  if (shapeOf(first.node) === 'metric') {
+    // Row 칸 안에서는 묶지 않는다(Row 규칙이 배치한다) — 타일 하나만.
+    if (inRow) return <>{nodes.map((n) => <A2uiStat key={n.id} node={n.node} />)}</>;
+    return <StatRow>{nodes.map((n) => <A2uiStat key={n.id} node={n.node} />)}</StatRow>;
+  }
+  return <StatusList>{nodes.map((n) => <A2uiStatusRow key={n.id} node={n.node} />)}</StatusList>;
 }
 
 /** 「할 일」 상자(P4 ③): state-turn 왼선, accent-surface 면, 고정 머리, 줄마다 번호. */
@@ -298,7 +397,8 @@ const ColumnImpl = createComponentImplementation(ColumnApi, ({ props, buildChild
   }));
   const kid = (id: string) => <Fragment key={id}>{buildChild(keyOf.get(id)!)}</Fragment>;
   return (
-    <div data-a2ui="Column" className="flex min-w-0 flex-col gap-3">
+    <InRowCell.Provider value={false}>
+    <div data-a2ui="Column" className={`flex min-w-0 flex-col gap-3${columnLayoutClass(context.componentModel.properties)}`}>
       {blocks.map((b) => {
         const ids = b.indexes.map((i) => original[i]!);
         const key = `${b.shape}:${ids[0]}`;
@@ -321,12 +421,111 @@ const ColumnImpl = createComponentImplementation(ColumnApi, ({ props, buildChild
         }
       })}
     </div>
+    </InRowCell.Provider>
   );
 });
+/**
+ * v7 Column 표준 `justify`·`align` → flex 클래스. 기본(start·stretch)이면 빈 글자(v6 그림 그대로).
+ * 카드에는 고정 높이가 없어 `justify` 는 늘어난 Row 칸 안에서만 차이가 난다. `stretch` justify 는 start 와 같다.
+ */
+export function columnLayoutClass(p: unknown): string {
+  const o = (p ?? {}) as { justify?: unknown; align?: unknown };
+  const j: Record<string, string> = {
+    center: ' justify-center',
+    end: ' justify-end',
+    spaceBetween: ' justify-between',
+    spaceAround: ' justify-around',
+    spaceEvenly: ' justify-evenly',
+  };
+  const a: Record<string, string> = { start: ' items-start', center: ' items-center', end: ' items-end' };
+  return `${typeof o.justify === 'string' ? j[o.justify] ?? '' : ''}${typeof o.align === 'string' ? a[o.align] ?? '' : ''}`;
+}
+
+/** v7 Divider: 테마 구분선 색 1px. 가로는 폭 전체, 세로는 줄 높이(늘이지 않으면 24). */
+export function A2uiDivider({ vertical }: { vertical: boolean }) {
+  return vertical ? (
+    <div data-a2ui="Divider" data-axis="vertical" role="separator" aria-orientation="vertical" className="min-h-6 w-px self-stretch bg-border" />
+  ) : (
+    <div data-a2ui="Divider" data-axis="horizontal" role="separator" className="h-px w-full bg-border" />
+  );
+}
+
+/**
+ * v7 Card: 테두리와 안쪽 여백뿐인 상자 — 머리·표지·버튼 줄이 없어 권한·머지 카드처럼 보이지 않는다.
+ * 안쪽은 Row 칸처럼 「홀로 선」 자리다(글 값 Stat·할 일·결과 줄이 제 상자를 쓴다).
+ */
+export function A2uiCardBox({ children }: { children: ReactNode }) {
+  return (
+    <InRowCell.Provider value={true}>
+      <div data-a2ui="Card" className="min-w-0 rounded-[6px] border border-border bg-surface p-3">
+        {children}
+      </div>
+    </InRowCell.Provider>
+  );
+}
+
+const DividerImpl = createComponentImplementation(DividerApi, ({ props }) => <A2uiDivider vertical={props.axis === 'vertical'} />);
+const ImageImpl = createComponentImplementation(ImageApi, ({ props, context }) => (
+  <A2uiImage node={{ ...props, id: context.componentModel.id }} />
+));
+const CardImpl = createComponentImplementation(CardApi, ({ props, buildChild }) => (
+  <A2uiCardBox>{buildChild(props.child)}</A2uiCardBox>
+));
+
+/**
+ * v9 List·Tabs·Modal: 라이브러리는 자식 id 를 내부 키로 바꿔 넘긴다(Column 과 같다). 원래 id 는 componentModel 에서 찾는다.
+ * Tabs 의 `tabs[].child`·Modal 의 `trigger`/`content` 는 라이브러리가 자식으로 모르는 칸이라 원래 id 그대로 온다 —
+ * 그 id 로 buildChild 한다.
+ */
+const ListImpl = createComponentImplementation(ListApi, ({ props, buildChild, context }) => {
+  const rawIds: unknown = context.componentModel.properties.children;
+  const keys = props.children ?? [];
+  const original = Array.isArray(rawIds) && rawIds.length === keys.length ? (rawIds as string[]) : keys;
+  const keyOf = new Map(original.map((id, i) => [id, keys[i]!]));
+  return <A2uiListBox ids={original} direction={props.direction} align={props.align} render={(id) => buildChild(keyOf.get(id)!)} />;
+});
+const TabsImpl = createComponentImplementation(TabsApi, ({ props, buildChild }) => (
+  <A2uiTabsBox tabs={props.tabs} render={(id) => buildChild(id)} />
+));
+const ModalImpl = createComponentImplementation(ModalApi, ({ props, buildChild }) => (
+  <A2uiModalBox trigger={buildChild(props.trigger)} content={buildChild(props.content)} />
+));
+const IconImpl = createComponentImplementation(IconApi, ({ props }) => <A2uiIcon name={props.name} />);
+const VideoImpl = createComponentImplementation(VideoApi, ({ props, context }) => (
+  <A2uiVideo node={{ ...props, id: context.componentModel.id }} />
+));
+const AudioImpl = createComponentImplementation(AudioApi, ({ props, context }) => (
+  <A2uiAudio node={{ ...props, id: context.componentModel.id }} />
+));
+
+/** Row(v6): 자식을 묶지 않고 Row 규칙(A2uiRow)대로 칸에 놓는다. 종류·무게는 surface 에서 원래 id 로 찾는다. */
+const RowImpl = createComponentImplementation(RowApi, ({ props, buildChild, context }) => {
+  const rawIds: unknown = context.componentModel.properties.children;
+  const keys = props.children ?? [];
+  const original = Array.isArray(rawIds) && rawIds.length === keys.length ? (rawIds as string[]) : keys;
+  const keyOf = new Map(original.map((id, i) => [id, keys[i]!]));
+  const lookup = surfaceLookup(context.surfaceComponents);
+  return (
+    <A2uiRowBox
+      node={{ component: 'Row', ...(context.componentModel.properties as object), children: original }}
+      lookup={lookup}
+      shape={shapeOf}
+      render={(id) => buildChild(keyOf.get(id)!)}
+    />
+  );
+});
+function surfaceLookup(comps: { get(id: string): { type: string; properties: unknown } | undefined }) {
+  return (id: string): RowNodeLike | undefined => {
+    const m = comps.get(id);
+    return m === undefined ? undefined : { component: m.type, ...(m.properties as object) };
+  };
+}
 const TextImpl = createComponentImplementation(TextApi, ({ props, context }) => {
+  const inRow = useInRowCell();
   const node = asNode('Text', props);
   const shape = shapeOf(node);
-  const root = context.componentModel.id === A2UI_ROOT_ID;
+  // Row 칸 안의 결과·할 일 줄도 뿌리처럼 제 상자를 쓴다(묶기가 없으므로).
+  const root = context.componentModel.id === A2UI_ROOT_ID || inRow;
   if (shape === 'result') {
     const row = <A2uiResultRow node={node} />;
     return root ? <ResultStack>{row}</ResultStack> : row;
@@ -339,37 +538,65 @@ const TextImpl = createComponentImplementation(TextApi, ({ props, context }) => 
 });
 const TableImpl = createComponentImplementation(TableApi, ({ props }) => <A2uiTable node={asNode('Table', props)} />);
 const StatImpl = createComponentImplementation(StatApi, ({ props, context }) => {
+  const inRow = useInRowCell();
   const node = asNode('Stat', props);
   if (shapeOf(node) === 'metric') return <A2uiStat node={node} />;
   const row = <A2uiStatusRow node={node} />;
-  return context.componentModel.id === A2UI_ROOT_ID ? <StatusList>{row}</StatusList> : row;
+  return context.componentModel.id === A2UI_ROOT_ID || inRow ? <StatusList>{row}</StatusList> : row;
 });
 
-const HARKROOM_COMPONENTS: ReactCatalogComponent[] = [ColumnImpl, TextImpl, TableImpl, StatImpl];
+// Checklist(v5)는 체크 판정에 컴포넌트 id 가 필요하다 — 라이브러리 props 에는 없어 context 의 원래 id 를 쓴다.
+const ChecklistImpl = createComponentImplementation(ChecklistApi, ({ props, context }) => (
+  <A2uiChecklist node={{ ...asNode('Checklist', props), id: context.componentModel.id }} />
+));
+
+const HARKROOM_COMPONENTS: ReactCatalogComponent[] = [
+  ColumnImpl,
+  TextImpl,
+  TableImpl,
+  StatImpl,
+  ChecklistImpl,
+  RowImpl,
+  DividerImpl,
+  CardImpl,
+  ImageImpl,
+  ListImpl,
+  TabsImpl,
+  ModalImpl,
+  IconImpl,
+  VideoImpl,
+  AudioImpl,
+];
 function harkroomCatalog() {
   return new Catalog<ReactCatalogComponent>(HARKROOM_A2UI_CATALOG_ID, '1.0', HARKROOM_COMPONENTS);
 }
 
 export type LibraryVerdict =
-  | { ok: true; surface: SurfaceModel<ReactCatalogComponent>; rootType: string; rootShape: A2uiShape }
+  | { ok: true; surface: SurfaceModel<ReactCatalogComponent>; rootType: string; rootShape: A2uiShape; rootEmpty: boolean }
   | { ok: false; code: 'library' };
 
 /** 우리 판정을 지난 payload 를 라이브러리 처리기에 넣는다. 오류가 하나라도 나면 거절이다(부분 렌더 없음). */
 export function loadIntoLibrary(ui: HarkroomUiPayload): LibraryVerdict {
   try {
     const processor = new MessageProcessor<ReactCatalogComponent>([harkroomCatalog()]);
-    const errors = processor.processMessagesWithErrors(ui);
+    // v11 상자 크기는 harkroom 칸이다 — 라이브러리에는 표준 createSurface 만 넘긴다(크기는 A2uiPicture 가 그린다).
+    const { width: _w, height: _h, ...createSurface } = ui[0].createSurface;
+    const errors = processor.processMessagesWithErrors([{ ...ui[0], createSurface }, ...ui.slice(1)] as typeof ui);
     if (errors.length > 0) return { ok: false, code: 'library' };
     const surface = processor.getSurface(ui[0].createSurface.surfaceId);
     const root = surface?.componentsModel.get(A2UI_ROOT_ID);
     if (surface === undefined || root === undefined) return { ok: false, code: 'library' };
-    return { ok: true, surface, rootType: root.type, rootShape: shapeOf({ component: root.type, ...(root.properties as object) }) };
+    const rootNode = { component: root.type, ...(root.properties as object) };
+    // 빈 Row 뿌리는 아무것도 그리지 않는다(빈 상자 없음, designer Row v1).
+    const rootEmpty = rowIsEmpty(rootNode, surfaceLookup(surface.componentsModel));
+    return { ok: true, surface, rootType: root.type, rootShape: shapeOf(rootNode), rootEmpty };
   } catch {
     return { ok: false, code: 'library' };
   }
 }
 
-export function A2uiPicture({ ui }: { ui: unknown[] | null | undefined }) {
+/** `message` 는 Checklist(v5)의 체크 상태(`uiState`)와 쓰기 대상 글이다. 없으면 Checklist 는 읽기 전용이다. */
+export function A2uiPicture({ ui, message = null, checklistDeps }: { ui: unknown[] | null | undefined; message?: object | null; checklistDeps?: ChecklistDeps }) {
   const verdict = useMemo(() => {
     if (ui === null || ui === undefined) return null;
     const ours = judgeUi(ui);
@@ -378,18 +605,36 @@ export function A2uiPicture({ ui }: { ui: unknown[] | null | undefined }) {
   }, [ui]);
   if (verdict === null) return null;
   if (!verdict.ok) return <RejectBox component={'unknownComponent' in verdict ? verdict.unknownComponent : undefined} />;
-  const surface = <A2uiSurface surface={verdict.surface} />;
+  if (verdict.rootEmpty) return null;
+  const surface = (
+    <ChecklistHost.Provider value={{ message, deps: checklistDeps }}>
+      <A2uiAuthor.Provider value={authorOf(message)}>
+        <A2uiSurface surface={verdict.surface} />
+      </A2uiAuthor.Provider>
+    </ChecklistHost.Provider>
+  );
+  // v11 — 에이전트가 정한 상자 크기. 폭은 글 칸을 넘지 않고(max-w-full), 높이는 고정 상자라 넘치면 안에서 세로 스크롤.
+  const { width, height } = (ui as unknown as HarkroomUiPayload)[0].createSurface;
+  const sized = width !== undefined || height !== undefined;
   return (
     <PictureBoundary fallback={<RejectBox />}>
       <div
         data-testid="a2ui-picture"
-        className="mt-2 w-fit min-w-[min(320px,100%)] max-w-full rounded-row border border-border bg-surface-raised px-3.5 py-3"
+        data-width={width}
+        data-height={height}
+        style={sized ? { width, height } : undefined}
+        className={`mt-2 ${width === undefined ? 'w-fit min-w-[min(320px,100%)]' : ''} max-w-full ${height === undefined ? '' : 'overflow-y-auto overscroll-contain'} rounded-row border border-border-strong bg-surface-raised px-3.5 py-3`}
       >
         {/* 홀로 선 숫자 Stat 도 타일 한 줄로(시안 5). 글 값 Stat 은 StatImpl 이 목록으로 감싼다. */}
         {verdict.rootType === 'Stat' && verdict.rootShape === 'metric' ? <StatRow>{surface}</StatRow> : surface}
       </div>
     </PictureBoundary>
   );
+}
+
+function authorOf(message: object | null): string | null {
+  const id = (message as { authorId?: unknown } | null)?.authorId;
+  return typeof id === 'string' ? id : null;
 }
 
 function str(v: unknown): string {
@@ -480,6 +725,8 @@ const TREND_GLYPH: Record<string, string> = { up: '▲', down: '▼', flat: '–
 
 export function A2uiStat({ node }: { node: A2uiComponent }) {
   const t = useT();
+  // Row 칸 안에서는 220 상한을 풀고 칸을 채운다(칸의 flex 가 폭을 정한다).
+  const inRow = useInRowCell();
   const trend = str(node.trend);
   const known = Object.hasOwn(TREND_GLYPH, trend);
   const glyph = known ? TREND_GLYPH[trend] : '';
@@ -500,7 +747,8 @@ export function A2uiStat({ node }: { node: A2uiComponent }) {
       role="group"
       aria-label={spoken}
       data-a2ui="Stat"
-      className="min-w-[140px] max-w-[220px] flex-[1_1_140px] rounded-[6px] border border-border bg-surface px-2.5 py-2"
+      data-in-row={inRow ? 'true' : undefined}
+      className={`${inRow ? 'min-w-0' : 'min-w-[140px] max-w-[220px] flex-[1_1_140px]'} rounded-[6px] border border-border-strong bg-surface px-2.5 py-2`}
     >
       <div aria-hidden="true" className="truncate text-[0.88em] text-fg-muted">{label}</div>
       <div aria-hidden="true" className="text-[1.6em] font-[650] leading-tight tabular-nums text-fg">
@@ -528,7 +776,7 @@ export function A2uiStatusRow({ node }: { node: A2uiComponent }) {
       <div aria-hidden="true" className="flex items-center justify-between gap-2">
         <span className="min-w-0 truncate text-[0.88em] text-fg-muted">{label}</span>
         {value && (
-          <span data-testid="a2ui-status-badge" className="flex-none whitespace-nowrap rounded-full border border-border px-2 text-[0.8em] leading-[18px] text-fg-muted">
+          <span data-testid="a2ui-status-badge" className="min-w-0 max-w-[50%] truncate rounded-full border border-border px-2 text-[0.8em] leading-[18px] text-fg-muted">
             {value}
           </span>
         )}
@@ -610,17 +858,42 @@ export function A2uiTable({ node }: { node: A2uiComponent }) {
   const caption = str(node.caption);
   const shown = open ? rows : rows.slice(0, A2UI_TABLE_FOLD);
   const rest = rows.length - shown.length;
-  const cell = 'border border-border px-2 py-1 align-top';
+  const cell = 'border border-border-strong px-2 py-1 align-top';
+  // 숫자만 든 열은 줄바꿈하지 않고 머리 칸도 오른쪽에 붙인다(머리만 왼쪽이면 숫자 끝과 어긋난다 — 모바일과 같음).
+  // 머리가 줄바꿈되지 않으므로 숫자 열에 따로 최소 폭은 두지 않는다. 글 열은 칸 폭에 상한을 두어 긴 칸이 줄바꿈된다(12-02 mock2 T3).
+  const numericCol = columns.map((_, i) => rows.length > 0 && rows.every((r) => typeof r[i] === 'number'));
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  // 카드 폭을 넘쳐 가로로 밀 수 있을 때만 오른쪽 끝에 넘침 표시(끝까지 밀면 사라진다).
+  const [more, setMore] = useState(false);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const sync = () => setMore(el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+    sync();
+    el.addEventListener('scroll', sync, { passive: true });
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(sync);
+    ro?.observe(el);
+    return () => {
+      el.removeEventListener('scroll', sync);
+      ro?.disconnect();
+    };
+  }, [open, rows.length, columns.length]);
   return (
     <div data-a2ui="Table" className="min-w-0">
       {caption && <div className="mb-1 text-[0.88em] text-fg-muted">{caption}</div>}
       {/* 넓은 표는 카드 안에서만 가로로 민다(시안 3). */}
-      <div data-testid="a2ui-table-scroll" className="overflow-x-auto">
+      <div className="relative">
+      <div ref={scrollRef} data-testid="a2ui-table-scroll" data-overflow={more ? 'true' : undefined} className="overflow-x-auto">
         <table aria-label={caption || undefined} className="border-collapse text-[0.95em]">
           <thead>
             <tr>
               {columns.map((col, i) => (
-                <th key={i} scope="col" className={`${cell} whitespace-nowrap bg-surface-sunken text-left font-semibold`}>
+                <th
+                  key={i}
+                  scope="col"
+                  data-numeric={numericCol[i] ? 'true' : undefined}
+                  className={`${cell} ${numericCol[i] ? 'whitespace-nowrap text-right' : 'text-left'} bg-surface-sunken font-semibold`}
+                >
                   {col}
                 </th>
               ))}
@@ -649,9 +922,9 @@ export function A2uiTable({ node }: { node: A2uiComponent }) {
                       <td
                         key={i}
                         data-numeric={num ? 'true' : undefined}
-                        className={`${cell} min-w-[4em] ${num ? 'whitespace-nowrap text-right tabular-nums' : 'text-left'} ${i === 0 ? 'whitespace-nowrap' : ''}`}
+                        className={`${cell} min-w-[4em] ${num ? 'whitespace-nowrap text-right tabular-nums' : 'text-left'}`}
                       >
-                        {String(v)}
+                        {num ? String(v) : <div data-testid="a2ui-table-text" className="min-w-[7em] max-w-[24em] break-words">{String(v)}</div>}
                       </td>
                     );
                   })}
@@ -660,6 +933,14 @@ export function A2uiTable({ node }: { node: A2uiComponent }) {
             )}
           </tbody>
         </table>
+      </div>
+      {more && (
+        <div
+          aria-hidden="true"
+          data-testid="a2ui-table-overflow"
+          className="pointer-events-none absolute inset-y-0 right-0 w-5 bg-gradient-to-l from-fg/15 to-transparent"
+        />
+      )}
       </div>
       {rest > 0 && (
         <button

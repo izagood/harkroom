@@ -76,6 +76,8 @@ pub struct AttemptPrep {
     pub secrets: bool,
     /// 비밀 마운트가 쓰는 자리 — 가림 목록은 하네스가 돈 뒤 여기서 짓는다.
     pub lease_dir: Option<PathBuf>,
+    /// 이 멘션이 받은 임대 id — 턴 끝 토큰 줄 꼬리표(F1c-5). 임대 없는 턴은 `None`.
+    pub lease_id: Option<String>,
     pub session_id: Option<String>,
     pub homes: OwnedHomes,
     /// lane 턴의 키 받기 전 판정 재료([`lane_preflight`]). lane 턴인데 `None` 이면 배선 빠짐 — 받지 않고 `lane_setup` 으로 접는다.
@@ -494,6 +496,7 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
                 key: &prep.key,
                 session_id: prep.session_id.as_deref(),
                 homes: prep.homes.view(),
+                lease_id: prep.lease_id.as_deref(),
             },
         };
         run_attempt(

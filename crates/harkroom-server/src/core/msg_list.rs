@@ -33,6 +33,9 @@ struct Sql {
     children: String,
     visible: String,
     read_list_row: String,
+    /// `message.read` 의 `turnId` 갈래 — 스레드·채널 since 문장에 「내가 그 턴에 쓴 글」 조건만 더한 것([`turn_scoped`]).
+    thread_since_turn: String,
+    since_turn: String,
 }
 
 /// 갈래 문장을 감싼다 — 행마다 (본문 json, id, seq, 머리인가). 갈래는 모두 seq 오름차순으로 끝나므로 겉 `order by` 가 같은 순서다.
@@ -91,8 +94,34 @@ fn sql() -> &'static Sql {
                 frag("channel_visible_c_p1uuid")
             ),
             read_list_row: wrap(&frag("read_list_row")),
+            thread_since_turn: wrap(&turn_scoped(
+                &frag("list_messages_threadSince"),
+                "m.seq > $3 and",
+                "$5",
+                "$6",
+            )),
+            since_turn: wrap(&turn_scoped(
+                &frag("list_messages_since"),
+                "m.seq > $2 and",
+                "$4",
+                "$5",
+            )),
         }
     })
+}
+
+/// since 갈래 문장에 「작성자 = 나, `meta.turnId` = 그 턴」 조건을 더한다 — 러너가 턴 뒤·턴 도중에 「이 턴이 무엇을 올렸나」를 물을 때
+/// 스레드 전체를 쪽으로 넘겨 읽지 않게(30명이 한 스레드에 답하면 첫 쪽 밖의 내 글을 못 봤다). 기준 조건(`anchor`)이 문장에 하나도 없으면
+/// 골든 문장이 바뀐 것이다 — 조용히 조건 없는 문장을 쓰지 않도록 시작할 때 터뜨린다.
+fn turn_scoped(branch: &str, anchor: &str, author: &str, turn: &str) -> String {
+    assert!(
+        branch.contains(anchor),
+        "turn_scoped: 기준 조건 `{anchor}` 이 없다"
+    );
+    branch.replace(
+        anchor,
+        &format!("{anchor} m.author_id = {author}::uuid and m.meta->>'turnId' = {turn} and"),
+    )
 }
 
 fn is_uuid(s: &str) -> bool {
@@ -535,19 +564,19 @@ struct Row {
     is_root: bool,
 }
 
-/// 계획들의 시계 칸과 DB 의 지금(epoch 초) — `$1` 루트들.
-const STALLS_SQL: &str = "select root_id::text, stall::text, extract(epoch from now())::int8 \
+/// 계획들의 처분 스냅숏 칸과 DB 의 지금(epoch 초) — `$1` 루트들.
+const DISPOSES_SQL: &str = "select root_id::text, dispose::text, extract(epoch from now())::int8 \
      from thread_plan where root_id = any($1::uuid[])";
 
-/// 루트 → 멈춘 단계 수. 읽지 못하면(그 칸 권한이 없는 풀 등) `None` — 진행률은 그대로 내고 수만 빠진다.
+/// 루트 → 미처분 단계 수. 읽지 못하면(그 칸 권한이 없는 풀 등) `None` — 진행률은 그대로 내고 수만 빠진다.
 /// 트랜잭션 안에서는 부르지 않는다(실패한 문장이 트랜잭션을 깬다).
-async fn stalled_counts(
+async fn undisposed_counts(
     conn: &mut sqlx::PgConnection,
     roots: &[String],
     plans: &HashMap<String, (String, Value, i64, String)>,
 ) -> Option<HashMap<String, usize>> {
-    use super::plan_progress::Clock;
-    let rows: Vec<(String, String, i64)> = sqlx::query_as(STALLS_SQL)
+    use super::plan_dispose_snapshot::{Snapshot, view_count};
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(DISPOSES_SQL)
         .bind(roots)
         .fetch_all(&mut *conn)
         .await
@@ -556,16 +585,16 @@ async fn stalled_counts(
         rows.into_iter()
             .filter_map(|(root, raw, now)| {
                 let (_, doc, _, _) = plans.get(&root)?;
-                let clock = Clock::parse(&serde_json::from_str::<Value>(&raw).ok()?);
-                let n = super::thread_plan_read::stalled_count(doc, &clock, now);
+                let snap = Snapshot::parse(&serde_json::from_str::<Value>(&raw).ok()?);
+                let n = view_count(doc, &snap, now);
                 Some((root, n))
             })
             .collect(),
     )
 }
 
-/// 머리 행의 `planProgress` 값. `stalled`(멈춘 단계 수)는 읽었을 때만 붙는다 — 키가 없으면 「모른다」다.
-fn progress_value(p: &Progress, rev: i64, updated: &str, stalled: Option<usize>) -> Value {
+/// 머리 행의 `planProgress` 값. `undisposed`(미처분 단계 수 — 「손볼 곳」)는 읽었을 때만 붙는다 — 키가 없으면 「모른다」다.
+fn progress_value(p: &Progress, rev: i64, updated: &str, undisposed: Option<usize>) -> Value {
     let mut o = Map::new();
     o.insert("done".into(), p.done.into());
     o.insert("total".into(), p.total.into());
@@ -574,18 +603,18 @@ fn progress_value(p: &Progress, rev: i64, updated: &str, stalled: Option<usize>)
     o.insert("waiting".into(), p.waiting.into());
     o.insert("rev".into(), rev.into());
     o.insert("updatedAt".into(), updated.into());
-    if let Some(n) = stalled {
-        o.insert("stalled".into(), n.into());
+    if let Some(n) = undisposed {
+        o.insert("undisposed".into(), n.into());
     }
     Value::Object(o)
 }
 
 /// TS `attachPlanProgress` — 머리 행마다 `planProgress`(계획 없으면 null). 쿼리는 최대 둘(계획들, 연결 자식들).
-/// `with_stalled` 면 멈춘 단계 수도 읽어 `planProgress.stalled` 로 싣는다(쿼리 하나 더).
+/// `with_undisposed` 면 미처분 단계 수도 읽어 `planProgress.undisposed` 로 싣는다(쿼리 하나 더).
 async fn attach_plan_progress(
     conn: &mut sqlx::PgConnection,
     rows: &mut [Row],
-    with_stalled: bool,
+    with_undisposed: bool,
 ) -> Result<(), sqlx::Error> {
     let roots: Vec<String> = rows
         .iter()
@@ -628,8 +657,8 @@ async fn attach_plan_progress(
             facts.insert(id, (channel, public, progress));
         }
     }
-    let stalls = if with_stalled && !plans.is_empty() {
-        stalled_counts(conn, &roots, &plans).await
+    let counts = if with_undisposed && !plans.is_empty() {
+        undisposed_counts(conn, &roots, &plans).await
     } else {
         None
     };
@@ -647,8 +676,8 @@ async fn attach_plan_progress(
                     };
                     map.insert(id, l);
                 }
-                let stalled = stalls.as_ref().map(|m| m.get(&r.id).copied().unwrap_or(0));
-                progress_value(&plan_progress(doc, &map), *rev, updated, stalled)
+                let n = counts.as_ref().map(|m| m.get(&r.id).copied().unwrap_or(0));
+                progress_value(&plan_progress(doc, &map), *rev, updated, n)
             }
         };
         // 행 JSON 의 맨 끝 `}` 앞에 끼운다 — 칸 순서를 지키려고 다시 파싱하지 않는다.
@@ -712,15 +741,15 @@ pub(crate) const FEED_LIMIT_MAX: i64 = 100;
 /// `GET /channels/{id}/messages`.
 /// 갈래를 골라 행을 읽고 `planProgress` 를 붙인다 — REST 목록과 MCP `message.read`(S5.3 C4a-3)가 같이 쓴다.
 async fn fetch_rows(pool: &PgPool, id: &str, q: &Query) -> Result<Vec<Row>, sqlx::Error> {
-    fetch_rows_with(pool, id, q, super::thread_plan_read::stall_view_on()).await
+    fetch_rows_with(pool, id, q, super::thread_plan_read::dispose_view_on()).await
 }
 
-/// [`fetch_rows`] 의 몸통 — `with_stalled` 면 머리 행에 멈춘 단계 수도 싣는다(스위치와 떼어 시험한다).
+/// [`fetch_rows`] 의 몸통 — `with_undisposed` 면 머리 행에 미처분 단계 수도 싣는다(스위치와 떼어 시험한다).
 async fn fetch_rows_with(
     pool: &PgPool,
     id: &str,
     q: &Query,
-    with_stalled: bool,
+    with_undisposed: bool,
 ) -> Result<Vec<Row>, sqlx::Error> {
     let s = sql();
     // 본문 줄(feed) 페이지는 줄마다 스레드 집계를 붙인다 — 이미 배포된 앱이 450 줄을 물어도 100 줄로 자른다.
@@ -792,7 +821,7 @@ async fn fetch_rows_with(
     // 연결은 진행률 붙이기 동안만 쥔다 — 읽기 풀은 작아서(outbox 리스너가 하나를 쥔다) 쥔 채 뒤의 hasMore 를 풀에 물으면 서로 기다린다.
     {
         let mut conn = pool.acquire().await?;
-        attach_plan_progress(&mut conn, &mut rows, with_stalled).await?;
+        attach_plan_progress(&mut conn, &mut rows, with_undisposed).await?;
     }
     // R5 카드 B(Q1): 모든 행에 출처 도장·서버 투영을 붙인다 — 읽을 때만, 저장하지 않는다.
     for r in rows.iter_mut() {
@@ -809,14 +838,14 @@ async fn fetch_rows_with(
     Ok(rows)
 }
 
-/// 채널 최신 목록의 행 JSON 글자들 — 멈춤 수 스위치를 인자로 받는다(DB 시험이 쓴다).
+/// 채널 최신 목록의 행 JSON 글자들 — 미처분 수 스위치를 인자로 받는다(DB 시험이 쓴다).
 pub async fn latest_rows_with(
     pool: &PgPool,
     channel: &str,
-    with_stalled: bool,
+    with_undisposed: bool,
 ) -> Result<Vec<String>, sqlx::Error> {
     Ok(
-        fetch_rows_with(pool, channel, &Query::default(), with_stalled)
+        fetch_rows_with(pool, channel, &Query::default(), with_undisposed)
             .await?
             .into_iter()
             .map(|r| r.body)
@@ -825,13 +854,18 @@ pub async fn latest_rows_with(
 }
 
 /// MCP `message.read` — TS `listMessages(pool, channelId, { since, limit, threadRootId })` 의 행 JSON 글자들(가시성은 부른 쪽이 본다).
+/// `turn` 이 있으면 (나, 턴 id) — 그 턴이 이 채널(스레드)에 쓴 글만 since 뒤로 읽는다([`turn_scoped`]).
 pub(crate) async fn rows_for_mcp(
     pool: &PgPool,
     channel: &str,
     since: Option<i64>,
     limit: Option<i64>,
     thread: Option<String>,
+    turn: Option<(&str, &str)>,
 ) -> Result<Vec<String>, sqlx::Error> {
+    if let Some((me, turn_id)) = turn {
+        return turn_rows(pool, channel, since, limit, thread.as_deref(), me, turn_id).await;
+    }
     let q = Query {
         since,
         limit,
@@ -843,6 +877,46 @@ pub(crate) async fn rows_for_mcp(
         .into_iter()
         .map(|r| r.body)
         .collect())
+}
+
+/// [`rows_for_mcp`] 의 턴 갈래 — 진행률·카드 투영은 붙이지 않는다(러너는 작성자·seq·kind·`meta.turnId` 만 본다).
+async fn turn_rows(
+    pool: &PgPool,
+    channel: &str,
+    since: Option<i64>,
+    limit: Option<i64>,
+    thread: Option<&str>,
+    me: &str,
+    turn_id: &str,
+) -> Result<Vec<String>, sqlx::Error> {
+    let s = sql();
+    let since = since.unwrap_or(0);
+    let limit = limit.unwrap_or(200).min(500);
+    let q = |text: &'static str| {
+        sqlx::query_as::<_, (String, String, i64, Option<String>, bool)>(text).bind(channel)
+    };
+    let rows = match thread {
+        Some(t) => {
+            q(&s.thread_since_turn)
+                .bind(t)
+                .bind(since)
+                .bind(limit)
+                .bind(me)
+                .bind(turn_id)
+                .fetch_all(pool)
+                .await?
+        }
+        None => {
+            q(&s.since_turn)
+                .bind(since)
+                .bind(limit)
+                .bind(me)
+                .bind(turn_id)
+                .fetch_all(pool)
+                .await?
+        }
+    };
+    Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
 pub async fn list_messages(
@@ -957,6 +1031,25 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// 턴 갈래는 since 갈래에 「나·그 턴」 조건만 더한 것이다 — 스레드 문장은 머리·답 두 곳, 채널 문장은 한 곳.
+    #[test]
+    fn turn_scoped_since_adds_author_and_turn() {
+        let s = sql();
+        let cond =
+            |n: &str, t: &str| format!("m.author_id = {n}::uuid and m.meta->>'turnId' = {t} and");
+        assert_eq!(s.thread_since_turn.matches(&cond("$5", "$6")).count(), 2);
+        assert_eq!(s.since_turn.matches(&cond("$4", "$5")).count(), 1);
+        assert_eq!(
+            s.thread_since_turn
+                .replace(&format!(" {}", cond("$5", "$6")), ""),
+            s.thread_since
+        );
+        assert_eq!(
+            s.since_turn.replace(&format!(" {}", cond("$4", "$5")), ""),
+            s.since
+        );
+    }
+
     #[test]
     fn golden_sql_loads() {
         let s = sql();
@@ -1069,7 +1162,7 @@ mod tests {
     }
 
     #[test]
-    fn progress_value_adds_stalled_only_when_read() {
+    fn progress_value_adds_undisposed_only_when_read() {
         let p = Progress {
             done: 1,
             total: 3,
@@ -1082,8 +1175,8 @@ mod tests {
             json!({"done": 1, "total": 3, "active": 2, "blocked": 0, "waiting": 0, "rev": 7, "updatedAt": "t"})
         );
         // 읽었으면 0 도 싣는다 — 「없다」와 「모른다」가 갈린다.
-        assert_eq!(progress_value(&p, 7, "t", Some(0))["stalled"], 0);
-        assert_eq!(progress_value(&p, 7, "t", Some(2))["stalled"], 2);
+        assert_eq!(progress_value(&p, 7, "t", Some(0))["undisposed"], 0);
+        assert_eq!(progress_value(&p, 7, "t", Some(2))["undisposed"], 2);
     }
 
     #[test]

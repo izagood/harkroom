@@ -65,7 +65,7 @@ impl Env {
         .await;
         exec(
             &self.admin,
-            "insert into inbox(account_id, message_id, reason) values ($1::uuid, $2::uuid, 'mention')",
+            "insert into wake(account_id, message_id, reason, wire_id, state) values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
             &[&self.agent, &cause],
         )
         .await;
@@ -82,7 +82,7 @@ impl Env {
         // 실제 턴에서는 러너가 그 부름을 읽음 처리한다 — 안 읽힌 글이 남으면 닫기 전 확인이 닫기를 건너뛴다.
         exec(
             &self.admin,
-            "update inbox set read_at = now() where account_id = $1::uuid and message_id = $2::uuid",
+            "update wake set state = 'done', closed_at = now() where account_id = $1::uuid and message_id = $2::uuid and state in ('pending', 'delivered')",
             &[&self.agent, &cause],
         )
         .await;
@@ -454,6 +454,35 @@ async fn loop_recalls_until_the_turn_declares_and_reads_only_that_turns_declarat
         .unwrap();
     assert_eq!(n.step, Step::Close("report"));
 
+    // ⑧-2 담당이 그 스레드에 새 글을 쓰면 진전이다(N8a). 루프가 담당 이름으로 세운 예약 대기 줄은 진전으로 치지 않는다 —
+    // 2회차는 그 줄이 섰는데도 진전 없는 회차로 센다.
+    {
+        const FIRE: &str = "update agent_wake set fired_at = now() where account_id = $1::uuid and fired_at is null";
+        let t = e.turn(true).await;
+        e.says(&t, "{}").await;
+        let j = e.finish(&t, Switch::On).await;
+        for (says, want) in [
+            (false, (1, 0)),
+            (false, (2, 1)),
+            (true, (3, 0)),
+            (false, (4, 1)),
+        ] {
+            if says {
+                e.says(&t, "{}").await;
+            }
+            let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                n.round.map(|r| (r.round, r.idle)),
+                Some(want),
+                "says={says}"
+            );
+            exec(&admin, FIRE, &[&e.agent]).await;
+        }
+    }
+
     // ⑨ 헛돎 멈춤 — 진전 없는 회차가 3번 이어지면 다시 부르지 않고, 담당 이름으로 사람 앞 카드 한 장을 세운다.
     const FIRE: &str =
         "update agent_wake set fired_at = now() where account_id = $1::uuid and fired_at is null";
@@ -470,7 +499,8 @@ async fn loop_recalls_until_the_turn_declares_and_reads_only_that_turns_declarat
         assert_eq!(n.round.map(|r| (r.round, r.idle)), Some(want));
         exec(&admin, FIRE, &[&e.agent]).await;
     }
-    let inbox_agent = "select count(*) from inbox where account_id = $1::uuid";
+    let inbox_agent =
+        "select count(*) from wake where account_id = $1::uuid and state <> 'canceled'";
     let n = run(&admin, Some(&st), &e.agent, &t.lease, &j)
         .await
         .unwrap()
@@ -683,7 +713,7 @@ async fn loop_recalls_until_the_turn_declares_and_reads_only_that_turns_declarat
     .await;
     exec(
         &admin,
-        "insert into inbox(account_id, message_id, reason) values ($1::uuid, $2::uuid, 'mention')",
+        "insert into wake(account_id, message_id, reason, wire_id, state) values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')",
         &[&e.agent, &deleg_msg],
     )
     .await;
@@ -695,7 +725,7 @@ async fn loop_recalls_until_the_turn_declares_and_reads_only_that_turns_declarat
     };
     exec(
         &admin,
-        "update inbox set read_at = now() where account_id = $1::uuid and message_id = $2::uuid",
+        "update wake set state = 'done', closed_at = now() where account_id = $1::uuid and message_id = $2::uuid and state in ('pending', 'delivered')",
         &[&e.agent, &deleg_msg],
     )
     .await;
@@ -730,8 +760,8 @@ async fn loop_recalls_until_the_turn_declares_and_reads_only_that_turns_declarat
         assert_eq!(n.round.map(|r| (r.round, r.idle)), Some(want));
         exec(&admin, FIRE, &[&e.agent]).await;
     }
-    const NOTICES: &str = "select count(*) from inbox where account_id = $1::uuid and message_id = $2::uuid \
-         and reason = 'delegation_update'";
+    const NOTICES: &str = "select count(*) from wake where account_id = $1::uuid and message_id = $2::uuid \
+         and state <> 'canceled' and reason = 'delegation_update'";
     const NOTED: &str = "select count(*) from work_event where work_id = $1::uuid and kind = $2";
     // 알림이 꺼져 있으면(권한 없음) 예전대로 카드도 알림도 없이 멈춘다.
     let n = run_opts(&admin, Some(&st), true, false, &e.agent, &i.lease_id, &j)
@@ -768,7 +798,7 @@ async fn loop_recalls_until_the_turn_declares_and_reads_only_that_turns_declarat
     // 같은 작업이 또 멈춰도 다시 알리지 않는다 — 위임자가 알림을 읽은 뒤에도.
     exec(
         &admin,
-        "update inbox set read_at = now() where account_id = $1::uuid and message_id = $2::uuid",
+        "update wake set state = 'done', closed_at = now() where account_id = $1::uuid and message_id = $2::uuid and state in ('pending', 'delivered')",
         &[&other, &deleg_msg],
     )
     .await;

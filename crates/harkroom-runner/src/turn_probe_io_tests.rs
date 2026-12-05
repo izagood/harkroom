@@ -132,6 +132,7 @@ fn io(thread: Result<Vec<Value>, String>, kills: Arc<AtomicUsize>) -> Io {
         cfg: EndConfig::new(600_000),
         read_recorded_end: Box::new(|_| None),
         read_harness_said: Box::new(|| None),
+        read_harness_done: Box::new(|| false),
         screen_watch: None,
         workspace_dir: None,
         terminate: Arc::new(move || {

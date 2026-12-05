@@ -15,6 +15,7 @@ pub const SERVED: &[&str] = &[
     "secret.rotate",
     "attachment.upload",
     "pr.status",
+    "review.record",
 ];
 
 const GEN_TYPES: &[&str] = &["password", "token_hex", "token_base64url", "ssh_ed25519"];
@@ -109,6 +110,14 @@ fn valid(tool: &str, args: &Value) -> Option<()> {
             o.get("repo")?.as_str().filter(|s| repo_ok(s))?;
             // `z.number().int().positive()`
             o.get("number")?.as_u64().filter(|n| *n > 0).map(|_| ())
+        }
+        "review.record" => {
+            o.get("repo")?.as_str().filter(|s| repo_ok(s))?;
+            o.get("number")?.as_u64().filter(|n| *n > 0)?;
+            str_len(o, "gate", 1, 32)?;
+            o.get("verdict")
+                .filter(|v| is_enum(v, &["ok", "block"]))
+                .map(|_| ())
         }
         _ => None,
     }

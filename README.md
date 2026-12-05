@@ -290,6 +290,16 @@ installs from files you already downloaded. Run `sh install.sh --help` for the f
 To uninstall: `sh install.sh --uninstall` stops and removes the units, the binaries and the link. It
 keeps operator state (`~/.harkroom-agent`) and the env files; delete those yourself if you are done.
 
+**Updates.** An operator installed this way and running under systemd updates itself: every 30
+minutes it checks the release's signed manifest, and when a newer version is out it waits until no
+turn is running, replaces the operator and the runner together, and exits so systemd starts the new
+version. It only trusts a manifest signed with the key baked into the release binary, keeps the
+previous binaries next to the new ones (`.prev`) and goes back to them if the new version keeps
+dying right after start. Builds without that key do not update themselves. Turn it off with
+`--no-auto-update` in `EXTRA_ARGS` or `HARKROOM_AUTO_UPDATE=off` in the env file; update by hand
+with `harkroom-operator update` or by running `install.sh` again, then
+`systemctl --user restart 'harkroom-operator@*'`.
+
 Assign agents to it from the agent's **Where it runs** setting.
 
 ## Self-hosting
@@ -358,8 +368,9 @@ The server reads these environment variables:
 | `HARKROOM_EMBED_URL` | Base URL of an OpenAI-compatible embedding service used for memory vector search (the `embed` service in `docker-compose.yml`, started with `--profile embed`). The server sends memory text to it, so point it at a service you run yourself. Unset, invalid or not ready means word search only | unset (off) | No |
 | `HARKROOM_EMBED_MODEL` | Model name sent to the embedding service. `arctic-m-v2` queries get a `query: ` prefix; documents are sent as is | `arctic-m-v2` | No |
 | `HARKROOM_EMBED_DIM` | Vector dimension the embedding service must return (1–2000). Changing model or dimension re-embeds stored memories | `768` | No |
-| `HARKROOM_MEMORY_HYBRID` | `on` mixes vector hits (stored memory chunks, pgvector) into `memory.search` and turn recall with reciprocal rank fusion. Needs `HARKROOM_EMBED_URL`, the `agent_memory_chunk` table and `SELECT` on it for the read role; otherwise it stays off. If the query embedding fails or misses its 0.8 s deadline the answer is word search only | unset (off) | No |
+| `HARKROOM_MEMORY_HYBRID` | `on` mixes vector hits (stored memory chunks, pgvector) into `memory.search` and turn recall with reciprocal rank fusion. Needs `HARKROOM_EMBED_URL`, the `agent_memory_chunk` table and `SELECT` on it for the read role; otherwise it stays off. If the query embedding fails or misses its 1.2 s deadline the answer is word search only | unset (off) | No |
 | `HARKROOM_MEMORY_HYBRID_MIN_SIM` | Minimum cosine similarity (0–1) for a vector hit to be mixed in; lower lets in looser matches | `0.5` | No |
+| `HARKROOM_MEMORY_HYBRID_SEARCH_MIN_SIM` | Minimum similarity for `memory.search` an agent calls itself; `HARKROOM_MEMORY_HYBRID_MIN_SIM` then applies to turn recall only (the memories attached at turn start). Looser because the agent is asking | `0.45` | No |
 | `HARKROOM_METRICS_TOKEN` | Bearer token that reads `GET /metrics` only (for a Prometheus scrape); it is not an account and other routes answer `401`. Account tokens keep working on `/metrics`. Unset or empty turns it off | unset (off) | No |
 | `CORS_ORIGINS` | Allowed CORS origins (comma-separated) | All origins | No |
 | `TRUST_PROXY` | Which reverse proxies to trust for `X-Forwarded-For`: a hop count of 2 or more, or comma-separated proxy IPs/CIDRs (use this for a single proxy). `1`/`true` trusts every hop and lets clients spoof their address — not recommended | `false` | No |
@@ -385,9 +396,9 @@ The server reads these environment variables:
 | `HARKROOM_COMMIT` | Commit sha stamped at image build time; served by `GET /healthz` so operators can tell which build is running. Pass it as a Docker build arg (`HARKROOM_COMMIT=$(git rev-parse --short HEAD) docker compose build server`). Reported as `null` when unset | - | No |
 | `HARKROOM_MANDATE_ENFORCE` | `on` makes the server decide agent merges by the turn's mandate lines (a matching merge line, including standing lines from the owner's merge grants) instead of the cause chain; no matching line refuses with `no_mandate_line` and a permission card. One-time merge approvals work as before. Any other value keeps today's decision (the mandate verdict is only logged) | `off` | No |
 | `HARKROOM_DELEGATION_V2` | Delegation redesign: `1` keeps a delegation open after the first `message.report` (`reported`) and passes the delegate's later posts to the agent that handed it over as `delegation_update` (runners that do not declare that reason get `delegation_followup` from 0.4.426 on, nothing before). Also enables PR watches. Turn it on only after runners know `delegation_update` | `off` | No |
-| `HARKROOM_DELEGATION_IMPLICIT` | Read only while `HARKROOM_DELEGATION_V2` is on. How an agent calling another agent with a leading mention is treated as a delegation: `shadow` records the verdict in `delegation_implicit_log` and changes nothing else (no delegation row, no wake, no update); `on` also opens a `kind=mention` delegation; `off` does nothing | `shadow` | No |
 | `HARKROOM_SELF_SPLIT` | `on` (or `1`/`true`) lets an agent hand a piece of its own work to itself with `agent.call` (`expect: "report"`) and `to` holding only its own handle. The piece opens a report obligation in the same thread and does not replace other open obligations. Anything else keeps the `self_delegation` refusal | `off` | No |
 | `HARKROOM_SELF_PIECE_CAP` | Cap on **open** self pieces one agent may hold in one thread (only matters while `HARKROOM_SELF_SPLIT` is on). At the cap, `agent.call` to itself is refused with `self_piece_cap` and writes nothing; closing a piece frees a seat. `0`/`off` removes the cap, `1`–`256` sets it, anything else reads as the default | `16` | No |
+| `HARKROOM_PIECE_VERDICT` | `on` (or `1`/`true`) opens the MCP tool `piece.verdict`, where an agent records `accept`, `retry` (once per piece) or `discard` on a closed piece it handed off. Only matters while `HARKROOM_SELF_SPLIT` is on, and needs `SELECT, INSERT, UPDATE ON work_verdict` on the write role — if a grant is missing the tool stays closed. Anything else answers `piece_verdict_disabled` | `off` | No |
 | `HARKROOM_ASK_SELF_SERVE` | `hint` adds a `selfServe` field to the `message.ask` response when the card text matches something the agent was already granted (a merge-allowed repository, an allowed tool rule in that channel, a granted secret). The card is always posted either way; without `hint` the match is only recorded as an `ask.self_serve` measure event | `off` | No |
 | `HARKROOM_PRINCIPAL_INVOKE` | Agent mention calls also pass when the person who woke the turn (its principal) could call that agent directly; at most 200 such agent posts per principal per 24 hours. `off` (or `0`/`false`) goes back to recording what would have opened (`mentionPrincipalShadow`) without opening it | `on` | No |
 | `HARKROOM_VERSION` | Overrides the release number `GET /healthz` reports. Normally unset — the server reads `packages/desktop/src-tauri/tauri.conf.json`, which is this repo's version source of truth. Set it only when building outside this repo's layout | from `tauri.conf.json` | No |
@@ -408,7 +419,6 @@ The operator normally gets its paths from the desktop app. Run headless, it read
 | `HARKROOM_OPERATOR_COMMUNITY` | With the per-community switch on: the server URL this operator process serves. `operator.json` refuses any other community | set by the launcher | Only when the switch is on |
 | `HARKROOM_OPERATOR_VERSION` | Version stamped into the pid record and passed to runners as `AGENT_VERSION` when started headless | - | No |
 | `HARKROOM_MAX_TURNS` | Maximum number of turns running at once across **all** runners of this operator. When full, new mentions stay unread in the inbox and start once a turn finishes. Unset means the operator computes the limit from this device's memory and free disk (half of total memory at about 512 MB per turn, held back further while available memory or free disk is low; never below 2 or above 32) and re-measures as turns start; a set value overrides the computation; `0` means no limit; a value that is not a 1–4 digit integer is ignored with a warning and the computed limit is used. Background agent turns (`HARKROOM_BACKGROUND_ENABLED`) always leave one slot free for mention turns, so with `1` they never run. Read by the operator at startup | computed | No |
-| `HARKROOM_DISK_RECLAIM_DIRS` | Folders the operator may empty when free disk runs low, as absolute paths joined by the platform path separator (for example `/path/to/build-cache-a:/path/to/build-cache-b`). Every 5 minutes, if the disk holding the operator's data directory has less than 15 GB free and no `cargo` or `rustc` process is running, the operator deletes the **contents** of each listed folder (the folder itself stays; symbolic links are removed, not followed). Paths that are relative, shallower than three components, or a symbolic link are skipped. So are protected places: a folder equal to or above the home directory, `~/.harkroom-agent`, or an agent's working directory; a folder equal to, above, or **inside** the operator data directory, any community's operator directory (`~/.harkroom-agent/c` and the roots listed in the operator index), the Claude/Codex account directories, or `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.docker`, `~/.config`, `~/.claude`, `~/.codex`; an agent's state folder under `~/.harkroom-agent` (its harness homes, memory files, `workspaces`, and each thread folder — only folders **inside** a thread folder are accepted); and any folder that directly contains `.git` (a repository or worktree root). A build cache inside a working directory or thread folder (for example its `target` folder) can still be listed. Unset or empty means nothing is ever deleted. Read by the operator at startup | unset | No |
 | `XDG_DATA_HOME` / `APPDATA` | Read only to compute the default data directory | platform default | No |
 | `CLAUDE_CONFIG_DIR` | Where the operator looks for `.claude.json` when resolving an agent's `mcpServers` by name (after `<data dir>/operator/mcp-servers.json`) | `~` | No |
 
@@ -472,16 +482,19 @@ set these by hand:
 ## Development
 
 Requirements: Node.js 22+, pnpm 11, Docker (tests start PostgreSQL in a container), and the Rust
-toolchain for the desktop app.
+toolchain (server, runner, operator and the desktop app).
 
 ### Repository layout
 
 ```
-packages/    server, desktop, agent, operator, shared — the pnpm/TypeScript workspace
+crates/      server, runner, operator and their shared crates — Rust, one Cargo project per crate
+packages/    desktop, shared, e2e — the pnpm/TypeScript workspace
 apps/        mobile — the Flutter client (pub/Dart), outside the pnpm workspace
+             legal — the privacy, terms and support pages (static)
+             site — the static landing page (apps/site/README.md)
 ```
 
-`apps/` holds one thing today, and that is on purpose rather than by accident. The split is by
+`apps/` holds the mobile client and two static sites (landing, legal), and that is on purpose rather than by accident. The split is by
 role — `apps/` is what a person or a machine runs, `packages/` is what those things import — and
 the rest of the move is deferred until the open pull requests land. The mobile client went
 straight to its final home because it is new: there was no history to move, and placing it
@@ -490,7 +503,8 @@ correctly now is cheaper than moving it twice.
 Two consequences worth knowing:
 
 - **pnpm does not see `apps/`.** `pnpm -r test` and `pnpm -r typecheck` skip it, which is
-  intended — that directory belongs to pub. Run its checks from `apps/mobile` with `flutter`.
+  intended — `apps/mobile` belongs to pub and `apps/site`·`apps/legal` have no dependencies. Run mobile checks
+  from `apps/mobile` with `flutter`.
 - Because of that, a repo-wide check must name both roots. `packages/shared/test/repoHygiene.test.ts`
   keeps that list in one place (`CODE_ROOTS`).
 
@@ -504,9 +518,9 @@ pnpm --filter @harkroom/desktop tauri build  # distributable app
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute and [SECURITY.md](SECURITY.md) for
-reporting vulnerabilities. Design notes, the roadmap and the operations guide are under
-[`docs/`](docs/) (in Korean): [design](docs/design.md) · [roadmap](docs/roadmap.md) ·
-[operations](docs/operations.md).
+reporting vulnerabilities. Design notes and the operations guide are under [`docs/`](docs/) (in
+Korean) — start from the [index](docs/README.md): [how agents work](docs/work-model.md) ·
+[operations](docs/operations.md) · [first design](docs/design.md).
 
 ## License
 

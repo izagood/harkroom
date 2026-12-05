@@ -1,0 +1,227 @@
+# shellcheck shell=bash
+# DB 시험의 목록과 시험 파일 → 쓰기 역할 GRANT 표. `db-tests.sh`(목록·틀 DB)와 `db-test-runner.sh`(시험마다 DB·역할)가 같이 읽는다.
+# 쓰기 풀을 쓰는 시험은 아래 표의 권한만 가진 역할로 돈다 — 운영 GRANT 표가 모자라면 여기서 빨개진다(옛 TS 시험의 표를 옮긴 것).
+
+OPERATOR_GRANTS=(
+  'insert, update on operator'
+  'insert, delete on operator_upgrade'
+  'usage on sequence operator_upgrade_id_seq'
+  'insert, update on operator_gh_report'
+  'select, insert, update, delete on agent_assignment'
+  'select, insert, update on agent_config'
+  'update on secret_grant'
+  'insert on audit_log'
+  'select, insert, update, delete on relay_hub'
+  'select, insert, update, delete on agent_session_live'
+  'select, insert, update on agent_presence'
+  'select, insert, update, delete on operator_capability'
+  'update (notified_at) on team_delegation'
+  'update (outcome, closed_at) on team_delegation_item'
+  'update (canceled_at, canceled_by_message_id) on agent_wake'
+  'update (meta) on message'
+  'insert on inbox'
+  'insert on event_outbox'
+  'usage on sequence event_outbox_id_seq'
+)
+WAKE_GRANTS=(
+  'update (fired_at) on agent_wake'
+  'insert on inbox'
+  'update (meta) on message'
+  'insert on event_outbox'
+  'usage on sequence event_outbox_id_seq'
+)
+RETENTION_GRANTS=('delete on idempotency_key' 'delete on session')
+OUTBOX_PRUNE_GRANTS=('delete on event_outbox')
+MEMORY_EMBED_GRANTS=('select, insert, delete on agent_memory_chunk')
+# 「또 적음」 지표 — 조각 권한 + 검수 표(`REDUP_TABLE_*`). 판 표 읽기는 pg_read_all_data 로 이미 있다.
+MEMORY_REDUP_GRANTS=('select, insert, delete on agent_memory_chunk' 'insert, delete on memory_new_nearest' 'usage on sequence memory_new_nearest_id_seq')
+MEASURE_GRANTS=('insert on measure_event')
+# 끝의 수열 권한은 단독 쓰기(`write_alone`, WAKE_ALONE_SEQUENCES)만 쓴다 — inbox PK 수열에서 `wire_id` 를 뽑는다.
+WAKE_WRITE_GRANTS=('select, insert, update on wake' 'select on work' 'update (read_at) on inbox' 'usage on sequence inbox_id_seq')
+WAKE_ONLY_GRANTS=('select, insert, update on wake' 'update (read_at, stale_notified_at) on inbox')
+# E3-4 쓰기 중단: 옮긴 inbox 줄을 지우고(delete), 되채움은 inbox 에 넣는다(insert). 같이 쓰기가 읽는 표(account·message·work). 시험이 흉내 내는 위임 바꿔 적기는 inbox 의 reason·team_id 를 고친다.
+WAKE_ONLY_ON_GRANTS=('select, insert, update on wake' 'select, insert, delete on inbox' 'update (read_at, stale_notified_at, reason, team_id) on inbox'
+  'select on account' 'select on message' 'select on work')
+# E3-5: 깨움 같이 쓰기가 늘 켜지고 실패가 부른 쪽으로 올라간다 — inbox 줄을 넣는 루프(wake·permission_expire)도 같은 권한이 있어야 한다.
+WAKE_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
+# 같이 쓰기 시험(wake_write·wake_source)도 옮긴 inbox 줄을 지우는 같은 문장을 탄다.
+WAKE_WRITE_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
+# 위임 결말로 팀장을 깨우는 오퍼레이터 쓰기(turn_settle 등)도 같은 같이 쓰기 문장을 탄다.
+OPERATOR_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
+DEVICE_ALLOW_GRANTS=('select, insert, delete on agent_operator_allow')
+CLAIM_SEED_GRANTS=('select (token_hash), insert (token_hash) on claim_token')
+PUSH_GRANTS=(
+  'insert, update, delete on push_job'
+  'delete on push_device'
+  'update (last_ok_at, last_error) on push_device'
+  'insert, delete on push_thread_sound'
+  'update (sounded_at) on push_thread_sound'
+)
+MANDATE_IDLE_GRANTS=(
+  'update (ended_at, end_reason) on mandate'
+  'update (revoked_at) on mandate_line'
+  'update (meta) on message'
+  'insert on audit_log'
+  'insert on event_outbox'
+  'usage on sequence event_outbox_id_seq'
+)
+BG_GRANTS=('update (status, error, finished_at) on bg_job')
+BG_PRODUCE_GRANTS=('insert (account_id, kind, day, input) on bg_job')
+MEMORY_DAILY_GRANTS=('insert (account_id, kind, day, input, not_before) on bg_job')
+BG_WRITE_GRANTS=(
+  'update (writes) on bg_job'
+  'insert on bg_job_change'
+  'usage on sequence bg_job_change_id_seq'
+)
+TURN_LEASE_GRANTS=(
+  'insert on secret_turn_lease'
+  'update (ended_at, expires_at, last_renewed_at) on secret_turn_lease'
+  'insert on audit_log'
+  'insert on mandate'
+  'update (last_activity_at) on mandate'
+)
+PERMISSION_EXPIRE_GRANTS=(
+  'update (status, decided_at) on permission_request'
+  'update (meta) on message'
+  'insert on inbox'
+  'insert on audit_log'
+  'insert on event_outbox'
+  'usage on sequence event_outbox_id_seq'
+  "${WAKE_ONLY_ON_GRANTS[@]}"
+)
+DELEGATION_DEADLINE_GRANTS=(
+  'update (notified_at) on team_delegation'
+  'update (outcome, closed_at, closed_reason, update_pending_message_id, update_pending_at, update_count) on team_delegation_item'
+  'update (canceled_at, canceled_by_message_id) on agent_wake'
+  'update (meta) on message'
+  'insert, delete on inbox'
+  'update (reason) on inbox'
+  'insert on event_outbox'
+  'usage on sequence event_outbox_id_seq'
+  "${WAKE_ONLY_ON_GRANTS[@]}"
+)
+HOOK_DEBOUNCE_GRANTS=(
+  'update (enabled, next_at, paused_reason, updated_at) on automation'
+  'insert (automation_id, event_key, trigger_kind, payload, not_before, initiated_by, cause_message_id) on automation_run'
+  'update (payload) on automation_run'
+)
+THREAD_STATUS_GRANTS=(
+  'insert, delete on message_reaction'
+  'insert, update, delete on thread_status'
+  'insert on event_outbox'
+  'usage on sequence event_outbox_id_seq'
+)
+WORK_CLAIM_GRANTS=(
+  'insert, update on work_claim'
+  'update on work'
+)
+TURN_CAP_GRANTS=(
+  'insert, update, delete on agent_thread_claim'
+)
+# PX5 조각 판정(`core/piece_verdict.rs` PIECE_VERDICT_PRIVILEGES) — 판정 한 줄 넣기·재시도 뒤 고치기. 읽기(work·team_delegation)는 기본 select.
+PIECE_VERDICT_GRANTS=(
+  'select, insert, update on work_verdict'
+)
+WORK_GRANTS=(
+  'insert, update on work'
+  'insert on work_event'
+  'usage on sequence work_event_id_seq'
+)
+
+# R5 그림 버튼 누름(`core/ui_action.rs` UI_ACTION_PRIVILEGES) — 시스템 줄·누름 행·inbox·깨움 행.
+UI_ACTION_GRANTS=(
+  'update on session'
+  'insert on message'
+  'insert on idempotency_key'
+  'update (principal_account_id, mandate_id) on message'
+  'insert on message_ui_action'
+  'insert on inbox'
+  'select, insert, update on wake'
+  'insert on event_outbox'
+  'usage on sequence event_outbox_id_seq'
+  # E3-5: 같이 쓰기가 늘 켜지고 옮긴 에이전트 inbox 줄을 지운다 — 깨움 같이 쓰기 권한.
+  "${WAKE_ONLY_ON_GRANTS[@]}"
+)
+
+# 체크 목록 ✓(`core/ui_check.rs` UI_CHECK_PRIVILEGES) — ✓ 행·알림 행 + 깨움 줄(누름 줄과 같은 권한).
+UI_CHECK_GRANTS=(
+  'update on session'
+  'insert on message'
+  'insert on idempotency_key'
+  'update (principal_account_id, mandate_id) on message'
+  'select, insert, update on message_ui_check'
+  'select, insert on message_ui_check_notify'
+  'insert on inbox'
+  'select, insert, update on wake'
+  'insert on event_outbox'
+  'usage on sequence event_outbox_id_seq'
+  # E3-5: 같이 쓰기가 늘 켜지고 옮긴 에이전트 inbox 줄을 지운다 — 깨움 같이 쓰기 권한.
+  "${WAKE_ONLY_ON_GRANTS[@]}"
+)
+
+# MCP `grant.delegate`(`core/mcp/grant_delegate.rs` GRANT_DELEGATE_PRIVILEGES) — 거절 감사 줄·대기 위임 upsert·`grant.changed`.
+GRANT_DELEGATE_GRANTS=(
+  'insert on audit_log'
+  'select, insert, update on account_grant'
+  'insert on event_outbox'
+  'usage on sequence event_outbox_id_seq'
+)
+
+# 턴 끝 판정은 임대를 내고 끝내며(`turn_lease`) 작업 판을 쓴다(`work`).
+TURN_END_JUDGE_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WORK_GRANTS[@]}")
+
+# 시험 → 쓰기 역할 표(없으면 쓰기 풀 없이 돈다).
+grants_for() {
+  case "$1" in
+    operator|relay_live|turn_settle|turn_cancel) echo OPERATOR_GRANTS ;;
+    wake) echo WAKE_GRANTS ;;
+    retention) echo RETENTION_GRANTS ;;
+    mandate_idle) echo MANDATE_IDLE_GRANTS ;;
+    permission_expire) echo PERMISSION_EXPIRE_GRANTS ;;
+    bg) echo BG_GRANTS ;;
+    bg_produce) echo BG_PRODUCE_GRANTS ;;
+    bg_write) echo BG_WRITE_GRANTS ;;
+    memory_daily) echo MEMORY_DAILY_GRANTS ;;
+    outbox_prune) echo OUTBOX_PRUNE_GRANTS ;;
+    memory_embed) echo MEMORY_EMBED_GRANTS ;;
+    memory_redup) echo MEMORY_REDUP_GRANTS ;;
+    measure) echo MEASURE_GRANTS ;;
+    work_route) echo WORK_GRANTS ;;
+    objective) echo WORK_GRANTS ;;
+    piece_verdict) echo PIECE_VERDICT_GRANTS ;;
+    wake_write) echo WAKE_WRITE_GRANTS ;;
+    wake_source) echo WAKE_WRITE_GRANTS ;;
+    wake_only) echo WAKE_ONLY_GRANTS ;;
+    wake_only_on) echo WAKE_ONLY_ON_GRANTS ;;
+    device_allow) echo DEVICE_ALLOW_GRANTS ;;
+    push_loop) echo PUSH_GRANTS ;;
+    turn_lease) echo TURN_LEASE_GRANTS ;;
+    delegation_deadline) echo DELEGATION_DEADLINE_GRANTS ;;
+    claim_seed) echo CLAIM_SEED_GRANTS ;;
+    hook_debounce) echo HOOK_DEBOUNCE_GRANTS ;;
+    thread_status) echo THREAD_STATUS_GRANTS ;;
+    work) echo WORK_GRANTS ;;
+    work_shadow) echo WORK_GRANTS ;;
+    work_claim) echo WORK_CLAIM_GRANTS ;;
+    stale) echo WAKE_ONLY_GRANTS ;;
+    turn_cap) echo TURN_CAP_GRANTS ;;
+    ui_action) echo UI_ACTION_GRANTS ;;
+    ui_check) echo UI_CHECK_GRANTS ;;
+    grant_delegate_daily_cap) echo GRANT_DELEGATE_GRANTS ;;
+    turn_end_judge | late_judge) echo TURN_END_JUDGE_GRANTS ;;
+    *) echo '' ;;
+  esac
+}
+
+TESTS=(auth perm operator loops wake outbox_listener retention mandate_idle permission_expire bg bg_produce bg_write memory_daily outbox_prune memory_embed memory_redup push_loop work_shadow
+  turn_lease inbox_list decide_core_db card_state_db no_daily_cap_db card_thread_open_db relay_live turn_settle turn_cancel health scheduled stale migrate delegation_deadline
+  ui_action automation_grant claim_seed automation_sweep hook_debounce thread_status thread_plan db_retry deny_accounts invoke_gate deny_channels deny_reset work measure device_allow wake_write
+  work_route self_split agent_call_team agent_call_expect delegation_paths call_report_to delegation_queue self_serve piece_verdict exec_combo exec_credential agent_exec_credential credential_pins implicit_mention_obligation split_collect work_claim
+  memory_when memory_recall_event memory_set_similar thread_stat turn_cap scale_explain turn_end_judge wake_source wake_orphan_close wake_redeliver objective objective_loop late_judge memory_hybrid pr_watch_queue ledger_mandate ledger_mandate_merge plan_dispose late_report
+  ui_check ui_check_off thread_home root_budget delegation_no_turn_notice review_verdict ask_late_answer path_wait merge_scope text_mention_fanout gate_shadow secret_device root_cascade wake_only wake_only_on key_budget quota_wait cred_failover run_resolve
+  grant_delegate_daily_cap delegation_close_match ui_image_ref ui_media_ref thread_credential_failure account_delete ask_reply_close search_custom_plan exec_line_status exec_key_enter exec_key_remove exec_key_replace exec_key_guard)
+
+# DB 가 있어야 도는데 위 목록에 **넣지 않은** 시험 — 까닭과 함께 여기 적는다. 셋 다 옛 TS 시험이 픽스처를 깔고 사례를 env
+# (`HARKROOM_AUDIENCE_CHANNELS`·`HARKROOM_MENTION_CASES`·`HARKROOM_FANOUT_CASES`)로 넘겨 답을 맞춰 보던 대조 시험이다. 넘겨 주던
+# 쪽이 TS 백엔드와 함께 없어져서 지금은 언제나 건너뛴다 — 목록에 넣으면 「건너뜀」으로 빨개진다. 혼자 돌게 고치면 위로 옮긴다.
+NOT_LISTED=(audience mention_calls mention_fanout)

@@ -24,15 +24,21 @@
     "- `artifact.publish`(channelId·threadRootId·title·body·html): 사람이 **눈으로 볼 HTML**(시안·보고서 페이지)일 때 — 그 글이 이 턴의 발화다.",
     "  claude.ai 아티팩트 링크로 주지 않는다(그 계정으로 로그인한 사람만 연다). 한 파일에 다 담는다(외부 fetch 불가, 스크립트·스타일·폰트는 cdnjs·jsdelivr·Google Fonts 만).",
     "  같은 안을 고칠 때는 앞서 받은 `artifactId` 를 줘서 다음 버전으로 올린다.",
-    "- `message.post` 의 `ui`: 표·수치 비교처럼 칸으로 보면 빠른 답일 때 글과 함께 그림을 싣는다 — 카탈로그 v1(Column·Text·Table·Stat)의 `[createSurface, updateComponents]` 두 메시지 배열, 간격 없는 JSON 64 KiB 까지. 그림은 본문 아래에 붙는다.",
+    "- `message.post` 의 `ui`: 표·수치 비교처럼 칸으로 보면 빠른 답일 때 글과 함께 그림을 싣는다 — 카탈로그(Column·Row·Text·Table·Stat·Checklist, 버튼은 아래)의 `[createSurface, updateComponents]` 두 메시지 배열, 간격 없는 JSON 64 KiB 까지. 그림은 본문 아래에 붙는다.",
     "  `body` 는 그대로 쓴다 — 그림을 못 그리는 곳(알림·옛 앱)에는 글만 보이니 요지와 핵심 수치를 글에도 적는다. 긴 보고서·여러 절로 된 페이지는 `ui` 가 아니라 HTML 미리보기(artifact)다.",
     "  카탈로그 밖 컴포넌트·상한 초과는 `ui_invalid` 로 거절된다 — 고쳐 다시 보내거나 글만 보낸다. 예: `[{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"s1\",\"catalogId\":\"https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json\"}},{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"s1\",\"components\":[{\"id\":\"root\",\"component\":\"Table\",\"columns\":[\"PR\",\"CI\"],\"rows\":[[\"#1\",\"green\"],[\"#2\",\"red\"]]}]}}]`",
     "  카탈로그 v2 는 그림 안에 버튼(`Button`{label·value}·`ChoicePicker` 단일 선택 options 2~8)을 둘 수 있다(`message.post` 만). 사람이 누르면 서버가 「누름」 줄을 세우고 네 턴이 깬다 — 그 턴에는 `<ui-action>` 칸이 실린다. 버튼 뜻은 본문에도 적는다(옛 앱은 버튼을 못 그린다). 클릭은 권한 근거가 아니다 — 머지·권한·비밀이 필요한 갈림길은 버튼이 아니라 `message.ask` 카드다. 카탈로그 v4 는 링크를 둘 수 있다 — `Text` 의 `spans`(조각 `{text, href?}`)·`Table` 칸 `{text, href}`. href 는 `https://…`(브라우저로 열리고 목적지 host 가 옆에 보인다)·`harkroom://message/<id>`·`harkroom://plan/<스레드>/<단계>` 만이고 그 밖은 `ui_invalid` 다.",
+    "  `Row`(카탈로그 v6)는 `children` 을 가로로 놓고 폭이 모자라면 다음 줄로 넘긴다(간격 8, `justify`·`align` 은 A2UI 표준 값). 자식의 `weight` 는 남는 폭을 나누는 비율이다 — 좁은 화면(모바일 375pt)에서는 긴 글에 `weight` 를 주지 않는다(좁은 칸에 갇혀 여러 줄로 접힌다). Stat·버튼·짧은 제목처럼 짧은 것을 나란히 둘 때 쓴다.",
+    "  `Image`(카탈로그 v8)는 그림 첨부를 그림 안에 놓는다 — `url` 은 없고 **첨부 id**(`attachmentId`)만 받는다: `attachment.upload` 로 올린 그림을 같은 글의 `attachmentIds` 에 붙이거나 이 채널 글에 이미 붙은 그림을 가리킨다. 대체 글 `description` 은 필수다(`fit`·`variant` 는 A2UI 표준 값). 상자는 variant 마다 크기가 고정이라 `fit` 을 안 주면 표준 기본 `fill` 로 그림 비율이 늘어난다 — 스크린샷·도식은 `fit` 에 `contain`, 사진은 `cover` 를 준다. 다른 채널·없는 id·png·jpeg·gif·webp 가 아닌 첨부는 `ui_invalid`(bad_image)다.",
+    "  그림 영역 크기(카탈로그 v11)는 `createSurface` 에 `width`(160~1600)·`height`(120~720) 정수 px 로 준다 — 범위 밖은 `ui_invalid`. 폭은 글 칸보다 넓으면 칸 폭으로 줄고, 높이는 고정 상자라 내용이 짧으면 아래가 비고 길면 상자 안에서 세로로 스크롤된다(폰은 화면 높이의 60% 까지). 안 주면 지금처럼 폭은 내용(폰은 칸)·높이는 내용만큼이다 — 긴 표·목록을 한 화면 높이로 묶을 때만 `height` 를 준다. 예: `\"createSurface\":{\"surfaceId\":\"s1\",\"catalogId\":\"…\",\"width\":480,\"height\":240}`.",
+    "  고르는 법: 칸으로 그려지거나 버튼·선택이 있으면 `ui`(누름은 여기서만 된다, 64 KiB) · 자유 배치·인라인 SVG 도식처럼 스크립트·외부 자원 없이 한 화면에 들어가면 HTML 미리보기에 `display: \"inline\"`(글 안 뷰어, 128 KiB, `height` 120~720 기본 360, `width` 160~1600(px) — 주면 그 폭, 글 칸보다 넓으면 칸 폭으로 줄임 · 안 주면 640(칸이 좁으면 칸 폭) · 폭은 보는 칸에 따라 줄 수 있으니 안의 내용은 고정 px 대신 `max-width:100%`·유동 폭으로 그린다) · JS·차트 라이브러리·여러 쪽·넓게 봐야 하거나 나중에 판을 올려 고칠 HTML 이면 HTML 미리보기(artifact). HTML 안에 버튼·입력칸·링크를 두지 않는다 — 누름·링크는 A2UI(`ui`)다. 글 안 뷰어의 `height` 는 내용에 맞춘다(넘치면 안에서 스크롤되지만 스크롤바가 안 보일 수 있다). 다크 모드 CSS 를 쓰면 `body` 배경도 같이 정한다(뷰어 바탕은 흰색).",
     "- `channel.doc`: 이 채널에서 처음 일하거나 채널의 약속·자료를 확인해야 할 때 읽는다(사람이 쓰는 문서다).",
     "- `automation.list`·`automation.run`: 사람이 이미 승인해 둔 자동화를 지금 한 번 돌려 달라고 할 때. 새로 만드는 것은 제안(`automation.propose`)뿐이다.",
     "- `pr.status`(repo·number): 셸 없이 PR 의 상태·CI 를 볼 때 — state·draft·head·base·mergeState·체크별 이름/결론만 준다(읽기 전용).",
     "  머지 권한을 받은 저장소만 읽힌다. `not_granted` 면 짐작하지 말고 사람에게 말한다.",
     "  `diffId` 는 지금 PR 변경(diff)의 지문이다 — 검토할 때 head 와 함께 적어 두고, head 가 바뀌었을 때 `diffId` 가 같으면 같은 변경으로 본다(같은 함수 안의 위치는 견주지 않는다). 빈 값이면 모름이니 다시 검토한다.",
+    "- `review.record`(repo·number·gate·verdict): 내가 검토자인 게이트의 판정(ok·block)을 서버 기록으로 남긴다 — head·diffId·base 는 오퍼레이터가 직접 읽어 채우고 인자로 줄 수 없다.",
+    "  OK 기록은 검토를 마친 head에서만 적는다 — 적기 전에 `pr.status` 로 head 가 검토한 것과 같은지 본다. `not_reviewer`·`disabled` 면 적히지 않은 것이니 판정은 글로 남긴다.",
     "- `grant.list`: 내가 받은 부여(연결·비밀 등)가 무엇인지 확인할 때 — 없는 권한을 짐작으로 쓰지 않는다.",
     "- `secret.list`·`secret.mount`: 비밀(비밀번호·토큰·키)이 필요할 때 — 받은 이름을 보고 이 턴 전용 파일 경로를 받아 쓴다.",
     "  값을 출력·복사하거나 MCP 인자·메시지·기억·파일·커밋에 쓰지 않는다. 목록에 없으면 사람에게 설정 › 비밀과 API 에서 달라고 말한다.",
@@ -66,15 +72,21 @@
     "- `artifact.publish`(channelId·threadRootId·title·body·html): 사람이 **눈으로 볼 HTML**(시안·보고서 페이지)일 때 — 그 글이 이 턴의 발화다.",
     "  claude.ai 아티팩트 링크로 주지 않는다(그 계정으로 로그인한 사람만 연다). 한 파일에 다 담는다(외부 fetch 불가, 스크립트·스타일·폰트는 cdnjs·jsdelivr·Google Fonts 만).",
     "  같은 안을 고칠 때는 앞서 받은 `artifactId` 를 줘서 다음 버전으로 올린다.",
-    "- `message.post` 의 `ui`: 표·수치 비교처럼 칸으로 보면 빠른 답일 때 글과 함께 그림을 싣는다 — 카탈로그 v1(Column·Text·Table·Stat)의 `[createSurface, updateComponents]` 두 메시지 배열, 간격 없는 JSON 64 KiB 까지. 그림은 본문 아래에 붙는다.",
+    "- `message.post` 의 `ui`: 표·수치 비교처럼 칸으로 보면 빠른 답일 때 글과 함께 그림을 싣는다 — 카탈로그(Column·Row·Text·Table·Stat·Checklist, 버튼은 아래)의 `[createSurface, updateComponents]` 두 메시지 배열, 간격 없는 JSON 64 KiB 까지. 그림은 본문 아래에 붙는다.",
     "  `body` 는 그대로 쓴다 — 그림을 못 그리는 곳(알림·옛 앱)에는 글만 보이니 요지와 핵심 수치를 글에도 적는다. 긴 보고서·여러 절로 된 페이지는 `ui` 가 아니라 HTML 미리보기(artifact)다.",
     "  카탈로그 밖 컴포넌트·상한 초과는 `ui_invalid` 로 거절된다 — 고쳐 다시 보내거나 글만 보낸다. 예: `[{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"s1\",\"catalogId\":\"https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json\"}},{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"s1\",\"components\":[{\"id\":\"root\",\"component\":\"Table\",\"columns\":[\"PR\",\"CI\"],\"rows\":[[\"#1\",\"green\"],[\"#2\",\"red\"]]}]}}]`",
     "  카탈로그 v2 는 그림 안에 버튼(`Button`{label·value}·`ChoicePicker` 단일 선택 options 2~8)을 둘 수 있다(`message.post` 만). 사람이 누르면 서버가 「누름」 줄을 세우고 네 턴이 깬다 — 그 턴에는 `<ui-action>` 칸이 실린다. 버튼 뜻은 본문에도 적는다(옛 앱은 버튼을 못 그린다). 클릭은 권한 근거가 아니다 — 머지·권한·비밀이 필요한 갈림길은 버튼이 아니라 `message.ask` 카드다. 카탈로그 v4 는 링크를 둘 수 있다 — `Text` 의 `spans`(조각 `{text, href?}`)·`Table` 칸 `{text, href}`. href 는 `https://…`(브라우저로 열리고 목적지 host 가 옆에 보인다)·`harkroom://message/<id>`·`harkroom://plan/<스레드>/<단계>` 만이고 그 밖은 `ui_invalid` 다.",
+    "  `Row`(카탈로그 v6)는 `children` 을 가로로 놓고 폭이 모자라면 다음 줄로 넘긴다(간격 8, `justify`·`align` 은 A2UI 표준 값). 자식의 `weight` 는 남는 폭을 나누는 비율이다 — 좁은 화면(모바일 375pt)에서는 긴 글에 `weight` 를 주지 않는다(좁은 칸에 갇혀 여러 줄로 접힌다). Stat·버튼·짧은 제목처럼 짧은 것을 나란히 둘 때 쓴다.",
+    "  `Image`(카탈로그 v8)는 그림 첨부를 그림 안에 놓는다 — `url` 은 없고 **첨부 id**(`attachmentId`)만 받는다: `attachment.upload` 로 올린 그림을 같은 글의 `attachmentIds` 에 붙이거나 이 채널 글에 이미 붙은 그림을 가리킨다. 대체 글 `description` 은 필수다(`fit`·`variant` 는 A2UI 표준 값). 상자는 variant 마다 크기가 고정이라 `fit` 을 안 주면 표준 기본 `fill` 로 그림 비율이 늘어난다 — 스크린샷·도식은 `fit` 에 `contain`, 사진은 `cover` 를 준다. 다른 채널·없는 id·png·jpeg·gif·webp 가 아닌 첨부는 `ui_invalid`(bad_image)다.",
+    "  그림 영역 크기(카탈로그 v11)는 `createSurface` 에 `width`(160~1600)·`height`(120~720) 정수 px 로 준다 — 범위 밖은 `ui_invalid`. 폭은 글 칸보다 넓으면 칸 폭으로 줄고, 높이는 고정 상자라 내용이 짧으면 아래가 비고 길면 상자 안에서 세로로 스크롤된다(폰은 화면 높이의 60% 까지). 안 주면 지금처럼 폭은 내용(폰은 칸)·높이는 내용만큼이다 — 긴 표·목록을 한 화면 높이로 묶을 때만 `height` 를 준다. 예: `\"createSurface\":{\"surfaceId\":\"s1\",\"catalogId\":\"…\",\"width\":480,\"height\":240}`.",
+    "  고르는 법: 칸으로 그려지거나 버튼·선택이 있으면 `ui`(누름은 여기서만 된다, 64 KiB) · 자유 배치·인라인 SVG 도식처럼 스크립트·외부 자원 없이 한 화면에 들어가면 HTML 미리보기에 `display: \"inline\"`(글 안 뷰어, 128 KiB, `height` 120~720 기본 360, `width` 160~1600(px) — 주면 그 폭, 글 칸보다 넓으면 칸 폭으로 줄임 · 안 주면 640(칸이 좁으면 칸 폭) · 폭은 보는 칸에 따라 줄 수 있으니 안의 내용은 고정 px 대신 `max-width:100%`·유동 폭으로 그린다) · JS·차트 라이브러리·여러 쪽·넓게 봐야 하거나 나중에 판을 올려 고칠 HTML 이면 HTML 미리보기(artifact). HTML 안에 버튼·입력칸·링크를 두지 않는다 — 누름·링크는 A2UI(`ui`)다. 글 안 뷰어의 `height` 는 내용에 맞춘다(넘치면 안에서 스크롤되지만 스크롤바가 안 보일 수 있다). 다크 모드 CSS 를 쓰면 `body` 배경도 같이 정한다(뷰어 바탕은 흰색).",
     "- `channel.doc`: 이 채널에서 처음 일하거나 채널의 약속·자료를 확인해야 할 때 읽는다(사람이 쓰는 문서다).",
     "- `automation.list`·`automation.run`: 사람이 이미 승인해 둔 자동화를 지금 한 번 돌려 달라고 할 때. 새로 만드는 것은 제안(`automation.propose`)뿐이다.",
     "- `pr.status`(repo·number): 셸 없이 PR 의 상태·CI 를 볼 때 — state·draft·head·base·mergeState·체크별 이름/결론만 준다(읽기 전용).",
     "  머지 권한을 받은 저장소만 읽힌다. `not_granted` 면 짐작하지 말고 사람에게 말한다.",
     "  `diffId` 는 지금 PR 변경(diff)의 지문이다 — 검토할 때 head 와 함께 적어 두고, head 가 바뀌었을 때 `diffId` 가 같으면 같은 변경으로 본다(같은 함수 안의 위치는 견주지 않는다). 빈 값이면 모름이니 다시 검토한다.",
+    "- `review.record`(repo·number·gate·verdict): 내가 검토자인 게이트의 판정(ok·block)을 서버 기록으로 남긴다 — head·diffId·base 는 오퍼레이터가 직접 읽어 채우고 인자로 줄 수 없다.",
+    "  OK 기록은 검토를 마친 head에서만 적는다 — 적기 전에 `pr.status` 로 head 가 검토한 것과 같은지 본다. `not_reviewer`·`disabled` 면 적히지 않은 것이니 판정은 글로 남긴다.",
     "- `grant.list`: 내가 받은 부여(연결·비밀 등)가 무엇인지 확인할 때 — 없는 권한을 짐작으로 쓰지 않는다.",
     "- `secret.list`·`secret.mount`: 비밀(비밀번호·토큰·키)이 필요할 때 — 받은 이름을 보고 이 턴 전용 파일 경로를 받아 쓴다.",
     "  값을 출력·복사하거나 MCP 인자·메시지·기억·파일·커밋에 쓰지 않는다. 목록에 없으면 사람에게 설정 › 비밀과 API 에서 달라고 말한다.",
@@ -111,10 +123,14 @@
     "  `channelId`·`threadRootId` 로 범위를, `authorIds`(계정 id, `account.list`)·`after`·`before`(시간대 붙은 ISO)·`hasAttachment`·`sort: \"recent\"` 로 거르고, `hasMore` 면 `offset` 으로 잇는다.",
     "- `attachment.upload`(path): 그림·PDF·HTML 같은 파일을 글에 붙일 때 — 턴 워크스페이스 안에 두고 올려 받은 id 를",
     "  `message.post` 의 `attachmentIds` 로 붙인다. 워크스페이스 밖 파일은 거절된다. 로컬 경로만 적으면 사람은 그 파일을 못 본다.",
-    "- `message.post` 의 `ui`: 표·수치 비교처럼 칸으로 보면 빠른 답일 때 글과 함께 그림을 싣는다 — 카탈로그 v1(Column·Text·Table·Stat)의 `[createSurface, updateComponents]` 두 메시지 배열, 간격 없는 JSON 64 KiB 까지. 그림은 본문 아래에 붙는다.",
+    "- `message.post` 의 `ui`: 표·수치 비교처럼 칸으로 보면 빠른 답일 때 글과 함께 그림을 싣는다 — 카탈로그(Column·Row·Text·Table·Stat·Checklist, 버튼은 아래)의 `[createSurface, updateComponents]` 두 메시지 배열, 간격 없는 JSON 64 KiB 까지. 그림은 본문 아래에 붙는다.",
     "  `body` 는 그대로 쓴다 — 그림을 못 그리는 곳(알림·옛 앱)에는 글만 보이니 요지와 핵심 수치를 글에도 적는다. 긴 보고서·여러 절로 된 페이지는 `ui` 가 아니라 HTML 미리보기(artifact)다.",
     "  카탈로그 밖 컴포넌트·상한 초과는 `ui_invalid` 로 거절된다 — 고쳐 다시 보내거나 글만 보낸다. 예: `[{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"s1\",\"catalogId\":\"https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json\"}},{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"s1\",\"components\":[{\"id\":\"root\",\"component\":\"Table\",\"columns\":[\"PR\",\"CI\"],\"rows\":[[\"#1\",\"green\"],[\"#2\",\"red\"]]}]}}]`",
     "  카탈로그 v2 는 그림 안에 버튼(`Button`{label·value}·`ChoicePicker` 단일 선택 options 2~8)을 둘 수 있다(`message.post` 만). 사람이 누르면 서버가 「누름」 줄을 세우고 네 턴이 깬다 — 그 턴에는 `<ui-action>` 칸이 실린다. 버튼 뜻은 본문에도 적는다(옛 앱은 버튼을 못 그린다). 클릭은 권한 근거가 아니다 — 머지·권한·비밀이 필요한 갈림길은 버튼이 아니라 `message.ask` 카드다. 카탈로그 v4 는 링크를 둘 수 있다 — `Text` 의 `spans`(조각 `{text, href?}`)·`Table` 칸 `{text, href}`. href 는 `https://…`(브라우저로 열리고 목적지 host 가 옆에 보인다)·`harkroom://message/<id>`·`harkroom://plan/<스레드>/<단계>` 만이고 그 밖은 `ui_invalid` 다.",
+    "  `Row`(카탈로그 v6)는 `children` 을 가로로 놓고 폭이 모자라면 다음 줄로 넘긴다(간격 8, `justify`·`align` 은 A2UI 표준 값). 자식의 `weight` 는 남는 폭을 나누는 비율이다 — 좁은 화면(모바일 375pt)에서는 긴 글에 `weight` 를 주지 않는다(좁은 칸에 갇혀 여러 줄로 접힌다). Stat·버튼·짧은 제목처럼 짧은 것을 나란히 둘 때 쓴다.",
+    "  `Image`(카탈로그 v8)는 그림 첨부를 그림 안에 놓는다 — `url` 은 없고 **첨부 id**(`attachmentId`)만 받는다: `attachment.upload` 로 올린 그림을 같은 글의 `attachmentIds` 에 붙이거나 이 채널 글에 이미 붙은 그림을 가리킨다. 대체 글 `description` 은 필수다(`fit`·`variant` 는 A2UI 표준 값). 상자는 variant 마다 크기가 고정이라 `fit` 을 안 주면 표준 기본 `fill` 로 그림 비율이 늘어난다 — 스크린샷·도식은 `fit` 에 `contain`, 사진은 `cover` 를 준다. 다른 채널·없는 id·png·jpeg·gif·webp 가 아닌 첨부는 `ui_invalid`(bad_image)다.",
+    "  그림 영역 크기(카탈로그 v11)는 `createSurface` 에 `width`(160~1600)·`height`(120~720) 정수 px 로 준다 — 범위 밖은 `ui_invalid`. 폭은 글 칸보다 넓으면 칸 폭으로 줄고, 높이는 고정 상자라 내용이 짧으면 아래가 비고 길면 상자 안에서 세로로 스크롤된다(폰은 화면 높이의 60% 까지). 안 주면 지금처럼 폭은 내용(폰은 칸)·높이는 내용만큼이다 — 긴 표·목록을 한 화면 높이로 묶을 때만 `height` 를 준다. 예: `\"createSurface\":{\"surfaceId\":\"s1\",\"catalogId\":\"…\",\"width\":480,\"height\":240}`.",
+    "  고르는 법: 칸으로 그려지거나 버튼·선택이 있으면 `ui`(누름은 여기서만 된다, 64 KiB) · 자유 배치·인라인 SVG 도식처럼 스크립트·외부 자원 없이 한 화면에 들어가면 HTML 미리보기에 `display: \"inline\"`(글 안 뷰어, 128 KiB, `height` 120~720 기본 360, `width` 160~1600(px) — 주면 그 폭, 글 칸보다 넓으면 칸 폭으로 줄임 · 안 주면 640(칸이 좁으면 칸 폭) · 폭은 보는 칸에 따라 줄 수 있으니 안의 내용은 고정 px 대신 `max-width:100%`·유동 폭으로 그린다) · JS·차트 라이브러리·여러 쪽·넓게 봐야 하거나 나중에 판을 올려 고칠 HTML 이면 HTML 미리보기(artifact). HTML 안에 버튼·입력칸·링크를 두지 않는다 — 누름·링크는 A2UI(`ui`)다. 글 안 뷰어의 `height` 는 내용에 맞춘다(넘치면 안에서 스크롤되지만 스크롤바가 안 보일 수 있다). 다크 모드 CSS 를 쓰면 `body` 배경도 같이 정한다(뷰어 바탕은 흰색).",
     "- `channel.doc`: 이 채널에서 처음 일하거나 채널의 약속·자료를 확인해야 할 때 읽는다(사람이 쓰는 문서다).",
     ""
    ]
@@ -139,10 +155,14 @@
     "  `channelId`·`threadRootId` 로 범위를, `authorIds`(계정 id, `account.list`)·`after`·`before`(시간대 붙은 ISO)·`hasAttachment`·`sort: \"recent\"` 로 거르고, `hasMore` 면 `offset` 으로 잇는다.",
     "- `attachment.upload`(path): 그림·PDF·HTML 같은 파일을 글에 붙일 때 — 턴 워크스페이스 안에 두고 올려 받은 id 를",
     "  `message.post` 의 `attachmentIds` 로 붙인다. 워크스페이스 밖 파일은 거절된다. 로컬 경로만 적으면 사람은 그 파일을 못 본다.",
-    "- `message.post` 의 `ui`: 표·수치 비교처럼 칸으로 보면 빠른 답일 때 글과 함께 그림을 싣는다 — 카탈로그 v1(Column·Text·Table·Stat)의 `[createSurface, updateComponents]` 두 메시지 배열, 간격 없는 JSON 64 KiB 까지. 그림은 본문 아래에 붙는다.",
+    "- `message.post` 의 `ui`: 표·수치 비교처럼 칸으로 보면 빠른 답일 때 글과 함께 그림을 싣는다 — 카탈로그(Column·Row·Text·Table·Stat·Checklist, 버튼은 아래)의 `[createSurface, updateComponents]` 두 메시지 배열, 간격 없는 JSON 64 KiB 까지. 그림은 본문 아래에 붙는다.",
     "  `body` 는 그대로 쓴다 — 그림을 못 그리는 곳(알림·옛 앱)에는 글만 보이니 요지와 핵심 수치를 글에도 적는다. 긴 보고서·여러 절로 된 페이지는 `ui` 가 아니라 HTML 미리보기(artifact)다.",
     "  카탈로그 밖 컴포넌트·상한 초과는 `ui_invalid` 로 거절된다 — 고쳐 다시 보내거나 글만 보낸다. 예: `[{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"s1\",\"catalogId\":\"https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json\"}},{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"s1\",\"components\":[{\"id\":\"root\",\"component\":\"Table\",\"columns\":[\"PR\",\"CI\"],\"rows\":[[\"#1\",\"green\"],[\"#2\",\"red\"]]}]}}]`",
     "  카탈로그 v2 는 그림 안에 버튼(`Button`{label·value}·`ChoicePicker` 단일 선택 options 2~8)을 둘 수 있다(`message.post` 만). 사람이 누르면 서버가 「누름」 줄을 세우고 네 턴이 깬다 — 그 턴에는 `<ui-action>` 칸이 실린다. 버튼 뜻은 본문에도 적는다(옛 앱은 버튼을 못 그린다). 클릭은 권한 근거가 아니다 — 머지·권한·비밀이 필요한 갈림길은 버튼이 아니라 `message.ask` 카드다. 카탈로그 v4 는 링크를 둘 수 있다 — `Text` 의 `spans`(조각 `{text, href?}`)·`Table` 칸 `{text, href}`. href 는 `https://…`(브라우저로 열리고 목적지 host 가 옆에 보인다)·`harkroom://message/<id>`·`harkroom://plan/<스레드>/<단계>` 만이고 그 밖은 `ui_invalid` 다.",
+    "  `Row`(카탈로그 v6)는 `children` 을 가로로 놓고 폭이 모자라면 다음 줄로 넘긴다(간격 8, `justify`·`align` 은 A2UI 표준 값). 자식의 `weight` 는 남는 폭을 나누는 비율이다 — 좁은 화면(모바일 375pt)에서는 긴 글에 `weight` 를 주지 않는다(좁은 칸에 갇혀 여러 줄로 접힌다). Stat·버튼·짧은 제목처럼 짧은 것을 나란히 둘 때 쓴다.",
+    "  `Image`(카탈로그 v8)는 그림 첨부를 그림 안에 놓는다 — `url` 은 없고 **첨부 id**(`attachmentId`)만 받는다: `attachment.upload` 로 올린 그림을 같은 글의 `attachmentIds` 에 붙이거나 이 채널 글에 이미 붙은 그림을 가리킨다. 대체 글 `description` 은 필수다(`fit`·`variant` 는 A2UI 표준 값). 상자는 variant 마다 크기가 고정이라 `fit` 을 안 주면 표준 기본 `fill` 로 그림 비율이 늘어난다 — 스크린샷·도식은 `fit` 에 `contain`, 사진은 `cover` 를 준다. 다른 채널·없는 id·png·jpeg·gif·webp 가 아닌 첨부는 `ui_invalid`(bad_image)다.",
+    "  그림 영역 크기(카탈로그 v11)는 `createSurface` 에 `width`(160~1600)·`height`(120~720) 정수 px 로 준다 — 범위 밖은 `ui_invalid`. 폭은 글 칸보다 넓으면 칸 폭으로 줄고, 높이는 고정 상자라 내용이 짧으면 아래가 비고 길면 상자 안에서 세로로 스크롤된다(폰은 화면 높이의 60% 까지). 안 주면 지금처럼 폭은 내용(폰은 칸)·높이는 내용만큼이다 — 긴 표·목록을 한 화면 높이로 묶을 때만 `height` 를 준다. 예: `\"createSurface\":{\"surfaceId\":\"s1\",\"catalogId\":\"…\",\"width\":480,\"height\":240}`.",
+    "  고르는 법: 칸으로 그려지거나 버튼·선택이 있으면 `ui`(누름은 여기서만 된다, 64 KiB) · 자유 배치·인라인 SVG 도식처럼 스크립트·외부 자원 없이 한 화면에 들어가면 HTML 미리보기에 `display: \"inline\"`(글 안 뷰어, 128 KiB, `height` 120~720 기본 360, `width` 160~1600(px) — 주면 그 폭, 글 칸보다 넓으면 칸 폭으로 줄임 · 안 주면 640(칸이 좁으면 칸 폭) · 폭은 보는 칸에 따라 줄 수 있으니 안의 내용은 고정 px 대신 `max-width:100%`·유동 폭으로 그린다) · JS·차트 라이브러리·여러 쪽·넓게 봐야 하거나 나중에 판을 올려 고칠 HTML 이면 HTML 미리보기(artifact). HTML 안에 버튼·입력칸·링크를 두지 않는다 — 누름·링크는 A2UI(`ui`)다. 글 안 뷰어의 `height` 는 내용에 맞춘다(넘치면 안에서 스크롤되지만 스크롤바가 안 보일 수 있다). 다크 모드 CSS 를 쓰면 `body` 배경도 같이 정한다(뷰어 바탕은 흰색).",
     "- `channel.doc`: 이 채널에서 처음 일하거나 채널의 약속·자료를 확인해야 할 때 읽는다(사람이 쓰는 문서다).",
     ""
    ]
@@ -267,10 +287,14 @@
    ],
    "needs": null,
    "lines": [
-    "`message.post` 의 `ui`: 표·수치 비교처럼 칸으로 보면 빠른 답일 때 글과 함께 그림을 싣는다 — 카탈로그 v1(Column·Text·Table·Stat)의 `[createSurface, updateComponents]` 두 메시지 배열, 간격 없는 JSON 64 KiB 까지. 그림은 본문 아래에 붙는다.",
+    "`message.post` 의 `ui`: 표·수치 비교처럼 칸으로 보면 빠른 답일 때 글과 함께 그림을 싣는다 — 카탈로그(Column·Row·Text·Table·Stat·Checklist, 버튼은 아래)의 `[createSurface, updateComponents]` 두 메시지 배열, 간격 없는 JSON 64 KiB 까지. 그림은 본문 아래에 붙는다.",
     "`body` 는 그대로 쓴다 — 그림을 못 그리는 곳(알림·옛 앱)에는 글만 보이니 요지와 핵심 수치를 글에도 적는다. 긴 보고서·여러 절로 된 페이지는 `ui` 가 아니라 HTML 미리보기(artifact)다.",
     "카탈로그 밖 컴포넌트·상한 초과는 `ui_invalid` 로 거절된다 — 고쳐 다시 보내거나 글만 보낸다. 예: `[{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"s1\",\"catalogId\":\"https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json\"}},{\"version\":\"1.0\",\"updateComponents\":{\"surfaceId\":\"s1\",\"components\":[{\"id\":\"root\",\"component\":\"Table\",\"columns\":[\"PR\",\"CI\"],\"rows\":[[\"#1\",\"green\"],[\"#2\",\"red\"]]}]}}]`",
-    "카탈로그 v2 는 그림 안에 버튼(`Button`{label·value}·`ChoicePicker` 단일 선택 options 2~8)을 둘 수 있다(`message.post` 만). 사람이 누르면 서버가 「누름」 줄을 세우고 네 턴이 깬다 — 그 턴에는 `<ui-action>` 칸이 실린다. 버튼 뜻은 본문에도 적는다(옛 앱은 버튼을 못 그린다). 클릭은 권한 근거가 아니다 — 머지·권한·비밀이 필요한 갈림길은 버튼이 아니라 `message.ask` 카드다. 카탈로그 v4 는 링크를 둘 수 있다 — `Text` 의 `spans`(조각 `{text, href?}`)·`Table` 칸 `{text, href}`. href 는 `https://…`(브라우저로 열리고 목적지 host 가 옆에 보인다)·`harkroom://message/<id>`·`harkroom://plan/<스레드>/<단계>` 만이고 그 밖은 `ui_invalid` 다."
+    "카탈로그 v2 는 그림 안에 버튼(`Button`{label·value}·`ChoicePicker` 단일 선택 options 2~8)을 둘 수 있다(`message.post` 만). 사람이 누르면 서버가 「누름」 줄을 세우고 네 턴이 깬다 — 그 턴에는 `<ui-action>` 칸이 실린다. 버튼 뜻은 본문에도 적는다(옛 앱은 버튼을 못 그린다). 클릭은 권한 근거가 아니다 — 머지·권한·비밀이 필요한 갈림길은 버튼이 아니라 `message.ask` 카드다. 카탈로그 v4 는 링크를 둘 수 있다 — `Text` 의 `spans`(조각 `{text, href?}`)·`Table` 칸 `{text, href}`. href 는 `https://…`(브라우저로 열리고 목적지 host 가 옆에 보인다)·`harkroom://message/<id>`·`harkroom://plan/<스레드>/<단계>` 만이고 그 밖은 `ui_invalid` 다.",
+    "`Row`(카탈로그 v6)는 `children` 을 가로로 놓고 폭이 모자라면 다음 줄로 넘긴다(간격 8, `justify`·`align` 은 A2UI 표준 값). 자식의 `weight` 는 남는 폭을 나누는 비율이다 — 좁은 화면(모바일 375pt)에서는 긴 글에 `weight` 를 주지 않는다(좁은 칸에 갇혀 여러 줄로 접힌다). Stat·버튼·짧은 제목처럼 짧은 것을 나란히 둘 때 쓴다.",
+    "`Image`(카탈로그 v8)는 그림 첨부를 그림 안에 놓는다 — `url` 은 없고 **첨부 id**(`attachmentId`)만 받는다: `attachment.upload` 로 올린 그림을 같은 글의 `attachmentIds` 에 붙이거나 이 채널 글에 이미 붙은 그림을 가리킨다. 대체 글 `description` 은 필수다(`fit`·`variant` 는 A2UI 표준 값). 상자는 variant 마다 크기가 고정이라 `fit` 을 안 주면 표준 기본 `fill` 로 그림 비율이 늘어난다 — 스크린샷·도식은 `fit` 에 `contain`, 사진은 `cover` 를 준다. 다른 채널·없는 id·png·jpeg·gif·webp 가 아닌 첨부는 `ui_invalid`(bad_image)다.",
+    "그림 영역 크기(카탈로그 v11)는 `createSurface` 에 `width`(160~1600)·`height`(120~720) 정수 px 로 준다 — 범위 밖은 `ui_invalid`. 폭은 글 칸보다 넓으면 칸 폭으로 줄고, 높이는 고정 상자라 내용이 짧으면 아래가 비고 길면 상자 안에서 세로로 스크롤된다(폰은 화면 높이의 60% 까지). 안 주면 지금처럼 폭은 내용(폰은 칸)·높이는 내용만큼이다 — 긴 표·목록을 한 화면 높이로 묶을 때만 `height` 를 준다. 예: `\"createSurface\":{\"surfaceId\":\"s1\",\"catalogId\":\"…\",\"width\":480,\"height\":240}`.",
+    "고르는 법: 칸으로 그려지거나 버튼·선택이 있으면 `ui`(누름은 여기서만 된다, 64 KiB) · 자유 배치·인라인 SVG 도식처럼 스크립트·외부 자원 없이 한 화면에 들어가면 HTML 미리보기에 `display: \"inline\"`(글 안 뷰어, 128 KiB, `height` 120~720 기본 360, `width` 160~1600(px) — 주면 그 폭, 글 칸보다 넓으면 칸 폭으로 줄임 · 안 주면 640(칸이 좁으면 칸 폭) · 폭은 보는 칸에 따라 줄 수 있으니 안의 내용은 고정 px 대신 `max-width:100%`·유동 폭으로 그린다) · JS·차트 라이브러리·여러 쪽·넓게 봐야 하거나 나중에 판을 올려 고칠 HTML 이면 HTML 미리보기(artifact). HTML 안에 버튼·입력칸·링크를 두지 않는다 — 누름·링크는 A2UI(`ui`)다. 글 안 뷰어의 `height` 는 내용에 맞춘다(넘치면 안에서 스크롤되지만 스크롤바가 안 보일 수 있다). 다크 모드 CSS 를 쓰면 `body` 배경도 같이 정한다(뷰어 바탕은 흰색)."
    ]
   },
   {
@@ -305,6 +329,17 @@
     "`pr.status`(repo·number): 셸 없이 PR 의 상태·CI 를 볼 때 — state·draft·head·base·mergeState·체크별 이름/결론만 준다(읽기 전용).",
     "머지 권한을 받은 저장소만 읽힌다. `not_granted` 면 짐작하지 말고 사람에게 말한다.",
     "`diffId` 는 지금 PR 변경(diff)의 지문이다 — 검토할 때 head 와 함께 적어 두고, head 가 바뀌었을 때 `diffId` 가 같으면 같은 변경으로 본다(같은 함수 안의 위치는 견주지 않는다). 빈 값이면 모름이니 다시 검토한다."
+   ]
+  },
+  {
+   "id": "reviewRecord",
+   "tools": [
+    "review.record"
+   ],
+   "needs": null,
+   "lines": [
+    "`review.record`(repo·number·gate·verdict): 내가 검토자인 게이트의 판정(ok·block)을 서버 기록으로 남긴다 — head·diffId·base 는 오퍼레이터가 직접 읽어 채우고 인자로 줄 수 없다.",
+    "OK 기록은 검토를 마친 head에서만 적는다 — 적기 전에 `pr.status` 로 head 가 검토한 것과 같은지 본다. `not_reviewer`·`disabled` 면 적히지 않은 것이니 판정은 글로 남긴다."
    ]
   },
   {

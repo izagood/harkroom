@@ -12,7 +12,11 @@
 //! - `harkroom_memory_search_fallbacks_total{mode,reason}` — 하이브리드가 켜졌는데 낱말 답으로 돌아간 횟수. 돌아갈 때마다
 //!   `warn` 한 줄을 남긴다(질의 글·slug·계정은 남기지 않는다).
 //!
-//! **카디널리티**: 라벨 값이 전부 고정 낱말이다(`mode` 2 · `hybrid` 2 · `reason` 5). 계정·slug·질의문은 싣지 않는다.
+//! - `harkroom_memory_search_phase_seconds{mode,phase}` — 요청 하나 안 단계별 시간. 총시간(`duration_seconds`)이 어디서
+//!   나는지 가른다: `word`(낱말 후보 조회·순위) · `embed`(질의 임베딩, 시한 포함) · `vector`(벡터 조회 SQL) ·
+//!   `reread`(뜻으로만 잡힌 기억 다시 읽기) · `record`(recall 의 `recordTop` 쓰기). 그 단계를 탄 요청만 센다.
+//!
+//! **카디널리티**: 라벨 값이 전부 고정 낱말이다(`mode` 2 · `hybrid` 2 · `reason` 5 · `phase` 5). 계정·slug·질의문은 싣지 않는다.
 //! 계열은 처음부터 0 으로 싣는다.
 use std::fmt::Write as _;
 use std::sync::Mutex;
@@ -43,7 +47,7 @@ impl Mode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fallback {
-    /// 질의 임베딩이 0.8초 시한을 넘겼다.
+    /// 질의 임베딩이 1.2초 시한을 넘겼다.
     EmbedTimeout,
     /// 임베딩 서비스가 준비 전이다.
     EmbedNotReady,
@@ -70,6 +74,43 @@ impl Fallback {
             Self::EmbedError => "embed_error",
             Self::VectorDb => "vector_db",
             Self::RereadDb => "reread_db",
+        }
+    }
+    fn i(self) -> usize {
+        self as usize
+    }
+}
+
+/// 요청 안 단계.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// 낱말 후보 조회와 순위.
+    Word,
+    /// 질의 임베딩(시한까지 기다린 시간 포함).
+    Embed,
+    /// 벡터 조회 SQL.
+    Vector,
+    /// 뜻으로만 잡힌 기억을 다시 읽기.
+    Reread,
+    /// recall 의 `recordTop` 쓰기.
+    Record,
+}
+
+impl Phase {
+    const ALL: [Self; 5] = [
+        Self::Word,
+        Self::Embed,
+        Self::Vector,
+        Self::Reread,
+        Self::Record,
+    ];
+    fn word(self) -> &'static str {
+        match self {
+            Self::Word => "word",
+            Self::Embed => "embed",
+            Self::Vector => "vector",
+            Self::Reread => "reread",
+            Self::Record => "record",
         }
     }
     fn i(self) -> usize {
@@ -123,6 +164,8 @@ impl<const N: usize> Hist<N> {
 struct Reg {
     /// `[mode][hybrid off/on]`.
     duration: [[Hist<12>; 2]; 2],
+    /// `[mode][phase]`.
+    phase: [[Hist<12>; 5]; 2],
     vector_hits: [Hist<7>; 2],
     vector_only: [Hist<7>; 2],
     similarity: [Hist<13>; 2],
@@ -133,6 +176,7 @@ struct Reg {
 
 static REG: Mutex<Reg> = Mutex::new(Reg {
     duration: [[Hist::EMPTY; 2]; 2],
+    phase: [[Hist::EMPTY; 5]; 2],
     vector_hits: [Hist::EMPTY; 2],
     vector_only: [Hist::EMPTY; 2],
     similarity: [Hist::EMPTY; 2],
@@ -147,6 +191,11 @@ fn reg() -> std::sync::MutexGuard<'static, Reg> {
 /// 요청 하나의 처리 시간.
 pub fn duration(mode: Mode, hybrid: bool, secs: f64) {
     reg().duration[mode.i()][usize::from(hybrid)].observe(&DURATION_BUCKETS, secs);
+}
+
+/// 요청 안 한 단계의 시간.
+pub fn phase(mode: Mode, phase: Phase, secs: f64) {
+    reg().phase[mode.i()][phase.i()].observe(&DURATION_BUCKETS, secs);
 }
 
 /// 벡터 단계를 탄 응답 하나 — `attached` 는 실린 hit 마다 `(similarity, 뜻으로만 잡혔나)`, `best_below` 는 기준값 밑으로
@@ -206,6 +255,17 @@ pub fn render(out: &mut String) {
         for (h, word) in ["off", "on"].iter().enumerate() {
             let l = format!("mode=\"{}\",hybrid=\"{word}\"", mode.word());
             hist(out, n, &l, &DURATION_LABELS, &r.duration[mode.i()][h]);
+        }
+    }
+    let n = "harkroom_memory_search_phase_seconds";
+    let _ = writeln!(
+        out,
+        "# HELP {n} memory.search time per phase inside one request\n# TYPE {n} histogram"
+    );
+    for mode in Mode::ALL {
+        for p in Phase::ALL {
+            let l = format!("mode=\"{}\",phase=\"{}\"", mode.word(), p.word());
+            hist(out, n, &l, &DURATION_LABELS, &r.phase[mode.i()][p.i()]);
         }
     }
     for (n, help, rows) in [
@@ -284,6 +344,7 @@ mod tests {
         let out = snapshot();
         for name in [
             "harkroom_memory_search_duration_seconds",
+            "harkroom_memory_search_phase_seconds",
             "harkroom_memory_search_vector_hits",
             "harkroom_memory_search_vector_only_hits",
             "harkroom_memory_search_similarity",
@@ -304,18 +365,34 @@ mod tests {
                 )));
             }
         }
+        for mode in ["recall", "search"] {
+            for phase in ["word", "embed", "vector", "reread", "record"] {
+                assert!(out.contains(&format!(
+                    "harkroom_memory_search_phase_seconds_count{{mode=\"{mode}\",phase=\"{phase}\"}} "
+                )));
+            }
+        }
+        assert_eq!(
+            out.matches("harkroom_memory_search_phase_seconds_count{")
+                .count(),
+            10,
+            "단계 계열 수가 닫혀 있다"
+        );
         assert_eq!(
             out.matches("harkroom_memory_search_fallbacks_total{")
                 .count(),
             10,
             "계열 수가 닫혀 있다"
         );
-        // 라벨 키는 mode·hybrid·reason·le 뿐이다(계정·slug·질의문 없음).
+        // 라벨 키는 mode·hybrid·reason·phase·le 뿐이다(계정·slug·질의문 없음).
         for l in out.lines().filter(|l| !l.starts_with('#')) {
             let labels = &l[l.find('{').unwrap() + 1..l.find('}').unwrap()];
             for kv in labels.split(',') {
                 let k = kv.split('=').next().unwrap();
-                assert!(["mode", "hybrid", "reason", "le"].contains(&k), "{l}");
+                assert!(
+                    ["mode", "hybrid", "reason", "phase", "le"].contains(&k),
+                    "{l}"
+                );
             }
         }
         assert_eq!(SIM_BUCKETS.len(), SIM_LABELS.len());
@@ -368,6 +445,21 @@ mod tests {
             fallback_line(Mode::Recall, Fallback::EmbedTimeout),
             "warn: memory.search hybrid fell back to word only (mode=recall reason=embed_timeout)"
         );
+    }
+
+    #[test]
+    fn phase_counts_only_its_own_series() {
+        let p = "harkroom_memory_search_phase_seconds_count{mode=\"search\",phase=\"embed\"}";
+        let q = "harkroom_memory_search_phase_seconds_count{mode=\"search\",phase=\"vector\"}";
+        let b = "harkroom_memory_search_phase_seconds_bucket{mode=\"search\",phase=\"embed\",le=\"0.8\"}";
+        let c =
+            "harkroom_memory_search_phase_seconds_bucket{mode=\"search\",phase=\"embed\",le=\"1\"}";
+        let before = snapshot();
+        phase(Mode::Search, Phase::Embed, 0.9);
+        let after = snapshot();
+        let d = |k: &str| line_value(&after, k) - line_value(&before, k);
+        assert_eq!((d(p), d(q)), (1, 0));
+        assert_eq!((d(b), d(c)), (0, 1), "0.9초는 0.8 칸 밖·1 칸 안");
     }
 
     #[test]

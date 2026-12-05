@@ -29,7 +29,7 @@ pub const TURN_WAKE_PRIVILEGES: &[(&str, &str)] = &[
 /// TS `WAKE_MIN_SEC`·`WAKE_MAX_SEC`·`MAX_CONSECUTIVE_WAKES`.
 const WAKE_MIN_SEC: i64 = 60;
 const WAKE_MAX_SEC: i64 = 6 * 60 * 60;
-const MAX_CONSECUTIVE_WAKES: i32 = 20;
+pub(crate) const MAX_CONSECUTIVE_WAKES: i32 = 20;
 /// zod `reason.max(200)`(UTF-16).
 const REASON_MAX: usize = 200;
 
@@ -46,6 +46,11 @@ struct Sql {
     origin_ok: String,
     insert: String,
     replace_watch: String,
+}
+
+/// 사람의 새 발화 없이 이어진 대기 줄 수를 세는 문장 — `$1` 스레드 뿌리, `$2` 에이전트. 한도 대기 길도 같은 상한을 본다.
+pub(crate) fn consecutive_sql() -> &'static str {
+    sql().consecutive.as_str()
 }
 
 fn sql() -> &'static Sql {
@@ -400,6 +405,8 @@ pub async fn answer(
         server_notice: false,
         tool_call: false,
         closes_delegation: false,
+        result_step: None,
+        duty_cause: None,
         call_obligation: None,
         delegation: None,
         system: false,

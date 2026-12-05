@@ -1,10 +1,11 @@
 // 카드 B(R5 Q2) — 층별 렌더러·누름 길(press-routes.json 닫힌 표). 계약: packages/shared/a2ui/press-routes.json.
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { render, screen, cleanup, fireEvent, act } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, act, within } from '@testing-library/react';
 import type { MessageRow } from '@harkroom/shared';
 import { HARKROOM_A2UI_CATALOG_ID, type A2uiComponent } from '@harkroom/shared/a2ui';
-import { AgentCardUi, CardFrame, CardUi, grantMatchesMeta, routePress, serverCardUi, type PressDeps } from '../src/components/CardUi';
-import { isFlagOn } from '../src/lib/featureFlags';
+import { A2uiView } from '../src/components/A2uiView';
+import { CardFrame, CardUi, grantMatchesMeta, routePress, serverCardUi, type PressDeps } from '../src/components/CardUi';
+import { useActiveStore } from '../src/state/communities';
 
 afterEach(() => {
   cleanup();
@@ -62,7 +63,7 @@ describe('agent tier (m.ui)', () => {
       { id: 't', component: 'Text', text: 'hi' },
       { id: 'g', component: 'GrantButton', grant: 'approve' },
     ]);
-    render(<AgentCardUi message={msg({ ui, meta: mergeOnceMeta })} deps={deps()} />);
+    render(<A2uiView tier="agent" message={msg({ ui, meta: mergeOnceMeta })} deps={deps()} />);
     expect(screen.getByTestId('a2ui-rejected')).toBeTruthy();
     expect(screen.queryByTestId('card-frame')).toBeNull();
     expect(screen.queryByTestId('card-grant')).toBeNull();
@@ -74,7 +75,7 @@ describe('agent tier (m.ui)', () => {
       { id: 'root', component: 'Column', children: ['b'] },
       { id: 'b', component: 'Button', label: 'Go', value: 'go' },
     ]);
-    render(<AgentCardUi message={msg({ ui })} deps={d} />);
+    render(<A2uiView tier="agent" message={msg({ ui })} deps={d} />);
     expect(screen.getByTestId('card-frame').dataset.origin).toBe('agent');
     await act(async () => { fireEvent.click(screen.getByTestId('card-button')); });
     expect(d.uiAction).toHaveBeenCalledWith('11111111-1111-4111-8111-111111111111', { componentId: 'b', uiRev: 0 });
@@ -180,7 +181,7 @@ describe('designer 4774ce9f fixes', () => {
   ]);
 
   it('Q2-1: no Button/ChoicePicker → no ① frame, plain picture', () => {
-    render(<AgentCardUi message={msg({ ui: statUi })} deps={deps()} />);
+    render(<A2uiView tier="agent" message={msg({ ui: statUi })} deps={deps()} />);
     expect(screen.queryByTestId('card-frame')).toBeNull();
     expect(screen.queryByTestId('a2ui-rejected')).toBeNull();
   });
@@ -190,7 +191,7 @@ describe('designer 4774ce9f fixes', () => {
       { id: 'root', component: 'Column', children: ['g'] },
       { id: 'g', component: 'GrantButton', grant: 'approve' },
     ]);
-    render(<AgentCardUi message={msg({ ui, meta: mergeOnceMeta })} deps={deps()} />);
+    render(<A2uiView tier="agent" message={msg({ ui, meta: mergeOnceMeta })} deps={deps()} />);
     const box = screen.getByTestId('a2ui-rejected');
     expect(box.querySelector('code')).toBeNull();
     expect(box.textContent).not.toContain('·');
@@ -230,7 +231,7 @@ describe('designer 4774ce9f fixes', () => {
       { id: 'root', component: 'Column', children: ['b'] },
       { id: 'b', component: 'Button', label: 'Go', value: 'go' },
     ]);
-    render(<AgentCardUi message={msg({ ui })} deps={d} />);
+    render(<A2uiView tier="agent" message={msg({ ui })} deps={d} />);
     await act(async () => { fireEvent.click(screen.getByTestId('card-button')); });
     expect(screen.getByTestId('card-press-rejected').className).not.toContain('text-danger');
     expect(screen.queryByTestId('card-press-error')).toBeNull();
@@ -255,19 +256,6 @@ describe('designer 4774ce9f fixes', () => {
 });
 
 describe('Q4', () => {
-  afterEach(() => { try { localStorage.removeItem('harkroom.flag.cardUiB'); } catch { /* */ } });
-
-  it('cardUiB is on by default; "0"/"off" turns it off', () => {
-    localStorage.removeItem('harkroom.flag.cardUiB');
-    expect(isFlagOn('cardUiB')).toBe(true);
-    localStorage.setItem('harkroom.flag.cardUiB', '0');
-    expect(isFlagOn('cardUiB')).toBe(false);
-    localStorage.setItem('harkroom.flag.cardUiB', 'off');
-    expect(isFlagOn('cardUiB')).toBe(false);
-    localStorage.setItem('harkroom.flag.cardUiB', '1');
-    expect(isFlagOn('cardUiB')).toBe(true);
-  });
-
   const permMeta = (ids: string[], extra: Record<string, unknown> = {}) => ({
     kind: 'ask',
     ask: { prompt: 'Run?', to: { kind: 'human' }, options: ids.map((id) => ({ id, label: id })), ...extra },
@@ -334,6 +322,41 @@ describe('Q4', () => {
     expect(screen.queryByTestId('card-choice')).toBeNull();
   });
 
+  // 12-02: 사람이 스레드에 새 글을 써서 답 없이 닫힌(`replied`) ② 카드를 B 틀에서 다시 열 수 없었다(옛 AskCard 에는
+  // 「그래도 고르기」가 있었다). 서버는 이 사유로 닫힌 카드의 늦은 답만 받는다(ask.rs answer_ask_row).
+  it('replied-closed choice card: pick anyway reopens, the pick answers that card; others stay locked', async () => {
+    useActiveStore.setState({ me: { id: 'me' } as never });
+    try {
+      const closedBy = (closedReason: string, extra: object = {}) =>
+        ({ ...askMeta, ask: { ...askMeta.ask, closedAt: '2026-01-01T00:00:00Z', closedReason, ...extra } });
+      const d = deps();
+      const m = msg({ meta: closedBy('replied') });
+      render(<CardUi ui={askTree} origin="server_choice" message={m} deps={d} fallback={null} />);
+      expect(screen.getByTestId('card-status').dataset.state).toBe('closed');
+      expect(screen.queryByTestId('card-choice')).toBeNull();
+      // 다시 여는 유일한 길이라 본문 대비(fg-muted, 4.5:1 이상)로 — fg-subtle 은 3.35~3.5:1 이었다(designer n1)
+      expect(screen.getByTestId('card-pick-anyway').className.split(/\s+/)).toEqual(expect.arrayContaining(['text-fg-muted', 'hover:text-fg']));
+      expect(screen.getByTestId('card-pick-anyway').className.split(/\s+/)).not.toContain('text-fg-subtle');
+      fireEvent.click(screen.getByTestId('card-pick-anyway'));
+      expect(screen.queryByTestId('card-pick-anyway')).toBeNull();
+      await act(async () => { fireEvent.click(screen.getAllByTestId('card-choice')[1]!); });
+      expect(d.answerAsk).toHaveBeenCalledWith(m.id, 'opt-no', m.channelId);
+      for (const meta of [closedBy('replied', { answeredWith: 'opt-yes' }), closedBy('superseded'), closedBy('expired'), closedBy('declined')]) {
+        cleanup();
+        render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta })} deps={deps()} fallback={null} />);
+        expect(screen.queryByTestId('card-pick-anyway')).toBeNull();
+        expect(screen.queryByTestId('card-choice')).toBeNull();
+      }
+      // 나에게 온 카드가 아니면 다시 열 수 없다.
+      cleanup();
+      const other = { ...askMeta, ask: { ...askMeta.ask, to: { kind: 'account', accountId: 'someone' }, closedAt: '2026-01-01T00:00:00Z', closedReason: 'replied' } };
+      render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: other })} deps={deps()} fallback={null} />);
+      expect(screen.queryByTestId('card-pick-anyway')).toBeNull();
+    } finally {
+      useActiveStore.setState({ me: null });
+    }
+  });
+
   const replyTree = tree([
     { id: 'root', component: 'Column', children: ['choice', 'reply'] },
     { id: 'choice', component: 'ChoicePicker', options: [{ label: 'Yes', value: '0' }, { label: 'No', value: '1' }] },
@@ -344,6 +367,9 @@ describe('Q4', () => {
     const d = deps();
     render(<CardUi ui={replyTree} origin="server_choice" message={msg({ meta: askMeta })} deps={d} fallback={null} />);
     const box = screen.getByTestId('card-textfield') as HTMLTextAreaElement;
+    // 글 답 칸 경계도 다른 조작 칸과 같은 fg-subtle(border-border 는 카드 면과 1.2~1.3:1 이라 안 보였다)
+    expect(box.className.split(/\s+/)).toContain('border-fg-subtle');
+    expect(box.className.split(/\s+/)).not.toContain('border-border');
     fireEvent.change(box, { target: { value: 'my answer' } });
     expect(box.value).toBe('my answer');
     await act(async () => { fireEvent.click(screen.getByTestId('card-textfield-send')); });
@@ -356,6 +382,26 @@ describe('Q4', () => {
     expect(screen.getByTestId('card-status').dataset.state).toBe('answered');
   });
 
+  it('Reply: Enter sends (same as Send), Shift+Enter and IME-composing Enter do not, empty Enter sends nothing', async () => {
+    const d = deps();
+    render(<CardUi ui={replyTree} origin="server_choice" message={msg({ meta: askMeta })} deps={d} fallback={null} />);
+    const box = screen.getByTestId('card-textfield') as HTMLTextAreaElement;
+    // 빈 칸 Enter 는 보내지 않는다.
+    expect(fireEvent.keyDown(box, { key: 'Enter' })).toBe(false);
+    expect(d.answerAskText).not.toHaveBeenCalled();
+    fireEvent.change(box, { target: { value: '  다른 길 ' } });
+    // Shift+Enter = 줄바꿈 — 막지 않고(기본 동작 유지) 보내지 않는다.
+    expect(fireEvent.keyDown(box, { key: 'Enter', shiftKey: true })).toBe(true);
+    // 한글 조합을 끝내는 Enter(isComposing·keyCode 229)는 보내지 않는다.
+    fireEvent.keyDown(box, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(box, { key: 'Enter', keyCode: 229 });
+    expect(d.answerAskText).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }); });
+    expect(d.answerAskText).toHaveBeenCalledTimes(1);
+    expect(d.answerAskText).toHaveBeenCalledWith(expect.any(String), '다른 길', expect.any(String));
+    expect((screen.getByTestId('card-textfield') as HTMLTextAreaElement).value).toBe('');
+  });
+
   it('B1: ② my turn uses the turn (orange) band, not the ③ warning band', () => {
     render(<CardFrame origin="server_choice" mine>x</CardFrame>);
     const f = screen.getByTestId('card-frame');
@@ -365,6 +411,22 @@ describe('Q4', () => {
     cleanup();
     render(<CardFrame origin="server_grant">x</CardFrame>);
     expect(screen.getByTestId('card-frame').className).toContain('border-l-warning-border');
+  });
+
+  it('v11 size: width caps at the column, height is a fixed frame that scrolls inside; absent keeps the fit box', () => {
+    render(<CardFrame origin="agent" size={{ width: 480, height: 240 }}>x</CardFrame>);
+    const f = screen.getByTestId('card-frame');
+    expect(f.style.width).toBe('480px');
+    expect(f.style.height).toBe('240px');
+    expect(f.className).toContain('max-w-full');
+    expect(f.className).toContain('overflow-y-auto');
+    expect(f.className).not.toContain('w-fit');
+    cleanup();
+    render(<CardFrame origin="agent">x</CardFrame>);
+    const g = screen.getByTestId('card-frame');
+    expect(g.getAttribute('style')).toBeNull();
+    expect(g.className).toContain('w-fit');
+    expect(g.className).toContain('overflow-hidden');
   });
 
   it('B3: closed by someone else says "closed by", not "answered by"', () => {
@@ -380,7 +442,7 @@ describe('Q4', () => {
       { id: 'root', component: 'Column', children: ['b'] },
       { id: 'b', component: 'Button', label: 'Go', value: 'go' },
     ]);
-    render(<AgentCardUi message={msg({ ui })} deps={deps()} />);
+    render(<A2uiView tier="agent" message={msg({ ui })} deps={deps()} />);
     expect(screen.queryByTestId('card-status')).toBeNull();
     await act(async () => { fireEvent.click(screen.getByTestId('card-button')); });
     const st = screen.getByTestId('card-status');
@@ -391,7 +453,7 @@ describe('Q4', () => {
     cleanup();
     const d = deps();
     (d.uiAction as ReturnType<typeof vi.fn>).mockImplementation(async () => ({ status: 409, code: 'stale' }));
-    render(<AgentCardUi message={msg({ ui })} deps={d} />);
+    render(<A2uiView tier="agent" message={msg({ ui })} deps={d} />);
     await act(async () => { fireEvent.click(screen.getByTestId('card-button')); });
     expect(screen.queryByTestId('card-status')).toBeNull();
   });
@@ -408,5 +470,201 @@ describe('Q4', () => {
     render(<CardUi ui={askTree} origin="server_choice" message={msg({ meta: askMeta })} deps={deps()} fallback={null} />);
     expect(screen.getByTestId('card-caption').textContent!.startsWith('·')).toBe(false);
     expect(screen.getByTestId('card-caption').textContent!.startsWith(' ')).toBe(false);
+  });
+});
+
+describe('안 B — 결정 버튼 이름·주 버튼·거절 까닭(designer 시안 v1)', () => {
+  const mergeMeta = (ids: string[], extra: Record<string, unknown> = {}) => ({
+    kind: 'ask',
+    ask: { prompt: 'Merge?', to: { kind: 'human' }, options: ids.map((id) => ({ id, label: id, ...(id.startsWith('approve_') ? { recommended: true } : {}) })), ...extra },
+    permissionRequest: {
+      kind: 'merge', requestId: 'req-1', agentId: 'agent-1', target: 'o/r', ownerAccountId: 'me',
+      once: { number: 7, headSha: 'abc123' },
+    },
+  });
+  // 서버 grant_tree 가 싣는 순서 그대로: approve → decline → approve_once
+  const full = tree([
+    { id: 'root', component: 'Column', children: ['ok', 'no', 'once'] },
+    { id: 'ok', component: 'GrantButton', grant: 'approve' },
+    { id: 'no', component: 'GrantButton', grant: 'decline' },
+    { id: 'once', component: 'GrantButton', grant: 'approve_once' },
+  ]);
+  // 위임장이 끝난 스레드(안 A 뒤) — 서버가 [승인]을 싣지 않는다
+  const ended = tree([
+    { id: 'root', component: 'Column', children: ['no', 'once'] },
+    { id: 'no', component: 'GrantButton', grant: 'decline' },
+    { id: 'once', component: 'GrantButton', grant: 'approve_once' },
+  ]);
+  const shown = () => screen.getAllByTestId('card-grant').map((b) => [b.dataset.grant, b.textContent, b.dataset.primary === 'true']);
+
+  it('위임장 없음: [승인] 은 「위임장 만들고 더하기」 이름, 주 버튼 하나, 거절은 맨 끝', () => {
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny']) })} deps={deps()} fallback={null} />);
+    expect(shown()).toEqual([
+      ['approve', 'Start a mandate on this thread and add', true],
+      ['approve_once', 'Merge just this once', false],
+      ['decline', 'Decline', false],
+    ]);
+  });
+
+  it('위임장 살아 있음: 「이 위임장 동안」 이 주 버튼', () => {
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_mandate', 'deny']) })} deps={deps()} fallback={null} />);
+    expect(shown()[0]).toEqual(['approve', 'For this mandate', true]);
+    expect(shown().filter((r) => r[2])).toHaveLength(1);
+  });
+
+  it('위임장 끝남·CI 카드: [이번 한 번 머지] 가 주 버튼으로 올라온다', () => {
+    render(<CardUi ui={ended} origin="server_grant" message={msg({ meta: mergeMeta(['deny']) })} deps={deps()} fallback={null} />);
+    expect(shown()).toEqual([
+      ['approve_once', 'Merge just this once', true],
+      ['decline', 'Decline', false],
+    ]);
+  });
+
+  it('409 mandate_unavailable → 까닭 한 줄, 모르는 코드는 코드를 적는다, 이미 정해진 카드는 줄 없음', async () => {
+    for (const [code, want] of [
+      ['mandate_unavailable', /mandate has ended/],
+      ['weird_code', /Couldn't decide: weird_code/],
+      ['already_decided', null],
+    ] as const) {
+      const d = deps();
+      (d.answerAsk as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ status: 409, code } as never);
+      render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny']) })} deps={d} fallback={null} />);
+      await act(async () => { fireEvent.click(screen.getAllByTestId('card-grant')[0]!); });
+      expect(d.answerAsk).toHaveBeenCalledWith(expect.any(String), 'approve_new_mandate', expect.any(String));
+      const line = screen.queryByTestId('card-press-rejected');
+      if (want) expect(line?.textContent).toMatch(want);
+      else expect(line).toBeNull();
+      cleanup();
+    }
+  });
+
+  it('글 「승인」 으로 닫힌 카드: 무엇을 허락했는지·누가·글로', () => {
+    useActiveStore.setState({ accounts: { 'owner-1': { handle: 'owner' } } } as never);
+    const meta = mergeMeta(['approve_new_mandate', 'deny'], {
+      answeredWith: 'approve_once', answeredBy: 'owner-1', answeredAt: '2026-01-01T04:26:00Z', answeredVia: 'chat',
+    });
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta })} deps={deps()} fallback={null} />);
+    const status = screen.getByTestId('card-status').textContent ?? '';
+    expect(status).toContain('Allowed just this once');
+    expect(status).toContain('owner');
+    expect(status).toContain('in chat');
+    expect(status).not.toContain('Answered in text');
+  });
+
+  it('n1: 409 mandate_unavailable 뒤 standing 버튼은 보조로, [이번 한 번 머지] 가 주 버튼 — 순서는 그대로, meta 가 다시 오면 풀린다', async () => {
+    const d = deps();
+    (d.answerAsk as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ status: 409, code: 'mandate_unavailable' } as never);
+    const m = msg({ meta: mergeMeta(['approve_new_mandate', 'deny']) });
+    const { rerender } = render(<CardUi ui={full} origin="server_grant" message={m} deps={d} fallback={null} />);
+    await act(async () => { fireEvent.click(screen.getAllByTestId('card-grant')[0]!); });
+    expect(shown()).toEqual([
+      ['approve', 'Start a mandate on this thread and add', false],
+      ['approve_once', 'Merge just this once', true],
+      ['decline', 'Decline', false],
+    ]);
+    // 같은 meta 로 다시 그려도 유지된다
+    rerender(<CardUi ui={full} origin="server_grant" message={m} deps={d} fallback={null} />);
+    expect(shown()[1]).toEqual(['approve_once', 'Merge just this once', true]);
+    // 카드 meta 가 다시 오면(새 객체) 처음 상태로
+    rerender(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny']) })} deps={d} fallback={null} />);
+    expect(shown()[0]).toEqual(['approve', 'Start a mandate on this thread and add', true]);
+    expect(shown().filter((r) => r[2])).toHaveLength(1);
+  });
+
+  it('n1: 다른 거절 코드(mandate_line_failed)는 주 버튼을 바꾸지 않는다', async () => {
+    const d = deps();
+    (d.answerAsk as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ status: 409, code: 'mandate_line_failed' } as never);
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_mandate', 'deny']) })} deps={d} fallback={null} />);
+    await act(async () => { fireEvent.click(screen.getAllByTestId('card-grant')[0]!); });
+    expect(shown()[0]).toEqual(['approve', 'For this mandate', true]);
+  });
+
+  it('n2: 닫힌 카드에서 고른 버튼에 ✓ — 글 승인(approve_once)·standing 답', () => {
+    useActiveStore.setState({ accounts: { 'owner-1': { handle: 'owner' } } } as never);
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny'], {
+      answeredWith: 'approve_once', answeredBy: 'owner-1', answeredAt: '2026-01-01T04:26:00Z', answeredVia: 'chat',
+    }) })} deps={deps()} fallback={null} />);
+    const chosen = screen.getAllByTestId('card-grant').filter((b) => b.dataset.chosen === 'true');
+    expect(chosen.map((b) => b.dataset.grant)).toEqual(['approve_once']);
+    expect(chosen[0]!.textContent).toBe('✓Merge just this once (selected)');
+    // n5: ✓ 는 aria-hidden, 고름은 sr-only 글로 들린다
+    expect(within(chosen[0]!).getByTestId('card-grant-chosen-sr').className).toContain('sr-only');
+    expect(chosen[0]!.hasAttribute('disabled')).toBe(true);
+    cleanup();
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny'], { answeredWith: 'approve_new_mandate' }) })} deps={deps()} fallback={null} />);
+    expect(screen.getAllByTestId('card-grant').filter((b) => b.dataset.chosen === 'true').map((b) => b.dataset.grant)).toEqual(['approve']);
+  });
+
+  it('B3: 서버 안내 칸 — 글 승인 = 이번 한 번 · 위임장 끝남 · 만들 수 없음, 열린 카드에만', () => {
+    const withNotes = (notes: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
+      const m = mergeMeta(['approve_new_mandate', 'deny'], extra);
+      return { ...m, permissionRequest: { ...m.permissionRequest, ...notes } };
+    };
+    const hints = () => screen.queryAllByTestId('card-grant-hint').map((p) => p.textContent);
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: withNotes({ chatApproves: 'approve_once', standingNote: 'mandate_ended' }) })} deps={deps()} fallback={null} />);
+    expect(hints()).toEqual([
+      "This thread's mandate has ended — [Start a mandate on this thread and add] starts a new one",
+      'Replying "approve" in this thread = [Merge just this once]',
+    ]);
+    // 결정 줄 아래 전체 폭
+    const box = screen.getByTestId('card-grant-hints');
+    expect(box.className).toContain('basis-full');
+    expect(box.parentElement!.dataset.testid).toBe('card-grant-row');
+    cleanup();
+    render(<CardUi ui={ended} origin="server_grant" message={msg({ meta: { ...withNotes({ chatApproves: 'approve_once', standingNote: 'thread_closed' }), ask: mergeMeta(['deny']).ask } })} deps={deps()} fallback={null} />);
+    expect(hints()[0]).toBe("A mandate can't be started on this thread — only this once can be decided");
+    cleanup();
+    // 칸이 없거나 모르는 값이면 줄 없음
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: withNotes({ chatApproves: 'approve_new_mandate', standingNote: 'x' }) })} deps={deps()} fallback={null} />);
+    expect(screen.queryByTestId('card-grant-hints')).toBeNull();
+    cleanup();
+    // 닫힌 카드에는 안내가 없다
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: withNotes({ chatApproves: 'approve_once' }, { answeredWith: 'approve_once' }) })} deps={deps()} fallback={null} />);
+    expect(screen.queryByTestId('card-grant-hints')).toBeNull();
+  });
+
+  it('n2: 열린 카드에는 ✓ 가 없다', () => {
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny']) })} deps={deps()} fallback={null} />);
+    expect(screen.getAllByTestId('card-grant').some((b) => b.dataset.chosen === 'true')).toBe(false);
+  });
+
+  it('n3: 거절 까닭은 버튼 칸이 아니라 결정 줄 아래 전체 폭(basis-full)에', async () => {
+    const d = deps();
+    (d.answerAsk as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ status: 409, code: 'mandate_unavailable' } as never);
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny']) })} deps={d} fallback={null} />);
+    await act(async () => { fireEvent.click(screen.getAllByTestId('card-grant')[0]!); });
+    const line = screen.getByTestId('card-press-rejected');
+    const holder = line.parentElement!;
+    expect(holder.dataset.testid).toBe('card-grant-reason');
+    expect(holder.className).toContain('basis-full');
+    expect(holder.parentElement!.dataset.testid).toBe('card-grant-row');
+    // 버튼 칸 안에는 없다
+    for (const b of screen.getAllByTestId('card-grant')) expect(b.parentElement!.contains(line)).toBe(false);
+    // 다른 버튼을 누르면 줄이 지워진다
+    (d.approvePermissionOnce as ReturnType<typeof vi.fn>).mockReturnValueOnce(new Promise(() => {}));
+    await act(async () => { fireEvent.click(screen.getAllByTestId('card-grant')[1]!); });
+    expect(screen.queryByTestId('card-press-rejected')).toBeNull();
+  });
+
+  it('n4: 글 승인 줄 — 누구도 시각도 없으면 꼬리 「 · 」 칸이 없다', () => {
+    render(<CardUi ui={full} origin="server_grant" message={msg({ meta: mergeMeta(['approve_new_mandate', 'deny'], {
+      answeredWith: 'approve_once', answeredVia: 'chat',
+    }) })} deps={deps()} fallback={null} />);
+    const status = screen.getByTestId('card-status');
+    expect(status.textContent).toBe('✓Allowed just this once');
+    expect(screen.queryByTestId('card-status-tail')).toBeNull();
+  });
+
+  it('① [다시 승인] 도 보내는 standing 선택지 이름을 쓴다(만료 카드)', () => {
+    const re = tree([
+      { id: 'root', component: 'Column', children: ['re'] },
+      { id: 're', component: 'GrantButton', grant: 'reapprove' },
+    ]);
+    render(<CardUi ui={re} origin="server_grant" message={msg({ meta: mergeMeta(['approve_mandate', 'deny']) })} deps={deps()} fallback={null} />);
+    expect(shown()).toEqual([['reapprove', 'For this mandate', true]]);
+    cleanup();
+    // 옛 `approve` 선택지뿐이면 일반 이름 그대로
+    render(<CardUi ui={re} origin="server_grant" message={msg({ meta: mergeMeta(['approve', 'deny']) })} deps={deps()} fallback={null} />);
+    expect(shown()).toEqual([['reapprove', 'Approve again', true]]);
   });
 });

@@ -1,7 +1,7 @@
 //! 마이그레이션 실행기(`migrate.rs`, S5.4 M1)가 TS `migrate.ts` 와 같이 도는지 실제 Postgres 로 본다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 //! 시험마다 새 스키마를 만들어 `search_path` 로 가둔다 — 진짜 `schema_migrations` 는 건드리지 않는다.
-//! advisory 잠금은 DB 단위라 이 파일의 시험이 병렬로 돌면 서로의 잠금을 본다 — 시험마다 [`serial`] 로 한 줄로 세운다.
+//! advisory 잠금은 DB 단위다 — 시험마다 DB 가 따로라(`scripts/db-test-runner.sh`) 이웃 시험의 잠금을 보지 않는다.
 use harkroom_server::migrate::{self, MIGRATION_LOCK_KEY};
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{ConnectOptions, PgConnection};
@@ -37,27 +37,6 @@ async fn names(c: &mut PgConnection) -> Vec<String> {
 
 fn quiet(_: &str) {}
 
-/// 이 파일의 시험을 한 줄로 세운다. 실행기 키와 다른 advisory 키를 이 연결이 쥐고, 연결이 닫히면(시험 끝) 풀린다.
-/// 없으면 한 시험이 쥔 실행기 잠금을 다른 시험이 「잠금이 안 풀렸다」·「바로 적용됐다」로 잘못 읽는다.
-async fn serial(url: &str) -> PgConnection {
-    let mut c = PgConnectOptions::from_str(url)
-        .unwrap()
-        .connect()
-        .await
-        .unwrap();
-    // 막는 `pg_advisory_lock` 으로 기다리면 그 문장이 열린 스냅숏이 되어 `create index concurrently` 시험이 그것을
-    // 기다린다(교착). 실행기와 같이 try 로 두드린다.
-    while !sqlx::query_scalar::<_, bool>("select pg_try_advisory_lock($1)")
-        .bind(0x6d69_6774_6573_7473_i64)
-        .fetch_one(&mut c)
-        .await
-        .unwrap()
-    {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    c
-}
-
 macro_rules! db_url {
     () => {
         match std::env::var("HARKROOM_TEST_DATABASE_URL") {
@@ -73,7 +52,6 @@ macro_rules! db_url {
 #[tokio::test]
 async fn applies_pending_in_order_and_records_rows() {
     let url = db_url!();
-    let _serial = serial(&url).await;
     let (opts, _) = fresh(&url).await;
     let mut c = opts.connect().await.unwrap();
     // 일부러 뒤섞어 넘긴다 — 이름 순으로 돌아야 002 가 001 의 표에 넣을 수 있다.
@@ -124,7 +102,6 @@ async fn applies_pending_in_order_and_records_rows() {
 #[tokio::test]
 async fn skips_already_applied_and_rolls_back_failures() {
     let url = db_url!();
-    let _serial = serial(&url).await;
     let (opts, _) = fresh(&url).await;
     let mut c = opts.connect().await.unwrap();
     let first = [("001_a.sql", "create table t (x int);")];
@@ -161,7 +138,6 @@ async fn skips_already_applied_and_rolls_back_failures() {
 #[tokio::test]
 async fn no_transaction_file_runs_outside_a_transaction() {
     let url = db_url!();
-    let _serial = serial(&url).await;
     let (opts, _) = fresh(&url).await;
     let mut c = opts.connect().await.unwrap();
     // `create index concurrently` 는 트랜잭션 블록 안(여러 문장 한 질의 포함)에서 거절된다 — 통과하면 밖에서 돈 것이다.
@@ -198,7 +174,6 @@ async fn no_transaction_file_runs_outside_a_transaction() {
 #[tokio::test]
 async fn waits_for_ts_runner_lock_then_runs_serially() {
     let url = db_url!();
-    let _serial = serial(&url).await;
     let (opts, schema) = fresh(&url).await;
     let mut holder = opts.connect().await.unwrap();
     sqlx::query("select pg_advisory_lock($1)")

@@ -67,6 +67,24 @@ async fn operator(pool: &PgPool, name: &str, owner: &Account) -> String {
     .unwrap()
 }
 
+/// 그 에이전트를 그 기기에 배정한다(에이전트당 한 줄 — 있으면 옮긴다).
+async fn assign(pool: &PgPool, agent: &Account, operator_id: &str, by: &Account) {
+    sqlx::query("delete from agent_assignment where agent_id = $1::uuid")
+        .bind(&agent.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into agent_assignment (agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $3::uuid)",
+    )
+    .bind(&agent.id)
+    .bind(operator_id)
+    .bind(&by.id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 fn session() -> Auth {
     Auth {
         via: Some(Via::Session),
@@ -223,7 +241,7 @@ async fn exec_credential_writes_and_permissions() {
             &pool,
             &member,
             &s,
-            &pool_input("xr-pool-dead", &dead_op, "codex", "main")
+            &pool_input("xr-pool-dead", &dead_op, "claude-code", "main")
         )
         .await,
         Err(ComboError::Forbidden)
@@ -259,6 +277,42 @@ async fn exec_credential_writes_and_permissions() {
     xc::allow_add(&pool, &member, &s, &bot.id, &key)
         .await
         .unwrap();
+    // 한 번도 설정하지 않은 에이전트의 첫 넣기 — 그때까지 돌던 로컬 줄이 맨 앞(기본)에 같이 들어가고 새 줄은 그 뒤에 선다.
+    let (configured, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
+    assert!(configured);
+    let seeded: Vec<(String, i64, bool)> = rows
+        .iter()
+        .map(|r| {
+            (
+                r["id"].as_str().unwrap().to_owned(),
+                r["position"].as_i64().unwrap(),
+                r["isDefault"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seeded,
+        vec![(local.clone(), 0, true), (key.clone(), 1, false)]
+    );
+    // 기본 줄을 빼면 기본이 비고(빼기는 기본을 옮기지 않는다), 다음 넣기가 맨 앞 줄을 기본으로 세운다. 로컬은 다시 안 들어온다.
+    xc::allow_remove(&pool, &member, &s, &bot.id, &local)
+        .await
+        .unwrap();
+    let (_, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["isDefault"], false);
+    // 풀 줄은 그 에이전트가 배정된 기기의 것만 넣는다 — 배정 전이거나 다른 기기에 배정돼 있으면 Forbidden.
+    assert!(matches!(
+        xc::allow_add(&pool, &member, &s, &bot.id, &pool_cred).await,
+        Err(ComboError::Forbidden)
+    ));
+    let spare_op = operator(&pool, "xr-spare-op", &member).await;
+    assign(&pool, &bot, &spare_op, &member).await;
+    assert!(matches!(
+        xc::allow_add(&pool, &member, &s, &bot.id, &pool_cred).await,
+        Err(ComboError::Forbidden)
+    ));
+    assign(&pool, &bot, &member_op, &member).await;
     xc::allow_add(&pool, &member, &s, &bot.id, &pool_cred)
         .await
         .unwrap();
@@ -268,6 +322,17 @@ async fn exec_credential_writes_and_permissions() {
     let (configured, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
     assert!(configured);
     assert_eq!(rows.len(), 2);
+    assert_eq!(by_name(&rows, "xr-pool")["usable"], true);
+    // 기본이 비어 있던 목록 — 넣은 줄이 아니라 맨 앞 줄(키)이 기본이 됐다. 거절된 넣기들은 아무것도 바꾸지 않았다.
+    assert_eq!(by_name(&rows, "xr-key")["isDefault"], true);
+    assert_eq!(by_name(&rows, "xr-pool")["isDefault"], false);
+    // 배정이 다른 기기로 옮겨 가면 남은 풀 줄은 못 쓰는 줄로 보인다(줄은 남는다). 돌아오면 다시 쓸 수 있다.
+    assign(&pool, &bot, &spare_op, &member).await;
+    let (_, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(by_name(&rows, "xr-pool")["usable"], false);
+    assert_eq!(by_name(&rows, "xr-key")["usable"], true);
+    assign(&pool, &bot, &member_op, &member).await;
 
     // ⑥ 기본 — 허용 목록에 있는 줄만, 에이전트당 하나.
     assert!(matches!(
@@ -292,6 +357,72 @@ async fn exec_credential_writes_and_permissions() {
         xc::set_default(&pool, &admin, &s, &bot.id, &key).await,
         Err(ComboError::Forbidden)
     ));
+
+    // ⑥′ 순서 — 넣은 줄은 맨 뒤에 서고, 기본으로 정한 줄이 맨 앞(0)이다. 목록은 그 순서로 나온다.
+    let order = |rows: &[Value]| -> Vec<(String, i64, bool)> {
+        rows.iter()
+            .map(|r| {
+                (
+                    r["id"].as_str().unwrap().to_owned(),
+                    r["position"].as_i64().unwrap(),
+                    r["isDefault"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let (_, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
+    assert_eq!(
+        order(&rows),
+        vec![(pool_cred.clone(), 0, true), (key.clone(), 1, false)]
+    );
+    // 순서를 통째로 바꾸면 맨 앞 줄이 기본이 된다(기본은 여전히 하나).
+    xc::set_order(
+        &pool,
+        &member,
+        &s,
+        &bot.id,
+        &[key.clone(), pool_cred.clone()],
+    )
+    .await
+    .unwrap();
+    let (_, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
+    assert_eq!(
+        order(&rows),
+        vec![(key.clone(), 0, true), (pool_cred.clone(), 1, false)]
+    );
+    // 목록의 줄 전부가 아니면(빠짐·목록 밖 줄) 거절하고 아무것도 바꾸지 않는다.
+    for bad in [vec![key.clone()], vec![key.clone(), local.clone()]] {
+        assert!(matches!(
+            xc::set_order(&pool, &member, &s, &bot.id, &bad).await,
+            Err(ComboError::Invalid("credentialIds"))
+        ));
+    }
+    // 소유자가 아닌 사람(관리자여도)은 못 바꾼다.
+    assert!(matches!(
+        xc::set_order(
+            &pool,
+            &admin,
+            &s,
+            &bot.id,
+            &[pool_cred.clone(), key.clone()]
+        )
+        .await,
+        Err(ComboError::Forbidden)
+    ));
+    let (_, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
+    assert_eq!(
+        order(&rows),
+        vec![(key.clone(), 0, true), (pool_cred.clone(), 1, false)]
+    );
+    // 기본 정하기는 그 줄을 맨 앞으로 옮긴다 — 뒤 시험이 기대는 상태(풀 줄이 기본)로 되돌린다.
+    xc::set_default(&pool, &member, &s, &bot.id, &pool_cred)
+        .await
+        .unwrap();
+    let (_, rows) = xc::list_allowed(&pool, &member, &s, &bot.id).await.unwrap();
+    assert_eq!(
+        order(&rows),
+        vec![(pool_cred.clone(), 0, true), (key.clone(), 1, false)]
+    );
 
     // ⑦ 못 쓰는 줄은 목록에 남고 `usable: false` 다 — 비밀이 지워진 키 줄, 폐기된 오퍼레이터의 풀 줄.
     sqlx::query("delete from secret where id = $1::uuid")
@@ -342,6 +473,8 @@ async fn exec_credential_writes_and_permissions() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["kind"], "local");
     assert_eq!(rows[0]["usable"], true);
+    // 설정했다가 비운 목록에 넣는 첫 줄도 기본이 된다.
+    assert_eq!(rows[0]["isDefault"], true);
     xc::allow_remove(&pool, &member, &s, &bot.id, &local)
         .await
         .unwrap();
@@ -464,13 +597,17 @@ async fn operator_reported_pools_become_pool_rows() {
         .await
         .unwrap();
     assert!(!configured && rows.is_empty());
+    assign(&pool, &own_bot, &dev, &owner).await;
     xc::allow_add(&pool, &owner, &s, &own_bot.id, &made[0])
         .await
         .unwrap();
     let (configured, rows) = xc::list_allowed(&pool, &owner, &s, &own_bot.id)
         .await
         .unwrap();
-    assert!(configured && rows.len() == 1);
+    // 첫 넣기라 로컬 줄이 맨 앞(기본)에 같이 들어갔다.
+    assert!(configured && rows.len() == 2);
+    assert_eq!(rows[0]["kind"], "local");
+    assert_eq!(rows[0]["isDefault"], true);
     // 로컬 줄은 지금처럼 에이전트 주인이면 넣는다.
     xc::allow_add(&pool, &other, &s, &other_bot.id, &local_id(&pool).await)
         .await
@@ -539,4 +676,99 @@ async fn operator_reported_pools_become_pool_rows() {
         .unwrap()
         .is_empty()
     );
+}
+
+#[tokio::test]
+async fn pool_row_rename_is_operator_owner_only() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let s = session();
+    let owner = mk(&pool, "xn-owner", "human", "member").await;
+    let other = mk(&pool, "xn-other", "human", "member").await;
+    let admin = mk(&pool, "xn-admin", "human", "admin").await;
+    let bot = agent(&pool, "xn-bot", &owner).await;
+    let dev = operator(&pool, "xn-dev", &owner).await;
+    let row = xc::create_credential(
+        &pool,
+        &owner,
+        &s,
+        &pool_input("xn-auto", &dev, "claude-code", "team"),
+    )
+    .await
+    .unwrap();
+    xc::create_credential(
+        &pool,
+        &owner,
+        &s,
+        &pool_input("xn-taken", &dev, "claude-code", "side"),
+    )
+    .await
+    .unwrap();
+    assign(&pool, &bot, &dev, &owner).await;
+    xc::allow_add(&pool, &owner, &s, &bot.id, &row)
+        .await
+        .unwrap();
+
+    // 남·관리자·에이전트는 못 바꾼다 — 줄이 있으면 Forbidden.
+    for who in [&other, &admin] {
+        assert!(matches!(
+            xc::rename_credential(&pool, who, &s, &row, "xn-stolen").await,
+            Err(ComboError::Forbidden)
+        ));
+    }
+    assert!(matches!(
+        xc::rename_credential(&pool, &bot, &s, &row, "xn-stolen").await,
+        Err(ComboError::Forbidden)
+    ));
+    // 로컬 줄은 주인도 못 바꾼다.
+    assert!(matches!(
+        xc::rename_credential(&pool, &owner, &s, &local_id(&pool).await, "xn-local").await,
+        Err(ComboError::Forbidden)
+    ));
+    // 없는 줄 · uuid 아님.
+    assert!(matches!(
+        xc::rename_credential(
+            &pool,
+            &owner,
+            &s,
+            "00000000-0000-4000-8000-000000000000",
+            "x"
+        )
+        .await,
+        Err(ComboError::NotFound)
+    ));
+    assert!(matches!(
+        xc::rename_credential(&pool, &owner, &s, "nope", "x").await,
+        Err(ComboError::Invalid(_))
+    ));
+    // 겹치는 이름은 Conflict.
+    assert!(matches!(
+        xc::rename_credential(&pool, &owner, &s, &row, "xn-taken").await,
+        Err(ComboError::Conflict)
+    ));
+
+    // 주인은 바꾼다 — 이름만 바뀌고 풀·허용 목록은 그대로다.
+    xc::rename_credential(&pool, &owner, &s, &row, "xn-회사 풀")
+        .await
+        .unwrap();
+    let rows = xc::list_credentials(&pool, &owner, &s).await.unwrap();
+    let r = by_name(&rows, "xn-회사 풀");
+    assert_eq!(r["id"], row.as_str());
+    assert_eq!(r["poolName"], "team");
+    assert_eq!(r["operatorId"], dev.as_str());
+    let (_, allowed) = xc::list_allowed(&pool, &owner, &s, &bot.id).await.unwrap();
+    assert!(allowed.iter().any(|a| a["id"] == row.as_str()));
+    // 바꾼 이름이 남은 오퍼레이터가 다시 올려도 새 줄이 서지 않는다((오퍼레이터, 하네스, 풀)로 묶인다).
+    let again = harkroom_server::core::operator_pools::record(
+        &pool,
+        &dev,
+        &[("claude-code".into(), "team".into())],
+        harkroom_server::core::operator_pools::MAX_OPERATOR_POOL_ROWS,
+    )
+    .await
+    .unwrap();
+    assert!(again.is_empty());
 }

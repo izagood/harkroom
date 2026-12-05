@@ -3,7 +3,9 @@
 //! - 시각은 워크스페이스 설정(`workspace_profile.memory_cleanup_*`). 그 시각부터 [`SPREAD_SECS`] 안에서 에이전트마다 흩는다.
 //! - 넣기는 설정 시각 뒤 [`PRODUCE_SECS`] 안에만 한다(서버가 잠깐 내려가 있어도 그날을 잃지 않는다). (에이전트, 종류, 날짜) 유일 키라 하루 한 번이다.
 //! - 꺼져 있던 에이전트: 회차가 24시간 동안 대기한다. 그 사이 접속하면 한 번 집는다. 넘기면 닫히고 다음 날 것이 선다 — 쌓이지 않는다.
-//! - 건너뛰기: 지난 정리 뒤 기억 쓰기가 없고 정리 신호도 없으면 넣지 않는다.
+//! - 건너뛰기: 정리 신호가 없고, 지난 정리 뒤 쓴(새로 만들거나 고친) 기억이 [`DAILY_WRITES`]개보다 적으면 넣지 않는다.
+//!   쓴 것이 하나라도 있고 지난 정리가 [`DAILY_STALE_DAYS`]일 넘었으면 넣는다 — 적게 쓰는 에이전트도 한 주에 한 번은 본다.
+//!   기준은 「끝난 정리」 뒤라 건너뛴 날의 쓰기는 다음 날로 쌓인다(잃지 않는다).
 //! - 다른 백그라운드(증류·구조 정리)의 전역 스위치·하루 상한은 보지 않는다.
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -14,7 +16,20 @@ pub const SPREAD_SECS: i32 = 2 * 60 * 60;
 pub const PRODUCE_SECS: i32 = 4 * 60 * 60;
 pub const LARGE_CHARS: i32 = 5000;
 pub const UNDESCRIBED: i32 = 5;
+/// 이름 판정(pgvector 없는 테넌트) — 짝 수 문턱.
 pub const SIMILAR_PAIRS: usize = 10;
+/// 본문 임베딩 판정(pgvector 테넌트) — `memory_new_nearest`(228) 의 코사인 유사도 문턱. 분석(12-04, 근사): 새 기억의 최고
+/// 유사도 중앙값 0.665·p90 0.768, 합친 쌍 중앙값 0.645·최대 0.8 미만. 유사도만으로는 「같은 것」과 「같은 영역」이 갈리지 않아
+/// 문턱을 분포의 꼬리(새 기억의 약 6%)에 둔다 — 정리 회차 한 번이 약 12만 토큰이라 오탐을 줄이는 쪽을 고른다.
+pub const NEAR_SIMILARITY: f32 = 0.8;
+/// 지난 정리 뒤 [`NEAR_SIMILARITY`] 넘는 새 짝(둘 다 살아 있음)이 이만큼이면 띄운다. 짝 하나도 합칠 거리가 분명하다.
+pub const NEAR_PAIRS: i64 = 1;
+/// 「daily」 까닭의 문턱 — 지난 정리 뒤 쓴 기억(core 빼고, slug 하나는 한 번) 수. 분석(12-04): 회차 65%(54/83)가
+/// 아무것도 안 고치고 끝났다(회차당 약 12만 토큰) — 쓰기 한 번으로도 뜨던 까닭이 대부분이었다. 합치기·요약 채우기는
+/// 새 기억이 여럿 쌓여야 할 거리가 생긴다.
+pub const DAILY_WRITES: i32 = 5;
+/// 쓴 것이 [`DAILY_WRITES`] 보다 적어도 지난 정리가 이만큼 지났으면 넣는다.
+pub const DAILY_STALE_DAYS: i32 = 7;
 const NAME_SIMILARITY: f64 = 0.6;
 
 pub const MEMORY_DAILY_PRIVILEGES: &[(&str, &str)] = &[
@@ -37,13 +52,34 @@ const SLOT_SQL: &str = "with w as (select memory_cleanup_time as t, memory_clean
      select day::text, extract(epoch from at)::float8 from s \
       where now() >= at and now() < at + make_interval(secs => $1) order by at desc limit 1";
 
-type Candidate = (String, i32, i32, i32, i32, i32, bool, Vec<String>);
+/// 계정마다 지난 정리 뒤 새로 생긴 가까운 짝 수 — 둘 다 보관 안 됨. 검수 표(228)는 새 기억이 처음 임베딩될 때 한 줄씩 생긴다.
+const NEAR_SQL: &str = "select n.account_id::text, count(distinct (n.slug, n.nearest_slug))::bigint \
+     from memory_new_nearest n \
+     join agent_memory a on a.account_id = n.account_id and a.slug = n.slug and a.archived_at is null \
+     join agent_memory b on b.account_id = n.account_id and b.slug = n.nearest_slug and b.archived_at is null \
+     where n.similarity >= $1 \
+       and n.created_at > coalesce((select max(j.finished_at) from bg_job j \
+            where j.account_id = n.account_id and j.kind = 'cleanup' and j.status = 'done'), '-infinity'::timestamptz) \
+     group by n.account_id";
+
+/// 비슷한 짝 판정 — 조각 표(pgvector)가 있으면 본문 임베딩, 없으면 이름.
+#[derive(Debug, Clone, Default)]
+pub enum Similar {
+    /// 계정 id → 지난 정리 뒤 가까운 짝 수.
+    Embedding(std::collections::HashMap<String, i64>),
+    #[default]
+    Names,
+}
+
+/// (계정, core 길이, 활성 수, journal 수, 긴 것 수, 요약 없는 것 수, 지난 정리 뒤 쓴 기억 수, 지난 정리가 오래됐나, slug 들).
+type Candidate = (String, i32, i32, i32, i32, i32, i32, bool, Vec<String>);
 
 const CANDIDATES_SQL: &str = "select a.id::text, \
        coalesce((select char_length(value) from agent_memory where account_id = a.id and slug = 'core'), 0)::int, \
        m.active, m.journals, m.large, m.undescribed, \
-       exists (select 1 from agent_memory x where x.account_id = a.id and x.updated_at > l.at) \
-         or exists (select 1 from agent_memory_revision r where r.account_id = a.id and r.replaced_at > l.at) as dirty, \
+       (select count(*) from (select x.slug from agent_memory x where x.account_id = a.id and x.slug <> 'core' and x.updated_at > l.at \
+          union select r.slug from agent_memory_revision r where r.account_id = a.id and r.slug <> 'core' and r.replaced_at > l.at) w)::int as writes, \
+       l.at < now() - make_interval(days => $3) as stale, \
        m.slugs \
      from account a \
      join agent_config ac on ac.account_id = a.id and ac.harness = $1 and ac.memory_cleanup_on \
@@ -90,8 +126,8 @@ fn similar_pairs(slugs: &[String]) -> usize {
 }
 
 /// 정리를 띄울 까닭 — 비면 그날은 띄우지 않는다.
-fn reasons(c: &Candidate) -> Vec<&'static str> {
-    let (_, core, active, journals, large, undescribed, dirty, slugs) = c;
+fn reasons(c: &Candidate, similar: &Similar) -> Vec<&'static str> {
+    let (_, core, active, journals, large, undescribed, writes, stale, slugs) = c;
     // 앞 세 신호는 옛 정리 생산자와 같은 판정.
     let mut r = super::bg_produce::cleanup_reasons(*core, *active, *journals, true);
     if *large > 0 {
@@ -100,10 +136,15 @@ fn reasons(c: &Candidate) -> Vec<&'static str> {
     if *undescribed >= UNDESCRIBED {
         r.push("undescribed_items");
     }
-    if similar_pairs(slugs) >= SIMILAR_PAIRS {
+    let near = match similar {
+        Similar::Embedding(m) => m.get(&c.0).copied().unwrap_or(0) >= NEAR_PAIRS,
+        Similar::Names => similar_pairs(slugs) >= SIMILAR_PAIRS,
+    };
+    if near {
         r.push("similar_pairs");
     }
-    if *dirty {
+    // 다른 신호가 있으면 그것만으로 띄운다 — 「daily」 는 다른 까닭이 없을 때 쓴 기억이 쌓였는지만 본다.
+    if *writes >= DAILY_WRITES || (*writes > 0 && *stale) {
         r.push("daily");
     }
     r
@@ -126,11 +167,13 @@ pub async fn produce_for(pool: &PgPool, day: &str, at_epoch: f64) -> Result<u64,
     let rows: Vec<Candidate> = sqlx::query_as(CANDIDATES_SQL)
         .bind(super::bg_produce::BG_HARNESS)
         .bind(LARGE_CHARS)
+        .bind(DAILY_STALE_DAYS)
         .fetch_all(pool)
         .await?;
+    let similar = similar_mode(pool).await;
     let mut n = 0;
     for c in &rows {
-        let r = reasons(c);
+        let r = reasons(c, &similar);
         if r.is_empty() {
             continue;
         }
@@ -145,6 +188,25 @@ pub async fn produce_for(pool: &PgPool, day: &str, at_epoch: f64) -> Result<u64,
             .rows_affected();
     }
     Ok(n)
+}
+
+/// 조각 표가 있으면 임베딩 판정. 표가 있는데 검수 표를 못 읽으면(권한·질의 오류) 이름으로 돌아간다 — 신호 하나 때문에
+/// 그날 회차 전체를 잃지 않는다.
+async fn similar_mode(pool: &PgPool) -> Similar {
+    if !matches!(super::memory_embed::table_exists(pool).await, Ok(true)) {
+        return Similar::Names;
+    }
+    match sqlx::query_as::<_, (String, i64)>(NEAR_SQL)
+        .bind(NEAR_SIMILARITY)
+        .fetch_all(pool)
+        .await
+    {
+        Ok(rows) => Similar::Embedding(rows.into_iter().collect()),
+        Err(e) => {
+            eprintln!("loop memory.daily: near pairs unavailable, using names: {e}");
+            Similar::Names
+        }
+    }
 }
 
 /// 10분마다 문지기(`memory.daily`) 아래서.
@@ -176,26 +238,61 @@ pub fn spawn(gate: PgPool, pool: PgPool) -> tokio::task::JoinHandle<()> {
 mod tests {
     use super::*;
 
-    fn c(dirty: bool) -> Candidate {
-        ("a".into(), 0, 1, 0, 0, 0, dirty, vec![])
+    fn reasons_n(c: &Candidate) -> Vec<&'static str> {
+        reasons(c, &Similar::Names)
+    }
+
+    /// pgvector 테넌트는 이름이 아니라 가까운 짝 수로 판정한다 — 이름이 닮아도 짝이 없으면 안 뜨고, 짝 하나면 뜬다.
+    #[test]
+    fn embedding_pairs_replace_names() {
+        let mut y = c(0, false);
+        y.8 = (0..5).map(|i| format!("mem/area/topic-name-{i}")).collect();
+        let none = Similar::Embedding(std::collections::HashMap::new());
+        assert!(reasons(&y, &none).is_empty());
+        let one = Similar::Embedding([("a".to_owned(), NEAR_PAIRS)].into());
+        assert_eq!(reasons(&c(0, false), &one), ["similar_pairs"]);
+        let other = Similar::Embedding([("b".to_owned(), 3)].into());
+        assert!(reasons(&c(0, false), &other).is_empty());
+        assert!((NEAR_SIMILARITY - 0.8).abs() < f32::EPSILON);
+    }
+
+    fn c(writes: i32, stale: bool) -> Candidate {
+        ("a".into(), 0, 1, 0, 0, 0, writes, stale, vec![])
     }
 
     #[test]
     fn nothing_to_do_means_no_run() {
-        assert!(reasons(&c(false)).is_empty());
-        assert_eq!(reasons(&c(true)), ["daily"]);
+        assert!(reasons_n(&c(0, false)).is_empty());
+        assert!(reasons_n(&c(0, true)).is_empty());
+        // 쓰기 몇 번으로는 띄우지 않는다 — 문턱에 닿거나 지난 정리가 오래됐을 때만.
+        assert!(reasons_n(&c(DAILY_WRITES - 1, false)).is_empty());
+        assert_eq!(reasons_n(&c(DAILY_WRITES, false)), ["daily"]);
+        assert_eq!(reasons_n(&c(1, true)), ["daily"]);
+        assert_eq!(DAILY_WRITES, 5);
+    }
+
+    /// 러너 정리 지시문의 「긴 기억」 문턱과 이 신호의 문턱이 같다 — 어긋나면 신호는 뜨는데 회차는 「한도 안」이라 둔다.
+    #[test]
+    fn large_threshold_matches_runner_prompt() {
+        let runner = include_str!("../../../harkroom-runner/src/memory_cache.rs");
+        assert!(
+            runner.contains(&format!(
+                "pub const LARGE_MEMORY_CHARS: u64 = {LARGE_CHARS};"
+            )),
+            "runner LARGE_MEMORY_CHARS != server LARGE_CHARS"
+        );
     }
 
     #[test]
     fn signals_run_without_writes() {
-        let mut x = c(false);
+        let mut x = c(0, false);
         x.4 = 1;
         x.5 = 5;
-        assert_eq!(reasons(&x), ["large_items", "undescribed_items"]);
+        assert_eq!(reasons_n(&x), ["large_items", "undescribed_items"]);
         x.5 = 4;
-        assert_eq!(reasons(&x), ["large_items"]);
-        let mut y = c(false);
-        y.7 = (0..5).map(|i| format!("mem/area/topic-name-{i}")).collect();
-        assert_eq!(reasons(&y), ["similar_pairs"]); // 5개 = 10짝
+        assert_eq!(reasons_n(&x), ["large_items"]);
+        let mut y = c(DAILY_WRITES - 1, false);
+        y.8 = (0..5).map(|i| format!("mem/area/topic-name-{i}")).collect();
+        assert_eq!(reasons_n(&y), ["similar_pairs"]); // 5개 = 10짝
     }
 }

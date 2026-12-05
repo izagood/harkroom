@@ -8,7 +8,7 @@
 //!   → 쓰기(두 축이 비면 지우기) → 시스템 줄 → `thread.agent_model.changed` → 감사 `thread.agent_model.set` → 200 `{ row }`.
 //! - 하네스 목록은 능력 스냅숏(`operator_capability`)만 본다 — **오퍼레이터 코어가 Rust 일 때만** TS 와 같은 답이라 `main.rs` 는 그때만 붙인다.
 use super::audience::audience_for;
-use super::mcp::model_options::{ASSIGNMENT_SQL, SNAPSHOT_FRESH_SEC, SNAPSHOT_SQL, models_in};
+use super::mcp::model_options::offered_models;
 use super::msg_post::{Origin, Outcome, PostBody, PostState, channel_is_dm, gate_sql, post_in_tx};
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err, json_ok};
@@ -65,7 +65,7 @@ pub(crate) const UPSERT_SQL: &str = "insert into thread_agent_model (thread_root
      values ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, 'human') \
      on conflict (thread_root_id, agent_id) do update set \
        harness = excluded.harness, model = excluded.model, effort = excluded.effort, \
-       set_by = excluded.set_by, set_by_kind = excluded.set_by_kind, combo_id = null, set_at = now()";
+       set_by = excluded.set_by, set_by_kind = excluded.set_by_kind, set_at = now()";
 /// TS `getThreadAgentModel` — `COLS`·`FROM` 과 `normalize`(setAt → `toISOString()` 꼴), 칸 순서 그대로.
 const ROW_SQL: &str = concat!(
     "select json_build_object(",
@@ -246,23 +246,14 @@ pub(crate) async fn check_offered(
     if model.is_none() && effort.is_none() {
         return Ok(Ok(()));
     }
-    let op: Option<String> = sqlx::query_scalar(ASSIGNMENT_SQL)
-        .bind(agent)
-        .fetch_optional(w)
-        .await?;
-    let Some(op) = op else { return Ok(Ok(())) };
     let cfg: Option<(Option<String>, Option<String>)> = sqlx::query_as(CFG_SQL)
         .bind(agent)
         .fetch_optional(w)
         .await?;
     let (harness, cfg_model) = cfg.unwrap_or((None, None));
     let harness = harness.unwrap_or_else(|| "claude-code".into());
-    let body: Option<Value> = sqlx::query_scalar(SNAPSHOT_SQL)
-        .bind(&op)
-        .bind(SNAPSHOT_FRESH_SEC)
-        .fetch_optional(w)
-        .await?;
-    let Some(models) = body.as_ref().and_then(|b| models_in(b, &harness)) else {
+    // MO5 — 턴을 받을 수 있는 기기 전부가 밝힌 목록의 교집합. 아는 기기가 없으면 막지 않는다(지금과 같다).
+    let Some(models) = offered_models(w, agent, &harness).await? else {
         return Ok(Ok(()));
     };
     Ok(offered_verdict(

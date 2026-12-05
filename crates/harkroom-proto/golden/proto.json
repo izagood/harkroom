@@ -108,6 +108,7 @@
    "combo_bad_answer",
    "wrong_channel",
    "credential_blocked",
+   "key_cap",
    "unknown"
   ]
  },
@@ -449,6 +450,16 @@
     "requestId": "q6",
     "slotGeneration": 0,
     "max": 1
+   },
+   {
+    "type": "account.pools",
+    "accountPools": {
+     "claude-code": [
+      "work",
+      "home"
+     ],
+     "codex": []
+    }
    },
    {
     "type": "runner.announce",

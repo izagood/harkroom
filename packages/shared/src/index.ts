@@ -1058,7 +1058,27 @@ export interface AttachmentArtifactRef {
   summary: string | null;
   /** 같은 글에 함께 붙은 표지 그림 첨부. 없으면 글 카드로만 그린다. */
   coverAttachmentId: string | null;
+  /**
+   * `inline` 이면 글 안 뷰어로 그린다(스크립트 없는 좁은 CSP 로 열린다). null·없음은 지금까지의 시안 카드다.
+   * 옛 서버(221 전)는 싣지 않는다.
+   */
+  display?: 'inline' | null;
+  /** 글 안 뷰어 높이 힌트(px, 120~720). 비면 {@link INLINE_VIEWER_DEFAULT_HEIGHT}. */
+  height?: number | null;
+  /**
+   * 글 안 뷰어 폭 힌트(px, 160~1600). 비면 앱의 기본 폭 640(칸이 좁으면 칸 폭). 글 칸보다 넓으면 앱이 글 칸 폭으로 줄인다.
+   * 옛 서버(222 전)는 싣지 않는다.
+   */
+  width?: number | null;
 }
+
+/** 글 안 뷰어 높이 힌트의 범위와 기본값(서버 `artifact.publish` 와 같은 값). */
+export const INLINE_VIEWER_MIN_HEIGHT = 120;
+export const INLINE_VIEWER_MAX_HEIGHT = 720;
+export const INLINE_VIEWER_DEFAULT_HEIGHT = 360;
+/** 글 안 뷰어 폭 힌트의 범위(서버 `artifact.publish` 와 같은 값). 상한은 저장 울타리일 뿐 — 그리는 상한은 글 칸 폭이다. */
+export const INLINE_VIEWER_MIN_WIDTH = 160;
+export const INLINE_VIEWER_MAX_WIDTH = 1600;
 
 /**
  * 채널 파일 색인의 한 줄(#232). `AttachmentRow` 에 "어느 메시지에서 왔는가"를 더한 것이다 —
@@ -1106,6 +1126,9 @@ export interface OpenAskLink {
 export function countsAsReply(kind: MessageRow['kind']): boolean {
   return kind !== 'progress' && kind !== 'wake';
 }
+
+/** 글의 칸 표지 값(`message.lane`, 마이그레이션 224의 check 와 같은 목록). */
+export type MessageLane = 'human' | 'work';
 
 export interface MessageRow {
   id: string;
@@ -1235,6 +1258,12 @@ export interface MessageRow {
    */
   unresolvedFailureCount: number | null;
   /**
+   * 그중 **자격 줄 때문에** 막힌 것의 수(s307 ④) — `failure.code` 가 `provider_lane` 이고 `laneCode` 가 자격 계열
+   * (`credential_blocked`·`wrong_channel`·`combo_*`)인 실패. 해소 규칙은 `unresolvedFailureCount` 와 같다.
+   * 사람이 자격 줄을 고치면 풀리는 막힘이라 따로 센다. **선택 필드다** — 이 칸을 모르는 옛 서버·픽스처는 없다로 읽는다.
+   */
+  credentialFailureCount?: number | null;
+  /**
    * 스레드의 **마지막 말**의 종류. `'progress'` 일 때만 '도는 중'일 수 있다 —
    * 실제로 도는지는 `lastAuthorId` 의 생존을 아는 클라이언트가 판정한다.
    */
@@ -1257,6 +1286,12 @@ export interface MessageRow {
   planProgress?: ThreadPlanProgress | null;
   /** 스레드 답을 채널에도 함께 올린다(#231). threadRootId 가 없으면 이 값은 항상 false 다. */
   alsoInChannel: boolean;
+  /**
+   * 글의 칸 표지(마이그레이션 224) — 채팅(사람 칸)과 작업 로그를 가른다. `human` 은 사람이 읽을 글, `work` 는 작업 로그.
+   * 표지 없는 글(이 칸이 생기기 전 글, 표지를 찍지 않는 판이 쓴 글)은 `null` 이고 옛 서버는 키가 없다 — 둘 다
+   * 「모른다」이니 화면은 지금 규칙 그대로 다룬다.
+   */
+  lane?: MessageLane | null;
   /**
    * 지워진 시각. **거의 언제나 `null` 이다** — 지워진 메시지는 목록·검색·링크에서 아예
    * 빠지기 때문이다. 예외가 하나 있고, 이 필드가 있는 이유가 그것이다:
@@ -1554,11 +1589,12 @@ export interface WakeMeta {
    * 이 판 전에 닫힌 줄에는 없다. 둘 다 없고 `wakeAt` 이 지났으면 화면은 닫혔는지 모른다.
    *
    * `delegationId`: 이 예약이 기다리는 위임(`team_delegation.id`, 2026-11-06). 그 위임의 결말이 나면 서버가 이 예약을 접는다.
+   * `callId` 는 그 새 이름이다(부름 재설계) — 둘 다 읽고, 읽을 때는 `callIdOf` 를 지난다.
    *
    * `loop`: 서버가 목적을 다시 알리려고 세운 줄의 회차(목적 루프, 2026-11-29). 서버만 쓴다. `round`/`max` 는 몇 번째 확인인지,
    * `changed` 는 지난 회차 뒤 바뀐 것이 있었는지, `workId` 는 그 목적의 작업이다. 읽을 때는 `readWakeLoop` 을 지난다.
    */
-  wake: { wakeAt: string; reason?: string; reportTo?: WakeReportTo; watch?: boolean; origin?: string; checkedAt?: string; firedAt?: string; canceledAt?: string; delegationId?: string; loop?: WakeLoop };
+  wake: { wakeAt: string; reason?: string; reportTo?: WakeReportTo; watch?: boolean; origin?: string; checkedAt?: string; firedAt?: string; canceledAt?: string; delegationId?: string; callId?: string; loop?: WakeLoop };
 }
 
 /** 목적 루프 대기 줄의 회차 칸(`meta.wake.loop`). */
@@ -1579,15 +1615,18 @@ export function readWakeLoop(wake: WakeMeta['wake'] | null | undefined): WakeLoo
 /** 목적 루프의 회차 상한 — 서버 `objective_loop.rs` 의 `ROUND_MAX` 와 같다. 멈춤 카드 표지에는 상한이 실리지 않아 화면이 이 값을 쓴다. */
 export const LOOP_ROUND_MAX = 20;
 
-/** 목적 확인 멈춤 카드의 표지(`meta.loopStall`). 서버만 싣는다. */
-export interface LoopStall { workId: string; round: number; idle: number }
+/**
+ * 목적 확인 멈춤 카드의 표지(`meta.loopStall`). 서버만 싣는다.
+ * `cap` 은 회차 상한(FX2c) 카드다 — 진전이 있었어도 사람의 새 글 없이 상한까지 불러 멈춘 것이라 「바뀐 것 없음」 문장을 쓰면 틀린다.
+ */
+export interface LoopStall { workId: string; round: number; idle: number; cap?: true }
 
 /** 멈춤 카드의 표지를 읽는다. 모양이 틀리면 `null` — 그때 화면은 서버 글자 그대로 그린다. */
 export function readLoopStall(meta: Record<string, unknown> | null | undefined): LoopStall | null {
   const s = meta?.loopStall as Partial<Record<keyof LoopStall, unknown>> | undefined;
   if (!s || typeof s !== 'object') return null;
   if (typeof s.workId !== 'string' || !loopCount(s.round) || !loopCount(s.idle)) return null;
-  return { workId: s.workId, round: s.round, idle: s.idle };
+  return { workId: s.workId, round: s.round, idle: s.idle, ...((s as { cap?: unknown }).cap === true ? { cap: true as const } : {}) };
 }
 
 /** 대기 줄의 「확인함 · 새로 없음」 표시. 러너가 달고, 서버가 그 시각을 적고, 화면이 그린다 — 줄 주인이 단 것만 뜻이 있다. */
@@ -1685,10 +1724,20 @@ export interface FailureMeta {
      * - `inject_unconfirmed`: 러너가 프롬프트를 붙여 넣었지만 하네스에 들어갔다는 증거를 찾지 못했고 화면은
      *   여전히 입력 칸이다. **답할 질문이 없다** — 그 터미널을 한 번 들여다보면 된다. `account_gate` 가
      *   아니므로 🙋 턴이 아니다(`awaitingAccountId`·순번을 싣지 않는다). 푸시도 긴급이 아닌 `check` 로 간다.
+     * - `folder_trust`: 하네스가 **턴 시작 때** 「이 폴더를 신뢰할지」 묻는 창에 서 있다. 사람이 이 턴의 터미널에서
+     *   한 번 답하면 그 턴이 이어진다 — `account_gate` 와 같은 결의 🙋(`awaitingAccountId` 의 차례)다. 계정 순번은 싣지 않는다.
+     * - `slow_start`: 1분 넘게 입력 칸이 뜨지 않았지만 보이는 물음은 없다. **알림일 뿐** — 사람이 할 일이 없어
+     *   🚨 가 아니라 ⏳ 다. 보통 기다리면 이어진다.
      */
     code?: FailureCode;
     /** `provider_lane` 때만: 허용 목록의 까닭 코드(`PROVIDER_LANE_FAILURE_CODES`). 주소·비밀 이름·경로는 싣지 않는다. */
     laneCode?: ProviderLaneFailureCode;
+    /**
+     * `provider_lane` 이고 까닭이 자격 줄 계열(`credential_blocked`·`wrong_channel`·`combo_*`)일 때만: 그 스레드에 이 에이전트로
+     * 고정된 실행 자격 줄 id(서버가 `thread_agent_credential` 에서 읽어 붙인다, 러너는 싣지 않는다). 화면이 그 줄을 고치러
+     * 바로 가는 데 쓴다. 고정이 없거나 줄이 지워졌으면 없다. 이름·주소는 싣지 않는다.
+     */
+    credentialId?: string;
     /**
      * `account_gate` 의 **차례 주인** — 그 턴을 띄운 멘션을 쓴 사람(계정 id). 서버가 정한다:
      * 그 멘션이 이 에이전트를 실제로 깨웠고(inbox) 작성자가 사람일 때만 싣는다. 못 정하면 없다
@@ -1707,7 +1756,7 @@ export interface FailureMeta {
 }
 
 /** `FailureMeta.failure.code` 의 값들. 서버 `message.fail` 입력이 이 목록으로 받는다. */
-export const FAILURE_CODES = ['thread_model_rejected', 'account_gate', 'provider_lane', 'inject_unconfirmed'] as const;
+export const FAILURE_CODES = ['thread_model_rejected', 'account_gate', 'provider_lane', 'inject_unconfirmed', 'folder_trust', 'slow_start'] as const;
 export type FailureCode = (typeof FAILURE_CODES)[number];
 
 
@@ -2052,7 +2101,10 @@ export interface InboxTodayOpenItem {
   question: string;
   /** permission 의 이유 */
   reason?: string | null;
+  /** ask 의 선택지. 옛 머지 거절 카드(`mergeDenial`)는 언제나 빈 배열이다 — 그 결정은 스레드의 카드에서 한다. */
   options?: { id: string; label: string }[];
+  /** ask 일 때만, 옛 머지 거절 카드면 true(아니면 칸이 없다). 권한 결정이라 목록에서 바로 답하지 않는다. */
+  mergeDenial?: true;
   createdAt: string;
   isNew: boolean;
   /** UTC 달력 날짜 차(정수). 버전 태그가 UTC 날짜를 품어 날이 바뀌면 태그도 바뀐다. */
@@ -2100,13 +2152,45 @@ export interface InboxThreadState {
 
 /** `InboxEntry.reason` 의 값들. 서버 마이그레이션 `inbox_reason_check` 와 같은 목록이다. */
 export type InboxReason = 'mention' | 'thread_reply' | 'dm' | 'wake' | 'ask_answered' | 'ask_closed'
-  | 'team_mention' | 'team_delegated' | 'delegation_done' | 'delegation_followup' | 'delegation_update';
+  | 'team_mention' | 'team_delegated' | 'delegation_done' | 'delegation_followup' | 'delegation_update'
+  | CallInboxReason;
+
+/**
+ * 부름 재설계(agent.call 하나로)의 새 사유 이름. 서버가 이 이름을 쓰기 전에 클라이언트가 **옛 이름과 같이** 받도록 먼저
+ * 넣는다 — 뜻은 옛 이름과 같다(`call_received`=`team_delegated` · `call_done`=`delegation_done` ·
+ * `call_update`=`delegation_update` · `call_followup`=`delegation_followup`).
+ */
+export type CallInboxReason = 'call_received' | 'call_done' | 'call_update' | 'call_followup';
+
+/** 새 부름 사유 → 옛 위임 사유. 화면·러너는 이것으로 접어 옛 갈래 하나로 다룬다. */
+export const CALL_REASON_LEGACY: Readonly<Record<CallInboxReason, InboxReason>> = {
+  call_received: 'team_delegated',
+  call_done: 'delegation_done',
+  call_update: 'delegation_update',
+  call_followup: 'delegation_followup',
+};
+
+/** 부름 id — 새 이름 `callId` 가 있으면 그것, 없으면 옛 `delegationId`, 그다음 `id`. 빈 문자열은 없는 것으로 본다. */
+export function callIdOf(x: { callId?: unknown; delegationId?: unknown; id?: unknown } | null | undefined): string | null {
+  if (!x) return null;
+  for (const v of [x.callId, x.delegationId, x.id]) {
+    if (typeof v === 'string' && v !== '') return v;
+  }
+  return null;
+}
+
+/** 사유를 옛 이름으로 접는다 — 새 부름 사유면 짝인 옛 사유, 그 밖은 그대로. */
+export function legacyInboxReason<R extends string>(reason: R): R | InboxReason {
+  return Object.prototype.hasOwnProperty.call(CALL_REASON_LEGACY, reason)
+    ? CALL_REASON_LEGACY[reason as unknown as CallInboxReason]
+    : reason;
+}
 
 /**
  * 러너가 `inbox.poll` 의 `inboxReasons` 로 알리는 **옵트인 사유**(위임 재설계 v1). 여기 든 사유는 옛 러너가 모르므로, 서버는
  * 폴이 이 값을 알리지 않은 러너에게는 그 사유 대신 `mention`(같은 글을 가리킨다)으로 준다. 서버 쪽 읽기는 P3 의 몫이다.
  */
-export const RUNNER_OPT_IN_INBOX_REASONS = ['delegation_update'] as const satisfies readonly InboxReason[];
+export const RUNNER_OPT_IN_INBOX_REASONS = ['delegation_update', 'call_update'] as const satisfies readonly InboxReason[];
 
 export interface InboxEntry {
   id: number;
@@ -2285,6 +2369,10 @@ export interface InboxDelegationItemSummary {
  */
 export interface InboxDelegationSummary {
   id: string;
+  /** 부름 id 의 새 이름(부름 재설계). 실리면 `id` 와 같은 값이다 — 옛 서버는 싣지 않는다. */
+  callId?: string;
+  /** 이 부름의 결말을 보고하기로 한 스레드(부름 재설계 P1). 같은 스레드면·옛 서버면 없다. */
+  reportTo?: WakeReportTo | null;
   /** 이 턴의 계정이 이 위임에서 어느 쪽인가. `delegate` 면 담당, `delegator` 면 넘긴 쪽. */
   role: 'delegate' | 'delegator';
   kind: DelegationKind;
@@ -2328,6 +2416,11 @@ export interface InboxCanceledWake {
  * 그때 올바른 종료는 사람에게 `message.fail(retryable: true)` 로 넘기는 것이다.
  */
 export interface InboxDelegationOutcome {
+  /** 부름 id(부름 재설계). 새 이름 `callId`, 옛 이름 `delegationId` — 둘 중 하나가 올 수 있다. */
+  callId?: string;
+  delegationId?: string;
+  /** 이 부름의 결말을 보고하기로 한 스레드(부름 재설계 P1). 없으면 이 스레드에 보고한다. */
+  reportTo?: WakeReportTo | null;
   /** 기한이 지나 닫힌 것이 하나라도 있는가 — 프롬프트의 첫 줄이 갈린다. */
   timedOut: boolean;
   /** 다시 넘길 수 있는 남은 라운드. */
@@ -2383,7 +2476,10 @@ export interface DelegationMeta {
     open: string[];
     /** 러너가 없어 넘기지 못한 팀원의 handle 들. 없으면 빈 배열이다. */
     unreachable: string[];
-    deadlineAt: string;
+    /** 옛 위임 기한. 걷었다(N9f) — 새 위임 글에는 없고, 그 전 글에만 남아 있다. 읽지 않는다. */
+    deadlineAt?: string;
+    /** 이 부름의 보고처(부름 재설계 P1). 옛 글·같은 스레드면 없다. */
+    reportTo?: WakeReportTo | null;
   };
 }
 
@@ -2422,8 +2518,8 @@ export interface InboxDelegatedBy {
   leadHandle: string;
   /** 팀장이 자기 팀원에게 넘긴 일의 팀 이름. 팀 밖 에이전트가 넘겼으면 null(162). */
   teamName: string | null;
-  /** 이 시각까지 답하지 않으면 무응답으로 닫힌다. */
-  deadlineAt: string;
+  /** 옛 위임 기한. 걷었다(N9f) — 서버가 더 싣지 않는다. 읽지 않는다. */
+  deadlineAt?: string;
 }
 
 /**
@@ -2894,7 +2990,14 @@ export interface ServerVersion {
  */
 export interface ServerHealth extends ServerVersion {
   ok: true;
-  avcs: { connected: boolean };
+  avcs: {
+    connected: boolean;
+    /**
+     * avcs 주소가 정해져 있는가(env `AVCS_BASE_URL` 또는 앱 설정). `false` 면 `connected: false` 는 「끊김」이 아니라
+     * 「미설정」이다. `null` 은 서버가 그 상태를 못 읽어 모른다는 뜻이고, 옛 서버엔 이 칸이 없다.
+     */
+    configured?: boolean | null;
+  };
   /** 모바일 푸시(093). `off` 는 APNS_* 가 없다는 뜻, `degraded` 는 APNs 가 키를 거절했다는 뜻이다. 옛 서버엔 없다. */
   push?: 'off' | 'ok' | 'degraded';
   /** 초대 메일(149). `off` 면 SMTP 설정이 없다 — 초대는 화면에서 건넨다. 옛 서버엔 없다. */
@@ -3172,9 +3275,11 @@ export type WsServerEvent =
    * 스레드 계획판이 바뀌었다(P1). `progress` 는 **청중 기준**으로 센다 — 연결 그룹은 부모 채널 청중이 다 볼 수 있는
    * 자식(public standard 채널이거나 같은 채널)만 열고 나머지는 볼 수 없음으로 센다. 그래서 사람마다 다를 수 없고
    * 목록 칩에 그대로 쓴다. 패널은 `GET /threads/:rootId/plan` 으로 자기 권한 값을 받는다. 계획이 지워졌으면 `rev`·`progress` 가 null.
+   * `progress.undisposed`(「손볼 곳」 단계 수)는 서버가 읽었을 때만 실린다 — 목록 행의 `planProgress.undisposed` 와 같은 셈이다.
+   * 없으면 「모른다」다(옛 서버·판정이 꺼진 서버).
    */
   | { type: 'thread.plan.changed'; channelId: string; rootId: string; rev: number | null;
-      progress: import('./planGraph.js').PlanProgress | null; audience: 'all' | string[] };
+      progress: (import('./planGraph.js').PlanProgress & { undisposed?: number }) | null; audience: 'all' | string[] };
 
 /** 채널 목록 행에 싣는 계획 진행률 — 진행률에 판 번호를 붙여 열린 패널이 다시 읽을지 견준다. */
 export type ThreadPlanProgress = import('./planGraph.js').PlanProgress & {
@@ -3184,6 +3289,11 @@ export type ThreadPlanProgress = import('./planGraph.js').PlanProgress & {
    * 낡은 값을 못 알아챈다. 실시간 이벤트(`thread.plan.changed`)에는 없다(목록 행에만).
    */
   updatedAt?: string;
+  /**
+   * 「손볼 곳」 단계 수 — 서버의 단계 처분 판정에서 미처분으로 남은 단계. **없으면 「모른다」다** — 쓰기 응답·옛 서버·
+   * 판정이 꺼진 서버에는 없다(실시간 이벤트는 서버가 읽었을 때 싣는다). 화면은 `planUndisposedCount` 로 읽는다(수가 아니거나 음수면 모름, 단계 수를 넘으면 단계 수로 자른다).
+   */
+  undisposed?: number;
 };
 
 /** 연결 그룹 하나가 가리키는 자식 스레드. 볼 수 없거나 없는 스레드는 `hidden` 이고 채널·진행률을 싣지 않는다. */
@@ -3216,17 +3326,26 @@ export interface ThreadPlanView {
   /** 자동 진행. 꺼져 있으면 `null`, 옛 서버면 없다. 켠 근거는 사람 글이다. */
   auto?: ThreadPlanAuto | null;
   /**
-   * 「멈춤?」 — 진행 중인데 오래 신호가 없다고 **서버가 추정한** 단계(단계 id → 표시). 멈춘 단계가 없거나 판정이 꺼져 있으면
-   * 키가 없다. 사실이 아니라 추정이라 화면은 물음표와 점선으로 그린다.
+   * 「손볼 곳」 — 서버의 단계 처분 판정에서 **미처분**으로 남은 단계(단계 id → 꼴·근거). 미처분이 없거나 판정이 꺼져 있으면
+   * 키가 없다. 추정이 아니라 판정이라 화면은 실선으로 그린다.
    */
-  stalled?: Record<string, ThreadPlanStall>;
+  undisposed?: Record<string, ThreadPlanUndisposed>;
 }
 
-export interface ThreadPlanStall {
-  /** 신호가 없다고 보기 시작한 때. */
+/** 미처분 꼴 — 서버 `Shape` 그대로. 모르는 꼴은 화면이 그리지 않는다. */
+export const PLAN_UNDISPOSED_SHAPES = ['idle', 'startable', 'no_assignee', 'human_no_card', 'blocked_no_reason', 'review_due'] as const;
+export type PlanUndisposedShape = (typeof PLAN_UNDISPOSED_SHAPES)[number];
+
+export interface ThreadPlanUndisposed {
+  shape: PlanUndisposedShape;
+  /** 처음 미처분으로 본 때. */
   since: string;
-  /** 관리자를 깨운 때. 아직 안 깨웠거나 깨울 수 없으면 `null`. */
+  /** 관리자를 부른 때. 아직 안 불렀으면 `null`. */
   wokenAt: string | null;
+  /** 다시 보기로 한 때(`review_due` 꼴). */
+  reviewAt?: string;
+  /** 판정 근거 — 그 단계에 무엇이 걸려 있었나(있음/없음만. 무엇인지는 싣지 않는다). */
+  signals?: Partial<Record<'delegation' | 'turn' | 'card' | 'watch' | 'dep', boolean>>;
 }
 
 export interface ThreadPlanAuto {

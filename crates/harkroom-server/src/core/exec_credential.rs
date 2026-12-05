@@ -3,7 +3,8 @@
 //! 「자격 줄」 = API 키 연결(`key`) · 구독 풀(`pool`) · 이 기기 로컬(`local`) 중 하나 + 그 자격을 쓸 하네스.
 //! 에이전트마다 허용 목록과 기본 하나를 둔다. 조합([`super::exec_combo`])에서 자격을 떼어 내는 첫 단계다.
 //!
-//! - **기록만 한다.** 턴 길은 여전히 조합·스레드 지정을 읽는다. 이 표를 읽어 자격을 고르는 경로는 없다.
+//! - 이 모듈은 줄·허용 목록·기본을 **관리**한다. 턴이 쓸 자격은 [`super::agent_exec_credential`](CR2)이 이 표를 읽어 고른다 —
+//!   그 스레드에 고정된 자격이 먼저, 없으면 에이전트의 기본 자격이다.
 //! - 누가 쓰나(전부 **사람이 직접 선 요청**만 — 에이전트 계정·오퍼레이터 토큰은 읽기도 거절):
 //!   - `key` 줄 = 소유자·관리자이면서 **그 키 연결이 가리키는 비밀의 소유자**. 같은 문장에서 본다.
 //!   - `pool` 줄 = **그 오퍼레이터의 소유자**. 풀은 (오퍼레이터, 하네스, 이름)으로 묶는다 — 이름만으로 묶으면 같은 이름의
@@ -35,6 +36,11 @@ pub const EXEC_CREDENTIAL_PRIVILEGES: &[(&str, &str)] = &[
     ("agent_exec_credential_set", "INSERT"),
 ];
 
+/// 자격 줄 이름 바꾸기(`PATCH /exec/credentials/{id}`)가 더 쓰는 권한 — **`name` 칸만** UPDATE. 따로 본다: 이 GRANT 가 늦어도
+/// 나머지 자격 길은 그대로 돌고 이름 바꾸기 길만 붙지 않는다.
+pub const EXEC_CREDENTIAL_RENAME_PRIVILEGES: &[(&str, &str)] =
+    &[("exec_credential.name", "UPDATE")];
+
 /// 소유자 판정·감사에 드는 권한 — 세 표 밖의 것. 오퍼레이터는 id·소유자·폐기 칸만 읽는다(토큰 해시는 읽지 않는다).
 pub const EXEC_CREDENTIAL_LOOKUP_PRIVILEGES: &[(&str, &str)] = &[
     ("exec_key_link", "SELECT"),
@@ -45,14 +51,18 @@ pub const EXEC_CREDENTIAL_LOOKUP_PRIVILEGES: &[(&str, &str)] = &[
     ("operator.id", "SELECT"),
     ("operator.owner_account_id", "SELECT"),
     ("operator.revoked_at", "SELECT"),
+    // 풀 줄은 그 에이전트가 배정된 기기의 것만 허용 목록에 넣는다.
+    ("agent_assignment.agent_id", "SELECT"),
+    ("agent_assignment.operator_id", "SELECT"),
     ("audit_log", "INSERT"),
 ];
 
 /// 키 자격을 쓸 수 있는 하네스 — 에이전트를 만들 때 받는 목록과 같다.
 pub const KEY_HARNESSES: &[&str] = &["claude-code", "codex", "opencode", "kilo", "pi", "omp"];
 
-/// 구독 풀이 있는 하네스(1차).
-pub const POOL_HARNESSES: &[&str] = &["claude-code", "codex"];
+/// 풀 줄을 만들 수 있는 하네스 — 서버가 풀 답을 줄 수 있는 하네스와 **같은 목록**이다. 답하지 못하는 하네스의 줄은 고를 수는
+/// 있는데 턴마다 막히는 줄이 되므로 만들지 않는다(오퍼레이터가 올린 이름도 같은 목록으로 거른다 — `operator_pools`).
+pub const POOL_HARNESSES: &[&str] = super::agent_exec_credential::POOL_ANSWER_HARNESSES;
 
 /// 풀 이름 문법 — 기기의 계정 풀 이름과 같다(소문자·숫자·`-`, 32자까지). 이 값은 나중에 러너 env 에 실린다.
 pub fn pool_name_ok(s: &str) -> bool {
@@ -186,7 +196,8 @@ impl CredentialInput {
 // ---------------------------------------------------------------------------------------------
 
 /// 자격 줄 JSON. `$1` = 보는 사람, `$2` = 관리자인가. 풀 이름·오퍼레이터 id 는 그 오퍼레이터의 소유자·관리자에게만 싣는다.
-/// `usable` — 키 줄은 연결의 비밀이 살아 있을 때, 풀 줄은 오퍼레이터가 폐기되지 않았을 때, 로컬은 언제나.
+/// `usable` — 키 줄은 연결의 비밀이 살아 있을 때, 풀 줄은 오퍼레이터가 폐기되지 않았고 줄의 하네스가 풀 답을 받는 하네스
+/// ([`POOL_HARNESSES`], 아래 글자와 같아야 한다 — 시험이 본다)일 때, 로컬은 언제나.
 macro_rules! credential_json {
     () => {
         "json_build_object(\
@@ -197,6 +208,7 @@ macro_rules! credential_json {
        'usable', case c.kind \
            when 'key' then k.secret_id is not null \
            when 'pool' then o.id is not null and o.revoked_at is null \
+                and coalesce(c.pool_harness in ('claude-code'), false) \
            else true end)"
     };
 }
@@ -245,6 +257,14 @@ pub const CREDENTIAL_DELETE_SQL: &str = "delete from exec_credential c \
         or (c.kind = 'pool' and ($3::boolean or exists ( \
            select 1 from operator o where o.id = c.operator_id and o.owner_account_id = $1::uuid))))";
 
+/// 이름 바꾸기 — **풀 줄만, 그 오퍼레이터의 주인만**(`$1`). 관리자도 못 바꾼다: 풀 줄은 오퍼레이터가 올린 이름으로도 서고
+/// (`operator_pools`), 그 줄 이름은 기기 주인이 채널 멤버에게 내보이는 이름이다. 키·로컬 줄은 바꾸지 않는다.
+/// 바꾸는 칸은 `name` 하나다 — 풀 이름·오퍼레이터·하네스는 그대로다. 이름이 겹치면 unique 위반(→ `Conflict`).
+pub const CREDENTIAL_RENAME_SQL: &str = "update exec_credential c set name = $3::text \
+      where c.id = $2::uuid and c.kind = 'pool' \
+        and exists (select 1 from operator o where o.id = c.operator_id and o.owner_account_id = $1::uuid) \
+     returning c.id::text";
+
 /// 쓰는 사람(`$1`)이 그 에이전트(`$2`)의 소유자인가 — 허용 목록을 쓰는 모든 문장이 이 조각을 같이 건다.
 macro_rules! owns_agent {
     () => {
@@ -253,12 +273,28 @@ macro_rules! owns_agent {
     };
 }
 
-/// 한 에이전트의 허용 목록 — 자격 줄 내용과 `isDefault`. `$3` = 에이전트.
+/// 풀 줄(`c`)의 기기가 그 에이전트가 **지금 배정된** 기기인가. 배정 안 된 기기의 풀은 턴마다 막히므로(판정이 턴의 오퍼레이터와
+/// 줄의 오퍼레이터를 견준다) 허용 목록에 넣지 않고, 배정이 옮겨 간 뒤 남은 줄은 못 쓰는 줄로 보인다.
+macro_rules! pool_on_assigned_device {
+    ($agent:literal) => {
+        concat!(
+            "exists (select 1 from agent_assignment asg where asg.agent_id = ",
+            $agent,
+            " and asg.operator_id = c.operator_id)"
+        )
+    };
+}
+
+/// 한 에이전트의 허용 목록 — 자격 줄 내용과 `isDefault`·`position`(0 이 맨 앞). `$3` = 에이전트. 배정 안 된 기기의 풀 줄은
+/// `usable: false` 다. 줄은 목록 순서로 나온다([`ALLOW_ORDER`]).
 pub const ALLOW_LIST_SQL: &str = concat!(
     "select coalesce(json_agg((",
     credential_json!(),
-    ")::jsonb || jsonb_build_object('isDefault', a.is_default) \
-                order by a.is_default desc, c.name), '[]'::json)::text \
+    ")::jsonb || jsonb_build_object('isDefault', a.is_default, 'position', a.position) \
+              || case when c.kind = 'pool' and not ",
+    pool_on_assigned_device!("a.agent_id"),
+    " then jsonb_build_object('usable', false) else '{}'::jsonb end \
+                order by a.position, a.is_default desc, a.added_at, a.credential_id), '[]'::json)::text \
            from agent_exec_credential a join",
     credential_from!(),
     "on c.id = a.credential_id where a.agent_id = $3::uuid"
@@ -276,16 +312,70 @@ pub const ALLOW_MARK_SQL: &str = concat!(
     " on conflict (agent_id) do nothing"
 );
 
-/// 풀 줄은 **그 오퍼레이터의 주인만** 넣는다 — 풀 줄은 오퍼레이터가 올린 이름으로도 서므로(`operator_pools`), 줄이 있다는
-/// 것만으로는 기기 주인이 그 풀을 남의 에이전트에 내놓았다는 뜻이 아니다. 키·로컬 줄은 에이전트 주인이면 넣는다.
-pub const ALLOW_ADD_SQL: &str = concat!(
-    "insert into agent_exec_credential (agent_id, credential_id, added_by) \
-         select $2::uuid, c.id, $1::uuid from exec_credential c where c.id = $3::uuid \
-            and (c.kind <> 'pool' or exists (select 1 from operator o \
-                  where o.id = c.operator_id and o.owner_account_id = $1::uuid)) and ",
-    owns_agent!(),
-    " on conflict (agent_id, credential_id) do update set added_at = agent_exec_credential.added_at \
+/// 풀 줄은 **그 오퍼레이터의 주인만**, **그 에이전트가 배정된 기기의 것만** 넣는다 — 풀 줄은 오퍼레이터가 올린 이름으로도
+/// 서므로(`operator_pools`), 줄이 있다는 것만으로는 기기 주인이 그 풀을 남의 에이전트에 내놓았다는 뜻이 아니다. 배정 안 된
+/// 기기의 풀은 넣어도 턴마다 막힌다. 키·로컬 줄은 에이전트 주인이면 넣는다.
+macro_rules! allow_add {
+    ($extra:expr) => {
+        concat!(
+            "insert into agent_exec_credential (agent_id, credential_id, added_by, position) \
+         select $2::uuid, c.id, $1::uuid, \
+                coalesce((select max(p.position) + 1 from agent_exec_credential p where p.agent_id = $2::uuid), 0) \
+           from exec_credential c where c.id = $3::uuid \
+            and (c.kind <> 'pool' or (exists (select 1 from operator o \
+                  where o.id = c.operator_id and o.owner_account_id = $1::uuid) and ",
+            pool_on_assigned_device!("$2::uuid"),
+            ")) and ",
+            $extra,
+            owns_agent!(),
+            " on conflict (agent_id, credential_id) do update set added_at = agent_exec_credential.added_at \
          returning 1"
+        )
+    };
+}
+pub const ALLOW_ADD_SQL: &str = allow_add!("");
+
+/// K3 — [`ALLOW_ADD_SQL`] 에 「키 넣기」 줄은 **그 비밀의 주인만** 넣는다는 조건을 더한 것. `exec_key_guard` 가 켜져 있을 때
+/// 쓴다([`allow_add_sql`]). 남의 「키 넣기」 줄을 내 목록에 넣으면 그 줄의 주인이 빼도 키가 지워지지 않는다.
+pub const ALLOW_ADD_GUARDED_SQL: &str =
+    allow_add!(concat!(super::exec_key_guard::add_owner_only!(), " and "));
+
+/// 지금 쓸 넣기 문장 — 바인드 순서는 둘이 같다.
+pub fn allow_add_sql() -> &'static str {
+    if super::exec_key_guard::enabled() {
+        ALLOW_ADD_GUARDED_SQL
+    } else {
+        ALLOW_ADD_SQL
+    }
+}
+
+/// 넣기 앞 ① — 그 에이전트의 허용 목록 쓰기를 줄 세운다(tx 끝까지). 첫 넣기 둘이 겹쳐 기본 줄이 둘 서려는 틈을 막는다.
+pub const ALLOW_LOCK_SQL: &str =
+    "select pg_advisory_xact_lock(hashtextextended('exec-allow:' || $1::uuid::text, 0))";
+
+/// 넣기 앞 ② — **한 번도 설정하지 않은** 에이전트(표지 없음·목록 빔)의 첫 넣기에는 로컬 줄을 맨 앞(0)에 먼저 넣는다.
+/// 그때까지 로컬로 돌던 에이전트다 — 새 줄만 들어가면 로컬에 고정된 스레드가 `combo_not_allowed` 로 막힌다.
+/// 넣으려는 줄이 거절되면 같은 tx 라 이 줄도 남지 않는다.
+pub const ALLOW_SEED_LOCAL_SQL: &str = concat!(
+    "insert into agent_exec_credential (agent_id, credential_id, added_by, position) \
+         select $2::uuid, c.id, $1::uuid, 0 from exec_credential c \
+          where c.kind = 'local' \
+            and not exists (select 1 from agent_exec_credential_set s where s.agent_id = $2::uuid) \
+            and not exists (select 1 from agent_exec_credential p where p.agent_id = $2::uuid) and ",
+    owns_agent!(),
+    " on conflict (agent_id, credential_id) do nothing"
+);
+
+/// 넣기 뒤 — 기본 줄이 없으면 **맨 앞 줄**을 기본으로 세운다(있으면 아무것도 안 한다). 고르기는 기본 표지를 읽는다 —
+/// 표지 없이 줄만 들어가면 「설정함」인데 기본이 없어 새 스레드가 전부 막힌다. 순서는 [`ALLOW_LIST_SQL`] 과 같다.
+pub const ALLOW_PROMOTE_SQL: &str = concat!(
+    "update agent_exec_credential a set is_default = true \
+      where a.agent_id = $2::uuid \
+        and a.credential_id = (select f.credential_id from agent_exec_credential f \
+                                where f.agent_id = $2::uuid \
+                                order by f.position, f.added_at, f.credential_id limit 1) \
+        and not exists (select 1 from agent_exec_credential d where d.agent_id = $2::uuid and d.is_default) and ",
+    owns_agent!()
 );
 
 pub const ALLOW_REMOVE_SQL: &str = concat!(
@@ -308,6 +398,70 @@ pub const DEFAULT_SET_SQL: &str = concat!(
           where agent_id = $2::uuid and credential_id = $3::uuid and ",
     owns_agent!()
 );
+
+/// 기본 정하기 ③ — 새 기본 줄(`$3`)을 목록 맨 앞으로 옮기고 나머지는 지금 순서 그대로 0 부터 다시 매긴다.
+/// 맨 앞 줄이 기본 자격이라는 약속을 두 칸(`is_default`·`position`)이 같이 지킨다.
+pub const DEFAULT_FRONT_SQL: &str = concat!(
+    "update agent_exec_credential a set position = r.n \
+       from (select credential_id, (row_number() over (order by (credential_id = $3::uuid) desc, \
+                    position, is_default desc, added_at, credential_id) - 1)::integer as n \
+               from agent_exec_credential where agent_id = $2::uuid) r \
+      where a.agent_id = $2::uuid and a.credential_id = r.credential_id and ",
+    owns_agent!()
+);
+
+/// 순서 바꾸기 ① — 그 에이전트의 허용 줄을 잠그고 id 를 읽는다. 소유자가 아니면 한 줄도 안 나온다.
+pub const ORDER_LOCK_SQL: &str = concat!(
+    "select a.credential_id::text from agent_exec_credential a where a.agent_id = $2::uuid and ",
+    owns_agent!(),
+    " order by a.credential_id for update"
+);
+
+/// 순서 바꾸기 ② — 맨 앞이 아닌 줄의 기본 표시를 먼저 내린다(에이전트당 기본은 많아야 하나라, 한 문장으로 바꾸면
+/// 줄을 고치는 순서에 따라 유일 색인에 걸린다). `$3` = 새 순서의 id 배열.
+pub const ORDER_CLEAR_SQL: &str = concat!(
+    "update agent_exec_credential set is_default = false \
+      where agent_id = $2::uuid and is_default and credential_id <> ($3::text[])[1]::uuid and ",
+    owns_agent!()
+);
+
+/// 순서 바꾸기 ③ — 배열 자리대로 `position` 을 0 부터 적고 맨 앞 줄을 기본으로 한다.
+pub const ORDER_SET_SQL: &str = concat!(
+    "update agent_exec_credential a set position = (o.ord - 1)::integer, is_default = (o.ord = 1) \
+       from unnest($3::text[]) with ordinality as o(id, ord) \
+      where a.agent_id = $2::uuid and a.credential_id = o.id::uuid and ",
+    owns_agent!()
+);
+
+/// 한 번에 순서를 바꿀 수 있는 줄 수 — 허용 목록이 이보다 길면 순서 바꾸기는 거절된다.
+pub const ORDER_MAX: usize = 64;
+
+/// 순서 바꾸기 본문 `{ "credentialIds": [uuid, …] }` — 1~[`ORDER_MAX`]개, 겹침 없음. 다른 칸은 받지 않는다.
+pub fn parse_order(body: &Value) -> Result<Vec<String>, ComboError> {
+    const F: &str = "credentialIds";
+    let obj = body.as_object().ok_or(ComboError::Invalid(F))?;
+    if obj.keys().any(|k| k != F) {
+        return Err(ComboError::Invalid("body"));
+    }
+    let arr = obj
+        .get(F)
+        .and_then(Value::as_array)
+        .ok_or(ComboError::Invalid(F))?;
+    if arr.is_empty() || arr.len() > ORDER_MAX {
+        return Err(ComboError::Invalid(F));
+    }
+    let mut ids: Vec<String> = Vec::with_capacity(arr.len());
+    for v in arr {
+        let id = v.as_str().ok_or(ComboError::Invalid(F))?;
+        uuid(id, F)?;
+        let id = id.to_ascii_lowercase();
+        if ids.contains(&id) {
+            return Err(ComboError::Invalid(F));
+        }
+        ids.push(id);
+    }
+    Ok(ids)
+}
 
 // ---------------------------------------------------------------------------------------------
 // 읽기·쓰기
@@ -400,6 +554,52 @@ pub async fn delete_credential(
     })
 }
 
+/// 이름 바꾸기 본문 `{ "name": … }` — 만들 때와 같은 이름 규칙(64자, 제어 문자 없음). 다른 칸은 받지 않는다.
+pub fn parse_rename(body: &Value) -> Result<String, ComboError> {
+    let obj = body.as_object().ok_or(ComboError::Invalid("name"))?;
+    if let Some(k) = obj.keys().find(|k| k.as_str() != "name") {
+        return Err(ComboError::Invalid(if k == "poolName" {
+            "poolName"
+        } else {
+            "body"
+        }));
+    }
+    obj.get("name")
+        .and_then(Value::as_str)
+        .and_then(|n| label(n, 64))
+        .ok_or(ComboError::Invalid("name"))
+}
+
+/// 풀 줄 이름 바꾸기. 줄이 없으면 `NotFound`, 있는데 못 바꾸면(남의 기기·키·로컬 줄) `Forbidden`, 이름이 겹치면 `Conflict`.
+pub async fn rename_credential(
+    pool: &PgPool,
+    account: &Account,
+    auth: &Auth,
+    id: &str,
+    name: &str,
+) -> Result<(), ComboError> {
+    let actor = human(account, auth)?;
+    uuid(id, "id")?;
+    let done: Option<String> = sqlx::query_scalar(CREDENTIAL_RENAME_SQL)
+        .bind(actor)
+        .bind(id)
+        .bind(name)
+        .fetch_optional(pool)
+        .await?;
+    if done.is_some() {
+        return Ok(());
+    }
+    let exists: bool = sqlx::query_scalar(CREDENTIAL_EXISTS_SQL)
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+    Err(if exists {
+        ComboError::Forbidden
+    } else {
+        ComboError::NotFound
+    })
+}
+
 /// 한 에이전트의 허용 목록과 「설정함」 표지 — 사람만.
 pub async fn list_allowed(
     pool: &PgPool,
@@ -429,6 +629,9 @@ fn allow_ids(agent_id: &str, credential_id: &str) -> Result<(), ComboError> {
 
 /// 허용 목록에 넣기(있으면 그대로) + 「설정함」 표지. 에이전트 소유자가 아니거나 자격 줄이 없거나, 풀 줄인데 그 오퍼레이터의
 /// 주인이 아니면 `Forbidden` — 그때는 표지도 서지 않는다.
+///
+/// 넣은 뒤에는 언제나 기본 줄이 하나 있다: 한 번도 설정하지 않은 에이전트의 첫 넣기는 로컬 줄을 맨 앞에 같이 넣고
+/// ([`ALLOW_SEED_LOCAL_SQL`]), 기본이 없으면 맨 앞 줄이 기본이 된다([`ALLOW_PROMOTE_SQL`]). 네 문장은 한 tx 다.
 pub async fn allow_add(
     pool: &PgPool,
     account: &Account,
@@ -439,7 +642,20 @@ pub async fn allow_add(
     let actor = human(account, auth)?;
     allow_ids(agent_id, credential_id)?;
     let mut tx = pool.begin().await?;
-    let hit = sqlx::query_scalar::<_, i32>(ALLOW_ADD_SQL)
+    sqlx::query(ALLOW_LOCK_SQL)
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(super::exec_key_remove::CREDENTIAL_LOCK_SQL)
+        .bind(credential_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(ALLOW_SEED_LOCAL_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
+    let hit = sqlx::query_scalar::<_, i32>(allow_add_sql())
         .bind(actor)
         .bind(agent_id)
         .bind(credential_id)
@@ -448,6 +664,11 @@ pub async fn allow_add(
     if hit.is_none() {
         return Err(ComboError::Forbidden);
     }
+    sqlx::query(ALLOW_PROMOTE_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(ALLOW_MARK_SQL)
         .bind(actor)
         .bind(agent_id)
@@ -458,6 +679,7 @@ pub async fn allow_add(
 }
 
 /// 허용 목록에서 빼기. 없던 줄이거나 소유자가 아니면 `Forbidden`. 표지는 건드리지 않는다 — 다 빼면 막힌 상태가 된다.
+/// 「키 넣기」로 만든 줄이 어느 목록에도 안 남으면 줄·연결·비밀을 같이 지운다([`allow_remove_drop`]).
 pub async fn allow_remove(
     pool: &PgPool,
     account: &Account,
@@ -465,19 +687,43 @@ pub async fn allow_remove(
     agent_id: &str,
     credential_id: &str,
 ) -> Result<(), ComboError> {
+    allow_remove_drop(pool, account, auth, agent_id, credential_id)
+        .await
+        .map(|_| ())
+}
+
+/// [`allow_remove`] 와 같고, 그 줄의 키(비밀)까지 지웠으면 `true` 를 돌려준다. 목록 잠금 → 줄 잠금 → 빼기 → 지우기가 한 tx 다.
+pub async fn allow_remove_drop(
+    pool: &PgPool,
+    account: &Account,
+    auth: &Auth,
+    agent_id: &str,
+    credential_id: &str,
+) -> Result<bool, ComboError> {
     let actor = human(account, auth)?;
     allow_ids(agent_id, credential_id)?;
+    let mut tx = pool.begin().await?;
+    sqlx::query(ALLOW_LOCK_SQL)
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(super::exec_key_remove::CREDENTIAL_LOCK_SQL)
+        .bind(credential_id)
+        .execute(&mut *tx)
+        .await?;
     let n = sqlx::query(ALLOW_REMOVE_SQL)
         .bind(actor)
         .bind(agent_id)
         .bind(credential_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?
         .rows_affected();
     if n == 0 {
         return Err(ComboError::Forbidden);
     }
-    Ok(())
+    let dropped = super::exec_key_remove::drop_if_orphan(&mut tx, actor, credential_id).await?;
+    tx.commit().await?;
+    Ok(dropped)
 }
 
 /// 기본 자격 정하기 — 허용 목록에 있는 줄만. 두 문장은 한 트랜잭션이다(에이전트당 기본은 많아야 하나).
@@ -491,6 +737,10 @@ pub async fn set_default(
     let actor = human(account, auth)?;
     allow_ids(agent_id, credential_id)?;
     let mut tx = pool.begin().await?;
+    sqlx::query(ALLOW_LOCK_SQL)
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(DEFAULT_CLEAR_SQL)
         .bind(actor)
         .bind(agent_id)
@@ -507,6 +757,58 @@ pub async fn set_default(
     if n == 0 {
         return Err(ComboError::Forbidden);
     }
+    sqlx::query(DEFAULT_FRONT_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .bind(credential_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// 허용 목록의 순서를 통째로 바꾼다 — 맨 앞 줄이 기본 자격이 된다. 에이전트 소유자인 사람만.
+/// `ids` 는 **지금 허용 목록의 줄 전부**여야 한다(빠지거나 목록에 없는 줄이 있으면 `Invalid` — 그 사이 목록이 바뀐 것이다).
+/// 소유자가 아니거나 목록이 비었으면 `Forbidden`. 줄을 더하거나 빼지 않는다.
+pub async fn set_order(
+    pool: &PgPool,
+    account: &Account,
+    auth: &Auth,
+    agent_id: &str,
+    ids: &[String],
+) -> Result<(), ComboError> {
+    let actor = human(account, auth)?;
+    uuid(agent_id, "agentId")?;
+    let mut tx = pool.begin().await?;
+    sqlx::query(ALLOW_LOCK_SQL)
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
+    let have: Vec<String> = sqlx::query_scalar(ORDER_LOCK_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .fetch_all(&mut *tx)
+        .await?;
+    if have.is_empty() {
+        return Err(ComboError::Forbidden);
+    }
+    let mut want = ids.to_vec();
+    want.sort();
+    if want != have {
+        return Err(ComboError::Invalid("credentialIds"));
+    }
+    sqlx::query(ORDER_CLEAR_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .bind(ids)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(ORDER_SET_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .bind(ids)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -517,6 +819,75 @@ mod tests {
     use serde_json::json;
 
     const ID: &str = "00000000-0000-4000-8000-000000000001";
+
+    #[test]
+    fn order_body_is_a_full_list_of_distinct_ids() {
+        const ID2: &str = "00000000-0000-4000-8000-000000000002";
+        assert_eq!(
+            parse_order(&json!({ "credentialIds": [ID2, ID] })).unwrap(),
+            vec![ID2.to_owned(), ID.to_owned()]
+        );
+        for (bad, field) in [
+            (json!([ID]), "credentialIds"),
+            (json!({}), "credentialIds"),
+            (json!({ "credentialIds": [] }), "credentialIds"),
+            (json!({ "credentialIds": [ID, ID] }), "credentialIds"),
+            (json!({ "credentialIds": [ID, "x"] }), "credentialIds"),
+            (json!({ "credentialIds": [ID, 1] }), "credentialIds"),
+            (json!({ "credentialIds": [ID], "isDefault": true }), "body"),
+        ] {
+            assert!(
+                matches!(parse_order(&bad), Err(ComboError::Invalid(f)) if f == field),
+                "{bad}"
+            );
+        }
+        let many: Vec<String> = (0..=ORDER_MAX)
+            .map(|i| format!("00000000-0000-4000-8000-{i:012}"))
+            .collect();
+        assert!(parse_order(&json!({ "credentialIds": many[..ORDER_MAX] })).is_ok());
+        assert!(parse_order(&json!({ "credentialIds": many })).is_err());
+    }
+
+    #[test]
+    fn order_statements_touch_only_the_owners_agent() {
+        // 순서를 고치는 문장은 모두 「그 에이전트의 소유자」 조건을 단다.
+        for sql in [
+            DEFAULT_FRONT_SQL,
+            ORDER_LOCK_SQL,
+            ORDER_CLEAR_SQL,
+            ORDER_SET_SQL,
+        ] {
+            assert!(sql.contains("g.owner_account_id = $1::uuid"), "{sql}");
+            assert!(sql.contains("agent_id = $2::uuid"), "{sql}");
+        }
+        // 넣는 줄은 맨 뒤에 선다.
+        assert!(ALLOW_ADD_SQL.contains("max(p.position) + 1"));
+        // K3 — 지킴 문장은 조건 하나만 더한 같은 문장이다(바인드 순서 같음).
+        let extra = concat!(crate::core::exec_key_guard::add_owner_only!(), " and ");
+        assert_eq!(ALLOW_ADD_GUARDED_SQL.replace(extra, ""), ALLOW_ADD_SQL);
+        assert!(ALLOW_ADD_GUARDED_SQL.contains(crate::core::exec_key_guard::ADD_OWNER_ONLY));
+    }
+
+    /// 넣은 뒤에는 기본 줄이 있다 — 미설정 에이전트의 첫 넣기만 로컬 줄을 같이 넣고, 기본은 없을 때만 맨 앞 줄에 세운다.
+    #[test]
+    fn first_add_leaves_a_default() {
+        let seed = ALLOW_SEED_LOCAL_SQL;
+        assert!(seed.contains("c.kind = 'local'"));
+        assert!(seed.contains("not exists (select 1 from agent_exec_credential_set s"));
+        assert!(seed.contains("not exists (select 1 from agent_exec_credential p"));
+        assert!(seed.contains("on conflict (agent_id, credential_id) do nothing"));
+        let promote = ALLOW_PROMOTE_SQL;
+        assert!(promote.contains("set is_default = true"));
+        assert!(promote.contains("order by f.position, f.added_at, f.credential_id limit 1"));
+        // 이미 있는 기본은 건드리지 않는다.
+        assert!(promote.contains(
+            "not exists (select 1 from agent_exec_credential d where d.agent_id = $2::uuid and d.is_default)"
+        ));
+        assert!(!promote.contains("is_default = false"));
+        for sql in [seed, promote] {
+            assert!(sql.contains("agent_id = $2::uuid"), "{sql}");
+        }
+    }
 
     #[test]
     fn empty_list_is_local_only_when_never_configured() {
@@ -581,10 +952,31 @@ mod tests {
         }
     }
 
+    /// 만들 수 있는 풀 하네스·목록의 `usable`·허용 넣기가 같은 기준을 본다.
+    #[test]
+    fn pool_rows_follow_the_answerable_harnesses_and_the_assigned_device() {
+        use crate::core::agent_exec_credential::POOL_ANSWER_HARNESSES;
+        assert_eq!(POOL_HARNESSES, POOL_ANSWER_HARNESSES);
+        // `usable` 의 글자 목록은 상수와 같아야 한다 — 하네스를 더하면 여기서 깨져 문장도 같이 고치게 된다.
+        let quoted: Vec<String> = POOL_HARNESSES.iter().map(|h| format!("'{h}'")).collect();
+        let want = format!("c.pool_harness in ({})", quoted.join(", "));
+        assert!(CREDENTIAL_LIST_SQL.contains(&want), "{want}");
+        assert!(ALLOW_LIST_SQL.contains(&want), "{want}");
+        // 허용 넣기: 기기 주인 조건과 배정 조건이 풀 줄에만, 한 괄호 안에서 걸린다.
+        assert!(ALLOW_ADD_SQL.contains("(c.kind <> 'pool' or (exists (select 1 from operator o"));
+        assert!(ALLOW_ADD_SQL.contains(
+            "exists (select 1 from agent_assignment asg where asg.agent_id = $2::uuid and asg.operator_id = c.operator_id))) and "
+        ));
+        // 허용 목록: 배정이 옮겨 간 뒤 남은 풀 줄은 못 쓰는 줄로 보인다.
+        assert!(ALLOW_LIST_SQL.contains(
+            "case when c.kind = 'pool' and not exists (select 1 from agent_assignment asg where asg.agent_id = a.agent_id and asg.operator_id = c.operator_id) then jsonb_build_object('usable', false)"
+        ));
+    }
+
     #[test]
     fn pool_input_is_operator_harness_name() {
         let ok = CredentialInput::parse(&json!({
-            "name": "mac main", "kind": "pool", "operatorId": ID, "harness": "codex", "poolName": "main-2"
+            "name": "mac main", "kind": "pool", "operatorId": ID, "harness": "claude-code", "poolName": "main-2"
         }))
         .unwrap();
         assert_eq!(
@@ -592,18 +984,23 @@ mod tests {
             CredentialInput::Pool {
                 name: "mac main".into(),
                 operator_id: ID.into(),
-                harness: "codex".into(),
+                harness: "claude-code".into(),
                 pool_name: "main-2".into(),
             }
         );
         for (bad, field) in [
             // 오퍼레이터 없이 이름만으로는 못 만든다.
             (
-                json!({ "name": "p", "kind": "pool", "harness": "codex", "poolName": "main" }),
+                json!({ "name": "p", "kind": "pool", "harness": "claude-code", "poolName": "main" }),
                 "operatorId",
             ),
             (
                 json!({ "name": "p", "kind": "pool", "operatorId": ID, "poolName": "main" }),
+                "harness",
+            ),
+            // 서버가 풀 답을 주지 못하는 하네스 — 만들면 턴마다 막히는 줄이 된다.
+            (
+                json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "codex", "poolName": "main" }),
                 "harness",
             ),
             // 풀이 없는 하네스.
@@ -616,19 +1013,19 @@ mod tests {
                 "harness",
             ),
             (
-                json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "codex", "poolName": "Main" }),
+                json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "claude-code", "poolName": "Main" }),
                 "poolName",
             ),
             (
-                json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "codex", "poolName": "a/b" }),
+                json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "claude-code", "poolName": "a/b" }),
                 "poolName",
             ),
             (
-                json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "codex", "poolName": "" }),
+                json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "claude-code", "poolName": "" }),
                 "poolName",
             ),
             (
-                json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "codex", "poolName": "main", "keyLinkId": ID }),
+                json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "claude-code", "poolName": "main", "keyLinkId": ID }),
                 "keyLinkId",
             ),
         ] {
@@ -667,6 +1064,8 @@ mod tests {
         assert!(POOL_INSERT_SQL.contains("o.revoked_at is null"));
         for sql in [
             ALLOW_ADD_SQL,
+            ALLOW_SEED_LOCAL_SQL,
+            ALLOW_PROMOTE_SQL,
             ALLOW_REMOVE_SQL,
             ALLOW_MARK_SQL,
             DEFAULT_CLEAR_SQL,
@@ -678,11 +1077,50 @@ mod tests {
         assert!(!CREDENTIAL_DELETE_SQL.contains("'local'"));
     }
 
+    /// 이름 바꾸기는 풀 줄·오퍼레이터 주인에게만 걸리고 `name` 칸만 고친다.
+    #[test]
+    fn rename_is_pool_only_owner_only_and_name_only() {
+        let sql = CREDENTIAL_RENAME_SQL;
+        assert!(sql.contains("set name = $3::text"));
+        assert!(!sql.contains("pool_name ="));
+        assert!(sql.contains("c.kind = 'pool'"));
+        assert!(sql.contains("o.owner_account_id = $1::uuid"));
+        // 관리자 갈래가 없다.
+        assert!(!sql.contains("boolean"));
+    }
+
+    #[test]
+    fn rename_body_takes_only_a_name() {
+        assert_eq!(
+            parse_rename(&json!({"name": "  회사 풀 "})).unwrap(),
+            "회사 풀"
+        );
+        for bad in [
+            json!({}),
+            json!({"name": ""}),
+            json!({"name": "   "}),
+            json!({"name": "a\u{7}b"}),
+            json!({"name": "x".repeat(65)}),
+            json!({"name": 3}),
+            json!({"name": "ok", "poolName": "team"}),
+            json!({"name": "ok", "kind": "key"}),
+            json!("ok"),
+        ] {
+            assert!(parse_rename(&bad).is_err(), "{bad}");
+        }
+        assert!(parse_rename(&json!({"name": "x".repeat(64)})).is_ok());
+    }
+
     /// 표 권한 목록은 코드가 쓰는 문장과 맞는다 — 안 쓰는 권한(자격 줄 UPDATE·표지 DELETE)을 요구하지 않는다.
     #[test]
     fn privilege_list_matches_statements() {
         let has = |t: &str, p: &str| EXEC_CREDENTIAL_PRIVILEGES.contains(&(t, p));
         assert!(!has("exec_credential", "UPDATE"));
+        // 이름 바꾸기는 `name` 칸만 따로 청한다(표 전체 UPDATE 가 아니다).
+        assert_eq!(
+            EXEC_CREDENTIAL_RENAME_PRIVILEGES,
+            &[("exec_credential.name", "UPDATE")]
+        );
         assert!(!has("agent_exec_credential_set", "DELETE"));
         assert!(!has("agent_exec_credential_set", "UPDATE"));
         assert!(has("agent_exec_credential", "UPDATE"));

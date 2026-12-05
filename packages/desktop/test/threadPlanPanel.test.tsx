@@ -139,6 +139,9 @@ describe('패널', () => {
     expect(screen.getAllByTestId('plan-row-go-pr')[0]!.textContent).toBe('PR #7 ↗');
     expect(screen.getByTestId('plan-waiters').textContent!.startsWith('·')).toBe(false);
     expect(document.querySelector('[data-node="s1"] [data-testid="plan-row-sub"]')!.textContent).toBe('Done·@builder·PR #7 ↗·PR #8 ↗');
+    // 구분점은 앞 조각 끝에 붙는다 — 좁은 폭에서 줄이 바뀌어도 새 줄이 「·」로 시작하지 않게.
+    const pieces = Array.from(document.querySelectorAll('[data-node="s1"] [data-testid="plan-row-part"]')).map((e) => e.textContent!);
+    expect(pieces).toEqual(['Done·', '@builder·', 'PR #7 ↗·', 'PR #8 ↗']);
   });
 
   it('막힌 줄: 「막힘 · 사유」 는 한 줄로 줄이고 담당·까닭 토글은 그 아래 줄이다. 펴면 글자가 바뀐다', () => {
@@ -708,6 +711,21 @@ describe('크기·관리 에이전트', () => {
     fireEvent.click(screen.getByTestId('plan-manager-edit'));
     fireEvent.change(screen.getByTestId('plan-manager-select'), { target: { value: '' } });
     expect(setPlanManager).toHaveBeenLastCalledWith('r1', null);
+  });
+
+  it('자동 진행이 켜져 있으면 끝점·허락한 사람·근거 글을 한 줄로 보이고, 꺼져 있으면 없다', () => {
+    const src = '33333333-3333-4333-8333-333333333333';
+    const step = (base.doc.steps as Array<{ id: string; title: string }>)[0]!;
+    plans = { r1: view({ auto: { until: step.id, sourceMessageId: src, by: 'other', at: new Date().toISOString() } }) };
+    const { unmount } = render(<ThreadPlanButton rootId="r1" progress={row} />);
+    const line = screen.getByTestId('plan-auto');
+    expect(screen.getByTestId('plan-auto-until').textContent).toBe(`${step.id} ${step.title}`);
+    expect(line.textContent).toContain('pat');
+    expect(screen.getByTestId('plan-auto-source').getAttribute('href')).toBe(`harkroom://message/${src}`);
+    unmount();
+    plans = { r1: view({ auto: null }) };
+    render(<ThreadPlanButton rootId="r1" progress={row} />);
+    expect(screen.queryByTestId('plan-auto')).toBeNull();
   });
 });
 

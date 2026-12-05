@@ -4,7 +4,7 @@ import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MessageProcessor } from '@a2ui/web_core';
-import { A2uiPicture, groupShapes, judgeUi, loadIntoLibrary, shapeOf, type A2uiShape } from '../src/components/A2uiPicture';
+import { A2UI_DESKTOP_DRAWABLE, A2uiPicture, groupShapes, judgeUi, loadIntoLibrary, shapeOf, type A2uiShape } from '../src/components/A2uiPicture';
 import type { HarkroomUiPayload } from '@harkroom/shared/a2ui';
 import { HARKROOM_A2UI_CATALOG_ID, type A2uiComponent } from '@harkroom/shared/a2ui';
 
@@ -25,6 +25,12 @@ function payload(components: A2uiComponent[]): unknown[] {
   ];
 }
 
+/** v10 그림 — 셋째 메시지(데이터 모델)·입력 칸·{path}/함수 글. 라이브러리 단독 그림이 아니라 CardUi 가 그린다. */
+function usesV10Ui(ui: unknown): boolean {
+  const j = JSON.stringify(ui);
+  return (Array.isArray(ui) && ui.length > 2) || /"component":"(CheckBox|TextField|DateTimeInput|Slider)"/.test(j) || /"text":\{/.test(j);
+}
+
 describe('A2uiPicture — cases.json', () => {
   it('has both valid and invalid cases', () => {
     expect(table.cases.some((c) => c.valid)).toBe(true);
@@ -39,7 +45,24 @@ describe('A2uiPicture — cases.json', () => {
     expect(container.textContent ?? '').not.toContain('{');
   });
 
-  it.each(table.cases.filter((c) => c.valid && !c.actions).map((c) => [c.name, c] as const))('valid: %s draws', (_n, c) => {
+  // 계약(cases.json)이 렌더러보다 먼저 늘 수 있다(v9). 이 앱이 아직 못 그리는 컴포넌트를 쓴 유효 사례는 빈 자리가 아니라
+  // 이름을 대는 거절 상자여야 한다 — 렌더러가 들어오면 그 사례는 아래 `draws` 쪽으로 옮겨 간다.
+  const usesUndrawable = (c: UiCase) =>
+    JSON.stringify(c.ui).match(/"component":"([A-Za-z]+)"/g)?.some((m) => !A2UI_DESKTOP_DRAWABLE.has(m.slice(13, -1))) ?? false;
+  it.each(table.cases.filter((c) => c.valid && !c.actions && usesUndrawable(c)).map((c) => [c.name, c] as const))(
+    'valid but not drawn by this app yet: %s → named rejection box',
+    (_n, c) => {
+      render(<A2uiPicture ui={c.ui as unknown[]} />);
+      expect(screen.getByTestId('a2ui-rejected')).toBeTruthy();
+      expect(screen.queryByTestId('a2ui-picture')).toBeNull();
+    },
+  );
+
+  // 누르는 칸(Button·ChoicePicker)이 섞인 그림은 A2uiView 가 CardUi 틀로 보낸다 — A2uiPicture 단독 사례가 아니다.
+  const usesPress = (c: UiCase) => /"component":"(Button|ChoicePicker)"/.test(JSON.stringify(c.ui));
+  // v10(입력·바인딩 글·데이터 모델)도 A2uiView 가 CardUi 로 보낸다 — 보는 사람의 데이터 모델이 거기 산다(a2uiV10.test).
+  const usesV10 = (c: UiCase) => usesV10Ui(c.ui);
+  it.each(table.cases.filter((c) => c.valid && !c.actions && !usesUndrawable(c) && !usesPress(c) && !usesV10(c)).map((c) => [c.name, c] as const))('valid: %s draws', (_n, c) => {
     const { container } = render(<A2uiPicture ui={c.ui as unknown[]} />);
     expect(screen.queryByTestId('a2ui-rejected')).toBeNull();
     expect(screen.getByTestId('a2ui-picture')).toBeTruthy();
@@ -85,6 +108,16 @@ describe('A2uiPicture — layout rules', () => {
     const cells = Array.from(container.querySelectorAll('td'));
     expect(cells.map((td) => td.className.includes('text-right'))).toEqual([false, true, false, true]);
     expect(cells[1]!.className).toContain('tabular-nums');
+  });
+
+  it('right-aligns the header of an all-number column too (designer nit: CI head vs digits)', () => {
+    const { container } = render(<A2uiPicture ui={payload([
+      { id: 'root', component: 'Table', columns: ['name', 'CI', 'mixed'], rows: [['x', 11, 1], ['y', 7, 'n/a']] },
+    ])} />);
+    const heads = Array.from(container.querySelectorAll('th'));
+    expect(heads.map((th) => th.className.includes('text-right'))).toEqual([false, true, false]);
+    expect(heads.map((th) => th.className.includes('text-left'))).toEqual([true, false, true]);
+    expect(heads[1]!.className).toContain('whitespace-nowrap');
   });
 
   it('folds after 20 rows and opens on click', () => {
@@ -144,7 +177,8 @@ describe('A2uiPicture — layout rules', () => {
   });
 
   // security B1: 메시지 `ui` 는 언제나 에이전트 층이다. 서버 전용 컴포넌트가 섞이면 모양이 맞아도 트리 전체가 거절 상자다.
-  it.each(['GrantButton', 'ScopeList', 'AccountSelect', 'TextField', 'BundleRow'] as const)('a server-only %s in a message ui is the named box, no button', (name) => {
+  // TextField 는 v10 부터 에이전트 층 입력이다({path} 없는 답 칸 꼴은 bad_binding 거절 — cases.json).
+  it.each(['GrantButton', 'ScopeList', 'AccountSelect', 'BundleRow'] as const)('a server-only %s in a message ui is the named box, no button', (name) => {
     const c = table.cases.find((x) => x.name === `agent-refuses-${name.toLowerCase()}`);
     expect(c?.code).toBe('unsupported');
     expect(judgeUi(c?.ui)).toMatchObject({ ok: false, code: 'unsupported', unknownComponent: name });
@@ -169,7 +203,7 @@ describe('A2uiPicture — layout rules', () => {
 
 // 판정이 둘이다(우리 계약 → @a2ui/web_core 처리기). 계약이 받는 견본은 라이브러리도 받아야 한다.
 describe('A2uiPicture — @a2ui library agrees with cases.json', () => {
-  it.each(table.cases.filter((c) => c.valid && !c.actions).map((c) => [c.name, c] as const))('library accepts: %s', (_n, c) => {
+  it.each(table.cases.filter((c) => c.valid && !c.actions && !usesV10Ui(c.ui)).map((c) => [c.name, c] as const))('library accepts: %s', (_n, c) => {
     const r = loadIntoLibrary(c.ui as HarkroomUiPayload);
     expect(r.ok).toBe(true);
   });
@@ -235,6 +269,8 @@ describe('A2uiPicture — report shapes (P4)', () => {
     const list = screen.getByTestId('a2ui-status-list');
     expect(list.querySelectorAll('[data-shape="status"]')).toHaveLength(2);
     expect(screen.getAllByTestId('a2ui-status-badge').map((b) => b.textContent)).toEqual(['#2677', '없음']);
+    // 배지는 줄의 반을 넘지 않고 긴 값은 말줄임(모바일 Flexible·ellipsis 와 같은 꼴).
+    for (const b of screen.getAllByTestId('a2ui-status-badge')) expect(b.className).toMatch(/\bmin-w-0\b.*\bmax-w-\[50%\].*\btruncate\b/);
     expect(list.textContent).not.toContain('▲');
     // 할 일 상자 하나, 번호·동작·이유.
     const todo = screen.getByTestId('a2ui-todo');
@@ -263,5 +299,44 @@ describe('A2uiPicture — report shapes (P4)', () => {
     cleanup();
     render(<A2uiPicture ui={payload([{ id: 'root', component: 'Text', text: '❌ build-ios 실패 · a1b2c3d' }] as A2uiComponent[])} />);
     expect(screen.getByTestId('a2ui-result-glyph').textContent).toBe('✕');
+  });
+});
+
+describe('v11 picture box size (createSurface width/height)', () => {
+  function sized(size: { width?: unknown; height?: unknown }): unknown[] {
+    const ui = payload([{ id: 'root', component: 'Text', text: 'Sized.' } as A2uiComponent]);
+    (ui[0] as { createSurface: object }).createSurface = { ...(ui[0] as { createSurface: object }).createSurface, ...size };
+    return ui;
+  }
+
+  it('without a size the picture keeps the v10 box (fit the content, no scroll box)', () => {
+    render(<A2uiPicture ui={sized({})} />);
+    const box = screen.getByTestId('a2ui-picture');
+    expect(box.className).toContain('w-fit');
+    expect(box.className).not.toContain('overflow-y-auto');
+    expect(box.getAttribute('style')).toBeNull();
+  });
+
+  it('width caps at the column and height is a fixed box that scrolls inside', () => {
+    render(<A2uiPicture ui={sized({ width: 480, height: 240 })} />);
+    const box = screen.getByTestId('a2ui-picture');
+    expect(box.style.width).toBe('480px');
+    expect(box.style.height).toBe('240px');
+    expect(box.className).toContain('max-w-full');
+    expect(box.className).toContain('overflow-y-auto');
+    expect(box.className).not.toContain('w-fit');
+    expect(screen.getByText('Sized.')).toBeTruthy();
+  });
+
+  it('height alone keeps the content width', () => {
+    render(<A2uiPicture ui={sized({ height: 120 })} />);
+    const box = screen.getByTestId('a2ui-picture');
+    expect(box.className).toContain('w-fit');
+    expect(box.style.height).toBe('120px');
+  });
+
+  it('out of range is the rejection box', () => {
+    render(<A2uiPicture ui={sized({ width: 1601 })} />);
+    expect(screen.queryByTestId('a2ui-picture')).toBeNull();
   });
 });

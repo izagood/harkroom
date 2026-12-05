@@ -1219,10 +1219,19 @@ class AppState extends ChangeNotifier {
   void applyEvent(Map<String, Object?> event) {
     switch (event['type']) {
       case 'message.created':
-      case 'message.updated':
         final raw = event['message'];
         if (raw is! Map) return;
         _upsertMessage(MessageRow.fromJson(Map<String, Object?>.from(raw)));
+      case 'message.updated':
+        final raw = event['message'];
+        if (raw is! Map) return;
+        var row = MessageRow.fromJson(Map<String, Object?>.from(raw));
+        // 고친 글 이벤트에는 `uiState` 칸이 없다(s290 서버) — 칸 없음은 「꺼짐」이 아니므로 앞 행의 ✓ 상태를 지킨다.
+        if (!raw.containsKey('uiState')) {
+          final prev = _findMessage(row.channelId, row.id) ?? _liveRows[row.id];
+          if (prev?.uiState != null) row = row.withUiState(prev!.uiState);
+        }
+        _upsertMessage(row);
       case 'message.deleted':
         final channelId = event['channelId'];
         final messageId = event['messageId'];
@@ -1239,6 +1248,24 @@ class AppState extends ChangeNotifier {
       case 'reaction.added':
       case 'reaction.removed':
         _applyReactionDelta(event);
+      case 'message.ui_state':
+        // Checklist 한 칸의 ✓ — 리액션처럼 델타로 온다. 채널 id 가 없으니 들고 있는 모든 목록에서 찾는다.
+        final messageId = event['messageId'];
+        final componentId = event['componentId'];
+        final itemId = event['itemId'];
+        final checked = event['checked'];
+        final actorId = event['actorId'];
+        final updatedAt = event['updatedAt'];
+        if (messageId is! String ||
+            componentId is! String ||
+            itemId is! String ||
+            checked is! bool ||
+            actorId is! String ||
+            updatedAt is! String) {
+          return;
+        }
+        applyUiCheck(messageId,
+            componentId: componentId, itemId: itemId, checked: checked, actorId: actorId, updatedAt: updatedAt);
       case 'thread.status':
         // 스레드 상태가 바뀌었다 — 리액션 칸은 리액션 이벤트로 따로 오고, 이것은 그 칸이 상태 칸인지만 알린다.
         final channelId = event['channelId'];
@@ -1358,10 +1385,10 @@ class AppState extends ChangeNotifier {
     for (final list in [messages[channelId], ...threads.values]) {
       if (list == null) continue;
       final idx = list.indexWhere((m) => m.id == rootId);
-      if (idx >= 0) list[idx] = list[idx].withPlanProgress(mark?.keepStalled(list[idx].planProgress));
+      if (idx >= 0) list[idx] = list[idx].withPlanProgress(mark?.keepUndisposed(list[idx].planProgress));
     }
     final root = threadRoots[rootId];
-    if (root != null && root.channelId == channelId) threadRoots[rootId] = root.withPlanProgress(mark?.keepStalled(root.planProgress));
+    if (root != null && root.channelId == channelId) threadRoots[rootId] = root.withPlanProgress(mark?.keepUndisposed(root.planProgress));
     notifyListeners();
   }
 
@@ -1381,7 +1408,7 @@ class AppState extends ChangeNotifier {
     if (prev == null || !prev.planProgressKnown) return next;
     if (!next.planProgressKnown) return next.withPlanProgress(prev.planProgress);
     final mark = next.planProgress;
-    final kept = mark?.keepStalled(prev.planProgress);
+    final kept = mark?.keepUndisposed(prev.planProgress);
     return identical(kept, mark) ? next : next.withPlanProgress(kept);
   }
 
@@ -1426,6 +1453,44 @@ class AppState extends ChangeNotifier {
     unawaited(loadSavedSummary());
     for (final s in SavedState.values) {
       if (savedLoad[s] == LoadState.loaded) unawaited(loadSaved(s));
+    }
+  }
+
+  /// Checklist ✓ 하나를 들고 있는 행에 적는다(`message.ui_state` 이벤트, ui-check 응답). 모르는 글이면 버린다 —
+  /// 나중에 읽을 때 서버가 `uiState` 를 함께 준다. 더 늦은 시각의 값이 이미 있으면 덮지 않는다(이벤트·응답 순서가 바뀌어도).
+  void applyUiCheck(
+    String messageId, {
+    required String componentId,
+    required String itemId,
+    required bool checked,
+    required String actorId,
+    required String updatedAt,
+  }) {
+    MessageRow patch(MessageRow m) {
+      final comp = m.uiState?[componentId];
+      final held = comp is Map ? comp[itemId] : null;
+      final heldAt = held is Map ? DateTime.tryParse('${held['updatedAt']}') : null;
+      final at = DateTime.tryParse(updatedAt);
+      if (heldAt != null && at != null && heldAt.isAfter(at)) return m;
+      return m.withUiCheck(
+          componentId: componentId, itemId: itemId, checked: checked, actorId: actorId, updatedAt: updatedAt);
+    }
+
+    var changed = false;
+    for (final list in [...messages.values, ...threads.values]) {
+      final idx = list.indexWhere((m) => m.id == messageId);
+      if (idx < 0) continue;
+      list[idx] = patch(list[idx]);
+      changed = true;
+    }
+    final root = threadRoots[messageId];
+    if (root != null) {
+      threadRoots[messageId] = patch(root);
+      changed = true;
+    }
+    if (changed) {
+      _touch(messageId);
+      notifyListeners();
     }
   }
 
@@ -2768,14 +2833,20 @@ class AppState extends ChangeNotifier {
   /// 카드가 409(이미 정해짐)를 받았으면 그 한 줄을 서버에서 다시 받아 맞춘다(2026-10-24). 화면이 열린 카드를
   /// 그리는데 눌러도 409 만 돌아오고 카드는 열린 채 남았다. 맞췄으면 `true` — 카드가 정해진 답을 보이므로
   /// 실패 토스트를 띄우지 않는다. 다른 오류·다시 받기 실패는 `false`(부르는 쪽이 전처럼 알린다).
+  ///
+  /// 다시 받은 카드가 **아직 열려 있으면** `false` 다(2026-12-04). 409 가 「이미 정해짐」만 뜻하지 않는다 — 위임장이 끝난
+  /// 스레드의 머지 카드는 409 `mandate_unavailable` 를 받고도 열린 채다. 그때 조용히 넘기면 눌러도 아무 일이 없는 것처럼 보였다.
   Future<bool> _settleAsk(ApiError e, String messageId) async {
     if (e.status != 409) return false;
+    final MessageRow row;
     try {
-      _upsertMessage(await _api!.message(messageId));
-      return true;
+      row = await _api!.message(messageId);
     } on Object {
       return false;
     }
+    _upsertMessage(row);
+    final ask = AskMeta.read(row.meta);
+    return ask == null || !ask.isOpen;
   }
 
   /// 묶음 카드의 줄 하나를 원본에서 새로 읽는다 — 캐시를 쓰지 않는다(원본이 다른 채널이면 이 기기에 새 판이 안 온다).

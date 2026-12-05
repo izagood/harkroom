@@ -35,6 +35,8 @@ pub struct MentionWatchInputs<'a> {
     pub omp_home: Option<PathBuf>,
     /// codex 격리 홈(정본 `deps.codexHome`) — lane 턴의 codex 끝말(`sessions/` rollout)을 여기서만 찾는다.
     pub codex_home: Option<PathBuf>,
+    /// 이 턴의 pi 홈(API 키 연결이면 스레드 홈) — pi 끝말·끝 선언을 그 `sessions/` 에서 읽는다.
+    pub pi_home: Option<PathBuf>,
     /// opencode·kilo 차례 끝 조회 자리(`turn_probe_make::opencode_query`).
     pub opencode: Option<std::sync::Arc<crate::turn_probe_make::OpencodeQuery>>,
     /// 그 스레드 작업 폴더(화면 끝의 기록 확인용). 작업 폴더를 정한 뒤 채운다.
@@ -64,6 +66,7 @@ pub fn mention_watch_loop<'a, L: RunnerLink + 'a>(
         home: i.home,
         omp_home: i.omp_home,
         codex_home: i.codex_home,
+        pi_home: i.pi_home,
         opencode: i.opencode,
         workspace_dir: i.workspace_dir,
         end_cfg,

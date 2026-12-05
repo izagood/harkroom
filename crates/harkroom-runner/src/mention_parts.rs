@@ -267,6 +267,8 @@ pub struct AfterCtx {
     pub screen_said: Option<String>,
     /// 화면으로 끝을 안 턴의 하네스 기록 끝말(`end.screen_record_said`).
     pub screen_record_said: Option<String>,
+    /// 화면으로 끝을 안 턴의 하네스 기록이 끝 선언(`objective.set` done)을 말했다(`end.screen_record_done`).
+    pub screen_record_done: bool,
     /// PTY 손잡이가 섰었다(정본 `end.controls !== null`) — 혼자 꺼진 턴 판정(`quit_before_finishing`)의 재료.
     pub had_pty: bool,
     /// 러너가 이 턴을 거뒀다(정본 `end.reclaimed`).
@@ -284,7 +286,11 @@ pub fn no_mount<'a>() -> MountFn<'a> {
     Box::new(|_cause: &str| Ok(()))
 }
 /// 관문 통지 닫개.
-pub type PostGateFailFn<'a> = Box<dyn Fn(&crate::turn_notice::GateFail) -> Result<(), String> + 'a>;
+/// 관문 통지 닫개 — 세운 글의 id 를 알면 돌려준다(해소 표시 ✅ 를 그 줄에 단다).
+pub type PostGateFailFn<'a> =
+    Box<dyn Fn(&crate::turn_notice::GateFail) -> Result<Option<String>, String> + 'a>;
+/// 글에 리액션을 다는 닫개(글 id·이모지) — 관문 해소 표시(2-c).
+pub type ReactFn<'a> = Box<dyn Fn(&str, &str) -> Result<(), String> + 'a>;
 
 /// 사람 부르기의 바깥 일(정본 `callHuman` 둘레) — 기본 로그인 길: 원장·계정 표식·관문 감시 없음, 통지는 스레드에, 화면은 앱으로.
 struct HumanIo<'x> {
@@ -295,14 +301,16 @@ struct HumanIo<'x> {
 
 impl crate::turn_gate::GateIo for HumanIo<'_> {
     fn mark_account_gate(&mut self) {}
-    fn post_gate_fail(&mut self, fail: crate::turn_notice::GateFail) {
-        if let Some(post) = self.post
-            && let Err(e) = post(&fail)
-        {
-            eprintln!(
-                "[mentionTurn] {}: 관문 통지 발화 실패(턴은 그대로 기다린다) — {e}",
-                self.key
-            );
+    fn post_gate_fail(&mut self, fail: crate::turn_notice::GateFail) -> Option<String> {
+        match self.post.map(|post| post(&fail))? {
+            Ok(id) => id,
+            Err(e) => {
+                eprintln!(
+                    "[mentionTurn] {}: 관문 통지 발화 실패(턴은 그대로 기다린다) — {e}",
+                    self.key
+                );
+                None
+            }
         }
     }
     fn ledger_claim(&mut self, _account_label: &str, _session_key: &str) -> Option<bool> {
@@ -368,6 +376,8 @@ pub fn recall_query(
 
 /// 이 멘션의 임대 폴더를 묻는 닫개.
 pub type LeaseDirFn<'a> = Box<dyn Fn() -> Option<PathBuf> + 'a>;
+/// 이 멘션이 받은 임대 id 를 시도를 준비할 때 묻는다(`LeaseBook::lease_id`, F1c-5).
+pub type LeaseIdFn<'a> = Box<dyn Fn() -> Option<String> + 'a>;
 
 /// 시도마다 PTY 옵션(주입 글 틀 포함)을 새로 짓는다.
 pub type PtyOptsFn<'a> = Box<dyn Fn() -> PtyTurnOptions + 'a>;
@@ -392,6 +402,8 @@ struct Current {
     omp_thread: Option<crate::omp_home::OmpThreadDirs>,
     /// 이 시도에 실을 추가 MCP(harkroom·avcs 밖, 정본 `readTurnMcp`) — codex 만 argv 로 싣는다. 그 밖의 하네스는 빈 표.
     extra_mcp: Vec<(String, crate::turn_files::McpServerEntry)>,
+    /// 이 시도의 codex 프리셋이 avcs 를 싣는가 — 설정 파일을 따른다(`turn_files::codex_preset_avcs`).
+    preset_avcs: bool,
 }
 
 impl Current {
@@ -480,8 +492,12 @@ pub struct MentionParts<'a, P: PrepareIo, S: PtyTurnSink> {
     /// 이 멘션의 임대 폴더를 **시도를 준비할 때** 묻는다(임대는 짓개가 부품을 지은 뒤 받는다 — `LeaseBook::lease_dir`).
     /// `lease_dir` 가 있으면 그것이 먼저다.
     pub lease_dir_of: Option<LeaseDirFn<'a>>,
+    /// 이 멘션의 임대 id — 턴 끝 활동 보고의 토큰 줄 꼬리표(F1c-5). 없으면 그 칸 없이 보낸다.
+    pub lease_id_of: Option<LeaseIdFn<'a>>,
     /// 관문 통지(정본 `harkroom.fail(gateNotice…)`) — 사람 부르기가 턴마다 한 번 스레드에 남긴다. 없으면 남기지 않는다.
     pub post_gate_fail: Option<PostGateFailFn<'a>>,
+    /// 관문 해소 표시(2-c) — 시작 관문이 풀려 프롬프트가 들어가면 그 통지 줄에 ✅ 를 단다. 없으면 달지 않는다.
+    pub react_gate: Option<ReactFn<'a>>,
     /// 정본 `harkroom.searchMemory`(recall 모드) — 없으면 recall 을 하지 않는다(기억 고정은 그대로).
     pub recall_search: Option<RecallSearchFn<'a>>,
     /// 정본 `harkroom.recordRecall`(`memory.recalled`) — 성공한 턴 뒤, 실제로 실은 recall 만. 실패는 로그만.
@@ -563,7 +579,9 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             secrets: false,
             lease_dir: None,
             lease_dir_of: None,
+            lease_id_of: None,
             post_gate_fail: None,
+            react_gate: None,
             recall_search: None,
             record_recall: None,
             read_note: None,
@@ -621,6 +639,14 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
                 );
                 Vec::new()
             })
+    }
+
+    /// 이 시도의 codex 프리셋이 avcs 를 싣는가 — 오퍼레이터가 이 기기에서 avcs 를 뺐으면(설정 파일에 없음) 싣지 않는다.
+    /// codex 가 아니거나 설정 경로가 없으면 `true`(다른 하네스는 이 값을 안 쓴다).
+    fn turn_preset_avcs(&self) -> bool {
+        self.harness != crate::adapter::AgentHarness::Codex
+            || self.base.mcp_config_path.is_empty()
+            || crate::turn_files::codex_preset_avcs(Path::new(self.base.mcp_config_path))
     }
 
     /// 이 시도의 감시 자리 — `spawn` 이 sink 와 감시 루프에 넘기는 것. `bind_live(Some)` 이 시도마다 새로 만든다.
@@ -1153,6 +1179,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             turn_pi_home,
             omp_thread,
             extra_mcp: self.turn_extra_mcp(),
+            preset_avcs: self.turn_preset_avcs(),
         });
         Ok(AttemptPrep {
             key: self.key.clone(),
@@ -1162,6 +1189,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 .lease_dir
                 .clone()
                 .or_else(|| self.lease_dir_of.as_ref().and_then(|f| f())),
+            lease_id: self.lease_id_of.as_ref().and_then(|f| f()),
             session_id,
             // pi 기록은 이 시도의 홈(lane 이면 스레드 홈)의 `sessions/` 에서만 찾는다(정본 `piSessionFile(turnPiHome, ..)`).
             homes: OwnedHomes {
@@ -1374,6 +1402,17 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             args.relay,
             self.key.clone(),
         );
+        // 관문 해소 표시(2-c) — 프롬프트가 들어가면 이 시도가 세운 시작 관문 통지 줄에 ✅ 를 단다(실패는 로그만).
+        let (gate_ref, react_gate, react_key) =
+            (&gate_state, self.react_gate.as_ref(), self.key.clone());
+        let injected = move || {
+            let Some(react) = react_gate else { return };
+            crate::turn_gate::mark_gate_resolved(
+                &mut gate_ref.borrow_mut(),
+                |id, emoji| react(id, emoji),
+                |line| eprintln!("[mentionTurn] {react_key}: {line}"),
+            );
+        };
         let human = move |screen: &str, kind: crate::pty::AttentionKind| {
             let mut w = human_watch.lock().unwrap_or_else(|e| e.into_inner());
             let mut io = HumanIo {
@@ -1383,7 +1422,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             };
             crate::turn_gate::call_human(
                 &mut w.end,
-                &mut gate_state.borrow_mut(),
+                &mut gate_ref.borrow_mut(),
                 &human_ctx,
                 screen,
                 kind,
@@ -1413,6 +1452,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 key: &marker_key,
                 confirm: Some(&confirm_probe),
                 human: Some(&human),
+                injected: Some(&injected),
             };
             match args.relay {
                 Some(r) => {
@@ -1471,6 +1511,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             screen_ended,
             screen_said,
             screen_record_said,
+            screen_record_done,
             had_pty,
             reclaimed,
             finished,
@@ -1481,6 +1522,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 w.end.screen_ended,
                 w.end.screen_said.clone(),
                 w.end.screen_record_said.clone(),
+                w.end.screen_record_done,
                 w.end.has_controls,
                 w.end.reclaimed,
                 w.end.finished,
@@ -1494,6 +1536,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 screen_ended,
                 screen_said,
                 screen_record_said,
+                screen_record_done,
                 had_pty,
                 reclaimed,
                 finished,
@@ -1712,6 +1755,7 @@ fn attempt_cmd<'s>(
     cmd.pi_home = homes.pi;
     cmd.opencode_turn_config = homes.opencode_turn_config;
     cmd.extra_mcp_servers = &c.extra_mcp;
+    cmd.preset_avcs = c.preset_avcs;
     // omp: 러너 홈·스레드 자리·작업 폴더(조립이 cwd 가 작업 폴더 밖인지 본다). 스레드 자리가 없으면 조립에서 안 뜬다.
     if let Some(t) = c.omp_thread.as_ref() {
         cmd.omp_home = homes.omp;

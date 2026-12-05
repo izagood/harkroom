@@ -220,6 +220,27 @@ class StringsEn implements Strings {
   String get modelRepick => "Choose again";
 
   @override
+  String get modelSummaryAllDefault => 'Model all default';
+
+  @override
+  String get modelSummaryHead => 'Model';
+
+  @override
+  String get modelSummaryDefaultCount => 'default {n}';
+
+  @override
+  String get modelSummaryKinds => '{n} kinds specified';
+
+  @override
+  String get modelSummarySheetHeader => 'Agents {total} · specified {set}';
+
+  @override
+  String get modelFilterSetOnly => 'Specified only {n}';
+
+  @override
+  String get modelFilterAll => 'All {n}';
+
+  @override
   String get connectionOnline => 'Connected';
 
   @override
@@ -998,31 +1019,75 @@ class StringsEn implements Strings {
   @override
   String get planStateHidden => 'Hidden';
   @override
-  String get planStalled => 'Stalled?';
+  String planSumAttn(int n) => 'Needs attention $n';
   @override
-  String planSumStalled(int n) => 'Stalled? $n';
+  String planChipAttn(int n) => '· $n need attention';
   @override
-  String planChipStalled(int n) => '· $n stalled?';
+  String planAttnSemantics(int n) => '$n need attention';
   @override
-  String planStalledSemantics(int n) => '$n possibly stalled';
+  String planDisposeTag(String shape) => switch (shape) {
+        'idle' => 'Idle',
+        'startable' => 'Not handed',
+        'no_assignee' => 'No assignee',
+        'human_no_card' => 'No card',
+        'blocked_no_reason' => 'No reason',
+        _ => 'Review due',
+      };
   @override
-  String get planStateStalled => 'possibly stalled';
+  String planDisposeTitle(String shape) => switch (shape) {
+        'idle' => 'Active but nothing is running',
+        'startable' => 'Ready but not handed to anyone',
+        'no_assignee' => 'Nobody owns this step',
+        'human_no_card' => "A person's turn with no open card",
+        'blocked_no_reason' => 'Blocked without a reason',
+        _ => 'The review time has passed',
+      };
   @override
-  String planQuietFor(Duration quiet) {
-    final m = quiet.isNegative ? 0 : quiet.inMinutes;
-    String unit(int n, String one) => '$n $one${n == 1 ? '' : 's'}';
-    final span = m < 60 ? unit(m, 'minute') : (m < 24 * 60 ? unit(m ~/ 60, 'hour') : unit(m ~/ (24 * 60), 'day'));
-    return 'No signal for $span';
+  String planDisposeFix(String shape) => switch (shape) {
+        'idle' => 'Call the assignee again, put it on hold with a review time if it is waiting, or mark it done — any of these clears this.',
+        'startable' => 'Call the assignee to start it, or put it on hold — either clears this.',
+        'no_assignee' => 'Setting an agent assignee clears this.',
+        'human_no_card' => 'This clears when the manager opens a card for this step or reassigns it to an agent.',
+        'blocked_no_reason' => 'Writing the reason and what blocks it clears this.',
+        _ => 'Lift the hold, set a new review time, or mark it done — any of these clears this.',
+      };
+  @override
+  String planDisposeReviewDueAt(String at) => 'Review due — was to be revisited at $at';
+  @override
+  String planDisposeSignal(String key) {
+    final what = switch (key) {
+      'delegation' => 'Open delegation naming this step',
+      'turn' => "Assignee's running turn",
+      'card' => 'Open card on this step',
+      'watch' => 'PR watch',
+      _ => 'Waiting on an earlier step',
+    };
+    return '$what: yes';
   }
 
   @override
-  String get planStallTitle => 'Why it looks stalled';
+  String get planDisposeNone => 'None:';
   @override
-  String planStallSignals(String since) => 'No signal since $since: delegations 0 · turns 0 · cards 0 · wakes 0 · PR watches 0';
+  String planDisposeSignalShort(String key) => switch (key) {
+        'delegation' => 'delegation',
+        'turn' => 'turn',
+        'card' => 'card',
+        'watch' => 'PR watch',
+        _ => 'earlier step',
+      };
+
+  @override
+  String planDisposeSince(Duration quiet) {
+    final m = quiet.isNegative ? 0 : quiet.inMinutes;
+    String unit(int n, String one) => '$n $one${n == 1 ? '' : 's'}';
+    final span = m < 60 ? unit(m, 'minute') : (m < 24 * 60 ? unit(m ~/ 60, 'hour') : unit(m ~/ (24 * 60), 'day'));
+    return 'for $span';
+  }
+
+  @override
+  String planDisposeJudged(String since) => 'In this state since $since.';
   @override
   String planStallWoke(String at, String who) => 'Woke manager $who at $at';
-  @override
-  String get planStallHint => 'If it is actually waiting, marking it blocked with a reason clears this.';
   @override
   String planStallWakeHead(String manager, int hours) =>
       '@$manager Stalled?: these ▶ steps have had no signal (delegation, turn, card, wake, PR watch) for over $hours hour${hours == 1 ? '' : 's'}.';
@@ -1035,7 +1100,27 @@ class StringsEn implements Strings {
   @override
   String get a2uiRejectedInvalid => 'the picture data is invalid';
   @override
-  String get a2uiUnknownComponentTail => " is a component this app doesn't know. Updating the app may show it.";
+  String get a2uiUnknownComponentTail => " — a component this app doesn't know. Updating the app may show it.";
+  @override
+  String a2uiModalFrom(String name) => 'Window from $name';
+  @override
+  String get a2uiModalFromAgent => 'Window from an agent';
+  @override
+  String get a2uiModalOpenHint => 'Open window';
+  @override
+  String get a2uiModalOpenFallback => 'Open';
+  @override
+  String a2uiTabOf(int i, int n) => 'Tab $i of $n';
+  @override
+  String get a2uiModalClose => 'Close';
+  @override
+  String get a2uiMediaVideo => 'Video';
+  @override
+  String get a2uiMediaAudio => 'Audio';
+  @override
+  String a2uiMediaPlay(String what) => 'Play $what';
+  @override
+  String get a2uiMediaFailed => "Couldn't load the attachment";
   @override
   String a2uiMoreRows(int n) => 'Show the remaining $n rows';
   @override
@@ -1048,6 +1133,20 @@ class StringsEn implements Strings {
   String get a2uiResultFail => 'Failed';
   @override
   String get a2uiResultWarn => 'Heads-up';
+  @override
+  String get a2uiChecklistAllDone => 'All done';
+  @override
+  String get a2uiChecklistReadOnly => 'View only here';
+  @override
+  String get a2uiChecklistForbidden => "You can't check this";
+  @override
+  String get a2uiChecklistRateLimited => 'Try again in a moment';
+  @override
+  String get a2uiChecklistFailed => "Couldn't save";
+  @override
+  String get a2uiChecklistUnknownUser => 'Unknown user';
+  @override
+  String a2uiChecklistYesterday(String time) => 'Yesterday $time';
   @override
   String get a2uiTrendUp => 'up';
   @override
@@ -1202,6 +1301,13 @@ class StringsEn implements Strings {
   @override
   String loopStallBody(String handle, int idle, int round, int max) =>
       '$handle checked the objective $idle times with no change, so automatic re-checks are paused (round $round/$max).';
+  @override
+  String get loopStallCapHead => '⏸ Round limit reached — re-checks paused';
+  @override
+  String loopStallCapBody(String handle, int max) =>
+      '$handle was re-checked $max times without a new message from a person, so the round limit paused re-checks. This limit applies even when there was progress.';
+  @override
+  String get loopStallCapContinue => 'Continue — restart the round count';
   @override
   String get loopStallPrompt => 'What should happen next?';
   @override
@@ -1681,6 +1787,7 @@ class StringsEn implements Strings {
         'system.plan.autoOffUntilGone': 'Auto-run off · the end point no longer exists',
         'system.plan.autoOffRangeChanged': 'Auto-run off · a step in the approved range changed · to turn it on again, ask anew',
         'system.plan.autoOffUnreachable': 'Auto-run off · the manager agent can’t be called',
+        'system.uiCheck.allDone': 'All {total} checklist items done',
         'system.threadModel.clearedByAgent': '{accountId} cleared {agentId}\'s model in this thread (set by an agent). It runs on its default from the next turn.',
         'system.threadCredential.set': '{accountId} set {agentId}\'s credential in this thread to "{value}". From the next turn this thread\'s content goes over that connection.',
         'system.threadCredential.changed': '{accountId} changed {agentId}\'s credential in this thread to "{value}". From the next turn this thread\'s content, earlier conversation included, goes over that connection.',
@@ -1701,6 +1808,7 @@ class StringsEn implements Strings {
         'system.merge.queuedCiOverride': '📥 {repo}#{number} added to the merge queue · head {head} · permission: {granterId} · CI-failure override · ignored: {checks} (wrapper report)',
         'system.merge.queuedCiOverrideGrew': '📥 {repo}#{number} added to the merge queue · head {head} · permission: {granterId} · CI-failure override · ignored: {checks} (more than when approved) (wrapper report)',
         'system.merge.failed': '⛔ {repo}#{number} merge failed · head {head} (wrapper report)',
+        'system.merge.denied': '⛔ {repo}#{number} merge denied · head {head} · {code} (wrapper check)',
         'system.apiCall.done': '🔌 {connector} {method} {path} · {status} (wrapper report)',
         'system.apiCall.doneGranted': '🔌 {connector} {method} {path} · {status} · permission: {granterId} (wrapper report)',
         'system.apiCall.unreachable': '🔌 {connector} {method} {path} · unreachable (wrapper report)',
@@ -1716,6 +1824,10 @@ class StringsEn implements Strings {
         'system.secret.rotatedGenerated': '🔑 {agentId} rotated the secret {name} (version {version}) · value made by the server ({type}) · granted only to itself in this channel · Settings › Me › Secrets and APIs · {ownerId}',
         'system.secret.rotatedImported': '🔑 {agentId} rotated the secret {name} (version {version}) · value set by the agent (import) · granted only to itself in this channel · Settings › Me › Secrets and APIs · {ownerId}',
         'system.permission.approvedByUser': '🔓 {actorId} approved a permission request from {agentId} (not the owner) · {kind} {target} · revoke it in Settings › Agents · {ownerId}',
+        'system.operator.outdated': "⬆️ The operator on “{operatorName}” ({version}) is older than this server's minimum ({min}), so it can't take new turns — update the app on that device.",
+        'system.operator.outdatedUnknown': "⬆️ The operator on “{operatorName}” didn't report a version, so it can't take new turns (minimum {min}) — update the app on that device.",
+        'system.credFailover.quota': '{agentId}: “{from}” hit its usage limit → this turn runs on “{to}”',
+        'system.credFailover.keyCap': '{agentId}: “{from}” hit its key budget cap → this turn runs on “{to}”',
         'system.skill.proposed': 'Skill proposed: {slug} — waiting for approval.',
         'system.skill.proposedFlagged': 'Skill proposed: {slug} — waiting for approval.\n⚠️ It was flagged by the write check ({reason}). Check the body before approving.',
         'system.chatApproval.negated': '⚠️ Not approved: the message says no, wait or cancel, so nothing was decided.',
@@ -1823,6 +1935,39 @@ class StringsEn implements Strings {
 
   @override
   String get cardPressFailed => 'Could not send. Try again.';
+
+  @override
+  String get a2uiValuesHint => 'What you enter is visible to people and agents in this channel';
+
+  @override
+  String a2uiTimeOutOfRange(String min, String max) => 'Pick a time between $min and $max';
+
+  @override
+  String cardPressRejected(String code) => 'Not sent — server rejected: $code';
+
+  @override
+  String get cardGrantErrMandateUnavailable => "A mandate can't be started on this thread — its mandate has ended, or the owner didn't start it. Decide with [Merge this once].";
+
+  @override
+  String get cardGrantErrMandateLineFailed => "Couldn't add the merge line to the mandate. Try again, or decide with [Merge this once].";
+
+  @override
+  String get cardGrantErrNotOnce => 'This card has no PR and head to approve just once.';
+
+  @override
+  String cardGrantErrOther(String code) => "Couldn't decide: $code";
+  @override
+  String get cardHintChatOnce => 'Replying "approve" in this thread = [Merge just this once]';
+  @override
+  String get cardHintMandateEnded => "This thread's mandate has ended — [Start a mandate on this thread and add] starts a new one";
+  @override
+  String get cardHintThreadClosed => "A mandate can't be started on this thread — only this once can be decided";
+
+  @override
+  String get cardGrantedOnce => 'Allowed just this once';
+
+  @override
+  String cardViaChat(String time) => 'in chat $time';
 
   @override
   String cardBundleRow(int n) => 'Question $n';

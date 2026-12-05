@@ -10,8 +10,11 @@
 //!    - 위임이 낳은 하위 작업은 건드리지 않는다(위임 쪽 `work_shadow` 가 `running` 으로 세우고 닫는다).
 //!    - 끝내기 없이 만료된 임대는 판정을 지나지 않아 `running` 으로 남는다 — 다음 턴이 서면 그대로 `running`, 아무것도 안 오면
 //!      옛 뿌리 정리(`turn_end_judge::sweep`)가 접는다. 그래서 **`running` 은 「지금 턴이 돈다」의 증명이 아니다.**
-//! - 「그 턴이 맡은 작업」은 러너가 넘긴 작업 id 가 그 에이전트·그 스레드의 안 닫힌 작업이면 그것, 아니면 턴 끝 판정과 같은 규칙
-//!   ([`super::turn_end_judge::WORK_SQL`])으로 찾는다.
+//! - 「그 턴이 맡은 작업」은 **턴 끝 판정과 같은 규칙**([`super::turn_end_judge::WORK_SQL`] — 원인 글이 라우팅된 작업부터)으로 찾는다.
+//!   시작(`running`)과 끝(`waiting`·닫기)이 같은 행을 본다. 러너가 넘긴 작업 id(잡은 줄)는 여기에 쓰지 않는다 — 잡기는 그 스레드의
+//!   맨 앞 작업을 고르고(사람이 시킨 것 먼저·만든 순) 라우팅은 가장 최근에 고쳐진 작업을 고르므로, 열린 작업이 둘이면 서로 다른
+//!   행일 수 있다. 넘긴 것으로 `running` 을 세우면 판정이 보는 행과 어긋나 그 뿌리가 `running` 으로 남는다. 둘이 다르면
+//!   측정 한 줄([`super::measure::KIND_WORK_CLAIM_MISMATCH`])만 남긴다.
 //! - **이 상태를 권한·순서·머지 판정의 근거로 읽는 코드를 두지 않는다.** 누가 무엇을 할 수 있는지는 허용 표와 각 길의 문지기가 정한다.
 //! - 요청 밖(`tokio::spawn`)에서 돈다 — 임대 발급의 답을 늦추지 않고, 실패는 로그 한 줄(오류 갈래만)로 삼킨다.
 use super::work_claim::{self, Held};
@@ -30,10 +33,6 @@ pub const WORK_RUN_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_turn_lease.ended_at", "SELECT"),
     ("secret_turn_lease.expires_at", "SELECT"),
 ];
-
-/// 러너가 넘긴 작업이 맞는가 — `$1` 작업, `$2` 에이전트, `$3` 스레드. 그 에이전트가 그 스레드에서 맡은 안 닫힌 작업일 때만 한 줄.
-pub const PASSED_SQL: &str = "select w.id::text from work w \
-    where w.id = $1::uuid and w.assignee_account_id = $2::uuid and w.thread_root_id = $3::uuid and w.closed_at is null";
 
 /// 턴이 섰다 — `$1` 작업, `$2` 에이전트, `$3` 임대. 그 에이전트가 맡은 **뿌리**이고 `open`·`waiting` 일 때만 `running` 으로 옮기고
 /// `state` 사건(앞 상태·임대)을 같은 문장에 남긴다. 옮긴 수(0 또는 1)를 돌려준다.
@@ -150,32 +149,19 @@ pub async fn turn_started_with(
     if !run {
         return Ok((noted, false));
     }
-    // 러너가 넘긴 작업이 그 에이전트·그 스레드의 안 닫힌 작업이면 그것, 아니면 판정과 같은 규칙으로 찾는다.
-    let mut work_id: Option<String> = None;
-    if let Some(h) = s
-        .work
-        .as_ref()
-        .filter(|h| super::wake_deliver::is_uuid_shaped(&h.work_id))
-    {
-        work_id = sqlx::query_scalar(PASSED_SQL)
-            .bind(&h.work_id)
-            .bind(&s.agent_id)
-            .bind(&s.thread_root_id)
-            .fetch_optional(pool)
-            .await?;
-    }
-    if work_id.is_none() {
-        let found: Option<(String, bool, String)> = sqlx::query_as(super::turn_end_judge::WORK_SQL)
-            .bind(&s.thread_root_id)
-            .bind(&s.agent_id)
-            .bind(&s.cause_message_id)
-            .fetch_optional(pool)
-            .await?;
-        work_id = found.map(|(id, _, _)| id);
-    }
-    let Some(work_id) = work_id else {
+    // 턴 끝 판정과 같은 규칙으로 찾는다 — 시작과 끝이 같은 행을 본다. 러너가 넘긴(잡은) 작업으로는 상태를 옮기지 않는다.
+    let found: Option<(String, bool, String)> = sqlx::query_as(super::turn_end_judge::WORK_SQL)
+        .bind(&s.thread_root_id)
+        .bind(&s.agent_id)
+        .bind(&s.cause_message_id)
+        .fetch_optional(pool)
+        .await?;
+    let Some((work_id, _, via)) = found else {
         return Ok((noted, false));
     };
+    if let Some(e) = mismatch(s, &work_id, &via) {
+        super::measure::record(e);
+    }
     let moved: i64 = sqlx::query_scalar(START_SQL)
         .bind(&work_id)
         .bind(&s.agent_id)
@@ -183,6 +169,24 @@ pub async fn turn_started_with(
         .fetch_one(pool)
         .await?;
     Ok((noted, moved == 1))
+}
+
+/// 잡은 작업과 턴의 작업이 다른가(순수) — 러너가 넘긴 작업 id 가 있고 판정 규칙이 찾은 작업(`found`)과 다르면 측정 한 줄.
+/// `ref_id` 는 임대, `detail.via` 는 찾은 길(`routed`·`source`·`thread`). 작업 id·글 내용은 싣지 않는다.
+pub fn mismatch(s: &Started, found: &str, via: &str) -> Option<super::measure::Event> {
+    let held = s.work.as_ref()?;
+    if held.work_id == found {
+        return None;
+    }
+    Some(super::measure::Event {
+        kind: super::measure::KIND_WORK_CLAIM_MISMATCH,
+        account_id: Some(s.agent_id.clone()),
+        thread_root_id: Some(s.thread_root_id.clone()),
+        ref_id: Some(s.lease_id.clone()),
+        value: Some(1),
+        detail: Some(serde_json::json!({ "via": via })),
+        ..Default::default()
+    })
 }
 
 /// 턴 끝 판정이 그 뿌리를 닫지 않았다 — `running` 이면 `waiting` 으로([`WAIT_SQL`]). 옮겼으면 `true`.
@@ -228,11 +232,41 @@ mod tests {
         assert!(WAIT_SQL.contains("tl.ended_at is null and tl.expires_at > now()"));
     }
 
+    fn started(work: Option<&str>) -> Started {
+        Started {
+            lease_id: "l".into(),
+            agent_id: "a".into(),
+            operator_id: "o".into(),
+            thread_root_id: "t".into(),
+            cause_message_id: "m".into(),
+            work: work.map(|w| Held {
+                work_id: w.into(),
+                attempts: 1,
+            }),
+        }
+    }
+
     #[test]
-    fn passed_work_must_be_this_agents_open_work_in_this_thread() {
-        assert!(PASSED_SQL.contains("w.assignee_account_id = $2::uuid"));
-        assert!(PASSED_SQL.contains("w.thread_root_id = $3::uuid"));
-        assert!(PASSED_SQL.contains("w.closed_at is null"));
+    fn mismatch_is_noted_only_when_the_claimed_work_differs() {
+        // 넘긴 것이 없거나 같으면 없다.
+        assert!(mismatch(&started(None), "w1", "routed").is_none());
+        assert!(mismatch(&started(Some("w1")), "w1", "routed").is_none());
+        let e = mismatch(&started(Some("w2")), "w1", "source").unwrap();
+        assert_eq!(e.kind, crate::core::measure::KIND_WORK_CLAIM_MISMATCH);
+        assert_eq!(e.ref_id.as_deref(), Some("l"));
+        assert_eq!(e.account_id.as_deref(), Some("a"));
+        assert_eq!(e.thread_root_id.as_deref(), Some("t"));
+        // 작업 id 는 싣지 않는다 — 찾은 길만.
+        assert_eq!(e.detail, Some(serde_json::json!({ "via": "source" })));
+    }
+
+    #[test]
+    fn the_turns_work_is_found_by_the_judges_rule_only() {
+        // 시작과 끝이 같은 문장으로 찾는다 — 러너가 넘긴 작업 id 로 상태를 옮기는 문장을 두지 않는다.
+        let src = include_str!("work_run.rs");
+        let body = src.split("#[cfg(test)]").next().unwrap();
+        assert!(body.contains("turn_end_judge::WORK_SQL"));
+        assert!(!body.contains("PASSED_SQL"));
     }
 
     #[test]

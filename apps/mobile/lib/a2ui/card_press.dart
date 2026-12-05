@@ -8,7 +8,7 @@ library;
 import '../api/api_client.dart';
 import '../api/ask.dart' show askTakesText, askTextMaxChars;
 import '../api/models.dart';
-import '../api/permission_card.dart' show permOptApproveTurn;
+import '../api/permission_card.dart' show permOptApproveOnce, permOptApproveTurn;
 import 'a2ui_check.dart';
 
 /// 카드가 놓인 자리. 계획 보드에서만 plan_start 가 요청이 된다 — 메시지 카드에서는 0 요청이다.
@@ -27,6 +27,7 @@ class CardPressRouter {
     this.openSource,
     this.planStart,
     this.answerOption,
+    this.answerAsk,
   });
 
   final ApiClient? api;
@@ -46,8 +47,15 @@ class CardPressRouter {
   /// 옛 결정 줄 AskCard 의 `embeddedAnswer` 와 같은 길이다. 글 답(TextField)은 묶음 길이 없어 보내지 않는다.
   final Future<void> Function(String optionId)? answerOption;
 
-  Future<void> _answer(ApiClient a, String optionId) =>
-      answerOption != null ? answerOption!(optionId) : a.answerAsk(message.channelId, message.id, optionId);
+  /// 선택지 답을 앱 상태 길로 보낸다(응답 글을 그 자리에서 반영 — 다른 화면에 갔다 오지 않아도 카드가 닫힌다).
+  /// 없으면(시험 등) api 로 바로 보낸다.
+  final Future<void> Function(String channelId, String messageId, String optionId)? answerAsk;
+
+  Future<void> _answer(ApiClient a, String optionId) => answerOption != null
+      ? answerOption!(optionId)
+      : answerAsk != null
+          ? answerAsk!(message.channelId, message.id, optionId)
+          : a.answerAsk(message.channelId, message.id, optionId);
 
   Map<String, Object?> get _meta => message.meta;
 
@@ -75,6 +83,40 @@ class CardPressRouter {
         return false;
     }
   }
+
+  /// [승인]이 실제로 답할 선택지 id(`approve_mandate`→`approve_new_mandate`→`approve`). 없으면 null.
+  String? get approveOptionId => _askOption(_approveOptionIds);
+
+  /// 채운(주) 버튼인가 — 한 카드에 하나만(시안 v1 ②, 소유자 결정 W4 유지 2026-12-04). 서버가 추천한 standing 선택지
+  /// ([이 위임장 동안]·[위임장 만들고 더하기])가 있으면 그것, 없으면(위임장이 끝난 스레드·CI 카드) [이번 한 번 머지].
+  /// 데스크톱 `CardUi.grantIsPrimary` 와 같다.
+  /// [mandateDown] = standing 답이 409 `mandate_unavailable` 로 거절된 뒤(카드의 화면 상태) — standing 버튼은 보조로 내리고
+  /// [이번 한 번 머지]를 채운다.
+  bool grantIsPrimary(Object? grant, {bool mandateDown = false}) => switch (grant) {
+        'approve' || 'reapprove' => !mandateDown,
+        'grant_7d' => true,
+        'approve_once' => mandateDown || approveOptionId == null,
+        _ => false,
+      };
+
+  /// 이 결정 버튼이 보내는 답이 이미 답해진 선택지(`ask.answeredWith`)인가 — 닫힌 카드에서 고른 버튼에 ✓ 를 단다.
+  /// 데스크톱 `grantIsAnswered` 와 같다. grant_7d 는 ask 답이 아니니 늘 false.
+  bool grantIsAnswered(Object? grant) {
+    final ask = _meta['ask'];
+    final chose = ask is Map ? ask['answeredWith'] : null;
+    if (chose is! String) return false;
+    return switch (grant) {
+      'approve' || 'reapprove' => approveOptionId == chose,
+      'decline' => _askOption(const [_denyOptionId]) == chose,
+      'approve_once' => chose == permOptApproveOnce,
+      'approve_turn' => chose == permOptApproveTurn,
+      _ => false,
+    };
+  }
+
+  /// 버튼 묶음 순서: 주 → 보조 → 거절(맨 끝). 데스크톱 `grantOrder` 와 같다. 409 뒤 주 버튼이 바뀌어도 순서·자리는
+  /// meta 만으로 정한다 — 방금 누른 자리에 다른 버튼이 오지 않게.
+  int grantOrder(Object? grant) => grant == 'decline' ? 2 : grantIsPrimary(grant) ? 0 : 1;
 
   /// 같은 글 meta 의 선택지 id 중 [ids] 에 처음 맞는 것.
   String? _askOption(List<String> ids) {
@@ -135,7 +177,8 @@ class CardPressRouter {
 
   /// 누름 하나. 요청을 보냈으면 true, 표·meta 가 막아 아무것도 안 했으면 false.
   /// [index] — ChoicePicker 선택지 자리. [text] — TextField 글. [account] — AccountSelect 로 고른 계정.
-  Future<bool> press(Map component, {int? index, String? text, String? account}) async {
+  /// [values] — v10 Button `context` 의 입력 값(그림 안 데이터 모델에서 읽은 것).
+  Future<bool> press(Map component, {int? index, String? text, String? account, Map<String, Object?>? values}) async {
     final name = component['component'];
     final id = component['id'];
     if (name is! String || id is! String) return false;
@@ -145,7 +188,7 @@ class CardPressRouter {
     switch (route) {
       case 'ui_action':
         if (name == 'Button') {
-          await a.uiAction(message.id, componentId: id, uiRev: _uiRev);
+          await a.uiAction(message.id, componentId: id, values: values, uiRev: _uiRev);
           return true;
         }
         final opts = component['options'];
@@ -216,4 +259,19 @@ class CardPressRouter {
     }
     return false;
   }
+}
+
+
+/// B3 — 서버가 권한 카드 `permissionRequest` 에 실은 안내 칸.
+enum GrantHint { mandateEnded, threadClosed, chatOnce }
+
+/// `standingNote`(mandate_ended·thread_closed) → `chatApproves`(approve_once) 순. 모르는 값·칸 없음은 빈 목록.
+List<GrantHint> grantHints(Map<String, Object?>? meta) {
+  final pr = meta?['permissionRequest'];
+  if (pr is! Map) return const [];
+  return [
+    if (pr['standingNote'] == 'mandate_ended') GrantHint.mandateEnded
+    else if (pr['standingNote'] == 'thread_closed') GrantHint.threadClosed,
+    if (pr['chatApproves'] == 'approve_once') GrantHint.chatOnce,
+  ];
 }

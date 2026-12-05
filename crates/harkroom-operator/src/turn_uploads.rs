@@ -42,6 +42,18 @@ pub fn content_type_for(filename: &str) -> &'static str {
         "json" => "application/json",
         "csv" => "text/csv",
         "zip" => "application/zip",
+        // 영상·소리 — A2UI Video·AudioPlayer 가 받는 형식(shared `A2UI_VIDEO_CONTENT_TYPES`·`A2UI_AUDIO_CONTENT_TYPES`,
+        // 서버 `a2ui_check::VIDEO_CONTENT_TYPES`·`AUDIO_CONTENT_TYPES`)과 맞춘다. 빠지면 octet-stream 으로 올라가 `bad_media`.
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "wav" => "audio/wav",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "weba" => "audio/webm",
+        "flac" => "audio/flac",
         _ => "application/octet-stream",
     }
 }
@@ -614,5 +626,39 @@ mod tests {
         assert_eq!(safe_filename("  "), "file");
         assert_eq!(content_type_for("A.JPEG"), "image/jpeg");
         assert_eq!(content_type_for("x"), "application/octet-stream");
+    }
+
+    #[test]
+    fn media_types_match_a2ui_lists() {
+        assert_eq!(content_type_for("clip.mp4"), "video/mp4");
+        assert_eq!(content_type_for("Clip.MOV"), "video/quicktime");
+        assert_eq!(content_type_for("tone.wav"), "audio/wav");
+        assert_eq!(content_type_for("tone.m4a"), "audio/mp4");
+        // 표의 영상·소리 형식은 전부 서버 A2UI 허용 목록 안에 있어야 한다(밖이면 올라가도 `bad_media`).
+        const VIDEO: [&str; 3] = ["video/mp4", "video/webm", "video/quicktime"];
+        const AUDIO: [&str; 8] = [
+            "audio/mpeg",
+            "audio/mp4",
+            "audio/ogg",
+            "audio/wav",
+            "audio/x-wav",
+            "audio/webm",
+            "audio/aac",
+            "audio/flac",
+        ];
+        for ext in ["mp4", "m4v", "mov", "webm"] {
+            assert!(
+                VIDEO.contains(&content_type_for(&format!("a.{ext}"))),
+                "{ext}"
+            );
+        }
+        for ext in [
+            "mp3", "m4a", "aac", "wav", "ogg", "oga", "opus", "weba", "flac",
+        ] {
+            assert!(
+                AUDIO.contains(&content_type_for(&format!("a.{ext}"))),
+                "{ext}"
+            );
+        }
     }
 }

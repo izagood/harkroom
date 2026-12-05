@@ -14,9 +14,11 @@
 
 use std::collections::HashMap;
 
-use crate::pty::AttentionKind;
+use crate::pty::{AttentionKind, looks_like_folder_trust};
 use crate::turn_end::EndState;
-use crate::turn_notice::{GateFail, GateRanks, gate_fail, unconfirmed_fail};
+use crate::turn_notice::{
+    GateFail, GateRanks, folder_trust_fail, gate_fail, slow_start_fail, unconfirmed_fail,
+};
 
 /// 정본 `createAttentionLedger` — 어느 계정으로 이미 사람을 불렀는지(러너 프로세스 안에서만 산다).
 ///
@@ -65,13 +67,18 @@ pub enum GateRequeueKind {
 /// `Debug` 는 손으로 짠다 — `held` 는 계정 표지라 찍지 않는다.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct GateState {
-    /// 관문 통지를 이미 남겼다 — 턴마다 한 번.
+    /// 관문 통지를 이미 남겼다 — 턴마다 한 번. 단 느린 시작 통지 뒤에 물음이 보이면 관문 통지를 한 번 더 남긴다.
     pub noticed: bool,
+    /// 남긴 통지가 느린 시작(`slow_start`)이었다 — 뒤에 물음이 보이면 관문 통지로 올린다.
+    pub noticed_quiet: bool,
     /// 이 턴이 원장에서 잡은 계정 표지. 턴 끝에 놓는다.
     pub held: Option<String>,
     pub requeue: Option<GateRequeueKind>,
     /// 관문 감시 주기를 걸었다(정본 `cancelGateWatch !== null`).
     pub watch_armed: bool,
+    /// 이 턴이 세운 **시작** 관문 통지 줄의 id. 관문이 풀려 프롬프트가 들어가면 [`gate_resolved`] 가 한 번 꺼내
+    /// 그 줄에 ✅ 를 단다(2-c). 통지를 못 남겼거나 id 를 모르면 `None` — 그때는 달지 않는다.
+    pub notice_id: Option<String>,
 }
 
 /// 부르는 턴의 고정값. `Debug` 는 손으로 짠다 — 계정 표지를 찍지 않는다.
@@ -120,8 +127,8 @@ impl std::fmt::Debug for CallHumanCtx {
 pub trait GateIo {
     /// 턴 시작 관문 — 그 계정에 표식을 세운다(정본 `deps.markAccountGate?.()`).
     fn mark_account_gate(&mut self);
-    /// 관문 통지를 스레드에 남긴다(정본 `harkroom.fail(...)`, 실패는 삼키고 적기만).
-    fn post_gate_fail(&mut self, fail: GateFail);
+    /// 관문 통지를 스레드에 남긴다(정본 `harkroom.fail(...)`, 실패는 삼키고 적기만). 세운 글의 id 를 알면 돌려준다.
+    fn post_gate_fail(&mut self, fail: GateFail) -> Option<String>;
     /// 원장에서 계정을 잡는다. 원장이 없으면(풀의 마지막 계정이 아니면) `None`.
     fn ledger_claim(&mut self, account_label: &str, session_key: &str) -> Option<bool>;
     /// PTY 를 접는다(정본 `reclaim()` — [`EndState::reclaim`] 이 참일 때만 SIGTERM).
@@ -147,17 +154,34 @@ pub fn call_human(
     io: &mut impl GateIo,
 ) {
     end.awaiting_human = true;
+    let quiet = kind == AttentionKind::StartupQuiet;
     let startup = kind == AttentionKind::Startup;
+    // 폴더 신뢰 물음은 계정 관문이 아니다 — 통지 코드만 가르고, 표식·원장(PTY 를 하나만 기다리게 하는 장치)은 시작 관문과 같이 쓴다.
+    let trust = startup && looks_like_folder_trust(screen);
     if startup {
         io.mark_account_gate();
     }
-    if !gate.noticed {
+    // 느린 시작 통지 뒤에 물음이 보이면(뒤늦게 뜬 확인창) 관문 통지를 한 번 더 남긴다 — ⏳ 로 남겨 두면 사람이 모른다.
+    let upgrade = startup && gate.noticed && gate.noticed_quiet;
+    if !gate.noticed || upgrade {
         gate.noticed = true;
-        io.post_gate_fail(if kind == AttentionKind::Unconfirmed {
-            unconfirmed_fail(ctx.ranks)
-        } else {
-            gate_fail(ctx.ranks, startup, &ctx.mention_id)
+        gate.noticed_quiet = quiet;
+        let id = io.post_gate_fail(match kind {
+            AttentionKind::Unconfirmed => unconfirmed_fail(ctx.ranks),
+            AttentionKind::StartupQuiet => slow_start_fail(),
+            _ if trust => folder_trust_fail(&ctx.mention_id),
+            _ => gate_fail(ctx.ranks, startup, &ctx.mention_id),
         });
+        // 풀림 표시는 시작 관문만 — 턴 도중 권한 물음·주입 미확인은 「프롬프트가 들어갔다」로 풀리는 물음이 아니다.
+        // 느린 시작도 프롬프트가 들어가면 풀린 것이다.
+        if startup || quiet {
+            gate.notice_id = id;
+        }
+    }
+    if quiet {
+        // 사람 할 일이 없다 — 계정 표식·원장·터미널 열기를 하지 않는다(주입 미확인과 같은 결).
+        io.log("시작이 늦다(물음 없음) — 느린 시작 통지만 남기고 기다린다");
+        return;
     }
     if startup && gate.held.is_none() {
         match io.ledger_claim(&ctx.account_label, &ctx.session_key) {
@@ -184,6 +208,7 @@ pub fn call_human(
             AttentionKind::Startup => "startup",
             AttentionKind::Gate => "gate",
             AttentionKind::Unconfirmed => "unconfirmed",
+            AttentionKind::StartupQuiet => "startup-quiet",
         },
         ctx.account_label
     ));
@@ -213,6 +238,29 @@ pub fn gate_watch_tick(
     ));
     io.reclaim(end);
     true
+}
+
+/// 관문 해소 표시(2-c) — 시작 관문이 풀려 프롬프트가 들어갔다. 이 턴이 세운 관문 통지 줄의 id 를 **한 번만** 꺼낸다.
+/// 통지가 없었거나 이미 꺼냈으면 `None`. 관문이 안 풀린 채 턴이 끝나면 아무도 부르지 않아 표시가 없다.
+pub fn gate_resolved(gate: &mut GateState) -> Option<String> {
+    gate.notice_id.take()
+}
+
+/// 해소 표시 이모지 — 말없는 턴의 ✅ 와 같은 표지를 쓴다.
+pub const GATE_RESOLVED_EMOJI: &str = crate::silent_notice::SILENT_ACK_EMOJI;
+
+/// 풀린 관문 통지 줄에 ✅ 를 단다. 실패는 로그만 남기고 삼킨다 — 표시 하나로 턴을 막지 않는다.
+pub fn mark_gate_resolved(
+    gate: &mut GateState,
+    react: impl FnOnce(&str, &str) -> Result<(), String>,
+    log: impl FnOnce(&str),
+) {
+    let Some(id) = gate_resolved(gate) else {
+        return;
+    };
+    if let Err(e) = react(&id, GATE_RESOLVED_EMOJI) {
+        log(&format!("관문 해소 표시(✅) 실패 — 턴은 그대로 간다: {e}"));
+    }
 }
 
 /// 턴 끝 정리(정본 settle 의 `cancelGateWatch?.()`·`attentionLedger?.release(gateHeld)`).

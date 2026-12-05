@@ -73,6 +73,8 @@ pub struct TurnCommandOptions<'a> {
     pub command_rule_env: Option<&'a BTreeMap<String, String>>,
     /// 정본 `extraMcpServers` — harkroom·avcs 를 뺀 에이전트 MCP(파일 순서). codex 만 argv 로 싣는다.
     pub extra_mcp_servers: &'a [(String, McpServerEntry)],
+    /// codex 프리셋이 avcs MCP 를 싣는가 — 설정 파일에 `avcs` 가 있을 때(`turn_files::codex_preset_avcs`). 기본은 싣는다.
+    pub preset_avcs: bool,
     /// 「확인을 기다려 멈춤」 신호 파일(T4c, `HARKROOM_GATE_FILE`) — 물음 hook 이 붙는 TUI 턴에만.
     pub gate_file: Option<&'a Path>,
     /// MCP 준비 표식 파일(T4c, `HARKROOM_MCP_READY_FILE`) — 넣기 전에 브릿지를 기다리는 하네스의 TUI 턴에만.
@@ -125,6 +127,7 @@ impl<'a> TurnCommandOptions<'a> {
             opencode_turn_config: None,
             command_rule_env: None,
             extra_mcp_servers: &[],
+            preset_avcs: true,
             gate_file: None,
             mcp_ready_file: None,
             codex_hook_spec: None,
@@ -391,6 +394,7 @@ pub fn build_turn_command(
     input.turn_id = o.turn_id;
     input.provider_env = o.provider_env;
     input.gh_config_dir = gh.as_deref();
+    input.git_credential_bin = Some(o.operator_bin);
     input.turn_keys = o.turn_keys;
     input.opencode_turn_config = o.opencode_turn_config;
     input.gate_file = o.gate_file;
@@ -458,6 +462,7 @@ pub fn build_turn_command(
                 chrome: Vec::new(),
                 mcp: codex::mcp(
                     o.operator_bin,
+                    o.preset_avcs,
                     turn_keys,
                     !codex_mcp_env(o.extra_mcp_servers, &env).is_empty(),
                     &moved_env,

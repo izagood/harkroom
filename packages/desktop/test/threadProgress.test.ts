@@ -67,6 +67,16 @@ describe('threadProgress', () => {
     expect(p.blocked).toBe(0);
   });
 
+  it('폴더 신뢰는 관문과 같이 내 차례, 늦은 시작은 막힘이 아니라 기다림이다', () => {
+    const trust = count([failure({ code: 'folder_trust', awaitingAccountId: 'me' })]);
+    expect(trust.myTurn).toBe(1);
+    expect(trust.blocked).toBe(0);
+    const slow = count([failure({ code: 'slow_start' })]);
+    expect(slow.blocked).toBe(0);
+    expect(slow.myTurn).toBe(0);
+    expect(slow.waiting).toBe(1);
+  });
+
   it('끝은 오늘 올라온 완료 보고만 센다', () => {
     expect(count([report(YESTERDAY), report(), report()]).doneToday).toBe(2);
   });

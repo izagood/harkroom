@@ -74,7 +74,10 @@ export function loopStallText(
   const s = readLoopStall(message.meta);
   if (!s) return null;
   const handle = Object.hasOwn(accounts, message.authorId) ? accounts[message.authorId]?.handle : undefined;
-  const body = t('ask.loopStall.body', { handle: clean(handle ?? UNKNOWN_ACCOUNT_LABEL), idle: s.idle, round: s.round, max: LOOP_ROUND_MAX });
+  const name = clean(handle ?? UNKNOWN_ACCOUNT_LABEL);
+  // 회차 상한 카드는 진전과 상관없이 멈춘다 — 「바뀐 것이 없어」로 적으면 틀린다(FX2c n5).
+  if (s.cap) return `${t('ask.loopStall.capHead')}\n${t('ask.loopStall.capBody', { handle: name, max: LOOP_ROUND_MAX })}`;
+  const body = t('ask.loopStall.body', { handle: name, idle: s.idle, round: s.round, max: LOOP_ROUND_MAX });
   return `${t('ask.loopStall.head')}\n${body}`;
 }
 
@@ -113,7 +116,7 @@ export function planStallText(
     if (assigneeId !== null && typeof assigneeId !== 'string') return null;
     const at = typeof since === 'string' ? Date.parse(since) : NaN;
     if (!Number.isFinite(at)) return null;
-    const args = { id, title: clean(title), since: stallClockLabel(at, now, locale) };
+    const args = { id, title: stallTitleShort(clean(title)), since: stallClockLabel(at, now, locale) };
     lines.push(assigneeId === null
       ? t('plan.stallWake.stepNoWho', args)
       : t('plan.stallWake.step', { ...args, who: name(assigneeId) }));
@@ -121,6 +124,15 @@ export function planStallText(
   if (more > 0) lines.push(t('plan.stallWake.more', { n: more }));
   lines.push(t('plan.stallWake.tail'));
   return lines.join('\n');
+}
+
+/** 앱 줄에 보이는 단계 제목의 글자 수 상한 — 8줄이 화면 반을 덮지 않게(designer nit). 본문·표지는 에이전트가 읽으므로 그대로 둔다. */
+export const STALL_TITLE_SHOW = 60;
+
+/** 제목을 [STALL_TITLE_SHOW] 글자(코드 포인트) 안으로 줄이고 넘치면 「…」를 붙인다 — 서로게이트 쌍을 가르지 않는다. */
+export function stallTitleShort(title: string): string {
+  const chars = Array.from(title);
+  return chars.length <= STALL_TITLE_SHOW ? title : `${chars.slice(0, STALL_TITLE_SHOW - 1).join('').trimEnd()}…`;
 }
 
 /**

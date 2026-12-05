@@ -37,6 +37,7 @@ fn config<'a>(
     slot: LiveSlot,
 ) -> ProbeLoopConfig<'a, &'a NoLink> {
     ProbeLoopConfig {
+        pi_home: None,
         client,
         key: "k".into(),
         me_id: "me".into(),
@@ -492,6 +493,7 @@ fn lane_harness_said_reads_codex_rollout_under_codex_home_only() {
             since,
             Some(root.as_path()),
             None,
+            None,
             None
         )
         .as_deref(),
@@ -499,7 +501,15 @@ fn lane_harness_said_reads_codex_rollout_under_codex_home_only() {
     );
     // 홈이 없으면 읽지 않는다.
     assert_eq!(
-        lane_harness_said(AgentHarness::Codex, Some(sid), since, None, None, None),
+        lane_harness_said(
+            AgentHarness::Codex,
+            Some(sid),
+            since,
+            None,
+            None,
+            None,
+            None
+        ),
         None
     );
     // opencode 는 조회 자리 없이는 묻지 않는다. 끝말 기록이 없는 하네스(claude)는 언제나 None.
@@ -509,6 +519,7 @@ fn lane_harness_said_reads_codex_rollout_under_codex_home_only() {
             None,
             since,
             Some(root.as_path()),
+            None,
             None,
             None
         ),
@@ -520,6 +531,7 @@ fn lane_harness_said_reads_codex_rollout_under_codex_home_only() {
             Some(sid),
             since,
             Some(root.as_path()),
+            None,
             None,
             None
         ),
@@ -597,6 +609,7 @@ fn codex_said_finds_first_turn_rollout_by_workspace() {
         Some(home.as_path()),
         None,
         Some(ws.as_path()),
+        None,
     );
     assert_eq!(
         got.as_deref(),
@@ -609,6 +622,7 @@ fn codex_said_finds_first_turn_rollout_by_workspace() {
             None,
             since,
             Some(home.as_path()),
+            None,
             None,
             None
         ),
@@ -624,7 +638,8 @@ fn codex_said_finds_first_turn_rollout_by_workspace() {
             since,
             Some(home.as_path()),
             None,
-            Some(other.as_path())
+            Some(other.as_path()),
+            None
         ),
         None
     );

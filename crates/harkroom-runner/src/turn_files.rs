@@ -181,6 +181,14 @@ pub fn read_extra_mcp_servers(path: &Path) -> Result<Vec<(String, McpServerEntry
         .collect()
 }
 
+/// codex 프리셋이 avcs 를 실을지 — 오퍼레이터가 쓴 설정 파일에 `avcs` 항목이 있는가.
+/// 오퍼레이터는 그 기기 PATH 에 avcs 가 없으면 파일에서 avcs 를 뺀다. codex 는 그 파일을 못 받아 프리셋이 argv 로
+/// 굽는데, 파일을 안 보고 늘 실으면 avcs 없는 기기에서 턴마다 없는 명령을 띄운다.
+/// 파일을 못 읽으면 `true`(전과 같이 싣는다) — 읽지 못한 까닭은 추가 MCP 읽기가 따로 로그에 남긴다.
+pub fn codex_preset_avcs(path: &Path) -> bool {
+    read_table(path).map_or(true, |t| t.contains_key("avcs"))
+}
+
 fn json_str(s: &str) -> String {
     serde_json::to_string(s).expect("문자열 직렬화는 실패하지 않는다")
 }

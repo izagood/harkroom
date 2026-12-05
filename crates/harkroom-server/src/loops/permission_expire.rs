@@ -131,13 +131,102 @@ async fn follow_up(pool: &PgPool, r: &Expired) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-/// TS `sweep` — 묶음이 꽉 차는 동안 이어 돈다. 만료한 수.
+// ── 오래된 선택 카드 닫기 ──────────────────────────────────────────────
+//
+// 선택 카드(ask)에는 시한 칸이 없다 — 답을 못 받은 카드가 「내 차례」 목록에 끝없이 쌓였다(소유자 결정 2026-12-02).
+// 그래서 나이로 닫는다: 보통 카드는 [`ASK_STALE_AFTER`], 옛 머지 거절 카드(`meta.mergeDenial`)는 거절 기록이 이미
+// 그 시간에 만료돼 눌러도 소용없으므로 [`MERGE_DENIAL_ASK_STALE_AFTER`]. 닫는 모양은 권한 카드 만료와 같다
+// (`closedReason: 'expired'`, 닫은 사람 없음) — 카드는 스레드에 남고, 물어본 에이전트를 한 번 깨워 다시 물을지 정하게 한다.
+// 권한 카드(`permissionRequest`)는 위 시한 길이 닫고, 거울(`mirrorOf`)은 원본을 따라 `sync_ask_mirrors` 가 닫는다.
+
+/// 보통 선택 카드를 닫는 나이(Postgres interval).
+pub const ASK_STALE_AFTER: &str = "7 days";
+/// 옛 머지 거절 카드를 닫는 나이(Postgres interval) — 거절 기록의 유효 시간과 같다.
+pub const MERGE_DENIAL_ASK_STALE_AFTER: &str = "24 hours";
+
+/// 한 묶음을 잡아 닫는다. 잡는 조건이 닫는 조건을 다 포함한다(답·닫힘 없음) — 잡힌 줄은 반드시 닫힌다.
+/// 바깥 `created_at <=` 는 두 나이 중 짧은 것이라 색인(`message_open_ask_created_idx`) 범위로 쓰인다.
+const STALE_ASK_SQL: &str = "update message set meta = jsonb_set(meta, '{ask}', (meta->'ask') || $1::jsonb) \
+  where id in (select id from message \
+                where meta->>'kind' = 'ask' and deleted_at is null \
+                  and meta->'ask'->>'closedAt' is null and meta->'ask'->'answeredWith' is null \
+                  and meta->'ask'->>'mirrorOf' is null and not (meta ? 'permissionRequest') \
+                  and created_at <= now() - least($3::interval, $4::interval) \
+                  and created_at <= now() - case when meta ? 'mergeDenial' then $4::interval else $3::interval end \
+                order by created_at limit $2 for update skip locked) \
+  returning id::text, author_id::text";
+
+/// 나이로 닫은 선택 카드 한 장.
+#[derive(Debug, Clone)]
+pub struct StaleAsk {
+    pub card_message_id: String,
+    /// 물어본 쪽(카드를 쓴 계정) — 한 번 깨운다.
+    pub asker_id: String,
+}
+
+/// 오래된 선택 카드 한 묶음(최대 [`PERMISSION_EXPIRE_BATCH`])을 닫고 뒤처리(알림·거울·묶음·깨움)까지 한다.
+pub async fn expire_stale_asks(pool: &PgPool) -> Result<Vec<StaleAsk>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let at: String = sqlx::query_scalar(
+        "select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let patch = crate::core::card_state::CardClose::Expired.ask_patch(&at);
+    let rows: Vec<(String, String)> = sqlx::query_as(STALE_ASK_SQL)
+        .bind(patch.to_string())
+        .bind(PERMISSION_EXPIRE_BATCH)
+        .bind(ASK_STALE_AFTER)
+        .bind(MERGE_DENIAL_ASK_STALE_AFTER)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let out: Vec<StaleAsk> = rows
+        .into_iter()
+        .map(|(card_message_id, asker_id)| StaleAsk {
+            card_message_id,
+            asker_id,
+        })
+        .collect();
+    for r in &out {
+        if let Err(e) = stale_ask_follow_up(pool, r).await {
+            eprintln!("loop permission.expire: stale ask follow-up failed: {e}");
+        }
+    }
+    Ok(out)
+}
+
+/// 닫은 카드 한 장의 뒤처리 — 권한 만료의 [`follow_up`] 과 같은 순서(감사 없음: 요청 줄이 없다).
+async fn stale_ask_follow_up(pool: &PgPool, r: &StaleAsk) -> Result<(), sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    announce_updated(&mut conn, &r.card_message_id).await?;
+    sync_ask_mirrors(&mut conn, LABEL, &r.card_message_id).await?;
+    wake_asker(
+        &mut conn,
+        LABEL,
+        Some(&r.asker_id),
+        "",
+        &r.card_message_id,
+        "ask_closed",
+    )
+    .await;
+    Ok(())
+}
+
+/// TS `sweep` — 묶음이 꽉 차는 동안 이어 돈다. 만료한 수(권한 요청 + 나이로 닫은 선택 카드).
 pub async fn sweep(pool: &PgPool) -> Result<usize, sqlx::Error> {
     let mut n = 0;
     loop {
         let expired = expire_permission_requests(pool, None).await?.len();
         n += expired;
         if (expired as i64) < PERMISSION_EXPIRE_BATCH {
+            break;
+        }
+    }
+    loop {
+        let closed = expire_stale_asks(pool).await?.len();
+        n += closed;
+        if (closed as i64) < PERMISSION_EXPIRE_BATCH {
             return Ok(n);
         }
     }

@@ -99,6 +99,8 @@ pub struct MarkerSink<'s, S: PtyTurnSink> {
     pub confirm: Option<&'s dyn Fn() -> bool>,
     /// 사람 부르기(정본 `onAttention: callHuman`) — 화면과 갈래를 받는다. 없으면 안쪽으로만.
     pub human: Option<HumanCall<'s>>,
+    /// 프롬프트가 들어갔다(관문 해소 표시 ✅, 2-c). 없으면 안쪽으로만.
+    pub injected: Option<&'s dyn Fn()>,
 }
 
 impl<S: PtyTurnSink> PromptHooks for MarkerSink<'_, S> {
@@ -147,6 +149,9 @@ impl<S: PtyTurnSink> PtyTurnSink for MarkerSink<'_, S> {
         self.inner.on_output(frame)
     }
     fn on_injected(&mut self) {
+        if let Some(f) = self.injected {
+            f();
+        }
         self.inner.on_injected()
     }
     fn on_attention(&mut self, screen: &str, kind: AttentionKind) {

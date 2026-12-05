@@ -12,12 +12,13 @@ import { groupProgress } from '../lib/progressGroup';
 import { AgentExchange } from './AgentExchange';
 import { groupAgentExchanges, exchangeRows } from '../lib/agentExchange';
 import { foldLoopWakes } from '../lib/loopWake';
+import { credFoldKeyHiding, foldCredFailovers } from '../lib/credFailoverFold';
 import { LoopFoldRow } from './LoopFoldRow';
 import { ThreadStateBadge, UnknownThreadStateBadge } from './ThreadStateBadge';
 import { ThreadPlanButton } from './ThreadPlanButton';
 import { PlanAskBar } from './PlanRefChip';
 import { withAskLink } from '../lib/planRef';
-import { planTone } from '../lib/threadPlan';
+import { planTone, planUndisposedCount } from '../lib/threadPlan';
 import { threadState } from '../lib/threadState';
 import { WaitChainLine } from './WaitChain';
 import { waitChain } from '../lib/waitChain';
@@ -25,6 +26,7 @@ import { ThreadParticipants } from './ThreadParticipants';
 import { DelegationChips } from './DelegationChips';
 import { threadDelegations } from '../lib/delegationDisplay';
 import { ThreadModelCollapsed, ThreadModelRow } from './ThreadModelRow';
+import { useThreadCredentialRows } from './ThreadCredentialChips';
 import { Composer } from './Composer';
 import { PaneResizer } from './PaneResizer';
 import { paneStorage, paneMaxWidth, MIN_THREAD_WIDTH, MAX_THREAD_WIDTH, MIN_CHANNEL_WIDTH } from '../lib/prefs';
@@ -108,9 +110,11 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       : null;
   // 접힌 `모델 · 모두 기본` 칩을 눌러 연 줄(결정 10). 스레드를 바꾸면 다시 접는다.
   const [modelsOpen, setModelsOpen] = useState(false);
+  // 에이전트 표 패널(4명 이상) — 요약 칩과 아바타 `+N` 이 같이 연다.
+  const [agentsPanelOpen, setAgentsPanelOpen] = useState(false);
   // 계획판 버튼이 서 있는가·패널이 열렸는가 — 「최신 답글」 알약이 그 자리를 비킨다(W5).
   const [planOpen, setPlanOpen] = useState(false);
-  useEffect(() => { setModelsOpen(false); }, [threadRootId]);
+  useEffect(() => { setModelsOpen(false); setAgentsPanelOpen(false); }, [threadRootId]);
 
   /**
    * 패널 폭. 사이드바와 같은 모양으로 **바꿀 때마다 저장**한다 — 드래그가 끝날 때
@@ -133,6 +137,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       .filter((m) => m.id === threadRootId || m.threadRootId === threadRootId)
       .sort((a, b) => a.seq - b.seq);
   }, [channelMessages, activeChannelId, threadRootId]);
+  // 자격 고정 줄 — 접힌 칩과 칩 줄이 같은 값을 본다(s213). 글이 늘면(시스템 줄 포함) 다시 읽는다.
+  const credentials = useThreadCredentialRows(activeChannelId ?? null, threadRootId, thread.length);
   const planProgress = thread.find((m) => m.id === threadRootId)?.planProgress;
   const planShown = planTone(planProgress) !== 'empty';
 
@@ -361,6 +367,19 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   const highlightInThread = !!highlightedId && thread.some((m) => m.id === highlightedId);
   const jumpedForRef = useRef<string | null>(null);
   const jumpedThisCommitRef = useRef(false);
+  /**
+   * 펼쳐 둔 넘김 줄 묶음(`lib/credFailoverFold`). 스레드가 바뀌면 비운다. 강조 점프(검색·링크)의 대상이 숨은 줄이면
+   * 그 커밋에는 `foldCredFailovers` 가 `highlightedId` 로 바로 펼치고, 여기서 기억해 강조가 풀린 뒤에도 펼쳐 둔다.
+   */
+  const [credFoldOpen, setCredFoldOpen] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => { setCredFoldOpen(new Set()); }, [threadRootId]);
+  const toggleCredFold = useCallback((key: string) => {
+    setCredFoldOpen((prev) => { const next = new Set(prev); if (!next.delete(key)) next.add(key); return next; });
+  }, []);
+  const hidingKey = credFoldKeyHiding(thread, highlightedId);
+  useEffect(() => {
+    if (hidingKey !== null) setCredFoldOpen((prev) => (prev.has(hidingKey) ? prev : new Set(prev).add(hidingKey)));
+  }, [hidingKey]);
   useEffect(() => {
     if (!highlightedId) { jumpedForRef.current = null; return; }
     if (!highlightInThread || jumpedForRef.current === highlightedId) return;
@@ -557,8 +576,9 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         {/* 참여자 줄과 터미널 선택자는 **헤더**다 — 세션이 (에이전트, 스레드)당 하나이므로
             문이 달릴 자리가 여기다(규칙 06). */}
         <div className="ml-auto flex items-center gap-2">
-          <ThreadModelCollapsed rootId={threadRootId} expanded={modelsOpen} onToggle={() => setModelsOpen((v) => !v)} />
-          <ThreadParticipants messages={thread} live={live} />
+          <ThreadModelCollapsed rootId={threadRootId} expanded={modelsOpen} onToggle={() => setModelsOpen((v) => !v)}
+            credentialPinned={(credentials.rows ?? []).length > 0} />
+          <ThreadParticipants messages={thread} live={live} onMore={() => { setModelsOpen(true); setAgentsPanelOpen(true); }} />
         </div>
         {/* ⧉ 새 창으로 떼어 낸다(판 3 주 진입점, × 왼쪽). **옮긴다**(W1): 창이 열리면 이 패널은 닫는다 —
             그래야 패널에서 바로 다른 스레드를 연다. 초안은 키가 `thread:<뿌리>` 라 창으로 따라간다(③). */}
@@ -584,7 +604,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       {stripShown && (
         <ThreadProgressStrip
           progress={progress}
-          plan={planShown && planProgress ? { done: planProgress.done, total: planProgress.total } : null}
+          plan={planShown && planProgress ? { done: planProgress.done, total: planProgress.total, undisposed: planUndisposedCount(planProgress) } : null}
           onMyTurn={myTurnMessageId ? () => openWorkMessage(myTurnMessageId) : undefined}
           drawer={{ open: drawerShown, onToggle: () => setDrawerOpen(!drawerShown) }}
         />
@@ -598,7 +618,9 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       {/* 사슬은 헤더 **바로 아래**다 — "무엇을 기다리는가"는 대화를 읽기 전에 알아야 한다. */}
       {/* 모델 줄은 사슬보다 **위**다 — 이 스레드가 어떤 비용으로 도는지가 기다림보다 먼저 정해진다. */}
       {activeChannelId && (
-        <ThreadModelRow channelId={activeChannelId} rootId={threadRootId} thread={thread} expanded={modelsOpen} />
+        <ThreadModelRow channelId={activeChannelId} rootId={threadRootId} thread={thread} expanded={modelsOpen}
+          credentials={credentials.rows} onCredentialChanged={credentials.reload}
+          panelOpen={agentsPanelOpen} onPanelOpenChange={setAgentsPanelOpen} />
       )}
       {/* 띠가 서는 동안 「…의 답을 기다린다」 줄은 뺀다 — 같은 사실을 띠의 내 차례·기다림 칸이 말하고, 누구를 기다리는지는
           서랍의 줄이 말한다. 교착만은 남긴다: 사람만 풀 수 있고 띠에는 그 칸이 없다. */}
@@ -621,8 +643,24 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
             진행을 먼저 접고 그 위에 주고받기를 접는다. */}
         {/* 지난 목적 확인 줄은 맨 끝에 접는다 — 앞 두 묶음이 낸 자리는 건드리지 않는다(`lib/loopWake`). */}
         {/* 내가 누른 에이전트 그림의 누름 줄은 그 카드가 이 스레드에 보이면 감춘다 — 카드 안 ✓ 가 대신한다(선택지 A안 #6). */}
-        {foldLoopWakes(groupAgentExchanges(groupProgress(hideMyPressLinesUnderCards(thread, me?.id)), isAgent, threadRootId ?? undefined)).map((slot) => (
-          slot.kind === 'loopFold'
+        {/* 같은 실행 자격 넘김 줄은 마지막 하나만 남긴다(「×N」) — 이웃하지 않아도 묶는다(`lib/credFailoverFold`). */}
+        {foldCredFailovers(foldLoopWakes(groupAgentExchanges(groupProgress(hideMyPressLinesUnderCards(thread, me?.id)), isAgent, threadRootId ?? undefined)), credFoldOpen, highlightedId).map((slot) => (
+          slot.kind === 'credFold'
+            ? (
+              <MessageItem
+                key={slot.message.id}
+                message={slot.message}
+                inThread
+                onOpenProfile={onOpenProfile}
+                onOpenSettings={onOpenSettings}
+                foldKey={slot.foldKey}
+                foldCount={slot.count}
+                foldFirstAt={slot.firstAt}
+                foldOpen={slot.open}
+                onFoldToggle={toggleCredFold}
+              />
+            )
+            : slot.kind === 'loopFold'
             ? <LoopFoldRow key={slot.messages[0]!.id} messages={slot.messages} />
             : slot.kind === 'progress'
             ? <ProgressRow key={slot.messages[0]!.id} messages={slot.messages} endedAt={slot.endedAt} />

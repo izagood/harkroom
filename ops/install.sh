@@ -320,7 +320,11 @@ Next steps
      That group can read the whole machine's journal (other users' and services' logs).
      On a machine shared with other people, use only the sudo line above.
 
-After an upgrade, restart running instances:  systemctl --user restart 'harkroom-operator@*'
+Updates: an operator running under systemd keeps itself up to date — it checks the signed release
+manifest every 30 minutes, waits until no turn is running, swaps the operator and the runner, and
+lets systemd start the new version. To turn that off add --no-auto-update to EXTRA_ARGS (or set
+HARKROOM_AUTO_UPDATE=off). To update by hand, run this script again and restart the instances:
+  systemctl --user restart 'harkroom-operator@*'
 Uninstall:  sh install.sh --uninstall
 EOF
 }

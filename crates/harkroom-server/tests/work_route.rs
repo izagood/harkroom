@@ -169,3 +169,75 @@ async fn routes_new_then_existing_and_is_idempotent() {
     assert!(route_with(&w, gone, &both).await.unwrap().is_empty());
     assert_eq!(counts(&admin, &root_msg).await, (3, 4));
 }
+
+/// 라우팅 사건을 못 쓰면 새 작업 행도 남지 않는다 — 작업·사건이 한 트랜잭션이다(사건 없는 뿌리 작업이 남으면 그 글은
+/// 턴 끝 판정·목적 루프에서 근삿값으로 떨어지고, 다음 글이 그 작업을 「기존」으로 잡는다).
+#[tokio::test]
+async fn a_failed_routed_event_leaves_no_work_row() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => admin.clone(),
+    };
+    let human = id(&admin, "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text", &["route_tx_human"]).await;
+    let agent = id(
+        &admin,
+        "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text",
+        &["route_tx_agent"],
+    )
+    .await;
+    let ch = id(
+        &admin,
+        "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'private', $2::uuid) returning id::text",
+        &["route-tx", &human],
+    )
+    .await;
+    let msg = id(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind, meta) \
+         values ($1::uuid, $2::uuid, 'x', 'user', '{}') returning id::text",
+        &[&ch, &human],
+    )
+    .await;
+    // 이 글의 라우팅 사건만 막는다(같은 DB 에서 같이 도는 다른 시험은 건드리지 않는다).
+    for sql in [
+        "create table if not exists route_tx_block (message_id text primary key)",
+        "grant select on route_tx_block to public",
+        "create or replace function route_tx_block_fn() returns trigger language plpgsql as $$ \
+         begin \
+           if new.kind = 'message.routed' and exists \
+              (select 1 from route_tx_block b where b.message_id = new.payload->>'messageId') then \
+             raise exception 'route_tx_block'; \
+           end if; \
+           return new; \
+         end $$",
+        "create or replace trigger route_tx_block_trg before insert on work_event \
+         for each row execute function route_tx_block_fn()",
+    ] {
+        sqlx::query(sql).execute(&admin).await.unwrap();
+    }
+    sqlx::query("insert into route_tx_block values ($1)")
+        .bind(&msg)
+        .execute(&admin)
+        .await
+        .unwrap();
+
+    let agents = vec![agent.clone()];
+    assert!(route_with(&w, &msg, &agents).await.is_err());
+    assert_eq!(counts(&admin, &msg).await, (0, 0));
+
+    // 막힘이 풀리면 같은 글이 그대로 새 작업으로 간다(앞 시도가 남긴 것이 없다).
+    sqlx::query("delete from route_tx_block where message_id = $1")
+        .bind(&msg)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let made = route_with(&w, &msg, &agents).await.unwrap();
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].1, Decision::New);
+    assert_eq!(counts(&admin, &msg).await, (1, 1));
+}

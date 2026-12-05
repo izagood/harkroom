@@ -86,6 +86,15 @@ describe('시스템 줄 두 겹', () => {
     expect(systemRecordIcon({ meta: {} })).toBe('•');
   });
 
+  // 실행 자격 넘김 줄(R2b) — 그 턴이 다른 자격으로 돌았다는 기록이다(누구의 요청에 대한 응답이 아니다).
+  it('실행 자격 넘김 줄은 기록 줄 — ↪', () => {
+    for (const key of ['system.credFailover.quota', 'system.credFailover.keyCap']) {
+      const m = { kind: 'system' as const, meta: { credFailover: { kind: 'cred.failover' }, i18n: { key, args: { agentId: 'a1', from: 'work sub', to: 'team key' } } } };
+      expect(systemLineShape(m)).toBe('record');
+      expect(systemRecordIcon(m)).toBe('↪');
+    }
+  });
+
   // 러너 알림 줄(2026-11-02, designer 1·2) — 사람 멘션의 상태라 기록 줄이다. 응답 줄이면 「↳ 에이전트의 요청에 대해」 칩이 틀린 말을 한다.
   it('러너 알림 줄은 기록 줄 — 대기는 ⏳, 넘겨받음은 ↪, 문장에는 기호가 없다', () => {
     const runner = (key: string, args: Record<string, unknown>) => ({ kind: 'system' as const, meta: { i18n: { key, args } } });

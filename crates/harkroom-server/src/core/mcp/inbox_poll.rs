@@ -240,7 +240,8 @@ async fn fold_old_runner(
         return Some(());
     }
     // 켜져 있으면 깨움 행도 같은 문장에서 닫는다(꺼져 있으면 [`FOLD_SQL`] 과 같은 문장 하나).
-    crate::core::wake_write::mark_read(fold?, &me.id, &ids)
+    // 깨움 행 정본이면 깨움을 `wire_id` 로 닫는다([`crate::core::wake_only`]). 아니면 지금 길.
+    crate::core::wake_only::mark_read_for(fold?, &me.id, &me.kind, &ids)
         .await
         .ok()?;
     Some(())
@@ -327,15 +328,10 @@ async fn lease_entries(
 }
 
 /// 이 폴이 읽을 갈래 — `lease` 가 왔으면 임대 걸린 줄을 뺀다(TS `skipLeased: lease !== undefined`).
-/// 턴 원천이 깨움 행이면(EB, [`crate::core::wake_source`]) 에이전트는 열린 깨움이 있는 줄만 읽는다.
+/// 에이전트는 열린 깨움 행에서 읽는다([`crate::core::wake_only`]) — 사람은 inbox 줄이다.
 fn unread(me: &Account, leased: bool) -> InboxQuery {
-    unread_from(crate::core::wake_source::for_kind(&me.kind), leased)
-}
-
-/// [`unread`] 의 몸 — `wake` 는 이 폴을 깨움 행에서 답하는가.
-fn unread_from(wake: bool, leased: bool) -> InboxQuery {
-    if wake {
-        InboxQuery::UnreadWake { unleased: leased }
+    if me.kind == "agent" {
+        InboxQuery::WakeOnly { unleased: leased }
     } else if leased {
         InboxQuery::UnreadUnleased
     } else {
@@ -424,9 +420,14 @@ pub async fn answer_full(
     let leased = lease.is_some();
     // TS 순서: (버전 기록) → 임대 → 읽기. 임대는 같은 값으로 다시 걸어도 같으니, 뒤에서 TS 로 넘겨도 TS 가 다시 건다.
     if let Some((runner, holding)) = &lease {
-        lease_entries(lease_write?, &me.id, runner, holding)
-            .await
-            .ok()?;
+        let w = lease_write?;
+        lease_entries(w, &me.id, runner, holding).await.ok()?;
+        // 깨움 행 정본이면 깨움 행에도 건다 — 폴은 깨움 행의 임대로 거른다. inbox 줄의 임대도 그대로 둔다(값을 `off` 로 내려도 잃지 않게).
+        if me.kind == "agent" {
+            crate::core::wake_only::lease(w, &me.id, runner, holding, INBOX_LEASE_MS)
+                .await
+                .ok()?;
+        }
     }
     let version = args.get("version").and_then(Value::as_str);
     let wait = timeout_ms(args)?;
@@ -678,23 +679,6 @@ mod tests {
         ] {
             assert_eq!(parse_lease(&bad), None, "{bad}");
         }
-        assert!(matches!(
-            unread_from(false, true),
-            InboxQuery::UnreadUnleased
-        ));
-        assert!(matches!(
-            unread_from(false, false),
-            InboxQuery::Unread { since: None }
-        ));
-        // 깨움 행 갈래도 임대 거르기를 그대로 따른다.
-        assert!(matches!(
-            unread_from(true, true),
-            InboxQuery::UnreadWake { unleased: true }
-        ));
-        assert!(matches!(
-            unread_from(true, false),
-            InboxQuery::UnreadWake { unleased: false }
-        ));
     }
 
     #[test]

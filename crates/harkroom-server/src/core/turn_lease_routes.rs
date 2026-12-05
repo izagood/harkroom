@@ -211,7 +211,10 @@ pub async fn issue(
                     }),
                 ),
             };
-            record_audit(&st.write, entry).await;
+            // N8c — 목적 루프는 「끝 선언을 아는 러너인가」를 이 발급 줄의 caps 로 읽는다(`objective_loop::DECLARED_SQL`).
+            // 줄이 안 적혔으면 판정은 `no_caps` 로 건너뛰므로, 아래 건너뜀 알림도 싣지 않는다 — 실으면 러너는 대리 실패를 건너뛰고
+            // 루프는 맡지 않아 그 턴이 닫히지도 다시 불리지도 않는다. 알림이 없으면 러너의 대리 실패가 그대로 나간다(닫는 쪽).
+            let recorded = record_audit(&st.write, entry).await;
             // I2d — 잡은 줄에 이 턴을 적고(잡기 켬), 그 턴의 뿌리 작업을 running 으로(스위치). 요청 밖에서 돈다.
             super::work_run::turn_started(super::work_run::Started {
                 lease_id: i.lease_id.clone(),
@@ -221,16 +224,31 @@ pub async fn issue(
                 cause_message_id: cause.clone(),
                 work: passed_work,
             });
+            // KB2 — 뿌리 나무의 턴 수 판정 그림자. 기록만 한다(꺼져 있으면 아무것도 안 한다) — 임대·답은 그대로다.
+            super::root_budget::turn_started(super::root_budget::Turn {
+                lease_id: &i.lease_id,
+                agent_id: &agent_id,
+                channel_id: &i.channel_id,
+                thread_root_id: &i.thread_root_id,
+                cause_message_id: &cause,
+                reissue: i.reissue.is_some(),
+            });
+            // R2b — 넘김이 `on` 이면 이 임대에 턴이 쓸 풀·로컬 자격 줄을 적고, 넘긴 줄이면 스레드에 한 줄 남긴다(요청 밖).
+            super::cred_failover::turn_started(super::cred_failover::Turn {
+                lease_id: &i.lease_id,
+                agent_id: &agent_id,
+                operator_id: &operator_id,
+                channel_id: &i.channel_id,
+                thread_root_id: &i.thread_root_id,
+            });
             let mut lease = json!({
                 "id": i.lease_id, "token": i.token, "channelId": i.channel_id,
                 "threadRootId": i.thread_root_id, "expiresAt": i.expires_at,
             });
-            // DC — 다시 부르기가 켜져 있으면 알린다(러너가 담당 쪽 대리 실패를 건너뛴다). 꺼져 있으면 칸을 싣지 않는다(답 모양 그대로).
-            // FX1a — 목적 루프가 이 임대의 턴 끝을 맡을 때도 같은 알림을 싣는다(루프 `on` + 이 임대의 러너 표지). 다시 부르기 스위치와는 따로다.
-            if super::delegation_recall::recalling()
-                || super::objective_loop::covers(super::objective_loop::switch(), &caps)
-            {
-                lease[super::delegation_recall::LEASE_FIELD] = json!(true);
+            // FX1a — 목적 루프가 이 임대의 턴 끝을 맡으면(루프 `on` + 이 임대의 러너 표지) 알린다 — 러너가 담당 쪽 대리 실패를
+            // 건너뛴다. 아니면 칸을 싣지 않는다(답 모양 그대로).
+            if recorded && super::objective_loop::covers(super::objective_loop::switch(), &caps) {
+                lease[super::objective_loop::LEASE_FIELD] = json!(true);
             }
             no_store(ok_json(&json!({ "lease": lease })))
         }

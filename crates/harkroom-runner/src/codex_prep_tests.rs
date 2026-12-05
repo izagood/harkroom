@@ -278,6 +278,8 @@ fn turn_is_pinned_to_its_account_home() {
     // 턴 직전 맞추기는 활성 계정을 다시 읽지 않는다 — A 턴은 A, 계정 없는 턴은 시스템 그대로.
     a.sync_link("t", &log);
     none.sync_link("t", &log);
+    // 턴에 묶이지 않은 자리(계정 없는 홈)도 활성 계정(bb)으로 돌리지 않는다 — 시스템 로그인 그대로.
+    prep.sync_link("t", &log);
     assert_eq!(
         std::fs::read_link(a.home.join("auth.json")).unwrap(),
         acc.join("aa/auth.json")

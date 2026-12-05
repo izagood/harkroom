@@ -5,12 +5,20 @@ import type { MessageRow } from '@harkroom/shared';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { Controller, setController } from '../src/state/controller';
 import { AgentExecCredentials } from '../src/components/settings/AgentExecCredentials';
-import { ThreadCredentialChips } from '../src/components/ThreadCredentialChips';
+import { ThreadCredentialChips, useThreadCredentialRows } from '../src/components/ThreadCredentialChips';
+
+/** 패널처럼 훅으로 한 번 읽어 칩 줄에 넘긴다. */
+function Chips({ agents }: { agents: { id: string; handle: string }[] }) {
+  const { rows, reload } = useThreadCredentialRows('c1', 'r1', 0);
+  return <ThreadCredentialChips channelId="c1" rootId="r1" agents={agents} rows={rows} onChanged={reload} />;
+}
 import type { ExecCredentialRow } from '../src/lib/api';
 import { systemText } from '../src/lib/systemText';
 import { systemLineShape } from '../src/lib/systemLine';
 import { translator } from '../src/i18n';
 import { fakeApi } from './helpers/fakeApi';
+import { useActiveStore } from '../src/state/communities';
+import { ApiError } from '../src/lib/api';
 
 const cred = (id: string, kind: ExecCredentialRow['kind'], over: Partial<ExecCredentialRow> = {}): ExecCredentialRow => ({
   id, name: id, kind, harnesses: kind === 'local' ? [] : ['claude-code'], keyLinkId: null, operatorId: null, poolName: null, usable: true, ...over,
@@ -36,11 +44,11 @@ describe('AgentExecCredentials', () => {
     expect(screen.queryByTestId('exec-credentials-blocked')).toBeNull();
     expect(screen.getByTestId('exec-credentials-empty-pool').textContent).toContain('오퍼레이터가 올린 구독 풀이 아직 없다');
     expect(screen.getByText('배정 기기 로컬')).toBeTruthy();
-    // 하네스가 안 맞는 줄은 흐리게 + 까닭, 체크는 못 한다.
+    // 하네스가 안 맞는 줄은 흐리게 + 까닭, 더하지 못한다.
     expect(screen.getByTestId('exec-credential-router key').getAttribute('data-dim')).toBe('true');
     expect(screen.getByTestId('exec-credential-reason-router key').textContent).toContain('claude-code');
-    expect((screen.getByLabelText('router key') as HTMLInputElement).disabled).toBe(true);
-    fireEvent.click(screen.getByLabelText('team key'));
+    expect((screen.getByTestId('exec-credential-add-router key') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByTestId('exec-credential-add-team key'));
     await waitFor(() => expect(api.allowAgentExecCredential).toHaveBeenCalledWith('a1', 'team key'));
   });
 
@@ -73,7 +81,236 @@ describe('AgentExecCredentials', () => {
     render(<AgentExecCredentials agentId="a1" harness="codex" canEdit />);
     await screen.findByTestId('exec-credentials-error');
   });
+
+  describe('2안 — 순서 있는 한 목록(s363 R5)', () => {
+    const K1 = cred('k1', 'key', { name: 'team key' });
+    const P1 = cred('p1', 'pool', { name: 'work' });
+    const DEAD = cred('k2', 'key', { name: 'old key', usable: false });
+    const setup = (allowed: ExecCredentialRow[], over: Record<string, unknown> = {}, laneActive = false) => {
+      const api = fakeApi({
+        execCredentials: vi.fn(async () => [K1, DEAD, P1, LOCAL]),
+        agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: allowed })),
+        setAgentExecCredentialOrder: vi.fn(async () => undefined),
+        ...over,
+      } as never);
+      setController(new Controller(api));
+      render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit laneActive={laneActive} />);
+      return api;
+    };
+    const order = () => Array.from(screen.getByTestId('exec-credentials-order').children).map((el) => el.getAttribute('data-testid'));
+
+    it('기기 API 키 설정이 남아 있고 1번이 로컬 줄이면 1번은 기본만이고 지금 씀·강조는 세우지 않는다(띠가 단다)', async () => {
+      setup([{ ...K1, position: 1, isDefault: false }, { ...LOCAL, position: 0, isDefault: true }], {}, true);
+      await screen.findByTestId('exec-credentials-order');
+      expect(screen.getByTestId(`exec-credential-${LOCAL.id}`).getAttribute('data-now')).toBe('false');
+      expect(screen.getAllByTestId('exec-credential-default-badge')).toHaveLength(1);
+      expect(screen.queryByText('지금 씀')).toBeNull();
+    });
+
+    it('기기 API 키 설정이 남아 있어도 1번이 풀 줄·키 줄이면 그 줄이 지금 씀이다 — 기기 설정은 안 쓰인다(s363 R6c)', async () => {
+      setup([{ ...K1, position: 1, isDefault: false }, { ...P1, position: 0, isDefault: true }], {}, true);
+      await screen.findByTestId('exec-credentials-order');
+      expect(screen.getByTestId('exec-credential-p1').getAttribute('data-now')).toBe('true');
+      expect(screen.getAllByText('지금 씀')).toHaveLength(1);
+    });
+
+    it('1번 줄이 못 쓰이면 목록 위에 경고 한 줄 — 쓸 수 있는 1번에는 없고, 기기 설정이 남아 있어도 선다(대신 돌지 않는다)', async () => {
+      setup([{ ...DEAD, position: 0, isDefault: true }, { ...P1, position: 1 }]);
+      expect((await screen.findByTestId('exec-credentials-head-down')).textContent).toContain('old key');
+      cleanup();
+      setup([{ ...P1, position: 0, isDefault: true }, { ...DEAD, position: 1 }]);
+      await screen.findByTestId('exec-credentials-order');
+      expect(screen.queryByTestId('exec-credentials-head-down')).toBeNull();
+      cleanup();
+      setup([{ ...DEAD, position: 0, isDefault: true }, { ...P1, position: 1 }], {}, true);
+      const warn = await screen.findByTestId('exec-credentials-head-down');
+      // 탭을 열 때마다 그려지는 고정 안내다 — 스크린리더가 끼어들지 않게 role 을 달지 않는다(designer n1).
+      expect(warn.getAttribute('role')).toBeNull();
+    });
+
+    it('지금 쓰이는 줄의 종류를 알린다 — 키 줄이 1번이고 stdio MCP 가 붙어 있으면 목록에 경고', async () => {
+      const mount = (allowed: ExecCredentialRow[], laneActive = false) => {
+        const onHead = vi.fn();
+        setController(new Controller(fakeApi({
+          execCredentials: vi.fn(async () => [K1, DEAD, P1, LOCAL]),
+          agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: allowed })),
+        } as never)));
+        render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit laneActive={laneActive} onHead={onHead} stdioServers={['files']} />);
+        return onHead;
+      };
+      const keyFirst = mount([{ ...K1, position: 0, isDefault: true }, { ...P1, position: 1 }]);
+      expect((await screen.findByTestId('exec-credentials-stdio-warn')).textContent).toContain('files');
+      expect(keyFirst).toHaveBeenLastCalledWith('key', 'idle');
+      expect(screen.getByTestId('exec-credentials-stdio-warn').getAttribute('role')).toBeNull();
+      cleanup();
+      // 풀 줄이 1번이면 키는 안 쓰인다 — 경고 없음.
+      const poolFirst = mount([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }]);
+      await screen.findByTestId('exec-credentials-order');
+      expect(screen.queryByTestId('exec-credentials-stdio-warn')).toBeNull();
+      expect(poolFirst).toHaveBeenLastCalledWith('pool', 'idle');
+      cleanup();
+      // 못 쓰는 키 줄이 1번이면 쓰이는 줄이 없다.
+      const dead = mount([{ ...DEAD, position: 0, isDefault: true }, { ...P1, position: 1 }]);
+      await screen.findByTestId('exec-credentials-order');
+      expect(dead).toHaveBeenLastCalledWith(null, 'idle');
+      cleanup();
+      // 기기 설정이 남아 있어도 1번이 키 줄이면 그 키 줄로 돈다 — 목록이 경고한다(띠는 안 쓰이는 설정이라 경고하지 않는다).
+      mount([{ ...K1, position: 0, isDefault: true }], true);
+      expect(await screen.findByTestId('exec-credentials-stdio-warn')).toBeTruthy();
+      cleanup();
+      // 1번이 로컬 줄이면 로컬로 돈다고 알린다 — 기기 설정이 있으면 띠가 경고하고 목록에는 안 선다.
+      const localFirst = mount([{ ...LOCAL, position: 0, isDefault: true }, { ...K1, position: 1 }], true);
+      await screen.findByTestId('exec-credentials-order');
+      expect(localFirst).toHaveBeenLastCalledWith('local', 'runs');
+      cleanup();
+      // 로컬 줄이 2번 이하여도 목록에 있으면 그 줄을 쓰던 스레드가 남는다 — `pinned` 로 알린다(띠가 경고를 잇는다).
+      const localLater = mount([{ ...P1, position: 0, isDefault: true }, { ...LOCAL, position: 1 }], true);
+      await screen.findByTestId('exec-credentials-order');
+      expect(localLater).toHaveBeenLastCalledWith('pool', 'pinned');
+      expect(screen.queryByTestId('exec-credentials-stdio-warn')).toBeNull();
+    });
+
+    it('position 순서로 그리고 1번만 기본·지금 씀이다, Default 라디오는 없다', async () => {
+      setup([{ ...K1, position: 1, isDefault: false }, { ...P1, position: 0, isDefault: true }]);
+      await screen.findByTestId('exec-credentials-order');
+      expect(order()).toEqual(['exec-credential-p1', 'exec-credential-k1']);
+      expect(screen.getByTestId('exec-credential-p1').getAttribute('data-now')).toBe('true');
+      expect(screen.getByTestId('exec-credential-k1').getAttribute('data-now')).toBe('false');
+      expect(screen.getAllByTestId('exec-credential-default-badge')).toHaveLength(1);
+      expect(screen.queryByRole('radio')).toBeNull();
+      // 목록에 넣은 줄은 아래 「더할 수 있는 자격」에 다시 나오지 않는다.
+      expect(screen.getAllByTestId('exec-credential-p1')).toHaveLength(1);
+      expect(screen.getByTestId('exec-credential-add-local-1')).toBeTruthy();
+    });
+
+    it('↓ 는 줄 전부를 새 순서로 보낸다, 맨 위 ↑·맨 아래 ↓ 는 꺼져 있다', async () => {
+      const api = setup([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }]);
+      const down = await screen.findByTestId('exec-credential-down-p1');
+      expect((screen.getByTestId('exec-credential-up-p1') as HTMLButtonElement).disabled).toBe(true);
+      expect((screen.getByTestId('exec-credential-down-k1') as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(down);
+      await waitFor(() => expect(api.setAgentExecCredentialOrder).toHaveBeenCalledWith('a1', ['k1', 'p1']));
+    });
+
+    it('못 쓰는 1번 줄은 「지금 씀」이 아니다 — 못 씀으로 남고 뺄 수 있다', async () => {
+      const api = setup([{ ...DEAD, position: 0, isDefault: true }, { ...P1, position: 1 }]);
+      const row = await screen.findByTestId('exec-credential-k2');
+      expect(row.getAttribute('data-now')).toBe('false');
+      expect(row.textContent).toContain('쓸 수 없음');
+      expect(screen.getByTestId('exec-credential-p1').getAttribute('data-now')).toBe('false');
+      fireEvent.click(screen.getByTestId('exec-credential-remove-k2'));
+      await waitFor(() => expect(api.disallowAgentExecCredential).toHaveBeenCalledWith('a1', 'k2'));
+    });
+
+    it('옛 서버(position 없음)면 순서 길을 부르지 않는다 — 기본 줄이 맨 앞, 「맨 위로」는 기본 정하기다', async () => {
+      const api = setup([{ ...K1, isDefault: false }, { ...P1, isDefault: true }]);
+      await screen.findByTestId('exec-credentials-order');
+      expect(order()).toEqual(['exec-credential-p1', 'exec-credential-k1']);
+      expect(screen.queryByTestId('exec-credential-up-k1')).toBeNull();
+      fireEvent.click(screen.getByTestId('exec-credential-top-k1'));
+      await waitFor(() => expect(api.setAgentExecCredentialDefault).toHaveBeenCalledWith('a1', 'k1'));
+      expect(api.setAgentExecCredentialOrder).not.toHaveBeenCalled();
+    });
+
+    it('옛 서버에서 기본이 없는 목록이면 첫 줄에 「기본」·「지금 씀」을 붙이지 않는다(R6)', async () => {
+      setup([{ ...K1, isDefault: false }, { ...P1, isDefault: false }]);
+      await screen.findByTestId('exec-credentials-order');
+      expect(screen.queryByTestId('exec-credential-default-badge')).toBeNull();
+      expect(screen.getByTestId('exec-credential-k1').getAttribute('data-now')).toBe('false');
+      // 기본이 없으니 두 줄 모두 「맨 위로」(= 기본 정하기)가 선다.
+      expect(screen.getByTestId('exec-credential-top-k1')).toBeTruthy();
+      expect(screen.getByTestId('exec-credential-top-p1')).toBeTruthy();
+    });
+
+    it('순서 저장이 400 이면 「목록이 바뀌었다」고 적고 다시 읽는다, 그 밖의 실패는 소유자 문구다(R6)', async () => {
+      const api = setup([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }], {
+        setAgentExecCredentialOrder: vi.fn(async () => { throw new ApiError(400, 'bad_order', 'bad_order'); }),
+      });
+      fireEvent.click(await screen.findByTestId('exec-credential-down-p1'));
+      await screen.findByTestId('exec-credentials-stale');
+      expect(screen.queryByTestId('exec-credentials-save-failed')).toBeNull();
+      expect((api.agentExecCredentials as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThanOrEqual(2);
+      fireEvent.click(screen.getByTestId('exec-credential-remove-k1'));
+      await waitFor(() => expect(api.disallowAgentExecCredential).toHaveBeenCalled());
+    });
+
+    it('안 넣은 줄은 「추가」로 넣는다, 하네스가 안 맞으면 꺼져 있다', async () => {
+      const api = setup([{ ...P1, position: 0, isDefault: true }], {
+        execCredentials: vi.fn(async () => [K1, cred('r1', 'key', { harnesses: ['codex'] }), P1, LOCAL]),
+      });
+      fireEvent.click(await screen.findByTestId('exec-credential-add-k1'));
+      await waitFor(() => expect(api.allowAgentExecCredential).toHaveBeenCalledWith('a1', 'k1'));
+      expect((screen.getByTestId('exec-credential-add-r1') as HTMLButtonElement).disabled).toBe(true);
+    });
+  });
 });
+
+describe('AgentExecCredentials 풀 줄 이름 바꾸기(N14e)', () => {
+  const POOL = cred('p1', 'pool', { name: 'claude-code pool a1b2c3', operatorId: 'op-mine', poolName: 'team' });
+  const OTHER = cred('p2', 'pool', { name: 'claude-code pool d4e5f6', operatorId: 'op-other', poolName: 'lab' });
+  const op = (id: string, ownerAccountId: string) => ({ id, ownerAccountId, name: id, createdAt: '', lastSeenAt: null, revokedAt: null, online: true });
+  beforeEach(() => useActiveStore.getState().set({ me: { id: 'me' } as never }));
+  afterEach(() => useActiveStore.getState().set({ me: null as never }));
+  const setup = (over: Record<string, unknown> = {}) => {
+    const api = fakeApi({
+      execCredentials: vi.fn(async () => [POOL, OTHER, LOCAL]),
+      agentExecCredentials: vi.fn(async () => ({ configured: false, credentials: [] })),
+      operators: vi.fn(async () => [op('op-mine', 'me'), op('op-other', 'admin-sees-it')]),
+      ...over,
+    } as never);
+    setController(new Controller(api));
+    render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit={false} />);
+    return api;
+  };
+
+  it('연필은 내가 주인인 오퍼레이터의 풀 줄에만 선다 — poolName 이 보여도(관리자) 남의 것에는 없다', async () => {
+    setup();
+    await screen.findByTestId('exec-credential-rename-p1');
+    expect(screen.queryByTestId('exec-credential-rename-p2')).toBeNull();
+  });
+
+  it('Enter 로 저장하고 앞뒤 공백을 깎는다, 안내 문구가 보인다', async () => {
+    const api = setup();
+    fireEvent.click(await screen.findByTestId('exec-credential-rename-p1'));
+    const input = screen.getByTestId('exec-credential-rename-input-p1');
+    expect(screen.getByText(/채널 멤버에게 보인다/)).toBeTruthy();
+    fireEvent.change(input, { target: { value: '  회사 풀 ' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(api.renameExecCredential).toHaveBeenCalledWith('p1', '회사 풀'));
+  });
+
+  it('Esc·빈 값은 요청 없이 닫는다', async () => {
+    const api = setup();
+    fireEvent.click(await screen.findByTestId('exec-credential-rename-p1'));
+    fireEvent.keyDown(screen.getByTestId('exec-credential-rename-input-p1'), { key: 'Escape' });
+    fireEvent.click(screen.getByTestId('exec-credential-rename-p1'));
+    const input = screen.getByTestId('exec-credential-rename-input-p1');
+    fireEvent.change(input, { target: { value: '   ' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(api.renameExecCredential).not.toHaveBeenCalled();
+    expect(screen.getByTestId('exec-credential-rename-p1')).toBeTruthy();
+  });
+
+  it('409 면 같은 이름이 있다고 알리고 친 글자를 그대로 둔다', async () => {
+    setup({ renameExecCredential: vi.fn(async () => { throw new ApiError(409, 'conflict', 'conflict'); }) });
+    fireEvent.click(await screen.findByTestId('exec-credential-rename-p1'));
+    const input = screen.getByTestId('exec-credential-rename-input-p1') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'dup' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect((await screen.findByTestId('exec-credential-rename-error-p1')).textContent).toContain('같은 이름');
+    expect(input.value).toBe('dup');
+    // 오류일 때 테두리는 accent 가 아니라 danger 다(s317).
+    expect(input.className).toContain('border-danger');
+    expect(input.className).not.toContain('border-accent');
+  });
+
+  it('오퍼레이터 목록을 못 읽으면 연필만 빠지고 자격 칸은 선다', async () => {
+    setup({ operators: vi.fn(async () => { throw new Error('nope'); }) });
+    await screen.findByTestId('exec-credential-p1');
+    expect(screen.queryByTestId('exec-credential-rename-p1')).toBeNull();
+  });
+});
+
 
 describe('ThreadCredentialChips', () => {
   it('허용된 줄만 고르개에 서고, 고르면 PUT 한다', async () => {
@@ -82,11 +319,13 @@ describe('ThreadCredentialChips', () => {
       threadAgentCredentialOptions: vi.fn(async () => [{ id: 'k1', name: 'team key', kind: 'key', isDefault: true }]),
     });
     setController(new Controller(api));
-    render(<ThreadCredentialChips channelId="c1" rootId="r1" agents={[{ id: 'a1', handle: 'helper' }]} refreshKey={0} />);
+    render(<Chips agents={[{ id: 'a1', handle: 'helper' }]} />);
     fireEvent.click(await screen.findByTestId('thread-credential-chip-a1'));
     fireEvent.click(await screen.findByRole('radio'));
     fireEvent.click(screen.getByText('적용'));
     await waitFor(() => expect(api.setThreadAgentCredential).toHaveBeenCalledWith('c1', 'r1', 'a1', 'k1'));
+    // 바꾼 뒤 다시 읽는다 — 고정 표지가 바로 선다.
+    await waitFor(() => expect(api.threadAgentCredentials).toHaveBeenCalledTimes(2));
   });
 
   it('고르개는 Esc 와 바깥 누르기로 닫히고, Esc 면 칩으로 초점이 돌아온다', async () => {
@@ -95,7 +334,7 @@ describe('ThreadCredentialChips', () => {
       threadAgentCredentialOptions: vi.fn(async () => [{ id: 'k1', name: 'team key', kind: 'key', isDefault: true }]),
     });
     setController(new Controller(api));
-    render(<ThreadCredentialChips channelId="c1" rootId="r1" agents={[{ id: 'a1', handle: 'helper' }]} refreshKey={0} />);
+    render(<Chips agents={[{ id: 'a1', handle: 'helper' }]} />);
     const chip = await screen.findByTestId('thread-credential-chip-a1');
     fireEvent.click(chip);
     fireEvent.keyDown(await screen.findByTestId('thread-credential-picker-a1'), { key: 'Escape' });
@@ -113,9 +352,27 @@ describe('ThreadCredentialChips', () => {
   it('읽지 못하면(옛 서버) 아무것도 그리지 않는다', async () => {
     const api = fakeApi();
     setController(new Controller(api));
-    const { container } = render(<ThreadCredentialChips channelId="c1" rootId="r1" agents={[{ id: 'a1', handle: 'helper' }]} refreshKey={0} />);
+    const { container } = render(<Chips agents={[{ id: 'a1', handle: 'helper' }]} />);
     await waitFor(() => expect(api.threadAgentCredentials).toHaveBeenCalled());
     expect(container.textContent).toBe('');
+  });
+});
+
+describe('system.credFailover', () => {
+  const line = (key: string): MessageRow => ({
+    kind: 'system', body: 'server body',
+    meta: { accountId: 'a1', credFailover: { kind: 'cred.failover', reason: 'quota', agentId: 'a1', from: { name: 'work sub', kind: 'pool' }, to: { name: 'team key', kind: 'key' } },
+      i18n: { key, args: { agentId: 'a1', from: 'work sub', to: 'team key' } } },
+  } as unknown as MessageRow);
+  const accounts = { a1: { handle: 'helper' } };
+  it('넘긴 턴을 앱 언어로 적고 기록 줄로 그린다', () => {
+    const ko = translator('ko');
+    const en = translator('en');
+    expect(systemText(line('system.credFailover.quota'), accounts, ko)).toBe('helper: 「work sub」 사용 한도 도달 → 이 턴은 「team key」(으)로 실행');
+    expect(systemText(line('system.credFailover.keyCap'), accounts, ko)).toBe('helper: 「work sub」 키 예산 상한 도달 → 이 턴은 「team key」(으)로 실행');
+    expect(systemText(line('system.credFailover.quota'), accounts, en)).toBe('helper: “work sub” hit its usage limit → this turn runs on “team key”');
+    expect(systemText(line('system.credFailover.keyCap'), accounts, en)).toBe('helper: “work sub” hit its key budget cap → this turn runs on “team key”');
+    expect(systemLineShape(line('system.credFailover.quota'))).toBe('record');
   });
 });
 

@@ -96,6 +96,9 @@ pub fn decide(j: &Judged, h: Holds) -> Step {
     let f = j.facts;
     match j.verdict {
         Verdict::Settled if f.posted_fail => Step::Close("fail"),
+        Verdict::Settled if f.posted_report && j.skip == Some(Skip::OpenUnder) => {
+            Step::Wait("open_under")
+        }
         Verdict::Settled if f.posted_report => Step::Close("report"),
         Verdict::Settled => Step::Close("canceled"),
         Verdict::WaitingOnHuman => Step::Wait("ask"),

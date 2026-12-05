@@ -6,6 +6,7 @@
 //!   `agent_secret_create.rs` 와 같다) → 본문 `{leaseId: uuid, token: 1–200, name: NAME}` 아니면 400 `bad_request`
 //!   → `revealSecret`: 임대(id·토큰 해시) 읽기 → 이름으로 비밀 읽기 → 임대가 이 에이전트·오퍼레이터의 것이고 살아 있지 않으면
 //!   `lease_invalid` → 비밀 없음 `not_found`(로그 없음) → 속도 제한(에이전트마다 10분에 30회) `rate_limited` → 비밀 만료
+//!   (K3: 이름으로 고른 「키 넣기」 비밀이면 `exec_entered` — `exec_key_guard` 가 켜져 있을 때) →
 //!   `secret_expired` → 소유자 비활성 `owner_inactive` → grant 없음 `not_granted` → 남의 에이전트 `not_own_agent` →
 //!   채널 `wrong_channel` → 오퍼레이터 `wrong_operator` → 정지 `grant_suspended` → 지금 판 없음 `no_value` → 못 열면
 //!   `unreadable` → access log `granted` → 200 `{secret:{id,name,kind,filename,version}, valueBase64}`.
@@ -135,6 +136,8 @@ pub enum RevealDenial {
     Unreadable,
     RateLimited,
     NotOwnAgent,
+    /// K3 — 「키 넣기」 비밀을 이름으로 꺼내려 했다.
+    ExecEntered,
 }
 
 impl RevealDenial {
@@ -153,6 +156,7 @@ impl RevealDenial {
             Unreadable => "unreadable",
             RateLimited => "rate_limited",
             NotOwnAgent => "not_own_agent",
+            ExecEntered => "exec_entered",
         }
     }
 
@@ -178,27 +182,15 @@ pub struct AgentSecretRevealState {
     /// 키는 걸렸는데 확인값과 맞지 않아 꺼졌다(409 `secret_key_mismatch`).
     pub(crate) mismatch: bool,
     limiter: RevealLimiter,
-    /// J2c — 실행 조합 자격 길(`/agent/exec-combo*`)을 같이 붙인다. `main.rs` 가 조합 기능·칸 권한을 본 뒤 켠다.
-    combo: bool,
-    /// CR2 — 그 두 길이 자격 줄(스레드 고정 → 에이전트 기본 → 로컬)로 고른다. `main.rs` 가 칸 권한을 본 뒤 켠다.
+    /// 실행 자격 길(`/agent/exec-combo*`)을 같이 붙인다 — 자격 줄(스레드 고정 → 에이전트 기본 → 로컬)로 고른다.
+    /// `main.rs` 가 칸 권한을 본 뒤 켠다.
     credential: bool,
 }
 
 impl AgentSecretRevealState {
-    /// CR2 — 자격 줄 해석을 켠다. 꺼져 있으면 두 길은 지금까지의 조합 줄만 본다.
+    /// 자격 줄 해석을 켠다. 꺼져 있으면 두 길(`/agent/exec-combo*`)을 붙이지 않는다.
     pub fn with_credential(mut self, on: bool) -> Self {
         self.credential = on;
-        self
-    }
-    pub(crate) fn combo(&self) -> bool {
-        self.combo
-    }
-    pub(crate) fn credential(&self) -> bool {
-        self.credential
-    }
-    /// J2c — 조합 자격 길을 같이 붙인다(같은 속도 제한 통을 쓴다).
-    pub fn with_combo(mut self, on: bool) -> Self {
-        self.combo = on;
         self
     }
 }
@@ -212,7 +204,6 @@ pub async fn load_state(write: PgPool) -> Result<AgentSecretRevealState, String>
         keyring: v.and_then(|v| v.keyring),
         mismatch,
         limiter: agent_reveal_limiter(),
-        combo: false,
         credential: false,
     })
 }
@@ -302,7 +293,7 @@ pub(crate) fn no_store(mut r: Response) -> Response {
 
 #[derive(Clone)]
 pub(crate) struct Lease {
-    id: String,
+    pub(crate) id: String,
     agent_id: String,
     operator_id: String,
     pub(crate) channel_id: String,
@@ -430,7 +421,7 @@ pub(crate) async fn reveal_with(
         })
         .transpose()?;
 
-    let log = |result: &'static str, reason: Option<RevealDenial>, version: Option<i32>| {
+    let log = |result: &'static str, reason: Option<&'static str>, version: Option<i32>| {
         let (secret, lease) = (&secret, &lease);
         async move {
             let Some(s) = secret else {
@@ -446,7 +437,7 @@ pub(crate) async fn reveal_with(
                 .bind(lease.as_ref().map(|l| &l.channel_id))
                 .bind(lease.as_ref().map(|l| &l.thread_root_id))
                 .bind(result)
-                .bind(reason.map(RevealDenial::code))
+                .bind(reason)
                 .bind(now)
                 .execute(&st.write)
                 .await
@@ -455,7 +446,7 @@ pub(crate) async fn reveal_with(
     };
     macro_rules! deny {
         ($d:expr) => {{
-            log("denied", Some($d), None).await?;
+            log("denied", Some($d.code()), None).await?;
             return Ok(Revealed::Denied($d));
         }};
     }
@@ -468,6 +459,17 @@ pub(crate) async fn reveal_with(
     };
     if !st.limiter.take(agent_id, now_ms) {
         deny!(RevealDenial::RateLimited);
+    }
+    // K3 — 실행 줄의 키는 이름으로 못 꺼낸다(부여·정지 판정보다 먼저 — 부여가 살아 있어도 막는다).
+    if matches!(sel, Sel::Name(_)) && super::exec_key_guard::enabled() {
+        let entered: Option<bool> = sqlx::query_scalar(super::exec_key_guard::ENTERED_SQL)
+            .bind(&s.id)
+            .fetch_optional(&st.write)
+            .await?;
+        // 사이에 지워졌으면(None) 아래 사슬이 `not_granted`·`no_value` 로 닫는다.
+        if entered == Some(true) {
+            deny!(RevealDenial::ExecEntered);
+        }
     }
     if s.expired == Some(true) {
         deny!(RevealDenial::SecretExpired);
@@ -482,6 +484,49 @@ pub(crate) async fn reveal_with(
         .await?;
     if let Some(d) = judge_grants(&grants, s.own_agent, &l.channel_id, operator_id) {
         deny!(d);
+    }
+    // MO4 기기 판정 — 에이전트 길과 조합 길이 둘 다 지난다(`secret_device` 머리말).
+    let mode = super::secret_device::mode();
+    if mode != super::secret_device::Mode::Off {
+        let (bound, unbound) =
+            super::secret_device::live_kinds(&grants, &l.channel_id, operator_id);
+        let device = match super::secret_device::read(&st.write, agent_id, operator_id, &s.id).await
+        {
+            Ok(d) => Some(d),
+            // 켜져 있으면 못 읽은 것을 통과로 읽지 않는다. 소유자 화면에 거절이 보이게 접근 기록을 먼저 남긴다(security n1).
+            Err(e) if mode == super::secret_device::Mode::On => {
+                if log(
+                    "denied",
+                    Some(super::secret_device::CHECK_FAILED_REASON),
+                    None,
+                )
+                .await
+                .is_err()
+                {
+                    eprintln!("core: secret device check-failed log write failed");
+                }
+                return Err(e);
+            }
+            Err(_) => {
+                eprintln!("core: secret device shadow read failed");
+                None
+            }
+        };
+        if let Some(d) = device
+            && !super::secret_device::allows(bound, unbound, d)
+        {
+            if mode == super::secret_device::Mode::On {
+                log("denied", Some(super::secret_device::DENY_REASON), None).await?;
+                return Ok(Revealed::Denied(RevealDenial::WrongOperator));
+            }
+            super::measure::record(super::secret_device::shadow_event(
+                &s.id,
+                agent_id,
+                operator_id,
+                bound,
+                unbound,
+            ));
+        }
     }
     let cur: Option<(i32, String)> = sqlx::query_as(CURRENT_SQL)
         .bind(&s.id)
@@ -589,7 +634,7 @@ pub fn routes(
 ) -> crate::route_table::Routes<()> {
     use crate::route_table::Table;
     let mut t = Table::<Arc<AgentSecretRevealState>>::new().post("/agent/secrets/reveal", reveal);
-    if st.combo || st.credential {
+    if st.credential {
         t = t.merge(crate::core::agent_combo_credential::table());
     }
     let t = t

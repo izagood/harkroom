@@ -25,7 +25,6 @@ export function LoopFoldRow({ messages }: { messages: MessageRow[] }) {
           type="button"
           data-testid="loop-fold-toggle"
           aria-expanded={open}
-          aria-label={t(open ? 'chat.wake.loop.foldClose' : 'chat.wake.loop.foldOpen')}
           onClick={() => setOpen((v) => !v)}
           className="flex w-full min-w-0 items-center gap-1.5 rounded-row px-1.5 text-left text-meta text-fg-muted hover:bg-surface-sunken"
         >

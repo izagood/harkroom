@@ -246,6 +246,19 @@ pub const PULL_CANDIDATE_WAKE_SQL: &str = concat!(
     candidate!(pull_only!(pull_open_wake!()))
 );
 
+/// 지금 스위치대로의 pull 문장 짝 — 깨움 행 정본(E3-3, [`super::wake_only`])이면 담당의 안 읽힌 글을 깨움 행에서만 본다.
+pub fn pull_sqls_now() -> (&'static str, &'static str) {
+    static S: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    let (c, k) = S.get_or_init(pull_sqls_alone);
+    (c.as_str(), k.as_str())
+}
+
+/// [`pull_sqls_now`] 의 깨움 행 정본 판 — 깨움 조건 없는 문장의 `from inbox ib` 만 바꾼다.
+fn pull_sqls_alone() -> (String, String) {
+    let f = |s: &str| super::wake_only::alone(s, "from inbox ib ", " ib ", 1);
+    (f(PULL_CANDIDATE_SQL), f(PULL_CLAIM_SQL))
+}
+
 /// pull 문장 짝(후보, 잡기) — 나머지 읽는 곳이 깨움 행을 볼 때는 깨움 행 판이다.
 pub fn pull_sqls(wake: bool) -> (&'static str, &'static str) {
     if wake {
@@ -550,7 +563,7 @@ pub async fn pull_with(
     for _ in 0..max.min(PULL_MAX) {
         let got = claim_one(
             pool,
-            pull_sqls(super::wake_source::readers()),
+            pull_sqls_now(),
             operator_id,
             slot_generation,
             lease,
@@ -707,6 +720,20 @@ pub async fn note_turn_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pull_wake_only_reads_the_wake_shape() {
+        let (c, k) = pull_sqls_alone();
+        for sql in [&c, &k] {
+            assert!(sql.contains(&format!(
+                "from {} ib join message im",
+                crate::core::wake_only::INBOX_SHAPE
+            )));
+            assert!(!sql.contains("pw.inbox_id"));
+        }
+        // 늘 깨움 행 판이다(E3-5).
+        assert_eq!(pull_sqls_now(), (c.as_str(), k.as_str()));
+    }
 
     #[test]
     fn pull_wake_statements_only_add_the_open_wake_condition() {

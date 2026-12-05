@@ -147,6 +147,7 @@ fn index_lookups_match_source() {
         Some(LastSaidRecord::OpencodeExport)
     );
     assert_eq!(last_said_record_of(Kilo), None);
+    assert_eq!(last_said_record_of(Pi), Some(LastSaidRecord::PiSession));
     assert_eq!(turn_end_record_of(Omp), Some(TurnEndRecord::OmpSession));
     assert_eq!(turn_end_record_of(Pi), None);
 

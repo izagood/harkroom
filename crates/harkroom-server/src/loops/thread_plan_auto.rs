@@ -379,6 +379,7 @@ pub async fn wake(st: &PostState, root: &str) -> sqlx::Result<()> {
             return Ok(());
         };
         let d: Value = serde_json::from_str(&d).unwrap_or(Value::Null);
+        crate::core::merge_scope::revoke_for_thread(&mut tx, root, None, "auto_ended").await?;
         // TS `emitPlanChanged` — 청중 맵 진행률(보는 이 없이).
         emit_changed(&mut tx, &ch, root, rev, &d, NO_VIEWER).await?;
         tx.commit().await?;
@@ -548,6 +549,7 @@ async fn post_wake(st: &PostState, root: &str, wk: &Wake) -> sqlx::Result<()> {
         return Ok(());
     };
     let d: Value = serde_json::from_str(&d).unwrap_or(Value::Null);
+    crate::core::merge_scope::revoke_for_thread(&mut tx, root, None, "cannot_call_manager").await?;
     emit_changed(&mut tx, &ch, root, rev, &d, NO_VIEWER).await?;
     tx.commit().await?;
     notice_off(st, &ch, root, &[Some(wk.by.as_str())], Off::Unreachable).await

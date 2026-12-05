@@ -12,6 +12,8 @@ import { ImageLightbox } from './ImageLightbox';
 import { useT, useLocale } from '../i18n/useT';
 import { useLatestKnownVersion, noteArtifactOpener } from './ArtifactPreview';
 import { findAppWindow } from '../lib/appWindows';
+import { InlineArtifact } from './InlineArtifact';
+import { useWindowPreview } from '../state/windowView';
 
 /**
  * 그림을 연 **칸**의 넘겨 보기 범위 — 채널 본문(`ChannelPane`)과 스레드 패널(`ThreadPanel`)이 준다.
@@ -417,7 +419,9 @@ function ArtifactCard({ attachment, cover, from }: {
   const { url: coverUrl, failed: coverFailed } = useAttachmentUrl(cover?.id ?? '', coverOk);
   const newer = latest > ref.version;
   // 지금 패널에 떠 있는 카드 — 같은 안의 v1·v2 가 나란히 있을 때 무엇을 보고 있는지 보인다(designer c).
-  const selected = useActiveStore((st) => st.artifactPreview?.id === attachment.id);
+  // 이 카드가 선 창의 미리보기 자리 — 새 창 안 카드는 그 창에 연다(메인 스토어가 아니라, `useWindowPreview`).
+  const preview = useWindowPreview();
+  const selected = preview.attachment?.id === attachment.id;
   // 최신 제목은 #1065(091) 서버부터 싣는다. 없으면 툴팁을 생략한다.
   const latestTitle = ref.latestTitle;
   const save = useSaveButtonLabel(attachment.id);
@@ -433,7 +437,7 @@ function ArtifactCard({ attachment, cover, from }: {
         const popped = findAppWindow({ kind: 'artifact', channelId: '', attachmentId: attachment.id });
         if (popped) { popped.win.focus(); return; }
         noteArtifactOpener(e.currentTarget, e.detail === 0);
-        getController().openArtifactPreview(attachment, from);
+        preview.open(attachment, from);
       }}
       aria-label={t('artifact.card.open', { title: ref.title })}
       aria-pressed={selected}
@@ -579,7 +583,9 @@ export function Attachments({ attachments, from = 'channel', message }: {
     <div className="mt-1 space-y-1">
       {attachments.filter((a) => !covers.has(a.id)).map((a) => (
         <div key={a.id}>
-          {a.artifact
+          {a.artifact?.display === 'inline'
+            ? <InlineArtifact attachment={a} />
+            : a.artifact
             ? <ArtifactCard attachment={a} from={from} cover={attachments.find((c) => c.id === a.artifact!.coverAttachmentId) ?? null} />
             : <Attachment attachment={a} message={message} />}
         </div>

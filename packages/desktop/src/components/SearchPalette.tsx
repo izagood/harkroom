@@ -56,6 +56,8 @@ export function SearchPalette({ open, onClose, initialScope = 'all' }: Props) {
   const resultRefs = useRef<(HTMLLIElement | null)[]>([]);
   const [activeIndex, setActiveIndex] = useState(-1);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** 마지막으로 보낸 검색의 번호 — 이보다 옛 응답은 버린다. */
+  const requestIdRef = useRef(0);
 
   const accounts = useActiveStore((s) => s.accounts);
   // 집합·팀 토큰(#845)도 이름으로 되돌린다 — 안 주면 미리보기에 `@알 수 없음` 이 뜬다.
@@ -101,19 +103,24 @@ export function SearchPalette({ open, onClose, initialScope = 'all' }: Props) {
    */
   const search = useCallback(async (q: string, s: SearchScope, offset = 0) => {
     if (!q.trim()) return;
+    // 가장 최근 요청만 화면에 닿는다. 타이핑마다 요청이 나가므로, 늦게 온 옛 질의의 응답(또는 시한 초과)이
+    // 새 질의의 결과를 덮거나 오류를 띄우면 안 된다.
+    const id = ++requestIdRef.current;
     setLoading(true);
     setError(null);
     try {
       const page = await getController().api.search(q, { ...scopeArgs(s), offset });
+      if (id !== requestIdRef.current) return;
       setResults((prev) => (offset === 0 ? page.messages : [...prev, ...page.messages]));
       setHasMore(page.hasMore);
       setHasSearched(true);
       if (offset === 0) setActiveIndex(page.messages.length > 0 ? 0 : -1);
     } catch (e) {
+      if (id !== requestIdRef.current) return;
       setError(errorText(e, t, t('search.palette.failed')));
       if (offset === 0) setResults([]);
     } finally {
-      setLoading(false);
+      if (id === requestIdRef.current) setLoading(false);
     }
   }, [t, scopeArgs]);
 

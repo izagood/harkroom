@@ -62,7 +62,7 @@ pub fn db_assign_check(pool: sqlx::PgPool) -> AssignCheck {
             if !is_uuid(&op) || !is_uuid(&agent) {
                 return Ok(false);
             }
-            sqlx::query_scalar::<_, i32>(
+            let assigned = sqlx::query_scalar::<_, i32>(
                 "select 1 from agent_assignment where operator_id = $1::uuid and agent_id = $2::uuid",
             )
             .bind(&op)
@@ -77,7 +77,17 @@ pub fn db_assign_check(pool: sqlx::PgPool) -> AssignCheck {
                 | sqlx::Error::Tls(_)
                 | sqlx::Error::WorkerCrashed => CheckErr::Unreachable,
                 _ => CheckErr::Other,
-            })
+            })?;
+            if assigned {
+                return Ok(true);
+            }
+            // MO2b 켬: 배정이 없으면 허용 표로 판정한다(읽기 실패는 거절).
+            if super::gate_shadow::admits(&agent, &op).await {
+                return Ok(true);
+            }
+            // MO2a 그림자: 허용 표로 판정했다면 붙였을지 잰다(거절은 그대로).
+            super::gate_shadow::note_refused(super::gate_shadow::Gate::Relay, &agent, &op);
+            Ok(false)
         })
     })
 }

@@ -21,9 +21,9 @@ struct Sql {
     unread: String,
     /// MCP `inbox.poll` 이 `lease` 를 줄 때(TS `skipLeased`) — 안 읽은 것 중 임대가 없거나 끝난 것만.
     unread_unleased: String,
-    /// 턴 원천이 깨움 행일 때(EB, [`crate::core::wake_source`]) — 위 둘에 「열린 깨움이 있는 줄만」을 더한 것.
-    unread_wake: String,
-    unread_unleased_wake: String,
+    /// 깨움 행 정본(E3-2, [`crate::core::wake_only`]) — 열린 깨움 행에서 읽는다. 임대 갈래 둘.
+    wake_only: String,
+    wake_only_unleased: String,
     unread_since: String,
     since: String,
     newest: String,
@@ -69,17 +69,6 @@ fn skip_leased(branch: &str) -> String {
     )
 }
 
-/// 안 읽은 줄 갈래의 마지막 `order by i.id` 앞에 「열린 깨움이 있는 줄만」을 넣는다([`crate::core::wake_source::OPEN_WAKE_FILTER`]).
-fn open_wake(branch: &str) -> String {
-    let (head, tail) = branch
-        .rsplit_once("order by i.id")
-        .expect("list_inbox_unread ends with order by i.id");
-    format!(
-        "{head}{}\n     order by i.id{tail}",
-        crate::core::wake_source::OPEN_WAKE_FILTER
-    )
-}
-
 fn sql() -> &'static Sql {
     static S: OnceLock<Sql> = OnceLock::new();
     S.get_or_init(|| {
@@ -93,8 +82,10 @@ fn sql() -> &'static Sql {
         Sql {
             unread: wrap(&frag("list_inbox_unread")),
             unread_unleased: wrap(&skip_leased(&frag("list_inbox_unread"))),
-            unread_wake: wrap(&open_wake(&frag("list_inbox_unread"))),
-            unread_unleased_wake: wrap(&open_wake(&skip_leased(&frag("list_inbox_unread")))),
+            wake_only: wrap(&crate::core::wake_only::poll_branch(&frag("list_inbox_unread"))),
+            wake_only_unleased: wrap(&crate::core::wake_only::poll_branch(&skip_leased(&frag(
+                "list_inbox_unread",
+            )))),
             unread_since: wrap(&frag("list_inbox_unreadSince")),
             since: wrap(&frag("list_inbox_since")),
             newest: wrap(&frag("list_inbox_newest")),
@@ -108,8 +99,7 @@ fn sql() -> &'static Sql {
                 frag("inbox_team_roster")
             ),
             handed: format!(
-                "select h.message_id::text, h.\"leadHandle\", h.\"teamName\", {} from ({}) h",
-                crate::iso!("h.\"deadlineAt\""),
+                "select h.message_id::text, h.\"leadHandle\", h.\"teamName\" from ({}) h",
                 frag("inbox_handed")
             ),
             // 안쪽 `order by w.wake_at` 을 겉에서 다시 건다(바깥 select 는 안쪽 순서를 지킨다는 보장이 없다).
@@ -157,8 +147,8 @@ pub enum InboxQuery {
     Unread { since: Option<i64> },
     /// MCP `inbox.poll` 의 `lease` 폴 — 안 읽은 것 중 임대가 없거나 끝난 것만(TS `skipLeased`).
     UnreadUnleased,
-    /// 턴 원천이 깨움 행일 때의 에이전트 폴(EB) — 안 읽은 것 중 열린 깨움이 있는 것만. `unleased` 면 임대 걸린 줄도 뺀다.
-    UnreadWake { unleased: bool },
+    /// 깨움 행 정본(E3-2) — 열린 깨움 행에서 읽는다(id = `wire_id`). `unleased` 면 임대 걸린 깨움을 뺀다.
+    WakeOnly { unleased: bool },
     /// `since` 만 — 그 id 뒤의 것 전부(읽은 것 포함).
     Since(i64),
     /// 둘 다 없음 — 최신 `limit` 줄(`before` 가 있으면 그 id 앞에서). 문장에는 `limit + 1` 을 넘긴다.
@@ -198,11 +188,11 @@ pub async fn list_inbox(
                 .fetch_all(pool)
                 .await?
         }
-        InboxQuery::UnreadWake { unleased } => {
+        InboxQuery::WakeOnly { unleased } => {
             let q = if unleased {
-                &s.unread_unleased_wake
+                &s.wake_only_unleased
             } else {
-                &s.unread_wake
+                &s.wake_only
             };
             sqlx::query_as(q.as_str()).bind(me).fetch_all(pool).await?
         }
@@ -496,6 +486,23 @@ fn outcome_json(timed_out: bool, items: &[String]) -> String {
     )
 }
 
+/// N10 — 모아 깨운 위임 글의 `meta.splitCollect`(`state = "collected"` 이고 표 `body` 가 있는 것만). 앞 조각은
+/// `{state: "collected", into}` 만 적혀 `body` 가 없어 빠진다 — 표는 마지막 조각 글 하나에만 실린다.
+const SPLIT_COLLECTED_SQL: &str = "select m.id::text, (m.meta::jsonb -> 'splitCollect')::text \
+       from message m \
+      where m.id = any($1::uuid[]) \
+        and m.meta::jsonb -> 'splitCollect' ->> 'state' = 'collected' \
+        and jsonb_typeof(m.meta::jsonb -> 'splitCollect' -> 'body') = 'string'";
+
+/// P1 — 위임 글에 적힌 보고처(`meta.delegation.reportTo`, 두 칸이 다 있는 것만). 칸이 없는 DB 에서도 돈다(글 meta 만 읽는다).
+const CALL_REPORT_TO_SQL: &str = "select m.id::text, \
+            jsonb_build_object('channelId', m.meta::jsonb -> 'delegation' -> 'reportTo' ->> 'channelId', \
+                               'threadRootId', m.meta::jsonb -> 'delegation' -> 'reportTo' ->> 'threadRootId')::text \
+       from message m \
+      where m.id = any($1::uuid[]) \
+        and jsonb_typeof(m.meta::jsonb -> 'delegation' -> 'reportTo' -> 'channelId') = 'string' \
+        and jsonb_typeof(m.meta::jsonb -> 'delegation' -> 'reportTo' -> 'threadRootId') = 'string'";
+
 fn uniq(ids: impl Iterator<Item = String>) -> Vec<String> {
     let mut v: Vec<String> = ids.collect();
     v.sort();
@@ -520,8 +527,29 @@ async fn extras(pool: &PgPool, me: &str, rows: &[BaseRow]) -> sqlx::Result<Extra
                 .await?;
         let groups = group_outcomes(got);
         if !groups.is_empty() {
+            // N10 — 자기 쪼개기 조각을 모아 깨운 위임 글이면 조각별 결말 표(`meta.splitCollect`)를 결말에 함께 싣는다.
+            let collected: HashMap<String, String> = sqlx::query_as(SPLIT_COLLECTED_SQL)
+                .bind(&done_ids)
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .collect();
+            let report_to: HashMap<String, String> = sqlx::query_as(CALL_REPORT_TO_SQL)
+                .bind(&done_ids)
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .collect();
             for (mid, _, _, timed_out, items) in groups {
-                ex.outcomes.insert(mid, outcome_json(timed_out, &items));
+                let mut v = outcome_json(timed_out, &items);
+                if let Some(c) = collected.get(&mid) {
+                    v = append_key(v, "splitCollect", c);
+                }
+                // P1 — 그 부름이 결과를 돌려주기로 한 다른 스레드(위임 글 `meta.delegation.reportTo`).
+                if let Some(r) = report_to.get(&mid) {
+                    v = append_key(v, "reportTo", r);
+                }
+                ex.outcomes.insert(mid, v);
             }
         }
     }
@@ -531,13 +559,13 @@ async fn extras(pool: &PgPool, me: &str, rows: &[BaseRow]) -> sqlx::Result<Extra
             .map(|r| r.3.clone()),
     );
     if !handed_ids.is_empty() {
-        let got: Vec<(String, String, Option<String>, String)> = sqlx::query_as(s.handed.as_str())
+        let got: Vec<(String, String, Option<String>)> = sqlx::query_as(s.handed.as_str())
             .bind(&handed_ids)
             .fetch_all(pool)
             .await?;
-        for (mid, lead, team, deadline) in got {
+        for (mid, lead, team) in got {
             ex.handed
-                .insert(mid, delegated_by_json(&lead, team.as_deref(), &deadline));
+                .insert(mid, delegated_by_json(&lead, team.as_deref()));
         }
     }
     let call_ids = uniq(rows.iter().filter(|r| r.4 != "wake").map(|r| r.3.clone()));
@@ -580,13 +608,12 @@ async fn extras(pool: &PgPool, me: &str, rows: &[BaseRow]) -> sqlx::Result<Extra
     Ok(ex)
 }
 
-/// TS `row.delegatedBy = { leadHandle, teamName, deadlineAt }` 과 같은 키 순서.
-fn delegated_by_json(lead: &str, team: Option<&str>, deadline: &str) -> String {
+/// TS `row.delegatedBy = { leadHandle, teamName }` 과 같은 키 순서. 옛 `deadlineAt` 은 N9f 에서 걷었다(러너는 읽지 않는다).
+fn delegated_by_json(lead: &str, team: Option<&str>) -> String {
     format!(
-        "{{\"leadHandle\":{},\"teamName\":{},\"deadlineAt\":{}}}",
+        "{{\"leadHandle\":{},\"teamName\":{}}}",
         jstr(lead),
-        team.map_or_else(|| "null".into(), jstr),
-        jstr(deadline)
+        team.map_or_else(|| "null".into(), jstr)
     )
 }
 
@@ -687,6 +714,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wake_only_reads_open_wakes_with_the_same_filters() {
+        let s = sql();
+        for (q, leased) in [(&s.wake_only, false), (&s.wake_only_unleased, true)] {
+            assert!(!q.contains("from inbox"), "{q}");
+            assert!(q.contains(
+                "from wake w where w.state in ('pending', 'delivered') and w.wire_id is not null) i"
+            ));
+            assert!(
+                q.contains("i.account_id = $1::uuid") && q.contains("cm_vis.account_id = $1::uuid")
+            );
+            assert!(q.contains("i.read_at is null") && !q.contains("$2"));
+            assert!(q.ends_with("order by t.id"));
+            assert_eq!(
+                q.contains("and (i.claimed_until is null or i.claimed_until < now())"),
+                leased
+            );
+        }
+    }
+
+    #[test]
     fn golden_sql_loads() {
         let s = sql();
         for q in [
@@ -720,16 +767,6 @@ mod tests {
                 && !s.unread_unleased.contains("$2")
                 && s.unread_unleased.ends_with("order by t.id")
         );
-        // 깨움 행 갈래(EB) — 옛 조건은 그대로, 열린 깨움 조건만 `order by i.id` 바로 앞에 더한다.
-        let filter = crate::core::wake_source::OPEN_WAKE_FILTER;
-        for (wake, base) in [
-            (&s.unread_wake, &s.unread),
-            (&s.unread_unleased_wake, &s.unread_unleased),
-        ] {
-            assert!(wake.contains(&format!("{filter}\n     order by i.id")));
-            assert_eq!(&wake.replace(&format!("{filter}\n     "), ""), base);
-            assert!(wake.contains("i.read_at is null") && !wake.contains("$2"));
-        }
         assert!(!s.unread.contains(" wake w ") && !s.unread_unleased.contains(" wake w "));
         assert!(s.roster.contains("t.id = any($1::uuid[])"));
         assert!(s.handed.contains("d.message_id = any($1::uuid[])"));
@@ -774,8 +811,8 @@ mod tests {
     #[test]
     fn extras_json_keeps_ts_shape() {
         assert_eq!(
-            delegated_by_json("lead", None, "2026-01-01T00:00:00.000Z"),
-            r#"{"leadHandle":"lead","teamName":null,"deadlineAt":"2026-01-01T00:00:00.000Z"}"#
+            delegated_by_json("lead", None),
+            r#"{"leadHandle":"lead","teamName":null}"#
         );
         assert_eq!(
             canceled_wake_json("CI \"확인\"", "2026-01-01T00:00:00.000Z", None),

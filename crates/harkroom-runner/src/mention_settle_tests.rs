@@ -283,6 +283,44 @@ fn quota_logs_api_line_only_when_reset_unknown() {
     );
     assert!(!d.logs.iter().any(|s| s.contains("secret-ish")));
     assert_eq!(d.fails[0].reason.as_deref(), Some("15:00 에 풀린다"));
+    // 시각으로 못 읽는 글자는 기다림을 싣지 않는다 — 지금처럼 닫히는 실패다.
+    assert_eq!(
+        d.fails[0].body,
+        FailBody::Quota {
+            resets_at: Some("15:00".into()),
+            wait_until: None,
+        }
+    );
+}
+
+/// 하네스가 적은 풀리는 때(`7pm (UTC)`)는 시각(RFC 3339)으로 실린다 — 서버의 한도 대기가 읽는 값이다.
+#[test]
+fn quota_reset_text_becomes_wait_until() {
+    let (mut l, tried) = started(&[1]);
+    let mut d = Fake {
+        now: 1_790_617_500_000, // 2026-09-28T17:45:00Z
+        ..Fake::default()
+    };
+    settle(
+        &mut l,
+        &mut d,
+        1,
+        tried,
+        TurnEnd::Quota {
+            resets_at: Some("7pm (UTC)".into()),
+            api_line: None,
+        },
+        false,
+        false,
+    );
+    assert_eq!(
+        d.fails[0].body,
+        FailBody::Quota {
+            resets_at: Some("7pm (UTC)".into()),
+            wait_until: Some("2026-09-28T19:00:00Z".into()),
+        }
+    );
+    assert!(d.fails[0].retryable);
 }
 
 #[test]

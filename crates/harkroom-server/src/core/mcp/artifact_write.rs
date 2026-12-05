@@ -6,6 +6,7 @@
 //! 채널·만든 이 판정·제목 갱신, 없으면 새 안 → 버전 행(새 안은 1, 고쳐 올리기는 같은 tx 의 `max(version)+1`).
 //! 기본 권한은 [`ARTIFACT_PUBLISH_PRIVILEGES`], 고쳐 올리기는 [`ARTIFACT_REVISE_PRIVILEGES`], 표지는 [`ARTIFACT_COVER_PRIVILEGES`]
 //! 가 더 든다 — 라우트([`super::artifact_publish`])가 없는 모양은 TS 로 넘긴다.
+use super::artifact_publish::InlineHint;
 use crate::core::msg_post::{BeforeCommit, BeforeCommitFuture, Rejection};
 use std::sync::Mutex;
 
@@ -42,6 +43,13 @@ pub const ARTIFACT_REVISE_PRIVILEGES: &[(&str, &str)] = &[
 pub const ARTIFACT_COVER_PRIVILEGES: &[(&str, &str)] =
     &[("artifact_version.cover_attachment_id", "INSERT")];
 
+/// 글 안 뷰어(`display: "inline"`)에 더 드는 칸. 없으면 그 모양만 TS 로 넘긴다. 크기 힌트가 없어도 세 칸을 함께 본다.
+pub const ARTIFACT_INLINE_PRIVILEGES: &[(&str, &str)] = &[
+    ("artifact_version.display", "INSERT"),
+    ("artifact_version.height", "INSERT"),
+    ("artifact_version.width", "INSERT"),
+];
+
 /// TS `ARTIFACT_COVER_MAX_BYTES`.
 pub(crate) const ARTIFACT_COVER_MAX_BYTES: i64 = 1024 * 1024;
 /// TS `COVER_TYPES`.
@@ -56,6 +64,8 @@ pub(crate) enum Reject {
     NotFound,
     OtherChannel,
     NotYours,
+    /// 글 안 뷰어 페이지가 128KiB 를 넘는다(미리 올린 첨부).
+    InlineTooLarge,
 }
 
 impl Reject {
@@ -67,6 +77,7 @@ impl Reject {
             Reject::NotFound => "artifact_not_found",
             Reject::OtherChannel => "artifact_other_channel",
             Reject::NotYours => "artifact_not_yours",
+            Reject::InlineTooLarge => "too_large",
         }
     }
 
@@ -83,6 +94,7 @@ impl Reject {
             Reject::NotYours => {
                 "that artifact was made by someone else — omit artifactId to start your own"
             }
+            Reject::InlineTooLarge => super::artifact_publish::INLINE_TOO_LARGE,
         }
     }
 
@@ -140,23 +152,39 @@ pub(crate) fn check_owner(row: Option<(&str, &str)>, channel: &str, actor: &str)
     }
 }
 
+/// 글 안 뷰어 크기 판정 — html 판정을 지난 행의 크기가 128KiB 를 넘으면 거절.
+pub(crate) fn check_inline_size(size: Option<i64>) -> Option<Reject> {
+    match size {
+        Some(n) if n > super::artifact_publish::INLINE_HTML_MAX_BYTES as i64 => {
+            Some(Reject::InlineTooLarge)
+        }
+        _ => None,
+    }
+}
+
 const LOCK_SQL: &str =
     "select channel_id::text, created_by::text from artifact where id = $1::uuid for update";
 const RETITLE_SQL: &str = "update artifact set title = $2 where id = $1::uuid";
 
 /// 버전 행 넣기. 새 안이면 버전 1(SELECT 없이), 고쳐 올리기면 TS 그대로 `coalesce(max(version), 0) + 1` — 같은 tx 의 행 잠금 뒤라
-/// 겹치지 않는다. 표지가 있을 때만 `cover_attachment_id` 칸을 쓴다(없으면 그 칸 권한이 필요 없다).
-fn version_sql(next: bool, cover: bool) -> String {
+/// 겹치지 않는다. 표지가 있을 때만 `cover_attachment_id` 칸을, 글 안 뷰어일 때만 `display`·`height`·`width` 칸을 쓴다(없으면
+/// 그 칸 권한이 필요 없다). 바인드 번호: $1~$4 고정, 표지 $5, 글 안 뷰어는 그 다음 둘(높이·폭, `display` 는 고정 글자).
+fn version_sql(next: bool, cover: bool, inline: bool) -> String {
     let version = if next {
         "coalesce((select max(version) from artifact_version where artifact_id = $1::uuid), 0) + 1"
     } else {
         "1"
     };
-    let (col, val) = if cover {
-        (", cover_attachment_id", ", $5::uuid")
+    let (mut col, mut val) = if cover {
+        (", cover_attachment_id".to_owned(), ", $5::uuid".to_owned())
     } else {
-        ("", "")
+        (String::new(), String::new())
     };
+    if inline {
+        let n = if cover { 6 } else { 5 };
+        col.push_str(", display, height, width");
+        val.push_str(&format!(", 'inline', ${n}::int, ${}::int", n + 1));
+    }
     // 새 안은 `returning` 없이 1 — `artifact_version.version` SELECT 가 필요 없게.
     let ret = if next { " returning version" } else { "" };
     format!(
@@ -181,6 +209,8 @@ pub(crate) struct NewArtifact {
     pub(crate) artifact_id: Option<String>,
     /// 표지 첨부(TS `coverAttachmentId`).
     pub(crate) cover_attachment_id: Option<String>,
+    /// 글 안 뷰어면 `Some(크기 힌트)`.
+    pub(crate) inline: Option<InlineHint>,
     out: Mutex<Option<(String, i32)>>,
 }
 
@@ -200,6 +230,7 @@ impl NewArtifact {
             summary,
             artifact_id: None,
             cover_attachment_id: None,
+            inline: None,
             out: Mutex::new(None),
         }
     }
@@ -208,6 +239,12 @@ impl NewArtifact {
     pub(crate) fn with(mut self, artifact_id: Option<String>, cover: Option<String>) -> Self {
         self.artifact_id = artifact_id;
         self.cover_attachment_id = cover;
+        self
+    }
+
+    /// 글 안 뷰어로 단다(`Some(크기 힌트)`).
+    pub(crate) fn inline(mut self, inline: Option<InlineHint>) -> Self {
+        self.inline = inline;
         self
     }
 
@@ -230,6 +267,11 @@ impl BeforeCommit for NewArtifact {
                 .fetch_optional(&mut **tx)
                 .await?;
             if let Some(r) = check_html(row.as_ref().map(|(c, s)| (c.as_str(), *s))) {
+                return Ok(Some(r.rejection()));
+            }
+            if self.inline.is_some()
+                && let Some(r) = check_inline_size(row.as_ref().map(|(_, s)| *s))
+            {
                 return Ok(Some(r.rejection()));
             }
             if let Some(cover) = &self.cover_attachment_id {
@@ -274,6 +316,7 @@ impl BeforeCommit for NewArtifact {
             let sql = version_sql(
                 self.artifact_id.is_some(),
                 self.cover_attachment_id.is_some(),
+                self.inline.is_some(),
             );
             // 조각은 모두 이 파일의 고정 글자다(값은 바인드).
             let mut q = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -283,6 +326,9 @@ impl BeforeCommit for NewArtifact {
                 .bind(&self.title);
             if let Some(cover) = &self.cover_attachment_id {
                 q = q.bind(cover);
+            }
+            if let Some(hint) = self.inline {
+                q = q.bind(hint.height).bind(hint.width);
             }
             let version: i32 = if self.artifact_id.is_some() {
                 use sqlx::Row;
@@ -369,11 +415,11 @@ mod tests {
                     .contains(&(&format!("artifact_version.{col}") as &str, "INSERT")),
                 "{col}"
             );
-            assert!(version_sql(false, false).contains(col));
+            assert!(version_sql(false, false, false).contains(col));
         }
         assert!(ARTIFACT_PUBLISH_PRIVILEGES.contains(&("artifact.id", "SELECT")));
         // 새 안만 — 행 잠금·갱신·max(version) 은 TS 몫이라 쓰지 않는다.
-        assert!(!version_sql(false, false).contains("max("));
+        assert!(!version_sql(false, false, false).contains("max("));
         assert!(
             ARTIFACT_PUBLISH_PRIVILEGES
                 .iter()
@@ -384,16 +430,16 @@ mod tests {
     #[test]
     fn version_sql_needs_only_its_grants() {
         // 새 안·표지 없음: 버전 칸 SELECT(`returning`·`max`)도 표지 칸도 안 쓴다.
-        let v1 = version_sql(false, false);
+        let v1 = version_sql(false, false, false);
         assert!(!v1.contains("returning") && !v1.contains("cover_attachment_id"));
         assert!(v1.contains("$4)"));
         // 고쳐 올리기: TS 처럼 같은 tx 안 max+1, 버전을 돌려받는다.
-        let next = version_sql(true, false);
+        let next = version_sql(true, false, false);
         assert!(next.contains("coalesce((select max(version) from artifact_version where artifact_id = $1::uuid), 0) + 1"));
         assert!(next.ends_with("returning version"));
-        let cov = version_sql(true, true);
+        let cov = version_sql(true, true, false);
         assert!(cov.contains("title, cover_attachment_id)") && cov.contains("$4, $5::uuid)"));
-        assert!(version_sql(false, true).contains("cover_attachment_id"));
+        assert!(version_sql(false, true, false).contains("cover_attachment_id"));
         assert!(ARTIFACT_REVISE_PRIVILEGES.contains(&("artifact_version.version", "SELECT")));
         assert!(ARTIFACT_REVISE_PRIVILEGES.contains(&("artifact.title", "UPDATE")));
         assert!(LOCK_SQL.ends_with("for update") && RETITLE_SQL.contains("set title"));
@@ -401,6 +447,36 @@ mod tests {
             ARTIFACT_COVER_PRIVILEGES,
             &[("artifact_version.cover_attachment_id", "INSERT")]
         );
+    }
+
+    #[test]
+    fn inline_version_sql_and_size() {
+        // 글 안 뷰어만: display 는 고정 글자, 높이 $5·폭 $6.
+        let v = version_sql(false, false, true);
+        assert!(v.contains("title, display, height, width)"));
+        assert!(v.contains("$4, 'inline', $5::int, $6::int)"));
+        // 표지와 함께면 높이 $6·폭 $7.
+        let v = version_sql(true, true, true);
+        assert!(v.contains("cover_attachment_id, display, height, width)"));
+        assert!(
+            v.contains("$5::uuid, 'inline', $6::int, $7::int)") && v.ends_with("returning version")
+        );
+        // 보통 시안은 두 칸을 안 쓴다(권한도 안 든다).
+        assert!(!version_sql(true, true, false).contains("display"));
+        assert_eq!(
+            ARTIFACT_INLINE_PRIVILEGES,
+            &[
+                ("artifact_version.display", "INSERT"),
+                ("artifact_version.height", "INSERT"),
+                ("artifact_version.width", "INSERT")
+            ]
+        );
+        assert_eq!(check_inline_size(Some(128 * 1024)), None);
+        assert_eq!(
+            check_inline_size(Some(128 * 1024 + 1)),
+            Some(Reject::InlineTooLarge)
+        );
+        assert_eq!(Reject::InlineTooLarge.code(), "too_large");
     }
 
     #[test]

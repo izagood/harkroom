@@ -309,6 +309,14 @@ describe('계정 관문 — 차례 주인에게는 내 차례', () => {
     expect(state([gate('g1', 'u-other')])).toBe('stuck');
     expect(state([gate('g1', ME), msg('r1', 'c1', 2, '이어서 했다', FORGE)])).toBe('done');
   });
+  const coded = (code: string, awaiting?: string): MessageRow => msg('f1', 'c1', 1, '관문', FORGE, {
+    meta: { kind: 'failure', failure: { retryable: false, code, ...(awaiting ? { awaitingAccountId: awaiting } : {}) } } as unknown as Record<string, unknown>,
+  });
+  it('폴더 신뢰는 관문과 같이 내 차례, 늦은 시작은 막힘이 아니라 기다림 — 이어지면 끝', () => {
+    expect(state([coded('folder_trust', ME)])).toBe('my-turn');
+    expect(state([coded('slow_start')])).toBe('waiting');
+    expect(state([coded('slow_start'), msg('r1', 'c1', 2, '이어서 했다', FORGE)])).toBe('done');
+  });
   it('서버 집계로 판정: openGateAccountIds 에 내가 있으면 my-turn — 옛 서버(칸 없음)는 그대로', () => {
     const row = { openAskHumanCount: 0, openAskAccountIds: [], failureCount: 1, unresolvedFailureCount: 1, lastKind: 'user' as const, lastAuthorId: FORGE };
     expect(threadStateFromFacts({ row: { ...row, openGateAccountIds: [ME] }, myAccountId: ME, isAgent, live: new Set([FORGE]) })).toBe('my-turn');

@@ -16,6 +16,12 @@
 #
 # register 가 보여 준 serve 명령에 `--app-data <dir>` 이 있으면(색인이 정한 옛 자리) EXTRA_ARGS=--app-data <dir> 로 적는다 —
 # 빼면 오퍼레이터가 다른 뿌리를 보고 "토큰이 없다(등록 전)"로 서버에 붙지 않는다.
+# 한 기기에 같은 커뮤니티의 오퍼레이터를 둘 두면(register --app-data <dir>) 둘째의 인스턴스 이름은 register 가 찍은
+# `<8자>-<4자>` 다 — 같은 이름을 쓰면 첫째의 env 파일을 덮는다(docs/operations.md).
+#
+# 자동 업데이트: 이 유닛 아래의 오퍼레이터는 스스로 판을 올린다 — 서명된 목록을 30분마다 확인하고, 도는 턴이 없을 때
+# 오퍼레이터와 러너를 바꾼 뒤 끝난다. 다시 띄우는 것은 아래 `Restart=always` 다(지우면 바꾼 뒤 꺼진 채로 남는다).
+# 끄려면 EXTRA_ARGS 에 `--no-auto-update` 를 더하거나 env 파일에 `HARKROOM_AUTO_UPDATE=off` 를 적는다.
 #
 # 확인 — 죽여서 다시 뜨는지:
 #   systemctl --user kill -s KILL harkroom-operator@<8자> && sleep 12 && systemctl --user status harkroom-operator@<8자>

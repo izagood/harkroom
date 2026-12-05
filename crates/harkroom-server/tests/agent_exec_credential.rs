@@ -70,7 +70,7 @@ async fn lease(
     .await
 }
 
-/// 허용 목록에 줄을 넣는다(「설정함」 표지도 같이 세운다).
+/// 허용 목록에 줄을 넣는다(「설정함」 표지도 같이 세운다). 풀 줄은 그 기기 주인이 넣은 것으로 적는다 — 판정이 그것만 센다.
 async fn allow(pool: &PgPool, agent: &str, credential: &str, default: bool) {
     run(
         pool,
@@ -81,9 +81,13 @@ async fn allow(pool: &PgPool, agent: &str, credential: &str, default: bool) {
     run(
         pool,
         if default {
-            "insert into agent_exec_credential(agent_id, credential_id, is_default) values ($1::uuid, $2::uuid, true)"
+            "insert into agent_exec_credential(agent_id, credential_id, is_default, added_by) \
+             select $1::uuid, c.id, true, (select o.owner_account_id from operator o where o.id = c.operator_id) \
+               from exec_credential c where c.id = $2::uuid"
         } else {
-            "insert into agent_exec_credential(agent_id, credential_id) values ($1::uuid, $2::uuid)"
+            "insert into agent_exec_credential(agent_id, credential_id, added_by) \
+             select $1::uuid, c.id, (select o.owner_account_id from operator o where o.id = c.operator_id) \
+               from exec_credential c where c.id = $2::uuid"
         },
         &[agent, credential],
     )
@@ -122,18 +126,162 @@ async fn pinned(pool: &PgPool, root: &str, agent: &str) -> Option<(Option<String
 fn tag(a: &Answer) -> String {
     match a {
         Answer::LeaseInvalid => "lease_invalid".into(),
-        Answer::None => "legacy:none".into(),
-        Answer::Pool(_) => "legacy:pool".into(),
-        Answer::Denied(d) => format!("legacy:{}", d.code()),
-        Answer::Key { .. } => "legacy:key".into(),
         Answer::Secret(d) => format!("secret:{}", d.code()),
         Answer::Chosen(Chosen::Local { .. }) => "local".into(),
         Answer::Chosen(Chosen::Pool { name, .. }) => format!("pool:{name}"),
         Answer::Chosen(Chosen::Key { .. }) => "key-without-value".into(),
         Answer::Refused(d) => d.code().into(),
+        Answer::KeyCap => "key_cap".into(),
         Answer::CredentialKey { .. } => "key".into(),
         Answer::Raced => "raced".into(),
     }
+}
+
+/// 그 임대에 적힌 「턴이 실제 쓴 자격」(s307 ②, 마이그레이션 217).
+async fn lease_credential(pool: &PgPool, lease: &str) -> Option<String> {
+    sqlx::query_scalar("select credential_id::text from secret_turn_lease where id = $1::uuid")
+        .bind(lease)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// s307 ② — 턴 답이 고른 자격 줄 id 가 그 턴의 임대에 적히고, 글 올리기 길은 그 (에이전트, 스레드)의
+/// 살아 있는 최근 임대에서 그 id 를 읽는다. 다른 에이전트·다른 스레드·끝난 임대·지운 줄이면 없다.
+#[tokio::test]
+async fn turn_records_the_credential_it_used_and_posts_read_it() {
+    use harkroom_server::core::mcp::msg_post::turn_used_credential;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let st = reveal::load_state(pool.clone())
+        .await
+        .unwrap()
+        .with_credential(true);
+    let owner = one(
+        &pool,
+        "insert into account(handle, display_name, kind, login_id, role, is_admin) \
+         values ('tu-owner', 'tu-owner', 'human', 'tu-owner', 'member', false) returning id::text",
+        &[],
+    )
+    .await;
+    let bot = agent(&pool, "tu-bot", &owner).await;
+    let other = agent(&pool, "tu-other", &owner).await;
+    let ch = one(
+        &pool,
+        "insert into channel(name, kind) values ('tu-one', 'standard') returning id::text",
+        &[],
+    )
+    .await;
+    let op = one(
+        &pool,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, 'tu', 'tu-op-hash') returning id::text",
+        &[&owner],
+    )
+    .await;
+    let local = one(
+        &pool,
+        "select id::text from exec_credential where kind = 'local'",
+        &[],
+    )
+    .await;
+    let line = one(
+        &pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name) \
+         values ('tu-pool-line', 'pool', array['claude-code'], $1::uuid, 'claude-code', 'main') returning id::text",
+        &[&op],
+    )
+    .await;
+
+    // ── 1. 설정하지 않은 에이전트 — 로컬로 돌고, 임대에 로컬 줄 id 가 적힌다. 글 길은 그것을 읽는다.
+    let r1 = message(&pool, &ch, &owner).await;
+    let l1 = lease(&pool, "tu-tok-1", &bot, &op, &owner, &ch, &r1).await;
+    assert_eq!(lease_credential(&pool, &l1).await, None);
+    let a1 = cc::turn_credential(&st, &bot, &op, &l1, "tu-tok-1")
+        .await
+        .unwrap();
+    assert_eq!(tag(&a1), "local");
+    assert_eq!(lease_credential(&pool, &l1).await, Some(local.clone()));
+    assert_eq!(
+        turn_used_credential(&pool, &bot, &r1).await,
+        Some(local.clone())
+    );
+    // 같은 스레드의 다른 에이전트는 이 임대를 읽지 않는다.
+    assert_eq!(turn_used_credential(&pool, &other, &r1).await, None);
+
+    // ── 2. 풀 줄을 기본으로 둔 뒤 새 스레드 — 그 줄이 적히고, 그 스레드의 글은 그 줄을 읽는다(앞 스레드는 그대로 로컬).
+    allow(&pool, &bot, &line, true).await;
+    let r2 = message(&pool, &ch, &owner).await;
+    let l2 = lease(&pool, "tu-tok-2", &bot, &op, &owner, &ch, &r2).await;
+    let a2 = cc::turn_credential(&st, &bot, &op, &l2, "tu-tok-2")
+        .await
+        .unwrap();
+    assert_eq!(tag(&a2), "pool:main");
+    assert_eq!(lease_credential(&pool, &l2).await, Some(line.clone()));
+    assert_eq!(
+        turn_used_credential(&pool, &bot, &r2).await,
+        Some(line.clone())
+    );
+    assert_eq!(
+        turn_used_credential(&pool, &bot, &r1).await,
+        Some(local.clone())
+    );
+
+    // ── 3. 끝난 임대는 읽지 않는다.
+    run(
+        &pool,
+        "update secret_turn_lease set ended_at = now() where id = $1::uuid",
+        &[&l1],
+    )
+    .await;
+    assert_eq!(turn_used_credential(&pool, &bot, &r1).await, None);
+
+    // ── KB1. 토큰 줄 꼬리표 — 임대에서 채널·스레드·자격 줄(과 종류)을 붙인다. 끝난 임대(l1)도 읽는다(턴 끝 보고는 끝난 뒤에 온다).
+    use harkroom_server::core::measure::{tag_turn_tokens, turn_tokens_event};
+    let tokens = |account: &str, lease: &str| {
+        turn_tokens_event(
+            account,
+            &serde_json::json!({ "input": 10, "output": 5, "turnLeaseId": lease }),
+        )
+        .unwrap()
+    };
+    let e1 = tag_turn_tokens(&pool, tokens(&bot, &l1)).await;
+    assert_eq!(e1.channel_id.as_deref(), Some(ch.as_str()));
+    assert_eq!(e1.thread_root_id.as_deref(), Some(r1.as_str()));
+    assert_eq!(e1.value, Some(15));
+    let d1 = e1.detail.unwrap();
+    assert_eq!(d1["credentialId"], local.as_str());
+    assert_eq!(d1["credentialKind"], "local");
+    let e2 = tag_turn_tokens(&pool, tokens(&bot, &l2)).await;
+    assert_eq!(e2.thread_root_id.as_deref(), Some(r2.as_str()));
+    let d2 = e2.detail.unwrap();
+    assert_eq!(d2["credentialId"], line.as_str());
+    assert_eq!(d2["credentialKind"], "pool");
+    // 남의 임대 id 를 적어 보내면 아무것도 붙지 않는다(줄은 그대로 남는다).
+    let ex = tag_turn_tokens(&pool, tokens(&other, &l2)).await;
+    assert_eq!(ex, tokens(&other, &l2));
+    // 임대 id 가 없는 줄(옛 러너)·없는 임대도 그대로다.
+    let plain = turn_tokens_event(&bot, &serde_json::json!({ "input": 1 })).unwrap();
+    assert_eq!(tag_turn_tokens(&pool, plain.clone()).await, plain);
+    let ghost = tokens(&bot, "00000000-0000-4000-8000-00000000dead");
+    assert_eq!(tag_turn_tokens(&pool, ghost.clone()).await, ghost);
+
+    // ── 4. 줄이 지워지면 임대 칸은 비고(set null) 임대 줄은 남는다. 글 길은 없음으로 읽는다.
+    run(
+        &pool,
+        "delete from exec_credential where id = $1::uuid",
+        &[&line],
+    )
+    .await;
+    assert_eq!(lease_credential(&pool, &l2).await, None);
+    assert_eq!(turn_used_credential(&pool, &bot, &r2).await, None);
+    // KB1 — 자격 줄이 지워진 임대는 스레드만 붙고 자격 칸은 없다.
+    let e4 = tag_turn_tokens(&pool, tokens(&bot, &l2)).await;
+    assert_eq!(e4.thread_root_id.as_deref(), Some(r2.as_str()));
+    let d4 = e4.detail.unwrap();
+    assert!(d4.get("credentialId").is_none() && d4.get("credentialKind").is_none());
 }
 
 #[tokio::test]
@@ -143,11 +291,9 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
         return;
     };
     let pool = PgPool::connect(&url).await.unwrap();
-    // 조합 길(203)도 같이 켠다 — 옛 조합 줄과 고정 줄이 함께 있을 때의 순서를 본다.
     let st = reveal::load_state(pool.clone())
         .await
         .unwrap()
-        .with_combo(true)
         .with_credential(true);
 
     let admin = one(
@@ -284,6 +430,27 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
     assert_eq!(turn(&bot, &op, &ch, &r1).await, "combo_not_allowed");
     allow(&pool, &bot, &local, false).await;
     assert_eq!(turn(&bot, &op, &ch, &r1).await, "local");
+
+    // 풀 줄의 허용 줄은 그 기기 주인이 넣은 것만 센다 — 넣은 사람이 비었거나 남이면 새 스레드에서 풀리지 않는다.
+    let stranger = one(
+        &pool,
+        "insert into account(handle, display_name, kind, login_id, role, is_admin) \
+         values ('xc-stranger', 'xc-stranger', 'human', 'xc-stranger', 'member', false) returning id::text",
+        &[],
+    )
+    .await;
+    const ADDED_BY_SQL: &str = "update agent_exec_credential set added_by = nullif($3, '')::uuid \
+          where agent_id = $1::uuid and credential_id = $2::uuid";
+    for by in ["", stranger.as_str()] {
+        run(&pool, ADDED_BY_SQL, &[&bot, &pool_line, by]).await;
+        let rb = message(&pool, &ch, &admin).await;
+        assert_eq!(
+            turn(&bot, &op, &ch, &rb).await,
+            "combo_not_allowed",
+            "{by:?}"
+        );
+    }
+    run(&pool, ADDED_BY_SQL, &[&bot, &pool_line, &admin]).await;
 
     // ── 4. 풀 줄은 그 줄의 오퍼레이터만 — 다른 기기의 물음에는 막히고, 고정하지도 않는다.
     let r3 = message(&pool, &ch, &admin).await;
@@ -518,32 +685,93 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
     );
     assert!(tc::options(&pool, &caller).await.unwrap().is_empty());
 
-    // ── 7. 옛 조합 줄(203) — 고정 줄이 없는 스레드에서만 답이다. 고정된 스레드는 조합 줄을 보지 않는다.
-    let combo = one(
-        &pool,
-        "insert into exec_combo(name, harness, model, account_pool) values ('xc-combo', 'claude-code', 'm', 'legacy') returning id::text",
-        &[],
-    )
-    .await;
-    run(
-        &pool,
-        "insert into agent_exec_combo(agent_id, combo_id) values ($1::uuid, $2::uuid)",
-        &[&bot, &combo],
-    )
-    .await;
-    let r5 = message(&pool, &ch, &admin).await;
-    for root in [&r5, &r2] {
-        run(
+    // ── 6d. 사람의 바꿈과 시스템 줄은 한 트랜잭션이다 — 함께 서거나 함께 없다.
+    let post_st = harkroom_server::core::msg_post::PostState {
+        read: pool.clone(),
+        write: pool.clone(),
+        implicit_ok: true,
+    };
+    const LINES: &str = "select count(*)::text from message \
+         where thread_root_id = $1::uuid and meta ? 'threadAgentCredential'";
+    let rl = message(&pool, &ch, &admin).await;
+    assert_eq!(
+        tc::write_with_line(&post_st, &ch, &rl, &admin, &bot, &local, false)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        pinned(&pool, &rl, &bot).await,
+        Some((Some(local.clone()), "human".into()))
+    );
+    assert_eq!(one(&pool, LINES, &[&rl]).await, "1");
+    // 다른 줄로 — 앞 지정을 돌려주고 줄이 하나 더 선다.
+    assert_eq!(
+        tc::write_with_line(&post_st, &ch, &rl, &admin, &bot, &pool_line, true)
+            .await
+            .unwrap(),
+        Some(Some(local.clone()))
+    );
+    assert_eq!(one(&pool, LINES, &[&rl]).await, "2");
+    // 그 사이 같은 줄이 돼 있으면 줄을 남기지 않는다(바뀐 것이 없다).
+    assert_eq!(
+        tc::write_with_line(&post_st, &ch, &rl, &admin, &bot, &pool_line, true)
+            .await
+            .unwrap(),
+        Some(Some(pool_line.clone()))
+    );
+    assert_eq!(one(&pool, LINES, &[&rl]).await, "2");
+    // 쓰기가 실패하면(없는 자격 줄) 줄도 남지 않고 지정도 그대로다.
+    let rf = message(&pool, &ch, &admin).await;
+    let gone = one(&pool, "select gen_random_uuid()::text", &[]).await;
+    assert!(
+        tc::write_with_line(&post_st, &ch, &rf, &admin, &bot, &gone, false)
+            .await
+            .is_err()
+    );
+    assert_eq!(pinned(&pool, &rf, &bot).await, None);
+    assert_eq!(one(&pool, LINES, &[&rf]).await, "0");
+    assert_eq!(
+        one(
             &pool,
-            "insert into thread_agent_model(thread_root_id, agent_id, harness, model, combo_id) \
-             values ($1::uuid, $2::uuid, 'claude-code', 'm', $3::uuid)",
-            &[root, &bot, &combo],
+            "select count(*)::text from message where thread_root_id = $1::uuid",
+            &[&rf]
         )
-        .await;
-    }
-    assert_eq!(turn(&bot, &op, &ch, &r5).await, "legacy:pool");
-    assert_eq!(pinned(&pool, &r5, &bot).await, None);
-    assert_eq!(turn(&bot, &op, &ch, &r2).await, "pool:main");
+        .await,
+        "0"
+    );
+
+    // ── 7. 옛 조합 자리(185·203)는 지워졌다(226) — 표 둘과 칸 하나가 없고, 키 연결 표는 남는다.
+    assert_eq!(
+        one(
+            &pool,
+            "select count(*)::text from information_schema.tables \
+             where table_schema = current_schema() and table_name in ('exec_combo', 'agent_exec_combo')",
+            &[]
+        )
+        .await,
+        "0"
+    );
+    assert_eq!(
+        one(
+            &pool,
+            "select count(*)::text from information_schema.columns \
+             where table_schema = current_schema() and table_name = 'thread_agent_model' and column_name = 'combo_id'",
+            &[]
+        )
+        .await,
+        "0"
+    );
+    assert_eq!(
+        one(
+            &pool,
+            "select count(*)::text from information_schema.tables \
+             where table_schema = current_schema() and table_name = 'exec_key_link'",
+            &[]
+        )
+        .await,
+        "1"
+    );
 
     // ── 8. 오퍼레이터가 아직 읽지 못하는 하네스의 풀 — 로컬로 낮추지 않고 막는다.
     run(
@@ -621,4 +849,72 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
     // ── 11. 스레드(뿌리 글)·에이전트가 지워지면 고정 줄도 같이 지워진다.
     run(&pool, "delete from message where id = $1::uuid", &[&r7]).await;
     assert_eq!(pinned(&pool, &r7, &bot).await, None);
+}
+
+/// s307 ③ — `message.fail` 이 자격 계열 실패에 싣는 「고칠 자격 id」는 그 (스레드, 에이전트)의 고정 줄이다.
+/// 다른 에이전트·다른 스레드의 고정은 읽지 않고, 줄이 지워져 비었으면(set null) 싣지 않는다.
+#[tokio::test]
+async fn failure_credential_id_is_the_thread_pin_of_that_agent() {
+    use harkroom_server::core::mcp::msg_post::pinned_credential;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let owner = one(
+        &pool,
+        "insert into account(handle, display_name, kind, login_id, role, is_admin) \
+         values ('fc-owner', 'fc-owner', 'human', 'fc-owner', 'member', false) returning id::text",
+        &[],
+    )
+    .await;
+    let bot = agent(&pool, "fc-bot", &owner).await;
+    let other = agent(&pool, "fc-other", &owner).await;
+    let ch = one(
+        &pool,
+        "insert into channel(name, kind) values ('fc-one', 'standard') returning id::text",
+        &[],
+    )
+    .await;
+    let root = message(&pool, &ch, &owner).await;
+    let root2 = message(&pool, &ch, &owner).await;
+    let op = one(
+        &pool,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, 'fc', 'fc-op-hash') returning id::text",
+        &[&owner],
+    )
+    .await;
+    let line = one(
+        &pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name) \
+         values ('fc-pool-line', 'pool', array['claude-code'], $1::uuid, 'claude-code', 'main') returning id::text",
+        &[&op],
+    )
+    .await;
+
+    // 고정이 없으면 없다.
+    assert_eq!(pinned_credential(&pool, &root, &bot).await, None);
+    run(
+        &pool,
+        "insert into thread_agent_credential(thread_root_id, agent_id, credential_id, set_by_kind) \
+         values ($1::uuid, $2::uuid, $3::uuid, 'turn')",
+        &[&root, &bot, &line],
+    )
+    .await;
+    assert_eq!(
+        pinned_credential(&pool, &root, &bot).await,
+        Some(line.clone())
+    );
+    // 같은 스레드의 다른 에이전트·같은 에이전트의 다른 스레드는 그 고정을 읽지 않는다.
+    assert_eq!(pinned_credential(&pool, &root, &other).await, None);
+    assert_eq!(pinned_credential(&pool, &root2, &bot).await, None);
+    // 줄이 지워지면 고정 줄은 남고(set null) 고칠 id 는 없다.
+    run(
+        &pool,
+        "delete from exec_credential where id = $1::uuid",
+        &[&line],
+    )
+    .await;
+    assert_eq!(pinned(&pool, &root, &bot).await.map(|p| p.0), Some(None));
+    assert_eq!(pinned_credential(&pool, &root, &bot).await, None);
 }

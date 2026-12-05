@@ -296,7 +296,11 @@ pub const BAD_DECISION_TURN: &str =
 pub const BAD_DECISION_HOUR: &str = "once/hour is only for an exact-command request";
 pub const NOT_ONCE_MESSAGE: &str = "only a card raised from a merge refusal can approve one merge";
 
-fn refused(status: u16, code: &'static str, message: impl Into<String>) -> ApproveOutcome {
+pub(super) fn refused(
+    status: u16,
+    code: &'static str,
+    message: impl Into<String>,
+) -> ApproveOutcome {
     ApproveOutcome::Refused {
         status,
         code,
@@ -363,12 +367,12 @@ pub fn mandate_line_failed_message(code: &str) -> String {
 
 /// 결정 시각 하나(ms 로 자름 — TS `Date` 와 같은 정밀도)와 기한($1 interval). 모든 칸·카드·감사가 이 값을 쓴다.
 /// (결정 시각, 결정 시각 ISO, 기한, 기한 ISO).
-const TIMES: &str = "with t as (select date_trunc('milliseconds', now()) as n) \
+pub(super) const TIMES: &str = "with t as (select date_trunc('milliseconds', now()) as n) \
      select n::text, to_char(n at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), \
      (n + $1::interval)::text, to_char((n + $1::interval) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') from t";
 
 /// 잠근 요청 줄의 나머지 칸(같은 tx, 이미 잠김).
-const READ_LOCKED_TARGET: &str = "select target, channel_id::text, thread_root_id::text \
+pub(super) const READ_LOCKED_TARGET: &str = "select target, channel_id::text, thread_root_id::text \
      from permission_request where id = $1::uuid";
 
 /// TS 와 같은 INSERT(`file_digests` 는 요청 줄에서 옮긴다). $5 single_use, $6 기한, $9 결정 시각.
@@ -489,6 +493,10 @@ pub async fn approve_write(
     // 끝난 상태 → 거절은 한 곳(`card_state`)에서 정한다.
     if let Some(t) = super::card_state::terminal_refusal(&locked.status) {
         return Ok(refused(t.status, t.code, t.message));
+    }
+    // MG3 — 범위 요청·범위 선택지는 제 갈래에서만 정한다(grant 없이 줄 하나, 소유자의 카드 버튼만).
+    if locked.kind == "scope" || decision == Decision::ApproveScope {
+        return super::decide_scope::write(conn, locked, args, decision, as_owner).await;
     }
     if locked.expired {
         // TS 는 이 자리에서 카드를 만료로 닫는다 — 그 일은 TS 가 한다(쓰기 전).

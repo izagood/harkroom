@@ -266,6 +266,10 @@ pub mod p2 {
         pub credential_scope: CredentialScope,
         pub owner_account_id: Option<String>,
         pub mcp_servers: Vec<String>,
+        /// MO5 — 배정 없이 허용 표로만 이 기기에 온 정의(추가 기기)면 `true`: 러너를 상주시키지 않고 깨움 때만 빌린다(풀).
+        /// 옛 서버는 안 실으므로 기본 `false`, 옛 오퍼레이터는 모르는 칸이라 버린다.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub runner_pool: bool,
     }
 
     /// `protocol: 1` 만 받는 표지.
@@ -459,6 +463,12 @@ pub mod p2 {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             agents: Option<Vec<String>>,
         },
+        /// 붙어 있는 동안 계정 풀 **이름**이 바뀌면 다시 올린다(CR4) — 모양은 hello 의 `accountPools` 와 같다. 답은 없다.
+        /// 모르는 옛 서버는 버린다.
+        #[serde(rename = "account.pools", rename_all = "camelCase")]
+        AccountPools {
+            account_pools: std::collections::BTreeMap<String, Vec<String>>,
+        },
         /// 쥔 임대를 묶어서 민다(I2b). `held` 의 횟수는 잡을 때 받은 값 그대로다. 답은 `work.renewed`.
         #[serde(rename = "work.renew", rename_all = "camelCase")]
         WorkRenew {
@@ -542,7 +552,7 @@ pub mod p2 {
     }
 
     /// 정본의 `OPERATOR_TYPES`.
-    pub const OPERATOR_TO_SERVER_TYPES: [&str; 24] = [
+    pub const OPERATOR_TO_SERVER_TYPES: [&str; 25] = [
         "hello",
         "capabilities",
         "runner.started",
@@ -567,6 +577,7 @@ pub mod p2 {
         "work.renew",
         "work.release",
         "work.pull",
+        "account.pools",
     ];
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -908,5 +919,32 @@ impl TryFrom<bool> for False {
 impl From<False> for bool {
     fn from(_: False) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::p2::{OPERATOR_TO_SERVER_TYPES, OperatorToServerFrame};
+    use serde_json::json;
+
+    #[test]
+    fn account_pools_frame_round_trips() {
+        let f = OperatorToServerFrame::AccountPools {
+            account_pools: [
+                ("claude-code".to_string(), vec!["team".to_string()]),
+                ("codex".to_string(), vec![]),
+            ]
+            .into(),
+        };
+        let v = serde_json::to_value(&f).unwrap();
+        assert_eq!(
+            v,
+            json!({"type": "account.pools", "accountPools": {"claude-code": ["team"], "codex": []}})
+        );
+        assert_eq!(
+            serde_json::from_value::<OperatorToServerFrame>(v).unwrap(),
+            f
+        );
+        assert!(OPERATOR_TO_SERVER_TYPES.contains(&"account.pools"));
     }
 }

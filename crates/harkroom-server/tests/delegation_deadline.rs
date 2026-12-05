@@ -88,7 +88,7 @@ async fn state(admin: &PgPool, d: &str) -> (Option<String>, bool, bool, bool) {
 
 async fn inbox(admin: &PgPool, who: &str, msg: &str) -> Vec<String> {
     sqlx::query_scalar(
-        "select reason from inbox where account_id = $1::uuid and message_id = $2::uuid order by reason",
+        "select reason from wake where account_id = $1::uuid and message_id = $2::uuid and state <> 'canceled' order by reason",
     )
     .bind(who)
     .bind(msg)

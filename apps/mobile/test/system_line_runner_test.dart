@@ -29,4 +29,12 @@ void main() {
     expect(systemRecordIcon(owner), '⏳');
     expect(systemRecordIcon(fenced), '↪');
   });
+
+  test('실행 자격 넘김 줄은 기록 줄 — ↪', () {
+    for (final key in ['system.credFailover.quota', 'system.credFailover.keyCap']) {
+      final m = _runner(key, {'agentId': 'a1', 'from': 'work sub', 'to': 'team key'});
+      expect(systemLineShape(m), SystemLineShape.record);
+      expect(systemRecordIcon(m), '↪');
+    }
+  });
 }

@@ -12,13 +12,18 @@ import type { ThreadAgentCredentialRow, ThreadCredentialOption } from '../lib/ap
 import { useT } from '../i18n/useT';
 import { useHostDocument } from '../lib/hostDocument';
 
-export function ThreadCredentialChips({ channelId, rootId, agents, refreshKey }: {
-  channelId: string; rootId: string; agents: readonly { id: string; handle: string }[]; refreshKey: number;
-}) {
-  const t = useT();
+/**
+ * 이 스레드의 자격 고정 줄을 읽는다. `null` 은 모름(아직 못 받음·옛 서버·읽기 실패)이다.
+ * 머리의 접힌 칩과 칩 줄이 **같은 값**을 봐야 해서 패널이 한 번 읽어 둘에 나눠 준다 — 고정이 하나라도
+ * 있으면 줄을 펴 둔다(모델 지정과 같은 규칙, CR7 후속 s213).
+ */
+export function useThreadCredentialRows(channelId: string | null, rootId: string | null, refreshKey: number): {
+  rows: ThreadAgentCredentialRow[] | null; reload: () => void;
+} {
   const [rows, setRows] = useState<ThreadAgentCredentialRow[] | null>(null);
   const [tick, setTick] = useState(0);
   useEffect(() => {
+    if (!channelId || !rootId) { setRows(null); return; }
     let live = true;
     (async () => {
       try {
@@ -30,20 +35,30 @@ export function ThreadCredentialChips({ channelId, rootId, agents, refreshKey }:
     })();
     return () => { live = false; };
   }, [channelId, rootId, refreshKey, tick]);
+  return { rows, reload: () => setTick((n) => n + 1) };
+}
+
+export function ThreadCredentialChips({ channelId, rootId, agents, rows, onChanged }: {
+  channelId: string; rootId: string; agents: readonly { id: string; handle: string }[];
+  rows: readonly ThreadAgentCredentialRow[] | null; onChanged: () => void;
+}) {
+  const t = useT();
   if (rows === null || agents.length === 0) return null;
   return (
     <>
       <span className="ml-1.5 text-meta text-fg-muted">{t('threadCred.rowLabel')}</span>
       {agents.map((a) => (
         <CredentialChip key={a.id} channelId={channelId} rootId={rootId} agentId={a.id} handle={a.handle}
-          row={rows.find((r) => r.agentId === a.id) ?? null} onChanged={() => setTick((n) => n + 1)} />
+          row={rows.find((r) => r.agentId === a.id) ?? null} onChanged={onChanged} />
       ))}
     </>
   );
 }
 
-function CredentialChip({ channelId, rootId, agentId, handle, row, onChanged }: {
+export function CredentialChip({ channelId, rootId, agentId, handle, row, onChanged, inPanel = false }: {
   channelId: string; rootId: string; agentId: string; handle: string; row: ThreadAgentCredentialRow | null; onChanged: () => void;
+  /** 에이전트 표 패널의 행 안이다 — 이름을 빼고, 고르개를 행 아래 흐름 안에 편다(`AgentModelChip` 의 같은 prop). */
+  inPanel?: boolean;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -96,7 +111,7 @@ function CredentialChip({ channelId, rootId, agentId, handle, row, onChanged }: 
   };
 
   return (
-    <span ref={wrap} className="relative inline-block">
+    <span ref={wrap} className={inPanel ? 'contents' : 'relative inline-block'}>
       <button
         ref={chip}
         type="button"
@@ -105,15 +120,17 @@ function CredentialChip({ channelId, rootId, agentId, handle, row, onChanged }: 
         aria-expanded={open}
         title={pinned ? t('threadCred.pinned') : undefined}
         onClick={() => setOpen((v) => !v)}
-        className={`inline-flex items-center gap-1 whitespace-nowrap rounded-row border bg-surface-raised px-1.5 py-0.5 text-meta hover:bg-surface-hover ${pinned ? 'border-border-strong' : 'border-border'}`}
+        className={`inline-flex items-center gap-1 whitespace-nowrap rounded-row border bg-surface-raised px-1.5 py-0.5 text-meta hover:bg-surface-hover ${pinned ? 'border-border-strong' : 'border-border'} ${inPanel ? 'min-w-[8.5rem]' : ''}`}
       >
-        <span className="text-fg-muted">@{handle}</span> {value}
+        {!inPanel && <><span className="text-fg-muted">@{handle}</span>{' '}</>}{value}
         {pinned && <span className="text-fg-subtle">· {t('threadCred.pinned')}</span>}
       </button>
       {open && (
         <div role="dialog" aria-label={t('threadCred.picker.title', { handle })} data-testid={`thread-credential-picker-${agentId}`}
           onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }}
-          className="absolute left-0 top-full z-30 mt-1 w-80 max-w-[90vw] rounded-row border border-border bg-surface-raised p-3 shadow-lg">
+          className={inPanel
+            ? 'order-last mt-1 w-full basis-full rounded-row border border-border bg-surface p-3'
+            : 'absolute left-0 top-full z-30 mt-1 w-80 max-w-[90vw] rounded-row border border-border bg-surface-raised p-3 shadow-lg'}>
           <div className="text-body font-semibold">{t('threadCred.picker.title', { handle })}</div>
           <p className="mb-2 text-meta text-fg-muted">
             {pinned ? t('threadCred.picker.subChange', { name: value }) : t('threadCred.picker.subFirst')}

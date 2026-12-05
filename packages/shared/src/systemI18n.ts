@@ -59,6 +59,8 @@ export const SYSTEM_I18N_ARGS = Object.freeze({
   'system.plan.autoOffUntilGone': [],
   'system.plan.autoOffRangeChanged': [],
   'system.plan.autoOffUnreachable': [],
+  // 체크 목록(카탈로그 v5 Checklist) notify: all_done 목록이 처음 다 찼다(s290). 라벨·제목은 싣지 않는다.
+  'system.uiCheck.allDone': ['total'],
   'system.merge.mergedGranted': ['repo', 'number', 'sha', 'granterId'],
   'system.merge.queued': ['repo', 'number', 'head'],
   'system.merge.queuedGranted': ['repo', 'number', 'head', 'granterId'],
@@ -74,6 +76,7 @@ export const SYSTEM_I18N_ARGS = Object.freeze({
   'system.merge.queuedCiOverride': ['repo', 'number', 'head', 'granterId', 'checks'],
   'system.merge.queuedCiOverrideGrew': ['repo', 'number', 'head', 'granterId', 'checks'],
   'system.merge.failed': ['repo', 'number', 'head'],
+  'system.merge.denied': ['repo', 'number', 'head', 'code'],
   'system.apiCall.done': ['connector', 'method', 'path', 'status'],
   'system.apiCall.doneGranted': ['connector', 'method', 'path', 'status', 'granterId'],
   'system.apiCall.unreachable': ['connector', 'method', 'path'],
@@ -89,6 +92,12 @@ export const SYSTEM_I18N_ARGS = Object.freeze({
   'system.secret.rotatedGenerated': ['agentId', 'name', 'version', 'type', 'ownerId'],
   'system.secret.rotatedImported': ['agentId', 'name', 'version', 'ownerId'],
   'system.permission.approvedByUser': ['actorId', 'agentId', 'kind', 'target', 'ownerId'],
+  'system.operator.outdated': ['operatorName', 'version', 'min'],
+  'system.operator.outdatedUnknown': ['operatorName', 'min'],
+  // 실행 자격 넘김(R2b, `crates/harkroom-server/src/core/cred_failover.rs`) — 한도에 닿은 줄(from) 대신 다음 줄(to)로 돈 턴마다 한 줄.
+  // from·to 는 자격 줄의 이름이다(스레드 자격 줄 `system.threadCredential.*` 의 value 와 같은 것).
+  'system.credFailover.quota': ['agentId', 'from', 'to'],
+  'system.credFailover.keyCap': ['agentId', 'from', 'to'],
   'system.skill.proposed': ['slug'],
   'system.skill.proposedFlagged': ['slug', 'reason'],
   'system.chatApproval.negated': [],

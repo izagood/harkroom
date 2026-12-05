@@ -42,7 +42,7 @@ impl Env {
             &[&self.ch, &self.human],
         )
         .await;
-        sqlx::query("insert into inbox(account_id, message_id, reason) values ($1::uuid, $2::uuid, 'mention')")
+        sqlx::query("insert into wake(account_id, message_id, reason, wire_id, state) values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')")
             .bind(&self.agent)
             .bind(&cause)
             .execute(&self.admin)
@@ -396,7 +396,7 @@ async fn ended_lease_is_judged_and_recorded_without_closing() {
 impl Env {
     /// 그 글의 인박스 행을 읽음으로 — 러너가 턴을 끝내며 하는 일이다.
     async fn read(&self, account: &str, message: &str) {
-        sqlx::query("update inbox set read_at = now() where account_id = $1::uuid and message_id = $2::uuid")
+        sqlx::query("update wake set state = 'done', closed_at = now() where account_id = $1::uuid and message_id = $2::uuid and state in ('pending', 'delivered')")
             .bind(account)
             .bind(message)
             .execute(&self.admin)
@@ -413,7 +413,7 @@ impl Env {
             &[&self.ch, author, meta, thread],
         )
         .await;
-        sqlx::query("insert into inbox(account_id, message_id, reason) values ($1::uuid, $2::uuid, 'mention')")
+        sqlx::query("insert into wake(account_id, message_id, reason, wire_id, state) values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending')")
             .bind(to)
             .bind(&id)
             .execute(&self.admin)
@@ -557,6 +557,41 @@ async fn on_mode_closes_only_settled_roots() {
     let j = e.finish(&t).await;
     assert_eq!((j.verdict, j.closed), (Verdict::WaitingOnHuman, false));
     assert_eq!(st(e.state(&t.work).await), open());
+
+    // ②′ N9c — 보고를 냈지만 그 에이전트가 관리자인 이 스레드 계획에 안 끝난 단계가 남았다 → 보고는 받되 뿌리는 닫지 않는다
+    // (`open_under`). 단계가 끝나면 같은 보고로 닫힌다. 실패는 열린 것이 있어도 그대로 닫힌다(위 ②).
+    let t = e.turn().await;
+    let plan = |state: &str| {
+        format!(
+            r#"{{"goal":"g","managerId":"{}","groups":[],"steps":[{{"id":"s1","title":"a","state":"{state}"}}]}}"#,
+            e.agent
+        )
+    };
+    sqlx::query(
+        "insert into thread_plan(root_id, channel_id, doc) values ($1::uuid, $2::uuid, $3::jsonb)",
+    )
+    .bind(&t.cause)
+    .bind(&e.ch)
+    .bind(plan("active"))
+    .execute(&e.admin)
+    .await
+    .unwrap();
+    e.says(&t, "user", r#"{"kind":"report"}"#).await;
+    e.read(&e.agent, &t.cause).await;
+    let j = e.finish(&t).await;
+    assert_eq!(j.verdict, Verdict::Settled);
+    assert_eq!((j.closed, j.skip), (false, Some(Skip::OpenUnder)));
+    assert_eq!(st(e.state(&t.work).await), open());
+    assert_eq!(e.events(&t.work).await[0]["closeSkipped"], "open_under");
+    sqlx::query("update thread_plan set doc = $2::jsonb where root_id = $1::uuid")
+        .bind(&t.cause)
+        .bind(plan("done"))
+        .execute(&e.admin)
+        .await
+        .unwrap();
+    let j = e.rejudge(&t).await;
+    assert_eq!((j.closed, j.skip), (true, None));
+    assert_eq!(st(e.state(&t.work).await), done(true));
 
     // ③ 위임 — 하위 작업은 이 판정이 닫지 않는다. 뿌리는 열린 하위 위임·안 끝난 하위 작업이 있는 동안 닫히지 않는다.
     let t = e.turn().await;
@@ -750,8 +785,13 @@ async fn on_mode_closes_only_settled_roots() {
     let asking = e.turn().await; // 열린 카드가 있는 오래된 뿌리 → 그대로
     let parent = e.turn().await; // 안 끝난 하위 작업이 있는 오래된 뿌리 → 그대로
     let touched = e.turn().await; // 오래됐지만 방금 글이 온 뿌리(라우팅 on 이 시각을 고친다) → 그대로
-    for t in [&stale, &asking, &parent, &touched] {
+    let unread = e.turn().await; // 부른 글이 아직 안 읽힌 오래된 뿌리(턴이 곧 뜬다) → 하루로는 그대로
+    for t in [&stale, &asking, &parent, &touched, &unread] {
         assert!(end(&e.w, &t.lease, &t.token, &e.agent).await.unwrap());
+    }
+    // 러너는 턴을 끝내며 부른 글을 읽음으로 바꾼다 — `unread` 만 안 읽힌 채 둔다.
+    for t in [&stale, &asking, &parent, &touched] {
+        e.read(&e.agent, &t.cause).await;
     }
     e.says(&asking, "user", r#"{"kind":"ask","ask":{"options":[]}}"#)
         .await;
@@ -769,7 +809,7 @@ async fn on_mode_closes_only_settled_roots() {
     .await
     .unwrap()
     .expect("child");
-    for t in [&stale, &live, &asking, &parent, &touched] {
+    for t in [&stale, &live, &asking, &parent, &touched, &unread] {
         old(t.work.clone()).await;
     }
     old(kid.clone()).await;
@@ -789,7 +829,7 @@ async fn on_mode_closes_only_settled_roots() {
         st(e.state(&stale.work).await),
         (String::from("canceled"), true)
     );
-    for t in [&live, &asking, &parent, &touched] {
+    for t in [&live, &asking, &parent, &touched, &unread] {
         assert_eq!(st(e.state(&t.work).await), open(), "{}", t.work);
     }
     assert_eq!(st(e.state(&kid).await), open(), "하위 작업은 접지 않는다");
@@ -812,6 +852,56 @@ async fn on_mode_closes_only_settled_roots() {
     assert_eq!(fresh_after, fresh_before - 1);
     // 되풀이해도 더 접지 않는다.
     assert_eq!(sweep(&e.w, age, 500).await.unwrap(), 0);
+    // 라우팅된 글이 안 읽힌 뿌리 — 닫기의 `pending_message` 와 같은 확인이다. 하루로는 접지 않고, 기다리는 뿌리의 나이(7일)를
+    // 넘기면 접으며 까닭을 `unread` 로 적는다(끝없이 안 읽히는 글이 뿌리를 영영 열어 두지 않는다).
+    let aged = |work: String| {
+        let admin = e.admin.clone();
+        async move {
+            sqlx::query(
+                "update work set updated_at = now() - interval '8 days' where id = $1::uuid",
+            )
+            .bind(&work)
+            .execute(&admin)
+            .await
+            .unwrap();
+        }
+    };
+    let reason = |work: String| {
+        let admin = e.admin.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "select payload->>'reason' from work_event where work_id = $1::uuid and kind = $2",
+            )
+            .bind(&work)
+            .bind(EVENT_ROOT_SWEPT)
+            .fetch_one(&admin)
+            .await
+            .unwrap()
+        }
+    };
+    aged(unread.work.clone()).await;
+    assert_eq!(sweep(&e.w, age, 500).await.unwrap(), 1);
+    assert_eq!(
+        st(e.state(&unread.work).await),
+        (String::from("canceled"), true)
+    );
+    assert_eq!(reason(unread.work.clone()).await, "unread");
+    // 읽히면 보통 뿌리다 — 하루 나이로 접고 까닭은 `stale`. 남의 안 읽힌 줄(같은 글, 다른 계정)은 막지 않는다.
+    let seen = e.turn().await;
+    assert!(end(&e.w, &seen.lease, &seen.token, &e.agent).await.unwrap());
+    sqlx::query(
+        "insert into inbox(account_id, message_id, reason) values ($1::uuid, $2::uuid, 'mention')",
+    )
+    .bind(&e.human)
+    .bind(&seen.cause)
+    .execute(&e.admin)
+    .await
+    .unwrap();
+    old(seen.work.clone()).await;
+    assert_eq!(sweep(&e.w, age, 500).await.unwrap(), 0, "아직 안 읽혔다");
+    e.read(&e.agent, &seen.cause).await;
+    assert_eq!(sweep(&e.w, age, 500).await.unwrap(), 1);
+    assert_eq!(reason(seen.work.clone()).await, "stale");
 
     // ⑧ 닫힌 뿌리는 다시 열리지 않는다 — 뒤에 온 글도 새 위임도 **새 뿌리**를 세운다. 뒤 턴은 새 뿌리만 닫는다.
     let roots = |thread: String| {
@@ -961,6 +1051,7 @@ async fn on_mode_closes_only_settled_roots() {
     let undeclared = e.turn().await; // 선언이 `waiting` 이었다가 뒤 턴이 선언 없이 끝난 뿌리 → 보통 나이로 접는다
     for t in [&watched, &waiting, &undeclared] {
         assert!(end(&e.w, &t.lease, &t.token, &e.agent).await.unwrap());
+        e.read(&e.agent, &t.cause).await;
         old(t.work.clone()).await;
     }
     let watch = one(
@@ -1050,4 +1141,198 @@ async fn on_mode_closes_only_settled_roots() {
         st(e.state(&watched.work).await),
         (String::from("canceled"), true)
     );
+}
+
+/// 보고를 낸 턴이 **자기 뿌리**를 닫으려 할 때, 그 뿌리 아래 안 끝난 작업이 있으면 닫히지 않는다. 지키는 자리는 둘이다 —
+/// 판정의 앞 확인(`open_under`)과, 잠금 아래의 닫기 전 확인(`open_child`). 뒤쪽은 앞 확인을 지나쳐도(읽기 실패·경합) 남는
+/// 마지막 문이라 [`close_root`] 를 직접 불러 본다. 손자 작업(뿌리 칸으로만 이어진 행)도 같이 막는다.
+#[tokio::test]
+async fn report_does_not_close_own_root_over_open_child() {
+    use harkroom_server::core::turn_end_judge::{Close, Skip, TURN_CLOSE_PRIVILEGES, close_root};
+    use harkroom_server::core::work::{NewWork, create, set_state};
+    use harkroom_server::core::work_shadow::{delegation_closed_with, delegation_created_with};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => admin.clone(),
+    };
+    let missing = harkroom_server::write::missing_in(&w, TURN_CLOSE_PRIVILEGES, &[])
+        .await
+        .unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+    let human = one(
+        &admin,
+        "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text",
+        &["tejoc_rs_human"],
+    )
+    .await;
+    const AGENT: &str = "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text";
+    let agent = one(&admin, AGENT, &["tejoc_rs_agent"]).await;
+    let other = one(&admin, AGENT, &["tejoc_rs_other"]).await;
+    let op = one(
+        &admin,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, $2, md5(random()::text)) returning id::text",
+        &[&human, "tejoc-rs-op"],
+    )
+    .await;
+    let ch = one(
+        &admin,
+        "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'private', $2::uuid) returning id::text",
+        &["tejoc-rs", &human],
+    )
+    .await;
+    let e = Env {
+        admin: admin.clone(),
+        w,
+        human,
+        agent,
+        op,
+        ch,
+        mode: Mode::On,
+    };
+    let open = || (String::from("open"), false);
+    let report = Close {
+        by: "report",
+        state: "done",
+    };
+    let closes = |work: String| {
+        let admin = e.admin.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "select count(*) from work_event where work_id = $1::uuid and kind = 'state'",
+            )
+            .bind(&work)
+            .fetch_one(&admin)
+            .await
+            .unwrap()
+        }
+    };
+
+    // 위임자의 턴 — 일을 넘기고(하위 작업이 선다) 같은 턴에 보고까지 낸다.
+    let t = e.turn().await;
+    let deleg_msg = e
+        .reply(&t.cause, &e.agent, r#"{"kind":"delegation"}"#, &other)
+        .await;
+    let team = one(
+        &e.admin,
+        "insert into agent_team(name, created_by) values ($1, $2::uuid) returning id::text",
+        &["tejoc rs", &e.human],
+    )
+    .await;
+    let deleg = one(
+        &e.admin,
+        "insert into team_delegation(message_id, team_id, lead_account_id, channel_id, thread_root_id, deadline_at) \
+         values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, now() + interval '1 hour') returning id::text",
+        &[&deleg_msg, &team, &e.agent, &e.ch, &t.cause],
+    )
+    .await;
+    sqlx::query("insert into team_delegation_item(delegation_id, delegate_account_id) values ($1::uuid, $2::uuid)")
+        .bind(&deleg)
+        .bind(&other)
+        .execute(&e.admin)
+        .await
+        .unwrap();
+    assert_eq!(delegation_created_with(&e.w, &deleg).await.unwrap(), 1);
+    let child = one(
+        &e.admin,
+        "select id::text from work where delegation_id = $1::uuid",
+        &[&deleg],
+    )
+    .await;
+    let parent = one(
+        &e.admin,
+        "select parent_id::text from work where id = $1::uuid",
+        &[&child],
+    )
+    .await;
+    assert_eq!(parent, t.work, "하위 작업은 이 턴의 뿌리 밑에 선다");
+    e.says(&t, "user", r#"{"kind":"report"}"#).await;
+    e.read(&e.agent, &t.cause).await;
+
+    // ① 판정 — 보고라 닫을 판정(`report`)이지만 닫지 않는다. 하위 작업도 그대로다.
+    let j = e.finish(&t).await;
+    assert_eq!(j.verdict, Verdict::Settled);
+    assert_eq!(j.close, Some(report));
+    assert_eq!(
+        j.target.as_ref().map(|x| (x.work_id.as_str(), x.root)),
+        Some((t.work.as_str(), true))
+    );
+    assert_eq!((j.closed, j.skip), (false, Some(Skip::OpenUnder)));
+    assert_eq!(st(e.state(&t.work).await), open());
+    assert!(!e.state(&child).await.1);
+    assert_eq!(e.events(&t.work).await[0]["closeSkipped"], "open_under");
+
+    // ② 닫기 전 확인 — 앞 확인을 지나쳐 닫기에 닿아도 잠금 아래에서 `open_child` 로 막힌다. 상태도 사건도 그대로다.
+    let skip = close_root(&e.w, &t.work, &e.agent, &t.cause, &t.lease, report)
+        .await
+        .unwrap();
+    assert_eq!(skip, Some(Skip::OpenChild));
+    assert_eq!(st(e.state(&t.work).await), open());
+    assert_eq!(closes(t.work.clone()).await, 0);
+
+    // ③ 손자 — 하위 작업 밑에 선 작업은 뿌리 칸으로 이어진다. 하위 작업과 위임 의무가 닫힌 뒤에도 손자가 열려 있으면 뿌리는 안 닫힌다.
+    let grand = create(
+        &e.w,
+        &NewWork {
+            channel_id: &e.ch,
+            thread_root_id: &t.cause,
+            parent_id: Some(&child),
+            assignee_account_id: Some(&other),
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .unwrap()
+    .expect("grandchild work");
+    let grand_root = one(
+        &e.admin,
+        "select root_id::text from work where id = $1::uuid",
+        &[&grand],
+    )
+    .await;
+    assert_eq!(grand_root, t.work);
+    sqlx::query("update team_delegation_item set outcome = 'reported', closed_at = now() where delegation_id = $1::uuid")
+        .bind(&deleg)
+        .execute(&e.admin)
+        .await
+        .unwrap();
+    assert_eq!(
+        delegation_closed_with(&e.w, &deleg, None, "reported", None)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(e.state(&child).await.1);
+    assert!(!e.state(&grand).await.1, "위임 닫기는 손자를 닫지 않는다");
+    let skip = close_root(&e.w, &t.work, &e.agent, &t.cause, &t.lease, report)
+        .await
+        .unwrap();
+    assert_eq!(skip, Some(Skip::OpenChild));
+    let j = e.rejudge(&t).await;
+    assert_eq!((j.closed, j.skip), (false, Some(Skip::OpenUnder)));
+    assert_eq!(st(e.state(&t.work).await), open());
+    assert_eq!(closes(t.work.clone()).await, 0);
+
+    // ④ 아래가 다 끝나면 같은 보고로 닫힌다 — 닫힘 사건은 한 줄, 까닭은 `report`.
+    assert!(set_state(&e.w, &grand, "done", None).await.unwrap());
+    let j = e.rejudge(&t).await;
+    assert_eq!((j.closed, j.skip), (true, None));
+    assert_eq!(st(e.state(&t.work).await), (String::from("done"), true));
+    assert_eq!(closes(t.work.clone()).await, 1);
+    let by = one(
+        &e.admin,
+        "select payload->>'by' from work_event where work_id = $1::uuid and kind = 'state'",
+        &[&t.work],
+    )
+    .await;
+    assert_eq!(by, "report");
+    let skip = close_root(&e.w, &t.work, &e.agent, &t.cause, &t.lease, report)
+        .await
+        .unwrap();
+    assert_eq!(skip, Some(Skip::Closed));
 }

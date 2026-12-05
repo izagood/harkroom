@@ -173,6 +173,8 @@ pub struct PromptInjector {
     submitted: bool,
     gate_blocked: bool,
     gate_called: bool,
+    /// 준비 상한에서 물음 없이 느린 시작으로 불렀다 — 뒤에 물음이 뜨면 시작 관문으로 다시 부른다.
+    quiet_called: bool,
     ready_seen_at: Option<u64>,
     last_data_at: u64,
     gate_since: Option<u64>,
@@ -198,6 +200,7 @@ impl PromptInjector {
             submitted: false,
             gate_blocked: false,
             gate_called: false,
+            quiet_called: false,
             ready_seen_at: None,
             last_data_at: 0,
             gate_since: None,
@@ -253,6 +256,19 @@ impl PromptInjector {
         if !self.injected {
             self.last_data_at = now;
             let screen = self.tail_text();
+            // 느린 시작으로 부른 뒤 물음이 뜨면 시작 관문으로 다시 부른다 — 그 물음은 사람 손이 필요하다.
+            if self.quiet_called
+                && !self.gate_called
+                && looks_like_gate(
+                    &screen,
+                    self.opts.gate_pattern.as_ref(),
+                    self.opts.ready_pattern.as_ref(),
+                )
+            {
+                self.gate_called = true;
+                self.gate_blocked = true;
+                out.push(Action::Attention(screen.clone(), AttentionKind::Startup));
+            }
             if looks_ready_for_prompt(&screen, self.opts.ready_pattern.as_ref()) {
                 let seen = *self.ready_seen_at.get_or_insert(now);
                 if now.saturating_sub(seen) >= self.opts.ready_quiet_max_ms {
@@ -311,7 +327,20 @@ impl PromptInjector {
         let screen = self.tail_text();
         if self.opts.attention {
             // 아무것도 정착시키지 않는다 — 사람이 관문을 지나면 주입이 이어진다.
-            out.push(Action::Attention(screen, AttentionKind::Startup));
+            // 물음이 보이지 않으면 관문이 아니라 느린 시작이다(무조건 계정 관문으로 부르던 것을 그만, 2-b).
+            let asking = self.gate_blocked
+                || looks_like_gate(
+                    &screen,
+                    self.opts.gate_pattern.as_ref(),
+                    self.opts.ready_pattern.as_ref(),
+                );
+            let kind = if asking {
+                AttentionKind::Startup
+            } else {
+                self.quiet_called = true;
+                AttentionKind::StartupQuiet
+            };
+            out.push(Action::Attention(screen, kind));
             return;
         }
         self.fail(now, screen, NotDeliveredKind::Timeout, out);

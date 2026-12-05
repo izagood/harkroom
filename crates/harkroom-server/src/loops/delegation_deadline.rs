@@ -5,7 +5,8 @@
 //!   갈래(TS `expireOne`)를 걷었다. 말없이 끝난 담당은 목적 루프(`core::objective_loop`)가 다시 부르고, 멈추면 위임자에게
 //!   알린다(`core::objective_stall::notify_lead`). 판정을 놓친 턴 끝은 아래 늦은 판정이 줍는다. `deadline_at` 칸은 남아 있지만
 //!   이 루프는 읽지 않는다.
-//! - 15초마다: 못 잡힌 위임 감시(스위치) → 닫힘 훅을 놓친 하위 작업 맞춤 → 늦은 판정(스위치).
+//! - 15초마다: 못 잡힌 위임 감시(스위치) → 닫힘 훅을 놓친 하위 작업 맞춤 → 늦은 판정(스위치) → 닫힌 부름의 보고처 목적 다시 부르기
+//!   (P4, 목적 루프 `on`).
 //! - v1(`HARKROOM_DELEGATION_V2` 켜짐)이면 이어서 `sweepV2`: 자동 닫힘(idle·max_age) + 턴 끝 update 를 한 트랜잭션으로.
 //! - 신호(`inbox.updated`·`thread.reportWakes.changed`·대기 줄 `message.updated`)는 같은 트랜잭션의 outbox 로 — 커밋 뒤에만 나간다
 //!   ([`announce`]). TS 는 커밋 뒤에 직접 친다. 순서는 같다.
@@ -168,6 +169,14 @@ pub async fn flush_updates(
         .await?;
         // 지운 줄의 깨움도 닫는다 — 갈음된 부름이 깨움 행에만 열려 남지 않게.
         crate::core::wake_write::cancel_deleted(conn, &dropped).await;
+        // 에이전트 inbox 줄은 없다(E3-4) — 같은 걸러내기로 깨움 행을 닫는다.
+        sqlx::query(crate::core::wake_only::CANCEL_SUPERSEDED_SQL)
+            .bind(&lead)
+            .bind(&root)
+            .bind(&delegate)
+            .bind(&message)
+            .execute(&mut *conn)
+            .await?;
         let converted = sqlx::query(
             "update inbox set reason = 'delegation_update' \
               where account_id = $1::uuid and message_id = $2::uuid and reason in ('mention', 'delegation_update')",
@@ -186,7 +195,7 @@ pub async fn flush_updates(
             .await?;
         }
         // 넣었든 바꿔 적었든 깨움 행을 맞춘다.
-        crate::core::wake_write::along_one(conn, &message, &lead).await;
+        crate::core::wake_write::along_one(conn, &message, &lead).await?;
         sqlx::query(
             "update team_delegation_item set update_count = update_count + 1 \
               where delegation_id = $1::uuid and delegate_account_id = $2::uuid",
@@ -219,14 +228,16 @@ async fn sweep_v2(pool: &PgPool) -> Result<(), sqlx::Error> {
 
 /// TS `sweep` — 기한이 지난 위임을 훑던 갈래(TS `expireOne`)는 없다(D3). 감시·맞춤·늦은 판정을 돌리고 v1 이면 `sweepV2`.
 pub async fn sweep(pool: &PgPool, v2: bool) -> Result<(), sqlx::Error> {
-    // 걸린 다시 부르기 줄 가운데 버릴 것 접기 + DB 못 잡힌 위임 감시 — 다시 부르기 스위치가 꺼져 있으면 아무것도 하지 않는다.
-    // 실패는 그 안에서 삼킨다.
-    crate::core::delegation_recall::tick().await;
+    // 턴이 서지 않은 위임 감시 — 켜지 않았거나 위임자 알림이 꺼져 있으면 아무것도 하지 않는다. 실패는 그 안에서 삼킨다.
+    crate::core::delegation_recall::sweep_unjudged().await;
     // FX2a — 닫힘 훅을 놓친 하위 작업을 다시 맞춘다(60초에 한 번, 작업 그림자가 꺼져 있으면 아무것도 하지 않는다). 실패는 그 안에서 삼킨다.
     crate::core::work_shadow::resync_closed().await;
     // FX2b — 판정을 놓친 턴 끝을 늦게 판정한다(60초에 한 번, 스위치 `HARKROOM_LATE_JUDGE` 가 꺼져 있으면 아무것도 하지 않는다).
     // 맞춤 뒤에 돈다 — 방금 뒤늦게 닫힌 아래 작업의 윗 작업을 다음 훑기에서 줍는다. 실패는 그 안에서 삼킨다.
     crate::core::turn_end_judge::late_sweep().await;
+    // P4 — 닫힌 부름의 보고처 목적을 다시 부른다(닫힌 지 3분이 지나도록 위임자가 보고처에 쓰지 않았을 때 한 번). 기한이 조용히 닫은
+    // 부름(idle·max_age)도 `notified_at` 을 찍으므로 여기서 보고처의 위임자가 깬다. 목적 루프가 `on` 이 아니면 아무것도 하지 않는다.
+    crate::core::objective_loop::sweep_report_to().await;
     if v2 {
         sweep_v2(pool).await?;
     }

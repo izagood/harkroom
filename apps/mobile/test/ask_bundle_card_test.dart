@@ -3,7 +3,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/a2ui/a2ui_check.dart';
-import 'package:harkroom/a2ui/card_flags.dart';
 import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/api_error.dart';
 import 'package:harkroom/api/ask.dart';
@@ -150,8 +149,6 @@ void main() {
     });
     expect(checkUiForTier(tree, 'server_grant').ok, isTrue);
     app = _FakeApp({'r1': root}, const [], decide: true, check: _canDecide);
-    CardUiFlags.cardUiB.value = true;
-    addTearDown(() => CardUiFlags.cardUiB.value = CardUiFlags.defaultCardUiB);
     await pump(tester, ['r1']);
     await tester.pump();
     expect(find.byKey(const Key('ask-bundle-cardui-r1')), findsOneWidget);
@@ -161,14 +158,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(app.answered, ['ct/m-bundle/r1/approve_new_mandate']);
     expect(app.httpCalls, isEmpty);
-
-    // 깃발을 끄면 같은 원본이 옛 카드(B6 와 같은 길).
-    CardUiFlags.cardUiB.value = false;
-    app = _FakeApp({'r1': root}, const [], decide: true, check: _canDecide);
-    await pump(tester, ['r1']);
-    await tester.pump();
-    expect(find.byKey(const Key('ask-bundle-cardui-r1')), findsNothing);
-    expect(find.byKey(const Key('ask-option-r1-approve_new_mandate')), findsOneWidget);
   });
 
   testWidgets('권한 줄: 결정권이 없으면 버튼 없이 기다리는 줄만 선다', (tester) async {

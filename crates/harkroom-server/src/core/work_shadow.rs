@@ -1,5 +1,7 @@
-//! 위임 = 하위 작업 행 + 턴 끝 판정(D1) — **그림자만**. 기존 동작은 바꾸지 않는다.
+//! 위임 = 하위 작업 행 + 턴 끝 판정(D1) — 위임 옆에 작업 행을 **따라 적는다**. 위임의 닫힘·알림은 바꾸지 않는다.
 //!
+//! - 이름은 그림자지만 **여기서 적은 작업 행은 읽힌다**: 턴 끝 판정([`super::turn_end_judge`], `on` 이면 뿌리를 닫는다)·목적 루프
+//!   ([`super::objective_loop`], 열린 하위 작업을 기다릴 근거로 본다)·작업 잡기([`super::work_claim`]). 따라 적기를 놓치면 그 길들이 어긋난다.
 //! - 위임의 정본은 여전히 `team_delegation`·`team_delegation_item` 이다. 여기서는 그 옆에 `work` 행을 따라 적는다:
 //!   위임 글이 커밋된 뒤 [`delegation_created`] 가 위임자의 부모 작업을 찾거나 만들고 담당마다 하위 작업(`running`)을 세운다.
 //!   의무가 닫히는 자리마다(`measure::delegation_outcomes` 옆) [`delegation_closed`] 가 그 하위 작업을 닫고
@@ -13,7 +15,8 @@
 //! - 턴 끝 판정 [`judge`] 는 순수 함수다(사실 → 판정). 턴 끝 자리에서 사실을 읽어 판정을 적는 일은
 //!   [`super::turn_end_judge`] 가 한다(기록만).
 //! - 스위치 `HARKROOM_TURN_END_JUDGE`(`off` | `shadow`(기본) | `on`) — [`switch_from_env`]. `off` 면 그림자 기록을 켜지 않는다.
-//!   **이 단계에서 `on` 은 `shadow` 와 똑같이 돈다** — 판정에 따라 담당을 다시 부르는 일은 다음 단계에서 붙는다.
+//!   이 모듈의 따라 적기는 `on` 과 `shadow` 에서 똑같이 돈다. `on` 의 뒷일(뿌리 닫기·다시 부름)은 [`super::turn_end_judge`] 와
+//!   [`super::objective_loop`] 가 한다.
 use super::work::{self, NewWork};
 use serde_json::json;
 use sqlx::PgPool;
@@ -50,12 +53,15 @@ pub const RESYNC_MAX: i64 = 100;
 
 /// 놓친 닫힘 찾기 — `$1` 틈(초), `$2` 상한. 열린 하위 작업 가운데 그 (위임, 담당) 의무가 이미 닫힌 것.
 /// 돌려주는 칸: 위임 id, 담당, 결말, 닫힌 까닭. 아는 결말([`state_for`])만 고른다 — 모르는 결말은 닫을 수 없어 상한만 채운다.
+/// 이미 끝난 상태인데 `closed_at` 만 빈 행은 고르지 않는다(N8g) — `work::set_state` 는 같은 상태면 아무것도 하지 않으므로
+/// 그런 행이 앞에 쌓이면 상한을 영영 차지해 뒤 행이 맞춰지지 않는다.
 /// 새 권한은 없다: `work`·`team_delegation_item` 읽기는 [`WORK_SHADOW_PRIVILEGES`] 에 이미 있다.
 pub const RESYNC_SQL: &str = "select w.delegation_id::text, w.assignee_account_id::text, i.outcome, i.closed_reason \
        from work w \
        join team_delegation_item i \
          on i.delegation_id = w.delegation_id and i.delegate_account_id = w.assignee_account_id \
       where w.delegation_id is not null and w.closed_at is null \
+        and w.state not in ('done', 'failed', 'canceled') \
         and i.outcome in ('reported', 'done', 'failed', 'timeout', 'closed', 'canceled') \
         and coalesce(i.closed_at, w.created_at) < now() - make_interval(secs => $1::int) \
       order by w.created_at, w.id limit $2";
@@ -136,15 +142,14 @@ pub fn delegation_created(delegation_id: &str) {
 /// [`delegation_created`] 의 몸통. 되풀이해도 같은 결과다 — 부모는 열린 행을 다시 찾고, 하위는 (위임, 담당) 유일 인덱스가 막는다.
 /// 새로 만든 하위 작업 수를 돌려준다. 위임 행이 없으면 0.
 pub async fn delegation_created_with(pool: &PgPool, delegation_id: &str) -> sqlx::Result<usize> {
-    let head: Option<(String, String, String, String, String)> = sqlx::query_as(
-        "select channel_id::text, thread_root_id::text, lead_account_id::text, message_id::text, \
-                to_char(deadline_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') \
+    let head: Option<(String, String, String, String)> = sqlx::query_as(
+        "select channel_id::text, thread_root_id::text, lead_account_id::text, message_id::text \
            from team_delegation where id = $1::uuid",
     )
     .bind(delegation_id)
     .fetch_optional(pool)
     .await?;
-    let Some((channel, thread, lead, message, deadline)) = head else {
+    let Some((channel, thread, lead, message)) = head else {
         return Ok(0);
     };
     let delegates: Vec<String> = sqlx::query_scalar(
@@ -198,7 +203,7 @@ pub async fn delegation_created_with(pool: &PgPool, delegation_id: &str) -> sqlx
             source_message_id: Some(&message),
             assignee_account_id: Some(d),
             requester_account_id: Some(&lead),
-            due_at_iso: Some(&deadline),
+            // 위임 기한(`deadline_at`)은 N9f 에서 걷었다 — 하위 작업에 기한을 싣지 않는다.
             delegation_id: Some(delegation_id),
             ..Default::default()
         };
@@ -294,7 +299,8 @@ pub async fn resync_closed_with(pool: &PgPool, grace_sec: i32, max: i64) -> sqlx
         .await?;
     let mut n = 0;
     for (delegation, delegate, outcome, reason) in &missed {
-        n += close_children(
+        // 한 행의 실패가 회차 전체를 멈추지 않게 삼키고 다음 행으로 간다(N8g) — 실패한 행은 다음 회차에 다시 고른다.
+        match close_children(
             pool,
             delegation,
             Some(delegate),
@@ -302,7 +308,11 @@ pub async fn resync_closed_with(pool: &PgPool, grace_sec: i32, max: i64) -> sqlx
             reason.as_deref(),
             true,
         )
-        .await?;
+        .await
+        {
+            Ok(k) => n += k,
+            Err(e) => eprintln!("work shadow: resync row skipped ({})", kind_of(&e)),
+        }
     }
     Ok(n)
 }
@@ -454,6 +464,15 @@ mod tests {
         }
         assert!(RESYNC_SQL.contains("w.delegation_id is not null and w.closed_at is null"));
         assert!(RESYNC_SQL.contains("i.delegate_account_id = w.assignee_account_id"));
+        // N8g — 이미 끝난 상태의 행은 고르지 않는다(같은 상태면 set_state 가 아무것도 안 해 상한만 차지한다).
+        let excluded = RESYNC_SQL
+            .split("w.state not in (")
+            .nth(1)
+            .and_then(|r| r.split(')').next())
+            .unwrap();
+        for st in work::STATES.iter().filter(|s| work::is_closed(s)) {
+            assert!(excluded.contains(&format!("'{st}'")), "{st}");
+        }
         assert!(RESYNC_SQL.contains("limit $2"));
         let listed = RESYNC_SQL
             .split("i.outcome in (")

@@ -1,0 +1,21 @@
+# cargo-nextest 설정 — `scripts/db-tests.sh` 가 `--profile db` 로 DB 시험을 돈다(시험 하나마다 프로세스 하나, DB 하나).
+experimental = ["setup-scripts"]
+
+[profile.db]
+# 같이 도는 시험 프로세스 수. 시험 하나가 연결을 몇 개씩 여는데 Postgres `max_connections` 가 100 이라 4 로 묶는다
+# (실측: PR 본문). 늘리려면 연결 최대치를 다시 재고 늘린다.
+test-threads = 4
+fail-fast = false
+# 실패한 시험의 출력만 끝에 모아 보인다.
+failure-output = "final"
+status-level = "fail"
+final-status-level = "slow"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+# 위임 스위치가 켜진 머지 판정 길을 지나는 시험 — env 는 프로세스에서 한 번 읽히므로 시험 프로세스 밖에서 넣는다.
+[[profile.db.scripts]]
+filter = "binary(=ledger_mandate_merge)"
+setup = "mandate-enforce-on"
+
+[scripts.setup.mandate-enforce-on]
+command = ["sh", "-c", "echo HARKROOM_MANDATE_ENFORCE=on >> \"$NEXTEST_ENV\""]

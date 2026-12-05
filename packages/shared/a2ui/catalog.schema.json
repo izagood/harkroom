@@ -1,28 +1,32 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
-  "title": "harkroom A2UI catalog v2 — message ui payload",
-  "description": "A message's `ui` field: an A2UI v1.0 message list (createSurface then updateComponents) that may only place components from the harkroom catalog. Data shape only — look and spacing belong to the client theme. Structural rules JSON Schema cannot say (unique ids, references, root, cycles, one surface) live in src/a2ui.ts — plus the v2 action rules: action count, label characters, distinct option values — and are pinned by cases.json. v3 (R5 card unification B, Q0) adds five server-only components (TextField, BundleRow, ScopeList, GrantButton, AccountSelect) and `x-harkroom-tiers`: the schema describes every component, while WHO may place WHICH component is the tier allowlist, checked before the schema (checkUiTier in src/a2ui.ts, code `unsupported`). The agent entrance is always the `agent` tier.",
+  "title": "harkroom A2UI catalog v11 — message ui payload",
+  "description": "A message's `ui` field: an A2UI v1.0 message list (createSurface then updateComponents) that may only place components from the harkroom catalog. Data shape only — look and spacing belong to the client theme. Structural rules JSON Schema cannot say (unique ids, references, root, cycles, one surface) live in src/a2ui.ts — plus the v2 action rules: action count, label characters, distinct option values — and are pinned by cases.json. v3 (R5 card unification B, Q0) adds five server-only components (TextField, BundleRow, ScopeList, GrantButton, AccountSelect) and `x-harkroom-tiers`: the schema describes every component, while WHO may place WHICH component is the tier allowlist, checked before the schema (checkUiTier in src/a2ui.ts, code `unsupported`). The agent entrance is always the `agent` tier. v4 adds links (Text spans, Table link cells; bad_link). v5 adds Checklist to the agent tier: a titled list of 1–20 items, each ticked by a person on its own route (not an action: it does not count toward too_many_actions and has no press-routes row). Item ids are distinct within the checklist (duplicate_option) and the title and item labels follow the label character rules (label_chars). v6 adds the A2UI v1.0 basic-catalog Row to the agent tier with its standard fields only: `children` (literal id list, 0–50; the template-object form is refused because harkroom has no data model), `justify` (start default, center, end, spaceBetween, spaceAround, spaceEvenly, stretch) and `align` (start, center, end, stretch default), plus the standard child-side `weight` (positive) on every agent-tier component. Line breaking is a renderer rule pinned by cases.json `rowLayout`. v7 adds the basic-catalog Divider (`axis`) and Card (one literal `child` id, walked by the structure check like `children`) to the agent tier, and the standard `justify`/`align` to Column. v8 adds the basic-catalog Image to the agent tier with `attachmentId` (an uploaded image attachment id) in place of `url`, plus the standard `description` (required alt text), `fit` and `variant`. External URLs and data: URIs have no field to live in; the server checks at store time that the id is an image attachment of the same channel (bad_image), and renderers fetch the bytes only through the existing attachment route. v9 adds the rest of the basic-catalog display and layout components to the agent tier: List (`children`, `direction`, `align`), Tabs (`tabs`: title + one child id each), Modal (`trigger` + `content` ids; opening is local to the viewer and never reaches the server), Icon (standard `name` enum or a bare `svgPath` drawn inline — no fetch), Video and AudioPlayer with `attachmentId` in place of `url` (same-channel video/audio attachment, bad_media) and Video `posterAttachmentId` in place of `posterUrl`. Every child reference (List children, Tabs child, Modal trigger/content) is walked by the structure check like `children`. v10 adds the inputs CheckBox, TextField, DateTimeInput and Slider to the agent tier. Every input `value` is a binding `{path}` (path rule `^(/[A-Za-z0-9_-]{1,32}){1,4}$`, bad_binding); an agent-tier input without `value` is bad_binding (the server ask TextField form has none). Text.text may also be a binding or a display function call. Button gets `context` (key to input binding, sent as `values` on press; every path must be an input `value` path in the same tree, unbound_context), `checks`, and the link form `action: {functionCall: openUrl}` (no value, context, checks or allowedClickers; the url follows the href rule, bad_link). Function calls `{call, args}` are shape-only here; the 14 names, closed args, where each may appear and nesting (at most 4) are checked in src/a2ui.ts (bad_function). An optional third message `updateDataModel` (path `/`, object value) seeds the bound values: serialized at most 8192 bytes, nesting at most 4, keys are path segments, no arrays, string leaves at most 1000 chars (bad_data_model). Input ranges and formats: bad_input. At most 20 inputs per tree (too_many_inputs); inputs are not actions. Regex check patterns must start with `^`, may only branch inside `(?:…)` and follow the safe subset in src/a2ui.ts (bad_function); at most 20 regex calls per tree across all checks (too_many_regex). Path segments `__proto__`, `constructor` and `prototype` are reserved (bad_binding). v11 adds two optional harkroom fields to createSurface: `width` (integer px 160-1600) and `height` (integer px 120-720), the picture box size, like the inline HTML viewer. Out of range or not an integer is `schema`. Absent keeps the v10 picture (column width, content height). Renderer rule pinned by cases.json `surfaceSize`: width = min(width, column width); height = a fixed box with vertical scrolling inside, capped on a phone at max(120, 60% of the screen height).",
   "x-harkroom-catalog": {
     "catalogId": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json",
     "a2uiVersion": "1.0",
     "components": [
       "Column", "Text", "Table", "Stat", "Button", "ChoicePicker",
-      "TextField", "BundleRow", "ScopeList", "GrantButton", "AccountSelect"
+      "TextField", "BundleRow", "ScopeList", "GrantButton", "AccountSelect",
+      "Checklist", "Row", "Divider", "Card", "Image",
+      "List", "Tabs", "Modal", "Icon", "Video", "AudioPlayer",
+      "CheckBox", "DateTimeInput", "Slider"
     ]
   },
   "x-harkroom-tiers": {
-    "description": "Allowlists, not denylists (security B1). A component missing from a tier is refused at that tier with `unsupported`. `agent` is every ui an agent writes (message.post) and every stored message `ui` — a test pins it to the six v2 components so it never grows by accident. `server_choice` and `server_grant` trees are built by the server only (Q1 read-time projection) and are never stored in message.ui.",
-    "agent": ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker"],
+    "description": "Allowlists, not denylists (security B1). A component missing from a tier is refused at that tier with `unsupported`. `agent` is every ui an agent writes (message.post) and every stored message `ui` — a test pins it to the six v2 components plus the v5 Checklist, the v6 Row, the v7 Divider and Card and the v8 Image (eleven), the v9 display components and the v10 inputs so it never grows by accident. `server_choice` and `server_grant` trees are built by the server only (Q1 read-time projection) and are never stored in message.ui.",
+    "agent": ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker", "Checklist", "Row", "Divider", "Card", "Image", "List", "Tabs", "Modal", "Icon", "Video", "AudioPlayer", "CheckBox", "TextField", "DateTimeInput", "Slider"],
     "server_choice": ["Column", "Text", "Table", "Stat", "Button", "ChoicePicker", "TextField", "BundleRow"],
     "server_grant": ["Column", "Text", "Table", "Stat", "ScopeList", "GrantButton", "AccountSelect"]
   },
   "type": "array",
   "minItems": 2,
-  "maxItems": 2,
+  "maxItems": 3,
   "prefixItems": [
     { "$ref": "#/$defs/createSurfaceMessage" },
-    { "$ref": "#/$defs/updateComponentsMessage" }
+    { "$ref": "#/$defs/updateComponentsMessage" },
+    { "$ref": "#/$defs/updateDataModelMessage" }
   ],
   "items": false,
   "$defs": {
@@ -31,6 +35,12 @@
       "pattern": "^[A-Za-z0-9_-]{1,64}$"
     },
     "shortText": { "type": "string", "maxLength": 200 },
+    "weight": {
+      "description": "A2UI v1.0 child-side weight (v6): how a direct child of a Row shares the free width, like flex-grow. Ignored elsewhere (a card has no fixed height).",
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 100
+    },
     "actionLabel": {
       "description": "Literal text on a button or option. No child component, binding or expression. Control, format (Cf) and bidi characters are refused by the structure check (label_chars).",
       "type": "string",
@@ -94,6 +104,18 @@
             "surfaceId": { "$ref": "#/$defs/id" },
             "catalogId": {
               "const": "https://github.com/izagood/harkroom/blob/main/packages/shared/a2ui/catalog.schema.json"
+            },
+            "width": {
+              "description": "v11 (harkroom extension): picture box width in px, 160-1600. Never wider than the message column (the renderer caps it at the column width). Absent = the column width (the v10 picture).",
+              "type": "integer",
+              "minimum": 160,
+              "maximum": 1600
+            },
+            "height": {
+              "description": "v11 (harkroom extension): picture box height in px, 120-720. The box is exactly this tall: shorter content leaves the rest empty, taller content scrolls vertically inside the box. On a phone the renderer caps it at 60% of the screen height (never below 120). Absent = as tall as the content (the v10 picture).",
+              "type": "integer",
+              "minimum": 120,
+              "maximum": 720
             }
           }
         }
@@ -121,6 +143,63 @@
         }
       }
     },
+    "updateDataModelMessage": {
+      "description": "v10 optional third message: the surface's initial data model. It lives only in the viewer's renderer state; values reach the server only through a Button press `values`. Size, depth, keys and leaves are checked in src/a2ui.ts (bad_data_model).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "updateDataModel"],
+      "properties": {
+        "version": { "const": "1.0" },
+        "updateDataModel": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["surfaceId", "path", "value"],
+          "properties": {
+            "surfaceId": { "$ref": "#/$defs/id" },
+            "path": { "const": "/" },
+            "value": { "type": "object" }
+          }
+        }
+      }
+    },
+    "binding": {
+      "description": "v10 data binding: exactly the key `path`. The path rule (`^(/[A-Za-z0-9_-]{1,32}){1,4}$`, no ~ escapes) is checked in src/a2ui.ts (bad_binding).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": { "path": { "type": "string", "minLength": 1, "maxLength": 200 } }
+    },
+    "functionCall": {
+      "description": "v10 client function call, shape only. The 14 names, their closed args (literal, binding or nested call), where each may appear and the nesting limit (4) are checked in src/a2ui.ts (bad_function).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["call"],
+      "properties": {
+        "call": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "args": { "type": "object", "maxProperties": 8 }
+      }
+    },
+    "checks": {
+      "description": "v10 validation checks. When a condition fails the client shows the message (inputs) or disables the button. Client-only: the server re-validates pressed values. Messages follow the label character rules (label_chars).",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["condition", "message"],
+        "properties": {
+          "condition": { "$ref": "#/$defs/functionCall" },
+          "message": { "type": "string", "minLength": 1, "maxLength": 200 }
+        }
+      }
+    },
+    "inputLabel": {
+      "description": "v10 input label: literal text, label character rules (label_chars).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
     "component": {
       "type": "object",
       "required": ["id", "component"],
@@ -129,7 +208,10 @@
         "component": {
           "enum": [
             "Column", "Text", "Table", "Stat", "Button", "ChoicePicker",
-            "TextField", "BundleRow", "ScopeList", "GrantButton", "AccountSelect"
+            "TextField", "BundleRow", "ScopeList", "GrantButton", "AccountSelect",
+            "Checklist", "Row", "Divider", "Card", "Image",
+            "List", "Tabs", "Modal", "Icon", "Video", "AudioPlayer",
+            "CheckBox", "DateTimeInput", "Slider"
           ]
         }
       },
@@ -144,27 +226,44 @@
         { "if": { "properties": { "component": { "const": "BundleRow" } } }, "then": { "$ref": "#/$defs/BundleRow" } },
         { "if": { "properties": { "component": { "const": "ScopeList" } } }, "then": { "$ref": "#/$defs/ScopeList" } },
         { "if": { "properties": { "component": { "const": "GrantButton" } } }, "then": { "$ref": "#/$defs/GrantButton" } },
-        { "if": { "properties": { "component": { "const": "AccountSelect" } } }, "then": { "$ref": "#/$defs/AccountSelect" } }
+        { "if": { "properties": { "component": { "const": "AccountSelect" } } }, "then": { "$ref": "#/$defs/AccountSelect" } },
+        { "if": { "properties": { "component": { "const": "Checklist" } } }, "then": { "$ref": "#/$defs/Checklist" } },
+        { "if": { "properties": { "component": { "const": "Row" } } }, "then": { "$ref": "#/$defs/Row" } },
+        { "if": { "properties": { "component": { "const": "Divider" } } }, "then": { "$ref": "#/$defs/Divider" } },
+        { "if": { "properties": { "component": { "const": "Card" } } }, "then": { "$ref": "#/$defs/Card" } },
+        { "if": { "properties": { "component": { "const": "Image" } } }, "then": { "$ref": "#/$defs/Image" } },
+        { "if": { "properties": { "component": { "const": "List" } } }, "then": { "$ref": "#/$defs/List" } },
+        { "if": { "properties": { "component": { "const": "Tabs" } } }, "then": { "$ref": "#/$defs/Tabs" } },
+        { "if": { "properties": { "component": { "const": "Modal" } } }, "then": { "$ref": "#/$defs/Modal" } },
+        { "if": { "properties": { "component": { "const": "Icon" } } }, "then": { "$ref": "#/$defs/Icon" } },
+        { "if": { "properties": { "component": { "const": "Video" } } }, "then": { "$ref": "#/$defs/Video" } },
+        { "if": { "properties": { "component": { "const": "AudioPlayer" } } }, "then": { "$ref": "#/$defs/AudioPlayer" } },
+        { "if": { "properties": { "component": { "const": "CheckBox" } } }, "then": { "$ref": "#/$defs/CheckBox" } },
+        { "if": { "properties": { "component": { "const": "DateTimeInput" } } }, "then": { "$ref": "#/$defs/DateTimeInput" } },
+        { "if": { "properties": { "component": { "const": "Slider" } } }, "then": { "$ref": "#/$defs/Slider" } }
       ]
     },
     "Column": {
-      "description": "Vertical stack of child components, in order. Same property name as the A2UI basic catalog Column (`children`), literal id list only.",
+      "description": "Vertical stack of child components, in order. Same property names as the A2UI basic catalog Column (`children`, literal id list only). v7 adds the standard `justify` (start default, center, end, spaceBetween, spaceAround, spaceEvenly, stretch) and `align` (start, center, end, stretch default). A card has no fixed height, so `justify` only matters inside a stretched Row cell; `align` places each child across the width.",
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "component", "children"],
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "Column" },
+        "weight": { "$ref": "#/$defs/weight" },
         "children": {
           "type": "array",
           "minItems": 1,
           "maxItems": 50,
           "items": { "$ref": "#/$defs/id" }
-        }
+        },
+        "justify": { "enum": ["start", "center", "end", "spaceBetween", "spaceAround", "spaceEvenly", "stretch"], "default": "start" },
+        "align": { "enum": ["start", "center", "end", "stretch"], "default": "stretch" }
       }
     },
     "Text": {
-      "description": "A run of plain text. `variant` is a semantic role (heading, body, caption); the client theme decides how it looks. Literal string only — no data binding in v1. Exactly one of `text` (plain) or `spans` (runs, some of which may be inline links).",
+      "description": "A run of plain text. `variant` is a semantic role (heading, body, caption); the client theme decides how it looks. `text` is a literal string or (v10) a binding `{path}` or a display function call. Exactly one of `text` (plain) or `spans` (runs, some of which may be inline links).",
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "component"],
@@ -172,7 +271,14 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "Text" },
-        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "weight": { "$ref": "#/$defs/weight" },
+        "text": {
+          "anyOf": [
+            { "type": "string", "minLength": 1, "maxLength": 2000 },
+            { "$ref": "#/$defs/binding" },
+            { "$ref": "#/$defs/functionCall" }
+          ]
+        },
         "spans": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "$ref": "#/$defs/span" } },
         "variant": { "enum": ["heading", "body", "caption"] }
       }
@@ -185,6 +291,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "Table" },
+        "weight": { "$ref": "#/$defs/weight" },
         "caption": { "$ref": "#/$defs/shortText" },
         "columns": {
           "type": "array",
@@ -211,6 +318,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "Stat" },
+        "weight": { "$ref": "#/$defs/weight" },
         "label": { "$ref": "#/$defs/shortText" },
         "value": { "type": "string", "minLength": 1, "maxLength": 40 },
         "unit": { "type": "string", "maxLength": 20 },
@@ -219,16 +327,35 @@
       }
     },
     "Button": {
-      "description": "A press that wakes the agent that drew it, once per person. No action, functionCall, child or binding: what the agent receives ({componentId, label, value}) is rebuilt by the server from the stored ui.",
+      "description": "A press that wakes the agent that drew it, once per person. No child and no label binding: what the agent receives ({componentId, label, value, values}) is rebuilt by the server from the stored ui. v10: `context` (key to input binding, sent as `values` on press), `checks` (client-only disable), or instead of `value` the link form `action: {functionCall: openUrl}` that opens locally and never reaches the server (no value, context, checks or allowedClickers).",
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "component", "label", "value"],
+      "required": ["id", "component", "label"],
+      "oneOf": [
+        { "properties": { "value": true, "action": false }, "required": ["value"] },
+        { "properties": { "action": true, "value": false, "context": false, "checks": false, "allowedClickers": false }, "required": ["action"] }
+      ],
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "Button" },
+        "weight": { "$ref": "#/$defs/weight" },
         "label": { "$ref": "#/$defs/actionLabel" },
         "value": { "$ref": "#/$defs/actionValue" },
-        "allowedClickers": { "$ref": "#/$defs/allowedClickers" }
+        "allowedClickers": { "$ref": "#/$defs/allowedClickers" },
+        "context": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 10,
+          "propertyNames": { "pattern": "^[a-z][A-Za-z0-9_]{0,31}$" },
+          "additionalProperties": { "$ref": "#/$defs/binding" }
+        },
+        "checks": { "$ref": "#/$defs/checks" },
+        "action": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["functionCall"],
+          "properties": { "functionCall": { "$ref": "#/$defs/functionCall" } }
+        }
       }
     },
     "ChoicePicker": {
@@ -239,6 +366,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "ChoicePicker" },
+        "weight": { "$ref": "#/$defs/weight" },
         "label": { "$ref": "#/$defs/actionLabel" },
         "options": {
           "type": "array",
@@ -262,15 +390,69 @@
       "enum": ["approve", "decline", "reapprove", "grant_7d", "approve_once", "approve_turn"]
     },
     "TextField": {
-      "description": "Free-text answer on a server choice card (ask). server_choice tier only — never in an agent ui. No length, action or binding here: the cap is the ask answer cap, fixed by the client (security B3).",
+      "description": "Free text, two forms. The server ask form (server_choice tier): label and placeholder, no value; the cap is the ask answer cap, fixed by the client (security B3). The v10 agent input: `value` binding (required at the agent tier, bad_binding), `variant` shortText|longText|number (no obscured/password variant: phishing), `maxLength` 1..1000 (default 200), `checks`.",
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "component", "label"],
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "TextField" },
-        "label": { "$ref": "#/$defs/actionLabel" },
-        "placeholder": { "type": "string", "maxLength": 80 }
+        "weight": { "$ref": "#/$defs/weight" },
+        "label": { "$ref": "#/$defs/inputLabel" },
+        "placeholder": { "type": "string", "maxLength": 80 },
+        "value": { "$ref": "#/$defs/binding" },
+        "variant": { "enum": ["shortText", "longText", "number"], "default": "shortText" },
+        "maxLength": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 200 },
+        "checks": { "$ref": "#/$defs/checks" }
+      }
+    },
+    "CheckBox": {
+      "description": "v10 (agent tier): a boolean bound to `value` (required at the agent tier, bad_binding).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "label"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "CheckBox" },
+        "weight": { "$ref": "#/$defs/weight" },
+        "label": { "$ref": "#/$defs/inputLabel" },
+        "value": { "$ref": "#/$defs/binding" },
+        "checks": { "$ref": "#/$defs/checks" }
+      }
+    },
+    "DateTimeInput": {
+      "description": "v10 (agent tier): a date and/or time bound to `value`. Not both enable flags false; `min`/`max` are literal strings in the picker's format (date YYYY-MM-DD, time HH:MM, both YYYY-MM-DDTHH:MM) and min <= max (bad_input).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "label"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "DateTimeInput" },
+        "weight": { "$ref": "#/$defs/weight" },
+        "label": { "$ref": "#/$defs/inputLabel" },
+        "value": { "$ref": "#/$defs/binding" },
+        "enableDate": { "type": "boolean", "default": true },
+        "enableTime": { "type": "boolean", "default": false },
+        "min": { "type": "string", "maxLength": 16 },
+        "max": { "type": "string", "maxLength": 16 },
+        "checks": { "$ref": "#/$defs/checks" }
+      }
+    },
+    "Slider": {
+      "description": "v10 (agent tier): a number bound to `value`. min < max and (max - min) / step <= 10000 (bad_input).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "label", "min", "max"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "Slider" },
+        "weight": { "$ref": "#/$defs/weight" },
+        "label": { "$ref": "#/$defs/inputLabel" },
+        "value": { "$ref": "#/$defs/binding" },
+        "min": { "type": "number", "minimum": -1000000000, "maximum": 1000000000 },
+        "max": { "type": "number", "minimum": -1000000000, "maximum": 1000000000 },
+        "step": { "type": "number", "exclusiveMinimum": 0 },
+        "checks": { "$ref": "#/$defs/checks" }
       }
     },
     "BundleRow": {
@@ -327,6 +509,197 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "component": { "const": "AccountSelect" }
+      }
+    },
+    "Checklist": {
+      "description": "v5 (agent tier): a list of items people tick off. Literal text only — no child, binding or action. Ticking an item goes through its own route, not press-routes, and is not an action (no too_many_actions count). Item ids are distinct within the checklist (structure check duplicate_option); the title and item labels follow the label character rules (label_chars). `notify` says whether the agent that drew it is woken when every item is ticked (default none).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "items"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "Checklist" },
+        "weight": { "$ref": "#/$defs/weight" },
+        "title": { "$ref": "#/$defs/shortText" },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9_-]{1,32}$" },
+              "label": { "type": "string", "minLength": 1, "maxLength": 200 }
+            }
+          }
+        },
+        "allowedClickers": { "$ref": "#/$defs/allowedClickers" },
+        "notify": { "enum": ["none", "all_done"], "default": "none" }
+      }
+    },
+    "Row": {
+      "description": "v6 (agent tier): A2UI v1.0 basic-catalog Row, standard fields only. Children left to right in order; when they do not fit the line they wrap (renderer rule, cases.json rowLayout). `justify` places each line (stretch = every child without a weight grows as weight 1); `align` places children within a line (stretch = equal height).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "children"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "Row" },
+        "weight": { "$ref": "#/$defs/weight" },
+        "children": {
+          "type": "array",
+          "maxItems": 50,
+          "items": { "$ref": "#/$defs/id" }
+        },
+        "justify": { "enum": ["start", "center", "end", "spaceBetween", "spaceAround", "spaceEvenly", "stretch"], "default": "start" },
+        "align": { "enum": ["start", "center", "end", "stretch"], "default": "stretch" }
+      }
+    },
+    "Divider": {
+      "description": "v7 (agent tier): A2UI v1.0 basic-catalog Divider, standard field only. A thin rule in the theme's divider color; `axis` horizontal (default, full width) or vertical (full line height, meant for a Row).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "Divider" },
+        "weight": { "$ref": "#/$defs/weight" },
+        "axis": { "enum": ["horizontal", "vertical"], "default": "horizontal" }
+      }
+    },
+    "Card": {
+      "description": "v7 (agent tier): A2UI v1.0 basic-catalog Card, standard field only: exactly one `child` (literal id). Drawn as a plain bordered box with inner padding — no header, badge or button row of its own, so it cannot pass for a permission/merge card. Agent tier only: never placed in server_choice or server_grant trees.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "child"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "Card" },
+        "weight": { "$ref": "#/$defs/weight" },
+        "child": { "$ref": "#/$defs/id" }
+      }
+    },
+    "Image": {
+      "description": "v8 (agent tier): A2UI v1.0 basic-catalog Image with one change — `attachmentId` (a lowercase uuid of an uploaded attachment) instead of `url`, so a picture can never point at an external host or carry a data: URI. The server accepts it only if that id is an image attachment (png, jpeg, gif, webp) in the same channel: one of this message's own attachmentIds, or one already attached to a live message of the channel (bad_image). Renderers fetch the bytes through the existing attachment route only. `description` is the standard accessibility text and is required here (label_chars rules apply). `fit` and `variant` are the standard values and defaults; each variant draws in a fixed box (cases.json imageSizes) so the layout never waits for the image.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "attachmentId", "description"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "Image" },
+        "weight": { "$ref": "#/$defs/weight" },
+        "attachmentId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "description": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "fit": { "enum": ["contain", "cover", "fill", "none", "scaleDown"], "default": "fill" },
+        "variant": { "enum": ["icon", "avatar", "smallFeature", "mediumFeature", "largeFeature", "header"], "default": "mediumFeature" }
+      }
+    },
+    "List": {
+      "description": "v9 (agent tier): A2UI v1.0 basic-catalog List, standard fields only: `children` (literal id list, 1–50; no template form — harkroom has no data model yet), `direction` (vertical default, horizontal) and `align` (start, center, end, stretch default). A horizontal list scrolls sideways instead of wrapping (that is Row).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "children"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "List" },
+        "weight": { "$ref": "#/$defs/weight" },
+        "children": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "$ref": "#/$defs/id" } },
+        "direction": { "enum": ["vertical", "horizontal"], "default": "vertical" },
+        "align": { "enum": ["start", "center", "end", "stretch"], "default": "stretch" }
+      }
+    },
+    "Tabs": {
+      "description": "v9 (agent tier): A2UI v1.0 basic-catalog Tabs: `tabs` is 1–10 entries, each a literal `title` (label_chars rules) and one `child` id. Switching tabs is local to the viewer; the first tab is shown first.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "tabs"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "Tabs" },
+        "weight": { "$ref": "#/$defs/weight" },
+        "tabs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["title", "child"],
+            "properties": {
+              "title": { "$ref": "#/$defs/actionLabel" },
+              "child": { "$ref": "#/$defs/id" }
+            }
+          }
+        }
+      }
+    },
+    "Modal": {
+      "description": "v9 (agent tier): A2UI v1.0 basic-catalog Modal: `trigger` (the id drawn in place; pressing it opens the modal) and `content` (the id drawn inside). Opening and closing are local to the viewer and never reach the server. A Button or ChoicePicker anywhere under `trigger` only opens the modal: renderers borrow its label for a neutral open control, never send its press and never fold it away after another press. Renderers draw the modal inside the app with the posting agent named in its header, so it cannot pass for a system or permission dialog.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "trigger", "content"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "Modal" },
+        "weight": { "$ref": "#/$defs/weight" },
+        "trigger": { "$ref": "#/$defs/id" },
+        "content": { "$ref": "#/$defs/id" }
+      }
+    },
+    "Icon": {
+      "description": "v9 (agent tier): A2UI v1.0 basic-catalog Icon. `name` is either one of the standard icon names (drawn from the app's own icon set) or `{ svgPath }`, an SVG path `d` string drawn inline in a 24×24 box with the text colour — path commands and numbers only, so it can carry no URL, script or style. No data-binding form yet.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "name"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "Icon" },
+        "weight": { "$ref": "#/$defs/weight" },
+        "name": {
+          "oneOf": [
+            { "enum": ["accountCircle", "add", "arrowBack", "arrowForward", "attachFile", "calendarToday", "call", "camera", "check", "close", "delete", "download", "edit", "event", "error", "fastForward", "favorite", "favoriteOff", "folder", "help", "home", "info", "locationOn", "lock", "lockOpen", "mail", "menu", "moreVert", "moreHoriz", "notificationsOff", "notifications", "pause", "payment", "person", "phone", "photo", "play", "print", "refresh", "rewind", "search", "send", "settings", "share", "shoppingCart", "skipNext", "skipPrevious", "star", "starHalf", "starOff", "stop", "upload", "visibility", "visibilityOff", "volumeDown", "volumeMute", "volumeOff", "volumeUp", "warning"] },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["svgPath"],
+              "properties": {
+                "svgPath": { "type": "string", "minLength": 1, "maxLength": 4000, "pattern": "^[MmLlHhVvCcSsQqTtAaZzEe0-9.,+\\- ]+$" }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "Video": {
+      "description": "v9 (agent tier): A2UI v1.0 basic-catalog Video with `attachmentId` in place of `url` and `posterAttachmentId` in place of `posterUrl`, like Image (v8). The server accepts it only if `attachmentId` is a video attachment (mp4, webm, quicktime) and the poster an image attachment, both in the same channel (bad_media / bad_image). Renderers stream through the existing attachment route and never autoplay. `description` (optional here, as in the standard AudioPlayer) is the accessible label.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "attachmentId"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "Video" },
+        "weight": { "$ref": "#/$defs/weight" },
+        "attachmentId": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+        "posterAttachmentId": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+        "description": { "type": "string", "minLength": 1, "maxLength": 200 }
+      }
+    },
+    "AudioPlayer": {
+      "description": "v9 (agent tier): A2UI v1.0 basic-catalog AudioPlayer with `attachmentId` in place of `url`. The server accepts it only if the id is an audio attachment (mpeg, mp4, ogg, wav, webm, aac, flac) in the same channel (bad_media). Renderers stream through the existing attachment route and never autoplay. `description` is the standard title/summary (label_chars rules).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component", "attachmentId"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "component": { "const": "AudioPlayer" },
+        "weight": { "$ref": "#/$defs/weight" },
+        "attachmentId": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+        "description": { "type": "string", "minLength": 1, "maxLength": 200 }
       }
     }
   }

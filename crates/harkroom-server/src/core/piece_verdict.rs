@@ -6,8 +6,23 @@
 //! - 승격은 실행 조합이 생긴 뒤의 일이라 칸만 있고 지금은 거절한다([`Refusal::ComboUnimplemented`]).
 //! - 재시도로 새 조각을 띄우는 일은 리더가 스스로 다시 부른다 — 여기서는 판정과 횟수만 적는다.
 //! - 스위치 `HARKROOM_PIECE_VERDICT`(`on`·`1`·`true` 만 켬, 기본 꺼짐). 자기 쪼개기 스위치(`HARKROOM_SELF_SPLIT`)가 꺼져 있으면
-//!   이 길도 닫힌다([`switch_on`]). **이 단계에서는 어떤 도구·경로도 [`decide`] 를 부르지 않는다** — 도구 배선은 다음 단계다.
+//!   이 길도 닫힌다([`switch_on`]).
+//! - 부르는 곳은 MCP `piece.verdict`(`mcp::piece_verdict`) 하나다. 스위치가 켜져 있고 쓰기 풀에 [`PIECE_VERDICT_PRIVILEGES`] 가
+//!   다 있을 때만 `main.rs` 가 [`enable`] 로 연다 — 아니면 그 도구는 `piece_verdict_disabled` 로 답한다.
 use sqlx::PgPool;
+use std::sync::OnceLock;
+
+static POOL: OnceLock<PgPool> = OnceLock::new();
+
+/// 판정 쓰기를 켠다(프로세스에 한 번). 두 번째 부름은 무시한다. 스위치·권한은 부르는 쪽(`main.rs`)이 먼저 본다.
+pub fn enable(pool: PgPool) {
+    let _ = POOL.set(pool);
+}
+
+/// 켜졌으면 판정 쓰기 풀.
+pub fn pool() -> Option<&'static PgPool> {
+    POOL.get()
+}
 
 /// 판정 쓰기가 쓰는 권한. 하나라도 없으면 이 길을 켜지 않는다(fail-closed).
 pub const PIECE_VERDICT_PRIVILEGES: &[(&str, &str)] = &[
@@ -99,7 +114,8 @@ pub fn switch_on(self_split: Option<&str>, piece_verdict: Option<&str>) -> bool 
     self_split_on(self_split) && self_split_on(piece_verdict)
 }
 
-fn switch_from_env() -> bool {
+/// 환경 변수 두 개로 본 스위치 — `main.rs` 가 기동 때 한 번 읽는다.
+pub fn switch_from_env() -> bool {
     switch_on(
         crate::env_once::get(&crate::env_once::SELF_SPLIT),
         crate::env_once::get(&crate::env_once::PIECE_VERDICT),
@@ -139,26 +155,7 @@ const WHY_SQL: &str = "select d.lead_account_id = $2::uuid, w.closed_at is not n
        left join work_verdict v on v.work_id = w.id \
       where w.id = $1::uuid";
 
-/// 리더 `me` 가 조각 `work_id` 에 판정을 적는다. 스위치는 env 에서 읽는다.
-pub async fn decide(
-    pool: &PgPool,
-    me: &str,
-    work_id: &str,
-    verdict: Verdict,
-    decided_by_work_id: Option<&str>,
-) -> sqlx::Result<Result<Decided, Refusal>> {
-    decide_with(
-        pool,
-        switch_from_env(),
-        me,
-        work_id,
-        verdict,
-        decided_by_work_id,
-    )
-    .await
-}
-
-/// [`decide`] 의 몸통 — 스위치를 인자로 받는다(시험).
+/// 리더 `me` 가 조각 `work_id` 에 판정을 적는다. 스위치(`on`)는 부르는 쪽이 넘긴다.
 pub async fn decide_with(
     pool: &PgPool,
     on: bool,

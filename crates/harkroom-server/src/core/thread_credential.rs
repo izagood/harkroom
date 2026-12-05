@@ -5,6 +5,7 @@
 //! | `GET /channels/{id}/threads/{rootId}/agent-credentials` | 그 채널을 볼 수 있는 사람 |
 //! | `GET /channels/{id}/threads/{rootId}/agent-credentials/{agentId}/options` | 그 채널을 볼 수 있는 사람 |
 //! | `PUT /channels/{id}/threads/{rootId}/agent-credentials/{agentId}` `{ "credentialId": uuid }` | 그 채널에 글을 쓸 수 있는 사람 |
+//! | `GET /exec/credentials/{id}/pins` | 사람 — **볼 수 있는 채널의** 고정 줄만 싣는다 |
 //!
 //! - 고를 수 있는 것은 **그 에이전트의 소유자가 허용한 줄**(`agent_exec_credential`)이고 지금 하네스로 쓸 수 있는 것뿐이다
 //!   ([`super::agent_exec_credential::PICK_ALLOWED_SQL`] — 에이전트의 첫 지정과 같은 문).
@@ -15,10 +16,14 @@
 //! - 답·시스템 줄에 싣는 것은 자격 줄의 id·이름·종류뿐이다. 주소·비밀·풀 이름·기기는 읽지도 싣지도 않는다.
 //! - 판정 순서: 인증(401) → 경로 id(400 `invalid_request`) → 사람만(403 `human_only`) → 본문(400 `bad_request`) → 채널 문
 //!   (403 `forbidden`·`channel_archived`) → 뿌리 글(404 `not_a_root`) → 에이전트(404 `not_found`·400 `not_an_agent`) →
-//!   허용 목록(403 `credential_not_allowed`) → 쓰기 → 시스템 줄 → 감사 `thread.agent_credential.set` → 200 `{ row }`.
+//!   허용 목록(403 `credential_not_allowed`) → 쓰기 + 시스템 줄(**한 트랜잭션** — 줄을 못 올리면 지정도 안 바뀐다) →
+//!   감사 `thread.agent_credential.set` → 200 `{ row }`. 같은 줄을 다시 고른 것은 쓰기만 한다(줄·감사 없음).
 use super::agent_exec_credential::PICK_ALLOWED_SQL;
 use super::audience::audience_for;
-use super::msg_post::{Origin, Outcome, PostBody, PostState, channel_is_dm, gate_sql, post_in_tx};
+use super::msg_post::{
+    BeforeCommit, BeforeCommitFuture, Origin, Outcome, PostBody, PostState, channel_is_dm,
+    gate_sql, post_in_tx,
+};
 use super::thread_model_set::{AGENT_SQL, ROOT_SQL, SetState};
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err, json_ok};
@@ -58,6 +63,9 @@ const PLACEHOLDER: &str = "{account}";
 /// 지금 고정 줄의 자격(줄을 잡는다 — 같은 때의 두 바꿈이 「바뀜」을 똑같이 세지 않게).
 const PREVIOUS_SQL: &str = "select credential_id::text from thread_agent_credential \
       where thread_root_id = $1::uuid and agent_id = $2::uuid for update";
+/// 지금 고정 줄의 자격을 잡지 않고 읽는다 — 시스템 줄의 문구(처음 정함·바꿈)와 「같은 줄 다시 고름」을 쓰기 전에 가린다.
+const PEEK_SQL: &str = "select credential_id::text from thread_agent_credential \
+      where thread_root_id = $1::uuid and agent_id = $2::uuid";
 /// 사람의 지정 — 없으면 넣고, 있으면 바꾼다. `$1` 스레드 · `$2` 에이전트 · `$3` 자격 줄 · `$4` 사람.
 pub const UPSERT_SQL: &str = "insert into thread_agent_credential (thread_root_id, agent_id, credential_id, set_by, set_by_kind) \
      values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'human') \
@@ -87,6 +95,24 @@ const LIST_SQL: &str = concat!(
     "from thread_agent_credential t left join exec_credential c on c.id = t.credential_id ",
     "where t.thread_root_id = $1::uuid"
 );
+/// 자격 줄 하나가 고정된 곳(CR7 「자격 화면」) — `$1` 자격 줄 · `$2` 보는 사람. **보는 사람이 볼 수 있는 채널의 줄만** 싣는다
+/// (술어는 `channel_visible_c_p1uuid` 골든과 같은 꼴, `$2` 로). 볼 수 없는 채널의 고정은 개수로도 드러내지 않는다.
+/// 지워진 뿌리 글·지워진 에이전트는 빼고, 최근 것부터 200개.
+pub const PINS_SQL: &str = "select coalesce(json_agg(json_build_object(\
+       'threadRootId', x.thread_root_id, 'channelId', x.channel_id, 'agentId', x.agent_id, \
+       'agentHandle', x.handle, 'setByKind', x.set_by_kind, \
+       'setAt', to_char(x.set_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
+       order by x.set_at desc), '[]')::text \
+  from (select t.thread_root_id, m.channel_id, t.agent_id, a.handle, t.set_by_kind, t.set_at \
+          from thread_agent_credential t \
+          join message m on m.id = t.thread_root_id and m.deleted_at is null \
+          join channel c on c.id = m.channel_id \
+          join account a on a.id = t.agent_id and a.deleted_at is null \
+         where t.credential_id = $1::uuid \
+           and ((c.kind = 'standard' and c.visibility = 'public') \
+                or exists (select 1 from channel_member cm_vis \
+                            where cm_vis.channel_id = c.id and cm_vis.account_id = $2::uuid)) \
+         order by t.set_at desc limit 200) x";
 /// 그 에이전트에게 고를 수 있는 줄 — 소유자가 허용했고 지금 하네스로 쓸 수 있는 것. 고르는 데 드는 칸만 읽는다.
 pub const OPTIONS_SQL: &str = "select c.id::text, c.name, c.kind, x.is_default \
        from agent_exec_credential x join exec_credential c on c.id = x.credential_id \
@@ -247,6 +273,30 @@ pub async fn list(
     }
 }
 
+/// `GET /exec/credentials/{id}/pins` — 그 자격 줄이 어느 스레드·에이전트에 고정됐나(CR7).
+/// 사람만(에이전트·오퍼레이터 토큰 403). 없는 줄이면 빈 목록이다 — 줄이 있는지는 `GET /exec/credentials` 가 이미 보인다.
+pub async fn pins(
+    State(st): State<Arc<SetState>>,
+    RequireAccount(me, auth): RequireAccount,
+    Path(credential): Path<String>,
+) -> Response {
+    if !super::exec_combo::is_human(&me, &auth) {
+        return human_only();
+    }
+    if !crate::lists::is_zod_uuid(&credential) {
+        return bad_params();
+    }
+    match sqlx::query_scalar::<_, String>(PINS_SQL)
+        .bind(&credential)
+        .bind(&me.id)
+        .fetch_one(&st.post.write)
+        .await
+    {
+        Ok(rows) => json_ok(format!("{{\"pins\":{rows}}}")),
+        Err(e) => internal(e),
+    }
+}
+
 /// `GET /channels/{id}/threads/{rootId}/agent-credentials/{agentId}/options`.
 pub async fn list_options(
     State(st): State<Arc<SetState>>,
@@ -370,26 +420,37 @@ pub async fn set(
         }
         Err(e) => return internal(e),
     }
-    let previous = match write(w, &root, &agent, &credential, &me.id).await {
+    let peek: Option<Option<String>> = match sqlx::query_scalar(PEEK_SQL)
+        .bind(&root)
+        .bind(&agent)
+        .fetch_optional(w)
+        .await
+    {
         Ok(p) => p,
         Err(e) => return internal(e),
     };
     // 같은 줄을 다시 고른 것은 바뀜이 아니다 — 시스템 줄·감사 없이 지금 줄만 답한다.
-    let same = matches!(&previous, Some(Some(p)) if p == &credential);
-    if !same {
-        if let Err(e) = announce(
+    let unchanged = matches!(&peek, Some(Some(p)) if p == &credential);
+    let wrote = if unchanged {
+        write(w, &root, &agent, &credential, &me.id).await
+    } else {
+        write_with_line(
             &st.post,
             &id,
             &root,
             &me.id,
             &agent,
             &credential,
-            previous.is_some(),
+            peek.is_some(),
         )
         .await
-        {
-            return internal(e);
-        }
+    };
+    let previous = match wrote {
+        Ok(p) => p,
+        Err(e) => return internal(e),
+    };
+    let same = matches!(&previous, Some(Some(p)) if p == &credential);
+    if !same {
         let ip = ip_of(&parts, &st.trust);
         record_audit(
             w,
@@ -428,22 +489,98 @@ pub async fn write(
     actor: &str,
 ) -> sqlx::Result<Option<Option<String>>> {
     let mut tx = w.begin().await?;
+    let previous = write_on(&mut tx, root, agent, credential, actor).await?;
+    tx.commit().await?;
+    Ok(previous)
+}
+
+/// [`write`] 의 몸통 — 부르는 쪽의 트랜잭션 안에서 앞 지정을 잡아 읽고 쓴다(커밋은 부르는 쪽 몫).
+async fn write_on(
+    conn: &mut sqlx::PgConnection,
+    root: &str,
+    agent: &str,
+    credential: &str,
+    actor: &str,
+) -> sqlx::Result<Option<Option<String>>> {
     let previous: Option<Option<String>> = sqlx::query_scalar(PREVIOUS_SQL)
         .bind(root)
         .bind(agent)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *conn)
         .await?;
     sqlx::query(UPSERT_SQL)
         .bind(root)
         .bind(agent)
         .bind(credential)
         .bind(actor)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
-    tx.commit().await?;
     Ok(previous)
 }
 
+/// 시스템 줄의 커밋 앞, 같은 트랜잭션에서 고정 줄을 쓴다 — 줄과 지정이 함께 서거나 함께 없다.
+/// 그 사이 다른 사람이 같은 줄로 바꿔 놓았으면 거절한다(바뀐 것이 없으니 줄을 남기지 않는다).
+#[derive(Debug)]
+struct WriteHook<'a> {
+    root: &'a str,
+    agent: &'a str,
+    credential: &'a str,
+    actor: &'a str,
+    /// 쓴 뒤 채운다 — 잡아 읽은 앞 지정.
+    previous: std::sync::OnceLock<Option<Option<String>>>,
+}
+
+impl BeforeCommit for WriteHook<'_> {
+    fn run<'a>(
+        &'a self,
+        tx: &'a mut sqlx::Transaction<'static, sqlx::Postgres>,
+        _line_id: &'a str,
+        _notified: &'a std::collections::HashSet<String>,
+    ) -> BeforeCommitFuture<'a> {
+        Box::pin(async move {
+            let previous =
+                write_on(&mut *tx, self.root, self.agent, self.credential, self.actor).await?;
+            if matches!(&previous, Some(Some(p)) if p == self.credential) {
+                return Ok(Some(super::msg_post::Rejection {
+                    status: 409,
+                    code: "credential_unchanged".into(),
+                    message: "already set to this credential".into(),
+                }));
+            }
+            let _ = self.previous.set(previous);
+            Ok(None)
+        })
+    }
+}
+
+/// 고정 줄을 쓰고 그 스레드에 시스템 줄을 남긴다 — **한 트랜잭션**이다. 앞 지정을 돌려준다([`write`] 와 같은 꼴).
+/// `changed` 는 줄의 문구(처음 정함·바꿈)다. 줄을 올리는 길이 훅까지 가지 못했으면(이 스레드가 그 길 밖이거나 그 사이 같은 줄이 됨)
+/// 줄 없이 쓰기만 한다 — 지정은 사람이 고른 대로 선다.
+pub async fn write_with_line(
+    st: &PostState,
+    channel: &str,
+    root: &str,
+    actor: &str,
+    agent: &str,
+    credential: &str,
+    changed: bool,
+) -> sqlx::Result<Option<Option<String>>> {
+    let hook = WriteHook {
+        root,
+        agent,
+        credential,
+        actor,
+        previous: std::sync::OnceLock::new(),
+    };
+    if announce(st, channel, root, actor, agent, credential, changed, &hook).await?
+        && let Some(previous) = hook.previous.into_inner()
+    {
+        return Ok(previous);
+    }
+    write(&st.write, root, agent, credential, actor).await
+}
+
+/// 시스템 줄을 올린다 — 올라갔으면 `true`(그때 `hook` 이 같은 트랜잭션에서 돌았다).
+#[allow(clippy::too_many_arguments)]
 async fn announce(
     st: &PostState,
     channel: &str,
@@ -452,7 +589,8 @@ async fn announce(
     agent: &str,
     credential: &str,
     changed: bool,
-) -> sqlx::Result<()> {
+    hook: &dyn BeforeCommit,
+) -> sqlx::Result<bool> {
     let handle: Option<String> = sqlx::query_scalar(HANDLE_SQL)
         .bind(agent)
         .fetch_optional(&st.write)
@@ -482,6 +620,7 @@ async fn announce(
         meta,
         system: true,
         no_mentions: true,
+        before_commit: Some(hook),
         ..Origin::default()
     };
     match post_in_tx(
@@ -489,10 +628,13 @@ async fn announce(
     )
     .await?
     {
-        Outcome::Posted { .. } => {}
-        _ => eprintln!("[threadCredential] system line not posted"),
+        Outcome::Posted { .. } => Ok(true),
+        Outcome::Rejected(_) => Ok(false),
+        _ => {
+            eprintln!("[threadCredential] system line not posted");
+            Ok(false)
+        }
     }
-    Ok(())
 }
 
 /// 코어 라우터에 합칠 줄 — 인증은 `route_layer`, CORS 는 `layer`.
@@ -504,6 +646,7 @@ pub fn routes(
     use crate::route_table::Table;
     let t = Table::<Arc<SetState>>::new()
         .get("/channels/{id}/threads/{rootId}/agent-credentials", list)
+        .get("/exec/credentials/{id}/pins", pins)
         .get(
             "/channels/{id}/threads/{rootId}/agent-credentials/{agentId}/options",
             list_options,

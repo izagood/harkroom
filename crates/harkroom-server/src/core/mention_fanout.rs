@@ -107,7 +107,7 @@ pub async fn insert_inbox_many(
             .await?;
     }
     let got: Vec<String> = inserted.into_iter().map(|(_, a)| a).collect();
-    super::wake_write::along(conn, message_id, &got).await;
+    super::wake_write::along(conn, message_id, &got).await?;
     if s.reveal_reasons.iter().any(|r| r == reason) {
         sqlx::query(s.reveal_hidden.as_str())
             .bind(&got)
@@ -120,6 +120,8 @@ pub async fn insert_inbox_many(
 }
 
 /// TS `fanOutMention` — 채널을 볼 수 있는 사람(작성자 빼고, 후보가 있으면 그 안에서) 중 아직 안 넣은 사람을 게이트(`via`)로 다시 재고 넣는다.
+/// `skip_agents` — 에이전트 수신자를 뺀다(에이전트가 글자로 적은 집합·`@channel`, [`super::text_mention_wake`]).
+#[allow(clippy::too_many_arguments)]
 pub async fn fan_out_mention(
     conn: &mut PgConnection,
     post: &Post<'_>,
@@ -128,6 +130,7 @@ pub async fn fan_out_mention(
     reason: &str,
     team_id: Option<&str>,
     via: Via,
+    skip_agents: bool,
 ) -> Result<(), sqlx::Error> {
     if candidates.is_some_and(|c| c.is_empty()) {
         return Ok(());
@@ -145,6 +148,10 @@ pub async fn fan_out_mention(
             continue;
         }
         if let Some(f) = facts.get(id) {
+            // C2 — 에이전트가 글자로 적은 집합·`@channel` 은 에이전트를 깨우지 않는다(사실 표에 있는 것은 에이전트뿐이다).
+            if skip_agents {
+                continue;
+            }
             let ctx = Ctx {
                 caller_id: post.author_id,
                 channel_id: post.channel_id,
@@ -214,7 +221,17 @@ pub async fn fan_out_calls(
     }
 
     if r.channel_called && !r.account_handles.contains(CHANNEL_MENTION_HANDLE) {
-        fan_out_mention(conn, post, None, notified, "mention", None, Via::ChannelAll).await?;
+        fan_out_mention(
+            conn,
+            post,
+            None,
+            notified,
+            "mention",
+            None,
+            Via::ChannelAll,
+            r.skip_agent_fanout,
+        )
+        .await?;
     }
 
     for target in &r.target_call {
@@ -231,6 +248,7 @@ pub async fn fan_out_calls(
                 "mention",
                 None,
                 Via::Group,
+                r.skip_agent_fanout,
             )
             .await?;
             continue;
@@ -251,6 +269,7 @@ pub async fn fan_out_calls(
             reason,
             team,
             Via::Team,
+            false,
         )
         .await?;
     }

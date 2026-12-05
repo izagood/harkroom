@@ -75,6 +75,8 @@ export function threadState(input: ThreadStateInput): ThreadState | null {
   let failed = false;
   let failedBy: string | null = null;
   let gateMine = false;
+  // 늦은 시작(`slow_start`)은 알림일 뿐이다 — 실패처럼 켜고 끄되 막힘이 아니라 기다림으로 센다.
+  let quiet = false;
 
   for (const m of messages) {
     const fm = readFailureMeta(m.meta);
@@ -82,11 +84,14 @@ export function threadState(input: ThreadStateInput): ThreadState | null {
       failed = true;
       failedBy = m.authorId;
       // 계정 관문(서버 #1039): 그 차례 주인에게는 내 차례다 — 실패가 풀리면 함께 풀린다(아래).
-      gateMine = fm.code === 'account_gate' && myAccountId != null && fm.awaitingAccountId === myAccountId;
+      // 폴더 신뢰(`folder_trust`)도 같은 결의 관문이다.
+      gateMine = (fm.code === 'account_gate' || fm.code === 'folder_trust') && myAccountId != null && fm.awaitingAccountId === myAccountId;
+      quiet = fm.code === 'slow_start';
     } else if (failed && resolvesFailure(m, failedBy)) {
       failed = false;
       failedBy = null;
       gateMine = false;
+      quiet = false;
     }
     const ask = readAskMeta(m.meta);
     if (!ask || !isAskOpen(ask)) continue;
@@ -102,8 +107,8 @@ export function threadState(input: ThreadStateInput): ThreadState | null {
   const last = [...messages].reverse().find((m) => m.kind !== 'system') ?? messages[messages.length - 1]!;
   return decide({
     myTurn: myTurn || gateMine,
-    othersTurn,
-    failed,
+    othersTurn: othersTurn || (failed && quiet),
+    failed: failed && !quiet,
     lastIsProgress: last.kind === 'progress' && isAgent(last.authorId),
     lastAuthorId: last.authorId,
     live,

@@ -63,6 +63,8 @@ export interface DrawerItem {
     | { kind: 'ask'; awaitingId: string | null }
     | { kind: 'gate' }
     | { kind: 'failure' }
+    /** 늦은 시작(`slow_start`) — 알림일 뿐이라 기다림 묶음에 선다. */
+    | { kind: 'slowStart' }
     | { kind: 'planBlocked'; count: number }
     | { kind: 'turn' }
     | { kind: 'turnUnknown' }
@@ -103,7 +105,7 @@ export function threadWorkItems(input: ThreadWorkInput): DrawerItem[] {
     const fm = readFailureMeta(m.meta);
     if (fm != null) {
       failure = m;
-      gateMine = fm.code === 'account_gate' && myAccountId != null && fm.awaitingAccountId === myAccountId;
+      gateMine = (fm.code === 'account_gate' || fm.code === 'folder_trust') && myAccountId != null && fm.awaitingAccountId === myAccountId;
     } else if (failure && (m.kind === 'progress' || m.kind === 'wake' || readReportMeta(m.meta) != null || m.authorId === failure.authorId)) {
       failure = null;
       gateMine = false;
@@ -127,12 +129,13 @@ export function threadWorkItems(input: ThreadWorkInput): DrawerItem[] {
 
   if (failure) {
     const fm = readFailureMeta(failure.meta);
+    const quiet = fm?.code === 'slow_start';
     items.push({
       key: `failure:${failure.id}`,
-      group: gateMine ? 'myTurn' : 'blocked',
+      group: gateMine ? 'myTurn' : quiet ? 'waiting' : 'blocked',
       actorId: failure.authorId,
       title: firstLine(fm?.what) ?? firstLine(fm?.reason) ?? titleOf(failure),
-      detail: { kind: gateMine ? 'gate' : 'failure' },
+      detail: { kind: gateMine ? 'gate' : quiet ? 'slowStart' : 'failure' },
       at: failure.createdAt,
       messageId: failure.id,
     });

@@ -114,7 +114,7 @@ async fn wake_sweep_like_ts() {
     assert_eq!(sweep(&w).await.unwrap(), 0, "한 깨움은 한 번만");
 
     let inbox: Vec<(String, String)> = sqlx::query_as(
-        "select message_id::text, reason from inbox where account_id = $1::uuid order by id",
+        "select message_id::text, reason from wake where account_id = $1::uuid and state <> 'canceled' order by wire_id",
     )
     .bind(&agent)
     .fetch_all(&admin)

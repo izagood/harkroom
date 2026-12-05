@@ -5,6 +5,7 @@
 use harkroom_server::auth::Account;
 use harkroom_server::core::mcp::msg_post::{activate_called_step, answer, answer_call};
 use harkroom_server::core::msg_post::PostState;
+use harkroom_server::core::work_route::route_with;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -83,7 +84,6 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
     // 스위치는 처음 읽힐 때 한 번만 읽힌다 — 이 바이너리의 시험은 이것 하나다.
     unsafe {
         std::env::set_var("HARKROOM_DELEGATION_V2", "on");
-        std::env::set_var("HARKROOM_DELEGATION_IMPLICIT", "off");
     }
     let pool = PgPool::connect(&url).await.unwrap();
     let st = PostState {
@@ -212,7 +212,8 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
     .await;
     let v = inner(&asked);
     assert!(v["delegationId"].is_string(), "{asked}");
-    assert!(v["deadlineAt"].is_string(), "{asked}");
+    // N9f — 위임 기한은 걷었다: `deadlineSec` 을 줘도 받기만 하고 답에 기한을 싣지 않는다.
+    assert!(v.get("deadlineAt").is_none(), "{asked}");
     assert_eq!(v["expect"], "reply", "{asked}");
     assert_eq!(v["called"], json!([mate.id]), "{asked}");
     let why = |h: &str| {
@@ -240,7 +241,9 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
     );
     // 담당의 부름은 위임 부름이고, 막힌 대상·접속하지 않은 대상에게는 부름이 없다.
     let inbox: Vec<(String, String)> =
-        sqlx::query_as("select account_id::text, reason from inbox where message_id = $1::uuid")
+        // 사람 부름은 inbox, 에이전트 부름은 깨움 행(E3-5)에 있다.
+        sqlx::query_as("select account_id::text, reason from inbox where message_id = $1::uuid \
+                        union all select account_id::text, reason from wake where message_id = $1::uuid and state <> 'canceled'")
             .bind(v["message"]["id"].as_str().unwrap())
             .fetch_all(&pool)
             .await
@@ -289,29 +292,56 @@ async fn expect_makes_obligations_only_for_gate_passed_targets() {
     assert!(v.get("delegationId").is_none(), "{plain}");
     assert!(v["message"]["meta"].get("kind").is_none(), "{plain}");
     assert_eq!(rows(&pool, &root).await.len(), 4);
+    // 알리기 부름은 받은 에이전트에게 작업(목적)을 세우지 않는다 — 표지가 글에 남고, 라우팅은 빈 목록이다.
+    // 작업이 없으면 목적 루프가 잡을 목적이 없어 「목적을 다시 알림」 예약도 서지 않는다.
+    assert_eq!(v["message"]["meta"]["callExpect"], "none", "{plain}");
+    let plain_id = v["message"]["id"].as_str().unwrap().to_owned();
+    let made = route_with(&pool, &plain_id, std::slice::from_ref(&mate.id))
+        .await
+        .unwrap();
+    assert!(made.is_empty(), "{made:?}");
+    let works = |id: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "select count(*) from work w join work_event e on e.work_id = w.id \
+                  where e.payload->>'messageId' = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(works(plain_id.clone()).await, 0);
+    // 표지 없는 보통 글(알림이 아닌 글)은 예전처럼 라우팅된다.
+    let said = inner(&say(&alice, "그냥 글").await);
+    let said_id = said["message"]["id"].as_str().unwrap().to_owned();
+    assert!(
+        said["message"]["meta"].get("callExpect").is_none(),
+        "{said}"
+    );
+    let made = route_with(&pool, &said_id, std::slice::from_ref(&mate.id))
+        .await
+        .unwrap();
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!(works(said_id).await, 1);
 
-    // U3 — `expect` 를 비우면 일 넘기기(`report`)다: 의무가 서고 기한은 기본값(600초)이며, 내 앞 의무를 대체한다.
-    let before = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    // U3 — `expect` 를 비우면 일 넘기기(`report`)다: 의무가 서고, 내 앞 의무를 대체한다.
+    // 기한 칸은 판단에 안 쓰지만 옛 판(롤링·되돌리기)이 not null 로 읽으므로 아무 값으로 채운다 — N9f 1단계.
     let omitted = call(&me, json!({ "to": ["ce-mate"] })).await;
     let v = inner(&omitted);
     assert!(v["delegationId"].is_string(), "{omitted}");
     assert_eq!(v["expect"], "report", "{omitted}");
     assert_eq!(v["message"]["meta"]["kind"], "delegation", "{omitted}");
-    let left: i64 = sqlx::query_scalar(
-        "select extract(epoch from deadline_at)::bigint from team_delegation where id = $1::uuid",
+    let has_deadline: bool = sqlx::query_scalar(
+        "select deadline_at is not null from team_delegation where id = $1::uuid",
     )
     .bind(v["delegationId"].as_str().unwrap())
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert!(
-        (595..=660).contains(&(left - before)),
-        "기본 기한 600초: {}",
-        left - before
-    );
+    assert!(has_deadline, "옛 판이 읽도록 기한 칸은 계속 채운다");
     let r = rows(&pool, &root).await;
     assert_eq!(r.len(), 5, "{r:?}");
     assert_eq!(r[3].4.as_deref(), Some("closed"), "{r:?}");

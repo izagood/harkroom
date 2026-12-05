@@ -93,6 +93,8 @@ pub enum FailBody {
     LeaseLost,
     Quota {
         resets_at: Option<String>,
+        /// 풀리는 때를 시각으로 읽은 값(RFC 3339) — `message.fail` 의 `waitUntil`. 글자를 못 읽으면 없다.
+        wait_until: Option<String>,
     },
     SessionConflict,
     ProviderLane {
@@ -308,8 +310,15 @@ pub fn settle(
                 None => "한도가 풀리는 시각을 읽지 못했다".to_string(),
                 Some(at) => format!("{at} 에 풀린다"),
             };
+            // 하네스가 적은 글자(`7pm (Asia/Seoul)`)를 시각으로 — 못 읽으면 지금처럼 기다림 없는 실패다.
+            let wait_until = resets_at.as_deref().and_then(|t| {
+                harkroom_accounts::reset_time::reset_wait_until(t, deps.now() as f64)
+            });
             let notice = FailNotice {
-                body: FailBody::Quota { resets_at },
+                body: FailBody::Quota {
+                    resets_at,
+                    wait_until,
+                },
                 retryable: true,
                 what: "사용량 한도로 답하지 못했다".into(),
                 reason: Some(reason),
@@ -337,7 +346,14 @@ pub fn settle(
         }
         TurnEnd::ProviderLane { code, recallable } => {
             deps.log(&format!("API 키 연결 실패 — 재시도하지 않는다: {code}"));
-            let (retryable, what, reason) = if recallable {
+            let (retryable, what, reason) = if code == crate::fail_text::KEY_CAP_CODE {
+                // 다시 불러도 자정 전에는 같은 자리에서 막힌다 — 풀린 뒤에는 서버의 한도 대기 줄이 이어 준다.
+                (
+                    false,
+                    "API 키 하루 상한에 닿아 턴을 띄우지 않았다",
+                    "상한은 한국 시각 자정에 풀린다 — 설정은 고칠 것이 없다",
+                )
+            } else if recallable {
                 (
                     true,
                     "턴 임대가 없어 턴을 띄우지 않았다",

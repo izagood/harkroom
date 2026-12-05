@@ -32,13 +32,14 @@ class PlanCounts {
 class PlanProgressMark extends PlanCounts {
   const PlanProgressMark({
     required super.done, required super.total, super.active, super.blocked, super.waiting, required this.rev, this.updatedAt,
-    this.stalled,
+    this.undisposed,
   });
 
   final int rev;
 
-  /// 「멈춤?」 단계 수(서버의 추정). **null 은 「모른다」다** — 실시간 이벤트·쓰기 응답·옛 서버·판정이 꺼진 서버에는 없다.
-  final int? stalled;
+  /// 「손볼 곳」 단계 수(서버 처분 판정의 미처분). **null 은 「모른다」다** — 쓰기 응답·옛 서버·판정이 꺼진 서버에는 없다.
+  /// 실시간 이벤트는 서버가 실어 주면 있다(판이 바뀌어도 수가 끊기지 않는다).
+  final int? undisposed;
 
   /// 실시간 이벤트에는 없다 — 없으면 rev 만 견준다.
   final DateTime? updatedAt;
@@ -49,29 +50,33 @@ class PlanProgressMark extends PlanCounts {
     return PlanProgressMark(
       done: c.done, total: c.total, active: c.active, blocked: c.blocked, waiting: c.waiting,
       rev: _n(_at(j, 'rev')), updatedAt: DateTime.tryParse(_s(_at(j, 'updatedAt')) ?? '')?.toUtc(),
-      stalled: _stalledCount(_at(j, 'stalled'), c.total),
+      undisposed: _undisposedCount(_at(j, 'undisposed'), c.total),
     );
   }
 
-  /// 수가 아니거나 음수면 모르는 것으로 읽고, 단계 수를 넘으면 단계 수로 자른다(멈춘 단계는 그 계획의 단계다).
-  static int? _stalledCount(Object? v, int total) {
+  /// 수가 아니거나 음수면 모르는 것으로 읽고, 단계 수를 넘으면 단계 수로 자른다(미처분 단계는 그 계획의 단계다).
+  static int? _undisposedCount(Object? v, int total) {
     if (v is! num || !v.isFinite || v < 0) return null;
     return v > total ? total : v.toInt();
   }
 
-  /// 멈춤 수를 모르는 새 값이 **같은 판**(rev)이면 앞 값의 수를 지킨다. 판이 바뀌었으면 모르는 채로 둔다 — 다음 목록 읽기가 채운다.
-  PlanProgressMark keepStalled(PlanProgressMark? prev) => stalled != null || prev?.stalled == null || prev!.rev != rev
+  /// 손볼 곳 수를 모르는 새 값이 **같은 판**(rev)이면 앞 값의 수를 지킨다. 판이 바뀌었으면 모르는 채로 둔다 — 다음 목록 읽기가 채운다.
+  PlanProgressMark keepUndisposed(PlanProgressMark? prev) => undisposed != null || prev?.undisposed == null || prev!.rev != rev
       ? this
       : PlanProgressMark(
           done: done, total: total, active: active, blocked: blocked, waiting: waiting, rev: rev, updatedAt: updatedAt,
-          stalled: prev.stalled,
+          undisposed: prev.undisposed,
         );
 
   /// `thread.plan.changed` 의 값. 계획이 지워졌으면(rev null·progress null) null.
+  /// `progress.undisposed` 가 실려 오면 그 수를 쓴다 — 없으면(옛 서버·판정 꺼짐) 모르는 채로 두고 [keepUndisposed] 가 같은 판일 때만 앞 수를 지킨다.
   static PlanProgressMark? fromEvent(Object? rev, Object? progress) {
     final c = PlanCounts.fromJson(progress);
     if (c == null || rev is! num) return null;
-    return PlanProgressMark(done: c.done, total: c.total, active: c.active, blocked: c.blocked, waiting: c.waiting, rev: rev.toInt());
+    return PlanProgressMark(
+      done: c.done, total: c.total, active: c.active, blocked: c.blocked, waiting: c.waiting, rev: rev.toInt(),
+      undisposed: _undisposedCount(_at(progress, 'undisposed'), c.total),
+    );
   }
 }
 
@@ -155,7 +160,7 @@ class ThreadPlanView {
   const ThreadPlanView({
     required this.rootId, required this.rev, required this.updatedAt, required this.goal,
     required this.groups, required this.steps, required this.derived, required this.progress, required this.linked,
-    this.next, this.blocked, this.flagged = false, this.updatedBy, this.managerId, this.channelId, this.stalled = const {},
+    this.next, this.blocked, this.flagged = false, this.updatedBy, this.managerId, this.channelId, this.undisposed = const {},
   });
 
   final String rootId;
@@ -167,7 +172,7 @@ class ThreadPlanView {
   final Map<String, PlanNode> derived;
 
   /// 「멈춤?」 — 진행 중인데 오래 신호가 없다고 **서버가 추정한** 단계(단계 id → 표시). 없으면 비어 있다.
-  final Map<String, PlanStall> stalled;
+  final Map<String, PlanUndisposed> undisposed;
   final PlanCounts progress;
   final List<PlanLinked> linked;
   final String? next;
@@ -213,18 +218,16 @@ class ThreadPlanView {
         if (k is String) derived[k] = PlanNode(state: PlanState.parse(_at(v, 'derived')), waitingOn: _strs(_at(v, 'waitingOn')));
       });
     }
-    final stalled = <String, PlanStall>{};
-    final st = j['stalled'];
-    if (st is Map) {
-      st.forEach((k, v) {
-        final since = DateTime.tryParse(_s(_at(v, 'since')) ?? '')?.toUtc();
-        if (k is String && since != null) {
-          stalled[k] = PlanStall(since: since, wokenAt: DateTime.tryParse(_s(_at(v, 'wokenAt')) ?? '')?.toUtc());
-        }
+    final undisposed = <String, PlanUndisposed>{};
+    final un = j['undisposed'];
+    if (un is Map) {
+      un.forEach((k, v) {
+        final m = k is String ? PlanUndisposed.fromJson(v) : null;
+        if (m != null) undisposed[k as String] = m;
       });
     }
     return ThreadPlanView(
-      stalled: stalled,
+      undisposed: undisposed,
       rootId: _s(j['rootId']) ?? '',
       channelId: _s(j['channelId']),
       rev: _n(j['rev']),
@@ -310,19 +313,47 @@ PlanRowKind stepKind(ThreadPlanView plan, PlanStep step, String? me) {
   return _kindOf(state);
 }
 
-/// 「멈춤?」 표시 하나. [since] 부터 신호가 없었고, [wokenAt] 에 관리자를 깨웠다(아직이면 null).
-class PlanStall {
-  const PlanStall({required this.since, this.wokenAt});
+/// 미처분 꼴 — 서버 `Shape` 그대로. 모르는 꼴은 읽지 않는다.
+const List<String> planUndisposedShapes = ['idle', 'startable', 'no_assignee', 'human_no_card', 'blocked_no_reason', 'review_due'];
 
+/// 근거 칸 — 그 단계에 무엇이 걸려 있었나(있음/없음만. 무엇인지는 서버가 싣지 않는다).
+const List<String> planUndisposedSignals = ['delegation', 'turn', 'card', 'watch', 'dep'];
+
+/// 「손볼 곳」 표시 하나 — 서버 처분 판정의 미처분 단계. [since] 에 처음 미처분으로 봤고, [wokenAt] 에 관리자를 불렀다(아직이면 null).
+class PlanUndisposed {
+  const PlanUndisposed({required this.shape, required this.since, this.wokenAt, this.reviewAt, this.signals = const {}});
+
+  final String shape;
   final DateTime since;
   final DateTime? wokenAt;
+
+  /// 다시 보기로 한 때(`review_due` 꼴).
+  final DateTime? reviewAt;
+  final Map<String, bool> signals;
+
+  /// 모르는 꼴·못 읽는 시각이면 null.
+  static PlanUndisposed? fromJson(Object? v) {
+    final shape = _s(_at(v, 'shape'));
+    final since = DateTime.tryParse(_s(_at(v, 'since')) ?? '')?.toUtc();
+    if (shape == null || !planUndisposedShapes.contains(shape) || since == null) return null;
+    final sig = _at(v, 'signals');
+    return PlanUndisposed(
+      shape: shape,
+      since: since,
+      wokenAt: DateTime.tryParse(_s(_at(v, 'wokenAt')) ?? '')?.toUtc(),
+      reviewAt: DateTime.tryParse(_s(_at(v, 'reviewAt')) ?? '')?.toUtc(),
+      signals: {
+        for (final key in planUndisposedSignals)
+          if (_at(sig, key) case final bool on) key: on,
+      },
+    );
+  }
 }
 
-/// 「멈춤?」 단계(문서 순서) — 서버가 표시했고 **화면에서 진행(▶)으로 그리는** 줄만. 막힘·내 차례·끝과 겹치면 뺀다
-/// (막힘은 누가 적은 사실이고 멈춤은 추정이라, 겹치면 사실만 보인다).
-List<String> planStalledIds(ThreadPlanView plan, String? me) => [
+/// 「손볼 곳」 단계(문서 순서) — 서버가 미처분으로 판정한 줄. 끝난 줄은 뺀다(화면이 든 판이 서버 스냅숏보다 새로울 수 있다).
+List<String> planUndisposedIds(ThreadPlanView plan, String? me) => [
       for (final s in planStepOrder(plan))
-        if (plan.stalled.containsKey(s.id) && stepKind(plan, s, me) == PlanRowKind.active) s.id,
+        if (plan.undisposed.containsKey(s.id) && stepKind(plan, s, me) != PlanRowKind.done) s.id,
     ];
 
 /// 「11:02」, 날짜가 오늘이 아니면 「11-24 16:40」 — 기기 시간대.

@@ -100,6 +100,7 @@ async fn hybrid(base: &str, min_sim: f64, ready: bool) -> Hybrid {
     Hybrid {
         embedder: e,
         min_sim,
+        search_min_sim: min_sim,
     }
 }
 
@@ -231,7 +232,7 @@ async fn hybrid_mixes_falls_back_and_cuts() {
     assert!(slugs(&got).contains(&"mem/near".to_owned()), "{got}");
     assert!(!slugs(&got).contains(&"mem/weather".to_owned()), "{got}");
 
-    // 4) 임베딩 실패·준비 전·지연이면 낱말 답과 글자까지 같다. 지연은 0.8초 시한에서 끊긴다.
+    // 4) 임베딩 실패·준비 전·지연이면 낱말 답과 글자까지 같다. 지연은 1.2초 시한에서 끊긴다.
     for q in ["배포 버전 BOOM", "배포 버전 SLOW"] {
         let args = json!({ "query": q, "limit": 5 });
         let want = search(&pool, &me, args.clone(), None).await;
@@ -242,7 +243,7 @@ async fn hybrid_mixes_falls_back_and_cuts() {
             "{q}"
         );
         assert!(
-            t.elapsed() < Duration::from_millis(1500),
+            t.elapsed() < Duration::from_millis(1900),
             "{q} {:?}",
             t.elapsed()
         );
@@ -283,8 +284,9 @@ async fn hybrid_mixes_falls_back_and_cuts() {
     );
     assert!(slugs(&got).contains(&"mem/weather".to_owned()), "{got}");
 
-    // 7) 보관한 기억은 recall 벡터 쪽에서도 빠진다.
-    sqlx::query("update agent_memory set archived_at = now() where slug = 'mem/release/bump'")
+    // 7) 보관한 기억은 recall 벡터 쪽에서도 빠진다. 같은 DB 를 쓰는 옆 시험도 같은 slug 를 두므로 내 계정 것만 보관한다.
+    sqlx::query("update agent_memory set archived_at = now() where account_id = $1::uuid and slug = 'mem/release/bump'")
+        .bind(&me.id)
         .execute(&pool)
         .await
         .unwrap();

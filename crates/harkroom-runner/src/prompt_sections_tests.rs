@@ -217,3 +217,51 @@ fn canceled_wake_lines_with_and_without_report_to() {
         ]
     );
 }
+
+#[test]
+fn delegation_section_carries_split_collect_table() {
+    // N10 — 모아 깨운 결말이면 조각별 표를 싣는다. 앞 조각 하나가 fail 이면 마지막 조각이 끝남이어도 미해결이다.
+    let table = "자기 쪼개기 조각 2개가 모두 닫혔다.\n\n| # | 조각 | 결말 | 결과 글 |\n|---|---|---|---|\n| 1 | harkroom://message/a | fail | harkroom://message/r1 |\n| 2 | harkroom://message/b | report | harkroom://message/r2 |\n";
+    let o = json!({"timedOut": false, "roundsLeft": 3, "items": [{"handle": "me", "outcome": "done"}],
+        "splitCollect": {"state": "collected", "body": table, "pieces": [
+            {"messageId": "a", "outcome": "failed"}, {"messageId": "b", "outcome": "reported"}]}});
+    let out = delegation_section(&o);
+    assert!(out.contains(&"자기 쪼개기 조각 2개가 모두 닫혔다.".to_string()));
+    assert!(
+        out.contains(&"| 1 | harkroom://message/a | fail | harkroom://message/r1 |".to_string())
+    );
+    assert!(out.iter().any(|l| l.contains("셋 중 하나")), "{out:?}");
+
+    // 모두 보고로 닫혔으면 취합한다.
+    let o = json!({"timedOut": false, "items": [{"handle": "me", "outcome": "done"}],
+        "splitCollect": {"state": "collected", "body": table, "pieces": [
+            {"messageId": "a", "outcome": "reported"}, {"messageId": "b", "outcome": "reported"}]}});
+    let out = delegation_section(&o);
+    assert!(
+        out.iter()
+            .any(|l| l.starts_with("이제 **네가 취합해서 최종 답 하나**"))
+    );
+
+    // 표가 없으면 지금과 같다.
+    let plain = delegation_section(
+        &json!({"timedOut": false, "items": [{"handle": "me", "outcome": "done"}]}),
+    );
+    assert!(!plain.iter().any(|l| l.contains("자기 쪼개기")));
+}
+
+#[test]
+fn report_to_lines_for_call_says_main_report_goes_there() {
+    let r = json!({"channelId": "c1", "threadRootId": "t1"});
+    let out = report_to_lines_for(ReportSubject::Call, &r, None);
+    assert_eq!(out.len(), 3);
+    assert!(out[0].starts_with(
+        "(이 부름은 결과를 **다른 스레드에 보고하기로 했다** — channelId: c1 · threadRootId: t1"
+    ));
+    assert!(out[1].contains("harkroom://message/t1"));
+    assert!(out[1].ends_with("이 스레드에는 한 줄만 남겨라."));
+    assert_eq!(
+        report_to_lines_for(ReportSubject::Wake, &r, Some("m5")),
+        report_to_lines(&r, Some("m5")),
+        "예약 갈래는 옛 줄 그대로"
+    );
+}

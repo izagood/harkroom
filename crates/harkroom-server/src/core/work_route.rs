@@ -1,15 +1,20 @@
-//! 글 → 작업 라우팅(B2) — **그림자만**. 기존 동작(멘션 → `inbox` → 깨움)은 바꾸지 않는다.
+//! 글 → 작업 라우팅(B2) — 글을 올리는 길(멘션 → `inbox` → 깨움)은 바꾸지 않고, 그 글이 어느 작업으로 가는지를 옆에 적는다.
 //!
+//! - 이름은 그림자지만 **여기서 적은 것은 읽힌다**: 턴 끝 판정([`super::turn_end_judge`])과 목적 루프([`super::objective_loop`])가
+//!   [`EVENT_ROUTED`] 사건으로 턴의 작업·안 읽힌 글을 찾고, 원장 위임장([`super::ledger_mandate`])이 그 길을 정밀한 길로 치며,
+//!   작업 잡기([`super::work_claim`])가 여기서 세운 뿌리 작업을 잡는다. 라우팅이 빠진 글은 그 길들에서 근삿값으로 떨어진다.
 //! - 글이 커밋된 뒤 [`after_post`] 가 「이 글이 깨운 에이전트」마다 그 글이 어느 작업으로 가는지를 옆에 적는다:
 //!   같은 스레드에서 그 에이전트가 맡은 열린 작업(`open`·`running`·`waiting`)이 있으면 가장 최근에 고쳐진 그 작업(`existing`),
 //!   없으면 뿌리 작업을 새로 만든다(`new`). 어느 쪽이든 그 작업에 [`EVENT_ROUTED`] 사건 한 줄을 남긴다.
 //! - 「깨운 에이전트」는 글 올리기가 이미 계산한 값이다 — `Outcome::Posted.notified`(이 글로 `inbox` 행이 간 계정, 넣은 순서)에서
 //!   `account.kind = 'agent'` 인 것만 고른다. 본문을 다시 해석하지 않는다.
 //! - 위임 글(`meta.kind = 'delegation'`)은 건너뛴다 — 위임의 하위 작업은 다른 그림자(D1)가 세운다.
+//! - 알리기 부름 글(`agent.call` 의 `expect: "none"`, `meta.callExpect = 'none'`)도 건너뛴다 — 결말을 받지 않는 부름이라 받은
+//!   에이전트에게 작업(목적)을 세우지 않는다. 세우면 목적 루프가 「끝났다」 선언 없이 끝난 알림 턴을 「목적을 다시 알림」으로 다시 부른다.
 //! - **기존 트랜잭션 안에서 문장을 돌리지 않는다.** 요청 밖(`tokio::spawn`)에서 다른 연결로 돈다 — 실패는 로그 한 줄
 //!   (오류 갈래만)로 삼킨다. 기존 작업의 상태·`updated_at` 은 건드리지 않고, 신호(outbox)도 내지 않는다.
 //! - 새 작업 행에 글 본문을 베끼지 않는다(`title`·`body` 는 빈 채).
-//! - 라우팅은 프로세스 안에서 하나씩 돈다([`GATE`]) — 쓰기 풀 연결을 많아야 2개 쓴다. 기다리는 라우팅은 [`QUEUE_MAX`] 까지만
+//! - 라우팅은 프로세스 안에서 하나씩 돈다([`GATE`]) — 쓰기 풀 연결을 많아야 1개 쓴다(잠금·작업·사건이 한 트랜잭션). 기다리는 라우팅은 [`QUEUE_MAX`] 까지만
 //!   줄을 서고(넘으면 버리고 센다), 한 건은 [`ROUTE_TIMEOUT`] 안에 못 끝내면 놓는다 — 느린 DB 뒤에 일이 끝없이 쌓이지 않는다.
 //! - (글, 에이전트)마다 한 번 — 같은 글로 두 번 돌아도 작업·사건이 늘지 않는다. (스레드, 에이전트) 자문 잠금 아래에서
 //!   「이 글의 사건이 이미 있는가」를 먼저 본다.
@@ -38,6 +43,10 @@ pub const WORK_ROUTE_PRIVILEGES: &[(&str, &str)] = &[
 /// `on` 에 더 드는 권한 — 열린 작업의 `updated_at` 고치기. 없으면 `shadow` 로 돈다.
 pub const WORK_ROUTE_ON_PRIVILEGES: &[(&str, &str)] = &[("work", "UPDATE")];
 
+/// 알리기 부름 표지 — `agent.call` 이 `expect: "none"` 글의 meta 에 싣는 키와 값.
+pub const CALL_EXPECT_META: &str = "callExpect";
+pub const CALL_EXPECT_NONE: &str = "none";
+
 /// 글이 작업으로 갔을 때 남기는 사건 종류.
 pub const EVENT_ROUTED: &str = "message.routed";
 /// 스위치 환경 변수.
@@ -49,9 +58,9 @@ pub const ROUTE_TIMEOUT: Duration = Duration::from_secs(30);
 /// 버린 라우팅을 측정·로그에 적는 간격.
 const DROP_NOTE_EVERY: Duration = Duration::from_secs(60);
 
-/// 글 한 줄 — 채널, 스레드 뿌리(뿌리 글은 자기 자신), 작성자, `meta.kind`.
+/// 글 한 줄 — 채널, 스레드 뿌리(뿌리 글은 자기 자신), 작성자, `meta.kind`, `meta.callExpect`.
 const HEAD_SQL: &str = "select channel_id::text, coalesce(thread_root_id, id)::text, author_id::text, \
-            coalesce(meta->>'kind', '') \
+            coalesce(meta->>'kind', ''), coalesce(meta->>'callExpect', '') \
        from message where id = $1::uuid";
 
 /// 받은 계정 가운데 에이전트만(id 순 — 되풀이해도 같은 순서).
@@ -79,8 +88,8 @@ const TOUCH_SQL: &str =
 static POOL: OnceLock<PgPool> = OnceLock::new();
 /// `on` 인가 — [`enable`] 이 정한다.
 static TOUCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// 한 번에 도는 라우팅 수. 라우팅 하나는 잠금 연결을 쥔 채 `work` 쓰기에 연결을 하나 더 빌린다 — 글이 몰릴 때 저마다 잠금 연결을
-/// 쥐고 두 번째 연결을 기다리면 요청과 나눠 쓰는 쓰기 풀이 마른다. 하나씩 세우면 이 그림자가 쓰는 연결은 많아야 2개다.
+/// 한 번에 도는 라우팅 수. 라우팅 하나는 잠금·쓰기를 한 트랜잭션(연결 하나)으로 한다 — 글이 몰릴 때 저마다 연결을 쥐면
+/// 요청과 나눠 쓰는 쓰기 풀이 마른다. 하나씩 세우면 이 그림자가 쓰는 연결은 많아야 1개다.
 static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 /// 줄 선 라우팅 수(도는 것 포함).
 static PENDING: AtomicUsize = AtomicUsize::new(0);
@@ -136,9 +145,10 @@ impl Decision {
     }
 }
 
-/// 이 글을 라우팅하는가(순수) — 위임 글은 D1 그림자가 하위 작업을 세우므로 건너뛴다.
-pub fn routes(meta_kind: &str) -> bool {
-    meta_kind != "delegation"
+/// 이 글을 라우팅하는가(순수) — 위임 글은 D1 그림자가 하위 작업을 세우므로, 알리기 부름 글(`meta.callExpect = 'none'`)은
+/// 결말을 받지 않는 부름이라 건너뛴다.
+pub fn routes(meta_kind: &str, call_expect: &str) -> bool {
+    meta_kind != "delegation" && call_expect != CALL_EXPECT_NONE
 }
 
 /// 열린 작업 → 판정(순수). 열린 작업이 있으면 그 작업, 없으면 새로.
@@ -248,7 +258,7 @@ pub(crate) fn after_post(out: &Result<Outcome, sqlx::Error>) {
 }
 
 /// [`after_post`] 의 몸통. `notified` 는 이 글로 `inbox` 행이 간 계정이다(사람이 섞여 있어도 된다 — 에이전트만 고른다).
-/// 되풀이해도 같은 결과다. 새로 남긴 `(작업 id, 판정)` 을 에이전트 id 순으로 돌려준다. 글이 없거나 위임 글이면 빈 목록.
+/// 되풀이해도 같은 결과다. 새로 남긴 `(작업 id, 판정)` 을 에이전트 id 순으로 돌려준다. 글이 없거나 위임 글·알리기 부름 글이면 빈 목록.
 pub async fn route_with(
     pool: &PgPool,
     message_id: &str,
@@ -268,14 +278,14 @@ pub async fn route_with_mode(
     if notified.is_empty() {
         return Ok(made);
     }
-    let head: Option<(String, String, String, String)> = sqlx::query_as(HEAD_SQL)
+    let head: Option<(String, String, String, String, String)> = sqlx::query_as(HEAD_SQL)
         .bind(message_id)
         .fetch_optional(pool)
         .await?;
-    let Some((channel, thread, author, meta_kind)) = head else {
+    let Some((channel, thread, author, meta_kind, call_expect)) = head else {
         return Ok(made);
     };
-    if !routes(&meta_kind) {
+    if !routes(&meta_kind, &call_expect) {
         return Ok(made);
     }
     let agents: Vec<String> = sqlx::query_scalar(AGENTS_SQL)
@@ -283,7 +293,8 @@ pub async fn route_with_mode(
         .fetch_all(pool)
         .await?;
     for agent in &agents {
-        // 잠금은 이 연결의 트랜잭션이 쥔다. 작업·사건 쓰기는 `work` 모듈이 다른 연결로 한다 — 잠금이 순서만 세운다.
+        // 잠금도 쓰기도 이 트랜잭션 하나다 — 새 작업·`updated_at`·라우팅 사건이 함께 서거나 함께 없다
+        // (사건을 못 쓰거나 [`ROUTE_TIMEOUT`] 에 놓이면 사건 없는 작업 행이 남지 않는다).
         let mut lock = pool.begin().await?;
         sqlx::query(LOCK_SQL)
             .bind(&thread)
@@ -310,7 +321,7 @@ pub async fn route_with_mode(
         let work_id = match &decision {
             Decision::Existing(id) => {
                 if on {
-                    sqlx::query(TOUCH_SQL).bind(id).execute(pool).await?;
+                    sqlx::query(TOUCH_SQL).bind(id).execute(&mut *lock).await?;
                 }
                 id.clone()
             }
@@ -323,7 +334,7 @@ pub async fn route_with_mode(
                     requester_account_id: Some(&author),
                     ..Default::default()
                 };
-                match work::create(pool, &root, Some(&author)).await? {
+                match work::create_on(&mut lock, &root, Some(&author)).await? {
                     Some(id) => id,
                     None => {
                         lock.commit().await?;
@@ -333,7 +344,7 @@ pub async fn route_with_mode(
             }
         };
         let p = payload(message_id, &decision);
-        work::append_event(pool, &work_id, EVENT_ROUTED, Some(&author), &p).await?;
+        work::append_event_on(&mut lock, &work_id, EVENT_ROUTED, Some(&author), &p).await?;
         lock.commit().await?;
         made.push((work_id, decision));
     }
@@ -370,10 +381,23 @@ mod tests {
 
     #[test]
     fn delegation_posts_are_left_to_the_delegation_shadow() {
-        assert!(!routes("delegation"));
+        assert!(!routes("delegation", ""));
         for k in ["", "report", "ask", "fail", "progress"] {
-            assert!(routes(k), "{k}");
+            assert!(routes(k, ""), "{k}");
         }
+    }
+
+    #[test]
+    fn notify_only_calls_make_no_work() {
+        // 알리기 부름 글은 어떤 kind 든 라우팅하지 않는다.
+        for k in ["", "report", "ask"] {
+            assert!(!routes(k, CALL_EXPECT_NONE), "{k}");
+        }
+        // 표지가 없거나 다른 값이면 예전 그대로다.
+        for e in ["", "report", "reply"] {
+            assert!(routes("", e), "{e}");
+        }
+        assert!(!routes("delegation", "report"));
     }
 
     #[test]

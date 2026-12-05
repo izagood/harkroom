@@ -249,21 +249,6 @@ pub fn ensure_codex_home(
     })
 }
 
-/// TS `syncCodexAuth` — 격리 홈을 **지금 활성인 codex 계정**에 맞춘다. 기동 때 한 번, codex 턴을 띄우기 직전마다 부른다.
-/// 돌려주는 계정 이름은 로그용이다(`None` = 시스템 기본).
-pub fn sync_codex_auth(codex_home: &Path, env: &Env) -> Result<Option<String>, CodexHomeError> {
-    let source = codex_auth_source(env);
-    ensure_codex_home(
-        codex_home,
-        &source.home,
-        &KnownHomes {
-            homes: vec![source_codex_home(env)],
-            accounts_root: Some(codex_accounts_root(env)),
-        },
-    )?;
-    Ok(source.account)
-}
-
 /// `link` 를 `target` 을 가리키는 링크로 맞춘다 — 이미 그러면 그대로 두고, 아니면(없음·다른 링크·일반 파일) 임시 링크 +
 /// rename 으로 **원자적으로** 갈아 끼운다(같은 계정의 두 턴이 동시에 준비해도 틈이 없다). 일반 파일을 갈았으면 `true`.
 fn point_link(link: &Path, target: &Path) -> io::Result<bool> {
@@ -285,6 +270,101 @@ fn point_link(link: &Path, target: &Path) -> io::Result<bool> {
         return Err(e);
     }
     Ok(was_file)
+}
+
+/// 계정 홈의 `auth.json` 이 일반 파일이었을 때 무엇을 했나.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthFileFix {
+    /// 링크였다(또는 없었다) — 고칠 것이 없었다.
+    None,
+    /// 일반 파일의 내용을 그 계정 원본에 되써 넣고 링크로 되돌렸다.
+    WroteBack,
+    /// 되써 넣을 조건이 아니어서 일반 파일을 버리고 링크로 되돌렸다(원본이 그대로 쓰인다).
+    Discarded,
+}
+
+/// 되써 넣을 `auth.json` 의 크기 상한 — 넘으면 로그인 파일로 보지 않는다.
+const AUTH_FILE_MAX: u64 = 1 << 20;
+
+/// `auth.json` 본문의 `tokens.account_id`(빈 글자 아님).
+fn auth_account_id(bytes: &[u8]) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    v.as_object()?
+        .get("tokens")?
+        .get("account_id")?
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// 계정 홈의 일반 파일 `auth.json`(codex 가 토큰을 갱신하며 링크를 파일로 바꿔 쓴 것)을 **같은 계정 원본**에 되써 넣는다.
+/// 넣었으면 `true`. 아래 조건이 하나라도 어긋나거나 쓰다 실패하면 아무것도 바꾸지 않고 `false` — 부르는 쪽은 예전처럼
+/// 파일을 버리고 링크로 되돌린다(원본 로그인이 그대로 쓰인다).
+///
+/// - 원본이 **일반 파일로 있다** — 없으면(로그아웃·계정 삭제) 되살리지 않고, 링크면 그 너머를 건드리지 않는다.
+/// - 홈의 파일이 원본보다 **새것**이다 — 원본이 더 새것이면 그 계정을 다시 로그인한 것이다.
+/// - 두 파일의 `tokens.account_id` 가 **같다** — 같은 이름의 자리에 다른 로그인이 들어왔으면 섞지 않는다.
+///
+/// 쓰기는 원본 폴더의 임시 파일(0600) + rename 으로 원자적이다 — 도는 codex 가 반쯤 쓰인 로그인을 읽지 않는다.
+fn write_back_auth(file: &Path, source: &Path) -> bool {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let Ok(src_meta) = fs::symlink_metadata(source) else {
+        return false;
+    };
+    if !src_meta.file_type().is_file() {
+        return false;
+    }
+    // 링크를 따라가지 않고 연다 — 그새 링크로 바뀌었으면(다른 턴이 먼저 고쳤으면) 할 일이 없다.
+    let Ok(mut f) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(file)
+    else {
+        return false;
+    };
+    let Ok(meta) = f.metadata() else {
+        return false;
+    };
+    if !meta.file_type().is_file() || meta.len() > AUTH_FILE_MAX {
+        return false;
+    }
+    match (meta.modified(), src_meta.modified()) {
+        (Ok(mine), Ok(theirs)) if mine > theirs => {}
+        _ => return false,
+    }
+    let mut bytes = Vec::new();
+    if (&mut f)
+        .take(AUTH_FILE_MAX + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > AUTH_FILE_MAX
+    {
+        return false;
+    }
+    let Ok(src_bytes) = fs::read(source) else {
+        return false;
+    };
+    match (auth_account_id(&bytes), auth_account_id(&src_bytes)) {
+        (Some(mine), Some(theirs)) if mine == theirs => {}
+        _ => return false,
+    }
+    let tmp = PathBuf::from(format!("{}.tmp-{}", source.to_string_lossy(), tmp_suffix()));
+    let wrote = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut t| {
+            t.write_all(&bytes)?;
+            t.sync_all()
+        })
+        .and_then(|()| fs::rename(&tmp, source));
+    if wrote.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    wrote.is_ok()
 }
 
 /// 링크가 아닌 0700 폴더를 만든다(이미 있으면 권한만 맞춘다). 링크·폴더 아님이면 거절한다.
@@ -315,20 +395,28 @@ pub fn codex_account_homes_root(base_home: &Path) -> PathBuf {
 ///
 /// - 링크가 없으면 만들고, 다른 자리를 가리키면 고친다.
 /// - 일반 파일이면(codex 가 토큰을 갱신하며 링크를 파일로 바꿔 쓴 것) 링크로 되돌린다 — 두면 묵은 로그인이 얼어붙는다.
-///   그때 `true` 를 돌려준다(부르는 쪽이 고정 문장으로 알린다).
+///   되돌리기 전에 그 내용을 같은 계정 원본에 되써 넣는다([`write_back_auth`]) — 버리면 갱신된 토큰이 사라져 그 계정을
+///   다시 로그인해야 할 수 있다. 무엇을 했는지 돌려준다(부르는 쪽이 고정 문장으로 알린다).
 /// - `sessions` 는 계정 없는 홈의 것 하나를 링크로 같이 쓴다 — 계정이 바뀐 뒤에도 스레드가 이어진다.
 pub fn ensure_codex_account_home(
     base_home: &Path,
     account: &str,
     env: &Env,
-) -> Result<(PathBuf, bool), CodexHomeError> {
+) -> Result<(PathBuf, AuthFileFix), CodexHomeError> {
     if !is_account_name(account) {
         return Err(CodexHomeError::InvalidAccountName);
     }
     let home = codex_account_homes_root(base_home).join(account);
     private_dir(&home)?;
     let source_auth = codex_accounts_root(env).join(account).join("auth.json");
-    let replaced = point_link(&home.join("auth.json"), &source_auth)?;
+    let link = home.join("auth.json");
+    let wrote_back = fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_file())
+        && write_back_auth(&link, &source_auth);
+    let fix = match (point_link(&link, &source_auth)?, wrote_back) {
+        (true, true) => AuthFileFix::WroteBack,
+        (true, false) => AuthFileFix::Discarded,
+        (false, _) => AuthFileFix::None,
+    };
 
     let shared = codex_sessions_dir(base_home);
     private_dir(&shared)?;
@@ -338,7 +426,7 @@ pub fn ensure_codex_account_home(
         fs::remove_dir(&sessions)?;
     }
     point_link(&sessions, &shared)?;
-    Ok((home, replaced))
+    Ok((home, fix))
 }
 
 /// 계정 없는 홈(`<state>/codex-home`)을 **시스템 기본 로그인**에만 맞춘다 — 이 홈은 이름 있는 계정으로 돌리지 않는다

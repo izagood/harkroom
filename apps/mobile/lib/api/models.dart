@@ -243,6 +243,9 @@ class ArtifactRef {
     this.latestTitle,
     this.summary,
     this.coverAttachmentId,
+    this.display,
+    this.height,
+    this.width,
   });
 
   final String artifactId;
@@ -253,6 +256,15 @@ class ArtifactRef {
   final String? summary;
   final String? coverAttachmentId;
 
+  /// `inline` 이면 글 안 뷰어로 그린다(서버가 스크립트 없는 좁은 CSP 로 연다). null 은 지금까지의 카드다.
+  final String? display;
+
+  /// 글 안 뷰어 높이·폭 힌트(px). 비면 기본값 — 범위는 [clampInlineHeight]·[clampInlineWidth] 가 정한다.
+  final int? height;
+  final int? width;
+
+  bool get isInline => display == 'inline';
+
   static ArtifactRef fromJson(Map<String, Object?> j) => ArtifactRef(
         artifactId: _str(j['artifactId']),
         version: _int(j['version'], 1),
@@ -261,6 +273,9 @@ class ArtifactRef {
         latestTitle: j['latestTitle'] is String ? j['latestTitle']! as String : null,
         summary: j['summary'] is String ? j['summary']! as String : null,
         coverAttachmentId: j['coverAttachmentId'] is String ? j['coverAttachmentId']! as String : null,
+        display: j['display'] is String ? j['display']! as String : null,
+        height: j['height'] is num ? (j['height']! as num).round() : null,
+        width: j['width'] is num ? (j['width']! as num).round() : null,
       );
 }
 
@@ -324,6 +339,7 @@ class MessageRow {
     this.ui,
     this.uiOrigin,
     this.cardUi,
+    this.uiState,
   });
 
   final String id;
@@ -358,6 +374,10 @@ class MessageRow {
   /// 서버가 meta 에서 만든 카드 그림(server_choice·server_grant 만). 저장되지 않고 `ui` 와 섞이지 않는다(B5③).
   /// 그리기 직전에 tier = [uiOrigin] 으로 다시 본다. 없거나 틀리면 옛 카드다(B6).
   final List<Object?>? cardUi;
+
+  /// 그림 속 Checklist 의 ✓ 상태(카탈로그 v5) — `{componentId: {itemId: {checked, actorId, updatedAt}}}`.
+  /// **키가 없으면 null** 이다: 옛 서버거나 스위치가 꺼졌다 — 체크리스트는 읽기 전용으로 그린다. `{}` 이면 누를 수 있다.
+  final Map<String, Object?>? uiState;
 
   /// **스레드 루트에만 있다.** 답글이면 `null` — "답글이 0개"가 아니라 "이 질문의 대상이
   /// 아니다"다. 둘을 0 으로 뭉치면 모든 답글이 스레드 진입점을 갖게 된다.
@@ -412,6 +432,7 @@ class MessageRow {
         ui: ui,
         uiOrigin: uiOrigin,
         cardUi: cardUi,
+        uiState: uiState,
       );
 
   /// 스레드 상태를 바꾼 사본(`thread.status` 이벤트).
@@ -438,6 +459,7 @@ class MessageRow {
         ui: ui,
         uiOrigin: uiOrigin,
         cardUi: cardUi,
+        uiState: uiState,
       );
 
   /// 계획판 진행률을 갈아 끼운 사본(`thread.plan.changed`·앞 값 지키기).
@@ -464,9 +486,58 @@ class MessageRow {
         ui: ui,
         uiOrigin: uiOrigin,
         cardUi: cardUi,
+        uiState: uiState,
       );
 
   bool get isThreadRoot => threadRootId == null;
+
+  /// Checklist 한 칸의 ✓ 를 바꾼 사본(`message.ui_state` 이벤트·ui-check 응답). [uiState] 가 없던 글(옛 서버)이라도
+  /// 이벤트가 왔다면 서버가 켠 것이므로 새로 만든다.
+  MessageRow withUiCheck({
+    required String componentId,
+    required String itemId,
+    required bool checked,
+    required String actorId,
+    required String updatedAt,
+  }) {
+    final next = <String, Object?>{...?uiState};
+    final comp = next[componentId];
+    next[componentId] = <String, Object?>{
+      if (comp is Map) ...Map<String, Object?>.from(comp),
+      itemId: <String, Object?>{'checked': checked, 'actorId': actorId, 'updatedAt': updatedAt},
+    };
+    return withUiState(next);
+  }
+
+  /// [uiState] 만 바꾼 사본. 서버의 `message.updated` 에는 `uiState` 칸이 없다(s290) — 고친 글 이벤트를 받으면
+  /// 앞 행의 상태를 이것으로 옮겨 실어, 칸 없음을 「스위치 꺼짐 = 읽기 전용」으로 읽지 않게 한다.
+  MessageRow withUiState(Map<String, Object?>? next) {
+    return MessageRow(
+      id: id,
+      seq: seq,
+      channelId: channelId,
+      threadRootId: threadRootId,
+      authorId: authorId,
+      body: body,
+      kind: kind,
+      meta: meta,
+      createdAt: createdAt,
+      editedAt: editedAt,
+      reactions: reactions,
+      attachments: attachments,
+      replyCount: replyCount,
+      alsoInChannel: alsoInChannel,
+      participantIds: participantIds,
+      lastReplyAt: lastReplyAt,
+      status: status,
+      planProgress: planProgress,
+      planProgressKnown: planProgressKnown,
+      ui: ui,
+      uiOrigin: uiOrigin,
+      cardUi: cardUi,
+      uiState: next,
+    );
+  }
 
   /// 화면이 **말풍선으로 그릴 말**인가. `progress`·`wake` 는 아니다.
   bool get isSpeech => kind == MessageKind.user || kind == MessageKind.system;
@@ -517,6 +588,7 @@ class MessageRow {
       ui: ui,
         uiOrigin: uiOrigin,
         cardUi: cardUi,
+        uiState: uiState,
     );
   }
 
@@ -558,6 +630,7 @@ class MessageRow {
         ui: j['ui'] is List ? List<Object?>.unmodifiable(j['ui']! as List) : null,
         uiOrigin: const ['agent', 'server_choice', 'server_grant'].contains(j['uiOrigin']) ? j['uiOrigin']! as String : null,
         cardUi: j['cardUi'] is List ? List<Object?>.unmodifiable(j['cardUi']! as List) : null,
+        uiState: j['uiState'] is Map ? Map<String, Object?>.from(j['uiState']! as Map) : null,
       );
 }
 
@@ -693,6 +766,11 @@ enum InboxReason {
         'team_delegated' => InboxReason.teamDelegated,
         'delegation_done' => InboxReason.delegationDone,
         'delegation_followup' => InboxReason.delegationDone,
+        // 부름 재설계의 새 이름 — 옛 이름과 같은 값(서버가 새 이름을 쓰기 전에 먼저 받는다).
+        // `call_update` 는 옛 `delegation_update` 처럼 모르는 사유(unknown)로 둔다.
+        'call_received' => InboxReason.teamDelegated,
+        'call_done' => InboxReason.delegationDone,
+        'call_followup' => InboxReason.delegationDone,
         _ => InboxReason.unknown,
       };
 }

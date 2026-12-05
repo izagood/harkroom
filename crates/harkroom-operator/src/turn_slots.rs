@@ -83,7 +83,12 @@ pub struct TurnSlots {
     log: Box<dyn Fn(&str) + Send + Sync>,
     /// 러너 하나가 쥔 자리 수가 바뀔 때마다 `(runner_id, 쥔 수)` 를 받는다(러너 풀 그림자, I1a). 판정에는 쓰지 않는다.
     observer: Option<SlotObserver>,
+    /// 자리를 한 번이라도 잡은 러너(`take_took` 가 물으면 지운다). 풀 러너의 빈 훑기 판정에만 쓴다.
+    took: HashSet<String>,
 }
+
+/// `took` 가 이보다 커지면 비운다 — 묻지 않는 러너의 기록이 끝없이 쌓이지 않게. 비워진 러너는 「안 잡았다」로 읽힌다.
+const TOOK_MAX: usize = 4096;
 
 /// 자리 수 통지를 받는 쪽. **이 표의 잠금을 쥔 채 불린다** — 안에서 `TurnSlots` 를 다시 잠그지 않고, 다른 잠금·입출력·
 /// 패닉할 수 있는 일을 하지 않는다(채널에 넣고 바로 돌아온다 — 패닉하면 칸 표의 잠금이 오염된다).
@@ -112,7 +117,13 @@ impl TurnSlots {
             now: Box::new(now),
             log: Box::new(log),
             observer: None,
+            took: HashSet::new(),
         }
+    }
+
+    /// 그 러너가 자리를 한 번이라도 잡았는가 — 답하고 그 기록을 지운다(러너가 끝났을 때 한 번 묻는다).
+    pub fn take_took(&mut self, runner_id: &str) -> bool {
+        self.took.remove(runner_id)
     }
 
     /// 자리 수 통지를 건다(한 번 — 두 번째는 앞 것을 덮지 않고 버린다).
@@ -333,6 +344,10 @@ impl TurnSlots {
             .or_default()
             .insert(key);
         self.count += 1;
+        if self.took.len() >= TOOK_MAX {
+            self.took.clear();
+        }
+        self.took.insert(runner_id.to_string());
         self.notify(runner_id);
         Some(answer(req, 200, ok_body(self.count, self.max)))
     }
@@ -371,6 +386,28 @@ mod tests {
 
     fn slots(max: Option<u32>) -> TurnSlots {
         TurnSlots::new(max, || 1_000_000, |_| {})
+    }
+
+    #[test]
+    fn take_took_remembers_a_runner_that_ever_got_a_slot_and_forgets_once_asked() {
+        let mut s = slots(Some(1));
+        assert!(!s.take_took("r1"));
+        s.maybe_handle(
+            "r1",
+            &req(TURN_SLOTS_PATH, json!({"key":"a"})),
+            RunnerLinkKind::Relay,
+        );
+        // 거절된 요청은 잡은 것이 아니다.
+        s.maybe_handle(
+            "r2",
+            &req(TURN_SLOTS_PATH, json!({"key":"b"})),
+            RunnerLinkKind::Relay,
+        );
+        // 놓거나 러너가 끝나 자리를 돌려받아도 「잡았었다」는 남는다 — 끝난 뒤에 묻기 때문이다.
+        s.release_runner("r1");
+        assert!(s.take_took("r1"));
+        assert!(!s.take_took("r1"));
+        assert!(!s.take_took("r2"));
     }
 
     #[test]

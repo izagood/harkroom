@@ -1,5 +1,7 @@
 //! S5.3 C1c-3c — 사람이 카드를 누르지 않고 **같은 스레드에 글로 답하면** 그 앞의 열린 카드를 `replied` 로 닫는다.
 //! TS `services/messages.ts::closeAsksByReply`(라우트가 사람 글을 올린 뒤 부른다)를 옮긴다.
+//! - **그 글이 카드 링크(`harkroom://message/<카드 id>`)로 가리킨 카드만** 닫는다. 전에는 스레드에 쓴 사람 글이면 무엇이든
+//!   앞선 열린 카드를 모두 닫아서, 다른 일을 묻는 글에 카드가 닫혀 고를 수 없게 보였다. 링크가 없으면 아무 카드도 닫지 않는다.
 //!
 //! - 닫는 문장은 TS 상수 `ASK_CLOSE_BY_REPLY_SQL` 을 골든(`ask_close_by_reply`)으로 받는다 — 고르는 조건(이 답보다 seq 가 앞,
 //!   답·닫힘 없음, 거울·권한 요청·머지 거절 아님, 받는 쪽이 사람 전체이거나 답한 사람)이 TS 와 바이트로 같다.
@@ -27,7 +29,8 @@ fn close_sql() -> &'static str {
     })
 }
 
-/// 답글 `reply_id`(seq `reply_seq`)로 스레드 `root` 의 열린 카드를 닫는다. 던지지 않는다(모듈 주석).
+/// 답글 `reply_id`(seq `reply_seq`, 본문 `body`)가 링크로 가리킨 스레드 `root` 의 열린 카드를 닫는다. 던지지 않는다(모듈 주석).
+#[allow(clippy::too_many_arguments)]
 pub async fn close_by_reply(
     conn: &mut PgConnection,
     root: &str,
@@ -35,7 +38,12 @@ pub async fn close_by_reply(
     reply_seq: i64,
     author: &str,
     reply_id: &str,
+    body: &str,
 ) -> Result<(), sqlx::Error> {
+    let linked = super::chat_approval_parse::linked_message_ids(body);
+    if linked.is_empty() {
+        return Ok(());
+    }
     let r: Result<(), sqlx::Error> = async {
         let mut sp = conn.begin().await?;
         let ids: Vec<String> = sqlx::query_scalar(close_sql())
@@ -44,6 +52,7 @@ pub async fn close_by_reply(
             .bind(reply_seq)
             .bind(author)
             .bind(reply_id)
+            .bind(&linked)
             .fetch_all(&mut *sp)
             .await?;
         for id in &ids {
@@ -69,5 +78,7 @@ mod tests {
         assert!(s.contains("'{ask,closedReason}', to_jsonb('replied'::text)"));
         assert!(s.contains("not (meta ? 'mergeDenial')"));
         assert!(s.contains("seq < $3::bigint"));
+        // 글이 링크로 가리킨 카드만 닫는다.
+        assert!(s.contains("and id::text = any($6::text[])"));
     }
 }

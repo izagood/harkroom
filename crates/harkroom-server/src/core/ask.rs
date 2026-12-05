@@ -256,6 +256,9 @@ pub(super) enum Outcome {
 }
 
 /// TS `answerAskRow` — 답을 적고 물어본 쪽을 깨운다. 경합에서 졌으면 None.
+/// **닫힌 카드는 「글로 답해 닫힌」(`replied`) 것만 늦은 답을 받는다**(화면의 「그래도 고르기」) — 답하지 않기·대체·만료·사유 없는 옛 닫힘은
+/// 답도 깨움도 없이 None 이다. `decided`(권한 결정 길)만 예외다.
+#[allow(clippy::too_many_arguments)]
 async fn answer_ask_row(
     conn: &mut PgConnection,
     id: &str,
@@ -264,15 +267,22 @@ async fn answer_ask_row(
     text: Option<&str>,
     answered_via: Option<&str>,
     skip_wake_if_inbox_for: Option<&str>,
+    decided: bool,
 ) -> sqlx::Result<Option<String>> {
     // 직접 쓴 답만 `answeredText` 를 싣는다 — 보통 답의 meta 모양은 그대로다(TS 와 같은 문장 둘).
     const ANSWERED: &str = "update message set meta = jsonb_set(jsonb_set(jsonb_set(meta::jsonb, '{ask,answeredWith}', to_jsonb($2::text)), \
                 '{ask,answeredBy}', to_jsonb($3::text)), '{ask,answeredAt}', to_jsonb(now())) \
           where id = $1::uuid and deleted_at is null and meta->'ask'->>'answeredWith' is null \
-            and meta->'ask'->>'closedReason' is distinct from 'superseded' \
+            and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' = 'replied') \
           returning author_id::text, meta->'loopStall'->>'workId'";
     const ANSWERED_TEXT: &str = "update message set meta = jsonb_set(jsonb_set(jsonb_set(jsonb_set(meta::jsonb, '{ask,answeredWith}', to_jsonb($2::text)), \
                 '{ask,answeredBy}', to_jsonb($3::text)), '{ask,answeredAt}', to_jsonb(now())), '{ask,answeredText}', to_jsonb($4::text)) \
+          where id = $1::uuid and deleted_at is null and meta->'ask'->>'answeredWith' is null \
+            and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' = 'replied') \
+          returning author_id::text, meta->'loopStall'->>'workId'";
+    // 권한 결정을 커밋한 뒤 그 카드에 적는 답 — 결정권·시한은 결정 tx 가 이미 봤으므로 닫힘 사유는 대체만 거른다.
+    const ANSWERED_DECIDED: &str = "update message set meta = jsonb_set(jsonb_set(jsonb_set(meta::jsonb, '{ask,answeredWith}', to_jsonb($2::text)), \
+                '{ask,answeredBy}', to_jsonb($3::text)), '{ask,answeredAt}', to_jsonb(now())) \
           where id = $1::uuid and deleted_at is null and meta->'ask'->>'answeredWith' is null \
             and meta->'ask'->>'closedReason' is distinct from 'superseded' \
           returning author_id::text, meta->'loopStall'->>'workId'";
@@ -280,11 +290,12 @@ async fn answer_ask_row(
     const ANSWERED_VIA: &str = "update message set meta = jsonb_set(jsonb_set(jsonb_set(jsonb_set(meta::jsonb, '{ask,answeredWith}', to_jsonb($2::text)), \
                 '{ask,answeredBy}', to_jsonb($3::text)), '{ask,answeredAt}', to_jsonb(now())), '{ask,answeredVia}', to_jsonb($4::text)) \
           where id = $1::uuid and deleted_at is null and meta->'ask'->>'answeredWith' is null \
-            and meta->'ask'->>'closedReason' is distinct from 'superseded' \
+            and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' = 'replied') \
           returning author_id::text, meta->'loopStall'->>'workId'";
     let sql = match (text, answered_via) {
         (Some(_), _) => ANSWERED_TEXT,
         (None, Some(_)) => ANSWERED_VIA,
+        (None, None) if decided => ANSWERED_DECIDED,
         (None, None) => ANSWERED,
     };
     let mut q = sqlx::query_as::<_, (Option<String>, Option<String>)>(sql)
@@ -477,8 +488,17 @@ async fn record_ask_answer_with(
         if !channel_visible(read, actor, &root_channel).await? {
             return Ok(Outcome::Forbidden);
         }
-        let root_row =
-            answer_ask_row(conn, root, option, actor, written, answered_via, skip_wake).await?;
+        let root_row = answer_ask_row(
+            conn,
+            root,
+            option,
+            actor,
+            written,
+            answered_via,
+            skip_wake,
+            false,
+        )
+        .await?;
         if root_row.is_some() {
             announce_updated(conn, root).await?;
         }
@@ -491,8 +511,17 @@ async fn record_ask_answer_with(
             None => Outcome::NotFound,
         });
     }
-    let Some(row) =
-        answer_ask_row(conn, id, option, actor, written, answered_via, skip_wake).await?
+    let Some(row) = answer_ask_row(
+        conn,
+        id,
+        option,
+        actor,
+        written,
+        answered_via,
+        skip_wake,
+        via_permission,
+    )
+    .await?
     else {
         return Ok(Outcome::AlreadyAnswered);
     };
@@ -929,11 +958,11 @@ pub fn routes(
 pub const WOKEN_SQL: &str =
     "select exists(select 1 from inbox where account_id = $1::uuid and message_id = $2::uuid)";
 
-/// 돌릴 문장 — 나머지 읽는 곳이 깨움 행을 볼 때는 inbox 줄과 깨움 행을 함께 읽는다([`super::wake_source::EITHER`]).
+/// 돌릴 문장 — 에이전트는 깨움 행, 사람은 inbox 줄에서 본다([`super::wake_only::INBOX_SHAPE`]).
 fn woken_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
-        super::wake_source::either_if_on(WOKEN_SQL, super::wake_source::BARE_FROM, " ei where ", 1)
+        super::wake_only::alone(WOKEN_SQL, super::wake_source::BARE_FROM, " ei where ", 1)
     })
 }
 
@@ -942,15 +971,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn woken_wake_statement_reads_both_tables() {
-        let sql = crate::core::wake_source::either(
-            WOKEN_SQL,
-            crate::core::wake_source::BARE_FROM,
-            " ei where ",
-            1,
-        );
+    fn woken_reads_agent_rows_from_wakes() {
+        let sql = woken_sql();
+        assert!(sql.contains(crate::core::wake_only::INBOX_SHAPE));
         assert!(sql.ends_with(") ei where account_id = $1::uuid and message_id = $2::uuid)"));
-        assert_eq!(woken_sql(), WOKEN_SQL);
     }
 
     fn card(extra: Value) -> Value {

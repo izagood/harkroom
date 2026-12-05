@@ -71,3 +71,88 @@ describe('openMessage 의 왕복', () => {
     expect(useAppStore.getState().highlightedMessageId).toBe('old');
   });
 });
+
+/**
+ * **처음 여는 채널로의 링크 이동도 around 를 채널 열기와 함께 띄운다**(S3, 2026-12-04).
+ *
+ * 예전에는 처음 여는 채널이면 첫 페이지를 본 뒤에야 around 를 물어, 링크 이동 하나가 메시지 조회 →
+ * 첫 페이지 → around 를 차례로 기다렸다. 응답이 어느 순서로 오든 최종 목록·강조는 같아야 하고,
+ * 기다리는 사이 사람이 다른 채널로 가면 그 점프는 버린다.
+ */
+describe('openMessage — 처음 여는 채널에서 around 를 겹쳐 보낸다', () => {
+  const old = msg('old', 'c2', 5, '옛 이야기');
+  const latest = msg('latest', 'c2', 900, '최신');
+  const window = [msg('w4', 'c2', 4, '앞'), old, msg('w6', 'c2', 6, '뒤')];
+
+  /** 첫 페이지 자체도 `before: MAX_SAFE_INTEGER` 로 본문 줄을 함께 묻는다 — 뒤채움은 첫 페이지 아래(`before` 유한)다. */
+  const isBackfill = (o: { before?: number }) => o.before !== undefined && o.before < Number.MAX_SAFE_INTEGER;
+
+  /** c2 의 첫 페이지와 around 창이 각각 손으로 풀 때까지 서 있는 컨트롤러. 뒤채움은 빈 페이지. */
+  async function coldController() {
+    const first = deferred<Page>();
+    const around = deferred<Page>();
+    const messages = vi.fn(async (c: string, o?: { since?: number; around?: number; before?: number; thread?: string }) => {
+      if (c !== 'c2') return { messages: [], hasMore: false };
+      if (o?.around !== undefined) return around.promise;
+      if (o && isBackfill(o)) return { messages: [], hasMore: false };
+      return first.promise;
+    });
+    const message = vi.fn(async () => old);
+    const c = new Controller(fakeApi({ messages, message }), fakeWsFactory().makeWs);
+    await c.start();
+    messages.mockClear();
+    return { c, messages, first, around };
+  }
+  const calls = (messages: ReturnType<typeof vi.fn>, pick: (o: { around?: number; before?: number }) => boolean) =>
+    messages.mock.calls.filter(([ch, o]) => ch === 'c2' && o && pick(o as { around?: number; before?: number }));
+
+  it('around 요청이 첫 페이지 응답 전에 이미 나가 있다', async () => {
+    const { c, messages, first, around } = await coldController();
+    const done = c.openMessage('old');
+    // 첫 페이지는 아직 안 풀었다 — 그런데도 around 가 나가 있어야 한다.
+    await vi.waitFor(() => expect(calls(messages, (o) => o.around === 5)).toHaveLength(1));
+    first.resolve({ messages: [latest], hasMore: true });
+    around.resolve({ messages: window, hasMore: false });
+    await done;
+    expect(useAppStore.getState().highlightedMessageId).toBe('old');
+  });
+
+  for (const order of ['첫 페이지 먼저', 'around 먼저'] as const) {
+    it(`응답 순서가 ${order}여도 최종 목록·강조가 같고, 뒤채움은 강조 뒤에 나간다`, async () => {
+      const { c, messages, first, around } = await coldController();
+      const done = c.openMessage('old');
+      await vi.waitFor(() => expect(calls(messages, (o) => o.around === 5)).toHaveLength(1));
+      if (order === '첫 페이지 먼저') {
+        first.resolve({ messages: [latest], hasMore: true });
+        await new Promise((r) => setTimeout(r, 0));
+        // 첫 페이지가 왔어도 점프가 끝나기 전에는 뒤채움을 띄우지 않는다.
+        expect(calls(messages, isBackfill)).toHaveLength(0);
+        around.resolve({ messages: window, hasMore: false });
+      } else {
+        around.resolve({ messages: window, hasMore: false });
+        await new Promise((r) => setTimeout(r, 0));
+        first.resolve({ messages: [latest], hasMore: true });
+      }
+      await done;
+      const s = useAppStore.getState();
+      expect(s.messages.c2!.map((m) => m.id)).toEqual(['w4', 'old', 'w6', 'latest']);
+      expect(s.highlightedMessageId).toBe('old');
+      // 미뤄 둔 뒤채움은 점프가 끝나며 나간다.
+      expect(calls(messages, isBackfill)).toHaveLength(1);
+    });
+  }
+
+  it('기다리는 사이 다른 채널로 가면 창·강조를 버린다', async () => {
+    const { c, first, around } = await coldController();
+    const done = c.openMessage('old');
+    await new Promise((r) => setTimeout(r, 0));
+    await c.openChannel('c1');
+    around.resolve({ messages: window, hasMore: false });
+    first.resolve({ messages: [latest], hasMore: true });
+    await done;
+    const s = useAppStore.getState();
+    expect(s.activeChannelId).toBe('c1');
+    expect(s.highlightedMessageId).toBeNull();
+    expect(s.messages.c2!.map((m) => m.id)).not.toContain('old');
+  });
+});

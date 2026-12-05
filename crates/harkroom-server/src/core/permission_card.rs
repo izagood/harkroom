@@ -9,8 +9,6 @@ use std::sync::OnceLock;
 pub const PERMISSION_GRANT_TTL_MS: i64 = 7 * 86_400_000;
 /// TS `PERMISSION_REQUEST_TTL_MS` — 요청에 답할 수 있는 시한(하루).
 pub const PERMISSION_REQUEST_TTL_MS: i64 = 86_400_000;
-/// TS `PERMISSION_REQUESTS_PER_DAY`.
-pub const PERMISSION_REQUESTS_PER_DAY: i64 = 20;
 
 /// 거절 기록의 PR·head·사유(TS `once` 칸).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -260,10 +258,6 @@ pub fn merge_card_meta(permission_request: Value, ci: bool) -> Map<String, Value
     m
 }
 
-/// TS `openPermissionRequest` 의 하루 상한 셈(`created_at > now - 1일`).
-pub const REQUEST_COUNT_SQL: &str = "select count(*)::bigint from permission_request \
-     where agent_id = $1::uuid and created_at > $2::timestamptz - interval '1 day'";
-
 /// TS `openPermissionRequest` 의 요청 줄(tool·merge · 위임 없음). 거절에서 오지 않은 요청은 `denial_id` 가 null.
 pub const REQUEST_INSERT_SQL: &str = "insert into permission_request \
      (agent_id, kind, target, reason, warnings, channel_id, thread_root_id, created_at, expires_at, denial_id, mandate_id) \
@@ -326,12 +320,6 @@ pub const REQUEST_WRITE_PRIVILEGES: &[(&str, &str)] = &[
     ("audit_log", "INSERT"),
 ];
 
-/// 요청 줄 세우기 결과.
-pub enum Opened {
-    Created { request_id: String },
-    TooMany,
-}
-
 /// 요청 하나 — 세우기 차례에 드는 값.
 #[derive(Debug)]
 pub struct NewRequest<'a> {
@@ -351,20 +339,14 @@ pub struct NewRequest<'a> {
     pub expires: &'a str,
 }
 
-/// TS `openPermissionRequest` 의 세우기 차례(tool·merge · 위임 없음): 하루 상한 → insert → supersede → 감사.
+/// TS `openPermissionRequest` 의 세우기 차례(tool·merge · 위임 없음): insert → supersede → 감사.
+/// 하루 상한은 없다(소유자 결정 2026-12-04, 「상한을 아예 없애」) — 같은 대상의 옛 요청은 supersede 가 닫고,
+/// 같은 스레드에 기다리는 카드가 있으면 부르는 쪽이 새 카드 대신 그 카드를 가리킨다(`pending`).
 /// 한 tx 안에서 부른다. `now`·`expires` 는 ISO 문자열(`expires = now + 하루`).
 pub async fn open_request(
     tx: &mut sqlx::PgConnection,
     r: &NewRequest<'_>,
-) -> Result<Opened, sqlx::Error> {
-    let n: i64 = sqlx::query_scalar(REQUEST_COUNT_SQL)
-        .bind(r.agent)
-        .bind(r.now)
-        .fetch_one(&mut *tx)
-        .await?;
-    if n >= PERMISSION_REQUESTS_PER_DAY {
-        return Ok(Opened::TooMany);
-    }
+) -> Result<String, sqlx::Error> {
     let id: String = sqlx::query_scalar(REQUEST_INSERT_SQL)
         .bind(r.agent)
         .bind(r.kind)
@@ -398,7 +380,7 @@ pub async fn open_request(
         ))
         .execute(&mut *tx)
         .await?;
-    Ok(Opened::Created { request_id: id })
+    Ok(id)
 }
 
 /// TS 감사 `detail` — `{ requestId, kind, target, warnings, channelId, threadRootId }`.
@@ -542,9 +524,58 @@ pub fn plain_card_meta(permission_request: Value) -> Map<String, Value> {
 
 /// 카드 스레드에 위임장을 세울 수 있는가 — [`super::mandate_card_thread`] 의 머리 글 조건(소유자가 정할 때)을 잠그지 않고 읽는다:
 /// 이 채널의 지워지지 않은 글, 자동화 글 아님, 소유자 본인이나 그 소유자의 에이전트가 쓴 글. $1 머리 $2 채널 $3 소유자.
+/// 머리에 **끝난 위임장**이 걸려 있어도 세울 수 있다(S2 B) — 머리 키가 끝난 위임장을 가리키거나, 키가 비었는데 그 머리에 끝난 행이
+/// 있으면 누름이 새 위임장을 세우고 머리 키를 그리로 옮긴다(`mandate_root_message_id_key` 를 지운 마이그레이션 227 뒤 — 끝난 행은
+/// 기록으로 남고 살아 있는 행만 머리당 하나다). 판정은 머리 글 하나만 본다 — 답글의 위임 키는 보지 않는다.
 pub const CARD_THREAD_OPEN_SQL: &str = "select exists (select 1 from message m where m.id = $1::uuid and m.channel_id = $2::uuid \
      and m.deleted_at is null and not (coalesce(m.meta, '{}'::jsonb) ? 'automation') \
      and (m.author_id = $3::uuid or exists (select 1 from agent_config c where c.account_id = m.author_id and c.owner_account_id = $3::uuid)))";
+
+/// 카드 스레드의 위임장이 **끝났는가** — 살아 있는 위임장이 이 머리에 없고(머리에 뿌리를 둔 살아 있는 행도, 머리 키가 가리키는 살아 있는
+/// 위임장도 없음), 끝난 위임장의 흔적이 있다(머리 키가 끝난 위임장을 가리키거나 이 머리에 뿌리를 둔 끝난 행). 그때 [이 스레드로 위임장
+/// 만들고 더하기]는 옛 위임장을 잇지 않고 **새 위임장**을 세운다(S2 B) — 카드가 그것을 알리는 안내 칸(`standingNote: mandate_ended`)을 싣는다.
+/// $1 머리.
+pub const CARD_THREAD_ENDED_SQL: &str = "select not exists (select 1 from mandate d where d.root_message_id = $1::uuid and d.ended_at is null) \
+     and not exists (select 1 from message m join mandate d on d.id = m.mandate_id where m.id = $1::uuid and d.ended_at is null) \
+     and (exists (select 1 from message m join mandate d on d.id = m.mandate_id where m.id = $1::uuid and d.ended_at is not null) \
+       or exists (select 1 from mandate d where d.root_message_id = $1::uuid and d.ended_at is not null))";
+
+/// 카드의 standing 선택지를 두고 앱이 버튼 아래에 띄울 안내(`permissionRequest.standingNote`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandingNote {
+    /// 이 스레드의 위임장은 끝났다 — [이 스레드로 위임장 만들고 더하기]가 새 위임장을 세운다.
+    MandateEnded,
+    /// 이 스레드에는 위임장을 세울 수 없다 — standing 선택지를 뺐고 [이번 한 번]만 남았다([`drop_new_mandate`]).
+    ThreadClosed,
+}
+
+impl StandingNote {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StandingNote::MandateEnded => "mandate_ended",
+            StandingNote::ThreadClosed => "thread_closed",
+        }
+    }
+}
+
+/// 머지 거절 카드의 안내 칸을 `permissionRequest` 에 싣는다. 글자는 앱이 i18n 으로 짓는다 — 서버는 뜻(값)만 적는다.
+/// - `chatApproves`: 이 카드 스레드에 글로 「승인」이라고 쓰면 정해지는 선택지(`chat_approval_decide::decide_one` — 거절 카드는 늘
+///   `approve_once`). CI 거절 카드는 글에 CI 낱말이 있어야 해서 싣지 않는다.
+/// - `standingNote`: [`StandingNote`].
+pub fn set_card_notes(meta: &mut Map<String, Value>, ci: bool, note: Option<StandingNote>) {
+    let Some(pr) = meta
+        .get_mut("permissionRequest")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    if !ci {
+        pr.insert("chatApproves".into(), json!("approve_once"));
+    }
+    if let Some(n) = note {
+        pr.insert("standingNote".into(), json!(n.as_str()));
+    }
+}
 
 /// 위임장을 세울 수 없는 스레드의 머지 거절 카드 — [이 스레드로 위임장 만들고 더하기]를 선택지와 줄 한도에서 뺀다.
 /// 누르면 늘 409 `mandate_unavailable` 이던 버튼이 추천으로 서 있었다. 남는 것은 once 칸의 [이번 한 번](주 버튼)과 [거절] — CI 카드와 같은 꼴이다.
@@ -560,11 +591,6 @@ pub fn drop_new_mandate(meta: &mut Map<String, Value>) {
     {
         limits.remove("approve_new_mandate");
     }
-}
-
-/// TS `too_many` 거절 글.
-pub fn too_many_message() -> String {
-    format!("at most {PERMISSION_REQUESTS_PER_DAY} permission requests a day")
 }
 
 /// TS `enqueueAskPush` — golden `enqueue_ask_push` 조각 그대로.
@@ -680,6 +706,42 @@ mod tests {
             merge_card_options(true, false),
             json!([{ "id": "deny", "label": "거절" }])
         );
+    }
+
+    #[test]
+    fn card_notes_say_chat_once_and_standing_note() {
+        let o = once("no_mandate_line", &[]);
+        let m = merge_request_meta("r", "a", Some("o"), "repo:a/b", "why", &o, "t0", "t1", None);
+        let mut meta = merge_card_meta(m, false);
+        set_card_notes(&mut meta, false, Some(StandingNote::MandateEnded));
+        assert_eq!(
+            meta["permissionRequest"]["chatApproves"],
+            json!("approve_once")
+        );
+        assert_eq!(
+            meta["permissionRequest"]["standingNote"],
+            json!("mandate_ended")
+        );
+        // 선택지·한도는 그대로다.
+        assert_eq!(
+            meta["ask"]["options"][0]["id"],
+            json!("approve_new_mandate")
+        );
+        let mut meta = merge_card_meta(
+            merge_request_meta("r", "a", Some("o"), "repo:a/b", "why", &o, "t0", "t1", None),
+            false,
+        );
+        set_card_notes(&mut meta, false, None);
+        assert!(meta["permissionRequest"].get("standingNote").is_none());
+        // CI 거절 카드 — 글 「승인」만으로는 정해지지 않는다.
+        let o = once("ci_not_green", &["test"]);
+        let mut meta = merge_card_meta(
+            merge_request_meta("r", "a", Some("o"), "repo:a/b", "why", &o, "t0", "t1", None),
+            true,
+        );
+        set_card_notes(&mut meta, true, None);
+        assert!(meta["permissionRequest"].get("chatApproves").is_none());
+        assert_eq!(StandingNote::ThreadClosed.as_str(), "thread_closed");
     }
 
     #[test]
@@ -883,7 +945,6 @@ mod tests {
         ));
         assert!(REQUEST_INSERT_SQL.contains("$5::text[]"));
         assert!(LINK_CARD_SQL.contains("card_message_id is null"));
-        assert_eq!(too_many_message(), "at most 20 permission requests a day");
         let d: Value = serde_json::from_str(&request_audit_detail(
             "r",
             "merge",

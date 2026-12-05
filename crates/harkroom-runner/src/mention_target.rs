@@ -10,7 +10,7 @@
 use serde_json::Value;
 
 use crate::mention_scheduler::{
-    AskAnsweredWake, WakeTarget, ask_answered_wake, ask_closed_note, wake_target,
+    AskAnsweredWake, WakeReportTo, WakeTarget, ask_answered_wake, ask_closed_note, wake_target,
 };
 
 /// 델타 대신 실리는 깨움 사유(정본 `MentionTarget['wake']` — 세 사유가 같은 자리를 쓴다).
@@ -66,15 +66,20 @@ pub fn ui_action_wake(mention: &Value) -> Option<UiActionWake> {
     }
     let ua = meta.get("uiAction")?.as_object()?;
     let pick = |k: &str| ua.get(k).and_then(Value::as_str).unwrap_or_default();
-    let data = serde_json::json!({
+    let mut data = serde_json::json!({
         "messageId": pick("messageId"),
         "componentId": pick("componentId"),
         "label": pick("label"),
         "value": pick("value"),
-    })
-    .to_string()
-    .replace('<', "\\u003c")
-    .replace('>', "\\u003e");
+    });
+    // 카탈로그 v10: 입력칸 값(`values`) — 서버가 저장된 그림의 입력 제약으로 다시 검사한 것만 실린다.
+    if let Some(values) = ua.get("values").filter(|v| v.is_object()) {
+        data["values"] = values.clone();
+    }
+    let data = data
+        .to_string()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e");
     Some(UiActionWake {
         by: by(),
         data,
@@ -111,6 +116,16 @@ impl MentionTarget {
     pub fn scheduled_wake(&self) -> bool {
         matches!(self.wake, Some(TargetWake::Scheduled(_)))
     }
+
+    /// 부름 결말(`delegation_done`·`call_done`)로 깬 턴의 보고처 — 결말 요약의 `reportTo` 가 있고 그 스레드가 **이 앵커와 다를
+    /// 때만**(같은 스레드면 이 턴의 답이 곧 보고다). 부름 재설계 P3 의 안전줄·「보고하기로 했다」 줄이 읽는다.
+    pub fn call_report_to(&self) -> Option<WakeReportTo> {
+        let (channel_id, thread_root_id) = call_report_to_of(self.delegation.as_ref()?)?;
+        (thread_root_id != self.thread_root_id).then(|| WakeReportTo {
+            channel_id: channel_id.to_string(),
+            thread_root_id: thread_root_id.to_string(),
+        })
+    }
 }
 
 fn present(v: Option<&Value>) -> Option<Value> {
@@ -132,7 +147,7 @@ pub fn build_mention_target(
     anchor: &str,
     bundled: &[Value],
 ) -> MentionTarget {
-    let reason = str_of(entry, "reason");
+    let reason = legacy_reason(str_of(entry, "reason"));
     let meta = mention.get("meta").filter(|m| !m.is_null());
     let wake = match reason {
         "wake" => Some(TargetWake::Scheduled(wake_target(mention))),
@@ -172,6 +187,43 @@ pub fn build_mention_target(
             .unwrap_or(false)
             .then(|| mention.clone()),
     }
+}
+
+/// 부름 재설계(agent.call 하나로)의 새 inbox 사유를 옛 이름으로 접는다 — 서버가 새 이름을 쓰기 전에 러너가 둘 다 받게(P2).
+/// `call_received`=`team_delegated` · `call_done`=`delegation_done` · `call_update`=`delegation_update` ·
+/// `call_followup`=`delegation_followup`. 그 밖의 사유는 그대로.
+pub fn legacy_reason(reason: &str) -> &str {
+    match reason {
+        "call_received" => "team_delegated",
+        "call_done" => "delegation_done",
+        "call_update" => "delegation_update",
+        "call_followup" => "delegation_followup",
+        other => other,
+    }
+}
+
+/// 부름 결말 요약(`InboxDelegationSummary`)의 부름 id — 새 이름 `callId` 가 있으면 그것, 없으면 옛 `delegationId`·`id`.
+pub fn call_id_of(summary: &Value) -> Option<&str> {
+    ["callId", "delegationId", "id"].iter().find_map(|k| {
+        summary
+            .get(*k)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    })
+}
+
+/// 부름 결말 요약의 보고처(`reportTo: {channelId, threadRootId}`) — 둘 다 있어야 `Some`. 쓰임은 [`MentionTarget::call_report_to`].
+pub fn call_report_to_of(summary: &Value) -> Option<(&str, &str)> {
+    let r = summary.get("reportTo")?;
+    let ch = r
+        .get("channelId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    let root = r
+        .get("threadRootId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    Some((ch, root))
 }
 
 #[cfg(test)]

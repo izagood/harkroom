@@ -26,7 +26,9 @@ async fn agent(admin: &PgPool, handle: &str) -> String {
 async fn request(admin: &PgPool, ch: &str, human: &str, to: &str, age: &str) -> String {
     let m: String = sqlx::query_scalar("insert into message(channel_id, author_id, body, kind, meta) values ($1::uuid, $2::uuid, 'hi', 'user', '{}') returning id::text")
         .bind(ch).bind(human).fetch_one(admin).await.unwrap();
-    sqlx::query("insert into inbox(account_id, message_id, reason, created_at) values ($1::uuid, $2::uuid, 'mention', now() - $3::interval)")
+    // 에이전트 깨움은 깨움 행에만 있다(E3-5) — 번호는 inbox PK 수열에서 뽑는다(단독 쓰기와 같다).
+    sqlx::query("insert into wake(account_id, message_id, reason, wire_id, state, created_at) \
+                 values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - $3::interval)")
         .bind(to).bind(&m).bind(age).execute(admin).await.unwrap();
     m
 }
@@ -37,13 +39,11 @@ async fn notices(admin: &PgPool, root: &str) -> i64 {
 }
 
 async fn marked(admin: &PgPool, root: &str) -> bool {
-    sqlx::query_scalar(
-        "select stale_notified_at is not null from inbox where message_id = $1::uuid",
-    )
-    .bind(root)
-    .fetch_one(admin)
-    .await
-    .unwrap()
+    sqlx::query_scalar("select stale_notified_at is not null from wake where message_id = $1::uuid")
+        .bind(root)
+        .fetch_one(admin)
+        .await
+        .unwrap()
 }
 
 #[tokio::test]

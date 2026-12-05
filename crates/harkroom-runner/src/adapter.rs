@@ -160,6 +160,8 @@ pub enum SystemPromptDelivery {
 pub enum LastSaidRecord {
     CodexRollout,
     OpencodeExport,
+    /// pi 세션 기록(`<pi 홈>/sessions/<시각>_<세션 id>.jsonl`).
+    PiSession,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -431,7 +433,8 @@ static PI: LazyLock<HarnessAdapter> = LazyLock::new(|| HarnessAdapter {
     allows_null_session_on_first_turn: false,
     supported_mention_permissions: AUTO_READONLY,
     transcript: None,
-    last_said_record: None,
+    // 화면 답 추출이 비는 턴(끝말이 코드·경로 줄뿐)도 끝말을 옮긴다 — 세션 기록에서 읽는다.
+    last_said_record: Some(LastSaidRecord::PiSession),
     turn_end_record: None,
     file_memory_dir_under_config: None,
     account: Some(AccountAxis {

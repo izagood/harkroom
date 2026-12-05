@@ -25,6 +25,7 @@ class HarkroomTokens extends ThemeExtension<HarkroomTokens> {
     required this.surfaceHover,
     required this.field,
     required this.border,
+    required this.borderStrong,
     required this.fg,
     required this.fgMuted,
     required this.fgSubtle,
@@ -82,6 +83,10 @@ class HarkroomTokens extends ThemeExtension<HarkroomTokens> {
   final Color field;
 
   final Color border;
+
+  /// 한 단계 진한 선(데스크톱 `--app-border-strong` 과 같은 값) — 면 위에 놓인 틀(A2UI 그림·Stat·표 칸)이
+  /// 바닥에 묻히지 않게 긋는다(s310).
+  final Color borderStrong;
   final Color fg;
   /// 메타(시각·부제·읽은 채널).
   final Color fgMuted;
@@ -153,6 +158,7 @@ class HarkroomTokens extends ThemeExtension<HarkroomTokens> {
     surfaceHover: Color(0xFFE7E2DB),
     field: Color(0xFFFFFFFF),
     border: Color(0xFFE6E2DC),
+    borderStrong: Color(0xFFD3CDC4),
     fg: Color(0xFF1B1A19),
     fgMuted: Color(0xFF6B665F),
     fgSubtle: Color(0xFF8E8880),
@@ -198,6 +204,7 @@ class HarkroomTokens extends ThemeExtension<HarkroomTokens> {
     surfaceHover: Color(0xFF2E2B28),
     field: Color(0xFF262422),
     border: Color(0xFF34312E),
+    borderStrong: Color(0xFF4D4843),
     fg: Color(0xFFEBE7E2),
     fgMuted: Color(0xFF9A938B),
     fgSubtle: Color(0xFF7A746C),

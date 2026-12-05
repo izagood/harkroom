@@ -279,6 +279,9 @@ pub struct ChildEnvInput<'a> {
     /// 이 턴의 MCP 준비 표식 자리(T4c) — 있으면 `HARKROOM_MCP_READY_FILE` 로 싣는다.
     pub mcp_ready_file: Option<&'a Path>,
     pub codex_hook_spec: Option<&'a str>,
+    /// 오퍼레이터 실행 파일 — 있으면 턴 셸의 git 이 `https://github.com` 자격을 그 `git-credential` 명령에 묻게 한다
+    /// ([`add_git_credential_env`]). 턴 열쇠가 있는 턴에만, API 키 연결(lane) 턴이 아닐 때만 얹는다.
+    pub git_credential_bin: Option<&'a str>,
 }
 
 impl fmt::Debug for ChildEnvInput<'_> {
@@ -310,6 +313,7 @@ impl<'a> ChildEnvInput<'a> {
             gate_file: None,
             mcp_ready_file: None,
             codex_hook_spec: None,
+            git_credential_bin: None,
         }
     }
 }
@@ -487,11 +491,79 @@ pub fn child_env(
             _ => {}
         }
     }
+    // 턴 셸의 git 자격 — 셸 열쇠가 있어야 도우미가 오퍼레이터에 묻는다. lane 턴은 사람 자격과 떼어 둔 턴이라 얹지 않는다.
+    if let Some(bin) = input.git_credential_bin.filter(|b| !b.is_empty())
+        && input.turn_keys.is_some()
+        && input.provider_env.is_none()
+    {
+        add_git_credential_env(&mut env, bin);
+    }
     let path = harness_path(h, env.get("PATH").map(String::as_str), home);
     if !path.is_empty() {
         env.insert("PATH".into(), path);
     }
     Ok(env)
+}
+
+/// 얹은 git 설정의 첫 번호(`GIT_CONFIG_KEY_<n>`)를 적어 두는 이름 — 오퍼레이터의 `git-credential` 명령이 사람의 원래
+/// 도우미에 되물을 때 이 번호부터 [`GIT_CREDENTIAL_ENTRIES`] 줄을 걷는다(`harkroom-operator` `git_credential_cli` 와 같은 이름).
+pub const GIT_CREDENTIAL_AT_ENV: &str = "HARKROOM_GIT_CREDENTIAL_AT";
+/// 얹는 줄 수.
+pub const GIT_CREDENTIAL_ENTRIES: usize = 3;
+const GIT_CREDENTIAL_SECTION: &str = "credential.https://github.com";
+
+/// 셸의 작은따옴표 낱말 하나로.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// 턴 env 에 git 설정 세 줄을 얹는다(`GIT_CONFIG_COUNT`·`GIT_CONFIG_KEY_<n>`·`GIT_CONFIG_VALUE_<n>` — 파일을 고치지 않는다).
+///
+/// `https://github.com` 에만 건다: ① 앞서 쌓인 도우미를 비우고(빈 값) ② 오퍼레이터의 `git-credential` 하나를 넣고
+/// ③ 저장소 경로를 도우미에 넘기게 한다(`useHttpPath` — 어느 저장소인지 알아야 줄을 고른다).
+/// env 설정은 사람의 설정 파일들보다 **뒤에** 읽히므로 ①이 사람의 도우미(기기의 활성 gh 계정 토큰을 주는 것)를 이 호스트에서만
+/// 비운다. 줄이 없는 저장소는 그 명령이 이 세 줄을 걷고 사람의 원래 도우미에 되묻는다. 다른 호스트는 건드리지 않는다.
+///
+/// 이미 있던 `GIT_CONFIG_COUNT` 줄들은 그대로 두고 그 뒤에 잇는다. 부모 env 에 우리가 얹은 줄이 이미 있으면(턴 안에서 뜬
+/// 러너) 그 줄을 먼저 걷는다 — 줄이 겹쳐 쌓이지 않는다.
+pub fn add_git_credential_env(env: &mut BTreeMap<String, String>, operator_bin: &str) {
+    let count_of = |env: &BTreeMap<String, String>| {
+        env.get("GIT_CONFIG_COUNT")
+            .and_then(|c| c.parse::<usize>().ok())
+            .unwrap_or(0)
+    };
+    if let Some(at) = env
+        .remove(GIT_CREDENTIAL_AT_ENV)
+        .and_then(|a| a.parse::<usize>().ok())
+        && count_of(env) == at + GIT_CREDENTIAL_ENTRIES
+    {
+        for i in at..at + GIT_CREDENTIAL_ENTRIES {
+            env.remove(&format!("GIT_CONFIG_KEY_{i}"));
+            env.remove(&format!("GIT_CONFIG_VALUE_{i}"));
+        }
+        env.insert("GIT_CONFIG_COUNT".into(), at.to_string());
+    }
+    let at = count_of(env);
+    let entries: [(String, String); GIT_CREDENTIAL_ENTRIES] = [
+        (format!("{GIT_CREDENTIAL_SECTION}.helper"), String::new()),
+        (
+            format!("{GIT_CREDENTIAL_SECTION}.helper"),
+            format!("!{} git-credential", sh_quote(operator_bin)),
+        ),
+        (
+            format!("{GIT_CREDENTIAL_SECTION}.useHttpPath"),
+            "true".into(),
+        ),
+    ];
+    for (i, (k, v)) in entries.into_iter().enumerate() {
+        env.insert(format!("GIT_CONFIG_KEY_{}", at + i), k);
+        env.insert(format!("GIT_CONFIG_VALUE_{}", at + i), v);
+    }
+    env.insert(
+        "GIT_CONFIG_COUNT".into(),
+        (at + GIT_CREDENTIAL_ENTRIES).to_string(),
+    );
+    env.insert(GIT_CREDENTIAL_AT_ENV.into(), at.to_string());
 }
 
 #[cfg(test)]

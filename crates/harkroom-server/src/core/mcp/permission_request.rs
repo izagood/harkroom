@@ -9,7 +9,7 @@
 //! **이 묶음은 아무것도 쓰지 않는다** — TS 도 이 거절들에서는 쓰지 않는다(감사 줄 없음). 그래서 쓰기 권한 표가 없고 읽기 풀로만 답한다.
 //!
 //! - **TS 로 넘기는 것**(`None`): zod 가 받지 않을 인자 · 받아들여지는 규칙·저장소·명령
-//!   (이미 있는 grant·기다리는 요청·하루 상한·요청 줄·카드 글은 TS) · 머리가 `gh`·`git` 인 Bash 규칙(`checkGh`·`checkGitPush`) ·
+//!   (이미 있는 grant·기다리는 요청·요청 줄·카드 글은 TS) · 머리가 `gh`·`git` 인 Bash 규칙(`checkGh`·`checkGitPush`) ·
 //!   ASCII 밖 글자가 든 규칙·저장소(JS `trim`·`toLowerCase` 와 맞추지 않는다) · DB 오류.
 use super::tools::err;
 use crate::auth::Account;
@@ -111,6 +111,8 @@ enum Kind {
     Tool,
     Merge,
     Command,
+    /// MG3 — 「이 범위 안 머지」 사전 허락([`super::permission_scope`]). `repo` 를 받는다.
+    Scope,
 }
 
 #[derive(Debug, PartialEq)]
@@ -120,6 +122,7 @@ struct Args<'a> {
     command: Option<&'a str>,
     repo: Option<&'a str>,
     channel_id: &'a str,
+    thread: &'a str,
 }
 
 fn utf16_in(s: &str, min: usize, max: usize) -> bool {
@@ -145,6 +148,7 @@ fn parse(args: &Value) -> Option<Args<'_>> {
         "tool" => Kind::Tool,
         "merge" => Kind::Merge,
         "command" => Kind::Command,
+        "scope" => Kind::Scope,
         _ => return None,
     };
     let rule = opt_str(o, "rule", 1, 300)?;
@@ -158,7 +162,7 @@ fn parse(args: &Value) -> Option<Args<'_>> {
         return None;
     }
     let channel_id = o.get("channelId")?.as_str().filter(|s| is_uuid(s))?;
-    o.get("threadRootId")?.as_str().filter(|s| is_uuid(s))?;
+    let thread = o.get("threadRootId")?.as_str().filter(|s| is_uuid(s))?;
     opt_str(o, "model", 1, MODEL_ID_MAX)?;
     Some(Args {
         kind,
@@ -166,6 +170,7 @@ fn parse(args: &Value) -> Option<Args<'_>> {
         command,
         repo,
         channel_id,
+        thread,
     })
 }
 
@@ -359,7 +364,7 @@ pub async fn answer(read: &PgPool, me: &Account, args: &Value) -> Option<String>
         return Some(err("forbidden", "not a member of this dm channel"));
     }
     if (a.kind == Kind::Tool) != a.rule.is_some()
-        || (a.kind == Kind::Merge) != a.repo.is_some()
+        || matches!(a.kind, Kind::Merge | Kind::Scope) != a.repo.is_some()
         || (a.kind == Kind::Command) != a.command.is_some()
     {
         return Some(err(
@@ -378,6 +383,32 @@ pub async fn answer(read: &PgPool, me: &Account, args: &Value) -> Option<String>
     }
     match a.kind {
         Kind::Command => None,
+        // 거절은 여기서(읽기 풀), 카드는 [`accept`] 가 같은 판정을 다시 거쳐 세운다. 판정을 못 하면(읽기 칸 없음·DB 오류) 받지 않는다.
+        Kind::Scope => {
+            let repo = a.repo?;
+            if !repo.is_ascii() {
+                return Some(super::permission_scope::refusal("bad_repo"));
+            }
+            if repo_refusal(repo) == Some("org_wide") {
+                return Some(refusal("org_wide"));
+            }
+            match super::permission_scope::check(
+                read,
+                &me.id,
+                repo,
+                a.thread,
+                crate::core::msg_post::now_ms(),
+            )
+            .await
+            {
+                Some(Ok(_)) => None,
+                Some(Err(c)) => Some(super::permission_scope::refusal(c)),
+                None => Some(err(
+                    "scope_unavailable",
+                    "scope requests cannot be checked on this server right now",
+                )),
+            }
+        }
         Kind::Tool => tool_refusal(a.rule?).map(|c| err(c, rule_message(c))),
         Kind::Merge => repo_refusal(a.repo?).map(|c| match c {
             "org_wide" => err(
@@ -641,7 +672,7 @@ fn accepted_target(a: &Args<'_>) -> Result<Option<Target>, &'static str> {
             };
             Ok(Some((t.clone(), "repo.merge", t, Vec::new())))
         }
-        Kind::Command => Ok(None),
+        Kind::Command | Kind::Scope => Ok(None),
     }
 }
 
@@ -785,7 +816,7 @@ fn refusal(code: &'static str) -> String {
 }
 
 /// P6-2a — [`answer`] 가 `None`(받아들여지는 tool·merge 요청)일 때 TS `raisePermission`·`openPermissionRequest` 를 대신한다:
-/// 이미 있는 grant → `alreadyGranted` / 기다리는 요청 → `existing` / 그 밖은 하루 상한 → 요청 줄 → 감사 → 카드 글 → 잇기 → 푸시를
+/// 이미 있는 grant → `alreadyGranted` / 기다리는 요청 → `existing` / 그 밖은 요청 줄 → 감사 → 카드 글 → 잇기 → 푸시를
 /// **카드 글과 같은 tx** 로, 커밋 뒤 대체된 옛 카드 닫기(P6-2b). 위임 있는 턴이면 요청 줄에 `mandate_id`, 카드에 위임장 칩·[이 위임장 동안]
 /// 선택지(P6-2b). 대체한 옛 카드가 묶음에 담겨 있으면 새 카드를 그 묶음의 줄로 옮긴다(0-1 ④). `None`(→ TS): kind=command · ASCII 밖 · 쓰기/읽기 칸 없음 ·
 /// 글 올리기 풀 없음 · DB 오류.
@@ -807,7 +838,18 @@ pub async fn accept(
     }
     // P6-2c: kind=command 는 정확한 명령 판정 → 파일 해시 맞추기(TS `openCommandRequest` 의 앞 두 걸음).
     let mut files: Option<Vec<pcmd::MatchedFile>> = None;
-    let (target, cap, scope, warnings) = if a.kind == Kind::Command {
+    // MG3: 범위 청은 [`answer`] 와 같은 판정을 다시 거친다(그 사이 자동 진행이 꺼졌을 수 있다). 값은 계획판 행에서만 온다.
+    let scope_ready = if a.kind == Kind::Scope {
+        match super::permission_scope::check(read, &me.id, a.repo?, a.thread, now_ms()).await? {
+            Ok(r) => Some(r),
+            Err(c) => return Some(super::permission_scope::refusal(c)),
+        }
+    } else {
+        None
+    };
+    let (target, cap, scope, warnings) = if let Some(r) = &scope_ready {
+        (r.scope.clone(), "", String::new(), Vec::new())
+    } else if a.kind == Kind::Command {
         match accepted_command(a.command?, command_files) {
             Ok(Some((cmd, w, f))) => {
                 files = Some(f);
@@ -858,7 +900,8 @@ pub async fn accept(
     let now = now_ms();
     let (now_iso, expires_iso) = (iso_ms(now), iso_ms(now + pc::PERMISSION_REQUEST_TTL_MS));
     // W4(P6-2b): 요청을 낸 턴의 위임 — 그 원인으로 받은 살아 있는 턴 임대의 것(TS `mandateForAgentPost`). 오퍼레이터를 거치지 않은 부름이면 없다.
-    let mandate: Option<String> = match cause.filter(|_| operator) {
+    // 범위 청의 줄은 누를 때 계획판의 자동 진행 위임장에 선다 — 요청 줄·카드에는 턴의 위임을 싣지 않는다.
+    let mandate: Option<String> = match cause.filter(|_| operator && scope_ready.is_none()) {
         Some(c) => {
             let mut conn = st.write.acquire().await.ok()?;
             crate::core::cause_link::mandate_for_agent_post(&mut conn, &me.id, c, now, iso_ms)
@@ -868,7 +911,9 @@ pub async fn accept(
         None => None,
     };
     let thread = args.get("threadRootId")?.as_str()?;
-    let live: Option<Option<i64>> = if files.is_some() {
+    let live: Option<Option<i64>> = if scope_ready.is_some() {
+        None
+    } else if files.is_some() {
         sqlx::query_scalar(COMMAND_LIVE_SQL)
             .bind(&me.id)
             .bind(a.channel_id)
@@ -900,6 +945,7 @@ pub async fn accept(
         Kind::Tool => "tool",
         Kind::Merge => "merge",
         Kind::Command => "command",
+        Kind::Scope => "scope",
     };
     let pending: Option<(String, Option<String>)> = sqlx::query_as(PENDING_SQL)
         .bind(&me.id)
@@ -922,8 +968,22 @@ pub async fn accept(
         Some(m) => Some((m, card_mandate_meta(read, m, a.channel_id).await?)),
         None => None,
     };
-    let (card_body, meta) = match &files {
-        Some(f) => {
+    let (card_body, meta) = match (&scope_ready, &files) {
+        (Some(r), _) => {
+            use super::permission_scope as ps;
+            let pr_meta = ps::request_meta(
+                &me.id,
+                owner.as_deref(),
+                r,
+                thread,
+                reason,
+                &now_iso,
+                &expires_iso,
+            );
+            let body = ps::card_body(&format!("@{}", me.handle), r, reason);
+            (body, ps::card_meta(pr_meta))
+        }
+        (None, Some(f)) => {
             let pr_meta = command_request_meta(
                 &me.id,
                 owner.as_deref(),
@@ -950,7 +1010,7 @@ pub async fn accept(
             }
             (body, m)
         }
-        None => {
+        (None, None) => {
             let pr_meta = pc::plain_request_meta(
                 kind,
                 &me.id,
@@ -1026,7 +1086,7 @@ pub async fn accept(
     )))
 }
 
-/// 요청 줄(하루 상한 → insert → supersede → 감사) → meta 의 requestId → 잇기 → 푸시를 카드 글과 같은 tx 에서(머지 거절 카드와 같은 꼴).
+/// 요청 줄(insert → supersede → 감사) → meta 의 requestId → 잇기 → 푸시를 카드 글과 같은 tx 에서(머지 거절 카드와 같은 꼴).
 #[derive(Debug)]
 struct RequestHook<'a> {
     req: crate::core::permission_card::NewRequest<'a>,
@@ -1045,14 +1105,10 @@ impl crate::core::msg_post::BeforeCommit for RequestHook<'_> {
         message_id: &'b str,
         notified: &'b std::collections::HashSet<String>,
     ) -> crate::core::msg_post::BeforeCommitFuture<'b> {
-        use super::message_ask::{DENIAL_CARD_PATCH_SQL, denial_hook_outcome, denial_needs_push};
+        use super::message_ask::{DENIAL_CARD_PATCH_SQL, denial_needs_push};
         use crate::core::permission_card as pc;
         Box::pin(async move {
-            let opened = pc::open_request(tx, &self.req).await?;
-            let request_id = match denial_hook_outcome(opened) {
-                Ok(id) => id,
-                Err(rej) => return Ok(Some(rej)),
-            };
+            let request_id = pc::open_request(tx, &self.req).await?;
             if let Some(d) = &self.file_digests {
                 sqlx::query(COMMAND_DIGESTS_SQL)
                     .bind(&request_id)

@@ -17,7 +17,8 @@ export type SystemLineShape = 'record' | 'response';
 
 // runner: 러너 알림 줄(앞 턴 대기·임대 잃음·조종 대기, 2026-11-02) — 누구의 요청에 대한 응답이 아니라 사람 멘션의 상태다.
 // plan: 계획판 「이제 시작 가능」 줄(P6) — 누구의 요청에 대한 응답이 아니라 계획 상태의 기록이다.
-const RECORD_KEY = /^system\.(member|threadModel|threadCredential|runner|plan)\./;
+// credFailover: 실행 자격 넘김 줄(R2b) — 그 턴이 다른 자격으로 돌았다는 기록이다.
+const RECORD_KEY = /^system\.(member|threadModel|threadCredential|credFailover|runner|plan|uiCheck)\./;
 
 export function systemLineShape(message: Pick<MessageRow, 'kind' | 'meta'>): SystemLineShape | null {
   if (message.kind !== 'system') return null;
@@ -38,8 +39,9 @@ export function systemRecordIcon(message: Pick<MessageRow, 'meta'>): string {
   if (key.startsWith('system.member.added')) return '＋';
   if (key.startsWith('system.member.')) return '−';
   if (key.startsWith('system.threadModel.') || key.startsWith('system.threadCredential.')) return '⚙';
-  if (key === 'system.runner.fenced') return '↪';
+  if (key === 'system.runner.fenced' || key.startsWith('system.credFailover.')) return '↪';
   if (key.startsWith('system.plan.')) return '▶';
+  if (key.startsWith('system.uiCheck.')) return '☑';
   if (key.startsWith('system.runner.')) return '⏳';
   return '•';
 }

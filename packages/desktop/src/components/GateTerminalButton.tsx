@@ -87,15 +87,19 @@ export function useGateTerminalTarget(poolRank: number | undefined, accountRank:
       const snapshot = agentIsLocal ? await listClaudeAccounts().catch(() => null) : null;
       // 문구용 오퍼레이터 이름 — 여기서만 쓰고, 못 읽으면 이름 없는 문구로 물러선다.
       let operatorName: string | null = null;
-      if (agentIsLocal === false) {
-        const agents = await Promise.resolve().then(() => getController().listAgents()).catch(() => null);
-        const opId = agents?.find((a) => a.id === agentId)?.assignment?.operatorId ?? null;
-        if (opId) operatorName = operatorNameOf((await Promise.resolve().then(() => getController().operators()).catch(() => null))?.find((o) => o.id === opId)) ?? null;
-      }
+      if (agentIsLocal === false) operatorName = await agentOperatorName(agentId);
       if (!alive) return;
       setTarget(resolveGateTerminalTarget({ poolRank, accountRank, agentId, hasLocalSurface, agentIsLocal, operatorName, snapshot, localPool }));
     })();
     return () => { alive = false; };
   }, [poolRank, accountRank, agentId]);
   return target;
+}
+
+/** 그 에이전트가 배정된 오퍼레이터 이름(문구용). 못 읽으면 `null`. */
+async function agentOperatorName(agentId: string): Promise<string | null> {
+  const agents = await Promise.resolve().then(() => getController().listAgents()).catch(() => null);
+  const opId = agents?.find((a) => a.id === agentId)?.assignment?.operatorId ?? null;
+  if (!opId) return null;
+  return operatorNameOf((await Promise.resolve().then(() => getController().operators()).catch(() => null))?.find((o) => o.id === opId)) ?? null;
 }

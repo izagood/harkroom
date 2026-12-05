@@ -20,6 +20,8 @@ pub const AGENT_MEMORY_AUDIT_READ_PRIVILEGES: &[(&str, &str)] = &[
     ("account", "SELECT"),
     ("agent_config", "SELECT"),
     ("agent_memory", "SELECT"),
+    // `movedTo` — merge 기록을 따라간다. 검수 표(`nearDuplicates`)는 선택이라 여기 없다(못 읽으면 빈 목록).
+    ("agent_memory_revision", "SELECT"),
 ];
 
 /// TS `AUDIT_HUMAN_LIST_CAP = MAX_MEMORY_ITEMS_PER_ACCOUNT`.

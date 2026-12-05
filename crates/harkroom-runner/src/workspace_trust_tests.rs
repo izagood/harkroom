@@ -557,3 +557,55 @@ fn prepare_gates_refuse_root_and_home_links() {
     }
     let _ = fs::remove_dir_all(&d);
 }
+
+/// 실측 꼴(2026-12-04): 러너가 신뢰를 적은 직후 같은 계정의 다른 쓰기(다른 턴의 러너·그 계정의 claude)가 파일을 통째로 다시 써
+/// 이 턴의 칸이 사라졌다 → claude 가 폴더 신뢰 확인창에 섰다. 적은 뒤 다시 읽어 칸이 없으면 다시 적는다.
+#[test]
+fn claude_trust_rewrites_when_another_writer_drops_it() {
+    let d = tmp("claude-lost");
+    let p = d.join(".claude.json");
+    fs::write(
+        &p,
+        r#"{"projects":{"/w/other":{"hasTrustDialogAccepted":true}},"n":1}"#,
+    )
+    .unwrap();
+    let mut clobbers = 0;
+    trust_for_claude_with("/w/a", &p, |path| {
+        if clobbers == 0 {
+            // 이 턴을 모르는 쓰기가 옛 내용으로 덮는다(크기가 달라 다음 읽기가 새 내용을 본다).
+            fs::write(
+                path,
+                r#"{"projects":{"/w/other":{"hasTrustDialogAccepted":true}},"n":22}"#,
+            )
+            .unwrap();
+        }
+        clobbers += 1;
+    })
+    .unwrap();
+    assert_eq!(clobbers, 2, "덮인 뒤 한 번 더 적었다");
+    let v = json(&p);
+    assert_eq!(v["projects"]["/w/a"]["hasTrustDialogAccepted"], true);
+    assert_eq!(v["projects"]["/w/other"]["hasTrustDialogAccepted"], true);
+    assert_eq!(v["n"], 22, "덮은 쪽의 다른 상태는 남는다");
+    assert_eq!(
+        fs::read_dir(&d).unwrap().count(),
+        1,
+        "임시 파일이 남지 않는다"
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// 계정 폴더의 신뢰는 제자리 덮어쓰기(truncate)를 하지 않는다 — 같은 파일을 읽는 다른 턴이 반쯤 쓴 파일을 보지 않게
+/// 임시 파일 → rename 으로 바꾼다(inode 가 바뀐다).
+#[test]
+fn claude_trust_replaces_the_file_atomically() {
+    use std::os::unix::fs::MetadataExt;
+    let d = tmp("claude-atomic");
+    let p = d.join(".claude.json");
+    fs::write(&p, r#"{"projects":{}}"#).unwrap();
+    let before = fs::metadata(&p).unwrap().ino();
+    trust_for_claude("/w/a", &p).unwrap();
+    assert_ne!(fs::metadata(&p).unwrap().ino(), before);
+    assert_eq!(json(&p)["projects"]["/w/a"]["hasTrustDialogAccepted"], true);
+    let _ = fs::remove_dir_all(&d);
+}

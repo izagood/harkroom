@@ -133,8 +133,8 @@ async fn item(pool: &PgPool, d: &str) -> (Option<String>, Option<String>, i32) {
 /// 위임자의 그 스레드 inbox — (글 id, 까닭) 을 글 순서로.
 async fn inbox(pool: &PgPool, who: &str, root: &str) -> Vec<(String, String)> {
     sqlx::query_as(
-        "select x.message_id::text, x.reason from inbox x join message m on m.id = x.message_id \
-          where x.account_id = $1::uuid and m.thread_root_id = $2::uuid order by m.seq",
+        "select x.message_id::text, x.reason from wake x join message m on m.id = x.message_id \
+          where x.account_id = $1::uuid and x.state <> 'canceled' and m.thread_root_id = $2::uuid order by m.seq",
     )
     .bind(who)
     .bind(root)
@@ -163,7 +163,6 @@ async fn late_report_on_a_closed_delegation_reaches_the_delegator_once() {
     // 스위치는 처음 읽힐 때 한 번만 읽힌다 — 이 바이너리의 시험은 이것 하나다.
     unsafe {
         std::env::set_var("HARKROOM_DELEGATION_V2", "on");
-        std::env::set_var("HARKROOM_DELEGATION_IMPLICIT", "off");
         std::env::set_var("HARKROOM_LATE_REPORT_NOTIFY", "on");
     }
     let pool = PgPool::connect(&url).await.unwrap();

@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'keychain.dart';
+
 /// 계획판에서 **사람이 직접** 접거나 편 그룹 — `{스레드 id: {그룹 id: 접힘}}`. **이 기기에만** 둔다(커뮤니티마다 따로).
 ///
 /// 키체인에 두는 이유는 [RecentSearchStore] 와 같다 — 이 앱에는 다른 기기 저장소가 없고 의존성을 하나 더 들이지 않는다.
@@ -39,7 +41,7 @@ Map<String, Map<String, bool>> parsePlanFolds(Object? v) {
 class KeychainPlanFoldStore extends PlanFoldStore {
   KeychainPlanFoldStore();
 
-  static const _options = IOSOptions(accessibility: KeychainAccessibility.first_unlock);
+  static const _options = harkroomKeychainOptions;
   final _storage = const FlutterSecureStorage();
 
   String _key(String communityKey) => 'harkroom.plan.folds.$communityKey';
@@ -47,6 +49,7 @@ class KeychainPlanFoldStore extends PlanFoldStore {
   @override
   Future<Map<String, Map<String, bool>>> load(String communityKey) async {
     try {
+      await ensureKeychainMigrated(_storage);
       final raw = await _storage.read(key: _key(communityKey), iOptions: _options);
       return raw == null ? {} : parsePlanFolds(jsonDecode(raw));
     } on Object {
@@ -57,6 +60,7 @@ class KeychainPlanFoldStore extends PlanFoldStore {
   @override
   Future<void> save(String communityKey, Map<String, Map<String, bool>> folds) async {
     try {
+      await ensureKeychainMigrated(_storage);
       await _storage.write(key: _key(communityKey), value: jsonEncode(folds), iOptions: _options);
     } on Object {
       /* 못 쓰면 다음에 기본값으로 연다 */
@@ -66,6 +70,7 @@ class KeychainPlanFoldStore extends PlanFoldStore {
   @override
   Future<void> delete(String communityKey) async {
     try {
+      await ensureKeychainMigrated(_storage);
       await _storage.delete(key: _key(communityKey), iOptions: _options);
     } on Object {
       /* 위와 같다 */

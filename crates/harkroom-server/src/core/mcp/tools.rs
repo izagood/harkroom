@@ -42,6 +42,7 @@ pub const SERVED: &[&str] = &[
     "secret.rotate",
     "attachment.upload",
     "pr.status",
+    "review.record",
     // [`super::attachment_fetch`] — 거절·텍스트·PDF·작은 그림. 3MiB 넘는 그림 줄이기만 TS.
     "attachment.fetch",
     // S5.4 — 기다리지 않는 폴([`super::inbox_poll`]). 긴 폴·`version` 은 `writes::answer` 가 허브·쓰기 풀이 있을 때만, 임대는 TS.
@@ -182,7 +183,13 @@ pub(super) fn top_string_span(t: &str, key: &str) -> Option<(usize, usize)> {
 
 /// `message.read` — TS `listMessages` → `denormalizeBodies`(본문의 `<@…>` 를 지금 이름으로) → `markSystemLines`.
 /// `message.read` 인자 넷(`channelId`·`since`·`limit`·`threadRootId`).
-type ReadArgs = (String, Option<i64>, Option<i64>, Option<String>);
+type ReadArgs = (
+    String,
+    Option<i64>,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+);
 
 /// zod `z.string().uuid()`(필수면 `required`) — `Err` 는 zod 문구.
 fn zod_uuid(
@@ -249,6 +256,7 @@ fn read_args(args: &Value) -> Result<ReadArgs, Option<String>> {
     let since = zod_int(o, "since", 0, None);
     let limit = zod_int(o, "limit", 1, Some(500));
     let thread = zod_uuid(o, "threadRootId", false);
+    let turn = zod_uuid(o, "turnId", false);
     let mut issues: Vec<(&str, String)> = Vec::new();
     if let Err(m) = &channel {
         issues.push(("channelId", m.clone()));
@@ -261,17 +269,22 @@ fn read_args(args: &Value) -> Result<ReadArgs, Option<String>> {
     if let Err(m) = &thread {
         issues.push(("threadRootId", m.clone()));
     }
+    if let Err(m) = &turn {
+        issues.push(("turnId", m.clone()));
+    }
     if !issues.is_empty() {
         return Err(Some(super::note::sdk_invalid("message.read", &issues)));
     }
-    match (channel, since, limit, thread) {
-        (Ok(Some(c)), Ok(Ok(since)), Ok(Ok(limit)), Ok(thread)) => Ok((c, since, limit, thread)),
+    match (channel, since, limit, thread, turn) {
+        (Ok(Some(c)), Ok(Ok(since)), Ok(Ok(limit)), Ok(thread), Ok(turn)) => {
+            Ok((c, since, limit, thread, turn))
+        }
         _ => Err(None),
     }
 }
 
 async fn message_read(pool: &PgPool, me: &Account, args: &Value) -> Option<String> {
-    let (channel, since, limit, thread) = match read_args(args) {
+    let (channel, since, limit, thread, turn) = match read_args(args) {
         Ok(a) => a,
         Err(r) => return r,
     };
@@ -282,13 +295,19 @@ async fn message_read(pool: &PgPool, me: &Account, args: &Value) -> Option<Strin
     {
         return Some(err("forbidden", "not a member of this dm channel"));
     }
-    let mut rows: Vec<String> =
-        crate::core::msg_list::rows_for_mcp(pool, channel, since, limit, thread)
-            .await
-            .ok()?
-            .iter()
-            .map(|r| minify(r))
-            .collect();
+    let mut rows: Vec<String> = crate::core::msg_list::rows_for_mcp(
+        pool,
+        channel,
+        since,
+        limit,
+        thread,
+        turn.as_deref().map(|t| (me.id.as_str(), t)),
+    )
+    .await
+    .ok()?
+    .iter()
+    .map(|r| minify(r))
+    .collect();
     // 체크 목록 ✓ 상태 — Checklist 가 든 글에만 `uiState`(계정 id 만)를 붙인다. 스위치가 꺼져 있으면 아무것도 하지 않는다.
     if crate::core::ui_check::switch_on()
         && rows.iter().any(|r| r.contains("\"Checklist\""))
@@ -481,7 +500,9 @@ pub async fn answer(
         "attachment.fetch" => super::attachment_fetch::answer(pool, me, args).await,
         "grant.list" => super::reads4::answer(pool, me, tool, args).await,
         "secret.mount" | "secret.generate" | "secret.import" | "secret.rotate"
-        | "attachment.upload" | "pr.status" => super::operator_only::answer(tool, args),
+        | "attachment.upload" | "pr.status" | "review.record" => {
+            super::operator_only::answer(tool, args)
+        }
         "workitem.list" | "automation.list" => {
             super::reads3::answer(pool, me, tool, args, cause).await
         }
@@ -588,13 +609,28 @@ mod tests {
         };
         assert_eq!(
             ok(json!({"channelId": C})),
-            (C.to_owned(), None, None, None)
+            (C.to_owned(), None, None, None, None)
         );
         assert_eq!(
             ok(
                 json!({"channelId": C, "since": 59958, "limit": 500, "threadRootId": C, "extra": 1})
             ),
-            (C.to_owned(), Some(59958), Some(500), Some(C.to_owned()))
+            (
+                C.to_owned(),
+                Some(59958),
+                Some(500),
+                Some(C.to_owned()),
+                None
+            )
+        );
+        // 러너의 턴 뒤 발화 확인 — `turnId` 는 uuid 꼴만 받는다.
+        assert_eq!(
+            ok(json!({"channelId": C, "turnId": C})).4,
+            Some(C.to_owned())
+        );
+        assert_eq!(
+            bad(json!({"channelId": C, "turnId": "t1"})),
+            "Invalid uuid at turnId"
         );
         // JSON 의 59958.0 은 JS 에서 정수 — zod 가 받는다.
         assert_eq!(ok(json!({"channelId": C, "since": 59958.0})).1, Some(59958));

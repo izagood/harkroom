@@ -72,6 +72,7 @@ fn def(id: &str, scope: CredentialScope, owner: Option<&str>) -> AgentDefinition
         credential_scope: scope,
         owner_account_id: owner.map(str::to_string),
         mcp_servers: vec![],
+        runner_pool: false,
     }
 }
 
@@ -470,4 +471,29 @@ fn assign_synced_drops_assignments_missing_after_reconnect() {
         &some,
     );
     assert!(frames.is_assigned("gone"));
+}
+
+#[test]
+fn server_pool_mark_turns_the_pool_on_but_never_off() {
+    // MO5: 허용으로만 온 추가 기기(서버 표지 runnerPool)는 풀로 돈다. 표지가 없으면 로컬 설정을 따른다.
+    let (_f, frames, _sent) = setup();
+    let plain = |_: &str| Some(LocalAgent::default());
+    let mut d = def("a1", CredentialScope::Community, None);
+    d.runner_pool = true;
+    frames.on_frame(&assign(d), &plain);
+    frames.on_frame(&assign(def("a2", CredentialScope::Community, None)), &plain);
+    let pooled = |_: &str| {
+        Some(LocalAgent {
+            pool: true,
+            ..LocalAgent::default()
+        })
+    };
+    frames.on_frame(
+        &assign(def("a3", CredentialScope::Community, None)),
+        &pooled,
+    );
+    assert!(frames.flush(WAIT));
+    assert!(frames.is_pool("a1"));
+    assert!(!frames.is_pool("a2"));
+    assert!(frames.is_pool("a3"));
 }

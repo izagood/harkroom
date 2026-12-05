@@ -48,6 +48,7 @@ const OPERATOR_TYPES: &[&str] = &[
     "work.renew",
     "work.release",
     "work.pull",
+    "account.pools",
 ];
 const SERVER_TYPES: &[&str] = &[
     "assign",
@@ -87,6 +88,7 @@ const NO_RUNNER_ID: &[&str] = &[
     "work.renewed",
     "work.pull",
     "work.pulled",
+    "account.pools",
     "assign",
     "unassign",
     "assign.synced",
@@ -1222,6 +1224,11 @@ mod tests {
         assert!(parse_operator_frame("not json").is_none());
         assert!(parse_operator_frame("[]").is_none());
         assert!(parse_operator_frame(r#"{"type":"nope"}"#).is_none());
+        // 풀 이름 다시 올림(CR4) — 러너 밖의 말이다.
+        assert!(
+            parse_operator_frame(r#"{"type":"account.pools","accountPools":{"codex":[]}}"#)
+                .is_some()
+        );
         assert!(parse_operator_frame(r#"{"type":"pty.output"}"#).is_none());
         assert!(parse_operator_frame(r#"{"type":"pty.output","runnerId":"r"}"#).is_some());
         assert!(parse_operator_frame(r#"{"type":"status"}"#).is_some());

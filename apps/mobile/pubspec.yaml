@@ -59,6 +59,10 @@ dependencies:
   a2ui_flutter: 0.5.0
   a2ui_core: 0.9.0
   json_schema_builder: 0.1.7
+  # v9 Video·AudioPlayer(첨부 받기 길 + 로그인 헤더, 누른 뒤에만 받는다)와 Icon svgPath. 둘 다 a2ui_flutter 가 이미 끌어오는
+  # 판(잠금 파일과 같은 판)을 직접 쓴다 — 새 네이티브 플러그인은 늘지 않는다.
+  video_player: 2.14.1
+  path_parsing: 1.1.0
 
 dev_dependencies:
   flutter_test:

@@ -85,7 +85,7 @@ fn sql() -> &'static Sql {
             "select human_ask::text, failure::text, denied_mention::text, agent_wait::text, open_wake::text, \
                     open_report_wake::text, pending_mention::text, last::text, agent_involved, channel_id::text \
                from ({}) f",
-            crate::core::wake_source::either_if_on(
+            crate::core::wake_only::alone(
                 &g("thread_status_facts"),
                 crate::core::wake_source::FACTS_FROM,
                 " i join t ",
@@ -151,7 +151,12 @@ pub fn decide(f: &Facts, live: Option<&HashSet<String>>) -> Option<Decision> {
     if let Some(a) = &f.human_ask {
         return d("my-turn", s(a, "askerId"), s(a, "prompt"));
     }
-    if let Some(x) = &f.failure {
+    // 느린 시작(`slow_start`)은 사람 할 일이 없다 — 🚨 가 아니라 ⏳ 다(아래 기다림 자리에서 센다, 시안 v1 안 A).
+    let slow = f
+        .failure
+        .as_ref()
+        .filter(|x| x.get("slow").and_then(Value::as_bool) == Some(true));
+    if let Some(x) = f.failure.as_ref().filter(|_| slow.is_none()) {
         let gate = x.get("gate").and_then(Value::as_bool) == Some(true);
         return d(
             if gate { "my-turn" } else { "stuck" },
@@ -194,6 +199,9 @@ pub fn decide(f: &Facts, live: Option<&HashSet<String>>) -> Option<Decision> {
     }
     if let Some(w) = &f.open_report_wake {
         return d("waiting", s(w, "accountId"), s(w, "wakeAt"));
+    }
+    if let Some(x) = slow {
+        return d("waiting", s(x, "accountId"), s(x, "what"));
     }
     if let Some(p) = last_progress {
         return d("running", Some(p), None);
@@ -546,6 +554,36 @@ mod tests {
             (x.status, x.account_id.as_deref(), x.reason.as_deref()),
             ("my-turn", Some("h"), Some("q"))
         );
+    }
+
+    /// 느린 시작(`slow_start`)은 🚨 가 아니라 ⏳ 다 — 사람 할 일이 없다(시안 v1 안 A). 막힌 부름·죽은 진행·사람 물음은 그대로 이긴다.
+    #[test]
+    fn slow_start_waits_not_stuck() {
+        let mut f = Facts {
+            agent_involved: true,
+            last: Some(json!({"kind": "user", "authorId": "f", "authorIsAgent": true})),
+            failure: Some(json!({"accountId": "f", "what": "늦다", "gate": false, "slow": true})),
+            ..Facts::default()
+        };
+        let x = decide(&f, Some(&HashSet::new())).unwrap();
+        assert_eq!(
+            (x.status, x.account_id.as_deref(), x.reason.as_deref()),
+            ("waiting", Some("f"), Some("늦다"))
+        );
+        // 열린 깨움이 먼저 있으면 그 기다림이 앞선다.
+        f.open_wake = Some(json!({"accountId": "w", "wakeAt": "t"}));
+        assert_eq!(decide(&f, None).unwrap().account_id.as_deref(), Some("w"));
+        f.denied_mention = Some(json!({"authorId": "d", "targets": ["a"]}));
+        assert_eq!(decide(&f, None).unwrap().status, "stuck");
+        f.human_ask = Some(json!({"askerId": "h", "prompt": "q"}));
+        assert_eq!(decide(&f, None).unwrap().status, "my-turn");
+        // 같은 자리의 보통 실패는 여전히 🚨.
+        let g = Facts {
+            agent_involved: true,
+            failure: Some(json!({"accountId": "f", "what": "boom", "gate": false, "slow": false})),
+            ..Facts::default()
+        };
+        assert_eq!(decide(&g, None).unwrap().status, "stuck");
     }
 
     #[test]

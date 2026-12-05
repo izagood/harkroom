@@ -543,6 +543,87 @@ pub fn failed_line(
     (body, meta)
 }
 
+/// 판정 거절 줄 — 래퍼 판정(merge-checks)에서 막힌 머지도 스레드에 보이게 한다(소유자 결정 2026-12-04).
+/// 판정을 지나 gh 에서 실패한 줄([`failed_line`])과 같은 꼴이고, 머지 결과 `denied` 로 가른다.
+pub fn denied_line(
+    repo: &str,
+    number: i64,
+    head_sha: &str,
+    code: &str,
+) -> (String, Map<String, Value>) {
+    let head: String = head_sha.chars().take(9).collect();
+    let code = super::api_results::js_slice(code, 64);
+    let body = format!("⛔ {repo}#{number} 머지 거절 · head {head} · {code} (래퍼 판정)");
+    let mut merge = Map::new();
+    merge.insert("repo".into(), json!(repo));
+    merge.insert("number".into(), json!(number));
+    merge.insert("headSha".into(), json!(head_sha));
+    merge.insert("result".into(), json!("denied"));
+    merge.insert("code".into(), json!(code));
+    let mut meta = Map::new();
+    meta.insert("merge".into(), Value::Object(merge));
+    meta.insert(
+        "i18n".into(),
+        json!({ "key": "system.merge.denied", "args": {
+            "repo": super::api_results::js_slice(repo, 200), "number": number, "head": head, "code": code } }),
+    );
+    (body, meta)
+}
+
+/// 같은 스레드·PR·head·코드의 판정 거절 줄이 이미 있는가 — 래퍼를 되풀이해 불러도 줄은 하나만 선다.
+const DENIED_LINE_EXISTS_SQL: &str = "select exists (select 1 from message \
+      where channel_id = $1::uuid and thread_root_id = $2::uuid and kind = 'system' and deleted_at is null \
+        and meta->'merge'->>'result' = 'denied' and meta->'merge'->>'repo' = $3 \
+        and meta->'merge'->>'number' = $4 and meta->'merge'->>'headSha' = $5 and meta->'merge'->>'code' = $6)";
+
+/// 판정 거절 줄을 그 스레드에 세운다(에이전트 이름의 시스템 줄, 머지 결과 줄과 같은 길).
+#[allow(clippy::too_many_arguments)]
+async fn post_denied_line(
+    st: &super::msg_post::PostState,
+    agent: &str,
+    channel: &str,
+    root: &str,
+    repo: &str,
+    number: i64,
+    head_sha: &str,
+    code: &str,
+) -> sqlx::Result<()> {
+    use super::msg_post::{Origin, PostBody, channel_is_dm, post_in_tx};
+    let w = &st.write;
+    let exists: bool = sqlx::query_scalar(DENIED_LINE_EXISTS_SQL)
+        .bind(channel)
+        .bind(root)
+        .bind(repo)
+        .bind(number.to_string())
+        .bind(head_sha)
+        .bind(code)
+        .fetch_one(w)
+        .await?;
+    if exists {
+        return Ok(());
+    }
+    let (body, meta) = denied_line(repo, number, head_sha, code);
+    let audience = super::audience::audience_for(w, channel).await?.to_json();
+    let is_dm = channel_is_dm(w, channel).await?;
+    let input = PostBody {
+        body,
+        attachment_ids: Vec::new(),
+        thread_root: Some(root.to_owned()),
+        also_in_channel: false,
+    };
+    let origin = Origin {
+        ui: None,
+        meta,
+        system: true,
+        ..Origin::default()
+    };
+    post_in_tx(
+        st, channel, agent, true, &input, None, &audience, is_dm, &origin,
+    )
+    .await?;
+    Ok(())
+}
+
 /// `queued` 보고에서 감시를 누가 거는가. 스위치를 모르거나(값 없음) 켜졌는데 감시 쓰기 풀이 없으면 TS(`Err(())`),
 /// 꺼졌으면 감시 없이 줄·감사뿐(`Ok(None)`), 켜졌고 풀이 있으면 그 풀로 Rust 가 건다(`Ok(Some)`).
 fn queued_watch_pool(
@@ -611,15 +692,12 @@ const CI_OBSOLETE_SQL: &str = "update merge_denial set obsoleted_at = $7::timest
         and used_at is null and obsoleted_at is null \
         and (reason = 'ci_not_green') = true";
 
-const CI_RECENT_SQL: &str = "select count(*)::int from merge_denial where agent_id = $1::uuid \
-      and created_at > $2::timestamptz - interval '24 hours'";
-
 const CI_INSERT_SQL: &str = "insert into merge_denial (agent_id, scope, pr_number, head_sha, channel_id, thread_root_id, lease_id, expires_at, reason, failed_checks) \
      values ($1::uuid, $2, $3::bigint, $4, $5::uuid, $6::uuid, $7::uuid, $8::timestamptz + interval '24 hours', 'ci_not_green', $9) returning id::text";
 
-/// TS `MERGE_DENIAL_DAILY_CAP`.
-const MERGE_DENIAL_DAILY_CAP: i32 = 20;
-
+/// 거절 기록에는 하루 상한이 없다(소유자 결정 2026-12-04, 「상한을 아예 없애」). 상한이 차면 카드용 `denialId` 없이
+/// 거절만 나가 에이전트가 까닭을 지어냈다. 같은 PR·head·사유는 다시 쓰고(`*_REUSE_SQL`) 다른 head 는 버리므로
+/// 살아 있는 행은 (스레드·PR·사유)마다 하나다.
 #[allow(clippy::too_many_arguments)]
 async fn record_ci_denial(
     w: &sqlx::PgPool,
@@ -632,7 +710,7 @@ async fn record_ci_denial(
     head_sha: &str,
     checks: &[String],
     now: &str,
-) -> sqlx::Result<Option<String>> {
+) -> sqlx::Result<String> {
     let reused: Option<String> = sqlx::query_scalar(CI_REUSE_SQL)
         .bind(agent)
         .bind(scope)
@@ -645,8 +723,8 @@ async fn record_ci_denial(
         .bind(checks)
         .fetch_optional(w)
         .await?;
-    if reused.is_some() {
-        return Ok(reused);
+    if let Some(id) = reused {
+        return Ok(id);
     }
     sqlx::query(CI_OBSOLETE_SQL)
         .bind(agent)
@@ -658,14 +736,6 @@ async fn record_ci_denial(
         .bind(now)
         .execute(w)
         .await?;
-    let recent: i32 = sqlx::query_scalar(CI_RECENT_SQL)
-        .bind(agent)
-        .bind(now)
-        .fetch_one(w)
-        .await?;
-    if recent >= MERGE_DENIAL_DAILY_CAP {
-        return Ok(None);
-    }
     let id: String = sqlx::query_scalar(CI_INSERT_SQL)
         .bind(agent)
         .bind(scope)
@@ -678,7 +748,7 @@ async fn record_ci_denial(
         .bind(checks)
         .fetch_one(w)
         .await?;
-    Ok(Some(id))
+    Ok(id)
 }
 
 const GH_CARD_SQL: &str = "update message m \
@@ -956,19 +1026,21 @@ async fn report_failed(
         .then(|| sanitize_check_names(o.get("ciRefusal").and_then(|c| c.get("checks"))));
     let mut denial_id = None;
     if let Some(checks) = &ci_checks {
-        denial_id = record_ci_denial(
-            w,
-            agent,
-            &scope,
-            &channel,
-            &thread_root,
-            &lease_id,
-            number,
-            &head_sha,
-            checks,
-            &now,
-        )
-        .await?;
+        denial_id = Some(
+            record_ci_denial(
+                w,
+                agent,
+                &scope,
+                &channel,
+                &thread_root,
+                &lease_id,
+                number,
+                &head_sha,
+                checks,
+                &now,
+            )
+            .await?,
+        );
         let c = &o["ciRefusal"];
         detail["ciRefusal"] = json!({
             "code": c.get("code").cloned().unwrap_or(Value::Null),
@@ -1481,9 +1553,10 @@ const CARD_OBSOLETE_SQL: &str = "update merge_denial set obsoleted_at = $7::time
 const CARD_INSERT_SQL: &str = "insert into merge_denial (agent_id, scope, pr_number, head_sha, channel_id, thread_root_id, lease_id, expires_at, reason) \
      values ($1::uuid, $2, $3::bigint, $4, $5::uuid, $6::uuid, $7::uuid, $8::timestamptz + interval '24 hours', $9) returning id::text";
 
-/// TS `denyWithCard` 의 기록 부분(감사는 부른 쪽이 먼저 적는다). 하루 상한을 넘으면 `None`(거절은 그대로, 카드만 없다).
+/// TS `denyWithCard` 의 기록 부분(감사는 부른 쪽이 먼저 적는다). 하루 상한이 없으므로 언제나 기록 id 를 돌려준다.
+#[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
-async fn record_card_denial(
+pub async fn record_card_denial(
     w: &sqlx::PgPool,
     agent: &str,
     scope: &str,
@@ -1494,7 +1567,7 @@ async fn record_card_denial(
     head_sha: &str,
     code: &str,
     now: &str,
-) -> sqlx::Result<Option<String>> {
+) -> sqlx::Result<String> {
     let reused: Option<String> = sqlx::query_scalar(CARD_REUSE_SQL)
         .bind(agent)
         .bind(scope)
@@ -1507,8 +1580,8 @@ async fn record_card_denial(
         .bind(code)
         .fetch_optional(w)
         .await?;
-    if reused.is_some() {
-        return Ok(reused);
+    if let Some(id) = reused {
+        return Ok(id);
     }
     sqlx::query(CARD_OBSOLETE_SQL)
         .bind(agent)
@@ -1520,14 +1593,6 @@ async fn record_card_denial(
         .bind(now)
         .execute(w)
         .await?;
-    let recent: i32 = sqlx::query_scalar(CI_RECENT_SQL)
-        .bind(agent)
-        .bind(now)
-        .fetch_one(w)
-        .await?;
-    if recent >= MERGE_DENIAL_DAILY_CAP {
-        return Ok(None);
-    }
     let id: String = sqlx::query_scalar(CARD_INSERT_SQL)
         .bind(agent)
         .bind(scope)
@@ -1540,7 +1605,7 @@ async fn record_card_denial(
         .bind(code)
         .fetch_one(w)
         .await?;
-    Ok(Some(id))
+    Ok(id)
 }
 
 /// TS 라우트의 거절 응답 — `denialId` 는 있을 때만.
@@ -1771,6 +1836,7 @@ fn merge_action(o: &Value) -> super::mandate_line_match::MergeAction<'_> {
 #[allow(clippy::too_many_arguments)]
 async fn check_by_mandate(
     pool: &sqlx::PgPool,
+    post: Option<&super::msg_post::PostState>,
     agent: &str,
     operator: &str,
     o: &Value,
@@ -1811,6 +1877,7 @@ async fn check_by_mandate(
     let Some(line) = line else {
         return not_granted_code(
             pool,
+            post,
             agent,
             operator,
             o,
@@ -2017,43 +2084,18 @@ pub fn chain_followup_wake_sql() -> &'static str {
     S.get_or_init(|| super::wake_cause::swap(CHAIN_FOLLOWUP_SQL, super::wake_cause::BARE_SWAPS))
 }
 
-/// 그 원인 글이 이 에이전트를 후속 보고로 깨웠나 — `wake` 면 깨움 행에서 읽는다.
+/// 그 원인 글이 이 에이전트를 후속 보고로 깨웠나 — 깨움 행에서 읽는다.
 pub async fn chain_followup(
     pool: &sqlx::PgPool,
-    wake: bool,
     agent: &str,
     cause: Option<&str>,
 ) -> sqlx::Result<bool> {
-    let text = if wake {
-        chain_followup_wake_sql()
-    } else {
-        CHAIN_FOLLOWUP_SQL
-    };
-    let hit: Option<i32> = sqlx::query_scalar(text)
+    let hit: Option<i32> = sqlx::query_scalar(chain_followup_wake_sql())
         .bind(agent)
         .bind(cause)
         .fetch_optional(pool)
         .await?;
     Ok(hit.is_some())
-}
-
-/// 스위치([`super::wake_cause::mode`])대로 [`chain_followup`] 을 읽는다. `shadow` 면 답은 inbox 문장이고 갈릴 때만 적는다.
-async fn chain_followup_checked(
-    pool: &sqlx::PgPool,
-    agent: &str,
-    cause: Option<&str>,
-) -> sqlx::Result<bool> {
-    use super::wake_cause::{self, Switch};
-    let mode = wake_cause::mode();
-    let hit = chain_followup(pool, mode == Switch::On, agent, cause).await?;
-    if let (Switch::Shadow, Some(c)) = (mode, cause) {
-        let same = chain_followup(pool, true, agent, cause)
-            .await
-            .ok()
-            .map(|o| o == hit);
-        wake_cause::note("chain_followup", agent, c, same, json!(["followup"]));
-    }
-    Ok(hit)
 }
 
 /// TS `causeChainRoot` 의 재귀 문장($3 은 지금, 7일은 [`CAUSE_CHAIN_ROOT_MAX_AGE_MS`]).
@@ -2113,7 +2155,7 @@ async fn cause_chain_root(
     cause: Option<&str>,
     now: &str,
 ) -> sqlx::Result<Option<(String, Vec<String>)>> {
-    if chain_followup_checked(pool, agent, cause).await? {
+    if chain_followup(pool, agent, cause).await? {
         return Ok(None);
     }
     let r: Option<(String, Vec<String>)> = sqlx::query_as(cause_chain_sql())
@@ -2191,7 +2233,7 @@ async fn checks_allow(
     }
     if enforced {
         return check_by_mandate(
-            pool, agent, operator, o, lease, &scope, number, channel, root, now,
+            pool, approve, agent, operator, o, lease, &scope, number, channel, root, now,
         )
         .await
         .map(Some);
@@ -2220,7 +2262,7 @@ async fn checks_allow(
     let Some((Some(granted_by), grant_scope, granted_at, allow_agent)) = grant else {
         if card && no_grant {
             return not_granted(
-                pool, agent, operator, o, lease, &scope, number, channel, root, now,
+                pool, approve, agent, operator, o, lease, &scope, number, channel, root, now,
             )
             .await
             .map(Some);
@@ -2237,6 +2279,7 @@ async fn checks_allow(
         if chain.is_none() {
             return not_granted_code(
                 pool,
+                approve,
                 agent,
                 operator,
                 o,
@@ -2331,6 +2374,7 @@ async fn expired_denial(
 #[allow(clippy::too_many_arguments)]
 async fn not_granted(
     pool: &sqlx::PgPool,
+    line: Option<&super::msg_post::PostState>,
     agent: &str,
     operator: &str,
     o: &Value,
@@ -2343,6 +2387,7 @@ async fn not_granted(
 ) -> sqlx::Result<Response> {
     not_granted_code(
         pool,
+        line,
         agent,
         operator,
         o,
@@ -2362,6 +2407,7 @@ async fn not_granted(
 #[allow(clippy::too_many_arguments)]
 async fn not_granted_code(
     pool: &sqlx::PgPool,
+    line: Option<&super::msg_post::PostState>,
     agent: &str,
     operator: &str,
     o: &Value,
@@ -2394,18 +2440,26 @@ async fn not_granted_code(
     )
     .await;
     // `cause_not_human`·`no_mandate_line` 은 TS 가 언제나 `denyWithCard` 로 간다.
+    let head = o.get("headSha").and_then(Value::as_str).unwrap_or_default();
     let denial_id = if code != "not_granted" || lease.cause_by_human() {
-        let head = o.get("headSha").and_then(Value::as_str).unwrap_or_default();
-        record_card_denial(
-            pool, agent, scope, channel, root, &lease.id, number, head, code, now,
+        Some(
+            record_card_denial(
+                pool, agent, scope, channel, root, &lease.id, number, head, code, now,
+            )
+            .await?,
         )
-        .await?
     } else {
         None
     };
     // A1 측정 — 권한 거절 갈래. 기록만.
     super::measure::merge_denied(agent, code, Some(channel), Some(root));
     record_shadow(pool, code, agent, scope, o, lease, None, None).await;
+    // 판정 거절도 스레드에 ⛔ 줄로 보인다(소유자 결정 2026-12-04) — 카드를 세우든 못 세우든, 사람이 래퍼가 막혔다는 것을
+    // 에이전트의 말이 아니라 서버 줄로 본다. 같은 스레드·PR·head·코드는 한 줄. 실패해도 거절 응답은 그대로.
+    if let Some(st) = line {
+        let repo = scope.strip_prefix("repo:").unwrap_or(scope);
+        let _ = post_denied_line(st, agent, channel, root, repo, number, head, code).await;
+    }
     Ok((
         StatusCode::FORBIDDEN,
         [
@@ -3061,6 +3115,23 @@ mod tests {
         assert_eq!(d["mandateVerdict"], "denied");
         assert_eq!(d["mandateId"], "M");
         assert_eq!(d["lineId"], Value::Null);
+    }
+
+    #[test]
+    fn denied_line_shape() {
+        let (body, meta) = denied_line("o/r", 7, "aaaaaaaaabbbb", "no_mandate_line");
+        assert_eq!(
+            body,
+            "⛔ o/r#7 머지 거절 · head aaaaaaaaa · no_mandate_line (래퍼 판정)"
+        );
+        assert_eq!(meta["merge"]["result"], "denied");
+        assert_eq!(meta["merge"]["headSha"], "aaaaaaaaabbbb");
+        assert_eq!(
+            meta["i18n"],
+            json!({ "key": "system.merge.denied", "args": { "repo": "o/r", "number": 7, "head": "aaaaaaaaa", "code": "no_mandate_line" } })
+        );
+        assert!(DENIED_LINE_EXISTS_SQL.contains("meta->'merge'->>'result' = 'denied'"));
+        assert!(DENIED_LINE_EXISTS_SQL.contains("meta->'merge'->>'code' = $6"));
     }
 
     #[test]

@@ -341,6 +341,8 @@ where
             omp_home: c.omp.as_ref().map(|o| o.home.clone()),
             // codex 끝말(rollout)은 러너 codex 홈에서만 찾는다(정본 `codexSessionsDir(deps.codexHome)`).
             codex_home: c.codex.as_ref().map(|x| x.home.clone()),
+            // pi 기록(`sessions/`)은 이 턴의 pi 홈(API 키 연결이면 스레드 홈)에서만 찾는다 — 띄울 때 쓰는 홈과 같은 계산.
+            pi_home: crate::mention_parts::turn_pi_home_for(harness, c.pi.as_ref(), None, &key),
             // 작업 폴더를 정한 뒤 채운다(아래).
             opencode: None,
             workspace_dir: None,
@@ -523,22 +525,35 @@ where
             p.argv = argv;
             // 턴 프롬프트의 「지금 시각」 줄 — 시도마다 그 순간을 잰다(정본 `now: new Date()`).
             p.clock = Some(crate::local_clock::turn_clock_now);
+            let id_cause = lease_cause.clone();
+            p.lease_id_of = Some(Box::new(move || book.lease_id(&id_cause)));
             p.lease_dir_of = Some(Box::new(move || book.lease_dir(&lease_cause)));
             // 사람 부르기의 관문 통지(정본 `harkroom.fail(channelId, gateNotice, anchor, …)`) — 이 에이전트 묶음으로, 이 스레드에.
             let (gate_mcp, gate_channel, gate_anchor) =
                 (clients.mcp(), gate_channel.clone(), gate_anchor.clone());
+            // 관문 해소 표시(2-c) — 풀린 관문 통지 줄에 ✅. 같은 묶음·같은 채널로.
+            let (react_mcp, react_channel) = (clients.mcp(), gate_channel.clone());
+            p.react_gate = Some(Box::new(move |id, emoji| {
+                react_mcp
+                    .add_reaction(&react_channel, id, emoji)
+                    .map_err(|e| e.message)
+            }));
             p.post_gate_fail = Some(Box::new(move |f| {
                 let opts = crate::turn_io::gate_fail_opts(f);
-                let sent = gate_mcp.fail(&gate_channel, &f.body, gate_anchor.as_deref(), &opts);
+                let sent =
+                    gate_mcp.fail_message(&gate_channel, &f.body, gate_anchor.as_deref(), &opts);
                 // 새 코드(주입 미확인)를 모르는 옛 서버는 입력 검증에서 거절한다 — 그때는 코드 없이 한 번 더 남긴다
                 // (통지가 통째로 사라지는 것보다 보통 실패 글이 낫다).
                 let sent = match (sent, crate::turn_io::without_new_code(&opts)) {
-                    (Err(_), Some(plain)) => {
-                        gate_mcp.fail(&gate_channel, &f.body, gate_anchor.as_deref(), &plain)
-                    }
+                    (Err(_), Some(plain)) => gate_mcp.fail_message(
+                        &gate_channel,
+                        &f.body,
+                        gate_anchor.as_deref(),
+                        &plain,
+                    ),
                     (r, _) => r,
                 };
-                sent.map(|_| ()).map_err(|e| e.message)
+                sent.map(|(_, id)| id).map_err(|e| e.message)
             }));
             // 기억 recall(정본 `searchMemory(q, RECALL_MAX_ITEMS + 3, o)`)·실은 recall 세기(`memory.recalled`) — 이 에이전트 묶음으로만.
             let mcp = clients.mcp();

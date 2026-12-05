@@ -43,9 +43,10 @@ pub struct AfterData {
     pub last_said: Option<String>,
 }
 
-/// 보고처 약속 소유본(깨움 턴만) — **그 멘션의** 깨움 줄에서만 짓는다(`mention_inputs::report_promise`).
+/// 보고처 약속 소유본(예약 깨움 턴·보고처 있는 부름 결말 턴) — **그 멘션의** 깨움 줄에서만 짓는다(`mention_inputs::report_promise`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnedPromise {
+    pub kind: crate::turn_report::PromiseKind,
     pub report_to: crate::mention_scheduler::WakeReportTo,
     pub base_seq: i64,
     pub scheduled_turn_id: Option<String>,
@@ -89,6 +90,7 @@ impl OwnedAfterInputs {
                 .promise
                 .as_ref()
                 .map(|p| crate::turn_attempt_fold::PromiseInputs {
+                    kind: p.kind,
                     report_to: &p.report_to,
                     base_seq: p.base_seq,
                     scheduled_turn_id: p.scheduled_turn_id.as_deref(),
@@ -230,12 +232,14 @@ fn run_mention_call_in<'scope, 'a: 'scope, L, S, H>(
         move |slot: LiveSlot, relay: &Option<Arc<SessionHandle>>| {
             let (ch, root) = (target.channel_id.clone(), target.thread_root_id.clone());
             let after_fn: AfterFn<'a> = Box::new(move |s: &TurnSecrets, a: &AfterCtx| {
-                // 정본 `readThread(channelId, anchor, turnStartSeq)` — 묶음 손님으로. 못 읽으면 턴 뒤 IO 를 접는다(best-effort,
+                // 정본 `readThread(channelId, anchor, turnStartSeq)` 를 턴으로 좁힌 묻기 — 묶음 손님으로. 못 읽으면 턴 뒤 IO 를 접는다(best-effort,
                 // 정본은 로그만 남기고 턴을 실패로 만들지 않는다).
-                let rows = match clients.mcp().read_thread(
+                // 스레드를 쪽으로 읽지 않고 「이 턴이 쓴 글」을 서버에 묻는다 — 첫 쪽(30줄) 밖의 발화를 침묵으로 보지 않게.
+                let rows = match clients.mcp().read_turn_posts(
                     &ch,
                     Some(&root),
-                    Some(a.ctx.turn_start_seq),
+                    a.ctx.turn_start_seq,
+                    &a.ctx.turn_id,
                     crate::turn_prepare_io::THREAD_PAGE,
                 ) {
                     Ok(r) => r,
@@ -253,18 +257,20 @@ fn run_mention_call_in<'scope, 'a: 'scope, L, S, H>(
                 let inputs = d.inputs.view();
                 let said = d.last_said;
                 let said2 = said.clone();
-                let (screen_ended, screen_said, harness_said) = (
+                let (screen_ended, screen_said, harness_said, declared_done) = (
                     a.screen_ended,
                     a.screen_said.clone(),
                     a.screen_record_said.clone(),
+                    a.screen_record_done,
                 );
                 clients.after_turn(
                     &d.plan,
                     s,
                     &inputs,
                     Box::new(move || said.clone()),
-                    Box::new(move || {
-                        silent_said_of(
+                    Box::new(move || SilentSaid {
+                        declared_done,
+                        ..silent_said_of(
                             said2.clone(),
                             screen_ended,
                             screen_said.clone(),
@@ -426,5 +432,6 @@ pub fn silent_said_of(
         screen_answer: if no_record { screen_said } else { None },
         record_answer: harness_said,
         screen_ended: no_record && screen_ended,
+        declared_done: false,
     }
 }

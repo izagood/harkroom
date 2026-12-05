@@ -84,14 +84,10 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
         );
     };
     let index = match flag(args, "--app-data") {
-        Some(dir) => {
-            // 디스크 비우기가 다른 커뮤니티의 뿌리를 지키려고 같은 색인을 다시 읽는다.
-            crate::disk_reclaim::note_index_dir(dir);
-            match read_roots_index(dir) {
-                Ok(i) => i,
-                Err(e) => return (json!({"ok": false, "error": e}).to_string(), 1),
-            }
-        }
+        Some(dir) => match read_roots_index(dir) {
+            Ok(i) => i,
+            Err(e) => return (json!({"ok": false, "error": e}).to_string(), 1),
+        },
         None => OperatorRootsIndex::default(),
     };
     let launch = match runner_launch(flag(args, "--runner-command"), rust_runner_beside_self()) {
@@ -121,6 +117,20 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             .unwrap_or(option_env!("HARKROOM_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")))
             .to_string(),
     };
+    // 자동 업데이트(묶음) — 방금 바꾼 판이 뜨자마자 죽기를 되풀이하면 일을 시작하기 전에 이전 판으로 되돌리고 끝낸다.
+    let auto_update = crate::auto_update::mode_for(args, flag(args, "--launch-nonce").is_some());
+    #[cfg(unix)]
+    if !matches!(auto_update, crate::auto_update::Mode::Off(_))
+        && let Ok((exe, runner)) = crate::update::self_paths()
+        && crate::auto_update::check_start(
+            &exe,
+            runner.as_deref(),
+            &crate::auto_update::instance_key(&root),
+            &|line| eprintln!("{line}"),
+        )
+    {
+        return (String::new(), 1);
+    }
     let state = ServerState::new(identity.clone(), launch);
     match claim(&root, &identity) {
         Ok(ClaimOutcome::Claimed {
@@ -243,7 +253,14 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                 // 앱만 `--launch-nonce` 를 준다(daemon_client.rs) — Claude in Chrome 판정의 첫 조건(s9 G6, TS run.ts appLaunched).
                 let app_launched = flag(args, "--launch-nonce").is_some();
                 // 기기 표지(H1) — 띄운 쪽이 채널을 알려 줄 때만 hello 에 싣는다.
-                let update_channel = flag(args, "--update-channel").map(str::to_string);
+                // 스스로 판을 올리는 묶음은 띄운 쪽이 없어도 제 채널을 싣는다.
+                let update_channel =
+                    flag(args, "--update-channel")
+                        .map(str::to_string)
+                        .or_else(|| {
+                            (auto_update == crate::auto_update::Mode::On)
+                                .then(|| crate::auto_update::CHANNEL.to_string())
+                        });
                 let socket_path = paths.socket_path.clone();
                 move || {
                     let Some(state) = weak.upgrade() else { return };
@@ -305,6 +322,18 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             println!(
                 "{}",
                 json!({"ok": true, "listening": paths.socket_path, "root": root, "pid": identity.pid})
+            );
+            // 소켓을 쥔 뒤에 띄운다 — 자리를 못 잡은 프로세스(occupied)는 바이너리를 건드리지 않는다.
+            #[cfg(unix)]
+            crate::auto_update::spawn(
+                auto_update,
+                Box::new(|| {
+                    crate::turn_slots::TurnSlots::process()
+                        .lock()
+                        .map(|s| s.in_use())
+                        .unwrap_or(0)
+                }),
+                Box::new(|line| eprintln!("{line}")),
             );
             accept_loop(state, listener);
             if let Some(p) = &poller {
@@ -469,6 +498,12 @@ pub fn spawn_server_link(
     if login_path.is_none() {
         eprintln!("로그인 셸 PATH 를 못 읽었다 — 러너가 하네스를 못 찾을 수 있다");
     }
+    // 켜는 값(EE2) — env 가 있으면 env, 없으면 이 커뮤니티 `operator.json`. 뜰 때 한 번 읽고 러너에도 이 값을 넘긴다.
+    let switches = crate::switches::Switches::read(
+        |k| std::env::var(k).ok(),
+        local.read_config().ok().as_ref(),
+    );
+    eprintln!("{}", switches.log_line());
     // 머지·`pr.status` 가 쓸 몫(caps 클로저가 local·home 을 가져가기 전에 떼어 둔다).
     let merge_cfg = local.clone();
     // 배정 조정기가 쓸 몫(s21c-1b-2b) — 같은 이유로 먼저 떼어 둔다.
@@ -620,29 +655,6 @@ pub fn spawn_server_link(
     state.set_runner_link(std::sync::Arc::clone(&bridge.runner_link));
     // 앱의 `terminal*` 요청이 같은 허브를 쓴다(s21c-4).
     state.set_local_terminal(std::sync::Arc::clone(&bridge.hub));
-    // 디스크 여유가 모자라면 환경 변수에 적힌 폴더를 비운다 — 변수가 비어 있으면 아무것도 하지 않는다.
-    crate::disk_reclaim::start(
-        std::env::var_os(crate::disk_reclaim::ENV_DIRS).as_deref(),
-        std::path::PathBuf::from(&cleanup_home),
-        root.to_path_buf(),
-        {
-            let env = |k: &str| std::env::var(k).ok();
-            vec![
-                crate::claude_accounts::claude_accounts_root(env, &cleanup_home),
-                crate::codex_accounts::codex_accounts_root(env, &cleanup_home),
-                crate::codex_accounts::system_codex_home(env, &cleanup_home),
-            ]
-        },
-        {
-            let cfg = cleanup_cfg.clone();
-            Box::new(move || {
-                (
-                    crate::workspace_cleanup::wire::working_dirs(&cfg),
-                    crate::disk_reclaim::indexed_community_roots(),
-                )
-            })
-        },
-    );
     // 작업 폴더 청소(s21c5-4, TS run.ts 377·767). 주인 장부는 relay 가로채기 자리에, 서비스는 앱 소켓에 건다. 기동 1분 뒤·1시간마다 돈다.
     state.set_workspace_cleanup(crate::workspace_cleanup::wire::wire(
         crate::workspace_cleanup::wire::WireInputs {
@@ -696,6 +708,7 @@ pub fn spawn_server_link(
             runners: std::sync::Arc::clone(&state.runners),
             link: std::sync::Arc::clone(&bridge.runner_link),
             local: assign_cfg.clone(),
+            wake_turn: switches.wake_turn.on,
             mcp_registry: operator_dir.join("mcp-servers.json"),
             claude_config: mcp.and_then(|m| m.claude_config_path().map(Path::to_path_buf)),
             oauth,
@@ -803,13 +816,10 @@ pub fn spawn_server_link(
     let work_claims = std::sync::Arc::new(std::sync::Mutex::new(
         crate::work_claims::WorkClaims::default(),
     ));
-    // I2d — 러너 링크 쪽에도 건다(턴 칸 답에 쥔 줄의 작업 id 를 싣는다). 좁히지 않은 잡기는 스위치(`HARKROOM_WORK_PULL=on`, 기본 꺼짐).
+    // I2d — 러너 링크 쪽에도 건다(턴 칸 답에 쥔 줄의 작업 id 를 싣는다). 좁히지 않은 잡기는 스위치(`HARKROOM_WORK_PULL=on`
+    // 또는 `operator.json` 의 `workPull`, 기본 꺼짐 — `switches.rs`).
     let _ = bridge.work_claims.set(std::sync::Arc::clone(&work_claims));
-    if crate::work_claims::pull_enabled(
-        std::env::var(crate::work_claims::WORK_PULL_ENV)
-            .ok()
-            .as_deref(),
-    ) {
+    if switches.work_pull.on {
         lock_claims(&work_claims).set_pull(true);
         eprintln!("잡기(I2d): 좁히지 않은 잡기 켬 — 빈 칸만큼 판에서 잡는다");
     }
@@ -975,6 +985,40 @@ pub fn spawn_server_link(
     let labels = crate::hello::device_labels(app_launched, update_channel.as_deref());
     let assign_gen = hello_gen.clone();
     let hello_frames = std::sync::Arc::clone(&frames);
+    // 이 연결에서 마지막으로 올린 계정 풀 이름(CR4) — hello 가 새로 채우고(다시 붙으면 갈아 끼운다), 아래 일꾼이 바뀐 것만 다시 올린다.
+    let pools_sent: std::sync::Arc<std::sync::Mutex<Option<crate::hello::AccountPools>>> =
+        std::sync::Arc::default();
+    {
+        let (sent, pools_link, home) = (
+            std::sync::Arc::clone(&pools_sent),
+            link.clone(),
+            pools_home.clone(),
+        );
+        let _ = std::thread::Builder::new()
+            .name("account-pools".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(30));
+                    if !pools_link.connected() {
+                        continue;
+                    }
+                    let now =
+                        crate::hello::account_pools(&|k| std::env::var(k).ok(), Path::new(&home));
+                    let f = {
+                        let mut last = sent.lock().unwrap_or_else(|p| p.into_inner());
+                        crate::hello::pools_rereport(&mut last, now)
+                    };
+                    // 값(풀 이름)은 로그에 적지 않는다.
+                    if let Some(f) = f {
+                        let _ = pools_link.send(&f);
+                    }
+                }
+            });
+    }
+    let (hello_pools_sent, close_pools_sent) = (
+        std::sync::Arc::clone(&pools_sent),
+        std::sync::Arc::clone(&pools_sent),
+    );
     let hello = Box::new(move || {
         hello_gen.bump();
         let mut hello = crate::hello::build_hello_labeled(
@@ -993,10 +1037,10 @@ pub fn spawn_server_link(
         {
             *pool_agents = Some(hello_frames.pool_agents()).filter(|v| !v.is_empty());
             // 계정 풀 이름만(CR4) — 서버가 「쓸 자격」의 구독 풀 줄로 세운다. 값은 로그에 적지 않는다.
-            *account_pools = Some(crate::hello::account_pools(
-                &|k| std::env::var(k).ok(),
-                Path::new(&pools_home),
-            ));
+            let pools =
+                crate::hello::account_pools(&|k| std::env::var(k).ok(), Path::new(&pools_home));
+            *hello_pools_sent.lock().unwrap_or_else(|p| p.into_inner()) = Some(pools.clone());
+            *account_pools = Some(pools);
         }
         hello
     });
@@ -1005,12 +1049,9 @@ pub fn spawn_server_link(
     let close_frames = std::sync::Arc::clone(&frames);
     let reap_runners = std::sync::Arc::clone(&state.runners);
     let wake_link = link.clone();
-    // E2b(스위치 `HARKROOM_WAKE_TURN=on`, 기본 꺼짐) — 깨움을 그 에이전트의 지금 세대 러너로 넘긴다.
-    let wake_forward_on = crate::wake_forward::enabled(
-        std::env::var(crate::wake_forward::WAKE_TURN_ENV)
-            .ok()
-            .as_deref(),
-    );
+    // E2b(스위치 `HARKROOM_WAKE_TURN=on` 또는 `operator.json` 의 `wakeTurn`, 기본 꺼짐 — `switches.rs`) — 깨움을 그 에이전트의
+    // 지금 세대 러너로 넘긴다.
+    let wake_forward_on = switches.wake_turn.on;
     let (wake_runners, wake_runner_link) = (
         std::sync::Arc::clone(&state.runners),
         std::sync::Arc::clone(&bridge_link_adopt),
@@ -1322,6 +1363,8 @@ pub fn spawn_server_link(
     }));
     opts.on_close = Some(Box::new(move |reason: &str| {
         close_frames.reset_synced();
+        // 다음 연결의 hello 가 다시 싣는다 — 그 전에는 다시 올리지 않는다.
+        *close_pools_sent.lock().unwrap_or_else(|p| p.into_inner()) = None;
         eprintln!("서버와 끊겼다: {base_url} — {reason}");
         // 멈추는 길(`stopped`)은 끊김이 아니다 — 프로세스가 내려간다.
         if reason != "stopped" {

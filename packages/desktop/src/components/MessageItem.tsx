@@ -21,9 +21,8 @@ import { waitChainFromLinks, chainEnds } from '../lib/waitChain';
 import { FailureCard } from './FailureCard';
 import { ReportCard } from './ReportCard';
 import { MessageBody } from './MessageBody';
-import { A2uiPicture } from './A2uiPicture';
-import { AgentCardUi, CardUi, serverCardUi } from './CardUi';
-import { isFlagOn } from '../lib/featureFlags';
+import { serverCardUi } from './CardUi';
+import { A2uiView } from './A2uiView';
 import { Reactions } from './Reactions';
 import { MessageToolbar } from './MessageToolbar';
 import { Identity, StatusMark } from './Identity';
@@ -98,9 +97,18 @@ const MSG_NO_TEAMS: never[] = [];
  */
 export const MessageItem = memo(MessageItemImpl);
 
-function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSettings }: {
+function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSettings, foldKey, foldCount, foldFirstAt, foldOpen, onFoldToggle }: {
   message: MessageRow;
   inThread?: boolean;
+  /**
+   * 접힌 넘김 줄 묶음의 마지막 줄일 때(`lib/credFailoverFold`) — 줄 끝에 「×N · 첫 시각부터」 버튼을 단다.
+   * 값을 낱개로 받는다: 이 행은 `memo` 라 객체로 묶으면 그릴 때마다 새로 그려진다.
+   */
+  foldKey?: string;
+  foldCount?: number;
+  foldFirstAt?: string;
+  foldOpen?: boolean;
+  onFoldToggle?: (foldKey: string) => void;
   /** 멘션을 눌렀을 때 갈 곳(#279). 넘기지 않으면 멘션은 버튼이 아니다 — `MessageBody` 참고. */
   onOpenProfile?: (accountId: string) => void;
   onOpenSettings?: (section?: SectionId, targetId?: string) => void;
@@ -237,9 +245,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * 드물고 곧 문제이므로(간단한 일에 Opus, 어려운 일에 Fable) 그것만 눈에 보인다.
    */
   const model = readModelMeta(message.meta);
-  // 카드 B(R5) — 플래그가 꺼져 있으면 아무것도 바뀌지 않는다.
-  const cardUiB = isFlagOn('cardUiB');
-  const serverCard = cardUiB ? serverCardUi(message) : null;
+  // 카드 B(R5) — server_* 출처이고 cardUi 가 그 층 판정을 지나면 새 틀, 아니면 옛 카드(B6).
+  const serverCard = serverCardUi(message);
   // 자동화(064)가 쓴 글. 작성자는 만든 사람이고, 자동이라는 사실은 이 칩이 말한다.
   const automation = readAutomationMeta(message.meta);
   const avcsType = typeof message.meta.avcsType === 'string' ? message.meta.avcsType : null;
@@ -875,14 +882,26 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                     ? <>{author?.displayName || author?.handle || t('message.system.srLabel')} · {systemLine ?? shownBody}</>
                     : systemLine ?? shownBody}
                   <span className="ml-1.5 text-fg-subtle">{isPressLine(message) ? '· ' : ''}{time}</span>
+                  {foldKey !== undefined && foldCount !== undefined && foldCount > 1 && foldFirstAt && (
+                    /* 같은 넘김 줄 묶음 — 이 줄이 마지막이고 앞의 것은 숨었다. 누르면 숨긴 줄이 제자리에 펼쳐진다. */
+                    <button
+                      type="button"
+                      data-testid="cred-fold-toggle"
+                      aria-expanded={foldOpen === true}
+                      aria-label={t(foldOpen ? 'chat.credFold.hide' : 'chat.credFold.show', { count: foldCount - 1 })}
+                      onClick={() => onFoldToggle?.(foldKey)}
+                      className="ml-1.5 rounded-row px-1 text-fg-subtle hover:bg-surface-sunken hover:text-fg-muted"
+                    >{t('chat.credFold.tail', { count: foldCount, time: stampLabel(foldFirstAt, locale) })}</button>
+                  )}
                 </p>
               : systemLine !== null
               ? <p className="whitespace-pre-wrap break-words" data-testid="system-i18n-line">{systemLine}</p>
               : shownBody.trim() && <MessageBody body={shownBody} messageId={message.id} refIds={mentionRefs} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />}
             {/* 선언형 그림(A2UI 카탈로그 v1) — 본문 → 그림 → 첨부 → 리액션 순. 시스템 줄에는 그리지 않는다. */}
-            {!isSystem && (cardUiB ? <AgentCardUi message={message} /> : <A2uiPicture ui={message.ui} />)}
-            {/* 카드 B(플래그 cardUiB) — server_* 출처이고 cardUi 가 맞으면 새 틀, 아니면 아래 옛 카드(B6). */}
-            {serverCard && <CardUi ui={serverCard.ui} origin={serverCard.origin} message={message} fallback={null} />}
+            {/* 에이전트 그림은 언제나 A2uiView 입구 하나(agent 층) — 플래그 분기 없음(카드 통합 P1). */}
+            {!isSystem && <A2uiView tier="agent" message={message} />}
+            {/* 카드 B — server_* 출처이고 cardUi 가 맞으면 A2uiView 입구 하나(서버 층), 아니면 아래 옛 카드(B6). */}
+            {serverCard && <A2uiView tier={serverCard.origin} ui={serverCard.ui} message={message} fallback={null} />}
             {/* 선택지는 본문 **바로 아래**에 붙는다 — 답할 자리가 말 옆에 있어야 한다(규칙 05).
                 형식을 못 알아보면 `AskCard` 가 스스로 아무것도 그리지 않는다. */}
             {/* 머지 거절 카드(P5) — 권한 칸은 서버 기록(meta.mergeDenial), 선택지는 그 아래 AskCard. */}

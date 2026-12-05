@@ -65,6 +65,8 @@ pub const SERVED: &[&str] = &[
     "message.ask",
     // LP1 — 끝 선언(글 없이). 읽기 풀로 불변식을 보고, 사건 한 줄은 [`super::objective::enable`] 로 받은 풀로 쓴다.
     "objective.set",
+    // PX5 — 조각 판정. 조각 찾기는 읽기 풀, 판정 한 줄은 `piece_verdict::enable` 로 받은 풀로 쓴다(꺼져 있으면 거절만).
+    "piece.verdict",
 ];
 
 /// TS 가 조건부로 싣는 도구 — `/mcp/admit` 이 `registered: true` 라고 답했을 때만 Rust 가 답한다([`super::route::serve`]).
@@ -333,6 +335,9 @@ pub async fn answer(
         // 평소에는 `route` 가 먼저 답한다(턴·원인 헤더를 싣는다). 여기로 온 선언은 어느 턴에도 묶이지 않는다 — 판정이 읽지 않는다.
         return Some(super::objective::answer(read, me, args, None, None).await);
     }
+    if tool == "piece.verdict" {
+        return Some(super::piece_verdict::answer(read, me, args).await);
+    }
     if tool == "workitem.remove" {
         return Some(super::workitem::remove(args));
     }
@@ -453,7 +458,8 @@ fn inbox_ids(args: &Value) -> Option<Vec<i64>> {
 async fn inbox_read(write: &PgPool, me: &Account, args: &Value) -> Option<String> {
     let ids = inbox_ids(args)?;
     Some(
-        match crate::core::wake_write::mark_read(write, &me.id, &ids).await {
+        // 깨움 행 정본(E3-2)이면 에이전트는 깨움을 `wire_id` 로 닫는다([`crate::core::wake_only`]).
+        match crate::core::wake_only::mark_read_for(write, &me.id, &me.kind, &ids).await {
             Ok(n) => ok_text(&format!("{{\"read\":{n}}}")),
             Err(_) => internal(),
         },

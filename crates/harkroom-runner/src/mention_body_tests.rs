@@ -208,6 +208,7 @@ impl CallMaker<&'static Link, Sink> for Maker {
             claim_holder: None,
             log: &quiet,
             watch: MentionWatchInputs {
+                pi_home: None,
                 key: key.clone(),
                 me_id: "me".into(),
                 channel_id: ch.clone(),

@@ -427,6 +427,10 @@ impl<S: PushSender> PushSweeper<S> {
             option_count: i64::from(r.get::<i32, _>(10)),
             mine_thread: r.get::<Option<bool>, _>(11).unwrap_or(false),
         };
+        // 느린 시작(`slow_start`)은 사람 할 일이 없는 정보 줄이다 — 푸시를 보내지 않는다(시안 v1 안 A).
+        if is_silent_failure(live.meta_kind.as_deref(), live.failure_code.as_deref()) {
+            return Ok(None);
+        }
         let devices: Vec<Device> = sqlx::query(WRAPPED.devices.as_str())
             .bind(&job.account_id)
             .bind(job.reason.pref_key())
@@ -685,8 +689,30 @@ pub fn spawn<S: PushSender>(
     })
 }
 
+/// 푸시를 보내지 않는 실패 줄 — 물음 없이 시작이 늦을 뿐인 `slow_start`.
+fn is_silent_failure(meta_kind: Option<&str>, failure_code: Option<&str>) -> bool {
+    meta_kind == Some("failure") && failure_code == Some("slow_start")
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn slow_start_failure_sends_no_push() {
+        assert!(super::is_silent_failure(
+            Some("failure"),
+            Some("slow_start")
+        ));
+        assert!(!super::is_silent_failure(
+            Some("failure"),
+            Some("folder_trust")
+        ));
+        assert!(!super::is_silent_failure(Some("failure"), None));
+        assert!(!super::is_silent_failure(
+            Some("report"),
+            Some("slow_start")
+        ));
+    }
+
     use super::*;
 
     #[test]

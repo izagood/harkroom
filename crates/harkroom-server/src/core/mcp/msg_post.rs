@@ -16,6 +16,7 @@ use crate::core::a2ui_check;
 use crate::core::audience::audience_for;
 use crate::core::cause_link;
 use crate::core::delegate_write;
+use crate::core::delegation_paths;
 use crate::core::msg_edit::MAX_MESSAGE_BODY_CHARS;
 use crate::core::msg_post::{self, Origin, Outcome, PostBody, PostState};
 use crate::core::msg_read::{channel_visible, is_uuid};
@@ -338,25 +339,18 @@ pub(super) async fn answer_artifact(
 }
 
 /// zod `AGENT_MODELS_ARG` 한 칸 — `{ agentId: uuid, model?: string(≤MODEL_ID_MAX)|null, effort?: string(≤64)|null }`.
-/// 넷째는 J2b 의 `comboId`(실행 조합, uuid), 다섯째는 CR2 의 `credentialId`(실행 자격 줄, uuid) — 도구 스키마는 `agent.call` 에만
-/// 이 두 칸을 둔다(다른 도구는 스키마 문지기가 막는다).
-pub(crate) type Pick = (
-    String,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
+/// 넷째는 CR2 의 `credentialId`(실행 자격 줄, uuid) — 도구 스키마는 `agent.call` 에만 이 칸을 둔다(다른 도구는 스키마
+/// 문지기가 막는다).
+pub(crate) type Pick = (String, Option<String>, Option<String>, Option<String>);
 
 /// 다듬은 한 줄을 게시 tx 의 고르기([`crate::core::agent_model_picks::Pick`])로 옮긴다.
 pub(crate) fn to_model_pick(p: &Pick) -> crate::core::agent_model_picks::Pick {
     use crate::core::thread_model_set::clean_axis;
-    let (agent_id, model, effort, combo_id, credential_id) = p;
+    let (agent_id, model, effort, credential_id) = p;
     crate::core::agent_model_picks::Pick {
         agent_id: agent_id.clone(),
         model: clean_axis(model.as_deref(), cause_link::MODEL_ID_MAX),
         effort: clean_axis(effort.as_deref(), 64),
-        combo_id: combo_id.clone(),
         credential_id: credential_id.clone(),
     }
 }
@@ -391,7 +385,6 @@ pub(crate) fn parse_picks(v: &Value) -> Option<Vec<Pick>> {
                 id,
                 axis(o, "model", cause_link::MODEL_ID_MAX)?,
                 axis(o, "effort", 64)?,
-                uuid("comboId")?,
                 uuid("credentialId")?,
             ))
         })
@@ -422,27 +415,9 @@ pub async fn picks_refusal(st: &PostState, me: &Account, args: &Value) -> Option
 /// 자기 조각([`super::delegate_gate`])도 같은 판정을 쓴다.
 pub(crate) async fn check_picks(st: &PostState, picks: &[Pick]) -> Option<Option<String>> {
     use crate::core::thread_model_set::{axis_valid, check_offered, clean_axis};
-    for (agent, model, effort, combo, credential) in picks {
+    for (agent, model, effort, _credential) in picks {
         let model = clean_axis(model.as_deref(), cause_link::MODEL_ID_MAX);
         let effort = clean_axis(effort.as_deref(), 64);
-        // 조합은 제 계정 풀을 같이 정한다 — 자격 줄과 함께 고르면 어느 쪽이 그 턴의 자격인지 갈린다.
-        if combo.is_some() && credential.is_some() {
-            return Some(Some(err(
-                "credential_with_combo",
-                "credentialId 와 comboId 를 함께 줄 수 없다 — 실행 자격은 둘 중 하나로만 고른다",
-            )));
-        }
-        // 조합을 고른 줄 — 모델·effort 를 같이 줄 수 없다. 허용 목록 판정은 글과 같은 tx 의 `apply` 가 한다
-        // (하네스 능력 스냅숏은 보지 않는다 — 조합은 사람이 만들고 소유자가 허용한 것이다).
-        if combo.is_some() {
-            if model.is_some() || effort.is_some() {
-                return Some(Some(err(
-                    "combo_with_model",
-                    "comboId 와 model·effort 를 함께 줄 수 없다 — 조합이 모델·effort 를 정한다",
-                )));
-            }
-            continue;
-        }
         if model.is_none() && effort.is_none() {
             continue;
         }
@@ -716,6 +691,8 @@ struct FailArgs {
     account_rank: Option<i64>,
     /// zod `z.enum(PROVIDER_LANE_FAILURE_CODES)` — `code` 와 상관없이 받되 meta 에는 `provider_lane` 일 때만 붙는다.
     lane_code: Option<&'static str>,
+    /// s245 W-B — 러너가 실은 「풀리는 때」(ms). 한도 대기 길([`crate::core::quota_wait`])만 읽는다.
+    wait_until_ms: Option<i64>,
 }
 
 /// TS `FAILURE_CODES` 중 Rust 가 답하는 것 — 전부.
@@ -724,12 +701,66 @@ const RUST_FAILURE_CODES: &[&str] = &[
     "provider_lane",
     "inject_unconfirmed",
     "account_gate",
+    "folder_trust",
+    "slow_start",
 ];
+
+/// 사람이 그 터미널에서 한 번 답하면 풀리는 턴 시작 관문 — 차례 주인(`awaitingAccountId`)·🙋 를 받는다.
+/// `slow_start`(물음 없이 시작이 늦다)는 관문이 아니다 — 차례 주인 없이 ⏳ 로 센다(`loops::thread_status`).
+pub fn is_gate_code(c: &str) -> bool {
+    matches!(c, "account_gate" | "folder_trust")
+}
 
 /// TS `getThreadAgentModel(...)?.stale` — 그 스레드에 이 에이전트의 모델 지정이 있으면 `Some(stale)`.
 const THREAD_AGENT_MODEL_STALE_SQL: &str = "select (t.harness is distinct from coalesce(c.harness, 'claude-code')) \
      from thread_agent_model t left join agent_config c on c.account_id = t.agent_id \
      where t.thread_root_id = $1::uuid and t.agent_id = $2::uuid";
+
+/// `provider_lane` 실패 중 **자격 줄 때문에** 막힌 까닭(s307 ③) — 이때만 그 스레드에 고정된 자격 id 를 `credentialId` 로 싣는다.
+/// 서버 자격 판정(`agent_exec_credential::Denial::code`)의 코드·풀 조합 길의 `combo_*`·키 줄 값 사슬의 `wrong_channel`.
+/// 그 밖의 까닭(주소 꼴·하네스 판·로그인 파일 등)은 자격 줄을 바꿔도 풀리지 않으므로 싣지 않는다.
+const CREDENTIAL_LANE_CODES: &[&str] = &[
+    "credential_blocked",
+    "wrong_channel",
+    "combo_pool_unknown",
+    "combo_not_allowed",
+    "combo_unusable",
+    "combo_thread_mismatch",
+    "combo_mode_mismatch",
+    "combo_bad_url",
+    "combo_bad_answer",
+];
+
+/// 그 스레드에 이 에이전트로 고정된 자격 줄 id(`thread_agent_credential`). 줄이 지워져 비었으면(set null) 없다.
+/// 그 표를 고치는 다른 길과 같이 **쓰기 풀**에서 읽는다 — 읽기 역할에는 이 표 권한이 없을 수 있다.
+const THREAD_PINNED_CREDENTIAL_SQL: &str = "select credential_id::text from thread_agent_credential \
+     where thread_root_id = $1::uuid and agent_id = $2::uuid and credential_id is not null";
+
+/// [`THREAD_PINNED_CREDENTIAL_SQL`] 을 읽는다. 못 읽으면(권한 없음·DB 오류) 없는 것으로 친다.
+pub async fn pinned_credential(pool: &sqlx::PgPool, root: &str, agent: &str) -> Option<String> {
+    sqlx::query_scalar(THREAD_PINNED_CREDENTIAL_SQL)
+        .bind(root)
+        .bind(agent)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// 이 실패에 고칠 자격 id 를 찾아야 하나 — 표지가 살아 있는 `provider_lane` 이고 까닭이 자격 계열일 때만.
+fn wants_credential(f: &FailArgs, keep_code: bool) -> bool {
+    keep_code
+        && f.code == Some("provider_lane")
+        && f.lane_code
+            .is_some_and(|l| CREDENTIAL_LANE_CODES.contains(&l))
+}
+
+/// `failure_meta` 가 만든 `failure` 에 `credentialId` 를 더한다.
+fn put_credential(meta: &mut Map<String, Value>, credential: &str) {
+    if let Some(Value::Object(failure)) = meta.get_mut("failure") {
+        failure.insert("credentialId".into(), Value::String(credential.into()));
+    }
+}
 
 /// 문자열 칸 `z.string().min(1).max(n).optional()` — 없으면 `Some(None)`, 틀린 꼴이면 `None`(→ TS 가 검증 오류를 낸다).
 fn opt_str(o: &Map<String, Value>, key: &str, max: usize) -> Option<Option<String>> {
@@ -782,6 +813,12 @@ fn parse_fail(args: &Value) -> Option<FailArgs> {
     };
     let what = opt_str(o, "what", 500)?;
     let reason = opt_str(o, "reason", 1000)?;
+    // zod `z.string().datetime({ offset: true }).optional()` — 꼴은 zod 관문이 먼저 본다. 여기서는 서버가 읽는 꼴만 값으로 삼는다.
+    let wait_until_ms = match o.get("waitUntil") {
+        None => None,
+        Some(Value::String(s)) => wait_until(s),
+        _ => return None,
+    };
     match o.get("account") {
         None => {}
         Some(Value::String(a)) if a.encode_utf16().count() <= 80 => {}
@@ -805,7 +842,15 @@ fn parse_fail(args: &Value) -> Option<FailArgs> {
         pool_rank,
         account_rank,
         lane_code,
+        wait_until_ms,
     })
+}
+
+/// `waitUntil` → ms. 시간대 붙은 ISO 8601 을 읽고, 못 읽으면 없는 것으로 친다(그 실패는 기다림이 아니게 된다).
+fn wait_until(s: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|d| d.timestamp_millis())
 }
 
 /// zod `z.number().int().min(1).max(99)` — JSON 수 중 소수부 없는 1~99(`3.0` 도 int 로 받는다).
@@ -828,10 +873,14 @@ fn failure_meta(f: &FailArgs, keep_code: bool, awaiting: Option<&str>) -> Map<St
     }
     if let Some(c) = f.code.filter(|_| keep_code) {
         failure.insert("code".into(), Value::String(c.into()));
+        // 폴더 신뢰 확인(`folder_trust`)도 사람이 한 번 답하면 풀리는 관문이라 차례 주인을 싣는다. 순번은 계정 관문만 —
+        // 폴더 문제는 계정과 무관하다(시안 v1).
+        if is_gate_code(c)
+            && let Some(a) = awaiting
+        {
+            failure.insert("awaitingAccountId".into(), Value::String(a.into()));
+        }
         if c == "account_gate" {
-            if let Some(a) = awaiting {
-                failure.insert("awaitingAccountId".into(), Value::String(a.into()));
-            }
             if let Some(r) = f.pool_rank {
                 failure.insert("claudePoolRank".into(), Value::from(r));
             }
@@ -875,7 +924,7 @@ pub async fn answer_fail(
     };
     // TS: `account_gate` 의 차례 주인은 서버가 정한다 — 그 턴을 띄운 멘션(`mentionId`, 없으면 원인 헤더)이 이 에이전트를 실제로
     // 깨웠고 작성자가 그 채널을 볼 수 있는 사람일 때만(`gateAwaitingAccount`). 못 정해도 표지는 남긴다.
-    let gate = keep_code && f.code == Some("account_gate");
+    let gate = keep_code && f.code.is_some_and(is_gate_code);
     let awaiting: Option<String> = match f.mention_id.as_deref().or(cause) {
         Some(source) if gate => sqlx::query_scalar(super::message_ask::gate_awaiting_sql())
             .bind(&me.id)
@@ -886,15 +935,61 @@ pub async fn answer_fail(
             .ok()?,
         _ => None,
     };
-    let meta = failure_meta(&f, keep_code, awaiting.as_deref());
+    let mut meta = failure_meta(&f, keep_code, awaiting.as_deref());
+    // s307 ③: 자격 때문에 막힌 실패면 화면이 [자격 고치기]로 바로 갈 수 있게 그 스레드의 고정 줄 id 를 싣는다.
+    // 못 읽으면(권한 없음·DB 오류) 싣지 않고 실패 글은 그대로 올린다 — 이 칸 때문에 실패 보고가 막히면 안 된다.
+    if wants_credential(&f, keep_code)
+        && let Some(root) = &f.args.post.thread_root
+        && let Some(c) = pinned_credential(&st.write, root, &me.id).await
+    {
+        put_credential(&mut meta, &c);
+    }
     let hook = awaiting.map(|account| GateNotify { account });
-    post_with(
+    // s362 — 러너가 스스로 올리는 실패 글은 원인 헤더가 없다. 그 턴을 띄운 글(`mentionId`)을 의무 고르기에만 넘긴다.
+    let duty_cause = f.mention_id.clone();
+    // s245 W-B — 기다리면 풀리는 실패(키 하루 상한·풀리는 때를 실은 한도)는 의무를 닫지 않고, 글이 선 뒤 대기 줄을 세운다.
+    // 스레드 밖 글은 대기 줄을 세울 자리가 없어 지금처럼 닫는다.
+    // 스위치가 `shadow` 면 같은 판정을 측정 한 줄로만 남기고 지금처럼 닫는다(대기 줄·예약 없음).
+    let wait_mode = crate::core::quota_wait::switch_from_env();
+    let wait = (wait_mode != crate::core::quota_wait::Switch::Off)
+        .then(|| {
+            crate::core::quota_wait::classify(
+                f.code.filter(|_| keep_code),
+                f.lane_code,
+                f.wait_until_ms,
+            )
+        })
+        .flatten()
+        .zip(f.args.post.thread_root.clone())
+        .filter(|_| me.kind == "agent");
+    // 연속 상한(`turn.wake` 와 같은 20회)에 닿았으면 더 기다리지 않는다 — 지금처럼 닫는 실패로 사람에게 보인다.
+    let wait = match wait {
+        Some((w, root)) => {
+            let capped = crate::core::quota_wait::capped(&st.write, &root, &me.id).await;
+            if wait_mode == crate::core::quota_wait::Switch::Shadow {
+                crate::core::measure::record(crate::core::quota_wait::shadow_event(
+                    &me.id,
+                    &f.args.channel,
+                    &root,
+                    w,
+                    capped,
+                    msg_post::now_ms(),
+                ));
+                None
+            } else {
+                (!capped).then_some((w, root))
+            }
+        }
+        None => None,
+    };
+    let channel = f.args.channel.clone();
+    let out = post_full(
         st,
         me,
         f.args,
         meta,
         Kind::User,
-        true,
+        wait.is_none(),
         false,
         cause,
         turn,
@@ -905,8 +1000,32 @@ pub async fn answer_fail(
         None,
         None,
         hook.as_ref(),
+        None,
+        None,
+        duty_cause.as_deref(),
     )
-    .await
+    .await?;
+    // 거절 답(`{"error":…}`)이면 글이 서지 않았다 — 대기 줄도 세우지 않는다. 대기 줄을 못 세워도 실패 글의 답은 그대로 낸다.
+    if let Some((w, root)) = wait
+        && !is_error_result(&out)
+        && let Err(e) = crate::core::quota_wait::schedule(st, &channel, &root, &me.id, w).await
+    {
+        eprintln!("message.fail: quota wait line for {root} failed: {e}");
+    }
+    Some(out)
+}
+
+/// 도구 답이 거절(`{"error":{…}}`)인가 — [`err`] 가 지은 꼴.
+fn is_error_result(out: &str) -> bool {
+    serde_json::from_str::<Value>(out)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/content/0/text")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|v| v.get("error").is_some())
 }
 
 /// TS `notifyGateAwaiting` — 차례 주인이 이 글로 알림을 못 받는 자리(남이 세운 스레드에서 불렀다 등)면 같은 tx 에서
@@ -1115,6 +1234,8 @@ async fn post_service(
         meta,
         server_notice: false,
         closes_delegation: false,
+        result_step: None,
+        duty_cause: None,
         call_obligation: None,
         tool_call: false,
         delegation: None,
@@ -1251,6 +1372,7 @@ pub async fn answer_report(
     operator: bool,
 ) -> Option<String> {
     let (a, meta) = parse_report(args)?;
+    let thread = a.post.thread_root.clone().filter(|_| me.kind == "agent");
     let step = args.get("planStepId").and_then(Value::as_str);
     if step.is_some() {
         // TS 순서: 채널 가시성 → `planStepId` 인데 스레드 없음 `bad_request`.
@@ -1269,7 +1391,7 @@ pub async fn answer_report(
             return None;
         }
     }
-    post_with(
+    let resp = post_with(
         st,
         me,
         a,
@@ -1287,7 +1409,20 @@ pub async fn answer_report(
         None,
         None,
     )
-    .await
+    .await?;
+    // N9c — 보고는 받되, 목적 아래 열린 것(넘긴 일·내가 관리자인 계획의 안 끝난 단계)이 남았으면 뿌리가 닫히지 않고 기다린다는 것을
+    // 알린다. `planStepId` 로 이번에 끝낸 단계는 글이 선 뒤에 읽으므로 빠진다. 읽기가 실패하면 알림 없이 그대로 돌려준다.
+    let Some(thread) = thread else {
+        return Some(resp);
+    };
+    let hint = super::objective::open_under(&st.read, &thread, &me.id)
+        .await
+        .ok()
+        .and_then(super::objective::report_hint);
+    Some(match hint {
+        Some(h) => super::objective::with_hint(resp, &h),
+        None => resp,
+    })
 }
 
 /// 글이 선 뒤 계획판을 고치는 갈래(TS `threadPlanHooks.ts`).
@@ -1374,6 +1509,7 @@ async fn post_with(
         gate,
         None,
         None,
+        None,
     )
     .await
 }
@@ -1399,6 +1535,7 @@ async fn post_full(
     gate: Option<&GateNotify>,
     call: Option<&CallTargets>,
     oblige: Option<&CallOblige<'_>>,
+    duty_cause: Option<&str>,
 ) -> Option<String> {
     // TS `if (mirrorOf) await syncAskMirrors(pool, mirrorOf)` — 검사와 발행 사이에 원본이 정해졌으면 새 거울을 곧바로 닫는다.
     let mirror_root = meta
@@ -1423,6 +1560,10 @@ async fn post_full(
         .await
         .ok()?;
     }
+    // s307 ② — 오퍼레이터를 거친 턴의 글이면 그 턴이 실제 쓴 자격 줄 id 를 싣는다(서버가 임대에서 읽는다).
+    if operator && me.kind == "agent" && kind != Kind::Notice {
+        turn_credential_meta(&st.write, &me.id, a.post.thread_root.as_deref(), &mut meta).await;
+    }
     let is_dm = msg_post::channel_is_dm(&st.read, &a.channel).await.ok()?;
     let audience = audience_for(&st.read, &a.channel).await.ok()?.to_json();
     let origin = Origin {
@@ -1439,14 +1580,22 @@ async fn post_full(
         meta,
         server_notice: kind == Kind::Notice,
         closes_delegation,
+        // s333 — `message.report` 의 `planStepId`(확인을 지난 것): 그 단계에 걸린 의무만 닫는다.
+        result_step: match plan_hook {
+            Some(PlanHook::Complete(step)) => Some(step),
+            _ => None,
+        },
+        // s362 — 러너가 올리는 실패 글의 `mentionId`(오퍼레이터를 거친 요청만). 닫을 의무를 고를 때 막는 쪽으로만 쓴다.
+        duty_cause: duty_cause.filter(|_| operator),
         call_obligation: oblige.map(|o| delegate_write::CallObligation {
             targets: o.targets,
             unreachable: o.unreachable,
-            deadline_at: o.deadline_at,
             close_on: o.close_on,
             plan_step: o.plan_step,
             plan_doc: o.plan_doc,
             expect_omitted: o.expect_omitted,
+            paths: o.paths,
+            report_to: o.report_to.clone(),
         }),
         // C2 — `agent.call` 이 `to` 로 지은 머리 멘션은 도구가 만든 호출이다.
         tool_call: call.is_some(),
@@ -1593,12 +1742,11 @@ async fn post_full(
             }
             // C1 `agent.call` — 부른 대상·못 부른 대상. 게이트가 막은 대상은 글의 `meta.mentionDenied` 에서 읽는다(판정을 다시 하지 않는다).
             let mut call_extra = call.map(|c| c.result_extra(&row)).unwrap_or_default();
-            // U1 — 의무 있는 부름: 의무 id·기한을 싣고, 계획판 칸이 있으면 부모 계획의 그룹을 잇는다(위임은 이미 섰다 — 막혀도 되돌리지 않는다).
+            // U1 — 의무 있는 부름: 의무 id 를 싣고(기한 `deadlineAt` 은 N9f 에서 걷었다), 계획판 칸이 있으면 부모 계획의 그룹을 잇는다(위임은 이미 섰다 — 막혀도 되돌리지 않는다).
             if let (Some(o), Some(d)) = (oblige, &delegation_id) {
                 call_extra.push_str(&format!(
-                    ",\"delegationId\":{},\"deadlineAt\":{},\"expect\":{}",
+                    ",\"delegationId\":{},\"expect\":{}",
                     Value::from(d.as_str()),
-                    Value::from(o.deadline_at),
                     Value::from(o.close_on.as_str())
                 ));
                 if let (Some((parent, group)), Some(root)) = (o.plan, a.post.thread_root.as_deref())
@@ -1842,7 +1990,7 @@ fn call_key(raw: &str) -> String {
 enum Expect {
     /// 알리기 — 의무 없음. 적어야만 고른다(`expect: "none"`).
     None,
-    /// 담당의 `message.report`·`message.fail`·기한으로 닫히는 의무. `expect` 를 비우면 이것이다.
+    /// 담당의 `message.report`·`message.fail`·중단·24시간 자동 닫힘으로 닫히는 의무. `expect` 를 비우면 이것이다.
     Report,
     /// 담당의 첫 답글로 닫히는 의무(묻기).
     Reply,
@@ -1852,7 +2000,6 @@ enum Expect {
 struct CallOblige<'a> {
     targets: &'a [(String, String)],
     unreachable: &'a [String],
-    deadline_at: &'a str,
     close_on: delegate_write::CloseOn,
     /// (부모 계획 스레드, 그룹 id).
     plan: Option<(&'a str, &'a str)>,
@@ -1862,7 +2009,15 @@ struct CallOblige<'a> {
     plan_doc: Option<&'a Value>,
     /// `expect` 를 비워 기본값으로 선 의무인가 — 측정에만 쓴다.
     expect_omitted: bool,
+    /// `paths` — 정규화를 지난 경로. 안 적었으면 빈 목록.
+    paths: &'a [String],
+    /// `reportTo` — 검사를 지난 (채널, 스레드 머리). 앵커와 같으면 이미 뺐다.
+    report_to: Option<(String, String)>,
 }
+
+/// 보고처가 그 채널의 스레드 머리인가 — `turn.wake` 의 `wake_report_head` 와 같은 문장.
+const REPORT_HEAD_SQL: &str = "select 1 from message where id = $1::uuid and channel_id = $2::uuid \
+       and thread_root_id is null and deleted_at is null";
 
 /// zod 가 받는 `agent.call` 인자.
 struct CallArgs {
@@ -1876,6 +2031,10 @@ struct CallArgs {
     plan_root: Option<String>,
     plan_group: Option<String>,
     plan_step: Option<String>,
+    /// `paths` — 받은 그대로(정규화 앞). 칸이 없거나 빈 배열이면 빈 목록.
+    paths: Vec<String>,
+    /// `reportTo` — (채널, 스레드 머리) 꼴만 본 것. 볼 수 있는지·스레드 머리인지는 [`answer_call`] 이 본다.
+    report_to: Option<(String, String)>,
 }
 
 /// zod 가 받는 `agent.call` 인자. 틀린 꼴은 `None`.
@@ -1940,6 +2099,38 @@ fn parse_call(args: &Value) -> Option<CallArgs> {
         None => Vec::new(),
         Some(v) => parse_picks(v)?,
     };
+    // F1e-1 — 꼴(배열·개수·길이)만 여기서 본다. 글자·마디 규칙은 [`delegation_paths::normalize`] 가 거절 글과 함께 본다.
+    let paths = match o.get("paths") {
+        None => Vec::new(),
+        Some(Value::Array(list)) if list.len() <= delegation_paths::MAX_PATHS => {
+            let mut out = Vec::with_capacity(list.len());
+            for x in list {
+                let s = x.as_str()?;
+                let n = s.encode_utf16().count();
+                if n == 0 || n > delegation_paths::MAX_PATH_CHARS {
+                    return None;
+                }
+                out.push(s.to_owned());
+            }
+            out
+        }
+        Some(_) => return None,
+    };
+    // P1 — `turn.wake` 의 `reportTo` 와 같은 꼴: 두 칸 다 uuid, 다른 키 없음.
+    let report_to = match o.get("reportTo") {
+        None => None,
+        Some(Value::Object(r)) if r.len() == 2 => Some((
+            r.get("channelId")?
+                .as_str()
+                .filter(|s| is_uuid(s))?
+                .to_owned(),
+            r.get("threadRootId")?
+                .as_str()
+                .filter(|s| is_uuid(s))?
+                .to_owned(),
+        )),
+        Some(_) => return None,
+    };
     // 글 칸은 `message.post` 와 같은 규칙으로 읽되, 이 도구에 없는 키(첨부·채널 올리기)는 버린다.
     let mut post = Map::new();
     for k in ["channelId", "threadRootId", "body", "model"] {
@@ -1957,12 +2148,33 @@ fn parse_call(args: &Value) -> Option<CallArgs> {
         plan_root,
         plan_group,
         plan_step,
+        paths,
+        report_to,
     })
 }
 
 /// 의무 없는 부름(`expect: "none"`)에 실을 수 없는 칸.
 const CALL_NEEDS_EXPECT_MSG: &str =
     "deadlineSec·planRootId·planGroupId·planStepId 는 expect 가 report 나 reply 일 때만 준다";
+/// `paths` 는 의무 있는 부름에만 적는다 — 알리기에는 순서를 볼 일이 없다.
+const CALL_PATHS_NEEDS_EXPECT_MSG: &str = "paths 는 expect 가 report 나 reply 일 때만 준다";
+/// 자기 조각에는 경로를 적지 않는다 — 같은 에이전트의 같은 스레드는 원래 턴 하나라 순서를 따로 볼 것이 없다.
+const CALL_PATHS_SELF_MSG: &str =
+    "paths 는 남에게 넘기는 일에만 준다 — to 가 나 하나뿐인 부름에서는 뺀다";
+/// 위임 행에 경로 칸이 아직 없는 서버.
+const CALL_PATHS_UNAVAILABLE_MSG: &str =
+    "이 서버는 아직 paths 를 받지 못한다 — paths 를 빼고 다시 부른다";
+/// `reportTo` 는 결말이 돌아오는 부름에만 — 알리기에는 돌려줄 결과가 없다.
+const CALL_REPORT_TO_NEEDS_EXPECT_MSG: &str = "reportTo 는 expect 가 report 나 reply 일 때만 준다";
+/// 자기 조각의 결과는 내 스레드로 모인다 — 보고처를 따로 두지 않는다.
+const CALL_REPORT_TO_SELF_MSG: &str =
+    "reportTo 는 남에게 넘기는 일에만 준다 — to 가 나 하나뿐인 부름에서는 뺀다";
+/// 위임 행에 보고처 칸이 아직 없는 서버.
+const CALL_REPORT_TO_UNAVAILABLE_MSG: &str =
+    "이 서버는 아직 reportTo 를 받지 못한다 — reportTo 를 빼고 다시 부른다";
+/// 보고처가 스레드 머리가 아니다.
+const CALL_REPORT_TO_HEAD_MSG: &str =
+    "reportTo.threadRootId 는 그 채널의 최상위 글(스레드 머리) id 여야 한다";
 /// `planStepId` 인데 그 스레드에 계획이 없다.
 const CALL_STEP_NO_PLAN_MSG: &str = "planStepId 를 줬지만 이 스레드에 계획이 없다 — planStepId 를 빼거나 thread.plan 으로 먼저 세운다";
 /// `planStepId` 가 그 스레드 계획에 없는 단계다.
@@ -2001,10 +2213,28 @@ pub async fn answer_call(
         plan_root,
         plan_group,
         plan_step,
+        paths: raw_paths,
+        report_to: raw_report_to,
     } = parse_call(args)?;
     if me.kind != "agent" {
         return Some(err("agent_only", "agent.call is for agents"));
     }
+    // F1e-1 — 경로는 아무것도 읽거나 쓰기 전에 정규화한다. 틀린 경로·받지 못하는 서버는 글을 세우지 않고 거절한다
+    // (경로 없이 조용히 세우면 부른 쪽은 적힌 줄 안다).
+    let paths = if raw_paths.is_empty() {
+        Vec::new()
+    } else {
+        if expect == Expect::None {
+            return Some(err("bad_request", CALL_PATHS_NEEDS_EXPECT_MSG));
+        }
+        match delegation_paths::normalize(&raw_paths) {
+            Ok(_) if !delegation_paths::write_ready() => {
+                return Some(err("paths_unavailable", CALL_PATHS_UNAVAILABLE_MSG));
+            }
+            Ok(p) => p,
+            Err(e) => return Some(err("bad_paths", e.message())),
+        }
+    };
     let plan = match (expect, &plan_root, &plan_group) {
         (Expect::None, None, None) if deadline_sec.is_none() && plan_step.is_none() => None,
         (Expect::None, _, _) => return Some(err("bad_request", CALL_NEEDS_EXPECT_MSG)),
@@ -2040,6 +2270,36 @@ pub async fn answer_call(
         Ok(false) => return Some(err("forbidden", "not a member of this dm channel")),
         Err(_) => return None,
     }
+    // P1 보고처 — `turn.wake` 의 검사와 같다: 볼 수 있는 채널의 스레드 머리. 앵커와 같으면 싣지 않는다.
+    let report_to = match raw_report_to {
+        None => None,
+        Some(_) if expect == Expect::None => {
+            return Some(err("bad_request", CALL_REPORT_TO_NEEDS_EXPECT_MSG));
+        }
+        Some((_, rt)) if root.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(&rt)) => None,
+        Some(_) if !crate::core::call_report_to::write_ready() => {
+            return Some(err("report_to_unavailable", CALL_REPORT_TO_UNAVAILABLE_MSG));
+        }
+        Some((rc, rt)) => {
+            match channel_visible(&st.read, &me.id, &rc).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Some(err("forbidden", "reportTo: not a member of that channel"));
+                }
+                Err(_) => return None,
+            }
+            match sqlx::query(REPORT_HEAD_SQL)
+                .bind(&rt)
+                .bind(&rc)
+                .fetch_optional(&st.read)
+                .await
+            {
+                Ok(Some(_)) => Some((rc, rt)),
+                Ok(None) => return Some(err("bad_report_to", CALL_REPORT_TO_HEAD_MSG)),
+                Err(_) => return None,
+            }
+        }
+    };
     let keys: Vec<String> = to.iter().map(|t| call_key(t)).collect();
     let (ids, handles): (Vec<String>, Vec<String>) = keys.into_iter().partition(|k| is_uuid(k));
     let mut conn = st.read.acquire().await.ok()?;
@@ -2073,6 +2333,12 @@ pub async fn answer_call(
         && targets.not_called.iter().all(|(_, why)| *why == "self")
     {
         drop(conn);
+        if !paths.is_empty() {
+            return Some(err("bad_request", CALL_PATHS_SELF_MSG));
+        }
+        if report_to.is_some() {
+            return Some(err("bad_request", CALL_REPORT_TO_SELF_MSG));
+        }
         let mut d = Map::new();
         for k in [
             "channelId",
@@ -2124,14 +2390,21 @@ pub async fn answer_call(
     }
     if targets.agents.is_empty() {
         let names: Vec<String> = targets.not_called.iter().map(|(h, _)| h.clone()).collect();
-        return Some(refuse(
-            "not_callable",
+        // s362 ③ — 대상이 나 하나뿐이면 까닭을 말한다: 자기 조각은 `expect: "report"` 로만 선다(reply·none 은 자기에게 못 건다).
+        let only_self = !targets.not_called.is_empty()
+            && targets.not_called.iter().all(|(_, why)| *why == "self");
+        let text = if only_self {
+            format!(
+                "cannot call: {} — that is yourself. To split your own work into a piece, call yourself with expect: \"report\"",
+                names.join(", ")
+            )
+        } else {
             format!(
                 "cannot call: {} — not an agent you can call",
                 names.join(", ")
-            ),
-            names,
-        ));
+            )
+        };
+        return Some(refuse("not_callable", text, names));
     }
     // 의무는 접속한 담당에게만 선다 — 접속하지 않은 대상은 부르지 않고 `notCalled` 에 싣는다.
     let mut unreachable: Vec<String> = Vec::new();
@@ -2273,15 +2546,20 @@ pub async fn answer_call(
             picks,
         )
     });
-    let deadline_at = msg_post::iso_ms(
-        msg_post::now_ms() + deadline_sec.unwrap_or(super::delegate_gate::DEADLINE_DEFAULT) * 1000,
-    );
+    // 알리기(`expect: "none"`) 부름은 글 meta 에 표지를 남긴다 — 글 → 작업 라우팅([`crate::core::work_route`])이 이 글로 받은
+    // 에이전트마다 뿌리 작업(목적)을 세우지 않게 한다. 세우면 목적 루프가 「끝났다」 선언 없이 끝난 알림 턴을 다시 부른다.
+    let mut call_meta = Map::new();
+    if expect == Expect::None {
+        call_meta.insert(
+            crate::core::work_route::CALL_EXPECT_META.to_owned(),
+            Value::from(crate::core::work_route::CALL_EXPECT_NONE),
+        );
+    }
     let oblige = match expect {
         Expect::None => None,
         Expect::Report | Expect::Reply => Some(CallOblige {
             targets: &targets.agents,
             unreachable: &unreachable,
-            deadline_at: &deadline_at,
             close_on: if expect == Expect::Reply {
                 delegate_write::CloseOn::Reply
             } else {
@@ -2291,13 +2569,15 @@ pub async fn answer_call(
             plan_step: plan_step.as_deref(),
             plan_doc: plan_doc.as_ref(),
             expect_omitted,
+            paths: &paths,
+            report_to,
         }),
     };
     post_full(
         st,
         me,
         a,
-        Map::new(),
+        call_meta,
         Kind::User,
         false,
         false,
@@ -2312,6 +2592,7 @@ pub async fn answer_call(
         None,
         Some(&targets),
         oblige.as_ref(),
+        None,
     )
     .await
 }
@@ -2427,6 +2708,37 @@ async fn fold_wakes_on_report(
     Ok(views)
 }
 
+/// 이 턴이 실제 쓴 자격 — 글쓴 에이전트의 그 스레드 살아 있는 임대 중 가장 최근 것의 `credential_id`(마이그레이션 217).
+/// 같은 스레드에서 같은 에이전트의 턴이 겹치면 최근 임대를 고른다. 이 쿼리는 글 tx 밖(쓰기 풀)에서 돈다 — 실패해도
+/// tx 를 깨지 않고 칸만 빠진다(표시용).
+const TURN_CREDENTIAL_SQL: &str = "select credential_id::text from secret_turn_lease \
+      where agent_id = $1::uuid and thread_root_id = $2::uuid and credential_id is not null \
+        and ended_at is null and expires_at > now() \
+      order by created_at desc limit 1";
+
+/// 그 (에이전트, 스레드)의 살아 있는 최근 임대가 쓴 자격 줄 id. 읽지 못하면 None(DB 시험이 부른다).
+pub async fn turn_used_credential(w: &sqlx::PgPool, agent: &str, root: &str) -> Option<String> {
+    sqlx::query_scalar(TURN_CREDENTIAL_SQL)
+        .bind(agent)
+        .bind(root)
+        .fetch_optional(w)
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn turn_credential_meta(
+    w: &sqlx::PgPool,
+    agent: &str,
+    thread_root: Option<&str>,
+    meta: &mut Map<String, Value>,
+) {
+    let Some(root) = thread_root else { return };
+    if let Some(id) = turn_used_credential(w, agent, root).await {
+        meta.insert("credentialId".into(), Value::String(id));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2451,17 +2763,10 @@ mod tests {
         );
         assert_eq!(
             parse_picks(&json!([{ "agentId": C, "model": "m", "effort": null }])),
-            Some(vec![(C.to_owned(), Some("m".to_owned()), None, None, None)])
+            Some(vec![(C.to_owned(), Some("m".to_owned()), None, None)])
         );
         assert!(parse_picks(&json!([{ "agentId": "x" }])).is_none());
         assert!(parse_picks(&json!([{ "agentId": C, "effort": "e".repeat(65) }])).is_none());
-        // J2b — comboId 는 uuid 만. null·uuid 아닌 글자는 받지 않는다.
-        assert_eq!(
-            parse_picks(&json!([{ "agentId": C, "comboId": C }])),
-            Some(vec![(C.to_owned(), None, None, Some(C.to_owned()), None)])
-        );
-        assert!(parse_picks(&json!([{ "agentId": C, "comboId": "x" }])).is_none());
-        assert!(parse_picks(&json!([{ "agentId": C, "comboId": null }])).is_none());
         // CR2 — credentialId 도 uuid 만. 모델 축과 같이 올 수 있다.
         assert_eq!(
             parse_picks(&json!([{ "agentId": C, "model": "m", "credentialId": C }])),
@@ -2469,13 +2774,17 @@ mod tests {
                 C.to_owned(),
                 Some("m".to_owned()),
                 None,
-                None,
                 Some(C.to_owned())
             )])
         );
         assert!(parse_picks(&json!([{ "agentId": C, "credentialId": "x" }])).is_none());
         assert!(parse_picks(&json!([{ "agentId": C, "credentialId": null }])).is_none());
-        let p = to_model_pick(&(C.to_owned(), None, None, None, Some(C.to_owned())));
+        // 걷어 낸 `comboId` 칸은 읽지 않는다 — 그 칸만 든 줄은 아무것도 고르지 않은 줄(풀기)과 같다.
+        assert_eq!(
+            parse_picks(&json!([{ "agentId": C, "comboId": C }])),
+            Some(vec![(C.to_owned(), None, None, None)])
+        );
+        let p = to_model_pick(&(C.to_owned(), None, None, Some(C.to_owned())));
         assert!(p.credential_only() && !p.clearing());
         assert!(parse_picks(&json!(vec![json!({ "agentId": C }); 9])).is_none());
         // 빈 agentModels 는 고를 것이 없어 없는 것과 같다.
@@ -2565,6 +2874,59 @@ mod tests {
     }
 
     #[test]
+    fn credential_id_only_for_credential_lane_failures() {
+        let fail = |v: Value| parse_fail(&v).expect("fail");
+        let lane = |l: &str| {
+            fail(
+                json!({ "channelId": C, "body": "x", "retryable": false, "code": "provider_lane", "laneCode": l }),
+            )
+        };
+        // 자격 계열 까닭은 모두 허용 목록 안에 있다(목록 밖이면 parse_fail 이 TS 로 넘겨 이 칸에 닿지 않는다).
+        for l in CREDENTIAL_LANE_CODES {
+            assert!(
+                harkroom_proto::p1::PROVIDER_LANE_FAILURE_CODES.contains(l),
+                "{l}"
+            );
+            assert!(wants_credential(&lane(l), true), "{l}");
+            // 표지가 지워졌으면(keep_code false) 싣지 않는다.
+            assert!(!wants_credential(&lane(l), false), "{l}");
+        }
+        // 자격 줄을 바꿔도 안 풀리는 까닭에는 싣지 않는다.
+        for l in [
+            "lane_unset",
+            "bad_base_url",
+            "harness_version",
+            "harness_login_present",
+            "unknown",
+        ] {
+            assert!(!wants_credential(&lane(l), true), "{l}");
+        }
+        // 다른 표지에 laneCode 가 따라와도(meta 에서 버려진다) 싣지 않는다. 표지 없는 실패도.
+        assert!(!wants_credential(
+            &fail(
+                json!({ "channelId": C, "body": "x", "retryable": true, "code": "account_gate", "laneCode": "credential_blocked" })
+            ),
+            true
+        ));
+        assert!(!wants_credential(
+            &fail(
+                json!({ "channelId": C, "body": "x", "retryable": true, "laneCode": "credential_blocked" })
+            ),
+            true
+        ));
+        // 싣는 자리는 failure 안, laneCode 옆이다.
+        let f = lane("credential_blocked");
+        let mut m = failure_meta(&f, true, None);
+        put_credential(&mut m, R);
+        assert_eq!(
+            Value::Object(m),
+            json!({ "kind": "failure", "failure": {
+                "retryable": false, "code": "provider_lane", "laneCode": "credential_blocked", "credentialId": R
+            } })
+        );
+    }
+
+    #[test]
     fn fail_parse_like_zod() {
         let f = parse_fail(&json!({ "channelId": C, "body": "x", "retryable": true, "what": "w", "account": "old", "alsoInChannel": true }))
             .expect("plain fail");
@@ -2627,6 +2989,29 @@ mod tests {
         assert_eq!(
             Value::Object(failure_meta(&gate, true, None)),
             json!({ "kind": "failure", "failure": { "retryable": true, "code": "account_gate", "claudePoolRank": 1, "claudeAccountRank": 3 } })
+        );
+        // folder_trust — 차례 주인은 싣고 순번은 버린다(폴더 문제는 계정과 무관). slow_start — 차례 주인도 없다.
+        let trust = parse_fail(&json!({
+            "channelId": C, "body": "x", "retryable": false, "code": "folder_trust",
+            "mentionId": R, "claudePoolRank": 1, "claudeAccountRank": 2
+        }))
+        .expect("folder_trust is rust");
+        assert_eq!(
+            Value::Object(failure_meta(&trust, true, Some(R))),
+            json!({ "kind": "failure", "failure": { "retryable": false, "code": "folder_trust", "awaitingAccountId": R } })
+        );
+        let slow = parse_fail(
+            &json!({ "channelId": C, "body": "x", "retryable": false, "code": "slow_start" }),
+        )
+        .expect("slow_start is rust");
+        assert_eq!(
+            Value::Object(failure_meta(&slow, true, Some(R))),
+            json!({ "kind": "failure", "failure": { "retryable": false, "code": "slow_start" } })
+        );
+        assert!(
+            is_gate_code("account_gate")
+                && is_gate_code("folder_trust")
+                && !is_gate_code("slow_start")
         );
         // Rust 가 맡는 다른 표지. keepCode 가 참이면 붙고, laneCode 는 provider_lane 에만 따라 붙는다.
         let meta = |v: Value, keep: bool| {
@@ -2796,6 +3181,27 @@ mod tests {
         // 등록된 스키마(zod 관문)도 같은 꼴을 받고 거른다.
         use crate::core::mcp::zod_gate::{Verdict, check};
         assert_eq!(check("agent.call", &step), Verdict::Pass);
+        // F1e-1 경로 칸 — 꼴(배열·16개·1~200자)만 여기서 거른다. 글자·마디는 정규화가 거절 글과 함께 본다.
+        assert!(c.paths.is_empty());
+        let with = json!({"channelId": ch, "threadRootId": ch, "to": ["a"], "body": "x", "paths": ["./src/a/", "no*"]});
+        assert_eq!(parse_call(&with).unwrap().paths, vec!["./src/a/", "no*"]);
+        assert_eq!(check("agent.call", &with), Verdict::Pass);
+        let empty =
+            json!({"channelId": ch, "threadRootId": ch, "to": ["a"], "body": "x", "paths": []});
+        assert!(parse_call(&empty).unwrap().paths.is_empty());
+        let many: Vec<String> = (0..17).map(|i| format!("p{i}")).collect();
+        for bad in [
+            json!("src"),
+            json!([1]),
+            json!([""]),
+            json!(["a".repeat(201)]),
+            json!(many),
+            Value::Null,
+        ] {
+            let v = json!({"channelId": ch, "threadRootId": ch, "to": ["a"], "body": "x", "paths": bad});
+            assert!(parse_call(&v).is_none(), "{v}");
+            assert!(matches!(check("agent.call", &v), Verdict::Reject(_)), "{v}");
+        }
         let v = json!({"channelId": ch, "to": ["a"], "body": "x", "planStepId": "s0"});
         assert!(matches!(check("agent.call", &v), Verdict::Reject(_)));
         let report = json!({"channelId": ch, "to": ["a"], "body": "x", "expect": "report"});
@@ -3091,8 +3497,9 @@ mod tests {
             Some(crate::core::card_ui::ORIGIN_SERVER_CHOICE),
         )
         .unwrap();
+        // v10: ask 트리의 TextField(바인딩 없는 ask 꼴)는 에이전트 층에서 `bad_binding` 이다.
         let e = reason(ui_arg(&json!({ "ui": server })));
-        assert_eq!(e["reason"], "unsupported");
+        assert_eq!(e["reason"], "bad_binding");
         assert!(!e.to_string().contains(secret));
         // 구조 거절은 걸린 id 를 싣는다.
         let e = reason(ui_arg(&json!({ "ui": case("orphan") })));

@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/a2ui/a2ui_check.dart';
 import 'package:harkroom/api/models.dart';
 import 'package:harkroom/a2ui/a2ui_view.dart';
+import 'package:harkroom/a2ui/a2ui_v9.dart';
+import 'package:harkroom/a2ui/card_ui_view.dart' show cardAgentDrawable;
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/theme.dart';
 import 'package:harkroom/ui/tokens.dart';
@@ -64,6 +66,48 @@ void main() {
     }
   });
 
+  test('v5 Checklist — 에이전트 층 7개, 서버 층에는 없다, 누름 길·누르는 컴포넌트 아님', () {
+    expect(harkroomA2uiComponents, [
+      'Column', 'Text', 'Table', 'Stat', 'Button', 'ChoicePicker', 'Checklist', 'Row', 'Divider', 'Card', 'Image',
+      'List', 'Tabs', 'Modal', 'Icon', 'Video', 'AudioPlayer', // v9
+      'CheckBox', 'TextField', 'DateTimeInput', 'Slider', // v10
+    ]);
+    expect(a2uiTiers['server_choice'], isNot(contains('Checklist')));
+    expect(a2uiTiers['server_grant'], isNot(contains('Checklist')));
+    expect(harkroomA2uiActionComponents, isNot(contains('Checklist')));
+    expect(a2uiPressRoute('agent', 'Checklist'), isNull);
+    // 같은 그림 안 Button 10개 + Checklist 는 too_many_actions 가 아니다.
+    final ui = _ui([
+      {'id': 'root', 'component': 'Column', 'children': [for (var i = 0; i < 10; i++) 'b$i', 'c']},
+      for (var i = 0; i < 10; i++) {'id': 'b$i', 'component': 'Button', 'label': 'B$i', 'value': 'v$i'},
+      {'id': 'c', 'component': 'Checklist', 'items': [{'id': 'a', 'label': 'A'}]},
+    ]);
+    expect(checkUi(ui).ok, isTrue);
+    final dup = checkUi(_ui([
+      {'id': 'root', 'component': 'Checklist', 'items': [{'id': 'a', 'label': 'A'}, {'id': 'a', 'label': 'B'}]},
+    ]));
+    expect((dup.code, dup.id), ('duplicate_option', 'root'));
+  });
+
+  test('v10 — 서버 층 답 상자 TextField 는 바인딩 없이 지나고, 에이전트 층은 value {path} 필수', () {
+    final ask = _ui([
+      {'id': 'root', 'component': 'Column', 'children': ['tf']},
+      {'id': 'tf', 'component': 'TextField', 'label': 'Answer'},
+    ]);
+    expect(checkUiForTier(ask, 'server_choice').ok, isTrue);
+    final r = checkUi(ask);
+    expect((r.code, r.id), ('bad_binding', 'tf'));
+    final bound = _ui([
+      {'id': 'root', 'component': 'Column', 'children': ['tf']},
+      {'id': 'tf', 'component': 'TextField', 'label': 'Answer', 'value': {'path': '/a'}},
+    ]);
+    expect(checkUi(bound).ok, isTrue);
+  });
+
+  test('v10 — B 틀은 입력 4종을 그린다(R2m)', () {
+    expect(cardAgentDrawable, containsAll(['CheckBox', 'TextField', 'DateTimeInput', 'Slider']));
+  });
+
   test('cases.json 표가 Dart 검증기와 맞다(코드까지)', () {
     expect(cases, isNotEmpty);
     for (final c in cases) {
@@ -78,7 +122,8 @@ void main() {
       await tester.pumpWidget(_host(A2uiView(ui: c['ui'])));
       expect(tester.takeException(), isNull);
       // v2 누르는 컴포넌트(actions=true)는 이 앱이 아직 그리지 않는다(R5 P5 전) — 모르는 컴포넌트 점선 상자다.
-      if (c['valid'] == true && c['actions'] != true) {
+      // v9 처럼 계약이 렌더러보다 먼저 는 컴포넌트도 이 앱이 그리기 전까지는 이름을 대는 점선 상자다.
+      if (c['valid'] == true && c['actions'] != true && !_usesUndrawable(c) && !_hasPress(c)) {
         expect(find.byKey(const Key('a2ui-rejected')), findsNothing);
         expect(find.byKey(const Key('a2ui-card')), findsOneWidget);
       } else {
@@ -232,10 +277,10 @@ void main() {
     expect(find.text('응답 시간'), findsNothing); // 부분 렌더 없음
     final rich = tester.widget<Text>(find.byKey(const Key('a2ui-rejected-text')));
     expect(rich.textSpan!.toPlainText(),
-        '이 그림은 표시할 수 없습니다 · Chart는 이 앱이 모르는 컴포넌트입니다. 앱을 업데이트하면 보일 수 있습니다.');
+        '이 그림은 표시할 수 없습니다 · Chart — 이 앱이 모르는 컴포넌트입니다. 앱을 업데이트하면 보일 수 있습니다.');
     await tester.pumpWidget(_host(A2uiView(ui: unknown), locale: 'en'));
     expect(tester.widget<Text>(find.byKey(const Key('a2ui-rejected-text'))).textSpan!.toPlainText(),
-        "This picture can't be shown · Chart is a component this app doesn't know. Updating the app may show it.");
+        "This picture can't be shown · Chart — a component this app doesn't know. Updating the app may show it.");
     // 뿌리 없는 그림(구조 실패)
     await tester.pumpWidget(_host(A2uiView(ui: _ui([
       {'id': 'x', 'component': 'Text', 'text': 'hi'},
@@ -301,7 +346,7 @@ void main() {
   /// 지금은 없다 — 생기면 `name: 라이브러리 까닭` 을 넣는다.
   const knownLibraryMismatches = <String, String>{};
 
-  for (final c in cases.where((c) => c['valid'] == true && c['actions'] != true)) {
+  for (final c in cases.where((c) => c['valid'] == true && c['actions'] != true && !_usesUndrawable(c) && !_hasPress(c))) {
     final name = c['name'] as String;
     testWidgets('accept $name — 라이브러리 표면으로 그린다', (tester) async {
       final lib = feedA2uiLibrary(c['ui']);
@@ -316,8 +361,22 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('a2ui-rejected')), findsNothing);
       expect(find.byType(A2uiSurface), findsOneWidget);
-      // 뿌리 노드까지 실제로 그려졌다(빈 표면이 아니다).
-      expect(find.descendant(of: find.byType(A2uiSurface), matching: find.byType(Text)), findsWidgets);
+      // 뿌리 노드까지 실제로 그려졌다(빈 표면이 아니다). v8 Image 만 있는 그림은 글자 대신 그림 상자다.
+      expect(
+        find.descendant(
+          of: find.byType(A2uiSurface),
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is Text ||
+                // v9 — 글자 없이 아이콘·영상·소리 상자만 있는 그림.
+                w is A2uiIcon ||
+                w is A2uiVideo ||
+                w is A2uiAudio ||
+                (w.key is ValueKey<String> && (w.key as ValueKey<String>).value.startsWith('a2ui-image-')),
+          ),
+        ),
+        findsWidgets,
+      );
     });
   }
 
@@ -460,4 +519,23 @@ void main() {
       }
     });
   });
+}
+
+/// 버튼·선택이 섞인 사례(`actions` 표시가 없는 v9 Modal trigger Button 포함) — [A2uiView] 가 아니라 B 틀([CardUiView])이 그린다.
+bool _hasPress(Map c) {
+  final comps = (((c['ui'] as List)[1] as Map)['updateComponents'] as Map)['components'] as List;
+  return comps.any((x) => x is Map && const ['Button', 'ChoicePicker'].contains(x['component']));
+}
+
+/// 이 앱이 아직 못 그리는 컴포넌트(계약에는 있음)를 쓴 사례. 렌더러가 들어오면 [cardAgentDrawable] 에 이름이 더해져 빠진다.
+/// v10(입력·바인딩 Text·데이터 모델)은 B 틀([A2uiTierView])만 그린다 — 예전 그림([A2uiView])에는 거절이다.
+bool _usesUndrawable(Map c) {
+  final comps = (((c['ui'] as List)[1] as Map)['updateComponents'] as Map)['components'] as List;
+  return comps.any(
+    (x) =>
+        x is Map &&
+        (!cardAgentDrawable.contains(x['component']) ||
+            a2uiInputComponents.contains(x['component']) ||
+            (x['component'] == 'Text' && x['text'] is Map)),
+  );
 }

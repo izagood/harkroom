@@ -492,6 +492,9 @@ abstract class Strings {
   /// (데스크톱 `ask.loopStall.*`).
   String get loopStallHead;
   String loopStallBody(String handle, int idle, int round, int max);
+  String get loopStallCapHead;
+  String loopStallCapBody(String handle, int max);
+  String get loopStallCapContinue;
   String get loopStallPrompt;
   String get loopStallContinue;
   String get loopStallClose;
@@ -848,21 +851,34 @@ abstract class Strings {
   String get planStateReady;
   String get planStateHidden;
 
-  /// 「멈춤?」 — 진행 중인데 오래 신호가 없다는 **서버의 추정**이다. 사실이 아니라서 물음표를 뗄 수 없다.
-  String get planStalled;
-  String planSumStalled(int n);
-  String planChipStalled(int n);
-  String planStalledSemantics(int n);
+  /// 「손볼 곳」 — 서버 단계 처분 판정에서 미처분으로 남은 단계. 추정이 아니라 판정이라 물음표가 없다.
+  String planSumAttn(int n);
+  String planChipAttn(int n);
 
-  /// 낭독: 「멈춤일 수 있음」.
-  String get planStateStalled;
+  /// 낭독: 「손볼 곳 3개」.
+  String planAttnSemantics(int n);
 
-  /// 「7시간째 신호 없음」 — 가장 큰 단위 하나.
-  String planQuietFor(Duration quiet);
-  String get planStallTitle;
-  String planStallSignals(String since);
+  /// 꼴(`idle`·`startable`·`no_assignee`·`human_no_card`·`blocked_no_reason`·`review_due`)의 꼬리표·제목·고치는 법.
+  String planDisposeTag(String shape);
+  String planDisposeTitle(String shape);
+  String planDisposeFix(String shape);
+
+  /// 「다시 볼 때 지남 — {at}에 다시 보기로 했다」.
+  String planDisposeReviewDueAt(String at);
+
+  /// 있는 근거 한 줄 「… 있음」 — [key] 는 `delegation`·`turn`·`card`·`watch`·`dep`.
+  String planDisposeSignal(String key);
+
+  /// 없는 근거를 묶은 줄의 머리 「없음:」.
+  String get planDisposeNone;
+
+  /// 묶은 줄에 쓰는 짧은 이름 — 「위임」·「턴」….
+  String planDisposeSignalShort(String key);
+
+  /// 「7시간째」 — 가장 큰 단위 하나.
+  String planDisposeSince(Duration quiet);
+  String planDisposeJudged(String since);
   String planStallWoke(String at, String who);
-  String get planStallHint;
 
   /// 「멈춤?」 관리자 깨움 시스템 줄(`meta.planStall`) — 첫 줄 사유, 단계 줄, 넘친 수, 끝줄 할 일. [who] 가 없으면 「담당 모름」.
   String planStallWakeHead(String manager, int hours);
@@ -906,11 +922,44 @@ abstract class Strings {
   String cardScopeField(String field);
   /// 누름이 실패했을 때.
   String get cardPressFailed;
+  /// v10 — 입력 값을 보내는 버튼 옆 한 줄(보낸 값은 채널 사람이 본다).
+  String get a2uiValuesHint;
+  /// v10 — 시각만 고르는 DateTimeInput 에서 min·max 밖을 골라 버렸을 때.
+  String a2uiTimeOutOfRange(String min, String max);
+
+  /// 누름이 서버에서 거절됐을 때 — 서버가 준 code 를 같이 보인다(무엇이 막았는지 사람이 알게).
+  String cardPressRejected(String code);
+  /// 결정 버튼 거절 까닭 한 줄(시안 v1 ③) — 데스크톱 `cardUi.grantErr.*` 와 같은 문구.
+  String get cardGrantErrMandateUnavailable;
+  String get cardGrantErrMandateLineFailed;
+  String get cardGrantErrNotOnce;
+  String cardGrantErrOther(String code);
+  String get cardHintChatOnce;
+  String get cardHintMandateEnded;
+  String get cardHintThreadClosed;
+  /// 글 「승인」으로 닫힌 권한 카드 상태 줄(시안 v1 ⑤) — 「✓ 이번 한 번 허락함 · 누구 · 글로 HH:MM」.
+  String get cardGrantedOnce;
+  String cardViaChat(String time);
 
   String get a2uiRejected;
   String get a2uiRejectedInvalid;
   /// 모르는 컴포넌트 이름 **뒤에** 붙는 말(이름은 코드 글꼴로 따로 그린다).
   String get a2uiUnknownComponentTail;
+  /// v9 Modal 겹창 머리 — 누가 보낸 창인지(앱 창과 헷갈리지 않게).
+  String a2uiModalFrom(String name);
+  String get a2uiModalFromAgent;
+  String get a2uiModalClose;
+  /// Modal trigger 의 화면 읽기 힌트.
+  String get a2uiModalOpenHint;
+  /// 라벨 없는 ChoicePicker 가 Modal trigger 일 때 빌릴 라벨.
+  String get a2uiModalOpenFallback;
+  /// v9 Tabs 화면 읽기 힌트 — 「탭 i/n」.
+  String a2uiTabOf(int i, int n);
+  /// v9 Video·AudioPlayer — 누르기 전에는 받지 않는다.
+  String get a2uiMediaVideo;
+  String get a2uiMediaAudio;
+  String a2uiMediaPlay(String what);
+  String get a2uiMediaFailed;
   String a2uiMoreRows(int n);
   String get a2uiNoRows;
   /// 보고 그림 「할 일」 상자의 고정 머리(Text 가 `☐ ` 로 시작할 때).
@@ -919,6 +968,20 @@ abstract class Strings {
   String get a2uiResultOk;
   String get a2uiResultFail;
   String get a2uiResultWarn;
+  /// Checklist(카탈로그 v5) — 다 ✓ 했을 때 머리 오른쪽.
+  String get a2uiChecklistAllDone;
+  /// 서버가 ✓ 를 받지 않을 때(옛 서버·스위치 꺼짐·404) 목록 아래 조용한 한 줄.
+  String get a2uiChecklistReadOnly;
+  /// 403 — 이 사람은 ✓ 할 수 없다.
+  String get a2uiChecklistForbidden;
+  /// 429 — 너무 잦다.
+  String get a2uiChecklistRateLimited;
+  /// 그 밖의 실패.
+  String get a2uiChecklistFailed;
+  /// ✓ 한 사람을 계정 목록에서 못 찾을 때 — id 를 그대로 보이지 않는다.
+  String get a2uiChecklistUnknownUser;
+  /// 어제 ✓ 한 시각(`어제 09:30`).
+  String a2uiChecklistYesterday(String time);
   /// Stat trend 를 읽어 줄 때의 말(화면은 ▲▼– 만).
   String get a2uiTrendUp;
   String get a2uiTrendDown;
@@ -1368,6 +1431,27 @@ abstract class Strings {
   /// 모델 지정(서버 079): 무효 지정을 다시 고른다.
   String get modelRepick;
 
+  /// 모델 요약 칩(에이전트 4명 이상): 지정이 하나도 없을 때.
+  String get modelSummaryAllDefault;
+
+  /// 모델 요약 칩의 머리(`모델 opus·high 2 · 기본 36`).
+  String get modelSummaryHead;
+
+  /// 모델 요약 칩: 기본으로 도는 에이전트 수. {n} 은 수.
+  String get modelSummaryDefaultCount;
+
+  /// 모델 요약 칩: 지정 값이 셋보다 많을 때 종류 수로 접는다. {n} 은 종류 수.
+  String get modelSummaryKinds;
+
+  /// 모델 요약 시트 머리. {total} 은 에이전트 수, {set} 은 지정 수.
+  String get modelSummarySheetHeader;
+
+  /// 모델 요약 시트 거르개: 지정된 것만. {n} 은 수.
+  String get modelFilterSetOnly;
+
+  /// 모델 요약 시트 거르개: 전부. {n} 은 수.
+  String get modelFilterAll;
+
   /// 소켓이 붙어 있다.
   String get connectionOnline;
 
@@ -1701,6 +1785,9 @@ Map<String, String> stringsToMap(Strings s) => {
       'wakeLoopLast': s.wakeLoopLast,
       'loopStallHead': s.loopStallHead,
       'loopStallBody': s.loopStallBody('{handle}', 3, 5, 20),
+      'loopStallCapHead': s.loopStallCapHead,
+      'loopStallCapBody': s.loopStallCapBody('{handle}', 20),
+      'loopStallCapContinue': s.loopStallCapContinue,
       'loopStallPrompt': s.loopStallPrompt,
       'loopStallContinue': s.loopStallContinue,
       'loopStallClose': s.loopStallClose,
@@ -1938,6 +2025,13 @@ Map<String, String> stringsToMap(Strings s) => {
       'modelClearThread': s.modelClearThread,
       'modelStaleDetail': s.modelStaleDetail,
       'modelRepick': s.modelRepick,
+      'modelSummaryAllDefault': s.modelSummaryAllDefault,
+      'modelSummaryHead': s.modelSummaryHead,
+      'modelSummaryDefaultCount': s.modelSummaryDefaultCount,
+      'modelSummaryKinds': s.modelSummaryKinds,
+      'modelSummarySheetHeader': s.modelSummarySheetHeader,
+      'modelFilterSetOnly': s.modelFilterSetOnly,
+      'modelFilterAll': s.modelFilterAll,
       'connectionOnline': s.connectionOnline,
       'connectionConnecting': s.connectionConnecting,
       'connectionReconnecting': s.connectionReconnecting,
@@ -2140,16 +2234,23 @@ Map<String, String> stringsToMap(Strings s) => {
       'planStateWaiting': s.planStateWaiting,
       'planStateReady': s.planStateReady,
       'planStateHidden': s.planStateHidden,
-      'planStalled': s.planStalled,
-      'planSumStalled': s.planSumStalled(1),
-      'planChipStalled': s.planChipStalled(1),
-      'planStalledSemantics': s.planStalledSemantics(1),
-      'planStateStalled': s.planStateStalled,
-      'planQuietFor': s.planQuietFor(const Duration(hours: 7)),
-      'planStallTitle': s.planStallTitle,
-      'planStallSignals': s.planStallSignals('{since}'),
+      'planSumAttn': s.planSumAttn(1),
+      'planChipAttn': s.planChipAttn(1),
+      'planAttnSemantics': s.planAttnSemantics(1),
+      for (final shape in const ['idle', 'startable', 'no_assignee', 'human_no_card', 'blocked_no_reason', 'review_due']) ...{
+        'planDisposeTag.$shape': s.planDisposeTag(shape),
+        'planDisposeTitle.$shape': s.planDisposeTitle(shape),
+        'planDisposeFix.$shape': s.planDisposeFix(shape),
+      },
+      'planDisposeReviewDueAt': s.planDisposeReviewDueAt('{at}'),
+      'planDisposeNone': s.planDisposeNone,
+      for (final key in const ['delegation', 'turn', 'card', 'watch', 'dep']) ...{
+        'planDisposeSignal.$key': s.planDisposeSignal(key),
+        'planDisposeSignalShort.$key': s.planDisposeSignalShort(key),
+      },
+      'planDisposeSince': s.planDisposeSince(const Duration(hours: 7)),
+      'planDisposeJudged': s.planDisposeJudged('{since}'),
       'planStallWoke': s.planStallWoke('{at}', '{who}'),
-      'planStallHint': s.planStallHint,
       'planStallWakeHead': s.planStallWakeHead('{manager}', 6),
       'planStallWakeStep': s.planStallWakeStep('{id}', '{title}', '{who}', '{since}'),
       'planStallWakeStepNoWho': s.planStallWakeStep('{id}', '{title}', null, '{since}'),
@@ -2167,6 +2268,15 @@ Map<String, String> stringsToMap(Strings s) => {
       'cardGrantReapprove': s.cardGrantReapprove,
       'cardGrantSevenDays': s.cardGrantSevenDays,
       'cardGrantApproveOnce': s.cardGrantApproveOnce,
+      'cardGrantErrMandateUnavailable': s.cardGrantErrMandateUnavailable,
+      'cardGrantErrMandateLineFailed': s.cardGrantErrMandateLineFailed,
+      'cardGrantErrNotOnce': s.cardGrantErrNotOnce,
+      'cardGrantErrOther': s.cardGrantErrOther('x_code'),
+      'cardHintChatOnce': s.cardHintChatOnce,
+      'cardHintMandateEnded': s.cardHintMandateEnded,
+      'cardHintThreadClosed': s.cardHintThreadClosed,
+      'cardGrantedOnce': s.cardGrantedOnce,
+      'cardViaChat': s.cardViaChat('10:00'),
       'cardAccountPick': s.cardAccountPick,
       'cardAccountNone': s.cardAccountNone,
       'cardGrantApproveTurn': s.cardGrantApproveTurn,
@@ -2179,4 +2289,6 @@ Map<String, String> stringsToMap(Strings s) => {
       'cardScopeRepo': s.cardScopeField('repo'),
       'cardScopeExpires': s.cardScopeField('expires'),
       'cardPressFailed': s.cardPressFailed,
+      'a2uiValuesHint': s.a2uiValuesHint,
+      'a2uiTimeOutOfRange': s.a2uiTimeOutOfRange('{min}', '{max}'),
     };

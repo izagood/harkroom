@@ -182,7 +182,7 @@ fn sql() -> &'static Sql {
                 frag("bundle_item_root")
             ),
             update: format!("{} returning id::text", frag("bundle_items_update")),
-            gate: super::wake_source::either_if_on(
+            gate: super::wake_only::alone(
                 &frag("gate_awaiting"),
                 super::wake_source::GATE_AWAITING_FROM,
                 " i\n",

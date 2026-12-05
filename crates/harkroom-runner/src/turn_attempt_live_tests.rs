@@ -92,6 +92,7 @@ fn report_promise_runner_uses_masked_reason() {
         let mut run = report_promise_runner(
             &mut io,
             ReportPromise {
+                kind: crate::turn_report::PromiseKind::Wake,
                 me_id: "me",
                 report_to: &rt,
                 base_seq: 10,
@@ -109,7 +110,13 @@ fn report_promise_runner_uses_masked_reason() {
     let body = &io.fails[0];
     assert_eq!(
         body,
-        &crate::turn_report::report_missed_notice(Some(&reason), "anc", pat, &[]),
+        &crate::turn_report::report_missed_notice(
+            crate::turn_report::PromiseKind::Wake,
+            Some(&reason),
+            "anc",
+            pat,
+            &[]
+        ),
         "#2006 함수 그대로"
     );
     assert!(!body.contains('@') && !body.contains(pat), "{body}");

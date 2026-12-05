@@ -23,7 +23,10 @@ pub const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
 /// 정본 `Client({ name })`.
 pub const MCP_CLIENT_NAME: &str = "harkroom-agent";
 /// 정본 `RUNNER_OPT_IN_INBOX_REASONS`(`@harkroom/shared`).
-pub const RUNNER_OPT_IN_INBOX_REASONS: [&str; 1] = ["delegation_update"];
+/// 새 이름 `call_update` 도 같이 밝힌다 — 서버는 모르는 사유 이름을 거절하지 않는다(문자열 32개까지).
+pub const RUNNER_OPT_IN_INBOX_REASONS: [&str; 2] = ["delegation_update", "call_update"];
+/// [`HarkroomMcpClient::read_turn_posts`] 가 한 번에 묻는 줄 수 — 서버가 턴으로 거르면 한 턴의 글은 이보다 훨씬 적다.
+pub const TURN_POSTS_LIMIT: u32 = 200;
 
 /// 정본 `isUnknownTool` — 서버가 그 도구를 모른다(옛 서버). **도구 이름까지** 맞춰 본다.
 pub fn is_unknown_tool(err: &HarkroomError, name: &str) -> bool {
@@ -43,6 +46,9 @@ pub struct FailOpts {
     pub claude_pool_rank: Option<u32>,
     /// `account_gate` 때만 — 그 풀 안 계정 순번(1부터).
     pub claude_account_rank: Option<u32>,
+    /// 기다리면 풀리는 실패(구독 사용량 한도)의 풀리는 때 — RFC 3339. 서버가 한도 대기(`quota_wait`)로 읽는다.
+    /// 풀리는 때를 못 읽었으면 싣지 않는다(그 실패는 기다림이 아니다).
+    pub wait_until: Option<String>,
 }
 
 /// `inbox.poll` 의 임대 인자(정본 `pollInbox` 의 `lease`). 계정 순서(`claudeLane`)는 칩 ②부터 싣지 않는다.
@@ -448,6 +454,42 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
         Self::messages_of("message.read", self.call("message.read", args)?)
     }
 
+    /// 이 턴이 앵커(스레드, 없으면 채널)에 `since` 뒤로 쓴 글 — `message.read` 의 `turnId` 갈래. 서버가 「작성자 = 나,
+    /// `meta.turnId` = 이 턴」으로 거르므로 스레드가 아무리 길어도 첫 쪽에 갇히지 않는다(30명이 한 스레드에 답하자 33번째 줄의 내 글을
+    /// 못 보고 침묵 턴으로 판정했다). `turnId` 를 모르는 옛 서버는 그 인자를 버리고 since 뒤 [`TURN_POSTS_LIMIT`] 줄을 준다 — 셈은
+    /// 받는 쪽이 작성자·턴으로 다시 가르니(`turn_posts`) 틀리지 않고, 못 보는 범위만 옛날보다 넓다. 턴 id 가 비었거나 이 묻기가 실패하면
+    /// 옛 길(since 뒤 `fallback_limit` 줄)로 한 번 더 읽는다.
+    pub fn read_turn_posts(
+        &self,
+        channel_id: &str,
+        thread_root_id: Option<&str>,
+        since: i64,
+        turn_id: &str,
+        fallback_limit: u32,
+    ) -> Result<Vec<Value>, HarkroomError> {
+        if !turn_id.is_empty() {
+            let mut args = json!({
+                "channelId": channel_id,
+                "since": since,
+                "limit": TURN_POSTS_LIMIT,
+                "turnId": turn_id,
+            });
+            if let Some(t) = thread_root_id {
+                args["threadRootId"] = json!(t);
+            }
+            match self
+                .call("message.read", args)
+                .and_then(|v| Self::messages_of("message.read", v))
+            {
+                Ok(rows) => return Ok(rows),
+                Err(e) => {
+                    eprintln!("[mentionTurn] 턴 발화 묻기 실패 — 스레드 쪽 읽기로 돌아간다: {e}")
+                }
+            }
+        }
+        self.read_thread(channel_id, thread_root_id, Some(since), fallback_limit)
+    }
+
     /// 채널 전체(스레드 답 포함)에서 seq 커서 이후.
     pub fn read_channel_since(
         &self,
@@ -530,6 +572,18 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
         thread_root_id: Option<&str>,
         opts: &FailOpts,
     ) -> Result<i64, HarkroomError> {
+        self.fail_message(channel_id, body, thread_root_id, opts)
+            .map(|(seq, _)| seq)
+    }
+
+    /// [`Self::fail`] 과 같되 세운 글의 id 도 돌려준다(관문이 풀리면 그 줄에 ✅ 를 단다). 응답에 id 가 없으면 `None`.
+    pub fn fail_message(
+        &self,
+        channel_id: &str,
+        body: &str,
+        thread_root_id: Option<&str>,
+        opts: &FailOpts,
+    ) -> Result<(i64, Option<String>), HarkroomError> {
         let mut m = Map::new();
         m.insert("channelId".into(), json!(channel_id));
         m.insert("body".into(), json!(body));
@@ -540,16 +594,19 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
         put(&mut m, "code", &opts.code);
         put(&mut m, "laneCode", &opts.lane_code);
         put(&mut m, "mentionId", &opts.mention_id);
+        put(&mut m, "waitUntil", &opts.wait_until);
         if let Some(r) = opts.claude_pool_rank {
             m.insert("claudePoolRank".into(), json!(r));
         }
         if let Some(r) = opts.claude_account_rank {
             m.insert("claudeAccountRank".into(), json!(r));
         }
-        Self::seq_of(
-            "message.fail",
-            &self.call("message.fail", Value::Object(m))?,
-        )
+        let v = self.call("message.fail", Value::Object(m))?;
+        let id = v
+            .pointer("/message/id")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        Ok((Self::seq_of("message.fail", &v)?, id))
     }
 
     /// inbox entry id 로 읽음 처리(`inbox.read`). 빈 목록이면 부르지 않는다.

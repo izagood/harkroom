@@ -716,7 +716,11 @@ async fn fake_operator_against_real_schema() {
         .unwrap();
     let (s, v) = req(&base, Method::GET, &mpath, Some(&sess), "").await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v, json!({ "operatorId": op1, "report": null }), "{v}");
+    assert_eq!(
+        v,
+        json!({ "operatorId": op1, "operatorIds": [op1], "report": null }),
+        "{v}"
+    );
     sqlx::query(
         "insert into operator_gh_report (operator_id, logins, by_scope, reach) values ($1::uuid, '[\"alice\",\"bob\"]', '{}', '[]') \
          on conflict (operator_id) do update set logins = excluded.logins, by_scope = '{}'",

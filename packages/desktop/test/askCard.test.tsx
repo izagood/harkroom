@@ -230,6 +230,7 @@ describe('AskCard — 글로 답함 · 새 질문으로 바뀜', () => {
 
   it('「그래도 고르기」를 펼치면 늦게 고를 수 있다', () => {
     render(<MessageItem message={askMessage(replied())} />);
+    expect(screen.getByTestId('ask-pick-anyway').className.split(/\s+/)).toContain('text-fg-muted');
     fireEvent.click(screen.getByTestId('ask-pick-anyway'));
     const option = screen.getByTestId('ask-option-edit') as HTMLButtonElement;
     expect(option.disabled).toBe(false);
@@ -371,6 +372,19 @@ describe('AskCard — 직접 쓴 답', () => {
     expect(screen.getByTestId('ask-option-later').textContent).toBe('서버 글자');
     expect(screen.queryByText('서버 물음')).toBeNull();
     expect(screen.getByTestId('system-i18n-line').textContent).toContain('3번 확인했지만');
+  });
+
+  it('멈춤 카드는 서버 본문의 목적 글 링크를 앱 안 링크로 되살린다 — 링크가 없거나 꼴이 틀리면 안 그린다', () => {
+    const goal = '22222222-2222-4222-8222-222222222222';
+    const stall = (body: string) => ({ ...msg('m-ask', 'c1', 1, body, FORGE, { meta: { ...askMeta({ options: [{ id: 'continue', label: '계속' }, { id: 'close', label: '목적 닫기' }] }), loopStall: { workId: 'w', round: 7, idle: 3 } } }) });
+    const { unmount } = render(<MessageItem message={stall(`harkroom://message/${goal} 「배포 확인」 목적을 3번 확인했지만`)} />);
+    const link = screen.getByTestId('ask-loop-stall-goal');
+    expect(link.getAttribute('href')).toBe(`harkroom://message/${goal}`);
+    expect(link.textContent).toBe('목적 글 보기');
+    expect(screen.getByTestId('ask-option-close').textContent).toContain('이 목적의 작업');
+    unmount();
+    render(<MessageItem message={stall('harkroom://message/x 링크 꼴이 아님')} />);
+    expect(screen.queryByTestId('ask-loop-stall-goal')).toBeNull();
   });
 
   it('거울에는 글이 없다 — 직접 답했다는 머리와 원본 카드 링크만 선다', () => {

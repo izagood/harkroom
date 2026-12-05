@@ -8,6 +8,10 @@ services:
       POSTGRES_USER: harkroom
       POSTGRES_PASSWORD: harkroom
       POSTGRES_DB: harkroom
+      # 정렬(collate)은 C 그대로, 글자 분류(ctype)만 C.utf8 — ctype 이 C 면 pg_trgm 이 한글을 못 뽑아 본문 부분 일치 색인이
+      # 한글 검색어에 쓰이지 않는다. **빈 볼륨을 처음 만들 때만 먹는다** — 있던 볼륨은 그대로이니 docs/operations.md 「DB 로캘(ctype)
+      # 이전」대로 옮긴다.
+      POSTGRES_INITDB_ARGS: "--locale-provider=libc --lc-collate=C --lc-ctype=C.utf8 -E UTF8"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:

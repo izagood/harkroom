@@ -374,10 +374,9 @@ Widget buildFeedItem(
     final bundle = ask == null ? AskBundleMeta.read(m.meta) : null;
     final report = ask == null && bundle == null ? ReportMeta.read(m.meta) : null;
     final failure = ask == null && bundle == null && report == null ? FailureMeta.read(m.meta) : null;
-    // R5 카드 통합 B(깃발 기본 꺼짐): 서버 카드 그림이 그 층 검사를 지나면 B 틀, 아니면 아래 옛 카드(B6).
-    final Widget? card = showsServerCardUi(m)
-        ? CardUiView(message: m, origin: m.uiOrigin!, tree: m.cardUi!)
-        : ask != null
+    // R5 카드 통합 B: 서버 카드 그림이 그 층 검사를 지나면 B 틀, 아니면 아래 옛 카드(B6).
+    final Widget? card = serverCardEntry(m) ??
+        (ask != null
         ? AskCard(message: m, ask: ask)
         : bundle != null
             ? AskBundleCard(message: m, bundle: bundle)
@@ -385,7 +384,7 @@ Widget buildFeedItem(
             ? ReportCard(message: m, report: report)
             : failure != null
                 ? FailureCard(message: m, failure: failure)
-                : null;
+                : null);
     row = MessageTile(
       message: m,
       continued: feed.continued,

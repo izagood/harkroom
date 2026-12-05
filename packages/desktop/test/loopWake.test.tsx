@@ -116,6 +116,8 @@ describe('foldLoopWakes', () => {
     expect(head.textContent).toContain('목적 확인 4번 (1~4/20)');
     expect(head.textContent).toContain('· 새로 없음 3 · 바뀐 것 1');
     expect(head.getAttribute('aria-expanded')).toBe('false');
+    // 보이는 글자가 곧 읽히는 이름이다 — aria-label 로 덮지 않는다(LP4 n2).
+    expect(head.hasAttribute('aria-label')).toBe(false);
     expect(screen.queryAllByTestId('wake-row')).toHaveLength(0);
     fireEvent.click(head);
     expect(head.getAttribute('aria-expanded')).toBe('true');
@@ -135,5 +137,12 @@ describe('loopStallText', () => {
     expect(en).toContain('harkroom checked the objective 3 times');
     expect(loopStallText(card({ kind: 'ask', loopStall: { round: 7 } }), accounts, nowT())).toBeNull();
     expect(loopStallText(card({ kind: 'ask' }), accounts, nowT())).toBeNull();
+  });
+  it('회차 상한 카드(cap)는 「바뀐 것 없음」이 아니라 상한 문장으로', () => {
+    expect(readLoopStall({ loopStall: { workId: 'w', round: 20, idle: 1, cap: true } })).toEqual({ workId: 'w', round: 20, idle: 1, cap: true });
+    expect(readLoopStall({ loopStall: { workId: 'w', round: 20, idle: 1, cap: 'yes' } })).toEqual({ workId: 'w', round: 20, idle: 1 });
+    const ko = loopStallText(card({ kind: 'ask', loopStall: { workId: 'w', round: 20, idle: 1, cap: true } }), accounts, nowT());
+    expect(ko).toBe('⏸ 회차 상한 — 다시 부르기 멈춤\n사람의 새 글 없이 harkroom 담당을 20번 다시 불러 회차 상한에 닿았습니다. 진전이 있어도 여기서 멈춥니다.');
+    expect(ko).not.toContain('바뀐 것이 없어');
   });
 });

@@ -27,12 +27,14 @@ pub const DELEGATE_WRITE_PRIVILEGES: &[(&str, &str)] = &[
 pub(crate) struct Plan<'a> {
     /// `to` 순서의 대상 계정 id(중복 없음).
     pub(crate) delegate_ids: &'a [String],
-    /// TS `deadlineAt.toISOString()`.
-    pub(crate) deadline_at: &'a str,
     /// 무엇으로 닫히나(마이그레이션 183) — 자기 조각은 언제나 [`CloseOn::Report`].
     pub(crate) close_on: CloseOn,
     /// 이 의무가 걸린 계획 단계(`team_delegation.plan_step_id`) — `agent.call` 만 채운다([`call_plan_step`]).
     pub(crate) plan_step_id: Option<&'a str>,
+    /// 이 위임이 건드릴 경로(정규화를 지난 것, [`super::delegation_paths`]) — 안 적었으면 빈 목록.
+    pub(crate) paths: &'a [String],
+    /// 결과를 돌려줄 다른 스레드(채널, 스레드 머리) — [`super::call_report_to`] 가 정한 것. 없으면 칸을 비운다.
+    pub(crate) report_to: Option<(&'a str, &'a str)>,
 }
 
 /// `agent.call` 의 의무 있는 부름(U1) — 담당은 글 tx 안의 멘션 판정이 정한다([`super::msg_post::Origin::call_obligation`]).
@@ -42,7 +44,6 @@ pub(crate) struct CallObligation<'a> {
     pub(crate) targets: &'a [(String, String)],
     /// 접속하지 않아 부르지 않은 대상의 handle — 글 `meta.delegation.unreachable` 에만 싣는다.
     pub(crate) unreachable: &'a [String],
-    pub(crate) deadline_at: &'a str,
     pub(crate) close_on: CloseOn,
     /// `planStepId` 인자 — 부르는 쪽이 그 스레드 계획에 있는 단계인지 이미 봤다.
     pub(crate) plan_step: Option<&'a str>,
@@ -50,6 +51,10 @@ pub(crate) struct CallObligation<'a> {
     pub(crate) plan_doc: Option<&'a Value>,
     /// `expect` 를 비워 기본값(`report`)으로 선 의무인가 — 측정([`super::measure::obligation_created`])에만 쓴다.
     pub(crate) expect_omitted: bool,
+    /// `paths` 인자 — 부르는 쪽이 이미 정규화했다. 안 적었으면 빈 목록.
+    pub(crate) paths: &'a [String],
+    /// `reportTo` 인자 (채널, 스레드 머리) — 부르는 쪽이 이미 검사했고 앵커와 다르다. 없으면 서버가 원인으로 정한다.
+    pub(crate) report_to: Option<(String, String)>,
 }
 
 /// `agent.call` 의 의무가 걸리는 계획 단계. 순서: ① 인자(`planStepId`)가 그 계획에 있는 단계면 그것 → ② 담당마다
@@ -149,12 +154,45 @@ pub(crate) async fn insert_row(
     lead_id: &str,
     channel_id: &str,
     thread_root_id: &str,
-    deadline_at: &str,
     kind: &str,
     plan_step_id: Option<&str>,
     close_on: CloseOn,
+    paths: &[String],
+    report_to: Option<(&str, &str)>,
 ) -> Result<String, sqlx::Error> {
     let s = sql();
+    // 보고처가 있는 부름만 새 칸(231)을 이름으로 부른다 — 칸이 없는 DB 에서는 부르는 쪽이 보고처를 비워 온다.
+    if let Some((rc, rt)) = report_to.filter(|_| super::call_report_to::write_ready()) {
+        return sqlx::query_scalar(super::call_report_to::INSERT_WITH_REPORT_TO_SQL)
+            .bind(message_id)
+            .bind(team_id)
+            .bind(lead_id)
+            .bind(channel_id)
+            .bind(thread_root_id)
+            .bind(kind)
+            .bind(plan_step_id)
+            .bind(close_on.as_str())
+            .bind(paths)
+            .bind(rc)
+            .bind(rt)
+            .fetch_one(&mut *conn)
+            .await;
+    }
+    // 경로를 적은 위임만 새 칸(212)을 이름으로 부른다 — 안 적은 위임은 아래 옛 문장 그대로라 칸이 없는 DB 에서도 돈다.
+    if !paths.is_empty() {
+        return sqlx::query_scalar(super::delegation_paths::INSERT_WITH_PATHS_SQL)
+            .bind(message_id)
+            .bind(team_id)
+            .bind(lead_id)
+            .bind(channel_id)
+            .bind(thread_root_id)
+            .bind(kind)
+            .bind(plan_step_id)
+            .bind(close_on.as_str())
+            .bind(paths)
+            .fetch_one(&mut *conn)
+            .await;
+    }
     // 닫는 조건이 기본(`report`)이면 옛 문장 그대로다 — 새 칸(183)이 아직 없는 DB 에서도 돈다.
     let q = match close_on {
         CloseOn::Report => sqlx::query_scalar(s.insert.as_str()),
@@ -166,7 +204,6 @@ pub(crate) async fn insert_row(
         .bind(lead_id)
         .bind(channel_id)
         .bind(thread_root_id)
-        .bind(deadline_at)
         .bind(kind)
         .bind(plan_step_id);
     match close_on {
@@ -196,10 +233,11 @@ pub(crate) async fn create(
         lead_id,
         channel_id,
         thread_root_id,
-        plan.deadline_at,
         "delegate",
         plan.plan_step_id,
         plan.close_on,
+        plan.paths,
+        plan.report_to,
     )
     .await?;
     for d in plan.delegate_ids {
@@ -207,6 +245,8 @@ pub(crate) async fn create(
         // U1: **같은 넘긴 쪽**이 세운 앞 의무만 대체한다 — 남이 그 담당에게 넘긴 의무는 내 새 부름으로 닫히지 않는다.
         // F1a 자기 조각(담당 = 위임자)은 대체하지 않는다 — 내가 위에서 받은 의무와 앞서 세운 자기 조각이 열린 채 남는다.
         if v2 && d != lead_id {
+            // DQ1 그림자 — 대체되기 직전의 앞 의무(열림·보고됨, 턴이 돌고 있었나)를 다른 연결로 읽어 둔다. 꺼져 있으면 읽지 않는다.
+            let peeked = super::delegation_queue::peek(thread_root_id, d, lead_id).await;
             let closed: Vec<String> = sqlx::query_scalar(s.supersede.as_str())
                 .bind(thread_root_id)
                 .bind(d)
@@ -216,6 +256,8 @@ pub(crate) async fn create(
                 .await?;
             // A1 측정 — 위임 결말(새 위임이 앞 의무를 대체). 기록만.
             super::measure::delegation_outcomes(&closed, "closed", Some("superseded"));
+            // DQ1 그림자 — 실제로 대체된 앞 의무마다 한 줄. 기록만.
+            super::delegation_queue::note(&peeked, &closed, d, thread_root_id);
             // D1 그림자 — 대체된 앞 의무의 하위 작업을 접는다. 이 tx 밖(다른 연결)에서 돈다. 기록만.
             super::work_shadow::delegation_closed(&closed, Some(d), "closed", Some("superseded"));
             if !closed.is_empty() {
@@ -248,7 +290,7 @@ pub(crate) async fn create(
                 .await?;
         }
         // 넣었든 바꿔 적었든 깨움 행을 맞춘다(없으면 넣고, 사유가 바뀌었으면 고친다).
-        super::wake_write::along_one(conn, message_id, d).await;
+        super::wake_write::along_one(conn, message_id, d).await?;
     }
     Ok(id)
 }
@@ -321,8 +363,11 @@ mod tests {
         assert!(s.insert.starts_with("insert into team_delegation"));
         assert!(s.supersede.contains("closed_reason = 'superseded'"));
         assert!(s.supersede.contains("d.lead_account_id = $4::uuid"));
-        assert!(s.insert_close_on.contains("close_on)"));
-        assert!(s.insert_close_on.contains("$9)"));
+        assert!(s.insert_close_on.contains("close_on, deadline_at)"));
+        assert!(s.insert_close_on.contains("$8, now()"));
+        // N9f 1단계: 판단에는 안 쓰지만 옛 판이 not null 로 읽으므로 아무 값으로 계속 적는다(바인드 없음).
+        assert!(s.insert.contains("deadline_at)") && s.insert_close_on.contains("deadline_at)"));
+        assert!(s.insert.contains("$7, now() + interval '1 day')"));
         assert!(!s.insert.contains("close_on"));
         assert!(s.settled.contains("notified_at = now()"));
         assert!(s.convert.contains("reason = 'team_delegated'"));

@@ -20,6 +20,8 @@ pub const KIND_CALL_MISSED: &str = "call.missed";
 /// 글자 멘션 깨움을 걷은 글 한 건(C2) — `value` 는 걷은 수, `detail.branch` 는 `account`·`team`. `text_mention_wake::apply`.
 pub const KIND_TEXT_WAKE_OFF: &str = "call.text_wake_off";
 /// 턴 하나의 토큰 — `value` 는 합, `detail` 에 harness·model·input·output·cacheRead·cacheWrite·messages·durationMs(모르는 칸은 없음). [`turn_tokens`].
+/// 러너가 임대 id 를 실었고 그 임대가 그 계정 것이면 채널·스레드 칸과 `detail.credentialId`·`detail.credentialKind`
+/// (그 턴이 쓴 자격 줄과 종류 `key`·`pool`·`local`)가 붙는다([`tag_turn_tokens`], KB1).
 pub const KIND_TURN_TOKENS: &str = "turn.tokens";
 /// 세워진 의무 한 건(U3) — `ref_id` 는 위임 id, `detail.door` 는 어느 문(`call`·`mention` — 옛 행에는 걷힌 위임 도구의 `delegate` 도 있다),
 /// `detail.expect` 는 닫는 조건(`report`·`reply`), `detail.expectOmitted` 는 `agent.call` 이 `expect` 를 비워 기본값으로 섰는가. 의무 없는 부름(`expect: "none"`)은 의무가 없어 적지 않는다.
@@ -40,6 +42,9 @@ pub const KIND_TURN_CAP_WAIT: &str = "turn.cap_wait";
 pub const KIND_TURN_JUDGE_DROPPED: &str = "turn.judge_dropped";
 /// 줄이 차서 버린 글 → 작업 라우팅 — `value` 는 그 1분 동안 버린 수, `detail.queueMax` 는 줄 상한. `work_route::after_post`.
 pub const KIND_WORK_ROUTE_DROPPED: &str = "work.route_dropped";
+/// 잡은 작업(`work_claim`)과 그 턴의 작업(턴 끝 판정 규칙)이 다른 턴 한 건 — `ref_id` 는 임대 id, `detail.via` 는 턴의 작업을 찾은 길.
+/// `work_run::turn_started_with`(상태 스위치가 켜져 있을 때만).
+pub const KIND_WORK_CLAIM_MISMATCH: &str = "work.claim_mismatch";
 /// 늦은 판정이 주운 임대 한 건(FX2b) — `detail.case`(`unjudged`·`expired`·`resync`)·`detail.mode`(`shadow`·`on`). `ref_id` 는 임대 id.
 /// `turn_end_judge::late_sweep`.
 pub const KIND_TURN_JUDGE_LATE: &str = "turn.judge_late";
@@ -265,6 +270,15 @@ pub fn turn_tokens_event(account: &str, tokens: &Value) -> Option<Event> {
             detail.insert("model".into(), json!(m));
         }
     }
+    // F1c-5 — 이 턴의 임대 id(`secret_turn_lease.id`). uuid 꼴만 소문자로 싣고 아니면 버린다. 측정 꼬리표일 뿐이다 —
+    // 러너가 고른 값이므로 임대와 잇는 쪽이 `lease.agent_id = account_id` 를 같이 본다.
+    if let Some(l) = t
+        .get("turnLeaseId")
+        .and_then(Value::as_str)
+        .filter(|l| super::channels::is_uuid(l))
+    {
+        detail.insert("turnLeaseId".into(), json!(l.to_ascii_lowercase()));
+    }
     Some(Event {
         kind: KIND_TURN_TOKENS,
         account_id: Some(account.to_string()),
@@ -274,14 +288,71 @@ pub fn turn_tokens_event(account: &str, tokens: &Value) -> Option<Event> {
     })
 }
 
+/// 임대 하나의 꼬리표(KB1) — `$1` 임대 id, `$2` 그 임대의 에이전트. 돌려주는 칸: 채널, 스레드, 그 턴이 쓴 자격 줄 id(없으면 null), 그 줄의 종류.
+/// 임대가 **그 계정 것일 때만** 줄이 나온다 — 임대 id 는 러너가 고른 값이라 남의 임대를 적어 보내도 아무것도 붙지 않는다.
+/// 끝난 임대도 읽는다(턴 끝 보고는 임대가 끝난 뒤에 온다). 읽기뿐이다.
+pub const LEASE_TAG_SQL: &str = "select l.channel_id::text, l.thread_root_id::text, l.credential_id::text, c.kind        from secret_turn_lease l left join exec_credential c on c.id = l.credential_id       where l.id = $1::uuid and l.agent_id = $2::uuid";
+
+/// 토큰 줄에 그 턴의 임대에서 읽은 채널·스레드·자격을 붙인다(KB1). 임대 id 가 없거나(옛 러너), 임대가 그 계정 것이 아니거나,
+/// 읽지 못하면(권한·연결) 줄을 **그대로** 돌려준다 — 측정만 하므로 붙이지 못한 줄도 버리지 않는다.
+pub async fn tag_turn_tokens(pool: &PgPool, mut e: Event) -> Event {
+    let (Some(lease), Some(account)) = (
+        e.detail
+            .as_ref()
+            .and_then(|d| d.get("turnLeaseId"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        e.account_id.clone(),
+    ) else {
+        return e;
+    };
+    type Row = (String, String, Option<String>, Option<String>);
+    let row: Option<Row> = match sqlx::query_as(LEASE_TAG_SQL)
+        .bind(&lease)
+        .bind(&account)
+        .fetch_optional(pool)
+        .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!(
+                "front: measure lease tag skipped ({})",
+                err.as_database_error().map_or("io", |_| "db")
+            );
+            None
+        }
+    };
+    let Some((channel, thread, credential, kind)) = row else {
+        return e;
+    };
+    e.channel_id = Some(channel);
+    e.thread_root_id = Some(thread);
+    if let (Some(Value::Object(d)), Some(c)) = (e.detail.as_mut(), credential) {
+        d.insert("credentialId".into(), json!(c));
+        if let Some(k) = kind {
+            d.insert("credentialKind".into(), json!(k));
+        }
+    }
+    e
+}
+
 /// 턴 끝 보고 본문에 `tokens` 가 있으면 한 줄 적는다. 없거나(옛 러너) 쓸 수 없으면 아무것도 안 한다.
+/// 요청 밖에서 임대 꼬리표([`tag_turn_tokens`])를 붙인 뒤 적는다 — 기다리지 않는다.
 pub fn turn_tokens(account: &str, body: Option<&Value>) {
-    if let Some(e) = body
+    let Some(e) = body
         .and_then(|b| b.get("tokens"))
         .and_then(|t| turn_tokens_event(account, t))
-    {
-        record(e);
-    }
+    else {
+        return;
+    };
+    let Some(pool) = POOL.get() else { return };
+    let Ok(rt) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    rt.spawn(async move {
+        let e = tag_turn_tokens(pool, e).await;
+        record_with(pool, e).await;
+    });
 }
 
 macro_rules! summary_sql {
@@ -470,6 +541,41 @@ mod tests {
         let m = d["model"].as_str().unwrap();
         assert_eq!(m.chars().count(), MODEL_ID_MAX_CHARS);
         assert!(m.starts_with("mx"));
+    }
+
+    #[test]
+    fn turn_tokens_keeps_uuid_lease_id_only() {
+        let id = "0E5B1C2A-7F3D-4B8E-9A10-1234567890AB";
+        let e = turn_tokens_event("a1", &json!({ "input": 1, "turnLeaseId": id })).unwrap();
+        assert_eq!(e.detail.unwrap()["turnLeaseId"], id.to_ascii_lowercase());
+        for bad in [
+            json!("../x"),
+            json!("not-a-uuid"),
+            json!(7),
+            json!(""),
+            json!(format!("{id}0")),
+        ] {
+            let e = turn_tokens_event("a1", &json!({ "input": 1, "turnLeaseId": bad })).unwrap();
+            assert!(e.detail.unwrap().get("turnLeaseId").is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn lease_tag_sql_is_scoped_to_the_account_and_reads_only() {
+        let q = LEASE_TAG_SQL;
+        assert!(q.contains("l.id = $1::uuid and l.agent_id = $2::uuid"));
+        for w in ["insert ", "update ", "delete "] {
+            assert!(!q.contains(w), "{w}");
+        }
+        // 러너가 보낸 본문의 자격 칸은 읽지 않는다 — 꼬리표는 서버가 임대에서만 붙인다.
+        let e = turn_tokens_event(
+            "a1",
+            &json!({ "input": 1, "credentialId": "x", "credentialKind": "key", "threadRootId": "y" }),
+        )
+        .unwrap();
+        let d = e.detail.unwrap();
+        assert!(d.get("credentialId").is_none() && d.get("credentialKind").is_none());
+        assert!(e.thread_root_id.is_none() && e.channel_id.is_none());
     }
 
     #[test]

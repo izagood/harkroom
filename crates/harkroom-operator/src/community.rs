@@ -104,6 +104,8 @@ pub struct SystemDeps {
     pub runners: Arc<RunnerTable>,
     pub link: Arc<RunnerLinkServer>,
     pub local: LocalAgents,
+    /// 깨움 넘기기 스위치 — 오퍼레이터가 뜰 때 읽은 값(`switches.rs`). 러너에 그대로 넘긴다.
+    pub wake_turn: bool,
     pub mcp_registry: PathBuf,
     pub claude_config: Option<PathBuf>,
     pub oauth: Arc<McpOAuth>,
@@ -220,6 +222,12 @@ impl AssignmentDeps for SystemDeps {
             .count();
         s.in_use() + idle < max as usize
     }
+    fn runner_took_turn(&self, runner_id: &str) -> bool {
+        crate::turn_slots::TurnSlots::process()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take_took(runner_id)
+    }
 
     fn is_alive(&self, agent_id: &str) -> bool {
         self.runners
@@ -241,6 +249,10 @@ impl AssignmentDeps for SystemDeps {
 
     fn link_forget(&self, runner_id: &str) {
         self.link.forget(runner_id);
+    }
+
+    fn wake_turn(&self) -> bool {
+        self.wake_turn
     }
 
     fn command_hook(&self) -> bool {
@@ -571,10 +583,14 @@ impl AssignmentFrames {
                     return true;
                 }
                 // 양쪽 동의(스펙 §3): 로컬 설정에 없으면 서버가 무엇을 내려도 띄우지 않는다.
-                let Some(l) = local(agent_id) else {
+                let Some(mut l) = local(agent_id) else {
                     eprintln!("배정을 거절한다: agent={agent_id} — 이 머신의 로컬 설정에 없다");
                     return true;
                 };
+                // MO5: 허용 표로만 온 추가 기기는 풀로 돈다(서버 표지) — 로컬에서 켠 풀은 그대로 둔다(켜기만, 끄지 않는다).
+                if definition.runner_pool {
+                    l.pool = true;
+                }
                 lock(&self.assigned).insert(agent_id.clone());
                 lock(&self.owners).insert(agent_id.clone(), definition.owner_account_id.clone());
                 self.push(Job::Assign(Box::new(definition.clone()), l));

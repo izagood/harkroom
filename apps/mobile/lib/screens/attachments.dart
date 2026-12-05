@@ -5,6 +5,7 @@ import '../i18n/i18n.dart';
 import '../state/app_scope.dart';
 import '../time.dart';
 import 'artifact_preview.dart';
+import 'inline_artifact.dart';
 import 'message_link.dart';
 import '../ui/tokens.dart';
 import 'tab_nav.dart';
@@ -79,7 +80,9 @@ class AttachmentStrip extends StatelessWidget {
           if (!covers.contains(a.id))
             Padding(
               padding: const EdgeInsets.only(top: 6),
-              child: a.artifact != null
+              child: a.artifact?.isInline == true
+                  ? InlineArtifactView(attachment: a)
+                  : a.artifact != null
                   ? ArtifactCard(
                       attachment: a,
                       cover: attachments.where((c) => c.id == a.artifact!.coverAttachmentId).firstOrNull,

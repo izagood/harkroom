@@ -1,0 +1,641 @@
+//! AG1 — 실행 줄 **상태 읽기**. 한 에이전트의 허용 줄마다 「어느 기기에서 쓸 수 있나」와 까닭을 서버가 판정해 답한다.
+//!
+//! - **읽기만 한다.** 고르기([`super::agent_exec_credential`])·값 꺼내기 사슬([`super::agent_secret_reveal`])·기기 판정
+//!   ([`super::secret_device`])은 한 줄도 고치지 않는다 — 여기는 그 판정들과 **같은 조건**을 화면용으로 한 번에 읽는다.
+//! - 판정은 [`usable_on`] 한 함수다(순수). 기기 더하기 조건·고르기 규칙을 이 함수로 모으는 것은 뒤 PR 몫이다.
+//! - 키 줄의 기기 판정은 [`super::secret_device::bound_ok`]·[`super::secret_device::unbound_ok`] 를 **그대로** 부른다.
+//!   기기 판정이 켜져 있지 않으면(`device_gate = false`) 꺼내기 사슬이 기기를 보지 않으므로 여기서도 보지 않는다.
+//! - 답에는 비밀 이름·주소·풀 이름·값이 없다. 부여는 「있나·정지됐나·까닭」만 싣는다.
+use super::agent_exec_credential::POOL_ANSWER_HARNESSES;
+use super::exec_credential::pool_name_ok;
+use super::secret_device::{Device, bound_ok, unbound_ok};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+/// 이 읽기가 쓰는 권한(전부 SELECT) — homelab GRANT 와 같아야 한다. 없으면 이 길만 붙지 않는다.
+pub const LINE_STATUS_PRIVILEGES: &[(&str, &str)] = &[
+    ("exec_credential", "SELECT"),
+    ("agent_exec_credential", "SELECT"),
+    ("agent_exec_credential_set", "SELECT"),
+    ("exec_key_link.id", "SELECT"),
+    ("exec_key_link.base_url", "SELECT"),
+    ("exec_key_link.secret_id", "SELECT"),
+    ("operator.id", "SELECT"),
+    ("operator.revoked_at", "SELECT"),
+    ("operator.owner_account_id", "SELECT"),
+    ("agent_config.account_id", "SELECT"),
+    ("agent_config.harness", "SELECT"),
+    ("agent_config.owner_account_id", "SELECT"),
+    ("agent_config.credential_scope", "SELECT"),
+    ("agent_assignment.agent_id", "SELECT"),
+    ("agent_assignment.operator_id", "SELECT"),
+    ("agent_operator_allow.agent_id", "SELECT"),
+    ("agent_operator_allow.operator_id", "SELECT"),
+    ("secret.id", "SELECT"),
+    ("secret.owner_account_id", "SELECT"),
+    ("secret.expires_at", "SELECT"),
+    ("account.id", "SELECT"),
+    ("account.deleted_at", "SELECT"),
+    ("account.disabled_at", "SELECT"),
+    ("secret_version.secret_id", "SELECT"),
+    ("secret_version.sealed", "SELECT"),
+    ("secret_version.revoked_at", "SELECT"),
+    ("secret_grant.secret_id", "SELECT"),
+    ("secret_grant.agent_id", "SELECT"),
+    ("secret_grant.channel_id", "SELECT"),
+    ("secret_grant.operator_id", "SELECT"),
+    ("secret_grant.suspended_at", "SELECT"),
+    ("secret_grant.suspend_reason", "SELECT"),
+    ("thread_agent_credential.agent_id", "SELECT"),
+    ("thread_agent_credential.credential_id", "SELECT"),
+    ("thread_agent_credential.set_by_kind", "SELECT"),
+];
+
+/// 한 에이전트(`$1`)의 판정 재료 — JSON 한 덩이. 보는 사람 조건(`$2` 사람 · `$3` 관리자인가)이 안 맞으면 0줄.
+/// - `devices`: 배정 기기 ∪ 더한 기기(`agent_operator_allow`). `usable` 은 [`super::secret_device::DEVICE_SQL`] 과 같은 식.
+/// - `lines`: 허용 줄(목록 순서). 풀 줄의 `ownerAdded` 는 고르기([`super::agent_exec_credential::RESOLVE_SQL`])의 `allowed` 와
+///   같은 조건(그 기기 주인이 넣은 줄). 키 줄의 `grants` 는 이 에이전트에게 걸린 그 비밀의 부여 전부.
+///   `secretExpired`·`ownerInactive`·`hasValue` 는 값 꺼내기 사슬의 비밀 읽기·지금 판 읽기와 같은 식이다.
+pub const STATUS_SQL: &str = "select json_build_object(\
+     'harness', coalesce(g.harness, 'claude-code'), \
+     'configured', exists (select 1 from agent_exec_credential_set s where s.agent_id = g.account_id), \
+     'agentOwner', g.owner_account_id, \
+     'devices', coalesce((select json_agg(json_build_object(\
+          'id', o.id, 'owner', o.owner_account_id, \
+          'usable', (o.revoked_at is null and (coalesce(g.credential_scope, 'none') <> 'personal' \
+                     or g.owner_account_id = o.owner_account_id)), \
+          'assigned', exists (select 1 from agent_assignment s where s.agent_id = g.account_id and s.operator_id = o.id), \
+          'allowed', exists (select 1 from agent_operator_allow al where al.agent_id = g.account_id and al.operator_id = o.id)) \
+          order by o.id) \
+        from operator o \
+       where exists (select 1 from agent_assignment s where s.agent_id = g.account_id and s.operator_id = o.id) \
+          or exists (select 1 from agent_operator_allow al where al.agent_id = g.account_id and al.operator_id = o.id)), '[]'::json), \
+     'lines', coalesce((select json_agg(json_build_object(\
+          'id', c.id, 'kind', c.kind, 'position', a.position, 'isDefault', a.is_default, \
+          'harnessOk', (cardinality(c.harnesses) = 0 or coalesce(g.harness, 'claude-code') = any (c.harnesses)), \
+          'operatorId', c.operator_id, \
+          'operatorLive', coalesce((select w.revoked_at is null from operator w where w.id = c.operator_id), false), \
+          'ownerAdded', exists (select 1 from operator w where w.id = c.operator_id and w.owner_account_id = a.added_by), \
+          'poolHarness', c.pool_harness, 'poolName', c.pool_name, \
+          'baseUrl', l.base_url, 'secretId', l.secret_id, \
+          'secretOwner', (select x.owner_account_id from secret x where x.id = l.secret_id), \
+          'secretExpired', coalesce((select x.expires_at <= now() from secret x where x.id = l.secret_id), false), \
+          'ownerInactive', coalesce((select (o.deleted_at is not null or o.disabled_at is not null) \
+             from secret x join account o on o.id = x.owner_account_id where x.id = l.secret_id), false), \
+          'hasValue', exists (select 1 from secret_version v \
+             where v.secret_id = l.secret_id and v.revoked_at is null and v.sealed is not null), \
+          'grants', coalesce((select json_agg(json_build_object(\
+               'anyChannel', sg.channel_id is null, 'operatorId', sg.operator_id, \
+               'suspended', sg.suspended_at is not null, 'reason', sg.suspend_reason)) \
+             from secret_grant sg where sg.secret_id = l.secret_id and sg.agent_id = g.account_id), '[]'::json), \
+          'humanPins', (select count(*) from thread_agent_credential p \
+                         where p.agent_id = g.account_id and p.credential_id = c.id and p.set_by_kind = 'human')) \
+          order by a.position, a.is_default desc, a.added_at, a.credential_id) \
+        from agent_exec_credential a join exec_credential c on c.id = a.credential_id \
+        left join exec_key_link l on l.id = c.key_link_id \
+       where a.agent_id = g.account_id), '[]'::json))::text \
+   from agent_config g \
+  where g.account_id = $1::uuid and ($3::boolean or g.owner_account_id = $2::uuid)";
+
+/// [`STATUS_SQL`] 의 기기 한 줄.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceRow {
+    pub id: String,
+    pub owner: Option<String>,
+    pub usable: bool,
+    pub assigned: bool,
+    pub allowed: bool,
+}
+
+/// 부여 한 줄.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GrantRow {
+    pub any_channel: bool,
+    pub operator_id: Option<String>,
+    pub suspended: bool,
+    pub reason: Option<String>,
+}
+
+/// 허용 줄 한 줄.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LineRow {
+    pub id: String,
+    pub kind: String,
+    pub position: i32,
+    pub is_default: bool,
+    pub harness_ok: bool,
+    pub operator_id: Option<String>,
+    pub operator_live: bool,
+    pub owner_added: bool,
+    pub pool_harness: Option<String>,
+    pub pool_name: Option<String>,
+    pub base_url: Option<String>,
+    pub secret_id: Option<String>,
+    pub secret_owner: Option<String>,
+    pub secret_expired: bool,
+    pub owner_inactive: bool,
+    pub has_value: bool,
+    #[serde(default)]
+    pub grants: Vec<GrantRow>,
+    pub human_pins: i64,
+}
+
+/// [`STATUS_SQL`] 한 덩이.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Material {
+    pub harness: String,
+    pub configured: bool,
+    pub agent_owner: Option<String>,
+    pub devices: Vec<DeviceRow>,
+    pub lines: Vec<LineRow>,
+}
+
+/// 그 줄을 그 기기에서 못 쓰는 까닭. 화면이 문구를 고르는 코드다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// 그 기기가 회수됐거나, 개인 자격증명 에이전트인데 남의 기기다.
+    DeviceUnusable,
+    /// 줄의 하네스가 에이전트의 지금 하네스와 안 맞는다.
+    HarnessMismatch,
+    /// 풀 줄 — 다른 기기의 줄이다.
+    OtherDevice,
+    /// 풀 줄 — 그 기기 주인이 넣은 줄이 아니다.
+    NotOwnerAdded,
+    /// 줄의 내용을 쓸 수 없다(풀 이름 꼴·오퍼레이터가 못 읽는 하네스·모르는 종류).
+    Unusable,
+    /// 키 줄 — 키(비밀)가 없거나 주소가 틀렸다.
+    NoKey,
+    /// 키 줄 — 비밀이 만료됐다.
+    SecretExpired,
+    /// 키 줄 — 비밀 주인 계정이 지워졌거나 꺼졌다.
+    OwnerInactive,
+    /// 키 줄 — 쓸 수 있는 값(판)이 없다.
+    NoValue,
+    /// 키 줄 — 비밀이 이 에이전트 주인의 것이 아니다.
+    NotOwnAgent,
+    /// 키 줄 — 이 에이전트에게 주어지지 않았다.
+    NotGranted,
+    /// 키 줄 — 부여가 다른 기기에 묶여 있다.
+    GrantOtherDevice,
+    /// 키 줄 — 부여가 정지됐다.
+    GrantSuspended,
+    /// 키 줄 — 부여는 살아 있으나 이 기기에서는 열리지 않는다(기기 판정).
+    DeviceNotAllowed,
+}
+
+impl Why {
+    pub fn code(self) -> &'static str {
+        match self {
+            Why::DeviceUnusable => "device_unusable",
+            Why::HarnessMismatch => "harness_mismatch",
+            Why::OtherDevice => "other_device",
+            Why::NotOwnerAdded => "not_owner_added",
+            Why::Unusable => "unusable",
+            Why::NoKey => "no_key",
+            Why::SecretExpired => "secret_expired",
+            Why::OwnerInactive => "owner_inactive",
+            Why::NoValue => "no_value",
+            Why::NotOwnAgent => "not_own_agent",
+            Why::NotGranted => "not_granted",
+            Why::GrantOtherDevice => "grant_other_device",
+            Why::GrantSuspended => "grant_suspended",
+            Why::DeviceNotAllowed => "device_not_allowed",
+        }
+    }
+}
+
+/// 그 줄을 그 기기에서 쓸 수 있나(순수) — 고르기 [`super::agent_exec_credential::judge`] 와 값 사슬
+/// [`super::agent_secret_reveal::judge_grants`]·기기 판정을 같은 순서로 본다. 채널에 묶인 부여만 있는 키 줄은 「그 채널에서는
+/// 열린다」이므로 여기서는 쓸 수 있는 줄로 친다(채널 범위는 [`grant_scope`] 가 따로 말한다).
+pub fn usable_on(
+    m: &Material,
+    line: &LineRow,
+    d: &DeviceRow,
+    device_gate: bool,
+) -> Result<(), Why> {
+    if !d.usable {
+        return Err(Why::DeviceUnusable);
+    }
+    if !line.harness_ok {
+        return Err(Why::HarnessMismatch);
+    }
+    match line.kind.as_str() {
+        "local" => Ok(()),
+        "pool" => {
+            if line.operator_id.as_deref() != Some(d.id.as_str()) || !line.operator_live {
+                return Err(Why::OtherDevice);
+            }
+            if !line.owner_added {
+                return Err(Why::NotOwnerAdded);
+            }
+            let Some(h) = line.pool_harness.as_deref() else {
+                return Err(Why::Unusable);
+            };
+            if h != m.harness {
+                return Err(Why::HarnessMismatch);
+            }
+            if !POOL_ANSWER_HARNESSES.contains(&h) {
+                return Err(Why::Unusable);
+            }
+            match line.pool_name.as_deref() {
+                Some(n) if pool_name_ok(n) => Ok(()),
+                _ => Err(Why::Unusable),
+            }
+        }
+        "key" => {
+            let url_ok = line
+                .base_url
+                .as_deref()
+                .and_then(super::exec_combo::base_url_ok)
+                .is_some();
+            if !url_ok || line.secret_id.is_none() {
+                return Err(Why::NoKey);
+            }
+            // 값 꺼내기 사슬과 같은 순서: 만료 → 주인 비활성 → 부여 → 기기 → 지금 판.
+            if line.secret_expired {
+                return Err(Why::SecretExpired);
+            }
+            if line.owner_inactive {
+                return Err(Why::OwnerInactive);
+            }
+            if line.grants.is_empty() {
+                return Err(Why::NotGranted);
+            }
+            if line.secret_owner.is_none() || line.secret_owner != m.agent_owner {
+                return Err(Why::NotOwnAgent);
+            }
+            let here: Vec<&GrantRow> = line
+                .grants
+                .iter()
+                .filter(|g| g.operator_id.as_deref().is_none_or(|o| o == d.id))
+                .collect();
+            if here.is_empty() {
+                return Err(Why::GrantOtherDevice);
+            }
+            let live: Vec<&&GrantRow> = here.iter().filter(|g| !g.suspended).collect();
+            if live.is_empty() {
+                return Err(Why::GrantSuspended);
+            }
+            if device_gate {
+                let dev = Device {
+                    usable: d.usable,
+                    assigned: d.assigned,
+                    allowed: d.allowed,
+                    own_device: d.owner.is_some() && d.owner == line.secret_owner,
+                };
+                let bound = live.iter().any(|g| g.operator_id.is_some());
+                let unbound = live.iter().any(|g| g.operator_id.is_none());
+                if !((bound && bound_ok(dev)) || (unbound && unbound_ok(dev))) {
+                    return Err(Why::DeviceNotAllowed);
+                }
+            }
+            if !line.has_value {
+                return Err(Why::NoValue);
+            }
+            Ok(())
+        }
+        _ => Err(Why::Unusable),
+    }
+}
+
+/// 키 줄의 부여 요약(순수) — `none` · `suspended`(전부 정지, 까닭 하나) · `channels`(채널에 묶인 것만 살아 있다) ·
+/// `all`(채널을 안 고른 살아 있는 부여가 있다). 키 줄이 아니면 None.
+pub fn grant_scope(line: &LineRow) -> Option<(&'static str, Option<&str>)> {
+    if line.kind != "key" {
+        return None;
+    }
+    if line.grants.is_empty() {
+        return Some(("none", None));
+    }
+    let live: Vec<&GrantRow> = line.grants.iter().filter(|g| !g.suspended).collect();
+    if live.is_empty() {
+        let reason = line.grants.iter().find_map(|g| g.reason.as_deref());
+        return Some(("suspended", reason));
+    }
+    if live.iter().any(|g| g.any_channel) {
+        Some(("all", None))
+    } else {
+        Some(("channels", None))
+    }
+}
+
+/// 그 기기에서 **새 스레드가 쓸 줄**(순수) — 지금 고르기 규칙 그대로다: 설정한 에이전트는 기본 줄 하나, 한 번도 설정하지 않은
+/// 에이전트는 로컬. 기본 줄이 그 기기에서 막히면 다음 줄로 넘어가지 않는다(넘김은 [`super::cred_failover`] 가 따로 한다).
+/// `Ok(Some(id))` 그 줄 · `Ok(None)` 미설정 로컬 · `Err(code)` 막힘.
+pub fn new_thread_line(
+    m: &Material,
+    d: &DeviceRow,
+    device_gate: bool,
+) -> Result<Option<String>, &'static str> {
+    if !m.configured {
+        return if d.usable {
+            Ok(None)
+        } else {
+            Err(Why::DeviceUnusable.code())
+        };
+    }
+    let Some(line) = m.lines.iter().find(|l| l.is_default) else {
+        return Err("no_default");
+    };
+    usable_on(m, line, d, device_gate)
+        .map(|()| Some(line.id.clone()))
+        .map_err(Why::code)
+}
+
+/// 답(순수). 줄마다 기기별 판정, 기기마다 새 스레드가 쓸 줄.
+pub fn answer(m: &Material, device_gate: bool) -> Value {
+    let lines: Vec<Value> = m
+        .lines
+        .iter()
+        .map(|l| {
+            let devices: Vec<Value> = m
+                .devices
+                .iter()
+                .map(|d| match usable_on(m, l, d, device_gate) {
+                    Ok(()) => json!({ "operatorId": d.id, "usable": true }),
+                    Err(w) => json!({ "operatorId": d.id, "usable": false, "why": w.code() }),
+                })
+                .collect();
+            let mut v = json!({
+                "id": l.id, "kind": l.kind, "position": l.position, "isDefault": l.is_default,
+                "devices": devices, "humanPins": l.human_pins,
+            });
+            if let Some((scope, reason)) = grant_scope(l) {
+                v["grant"] = json!({ "scope": scope, "suspendReason": reason });
+            }
+            v
+        })
+        .collect();
+    let devices: Vec<Value> = m
+        .devices
+        .iter()
+        .map(|d| {
+            let mut v = json!({
+                "operatorId": d.id, "assigned": d.assigned, "usable": d.usable,
+            });
+            match new_thread_line(m, d, device_gate) {
+                Ok(id) => v["newThread"] = json!({ "credentialId": id, "local": id.is_none() }),
+                Err(code) => v["newThread"] = json!({ "blocked": code }),
+            }
+            v
+        })
+        .collect();
+    json!({
+        "configured": m.configured, "harness": m.harness, "deviceGate": device_gate,
+        "lines": lines, "devices": devices,
+    })
+}
+
+/// [`STATUS_SQL`] 을 읽는다. 에이전트가 없거나 보는 사람 조건이 안 맞으면 `None`(둘을 가르지 않는다).
+pub async fn material(
+    pool: &sqlx::PgPool,
+    agent_id: &str,
+    viewer: &str,
+    manage: bool,
+) -> Result<Option<Material>, sqlx::Error> {
+    let text: Option<String> = sqlx::query_scalar(STATUS_SQL)
+        .bind(agent_id)
+        .bind(viewer)
+        .bind(manage)
+        .fetch_optional(pool)
+        .await?;
+    match text {
+        None => Ok(None),
+        Some(t) => serde_json::from_str(&t)
+            .map(Some)
+            .map_err(|e| sqlx::Error::Decode(Box::new(e))),
+    }
+}
+
+/// `GET /exec/agents/{agentId}/lines` 의 답. 사람만 — 그 에이전트의 주인이거나 관리자가 아니면 `Forbidden`
+/// (에이전트가 없는 것과 가르지 않는다).
+pub async fn read(
+    pool: &sqlx::PgPool,
+    account: &crate::auth::Account,
+    auth: &crate::auth::Auth,
+    agent_id: &str,
+    device_gate: bool,
+) -> Result<Value, super::exec_combo::ComboError> {
+    use super::exec_combo::{ComboError, can_manage, human, uuid};
+    let viewer = human(account, auth)?;
+    uuid(agent_id, "agentId")?;
+    match material(pool, agent_id, viewer, can_manage(account, auth)).await? {
+        Some(m) => Ok(answer(&m, device_gate)),
+        None => Err(ComboError::Forbidden),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OWNER: &str = "11111111-1111-4111-8111-111111111111";
+    const OTHER: &str = "22222222-2222-4222-8222-222222222222";
+    const D1: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const D2: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+    fn dev(id: &str, owner: &str, assigned: bool) -> DeviceRow {
+        DeviceRow {
+            id: id.into(),
+            owner: Some(owner.into()),
+            usable: true,
+            assigned,
+            allowed: !assigned,
+        }
+    }
+
+    fn line(kind: &str) -> LineRow {
+        LineRow {
+            id: format!("line-{kind}"),
+            kind: kind.into(),
+            position: 0,
+            is_default: true,
+            harness_ok: true,
+            operator_id: None,
+            operator_live: false,
+            owner_added: false,
+            pool_harness: None,
+            pool_name: None,
+            base_url: None,
+            secret_id: None,
+            secret_owner: None,
+            secret_expired: false,
+            owner_inactive: false,
+            has_value: false,
+            grants: vec![],
+            human_pins: 0,
+        }
+    }
+
+    fn key(grants: Vec<GrantRow>) -> LineRow {
+        LineRow {
+            base_url: Some("https://api.example.com".into()),
+            secret_id: Some("s".into()),
+            secret_owner: Some(OWNER.into()),
+            has_value: true,
+            grants,
+            ..line("key")
+        }
+    }
+
+    fn grant(op: Option<&str>, suspended: bool) -> GrantRow {
+        GrantRow {
+            any_channel: true,
+            operator_id: op.map(Into::into),
+            suspended,
+            reason: suspended.then(|| "definition_changed".into()),
+        }
+    }
+
+    fn mat(lines: Vec<LineRow>) -> Material {
+        Material {
+            harness: "claude-code".into(),
+            configured: true,
+            agent_owner: Some(OWNER.into()),
+            devices: vec![dev(D1, OWNER, true), dev(D2, OTHER, false)],
+            lines,
+        }
+    }
+
+    #[test]
+    fn local_runs_on_any_usable_device() {
+        let m = mat(vec![line("local")]);
+        assert_eq!(usable_on(&m, &m.lines[0], &m.devices[0], true), Ok(()));
+        assert_eq!(usable_on(&m, &m.lines[0], &m.devices[1], true), Ok(()));
+        let mut gone = m.devices[1].clone();
+        gone.usable = false;
+        assert_eq!(
+            usable_on(&m, &m.lines[0], &gone, true),
+            Err(Why::DeviceUnusable)
+        );
+    }
+
+    #[test]
+    fn pool_only_on_its_own_device_and_owner_added() {
+        let mut p = line("pool");
+        p.operator_id = Some(D1.into());
+        p.operator_live = true;
+        p.owner_added = true;
+        p.pool_harness = Some("claude-code".into());
+        p.pool_name = Some("main".into());
+        let m = mat(vec![p.clone()]);
+        assert_eq!(usable_on(&m, &p, &m.devices[0], true), Ok(()));
+        assert_eq!(
+            usable_on(&m, &p, &m.devices[1], true),
+            Err(Why::OtherDevice)
+        );
+        p.owner_added = false;
+        assert_eq!(
+            usable_on(&m, &p, &m.devices[0], true),
+            Err(Why::NotOwnerAdded)
+        );
+    }
+
+    #[test]
+    fn key_follows_the_reveal_chain_order() {
+        let m = mat(vec![]);
+        let d1 = &m.devices[0];
+        let mut k = key(vec![]);
+        assert_eq!(usable_on(&m, &k, d1, true), Err(Why::NotGranted));
+        k.grants = vec![grant(None, true)];
+        assert_eq!(usable_on(&m, &k, d1, true), Err(Why::GrantSuspended));
+        k.grants = vec![grant(Some(D2), false)];
+        assert_eq!(usable_on(&m, &k, d1, true), Err(Why::GrantOtherDevice));
+        k.grants = vec![grant(None, false)];
+        assert_eq!(usable_on(&m, &k, d1, true), Ok(()));
+        k.secret_owner = Some(OTHER.into());
+        assert_eq!(usable_on(&m, &k, d1, true), Err(Why::NotOwnAgent));
+        let mut nokey = key(vec![grant(None, false)]);
+        nokey.secret_id = None;
+        assert_eq!(usable_on(&m, &nokey, d1, true), Err(Why::NoKey));
+    }
+
+    #[test]
+    fn key_with_expired_secret_inactive_owner_or_no_value_is_not_usable() {
+        let m = mat(vec![]);
+        let (d1, d2) = (&m.devices[0], &m.devices[1]);
+        // 지금 판이 없으면 부여·기기가 다 맞아도 못 쓴다 — 기기 판정이 꺼져 있어도 같다.
+        let mut k = key(vec![grant(None, false)]);
+        k.has_value = false;
+        assert_eq!(usable_on(&m, &k, d1, true), Err(Why::NoValue));
+        assert_eq!(usable_on(&m, &k, d1, false), Err(Why::NoValue));
+        // 사슬 순서: 기기 판정이 판 읽기보다 먼저다.
+        assert_eq!(usable_on(&m, &k, d2, true), Err(Why::DeviceNotAllowed));
+        // 주인 비활성은 부여보다 먼저, 만료는 그보다 먼저.
+        let mut k = key(vec![]);
+        k.owner_inactive = true;
+        assert_eq!(usable_on(&m, &k, d1, true), Err(Why::OwnerInactive));
+        k.secret_expired = true;
+        assert_eq!(usable_on(&m, &k, d1, true), Err(Why::SecretExpired));
+    }
+
+    #[test]
+    fn unbound_grant_opens_only_on_own_devices_when_gate_is_on() {
+        let m = mat(vec![]);
+        let k = key(vec![grant(None, false)]);
+        // 더한 기기가 남의 것이면 안 열린다(unbound_ok). 기기 판정이 꺼져 있으면 사슬이 기기를 보지 않는다.
+        assert_eq!(
+            usable_on(&m, &k, &m.devices[1], true),
+            Err(Why::DeviceNotAllowed)
+        );
+        assert_eq!(usable_on(&m, &k, &m.devices[1], false), Ok(()));
+        let mine = dev(D2, OWNER, false);
+        assert_eq!(usable_on(&m, &k, &mine, true), Ok(()));
+        // 그 기기에 묶인 부여는 더한 기기면 열린다(bound_ok).
+        let bound = key(vec![grant(Some(D2), false)]);
+        assert_eq!(usable_on(&m, &bound, &m.devices[1], true), Ok(()));
+    }
+
+    #[test]
+    fn grant_scope_summarises() {
+        assert_eq!(grant_scope(&line("local")), None);
+        assert_eq!(grant_scope(&key(vec![])), Some(("none", None)));
+        assert_eq!(
+            grant_scope(&key(vec![grant(None, true)])),
+            Some(("suspended", Some("definition_changed")))
+        );
+        assert_eq!(
+            grant_scope(&key(vec![grant(None, false)])),
+            Some(("all", None))
+        );
+        let mut g = grant(None, false);
+        g.any_channel = false;
+        assert_eq!(grant_scope(&key(vec![g])), Some(("channels", None)));
+    }
+
+    #[test]
+    fn new_thread_line_is_todays_rule() {
+        let mut m = mat(vec![line("local")]);
+        assert_eq!(
+            new_thread_line(&m, &m.devices[0], true),
+            Ok(Some("line-local".into()))
+        );
+        m.lines[0].is_default = false;
+        assert_eq!(new_thread_line(&m, &m.devices[0], true), Err("no_default"));
+        m.configured = false;
+        assert_eq!(new_thread_line(&m, &m.devices[0], true), Ok(None));
+    }
+
+    #[test]
+    fn answer_has_no_names_or_addresses() {
+        let mut p = line("pool");
+        p.pool_name = Some("secret-pool".into());
+        let m = mat(vec![p, key(vec![grant(None, false)])]);
+        let text = answer(&m, true).to_string();
+        assert!(!text.contains("secret-pool"));
+        assert!(!text.contains("api.example.com"));
+        assert!(text.contains("\"newThread\""));
+    }
+
+    #[test]
+    fn privileges_are_read_only_and_sql_filters_by_viewer() {
+        assert!(LINE_STATUS_PRIVILEGES.iter().all(|(_, p)| *p == "SELECT"));
+        assert!(STATUS_SQL.contains("$3::boolean or g.owner_account_id = $2::uuid"));
+        assert!(!STATUS_SQL.contains("secret_name"));
+        assert!(!STATUS_SQL.contains("x.name"));
+    }
+}

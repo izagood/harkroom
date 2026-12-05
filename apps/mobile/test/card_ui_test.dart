@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/a2ui/a2ui_check.dart';
-import 'package:harkroom/a2ui/card_flags.dart';
 import 'package:harkroom/a2ui/card_press.dart';
 import 'package:harkroom/a2ui/card_ui_view.dart';
 import 'package:harkroom/api/api_client.dart';
@@ -81,10 +80,7 @@ final _permMeta = <String, Object?>{
 };
 
 void main() {
-  setUp(() => CardUiFlags.cardUiB.value = true);
-  tearDown(() => CardUiFlags.cardUiB.value = CardUiFlags.defaultCardUiB);
-
-  test('깃발 기본은 켜짐(Q4)', () => expect(CardUiFlags.defaultCardUiB, isTrue));
+  _p1Tests();
 
   testWidgets('Q4 approve_turn: 같은 글 선택지에 있을 때만 보이고 ask-answer 로 approve_turn 을 보낸다', (tester) async {
     final card = _tree([
@@ -114,6 +110,47 @@ void main() {
     await tester.pumpAndSettle();
     expect(s.calls.single, contains('ask-answer'));
     expect(jsonEncode(s.bodies.single), contains('approve_turn'));
+  });
+
+  testWidgets('③ 권한 카드: 모르는 거절 코드는 버튼 아래 ⓘ 한 줄에 code 를 그대로 보인다(시안 v1 ③)', (tester) async {
+    final card = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['g']},
+      {'id': 'g', 'component': 'GrantButton', 'grant': 'approve'},
+    ]);
+    final api = ApiClient(
+      baseUrl: 'http://h',
+      token: 't',
+      httpClient: MockClient((req) async =>
+          http.Response(jsonEncode({'error': {'code': 'request_not_pending', 'message': 'x'}}), 409)),
+    );
+    final m = _msg(meta: _permMeta, uiOrigin: 'server_grant', cardUi: card);
+    await tester.pumpWidget(_host(CardUiView(message: m, origin: 'server_grant', tree: card, api: api)));
+    await tester.tap(find.byKey(const Key('card-grant-approve')));
+    await tester.pumpAndSettle();
+    expect(find.text("ⓘ Couldn't decide: request_not_pending"), findsOneWidget);
+  });
+
+  testWidgets('③ 권한 카드: 다른 길로 결정된 요청(status≠pending)은 버튼이 꺼진다', (tester) async {
+    final card = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['g', 'o']},
+      {'id': 'g', 'component': 'GrantButton', 'grant': 'approve'},
+      {'id': 'o', 'component': 'GrantButton', 'grant': 'approve_once'},
+    ]);
+    final meta = {
+      ..._permMeta,
+      'permissionRequest': {...(_permMeta['permissionRequest']! as Map), 'status': 'approved_once'},
+    };
+    final s = _Server();
+    final m = _msg(meta: meta, uiOrigin: 'server_grant', cardUi: card);
+    await tester.pumpWidget(_host(CardUiView(message: m, origin: 'server_grant', tree: card, api: s.api)));
+    for (final k in ['card-grant-approve', 'card-grant-approve_once']) {
+      final b = tester.widget<ButtonStyleButton>(find.byKey(Key(k)));
+      expect(b.onPressed, isNull, reason: k);
+    }
+    // 버튼만 꺼지면 고장으로 읽힌다 — 결정된 상태를 상태 줄로 보인다(designer #2801).
+    expect(find.byKey(const Key('card-status')), findsOneWidget);
+    expect(find.text('Approved just this once'), findsOneWidget);
+    expect(s.calls, isEmpty);
   });
 
   testWidgets('Q4 답한 ② 카드: 선택지 접힘, 상태 줄, 남이 답하면 id 앞 8자', (tester) async {
@@ -298,7 +335,7 @@ void main() {
     // uiOrigin 이 server_grant 라고 와도 m.ui 는 에이전트 층이다.
     final m = _msg(ui: ui, uiOrigin: 'server_grant', meta: _permMeta);
     expect(checkUi(ui).code, 'unsupported');
-    await tester.pumpWidget(_host(AgentUiView(message: m, api: _Server().api)));
+    await tester.pumpWidget(_host(A2uiTierView.agent(message: m, api: _Server().api)));
     expect(find.byKey(const Key('a2ui-rejected')), findsOneWidget);
     expect(find.byKey(const Key('card-grant-approve')), findsNothing);
   });
@@ -325,12 +362,10 @@ void main() {
     ]);
     expect(showsServerCardUi(_msg(meta: _permMeta, uiOrigin: 'server_grant', cardUi: wrongTier)), isFalse);
     expect(showsServerCardUi(_msg(meta: _permMeta, cardUi: wrongTier)), isFalse); // 옛 서버: uiOrigin 없음
-    CardUiFlags.cardUiB.value = false;
-    final ok = _tree([
-      {'id': 'root', 'component': 'Column', 'children': ['g']},
-      {'id': 'g', 'component': 'GrantButton', 'grant': 'approve'},
-    ]);
-    expect(showsServerCardUi(_msg(meta: _permMeta, uiOrigin: 'server_grant', cardUi: ok)), isFalse);
+    // 판정을 못 지나면 입구도 그리지 않는다(security n1) — 부르는 쪽이 확인을 빼먹어도 옛 카드로 간다.
+    expect(serverCardEntry(_msg(meta: _permMeta, uiOrigin: 'server_grant')), isNull);
+    expect(serverCardEntry(_msg(meta: _permMeta, uiOrigin: 'server_grant', cardUi: wrongTier)), isNull);
+    expect(serverCardEntry(_msg(meta: _permMeta, cardUi: wrongTier)), isNull);
   });
 
   testWidgets('B3: 계정 목록은 누를 때만 받아 온다', (tester) async {
@@ -484,5 +519,94 @@ void main() {
     expect(bundlePromptOf(meta, 0), 'Merge #7?');
     expect(bundlePromptOf(meta, 1), isNull);
     expect(bundlePromptOf(meta, 5), isNull);
+  });
+}
+
+// 카드 통합 P1 — A2uiTierView 입구의 B1 두 겹. 에이전트 그림(m.ui)에 서버 전용 5종을 하나씩 넣는다.
+// 첫 겹은 층 판정(거절 상자), 둘째 겹은 그리기 등록(판정을 건너 CardUiView 에 바로 넣어도 5종의 칸이 없다).
+final _p1Meta = <String, Object?>{
+  ..._permMeta,
+  'permissionRequest': {
+    'kind': 'merge', 'requestId': 'req-1', 'agentId': 'agent-1', 'target': 'o/r', 'ownerAccountId': 'me',
+    'once': {'number': 7, 'headSha': 'abc123'},
+  },
+};
+final _p1Bundle = <String, Object?>{
+  'kind': 'askBundle',
+  'askBundle': {
+    'items': [
+      {'rootId': 'r1', 'prompt': 'P', 'options': <Object?>[]},
+    ],
+  },
+};
+final _p1ServerOnly = <(String, Map<String, Object?>, Map<String, Object?>, String)>[
+  ('TextField', {'component': 'TextField', 'label': 'Reply'}, const {}, 'card-textfield-x'),
+  ('BundleRow', {'component': 'BundleRow', 'item': 0}, _p1Bundle, 'card-bundle-x'),
+  ('ScopeList', {'component': 'ScopeList', 'rows': [{'field': 'repo', 'value': 'o/r'}]}, const {}, 'card-scope-x'),
+  ('GrantButton', {'component': 'GrantButton', 'grant': 'approve'}, _p1Meta, 'card-grant-approve'),
+  ('AccountSelect', {'component': 'AccountSelect'}, _p1Meta, 'card-account-x'),
+];
+
+void _p1Tests() {
+  for (final (name, node, meta, key) in _p1ServerOnly) {
+    final ui = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['b', 'x']},
+      {'id': 'b', 'component': 'Button', 'label': 'Go', 'value': 'go'},
+      {'id': 'x', ...node},
+    ]);
+    testWidgets('P1 첫 겹: m.ui 에 $name → 거절 상자, 누를 칸 0', (tester) async {
+      await tester.pumpWidget(_host(A2uiTierView.agent(message: _msg(ui: ui, meta: meta), api: _Server().api)));
+      expect(find.byKey(const Key('a2ui-rejected')), findsOneWidget);
+      expect(find.byType(ButtonStyleButton), findsNothing);
+      expect(find.byType(EditableText), findsNothing);
+      expect(find.byType(InkWell), findsNothing);
+    });
+    testWidgets('P1 둘째 겹: 판정을 건너도 agent 층에서 $name 는 그려지지 않는다', (tester) async {
+      await tester.pumpWidget(_host(CardUiView(message: _msg(ui: ui, meta: meta), origin: 'agent', tree: ui, api: _Server().api)));
+      expect(find.byKey(Key(key)), findsNothing);
+      expect(find.byType(EditableText), findsNothing);
+      // 에이전트 버튼 하나만 남는다.
+      expect(find.text('Go'), findsOneWidget);
+      expect(find.byKey(const Key('card-button-b')), findsOneWidget);
+    });
+  }
+  test('P1 등록 표: agent 층은 비고 server 층은 자기 것만', () {
+    for (final (name, _, _, _) in _p1ServerOnly) {
+      expect(serverOnlyAllowed('agent', name), isFalse);
+    }
+    expect(serverOnlyAllowed('server_choice', 'TextField'), isTrue);
+    expect(serverOnlyAllowed('server_choice', 'GrantButton'), isFalse);
+    expect(serverOnlyAllowed('server_grant', 'GrantButton'), isTrue);
+    expect(serverOnlyAllowed('server_grant', 'TextField'), isFalse);
+    expect(serverOnlyAllowed('nope', 'TextField'), isFalse);
+  });
+
+  // 카드 통합 P2~P4: server_choice·server_grant 둘 다 새 입구(A2uiTierView.server)를 지나 CardUiView 를 그린다.
+  testWidgets('serverCardEntry: server_choice·server_grant 은 A2uiTierView.server 를 지나 그린다', (tester) async {
+    final choice = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['p']},
+      {'id': 'p', 'component': 'ChoicePicker', 'label': 'Pick', 'options': [
+        {'label': 'Red', 'value': 'r'},
+        {'label': 'Blue', 'value': 'b'},
+      ]},
+    ]);
+    final grant = _tree([
+      {'id': 'root', 'component': 'Column', 'children': ['g2']},
+      {'id': 'g2', 'component': 'GrantButton', 'grant': 'approve'},
+    ]);
+    final cases = <String, MessageRow>{
+      'server_choice': _msg(meta: const {'kind': 'ask', 'ask': {'options': [{'id': 'o1', 'label': 'Red'}, {'id': 'o2', 'label': 'Blue'}]}}, uiOrigin: 'server_choice', cardUi: choice),
+      'server_grant': _msg(meta: _permMeta, uiOrigin: 'server_grant', cardUi: grant),
+    };
+    for (final e in cases.entries) {
+      expect(showsServerCardUi(e.value), isTrue, reason: e.key);
+      await tester.pumpWidget(_host(serverCardEntry(e.value, key: Key('entry-${e.key}'))!));
+      final viaTierView = find.byWidgetPredicate((w) => w is A2uiTierView && w.tier == e.key);
+      expect(viaTierView, findsOneWidget, reason: e.key);
+      expect(find.byType(CardUiView), findsOneWidget, reason: e.key);
+      final card = tester.widget<CardUiView>(find.byType(CardUiView));
+      expect(card.origin, e.key);
+      expect(find.byKey(Key('entry-${e.key}')), findsOneWidget);
+    }
   });
 }

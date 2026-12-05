@@ -17,6 +17,9 @@ pub const PROVIDER_LANE_RECALLABLE_CODES: [&str; 2] = ["no_lease", "lease_invali
 /// 정본 `RETRY_REASON_MAX_CHARS`(모델 거절 사유 자르기).
 const RETRY_REASON_MAX_CHARS: usize = 160;
 
+/// 서버가 API 키 하루 상한으로 그 턴의 키를 내주지 않았다(`key_budget`) — 설정 문제가 아니라 기다리면 풀린다.
+pub const KEY_CAP_CODE: &str = "key_cap";
+
 pub fn provider_lane_recallable(code: &str) -> bool {
     PROVIDER_LANE_RECALLABLE_CODES.contains(&code)
 }
@@ -36,6 +39,11 @@ pub fn session_conflict_notice() -> String {
 
 /// 코드만 싣는다 — 주소·비밀 이름·경로는 싣지 않는다(코드는 이미 허용 목록으로 접힌 값).
 pub fn provider_lane_notice(code: &str) -> String {
+    if code == KEY_CAP_CODE {
+        return "(이 API 키의 하루 사용 상한에 닿아 이 턴을 띄우지 않았습니다 — 설정은 고칠 것이 없습니다. \
+                상한은 한국 시각 자정에 풀립니다.)"
+            .into();
+    }
     if provider_lane_recallable(code) {
         format!(
             "(이 멘션의 턴 임대가 없어 턴을 띄우지 않았습니다 — 러너가 다시 뜨면서 앞서 받은 임대를 잃었습니다. \
@@ -118,7 +126,7 @@ pub fn stall_notice(stall_ms: u64, screen_line: Option<&str>, screen: Option<&st
 pub fn fail_body_text(body: &FailBody) -> String {
     match body {
         FailBody::LeaseLost => LEASE_LOST_NOTICE.into(),
-        FailBody::Quota { resets_at } => quota_notice(resets_at.as_deref()),
+        FailBody::Quota { resets_at, .. } => quota_notice(resets_at.as_deref()),
         FailBody::SessionConflict => session_conflict_notice(),
         FailBody::ProviderLane { code } => provider_lane_notice(code),
         FailBody::ThreadModelRejected {

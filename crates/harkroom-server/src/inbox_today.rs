@@ -127,9 +127,17 @@ fn ok_json(v: &Value) -> Response {
 
 // ── 열린 것 ───────────────────────────────────────────────────────────
 
+/// 「내 차례」에서 막힘(실패 글·stuck 스레드)을 거르는 나이(Postgres interval). 막힘에는 닫을 상태 칸이 없어
+/// 목록에서만 뺀다(소유자 결정 2026-12-02). 선택 카드는 같은 나이에 sweep 이 닫고(`loops::permission_expire`),
+/// 여기서도 같은 나이로 거른다 — sweep 이 돌기 전·밀린 사이에도 목록이 같은 답을 낸다.
+pub const BLOCKED_STALE_AFTER: &str = crate::loops::permission_expire::ASK_STALE_AFTER;
+
 /// TS `openCtes()` — `$1` 계정(uuid), `$2` 사람인가.
 fn open_ctes() -> String {
     let vis = &frags().vis;
+    let ask_age = crate::loops::permission_expire::ASK_STALE_AFTER;
+    let denial_age = crate::loops::permission_expire::MERGE_DENIAL_ASK_STALE_AFTER;
+    let blocked_age = BLOCKED_STALE_AFTER;
     format!(
         "with r as (
     select distinct on (m.id) m.id, coalesce(m.thread_root_id, m.id) as root, m.channel_id, m.author_id,
@@ -145,11 +153,13 @@ fn open_ctes() -> String {
        and r.meta->'ask'->>'closedAt' is null
        and r.meta->'ask'->>'mirrorOf' is null
        and not (r.meta ? 'permissionRequest')
+       and r.created_at > now() - case when r.meta ? 'mergeDenial' then interval '{denial_age}' else interval '{ask_age}' end
        and ((r.meta->'ask'->'to'->>'kind' = 'human' and $2::boolean)
          or (r.meta->'ask'->'to'->>'kind' = 'account' and r.meta->'ask'->'to'->>'accountId' = $1::text))
   ), fails as (
     select r.* from r
      where $2::boolean and r.meta->>'kind' = 'failure'
+       and r.created_at > now() - interval '{blocked_age}'
        and not exists (
          select 1 from message x
           where (x.id = r.root or x.thread_root_id = r.root) and x.deleted_at is null and x.seq > r.seq
@@ -163,6 +173,7 @@ fn open_ctes() -> String {
        and {vis}
   ), st as (
     select ts.root_id, ts.status, ts.reason, ts.updated_at from thread_status ts join roots on roots.root = ts.root_id
+     where not (ts.status = 'stuck' and ts.updated_at <= now() - interval '{blocked_age}')
   )"
     )
 }
@@ -268,7 +279,8 @@ pub async fn open(
     };
     let etag = etag_for(
         &me.id,
-        &format!("open|{sig}|{}|{day}", seen_txt.unwrap_or_default()),
+        // `open2`: 답의 꼴이 바뀌면(머지 거절 카드의 선택지를 뺌) 같은 데이터에도 태그가 달라야 옛 본문이 304 로 남지 않는다.
+        &format!("open2|{sig}|{}|{day}", seen_txt.unwrap_or_default()),
     );
     if not_modified(&headers, &etag) {
         return with_tag(StatusCode::NOT_MODIFIED.into_response(), &etag);
@@ -279,7 +291,8 @@ pub async fn open(
     }
 }
 
-async fn open_body(pool: &PgPool, account: &str, human: bool) -> Result<Value, sqlx::Error> {
+/// 본문(태그 없이). 시험이 목록 거름을 실제 DB 로 보려고 `pub`.
+pub async fn open_body(pool: &PgPool, account: &str, human: bool) -> Result<Value, sqlx::Error> {
     // TS `getSeenAt` — 밀리초 ISO 와 epoch 밀리초.
     let seen: Option<(String, i64)> = sqlx::query_as(concat!(
         "select ",
@@ -345,16 +358,25 @@ fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>) -> Value {
                 r.8.as_deref()
                     .and_then(|m| serde_json::from_str(m).ok())
                     .unwrap_or(Value::Null);
-            let opts: Vec<Value> = meta
-                .pointer("/ask/options")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .map(|x| json!({ "id": js_string(x.get("id")), "label": js_string(x.get("label")) }))
-                        .collect()
-                })
-                .unwrap_or_default();
+            // 옛 머지 거절 카드는 권한 결정이다 — 목록은 선택지를 싣지 않고 표지만 싣는다. 선택지가 없으면
+            // 이미 깔린 화면도 바로 답하기 단추를 그리지 않고 스레드로 보낸다(거기에 저장소·PR·head 칸이 있다).
+            let merge_denial = meta.get("mergeDenial").is_some();
+            let opts: Vec<Value> = if merge_denial {
+                vec![]
+            } else {
+                meta.pointer("/ask/options")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .map(|x| json!({ "id": js_string(x.get("id")), "label": js_string(x.get("label")) }))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
             o.insert("options".into(), Value::Array(opts));
+            if merge_denial {
+                o.insert("mergeDenial".into(), json!(true));
+            }
             let newer = asks
                 .iter()
                 .any(|x| x.1 != *id && x.2 == *root && x.4 == *author && x.6 > ms);
@@ -403,8 +425,7 @@ fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>) -> Value {
         let tie = message_id.unwrap_or_else(|| root.clone());
         items.push((iso.clone(), tie, Value::Object(o)));
     }
-    // TS: createdAt 글자 → (messageId ?? threadRootId) 글자. 둘 다 자리 고정 꼴이라 바이트 순서와 localeCompare 가 같다.
-    items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    sort_newest_first(&mut items);
     let truncated = items.len() > TODAY_OPEN_MAX;
     let items: Vec<Value> = items
         .into_iter()
@@ -417,6 +438,14 @@ fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>) -> Value {
         "counts": { "running": running, "waiting": waiting },
         "seenAt": seen.map(|s| s.0.clone()),
     })
+}
+
+/// My turn 순서: **최신순**(createdAt 내림차순, 같으면 messageId ?? threadRootId 내림차순).
+/// 200개(`TODAY_OPEN_MAX`)에서 자를 때 남는 것이 **가장 새 카드**여야 한다 — 오름차순으로 자르면
+/// 카드가 쌓인 사람에게 새 카드가 안 보인다(소유자 2026-12-02 「최신순 기본」). 두 칸 모두 자리 고정
+/// 꼴(ISO·uuid)이라 바이트 순서가 시각·글자 순서와 같다.
+fn sort_newest_first<T>(items: &mut [(String, String, T)]) {
+    items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
 }
 
 // ── 끝난 것 ───────────────────────────────────────────────────────────
@@ -786,6 +815,75 @@ async fn mark_seen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_items_are_newest_first_so_cap_keeps_newest() {
+        let mut v = vec![
+            (
+                "2026-12-01T00:00:00.000000Z".to_string(),
+                "a".to_string(),
+                1,
+            ),
+            (
+                "2026-12-02T00:00:00.000000Z".to_string(),
+                "a".to_string(),
+                2,
+            ),
+            (
+                "2026-12-02T00:00:00.000000Z".to_string(),
+                "b".to_string(),
+                3,
+            ),
+        ];
+        sort_newest_first(&mut v);
+        assert_eq!(v.iter().map(|x| x.2).collect::<Vec<_>>(), vec![3, 2, 1]);
+    }
+
+    fn ask_row(id: &str, meta: Value) -> OpenRow {
+        (
+            "ask".into(),
+            Some(id.into()),
+            "root".into(),
+            Some("ch".into()),
+            Some("author".into()),
+            "2026-12-02T00:00:00.000000Z".into(),
+            1,
+            0,
+            Some(meta.to_string()),
+            Some("q".into()),
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// 옛 머지 거절 카드는 표지만 싣고 선택지는 싣지 않는다 — 목록에서 바로 답할 수 없어야 한다. 보통 물음은 그대로다.
+    #[test]
+    fn merge_denial_card_carries_mark_and_no_options() {
+        let ask = json!({ "options": [{ "id": "retry", "label": "retry" }, { "id": "later", "label": "later" }] });
+        let rows = vec![
+            ask_row("a", json!({ "kind": "ask", "ask": ask })),
+            ask_row(
+                "b",
+                json!({ "kind": "ask", "ask": ask, "mergeDenial": { "repo": "o/r", "number": 1 } }),
+            ),
+        ];
+        let out = build_open(&rows, None);
+        let item = |id: &str| {
+            out["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["messageId"] == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(item("a")["options"].as_array().unwrap().len(), 2);
+        assert!(item("a").get("mergeDenial").is_none());
+        assert_eq!(item("b")["kind"], "ask");
+        assert_eq!(item("b")["options"], json!([]));
+        assert_eq!(item("b")["mergeDenial"], json!(true));
+    }
 
     #[test]
     fn b64url_round_trip_and_node_alphabets() {

@@ -41,8 +41,12 @@ const DOT: Record<Slot, string> = {
 
 export function ThreadProgressStrip({ progress, plan, onMyTurn, drawer }: {
   progress: ThreadProgress;
-  /** 계획판이 있으면 끝에 「계획 n/N」을 붙인다. 없으면 `null`. */
-  plan: { done: number; total: number } | null;
+  /**
+   * 계획판이 있으면 끝에 「계획 n/N」을 붙인다. 없으면 `null`. `undisposed`(손볼 곳 수, `planUndisposedCount`)가 1 이상이면
+   * 그 뒤에 경고색으로 「· 손볼 곳 n」을 붙인다 — 목록 칩(PlanChip)과 같은 수·문구다. 따로 띄운 스레드 창에는 목록 칩이 없어서
+   * 계획을 펼치기 전까지 손볼 곳이 있다는 것을 알 길이 이 칸뿐이다(s325).
+   */
+  plan: { done: number; total: number; undisposed?: number } | null;
   /** 「내 차례」 칸을 누르면 그 카드로 간다. 갈 곳이 없으면 안 준다 — 그때 칸은 글자다. */
   onMyTurn?: () => void;
   /** 작업 서랍 여닫이. 서랍이 없는 자리(좁은 폭·빈 띠)는 안 준다. */
@@ -144,6 +148,11 @@ export function ThreadProgressStrip({ progress, plan, onMyTurn, drawer }: {
       {plan && plan.total > 0 && (
         <span data-testid="thread-progress-plan" className="text-fg-subtle">
           {t('thread.progress.plan', { done: plan.done, total: plan.total })}
+          {(plan.undisposed ?? 0) > 0 && (
+            <span data-testid="thread-progress-plan-attn" className="font-semibold text-warning">
+              {' '}{t('plan.chip.attn', { n: plan.undisposed ?? 0 })}
+            </span>
+          )}
         </span>
       )}
       {/* 서랍 여닫이는 넓은 폭에서만 선다 — 좁으면 띠만 남는다(시안 D1). */}

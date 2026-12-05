@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useActiveStore, useCommunityRegistry } from '../state/communities';
 import { getController } from '../state/controller';
-import { WindowViewProvider, type WindowView } from '../state/windowView';
+import { WindowViewProvider, useLocalPreview, type WindowView } from '../state/windowView';
+import { previewLayout } from '../lib/previewLayout';
 import {
   closeAllAppWindows, closeAppWindow, closeAppWindowOnly, findAppWindow, markAppWindowGone, persistAppWindows, restoreAppWindows, setAppWindowPinned, setAppWindowScope, setAppWindowPaneWidth,
   channelWindowPaneClamp, channelWindowPaneDefault, CHANNEL_WINDOW_MIN_CHANNEL, CHANNEL_WINDOW_MIN_THREAD, syncRootAttributes,
@@ -134,15 +135,18 @@ function ThreadWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; cha
 
   useWindowTitle(entry, channelId, rootId);
   useReadWhenFocused(entry, channelId, rootId);
+  // 이 창의 미리보기 — 창 안 카드를 누르면 **이 창에** 연다(메인 스토어가 아니라).
+  const preview = useLocalPreview();
 
   const view = useMemo<WindowView>(() => ({
     kind: 'thread',
     channelId,
     threadRootId: rootId,
+    preview,
     // 스레드 창 안에서 다른 스레드로 가는 손짓(링크 등)은 메인 창이 받는다 — 이 창은 이 스레드 하나다.
     openThread: (other, opts) => { void getController().openThread(other, { channelId, ...opts }); },
     closeThread: () => closeAppWindow(entry.target),
-  }), [channelId, rootId, entry.target]);
+  }), [channelId, rootId, entry.target, preview]);
 
   if (state !== 'ok') {
     return (
@@ -151,9 +155,26 @@ function ThreadWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; cha
       </div>
     );
   }
+  // 스레드 창(420)은 둘을 나란히 둘 폭이 없다 — 미리보기가 열린 동안 창을 덮고, × 로 닫으면 스레드로 돌아온다.
+  // 스레드는 **마운트한 채** 감춘다(designer 2026-12-03): 언마운트하면 스크롤 자리·키보드로 연 카드로의 포커스
+  // 복귀·「채널에도 올리기」 체크를 잃는다. `inert` 라 감춘 동안 포커스·키 입력을 받지 않는다(Esc 는 미리보기 몫).
+  const previewOpen = !!preview.attachment;
   return (
     <WindowViewProvider value={view}>
-      <ThreadPanel />
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        <div
+          className={`flex min-h-0 min-w-0 flex-1 flex-col ${previewOpen ? 'invisible' : ''}`}
+          inert={previewOpen}
+          aria-hidden={previewOpen || undefined}
+          data-testid="thread-window-body"
+        >
+          <ThreadPanel />
+        </div>
+        {/* 패널도 늘 마운트한다 — 닫히는 순간의 포커스 정리(`ArtifactPanel` 의 opener 효과)가 돌아야 한다. */}
+        <div className={previewOpen ? 'absolute inset-0 flex' : 'hidden'}>
+          <ArtifactPanel fill />
+        </div>
+      </div>
     </WindowViewProvider>
   );
 }
@@ -355,12 +376,17 @@ function ChannelWindow({ entry, channelId }: { entry: AppWindowEntry; channelId:
     onWidth: (next: number) => { setPaneWidth(next); setAppWindowPaneWidth(entry.key, next); },
   }), [paneWidth, winWidth, entry.key]);
 
+  // 이 창의 미리보기 — 메인과 같은 규칙(`previewLayout`)으로 누른 칸 하나만 곁에 남긴다.
+  const preview = useLocalPreview();
+  const { hideMain, hideThread, fillPreview } = previewLayout(preview.from, !!threadRootId);
+
   const view = useMemo<WindowView>(() => ({
     kind: 'channel',
     channelId,
     threadRootId,
     dividerSeq: divider,
     pane,
+    preview,
     openThread: (rootId, opts) => {
       // 다른 채널의 스레드(링크·대기 줄)는 이 창의 패널이 그릴 수 없다 — 메인이 받는다.
       if (opts?.channelId && opts.channelId !== channelId) { void getController().openThread(rootId, opts); return; }
@@ -368,13 +394,14 @@ function ChannelWindow({ entry, channelId }: { entry: AppWindowEntry; channelId:
       void getController().loadThreadForWindow(channelId, rootId).then((ok) => { if (!ok) setThreadRootId(null); }).catch(() => undefined);
     },
     closeThread: () => setThreadRootId(null),
-  }), [channelId, threadRootId, divider, pane]);
+  }), [channelId, threadRootId, divider, pane, preview]);
 
   return (
     <WindowViewProvider value={view}>
       <div className="flex min-h-0 min-w-0 flex-1">
-        <ChannelPane />
-        {threadRootId && <ThreadPanel />}
+        {!hideMain && <ChannelPane />}
+        {threadRootId && !hideThread && <ThreadPanel />}
+        <ArtifactPanel fill={fillPreview} />
       </div>
       {/* 이 창에서 연 채널 설정 시트는 이 창에 뜬다(판 3 C2). 메인은 이 채널의 시트를 그리지 않는다. */}
       <ChannelSettingsSheet onlyFor={channelId} />

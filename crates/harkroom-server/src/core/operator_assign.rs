@@ -29,6 +29,21 @@ const RESYNC_SQL: &str = "select a.agent_id::text, json_build_object(\
      where a.operator_id = $1::uuid and c.stop_requested_at is null \
      order by a.assigned_at, a.agent_id";
 
+/// MO2b 켬 — 허용만 된 에이전트(`$1` id 목록)의 정의. 칸은 [`RESYNC_SQL`] 과 같다(시험이 본다).
+const RESYNC_EXTRA_SQL: &str = "select ac.id::text, json_build_object(\
+       'agentId', ac.id, 'handle', ac.handle, 'harness', coalesce(c.harness, 'claude-code'), \
+       'instructions', coalesce(c.instructions, ''), 'model', c.model, 'effort', c.effort, \
+       'mentionPermission', coalesce(c.mention_permission, 'auto'), \
+       'workingDirDefault', c.working_dir, 'ownerAccountId', c.owner_account_id, \
+       'credentialScope', coalesce(c.credential_scope, 'none'), \
+       'mcpServers', coalesce((select json_agg(m.name order by m.name) from agent_mcp_server m where m.agent_id = ac.id), '[]'::json), \
+       'runnerPool', true\
+     )::text \
+     from account ac \
+     left join agent_config c on c.account_id = ac.id \
+     where ac.id = any($1::uuid[]) and ac.kind = 'agent' and c.stop_requested_at is null \
+     order by ac.id";
+
 pub(super) fn spawn_resync(core: Arc<OperatorCore>) {
     let mut frames = core.hub.subscribe_frames();
     tokio::spawn(async move {
@@ -53,7 +68,7 @@ pub(super) fn spawn_resync(core: Arc<OperatorCore>) {
 
 /// 한 오퍼레이터의 배정 전부 → `assign` 여러 개 → `assign.synced`.
 async fn resync(core: Arc<OperatorCore>, operator_id: String) {
-    let rows: Vec<(String, String)> = match sqlx::query_as(RESYNC_SQL)
+    let mut rows: Vec<(String, String)> = match sqlx::query_as(RESYNC_SQL)
         .bind(&operator_id)
         .fetch_all(&core.pool)
         .await
@@ -65,6 +80,25 @@ async fn resync(core: Arc<OperatorCore>, operator_id: String) {
             return;
         }
     };
+    // MO2b 켬: 허용 표에만 있는 에이전트도 보낸다. 못 읽으면 synced 를 보내지 않는다(안 죽이는 쪽).
+    match super::gate_shadow::extra_agents(&operator_id).await {
+        Ok(ids) if ids.is_empty() => {}
+        Ok(ids) => match sqlx::query_as::<_, (String, String)>(RESYNC_EXTRA_SQL)
+            .bind(&ids)
+            .fetch_all(&core.pool)
+            .await
+        {
+            Ok(extra) => rows.extend(extra),
+            Err(_) => {
+                eprintln!("core: operator allowed-agent resync failed");
+                return;
+            }
+        },
+        Err(_) => {
+            eprintln!("core: operator allowed-agent resync failed");
+            return;
+        }
+    }
     let mut sent = Vec::with_capacity(rows.len());
     for (agent_id, definition) in rows {
         let Ok(definition) = serde_json::from_str::<Value>(&definition) else {
@@ -80,6 +114,8 @@ async fn resync(core: Arc<OperatorCore>, operator_id: String) {
         &operator_id,
         &json!({ "type": "assign.synced", "agentIds": sent }),
     );
+    // MO2a 그림자: 허용 표로 골랐다면 무엇을 더 보내고 덜 보냈을지 잰다(보낸 것은 그대로).
+    super::gate_shadow::note_resync(&operator_id);
 }
 
 // ── 배정 줄(AC5 A1b, TS `assignmentRoutes.ts` 의 PUT·DELETE `/accounts/agents/:id/assignment`) ──
@@ -379,6 +415,16 @@ pub async fn delete_assignment(
     let Some(previous) = previous else {
         return err(StatusCode::NOT_FOUND, "not_found", "배정이 없다");
     };
+    // MO5(security m2): 문지기 켬이면 허용으로만 정의를 받은 기기에서도 거둔다 — 허용 줄 정리(`sync`)보다 먼저 읽는다.
+    // 못 읽어도 막지 않는다: 배정이 없으니 인증·깨움은 이미 닫혔다(m1), 남은 정의는 다음 hello 가 뺀다.
+    match super::gate_shadow::allowed_devices(&agent_id).await {
+        Ok(devices) => {
+            for op in devices.iter().filter(|op| **op != previous) {
+                super::device_allow::withdraw_from(op, &agent_id);
+            }
+        }
+        Err(_) => eprintln!("core: allowed-device withdraw read failed"),
+    }
     super::device_allow::sync(Some(&agent_id));
     core.hub.send(
         &previous,
@@ -400,4 +446,47 @@ pub async fn delete_assignment(
         json!({ "type": "agent_assignment.changed", "agentId": agent_id, "audience": "all" }),
     );
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// MO5 — 허용으로만 받은 기기(`extra`)에 보내는 정의에 풀 표지(`runnerPool: true`)를 단다. 배정 기기 것은 그대로.
+pub fn mark_pool(mut def: serde_json::Value, extra: bool) -> serde_json::Value {
+    if extra && let Some(o) = def.as_object_mut() {
+        o.insert("runnerPool".into(), serde_json::Value::Bool(true));
+    }
+    def
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extra_resync_keeps_every_field_and_marks_the_pool() {
+        // MO5: 허용으로만 온 정의는 배정 정의와 칸이 같고, 풀 표지만 더한다.
+        for k in [
+            "'agentId'",
+            "'handle'",
+            "'harness'",
+            "'instructions'",
+            "'model'",
+            "'effort'",
+            "'mentionPermission'",
+            "'workingDirDefault'",
+            "'ownerAccountId'",
+            "'credentialScope'",
+            "'mcpServers'",
+        ] {
+            assert!(RESYNC_SQL.contains(k), "{k}");
+            assert!(RESYNC_EXTRA_SQL.contains(k), "{k}");
+        }
+        assert!(!RESYNC_SQL.contains("'runnerPool'"));
+        assert!(RESYNC_EXTRA_SQL.contains("'runnerPool', true"));
+    }
+
+    #[test]
+    fn mark_pool_only_on_extra_devices() {
+        let d = serde_json::json!({ "agentId": "a" });
+        assert_eq!(mark_pool(d.clone(), false), d);
+        assert_eq!(mark_pool(d, true)["runnerPool"], true);
+    }
 }

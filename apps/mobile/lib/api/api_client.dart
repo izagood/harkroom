@@ -532,6 +532,26 @@ class ApiClient {
   /// 남는다.
   String attachmentUrl(String attachmentId) => '$baseUrl/attachments/$attachmentId';
 
+  /// 첨부 바이트를 흐름으로 받는다(로그인 헤더 포함). 답의 `content-type`(매개변수 뺀 소문자)과 본문 흐름을 준다.
+  ///
+  /// A2UI Video·AudioPlayer 가 쓴다 — iOS 재생기(AVPlayer)는 http 주소를 직접 열 때 `Range` 요청에 206 을 요구하는데,
+  /// `/attachments/:id` 는 Range 를 모르고 늘 200 전체를 낸다(AVFoundation -11850/-12939). 그래서 통째로 받아 파일로 연다.
+  Future<(String, Stream<List<int>>)> attachmentStream(String attachmentId) async {
+    final req = http.Request('GET', Uri.parse(attachmentUrl(attachmentId)))..headers.addAll(_headers());
+    late final http.StreamedResponse res;
+    try {
+      res = await _http.send(req);
+    } on Object catch (e) {
+      throw NetworkError(e);
+    }
+    if (res.statusCode >= 400) {
+      await res.stream.drain<void>();
+      throw ApiError(res.statusCode, 'attachment_failed', 'HTTP ${res.statusCode}');
+    }
+    final ct = (res.headers['content-type'] ?? '').split(';').first.trim().toLowerCase();
+    return (ct, res.stream);
+  }
+
   /// 계정 프로필 사진의 주소(서버 #159). 첨부 라우트가 아니라 전용 라우트다 — 아바타는 메시지에 붙지 않은 업로드라
   /// `/attachments/:id` 로는 올린 사람 말고 모두 403 이다. 그릴 때 [authHeaders] 를 함께 넘긴다.
   ///
@@ -646,12 +666,26 @@ class ApiClient {
 
   /// 에이전트 그림(`ui`)의 Button·ChoicePicker 누름(P5) — `POST /messages/{id}/ui-action`. 서버는 라벨·값을 **저장된 `ui`** 에서
   /// 다시 꺼낸다. 보내는 것은 컴포넌트 id·고른 값·세대(`uiRev` = 글의 `editedAt` 밀리초, 안 고쳤으면 0)뿐이다.
-  Future<void> uiAction(String messageId, {required String componentId, String? value, required int uiRev}) =>
+  /// [values] — v10 Button `context` 의 입력 값(키 → 지금 값). 서버가 저장된 그림의 입력 제약으로 다시 본다.
+  Future<void> uiAction(String messageId,
+          {required String componentId, String? value, Map<String, Object?>? values, required int uiRev}) =>
       _send('POST', '/messages/$messageId/ui-action', body: {
         'componentId': componentId,
         'value': ?value,
+        'values': ?values,
         'uiRev': uiRev,
       });
+
+  /// 그림 속 Checklist 한 칸의 ✓(카탈로그 v5) — `POST /messages/{id}/ui-check`. 돌아오는 것은 서버가 적은 값
+  /// `{componentId, itemId, checked, actorId, updatedAt}` 이다. 404 = 서버가 이 길을 모른다(읽기 전용), 403 = 누를 수 없는 사람,
+  /// 429 = 너무 잦다 — 모두 [ApiError] 로 던진다.
+  Future<Map<String, Object?>> uiCheck(String messageId,
+          {required String componentId, required String itemId, required bool checked}) async =>
+      _obj(await _send('POST', '/messages/$messageId/ui-check', body: {
+        'componentId': componentId,
+        'itemId': itemId,
+        'checked': checked,
+      }));
 
   /// 머지 거절 카드의 [7일](데스크톱 `grantFromMergeDenial` 과 같은 길). 본문은 보내지 않는다 — scope·기한은 서버가 정한다.
   Future<Map<String, Object?>> grantFromMergeDenial(String agentId, String denialId) async =>

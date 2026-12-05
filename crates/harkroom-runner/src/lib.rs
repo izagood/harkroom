@@ -50,6 +50,7 @@ pub mod codex_prep;
 pub mod codex_rules;
 pub mod config;
 pub mod disk_full;
+pub mod exit_flush;
 pub mod fail_text;
 pub mod harness_errors;
 pub mod harness_memory;

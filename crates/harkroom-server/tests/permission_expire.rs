@@ -5,7 +5,7 @@
 //!   만료한 수만 찍는다(판정은 TS 쪽).
 use harkroom_server::loops::permission_expire::{
     PERMISSION_EXPIRE_BATCH, PERMISSION_EXPIRE_PRIVILEGES, PERMISSION_EXPIRE_SEQUENCE_PRIVILEGES,
-    expire_permission_requests, sweep,
+    expire_permission_requests, expire_stale_asks, sweep,
 };
 use harkroom_server::loops::{GateResult, run_gated};
 use serde_json::{Value, json};
@@ -106,7 +106,7 @@ async fn meta(admin: &PgPool, id: &str) -> Value {
 
 async fn inbox(admin: &PgPool, account: &str, message: &str) -> Vec<String> {
     sqlx::query_scalar(
-        "select reason from inbox where account_id = $1::uuid and message_id = $2::uuid order by id",
+        "select reason from wake where account_id = $1::uuid and message_id = $2::uuid and state <> 'canceled' order by wire_id",
     )
     .bind(account)
     .bind(message)
@@ -384,4 +384,179 @@ async fn permission_expire_sweep_like_ts() {
         inbox(&admin, &agent, last_card.as_deref().unwrap()).await,
         vec!["ask_closed".to_owned()]
     );
+
+    stale_asks(&admin, &w, &ch, &agent, &other).await;
+}
+
+/// 나이로 글 하나(`age` 만큼 옛날, Postgres interval).
+async fn post_aged(admin: &PgPool, ch: &str, author: &str, meta: Value, age: &str) -> String {
+    sqlx::query_scalar(
+        "insert into message(channel_id, author_id, body, kind, meta, created_at) \
+         values ($1::uuid, $2::uuid, 'm', 'user', $3, now() - $4::interval) returning id::text",
+    )
+    .bind(ch)
+    .bind(author)
+    .bind(meta)
+    .bind(age)
+    .fetch_one(admin)
+    .await
+    .unwrap()
+}
+
+/// 「내 차례」 정리(소유자 결정 2026-12-02): 7일 지난 선택 카드·24시간 지난 옛 머지 거절 카드는 sweep 이 만료로 닫고
+/// 물어본 에이전트를 깨운다. 막힘(실패 글)은 7일 지나면 목록에서만 빠진다. 같은 시험 함수 끝에서 돈다 — 앞의
+/// `sweep` 수 단언에 이 카드들이 섞이지 않게.
+async fn stale_asks(admin: &PgPool, w: &PgPool, ch: &str, agent: &str, other: &str) {
+    let owner: String = sqlx::query_scalar(
+        "insert into account(handle, display_name, kind, login_id) values ('pe_owner', 'pe_owner', 'human', 'pe_owner') returning id::text",
+    )
+    .fetch_one(admin)
+    .await
+    .unwrap();
+    let ask = |extra: Value| {
+        let mut a = json!({ "question": "q", "options": [{ "id": "ok", "label": "ok" }], "to": { "kind": "human" } });
+        a.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        a
+    };
+    let card = |extra: Value| json!({ "kind": "ask", "ask": ask(extra) });
+    // 닫힐 것: 8일 된 카드(거울 하나), 2일 된 옛 머지 거절 카드.
+    let old = post_aged(admin, ch, agent, card(json!({})), "8 days").await;
+    let old_mirror = post_aged(admin, ch, other, card(json!({ "mirrorOf": old })), "8 days").await;
+    let mut denial_meta = card(json!({}));
+    denial_meta["mergeDenial"] = json!({ "repo": "o/r", "pr": 1 });
+    let denial_old = post_aged(admin, ch, agent, denial_meta.clone(), "2 days").await;
+    // 남을 것: 6일 된 카드, 1시간 된 머지 거절 카드, 답이 있는 8일 카드, 사람이 닫은 8일 카드.
+    let young = post_aged(admin, ch, agent, card(json!({})), "6 days").await;
+    let denial_young = post_aged(admin, ch, agent, denial_meta, "1 hour").await;
+    let answered = post_aged(
+        admin,
+        ch,
+        agent,
+        card(json!({ "answeredWith": "ok" })),
+        "8 days",
+    )
+    .await;
+    let closed = post_aged(
+        admin,
+        ch,
+        agent,
+        card(json!({ "closedAt": "2026-01-01T00:00:00.000Z", "closedReason": "declined" })),
+        "8 days",
+    )
+    .await;
+    // 막힘: 8일 된 실패 글(목록에서 빠짐)·1일 된 실패 글(남음).
+    let fail_old = post_aged(
+        admin,
+        ch,
+        agent,
+        json!({ "kind": "failure", "failure": { "reason": "x" } }),
+        "8 days",
+    )
+    .await;
+    let fail_young = post_aged(
+        admin,
+        ch,
+        agent,
+        json!({ "kind": "failure", "failure": { "reason": "y" } }),
+        "1 day",
+    )
+    .await;
+    for m in [
+        &old,
+        &denial_old,
+        &young,
+        &denial_young,
+        &fail_old,
+        &fail_young,
+    ] {
+        sqlx::query("insert into inbox(account_id, message_id, reason) values ($1::uuid, $2::uuid, 'mention')")
+            .bind(&owner)
+            .bind(m)
+            .execute(admin)
+            .await
+            .unwrap();
+    }
+    let listed = |v: Value| -> Vec<String> {
+        let mut ids: Vec<String> = v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["messageId"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let mut want = vec![young.clone(), denial_young.clone(), fail_young.clone()];
+    want.sort();
+    // sweep 전에도 목록은 나이로 거른다.
+    let before = harkroom_server::inbox_today::open_body(admin, &owner, true)
+        .await
+        .unwrap();
+    // 옛 머지 거절 카드는 표지만 싣고 선택지는 싣지 않는다. 보통 카드는 선택지를 그대로 싣는다.
+    let item = |id: &str| {
+        before["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["messageId"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(item(&denial_young)["mergeDenial"], json!(true));
+    assert_eq!(item(&denial_young)["options"], json!([]));
+    assert!(item(&young).get("mergeDenial").is_none());
+    assert_eq!(item(&young)["options"].as_array().unwrap().len(), 1);
+    assert_eq!(listed(before), want);
+
+    let mut got: Vec<String> = expire_stale_asks(w)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.card_message_id)
+        .collect();
+    got.sort();
+    let mut closed_want = vec![old.clone(), denial_old.clone()];
+    closed_want.sort();
+    assert_eq!(got, closed_want);
+    for id in [&old, &denial_old] {
+        let m = meta(admin, id).await;
+        assert_eq!(m["ask"]["closedReason"], "expired", "{m}");
+        assert!(m["ask"]["closedAt"].is_string());
+        assert!(m["ask"].get("closedBy").is_none());
+        assert_eq!(inbox(admin, agent, id).await, vec!["ask_closed".to_owned()]);
+    }
+    // 거울은 원본을 따라 닫히고 거울을 낸 쪽을 깨운다(sweep 이 거울을 직접 잡지는 않는다).
+    assert_eq!(
+        meta(admin, &old_mirror).await["ask"]["closedReason"],
+        "expired"
+    );
+    assert_eq!(
+        inbox(admin, other, &old_mirror).await,
+        vec!["ask_closed".to_owned()]
+    );
+    for id in [&young, &denial_young] {
+        assert!(meta(admin, id).await["ask"].get("closedAt").is_none());
+        assert!(inbox(admin, agent, id).await.is_empty());
+    }
+    assert_eq!(meta(admin, &answered).await["ask"]["answeredWith"], "ok");
+    assert!(
+        meta(admin, &answered).await["ask"]
+            .get("closedAt")
+            .is_none()
+    );
+    assert_eq!(
+        meta(admin, &closed).await["ask"]["closedReason"],
+        "declined"
+    );
+    assert!(inbox(admin, agent, &closed).await.is_empty());
+
+    // 두 번째는 아무것도 안 한다(깨움도 한 번).
+    assert!(expire_stale_asks(w).await.unwrap().is_empty());
+    assert_eq!(inbox(admin, agent, &old).await.len(), 1);
+    let after = harkroom_server::inbox_today::open_body(admin, &owner, true)
+        .await
+        .unwrap();
+    assert_eq!(listed(after), want);
 }

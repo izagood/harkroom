@@ -28,6 +28,17 @@ describe('ThreadProgressStrip', () => {
     expect(screen.getByTestId('thread-progress-plan').textContent).toContain('2/5');
   });
 
+  it('손볼 곳이 있으면 계획 칸 뒤에 경고색으로 붙이고, 0·모름이면 붙이지 않는다 (s325)', () => {
+    const { rerender } = render(<ThreadProgressStrip progress={ZERO} plan={{ done: 254, total: 308, undisposed: 41 }} />);
+    const attn = screen.getByTestId('thread-progress-plan-attn');
+    expect(attn.className).toContain('text-warning');
+    expect(screen.getByTestId('thread-progress-plan').textContent).toBe('Plan 254/308 · 41 need attention');
+    rerender(<ThreadProgressStrip progress={ZERO} plan={{ done: 254, total: 308, undisposed: 0 }} />);
+    expect(screen.queryByTestId('thread-progress-plan-attn')).toBeNull();
+    rerender(<ThreadProgressStrip progress={ZERO} plan={{ done: 254, total: 308 }} />);
+    expect(screen.queryByTestId('thread-progress-plan-attn')).toBeNull();
+  });
+
   it('예약을 못 읽었으면 0 이 아니라 점선 「기다림 모름」 칸이 서고, 빈 띠로 줄지 않는다', () => {
     render(<ThreadProgressStrip progress={{ ...ZERO, waitingUnknown: true }} plan={null} />);
     expect(screen.getByTestId('thread-progress-waitingUnknown').hasAttribute('data-unknown')).toBe(true);

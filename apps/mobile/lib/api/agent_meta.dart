@@ -173,11 +173,14 @@ class WakeLoop {
 
 /// 목적 확인 멈춤 카드의 표지(`meta.loopStall`). 서버만 싣는다. 원본은 shared `readLoopStall` 이다.
 class LoopStall {
-  const LoopStall({required this.workId, required this.round, required this.idle});
+  const LoopStall({required this.workId, required this.round, required this.idle, this.cap = false});
 
   final String workId;
   final int round;
   final int idle;
+
+  /// 회차 상한(FX2c) 카드 — 진전이 있었어도 사람의 새 글 없이 상한까지 불러 멈춘 것이다(shared `LoopStall.cap`).
+  final bool cap;
 
   /// 목적 루프의 회차 상한 — 서버 `objective_loop.rs` 의 `ROUND_MAX`(shared `LOOP_ROUND_MAX`). 표지에 상한이 없어 이 값을 쓴다.
   static const int roundMax = 20;
@@ -189,7 +192,7 @@ class LoopStall {
     final round = s['round'];
     final idle = s['idle'];
     if (workId is! String || !WakeLoop._count(round) || !WakeLoop._count(idle)) return null;
-    return LoopStall(workId: workId, round: round as int, idle: idle as int);
+    return LoopStall(workId: workId, round: round as int, idle: idle as int, cap: s['cap'] == true);
   }
 }
 

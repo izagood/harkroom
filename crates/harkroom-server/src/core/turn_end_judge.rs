@@ -31,6 +31,8 @@
 //!   (살아 있는 임대·열린 카드·예약·열린 하위 위임·안 끝난 하위 작업이 하나도 없는) 뿌리를 `canceled` 로 접고 `root.swept` 사건을 남긴다.
 //!   기다리는 뿌리는 접지 않는다(FX2c): 열린 PR 감시가 붙은 뿌리는 뺀다(PR 감시 표를 읽을 수 있을 때 — [`sweep`]), 마지막 턴이
 //!   `waiting` 을 선언한 뿌리는 [`SWEEP_WAITING_AGE`] 를 넘겨야 접고 사건의 까닭을 `waiting` 으로 적는다(글·카드는 세우지 않는다).
+//!   그 작업으로 라우팅됐는데 아직 안 읽힌 글이 있는 뿌리(턴이 곧 뜬다 — 닫기의 [`Skip::PendingMessage`] 와 같은 확인)도 같은 나이를
+//!   넘겨야 접고 까닭을 `unread` 로 적는다. 끝없이 안 읽히는 글(러너가 사라진 담당)이 뿌리를 영영 열어 두지 않게 나이를 둔다.
 use super::work;
 pub use super::work_shadow::{Facts, Verdict, judge};
 use serde_json::{Value, json};
@@ -102,7 +104,7 @@ pub const LATE_MAX_AGE_SEC: i32 = 24 * 60 * 60;
 /// 한 번 훑을 때 판정하는 임대 수 상한.
 pub const LATE_BATCH: i64 = 20;
 
-/// 사람에게 건 열린 카드(답도 닫힘도 없는 것) — 지워진 글·권한 카드는 뺀다(`loops::plan_progress::ASKING_SQL` 과 같은 규칙).
+/// 사람에게 건 열린 카드(답도 닫힘도 없는 것) — 지워진 글·권한 카드는 뺀다(`loops::plan_progress::CARDS_SQL` 과 같은 규칙).
 macro_rules! open_ask {
     ($agent:literal, $thread:literal) => {
         concat!(
@@ -131,16 +133,19 @@ macro_rules! pending_wake {
     };
 }
 
-/// 자기가 넘긴 열린 위임 — 자기 조각(담당 = 위임자)은 하위 위임이 아니다.
+/// 자기가 넘긴 열린 위임 — 자기 조각(담당 = 위임자)은 하위 위임이 아니다. 그 스레드에서 넘긴 것뿐 아니라 결과를 그 스레드로
+/// 돌려주기로 한 부름(보고처 `report_to_root_id`, P4)도 센다 — 다른 스레드에서 넘겼어도 보고처 쪽 목적은 그 부름을 기다리는 중이다.
 macro_rules! open_sub_delegation {
     ($agent:literal, $thread:literal) => {
         concat!(
             "exists (select 1 from team_delegation sd join team_delegation_item si on si.delegation_id = sd.id \
               where sd.lead_account_id = ",
             $agent,
-            " and sd.thread_root_id = ",
+            " and (sd.thread_root_id = ",
             $thread,
-            " and si.outcome is null and si.delegate_account_id <> sd.lead_account_id)"
+            " or sd.report_to_root_id = ",
+            $thread,
+            ") and si.outcome is null and si.delegate_account_id <> sd.lead_account_id)"
         )
     };
 }
@@ -303,29 +308,46 @@ pub const OPEN_ROOTS_SQL: &str = concat!(
      from work w where w.parent_id is null and w.delegation_id is null and w.closed_at is null"
 );
 
+/// 그 작업(`w`)으로 라우팅됐는데 담당이 아직 안 읽은 글이 있는가 — 닫기([`CLOSE_CHECK_SQL`])와 옛 뿌리 정리([`SWEEP_SQL`])가 같이 쓴다.
+/// `join inbox i on` 은 돌릴 때 [`super::wake_only::alone`] 이 깨움 행을 읽게 바꾼다(문장마다 정확히 한 번 나와야 한다).
+macro_rules! routed_unread {
+    () => {
+        "exists (select 1 from work_event e join inbox i on i.message_id::text = e.payload->>'messageId' \
+                where e.work_id = w.id and e.kind = 'message.routed' \
+                  and i.account_id = w.assignee_account_id and i.read_at is null)"
+    };
+}
+
 /// 닫기 전에 보는 것 — `$1` 작업, `$2` 에이전트. 뿌리이고 그 에이전트가 맡은 작업일 때만 한 줄(그 행을 잠근다).
 /// 돌려주는 칸: 지금 상태, 닫혔는가, 아래에 안 끝난 작업이 있는가, 살아 있는 임대가 있는가, 라우팅됐는데 안 읽힌 글이 있는가.
-pub const CLOSE_CHECK_SQL: &str = "select w.state, w.closed_at is not null, \
+pub const CLOSE_CHECK_SQL: &str = concat!(
+    "select w.state, w.closed_at is not null, \
        exists (select 1 from work c where c.root_id = w.id and c.id <> w.id and c.closed_at is null), \
        exists (select 1 from secret_turn_lease tl \
                 where tl.agent_id = w.assignee_account_id and tl.thread_root_id = w.thread_root_id \
-                  and tl.ended_at is null and tl.expires_at > now()), \
-       exists (select 1 from work_event e join inbox i on i.message_id::text = e.payload->>'messageId' \
-                where e.work_id = w.id and e.kind = 'message.routed' \
-                  and i.account_id = w.assignee_account_id and i.read_at is null) \
-     from work w \
+                  and tl.ended_at is null and tl.expires_at > now()), ",
+    routed_unread!(),
+    " from work w \
     where w.id = $1::uuid and w.assignee_account_id = $2::uuid and w.parent_id is null and w.delegation_id is null \
-      for update of w";
+      for update of w"
+);
 
-/// [`CLOSE_CHECK_SQL`] 에서 깨움 행 판을 만들 때 쓰는 자리 — 「안 읽힌 글」 조건.
-pub const CLOSE_CHECK_UNREAD: &str = "i.read_at is null";
-
-/// 닫기 전 문장 — 나머지 읽는 곳이 깨움 행을 볼 때([`super::wake_source::readers`])는 안 읽힌 글 가운데 깨움이 열린 것만 센다
-/// (폴이 내줄 줄과 같다).
+/// 닫기 전 문장 — 담당이 에이전트면 안 읽힌 글을 깨움 행에서 본다([`super::wake_only::INBOX_SHAPE`], 폴이 내줄 줄과 같다).
 fn close_check_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
-        super::wake_source::open_if_on(CLOSE_CHECK_SQL, CLOSE_CHECK_UNREAD, "i.id", "cw")
+        // 깨움 행 정본(E3-3)이면 담당의 안 읽힌 글은 깨움 행에서만 본다.
+        super::wake_only::alone(CLOSE_CHECK_SQL, "join inbox i on", " i on", 1)
+    })
+}
+
+/// 정리 문장 — 닫기 전 문장([`close_check_sql`])처럼 담당이 에이전트면 안 읽힌 글을 깨움 행에서 본다. `watch` 는 [`SWEEP_WATCH_SQL`].
+fn sweep_sql_run(watch: bool) -> &'static str {
+    static S: [std::sync::OnceLock<String>; 2] =
+        [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
+    S[usize::from(watch)].get_or_init(|| {
+        let sql = if watch { SWEEP_WATCH_SQL } else { SWEEP_SQL };
+        super::wake_only::alone(sql, "join inbox i on", " i on", 1)
     })
 }
 
@@ -338,12 +360,15 @@ macro_rules! sweep_sql {
     ($watch:expr) => {
         concat!(
             "with stale as ( \
-       select w.id, w.state, j.waiting from work w \
+       select w.id, w.state, j.waiting, u.unread from work w \
         cross join lateral (select coalesce(( \
               select e.payload->>'declared' = 'waiting' from work_event e \
                where e.work_id = w.id and e.kind = 'turn.judged' order by e.id desc limit 1), false) as waiting) j \
+        cross join lateral (select ",
+            routed_unread!(),
+            " as unread) u \
         where w.parent_id is null and w.delegation_id is null and w.closed_at is null \
-          and w.updated_at < now() - make_interval(secs => case when j.waiting then $3::int else $1::int end) \
+          and w.updated_at < now() - make_interval(secs => case when j.waiting or u.unread then $3::int else $1::int end) \
           and not exists (select 1 from work c where c.root_id = w.id and c.id <> w.id and c.closed_at is null) \
           and not exists ( \
               select 1 from secret_turn_lease tl \
@@ -359,20 +384,22 @@ macro_rules! sweep_sql {
             " order by w.created_at, w.id limit $2 for update of w skip locked \
      ), closed as ( \
        update work w set state = 'canceled', updated_at = now(), closed_at = now() \
-         from stale s where w.id = s.id returning w.id, s.state as from_state, s.waiting \
+         from stale s where w.id = s.id returning w.id, s.state as from_state, s.waiting, s.unread \
      ), noted as ( \
        insert into work_event (work_id, kind, actor_account_id, payload) \
        select id, 'root.swept', null::uuid, jsonb_build_object('from', from_state, 'to', 'canceled', \
-              'reason', case when waiting then 'waiting' else 'stale' end) \
+              'reason', case when waiting then 'waiting' when unread then 'unread' else 'stale' end) \
          from closed returning 1 \
      ) select count(*)::int8 from noted"
         )
     };
 }
 
-/// 옛 뿌리 접기 — `$1` 나이(초), `$2` 한 번에 접는 수, `$3` `waiting` 을 선언한 뿌리의 나이(초). 고쳐진 지 오래됐고 움직임이 없는
+/// 옛 뿌리 접기 — `$1` 나이(초), `$2` 한 번에 접는 수, `$3` 기다리는 뿌리(`waiting` 을 선언했거나 라우팅된 글이 아직 안 읽힌 뿌리)의
+/// 나이(초). 고쳐진 지 오래됐고 움직임이 없는
 /// 뿌리만 `canceled` 로 접고, 접은 행마다 [`EVENT_ROOT_SWEPT`] 사건(앞 상태·까닭을 싣는다 — 되돌릴 근거)을 남긴다. 접은 수를 돌려준다.
 /// 「`waiting` 을 선언했다」는 그 작업의 마지막 판정 사건([`EVENT_TURN_JUDGED`])의 `declared` 로 읽는다 — 임대와 대조된 선언만이다.
+/// 까닭은 `waiting` · `unread`(안 읽힌 글이 있었다) · `stale` 가운데 하나다. 돌릴 때는 [`sweep_sql_run`] 을 쓴다(깨움 행을 읽게 바꾼 것).
 pub const SWEEP_SQL: &str = sweep_sql!("");
 
 /// [`SWEEP_SQL`] 에 「열린 PR 감시가 붙은 뿌리는 뺀다」를 더한 것(목적 루프의 기다림 근거 `loop_shadow::HOLDS_SQL` 과 같은 조건).
@@ -424,6 +451,9 @@ pub enum Skip {
     LiveTurn,
     /// 그 작업으로 라우팅된 글이 아직 안 읽혔다 — 턴이 곧 뜬다.
     PendingMessage,
+    /// 보고(`report`)로 닫을 판정인데 목적 아래 열린 것(넘긴 일·내가 관리자인 계획의 안 끝난 단계)이 남았다(N9c) —
+    /// 보고는 받되 뿌리는 닫지 않고 기다린다([`report_waits`]).
+    OpenUnder,
 }
 
 impl Skip {
@@ -434,6 +464,7 @@ impl Skip {
             Skip::OpenChild => "open_child",
             Skip::LiveTurn => "live_turn",
             Skip::PendingMessage => "pending_message",
+            Skip::OpenUnder => "open_under",
         }
     }
 }
@@ -454,6 +485,32 @@ pub fn close_guard(closed: bool, open_child: bool, live_turn: bool, pending: boo
 }
 /// 한 번에 도는 판정 수 — 요청과 나눠 쓰는 쓰기 풀에서 연결을 많아야 하나 쓴다.
 static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+/// 보고로 뿌리를 닫기 전에 목적 아래 열린 것을 본다(N9c) — `objective.set`·`message.post` 의 `done` 거절과 같은 판정
+/// ([`super::mcp::objective::open_under`]). 열린 것이 있으면 `true`(닫지 않고 기다린다). 읽기가 실패하면 그 종류만 남기고
+/// `false` — 이 검사 전과 같이 닫는다(권한이 모자란 서버에서 판정 전체를 멈추지 않는다).
+pub async fn report_waits(pool: &PgPool, thread_root_id: &str, agent_id: &str) -> bool {
+    match super::mcp::objective::open_under(pool, thread_root_id, agent_id).await {
+        Ok(o) => o.any(),
+        Err(e) => {
+            eprintln!(
+                "turn end judge: open-under read failed ({}) — closing on report as before",
+                kind_of(&e)
+            );
+            false
+        }
+    }
+}
+
+/// 뿌리 작업이 이미 닫혔는지 — [`report_waits`] 앞에서 본다. 잠금 밖의 읽기라 경합은 [`close_root`] 가 잠금 아래에서 다시 거른다.
+async fn root_closed(pool: &PgPool, work_id: &str) -> sqlx::Result<bool> {
+    let closed: Option<bool> =
+        sqlx::query_scalar("select closed_at is not null from work where id = $1::uuid")
+            .bind(work_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(closed.unwrap_or(false))
+}
 
 /// 판정을 켠다(프로세스에 한 번). 두 번째 부름은 무시한다. `mode` 가 [`Mode::On`] 이면 판정대로 뿌리 작업을 닫는다.
 pub fn enable(pool: PgPool, mode: Mode) {
@@ -627,10 +684,7 @@ async fn follow(pool: &PgPool, lease: String, agent: String, late: Option<&'stat
     let looping = super::objective_loop::switch();
     match judge_late(pool, &lease, &agent, mode(), looping, late).await {
         Ok(Some(j)) => {
-            // DA — 말없이 끝난 담당을 다시 부른다(스위치 `HARKROOM_DELEGATION_RECALL`, 꺼져 있으면 아무것도 하지 않는다).
-            super::delegation_recall::after_judged(&agent, &j).await;
             // LP2 — 목적 루프: 기다릴 근거가 없으면 목적을 다시 넣어 다시 부른다(스위치 `HARKROOM_OBJECTIVE_LOOP`, 기본 꺼짐).
-            // DA 뒤에 돈다 — DA 가 예약을 걸었으면 그것이 기다림 근거다.
             super::objective_loop::after_judged(&agent, &lease, &j).await;
             // LP0 — 「루프였다면」 무엇을 했을지와 보통 글만으로 닫힌 수를 측정에 적는다(기록만).
             super::loop_shadow::after_judged(&agent, &lease, &j).await;
@@ -954,12 +1008,25 @@ pub async fn judge_late(
         _ => super::objective_loop::declared(pool, lease_id, agent_id).await?,
     };
     let close = match &target {
-        Some(t) if t.root => super::objective_loop::close_for(looping, facts, verdict, declared),
+        Some(t) if t.root => super::objective_loop::close_for(
+            super::objective_loop::close_rule(looping),
+            facts,
+            verdict,
+            declared,
+        ),
         _ => None,
     };
     let skip = match (mode, &target, close) {
         (Mode::On, Some(t), Some(c)) => {
-            close_root(pool, &t.work_id, agent_id, &thread, lease_id, c).await?
+            // 이미 닫힌 뿌리는 `closed` 가 먼저다 — 옛 턴을 다시 판정할 때 뒤에 선 위임을 「열린 것」으로 세지 않는다.
+            if c.by == "report"
+                && !root_closed(pool, &t.work_id).await?
+                && report_waits(pool, &thread, agent_id).await
+            {
+                Some(Skip::OpenUnder)
+            } else {
+                close_root(pool, &t.work_id, agent_id, &thread, lease_id, c).await?
+            }
         }
         _ => None,
     };
@@ -998,14 +1065,15 @@ pub async fn judge_late(
     Ok(Some(judged))
 }
 
-/// 옛 뿌리 접기 한 번. 접은 수를 돌려준다. `waiting` 을 선언한 뿌리는 [`SWEEP_WAITING_AGE`](`age` 보다 짧지 않게)를 넘겨야 접고,
+/// 옛 뿌리 접기 한 번. 접은 수를 돌려준다. `waiting` 을 선언했거나 라우팅된 글이 아직 안 읽힌 뿌리는 [`SWEEP_WAITING_AGE`](`age` 보다
+/// 짧지 않게)를 넘겨야 접고,
 /// 목적 루프가 켜져 있으면(`shadow` 포함 — PR 감시 표 읽기 권한을 확인한 뒤다) 열린 PR 감시가 붙은 뿌리를 뺀다.
 pub async fn sweep(pool: &PgPool, age: Duration, max: i64) -> sqlx::Result<i64> {
     let watch = super::objective_loop::switch() != super::objective_loop::Switch::Off;
     sweep_with(pool, age, SWEEP_WAITING_AGE.max(age), max, watch).await
 }
 
-/// [`sweep`] 의 몸통 — `waiting_age` 는 `waiting` 을 선언한 뿌리의 나이, `watch` 면 열린 PR 감시가 붙은 뿌리를 뺀다([`SWEEP_WATCH_SQL`]).
+/// [`sweep`] 의 몸통 — `waiting_age` 는 기다리는 뿌리(`waiting` 선언·안 읽힌 라우팅 글)의 나이, `watch` 면 열린 PR 감시가 붙은 뿌리를 뺀다([`SWEEP_WATCH_SQL`]).
 pub async fn sweep_with(
     pool: &PgPool,
     age: Duration,
@@ -1014,7 +1082,7 @@ pub async fn sweep_with(
     watch: bool,
 ) -> sqlx::Result<i64> {
     let secs = |d: Duration| i32::try_from(d.as_secs()).unwrap_or(i32::MAX);
-    sqlx::query_scalar(if watch { SWEEP_WATCH_SQL } else { SWEEP_SQL })
+    sqlx::query_scalar(sweep_sql_run(watch))
         .bind(secs(age))
         .bind(max)
         .bind(secs(waiting_age))
@@ -1049,15 +1117,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn close_check_wake_statement_counts_only_open_wakes() {
-        let sql =
-            crate::core::wake_source::with_open(CLOSE_CHECK_SQL, CLOSE_CHECK_UNREAD, "i.id", "cw");
-        assert!(sql.contains(
-            "i.read_at is null and exists (select 1 from wake cw where cw.inbox_id = i.id and cw.state in ('pending', 'delivered')))"
-        ));
+    fn close_check_reads_agent_rows_from_wakes() {
+        let sql = close_check_sql();
+        assert!(sql.contains(crate::core::wake_only::INBOX_SHAPE));
         assert!(sql.ends_with("for update of w"));
-        // 꺼져 있으면 그대로다.
-        assert_eq!(close_check_sql(), CLOSE_CHECK_SQL);
     }
 
     fn facts(bits: u8) -> Facts {
@@ -1292,11 +1355,12 @@ mod tests {
             Skip::OpenChild,
             Skip::LiveTurn,
             Skip::PendingMessage,
+            Skip::OpenUnder,
         ]
         .iter()
         .map(|s| s.as_str())
         .collect();
-        assert_eq!(names.len(), 5);
+        assert_eq!(names.len(), 6);
     }
 
     /// 닫는 문장은 뿌리에만 닿는다 — 하위 작업(부모·위임이 있는 행)은 조건에서 빠진다.
@@ -1316,19 +1380,29 @@ mod tests {
                 "w.parent_id is null and w.delegation_id is null and w.closed_at is null"
             ));
             assert!(sql.contains("c.root_id = w.id and c.id <> w.id and c.closed_at is null"));
-            // 나이는 둘 — `waiting` 을 선언한 뿌리는 `$3`, 그 밖은 `$1`. 선언은 그 작업의 마지막 판정 사건에서 읽는다.
+            // 나이는 둘 — `waiting` 을 선언했거나 라우팅된 글이 안 읽힌 뿌리는 `$3`, 그 밖은 `$1`. 선언은 마지막 판정 사건에서 읽는다.
             assert!(sql.contains(
-                "make_interval(secs => case when j.waiting then $3::int else $1::int end)"
+                "make_interval(secs => case when j.waiting or u.unread then $3::int else $1::int end)"
             ));
+            // 안 읽힌 글 확인은 닫기와 같은 글자다 — 돌릴 때 깨움 행을 읽게 바뀐다(낱말이 정확히 한 번).
+            assert!(sql.contains(routed_unread!()) && CLOSE_CHECK_SQL.contains(routed_unread!()));
+            assert_eq!(sql.matches("join inbox i on").count(), 1);
             assert!(sql.contains(
                 "e.work_id = w.id and e.kind = 'turn.judged' order by e.id desc limit 1"
             ));
-            assert!(sql.contains("case when waiting then 'waiting' else 'stale' end"));
+            assert!(sql.contains(
+                "case when waiting then 'waiting' when unread then 'unread' else 'stale' end"
+            ));
             assert!(sql.contains("skip locked"));
             assert!(sql.contains("'canceled'") && sql.contains("'root.swept'"));
         }
         // 열린 PR 감시 제외는 한쪽 문장에만 — 루프의 기다림 근거와 같은 조건(그 담당 × 그 스레드 × 열린 감시).
         assert!(!SWEEP_SQL.contains("pr_watch"));
+        for watch in [false, true] {
+            let run = sweep_sql_run(watch);
+            assert!(!run.contains("join inbox i on") && run.contains("from wake w"));
+            assert_eq!(run.contains("pr_watch"), watch);
+        }
         assert!(
             SWEEP_WATCH_SQL.contains("pw.state = 'open' and ps.account_id = w.assignee_account_id")
         );
@@ -1357,6 +1431,12 @@ mod tests {
             "coalesce(a.detail->>'threadRootId', l.thread_root_id::text) = l.thread_root_id::text"
         ));
         assert!(FACTS_SQL.contains("o.id <> l.id and o.created_at < l.ended_at"));
+        // P4 — 이 스레드로 보고하기로 한 다른 스레드의 부름도 열린 하위 위임으로 센다(두 판 모두).
+        for sql in [FACTS_SQL, LATE_FACTS_SQL] {
+            assert!(sql.contains(
+                "(sd.thread_root_id = l.thread_root_id or sd.report_to_root_id = l.thread_root_id)"
+            ));
+        }
     }
 
     /// 줄은 [`QUEUE_MAX`] 까지다 — 넘으면 서지 못하고, 떨어지면 자리가 돌아온다.

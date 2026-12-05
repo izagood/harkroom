@@ -17,7 +17,7 @@
 //! - **에이전트 글**(C1c-4a): PAT·오퍼레이터로 선 에이전트의 REST 글도 맡는다(원인·턴 id 가 없는 판). 회신권 「결과 한 번」 락
 //!   (`REPLY_LOCK_CLASS`)을 채널 락 앞에 잡고, 부름이 실제로 간 에이전트에게 회신권을 열고(`openReplyGrants`) 답글이면 받은
 //!   회신권을 닫는다(`closeReplyGrants`). 위임 키·깨움 선점·카드 닫기는 TS 와 같이 사람 글에만. 아직 TS 로 넘기는 것:
-//!   암묵 위임 쓰기 권한이 빠진 서버의 부름. 스위치 값이 없으면 TS 기본값으로 맡고, 암묵 위임은 [`implicit_delegation`] 이 적는다(C1c-4d).
+//!   암묵 위임 판정 기록 권한이 빠진 서버의 부름. 판정 기록은 [`implicit_delegation`] 이 적는다(C1c-4d) — 의무는 세우지 않는다.
 //! - **사슬 깊이·정체 홉·사슬 시작은 적지 않는다**(O2): 홉 수·사슬 나이로 부름을 막지 않게 된 뒤로(O1) 읽는 곳이 없다.
 //!   `message.mention_depth`·`stall_depth` 칸은 지웠고(마이그레이션 189), `chain_started_at` 은 기본값으로 남는다.
 //! - 순서(TS 와 같다): 본문 읽기(413·400·415) → 인증(401, `route_layer`) → 경로·본문 검사(400) → 쓰기 게이트(403 `forbidden`·
@@ -94,8 +94,7 @@ pub const MESSAGE_POST_PRIVILEGES: &[(&str, &str)] = &[
     ("agent_wake.canceled_at", "UPDATE"),
     ("agent_wake.canceled_by_message_id", "UPDATE"),
     ("message.meta", "UPDATE"),
-    // C1c-3d 담당 사람 글의 위임 활동 — 기한 밀기(`touchDelegationDeadline`)와 v1 대기 중 update.
-    ("team_delegation.deadline_at", "UPDATE"),
+    // C1c-3d 담당 사람 글의 위임 활동 — v1 대기 중 update. (기한 밀기는 N9f 에서 걷었다 — `deadline_at` 칸을 더 쓰지 않는다.)
     ("team_delegation_item.last_activity_at", "UPDATE"),
     ("team_delegation_item.update_pending_message_id", "UPDATE"),
     ("team_delegation_item.update_pending_at", "UPDATE"),
@@ -130,9 +129,6 @@ const SET_PRINCIPAL_SQL: &str = "update message set principal_account_id = $2::u
 pub(crate) const UI_ACTION_STAMP_SQL: &str =
     "update message set principal_account_id = $2::uuid, mandate_id = null where id = $1::uuid";
 
-/// TS `DELEGATION_SILENCE_SEC` — 담당 글 하나가 기한을 이만큼 뒤로 민다.
-const DELEGATION_SILENCE_SEC: i32 = 10 * 60;
-
 /// TS `REPLY_GRANT_TTL_SEC` — 결과를 끝내 안 낸 회신권이 닫히는 때(깨움·위임 상한 6h 와 같다).
 const REPLY_GRANT_TTL_SEC: i32 = 6 * 60 * 60;
 
@@ -143,8 +139,8 @@ const MAX_ATTACHMENTS: usize = 10;
 pub struct PostState {
     pub read: PgPool,
     pub write: PgPool,
-    /// 쓰기 풀에 암묵 위임 칸([`implicit_delegation::IMPLICIT_DELEGATION_PRIVILEGES`])이 있는가(C1c-4d). 없으면 암묵 위임을 적을
-    /// 수 있는(모드가 꺼짐이 아닌) 에이전트 부름만 TS 로 넘긴다.
+    /// 쓰기 풀에 암묵 위임 칸([`implicit_delegation::IMPLICIT_DELEGATION_PRIVILEGES`])이 있는가(C1c-4d). 없으면 판정을 적을
+    /// 수 있는(위임 v2 가 켜진) 에이전트 부름만 TS 로 넘긴다.
     pub implicit_ok: bool,
 }
 
@@ -162,7 +158,6 @@ struct Sql {
     guard_words: Vec<String>,
     root_of: String,
     root_author: String,
-    deleg_touch: String,
     deleg_pending: String,
     close_open: String,
     close_open_on_reply: String,
@@ -184,17 +179,92 @@ const TS_THREAD_SQL: &str = "select not $2::bool and exists(select 1 from messag
                 and deleted_at is null and meta->>'kind' = 'ask' \
                 and meta->'ask'->>'answeredWith' is null and meta->'ask'->>'closedAt' is null)";
 
-/// F1a 자기 쪼개기 — 열린 의무(`$1`) 가운데 작성자(`$2`)가 자기에게 넘긴 조각이고 그 위임 글이 이 턴을 깨운 글(`$3`)인 것.
-/// 칸은 결말 닫기 줄이 이미 읽는 `team_delegation` 뿐이다.
-const SELF_PIECE_SQL: &str = "select id::text from team_delegation \
-          where id = any($1::uuid[]) and lead_account_id = $2::uuid and message_id = $3::uuid";
+/// 결과 글이 닫을 수 있는 열린 의무 하나 — 의무 id, 그 위임 글 id, 걸린 계획 단계.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OpenDuty {
+    pub(crate) id: String,
+    pub(crate) message_id: String,
+    pub(crate) plan_step: Option<String>,
+    /// 작성자가 자기에게 넘긴 조각인가(F1a 자기 쪼개기 — 넘긴 쪽 = 담당).
+    pub(crate) own_piece: bool,
+}
 
-/// 조각 턴의 결과 글이면 그 조각만, 아니면 전부(예전 그대로) — 순서는 `open` 의 것.
-fn narrow_to_self_piece(open: Vec<String>, piece: Vec<String>) -> Vec<String> {
-    if piece.is_empty() {
-        return open;
+/// 열린 의무들의 위임 글·단계를 읽는다(잠금은 앞 문장 `close_reply_open` 이 이미 잡았다).
+const OPEN_DUTY_SQL: &str = "select id::text, message_id::text, plan_step_id, lead_account_id = $2::uuid \
+          from team_delegation where id = any($1::uuid[]) order by created_at, id";
+
+/// 이 턴을 깨운 글 `$1` 이 작성자 `$2` 가 담당이던 **이미 닫힌** 의무의 위임 글인가 — 행이 있으면 그렇고, 값은 그 의무가 자기 조각
+/// (넘긴 쪽 = 담당)인지다. 내가 **넘긴** 일의 위임 글(담당이 남)은 걸리지 않는다 — 그 결말로 깬 턴의 보고는 예전처럼 내 의무를 닫는다.
+const CAUSE_DUTY_SQL: &str = "select d.lead_account_id = $2::uuid \
+          from team_delegation d join team_delegation_item i on i.delegation_id = d.id \
+         where d.message_id = $1::uuid and i.delegate_account_id = $2::uuid and i.outcome is not null \
+         limit 1";
+
+/// 깨운 글이 닫힌 의무의 위임 글일 때([`CAUSE_DUTY_SQL`]의 행) 「하나뿐」 길을 막는가. 남이 넘겼던 의무(대체·닫힘)면 언제나 막는다 —
+/// 그 턴은 그 옛 의무 때문에 떴다. 자기 조각이면 **실패 글만** 막는다: 조각 결말로 깬 턴의 보고는 위에서 받은 의무의 정상 결말이지만,
+/// 그 턴이 시작도 못 하고 낸 실패(임대 못 받음 등)가 위의 의무를 `failed` 로 닫으면 안 된다(열린 채 남아 담당이 다시 불린다).
+pub(crate) fn cause_blocks_only(closed_cause: Option<bool>, failure: bool) -> bool {
+    match closed_cause {
+        None => false,
+        Some(false) => true,
+        Some(true) => failure,
     }
-    open.into_iter().filter(|d| piece.contains(d)).collect()
+}
+
+/// 깨운 글이 **닫힌 자기 조각**의 위임 글인데(`closed_cause == Some(true)`) 열린 자기 조각이 아직 남았으면, 이 결과 글은 아무 의무도
+/// 닫지 않는다(s367). 조각 하나의 결말로 깬 턴이 낸 보고가 위에서 받은 의무(단계가 같으면 남은 조각까지)를 닫아, 남은 조각이 끝나기 전에
+/// 위임이 닫히던 일을 막는다. 남은 조각은 저마다의 턴이 닫고, 마지막 조각 뒤에 깬 턴의 보고가 위의 의무를 닫는다. 글은 넘긴 쪽에
+/// 「update」로 간다.
+pub(crate) fn waits_for_pieces(closed_cause: Option<bool>, open: &[OpenDuty]) -> bool {
+    closed_cause == Some(true) && open.iter().any(|d| d.own_piece)
+}
+
+/// 결과 글(`message.report`·`message.fail`)이 **어느** 열린 의무를 닫는가(s333). 예전에는 작성자가 담당인 그 스레드의 열린 의무를
+/// 전부 닫아, 다른 단계의 보고가 남의 의무를 닫았다. 이 턴을 깨운 글이 내 자기 조각의 위임 글이면 그 조각만 닫는다(F1a, 예전 그대로 —
+/// 위에서 받은 의무·다른 조각은 열린 채 남는다). 그 밖에 닫는 근거는 셋뿐이다:
+/// - ① 단계: 글이 가리킨 단계(`step`)와 **같은 단계**에 걸린 의무.
+/// - ② 위임 글: 이 턴을 깨운 글(`cause`)이 그 의무의 위임 글 — 그 위임 글에 단 답이다. 글이 단계를 가리켰고 의무도 단계에 걸렸는데
+///   둘이 다르면 답이 아니다(그 턴이 다른 일을 보고했다).
+/// - ③ 하나뿐: ①·②가 아무것도 못 고르고, 글이 **단계를 가리키지 않았고**, 열린 의무가 하나뿐이면 그것. `message.fail` 은 단계를
+///   실을 수 없고 예약으로 깨어난 턴은 위임 글이 원인이 아니다 — 그런 결과 글이 하나뿐인 의무를 영영 못 닫는 것을 막는다.
+///   글이 단계를 가리켰으면 이 길은 없다(다른 단계의 보고가 하나뿐인 의무를 닫던 것이 고치려는 바로 그 일이다).
+///
+///   이 턴을 깨운 글이 **닫힌 다른 의무의 위임 글**이면(`cause_other_duty`, [`cause_blocks_only`]) 이 길도 없다 — 대체된 위임의 보고나
+///   닫힌 조각의 결말로 깬 턴의 실패 글이, 남아 있던 하나뿐인 의무를 닫던 일을 막는다.
+///
+/// 어느 것도 아니면 아무것도 닫지 않는다 — 그 글은 넘긴 쪽에 「update」로만 간다. 순서는 `open` 의 것.
+pub(crate) fn pick_closing(
+    open: &[OpenDuty],
+    cause: Option<&str>,
+    step: Option<&str>,
+    cause_other_duty: bool,
+) -> Vec<String> {
+    if let Some(piece) = open
+        .iter()
+        .find(|d| d.own_piece && cause == Some(d.message_id.as_str()))
+    {
+        return vec![piece.id.clone()];
+    }
+    let by_step = |d: &OpenDuty| step.is_some() && d.plan_step.as_deref() == step;
+    let by_cause = |d: &OpenDuty| {
+        cause == Some(d.message_id.as_str())
+            && match (step, d.plan_step.as_deref()) {
+                (Some(s), Some(p)) => s == p,
+                _ => true,
+            }
+    };
+    let picked: Vec<String> = open
+        .iter()
+        .filter(|d| by_step(d) || by_cause(d))
+        .map(|d| d.id.clone())
+        .collect();
+    if !picked.is_empty() || step.is_some() {
+        return picked;
+    }
+    match open {
+        [only] if !cause_other_duty => vec![only.id.clone()],
+        _ => picked,
+    }
 }
 
 /// 이 글이 TS `parseAskPick` 에서 **반드시 null** 인가(카드 답이 될 수 없는가) — 넓게 TS 로 보내는 쪽으로만 틀린다.
@@ -274,7 +344,6 @@ fn sql() -> &'static Sql {
             guard_words: serde_json::from_str(&frag("chat_approval_guard_words"))
                 .expect("chat_approval_guard_words"),
             root_of: frag("post_thread_root_of"),
-            deleg_touch: frag("delegation_touch_deadline"),
             deleg_pending: frag("delegation_v2_update_pending"),
             close_open: frag("close_reply_open"),
             close_open_on_reply: frag("close_reply_open_on_reply"),
@@ -352,6 +421,11 @@ pub(crate) struct Origin<'a> {
     /// 결과를 닫는 글(`meta.kind` 가 `failure`·`report`, C3b-2c). 작성자가 담당인 **안 닫힌** 위임 항목이 이 스레드에 있으면 TS
     /// `closeDelegationsForReply` 가 그 항목을 닫고 위임자를 깨운다.
     pub(crate) closes_delegation: bool,
+    /// 결과 글이 가리킨 계획 단계(`message.report` 의 `planStepId`, 확인을 지난 것) — 어느 의무를 닫을지 고르는 데 쓴다([`pick_closing`]).
+    pub(crate) result_step: Option<&'a str>,
+    /// 의무 고르기에만 쓰는 원인(s362) — 러너가 스스로 올리는 `message.fail` 은 원인 헤더 없이 `mentionId` 만 싣는다. 헤더가 없을 때
+    /// 그 글이 닫힌 의무의 위임 글인지 보는 데만 쓰고([`cause_blocks_only`] — 닫기를 **막는** 쪽으로만), 사슬 고리·principal 에는 쓰지 않는다.
+    pub(crate) duty_cause: Option<&'a str>,
     /// 자기 조각(F1a, `agent.call` 의 `to` 가 나 하나) — 게이트를 지난 위임. 있으면 같은 tx 에서
     /// 의무를 만든다([`delegate_write`]). 위임 스위치 값이 없으면 v0 이다.
     pub(crate) delegation: Option<delegate_write::Plan<'a>>,
@@ -550,6 +624,12 @@ pub(crate) async fn to_ts(
     .await
 }
 
+/// A2UI v8 Image 첨부 참조 — 같은 채널의 지워지지 않은 글에 붙었고 형식이 그림 허용 목록인 첨부 id 만 돌려준다.
+/// content_type 은 업로드 때 클라이언트가 보낸 값이라 `;` 뒤 인자를 떼고 소문자로 견준다.
+const IMAGE_REF_SQL: &str = "select a.id::text from attachment a join message m on m.id = a.message_id \
+     where a.id = any($1::uuid[]) and m.channel_id = $2::uuid and m.deleted_at is null \
+     and lower(trim(split_part(a.content_type, ';', 1))) = any($3::text[])";
+
 pub(crate) enum Outcome {
     Replayed(String),
     BadAttachment,
@@ -616,6 +696,7 @@ fn no_mention_calls(body: &str) -> mention_calls::Resolved {
         team_plans: Vec::new(),
         target_call: Vec::new(),
         channel_called: false,
+        skip_agent_fanout: false,
         call_meta: serde_json::Map::new(),
         missed: Vec::new(),
         missed_handles: Vec::new(),
@@ -761,24 +842,27 @@ pub(crate) async fn post_tx(
         )
         .await?
     };
-    // C2 — 글자 멘션 깨움 걷기. 스위치가 꺼져 있으면(기본) 아무것도 바뀌지 않는다. 게이트가 정한 부름에서 빼기만 한다.
+    // C2 — 글자 멘션 깨움 걷기. 에이전트가 글자로 적은 에이전트·팀 멘션은 깨우지 않는다. 게이트가 정한 부름에서 빼기만 한다.
     let mut calls = calls;
-    let text_route = if origin.system || origin.server_notice || origin.plan_auto_stamp.is_some() {
-        text_mention_wake::Route::System
-    } else if origin.tool_call
-        || origin.delegation.is_some()
-        || origin.call_obligation.is_some()
-        || origin.closes_delegation
-        || origin.service_call
-        || origin.meta.contains_key("ask")
-        || origin.meta.get("kind").and_then(Value::as_str) == Some("delegation")
-    {
-        text_mention_wake::Route::Tool
-    } else {
-        text_mention_wake::Route::Text
-    };
+    let text_route = text_mention_wake::route_of(text_mention_wake::Shape {
+        system: origin.system || origin.server_notice || origin.plan_auto_stamp.is_some(),
+        // `agent.call` — 머리 멘션(`tool_call`)·자기 조각(`delegation`)·의무 있는 부름(`call_obligation`)·위임 글.
+        agent_call: origin.tool_call
+            || origin.delegation.is_some()
+            || origin.call_obligation.is_some()
+            || origin.meta.get("kind").and_then(Value::as_str) == Some("delegation"),
+        result: origin.closes_delegation,
+        card: origin.service_call || origin.meta.contains_key("ask"),
+    });
+    // FX3c — `message.ask` 의 `to` 로 정한 받는 계정(`meta.ask.to.accountId`)은 도구 인자로 정한 대상이라 걷지 않는다.
+    let ask_to = origin
+        .meta
+        .get("ask")
+        .and_then(|a| a.get("to"))
+        .filter(|t| t.get("kind").and_then(Value::as_str) == Some("account"))
+        .and_then(|t| t.get("accountId"))
+        .and_then(Value::as_str);
     let text_stripped = text_mention_wake::apply(
-        text_mention_wake::stripped(crate::env_once::get(&crate::env_once::TEXT_MENTION_WAKE)),
         if author_is_agent {
             text_mention_wake::Author::Agent
         } else {
@@ -786,6 +870,7 @@ pub(crate) async fn post_tx(
         },
         text_route,
         author,
+        ask_to,
         &mut calls,
     );
     super::measure::text_wake_stripped(author, channel, text_stripped);
@@ -807,17 +892,13 @@ pub(crate) async fn post_tx(
             message: "none of the called agents may be invoked — nothing was posted".into(),
         }));
     }
-    // 암묵 위임(C1c-4d) 모드 — 값이 없으면 TS 기본값(v2 꺼짐이면 off, 켜짐이면 shadow)이다. 쓰기 칸이 있을 때만 여기서 적는다
-    // (꺼짐이면 적을 것이 없다).
-    let implicit = implicit_delegation::mode_or_default(
-        v2,
-        crate::env_once::get(&crate::env_once::DELEGATION_IMPLICIT),
-    );
+    // 암묵 위임 판정 기록(C1c-4d) — 위임 v2 가 켜졌을 때만 적는다. 쓰기 칸이 있을 때만 여기서 적는다.
+    let implicit = v2;
     if author_is_agent
         && is_result
         && !origin.system
         && !calls.called_ids.is_empty()
-        && implicit != implicit_delegation::Mode::Off
+        && implicit
         && !st.implicit_ok
     {
         // 암묵 위임 쓰기 권한이 빠진 서버 — 이 갈래만 남긴다(권한이 빠진 기능의 처리는 따로 정한다).
@@ -877,6 +958,15 @@ pub(crate) async fn post_tx(
     if let (true, Some(t)) = (author_is_agent, origin.turn_id) {
         meta.insert("turnId".into(), Value::String(t.to_owned()));
     }
+    // P1 보고처 — 인자가 먼저, 없으면 이 턴의 원인 한 단계로 정한다. 칸(231)이 없는 DB 에서는 비운다.
+    let call_report_to: Option<(String, String)> = match (&origin.call_obligation, &call_open, root)
+    {
+        (Some(o), Some(_), Some(r)) if super::call_report_to::write_ready() => match &o.report_to {
+            Some(rt) => Some(rt.clone()),
+            None => super::call_report_to::decide(&mut tx, author, origin.chain_cause, r).await?,
+        },
+        _ => None,
+    };
     // 의무 있는 부름은 위임 글이다(`meta.kind = 'delegation'`) — 읽는 쪽이 한 가지로 본다.
     if let (Some(o), Some(open)) = (&origin.call_obligation, &call_open) {
         meta.insert("kind".into(), Value::from("delegation"));
@@ -886,10 +976,17 @@ pub(crate) async fn post_tx(
                 "to": open.iter().map(|(_, h)| h.as_str()).collect::<Vec<_>>(),
                 "open": open.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
                 "unreachable": o.unreachable,
-                "deadlineAt": o.deadline_at,
                 "closeOn": o.close_on.as_str(),
             }),
         );
+        if let (Some((rc, rt)), Some(Value::Object(d))) =
+            (&call_report_to, meta.get_mut("delegation"))
+        {
+            d.insert(
+                "reportTo".into(),
+                json!({ "channelId": rc, "threadRootId": rt }),
+            );
+        }
     }
     // TS `verifiedCauseLink` — 사슬 고리(118)는 오퍼레이터를 거친 원인이 나를 최근에 깨웠을 때만 적는다.
     let cause_link_id = match (author_is_agent, origin.chain_cause) {
@@ -926,6 +1023,59 @@ pub(crate) async fn post_tx(
             .bind(attachment_ids)
             .execute(&mut *tx)
             .await?;
+    }
+    // A2UI v8 Image·v9 Video·AudioPlayer — 그림이 가리키는 첨부는 같은 채널의 살아 있는 글에 붙은 첨부여야 하고
+    // 형식이 맞아야 한다(이 글의 attachmentIds 는 바로 위에서 이 글에 붙었으니 같은 길로 걸린다). 남의 채널·없는 id·
+    // 안 붙은 업로드·형식이 다른 첨부는 롤백하고 `ui_invalid`(그림·포스터는 reason bad_image, 영상·소리는 bad_media).
+    // 모양은 입구(`a2ui_check`)가 이미 봤다.
+    if let Some(ui) = origin.ui.as_ref() {
+        use super::a2ui_check as a2;
+        let media = a2::media_attachment_refs(ui);
+        let mut images = a2::image_attachment_ids(ui);
+        for p in media.poster {
+            if !images.contains(&p) {
+                images.push(p);
+            }
+        }
+        let checks: [(Vec<String>, &[&str], &str, &str); 3] = [
+            (
+                images,
+                &a2::IMAGE_CONTENT_TYPES,
+                "bad_image",
+                "Image·Video 포스터는 이 채널에 올린 그림 첨부(png·jpeg·gif·webp)의 id 만 받는다",
+            ),
+            (
+                media.video,
+                &a2::VIDEO_CONTENT_TYPES,
+                "bad_media",
+                "Video 는 이 채널에 올린 영상 첨부(mp4·webm·quicktime)의 id 만 받는다",
+            ),
+            (
+                media.audio,
+                &a2::AUDIO_CONTENT_TYPES,
+                "bad_media",
+                "AudioPlayer 는 이 채널에 올린 소리 첨부(mpeg·mp4·ogg·wav·webm·aac·flac)의 id 만 받는다",
+            ),
+        ];
+        for (refs, types, reason, rule) in checks {
+            if refs.is_empty() {
+                continue;
+            }
+            let found: Vec<String> = sqlx::query_scalar(IMAGE_REF_SQL)
+                .bind(&refs)
+                .bind(channel)
+                .bind(types.iter().map(|t| t.to_string()).collect::<Vec<String>>())
+                .fetch_all(&mut *tx)
+                .await?;
+            if let Some(bad) = refs.iter().find(|r| !found.contains(r)) {
+                tx.rollback().await?;
+                return Ok(Outcome::Rejected(Rejection {
+                    status: 400,
+                    code: "ui_invalid".into(),
+                    message: format!("ui 를 받지 않았다: {reason} (attachment {bad}) — {rule}"),
+                }));
+            }
+        }
     }
     let Some(mut row) = message_by_id(&mut *tx, &id).await? else {
         return Err(sqlx::Error::RowNotFound);
@@ -1005,13 +1155,7 @@ pub(crate) async fn post_tx(
     let delegation_meta = call_open.is_some()
         || origin.meta.get("kind").and_then(Value::as_str) == Some("delegation");
     // TS `input.kind !== 'system'` — 시스템 줄은 부름이 있어도 암묵 위임으로 보지 않는다.
-    let implicit_ids = if let (true, true, false, false, mode) = (
-        author_is_agent,
-        is_result,
-        delegation_meta,
-        origin.system,
-        implicit,
-    ) {
+    if author_is_agent && is_result && !delegation_meta && !origin.system && implicit {
         let called: Vec<&String> = calls
             .called_ids
             .iter()
@@ -1019,7 +1163,6 @@ pub(crate) async fn post_tx(
             .collect();
         implicit_delegation::record(
             &mut tx,
-            mode,
             &implicit_delegation::Post {
                 message_id: &id,
                 channel_id: channel,
@@ -1028,13 +1171,9 @@ pub(crate) async fn post_tx(
                 normalized_body: &calls.normalized_body,
             },
             &called,
-            now_ms(),
-            iso_ms,
         )
-        .await?
-    } else {
-        Vec::new()
-    };
+        .await?;
+    }
     // TS `deletedRoot` — 머리가 지워져 있었으면 커밋 뒤 목록에 다시 물어 `message.updated` 로 되돌린다(아래).
     // TS `input.threadRootId && isReply` — 진행 줄은 머리 주인에게 가지 않고 지워진 머리도 되돌리지 않는다.
     let deleted_root = match (is_reply, root) {
@@ -1080,25 +1219,17 @@ pub(crate) async fn post_tx(
             .await?;
     }
     // TS `closeDelegationsForReply`(선점 뒤, 같은 tx) — 사람 글은 결과(`report`·`fail`)가 아니라 닫지 않고 깨우지 않는다:
-    // 기한만 밀고, v1 이면 「대기 중 update」로 적는다(턴 끝에 TS 스위퍼가 넘긴 쪽에 보낸다). 스위치 값이 없으면 v0 이다.
+    // v1 이면 「대기 중 update」로 적는다(턴 끝에 스위퍼가 넘긴 쪽에 보낸다). 스위치 값이 없으면 v0 이다. 기한 밀기는 걷었다(N9f).
     // 서버 알림 줄은 위임 의무를 닫지도 밀지도 않는다(TS `!input.serverNotice`).
     //
     // C3b-2c-2: 결과 글(`meta.kind` 가 `failure`·`report` — [`Origin::closes_delegation`])은 작성자가 담당인 안 닫힌 항목을 닫고,
     // 위임의 미결이 0 이 되면 위임자를 **한 번만** 깨운다(TS `notifyIfSettled` = [`turn_settle::notify_if_settled`]). 같은 tx 다.
-    // v0(`!on`): 결과 글은 기한을 밀지 않는다 · 결말 `failed`/`done`. v1(`on`): 기한을 먼저 밀고 · 결말 `failed`/`reported` ·
+    // v0(`!on`): 결말 `failed`/`done`. v1(`on`): 결말 `failed`/`reported` ·
     // 닫은 항목이 하나라도 있었으면 대기 중 update 를 적지 않는다.
     let mut deleg = wake_preempt::Preempted::default();
     let mut deleg_woke: Vec<String> = Vec::new();
     if let (false, Some(r), on) = (origin.server_notice, root, v2) {
         let closing = origin.closes_delegation && is_result;
-        if on || !closing {
-            sqlx::query(s.deleg_touch.as_str())
-                .bind(author)
-                .bind(r)
-                .bind(DELEGATION_SILENCE_SEC)
-                .execute(&mut *tx)
-                .await?;
-        }
         let mut had_open = false;
         if closing {
             let failure = origin.meta.get("kind").and_then(Value::as_str) == Some("failure");
@@ -1117,24 +1248,50 @@ pub(crate) async fn post_tx(
                 .bind(r)
                 .fetch_all(&mut *tx)
                 .await?;
-            had_open = !open.is_empty();
-            // F1a — 이 턴을 깨운 글이 내 자기 조각의 위임 글이면 그 조각 의무만 닫는다(위에서 받은 의무·다른 조각은 그대로).
-            // 원인 값이 글 id 꼴이 아니면(백그라운드 표지 등) 묻지 않는다 — `::uuid` 캐스트 오류가 tx 를 깨지 않게.
+            // s333 — 어느 의무를 닫을지 고른다: 같은 단계에 걸린 의무, 이 턴을 깨운 위임 글의 의무, (둘 다 없을 때) 단계에 안 걸린 하나뿐인 의무.
+            // 못 고르면 아무것도 닫지 않고 아래 「대기 중 update」로 넘긴 쪽에 간다. 원인 값이 글 id 꼴이 아니면(백그라운드 표지 등) 쓰지 않는다.
             let woke_by = origin
                 .chain_cause
                 .filter(|c| author_is_agent && crate::core::msg_read::is_uuid(c));
-            let open = match woke_by {
-                Some(c) if open.len() > 1 => {
-                    let piece: Vec<String> = sqlx::query_scalar(SELF_PIECE_SQL)
+            let open = if open.is_empty() {
+                open
+            } else {
+                let duties: Vec<OpenDuty> =
+                    sqlx::query_as::<_, (String, String, Option<String>, bool)>(OPEN_DUTY_SQL)
                         .bind(&open)
                         .bind(author)
-                        .bind(c)
                         .fetch_all(&mut *tx)
-                        .await?;
-                    narrow_to_self_piece(open, piece)
+                        .await?
+                        .into_iter()
+                        .map(|(id, message_id, plan_step, own_piece)| OpenDuty {
+                            id,
+                            message_id,
+                            plan_step,
+                            own_piece,
+                        })
+                        .collect();
+                // 깨운 글이 내가 담당이던 닫힌 의무의 위임 글인가. 러너가 스스로 올리는 실패 글은 원인 헤더가 없어 `mentionId` 로 본다.
+                let duty_cause = woke_by.or(origin
+                    .duty_cause
+                    .filter(|c| author_is_agent && crate::core::msg_read::is_uuid(c)));
+                let closed_cause = match duty_cause {
+                    Some(c) => {
+                        sqlx::query_scalar::<_, bool>(CAUSE_DUTY_SQL)
+                            .bind(c)
+                            .bind(author)
+                            .fetch_optional(&mut *tx)
+                            .await?
+                    }
+                    None => None,
+                };
+                if waits_for_pieces(closed_cause, &duties) {
+                    Vec::new()
+                } else {
+                    let cause_other_duty = cause_blocks_only(closed_cause, failure);
+                    pick_closing(&duties, woke_by, origin.result_step, cause_other_duty)
                 }
-                _ => open,
             };
+            had_open = !open.is_empty();
             for d in open {
                 let closed = sqlx::query(item.as_str())
                     .bind(&d)
@@ -1245,9 +1402,12 @@ pub(crate) async fn post_tx(
                 );
                 let plan = delegate_write::Plan {
                     delegate_ids: &ids,
-                    deadline_at: o.deadline_at,
                     close_on: o.close_on,
                     plan_step_id: step.as_deref(),
+                    paths: o.paths,
+                    report_to: call_report_to
+                        .as_ref()
+                        .map(|(c, r)| (c.as_str(), r.as_str())),
                 };
                 Some(delegate_write::create(&mut tx, on, &id, channel, root, author, &plan).await?)
             }
@@ -1326,7 +1486,8 @@ pub(crate) async fn post_tx(
                 .await?;
         }
     }
-    // TS 라우트는 `inbox.updated` 뒤에 `closeAsksByReply` 를 부른다(사람 글만) — 이 답보다 앞선 열린 카드를 `replied` 로 닫는다.
+    // TS 라우트는 `inbox.updated` 뒤에 `closeAsksByReply` 를 부른다(사람 글만) — 이 답보다 앞선 열린 카드 중 **이 글이 링크로 가리킨
+    // 카드만** `replied` 로 닫는다(링크 없는 글은 아무 카드도 닫지 않는다).
     // 시스템 줄은 라우트를 거치지 않는다(서버가 바로 `postMessage` 를 부른다) — 카드를 닫지 않는다.
     if let (false, false, false, false, Some(r)) = (
         author_is_agent,
@@ -1339,7 +1500,7 @@ pub(crate) async fn post_tx(
             .get("seq")
             .and_then(Value::as_i64)
             .ok_or(sqlx::Error::RowNotFound)?;
-        ask_reply_close::close_by_reply(&mut tx, r, channel, seq, author, &id).await?;
+        ask_reply_close::close_by_reply(&mut tx, r, channel, seq, author, &id, body).await?;
     }
     tx.commit().await?;
     // D1 그림자 — 위임마다 하위 작업 행. 커밋 뒤에만 부른다(작업 행의 FK 가 글·위임 행을 본다). 기록만.
@@ -1361,19 +1522,17 @@ pub(crate) async fn post_tx(
             expect,
             omitted,
         );
-    }
-    // U4: 맨 앞 멘션이 세운 의무(암묵 위임 켜짐)에도 같은 그림자.
-    for d in &implicit_ids {
-        super::work_shadow::delegation_created(d);
-        super::measure::obligation_created(
-            d,
-            author,
-            channel,
-            root.unwrap_or(&id),
-            "mention",
-            "reply",
-            false,
-        );
+        // F1c-2a 뿌리 예산 그림자 — 이 부름을 거절했을 것인지 수치만 적는다(기록만, 꺼져 있으면 아무것도 안 한다).
+        super::root_budget::after_delegation(super::root_budget::Call {
+            delegation_id: Some(d),
+            agent_id: author,
+            channel_id: channel,
+            thread_root_id: root.unwrap_or(&id),
+            cause_message_id: origin
+                .chain_cause
+                .filter(|c| crate::core::msg_read::is_uuid(c)),
+            self_piece: origin.delegation.is_some(),
+        });
     }
     Ok(Outcome::Posted {
         row,
@@ -1417,7 +1576,8 @@ async fn notified_in_order(
     if set.is_empty() && !hooked {
         return Ok(vec![]);
     }
-    sqlx::query_scalar("select account_id::text from inbox where message_id = $1::uuid order by id")
+    // 깨움 행 정본(E3-3)이면 깨움 행도 합쳐 읽는다([`super::wake_only::notified_order_sql`]).
+    sqlx::query_scalar(super::wake_only::NOTIFIED_ORDER_SQL)
         .bind(message_id)
         .fetch_all(&mut *conn)
         .await
@@ -1703,6 +1863,18 @@ pub async fn post(
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
+    // 서버가 세우는 넘김 줄의 멱등 열쇠 이름 공간이다 — 같은 에이전트가 그 열쇠로 먼저 글을 써 줄을 「다시 보냄」으로
+    // 빠뜨리지 못하게, 글 쓰기 길에서는 받지 않는다.
+    if key
+        .as_deref()
+        .is_some_and(|k| k.starts_with(super::cred_failover::LINE_KEY_PREFIX))
+    {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "idempotency-key: reserved prefix",
+        );
+    }
     match post_in_tx(
         st,
         &id,
@@ -1887,18 +2059,97 @@ mod tests {
     use super::*;
 
     #[test]
-    fn self_piece_report_closes_only_that_piece() {
-        let v = |xs: &[&str]| xs.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
-        // 조각 턴이 아니면(조각 없음) 예전 그대로 전부.
+    fn result_post_closes_only_the_duty_it_answers() {
+        let duty = |id: &str, step: Option<&str>, own: bool| OpenDuty {
+            id: id.into(),
+            message_id: format!("m-{id}"),
+            plan_step: step.map(str::to_owned),
+            own_piece: own,
+        };
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let none: Vec<String> = Vec::new();
+        // 다른 단계의 보고는 하나뿐인 의무도 닫지 않는다(s164 보고가 s231 의무를 닫던 일).
+        let one = [duty("a", Some("s231"), false)];
+        assert_eq!(pick_closing(&one, None, Some("s164"), false), none);
+        assert_eq!(pick_closing(&one, Some("m-a"), Some("s164"), false), none);
+        assert_eq!(pick_closing(&one, None, Some("s231"), false), v(&["a"]));
+        // 단계 없는 결과 글(fail 등)은 하나뿐인 의무를 닫는다.
+        assert_eq!(pick_closing(&one, None, None, false), v(&["a"]));
+        // 같은 담당의 의무 둘 — 한쪽 단계의 보고는 그쪽만, 단계도 위임 글도 못 대면 아무것도.
+        let two = [duty("a", Some("s1"), false), duty("b", Some("s2"), false)];
+        assert_eq!(pick_closing(&two, None, Some("s2"), false), v(&["b"]));
+        assert_eq!(pick_closing(&two, None, None, false), none);
+        assert_eq!(pick_closing(&two, Some("m-other"), None, false), none);
+        // 위임 글에 단 답 — 그 의무만. 단계에 안 걸린 의무는 글이 단계를 가리켜도 위임 글로 닫힌다.
+        assert_eq!(pick_closing(&two, Some("m-a"), None, false), v(&["a"]));
+        let mixed = [duty("a", None, false), duty("b", Some("s2"), false)];
         assert_eq!(
-            narrow_to_self_piece(v(&["up", "p1", "p2"]), v(&[])),
-            v(&["up", "p1", "p2"])
+            pick_closing(&mixed, Some("m-a"), Some("s9"), false),
+            v(&["a"])
         );
-        // 조각 턴의 결과 글 — 그 조각만. 위에서 받은 의무·다른 조각은 남는다.
         assert_eq!(
-            narrow_to_self_piece(v(&["up", "p1", "p2"]), v(&["p2"])),
+            pick_closing(&mixed, Some("m-a"), Some("s2"), false),
+            v(&["a", "b"])
+        );
+        assert_eq!(pick_closing(&mixed, None, Some("s9"), false), none);
+        // F1a — 조각 턴의 결과 글은 그 조각만(같은 단계에 걸린 위의 의무·다른 조각은 그대로).
+        let pieces = [
+            duty("up", Some("s1"), false),
+            duty("p1", Some("s1"), true),
+            duty("p2", Some("s1"), true),
+        ];
+        assert_eq!(
+            pick_closing(&pieces, Some("m-p2"), Some("s1"), false),
             v(&["p2"])
         );
+        assert_eq!(pick_closing(&pieces, Some("m-p2"), None, false), v(&["p2"]));
+        assert_eq!(pick_closing(&[], Some("m-a"), Some("s1"), false), none);
+        // 닫힌 다른 의무의 위임 글로 깬 턴(대체된 위임 · 닫힌 조각의 결말 깨움의 실패)의 결과 글은 하나뿐인 의무도 닫지 않는다.
+        let left = [duty("a", None, false)];
+        assert_eq!(pick_closing(&left, Some("m-gone"), None, true), none);
+        assert_eq!(pick_closing(&left, None, None, true), none);
+        // 위임 글이 아닌 글(사람 글·예약 줄)로 깬 턴은 예전처럼 하나뿐인 의무를 닫는다.
+        assert_eq!(pick_closing(&left, Some("m-wake"), None, false), v(&["a"]));
+        // 단계·위임 글로 고른 것은 이 표지와 무관하다.
+        let stepped = [duty("a", Some("s1"), false)];
+        assert_eq!(
+            pick_closing(&stepped, Some("m-gone"), Some("s1"), true),
+            v(&["a"])
+        );
+        assert_eq!(pick_closing(&left, Some("m-a"), None, true), v(&["a"]));
+    }
+
+    #[test]
+    fn closed_cause_blocks_the_only_duty_path() {
+        // 닫힌 의무의 위임 글이 아니면 막지 않는다.
+        assert!(!cause_blocks_only(None, false));
+        assert!(!cause_blocks_only(None, true));
+        // 남이 넘겼던 닫힌 의무(대체 등) — 보고도 실패도 막는다.
+        assert!(cause_blocks_only(Some(false), false));
+        assert!(cause_blocks_only(Some(false), true));
+        // 자기 조각 — 결말로 깬 턴의 보고는 위의 의무를 닫고, 실패만 막는다.
+        assert!(!cause_blocks_only(Some(true), false));
+        assert!(cause_blocks_only(Some(true), true));
+    }
+
+    #[test]
+    fn closed_piece_cause_waits_for_open_pieces() {
+        let duty = |id: &str, own: bool| OpenDuty {
+            id: id.into(),
+            message_id: format!("m-{id}"),
+            plan_step: Some("s1".into()),
+            own_piece: own,
+        };
+        let parent = [duty("s", false)];
+        let with_piece = [duty("s", false), duty("q3", true)];
+        // 닫힌 자기 조각의 결말로 깼고 열린 조각이 남았다 — 닫지 않는다.
+        assert!(waits_for_pieces(Some(true), &with_piece));
+        // 마지막 조각 뒤(열린 조각 없음) — 예전처럼 위의 의무를 닫을 수 있다.
+        assert!(!waits_for_pieces(Some(true), &parent));
+        // 깨운 글이 닫힌 자기 조각이 아니면(위임 글·예약·남의 닫힌 의무) 이 판정은 끼지 않는다.
+        assert!(!waits_for_pieces(None, &with_piece));
+        assert!(!waits_for_pieces(Some(false), &with_piece));
+        assert!(!waits_for_pieces(Some(true), &[]));
     }
 
     #[test]

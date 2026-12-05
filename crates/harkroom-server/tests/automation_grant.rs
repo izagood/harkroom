@@ -5,9 +5,6 @@
 use harkroom_server::core::mcp::automation_propose::{AUTOMATION_PROPOSE_PRIVILEGES, insert_sql};
 use sqlx::{PgPool, Row};
 
-/// 시험들이 같은 표(`automation`)의 ACL 을 동시에 GRANT 하면 PG 가 `tuple concurrently updated` 로 떨어진다 — 이 파일의 시험은 하나씩 돈다.
-static GRANT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 async fn run_as(
     admin: &PgPool,
     role: &str,
@@ -36,7 +33,6 @@ async fn run_as(
 
 #[tokio::test]
 async fn propose_insert_runs_with_column_grants_only() {
-    let _serial = GRANT_LOCK.lock().await;
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
@@ -119,7 +115,6 @@ async fn propose_insert_runs_with_column_grants_only() {
 /// `for update` 잠금은 표의 UPDATE 칸 하나(`updated_at`)로, `on conflict … do nothing` 은 INSERT·SELECT 칸으로 통과해야 한다.
 #[tokio::test]
 async fn run_enqueue_runs_with_column_grants_only() {
-    let _serial = GRANT_LOCK.lock().await;
     use harkroom_server::core::mcp::automation_run::{AUTOMATION_RUN_PRIVILEGES, Enq, enqueue_tx};
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
@@ -240,7 +235,6 @@ async fn run_enqueue_runs_with_column_grants_only() {
 /// 도는지 — 표 단위 SELECT 를 요구하면 운영 쓰기 롤이 수신 비밀 칸까지 읽게 된다(security 11-18). 대조 rw 는 `pg_read_all_data` 라 이것을 못 본다.
 #[tokio::test]
 async fn mandate_valid_owner_runs_with_column_grants_only() {
-    let _serial = GRANT_LOCK.lock().await;
     use harkroom_server::core::decide_approve::MANDATE_LINE_PRIVILEGES;
     use harkroom_server::core::mandate_line_write::valid_owner_sql;
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
@@ -369,7 +363,6 @@ async fn mandate_valid_owner_runs_with_column_grants_only() {
 /// 끄기 칸이 없으면 `permission denied` 다(바닥). 회차는 늘지 않는다.
 #[tokio::test]
 async fn run_pauses_at_hourly_cap_with_column_grants_only() {
-    let _serial = GRANT_LOCK.lock().await;
     use harkroom_server::core::automation_run_now::AUTOMATION_RUN_NOW_PAUSE_PRIVILEGES;
     use harkroom_server::core::mcp::automation_run::{AUTOMATION_RUN_PRIVILEGES, Enq, enqueue_tx};
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {

@@ -213,6 +213,8 @@ async fn set(
             .fetch_one(&mut *tx)
             .await?;
     let doc: Value = serde_json::from_str(&doc).unwrap_or(Value::Null);
+    // 다시 켜면 다른 회차다 — 앞 회차의 줄을 남기지 않는다.
+    crate::core::merge_scope::revoke_for_thread(&mut tx, root, Some(agent), "rearmed").await?;
     emit_changed(&mut tx, &channel, root, rev, &doc, agent).await?;
     tx.commit().await?;
     Ok(Ok(On {
@@ -225,6 +227,16 @@ async fn set(
 
 /// TS `clearPlanAuto`(관리 에이전트 갈래)의 tx. `Ok(changed)` — 꺼져 있었으면 아무것도 바꾸지 않는다.
 async fn clear(w: &PgPool, root: &str, agent: &str) -> sqlx::Result<Result<bool, &'static str>> {
+    clear_with(w, root, agent, crate::core::merge_scope::revoke_armed()).await
+}
+
+/// [`clear`] 의 몸통 — `revoke` 는 범위 줄 회수가 도는가([`crate::core::merge_scope::revoke_armed`], 시험이 직접 정한다).
+pub async fn clear_with(
+    w: &PgPool,
+    root: &str,
+    agent: &str,
+    revoke: bool,
+) -> sqlx::Result<Result<bool, &'static str>> {
     let mut tx = w.begin().await?;
     let cur: Option<(String, bool)> = sqlx::query_as(LOCK_CLEAR_SQL)
         .bind(root)
@@ -246,6 +258,10 @@ async fn clear(w: &PgPool, root: &str, agent: &str) -> sqlx::Result<Result<bool,
         .fetch_one(&mut *tx)
         .await?;
     let doc: Value = serde_json::from_str(&doc).unwrap_or(Value::Null);
+    // 끄기와 같은 tx — 관리자가 끈 자동 진행의 범위 줄을 남기지 않는다.
+    if revoke {
+        crate::core::merge_scope::revoke_now(&mut tx, root, Some(agent), "manager_off").await?;
+    }
     emit_changed(&mut tx, &channel, root, rev, &doc, agent).await?;
     tx.commit().await?;
     Ok(Ok(true))

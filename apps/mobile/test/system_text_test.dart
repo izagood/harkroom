@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:harkroom/api/agent_meta.dart';
 import 'package:harkroom/api/models.dart';
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/i18n/system_text.dart';
@@ -47,6 +48,16 @@ void main() {
     expect(systemText(m, accounts, en), 'mira was added to the channel.');
     expect(systemText(m, accounts, ko), 'mira님이 채널에 추가됐다.');
     expect(displayBody(m, accounts, unknownMention: '@?', unknownAccount: '?', t: ko), 'mira님이 채널에 추가됐다.');
+  });
+
+  test('실행 자격 넘김 줄 — 한도에 닿은 줄과 이 턴이 돈 줄(R2b)', () {
+    final args = {'agentId': id, 'from': 'work sub', 'to': 'team key'};
+    final quota = row({'key': 'system.credFailover.quota', 'args': args});
+    final cap = row({'key': 'system.credFailover.keyCap', 'args': args});
+    expect(systemText(quota, accounts, ko), 'mira: 「work sub」 사용 한도 도달 → 이 턴은 「team key」(으)로 실행');
+    expect(systemText(cap, accounts, ko), 'mira: 「work sub」 키 예산 상한 도달 → 이 턴은 「team key」(으)로 실행');
+    expect(systemText(quota, accounts, en), 'mira: “work sub” hit its usage limit → this turn runs on “team key”');
+    expect(systemText(cap, accounts, en), 'mira: “work sub” hit its key budget cap → this turn runs on “team key”');
   });
 
   test('계정을 비운 1회 승인 줄은 「오퍼레이터가 고름」(designer n3)', () {
@@ -165,6 +176,16 @@ void main() {
       expect(out[2], '… and 3 more');
     });
 
+    test('긴 제목은 앱 줄에서 60글자 안으로 줄이고 「…」를 붙인다 — 서로게이트 쌍을 가르지 않는다', () {
+      final long = '가' * 58 + '😀😀😀';
+      final out = planStallText(stall({
+        'steps': [{'id': 's1', 'title': long, 'assigneeId': null, 'since': since1}],
+      }), accounts, en, now: now)!.split('\n');
+      expect(out[1], startsWith('- s1 ${'가' * 58}😀…'));
+      expect(planStallTitleShort('가' * 60), '가' * 60);
+      expect(planStallTitleShort('${'가' * 58} 나다'), '${'가' * 58}…');
+    });
+
     test('시스템 줄이 아니거나 단계 목록이 없거나(옛 줄) 모양이 틀리면 null — 본문으로', () {
       expect(planStallText(stall({}, kind: MessageKind.user), accounts, en, now: now), isNull);
       expect(planStallText(stall({'steps': null}), accounts, en, now: now), isNull);
@@ -205,6 +226,13 @@ void main() {
       expect(loopStallText(card(tag), accounts, en),
           '⏸ Objective checks paused\nmira checked the objective 3 times with no change, so automatic re-checks are paused (round 5/20).');
       expect(displayBody(card(tag), accounts, unknownMention: '?', unknownAccount: '?', t: ko), isNot(contains('harkroom://')));
+    });
+
+    test('회차 상한 카드(cap)는 상한 문장으로 — 「바뀐 것 없음」이 아니다', () {
+      final tag = {'workId': 'w1', 'round': 20, 'idle': 1, 'cap': true};
+      expect(loopStallText(card(tag), accounts, ko), '⏸ 회차 상한 — 다시 부르기 멈춤\n사람의 새 글 없이 mira 담당을 20번 다시 불러 회차 상한에 닿았습니다. 진전이 있어도 여기서 멈춥니다.');
+      expect(loopStallText(card(tag), accounts, en), startsWith('⏸ Round limit reached'));
+      expect(LoopStall.read({'loopStall': {'workId': 'w1', 'round': 20, 'idle': 1, 'cap': 'yes'}})!.cap, isFalse);
     });
 
     test('표지 모양이 틀리면 null — 본문으로 물러난다', () {

@@ -41,19 +41,6 @@ fn tag() -> String {
     )
 }
 
-/// 시험 전용 advisory 키. 잠금 함수 `permission_decide_lock` 의 ACL(`pg_proc` 한 줄)을 grant·revoke 하는 시험을 차례로 돌린다.
-/// cargo 는 한 바이너리의 시험을 병렬로 돌리는데, 같은 줄을 두 연결이 동시에 고치면 PG 가 한쪽을 `tuple concurrently updated`(XX000)로 깬다.
-/// `audit_log` 처럼 grant 와 `alter table` 이 같은 `pg_class` 줄을 고치는 시험도 이 키로 차례를 세운다(같은 XX000).
-/// 잠금은 따로 연 연결에 세션 단위로 걸린다 — 받은 연결을 쥐고 있는 동안 유지되고, 시험이 끝나거나 패닉으로 연결이 닫히면 풀린다.
-const FN_ACL_LOCK: &str = "select pg_advisory_lock(hashtext('test:decide_core_db:fn-acl'))";
-
-async fn fn_acl_lock(url: &str) -> sqlx::PgConnection {
-    use sqlx::Connection;
-    let mut c = sqlx::PgConnection::connect(url).await.unwrap();
-    sqlx::query(FN_ACL_LOCK).execute(&mut c).await.unwrap();
-    c
-}
-
 async fn account(pool: &PgPool, handle: &str, kind: &str, role: &str) -> String {
     sqlx::query_scalar(
         "insert into account(handle, display_name, kind, login_id, role) \
@@ -424,7 +411,6 @@ async fn contrast() {
 #[tokio::test]
 async fn lock_fn_privilege_gates_rust() {
     let Some(url) = db_url() else { return };
-    let _acl = fn_acl_lock(&url).await;
     let pool = PgPool::connect(&url).await.unwrap();
     let f = fixture(&pool, "list").await;
     let role = format!("dc_ro_{}", tag());
@@ -903,7 +889,6 @@ async fn deny_with_mandate_leaves_mandate_untouched() {
 async fn deny_audit_failure_rolls_back_all() {
     let Some(url) = db_url() else { return };
     // 아래 `alter table audit_log` 가 `deny_pool_needs_both_layers` 의 `grant … on audit_log` 와 같은 카탈로그 줄을 고친다.
-    let _acl = fn_acl_lock(&url).await;
     let pool = PgPool::connect(&url).await.unwrap();
     let f = fixture(&pool, "list").await;
     let (req, card) = request_with_card(&pool, &f).await;
@@ -948,7 +933,6 @@ async fn deny_audit_failure_rolls_back_all() {
 #[tokio::test]
 async fn deny_pool_needs_both_layers() {
     let Some(url) = db_url() else { return };
-    let _acl = fn_acl_lock(&url).await;
     let pool = PgPool::connect(&url).await.unwrap();
     let role = format!("dc_dn_{}", tag());
     for q in [
@@ -993,48 +977,6 @@ async fn deny_pool_needs_both_layers() {
     .execute(&pool)
     .await
     .unwrap();
-}
-
-/// 위 advisory 키가 잠금 함수 ACL 고치기를 정말 차례로 세우는지. 여러 연결이 같은 함수에 grant·revoke 를 되풀이해도 하나도 깨지지 않아야 한다.
-/// 망가뜨리기: `fn_acl_lock` 이 잠그지 않게 하면(아래 `acl_flip` 의 잠금을 빼면) 이 시험이 XX000 `tuple concurrently updated` 로 빨개진다.
-#[tokio::test]
-async fn fn_acl_grants_serialized() {
-    let Some(url) = db_url() else { return };
-    let pool = PgPool::connect(&url).await.unwrap();
-    let roles: Vec<String> = (0..6).map(|i| format!("dc_acl_{}_{i}", tag())).collect();
-    for r in &roles {
-        sqlx::query(sqlx::AssertSqlSafe(format!("create role {r} nologin")))
-            .execute(&pool)
-            .await
-            .unwrap();
-    }
-    let mut tasks = Vec::new();
-    for r in roles {
-        let url = url.clone();
-        tasks.push(tokio::spawn(async move { acl_flip(&url, &r, 15).await }));
-    }
-    for t in tasks {
-        t.await.unwrap().unwrap();
-    }
-}
-
-/// 한 역할에 잠금 함수 EXECUTE 를 주고 거두기를 `n` 번 — 회마다 advisory 키를 잡고 놓는다.
-async fn acl_flip(url: &str, role: &str, n: usize) -> Result<(), sqlx::Error> {
-    use sqlx::Connection;
-    let mut c = sqlx::PgConnection::connect(url).await?;
-    for _ in 0..n {
-        let acl = fn_acl_lock(url).await;
-        for verb in ["grant", "revoke"] {
-            let to = if verb == "grant" { "to" } else { "from" };
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "{verb} execute on function permission_decide_lock(uuid, uuid, uuid) {to} {role}"
-            )))
-            .execute(&mut c)
-            .await?;
-        }
-        acl.close().await?;
-    }
-    c.close().await
 }
 
 /// 옛 TS `permissionCard` 의 쓰기 없는 거부 둘(TS 없이 Rust 단언): ① command 요청은 위임장으로 승인되지 않는다 —
@@ -1167,4 +1109,119 @@ async fn approve_refusals_write_nothing() {
     .await
     .unwrap();
     assert_eq!(mandates, 0, "merge: 위임장 키가 적혔다");
+}
+
+/// 227(머리 글 유일 조건 넓히기 둘째 단계): 133 제약 `mandate_root_message_id_key` 가 빠지고 부분 unique `mandate_root_live_uidx` 만
+/// 남은 뒤에도 위임장 insert 골든 세 문장(`… on conflict (root_message_id) where ended_at is null …`)이 돈다. 살아 있는 행과는 부딪혀
+/// 행이 하나로 남고, 끝난 행만 있는 머리에는 **새 행이 선다**(S2 B). 223 이전 꼴(조건 없는 `on conflict (root_message_id)`)은 더는
+/// 돌지 않는다 — 그래서 227 뒤에는 223 이전 판으로 되돌리지 않는다(마이그레이션 머리 주석).
+#[tokio::test]
+async fn mandate_root_conflict_after_unique_dropped() {
+    let Some(url) = db_url() else { return };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let f = fixture(&pool, "list").await;
+    let golden: Value = serde_json::from_str(include_str!("../golden/sql_fragments.json")).unwrap();
+    let idx: Vec<String> = sqlx::query_scalar(
+        "select indexname::text from pg_indexes where tablename = 'mandate' \
+           and indexname in ('mandate_root_live_uidx', 'mandate_root_message_id_idx', 'mandate_root_message_id_key') order by 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        idx,
+        ["mandate_root_live_uidx", "mandate_root_message_id_idx"]
+    );
+    let new_root = || {
+        let (pool, channel, owner) = (pool.clone(), f.channel.clone(), f.owner.clone());
+        async move {
+            sqlx::query_scalar::<_, String>(
+            "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, '@a go', 'user') returning id::text",
+        )
+        .bind(channel)
+        .bind(owner)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        }
+    };
+    let count = |root: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "select count(*) from mandate where root_message_id = $1::uuid",
+            )
+            .bind(&root)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    for key in [
+        "card_thread_insert",
+        "mandate_root_insert",
+        "mandate_keyless_insert",
+    ] {
+        let sql = golden[key].as_str().unwrap().to_string();
+        assert!(
+            sql.contains("on conflict (root_message_id) where ended_at is null do"),
+            "{key}"
+        );
+        let run = |root: String, at: &'static str| {
+            let pool = pool.clone();
+            let sql = sql.clone();
+            let owner = f.owner.clone();
+            let channel = f.channel.clone();
+            async move {
+                let mut q = sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .bind(owner.clone())
+                    .bind(root)
+                    .bind(channel)
+                    .bind(at);
+                if key != "mandate_keyless_insert" {
+                    q = q.bind(owner);
+                }
+                q.fetch_all(&pool).await
+            }
+        };
+        let root = new_root().await;
+        // 처음은 새로 넣고, 같은 머리로 다시 하면 살아 있는 행과 부딪혀(update·nothing) 행은 하나뿐이다.
+        for round in 0..2 {
+            let r = run(root.clone(), "2026-12-04T00:00:00Z").await;
+            assert!(r.is_ok(), "{key} round {round}: {r:?}");
+        }
+        assert_eq!(count(root.clone()).await, 1, "{key}");
+        // 끝난 행만 있는 머리: 이제 끝난 행과 부딪히지 않고 새 살아 있는 행이 선다.
+        sqlx::query("update mandate set ended_at = now() where root_message_id = $1::uuid")
+            .bind(&root)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let rows = run(root.clone(), "2026-12-04T00:01:00Z").await;
+        assert!(rows.is_ok(), "{key} ended: {rows:?}");
+        let rows = rows.unwrap();
+        assert_eq!(count(root.clone()).await, 2, "{key} ended → 새 행");
+        assert_eq!(rows.len(), 1, "{key} ended");
+        if key == "card_thread_insert" {
+            use sqlx::Row as _;
+            assert!(!rows[0].get::<bool, _>("ended"), "{key} ended flag");
+            assert!(rows[0].get::<bool, _>("inserted"), "{key} inserted");
+        }
+        // 223 이전 꼴은 제약이 없어 PG 가 충돌 대상을 찾지 못한다(42P10).
+        let old = sql.replace(" where ended_at is null do", " do");
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(old))
+            .bind(&f.owner)
+            .bind(new_root().await)
+            .bind(&f.channel)
+            .bind("2026-12-04T00:02:00Z");
+        if key != "mandate_keyless_insert" {
+            q = q.bind(&f.owner);
+        }
+        let err = q.fetch_all(&pool).await.expect_err("223 이전 꼴");
+        assert_eq!(
+            err.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("42P10"),
+            "{key} old form"
+        );
+    }
 }

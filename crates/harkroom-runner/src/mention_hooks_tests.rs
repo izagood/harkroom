@@ -321,6 +321,10 @@ fn lease_dir_only_for_held_cause_with_safe_id() {
     let bare = beating_book(n, None);
     bare.put("m1", Booked::Held, Some("lease-1"));
     assert_eq!(bare.lease_dir("m1"), None, "턴 비밀 뿌리 없음");
+    // F1c-5 — 임대 id 는 받은 임대에서만, 비밀 뿌리와 무관하게(토큰 줄 꼬리표).
+    assert_eq!(bare.lease_id("m1").as_deref(), Some("lease-1"));
+    assert_eq!(book.lease_id("m2"), None, "거절된 멘션");
+    assert_eq!(book.lease_id("other"), None, "장부에 없는 멘션");
     for c in ["m1", "m2", "m3", "m4", "m5"] {
         book.release(c);
     }
