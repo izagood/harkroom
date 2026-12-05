@@ -144,3 +144,103 @@ fn call_outcome_with_report_to_adds_promise_lines() {
         "보고처 없으면 그대로"
     );
 }
+
+/// s367 A — 자기 조각의 결말로 깬 턴. 앵커 글(닫힌 조각의 지시)을 내가 썼고 결말 담당이 전부 나면 그 지시를 `<your-task>` 로
+/// 싣지 않는다. 남에게 넘긴 위임의 결말·남이 쓴 앵커·내 handle 을 모르는 턴은 예전 그대로다.
+#[test]
+fn self_piece_settle_does_not_replay_the_piece_instruction() {
+    let msg = |id: &str, seq: i64, author: &str, body: &str| {
+        serde_json::json!({
+            "id": id, "seq": seq, "authorId": author, "body": body, "channelId": "c1",
+            "threadRootId": "root", "kind": "user", "meta": {}, "createdAt": "2026-12-04T00:00:00Z",
+            "editedAt": null, "reactions": [], "attachments": []
+        })
+    };
+    let input = |piece_author: &str, items: Value, me_handle: &str, last_fed: i64| {
+        serde_json::json!({
+            "meId": "me",
+            "handles": {"me": me_handle, "u2": "task_manager", "a3": "designer"},
+            "channelId": "c1", "threadRootId": "root", "lastFedSeq": last_fed, "mentionId": "q1",
+            "delegation": {"timedOut": false, "roundsLeft": 3, "items": items},
+            "messages": [
+                msg("s", 1, "u2", "@harkroom 전체 일 S"),
+                msg("q1", 2, piece_author, "@harkroom 조각 Q1: 로그를 세어라"),
+                msg("r1", 3, "me", "Q1 결과: 42"),
+            ],
+        })
+    };
+    let mine = serde_json::json!([{"handle": "harkroom", "outcome": "done"}]);
+
+    // 이어지는 세션(내 글은 다시 싣지 않는다) — 조각 지시가 프롬프트 어디에도 할 일로 실리지 않는다.
+    let p = run_case(&input("me", mine.clone(), "harkroom", 3)).prompt;
+    let task = p
+        .split("<your-task>\n")
+        .nth(1)
+        .and_then(|r| r.split("\n</your-task>").next())
+        .unwrap();
+    assert_eq!(task, SELF_PIECE_SETTLED_TASK, "{p}");
+    assert!(!p.contains("조각 Q1: 로그를 세어라"), "{p}");
+    assert!(
+        p.contains(
+            "(끝난 조각의 지시(할 일 아님): harkroom://message/q1 · seq 2 · 이 글 뒤 네 글: seq 3)"
+        ),
+        "{p}"
+    );
+    assert!(!p.contains("(너를 부른 글:"), "{p}");
+    assert!(
+        p.contains("(넘긴 일이 모두 끝났다"),
+        "결말 블록은 그대로: {p}"
+    );
+
+    // 새 세션(첫 턴이라 내 글도 보인다) — 조각 지시는 대화 줄로만, 「너를 부른 글」 표시 없이.
+    let p = run_case(&input("me", mine.clone(), "harkroom", 0)).prompt;
+    assert!(
+        p.contains(&format!(
+            "harkroom ({SELF_PIECE_LINE_NOTE}): @harkroom 조각 Q1"
+        )),
+        "{p}"
+    );
+    assert!(!p.contains(ANCHOR_LINE_NOTE), "{p}");
+    assert!(p.contains(SELF_PIECE_SETTLED_TASK), "{p}");
+
+    // handle 대소문자는 가리지 않는다.
+    let upper = serde_json::json!([{"handle": "Harkroom", "outcome": "done"}]);
+    assert!(
+        run_case(&input("me", upper, "harkroom", 3))
+            .prompt
+            .contains(SELF_PIECE_SETTLED_TASK)
+    );
+
+    // 예전 그대로인 경우들 — 앵커 글이 그대로 할 일이다.
+    let old = |i: Value| {
+        let p = run_case(&i).prompt;
+        assert!(!p.contains(SELF_PIECE_SETTLED_TASK), "{p}");
+        assert!(p.contains("(너를 부른 글: harkroom://message/q1"), "{p}");
+        assert!(p.contains("<your-task>\n"), "{p}");
+        assert!(p.contains("조각 Q1: 로그를 세어라\n</your-task>"), "{p}");
+    };
+    // 담당에 남이 섞였다(남에게 넘긴 위임).
+    old(input(
+        "me",
+        serde_json::json!([{"handle": "harkroom", "outcome": "done"}, {"handle": "designer", "outcome": "done"}]),
+        "harkroom",
+        3,
+    ));
+    old(input(
+        "me",
+        serde_json::json!([{"handle": "designer", "outcome": "done"}]),
+        "harkroom",
+        3,
+    ));
+    // 앵커 글을 남이 썼다.
+    old(input("u2", mine.clone(), "harkroom", 3));
+    // 결말 항목이 비었다 · 내 handle 을 모른다.
+    old(input("me", serde_json::json!([]), "harkroom", 3));
+    old(input("me", mine.clone(), "", 3));
+    // 결말 요약이 없는 턴(보통 부름).
+    let mut plain = input("me", mine, "harkroom", 3);
+    plain.as_object_mut().unwrap().remove("delegation");
+    plain["unseenOwnAfterSeq"] = serde_json::json!(1);
+    let p = run_case(&plain).prompt;
+    assert!(!p.contains(SELF_PIECE_SETTLED_TASK), "{p}");
+}
