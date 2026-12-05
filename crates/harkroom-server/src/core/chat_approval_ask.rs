@@ -350,7 +350,7 @@ pub async fn answer_from_message(
         Outcome::AlreadyAnswered => Some(Refusal::AskAnswered),
         // 답할 수 없는 카드(남에게 간 것·권한 카드 거울)는 조용히 둔다.
         Outcome::Forbidden | Outcome::NotFound => None,
-        Outcome::UnknownOption => Some(Refusal::Failed),
+        Outcome::UnknownOption | Outcome::HoldRefused => Some(Refusal::Failed),
     };
     if let Some(why) = why {
         let (b, m) = refuse_line(&msg.id, why);
