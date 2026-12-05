@@ -5917,6 +5917,11 @@ async fn main() {
         }
         harkroom_server::core::review_verdict::Mode::Off => {}
     }
+    // s245 한도 대기 스위치(`HARKROOM_QUOTA_WAIT`, 기본 꺼짐) — 꺼져 있어도 한 줄(운영에서 방식을 로그로 확인한다).
+    eprintln!(
+        "front: quota wait {}",
+        harkroom_server::core::quota_wait::switch_from_env().label()
+    );
     eprintln!("front: listening on :{port}");
     axum::serve(
         listener,
