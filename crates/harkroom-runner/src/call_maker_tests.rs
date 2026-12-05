@@ -177,6 +177,7 @@ fn target(n: u8, wake: Option<TargetWake>, author: &str) -> MentionTarget {
         delegations: vec![],
         delegated_by: None,
         edited_mention: None,
+        bg_round: None,
     }
 }
 

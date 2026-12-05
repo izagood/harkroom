@@ -123,7 +123,7 @@ impl AdmitDeps for Fake {
             Some(ClaimMode::Grant) => ClaimHold::Held(Box::new(Claim(self.claim_releases.clone()))),
         }
     }
-    fn acquire_slot(&mut self, _: &str) -> Option<SlotOutcome> {
+    fn acquire_slot(&mut self, _: &str, _: Option<u32>) -> Option<SlotOutcome> {
         self.slot_asked += 1;
         self.slot
     }

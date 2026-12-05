@@ -346,7 +346,7 @@ fn deps_and_read_mention_use_only_the_bundle_link() {
     deps.notice("c", "root", &AdmitNotice::BlockedByTurn)
         .unwrap();
     deps.fail("c", "root", "본문", "w", "r").unwrap();
-    assert!(deps.acquire_slot("c/root").is_some());
+    assert!(deps.acquire_slot("c/root", None).is_some());
     deps.release_slot("c/root");
     let ClaimHold::Held(claim) = deps.hold_claim("c", "root") else {
         panic!("잡혀야 한다")
