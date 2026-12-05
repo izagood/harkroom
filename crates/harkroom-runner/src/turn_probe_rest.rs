@@ -15,7 +15,7 @@ use std::time::Duration;
 use crate::pty::sanitize_paste_text;
 use crate::turn_end::{EndAction, EndConfig, EndState, StallProbe, StallVerdict};
 use crate::turn_io::Timer;
-use crate::turn_notice::{NudgeCaller, lane_nudge_text, lane_nudge_wanted};
+use crate::turn_notice::{NudgeCaller, lane_nudge_text, lane_nudge_wanted, looks_like_answer};
 use crate::turn_probe::{CycleOutcome, ProbeIo, ProbeState, probe_cycle};
 use crate::turn_probe_io::ProbeRest;
 
@@ -71,10 +71,21 @@ pub fn nudge_or_expire(
         return;
     }
     // 판정 재료 — 원문은 판정에만 쓰고 올리지 않는다.
-    let said = io.read_said().or_else(|| probe.screen_said.clone());
+    let record_said = io.read_said();
     if end.exited || io.exited() || !end.has_controls {
         return;
     }
+    // 1b(A안): 하네스 기록에 답 꼴 끝말이 이미 있으면 재촉하지 않는다 — 끝난 뒤 그 끝말을 러너가 대리 게시한다
+    // (`silent_turn_notice` 의 Human·Agent 갈래). 재촉하면 「도구 금지」 지시를 받은 모델도 재촉을 따라 스스로 올리고, 8000자에
+    // 막히면 나눠 올린다(r9 opencode 실측). 화면 답은 중간 혼잣말일 수 있어 이 판정에 쓰지 않는다 — 기록만 본다.
+    // 넘겨받은 일(Delegated)은 끝난 뒤 대리 게시하지 않으므로(✅ 만) 지금처럼 재촉한다.
+    if matches!(io.caller(), NudgeCaller::Human | NudgeCaller::Agent)
+        && looks_like_answer(record_said.as_deref())
+    {
+        io.log("API 키 연결 턴의 기록에 끝말이 있다 — 재촉하지 않고 대리 게시로 넘긴다");
+        return;
+    }
+    let said = record_said.or_else(|| probe.screen_said.clone());
     if !lane_nudge_wanted(io.caller(), said.as_deref()) {
         return;
     }
