@@ -494,6 +494,15 @@ const SPLIT_COLLECTED_SQL: &str = "select m.id::text, (m.meta::jsonb -> 'splitCo
         and m.meta::jsonb -> 'splitCollect' ->> 'state' = 'collected' \
         and jsonb_typeof(m.meta::jsonb -> 'splitCollect' -> 'body') = 'string'";
 
+/// P1 — 위임 글에 적힌 보고처(`meta.delegation.reportTo`, 두 칸이 다 있는 것만). 칸이 없는 DB 에서도 돈다(글 meta 만 읽는다).
+const CALL_REPORT_TO_SQL: &str = "select m.id::text, \
+            jsonb_build_object('channelId', m.meta::jsonb -> 'delegation' -> 'reportTo' ->> 'channelId', \
+                               'threadRootId', m.meta::jsonb -> 'delegation' -> 'reportTo' ->> 'threadRootId')::text \
+       from message m \
+      where m.id = any($1::uuid[]) \
+        and jsonb_typeof(m.meta::jsonb -> 'delegation' -> 'reportTo' -> 'channelId') = 'string' \
+        and jsonb_typeof(m.meta::jsonb -> 'delegation' -> 'reportTo' -> 'threadRootId') = 'string'";
+
 fn uniq(ids: impl Iterator<Item = String>) -> Vec<String> {
     let mut v: Vec<String> = ids.collect();
     v.sort();
@@ -525,10 +534,20 @@ async fn extras(pool: &PgPool, me: &str, rows: &[BaseRow]) -> sqlx::Result<Extra
                 .await?
                 .into_iter()
                 .collect();
+            let report_to: HashMap<String, String> = sqlx::query_as(CALL_REPORT_TO_SQL)
+                .bind(&done_ids)
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .collect();
             for (mid, _, _, timed_out, items) in groups {
                 let mut v = outcome_json(timed_out, &items);
                 if let Some(c) = collected.get(&mid) {
                     v = append_key(v, "splitCollect", c);
+                }
+                // P1 — 그 부름이 결과를 돌려주기로 한 다른 스레드(위임 글 `meta.delegation.reportTo`).
+                if let Some(r) = report_to.get(&mid) {
+                    v = append_key(v, "reportTo", r);
                 }
                 ex.outcomes.insert(mid, v);
             }

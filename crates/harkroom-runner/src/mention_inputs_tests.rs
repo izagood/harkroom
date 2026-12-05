@@ -64,6 +64,54 @@ fn promise_only_from_this_mentions_scheduled_wake() {
     );
 }
 
+/// 부름 재설계 P3 — 보고처 있는 부름의 결말로 깬 턴도 약속을 짓는다(기준선 = 결말 글 seq, 사유 없음).
+#[test]
+fn promise_from_call_outcome_with_other_report_thread() {
+    let call = |report_to: Value, seq: Value| MentionTarget {
+        mention_row: json!({ "id": "m", "seq": seq }),
+        delegation: Some(json!({ "callId": "d1", "reportTo": report_to })),
+        ..target(None)
+    };
+    let p = report_promise(&call(
+        json!({"channelId": "ctask", "threadRootId": "rtask"}),
+        json!(77),
+    ))
+    .unwrap();
+    assert_eq!(p.kind, PromiseKind::Call);
+    assert_eq!(
+        (
+            p.report_to.channel_id.as_str(),
+            p.report_to.thread_root_id.as_str()
+        ),
+        ("ctask", "rtask")
+    );
+    assert_eq!((p.base_seq, p.reason.as_str()), (77, ""));
+    assert_eq!(p.scheduled_turn_id, None);
+    assert_eq!(
+        report_promise(&call(
+            json!({"channelId": "c", "threadRootId": "root"}),
+            json!(77)
+        )),
+        None,
+        "보고처가 이 앵커면 약속이 아니다"
+    );
+    assert_eq!(
+        report_promise(&call(json!(null), json!(77))),
+        None,
+        "보고처 없음"
+    );
+    assert_eq!(
+        report_promise(&call(
+            json!({"channelId": "ctask", "threadRootId": "rtask"}),
+            json!(null)
+        )),
+        None,
+        "결말 글 seq 가 없으면 판정을 접는다"
+    );
+    let p = report_promise(&target(Some(scheduled(true, Some(42))))).unwrap();
+    assert_eq!(p.kind, PromiseKind::Wake, "예약 갈래는 그대로");
+}
+
 fn reads() -> MentionReads {
     MentionReads {
         def: json!({"instructions": "지시", "mentionPermission": "auto"}),

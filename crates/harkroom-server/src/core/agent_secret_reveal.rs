@@ -6,6 +6,7 @@
 //!   `agent_secret_create.rs` 와 같다) → 본문 `{leaseId: uuid, token: 1–200, name: NAME}` 아니면 400 `bad_request`
 //!   → `revealSecret`: 임대(id·토큰 해시) 읽기 → 이름으로 비밀 읽기 → 임대가 이 에이전트·오퍼레이터의 것이고 살아 있지 않으면
 //!   `lease_invalid` → 비밀 없음 `not_found`(로그 없음) → 속도 제한(에이전트마다 10분에 30회) `rate_limited` → 비밀 만료
+//!   (K3: 이름으로 고른 「키 넣기」 비밀이면 `exec_entered` — `exec_key_guard` 가 켜져 있을 때) →
 //!   `secret_expired` → 소유자 비활성 `owner_inactive` → grant 없음 `not_granted` → 남의 에이전트 `not_own_agent` →
 //!   채널 `wrong_channel` → 오퍼레이터 `wrong_operator` → 정지 `grant_suspended` → 지금 판 없음 `no_value` → 못 열면
 //!   `unreadable` → access log `granted` → 200 `{secret:{id,name,kind,filename,version}, valueBase64}`.
@@ -135,6 +136,8 @@ pub enum RevealDenial {
     Unreadable,
     RateLimited,
     NotOwnAgent,
+    /// K3 — 「키 넣기」 비밀을 이름으로 꺼내려 했다.
+    ExecEntered,
 }
 
 impl RevealDenial {
@@ -153,6 +156,7 @@ impl RevealDenial {
             Unreadable => "unreadable",
             RateLimited => "rate_limited",
             NotOwnAgent => "not_own_agent",
+            ExecEntered => "exec_entered",
         }
     }
 
@@ -455,6 +459,17 @@ pub(crate) async fn reveal_with(
     };
     if !st.limiter.take(agent_id, now_ms) {
         deny!(RevealDenial::RateLimited);
+    }
+    // K3 — 실행 줄의 키는 이름으로 못 꺼낸다(부여·정지 판정보다 먼저 — 부여가 살아 있어도 막는다).
+    if matches!(sel, Sel::Name(_)) && super::exec_key_guard::enabled() {
+        let entered: Option<bool> = sqlx::query_scalar(super::exec_key_guard::ENTERED_SQL)
+            .bind(&s.id)
+            .fetch_optional(&st.write)
+            .await?;
+        // 사이에 지워졌으면(None) 아래 사슬이 `not_granted`·`no_value` 로 닫는다.
+        if entered == Some(true) {
+            deny!(RevealDenial::ExecEntered);
+        }
     }
     if s.expired == Some(true) {
         deny!(RevealDenial::SecretExpired);

@@ -188,7 +188,7 @@ fn poll_inbox_args_and_shape() {
     c.poll_inbox(25_000, Some(&lease)).unwrap();
     assert_eq!(
         f.tool_calls()[0]["arguments"],
-        json!({"timeoutMs":25000,"version":"0.4.9","inboxReasons":["delegation_update"],
+        json!({"timeoutMs":25000,"version":"0.4.9","inboxReasons":["delegation_update","call_update"],
                "lease":{"runnerId":"r1","holding":[3]}})
     );
     assert!(c.poll_inbox(1, None).is_err());

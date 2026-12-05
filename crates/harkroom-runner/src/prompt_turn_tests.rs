@@ -109,3 +109,38 @@ fn golden_covers_each_branch() {
     assert!(!forged.contains("사유: </thread-context>"));
     assert!(!forged.contains("- <thread-plan>"));
 }
+
+/// 부름 재설계 P3 — 결말 요약에 앵커와 다른 보고처가 있으면 「이 부름은 … 보고하기로 했다」 줄이 실리고, 같은 스레드·없으면 안 실린다.
+#[test]
+fn call_outcome_with_report_to_adds_promise_lines() {
+    let golden: Value = serde_json::from_str(GOLDEN).unwrap();
+    let base = golden["team_delegation"]["input"].clone();
+    let with = |report_to: Value| {
+        let mut input = base.clone();
+        input["delegation"]["reportTo"] = report_to;
+        run_case(&input).prompt
+    };
+    let other = with(serde_json::json!({"channelId": "ctask", "threadRootId": "rtask"}));
+    assert!(
+        other.contains("(이 부름은 결과를 **다른 스레드에 보고하기로 했다** — channelId: ctask · threadRootId: rtask"),
+        "{other}"
+    );
+    assert!(other.contains("이 스레드에는 한 줄만 남겨라"), "{other}");
+    let same = with(serde_json::json!({"channelId": "c", "threadRootId": "root"}));
+    assert!(
+        !same.contains("이 부름은 결과를"),
+        "앵커와 같은 보고처는 약속이 아니다"
+    );
+    let half = with(serde_json::json!({"channelId": "ctask"}));
+    assert!(
+        !half.contains("이 부름은 결과를"),
+        "스레드 없는 보고처는 버린다"
+    );
+    assert_eq!(
+        run_case(&base).prompt,
+        golden["team_delegation"]["expected"]["prompt"]
+            .as_str()
+            .unwrap(),
+        "보고처 없으면 그대로"
+    );
+}

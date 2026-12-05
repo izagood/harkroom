@@ -89,6 +89,100 @@ pub async fn drop_if_orphan(
     Ok(true)
 }
 
+/// 에이전트 지우기(K2c)가 더 쓰는 권한 — [`KEY_REMOVE_PRIVILEGES`] 에 더해 이것까지 있어야 켜진다.
+pub const AGENT_DROP_PRIVILEGES: &[(&str, &str)] = &[
+    ("agent_exec_credential", "DELETE"),
+    ("agent_config.account_id", "SELECT"),
+    ("agent_config.owner_account_id", "SELECT"),
+];
+
+static AGENT_ON: AtomicBool = AtomicBool::new(false);
+
+pub fn enable_agent_drop() {
+    AGENT_ON.store(true, Ordering::Relaxed);
+}
+
+pub fn agent_drop_enabled() -> bool {
+    enabled() && AGENT_ON.load(Ordering::Relaxed)
+}
+
+/// 목록 잠금 — `exec_credential::ALLOW_LOCK_SQL` 과 같은 키다(넣기·빼기와 줄 선다).
+const AGENT_LOCK_SQL: &str =
+    "select pg_advisory_xact_lock(hashtextextended('exec-allow:' || $1::uuid::text, 0))";
+
+const AGENT_OWNER_SQL: &str =
+    "select owner_account_id::text from agent_config where account_id = $1::uuid";
+
+/// 그 에이전트 목록의 「키 넣기」 줄 전부와, 비밀 주인이 에이전트 주인(`$2`)인지 — 줄 잠금 순서를 고정하려고 id 순이다.
+/// 주인이 다른 줄도 **목록에서는 뺀다**(K3): 지운 에이전트의 목록에 남으면 그 줄의 주인이 나중에 자기 목록에서 빼도
+/// 「아직 쓰는 목록이 있음」으로 보여 비밀이 지워지지 않는다. 비밀까지 지우는 것은 주인이 같은 줄뿐이다.
+pub const AGENT_ENTERED_SQL: &str = "select c.id::text, s.owner_account_id = $2::uuid from agent_exec_credential a \
+       join exec_credential c on c.id = a.credential_id \
+       join exec_key_link k on k.id = c.key_link_id \
+       join secret s on s.id = k.secret_id \
+      where a.agent_id = $1::uuid and c.kind = 'key' and s.exec_entered \
+      order by c.id";
+
+const AGENT_UNLIST_SQL: &str =
+    "delete from agent_exec_credential where agent_id = $1::uuid and credential_id = $2::uuid";
+
+/// 에이전트 지우기 tx 의 **맨 앞**에서 부른다 — 계정 행을 잠그기 전에 목록 잠금을 잡아야 넣기(목록 잠금 → 계정 FK)와
+/// 순서가 엇갈리지 않는다. 꺼져 있으면 아무것도 안 한다.
+pub async fn lock_agent(
+    tx: &mut Transaction<'_, Postgres>,
+    agent_id: &str,
+) -> Result<(), sqlx::Error> {
+    if !agent_drop_enabled() {
+        return Ok(());
+    }
+    sqlx::query(AGENT_LOCK_SQL)
+        .bind(agent_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// 지우는 에이전트의 「키 넣기」 줄을 그 목록에서 빼고, 어느 목록에도 안 남은 것은 줄·연결·비밀까지 지운다(같은 tx).
+/// [`lock_agent`] 를 먼저 부른 tx 에서만 부른다. 지운 키 수를 돌려준다. 주인이 다른 「키 넣기」 줄은 목록에서만 빠지고
+/// 그 비밀은 남는다. 옛 키 줄·풀·로컬 줄은 안 건드린다.
+pub async fn drop_for_agent(
+    tx: &mut Transaction<'_, Postgres>,
+    agent_id: &str,
+) -> Result<u64, sqlx::Error> {
+    if !agent_drop_enabled() {
+        return Ok(0);
+    }
+    let Some(owner) = sqlx::query_scalar::<_, Option<String>>(AGENT_OWNER_SQL)
+        .bind(agent_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .flatten()
+    else {
+        return Ok(0);
+    };
+    let ids: Vec<(String, bool)> = sqlx::query_as(AGENT_ENTERED_SQL)
+        .bind(agent_id)
+        .bind(&owner)
+        .fetch_all(&mut **tx)
+        .await?;
+    let mut dropped = 0;
+    for (id, own) in &ids {
+        sqlx::query(CREDENTIAL_LOCK_SQL)
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query(AGENT_UNLIST_SQL)
+            .bind(agent_id)
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+        if *own && drop_if_orphan(tx, &owner, id).await? {
+            dropped += 1;
+        }
+    }
+    Ok(dropped)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,5 +203,19 @@ mod tests {
         assert!(has("exec_key_link", "DELETE"));
         assert!(has("secret", "DELETE"));
         assert!(has("secret.exec_entered", "SELECT"));
+    }
+
+    #[test]
+    fn agent_drop_shares_the_list_lock_and_only_takes_the_owners_entered_lines() {
+        assert_eq!(AGENT_LOCK_SQL, crate::core::exec_credential::ALLOW_LOCK_SQL);
+        assert!(AGENT_ENTERED_SQL.contains("s.exec_entered"));
+        // 주인 조건은 고르는 데가 아니라 「비밀까지 지울지」 칸이다 — 남의 줄도 죽은 목록에는 남기지 않는다.
+        assert!(
+            AGENT_ENTERED_SQL.starts_with("select c.id::text, s.owner_account_id = $2::uuid from")
+        );
+        assert!(!AGENT_ENTERED_SQL.contains("and s.owner_account_id"));
+        assert!(AGENT_ENTERED_SQL.contains("c.kind = 'key'"));
+        assert!(AGENT_ENTERED_SQL.ends_with("order by c.id"));
+        assert!(AGENT_DROP_PRIVILEGES.contains(&("agent_exec_credential", "DELETE")));
     }
 }

@@ -1589,11 +1589,12 @@ export interface WakeMeta {
    * 이 판 전에 닫힌 줄에는 없다. 둘 다 없고 `wakeAt` 이 지났으면 화면은 닫혔는지 모른다.
    *
    * `delegationId`: 이 예약이 기다리는 위임(`team_delegation.id`, 2026-11-06). 그 위임의 결말이 나면 서버가 이 예약을 접는다.
+   * `callId` 는 그 새 이름이다(부름 재설계) — 둘 다 읽고, 읽을 때는 `callIdOf` 를 지난다.
    *
    * `loop`: 서버가 목적을 다시 알리려고 세운 줄의 회차(목적 루프, 2026-11-29). 서버만 쓴다. `round`/`max` 는 몇 번째 확인인지,
    * `changed` 는 지난 회차 뒤 바뀐 것이 있었는지, `workId` 는 그 목적의 작업이다. 읽을 때는 `readWakeLoop` 을 지난다.
    */
-  wake: { wakeAt: string; reason?: string; reportTo?: WakeReportTo; watch?: boolean; origin?: string; checkedAt?: string; firedAt?: string; canceledAt?: string; delegationId?: string; loop?: WakeLoop };
+  wake: { wakeAt: string; reason?: string; reportTo?: WakeReportTo; watch?: boolean; origin?: string; checkedAt?: string; firedAt?: string; canceledAt?: string; delegationId?: string; callId?: string; loop?: WakeLoop };
 }
 
 /** 목적 루프 대기 줄의 회차 칸(`meta.wake.loop`). */
@@ -2151,13 +2152,45 @@ export interface InboxThreadState {
 
 /** `InboxEntry.reason` 의 값들. 서버 마이그레이션 `inbox_reason_check` 와 같은 목록이다. */
 export type InboxReason = 'mention' | 'thread_reply' | 'dm' | 'wake' | 'ask_answered' | 'ask_closed'
-  | 'team_mention' | 'team_delegated' | 'delegation_done' | 'delegation_followup' | 'delegation_update';
+  | 'team_mention' | 'team_delegated' | 'delegation_done' | 'delegation_followup' | 'delegation_update'
+  | CallInboxReason;
+
+/**
+ * 부름 재설계(agent.call 하나로)의 새 사유 이름. 서버가 이 이름을 쓰기 전에 클라이언트가 **옛 이름과 같이** 받도록 먼저
+ * 넣는다 — 뜻은 옛 이름과 같다(`call_received`=`team_delegated` · `call_done`=`delegation_done` ·
+ * `call_update`=`delegation_update` · `call_followup`=`delegation_followup`).
+ */
+export type CallInboxReason = 'call_received' | 'call_done' | 'call_update' | 'call_followup';
+
+/** 새 부름 사유 → 옛 위임 사유. 화면·러너는 이것으로 접어 옛 갈래 하나로 다룬다. */
+export const CALL_REASON_LEGACY: Readonly<Record<CallInboxReason, InboxReason>> = {
+  call_received: 'team_delegated',
+  call_done: 'delegation_done',
+  call_update: 'delegation_update',
+  call_followup: 'delegation_followup',
+};
+
+/** 부름 id — 새 이름 `callId` 가 있으면 그것, 없으면 옛 `delegationId`, 그다음 `id`. 빈 문자열은 없는 것으로 본다. */
+export function callIdOf(x: { callId?: unknown; delegationId?: unknown; id?: unknown } | null | undefined): string | null {
+  if (!x) return null;
+  for (const v of [x.callId, x.delegationId, x.id]) {
+    if (typeof v === 'string' && v !== '') return v;
+  }
+  return null;
+}
+
+/** 사유를 옛 이름으로 접는다 — 새 부름 사유면 짝인 옛 사유, 그 밖은 그대로. */
+export function legacyInboxReason<R extends string>(reason: R): R | InboxReason {
+  return Object.prototype.hasOwnProperty.call(CALL_REASON_LEGACY, reason)
+    ? CALL_REASON_LEGACY[reason as unknown as CallInboxReason]
+    : reason;
+}
 
 /**
  * 러너가 `inbox.poll` 의 `inboxReasons` 로 알리는 **옵트인 사유**(위임 재설계 v1). 여기 든 사유는 옛 러너가 모르므로, 서버는
  * 폴이 이 값을 알리지 않은 러너에게는 그 사유 대신 `mention`(같은 글을 가리킨다)으로 준다. 서버 쪽 읽기는 P3 의 몫이다.
  */
-export const RUNNER_OPT_IN_INBOX_REASONS = ['delegation_update'] as const satisfies readonly InboxReason[];
+export const RUNNER_OPT_IN_INBOX_REASONS = ['delegation_update', 'call_update'] as const satisfies readonly InboxReason[];
 
 export interface InboxEntry {
   id: number;
@@ -2336,6 +2369,10 @@ export interface InboxDelegationItemSummary {
  */
 export interface InboxDelegationSummary {
   id: string;
+  /** 부름 id 의 새 이름(부름 재설계). 실리면 `id` 와 같은 값이다 — 옛 서버는 싣지 않는다. */
+  callId?: string;
+  /** 이 부름의 결말을 보고하기로 한 스레드(부름 재설계 P1). 같은 스레드면·옛 서버면 없다. */
+  reportTo?: WakeReportTo | null;
   /** 이 턴의 계정이 이 위임에서 어느 쪽인가. `delegate` 면 담당, `delegator` 면 넘긴 쪽. */
   role: 'delegate' | 'delegator';
   kind: DelegationKind;
@@ -2379,6 +2416,11 @@ export interface InboxCanceledWake {
  * 그때 올바른 종료는 사람에게 `message.fail(retryable: true)` 로 넘기는 것이다.
  */
 export interface InboxDelegationOutcome {
+  /** 부름 id(부름 재설계). 새 이름 `callId`, 옛 이름 `delegationId` — 둘 중 하나가 올 수 있다. */
+  callId?: string;
+  delegationId?: string;
+  /** 이 부름의 결말을 보고하기로 한 스레드(부름 재설계 P1). 없으면 이 스레드에 보고한다. */
+  reportTo?: WakeReportTo | null;
   /** 기한이 지나 닫힌 것이 하나라도 있는가 — 프롬프트의 첫 줄이 갈린다. */
   timedOut: boolean;
   /** 다시 넘길 수 있는 남은 라운드. */
@@ -2436,6 +2478,8 @@ export interface DelegationMeta {
     unreachable: string[];
     /** 옛 위임 기한. 걷었다(N9f) — 새 위임 글에는 없고, 그 전 글에만 남아 있다. 읽지 않는다. */
     deadlineAt?: string;
+    /** 이 부름의 보고처(부름 재설계 P1). 옛 글·같은 스레드면 없다. */
+    reportTo?: WakeReportTo | null;
   };
 }
 

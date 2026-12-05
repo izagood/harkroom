@@ -958,6 +958,15 @@ pub(crate) async fn post_tx(
     if let (true, Some(t)) = (author_is_agent, origin.turn_id) {
         meta.insert("turnId".into(), Value::String(t.to_owned()));
     }
+    // P1 보고처 — 인자가 먼저, 없으면 이 턴의 원인 한 단계로 정한다. 칸(231)이 없는 DB 에서는 비운다.
+    let call_report_to: Option<(String, String)> = match (&origin.call_obligation, &call_open, root)
+    {
+        (Some(o), Some(_), Some(r)) if super::call_report_to::write_ready() => match &o.report_to {
+            Some(rt) => Some(rt.clone()),
+            None => super::call_report_to::decide(&mut tx, author, origin.chain_cause, r).await?,
+        },
+        _ => None,
+    };
     // 의무 있는 부름은 위임 글이다(`meta.kind = 'delegation'`) — 읽는 쪽이 한 가지로 본다.
     if let (Some(o), Some(open)) = (&origin.call_obligation, &call_open) {
         meta.insert("kind".into(), Value::from("delegation"));
@@ -970,6 +979,14 @@ pub(crate) async fn post_tx(
                 "closeOn": o.close_on.as_str(),
             }),
         );
+        if let (Some((rc, rt)), Some(Value::Object(d))) =
+            (&call_report_to, meta.get_mut("delegation"))
+        {
+            d.insert(
+                "reportTo".into(),
+                json!({ "channelId": rc, "threadRootId": rt }),
+            );
+        }
     }
     // TS `verifiedCauseLink` — 사슬 고리(118)는 오퍼레이터를 거친 원인이 나를 최근에 깨웠을 때만 적는다.
     let cause_link_id = match (author_is_agent, origin.chain_cause) {
@@ -1388,6 +1405,9 @@ pub(crate) async fn post_tx(
                     close_on: o.close_on,
                     plan_step_id: step.as_deref(),
                     paths: o.paths,
+                    report_to: call_report_to
+                        .as_ref()
+                        .map(|(c, r)| (c.as_str(), r.as_str())),
                 };
                 Some(delegate_write::create(&mut tx, on, &id, channel, root, author, &plan).await?)
             }

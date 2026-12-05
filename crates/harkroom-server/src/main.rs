@@ -876,7 +876,18 @@ async fn main() {
     if let Some(w) = &exec_credential {
         use harkroom_server::core::exec_key_remove as k;
         match write::missing_in(w, k::KEY_REMOVE_PRIVILEGES, &[]).await {
-            Ok(m) if m.is_empty() => k::enable(),
+            Ok(m) if m.is_empty() => {
+                k::enable();
+                // K2c — 에이전트를 지울 때도 같이 지운다. 권한이 더 필요하다 — 없으면 이것만 꺼진다.
+                match write::missing_in(w, k::AGENT_DROP_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => k::enable_agent_drop(),
+                    Ok(m) => eprintln!("front: exec key agent drop off — missing privileges {m:?}"),
+                    Err(e) => eprintln!(
+                        "front: exec key agent drop off — privilege check failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    ),
+                }
+            }
             Ok(m) => eprintln!("front: exec key remove off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: exec key remove off — privilege check failed ({})",
@@ -924,6 +935,18 @@ async fn main() {
         }
         None => None,
     };
+    // K3 — 「키 넣기」 비밀의 지킴(이름으로 못 꺼냄·넣는 사람 좁히기·주인이 고칠 때 정지 안 함). 권한이 없으면 셋 다 옛 동작이다.
+    if let Some(w) = &state.write {
+        use harkroom_server::core::exec_key_guard as k;
+        match write::missing_in(w, k::GUARD_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => k::enable(),
+            Ok(m) => eprintln!("front: exec key guard off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: exec key guard off — privilege check failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
     // AG1 — 줄 상태 읽기(`GET /exec/agents/{agentId}/lines`). 읽기 권한이 다 있을 때만. 없어도 나머지 자격 길은 돈다.
     let exec_line_status = match &exec_credential {
         Some(w) => {
@@ -3713,6 +3736,18 @@ async fn main() {
             Ok(m) => eprintln!("front: delegation paths off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: delegation paths off — privilege check failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
+    // P1 — `agent.call` 의 보고처는 위임 행에 보고처 칸(231)이 있을 때만 적는다. 없으면 자동 결정은 건너뛰고 `reportTo` 를 준 부름만 거절된다.
+    if let (true, Some(w)) = (mcp_delegate_ok, &post_write) {
+        use harkroom_server::core::call_report_to;
+        match write::missing_in(w, call_report_to::REPORT_TO_WRITE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => call_report_to::enable_write(),
+            Ok(m) => eprintln!("front: call reportTo off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: call reportTo off — privilege check failed ({})",
                 e.as_database_error().map_or("io", |_| "db")
             ),
         }
