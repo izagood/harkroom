@@ -1639,6 +1639,8 @@ export const en = {
   'agents.model.listUnknown': 'Could not get this harness\'s model list from the operator running it — type the exact model name.',
   'agents.run.note': 'What it runs on.',
   'agents.run.title': 'Run',
+  'agents.run.modelSection.title': 'Model',
+  'agents.run.modelSection.note': 'Pick the harness, then the model, then the effort.',
   /** 영어 값 그대로 — 사전으로 옮긴 것은 한국어 화면에서 "모델" 로 읽히게 하려는 것이다(designer #1059). */
   'agents.run.model': 'Model',
   // 에이전트 설정 폼 칸(i18n P3-b, 2026-10-10). aria-label 은 보이는 라벨과 같은 키다.
