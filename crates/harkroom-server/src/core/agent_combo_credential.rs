@@ -278,6 +278,7 @@ async fn turn_chosen(
             operator_id,
             Some(lease.clone()),
             Sel::Id(&secret_id),
+            true,
             now_ms,
             now,
         )

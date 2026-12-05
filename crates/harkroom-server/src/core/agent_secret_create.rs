@@ -93,6 +93,8 @@ pub enum CreateDenial {
     OwnerInactive,
     /// 그림 버튼 누름으로 깬 턴(R5) — 비밀 쓰기 근거가 아니다(security 조건 2′, Q2 v1).
     UiActionNotAuthority,
+    /// R2 C3 — 정리 회차 임대로는 비밀 만들기·가져오기·바꾸기를 열지 않는다.
+    BgRoundNotAllowed,
 }
 
 impl CreateDenial {
@@ -116,6 +118,7 @@ impl CreateDenial {
             KindMismatch => "kind_mismatch",
             OwnerInactive => "owner_inactive",
             UiActionNotAuthority => "ui_action_not_authority",
+            BgRoundNotAllowed => "bg_round_not_allowed",
         }
     }
 
@@ -124,7 +127,8 @@ impl CreateDenial {
         use CreateDenial::*;
         match self {
             LeaseInvalid | NotGranted | CauseNotOwner | OwnerInactive | GrantSuspended
-            | UiActionNotAuthority => StatusCode::FORBIDDEN,
+            | UiActionNotAuthority
+            | BgRoundNotAllowed => StatusCode::FORBIDDEN,
             RateLimited => StatusCode::TOO_MANY_REQUESTS,
             NotFound => StatusCode::NOT_FOUND,
             BadValue | BadLength | SecretInDescription | KindMismatch => StatusCode::BAD_REQUEST,
@@ -843,6 +847,9 @@ async fn gate(
     // 누름 줄은 cause_kind 가 이미 `ui_action` 이라 아래 cause_by_owner 도 거짓이다 — 거절 이름을 따로 붙여 둔다(조건 2′).
     if lease.cause_ui_action {
         return Ok(deny(CreateDenial::UiActionNotAuthority, Some(&lease)).await);
+    }
+    if super::lease_read::is_bg_round(&st.write, &lease.id).await? {
+        return Ok(deny(CreateDenial::BgRoundNotAllowed, Some(&lease)).await);
     }
     if !cause_by_owner(&lease.cause()) {
         return Ok(deny(CreateDenial::CauseNotOwner, Some(&lease)).await);

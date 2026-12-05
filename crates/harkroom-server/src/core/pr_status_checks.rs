@@ -147,6 +147,12 @@ async fn check(
     if !lease_ok {
         return deny("lease_invalid").await;
     }
+    // R2 C3 — 정리 회차 임대로는 열지 않는다.
+    if let Some(l) = lease.as_ref()
+        && super::lease_read::is_bg_round(w, &l.id).await?
+    {
+        return deny("bg_round_not_allowed").await;
+    }
     let Some(scope_v) = scope.clone() else {
         return deny("bad_repo").await;
     };
