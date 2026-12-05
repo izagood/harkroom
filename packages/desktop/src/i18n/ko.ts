@@ -1114,6 +1114,8 @@ export const ko = {
   'agents.model.listUnknown': '이 에이전트를 돌리는 오퍼레이터에게서 하네스의 모델 목록을 받지 못했다 — 모델 이름을 정확히 입력한다.',
   'agents.run.note': '무엇으로 도는가.',
   'agents.run.title': '실행',
+  'agents.run.modelSection.title': '모델',
+  'agents.run.modelSection.note': '하네스 → 모델 → effort 순서로 정한다.',
   'agents.run.model': '모델',
   // 에이전트 설정 폼 칸(i18n P3-b, 2026-10-10). aria-label 은 보이는 라벨과 같은 키다.
   'agents.profile.name': '에이전트 이름',
