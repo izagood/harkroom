@@ -117,7 +117,14 @@ pub struct MentionTarget {
 /// 정리 회차 글의 inbox 사유.
 pub const BG_ROUND_REASON: &str = "bg_round";
 
-/// 회차 글의 `meta.bgRound` → 회차. 꼴이 다르면(회차 id·종류 없음) 없음 — 보통 턴으로 돌지 않게 부른 쪽이 거절한다.
+/// 사유는 `bg_round` 인데 글에서 회차를 읽지 못한다(서버 결함·판 어긋남) — 이 entry 는 **턴으로 띄우지 않는다**.
+/// 띄우면 회차 지시문·읽기 전용 대신 에이전트 지시문·정의 권한의 보통 턴(사람 없는 턴)이 된다. admit 이 읽음 처리만 한다.
+pub fn is_broken_bg_round(entry: &Value, mention: &Value) -> bool {
+    str_of(entry, "reason") == BG_ROUND_REASON && bg_round_of(mention).is_none()
+}
+
+/// 회차 글의 `meta.bgRound` → 회차. 꼴이 다르면(회차 id·종류 없음) 없음 — 그 entry 는 admit 이 띄우지 않는다
+/// ([`is_broken_bg_round`]).
 pub fn bg_round_of(mention: &Value) -> Option<crate::bg_executor::BgJob> {
     let r = mention.get("meta")?.get("bgRound")?;
     Some(crate::bg_executor::BgJob {

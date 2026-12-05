@@ -399,8 +399,10 @@ const TAIL: &[&str] = &[
 pub const BG_ROUND_BUDGET: Duration = Duration::from_secs(15 * 60);
 
 /// 정리 회차 턴의 지시문 — 에이전트 지시문 자리에 들어간다(그 턴은 사람 일을 하지 않는다).
-pub const BG_ROUND_INSTRUCTIONS: &str = "이 턴은 너의 매일 기억 정리 회차다. 사람과 대화하지 않는다 — 셸·파일 편집은 없고, \
-서버가 기억 도구와 이 회차 스레드의 message.report 만 연다. 끝나면 이 회차 스레드에 message.report 를 한 번 올린다.";
+/// 셸 범위는 하네스마다 다르다(claude 읽기 전용은 셸이 없고, codex 읽기 전용 샌드박스는 셸 읽기를 돈다) — 그래서 「셸이 없다」고
+/// 말하지 않고 「쓰지 않는다」고 시킨다. 실제 도구 경계는 서버의 BG 허용 목록이다.
+pub const BG_ROUND_INSTRUCTIONS: &str = "이 턴은 너의 매일 기억 정리 회차다. 사람과 대화하지 않는다 — 셸·파일 편집은 쓰지 않고, \
+서버가 여는 기억 도구와 이 회차 스레드의 message.report 만 쓴다. 끝나면 이 회차 스레드에 message.report 를 한 번 올린다.";
 
 /// 회차 글로 뜬 턴의 프롬프트 — [`bg_prompt`] 와 같은 일감에, 끝을 「마지막 답」이 아니라 회차 스레드의 `message.report` 로 바꾼다
 /// (서버가 그 보고 글로 회차를 닫는다, 마이그 233).

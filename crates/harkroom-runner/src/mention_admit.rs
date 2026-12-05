@@ -6,7 +6,7 @@
 //! 통지·경고의 실패는 관측의 실패라 판정을 바꾸지 않는다(정본 주석 그대로). 고아·관문 상한 읽음 처리의 실패만
 //! 호출자에게 돌려준다(정본 `await deps.harkroom.markRead(orphans)` 가 던지는 것과 같다).
 
-use crate::mention_target::BG_ROUND_REASON;
+use crate::mention_target::{BG_ROUND_REASON, is_broken_bg_round};
 use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
@@ -198,6 +198,15 @@ pub fn admit(
             orphans.push(id);
             continue;
         };
+        // 회차 사유인데 회차를 읽지 못하면 보통 턴으로 띄우지 않는다 — 읽음 처리만(서버 회차는 임대 없이 남아 sweep 이 닫는다).
+        if is_broken_bg_round(entry, mention) {
+            eprintln!(
+                "  {} 정리 회차 글에 회차(meta.bgRound)가 없어 턴을 띄우지 않는다",
+                str_of(entry, "messageId")
+            );
+            orphans.push(id);
+            continue;
+        }
         let now = deps.now();
         match ledger.pre_gate(id, now, &held, &mut |dir| deps.attention_active(dir)) {
             PreGate::Proceed => {}
@@ -457,6 +466,9 @@ fn prefetch_claims(
         let Some(mention) = message_for(batch, entry) else {
             continue;
         };
+        if is_broken_bg_round(entry, mention) {
+            continue;
+        }
         if !ledger.would_proceed(entry_id(entry), now, held) {
             continue;
         }

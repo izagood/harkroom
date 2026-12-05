@@ -292,12 +292,19 @@ fn bg_round_reads_the_round_from_meta() {
             .bg_round
             .is_none()
     );
-    // 회차 id·종류가 없으면 회차가 아니다.
+    // 회차 id·종류가 없으면 회차를 못 읽은 것 — admit 이 띄우지 않는다(보통 턴으로 새지 않게).
     let bad =
         json!({ "id": "m1", "channelId": "c1", "meta": { "bgRound": { "kind": "cleanup" } } });
-    assert!(
-        build_mention_target(&json!({ "id": 1, "reason": "bg_round" }), &bad, "m1", &[])
-            .bg_round
-            .is_none()
-    );
+    let round = json!({ "id": 1, "reason": "bg_round" });
+    assert!(is_broken_bg_round(&round, &bad));
+    assert!(is_broken_bg_round(
+        &round,
+        &json!({ "id": "m1", "channelId": "c1" })
+    ));
+    assert!(!is_broken_bg_round(&round, &m));
+    // 다른 사유는 회차 판정과 무관하다.
+    assert!(!is_broken_bg_round(
+        &json!({ "id": 1, "reason": "mention" }),
+        &bad
+    ));
 }
