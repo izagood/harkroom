@@ -1,6 +1,7 @@
 import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, RevertResult } from '../lib/memoryCleanupSettings';
 import type { AccountStatus, AvatarSourceMeta, AddTeamToChannelResult, AgentModelOptions, AgentPickableModel, AgentPickableSaved, AgentModelPick, AgentView, ThreadAgentModelView, ThreadPlanView, AgentTeamMemberRow, AgentTeamRow, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, MessageRow, NotifyLevel, SavedMessageRow, WsServerEvent, WorkspaceSkillView } from '@harkroom/shared';
 import { endSession } from '../lib/sessionEnd';
+import type { HoldFailure } from '../lib/askHold';
 import { clearPlanOpenKeys } from '../lib/threadPlan';
 import { swapAskMention, type PlanAsk } from '../lib/planRef';
 import { planAskRecipient } from '@harkroom/shared';
@@ -2500,6 +2501,23 @@ export class Controller {
     } catch (e) {
       // 진 경합(이미 답이 있다)·권한 없음 — 서버가 참이다. 409 면 그 카드를 다시 받아 맞춘다.
       await this.resyncAfterConflict(e, messageId);
+    }
+  }
+
+  /**
+   * **지금은 안 고른다(보류)**(s406). 닫기와 같은 문에 까닭 `held` 를 실어 보낸다. 낙관적 갱신을 하지 않는다 —
+   * 화면은 돌아온 글의 `closedReason` 으로만 그린다(옛 서버는 「답하지 않기」로 닫아 돌려준다). 거절은 줄이 말하도록 돌려준다.
+   */
+  async holdAsk(messageId: string, channelId: string): Promise<HoldFailure | null> {
+    try {
+      const m = await this.api.closeAsk(channelId, messageId, 'held');
+      this.store.getState().upsertMessages(channelId, [m]);
+      return null;
+    } catch (e) {
+      // 그 사이 답이 왔거나 닫혔다 — 서버가 참이다. 카드를 다시 받아 맞춘다.
+      await this.resyncAfterConflict(e, messageId);
+      if (!(e instanceof ApiError) || e.status !== 409) return 'network';
+      return e.code === 'hold_not_allowed' ? 'not_allowed' : 'rejected';
     }
   }
 
