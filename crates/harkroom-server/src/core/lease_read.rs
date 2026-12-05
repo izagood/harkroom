@@ -128,6 +128,18 @@ pub async fn read_lease(
     }))
 }
 
+/// 정리 회차 임대인가(R2, security s22 C1·C3) — 판정은 서버 함수 `bg_round_lease`(마이그 234)가 **임대 행 하나로만** 한다:
+/// 원인 글 = 열린 회차의 `bg_job.message_id`, 같은 에이전트, 그 에이전트 system 채널의 kind system 뿌리, 임대 채널 = 그 채널.
+/// 회차 임대로는 머지·pr.status·review.record·비밀 만들기를 열지 않는다(부르는 쪽이 거절한다).
+pub async fn is_bg_round(pool: &PgPool, lease_id: &str) -> sqlx::Result<bool> {
+    // 부르는 쪽은 임대 행을 읽은 뒤에만 부른다 — id 는 이미 uuid 다.
+    let v: Option<bool> = sqlx::query_scalar("select bg_round_lease($1::uuid)")
+        .bind(lease_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(v == Some(true))
+}
+
 /// TS `readCreateLease` — `$3` 은 TS 가 넘기는 `now`(밀리초 ISO).
 ///
 /// 그림 버튼 누름 줄(R5, `meta.uiAction`)은 글쓴이가 사람이어도 `cause_kind` 가 `ui_action` 이다 — 비밀 만들기의 `cause_by_owner`

@@ -109,8 +109,9 @@ fn no_store(mut r: Response) -> Response {
     r
 }
 
-/// 판정 — `Ok(Ok(repo))` 허락, `Ok(Err(code))` 거절(감사는 이미 썼다).
-async fn check(
+/// 판정 — `Ok(Ok(repo))` 허락, `Ok(Err(code))` 거절(감사는 이미 썼다). DB 시험(R2 C3)도 부른다.
+#[doc(hidden)]
+pub async fn check(
     w: &PgPool,
     agent: &str,
     operator: &str,
@@ -146,6 +147,12 @@ async fn check(
     };
     if !lease_ok {
         return deny("lease_invalid").await;
+    }
+    // R2 C3 — 정리 회차 임대로는 열지 않는다.
+    if let Some(l) = lease.as_ref()
+        && super::lease_read::is_bg_round(w, &l.id).await?
+    {
+        return deny("bg_round_not_allowed").await;
     }
     let Some(scope_v) = scope.clone() else {
         return deny("bad_repo").await;

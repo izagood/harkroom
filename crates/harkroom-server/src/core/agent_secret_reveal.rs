@@ -100,7 +100,8 @@ pub fn privileges() -> Vec<(&'static str, &'static str)> {
 
 /// TS `revealSecret` 의 임대 읽기 — `$3` 은 TS 가 넘기는 `now`(밀리초 ISO).
 const LEASE_SQL: &str = "select id::text, agent_id::text, operator_id::text, channel_id::text, \
-            thread_root_id::text, expires_at <= $3::timestamptz as expired, ended_at is not null as ended \
+            thread_root_id::text, expires_at <= $3::timestamptz as expired, ended_at is not null as ended, \
+            coalesce(bg_round_lease(id), false) as bg_round \
        from secret_turn_lease where id = $1::uuid and token_hash = $2";
 /// TS `revealSecret` 의 비밀 읽기.
 const SECRET_SQL: &str = "select s.id::text, s.name, s.kind, s.filename, s.expires_at <= $2::timestamptz as expired, \
@@ -119,6 +120,9 @@ const CURRENT_SQL: &str = "select version, sealed from secret_version \
 const LOG_SQL: &str = "insert into secret_access_log (secret_id, secret_name, version, agent_id, operator_id, turn_id, channel_id, thread_root_id, result, reason, at) \
        values ($1::uuid, $2, $3, $4::uuid, $5::uuid, $6::uuid, $7::uuid, $8::uuid, $9, $10, $11::timestamptz)";
 
+/// C5 — 정리 회차가 채널 밖 grant 로 실행 자격을 연 접근 기록의 reason.
+pub const BG_ROUND_ANY_CHANNEL_REASON: &str = "bg_round_any_channel";
+
 const BAD_BODY_MESSAGE: &str = "leaseId, token and a valid name are required";
 
 /// TS `RevealDenial`.
@@ -132,6 +136,8 @@ pub enum RevealDenial {
     GrantSuspended,
     WrongChannel,
     WrongOperator,
+    /// R2(security s22 C3) — 정리 회차 임대로는 이름 길(`secret.mount`)을 열지 않는다. 실행 자격 길만 연다.
+    BgRoundNotAllowed,
     NoValue,
     Unreadable,
     RateLimited,
@@ -151,6 +157,7 @@ impl RevealDenial {
             NotGranted => "not_granted",
             GrantSuspended => "grant_suspended",
             WrongChannel => "wrong_channel",
+            BgRoundNotAllowed => "bg_round_not_allowed",
             WrongOperator => "wrong_operator",
             NoValue => "no_value",
             Unreadable => "unreadable",
@@ -234,9 +241,21 @@ pub fn judge_grants(
     lease_channel: &str,
     operator_id: &str,
 ) -> Option<RevealDenial> {
+    judge_grants_in(grants, own_agent, lease_channel, operator_id, false)
+}
+
+/// `judge_grants` 와 같은 사슬 — `any_channel` 이면 **채널 거르개 하나만** 푼다(R2, security s22 C2). 소유·오퍼레이터·정지는 그대로다.
+/// 실행 자격 길이 정리 회차 임대(`bg_round_lease`)일 때만 참으로 부른다.
+pub fn judge_grants_in(
+    grants: &[(Option<String>, Option<String>, bool)],
+    own_agent: Option<bool>,
+    lease_channel: &str,
+    operator_id: &str,
+    any_channel: bool,
+) -> Option<RevealDenial> {
     let in_channel: Vec<_> = grants
         .iter()
-        .filter(|g| g.0.as_deref().is_none_or(|c| c == lease_channel))
+        .filter(|g| any_channel || g.0.as_deref().is_none_or(|c| c == lease_channel))
         .collect();
     let on_operator: Vec<_> = in_channel
         .iter()
@@ -300,6 +319,8 @@ pub(crate) struct Lease {
     pub(crate) thread_root_id: String,
     expired: bool,
     ended: bool,
+    /// 정리 회차 임대다 — 서버 함수 `bg_round_lease`(마이그 234)가 임대 행 하나로만 판정한다(security s22 C1).
+    pub(crate) bg_round: bool,
 }
 
 pub(crate) struct Secret {
@@ -352,6 +373,7 @@ pub(crate) async fn read_lease(
                 thread_root_id: r.try_get(4)?,
                 expired: r.try_get(5)?,
                 ended: r.try_get(6)?,
+                bg_round: r.try_get(7)?,
             })
         })
         .transpose()?;
@@ -380,10 +402,56 @@ async fn reveal_secret(
         operator_id,
         lease,
         Sel::Name(name),
+        false,
         now_ms,
         &now,
     )
     .await
+}
+
+/// C5 — 접근 기록 reason. 채널 거르개를 푼 판정(`any_channel`)으로만 열렸을 때, 즉 **완화하지 않은 판정은 거절**일 때만
+/// `bg_round_any_channel` 을 남긴다. 회차라도 채널에 맞는 grant 로 열렸으면 표지를 달지 않는다.
+pub fn granted_reason(
+    grants: &[(Option<String>, Option<String>, bool)],
+    own_agent: Option<bool>,
+    lease_channel: &str,
+    operator_id: &str,
+    any_channel: bool,
+) -> Option<&'static str> {
+    (any_channel && judge_grants(grants, own_agent, lease_channel, operator_id).is_some())
+        .then_some(BG_ROUND_ANY_CHANNEL_REASON)
+}
+
+/// 이름 길(`secret.mount`)의 거절 사슬만 돌린다 — 키링 없이 부르므로 값은 열지 않는다(사슬을 다 지나면 `unreadable`).
+/// DB 시험이 HTTP·인증 없이 R2 C3·C6(회차 임대로 이름 길 거절)을 보려고 쓴다.
+#[doc(hidden)]
+pub async fn name_path_denial(
+    st: &AgentSecretRevealState,
+    agent_id: &str,
+    operator_id: &str,
+    lease_id: &str,
+    token: &str,
+    name: &str,
+) -> sqlx::Result<Option<RevealDenial>> {
+    let now_ms = crate::core::msg_post::now_ms();
+    let now = crate::core::msg_post::iso_ms(now_ms);
+    let lease = read_lease(st, agent_id, operator_id, lease_id, token, &now).await?;
+    let r = reveal_with(
+        st,
+        None,
+        agent_id,
+        operator_id,
+        lease,
+        Sel::Name(name),
+        false,
+        now_ms,
+        &now,
+    )
+    .await?;
+    Ok(match r {
+        Revealed::Denied(d) => Some(d),
+        Revealed::Ok { .. } => None,
+    })
 }
 
 /// 임대를 읽은 뒤의 거절 사슬 — 에이전트 길과 조합 길이 같이 쓴다. 키링이 없으면 값을 열 자리에서 `unreadable`.
@@ -395,6 +463,8 @@ pub(crate) async fn reveal_with(
     operator_id: &str,
     lease: Option<Lease>,
     sel: Sel<'_>,
+    // 실행 자격 길만 참 — 정리 회차 임대면 채널 거르개를 푼다(C2). 이름 길은 언제나 거짓이다.
+    exec_path: bool,
     now_ms: i64,
     now: &str,
 ) -> sqlx::Result<Revealed> {
@@ -454,6 +524,10 @@ pub(crate) async fn reveal_with(
     let Some(l) = lease.as_ref() else {
         deny!(RevealDenial::LeaseInvalid);
     };
+    // C3 — 정리 회차 임대로는 이름 길(`secret.mount`)을 열지 않는다. 비밀이 있든 없든 같은 답(이름 탐색 막기).
+    if l.bg_round && !exec_path {
+        deny!(RevealDenial::BgRoundNotAllowed);
+    }
     let Some(s) = secret.as_ref() else {
         return Ok(Revealed::Denied(RevealDenial::NotFound));
     };
@@ -482,14 +556,29 @@ pub(crate) async fn reveal_with(
         .bind(agent_id)
         .fetch_all(&st.write)
         .await?;
-    if let Some(d) = judge_grants(&grants, s.own_agent, &l.channel_id, operator_id) {
+    let any_channel = exec_path && l.bg_round;
+    if let Some(d) = judge_grants_in(
+        &grants,
+        s.own_agent,
+        &l.channel_id,
+        operator_id,
+        any_channel,
+    ) {
         deny!(d);
     }
+    // C5 — 채널 밖 grant 로만 열렸으면 접근 기록에 표지를 남긴다(소유자 화면에 보인다).
+    let granted_reason = granted_reason(
+        &grants,
+        s.own_agent,
+        &l.channel_id,
+        operator_id,
+        any_channel,
+    );
     // MO4 기기 판정 — 에이전트 길과 조합 길이 둘 다 지난다(`secret_device` 머리말).
     let mode = super::secret_device::mode();
     if mode != super::secret_device::Mode::Off {
         let (bound, unbound) =
-            super::secret_device::live_kinds(&grants, &l.channel_id, operator_id);
+            super::secret_device::live_kinds_in(&grants, &l.channel_id, operator_id, any_channel);
         let device = match super::secret_device::read(&st.write, agent_id, operator_id, &s.id).await
         {
             Ok(d) => Some(d),
@@ -549,7 +638,7 @@ pub(crate) async fn reveal_with(
     let Some(value) = value else {
         deny!(RevealDenial::Unreadable);
     };
-    log("granted", None, Some(version)).await?;
+    log("granted", granted_reason, Some(version)).await?;
     let secret = secret.expect("checked above");
     Ok(Revealed::Ok {
         secret,
@@ -699,6 +788,30 @@ mod tests {
         ] {
             assert_eq!(d.status(), StatusCode::FORBIDDEN, "{}", d.code());
         }
+    }
+
+    #[test]
+    fn granted_reason_only_when_the_channel_filter_was_the_opener() {
+        let g = |c: Option<&str>| (c.map(str::to_owned), None::<String>, false);
+        // 회차가 채널 밖 grant 로만 열림 → 표지.
+        assert_eq!(
+            granted_reason(&[g(Some("lane"))], Some(true), "sys", "op", true),
+            Some(BG_ROUND_ANY_CHANNEL_REASON)
+        );
+        // 회차라도 채널에 맞는(또는 채널 없는) grant 로 열림 → 표지 없음.
+        assert_eq!(
+            granted_reason(&[g(Some("sys"))], Some(true), "sys", "op", true),
+            None
+        );
+        assert_eq!(
+            granted_reason(&[g(None)], Some(true), "sys", "op", true),
+            None
+        );
+        // 보통 턴(any_channel 거짓) → 언제나 없음.
+        assert_eq!(
+            granted_reason(&[g(Some("lane"))], Some(true), "sys", "op", false),
+            None
+        );
     }
 
     #[test]

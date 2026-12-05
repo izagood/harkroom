@@ -93,6 +93,8 @@ pub enum CreateDenial {
     OwnerInactive,
     /// 그림 버튼 누름으로 깬 턴(R5) — 비밀 쓰기 근거가 아니다(security 조건 2′, Q2 v1).
     UiActionNotAuthority,
+    /// R2 C3 — 정리 회차 임대로는 비밀 만들기·가져오기·바꾸기를 열지 않는다.
+    BgRoundNotAllowed,
 }
 
 impl CreateDenial {
@@ -116,6 +118,7 @@ impl CreateDenial {
             KindMismatch => "kind_mismatch",
             OwnerInactive => "owner_inactive",
             UiActionNotAuthority => "ui_action_not_authority",
+            BgRoundNotAllowed => "bg_round_not_allowed",
         }
     }
 
@@ -124,7 +127,7 @@ impl CreateDenial {
         use CreateDenial::*;
         match self {
             LeaseInvalid | NotGranted | CauseNotOwner | OwnerInactive | GrantSuspended
-            | UiActionNotAuthority => StatusCode::FORBIDDEN,
+            | UiActionNotAuthority | BgRoundNotAllowed => StatusCode::FORBIDDEN,
             RateLimited => StatusCode::TOO_MANY_REQUESTS,
             NotFound => StatusCode::NOT_FOUND,
             BadValue | BadLength | SecretInDescription | KindMismatch => StatusCode::BAD_REQUEST,
@@ -789,6 +792,32 @@ struct Who {
     operator_id: String,
 }
 
+/// 만들기 문지기(`gate`)만 돌려 거절 코드를 돌려준다 — 값·글은 만들지 않는다. DB 시험이 HTTP·인증 없이 R2 C3(회차 임대로
+/// 비밀 만들기·회전 거절)을 보려고 쓴다.
+#[doc(hidden)]
+pub async fn gate_denial(
+    st: &AgentSecretCreateState,
+    agent_id: &str,
+    operator_id: &str,
+    lease_id: &str,
+    token: &str,
+    rotate: bool,
+) -> sqlx::Result<Option<&'static str>> {
+    let who = Who {
+        agent_id: agent_id.to_owned(),
+        operator_id: operator_id.to_owned(),
+    };
+    let action = if rotate {
+        Action::Rotate
+    } else {
+        Action::Create
+    };
+    Ok(gate(st, &who, lease_id, token, action)
+        .await?
+        .err()
+        .map(|d| d.code()))
+}
+
 /// TS `gate`. 거절은 감사 한 줄(`secret.<action>.denied`)을 남긴다.
 async fn gate(
     st: &AgentSecretCreateState,
@@ -843,6 +872,9 @@ async fn gate(
     // 누름 줄은 cause_kind 가 이미 `ui_action` 이라 아래 cause_by_owner 도 거짓이다 — 거절 이름을 따로 붙여 둔다(조건 2′).
     if lease.cause_ui_action {
         return Ok(deny(CreateDenial::UiActionNotAuthority, Some(&lease)).await);
+    }
+    if super::lease_read::is_bg_round(&st.write, &lease.id).await? {
+        return Ok(deny(CreateDenial::BgRoundNotAllowed, Some(&lease)).await);
     }
     if !cause_by_owner(&lease.cause()) {
         return Ok(deny(CreateDenial::CauseNotOwner, Some(&lease)).await);

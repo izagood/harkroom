@@ -2537,7 +2537,19 @@ async fn checks_early(
     let g = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or_default();
     let now = super::merge_approval_peek::db_now(pool).await?;
     let lease = super::lease_read::read_lease(pool, g("leaseId"), g("token"), &now).await?;
-    let Some(code) = early_denial(lease.as_ref(), agent, operator, g("repo")) else {
+    // R2 C3 — 정리 회차 임대로는 머지를 열지 않는다(카드로도 풀지 않는다: denialId 없이 닫는다).
+    let bg_round = match lease.as_ref() {
+        Some(l) if l.agent_id == agent && l.operator_id.as_deref() == Some(operator) => {
+            super::lease_read::is_bg_round(pool, &l.id).await?
+        }
+        _ => false,
+    };
+    let early = if bg_round {
+        Some("bg_round_not_allowed")
+    } else {
+        early_denial(lease.as_ref(), agent, operator, g("repo"))
+    };
+    let Some(code) = early else {
         return match lease.as_ref() {
             Some(l) if allow && !l.expired && !l.ended => {
                 checks_allow(
