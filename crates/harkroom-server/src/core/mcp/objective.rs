@@ -57,14 +57,16 @@ pub fn arg(args: &Value) -> Option<Option<Objective>> {
     }
 }
 
-/// `done` 을 막는 것 — `$1` 스레드, `$2` 에이전트. 한 줄: 내 열린 작업 아래 안 끝난 작업이 있는가 · 내가 넘긴 열린 위임이 있는가 ·
+/// `done` 을 막는 것 — `$1` 스레드, `$2` 에이전트. 한 줄: 내 열린 작업 아래 안 끝난 작업이 있는가 · 내가 넘긴 열린 위임이 있는가
+/// (이 스레드에서 넘겼거나 이 스레드로 보고하기로 한 것, P4) ·
 /// 내가 관리자인 이 스레드 계획의 안 끝난 단계 수.
 pub const OPEN_UNDER_SQL: &str = "select \
        exists (select 1 from work w join work c on (c.parent_id = w.id or c.root_id = w.id) and c.id <> w.id \
                 where w.thread_root_id = $1::uuid and w.assignee_account_id = $2::uuid \
                   and w.closed_at is null and c.closed_at is null), \
        exists (select 1 from team_delegation sd join team_delegation_item si on si.delegation_id = sd.id \
-                where sd.lead_account_id = $2::uuid and sd.thread_root_id = $1::uuid \
+                where sd.lead_account_id = $2::uuid \
+                  and (sd.thread_root_id = $1::uuid or sd.report_to_root_id = $1::uuid) \
                   and si.outcome is null and si.delegate_account_id <> sd.lead_account_id), \
        coalesce((select count(*) from thread_plan p \
                    cross join lateral jsonb_array_elements( \

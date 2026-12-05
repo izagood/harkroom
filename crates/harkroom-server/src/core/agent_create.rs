@@ -535,6 +535,7 @@ async fn patch_native(
     write: &PgPool,
     parts: &axum::http::request::Parts,
     me: &crate::auth::Account,
+    human_session: bool,
     id: &str,
     m: &Map<String, Value>,
 ) -> Response {
@@ -797,14 +798,22 @@ async fn patch_native(
     let ip = crate::writes_settings::ip_of(parts, &st.trust);
     let defn = definition_changed(&b, &a);
     if !defn.is_empty() {
-        let n = match sqlx::query(
-            "update secret_grant set suspended_at = now(), suspend_reason = $2 where agent_id = $1::uuid and suspended_at is null",
-        )
-        .bind(id)
-        .bind("definition_changed")
-        .execute(write)
-        .await
-        {
+        // K3 — 비밀 주인이 사람 세션으로 자기 에이전트를 고치면 「키 넣기」 부여는 남긴다. 남(관리자 등)이 고치거나
+        // 주인 칸이 바뀌면 지금처럼 전부 정지한다. 스위치가 꺼져 있으면 옛 규칙이다.
+        use super::exec_key_guard as guard;
+        let q = if guard::keeps_entered(guard::enabled(), human_session, &defn) {
+            sqlx::query(guard::SUSPEND_KEEP_ENTERED_SQL)
+                .bind(id)
+                .bind("definition_changed")
+                .bind(&me.id)
+        } else {
+            sqlx::query(
+                "update secret_grant set suspended_at = now(), suspend_reason = $2 where agent_id = $1::uuid and suspended_at is null",
+            )
+            .bind(id)
+            .bind("definition_changed")
+        };
+        let n = match q.execute(write).await {
             Ok(r) => r.rows_affected(),
             Err(e) => return crate::directory::internal(e),
         };
@@ -1015,7 +1024,8 @@ pub async fn patch(
             && (st.patch_rename || !m.contains_key("handle"))
             && (st.patch_disable || !m.contains_key("disabled"))
         {
-            return patch_native(&st, w, &parts, &me, &id, &m).await;
+            let human_session = me.kind == "human" && auth.via == Some(crate::auth::Via::Session);
+            return patch_native(&st, w, &parts, &me, human_session, &id, &m).await;
         }
     }
     let req = Request::from_parts(parts, axum::body::Body::from(bytes));

@@ -250,3 +250,27 @@ fn call_summary_reads_new_and_old_names() {
     );
     assert_eq!(call_report_to_of(&json!({"reportTo": null})), None);
 }
+
+/// 부름 재설계 P3 — 결말(옛·새 이름) 항목의 보고처를 읽고, 앵커와 같은 스레드면 버린다.
+#[test]
+fn call_report_to_reads_outcome_and_skips_own_anchor() {
+    for reason in ["delegation_done", "call_done"] {
+        let entry = json!({ "reason": reason, "delegation": {"callId": "d", "reportTo": {"channelId": "ct", "threadRootId": "rt"}} });
+        let t = build_mention_target(&entry, &json!({"id": "m", "channelId": "c"}), "anc", &[]);
+        let r = t.call_report_to().unwrap();
+        assert_eq!(
+            (r.channel_id.as_str(), r.thread_root_id.as_str()),
+            ("ct", "rt"),
+            "{reason}"
+        );
+        let t = build_mention_target(&entry, &json!({"id": "m", "channelId": "c"}), "rt", &[]);
+        assert_eq!(t.call_report_to(), None, "앵커가 보고처면 없다");
+    }
+    let wake = json!({ "reason": "wake", "delegation": {"reportTo": {"channelId": "ct", "threadRootId": "rt"}} });
+    let t = build_mention_target(&wake, &json!({"id": "m"}), "anc", &[]);
+    assert_eq!(
+        t.call_report_to(),
+        None,
+        "결말 사유가 아니면 요약을 싣지 않는다"
+    );
+}

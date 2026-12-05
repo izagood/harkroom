@@ -43,9 +43,10 @@ pub struct AfterData {
     pub last_said: Option<String>,
 }
 
-/// 보고처 약속 소유본(깨움 턴만) — **그 멘션의** 깨움 줄에서만 짓는다(`mention_inputs::report_promise`).
+/// 보고처 약속 소유본(예약 깨움 턴·보고처 있는 부름 결말 턴) — **그 멘션의** 깨움 줄에서만 짓는다(`mention_inputs::report_promise`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnedPromise {
+    pub kind: crate::turn_report::PromiseKind,
     pub report_to: crate::mention_scheduler::WakeReportTo,
     pub base_seq: i64,
     pub scheduled_turn_id: Option<String>,
@@ -89,6 +90,7 @@ impl OwnedAfterInputs {
                 .promise
                 .as_ref()
                 .map(|p| crate::turn_attempt_fold::PromiseInputs {
+                    kind: p.kind,
                     report_to: &p.report_to,
                     base_seq: p.base_seq,
                     scheduled_turn_id: p.scheduled_turn_id.as_deref(),

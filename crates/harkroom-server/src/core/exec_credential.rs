@@ -315,19 +315,39 @@ pub const ALLOW_MARK_SQL: &str = concat!(
 /// 풀 줄은 **그 오퍼레이터의 주인만**, **그 에이전트가 배정된 기기의 것만** 넣는다 — 풀 줄은 오퍼레이터가 올린 이름으로도
 /// 서므로(`operator_pools`), 줄이 있다는 것만으로는 기기 주인이 그 풀을 남의 에이전트에 내놓았다는 뜻이 아니다. 배정 안 된
 /// 기기의 풀은 넣어도 턴마다 막힌다. 키·로컬 줄은 에이전트 주인이면 넣는다.
-pub const ALLOW_ADD_SQL: &str = concat!(
-    "insert into agent_exec_credential (agent_id, credential_id, added_by, position) \
+macro_rules! allow_add {
+    ($extra:expr) => {
+        concat!(
+            "insert into agent_exec_credential (agent_id, credential_id, added_by, position) \
          select $2::uuid, c.id, $1::uuid, \
                 coalesce((select max(p.position) + 1 from agent_exec_credential p where p.agent_id = $2::uuid), 0) \
            from exec_credential c where c.id = $3::uuid \
             and (c.kind <> 'pool' or (exists (select 1 from operator o \
                   where o.id = c.operator_id and o.owner_account_id = $1::uuid) and ",
-    pool_on_assigned_device!("$2::uuid"),
-    ")) and ",
-    owns_agent!(),
-    " on conflict (agent_id, credential_id) do update set added_at = agent_exec_credential.added_at \
+            pool_on_assigned_device!("$2::uuid"),
+            ")) and ",
+            $extra,
+            owns_agent!(),
+            " on conflict (agent_id, credential_id) do update set added_at = agent_exec_credential.added_at \
          returning 1"
-);
+        )
+    };
+}
+pub const ALLOW_ADD_SQL: &str = allow_add!("");
+
+/// K3 — [`ALLOW_ADD_SQL`] 에 「키 넣기」 줄은 **그 비밀의 주인만** 넣는다는 조건을 더한 것. `exec_key_guard` 가 켜져 있을 때
+/// 쓴다([`allow_add_sql`]). 남의 「키 넣기」 줄을 내 목록에 넣으면 그 줄의 주인이 빼도 키가 지워지지 않는다.
+pub const ALLOW_ADD_GUARDED_SQL: &str =
+    allow_add!(concat!(super::exec_key_guard::add_owner_only!(), " and "));
+
+/// 지금 쓸 넣기 문장 — 바인드 순서는 둘이 같다.
+pub fn allow_add_sql() -> &'static str {
+    if super::exec_key_guard::enabled() {
+        ALLOW_ADD_GUARDED_SQL
+    } else {
+        ALLOW_ADD_SQL
+    }
+}
 
 /// 넣기 앞 ① — 그 에이전트의 허용 목록 쓰기를 줄 세운다(tx 끝까지). 첫 넣기 둘이 겹쳐 기본 줄이 둘 서려는 틈을 막는다.
 pub const ALLOW_LOCK_SQL: &str =
@@ -635,7 +655,7 @@ pub async fn allow_add(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
-    let hit = sqlx::query_scalar::<_, i32>(ALLOW_ADD_SQL)
+    let hit = sqlx::query_scalar::<_, i32>(allow_add_sql())
         .bind(actor)
         .bind(agent_id)
         .bind(credential_id)
@@ -842,6 +862,10 @@ mod tests {
         }
         // 넣는 줄은 맨 뒤에 선다.
         assert!(ALLOW_ADD_SQL.contains("max(p.position) + 1"));
+        // K3 — 지킴 문장은 조건 하나만 더한 같은 문장이다(바인드 순서 같음).
+        let extra = concat!(crate::core::exec_key_guard::add_owner_only!(), " and ");
+        assert_eq!(ALLOW_ADD_GUARDED_SQL.replace(extra, ""), ALLOW_ADD_SQL);
+        assert!(ALLOW_ADD_GUARDED_SQL.contains(crate::core::exec_key_guard::ADD_OWNER_ONLY));
     }
 
     /// 넣은 뒤에는 기본 줄이 있다 — 미설정 에이전트의 첫 넣기만 로컬 줄을 같이 넣고, 기본은 없을 때만 맨 앞 줄에 세운다.

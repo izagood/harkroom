@@ -89,7 +89,8 @@ const REVOKE_OLD_SQL: &str = "update secret_version set sealed = null, revoked_a
      where secret_id = $1::uuid and version < $2 and revoked_at is null";
 const TOUCH_SQL: &str = "update secret set updated_at = now() where id = $1::uuid";
 /// TS `GET /secrets` — `SECRET_COLS` + 지금 판의 kid(`split_part(sealed, '.', 2)`). 값 자체는 고르지 않는다. admin 은 모두, 아니면 내 것.
-const LIST_SQL: &str = "select json_build_object(\
+/// `execEntered` 는 실행 줄의 「키 넣기」로 만든 비밀의 표지다(230). `pub` 은 DB 시험(`tests/exec_key_enter.rs`)이 같은 문장을 돌리려는 것이다.
+pub const LIST_SQL: &str = "select json_build_object(\
        'id', s.id, 'name', s.name, 'kind', s.kind, 'filename', s.filename, 'description', s.description, \
        'ownerAccountId', s.owner_account_id, \
        'expiresAt', to_char(s.expires_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), \
@@ -98,7 +99,8 @@ const LIST_SQL: &str = "select json_build_object(\
        'version', v.version, 'sizeBytes', v.size_bytes, \
        'grantCount', (select count(*)::int from secret_grant g where g.secret_id = s.id), \
        'createdByAgentId', s.created_by_agent_id, 'createdCauseMessageId', s.created_cause_message_id, \
-       'valueSetByAgentId', (select a.id from account a where a.id = v.created_by and a.kind = 'agent'))::text, \
+       'valueSetByAgentId', (select a.id from account a where a.id = v.created_by and a.kind = 'agent'), \
+       'execEntered', s.exec_entered)::text, \
        v.sealed_kid \
      from secret s left join lateral ( \
        select version, size_bytes, created_by, split_part(sealed, '.', 2) as sealed_kid from secret_version \

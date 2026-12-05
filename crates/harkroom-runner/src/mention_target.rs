@@ -10,7 +10,7 @@
 use serde_json::Value;
 
 use crate::mention_scheduler::{
-    AskAnsweredWake, WakeTarget, ask_answered_wake, ask_closed_note, wake_target,
+    AskAnsweredWake, WakeReportTo, WakeTarget, ask_answered_wake, ask_closed_note, wake_target,
 };
 
 /// 델타 대신 실리는 깨움 사유(정본 `MentionTarget['wake']` — 세 사유가 같은 자리를 쓴다).
@@ -116,6 +116,16 @@ impl MentionTarget {
     pub fn scheduled_wake(&self) -> bool {
         matches!(self.wake, Some(TargetWake::Scheduled(_)))
     }
+
+    /// 부름 결말(`delegation_done`·`call_done`)로 깬 턴의 보고처 — 결말 요약의 `reportTo` 가 있고 그 스레드가 **이 앵커와 다를
+    /// 때만**(같은 스레드면 이 턴의 답이 곧 보고다). 부름 재설계 P3 의 안전줄·「보고하기로 했다」 줄이 읽는다.
+    pub fn call_report_to(&self) -> Option<WakeReportTo> {
+        let (channel_id, thread_root_id) = call_report_to_of(self.delegation.as_ref()?)?;
+        (thread_root_id != self.thread_root_id).then(|| WakeReportTo {
+            channel_id: channel_id.to_string(),
+            thread_root_id: thread_root_id.to_string(),
+        })
+    }
 }
 
 fn present(v: Option<&Value>) -> Option<Value> {
@@ -202,7 +212,7 @@ pub fn call_id_of(summary: &Value) -> Option<&str> {
     })
 }
 
-/// 부름 결말 요약의 보고처(`reportTo: {channelId, threadRootId}`) — 둘 다 있어야 `Some`. 쓰임은 러너 안전줄(P3).
+/// 부름 결말 요약의 보고처(`reportTo: {channelId, threadRootId}`) — 둘 다 있어야 `Some`. 쓰임은 [`MentionTarget::call_report_to`].
 pub fn call_report_to_of(summary: &Value) -> Option<(&str, &str)> {
     let r = summary.get("reportTo")?;
     let ch = r
