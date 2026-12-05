@@ -250,9 +250,24 @@ pub fn on_start(state: &State, current: &str, instance: &str) -> StartVerdict {
     }))
 }
 
-/// `serve` 가 일을 시작하기 전에 부른다. `true` 면 되돌렸으니 끝내라(감독이 이전 판으로 다시 띄운다).
+/// `serve` 가 **소켓 자리를 쥔 뒤**, 일을 시작하기 전에 부른다. `true` 면 되돌렸으니 자리를 놓고 끝내라.
+///
+/// 자리를 못 잡은 프로세스(occupied)는 이 함수를 부르지 않는다 — 곧 끝나는 프로세스를 「시작」으로 세면 멀쩡한 새 판을
+/// 되돌리고 건너뛰게 된다. 꺼져 있으면(`Mode::Off`) 상태 파일을 읽지도 쓰지도 않는다.
 #[cfg(unix)]
-pub fn check_start(exe: &Path, runner: Option<&Path>, instance: &str, log: &dyn Fn(&str)) -> bool {
+pub fn rolled_back_on_start(mode: Mode, root: &str, log: &dyn Fn(&str)) -> bool {
+    if matches!(mode, Mode::Off(_)) {
+        return false;
+    }
+    let Ok((exe, runner)) = update::self_paths() else {
+        return false;
+    };
+    check_start(&exe, runner.as_deref(), &instance_key(root), log)
+}
+
+/// 뜰 때의 세기·되돌림. `true` 면 되돌렸다(감독이 이전 판으로 다시 띄운다). `rolled_back_on_start` 로만 부른다.
+#[cfg(unix)]
+fn check_start(exe: &Path, runner: Option<&Path>, instance: &str, log: &dyn Fn(&str)) -> bool {
     let state = read_state(exe);
     match on_start(&state, update::current_version(), instance) {
         StartVerdict::Go(None) => false,
@@ -273,6 +288,7 @@ pub fn check_start(exe: &Path, runner: Option<&Path>, instance: &str, log: &dyn 
             match done {
                 Ok(()) => {
                     let _ = write_state(exe, &next);
+                    update::note_version(exe, &pending.from);
                     log(&format!(
                         "자동 업데이트: {} 이 {MAX_STARTS}번 뜨고도 {}분을 버티지 못했다 — {} 으로 되돌렸다. 이 판은 건너뛴다",
                         pending.to,

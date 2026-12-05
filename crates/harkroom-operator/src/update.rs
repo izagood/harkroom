@@ -410,15 +410,61 @@ pub fn install_all(
             failure = Some("새 바이너리의 자기 점검 실패".to_string());
         }
         if let Some(why) = failure {
-            for (i, s) in swaps.iter().enumerate().take(swapped) {
-                restore(i, s).map_err(|e| format!("{why}, 되돌림도 실패: {e}"))?;
-            }
-            return Err(format!("{why} — 이전 판으로 되돌렸다"));
+            // 하나가 안 되돌려져도 나머지는 끝까지 되돌린다 — 못 되돌린 것은 이름과 함께 모아 낸다.
+            let failed: Vec<String> = swaps
+                .iter()
+                .enumerate()
+                .take(swapped)
+                .filter_map(|(i, s)| {
+                    restore(i, s)
+                        .err()
+                        .map(|e| format!("{}: {e}", base_name(s.exe).unwrap_or("?")))
+                })
+                .collect();
+            return Err(if failed.is_empty() {
+                format!("{why} — 이전 판으로 되돌렸다")
+            } else {
+                format!("{why}, 되돌림도 실패({})", failed.join("; "))
+            });
         }
         Ok(prevs)
     })();
     let _ = std::fs::remove_dir_all(&stage);
     result
+}
+
+/// 묶음의 판 표지(`<PREFIX>/VERSION`, `install.sh` 가 쓴다)를 디스크의 바이너리와 맞춘다. 실패해도 조용히 넘어간다.
+///
+/// `exe` 가 `<PREFIX>/bin/` 아래이고 표지가 **이미 보통 파일로 있을 때만** 고친다(새로 만들지 않고, 링크는 따라가지
+/// 않는다). 적는 것은 `a.b.c` 꼴로 읽히는 판뿐이다. 옆에 새로 만들어 쓰고 rename 한다.
+#[cfg(unix)]
+pub fn note_version(exe: &Path, version: &str) {
+    use std::os::unix::fs::OpenOptionsExt;
+    if parse_version(version).is_none() {
+        return;
+    }
+    let Some(prefix) = exe
+        .parent()
+        .filter(|d| d.file_name().is_some_and(|n| n == "bin"))
+        .and_then(Path::parent)
+    else {
+        return;
+    };
+    let marker = prefix.join("VERSION");
+    if !std::fs::symlink_metadata(&marker).is_ok_and(|m| m.file_type().is_file()) {
+        return;
+    }
+    let tmp = prefix.join(format!(".VERSION.{}", std::process::id()));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(format!("{version}\n").as_bytes()))
+        .and_then(|_| std::fs::rename(&tmp, &marker));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 /// `exe` 를 보관본(`.prev`)으로 되돌린다 — 새 판이 뜨자마자 죽기를 되풀이할 때 `auto_update` 가 쓴다.
@@ -620,7 +666,9 @@ pub fn apply(
         (None, None) => {}
         _ => return Err("러너 자리와 받은 러너 파일이 짝이 맞지 않는다".into()),
     }
-    install_all(&swaps, &|p| version_self_check(p, version)).map(|mut v| v.remove(0))
+    let prev = install_all(&swaps, &|p| version_self_check(p, version)).map(|mut v| v.remove(0))?;
+    note_version(exe, version);
+    Ok(prev)
 }
 
 fn run(args: &UpdateArgs) -> Result<String, String> {
@@ -1089,6 +1137,19 @@ mod tests {
         assert!(e.contains("되돌렸다"), "{e}");
         assert_eq!(std::fs::read(&op).unwrap(), b"old-op");
         assert_eq!(std::fs::read(&run).unwrap(), b"old-run");
+        // 하나를 못 되돌려도 나머지는 되돌리고, 못 되돌린 것을 이름으로 알린다.
+        let lost = d.join("op.prev");
+        let e = run_all(&swaps(b"new-op", b"new-run"), &|_| {
+            let _ = std::fs::remove_file(&lost);
+            false
+        })
+        .unwrap_err();
+        assert!(e.contains("되돌림도 실패(op:"), "{e}");
+        assert!(!e.contains(RUNNER_FILE), "{e}");
+        assert_eq!(std::fs::read(&op).unwrap(), b"new-op");
+        assert_eq!(std::fs::read(&run).unwrap(), b"old-run");
+        std::fs::write(&op, b"old-op").unwrap();
+        std::fs::write(&lost, b"old-op").unwrap();
         // 한 파일이라도 목록과 다르면 아무것도 건드리지 않는다.
         std::fs::remove_file(d.join("op.prev")).unwrap();
         assert!(run_all(&swaps(b"new-op", b"evil"), &|_| true).is_err());
@@ -1128,6 +1189,35 @@ mod tests {
         assert!(run_all(&v, &|_| true).is_err());
         assert_eq!(std::fs::read(&far).unwrap(), b"old");
         let _ = std::fs::remove_dir_all(far.parent().unwrap());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn version_marker_follows_the_binary() {
+        let d = tmp("marker");
+        let bin = d.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("op");
+        let marker = d.join("VERSION");
+        // 표지가 없으면 만들지 않는다.
+        note_version(&exe, "1.2.4");
+        assert!(!marker.exists());
+        std::fs::write(&marker, "1.2.3\n").unwrap();
+        note_version(&exe, "1.2.4");
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "1.2.4\n");
+        // 판 꼴이 아니면 적지 않는다. `bin/` 아래가 아니면 건드리지 않는다.
+        note_version(&exe, "../x");
+        note_version(&d.join("op"), "9.9.9");
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "1.2.4\n");
+        // 링크는 따라가지 않는다.
+        let target = d.join("elsewhere");
+        std::fs::write(&target, "keep").unwrap();
+        std::fs::remove_file(&marker).unwrap();
+        std::os::unix::fs::symlink(&target, &marker).unwrap();
+        note_version(&exe, "1.2.5");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 3);
         let _ = std::fs::remove_dir_all(&d);
     }
 
