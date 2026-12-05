@@ -54,7 +54,8 @@ macro_rules! iso {
 }
 
 /// TS `SECRET_COLS`·`SECRET_FROM` 그대로 — 지금 판은 version·size·created_by 만(sealed 는 고르지 않는다).
-pub(crate) const SECRET_SQL: &str = concat!(
+/// `execEntered` 는 실행 줄의 「키 넣기」로 만든 비밀의 표지다(230) — 화면이 「실행 줄에서 만듦」을 가려 그린다.
+pub const SECRET_SQL: &str = concat!(
     "select json_build_object(",
     "'id', s.id, 'name', s.name, 'kind', s.kind, 'filename', s.filename, 'description', s.description, ",
     "'ownerAccountId', s.owner_account_id, ",
@@ -67,7 +68,8 @@ pub(crate) const SECRET_SQL: &str = concat!(
     ", 'version', v.version, 'sizeBytes', v.size_bytes, ",
     "'grantCount', (select count(*)::int from secret_grant g where g.secret_id = s.id), ",
     "'createdByAgentId', s.created_by_agent_id, 'createdCauseMessageId', s.created_cause_message_id, ",
-    "'valueSetByAgentId', (select a.id from account a where a.id = v.created_by and a.kind = 'agent')",
+    "'valueSetByAgentId', (select a.id from account a where a.id = v.created_by and a.kind = 'agent'), ",
+    "'execEntered', s.exec_entered",
     ")::text, s.owner_account_id::text, s.name ",
     "from secret s left join lateral (",
     "select version, size_bytes, created_by from secret_version ",
@@ -387,6 +389,14 @@ mod tests {
         assert_eq!(access_limit(Some("limit=Infinity")), 500.0);
         assert_eq!(access_limit(Some("limit=3&limit=4")), 100.0);
         assert_eq!(access_limit(Some("x=1")), 100.0);
+    }
+
+    /// 한 줄 읽기와 목록이 같은 표지 칸을 싣는다 — 한쪽만 빠지면 화면이 목록과 상세에서 다르게 그린다.
+    #[test]
+    fn both_shapes_carry_the_exec_entered_mark() {
+        for q in [SECRET_SQL, crate::core::secret_writes::LIST_SQL] {
+            assert!(q.contains("'execEntered', s.exec_entered"), "{q}");
+        }
     }
 
     #[test]
