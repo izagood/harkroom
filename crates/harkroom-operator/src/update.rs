@@ -179,7 +179,13 @@ pub fn platform_key(os: &str, arch: &str) -> String {
     format!("{os}-{arch}")
 }
 
-pub fn pick_file<'a>(
+/// 이 플랫폼의 오퍼레이터 파일.
+pub fn pick_file<'a>(m: &'a Manifest, platform: &str) -> Result<&'a ManifestFile, String> {
+    pick_role(m, platform, ROLE_OPERATOR)
+}
+
+/// 이 플랫폼의 그 역할(`operator`·`runner`) 파일 — 꼭 하나여야 한다.
+pub fn pick_role<'a>(
     m: &'a Manifest,
     platform: &str,
     role: &str,
@@ -527,7 +533,7 @@ pub fn fetch_files(
     hop: HopFn<'_>,
 ) -> Result<Fetched, String> {
     let get = |role: &str| -> Result<(ManifestFile, Vec<u8>), String> {
-        let file = pick_file(manifest, platform, role)?;
+        let file = pick_role(manifest, platform, role)?;
         // 파일은 목록과 같은 릴리스(목록의 판)에서 받는다.
         let bytes = fetch_checked(
             &asset_url(Some(&manifest.version), &file.name),
@@ -539,7 +545,7 @@ pub fn fetch_files(
     };
     // 러너 줄이 없으면 오퍼레이터를 받기 전에 거절한다.
     if with_runner {
-        pick_file(manifest, platform, ROLE_RUNNER)
+        pick_role(manifest, platform, ROLE_RUNNER)
             .map_err(|e| format!("{e} — 오퍼레이터만 바꾸면 러너와 판이 어긋난다"))?;
     }
     Ok(Fetched {
@@ -720,12 +726,9 @@ mod tests {
     fn manifest_parses_and_rejects_path_escape() {
         let m = parse_manifest(manifest_json("op-linux").as_bytes()).unwrap();
         assert_eq!(m.version, "1.2.3");
-        assert_eq!(
-            pick_file(&m, "linux-x86_64", ROLE_OPERATOR).unwrap().name,
-            "op-linux"
-        );
-        assert!(pick_file(&m, "linux-aarch64", ROLE_OPERATOR).is_err());
-        assert!(pick_file(&m, "linux-x86_64", ROLE_RUNNER).is_err());
+        assert_eq!(pick_file(&m, "linux-x86_64").unwrap().name, "op-linux");
+        assert!(pick_file(&m, "linux-aarch64").is_err());
+        assert!(pick_role(&m, "linux-x86_64", ROLE_RUNNER).is_err());
         for bad in [
             "../op",
             "a/b",
@@ -919,12 +922,9 @@ mod tests {
         );
         let m = parse_manifest(two.as_bytes()).unwrap();
         // role 이 없는 줄은 오퍼레이터다. 같은 플랫폼의 두 역할은 서로 섞이지 않는다.
+        assert_eq!(pick_file(&m, "linux-x86_64").unwrap().name, "op");
         assert_eq!(
-            pick_file(&m, "linux-x86_64", ROLE_OPERATOR).unwrap().name,
-            "op"
-        );
-        assert_eq!(
-            pick_file(&m, "linux-x86_64", ROLE_RUNNER).unwrap().name,
+            pick_role(&m, "linux-x86_64", ROLE_RUNNER).unwrap().name,
             "run"
         );
         for bad in [r#""role":"shell""#, r#""role":7"#, r#""role":"""#] {
