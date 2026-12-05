@@ -10,6 +10,8 @@
  *   설정했는데 비었음 = 막힘(빨강 + 「배정 기기 로컬로 돌리기」 한 버튼 = 로컬 체크 + 기본).
  * - 못 쓰는 줄은 목록에서 빼지 않는다 — 「쓸 수 없음」으로 남긴다. 이 에이전트의 하네스로 못 쓰는 줄은 흐리게 + 까닭.
  * - 쓰기는 누를 때마다 바로 서버에 간다(저장 바와 따로다). 고칠 수 있는 사람은 그 에이전트의 소유자뿐이다.
+ * - 줄 상태(AG1, `GET …/lines`): 허용 줄마다 「기기: ✓ 쓸 수 있는 기기 ✕ 못 쓰는 기기」와 사람이 고정한 스레드 수를 그린다.
+ *   판정은 서버가 한다 — 화면은 까닭 코드를 문구로 옮길 뿐이다. 답이 없으면(옛 서버·주인 아님·실패) 그 칸만 빠진다.
  * - 풀 줄 이름 바꾸기(N14e, 서버 s308 ①): 그 오퍼레이터의 **주인**에게만 연필이 선다. `poolName` 은 관리자에게도
  *   오므로 그것으로 가르지 않고 `GET /operators` 의 `ownerAccountId` 로 가른다(관리자는 서버가 403). 편집은 Operators
  *   이름 바꾸기와 같은 인라인 꼴이다 — Enter·칸 밖 = 저장, Esc = 취소, 비우면 그대로. 이름은 글자로만 그린다.
@@ -17,14 +19,20 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
-import { ApiError, type ExecCredentialRow, type ExecKeyLinkRow } from '../../lib/api';
+import { ApiError, type ExecCredentialRow, type ExecKeyLinkRow, type ExecLineStatus } from '../../lib/api';
+import { operatorNameOf } from '../../lib/operatorName';
 import { useT } from '../../i18n/useT';
 
 const KEY_HARNESSES = ['claude-code', 'codex', 'opencode', 'kilo', 'pi', 'omp'] as const;
 const KINDS = ['key', 'pool', 'local'] as const;
 type Kind = (typeof KINDS)[number];
 
-type Loaded = { all: ExecCredentialRow[]; allowed: ExecCredentialRow[]; configured: boolean; myOperators: ReadonlySet<string> };
+type Loaded = {
+  all: ExecCredentialRow[]; allowed: ExecCredentialRow[]; configured: boolean; myOperators: ReadonlySet<string>;
+  /** 줄 상태(AG1) — 줄 id → 기기별 판정. 옛 서버·읽을 수 없는 사람·읽기 실패면 null 이고 그 칸은 그리지 않는다. */
+  lines: ReadonlyMap<string, ExecLineStatus> | null;
+  opNames: ReadonlyMap<string, string>;
+};
 
 /** 서버의 이름 규칙(`label(n, 64)`)과 같은 길이 — 앞뒤 공백은 서버도 깎는다. */
 const CRED_NAME_MAX = 64;
@@ -102,13 +110,19 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
     try {
       const api = getController().api;
       // 오퍼레이터 목록은 연필을 세울지 정하는 데만 쓴다 — 못 읽으면 연필만 빠지고 자격 칸은 그대로 선다.
-      const [all, mine, ops] = await Promise.all([
+      // 줄 상태는 곁들이는 칸이다 — 못 읽어도(옛 서버·주인이 아님·실패) 자격 칸은 그대로 선다.
+      const readLines = async () => { try { return await api.agentExecLines(agentId); } catch { return null; } };
+      const [all, mine, ops, status] = await Promise.all([
         api.execCredentials(),
         api.agentExecCredentials(agentId),
         api.operators().catch(() => []),
+        readLines(),
       ]);
       const myOperators = new Set(myId ? ops.filter((o) => o.ownerAccountId === myId).map((o) => o.id) : []);
-      setData({ all, allowed: mine.credentials, configured: mine.configured, myOperators });
+      const opNames = new Map<string, string>();
+      for (const o of ops) { const n = operatorNameOf(o); if (n) opNames.set(o.id, n); }
+      const lines = status ? new Map(status.lines.map((l) => [l.id, l])) : null;
+      setData({ all, allowed: mine.credentials, configured: mine.configured, myOperators, lines, opNames });
     } catch {
       setData('error');
     }
@@ -131,6 +145,25 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   };
 
   const kindLabel = (k: Kind) => (k === 'key' ? t('execCred.kind.key') : k === 'pool' ? t('execCred.kind.pool') : t('execCred.kind.local'));
+  /** 서버의 까닭 코드 → 문구. 모르는 코드(새 서버가 더한 것)는 뭉뚱그려 적는다 — 코드를 그대로 보이지 않는다. */
+  const whyText = (why: string | undefined): string => {
+    switch (why) {
+      case 'device_unusable': return t('execCred.why.deviceUnusable');
+      case 'harness_mismatch': return t('execCred.why.harnessMismatch');
+      case 'other_device': return t('execCred.why.otherDevice');
+      case 'not_owner_added': return t('execCred.why.notOwnerAdded');
+      case 'no_key': return t('execCred.why.noKey');
+      case 'secret_expired': return t('execCred.why.secretExpired');
+      case 'owner_inactive': return t('execCred.why.ownerInactive');
+      case 'no_value': return t('execCred.why.noValue');
+      case 'not_own_agent': return t('execCred.why.notOwnAgent');
+      case 'not_granted': return t('execCred.why.notGranted');
+      case 'grant_other_device': return t('execCred.why.grantOtherDevice');
+      case 'grant_suspended': return t('execCred.why.grantSuspended');
+      case 'device_not_allowed': return t('execCred.why.deviceNotAllowed');
+      default: return t('execCred.why.other');
+    }
+  };
   const groupLabel = (k: Kind) => (k === 'key' ? t('execCred.group.key') : k === 'pool' ? t('execCred.group.pool') : t('execCred.group.local'));
 
   return (
@@ -242,6 +275,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                   // 옛 서버에는 순서가 없다 — 첫 줄이라고 기본이 아니다. 서버가 기본이라 한 줄만 기본이다.
                   const isDefault = canOrder ? first : row.isDefault === true;
                   const inUse = !laneWins && isDefault && row.usable && fits;
+                  const status = data.lines?.get(row.id);
                   return (
                     <li key={row.id} data-testid={`exec-credential-${row.id}`} data-now={inUse ? 'true' : 'false'}
                       className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${inUse ? 'border-accent bg-accent-surface' : !row.usable ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>
@@ -262,6 +296,33 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                         {!fits && (
                           <div data-testid={`exec-credential-reason-${row.id}`} className="text-meta text-fg-muted">
                             {t('execCred.harnessMismatch', { harness })}
+                          </div>
+                        )}
+                        {/* 줄 상태(AG1) — 이 줄을 어느 기기에서 쓸 수 있나. 판정·까닭은 서버 답 그대로다. 기기 이름은 글자로만 그린다. */}
+                        {status && status.devices.length > 0 && (
+                          <div data-testid={`exec-credential-devices-${row.id}`} className="flex flex-wrap items-baseline gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">
+                            <span>{t('execCred.devices')}</span>
+                            {status.devices.map((d) => {
+                              const device = data.opNames.get(d.operatorId) ?? t('execCred.device.unknown');
+                              const say = d.usable ? t('execCred.device.ok', { name: device }) : t('execCred.device.no', { name: device, why: whyText(d.why) });
+                              return (
+                                <span key={d.operatorId} data-usable={d.usable ? 'true' : 'false'} title={say} className={d.usable ? '' : 'text-fg-subtle'}>
+                                  <span aria-hidden>{d.usable ? '✓' : '✕'} {device}</span>
+                                  <span className="sr-only">{say}</span>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                        {/* 어느 기기에서도 못 쓰는 줄은 까닭을 줄로 적는다 — 칩의 title 만으로는 왜 막혔는지 읽히지 않는다. */}
+                        {status && status.devices.length > 0 && status.devices.every((d) => !d.usable) && (
+                          <div data-testid={`exec-credential-why-${row.id}`} className="text-meta text-danger">
+                            {whyText(status.devices[0]?.why)}
+                          </div>
+                        )}
+                        {status && status.humanPins > 0 && (
+                          <div data-testid={`exec-credential-pins-${row.id}`} className="text-meta text-fg-muted">
+                            {t('execCred.humanPins', { n: status.humanPins })}
                           </div>
                         )}
                       </div>

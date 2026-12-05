@@ -14,6 +14,7 @@
   "GET /channels/:p/threads/:p/agent-credentials": "0.5.143",
   "GET /channels/:p/threads/:p/agent-credentials/:p/options": "0.5.143",
   "GET /exec/agents/:p/credentials": "0.5.143",
+  "GET /exec/agents/:p/lines": "0.5.317",
   "GET /exec/credentials": "0.5.143",
   "GET /exec/key-links": "0.5.143",
   "GET /inbox/today/open": "0.4.445",

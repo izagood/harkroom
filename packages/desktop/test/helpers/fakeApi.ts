@@ -118,6 +118,8 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     execKeyLinks: vi.fn(async () => []),
     createExecKeyCredential: vi.fn(async () => ({ id: 'new' })),
     agentExecCredentials: vi.fn(async () => { throw new Error('no exec credentials'); }),
+    // 줄 상태(AG1) — 기본은 「길이 없는 서버」다.
+    agentExecLines: vi.fn(async () => null),
     allowAgentExecCredential: vi.fn(async () => undefined),
     disallowAgentExecCredential: vi.fn(async () => undefined),
     setAgentExecCredentialDefault: vi.fn(async () => undefined),

@@ -12,7 +12,8 @@ function Chips({ agents }: { agents: { id: string; handle: string }[] }) {
   const { rows, reload } = useThreadCredentialRows('c1', 'r1', 0);
   return <ThreadCredentialChips channelId="c1" rootId="r1" agents={agents} rows={rows} onChanged={reload} />;
 }
-import type { ExecCredentialRow } from '../src/lib/api';
+import type { OperatorView } from '@harkroom/shared';
+import type { ExecCredentialRow, ExecLinesView } from '../src/lib/api';
 import { systemText } from '../src/lib/systemText';
 import { systemLineShape } from '../src/lib/systemLine';
 import { translator } from '../src/i18n';
@@ -50,6 +51,62 @@ describe('AgentExecCredentials', () => {
     expect((screen.getByTestId('exec-credential-add-router key') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByTestId('exec-credential-add-team key'));
     await waitFor(() => expect(api.allowAgentExecCredential).toHaveBeenCalledWith('a1', 'team key'));
+  });
+
+  it('줄 상태 답이 오면 줄마다 기기 칩·못 쓰는 까닭·고정 스레드 수를 그린다', async () => {
+    const api = fakeApi({
+      execCredentials: vi.fn(async () => [cred('team key', 'key'), cred('pool a', 'pool', { operatorId: 'op-1' }), LOCAL]),
+      agentExecCredentials: vi.fn(async () => ({
+        configured: true,
+        credentials: [cred('team key', 'key', { position: 0 }), cred('pool a', 'pool', { operatorId: 'op-1', position: 1 })],
+      })),
+      operators: vi.fn(async () => [
+        { id: 'op-1', name: 'mac-a', label: null, ownerAccountId: 'u1', online: true },
+        { id: 'op-2', name: 'linux-b', label: null, ownerAccountId: 'u2', online: true },
+      ] as unknown as OperatorView[]),
+      agentExecLines: vi.fn(async (): Promise<ExecLinesView> => ({
+        configured: true, harness: 'claude-code', deviceGate: true,
+        lines: [
+          { id: 'team key', kind: 'key', position: 0, isDefault: true, humanPins: 2, grant: { scope: 'none', suspendReason: null },
+            devices: [{ operatorId: 'op-1', usable: false, why: 'not_granted' }, { operatorId: 'op-2', usable: false, why: 'not_granted' }] },
+          { id: 'pool a', kind: 'pool', position: 1, isDefault: false, humanPins: 0,
+            devices: [{ operatorId: 'op-1', usable: true }, { operatorId: 'op-2', usable: false, why: 'other_device' }] },
+        ],
+        devices: [],
+      })),
+    });
+    setController(new Controller(api));
+    render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit />);
+    const pool = await screen.findByTestId('exec-credential-devices-pool a');
+    expect(api.agentExecLines).toHaveBeenCalledWith('a1');
+    const chips = [...pool.querySelectorAll('[data-usable]')];
+    expect(chips.map((c) => c.getAttribute('data-usable'))).toEqual(['true', 'false']);
+    expect(chips[0]!.textContent).toContain('mac-a');
+    // 못 쓰는 기기의 까닭은 코드가 아니라 문구다.
+    expect(chips[1]!.getAttribute('title')).toBe('linux-b에서 못 쓴다 — 다른 기기의 구독 풀이다');
+    // 한 기기에서라도 쓸 수 있으면 까닭 줄은 서지 않는다.
+    expect(screen.queryByTestId('exec-credential-why-pool a')).toBeNull();
+    expect(screen.queryByTestId('exec-credential-pins-pool a')).toBeNull();
+    // 어느 기기에서도 못 쓰는 줄은 까닭을 줄로 적는다.
+    expect(screen.getByTestId('exec-credential-why-team key').textContent).toBe('키가 이 에이전트에게 주어지지 않았다');
+    expect(screen.getByTestId('exec-credential-pins-team key').textContent).toBe('스레드 2곳에 고정됨');
+  });
+
+  it('줄 상태를 못 읽으면(옛 서버·실패) 기기 칸만 빠지고 목록은 그대로 선다', async () => {
+    for (const lines of [vi.fn(async () => null), vi.fn(async () => { throw new ApiError(403, 'forbidden', 'HTTP 403'); })]) {
+      const api = fakeApi({
+        execCredentials: vi.fn(async () => [cred('team key', 'key'), LOCAL]),
+        agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [cred('team key', 'key', { position: 0 })] })),
+        agentExecLines: lines,
+      });
+      setController(new Controller(api));
+      render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit />);
+      await screen.findByTestId('exec-credentials-order');
+      expect(lines).toHaveBeenCalled();
+      expect(screen.queryByTestId('exec-credentials-error')).toBeNull();
+      expect(screen.queryByTestId('exec-credential-devices-team key')).toBeNull();
+      cleanup();
+    }
   });
 
   it('설정했는데 비었으면 막힘이고, 한 버튼이 로컬을 체크하고 기본으로 둔다', async () => {
