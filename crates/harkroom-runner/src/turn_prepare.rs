@@ -110,7 +110,7 @@ pub fn prepare_turn(
         .cloned()
         .collect();
     let fed = fill_asked_rows(merged, inbox_mention, &bundled, cursor);
-    let prompt = build_turn_prompt(&TurnPromptInput {
+    let mut prompt = build_turn_prompt(&TurnPromptInput {
         messages: &fed.thread,
         last_fed_seq: i64::try_from(cursor).unwrap_or(i64::MAX),
         me_id: i.me_id,
@@ -139,6 +139,10 @@ pub fn prepare_turn(
         gap_after_seq: gap_after_seq.and_then(|v| i64::try_from(v).ok()),
         after_cancel_by: session.rec.canceled_by.as_deref(),
     });
+    // 정리 회차는 스레드 글이 아니라 회차 일감이 프롬프트다(지금 bg 프롬프트 + 끝은 회차 스레드의 보고).
+    if let Some(job) = t.bg_round.as_ref() {
+        prompt.prompt = crate::bg_executor::bg_round_prompt(job, &t.channel_id, &t.thread_root_id);
+    }
     Ok(Prepared {
         session,
         fed,

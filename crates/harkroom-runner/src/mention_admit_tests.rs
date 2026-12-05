@@ -123,7 +123,7 @@ impl AdmitDeps for Fake {
             Some(ClaimMode::Grant) => ClaimHold::Held(Box::new(Claim(self.claim_releases.clone()))),
         }
     }
-    fn acquire_slot(&mut self, _: &str) -> Option<SlotOutcome> {
+    fn acquire_slot(&mut self, _: &str, _: Option<u32>) -> Option<SlotOutcome> {
         self.slot_asked += 1;
         self.slot
     }
@@ -211,6 +211,29 @@ fn orphan_is_marked_read_and_failure_surfaces() {
         admit(&mut l, &mut f, &b, &human_ctx()),
         Err("timeout".into())
     );
+}
+
+#[test]
+fn bg_round_entry_without_a_round_is_marked_read_not_launched() {
+    let mut l = Ledger::default();
+    let mut f = Fake::default();
+    // 사유 bg_round 인데 meta.bgRound 가 없다 — 보통 멘션 턴으로 뜨면 안 된다.
+    let bad = json!({ "id": 3, "messageId": "m1", "reason": "bg_round" });
+    let b = batch(vec![bad], vec![msg("m1", "a1", "r")]);
+    let out = admit(&mut l, &mut f, &b, &human_ctx()).unwrap();
+    assert_eq!(out.started, 0);
+    assert!(f.launches.borrow().is_empty());
+    assert!(f.reserved.is_empty());
+    assert_eq!(f.read, vec![vec![3]]);
+    // 회차가 있으면 띄운다.
+    let mut good = msg("m2", "a1", "r2");
+    good["meta"] = json!({ "bgRound": { "jobId": "j1", "kind": "cleanup" } });
+    let b = batch(
+        vec![json!({ "id": 4, "messageId": "m2", "reason": "bg_round" })],
+        vec![good],
+    );
+    let out = admit(&mut l, &mut f, &b, &human_ctx()).unwrap();
+    assert_eq!(out.started, 1);
 }
 
 #[test]

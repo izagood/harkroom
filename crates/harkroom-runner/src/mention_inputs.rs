@@ -164,19 +164,28 @@ pub fn system_inputs(
             repos.push(a.repo.clone());
         }
     }
+    // 정리 회차: 에이전트 지시문 대신 회차 지시문, 읽기 전용(셸·편집 없음), 예산 15분. 도구 막기는 서버 허용 목록이 한다.
+    let round = target.bg_round.is_some();
     SystemInputs {
         handle: c.handle,
         channel_name: c.channel_name,
-        instructions: r
-            .def
-            .get("instructions")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
+        instructions: if round {
+            crate::bg_executor::BG_ROUND_INSTRUCTIONS.to_string()
+        } else {
+            r.def
+                .get("instructions")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        },
         guide: r.guide.clone(),
         memory: c.memory,
-        read_only: perm == MentionPermission::Readonly,
-        turn_budget_ms: Some(c.turn_budget_ms),
+        read_only: round || perm == MentionPermission::Readonly,
+        turn_budget_ms: Some(if round {
+            crate::bg_executor::BG_ROUND_BUDGET.as_millis() as u64
+        } else {
+            c.turn_budget_ms
+        }),
         merge: Some(MergeInputs {
             operator_bin: c.operator_bin.to_string(),
             repos,

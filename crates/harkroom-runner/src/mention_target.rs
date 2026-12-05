@@ -109,6 +109,38 @@ pub struct MentionTarget {
     pub delegated_by: Option<Value>,
     /// 수정으로 생긴 부름 — 고친 뒤의 본문을 델타와 무관하게 싣는다.
     pub edited_mention: Option<Value>,
+    /// 정리 회차 글(inbox `bg_round`)이면 그 회차 — 글의 `meta.bgRound`(서버 마이그 233). 이 턴은 지시문·프롬프트·권한을
+    /// 회차 것으로 갈아 끼운다([`crate::bg_executor::bg_round_prompt`]).
+    pub bg_round: Option<crate::bg_executor::BgJob>,
+}
+
+/// 정리 회차 글의 inbox 사유.
+pub const BG_ROUND_REASON: &str = "bg_round";
+
+/// 사유는 `bg_round` 인데 글에서 회차를 읽지 못한다(서버 결함·판 어긋남) — 이 entry 는 **턴으로 띄우지 않는다**.
+/// 띄우면 회차 지시문·읽기 전용 대신 에이전트 지시문·정의 권한의 보통 턴(사람 없는 턴)이 된다. admit 이 읽음 처리만 한다.
+pub fn is_broken_bg_round(entry: &Value, mention: &Value) -> bool {
+    str_of(entry, "reason") == BG_ROUND_REASON && bg_round_of(mention).is_none()
+}
+
+/// 회차 글의 `meta.bgRound` → 회차. 꼴이 다르면(회차 id·종류 없음) 없음 — 그 entry 는 admit 이 띄우지 않는다
+/// ([`is_broken_bg_round`]).
+pub fn bg_round_of(mention: &Value) -> Option<crate::bg_executor::BgJob> {
+    let r = mention.get("meta")?.get("bgRound")?;
+    Some(crate::bg_executor::BgJob {
+        id: r.get("jobId")?.as_str()?.to_string(),
+        kind: r.get("kind")?.as_str()?.to_string(),
+        day: r
+            .get("day")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        input: r
+            .get("input")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default(),
+    })
 }
 
 impl MentionTarget {
@@ -186,6 +218,9 @@ pub fn build_mention_target(
             .and_then(Value::as_bool)
             .unwrap_or(false)
             .then(|| mention.clone()),
+        bg_round: (reason == BG_ROUND_REASON)
+            .then(|| bg_round_of(mention))
+            .flatten(),
     }
 }
 

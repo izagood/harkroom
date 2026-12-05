@@ -417,8 +417,8 @@ impl<L: RunnerLink + 'static, M: MentionLauncher> AdmitDeps for LinkAdmitDeps<'_
             .map(|(((channel, anchor), cell), hold)| self.with_cell(channel, anchor, cell, hold))
             .collect()
     }
-    fn acquire_slot(&mut self, key: &str) -> Option<SlotOutcome> {
-        Some(self.clients.rest().acquire_turn_slot(key, None))
+    fn acquire_slot(&mut self, key: &str, keep_free: Option<u32>) -> Option<SlotOutcome> {
+        Some(self.clients.rest().acquire_turn_slot(key, keep_free))
     }
     fn release_slot(&mut self, key: &str) {
         self.clients.rest().release_turn_slot(key);

@@ -28,7 +28,8 @@ pub const RUNNER_LINK_MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 pub const LINK_DOWN_MESSAGE: &str = "오퍼레이터 링크가 없다 — 재접속 중이다";
 pub const LINK_REJECTED_GIVE_UP: u32 = 10;
 /// 이 러너가 다룰 줄 아는 개입 능력(`RUNNER_CAPS`). 세션 쪽(B3b)이 실제로 받는다.
-pub const RUNNER_CAPS: [&str; 4] = ["input", "interactive", "attention", "cancel"];
+/// `bg_round` — 정리 회차 글(inbox `bg_round`)을 보통 턴으로 돌 줄 안다(서버 생산자가 이 표지로 회차 길을 고른다, R4).
+pub const RUNNER_CAPS: [&str; 5] = ["input", "interactive", "attention", "cancel", "bg_round"];
 const BACKOFF_CEILING_MS: u64 = 60_000;
 
 pub fn next_backoff_ms(current: u64) -> u64 {

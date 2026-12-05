@@ -274,3 +274,37 @@ fn call_report_to_reads_outcome_and_skips_own_anchor() {
         "결말 사유가 아니면 요약을 싣지 않는다"
     );
 }
+
+#[test]
+fn bg_round_reads_the_round_from_meta() {
+    let m = json!({ "id": "m1", "channelId": "c1", "body": "회차", "seq": 9,
+        "meta": { "bgRound": { "jobId": "j1", "kind": "cleanup", "day": "2026-12-06", "input": { "reasons": ["writes"] } } } });
+    let t = build_mention_target(&json!({ "id": 1, "reason": "bg_round" }), &m, "m1", &[]);
+    let job = t.bg_round.expect("round");
+    assert_eq!(
+        (job.id.as_str(), job.kind.as_str(), job.day.as_str()),
+        ("j1", "cleanup", "2026-12-06")
+    );
+    assert_eq!(job.input.get("reasons"), Some(&json!(["writes"])));
+    // 사유가 다르면 meta 가 있어도 회차가 아니다 — 사람 글에 꾸민 meta 로 회차 지시문을 끌어오지 못한다.
+    assert!(
+        build_mention_target(&json!({ "id": 1, "reason": "mention" }), &m, "m1", &[])
+            .bg_round
+            .is_none()
+    );
+    // 회차 id·종류가 없으면 회차를 못 읽은 것 — admit 이 띄우지 않는다(보통 턴으로 새지 않게).
+    let bad =
+        json!({ "id": "m1", "channelId": "c1", "meta": { "bgRound": { "kind": "cleanup" } } });
+    let round = json!({ "id": 1, "reason": "bg_round" });
+    assert!(is_broken_bg_round(&round, &bad));
+    assert!(is_broken_bg_round(
+        &round,
+        &json!({ "id": "m1", "channelId": "c1" })
+    ));
+    assert!(!is_broken_bg_round(&round, &m));
+    // 다른 사유는 회차 판정과 무관하다.
+    assert!(!is_broken_bg_round(
+        &json!({ "id": 1, "reason": "mention" }),
+        &bad
+    ));
+}

@@ -23,6 +23,7 @@ fn target(wake: Option<TargetWake>) -> MentionTarget {
         delegations: vec![],
         delegated_by: None,
         edited_mention: None,
+        bg_round: None,
     }
 }
 
@@ -352,4 +353,35 @@ fn read_mention_without_a_definition_does_not_launch() {
         read_mention(&clients, &target(None)).unwrap_err(),
         DefinitionUnreadable
     );
+}
+
+#[test]
+fn bg_round_swaps_instructions_read_only_and_budget() {
+    let ctx = || SystemContext {
+        handle: "h".into(),
+        channel_name: "sys".into(),
+        memory: MemoryContext::Unavailable,
+        operator_bin: "/bin/op",
+        harness: AgentHarness::Codex,
+        command_hook: false,
+        post_tool_hook: false,
+        lane: true,
+        lane_model: None,
+        turn_budget_ms: 1_800_000,
+    };
+    let mut t = target(None);
+    t.bg_round = Some(crate::bg_executor::BgJob {
+        id: "j1".into(),
+        kind: "cleanup".into(),
+        day: "2026-12-06".into(),
+        input: Default::default(),
+    });
+    let s = system_inputs(&reads(), &t, ctx());
+    assert_eq!(s.instructions, crate::bg_executor::BG_ROUND_INSTRUCTIONS);
+    assert!(s.read_only);
+    assert_eq!(s.turn_budget_ms, Some(15 * 60_000));
+    // 보통 턴은 그대로.
+    let s = system_inputs(&reads(), &target(None), ctx());
+    assert_ne!(s.instructions, crate::bg_executor::BG_ROUND_INSTRUCTIONS);
+    assert_eq!(s.turn_budget_ms, Some(1_800_000));
 }

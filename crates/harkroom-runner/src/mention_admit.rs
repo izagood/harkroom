@@ -6,6 +6,7 @@
 //! 통지·경고의 실패는 관측의 실패라 판정을 바꾸지 않는다(정본 주석 그대로). 고아·관문 상한 읽음 처리의 실패만
 //! 호출자에게 돌려준다(정본 `await deps.harkroom.markRead(orphans)` 가 던지는 것과 같다).
 
+use crate::mention_target::{BG_ROUND_REASON, is_broken_bg_round};
 use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
@@ -86,7 +87,8 @@ pub trait AdmitDeps {
             .collect()
     }
     /// 머신 전체 동시 턴 자리. `None` 이면 자리 제한을 쓰지 않는다(정본 `deps.turnSlots` 없음).
-    fn acquire_slot(&mut self, key: &str) -> Option<SlotOutcome>;
+    /// `keep_free` — 정리 회차(`bg_round`)는 한 칸을 사람 턴 몫으로 남긴다(옛 `BG_SLOT_KEY` 의 양보와 같다).
+    fn acquire_slot(&mut self, key: &str, keep_free: Option<u32>) -> Option<SlotOutcome>;
     fn release_slot(&mut self, key: &str);
     /// 정본 `turnWatch.started` — 실패는 삼킨다.
     fn turn_started(&mut self, key: &str, message_id: &str);
@@ -196,6 +198,15 @@ pub fn admit(
             orphans.push(id);
             continue;
         };
+        // 회차 사유인데 회차를 읽지 못하면 보통 턴으로 띄우지 않는다 — 읽음 처리만(서버 회차는 임대 없이 남아 sweep 이 닫는다).
+        if is_broken_bg_round(entry, mention) {
+            eprintln!(
+                "  {} 정리 회차 글에 회차(meta.bgRound)가 없어 턴을 띄우지 않는다",
+                str_of(entry, "messageId")
+            );
+            orphans.push(id);
+            continue;
+        }
         let now = deps.now();
         match ledger.pre_gate(id, now, &held, &mut |dir| deps.attention_active(dir)) {
             PreGate::Proceed => {}
@@ -302,7 +313,8 @@ pub fn admit(
 
         // 머신 전체의 동시 턴 상한 — 자리가 없으면 잡은 스레드 임대를 놓고 다음 폴로 미룬다.
         let mut slot_held = false;
-        if let Some(slot) = deps.acquire_slot(&key) {
+        let keep_free = (str_of(entry, "reason") == BG_ROUND_REASON).then_some(1);
+        if let Some(slot) = deps.acquire_slot(&key, keep_free) {
             if slot == SlotOutcome::Full {
                 if let Some(c) = claim {
                     c.release();
@@ -454,6 +466,9 @@ fn prefetch_claims(
         let Some(mention) = message_for(batch, entry) else {
             continue;
         };
+        if is_broken_bg_round(entry, mention) {
+            continue;
+        }
         if !ledger.would_proceed(entry_id(entry), now, held) {
             continue;
         }

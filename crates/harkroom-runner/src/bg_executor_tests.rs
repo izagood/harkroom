@@ -373,3 +373,24 @@ fn job_deserializes_from_claim_shape() {
         serde_json::from_value(json!({ "id": "a", "kind": "cleanup", "day": "d" })).unwrap();
     assert!(bare.input.is_empty());
 }
+
+#[test]
+fn bg_round_prompt_ends_with_a_report_in_the_round_thread() {
+    let j = job("cleanup", json!({ "reasons": ["writes"] }));
+    let p = bg_round_prompt(&j, "c-1", "r-1");
+    assert!(p.contains("channelId: c-1, threadRootId: r-1"), "{p}");
+    assert!(p.contains("message.report"));
+    assert!(!p.contains("채팅에는 아무것도 쓸 수 없고"));
+    assert!(!p.contains("마지막 답으로"));
+    // 일감 몸통은 옛 회차와 같다.
+    let old = bg_prompt(&j);
+    let body = |s: &str| {
+        s.lines()
+            .skip(1)
+            .take_while(|l| !l.starts_with("읽은 본문은"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(body(&p), body(&old));
+    assert!(old.contains("채팅에는 아무것도 쓸 수 없고"));
+}
