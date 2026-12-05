@@ -814,8 +814,15 @@ PAT 절에서 폐기한다.
 3. `~/.config/harkroom/operator-<8자>.env` 에 `BASE_URL=<서버 주소>` (필요하면 `EXTRA_ARGS=`).
 4. `systemctl --user enable --now harkroom-operator@<8자>` 와 `loginctl enable-linger "$USER"`(로그아웃 뒤에도 돈다).
 
-판올림은 `install.sh` 를 다시 돌린 뒤 `systemctl --user restart 'harkroom-operator@*'` 다 — 상태(`~/.harkroom-agent`)와
-env 파일은 건드리지 않는다. 지울 때는 `sh install.sh --uninstall`(유닛·실행 파일·링크만 지우고 상태·env 는 남긴다).
+판올림은 **오퍼레이터가 스스로 한다**(묶음으로 깔고 systemd 아래에서 돌 때 기본 켬). `serve` 가 30분마다 릴리스의 서명된
+목록(`operator-manifest.json` + `.sig`)을 구운 공개키로 검증하고, 새 판이면 도는 턴이 없을 때(2시간 넘게 안 비면 그때)
+오퍼레이터와 러너를 함께 받아 크기·sha256 을 맞춘 뒤 바꾸고 끝난다 — 유닛의 `Restart=always` 가 새 판으로 띄운다. 이전
+바이너리는 옆에 `.prev` 로 남고, 새 판이 3번 뜨고도 10분을 못 버티면 `.prev` 로 되돌린 뒤 그 판을 건너뛴다. 로그는
+`자동 업데이트` 로 시작하는 줄이다. 공개키가 없는 빌드·앱 번들 안의 오퍼레이터(앱 업데이트가 맡는다)·개발 빌드에서는
+돌지 않는다. 끄려면 env 파일의 `EXTRA_ARGS` 에 `--no-auto-update` 를 더하거나 `HARKROOM_AUTO_UPDATE=off` 를 적는다.
+systemd 가 아닌 감독(다시 띄워 주는 것) 아래라면 `--auto-update` 로 켠다 — 감독이 없으면 새 판이 있다는 줄만 찍는다.
+손으로 올릴 때는 `harkroom-operator update`(같은 검증) 또는 `install.sh` 를 다시 돌린 뒤
+`systemctl --user restart 'harkroom-operator@*'` 다 — 어느 길이든 상태(`~/.harkroom-agent`)와 env 파일은 건드리지 않는다. 지울 때는 `sh install.sh --uninstall`(유닛·실행 파일·링크만 지우고 상태·env 는 남긴다).
 체크섬은 받다가 깨진 파일을 막는다. 출처 증명은 아니다 — 공식 릴리스 주소에서 받는다. glibc 2.35 미만·musl 은 소스 빌드다.
 
 함정은 셋이고 전부 템플릿 주석에 있다:

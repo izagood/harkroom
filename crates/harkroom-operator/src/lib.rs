@@ -29,6 +29,7 @@ pub mod adopt;
 pub mod agent_cli;
 pub mod api_cli;
 pub mod assignments;
+pub mod auto_update;
 pub mod bridge;
 pub mod callback_page;
 pub mod chrome_host;
