@@ -409,6 +409,38 @@ async fn reveal_secret(
     .await
 }
 
+/// 이름 길(`secret.mount`)의 거절 사슬만 돌린다 — 키링 없이 부르므로 값은 열지 않는다(사슬을 다 지나면 `unreadable`).
+/// DB 시험이 HTTP·인증 없이 R2 C3·C6(회차 임대로 이름 길 거절)을 보려고 쓴다.
+#[doc(hidden)]
+pub async fn name_path_denial(
+    st: &AgentSecretRevealState,
+    agent_id: &str,
+    operator_id: &str,
+    lease_id: &str,
+    token: &str,
+    name: &str,
+) -> sqlx::Result<Option<RevealDenial>> {
+    let now_ms = crate::core::msg_post::now_ms();
+    let now = crate::core::msg_post::iso_ms(now_ms);
+    let lease = read_lease(st, agent_id, operator_id, lease_id, token, &now).await?;
+    let r = reveal_with(
+        st,
+        None,
+        agent_id,
+        operator_id,
+        lease,
+        Sel::Name(name),
+        false,
+        now_ms,
+        &now,
+    )
+    .await?;
+    Ok(match r {
+        Revealed::Denied(d) => Some(d),
+        Revealed::Ok { .. } => None,
+    })
+}
+
 /// 임대를 읽은 뒤의 거절 사슬 — 에이전트 길과 조합 길이 같이 쓴다. 키링이 없으면 값을 열 자리에서 `unreadable`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn reveal_with(
@@ -512,8 +544,13 @@ pub(crate) async fn reveal_with(
         .fetch_all(&st.write)
         .await?;
     let any_channel = exec_path && l.bg_round;
-    if let Some(d) = judge_grants_in(&grants, s.own_agent, &l.channel_id, operator_id, any_channel)
-    {
+    if let Some(d) = judge_grants_in(
+        &grants,
+        s.own_agent,
+        &l.channel_id,
+        operator_id,
+        any_channel,
+    ) {
         deny!(d);
     }
     // C5 — 채널 밖 grant 로만 열렸으면 접근 기록에 표지를 남긴다(소유자 화면에 보인다).

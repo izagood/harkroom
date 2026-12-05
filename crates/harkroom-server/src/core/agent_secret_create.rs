@@ -127,8 +127,7 @@ impl CreateDenial {
         use CreateDenial::*;
         match self {
             LeaseInvalid | NotGranted | CauseNotOwner | OwnerInactive | GrantSuspended
-            | UiActionNotAuthority
-            | BgRoundNotAllowed => StatusCode::FORBIDDEN,
+            | UiActionNotAuthority | BgRoundNotAllowed => StatusCode::FORBIDDEN,
             RateLimited => StatusCode::TOO_MANY_REQUESTS,
             NotFound => StatusCode::NOT_FOUND,
             BadValue | BadLength | SecretInDescription | KindMismatch => StatusCode::BAD_REQUEST,
