@@ -331,7 +331,11 @@ fn supersede_refusal(
     let ask = meta.get("ask");
     let f = |k: &str| ask.and_then(|a| a.get(k));
     if present(f("answeredWith"))
-        || (present(f("closedAt")) && f("closedReason") != Some(&Value::from("replied")))
+        || (present(f("closedAt"))
+            && !matches!(
+                f("closedReason").and_then(Value::as_str),
+                Some("replied" | "held")
+            ))
     {
         return Some("supersedes_resolved");
     }
@@ -1444,7 +1448,7 @@ pub const SUPERSEDE_ASK_SQL: &str = "update message
       where id = $1::uuid
         and deleted_at is null
         and meta->'ask'->>'answeredWith' is null
-        and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' = 'replied')
+        and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' in ('replied', 'held'))
         and not (meta ? 'permissionRequest')
       returning id::text";
 
@@ -1936,7 +1940,7 @@ mod tests {
             "'{ask,closedReason}', to_jsonb('superseded'::text)",
             "'{ask,supersededBy}', to_jsonb($2::text)",
             "coalesce(meta->'ask'->>'closedAt', now()::text)",
-            "meta->'ask'->>'closedReason' = 'replied'",
+            "meta->'ask'->>'closedReason' in ('replied', 'held')",
             "not (meta ? 'permissionRequest')",
         ] {
             assert!(SUPERSEDE_ASK_SQL.contains(frag), "{frag}");
@@ -2008,6 +2012,18 @@ mod tests {
             r(
                 row(
                     card(json!({ "closedAt": "t", "closedReason": "replied" })),
+                    me,
+                    None
+                ),
+                Some(D)
+            ),
+            None
+        );
+        // 보류한 카드도 아직 고를 수 있는 카드라 새 카드로 대신할 수 있다.
+        assert_eq!(
+            r(
+                row(
+                    card(json!({ "closedAt": "t", "closedReason": "held" })),
                     me,
                     None
                 ),

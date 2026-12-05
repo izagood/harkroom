@@ -252,11 +252,13 @@ pub(super) enum Outcome {
     Forbidden,
     UnknownOption,
     AlreadyAnswered,
+    /// 보류할 수 없는 카드이거나 보류할 사람이 아니다.
+    HoldRefused,
     Row(String),
 }
 
 /// TS `answerAskRow` — 답을 적고 물어본 쪽을 깨운다. 경합에서 졌으면 None.
-/// **닫힌 카드는 「글로 답해 닫힌」(`replied`) 것만 늦은 답을 받는다**(화면의 「그래도 고르기」) — 답하지 않기·대체·만료·사유 없는 옛 닫힘은
+/// **닫힌 카드는 「글로 답해 닫힌」(`replied`)·「보류한」(`held`) 것만 늦은 답을 받는다**(화면의 「그래도 고르기」) — 답하지 않기·대체·만료·사유 없는 옛 닫힘은
 /// 답도 깨움도 없이 None 이다. `decided`(권한 결정 길)만 예외다.
 #[allow(clippy::too_many_arguments)]
 async fn answer_ask_row(
@@ -273,12 +275,12 @@ async fn answer_ask_row(
     const ANSWERED: &str = "update message set meta = jsonb_set(jsonb_set(jsonb_set(meta::jsonb, '{ask,answeredWith}', to_jsonb($2::text)), \
                 '{ask,answeredBy}', to_jsonb($3::text)), '{ask,answeredAt}', to_jsonb(now())) \
           where id = $1::uuid and deleted_at is null and meta->'ask'->>'answeredWith' is null \
-            and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' = 'replied') \
+            and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' in ('replied', 'held')) \
           returning author_id::text, meta->'loopStall'->>'workId'";
     const ANSWERED_TEXT: &str = "update message set meta = jsonb_set(jsonb_set(jsonb_set(jsonb_set(meta::jsonb, '{ask,answeredWith}', to_jsonb($2::text)), \
                 '{ask,answeredBy}', to_jsonb($3::text)), '{ask,answeredAt}', to_jsonb(now())), '{ask,answeredText}', to_jsonb($4::text)) \
           where id = $1::uuid and deleted_at is null and meta->'ask'->>'answeredWith' is null \
-            and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' = 'replied') \
+            and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' in ('replied', 'held')) \
           returning author_id::text, meta->'loopStall'->>'workId'";
     // 권한 결정을 커밋한 뒤 그 카드에 적는 답 — 결정권·시한은 결정 tx 가 이미 봤으므로 닫힘 사유는 대체만 거른다.
     const ANSWERED_DECIDED: &str = "update message set meta = jsonb_set(jsonb_set(jsonb_set(meta::jsonb, '{ask,answeredWith}', to_jsonb($2::text)), \
@@ -290,7 +292,7 @@ async fn answer_ask_row(
     const ANSWERED_VIA: &str = "update message set meta = jsonb_set(jsonb_set(jsonb_set(jsonb_set(meta::jsonb, '{ask,answeredWith}', to_jsonb($2::text)), \
                 '{ask,answeredBy}', to_jsonb($3::text)), '{ask,answeredAt}', to_jsonb(now())), '{ask,answeredVia}', to_jsonb($4::text)) \
           where id = $1::uuid and deleted_at is null and meta->'ask'->>'answeredWith' is null \
-            and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' = 'replied') \
+            and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' in ('replied', 'held')) \
           returning author_id::text, meta->'loopStall'->>'workId'";
     let sql = match (text, answered_via) {
         (Some(_), _) => ANSWERED_TEXT,
@@ -332,21 +334,54 @@ async fn answer_ask_row(
     message_by_id(&mut *conn, id).await
 }
 
-/// TS `closeAskRow` — 「답하지 않기로 했다」로 닫고 깨운다. 이미 답했거나 닫혔으면 None.
+/// 닫는 까닭 — 「답하지 않기」(그만둠)와 「지금은 안 고름」(보류). 글 meta 의 `ask.closedReason` 에 그대로 적힌다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CloseReason {
+    Declined,
+    Held,
+}
+
+impl CloseReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            CloseReason::Declined => "declined",
+            CloseReason::Held => "held",
+        }
+    }
+}
+
+/// `ask-close` 본문 — 비었거나 `reason` 이 없으면 옛 앱 그대로 「답하지 않기」다. 모르는 까닭은 거절한다(뜻을 바꿔 닫지 않는다).
+fn parse_close(v: Option<&Value>) -> Option<CloseReason> {
+    match v.and_then(|v| v.get("reason")) {
+        None | Some(Value::Null) => Some(CloseReason::Declined),
+        Some(Value::String(s)) if s == "declined" => Some(CloseReason::Declined),
+        Some(Value::String(s)) if s == "held" => Some(CloseReason::Held),
+        Some(_) => None,
+    }
+}
+
+/// 보류할 수 있는 카드 — 사람 앞 보통 선택 카드뿐이다. 권한·머지 거절·사슬 카드와 멈춤 카드는 저마다 닫는 길이 따로 있다.
+fn may_hold(meta: &Value, ask: &Ask) -> bool {
+    ask.to == To::Human && !has_marker(meta, TS_ONLY_MARKERS) && meta.get("loopStall").is_none()
+}
+
+/// TS `closeAskRow` — 답 없이 닫고 깨운다(까닭은 `reason`). 이미 답했거나 닫혔으면 None.
 async fn close_ask_row(
     conn: &mut PgConnection,
     id: &str,
     actor: &str,
+    reason: CloseReason,
 ) -> sqlx::Result<Option<String>> {
     let author: Option<Option<String>> = sqlx::query_scalar(
         "update message set meta = jsonb_set(jsonb_set(jsonb_set(meta::jsonb, '{ask,closedAt}', to_jsonb(now())), \
-                '{ask,closedBy}', to_jsonb($2::text)), '{ask,closedReason}', to_jsonb('declined'::text)) \
+                '{ask,closedBy}', to_jsonb($2::text)), '{ask,closedReason}', to_jsonb($3::text)) \
           where id = $1::uuid and deleted_at is null \
             and meta->'ask'->>'answeredWith' is null and meta->'ask'->>'closedAt' is null \
           returning author_id::text",
     )
     .bind(id)
     .bind(actor)
+    .bind(reason.as_str())
     .fetch_optional(&mut *conn)
     .await?;
     let Some(author) = author else {
@@ -390,6 +425,18 @@ pub async fn answer_with_option(
     option: &str,
 ) -> sqlx::Result<bool> {
     let out = record_ask_answer(read, conn, id, actor, option, None, None).await?;
+    Ok(matches!(out, Outcome::Row(_)))
+}
+
+/// 사람이 카드를 보류로 닫는다 — 라우트의 닫기 길([`close_ask`]) 그대로다(대상·보류할 수 있는 카드 검사 포함). 닫혔으면 `true`.
+/// 라우트 밖(DB 시험)에서 그 길을 그대로 태울 때 쓴다.
+pub async fn hold_card(
+    read: &PgPool,
+    conn: &mut PgConnection,
+    id: &str,
+    actor: &str,
+) -> sqlx::Result<bool> {
+    let out = close_ask(read, conn, id, actor, false, CloseReason::Held).await?;
     Ok(matches!(out, Outcome::Row(_)))
 }
 
@@ -564,6 +611,7 @@ async fn close_ask(
     id: &str,
     actor: &str,
     actor_is_admin: bool,
+    reason: CloseReason,
 ) -> sqlx::Result<Outcome> {
     let found: Option<(Value, Option<String>)> = sqlx::query_as(
         "select meta, author_id::text from message where id = $1::uuid and deleted_at is null",
@@ -588,12 +636,19 @@ async fn close_ask(
     if !may_answer && asker.as_deref() != Some(actor) && !actor_is_admin {
         return Ok(Outcome::Forbidden);
     }
+    // 보류는 그 카드를 고를 사람만, 보류할 수 있는 카드에만 한다 — 세운 쪽·관리자의 닫기는 보류가 아니다.
+    if reason == CloseReason::Held && !(may_answer && actor_is_human && may_hold(&meta, &ask)) {
+        return Ok(Outcome::HoldRefused);
+    }
     if let (Some(root), true) = (&ask.mirror_of, actor_is_human)
-        && let Some((root_ask, root_channel, _)) = read_ask_row(conn, root).await?
+        && let Some((root_ask, root_channel, root_meta)) = read_ask_row(conn, root).await?
         && root_ask.to == To::Human
         && channel_visible(read, actor, &root_channel).await?
     {
-        if close_ask_row(conn, root, actor).await?.is_some() {
+        if reason == CloseReason::Held && !may_hold(&root_meta, &root_ask) {
+            return Ok(Outcome::HoldRefused);
+        }
+        if close_ask_row(conn, root, actor, reason).await?.is_some() {
             announce_updated(conn, root).await?;
         }
         sync_ask_mirrors(conn, LABEL, root).await?;
@@ -601,7 +656,7 @@ async fn close_ask(
             return Ok(o);
         }
     }
-    let Some(row) = close_ask_row(conn, id, actor).await? else {
+    let Some(row) = close_ask_row(conn, id, actor, reason).await? else {
         return Ok(after_close(conn, id, false)
             .await?
             .unwrap_or(Outcome::NotFound));
@@ -649,6 +704,11 @@ fn reply(o: Outcome) -> Response {
             StatusCode::CONFLICT,
             "already_answered",
             "this choice is already answered",
+        ),
+        Outcome::HoldRefused => json_err(
+            StatusCode::CONFLICT,
+            "hold_not_allowed",
+            "this card cannot be put on hold",
         ),
     }
 }
@@ -870,8 +930,11 @@ pub async fn close(
         return bad_request();
     }
     let (parts, body) = req.into_parts();
-    let bytes = match read_bytes(&parts.headers, body).await {
-        Ok((b, _)) => b,
+    let (bytes, reason) = match read_bytes(&parts.headers, body).await {
+        Ok((b, v)) => match parse_close(v.as_ref()) {
+            Some(r) => (b, r),
+            None => return bad_request(),
+        },
         Err(r) => return r,
     };
     if let Some(r) = gate(&st, &me.id, &id, &message).await {
@@ -879,12 +942,14 @@ pub async fn close(
     }
     match hand_plain_to_ts(&st.read, &message).await {
         Ok(false) => {}
+        // 넘겨받는 쪽은 까닭을 읽지 않는다 — 보류가 「답하지 않기」로 바뀌어 닫히지 않게 여기서 거절한다.
+        Ok(true) if reason == CloseReason::Held => return reply(Outcome::HoldRefused),
         Ok(true) => return to_ts(peer, parts, bytes).await,
         Err(e) => return internal(e),
     }
     let (actor, admin) = (me.id.clone(), me.is_admin);
     commit_with(&st, &id, move |read, conn| {
-        Box::pin(async move { close_ask(read, conn, &message, &actor, admin).await })
+        Box::pin(async move { close_ask(read, conn, &message, &actor, admin, reason).await })
     })
     .await
 }
@@ -1025,6 +1090,45 @@ mod tests {
             assert_eq!(has_marker(&m, ANSWER_TS_MARKERS), answer_to_ts, "{k}");
         }
         assert!(ask_takes_text(&card(json!({}))));
+    }
+
+    #[test]
+    fn close_body_reads_the_reason() {
+        let p = |b: &[u8]| parse_close(serde_json::from_slice::<Value>(b).ok().as_ref());
+        assert_eq!(parse_close(None), Some(CloseReason::Declined));
+        assert_eq!(p(b"{}"), Some(CloseReason::Declined));
+        assert_eq!(p(br#"{"reason":null}"#), Some(CloseReason::Declined));
+        assert_eq!(p(br#"{"reason":"declined"}"#), Some(CloseReason::Declined));
+        assert_eq!(p(br#"{"reason":"held"}"#), Some(CloseReason::Held));
+        // 모르는 까닭은 「답하지 않기」로 바꿔 닫지 않는다.
+        assert_eq!(p(br#"{"reason":"later"}"#), None);
+        assert_eq!(p(br#"{"reason":1}"#), None);
+        assert_eq!(CloseReason::Held.as_str(), "held");
+    }
+
+    #[test]
+    fn only_plain_human_cards_can_be_held() {
+        let plain = card(json!({}));
+        assert!(may_hold(&plain, &read_ask_meta(&plain).expect("ask")));
+        for k in TS_ONLY_MARKERS.iter().chain(["loopStall"].iter()) {
+            let m = card(json!({ *k: {} }));
+            assert!(!may_hold(&m, &read_ask_meta(&m).expect("ask")), "{k}");
+        }
+        let mut to_agent = card(json!({}));
+        to_agent["ask"]["to"] =
+            json!({ "kind": "account", "accountId": "00000000-0000-4000-8000-000000000001" });
+        assert!(!may_hold(
+            &to_agent,
+            &read_ask_meta(&to_agent).expect("ask")
+        ));
+    }
+
+    #[test]
+    fn late_answer_reaches_replied_and_held_only() {
+        let src = include_str!("ask.rs");
+        let n = src.matches("closedReason' in ('replied', 'held'))").count();
+        // 문장 셋(보통·글·묶음) + 이 시험의 글자 하나.
+        assert_eq!(n, 4);
     }
 
     #[test]
