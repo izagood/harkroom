@@ -290,6 +290,8 @@ class ApiClient {
   /// 답글은 스레드를 열 때 따로 읽는다.
   /// [around] 는 **점프 창**이다 — 그 `seq` 를 가운데 두고 앞뒤 절반씩 온다(데스크톱의
   /// 검색·링크 점프와 같은 인자). `before`·`since` 와는 서로 다른 방향이라 함께 주지 않는다.
+  /// [feed] 를 켜면 **본문에 서는 줄만**(최상위·채널에도 올린 답글) 온다 — 줄마다 스레드 집계(답글 수 등)를
+  /// 달고 오고 `hasMore` 도 본문 줄 기준이다. 서버는 `before` 와만 받고 한 번에 100 줄까지 준다.
   Future<MessagePage> messages(
     String channelId, {
     int? before,
@@ -297,9 +299,12 @@ class ApiClient {
     int? around,
     int? limit,
     String? thread,
+    bool feed = false,
   }) async {
+    assert(!feed || (before != null && thread == null), 'feed 는 채널 before 페이지에만 붙는다');
     final q = <String, String>{
       if (before != null) 'before': '$before',
+      if (feed) 'feed': '1',
       if (since != null) 'since': '$since',
       if (around != null) 'around': '$around',
       if (limit != null) 'limit': '$limit',

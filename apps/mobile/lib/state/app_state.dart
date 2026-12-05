@@ -1991,7 +1991,7 @@ class AppState extends ChangeNotifier {
     final gen = _generation;
     try {
       final mark = _liveSeq;
-      final page = await _api!.messages(channelId, limit: channelPageSize);
+      final page = await _firstPage(_api!, channelId);
       if (gen != _generation) return;
       final rows = _pageRows(page.messages, mark);
       final ids = {for (final m in page.messages) m.id};
@@ -2008,9 +2008,9 @@ class AppState extends ChangeNotifier {
       return;
     }
     notifyListeners();
-    // 걸러서 남는 최상위 글이 너무 적으면 **더 받아 온다.** 서버는 최상위와 스레드 답글을 섞어
-    // 최근 N 줄을 주고, 채널 화면은 최상위만 그린다 — 답글이 많은 채널은 첫 페이지를 다 걸러도
-    // 한두 줄만 남는다(실기기 #task 에서 맨 아래 글 하나만 보였다).
+    // 본문 줄이 화면을 채울 만큼 안 되면 **더 받아 온다.** 첫 페이지는 본문 줄(`feed`) 기준이라 과거가 남았으면
+    // 보통 이미 [feedPageSize] 줄이 서 있다 — 이 고리는 본문 줄 페이지가 실패해 섞인 행으로 물러났을 때나
+    // 서버가 줄을 덜 줬을 때의 안전망이다(실기기 #task 에서 맨 아래 글 하나만 보였다).
     for (var i = 0; i < maxBackfillPages; i++) {
       final roots = (messages[channelId] ?? const <MessageRow>[]).where((m) => m.inChannelFeed).length;
       if (roots >= minVisibleRoots || channelHasMore[channelId] != true) break;
@@ -2022,18 +2022,74 @@ class AppState extends ChangeNotifier {
     await markRead(channelId);
   }
 
-  /// 한 번에 받는 줄 수. 서버 상한(500)이고 데스크탑의 `INITIAL_HISTORY_LIMIT` 과 같다 — 50 이면
-  /// 답글이 많은 채널에서 최상위가 거의 남지 않았다.
+  /// 다시 붙은 뒤 최신 쪽을 갈아 끼울 때([_resyncChannel]) 받는 섞인 행 수. 서버 상한(500)이다.
   static const channelPageSize = 500;
+
+  /// 본문 줄(`feed`) 페이지 하나의 줄 수 — 첫 열기와 위로 밀 때([loadOlder])가 같이 쓴다. 서버 상한(100,
+  /// `FEED_LIMIT_MAX`)이고 데스크톱 `FEED_PAGE_LIMIT` 과 같다. 피드 줄은 스레드 집계를 달고 오므로 비용이 줄 수에
+  /// 비례한다 — 섞인 행 500 개를 받아 대부분 답글로 걸러 내던 것보다 적게 받고 화면에는 더 많이 선다.
+  static const feedPageSize = 100;
+
+  /// 첫 열기에서 본문 줄 페이지와 **같이** 받는 최신 섞인 행 수. 본문 줄만 받으면 그 뒤에 달린 최신 답글이
+  /// 손에 없어 읽음 위치(가장 큰 seq)가 덜 올라간다 — 데스크톱 `requestFirstPage` 와 같은 모양이다.
+  static const latestPageSize = 100;
+
+  /// 본문 줄 **첫** 페이지를 물을 때의 `before` — 어떤 seq 보다도 크다(데스크톱 `FEED_HEAD_BEFORE`).
+  /// 서버의 `feed` 는 `before` 와만 받는다.
+  static const feedHeadBefore = 9007199254740991;
+
+  /// 첫 페이지 = 본문 줄 최신 [feedPageSize] 줄(`feed`) + 최신 섞인 행 [latestPageSize] 개를 함께 물어 합친 것.
+  ///
+  /// - 본문 줄 페이지가 화면을 세운다 — 답글이 몰린 채널에서도 최상위가 비지 않는다.
+  /// - 최신 행 페이지는 최신 끝(답글 포함)을 맞춘다. 본문 줄 [feedPageSize] 줄은 전체 최신 [latestPageSize] 행보다
+  ///   아래에서 시작하므로 이 행들은 본문 줄 페이지가 말하는 구간 안에 든다.
+  /// - `hasMore` 는 본문 줄 페이지의 것이다 — [loadOlder] 가 같은 기준으로 잇는다.
+  /// - 한쪽이 실패하면 다른 쪽으로 물러난다. 둘 다 실패하면 본문 줄 쪽의 오류를 던진다.
+  Future<MessagePage> _firstPage(ApiClient api, String channelId) async {
+    final feedReq = api.messages(channelId, before: feedHeadBefore, limit: feedPageSize, feed: true);
+    final latestReq = api.messages(channelId, limit: latestPageSize);
+    MessagePage? feed;
+    MessagePage? latest;
+    Object? feedError;
+    StackTrace? feedStack;
+    try {
+      feed = await feedReq;
+    } on Object catch (e, st) {
+      feedError = e;
+      feedStack = st;
+    }
+    try {
+      latest = await latestReq;
+    } on Object {
+      latest = null;
+    }
+    if (feed == null) {
+      if (latest != null) return latest;
+      Error.throwWithStackTrace(feedError!, feedStack!);
+    }
+    if (latest == null) return feed;
+    final byId = <String, MessageRow>{for (final m in feed.messages) m.id: m};
+    for (final m in latest.messages) {
+      byId[m.id] = m;
+    }
+    return MessagePage(
+      messages: byId.values.toList()..sort((a, b) => a.seq.compareTo(b.seq)),
+      hasMore: feed.hasMore,
+    );
+  }
 
   /// 채널을 열었을 때 이만큼의 최상위 글은 보이게 한다. 모자라면 [maxBackfillPages] 까지 더 받는다.
   static const minVisibleRoots = 20;
 
-  /// 채널을 열 때 더 받는 페이지 상한. 답글만 수천 줄인 채널에서 끝없이 받지 않게 한다 —
+  /// 채널을 열 때 더 받는 페이지 상한. 서버가 줄을 덜 주고 `hasMore` 만 말해도 끝없이 받지 않게 한다 —
   /// 그 뒤는 사람이 위로 밀 때 [loadOlder] 가 받는다.
   static const maxBackfillPages = 3;
 
   /// 이전 페이지(더 오래된 것)를 받는다. 받은 것이 있으면 `true`.
+  ///
+  /// **본문 줄(`feed`) 기준**이다 — 가장 오래된 본문 줄 앞의 본문 줄 [feedPageSize] 줄을 묻고, `hasMore` 도 본문 줄이
+  /// 더 남았는가다. 섞인 행 500 개를 물으면 답글 많은 채널에서 화면에 늘어나는 줄이 몇 없어 위로 밀 때마다
+  /// 또 불렀다(증상 4). 답글은 스레드를 열 때 따로 받고, 본문 줄은 답글 수를 집계로 달고 온다.
   ///
   /// 채널 화면이 목록 맨 위에 닿으면 부른다. 겹쳐 부르면 한 번만 간다. 실패해도 **던지지 않는다**
   /// — 이미 보이는 것을 지우지 않고 [olderFailed] 에 적는다. 그 뒤로는 [retryOlder] 만 다시 간다.
@@ -2050,7 +2106,11 @@ class AppState extends ChangeNotifier {
     final gen = _generation;
     try {
       final mark = _liveSeq;
-      final page = await _api!.messages(channelId, before: list.first.seq, limit: channelPageSize);
+      // 커서는 가장 오래된 **본문 줄**이다 — 손에 든 더 오래된 답글(실시간 등)을 커서로 쓰면 그 사이 본문 줄을 건너뛴다.
+      final oldestFeed = list.where((m) => m.inChannelFeed).map((m) => m.seq).fold<int?>(
+          null, (a, b) => a == null || b < a ? b : a);
+      final page = await _api!.messages(
+          channelId, before: oldestFeed ?? list.first.seq, limit: feedPageSize, feed: true);
       if (gen != _generation) return false;
       channelHasMore[channelId] = page.hasMore;
       final current = messages[channelId];
