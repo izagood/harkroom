@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 /// 카드 하나의 상태 — 카드 글 `meta.ask` 에서 읽는다([`card_state`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Card {
-    /// 아직 답을 기다린다.
+    /// 아직 답을 기다린다. 사람이 「지금은 안 고름」으로 보류한 카드(`closedReason: "held"`)도 여기다 — 나중에 고를 수 있다.
     Open,
     /// 답으로 닫혔다(`answeredWith`).
     Answered,
@@ -29,11 +29,14 @@ pub enum Card {
 }
 
 /// 카드 글의 `meta.ask` → 상태. 답이 있으면 닫힘 표시가 같이 있어도 `Answered` 다.
+/// 보류(`held`)는 닫힘으로 읽지 않는다 — 사람이 미뤘을 뿐 답을 기다리는 카드라, 닫힘으로 읽으면 그 카드에 걸린 단계가
+/// 카드 없는 단계처럼 시작된다.
 pub fn card_state(ask: &Value) -> Card {
     let present = |k: &str| ask.get(k).is_some_and(|v| !v.is_null());
+    let held = ask.get("closedReason").and_then(Value::as_str) == Some("held");
     if present("answeredWith") {
         Card::Answered
-    } else if present("closedAt") {
+    } else if present("closedAt") && !held {
         Card::Closed
     } else {
         Card::Open
@@ -268,6 +271,31 @@ mod tests {
             card_state(&json!({"closedAt": "t", "closedReason": "expired"})),
             Card::Closed
         );
+        // 사유 없는 옛 닫힘·답하지 않기·글로 답함은 그대로 닫힘이다.
+        for r in [json!(null), json!("declined"), json!("replied")] {
+            assert_eq!(
+                card_state(&json!({"closedAt": "t", "closedReason": r})),
+                Card::Closed
+            );
+        }
+    }
+
+    #[test]
+    fn held_card_still_waits_for_an_answer() {
+        let held = json!({"closedAt": "t", "closedBy": "h", "closedReason": "held"});
+        assert_eq!(card_state(&held), Card::Open);
+        // 보류한 뒤 고르면 답이다.
+        let late = json!({"closedAt": "t", "closedReason": "held", "answeredWith": "a"});
+        assert_eq!(card_state(&late), Card::Answered);
+        // 보류한 카드에 걸린 단계는 시작되지 않고 막힘으로 남는다.
+        let d = doc(vec![with(
+            step("s1", "pending", vec![card("c1")], &[]),
+            "assigneeId",
+            json!(AGENT),
+        )]);
+        let v = run(&d, &[("c1", card_state(&held))]);
+        assert_eq!(v.would_block, ["s1"]);
+        assert!(v.would_start.is_empty());
     }
 
     #[test]
