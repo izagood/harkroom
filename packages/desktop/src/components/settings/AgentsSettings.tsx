@@ -2659,8 +2659,36 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               <SettingsColumns
                 testId="agent-run-columns"
                 main={<>
-              {draft !== null && (
-                <FieldGroup title={t('agents.run.title')} note={t('agents.run.note')}>
+              {draft !== null && (() => {
+                // Run 을 두 절로 나눈다(재설계 AG7, 시안 v3 ②). 모델 절은 하네스 → 모델 → effort 순서다 — 하네스가 모델 목록과
+                // 쓸 수 있는 자격을 정하므로 맨 위다. 칸은 옮기기만 했고 동작·저장 길은 그대로다.
+                const modelGroup = (
+                <FieldGroup title={t('agents.run.modelSection.title')} note={t('agents.run.modelSection.note')}>
+                <label className={label}>
+                  {t('agents.run.harness')}
+                  <select
+                    className={field}
+                    aria-label={t('agents.run.harness')}
+                    value={draft.harness}
+                    onChange={(e) => {
+                      const harness = e.target.value as AgentConfig['harness'];
+                      // API 키 연결의 모델 칸은 하네스와 상관없이 gateway 가 받는 이름 그대로다 — opencode 의 lane 머리는 러너가 안에서
+                      // 붙인다(2026-10-24). 예전에 붙여 둔 머리가 남아 있으면 하네스를 바꿀 때 뗀다.
+                      const laneModel = providerLane.lane ? laneModelRaw(draft.model ?? null) : null;
+                      setDraft({ ...draft, harness, ...(laneModel ? { model: laneModel } : {}) });
+                    }}
+                  >
+                    {AGENT_HARNESSES.map((h) =>
+                      (RUNNABLE_HARNESSES as readonly string[]).includes(h)
+                        ? <option key={h} value={h}>{t('agents.run.harnessOptionDefault', { harness: h })}</option>
+                        : <option key={h} value={h} disabled>{t('agents.run.harnessPlanned', { harness: h })}</option>,
+                    )}
+                    {PLANNED.map((h) => (
+                      <option key={h} value={h} disabled>{t('agents.run.harnessPlanned', { harness: h })}</option>
+                    ))}
+                  </select>
+                </label>
+
                 <div>
                   {/* 두 단추는 아래 모델·Effort 칸과 같은 12px 이다 — 글자 크기를 안 적으면 단추는 브라우저 기본 16px 로 서서
                       한 단계 커 보였다(designer #1263 nit 3). */}
@@ -2708,7 +2736,10 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     </label>
                   </div>
                 )}
-
+                </FieldGroup>
+                );
+                const linesGroup = (
+                <FieldGroup title={t('agents.run.title')} note={t('agents.run.note')}>
                 {/* 쓸 자격(CR7 결정 2) — 모델 칸 바로 아래. 「무엇으로 도나」를 한 곳에서 읽는다. 저장 바와 따로 바로 쓴다. */}
                 {/* 기기 API 키 설정을 목록으로 옮기는 띠(s363 R6) — 이 기기에 그 설정이 있을 때만 선다. 옮기면 목록을 다시 읽는다. */}
                 {selected && (
@@ -2735,31 +2766,6 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     onOpenPermissions={() => setDetailTab('permissions')}
                   />
                 )}
-
-                <label className={label}>
-                  {t('agents.run.harness')}
-                  <select
-                    className={field}
-                    aria-label={t('agents.run.harness')}
-                    value={draft.harness}
-                    onChange={(e) => {
-                      const harness = e.target.value as AgentConfig['harness'];
-                      // API 키 연결의 모델 칸은 하네스와 상관없이 gateway 가 받는 이름 그대로다 — opencode 의 lane 머리는 러너가 안에서
-                      // 붙인다(2026-10-24). 예전에 붙여 둔 머리가 남아 있으면 하네스를 바꿀 때 뗀다.
-                      const laneModel = providerLane.lane ? laneModelRaw(draft.model ?? null) : null;
-                      setDraft({ ...draft, harness, ...(laneModel ? { model: laneModel } : {}) });
-                    }}
-                  >
-                    {AGENT_HARNESSES.map((h) =>
-                      (RUNNABLE_HARNESSES as readonly string[]).includes(h)
-                        ? <option key={h} value={h}>{t('agents.run.harnessOptionDefault', { harness: h })}</option>
-                        : <option key={h} value={h} disabled>{t('agents.run.harnessPlanned', { harness: h })}</option>,
-                    )}
-                    {PLANNED.map((h) => (
-                      <option key={h} value={h} disabled>{t('agents.run.harnessPlanned', { harness: h })}</option>
-                    ))}
-                  </select>
-                </label>
 
                 {/* 계정 풀 — **이 기기에만 저장된다.** 위 필드들과 저장 경로가 다르므로
                     (서버 PATCH 가 아니라 로컬 데몬) 고르는 즉시 쓰고, 그 사실을 적는다.
@@ -2923,7 +2929,10 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     먼저 배정해 두면 러너가 떴다가 다시 옮겨지는 왕복이 생긴다. */}
 
                 </FieldGroup>
-              )}
+                );
+                // 상세: 도는 자격이 먼저, 모델이 그다음(시안 v3 ①②). 만들기: 하네스를 먼저 골라야 자격 칸이 정해지므로 모델 절이 먼저다.
+                return selected ? <>{linesGroup}{modelGroup}</> : <>{modelGroup}{linesGroup}</>;
+              })()}
 
                 </>}
                 secondary={selected && (isAdmin || isOwner) ? (<>

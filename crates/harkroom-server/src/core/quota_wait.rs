@@ -32,6 +32,17 @@ pub enum Switch {
     On,
 }
 
+impl Switch {
+    /// 기동 로그에 적는 이름(`front: quota wait <이름>`).
+    pub fn label(self) -> &'static str {
+        match self {
+            Switch::Off => "off",
+            Switch::Shadow => "shadow",
+            Switch::On => "on",
+        }
+    }
+}
+
 /// 스위치 글자 → 방식(순수, 대소문자·앞뒤 공백 무시). `shadow`·`on` 이 아니면 꺼짐이다.
 pub fn parse_switch(raw: Option<&str>) -> Switch {
     match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
@@ -216,6 +227,13 @@ pub async fn schedule(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_startup_label_names_each_mode() {
+        assert_eq!(parse_switch(None).label(), "off");
+        assert_eq!(parse_switch(Some("shadow")).label(), "shadow");
+        assert_eq!(parse_switch(Some("on")).label(), "on");
+    }
 
     #[test]
     fn switch_reads_shadow_and_on_and_anything_else_is_off() {
