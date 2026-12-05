@@ -895,6 +895,18 @@ async fn main() {
             ),
         }
     }
+    // K3 — 「키 넣기」 비밀의 지킴(이름으로 못 꺼냄·넣는 사람 좁히기·주인이 고칠 때 정지 안 함). 권한이 없으면 셋 다 옛 동작이다.
+    if let Some(w) = &state.write {
+        use harkroom_server::core::exec_key_guard as k;
+        match write::missing_in(w, k::GUARD_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => k::enable(),
+            Ok(m) => eprintln!("front: exec key guard off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: exec key guard off — privilege check failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
     // AG1 — 줄 상태 읽기(`GET /exec/agents/{agentId}/lines`). 읽기 권한이 다 있을 때만. 없어도 나머지 자격 길은 돈다.
     let exec_line_status = match &exec_credential {
         Some(w) => {
