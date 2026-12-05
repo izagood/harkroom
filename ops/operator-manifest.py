@@ -2,6 +2,8 @@
 """Build, sign and verify `operator-manifest.json` — the list `harkroom-operator-rs update` trusts.
 
   operator-manifest.py build  --version X.Y.Z --out operator-manifest.json FILE...
+      FILE is harkroom-operator-rs-<platform> or harkroom-runner-rs-<platform>; every platform needs both
+      (the operator replaces the runner beside it in the same step, so a manifest without it is refused there).
   operator-manifest.py sign   --pubkey-file F --manifest M --out M.sig     (key: env HARKROOM_UPDATE_SIGNING_KEY)
   operator-manifest.py verify --pubkey-file F --manifest M --sig M.sig [--dir DIR]
 
@@ -29,7 +31,8 @@ import tempfile
 
 KEY_ENV = "HARKROOM_UPDATE_SIGNING_KEY"
 PLATFORMS = ("linux-x86_64", "linux-aarch64")
-FILE_PREFIX = "harkroom-operator-rs-"
+# File name prefix -> the manifest's `role`.
+ROLES = (("harkroom-operator-rs-", "operator"), ("harkroom-runner-rs-", "runner"))
 # DER heads for an ed25519 key: PKCS#8 private (then the 32-byte seed) and SubjectPublicKeyInfo (then the 32-byte key).
 PKCS8_HEAD = bytes.fromhex("302e020100300506032b657004220420")
 SPKI_HEAD = bytes.fromhex("302a300506032b6570032100")
@@ -170,19 +173,26 @@ def cmd_build(a):
     files = []
     for path in a.files:
         name = os.path.basename(path)
-        platform = name[len(FILE_PREFIX) :] if name.startswith(FILE_PREFIX) else ""
+        role, platform = next(
+            ((r, name[len(prefix) :]) for prefix, r in ROLES if name.startswith(prefix)), ("", "")
+        )
         if platform not in PLATFORMS:
             raise Refuse(f"unexpected file name: {name}")
-        if any(f["platform"] == platform for f in files):
-            raise Refuse(f"two files for {platform}")
+        if any(f["platform"] == platform and f["role"] == role for f in files):
+            raise Refuse(f"two {role} files for {platform}")
         size, digest = sha256_of(path)
         if size == 0:
             raise Refuse(f"{name} is empty")
-        files.append({"platform": platform, "name": name, "size": size, "sha256": digest})
-    missing = [p for p in PLATFORMS if not any(f["platform"] == p for f in files)]
+        files.append({"platform": platform, "role": role, "name": name, "size": size, "sha256": digest})
+    missing = [
+        f"{p} ({r})"
+        for p in PLATFORMS
+        for _, r in ROLES
+        if not any(f["platform"] == p and f["role"] == r for f in files)
+    ]
     if missing:
         raise Refuse("no file for " + ", ".join(missing))
-    files.sort(key=lambda f: f["platform"])
+    files.sort(key=lambda f: (f["platform"], f["role"]))
     body = json.dumps({"version": a.version, "files": files}, indent=2, sort_keys=True) + "\n"
     with open(a.out, "w", encoding="ascii", newline="\n") as f:
         f.write(body)

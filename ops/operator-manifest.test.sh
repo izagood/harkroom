@@ -38,18 +38,31 @@ raw_pub "$work/other.pub" > "$work/other-pub"
 mkdir "$work/out"
 printf 'x86 binary' > "$work/out/harkroom-operator-rs-linux-x86_64"
 printf 'arm binary' > "$work/out/harkroom-operator-rs-linux-aarch64"
+printf 'x86 runner' > "$work/out/harkroom-runner-rs-linux-x86_64"
+printf 'arm runner' > "$work/out/harkroom-runner-rs-linux-aarch64"
+ops="$work/out/harkroom-operator-rs-linux-x86_64 $work/out/harkroom-operator-rs-linux-aarch64"
+runners="$work/out/harkroom-runner-rs-linux-x86_64 $work/out/harkroom-runner-rs-linux-aarch64"
 m="$work/out/operator-manifest.json"
 
+# $ops / $runners are word lists of plain temp paths — split on purpose.
+# shellcheck disable=SC2086
+{
 run fail "version must be" "build refuses a non-release version" -- \
-  python3 "$tool" build --version 1.2.3-rc1 --out "$m" "$work/out/harkroom-operator-rs-linux-x86_64" "$work/out/harkroom-operator-rs-linux-aarch64"
-run fail "no file for linux-aarch64" "build refuses a missing platform" -- \
-  python3 "$tool" build --version 1.2.3 --out "$m" "$work/out/harkroom-operator-rs-linux-x86_64"
+  python3 "$tool" build --version 1.2.3-rc1 --out "$m" $ops $runners
+run fail "no file for linux-aarch64 (operator)" "build refuses a missing platform" -- \
+  python3 "$tool" build --version 1.2.3 --out "$m" "$work/out/harkroom-operator-rs-linux-x86_64" $runners
+run fail "no file for linux-x86_64 (runner), linux-aarch64 (runner)" "build refuses a manifest without runners" -- \
+  python3 "$tool" build --version 1.2.3 --out "$m" $ops
+run fail "two runner files for linux-x86_64" "build refuses the same file twice" -- \
+  python3 "$tool" build --version 1.2.3 --out "$m" $ops $runners "$work/out/harkroom-runner-rs-linux-x86_64"
 cp "$work/out/harkroom-operator-rs-linux-x86_64" "$work/evil"
 run fail "unexpected file name" "build refuses an unknown file name" -- \
-  python3 "$tool" build --version 1.2.3 --out "$m" "$work/evil" "$work/out/harkroom-operator-rs-linux-aarch64"
+  python3 "$tool" build --version 1.2.3 --out "$m" "$work/evil" $ops $runners
 run 0 "wrote operator-manifest.json for 1.2.3" "build writes the manifest" -- \
-  python3 "$tool" build --version 1.2.3 --out "$m" "$work/out/harkroom-operator-rs-linux-x86_64" "$work/out/harkroom-operator-rs-linux-aarch64"
+  python3 "$tool" build --version 1.2.3 --out "$m" $ops $runners
+}
 run 0 '"platform": "linux-x86_64"' "the manifest names the platform" -- cat "$m"
+run 0 '"role": "runner"' "the manifest names the runner" -- cat "$m"
 
 sign() { key="$1"; pub="$2"; HARKROOM_UPDATE_SIGNING_KEY="$(cat "$key")" python3 "$tool" sign --pubkey-file "$pub" --manifest "$m" --out "$m.sig"; }
 run fail "is not set" "sign refuses without a key" -- \
@@ -75,8 +88,10 @@ run fail "does not verify" "verify refuses another public key" -- \
 cp "$m" "$work/tampered.json"; printf ' ' >> "$work/tampered.json"
 run fail "does not verify" "verify refuses a changed manifest" -- \
   python3 "$tool" verify --pubkey-file "$work/pub" --manifest "$work/tampered.json" --sig "$m.sig"
-printf 'X' >> "$work/out/harkroom-operator-rs-linux-aarch64"
-run fail "does not match the manifest" "verify refuses a changed binary" -- \
+run 0 "file ok: harkroom-runner-rs-linux-x86_64" "verify checks the runners too" -- \
+  python3 "$tool" verify --pubkey-file "$work/pub" --manifest "$m" --sig "$m.sig" --dir "$work/out"
+printf 'X' >> "$work/out/harkroom-runner-rs-linux-aarch64"
+run fail "harkroom-runner-rs-linux-aarch64 does not match the manifest" "verify refuses a changed binary" -- \
   python3 "$tool" verify --pubkey-file "$work/pub" --manifest "$m" --sig "$m.sig" --dir "$work/out"
 
 # The committed public key is what the release bakes: 32 bytes, one line.

@@ -765,6 +765,9 @@ mod tests {
         for arch in ["x86_64", "aarch64"] {
             let f = pick_file(&m, &platform_key("linux", arch)).unwrap();
             assert_eq!(f.name, format!("harkroom-operator-rs-linux-{arch}"));
+            // 도구는 러너도 싣는다 — 옆에 러너가 있는 오퍼레이터가 받아들이는 목록이다.
+            let r = pick_role(&m, &platform_key("linux", arch), ROLE_RUNNER).unwrap();
+            assert_eq!(r.name, format!("harkroom-runner-rs-linux-{arch}"));
         }
     }
 
