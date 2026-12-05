@@ -967,6 +967,15 @@ pub(crate) async fn post_tx(
         },
         _ => None,
     };
+    // F1c-pw2 부모 위임 — 이 턴의 원인 한 단계로 정한다(같은 스레드만). 칸(232)이 없는 DB 에서는 비운다.
+    let makes_duty =
+        origin.delegation.is_some() || (origin.call_obligation.is_some() && call_open.is_some());
+    let call_parent: Option<String> = match root {
+        Some(r) if author_is_agent && makes_duty => {
+            super::call_parent::decide(&mut tx, author, origin.chain_cause, r).await?
+        }
+        _ => None,
+    };
     // 의무 있는 부름은 위임 글이다(`meta.kind = 'delegation'`) — 읽는 쪽이 한 가지로 본다.
     if let (Some(o), Some(open)) = (&origin.call_obligation, &call_open) {
         meta.insert("kind".into(), Value::from("delegation"));
@@ -1384,10 +1393,28 @@ pub(crate) async fn post_tx(
     // 자기 조각·의무 있는 부름의 의무 — TS 는 의무를 커밋 뒤 다른 tx 로 만들지만(그 사이 실패면 글만 남는다)
     // 여기서는 같은 tx 다. 사슬 상한(TS `beforeCommit`)은 보지 않는다(O1).
     let delegation_id = match (&origin.delegation, v2) {
-        (Some(plan), on) => Some(
-            delegate_write::create(&mut tx, on, &id, channel, root.unwrap_or(&id), author, plan)
+        (Some(plan), on) => {
+            let plan = delegate_write::Plan {
+                delegate_ids: plan.delegate_ids,
+                close_on: plan.close_on,
+                plan_step_id: plan.plan_step_id,
+                paths: plan.paths,
+                report_to: plan.report_to,
+                parent: call_parent.as_deref().or(plan.parent),
+            };
+            Some(
+                delegate_write::create(
+                    &mut tx,
+                    on,
+                    &id,
+                    channel,
+                    root.unwrap_or(&id),
+                    author,
+                    &plan,
+                )
                 .await?,
-        ),
+            )
+        }
         (None, on) => match (&origin.call_obligation, &call_open) {
             (Some(o), Some(open)) => {
                 let ids: Vec<String> = open.iter().map(|(id, _)| id.clone()).collect();
@@ -1408,6 +1435,7 @@ pub(crate) async fn post_tx(
                     report_to: call_report_to
                         .as_ref()
                         .map(|(c, r)| (c.as_str(), r.as_str())),
+                    parent: call_parent.as_deref(),
                 };
                 Some(delegate_write::create(&mut tx, on, &id, channel, root, author, &plan).await?)
             }

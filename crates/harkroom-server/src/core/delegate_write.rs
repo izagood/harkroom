@@ -35,6 +35,8 @@ pub(crate) struct Plan<'a> {
     pub(crate) paths: &'a [String],
     /// 결과를 돌려줄 다른 스레드(채널, 스레드 머리) — [`super::call_report_to`] 가 정한 것. 없으면 칸을 비운다.
     pub(crate) report_to: Option<(&'a str, &'a str)>,
+    /// 이 부름이 어느 의무를 하다가 선 것인지(부모 위임 id) — [`super::call_parent`] 가 정한 것. 모르면 칸을 비운다.
+    pub(crate) parent: Option<&'a str>,
 }
 
 /// `agent.call` 의 의무 있는 부름(U1) — 담당은 글 tx 안의 멘션 판정이 정한다([`super::msg_post::Origin::call_obligation`]).
@@ -159,8 +161,28 @@ pub(crate) async fn insert_row(
     close_on: CloseOn,
     paths: &[String],
     report_to: Option<(&str, &str)>,
+    parent: Option<&str>,
 ) -> Result<String, sqlx::Error> {
     let s = sql();
+    // 부모를 아는 부름만 새 칸(232)을 이름으로 부른다 — 칸이 없는 DB 에서는 부르는 쪽이 부모를 비워 온다.
+    if let Some(p) = parent.filter(|_| super::call_parent::write_ready()) {
+        let rt = report_to.filter(|_| super::call_report_to::write_ready());
+        return sqlx::query_scalar(super::call_parent::INSERT_WITH_PARENT_SQL)
+            .bind(message_id)
+            .bind(team_id)
+            .bind(lead_id)
+            .bind(channel_id)
+            .bind(thread_root_id)
+            .bind(kind)
+            .bind(plan_step_id)
+            .bind(close_on.as_str())
+            .bind(paths)
+            .bind(rt.map(|(c, _)| c))
+            .bind(rt.map(|(_, r)| r))
+            .bind(p)
+            .fetch_one(&mut *conn)
+            .await;
+    }
     // 보고처가 있는 부름만 새 칸(231)을 이름으로 부른다 — 칸이 없는 DB 에서는 부르는 쪽이 보고처를 비워 온다.
     if let Some((rc, rt)) = report_to.filter(|_| super::call_report_to::write_ready()) {
         return sqlx::query_scalar(super::call_report_to::INSERT_WITH_REPORT_TO_SQL)
@@ -238,6 +260,7 @@ pub(crate) async fn create(
         plan.close_on,
         plan.paths,
         plan.report_to,
+        plan.parent,
     )
     .await?;
     for d in plan.delegate_ids {

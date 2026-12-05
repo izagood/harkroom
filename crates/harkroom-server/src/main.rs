@@ -3753,6 +3753,18 @@ async fn main() {
             ),
         }
     }
+    // F1c-pw2 — `agent.call` 의 부모 위임은 위임 행에 부모 칸(232)이 있을 때만 적는다. 없으면 비운 채 지금처럼 돈다.
+    if let (true, Some(w)) = (mcp_delegate_ok, &post_write) {
+        use harkroom_server::core::call_parent;
+        match write::missing_in(w, call_parent::PARENT_WRITE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => call_parent::enable_write(),
+            Ok(m) => eprintln!("front: call parent off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: call parent off — privilege check failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
     // S5.4 A3 — MCP `turn.wake` 는 MCP 글 칸에 더해 agent_wake 칸(`TURN_WAKE_PRIVILEGES`)까지 있을 때만. 없으면 TS 에 남는다.
     let mcp_wake_ok = mcp_post_ok
         && match &post_write {

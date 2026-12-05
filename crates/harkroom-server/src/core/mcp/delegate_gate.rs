@@ -598,6 +598,8 @@ async fn write(
             plan_step_id: None,
             paths: &[],
             report_to: None,
+            // 글 tx 가 이 턴의 원인으로 정해 채운다([`crate::core::call_parent`]).
+            parent: None,
         }),
         system: false,
         progress: false,
