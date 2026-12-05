@@ -70,6 +70,12 @@
 # **`.p12`·`.p8` 을 저장소에 두지 마라.** 시크릿에만 있고, 러너에서는 임시 파일로 풀린 뒤
 # `if: always()` 로 지워진다.
 #
+# **따로 하나 더: `HARKROOM_UPDATE_SIGNING_KEY`** — Linux 오퍼레이터 업데이트 목록의 서명 키다(암호 없는 OpenSSH
+# ed25519 개인키 파일 전문). 위 여섯 개의 한 벌에 들지 않는다: 없어도 릴리즈는 나가고 `linux-operator-manifest`
+# 잡만 빨갛게 실패한다(그 판은 `update` 로 올 수 없다). 공개 반쪽은 `ops/update-pubkey` 에 있고 오퍼레이터에 구워진다.
+# **키를 바꾸면 `ops/update-pubkey` 도 같은 PR 에서 바꿔야 하고**(안 맞으면 서명 도구가 거절한다), 옛 공개키를
+# 구운 오퍼레이터는 새 서명을 검증하지 못하므로 그 기기들은 `install.sh` 로 한 번 손수 올려야 한다.
+#
 # ## 왜 태그 푸시가 아니라 한 워크플로 안에서 다 하는가
 #
 # `GITHUB_TOKEN` 으로 푸시한 태그는 **다른 워크플로를 트리거하지 않는다**(GitHub 의 재귀
@@ -695,7 +701,11 @@ jobs:
   #
   # 판 굽기: 오퍼레이터의 `serve` 는 `--app-version` 이 없으면 `HARKROOM_BUILD_VERSION`(컴파일 때 env)을 쓴다.
   # `--version` 은 그 판과 `HARKROOM_BUILD_COMMIT`(커밋)을 찍는다.
-  # 서명(minisign)과 자가 갱신은 다음 PR(M1)이다 — 지금 `SHA256SUMS` 는 같은 릴리즈의 무결성만 보증한다.
+  #
+  # 자가 갱신(M1): 오퍼레이터의 `update` 는 `operator-manifest.json` 과 그 서명(`.sig`)을 받아, 빌드에 구운
+  # 공개키(`HARKROOM_UPDATE_PUBKEY` ← `ops/update-pubkey`)로 검증한 뒤 목록에 적힌 제 플랫폼 바이너리로 바꾼다.
+  # 그래서 이 잡은 묶음과 함께 **낱 바이너리**(`harkroom-operator-rs-linux-<arch>`)도 내놓고, 목록·서명은
+  # 아래 `linux-operator-manifest` 가 만든다. `SHA256SUMS` 는 지금처럼 `install.sh` 의 무결성 확인용이다.
   linux-operator:
     name: Linux 오퍼레이터 묶음을 만든다 (${{ matrix.arch }})
     needs: prepare
@@ -730,6 +740,9 @@ jobs:
           # `--version` 이 찍는 커밋(체크아웃한 태그의 커밋).
           HARKROOM_BUILD_COMMIT="$(git rev-parse HEAD)"
           export HARKROOM_BUILD_COMMIT
+          # 업데이트 목록 서명을 검증할 공개키 — 없으면 `update` 는 네트워크에 나가기 전에 거절한다.
+          HARKROOM_UPDATE_PUBKEY="$(tr -d '[:space:]' < ops/update-pubkey)"
+          export HARKROOM_UPDATE_PUBKEY
           rustup target add "$TRIPLE"
           for crate in harkroom-operator harkroom-runner; do
             (cd "crates/$crate" && cargo build --release --locked --target "$TRIPLE")
@@ -753,11 +766,16 @@ jobs:
           # 구운 것이 이 러너에서 실제로 뜨는지 — 모르는 명령은 exit 2 로 끝난다(링크가 깨졌으면 127).
           code=0; "$stage/bin/harkroom-operator-rs" __smoke__ >/dev/null 2>&1 || code=$?
           test "$code" -eq 2 || { echo "::error::오퍼레이터가 뜨지 않는다 (exit $code)"; exit 1; }
+          # 공개키가 정말 구워졌는가 — 빠지면 이 판은 원격으로 올릴 수 없는 판이 된다.
+          grep -qaF -- "$(tr -d '[:space:]' < ops/update-pubkey)" "$stage/bin/harkroom-operator-rs" \
+            || { echo "::error::오퍼레이터에 업데이트 공개키가 구워지지 않았다"; exit 1; }
           echo "glibc 바닥: $(ldd --version | head -1)"
           # 소유자·시각을 고정해 같은 입력이면 같은 묶음이 나오게 한다.
           tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git log -1 --format=%ct)" \
             -czf "$RUNNER_TEMP/out/$top.tar.gz" -C "$RUNNER_TEMP/stage" "$top"
           (cd "$RUNNER_TEMP/out" && sha256sum "$top.tar.gz" > "$top.tar.gz.sha256")
+          # `update` 가 받는 낱 바이너리 — 묶음 안의 것과 같은 바이트다.
+          install -m 755 "$stage/bin/harkroom-operator-rs" "$RUNNER_TEMP/out/harkroom-operator-rs-linux-${ARCH}"
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
@@ -766,11 +784,89 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # 업데이트 목록(`operator-manifest.json`)을 만들고 서명한다 (M1).
+  #
+  # **서명 키(`HARKROOM_UPDATE_SIGNING_KEY`)는 이 잡의 서명 스텝 하나만 받는다.** 이 잡은 읽기 권한뿐이고
+  # (릴리즈에 쓰지 못한다) 굽지도 않는다 — 키를 보는 코드는 `ops/operator-manifest.py`(파이썬 표준 라이브러리 +
+  # 러너의 openssl, 내려받는 의존 없음)뿐이다. 키는 암호 없는 OpenSSH ed25519 개인키 파일 꼴이고, 서명은
+  # `ssh-keygen -Y sign`(SSHSIG)이 아니라 목록 바이트에 대한 raw ed25519 서명(base64)이다.
+  # 도구는 키의 공개 반쪽이 `ops/update-pubkey`(오퍼레이터에 구운 그 키)와 다르면 서명하지 않는다 — 키를 잘못
+  # 넣었거나 바꿨는데 공개키를 안 고친 릴리스가 「아무도 검증 못 하는 서명」을 달고 나가지 않게 한다.
+  # `set -x` 를 쓰지 마라. 키를 인자·파일로 넘기지 마라.
+  #
+  # 키가 없거나 틀리면 이 잡이 빨갛게 실패하고, 묶음(`linux-operator-publish`)은 목록 없이 그대로 올라간다 —
+  # 그 판의 오퍼레이터는 `install.sh` 로는 깔리고, `update` 로는 올 수 없다(목록이 없어 받기에서 끝난다).
+  linux-operator-manifest:
+    name: 오퍼레이터 업데이트 목록을 만들고 서명한다
+    needs: [prepare, linux-operator]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # 서명 키는 저장소 비밀이 아니라 이 environment 의 비밀이다. environment 는 배포 브랜치를 `main` 만
+    # 허용으로 묶어 둔다 — 다른 브랜치의 워크플로는 이 키를 받지 못한다. 키를 저장소 비밀로 옮기지 마라.
+    environment: operator-signing
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
+          sparse-checkout: ops
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          pattern: linux-operator-*
+          path: ${{ runner.temp }}/out
+          merge-multiple: true
+
+      - name: 목록을 만든다
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/manifest"
+          python3 ops/operator-manifest.py build --version "${TAG#v}" \
+            --out "$RUNNER_TEMP/manifest/operator-manifest.json" \
+            "$RUNNER_TEMP/out/harkroom-operator-rs-linux-x86_64" \
+            "$RUNNER_TEMP/out/harkroom-operator-rs-linux-aarch64"
+          cat "$RUNNER_TEMP/manifest/operator-manifest.json"
+
+      - name: 목록에 서명한다
+        env:
+          HARKROOM_UPDATE_SIGNING_KEY: ${{ secrets.HARKROOM_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          # 여러 줄 비밀은 줄마다 가린다(러너가 통째로만 가리는 경우에 대비). 도구는 키를 찍지 않는다.
+          while IFS= read -r line; do
+            if [ -n "$line" ]; then echo "::add-mask::$line"; fi
+          done <<< "$HARKROOM_UPDATE_SIGNING_KEY"
+          python3 ops/operator-manifest.py sign --pubkey-file ops/update-pubkey \
+            --manifest "$RUNNER_TEMP/manifest/operator-manifest.json" \
+            --out "$RUNNER_TEMP/manifest/operator-manifest.json.sig"
+
+      # 키 없이, 저장소의 공개키만으로 다시 본다 — 서명이 구운 키로 검증되고, 목록이 올릴 바이너리와 맞는지.
+      - name: 공개키로 서명과 바이너리를 검증한다
+        run: |
+          set -euo pipefail
+          python3 ops/operator-manifest.py verify --pubkey-file ops/update-pubkey \
+            --manifest "$RUNNER_TEMP/manifest/operator-manifest.json" \
+            --sig "$RUNNER_TEMP/manifest/operator-manifest.json.sig" \
+            --dir "$RUNNER_TEMP/out"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: operator-manifest
+          path: ${{ runner.temp }}/manifest/
+          if-no-files-found: error
+          retention-days: 3
+
   # 두 아키텍처의 체크섬을 `SHA256SUMS` 한 장으로 모아, 묶음·`install.sh` 와 함께 릴리즈에 올린다.
-  # 쓰기 권한(`contents: write`)은 이 잡만 가진다 — 굽는 잡은 읽기뿐이다.
+  # 쓰기 권한(`contents: write`)은 이 잡만 가진다 — 굽는 잡은 읽기뿐이고, 이 잡은 서명 키를 받지 않는다.
+  # 서명 잡이 실패해도 묶음은 올린다(`if`) — 그때는 낱 바이너리·목록·서명만 빠진다.
   linux-operator-publish:
     name: Linux 오퍼레이터 묶음을 릴리즈에 올린다
-    needs: [prepare, linux-operator]
+    needs: [prepare, linux-operator, linux-operator-manifest]
+    if: ${{ !cancelled() && needs.linux-operator.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -786,6 +882,12 @@ jobs:
           pattern: linux-operator-*
           path: ${{ runner.temp }}/out
           merge-multiple: true
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        if: needs.linux-operator-manifest.result == 'success'
+        with:
+          name: operator-manifest
+          path: ${{ runner.temp }}/out
 
       - name: 체크섬을 모으고 설치 스크립트를 시험한 뒤 올린다
         env:
@@ -809,6 +911,24 @@ jobs:
             "harkroom-operator-${version}-linux-x86_64.tar.gz" \
             "harkroom-operator-${version}-linux-aarch64.tar.gz" \
             SHA256SUMS install.sh
+
+      # 올리기 직전에 한 번 더 본다 — 받은 목록·서명이 저장소의 공개키로 검증되고 올릴 바이너리와 맞아야 한다.
+      # 바이너리를 먼저 올리고 목록·서명을 뒤에 올린다(목록이 가리키는 파일이 먼저 있어야 한다).
+      - name: 업데이트 목록·서명·바이너리를 올린다
+        if: needs.linux-operator-manifest.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/out"
+          python3 "$GITHUB_WORKSPACE/ops/operator-manifest.py" verify \
+            --pubkey-file "$GITHUB_WORKSPACE/ops/update-pubkey" \
+            --manifest operator-manifest.json --sig operator-manifest.json.sig --dir "$PWD"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            harkroom-operator-rs-linux-x86_64 harkroom-operator-rs-linux-aarch64
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            operator-manifest.json operator-manifest.json.sig
 
   finalize:
     name: 산출물을 검증하고 공개한다

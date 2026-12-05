@@ -749,6 +749,25 @@ mod tests {
         assert!(parse_manifest(br#"{"version":"1.2.3"}"#).is_err());
     }
 
+    /// 릴리스의 서명 도구(`ops/operator-manifest.py`)가 만든 목록·서명을 이 검증이 받는다 — 두 쪽의 꼴이 같다.
+    /// 픽스처는 버리는 키로 만들었다(개인키는 저장소에 없다).
+    #[test]
+    fn release_tool_output_verifies_and_parses() {
+        let key = include_str!("../fixtures/update-manifest/pubkey");
+        let body = include_bytes!("../fixtures/update-manifest/operator-manifest.json");
+        let sig = include_str!("../fixtures/update-manifest/operator-manifest.json.sig");
+        verify_signature(Some(key), body, sig).unwrap();
+        let mut tampered = body.to_vec();
+        tampered.push(b' ');
+        assert!(verify_signature(Some(key), &tampered, sig).is_err());
+        let m = parse_manifest(body).unwrap();
+        assert_eq!(m.version, "1.2.3");
+        for arch in ["x86_64", "aarch64"] {
+            let f = pick_file(&m, &platform_key("linux", arch)).unwrap();
+            assert_eq!(f.name, format!("harkroom-operator-rs-linux-{arch}"));
+        }
+    }
+
     #[test]
     fn signature_required_and_checked() {
         let kp = keypair();
