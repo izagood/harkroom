@@ -90,6 +90,34 @@ describe('AgentExecCredentials', () => {
     // 어느 기기에서도 못 쓰는 줄은 까닭을 줄로 적는다.
     expect(screen.getByTestId('exec-credential-why-team key').textContent).toBe('키가 이 에이전트에게 주어지지 않았다');
     expect(screen.getByTestId('exec-credential-pins-team key').textContent).toBe('스레드 2곳에 고정됨');
+    // 모든 기기에서 못 쓰는 줄은 기본이어도 「지금 씀」이 아니다.
+    expect(screen.getByTestId('exec-credential-team key').getAttribute('data-now')).toBe('false');
+  });
+
+  it('대표 까닭은 「다른 기기의 풀」이 아닌 첫 까닭이고, 하네스 불일치는 두 번 적지 않는다', async () => {
+    const api = fakeApi({
+      execCredentials: vi.fn(async () => [cred('pool a', 'pool', { operatorId: 'op-1' }), cred('codex key', 'key', { harnesses: ['codex'] }), LOCAL]),
+      agentExecCredentials: vi.fn(async () => ({
+        configured: true,
+        credentials: [cred('pool a', 'pool', { operatorId: 'op-1', position: 0 }), cred('codex key', 'key', { harnesses: ['codex'], position: 1 })],
+      })),
+      agentExecLines: vi.fn(async (): Promise<ExecLinesView> => ({
+        configured: true, harness: 'claude-code', deviceGate: true,
+        lines: [
+          { id: 'pool a', kind: 'pool', position: 0, isDefault: true, humanPins: 0,
+            devices: [{ operatorId: 'op-2', usable: false, why: 'other_device' }, { operatorId: 'op-1', usable: false, why: 'device_not_allowed' }] },
+          { id: 'codex key', kind: 'key', position: 1, isDefault: false, humanPins: 0,
+            devices: [{ operatorId: 'op-1', usable: false, why: 'harness_mismatch' }] },
+        ],
+        devices: [],
+      })),
+    });
+    setController(new Controller(api));
+    render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit />);
+    const why = await screen.findByTestId('exec-credential-why-pool a');
+    expect(why.textContent).toBe(translator('ko')('execCred.why.deviceNotAllowed'));
+    expect(screen.getByTestId('exec-credential-devices-codex key')).toBeTruthy();
+    expect(screen.queryByTestId('exec-credential-why-codex key')).toBeNull();
   });
 
   it('줄 상태를 못 읽으면(옛 서버·실패) 기기 칸만 빠지고 목록은 그대로 선다', async () => {

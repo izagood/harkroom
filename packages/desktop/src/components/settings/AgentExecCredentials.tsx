@@ -274,11 +274,16 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                   const first = i === 0;
                   // 옛 서버에는 순서가 없다 — 첫 줄이라고 기본이 아니다. 서버가 기본이라 한 줄만 기본이다.
                   const isDefault = canOrder ? first : row.isDefault === true;
-                  const inUse = !laneWins && isDefault && row.usable && fits;
                   const status = data.lines?.get(row.id);
+                  // 서버가 「어느 기기에서도 못 쓴다」고 한 줄은 「지금 씀」이 아니다 — 같은 줄에서 두 말을 하지 않는다.
+                  const allOff = !!status && status.devices.length > 0 && status.devices.every((d) => !d.usable);
+                  const inUse = !laneWins && isDefault && row.usable && fits && !allOff;
+                  // 대표 까닭: 「다른 기기의 풀」은 정상이라 다른 까닭이 있으면 그것을 적는다. 하네스 불일치는 위 줄이 이미 말한다.
+                  const offWhy = allOff ? (status.devices.find((d) => d.why !== 'other_device') ?? status.devices[0])?.why : undefined;
+                  const showWhy = allOff && !(offWhy === 'harness_mismatch' && !fits);
                   return (
                     <li key={row.id} data-testid={`exec-credential-${row.id}`} data-now={inUse ? 'true' : 'false'}
-                      className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${inUse ? 'border-accent bg-accent-surface' : !row.usable ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>
+                      className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${inUse ? 'border-accent bg-accent-surface' : !row.usable || allOff ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>
                       <span aria-hidden className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-meta font-semibold ${inUse ? 'border-accent bg-accent text-fg-on-strong' : 'border-border text-fg-muted'}`}>{i + 1}</span>
                       <div className="min-w-0 flex-1 basis-48">
                         <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
@@ -306,7 +311,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                               const device = data.opNames.get(d.operatorId) ?? t('execCred.device.unknown');
                               const say = d.usable ? t('execCred.device.ok', { name: device }) : t('execCred.device.no', { name: device, why: whyText(d.why) });
                               return (
-                                <span key={d.operatorId} data-usable={d.usable ? 'true' : 'false'} title={say} className={d.usable ? '' : 'text-fg-subtle'}>
+                                <span key={d.operatorId} data-usable={d.usable ? 'true' : 'false'} title={say} className={d.usable ? 'text-fg' : 'text-fg-subtle'}>
                                   <span aria-hidden>{d.usable ? '✓' : '✕'} {device}</span>
                                   <span className="sr-only">{say}</span>
                                 </span>
@@ -315,9 +320,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                           </div>
                         )}
                         {/* 어느 기기에서도 못 쓰는 줄은 까닭을 줄로 적는다 — 칩의 title 만으로는 왜 막혔는지 읽히지 않는다. */}
-                        {status && status.devices.length > 0 && status.devices.every((d) => !d.usable) && (
+                        {showWhy && (
                           <div data-testid={`exec-credential-why-${row.id}`} className="text-meta text-danger">
-                            {whyText(status.devices[0]?.why)}
+                            {whyText(offWhy)}
                           </div>
                         )}
                         {status && status.humanPins > 0 && (
