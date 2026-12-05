@@ -8,6 +8,7 @@ import '../api/permission_card.dart';
 import '../i18n/i18n.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart';
+import '../ui/ask_hold_row.dart';
 import '../ui/states.dart';
 import '../ui/tokens.dart';
 import 'message_link.dart';
@@ -68,8 +69,14 @@ class AskCard extends StatefulWidget {
 class _AskCardState extends State<AskCard> {
   bool _busy = false;
 
-  /// 글로 답한 카드의 「그래도 고르기」를 펼쳤나.
+  /// 글로 답했거나 보류한 카드의 「그래도 고르기」를 펼쳤나.
   bool _pickAnyway = false;
+
+  /// 보류(「지금은 안 고름」)를 보내는 중 — [_busy] 와 같이 선다.
+  bool _holding = false;
+
+  /// 보류가 거절됐거나(409) 못 보냈다 — 보류 줄 아래 한 줄.
+  AskHoldNote? _holdNote;
 
   /// 직접 입력 칸. 보내지 못해도 글은 남는다.
   final TextEditingController _write = TextEditingController();
@@ -123,6 +130,7 @@ class _AskCardState extends State<AskCard> {
     setState(() {
       _busy = true;
       _inlineError = null;
+      _holdNote = null;
     });
     try {
       await action();
@@ -153,6 +161,35 @@ class _AskCardState extends State<AskCard> {
     }
   }
 
+  /// 보류 줄 누름 — `ask-close` 에 `reason: held`. 확인 창은 없다. 「보류함」은 여기서 그리지 않는다 — 앱 상태가 서버가
+  /// 돌려준 글로 덮고, 카드는 그 글의 `ask.closedReason` 으로 그린다.
+  Future<void> _hold(AppState app) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _holding = true;
+      _holdNote = null;
+    });
+    try {
+      await app.holdAsk(widget.message.channelId, widget.message.id);
+    } on Object catch (e) {
+      if (mounted) setState(() => _holdNote = askHoldNoteOf(e));
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _holding = false;
+        });
+      }
+    }
+  }
+
+  static String _hm(String? iso) {
+    final at = iso == null ? null : DateTime.tryParse(iso)?.toLocal();
+    if (at == null) return '';
+    return '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.t;
@@ -171,9 +208,13 @@ class _AskCardState extends State<AskCard> {
       AskAccount(accountId: final id) => id == app.me?.id,
     };
     final highlight = ask.isOpen && mine;
-    // 글로 답한 카드(A′)는 펼친 뒤에만 다시 고른다. 강조는 주지 않는다 — 차례는 이미 넘어갔다.
-    final canPickLate = ask.isReplied && mine && _pickAnyway;
+    // 글로 답한 카드(A′)·보류한 카드는 펼친 뒤에만 다시 고른다. 강조는 주지 않는다 — 차례는 이미 넘어갔다.
+    final canPickLate = ask.takesLateAnswer && mine && _pickAnyway;
     final showOptions = ask.isOpen || canPickLate;
+    // 보류 줄 — 열린 카드에서 내가 답할 사람이고 서버가 보류를 받는 카드일 때만(멈춤·사슬·특정 계정 앞 카드는 아니다).
+    // 다시 펼친 보류 카드에는 다시 서지 않는다(열린 카드가 아니다).
+    final canHold = ask.isOpen && mine && widget.embeddedAnswer == null && askHoldable(widget.message.meta);
+    final heldHead = t.askHeld(_hm(ask.closedAt)).trim();
     final closedBy = ask.closedBy == null ? null : app.accounts[ask.closedBy!];
     final closedByName = closedBy == null
         ? null
@@ -193,8 +234,14 @@ class _AskCardState extends State<AskCard> {
       key: Key('ask-${widget.message.id}'),
       // 메시지 줄 안에 덧붙는다 — 무엇을 묻는지(본문)와 누가 묻는지(이름)는 줄이 그린다.
       margin: EdgeInsets.zero,
+      // 보류 줄의 점선이 카드 폭 전체라 둥근 모서리에 맞춰 자른다.
+      clipBehavior: Clip.antiAlias,
       color: highlight ? theme.colorScheme.primaryContainer : null,
-      child: Padding(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+      Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -206,6 +253,9 @@ class _AskCardState extends State<AskCard> {
                 (false, _) when ask.answeredWith != null => t.askAnswered,
                 (false, _) when ask.isReplied =>
                   closedByName == null ? t.askReplied : '${t.askReplied} · $closedByName',
+                (false, _) when ask.isHeld => mine
+                    ? '$heldHead · ${t.askHeldWhy}'
+                    : (closedByName == null ? heldHead : '$heldHead · ${t.askHeldBy(closedByName)}'),
                 (false, _) when ask.isSuperseded => t.askSuperseded,
                 (false, _) when ask.isExpired => '${t.askExpired} · ${t.askExpiredHint}',
                 (false, _) => t.askClosed,
@@ -233,7 +283,7 @@ class _AskCardState extends State<AskCard> {
               ),
             ],
             if (!ask.isSuperseded) const SizedBox(height: 10),
-            if (ask.isReplied && mine && !_pickAnyway)
+            if (ask.takesLateAnswer && mine && !_pickAnyway)
               TextButton(
                 key: Key('ask-pick-anyway-${widget.message.id}'),
                 style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, 44)),
@@ -284,7 +334,7 @@ class _AskCardState extends State<AskCard> {
                 onPressed: () => openMessageLink(context, ask.mirrorOf!),
                 child: Text('↪ ${t.askWrittenSource}'),
               )
-            else if (ask.answeredWith != null || !(ask.isReplied || ask.isSuperseded || ask.isExpired))
+            else if (ask.answeredWith != null || !(ask.takesLateAnswer || ask.isSuperseded || ask.isExpired))
               // **고른 것을 남긴다.** 버튼이 사라지고 결과가 그 자리에 선다 — 누른 뒤에도
               // 버튼이 있으면 사람은 자기가 누른 것을 의심한다.
               Text(
@@ -293,7 +343,9 @@ class _AskCardState extends State<AskCard> {
                 style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
               ),
             if (canWrite) _writeBox(context, app),
-            if (ask.isOpen && mine)
+            // 보류할 수 없는 카드(멈춤·사슬·특정 계정 앞 카드 등)에는 옛 「답하지 않기」가 남는다 — 서버가 그 카드의 보류를
+            // 거절하므로(`hold_not_allowed`), 이 줄까지 빼면 닫을 길이 없어진다.
+            if (ask.isOpen && mine && !canHold)
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton(
@@ -307,6 +359,20 @@ class _AskCardState extends State<AskCard> {
               ),
           ],
         ),
+      ),
+          // 카드 맨 끝 — 폭 전체 점선 아래 보류 줄(시안 B, 옛 「답하지 않기」 자리). 거절·실패 한 줄은 카드가 그 사이
+          // 닫혔어도 남는다.
+          if (canHold || _holdNote != null)
+            AskHoldRow(
+              id: widget.message.id,
+              showRow: canHold,
+              holding: _holding,
+              onTap: _busy ? null : () => _hold(app),
+              note: _holdNote,
+              accent: highlight,
+              inset: 12,
+            ),
+        ],
       ),
     );
   }

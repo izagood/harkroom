@@ -51,8 +51,14 @@ class _AskBundleCardState extends State<AskBundleCard> {
   List<BundleAcceptResult>? _results;
   final Map<String, MessageRow> _rootRows = {};
   final Map<String, String> _rowErrors = {};
+
+  /// 보류가 서버에서 거절된 줄(409) — 회색 안내 한 줄. 빨간 [_rowErrors] 와 다르다(못 보낸 것이 아니다).
+  final Map<String, String> _rowNotes = {};
   bool _decideHere = false;
   final Set<String> _expanded = {};
+
+  /// 보류한 줄 중 「그래도 고르기」로 선택지를 다시 펼친 줄.
+  final Set<String> _reopened = {};
   bool _busy = false;
 
   /// 「추천대로」를 누른 뒤 보내기까지 남은 초. null 이면 기다리지 않는다(#1288 designer s2) — 답은 되돌릴 수 없어서
@@ -142,7 +148,10 @@ class _AskBundleCardState extends State<AskBundleCard> {
     if (_busy) return;
     setState(() {
       _busy = true;
-      if (rootId != null) _rowErrors.remove(rootId);
+      if (rootId != null) {
+        _rowErrors.remove(rootId);
+        _rowNotes.remove(rootId);
+      }
     });
     try {
       await action();
@@ -159,6 +168,29 @@ class _AskBundleCardState extends State<AskBundleCard> {
       if (mounted) setState(() => _busy = false);
     }
   }
+
+  /// 줄의 「보류」 — 원본 카드에 `reason: held` 를 보낸다(원 카드의 보류 줄과 같은 문).
+  ///
+  /// **줄은 서버가 돌려준 원본 행으로 그린다** — 200 이어도 그 행이 보류가 아니면(그 사이 답 등) 그 행대로 선다.
+  /// 서버가 거절하면(409) 회색 안내를 적고 원본을 다시 읽는다. 그 밖의 실패는 [_run] 이 빨간 줄로 적는다.
+  Future<void> _hold(AppState app, String rootChannelId, String rootId) => _run(rootId, () async {
+        final MessageRow row;
+        try {
+          row = await app.holdBundleRoot(rootChannelId, rootId);
+        } on ApiError catch (e) {
+          if (e.status != 409) rethrow;
+          if (!mounted) return;
+          final t = context.t;
+          setState(() => _rowNotes[rootId] = e.code == 'hold_not_allowed' ? t.askHoldNotAllowed : t.askHoldRejected);
+          unawaited(_load());
+          return;
+        }
+        if (!mounted) return;
+        setState(() {
+          _roots[rootId] = row.meta;
+          _rootRows[rootId] = row;
+        });
+      });
 
   @override
   Widget build(BuildContext context) {
@@ -215,8 +247,12 @@ class _AskBundleCardState extends State<AskBundleCard> {
                 collapsed: state is BundleRowDecide && !firstDecideRows.contains(item.rootId) && !_expanded.contains(item.rootId),
                 onExpand: () => setState(() => _expanded.add(item.rootId)),
                 error: _rowErrors[item.rootId],
+                note: _rowNotes[item.rootId],
+                reopened: _reopened.contains(item.rootId),
+                onReopen: () => setState(() => _reopened.add(item.rootId)),
                 onPick: (optionId) => _run(item.rootId, () => app.answerBundleItem(
                     widget.message.channelId, widget.message.id, item.rootId, optionId)),
+                onHold: (rootChannelId) => _hold(app, rootChannelId, item.rootId),
                 onDecline: (rootChannelId) => _run(item.rootId, () => app.closeBundleRoot(rootChannelId, item.rootId)),
                 onDecide: (optionId) => app.answerBundleItem(
                     widget.message.channelId, widget.message.id, item.rootId, optionId),
@@ -273,12 +309,16 @@ class _BundleRow extends StatelessWidget {
     required this.t,
     required this.busy,
     required this.onPick,
+    required this.onHold,
     required this.onDecline,
     required this.onDecide,
     required this.collapsed,
     required this.onExpand,
+    required this.reopened,
+    required this.onReopen,
     this.root,
     this.error,
+    this.note,
     this.result,
   });
 
@@ -288,7 +328,17 @@ class _BundleRow extends StatelessWidget {
   final Strings t;
   final bool busy;
   final void Function(String optionId) onPick;
+  final void Function(String rootChannelId) onHold;
+
+  /// 보류할 수 없는 원본(멈춤·특정 계정 앞 카드 등)에 남는 옛 「답하지 않기」.
   final void Function(String rootChannelId) onDecline;
+
+  /// 보류한 줄을 「그래도 고르기」로 다시 펼쳤나 — 선택지는 다시 서지만 「보류」 링크는 다시 서지 않는다.
+  final bool reopened;
+  final VoidCallback onReopen;
+
+  /// 보류 거절(409)의 회색 안내 한 줄.
+  final String? note;
   final Future<void> Function(String optionId) onDecide;
   final MessageRow? root;
   final bool collapsed;
@@ -320,9 +370,29 @@ class _BundleRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final muted = theme.textTheme.bodySmall?.copyWith(color: context.tokens.fgSubtle);
-    final settled = state is! BundleRowOpen && state is! BundleRowLink && state is! BundleRowLoading && state is! BundleRowDecide;
-    final skip = result != null && result!.skipped ? _skipText(t, result!.outcome) : null;
+    final settled = state is! BundleRowOpen &&
+        state is! BundleRowLink &&
+        state is! BundleRowLoading &&
+        state is! BundleRowDecide &&
+        !(state is BundleRowHeld && reopened);
     void goOriginal() => openMessageLink(context, item.rootId);
+    final linkStyle = TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8), minimumSize: const Size(0, 44));
+    List<Widget> optionChips(AskMeta ask) => [
+          for (final o in ask.options)
+            ActionChip(
+              key: Key('ask-bundle-option-${item.rootId}-${o.id}'),
+              tooltip: o.hint,
+              onPressed: busy ? null : () => onPick(o.id),
+              label: Text(o.recommended ? '${o.label} · ${t.bundleRecommended}' : o.label),
+            ),
+        ];
+    Widget replyInThread() => TextButton(
+          key: Key('ask-bundle-reply-${item.rootId}'),
+          style: linkStyle,
+          onPressed: goOriginal,
+          child: Text(t.bundleReplyInThread),
+        );
+    final skip = result != null && result!.skipped ? _skipText(t, result!.outcome) : null;
 
     return Column(
       key: Key('ask-bundle-row-${item.rootId}'),
@@ -342,25 +412,53 @@ class _BundleRow extends StatelessWidget {
               runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                for (final o in ask.options)
-                  ActionChip(
-                    key: Key('ask-bundle-option-${item.rootId}-${o.id}'),
-                    tooltip: o.hint,
-                    onPressed: busy ? null : () => onPick(o.id),
-                    label: Text(o.recommended ? '${o.label} · ${t.bundleRecommended}' : o.label),
+                ...optionChips(ask),
+                // 「보류」 — 옛 「답하지 않기」 자리. 서버가 보류를 받는 카드에만(멈춤·특정 계정 앞 카드는 아니다).
+                if (root == null || askHoldable(root!.meta))
+                  TextButton(
+                    key: Key('ask-bundle-hold-${item.rootId}'),
+                    style: linkStyle,
+                    onPressed: busy || root == null ? null : () => onHold(root!.channelId),
+                    child: Text(t.bundleHold),
+                  )
+                else
+                  // 보류할 수 없는 원본 — 옛 「답하지 않기」가 남는다(빼면 이 줄을 닫을 길이 없다).
+                  TextButton(
+                    key: Key('ask-bundle-decline-${item.rootId}'),
+                    style: linkStyle,
+                    onPressed: busy ? null : () => onDecline(root!.channelId),
+                    child: Text(t.askDecline),
                   ),
-                TextButton(
-                  key: Key('ask-bundle-decline-${item.rootId}'),
-                  style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8), minimumSize: const Size(0, 44)),
-                  onPressed: busy || root == null ? null : () => onDecline(root!.channelId),
-                  child: Text(t.askDecline),
+                replyInThread(),
+              ],
+            ),
+          // 보류한 줄 — 서버가 적은 `closedReason: held` 로만 선다. 다시 펼치면 선택지가 서고 「보류」는 다시 서지 않는다.
+          BundleRowHeld(:final ask) => Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  () {
+                    final at = ask.closedAt == null ? null : DateTime.tryParse(ask.closedAt!)?.toLocal();
+                    final head = t.askHeld('').trim();
+                    if (at == null) return head;
+                    return '$head · ${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
+                  }(),
+                  key: Key('ask-bundle-held-${item.rootId}'),
+                  style: muted,
                 ),
-                TextButton(
-                  key: Key('ask-bundle-reply-${item.rootId}'),
-                  style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8), minimumSize: const Size(0, 44)),
-                  onPressed: goOriginal,
-                  child: Text(t.bundleReplyInThread),
-                ),
+                if (!reopened)
+                  TextButton(
+                    key: Key('ask-bundle-pick-anyway-${item.rootId}'),
+                    style: linkStyle,
+                    onPressed: onReopen,
+                    child: Text(t.askPickAnyway(ask.options.length)),
+                  )
+                else ...[
+                  ...optionChips(ask),
+                  replyInThread(),
+                ],
               ],
             ),
           BundleRowDecide() when root != null && collapsed => Row(
@@ -447,6 +545,13 @@ class _BundleRow extends StatelessWidget {
           BundleRowExpired() => Text('${t.askExpired} · ${t.askExpiredHint}', style: muted),
           BundleRowDeclined() => Text(t.askClosed, style: muted),
         },
+        if (note != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Text('ⓘ $note',
+                key: Key('ask-bundle-note-hold-${item.rootId}'),
+                style: theme.textTheme.bodySmall?.copyWith(color: context.tokens.fgMuted)),
+          ),
         if (error != null)
           Padding(
             padding: const EdgeInsets.only(top: 2),

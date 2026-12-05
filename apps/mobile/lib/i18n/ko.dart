@@ -477,6 +477,33 @@ class StringsKo implements Strings {
   String get askDecline => '답하지 않기';
 
   @override
+  String get askHold => '지금은 안 고름(보류)';
+
+  @override
+  String get askHoldWhy => '카드는 남고 나중에 고를 수 있다';
+
+  @override
+  String get askHoldBusy => '보류하는 중…';
+
+  @override
+  String askHeld(String time) => '⏸ 보류함 $time';
+
+  @override
+  String askHeldBy(String name) => '$name 님이 보류함';
+
+  @override
+  String get askHeldWhy => '나중에 고를 수 있다';
+
+  @override
+  String get askHoldRejected => '보류하지 못했다 — 그 사이 답이 왔거나 카드가 닫혔다';
+
+  @override
+  String get askHoldNotAllowed => '이 카드는 보류할 수 없다';
+
+  @override
+  String get bundleHold => '보류';
+
+  @override
   String get askToYou => '내 차례';
 
   @override
