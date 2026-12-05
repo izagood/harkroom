@@ -409,6 +409,19 @@ async fn reveal_secret(
     .await
 }
 
+/// C5 — 접근 기록 reason. 채널 거르개를 푼 판정(`any_channel`)으로만 열렸을 때, 즉 **완화하지 않은 판정은 거절**일 때만
+/// `bg_round_any_channel` 을 남긴다. 회차라도 채널에 맞는 grant 로 열렸으면 표지를 달지 않는다.
+pub fn granted_reason(
+    grants: &[(Option<String>, Option<String>, bool)],
+    own_agent: Option<bool>,
+    lease_channel: &str,
+    operator_id: &str,
+    any_channel: bool,
+) -> Option<&'static str> {
+    (any_channel && judge_grants(grants, own_agent, lease_channel, operator_id).is_some())
+        .then_some(BG_ROUND_ANY_CHANNEL_REASON)
+}
+
 /// 이름 길(`secret.mount`)의 거절 사슬만 돌린다 — 키링 없이 부르므로 값은 열지 않는다(사슬을 다 지나면 `unreadable`).
 /// DB 시험이 HTTP·인증 없이 R2 C3·C6(회차 임대로 이름 길 거절)을 보려고 쓴다.
 #[doc(hidden)]
@@ -554,9 +567,13 @@ pub(crate) async fn reveal_with(
         deny!(d);
     }
     // C5 — 채널 밖 grant 로만 열렸으면 접근 기록에 표지를 남긴다(소유자 화면에 보인다).
-    let granted_reason = (any_channel
-        && judge_grants(&grants, s.own_agent, &l.channel_id, operator_id).is_some())
-    .then_some(BG_ROUND_ANY_CHANNEL_REASON);
+    let granted_reason = granted_reason(
+        &grants,
+        s.own_agent,
+        &l.channel_id,
+        operator_id,
+        any_channel,
+    );
     // MO4 기기 판정 — 에이전트 길과 조합 길이 둘 다 지난다(`secret_device` 머리말).
     let mode = super::secret_device::mode();
     if mode != super::secret_device::Mode::Off {
@@ -771,6 +788,30 @@ mod tests {
         ] {
             assert_eq!(d.status(), StatusCode::FORBIDDEN, "{}", d.code());
         }
+    }
+
+    #[test]
+    fn granted_reason_only_when_the_channel_filter_was_the_opener() {
+        let g = |c: Option<&str>| (c.map(str::to_owned), None::<String>, false);
+        // 회차가 채널 밖 grant 로만 열림 → 표지.
+        assert_eq!(
+            granted_reason(&[g(Some("lane"))], Some(true), "sys", "op", true),
+            Some(BG_ROUND_ANY_CHANNEL_REASON)
+        );
+        // 회차라도 채널에 맞는(또는 채널 없는) grant 로 열림 → 표지 없음.
+        assert_eq!(
+            granted_reason(&[g(Some("sys"))], Some(true), "sys", "op", true),
+            None
+        );
+        assert_eq!(
+            granted_reason(&[g(None)], Some(true), "sys", "op", true),
+            None
+        );
+        // 보통 턴(any_channel 거짓) → 언제나 없음.
+        assert_eq!(
+            granted_reason(&[g(Some("lane"))], Some(true), "sys", "op", false),
+            None
+        );
     }
 
     #[test]

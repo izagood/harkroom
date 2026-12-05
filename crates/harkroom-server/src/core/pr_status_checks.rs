@@ -109,8 +109,9 @@ fn no_store(mut r: Response) -> Response {
     r
 }
 
-/// 판정 — `Ok(Ok(repo))` 허락, `Ok(Err(code))` 거절(감사는 이미 썼다).
-async fn check(
+/// 판정 — `Ok(Ok(repo))` 허락, `Ok(Err(code))` 거절(감사는 이미 썼다). DB 시험(R2 C3)도 부른다.
+#[doc(hidden)]
+pub async fn check(
     w: &PgPool,
     agent: &str,
     operator: &str,

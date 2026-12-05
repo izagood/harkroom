@@ -792,6 +792,32 @@ struct Who {
     operator_id: String,
 }
 
+/// 만들기 문지기(`gate`)만 돌려 거절 코드를 돌려준다 — 값·글은 만들지 않는다. DB 시험이 HTTP·인증 없이 R2 C3(회차 임대로
+/// 비밀 만들기·회전 거절)을 보려고 쓴다.
+#[doc(hidden)]
+pub async fn gate_denial(
+    st: &AgentSecretCreateState,
+    agent_id: &str,
+    operator_id: &str,
+    lease_id: &str,
+    token: &str,
+    rotate: bool,
+) -> sqlx::Result<Option<&'static str>> {
+    let who = Who {
+        agent_id: agent_id.to_owned(),
+        operator_id: operator_id.to_owned(),
+    };
+    let action = if rotate {
+        Action::Rotate
+    } else {
+        Action::Create
+    };
+    Ok(gate(st, &who, lease_id, token, action)
+        .await?
+        .err()
+        .map(|d| d.code()))
+}
+
 /// TS `gate`. 거절은 감사 한 줄(`secret.<action>.denied`)을 남긴다.
 async fn gate(
     st: &AgentSecretCreateState,

@@ -6,7 +6,11 @@
 //! 시험 DB 에는 비밀 키가 없다 — 실행 자격 사슬을 다 지난 것은 값 자리에서 막힌다(`secret:no_value`·`unreadable`).
 use harkroom_server::core::agent_combo_credential::{self as cc, Answer};
 use harkroom_server::core::agent_exec_credential::Chosen;
+use harkroom_server::core::agent_secret_create as create;
 use harkroom_server::core::agent_secret_reveal as reveal;
+use harkroom_server::core::merge_checks::decide_with_all_pools;
+use harkroom_server::core::pr_status_checks;
+use harkroom_server::core::review_verdict::{self, Gates, Input};
 use sqlx::PgPool;
 
 async fn one(pool: &PgPool, sql: &str, args: &[&str]) -> String {
@@ -215,6 +219,57 @@ async fn round_lease_alone_opens_channel_bound_grant_on_exec_path() {
             .unwrap();
         assert_eq!(d.map(|d| d.code()), Some("bg_round_not_allowed"), "{name}");
     }
+
+    // ── C3 나머지. 회차 임대로는 오퍼레이터 도구를 서버가 모두 거절한다(security #2911 보탤 시험).
+    // 비밀 만들기·회전 — 만들기 grant 가 있어도 회차 임대면 bg_round_not_allowed.
+    run(
+        &pool,
+        "insert into account_grant(account_id, capability, scope, granted_by) values ($1::uuid, 'secret.create', '', $2::uuid)",
+        &[&bot, &owner],
+    )
+    .await;
+    let cst = create::load_state(pool.clone()).await.unwrap();
+    for rotate in [false, true] {
+        let d = create::gate_denial(&cst, &bot, &op, &l1, &t1, rotate)
+            .await
+            .unwrap();
+        assert_eq!(d, Some("bg_round_not_allowed"), "create rotate={rotate}");
+    }
+    // pr.status
+    let d = pr_status_checks::check(&pool, &bot, &op, &l1, &t1, "izagood/harkroom", 1)
+        .await
+        .unwrap();
+    assert_eq!(d.err(), Some("bg_round_not_allowed"), "pr.status");
+    // review.record — 검토자 게이트에 올라 있어도.
+    let gates = Gates::parse(Some(&format!("security={bot}")));
+    let inp = Input {
+        repo: "izagood/harkroom".into(),
+        number: 1,
+        gate: "security".into(),
+        verdict: "ok".into(),
+        head: "0123456789abcdef0123456789abcdef01234567".into(),
+        diff_id: "d".into(),
+        base_ref: "main".into(),
+        base_sha: "fedcba9876543210fedcba9876543210fedcba98".into(),
+    };
+    let d = review_verdict::record(&pool, &gates, &bot, &op, &l1, &t1, &inp)
+        .await
+        .unwrap();
+    assert_eq!(d.err(), Some("bg_round_not_allowed"), "review.record");
+    // merge — 이른 거절, 카드(denialId) 없이 닫는다.
+    let o = serde_json::json!({
+        "leaseId": l1, "token": t1, "repo": "izagood/harkroom", "number": 1,
+        "head": "0123456789abcdef0123456789abcdef01234567",
+    });
+    let r = decide_with_all_pools(&pool, &bot, &op, &o)
+        .await
+        .unwrap()
+        .expect("rust answers when the mandate switch is on (.config/nextest.toml)");
+    assert_eq!(r.status().as_u16(), 403, "merge");
+    let body = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+    let body = String::from_utf8_lossy(&body);
+    assert!(body.contains("bg_round_not_allowed"), "merge: {body}");
+    assert!(!body.contains("denialId"), "merge has no card: {body}");
 
     // ── C4. 시스템 채널의 뿌리 글은 생산자 함수만 — 소유자·에이전트가 직접 쓰면 거절.
     for author in [&owner, &bot] {
