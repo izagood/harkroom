@@ -64,14 +64,20 @@ fn ask_meta(meta: Option<&Value>) -> Option<&serde_json::Map<String, Value>> {
 
 /// 정본 `askClosedNote` — 카드가 답 없이 닫혔을 때 턴에게 주는 사유.
 pub fn ask_closed_note(meta: Option<&Value>) -> &'static str {
-    let expired = ask_meta(meta)
+    let reason = ask_meta(meta)
         .and_then(|a| a.get("closedReason"))
-        .and_then(Value::as_str)
-        == Some("expired");
-    if expired {
-        "내가 낸 권한 요청이 승인 없이 시한을 넘겨 만료됐다 — 아직 그 권한이 필요하면 permission.request 로 다시 청하고, 필요 없으면 그것 없이 접어라"
-    } else {
-        "내가 낸 선택지에 사람이 답하지 않기로 했다 — 그 선택을 기다리지 말고, 지금 아는 것으로 접거나 다른 길을 골라라(같은 물음을 다시 내지 마라)"
+        .and_then(Value::as_str);
+    match reason {
+        Some("expired") => {
+            "내가 낸 권한 요청이 승인 없이 시한을 넘겨 만료됐다 — 아직 그 권한이 필요하면 permission.request 로 다시 청하고, 필요 없으면 그것 없이 접어라"
+        }
+        // 보류 — 「답하지 않기」와 달리 갈림길은 그대로 남아 있다. 사람이 그 카드에서 나중에 고르면 답으로 다시 깨어난다.
+        Some("held") => {
+            "내가 낸 선택지를 사람이 지금은 고르지 않기로 했다(보류) — 이 갈림길에 기대는 일은 시작하지 말고, 대신 정해서 진행하지도 마라. 같은 카드를 다시 세우지 마라(사람이 그 카드에서 나중에 고르면 답으로 다시 깨어난다). 카드에 계획 단계가 걸려 있으면 그 단계를 thread.plan.item 의 hold(까닭)와 reviewAt(7일 뒤)으로 보류로 적어라"
+        }
+        _ => {
+            "내가 낸 선택지에 사람이 답하지 않기로 했다 — 그 선택을 기다리지 말고, 지금 아는 것으로 접거나 다른 길을 골라라(같은 물음을 다시 내지 마라)"
+        }
     }
 }
 
