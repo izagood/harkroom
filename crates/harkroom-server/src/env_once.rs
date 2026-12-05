@@ -72,6 +72,8 @@ env_once! {
     QUOTA_WAIT = "HARKROOM_QUOTA_WAIT";
     /// 실행 자격 넘김(`cred_failover::parse_mode`) — `shadow` 는 넘겼을 판정만 적고 `on` 은 한도인 줄을 건너뛴다.
     CRED_FAILOVER = "HARKROOM_CRED_FAILOVER";
+    /// 고르기 새 규칙 그림자(`run_resolve::parse_switch`) — `shadow` 만 뜻이 있다(견준 결과를 적기만 한다).
+    RUN_RESOLVE = "HARKROOM_RUN_RESOLVE";
     /// 같은 담당 다시 부르기 줄 세우기 그림자(`delegation_queue::parse_switch`) — `shadow`·`on` 모두 기록만 한다.
     DELEGATION_QUEUE = "HARKROOM_DELEGATION_QUEUE";
     /// 위임장 강제(`lease_read::mandate_switch`).

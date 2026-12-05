@@ -1248,6 +1248,7 @@ async fn main() {
                             // 자격 고르기(`agent.call` 의 credentialId)·자격 목록(modelOptions)·사람 길이 이 풀로 판정한다.
                             xc::enable(w.clone());
                             enable_cred_failover(w).await;
+                            enable_run_resolve(w).await;
                         }
                         Some(st.with_credential(credential))
                     }
@@ -6318,6 +6319,23 @@ async fn enable_root_budget(pool: &sqlx::PgPool) {
         }
         Ok(m) => eprintln!("front: root budget off — missing privileges {m:?}"),
         Err(_) => eprintln!("front: root budget off — privilege check failed"),
+    }
+}
+
+/// AG3 — 고르기 새 규칙 그림자. 스위치(`HARKROOM_RUN_RESOLVE=shadow`, 기본 off)가 켜져 있고 줄 상태 읽기 권한이 다 있을 때만.
+/// 견준 결과를 적기만 한다 — 자격 고르기의 답은 바뀌지 않는다.
+async fn enable_run_resolve(pool: &sqlx::PgPool) {
+    use harkroom_server::core::{exec_line_status, run_resolve};
+    if !run_resolve::switch_from_env() {
+        return;
+    }
+    match write::missing_in(pool, exec_line_status::LINE_STATUS_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: run resolve on (shadow)");
+            run_resolve::enable();
+        }
+        Ok(m) => eprintln!("front: run resolve off — missing privileges {m:?}"),
+        Err(_) => eprintln!("front: run resolve off — privilege check failed"),
     }
 }
 
