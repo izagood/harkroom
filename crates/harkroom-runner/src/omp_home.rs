@@ -668,7 +668,7 @@ pub fn parse_iso_utc_ms(s: &str) -> Option<i64> {
     Some(((days * 86_400 + h * 3600 + mi * 60 + se) * 1000) + ms)
 }
 
-fn truncate_bytes(s: &str, max: usize) -> String {
+pub(crate) fn truncate_bytes(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
     }

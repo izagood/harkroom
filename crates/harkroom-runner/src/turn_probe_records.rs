@@ -23,7 +23,10 @@ use crate::harness_errors::{
     read_last_api_error, read_mac_permission_waits, read_mcp_auth_rejections,
     read_permission_denials,
 };
-use crate::omp_home::read_omp_recorded_api_error;
+use crate::harness_records::{HarnessTurnEndOpts, read_harness_recorded_api_error};
+use crate::omp_home::{
+    RECORDED_ERROR_MAX_BYTES, mask_recorded_error, read_omp_recorded_api_error, truncate_bytes,
+};
 use crate::prompt_system::BODY_LIMIT;
 use crate::turn_end::EndState;
 use crate::turn_life::TurnLife;
@@ -288,6 +291,10 @@ pub struct TranscriptRecords<'a> {
     pub since_ms: i64,
     /// omp 상태 루트. omp 를 쓰지 않으면 `None`.
     pub omp_home: Option<&'a Path>,
+    /// codex 기록 자리(`<CODEX_HOME>/sessions`). codex 를 쓰지 않으면 `None`.
+    pub codex_sessions_dir: Option<&'a Path>,
+    /// 턴 워크스페이스 — 첫 턴(세션 id 모름)에 codex 기록을 찾는다.
+    pub cwd: Option<&'a Path>,
     /// 지금 시각(macOS 대기 판정).
     pub now_ms: fn() -> i64,
 }
@@ -320,10 +327,25 @@ impl ProbeRecords for TranscriptRecords<'_> {
         )
     }
     fn recorded_api_error(&mut self) -> Option<String> {
-        if !uses_omp_home(self.harness) {
-            return None;
+        if uses_omp_home(self.harness) {
+            return read_omp_recorded_api_error(self.omp_home?, self.session_id, self.since_ms);
         }
-        read_omp_recorded_api_error(self.omp_home?, self.session_id, self.since_ms)
+        // codex 는 한도(429)·연결 실패를 화면 대신 rollout `task_complete.error` 에 남긴다 — 읽지 않으면 말없이 끝난
+        // 턴으로 읽혀 재촉·✅ 로 닫힌다(r9). 가림은 omp 와 같은 자리에서 한다.
+        let raw = read_harness_recorded_api_error(
+            self.harness,
+            &HarnessTurnEndOpts {
+                session_id: self.session_id,
+                cwd: self.cwd?,
+                since_ms: self.since_ms,
+                codex_sessions_dir: self.codex_sessions_dir,
+                omp_home: None,
+            },
+        )?;
+        Some(truncate_bytes(
+            &mask_recorded_error(&raw),
+            RECORDED_ERROR_MAX_BYTES,
+        ))
     }
     fn api_error(&mut self) -> Option<String> {
         read_last_api_error(

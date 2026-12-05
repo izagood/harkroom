@@ -361,6 +361,8 @@ fn attempt_records(harness: AgentHarness, q: Option<OpencodeQuery>, since: i64) 
         config_dir: None,
         home: None,
         omp_home: None,
+        codex_sessions_dir: None,
+        cwd: None,
         since_ms: since,
         now: || 0,
         opencode: q.map(Arc::new),
@@ -577,6 +579,50 @@ fn recorded_end_reader_reads_codex_under_codex_home_only() {
     // 기록 끝을 안 쓰는 하네스(claude)는 묻지 않는다.
     c.harness = AgentHarness::ClaudeCode;
     assert_eq!(recorded_end_reader(&c, &first)(since), None);
+}
+
+/// r9 digest 턴 1: codex 가 429 를 rollout `task_complete.error` 에만 남겼다 — 턴 도중 기록 API 오류로 읽어야 회수·실패로
+/// 간다(못 읽으면 재촉 뒤 「덧붙일 말 없이 끝났다 — ✅」). 첫 턴(세션 id 모름)도 작업 폴더로 찾는다.
+#[test]
+fn codex_recorded_api_error_reads_rollout_under_codex_home() {
+    let tmp = Tmp::new("rec-api");
+    let (home, ws) = (tmp.0.join("codex"), tmp.0.join("ws"));
+    let day = home.join("sessions/2026/11/15");
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::create_dir_all(&ws).unwrap();
+    let sid = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d";
+    let meta =
+        serde_json::json!({"type":"session_meta","payload":{"id":sid,"cwd":ws.to_string_lossy()}});
+    let failed = serde_json::json!({"type":"event_msg","timestamp":"2026-11-15T11:00:05.000Z",
+        "payload":{"type":"task_complete","last_agent_message":null,
+            "error":{"message":"exceeded retry limit, last status: 429 Too Many Requests"}}});
+    std::fs::write(
+        day.join(format!("rollout-2026-11-15T11-00-00-{sid}.jsonl")),
+        format!("{meta}\n{failed}\n"),
+    )
+    .unwrap();
+    let since = 1_794_740_400_000; // 2026-11-15T11:00:00Z
+    let link = NoLink;
+    let client = HarkroomMcpClient::new(&link, "t");
+    let mut c = config(&client, LiveSlot::default());
+    c.harness = AgentHarness::Codex;
+    c.workspace_dir = Some(ws.clone());
+    let mut first = ctx("a", 1, since);
+    first.session_id = None;
+    // 홈이 없으면 읽지 않는다.
+    assert_eq!(records_of(&c, &first).recorded_api_error(), None);
+    c.codex_home = Some(home);
+    assert_eq!(
+        records_of(&c, &first).recorded_api_error().as_deref(),
+        Some("exceeded retry limit, last status: 429 Too Many Requests")
+    );
+    // 이 턴 앞에 끝난 오류는 집지 않는다.
+    let mut later = ctx("a", 1, since + 60_000);
+    later.session_id = Some(sid.to_string());
+    assert_eq!(records_of(&c, &later).recorded_api_error(), None);
+    // codex 기록을 안 쓰는 하네스는 묻지 않는다.
+    c.harness = AgentHarness::ClaudeCode;
+    assert_eq!(records_of(&c, &first).recorded_api_error(), None);
 }
 
 /// rs3 회귀(구독 codex, 새 스레드 첫 턴): 세션 id 를 아직 몰라 rollout 을 못 찾았다(기록 끝말 None → 화면 답으로 떨어짐).
