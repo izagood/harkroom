@@ -186,6 +186,9 @@ pub struct AttemptRecords {
     pub config_dir: Option<PathBuf>,
     pub home: Option<PathBuf>,
     pub omp_home: Option<PathBuf>,
+    /// codex 기록 자리 — 기록 API 오류(rollout `task_complete.error`)를 읽는다.
+    pub codex_sessions_dir: Option<PathBuf>,
+    pub cwd: Option<PathBuf>,
     pub since_ms: i64,
     pub now: fn() -> i64,
     pub opencode: Option<Arc<OpencodeQuery>>,
@@ -205,6 +208,8 @@ impl AttemptRecords {
             dirs: self.dirs(),
             since_ms: self.since_ms,
             omp_home: self.omp_home.as_deref(),
+            codex_sessions_dir: self.codex_sessions_dir.as_deref(),
+            cwd: self.cwd.as_deref(),
             now_ms: self.now,
         }
     }
@@ -307,6 +312,11 @@ fn records_of<L: RunnerLink>(c: &ProbeLoopConfig<'_, L>, ctx: &LoopCtx) -> Attem
         config_dir: ctx.claude_config_dir.clone(),
         home: c.home.clone(),
         omp_home: c.omp_home.clone(),
+        codex_sessions_dir: c
+            .codex_home
+            .as_deref()
+            .map(crate::codex_home::codex_sessions_dir),
+        cwd: c.workspace_dir.clone(),
         since_ms: ctx.turn_started_at_ms,
         now: c.clock,
         opencode: c.opencode.clone(),

@@ -213,6 +213,60 @@ fn opencode_export_state_and_last_said() {
     );
 }
 
+/// r9 실측 모양(값은 가짜가 아니라 codex 고정 문구) — 재시도 한도를 넘긴 429 가 `task_complete.error` 로 남는다.
+fn codex_complete(at: i64, error: Option<&str>) -> serde_json::Value {
+    let mut payload = json!({"type":"task_complete","turn_id":"t","last_agent_message":null,
+        "started_at":1,"completed_at":2,"duration_ms":1});
+    if let Some(msg) = error {
+        payload["error"] = json!({"message": msg,
+            "codex_error_info":{"response_too_many_failed_attempts":{"http_status_code":429}}});
+    }
+    json!({"type":"event_msg","timestamp":iso(at),"ordinal":1,"payload":payload})
+}
+
+#[test]
+fn codex_rollout_api_error_reads_the_last_task_complete_error() {
+    let msg = "exceeded retry limit, last status: 429 Too Many Requests";
+    let ev =
+        |at: i64, k: &str| json!({"type":"event_msg","timestamp":iso(at),"payload":{"type":k}});
+    let failed = jl(&[
+        ev(T0 + 1000, "task_started"),
+        codex_complete(T0 + 2000, Some(msg)),
+    ]);
+    assert_eq!(
+        api_error_from_codex_rollout(&failed, T0).as_deref(),
+        Some(msg)
+    );
+    // 오류 없는 끝은 오류가 아니다.
+    let ok = jl(&[
+        ev(T0 + 1000, "task_started"),
+        codex_complete(T0 + 2000, None),
+    ]);
+    assert_eq!(api_error_from_codex_rollout(&ok, T0), None);
+    // 오류 뒤 새 차례가 돌고 있으면(재촉 뒤 등) 지금 오류가 아니다.
+    let again = jl(&[
+        codex_complete(T0 + 2000, Some(msg)),
+        ev(T0 + 3000, "task_started"),
+    ]);
+    assert_eq!(api_error_from_codex_rollout(&again, T0), None);
+    // 그 뒤 차례가 오류로 끝났으면 다시 오류다.
+    let twice = jl(&[
+        codex_complete(T0 + 2000, Some(msg)),
+        ev(T0 + 3000, "task_started"),
+        codex_complete(T0 + 4000, Some(msg)),
+    ]);
+    assert_eq!(
+        api_error_from_codex_rollout(&twice, T0).as_deref(),
+        Some(msg)
+    );
+    // 앞 턴의 오류는 이 턴의 것이 아니다.
+    let stale = jl(&[codex_complete(T0 - 1000, Some(msg))]);
+    assert_eq!(api_error_from_codex_rollout(&stale, T0), None);
+    // 빈 문구는 오류로 치지 않는다.
+    let blank = jl(&[codex_complete(T0 + 2000, Some("  "))]);
+    assert_eq!(api_error_from_codex_rollout(&blank, T0), None);
+}
+
 fn write_rollout(
     dir: &Path,
     name: &str,

@@ -461,6 +461,53 @@ pub fn turn_end_from_codex_rollout(text: &str, since_ms: i64) -> Option<Recorded
     None
 }
 
+/// codex 가 **자기 기록에 남긴** 이 턴의 API 오류 — 마지막 차례 표지가 `task_complete` 이고 그 `error.message` 가 있으면
+/// 그 문구(r9 실측: `exceeded retry limit, last status: 429 Too Many Requests`). 표지가 `task_started` 면 일하는 중이라
+/// `None`(재촉 뒤 새 차례가 돌고 있다). 표지가 `since_ms` 앞이거나 시각을 모르면 `None` — 지난 턴의 오류를 집지 않는다.
+/// 이 문구가 없으면 러너는 그 턴을 「덧붙일 말 없이 끝났다」로 읽고 ✅ 만 달았다.
+pub fn api_error_from_codex_rollout(text: &str, since_ms: i64) -> Option<String> {
+    for rec in records_backward(text) {
+        if rec.get("type").and_then(Value::as_str) != Some("event_msg") {
+            continue;
+        }
+        let payload = rec.get("payload");
+        match payload.and_then(|p| p.get("type")).and_then(Value::as_str) {
+            Some("task_complete") => {}
+            Some("task_started" | "turn_aborted") => return None,
+            _ => continue,
+        }
+        if record_at(&rec).is_none_or(|at| at < since_ms) {
+            return None;
+        }
+        let error = payload?.get("error")?;
+        let msg = error
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|m| !m.is_empty())?;
+        return Some(msg.to_string());
+    }
+    None
+}
+
+/// 기록 API 오류 읽개 — 기록으로 차례 끝을 아는 하네스 중 codex rollout 만 오류 칸을 읽는다(omp 는
+/// [`crate::omp_home::read_omp_recorded_api_error`] 가 따로 읽는다). 못 읽으면 `None`(화면·끝말 판정을 따른다).
+pub fn read_harness_recorded_api_error(
+    harness: AgentHarness,
+    opts: &HarnessTurnEndOpts<'_>,
+) -> Option<String> {
+    let TurnEndRecord::CodexRollout = turn_end_record_of(harness)? else {
+        return None;
+    };
+    let dir = opts.codex_sessions_dir?;
+    let id = match opts.session_id {
+        Some(id) => id.to_string(),
+        None => find_codex_session_id(dir, opts.cwd, opts.since_ms)?,
+    };
+    let file = codex_rollout_file_for(dir, &id)?;
+    api_error_from_codex_rollout(&read_tail(&file)?, opts.since_ms)
+}
+
 /// 정본 `turnEndFromOmpSession` — 도구 결과·사용자 입력이나 `toolUse` 로 끝난 assistant 면 일하는 중, 그 밖의 `stopReason` 이면 끝.
 pub fn turn_end_from_omp_session(text: &str, since_ms: i64) -> Option<RecordedTurnEnd> {
     for rec in records_backward(text) {
