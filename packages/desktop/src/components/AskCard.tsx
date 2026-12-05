@@ -10,6 +10,8 @@ import { messageLinkFromMeta } from '../lib/link';
 import { CardMessageLink } from './CardMessageLink';
 import { useDecideCheck } from './useDecideCheck';
 import { serverCardClose } from '../lib/cardClose';
+import { askHoldable } from '../lib/askHold';
+import { HoldLine } from './HoldLine';
 import { isSendEnter } from '../lib/enterSend';
 import type { SectionId } from './settings/sections';
 
@@ -65,6 +67,9 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
     return (hit.threadRootId ?? hit.id) === root ? hit.body : null;
   });
   const [pickAnyway, setPickAnyway] = useState(false);
+  // 보류를 보내는 동안 선택지도 같이 막는다(s406).
+  const [holding, setHolding] = useState(false);
+  const meIsHuman = useActiveStore((s) => s.me?.kind === 'human');
   // 거울이면 보는 사람 권한으로 원본을 읽는다 — 못 보면 null(서버가 403). 결정권 판정과 중립 거울의 내용에 쓴다.
   const rawMirrorRootId = (message.meta?.permissionMirror as PermissionMirrorMeta | undefined)?.rootId ?? null;
   // uuid 꼴이 아닌 값은 묻지 않는다(`messageLinkFromMeta` 가 링크를 그리지 않는 것과 같다).
@@ -133,9 +138,13 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
    * 없다. 나에게 온 것이 아니면 읽히되 누를 수 없다(옵션에 `disabled` 가 붙는다).
    * 닫힌 물음도 같다 — 그만두기로 한 것을 되돌리는 것은 새 물음이다.
    */
-  const canChoose = !answered && !closed && forMe;
+  const canChoose = !answered && !closed && forMe && !holding;
+  /** 사람이 「지금은 안 고름(보류)」으로 닫았다(s406). `replied` 처럼 늦게 골라도 서버가 받는다. */
+  const held = !answered && closed && closedReason === 'held';
   // 늦게 고르기 — 펼친 뒤에만 누를 수 있다. 강조(내 차례)는 주지 않는다: 차례는 이미 넘어갔다.
-  const canPickLate = replied && forMe && pickAnyway;
+  const canPickLate = (replied || held) && forMe && pickAnyway;
+  // 보류 줄은 사람 앞 보통 카드에만 선다(서버 `may_hold`) — 그 밖의 카드(특정 계정 앞·멈춤 카드)는 옛 「답하지 않기」가 남는다.
+  const canHold = !answered && !closed && forMe && meIsHuman && askHoldable(message, ask.to);
 
   const chosen = answered ? ask.options.find((o) => o.id === ask.answeredWith) : undefined;
   // 선택지 대신 이 카드에 직접 쓴 답. 평문이다 — 마크다운·멘션으로 해석하지 않는다.
@@ -201,7 +210,8 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
           </span>
         )}
         {expired && <span className="text-meta text-fg-subtle">{t('speech.ask.expiredHint')}</span>}
-        {!answered && closed && !replied && !superseded && !expired && closedByName && (
+        {held && closedByName && <span className="text-meta text-fg-subtle" data-testid="ask-held-by">{t('cardUi.status.heldBy', { name: closedByName })}</span>}
+        {!answered && closed && !replied && !held && !superseded && !expired && closedByName && (
           <span className="text-meta text-fg-subtle">{t('speech.ask.declinedBy', { name: closedByName })}</span>
         )}
         {replied && closedByName && <span className="text-meta text-fg-subtle">{closedByName}</span>}
@@ -227,7 +237,7 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
           supersededBy={ask.supersededBy ?? null} onOpenSettings={onOpenSettings} headSaysResult={resultHead != null}
           decideTarget={mirrorTarget} {...(neutralRevealed && mirrorRoot ? { contextText: cardContextText(mirrorRoot) } : {})} />
       )}
-      {!lined && replied && !pickAnyway && forMe && (
+      {!lined && (replied || held) && !pickAnyway && forMe && (
         <div className="px-2 pb-2 pt-1">
           <button
             type="button"
@@ -289,7 +299,10 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
         **선택지와 같은 무게로 그리지 않는다** — 이것은 여섯째 선택지가 아니라 이 물음을
         끝내는 다른 종류의 행동이다. 그래서 카드 바닥에 한 줄로, 밑줄만 두고 앉는다.
       */}
-      {canChoose && !lined && (
+      {canHold && !lined && (
+        <HoldLine messageId={message.id} channelId={message.channelId} onBusy={setHolding} className="mt-1 px-3 pb-2 pt-1.5" />
+      )}
+      {canChoose && !canHold && !lined && (
         <div className="px-2 pb-2">
           <button
             type="button"
@@ -474,12 +487,13 @@ function headline(
   answered: boolean,
   closed: boolean,
   t: Translate,
-  closedReason?: 'declined' | 'replied' | 'superseded' | 'expired',
+  closedReason?: 'declined' | 'replied' | 'superseded' | 'expired' | 'held',
 ): string {
   if (answered) return t('speech.ask.decided');
   if (closed && closedReason === 'replied') return t('speech.ask.replied');
   if (closed && closedReason === 'superseded') return t('speech.ask.superseded');
   if (closed && closedReason === 'expired') return t('speech.ask.expired');
+  if (closed && closedReason === 'held') return `⏸ ${t('speech.ask.held')}`;
   // 답 없이 닫힌 물음. `decided` 를 쓸 수 없다 — 정해진 것이 없다.
   if (closed) return t('speech.ask.declined');
   if (isForMe(to, myId)) return t('speech.ask.pickOne');

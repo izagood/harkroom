@@ -17,6 +17,8 @@ import {
   type A2uiPressValues,
 } from '@harkroom/shared/a2ui';
 import { getController } from '../state/controller';
+import { askHoldable } from '../lib/askHold';
+import { HoldLine } from './HoldLine';
 import { myPressOf } from '../lib/cardPressLine';
 import { isSendEnter } from '../lib/enterSend';
 import { useActiveStore } from '../state/communities';
@@ -941,6 +943,9 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   const mandateDown = mandateDownFor !== null && mandateDownFor === message.meta;
   // 글로 답해 닫힌(`replied`) ② 카드를 「그래도 고르기」로 다시 펼쳤다 — 옛 AskCard 의 `pickAnyway` 와 같다(소유자 지적 2026-12-02).
   const [pickAnyway, setPickAnyway] = useState(false);
+  // 보류를 보내는 동안 선택지·보내기도 같이 막는다(시안 v1 ②).
+  const [holding, setHolding] = useState(false);
+  const meIsHuman = useActiveStore((s) => s.me?.kind === 'human');
   // ① 그림 — 같은 스레드의 내 누름 줄(선택지 A안 #5). 문자열로 골라 다른 글이 올 때마다 다시 그리지 않는다.
   const pressKey = useActiveStore((s) => {
     if (origin !== 'agent') return null;
@@ -972,9 +977,9 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   const ask = origin === 'agent' ? null : readAskMeta(message.meta);
   const answered = ask?.answeredWith != null;
   const closed = ask?.closedAt != null;
-  // 다시 열 수 있는 것은 **글로 답해 닫힌 ② 선택 카드**뿐이다 — 서버가 이 사유로 닫힌 카드의 늦은 답만 받는다
+  // 다시 열 수 있는 것은 **글로 답해 닫혔거나(`replied`) 보류한(`held`) ② 선택 카드**뿐이다 — 서버가 이 두 사유로 닫힌 카드의 늦은 답만 받는다
   // (ask.rs `answer_ask_row`). 답한 카드·대체·만료·답하지 않기는 그대로 잠근다. 차례 강조(`mine`)는 주지 않는다: 차례는 이미 넘어갔다.
-  const canReopen = origin === 'server_choice' && !!ask && !answered && closed && ask.closedReason === 'replied' && askIsForMe(ask.to, myId);
+  const canReopen = origin === 'server_choice' && !!ask && !answered && closed && (ask.closedReason === 'replied' || ask.closedReason === 'held') && askIsForMe(ask.to, myId);
   const settled = answered || (closed && !(canReopen && pickAnyway));
   const answeredIndex = answered && ask ? ask.options.findIndex((o) => o.id === ask.answeredWith) : -1;
   const ctx: Ctx = {
@@ -1010,13 +1015,21 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   const status = ask && (answered || closed)
     ? <><CardStatus ask={ask} myId={myId} nameOf={(id) => nameOf(accounts, id)} />{reopen}</>
     : pressed ? <PressedStatus label={pressed.label} at={pressed.at} who={myId ? nameOf(accounts, myId) : ''} /> : undefined;
-  const foot = origin === 'agent' && !pressed && pressFail ? <PressError kind={pressFail} /> : undefined;
+  // 「지금은 안 고름(보류)」 줄 — 열린 ② 카드의 맨 끝, 내가 고를 사람일 때만. 「그래도 고르기」로 편 카드에는 다시 서지 않는다(이미 닫힌 카드다).
+  const canHold = mine && meIsHuman && !!ask && askHoldable(message, ask.to);
+  const foot = origin === 'agent' && !pressed && pressFail
+    ? <PressError kind={pressFail} />
+    : canHold
+      ? <HoldLine messageId={message.id} channelId={message.channelId} onBusy={setHolding} className="-mx-3.5 -mb-3 mt-3 px-3.5 pb-2 pt-1.5" />
+      : undefined;
   return (
     <CardCtx.Provider value={ctx}>
       <A2uiData.Provider value={dataCtx}>
       <A2uiAuthor.Provider value={message.authorId}>
       <CardFrame origin={origin} size={origin === 'agent' ? surfaceSizeOf(ui) : undefined} mine={mine} status={status} foot={foot} noCaption={origin === 'agent' && !pressable} agentName={nameOf(accounts, message.authorId)} ownerName={ownerId ? nameOf(accounts, ownerId) : undefined} agentText={agentIds.length > 0 ? agentIds.map((id) => <Node key={id} id={id} />) : undefined}>
-        {!bodyGone && <Node id={A2UI_ROOT_ID} />}
+        {!bodyGone && (holding
+          ? <div data-testid="card-holding" aria-busy="true" className="pointer-events-none opacity-60"><Node id={A2UI_ROOT_ID} /></div>
+          : <Node id={A2UI_ROOT_ID} />)}
       </CardFrame>
       </A2uiAuthor.Provider>
       </A2uiData.Provider>
@@ -1111,6 +1124,16 @@ function CardStatus({ ask, myId, nameOf: name }: { ask: AskState; myId: string |
     );
   }
   const by = ask.closedBy && ask.closedBy !== myId ? name(ask.closedBy) : null;
+  // 보류 — 닫힘과 다른 끝이다: 카드는 남고 고를 사람은 나중에 고를 수 있다. 남이 보류했으면 누가 했는지를 말한다.
+  if (ask.closedReason === 'held') {
+    const tail = [by ? t('cardUi.status.heldBy', { name: by }) : '', askIsForMe(ask.to, myId) ? t('cardUi.status.heldWhy') : ''].filter(Boolean).join(' · ');
+    return (
+      <p role="status" data-testid="card-status" data-state="held" className="mt-2 first:mt-0 flex flex-wrap items-baseline gap-x-1.5 text-meta text-fg-muted">
+        <span className="font-medium text-fg">{t('cardUi.status.held', { time: timeOf(ask.closedAt) }).trim()}</span>
+        {tail && <span data-testid="card-status-tail">· {tail}</span>}
+      </p>
+    );
+  }
   return (
     <p role="status" data-testid="card-status" data-state="closed" className="mt-2 first:mt-0 text-meta text-fg-muted">
       {t('cardUi.status.closed', { time: timeOf(ask.closedAt) })}

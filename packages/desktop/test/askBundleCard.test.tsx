@@ -27,6 +27,7 @@ let answerBundleItem: ReturnType<typeof vi.fn>;
 let decideCheck: ReturnType<typeof vi.fn>;
 let apiAnswerBundleItem: ReturnType<typeof vi.fn>;
 let closeAsk: ReturnType<typeof vi.fn>;
+let holdAsk: ReturnType<typeof vi.fn>;
 let acceptRecommendedBundle: ReturnType<typeof vi.fn>;
 let openMessage: ReturnType<typeof vi.fn>;
 
@@ -38,6 +39,7 @@ beforeEach(() => {
   apiAnswerBundleItem = vi.fn(async () => bundleMessage([]));
   closeAsk = vi.fn(async () => root('r1'));
   answerBundleItem = vi.fn().mockResolvedValue(null);
+  holdAsk = vi.fn().mockResolvedValue(null);
   acceptRecommendedBundle = vi.fn().mockResolvedValue([]);
   openMessage = vi.fn().mockResolvedValue(undefined);
   setController({
@@ -45,7 +47,7 @@ beforeEach(() => {
       message: vi.fn(async (id: string) => { const r = roots[id]; if (!r || r instanceof Error) throw r ?? new Error('404'); return r; }),
       decideCheck, answerBundleItem: apiAnswerBundleItem, closeAsk,
     },
-    answerBundleItem, acceptRecommendedBundle, openMessage,
+    answerBundleItem, acceptRecommendedBundle, openMessage, holdAsk,
     getMergeAccounts: vi.fn(async () => ({ report: null })),
   } as unknown as Controller);
   useAppStore.getState().set({
@@ -206,11 +208,37 @@ describe('AskBundleCard', () => {
     expect(screen.getByTestId('ask-bundle-row-r1').dataset.state).toBe('answered');
   });
 
-  it('보통 줄의 「답하지 않기」는 원본을 닫는다', async () => {
+  // s406: 사람 앞 보통 줄은 「답하지 않기」 자리가 「보류」다 — 원 카드와 같은 문(`held`)으로 닫는다.
+  it('보통 줄의 「보류」는 원본을 보류로 닫는다', async () => {
     roots = { r1: root('r1') };
     render(<MessageItem message={bundleMessage([item('r1')])} />);
+    const b = await screen.findByTestId('ask-bundle-decline-r1');
+    expect(b.textContent).toBe('보류');
+    expect(b.getAttribute('title')).toBe('카드는 남고 나중에 고를 수 있다');
+    fireEvent.click(b);
+    await waitFor(() => expect(holdAsk).toHaveBeenCalledWith('r1', 'c-work'));
+    expect(closeAsk).not.toHaveBeenCalled();
+  });
+
+  it('보류가 거절되면 그 줄이 까닭을 말한다', async () => {
+    roots = { r1: root('r1') };
+    holdAsk.mockResolvedValue('rejected');
+    render(<MessageItem message={bundleMessage([item('r1')])} />);
     fireEvent.click(await screen.findByTestId('ask-bundle-decline-r1'));
-    await waitFor(() => expect(closeAsk).toHaveBeenCalledWith('c-work', 'r1'));
+    expect((await screen.findByTestId('ask-bundle-error-r1')).textContent).toContain('보류하지 못했다');
+  });
+
+  it('보류한 줄은 「보류함」으로 남고, 그래도 고르기로 펴면 고를 수 있다 — 추천대로 셈에서 빠진다', async () => {
+    roots = { r1: root('r1', { closedAt: '2026-12-05T12:58:00Z', closedBy: ME, closedReason: 'held' }) };
+    render(<MessageItem message={bundleMessage([item('r1')])} />);
+    await waitFor(() => expect(screen.getByTestId('ask-bundle-row-r1').dataset.state).toBe('held'));
+    expect(screen.getByTestId('ask-bundle-held-r1').textContent).toContain('⏸ 보류함');
+    expect(screen.queryByTestId('ask-bundle-option-r1-a')).toBeNull();
+    fireEvent.click(screen.getByTestId('ask-bundle-pick-anyway-r1'));
+    // 편 뒤에는 보류·답하지 않기 줄이 다시 서지 않는다.
+    expect(screen.queryByTestId('ask-bundle-decline-r1')).toBeNull();
+    fireEvent.click(screen.getByTestId('ask-bundle-option-r1-a'));
+    await waitFor(() => expect(answerBundleItem).toHaveBeenCalledWith('m-bundle', 'c-task', 'r1', 'a'));
   });
 
   it('옛 서버·줄 없는 카드의 권한 줄은 원 스레드로 가는 링크로만 선다', async () => {

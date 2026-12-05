@@ -6,7 +6,7 @@
  * 전에는 클라이언트가 `expiresAt` 을 제 시계(`Date.now()`)와 견주어 먼저 「만료」로 닫았다 — 기기 시계가 앞서면 아직 열린 카드가
  * 닫혀 보이고, 서버 판정과 어긋났다. 이제 시계로 계산하지 않는다(시한이 막 지난 1분 안에 누르면 서버가 `request_expired` 로 답한다).
  */
-export type ServerCloseReason = 'declined' | 'replied' | 'superseded' | 'expired';
+export type ServerCloseReason = 'declined' | 'replied' | 'superseded' | 'expired' | 'held';
 
 /**
  * 서버 칸으로 읽은 닫힘. 열린 카드면 `null`.
@@ -19,7 +19,7 @@ export function serverCardClose(
 ): ServerCloseReason | null {
   if (ask.closedAt != null) {
     const r = ask.closedReason;
-    return r === 'replied' || r === 'superseded' || r === 'expired' ? r : 'declined';
+    return r === 'replied' || r === 'superseded' || r === 'expired' || r === 'held' ? r : 'declined';
   }
   const status = (permissionRequest as { status?: unknown } | null | undefined)?.status;
   if (status === 'superseded') return 'superseded';

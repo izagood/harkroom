@@ -1457,10 +1457,13 @@ export interface AskMeta {
      * - `expired` — 권한 요청 카드의 요청이 시한(24시간)을 넘겨 서버가 닫았다(2026-10-19). 결정은 더 받지 않는다 —
      *   에이전트가 다시 청해야 한다. 거울은 원본의 사유를 그대로 옮긴다.
      *
+     * - `held` — 사람이 「지금은 안 고름(보류)」을 눌렀다(2026-12-05). 물음은 닫히지만 카드는 남고, `replied` 처럼
+     *   늦게 골라도 받는다(「그래도 고르기」). 사람 앞 보통 선택 카드에서만 된다.
+     *
      * **모르는 값이 와도 닫힌 것은 닫힌 것이다**(`isAskOpen` 은 `closedAt` 만 본다) — 옛 화면은
      * 새 사유를 `declined` 문장으로 그릴 뿐 열린 카드로 되살리지 않는다.
      */
-    closedReason?: 'declined' | 'replied' | 'superseded' | 'expired';
+    closedReason?: 'declined' | 'replied' | 'superseded' | 'expired' | 'held';
     /** `closedReason: 'replied'` 일 때 카드를 닫은 사람 글의 id. 화면이 인용 한 줄을 여기서 찾는다. */
     replyMessageId?: string;
     /** `closedReason: 'superseded'` 일 때 이 카드를 대신한 새 카드의 id. */

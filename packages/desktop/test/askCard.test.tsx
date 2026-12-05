@@ -34,13 +34,15 @@ const askMessage = (meta: Record<string, unknown>): MessageRow =>
 
 let answerAsk: ReturnType<typeof vi.fn>;
 let closeAsk: ReturnType<typeof vi.fn>;
+let holdAsk: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   usePrefsStore.getState().setLocale('ko');
   useAppStore.getState().reset();
   answerAsk = vi.fn().mockResolvedValue(undefined);
   closeAsk = vi.fn().mockResolvedValue(undefined);
-  setController({ answerAsk, closeAsk } as unknown as Controller);
+  holdAsk = vi.fn().mockResolvedValue(null);
+  setController({ answerAsk, closeAsk, holdAsk } as unknown as Controller);
   useAppStore.getState().set({
     me: acc(ME, 'alice'),
     accounts: {
@@ -155,13 +157,38 @@ describe('AskCard — 못 알아본 형식은 상자를 그리지 않는다', ()
  * 닫힌 카드는 **정해진 것처럼 보이지 않는다**(고른 것이 없으므로 선택지를 접는다).
  */
 describe('AskCard — 답하지 않기', () => {
-  it('나에게 온 물음에는 답하지 않는 길이 있다', () => {
-    render(<MessageItem message={askMessage(askMeta())} />);
+  it('특정 계정 앞으로 온 물음에는 답하지 않는 길이 있다(보류할 수 없는 카드)', () => {
+    render(<MessageItem message={askMessage(askMeta({ to: { kind: 'account', accountId: ME } }))} />);
     const decline = screen.getByTestId('ask-decline');
+    expect(screen.queryByTestId('card-hold')).toBeNull();
     fireEvent.click(decline);
     expect(closeAsk).toHaveBeenCalledWith('m-ask', 'c1');
     // 답이 간 것은 아니다 — 이 둘은 다른 끝이다.
     expect(answerAsk).not.toHaveBeenCalled();
+  });
+
+  // s406: 사람 앞 보통 카드는 「답하지 않기」 자리에 「지금은 안 고름(보류)」 줄이 선다.
+  it('사람 앞 카드는 답하지 않기 대신 보류 줄이 서고, 누르면 보류가 간다', async () => {
+    render(<MessageItem message={askMessage(askMeta())} />);
+    expect(screen.queryByTestId('ask-decline')).toBeNull();
+    expect(screen.getByTestId('card-hold').textContent).toContain('지금은 안 고름(보류)');
+    expect(screen.getByTestId('card-hold').textContent).toContain('카드는 남고 나중에 고를 수 있다');
+    fireEvent.click(screen.getByTestId('card-hold-button'));
+    expect(holdAsk).toHaveBeenCalledWith('m-ask', 'c1');
+    expect(closeAsk).not.toHaveBeenCalled();
+    await screen.findByTestId('card-hold-button');
+  });
+
+  it('보류로 닫힌 카드는 「보류함」으로 말하고, 그래도 고르기로 다시 고른다 — 보류 줄은 다시 서지 않는다', () => {
+    render(<MessageItem message={askMessage(askMeta({ closedAt: '2026-12-05T12:58:00Z', closedBy: ME, closedReason: 'held' }))} />);
+    expect(screen.getByTestId('ask-card').textContent).toContain('보류함');
+    expect(screen.getByTestId('ask-card').textContent).not.toContain('답 없이');
+    expect(screen.queryByTestId('card-hold')).toBeNull();
+    fireEvent.click(screen.getByTestId('ask-pick-anyway'));
+    expect(screen.queryByTestId('card-hold')).toBeNull();
+    expect(screen.queryByTestId('ask-decline')).toBeNull();
+    fireEvent.click(screen.getByText('008 을 고친다'));
+    expect(answerAsk).toHaveBeenCalledWith('m-ask', 'edit', 'c1');
   });
 
   it('남에게 간 물음에는 그 길이 없다 — 남의 차례를 내가 끝내지 않는다', () => {

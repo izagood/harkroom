@@ -489,9 +489,12 @@ export class ApiClient {
   }> {
     return this.req('POST', `/messages/${messageId}/ui-check`, body);
   }
-  /** 답하지 않기로 한다 — 고른 것 없이 그 물음을 닫는다(2026-09-09). */
-  closeAsk(channelId: string, messageId: string): Promise<MessageRow> {
-    return this.req('POST', `/channels/${channelId}/messages/${messageId}/ask-close`, {});
+  /**
+   * 고른 것 없이 그 물음을 닫는다 — 까닭이 없으면 「답하지 않기」(2026-09-09), `'held'` 면 「지금은 안 고름(보류)」(s406).
+   * 까닭을 모르는 옛 서버는 본문을 읽지 않고 「답하지 않기」로 닫는다 — 그래서 화면은 돌아온 글의 `closedReason` 으로 그린다.
+   */
+  closeAsk(channelId: string, messageId: string, reason?: 'held'): Promise<MessageRow> {
+    return this.req('POST', `/channels/${channelId}/messages/${messageId}/ask-close`, reason ? { reason } : {});
   }
   /** 묶음 카드의 한 줄에 답한다(선택 카드 P1) — 서버가 원본에 누른 사람 이름으로 적는다. 돌아오는 것은 묶음 행이다. */
   answerBundleItem(
