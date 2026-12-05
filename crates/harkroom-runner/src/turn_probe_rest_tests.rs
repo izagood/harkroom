@@ -161,6 +161,50 @@ fn no_nudge_outside_lane_with_viewers_pending_or_off_anchor_answer() {
     }
 }
 
+#[test]
+fn record_answer_skips_nudge_for_proxy_post() {
+    // 1b(A안): 기록에 답 꼴 끝말이 있으면 재촉하지 않는다 — 끝난 뒤 러너가 대리 게시한다(r9 opencode).
+    let answer = "| # | 결과 |\n|---|---|\n| 1 | 통과 |".to_owned();
+    for caller in [NudgeCaller::Human, NudgeCaller::Agent] {
+        let mut end = finished_end();
+        let mut probe = ProbeState::default();
+        let mut io = FakeNudge {
+            now: 1_000,
+            lane: true,
+            said: Some(answer.clone()),
+            caller: Some(caller),
+            ..FakeNudge::default()
+        };
+        nudge_or_expire(&mut end, &mut probe, &mut io, &target(), LANE_NUDGE_WAIT_MS);
+        assert!(io.written.is_empty(), "{caller:?}");
+        assert_eq!(probe.lane_nudged_at_ms, 0);
+        assert!(end.finished, "끝은 그대로 둔다");
+    }
+    // 넘겨받은 일은 끝난 뒤 대리 게시하지 않으므로 지금처럼 재촉한다.
+    let mut end = finished_end();
+    let mut probe = ProbeState::default();
+    let mut io = FakeNudge {
+        now: 1_000,
+        lane: true,
+        said: Some(answer.clone()),
+        caller: Some(NudgeCaller::Delegated),
+        ..FakeNudge::default()
+    };
+    nudge_or_expire(&mut end, &mut probe, &mut io, &target(), LANE_NUDGE_WAIT_MS);
+    assert_eq!(io.written.len(), 1);
+    // 기록 끝말이 답 꼴이 아니면(짧은 혼잣말) 지금처럼 재촉한다.
+    let mut end = finished_end();
+    let mut probe = ProbeState::default();
+    let mut io = FakeNudge {
+        now: 1_000,
+        lane: true,
+        said: Some("확인 중".into()),
+        ..FakeNudge::default()
+    };
+    nudge_or_expire(&mut end, &mut probe, &mut io, &target(), LANE_NUDGE_WAIT_MS);
+    assert_eq!(io.written.len(), 1);
+}
+
 struct Built {
     rest: TurnProbeRest<FakeNudge>,
     end: Arc<Mutex<EndState>>,
