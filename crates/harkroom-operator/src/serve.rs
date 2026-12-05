@@ -117,6 +117,20 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             .unwrap_or(option_env!("HARKROOM_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")))
             .to_string(),
     };
+    // 자동 업데이트(묶음) — 방금 바꾼 판이 뜨자마자 죽기를 되풀이하면 일을 시작하기 전에 이전 판으로 되돌리고 끝낸다.
+    let auto_update = crate::auto_update::mode_for(args, flag(args, "--launch-nonce").is_some());
+    #[cfg(unix)]
+    if !matches!(auto_update, crate::auto_update::Mode::Off(_))
+        && let Ok((exe, runner)) = crate::update::self_paths()
+        && crate::auto_update::check_start(
+            &exe,
+            runner.as_deref(),
+            &crate::auto_update::instance_key(&root),
+            &|line| eprintln!("{line}"),
+        )
+    {
+        return (String::new(), 1);
+    }
     let state = ServerState::new(identity.clone(), launch);
     match claim(&root, &identity) {
         Ok(ClaimOutcome::Claimed {
@@ -239,7 +253,14 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                 // 앱만 `--launch-nonce` 를 준다(daemon_client.rs) — Claude in Chrome 판정의 첫 조건(s9 G6, TS run.ts appLaunched).
                 let app_launched = flag(args, "--launch-nonce").is_some();
                 // 기기 표지(H1) — 띄운 쪽이 채널을 알려 줄 때만 hello 에 싣는다.
-                let update_channel = flag(args, "--update-channel").map(str::to_string);
+                // 스스로 판을 올리는 묶음은 띄운 쪽이 없어도 제 채널을 싣는다.
+                let update_channel =
+                    flag(args, "--update-channel")
+                        .map(str::to_string)
+                        .or_else(|| {
+                            (auto_update == crate::auto_update::Mode::On)
+                                .then(|| crate::auto_update::CHANNEL.to_string())
+                        });
                 let socket_path = paths.socket_path.clone();
                 move || {
                     let Some(state) = weak.upgrade() else { return };
@@ -301,6 +322,18 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             println!(
                 "{}",
                 json!({"ok": true, "listening": paths.socket_path, "root": root, "pid": identity.pid})
+            );
+            // 소켓을 쥔 뒤에 띄운다 — 자리를 못 잡은 프로세스(occupied)는 바이너리를 건드리지 않는다.
+            #[cfg(unix)]
+            crate::auto_update::spawn(
+                auto_update,
+                Box::new(|| {
+                    crate::turn_slots::TurnSlots::process()
+                        .lock()
+                        .map(|s| s.in_use())
+                        .unwrap_or(0)
+                }),
+                Box::new(|line| eprintln!("{line}")),
             );
             accept_loop(state, listener);
             if let Some(p) = &poller {

@@ -290,6 +290,16 @@ installs from files you already downloaded. Run `sh install.sh --help` for the f
 To uninstall: `sh install.sh --uninstall` stops and removes the units, the binaries and the link. It
 keeps operator state (`~/.harkroom-agent`) and the env files; delete those yourself if you are done.
 
+**Updates.** An operator installed this way and running under systemd updates itself: every 30
+minutes it checks the release's signed manifest, and when a newer version is out it waits until no
+turn is running, replaces the operator and the runner together, and exits so systemd starts the new
+version. It only trusts a manifest signed with the key baked into the release binary, keeps the
+previous binaries next to the new ones (`.prev`) and goes back to them if the new version keeps
+dying right after start. Builds without that key do not update themselves. Turn it off with
+`--no-auto-update` in `EXTRA_ARGS` or `HARKROOM_AUTO_UPDATE=off` in the env file; update by hand
+with `harkroom-operator update` or by running `install.sh` again, then
+`systemctl --user restart 'harkroom-operator@*'`.
+
 Assign agents to it from the agent's **Where it runs** setting.
 
 ## Self-hosting
