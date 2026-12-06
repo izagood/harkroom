@@ -49,6 +49,8 @@ WAKE_WRITE_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
 # 위임 결말로 팀장을 깨우는 오퍼레이터 쓰기(turn_settle 등)도 같은 같이 쓰기 문장을 탄다.
 OPERATOR_GRANTS+=("${WAKE_ONLY_ON_GRANTS[@]}")
 DEVICE_ALLOW_GRANTS=('select, insert, delete on agent_operator_allow')
+# AG4 기기+줄 한 tx — 허용 표 + 실행 자격 길이 쓰는 표(`EXEC_CREDENTIAL_PRIVILEGES` 중 넣기·빼기가 쓰는 것). 읽기는 pg_read_all_data.
+DEVICE_LINES_GRANTS=('select, insert, delete on agent_operator_allow' 'insert, update, delete on agent_exec_credential' 'insert on agent_exec_credential_set')
 CLAIM_SEED_GRANTS=('select (token_hash), insert (token_hash) on claim_token')
 PUSH_GRANTS=(
   'insert, update, delete on push_job'
@@ -196,6 +198,7 @@ grants_for() {
     wake_only) echo WAKE_ONLY_GRANTS ;;
     wake_only_on) echo WAKE_ONLY_ON_GRANTS ;;
     device_allow) echo DEVICE_ALLOW_GRANTS ;;
+    device_lines) echo DEVICE_LINES_GRANTS ;;
     push_loop) echo PUSH_GRANTS ;;
     turn_lease) echo TURN_LEASE_GRANTS ;;
     delegation_deadline) echo DELEGATION_DEADLINE_GRANTS ;;
@@ -223,7 +226,7 @@ TESTS=(auth perm operator loops wake outbox_listener retention mandate_idle perm
   memory_when memory_recall_event memory_set_similar thread_stat turn_cap scale_explain turn_end_judge wake_source wake_orphan_close wake_redeliver objective objective_loop late_judge memory_hybrid pr_watch_queue ledger_mandate ledger_mandate_merge plan_dispose late_report
   ui_check ui_check_off thread_home root_budget delegation_no_turn_notice review_verdict ask_late_answer path_wait merge_scope text_mention_fanout gate_shadow secret_device root_cascade wake_only wake_only_on key_budget quota_wait cred_failover run_resolve
   grant_delegate_daily_cap delegation_close_match ui_image_ref ui_media_ref thread_credential_failure account_delete ask_reply_close search_custom_plan exec_line_status exec_key_enter exec_key_remove exec_key_replace exec_key_guard
-  bg_round bg_round_cred)
+  bg_round bg_round_cred device_lines)
 
 # DB 가 있어야 도는데 위 목록에 **넣지 않은** 시험 — 까닭과 함께 여기 적는다. 셋 다 옛 TS 시험이 픽스처를 깔고 사례를 env
 # (`HARKROOM_AUDIENCE_CHANNELS`·`HARKROOM_MENTION_CASES`·`HARKROOM_FANOUT_CASES`)로 넘겨 답을 맞춰 보던 대조 시험이다. 넘겨 주던

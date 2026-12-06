@@ -952,7 +952,11 @@ async fn main() {
         Some(w) => {
             use harkroom_server::core::exec_line_status as k;
             match write::missing_in(w, k::LINE_STATUS_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => true,
+                Ok(m) if m.is_empty() => {
+                    // AG4 — 기기 더하기 판정·기기+줄 한 tx 는 실행 자격 길과 줄 상태 읽기가 다 될 때만(스위치는 device_allow 가 본다).
+                    harkroom_server::core::device_allow::enable_lines();
+                    true
+                }
                 Ok(m) => {
                     eprintln!("front: exec line status off — missing privileges {m:?}");
                     false

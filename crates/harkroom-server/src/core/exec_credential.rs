@@ -285,20 +285,56 @@ macro_rules! pool_on_assigned_device {
     };
 }
 
+/// AG4 — 풀 줄(`c`)의 기기가 그 에이전트가 **돌 수 있는** 기기인가: 배정된 기기이거나 더한 기기(`agent_operator_allow`).
+/// 더하기·빼기가 켜져 있을 때만 쓴다([`wide_devices`]) — 꺼져 있으면 허용 표는 배정의 사본이라 [`pool_on_assigned_device`] 와 같다.
+macro_rules! pool_on_run_device {
+    ($agent:literal) => {
+        concat!(
+            "(",
+            pool_on_assigned_device!($agent),
+            " or exists (select 1 from agent_operator_allow alw where alw.agent_id = ",
+            $agent,
+            " and alw.operator_id = c.operator_id))"
+        )
+    };
+}
+
+/// 풀 줄의 기기를 「배정 ∪ 더한 기기」로 볼까 — 기기 더하기·빼기가 켜져 있을 때만(`HARKROOM_MULTI_DEVICE`, 허용 표 읽기 권한 포함).
+pub fn wide_devices() -> bool {
+    super::device_allow::manage_on()
+}
+
 /// 한 에이전트의 허용 목록 — 자격 줄 내용과 `isDefault`·`position`(0 이 맨 앞). `$3` = 에이전트. 배정 안 된 기기의 풀 줄은
 /// `usable: false` 다. 줄은 목록 순서로 나온다([`ALLOW_ORDER`]).
-pub const ALLOW_LIST_SQL: &str = concat!(
-    "select coalesce(json_agg((",
-    credential_json!(),
-    ")::jsonb || jsonb_build_object('isDefault', a.is_default, 'position', a.position) \
+macro_rules! allow_list {
+    ($device:expr) => {
+        concat!(
+            "select coalesce(json_agg((",
+            credential_json!(),
+            ")::jsonb || jsonb_build_object('isDefault', a.is_default, 'position', a.position) \
               || case when c.kind = 'pool' and not ",
-    pool_on_assigned_device!("a.agent_id"),
-    " then jsonb_build_object('usable', false) else '{}'::jsonb end \
+            $device,
+            " then jsonb_build_object('usable', false) else '{}'::jsonb end \
                 order by a.position, a.is_default desc, a.added_at, a.credential_id), '[]'::json)::text \
            from agent_exec_credential a join",
-    credential_from!(),
-    "on c.id = a.credential_id where a.agent_id = $3::uuid"
-);
+            credential_from!(),
+            "on c.id = a.credential_id where a.agent_id = $3::uuid"
+        )
+    };
+}
+pub const ALLOW_LIST_SQL: &str = allow_list!(pool_on_assigned_device!("a.agent_id"));
+
+/// AG4 — [`ALLOW_LIST_SQL`] 에서 풀 줄의 기기를 「배정 ∪ 더한 기기」로 본 것. 바인드 순서는 같다.
+pub const ALLOW_LIST_WIDE_SQL: &str = allow_list!(pool_on_run_device!("a.agent_id"));
+
+/// 지금 쓸 목록 문장.
+pub fn allow_list_sql(wide: bool) -> &'static str {
+    if wide {
+        ALLOW_LIST_WIDE_SQL
+    } else {
+        ALLOW_LIST_SQL
+    }
+}
 
 /// 「설정함」 표지가 있나.
 pub const ALLOW_MARKED_SQL: &str =
@@ -316,7 +352,7 @@ pub const ALLOW_MARK_SQL: &str = concat!(
 /// 서므로(`operator_pools`), 줄이 있다는 것만으로는 기기 주인이 그 풀을 남의 에이전트에 내놓았다는 뜻이 아니다. 배정 안 된
 /// 기기의 풀은 넣어도 턴마다 막힌다. 키·로컬 줄은 에이전트 주인이면 넣는다.
 macro_rules! allow_add {
-    ($extra:expr) => {
+    ($device:expr, $extra:expr) => {
         concat!(
             "insert into agent_exec_credential (agent_id, credential_id, added_by, position) \
          select $2::uuid, c.id, $1::uuid, \
@@ -324,7 +360,7 @@ macro_rules! allow_add {
            from exec_credential c where c.id = $3::uuid \
             and (c.kind <> 'pool' or (exists (select 1 from operator o \
                   where o.id = c.operator_id and o.owner_account_id = $1::uuid) and ",
-            pool_on_assigned_device!("$2::uuid"),
+            $device,
             ")) and ",
             $extra,
             owns_agent!(),
@@ -333,19 +369,31 @@ macro_rules! allow_add {
         )
     };
 }
-pub const ALLOW_ADD_SQL: &str = allow_add!("");
+pub const ALLOW_ADD_SQL: &str = allow_add!(pool_on_assigned_device!("$2::uuid"), "");
+
+/// AG4 — [`ALLOW_ADD_SQL`] 에서 풀 줄의 기기를 「배정 ∪ 더한 기기」로 본 것. **그 오퍼레이터의 주인만** 넣는 조건은 그대로다.
+pub const ALLOW_ADD_WIDE_SQL: &str = allow_add!(pool_on_run_device!("$2::uuid"), "");
 
 /// K3 — [`ALLOW_ADD_SQL`] 에 「키 넣기」 줄은 **그 비밀의 주인만** 넣는다는 조건을 더한 것. `exec_key_guard` 가 켜져 있을 때
 /// 쓴다([`allow_add_sql`]). 남의 「키 넣기」 줄을 내 목록에 넣으면 그 줄의 주인이 빼도 키가 지워지지 않는다.
-pub const ALLOW_ADD_GUARDED_SQL: &str =
-    allow_add!(concat!(super::exec_key_guard::add_owner_only!(), " and "));
+pub const ALLOW_ADD_GUARDED_SQL: &str = allow_add!(
+    pool_on_assigned_device!("$2::uuid"),
+    concat!(super::exec_key_guard::add_owner_only!(), " and ")
+);
 
-/// 지금 쓸 넣기 문장 — 바인드 순서는 둘이 같다.
-pub fn allow_add_sql() -> &'static str {
-    if super::exec_key_guard::enabled() {
-        ALLOW_ADD_GUARDED_SQL
-    } else {
-        ALLOW_ADD_SQL
+/// [`ALLOW_ADD_GUARDED_SQL`] 의 「배정 ∪ 더한 기기」 꼴.
+pub const ALLOW_ADD_GUARDED_WIDE_SQL: &str = allow_add!(
+    pool_on_run_device!("$2::uuid"),
+    concat!(super::exec_key_guard::add_owner_only!(), " and ")
+);
+
+/// 지금 쓸 넣기 문장 — 바인드 순서는 넷이 같다. `wide` = 풀 줄의 기기를 「배정 ∪ 더한 기기」로 본다.
+pub fn allow_add_sql(wide: bool) -> &'static str {
+    match (super::exec_key_guard::enabled(), wide) {
+        (true, true) => ALLOW_ADD_GUARDED_WIDE_SQL,
+        (true, false) => ALLOW_ADD_GUARDED_SQL,
+        (false, true) => ALLOW_ADD_WIDE_SQL,
+        (false, false) => ALLOW_ADD_SQL,
     }
 }
 
@@ -613,7 +661,7 @@ pub async fn list_allowed(
         .bind(agent_id)
         .fetch_one(pool)
         .await?;
-    let text: String = sqlx::query_scalar(ALLOW_LIST_SQL)
+    let text: String = sqlx::query_scalar(allow_list_sql(wide_devices()))
         .bind(viewer)
         .bind(can_manage(account, auth))
         .bind(agent_id)
@@ -639,9 +687,38 @@ pub async fn allow_add(
     agent_id: &str,
     credential_id: &str,
 ) -> Result<(), ComboError> {
+    allow_add_wide(pool, account, auth, agent_id, credential_id, wide_devices()).await
+}
+
+/// [`allow_add`] — `wide` 를 직접 준다(시험·기기 더하기가 쓴다).
+pub async fn allow_add_wide(
+    pool: &PgPool,
+    account: &Account,
+    auth: &Auth,
+    agent_id: &str,
+    credential_id: &str,
+    wide: bool,
+) -> Result<(), ComboError> {
     let actor = human(account, auth)?;
     allow_ids(agent_id, credential_id)?;
     let mut tx = pool.begin().await?;
+    if !allow_add_in(&mut tx, actor, agent_id, credential_id, wide).await? {
+        return Err(ComboError::Forbidden);
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// 넣기의 문장들을 **부른 쪽 tx 안에서** 돈다 — 목록 잠금 → 줄 잠금 → 로컬 심기 → 넣기 → 기본 세우기 → 표지.
+/// `false` 면 넣기가 거절된 것이다(에이전트 주인이 아님·줄 없음·풀 줄 조건) — 부른 쪽은 **tx 를 버려야 한다**(심은 로컬 줄이 남지 않게).
+/// `actor` 가 사람이 직접 선 요청인지는 부른 쪽이 본다.
+pub async fn allow_add_in(
+    tx: &mut sqlx::PgConnection,
+    actor: &str,
+    agent_id: &str,
+    credential_id: &str,
+    wide: bool,
+) -> Result<bool, sqlx::Error> {
     sqlx::query(ALLOW_LOCK_SQL)
         .bind(agent_id)
         .execute(&mut *tx)
@@ -655,14 +732,14 @@ pub async fn allow_add(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
-    let hit = sqlx::query_scalar::<_, i32>(allow_add_sql())
+    let hit = sqlx::query_scalar::<_, i32>(allow_add_sql(wide))
         .bind(actor)
         .bind(agent_id)
         .bind(credential_id)
         .fetch_optional(&mut *tx)
         .await?;
     if hit.is_none() {
-        return Err(ComboError::Forbidden);
+        return Ok(false);
     }
     sqlx::query(ALLOW_PROMOTE_SQL)
         .bind(actor)
@@ -674,8 +751,7 @@ pub async fn allow_add(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await?;
-    Ok(())
+    Ok(true)
 }
 
 /// 허용 목록에서 빼기. 없던 줄이거나 소유자가 아니면 `Forbidden`. 표지는 건드리지 않는다 — 다 빼면 막힌 상태가 된다.
@@ -866,6 +942,26 @@ mod tests {
         let extra = concat!(crate::core::exec_key_guard::add_owner_only!(), " and ");
         assert_eq!(ALLOW_ADD_GUARDED_SQL.replace(extra, ""), ALLOW_ADD_SQL);
         assert!(ALLOW_ADD_GUARDED_SQL.contains(crate::core::exec_key_guard::ADD_OWNER_ONLY));
+        // AG4 — 「배정 ∪ 더한 기기」 꼴은 풀 줄의 기기 조건만 넓힌다. 기기 주인 조건·에이전트 주인 조건은 그대로다.
+        let wide = " or exists (select 1 from agent_operator_allow alw where alw.agent_id = $2::uuid \
+                    and alw.operator_id = c.operator_id))";
+        for (w, narrow) in [
+            (ALLOW_ADD_WIDE_SQL, ALLOW_ADD_SQL),
+            (ALLOW_ADD_GUARDED_WIDE_SQL, ALLOW_ADD_GUARDED_SQL),
+        ] {
+            assert!(w.contains(wide), "{w}");
+            assert!(w.contains("o.id = c.operator_id and o.owner_account_id = $1::uuid"));
+            assert!(!narrow.contains("agent_operator_allow"));
+            let assigned = "exists (select 1 from agent_assignment asg where asg.agent_id = $2::uuid \
+                            and asg.operator_id = c.operator_id)";
+            assert_eq!(w.replace(&format!("({assigned}{wide}"), assigned), narrow);
+        }
+        assert!(
+            ALLOW_LIST_WIDE_SQL
+                .contains("agent_operator_allow alw where alw.agent_id = a.agent_id")
+        );
+        assert!(!ALLOW_LIST_SQL.contains("agent_operator_allow"));
+        assert!(!wide_devices());
     }
 
     /// 넣은 뒤에는 기본 줄이 있다 — 미설정 에이전트의 첫 넣기만 로컬 줄을 같이 넣고, 기본은 없을 때만 맨 앞 줄에 세운다.
