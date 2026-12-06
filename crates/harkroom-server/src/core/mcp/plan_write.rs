@@ -79,7 +79,7 @@ const MESSAGES: &[(&str, &str)] = &[
     ("unknown_item", "그런 단계·그룹이 없다"),
     (
         "field_not_for_type",
-        "그 종류에 없는 칸이다(state·groupId·links·blockedReason·hold·reviewAt 은 단계만, linkedRootId 는 그룹만, capacity 는 type: 'plan' 만)",
+        "그 종류에 없는 칸이다(state·groupId·links·blockedReason·hold·reviewAt·handoff 는 단계만, linkedRootId 는 그룹만, capacity 는 type: 'plan' 만)",
     ),
     ("title_required", "새 단계·그룹에는 title 이 필요하다"),
     (
@@ -349,8 +349,12 @@ enum Build {
     Custom(StartBuild),
     /// TS `linkPlanGroup` 의 build — 부모 계획의 그룹을 위임 스레드에 잇는다(`agent.call` 의 `planGroupId`, P6-5).
     LinkGroup { group: String, child: String },
-    /// TS `completePlanStep` 의 build — 그 단계를 done 으로(`message.report` 의 `planStepId`).
-    CompleteStep { step: String },
+    /// TS `completePlanStep` 의 build — 그 단계를 done 으로(`message.report` 의 `planStepId`). `handoff` 가 있으면(보고의
+    /// 「남은 것」, TC8) 그 단계의 인계 칸도 같은 판에서 덮는다.
+    CompleteStep {
+        step: String,
+        handoff: Option<String>,
+    },
     /// HD4′ — 그 단계가 걸린 위임이 섰을 때 `pending` 단계를 `active` 로(`agent.call`, [`activate_plan_step`]).
     ActivateStep { step: String },
 }
@@ -395,7 +399,11 @@ fn build_activate_step(now: Option<(&Value, i64)>, step: &str) -> Result<Value, 
 
 /// TS `completePlanStep` 의 build. 판이 없으면 `no_plan`, 단계가 없으면 `unknown_item`, 이미 done 이면 `unchanged`.
 /// 나머지 판정은 `applyPlanItem({ type: 'step', id, state: 'done' })` 이다.
-fn build_complete_step(now: Option<(&Value, i64)>, step: &str) -> Result<Value, Refusal> {
+fn build_complete_step(
+    now: Option<(&Value, i64)>,
+    step: &str,
+    handoff: Option<String>,
+) -> Result<Value, Refusal> {
     let Some((doc, rev)) = now else {
         return Err(Refusal::plain("no_plan"));
     };
@@ -413,6 +421,7 @@ fn build_complete_step(now: Option<(&Value, i64)>, step: &str) -> Result<Value, 
         type_: Some("step".to_owned()),
         id: Some(step.to_owned()),
         state: Some("done".to_owned()),
+        handoff: handoff.map(Some),
         ..ItemPatch::default()
     };
     apply_plan_item(Some((doc, rev)), &patch)
@@ -654,8 +663,8 @@ async fn write_plan(
             build_link_group(now.as_ref().map(|n| (&n.doc, n.rev)), &group, &child)
                 .map(|d| (Some(d), String::new()))
         }
-        Build::CompleteStep { step } => {
-            build_complete_step(now.as_ref().map(|n| (&n.doc, n.rev)), &step)
+        Build::CompleteStep { step, handoff } => {
+            build_complete_step(now.as_ref().map(|n| (&n.doc, n.rev)), &step, handoff)
                 .map(|d| (Some(d), String::new()))
         }
         Build::ActivateStep { step } => {
@@ -687,7 +696,10 @@ async fn write_plan(
         o.insert("seq".into(), json!({ "s": s, "g": g }));
     }
     // 보류 칸(HD1′) — 적은 때는 서버가 찍고, 근거가 사라진 칸은 지운다.
-    crate::core::plan_graph::settle_holds(before, &mut doc, &now_iso());
+    let stamp = now_iso();
+    crate::core::plan_graph::settle_holds(before, &mut doc, &stamp);
+    // 인계 칸(TC8) — 쓴 이·적은 때는 서버가 찍고, 통째 쓰기가 칸을 주지 않으면 앞 판 인계를 잇는다.
+    crate::core::plan_graph::settle_handoffs(before, &mut doc, me, &stamp);
     let (manager, prev_manager) = settle_manager(&mut doc, before, me);
     // 담당 용량도 관리자 칸처럼 — 통째 쓰기가 칸을 주지 않으면 앞 판 값을 잇는다(비우려면 빈 객체를 준다).
     if let (Some(o), Some(cap)) = (
@@ -1231,9 +1243,11 @@ pub(crate) async fn complete_plan_step(
     root: &str,
     channel: &str,
     step: &str,
+    handoff: Option<String>,
 ) -> sqlx::Result<String> {
     let build = Build::CompleteStep {
         step: step.to_owned(),
+        handoff,
     };
     let out = write_plan(write, me, root, channel, build, false).await?;
     Ok(plan_hook_out(match out {

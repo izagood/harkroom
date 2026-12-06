@@ -301,3 +301,34 @@ fn capacity_is_a_map_of_account_to_lines() {
         Some(vec![(upper.to_ascii_lowercase(), Some(2))])
     );
 }
+
+#[test]
+fn handoff_is_read_and_stamps_are_not() {
+    // 통째 쓰기 — handoff 는 받고, 서버가 찍는 handoffBy·handoffAt 은 버린다. 키가 없으면 칸도 없다(앞 판을 잇는 표지).
+    let d = parse_doc(&json!({ "goal": "g",
+        "steps": [{ "id": "s1", "title": "a", "state": "active", "handoff": "head abc",
+                    "handoffBy": U, "handoffAt": "2026-01-01T00:00:00Z" },
+                  { "id": "s2", "title": "b", "state": "pending" }] }))
+    .unwrap();
+    let s = d["steps"][0].as_object().unwrap();
+    assert_eq!(s["handoff"], "head abc");
+    assert!(!s.contains_key("handoffBy") && !s.contains_key("handoffAt"));
+    assert!(!d["steps"][1].as_object().unwrap().contains_key("handoff"));
+    // thread.plan.item — 글·null(지움)·없음.
+    let (_, p) =
+        parse_item(&json!({ "threadRootId": R, "id": "s1", "handoff": "다음 CI" })).unwrap();
+    assert_eq!(p.handoff, Some(Some("다음 CI".into())));
+    let (_, p) = parse_item(&json!({ "threadRootId": R, "id": "s1", "handoff": null })).unwrap();
+    assert_eq!(p.handoff, Some(None));
+    let (_, p) = parse_item(&json!({ "threadRootId": R, "id": "s1" })).unwrap();
+    assert_eq!(p.handoff, None);
+    // 바깥 울타리(1,200)를 넘으면 zod 거절 꼴 — 600~1,200 은 받고 limit_exceeded 는 쓰기 검사가 낸다.
+    assert!(
+        parse_item(&json!({ "threadRootId": R, "id": "s1", "handoff": "가".repeat(1201) }))
+            .is_none()
+    );
+    assert!(
+        parse_item(&json!({ "threadRootId": R, "id": "s1", "handoff": "가".repeat(700) }))
+            .is_some()
+    );
+}

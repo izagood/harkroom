@@ -19,6 +19,7 @@ mod outer {
     pub const BLOCKED: usize = 600;
     pub const BLOCKED_REASON: usize = 600;
     pub const HOLD: usize = 600;
+    pub const HANDOFF: usize = 1200;
     /// 그룹·단계 수 — ×2 가 아니라 `plan_graph::limits` 와 같은 값이다(넘는 문서는 읽어 들이지도 않는다).
     pub const GROUPS: usize = crate::core::plan_graph::limits::GROUPS;
     pub const STEPS: usize = crate::core::plan_graph::limits::STEPS;
@@ -224,6 +225,12 @@ fn step(v: &Value) -> Option<Value> {
     // `heldAt` 은 받지 않는다 — 서버가 찍는다(`plan_graph::settle_holds`).
     put(&mut m, "hold", opt_text(o.get("hold"), outer::HOLD)?);
     put(&mut m, "reviewAt", opt_when(o.get("reviewAt"))?);
+    // `handoffBy`·`handoffAt` 은 받지 않는다 — 서버가 찍는다(`plan_graph::settle_handoffs`). 키가 없으면 앞 판 인계를 잇는다.
+    put(
+        &mut m,
+        "handoff",
+        opt_text(o.get("handoff"), outer::HANDOFF)?,
+    );
     Some(Value::Object(m))
 }
 
@@ -392,6 +399,7 @@ const ITEM_KEYS: &[&str] = &[
     "blockedReason",
     "hold",
     "reviewAt",
+    "handoff",
     "managerId",
     "capacity",
     "ifRev",
@@ -480,6 +488,7 @@ fn parse_patch(o: &Map<String, Value>) -> Option<(String, ItemPatch)> {
     };
     p.hold = opt_s(opt_text(o.get("hold"), outer::HOLD)?);
     p.review_at = opt_s(opt_when(o.get("reviewAt"))?);
+    p.handoff = opt_s(opt_text(o.get("handoff"), outer::HANDOFF)?);
     p.manager_id = opt_uuid_s(o.get("managerId"))?;
     if let Some(v) = o.get("capacity") {
         p.capacity = Some(capacity(v, true)?);
