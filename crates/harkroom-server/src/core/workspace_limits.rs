@@ -10,7 +10,7 @@
 //!
 //! 쓰는 자리는 요청 길(머지 판정·키 예산·잡기)이라 쓰임마다 DB 를 읽지 않는다. 프로세스에 사본([`snapshot`])을 하나 두고
 //! [`spawn_refresh`] 가 1분마다, 관리자 저장([`routes`]) 이 저장 직후 새로 읽는다. 사본이 비어 있으면(권한 없음·첫 읽기 전) env 그대로다.
-use crate::auth::RequireAdmin;
+use crate::auth::{Account, Auth, RequireAccount, RequireAdmin, Via};
 use crate::directory::{internal, json_err, json_ok};
 use crate::write::Body;
 use axum::extract::{Request, State};
@@ -411,10 +411,25 @@ async fn audit(
     .await;
 }
 
+/// 설정 저장은 관리자 **사람이 로그인 세션으로** 할 때만 받는다. 머지 규칙(검토 게이트·범위 owner)은 owner 만.
+/// 거절이면 403 에 실을 사유를 돌려준다.
+pub fn write_refusal(me: &Account, auth: &Auth, merge_rules: bool) -> Option<&'static str> {
+    if !me.is_admin {
+        return Some("admin only");
+    }
+    if me.kind != "human" || auth.via != Some(Via::Session) {
+        return Some("only a signed-in person can change these settings");
+    }
+    if merge_rules && me.role != "owner" {
+        return Some("merge rules are changed by the workspace owner only");
+    }
+    None
+}
+
 /// `PUT /settings/workspace-limits` — admin. 준 칸만 바꾸고 사본을 새로 읽는다. `workspace.limits.updated` 감사.
 pub async fn put_limits(State(st): State<Arc<LimitsState>>, req: Request) -> Response {
-    let (body, RequireAdmin(me), parts) =
-        match crate::writes_settings::body_then::<RequireAdmin>(req).await {
+    let (body, RequireAccount(me, auth), parts) =
+        match crate::writes_settings::body_then::<RequireAccount>(req).await {
             Ok(v) => v,
             Err(r) => return r,
         };
@@ -422,6 +437,10 @@ pub async fn put_limits(State(st): State<Arc<LimitsState>>, req: Request) -> Res
         Ok(p) => p,
         Err(f) => return json_err(StatusCode::BAD_REQUEST, "invalid_request", f),
     };
+    let merge_rules = p.review_gates.given() || p.merge_scope_owners.given();
+    if let Some(why) = write_refusal(&me, &auth, merge_rules) {
+        return json_err(StatusCode::FORBIDDEN, "forbidden", why);
+    }
     let Some(pool) = st.write.as_ref() else {
         return json_err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -480,8 +499,8 @@ pub async fn put_limits(State(st): State<Arc<LimitsState>>, req: Request) -> Res
 
 /// `PUT /settings/agent-limits` — admin. 그 에이전트의 두 칸. 에이전트 줄이 없으면 404.
 pub async fn put_agent_limits(State(st): State<Arc<LimitsState>>, req: Request) -> Response {
-    let (body, RequireAdmin(me), parts) =
-        match crate::writes_settings::body_then::<RequireAdmin>(req).await {
+    let (body, RequireAccount(me, auth), parts) =
+        match crate::writes_settings::body_then::<RequireAccount>(req).await {
             Ok(v) => v,
             Err(r) => return r,
         };
@@ -489,6 +508,9 @@ pub async fn put_agent_limits(State(st): State<Arc<LimitsState>>, req: Request) 
         Ok(v) => v,
         Err(f) => return json_err(StatusCode::BAD_REQUEST, "invalid_request", f),
     };
+    if let Some(why) = write_refusal(&me, &auth, false) {
+        return json_err(StatusCode::FORBIDDEN, "forbidden", why);
+    }
     let Some(pool) = st.write.as_ref() else {
         return json_err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -575,6 +597,44 @@ pub fn routes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn acct(kind: &str, role: &str, admin: bool) -> Account {
+        Account {
+            id: "00000000-0000-0000-0000-000000000001".into(),
+            handle: "x".into(),
+            display_name: "x".into(),
+            kind: kind.into(),
+            is_admin: admin,
+            role: role.into(),
+            status: "active".into(),
+            status_text: None,
+            avatar_attachment_id: None,
+        }
+    }
+
+    fn via(v: Via) -> Auth {
+        Auth {
+            via: Some(v),
+            ..Auth::default()
+        }
+    }
+
+    #[test]
+    fn settings_write_needs_human_session_admin() {
+        let s = via(Via::Session);
+        assert_eq!(
+            write_refusal(&acct("human", "admin", true), &s, false),
+            None
+        );
+        assert_eq!(write_refusal(&acct("human", "owner", true), &s, true), None);
+        // 에이전트 admin·PAT·오퍼레이터 토큰·admin 아님은 403
+        assert!(write_refusal(&acct("agent", "admin", true), &s, false).is_some());
+        assert!(write_refusal(&acct("human", "admin", true), &via(Via::Pat), false).is_some());
+        assert!(write_refusal(&acct("human", "owner", true), &via(Via::Operator), true).is_some());
+        assert!(write_refusal(&acct("human", "member", false), &s, false).is_some());
+        // 머지 규칙은 owner 만
+        assert!(write_refusal(&acct("human", "admin", true), &s, true).is_some());
+    }
 
     #[test]
     fn db_text_wins_blank_falls_back() {
