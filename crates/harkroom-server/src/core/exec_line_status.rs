@@ -6,6 +6,9 @@
 //! - 키 줄의 기기 판정은 [`super::secret_device::bound_ok`]·[`super::secret_device::unbound_ok`] 를 **그대로** 부른다.
 //!   기기 판정이 켜져 있지 않으면(`device_gate = false`) 꺼내기 사슬이 기기를 보지 않으므로 여기서도 보지 않는다.
 //! - 답에는 비밀 이름·주소·풀 이름·값이 없다. 부여는 「있나·정지됐나·까닭」만 싣는다.
+//! - 한도 표지(R5c): 줄에 살아 있는 한도 표지(`exec_credential_limit`)가 있으면 까닭과 풀리는 때를 `limit` 으로 싣는다.
+//!   **표시뿐이다** — `usable`·`newThread` 판정은 표지를 보지 않는다(넘김은 [`super::cred_failover`] 가 따로 한다).
+//!   그 표를 읽는 권한([`LINE_LIMIT_PRIVILEGES`])은 따로 본다 — 없어도 줄 상태 읽기는 그대로 돌고 표지만 빠진다.
 use super::agent_exec_credential::POOL_ANSWER_HARNESSES;
 use super::exec_credential::pool_name_ok;
 use super::secret_device::{Device, bound_ok, unbound_ok};
@@ -50,6 +53,39 @@ pub const LINE_STATUS_PRIVILEGES: &[(&str, &str)] = &[
     ("thread_agent_credential.credential_id", "SELECT"),
     ("thread_agent_credential.set_by_kind", "SELECT"),
 ];
+
+/// 한도 표지 읽기가 더 쓰는 권한(SELECT). 없으면 답에 표지만 싣지 않는다(`limits: false`).
+pub const LINE_LIMIT_PRIVILEGES: &[(&str, &str)] = &[("exec_credential_limit", "SELECT")];
+
+/// 한 에이전트(`$1`)의 허용 줄에 선 **살아 있는** 한도 표지 — 줄 id · 까닭 · 풀리는 때(ms). 지난 표지는 읽지 않는다
+/// (넘김의 후보 읽기 [`super::cred_failover::CANDIDATES_SQL`] 와 같은 조건 `until > now()`). 허용 목록 밖 줄의 표지는 안 나온다.
+/// 보는 사람 조건은 여기 없다 — [`read`] 가 [`material`] 로 먼저 가린 뒤에만 부른다.
+pub const LIMITS_SQL: &str = "select lm.credential_id::text, lm.reason, \
+          (extract(epoch from lm.until) * 1000)::bigint \
+     from exec_credential_limit lm \
+    where lm.until > now() \
+      and exists (select 1 from agent_exec_credential a \
+                   where a.agent_id = $1::uuid and a.credential_id = lm.credential_id)";
+
+/// 살아 있는 한도 표지 한 줄.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitRow {
+    pub credential_id: String,
+    /// `exec_credential_limit.reason` 글자 그대로(`quota` | `key_cap`).
+    pub reason: String,
+    pub until_ms: i64,
+}
+
+static LIMITS: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// 한도 표지 읽기를 켠다(프로세스에 한 번) — `main.rs` 가 [`LINE_LIMIT_PRIVILEGES`] 를 본 뒤 부른다.
+pub fn enable_limits() {
+    let _ = LIMITS.set(());
+}
+
+pub fn limits_on() -> bool {
+    LIMITS.get().is_some()
+}
 
 /// 한 에이전트(`$1`)의 판정 재료 — JSON 한 덩이. 보는 사람 조건(`$2` 사람 · `$3` 관리자인가)이 안 맞으면 0줄.
 /// - `devices`: 배정 기기 ∪ 더한 기기(`agent_operator_allow`). `usable` 은 [`super::secret_device::DEVICE_SQL`] 과 같은 식.
@@ -390,6 +426,47 @@ pub fn answer(m: &Material, device_gate: bool) -> Value {
     })
 }
 
+/// 답에 한도 표지를 얹는다(순수). `limits` 가 `None` 이면 표지를 읽지 않은 것이다 — `limits: false` 만 적는다(「한도 없음」과
+/// 가른다). 읽었으면 `limits: true` 와, 표지가 선 줄마다 `limit: { reason, until }`(until 은 UTC ISO). 모르는 까닭·답에 없는
+/// 줄의 표지는 싣지 않는다. 판정 칸(`devices[].usable`·`newThread`)은 건드리지 않는다.
+pub fn with_limits(mut answer: Value, limits: Option<&[LimitRow]>) -> Value {
+    answer["limits"] = Value::Bool(limits.is_some());
+    let Some(limits) = limits else {
+        return answer;
+    };
+    if let Some(lines) = answer["lines"].as_array_mut() {
+        for l in lines {
+            let hit = limits.iter().find(|r| {
+                l["id"].as_str() == Some(r.credential_id.as_str())
+                    && super::cred_failover::Limit::from_tag(&r.reason).is_some()
+            });
+            if let Some(r) = hit {
+                l["limit"] = json!({
+                    "reason": r.reason,
+                    "until": super::msg_post::iso_ms(r.until_ms),
+                });
+            }
+        }
+    }
+    answer
+}
+
+/// [`LIMITS_SQL`] 을 읽는다.
+pub async fn limits(pool: &sqlx::PgPool, agent_id: &str) -> Result<Vec<LimitRow>, sqlx::Error> {
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(LIMITS_SQL)
+        .bind(agent_id)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(credential_id, reason, until_ms)| LimitRow {
+            credential_id,
+            reason,
+            until_ms,
+        })
+        .collect())
+}
+
 /// [`STATUS_SQL`] 을 읽는다. 에이전트가 없거나 보는 사람 조건이 안 맞으면 `None`(둘을 가르지 않는다).
 pub async fn material(
     pool: &sqlx::PgPool,
@@ -423,10 +500,25 @@ pub async fn read(
     use super::exec_combo::{ComboError, can_manage, human, uuid};
     let viewer = human(account, auth)?;
     uuid(agent_id, "agentId")?;
-    match material(pool, agent_id, viewer, can_manage(account, auth)).await? {
-        Some(m) => Ok(answer(&m, device_gate)),
-        None => Err(ComboError::Forbidden),
-    }
+    let Some(m) = material(pool, agent_id, viewer, can_manage(account, auth)).await? else {
+        return Err(ComboError::Forbidden);
+    };
+    // 한도 표지는 표시뿐이다 — 못 읽어도 줄 상태 답은 나간다(표지 없이, `limits: false`).
+    let marks = if limits_on() {
+        match limits(pool, agent_id).await {
+            Ok(rows) => Some(rows),
+            Err(e) => {
+                eprintln!(
+                    "exec line status: limit marks read failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+    Ok(with_limits(answer(&m, device_gate), marks.as_deref()))
 }
 
 #[cfg(test)]
@@ -629,6 +721,65 @@ mod tests {
         assert!(!text.contains("secret-pool"));
         assert!(!text.contains("api.example.com"));
         assert!(text.contains("\"newThread\""));
+    }
+
+    #[test]
+    fn limit_marks_ride_on_the_answer_without_touching_the_verdict() {
+        let mut second = line("pool");
+        second.id = "line-b".into();
+        second.is_default = false;
+        let m = mat(vec![line("local"), second]);
+        let plain = answer(&m, true);
+        let mark = |id: &str, reason: &str| LimitRow {
+            credential_id: id.into(),
+            reason: reason.into(),
+            until_ms: 1_796_396_400_000,
+        };
+        // 안 읽었으면 표지 칸이 없고 `limits: false` — 「한도 없음」과 가른다.
+        let off = with_limits(plain.clone(), None);
+        assert_eq!(off["limits"], false);
+        assert!(off["lines"][0].get("limit").is_none());
+        // 읽었는데 표지가 없으면 `limits: true` 만.
+        let none = with_limits(plain.clone(), Some(&[]));
+        assert_eq!(none["limits"], true);
+        assert!(none["lines"][0].get("limit").is_none());
+        // 표지가 선 줄만 싣는다. 답에 없는 줄·모르는 까닭은 안 싣는다.
+        let rows = [
+            mark("line-local", "quota"),
+            mark("line-b", "mystery"),
+            mark("not-in-answer", "key_cap"),
+        ];
+        let v = with_limits(plain.clone(), Some(&rows));
+        assert_eq!(v["lines"][0]["limit"]["reason"], "quota");
+        assert_eq!(
+            v["lines"][0]["limit"]["until"],
+            crate::core::msg_post::iso_ms(1_796_396_400_000)
+        );
+        assert!(v["lines"][1].get("limit").is_none());
+        assert!(!v.to_string().contains("not-in-answer"));
+        // 판정 칸은 그대로다 — 표지는 표시뿐이다.
+        for i in 0..2 {
+            assert_eq!(v["lines"][i]["devices"], plain["lines"][i]["devices"]);
+        }
+        assert_eq!(v["devices"], plain["devices"]);
+    }
+
+    #[test]
+    fn limit_read_is_select_only_live_marks_of_the_agents_list() {
+        assert_eq!(
+            LINE_LIMIT_PRIVILEGES,
+            &[("exec_credential_limit", "SELECT")]
+        );
+        assert!(LIMITS_SQL.contains("lm.until > now()"));
+        assert!(
+            LIMITS_SQL.contains("a.agent_id = $1::uuid and a.credential_id = lm.credential_id")
+        );
+        // 줄 상태 권한에는 넣지 않는다 — 그 표 권한이 없다고 줄 상태 읽기(와 AG4)가 꺼지면 안 된다.
+        assert!(
+            LINE_STATUS_PRIVILEGES
+                .iter()
+                .all(|(t, _)| !t.starts_with("exec_credential_limit"))
+        );
     }
 
     #[test]

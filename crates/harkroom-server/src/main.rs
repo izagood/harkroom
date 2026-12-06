@@ -959,6 +959,16 @@ async fn main() {
                 Ok(m) if m.is_empty() => {
                     // AG4 — 기기 더하기 판정·기기+줄 한 tx 는 실행 자격 길과 줄 상태 읽기가 다 될 때만(스위치는 device_allow 가 본다).
                     harkroom_server::core::device_allow::enable_lines();
+                    // R5c — 줄 상태 답의 한도 표지. 표지 표를 읽는 권한이 없으면 표지만 빠진다(줄 상태는 그대로).
+                    match write::missing_in(w, k::LINE_LIMIT_PRIVILEGES, &[]).await {
+                        Ok(m) if m.is_empty() => k::enable_limits(),
+                        Ok(m) => {
+                            eprintln!("front: exec line limit marks off — missing privileges {m:?}")
+                        }
+                        Err(_) => {
+                            eprintln!("front: exec line limit marks off — privilege check failed")
+                        }
+                    }
                     true
                 }
                 Ok(m) => {
