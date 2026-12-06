@@ -1439,7 +1439,7 @@ impl LinkHandle {
 
 #[cfg(test)]
 mod runner_launch_tests {
-    use super::{runner_beside, runner_launch, LEGACY_RUNNER_NAME, RUST_RUNNER_NAME};
+    use super::{LEGACY_RUNNER_NAME, RUST_RUNNER_NAME, runner_beside, runner_launch};
 
     /// 옆자리 러너: 지금 이름 > 옛 `-rs` 이름 > (둘 다 없으면) 지금 이름. 옛 이름만 있는 자리는 `update` 로 판만 올린 헤드리스 설치다.
     #[test]

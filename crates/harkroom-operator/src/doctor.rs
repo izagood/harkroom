@@ -334,7 +334,8 @@ pub struct DoctorArgs {
     pub app_data: Option<String>,
 }
 
-pub const USAGE: &str = "usage: harkroom-operator doctor [--json] [--base-url <url>] [--home <dir>] [--app-data <dir>]";
+pub const USAGE: &str =
+    "usage: harkroom-operator doctor [--json] [--base-url <url>] [--home <dir>] [--app-data <dir>]";
 
 pub fn parse_doctor_args(argv: &[String]) -> Result<DoctorArgs, String> {
     let mut a = DoctorArgs::default();
