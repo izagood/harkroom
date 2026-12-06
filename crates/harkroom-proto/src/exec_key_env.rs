@@ -148,7 +148,10 @@ mod tests {
         ] {
             assert!(!env_name_ok(n), "{n}");
         }
-        assert!(!env_name_ok(&format!("ANTHROPIC_{}", "A".repeat(ENV_NAME_MAX))));
+        assert!(!env_name_ok(&format!(
+            "ANTHROPIC_{}",
+            "A".repeat(ENV_NAME_MAX)
+        )));
     }
 
     #[test]
@@ -163,14 +166,19 @@ mod tests {
     #[test]
     fn env_object_is_all_or_nothing_and_sorted() {
         assert_eq!(
-            parse_env(&json!({"MAX_THINKING_TOKENS": "16000", "CLAUDE_CODE_AUTO_MODE_SERVER": "0"})),
+            parse_env(
+                &json!({"MAX_THINKING_TOKENS": "16000", "CLAUDE_CODE_AUTO_MODE_SERVER": "0"})
+            ),
             Some(vec![
                 ("CLAUDE_CODE_AUTO_MODE_SERVER".into(), "0".into()),
                 ("MAX_THINKING_TOKENS".into(), "16000".into()),
             ])
         );
         assert_eq!(parse_env(&json!({})), Some(vec![]));
-        assert_eq!(parse_env(&json!({"MAX_THINKING_TOKENS": "1", "PATH": "/x"})), None);
+        assert_eq!(
+            parse_env(&json!({"MAX_THINKING_TOKENS": "1", "PATH": "/x"})),
+            None
+        );
         assert_eq!(parse_env(&json!({"MAX_THINKING_TOKENS": 1})), None);
         assert_eq!(parse_env(&json!(["MAX_THINKING_TOKENS"])), None);
         let many: serde_json::Map<_, _> = (0..=ENV_MAX)

@@ -117,9 +117,12 @@ pub fn parse(
     harness: &str,
 ) -> Result<KeyInput, ComboError> {
     let o = body.as_object().ok_or(ComboError::Invalid("body"))?;
-    if o.keys()
-        .any(|k| !matches!(k.as_str(), "provider" | "baseUrl" | "value" | "model" | "env"))
-    {
+    if o.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "provider" | "baseUrl" | "value" | "model" | "env"
+        )
+    }) {
         return Err(ComboError::Invalid("body"));
     }
     if !super::exec_credential::KEY_HARNESSES.contains(&harness) {
@@ -158,8 +161,9 @@ pub fn parse(
             };
             let env = match o.get("env") {
                 None | Some(Value::Null) => Vec::new(),
-                Some(v) => harkroom_proto::exec_key_env::parse_env(v)
-                    .ok_or(ComboError::Invalid("env"))?,
+                Some(v) => {
+                    harkroom_proto::exec_key_env::parse_env(v).ok_or(ComboError::Invalid("env"))?
+                }
             };
             Ok(KeyInput {
                 provider: None,
@@ -671,13 +675,31 @@ mod tests {
         assert_eq!(ok.model.as_deref(), Some("vendor/m-1"));
         assert_eq!(ok.env.len(), 2);
         for (b, code) in [
-            (json!({"baseUrl": "https://gw.example.com", "value": "k", "env": {"PATH": "/x"}}), "env"),
-            (json!({"baseUrl": "https://gw.example.com", "value": "k", "env": {"ANTHROPIC_AUTH_TOKEN": "x"}}), "env"),
-            (json!({"baseUrl": "https://gw.example.com", "value": "k", "model": "a b"}), "model"),
-            (json!({"baseUrl": "https://gw.example.com", "value": "k", "model": 3}), "model"),
+            (
+                json!({"baseUrl": "https://gw.example.com", "value": "k", "env": {"PATH": "/x"}}),
+                "env",
+            ),
+            (
+                json!({"baseUrl": "https://gw.example.com", "value": "k", "env": {"ANTHROPIC_AUTH_TOKEN": "x"}}),
+                "env",
+            ),
+            (
+                json!({"baseUrl": "https://gw.example.com", "value": "k", "model": "a b"}),
+                "model",
+            ),
+            (
+                json!({"baseUrl": "https://gw.example.com", "value": "k", "model": 3}),
+                "model",
+            ),
             // 공급자 표 줄은 하네스 공식 경로 그대로 — 모델·env 를 받지 않는다.
-            (json!({"provider": "anthropic", "value": "k", "model": "m"}), "provider"),
-            (json!({"provider": "anthropic", "value": "k", "env": {}}), "provider"),
+            (
+                json!({"provider": "anthropic", "value": "k", "model": "m"}),
+                "provider",
+            ),
+            (
+                json!({"provider": "anthropic", "value": "k", "env": {}}),
+                "provider",
+            ),
         ] {
             assert!(
                 matches!(parse(&b, &admin, &via(), "claude-code"), Err(ComboError::Invalid(c)) if c == code),
@@ -690,7 +712,10 @@ mod tests {
     fn host_label_fits_the_line_name() {
         assert_eq!(host_label("https://gw.example.com/v1"), "gw.example.com");
         assert_eq!(host_label("https://gw.example.com:8443"), "gw.example.com");
-        let (_, _, line) = names("0a1b2c3d-0000-4000-8000-000000000001", &host_label(&format!("https://{}.example.com", "a".repeat(80))));
+        let (_, _, line) = names(
+            "0a1b2c3d-0000-4000-8000-000000000001",
+            &host_label(&format!("https://{}.example.com", "a".repeat(80))),
+        );
         assert!(line.chars().count() <= 64);
     }
 

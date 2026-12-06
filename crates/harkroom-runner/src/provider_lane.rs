@@ -735,6 +735,19 @@ impl ProviderLane {
         else {
             return fail("bad_base_url");
         };
+        // 커스텀 키 줄의 모델·추가 env(있을 때만) — 오퍼레이터가 본 규칙을 여기서 한 번 더 본다. 어긋나면 일부만 붙이지 않고 막는다.
+        let model = match lane.get("model") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(m)) if harkroom_proto::exec_key_env::model_ok(m) => Some(m.clone()),
+            Some(_) => return fail("bad_value"),
+        };
+        let extra_env = match lane.get("env") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(v) => match harkroom_proto::exec_key_env::parse_env(v) {
+                Some(e) => e,
+                None => return fail("bad_value"),
+            },
+        };
         // 값 파일은 오퍼레이터의 턴 비밀 루트 아래에만 있어야 한다.
         let path = lane.get("path").and_then(Value::as_str).unwrap_or("");
         let real = if path.is_empty() {
@@ -817,13 +830,34 @@ impl ProviderLane {
                 file.to_string_lossy().into_owned(),
             )]));
         }
-        Ok(pair(
+        let env = pair(
             "ANTHROPIC_BASE_URL",
             base_url,
             "ANTHROPIC_AUTH_TOKEN",
             value.to_owned(),
-        ))
+        );
+        Ok(with_custom(env, model.as_deref(), &extra_env))
     }
+}
+
+/// claude-code 커스텀 키 줄: 모델 칸은 손으로 띄울 때와 같은 env 셋으로, 추가 env 는 그다음에(같은 이름이면 추가 env 가 이긴다).
+/// 주소·토큰은 공용 규칙의 금지 목록이라 덮이지 않는다. 다른 하네스는 이 PR 범위 밖이라 붙이지 않는다.
+pub fn with_custom(
+    mut env: BTreeMap<String, String>,
+    model: Option<&str>,
+    extra: &[(String, String)],
+) -> BTreeMap<String, String> {
+    if let Some(m) = model {
+        for k in harkroom_proto::exec_key_env::CLAUDE_CODE_MODEL_ENVS {
+            env.insert((*k).to_owned(), m.to_owned());
+        }
+    }
+    for (k, v) in extra {
+        if harkroom_proto::exec_key_env::env_name_ok(k) {
+            env.insert(k.clone(), v.clone());
+        }
+    }
+    env
 }
 
 #[cfg(test)]
