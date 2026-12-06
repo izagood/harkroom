@@ -3759,6 +3759,18 @@ async fn main() {
             ),
         }
     }
+    // CL-2′ — 글의 칸 표지(224)는 글 쓰기 풀에 칸 권한이 있을 때만 찍는다. 스위치(`HARKROOM_CHAT_LANE`)가 꺼져 있으면 권한이 있어도 안 찍는다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::chat_lane;
+        match write::missing_in(w, chat_lane::LANE_WRITE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => chat_lane::enable_write(),
+            Ok(m) => eprintln!("front: chat lane off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: chat lane off — privilege check failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
     // P1 — `agent.call` 의 보고처는 위임 행에 보고처 칸(231)이 있을 때만 적는다. 없으면 자동 결정은 건너뛰고 `reportTo` 를 준 부름만 거절된다.
     if let (true, Some(w)) = (mcp_delegate_ok, &post_write) {
         use harkroom_server::core::call_report_to;
