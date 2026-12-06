@@ -474,9 +474,15 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
         log: &dyn Fn(&str),
         claim_holder: Option<&str>,
         work: Option<&SlotWork>,
+        harness: Option<crate::adapter::AgentHarness>,
     ) -> LeaseOutcome {
         // LP1 — 이 러너의 프롬프트가 끝 선언을 가르친다는 표지. 모르는 옛 서버는 버린다.
         let mut body = json!({ "causeMessageId": cause_message_id, "caps": TURN_CAPS });
+        // TC0b — 이 턴이 돌 하네스(측정 `turn.harness`). 토큰을 못 읽은 턴·하네스가 돌기 전에 끝난 턴도 임대마다 남는다.
+        // 모르는 옛 서버는 버린다.
+        if let Some(h) = harness {
+            body["harness"] = json!(h.as_str());
+        }
         if let Some(h) = claim_holder.filter(|h| !h.is_empty()) {
             body["claimHolder"] = json!(h);
         }
@@ -1022,7 +1028,7 @@ mod tests {
         let c = HarkroomRestClient::new(&f);
         let lines = Mutex::new(Vec::<String>::new());
         let log = |l: &str| lines.lock().unwrap().push(l.to_string());
-        let LeaseOutcome::Lease(l) = c.issue_turn_lease("m1", &log, Some("h1"), None) else {
+        let LeaseOutcome::Lease(l) = c.issue_turn_lease("m1", &log, Some("h1"), None, None) else {
             panic!()
         };
         assert_eq!(l.token, "s3cr3t");
@@ -1032,7 +1038,7 @@ mod tests {
             Some(json!({"causeMessageId":"m1","caps":["objective"],"claimHolder":"h1"}))
         );
         assert_eq!(
-            c.issue_turn_lease("m1", &log, None, None),
+            c.issue_turn_lease("m1", &log, None, None, None),
             LeaseOutcome::LeaseUsed
         );
         assert_eq!(
@@ -1040,19 +1046,19 @@ mod tests {
             Some(json!({"causeMessageId":"m1","caps":["objective"]}))
         );
         assert_eq!(
-            c.issue_turn_lease("m1", &log, None, None),
+            c.issue_turn_lease("m1", &log, None, None, None),
             LeaseOutcome::Unreachable
         );
         assert_eq!(
-            c.issue_turn_lease("m1", &log, None, None),
+            c.issue_turn_lease("m1", &log, None, None, None),
             LeaseOutcome::None
         );
         assert_eq!(
-            c.issue_turn_lease("m1", &log, None, None),
+            c.issue_turn_lease("m1", &log, None, None, None),
             LeaseOutcome::None
         );
         assert_eq!(
-            c.issue_turn_lease("m1", &log, None, None),
+            c.issue_turn_lease("m1", &log, None, None, None),
             LeaseOutcome::Unreachable
         ); // 링크 없음
         let lines = lines.lock().unwrap();
@@ -1132,7 +1138,7 @@ mod tests {
         );
         // 쥔 줄이 없는 답 · 모양이 다른 답은 싣지 않는다.
         assert_eq!((c.slot_work("c/t2"), c.slot_work("c/t3")), (None, None));
-        c.issue_turn_lease("m1", &log, None, w.as_ref());
+        c.issue_turn_lease("m1", &log, None, w.as_ref(), None);
         assert_eq!(
             last(&f).2,
             Some(
@@ -1142,10 +1148,22 @@ mod tests {
         // 칸을 놓으면 잊는다 — 다음 턴이 옛 줄을 싣지 않는다.
         c.release_turn_slot("c/t1");
         assert_eq!(c.slot_work("c/t1"), None);
-        c.issue_turn_lease("m2", &log, None, c.slot_work("c/t1").as_ref());
+        c.issue_turn_lease("m2", &log, None, c.slot_work("c/t1").as_ref(), None);
         assert_eq!(
             last(&f).2,
             Some(json!({"causeMessageId":"m2","caps":["objective"]}))
+        );
+        // TC0b — 하네스를 알면 싣는다.
+        c.issue_turn_lease(
+            "m3",
+            &log,
+            None,
+            None,
+            Some(crate::adapter::AgentHarness::Codex),
+        );
+        assert_eq!(
+            last(&f).2,
+            Some(json!({"causeMessageId":"m3","caps":["objective"],"harness":"codex"}))
         );
     }
 

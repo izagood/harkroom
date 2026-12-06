@@ -2,8 +2,9 @@
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 넘긴다).
 //! - `HARKROOM_TEST_WRITE_DATABASE_URL` 이 있으면 기록은 그 역할(`MEASURE_PRIVILEGES` 만 가진 쓰기 역할)로 한다.
 use harkroom_server::core::measure::{
-    Event, KIND_DELEGATION_OUTCOME, KIND_MERGE_DENIED, KIND_QUEUE_WAIT, MEASURE_PRIVILEGES,
-    kind_counts, record_with, summary, summary_between,
+    Event, KIND_DELEGATION_OUTCOME, KIND_MERGE_DENIED, KIND_QUEUE_WAIT, KIND_TURN_HARNESS,
+    KIND_TURN_TOKENS, MEASURE_PRIVILEGES, kind_counts, record_with, summary, summary_between,
+    turn_harness_event,
 };
 use serde_json::json;
 use sqlx::PgPool;
@@ -130,6 +131,35 @@ async fn records_and_summarizes() {
     };
     assert_eq!(total(KIND_DELEGATION_OUTCOME), 4);
     assert_eq!(total(KIND_QUEUE_WAIT), 3);
+
+    // TC0b — 임대마다 하네스 한 줄(값 없음). 쓰기 역할 권한만으로 들어가고, 토큰 줄(`turn.tokens`)은 생기지 않는다.
+    let lease = "00000000-0000-4000-8000-0000000000aa";
+    let e = turn_harness_event(
+        "00000000-0000-4000-8000-000000000001",
+        lease,
+        "00000000-0000-4000-8000-0000000000c1",
+        "00000000-0000-4000-8000-0000000000e1",
+        Some(&json!("claude-code")),
+        false,
+    )
+    .unwrap();
+    record_with(&w, e).await;
+    let (harness, leased): (String, String) = sqlx::query_as(
+        "select detail->>'harness', detail->>'turnLeaseId' from measure_event where kind = $1 and ref_id = $2",
+    )
+    .bind(KIND_TURN_HARNESS)
+    .bind(lease)
+    .fetch_one(&w)
+    .await
+    .unwrap();
+    assert_eq!((harness.as_str(), leased.as_str()), ("claude-code", lease));
+    let rows = summary(&w, 3600).await.unwrap();
+    let h = rows
+        .iter()
+        .find(|r| r["kind"] == KIND_TURN_HARNESS)
+        .expect("turn.harness row");
+    assert_eq!((h["count"].clone(), h["sum"].clone()), (json!(1), json!(0)));
+    assert!(!rows.iter().any(|r| r["kind"] == KIND_TURN_TOKENS));
     // 구간 밖(끝은 열린 구간)이면 줄이 없다.
     assert!(summary_between(&w, 0, 1000).await.unwrap().is_empty());
     assert!(

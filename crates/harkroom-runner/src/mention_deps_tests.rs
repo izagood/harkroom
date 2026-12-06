@@ -236,6 +236,7 @@ fn lease_rest_error_body_never_leaks() {
         rest: &rest,
         claim_holder: None,
         thread_key: None,
+        harness: None,
         log: &log,
     };
     let mut h = Hooks::default();
@@ -294,6 +295,7 @@ fn lease_request_carries_the_work_handed_with_the_slot_of_that_thread() {
             rest: &rest,
             claim_holder: None,
             thread_key: key,
+            harness: Some(crate::adapter::AgentHarness::ClaudeCode),
             log: &log,
         };
         io.issue_lease("m1");
@@ -308,6 +310,8 @@ fn lease_request_carries_the_work_handed_with_the_slot_of_that_thread() {
     );
     assert!(lease_body(Some("c1/other")).get("work").is_none());
     assert!(lease_body(None).get("work").is_none());
+    // TC0b — 멘션의 하네스가 임대 요청에 실린다(측정 `turn.harness`).
+    assert_eq!(lease_body(None)["harness"], "claude-code");
 }
 
 /// 실행 파일 부재만 물러나기로 넘긴다 · 자리 놓기·감시 끝은 hooks 로.
