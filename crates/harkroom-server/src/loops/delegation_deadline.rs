@@ -7,11 +7,10 @@
 //!   이 루프는 읽지 않는다.
 //! - 15초마다: 못 잡힌 위임 감시(스위치) → 닫힘 훅을 놓친 하위 작업 맞춤 → 늦은 판정(스위치) → 닫힌 부름의 보고처 목적 다시 부르기
 //!   (P4, 목적 루프 `on`).
-//! - v1(`HARKROOM_DELEGATION_V2` 켜짐)이면 이어서 `sweepV2`: 자동 닫힘(idle·max_age) + 턴 끝 update 를 한 트랜잭션으로.
+//! - v1(언제나 — 옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다)이면 이어서 `sweepV2`: 자동 닫힘(idle·max_age) + 턴 끝 update 를 한 트랜잭션으로.
 //! - 신호(`inbox.updated`·`thread.reportWakes.changed`·대기 줄 `message.updated`)는 같은 트랜잭션의 outbox 로 — 커밋 뒤에만 나간다
 //!   ([`announce`]). TS 는 커밋 뒤에 직접 친다. 순서는 같다.
-//! - **스위치를 모르면 띄우지 않는다.** `HARKROOM_DELEGATION_V2` 가 없으면(`None`) v0/v1 을 고를 수 없으므로 `main.rs` 가 이 루프를
-//!   띄우지 않는다(TS 에 남는다 — `msg_post.rs` 의 위임 갈래와 같은 선택). 권한 표가 모자라도 띄우지 않는다.
+//! - 권한 표가 모자라면 `main.rs` 가 띄우지 않는다.
 use super::{GateResult, run_gated};
 use crate::core::turn_settle::fold_wakes_for_delegation;
 use crate::core::wake_preempt::{Preempted, announce};
@@ -244,12 +243,7 @@ pub async fn sweep(pool: &PgPool, v2: bool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-/// `HARKROOM_DELEGATION_V2` 를 읽는다 — 값이 없으면 `None`(루프를 띄우지 않는다). 낱말은 TS 와 같다.
-pub fn v2_switch(raw: Option<&str>) -> Option<bool> {
-    crate::core::msg_post::delegation_v2(raw)
-}
-
-/// 15초마다 문지기 아래서 sweep. `v2` 는 기동 때 읽은 `HARKROOM_DELEGATION_V2`(값이 있을 때만 띄운다).
+/// 15초마다 문지기 아래서 sweep. `v2` 는 언제나 참이다(`main.rs`) — 시험이 v0 길을 볼 때만 거짓을 준다.
 pub fn spawn(gate: PgPool, pool: PgPool, v2: bool) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(DELEGATION_SWEEP_INTERVAL);

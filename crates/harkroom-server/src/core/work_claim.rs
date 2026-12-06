@@ -25,7 +25,7 @@
 //!   스레드의 안 읽힌 글이 있다) — 할 일 없는 열린 작업을 잡고 → 러너가 빈손으로 반납하고 → 또 잡는 고리를 만들지 않는다.
 //!   스위치 `HARKROOM_WORK_PULL`(기본 꺼짐)과 [`WORK_PULL_PRIVILEGES`] 가 더 든다.
 //! - **턴 잇기(I2d)**: 러너가 턴 임대를 받으며 넘긴 (작업, 횟수)에 그 임대 id 를 적는다([`note_lease_with`]) — 기록용이다.
-//! - 스위치 `HARKROOM_WORK_CLAIM`(`on`·`1`·`true` 만 켬, 기본 꺼짐). 부르는 곳은 오퍼레이터 프레임 처리기
+//! - 언제나 켬(옛 스위치 `HARKROOM_WORK_CLAIM` 은 운영 3곳 모두 `on` 이라 걷었다 — `_with` 의 `on` 인자는 권한 판정·시험용). 부르는 곳은 오퍼레이터 프레임 처리기
 //!   ([`super::work_claim_frames`])와 턴 임대 발급([`super::work_run`])이다.
 use super::wake_deliver::is_uuid_shaped;
 use sqlx::PgPool;
@@ -60,10 +60,6 @@ pub fn switch_on(raw: Option<&str>) -> bool {
         raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
         Some("on" | "1" | "true")
     )
-}
-
-pub fn switch_from_env() -> bool {
-    switch_on(crate::env_once::get(&crate::env_once::WORK_CLAIM))
 }
 
 /// 넘어온 임대 길이를 범위로 자른다. 없으면 기본값.
@@ -400,15 +396,7 @@ pub async fn claim_next(
     lease: Option<i32>,
     agents: Option<&[String]>,
 ) -> sqlx::Result<Result<Option<Claimed>, Refusal>> {
-    claim_next_with(
-        pool,
-        switch_from_env(),
-        operator_id,
-        slot_generation,
-        lease,
-        agents,
-    )
-    .await
+    claim_next_with(pool, true, operator_id, slot_generation, lease, agents).await
 }
 
 /// [`claim_next`] 의 몸통 — 스위치를 인자로 받는다(시험).
@@ -423,7 +411,7 @@ pub async fn claim_next_with(
     claim_narrowed_with(pool, on, operator_id, slot_generation, lease, agents, None).await
 }
 
-/// [`claim_next`] 에 스레드 좁히기를 더한 것 — `thread_root_id` 가 있으면 그 스레드의 작업만 후보다. 스위치는 env 에서 읽는다.
+/// [`claim_next`] 에 스레드 좁히기를 더한 것 — `thread_root_id` 가 있으면 그 스레드의 작업만 후보다.
 pub async fn claim_narrowed(
     pool: &PgPool,
     operator_id: &str,
@@ -434,7 +422,7 @@ pub async fn claim_narrowed(
 ) -> sqlx::Result<Result<Option<Claimed>, Refusal>> {
     claim_narrowed_with(
         pool,
-        switch_from_env(),
+        true,
         operator_id,
         slot_generation,
         lease,
@@ -624,7 +612,7 @@ pub async fn renew(
     lease: Option<i32>,
     held: &[Held],
 ) -> sqlx::Result<Result<Vec<String>, Refusal>> {
-    renew_with(pool, switch_from_env(), operator_id, lease, held).await
+    renew_with(pool, true, operator_id, lease, held).await
 }
 
 pub async fn renew_with(
@@ -662,7 +650,7 @@ pub async fn release(
     held: &Held,
     reason: ReleaseReason,
 ) -> sqlx::Result<Result<bool, Refusal>> {
-    release_with(pool, switch_from_env(), operator_id, held, reason).await
+    release_with(pool, true, operator_id, held, reason).await
 }
 
 pub async fn release_with(

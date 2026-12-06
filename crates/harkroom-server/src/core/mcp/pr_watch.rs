@@ -4,7 +4,7 @@
 //!
 //! - 문장은 전부 TS 정본을 골든(`golden/sql_fragments.json` — `repo_grant_for`·`pr_watch_*`)으로 받아 그대로 쓴다. 저장소 키는 TS
 //!   `repoScope` 처럼 trim·소문자로 맞춘 뒤 비교·저장한다(대소문자가 달라도 같은 감시·같은 grant).
-//! - **TS 로 넘기는 것**(`None` — 아무것도 쓰지 않았다): 스위치(`HARKROOM_DELEGATION_V2`)를 모름 · zod 가 받지 않을 인자 · `number`
+//! - **TS 로 넘기는 것**(`None` — 아무것도 쓰지 않았다): zod 가 받지 않을 인자 · `number`
 //!   가 `integer` 칸 밖 · 커밋 전 DB 오류(거래째 버려짐). 커밋이 실패하면(쓰였는지 모름) `internal` 로 답한다.
 //! - 거절 글자는 TS 와 같다: `{ error: { code, message: "pr watch not created: <code>" } }`. `not_granted` 는 TS 처럼 감사 줄
 //!   (`pr.status.denied`, `via: pr.watch`)을 남긴다.
@@ -279,13 +279,7 @@ async fn write<'c>(
 
 /// `pr.watch` 하나의 답. `None` 이면 TS 가 답한다.
 pub async fn answer(pool: &PgPool, me: &Account, args: &Value) -> Option<String> {
-    let v2 = crate::core::msg_post::delegation_v2(crate::env_once::get(
-        &crate::env_once::DELEGATION_V2,
-    ))?;
     let a = parse(args)?;
-    if !v2 {
-        return Some(denied("disabled"));
-    }
     match pre_checks(pool, &me.id, &a).await.ok()? {
         Pre::Refuse(r) => return Some(r),
         Pre::Go => {}

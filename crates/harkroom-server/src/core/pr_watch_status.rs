@@ -551,9 +551,9 @@ pub async fn report_status(
     })
 }
 
+/// 위임 v2 는 언제나 켬(옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다).
 fn v2_on() -> bool {
-    crate::core::msg_post::delegation_v2(crate::env_once::get(&crate::env_once::DELEGATION_V2))
-        .unwrap_or(false)
+    true
 }
 
 pub async fn status_route(

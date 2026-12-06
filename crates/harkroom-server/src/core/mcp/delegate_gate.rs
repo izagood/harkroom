@@ -2,7 +2,7 @@
 //! [`super::msg_post::answer_call`] 이 이 길로 보낸다. 옛 위임 도구(별칭)와 팀 명단 갈래(팀장이면 호출 게이트를 건너뛰던 길)는 걷혔다(U5) —
 //! 남을 부르는 의무는 전부 `agent.call` 의 멘션 판정([`crate::core::msg_post::Origin::call_obligation`])을 지난다.
 //!
-//! - 차례: 채널 가시성 → 계획판 칸(`bad_request`·`self_link`) → 자기 조각 판정(스위치 `HARKROOM_SELF_SPLIT`) → 호출 게이트(꺼진 계정만 막는다)
+//! - 차례: 채널 가시성 → 계획판 칸(`bad_request`·`self_link`) → 자기 조각 판정 → 호출 게이트(꺼진 계정만 막는다)
 //!   → 접속 확인 → 위임 글(`meta.kind = 'delegation'`) → 같은 tx 의 의무([`crate::core::delegate_write`]) → 이벤트.
 //! - 거절(`forbidden` · `self_delegation` · `not_invokable` · `self_piece_cap`)은 **아무것도 쓰지 않는다**.
 //! - **조각 수 상한**(F1c): 그 스레드에서 내가 나에게 세운 **열린** 조각 의무가 상한에 닿았으면 `self_piece_cap` 으로 거절한다. 조각이
@@ -243,23 +243,16 @@ enum SelfSplit {
     No,
     /// 자기 조각 — `to` 가 나 하나뿐인 에이전트의 부름(스위치 켬).
     Piece,
-    /// 그 밖(스위치 꺼짐 · 남과 섞임 · 사람) — `self_delegation`.
+    /// 그 밖(남과 섞임 · 사람) — `self_delegation`.
     Refused,
 }
 
-/// `HARKROOM_SELF_SPLIT` — `on`·`1`·`true` 만 켬. 없거나 다른 값이면 꺼짐(예전 그대로 `self_delegation`).
-pub(crate) fn self_split_on(raw: Option<&str>) -> bool {
-    matches!(
-        raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
-        Some("on" | "1" | "true")
-    )
-}
-
-fn self_split_for(wanted: &[String], mine: &str, is_agent: bool, on: bool) -> SelfSplit {
+/// 자기 쪼개기는 언제나 켬(옛 스위치 `HARKROOM_SELF_SPLIT` 는 운영 3곳 모두 `on` 이라 걷었다).
+fn self_split_for(wanted: &[String], mine: &str, is_agent: bool) -> SelfSplit {
     if !wanted.iter().any(|w| w == mine) {
         return SelfSplit::No;
     }
-    if on && is_agent && wanted.len() == 1 {
+    if is_agent && wanted.len() == 1 {
         SelfSplit::Piece
     } else {
         SelfSplit::Refused
@@ -318,13 +311,8 @@ pub async fn answer(
     }
     let mine = me.handle.to_ascii_lowercase();
     let wanted: Vec<String> = a.to.iter().map(|h| h.to_ascii_lowercase()).collect();
-    // F1a 자기 쪼개기 — `to` 가 나 하나뿐이고 스위치가 켜졌을 때만 지난다. 위임 행·부름에 `team_id` 를 적지 않는다.
-    match self_split_for(
-        &wanted,
-        &mine,
-        me.kind == "agent",
-        self_split_on(crate::env_once::get(&crate::env_once::SELF_SPLIT)),
-    ) {
+    // F1a 자기 쪼개기 — `to` 가 나 하나뿐인 에이전트일 때만 지난다. 위임 행·부름에 `team_id` 를 적지 않는다.
+    match self_split_for(&wanted, &mine, me.kind == "agent") {
         SelfSplit::No => to_ts("not_self_piece"),
         SelfSplit::Refused => Some(err("self_delegation", "you cannot delegate to yourself")),
         SelfSplit::Piece => {
@@ -785,36 +773,20 @@ mod tests {
     }
 
     #[test]
-    fn self_split_only_alone_agent_and_switched_on() {
+    fn self_split_only_alone_agent() {
         let w = |xs: &[&str]| xs.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
-        assert_eq!(self_split_for(&w(&["a"]), "me", true, true), SelfSplit::No);
+        assert_eq!(self_split_for(&w(&["a"]), "me", true), SelfSplit::No);
+        assert_eq!(self_split_for(&w(&["me"]), "me", true), SelfSplit::Piece);
+        // 남과 섞임 · 같은 이름 두 번 · 사람 — 전부 예전 거절.
         assert_eq!(
-            self_split_for(&w(&["me"]), "me", true, true),
-            SelfSplit::Piece
-        );
-        // 스위치 꺼짐 · 남과 섞임 · 같은 이름 두 번 · 사람 — 전부 예전 거절.
-        assert_eq!(
-            self_split_for(&w(&["me"]), "me", true, false),
+            self_split_for(&w(&["me", "a"]), "me", true),
             SelfSplit::Refused
         );
         assert_eq!(
-            self_split_for(&w(&["me", "a"]), "me", true, true),
+            self_split_for(&w(&["me", "me"]), "me", true),
             SelfSplit::Refused
         );
-        assert_eq!(
-            self_split_for(&w(&["me", "me"]), "me", true, true),
-            SelfSplit::Refused
-        );
-        assert_eq!(
-            self_split_for(&w(&["me"]), "me", false, true),
-            SelfSplit::Refused
-        );
-        for on in ["on", "1", "true", " ON "] {
-            assert!(self_split_on(Some(on)), "{on}");
-        }
-        for off in [None, Some(""), Some("off"), Some("0"), Some("shadow")] {
-            assert!(!self_split_on(off), "{off:?}");
-        }
+        assert_eq!(self_split_for(&w(&["me"]), "me", false), SelfSplit::Refused);
     }
 
     #[test]

@@ -5,8 +5,7 @@
 //! - 재시도는 조각당 1번이다([`RETRY_LIMIT`]). 재시도 판정 뒤에는 수락·버림으로만 바꿀 수 있고, 수락·버림은 끝이다(다시 판정할 수 없다).
 //! - 승격은 실행 조합이 생긴 뒤의 일이라 칸만 있고 지금은 거절한다([`Refusal::ComboUnimplemented`]).
 //! - 재시도로 새 조각을 띄우는 일은 리더가 스스로 다시 부른다 — 여기서는 판정과 횟수만 적는다.
-//! - 스위치 `HARKROOM_PIECE_VERDICT`(`on`·`1`·`true` 만 켬, 기본 꺼짐). 자기 쪼개기 스위치(`HARKROOM_SELF_SPLIT`)가 꺼져 있으면
-//!   이 길도 닫힌다([`switch_on`]).
+//! - 스위치 `HARKROOM_PIECE_VERDICT`(`on`·`1`·`true` 만 켬, 기본 꺼짐) — [`switch_on`].
 //! - 부르는 곳은 MCP `piece.verdict`(`mcp::piece_verdict`) 하나다. 스위치가 켜져 있고 쓰기 풀에 [`PIECE_VERDICT_PRIVILEGES`] 가
 //!   다 있을 때만 `main.rs` 가 [`enable`] 로 연다 — 아니면 그 도구는 `piece_verdict_disabled` 로 답한다.
 use sqlx::PgPool;
@@ -108,18 +107,19 @@ pub struct Decided {
     pub retry_count: i32,
 }
 
-/// 두 스위치가 다 켜졌을 때만 연다 — 자기 쪼개기가 꺼져 있으면 판정 스위치만 켜도 닫힌 채다.
-pub fn switch_on(self_split: Option<&str>, piece_verdict: Option<&str>) -> bool {
-    use super::mcp::delegate_gate::self_split_on;
-    self_split_on(self_split) && self_split_on(piece_verdict)
+/// 판정 스위치 — `on`·`1`·`true`(대소문자·앞뒤 공백 무시)만 켠다. 자기 쪼개기는 언제나 켬이라 이것 하나만 본다.
+pub fn switch_on(piece_verdict: Option<&str>) -> bool {
+    matches!(
+        piece_verdict
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("on" | "1" | "true")
+    )
 }
 
-/// 환경 변수 두 개로 본 스위치 — `main.rs` 가 기동 때 한 번 읽는다.
+/// 환경 변수로 본 스위치 — `main.rs` 가 기동 때 한 번 읽는다.
 pub fn switch_from_env() -> bool {
-    switch_on(
-        crate::env_once::get(&crate::env_once::SELF_SPLIT),
-        crate::env_once::get(&crate::env_once::PIECE_VERDICT),
-    )
+    switch_on(crate::env_once::get(&crate::env_once::PIECE_VERDICT))
 }
 
 /// 판정이 지금 상태에서 되는가(순수). `prior` 는 이 조각의 앞 판정(없으면 첫 판정)과 그때까지의 재시도 수다.
@@ -210,13 +210,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn switch_needs_both() {
-        assert!(switch_on(Some("on"), Some("on")));
-        assert!(switch_on(Some("1"), Some(" TRUE ")));
-        assert!(!switch_on(None, Some("on")), "자기 쪼개기가 꺼지면 닫힌다");
-        assert!(!switch_on(Some("on"), None), "기본 꺼짐");
-        assert!(!switch_on(Some("on"), Some("shadow")));
-        assert!(!switch_on(None, None));
+    fn switch_is_off_unless_named() {
+        assert!(switch_on(Some("on")));
+        assert!(switch_on(Some(" TRUE ")));
+        assert!(!switch_on(None), "기본 꺼짐");
+        assert!(!switch_on(Some("shadow")));
     }
 
     #[test]

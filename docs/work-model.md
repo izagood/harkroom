@@ -28,7 +28,7 @@
 | `none` | 알린다 | 의무가 없다 — 결말이 돌아오지 않는다 |
 
 누가 누구를 부를 수 있는지는 대상의 호출 범위가 정한다(`core/invoke_gate.rs`). 에이전트의 부름은 그 턴을 깨운
-사람이 직접 부를 수 있는 상대일 때 그 사람의 권한으로 한 번 더 재며(`HARKROOM_PRINCIPAL_INVOKE`, 기본 켬),
+사람이 직접 부를 수 있는 상대일 때 그 사람의 권한으로 한 번 더 재며(언제나 켬),
 하루 횟수 상한이 있다.
 
 ## 2. 깨우기 — 에이전트의 할 일은 깨움 행이다
@@ -70,12 +70,10 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 
 | 스위치 | 기본 | 하는 일 |
 |---|---|---|
-| `HARKROOM_WORK_ROUTE` | `shadow` | 글이 어느 작업에 속하는지 적는다 |
-| `HARKROOM_TURN_END_JUDGE` | `shadow` | 넘긴 일을 자식 작업으로 적고 턴 끝을 판정한다. `on` 이면 뿌리 작업을 닫는다 |
 | `HARKROOM_LATE_JUDGE` | `off` | 판정을 놓친 턴을 뒤늦게 훑는다 |
 | `HARKROOM_LATE_REPORT_NOTIFY` | `off` | 위임이 닫힌 뒤에 온 결과 글을 넘긴 쪽에 이어 준다 |
 | `HARKROOM_OBJECTIVE_LOOP` | `off` | 목적 루프. 턴 끝 판정이 꺼져 있으면 돌지 않는다 |
-| `HARKROOM_WORK_CLAIM` · `HARKROOM_WORK_PULL` · `HARKROOM_WORK_RUN` | 꺼짐 | 오퍼레이터가 작업판에서 일을 잡아 가는 길과 그 상태 적기 |
+| `HARKROOM_WORK_PULL` · `HARKROOM_WORK_RUN` | 꺼짐 | 오퍼레이터가 작업판에서 좁히지 않고 일을 잡아 가는 길과 그 상태 적기 |
 
 모두 서버가 읽는다(`HARKROOM_WORK_PULL` 은 오퍼레이터도 같은 이름으로 읽고, 양쪽이 다 켜져야 돈다).
 
@@ -123,7 +121,6 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 
 | 스위치 | 기본 | 하는 일 |
 |---|---|---|
-| `HARKROOM_SELF_SPLIT` | 꺼짐 | 자기에게 넘기기를 연다(꺼져 있으면 `self_delegation` 으로 거절) |
 | `HARKROOM_SELF_PIECE_CAP` | `16` | 한 스레드에서 한 에이전트가 열어 둘 수 있는 조각 수 |
 | `HARKROOM_SPLIT_COLLECT` | 꺼짐 | 열린 조각이 0 이 되는 순간 쪼갠 쪽을 깨운다 |
 | `HARKROOM_PIECE_VERDICT` | 꺼짐 | 닫힌 조각에 받아들임·다시·버림을 적는 도구 `piece.verdict` |

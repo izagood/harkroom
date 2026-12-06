@@ -390,7 +390,6 @@ pub async fn handle(
         }),
         round_root: round_root.as_deref(),
         presence: writes.presence.get(),
-        switches: writes.switches,
         read_pool: Some(&pool),
     };
     if let Some(r) = lifecycle_reply(&parts.headers, &bytes, &pre) {
@@ -471,8 +470,8 @@ fn lifecycle_reply(
         return None;
     }
     let v = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
-    // 도구 목록은 TS 가 지은 스냅숏 — 앞단에 `HARKROOM_DELEGATION_V2` 가 없으면 TS 기본값(꺼짐)의 목록을 싣는다.
-    let tools_list = super::lifecycle::tools_list(pre.switches.delegation_v2);
+    // 도구 목록은 TS 가 지은 스냅숏 — 위임 v2 는 언제나 켬이라 `delegation.close` 가 든 목록을 싣는다.
+    let tools_list = super::lifecycle::tools_list(Some(true));
     let reply = super::lifecycle::answer(&v, tools_list)?;
     presence.mark(pre.agent_id);
     Some(match reply {
@@ -574,39 +573,8 @@ pub struct Pre<'a> {
     pub cause_header: Option<&'a str>,
     /// P2 — 있으면 입장 확인을 Rust 가 끝까지 한다([`local_admit`]). 없으면 TS `/mcp/admit`.
     pub presence: Option<&'a std::sync::Arc<crate::core::relay_live::PresenceMark>>,
-    pub switches: AdmitSwitches,
     /// 있으면 [`super::db_retry::COVERED`] 도구가 답하지 못했을 때 풀을 보고 다시 부른다([`super::db_retry`]). 없으면 곧바로 TS.
     pub read_pool: Option<&'a sqlx::PgPool>,
-}
-
-/// TS `/mcp/admit` 답의 조건부 칸을 정하는 env 두 개 — 값이 있을 때만 `Some`(TS 와 같은 판정). 없으면 그 도구는 TS 에 묻는다.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct AdmitSwitches {
-    /// TS `delegationV2Enabled` — `HARKROOM_DELEGATION_V2` 를 다듬어 소문자로 `1`·`on`·`true`.
-    pub delegation_v2: Option<bool>,
-    /// TS `backgroundEnabled` — `HARKROOM_BACKGROUND_ENABLED === '1'`.
-    pub background: Option<bool>,
-}
-
-impl AdmitSwitches {
-    /// env 값(없거나 비었으면 `None`)에서. TS 와 같은 글자 판정.
-    pub fn from_values(delegation_v2: Option<&str>, background: Option<&str>) -> Self {
-        fn set(v: Option<&str>) -> Option<&str> {
-            v.filter(|v| !v.trim().is_empty())
-        }
-        Self {
-            delegation_v2: set(delegation_v2)
-                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true")),
-            background: set(background).map(|v| v == "1"),
-        }
-    }
-
-    pub fn from_env() -> Self {
-        Self::from_values(
-            crate::env_once::get(&crate::env_once::DELEGATION_V2),
-            crate::env_once::get(&crate::env_once::BACKGROUND_ENABLED),
-        )
-    }
 }
 
 /// P2 — TS `/mcp/admit` 의 끝부분(`bgEnabled`·`registered`)을 Rust 가 답한다. 앞부분(leakGuard·회차)은 [`pre_admit`] 이 이미 했다.
@@ -625,15 +593,14 @@ fn local_admit(
     if admit_refused(tool, pre, headers) {
         return None;
     }
-    switch_answer(pre.switches, tool)
+    switch_answer(tool)
 }
 
 /// TS `/mcp/admit` 의 마지막 두 줄과 같은 답 — `bg.claim` 은 `bgEnabled` 만, 나머지는 `registered`(`toolRegisteredNow`).
-fn switch_answer(sw: AdmitSwitches, tool: &str) -> Option<super::respond::Admit> {
+fn switch_answer(tool: &str) -> Option<super::respond::Admit> {
     let (bg_enabled, registered) = match tool {
-        // 매일 기억 정리는 전역 스위치와 상관없이 집힌다 — 스위치는 `bg_claim::claim` 이 회차마다 본다.
+        // 매일 기억 정리는 언제나 집힌다.
         "bg.claim" => (true, None),
-        "delegation.close" => (false, Some(sw.delegation_v2?)),
         _ => (false, Some(true)),
     };
     Some(super::respond::Admit::Yes {
@@ -654,10 +621,6 @@ impl Pre<'static> {
         cause_header: None,
         round_root: None,
         presence: None,
-        switches: AdmitSwitches {
-            delegation_v2: None,
-            background: None,
-        },
         read_pool: None,
     };
 }
@@ -935,9 +898,6 @@ fn zod_reply(v: &serde_json::Value, pre: &Pre<'_>) -> Option<Response<Body>> {
     }
     let id = super::respond::id_text(v.get("id")?)?;
     let name = v.pointer("/params/name")?.as_str()?;
-    if name == "delegation.close" && pre.switches.delegation_v2 != Some(true) {
-        return None;
-    }
     let super::zod_gate::Verdict::Reject(text) =
         super::zod_gate::check(name, v.pointer("/params/arguments")?)
     else {
@@ -1196,7 +1156,6 @@ mod tests {
             cause_header: None,
             round_root: None,
             presence: None,
-            switches: AdmitSwitches::default(),
             read_pool: None,
         };
         let none = axum::http::HeaderMap::new();
@@ -1219,7 +1178,6 @@ mod tests {
             cause_header: Some("bg:00000000-0000-4000-8000-000000000001"),
             round_root: root,
             presence: None,
-            switches: AdmitSwitches::default(),
             read_pool: None,
         };
         let h = axum::http::HeaderMap::new();
@@ -1264,57 +1222,29 @@ mod tests {
     }
 
     #[test]
-    fn admit_switches_mirror_ts() {
-        // TS delegationV2Enabled: trim·소문자 → 1·on·true. backgroundEnabled: 정확히 '1'.
-        let s = AdmitSwitches::from_values(Some(" ON "), Some("1"));
-        assert_eq!((s.delegation_v2, s.background), (Some(true), Some(true)));
-        let s = AdmitSwitches::from_values(Some("0"), Some("true"));
-        assert_eq!((s.delegation_v2, s.background), (Some(false), Some(false)));
-        let s = AdmitSwitches::from_values(None, Some("  "));
-        assert_eq!((s.delegation_v2, s.background), (None, None));
-    }
-
-    #[test]
     fn switch_answer_mirrors_ts_admit_tail() {
         use super::super::respond::Admit;
-        let on = AdmitSwitches {
-            delegation_v2: Some(true),
-            background: Some(false),
-        };
         assert_eq!(
-            switch_answer(on, "bg.claim"),
+            switch_answer("bg.claim"),
             Some(Admit::Yes {
                 bg_enabled: true,
                 registered: None
             })
         );
-        assert_eq!(
-            switch_answer(on, "delegation.close"),
-            Some(Admit::Yes {
-                bg_enabled: false,
-                registered: Some(true)
-            })
-        );
-        assert_eq!(
-            switch_answer(on, "message.read"),
-            Some(Admit::Yes {
-                bg_enabled: false,
-                registered: Some(true)
-            })
-        );
-        // env 가 없으면 그 도구는 TS 에 묻는다.
-        let unset = AdmitSwitches::default();
-        assert!(switch_answer(unset, "bg.claim").is_some());
-        assert_eq!(switch_answer(unset, "delegation.close"), None);
-        assert!(switch_answer(unset, "memory.get").is_some());
+        for tool in ["delegation.close", "message.read"] {
+            assert_eq!(
+                switch_answer(tool),
+                Some(Admit::Yes {
+                    bg_enabled: false,
+                    registered: Some(true)
+                })
+            );
+        }
     }
 
     #[test]
     fn local_admit_needs_presence_and_leak_guard() {
-        let pre = Pre {
-            switches: AdmitSwitches::from_values(Some("1"), Some("1")),
-            ..Pre::NONE
-        };
+        let pre = Pre::NONE;
         // presence·비밀 값 검사가 없으면 TS 에 묻는다(TS 가 mark 하고 TS 키링으로 검사한다).
         assert!(local_admit(&pre, &axum::http::HeaderMap::new(), "message.read").is_none());
     }

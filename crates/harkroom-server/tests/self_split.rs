@@ -74,8 +74,6 @@ async fn self_piece_opens_without_team_and_keeps_siblings() {
     };
     // 스위치는 처음 읽힐 때 한 번만 읽힌다 — 이 바이너리의 시험은 이것 하나다.
     unsafe {
-        std::env::set_var("HARKROOM_SELF_SPLIT", "on");
-        std::env::set_var("HARKROOM_DELEGATION_V2", "on");
         // 조각 수 상한(F1c) — 이 시험은 열린 조각 2개에서 막히는 것을 본다.
         std::env::set_var("HARKROOM_SELF_PIECE_CAP", "2");
     }

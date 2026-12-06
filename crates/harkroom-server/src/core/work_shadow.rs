@@ -14,8 +14,8 @@
 //!   「아래 안 끝난 작업」 때문에 닫히지도, 다시 불리지도, 정리되지도 않는다.
 //! - 턴 끝 판정 [`judge`] 는 순수 함수다(사실 → 판정). 턴 끝 자리에서 사실을 읽어 판정을 적는 일은
 //!   [`super::turn_end_judge`] 가 한다(기록만).
-//! - 스위치 `HARKROOM_TURN_END_JUDGE`(`off` | `shadow`(기본) | `on`) — [`switch_from_env`]. `off` 면 그림자 기록을 켜지 않는다.
-//!   이 모듈의 따라 적기는 `on` 과 `shadow` 에서 똑같이 돈다. `on` 의 뒷일(뿌리 닫기·다시 부름)은 [`super::turn_end_judge`] 와
+//! - 언제나 켬(옛 스위치 `HARKROOM_TURN_END_JUDGE` 는 운영 3곳 모두 `on` 이라 걷었다). 권한이 모자라면 `main.rs` 가 켜지 않는다.
+//!   뒷일(뿌리 닫기·다시 부름)은 [`super::turn_end_judge`] 와
 //!   [`super::objective_loop`] 가 한다.
 use super::work::{self, NewWork};
 use serde_json::json;
@@ -42,8 +42,6 @@ pub const WORK_SHADOW_PRIVILEGES: &[(&str, &str)] = &[
 
 /// 하위 작업이 닫힐 때 남기는 사건 종류.
 pub const EVENT_DELEGATION_CLOSED: &str = "delegation.closed";
-/// 스위치 환경 변수.
-pub const SWITCH_ENV: &str = "HARKROOM_TURN_END_JUDGE";
 /// 맞춤 간격 — 부르는 쪽(기한 루프)은 더 자주 돌아도 이 간격에 한 번만 읽는다.
 pub const RESYNC_EVERY: Duration = Duration::from_secs(60);
 /// 의무가 닫힌 뒤 이만큼 지난 것만 맞춘다 — 닫힘 훅(요청 밖 spawn)이 먼저 돌 틈이다.
@@ -71,28 +69,6 @@ static POOL: OnceLock<PgPool> = OnceLock::new();
 /// 그림자 기록을 켠다(프로세스에 한 번). 두 번째 부름은 무시한다.
 pub fn enable(pool: PgPool) {
     let _ = POOL.set(pool);
-}
-
-/// 스위치 값. `On` 은 이 단계에서 `Shadow` 와 같은 동작이다(모듈 머리 참고).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Switch {
-    Off,
-    Shadow,
-    On,
-}
-
-/// 스위치 글자를 읽는다 — 없거나 모르는 값이면 `Shadow`(기본). 앞뒤 공백·대소문자는 가리지 않는다.
-pub fn parse_switch(raw: Option<&str>) -> Switch {
-    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("off") => Switch::Off,
-        Some("on") => Switch::On,
-        _ => Switch::Shadow,
-    }
-}
-
-/// 환경 변수 [`SWITCH_ENV`] 에서 읽는다.
-pub fn switch_from_env() -> Switch {
-    parse_switch(std::env::var(SWITCH_ENV).ok().as_deref())
 }
 
 /// 위임 결말(`team_delegation_item.outcome`) → 하위 작업 상태.
@@ -417,23 +393,6 @@ pub fn judge(f: Facts) -> Verdict {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn switch_parses_with_shadow_default() {
-        for (raw, want) in [
-            (None, Switch::Shadow),
-            (Some(""), Switch::Shadow),
-            (Some("shadow"), Switch::Shadow),
-            (Some("off"), Switch::Off),
-            (Some(" OFF "), Switch::Off),
-            (Some("on"), Switch::On),
-            (Some("On"), Switch::On),
-            (Some("1"), Switch::Shadow),
-            (Some("true"), Switch::Shadow),
-        ] {
-            assert_eq!(parse_switch(raw), want, "{raw:?}");
-        }
-    }
 
     #[test]
     fn outcome_maps_to_a_known_closed_work_state() {
