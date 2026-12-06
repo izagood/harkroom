@@ -278,6 +278,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       {failed && <p role="alert" data-testid={failed === 'stale' ? 'exec-credentials-stale' : 'exec-credentials-save-failed'} className="text-meta text-danger">{t(failed === 'stale' ? 'execCred.orderStale' : 'execCred.saveFailed')}</p>}
       {data !== null && data !== 'error' && (() => {
         const allowedById = new Map(data.allowed.map((r) => [r.id, r]));
+        const addableKinds = KINDS.filter((kind) => data.all.some((r) => r.kind === kind && !allowedById.has(r.id)));
         const local = data.all.find((r) => r.kind === 'local');
         const blocked = data.configured && data.allowed.length === 0;
         // 순서 칸(`position`)은 새 서버만 싣는다 — 있을 때만 순서 바꾸기 길을 부른다. 없으면(옛 서버) 기본 줄을 맨 앞에 그린다.
@@ -411,15 +412,15 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                   const fresh = row.id === freshId;
                   return (
                     <li key={row.id} ref={fresh ? freshRef : undefined} data-testid={`exec-credential-${row.id}`} data-now={inUse ? 'true' : 'false'} data-fresh={fresh ? 'true' : undefined}
-                      className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${fresh ? 'ring-2 ring-accent ' : ''}${inUse ? 'border-accent bg-accent-surface' : !row.usable || allOff ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>
-                      <span aria-hidden className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-meta font-semibold ${inUse ? 'border-accent bg-accent text-fg-on-strong' : 'border-border text-fg-muted'}`}>{i + 1}</span>
+                      className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${fresh ? 'ring-2 ring-accent ' : ''}${!row.usable || allOff ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>
+                      {/* 「지금 씀」은 알약 하나로만 말한다(designer s415 A) — 줄 바탕·번호를 주황으로 칠하지 않는다. */}
+                      <span aria-hidden className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border text-meta font-semibold text-fg-muted">{i + 1}</span>
                       <div className="min-w-0 flex-1 basis-48">
                         <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
                           {row.kind === 'pool' && row.operatorId !== null && data.myOperators.has(row.operatorId)
                             ? <PoolRowName row={row} onSaved={load} />
                             : name}
                           <span className={tag}>{kindLabel(row.kind)}</span>
-                          {isDefault && <span data-testid="exec-credential-default-badge" className="rounded-row border border-accent bg-accent-surface px-1.5 text-meta font-semibold text-accent-text">{t('execCred.default')}</span>}
                           {inUse && <span className="rounded-row bg-accent px-1.5 text-meta font-semibold text-fg-on-strong">{t('execCred.inUse')}</span>}
                           {!row.usable && (
                             <span className="rounded-row border border-danger-border bg-danger-surface px-1.5 text-meta font-normal text-danger">{t('execCred.unusable')}</span>
@@ -504,22 +505,18 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               </ol>
             )}
             {!hasLocalRow && localExtra}
+            {/* 빈 묶음은 그리지 않는다(designer s415 B) — 「0 · 모두 넣었다」·「키 줄이 없다」 같은 줄은 할 일이 없는 개발 낱말이다.
+                묶음이 다 비면 제목째 숨긴다. */}
+            {addableKinds.length > 0 && (<>
             <div className="pt-1 text-meta font-semibold text-fg-muted">{t('execCred.others')}</div>
             <div className="rounded-row border border-border bg-surface-raised">
-              {KINDS.map((kind) => {
-                const total = data.all.filter((r) => r.kind === kind).length;
+              {addableKinds.map((kind) => {
                 const rows = data.all.filter((r) => r.kind === kind && !allowedById.has(r.id));
                 return (
                   <div key={kind} data-testid={`exec-credentials-group-${kind}`} className="border-t border-border first:border-t-0">
                     <div className="flex items-center gap-2 px-4 pb-1 pt-2 text-meta font-semibold text-fg-muted">
                       {groupLabel(kind)} <span className="font-normal text-fg-subtle">{rows.length}</span>
                     </div>
-                    {total === 0 && kind !== 'local' && (
-                      <p data-testid={`exec-credentials-empty-${kind}`} className="px-4 pb-2 text-meta text-fg-subtle">
-                        {kind === 'key' ? t('execCred.empty.key') : t('execCred.empty.pool')}
-                      </p>
-                    )}
-                    {total > 0 && rows.length === 0 && <p className="px-4 pb-2 text-meta text-fg-subtle">{t('execCred.others.allAdded')}</p>}
                     {rows.map((row) => {
                       const fits = credentialFitsHarness(row, harness);
                       const name = rowName(row);
@@ -561,6 +558,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 );
               })}
             </div>
+            </>)}
             {/* 목록 → 더할 자격 → 도는 기기: 순서 정하기와 줄 더하기는 한 동선이라 기기 칸이 그 사이를 가르지 않는다(designer). */}
             {devices && (
               <ExtraDevicesSection

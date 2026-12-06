@@ -2744,8 +2744,9 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 <PoolOrderFold
                   title={t(selected ? 'agents.run.poolFold' : 'agents.run.pool')}
                   summary={agentPool.chain.length > 0 ? agentPool.chain.join(' → ') : null}
-                  // 만들기에서는 [계정 풀]을 고른 자리라 펼쳐 둔다. 상세에서는 할 일이 있을 때(띠·오류)만 펼친다.
-                  defaultOpen={!selected || poolGate !== null || !!agentPool.error}
+                  // 만들기에서는 [계정 풀]을 고른 자리라 펼쳐 둔다. 상세에서는 할 일이 있을 때(경고 띠·오류)만 펼친다(designer s415 B).
+                  // `poolGate` 는 상세에서 늘 값이 있다 — 띠가 없는 「여기서 씀」·안내뿐인 「모름」·다른 기기 안내는 접어 둔다.
+                  defaultOpen={!selected || poolGate?.kind === 'unassigned' || poolGate?.kind === 'half' || !!agentPool.error}
                 >
                   {poolGate && (
                     <PoolGateBand
