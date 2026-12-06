@@ -14,6 +14,7 @@ import { normalizeOperatorLabel } from '@harkroom/shared';
 import { errorText } from '../../lib/errorText';
 import { operatorDisk } from '../../lib/operatorDisk';
 import { formatBytes } from '../../lib/workspaceCleanupView';
+import type { ExecCredentialRow } from '../../lib/api';
 
 /**
  * 설정 › Operators — 스펙 2026-09-20 §3.
@@ -58,7 +59,36 @@ export function OperatorsSettings({ onOpenSection }: {
       }
     }).catch(() => setOperators('error'));
   }, []);
-  useEffect(() => { reload(); }, [reload]);
+  /**
+   * 기기별 자격 줄(P5) — 워크스페이스 자격 표 하나를 읽어 기기마다 나눠 그린다. 기기에 묶인 줄만 보인다:
+   * 풀 줄(기기가 30초마다 알린 풀 이름으로 서버가 세운다 — 기기에서 풀을 지워도 서버 줄은 남는다)과
+   * 그 기기의 로컬 줄. 키 줄·워크스페이스 로컬 줄(기기 없음)은 기기의 것이 아니라 여기 안 선다.
+   * 못 읽으면(옛 서버·실패) 그 칸만 빠진다 — 오퍼레이터 목록은 그대로 선다.
+   */
+  const [lines, setLines] = useState<ExecCredentialRow[] | null>(null);
+  const reloadLines = useCallback(() => {
+    const api = getController().api;
+    if (!api || typeof api.execCredentials !== 'function') { setLines(null); return; }
+    void api.execCredentials().then(setLines).catch(() => setLines(null));
+  }, []);
+  useEffect(() => { reload(); reloadLines(); }, [reload, reloadLines]);
+  const [confirmingLine, setConfirmingLine] = useState<ExecCredentialRow | null>(null);
+  const [deletingLine, setDeletingLine] = useState(false);
+  const [deleteLineError, setDeleteLineError] = useState<string | null>(null);
+  const deleteLine = async (row: ExecCredentialRow) => {
+    setDeleteLineError(null);
+    setDeletingLine(true);
+    try {
+      await getController().api.deleteExecCredential(row.id);
+      setConfirmingLine(null);
+      reloadLines();
+    } catch (e) {
+      // 권한은 서버가 가른다(풀 = 그 오퍼레이터의 주인·관리자) — 403 도 서버의 글을 그대로 보인다.
+      setDeleteLineError(errorText(e, t, t('operators.lines.deleteFailed')));
+    } finally {
+      setDeletingLine(false);
+    }
+  };
   // 실행 파일 경로는 앱 번들에서 온다(Tauri). 웹·시험에는 없고, 그때는 기본 설치 경로를 보인다.
   useEffect(() => {
     if (!localAvailable) return;
@@ -146,7 +176,8 @@ export function OperatorsSettings({ onOpenSection }: {
           <p className="rounded-compose border border-border bg-surface-raised px-4 py-3 text-meta text-fg-subtle">{t('operators.none')}</p>
         )}
         {Array.isArray(operators) && operators.map((op) => (
-          <div key={op.id} className="flex items-center justify-between gap-4 rounded-compose border border-border bg-surface-raised px-4 py-3">
+          <div key={op.id} className="rounded-compose border border-border bg-surface-raised px-4 py-3">
+          <div className="flex items-center justify-between gap-4">
             <span className="min-w-0 flex-1">
               {editing?.id === op.id ? (
                 <span className="block">
@@ -288,6 +319,14 @@ export function OperatorsSettings({ onOpenSection }: {
             )}
             </span>
           </div>
+          {lines && (
+            <OperatorDeviceLines
+              operatorId={op.id}
+              rows={lines}
+              onDelete={(row) => { setDeleteLineError(null); setConfirmingLine(row); }}
+            />
+          )}
+          </div>
         ))}
       </SettingsGrid>
         )}
@@ -357,6 +396,78 @@ export function OperatorsSettings({ onOpenSection }: {
           onCancel={() => { setConfirming(null); setRevokeError(null); }}
         />
       )}
+      {confirmingLine && (
+        <ConfirmDialog
+          title={t('operators.lines.confirmTitle', { name: deviceLineLabel(confirmingLine, t) })}
+          detail={t('operators.lines.confirmDetailPool')}
+          confirmLabel={t('operators.revoke')}
+          cancelLabel={t('operators.cancel')}
+          detailKind="note"
+          danger
+          busy={deletingLine}
+          error={deleteLineError}
+          onConfirm={() => void deleteLine(confirmingLine)}
+          onCancel={() => { setConfirmingLine(null); setDeleteLineError(null); }}
+        />
+      )}
     </SettingsPage>
+  );
+}
+
+/** 기기에 묶인 줄만 — 풀 줄과 그 기기의 로컬 줄. 풀 먼저, 하네스·풀 이름 순. */
+export function deviceLines(rows: ExecCredentialRow[], operatorId: string): ExecCredentialRow[] {
+  const rank = (r: ExecCredentialRow) => (r.kind === 'pool' ? 0 : 1);
+  return rows
+    .filter((r) => (r.kind === 'pool' || r.kind === 'local') && r.operatorId === operatorId)
+    .sort((a, b) => rank(a) - rank(b)
+      || (a.harnesses.join(',')).localeCompare(b.harnesses.join(','))
+      || (a.poolName ?? a.name).localeCompare(b.poolName ?? b.name));
+}
+
+/** 줄 이름 — 풀은 「하네스 · 풀」, 로컬은 「로컬 · 하네스」. 하네스·풀 이름은 값이라 번역하지 않는다. */
+function deviceLineLabel(row: ExecCredentialRow, t: ReturnType<typeof useT>): string {
+  const harness = row.harnesses.join(', ');
+  if (row.kind === 'pool') return harness ? `${harness} · ${row.poolName ?? row.name}` : (row.poolName ?? row.name);
+  return harness ? `${t('execCred.kind.local')} · ${harness}` : t('execCred.kind.local');
+}
+
+/** 오퍼레이터 카드 아래 칸 — 그 기기의 풀·로그인 줄과 [삭제], 풀 만드는 법 한 줄. */
+function OperatorDeviceLines({ operatorId, rows, onDelete }: {
+  operatorId: string;
+  rows: ExecCredentialRow[];
+  onDelete: (row: ExecCredentialRow) => void;
+}) {
+  const t = useT();
+  const mine = deviceLines(rows, operatorId);
+  return (
+    <div className="mt-2 border-t border-border pt-2" data-testid={`operator-lines-${operatorId}`}>
+      <div className="text-meta font-medium text-fg-muted">{t('operators.lines.heading')}</div>
+      {mine.length === 0 ? (
+        <p className="mt-1 text-meta text-fg-subtle" data-testid={`operator-lines-empty-${operatorId}`}>{t('operators.lines.empty')}</p>
+      ) : (
+        <ul className="mt-1 space-y-1">
+          {mine.map((row) => {
+            const label = deviceLineLabel(row, t);
+            return (
+              <li key={row.id} className="flex items-center justify-between gap-2" data-testid={`operator-line-${row.id}`}>
+                <span className="min-w-0 truncate text-meta text-fg" title={row.name}>{label}</span>
+                {/* 서버는 풀 줄만 지운다(로컬 줄 지우기는 아직 없다) — 로컬 줄에는 단추를 두지 않는다. */}
+                {row.kind === 'pool' && (
+                <button
+                  type="button"
+                  className="shrink-0 rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:bg-surface-sunken"
+                  aria-label={t('operators.lines.deleteAction', { name: label })}
+                  onClick={() => onDelete(row)}
+                >
+                  {t('operators.revoke')}
+                </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <p className="mt-1 text-meta text-fg-subtle">{t('operators.lines.hint')}</p>
+    </div>
   );
 }
