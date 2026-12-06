@@ -1526,5 +1526,6 @@ async fn turn_context_work_facts_are_my_own() {
         )),
         "{facts}"
     );
-    assert_eq!(facts.matches("지금 도는 내 다른 턴").count(), 1, "{facts}");
+    // 머리말에도 같은 낱말이 있으니 줄 머리("- ")로 센다 — 이 스레드의 내 턴은 빠져야 한다.
+    assert_eq!(facts.matches("- 지금 도는 내 다른 턴").count(), 1, "{facts}");
 }
