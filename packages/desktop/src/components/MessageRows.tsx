@@ -338,7 +338,7 @@ const SlotRow = memo(function SlotRow({ slot, newDay, divider, locale, index, me
       )}
       {slot.kind === 'progress' ? <ProgressRow messages={slot.messages} endedAt={slot.endedAt} />
         : slot.kind === 'exchange'
-          ? <AgentExchange messages={slot.messages} items={slot.items} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
+          ? <AgentExchange messages={slot.messages} items={slot.items} lane={slot.lane} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
           : <MessageItem message={m} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />}
     </div>
   );

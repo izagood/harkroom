@@ -4340,6 +4340,13 @@ export const en = {
   /** 시각은 `toLocaleTimeString` 이 그 언어로 낸다 — 사전은 앞의 낱말만 진다. */
   'speech.exchange.last': 'last {time}',
   'speech.exchange.collapse': 'Collapse',
+  'speech.lane.workLog': { one: 'Work log · {count} line', other: 'Work log · {count} lines' },
+  'speech.lane.kind.delegation': 'Handoff',
+  'speech.lane.kind.report': 'Report',
+  'speech.lane.kind.progress': 'Progress',
+  'speech.lane.kind.wake': 'Scheduled',
+  'speech.lane.kind.system': 'System',
+  'speech.lane.kind.post': 'Post',
 
   // ---------------------------------------------------------------------------
   // thread — **판정 이름이지 화면 이름이 아니다**(`waitChain`·`daemonFacts` 와 같은 근거).

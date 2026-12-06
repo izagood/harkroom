@@ -670,6 +670,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
                   key={exchangeRows(slot)[0]!.id}
                   messages={slot.messages}
                   items={slot.items}
+                  lane={slot.lane}
                   inThread
                   onOpenProfile={onOpenProfile}
                   onOpenSettings={onOpenSettings}
