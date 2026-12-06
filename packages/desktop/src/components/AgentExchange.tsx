@@ -12,6 +12,7 @@ import { durationLabel } from '../lib/time';
 import { useMinuteTick } from '../lib/useMinuteTick';
 import { MessageItem } from './MessageItem';
 import { ProgressRow } from './ProgressRow';
+import { LaneLogList } from './LaneLogList';
 import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
 import { stampLabel } from '../lib/day';
@@ -42,7 +43,7 @@ import { stampLabel } from '../lib/day';
  */
 const NO_TEAMS_FALLBACK: never[] = [];
 
-export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, inThread = false }: {
+export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, inThread = false, lane = false }: {
   /** 구간의 말(예약 줄 포함). 횟수·참여자·마지막 말은 이 가운데 **말**만 센다(`isSpeech`). */
   messages: MessageRow[];
   /**
@@ -53,6 +54,8 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
   onOpenProfile?: (accountId: string) => void;
   onOpenSettings?: (section?: SectionId, targetId?: string) => void;
   inThread?: boolean;
+  /** 서버 칸 표지(`work`)로 접은 구간 — 「작업 로그 N줄」로 센다(CL-5, s350 시안 A안). */
+  lane?: boolean;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -80,6 +83,8 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
   const teams = useActiveStore((s) => s.teams) ?? NO_TEAMS_FALLBACK;
 
   const speech = messages.filter(isSpeech);
+  /** 칸 접힘은 **줄 수**를 센다 — 한 줄 목록의 줄(말·진행 묶음·예약)이 그대로 「N줄」이다(시안 s350 A안). */
+  const laneLines = slots.length;
   const participants = exchangeParticipants(messages).map((id) => accounts[id]?.handle ?? '…');
   // 시각도 **마지막 말**의 것이다 — 뒤에 붙은 예약 줄이 "마지막"을 끌고 가지 않게.
   const last = speech[speech.length - 1] ?? messages[messages.length - 1]!;
@@ -111,10 +116,13 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
           className="mx-4 my-0.5 rounded-sm px-1 text-meta text-fg-agent hover:bg-surface-hover"
           onClick={() => setOpen(false)}
         >
-          {participants.join(' ↔ ')} · {t('speech.exchange.collapse')}
+          {lane ? t('speech.lane.workLog', { count: laneLines }) : participants.join(' ↔ ')} · {t('speech.exchange.collapse')}
         </button>
         {/* 펼치면 **평소의 메시지 그대로** 보인다 — 접힘은 표시 단계의 일이고, 펼친 뒤에는
             다른 말과 같은 대접을 받아야 한다(별도 조판을 두면 어휘가 하나 더 늘어난다). */}
+        {lane ? (
+          <LaneLogList items={slots} inThread={inThread} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
+        ) : (
         <div className="border-l-2 border-border-agent">
           {/* 진행은 원래 자리에 **평소의 진행 줄** 그대로 선다(판정 ③) — 따로 조판하지 않는다. */}
           {slots.map((it) => (it.kind === 'progress'
@@ -129,12 +137,13 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
               />
             )))}
         </div>
+        )}
       </div>
     );
   }
 
   return (
-    <div data-testid="agent-exchange" data-open="false" className="px-4 py-0.5">
+    <div data-testid="agent-exchange" data-open="false" data-lane={lane ? 'work' : undefined} className="px-4 py-0.5">
       {/*
         **줄 전체가 손잡이다.** 문서: *"지금은 긴 메타 줄 맨 끝의 세 글자가 유일한
         손잡이다."* 실측하면 이 `<button>` 은 처음부터 줄 전체를 감쌌으므로 클릭 자체는
@@ -154,7 +163,12 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
         onClick={() => setOpen(true)}
       >
         <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-sm bg-border-agent" />
-        <span className="shrink-0 font-medium">{participants.join(' ↔ ')}</span>
+        {lane && <span className="shrink-0 font-medium">{t('speech.lane.workLog', { count: laneLines })} ·</span>}
+        {/* 칸 접힘은 참여자를 줄이지 않고 다 적는 대신 **이 칸이 먼저 줄어든다** — 「작업 로그 N줄」과
+            시각(`shrink-0`)은 남는다(designer #2952 판정 3). */}
+        <span data-testid="exchange-participants" className={lane ? 'min-w-0 truncate' : 'shrink-0 font-medium'}>
+          {participants.join(lane ? ' → ' : ' ↔ ')}
+        </span>
         {conclusion ? (
           <>
             {/*
@@ -216,7 +230,7 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
         )}
         {/* 횟수는 **말만** 센다 — 진행·예약 줄은 주고받은 말이 아니다(판정 ③). */}
         <span className={`${running.length > 0 ? '' : 'ml-auto '}shrink-0 text-fg-subtle`}>
-          · {t('speech.exchange.count', { count: speech.length })}
+          {!lane && <>· {t('speech.exchange.count', { count: speech.length })}</>}
         </span>
         {/* 시각은 `stampLabel` 이 그 언어로 낸다 — 사전은 앞의 낱말만 진다. */}
         <span className="shrink-0 text-fg-subtle">· {t('speech.exchange.last', { time: lastTime })}</span>

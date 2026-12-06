@@ -25,6 +25,12 @@ export type ExchangeSlot =
        * 끊지 않고 이 안에 든다: 펼치면 원래 자리에 평소의 `ProgressRow` 로 선다.
        */
       items: Slot[];
+      /**
+       * 서버 칸 표지(`message.lane = 'work'`)로 접은 구간인가(CL-5, s350 시안 A안). 참이면 접힌 줄이
+       * 「작업 로그 N줄」 문구를 쓰고, 혼잣말·한 줄짜리도 접는다 — 칸 표지는 서버가 정한 사실이라
+       * 클라이언트 추측(참여자 둘 이상)이 필요 없다. 거짓이면 옛 규칙 04 접힘(표지 없는 옛 글).
+       */
+      lane?: boolean;
     };
 
 /** 구간이 담은 행 전부(진행 포함) — 키·날짜·강조 점프가 이것으로 찾는다. */
@@ -128,8 +134,10 @@ export function groupAgentExchanges(
    * `atEnd` 는 목록의 맨 끝에서 닫을 때다: 거기서 **아직 도는 진행**은 구간 밖에 둔다 —
    * 사람이 지금 보고 있는 자리이고, 접힌 줄의 칩 하나보다 평소 진행 줄이 낫다(판정 ③).
    */
+  /** 지금 모으는 구간에 서버가 작업 로그 칸(`work`)으로 찍은 글이 있는가. */
+  let laneRun = false;
   const flush = (atEnd = false): void => {
-    if (run.length === 0) return;
+    if (run.length === 0) { laneRun = false; return; }
     const tail: Slot[] = [];
     if (atEnd) {
       while (run.length > 0) {
@@ -144,13 +152,17 @@ export function groupAgentExchanges(
     const authors = new Set(speech.map((m) => m.authorId));
     // 혼잣말은 주고받기가 아니다. 말 한 줄짜리도 접을 것이 없다 —
     // 접은 줄이 원래 줄보다 길어지면 접는 뜻이 없다.
-    if (authors.size >= 2 && speech.length >= 2) {
+    if (laneRun && messages.some((m) => m.lane === 'work')) {
+      // 칸 표지로 접는 구간 — 말 한 줄·혼잣말도 접는다(서버 판정이라 문턱이 필요 없다).
+      out.push({ kind: 'exchange', messages, items: run, lane: true });
+    } else if (authors.size >= 2 && speech.length >= 2) {
       out.push({ kind: 'exchange', messages, items: run });
     } else {
       out.push(...run);
     }
     out.push(...tail);
     run = [];
+    laneRun = false;
   };
 
   for (const slot of slots) {
@@ -176,6 +188,24 @@ export function groupAgentExchanges(
         turnOpen = true;
         answered.clear();
       }
+      out.push(slot);
+      continue;
+    }
+
+    /**
+     * **서버 칸 표지가 있으면 그것을 따른다**(CL-5, s350 시안 A안 · 소유자 결정 2026-12-04).
+     * `work` 글은 작업 로그 구간에 들고, `human` 글은 사람 칸이라 접지 않는다. 표지가 없는
+     * 옛 글(`null`)만 아래 규칙 04 추측으로 간다. 사람이 쓴 글은 서버가 늘 `human` 으로 찍는다.
+     */
+    if (m.lane === 'work' && isAgent(m.authorId)) {
+      if (readDelegationMeta(m.meta)) { turnOpen = false; answered.clear(); }
+      laneRun = true;
+      run.push(slot);
+      continue;
+    }
+    if (m.lane === 'human' && isAgent(m.authorId)) {
+      flush();
+      answered.add(m.authorId);
       out.push(slot);
       continue;
     }

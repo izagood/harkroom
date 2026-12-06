@@ -2594,6 +2594,13 @@ export const ko = {
   'speech.exchange.count': { other: '{count}번 주고받음' },
   'speech.exchange.last': '마지막 {time}',
   'speech.exchange.collapse': '접기',
+  'speech.lane.workLog': { other: '작업 로그 {count}줄' },
+  'speech.lane.kind.delegation': '위임',
+  'speech.lane.kind.report': '보고',
+  'speech.lane.kind.progress': '진행',
+  'speech.lane.kind.wake': '예약',
+  'speech.lane.kind.system': '시스템',
+  'speech.lane.kind.post': '글',
 
   // ---------------------------------------------------------------------------
   // thread — **키 순서는 `en.ts` 와 같다**. 다섯이 한 사다리이고, 원래 화면의 낱말을

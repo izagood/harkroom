@@ -107,6 +107,14 @@ export function stampLabel(iso: string, locale: Locale, now: Date = new Date()):
 }
 
 /**
+ * 시각만(`오후 11:26`). 작업 로그 한 줄 목록처럼 **줄마다 도장이 서는 자리**는 날짜를 줄마다
+ * 되풀이하면 칸 폭을 먹으므로 시각만 쓰고, 날짜는 부르는 자리가 날이 바뀌는 줄에만 붙인다.
+ */
+export function timeLabel(iso: string, locale: Locale): string {
+  return new Intl.DateTimeFormat(locale, TIME_PARTS).format(new Date(iso));
+}
+
+/**
  * 좁은 자리(사이드바의 저장한 메시지 줄)에 서는 **짧은 도장**. 오늘이면 시각만, 올해면
  * 월·일만, 그 전이면 연·월·일이다(`오후 11:26` / `10. 14.` / `2025. 10. 14.`).
  *
