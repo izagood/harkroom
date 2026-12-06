@@ -831,10 +831,19 @@ pub struct Turn<'a> {
 
 /// 임대가 발급됐다 — 요청 밖에서 [`note_lease`] 를 돌린다. 넘김이 `on` 이 아니면 아무것도 하지 않는다. 실패는 로그 한 줄이다.
 pub fn turn_started(t: Turn<'_>) {
+    use super::measure::{LeaseGap, lease_gap};
     if mode() != Some(Mode::On) {
+        // X0 E2 — 이 임대에는 발급 note 가 돌지 않는다(키 러너면 턴 답이 적을 수 있다 — 셈은 길만 센다).
+        lease_gap(t.agent_id, Some(t.lease_id), LeaseGap::SwitchOff, "mode");
         return;
     }
     let (Some(pool), Ok(rt)) = (LEASE_NOTE.get(), tokio::runtime::Handle::try_current()) else {
+        lease_gap(
+            t.agent_id,
+            Some(t.lease_id),
+            LeaseGap::NoteFailed,
+            "not_spawned",
+        );
         return;
     };
     let pool = pool.clone();
@@ -846,6 +855,7 @@ pub fn turn_started(t: Turn<'_>) {
     let (channel, root) = (t.channel_id.to_owned(), t.thread_root_id.to_owned());
     rt.spawn(async move {
         if let Err(e) = note_lease(&pool, &agent, &op, &lease, &channel, &root).await {
+            lease_gap(&agent, Some(&lease), LeaseGap::NoteFailed, "note_error");
             eprintln!(
                 "front: credential failover lease note failed ({})",
                 e.as_database_error().map_or("io", |_| "db")
@@ -876,11 +886,20 @@ pub async fn note_lease(
         PinWhen::Lease,
     )
     .await?;
+    use super::measure::{LeaseGap, lease_gap};
     let id = match &picked.verdict {
-        Ok(Chosen::Key { .. }) | Err(_) => return Ok(None),
+        // 키 줄은 턴 답이 적는다 — 거기서 비면 E3 로 센다.
+        Ok(Chosen::Key { .. }) => return Ok(None),
+        Err(d) => {
+            lease_gap(agent_id, Some(lease_id), LeaseGap::Refused, d.code());
+            return Ok(None);
+        }
         Ok(c) => match c.id() {
             Some(id) => id.to_owned(),
-            None => return Ok(None),
+            None => {
+                lease_gap(agent_id, Some(lease_id), LeaseGap::Unset, "local_no_id");
+                return Ok(None);
+            }
         },
     };
     // 임대에 적지 못해도(칸 권한이 아직 없는 서버) 넘김 줄은 세운다 — 줄이 보안 조건이고 임대 칸은 한도 알림의 편의다.
