@@ -222,6 +222,7 @@ pub mod thread_models_read;
 pub mod thread_plan_auto_off;
 pub mod thread_plan_manager;
 pub mod thread_plan_read;
+pub mod turn_context_doc;
 pub mod thread_plan_start;
 pub mod thread_turns;
 pub mod tickets;
