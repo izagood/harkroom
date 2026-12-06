@@ -85,6 +85,26 @@ describe('키 한 칸 넣기(K1)', () => {
     expect(api.enterAgentExecKey).toHaveBeenCalledTimes(1);
   });
 
+  it('칸이 열리면 키 칸에 포커스가 가고 칸이 화면 안으로 들어온다 — 여는 단추가 목록 아래(기기 더하기)에 있어도 같다', async () => {
+    const scrolled = vi.fn();
+    const proto = HTMLElement.prototype as { scrollIntoView?: unknown };
+    const before = proto.scrollIntoView;
+    proto.scrollIntoView = function (this: HTMLElement, arg: unknown) { scrolled(this.dataset.testid, arg); };
+    try {
+      setup();
+      // 머리의 「+ API 키」와 기기 더하기의 「+ API 키 더하기」는 같은 칸을 연다(같은 상태) — 칸이 설 때 포커스를 잡는다.
+      fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+      expect(document.activeElement).toBe(screen.getByLabelText('키'));
+      expect(scrolled).toHaveBeenCalledWith('exec-key-add', { block: 'nearest' });
+      fireEvent.click(screen.getByText('취소'));
+      fireEvent.click(screen.getByTestId('exec-key-replace-open-k1'));
+      expect(document.activeElement).toBe(screen.getByLabelText('새 키'));
+      expect(scrolled).toHaveBeenCalledWith('exec-key-replace-k1', { block: 'nearest' });
+    } finally {
+      proto.scrollIntoView = before;
+    }
+  });
+
   it('옛 서버(길 없음)면 「서버가 이 기능을 아직 모른다」로 끝난다', async () => {
     setup({ enterAgentExecKey: vi.fn(async () => { throw new ApiError(404, 'not_found', 'not found'); }) });
     fireEvent.click(await screen.findByTestId('exec-key-add-open'));
