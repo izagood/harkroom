@@ -1,4 +1,4 @@
-//! `harkroom-runner-rs` — Rust 러너 기동(L3d-3b-2). 설정을 읽고 오퍼레이터 링크에 붙은 뒤 인박스 폴 루프를 돈다.
+//! `harkroom-runner` — Rust 러너 기동(L3d-3b-2). 설정을 읽고 오퍼레이터 링크에 붙은 뒤 인박스 폴 루프를 돈다.
 //!
 //! **기본 러너는 node 다.** 이 실행 파일은 오퍼레이터가 에이전트별로 `runner: "rust"` 를 준 에이전트에만 띄운다(B4-5 스위치,
 //! C6 뒤). 이 파일이 들어와도 그 스위치가 켜지기 전에는 아무 에이전트도 이것으로 돌지 않는다.
@@ -564,7 +564,7 @@ fn main() {
         });
 
     println!(
-        "harkroom-runner-rs: 오퍼레이터 {} (runner {}) — 인박스 폴을 시작한다",
+        "harkroom-runner: 오퍼레이터 {} (runner {}) — 인박스 폴을 시작한다",
         config.operator_link.socket_path, config.operator_link.runner_id
     );
     let src = BundlePoll::new(

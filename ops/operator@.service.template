@@ -1,12 +1,12 @@
 # 오퍼레이터를 systemd(user) 감독 하에 둔다 (docs/operations.md §8-1). 템플릿 유닛이다 — 인스턴스 하나 = 커뮤니티 하나.
 # macOS 의 ops/operator.plist.template 과 같은 내용이다. 오퍼레이터는 커뮤니티마다 하나(`serve --base-url`), 러너는 오퍼레이터가 띄운다.
 #
-# 자리 채우기: @BIN@ = Rust 오퍼레이터 실행 파일, @RUNNER@ = 러너 실행 파일 harkroom-runner-rs 의 절대 경로(빼면 배정을 받아도 러너를 못 띄운다).
+# 자리 채우기: @BIN@ = Rust 오퍼레이터 실행 파일, @RUNNER@ = 러너 실행 파일 harkroom-runner 의 절대 경로(빼면 배정을 받아도 러너를 못 띄운다).
 # 커뮤니티 주소는 인스턴스마다 env 파일에 둔다 — 인스턴스 이름(%i)은 커뮤니티 키(register 가 찍은 설정 경로의 `c/<8자>`)다.
 #
 # 쓰는 법:
 #   @BIN@ register https://<host> <코드>          # 끝에 이 커뮤니티의 serve 명령을 보여 준다
-#   sed -e 's|@BIN@|/opt/harkroom/harkroom-operator-rs|g' -e 's|@RUNNER@|/opt/harkroom/harkroom-runner-rs|g' \
+#   sed -e 's|@BIN@|/opt/harkroom/harkroom-operator|g' -e 's|@RUNNER@|/opt/harkroom/harkroom-runner|g' \
 #       'ops/operator@.service.template' > ~/.config/systemd/user/harkroom-operator@.service
 #   mkdir -p ~/.config/harkroom
 #   printf 'BASE_URL=https://<host>\nEXTRA_ARGS=\n' > ~/.config/harkroom/operator-<8자>.env

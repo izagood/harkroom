@@ -182,7 +182,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       # **사이드카가 `tauri build` 보다 반드시 앞이다.** `tauri.conf.json` 의 `externalBin` 이
-      # `binaries/harkroom-operator-rs`·`binaries/harkroom-runner-rs` 를 요구하고, 없으면 번들 단계가
+      # `binaries/harkroom-operator`·`binaries/harkroom-runner` 를 요구하고, 없으면 번들 단계가
       # `resource path … doesn't exist` 로 죽는다(#441). 사람이 기억해야 하는 순서를 여기에
       # 못박는 것이 이 잡이 #441 을 닫는 방식이다.
       - run: pnpm --filter @harkroom/desktop build:sidecar
@@ -223,8 +223,8 @@ jobs:
       # 그래서 번들을 열어 **실제로 들어가야 할 셋**을 확인한다:
       #
       #   Contents/MacOS/harkroom-desktop           ← 본체
-      #   Contents/MacOS/harkroom-operator-rs       ← externalBin (오퍼레이터, 러너를 spawn 한다)
-      #   Contents/MacOS/harkroom-runner-rs         ← externalBin (Rust 러너, 하네스를 돌린다)
+      #   Contents/MacOS/harkroom-operator       ← externalBin (오퍼레이터, 러너를 spawn 한다)
+      #   Contents/MacOS/harkroom-runner         ← externalBin (Rust 러너, 하네스를 돌린다)
       #
       # 그리고 **없어야 할 것**: 옛 Node 오퍼레이터 `harkroom-operator`(P2), Node 러너 `harkroom-runner` 와
       # 그것이 쓰던 `Contents/Resources/node_modules`(node-pty). 번들은 Rust 사이드카만 싣는다.
@@ -258,8 +258,8 @@ jobs:
           missing=0
           for f in \
             "$app/Contents/MacOS/harkroom-desktop" \
-            "$app/Contents/MacOS/harkroom-operator-rs" \
-            "$app/Contents/MacOS/harkroom-runner-rs"
+            "$app/Contents/MacOS/harkroom-operator" \
+            "$app/Contents/MacOS/harkroom-runner"
           do
             if [ -x "$f" ]; then
               echo "ok  $f"
@@ -269,19 +269,15 @@ jobs:
             fi
           done
 
-          # 옛 Node 오퍼레이터는 번들에 없어야 한다(P2 — 앱은 Rust 오퍼레이터 하나만 싣고 띄운다).
-          if [ -e "$app/Contents/MacOS/harkroom-operator" ]; then
-            echo "::error::옛 Node 오퍼레이터가 번들에 남아 있다: $app/Contents/MacOS/harkroom-operator"
-            missing=1
-          fi
-
-          # Node 러너와 그 node-pty 는 번들에 없어야 한다 — 앱의 턴은 전부 Rust 러너로 돈다.
+          # 옛 이름(`-rs`, TS 판과 갈리던 때)의 사이드카와 Node 러너의 node-pty 는 번들에 없어야 한다.
+          # (옛 Node 오퍼레이터·러너는 지금 이름과 같았다 — 위에서 그 자리가 Rust 실행 파일인지 본다.)
           for gone in \
-            "$app/Contents/MacOS/harkroom-runner" \
+            "$app/Contents/MacOS/harkroom-operator-rs" \
+            "$app/Contents/MacOS/harkroom-runner-rs" \
             "$app/Contents/Resources/node_modules"
           do
             if [ -e "$gone" ]; then
-              echo "::error::Node 러너의 것이 번들에 남아 있다: $gone"
+              echo "::error::옛 사이드카가 번들에 남아 있다: $gone"
               missing=1
             else
               echo "ok  없음: $gone"

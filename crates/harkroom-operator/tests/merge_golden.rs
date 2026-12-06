@@ -71,7 +71,7 @@ fn run_case(c: &Value) -> Value {
         }
     });
 
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_harkroom-operator-rs"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_harkroom-operator"));
     cmd.arg("merge")
         .args(
             c["argv"]

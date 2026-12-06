@@ -37,8 +37,8 @@ printf '#!/bin/sh\nexit 0\n' > "$work/stub/systemctl"; chmod +x "$work/stub/syst
 ver=9.9.9
 top="harkroom-operator-$ver-linux-x86_64"
 mkdir -p "$work/build/$top/bin" "$work/build/$top/share"
-printf '#!/bin/sh\necho fake-operator\n' > "$work/build/$top/bin/harkroom-operator-rs"
-printf '#!/bin/sh\necho fake-runner\n' > "$work/build/$top/bin/harkroom-runner-rs"
+printf '#!/bin/sh\necho fake-operator\n' > "$work/build/$top/bin/harkroom-operator"
+printf '#!/bin/sh\necho fake-runner\n' > "$work/build/$top/bin/harkroom-runner"
 cp "$here/operator@.service.template" "$work/build/$top/share/"
 tar -czf "$work/rel/$top.tar.gz" -C "$work/build" "$top"
 printf '%s  %s\n' "$(sha "$work/rel/$top.tar.gz")" "$top.tar.gz" > "$work/rel/SHA256SUMS"
@@ -70,14 +70,18 @@ run 0 "installed harkroom-operator v$ver" "installs (aarch64 name mapping: amd64
 p="$work/home/.local/share/harkroom"
 unit="$work/home/.config/systemd/user/harkroom-operator@.service"
 check() { if "$@"; then printf 'ok   %s\n' "$*"; else printf 'FAIL %s\n' "$*"; fails=$((fails + 1)); fi; }
-check test -x "$p/bin/harkroom-operator-rs"
-check test -x "$p/bin/harkroom-runner-rs"
+check test -x "$p/bin/harkroom-operator"
+check test -x "$p/bin/harkroom-runner"
 check test -L "$work/home/.local/bin/harkroom-operator"
 check test "$("$work/home/.local/bin/harkroom-operator")" = fake-operator
-check grep -q "^ExecStart=$p/bin/harkroom-operator-rs serve --base-url .* --runner-command $p/bin/harkroom-runner-rs " "$unit"
+check grep -q "^ExecStart=$p/bin/harkroom-operator serve --base-url .* --runner-command $p/bin/harkroom-runner " "$unit"
 if grep -q '@BIN@\|@RUNNER@' "$unit"; then echo "FAIL placeholders left in the unit"; fails=$((fails + 1)); fi
 printf 'BASE_URL=https://chat.example.com\n' > "$work/home/.config/harkroom/operator-abcd1234.env"
+# binaries left under the names used before v0.5.358 go away once the unit points at the new names
+printf 'old\n' > "$p/bin/harkroom-operator-rs"; printf 'old\n' > "$p/bin/harkroom-runner-rs"
 run 0 "installed harkroom-operator v$ver" "re-install is idempotent" -- sh "$script" --version $ver --from-dir "$work/rel"
+check test ! -e "$p/bin/harkroom-operator-rs"
+check test ! -e "$p/bin/harkroom-runner-rs"
 check test -f "$work/home/.config/harkroom/operator-abcd1234.env"
 run 0 "removed the harkroom operator" "uninstalls" -- sh "$script" --uninstall
 check test ! -e "$p"

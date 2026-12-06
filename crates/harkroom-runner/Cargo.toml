@@ -8,7 +8,7 @@ publish = false
 description = "Rust port of the harkroom runner (S3 B3). B3a: config (env), runner link client (operator unix socket: hello, request/response, reconnect/backoff, rejection give-up, sticky pollStopped, notices), startup. B3b-1: PTY pure half (spawn compose, paste sanitize, ready/gate screens, ring buffer, output coalescer). B3b-2a: PTY process half (openpty spawn, write/resize, SIGTERM→SIGKILL grace, reader) and recorder. B3b-2b: prompt injection state machine (ready/quiet, waitFor, gate deferral, bracketed paste + settled Enter, unsent nudge, in-turn gate, delivery confirm) and the PTY turn loop (run_pty_turn: reader/waiter threads, coalesced output, timeout, recorder). B3b-2c: relay session ledger (ring/replay/input/resize/viewer count/cancel/interactive open) and serialized PTY spawn. Not wired in yet — the operator still spawns the node runner."
 
 [[bin]]
-name = "harkroom-runner-rs"
+name = "harkroom-runner"
 path = "src/main.rs"
 
 # 버전은 `=` 로 고정한다(Rust 전환 계획의 약속). lock 의 모든 판은 공개 14일이 지난 것만 쓴다 —

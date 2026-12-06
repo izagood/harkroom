@@ -1,5 +1,5 @@
 /**
- * 오퍼레이터(Rust `harkroom-operator-rs serve`)가 **점유로 물러날 때 내는 종료 코드**와
+ * 오퍼레이터(Rust `harkroom-operator serve`)가 **점유로 물러날 때 내는 종료 코드**와
  * 앱(`src-tauri/src/daemon_client.rs`)이 점유로 읽는 코드가 같은지 재는 회귀선.
  *
  * ## 왜 필요한가

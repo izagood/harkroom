@@ -395,7 +395,7 @@ jobs:
 
       # ## 사이드카가 `tauri build` 보다 **반드시 앞이다** (`#441`)
       #
-      # `tauri.conf.json` 의 `externalBin` 이 `binaries/harkroom-operator-rs`·`binaries/harkroom-runner-rs`
+      # `tauri.conf.json` 의 `externalBin` 이 `binaries/harkroom-operator`·`binaries/harkroom-runner`
       # 둘 다 요구한다. 없으면 번들 단계가 `resource path … doesn't exist` 로 죽는다.
       # `#441` 이 "사람이 기억해야 한다"고 지적한 자리이고, 실제로 사람이 손으로 돌려 왔다.
       # `ci.yml` 이 PR 경로에서 이 순서를 못박았고, **릴리즈 경로에서도 같아야 한다** —
@@ -704,7 +704,7 @@ jobs:
   #
   # 자가 갱신(M1): 오퍼레이터의 `update` 는 `operator-manifest.json` 과 그 서명(`.sig`)을 받아, 빌드에 구운
   # 공개키(`HARKROOM_UPDATE_PUBKEY` ← `ops/update-pubkey`)로 검증한 뒤 목록에 적힌 제 플랫폼 바이너리로 바꾼다.
-  # 그래서 이 잡은 묶음과 함께 **낱 바이너리**(`harkroom-operator-rs-linux-<arch>`·`harkroom-runner-rs-linux-<arch>`)도 내놓고, 목록·서명은
+  # 그래서 이 잡은 묶음과 함께 **낱 바이너리**(`harkroom-operator-linux-<arch>`·`harkroom-runner-linux-<arch>`)도 내놓고, 목록·서명은
   # 아래 `linux-operator-manifest` 가 만든다. `SHA256SUMS` 는 지금처럼 `install.sh` 의 무결성 확인용이다.
   linux-operator:
     name: Linux 오퍼레이터 묶음을 만든다 (${{ matrix.arch }})
@@ -759,15 +759,15 @@ jobs:
           top="harkroom-operator-${version}-linux-${ARCH}"
           stage="$RUNNER_TEMP/stage/$top"
           mkdir -p "$stage/bin" "$stage/share" "$RUNNER_TEMP/out"
-          install -m 755 "crates/harkroom-operator/target/$TRIPLE/release/harkroom-operator-rs" "$stage/bin/"
-          install -m 755 "crates/harkroom-runner/target/$TRIPLE/release/harkroom-runner-rs" "$stage/bin/"
+          install -m 755 "crates/harkroom-operator/target/$TRIPLE/release/harkroom-operator" "$stage/bin/"
+          install -m 755 "crates/harkroom-runner/target/$TRIPLE/release/harkroom-runner" "$stage/bin/"
           install -m 644 "ops/operator@.service.template" LICENSE "$stage/share/"
           printf '%s\n' "$version" > "$stage/VERSION"
           # 구운 것이 이 러너에서 실제로 뜨는지 — 모르는 명령은 exit 2 로 끝난다(링크가 깨졌으면 127).
-          code=0; "$stage/bin/harkroom-operator-rs" __smoke__ >/dev/null 2>&1 || code=$?
+          code=0; "$stage/bin/harkroom-operator" __smoke__ >/dev/null 2>&1 || code=$?
           test "$code" -eq 2 || { echo "::error::오퍼레이터가 뜨지 않는다 (exit $code)"; exit 1; }
           # 공개키가 정말 구워졌는가 — 빠지면 이 판은 원격으로 올릴 수 없는 판이 된다.
-          grep -qaF -- "$(tr -d '[:space:]' < ops/update-pubkey)" "$stage/bin/harkroom-operator-rs" \
+          grep -qaF -- "$(tr -d '[:space:]' < ops/update-pubkey)" "$stage/bin/harkroom-operator" \
             || { echo "::error::오퍼레이터에 업데이트 공개키가 구워지지 않았다"; exit 1; }
           echo "glibc 바닥: $(ldd --version | head -1)"
           # 소유자·시각을 고정해 같은 입력이면 같은 묶음이 나오게 한다.
@@ -775,9 +775,9 @@ jobs:
             -czf "$RUNNER_TEMP/out/$top.tar.gz" -C "$RUNNER_TEMP/stage" "$top"
           (cd "$RUNNER_TEMP/out" && sha256sum "$top.tar.gz" > "$top.tar.gz.sha256")
           # `update` 가 받는 낱 바이너리 — 묶음 안의 것과 같은 바이트다.
-          install -m 755 "$stage/bin/harkroom-operator-rs" "$RUNNER_TEMP/out/harkroom-operator-rs-linux-${ARCH}"
+          install -m 755 "$stage/bin/harkroom-operator" "$RUNNER_TEMP/out/harkroom-operator-linux-${ARCH}"
           # 러너도 낱 바이너리로 — 오퍼레이터는 옆의 러너를 같은 걸음에 바꾼다(목록에 러너가 없으면 거절한다).
-          install -m 755 "$stage/bin/harkroom-runner-rs" "$RUNNER_TEMP/out/harkroom-runner-rs-linux-${ARCH}"
+          install -m 755 "$stage/bin/harkroom-runner" "$RUNNER_TEMP/out/harkroom-runner-linux-${ARCH}"
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
@@ -829,10 +829,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/manifest"
           python3 ops/operator-manifest.py build --version "${TAG#v}" \
             --out "$RUNNER_TEMP/manifest/operator-manifest.json" \
-            "$RUNNER_TEMP/out/harkroom-operator-rs-linux-x86_64" \
-            "$RUNNER_TEMP/out/harkroom-operator-rs-linux-aarch64" \
-            "$RUNNER_TEMP/out/harkroom-runner-rs-linux-x86_64" \
-            "$RUNNER_TEMP/out/harkroom-runner-rs-linux-aarch64"
+            "$RUNNER_TEMP/out/harkroom-operator-linux-x86_64" \
+            "$RUNNER_TEMP/out/harkroom-operator-linux-aarch64" \
+            "$RUNNER_TEMP/out/harkroom-runner-linux-x86_64" \
+            "$RUNNER_TEMP/out/harkroom-runner-linux-aarch64"
           cat "$RUNNER_TEMP/manifest/operator-manifest.json"
 
       - name: 목록에 서명한다
@@ -909,7 +909,7 @@ jobs:
           home="$(mktemp -d)"
           HOME="$home" XDG_DATA_HOME='' XDG_CONFIG_HOME='' sh "$GITHUB_WORKSPACE/ops/install.sh" \
             --version "$version" --from-dir "$PWD" --no-unit
-          test -x "$home/.local/share/harkroom/bin/harkroom-operator-rs"
+          test -x "$home/.local/share/harkroom/bin/harkroom-operator"
           cp "$GITHUB_WORKSPACE/ops/install.sh" install.sh
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
             "harkroom-operator-${version}-linux-x86_64.tar.gz" \
@@ -930,8 +930,8 @@ jobs:
             --pubkey-file "$GITHUB_WORKSPACE/ops/update-pubkey" \
             --manifest operator-manifest.json --sig operator-manifest.json.sig --dir "$PWD"
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
-            harkroom-operator-rs-linux-x86_64 harkroom-operator-rs-linux-aarch64 \
-            harkroom-runner-rs-linux-x86_64 harkroom-runner-rs-linux-aarch64
+            harkroom-operator-linux-x86_64 harkroom-operator-linux-aarch64 \
+            harkroom-runner-linux-x86_64 harkroom-runner-linux-aarch64
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
             operator-manifest.json operator-manifest.json.sig
 

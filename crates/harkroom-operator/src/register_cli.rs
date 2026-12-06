@@ -1,4 +1,4 @@
-//! `harkroom-operator-rs register <baseUrl> <code> [--name <이름>] [--home <dir>] [--app-data <dir>]` — 사람이 터미널에서
+//! `harkroom-operator register <baseUrl> <code> [--name <이름>] [--home <dir>] [--app-data <dir>]` — 사람이 터미널에서
 //! 등록 코드(설정 › Operators 가 발급, 5분·1회)를 이 머신의 오퍼레이터 등록으로 바꾼다(P1a, Node 오퍼레이터 걷기 앞 단계).
 //!
 //! 정본은 TS 옛 Node 오퍼레이터(P3 에서 지움)의 `src/cli.ts`(`parseCliArgs` 의 `register`·`register`·`registerViaRunningOperator`)와
@@ -37,7 +37,7 @@ use std::time::Duration;
 /// TS `APP_IDENTIFIER` — Tauri `identifier` 와 같다.
 pub const APP_IDENTIFIER: &str = "app.harkroom.desktop";
 
-pub const USAGE: &str = "사용법: harkroom-operator-rs register <baseUrl> <code> [--name <이름>] [--home <dir>] [--app-data <dir>]";
+pub const USAGE: &str = "사용법: harkroom-operator register <baseUrl> <code> [--name <이름>] [--home <dir>] [--app-data <dir>]";
 
 /// 도는 오퍼레이터 답을 기다리는 시한. 그쪽이 claim(30초)을 하므로 그보다 넉넉히 둔다.
 pub const LIVE_TIMEOUT: Duration = Duration::from_secs(45);
@@ -490,7 +490,7 @@ pub fn success_lines(r: &Registered, serve_cmd: &str, standing: &Standing) -> St
     let runner_note = if serve_cmd.contains(" --runner-command ") {
         ""
     } else {
-        "\n러너는 이 실행 파일 옆의 harkroom-runner-rs 로 뜬다(그 파일이 없으면 배정이 와도 러너를 못 띄운다)."
+        "\n러너는 이 실행 파일 옆의 harkroom-runner 로 뜬다(그 파일이 없으면 배정이 와도 러너를 못 띄운다)."
     };
     let tail = "그다음 설정 › 에이전트 상세에서 이 오퍼레이터를 배정하면 러너가 뜬다.";
     match standing {
@@ -512,7 +512,7 @@ pub fn success_lines(r: &Registered, serve_cmd: &str, standing: &Standing) -> St
 /// 이 실행 파일과 그 옆의 러너 사이드카(있을 때만).
 fn self_and_runner() -> (String, Option<String>) {
     let Ok(exe) = std::env::current_exe() else {
-        return ("harkroom-operator-rs".to_string(), None);
+        return ("harkroom-operator".to_string(), None);
     };
     let runner = exe
         .parent()
@@ -764,7 +764,7 @@ mod tests {
         )));
         // 도는 오퍼레이터가 없었다 — `run` 이 아니라 이 커뮤니티의 `serve` 명령을 보인다(P1b 안 A).
         assert!(lines.contains(&format!("\n  /b/op serve --base-url {URL}\n")));
-        assert!(lines.contains("옆의 harkroom-runner-rs 로 뜬다"));
+        assert!(lines.contains("옆의 harkroom-runner 로 뜬다"));
         assert!(!lines.contains(" run"));
         // 저장소 안 틀 파일 경로를 가리키지 않는다 — 설치된 기기에는 그 파일이 없다.
         assert!(!lines.contains("template"));
@@ -833,7 +833,7 @@ mod tests {
         let app_data = "/Users/a/Library/Application Support/dev.harkroom.app";
         assert_eq!(
             serve_command(
-                "/Apps/My Apps/Harkroom.app/Contents/MacOS/harkroom-operator-rs",
+                "/Apps/My Apps/Harkroom.app/Contents/MacOS/harkroom-operator",
                 Some("/Apps/My Apps/Harkroom.app/Contents/MacOS/harkroom-runner"),
                 URL,
                 app_data,
@@ -841,7 +841,7 @@ mod tests {
                 app_data
             ),
             format!(
-                "'/Apps/My Apps/Harkroom.app/Contents/MacOS/harkroom-operator-rs' serve --base-url {URL} \
+                "'/Apps/My Apps/Harkroom.app/Contents/MacOS/harkroom-operator' serve --base-url {URL} \
                  --app-data '/Users/a/Library/Application Support/dev.harkroom.app' \
                  --runner-command '/Apps/My Apps/Harkroom.app/Contents/MacOS/harkroom-runner'"
             )

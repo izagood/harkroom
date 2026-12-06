@@ -390,9 +390,9 @@ fn app_version(app: tauri::AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
-/// 이 앱 번들 안의 `harkroom-operator-rs` 전체 경로 — 설정 › Operators 의 등록 명령에 그대로 쓴다.
+/// 이 앱 번들 안의 `harkroom-operator` 전체 경로 — 설정 › Operators 의 등록 명령에 그대로 쓴다.
 ///
-/// 앱은 PATH 에 아무것도 깔지 않는다. 그래서 화면이 맨 이름(`harkroom-operator-rs register …`)을 보여 주면
+/// 앱은 PATH 에 아무것도 깔지 않는다. 그래서 화면이 맨 이름(`harkroom-operator register …`)을 보여 주면
 /// 첫 설치 맥에서 `command not found` 로 실패했다(10-27). 오퍼레이터를 띄울 때 쓰는 바로 그 경로
 /// (`sidecar_path`)를 준다 — 앱을 어디에 깔았든 붙여 넣으면 된다.
 ///

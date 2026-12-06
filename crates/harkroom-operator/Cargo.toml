@@ -8,7 +8,7 @@ publish = false
 description = "Rust port of the harkroom operator (S2). A1: `merge` wrapper client. A2: app socket server (hello/ping/listRunners). A3b: runner table (spawn/kill, runnerExit event), operators.json index read. A5a: local agent config (operatorAgent* 4). A5b: merge gh account (operatorMerge* 3). A5c: local MCP definitions (operatorMcp* 4). A5d: remote MCP OAuth (operatorMcpAuth* 3)."
 
 [[bin]]
-name = "harkroom-operator-rs"
+name = "harkroom-operator"
 path = "src/main.rs"
 
 # 버전은 `=` 로 고정한다(Rust 전환 계획의 약속). lock 의 모든 판은 공개 14일이 지난 것만 쓴다.
