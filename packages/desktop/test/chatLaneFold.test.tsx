@@ -81,4 +81,41 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
     expect(list[1]!.getAttribute('data-kind')).toBe('post');
     expect(screen.getAllByText('보고 본문').length).toBeGreaterThan(1);
   });
+
+  it('강조 점프 대상이 목록 안이면 띠와 그 줄을 처음부터 열고 본문을 그린다', () => {
+    const rows = [
+      { ...msg('w1', 'c1', 1, '앞 글', FORGE), lane: 'work' as const },
+      { ...msg('w2', 'c1', 2, '점프 대상 본문', CODEX), lane: 'work' as const },
+    ];
+    useAppStore.getState().set({ highlightedMessageId: 'w2' });
+    render(<AgentExchange messages={rows} lane />);
+    const list = screen.getAllByTestId('lane-log-row');
+    expect(list[0]!.querySelector('button')!.getAttribute('aria-expanded')).toBe('false');
+    expect(list[1]!.querySelector('button')!.getAttribute('aria-expanded')).toBe('true');
+    expect(list[1]!.dataset.highlighted).toBe('true');
+    expect(screen.getAllByText('점프 대상 본문').length).toBeGreaterThan(1);
+  });
+
+  it('목록 시각은 hh:mm 만, 날이 바뀌는 줄에만 날짜를 붙인다', () => {
+    const at = (id: string, iso: string, author: string): MessageRow =>
+      ({ ...msg(id, 'c1', 1, id, author), createdAt: iso, lane: 'work' as const });
+    const rows = [
+      at('d1', '2026-01-05T01:00:00', FORGE),
+      at('d2', '2026-01-05T02:00:00', CODEX),
+      at('d3', '2026-01-06T01:00:00', FORGE),
+    ];
+    render(<AgentExchange messages={rows} lane />);
+    fireEvent.click(screen.getByTestId('agent-exchange-toggle'));
+    const stamps = screen.getAllByTestId('lane-log-stamp').map((e) => e.textContent ?? '');
+    expect(stamps[0]).not.toMatch(/2026/);
+    expect(stamps[1]).not.toMatch(/2026/);
+    expect(stamps[2]).toMatch(/2026/);
+  });
+
+  it('칸 접힘의 참여자 칸은 줄어들 수 있고 「작업 로그 N줄」·시각은 남는다', () => {
+    const rows = [{ ...msg('w1', 'c1', 1, '글', FORGE), lane: 'work' as const }];
+    render(<AgentExchange messages={rows} lane />);
+    expect(screen.getByTestId('exchange-participants').className).toContain('truncate');
+    expect(screen.getByTestId('exchange-participants').className).not.toContain('shrink-0');
+  });
 });
