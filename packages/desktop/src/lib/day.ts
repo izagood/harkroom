@@ -115,6 +115,15 @@ export function timeLabel(iso: string, locale: Locale): string {
 }
 
 /**
+ * 연·월·일과 시각을 **늘** 낸다(`2026. 12. 7. 오전 12:10`). 목록 안에서 날이 바뀌는 줄처럼 「여기서
+ * 날이 바뀐다」를 말해야 하는 자리는 그날이 오늘이어도 날짜가 있어야 한다 — `stampLabel` 은 오늘이면
+ * 시각만 내므로 어제 밤 → 오늘 새벽 경계가 보이지 않는다.
+ */
+export function dateTimeLabel(iso: string, locale: Locale): string {
+  return new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'numeric', day: 'numeric', ...TIME_PARTS }).format(new Date(iso));
+}
+
+/**
  * 좁은 자리(사이드바의 저장한 메시지 줄)에 서는 **짧은 도장**. 오늘이면 시각만, 올해면
  * 월·일만, 그 전이면 연·월·일이다(`오후 11:26` / `10. 14.` / `2025. 10. 14.`).
  *

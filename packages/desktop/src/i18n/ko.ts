@@ -2600,6 +2600,7 @@ export const ko = {
   'speech.lane.kind.progress': '진행',
   'speech.lane.kind.wake': '예약',
   'speech.lane.kind.system': '시스템',
+  'speech.lane.kind.deny': '거부',
   'speech.lane.kind.post': '글',
 
   // ---------------------------------------------------------------------------

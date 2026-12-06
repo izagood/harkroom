@@ -4346,6 +4346,7 @@ export const en = {
   'speech.lane.kind.progress': 'Progress',
   'speech.lane.kind.wake': 'Scheduled',
   'speech.lane.kind.system': 'System',
+  'speech.lane.kind.deny': 'Denied',
   'speech.lane.kind.post': 'Post',
 
   // ---------------------------------------------------------------------------

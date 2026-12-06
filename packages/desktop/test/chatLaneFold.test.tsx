@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import type { MessageRow } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
@@ -94,6 +94,44 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
     expect(list[1]!.querySelector('button')!.getAttribute('aria-expanded')).toBe('true');
     expect(list[1]!.dataset.highlighted).toBe('true');
     expect(screen.getAllByText('점프 대상 본문').length).toBeGreaterThan(1);
+    // 강조 색은 아래 본문만 — 줄 버튼은 열린 줄 배경(두 겹 칠하지 않음, #2952 nit ②)
+    const btn = list[1]!.querySelector('button')!;
+    expect(btn.className).toContain('bg-surface-sunken');
+    expect(btn.className).not.toContain('bg-accent-surface');
+  });
+
+  it('날이 바뀌어 오늘이 된 줄에도 날짜를 붙인다(어제 밤 → 오늘 새벽)', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-01-06T05:00:00'));
+    try {
+      const at = (id: string, iso: string, author: string): MessageRow =>
+        ({ ...msg(id, 'c1', 1, id, author), createdAt: iso, lane: 'work' as const });
+      render(<AgentExchange messages={[at('y1', '2026-01-05T23:50:00', FORGE), at('t1', '2026-01-06T00:10:00', CODEX)]} lane />);
+      fireEvent.click(screen.getByTestId('agent-exchange-toggle'));
+      const stamps = screen.getAllByTestId('lane-log-stamp').map((e) => e.textContent ?? '');
+      expect(stamps[0]).not.toMatch(/2026/);
+      expect(stamps[1]).toMatch(/2026/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('종류는 색 칩이고 권한·머지 거절 카드는 「거부」로 따로 센다', () => {
+    const rows = [
+      { ...msg('k1', 'c1', 1, '위임', FORGE), lane: 'work' as const,
+        meta: { kind: 'delegation', delegation: { to: ['codex'], open: [], closeOn: 'report', unreachable: [] } } },
+      { ...msg('k2', 'c1', 2, '머지 거절', FORGE), lane: 'work' as const, kind: 'system' as const, meta: { mergeDenial: true } },
+      { ...msg('k3', 'c1', 3, '그냥 글', CODEX), lane: 'work' as const },
+    ];
+    render(<AgentExchange messages={rows} lane />);
+    fireEvent.click(screen.getByTestId('agent-exchange-toggle'));
+    const list = screen.getAllByTestId('lane-log-row');
+    expect(list.map((r) => r.dataset.kind)).toEqual(['delegation', 'deny', 'post']);
+    const chips = screen.getAllByTestId('lane-log-kind');
+    expect(chips[0]!.className).toContain('text-fg-lane');
+    expect(chips[1]!.textContent).toBe('거부');
+    expect(chips[1]!.className).toContain('text-danger');
+    expect(chips[2]!.className).toContain('text-fg-muted');
   });
 
   it('목록 시각은 hh:mm 만, 날이 바뀌는 줄에만 날짜를 붙인다', () => {
