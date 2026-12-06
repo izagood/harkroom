@@ -44,3 +44,12 @@ export function poolGateOf(
 export function poolGateEditable(g: PoolGate): boolean {
   return g.kind === 'here' || g.kind === 'unknown';
 }
+
+/**
+ * 풀 순서가 지금 쓰이지 않나(designer s415 #1) — 접힌 머리에 「쓰이지 않음」을 붙일 때.
+ * 잠겼거나(다른 기기·배정 없음·반쪽) 목록의 다른 줄이 먼저(idle·blocked)면 쓰이지 않는다.
+ * 「모름」은 잠그지 않고, 'pinned' 는 옛 스레드가 이 순서로 계속 돌 수 있어 넣지 않는다(칩과 같은 규칙).
+ */
+export function poolOrderUnused(g: PoolGate | null, laneUse: 'runs' | 'pinned' | 'blocked' | 'idle' | null): boolean {
+  return (g !== null && !poolGateEditable(g)) || laneUse === 'idle' || laneUse === 'blocked';
+}
