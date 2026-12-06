@@ -394,4 +394,53 @@ async fn line_status_reads_the_real_schema_and_judges_like_the_turn_does() {
     let v = read(true).await;
     assert_eq!(on(&v, &local, &b), "device_unusable");
     assert_eq!(device(&v, &b)["usable"], false);
+
+    // ── 10. 한도 표지(R5c) — 살아 있는 표지만, 이 에이전트의 허용 줄 것만 실린다. 판정 칸은 그대로다.
+    assert!(ls::limits(&pool, &bot).await.unwrap().is_empty());
+    let stray = one(
+        &pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name) \
+         values ('ls-stray-line', 'pool', array['claude-code'], $1::uuid, 'claude-code', 'ls-stray') returning id::text",
+        &[&c],
+    )
+    .await;
+    run(
+        &pool,
+        "insert into exec_credential_limit(credential_id, reason, until, noted_at) values \
+         ($1::uuid, 'quota', now() + interval '2 hours', now()), \
+         ($2::uuid, 'key_cap', now() - interval '1 minute', now() - interval '1 hour'), \
+         ($3::uuid, 'quota', now() + interval '2 hours', now())",
+        &[&pool_line, &key_line, &stray],
+    )
+    .await;
+    let marks = ls::limits(&pool, &bot).await.unwrap();
+    assert_eq!(marks.len(), 1, "지난 표지·목록 밖 줄의 표지는 안 읽는다");
+    assert_eq!(marks[0].credential_id, pool_line);
+    assert_eq!(marks[0].reason, "quota");
+    let plain = read(true).await;
+    let v = ls::with_limits(plain.clone(), Some(&marks));
+    assert_eq!(v["limits"], true);
+    assert_eq!(line(&v, &pool_line)["limit"]["reason"], "quota");
+    let until = line(&v, &pool_line)["limit"]["until"].as_str().unwrap();
+    assert!(until.ends_with('Z') && until.len() == 24, "{until}");
+    assert!(line(&v, &key_line).get("limit").is_none());
+    assert!(line(&v, &local).get("limit").is_none());
+    assert!(!v.to_string().contains(&stray));
+    // 표지는 표시뿐 — 줄·기기 판정과 새 스레드 줄은 표지가 없을 때와 같다.
+    assert_eq!(
+        line(&v, &pool_line)["devices"],
+        line(&plain, &pool_line)["devices"]
+    );
+    assert_eq!(v["devices"], plain["devices"]);
+    // 다른 에이전트의 눈에는 안 보인다(그 에이전트의 목록에 없는 줄).
+    assert!(ls::limits(&pool, &owner).await.unwrap().is_empty());
+    // 표지가 풀리면(지난 때) 다음 읽기에서 사라진다.
+    run(
+        &pool,
+        "update exec_credential_limit set until = now() - interval '1 second', noted_at = now() - interval '1 hour' \
+         where credential_id = $1::uuid",
+        &[&pool_line],
+    )
+    .await;
+    assert!(ls::limits(&pool, &bot).await.unwrap().is_empty());
 }
