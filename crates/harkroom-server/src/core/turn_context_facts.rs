@@ -281,10 +281,10 @@ pub fn my_step_prs(plan: Option<&Value>, me_id: &str) -> Vec<(String, String, i6
             if s(l, "kind") != Some("pr") {
                 continue;
             }
-            if let (Some(repo), Some(n)) = (s(l, "repo"), l.get("number").and_then(Value::as_i64)) {
-                if out.len() < WORK_FACTS_PER_KIND as usize {
-                    out.push((id.to_owned(), repo.to_owned(), n));
-                }
+            if let (Some(repo), Some(n)) = (s(l, "repo"), l.get("number").and_then(Value::as_i64))
+                && out.len() < WORK_FACTS_PER_KIND as usize
+            {
+                out.push((id.to_owned(), repo.to_owned(), n));
             }
         }
     }
