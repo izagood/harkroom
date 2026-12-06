@@ -23,7 +23,7 @@ services:
   # avcs 서버는 별도 프로세스로 구동하고 AVCS_BASE_URL로 연결한다. 프로토콜 스펙 구현 서버가
   # 공개되면 세 번째 서비스로 추가 예정.
   server:
-    # **Rust 서버(`harkroom-server-rs`)를 가리킨다**(2026-11-21 — TS 서버를 걷어 내는 중이라 TS 이미지는 더 쓰지 않는다).
+    # **Rust 서버(`harkroom-server`)를 가리킨다**(2026-11-21 — TS 서버를 걷어 내는 중이라 TS 이미지는 더 쓰지 않는다).
     # 태그를 안 주면 `latest` 이고, 배포에서는 버전으로 핀하는 것이 맞다 — 되돌리기가 "이 숫자를 전 릴리스로
     # 바꿔 다시 올린다"가 되기 때문이다.
     #
@@ -33,7 +33,7 @@ services:
     # **`build:` 를 지우지 않는 이유**: 개발·CI(e2e-web)에서는 여기서 굽는다. 둘이 함께 있으면
     # `docker compose build` 가 **이 이름으로 태그**하므로 그 뒤의 `up` 은 방금 만든 로컬 것을 쓴다
     # (레지스트리를 보지 않는다). 공식 이미지를 원하면 `pull` 을 먼저 부른다 — 위 두 줄이 그것이다.
-    image: ghcr.io/izagood/harkroom-server-rs:${HARKROOM_SERVER_TAG:-latest}
+    image: ghcr.io/izagood/harkroom-server:${HARKROOM_SERVER_TAG:-latest}
     build:
       context: .
       dockerfile: crates/harkroom-server/Dockerfile

@@ -100,11 +100,11 @@ jobs:
           echo "${NEXTEST_SHA256}  $tgz" | sha256sum -c -
           tar zxf "$tgz" -C "${CARGO_HOME:-$HOME/.cargo}/bin" cargo-nextest
           cargo nextest --version
-      - run: cargo build --manifest-path crates/harkroom-server/Cargo.toml --locked --bin harkroom-server-rs
+      - run: cargo build --manifest-path crates/harkroom-server/Cargo.toml --locked --bin harkroom-server
       # 시험 바이너리를 먼저 지어 둔다 — 아래 스크립트가 시험마다 컴파일을 기다리지 않게.
       - run: cargo test --manifest-path crates/harkroom-server/Cargo.toml --locked --no-run
       - name: Rust DB 시험(실제 스키마·좁은 쓰기 역할)
         run: crates/harkroom-server/scripts/db-tests.sh
         env:
           PGADMIN_URL: postgres://harkroom:harkroom@127.0.0.1:5432/postgres
-          SERVER_BIN: ${{ github.workspace }}/crates/harkroom-server/target/debug/harkroom-server-rs
+          SERVER_BIN: ${{ github.workspace }}/crates/harkroom-server/target/debug/harkroom-server
