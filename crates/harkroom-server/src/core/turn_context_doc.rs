@@ -4,15 +4,17 @@
 //!
 //! 입력은 서버가 MCP `thread.note`·`thread.plan` 읽기로 돌려주는 값 그대로다 — 이 모듈은 읽기·권한을 하지 않는 순수 함수이고,
 //! 읽기는 부르는 쪽이 **그 에이전트 본인의 권한**으로 한다(자기 메모, 볼 수 있는 스레드의 계획판).
-//! 글 규칙(머리줄·이스케이프·6,000자 접기)은 러너 `thread_note_pin.rs`·`thread_plan_pin.rs` 의 첫 턴(이어받지 않은) 꼴을 옮겼다 —
-//! 형식을 바꾸는 일은 뒤 단계(TC7 계획판 범위 등)에서 두 쪽을 함께 고친다.
+//! 글 규칙(머리줄·이스케이프·보는 이별 계획판 범위와 넘칠 때 빼는 차례(TC7))은 러너 `thread_note_pin.rs`·`thread_plan_pin.rs`
+//! 의 첫 턴(이어받지 않은) 꼴을 옮겼다 — 형식을 바꿀 때는 두 쪽을 함께 고치고 골든을 다시 뜬다.
 use std::collections::{BTreeMap, HashMap};
 
 use serde::Deserialize;
 use serde_json::Value;
 
-/// 러너 `THREAD_PLAN_MAX_CHARS`.
+/// 러너 `THREAD_PLAN_MAX_CHARS` — 관리자 턴(또는 관리자 없는 판)의 계획판 본문 상한.
 pub const THREAD_PLAN_MAX_CHARS: usize = 6000;
+/// 러너 `THREAD_PLAN_MEMBER_MAX_CHARS` — 관리자가 따로 있는 판을 관리자 아닌 이가 볼 때의 상한(TC7).
+pub const THREAD_PLAN_MEMBER_MAX_CHARS: usize = 2000;
 
 /// 러너 `escape_for_prompt` — `&` → `&amp;`, `<` → `&lt;`.
 fn escape_for_prompt(text: &str) -> String {
@@ -272,34 +274,154 @@ fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
-/// 계획 본문 줄(블록 머리·꼬리 없이). 계획판 단계 수 상한이 넉넉해(1,000) 길이는 여기서 다룬다:
-/// ① 다 싣는다(끝난 그룹은 한 줄) → ② [`THREAD_PLAN_MAX_CHARS`] 를 넘으면 **끝난 단계만** id 한 줄로 접는다(열린 단계는 그대로)
-/// → ③ 그래도 넘으면 자르고 몇 줄이 빠졌는지 적는다. 열린 일이 끝난 일에 밀려 잘리지 않게 하려는 순서다.
-pub fn render_plan_body(plan: &ThreadPlanSnapshot, me_id: &str) -> Vec<String> {
-    let full = plan_body_lines(plan, me_id, false);
-    if fits(&full) {
-        return full;
-    }
-    let lines = plan_body_lines(plan, me_id, true);
-    let mut out = Vec::new();
-    let mut size = 0;
-    for (i, line) in lines.iter().enumerate() {
-        let n = utf16_len(line);
-        if size + n + 1 > THREAD_PLAN_MAX_CHARS {
-            out.push(format!(
-                "… (길어서 잘랐다 — 남은 {}줄은 thread.plan 으로 읽어라)",
-                lines.len() - i
-            ));
-            break;
-        }
-        out.push(line.clone());
-        size += n + 1;
-    }
-    out
+/// 계획 본문의 한 줄과 넘칠 때 빼는 차례(TC7). `rank` 가 작을수록 먼저 뺀다 — `None` 은 빼지 않는 머리줄이다.
+struct BodyLine {
+    text: String,
+    rank: Option<u8>,
 }
 
-fn fits(lines: &[String]) -> bool {
-    lines.iter().map(|l| utf16_len(l) + 1).sum::<usize>() <= THREAD_PLAN_MAX_CHARS
+impl BodyLine {
+    fn fixed(text: String) -> Self {
+        Self { text, rank: None }
+    }
+    fn cut(text: String, rank: u8) -> Self {
+        Self {
+            text,
+            rank: Some(rank),
+        }
+    }
+}
+
+/// 넘칠 때 빼는 차례(설계 D7): 끝 → 대기 → 시작 가능 → 진행 → 막힘 → 내 단계. 같은 차례 안에서는 뒤에서부터.
+const RANK_DONE: u8 = 0;
+const RANK_MINE: u8 = 5;
+const RANK_LABELS: [&str; 6] = ["끝", "대기", "시작 가능", "진행", "막힘", "내 단계"];
+
+fn state_rank(state: &str) -> u8 {
+    match state {
+        "done" => RANK_DONE,
+        "ready" => 2,
+        "active" => 3,
+        "blocked" => 4,
+        _ => 1,
+    }
+}
+
+fn state_of<'a>(s: &'a PlanStep, d: &'a BTreeMap<String, PlanDerivedNode>) -> &'a str {
+    d.get(&s.id)
+        .map_or(s.state.as_str(), |n| n.derived.as_str())
+}
+
+/// 단계의 담당 — 단계에 없으면 그룹 담당을 물려받는다.
+fn assignee_of<'a>(s: &'a PlanStep, group_of: &HashMap<&str, &'a PlanGroup>) -> Option<&'a str> {
+    s.assignee_id.as_deref().or_else(|| {
+        s.group_id
+            .as_deref()
+            .filter(|g| !g.is_empty())
+            .and_then(|g| group_of.get(g))
+            .and_then(|g| g.assignee_id.as_deref())
+    })
+}
+
+/// 단계 줄의 빼는 차례 — 끝난 단계는 늘 먼저, 내 열린 단계는 맨 나중.
+fn step_rank(
+    s: &PlanStep,
+    d: &BTreeMap<String, PlanDerivedNode>,
+    group_of: &HashMap<&str, &PlanGroup>,
+    me_id: &str,
+) -> u8 {
+    let state = state_of(s, d);
+    if state == "done" {
+        RANK_DONE
+    } else if assignee_of(s, group_of) == Some(me_id) {
+        RANK_MINE
+    } else {
+        state_rank(state)
+    }
+}
+
+/// 계획 본문 줄(블록 머리·꼬리 없이). 싣는 범위는 보는 이에 따라 다르다(TC7, 설계 D7):
+/// - **관리자 턴**(또는 관리자가 없는 판) — 단계를 다 싣는다(끝난 그룹은 한 줄). [`THREAD_PLAN_MAX_CHARS`] 를 넘으면 끝난
+///   단계를 id 한 줄로 접고, 그래도 넘으면 [`cut_to_fit`] 차례로 줄을 뺀다.
+/// - **그 밖의 턴**(담당·구경) — 내 단계는 전문, 그 앞뒤 단계(dependsOn 으로 이어진 것)는 한 줄, 나머지는 그룹마다 한 줄.
+///   [`THREAD_PLAN_MEMBER_MAX_CHARS`] 안에서 같은 차례로 뺀다.
+///
+/// 서버 `turn_context_doc.rs` 가 같은 글자를 내야 한다 — 골든 `crates/fixtures/turn-context-doc/cases.json`.
+pub fn render_plan_body(plan: &ThreadPlanSnapshot, me_id: &str) -> Vec<String> {
+    let manager_view = non_empty(&plan.doc.manager_id).is_none_or(|m| m == me_id);
+    if !manager_view {
+        return cut_to_fit(member_body_lines(plan, me_id), THREAD_PLAN_MEMBER_MAX_CHARS);
+    }
+    let full = plan_body_lines(plan, me_id, false);
+    if size_of(&full) <= THREAD_PLAN_MAX_CHARS {
+        return full.into_iter().map(|l| l.text).collect();
+    }
+    cut_to_fit(plan_body_lines(plan, me_id, true), THREAD_PLAN_MAX_CHARS)
+}
+
+fn size_of(lines: &[BodyLine]) -> usize {
+    lines.iter().map(|l| utf16_len(&l.text) + 1).sum()
+}
+
+/// 뺀 줄을 차례별로 센 꼬리 한 줄. `tail` 은 빼는 차례로도 모자라 뒤에서 자른 줄 수.
+fn cut_note(dropped: &[usize; 6], tail: usize) -> String {
+    let mut parts: Vec<String> = RANK_LABELS
+        .iter()
+        .zip(dropped)
+        .filter(|(_, n)| **n > 0)
+        .map(|(l, n)| format!("{l} {n}줄"))
+        .collect();
+    if tail > 0 {
+        parts.push(format!("뒤 {tail}줄"));
+    }
+    format!(
+        "… (길어서 뺐다 — {} — 전부는 thread.plan 으로 읽어라)",
+        parts.join(" · ")
+    )
+}
+
+/// `max` 안에 들 때까지 빼는 차례가 낮은 줄부터(같으면 뒤에서부터) 빼고, 뺀 수를 꼬리 한 줄로 적는다. 머리줄만 남았는데도
+/// 넘치면(목표 글이 아주 긴 판) 그때만 뒤에서 자른다.
+fn cut_to_fit(lines: Vec<BodyLine>, max: usize) -> Vec<String> {
+    let mut size = size_of(&lines);
+    if size <= max {
+        return lines.into_iter().map(|l| l.text).collect();
+    }
+    let mut order: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i].rank.is_some())
+        .collect();
+    order.sort_by_key(|&i| (lines[i].rank, std::cmp::Reverse(i)));
+    let mut kept = vec![true; lines.len()];
+    let mut dropped = [0usize; 6];
+    let over =
+        |size: usize, dropped: &[usize; 6]| size + utf16_len(&cut_note(dropped, 0)) + 1 > max;
+    for i in order {
+        if dropped.iter().any(|n| *n > 0) && !over(size, &dropped) {
+            break;
+        }
+        kept[i] = false;
+        size -= utf16_len(&lines[i].text) + 1;
+        dropped[usize::from(lines[i].rank.unwrap_or(0))] += 1;
+    }
+    let left: Vec<String> = lines
+        .into_iter()
+        .zip(kept)
+        .filter_map(|(l, k)| k.then_some(l.text))
+        .collect();
+    let mut out = Vec::new();
+    let mut used = 0;
+    for (i, line) in left.iter().enumerate() {
+        let n = utf16_len(line) + 1;
+        let tail = left.len() - i;
+        if used + n + utf16_len(&cut_note(&dropped, tail)) + 1 > max {
+            out.push(cut_note(&dropped, tail));
+            return out;
+        }
+        out.push(line.clone());
+        used += n;
+    }
+    out.push(cut_note(&dropped, 0));
+    out
 }
 
 /// 끝난 단계 여럿을 한 줄로 — id 만 남긴다(제목·연결은 `thread.plan` 으로 읽는다).
@@ -313,21 +435,18 @@ fn done_fold_line(ids: &[&str], indent: &str) -> String {
 }
 
 /// 단계 줄들. `fold_done` 이면 끝난 단계를 한 줄로 모아 맨 앞에 둔다.
+#[allow(clippy::too_many_arguments)]
 fn push_steps(
-    lines: &mut Vec<String>,
+    lines: &mut Vec<BodyLine>,
     steps: &[&PlanStep],
     derived: &BTreeMap<String, PlanDerivedNode>,
+    group_of: &HashMap<&str, &PlanGroup>,
     group: Option<&PlanGroup>,
     me_id: &str,
     indent: &str,
     fold_done: bool,
 ) {
-    let is_done = |s: &PlanStep| {
-        derived
-            .get(&s.id)
-            .map_or(s.state.as_str(), |n| n.derived.as_str())
-            == "done"
-    };
+    let is_done = |s: &PlanStep| state_of(s, derived) == "done";
     if fold_done {
         let done: Vec<&str> = steps
             .iter()
@@ -335,85 +454,114 @@ fn push_steps(
             .map(|s| s.id.as_str())
             .collect();
         if !done.is_empty() {
-            lines.push(done_fold_line(&done, indent));
+            lines.push(BodyLine::cut(done_fold_line(&done, indent), RANK_DONE));
         }
     }
     for s in steps {
         if fold_done && is_done(s) {
             continue;
         }
-        lines.push(step_line(s, derived, group, me_id, indent));
+        lines.push(BodyLine::cut(
+            step_line(s, derived, group, me_id, indent),
+            step_rank(s, derived, group_of, me_id),
+        ));
     }
 }
 
-fn plan_body_lines(plan: &ThreadPlanSnapshot, me_id: &str, fold_done: bool) -> Vec<String> {
+/// 머리줄 — 목표·내 시작 가능 단계·관리자·다음·막힌 것. 보는 이와 상관없이 같다.
+fn head_lines(
+    plan: &ThreadPlanSnapshot,
+    group_of: &HashMap<&str, &PlanGroup>,
+    me_id: &str,
+) -> Vec<BodyLine> {
     let doc = &plan.doc;
     let derived = &plan.derived;
-    let mut lines = vec![format!(
+    let mut lines = vec![BodyLine::fixed(format!(
         "목표: {} (진행 {})",
         one(Some(&doc.goal)),
         progress_text(&plan.progress)
-    )];
-
+    ))];
     // 나에게 맡겨진 시작 가능 단계를 맨 위에(그룹 담당을 물려받는 것 포함).
-    let group_of: HashMap<&str, &PlanGroup> =
-        doc.groups.iter().map(|g| (g.id.as_str(), g)).collect();
     let mine: Vec<String> = doc
         .steps
         .iter()
         .filter(|s| {
             derived.get(&s.id).is_some_and(|n| n.derived == "ready")
-                && s.assignee_id.as_deref().or_else(|| {
-                    s.group_id
-                        .as_deref()
-                        .filter(|g| !g.is_empty())
-                        .and_then(|g| group_of.get(g))
-                        .and_then(|g| g.assignee_id.as_deref())
-                }) == Some(me_id)
+                && assignee_of(s, group_of) == Some(me_id)
         })
         .map(|s| format!("{} {}", s.id, one(Some(&s.title))))
         .collect();
     if !mine.is_empty() {
-        lines.push(format!(
+        lines.push(BodyLine::fixed(format!(
             "나에게 맡겨진 시작 가능 단계: {}",
             mine.join(" · ")
-        ));
+        )));
     }
     if let Some(m) = non_empty(&doc.manager_id) {
-        lines.push(format!("관리자: {}", who(Some(m), me_id)));
+        lines.push(BodyLine::fixed(format!("관리자: {}", who(Some(m), me_id))));
     }
     if let Some(n) = non_empty(&doc.next) {
-        lines.push(format!("다음: {}", one(Some(n))));
+        lines.push(BodyLine::fixed(format!("다음: {}", one(Some(n)))));
     }
     if let Some(b) = non_empty(&doc.blocked) {
-        lines.push(format!("막힌 것: {}", one(Some(b))));
+        lines.push(BodyLine::fixed(format!("막힌 것: {}", one(Some(b)))));
     }
+    lines
+}
 
-    let linked: HashMap<&str, &PlanLinked> = plan
-        .linked
+/// 그룹 머리줄의 조각들(상태 표시·id·제목·담당·연결 스레드·앞 그룹).
+fn group_head(
+    g: &PlanGroup,
+    state: &str,
+    linked: &HashMap<&str, &PlanLinked>,
+    me_id: &str,
+) -> Vec<String> {
+    let mut head = vec![format!("{} {} {}", mark(state), g.id, one(Some(&g.title)))];
+    let assignee = who(g.assignee_id.as_deref(), me_id);
+    if !assignee.is_empty() {
+        head.push(format!("담당 {assignee}"));
+    }
+    if let Some(l) = linked.get(g.id.as_str()) {
+        head.push(if l.hidden {
+            "볼 수 없는 스레드에 연결".into()
+        } else {
+            match &l.progress {
+                Some(p) => format!("스레드 {} ({})", l.root_id, progress_text(p)),
+                None => format!("스레드 {}", l.root_id),
+            }
+        });
+    }
+    if !g.depends_on.is_empty() {
+        head.push(format!("앞: {}", g.depends_on.join(",")));
+    }
+    head
+}
+
+fn linked_of(plan: &ThreadPlanSnapshot) -> HashMap<&str, &PlanLinked> {
+    plan.linked
         .iter()
         .map(|l| (l.group_id.as_str(), l))
-        .collect();
+        .collect()
+}
+
+/// 그룹 머리줄의 빼는 차례 — 그 아래 남은 줄보다 먼저 빠지지 않게 아래 줄 차례의 최댓값을 따른다.
+fn group_rank(state: &str, children: &[BodyLine]) -> u8 {
+    children
+        .iter()
+        .filter_map(|l| l.rank)
+        .fold(state_rank(state), u8::max)
+}
+
+fn plan_body_lines(plan: &ThreadPlanSnapshot, me_id: &str, fold_done: bool) -> Vec<BodyLine> {
+    let doc = &plan.doc;
+    let derived = &plan.derived;
+    let group_of: HashMap<&str, &PlanGroup> =
+        doc.groups.iter().map(|g| (g.id.as_str(), g)).collect();
+    let mut lines = head_lines(plan, &group_of, me_id);
+    let linked = linked_of(plan);
     for g in &doc.groups {
         let state = derived.get(&g.id).map_or("ready", |n| n.derived.as_str());
-        let mut head = vec![format!("{} {} {}", mark(state), g.id, one(Some(&g.title)))];
-        let assignee = who(g.assignee_id.as_deref(), me_id);
-        if !assignee.is_empty() {
-            head.push(format!("담당 {assignee}"));
-        }
-        if let Some(l) = linked.get(g.id.as_str()) {
-            head.push(if l.hidden {
-                "볼 수 없는 스레드에 연결".into()
-            } else {
-                match &l.progress {
-                    Some(p) => format!("스레드 {} ({})", l.root_id, progress_text(p)),
-                    None => format!("스레드 {}", l.root_id),
-                }
-            });
-        }
-        if !g.depends_on.is_empty() {
-            head.push(format!("앞: {}", g.depends_on.join(",")));
-        }
+        let mut head = group_head(g, state, &linked, me_id);
         let steps: Vec<&PlanStep> = doc
             .steps
             .iter()
@@ -423,17 +571,160 @@ fn plan_body_lines(plan: &ThreadPlanSnapshot, me_id: &str, fold_done: bool) -> V
         if state == "done" && !steps.is_empty() {
             head.push(format!("단계 {}개 끝", steps.len()));
         }
-        lines.push(head.join(" — "));
+        let mut children = Vec::new();
         if state != "done" {
-            push_steps(&mut lines, &steps, derived, Some(g), me_id, "  ", fold_done);
+            push_steps(
+                &mut children,
+                &steps,
+                derived,
+                &group_of,
+                Some(g),
+                me_id,
+                "  ",
+                fold_done,
+            );
         }
+        lines.push(BodyLine::cut(
+            head.join(" — "),
+            group_rank(state, &children),
+        ));
+        lines.extend(children);
     }
     let loose: Vec<&PlanStep> = doc
         .steps
         .iter()
         .filter(|s| s.group_id.as_deref().is_none_or(str::is_empty))
         .collect();
-    push_steps(&mut lines, &loose, derived, None, me_id, "", fold_done);
+    push_steps(
+        &mut lines, &loose, derived, &group_of, None, me_id, "", fold_done,
+    );
+    lines
+}
+
+/// 단계 수를 상태별로 — `✓2 ▶1 ⏸3` 꼴(0 은 뺀다).
+fn state_counts(steps: &[&PlanStep], derived: &BTreeMap<String, PlanDerivedNode>) -> String {
+    ["done", "active", "blocked", "waiting", "ready", "hidden"]
+        .iter()
+        .filter_map(|st| {
+            let n = steps.iter().filter(|s| state_of(s, derived) == *st).count();
+            (n > 0).then(|| format!("{}{n}", mark(st)))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 앞뒤 단계를 한 줄로 — 상태·id·제목·담당만(연결·인계·까닭은 `thread.plan` 으로 읽는다).
+fn short_step_line(
+    s: &PlanStep,
+    d: &BTreeMap<String, PlanDerivedNode>,
+    group_of: &HashMap<&str, &PlanGroup>,
+    me_id: &str,
+    indent: &str,
+) -> String {
+    let mut line = format!(
+        "{indent}{} {} {}",
+        mark(state_of(s, d)),
+        s.id,
+        one(Some(&s.title))
+    );
+    let assignee = who(assignee_of(s, group_of), me_id);
+    if !assignee.is_empty() {
+        line.push_str(&format!(" — 담당 {assignee}"));
+    }
+    line
+}
+
+/// 관리자 아닌 턴의 본문(TC7) — 내 열린 단계는 전문, 그 앞뒤(dependsOn 으로 이어진) 단계와 내 끝난 단계는 한 줄,
+/// 나머지는 그룹 머리줄의 상태별 수로만.
+fn member_body_lines(plan: &ThreadPlanSnapshot, me_id: &str) -> Vec<BodyLine> {
+    let doc = &plan.doc;
+    let derived = &plan.derived;
+    let group_of: HashMap<&str, &PlanGroup> =
+        doc.groups.iter().map(|g| (g.id.as_str(), g)).collect();
+    let mut lines = head_lines(plan, &group_of, me_id);
+    lines.push(BodyLine::fixed(
+        "(너는 이 계획의 관리자가 아니라 네 단계만 전문으로 싣는다 — 앞뒤 단계는 한 줄, 나머지는 그룹마다 수만. 전부는 thread.plan 으로 읽어라)".into(),
+    ));
+    let is_mine = |s: &PlanStep| assignee_of(s, &group_of) == Some(me_id);
+    let open_mine: Vec<&PlanStep> = doc
+        .steps
+        .iter()
+        .filter(|s| is_mine(s) && state_of(s, derived) != "done")
+        .collect();
+    let mut near: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for m in &open_mine {
+        near.extend(m.depends_on.iter().map(String::as_str));
+    }
+    for s in &doc.steps {
+        if s.depends_on
+            .iter()
+            .any(|d| open_mine.iter().any(|m| &m.id == d))
+        {
+            near.insert(s.id.as_str());
+        }
+    }
+    let shown = |s: &PlanStep, indent: &str| -> Option<BodyLine> {
+        let rank = step_rank(s, derived, &group_of, me_id);
+        if is_mine(s) && state_of(s, derived) != "done" {
+            let group = non_empty(&s.group_id).and_then(|g| group_of.get(g).copied());
+            Some(BodyLine::cut(
+                step_line(s, derived, group, me_id, indent),
+                rank,
+            ))
+        } else if is_mine(s) || near.contains(s.id.as_str()) {
+            Some(BodyLine::cut(
+                short_step_line(s, derived, &group_of, me_id, indent),
+                rank,
+            ))
+        } else {
+            None
+        }
+    };
+    let linked = linked_of(plan);
+    for g in &doc.groups {
+        let state = derived.get(&g.id).map_or("ready", |n| n.derived.as_str());
+        let mut head = group_head(g, state, &linked, me_id);
+        let steps: Vec<&PlanStep> = doc
+            .steps
+            .iter()
+            .filter(|s| s.group_id.as_deref() == Some(g.id.as_str()))
+            .collect();
+        if !steps.is_empty() {
+            head.push(format!(
+                "단계 {}개({})",
+                steps.len(),
+                state_counts(&steps, derived)
+            ));
+        }
+        let children: Vec<BodyLine> = steps.iter().filter_map(|s| shown(s, "  ")).collect();
+        lines.push(BodyLine::cut(
+            head.join(" — "),
+            group_rank(state, &children),
+        ));
+        lines.extend(children);
+    }
+    let loose: Vec<&PlanStep> = doc
+        .steps
+        .iter()
+        .filter(|s| s.group_id.as_deref().is_none_or(str::is_empty))
+        .collect();
+    let children: Vec<BodyLine> = loose.iter().filter_map(|s| shown(s, "")).collect();
+    let rest: Vec<&PlanStep> = loose
+        .iter()
+        .copied()
+        .filter(|s| !is_mine(s) && !near.contains(s.id.as_str()))
+        .collect();
+    lines.extend(children);
+    if !rest.is_empty() {
+        lines.push(BodyLine::cut(
+            format!(
+                "· 그룹 밖 단계 {}개({})",
+                rest.len(),
+                state_counts(&rest, derived)
+            ),
+            1,
+        ));
+    }
     lines
 }
 
