@@ -5,10 +5,13 @@
 //! - 메모: [`super::note::answer`] 의 읽기(본문 없이) — 그 계정 자신의 메모만, 볼 수 없는 채널은 `forbidden`.
 //! - 계획판: [`super::plan_read::answer`] — 같은 채널 가시성 검사.
 //!
-//! 둘 중 하나라도 거절(`not_found`·`not_root`·`forbidden`·`agents_only` 등)이면 문서 없이 그 거절을 그대로 돌려준다.
+//! - 사람 말(TC3): [`super::tools::message_read`] 두 번 — 작성자 사람·글 kind user, 그리고 meta.kind ask·delegation(카드 답·위임 원점).
+//!   같은 채널 가시성 검사이고, 같은 스레드 안만 읽는다(위쪽 사슬은 링크만).
+//!
+//! 하나라도 거절(`not_found`·`not_root`·`forbidden`·`agents_only` 등)이면 문서 없이 그 거절을 그대로 돌려준다.
 //! 답 모양: `{doc, layers:[{name, chars}]}` — `chars` 는 UTF-16 길이(프롬프트 예산 단위).
 use crate::auth::Account;
-use crate::core::turn_context_doc::{thread_note_layer, thread_plan_layer};
+use crate::core::turn_context_doc::{human_words_lines, thread_note_layer, thread_plan_layer};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -30,8 +33,21 @@ fn inner(result: String) -> Result<Value, String> {
     }
 }
 
-/// 층 읽기 결과 두 개로 답을 짓는다(순수 — 시험용으로 따로 둔다).
-pub fn compose(note_result: String, plan_result: String, me_id: &str) -> String {
+/// 사람 말 층 읽기 한 쪽의 쪽 수 상한 — 쪽마다 [`HUMAN_PAGE`] 줄(러너 `human_words_pin::read_rows` 와 같다).
+pub const HUMAN_PAGES: usize = 10;
+pub const HUMAN_PAGE: i64 = 500;
+
+/// 층 읽기 결과로 답을 짓는다(순수 — 시험용으로 따로 둔다). `human` 은 사람 말 두 읽기의 행(거절이면 `Err(원래 결과)`).
+pub fn compose(
+    human: Result<(Vec<Value>, Vec<Value>), String>,
+    note_result: String,
+    plan_result: String,
+    me_id: &str,
+) -> String {
+    let (human_rows, card_rows) = match human {
+        Ok(v) => v,
+        Err(refused) => return refused,
+    };
     let note = match inner(note_result) {
         Ok(v) => v,
         Err(refused) => return refused,
@@ -42,6 +58,9 @@ pub fn compose(note_result: String, plan_result: String, me_id: &str) -> String 
     };
     let mut layers = Vec::new();
     let mut blocks = Vec::new();
+    if let Some(l) = human_words_lines(&human_rows, &card_rows) {
+        blocks.push(("human-words", l.join("\n")));
+    }
     let note_v = note.get("note").filter(|n| n.is_object());
     if let Some(l) = note_v.and_then(thread_note_layer) {
         blocks.push(("thread-note", l.join("\n")));
@@ -86,7 +105,76 @@ pub async fn answer(
     // 메모 읽기를 먼저 — 사람 계정·없는 글·볼 수 없는 채널 거절이 여기서 난다.
     let note = super::note::answer(read, note_write, me, &only_root).await?;
     let plan = super::plan_read::answer(read, me, &only_root).await?;
-    Some(compose(note, plan, &me.id))
+    let human = human_rows(read, me, &root).await?;
+    Some(compose(human, note, plan, &me.id))
+}
+
+/// 스레드 머리의 채널 — 메모 읽기가 이미 볼 수 있는 머리인지 봤다. 없으면 `None`(DB 오류도 → TS 와 같은 길).
+async fn channel_of(read: &PgPool, root: &str) -> Option<String> {
+    sqlx::query_scalar::<_, String>(
+        "select channel_id::text from message where id = $1::uuid and deleted_at is null",
+    )
+    .bind(root)
+    .fetch_optional(read)
+    .await
+    .ok()?
+}
+
+/// `message.read` 를 since 커서로 [`HUMAN_PAGES`] 쪽까지 — 오래된 것부터 온다. 거절이면 `Err(원래 결과)`.
+async fn read_rows(
+    read: &PgPool,
+    me: &Account,
+    base: &Value,
+) -> Option<Result<Vec<Value>, String>> {
+    let mut rows: Vec<Value> = Vec::new();
+    let mut since = 0i64;
+    for _ in 0..HUMAN_PAGES {
+        let mut args = base.clone();
+        args["since"] = json!(since);
+        args["limit"] = json!(HUMAN_PAGE);
+        let out = super::tools::message_read(read, me, &args).await?;
+        let page = match inner(out) {
+            Ok(v) => v,
+            Err(refused) => return Some(Err(refused)),
+        };
+        let Some(msgs) = page.get("messages").and_then(Value::as_array) else {
+            return Some(Ok(rows));
+        };
+        let n = msgs.len();
+        if let Some(last) = msgs
+            .last()
+            .and_then(|m| m.get("seq"))
+            .and_then(Value::as_i64)
+        {
+            since = last;
+        }
+        rows.extend(msgs.iter().cloned());
+        if (n as i64) < HUMAN_PAGE {
+            break;
+        }
+    }
+    Some(Ok(rows))
+}
+
+/// 사람 말 층의 두 읽기 — 사람 글(작성자 사람·kind user), 카드·위임(meta.kind ask·delegation).
+async fn human_rows(
+    read: &PgPool,
+    me: &Account,
+    root: &str,
+) -> Option<Result<(Vec<Value>, Vec<Value>), String>> {
+    let channel = channel_of(read, root).await?;
+    let human = json!({"channelId": channel, "threadRootId": root, "authorKind": "human", "kinds": ["user"]});
+    let cards =
+        json!({"channelId": channel, "threadRootId": root, "metaKinds": ["ask", "delegation"]});
+    let h = match read_rows(read, me, &human).await? {
+        Ok(r) => r,
+        Err(e) => return Some(Err(e)),
+    };
+    let c = match read_rows(read, me, &cards).await? {
+        Ok(r) => r,
+        Err(e) => return Some(Err(e)),
+    };
+    Some(Ok((h, c)))
 }
 
 #[cfg(test)]
@@ -100,16 +188,34 @@ mod tests {
     #[test]
     fn refusal_passes_through_without_doc() {
         let refused = super::super::tools::err("forbidden", "not a member of this channel");
-        let out = compose(refused.clone(), ok(json!({"plan": null})), "me");
+        let out = compose(
+            Ok((vec![], vec![])),
+            refused.clone(),
+            ok(json!({"plan": null})),
+            "me",
+        );
         assert_eq!(out, refused);
         assert!(!out.contains("\"doc\""));
-        let out = compose(ok(json!({"note": null})), refused.clone(), "me");
+        let out = compose(
+            Ok((vec![], vec![])),
+            ok(json!({"note": null})),
+            refused.clone(),
+            "me",
+        );
+        assert_eq!(out, refused);
+        let out = compose(
+            Err(refused.clone()),
+            ok(json!({"note": null})),
+            ok(json!({"plan": null})),
+            "me",
+        );
         assert_eq!(out, refused);
     }
 
     #[test]
     fn layers_report_sizes() {
         let out = compose(
+            Ok((vec![], vec![])),
             ok(json!({"note": {"body": "판단", "updatedAt": "2026-12-01T00:00:00.000Z"}})),
             ok(json!({"plan": null})),
             "me",
@@ -120,5 +226,23 @@ mod tests {
         assert_eq!(v["layers"][0]["name"], "thread-note");
         assert_eq!(v["layers"][0]["chars"], doc.encode_utf16().count());
         assert_eq!(v["layers"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn human_words_layer_comes_first() {
+        let human = vec![
+            json!({"id": "00000000-0000-4000-8000-000000000001", "seq": 3, "kind": "user",
+            "authorId": "00000000-0000-4000-8000-0000000000bb", "createdAt": "2026-12-01T00:00:00.000Z", "body": "진행해"}),
+        ];
+        let out = compose(
+            Ok((human, vec![])),
+            ok(json!({"note": {"body": "판단", "updatedAt": "2026-12-01T00:00:00.000Z"}})),
+            ok(json!({"plan": null})),
+            "me",
+        );
+        let v = inner(out).unwrap();
+        assert_eq!(v["layers"][0]["name"], "human-words");
+        assert_eq!(v["layers"][1]["name"], "thread-note");
+        assert!(v["doc"].as_str().unwrap().starts_with("<human-words>"));
     }
 }

@@ -1,6 +1,7 @@
 //! TC12a 그림자 대조 — 서버 턴 맥락 문서(`harkroom-server` `core::turn_context_doc`)가 러너 층 함수와 같은 글자를 내는지,
 //! 두 크레이트가 같은 골든(`crates/fixtures/turn-context-doc/cases.json`)을 대조한다. 이쪽이 정본(러너가 지금 싣는 글)이다.
 //! 골든을 다시 뜰 때만 `TURN_CONTEXT_DOC_BLESS=1` 로 돌린다.
+use harkroom_runner::human_words_pin::human_words_lines;
 use harkroom_runner::mcp::ThreadNote;
 use harkroom_runner::thread_note_pin::thread_note_lines;
 use harkroom_runner::thread_plan_pin::{ThreadPlanSnapshot, thread_plan_lines};
@@ -28,6 +29,15 @@ fn note_of(n: &Value) -> Option<ThreadNote> {
 fn runner_doc(c: &Value) -> String {
     let me = c["me"].as_str().unwrap();
     let mut blocks = Vec::new();
+    let rows = |k: &str| {
+        c.get(k)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    if let Some(l) = human_words_lines(&rows("humanRows"), &rows("cardRows")) {
+        blocks.push(l.join("\n"));
+    }
     if let Some(n) = c.get("note").and_then(note_of) {
         blocks.push(thread_note_lines(&n, false).join("\n"));
     }

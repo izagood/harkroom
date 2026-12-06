@@ -11,8 +11,15 @@ fn server_doc_matches_runner_golden() {
         let me = c["me"].as_str().unwrap();
         let note = c.get("note").filter(|v| !v.is_null());
         let plan = c.get("plan").filter(|v| !v.is_null());
+        let rows = |k: &str| {
+            c.get(k)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let (h, k) = (rows("humanRows"), rows("cardRows"));
         assert_eq!(
-            turn_context_doc(note, plan, me),
+            turn_context_doc(Some((&h, &k)), note, plan, me),
             c["expected"].as_str().unwrap(),
             "case {}",
             c["name"]
@@ -25,5 +32,6 @@ fn malformed_layers_are_skipped() {
     let me = "me";
     assert_eq!(thread_note_layer(&serde_json::json!({"body": 1})), None);
     assert_eq!(thread_plan_layer(&serde_json::json!({"doc": {}}), me), None);
-    assert_eq!(turn_context_doc(None, None, me), "");
+    assert_eq!(turn_context_doc(None, None, None, me), "");
+    assert_eq!(human_words_lines(&[], &[]), None);
 }

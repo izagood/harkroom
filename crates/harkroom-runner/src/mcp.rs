@@ -478,6 +478,11 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
         Ok(v)
     }
 
+    /// `message.read` 인자 그대로(거르기 칸 포함) — 사람 말 층(s31 TC3)의 로컬 조립 읽기.
+    pub fn read_messages(&self, args: Value) -> Result<Vec<Value>, HarkroomError> {
+        Self::messages_of("message.read", self.call("message.read", args)?)
+    }
+
     /// `message.read`(스레드).
     pub fn read_thread(
         &self,

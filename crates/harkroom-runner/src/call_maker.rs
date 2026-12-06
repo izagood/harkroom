@@ -583,6 +583,10 @@ where
             p.read_context = Some(Box::new(move |root| {
                 mcp.read_turn_context(root).map_err(|e| e.to_string())
             }));
+            // 사람 말 층의 로컬 조립 읽기(s31 TC3) — 서버 문서에 그 층이 없을 때만 쓴다.
+            p.read_messages = Some(Box::new(move |args| {
+                mcp.read_messages(args.clone()).map_err(|e| e.to_string())
+            }));
             // 승인된 스킬(정본 `syncSkills(..., { dropToolGrants: Boolean(deps.providerEnv) })`) — lane 턴은 도구를 여는
             // frontmatter 를 가진 스킬을 깔지 않는다.
             let rest = clients.rest();

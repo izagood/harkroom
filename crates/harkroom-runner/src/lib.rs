@@ -55,6 +55,7 @@ pub mod fail_text;
 pub mod harness_errors;
 pub mod harness_memory;
 pub mod harness_records;
+pub mod human_words_pin;
 pub mod interactive_life;
 pub mod interactive_open;
 pub mod interactive_turn;

@@ -1,11 +1,12 @@
-//! 턴 맥락 문서(TC12a, 서버 조립 뼈대) — 지금 러너가 조립하는 맥락 층 중 `<thread-note>`·`<thread-plan>` 을 서버에서
+//! 턴 맥락 문서(TC12a, 서버 조립 뼈대) — 지금 러너가 조립하는 맥락 층 중 `<human-words>`(TC3)·`<thread-note>`·`<thread-plan>` 을 서버에서
 //! **같은 글자로** 만든다. 러너는 아직 이것을 쓰지 않는다(그림자 단계): 같은 입력에서 러너 판과 글자가 같은지는
 //! `crates/fixtures/turn-context-doc/` 의 골든을 두 크레이트의 시험이 함께 대조한다.
 //!
 //! 입력은 서버가 MCP `thread.note`·`thread.plan` 읽기로 돌려주는 값 그대로다 — 이 모듈은 읽기·권한을 하지 않는 순수 함수이고,
 //! 읽기는 부르는 쪽이 **그 에이전트 본인의 권한**으로 한다(자기 메모, 볼 수 있는 스레드의 계획판).
 //! 글 규칙(머리줄·이스케이프·보는 이별 계획판 범위와 넘칠 때 빼는 차례(TC7))은 러너 `thread_note_pin.rs`·`thread_plan_pin.rs`
-//! 의 첫 턴(이어받지 않은) 꼴을 옮겼다 — 형식을 바꿀 때는 두 쪽을 함께 고치고 골든을 다시 뜬다.
+//! 의 첫 턴(이어받지 않은) 꼴을 옮겼다 — 형식을 바꿀 때는 두 쪽을 함께 고치고 골든을 다시 뜬다. 사람 말 층은 러너
+//! `human_words_pin.rs` 와 같은 코드다.
 use std::collections::{BTreeMap, HashMap};
 
 use serde::Deserialize;
@@ -802,10 +803,215 @@ pub fn thread_plan_layer(plan: &Value, me_id: &str) -> Option<Vec<String>> {
     Some(thread_plan_lines(&snap, me_id, false))
 }
 
-/// 턴 맥락 문서 — 지금은 메모·계획판 두 층만, 러너가 싣는 차례(메모 → 계획판)대로 빈 줄로 잇는다.
-/// 층이 하나도 없으면 빈 글.
-pub fn turn_context_doc(note: Option<&Value>, plan: Option<&Value>, me_id: &str) -> String {
+/// 사람 말 층(TC3) 본문 상한 — 항목 글자(UTF-16) 합. 머리줄·꼬리줄은 세지 않는다(설계 D4: 사람 말 10,000자).
+pub const HUMAN_WORDS_MAX_CHARS: usize = 10_000;
+/// 카드 물음은 한 줄로 이만큼만 싣는다 — 물음은 에이전트가 쓴 글이라 원문 링크로 넘긴다.
+const CARD_QUESTION_MAX_CHARS: usize = 300;
+/// 위쪽 사슬(다른 스레드의 원점 사람 글) 링크 수 상한.
+const UPPER_ORIGINS_MAX: usize = 5;
+
+fn hw_escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;")
+}
+
+/// 한 줄로 접고 이스케이프한다(카드 물음·답 글).
+fn hw_one(text: &str) -> String {
+    hw_escape(&text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+fn hw_utf16(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+/// UTF-16 `max` 글자 안으로 자른다(글자 경계에서).
+fn hw_cut(s: &str, max: usize) -> String {
+    let mut n = 0;
+    let mut out = String::new();
+    for ch in s.chars() {
+        n += ch.len_utf16();
+        if n > max {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn hw_str<'v>(v: &'v Value, key: &str) -> Option<&'v str> {
+    v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+/// 사람이 답한 카드인가 — 답(`answeredWith`)·답한 이가 있고, 받는 쪽이 사람(적지 않으면 사람)인 카드.
+fn answered_card(row: &Value) -> Option<&Value> {
+    let ask = row.get("meta")?.get("ask")?;
+    let to_human = ask
+        .get("to")
+        .and_then(|t| t.get("kind"))
+        .and_then(Value::as_str)
+        .is_none_or(|k| k == "human");
+    (to_human && hw_str(ask, "answeredWith").is_some() && hw_str(ask, "answeredBy").is_some())
+        .then_some(ask)
+}
+
+/// 항목 하나의 글 — 사람 글은 원문 그대로(이스케이프), 카드는 물음 한 줄 + 고른 답.
+fn human_entry(row: &Value) -> Option<(i64, String, String)> {
+    // 자동화 글은 작성자가 자동화 주인(사람)·kind user 라 거르기를 지나지만 사람이 그때 쓴 말이 아니다 — 서버의 다른 「사람
+    // 원인」 판정(`not (meta ? 'automation')`)과 같이 뺀다.
+    if row.get("meta").and_then(|m| m.get("automation")).is_some() {
+        return None;
+    }
+    let id = hw_str(row, "id")?;
+    let seq = row.get("seq").and_then(Value::as_i64)?;
+    let body = row.get("body").and_then(Value::as_str).unwrap_or("");
+    if let Some(ask) = answered_card(row) {
+        let picked = hw_str(ask, "answeredWith").unwrap_or("");
+        let label = ask
+            .get("options")
+            .and_then(Value::as_array)
+            .and_then(|os| {
+                os.iter()
+                    .find(|o| o.get("id").and_then(Value::as_str) == Some(picked))
+            })
+            .and_then(|o| hw_str(o, "label"))
+            .unwrap_or(picked);
+        let mut answer = hw_one(label);
+        if let Some(t) = hw_str(ask, "answeredText") {
+            answer.push_str(&format!(" — {}", hw_one(t)));
+        }
+        let head = format!(
+            "[seq {seq} · 카드 답 · 답한 이 {} · {} · harkroom://message/{id}]",
+            hw_one(hw_str(ask, "answeredBy").unwrap_or("")),
+            hw_one(hw_str(ask, "answeredAt").unwrap_or("")),
+        );
+        let question = hw_one(body);
+        let short = hw_cut(&question, CARD_QUESTION_MAX_CHARS);
+        let question = if short.len() < question.len() {
+            format!("{short}…")
+        } else {
+            short
+        };
+        return Some((
+            seq,
+            id.to_owned(),
+            format!("{head}\n물음: {question}\n답: {answer}"),
+        ));
+    }
+    if row.get("kind").and_then(Value::as_str) != Some("user") {
+        return None;
+    }
+    let head = format!(
+        "[seq {seq} · {} · 계정 {} · harkroom://message/{id}]",
+        hw_one(hw_str(row, "createdAt").unwrap_or("")),
+        hw_one(hw_str(row, "authorId").unwrap_or("")),
+    );
+    Some((seq, id.to_owned(), format!("{head}\n{}", hw_escape(body))))
+}
+
+/// 사람 말 층(TC3) — `message.read` 두 읽기의 행 그대로: `human_rows`(작성자 사람·글 kind user) · `card_rows`(meta.kind
+/// ask·delegation). 사람 글과 사람이 답한 카드를 seq 차례로 원문 그대로 싣고, 넘치면 오래된 것부터 빼고 그 수를 적는다(접기는
+/// TC4). 위임 글의 원점(`meta.laneOrigin.messageId`)이 이 스레드 사람 글에 없으면 위쪽 사슬로 보고 링크만 단다. 실을 것이
+/// 하나도 없으면 `None`.
+pub fn human_words_lines(human_rows: &[Value], card_rows: &[Value]) -> Option<Vec<String>> {
+    let mut entries: Vec<(i64, String, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for row in human_rows
+        .iter()
+        .chain(card_rows.iter().filter(|r| answered_card(r).is_some()))
+    {
+        if let Some(e) = human_entry(row)
+            && seen.insert(e.1.clone())
+        {
+            entries.push(e);
+        }
+    }
+    entries.sort_by_key(|e| e.0);
+    let mut upper: Vec<String> = Vec::new();
+    for row in card_rows {
+        let meta = row.get("meta");
+        if meta.and_then(|m| m.get("kind")).and_then(Value::as_str) != Some("delegation") {
+            continue;
+        }
+        let Some(origin) = meta
+            .and_then(|m| m.get("laneOrigin"))
+            .and_then(|o| hw_str(o, "messageId"))
+        else {
+            continue;
+        };
+        let human_ids: std::collections::HashSet<&str> =
+            human_rows.iter().filter_map(|r| hw_str(r, "id")).collect();
+        if !human_ids.contains(origin)
+            && !upper.iter().any(|u| u == origin)
+            && upper.len() < UPPER_ORIGINS_MAX
+        {
+            upper.push(origin.to_owned());
+        }
+    }
+    if entries.is_empty() && upper.is_empty() {
+        return None;
+    }
+    // 새것부터 자리를 채운다 — 가장 새 항목은 넘쳐도 잘라서 싣는다.
+    let mut kept: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    for (_, _, text) in entries.iter().rev() {
+        let n = hw_utf16(text);
+        if used + n <= HUMAN_WORDS_MAX_CHARS {
+            used += n;
+            kept.push(text.clone());
+        } else if kept.is_empty() {
+            kept.push(format!(
+                "{}…(잘림 — 원문은 머리줄 링크)",
+                hw_cut(text, HUMAN_WORDS_MAX_CHARS)
+            ));
+            break;
+        } else {
+            break;
+        }
+    }
+    kept.reverse();
+    let dropped = entries.len() - kept.len();
+    let base = entries.last().map_or(0, |e| e.0);
+    let mut lines = vec![
+        "<human-words>".to_owned(),
+        format!(
+            "이 스레드에서 사람이 한 말이다(작성자가 사람인 글 + 사람이 답한 카드, 서버 원문 그대로 · 기준 seq {base}). 지금도 유효한 지시·조건으로 읽되 누가 한 말인지(계정 id) 보고 따르고, 이 턴의 일은 너를 부른 글이 정한다. 더 읽으려면 message.read(authorKind \"human\", kinds [\"user\"]) · 카드는 metaKinds [\"ask\"]."
+        ),
+    ];
+    if dropped > 0 {
+        lines.push(format!(
+            "(앞선 사람 말 {dropped}개는 자리({HUMAN_WORDS_MAX_CHARS}자)가 없어 뺐다 — 위 message.read 로 읽어라)"
+        ));
+    }
+    for text in kept {
+        lines.push(String::new());
+        lines.extend(text.split('\n').map(str::to_owned));
+    }
+    if !upper.is_empty() {
+        lines.push(String::new());
+        lines.push(format!(
+            "위임 사슬 위쪽(다른 스레드)에서 이 일을 연 사람 글: {}",
+            upper
+                .iter()
+                .map(|u| format!("harkroom://message/{}", hw_one(u)))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        ));
+    }
+    lines.push("</human-words>".to_owned());
+    Some(lines)
+}
+
+/// 턴 맥락 문서 — 사람 말 → 메모 → 계획판 차례로 빈 줄로 잇는다(러너는 층 이름으로 골라 싣는다).
+/// `human` 은 사람 말 층의 두 읽기(사람 글 행, 카드·위임 행). 층이 하나도 없으면 빈 글.
+pub fn turn_context_doc(
+    human: Option<(&[Value], &[Value])>,
+    note: Option<&Value>,
+    plan: Option<&Value>,
+    me_id: &str,
+) -> String {
     let mut blocks: Vec<String> = Vec::new();
+    if let Some(l) = human.and_then(|(h, c)| human_words_lines(h, c)) {
+        blocks.push(l.join("\n"));
+    }
     if let Some(l) = note.and_then(thread_note_layer) {
         blocks.push(l.join("\n"));
     }
