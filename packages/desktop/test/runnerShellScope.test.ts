@@ -274,7 +274,7 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
     // 1. 프로그램은 `sidecar_path(OPERATOR_SIDECAR_NAME)` 이 고정한다 — 상수다.
     expect(spawnDaemon).toContain('crate::sidecar_path(OPERATOR_SIDECAR_NAME)?');
     // 2. 그 이름은 리터럴이다.
-    expect(daemonRs).toContain('pub const OPERATOR_SIDECAR_NAME: &str = "harkroom-operator-rs"');
+    expect(daemonRs).toContain('pub const OPERATOR_SIDECAR_NAME: &str = "harkroom-operator"');
     // 3. **`spawn_daemon` 의 파라미터에 웹뷰가 닿는 값이 없다** — `AppHandle` 과
     //    Rust 가 만든 `EndpointPaths` 뿐이다. 문자열 경로를 받는 자리가 생기면 여기서 멈춘다.
     const sig = daemonRs.match(/fn spawn_daemon\(([\s\S]*?)\)\s*->/);
@@ -331,9 +331,9 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
   });
 
   it('사이드카 이름이 고정 리터럴이다', () => {
-    expect(daemonRs).toContain('pub const OPERATOR_SIDECAR_NAME: &str = "harkroom-operator-rs"');
+    expect(daemonRs).toContain('pub const OPERATOR_SIDECAR_NAME: &str = "harkroom-operator"');
     // 옛 Node 이름은 회수(G2)용으로만 남는다 — 번들에 싣지 않는다(`daemonSidecar.test.ts`).
-    expect(daemonRs).toContain('pub const LEGACY_NODE_OPERATOR_SIDECAR_NAME: &str = "harkroom-operator"');
+    expect(daemonRs).toContain('pub const LEGACY_OPERATOR_SIDECAR_NAME: &str = "harkroom-operator-rs"');
     // Node 러너는 번들에 없다 — 앱은 러너 프로그램을 오퍼레이터에 넘기지 않는다(오퍼레이터가 자기 옆의 Rust 러너를 찾는다).
     expect(mainRs).not.toContain('RUNNER_SIDECAR_NAME');
     expect(daemonRs).not.toContain('RUNNER_SIDECAR_FOR_OPERATOR');

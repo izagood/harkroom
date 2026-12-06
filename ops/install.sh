@@ -211,7 +211,7 @@ check_archive() { # check_archive <tarball> <top dir>
 install_unit() { # install_unit <template>
   [ "$NO_UNIT" -eq 0 ] || return 0
   mkdir -p "$UNIT_DIR" "$ENV_DIR"
-  sed -e "s|@BIN@|$PREFIX/bin/harkroom-operator-rs|g" -e "s|@RUNNER@|$PREFIX/bin/harkroom-runner-rs|g" \
+  sed -e "s|@BIN@|$PREFIX/bin/harkroom-operator|g" -e "s|@RUNNER@|$PREFIX/bin/harkroom-runner|g" \
     "$1" > "$UNIT_DIR/$UNIT_NAME.tmp.$$"
   mv -f "$UNIT_DIR/$UNIT_NAME.tmp.$$" "$UNIT_DIR/$UNIT_NAME"
   say "systemd user unit: $UNIT_DIR/$UNIT_NAME"
@@ -253,12 +253,12 @@ do_install() {
   mkdir "$TMP/x"
   tar -xzf "$TMP/$asset" -C "$TMP/x" --no-same-owner
   src="$TMP/x/$top"
-  for b in harkroom-operator-rs harkroom-runner-rs; do
+  for b in harkroom-operator harkroom-runner; do
     [ -f "$src/bin/$b" ] || die "the archive is missing bin/$b"
   done
 
   mkdir -p "$PREFIX/bin" "$PREFIX/share" "$BIN_DIR"
-  for b in harkroom-operator-rs harkroom-runner-rs; do
+  for b in harkroom-operator harkroom-runner; do
     # Copy next to the target and rename over it: a running operator keeps its old file, the next start
     # gets the new one.
     cp "$src/bin/$b" "$PREFIX/bin/.$b.new.$$"
@@ -266,7 +266,7 @@ do_install() {
     mv -f "$PREFIX/bin/.$b.new.$$" "$PREFIX/bin/$b"
   done
   # The runner stays next to the operator (the operator looks for it there); only the operator is linked.
-  ln -sfn "$PREFIX/bin/harkroom-operator-rs" "$BIN_DIR/harkroom-operator"
+  ln -sfn "$PREFIX/bin/harkroom-operator" "$BIN_DIR/harkroom-operator"
   for f in "operator@.service.template" LICENSE README.md; do
     [ ! -f "$src/share/$f" ] || cp "$src/share/$f" "$PREFIX/share/$f"
   done
@@ -275,6 +275,9 @@ do_install() {
 
   if [ -f "$src/share/operator@.service.template" ]; then
     install_unit "$src/share/operator@.service.template"
+    # Before v0.5.358 the binaries were named harkroom-operator-rs / harkroom-runner-rs. The unit now points at the
+    # new names, so the old files are only leftovers (a running operator keeps its open file until it restarts).
+    [ "$NO_UNIT" -ne 0 ] || rm -f "$PREFIX/bin/harkroom-operator-rs" "$PREFIX/bin/harkroom-runner-rs"
   elif [ "$NO_UNIT" -eq 0 ]; then
     warn "the archive has no systemd unit template — no unit was written"
   fi
@@ -340,9 +343,11 @@ do_uninstall() {
   if have systemctl; then systemctl --user daemon-reload >/dev/null 2>&1 || true; fi
   # Only remove the link if it points at this prefix.
   if [ -L "$BIN_DIR/harkroom-operator" ] \
-    && [ "$(readlink "$BIN_DIR/harkroom-operator")" = "$PREFIX/bin/harkroom-operator-rs" ]; then
+    && [ "$(readlink "$BIN_DIR/harkroom-operator")" = "$PREFIX/bin/harkroom-operator" ]; then
     rm -f "$BIN_DIR/harkroom-operator"
   fi
+  rm -f "$PREFIX/bin/harkroom-operator" "$PREFIX/bin/harkroom-runner"
+  # Names from before v0.5.358.
   rm -f "$PREFIX/bin/harkroom-operator-rs" "$PREFIX/bin/harkroom-runner-rs"
   for f in "share/operator@.service.template" share/LICENSE share/README.md VERSION; do rm -f "$PREFIX/$f"; done
   for d in "$PREFIX/bin" "$PREFIX/share" "$PREFIX"; do rmdir "$d" 2>/dev/null || true; done

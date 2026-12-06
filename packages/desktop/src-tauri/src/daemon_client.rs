@@ -58,17 +58,19 @@ use serde_json::{json, Value};
 /// 오퍼레이터 사이드카의 이름 — Rust 오퍼레이터(`crates/harkroom-operator` 의 `harkroom-operator`)다.
 /// **`tauri.conf.json` 의 `bundle.externalBin` 항목과 같아야 한다** — 이름이 갈리면 번들에서 못 찾는다.
 /// 앱이 띄우는 오퍼레이터는 이것 하나다(P2 — Node 오퍼레이터와 구현 스위치 `HARKROOM_OPERATOR_IMPL` 를 걷었다).
-pub const OPERATOR_SIDECAR_NAME: &str = "harkroom-operator-rs";
+pub const OPERATOR_SIDECAR_NAME: &str = "harkroom-operator";
 
-/// 옛 Node 오퍼레이터 사이드카의 이름. **번들에 싣지 않고 띄우지도 않는다**(P2). 앱을 새 판으로 올린 직후, 옛 판이 띄워 둔
-/// Node 오퍼레이터가 소켓을 쥐고 남아 있으면 그것이 「내 번들의 옛 구현」인지 알아보고 내리는 데만 쓴다(`ensure_at` 의 G2·
-/// 기동 때 `retire_operators_at`). 같은 설치 경로(`/Applications/Harkroom.app/Contents/MacOS/…`)라 판을 올려도 경로가 같다.
-pub const LEGACY_NODE_OPERATOR_SIDECAR_NAME: &str = "harkroom-operator";
+/// 옛 판 오퍼레이터 사이드카의 이름 — Rust 오퍼레이터가 TS 판과 갈리려고 `-rs` 를 달고 있던 때(~v0.5.357)의 이름이다.
+/// **번들에 싣지 않고 띄우지도 않는다.** 앱을 새 판으로 올린 직후, 옛 판이 띄워 둔 오퍼레이터가 소켓을 쥐고 남아 있으면
+/// 그것이 「내 번들의 옛 이름」인지 알아보고 내리는 데만 쓴다(`ensure_at` 의 G2·기동 때 `retire_operators_at`). 이것이 없으면
+/// 기록의 `entryPath` 가 지금 이름과 달라 「다른 빌드」로 읽히고, 띄운 새 오퍼레이터는 점유로 물러나 앱이 오퍼레이터를 못 쓴다.
+/// (그보다 옛 Node 오퍼레이터는 지금 이름과 같은 `harkroom-operator` 였다 — 같은 자리로 읽혀 판 비교(`should_retire_daemon`)로 내린다.)
+pub const LEGACY_OPERATOR_SIDECAR_NAME: &str = "harkroom-operator-rs";
 
-/// **내 번들**의 오퍼레이터 실행 파일 자리 — 지금 판(Rust)과 옛 판(Node). 회수는 기록의 `entryPath` 가 이 중 하나일 때만 한다
+/// **내 번들**의 오퍼레이터 실행 파일 자리 — 지금 이름과 옛 이름(`-rs`). 회수는 기록의 `entryPath` 가 이 중 하나일 때만 한다
 /// (G2·#2254 security L1) — 같은 HOME 의 dev·시험 빌드가 릴리스 앱의 오퍼레이터를 내리지 않게 한다.
 pub fn my_bundle_operators() -> Vec<PathBuf> {
-    [OPERATOR_SIDECAR_NAME, LEGACY_NODE_OPERATOR_SIDECAR_NAME]
+    [OPERATOR_SIDECAR_NAME, LEGACY_OPERATOR_SIDECAR_NAME]
         .iter()
         .filter_map(|n| crate::sidecar_path(n).ok())
         .collect()
@@ -1115,8 +1117,8 @@ pub fn ensure_daemon(
     // **내 빌드의 daemon 실행 파일.** 소켓을 쥔 daemon 이 이것과 다른 것이면 안 붙는다
     // (`same_entry_path` 주석: 소켓이 워크트리를 가로질러 공유된다).
     let my_entry = crate::sidecar_path(OPERATOR_SIDECAR_NAME)?;
-    // 내 번들의 옛 구현(Node) 사이드카 자리(G2) — 소켓을 쥔 것이 이것이면 옛 판이 띄워 둔 것이라 내리고 띄운다.
-    let my_other = crate::sidecar_path(LEGACY_NODE_OPERATOR_SIDECAR_NAME)?;
+    // 내 번들의 옛 이름(`-rs`) 사이드카 자리(G2) — 소켓을 쥔 것이 이것이면 옛 판이 띄워 둔 것이라 내리고 띄운다.
+    let my_other = crate::sidecar_path(LEGACY_OPERATOR_SIDECAR_NAME)?;
     let launch_app = app.clone();
     let launch_paths = paths.clone();
     let launch_target = target.clone();
@@ -2123,7 +2125,7 @@ struct RustServeArgs<'a> {
     app_data_root: &'a Path,
 }
 
-/// Rust 오퍼레이터(`harkroom-operator-rs serve`)를 띄울 `Command` (S2 A4②).
+/// Rust 오퍼레이터(`harkroom-operator serve`)를 띄울 `Command` (S2 A4②).
 ///
 /// Node 판과 다른 점: 소켓·토큰·pid 경로를 넘기지 않는다 — Rust 판은 `--base-url` 로 뿌리를 스스로 정하고 그 아래
 /// `operator/operator-v1.*` 를 쓴다. 그 자리는 앱의 `endpoint_paths(&target.root)` 와 같다(같은 색인·같은 해시).
@@ -3298,12 +3300,12 @@ target/release/bundle/macos/Harkroom.app/Contents/MacOS/harkroom-desktop";
     // `#513` — daemon 이 `node` 를 못 찾은 사유가 화면에 온다
     // -----------------------------------------------------------------------
 
-    /// P2 — 앱이 싣고 띄우는 오퍼레이터는 Rust 하나다. 옛 Node 이름은 회수용으로만 남는다(두 이름이 갈려야 G2 가 산다).
+    /// 앱이 싣고 띄우는 오퍼레이터는 하나다. 옛 `-rs` 이름은 회수용으로만 남는다(두 이름이 갈려야 G2 가 산다).
     #[test]
-    fn 오퍼레이터는_rust_하나이고_옛_node_이름은_회수용이다() {
-        assert_eq!(OPERATOR_SIDECAR_NAME, "harkroom-operator-rs");
-        assert_eq!(LEGACY_NODE_OPERATOR_SIDECAR_NAME, "harkroom-operator");
-        assert_ne!(OPERATOR_SIDECAR_NAME, LEGACY_NODE_OPERATOR_SIDECAR_NAME);
+    fn 오퍼레이터는_하나이고_옛_rs_이름은_회수용이다() {
+        assert_eq!(OPERATOR_SIDECAR_NAME, "harkroom-operator");
+        assert_eq!(LEGACY_OPERATOR_SIDECAR_NAME, "harkroom-operator-rs");
+        assert_ne!(OPERATOR_SIDECAR_NAME, LEGACY_OPERATOR_SIDECAR_NAME);
     }
 
     /// S2 A4② — Rust 오퍼레이터 커맨드가 `serve` 와 앱이 정한 값만 싣는다. `--app-version` 이 빠지면
@@ -3313,7 +3315,7 @@ target/release/bundle/macos/Harkroom.app/Contents/MacOS/harkroom-desktop";
         let dir = std::env::temp_dir().join(format!("mmr-rs-{}", std::process::id()));
         let paths = endpoint_paths(&dir);
         let cmd = rust_daemon_command(
-            Path::new("/A/harkroom-operator-rs"),
+            Path::new("/A/harkroom-operator"),
             &paths,
             "nonce-x",
             "0.4.999",
@@ -3717,14 +3719,14 @@ target/release/bundle/macos/Harkroom.app/Contents/MacOS/harkroom-desktop";
         (script, pid, rx)
     }
 
-    /// G2 — 소켓을 쥔 것이 **내 번들의 다른 구현**(옛 Node 오퍼레이터)이면 내리고 우리 것을 띄운다.
+    /// G2 — 소켓을 쥔 것이 **내 번들의 옛 이름**(`-rs` 시절 판이 띄운 오퍼레이터)이면 내리고 우리 것을 띄운다.
     #[test]
     fn ensure_at_retires_my_bundles_other_impl_operator() {
         let root = std::env::temp_dir().join(format!("hk-g2-other-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let paths = endpoint_files(&root);
-        let (node_op, _pid, rx) = spawn_fake_operator(&root, &paths, "harkroom-operator");
-        let my_entry = root.join("harkroom-operator-rs");
+        let (node_op, _pid, rx) = spawn_fake_operator(&root, &paths, LEGACY_OPERATOR_SIDECAR_NAME);
+        let my_entry = root.join("harkroom-operator");
         let launched = std::sync::atomic::AtomicBool::new(false);
         let _ = ensure_at(&paths, &my_entry, std::slice::from_ref(&node_op), |_, _| {}, || {
             launched.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -3741,9 +3743,9 @@ target/release/bundle/macos/Harkroom.app/Contents/MacOS/harkroom-desktop";
         let root = std::env::temp_dir().join(format!("hk-g2-foreign-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let paths = endpoint_files(&root);
-        let (_theirs, pid, rx) = spawn_fake_operator(&root, &paths, "harkroom-operator");
-        let my_entry = root.join("mine").join("harkroom-operator-rs");
-        let my_other = root.join("mine").join("harkroom-operator");
+        let (_theirs, pid, rx) = spawn_fake_operator(&root, &paths, LEGACY_OPERATOR_SIDECAR_NAME);
+        let my_entry = root.join("mine").join("harkroom-operator");
+        let my_other = root.join("mine").join(LEGACY_OPERATOR_SIDECAR_NAME);
         let out = ensure_at(&paths, &my_entry, &[my_other], |_, _| {}, || Ok(DaemonExitWatch::exited("fake", Some(1), None)));
         assert!(out.is_err());
         assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "다른 번들의 오퍼레이터를 내렸다");

@@ -1,4 +1,4 @@
-//! `harkroom-operator-rs api <연결> <METHOD> </경로> [--data @파일|<글자>] [--content-type <형식>]` — 외부 API 래퍼의
+//! `harkroom-operator api <연결> <METHOD> </경로> [--data @파일|<글자>] [--content-type <형식>]` — 외부 API 래퍼의
 //! **하네스 쪽**(TS `main.ts::apiMain`·`turnApi.ts::parseApiArgs` 이식, s21b-3d-3a).
 //!
 //! 인자를 재고 본문 파일을 읽어 오퍼레이터에 `api.call` 한 번으로 넘긴다. 판정·키·호출은 전부 오퍼레이터 쪽(`turn_api.rs`)이고

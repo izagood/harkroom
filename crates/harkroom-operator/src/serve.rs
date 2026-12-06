@@ -1,4 +1,4 @@
-//! `harkroom-operator-rs serve --base-url <url> [--home <dir>] [--app-data <dir>] [--runner-command <절대 경로>]`
+//! `harkroom-operator serve --base-url <url> [--home <dir>] [--app-data <dir>] [--runner-command <절대 경로>]`
 //! `[--app-version <x.y.z>] [--launch-nonce <값>]`
 //! — 커뮤니티 하나의 오퍼레이터 소켓을 연다(S2 A2·A3b).
 //!
@@ -30,11 +30,23 @@ fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 }
 
 /// 성공하면 돌아오지 않는다(듣기 고리). 돌아오면 (stdout 한 줄, 종료 코드).
-/// 이 실행 파일과 같은 폴더의 `harkroom-runner-rs`(앱 번들의 `Contents/MacOS/`). 실행 파일 위치를 모르면 없다.
+/// 이 실행 파일과 같은 폴더의 러너(앱 번들의 `Contents/MacOS/`, [`runner_beside`]). 실행 파일 위치를 모르면 없다.
 fn rust_runner_beside_self() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
-    Some(dir.join(RUST_RUNNER_NAME).to_string_lossy().into_owned())
+    Some(runner_beside(dir).to_string_lossy().into_owned())
+}
+
+/// `dir` 옆의 러너 자리. 지금 이름([`RUST_RUNNER_NAME`])이 있으면 그것, 없고 옛 이름([`LEGACY_RUNNER_NAME`])이 있으면 옛 이름,
+/// 둘 다 없으면 지금 이름이다. 옛 이름은 `-rs` 시절에 깔고 `update` 로 판만 올린 헤드리스 설치 자리다 — `update` 는 있던
+/// 파일 이름을 그대로 두고 내용만 바꾸므로, 새 판 오퍼레이터가 지금 이름만 찾으면 그 자리에서 러너를 못 띄운다.
+pub fn runner_beside(dir: &std::path::Path) -> std::path::PathBuf {
+    let now = dir.join(RUST_RUNNER_NAME);
+    if now.exists() {
+        return now;
+    }
+    let old = dir.join(LEGACY_RUNNER_NAME);
+    if old.exists() { old } else { now }
 }
 
 /// 러너를 띄울 고정값을 기동 인자에서 세운다. `--runner-command`(node 러너 프로그램)는 **없어도 된다** — 앱 번들은 node 러너를
@@ -60,8 +72,10 @@ fn runner_launch(
     }
 }
 
-/// Rust 러너 사이드카 이름 — `tauri.conf.json` `externalBin` 의 `binaries/harkroom-runner-rs` 와 같다.
-pub const RUST_RUNNER_NAME: &str = "harkroom-runner-rs";
+/// Rust 러너 사이드카 이름 — `tauri.conf.json` `externalBin` 의 `binaries/harkroom-runner` 와 같다.
+pub const RUST_RUNNER_NAME: &str = "harkroom-runner";
+/// 옛 러너 이름(~v0.5.357, TS 판과 갈리려고 `-rs` 를 달던 때). 찾기만 한다([`runner_beside`]).
+pub const LEGACY_RUNNER_NAME: &str = "harkroom-runner-rs";
 
 /// 같은 커뮤니티의 소켓을 **살아 있는 다른 오퍼레이터가 쥐고 있어** 물러났다는 종료 코드.
 ///
@@ -1425,16 +1439,30 @@ impl LinkHandle {
 
 #[cfg(test)]
 mod runner_launch_tests {
-    use super::runner_launch;
+    use super::{runner_beside, runner_launch, LEGACY_RUNNER_NAME, RUST_RUNNER_NAME};
+
+    /// 옆자리 러너: 지금 이름 > 옛 `-rs` 이름 > (둘 다 없으면) 지금 이름. 옛 이름만 있는 자리는 `update` 로 판만 올린 헤드리스 설치다.
+    #[test]
+    fn runner_beside_prefers_current_name_then_legacy() {
+        let dir = std::env::temp_dir().join(format!("op-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(runner_beside(&dir), dir.join(RUST_RUNNER_NAME));
+        std::fs::write(dir.join(LEGACY_RUNNER_NAME), "").unwrap();
+        assert_eq!(runner_beside(&dir), dir.join(LEGACY_RUNNER_NAME));
+        std::fs::write(dir.join(RUST_RUNNER_NAME), "").unwrap();
+        assert_eq!(runner_beside(&dir), dir.join(RUST_RUNNER_NAME));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// 앱 번들 꼴: `--runner-command` 없이도 옆의 Rust 러너만으로 러너를 띄울 수 있다. 둘 다 없으면 못 띄운다.
     #[test]
     fn rust_runner_alone_is_enough_to_launch() {
-        let l = runner_launch(None, Some("/app/harkroom-runner-rs".into()))
+        let l = runner_launch(None, Some("/app/harkroom-runner".into()))
             .unwrap()
             .unwrap();
         assert_eq!(l.command, None);
-        assert_eq!(l.rust_command.as_deref(), Some("/app/harkroom-runner-rs"));
+        assert_eq!(l.rust_command.as_deref(), Some("/app/harkroom-runner"));
         assert!(runner_launch(None, None).unwrap().is_none());
     }
 

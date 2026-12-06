@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build, sign and verify `operator-manifest.json` — the list `harkroom-operator-rs update` trusts.
+"""Build, sign and verify `operator-manifest.json` — the list `harkroom-operator update` trusts.
 
   operator-manifest.py build  --version X.Y.Z --out operator-manifest.json FILE...
-      FILE is harkroom-operator-rs-<platform> or harkroom-runner-rs-<platform>; every platform needs both
+      FILE is harkroom-operator-<platform> or harkroom-runner-<platform>; every platform needs both
       (the operator replaces the runner beside it in the same step, so a manifest without it is refused there).
   operator-manifest.py sign   --pubkey-file F --manifest M --out M.sig     (key: env HARKROOM_UPDATE_SIGNING_KEY)
   operator-manifest.py verify --pubkey-file F --manifest M --sig M.sig [--dir DIR]
@@ -32,7 +32,7 @@ import tempfile
 KEY_ENV = "HARKROOM_UPDATE_SIGNING_KEY"
 PLATFORMS = ("linux-x86_64", "linux-aarch64")
 # File name prefix -> the manifest's `role`.
-ROLES = (("harkroom-operator-rs-", "operator"), ("harkroom-runner-rs-", "runner"))
+ROLES = (("harkroom-operator-", "operator"), ("harkroom-runner-", "runner"))
 # DER heads for an ed25519 key: PKCS#8 private (then the 32-byte seed) and SubjectPublicKeyInfo (then the 32-byte key).
 PKCS8_HEAD = bytes.fromhex("302e020100300506032b657004220420")
 SPKI_HEAD = bytes.fromhex("302a300506032b6570032100")

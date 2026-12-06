@@ -590,7 +590,7 @@ where a.kind = 'agent';
 
 감독(8-1) 대신 **오퍼레이터**에 맡기는 길이 있다. 오퍼레이터는 머신마다 하나 상주하며
 서버에 붙어 **배정**을 받는다 — 설정 › Operators 에서 등록 코드를 발급해 그 머신에서
-`harkroom-operator-rs register` 에 넣고, 설정 › 에이전트 상세에서 그 오퍼레이터를 배정하면
+`harkroom-operator register` 에 넣고, 설정 › 에이전트 상세에서 그 오퍼레이터를 배정하면
 러너가 뜬다. **앱은 러너를 띄우지 않는다.** 앞 판본(#250)의 *"앱이 내가 소유한 에이전트를
 띄운다"* 는 서버를 원격지로 옮기자 드러난 결함의 원인이었다 — 앱이 없으면 에이전트도 없었다.
 배정되지 않은 에이전트는 지금도 사람이 띄운다(그 명령은 아래 "손으로 띄우는 길" 이다).
@@ -607,7 +607,7 @@ where a.kind = 'agent';
 | 사람이 정하던 설정 | harkroom repository path · pnpm path | **없어졌다** — 물음 자체가 사라졌다 |
 
 사이드카는 앱 실행 파일과 **같은 디렉터리**에 놓인다(macOS `.app` 이면
-`Contents/MacOS/harkroom-runner-rs`). 그래서 앱도 daemon 도 러너를 `PATH` 에서 찾지 않고 자기
+`Contents/MacOS/harkroom-runner`). 그래서 앱도 daemon 도 러너를 `PATH` 에서 찾지 않고 자기
 옆에서 찾는다 — 저장소 경로를 지어내던 옛 문제가 통째로 사라진 이유다.
 
 daemon 을 앞에 세운 것은 `#430` 의 실측 때문이다: 앱이 러너의 부모이면 앱이 죽을 때 러너도
@@ -630,8 +630,8 @@ daemon 을 앞에 세운 것은 `#430` 의 실측 때문이다: 앱이 러너의
 적어 뒀다. 단계 4(스펙 2026-09-20 §5)에서 그 길이 닫혔다: **러너는 서버를 모른다.** 러너가
 받는 env 는 이 머신의 오퍼레이터 소켓과 자기 id·secret, 그리고 `harkroom-operator` 경로뿐이고,
 서버 URL 도 PAT 도 없다. 서버에 말하는 것은 오퍼레이터이며 인증은 오퍼레이터 토큰 +
-`X-Harkroom-Agent` 다(배정이 곧 인가). 사이드카(`/Applications/Harkroom.app/Contents/MacOS/harkroom-runner-rs`)
-는 그대로 배포되지만 그것을 실행하는 것은 사람이 아니라 옆에 놓인 `harkroom-operator-rs` 다. 앱 번들에는 Rust 러너만
+`X-Harkroom-Agent` 다(배정이 곧 인가). 사이드카(`/Applications/Harkroom.app/Contents/MacOS/harkroom-runner`)
+는 그대로 배포되지만 그것을 실행하는 것은 사람이 아니라 옆에 놓인 `harkroom-operator` 다. 앱 번들에는 Rust 러너만
 들어 있다(Node 러너 `harkroom-runner` 는 번들에서 빠졌다).
 
 배정되지 않은 에이전트는 **돌지 않는다** — 그것이 이제 정상 상태이고, 화면(에이전트 상세의
@@ -698,7 +698,7 @@ Rust 로 옮겨갔기 때문이다. `#250` 이 좁히기 시작한 경계가 여
 머신의 오퍼레이터에 넘기고, 오퍼레이터가 claim 해 곧바로 그 커뮤니티에 붙는다. 아래는 앱이 없는
 머신의 길이고, CLI `register` 도 **그 커뮤니티의** 오퍼레이터 소켓이 떠 있으면 그쪽에 시킨다(재시작 없음).
 
-오퍼레이터는 **커뮤니티 하나에 하나**다(`harkroom-operator-rs serve --base-url <주소>`). 옛 Node 판처럼 한
+오퍼레이터는 **커뮤니티 하나에 하나**다(`harkroom-operator serve --base-url <주소>`). 옛 Node 판처럼 한
 프로세스가 여러 커뮤니티를 맡는 길은 없다 — 커뮤니티가 둘이면 `serve` 도 둘 띄운다.
 각 오퍼레이터의 자리(뿌리)는 `~/.harkroom-agent/c/<sha256(주소) 앞 8자>/` 이고, 소켓·설정·토큰이 그 아래 있다.
 
@@ -707,13 +707,13 @@ Rust 로 옮겨갔기 때문이다. `#250` 이 좁히기 시작한 경계가 여
 # 2. 그 머신에서 코드를 토큰으로 바꾼다. 토큰은 <뿌리>/operator/secrets/ 에 0600 파일로 남고(키체인을 쓰지 않는다 —
 #    키체인 없는 Linux 도 같다), <뿌리>/operator/operator.json 에 그 서버의 자리가 생긴다.
 #    끝에 이 커뮤니티의 오퍼레이터를 띄울 serve 명령을 보여 준다.
-harkroom-operator-rs register https://<host> <코드> --name lab-mac
+harkroom-operator register https://<host> <코드> --name lab-mac
 # 3. 그 자리에 이 머신이 돌릴 에이전트를 적는다(키는 에이전트 계정 id). 앱이 있는 머신이면
 #    설정 › 에이전트 상세의 "이 머신" 절이 같은 파일에 같은 것을 쓴다 — 손으로는 앱 없는 머신에서만.
 #    { "communities": { "https://<host>": { "agents": { "<agentId>": { "workingDir": "~/dev/x" } } } } }
 # 4. 상주시킨다 — register 가 보여 준 명령 그대로. 같은 머신에 앱이 나중에 떠도 같은 소켓을 보고
-#    "이미 서비스 중"으로 물러난다. 러너는 오퍼레이터 옆의 harkroom-runner-rs 로 뜬다(없으면 배정을 받아도 못 띄운다).
-harkroom-operator-rs serve --base-url https://<host>
+#    "이미 서비스 중"으로 물러난다. 러너는 오퍼레이터 옆의 harkroom-runner 로 뜬다(없으면 배정을 받아도 못 띄운다).
+harkroom-operator serve --base-url https://<host>
 # 5. 설정 › 에이전트 상세에서 그 오퍼레이터를 배정한다. 러너가 뜬다.
 ```
 
@@ -727,9 +727,9 @@ register 가 보여 준 명령에 `--app-data <dir>` 이 붙어 있으면, 그 �
 `doctor`)에는 늘 같은 `--app-data` 를 붙인다.
 
 ```bash
-harkroom-operator-rs register https://<host> <코드> --name <둘째 이름> --app-data ~/.harkroom-op2
-harkroom-operator-rs agent add <agent-id> --base-url https://<host> --app-data ~/.harkroom-op2
-harkroom-operator-rs serve --base-url https://<host> --app-data ~/.harkroom-op2
+harkroom-operator register https://<host> <코드> --name <둘째 이름> --app-data ~/.harkroom-op2
+harkroom-operator agent add <agent-id> --base-url https://<host> --app-data ~/.harkroom-op2
+harkroom-operator serve --base-url https://<host> --app-data ~/.harkroom-op2
 ```
 
 - systemd 유닛 이름은 register 가 찍은 것을 쓴다. 커뮤니티 키(`<8자>`)의 env 파일을 첫째가 쓰고 있으면
@@ -795,7 +795,7 @@ PAT 절에서 폐기한다.
 
 감독할 대상은 **오퍼레이터**다 — 러너가 아니다(스펙 2026-09-20 §8). 앞 판본은 에이전트마다
 `dev.harkroom.agent.<handle>.plist` 하나씩 러너를 감독했고 그 plist 에 서버 URL 과 PAT 가 평문으로
-담겼다. 지금은 **커뮤니티마다 오퍼레이터 하나**(`harkroom-operator-rs serve --base-url <주소>`)이고 러너는 그
+담겼다. 지금은 **커뮤니티마다 오퍼레이터 하나**(`harkroom-operator serve --base-url <주소>`)이고 러너는 그
 오퍼레이터가 배정을 받아 띄우며, 죽으면 백오프 뒤 다시 띄운다. 감독 설정에는 서버 주소만 있고 비밀이
 없다 — 토큰은 그 커뮤니티 뿌리의 `operator/secrets/` 에 있다. 커뮤니티 키(`<8자>`)는 register 가 찍은 설정 경로의
 `c/<8자>` 다.
@@ -837,7 +837,7 @@ systemd 가 아닌 감독(다시 띄워 주는 것) 아래라면 `--auto-update`
 
 - **감독할 대상은 실행 파일 그 자체다.** `pnpm` 같은 중간 프로세스를 감독하면 오퍼레이터가
   죽어도 그 프로세스가 남아 감독이 재시작하지 않는 경우가 생긴다. 사이드카
-  (`/Applications/Harkroom.app/Contents/MacOS/harkroom-operator-rs`)를 그대로 적는다.
+  (`/Applications/Harkroom.app/Contents/MacOS/harkroom-operator`)를 그대로 적는다.
 - **`PATH` 를 명시한다.** launchd·systemd 는 로그인 셸의 PATH 를 물려받지 않는다. 오퍼레이터는
   러너에 로그인 셸의 PATH 를 따로 캐내 넘기지만, 러너가 부를 하네스 CLI(와 그것을 돌릴 `node` 등)가
   감독의 PATH 에서도 발견되게 적어 둔다(`#513`).

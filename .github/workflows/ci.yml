@@ -182,7 +182,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       # **사이드카가 `tauri build` 보다 반드시 앞이다.** `tauri.conf.json` 의 `externalBin` 이
-      # `binaries/harkroom-operator-rs`·`binaries/harkroom-runner-rs` 를 요구하고, 없으면 번들 단계가
+      # `binaries/harkroom-operator`·`binaries/harkroom-runner` 를 요구하고, 없으면 번들 단계가
       # `resource path … doesn't exist` 로 죽는다(#441). 사람이 기억해야 하는 순서를 여기에
       # 못박는 것이 이 잡이 #441 을 닫는 방식이다.
       - run: pnpm --filter @harkroom/desktop build:sidecar
@@ -223,8 +223,8 @@ jobs:
       # 그래서 번들을 열어 **실제로 들어가야 할 셋**을 확인한다:
       #
       #   Contents/MacOS/harkroom-desktop           ← 본체
-      #   Contents/MacOS/harkroom-operator-rs       ← externalBin (오퍼레이터, 러너를 spawn 한다)
-      #   Contents/MacOS/harkroom-runner-rs         ← externalBin (Rust 러너, 하네스를 돌린다)
+      #   Contents/MacOS/harkroom-operator       ← externalBin (오퍼레이터, 러너를 spawn 한다)
+      #   Contents/MacOS/harkroom-runner         ← externalBin (Rust 러너, 하네스를 돌린다)
       #
       # 그리고 **없어야 할 것**: 옛 Node 오퍼레이터 `harkroom-operator`(P2), Node 러너 `harkroom-runner` 와
       # 그것이 쓰던 `Contents/Resources/node_modules`(node-pty). 번들은 Rust 사이드카만 싣는다.
@@ -258,8 +258,8 @@ jobs:
           missing=0
           for f in \
             "$app/Contents/MacOS/harkroom-desktop" \
-            "$app/Contents/MacOS/harkroom-operator-rs" \
-            "$app/Contents/MacOS/harkroom-runner-rs"
+            "$app/Contents/MacOS/harkroom-operator" \
+            "$app/Contents/MacOS/harkroom-runner"
           do
             if [ -x "$f" ]; then
               echo "ok  $f"

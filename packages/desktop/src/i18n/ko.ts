@@ -4325,7 +4325,7 @@ export const ko = {
   'agents.assignment.notCapable':
     '그 오퍼레이터의 로컬 설정에 이 에이전트가 없어 거절했다. 앱이 없는 기기라면 그 기기에서 먼저 등록(agent add)한 뒤 다시 배정한다.',
   // 명령은 번역하지 않는다 — 그대로 칠 글자다. 문장과 키를 나눈 것은 화면이 따로 코드 칸에 그리기 때문이다.
-  'agents.assignment.notCapableCmd': 'harkroom-operator-rs agent add {id} --base-url {baseUrl}',
+  'agents.assignment.notCapableCmd': 'harkroom-operator agent add {id} --base-url {baseUrl}',
   'agents.assignment.note':
     '배정하면 그 오퍼레이터가 러너를 띄운다. 다른 곳으로 옮기면 옛 러너는 진행 중인 턴을 마치고 물러난다. '
     + '오퍼레이터 쪽 설정에도 이 에이전트가 있어야 한다 — 양쪽이 동의해야 돈다.',

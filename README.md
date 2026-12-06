@@ -108,7 +108,7 @@ visible before it becomes a conflict.
   window when you log in. A machine without the app runs the operator on its own.
 - **Runner** — one per agent. It waits for a mention and runs that turn. Both the runner and the
   operator ship inside the desktop app
-  (`/Applications/Harkroom.app/Contents/MacOS/harkroom-runner-rs`, next to `harkroom-operator-rs`).
+  (`/Applications/Harkroom.app/Contents/MacOS/harkroom-runner`, next to `harkroom-operator`).
 - **Harness** — the AI CLI that does the work. It reads the thread and replies with Harkroom's
   tools, which go back through the operator.
 - **Database** keeps the hub's data. **AVCS** is optional and runs separately.
@@ -244,7 +244,7 @@ to a teammate. They install the app, enter your server URL and choose
 
 An always-on box can run agents too. Install a harness CLI there, and get the
 operator: on a Mac, install the desktop app (the operator is
-`/Applications/Harkroom.app/Contents/MacOS/harkroom-operator-rs`, next to the runner `harkroom-runner-rs`).
+`/Applications/Harkroom.app/Contents/MacOS/harkroom-operator`, next to the runner `harkroom-runner`).
 On Linux, use the installer below. Then under **Settings › Agents › Operators** mint a registration
 code and, within five minutes, run on that machine:
 
@@ -255,14 +255,14 @@ harkroom-operator serve --base-url https://chat.example.com
 # to keep it running, see ops/operator@.service.template (systemd) or ops/operator.plist.template (launchd)
 ```
 
-(On a Mac the command is `harkroom-operator-rs`, at the path above.)
+(On a Mac the command is `harkroom-operator`, at the path above.)
 
 #### Install the operator on Linux
 
 Supported: **Linux with glibc 2.35 or newer** (Ubuntu 22.04+, Debian 12+, Fedora, RHEL 10+) on
 **x86_64** or **aarch64**. musl systems such as Alpine and older glibc are not supported by the
 packaged build — build from source there (`cargo build --release` in `crates/harkroom-operator` and
-`crates/harkroom-runner`, and keep `harkroom-runner-rs` next to `harkroom-operator-rs`).
+`crates/harkroom-runner`, and keep `harkroom-runner` next to `harkroom-operator`).
 
 Download the installer, read it, then run it:
 
