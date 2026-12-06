@@ -6,7 +6,10 @@ use harkroom_runner::thread_note_pin::thread_note_lines;
 use harkroom_runner::thread_plan_pin::{ThreadPlanSnapshot, thread_plan_lines};
 use serde_json::Value;
 
-const CASES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/turn-context-doc/cases.json");
+const CASES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../fixtures/turn-context-doc/cases.json"
+);
 
 /// 러너 `read_thread_note` 와 같은 꼴 해석.
 fn note_of(n: &Value) -> Option<ThreadNote> {
@@ -14,7 +17,10 @@ fn note_of(n: &Value) -> Option<ThreadNote> {
         body: n.get("body")?.as_str()?.into(),
         updated_at: n.get("updatedAt")?.as_str()?.into(),
         flagged: n.get("flagged").filter(|f| f.is_object()).map(|f| {
-            f.get("reason").and_then(Value::as_str).unwrap_or("flagged").to_string()
+            f.get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("flagged")
+                .to_string()
         }),
     })
 }
@@ -44,6 +50,11 @@ fn runner_layers_match_turn_context_golden() {
         return;
     }
     for c in &cases {
-        assert_eq!(runner_doc(c), c["expected"].as_str().unwrap(), "case {}", c["name"]);
+        assert_eq!(
+            runner_doc(c),
+            c["expected"].as_str().unwrap(),
+            "case {}",
+            c["name"]
+        );
     }
 }

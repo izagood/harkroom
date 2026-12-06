@@ -150,8 +150,6 @@ pub struct ThreadPlanSnapshot {
     pub linked: Vec<PlanLinked>,
 }
 
-/// 정본 `ThreadPlanState`. 옛 서버(도구 없음)·실패는 `Unavailable`.
-
 /// 정본 `one` — 한 줄 글은 공백(줄바꿈 포함)을 접고 이스케이프한다. 계획 글이 블록 밖 줄을 흉내 내지 못하게.
 fn one(text: Option<&str>) -> String {
     let folded: Vec<&str> = text.unwrap_or("").split_whitespace().collect();
@@ -455,7 +453,10 @@ pub fn thread_note_layer(note: &Value) -> Option<Vec<String>> {
     let body = note.get("body").and_then(Value::as_str)?;
     let at = note.get("updatedAt").and_then(Value::as_str)?;
     let flagged = note.get("flagged").filter(|f| f.is_object()).map(|f| {
-        f.get("reason").and_then(Value::as_str).unwrap_or("flagged").to_string()
+        f.get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("flagged")
+            .to_string()
     });
     if let Some(reason) = flagged {
         return Some(vec![
