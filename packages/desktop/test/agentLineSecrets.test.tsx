@@ -65,6 +65,20 @@ describe('AgentLineSecrets', () => {
     expect(onOpenRun).toHaveBeenCalledTimes(1);
   });
 
+  it('줄 번호는 서버 position 원값이 아니라 실행 탭과 같은 순위다(줄을 빼서 사이가 빈 0·2 → 2번)', async () => {
+    setup([secret('alpha-api-key', { execEntered: true })], { 'id-alpha-api-key': [grant('agent-1')] }, { api: {
+      agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [
+        { id: 'c1', name: 'key', kind: 'key', harnesses: [], keyLinkId: 'k1', operatorId: null, poolName: null, usable: true, position: 2 },
+        { id: 'c0', name: 'local', kind: 'local', harnesses: [], keyLinkId: null, operatorId: null, poolName: null, usable: true, position: 0 },
+      ] })),
+      execKeyLinks: vi.fn(async () => [{ id: 'k1', name: 'key', secretId: 'id-alpha-api-key' }]),
+    } });
+    render(<AgentLineSecrets agentId="agent-1" onOpenRun={() => {}} />);
+    const row = await screen.findByTestId('agent-line-secret-alpha-api-key');
+    expect(row.textContent).toContain('실행 줄 2번');
+    expect(row.textContent).not.toContain('3번');
+  });
+
   it('부여가 멈췄으면 그렇게 말하고 고치는 길을 실행 탭으로 낸다', async () => {
     setup([secret('alpha-api-key', { execEntered: true })], { 'id-alpha-api-key': [grant('agent-1', { suspendedAt: '2026-10-03T00:00:00Z', suspendReason: 'instructions_changed' })] });
     render(<AgentLineSecrets agentId="agent-1" onOpenRun={() => {}} />);

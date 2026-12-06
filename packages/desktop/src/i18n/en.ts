@@ -5726,7 +5726,7 @@ export const en = {
   'secrets.madeByLine': 'Made from a run line · @{handle}',
   'secrets.madeByLineNoAgent': 'Made from a run line',
   'secrets.lineBoundHint': 'Replacing the value, granting and revoking are not done here — this secret is tied to a run line.',
-  'secrets.openRunTab': '@{handle} Run tab',
+  'secrets.openRunTab': "@{handle}'s Run tab",
   'secrets.deleteDetailLine': 'Run line {n} of @{handle} becomes "No key", and turns on that line are blocked. The access log stays. This does not revoke the key where it was issued.',
   'secrets.deleteDetailLineNoNumber': 'The run line of @{handle} that uses this key becomes "No key", and turns on that line are blocked. The access log stays. This does not revoke the key where it was issued.',
   'secrets.deleteDetailLineNoAgent': 'The run line that uses this key becomes "No key", and turns on that line are blocked. The access log stays. This does not revoke the key where it was issued.',

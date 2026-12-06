@@ -23,10 +23,17 @@ async function positionsBySecret(agentId: string): Promise<Map<string, number>> 
     const api = getController().api;
     const [mine, links] = await Promise.all([api.agentExecCredentials(agentId), api.execKeyLinks()]);
     const secretOfLink = new Map(links.map((l) => [l.id, l.secretId ?? null]));
-    mine.credentials.forEach((c, i) => {
+    // 실행 탭(`AgentExecCredentials`)과 같은 순위로 센다 — 서버의 `position` 은 줄을 빼도 다시 매기지 않아 사이가 빌 수
+    // 있으므로 원값이 아니라 정렬한 뒤의 자리다. `position` 이 없는 옛 서버는 기본 줄이 맨 앞이다.
+    const rows = mine.credentials;
+    const canOrder = rows.length > 0 && rows.every((r) => typeof r.position === 'number');
+    const ordered = [...rows].sort((a, b) => (canOrder
+      ? (a.position as number) - (b.position as number)
+      : Number(b.isDefault === true) - Number(a.isDefault === true)));
+    ordered.forEach((c, i) => {
       if (c.kind !== 'key' || !c.keyLinkId) return;
       const secretId = secretOfLink.get(c.keyLinkId);
-      if (secretId && !out.has(secretId)) out.set(secretId, c.position ?? i);
+      if (secretId && !out.has(secretId)) out.set(secretId, i);
     });
   } catch { /* 줄 번호 없이 그린다 */ }
   return out;
