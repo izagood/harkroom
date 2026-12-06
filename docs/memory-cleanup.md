@@ -20,7 +20,7 @@
 
 - 회차는 core 를 쓰거나 기억을 지우지 못하고, 쓰기는 20건까지다. 보관은 지우기가 아니다.
 - 정리 임대 `memory.lease` — 계정당 하나. 일반 턴이 정리 중이면 회차가 물러난다. 회차가 잡는 임대는 길어야 15분이다.
-- 멈추기: 매일 정리는 `HARKROOM_BACKGROUND_ENABLED` 가 아니라 워크스페이스 설정(`PUT /settings/memory-cleanup`, admin)으로 멈춘다.
+- 멈추기: 매일 정리는 워크스페이스 설정(`PUT /settings/memory-cleanup`, admin)으로 멈춘다.
 - 모든 고침은 이전 판을 남긴다.
 
 ## 옛 자동화

@@ -126,7 +126,6 @@ async fn parent_is_recorded_from_one_step_of_cause() {
     };
     // 스위치는 처음 읽힐 때 한 번만 읽힌다 — 이 바이너리의 시험은 이것 하나다.
     unsafe {
-        std::env::set_var("HARKROOM_DELEGATION_V2", "on");
         std::env::set_var("HARKROOM_DELEGATION_IMPLICIT", "off");
     }
     let pool = PgPool::connect(&url).await.unwrap();

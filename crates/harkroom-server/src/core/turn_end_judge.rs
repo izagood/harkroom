@@ -25,8 +25,8 @@
 //!   태운다. 뿌리만이 아니라 맡은 작업 전부가 대상이다. 판정하면 그 임대의 판정 사건이 남아 다시 줍지 않는다(다시 불러 새 턴이 서면
 //!   마지막 임대가 바뀐다). 스위치 [`LATE_SWITCH_ENV`](`off`(기본) | `shadow` | `on`) — `shadow` 는 「주웠을 것」을 측정 한 줄로만 남긴다.
 //!   읽는 칸은 판정이 이미 읽는 것뿐이다(임대의 여섯 칸·작업·작업 사건). 사실은 판정하는 때에 읽는다 — 임대가 끝난 직후가 아니다.
-//! - 켬: 위임 그림자와 같은 스위치(`HARKROOM_TURN_END_JUDGE`, `off` 가 아니면)이고 [`TURN_JUDGE_PRIVILEGES`] 가 다 있을 때.
-//!   `on` 이고 [`TURN_CLOSE_PRIVILEGES`] 까지 있으면 닫는다. 없으면 `shadow` 로 돈다.
+//! - 켬: 언제나(옛 스위치 `HARKROOM_TURN_END_JUDGE` 는 걷었다) — [`TURN_JUDGE_PRIVILEGES`] 가 다 있을 때.
+//!   [`TURN_CLOSE_PRIVILEGES`] 까지 있으면 닫는다. 없으면 `shadow` 로 돈다.
 //! - 옛 뿌리 정리 [`sweep`]: `on` 일 때 기동 때와 그 뒤 [`SWEEP_EVERY`] 마다, [`SWEEP_AGE`] 넘게 고쳐지지 않았고 움직임이 없는
 //!   (살아 있는 임대·열린 카드·예약·열린 하위 위임·안 끝난 하위 작업이 하나도 없는) 뿌리를 `canceled` 로 접고 `root.swept` 사건을 남긴다.
 //!   기다리는 뿌리는 접지 않는다(FX2c): 열린 PR 감시가 붙은 뿌리는 뺀다(PR 감시 표를 읽을 수 있을 때 — [`sweep`]), 마지막 턴이

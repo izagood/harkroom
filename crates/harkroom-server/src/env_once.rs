@@ -2,7 +2,7 @@
 //!
 //! 이 값들은 파드가 뜬 뒤 바뀌지 않는다(바꾸려면 매니페스트를 고쳐 다시 띄운다) — 그런데 요청마다 `std::env::var` 로
 //! 다시 읽고 있었다(환경 잠금 + 문자열 복사). 여기서 처음 쓸 때 한 번 읽어 쥐고, [`force_all`] 로 기동 때 미리 채운다.
-//! 판정 함수(`delegation_v2`·`principal_invoke_enabled` 등)는 그대로 — 값을 어디서 가져오는지만 바뀐다.
+//! 판정 함수(`work_claim::pull_switch_from_env` 등)는 그대로 — 값을 어디서 가져오는지만 바뀐다.
 use std::sync::LazyLock;
 
 macro_rules! env_once {
@@ -19,24 +19,14 @@ macro_rules! env_once {
 }
 
 env_once! {
-    /// 위임 v2 스위치(`msg_post::delegation_v2`).
-    DELEGATION_V2 = "HARKROOM_DELEGATION_V2";
     /// 글의 칸 표지 스위치(`chat_lane::mode`) — `shadow`·`on` 일 때 찍는다(기록만). 없으면 꺼짐.
     CHAT_LANE = "HARKROOM_CHAT_LANE";
-    /// 서버 쪽 백그라운드 켜짐(`loops::bg::background_enabled`).
-    BACKGROUND_ENABLED = "HARKROOM_BACKGROUND_ENABLED";
-    /// 원인 제공자 부름 스위치(`mention_calls::principal_invoke_enabled`).
-    PRINCIPAL_INVOKE = "HARKROOM_PRINCIPAL_INVOKE";
-    /// 자기 쪼개기 스위치(`mcp::delegate_gate::self_split_on`).
-    SELF_SPLIT = "HARKROOM_SELF_SPLIT";
     /// 자기 조각 수 상한(`mcp::delegate_gate::piece_cap`).
     SELF_PIECE_CAP = "HARKROOM_SELF_PIECE_CAP";
     /// 카드 판정 응답 칸(`self_serve::hint_on`).
     ASK_SELF_SERVE = "HARKROOM_ASK_SELF_SERVE";
     /// 조각 판정 스위치(`piece_verdict::switch_on`).
     PIECE_VERDICT = "HARKROOM_PIECE_VERDICT";
-    /// 판에서 잡기 스위치(`work_claim::switch_on`).
-    WORK_CLAIM = "HARKROOM_WORK_CLAIM";
     /// 좁히지 않은 잡기 스위치(`work_claim::pull_switch_from_env`).
     WORK_PULL = "HARKROOM_WORK_PULL";
     /// 턴이 서고 끝날 때 뿌리 작업 상태 옮기기 스위치(`work_run::switch_from_env`).
@@ -78,8 +68,6 @@ env_once! {
     RUN_RESOLVE = "HARKROOM_RUN_RESOLVE";
     /// 같은 담당 다시 부르기 줄 세우기 그림자(`delegation_queue::parse_switch`) — `shadow`·`on` 모두 기록만 한다.
     DELEGATION_QUEUE = "HARKROOM_DELEGATION_QUEUE";
-    /// 위임장 강제(`lease_read::mandate_switch`).
-    MANDATE_ENFORCE = "HARKROOM_MANDATE_ENFORCE";
     /// 범위 허락 머지 스위치(`review_verdict::mode`) — `shadow`·`on` 일 때만 검토 판정을 적는 길이 붙는다.
     MERGE_SCOPE = "HARKROOM_MERGE_SCOPE";
     /// 게이트별 검토자 계정 id 목록(`review_verdict::Gates::from_env`).

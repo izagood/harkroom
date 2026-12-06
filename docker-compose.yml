@@ -48,8 +48,6 @@ services:
       # 마이그레이션은 서버가 기동하며 돌린다(옛 TS 서버가 하던 일). DDL 이 되는 역할이어야 한다.
       HARKROOM_RUST_MIGRATE: "1"
       DATABASE_MIGRATE_URL: postgres://harkroom:harkroom@postgres:5432/harkroom
-      # 「내 작업」 보드·`delegation.close` 등 위임 v2. 없으면 그 줄은 404·`unsupported_call` 로 닫힌다.
-      HARKROOM_DELEGATION_V2: "1"
       # 이미지 기본은 3500 이다 — 옛 TS 서버와 같은 3400 으로 연다(데스크톱·e2e 가 이 주소를 쓴다).
       PORT: "3400"
       AVCS_BASE_URL: ${AVCS_BASE_URL:-}

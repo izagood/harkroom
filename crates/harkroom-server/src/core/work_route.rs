@@ -18,7 +18,7 @@
 //!   줄을 서고(넘으면 버리고 센다), 한 건은 [`ROUTE_TIMEOUT`] 안에 못 끝내면 놓는다 — 느린 DB 뒤에 일이 끝없이 쌓이지 않는다.
 //! - (글, 에이전트)마다 한 번 — 같은 글로 두 번 돌아도 작업·사건이 늘지 않는다. (스레드, 에이전트) 자문 잠금 아래에서
 //!   「이 글의 사건이 이미 있는가」를 먼저 본다.
-//! - 스위치 `HARKROOM_WORK_ROUTE`(`off` | `shadow`(기본) | `on`) — [`switch_from_env`]. `on` 이면 글이 이미 열린 작업으로 갈 때
+//! - 언제나 켬(옛 스위치 `HARKROOM_WORK_ROUTE` 는 운영 3곳 모두 `on` 이라 걷었다). `work` 고치기 권한이 있으면 글이 이미 열린 작업으로 갈 때
 //!   그 작업의 `updated_at` 을 지금으로 고친다([`TOUCH_SQL`]) — 작업 행이 「마지막으로 글이 온 때」를 갖고, 옛 뿌리 정리
 //!   (`turn_end_judge::sweep`)가 그 시각으로 나이를 잰다. 상태는 여기서 바꾸지 않는다.
 use super::msg_post::Outcome;
@@ -49,8 +49,6 @@ pub const CALL_EXPECT_NONE: &str = "none";
 
 /// 글이 작업으로 갔을 때 남기는 사건 종류.
 pub const EVENT_ROUTED: &str = "message.routed";
-/// 스위치 환경 변수.
-pub const SWITCH_ENV: &str = "HARKROOM_WORK_ROUTE";
 /// 기다리는 라우팅 수 상한(도는 것 포함) — 라우팅은 하나씩 돌고([`GATE`]) 나머지는 여기까지만 줄을 선다.
 pub const QUEUE_MAX: usize = 256;
 /// 라우팅 한 건(글 하나)의 시간 상한 — 넘으면 그 건을 놓고 다음 건으로 간다. 잠금 트랜잭션은 떨어지며 되돌려진다.
@@ -102,28 +100,6 @@ pub fn enable(pool: PgPool, on: bool) {
     if POOL.set(pool).is_ok() {
         TOUCH.store(on, Ordering::Relaxed);
     }
-}
-
-/// 스위치 값.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Switch {
-    Off,
-    Shadow,
-    On,
-}
-
-/// 스위치 글자를 읽는다 — 없거나 모르는 값이면 `Shadow`(기본). 앞뒤 공백·대소문자는 가리지 않는다.
-pub fn parse_switch(raw: Option<&str>) -> Switch {
-    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("off") => Switch::Off,
-        Some("on") => Switch::On,
-        _ => Switch::Shadow,
-    }
-}
-
-/// 환경 변수 [`SWITCH_ENV`] 에서 읽는다.
-pub fn switch_from_env() -> Switch {
-    parse_switch(std::env::var(SWITCH_ENV).ok().as_deref())
 }
 
 /// 라우팅 판정.
@@ -354,22 +330,6 @@ pub async fn route_with_mode(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn switch_parses_with_shadow_default() {
-        for (raw, want) in [
-            (None, Switch::Shadow),
-            (Some(""), Switch::Shadow),
-            (Some("shadow"), Switch::Shadow),
-            (Some("off"), Switch::Off),
-            (Some(" OFF "), Switch::Off),
-            (Some("on"), Switch::On),
-            (Some(" On "), Switch::On),
-            (Some("0"), Switch::Shadow),
-        ] {
-            assert_eq!(parse_switch(raw), want, "{raw:?}");
-        }
-    }
 
     #[test]
     fn decide_prefers_the_open_work() {

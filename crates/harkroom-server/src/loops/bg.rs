@@ -29,11 +29,6 @@ pub const BG_PRIVILEGES: &[(&str, &str)] = &[
     ("bg_job.finished_at", "UPDATE"),
 ];
 
-/// TS `backgroundEnabled` — 정확히 `"1"` 일 때만.
-pub fn background_enabled(v: Option<&str>) -> bool {
-    v == Some("1")
-}
-
 /// TS `close` — (timeout 으로 닫은 수, expired 로 닫은 수).
 pub async fn close(pool: &PgPool) -> Result<(u64, u64), sqlx::Error> {
     let timeout = sqlx::query(CLOSE_TIMEOUT_SQL)
@@ -72,13 +67,5 @@ mod tests {
     fn stale_interval_matches_sql() {
         assert_eq!(BG_STALE_RUNNING.as_secs(), 15 * 60);
         assert!(CLOSE_TIMEOUT_SQL.contains("interval '15 minutes'"));
-    }
-
-    #[test]
-    fn switch_is_exactly_one() {
-        assert!(background_enabled(Some("1")));
-        for v in [None, Some(""), Some("true"), Some("0"), Some(" 1")] {
-            assert!(!background_enabled(v), "{v:?}");
-        }
     }
 }

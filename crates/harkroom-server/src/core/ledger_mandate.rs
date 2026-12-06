@@ -13,8 +13,7 @@
 //! - 판정 밖에서 돈다 — [`merge_shadow`] 는 `tokio::spawn` 으로 다른 연결에서 읽기만 하고, 실패는 `error` 갈래 한 줄과
 //!   로그(오류 종류만)로 삼킨다. 부른 쪽의 응답·트랜잭션·지연에 닿지 않는다.
 //! - 기록에는 id(에이전트·채널·스레드)와 갈래만 싣는다 — 이름·저장소·글은 싣지 않는다.
-//! - 스위치 `HARKROOM_LEDGER_MANDATE`(`off`(기본) | `shadow` | `on`) — [`switch_from_env`].
-//!   `shadow` 는 기록만 한다. `on` 은 기록에 더해 **위임 스위치가 켜진 머지 판정에서, 임대에 위임장이 없을 때만**
+//! - 언제나 켬(옛 스위치 `HARKROOM_LEDGER_MANDATE` 는 운영 3곳 모두 `on` 이라 걷었다). 권한이 있으면 기록에 더해 **위임 스위치가 켜진 머지 판정에서, 임대에 위임장이 없을 때만**
 //!   스레드 위임장으로 줄을 찾는다([`resolve_for_merge`]). 임대에 위임장이 있으면 지금 길 그대로다(자동화 위임장 포함).
 //! - `on` 의 관문([`resolve_for_merge`]) — 하나라도 어긋나면 지금 길(줄 없음)로 닫는다:
 //!   턴의 작업을 정밀한 길로 찾았을 것([`precise`]) · 스레드 위임장이 그 머리에서 선 것([`THREAD_MANDATE_SQL`]) ·
@@ -46,9 +45,6 @@ pub const LEDGER_MANDATE_PRIVILEGES: &[(&str, &str)] = &[
     ("agent_config.owner_account_id", "SELECT"),
 ];
 
-/// 스위치 환경 변수.
-pub const SWITCH_ENV: &str = "HARKROOM_LEDGER_MANDATE";
-
 static POOL: OnceLock<PgPool> = OnceLock::new();
 
 /// 그림자를 켠다(프로세스에 한 번). 두 번째 부름은 무시한다.
@@ -58,7 +54,7 @@ pub fn enable(pool: PgPool) {
 
 static JUDGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// 스레드 위임장으로 실제 판정하는 갈래를 켠다(스위치 `on` + 권한이 다 있을 때만 `main.rs` 가 부른다).
+/// 스레드 위임장으로 실제 판정하는 갈래를 켠다(권한이 다 있을 때만 `main.rs` 가 부른다).
 pub fn enable_judge() {
     JUDGE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
@@ -66,28 +62,6 @@ pub fn enable_judge() {
 /// 실제 판정 갈래가 켜졌나.
 pub fn judge_enabled() -> bool {
     JUDGE.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// 스위치 값. `On` 은 `Shadow` 의 기록에 더해 [`resolve_for_merge`] 를 연다(모듈 머리 참고).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Switch {
-    Off,
-    Shadow,
-    On,
-}
-
-/// 스위치 글자를 읽는다 — 없거나 모르는 값이면 `Off`(기본). 앞뒤 공백·대소문자는 가리지 않는다.
-pub fn parse_switch(raw: Option<&str>) -> Switch {
-    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("shadow") => Switch::Shadow,
-        Some("on") => Switch::On,
-        _ => Switch::Off,
-    }
-}
-
-/// 환경 변수 [`SWITCH_ENV`] 에서 읽는다.
-pub fn switch_from_env() -> Switch {
-    parse_switch(std::env::var(SWITCH_ENV).ok().as_deref())
 }
 
 /// 스레드 `$1`(머리 글 id)의 위임장. 머리 글의 `mandate_id` 가 가리키는 위임장이 **그 머리에서 선 것**이고 자동화 위임장이
@@ -442,15 +416,6 @@ pub fn merge_shadow(f: impl FnOnce() -> MergeFacts) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn switch_is_off_unless_named() {
-        assert_eq!(parse_switch(None), Switch::Off);
-        assert_eq!(parse_switch(Some("")), Switch::Off);
-        assert_eq!(parse_switch(Some("yes")), Switch::Off);
-        assert_eq!(parse_switch(Some(" Shadow ")), Switch::Shadow);
-        assert_eq!(parse_switch(Some("ON")), Switch::On);
-    }
 
     #[test]
     fn branches_cover_agree_and_disagree() {
