@@ -70,6 +70,11 @@ pub(crate) fn in_thread(m: &Value, channel_id: &str, root: &str) -> bool {
             || (s("threadRootId").is_none() && s("id") == Some(root)))
 }
 
+/// TC1 스위치 — `HARKROOM_QUIET_RECENT_WINDOW=1` 이면 최근 창에서 소음 줄을 뺀다(기본 끔 = 예전 그대로).
+fn quiet_recent_window() -> bool {
+    std::env::var("HARKROOM_QUIET_RECENT_WINDOW").is_ok_and(|v| v == "1")
+}
+
 /// 정본 준비 구간.
 pub fn prepare_turn(
     io: &mut impl PrepareIo,
@@ -138,6 +143,7 @@ pub fn prepare_turn(
         mention_id: Some(&t.mention_id),
         gap_after_seq: gap_after_seq.and_then(|v| i64::try_from(v).ok()),
         after_cancel_by: session.rec.canceled_by.as_deref(),
+        quiet_window: quiet_recent_window(),
     });
     // 정리 회차는 스레드 글이 아니라 회차 일감이 프롬프트다(지금 bg 프롬프트 + 끝은 회차 스레드의 보고).
     if let Some(job) = t.bg_round.as_ref() {

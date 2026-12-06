@@ -111,6 +111,41 @@ pub struct TurnPromptInput<'a> {
     pub mention_id: Option<&'a str>,
     pub gap_after_seq: Option<i64>,
     pub after_cancel_by: Option<&'a str>,
+    /// TC1 — 최근 창에서 소음(진행 줄·예약 줄·행동 없는 상태 알림 시스템 줄)을 빼고 그 수를 따로 적는다.
+    /// 끄면(기본) 예전 그대로다. 턴 준비는 `HARKROOM_QUIET_RECENT_WINDOW=1` 일 때 켠다.
+    pub quiet_window: bool,
+}
+
+/// TC1 — 행동 없는 상태 알림으로 보는 시스템 줄의 i18n 키 머리. 머지·계획판·API 결과·권한·비밀·체크 목록처럼
+/// 에이전트가 다음 일을 정하는 데 쓰는 시스템 줄은 넣지 않는다(키가 없는 시스템 줄도 남긴다).
+pub const QUIET_SYSTEM_KEY_PREFIXES: [&str; 6] = [
+    "system.member.",
+    "system.threadModel.",
+    "system.threadCredential.",
+    "system.credFailover.",
+    "system.operator.",
+    "system.runner.",
+];
+
+/// TC1 — 최근 창의 소음인가. 글 종류(kind)와 시스템 줄의 i18n 키만 보므로 옛 글에도 그대로 통한다.
+pub fn is_window_noise(m: &Value) -> bool {
+    match s(m, "kind") {
+        Some(k) if NON_UTTERANCE_KINDS.contains(&k) => true,
+        Some("system") => m
+            .get("meta")
+            .and_then(|x| x.get("i18n"))
+            .and_then(|x| x.get("key"))
+            .and_then(Value::as_str)
+            .is_some_and(|k| QUIET_SYSTEM_KEY_PREFIXES.iter().any(|p| k.starts_with(p))),
+        _ => false,
+    }
+}
+
+/// TC1 — 뺀 소음 줄의 수를 알리는 줄. 생략 수(앞선 글 N개)와 따로 센다.
+pub fn quiet_noise_line(count: usize) -> String {
+    format!(
+        "(진행·예약·상태 알림 줄 {count}개는 최근 창에서 뺐다 — 일의 지시·결말이 아니다. 필요하면 `message.read` 로 읽어라)"
+    )
 }
 
 /// 정본 `buildTurnPrompt` 의 결과. `prompt` 가 비면 하네스를 돌리지 않는다(그래도 `fed_seq` 는 전진한 값이다).
@@ -248,9 +283,15 @@ pub fn build_turn_prompt(o: &TurnPromptInput<'_>) -> TurnPrompt {
         .collect();
     let bundled_set: HashSet<&str> = bundled.iter().filter_map(|m| s(m, "id")).collect();
     let in_bundle = |m: &Value| s(m, "id").is_some_and(|id| bundled_set.contains(id));
+    // TC1 — 켜면 소음 줄을 최근 창 후보에서 뺀다(부른 글은 소음이어도 남긴다).
+    let is_noise = |m: &Value| o.quiet_window && is_window_noise(m) && s(m, "id") != o.mention_id;
+    let noise_count = to_show
+        .iter()
+        .filter(|m| !in_bundle(m) && is_noise(m))
+        .count();
     let delta: Vec<Value> = to_show
         .iter()
-        .filter(|m| !in_bundle(m))
+        .filter(|m| !in_bundle(m) && !is_noise(m))
         .map(|m| (*m).clone())
         .collect();
     let fit = fit_delta(
@@ -266,7 +307,7 @@ pub fn build_turn_prompt(o: &TurnPromptInput<'_>) -> TurnPrompt {
     let shown_ids: HashSet<Option<&str>> = shown.iter().map(|m| s(m, "id")).collect();
     let first_omitted = to_show
         .iter()
-        .find(|m| !shown_ids.contains(&s(m, "id")) && !in_bundle(m));
+        .find(|m| !shown_ids.contains(&s(m, "id")) && !in_bundle(m) && !is_noise(m));
     let omitted_since = if fit.omitted_at_least {
         Some(o.last_fed_seq)
     } else {
@@ -279,6 +320,9 @@ pub fn build_turn_prompt(o: &TurnPromptInput<'_>) -> TurnPrompt {
             fit.omitted_at_least,
             omitted_since,
         ));
+    }
+    if noise_count > 0 {
+        omitted_lines.push(quiet_noise_line(noise_count));
     }
     if let Some(mid) = o.mention_id
         && edited_id != Some(mid)

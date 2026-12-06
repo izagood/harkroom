@@ -66,6 +66,10 @@ fn run_case(input: &Value) -> TurnPrompt {
         mention_id: opt_str(input, "mentionId"),
         gap_after_seq: input.get("gapAfterSeq").and_then(Value::as_i64),
         after_cancel_by: opt_str(input, "afterCancelBy"),
+        quiet_window: input
+            .get("quietWindow")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     };
     build_turn_prompt(&i)
 }
@@ -243,4 +247,117 @@ fn self_piece_settle_does_not_replay_the_piece_instruction() {
     plain["unseenOwnAfterSeq"] = serde_json::json!(1);
     let p = run_case(&plain).prompt;
     assert!(!p.contains(SELF_PIECE_SETTLED_TASK), "{p}");
+}
+
+fn tc1_msg(seq: i64, kind: &str, key: Option<&str>) -> Value {
+    let mut m = serde_json::json!({
+        "id": format!("00000000-0000-4000-8000-{seq:012}"),
+        "seq": seq,
+        "channelId": "c1",
+        "threadRootId": "r1",
+        "authorId": "a-other",
+        "kind": kind,
+        "body": format!("글 {seq}"),
+        "createdAt": "2026-12-01T00:00:00.000Z",
+    });
+    if let Some(k) = key {
+        m["meta"] = serde_json::json!({ "i18n": { "key": k, "args": {} } });
+    }
+    m
+}
+
+fn tc1_input(messages: Vec<Value>, quiet: bool) -> Value {
+    serde_json::json!({
+        "handles": { "me": "me", "a-other": "other" },
+        "messages": messages,
+        "lastFedSeq": 0,
+        "meId": "me",
+        "channelId": "c1",
+        "threadRootId": "r1",
+        "mentionId": "00000000-0000-4000-8000-000000000099",
+        "quietWindow": quiet,
+    })
+}
+
+#[test]
+fn tc1_noise_classification() {
+    assert!(is_window_noise(&tc1_msg(1, "progress", None)));
+    assert!(is_window_noise(&tc1_msg(1, "wake", None)));
+    assert!(is_window_noise(&tc1_msg(
+        1,
+        "system",
+        Some("system.member.added")
+    )));
+    assert!(is_window_noise(&tc1_msg(
+        1,
+        "system",
+        Some("system.threadModel.set")
+    )));
+    // 일의 결말·다음 일을 정하는 시스템 줄과 키 없는 시스템 줄은 남긴다.
+    assert!(!is_window_noise(&tc1_msg(
+        1,
+        "system",
+        Some("system.merge.merged")
+    )));
+    assert!(!is_window_noise(&tc1_msg(
+        1,
+        "system",
+        Some("system.plan.ready")
+    )));
+    assert!(!is_window_noise(&tc1_msg(1, "system", None)));
+    assert!(!is_window_noise(&tc1_msg(
+        1,
+        "user",
+        Some("system.member.added")
+    )));
+}
+
+#[test]
+fn tc1_off_keeps_old_window() {
+    let mut msgs: Vec<Value> = (1..=3).map(|i| tc1_msg(i, "progress", None)).collect();
+    msgs.push(tc1_msg(99, "user", None));
+    let p = run_case(&tc1_input(msgs, false)).prompt;
+    assert!(p.contains("글 1") && p.contains("글 3"));
+    assert!(!p.contains("상태 알림 줄"));
+}
+
+#[test]
+fn tc1_on_drops_noise_and_counts_it_apart() {
+    // 소음 40줄 + 말 40줄: 켜면 소음은 빠지고 「생략」 수는 말 줄만 센다.
+    let mut msgs = Vec::new();
+    for i in 1..=80 {
+        let kind = if i % 2 == 0 { "progress" } else { "user" };
+        msgs.push(tc1_msg(i, kind, None));
+    }
+    msgs.push(tc1_msg(99, "user", None));
+    let p = run_case(&tc1_input(msgs, true)).prompt;
+    assert!(p.contains("(진행·예약·상태 알림 줄 40개는 최근 창에서 뺐다"));
+    assert!(!p.contains("글 80\n") && !p.contains(": 글 80"));
+    let shown = (1..=79)
+        .step_by(2)
+        .filter(|i| p.contains(&format!(": 글 {i}\n")) || p.ends_with(&format!(": 글 {i}")))
+        .count();
+    let omitted_line = p.lines().find(|l| l.starts_with("(앞선 글 ")).unwrap_or("");
+    let omitted: usize = omitted_line
+        .trim_start_matches("(앞선 글 ")
+        .split('개')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap_or(0);
+    assert_eq!(
+        shown + omitted,
+        40,
+        "생략 수는 말 줄만 센다: {omitted_line}"
+    );
+}
+
+#[test]
+fn tc1_on_keeps_mention_even_if_noise_kind() {
+    let mut msgs = vec![tc1_msg(1, "user", None)];
+    let mut anchor = tc1_msg(99, "system", Some("system.member.added"));
+    anchor["body"] = Value::from("부른 줄");
+    msgs.push(anchor);
+    let p = run_case(&tc1_input(msgs, true)).prompt;
+    assert!(p.contains("부른 줄"));
 }
