@@ -227,6 +227,7 @@ pub mod thread_plan_start;
 pub mod thread_turns;
 pub mod tickets;
 pub mod turn_cap;
+pub mod workspace_limits;
 pub mod turn_context_doc;
 pub mod turn_end_judge;
 pub mod turn_lease;
