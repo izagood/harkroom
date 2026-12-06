@@ -678,6 +678,7 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
         crate::thread_note_pin::ThreadNotePlan,
         crate::thread_plan_pin::ThreadPlanState,
         Vec<String>,
+        Vec<String>,
     ) {
         use crate::thread_note_pin::ThreadNoteState;
         use crate::thread_plan_pin::ThreadPlanState;
@@ -764,6 +765,11 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
         {
             human = Some(l.text.split('\n').map(str::to_owned).collect());
         }
+        // s23 TC9 — 작업 사실 줄은 서버 층만 싣는다(로컬 조립 없음 — 옛 서버면 이 층이 없다).
+        let facts = match &served {
+            Some(Ok(layers)) => crate::mcp::work_facts_lines(layers),
+            _ => Vec::new(),
+        };
         if let (None, Some(a), Some(read)) = (&human, anchor, self.read_messages.as_ref()) {
             human = self.local_human_words(a, &target.channel_id, read);
         }
@@ -800,7 +806,7 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
                 ),
             }
         }
-        (plan_pin, note_pin, plan, human.unwrap_or_default())
+        (plan_pin, note_pin, plan, human.unwrap_or_default(), facts)
     }
 
     /// 사람 말 층의 로컬 조립(서버 문서에 그 층이 없을 때 — 옛 서버·거절, 또는 사람 말이 없는 스레드). 못 읽으면 싣지 않는다.
@@ -1012,7 +1018,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         let memory = self.plan_memory_for(&prepared, target);
         // 스레드 계획판·메모(정본 `planThreadPlan`·`planThreadNote`) — 새 세션 전문, 이어받으면 바뀐 때만. 앞머리 차례는
         // 정본과 같다: 기억 → 계획판 → 메모.
-        let (plan_pin, note_pin, plan_state, human_lines) =
+        let (plan_pin, note_pin, plan_state, human_lines, facts_lines) =
             self.plan_thread_pins_for(&prepared, target);
         let plan_refs = self.plan_ref_lines_for(&prepared, target, &plan_state);
         // 하네스 파일 메모리 수확 알림(정본 U5 `planHarnessMemoryNotice`) — 그 자리를 아는 하네스만(claude). 깨움 세션은 싣지 않는다.
@@ -1035,12 +1041,14 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         let empty: Vec<String> = Vec::new();
         let notice_lines = harness_notice.as_ref().map_or(&empty, |n| &n.lines);
         let mut head: Vec<String> = memory.turn_lines.clone();
-        // 앞머리 차례: 기억 → 사람 말(s31 TC3, 스레드 공통이라 먼저) → 계획판 → 계획 단계 펼치기 → 메모 → 하네스 메모리 알림.
+        // 앞머리 차례: 기억 → 사람 말(s31 TC3, 스레드 공통이라 먼저) → 계획판 → 계획 단계 펼치기 → 메모 → 작업 사실 줄(s23 TC9,
+        // 이 턴의 나만 — 가장 자주 바뀐다) → 하네스 메모리 알림.
         for lines in [
             &human_lines,
             &plan_pin.lines,
             &plan_refs,
             &note_pin.lines,
+            &facts_lines,
             notice_lines,
         ] {
             if !lines.is_empty() {

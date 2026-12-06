@@ -502,3 +502,25 @@ fn turn_context_call_and_old_server_refusal() {
     assert_eq!(calls[0]["name"], "turn.context");
     assert_eq!(calls[0]["arguments"], json!({"threadRootId": "r"}));
 }
+
+/// s23 TC9 — 서버 `work-facts` 층을 글자 그대로 받는다(골든 `fixtures/turn-context-doc/work-facts.json` 의 서버 출력), 없으면 빈 목록.
+#[test]
+fn work_facts_layer_is_taken_verbatim() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../fixtures/turn-context-doc/work-facts.json"
+    ))
+    .unwrap();
+    let facts = cases.iter().find_map(|c| c["expected"].as_str()).unwrap();
+    let note = "<thread-note>\nx\n</thread-note>";
+    let u = |s: &str| s.encode_utf16().count();
+    let v = json!({"doc": format!("{note}\n\n{facts}"), "layers": [
+        {"name": "thread-note", "chars": u(note)}, {"name": "work-facts", "chars": u(facts)}]});
+    let layers = split_turn_context(&v).unwrap();
+    assert_eq!(work_facts_lines(&layers).join("\n"), facts);
+    assert!(work_facts_lines(&layers[..1]).is_empty());
+    let odd = vec![TurnContextLayer {
+        name: "work-facts".into(),
+        text: "<human-words>\nx".into(),
+    }];
+    assert!(work_facts_lines(&odd).is_empty());
+}

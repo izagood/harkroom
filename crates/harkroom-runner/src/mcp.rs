@@ -76,6 +76,16 @@ pub struct TurnContextLayer {
 
 /// `turn.context` 답(`{doc, layers:[{name, chars}]}`)을 층별 글로 나눈다. 층은 `doc` 안에 적힌 차례대로 빈 줄(`\n\n`)로 이어져 있고
 /// `chars` 는 UTF-16 길이다. 길이·구분이 하나라도 맞지 않으면 `None` — 부르는 쪽은 그 턴에 로컬 조립으로 떨어진다.
+/// s23 TC9 — 서버 문서의 `work-facts` 층(작업 사실 줄)을 줄로. 층이 없거나(옛 서버·사실 없음) 블록 꼴이 아니면 빈 목록.
+pub fn work_facts_lines(layers: &[TurnContextLayer]) -> Vec<String> {
+    match layers.iter().find(|l| l.name == "work-facts") {
+        Some(l) if l.text.starts_with("<work-facts>\n") && l.text.ends_with("\n</work-facts>") => {
+            l.text.split('\n').map(str::to_owned).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 pub fn split_turn_context(v: &Value) -> Option<Vec<TurnContextLayer>> {
     let doc: Vec<u16> = v.get("doc")?.as_str()?.encode_utf16().collect();
     let mut out = Vec::new();

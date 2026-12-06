@@ -8,6 +8,9 @@
 //! - 사람 말(TC3): [`super::tools::message_read`] 두 번 — 작성자 사람·글 kind user, 그리고 meta.kind ask·delegation(카드 답·위임 원점).
 //!   같은 채널 가시성 검사이고, 같은 스레드 안만 읽는다(위쪽 사슬은 링크만).
 //!
+//! - 작업 사실 줄(TC9): [`crate::core::turn_context_facts::read_facts`] — 부른 계정 자신의 위임·예약·카드·내 단계 PR·다른 턴.
+//!   거절이 아니라 보조 층이라, 못 읽으면 그 층만 빠진다.
+//!
 //! 하나라도 거절(`not_found`·`not_root`·`forbidden`·`agents_only` 등)이면 문서 없이 그 거절을 그대로 돌려준다.
 //! 답 모양: `{doc, layers:[{name, chars}]}` — `chars` 는 UTF-16 길이(프롬프트 예산 단위).
 use crate::auth::Account;
@@ -42,6 +45,7 @@ pub fn compose(
     human: Result<(Vec<Value>, Vec<Value>), String>,
     note_result: String,
     plan_result: String,
+    facts: Option<&Value>,
     me_id: &str,
 ) -> String {
     let (human_rows, card_rows) = match human {
@@ -68,6 +72,9 @@ pub fn compose(
     let plan_v = plan.get("plan").filter(|p| p.is_object());
     if let Some(l) = plan_v.and_then(|p| thread_plan_layer(p, me_id)) {
         blocks.push(("thread-plan", l.join("\n")));
+    }
+    if let Some(l) = facts.and_then(crate::core::turn_context_facts::work_facts_layer) {
+        blocks.push(("work-facts", l.join("\n")));
     }
     for (name, text) in &blocks {
         layers.push(json!({"name": name, "chars": text.encode_utf16().count()}));
@@ -106,7 +113,18 @@ pub async fn answer(
     let note = super::note::answer(read, note_write, me, &only_root).await?;
     let plan = super::plan_read::answer(read, me, &only_root).await?;
     let human = human_rows(read, me, &root).await?;
-    Some(compose(human, note, plan, &me.id))
+    // 사실 줄은 앞 읽기가 다 통과했을 때만(가시성은 메모·계획판 읽기가 봤다).
+    let facts = match (&human, inner(plan.clone())) {
+        (Ok(_), Ok(p)) => match channel_of(read, &root).await {
+            Some(ch) => {
+                let pv = p.get("plan").filter(|v| v.is_object());
+                crate::core::turn_context_facts::read_facts(read, &me.id, &root, &ch, pv).await
+            }
+            None => None,
+        },
+        _ => None,
+    };
+    Some(compose(human, note, plan, facts.as_ref(), &me.id))
 }
 
 /// 스레드 머리의 채널 — 메모 읽기가 이미 볼 수 있는 머리인지 봤다. 없으면 `None`(DB 오류도 → TS 와 같은 길).
@@ -192,6 +210,7 @@ mod tests {
             Ok((vec![], vec![])),
             refused.clone(),
             ok(json!({"plan": null})),
+            None,
             "me",
         );
         assert_eq!(out, refused);
@@ -200,6 +219,7 @@ mod tests {
             Ok((vec![], vec![])),
             ok(json!({"note": null})),
             refused.clone(),
+            None,
             "me",
         );
         assert_eq!(out, refused);
@@ -207,6 +227,7 @@ mod tests {
             Err(refused.clone()),
             ok(json!({"note": null})),
             ok(json!({"plan": null})),
+            None,
             "me",
         );
         assert_eq!(out, refused);
@@ -218,6 +239,7 @@ mod tests {
             Ok((vec![], vec![])),
             ok(json!({"note": {"body": "판단", "updatedAt": "2026-12-01T00:00:00.000Z"}})),
             ok(json!({"plan": null})),
+            None,
             "me",
         );
         let v = inner(out).unwrap();
@@ -238,11 +260,27 @@ mod tests {
             Ok((human, vec![])),
             ok(json!({"note": {"body": "판단", "updatedAt": "2026-12-01T00:00:00.000Z"}})),
             ok(json!({"plan": null})),
+            None,
             "me",
         );
         let v = inner(out).unwrap();
         assert_eq!(v["layers"][0]["name"], "human-words");
         assert_eq!(v["layers"][1]["name"], "thread-note");
         assert!(v["doc"].as_str().unwrap().starts_with("<human-words>"));
+    }
+
+    #[test]
+    fn work_facts_layer_comes_last() {
+        let facts = json!({"wakes": [{"messageId": "00000000-0000-4000-8000-000000000004", "wakeAt": "2026-12-01T01:00:00Z"}]});
+        let out = compose(
+            Ok((vec![], vec![])),
+            ok(json!({"note": {"body": "판단", "updatedAt": "2026-12-01T00:00:00.000Z"}})),
+            ok(json!({"plan": null})),
+            Some(&facts),
+            "me",
+        );
+        let v = inner(out).unwrap();
+        assert_eq!(v["layers"][1]["name"], "work-facts");
+        assert!(v["doc"].as_str().unwrap().ends_with("</work-facts>"));
     }
 }
