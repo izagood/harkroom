@@ -198,18 +198,18 @@ describe('접힌 풀 순서 머리 — 쓰이지 않을 때(designer s415 #1)', 
 
   it('elsewhere 면 접힌 머리에 순서 뒤 「쓰이지 않음」이 붙고, 펼쳐 있으면 없다', () => {
     const unused = poolOrderUnused({ kind: 'elsewhere', operatorId: 'op-vm' }, null) ? '쓰이지 않음' : null;
-    render(<PoolOrderFold title="이 기기 계정 풀 순서" summary="jaebin → work" unusedLabel={unused} defaultOpen={false}><p>body</p></PoolOrderFold>);
+    render(<PoolOrderFold title="이 기기 계정 풀 순서" summary="main → work" unusedLabel={unused} defaultOpen={false}><p>body</p></PoolOrderFold>);
     const head = screen.getByTestId('pool-order-fold').querySelector('summary')!;
-    expect(head.textContent).toBe('이 기기 계정 풀 순서 — jaebin → work · 쓰이지 않음');
+    expect(head.textContent).toBe('이 기기 계정 풀 순서 — main → work · 쓰이지 않음');
     expect(screen.getByTestId('pool-order-fold-unused').parentElement!.className).toMatch(/text-fg-subtle/);
     cleanup();
-    render(<PoolOrderFold title="T" summary="jaebin → work" unusedLabel={unused} defaultOpen><p>body</p></PoolOrderFold>);
+    render(<PoolOrderFold title="T" summary="main → work" unusedLabel={unused} defaultOpen><p>body</p></PoolOrderFold>);
     expect(screen.queryByTestId('pool-order-fold-unused')).toBeNull();
   });
 
   it('쓰일 때는 순서만 적는다', () => {
-    render(<PoolOrderFold title="T" summary="jaebin → work" defaultOpen={false}><p>body</p></PoolOrderFold>);
-    expect(screen.getByTestId('pool-order-fold').querySelector('summary')!.textContent).toBe('T — jaebin → work');
+    render(<PoolOrderFold title="T" summary="main → work" defaultOpen={false}><p>body</p></PoolOrderFold>);
+    expect(screen.getByTestId('pool-order-fold').querySelector('summary')!.textContent).toBe('T — main → work');
   });
 });
 
