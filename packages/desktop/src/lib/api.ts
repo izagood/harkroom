@@ -1420,8 +1420,16 @@ export class ApiClient {
    * API 키 한 칸 넣기(K1) — 비밀 저장 → 이 에이전트에게 줌 → 실행 줄 → 목록 끝을 서버가 한 tx 로 세운다. 그 에이전트의 주인만.
    * 값은 이 요청 본문으로만 간다 — 답·오류에 돌아오지 않는다.
    */
-  enterAgentExecKey(agentId: string, provider: string, value: string): Promise<{ id: string }> {
-    return this.req('POST', `/exec/agents/${encodeURIComponent(agentId)}/keys`, { provider, value });
+  enterAgentExecKey(agentId: string, provider: string | ExecKeyCustom, value: string): Promise<{ id: string }> {
+    // 커스텀(직접 주소) — 모델·추가 env 는 있을 때만 싣는다. 서버가 관리자이면서 주인일 때만 받는다.
+    const body: Record<string, unknown> = typeof provider === 'string'
+      ? { provider, value }
+      : { baseUrl: provider.baseUrl, value };
+    if (typeof provider !== 'string') {
+      if (provider.model) body.model = provider.model;
+      if (provider.env && Object.keys(provider.env).length > 0) body.env = provider.env;
+    }
+    return this.req('POST', `/exec/agents/${encodeURIComponent(agentId)}/keys`, body);
   }
   /** 키 바꾸기(K2b) — 「키 넣기」로 만든 줄의 값만 새 판으로. 줄 id·순서·범위는 그대로다. */
   replaceAgentExecKey(agentId: string, credentialId: string, value: string): Promise<{ id: string }> {
@@ -1811,3 +1819,6 @@ export interface AllowedOperatorsView {
   /** 서버 0.5.234~ (D1). 없으면 옛 서버 — `off` 로 읽는다. */
   mode?: 'off' | 'shadow' | 'on';
 }
+
+/** 「키 넣기」 커스텀 줄 — 직접 주소(https)·모델·추가 설정 env(이름 → 값). 비밀은 env 가 아니라 키 칸으로 간다. */
+export interface ExecKeyCustom { baseUrl: string; model?: string; env?: Record<string, string> }

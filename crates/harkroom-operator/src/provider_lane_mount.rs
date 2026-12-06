@@ -326,12 +326,21 @@ pub fn mount(
     // 그 턴의 실행 조합을 먼저 본다(J2c 「나」) — 주소·비밀은 서버가 그 턴 임대에서 고른다. 조합 줄이 없을 때만 로컬 설정 길이다.
     // 조합이 있는데 쓸 수 없으면(거절·서버 안 닿음·풀 조합) 로컬 설정의 키로 대신 돌리지 않는다.
     match combo_for(&cause) {
-        Ok(ComboMount::Key { base_url, path }) => {
-            return Some(answer(
-                req,
-                200,
-                json!({"lane": {"baseUrl": base_url, "path": path.to_string_lossy()}}),
-            ));
+        Ok(ComboMount::Key {
+            base_url,
+            path,
+            model,
+            env,
+        }) => {
+            // 커스텀 줄의 모델·추가 env 는 있을 때만 싣는다(값이 아니라 설정이다 — 비밀은 path 의 파일에만 있다).
+            let mut lane = json!({"baseUrl": base_url, "path": path.to_string_lossy()});
+            if let Some(m) = model {
+                lane["model"] = json!(m);
+            }
+            if !env.is_empty() {
+                lane["env"] = Value::Object(env.into_iter().map(|(k, v)| (k, json!(v))).collect());
+            }
+            return Some(answer(req, 200, json!({ "lane": lane })));
         }
         Ok(ComboMount::None) => {}
         // 임대가 없으면 조합을 물을 수 없다 — 로컬 설정도 없으면 지금까지처럼 `{lane: null}` 이다.
@@ -1107,6 +1116,8 @@ mod tests {
             Ok(ComboMount::Key {
                 base_url: "https://combo.example.com/v1".into(),
                 path: PathBuf::from("/state/turn-secrets/lease-1/sec-9"),
+                model: None,
+                env: Vec::new(),
             })
         };
         // 본문의 다른 칸(조합 id·주소·이름)은 읽지 않는다 — 조합 물음에는 cause 만 간다.

@@ -404,7 +404,11 @@ pub fn child_env(
         env.retain(|k, _| lane_env_allowed(k));
         let allowed = provider_lane_keys(h).unwrap_or(&[]);
         for (k, v) in lane {
-            if !allowed.contains(&k.as_str()) {
+            // 커스텀 키 줄의 모델·추가 env 는 공용 규칙(`harkroom_proto::exec_key_env`)을 지난 이름만 — claude-code 만 싣는다.
+            let custom = h == AgentHarness::ClaudeCode
+                && harkroom_proto::exec_key_env::env_name_ok(k)
+                && harkroom_proto::exec_key_env::env_value_ok(v);
+            if !allowed.contains(&k.as_str()) && !custom {
                 return Err(ChildEnvError::LaneKeyNotAllowed {
                     harness: h,
                     key: k.clone(),

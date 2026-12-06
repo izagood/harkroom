@@ -20,6 +20,7 @@
 
 pub use serde_json::Value;
 
+pub mod exec_key_env;
 pub mod log_line;
 pub mod tool_rules;
 pub mod version_line;

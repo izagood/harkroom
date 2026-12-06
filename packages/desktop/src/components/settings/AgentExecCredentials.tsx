@@ -388,6 +388,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
             )}
             {addingKey > 0 && (
               <AddExecKeyForm agentId={agentId} harness={harness} lineNumber={ordered.length + 1} unset={!data.configured} again={addingKey}
+                canCustomAddress={devices?.isAdmin ?? false}
                 onDone={(made, id) => { setAddingKey(0); if (made) { setKeyNote('added'); setFreshId(id ?? null); void load(); } }} />
             )}
             {ordered.length > 0 && (
