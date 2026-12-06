@@ -103,9 +103,10 @@ async fn allow(pool: &PgPool, agent: &str, credential: &str, position: &str) {
 async fn limit(pool: &PgPool, credential: &str, minutes: &str) {
     run(
         pool,
-        "insert into exec_credential_limit(credential_id, reason, until, noted_at) \
-         values ($1::uuid, 'quota', now() + make_interval(mins => $2::int), now() - interval '3 hours') \
-         on conflict (credential_id) do update set until = excluded.until, noted_at = excluded.noted_at, reason = 'quota'",
+        "insert into exec_credential_limit(credential_id, operator_id, reason, until, noted_at) \
+         select c.id, c.operator_id, 'quota', now() + make_interval(mins => $2::int), now() - interval '3 hours' \
+           from exec_credential c where c.id = $1::uuid \
+         on conflict (credential_id, operator_id) do update set until = excluded.until, noted_at = excluded.noted_at, reason = 'quota'",
         &[credential, minutes],
     )
     .await;

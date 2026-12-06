@@ -406,10 +406,13 @@ async fn line_status_reads_the_real_schema_and_judges_like_the_turn_does() {
     .await;
     run(
         &pool,
-        "insert into exec_credential_limit(credential_id, reason, until, noted_at) values \
-         ($1::uuid, 'quota', now() + interval '2 hours', now()), \
-         ($2::uuid, 'key_cap', now() - interval '1 minute', now() - interval '1 hour'), \
-         ($3::uuid, 'quota', now() + interval '2 hours', now())",
+        "insert into exec_credential_limit(credential_id, operator_id, reason, until, noted_at) \
+         select v.id, case when v.reason = 'key_cap' then null else c.operator_id end, v.reason, v.until, v.noted \
+           from (values \
+             ($1::uuid, 'quota', now() + interval '2 hours', now()), \
+             ($2::uuid, 'key_cap', now() - interval '1 minute', now() - interval '1 hour'), \
+             ($3::uuid, 'quota', now() + interval '2 hours', now())) v(id, reason, until, noted) \
+           join exec_credential c on c.id = v.id",
         &[&pool_line, &key_line, &stray],
     )
     .await;
