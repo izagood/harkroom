@@ -455,3 +455,58 @@ fn event_progress_adds_undisposed_only_when_read() {
         (json!(1), json!(5))
     );
 }
+
+/// TC13 — 인계 칸을 건드리는 `thread.plan.item` 은 `ifRev` 가 필수다. 거절은 지금 rev·그 단계의 지금 인계를 싣는다.
+#[test]
+fn handoff_write_requires_rev() {
+    let doc = json!({ "goal": "g", "groups": [], "steps": [
+        { "id": "s1", "title": "a", "state": "active", "handoff": "앞 턴 인계" },
+        { "id": "s2", "title": "b", "state": "pending" },
+    ] });
+    let patch = |id: &str, h: Option<&str>, rev: Option<i64>| ItemPatch {
+        id: Some(id.into()),
+        handoff: Some(h.map(str::to_owned)),
+        if_rev: rev,
+        ..ItemPatch::default()
+    };
+    let now = Some((&doc, 7));
+    // 없음 → rev_required + 지금 값.
+    let e = handoff_guard(now, &patch("s1", Some("새 인계"), None)).unwrap_err();
+    assert_eq!(e.code, "rev_required");
+    assert_eq!(
+        e.fields,
+        r#""code":"rev_required","rev":7,"id":"s1","handoff":"앞 턴 인계""#
+    );
+    // 지우기(null)도 대조한다. 인계 없는 단계는 handoff: null.
+    let e = handoff_guard(now, &patch("s2", None, None)).unwrap_err();
+    assert_eq!(
+        e.fields,
+        r#""code":"rev_required","rev":7,"id":"s2","handoff":null"#
+    );
+    // 다른 판 → rev_conflict + 지금 값.
+    let e = handoff_guard(now, &patch("s1", Some("x"), Some(6))).unwrap_err();
+    assert_eq!(
+        e.fields,
+        r#""code":"rev_conflict","rev":7,"id":"s1","handoff":"앞 턴 인계""#
+    );
+    // 같은 판 → 통과.
+    assert!(handoff_guard(now, &patch("s1", Some("x"), Some(7))).is_ok());
+    // 인계를 안 건드리면 ifRev 없이도 그대로.
+    let plain = ItemPatch {
+        id: Some("s1".into()),
+        state: Some("done".into()),
+        ..ItemPatch::default()
+    };
+    assert!(handoff_guard(now, &plain).is_ok());
+    // 판이 없으면 여기서 막지 않는다(no_plan 은 apply_plan_item 몫).
+    assert!(handoff_guard(None, &patch("s1", Some("x"), None)).is_ok());
+    // 거절 글은 메시지를 잇는다.
+    let t = body(
+        &handoff_guard(now, &patch("s1", Some("x"), None))
+            .unwrap_err()
+            .text(),
+    );
+    assert_eq!(t["error"]["code"], "rev_required");
+    assert_eq!(t["error"]["rev"], 7);
+    assert!(t["error"]["message"].as_str().unwrap().contains("ifRev"));
+}

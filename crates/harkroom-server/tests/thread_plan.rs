@@ -606,6 +606,30 @@ async fn handoff_is_stamped_carried_and_filled_by_report() {
         .await
         .unwrap();
 
+    // ⓪ TC13 — 인계를 쓰려면 ifRev 가 필수다. 첫 거절이 지금 rev·지금 인계(없으면 null)를 알려 준다.
+    let refused = answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "id": "s2", "handoff": "head abc · 다음 CI" }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    let text: Value = serde_json::from_str(&refused).unwrap();
+    let inner: Value = serde_json::from_str(text["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(inner["error"]["code"], "rev_required", "{refused}");
+    assert_eq!(inner["error"]["id"], "s2");
+    assert_eq!(inner["error"]["handoff"], Value::Null);
+    let rev = inner["error"]["rev"].as_i64().expect("rev");
+    assert_eq!(rev, plan_row(&admin, &root).await.0, "지금 rev 를 싣는다");
+    assert!(
+        plan_row(&admin, &root).await.2["steps"][1]
+            .get("handoff")
+            .is_none(),
+        "거절은 쓰지 않는다"
+    );
+
     // ① 단계 고치기로 적는다 — 꾸민 handoffBy·handoffAt 은 버리고 서버가 찍는다.
     let out = answer_item(
         &admin,
@@ -614,7 +638,7 @@ async fn handoff_is_stamped_carried_and_filled_by_report() {
         &me,
         &json!({
             "threadRootId": root, "id": "s2", "handoff": "head abc · 다음 CI",
-            "handoffBy": mate_id, "handoffAt": "1999-01-01T00:00:00Z",
+            "handoffBy": mate_id, "handoffAt": "1999-01-01T00:00:00Z", "ifRev": rev,
         }),
     )
     .await
@@ -703,16 +727,34 @@ async fn handoff_is_stamped_carried_and_filled_by_report() {
     assert_eq!(doc["steps"][1]["handoff"], "head abc · 다음 CI");
     assert_eq!(doc["steps"][1]["handoffBy"], fx.manager.as_str());
 
-    // ⑤ null 로 지우면 세 칸이 다 사라진다.
-    answer_item(
+    // ⑤′ 낡은 판으로 덮으려 하면 rev_conflict — 지금 rev 와 그 단계의 지금 인계를 같이 준다.
+    let (rev, _, _) = plan_row(&admin, &root).await;
+    let refused = answer_item(
         &admin,
         &admin,
         None,
         &me,
-        &json!({ "threadRootId": root, "id": "s1", "handoff": null }),
+        &json!({ "threadRootId": root, "id": "s1", "handoff": "덮기", "ifRev": rev - 1 }),
     )
     .await
     .expect("rust 가 답한다");
+    let text: Value = serde_json::from_str(&refused).unwrap();
+    let inner: Value = serde_json::from_str(text["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(inner["error"]["code"], "rev_conflict", "{refused}");
+    assert_eq!(inner["error"]["rev"], rev);
+    assert_eq!(inner["error"]["handoff"], "· 서버 판올림 필요\n· s30 대조");
+
+    // ⑤ null 로 지우면 세 칸이 다 사라진다(지우기도 ifRev 대조).
+    let out = answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "id": "s1", "handoff": null, "ifRev": rev }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    assert!(out.contains(r#"\"ok\":true"#), "인계 지우기: {out}");
     let (_, _, doc) = plan_row(&admin, &root).await;
     let o = doc["steps"][0].as_object().unwrap();
     assert!(
@@ -1250,4 +1292,88 @@ async fn turn_context_is_answered_through_mcp_route() {
         bad.contains("-32602") || bad.contains("Invalid uuid"),
         "{bad}"
     );
+}
+
+/// TC13 — `thread.note` 쓰기·지우기는 `ifUpdatedAt` 이 필수다. 없으면 `if_updated_at_required`, 낡았으면 `conflict` 이고 둘 다
+/// 지금 `updatedAt`·`body` 를 싣는다. 읽기는 인자 없이 된다.
+#[tokio::test]
+async fn note_write_requires_guard() {
+    use harkroom_server::core::mcp::note::answer;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let fx = fixture(&admin, "note_cas").await;
+    let me = agent_account(&fx.manager, "tp_m_note_cas");
+    let root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'note', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    let call = |args: Value| {
+        let (admin, me) = (admin.clone(), me.clone());
+        async move {
+            let out = answer(&admin, &admin, &me, &args)
+                .await
+                .expect("rust 가 답한다");
+            let v: Value = serde_json::from_str(&out).unwrap();
+            serde_json::from_str::<Value>(v["content"][0]["text"].as_str().unwrap()).unwrap()
+        }
+    };
+    let stored = || {
+        let admin = admin.clone();
+        let (me, root) = (fx.manager.clone(), root.clone());
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "select body from thread_note where account_id = $1::uuid and thread_root_id = $2::uuid",
+            )
+            .bind(me)
+            .bind(root)
+            .fetch_optional(&admin)
+            .await
+            .unwrap()
+        }
+    };
+
+    // ① 메모가 없을 때 대조 없이 쓰면 거절 — updatedAt·body 는 null.
+    let r = call(json!({ "threadRootId": root, "body": "첫 메모" })).await;
+    assert_eq!(r["error"]["code"], "if_updated_at_required", "{r}");
+    assert_eq!(r["error"]["updatedAt"], Value::Null);
+    assert_eq!(r["error"]["body"], Value::Null);
+    assert_eq!(stored().await, None, "거절은 쓰지 않는다");
+
+    // ② null 로 새로 쓴다.
+    let r = call(json!({ "threadRootId": root, "body": "첫 메모", "ifUpdatedAt": null })).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let v1 = r["updatedAt"].as_str().unwrap().to_string();
+
+    // ③ 읽기는 대조 없이 된다.
+    let r = call(json!({ "threadRootId": root })).await;
+    assert_eq!(r["note"]["body"], "첫 메모");
+
+    // ④ 있는 메모를 대조 없이 덮으려 하면 거절 — 지금 판·본문을 준다.
+    let r = call(json!({ "threadRootId": root, "body": "덮기" })).await;
+    assert_eq!(r["error"]["code"], "if_updated_at_required", "{r}");
+    assert_eq!(r["error"]["updatedAt"], v1.as_str());
+    assert_eq!(r["error"]["body"], "첫 메모");
+
+    // ⑤ 다른 턴이 그 사이 고쳤다 → 낡은 판으로 쓰면 conflict + 지금 본문.
+    let r = call(json!({ "threadRootId": root, "body": "다른 턴", "ifUpdatedAt": v1 })).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let v2 = r["updatedAt"].as_str().unwrap().to_string();
+    let r = call(json!({ "threadRootId": root, "body": "낡은 덮기", "ifUpdatedAt": v1 })).await;
+    assert_eq!(r["error"]["code"], "conflict", "{r}");
+    assert_eq!(r["error"]["updatedAt"], v2.as_str());
+    assert_eq!(r["error"]["body"], "다른 턴");
+    assert_eq!(stored().await.as_deref(), Some("다른 턴"));
+
+    // ⑥ 지우기도 대조가 필수다.
+    let r = call(json!({ "threadRootId": root, "body": null })).await;
+    assert_eq!(r["error"]["code"], "if_updated_at_required", "{r}");
+    assert_eq!(stored().await.as_deref(), Some("다른 턴"));
+    let r = call(json!({ "threadRootId": root, "body": null, "ifUpdatedAt": v2 })).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(stored().await, None);
 }

@@ -61,6 +61,10 @@ const MESSAGES: &[(&str, &str)] = &[
         "그 사이 계획이 바뀌었다(ifRev 불일치) — 다시 읽고 고쳐라",
     ),
     (
+        "rev_required",
+        "인계 칸(handoff)을 쓰거나 지울 때는 ifRev 가 필수다 — 같이 온 rev·handoff 가 지금 값이다. 남이 쓴 인계면 합쳐서 그 rev 로 다시 써라",
+    ),
+    (
         "no_plan",
         "아직 계획이 없다 — thread.plan 으로 먼저 세워라(ifUpdatedAt: null)",
     ),
@@ -397,6 +401,38 @@ fn build_activate_step(now: Option<(&Value, i64)>, step: &str) -> Result<Value, 
         .map_err(|e| Refusal::plan(&e))
 }
 
+/// TC13 — `thread.plan.item` 이 인계 칸(`handoff`, 지우기 `null` 포함)을 건드리면 판 대조(`ifRev`)가 필수다. 인계는 덮어쓰기라
+/// 대조 없이 쓰면 다른 턴이 그 사이 적은 인계를 모르고 지운다. 거절에는 지금 `rev` 와 그 단계의 지금 `handoff`(없으면 `null`)를
+/// 같이 실어 다시 읽지 않고 합칠 수 있게 한다. 판이 없으면 여기서 막지 않는다(`apply_plan_item` 의 `no_plan`). 인계를 건드리지
+/// 않는 고치기와 서버 안 갈래(`message.report` 의 「남은 것」 등 — `Build::CompleteStep`)는 그대로다.
+fn handoff_guard(now: Option<(&Value, i64)>, p: &ItemPatch) -> Result<(), Refusal> {
+    let (Some(_), Some((doc, rev))) = (&p.handoff, now) else {
+        return Ok(());
+    };
+    let code = match p.if_rev {
+        None => "rev_required",
+        Some(want) if want != rev => "rev_conflict",
+        Some(_) => return Ok(()),
+    };
+    let cur = p.id.as_deref().and_then(|id| {
+        doc.get("steps").and_then(Value::as_array).and_then(|a| {
+            a.iter()
+                .find(|s| s.get("id").and_then(Value::as_str) == Some(id))
+        })
+    });
+    let handoff = cur
+        .and_then(|s| s.get("handoff"))
+        .filter(|h| h.is_string())
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut fields = format!("\"code\":{},\"rev\":{rev}", q(code));
+    if let Some(id) = p.id.as_deref() {
+        fields.push_str(&format!(",\"id\":{}", q(id)));
+    }
+    fields.push_str(&format!(",\"handoff\":{handoff}"));
+    Err(Refusal { code, fields })
+}
+
 /// TS `completePlanStep` 의 build. 판이 없으면 `no_plan`, 단계가 없으면 `unknown_item`, 이미 done 이면 `unchanged`.
 /// 나머지 판정은 `applyPlanItem({ type: 'step', id, state: 'done' })` 이다.
 fn build_complete_step(
@@ -653,9 +689,11 @@ async fn write_plan(
         Build::Set { doc, guard } => {
             build_set(now.as_ref(), doc, guard).map(|d| (d, String::new()))
         }
-        Build::Item(p) => apply_plan_item(now.as_ref().map(|n| (&n.doc, n.rev)), &p)
-            .map(|(d, id)| (Some(d), id))
-            .map_err(|e| Refusal::plan(&e)),
+        Build::Item(p) => handoff_guard(now.as_ref().map(|n| (&n.doc, n.rev)), &p).and_then(|()| {
+            apply_plan_item(now.as_ref().map(|n| (&n.doc, n.rev)), &p)
+                .map(|(d, id)| (Some(d), id))
+                .map_err(|e| Refusal::plan(&e))
+        }),
         Build::Custom(f) => f(now.as_ref().map(|n| (&n.doc, n.rev)))
             .map(|d| (Some(d), String::new()))
             .map_err(Refusal::plain),

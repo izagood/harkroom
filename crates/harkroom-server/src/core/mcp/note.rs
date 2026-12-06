@@ -7,6 +7,8 @@
 //! - 쓰기 전 DB 오류(루트·채널·읽기)는 [`super::db_retry`] 와 같은 간격으로 다시 돌고, 끝내 안 되면 TS 로 넘기지 않고
 //!   `temporarily_unavailable`(TS 가 꺼졌을 때 앞단이 내는 답과 같은 꼴). 쓰기 트랜잭션을 연 뒤의 오류는 `internal`(security W1).
 //! - 쓰기 검사는 TS `scanWrite(body)` 와 같은 [`crate::core::content_scan::scan_write`]. 걸려도 저장하고 `flag_reason` 에 남긴다.
+//! - TC13 — 쓰기·지우기에는 판 대조(`ifUpdatedAt`)가 필수다. 없으면 `if_updated_at_required`, 다르면 `conflict` 이고 둘 다 지금
+//!   `updatedAt`·`body` 를 실어 다시 읽지 않고 합칠 수 있게 한다(부른 에이전트 자신의 메모다). 읽기는 그대로 인자 없이 된다.
 //! - 백그라운드 회차의 읽기 전용 관문(`bg_note_read_only`)은 TS `/mcp/admit` 이 이미 봤다([`super::route::serve`]).
 use super::tools::err;
 use crate::auth::Account;
@@ -84,7 +86,7 @@ fn body_arg(o: &serde_json::Map<String, Value>) -> Result<BodyArg<'_>, String> {
 /// `ifUpdatedAt` 이 고르는 판 검사.
 #[derive(Debug, PartialEq, Eq)]
 enum Guard {
-    /// 없음 — 검사하지 않는다.
+    /// 없음 — 읽기만 된다. 쓰기·지우기는 `if_updated_at_required`(TC13).
     Any,
     /// `null` = 아직 없어야 함, 날짜 = 그 판이어야 함.
     Expect(Option<String>),
@@ -244,6 +246,7 @@ async fn attempt(
         .await
         {
             Ok(Set::Conflict(now)) => conflict(now),
+            Ok(Set::Required(now)) => required(now),
             Ok(Set::Done(at)) => {
                 // TS `{ ok, updatedAt, ...(flag ? { flagged: { reason, rules }, notice } : {}) }` — 그 키 순서.
                 let mut pairs = vec![
@@ -300,9 +303,14 @@ async fn read_note(read: &PgPool, me: &str, root: &str) -> Result<String, sqlx::
     Ok(super::respond::text_result(&obj(&[("note", obj(&pairs))])))
 }
 
+/// 지금 판 — (updatedAt, 본문). 없거나 보관됐으면 `None`.
+type Current = Option<(String, String)>;
+
 enum Set {
     Done(Option<String>),
-    Conflict(Option<String>),
+    Conflict(Current),
+    /// 쓰기·지우기에 `ifUpdatedAt` 이 없었다(TC13).
+    Required(Current),
 }
 
 /// TS `setThreadNote` — 같은 잠금(`for update`)·같은 비교(밀리초)·같은 문장.
@@ -315,10 +323,10 @@ async fn set_note(
     flag_reason: Option<&str>,
 ) -> Result<Set, sqlx::Error> {
     let mut tx = write.begin().await?;
-    let cur: Option<(String, bool)> = sqlx::query_as(concat!(
+    let cur: Option<(String, String, bool)> = sqlx::query_as(concat!(
         "select ",
         iso!(),
-        ", archived_at is not null from thread_note \
+        ", body, archived_at is not null from thread_note \
           where account_id = $1::uuid and thread_root_id = $2::uuid for update"
     ))
     .bind(me)
@@ -326,10 +334,13 @@ async fn set_note(
     .fetch_optional(&mut *tx)
     .await?;
     // 보관된 메모는 없는 것과 같다.
-    let now = cur.and_then(|(at, archived)| (!archived).then_some(at));
+    let now: Current = cur.and_then(|(at, body, archived)| (!archived).then_some((at, body)));
     let differs = match guard {
-        Guard::Any => false,
-        Guard::Expect(want) => *want != now,
+        Guard::Any => {
+            tx.rollback().await?;
+            return Ok(Set::Required(now));
+        }
+        Guard::Expect(want) => *want != now.as_ref().map(|(at, _)| at.clone()),
         Guard::Never => true,
     };
     if differs {
@@ -365,18 +376,36 @@ async fn set_note(
     Ok(Set::Done(Some(at)))
 }
 
-fn conflict(now: Option<String>) -> String {
+fn conflict(now: Current) -> String {
     let message = match &now {
-        Some(at) => format!(
-            "그 사이 다른 턴이 이 메모를 고쳤다(지금 판 {at}). thread.note 로 다시 읽고 합쳐서 그 updatedAt 으로 써라."
+        Some((at, _)) => format!(
+            "그 사이 다른 턴이 이 메모를 고쳤다(지금 판 {at}). 같이 온 body 와 합쳐서 그 updatedAt 으로 다시 써라."
         ),
         None => "그 사이 메모가 지워졌거나 아직 없다. 새로 쓸 거면 ifUpdatedAt: null 로 써라."
             .to_string(),
     };
-    // TS `{ error: { code, updatedAt, message } }` — 그 키 순서.
+    refusal("conflict", now, message)
+}
+
+/// TC13 — 쓰기·지우기에 `ifUpdatedAt` 이 없었다.
+fn required(now: Current) -> String {
+    let message = match &now {
+        Some((at, _)) => format!(
+            "메모를 쓰거나 지울 때는 ifUpdatedAt 이 필수다(지금 판 {at}). 같이 온 body 가 지금 메모다 — 합쳐서 그 updatedAt 으로 다시 써라."
+        ),
+        None => "메모를 쓰거나 지울 때는 ifUpdatedAt 이 필수다. 아직 메모가 없다 — 새로 쓸 거면 ifUpdatedAt: null 로 써라."
+            .to_string(),
+    };
+    refusal("if_updated_at_required", now, message)
+}
+
+/// `{ error: { code, updatedAt, body, message } }` — 그 키 순서. 메모가 없으면 `updatedAt`·`body` 가 `null`.
+fn refusal(code: &str, now: Current, message: String) -> String {
+    let (at, body) = now.map_or((None, None), |(a, b)| (Some(a), Some(b)));
     let inner = obj(&[
-        ("code", Value::from("conflict").to_string()),
-        ("updatedAt", Value::from(now).to_string()),
+        ("code", Value::from(code).to_string()),
+        ("updatedAt", Value::from(at).to_string()),
+        ("body", Value::from(body).to_string()),
         ("message", Value::from(message).to_string()),
     ]);
     super::respond::text_result(&obj(&[("error", inner)]))
@@ -480,6 +509,38 @@ mod tests {
         }
         let ok = json!({"threadRootId": "11111111-1111-4111-8111-111111111111", "x": 1});
         assert!(parse(&ok).is_ok());
+    }
+
+    /// TC13 — 거절 꼴: 지금 판·본문을 싣는다(없으면 null).
+    #[test]
+    fn refusals_carry_current_note() {
+        let inner = |r: String| {
+            let v: Value = serde_json::from_str(&r).unwrap();
+            let t: Value = serde_json::from_str(v["content"][0]["text"].as_str().unwrap()).unwrap();
+            t["error"].clone()
+        };
+        let now = Some((
+            "2026-12-07T00:00:00.000Z".to_string(),
+            "앞 턴 메모".to_string(),
+        ));
+        let e = inner(required(now.clone()));
+        assert_eq!(e["code"], "if_updated_at_required");
+        assert_eq!(e["updatedAt"], "2026-12-07T00:00:00.000Z");
+        assert_eq!(e["body"], "앞 턴 메모");
+        let e = inner(required(None));
+        assert_eq!(e["updatedAt"], Value::Null);
+        assert_eq!(e["body"], Value::Null);
+        assert!(e["message"].as_str().unwrap().contains("ifUpdatedAt: null"));
+        let e = inner(conflict(now));
+        assert_eq!(e["code"], "conflict");
+        assert_eq!(e["body"], "앞 턴 메모");
+        // 키 순서 그대로.
+        let v: Value = serde_json::from_str(&conflict(None)).unwrap();
+        assert!(
+            v["content"][0]["text"].as_str().unwrap().starts_with(
+                r#"{"error":{"code":"conflict","updatedAt":null,"body":null,"message":"#
+            )
+        );
     }
 
     fn agent() -> Account {
