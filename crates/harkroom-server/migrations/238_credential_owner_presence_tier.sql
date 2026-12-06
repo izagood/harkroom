@@ -1,4 +1,5 @@
 -- X1 — 자격 줄을 기기에서 떼는 스키마(설계 최종판 harkroom://message/2974cf31-a1ec-4d62-8600-86c05c3a9fe2, D1·D4·D6).
+-- contract: `drop table` 은 이 파일 안의 임시 표(x1_merge·x1_dup)뿐이다. 옛 코드가 쓰는 것을 빼는 것은 exec_credential_limit pkey(credential_id) 하나 — 롤링 사이 옛 파드의 `on conflict (credential_id)` 표지 쓰기(MARK_KEY_CAP·quota)가 실패하지만 운영 표지는 0줄(12-07 homelab 조회)이라 잃을 표지가 없다.
 -- 이 판은 칸·표·옮기기만 한다. 고르기(RESOLVE·failover)는 여전히 `exec_credential.operator_id` 를 읽는다 — X3 이 presence 로 옮긴다.
 --
 -- 1) `exec_credential.owner_account_id` — 풀·기기 로그인 줄의 주인. **풀 정체 = (주인, 하네스, 풀 이름)** (security D4 막음 고침):
