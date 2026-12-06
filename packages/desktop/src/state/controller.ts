@@ -3940,7 +3940,7 @@ export class Controller {
   approveDelegation(grantId: string): Promise<void> { return this.api.approveDelegation(grantId); }
   getMergeAccounts(agentId: string, operatorId?: string) { return this.api.getMergeAccounts(agentId, operatorId); }
   listAllowedOperators(agentId: string) { return this.api.listAllowedOperators(agentId); }
-  addAllowedOperator(agentId: string, operatorId: string) { return this.api.addAllowedOperator(agentId, operatorId); }
+  addAllowedOperator(agentId: string, operatorId: string, credentialId?: string) { return this.api.addAllowedOperator(agentId, operatorId, credentialId); }
   removeAllowedOperator(agentId: string, operatorId: string) { return this.api.removeAllowedOperator(agentId, operatorId); }
   approvePermissionOnce(agentId: string, requestId: string, body: { ghUser?: string; relaxChecks: boolean; number: number; headSha: string; failedChecks?: string[] }) {
     return this.api.approvePermissionOnce(agentId, requestId, body);

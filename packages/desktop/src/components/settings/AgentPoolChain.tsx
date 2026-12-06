@@ -11,7 +11,7 @@
  * 이벤트다(웹뷰마다 다르게 굴고 터치에서 안 된다). 놓으면 ↑↓ 와 같은 `onChange` 로 저장한다.
  * 계정 이름만 보인다 — 이메일·경로는 이 화면에 싣지 않는다.
  */
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 
 import type { PoolChainAccount, PoolChainEntry, PoolChainState } from '@harkroom/shared/claudePoolChain';
 import { MAX_AGENT_POOLS } from '@harkroom/shared/claudePools';
@@ -65,6 +65,29 @@ function AccountUsage({ a }: { a: PoolChainAccount }) {
           : pct === null ? '?' : `${Math.round(pct)}%`}
       </span>
     </span>
+  );
+}
+
+/**
+ * 「이 기기 계정 풀 순서」 접힘 칸(RT6) — 상세의 「기기 로그인」 줄 안과 만들기의 [계정 풀] 칸이 같은 부품을 쓴다.
+ * 풀 순서는 기기 로그인 줄로 돌 때만 쓰이는 딸린 설정이라, 줄 안에 접어 두고 머리에 지금 순서를 한 줄로 적는다.
+ * 풀 이름은 글자로만 그린다.
+ */
+export function PoolOrderFold({ title, summary, defaultOpen, children }: {
+  title: string; summary: string | null; defaultOpen: boolean; children: ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  // 할 일(띠·오류)이 뒤늦게 생기면 펼친다 — 사람이 접은 것을 다시 접지는 않는다.
+  useEffect(() => { if (defaultOpen) setOpen(true); }, [defaultOpen]);
+  return (
+    <details data-testid="pool-order-fold" className="block text-meta text-fg-muted" open={open}
+      onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
+      <summary className="cursor-pointer select-none font-medium [overflow-wrap:anywhere]">
+        {title}
+        {summary && <span className="font-normal text-fg-subtle"> — {summary}</span>}
+      </summary>
+      <div className="mt-2">{children}</div>
+    </details>
   );
 }
 

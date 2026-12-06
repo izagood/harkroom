@@ -633,8 +633,13 @@ export class ApiClient {
   listAllowedOperators(agentId: string): Promise<AllowedOperatorsView> {
     return this.req('GET', `/accounts/agents/${encodeURIComponent(agentId)}/allowed-operators`);
   }
-  addAllowedOperator(agentId: string, operatorId: string): Promise<unknown> {
-    return this.req('PUT', `/accounts/agents/${encodeURIComponent(agentId)}/allowed-operators/${encodeURIComponent(operatorId)}`);
+  /**
+   * `credentialId`(AG4, 서버 0.5.345~)를 주면 그 실행 줄을 같은 tx 로 허용 목록에 넣는다 — 기기만 서고 줄이 안 서는 일이 없다.
+   * 옛 서버·AG4 꺼짐은 본문이 있으면 404 다. 안 주면 본문 없이 전과 같은 요청이다.
+   */
+  addAllowedOperator(agentId: string, operatorId: string, credentialId?: string): Promise<unknown> {
+    return this.req('PUT', `/accounts/agents/${encodeURIComponent(agentId)}/allowed-operators/${encodeURIComponent(operatorId)}`,
+      credentialId ? { credentialId } : undefined);
   }
   removeAllowedOperator(agentId: string, operatorId: string): Promise<unknown> {
     return this.req('DELETE', `/accounts/agents/${encodeURIComponent(agentId)}/allowed-operators/${encodeURIComponent(operatorId)}`);
