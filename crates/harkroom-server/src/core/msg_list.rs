@@ -36,6 +36,9 @@ struct Sql {
     /// `message.read` 의 `turnId` 갈래 — 스레드·채널 since 문장에 「내가 그 턴에 쓴 글」 조건만 더한 것([`turn_scoped`]).
     thread_since_turn: String,
     since_turn: String,
+    /// `message.read` 의 거르기 갈래(TC2+CL-7) — since 문장에 [`FILTER_COND`] 만 더한 것([`filter_scoped`]).
+    thread_since_filtered: String,
+    since_filtered: String,
 }
 
 /// 갈래 문장을 감싼다 — 행마다 (본문 json, id, seq, 머리인가). 갈래는 모두 seq 오름차순으로 끝나므로 겉 `order by` 가 같은 순서다.
@@ -106,6 +109,16 @@ fn sql() -> &'static Sql {
                 "$4",
                 "$5",
             )),
+            thread_since_filtered: wrap(&filter_scoped(
+                &frag("list_messages_threadSince"),
+                "m.seq > $3 and",
+                "$5",
+            )),
+            since_filtered: wrap(&filter_scoped(
+                &frag("list_messages_since"),
+                "m.seq > $2 and",
+                "$4",
+            )),
         }
     })
 }
@@ -121,6 +134,88 @@ fn turn_scoped(branch: &str, anchor: &str, author: &str, turn: &str) -> String {
     branch.replace(
         anchor,
         &format!("{anchor} m.author_id = {author}::uuid and m.meta->>'turnId' = {turn} and"),
+    )
+}
+
+/// `message.read` 의 선택 거르기(TC2+CL-7). 모든 칸이 비면 거르기가 아니다([`ListFilter::is_empty`]) — 옛 문장 그대로 읽는다.
+/// 칸끼리는 「그리고」, 한 칸 안의 목록은 「또는」이다.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ListFilter {
+    /// 작성자 계정 종류(`account.kind`: `human`·`agent`). kind `system` 줄의 작성자는 그 줄을 일으킨 계정이라 같이 걸린다 —
+    /// 사람이 쓴 글만 원하면 `kinds: ["user"]` 를 함께 준다.
+    pub author_kind: Option<String>,
+    /// 글 kind(`user`·`system`·`progress`·`wake`).
+    pub kinds: Option<Vec<String>>,
+    /// `meta.kind`(보고 `report`·위임 `delegation`·카드 `ask`·목적 다시 알림 `wake` …). meta.kind 가 없는 글은 걸리지 않는다.
+    pub meta_kinds: Option<Vec<String>>,
+    /// 뺄 `meta.kind` — meta.kind 가 없는 글은 남는다. 서버의 목적 다시 알림 줄은 글 kind 가 `user` 이고 meta.kind 가 `wake` 다.
+    pub exclude_meta_kinds: Option<Vec<String>>,
+    /// 칸 표지(`human`·`work`). 표지 없는 글(옛 글·표지를 안 찍는 입구·스위치 꺼짐)은 `unset` 을 적을 때만 걸린다.
+    pub lanes: Option<Vec<String>>,
+    /// 계획 단계 id — (스레드, 단계)에 묶인 글: 그 단계에 이은 글·카드(`links`), 그 단계로 넘긴 위임 글, 그 위임을 닫은 글.
+    /// 단계 id 는 스레드마다 따로라 스레드 머리(`threadRootId`)와 함께만 쓴다.
+    pub plan_step: Option<String>,
+}
+
+impl ListFilter {
+    pub fn is_empty(&self) -> bool {
+        *self == ListFilter::default()
+    }
+
+    /// 문장에 묶는 jsonb 한 덩이 — 빈 칸은 키를 싣지 않는다(문장은 키가 없으면 그 조건을 건너뛴다). `root` 는 단계 조건의 스레드.
+    fn to_param(&self, root: Option<&str>) -> Value {
+        let mut o = Map::new();
+        let mut put = |k: &str, v: Option<Value>| {
+            if let Some(v) = v {
+                o.insert(k.to_owned(), v);
+            }
+        };
+        put("authorKind", self.author_kind.clone().map(Value::from));
+        put("kinds", self.kinds.clone().map(Value::from));
+        put("metaKinds", self.meta_kinds.clone().map(Value::from));
+        put(
+            "excludeMetaKinds",
+            self.exclude_meta_kinds.clone().map(Value::from),
+        );
+        put("lanes", self.lanes.clone().map(Value::from));
+        put("planStepId", self.plan_step.clone().map(Value::from));
+        put("root", root.map(Value::from));
+        Value::Object(o)
+    }
+}
+
+/// 거르기 조건 — `{p}` 는 [`ListFilter::to_param`] 을 묶은 자리. 키가 없는 칸은 참이다. 단계 조건은 스레드 머리(`root`)가 있어야 걸린다
+/// (없으면 거짓 — 도구가 먼저 거절한다).
+const FILTER_COND: &str = "({p}::jsonb->>'authorKind' is null or exists (\
+  select 1 from account fa where fa.id = m.author_id and fa.kind = {p}::jsonb->>'authorKind')) and \
+({p}::jsonb->'kinds' is null or m.kind in (select jsonb_array_elements_text({p}::jsonb->'kinds'))) and \
+({p}::jsonb->'metaKinds' is null or m.meta->>'kind' in (select jsonb_array_elements_text({p}::jsonb->'metaKinds'))) and \
+({p}::jsonb->'excludeMetaKinds' is null or coalesce(m.meta->>'kind', '') not in (\
+  select jsonb_array_elements_text({p}::jsonb->'excludeMetaKinds'))) and \
+({p}::jsonb->'lanes' is null or coalesce(m.lane, 'unset') in (select jsonb_array_elements_text({p}::jsonb->'lanes'))) and \
+({p}::jsonb->>'planStepId' is null or m.id in (\
+  select d.message_id from team_delegation d \
+   where d.thread_root_id = ({p}::jsonb->>'root')::uuid and d.plan_step_id = {p}::jsonb->>'planStepId' \
+  union all \
+  select i.closed_by_message_id from team_delegation d join team_delegation_item i on i.delegation_id = d.id \
+   where d.thread_root_id = ({p}::jsonb->>'root')::uuid and d.plan_step_id = {p}::jsonb->>'planStepId' \
+     and i.closed_by_message_id is not null \
+  union all \
+  select (l->>coalesce(case l->>'kind' when 'card' then 'messageId' when 'message' then 'id' end, '-'))::uuid \
+    from thread_plan tp, jsonb_array_elements(tp.doc->'steps') st, jsonb_array_elements(coalesce(st->'links', '[]'::jsonb)) l \
+   where tp.root_id = ({p}::jsonb->>'root')::uuid and st->>'id' = {p}::jsonb->>'planStepId' \
+     and l->>'kind' in ('card', 'message'))) and";
+
+/// since 갈래 문장에 거르기 조건([`FILTER_COND`])을 더한다 — [`turn_scoped`] 와 같은 자리(기준 조건 바로 뒤). 기준 조건이 없으면 골든
+/// 문장이 바뀐 것이니 시작할 때 터뜨린다.
+fn filter_scoped(branch: &str, anchor: &str, param: &str) -> String {
+    assert!(
+        branch.contains(anchor),
+        "filter_scoped: 기준 조건 `{anchor}` 이 없다"
+    );
+    branch.replace(
+        anchor,
+        &format!("{anchor} {}", FILTER_COND.replace("{p}", param)),
     )
 }
 
@@ -855,16 +950,20 @@ pub async fn latest_rows_with(
 
 /// MCP `message.read` — TS `listMessages(pool, channelId, { since, limit, threadRootId })` 의 행 JSON 글자들(가시성은 부른 쪽이 본다).
 /// `turn` 이 있으면 (나, 턴 id) — 그 턴이 이 채널(스레드)에 쓴 글만 since 뒤로 읽는다([`turn_scoped`]).
-pub(crate) async fn rows_for_mcp(
+pub async fn rows_for_mcp(
     pool: &PgPool,
     channel: &str,
     since: Option<i64>,
     limit: Option<i64>,
     thread: Option<String>,
     turn: Option<(&str, &str)>,
+    filter: &ListFilter,
 ) -> Result<Vec<String>, sqlx::Error> {
     if let Some((me, turn_id)) = turn {
         return turn_rows(pool, channel, since, limit, thread.as_deref(), me, turn_id).await;
+    }
+    if !filter.is_empty() {
+        return filtered_rows(pool, channel, since, limit, thread.as_deref(), filter).await;
     }
     let q = Query {
         since,
@@ -912,6 +1011,45 @@ async fn turn_rows(
                 .bind(limit)
                 .bind(me)
                 .bind(turn_id)
+                .fetch_all(pool)
+                .await?
+        }
+    };
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
+/// [`rows_for_mcp`] 의 거르기 갈래 — 옛 since 갈래(지운 머리 처리·쪽 크기 기본 200·상한 500)를 그대로 따르고 조건만 더한다.
+/// 진행률·카드 투영은 붙이지 않는다([`turn_rows`] 와 같다).
+async fn filtered_rows(
+    pool: &PgPool,
+    channel: &str,
+    since: Option<i64>,
+    limit: Option<i64>,
+    thread: Option<&str>,
+    filter: &ListFilter,
+) -> Result<Vec<String>, sqlx::Error> {
+    let s = sql();
+    let since = since.unwrap_or(0);
+    let limit = limit.unwrap_or(200).min(500);
+    let param = filter.to_param(thread);
+    let q = |text: &'static str| {
+        sqlx::query_as::<_, (String, String, i64, Option<String>, bool)>(text).bind(channel)
+    };
+    let rows = match thread {
+        Some(t) => {
+            q(&s.thread_since_filtered)
+                .bind(t)
+                .bind(since)
+                .bind(limit)
+                .bind(&param)
+                .fetch_all(pool)
+                .await?
+        }
+        None => {
+            q(&s.since_filtered)
+                .bind(since)
+                .bind(limit)
+                .bind(&param)
                 .fetch_all(pool)
                 .await?
         }
@@ -1047,6 +1185,47 @@ mod tests {
         assert_eq!(
             s.since_turn.replace(&format!(" {}", cond("$4", "$5")), ""),
             s.since
+        );
+    }
+
+    /// 거르기 갈래는 since 갈래에 [`FILTER_COND`] 만 더한 것이다 — 스레드 문장은 머리·답 두 곳, 채널 문장은 한 곳.
+    #[test]
+    fn filter_scoped_since_adds_only_the_condition() {
+        let s = sql();
+        let cond = |p: &str| FILTER_COND.replace("{p}", p);
+        assert_eq!(s.thread_since_filtered.matches(&cond("$5")).count(), 2);
+        assert_eq!(s.since_filtered.matches(&cond("$4")).count(), 1);
+        assert_eq!(
+            s.thread_since_filtered
+                .replace(&format!(" {}", cond("$5")), ""),
+            s.thread_since
+        );
+        assert_eq!(
+            s.since_filtered.replace(&format!(" {}", cond("$4")), ""),
+            s.since
+        );
+    }
+
+    #[test]
+    fn list_filter_param_skips_empty_fields() {
+        assert!(ListFilter::default().is_empty());
+        let f = ListFilter {
+            author_kind: Some("human".into()),
+            lanes: Some(vec!["human".into(), "unset".into()]),
+            ..ListFilter::default()
+        };
+        assert!(!f.is_empty());
+        assert_eq!(
+            f.to_param(None),
+            json!({"authorKind": "human", "lanes": ["human", "unset"]})
+        );
+        let step = ListFilter {
+            plan_step: Some("s24".into()),
+            ..ListFilter::default()
+        };
+        assert_eq!(
+            step.to_param(Some("r")),
+            json!({"planStepId": "s24", "root": "r"})
         );
     }
 

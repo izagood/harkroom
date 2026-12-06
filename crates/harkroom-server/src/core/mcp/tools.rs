@@ -182,14 +182,47 @@ pub(super) fn top_string_span(t: &str, key: &str) -> Option<(usize, usize)> {
 }
 
 /// `message.read` — TS `listMessages` → `denormalizeBodies`(본문의 `<@…>` 를 지금 이름으로) → `markSystemLines`.
-/// `message.read` 인자 넷(`channelId`·`since`·`limit`·`threadRootId`).
+/// `message.read` 인자(`channelId`·`since`·`limit`·`threadRootId`·`turnId`)와 선택 거르기(TC2+CL-7).
 type ReadArgs = (
     String,
     Option<i64>,
     Option<i64>,
     Option<String>,
     Option<String>,
+    crate::core::msg_list::ListFilter,
 );
+
+/// 거르기 칸 — 꼴(형·enum·길이·pattern)은 공통 검증([`super::zod_gate`])이 골든 스키마로 먼저 본다. 여기 오는 꼴이 다르면 `Err(())`.
+fn filter_args(
+    o: &serde_json::Map<String, Value>,
+) -> Result<crate::core::msg_list::ListFilter, ()> {
+    let one = |k: &str| -> Result<Option<String>, ()> {
+        match o.get(k) {
+            None => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err(()),
+        }
+    };
+    let list = |k: &str| -> Result<Option<Vec<String>>, ()> {
+        match o.get(k) {
+            None => Ok(None),
+            Some(Value::Array(a)) if !a.is_empty() => a
+                .iter()
+                .map(|x| x.as_str().map(str::to_owned).ok_or(()))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Some),
+            Some(_) => Err(()),
+        }
+    };
+    Ok(crate::core::msg_list::ListFilter {
+        author_kind: one("authorKind")?,
+        kinds: list("kinds")?,
+        meta_kinds: list("metaKinds")?,
+        exclude_meta_kinds: list("excludeMetaKinds")?,
+        lanes: list("lanes")?,
+        plan_step: one("planStepId")?,
+    })
+}
 
 /// zod `z.string().uuid()`(필수면 `required`) — `Err` 는 zod 문구.
 fn zod_uuid(
@@ -275,19 +308,33 @@ fn read_args(args: &Value) -> Result<ReadArgs, Option<String>> {
     if !issues.is_empty() {
         return Err(Some(super::note::sdk_invalid("message.read", &issues)));
     }
+    let filter = filter_args(o).map_err(|_| None)?;
     match (channel, since, limit, thread, turn) {
         (Ok(Some(c)), Ok(Ok(since)), Ok(Ok(limit)), Ok(thread), Ok(turn)) => {
-            Ok((c, since, limit, thread, turn))
+            Ok((c, since, limit, thread, turn, filter))
         }
         _ => Err(None),
     }
 }
 
 async fn message_read(pool: &PgPool, me: &Account, args: &Value) -> Option<String> {
-    let (channel, since, limit, thread, turn) = match read_args(args) {
+    let (channel, since, limit, thread, turn, filter) = match read_args(args) {
         Ok(a) => a,
         Err(r) => return r,
     };
+    // 거르기는 since 갈래에만 건다 — 턴 갈래(`turnId`)는 이미 「내가 그 턴에 쓴 글」로 좁다. 단계 id 는 스레드마다 따로다.
+    if !filter.is_empty() && turn.is_some() {
+        return Some(err(
+            "bad_request",
+            "turnId 와 거르기 인자(authorKind·kinds·metaKinds·excludeMetaKinds·lanes·planStepId)는 같이 쓰지 않는다",
+        ));
+    }
+    if filter.plan_step.is_some() && thread.is_none() {
+        return Some(err(
+            "bad_request",
+            "planStepId 는 threadRootId 와 함께 준다(그 스레드의 계획 단계)",
+        ));
+    }
     let channel = channel.as_str();
     if !crate::core::channels::visible(pool, &me.id, channel)
         .await
@@ -302,6 +349,7 @@ async fn message_read(pool: &PgPool, me: &Account, args: &Value) -> Option<Strin
         limit,
         thread,
         turn.as_deref().map(|t| (me.id.as_str(), t)),
+        &filter,
     )
     .await
     .ok()?
@@ -609,7 +657,7 @@ mod tests {
         };
         assert_eq!(
             ok(json!({"channelId": C})),
-            (C.to_owned(), None, None, None, None)
+            (C.to_owned(), None, None, None, None, Default::default())
         );
         assert_eq!(
             ok(
@@ -620,9 +668,26 @@ mod tests {
                 Some(59958),
                 Some(500),
                 Some(C.to_owned()),
-                None
+                None,
+                Default::default()
             )
         );
+        // TC2+CL-7 거르기 — 빈 칸은 거르기가 아니고, 준 칸만 실린다.
+        let f = ok(
+            json!({"channelId": C, "threadRootId": C, "authorKind": "human", "kinds": ["user"],
+            "excludeMetaKinds": ["wake"], "lanes": ["human", "unset"], "planStepId": "s24"}),
+        )
+        .5;
+        assert_eq!(f.author_kind.as_deref(), Some("human"));
+        assert_eq!(f.kinds, Some(vec!["user".to_owned()]));
+        assert_eq!(f.meta_kinds, None);
+        assert_eq!(f.exclude_meta_kinds, Some(vec!["wake".to_owned()]));
+        assert_eq!(f.lanes, Some(vec!["human".to_owned(), "unset".to_owned()]));
+        assert_eq!(f.plan_step.as_deref(), Some("s24"));
+        assert!(matches!(
+            read_args(&json!({"channelId": C, "kinds": "user"})),
+            Err(None)
+        ));
         // 러너의 턴 뒤 발화 확인 — `turnId` 는 uuid 꼴만 받는다.
         assert_eq!(
             ok(json!({"channelId": C, "turnId": C})).4,
