@@ -19,6 +19,7 @@
 // 옛 서버 앞에서도 화면이 같은 뜻으로 서므로 하한을 올릴 근거가 아니다. 물러나는 길은 시험으로 못 박아 둔다(`threadTurns.test.tsx`).
 // `GET /threads/:p/work`(작업 서랍)도 같다 — 404 면 다시 묻지 않고 서랍 맨 위에 한 줄로 말한 뒤 턴·카드·예약으로 그린다(`threadPanelProgress.test.tsx`).
 // `/exec/credentials…`·`…/agent-credentials…`(CR7 쓸 자격)도 같다 — 읽기가 실패하면 자격 칸은 「불러오지 못했다」 한 줄, 스레드 자격 칩은 안 그리고, 쓰기는 읽은 뒤에만 부른다(`execCredentials.test.tsx`).
+// `…/exec/agents/:p/keys`·`…/keys/:p/value`(RT3 키 한 칸 넣기·바꾸기)도 같다 — 단추는 자격 목록을 읽은 뒤에만 서고, 옛 서버의 404·405 는 「서버가 이 기능을 아직 모른다」 한 줄로 끝난다(`execKeyForms.test.tsx`).
 // `…/allowed-operators` 셋(MO6 추가로 돌릴 기기)도 같다 — 읽기가 404·403·`mode` 없음이면 절을 그리지 않고, 더하기·빼기는 읽기가 `mode: 'on'` 을 준 뒤에만 부른다(`ExtraDevicesSection.test.tsx`).
 // `…/memory-cleanup` 넷도 같다 — 읽기가 404 면 카드를 그리지 않고, 고치기는 읽은 뒤에만 부른다(`memoryCleanupSettings.test.tsx`).
 //

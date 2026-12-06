@@ -1,0 +1,216 @@
+/**
+ * 실행 줄 「API 키 한 칸 넣기」·「키 바꾸기」(재설계 AG6, 시안 부록 K v3 — K1·K3·K5).
+ *
+ * - 넣기는 서버 한 동작이다(`POST /exec/agents/{id}/keys`): 비밀 저장 → 이 에이전트에게 줌 → 실행 줄 → 목록 끝이 한 tx 라
+ *   실패하면 아무것도 남지 않는다. 화면은 공급자와 키 값만 묻는다 — 「키 연결」「부여」라는 말은 나오지 않는다.
+ * - 값: 칸은 `password` 라 붙여 넣는 순간 가려지고 보이기 단추가 없다. 끝 4자리는 이 화면만 안다(서버에 남기지 않는다).
+ *   넣었거나 실패하면 칸을 비운다 — 값을 화면·상태에 오래 두지 않는다. 오류 문구에 값을 싣지 않는다.
+ * - 공급자 표는 서버의 `PROVIDERS`(exec_key_enter.rs)와 같아야 한다 — 서버에 목록 길이 없어 여기에 옮겨 적었다.
+ *   모르는 공급자를 보내면 서버가 400 으로 거절한다.
+ */
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { getController } from '../../state/controller';
+import { ApiError } from '../../lib/api';
+import { useT } from '../../i18n/useT';
+import type { Translate } from '../../i18n';
+
+export interface ExecKeyProvider { id: 'anthropic' | 'openai'; harnesses: readonly string[] }
+export const EXEC_KEY_PROVIDERS: readonly ExecKeyProvider[] = [
+  { id: 'anthropic', harnesses: ['claude-code', 'opencode', 'kilo'] },
+  { id: 'openai', harnesses: ['codex', 'pi', 'omp'] },
+];
+
+/** 이 하네스로 돌 수 있는 공급자. */
+export function providersFor(harness: string): readonly ExecKeyProvider[] {
+  return EXEC_KEY_PROVIDERS.filter((p) => p.harnesses.includes(harness));
+}
+
+/** 공급자 이름 — 상표라 두 말에서 같지만 사전을 지난다. */
+export function providerLabel(id: ExecKeyProvider['id'], t: Translate): string {
+  return id === 'anthropic' ? t('execKey.provider.anthropic') : t('execKey.provider.openai');
+}
+
+/** 끝 4자리 — 넣기 전 확인용으로 이 화면에만 그린다. 짧은 값은 자리를 드러내지 않는다. */
+export function keyTail(value: string): string {
+  const v = value.trim();
+  return v.length >= 12 ? v.slice(-4) : '';
+}
+
+/** 거절 → 까닭 한 마디. 서버 문장·값은 싣지 않는다. */
+export function keyFailReason(err: unknown, t: Translate): string {
+  if (err instanceof ApiError) {
+    if (err.code === 'too_many_keys') return t('execKey.fail.tooMany');
+    if (err.code === 'device_gate_off') return t('execKey.fail.gateOff');
+    if (err.status === 429) return t('execKey.fail.rate');
+    if (err.status === 403) return t('execKey.fail.forbidden');
+    if (err.status === 400) return t('execKey.fail.invalid');
+    if (err.status === 404 || err.status === 405) return t('execKey.fail.oldServer');
+  }
+  return t('execKey.fail.network');
+}
+
+const field = 'w-full min-w-0 rounded-row border border-border-strong bg-field px-2.5 py-1.5 text-body';
+const primary = 'rounded-row bg-accent px-3 py-1 text-meta font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50';
+const secondary = 'rounded-row border border-border-strong px-3 py-1 text-meta';
+
+/**
+ * 칸이 열리면 첫 입력(공급자 고르개가 있으면 그것, 없으면 키 칸)에 포커스를 주고 칸을 화면 안으로 들인다.
+ * 여는 단추가 목록 아래(기기 더하기의 「+ API 키 더하기」)에 있어도 칸은 목록 위에 열린다 — 화면 밖에서 열리면
+ * 눌러도 아무 일이 없는 것처럼 보인다.
+ */
+function useOpenFocus() {
+  const ref = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    const form = ref.current;
+    if (!form) return;
+    form.querySelector<HTMLElement>('select, input')?.focus({ preventScroll: true });
+    if (typeof form.scrollIntoView === 'function') form.scrollIntoView({ block: 'nearest' });
+  }, []);
+  return ref;
+}
+
+/** 키 칸 — 붙여 넣는 순간 가려진다. 브라우저·비밀번호 관리자가 채우거나 기억하지 않게 한다. */
+function KeyInput({ id, value, onChange, disabled, describedBy }: {
+  id: string; value: string; onChange: (v: string) => void; disabled: boolean; describedBy: string;
+}) {
+  const t = useT();
+  return (
+    <input
+      id={id}
+      type="password"
+      className={`mt-1 ${field}`}
+      value={value}
+      disabled={disabled}
+      placeholder={t('execKey.placeholder')}
+      autoComplete="off"
+      autoCorrect="off"
+      autoCapitalize="off"
+      spellCheck={false}
+      data-1p-ignore
+      data-lpignore="true"
+      aria-describedby={describedBy}
+      onChange={(e) => onChange(e.target.value)}
+    />
+  );
+}
+
+/**
+ * 키 넣기(K1). `lineNumber` = 넣으면 설 줄 번호(목록 끝). `unset` 이면 서버가 「기기 로그인」을 1번에 같이 넣는다(K1b).
+ * `onDone(true)` = 넣음(부모가 목록을 다시 읽고 완료 줄을 세운다).
+ */
+export function AddExecKeyForm({ agentId, harness, lineNumber, unset, onDone }: {
+  agentId: string; harness: string; lineNumber: number; unset: boolean; onDone: (made: boolean) => void;
+}) {
+  const t = useT();
+  const providers = providersFor(harness);
+  const formRef = useOpenFocus();
+  const [provider, setProvider] = useState<string>(providers[0]?.id ?? '');
+  const [value, setValue] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const tail = keyTail(value);
+  const ready = provider !== '' && value.trim() !== '' && !busy;
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!ready) return;
+    const sent = value.trim();
+    setBusy(true);
+    setFailed(null);
+    // 보내는 순간 칸을 비운다 — 성공이든 실패든 값이 화면에 남지 않는다.
+    setValue('');
+    void (async () => {
+      try {
+        await getController().api.enterAgentExecKey(agentId, provider, sent);
+        onDone(true);
+      } catch (err) {
+        setFailed(keyFailReason(err, t));
+        setBusy(false);
+      }
+    })();
+  };
+  return (
+    <form ref={formRef} data-testid="exec-key-add" className="space-y-3 rounded-row border border-border bg-surface-raised px-4 py-3" onSubmit={submit}>
+      <div className="text-body font-semibold">{t('execKey.add.title')}</div>
+      {providers.length === 0 ? (
+        <p data-testid="exec-key-no-provider" className="text-meta text-fg-muted">{t('execKey.noProvider', { harness })}</p>
+      ) : (
+        <>
+          <div className="text-meta text-fg-muted">
+            <label htmlFor="exec-key-provider">{t('execKey.provider')}</label>
+            {providers.length === 1
+              ? <div id="exec-key-provider" className="mt-1 text-body text-fg">{providerLabel(providers[0]!.id, t)}</div>
+              : (
+                <select id="exec-key-provider" className={`mt-1 ${field}`} value={provider} disabled={busy} onChange={(e) => setProvider(e.target.value)}>
+                  {providers.map((p) => <option key={p.id} value={p.id}>{providerLabel(p.id, t)}</option>)}
+                </select>
+              )}
+            <span className="mt-1 block text-fg-subtle">{t('execKey.providerHint', { harness })}</span>
+          </div>
+          <div className="text-meta text-fg-muted">
+            <label htmlFor="exec-key-value">{t('execKey.key')}</label>
+            <KeyInput id="exec-key-value" value={value} onChange={setValue} disabled={busy} describedBy="exec-key-masked" />
+            <span id="exec-key-masked" data-testid="exec-key-masked" className="mt-1 block text-fg-subtle">
+              {tail ? t('execKey.masked', { tail }) : t('execKey.maskedHint')}
+            </span>
+          </div>
+          <p data-testid="exec-key-preview" className="rounded-row bg-surface-sunken px-3 py-2 text-meta text-fg-muted [overflow-wrap:anywhere]">
+            {unset ? t('execKey.add.previewUnset') : t('execKey.add.preview', { n: String(lineNumber) })}
+          </p>
+        </>
+      )}
+      {failed && <p role="alert" data-testid="exec-key-failed" className="text-meta text-danger">{t('execKey.add.failed', { reason: failed })}</p>}
+      <div className="flex justify-end gap-2">
+        <button type="button" className={secondary} disabled={busy} onClick={() => onDone(false)}>{t('execKey.cancel')}</button>
+        {providers.length > 0 && <button type="submit" disabled={!ready} className={primary}>{t('execKey.add.submit')}</button>}
+      </div>
+    </form>
+  );
+}
+
+/** 키 바꾸기(K5) — 같은 키의 값만 새 판으로. 줄·순서·범위는 그대로라 확인을 묻지 않는다. */
+export function ReplaceExecKeyForm({ agentId, credentialId, lineNumber, onDone }: {
+  agentId: string; credentialId: string; lineNumber: number; onDone: (replaced: boolean) => void;
+}) {
+  const t = useT();
+  const formRef = useOpenFocus();
+  const [value, setValue] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const tail = keyTail(value);
+  const ready = value.trim() !== '' && !busy;
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!ready) return;
+    const sent = value.trim();
+    setBusy(true);
+    setFailed(null);
+    setValue('');
+    void (async () => {
+      try {
+        await getController().api.replaceAgentExecKey(agentId, credentialId, sent);
+        onDone(true);
+      } catch (err) {
+        setFailed(keyFailReason(err, t));
+        setBusy(false);
+      }
+    })();
+  };
+  return (
+    <form ref={formRef} data-testid={`exec-key-replace-${credentialId}`} className="basis-full space-y-2 rounded-row border border-border bg-surface px-3 py-2" onSubmit={submit}>
+      <div className="text-meta font-semibold text-fg">{t('execKey.replace.title', { n: String(lineNumber) })}</div>
+      <div className="text-meta text-fg-muted">
+        <label htmlFor={`exec-key-new-${credentialId}`}>{t('execKey.replace.label')}</label>
+        <KeyInput id={`exec-key-new-${credentialId}`} value={value} onChange={setValue} disabled={busy} describedBy={`exec-key-new-hint-${credentialId}`} />
+        <span id={`exec-key-new-hint-${credentialId}`} className="mt-1 block text-fg-subtle">
+          {tail ? t('execKey.masked', { tail }) : t('execKey.maskedHint')}
+        </span>
+      </div>
+      <p className="text-meta text-fg-muted [overflow-wrap:anywhere]">{t('execKey.replace.preview')}</p>
+      {failed && <p role="alert" data-testid="exec-key-replace-failed" className="text-meta text-danger">{t('execKey.replace.failed', { reason: failed })}</p>}
+      <div className="flex justify-end gap-2">
+        <button type="button" className={secondary} disabled={busy} onClick={() => onDone(false)}>{t('execKey.cancel')}</button>
+        <button type="submit" disabled={!ready} className={primary}>{t('execKey.replace.submit')}</button>
+      </div>
+    </form>
+  );
+}

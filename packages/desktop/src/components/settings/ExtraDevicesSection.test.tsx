@@ -228,6 +228,51 @@ describe('RT6 — add a device together with a line (AG4)', () => {
     expect(addAllowedOperator).toHaveBeenCalledTimes(2);
   });
 
+  it('a line the account may not add gets its own sentence (credential_not_allowed)', async () => {
+    const addAllowedOperator = vi.fn()
+      .mockRejectedValueOnce(new ApiError(409, 'no_credential_on_operator', 'no credential'))
+      .mockRejectedValueOnce(new ApiError(403, 'credential_not_allowed', 'that credential cannot be added'));
+    mountWith({ addAllowedOperator }, { lineChoices: () => [{ id: CRED, name: 'work · 풀', kind: 'pool' }] });
+    await pickB();
+    fireEvent.click(await screen.findByLabelText('work · 풀'));
+    fireEvent.click(screen.getByText('더하기'));
+    const notice = await screen.findByTestId('agent-extra-devices-notice');
+    expect(notice.textContent).toContain('그 줄의 주인만');
+    expect(notice.textContent).not.toContain('that credential');
+  });
+
+  it('a device already known to have no usable line shows the picker without a refused request first', async () => {
+    const addAllowedOperator = vi.fn(async () => undefined);
+    mountWith({ addAllowedOperator }, {
+      lineChoices: () => [{ id: CRED, name: '기기 로그인 · 로컬', kind: 'local' }],
+      lineless: (id: string) => id === B,
+    });
+    fireEvent.click(await screen.findByText('＋ 기기 더하기'));
+    fireEvent.change(screen.getByLabelText('기기 고르기…'), { target: { value: B } });
+    expect((await screen.findByTestId('agent-extra-devices-need-line')).textContent).toContain('linux-b에서 못 쓴다');
+    expect(addAllowedOperator).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText('기기 로그인 · 로컬'));
+    fireEvent.click(screen.getByText('더하기'));
+    await waitFor(() => expect(addAllowedOperator).toHaveBeenCalledWith('ag', B, CRED));
+    // 다른 기기를 고르면 줄 고르기는 걷힌다.
+  });
+
+  it('「+ API 키 더하기」 opens the key form and reopens [더하기] (design B3)', async () => {
+    const addAllowedOperator = vi.fn()
+      .mockRejectedValueOnce(new ApiError(409, 'no_credential_on_operator', 'no credential'))
+      .mockResolvedValueOnce(undefined);
+    const onAddKey = vi.fn();
+    // 고를 줄이 하나도 없어도 키를 넣을 수 있으면 거절 문구가 아니라 줄 고르기다.
+    mountWith({ addAllowedOperator }, { lineChoices: () => [], onAddKey });
+    await pickB();
+    fireEvent.click(await screen.findByTestId('agent-extra-devices-add-key'));
+    expect(onAddKey).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('agent-extra-devices-need-line')).toBeNull();
+    expect((screen.getByText('더하기') as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByText('더하기'));
+    await waitFor(() => expect(addAllowedOperator).toHaveBeenLastCalledWith('ag', B));
+  });
+
   it('removing a device tells the list to reload (its pool lines go with it)', async () => {
     const removeAllowedOperator = vi.fn(async () => undefined);
     const onChanged = vi.fn();
