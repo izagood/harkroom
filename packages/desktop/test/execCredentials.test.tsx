@@ -4,7 +4,7 @@ import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/re
 import type { MessageRow } from '@harkroom/shared';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { Controller, setController } from '../src/state/controller';
-import { AgentExecCredentials } from '../src/components/settings/AgentExecCredentials';
+import { AgentExecCredentials, limitMark, limitUntilText } from '../src/components/settings/AgentExecCredentials';
 import { ThreadCredentialChips, useThreadCredentialRows } from '../src/components/ThreadCredentialChips';
 
 /** 패널처럼 훅으로 한 번 읽어 칩 줄에 넘긴다. */
@@ -92,6 +92,74 @@ describe('AgentExecCredentials', () => {
     expect(screen.getByTestId('exec-credential-pins-team key').textContent).toBe('스레드 2곳에 고정됨');
     // 모든 기기에서 못 쓰는 줄은 기본이어도 「지금 씀」이 아니다.
     expect(screen.getByTestId('exec-credential-team key').getAttribute('data-now')).toBe('false');
+  });
+
+  it('한도 표지(RT9): 한도에 걸린 줄에 「구독 한도 — hh:mm까지」를 달고, 남의 기기 풀 줄·지난 표지는 그리지 않는다', async () => {
+    const soon = new Date(Date.now() + 60 * 60 * 1000);
+    const until = soon.toISOString();
+    const api = fakeApi({
+      execCredentials: vi.fn(async () => [cred('pool mine', 'pool', { operatorId: 'op-1' }), cred('pool theirs', 'pool', { operatorId: 'op-2' }), cred('team key', 'key'), LOCAL]),
+      agentExecCredentials: vi.fn(async () => ({
+        configured: true,
+        credentials: [
+          cred('pool mine', 'pool', { operatorId: 'op-1', position: 0 }), cred('pool theirs', 'pool', { operatorId: 'op-2', position: 1 }),
+          cred('team key', 'key', { position: 2 }), { ...LOCAL, position: 3 },
+        ],
+      })),
+      operators: vi.fn(async () => [
+        { id: 'op-1', name: 'mac-a', label: null, ownerAccountId: 'u1', online: true },
+        { id: 'op-2', name: 'linux-b', label: null, ownerAccountId: 'u2', online: true },
+      ] as unknown as OperatorView[]),
+      agentExecLines: vi.fn(async (): Promise<ExecLinesView> => ({
+        configured: true, harness: 'claude-code', deviceGate: true, limits: true,
+        lines: [
+          { id: 'pool mine', kind: 'pool', position: 0, isDefault: true, humanPins: 0, limit: { reason: 'quota', until },
+            devices: [{ operatorId: 'op-1', usable: true }, { operatorId: 'op-2', usable: false, why: 'other_device' }] },
+          // 그 기기 주인이 넣지 않은 풀 줄 — 서버는 표지를 싣지만 화면은 한도 시각을 내지 않는다.
+          { id: 'pool theirs', kind: 'pool', position: 1, isDefault: false, humanPins: 0, limit: { reason: 'quota', until },
+            devices: [{ operatorId: 'op-1', usable: false, why: 'other_device' }, { operatorId: 'op-2', usable: false, why: 'not_owner_added' }] },
+          { id: 'team key', kind: 'key', position: 2, isDefault: false, humanPins: 0, limit: { reason: 'key_cap', until },
+            devices: [{ operatorId: 'op-1', usable: true }, { operatorId: 'op-2', usable: true }] },
+          // 이미 풀린 표지(화면이 열려 있는 사이 지남).
+          { id: 'local-1', kind: 'local', position: 3, isDefault: false, humanPins: 0, limit: { reason: 'quota', until: '2020-01-01T00:00:00.000Z' },
+            devices: [{ operatorId: 'op-1', usable: true }, { operatorId: 'op-2', usable: true }] },
+        ],
+        devices: [],
+      })),
+    });
+    setController(new Controller(api));
+    render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit />);
+    const mark = await screen.findByTestId('exec-credential-limit-pool mine');
+    const hhmm = soon.toLocaleTimeString('ko', { hour: '2-digit', minute: '2-digit', hour12: false });
+    const text = limitUntilText(soon, Date.now(), 'ko');
+    expect(mark.textContent).toBe(`구독 한도 — ${text}까지`);
+    expect(text).toContain(hhmm);
+    expect(screen.getByTestId('exec-credential-limit-team key').textContent).toBe(`키 하루 상한 — ${text}까지`);
+    expect(screen.queryByTestId('exec-credential-limit-pool theirs')).toBeNull();
+    expect(screen.queryByTestId('exec-credential-limit-local-1')).toBeNull();
+    // 표시뿐이다 — 한도에 걸려도 「지금 씀」·못 쓰는 까닭은 서버 판정 그대로다.
+    expect(screen.getByTestId('exec-credential-pool mine').getAttribute('data-now')).toBe('true');
+  });
+
+  it('limitMark·limitUntilText: 모르는 까닭은 뭉뚱그리고, 날이 다르면 날짜를 붙인다', () => {
+    const now = new Date(2026, 11, 6, 18, 0).getTime();
+    const line = (over: Partial<ExecLinesView['lines'][number]>): ExecLinesView['lines'][number] => ({
+      id: 'x', kind: 'local', position: 0, isDefault: true, humanPins: 0, devices: [], ...over,
+    });
+    const until = new Date(2026, 11, 6, 23, 0).toISOString();
+    expect(limitMark(line({}), now)).toBeNull();
+    expect(limitMark(undefined, now)).toBeNull();
+    expect(limitMark(line({ limit: { reason: 'quota', until } }), now)?.reason).toBe('quota');
+    expect(limitMark(line({ limit: { reason: 'something_new', until } }), now)?.reason).toBe('other');
+    expect(limitMark(line({ limit: { reason: 'quota', until: 'not a time' } }), now)).toBeNull();
+    // 풀 줄은 어느 기기에서든 쓸 수 있을 때만(= 그 기기 주인이 넣은 줄).
+    expect(limitMark(line({ kind: 'pool', limit: { reason: 'quota', until }, devices: [{ operatorId: 'o', usable: false, why: 'device_unusable' }] }), now)).toBeNull();
+    expect(limitMark(line({ kind: 'pool', limit: { reason: 'quota', until }, devices: [{ operatorId: 'o', usable: true }] }), now)).not.toBeNull();
+    expect(limitUntilText(new Date(2026, 11, 6, 23, 0), now, 'en')).toBe('23:00');
+    const later = limitUntilText(new Date(2026, 11, 9, 9, 5), now, 'en');
+    expect(later).toBe('12/9 09:05');
+    // 구독 풀 칩(`clock`)과 같은 꼴이다 — ko 에서도 「12. 09.」가 아니라 「12/9」.
+    expect(limitUntilText(new Date(2026, 11, 7, 0, 5), now, 'ko')).toBe('12/7 00:05');
   });
 
   it('대표 까닭은 「다른 기기의 풀」이 아닌 첫 까닭이고, 하네스 불일치는 두 번 적지 않는다', async () => {

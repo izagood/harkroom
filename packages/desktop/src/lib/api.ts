@@ -1775,9 +1775,13 @@ export interface ExecLineStatus {
   humanPins: number;
   /** 키 줄만 — 부여 요약. */
   grant?: { scope: 'none' | 'suspended' | 'channels' | 'all'; suspendReason: string | null };
+  /** 살아 있는 한도 표지(서버 0.5.348~) — `reason` 은 `quota` | `key_cap`(모르는 값은 화면이 뭉뚱그린다), `until` 은 UTC ISO. */
+  limit?: { reason: string; until: string };
 }
 export interface ExecLinesView {
   configured: boolean; harness: string; deviceGate: boolean;
+  /** 서버가 한도 표지를 읽었나 — false·없음이면 「한도 없음」이 아니라 「모름」이다. */
+  limits?: boolean;
   lines: ExecLineStatus[];
   devices: { operatorId: string; assigned: boolean; usable: boolean; newThread: { credentialId?: string | null; local?: boolean; blocked?: string } }[];
 }
