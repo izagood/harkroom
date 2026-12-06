@@ -83,6 +83,8 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
   const teams = useActiveStore((s) => s.teams) ?? NO_TEAMS_FALLBACK;
 
   const speech = messages.filter(isSpeech);
+  /** 칸 접힘은 **줄 수**를 센다 — 한 줄 목록의 줄(말·진행 묶음·예약)이 그대로 「N줄」이다(시안 s350 A안). */
+  const laneLines = slots.length;
   const participants = exchangeParticipants(messages).map((id) => accounts[id]?.handle ?? '…');
   // 시각도 **마지막 말**의 것이다 — 뒤에 붙은 예약 줄이 "마지막"을 끌고 가지 않게.
   const last = speech[speech.length - 1] ?? messages[messages.length - 1]!;
@@ -114,7 +116,7 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
           className="mx-4 my-0.5 rounded-sm px-1 text-meta text-fg-agent hover:bg-surface-hover"
           onClick={() => setOpen(false)}
         >
-          {lane ? t('speech.lane.workLog', { count: speech.length }) : participants.join(' ↔ ')} · {t('speech.exchange.collapse')}
+          {lane ? t('speech.lane.workLog', { count: laneLines }) : participants.join(' ↔ ')} · {t('speech.exchange.collapse')}
         </button>
         {/* 펼치면 **평소의 메시지 그대로** 보인다 — 접힘은 표시 단계의 일이고, 펼친 뒤에는
             다른 말과 같은 대접을 받아야 한다(별도 조판을 두면 어휘가 하나 더 늘어난다). */}
@@ -161,7 +163,7 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
         onClick={() => setOpen(true)}
       >
         <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-sm bg-border-agent" />
-        {lane && <span className="shrink-0 font-medium">{t('speech.lane.workLog', { count: speech.length })} ·</span>}
+        {lane && <span className="shrink-0 font-medium">{t('speech.lane.workLog', { count: laneLines })} ·</span>}
         <span className={`shrink-0 ${lane ? '' : 'font-medium'}`}>{participants.join(lane ? ' → ' : ' ↔ ')}</span>
         {conclusion ? (
           <>
