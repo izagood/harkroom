@@ -138,7 +138,7 @@ pub async fn claim(State(st): State<AppState>, req: Request) -> Response {
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         return r;
     }
-    let mut r = match db!(turn_cap::claim(pool, want, turn_cap::cap_from_env()).await) {
+    let mut r = match db!(turn_cap::claim(pool, want, turn_cap::cap_for(want.agent)).await) {
         turn_cap::Outcome::Held(at) => {
             // 그림자: 스레드 집 규칙·최소 판을 요청 밖에서 잰다(응답은 그대로).
             crate::core::thread_home::note(&me.id, &k.channel, &k.root, operator.as_deref());

@@ -56,8 +56,13 @@ impl Owners {
         Owners(out)
     }
 
+    /// 지금 값 — DB(`workspace_profile.merge_scope_owners`, ⑤-a) 가 있으면 그것, 없으면 env.
     pub fn from_env() -> Owners {
-        Owners::parse(crate::env_once::get(&crate::env_once::MERGE_SCOPE_OWNERS))
+        let snap = super::workspace_limits::snapshot();
+        Owners::parse(super::workspace_limits::text_or_env(
+            snap.ws.merge_scope_owners.as_deref(),
+            crate::env_once::get(&crate::env_once::MERGE_SCOPE_OWNERS),
+        ))
     }
 
     pub fn is_empty(&self) -> bool {

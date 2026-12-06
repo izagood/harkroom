@@ -248,6 +248,7 @@ pub mod work_claim_frames;
 pub mod work_frame_cap;
 pub mod work_run;
 pub mod work_shadow;
+pub mod workspace_limits;
 pub mod ws;
 
 // B2 — 글 → 작업 라우팅(그림자). 위 묶음과 떼어 둔다.

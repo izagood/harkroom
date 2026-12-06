@@ -78,9 +78,19 @@ pub fn parse_cap(raw: Option<&str>) -> Option<i64> {
     }
 }
 
-/// 환경 변수 [`SWITCH_ENV`] 에서 읽는다(프로세스에 한 번).
-pub fn cap_from_env() -> Option<i64> {
+/// 환경 변수 [`SWITCH_ENV`] 에서 읽는다(프로세스에 한 번) — 워크스페이스 기본값.
+pub fn env_cap() -> Option<i64> {
     parse_cap(crate::env_once::get(&crate::env_once::AGENT_TURN_CAP))
+}
+
+/// 그 에이전트의 상한 — DB(`agent_config.turn_cap`, ⑤-a, 0 = 상한 없음) → env → 기본.
+pub fn cap_for(agent: &str) -> Option<i64> {
+    let snap = super::workspace_limits::snapshot();
+    let db = snap
+        .agents
+        .get(&agent.to_ascii_lowercase())
+        .and_then(|c| c.turn_cap);
+    super::workspace_limits::agent_cap(db, env_cap)
 }
 
 /// 잡기 한 번의 인자.

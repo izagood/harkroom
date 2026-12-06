@@ -110,9 +110,15 @@ pub fn parse_cap(raw: Option<&str>) -> Option<i64> {
     s.parse::<i64>().ok().filter(|n| (1..=CAP_MAX).contains(n))
 }
 
-/// 환경에서 읽은 상한(프로세스에 한 번).
+/// 지금 상한 — DB(`workspace_profile.key_daily_token_cap`, ⑤-a) → env → 없음.
 pub fn cap_from_env() -> Option<i64> {
-    parse_cap(crate::env_once::get(&crate::env_once::KEY_DAILY_TOKEN_CAP))
+    use super::workspace_limits as wl;
+    wl::num_or_env(
+        wl::snapshot().ws.key_daily_token_cap,
+        wl::KEY_CAP_RANGE,
+        crate::env_once::get(&crate::env_once::KEY_DAILY_TOKEN_CAP),
+        parse_cap,
+    )
 }
 
 /// 스위치의 두 단계.

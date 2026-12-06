@@ -363,12 +363,7 @@ fn log_produced(name: &str, p: &Produced) {
 
 /// 1분마다 문지기(이름 `bg.produce`) 아래서 — DB 시각을 읽고 1시간이 지났으면 생산한다. 스위치가 꺼져 있으면 아무것도 안 한다.
 /// `gate` 는 문지기(잠금) 연결 전용 풀, `pool` 은 생산 풀이다.
-pub fn spawn(
-    gate: PgPool,
-    pool: PgPool,
-    enabled: bool,
-    daily_max: i64,
-) -> tokio::task::JoinHandle<()> {
+pub fn spawn(gate: PgPool, pool: PgPool, enabled: bool) -> tokio::task::JoinHandle<()> {
     use super::{GateResult, run_gated};
     tokio::spawn(async move {
         let mut producer = Producer::default();
@@ -384,6 +379,8 @@ pub fn spawn(
                 if !producer.due(&tick) {
                     return Ok(());
                 }
+                // 하루 합은 회차마다 읽는다 — 관리자가 바꾼 값(⑤-a)이 재시작 없이 든다.
+                let daily_max = crate::core::workspace_limits::background_daily_max_now();
                 produce_all(&pool, &tick, enabled, daily_max).await
             })
             .await
