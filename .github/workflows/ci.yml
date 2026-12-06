@@ -261,16 +261,20 @@ jobs:
             "$app/Contents/MacOS/harkroom-operator" \
             "$app/Contents/MacOS/harkroom-runner"
           do
-            if [ -x "$f" ]; then
-              echo "ok  $f"
-            else
+            if [ ! -x "$f" ]; then
               echo "::error::실행 가능한 파일이 없다: $f"
               missing=1
+            # `-x` 만으로는 셸 스크립트 래퍼도 통과한다 — 네이티브 실행 파일(Mach-O)인지까지 본다.
+            elif ! file -b "$f" | grep -q '^Mach-O'; then
+              echo "::error::Mach-O 실행 파일이 아니다: $f ($(file -b "$f"))"
+              missing=1
+            else
+              echo "ok  $f ($(file -b "$f"))"
             fi
           done
 
           # 옛 이름(`-rs`, TS 판과 갈리던 때)의 사이드카와 Node 러너의 node-pty 는 번들에 없어야 한다.
-          # (옛 Node 오퍼레이터·러너는 지금 이름과 같았다 — 위에서 그 자리가 Rust 실행 파일인지 본다.)
+          # (옛 Node 오퍼레이터·러너는 지금 이름과 같았다 — 위에서 그 자리가 Mach-O 실행 파일인지 본다.)
           for gone in \
             "$app/Contents/MacOS/harkroom-operator-rs" \
             "$app/Contents/MacOS/harkroom-runner-rs" \
