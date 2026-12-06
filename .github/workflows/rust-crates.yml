@@ -96,6 +96,12 @@ jobs:
             ~/.cargo/git
             crates/harkroom-server/target
           key: db-tests-${{ runner.os }}-${{ hashFiles('crates/harkroom-server/Cargo.lock') }}
+      - name: "[진단] 캐시 복원 뒤 디스크"
+        if: always()
+        run: |
+          df -h /
+          du -sh crates/harkroom-server/target 2>/dev/null || echo "target 없음"
+          du -sh crates/harkroom-server/target/debug/* 2>/dev/null | sort -h | tail -8 || true
       # 시험을 하나마다 프로세스 하나로 돌리는 실행기(`scripts/db-tests.sh`). 판을 고정해 받는다.
       - name: cargo-nextest 설치
         # GitHub 릴리스 파일을 직접 받아 sha256 고정값으로 확인한 뒤 푼다(gitleaks 와 같은 기준).
@@ -112,6 +118,15 @@ jobs:
       - run: cargo build --manifest-path crates/harkroom-server/Cargo.toml --locked --bin harkroom-server
       # 시험 바이너리를 먼저 지어 둔다 — 아래 스크립트가 시험마다 컴파일을 기다리지 않게.
       - run: cargo test --manifest-path crates/harkroom-server/Cargo.toml --locked --no-run
+      - name: "[진단] 시험 바이너리 뒤 target 내역"
+        if: always()
+        run: |
+          t=crates/harkroom-server/target/debug
+          du -sh $t/* 2>/dev/null | sort -h | tail -8
+          echo "시험 바이너리 수: $(find $t/deps -maxdepth 1 -type f -executable | wc -l)"
+          find $t/deps -maxdepth 1 -type f -executable -printf '%s %f\n' | sort -n | tail -3
+          find $t/deps -maxdepth 1 -type f -executable -printf '%s\n' | awk '{s+=$1} END {printf "실행 파일 합: %.1f GB\n", s/1e9}'
+          f=$(find $t/deps -maxdepth 1 -type f -executable | head -1); objcopy --strip-debug "$f" "$RUNNER_TEMP/stripped"; echo "디버그 정보 뺀 크기 비교: $(stat -c %s "$f") → $(stat -c %s "$RUNNER_TEMP/stripped") B"
       - name: 시험 바이너리 뒤 남은 디스크
         if: always()
         run: .github/scripts/free-disk.sh report "cargo test --no-run 뒤"
