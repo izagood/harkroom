@@ -72,9 +72,12 @@ concurrency:
   group: image-${{ inputs.release_tag || github.ref }}
   cancel-in-progress: false
 
-# 이미지는 Rust 서버(`harkroom-server-rs`) 하나다. TS 서버 이미지(`harkroom-server`)는 TS 백엔드를 지우면서
-# 더 굽지 않는다 — 레지스트리에 남은 마지막 판(0.5.1)이 비상 되돌리기용이다.
+# 이미지는 Rust 서버(`harkroom-server`) 하나다. 예전 TS 서버도 같은 이름이었다 — 그 마지막 판(0.5.1)은
+# 판 태그로 레지스트리에 남는다(`:latest`·`:main` 은 이제 Rust 서버를 가리킨다).
 # 이미지 이름은 아래 두 잡의 matrix `image` 에서 정한다.
+#
+# **옛 이름 `harkroom-server-rs` 에도 같은 태그를 붙인다**(`ALIAS_IMAGE`) — 배포 매니페스트(homelab)가 새 이름으로
+# 옮겨 갈 동안 옛 이름의 판 태그가 끊기지 않게 하는 별칭이다. 매니페스트가 다 옮겨 간 뒤 이 별칭을 걷는다.
 
 jobs:
   # ## 왜 아키텍처마다 **다른 러너**인가
@@ -93,7 +96,7 @@ jobs:
       fail-fast: false
       matrix:
         image:
-          - name: harkroom-server-rs
+          - name: harkroom-server
             dockerfile: crates/harkroom-server/Dockerfile
         arch:
           - platform: linux/amd64
@@ -161,9 +164,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [harkroom-server-rs]
+        image: [harkroom-server]
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+      # 옛 이름 별칭(파일 머리 주석). 다이제스트는 같고 이름만 하나 더다.
+      ALIAS_IMAGE: ghcr.io/${{ github.repository_owner }}/harkroom-server-rs
     steps:
       # 태그를 정하려면 `tauri.conf.json` 과 커밋 sha 가 필요하다. **build 와 같은 ref 를
       # 봐야 한다** — 다른 것을 보면 붙는 태그가 구워진 내용과 어긋난다.
@@ -174,7 +179,7 @@ jobs:
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           path: /tmp/digests
-          # `digests-harkroom-server-*` 는 `-rs-` 것까지 잡으므로 아키텍처를 끝까지 적는다.
+          # 다른 이미지가 같은 머리로 시작해도 섞이지 않게 아키텍처를 끝까지 적는다.
           pattern: digests-${{ matrix.image }}-{amd64,arm64}
           merge-multiple: true
 
@@ -209,8 +214,11 @@ jobs:
             fi
             tags="$tags --tag ${IMAGE}:${version} --tag ${IMAGE}:latest"
           fi
+          # 옛 이름 별칭에도 같은 태그를 붙인다(파일 머리 주석).
+          tags="$tags ${tags//${IMAGE}:/${ALIAS_IMAGE}:}"
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
           echo "ref=${IMAGE}:sha-${short}" >> "$GITHUB_OUTPUT"
+          echo "alias_ref=${ALIAS_IMAGE}:sha-${short}" >> "$GITHUB_OUTPUT"
           echo "붙일 태그: $tags"
 
       - name: 두 아키텍처를 하나로 묶어 민다
@@ -228,6 +236,7 @@ jobs:
         run: |
           set -euo pipefail
           docker buildx imagetools inspect "${{ steps.tags.outputs.ref }}"
+          docker buildx imagetools inspect "${{ steps.tags.outputs.alias_ref }}"
           # 작은따옴표 안은 셸이 아니라 node 가 읽는 스크립트다.
           # shellcheck disable=SC2016
           got="$(docker buildx imagetools inspect "${{ steps.tags.outputs.ref }}" --raw \

@@ -218,7 +218,7 @@ cargo test --manifest-path crates/harkroom-server/Cargo.toml
 # Server DB tests need a PostgreSQL superuser URL, the built server binary and cargo-nextest
 # (each test runs in its own process against its own database cloned from a template)
 PGADMIN_URL=postgres://user:pass@127.0.0.1:5432/postgres \
-SERVER_BIN=crates/harkroom-server/target/debug/harkroom-server-rs \
+SERVER_BIN=crates/harkroom-server/target/debug/harkroom-server \
   crates/harkroom-server/scripts/db-tests.sh
 ```
 

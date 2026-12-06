@@ -9,7 +9,7 @@
 #   3. DB 가 없어 건너뛴 것을 통과로 읽지 않는다 — 실행기가 건너뛴 표지를 실패로 바꾸고, 고른 시험이 0개면 nextest 가 실패한다.
 #
 # 시험 목록·GRANT 표는 `db-test-grants.sh`, 시험별 env 는 `.config/nextest.toml` 에 있다.
-# 쓰는 env: `PGADMIN_URL`(슈퍼유저 접속, `postgres://u:p@host:port/postgres` 꼴) · `SERVER_BIN`(harkroom-server-rs 바이너리) ·
+# 쓰는 env: `PGADMIN_URL`(슈퍼유저 접속, `postgres://u:p@host:port/postgres` 꼴) · `SERVER_BIN`(harkroom-server 바이너리) ·
 # `NEXTEST_ARGS`(선택, `cargo nextest run` 에 더 넘길 것 — 예: `--test-threads 4`). 인자로 시험 파일 이름을 주면 그것만 돈다.
 set -euo pipefail
 
