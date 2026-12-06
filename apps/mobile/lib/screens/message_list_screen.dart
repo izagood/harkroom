@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 
 import '../a2ui/card_ui_view.dart';
@@ -74,8 +76,7 @@ class _MessageListScreenState extends State<MessageListScreen> {
   /// `maybeLoadOlder` 와 같은 일이다 — 없으면 첫 페이지 밖의 말은 영영 볼 수 없다.
   void _maybeLoadOlder() {
     if (!_scroll.hasClients) return;
-    final pos = _scroll.position;
-    if (pos.pixels < pos.maxScrollExtent - 400) return;
+    if (!shouldPrefetchOlder(_scroll.position)) return;
     // 듣는 자리는 빌드 밖이라 `context.app`(구독)을 부르지 않는다.
     AppScope.read(context).loadOlder(widget.channelId);
   }
@@ -456,6 +457,19 @@ enum FeedTop {
   /// 더 오래된 말이 없다 — "여기가 #채널 의 처음이다". 없으면 끝에 닿았는지 아직 받는 중인지
   /// 갈리지 않는다(designer #996).
   start,
+}
+
+/// 과거를 **미리** 받기 시작하는 문턱 — 화면 몇 장 위에서부터인가. 데스크톱 `lib/stickyBottom.ts` 의
+/// `OLDER_PREFETCH_SCREENS` 와 같다. 맨 위 400px 에서야 물으면 왕복(≈0.85s) 동안 사람은 이미 맨 위에 닿아 멈춘다.
+const olderPrefetchScreens = 1.5;
+
+/// 화면이 아주 작아도 문턱을 이보다 좁히지 않는다(데스크톱 `NEAR_TOP_PX`).
+const nearTopPx = 240.0;
+
+/// 과거를 미리 받을 만큼 위에 왔는가. 채널 목록은 `reverse` 라 맨 위가 `maxScrollExtent` 쪽이다.
+bool shouldPrefetchOlder(ScrollMetrics pos) {
+  final threshold = max(nearTopPx, pos.viewportDimension * olderPrefetchScreens);
+  return pos.pixels >= pos.maxScrollExtent - threshold;
 }
 
 /// 지금 맨 위에 세울 줄. 아직 더 있지만 받는 중도 실패도 아니면 `null`(위로 밀면 받는다).

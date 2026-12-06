@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/screens/message_list_screen.dart';
@@ -53,6 +55,9 @@ class _Server {
   /// 있으면 `before` 없는 채널 요청(첫 페이지)의 답을 미룬다.
   Future<void>? holdFirst;
 
+  /// 있으면 본문 줄 페이지를 이만큼만 준다(서버가 줄을 덜 주고 `hasMore` 만 말하는 경우).
+  int? feedCap;
+
   /// 있으면 인박스 답을 미룬다.
   Future<void>? holdInbox;
 
@@ -90,16 +95,23 @@ class _Server {
           // 오름차순, hasMore = 그보다 오래된 것이 남았는가.
           final q = req.url.queryParameters;
           asked.add(q);
-          final limit = int.parse(q['limit'] ?? '200');
+          // `feed=1` 이면 본문 줄(최상위)만, 한 번에 100 줄까지, hasMore 도 본문 줄 기준이다(msg_list.rs).
+          final feed = q['feed'] == '1';
           final before = q['before'] == null ? null : int.parse(q['before']!);
-          if (before != null && holdOlder != null) await holdOlder;
-          if (before == null && holdFirst != null) await holdFirst;
-          if (before != null && failOlder) {
+          // 첫 열기의 본문 줄 페이지는 `before` 가 어떤 seq 보다 크다 — 이전 페이지가 아니라 첫 페이지다.
+          final older = before != null && before < AppState.feedHeadBefore;
+          var limit = int.parse(q['limit'] ?? '200');
+          if (feed) limit = min(limit, feedCap ?? 100);
+          if (older && holdOlder != null) await holdOlder;
+          if (!older && holdFirst != null) await holdFirst;
+          if (older && failOlder) {
             return _json({'error': {'code': 'internal', 'message': 'boom'}}, 500);
           }
-          final pool = all.where((m) => before == null || (m['seq']! as int) < before).toList();
+          bool inFeed(Map<String, Object?> m) => !feed || m['threadRootId'] == null;
+          final pool = all.where((m) => inFeed(m) && (before == null || (m['seq']! as int) < before)).toList();
           final page = pool.length > limit ? pool.sublist(pool.length - limit) : pool;
-          final hasMore = page.isNotEmpty && (page.first['seq']! as int) > 1;
+          final hasMore = page.isNotEmpty &&
+              all.any((m) => inFeed(m) && (m['seq']! as int) < (page.first['seq']! as int));
           return _json({'messages': page, 'hasMore': hasMore});
         }
         if (path == '/ws-ticket') return _json({'ticket': 'tk'});
@@ -128,42 +140,69 @@ Future<AppState> _open(_Server server, {bool openFirst = true}) async {
 int _roots(AppState app) => app.messages['c1']!.where((m) => m.inChannelFeed).length;
 
 void main() {
-  test('첫 페이지는 서버 상한(500)으로 받는다 — 50 이면 답글 많은 채널이 비어 보였다', () async {
+  test('첫 열기는 본문 줄(feed) 100 줄과 최신 섞인 행 100 개를 함께 묻는다 — 섞인 500 행을 받지 않는다', () async {
     final server = _Server(_channel(100, 1));
     final app = await _open(server);
     addTearDown(app.dispose);
-    expect(server.asked.first['limit'], '${AppState.channelPageSize}');
-    expect(AppState.channelPageSize, 500);
+    final first = server.asked.take(2).toList();
+    expect(
+        first.where((q) =>
+            q['feed'] == '1' && q['before'] == '${AppState.feedHeadBefore}' && q['limit'] == '${AppState.feedPageSize}'),
+        hasLength(1));
+    expect(first.where((q) => q['feed'] == null && q['before'] == null && q['limit'] == '${AppState.latestPageSize}'),
+        hasLength(1));
+    expect(server.asked.where((q) => q['limit'] == '500'), isEmpty);
+    expect(AppState.feedPageSize, 100);
   });
 
-  test('답글뿐인 첫 페이지를 걸러 최상위가 모자라면 이전 페이지를 더 받는다', () async {
-    // 3000 줄 중 100 줄마다 최상위 → 최근 500 줄에 최상위 5개뿐이다.
-    final server = _Server(_channel(3000, 100));
+  test('답글이 몰린 채널도 첫 열기 한 번에 본문 줄이 서고, 이어 받기를 하지 않는다', () async {
+    // 30000 줄 중 100 줄마다 최상위 → 최근 500 섞인 행이면 최상위 5개뿐이던 채널.
+    final server = _Server(_channel(30000, 100));
     final app = await _open(server);
     addTearDown(app.dispose);
-    expect(_roots(app), greaterThanOrEqualTo(AppState.minVisibleRoots));
-    // 더 받은 요청은 before 로 갔다.
-    expect(server.asked.skip(1).every((q) => q['before'] != null), isTrue);
+    expect(_roots(app), AppState.feedPageSize);
+    expect(server.asked, hasLength(2));
+    expect(app.channelHasMore['c1'], isTrue);
+    // 최신 끝(답글 포함)도 손에 있다 — 읽음 위치가 최신 seq 까지 간다.
+    expect(app.messages['c1']!.last.seq, 30000);
   });
 
-  test('더 받는 것에는 상한이 있다 — 답글만 끝없는 채널에서 멈춘다', () async {
-    final server = _Server(_channel(10000, 5000));
+  test('본문 줄이 화면에 모자라면 더 받지만 상한이 있다 — 서버가 줄을 덜 주고 hasMore 만 말해도 멈춘다', () async {
+    final server = _Server(_channel(10000, 50))..feedCap = 1;
     final app = await _open(server);
     addTearDown(app.dispose);
-    expect(server.asked.length, 1 + AppState.maxBackfillPages);
+    expect(server.asked.length, 2 + AppState.maxBackfillPages);
+    expect(server.asked.skip(2).every((q) => q['feed'] == '1' && q['before'] != null), isTrue);
+  });
+
+  test('loadOlder 는 가장 오래된 본문 줄 앞을 feed 100 줄로 묻는다', () async {
+    // 10 줄마다 최상위: 최상위 300 개, 최신 100 섞인 행(2901..3000)보다 본문 줄 페이지가 더 아래(2001)서 시작한다.
+    final server = _Server(_channel(3000, 10));
+    final app = await _open(server);
+    addTearDown(app.dispose);
+    expect(await app.loadOlder('c1'), isTrue);
+    final q = server.asked.last;
+    expect(q['feed'], '1');
+    expect(q['before'], '2001');
+    expect(q['limit'], '${AppState.feedPageSize}');
+    expect(_roots(app), 200);
+    expect(app.channelHasMore['c1'], isTrue);
   });
 
   test('loadOlder: 겹치지 않게 앞에 붙고, 끝에 닿으면 더 부르지 않는다', () async {
-    final server = _Server(_channel(700, 1)); // 전부 최상위 → 첫 페이지로 충분
+    final server = _Server(_channel(250, 1)); // 전부 최상위
     final app = await _open(server);
     addTearDown(app.dispose);
-    expect(app.messages['c1']!.length, 500);
+    expect(app.messages['c1']!.length, 100);
     expect(app.channelHasMore['c1'], isTrue);
 
     expect(await app.loadOlder('c1'), isTrue);
+    expect(app.messages['c1']!.length, 200);
+    expect(app.channelHasMore['c1'], isTrue);
+    expect(await app.loadOlder('c1'), isTrue);
     final seqs = app.messages['c1']!.map((m) => m.seq).toList();
-    expect(seqs.length, 700);
-    expect(seqs.toSet().length, 700);
+    expect(seqs.length, 250);
+    expect(seqs.toSet().length, 250);
     expect(seqs.first, 1);
     expect(app.channelHasMore['c1'], isFalse);
     expect(feedTopOf(app, 'c1'), FeedTop.start);
@@ -171,6 +210,23 @@ void main() {
     final before = server.asked.length;
     expect(await app.loadOlder('c1'), isFalse);
     expect(server.asked.length, before);
+  });
+
+  test('미리 부르는 문턱은 화면 1.5장이다(데스크톱 stickyBottom 과 같다)', () {
+    ScrollMetrics at(double fromTop, double viewport) => FixedScrollMetrics(
+        minScrollExtent: 0,
+        maxScrollExtent: 10000,
+        pixels: 10000 - fromTop,
+        viewportDimension: viewport,
+        axisDirection: AxisDirection.up,
+        devicePixelRatio: 1);
+    // 800 높이 화면: 1200px 안쪽이면 부른다(전에는 400px).
+    expect(shouldPrefetchOlder(at(1000, 800)), isTrue);
+    expect(shouldPrefetchOlder(at(1200, 800)), isTrue);
+    expect(shouldPrefetchOlder(at(1300, 800)), isFalse);
+    // 아주 작은 화면도 240px 보다 좁히지 않는다.
+    expect(shouldPrefetchOlder(at(230, 100)), isTrue);
+    expect(shouldPrefetchOlder(at(300, 100)), isFalse);
   });
 
   test('loadOlder 를 겹쳐 부르면 한 번만 간다', () async {
@@ -189,7 +245,7 @@ void main() {
     server.failOlder = true;
     expect(await app.loadOlder('c1'), isFalse);
     expect(app.olderFailed, contains('c1'));
-    expect(app.messages['c1']!.length, 500); // 보이던 것은 그대로다.
+    expect(app.messages['c1']!.length, 100); // 보이던 것은 그대로다.
 
     final before = server.asked.length;
     expect(await app.loadOlder('c1'), isFalse); // 스크롤이 다시 불러도
