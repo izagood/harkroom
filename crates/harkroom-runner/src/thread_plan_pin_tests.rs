@@ -114,9 +114,184 @@ fn clips_at_cap_and_points_to_thread_plan() {
     assert!(lines.join("\n").chars().count() <= THREAD_PLAN_MAX_CHARS + 60);
     let last = lines.last().unwrap();
     assert!(last.contains("thread.plan 으로 읽어라"));
-    // 몇 줄이 빠졌는지 적는다.
-    assert!(last.starts_with("… (길어서 잘랐다 — 남은 "), "{last}");
-    assert!(!last.contains("남은 0줄"), "{last}");
+    // 몇 줄이 빠졌는지 차례별로 적는다.
+    // s1 은 파생이 끝(✓)이라 먼저 빠진다.
+    assert!(
+        last.starts_with("… (길어서 뺐다 — 끝 1줄 · 대기 "),
+        "{last}"
+    );
+    assert!(!last.contains(" 0줄"), "{last}");
+    // 같은 차례 안에서는 뒤에서부터 뺀다 — 앞 단계가 남는다.
+    assert!(lines.iter().any(|l| l.starts_with("· s6 ")), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.starts_with("· s120 ")));
+}
+
+fn st_line(id: &str, state: &str, assignee: Option<&str>, group: Option<&str>) -> Value {
+    let mut v = json!({ "id": id, "title": format!("{id} {}", "t".repeat(100)), "state": state, "links": [], "dependsOn": [] });
+    if let Some(a) = assignee {
+        v["assigneeId"] = json!(a);
+    }
+    if let Some(g) = group {
+        v["groupId"] = json!(g);
+    }
+    v
+}
+
+fn derived_of(steps: &[Value]) -> Value {
+    let mut m = serde_json::Map::new();
+    for s in steps {
+        m.insert(
+            s["id"].as_str().unwrap().into(),
+            json!({ "derived": s["state"], "waitingOn": [], "startedEarly": false }),
+        );
+    }
+    Value::Object(m)
+}
+
+/// 넘치면 끝 → 대기 → 시작 가능 → 진행 → 막힘 → 내 단계 차례로 뺀다(TC7) — 뒤쪽이 아니라 차례대로.
+#[test]
+fn over_cap_cuts_by_state_order_and_keeps_mine_last() {
+    let mut steps = Vec::new();
+    // 내 단계를 맨 뒤에 둬도 남는다.
+    for (k, st) in ["blocked", "active", "ready", "waiting"].iter().enumerate() {
+        for i in 0..20 {
+            steps.push(st_line(
+                &format!("s{}{}", k + 1, i + 10),
+                st,
+                Some(OTHER),
+                None,
+            ));
+        }
+    }
+    steps.push(st_line("s999", "waiting", Some(ME), None));
+    let d = derived_of(&steps);
+    let s = snap_with(
+        json!({ "goal": "g", "managerId": ME, "groups": [], "steps": steps }),
+        T0,
+        json!({ "derived": d }),
+    );
+    let lines = render_plan_body(&s, ME);
+    let text = lines.join("\n");
+    assert!(
+        text.encode_utf16().count() <= THREAD_PLAN_MAX_CHARS,
+        "{}",
+        text.len()
+    );
+    assert!(text.contains("s999 s999"), "내 단계는 맨 나중에 뺀다");
+    assert!(!text.contains("⏸ s410"), "대기가 먼저 빠진다");
+    assert!(!text.contains("○ s310"), "시작 가능이 다음");
+    assert!(text.contains("⛔ s110"), "막힘은 진행보다 늦게 빠진다");
+    let last = lines.last().unwrap();
+    assert!(
+        last.starts_with("… (길어서 뺐다 — 대기 20줄 · 시작 가능 20줄 · 진행 "),
+        "{last}"
+    );
+}
+
+/// 관리자가 따로 있으면 담당 턴은 내 단계 전문 + 앞뒤 단계 한 줄 + 나머지는 그룹 머리줄의 수만(TC7).
+#[test]
+fn member_sees_own_steps_full_neighbors_short_rest_counted() {
+    let third = "33333333-3333-4333-8333-333333333333";
+    let mut mine = st_line("s3", "active", Some(ME), Some("g2"));
+    mine["dependsOn"] = json!(["s2"]);
+    mine["links"] = json!([{ "kind": "pr", "repo": "o/r", "number": 7 }]);
+    mine["handoff"] = json!("head abc");
+    let mut after = st_line("s4", "waiting", Some(third), Some("g2"));
+    after["dependsOn"] = json!(["s3"]);
+    let mut steps = vec![
+        st_line("s1", "done", Some(OTHER), Some("g1")),
+        st_line("s2", "done", Some(OTHER), Some("g1")),
+        mine,
+        after,
+        st_line("s5", "ready", Some(third), Some("g2")),
+    ];
+    for i in 6..40 {
+        steps.push(st_line(&format!("s{i}"), "ready", Some(third), Some("g3")));
+    }
+    steps.push(st_line("s50", "ready", Some(third), None));
+    let d = derived_of(&steps);
+    let s = snap_with(
+        json!({ "goal": "g", "managerId": OTHER, "groups": [
+            { "id": "g1", "title": "앞 묶음", "dependsOn": [] },
+            { "id": "g2", "title": "내 묶음", "dependsOn": [] },
+            { "id": "g3", "title": "남의 묶음", "dependsOn": [] }
+        ], "steps": steps }),
+        T0,
+        json!({ "derived": d }),
+    );
+    let text = render_plan_body(&s, ME).join("\n");
+    assert!(
+        text.encode_utf16().count() <= THREAD_PLAN_MEMBER_MAX_CHARS,
+        "{text}"
+    );
+    assert!(text.contains("관리자가 아니라 네 단계만 전문"), "{text}");
+    // 내 단계는 연결·인계까지.
+    assert!(text.contains("  ▶ s3 s3 ttt"), "{text}");
+    assert!(text.contains("o/r#7"), "{text}");
+    assert!(text.contains("인계: head abc"), "{text}");
+    // 앞(s2)·뒤(s4)는 한 줄 — 담당까지만.
+    assert!(
+        text.contains(&format!("  ✓ s2 s2 {} — 담당 {OTHER}\n", "t".repeat(100))),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("  ⏸ s4 s4 {} — 담당 {third}\n", "t".repeat(100))),
+        "{text}"
+    );
+    // 이어지지 않은 단계는 싣지 않고 수만.
+    assert!(!text.contains("s1 s1"), "{text}");
+    assert!(!text.contains("s5 s5"), "{text}");
+    assert!(!text.contains("s6 s6"), "{text}");
+    assert!(text.contains("g3 남의 묶음 — 단계 34개(○34)"), "{text}");
+    assert!(text.contains("g2 내 묶음 — 단계 3개(▶1 ⏸1 ○1)"), "{text}");
+    assert!(text.contains("· 그룹 밖 단계 1개(○1)"), "{text}");
+}
+
+/// 내 단계가 없는 턴은 머리줄과 그룹 한 줄씩만 — 남의 단계 전문을 받지 않는다(설계 실측 70%).
+#[test]
+fn member_without_own_steps_gets_groups_only() {
+    let steps: Vec<Value> = (1..=60)
+        .map(|i| st_line(&format!("s{i}"), "active", Some(OTHER), Some("g1")))
+        .collect();
+    let d = derived_of(&steps);
+    let s = snap_with(
+        json!({ "goal": "g", "managerId": OTHER, "groups": [{ "id": "g1", "title": "묶음", "dependsOn": [] }], "steps": steps }),
+        T0,
+        json!({ "derived": d }),
+    );
+    let lines = render_plan_body(&s, ME);
+    assert!(!lines.join("\n").contains("ttt"), "{lines:?}");
+    assert!(
+        lines.last().unwrap().starts_with("▶ g1 묶음")
+            || lines.last().unwrap().contains("g1 묶음 — 단계 60개(▶60)"),
+        "{lines:?}"
+    );
+    // 관리자는 같은 판을 전부(6,000자 안에서) 받는다.
+    let m = render_plan_body(&s, OTHER).join("\n");
+    assert!(m.contains("s1 s1 ttt"), "{m}");
+    assert!(m.encode_utf16().count() <= THREAD_PLAN_MAX_CHARS);
+}
+
+/// 머리줄만으로도 넘치면(아주 긴 목표) 그때만 뒤에서 잘라 몇 줄인지 적는다.
+#[test]
+fn head_lines_alone_over_cap_fall_back_to_tail_cut() {
+    let steps = vec![st_line("s1", "ready", Some(OTHER), None)];
+    let d = derived_of(&steps);
+    let s = snap_with(
+        json!({ "goal": "목".repeat(1500), "managerId": OTHER, "next": "다".repeat(900), "groups": [], "steps": steps }),
+        T0,
+        json!({ "derived": d }),
+    );
+    let lines = render_plan_body(&s, ME);
+    let text = lines.join("\n");
+    assert!(
+        text.encode_utf16().count() <= THREAD_PLAN_MEMBER_MAX_CHARS,
+        "{}",
+        text.len()
+    );
+    let last = lines.last().unwrap();
+    assert!(last.contains("뒤 "), "{last}");
+    assert!(lines[0].starts_with("목표: "));
 }
 
 /// 옛 상한(단계 40)이면 통째로 실린다 — 접지도 자르지도 않는다.
