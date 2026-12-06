@@ -83,7 +83,7 @@ async fn unset_agents_move_to_local_first_line_and_behave_the_same() {
     .unwrap();
 
     // 옮기기 전: 미설정 갈래로 로컬이 풀린다.
-    let before = xc::resolve(&pool, &unset, None).await.unwrap();
+    let before = xc::resolve(&pool, &unset, None, OP).await.unwrap();
     assert_eq!(before.source, Some(Source::Unset));
     assert!(!before.configured);
     let before = xc::judge(&before, OP, None).unwrap();
@@ -97,7 +97,7 @@ async fn unset_agents_move_to_local_first_line_and_behave_the_same() {
         vec![(local.clone(), true, 0, Some(owner.clone()))]
     );
     assert_eq!(mark(&pool, &unset).await, Some(Some(owner.clone())));
-    let after = xc::resolve(&pool, &unset, None).await.unwrap();
+    let after = xc::resolve(&pool, &unset, None, OP).await.unwrap();
     assert_eq!(after.source, Some(Source::Default));
     assert!(after.configured && after.allowed && after.harness_ok);
     assert_eq!(xc::judge(&after, OP, None).unwrap(), before);
@@ -111,7 +111,7 @@ async fn unset_agents_move_to_local_first_line_and_behave_the_same() {
 
     // 설정했는데 빈 에이전트는 그대로 막힌다(로컬로 되살리지 않는다). 사람 계정에는 줄이 서지 않는다.
     assert!(lines(&pool, &emptied).await.is_empty());
-    let row = xc::resolve(&pool, &emptied, None).await.unwrap();
+    let row = xc::resolve(&pool, &emptied, None, OP).await.unwrap();
     assert_eq!(xc::judge(&row, OP, None), Err(Denial::Blocked));
     assert!(lines(&pool, &owner).await.is_empty());
     assert_eq!(mark(&pool, &owner).await, None);
@@ -146,6 +146,6 @@ async fn unset_agents_move_to_local_first_line_and_behave_the_same() {
     );
     assert_eq!(mark(&pool, &fresh).await, Some(Some(owner.clone())));
     assert!(lines(&pool, &bare).await.is_empty());
-    let row = xc::resolve(&pool, &fresh, None).await.unwrap();
+    let row = xc::resolve(&pool, &fresh, None, OP).await.unwrap();
     assert_eq!(xc::judge(&row, OP, None).unwrap(), before);
 }

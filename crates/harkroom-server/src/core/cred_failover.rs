@@ -106,7 +106,7 @@ pub enum Step {
 /// 후보 하나를 본다(순수). 고장을 한도보다 **먼저** 본다 — 한도 표지가 선 줄이라도 고장이면 막는다.
 pub fn step(c: &Candidate, operator_id: &str, lease_channel: Option<&str>) -> Step {
     match judge(&c.row, operator_id, lease_channel) {
-        Err(Denial::WrongOperator) if c.row.kind.as_deref() == Some("pool") => {
+        Err(Denial::WrongOperator) if matches!(c.row.kind.as_deref(), Some("pool" | "local")) => {
             Step::Skip(Skip::OtherDevice)
         }
         Err(d) => Step::Block(d),
@@ -198,7 +198,8 @@ pub const CANDIDATES_SQL: &str = "with a as ( \
        ) \
        select c.id::text, c.kind, a.harness, \
               (cardinality(c.harnesses) = 0 or a.harness = any (c.harnesses)) as harness_ok, \
-              (c.kind <> 'pool' or exists (select 1 from operator w \
+              (c.kind not in ('pool', 'local') or (c.kind = 'local' and c.operator_id is null) \
+                 or exists (select 1 from operator w \
                  where w.id = c.operator_id and w.owner_account_id = x.added_by)) as allowed, \
               c.operator_id::text, \
               coalesce((select o.revoked_at is null from operator o where o.id = c.operator_id), false) as operator_live, \
@@ -940,6 +941,45 @@ mod tests {
 
     fn cand(row: Row, limit: Option<Limit>) -> Candidate {
         Candidate { row, limit }
+    }
+
+    fn device_local(id: &str, op: &str) -> Row {
+        Row {
+            operator_id: Some(op.into()),
+            operator_live: true,
+            ..base(id, "local")
+        }
+    }
+
+    /// 기기 로그인 줄은 풀 줄과 같은 길 — 다른 기기면 건너뛰고(고장 아님) 그 기기면 쓴다.
+    #[test]
+    fn device_local_line_on_another_device_is_skipped_like_a_pool() {
+        assert_eq!(
+            step(&cand(device_local("a", OTHER_OP), None), OP, Some(CH)),
+            Step::Skip(Skip::OtherDevice)
+        );
+        assert_eq!(
+            step(&cand(device_local("a", OP), None), OP, Some(CH)),
+            Step::Use(Chosen::Local {
+                id: Some("a".into())
+            })
+        );
+        // 기기 주인이 넣지 않은 줄은 건너뛰지 않고 막는다(풀 줄과 같다).
+        let foreign = Row {
+            allowed: false,
+            ..device_local("a", OP)
+        };
+        assert_eq!(
+            step(&cand(foreign, None), OP, Some(CH)),
+            Step::Block(Denial::NotAllowed)
+        );
+    }
+
+    #[test]
+    fn candidates_sql_scopes_device_local_lines_like_pools() {
+        assert!(CANDIDATES_SQL.contains(
+            "c.kind not in ('pool', 'local') or (c.kind = 'local' and c.operator_id is null)"
+        ));
     }
 
     #[test]

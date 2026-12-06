@@ -260,7 +260,18 @@ pub fn usable_on(
         return Err(Why::HarnessMismatch);
     }
     match line.kind.as_str() {
-        "local" => Ok(()),
+        // 기기 없는 옛 로컬 줄은 어느 기기에서나 그 기기의 로그인으로 돈다.
+        "local" if line.operator_id.is_none() => Ok(()),
+        // 기기 로그인 줄 — 풀 줄과 같은 조건(그 기기 · 그 기기 주인이 넣음). 하네스는 위 `harness_ok` 가 봤다.
+        "local" => {
+            if line.operator_id.as_deref() != Some(d.id.as_str()) || !line.operator_live {
+                return Err(Why::OtherDevice);
+            }
+            if !line.owner_added {
+                return Err(Why::NotOwnerAdded);
+            }
+            Ok(())
+        }
         "pool" => {
             if line.operator_id.as_deref() != Some(d.id.as_str()) || !line.operator_live {
                 return Err(Why::OtherDevice);
@@ -603,6 +614,33 @@ mod tests {
         assert_eq!(
             usable_on(&m, &m.lines[0], &gone, true),
             Err(Why::DeviceUnusable)
+        );
+    }
+
+    /// 기기 로그인 줄 — 풀 줄과 같은 조건(그 기기 · 그 기기 주인이 넣음).
+    #[test]
+    fn device_local_only_on_its_own_device_and_owner_added() {
+        let mut l = line("local");
+        l.operator_id = Some(D1.into());
+        l.operator_live = true;
+        l.owner_added = true;
+        let m = mat(vec![l.clone()]);
+        assert_eq!(usable_on(&m, &l, &m.devices[0], true), Ok(()));
+        assert_eq!(
+            usable_on(&m, &l, &m.devices[1], true),
+            Err(Why::OtherDevice)
+        );
+        let mut foreign = l.clone();
+        foreign.owner_added = false;
+        assert_eq!(
+            usable_on(&m, &foreign, &m.devices[0], true),
+            Err(Why::NotOwnerAdded)
+        );
+        let mut revoked = l;
+        revoked.operator_live = false;
+        assert_eq!(
+            usable_on(&m, &revoked, &m.devices[0], true),
+            Err(Why::OtherDevice)
         );
     }
 
