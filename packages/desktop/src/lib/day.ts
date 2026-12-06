@@ -115,12 +115,17 @@ export function timeLabel(iso: string, locale: Locale): string {
 }
 
 /**
- * 연·월·일과 시각을 **늘** 낸다(`2026. 12. 7. 오전 12:10`). 목록 안에서 날이 바뀌는 줄처럼 「여기서
- * 날이 바뀐다」를 말해야 하는 자리는 그날이 오늘이어도 날짜가 있어야 한다 — `stampLabel` 은 오늘이면
- * 시각만 내므로 어제 밤 → 오늘 새벽 경계가 보이지 않는다.
+ * 목록 안 **날짜 구분 줄**의 이름표(`12. 7. (월)`, 올해가 아니면 `2025. 12. 7. (일)`). 「여기서 날이
+ * 바뀐다」를 말하는 자리라 그날이 오늘이어도 날짜를 낸다 — `stampLabel` 은 오늘이면 시각만 내서
+ * 어제 밤 → 오늘 새벽 경계가 보이지 않았다. 시각은 싣지 않는다(줄마다 `timeLabel` 이 있다).
  */
-export function dateTimeLabel(iso: string, locale: Locale): string {
-  return new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'numeric', day: 'numeric', ...TIME_PARTS }).format(new Date(iso));
+export function dayDividerLabel(iso: string, locale: Locale, now: Date = new Date()): string {
+  const d = new Date(iso);
+  const sameYear = d.getFullYear() === now.getFullYear();
+  return new Intl.DateTimeFormat(locale, {
+    ...(sameYear ? {} : { year: 'numeric' as const }),
+    month: 'numeric', day: 'numeric', weekday: 'short',
+  }).format(d);
 }
 
 /**
