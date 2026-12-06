@@ -265,6 +265,7 @@ pub async fn metrics(State(state): State<AppState>, _: RequireMetricsReader) -> 
     crate::memory_search_metrics::render(&mut out);
     crate::memory_redup_metrics::render(&mut out);
     crate::core::work_frame_cap::render(&mut out);
+    crate::core::chat_lane::render(&mut out);
     let size = pool.size();
     let idle = pool.num_idle() as u32;
     gauge(

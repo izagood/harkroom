@@ -1020,15 +1020,24 @@ pub(crate) async fn post_tx(
         .fetch_one(&mut *tx)
         .await?;
     if let Some(m) = &lane_meta {
-        super::chat_lane::stamp_post(
-            &mut tx,
+        // 세이브포인트 안에서 찍는다 — 칸 쓰기가 실패해도 글은 들어가고, 실패는 로그·지표로 드러난다(조용히 비지 않게).
+        let mut sp = sqlx::Acquire::begin(&mut *tx).await?;
+        match super::chat_lane::stamp_post(
+            &mut sp,
             &id,
             kind,
             m,
             !author_is_agent,
             lane_cause.as_deref(),
         )
-        .await?;
+        .await
+        {
+            Ok(()) => sp.commit().await?,
+            Err(e) => {
+                sp.rollback().await?;
+                super::chat_lane::record_failure(&e);
+            }
+        }
     }
     if !attachment_ids.is_empty() {
         let found: Vec<(String, String, Option<String>)> = sqlx::query_as(attach_find_raw())

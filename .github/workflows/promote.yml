@@ -69,9 +69,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # 서버 이미지는 Rust 서버 하나다(image.yml 머리 주석). 옛 이름 `harkroom-server-rs` 는 배포 매니페스트가 옮겨 갈 동안의 별칭이다.
+  # 서버 이미지는 Rust 서버 하나다(image.yml 머리 주석).
   IMAGE: ghcr.io/${{ github.repository_owner }}/harkroom-server
-  ALIAS_IMAGE: ghcr.io/${{ github.repository_owner }}/harkroom-server-rs
   CHANNEL_TAG: stable
 
 jobs:
@@ -243,9 +242,8 @@ jobs:
           set -euo pipefail
           # 원본 판 이미지가 없으면 서지 않는다 — 데스크톱만 Stable 로 가고 서버 이름표는 낡는다.
           docker buildx imagetools inspect "${IMAGE}:${VERSION}" >/dev/null
-          docker buildx imagetools create --tag "${IMAGE}:${CHANNEL_TAG}" --tag "${ALIAS_IMAGE}:${CHANNEL_TAG}" "${IMAGE}:${VERSION}"
+          docker buildx imagetools create --tag "${IMAGE}:${CHANNEL_TAG}" "${IMAGE}:${VERSION}"
           docker buildx imagetools inspect "${IMAGE}:${CHANNEL_TAG}"
-          docker buildx imagetools inspect "${ALIAS_IMAGE}:${CHANNEL_TAG}"
 
       - name: stable 릴리즈에 매니페스트를 옮긴다
         env:
