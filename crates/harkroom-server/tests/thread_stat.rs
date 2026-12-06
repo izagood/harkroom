@@ -423,3 +423,81 @@ async fn thread_kind_filter_matches_unfiltered() {
         "머리 집계가 kind 부분 색인을 타지 않는다:\n{plan}"
     );
 }
+
+/// CL-4(마이그레이션 239) — `thread_stat_of_human` 의 답글 수는 작업 로그 칸(`lane = 'work'`) 글을 빼고, 칸 없는 글은 센다.
+/// 칸은 넣은 뒤 UPDATE 로 찍히므로(서버 `stamp_post`) 그 순서대로 지나고, 지우기 뒤 다시 세기도 같은 규칙인지 본다.
+#[tokio::test]
+async fn human_reply_count_skips_work_lane() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PgPool::connect(&url).await.unwrap();
+    let alice = one(&db, "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text", "tsl_alice").await;
+    let bot = one(&db, "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text", "tsl_bot").await;
+    let ch = one(
+        &db,
+        "insert into channel(name, kind) values ($1, 'standard') returning id::text",
+        "thread-stat-lane",
+    )
+    .await;
+    let root = say(&db, &ch, None, Some(&alice), "user", 0).await;
+    let lane = |id: String, l: &'static str| {
+        let db = db.clone();
+        async move {
+            sqlx::query("update message set lane = $2 where id = $1::uuid")
+                .bind(id)
+                .bind(l)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+    };
+    let counts = |db: PgPool, root: String| async move {
+        let all: i32 = sqlx::query_scalar("select reply_count from thread_stat_of($1::uuid)")
+            .bind(&root)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let human: i32 =
+            sqlx::query_scalar("select reply_count from thread_stat_of_human($1::uuid)")
+                .bind(&root)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        (all, human)
+    };
+    // 칸 없는 답글(옛 글) — 센다.
+    say(&db, &ch, Some(&root), Some(&alice), "user", 1).await;
+    // 사람 칸으로 찍힌 답글 — 센다.
+    let h = say(&db, &ch, Some(&root), Some(&bot), "user", 2).await;
+    lane(h, "human").await;
+    // 작업 로그 칸으로 찍힌 답글 둘 — 뺀다.
+    let w1 = say(&db, &ch, Some(&root), Some(&bot), "user", 3).await;
+    lane(w1.clone(), "work").await;
+    let w2 = say(&db, &ch, Some(&root), Some(&bot), "system", 4).await;
+    lane(w2, "work").await;
+    // 진행 줄은 칸과 상관없이 어느 쪽에도 안 센다.
+    let p = say(&db, &ch, Some(&root), Some(&bot), "progress", 5).await;
+    lane(p, "work").await;
+    assert_eq!(counts(db.clone(), root.clone()).await, (4, 2));
+    // 칸이 work → human 으로 바뀌면 다시 센다.
+    lane(w1.clone(), "human").await;
+    assert_eq!(counts(db.clone(), root.clone()).await, (4, 3));
+    lane(w1.clone(), "work").await;
+    assert_eq!(counts(db.clone(), root.clone()).await, (4, 2));
+    // 지우기는 뿌리를 다시 센다 — 지운 작업 글은 어느 쪽에서도 빠지고 사람 칸 수는 그대로.
+    sqlx::query("update message set deleted_at = now() where id = $1::uuid")
+        .bind(&w1)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(counts(db.clone(), root.clone()).await, (3, 2));
+    // 다시 세기(recount) 결과도 같은 규칙이다.
+    sqlx::query("select thread_stat_recount($1::uuid)")
+        .bind(&root)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(counts(db.clone(), root.clone()).await, (3, 2));
+}

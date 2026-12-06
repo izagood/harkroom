@@ -80,6 +80,11 @@ pub async fn insert_inbox_many(
             ids.push(id.clone());
         }
     }
+    // CL-4 — 작업 로그 칸 글은 사람 계정에게 inbox·푸시를 넣지 않는다(스위치 `on` 만, 에이전트 깨움은 그대로).
+    let quiet = super::chat_lane::quiet_humans(conn, message_id, &ids).await?;
+    if !quiet.is_empty() {
+        ids.retain(|id| !quiet.contains(id));
+    }
     if ids.is_empty() {
         return Ok(());
     }

@@ -168,8 +168,8 @@ pub fn stamp(mode: Mode, i: Input) -> Option<Lane> {
 
 // ---- 글 넣는 자리에 잇기(CL-2′) ----------------------------------------------------------------------------------
 //
-// [`super::msg_post`] 가 글을 넣은 같은 tx 에서 [`stamp_post`] 를 부른다. **기록만** 한다 — 알림·목록·답글 수·화면은
-// 이 칸을 읽지 않는다(뒤 단계 CL-4~7 몫). 스위치가 꺼졌거나 칸 권한이 없는 DB 에서는 아무것도 쓰지 않는다.
+// [`super::msg_post`] 가 글을 넣은 같은 tx 에서 [`stamp_post`] 를 부른다. 알림·답글 수·안 읽음은 스위치 `on` 일 때만
+// 이 칸을 읽는다(CL-4, 아래). 스위치가 꺼졌거나 칸 권한이 없는 DB 에서는 아무것도 쓰지 않는다.
 //
 // 「턴을 연 글」(원점) 물려주기: 에이전트 글의 `meta.laneOrigin = { lane, messageId? }` 에 그 턴의 칸과, 이 턴을 연 **사람 글**의
 // id 를 적는다. 다음 턴의 원인이 이 글(예약 줄·보고)이면 거기서 이어받는다 — 사슬을 몇 번 거쳐도 사람 글 id 가 이어진다.
@@ -282,6 +282,12 @@ pub fn render(out: &mut String) {
     ] {
         let _ = writeln!(out, "{n}{{lane=\"{lane}\"}} {}", c.load(Ordering::Relaxed));
     }
+    let n = "harkroom_chat_lane_quieted_total";
+    let _ = writeln!(
+        out,
+        "# HELP {n} human inbox entries not written because the post is in the work lane (switch on)\n# TYPE {n} counter\n{n} {}",
+        QUIETED.load(Ordering::Relaxed)
+    );
     let n = "harkroom_chat_lane_stamp_failures_total";
     let _ = writeln!(
         out,
@@ -448,6 +454,64 @@ pub async fn stamp_post(
     Ok(())
 }
 
+// ---- CL-4: 스위치 `on` 이면 작업 로그 칸 글을 사람의 알림·답글 수·안 읽음에서 뺀다 --------------------------------------
+//
+// `shadow` 는 찍기만 하고 아래는 모두 지금 그대로다. 칸이 없는 글(null)은 언제나 지금처럼 센다·알린다.
+// 에이전트에게 가는 깨움(부름·머리 주인 `thread_reply`)은 칸과 상관없이 그대로다 — 빼는 것은 **사람 계정**의 inbox·푸시뿐이다.
+// 위임받은 턴의 글이 본문에서 사람을 불러도 알림은 가지 않는다(CL1 결정 3 — 사람을 부르려면 카드·fail).
+
+/// 알림·답글 수·안 읽음을 칸으로 가르는 판인가 — `on` 만.
+pub fn splits(mode: Mode) -> bool {
+    matches!(mode, Mode::On)
+}
+
+/// 답글 수를 사람 칸만 세는 읽기 함수(마이그레이션 239)로 바꾼다 — `on` 이 아니면 글자 그대로.
+/// `thread_stat_of_human` 은 `thread_stat_of` 와 out 칸 이름·차례가 같다.
+pub fn reply_count_sql(mode: Mode, sql: String) -> String {
+    if splits(mode) {
+        sql.replace("thread_stat_of(", "thread_stat_of_human(")
+    } else {
+        sql
+    }
+}
+
+/// 채널 안 읽음 수(`read_state`·`all_read_states`)에서 작업 로그 칸 글을 뺀다 — `on` 이 아니면 글자 그대로.
+pub const UNREAD_ANCHOR: &str = "and m.author_id <> $1::uuid";
+pub fn unread_sql(mode: Mode, sql: String) -> String {
+    if splits(mode) {
+        sql.replace(
+            UNREAD_ANCHOR,
+            "and m.author_id <> $1::uuid and coalesce(m.lane, 'human') <> 'work'",
+        )
+    } else {
+        sql
+    }
+}
+
+static QUIETED: AtomicU64 = AtomicU64::new(0);
+
+/// 이 글이 작업 로그 칸이면 받는 사람 가운데 **사람 계정**을 돌려준다(뺄 것). `on` 이 아니면 DB 를 읽지 않고 빈 목록.
+/// 칸은 글을 넣은 같은 tx 에서 알림보다 먼저 찍힌다([`stamp_post`]).
+pub const QUIET_SQL: &str = "select a.id::text from account a join message m on m.id = $2::uuid \
+     where a.id = any($1::uuid[]) and a.kind = 'human' and m.lane = 'work'";
+
+pub async fn quiet_humans(
+    conn: &mut sqlx::PgConnection,
+    message_id: &str,
+    ids: &[String],
+) -> Result<Vec<String>, sqlx::Error> {
+    if !splits(mode()) || ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let quiet: Vec<String> = sqlx::query_scalar(QUIET_SQL)
+        .bind(ids)
+        .bind(message_id)
+        .fetch_all(&mut *conn)
+        .await?;
+    QUIETED.fetch_add(quiet.len() as u64, Ordering::Relaxed);
+    Ok(quiet)
+}
+
 /// 시험용 — 판정만(DB 없이).
 #[cfg(test)]
 fn json_meta(v: Value) -> Map<String, Value> {
@@ -554,6 +618,68 @@ mod tests {
     }
 
     #[test]
+    fn only_on_splits_reply_counts_unread_and_inbox() {
+        assert!(!splits(Mode::Off));
+        assert!(!splits(Mode::Shadow));
+        assert!(splits(Mode::On));
+        let feed = "SELECT * FROM thread_stat_of(CASE WHEN m.thread_root_id IS NULL THEN m.id END)"
+            .to_string();
+        for m in [Mode::Off, Mode::Shadow] {
+            assert_eq!(reply_count_sql(m, feed.clone()), feed);
+        }
+        assert_eq!(
+            reply_count_sql(Mode::On, feed),
+            "SELECT * FROM thread_stat_of_human(CASE WHEN m.thread_root_id IS NULL THEN m.id END)"
+        );
+        let unread = "where m.channel_id = $2::uuid and m.author_id <> $1::uuid -- x".to_string();
+        assert_eq!(unread_sql(Mode::Shadow, unread.clone()), unread);
+        assert_eq!(
+            unread_sql(Mode::On, unread),
+            "where m.channel_id = $2::uuid and m.author_id <> $1::uuid and coalesce(m.lane, 'human') <> 'work' -- x"
+        );
+    }
+
+    /// 골든 조각이 바꿀 자리를 그대로 갖고 있는지 — 조각이 바뀌어 바꿈이 조용히 빠지지 않게.
+    #[test]
+    fn golden_fragments_keep_the_anchors() {
+        let v: Value =
+            serde_json::from_str(include_str!("../../golden/sql_fragments.json")).unwrap();
+        for k in ["all_read_states", "read_state"] {
+            let s = v[k].as_str().unwrap();
+            assert_eq!(s.matches(UNREAD_ANCHOR).count(), 1, "{k}");
+        }
+        for k in [
+            "read_list_row",
+            "list_messages_threadAround",
+            "list_messages_threadBefore",
+            "list_messages_threadSince",
+            "list_messages_threadLatest",
+            "list_messages_around",
+            "list_messages_before",
+            "list_messages_beforeFeed",
+            "list_messages_since",
+            "list_messages_latest",
+            "inbox_thread_heads",
+        ] {
+            let s = v[k].as_str().unwrap();
+            let on = reply_count_sql(Mode::On, s.to_string());
+            assert!(!on.contains("thread_stat_of("), "{k}");
+            assert_eq!(
+                on.matches("thread_stat_of_human(").count(),
+                s.matches("thread_stat_of(").count(),
+                "{k}"
+            );
+        }
+    }
+
+    #[test]
+    fn quiet_query_names_only_humans_on_work_posts() {
+        assert!(QUIET_SQL.contains("a.kind = 'human'"));
+        assert!(QUIET_SQL.contains("m.lane = 'work'"));
+        assert!(QUIET_SQL.contains("m.id = $2::uuid"));
+    }
+
+    #[test]
     fn off_by_default() {
         assert!(!active());
     }
@@ -589,6 +715,7 @@ mod tests {
             "harkroom_chat_lane_stamps_total{lane=\"work\"} ",
             "harkroom_chat_lane_stamps_total{lane=\"none\"} ",
             "\nharkroom_chat_lane_stamp_failures_total ",
+            "\nharkroom_chat_lane_quieted_total ",
         ] {
             assert!(out.contains(s), "{s} missing in\n{out}");
         }

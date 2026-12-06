@@ -581,6 +581,7 @@ async fn write(
         .ok()?
         .to_json();
     let origin = Origin {
+        lane_cause: None,
         ui: None,
         plan_auto_stamp: None,
         defer_inbox_events: false,
