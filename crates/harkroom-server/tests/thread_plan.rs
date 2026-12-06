@@ -1146,3 +1146,94 @@ async fn turn_context_reads_only_own_note_and_refuses_unreadable_thread() {
     assert!(!refused.contains("HIDDEN-NOTE"));
     assert!(!refused.contains("\\\"doc\\\""));
 }
+
+/// s55 — `turn.context` 를 처리 함수가 아니라 `POST /mcp` 갈림([`route::handle`])으로 부른다. 갈림 목록(`TOOLS`·`writes::SERVED`)에서
+/// 빠지면 TS(내려감)로 떨어져 `unsupported_call` 이 된다 — 운영에서 그랬다. 입장 확인은 Rust 가 끝까지 한다(presence·비밀 값 검사 있음).
+#[tokio::test]
+async fn turn_context_is_answered_through_mcp_route() {
+    use axum::body::Body;
+    use axum::extract::{ConnectInfo, State};
+    use harkroom_server::core::mcp::route::{McpState, handle};
+    use http_body_util::BodyExt;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let fx = fixture(&admin, "tcrt").await;
+    let root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'root', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    sqlx::query("insert into thread_note (account_id, thread_root_id, body) values ($1::uuid, $2::uuid, 'ROUTE-NOTE')")
+        .bind(&fx.manager)
+        .bind(&root)
+        .execute(&admin)
+        .await
+        .unwrap();
+
+    let writes = harkroom_server::core::mcp::writes::McpWrites {
+        note: Some(admin.clone()),
+        plan_read: true,
+        leak: Some(std::sync::Arc::new(
+            harkroom_server::core::leak_guard::LeakGuard::load(admin.clone())
+                .await
+                .unwrap(),
+        )),
+        ..Default::default()
+    };
+    writes
+        .presence
+        .set(harkroom_server::core::relay_live::PresenceMark::new(
+            admin.clone(),
+            None,
+            std::sync::Arc::new(|_, _| {}),
+        ))
+        .ok()
+        .unwrap();
+    let state = McpState {
+        pool: admin.clone(),
+        writes,
+    };
+    let call = |args: Value| {
+        let rpc = json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"turn.context","arguments":args}});
+        let mut req = axum::http::Request::post("/mcp")
+            .header("accept", "application/json, text/event-stream")
+            .header("content-type", "application/json")
+            .body(Body::from(rpc.to_string()))
+            .unwrap();
+        req.extensions_mut().insert(harkroom_server::auth::Auth {
+            account: Some(agent_account(&fx.manager, "tp_m_tcrt")),
+            ..Default::default()
+        });
+        let state = state.clone();
+        async move {
+            let res = handle(
+                State(state),
+                ConnectInfo("127.0.0.1:9".parse().unwrap()),
+                req,
+            )
+            .await;
+            let status = res.status();
+            let bytes = res.into_body().collect().await.unwrap().to_bytes();
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        }
+    };
+
+    let (s, body) = call(json!({ "threadRootId": root })).await;
+    assert_eq!(s, axum::http::StatusCode::OK, "{body}");
+    assert!(!body.contains("unsupported_call"), "{body}");
+    assert!(body.contains("ROUTE-NOTE"), "{body}");
+    assert!(body.contains("thread-note"), "{body}");
+    assert!(body.contains("\"id\":5"), "{body}");
+
+    // 인자 오류도 같은 갈림에서 SDK 꼴로 답한다(TS 로 떨어지지 않는다).
+    let (_, bad) = call(json!({ "threadRootId": "not-a-uuid" })).await;
+    assert!(!bad.contains("unsupported_call"), "{bad}");
+    assert!(
+        bad.contains("-32602") || bad.contains("Invalid uuid"),
+        "{bad}"
+    );
+}

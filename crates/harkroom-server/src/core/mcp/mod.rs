@@ -160,6 +160,7 @@ pub const TOOLS: &[ToolSpec] = &[
     t("objective.set", W, false),
     // PX5 — 리더의 조각 판정(수락·재시도·버림). 스위치가 꺼져 있으면 `piece_verdict_disabled` 로만 답한다.
     t("piece.verdict", W, false),
+    t("turn.context", R, false),
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
@@ -231,6 +232,30 @@ mod tests {
             dispatch(&json!([call("channel.list")]), &["channel.list"]),
             Dispatch::Ts
         );
+    }
+
+    /// `tools/list`(골든 — TS 가 등록한 도구 전부)에 실린 도구는 모두 Rust 가 갈라 답한다. TS 가 내려간 뒤로 갈림
+    /// (`TOOLS` 표 + 각 `SERVED` 목록)에서 빠진 도구는 보이기만 하고 늘 `unsupported_call` 이 된다(TC12a `turn.context` 가 그랬다).
+    #[test]
+    fn every_listed_tool_is_served() {
+        let g: Value = serde_json::from_str(include_str!("../../../golden/mcp_tools_list.json"))
+            .expect("golden/mcp_tools_list.json");
+        let all = route::served(true, true);
+        let mut checked = 0;
+        for (_, list) in g.as_object().unwrap() {
+            let Some(text) = list.as_str() else { continue };
+            let v: Value = serde_json::from_str(text).unwrap();
+            for t in v["tools"].as_array().unwrap() {
+                let name = t["name"].as_str().unwrap();
+                checked += 1;
+                assert!(find(name).is_some(), "{name}: TOOLS 표에 없다");
+                assert!(
+                    all.contains(&name) || route::TURN_CANCEL.contains(&name),
+                    "{name}: 어느 SERVED 목록에도 없다"
+                );
+            }
+        }
+        assert!(checked > 0);
     }
 
     #[test]
