@@ -872,6 +872,10 @@ async fn main() {
         }
         None => None,
     };
+    // AG2 — 새 에이전트에 「기기 로그인」 줄 + 「설정함」 표지를 만들 때 같이 넣는다. 자격 줄 권한이 다 있을 때만.
+    if exec_credential.is_some() {
+        harkroom_server::core::exec_credential::enable_create_seed();
+    }
     // K2 — 「키 넣기」 줄을 목록에서 빼면 그 키(비밀)도 같이 지운다. 권한이 없으면 빼기는 옛 동작(목록에서만)이다.
     if let Some(w) = &exec_credential {
         use harkroom_server::core::exec_key_remove as k;

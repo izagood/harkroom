@@ -426,6 +426,55 @@ pub const ALLOW_PROMOTE_SQL: &str = concat!(
     owns_agent!()
 );
 
+/// AG2 — **새로 만든 에이전트**에 로컬 줄(맨 앞·기본)과 「설정함」 표지를 같이 넣는다. 「미설정 = 로컬로 돈다」를 목록에
+/// 적은 것이라 동작은 같다(migration 235 가 있던 에이전트를 같은 꼴로 옮긴다). `$1` 에이전트 · `$2` 만든 사람(= 소유자).
+/// 로컬 줄이 없는 DB 에서는 한 줄도 안 들어간다 — 줄 없이 표지만 서면 막힘이 되므로 표지는 줄이 들어갔을 때만 선다.
+pub const CREATE_SEED_SQL: &str = "with put as ( \
+         insert into agent_exec_credential (agent_id, credential_id, is_default, added_by, position) \
+         select $1::uuid, c.id, true, $2::uuid, 0 from exec_credential c where c.kind = 'local' \
+         on conflict do nothing returning agent_id \
+       ) \
+       insert into agent_exec_credential_set (agent_id, set_by) \
+       select p.agent_id, $2::uuid from put p on conflict (agent_id) do nothing";
+
+static CREATE_SEED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 만들 때 심기를 켠다 — `main.rs` 가 [`EXEC_CREDENTIAL_PRIVILEGES`] 를 다 본 뒤 부른다. 안 켜면 새 에이전트는 미설정으로 남는다
+/// (그 갈래는 로컬로 돈다 — 같은 동작).
+pub fn enable_create_seed() {
+    CREATE_SEED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn create_seed_on() -> bool {
+    CREATE_SEED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 새 에이전트에 로컬 줄 + 표지를 **만드는 tx 안에서** 넣는다([`CREATE_SEED_SQL`]). 꺼져 있으면 아무것도 안 한다.
+pub async fn seed_created(
+    tx: &mut sqlx::PgConnection,
+    agent_id: &str,
+    owner_id: &str,
+) -> Result<(), sqlx::Error> {
+    if !create_seed_on() {
+        return Ok(());
+    }
+    seed_created_in(tx, agent_id, owner_id).await
+}
+
+/// [`seed_created`] 의 문장만 — 스위치를 보지 않는다(시험이 쓴다).
+pub async fn seed_created_in(
+    tx: &mut sqlx::PgConnection,
+    agent_id: &str,
+    owner_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(CREATE_SEED_SQL)
+        .bind(agent_id)
+        .bind(owner_id)
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
+}
+
 pub const ALLOW_REMOVE_SQL: &str = concat!(
     "delete from agent_exec_credential where agent_id = $2::uuid and credential_id = $3::uuid and ",
     owns_agent!()
@@ -983,6 +1032,18 @@ mod tests {
         for sql in [seed, promote] {
             assert!(sql.contains("agent_id = $2::uuid"), "{sql}");
         }
+    }
+
+    /// AG2 — 만들 때 심는 줄은 로컬 하나(맨 앞·기본)이고, 표지는 줄이 들어갔을 때만 선다.
+    #[test]
+    fn create_seed_is_local_first_default_and_marks_only_with_the_row() {
+        let sql = CREATE_SEED_SQL;
+        assert!(sql.contains(
+            "select $1::uuid, c.id, true, $2::uuid, 0 from exec_credential c where c.kind = 'local'"
+        ));
+        assert!(sql.contains("select p.agent_id, $2::uuid from put p"));
+        assert!(sql.contains("on conflict (agent_id) do nothing"));
+        assert!(!create_seed_on());
     }
 
     #[test]

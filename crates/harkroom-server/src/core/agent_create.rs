@@ -258,6 +258,8 @@ async fn create_agent_account(
     .bind(s("credentialScope"))
     .execute(&mut *tx)
     .await?;
+    // AG2 — 새 에이전트는 「기기 로그인」 줄을 1번으로 갖고 시작한다(미설정 갈래로 두지 않는다). 같은 tx 다.
+    super::exec_credential::seed_created(&mut tx, &id, owner_id).await?;
     tx.commit().await?;
     Ok(Created::Id(id))
 }
