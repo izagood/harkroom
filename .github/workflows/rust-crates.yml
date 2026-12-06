@@ -23,6 +23,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # 러너 디스크를 먼저 비운다(시험 바이너리가 커져 기본 러너가 가득 찼다 — 스크립트 머리 주석).
+      - name: 디스크 비우기
+        run: .github/scripts/free-disk.sh
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -40,6 +43,9 @@ jobs:
             cargo test --manifest-path "$m" --locked
             echo "::endgroup::"
           done
+      - name: 빌드 뒤 남은 디스크
+        if: always()
+        run: .github/scripts/free-disk.sh report "cargo test 뒤"
       - name: 서버 ↔ UI 생성 타입(ts-rs)이 커밋된 것과 같은가
         # 위 `cargo test` 가 `crates/harkroom-server` 의 `p6_bindings` 시험으로 `packages/shared/src/generated/` 를 다시 쓴다.
         # 달라졌거나 새 파일이 생겼으면 Rust 타입만 고치고 생성 파일을 안 올린 것이다.
@@ -80,6 +86,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # 러너 디스크를 먼저 비운다(시험 바이너리가 커져 기본 러너가 가득 찼다 — 스크립트 머리 주석).
+      - name: 디스크 비우기
+        run: .github/scripts/free-disk.sh
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -103,6 +112,9 @@ jobs:
       - run: cargo build --manifest-path crates/harkroom-server/Cargo.toml --locked --bin harkroom-server
       # 시험 바이너리를 먼저 지어 둔다 — 아래 스크립트가 시험마다 컴파일을 기다리지 않게.
       - run: cargo test --manifest-path crates/harkroom-server/Cargo.toml --locked --no-run
+      - name: 시험 바이너리 뒤 남은 디스크
+        if: always()
+        run: .github/scripts/free-disk.sh report "cargo test --no-run 뒤"
       - name: Rust DB 시험(실제 스키마·좁은 쓰기 역할)
         run: crates/harkroom-server/scripts/db-tests.sh
         env:
