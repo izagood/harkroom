@@ -121,6 +121,36 @@ fn other_generation_is_retired_not_adopted_and_unknown_version_skips_check() {
     assert_eq!(plan.rejected[0].1, Verdict::Dead);
 }
 
+/// 묶음(Linux tarball)이 스스로 판을 올린 뒤 다시 뜬 자리다 — 세대는 구운 판으로 견준다(`serve.rs` `runner_generation`).
+/// 앞 판이 띄운 러너도, 세대를 적지 않던 옛 묶음이 띄운 러너도 이어받지 않는다. 이어받으면 러너만 옛 코드로 남는다.
+#[test]
+fn bundle_upgrade_retires_runners_of_the_previous_and_of_unstamped_bundles() {
+    let p = fake(&[
+        (10, true, Some(100)),
+        (11, true, Some(101)),
+        (12, true, Some(102)),
+    ]);
+    let mut prev = entry("a", 10, 1, Some(100));
+    prev.spawned_by_app_version = Some("0.5.343".into());
+    let mut unstamped = entry("b", 11, 1, Some(101));
+    unstamped.spawned_by_app_version = None;
+    let mut same = entry("c", 12, 1, Some(102));
+    same.spawned_by_app_version = Some("0.5.344".into());
+    let plan = plan_adoption(&[prev, unstamped, same], &p, Some("0.5.344"));
+    assert_eq!(
+        plan.adopt.iter().map(|e| e.pid).collect::<Vec<_>>(),
+        vec![12],
+        "같은 판이 띄운 러너만 이어받는다(판이 안 바뀐 재기동은 러너를 건드리지 않는다)"
+    );
+    let stale: Vec<i32> = plan
+        .rejected
+        .iter()
+        .filter(|(_, v)| matches!(v, Verdict::StaleGeneration { .. }))
+        .map(|(e, _)| e.pid)
+        .collect();
+    assert_eq!(stale, vec![10, 11]);
+}
+
 #[test]
 fn retiring_rows_are_judged_but_never_adopted_and_do_not_compete() {
     let p = fake(&[

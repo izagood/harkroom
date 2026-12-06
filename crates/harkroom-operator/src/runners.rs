@@ -88,7 +88,7 @@ impl std::fmt::Debug for RunnerRecord {
 pub struct LedgerBinding {
     pub writer: RunnerLedgerWriter,
     pub nonce: String,
-    /// `--app-version`. 없으면 장부에 세대를 적지 않는다(TS 와 같다 — 다음 오퍼레이터는 낡은 세대로 본다).
+    /// 이 오퍼레이터의 판(`--app-version`, 묶음은 구운 판). 없으면 장부에 세대를 적지 않는다 — 판을 아는 다음 오퍼레이터는 낡은 세대로 본다.
     pub app_version: Option<String>,
 }
 

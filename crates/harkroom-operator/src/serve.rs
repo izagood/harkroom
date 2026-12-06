@@ -145,7 +145,8 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                     Box::new(|line: &str| eprintln!("{line}")),
                 ),
                 nonce: identity.launch_nonce.clone(),
-                app_version: flag(args, "--app-version").map(str::to_string),
+                // 러너 세대 — 띄운 쪽이 준 판, 없으면(묶음) 구운 판. 아래 고아 채택이 같은 값으로 견준다.
+                app_version: runner_generation(flag(args, "--app-version")),
             });
             // 러너 로그(s21c-2c-2a) — `<appDataDir>/operator/runner-<agentId>.log`. 장부와 같은 뿌리다.
             state.runners.set_log_dir(std::path::PathBuf::from(&root));
@@ -467,6 +468,13 @@ fn start_usage_poller(
     }
 }
 
+/// 러너 세대(장부의 `spawnedByAppVersion`·고아 채택의 판 대조)에 쓰는 이 오퍼레이터의 판 — hello 에 싣는 판과 같다.
+/// 띄운 쪽이 준 판(`--app-version`, 데스크톱 앱)이 먼저고, 없으면 릴리스가 구운 판(묶음)이다. 묶음은 스스로 판을 올리는데,
+/// 세대를 견주지 않으면 다시 뜰 때마다 앞 판이 띄운 러너를 그대로 이어받아 러너만 옛 코드로 남는다.
+fn runner_generation(app_version: Option<&str>) -> Option<String> {
+    crate::hello::shown_version(app_version, option_env!("HARKROOM_BUILD_VERSION"))
+}
+
 #[allow(clippy::too_many_arguments)] // 링크 하나를 세우는 재료 — 묶음 구조체를 만들 만큼 부르는 곳이 많지 않다(한 곳).
 pub fn spawn_server_link(
     state: std::sync::Arc<ServerState>,
@@ -482,7 +490,8 @@ pub fn spawn_server_link(
     use crate::harnesses::detect_harnesses;
     use crate::hello::{announce_of, capabilities, read_login_path};
     // 서버에 알리는 판(hello·러너 `AGENT_VERSION`). 묶음은 `--app-version` 없이 뜨므로 구운 판으로 물러선다.
-    // 러너 세대 판정(adopt·장부)은 띄운 쪽이 준 `version` 그대로 둔다 — 묶음에서는 전처럼 하지 않는다.
+    // 러너 세대 판정(adopt·장부)도 같은 값으로 한다(`runner_generation`) — 묶음이 판을 올리면 앞 판이 띄운 러너를
+    // 이어받지 않고 회수한 뒤 새 판으로 다시 띄운다. 구운 판도 없는 개발 빌드만 세대 판정을 하지 않는다.
     let shown_version =
         crate::hello::shown_version(version.as_deref(), option_env!("HARKROOM_BUILD_VERSION"));
     use crate::server_link::{ServerLink, ServerLinkOptions, SystemClock};
@@ -896,7 +905,7 @@ pub fn spawn_server_link(
             read_runner_ledger(&runner_ledger_path(root)),
             read_runner_ledger(&legacy_runner_ledger_path(root)),
             &crate::adopt::PsProbe,
-            version.as_deref(),
+            shown_version.as_deref(),
             &Ports {
                 local: &assign_cfg_adopt,
                 runners: &state.runners,
