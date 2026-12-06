@@ -77,6 +77,58 @@ pub fn manage_on() -> bool {
     POOL.get().is_some() && MANAGE.get().is_some()
 }
 
+static LINES: OnceLock<()> = OnceLock::new();
+
+/// AG4 — 더하기 판정을 실행 줄 상태([`super::exec_line_status::usable_on`])로 하고, 기기와 줄을 한 번에 넣고, 뺄 때 그 기기의
+/// 풀 줄을 같이 빼는 것을 켠다. `main.rs` 가 실행 자격 길과 줄 상태 읽기 권한이 다 있을 때 부른다.
+pub fn enable_lines() {
+    let _ = LINES.set(());
+}
+
+/// AG4 가 켜졌나 — 더하기·빼기가 켜져 있고([`manage_on`]) 줄 상태 읽기가 될 때.
+pub fn lines_on() -> bool {
+    manage_on() && LINES.get().is_some()
+}
+
+/// 더하기 조건 「그 기기에서 쓸 수 있는 줄이 있나」를 무엇으로 보나.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Judge {
+    /// 옛 판정([`CHECK_SQL`] 의 `has_credential`) — 줄 상태 읽기가 안 될 때.
+    Legacy,
+    /// 줄 상태 판정([`line_on_device`]). `device_gate` 는 기기 판정(`secret_device`)이 막는 중인가.
+    Lines { device_gate: bool },
+}
+
+/// 지금 쓸 판정.
+pub fn judge_now() -> Judge {
+    if lines_on() {
+        Judge::Lines {
+            device_gate: super::secret_device::mode() == super::secret_device::Mode::On,
+        }
+    } else {
+        Judge::Legacy
+    }
+}
+
+/// AG4 — 그 기기(`operator`)에서 쓸 수 있는 줄이 하나라도 있나(순수). 판정은 줄 상태 읽기와 같은
+/// [`super::exec_line_status::usable_on`] 이다. **로컬 줄은 세지 않는다**: 로컬 줄은 그 기기에 로그인된 계정으로 도는데,
+/// 그 기기 주인이 이 에이전트에게 내놓았다는 표시가 줄에 없다(키 줄은 부여가, 풀 줄은 「기기 주인이 넣음」이 그 표시다).
+pub fn line_on_device(
+    m: &super::exec_line_status::Material,
+    operator: &str,
+    device_gate: bool,
+) -> bool {
+    m.devices
+        .iter()
+        .find(|d| d.id == operator)
+        .is_some_and(|d| {
+            m.lines.iter().any(|l| {
+                l.kind != "local"
+                    && super::exec_line_status::usable_on(m, l, d, device_gate).is_ok()
+            })
+        })
+}
+
 /// 켠다(프로세스에 한 번). 두 번째 부름은 무시한다.
 pub fn enable(pool: PgPool) {
     let _ = POOL.set(pool);
@@ -247,6 +299,8 @@ pub enum Refusal {
     NoCredential,
     /// 배정된 기기의 줄은 뺄 수 없다(배정을 옮기거나 해제한다).
     AssignedOperator,
+    /// 같이 넣으려던 실행 줄이 거절됐다(에이전트 주인이 아님·줄 없음·풀 줄인데 그 기기 주인이 아님). 기기도 들어가지 않는다.
+    LineRefused,
 }
 
 impl Refusal {
@@ -274,6 +328,11 @@ impl Refusal {
                 S::CONFLICT,
                 "assigned_operator",
                 "the assigned operator cannot be removed from the allow list",
+            ),
+            Self::LineRefused => (
+                S::FORBIDDEN,
+                "credential_not_allowed",
+                "that credential cannot be added to the agent by this account",
             ),
         }
     }
@@ -323,9 +382,42 @@ pub async fn add(
     operator: &str,
     by: &str,
 ) -> Result<Result<(), Refusal>, sqlx::Error> {
+    add_judged(pool, agent, operator, by, None, Judge::Legacy).await
+}
+
+/// AG4 — 기기 하나를 더한다. `credential` 이 있으면 그 실행 줄을 허용 목록에 **같은 tx 로** 넣는다(기기와 줄이 함께 서거나
+/// 둘 다 안 선다). 순서: 목록 잠금 → 등록 조건(배정·회수·개인 자격증명) → 기기 줄 → 실행 줄 → 「그 기기에서 쓸 줄이 있나」.
+/// 마지막 판정이 거절이면 tx 를 버린다 — 넣은 기기 줄·실행 줄·심은 로컬 줄이 남지 않는다.
+/// - 실행 줄 넣기의 조건은 [`super::exec_credential::allow_add_in`] 그대로다(`by` 가 에이전트 주인, 풀 줄은 그 기기 주인).
+///   `by` 가 사람이 직접 선 요청인지는 부른 쪽(라우트)이 본다. `credential` 은 [`Judge::Lines`] 일 때만 받는다.
+/// - 기기 줄을 먼저 넣는 까닭: 풀 줄 넣기가 「배정 ∪ 더한 기기」를 읽는다.
+pub async fn add_judged(
+    pool: &PgPool,
+    agent: &str,
+    operator: &str,
+    by: &str,
+    credential: Option<&str>,
+    judge: Judge,
+) -> Result<Result<(), Refusal>, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    let gate = match judge {
+        Judge::Legacy if credential.is_some() => return Ok(Err(Refusal::NotFound)),
+        Judge::Legacy => None,
+        Judge::Lines { device_gate } => {
+            sqlx::query(super::exec_credential::ALLOW_LOCK_SQL)
+                .bind(agent)
+                .execute(&mut *tx)
+                .await?;
+            Some(device_gate)
+        }
+    };
     let c = check(&mut tx, agent, operator).await?;
-    if let Some(r) = refusal(&c, operator) {
+    // 줄 상태로 판정할 때는 자격 줄 조건을 뒤로 미룬다(같이 넣는 줄이 그 조건을 채울 수 있다).
+    let first = Check {
+        has_credential: c.has_credential || gate.is_some(),
+        ..c.clone()
+    };
+    if let Some(r) = refusal(&first, operator) {
         return Ok(Err(r));
     }
     sqlx::query(
@@ -337,9 +429,44 @@ pub async fn add(
     .bind(by)
     .execute(&mut *tx)
     .await?;
+    if let Some(device_gate) = gate {
+        if let Some(cred) = credential
+            && !super::exec_credential::allow_add_in(&mut tx, by, agent, cred, true).await?
+        {
+            return Ok(Err(Refusal::LineRefused));
+        }
+        // 배정된 기기 자신은 줄을 묻지 않는다(이미 도는 기기다).
+        if c.base.as_deref() != Some(operator) {
+            let text: Option<String> = sqlx::query_scalar(super::exec_line_status::STATUS_SQL)
+                .bind(agent)
+                .bind(by)
+                .bind(true)
+                .fetch_optional(&mut *tx)
+                .await?;
+            let usable = text
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .is_some_and(|m| line_on_device(&m, operator, device_gate));
+            if !usable {
+                return Ok(Err(Refusal::NoCredential));
+            }
+        }
+    }
     tx.commit().await?;
     Ok(Ok(()))
 }
+
+/// AG4 — 뺀 기기의 풀 줄을 그 에이전트의 허용 목록에서 뺀다(그 기기에서만 쓰는 줄이다). `$1` 에이전트 · `$2` 기기.
+pub const REMOVE_POOL_LINES_SQL: &str = "delete from agent_exec_credential a using exec_credential c \
+      where a.agent_id = $1::uuid and c.id = a.credential_id and c.kind = 'pool' and c.operator_id = $2::uuid";
+
+/// AG4 — 기본 줄이 빠졌으면 맨 앞 줄을 기본으로 세운다([`super::exec_credential::ALLOW_PROMOTE_SQL`] 과 같은 순서, 주인 조건 없음 —
+/// 기기 빼기는 관리자가 한다). `$1` 에이전트.
+pub const REMOVE_PROMOTE_SQL: &str = "update agent_exec_credential a set is_default = true \
+      where a.agent_id = $1::uuid \
+        and a.credential_id = (select f.credential_id from agent_exec_credential f \
+                                where f.agent_id = $1::uuid \
+                                order by f.position, f.added_at, f.credential_id limit 1) \
+        and not exists (select 1 from agent_exec_credential d where d.agent_id = $1::uuid and d.is_default)";
 
 /// 줄 하나를 뺀다(없어도 된다). 배정된 기기의 줄은 빼지 않는다.
 pub async fn remove(
@@ -347,7 +474,23 @@ pub async fn remove(
     agent: &str,
     operator: &str,
 ) -> Result<Result<(), Refusal>, sqlx::Error> {
+    remove_with(pool, agent, operator, lines_on()).await
+}
+
+/// [`remove`] — `lines` 면 그 기기의 풀 줄도 같은 tx 로 허용 목록에서 뺀다(AG4).
+pub async fn remove_with(
+    pool: &PgPool,
+    agent: &str,
+    operator: &str,
+    lines: bool,
+) -> Result<Result<(), Refusal>, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    if lines {
+        sqlx::query(super::exec_credential::ALLOW_LOCK_SQL)
+            .bind(agent)
+            .execute(&mut *tx)
+            .await?;
+    }
     let done = sqlx::query(
         "delete from agent_operator_allow w where w.agent_id = $1::uuid and w.operator_id = $2::uuid \
            and not exists (select 1 from agent_assignment a \
@@ -364,6 +507,19 @@ pub async fn remove(
             .bind(operator)
             .execute(&mut *tx)
             .await?;
+    }
+    if done.rows_affected() > 0 && lines {
+        let gone = sqlx::query(REMOVE_POOL_LINES_SQL)
+            .bind(agent)
+            .bind(operator)
+            .execute(&mut *tx)
+            .await?;
+        if gone.rows_affected() > 0 {
+            sqlx::query(REMOVE_PROMOTE_SQL)
+                .bind(agent)
+                .execute(&mut *tx)
+                .await?;
+        }
     }
     tx.commit().await?;
     if done.rows_affected() == 0 {
@@ -411,16 +567,68 @@ fn manage_answer(out: Result<Result<(), Refusal>, sqlx::Error>) -> axum::respons
     }
 }
 
+/// 더하기 본문이 받는 꼴이 아니다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BadBody;
+
+/// 더하기 본문(순수) — 비었으면 줄 없이, 아니면 `{ "credentialId": uuid }` 하나만. 그 밖은 `Err`.
+pub fn parse_add_body(body: &[u8]) -> Result<Option<String>, BadBody> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    let v: Value = serde_json::from_slice(body).map_err(|_| BadBody)?;
+    let obj = v.as_object().ok_or(BadBody)?;
+    if obj.is_empty() {
+        return Ok(None);
+    }
+    if obj.keys().any(|k| k != "credentialId") {
+        return Err(BadBody);
+    }
+    match obj.get("credentialId").and_then(Value::as_str) {
+        Some(id) if crate::lists::is_zod_uuid(id) => Ok(Some(id.to_ascii_lowercase())),
+        _ => Err(BadBody),
+    }
+}
+
 /// `PUT /accounts/agents/{id}/allowed-operators/{operatorId}` — 관리자만. 스위치가 꺼져 있으면 404.
+/// 본문 `{ "credentialId": … }`(AG4, 선택)를 주면 그 실행 줄을 같은 tx 로 허용 목록에 넣는다 — **사람이 직접 선 요청**만,
+/// AG4 가 켜져 있을 때만(아니면 404). 본문이 없으면 전과 같다.
 pub async fn add_route(
     crate::auth::RequireAdmin(me): crate::auth::RequireAdmin,
+    crate::auth::RequireAccount(_, auth): crate::auth::RequireAccount,
     axum::extract::Path((agent, operator)): PairPath,
+    body: axum::body::Bytes,
 ) -> axum::response::Response {
+    use axum::http::StatusCode;
     let pool = match manage_gate(&agent, &operator) {
         Ok(p) => p,
         Err(r) => return r,
     };
-    manage_answer(add(pool, &agent, &operator, &me.id).await)
+    let Ok(credential) = parse_add_body(&body) else {
+        return crate::directory::json_err(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "credentialId: invalid",
+        );
+    };
+    if credential.is_some() {
+        if !lines_on() {
+            return crate::directory::json_err(StatusCode::NOT_FOUND, "not_found", "not found");
+        }
+        if !super::exec_combo::is_human(&me, &auth) {
+            return crate::directory::json_err(StatusCode::FORBIDDEN, "forbidden", "forbidden");
+        }
+    }
+    let out = add_judged(
+        pool,
+        &agent,
+        &operator,
+        &me.id,
+        credential.as_deref(),
+        judge_now(),
+    )
+    .await;
+    manage_answer(out)
 }
 
 /// `DELETE /accounts/agents/{id}/allowed-operators/{operatorId}` — 관리자만. 스위치가 꺼져 있으면 404. 없는 줄도 204.
@@ -528,6 +736,103 @@ mod tests {
                 "base"
             ),
             Some(Refusal::OperatorRevoked)
+        );
+    }
+
+    #[test]
+    fn add_body_takes_nothing_or_one_credential_id() {
+        assert_eq!(parse_add_body(b""), Ok(None));
+        assert_eq!(parse_add_body(b" \n"), Ok(None));
+        assert_eq!(parse_add_body(b"{}"), Ok(None));
+        let id = "AAAAAAAA-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        assert_eq!(
+            parse_add_body(format!("{{\"credentialId\":\"{id}\"}}").as_bytes()),
+            Ok(Some(id.to_ascii_lowercase()))
+        );
+        for bad in [
+            "[]",
+            "nope",
+            "{\"credentialId\":1}",
+            "{\"credentialId\":\"x\"}",
+            "{\"credentialId\":null}",
+            "{\"credentialId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"by\":\"x\"}",
+        ] {
+            assert_eq!(parse_add_body(bad.as_bytes()), Err(BadBody), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_device_counts_only_lines_its_owner_put_there() {
+        use crate::core::exec_line_status::{DeviceRow, LineRow, Material};
+        let dev = |id: &str, assigned: bool| DeviceRow {
+            id: id.into(),
+            owner: Some("owner".into()),
+            usable: true,
+            assigned,
+            allowed: true,
+        };
+        let line = |kind: &str, op: Option<&str>, owner_added: bool| LineRow {
+            id: format!("l-{kind}"),
+            kind: kind.into(),
+            position: 0,
+            is_default: false,
+            harness_ok: true,
+            operator_id: op.map(str::to_owned),
+            operator_live: op.is_some(),
+            owner_added,
+            pool_harness: Some("claude-code".into()),
+            pool_name: Some("main".into()),
+            base_url: None,
+            secret_id: None,
+            secret_owner: None,
+            secret_expired: false,
+            owner_inactive: false,
+            has_value: false,
+            grants: vec![],
+            human_pins: 0,
+        };
+        let m = |lines: Vec<LineRow>| Material {
+            harness: "claude-code".into(),
+            configured: true,
+            agent_owner: Some("owner".into()),
+            devices: vec![dev("base", true), dev("extra", false)],
+            lines,
+        };
+        // 로컬 줄만으로는 더한 기기가 서지 않는다.
+        assert!(!line_on_device(
+            &m(vec![line("local", None, false)]),
+            "extra",
+            true
+        ));
+        // 다른 기기의 풀 줄·기기 주인이 넣지 않은 풀 줄은 세지 않는다.
+        assert!(!line_on_device(
+            &m(vec![line("pool", Some("base"), true)]),
+            "extra",
+            true
+        ));
+        assert!(!line_on_device(
+            &m(vec![line("pool", Some("extra"), false)]),
+            "extra",
+            true
+        ));
+        assert!(line_on_device(
+            &m(vec![line("pool", Some("extra"), true)]),
+            "extra",
+            true
+        ));
+        // 답에 없는 기기는 아니다.
+        assert!(!line_on_device(
+            &m(vec![line("pool", Some("extra"), true)]),
+            "ghost",
+            true
+        ));
+        // 줄 없이 본문으로 줄을 받는 것은 줄 상태 판정일 때만이다.
+        assert_eq!(judge_now(), Judge::Legacy);
+        assert!(!lines_on());
+        assert!(REMOVE_POOL_LINES_SQL.contains("c.kind = 'pool' and c.operator_id = $2::uuid"));
+        assert_eq!(
+            Refusal::LineRefused.status_code().1,
+            "credential_not_allowed"
         );
     }
 
