@@ -396,6 +396,9 @@ pub(crate) struct Origin<'a> {
     /// TS `serverNotice` — 서버가 에이전트 이름으로 세운 알림 줄(백스톱 카드, C1c-4d-2). 결과가 아니다: 회신권·위임 의무·암묵 위임을
     /// 건드리지 않고, 갈래 판정(TS 몫)도 하지 않는다(서버 안쪽 호출이라 넘길 TS 라우트가 없다). 라우트 입력에서는 켜지 않는다.
     pub(crate) server_notice: bool,
+    /// CL-4 — 서버가 세운 줄의 칸 원인(서버 안쪽 호출만 채운다, 라우트·MCP 입력에서는 비어 있다). 확인된 원인 고리가 없을 때
+    /// 칸 표지의 원인으로 쓴다 — 목적 다시 알림 줄이 그 목적 글(사람 글·위임 글)의 칸과 원점을 잇게 한다.
+    pub(crate) lane_cause: Option<String>,
     /// A2UI 선언형 그림 답(R1b-2) — MCP `message.post` 의 `ui`. 입구에서 [`super::a2ui_check::check_ui`] 를 지난 값만 싣는다.
     /// `message.ui` 칸에 그대로 들어간다. REST·서버 안쪽 글은 비어 있다.
     pub(crate) ui: Option<Value>,
@@ -983,7 +986,7 @@ pub(crate) async fn post_tx(
     };
     // CL-2′ 칸 표지 — 스위치·권한이 있을 때만 재료를 쥔다(기록만, 읽는 곳 없음).
     let lane_meta = super::chat_lane::active().then(|| meta.clone());
-    let lane_cause = cause_link_id.clone();
+    let lane_cause = cause_link_id.clone().or_else(|| origin.lane_cause.clone());
     let id: String = sqlx::query_scalar(s.insert.as_str())
         .bind(channel)
         .bind(root)

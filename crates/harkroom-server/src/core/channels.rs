@@ -85,10 +85,14 @@ fn sql() -> &'static Sql {
     static S: OnceLock<Sql> = OnceLock::new();
     S.get_or_init(|| Sql {
         channels: rows_sql(frag("list_channels"), &["archivedAt", "createdAt"]),
-        reads: rows_sql(frag("all_read_states"), &[]),
+        // CL-4 — 스위치 `on` 이면 안 읽음 수에서 작업 로그 칸 글을 뺀다.
+        reads: rows_sql(
+            &super::chat_lane::unread_sql(super::chat_lane::mode(), frag("all_read_states").to_string()),
+            &[],
+        ),
         read: format!(
             "select row_to_json(t)::text from ({}) t",
-            frag("read_state")
+            super::chat_lane::unread_sql(super::chat_lane::mode(), frag("read_state").to_string())
         ),
         members: rows_sql(frag("list_channel_members"), &[]),
         prefs: rows_sql(

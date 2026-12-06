@@ -750,6 +750,8 @@ pub async fn schedule_with_tail(
         meta: recall_meta(work_id, r, &body, &wake_at),
         wake: true,
         server_notice: true,
+        // CL-4 — 이 줄로 깬 턴의 글이 칸을 잃지 않게 목적 글을 칸 원인으로 준다(원인 고리가 없는 서버 줄이다).
+        lane_cause: s.source_message_id.clone(),
         no_mentions: true,
         ..Origin::default()
     };
