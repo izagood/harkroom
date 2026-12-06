@@ -1,0 +1,358 @@
+//! 작업 사실 줄(TC9, `<work-facts>`) — 서버가 이미 아는 **내** 작업 사실을 매 턴 한 블록으로 싣는다(설계 N3·D15):
+//! 이 스레드에서 넘긴 일·넘겨받은 일, 걸어 둔 예약, 열린 카드, 내 담당 단계에 걸린 PR 의 마지막 head·CI, 그리고
+//! 지금 다른 스레드에서 도는 내 턴. 메모가 이 사실을 손으로 베끼지 않게 하는 것이 목적이다(메모에는 판단만).
+//!
+//! - [`work_facts_layer`] 는 읽기·권한을 하지 않는 순수 함수다 — 입력은 [`read_facts`] 가 만든 JSON. 골든
+//!   `crates/fixtures/turn-context-doc/work-facts.json` 이 글자를 묶는다. 러너는 이 층을 로컬로 조립하지 않는다(서버 층만 싣는다).
+//! - [`read_facts`] 는 **부른 계정 자신의** 행만 읽는다(계정 id 를 술어로 건다). 스레드 안 사실은 이 스레드·이 채널만이고,
+//!   PR 상태는 같은 채널에 구독이 있는 감시의 마지막 기록만 쓴다(다른 채널이 건 감시의 CI 를 옮겨 오지 않는다).
+//! - 읽기가 실패하면(권한·DB 오류) 층을 빼고 나머지 문서는 그대로 낸다 — 사실 줄은 보조 층이다.
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+/// 본문 줄 합 상한(UTF-16) — 설계 D4 「사실 줄 1,500자」. 머리줄·꼬리줄은 세지 않는다.
+pub const WORK_FACTS_MAX_CHARS: usize = 1500;
+/// 종류마다 읽는 행 수 상한.
+pub const WORK_FACTS_PER_KIND: i64 = 8;
+/// 카드 물음은 한 줄로 이만큼만(원문 링크로 넘긴다).
+const CARD_PROMPT_MAX_CHARS: usize = 80;
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;")
+}
+
+/// 한 줄로 접고 이스케이프한다.
+fn one(text: &str) -> String {
+    escape(&text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+fn utf16(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+fn cut(s: &str, max: usize) -> String {
+    let mut n = 0;
+    let mut out = String::new();
+    for ch in s.chars() {
+        n += ch.len_utf16();
+        if n > max {
+            out.push('…');
+            return out;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v.get(k).and_then(Value::as_str).filter(|x| !x.is_empty())
+}
+
+fn items<'a>(facts: &'a Value, k: &str) -> &'a [Value] {
+    facts
+        .get(k)
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
+}
+
+fn step_tag(v: &Value) -> String {
+    s(v, "stepId").map_or(String::new(), |id| format!(" (단계 {})", one(id)))
+}
+
+fn deleg_state(state: &str) -> &'static str {
+    match state {
+        "reported" => "보고됨·안 닫힘",
+        _ => "진행 중",
+    }
+}
+
+/// CI 요약 — 결론 대문자(pr_watch `summarize`)로 초록·실패·대기를 센다.
+fn ci_text(checks: &[Value]) -> String {
+    if checks.is_empty() {
+        return "체크 없음".into();
+    }
+    let (mut green, mut red, mut wait) = (0, 0, 0);
+    for c in checks {
+        match c.get("conclusion").and_then(Value::as_str).unwrap_or("") {
+            "SUCCESS" | "NEUTRAL" | "SKIPPED" => green += 1,
+            "FAILURE" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
+            | "STALE" => red += 1,
+            _ => wait += 1,
+        }
+    }
+    format!(
+        "CI {}개 중 초록 {green}·실패 {red}·대기 {wait}",
+        checks.len()
+    )
+}
+
+/// 사실 줄 층. 사실이 하나도 없으면 `None`.
+pub fn work_facts_layer(facts: &Value) -> Option<Vec<String>> {
+    let mut body: Vec<String> = Vec::new();
+    // 차례: 겹침 위험(지금 도는 내 다른 턴) → 받은 일 → 넘긴 일 → 카드 → 예약 → PR. 넘치면 뒤에서 뺀다.
+    for t in items(facts, "turns") {
+        let (Some(root), Some(since)) = (s(t, "threadRootId"), s(t, "since")) else {
+            continue;
+        };
+        body.push(format!(
+            "- 지금 도는 내 다른 턴 · 스레드 harkroom://message/{} · {}부터 — 같은 일을 두 번 잡지 않게 본다",
+            one(root),
+            one(since)
+        ));
+    }
+    for d in items(facts, "delegatedIn") {
+        let (Some(id), Some(from)) = (s(d, "messageId"), s(d, "fromId")) else {
+            continue;
+        };
+        body.push(format!(
+            "- 넘겨받은 일 harkroom://message/{}{} · 넘긴 이 {} · {}",
+            one(id),
+            step_tag(d),
+            one(from),
+            deleg_state(s(d, "state").unwrap_or("open"))
+        ));
+    }
+    for d in items(facts, "delegatedOut") {
+        let Some(id) = s(d, "messageId") else {
+            continue;
+        };
+        let who: Vec<String> = items(d, "open")
+            .iter()
+            .filter_map(|o| {
+                s(o, "accountId").map(|a| {
+                    format!(
+                        "{} {}",
+                        one(a),
+                        deleg_state(s(o, "state").unwrap_or("open"))
+                    )
+                })
+            })
+            .collect();
+        if who.is_empty() {
+            continue;
+        }
+        body.push(format!(
+            "- 넘긴 일 harkroom://message/{}{} · 담당 {}",
+            one(id),
+            step_tag(d),
+            who.join(", ")
+        ));
+    }
+    for c in items(facts, "cards") {
+        let Some(id) = s(c, "messageId") else {
+            continue;
+        };
+        let prompt = cut(&one(s(c, "prompt").unwrap_or("")), CARD_PROMPT_MAX_CHARS);
+        body.push(format!(
+            "- 열린 내 카드 harkroom://message/{} · 물음: {prompt}",
+            one(id)
+        ));
+    }
+    for w in items(facts, "wakes") {
+        let (Some(id), Some(at)) = (s(w, "messageId"), s(w, "wakeAt")) else {
+            continue;
+        };
+        body.push(format!(
+            "- 걸어 둔 예약 harkroom://message/{} · {}",
+            one(id),
+            one(at)
+        ));
+    }
+    for p in items(facts, "prs") {
+        let (Some(repo), Some(n)) = (s(p, "repo"), p.get("number").and_then(Value::as_i64)) else {
+            continue;
+        };
+        let head = match p.get("status").filter(|v| v.is_object()) {
+            Some(st) => {
+                let h = s(st, "head")
+                    .map_or("?".into(), |h| one(&h.chars().take(8).collect::<String>()));
+                let state = s(st, "state").map_or("?".into(), one);
+                let checks = st
+                    .get("checks")
+                    .and_then(Value::as_array)
+                    .map_or(&[][..], Vec::as_slice);
+                let seen =
+                    s(p, "seenAt").map_or(String::new(), |t| format!(" (감시 기록 {})", one(t)));
+                format!("head {h} · {state} · {}{seen}", ci_text(checks))
+            }
+            None => "이 채널의 감시 기록 없음 — pr.status 로 본다".into(),
+        };
+        body.push(format!(
+            "- 내 단계 {} PR {}#{n} · {head}",
+            s(p, "stepId").map_or("?".into(), one),
+            one(repo)
+        ));
+    }
+    if body.is_empty() {
+        return None;
+    }
+    let mut kept: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    let mut dropped = 0usize;
+    for l in body {
+        let n = utf16(&l);
+        if dropped == 0 && used + n <= WORK_FACTS_MAX_CHARS {
+            used += n;
+            kept.push(l);
+        } else {
+            dropped += 1;
+        }
+    }
+    let mut lines = vec![
+        "<work-facts>".to_owned(),
+        "서버가 이 턴에 읽은 내 작업 사실이다(위임·예약·카드·내 단계 PR·지금 도는 내 다른 턴). 서버가 매 턴 다시 실으니 메모에 옮겨 적지 않는다."
+            .to_owned(),
+    ];
+    lines.extend(kept);
+    if dropped > 0 {
+        lines.push(format!(
+            "(넘쳐서 {dropped}줄 뺐다 — 상한 {WORK_FACTS_MAX_CHARS}자)"
+        ));
+    }
+    lines.push("</work-facts>".to_owned());
+    Some(lines)
+}
+
+const TURNS_SQL: &str = "select coalesce(jsonb_agg(jsonb_build_object('threadRootId', thread_root_id::text, \
+     'since', to_char(claimed_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')) order by claimed_at), '[]'::jsonb)::text \
+   from (select thread_root_id, claimed_at from agent_thread_claim \
+          where agent_id = $1::uuid and expires_at > now() and thread_root_id <> $2::uuid \
+          order by claimed_at limit $3) t where $4::uuid is not null";
+
+const DELEG_IN_SQL: &str = "select coalesce(jsonb_agg(jsonb_build_object('messageId', message_id::text, \
+     'stepId', plan_step_id, 'fromId', lead_account_id::text, 'state', 'open') order by created_at), '[]'::jsonb)::text \
+   from (select d.message_id, d.plan_step_id, d.lead_account_id, d.created_at \
+           from team_delegation d join team_delegation_item i on i.delegation_id = d.id \
+          where i.delegate_account_id = $1::uuid and d.thread_root_id = $2::uuid and d.kind = 'delegate' \
+            and i.outcome is null \
+          order by d.created_at desc limit $3) t where $4::uuid is not null";
+
+const DELEG_OUT_SQL: &str = "select coalesce(jsonb_agg(jsonb_build_object('messageId', message_id::text, \
+     'stepId', plan_step_id, 'open', open) order by created_at), '[]'::jsonb)::text \
+   from (select d.message_id, d.plan_step_id, d.created_at, \
+                jsonb_agg(jsonb_build_object('accountId', i.delegate_account_id::text, \
+                  'state', coalesce(i.outcome, 'open')) order by i.delegate_account_id) as open \
+           from team_delegation d join team_delegation_item i on i.delegation_id = d.id \
+          where d.lead_account_id = $1::uuid and d.thread_root_id = $2::uuid and d.kind = 'delegate' \
+            and (i.outcome is null or i.outcome = 'reported') \
+          group by d.id order by d.created_at desc limit $3) t where $4::uuid is not null";
+
+const CARDS_SQL: &str = "select coalesce(jsonb_agg(jsonb_build_object('messageId', id::text, \
+     'prompt', left(meta->'ask'->>'prompt', 200)) order by seq), '[]'::jsonb)::text \
+   from (select id, seq, meta from message \
+          where author_id = $1::uuid and thread_root_id = $2::uuid and channel_id = $4::uuid \
+            and deleted_at is null and meta->>'kind' = 'ask' and meta->'ask'->>'closedAt' is null \
+          order by seq desc limit $3) t";
+
+const WAKES_SQL: &str = "select coalesce(jsonb_agg(jsonb_build_object('messageId', message_id::text, \
+     'wakeAt', to_char(wake_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')) order by wake_at), '[]'::jsonb)::text \
+   from (select w.message_id, w.wake_at from agent_wake w join message m on m.id = w.message_id \
+          where w.account_id = $1::uuid and w.fired_at is null and w.canceled_at is null \
+            and m.thread_root_id = $2::uuid and w.channel_id = $4::uuid \
+          order by w.wake_at limit $3) t";
+
+const PR_SQL: &str = "select w.last_status::text, \
+     to_char(coalesce(w.last_polled_at, w.created_at) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
+   from pr_watch w \
+  where w.repo = $1 and w.number = $2 and w.last_status is not null \
+    and exists (select 1 from pr_watch_subscriber s where s.watch_id = w.id and s.channel_id = $3::uuid) \
+  order by coalesce(w.last_polled_at, w.created_at) desc limit 1";
+
+/// 계획판 값에서 내 담당·안 끝난 단계의 PR 링크(단계 id, repo, 번호) — 많아야 [`WORK_FACTS_PER_KIND`].
+pub fn my_step_prs(plan: Option<&Value>, me_id: &str) -> Vec<(String, String, i64)> {
+    let mut out = Vec::new();
+    let Some(steps) = plan
+        .and_then(|p| p.pointer("/doc/steps"))
+        .and_then(Value::as_array)
+    else {
+        return out;
+    };
+    for st in steps {
+        if s(st, "assigneeId") != Some(me_id) || s(st, "state") == Some("done") {
+            continue;
+        }
+        let Some(id) = s(st, "id") else { continue };
+        for l in st
+            .get("links")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if s(l, "kind") != Some("pr") {
+                continue;
+            }
+            if let (Some(repo), Some(n)) = (s(l, "repo"), l.get("number").and_then(Value::as_i64)) {
+                if out.len() < WORK_FACTS_PER_KIND as usize {
+                    out.push((id.to_owned(), repo.to_owned(), n));
+                }
+            }
+        }
+    }
+    out
+}
+
+async fn agg(
+    pool: &PgPool,
+    sql: &'static str,
+    me: &str,
+    root: &str,
+    channel: &str,
+) -> Result<Value, sqlx::Error> {
+    let text: String = sqlx::query_scalar(sql)
+        .bind(me)
+        .bind(root)
+        .bind(WORK_FACTS_PER_KIND)
+        .bind(channel)
+        .fetch_one(pool)
+        .await?;
+    Ok(serde_json::from_str(&text).unwrap_or(Value::Array(vec![])))
+}
+
+/// 부른 계정(`me`)의 사실을 읽는다. `root`·`channel` 은 이미 가시성 검사를 지난 스레드·채널이다.
+/// 실패하면 `None`(층을 뺀다).
+pub async fn read_facts(
+    pool: &PgPool,
+    me: &str,
+    root: &str,
+    channel: &str,
+    plan: Option<&Value>,
+) -> Option<Value> {
+    let run = async {
+        let turns = agg(pool, TURNS_SQL, me, root, channel).await?;
+        let d_in = agg(pool, DELEG_IN_SQL, me, root, channel).await?;
+        let d_out = agg(pool, DELEG_OUT_SQL, me, root, channel).await?;
+        let cards = agg(pool, CARDS_SQL, me, root, channel).await?;
+        let wakes = agg(pool, WAKES_SQL, me, root, channel).await?;
+        let mut prs = Vec::new();
+        for (step, repo, n) in my_step_prs(plan, me) {
+            let row: Option<(String, String)> = sqlx::query_as(PR_SQL)
+                .bind(&repo)
+                .bind(n as i32)
+                .bind(channel)
+                .fetch_optional(pool)
+                .await?;
+            let mut p = json!({"stepId": step, "repo": repo, "number": n});
+            if let Some((st, at)) = row {
+                p["status"] = serde_json::from_str(&st).unwrap_or(Value::Null);
+                p["seenAt"] = json!(at);
+            }
+            prs.push(p);
+        }
+        Ok::<Value, sqlx::Error>(json!({
+            "turns": turns, "delegatedIn": d_in, "delegatedOut": d_out,
+            "cards": cards, "wakes": wakes, "prs": prs,
+        }))
+    };
+    match run.await {
+        Ok(v) => Some(v),
+        Err(e) => {
+            // 오류 원문은 SQL 상태·메시지뿐이다(글 본문 없음).
+            eprintln!("turn.context: 작업 사실 줄을 못 읽어 뺀다: {e}");
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "turn_context_facts_tests.rs"]
+mod tests;

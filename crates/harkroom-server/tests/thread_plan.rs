@@ -1377,3 +1377,125 @@ async fn note_write_requires_guard() {
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(stored().await, None);
 }
+
+/// TC9 작업 사실 줄 — 부른 에이전트 자신의 예약·열린 카드·넘긴 일·다른 스레드에서 도는 턴만 실리고, 남의 것은 빠진다.
+#[tokio::test]
+async fn turn_context_work_facts_are_my_own() {
+    use harkroom_server::core::mcp::turn_context::answer;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let fx = fixture(&admin, "tfact").await;
+    let other = one(
+        &admin,
+        "insert into account(handle, display_name, kind) values ('tp_o_tfact', 'tp_o_tfact', 'agent') returning id::text",
+        &[],
+    )
+    .await;
+    sqlx::query("insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)")
+        .bind(&fx.ch)
+        .bind(&other)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'root', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    let elsewhere = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'other root', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    // 열린 카드: 내 것 하나, 닫힌 내 것 하나, 남의 것 하나.
+    let mut cards = Vec::new();
+    for (who, meta) in [
+        (&fx.manager, json!({"kind": "ask", "ask": {"prompt": "MY-OPEN-CARD"}})),
+        (&fx.manager, json!({"kind": "ask", "ask": {"prompt": "MY-CLOSED-CARD", "closedAt": "2026-12-01T00:00:00Z"}})),
+        (&other, json!({"kind": "ask", "ask": {"prompt": "OTHER-CARD"}})),
+    ] {
+        cards.push(one(
+            &admin,
+            "insert into message(channel_id, author_id, body, kind, thread_root_id, meta) values ($1::uuid, $2::uuid, 'card', 'user', $3::uuid, $4::jsonb) returning id::text",
+            &[&fx.ch, who, &root, &meta.to_string()],
+        )
+        .await);
+    }
+    // 예약: 내 것(이 스레드), 남의 것.
+    let mut wakes = Vec::new();
+    for who in [&fx.manager, &other] {
+        let m = one(
+            &admin,
+            "insert into message(channel_id, author_id, body, kind, thread_root_id) values ($1::uuid, $2::uuid, 'wake', 'wake', $3::uuid) returning id::text",
+            &[&fx.ch, who, &root],
+        )
+        .await;
+        sqlx::query("insert into agent_wake (account_id, channel_id, message_id, wake_at) values ($1::uuid, $2::uuid, $3::uuid, now() + interval '1 hour')")
+            .bind(who)
+            .bind(&fx.ch)
+            .bind(&m)
+            .execute(&admin)
+            .await
+            .unwrap();
+        wakes.push(m);
+    }
+    // 넘긴 일: 나 → other, 열림.
+    let deleg_msg = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind, thread_root_id) values ($1::uuid, $2::uuid, 'deleg', 'user', $3::uuid) returning id::text",
+        &[&fx.ch, &fx.manager, &root],
+    )
+    .await;
+    let d = one(
+        &admin,
+        "insert into team_delegation (message_id, lead_account_id, channel_id, thread_root_id, deadline_at, plan_step_id) values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, now() + interval '1 day', 's7') returning id::text",
+        &[&deleg_msg, &fx.manager, &fx.ch, &root],
+    )
+    .await;
+    sqlx::query("insert into team_delegation_item (delegation_id, delegate_account_id) values ($1::uuid, $2::uuid)")
+        .bind(&d)
+        .bind(&other)
+        .execute(&admin)
+        .await
+        .unwrap();
+    // 도는 턴: 내 다른 스레드, 남의 것.
+    for (who, r) in [(&fx.manager, &elsewhere), (&other, &elsewhere), (&fx.manager, &root)] {
+        sqlx::query("insert into agent_thread_claim (agent_id, channel_id, thread_root_id, holder, expires_at) values ($1::uuid, $2::uuid, $3::uuid, 'h', now() + interval '10 minutes')")
+            .bind(who)
+            .bind(&fx.ch)
+            .bind(r)
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+    let me = agent_account(&fx.manager, "tp_m_tfact");
+    let out = answer(&admin, &admin, &me, &json!({ "threadRootId": root }))
+        .await
+        .unwrap();
+    let outer: Value = serde_json::from_str(&out).unwrap();
+    let inner: Value = serde_json::from_str(outer["content"][0]["text"].as_str().unwrap()).unwrap();
+    let doc = inner["doc"].as_str().unwrap();
+    let names: Vec<&str> = inner["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.last(), Some(&"work-facts"), "{doc}");
+    let facts = &doc[doc.find("<work-facts>").unwrap()..];
+    assert!(facts.contains(&format!("열린 내 카드 harkroom://message/{}", cards[0])), "{facts}");
+    assert!(!facts.contains("MY-CLOSED-CARD") && !facts.contains("OTHER-CARD"), "{facts}");
+    assert!(facts.contains(&format!("걸어 둔 예약 harkroom://message/{}", wakes[0])), "{facts}");
+    assert!(!facts.contains(&wakes[1]), "{facts}");
+    assert!(
+        facts.contains(&format!("넘긴 일 harkroom://message/{deleg_msg} (단계 s7) · 담당 {other} 진행 중")),
+        "{facts}"
+    );
+    assert!(facts.contains(&format!("지금 도는 내 다른 턴 · 스레드 harkroom://message/{elsewhere}")), "{facts}");
+    assert_eq!(facts.matches("지금 도는 내 다른 턴").count(), 1, "{facts}");
+}
