@@ -67,6 +67,8 @@ pub const SERVED: &[&str] = &[
     "objective.set",
     // PX5 — 조각 판정. 조각 찾기는 읽기 풀, 판정 한 줄은 `piece_verdict::enable` 로 받은 풀로 쓴다(꺼져 있으면 거절만).
     "piece.verdict",
+    // TC12a — 턴 맥락 문서(읽기 전용). 메모 풀([`McpWrites::note`])과 계획판 읽기([`McpWrites::plan_read`])가 둘 다 있을 때만 답한다.
+    "turn.context",
 ];
 
 /// TS 가 조건부로 싣는 도구 — `/mcp/admit` 이 `registered: true` 라고 답했을 때만 Rust 가 답한다([`super::route::serve`]).
@@ -652,8 +654,11 @@ mod tests {
         for n in SERVED {
             let s = super::super::find(n).expect(n);
             // `thread.note`·`thread.plan` 은 인자에 따라 읽기·쓰기가 갈리는 도구(Access 표의 ReadSide)다.
+            // `turn.context` 는 읽기만 하지만 메모 풀(쓰기 묶음)을 다시 쓰므로 이 목록에 있다.
             let want = if *n == "thread.note" || *n == "thread.plan" {
                 super::super::Access::ReadSide
+            } else if *n == "turn.context" {
+                super::super::Access::Read
             } else {
                 super::super::Access::Write
             };
