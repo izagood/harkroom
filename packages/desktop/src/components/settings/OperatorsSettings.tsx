@@ -169,6 +169,7 @@ export function OperatorsSettings({ onOpenSection }: {
       <SettingsColumns
         testId="operators-columns"
         main={(
+      <>
       <SettingsGrid testId="operators-grid">
         {operators === null && <p className="rounded-compose border border-border bg-surface-raised px-4 py-3 text-meta text-fg-muted">{t('operators.loading')}</p>}
         {operators === 'error' && <p role="alert" className="rounded-compose border border-border bg-surface-raised px-4 py-3 text-meta text-danger">{t('operators.listFailed')}</p>}
@@ -329,6 +330,11 @@ export function OperatorsSettings({ onOpenSection }: {
           </div>
         ))}
       </SettingsGrid>
+      {/* 풀 만드는 법은 목록 아래 한 번만(designer #2) — 기기 카드마다 되풀이하면 기기 수만큼 같은 글이 선다. */}
+      {lines && Array.isArray(operators) && operators.length > 0 && (
+        <DeviceLinesHint onOpenAccounts={localAvailable && onOpenSection ? () => onOpenSection('claude-accounts') : undefined} />
+      )}
+      </>
         )}
         /* 곁 칸은 할 것이 있을 때만 세운다 — 등록 권한이 없으면 빈 380px 칸이 오른쪽에 남는다(격자가 그 폭을 쓴다). */
         side={canRegister || error ? (
@@ -450,12 +456,14 @@ function OperatorDeviceLines({ operatorId, rows, onDelete }: {
             const label = deviceLineLabel(row, t);
             return (
               <li key={row.id} className="flex items-center justify-between gap-2" data-testid={`operator-line-${row.id}`}>
-                <span className="min-w-0 truncate text-meta text-fg" title={row.name}>{label}</span>
+                {/* 툴팁도 화면 글과 같게 — 로컬 줄의 name 은 기기 id 를 품은 내부 값이다(designer #3). */}
+                <span className="min-w-0 truncate text-meta text-fg" title={label}>{label}</span>
                 {/* 서버는 풀 줄만 지운다(로컬 줄 지우기는 아직 없다) — 로컬 줄에는 단추를 두지 않는다. */}
+                {/* 기기 [삭제](테두리)보다 한 단계 낮춘 글자 단추 — 한 카드 안의 두 [삭제]가 무엇을 지우는지 갈리게(designer #1). */}
                 {row.kind === 'pool' && (
                 <button
                   type="button"
-                  className="shrink-0 rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:bg-surface-sunken"
+                  className="shrink-0 rounded-row px-1.5 py-0.5 text-meta text-fg-muted hover:bg-surface-sunken hover:text-danger"
                   aria-label={t('operators.lines.deleteAction', { name: label })}
                   onClick={() => onDelete(row)}
                 >
@@ -467,7 +475,34 @@ function OperatorDeviceLines({ operatorId, rows, onDelete }: {
           })}
         </ul>
       )}
-      <p className="mt-1 text-meta text-fg-subtle">{t('operators.lines.hint')}</p>
+    </div>
+  );
+}
+
+/** 풀 만드는 법 — 목록 아래 한 번. 이 머신은 설정 › 제공업체 계정으로 가는 글자 단추, 다른 기기는 명령을 따로 뗀다. */
+function DeviceLinesHint({ onOpenAccounts }: { onOpenAccounts?: () => void }) {
+  const t = useT();
+  return (
+    <div className="mt-3 space-y-1 text-meta text-fg-subtle" data-testid="operator-lines-hint">
+      <div className="font-medium text-fg-muted">{t('operators.lines.hintTitle')}</div>
+      <div>
+        {t('operators.lines.hintThisMachine')}{' '}
+        {onOpenAccounts ? (
+          <button
+            type="button"
+            data-testid="operator-lines-open-accounts"
+            className="rounded-row px-1 text-meta text-accent hover:bg-surface-sunken"
+            onClick={onOpenAccounts}
+          >
+            {t('operators.lines.hintAccounts')}
+          </button>
+        ) : (
+          <span className="text-fg-muted">{t('operators.lines.hintAccounts')}</span>
+        )}
+      </div>
+      <div>{t('operators.lines.hintOtherDevice')}</div>
+      {/* 명령은 셸에 그대로 들어가는 값 — 좁은 폭에서도 낱말 가운데가 아니라 글자 단위로 접히게 따로 뗀다. */}
+      <code className="block break-all rounded-row bg-surface-sunken px-2 py-1 font-mono text-fg">{t('operators.lines.hintCommand')}</code>
     </div>
   );
 }

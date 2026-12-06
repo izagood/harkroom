@@ -73,7 +73,10 @@ describe('기기별 줄', () => {
     expect(within(box).queryByText(/elsewhere/)).toBeNull();
     expect(within(box).queryByText(/team key/)).toBeNull();
     expect(within(box).queryByTestId('operator-line-c-local-tenant')).toBeNull();
-    expect(within(box).getByText(/account login <pool> <account>/)).toBeTruthy();
+    // 풀 만드는 법은 카드 안이 아니라 목록 아래 한 번만 선다.
+    expect(within(box).queryByText(/account login/)).toBeNull();
+    expect(screen.getAllByText('harkroom-operator-rs account login <pool> <account>')).toHaveLength(1);
+    expect(screen.getByTestId('operator-lines-hint')).toBeTruthy();
     expect(screen.getByTestId('operator-lines-empty-op-3').textContent).toBe('No pools reported by this device');
   });
 
@@ -83,6 +86,24 @@ describe('기기별 줄', () => {
     const li = await screen.findByTestId('operator-line-c-local-dev');
     expect(within(li).queryByRole('button')).toBeNull();
     expect(within(await screen.findByTestId('operator-line-c-pool-a')).getByRole('button')).toBeTruthy();
+  });
+
+  it('줄 툴팁은 화면 글과 같다(내부 name 을 보이지 않는다)', async () => {
+    fakeController([...ROWS, row('c-local-dev', { kind: 'local', operatorId: 'op-1', harnesses: ['claude-code'], name: 'local:op-1:claude-code' })]);
+    render(<OperatorsSettings />);
+    const li = await screen.findByTestId('operator-line-c-local-dev');
+    const label = within(li).getByText('Local · claude-code');
+    expect(label.getAttribute('title')).toBe('Local · claude-code');
+  });
+
+  it('이 머신 안내는 이동할 곳이 있을 때만 단추다', async () => {
+    fakeController(ROWS);
+    const onOpenSection = vi.fn();
+    render(<OperatorsSettings onOpenSection={onOpenSection} />);
+    await screen.findByTestId('operator-lines-hint');
+    // 시험 환경은 Tauri 가 아니라 이 머신 표면이 없다 — 글로만 선다.
+    expect(screen.queryByTestId('operator-lines-open-accounts')).toBeNull();
+    expect(screen.getByText('Settings › Provider accounts')).toBeTruthy();
   });
 
   it('삭제는 확인을 거쳐 그 id 로 API 에 닿고 다시 읽는다', async () => {
