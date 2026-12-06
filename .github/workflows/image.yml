@@ -76,8 +76,8 @@ concurrency:
 # 판 태그로 레지스트리에 남는다(`:latest`·`:main` 은 이제 Rust 서버를 가리킨다).
 # 이미지 이름은 아래 두 잡의 matrix `image` 에서 정한다.
 #
-# **옛 이름 `harkroom-server-rs` 에도 같은 태그를 붙인다**(`ALIAS_IMAGE`) — 배포 매니페스트(homelab)가 새 이름으로
-# 옮겨 갈 동안 옛 이름의 판 태그가 끊기지 않게 하는 별칭이다. 매니페스트가 다 옮겨 간 뒤 이 별칭을 걷는다.
+# 옛 이름 `harkroom-server-rs` 로는 더 이상 밀지 않는다 — 배포 매니페스트가 0.5.360 에서 새 이름으로 다 옮겨 갔다.
+# 그 이름으로 이미 민 이미지는 레지스트리에 그대로 남는다.
 
 jobs:
   # ## 왜 아키텍처마다 **다른 러너**인가
@@ -167,8 +167,6 @@ jobs:
         image: [harkroom-server]
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
-      # 옛 이름 별칭(파일 머리 주석). 다이제스트는 같고 이름만 하나 더다.
-      ALIAS_IMAGE: ghcr.io/${{ github.repository_owner }}/harkroom-server-rs
     steps:
       # 태그를 정하려면 `tauri.conf.json` 과 커밋 sha 가 필요하다. **build 와 같은 ref 를
       # 봐야 한다** — 다른 것을 보면 붙는 태그가 구워진 내용과 어긋난다.
@@ -214,11 +212,8 @@ jobs:
             fi
             tags="$tags --tag ${IMAGE}:${version} --tag ${IMAGE}:latest"
           fi
-          # 옛 이름 별칭에도 같은 태그를 붙인다(파일 머리 주석).
-          tags="$tags ${tags//${IMAGE}:/${ALIAS_IMAGE}:}"
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
           echo "ref=${IMAGE}:sha-${short}" >> "$GITHUB_OUTPUT"
-          echo "alias_ref=${ALIAS_IMAGE}:sha-${short}" >> "$GITHUB_OUTPUT"
           echo "붙일 태그: $tags"
 
       - name: 두 아키텍처를 하나로 묶어 민다
@@ -236,7 +231,6 @@ jobs:
         run: |
           set -euo pipefail
           docker buildx imagetools inspect "${{ steps.tags.outputs.ref }}"
-          docker buildx imagetools inspect "${{ steps.tags.outputs.alias_ref }}"
           # 작은따옴표 안은 셸이 아니라 node 가 읽는 스크립트다.
           # shellcheck disable=SC2016
           got="$(docker buildx imagetools inspect "${{ steps.tags.outputs.ref }}" --raw \
