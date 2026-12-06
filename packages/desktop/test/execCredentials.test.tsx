@@ -157,8 +157,9 @@ describe('AgentExecCredentials', () => {
     expect(limitMark(line({ kind: 'pool', limit: { reason: 'quota', until }, devices: [{ operatorId: 'o', usable: true }] }), now)).not.toBeNull();
     expect(limitUntilText(new Date(2026, 11, 6, 23, 0), now, 'en')).toBe('23:00');
     const later = limitUntilText(new Date(2026, 11, 9, 9, 5), now, 'en');
-    expect(later).toContain('12/09');
-    expect(later).toContain('09:05');
+    expect(later).toBe('12/9 09:05');
+    // 구독 풀 칩(`clock`)과 같은 꼴이다 — ko 에서도 「12. 09.」가 아니라 「12/9」.
+    expect(limitUntilText(new Date(2026, 11, 7, 0, 5), now, 'ko')).toBe('12/7 00:05');
   });
 
   it('대표 까닭은 「다른 기기의 풀」이 아닌 첫 까닭이고, 하네스 불일치는 두 번 적지 않는다', async () => {

@@ -22,6 +22,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { OperatorView } from '@harkroom/shared';
 import { ExtraDevicesSection } from './ExtraDevicesSection';
 import { AddExecKeyForm, ReplaceExecKeyForm } from './ExecKeyForms';
+import { clock } from './AgentPoolChain';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
@@ -47,13 +48,12 @@ export function limitMark(line: ExecLineStatus | undefined, now: number): LimitM
   return { reason: limit.reason === 'quota' ? 'quota' : limit.reason === 'key_cap' ? 'keyCap' : 'other', until };
 }
 
-/** 풀리는 때 — 오늘이면 시각만, 날이 다르면 날짜도 붙인다(주간 한도는 며칠 뒤에 풀린다). */
+/**
+ * 풀리는 때 — 오늘이면 시각만, 날이 다르면 날짜도 붙인다(주간 한도는 며칠 뒤에 풀린다).
+ * 구독 풀 칩과 같은 꼴(`clock`)이다 — 한 설정 화면에서 한도 시각이 두 꼴로 보이지 않게.
+ */
 export function limitUntilText(until: Date, now: number, locale: string): string {
-  const today = new Date(now);
-  const sameDay = until.getFullYear() === today.getFullYear() && until.getMonth() === today.getMonth() && until.getDate() === today.getDate();
-  return sameDay
-    ? until.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false })
-    : until.toLocaleString(locale, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  return clock(until.getTime(), locale, now);
 }
 
 const KINDS = ['key', 'pool', 'local'] as const;
