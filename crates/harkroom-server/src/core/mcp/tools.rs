@@ -673,8 +673,10 @@ mod tests {
             )
         );
         // TC2+CL-7 거르기 — 빈 칸은 거르기가 아니고, 준 칸만 실린다.
-        let f = ok(json!({"channelId": C, "threadRootId": C, "authorKind": "human", "kinds": ["user"],
-            "excludeMetaKinds": ["wake"], "lanes": ["human", "unset"], "planStepId": "s24"}))
+        let f = ok(
+            json!({"channelId": C, "threadRootId": C, "authorKind": "human", "kinds": ["user"],
+            "excludeMetaKinds": ["wake"], "lanes": ["human", "unset"], "planStepId": "s24"}),
+        )
         .5;
         assert_eq!(f.author_kind.as_deref(), Some("human"));
         assert_eq!(f.kinds, Some(vec!["user".to_owned()]));
@@ -682,7 +684,10 @@ mod tests {
         assert_eq!(f.exclude_meta_kinds, Some(vec!["wake".to_owned()]));
         assert_eq!(f.lanes, Some(vec!["human".to_owned(), "unset".to_owned()]));
         assert_eq!(f.plan_step.as_deref(), Some("s24"));
-        assert!(matches!(read_args(&json!({"channelId": C, "kinds": "user"})), Err(None)));
+        assert!(matches!(
+            read_args(&json!({"channelId": C, "kinds": "user"})),
+            Err(None)
+        ));
         // 러너의 턴 뒤 발화 확인 — `turnId` 는 uuid 꼴만 받는다.
         assert_eq!(
             ok(json!({"channelId": C, "turnId": C})).4,

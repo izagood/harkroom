@@ -140,7 +140,7 @@ fn turn_scoped(branch: &str, anchor: &str, author: &str, turn: &str) -> String {
 /// `message.read` 의 선택 거르기(TC2+CL-7). 모든 칸이 비면 거르기가 아니다([`ListFilter::is_empty`]) — 옛 문장 그대로 읽는다.
 /// 칸끼리는 「그리고」, 한 칸 안의 목록은 「또는」이다.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct ListFilter {
+pub struct ListFilter {
     /// 작성자 계정 종류(`account.kind`: `human`·`agent`). kind `system` 줄의 작성자는 그 줄을 일으킨 계정이라 같이 걸린다 —
     /// 사람이 쓴 글만 원하면 `kinds: ["user"]` 를 함께 준다.
     pub author_kind: Option<String>,
@@ -158,7 +158,7 @@ pub(crate) struct ListFilter {
 }
 
 impl ListFilter {
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         *self == ListFilter::default()
     }
 
@@ -173,7 +173,10 @@ impl ListFilter {
         put("authorKind", self.author_kind.clone().map(Value::from));
         put("kinds", self.kinds.clone().map(Value::from));
         put("metaKinds", self.meta_kinds.clone().map(Value::from));
-        put("excludeMetaKinds", self.exclude_meta_kinds.clone().map(Value::from));
+        put(
+            "excludeMetaKinds",
+            self.exclude_meta_kinds.clone().map(Value::from),
+        );
         put("lanes", self.lanes.clone().map(Value::from));
         put("planStepId", self.plan_step.clone().map(Value::from));
         put("root", root.map(Value::from));
@@ -947,7 +950,7 @@ pub async fn latest_rows_with(
 
 /// MCP `message.read` — TS `listMessages(pool, channelId, { since, limit, threadRootId })` 의 행 JSON 글자들(가시성은 부른 쪽이 본다).
 /// `turn` 이 있으면 (나, 턴 id) — 그 턴이 이 채널(스레드)에 쓴 글만 since 뒤로 읽는다([`turn_scoped`]).
-pub(crate) async fn rows_for_mcp(
+pub async fn rows_for_mcp(
     pool: &PgPool,
     channel: &str,
     since: Option<i64>,
