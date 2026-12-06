@@ -67,6 +67,38 @@ pub struct ThreadNote {
     pub flagged: Option<String>,
 }
 
+/// 서버 턴 맥락 문서(`turn.context`, TC12a)의 층 하나 — `name` 은 `thread-note`·`thread-plan` 같은 표지 이름, `text` 는 그 층 글 전부.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnContextLayer {
+    pub name: String,
+    pub text: String,
+}
+
+/// `turn.context` 답(`{doc, layers:[{name, chars}]}`)을 층별 글로 나눈다. 층은 `doc` 안에 적힌 차례대로 빈 줄(`\n\n`)로 이어져 있고
+/// `chars` 는 UTF-16 길이다. 길이·구분이 하나라도 맞지 않으면 `None` — 부르는 쪽은 그 턴에 로컬 조립으로 떨어진다.
+pub fn split_turn_context(v: &Value) -> Option<Vec<TurnContextLayer>> {
+    let doc: Vec<u16> = v.get("doc")?.as_str()?.encode_utf16().collect();
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    for (i, l) in v.get("layers")?.as_array()?.iter().enumerate() {
+        if i > 0 {
+            if doc.get(at..at + 2)? != [u16::from(b'\n'), u16::from(b'\n')] {
+                return None;
+            }
+            at += 2;
+        }
+        let name = l.get("name")?.as_str()?;
+        let n = usize::try_from(l.get("chars")?.as_u64()?).ok()?;
+        let text = String::from_utf16(doc.get(at..at.checked_add(n)?)?).ok()?;
+        at += n;
+        out.push(TurnContextLayer {
+            name: name.into(),
+            text,
+        });
+    }
+    (at == doc.len()).then_some(out)
+}
+
 /// 백그라운드 일감(`bg.claim`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct BgJob {
@@ -376,6 +408,16 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
             return Err(err("thread.plan: unexpected shape".into(), None));
         }
         Ok(Some(p.clone()))
+    }
+
+    /// `turn.context`(TC12a) — 서버가 이 계정으로 조립한 이 스레드의 턴 맥락 문서를 층별로. 옛 서버(`unsupported_call`)·거절·
+    /// 모양 오류는 오류다(부르는 쪽이 이번 턴은 로컬 조립으로 떨어진다).
+    pub fn read_turn_context(
+        &self,
+        thread_root_id: &str,
+    ) -> Result<Vec<TurnContextLayer>, HarkroomError> {
+        let v = self.call("turn.context", json!({"threadRootId": thread_root_id}))?;
+        split_turn_context(&v).ok_or_else(|| err("turn.context: unexpected shape".into(), None))
     }
 
     /// `bg.claim`. 일감이 없거나 모양이 틀리면 `None`.

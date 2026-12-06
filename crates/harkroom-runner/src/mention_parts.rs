@@ -341,6 +341,9 @@ pub type RecallSearchFn<'a> = Box<
 pub type ReadNoteFn<'a> = Box<dyn Fn(&str) -> Result<Option<crate::mcp::ThreadNote>, String> + 'a>;
 /// `thread.plan` 읽기 닫개(스레드 루트 id) — 응답의 `plan` 그대로.
 pub type ReadPlanFn<'a> = Box<dyn Fn(&str) -> Result<Option<serde_json::Value>, String> + 'a>;
+/// `turn.context` 읽기 닫개(스레드 루트 id) — 서버 턴 맥락 문서의 층들.
+pub type ReadContextFn<'a> =
+    Box<dyn Fn(&str) -> Result<Vec<crate::mcp::TurnContextLayer>, String> + 'a>;
 /// 승인된 스킬 목록 닫개(정본 `harkroom.listApprovedSkills`). 실패는 던진다 — 빈 목록으로 뭉개면 있는 스킬이 지워진다.
 pub type ListSkillsFn<'a> = Box<dyn Fn() -> Result<Vec<crate::skills_sync::Skill>, String> + 'a>;
 /// 진행 줄 닫개(`message.progress` — channel·body·anchor). lane 판 경고 한 줄에 쓴다.
@@ -506,6 +509,9 @@ pub struct MentionParts<'a, P: PrepareIo, S: PtyTurnSink> {
     pub read_note: Option<ReadNoteFn<'a>>,
     /// 정본 `harkroom.readThreadPlan`(`thread.plan`) — 없거나 실패하면 이번 턴은 계획판을 싣지 않는다.
     pub read_plan: Option<ReadPlanFn<'a>>,
+    /// s20 TC12b — 서버 `turn.context`. 메모·계획판을 **전문으로** 싣는 턴이면 그 글자를 이것에서 받는다(판 비교·바뀐 때만
+    /// 싣기는 위 두 읽기로 그대로). 없거나 실패하면 로컬 조립(옛 서버 대비).
+    pub read_context: Option<ReadContextFn<'a>>,
     /// 정본 `syncSkills` 의 목록 읽기 — 있으면 띄우기 전에 스킬을 깔고 작업 폴더 설정을 걷는다(`scrubWorkspaceSettings`).
     /// 없으면 둘 다 하지 않는다(시험용).
     pub list_skills: Option<ListSkillsFn<'a>>,
@@ -586,6 +592,7 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             record_recall: None,
             read_note: None,
             read_plan: None,
+            read_context: None,
             list_skills: None,
             drop_tool_grants: false,
             post_progress: None,
@@ -708,24 +715,73 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             _ => ThreadPlanState::Unavailable,
         };
         let sid = s.rec.session_id.as_deref();
-        (
-            crate::thread_plan_pin::plan_thread_plan(
-                &self.state_dir,
-                &self.key,
-                sid,
-                s.is_first_turn,
-                &self.me_id,
-                &plan,
-            ),
-            crate::thread_note_pin::plan_thread_note(
-                &self.state_dir,
-                &self.key,
-                sid,
-                s.is_first_turn,
-                &note,
-            ),
-            plan,
-        )
+        let mut plan_pin = crate::thread_plan_pin::plan_thread_plan(
+            &self.state_dir,
+            &self.key,
+            sid,
+            s.is_first_turn,
+            &self.me_id,
+            &plan,
+        );
+        let mut note_pin = crate::thread_note_pin::plan_thread_note(
+            &self.state_dir,
+            &self.key,
+            sid,
+            s.is_first_turn,
+            &note,
+        );
+        // s20 TC12b — 전문으로 싣는 층은 서버 턴 맥락 문서의 글자로 바꾼다. 바뀐 판 알림·지워짐 알림은 서버 문서에 없어 로컬 그대로.
+        let full_note = match &note {
+            ThreadNoteState::Note(n) => {
+                !note_pin.lines.is_empty()
+                    && note_pin.lines == crate::thread_note_pin::thread_note_lines(n, false)
+            }
+            _ => false,
+        };
+        let full_plan = match &plan {
+            ThreadPlanState::Plan(p) => {
+                !plan_pin.lines.is_empty()
+                    && plan_pin.lines
+                        == crate::thread_plan_pin::thread_plan_lines(p, &self.me_id, false)
+            }
+            _ => false,
+        };
+        if let (true, Some(a), Some(read)) =
+            (full_note || full_plan, anchor, self.read_context.as_ref())
+        {
+            match read(a) {
+                Ok(layers) => {
+                    let layer = |name: &str| {
+                        layers
+                            .iter()
+                            .find(|l| l.name == name)
+                            .map(|l| l.text.as_str())
+                    };
+                    if full_plan {
+                        take_server_layer(
+                            &mut plan_pin.lines,
+                            layer("thread-plan"),
+                            "계획판",
+                            &self.key,
+                        );
+                    }
+                    if full_note {
+                        take_server_layer(
+                            &mut note_pin.lines,
+                            layer("thread-note"),
+                            "메모",
+                            &self.key,
+                        );
+                    }
+                }
+                // 옛 서버(`unsupported_call`)·거절·모양 오류 — 지금 방식(로컬 조립)으로 싣는다. 오류 원문에 남의 글자는 없다(코드·메시지뿐).
+                Err(e) => eprintln!(
+                    "[mentionTurn] {}: 서버 턴 맥락 문서를 못 받았다 — 로컬 조립으로 싣는다: {e}",
+                    self.key
+                ),
+            }
+        }
+        (plan_pin, note_pin, plan)
     }
 
     /// 부른 글이 가리키는 계획 단계를 펼친다(정본 `planRefLines`) — 이 스레드의 계획판은 이미 받은 판을, 다른 스레드는
@@ -1766,6 +1822,26 @@ fn attempt_cmd<'s>(
         cmd.workspace_dir = Some(Path::new(&c.prepared.session.rec.workspace_dir));
     }
     cmd
+}
+
+/// s20 TC12b — 로컬로 지은 층 전문(`lines`)을 서버 문서의 같은 층 글로 바꾼다. 서버 문서에 그 층이 없으면(읽기 사이에 지워짐 등)
+/// 로컬 그대로 둔다. 글자가 다르면 길이만 로그에 남긴다(남의 글자는 남기지 않는다) — 정본은 서버다.
+fn take_server_layer(lines: &mut Vec<String>, server: Option<&str>, what: &str, key: &str) {
+    let Some(text) = server else {
+        eprintln!(
+            "[mentionTurn] {key}: 서버 턴 맥락 문서에 {what} 층이 없다 — 로컬 조립으로 싣는다"
+        );
+        return;
+    };
+    let local = lines.join("\n");
+    if local != text {
+        eprintln!(
+            "[mentionTurn] {key}: {what} 층이 로컬 조립과 다르다(로컬 {}자·서버 {}자) — 서버 문서로 싣는다",
+            local.chars().count(),
+            text.chars().count()
+        );
+    }
+    *lines = text.split('\n').map(str::to_owned).collect();
 }
 
 #[cfg(test)]

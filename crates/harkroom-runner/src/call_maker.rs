@@ -579,6 +579,10 @@ where
             p.read_plan = Some(Box::new(move |root| {
                 mcp.read_thread_plan(root).map_err(|e| e.to_string())
             }));
+            // 서버 턴 맥락 문서(s20 TC12b) — 메모·계획판 전문의 글자를 서버에서 받는다. 실패하면 위 읽기로 로컬 조립.
+            p.read_context = Some(Box::new(move |root| {
+                mcp.read_turn_context(root).map_err(|e| e.to_string())
+            }));
             // 승인된 스킬(정본 `syncSkills(..., { dropToolGrants: Boolean(deps.providerEnv) })`) — lane 턴은 도구를 여는
             // frontmatter 를 가진 스킬을 깔지 않는다.
             let rest = clients.rest();
