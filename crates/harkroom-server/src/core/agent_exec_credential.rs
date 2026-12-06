@@ -72,7 +72,10 @@ pub const AGENT_EXEC_CREDENTIAL_PRIVILEGES: &[(&str, &str)] = &[
 pub const POOL_ANSWER_HARNESSES: &[&str] = &["claude-code"];
 
 /// 그 (에이전트, 스레드)의 자격 줄과 판정 재료를 한 문장으로 읽는다. **언제나 한 줄**이 나온다.
-/// `$1` 에이전트 · `$2` 스레드 뿌리(없으면 null — 고정 줄을 보지 않는다).
+/// `$1` 에이전트 · `$2` 스레드 뿌리(없으면 null — 고정 줄을 보지 않는다) · `$3` 이 물음을 보낸 오퍼레이터.
+/// 로컬 줄에는 두 꼴이 있다: 기기 없는 옛 줄(`operator_id` null — 「턴이 도는 기기의 로그인」)과 기기 로그인 줄
+/// (`operator_id` = 그 기기). 기기 로그인 줄은 풀 줄과 같은 조건(그 기기 주인이 넣음 · 이 턴의 기기)으로만 고른다.
+/// 한 번도 설정하지 않은 에이전트(`unset`)는 이 턴의 기기 줄 → 옛 줄 순으로만 고른다(다른 기기 줄은 고르지 않는다).
 /// `allowed` — 허용 목록에 있는 줄. **풀 줄은 그 허용 줄을 그 기기의 주인이 넣었을 때만** 센다(허용 넣기와 같은 조건을 내줄 때
 /// 한 번 더 본다 — 조건이 생기기 전에 들어간 줄·기기 주인이 바뀐 뒤 남은 줄이 풀리지 않게).
 pub const RESOLVE_SQL: &str = "with a as ( \
@@ -87,14 +90,18 @@ pub const RESOLVE_SQL: &str = "with a as ( \
          select d.credential_id, 'default' from agent_exec_credential d, a \
           where d.agent_id = $1::uuid and d.is_default and a.configured and not exists (select 1 from pin) \
          union all \
-         select c.id, 'unset' from exec_credential c, a \
-          where c.kind = 'local' and not a.configured and not exists (select 1 from pin) \
+         select u.id, 'unset' from a, lateral ( \
+           select c.id from exec_credential c \
+            where c.kind = 'local' and (c.operator_id is null or c.operator_id::text = $3::text) \
+            order by (c.operator_id is null), c.id limit 1) u \
+          where not a.configured and not exists (select 1 from pin) \
        ) \
        select k.src, c.id::text, c.kind, a.harness, a.configured, \
               (c.id is not null and (cardinality(c.harnesses) = 0 or a.harness = any (c.harnesses))) as harness_ok, \
               (c.id is not null and ((c.kind = 'local' and not a.configured) or exists ( \
                  select 1 from agent_exec_credential x where x.agent_id = $1::uuid and x.credential_id = c.id \
-                    and (c.kind <> 'pool' or exists (select 1 from operator w \
+                    and (c.kind not in ('pool', 'local') or (c.kind = 'local' and c.operator_id is null) \
+                         or exists (select 1 from operator w \
                           where w.id = c.operator_id and w.owner_account_id = x.added_by))))) as allowed, \
               c.operator_id::text, \
               coalesce((select o.revoked_at is null from operator o where o.id = c.operator_id), false) as operator_live, \
@@ -263,7 +270,16 @@ pub fn judge(row: &Row, operator_id: &str, lease_channel: Option<&str>) -> Resul
     }
     match kind {
         // 한 번도 설정하지 않은 에이전트의 로컬은 `allowed` 가 이미 봤다. 설정한 에이전트는 로컬을 명시로 넣어야 한다.
-        "local" => Ok(Chosen::Local { id: Some(id) }),
+        // 기기 로그인 줄(`operator_id` 있음)은 그 기기의 턴에서만 — 다른 기기면 풀 줄처럼 `WrongOperator` 다
+        // (`Local { id: None }` 으로 낮추지 않는다).
+        "local" => {
+            if row.operator_id.is_some()
+                && (row.operator_id.as_deref() != Some(operator_id) || !row.operator_live)
+            {
+                return Err(Denial::WrongOperator);
+            }
+            Ok(Chosen::Local { id: Some(id) })
+        }
         "pool" => {
             if row.operator_id.as_deref() != Some(operator_id) || !row.operator_live {
                 return Err(Denial::WrongOperator);
@@ -349,11 +365,13 @@ pub async fn resolve(
     pool: &PgPool,
     agent_id: &str,
     thread_root_id: Option<&str>,
+    operator_id: &str,
 ) -> sqlx::Result<Row> {
     use sqlx::Row as _;
     let r = sqlx::query(RESOLVE_SQL)
         .bind(agent_id)
         .bind(thread_root_id)
+        .bind(operator_id)
         .fetch_one(pool)
         .await?;
     let src: Option<String> = r.try_get(0)?;
@@ -406,7 +424,7 @@ pub async fn resolve_and_judge(
     thread_root_id: Option<&str>,
     lease_channel: Option<&str>,
 ) -> sqlx::Result<Judged> {
-    let row = resolve(pool, agent_id, thread_root_id).await?;
+    let row = resolve(pool, agent_id, thread_root_id, operator_id).await?;
     Ok(Judged {
         source: row.source,
         verdict: judge(&row, operator_id, lease_channel),
@@ -662,6 +680,59 @@ mod tests {
             secret_id: None,
             ..key()
         }
+    }
+
+    /// 기기 로그인 줄(로컬 + 기기) — 그 기기의 턴에서만. 다른 기기·폐기된 기기면 `WrongOperator`(로컬로 낮추지 않는다).
+    #[test]
+    fn device_local_line_runs_only_on_its_own_device() {
+        let dev = Row {
+            kind: Some("local".into()),
+            operator_id: Some(OP.into()),
+            operator_live: true,
+            base_url: None,
+            secret_id: None,
+            ..key()
+        };
+        assert_eq!(
+            judge(&dev, OP, None),
+            Ok(Chosen::Local {
+                id: Some("c".into())
+            })
+        );
+        assert_eq!(judge(&dev, "op-2", None), Err(Denial::WrongOperator));
+        let revoked = Row {
+            operator_live: false,
+            ..dev.clone()
+        };
+        assert_eq!(judge(&revoked, OP, None), Err(Denial::WrongOperator));
+        // 그 기기 주인이 넣지 않았으면(`allowed` false) 기기가 맞아도 막는다.
+        let foreign = Row {
+            allowed: false,
+            ..dev.clone()
+        };
+        assert_eq!(judge(&foreign, OP, None), Err(Denial::NotAllowed));
+        // 기기 없는 옛 로컬 줄은 지금처럼 어느 기기에서나.
+        let legacy = Row {
+            operator_id: None,
+            operator_live: false,
+            ..dev
+        };
+        assert_eq!(
+            judge(&legacy, "op-2", None),
+            Ok(Chosen::Local {
+                id: Some("c".into())
+            })
+        );
+    }
+
+    /// 고르기 문장의 기기 조건 — 로컬 줄도 풀 줄처럼 「그 기기 주인이 넣음」을 보고, 미설정 갈래는 이 턴의 기기 줄 → 옛 줄만.
+    #[test]
+    fn resolve_sql_scopes_device_local_lines() {
+        assert!(RESOLVE_SQL.contains(
+            "c.kind not in ('pool', 'local') or (c.kind = 'local' and c.operator_id is null)"
+        ));
+        assert!(RESOLVE_SQL.contains("(c.operator_id is null or c.operator_id::text = $3::text)"));
+        assert!(RESOLVE_SQL.contains("order by (c.operator_id is null), c.id limit 1"));
     }
 
     #[test]

@@ -111,8 +111,9 @@ pub fn judge_now() -> Judge {
 }
 
 /// AG4 — 그 기기(`operator`)에서 쓸 수 있는 줄이 하나라도 있나(순수). 판정은 줄 상태 읽기와 같은
-/// [`super::exec_line_status::usable_on`] 이다. **로컬 줄은 세지 않는다**: 로컬 줄은 그 기기에 로그인된 계정으로 도는데,
+/// [`super::exec_line_status::usable_on`] 이다. **기기 없는 옛 로컬 줄은 세지 않는다**: 그 줄은 그 기기에 로그인된 계정으로 도는데,
 /// 그 기기 주인이 이 에이전트에게 내놓았다는 표시가 줄에 없다(키 줄은 부여가, 풀 줄은 「기기 주인이 넣음」이 그 표시다).
+/// 기기 로그인 줄(`operator_id` 있음)은 풀 줄과 같은 표시(그 기기 · 기기 주인이 넣음)를 `usable_on` 이 보므로 센다.
 pub fn line_on_device(
     m: &super::exec_line_status::Material,
     operator: &str,
@@ -123,7 +124,7 @@ pub fn line_on_device(
         .find(|d| d.id == operator)
         .is_some_and(|d| {
             m.lines.iter().any(|l| {
-                l.kind != "local"
+                (l.kind != "local" || l.operator_id.is_some())
                     && super::exec_line_status::usable_on(m, l, d, device_gate).is_ok()
             })
         })
@@ -801,6 +802,22 @@ mod tests {
         // 로컬 줄만으로는 더한 기기가 서지 않는다.
         assert!(!line_on_device(
             &m(vec![line("local", None, false)]),
+            "extra",
+            true
+        ));
+        // 기기 로그인 줄은 풀 줄처럼 센다 — 그 기기 것이고 기기 주인이 넣었을 때만.
+        assert!(line_on_device(
+            &m(vec![line("local", Some("extra"), true)]),
+            "extra",
+            true
+        ));
+        assert!(!line_on_device(
+            &m(vec![line("local", Some("extra"), false)]),
+            "extra",
+            true
+        ));
+        assert!(!line_on_device(
+            &m(vec![line("local", Some("base"), true)]),
             "extra",
             true
         ));
