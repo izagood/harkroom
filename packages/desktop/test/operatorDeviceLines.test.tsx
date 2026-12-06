@@ -75,7 +75,9 @@ describe('기기별 줄', () => {
     expect(within(box).queryByTestId('operator-line-c-local-tenant')).toBeNull();
     // 풀 만드는 법은 카드 안이 아니라 목록 아래 한 번만 선다.
     expect(within(box).queryByText(/account login/)).toBeNull();
-    expect(screen.getAllByText('harkroom-operator-rs account login <pool> <account>')).toHaveLength(1);
+    // 다른 기기의 PATH 에 깔린 이름(`harkroom-operator`)과 지금 서버 주소가 든 명령 — 복붙하면 바로 된다.
+    expect(screen.getAllByText('harkroom-operator account login <pool> <account> --base-url https://example.com')).toHaveLength(1);
+    expect(screen.getByTestId('operator-lines-hint-command').textContent).not.toMatch(/operator-rs/);
     expect(screen.getByTestId('operator-lines-hint')).toBeTruthy();
     expect(screen.getByTestId('operator-lines-empty-op-3').textContent).toBe('No pools reported by this device');
   });

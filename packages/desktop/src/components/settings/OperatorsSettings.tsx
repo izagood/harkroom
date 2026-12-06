@@ -7,7 +7,7 @@ import { dateTimeText } from '../../lib/localeText';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { hasCapability } from '../../lib/capabilities';
 import { hasOperatorLocalSurface, operatorCliPath } from '../../lib/operatorLocal';
-import { operatorRegisterCommand } from '../../lib/operatorRegisterCommand';
+import { operatorRegisterCommand, shellQuote } from '../../lib/operatorRegisterCommand';
 import { SettingsColumns, SettingsGrid, SettingsGroup, SettingsPage } from './primitives';
 import { OPERATOR_LABEL_MAX, operatorDisplayName, operatorFullName } from '../../lib/operatorName';
 import { normalizeOperatorLabel } from '@harkroom/shared';
@@ -501,8 +501,13 @@ function DeviceLinesHint({ onOpenAccounts }: { onOpenAccounts?: () => void }) {
         )}
       </div>
       <div>{t('operators.lines.hintOtherDevice')}</div>
-      {/* 명령은 셸에 그대로 들어가는 값 — 좁은 폭에서도 낱말 가운데가 아니라 글자 단위로 접히게 따로 뗀다. */}
-      <code className="block break-all rounded-row bg-surface-sunken px-2 py-1 font-mono text-fg">{t('operators.lines.hintCommand')}</code>
+      {/* 명령은 셸에 그대로 들어가는 값 — 좁은 폭에서도 낱말 가운데가 아니라 글자 단위로 접히게 따로 뗀다.
+          다른 기기에는 install.sh 가 PATH(~/.local/bin)에 깐 `harkroom-operator` 가 있다(`-rs` 는 실제 파일 이름).
+          CLI 는 --base-url 없이는 못 쓰므로 앱이 붙은 지금 서버 주소를 채워 복붙하면 바로 되게 한다. */}
+      <code className="block break-all rounded-row bg-surface-sunken px-2 py-1 font-mono text-fg" data-testid="operator-lines-hint-command">
+        {t('operators.lines.hintCommand', { baseUrl: shellQuote(getController().api?.baseUrl ?? '<server>') })}
+      </code>
+      <div>{t('operators.lines.hintAccountLabel')}</div>
     </div>
   );
 }
