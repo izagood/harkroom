@@ -1416,6 +1416,17 @@ export class ApiClient {
   createExecKeyCredential(name: string, keyLinkId: string, harnesses: string[]): Promise<{ id: string }> {
     return this.req('POST', '/exec/credentials', { name, kind: 'key', keyLinkId, harnesses });
   }
+  /**
+   * API 키 한 칸 넣기(K1) — 비밀 저장 → 이 에이전트에게 줌 → 실행 줄 → 목록 끝을 서버가 한 tx 로 세운다. 그 에이전트의 주인만.
+   * 값은 이 요청 본문으로만 간다 — 답·오류에 돌아오지 않는다.
+   */
+  enterAgentExecKey(agentId: string, provider: string, value: string): Promise<{ id: string }> {
+    return this.req('POST', `/exec/agents/${encodeURIComponent(agentId)}/keys`, { provider, value });
+  }
+  /** 키 바꾸기(K2b) — 「키 넣기」로 만든 줄의 값만 새 판으로. 줄 id·순서·범위는 그대로다. */
+  replaceAgentExecKey(agentId: string, credentialId: string, value: string): Promise<{ id: string }> {
+    return this.req('PUT', `/exec/agents/${encodeURIComponent(agentId)}/keys/${encodeURIComponent(credentialId)}/value`, { value });
+  }
   /** 풀 줄 이름 바꾸기(s308 ①) — 그 오퍼레이터의 주인만(관리자도 못 한다). 이름이 겹치면 409. */
   async renameExecCredential(id: string, name: string): Promise<void> {
     await this.req('PATCH', `/exec/credentials/${encodeURIComponent(id)}`, { name });

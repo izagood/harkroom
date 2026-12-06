@@ -84,7 +84,7 @@ export function PoolOrderFold({ title, summary, defaultOpen, children }: {
       onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
       <summary className="cursor-pointer select-none font-medium [overflow-wrap:anywhere]">
         {title}
-        {summary && <span className="font-normal text-fg-subtle"> — {summary}</span>}
+        {summary && !open && <span className="font-normal text-fg-subtle"> — {summary}</span>}
       </summary>
       <div className="mt-2">{children}</div>
     </details>

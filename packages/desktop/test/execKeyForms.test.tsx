@@ -1,0 +1,186 @@
+// RT3 — 실행 줄 「API 키 한 칸 넣기」·「키 바꾸기」·키 줄 빼기 확인(시안 부록 K v3).
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { usePrefsStore } from '../src/state/prefsStore';
+import { Controller, setController } from '../src/state/controller';
+import { AgentExecCredentials } from '../src/components/settings/AgentExecCredentials';
+import { keyTail, providersFor } from '../src/components/settings/ExecKeyForms';
+import { ApiError, type ExecCredentialRow, type SecretView } from '../src/lib/api';
+import { fakeApi } from './helpers/fakeApi';
+
+const cred = (id: string, kind: ExecCredentialRow['kind'], over: Partial<ExecCredentialRow> = {}): ExecCredentialRow => ({
+  id, name: id, kind, harnesses: kind === 'local' ? [] : ['claude-code'], keyLinkId: null, operatorId: null, poolName: null, usable: true, ...over,
+});
+const LOCAL = cred('local-1', 'local', { name: 'local', position: 0, isDefault: true });
+const ENTERED = cred('k1', 'key', { name: 'API key · Anthropic', keyLinkId: 'l1', position: 1 });
+const LEGACY = cred('k2', 'key', { name: 'gateway', keyLinkId: 'l2', position: 2 });
+const secret = (id: string, name: string, execEntered: boolean): SecretView => ({
+  id, name, kind: 'text', filename: null, description: '', ownerAccountId: 'u1', expiresAt: null,
+  createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z', version: 1, sizeBytes: 10, grantCount: 1, execEntered,
+});
+const KEY = 'sk-test-0000000000000000a1f3';
+
+function setup(over: Record<string, unknown> = {}, allowed: ExecCredentialRow[] = [LOCAL, ENTERED, LEGACY], harness = 'claude-code') {
+  const api = fakeApi({
+    execCredentials: vi.fn(async () => allowed),
+    agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: allowed })),
+    execKeyLinks: vi.fn(async () => [{ id: 'l1', name: 'a', secretId: 's1' }, { id: 'l2', name: 'b', secretId: 's2' }]),
+    listSecrets: vi.fn(async () => ({ enabled: true, secrets: [secret('s1', 'agent API key', true), secret('s2', 'gateway-key', false)] })),
+    ...over,
+  } as never);
+  setController(new Controller(api));
+  render(<AgentExecCredentials agentId="a1" harness={harness} canEdit />);
+  return api;
+}
+
+beforeEach(() => usePrefsStore.getState().setLocale('ko'));
+afterEach(() => {
+  usePrefsStore.getState().setLocale('system');
+  cleanup();
+  setController(null as unknown as Controller);
+});
+
+describe('키 한 칸 넣기(K1)', () => {
+  it('공급자는 하네스에 맞는 것만, 끝 4자리는 긴 값에서만 보인다', () => {
+    expect(providersFor('claude-code').map((p) => p.id)).toEqual(['anthropic']);
+    expect(providersFor('codex').map((p) => p.id)).toEqual(['openai']);
+    expect(providersFor('gemini')).toEqual([]);
+    expect(keyTail(KEY)).toBe('a1f3');
+    expect(keyTail('short')).toBe('');
+  });
+
+  it('공급자·키만 묻고 한 번에 넣는다 — 칸은 가려지고, 넣은 뒤 완료 줄이 서고 목록을 다시 읽는다', async () => {
+    const api = setup();
+    fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+    const form = screen.getByTestId('exec-key-add');
+    // 공급자가 하나면 고르개가 아니라 글자다. 이름·키 연결·비밀을 묻는 칸은 없다.
+    expect(form.querySelector('select')).toBeNull();
+    expect(form.textContent).toContain('Anthropic');
+    expect(form.querySelectorAll('input')).toHaveLength(1);
+    const input = screen.getByLabelText('키') as HTMLInputElement;
+    expect(input.type).toBe('password');
+    expect(input.autocomplete).toBe('off');
+    // 넣으면 설 줄 번호를 미리 말한다(지금 3줄 → 4번).
+    expect(screen.getByTestId('exec-key-preview').textContent).toContain('실행 줄 4번(끝)');
+    fireEvent.change(input, { target: { value: `  ${KEY}\n` } });
+    expect(screen.getByTestId('exec-key-masked').textContent).toContain('•••• a1f3');
+    fireEvent.click(screen.getByText('넣기'));
+    await waitFor(() => expect(api.enterAgentExecKey).toHaveBeenCalledWith('a1', 'anthropic', KEY));
+    expect((await screen.findByTestId('exec-key-note')).textContent).toContain('API 키를 넣었다');
+    expect(screen.queryByTestId('exec-key-add')).toBeNull();
+    expect((api.agentExecCredentials as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThanOrEqual(2);
+    // 값은 화면 어디에도 남지 않는다.
+    expect(document.body.innerHTML).not.toContain(KEY);
+  });
+
+  it('실패하면 「아무것도 바뀌지 않았다」와 까닭을 적고 칸을 비운다 — 서버 문장·값은 싣지 않는다', async () => {
+    const api = setup({ enterAgentExecKey: vi.fn(async () => { throw new ApiError(409, 'too_many_keys', 'this agent already has the maximum'); }) });
+    fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+    fireEvent.change(screen.getByLabelText('키'), { target: { value: KEY } });
+    fireEvent.click(screen.getByText('넣기'));
+    const alert = await screen.findByTestId('exec-key-failed');
+    expect(alert.textContent).toBe('넣지 못했다 — 아무것도 바뀌지 않았다 (이 에이전트의 키 줄이 이미 상한이다)');
+    expect((screen.getByLabelText('키') as HTMLInputElement).value).toBe('');
+    expect(document.body.innerHTML).not.toContain(KEY);
+    expect(api.enterAgentExecKey).toHaveBeenCalledTimes(1);
+  });
+
+  it('옛 서버(길 없음)면 「서버가 이 기능을 아직 모른다」로 끝난다', async () => {
+    setup({ enterAgentExecKey: vi.fn(async () => { throw new ApiError(404, 'not_found', 'not found'); }) });
+    fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+    fireEvent.change(screen.getByLabelText('키'), { target: { value: KEY } });
+    fireEvent.click(screen.getByText('넣기'));
+    expect((await screen.findByTestId('exec-key-failed')).textContent).toContain('서버가 이 기능을 아직 모른다');
+  });
+
+  it('하네스에 맞는 공급자가 없으면 넣기 단추 없이 그렇다고 적는다', async () => {
+    setup({}, [LOCAL], 'gemini');
+    fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+    expect(screen.getByTestId('exec-key-no-provider').textContent).toContain('gemini');
+    expect(screen.queryByText('넣기')).toBeNull();
+  });
+
+  it('고칠 수 없는 사람에게는 「+ API 키」가 서지 않는다', async () => {
+    const api = fakeApi({
+      execCredentials: vi.fn(async () => [LOCAL]),
+      agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [LOCAL] })),
+    } as never);
+    setController(new Controller(api));
+    render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit={false} />);
+    await screen.findByTestId('exec-credentials-order');
+    expect(screen.queryByTestId('exec-key-add-open')).toBeNull();
+  });
+});
+
+describe('키 바꾸기(K5)', () => {
+  it('「넣기」로 만든 줄에만 선다 — 값 칸 하나, 확인 없이 같은 줄의 값만 바꾼다', async () => {
+    const api = setup();
+    await screen.findByTestId('exec-credentials-order');
+    expect(screen.queryByTestId('exec-key-replace-open-k2')).toBeNull();
+    expect(screen.queryByTestId(`exec-key-replace-open-${LOCAL.id}`)).toBeNull();
+    fireEvent.click(screen.getByTestId('exec-key-replace-open-k1'));
+    const form = screen.getByTestId('exec-key-replace-k1');
+    expect(form.textContent).toContain('실행 줄 2번');
+    fireEvent.change(screen.getByLabelText('새 키'), { target: { value: KEY } });
+    fireEvent.click(screen.getByText('바꾸기'));
+    await waitFor(() => expect(api.replaceAgentExecKey).toHaveBeenCalledWith('a1', 'k1', KEY));
+    expect((await screen.findByTestId('exec-key-note')).textContent).toContain('API 키를 바꿨다');
+    expect(screen.queryByTestId('exec-key-replace-k1')).toBeNull();
+    expect(document.body.innerHTML).not.toContain(KEY);
+  });
+
+  it('실패하면 옛 키가 그대로라고 적는다', async () => {
+    setup({ replaceAgentExecKey: vi.fn(async () => { throw new ApiError(403, 'forbidden', 'forbidden'); }) });
+    fireEvent.click(await screen.findByTestId('exec-key-replace-open-k1'));
+    fireEvent.change(screen.getByLabelText('새 키'), { target: { value: KEY } });
+    fireEvent.click(screen.getByText('바꾸기'));
+    expect((await screen.findByTestId('exec-key-replace-failed')).textContent).toBe('바꾸지 못했다 — 옛 키가 그대로다 (에이전트 주인만 할 수 있다)');
+  });
+
+  it('키 연결을 못 읽는 주인(모름)에게도 단추는 선다 — 옛 줄이면 서버가 거절한다', async () => {
+    setup({ execKeyLinks: vi.fn(async () => { throw new ApiError(403, 'forbidden', 'forbidden'); }) });
+    await screen.findByTestId('exec-credentials-order');
+    expect(screen.getByTestId('exec-key-replace-open-k1')).toBeTruthy();
+    expect(screen.getByTestId('exec-key-replace-open-k2')).toBeTruthy();
+  });
+});
+
+describe('키 줄 빼기 확인(K6)', () => {
+  it('「넣기」 줄은 「키도 함께 지워진다」를 묻고, 취소하면 아무것도 안 부른다', async () => {
+    const api = setup({
+      agentExecLines: vi.fn(async () => ({
+        configured: true, harness: 'claude-code', deviceGate: true, devices: [],
+        lines: [{ id: 'k1', kind: 'key', position: 1, isDefault: false, devices: [], humanPins: 2 }],
+      })),
+    });
+    fireEvent.click(await screen.findByTestId('exec-credential-remove-k1'));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('실행 줄 2번(API key · Anthropic)을 뺄까?');
+    expect(dialog.textContent).toContain('이 줄의 키도 함께 지워진다');
+    expect(dialog.textContent).toContain('사람이 고른 스레드 2개');
+    fireEvent.click(screen.getByText('취소'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(api.disallowAgentExecCredential).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('exec-credential-remove-k1'));
+    fireEvent.click(await screen.findByText('키와 함께 빼기'));
+    await waitFor(() => expect(api.disallowAgentExecCredential).toHaveBeenCalledWith('a1', 'k1'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('옛 키 연결 줄은 「비밀은 남는다」를 묻는다', async () => {
+    const api = setup();
+    fireEvent.click(await screen.findByTestId('exec-credential-remove-k2'));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('비밀 gateway-key은(는) 남는다');
+    expect(dialog.textContent).not.toContain('함께 지워진다');
+    fireEvent.click(screen.getByText('빼기'));
+    await waitFor(() => expect(api.disallowAgentExecCredential).toHaveBeenCalledWith('a1', 'k2'));
+  });
+
+  it('로컬·풀 줄은 묻지 않고 목록에서만 뺀다', async () => {
+    const api = setup();
+    fireEvent.click(await screen.findByTestId(`exec-credential-remove-${LOCAL.id}`));
+    await waitFor(() => expect(api.disallowAgentExecCredential).toHaveBeenCalledWith('a1', LOCAL.id));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});

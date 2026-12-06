@@ -30,6 +30,7 @@
   "POST /auth/password-reset": "0.4.122",
   "POST /auth/password-reset-notices/ack": "0.4.122",
   "POST /channel-sections": "0.4.140",
+  "POST /exec/agents/:p/keys": "0.5.320",
   "POST /exec/credentials": "0.5.143",
   "POST /exec/key-links": "0.5.143",
   "POST /invites/:p/resend": "0.4.278",
@@ -43,5 +44,6 @@
   "PUT /exec/agents/:p/credentials/:p": "0.5.143",
   "PUT /exec/agents/:p/credentials/:p/default": "0.5.143",
   "PUT /exec/agents/:p/credentials/order": "0.5.294",
+  "PUT /exec/agents/:p/keys/:p/value": "0.5.327",
   "PUT /settings/memory-cleanup": "0.5.87"
 }

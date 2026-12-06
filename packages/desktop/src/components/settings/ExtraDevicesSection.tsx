@@ -67,6 +67,8 @@ export function addRefusalText(err: unknown, t: Translate): string {
     if (err.code === 'personal_on_foreign_operator') return t('agents.devices.addRefusedPersonal');
     if (err.code === 'no_credential_on_operator') return t('agents.devices.addRefusedCredential');
     if (err.code === 'not_assigned') return t('agents.devices.addRefusedAssigned');
+    // 고른 줄을 이 계정이 이 에이전트 목록에 넣을 수 없다(줄 주인 조건) — 일반 실패와 갈라 적는다(security n1).
+    if (err.code === 'credential_not_allowed') return t('agents.devices.addRefusedLine');
   }
   return t('agents.devices.failed', { reason: errorText(err, t) });
 }
@@ -74,7 +76,7 @@ export function addRefusalText(err: unknown, t: Translate): string {
 /** 기기를 더할 때 함께 고를 수 있는 실행 줄 하나. 이름은 글자로만 그린다. */
 export interface DeviceLineChoice { id: string; name: string; kind: string }
 
-export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, newThread, onChanged }: {
+export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, newThread, lineless, onAddKey, onChanged }: {
   agentId: string;
   assignedOperatorId: string | null;
   operators: OperatorView[] | 'error' | null;
@@ -85,6 +87,13 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   lineChoices?: (operatorId: string) => DeviceLineChoice[];
   /** 그 기기에서 새 스레드가 쓸 줄(서버 줄 상태 답) — 문구, 못 쓰면 `false`, 모르면 `null`. */
   newThread?: (operatorId: string) => string | false | null;
+  /**
+   * 아직 더하지 않은 기기에서 지금 목록의 줄을 하나도 못 쓰는 것이 이미 알려져 있나 — 그러면 거절을 한 번 거치지 않고
+   * 처음부터 줄 고르기를 보인다(designer n4). 모르면 false 다(서버 거절이 여전히 줄 고르기를 연다).
+   */
+  lineless?: (operatorId: string) => boolean;
+  /** 줄 고르기에서 「+ API 키」(시안 B3) — 키 한 칸 넣기를 연다. 넣은 줄은 목록 끝에 서고 그 뒤 [더하기]가 통한다. */
+  onAddKey?: () => void;
   /** 기기를 더하거나 뺀 뒤 — 실행 줄도 함께 바뀌었을 수 있다(AG4). */
   onChanged?: () => void;
 }) {
@@ -172,7 +181,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
       onChanged?.();
     } catch (err) {
       // 「쓸 줄 없음」은 거절로 끝내지 않는다 — 그 자리에서 줄을 함께 고르게 한다(시안 B3). 고를 줄이 없으면 전처럼 문구다.
-      if (!needLine && err instanceof ApiError && err.code === 'no_credential_on_operator' && choices.length > 0) {
+      if (!needLine && err instanceof ApiError && err.code === 'no_credential_on_operator' && (choices.length > 0 || !!onAddKey)) {
         setNeedLine(true); setLine('');
       } else {
         setNotice({ tone: 'danger', text: addRefusalText(err, t) });
@@ -306,7 +315,12 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
               className="min-w-0 max-w-full rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
               value={pick}
               disabled={off}
-              onChange={(e) => { setPick(e.target.value); setNeedLine(false); setLine(''); setNotice(null); }}
+              onChange={(e) => {
+                const next = e.target.value;
+                setPick(next); setLine(''); setNotice(null);
+                // 이 기기에서 쓸 줄이 없는 것을 이미 알면 거절을 기다리지 않고 바로 줄을 고르게 한다.
+                setNeedLine(next !== '' && !!lineless?.(next) && ((lineChoices?.(next) ?? []).length > 0 || !!onAddKey));
+              }}
             >
               <option value="">{t('agents.devices.addPick')}</option>
               {addable.map((o) => (
@@ -336,7 +350,16 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
                 <span className="min-w-0 [overflow-wrap:anywhere]">{c.name}</span>
               </label>
             ))}
+            {onAddKey && (
+              <button type="button" data-testid="agent-extra-devices-add-key" disabled={off}
+                className="w-fit rounded-row px-1 text-left text-meta font-medium text-accent hover:underline disabled:opacity-50"
+                // 키 줄은 목록 끝에 바로 선다 — 줄을 따로 고를 것이 없으니 [더하기]를 다시 연다.
+                onClick={() => { setNeedLine(false); setLine(''); onAddKey(); }}>
+                {t('agents.devices.addKey')}
+              </button>
+            )}
           </div>
+          {onAddKey && <p className="mt-1 max-w-[68ch] text-fg-subtle">{t('agents.devices.addKeyHint')}</p>}
         </fieldset>
       )}
       {notice && (

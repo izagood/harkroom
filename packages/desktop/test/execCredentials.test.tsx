@@ -150,17 +150,6 @@ describe('AgentExecCredentials', () => {
     expect(api.allowAgentExecCredential).toHaveBeenCalledWith('a1', 'local-1');
   });
 
-  it('만들기 이름 칸 아래에 「채널 멤버에게 보인다」를 적는다', async () => {
-    const api = fakeApi({
-      execCredentials: vi.fn(async () => [LOCAL]),
-      agentExecCredentials: vi.fn(async () => ({ configured: false, credentials: [] })),
-    });
-    setController(new Controller(api));
-    render(<AgentExecCredentials agentId="a1" harness="codex" canEdit />);
-    fireEvent.click(await screen.findByText('키 자격 줄 만들기'));
-    expect(screen.getByTestId('exec-credential-name-hint').textContent).toContain('이 이름은 채널 멤버에게 보인다');
-  });
-
   it('옛 서버(길 없음)면 못 불렀다고만 적는다', async () => {
     setController(new Controller(fakeApi()));
     render(<AgentExecCredentials agentId="a1" harness="codex" canEdit />);

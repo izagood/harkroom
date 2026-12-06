@@ -19,13 +19,14 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import type { OperatorView } from '@harkroom/shared';
 import { ExtraDevicesSection } from './ExtraDevicesSection';
+import { AddExecKeyForm, ReplaceExecKeyForm } from './ExecKeyForms';
+import { ConfirmDialog } from '../ConfirmDialog';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
-import { ApiError, type ExecCredentialRow, type ExecKeyLinkRow, type ExecLineStatus, type ExecLinesView } from '../../lib/api';
+import { ApiError, type ExecCredentialRow, type ExecLineStatus, type ExecLinesView } from '../../lib/api';
 import { operatorNameOf } from '../../lib/operatorName';
 import { useT } from '../../i18n/useT';
 
-const KEY_HARNESSES = ['claude-code', 'codex', 'opencode', 'kilo', 'pi', 'omp'] as const;
 const KINDS = ['key', 'pool', 'local'] as const;
 type Kind = (typeof KINDS)[number];
 
@@ -36,7 +37,31 @@ type Loaded = {
   opNames: ReadonlyMap<string, string>;
   /** 기기마다 새 스레드가 쓸 줄(AG1 답의 `devices`) — 답이 없으면 null. */
   deviceThreads: ReadonlyMap<string, ExecLinesView['devices'][number]['newThread']> | null;
+  /**
+   * 키 줄 id → 그 줄의 비밀(RT3). `entered` = 「API 키 넣기」로 만든 줄(빼면 키도 지워지고 값을 바꿀 수 있다) ·
+   * false = 옛 키 연결 줄(빼도 비밀은 남는다). 표에 없는 키 줄은 모르는 것이다(키 연결·비밀 목록을 못 읽는 사람).
+   */
+  keyLines: ReadonlyMap<string, { entered: boolean; secretName: string | null }>;
 };
+
+/** 키 줄 → 비밀 표지. 키 연결·비밀 목록은 곁들이는 읽기다 — 못 읽으면 빈 표(모름)로 두고 목록은 그대로 선다. */
+async function readKeyLines(rows: readonly ExecCredentialRow[]): Promise<Loaded['keyLines']> {
+  const out = new Map<string, { entered: boolean; secretName: string | null }>();
+  if (!rows.some((r) => r.kind === 'key' && r.keyLinkId)) return out;
+  try {
+    const c = getController();
+    const [links, secrets] = await Promise.all([c.api.execKeyLinks(), c.listSecrets()]);
+    const secretOfLink = new Map(links.map((l) => [l.id, l.secretId ?? null]));
+    const byId = new Map(secrets.secrets.map((s) => [s.id, s]));
+    for (const r of rows) {
+      if (r.kind !== 'key' || !r.keyLinkId || !secretOfLink.has(r.keyLinkId)) continue;
+      const secret = byId.get(secretOfLink.get(r.keyLinkId) ?? '');
+      // 연결은 보이는데 비밀이 내 목록에 없으면 남의 비밀이다 — 「넣기」 줄은 주인 = 비밀 주인이라 옛 줄로 본다.
+      out.set(r.id, { entered: secret?.execEntered === true, secretName: secret?.name ?? null });
+    }
+  } catch { /* 모름으로 둔다 */ }
+  return out;
+}
 
 /** 실행 줄 목록 안에 서는 「도는 기기」 칸(RT6)에 넘길 것 — 배정·오퍼레이터 목록은 부모가 이미 들고 있다. */
 export interface ExecDevicesProps {
@@ -123,7 +148,11 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   const [data, setData] = useState<Loaded | 'error' | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<false | 'save' | 'stale'>(false);
-  const [creating, setCreating] = useState(false);
+  /** 키 한 칸 넣기(K1)가 열렸나 · 방금 넣었나(완료 줄) · 값을 바꾸는 줄 · 빼기 확인을 기다리는 줄. */
+  const [addingKey, setAddingKey] = useState(false);
+  const [keyNote, setKeyNote] = useState<'added' | 'replaced' | null>(null);
+  const [replacing, setReplacing] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
 
   const myId = useActiveStore((s) => s.me?.id ?? null);
   const load = useCallback(async () => {
@@ -143,12 +172,13 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       for (const o of ops) { const n = operatorNameOf(o); if (n) opNames.set(o.id, n); }
       const lines = status ? new Map(status.lines.map((l) => [l.id, l])) : null;
       const deviceThreads = status ? new Map(status.devices.map((d) => [d.operatorId, d.newThread])) : null;
-      setData({ all, allowed: mine.credentials, configured: mine.configured, myOperators, lines, opNames, deviceThreads });
+      const keyLines = await readKeyLines(mine.credentials);
+      setData({ all, allowed: mine.credentials, configured: mine.configured, myOperators, lines, opNames, deviceThreads, keyLines });
     } catch {
       setData('error');
     }
   }, [agentId, myId]);
-  useEffect(() => { setData(null); void load(); }, [load]);
+  useEffect(() => { setData(null); setAddingKey(false); setKeyNote(null); setReplacing(null); setRemoving(null); void load(); }, [load]);
   useEffect(() => {
     if (data === null) return;
     if (data === 'error') onHead?.(null, null);
@@ -191,14 +221,15 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
     <section data-testid="exec-credentials" className="space-y-2">
       <div className="flex flex-wrap items-baseline gap-3">
         <h3 className="min-w-0 flex-1 text-body font-semibold text-fg-muted">{t('execCred.title')}</h3>
-        {canEdit && data !== null && data !== 'error' && !creating && (
-          <button type="button" className="text-meta text-link hover:underline" onClick={() => setCreating(true)}>
-            {t('execCred.create.open')}
+        {canEdit && data !== null && data !== 'error' && !addingKey && (
+          <button type="button" data-testid="exec-key-add-open" className="text-meta text-link hover:underline" onClick={() => { setKeyNote(null); setAddingKey(true); }}>
+            {t('execKey.add.open')}
           </button>
         )}
       </div>
       <p className="text-meta text-fg-subtle">{t('execCred.desc')}</p>
       {!canEdit && <p className="text-meta text-fg-subtle">{t('execCred.readOnly')}</p>}
+      {keyNote && <p role="status" data-testid="exec-key-note" className="text-meta text-success">{t(keyNote === 'added' ? 'execKey.add.done' : 'execKey.replace.done')}</p>}
       {data === null && <p className="text-meta text-fg-muted">{t('execCred.loading')}</p>}
       {data === 'error' && <p role="note" data-testid="exec-credentials-error" className="text-meta text-fg-muted">{t('execCred.loadFailed')}</p>}
       {/* 목록을 읽는 중·못 읽었을 때도 풀 순서 칸은 선다 — 감추면 「이 앱에 그런 기능이 없다」로 읽힌다. */}
@@ -257,6 +288,12 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           if (hit) return `${idx + 1} ${hit.kind === 'local' ? t('agents.devices.localLine') : rowName(hit)}`;
           return nt.local ? t('agents.devices.localLine') : null;
         };
+        // 아직 더하지 않은 기기에서 지금 목록의 줄을 하나라도 쓸 수 있나 — 로컬 줄은 어느 기기든, 풀 줄은 그 기기의 풀만.
+        // 키 줄은 기기 주인에 달려 여기서 알 수 없다 → 키 줄이 있으면 「모름」(서버 거절이 줄 고르기를 연다).
+        const lineless = (operatorId: string): boolean => ordered.length > 0
+          && !ordered.some((r) => r.kind === 'key' || r.kind === 'local' || (r.kind === 'pool' && r.operatorId === operatorId));
+        const removingRow = removing ? ordered.find((r) => r.id === removing) : undefined;
+        const removingIdx = removingRow ? ordered.indexOf(removingRow) : -1;
         const iconBtn = 'inline-flex min-h-7 min-w-7 items-center justify-center rounded-row px-1.5 py-0.5 text-meta text-fg-muted hover:bg-surface-sunken disabled:opacity-30';
         return (
           <>
@@ -306,6 +343,10 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 )}
               </div>
             )}
+            {addingKey && (
+              <AddExecKeyForm agentId={agentId} harness={harness} lineNumber={ordered.length + 1} unset={!data.configured}
+                onDone={(made) => { setAddingKey(false); if (made) { setKeyNote('added'); void load(); } }} />
+            )}
             {ordered.length > 0 && (
               <ol data-testid="exec-credentials-order" aria-label={t('execCred.title')} className="space-y-1.5">
                 {ordered.map((row, i) => {
@@ -321,6 +362,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                   // 대표 까닭: 「다른 기기의 풀」은 정상이라 다른 까닭이 있으면 그것을 적는다. 하네스 불일치는 위 줄이 이미 말한다.
                   const offWhy = allOff ? (status.devices.find((d) => d.why !== 'other_device') ?? status.devices[0])?.why : undefined;
                   const showWhy = allOff && !(offWhy === 'harness_mismatch' && !fits);
+                  const keyLine = row.kind === 'key' ? data.keyLines.get(row.id) : undefined;
+                  // 「넣기」 줄만 값을 바꿀 수 있다. 모르는 키 줄(연결을 못 읽는 주인)에도 단추는 선다 — 옛 줄이면 서버가 거절한다.
+                  const canReplace = row.kind === 'key' && keyLine?.entered !== false;
                   return (
                     <li key={row.id} data-testid={`exec-credential-${row.id}`} data-now={inUse ? 'true' : 'false'}
                       className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${inUse ? 'border-accent bg-accent-surface' : !row.usable || allOff ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>
@@ -384,13 +428,26 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                             <button type="button" className="min-h-7 px-1.5 text-meta text-link hover:underline" disabled={busy} data-testid={`exec-credential-top-${row.id}`}
                               aria-label={t('execCred.defaultAria', { name })} onClick={() => void run((api) => api.setAgentExecCredentialDefault(agentId, row.id))}>{t('execCred.move.top')}</button>
                           )}
+                          {canReplace && (
+                            <button type="button" disabled={busy} className="min-h-7 px-1.5 text-meta text-link hover:underline" data-testid={`exec-key-replace-open-${row.id}`}
+                              aria-label={t('execKey.replace.aria', { name })} onClick={() => { setKeyNote(null); setReplacing(replacing === row.id ? null : row.id); }}>
+                              {t('execKey.replace.open')}
+                            </button>
+                          )}
+                          {/* 키 줄은 빼기 전에 한 번 묻는다 — 「넣기」 줄이면 키도 함께 지워진다(K6). 풀·로컬 줄은 목록에서만 빠진다. */}
                           <button type="button" disabled={busy} className="min-h-7 px-1.5 text-meta text-link hover:underline" data-testid={`exec-credential-remove-${row.id}`}
-                            aria-label={t('execCred.removeAria', { name })} onClick={() => void run((api) => api.disallowAgentExecCredential(agentId, row.id))}>
+                            aria-label={t('execCred.removeAria', { name })} onClick={() => (row.kind === 'key' && row.keyLinkId
+                              ? setRemoving(row.id)
+                              : void run((api) => api.disallowAgentExecCredential(agentId, row.id)))}>
                             {t('execCred.remove')}
                           </button>
                         </div>
                       )}
                       {row.kind === 'local' && localExtra && <div className="min-w-0 basis-full">{localExtra}</div>}
+                      {replacing === row.id && (
+                        <ReplaceExecKeyForm agentId={agentId} credentialId={row.id} lineNumber={i + 1}
+                          onDone={(done) => { setReplacing(null); if (done) { setKeyNote('replaced'); void load(); } }} />
+                      )}
                     </li>
                   );
                 })}
@@ -465,96 +522,35 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 disabled={devices.disabled || busy}
                 lineChoices={lineChoices}
                 newThread={newThread}
+                lineless={lineless}
+                onAddKey={canEdit ? () => { setKeyNote(null); setAddingKey(true); } : undefined}
                 onChanged={() => void load()}
               />
             )}
-            {creating && <CreateKeyCredential harness={harness} onDone={(made) => { setCreating(false); if (made) void load(); }} />}
+            {removingRow && (() => {
+              const kl = data.keyLines.get(removingRow.id);
+              const pins = data.lines?.get(removingRow.id)?.humanPins ?? 0;
+              const what = kl === undefined ? t('execKey.remove.unknown')
+                : kl.entered ? t('execKey.remove.withKey')
+                  : kl.secretName ? t('execKey.remove.legacy', { name: kl.secretName }) : t('execKey.remove.legacyNoName');
+              return (
+                <ConfirmDialog
+                  title={t('execKey.remove.title', { n: String(removingIdx + 1), name: rowName(removingRow) })}
+                  detailKind="note"
+                  detail={<>{what}{pins > 0 && <><br />{t('execKey.remove.pins', { n: String(pins) })}</>}</>}
+                  confirmLabel={kl?.entered ? t('execKey.remove.confirmWithKey') : t('execKey.remove.confirm')}
+                  cancelLabel={t('execKey.cancel')}
+                  danger
+                  busy={busy}
+                  onCancel={() => setRemoving(null)}
+                  onConfirm={() => { const id = removingRow.id; void run((api) => api.disallowAgentExecCredential(agentId, id)).then(() => setRemoving(null)); }}
+                />
+              );
+            })()}
           </>
         );
       })()}
     </section>
-  );
-}
-
-/** 키 자격 줄 만들기 — 이름은 채널·스레드의 시스템 줄에 그대로 나온다. 그래서 이름 칸 아래에 그렇다고 적는다(security 권고). */
-function CreateKeyCredential({ harness, onDone }: { harness: string; onDone: (made: boolean) => void }) {
-  const t = useT();
-  const [links, setLinks] = useState<ExecKeyLinkRow[] | null>(null);
-  const [name, setName] = useState('');
-  const [linkId, setLinkId] = useState('');
-  const [harnesses, setHarnesses] = useState<string[]>((KEY_HARNESSES as readonly string[]).includes(harness) ? [harness] : []);
-  const [failed, setFailed] = useState(false);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    let live = true;
-    (async () => {
-      try {
-        const rows = await getController().api.execKeyLinks();
-        if (live) { setLinks(rows); setLinkId(rows[0]?.id ?? ''); }
-      } catch {
-        if (live) setLinks([]);
-      }
-    })();
-    return () => { live = false; };
-  }, []);
-  const ready = name.trim() !== '' && linkId !== '' && harnesses.length > 0 && !busy;
-  const field = 'w-full min-w-0 rounded-row border border-border-strong bg-field px-2.5 py-1.5 text-body';
-  return (
-    <form
-      data-testid="exec-credential-create"
-      className="space-y-3 rounded-row border border-border bg-surface-raised px-4 py-3"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (!ready) return;
-        setBusy(true);
-        setFailed(false);
-        void (async () => {
-          try {
-            await getController().api.createExecKeyCredential(name.trim(), linkId, harnesses);
-            onDone(true);
-          } catch {
-            setFailed(true);
-            setBusy(false);
-          }
-        })();
-      }}
-    >
-      <div className="text-body font-semibold">{t('execCred.create.title')}</div>
-      <label className="block text-meta text-fg-muted">
-        {t('execCred.create.name')}
-        <input className={`mt-1 ${field}`} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} aria-describedby="exec-credential-name-hint" />
-        <span id="exec-credential-name-hint" data-testid="exec-credential-name-hint" className="mt-1 block text-meta text-fg-subtle">
-          {t('execCred.create.nameHint')} — {t('execCred.create.nameHint2')}
-        </span>
-      </label>
-      <label className="block text-meta text-fg-muted">
-        {t('execCred.create.keyLink')}
-        {links !== null && links.length === 0
-          ? <span className="mt-1 block text-meta text-fg-subtle">{t('execCred.create.noKeyLinks')}</span>
-          : (
-            <select className={`mt-1 ${field}`} value={linkId} onChange={(e) => setLinkId(e.target.value)}>
-              {(links ?? []).map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
-            </select>
-          )}
-      </label>
-      <fieldset className="text-meta text-fg-muted">
-        <legend>{t('execCred.create.harnesses')}</legend>
-        <div className="mt-1 flex flex-wrap gap-3">
-          {KEY_HARNESSES.map((h) => (
-            <label key={h} className="inline-flex items-center gap-1">
-              <input type="checkbox" className="accent-accent" checked={harnesses.includes(h)}
-                onChange={() => setHarnesses((p) => (p.includes(h) ? p.filter((x) => x !== h) : [...p, h]))} />
-              {h}
-            </label>
-          ))}
-        </div>
-      </fieldset>
-      {failed && <p role="alert" className="text-meta text-danger">{t('execCred.create.failed')}</p>}
-      <div className="flex justify-end gap-2">
-        <button type="button" className="rounded-row border border-border-strong px-3 py-1 text-meta" onClick={() => onDone(false)}>{t('execCred.create.cancel')}</button>
-        <button type="submit" disabled={!ready} className="rounded-row bg-accent px-3 py-1 text-meta font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50">{t('execCred.create.submit')}</button>
-      </div>
-    </form>
   );
 }
 
