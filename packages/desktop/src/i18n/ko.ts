@@ -2601,6 +2601,11 @@ export const ko = {
   'speech.lane.kind.wake': '예약',
   'speech.lane.kind.system': '시스템',
   'speech.lane.kind.post': '글',
+  'speech.lane.kind.merge': '머지',
+  'speech.lane.hour': '{hour}시',
+  'speech.lane.lines': { other: '{count}줄' },
+  'speech.lane.more': { other: '{count}줄 더' },
+  'speech.lane.period': '{from}–{to} ({duration})',
 
   // ---------------------------------------------------------------------------
   // thread — **키 순서는 `en.ts` 와 같다**. 다섯이 한 사다리이고, 원래 화면의 낱말을

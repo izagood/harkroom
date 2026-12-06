@@ -12,10 +12,10 @@ import { durationLabel } from '../lib/time';
 import { useMinuteTick } from '../lib/useMinuteTick';
 import { MessageItem } from './MessageItem';
 import { ProgressRow } from './ProgressRow';
-import { LaneLogList } from './LaneLogList';
+import { LANE_HOUR_GROUP_MIN, LaneLogList, laneKindCounts } from './LaneLogList';
 import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
-import { stampLabel } from '../lib/day';
+import { stampLabel, timeLabel } from '../lib/day';
 
 /**
  * 에이전트 둘 사이의 주고받기를 **접힌 한 줄**로 그린다(규칙 04 · 계획 Task 5).
@@ -85,6 +85,24 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
   const speech = messages.filter(isSpeech);
   /** 칸 접힘은 **줄 수**를 센다 — 한 줄 목록의 줄(말·진행 묶음·예약)이 그대로 「N줄」이다(시안 s350 A안). */
   const laneLines = slots.length;
+  /**
+   * **긴 작업 로그 구간(≥ 50줄)은 띠에 기간과 종류별 수를 싣는다**(시안 s350 ④ D2) — 「214줄」만으로는
+   * 밤새인지 5분인지 모른다. 참여자·마지막 말 대신 「00:10–07:40 (7시간 30분) · 위임 31 · 보고 28 · 머지 13」.
+   */
+  const longLane = lane && laneLines >= LANE_HOUR_GROUP_MIN;
+  const laneFirst = slots[0] ? (slots[0].kind === 'message' ? slots[0].message : slots[0].messages[0]!) : null;
+  const laneLast = messages[messages.length - 1]!;
+  const lanePeriod = longLane && laneFirst
+    ? t('speech.lane.period', {
+      from: timeLabel(laneFirst.createdAt, locale),
+      to: timeLabel(laneLast.createdAt, locale),
+      // 분까지(시안 「7시간 30분」) — 초는 버린다. coarse 는 1시간 58분을 「1시간」으로 줄여 거짓에 가깝다.
+      duration: durationLabel(Math.floor(Math.max(0, Date.parse(laneLast.createdAt) - Date.parse(laneFirst.createdAt)) / 60_000) * 60_000, locale),
+    })
+    : null;
+  const laneCounts = longLane
+    ? laneKindCounts(slots.map((it) => (it.kind === 'message' ? it.message : it.messages[0]!)))
+    : [];
   const participants = exchangeParticipants(messages).map((id) => accounts[id]?.handle ?? '…');
   // 시각도 **마지막 말**의 것이다 — 뒤에 붙은 예약 줄이 "마지막"을 끌고 가지 않게.
   const last = speech[speech.length - 1] ?? messages[messages.length - 1]!;
@@ -166,6 +184,12 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
         {lane && <span className="shrink-0 font-medium">{t('speech.lane.workLog', { count: laneLines })} ·</span>}
         {/* 칸 접힘은 참여자를 줄이지 않고 다 적는 대신 **이 칸이 먼저 줄어든다** — 「작업 로그 N줄」과
             시각(`shrink-0`)은 남는다(designer #2952 판정 3). */}
+        {lanePeriod !== null ? (
+          <span data-testid="lane-period" className="min-w-0 truncate text-fg-muted">
+            {lanePeriod}
+            {laneCounts.map((c) => ` · ${t(`speech.lane.kind.${c.kind}`)} ${c.count}`).join('')}
+          </span>
+        ) : <>
         <span data-testid="exchange-participants" className={lane ? 'min-w-0 truncate' : 'shrink-0 font-medium'}>
           {participants.join(lane ? ' → ' : ' ↔ ')}
         </span>
@@ -220,6 +244,7 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
           `state-running` 이다 — 같은 상태를 두 자리가 같은 색으로 말한다. 여럿이면 이름 대신
           수로 합친다: 칩이 이름을 줄줄이 늘어놓으면 참여자 줄과 겹쳐 읽힌다.
         */}
+        </>}
         {running.length > 0 && (
           <span data-testid="exchange-running" className="ml-auto flex shrink-0 items-center gap-1 text-fg-muted">
             <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-state-running" />
@@ -233,7 +258,7 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
           {!lane && <>· {t('speech.exchange.count', { count: speech.length })}</>}
         </span>
         {/* 시각은 `stampLabel` 이 그 언어로 낸다 — 사전은 앞의 낱말만 진다. */}
-        <span className="shrink-0 text-fg-subtle">· {t('speech.exchange.last', { time: lastTime })}</span>
+        {lanePeriod === null && <span className="shrink-0 text-fg-subtle">· {t('speech.exchange.last', { time: lastTime })}</span>}
       </button>
     </div>
   );
