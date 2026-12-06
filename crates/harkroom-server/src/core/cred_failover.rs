@@ -209,7 +209,8 @@ pub const CANDIDATES_SQL: &str = "with a as ( \
                 where lm.credential_id = c.id and lm.until > now()) as limited, \
               ((c.id = (select id from lead)) is true) as lead, \
               exists (select 1 from pin) as pinned, \
-              (select p.set_by_kind from pin p) as pin_kind \
+              (select p.set_by_kind from pin p) as pin_kind, \
+              l.model as key_model, l.env::text as key_env \
          from agent_exec_credential x \
          join exec_credential c on c.id = x.credential_id \
         cross join a \
@@ -296,6 +297,8 @@ pub async fn plan(
                 pool_name: r.try_get(8)?,
                 base_url: r.try_get(9)?,
                 secret_id: r.try_get(10)?,
+                key_model: r.try_get("key_model")?,
+                key_env: r.try_get("key_env")?,
                 channel: r.try_get(11)?,
             },
             limit,
@@ -917,6 +920,8 @@ mod tests {
             pool_name: None,
             base_url: None,
             secret_id: None,
+            key_model: None,
+            key_env: None,
             channel: Some(CH.into()),
         }
     }
@@ -935,6 +940,8 @@ mod tests {
         Row {
             base_url: Some("https://api.example.com".into()),
             secret_id: Some("00000000-0000-4000-8000-0000000000dd".into()),
+            key_model: None,
+            key_env: None,
             ..base(id, "key")
         }
     }
@@ -1071,6 +1078,8 @@ mod tests {
         };
         let no_secret = Row {
             secret_id: None,
+            key_model: None,
+            key_env: None,
             ..key("a")
         };
         for (row, denial) in [

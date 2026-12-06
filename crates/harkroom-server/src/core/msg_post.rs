@@ -292,25 +292,6 @@ fn ts_reason(reason: &str, author: &str, root: Option<&str>) {
     );
 }
 
-/// TS `delegationV2Enabled`(`HARKROOM_DELEGATION_V2`)을 Rust 가 읽는 법 — **값이 없으면 모른다**(`None`).
-/// TS 는 없으면 꺼짐(v0)으로 보지만, 앞단 컨테이너에 이 변수가 빠진 채 TS 만 켜져 있으면 두 서버가 다르게 군다. 그래서 Rust 는
-/// 값이 있을 때만 위임 갈래를 맡고(`1`·`on`·`true` → v1, 그 밖의 값 → v0 — TS 와 같은 낱말), 없으면 TS 로 넘긴다(인박스·MCP 등).
-/// 글 쓰기는 [`delegation_v2_on`] 을 쓴다.
-/// TS 와 같이 부를 때마다 읽는다.
-pub(crate) fn delegation_v2(raw: Option<&str>) -> Option<bool> {
-    let v = raw?.trim().to_lowercase();
-    if v.is_empty() {
-        return None;
-    }
-    Some(matches!(v.as_str(), "1" | "on" | "true"))
-}
-
-/// 글 쓰기가 쓰는 위임 스위치 — 값이 없거나 비면 TS `delegationV2Enabled` 의 기본값(꺼짐)이다. [`delegation_v2`] 의 「모름」을
-/// TS 로 넘기는 대신 TS 가 골랐을 값으로 맡는다.
-pub(crate) fn delegation_v2_on(raw: Option<&str>) -> bool {
-    delegation_v2(raw).unwrap_or(false)
-}
-
 fn sql() -> &'static Sql {
     static S: OnceLock<Sql> = OnceLock::new();
     S.get_or_init(|| {
@@ -674,10 +655,6 @@ async fn resolve_post(
             reply_grant_thread_id: thread_root,
             principal: principal.map(|id| mention_calls::Principal { id }),
             now_ms,
-            // 값이 없으면 TS 기본값(켬)이다.
-            principal_invoke_enabled: mention_calls::principal_invoke_enabled(
-                crate::env_once::get(&crate::env_once::PRINCIPAL_INVOKE),
-            ),
         },
     )
     .await
@@ -809,8 +786,8 @@ pub(crate) async fn post_tx(
             .execute(&mut *tx)
             .await?;
     }
-    // 위임 스위치 — 값이 없으면 TS 기본값(꺼짐, v0)으로 글을 맡는다([`delegation_v2_on`]). 모른다고 TS 로 넘기지 않는다.
-    let v2 = delegation_v2_on(crate::env_once::get(&crate::env_once::DELEGATION_V2));
+    // 위임 v2 는 언제나 켬(옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다).
+    let v2 = true;
     // TS 와 같이 멘션 해석은 seq 락 **앞**이다(그 읽기는 seq 순서와 무관하고, 락 안에서 하면 줄 선 트랜잭션이 커넥션을 쥔다).
     // principal(152) — 이 원인으로 받은 살아 있는 임대에서만 읽는다. 판정(부름)과 아래 옮겨 적기가 같은 값을 쓴다.
     let principal = match (author_is_agent, origin.chain_cause) {
@@ -1020,15 +997,24 @@ pub(crate) async fn post_tx(
         .fetch_one(&mut *tx)
         .await?;
     if let Some(m) = &lane_meta {
-        super::chat_lane::stamp_post(
-            &mut tx,
+        // 세이브포인트 안에서 찍는다 — 칸 쓰기가 실패해도 글은 들어가고, 실패는 로그·지표로 드러난다(조용히 비지 않게).
+        let mut sp = sqlx::Acquire::begin(&mut *tx).await?;
+        match super::chat_lane::stamp_post(
+            &mut sp,
             &id,
             kind,
             m,
             !author_is_agent,
             lane_cause.as_deref(),
         )
-        .await?;
+        .await
+        {
+            Ok(()) => sp.commit().await?,
+            Err(e) => {
+                sp.rollback().await?;
+                super::chat_lane::record_failure(&e);
+            }
+        }
     }
     if !attachment_ids.is_empty() {
         let found: Vec<(String, String, Option<String>)> = sqlx::query_as(attach_find_raw())
@@ -2202,28 +2188,6 @@ mod tests {
         assert!(s.insert.contains("insert into message"));
         assert!(attach_find_raw().contains("for update"));
         assert!(s.guard_words.iter().any(|w| w == "harkroom://message/"));
-    }
-
-    #[test]
-    fn delegation_v2_unset_means_unknown() {
-        // 값이 없거나 비면 모른다(글 쓰기 밖의 길은 TS 로 넘긴다). 있으면 TS `delegationV2Enabled` 와 같은 낱말로 갈린다.
-        assert_eq!(delegation_v2(None), None);
-        assert_eq!(delegation_v2(Some("  ")), None);
-        for on in ["1", "on", "TRUE", " On "] {
-            assert_eq!(delegation_v2(Some(on)), Some(true), "{on}");
-        }
-        for off in ["0", "off", "false", "yes"] {
-            assert_eq!(delegation_v2(Some(off)), Some(false), "{off}");
-        }
-    }
-
-    #[test]
-    fn delegation_v2_on_falls_back_to_ts_default() {
-        // 글 쓰기는 값이 없으면 TS 기본값(꺼짐)으로 맡는다 — 넘기지 않는다.
-        assert!(!delegation_v2_on(None));
-        assert!(!delegation_v2_on(Some("  ")));
-        assert!(delegation_v2_on(Some(" On ")));
-        assert!(!delegation_v2_on(Some("yes")));
     }
 
     #[test]

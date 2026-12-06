@@ -26,6 +26,8 @@ pub mod limits {
     pub const BLOCKED_REASON: usize = 300;
     /// 보류 까닭(`hold`).
     pub const HOLD: usize = 300;
+    /// 단계 인계 칸(`handoff`, TC8) — 그 단계를 잡는 누구든 읽을 짧은 글.
+    pub const HANDOFF: usize = 600;
     /// 담당 용량(`capacity`)에 적을 수 있는 담당 수.
     pub const CAPACITY: usize = super::super::plan_seats::MAX_CAPACITY_ENTRIES;
     /// 직렬화한 문서(`Value::to_string`, 공백 없는 JSON)의 바이트 상한. 칸을 가득 채운 단계 1,000개(약 480KB)의 두 배 남짓이다.
@@ -352,6 +354,9 @@ pub(crate) fn validate_plan_uncounted(doc: &Value) -> Result<(), PlanError> {
         if len(&s["hold"]) > L::HOLD {
             return lim("hold", L::HOLD, Some(id_of(s)));
         }
+        if len(&s["handoff"]) > L::HANDOFF {
+            return lim("handoff", L::HANDOFF, Some(id_of(s)));
+        }
     }
 
     // 아래 검사는 모두 집합·표로 찾는다 — 노드 수에 선형이다.
@@ -479,6 +484,117 @@ pub fn settle_holds(prev: Option<&Value>, doc: &mut Value, now: &str) {
     }
 }
 
+/// 인계 칸을 서버가 맞춘다(TC8) — [`settle_holds`] 처럼 쓰기 길 하나가 판을 저장하기 전에 부른다.
+/// - 인계 글(`handoff`)이 새로 적혔거나 글자가 바뀌었으면 쓴 이(`handoffBy` = `me`)·적은 때(`handoffAt` = `now`)를 찍는다.
+///   글자가 그대로면 앞 판의 두 칸을 잇는다. 입력으로 온 `handoffBy`·`handoffAt` 은 믿지 않는다(앞 판 값만 쓴다).
+/// - 통째 쓰기(`thread.plan`)에서 단계에 `handoff` **키가 없으면** 앞 판의 같은 단계 인계를 그대로 잇는다 — 관리자가 구조만 고쳐
+///   다시 쓸 때 담당이 남긴 인계가 지워지지 않게. 지우려면 `handoff: null`(또는 빈 글)을 준다.
+/// - 빈 글·null 이면 세 칸을 다 지운다. 끝난 단계도 지우지 않는다 — 다음 단계를 잡는 이가 읽는 자리다.
+pub fn settle_handoffs(prev: Option<&Value>, doc: &mut Value, me: &str, now: &str) {
+    let was: HashMap<String, Map<String, Value>> = prev
+        .map(|p| {
+            arr(&p["steps"])
+                .iter()
+                .filter(|s| filled(&s["handoff"]))
+                .map(|s| {
+                    let mut m = Map::new();
+                    for k in ["handoff", "handoffBy", "handoffAt"] {
+                        if let Some(v) = s.get(k).filter(|v| v.is_string()) {
+                            m.insert(k.into(), v.clone());
+                        }
+                    }
+                    (id_of(s).to_string(), m)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let Some(steps) = doc.get_mut("steps").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for st in steps {
+        let id = id_of(st).to_string();
+        let Some(o) = st.as_object_mut() else {
+            continue;
+        };
+        let old = was.get(&id);
+        if !o.contains_key("handoff") {
+            // 통째 쓰기가 칸을 주지 않았다 — 앞 판 값을 잇는다(없으면 칸 없음).
+            o.remove("handoffBy");
+            o.remove("handoffAt");
+            if let Some(m) = old {
+                for (k, v) in m {
+                    o.insert(k.clone(), v.clone());
+                }
+            }
+            continue;
+        }
+        let text = o
+            .get("handoff")
+            .filter(|v| filled(v))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        match text {
+            Some(t) => {
+                let same =
+                    old.filter(|m| m.get("handoff").and_then(Value::as_str) == Some(t.as_str()));
+                let (by, at) = match same {
+                    Some(m) => (m.get("handoffBy").cloned(), m.get("handoffAt").cloned()),
+                    None => (
+                        Some(Value::String(me.to_string())),
+                        Some(Value::String(now.to_string())),
+                    ),
+                };
+                o.remove("handoffBy");
+                o.remove("handoffAt");
+                if let Some(by) = by {
+                    o.insert("handoffBy".into(), by);
+                }
+                if let Some(at) = at {
+                    o.insert("handoffAt".into(), at);
+                }
+            }
+            None => {
+                o.remove("handoff");
+                o.remove("handoffBy");
+                o.remove("handoffAt");
+            }
+        }
+    }
+}
+
+/// report 의 「남은 것」(`remaining`)을 인계 글 하나로 — 줄마다 `· ` 를 붙여 줄바꿈으로 잇고, [`limits::HANDOFF`](UTF-16)를 넘으면
+/// 앞에서 자르고 `…` 를 붙인다. 남은 것이 없으면 `None`(있던 인계를 건드리지 않는다).
+pub fn handoff_from_remaining(remaining: &[String]) -> Option<String> {
+    let items: Vec<String> = remaining
+        .iter()
+        .map(|r| r.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|r| !r.is_empty())
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    let full = items
+        .iter()
+        .map(|r| format!("· {r}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if full.encode_utf16().count() <= limits::HANDOFF {
+        return Some(full);
+    }
+    let mut out = String::new();
+    let mut n = 0;
+    for c in full.chars() {
+        let w = c.len_utf16();
+        if n + w > limits::HANDOFF - 1 {
+            break;
+        }
+        out.push(c);
+        n += w;
+    }
+    out.push('…');
+    Some(out)
+}
+
 /// TS `maxNum` — `^[sg]([0-9]+)$` 이고 머리가 `prefix` 인 id 의 가장 큰 번호.
 fn max_num(prefix: char, nodes: &Value) -> i64 {
     let mut max = 0;
@@ -523,9 +639,12 @@ pub fn plan_texts(doc: &Value) -> Vec<String> {
     for st in arr(&doc["steps"]) {
         out.push(s(&st["title"]));
         out.push(s(&st["blockedReason"]));
-        // 보류 까닭은 있을 때만 — 없는 단계마다 빈 글을 더하지 않는다.
+        // 보류 까닭·인계 글은 있을 때만 — 없는 단계마다 빈 글을 더하지 않는다.
         if st["hold"].as_str().is_some_and(|h| !h.is_empty()) {
             out.push(s(&st["hold"]));
+        }
+        if st["handoff"].as_str().is_some_and(|h| !h.is_empty()) {
+            out.push(s(&st["handoff"]));
         }
     }
     out
@@ -577,6 +696,8 @@ pub struct ItemPatch {
     pub hold: Option<Option<String>>,
     /// 보류를 다시 볼 시각(밀리초 ISO). `Some(None)` = 지운다.
     pub review_at: Option<Option<String>>,
+    /// 인계 글(TC8). `Some(None)` = 지운다. 쓴 이·때는 서버가 찍는다([`settle_handoffs`]).
+    pub handoff: Option<Option<String>>,
     pub manager_id: Option<Option<String>>,
     /// 담당 용량(`type: 'plan'` 만) — 준 담당만 고친다. `(계정 id, Some(N))` = N 줄, `(계정 id, None)` = 지운다(기본 1).
     pub capacity: Option<Vec<(String, Option<u64>)>>,
@@ -609,6 +730,7 @@ impl ItemPatch {
         on(self.blocked_reason.is_some(), "blockedReason");
         on(self.hold.is_some(), "hold");
         on(self.review_at.is_some(), "reviewAt");
+        on(self.handoff.is_some(), "handoff");
         on(self.manager_id.is_some(), "managerId");
         on(self.capacity.is_some(), "capacity");
         on(self.if_rev.is_some(), "ifRev");
@@ -784,6 +906,7 @@ pub fn apply_plan_item(
             "blockedReason",
             "hold",
             "reviewAt",
+            "handoff",
         ]
     } else {
         &["linkedRootId"]
@@ -928,6 +1051,9 @@ pub fn apply_plan_item(
     }
     if let Some(r) = &p.review_at {
         node.insert("reviewAt".into(), opt_str(r));
+    }
+    if let Some(h) = &p.handoff {
+        node.insert("handoff".into(), opt_str(h));
     }
     node.insert("links".into(), Value::Array(links));
     let deps = apply_deps(

@@ -34,7 +34,7 @@ pub static NO_TRANSACTION_MARK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?im)^\s*--\s*migrate:\s*no-transaction\s*$").unwrap());
 
 /// 실행기를 켜는 스위치 — `HARKROOM_RUST_MIGRATE=1`(돌리고 서버로 뜸) 또는 `only`(돌리고 끝남)만 켠다
-/// (`HARKROOM_BACKGROUND_ENABLED` 와 같은 꼴 — `true`·`0` 따위는 끈 것으로 본다).
+/// (`true`·`0` 따위는 끈 것으로 본다).
 pub fn enabled(v: Option<&str>) -> bool {
     v == Some("1") || only(v)
 }

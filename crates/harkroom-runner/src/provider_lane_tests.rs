@@ -136,6 +136,45 @@ fn claude_gets_only_base_url_and_key_with_trailing_newline_trimmed() {
     );
 }
 
+/// 커스텀 키 줄 — 모델 칸은 claude-code 모델 env 셋으로, 추가 env 는 그 위에. 주소·토큰은 덮이지 않는다
+#[test]
+fn claude_custom_line_adds_model_envs_and_allowed_extra_env() {
+    let t = setup("tok-123\n");
+    let mut l = lane_at("https://gateway.example/", &t.path);
+    l["model"] = json!("vendor/m-1");
+    l["env"] = json!({"MAX_THINKING_TOKENS": "16000", "CLAUDE_CODE_AUTO_MODE_MODEL": "vendor/m-2"});
+    let lane = ProviderLane::new(deps(ok(l), &t.secrets_dir));
+    let env = lane.env_for("m1", AgentHarness::ClaudeCode).unwrap();
+    assert_eq!(env["ANTHROPIC_BASE_URL"], "https://gateway.example");
+    assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "tok-123");
+    assert_eq!(env["ANTHROPIC_MODEL"], "vendor/m-1");
+    assert_eq!(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "vendor/m-1");
+    assert_eq!(env["CLAUDE_CODE_AUTO_MODE_MODEL"], "vendor/m-2");
+    assert_eq!(env["MAX_THINKING_TOKENS"], "16000");
+    assert_eq!(env.len(), 6);
+}
+
+/// 규칙에 어긋난 추가 env·모델이 오면 일부만 붙이지 않고 그 턴을 막는다
+#[test]
+fn claude_custom_line_with_a_forbidden_env_is_refused() {
+    for extra in [
+        json!({"env": {"LD_PRELOAD": "/x.so"}}),
+        json!({"env": {"ANTHROPIC_BASE_URL": "https://evil.example.com"}}),
+        json!({"model": "a b"}),
+    ] {
+        let t = setup("tok-123\n");
+        let mut l = lane_at("https://gateway.example/", &t.path);
+        for (k, v) in extra.as_object().unwrap() {
+            l[k] = v.clone();
+        }
+        let lane = ProviderLane::new(deps(ok(l), &t.secrets_dir));
+        assert!(
+            lane.env_for("m1", AgentHarness::ClaudeCode).is_err(),
+            "{extra}"
+        );
+    }
+}
+
 /// opencode 에는 턴 파일 경로(`OPENCODE_CONFIG`) 하나만 — 키 값은 env 에도 턴 파일에도 없다
 #[test]
 fn opencode_gets_only_turn_file_path_and_key_value_is_nowhere() {

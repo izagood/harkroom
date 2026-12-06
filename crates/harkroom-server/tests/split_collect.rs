@@ -68,9 +68,7 @@ async fn deadline_closed_pieces_wake_the_parent_once() {
     };
     // 스위치는 처음 읽힐 때 한 번만 읽힌다 — 이 바이너리의 시험은 모두 같은 값을 쓴다.
     unsafe {
-        std::env::set_var("HARKROOM_SELF_SPLIT", "on");
         std::env::set_var("HARKROOM_SPLIT_COLLECT", "on");
-        std::env::set_var("HARKROOM_DELEGATION_V2", "on");
     }
     let pool = PgPool::connect(&url).await.unwrap();
     let st = PostState {
@@ -184,9 +182,7 @@ async fn reported_pieces_wake_once_with_the_table_in_the_inbox() {
     };
     // 위 시험과 같은 값 — 어느 쪽이 먼저 읽어도 같다.
     unsafe {
-        std::env::set_var("HARKROOM_SELF_SPLIT", "on");
         std::env::set_var("HARKROOM_SPLIT_COLLECT", "on");
-        std::env::set_var("HARKROOM_DELEGATION_V2", "on");
     }
     let pool = PgPool::connect(&url).await.unwrap();
     let st = PostState {

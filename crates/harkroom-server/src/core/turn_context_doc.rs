@@ -74,6 +74,13 @@ pub struct PlanStep {
     /// 보류를 다시 볼 시각(ISO).
     #[serde(default)]
     pub review_at: Option<String>,
+    /// 인계 칸(TC8) — 그 단계를 잡는 누구든 읽는 글. 쓴 이·적은 때는 서버가 찍는다.
+    #[serde(default)]
+    pub handoff: Option<String>,
+    #[serde(default)]
+    pub handoff_by: Option<String>,
+    #[serde(default)]
+    pub handoff_at: Option<String>,
 }
 
 /// 정본 `PlanDoc`(필요한 칸만).
@@ -190,6 +197,21 @@ fn non_empty(s: &Option<String>) -> Option<&str> {
     s.as_deref().filter(|x| !x.is_empty())
 }
 
+/// 인계 칸(TC8) 한 줄 — 글(한 줄로 접음) + 쓴 이·적은 때. 글이 비었으면 `None`.
+fn handoff_text(s: &PlanStep, me_id: &str) -> Option<String> {
+    let h = non_empty(&s.handoff).filter(|h| !h.trim().is_empty())?;
+    let by = who(s.handoff_by.as_deref(), me_id);
+    let meta: Vec<String> = [by, non_empty(&s.handoff_at).unwrap_or("").to_string()]
+        .into_iter()
+        .filter(|x| !x.is_empty())
+        .collect();
+    Some(if meta.is_empty() {
+        one(Some(h))
+    } else {
+        format!("{} ({})", one(Some(h)), meta.join(", "))
+    })
+}
+
 fn step_line(
     s: &PlanStep,
     d: &BTreeMap<String, PlanDerivedNode>,
@@ -231,6 +253,9 @@ fn step_line(
     }
     if node.is_some_and(|n| n.started_early) && state != "done" {
         parts.push("앞 단계 전에 시작함".into());
+    }
+    if let Some(h) = handoff_text(s, me_id) {
+        parts.push(format!("인계: {h}"));
     }
     parts.join(" — ")
 }

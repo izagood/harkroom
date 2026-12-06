@@ -1,4 +1,4 @@
-//! `harkroom-operator-rs update [--check] [--target <판>] [--allow-downgrade]` — 화면 없는 기기의 오퍼레이터가 스스로 판을 올린다(M1).
+//! `harkroom-operator update [--check] [--target <판>] [--allow-downgrade]` — 화면 없는 기기의 오퍼레이터가 스스로 판을 올린다(M1).
 //!
 //! 차례: 목록(`operator-manifest.json`)과 그 서명을 받는다 → **서명 검증**(공개키는 빌드 때 굽는다) → 판 판정 →
 //! 제 플랫폼 파일을 받는다 → 크기·sha256 검증 → 지금 바이너리를 `.prev` 로 두고 rename 으로 바꾼다 → 새 바이너리로
@@ -11,7 +11,7 @@
 //! - 받는 자리는 https 이고 정해 둔 호스트뿐이다 — 리다이렉트도 한 걸음마다 같은 판정을 거친다.
 //! - 목표 판이 지금 판보다 낮으면 `--allow-downgrade` 없이는 거절한다. 목록의 판이 요청한 판과 다르면 거절한다.
 //! - 앱 번들 안의 오퍼레이터는 바꾸지 않는다(앱 업데이트가 맡는다).
-//! - 옆에 러너(`harkroom-runner-rs`)가 있으면 목록의 러너 파일(`role: runner`)과 **함께** 바꾼다. 목록에 러너가 없으면
+//! - 옆에 러너(`harkroom-runner`)가 있으면 목록의 러너 파일(`role: runner`)과 **함께** 바꾼다. 목록에 러너가 없으면
 //!   거절한다 — 오퍼레이터만 올리면 두 바이너리의 판이 어긋난다.
 //!
 //! `serve` 안의 자동 루프(`auto_update`)가 같은 길(`probe` → `apply`)을 쓴다.
@@ -49,8 +49,8 @@ pub struct ManifestFile {
 
 pub const ROLE_OPERATOR: &str = "operator";
 pub const ROLE_RUNNER: &str = "runner";
-/// 오퍼레이터 옆에 놓이는 러너 바이너리의 이름(`serve` 가 찾는 그 이름).
-pub const RUNNER_FILE: &str = "harkroom-runner-rs";
+/// 오퍼레이터 옆에 놓이는 러너 바이너리의 이름(`serve` 가 찾는 그 이름). 옛 `-rs` 이름 자리는 [`crate::serve::runner_beside`] 가 찾는다.
+pub const RUNNER_FILE: &str = crate::serve::RUST_RUNNER_NAME;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
@@ -680,7 +680,7 @@ pub fn self_paths() -> Result<(PathBuf, Option<PathBuf>), String> {
         .map_err(|e| format!("실행 파일 자리를 모른다: {e}"))?;
     let runner = exe
         .parent()
-        .map(|d| d.join(RUNNER_FILE))
+        .map(crate::serve::runner_beside)
         .filter(|p| p.is_file());
     Ok((exe, runner))
 }
@@ -796,7 +796,7 @@ mod tests {
     fn file_for(bytes: &[u8]) -> ManifestFile {
         ManifestFile {
             platform: "linux-x86_64".into(),
-            name: "harkroom-operator-rs-linux-x86_64".into(),
+            name: "harkroom-operator-linux-x86_64".into(),
             size: bytes.len() as u64,
             sha256: sha256_hex(bytes),
             role: ROLE_OPERATOR.into(),
@@ -867,10 +867,10 @@ mod tests {
         assert_eq!(m.version, "1.2.3");
         for arch in ["x86_64", "aarch64"] {
             let f = pick_file(&m, &platform_key("linux", arch)).unwrap();
-            assert_eq!(f.name, format!("harkroom-operator-rs-linux-{arch}"));
+            assert_eq!(f.name, format!("harkroom-operator-linux-{arch}"));
             // 도구는 러너도 싣는다 — 옆에 러너가 있는 오퍼레이터가 받아들이는 목록이다.
             let r = pick_role(&m, &platform_key("linux", arch), ROLE_RUNNER).unwrap();
-            assert_eq!(r.name, format!("harkroom-runner-rs-linux-{arch}"));
+            assert_eq!(r.name, format!("harkroom-runner-linux-{arch}"));
         }
     }
 
@@ -1031,7 +1031,7 @@ mod tests {
 
     fn runner_file_for(bytes: &[u8]) -> ManifestFile {
         ManifestFile {
-            name: "harkroom-runner-rs-linux-x86_64".into(),
+            name: "harkroom-runner-linux-x86_64".into(),
             role: ROLE_RUNNER.into(),
             ..file_for(bytes)
         }

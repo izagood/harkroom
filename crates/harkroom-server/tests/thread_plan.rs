@@ -559,6 +559,169 @@ async fn hold_is_stamped_kept_and_cleared_by_item_writes() {
     println!("thread_plan: 보류 칸 — 적은 때 찍기·잇기·풀기");
 }
 
+/// TC8 — 단계 인계 칸. `thread.plan.item` 으로 적으면 쓴 이·때를 서버가 찍고, 통째 쓰기(`thread.plan`)가 칸을 빼면 앞 판 인계를
+/// 잇고, `message.report` 의 `planStepId` + 「남은 것」은 그 단계를 done 으로 바꾸며 인계 칸을 보고한 에이전트 이름으로 덮는다.
+#[tokio::test]
+async fn handoff_is_stamped_carried_and_filled_by_report() {
+    use harkroom_server::core::mcp::msg_post::answer_report;
+    use harkroom_server::core::mcp::plan_write::{answer_item, answer_set};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let fx = fixture(&admin, "handoff").await;
+    let me = agent_account(&fx.manager, "tp_m_handoff");
+    let mate_id = one(
+        &admin,
+        "insert into account(handle, display_name, kind) values ('tp_mate_handoff', 'tp_mate_handoff', 'agent') returning id::text",
+        &[],
+    )
+    .await;
+    sqlx::query("insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)")
+        .bind(&fx.ch)
+        .bind(&mate_id)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let mate = agent_account(&mate_id, "tp_mate_handoff");
+    let root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'plan', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    sqlx::query("insert into thread_plan (root_id, channel_id, doc, updated_by) values ($1::uuid, $2::uuid, $3::jsonb, $4::uuid)")
+        .bind(&root)
+        .bind(&fx.ch)
+        .bind(
+            json!({ "goal": "g", "managerId": fx.manager, "groups": [], "steps": [
+                { "id": "s1", "title": "a", "state": "active", "assigneeId": mate_id, "links": [], "dependsOn": [] },
+                { "id": "s2", "title": "b", "state": "pending", "links": [], "dependsOn": ["s1"] },
+            ] })
+            .to_string(),
+        )
+        .bind(&fx.manager)
+        .execute(&admin)
+        .await
+        .unwrap();
+
+    // ① 단계 고치기로 적는다 — 꾸민 handoffBy·handoffAt 은 버리고 서버가 찍는다.
+    let out = answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({
+            "threadRootId": root, "id": "s2", "handoff": "head abc · 다음 CI",
+            "handoffBy": mate_id, "handoffAt": "1999-01-01T00:00:00Z",
+        }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    assert!(out.contains(r#"\"ok\":true"#), "인계 적기: {out}");
+    let (_, _, doc) = plan_row(&admin, &root).await;
+    let s2 = &doc["steps"][1];
+    assert_eq!(s2["handoff"], "head abc · 다음 CI");
+    assert_eq!(s2["handoffBy"], fx.manager.as_str());
+    let at = s2["handoffAt"]
+        .as_str()
+        .expect("handoffAt 을 찍는다")
+        .to_string();
+    assert!(at.starts_with("20"));
+
+    // ② 통째 쓰기가 handoff 키를 빼면 앞 판 인계를 잇는다(쓴 이·때도 그대로).
+    let mut full = doc.clone();
+    for st in full["steps"].as_array_mut().unwrap() {
+        let o = st.as_object_mut().unwrap();
+        for k in ["handoff", "handoffBy", "handoffAt"] {
+            o.remove(k);
+        }
+    }
+    full["goal"] = json!("g2");
+    // 판 대조(`ifUpdatedAt`)가 필요하다 — 첫 거절이 지금 판의 updatedAt 을 알려 준다.
+    let refused = answer_set(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "plan": full }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    let text: Value = serde_json::from_str(&refused).unwrap();
+    let inner: Value = serde_json::from_str(text["content"][0]["text"].as_str().unwrap()).unwrap();
+    let guard = inner["error"]["updatedAt"]
+        .as_str()
+        .expect("guard_required 의 updatedAt")
+        .to_string();
+    let out = answer_set(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "plan": full, "ifUpdatedAt": guard }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    assert!(out.contains(r#"\"ok\":true"#), "통째 쓰기: {out}");
+    let (_, _, doc) = plan_row(&admin, &root).await;
+    assert_eq!(doc["goal"], "g2");
+    assert_eq!(doc["steps"][1]["handoff"], "head abc · 다음 CI");
+    assert_eq!(doc["steps"][1]["handoffBy"], fx.manager.as_str());
+    assert_eq!(doc["steps"][1]["handoffAt"], at.as_str());
+
+    // ③ 보고의 「남은 것」 → 그 단계 done + 인계 칸(보고한 에이전트가 쓴 이).
+    let st = PostState {
+        read: admin.clone(),
+        write: admin.clone(),
+        implicit_ok: true,
+    };
+    let args = json!({
+        "channelId": fx.ch, "threadRootId": root, "body": "끝", "checks": ["시험"],
+        "remaining": ["서버 판올림 필요", "s30 대조"], "planStepId": "s1",
+    });
+    let out = answer_report(&st, &mate, &args, None, None, false)
+        .await
+        .expect("reported");
+    assert!(!out.contains("\"isError\":true"), "{out}");
+    let (_, _, doc) = plan_row(&admin, &root).await;
+    let s1 = &doc["steps"][0];
+    assert_eq!(s1["state"], "done");
+    assert_eq!(s1["handoff"], "· 서버 판올림 필요\n· s30 대조");
+    assert_eq!(s1["handoffBy"], mate_id.as_str());
+
+    // ④ 「남은 것」 없는 보고는 있던 인계를 건드리지 않는다.
+    let args = json!({
+        "channelId": fx.ch, "threadRootId": root, "body": "끝2", "checks": ["시험"], "planStepId": "s2",
+    });
+    answer_report(&st, &mate, &args, None, None, false)
+        .await
+        .expect("reported");
+    let (_, _, doc) = plan_row(&admin, &root).await;
+    assert_eq!(doc["steps"][1]["state"], "done");
+    assert_eq!(doc["steps"][1]["handoff"], "head abc · 다음 CI");
+    assert_eq!(doc["steps"][1]["handoffBy"], fx.manager.as_str());
+
+    // ⑤ null 로 지우면 세 칸이 다 사라진다.
+    answer_item(
+        &admin,
+        &admin,
+        None,
+        &me,
+        &json!({ "threadRootId": root, "id": "s1", "handoff": null }),
+    )
+    .await
+    .expect("rust 가 답한다");
+    let (_, _, doc) = plan_row(&admin, &root).await;
+    let o = doc["steps"][0].as_object().unwrap();
+    assert!(
+        !o.contains_key("handoff") && !o.contains_key("handoffBy") && !o.contains_key("handoffAt"),
+        "{o:?}"
+    );
+    println!("thread_plan: 인계 칸 — 찍기·잇기·보고 연동·지우기");
+}
+
 /// 마이그레이션 211 — 요약 칸(`digest`)으로 센 진행률·파생 상태가 문서로 센 것과 같고, 요약에는 판정이 읽는 칸만 있다.
 /// 문서를 고치면 DB 가 요약을 다시 만든다(생성 칸). 꼴이 어긋난 문서(null·배열 아님)도 쓰기를 막지 않는다.
 #[tokio::test]

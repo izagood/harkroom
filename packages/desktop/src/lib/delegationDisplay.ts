@@ -4,7 +4,7 @@ import { type DelegationClosedReason, type DelegationPrWatch, type InboxDelegati
  * 위임 표시(위임 재설계 v1 P6, designer 시안 v1 · 소유자 승인 2026-11-09).
  *
  * 재료는 서버가 inbox 항목에 싣는 위임 요약(`InboxEntry.delegations`) 하나다 — 앱이 위임을 따로 조회하면 서버의 판정과
- * 갈라진다. 스위치 `HARKROOM_DELEGATION_V2` 가 꺼진 서버·옛 서버는 요약을 싣지 않으므로, 그때 이 파일의 함수는 모두
+ * 갈라진다. 위임 v2 이전의 옛 서버는 요약을 싣지 않으므로, 그때 이 파일의 함수는 모두
  * 「없음」을 돌려주고 화면은 지금과 같다.
  */
 

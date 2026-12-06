@@ -37,7 +37,7 @@ fn spawn(home: &str, base: &str) -> Op {
 }
 
 fn spawn_with(home: &str, base: &str, extra: &[&str]) -> Op {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_harkroom-operator-rs"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_harkroom-operator"))
         .args(["serve", "--base-url", base, "--home", home])
         .args(extra)
         .stdout(Stdio::piped())
@@ -194,7 +194,7 @@ fn same_community_second_operator_backs_off_and_stale_socket_is_reclaimed() {
     let home = short_home();
     let a = spawn(&home, "https://same.example.com");
     let sock = a.first["listening"].as_str().unwrap().to_string();
-    let mut b = Command::new(env!("CARGO_BIN_EXE_harkroom-operator-rs"))
+    let mut b = Command::new(env!("CARGO_BIN_EXE_harkroom-operator"))
         .args([
             "serve",
             "--base-url",
@@ -330,7 +330,7 @@ fn operators_index_root_wins_and_broken_index_refuses() {
         r#"{"version":1,"communities":[]}"#,
     )
     .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_harkroom-operator-rs"))
+    let out = Command::new(env!("CARGO_BIN_EXE_harkroom-operator"))
         .args([
             "serve",
             "--base-url",
@@ -462,7 +462,7 @@ fn local_mcp_set_list_remove_over_socket() {
         json!({"mcpServers":{"c":{"command":"uvx","env":{"K":"secret-value"}}}}).to_string(),
     )
     .unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_harkroom-operator-rs"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_harkroom-operator"))
         .args([
             "serve",
             "--base-url",

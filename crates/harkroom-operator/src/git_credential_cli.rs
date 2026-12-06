@@ -1,4 +1,4 @@
-//! `harkroom-operator-rs git-credential <get|store|erase>` — 턴 셸의 git 이 부르는 자격 도우미.
+//! `harkroom-operator git-credential <get|store|erase>` — 턴 셸의 git 이 부르는 자격 도우미.
 //!
 //! 러너가 턴 env 에 얹은 git 설정(`GIT_CONFIG_*`)이 `https://github.com` 의 도우미를 이 명령 하나로 바꾼다.
 //! `get` 이면 git 이 준 `host`·`path` 를 오퍼레이터에 묻고(`turn_git_credential`), 줄(`merge.byScope`)이 고른 계정의 토큰을 돌려준다.

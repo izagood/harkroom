@@ -93,6 +93,13 @@ describe('validatePlan — 거절 코드', () => {
       expect(errorOf(plan([], steps(PLAN_LIMITS.steps + 1)))).toEqual({ code: 'limit_exceeded', what: 'steps', limit: 1000 });
     });
 
+    it('인계 칸은 600자까지다', () => {
+      const ok = { ...step('s1'), handoff: '가'.repeat(PLAN_LIMITS.handoff) };
+      expect(validatePlan(plan([], [ok]))).toEqual({ ok: true });
+      const over = { ...step('s1'), handoff: '가'.repeat(PLAN_LIMITS.handoff + 1) };
+      expect(errorOf(plan([], [over]))).toEqual({ code: 'limit_exceeded', what: 'handoff', limit: 600, id: 's1' });
+    });
+
     it('그룹 200 은 되고 201 은 안 된다', () => {
       expect(validatePlan(plan(groups(PLAN_LIMITS.groups), []))).toEqual({ ok: true });
       expect(errorOf(plan(groups(PLAN_LIMITS.groups + 1), []))).toEqual({ code: 'limit_exceeded', what: 'groups', limit: 200 });

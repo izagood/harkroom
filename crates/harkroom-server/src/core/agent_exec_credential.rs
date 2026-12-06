@@ -106,7 +106,8 @@ pub const RESOLVE_SQL: &str = "with a as ( \
               c.operator_id::text, \
               coalesce((select o.revoked_at is null from operator o where o.id = c.operator_id), false) as operator_live, \
               c.pool_harness, c.pool_name, l.base_url, l.secret_id::text, \
-              (select m.channel_id::text from message m where m.id = $2::uuid) as channel \
+              (select m.channel_id::text from message m where m.id = $2::uuid) as channel, \
+              l.model as key_model, l.env::text as key_env \
          from a \
          left join pick k on true \
          left join exec_credential c on c.id = k.credential_id \
@@ -176,6 +177,10 @@ pub struct Row {
     pub pool_name: Option<String>,
     pub base_url: Option<String>,
     pub secret_id: Option<String>,
+    /// 키 연결의 모델(커스텀 줄만).
+    pub key_model: Option<String>,
+    /// 키 연결의 추가 env — jsonb 글 그대로(판정 때 다시 본다).
+    pub key_env: Option<String>,
     /// 그 스레드 뿌리 글의 채널.
     pub channel: Option<String>,
 }
@@ -192,6 +197,10 @@ pub enum Chosen {
         id: String,
         base_url: String,
         secret_id: String,
+        /// 커스텀 줄의 모델(없으면 `None`).
+        model: Option<String>,
+        /// 커스텀 줄의 추가 env(이름 순, 규칙 `harkroom_proto::exec_key_env`).
+        env: Vec<(String, String)>,
     },
 }
 
@@ -307,11 +316,26 @@ pub fn judge(row: &Row, operator_id: &str, lease_channel: Option<&str>) -> Resul
                 .base_url
                 .as_deref()
                 .and_then(super::exec_combo::base_url_ok);
-            match (url, row.secret_id.clone()) {
-                (Some(base_url), Some(secret_id)) => Ok(Chosen::Key {
+            // 모델·추가 env 도 저장할 때 본 규칙을 다시 본다 — 어긋나면 그 줄을 쓰지 않는다(일부만 붙이지 않는다).
+            let model = match row.key_model.as_deref() {
+                None => Ok(None),
+                Some(m) if harkroom_proto::exec_key_env::model_ok(m) => Ok(Some(m.to_owned())),
+                Some(_) => Err(()),
+            };
+            let env = match row.key_env.as_deref() {
+                None => Ok(Vec::new()),
+                Some(t) => serde_json::from_str::<serde_json::Value>(t)
+                    .ok()
+                    .and_then(|v| harkroom_proto::exec_key_env::parse_env(&v))
+                    .ok_or(()),
+            };
+            match (url, row.secret_id.clone(), model, env) {
+                (Some(base_url), Some(secret_id), Ok(model), Ok(env)) => Ok(Chosen::Key {
                     id,
                     base_url,
                     secret_id,
+                    model,
+                    env,
                 }),
                 _ => Err(Denial::Unusable),
             }
@@ -340,13 +364,32 @@ pub fn kind_body(c: &Chosen) -> String {
     }
 }
 
-/// 키 줄의 턴 답 — `{"comboId":null,"credentialId","kind":"key","baseUrl","secret":{…},"valueBase64"}`.
-pub fn key_body(id: &str, base_url: &str, reveal: &str) -> zeroize::Zeroizing<String> {
+/// 키 줄의 턴 답 — `{"comboId":null,"credentialId","kind":"key","baseUrl",["model",]["env",]"secret":{…},"valueBase64"}`.
+/// 모델·추가 env 는 커스텀 줄에 있을 때만 싣는다(공급자 표 줄의 답 모양은 그대로).
+pub fn key_body(
+    id: &str,
+    base_url: &str,
+    model: Option<&str>,
+    env: &[(String, String)],
+    reveal: &str,
+) -> zeroize::Zeroizing<String> {
+    let mut extra = String::new();
+    if let Some(m) = model {
+        extra.push_str(&format!("\"model\":{},", s(m)));
+    }
+    if !env.is_empty() {
+        let o: serde_json::Map<String, serde_json::Value> = env
+            .iter()
+            .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+            .collect();
+        extra.push_str(&format!("\"env\":{},", serde_json::Value::Object(o)));
+    }
     // `reveal` 은 `{` 로 시작하는 객체다 — 앞 칸을 붙여 한 객체로 만든다.
     zeroize::Zeroizing::new(format!(
-        "{{\"comboId\":null,\"credentialId\":{},\"kind\":\"key\",\"baseUrl\":{},{}",
+        "{{\"comboId\":null,\"credentialId\":{},\"kind\":\"key\",\"baseUrl\":{},{}{}",
         s(id),
         s(base_url),
+        extra,
         &reveal[1..]
     ))
 }
@@ -389,6 +432,8 @@ pub async fn resolve(
         pool_name: r.try_get(10)?,
         base_url: r.try_get(11)?,
         secret_id: r.try_get(12)?,
+        key_model: r.try_get("key_model")?,
+        key_env: r.try_get("key_env")?,
         channel: r.try_get(13)?,
     })
 }
@@ -651,6 +696,8 @@ mod tests {
             pool_name: None,
             base_url: Some("https://llm.example.com/v1".into()),
             secret_id: Some("s".into()),
+            key_model: None,
+            key_env: None,
             channel: Some("ch".into()),
         }
     }
@@ -664,6 +711,8 @@ mod tests {
             pool_name: Some("main".into()),
             base_url: None,
             secret_id: None,
+            key_model: None,
+            key_env: None,
             ..key()
         }
     }
@@ -678,6 +727,8 @@ mod tests {
             allowed: false,
             base_url: None,
             secret_id: None,
+            key_model: None,
+            key_env: None,
             ..key()
         }
     }
@@ -691,6 +742,8 @@ mod tests {
             operator_live: true,
             base_url: None,
             secret_id: None,
+            key_model: None,
+            key_env: None,
             ..key()
         };
         assert_eq!(
@@ -826,6 +879,8 @@ mod tests {
     fn key_needs_a_live_secret_and_a_clean_https_address() {
         let no_secret = Row {
             secret_id: None,
+            key_model: None,
+            key_env: None,
             ..key()
         };
         assert_eq!(judge(&no_secret, OP, None), Err(Denial::Unusable));
@@ -931,6 +986,8 @@ mod tests {
             id: "c\"1".into(),
             base_url: "https://llm.example.com".into(),
             secret_id: "sid".into(),
+            model: None,
+            env: Vec::new(),
         };
         let b = kind_body(&key);
         assert_eq!(
@@ -941,8 +998,19 @@ mod tests {
         let reveal =
             super::super::agent_secret_reveal::reveal_body("i", "k", "text", None, 3, b"hi");
         assert_eq!(
-            key_body("c", "https://llm.example.com", &reveal).as_str(),
+            key_body("c", "https://llm.example.com", None, &[], &reveal).as_str(),
             r#"{"comboId":null,"credentialId":"c","kind":"key","baseUrl":"https://llm.example.com","secret":{"id":"i","name":"k","kind":"text","filename":null,"version":3},"valueBase64":"aGk="}"#
+        );
+        assert_eq!(
+            key_body(
+                "c",
+                "https://llm.example.com",
+                Some("vendor/m"),
+                &[("MAX_THINKING_TOKENS".into(), "16000".into())],
+                &reveal
+            )
+            .as_str(),
+            r#"{"comboId":null,"credentialId":"c","kind":"key","baseUrl":"https://llm.example.com","model":"vendor/m","env":{"MAX_THINKING_TOKENS":"16000"},"secret":{"id":"i","name":"k","kind":"text","filename":null,"version":3},"valueBase64":"aGk="}"#
         );
     }
 

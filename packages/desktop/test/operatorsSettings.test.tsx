@@ -2,7 +2,7 @@
  * 설정 › Operators — 스펙 2026-09-20 §3(등록)·§2 책임표.
  *
  * 앱이 러너를 띄우지 않게 된 뒤로 사람이 앱에서 하는 일은 둘이다: **오퍼레이터를 등록**
- * (1회용 코드를 받아 그 머신에서 `harkroom-operator-rs register` 에 넣는다)하고, 등록된
+ * (1회용 코드를 받아 그 머신에서 `harkroom-operator register` 에 넣는다)하고, 등록된
  * 것을 **본다·폐기한다**. 여기서 재는 것은 그 두 흐름이 컨트롤러의 표면에 닿는가와,
  * 코드가 화면에 **한 번만** 보인다는 사실을 화면이 말하는가다.
  */
@@ -68,7 +68,7 @@ describe('OperatorsSettings', () => {
     });
     // 코드를 어디에 넣는지 — 사람이 다음에 할 일이 화면에 있어야 한다.
     // 맨 이름이 아니라 실행 파일 전체 경로다 — 첫 설치 맥의 PATH 에는 harkroom-operator 가 없다.
-    expect(screen.getByTestId('operator-register-command').textContent).toMatch(/^\/Applications\/Harkroom\.app\/Contents\/MacOS\/harkroom-operator-rs register /);
+    expect(screen.getByTestId('operator-register-command').textContent).toMatch(/^\/Applications\/Harkroom\.app\/Contents\/MacOS\/harkroom-operator register /);
     expect(screen.getByTestId('operator-register-command').textContent).toContain('hkreg_abc');
     expect(screen.getByText(/지금만 보인다/)).toBeTruthy();
   });

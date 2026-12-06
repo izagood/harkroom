@@ -128,6 +128,8 @@ pub enum Answer {
     CredentialKey {
         credential_id: String,
         base_url: String,
+        model: Option<String>,
+        env: Vec<(String, String)>,
         reveal: zeroize::Zeroizing<String>,
     },
     /// 그 키가 오늘 상한에 닿았다(`key_budget`, 스위치 `on`) — 값 사슬에 들어가지 않았고 스레드도 고정하지 않았다.
@@ -218,13 +220,15 @@ async fn turn_chosen(
             xc::PinWhen::Lease,
         )
         .await?;
-        let (credential_id, base_url, secret_id) = match picked.verdict {
+        let (credential_id, base_url, secret_id, model, env) = match picked.verdict {
             Err(d) => return Ok(Answer::Refused(d)),
             Ok(xc::Chosen::Key {
                 id,
                 base_url,
                 secret_id,
-            }) => (id, base_url, secret_id),
+                model,
+                env,
+            }) => (id, base_url, secret_id, model, env),
             Ok(_) if !capped.is_empty() => return Ok(Answer::KeyCap),
             Ok(c) => {
                 if let Some(id) = c.id() {
@@ -323,6 +327,8 @@ async fn turn_chosen(
                 Answer::CredentialKey {
                     credential_id,
                     base_url,
+                    model,
+                    env,
                     reveal: zeroize::Zeroizing::new(reveal_body(
                         &secret.id,
                         &secret.name,
@@ -459,9 +465,11 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
         Ok(Answer::CredentialKey {
             credential_id,
             base_url,
+            model,
+            env,
             reveal,
         }) => no_store(json_ok(
-            xc::key_body(&credential_id, &base_url, &reveal)
+            xc::key_body(&credential_id, &base_url, model.as_deref(), &env, &reveal)
                 .as_str()
                 .to_owned(),
         )),

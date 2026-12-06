@@ -17,6 +17,12 @@ concurrency:
 permissions:
   contents: read
 
+# 시험 바이너리(tests/*.rs 하나마다 하나, 130개 남짓)가 의존성 전체를 정적으로 묶고 디버그 정보를 통째로 담아 target 이
+# 49GB 까지 컸다. CI 에서는 줄 번호만 남긴다(패닉·backtrace 의 파일:줄은 그대로). 증분 컴파일은 CI 에서 쓸모가 없다.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_INCREMENTAL: "0"
+
 jobs:
   crates:
     runs-on: ubuntu-latest
@@ -29,7 +35,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             crates/*/target
-          key: crates-${{ runner.os }}-${{ hashFiles('crates/*/Cargo.lock') }}
+          # Cargo.toml 도 키에 넣는다 — [[bin]] 이름 같은 것만 바뀌면 Cargo.lock 은 그대로인데 시험 바이너리가 모두 새 해시 디렉터리로
+          # 다시 지어져, 옛 target 을 복원한 위에 한 벌이 더 쌓인다(#2933 뒤 db-tests 가 디스크 부족으로 깨진 원인). v2 = 디버그 정보 줄인 뒤.
+          key: crates-v2-${{ runner.os }}-${{ hashFiles('crates/*/Cargo.lock', 'crates/*/Cargo.toml') }}
       - name: cargo fmt · clippy · test (crate 마다)
         run: |
           set -euo pipefail
@@ -86,7 +94,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             crates/harkroom-server/target
-          key: db-tests-${{ runner.os }}-${{ hashFiles('crates/harkroom-server/Cargo.lock') }}
+          # Cargo.toml 도 키에 넣는다(위 crates 잡 주석).
+          key: db-tests-v2-${{ runner.os }}-${{ hashFiles('crates/harkroom-server/Cargo.lock', 'crates/harkroom-server/Cargo.toml') }}
       # 시험을 하나마다 프로세스 하나로 돌리는 실행기(`scripts/db-tests.sh`). 판을 고정해 받는다.
       - name: cargo-nextest 설치
         # GitHub 릴리스 파일을 직접 받아 sha256 고정값으로 확인한 뒤 푼다(gitleaks 와 같은 기준).
@@ -100,11 +109,16 @@ jobs:
           echo "${NEXTEST_SHA256}  $tgz" | sha256sum -c -
           tar zxf "$tgz" -C "${CARGO_HOME:-$HOME/.cargo}/bin" cargo-nextest
           cargo nextest --version
-      - run: cargo build --manifest-path crates/harkroom-server/Cargo.toml --locked --bin harkroom-server-rs
+      - run: cargo build --manifest-path crates/harkroom-server/Cargo.toml --locked --bin harkroom-server
       # 시험 바이너리를 먼저 지어 둔다 — 아래 스크립트가 시험마다 컴파일을 기다리지 않게.
       - run: cargo test --manifest-path crates/harkroom-server/Cargo.toml --locked --no-run
+      - name: 시험 바이너리 뒤 디스크
+        if: always()
+        run: |
+          df -h /
+          du -sh crates/harkroom-server/target
       - name: Rust DB 시험(실제 스키마·좁은 쓰기 역할)
         run: crates/harkroom-server/scripts/db-tests.sh
         env:
           PGADMIN_URL: postgres://harkroom:harkroom@127.0.0.1:5432/postgres
-          SERVER_BIN: ${{ github.workspace }}/crates/harkroom-server/target/debug/harkroom-server-rs
+          SERVER_BIN: ${{ github.workspace }}/crates/harkroom-server/target/debug/harkroom-server

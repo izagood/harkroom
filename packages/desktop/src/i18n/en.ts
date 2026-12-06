@@ -2830,6 +2830,21 @@ export const en = {
   'execKey.add.done': "API key added — saved as a secret and given to this agent",
   'execKey.add.failed': "Couldn't add — nothing changed ({reason}) — paste the key again",
   'execKey.cancel': "Cancel",
+  'execKey.custom.mode': "Key type",
+  'execKey.custom.official': "Official provider",
+  'execKey.custom.custom': "Custom (own address)",
+  'execKey.custom.officialHint': "The official provider sends the key to its own address only. For a gateway or proxy key, use Custom.",
+  'execKey.custom.baseUrl': "Address",
+  'execKey.custom.baseUrlHint': "https only — the harness sends this key here instead of the official address.",
+  'execKey.custom.baseUrlBad': "Use an https:// address.",
+  'execKey.custom.model': "Model (optional)",
+  'execKey.custom.modelHint': "Used for turns on this key (sets the model env the harness reads). An agent's own default model still wins.",
+  'execKey.custom.env': "Extra settings (optional)",
+  'execKey.custom.envHint': "One NAME=value per line. Only a fixed set of setting names is accepted (e.g. ANTHROPIC_DEFAULT_HAIKU_MODEL, CLAUDE_CODE_AUTO_COMPACT_WINDOW, MAX_THINKING_TOKENS). Put secrets in the Key field, not here.",
+  'execKey.custom.envPlaceholder': "MAX_THINKING_TOKENS=16000\nCLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+  'execKey.custom.envBad': "Line {n} isn't NAME=value.",
+  'execKey.custom.fail.invalid': "the address, model or an extra setting wasn't accepted — only allowed setting names, no secrets",
+  'execKey.custom.fail.forbidden': "custom addresses can only be added by an admin who owns the agent",
   'execKey.fail.tooMany': "this agent already has the maximum number of key lines",
   'execKey.fail.gateOff': "adding keys isn't available on this server yet",
   'execKey.fail.rate': "try again in a moment",
@@ -6362,7 +6377,7 @@ export const en = {
   'agents.assignment.notCapable':
     'That operator has not listed this agent in its local config, so it refused. On a machine without the app, register it there first (agent add), then assign again.',
   // 명령은 번역하지 않는다 — 그대로 칠 글자다. 문장과 키를 나눈 것은 화면이 따로 코드 칸에 그리기 때문이다.
-  'agents.assignment.notCapableCmd': 'harkroom-operator-rs agent add {id} --base-url {baseUrl}',
+  'agents.assignment.notCapableCmd': 'harkroom-operator agent add {id} --base-url {baseUrl}',
   'agents.assignment.note':
     'Assigning tells that operator to start the runner; reassigning lets the old runner finish its turn first. '
     + 'The operator must also list this agent in its own config — both sides have to agree.',

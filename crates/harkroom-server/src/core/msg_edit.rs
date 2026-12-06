@@ -202,7 +202,6 @@ async fn edit_in_tx(
     body: &str,
     audience: &Value,
     now_ms: i64,
-    principal_invoke_enabled: bool,
 ) -> Result<Outcome, sqlx::Error> {
     let s = sql();
     let mut tx = st.write.begin().await?;
@@ -228,7 +227,6 @@ async fn edit_in_tx(
             reply_grant_thread_id: None,
             principal: None,
             now_ms,
-            principal_invoke_enabled,
         },
     )
     .await?;
@@ -367,15 +365,7 @@ pub async fn patch(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or_default();
-    // 고치기는 원인 제공자를 싣지 않는다(`principal: None`) — 이 스위치에 걸리는 판정이 없다. 글 쓰기와 같은 값(없으면 켬)을 준다.
-    let enabled = mention_calls::principal_invoke_enabled(crate::env_once::get(
-        &crate::env_once::PRINCIPAL_INVOKE,
-    ));
-    match edit_in_tx(
-        &st, &id, &message, &me.id, &text, &audience, now_ms, enabled,
-    )
-    .await
-    {
+    match edit_in_tx(&st, &id, &message, &me.id, &text, &audience, now_ms).await {
         Err(e) => internal(e),
         Ok(Outcome::NotFound) => json_err(StatusCode::NOT_FOUND, "not_found", "no such message"),
         Ok(Outcome::Forbidden) => json_err(

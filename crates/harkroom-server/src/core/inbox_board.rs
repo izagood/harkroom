@@ -269,9 +269,9 @@ async fn board(
     RequireAccount(me, _): RequireAccount,
     req: Request,
 ) -> Response {
-    let v2 =
-        crate::core::msg_post::delegation_v2(crate::env_once::get(&crate::env_once::DELEGATION_V2));
-    let Some((compact, v2)) = parse(req.uri().query()).zip(v2) else {
+    // 위임 v2 는 언제나 켬(옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다).
+    let v2 = true;
+    let Some(compact) = parse(req.uri().query()) else {
         return crate::proxy::forward(ConnectInfo(peer), req).await;
     };
     let version: String = match sqlx::query_scalar(sql().version.as_str())

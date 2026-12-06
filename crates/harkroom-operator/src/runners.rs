@@ -1061,11 +1061,11 @@ mod tests {
         let with = RunnerLaunch {
             command: Some("/app/harkroom-runner".into()),
             args: vec![],
-            rust_command: Some("/app/harkroom-runner-rs".into()),
+            rust_command: Some("/app/harkroom-runner".into()),
         };
         assert_eq!(
             program_for(&with, RunnerKind::Rust),
-            Some("/app/harkroom-runner-rs")
+            Some("/app/harkroom-runner")
         );
         assert_eq!(
             program_for(&with, RunnerKind::Node),
@@ -1086,7 +1086,7 @@ mod tests {
         };
         assert_eq!(
             program_for(&rust_only, RunnerKind::Rust),
-            Some("/app/harkroom-runner-rs")
+            Some("/app/harkroom-runner")
         );
         assert_eq!(program_for(&rust_only, RunnerKind::Node), None);
     }
@@ -1150,7 +1150,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("op-rs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("harkroom-runner-rs");
+        let file = dir.join("harkroom-runner");
         let at = |p: &std::path::Path| {
             RunnerTable::new(
                 Some(RunnerLaunch {

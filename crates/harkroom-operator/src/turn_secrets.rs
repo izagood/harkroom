@@ -325,8 +325,14 @@ const COMBO_BASE_URL_MAX: usize = 500;
 pub enum ComboMount {
     /// 조합 줄이 없다(또는 그 길이 없는 옛 서버) — 로컬 설정 길을 그대로 쓴다.
     None,
-    /// 키 조합 — 주소와 값 파일 경로(`<root>/<lease id>/<secret id>`, 0600).
-    Key { base_url: String, path: PathBuf },
+    /// 키 조합 — 주소와 값 파일 경로(`<root>/<lease id>/<secret id>`, 0600). 커스텀 줄이면 모델·추가 env 도
+    /// (규칙 `harkroom_proto::exec_key_env` 로 여기서 다시 본다 — 어긋나면 `combo_bad_answer`).
+    Key {
+        base_url: String,
+        path: PathBuf,
+        model: Option<String>,
+        env: Vec<(String, String)>,
+    },
 }
 
 /// 서버가 준 키 조합 주소를 오퍼레이터에서 한 번 더 본다(C5): `https` · 사용자 정보(`@`)·질의·조각 없음 · 호스트 있음 ·
@@ -374,6 +380,18 @@ pub fn mount_combo(
                 .and_then(Value::as_str)
                 .and_then(combo_base_url_ok)
                 .ok_or_else(|| "combo_bad_url".to_string())?;
+            let model = match parsed.get("model") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(m)) if harkroom_proto::exec_key_env::model_ok(m) => {
+                    Some(m.clone())
+                }
+                Some(_) => return Err("combo_bad_answer".into()),
+            };
+            let env = match parsed.get("env") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(v) => harkroom_proto::exec_key_env::parse_env(v)
+                    .ok_or_else(|| "combo_bad_answer".to_string())?,
+            };
             let secret = parsed.get("secret").filter(|s| s.is_object());
             let value_b64 = parsed.get("valueBase64").and_then(Value::as_str);
             let (Some(secret), Some(value_b64)) = (secret, value_b64) else {
@@ -386,7 +404,12 @@ pub fn mount_combo(
                         .as_ref()
                         .is_some_and(|d| path.parent() == Some(d.as_path())) =>
                 {
-                    Ok(ComboMount::Key { base_url, path })
+                    Ok(ComboMount::Key {
+                        base_url,
+                        path,
+                        model,
+                        env,
+                    })
                 }
                 Ok(_) => Err("mount_failed".into()),
                 Err(e) => {
@@ -1159,6 +1182,41 @@ mod tests {
     }
 
     #[test]
+    fn combo_mount_carries_a_custom_model_and_allowed_env_only() {
+        let b = base("combo-extra");
+        let root = SecretsRoot {
+            root: b.join("turn-secrets"),
+        };
+        let post = |_: &str, _: String| {
+            Ok((
+                200,
+                combo_answer(
+                    json!({"model": "vendor/m-1", "env": {"MAX_THINKING_TOKENS": "16000"}}),
+                ),
+            ))
+        };
+        match mount_combo(&lease(), &root, &post, &|_| {}).unwrap() {
+            ComboMount::Key { model, env, .. } => {
+                assert_eq!(model.as_deref(), Some("vendor/m-1"));
+                assert_eq!(env, vec![("MAX_THINKING_TOKENS".into(), "16000".into())]);
+            }
+            other => panic!("{other:?}"),
+        }
+        for bad in [
+            json!({"env": {"LD_PRELOAD": "/x.so"}}),
+            json!({"env": {"ANTHROPIC_BASE_URL": "https://evil.example.com"}}),
+            json!({"model": "a b"}),
+        ] {
+            let post = |_: &str, _: String| Ok((200, combo_answer(bad.clone())));
+            assert_eq!(
+                mount_combo(&lease(), &root, &post, &|_| {}),
+                Err("combo_bad_answer".into()),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
     fn combo_mount_sends_lease_only_and_writes_key_into_lease_dir() {
         let b = base("combo-ok");
         let root = SecretsRoot {
@@ -1175,7 +1233,9 @@ mod tests {
             got,
             ComboMount::Key {
                 base_url: "https://combo.example.com/v1".into(),
-                path: path.clone()
+                path: path.clone(),
+                model: None,
+                env: Vec::new(),
             }
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), fake_value());

@@ -1,4 +1,4 @@
-//! `harkroom-server-rs` — env: `DATABASE_URL` · `PORT`(기본 3500) ·
+//! `harkroom-server` — env: `DATABASE_URL` · `PORT`(기본 3500) ·
 //! `CORS_ORIGINS`(TS 와 같은 허용 출처, 비면 요청 출처를 돌려줌 — `cors.rs`) · `TRUST_PROXY`(감사 `ip` 규칙, TS 와 같은 꼴 — `trust_proxy.rs`) ·
 //! `DATABASE_WRITE_URL`(쓰기 역할, P3 — 없거나 권한이 모자라면 쓰는 줄을 켜지 않고 그 요청은 닫힌 답(404·`unsupported_call`)이 된다, `write.rs` 참고) ·
 //! `HARKROOM_RUST_MIGRATE`(`1` 이면 기동 때 마이그레이션을 Rust 가 돌림, `only` 면 돌리고 서버로 뜨지 않고 끝남(성공 0·실패 1,
@@ -1889,10 +1889,9 @@ async fn main() {
         }
         _ => None,
     };
-    // S5.4 — `GET /agent/pr-watches/due`. 만료 UPDATE(`expireWatches`)를 하므로 쓰기 풀에 [`PR_WATCH_DUE_PRIVILEGES`] 가 다 있고,
-    // `HARKROOM_DELEGATION_V2` 값이 있을 때만(없으면 TS 와 스위치 판정이 갈릴 수 있어 TS 에 남긴다).
+    // S5.4 — `GET /agent/pr-watches/due`. 만료 UPDATE(`expireWatches`)를 하므로 쓰기 풀에 [`PR_WATCH_DUE_PRIVILEGES`] 가 다 있을 때만.
     let pr_watch_due_write = match &state.write {
-        Some(w) if std::env::var("HARKROOM_DELEGATION_V2").is_ok_and(|v| !v.trim().is_empty()) => {
+        Some(w) => {
             use harkroom_server::core::pr_watch_due as t;
             match write::missing_in(w, t::PR_WATCH_DUE_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -2046,28 +2045,10 @@ async fn main() {
         _ => None,
     };
     // S5.4 — `POST /agent/merge-checks` 의 이른 거절(`lease_invalid`·`bad_repo` + `repo.merge.denied` 감사). 쓰기 풀에 [`MERGE_CHECKS_DENY_PRIVILEGES`] 가 다 있을 때만.
-    // 위임 스위치(`HARKROOM_MANDATE_ENFORCE`)가 앞단에 없으면 TS 가 어느 판정을 켰는지 모른다 — 아래 권한이 다 있어도 머지 판정은
-    // 요청마다 통째로 TS 로 넘어간다(`merge_checks::checks_early`). `on`/`off` 가 명시됐을 때만 Rust 가 답한다.
-    if harkroom_server::core::lease_read::mandate_enforced_env().is_none() {
-        eprintln!("front: merge checks to TS — HARKROOM_MANDATE_ENFORCE unset");
-    }
-    // 같은 꼴의 스위치들 — 값이 없으면 알린다. `HARKROOM_PRINCIPAL_INVOKE` 는 여기 없다: 값이 없으면 TS 기본값(켬)으로 Rust 가 답하고
-    // 이 스위치 때문에 TS 로 넘어가는 요청이 없다.
+    // 위임장 강제(옛 스위치 `HARKROOM_MANDATE_ENFORCE`)·위임 v2·백그라운드는 언제나 켬이라 여기서 알릴 스위치가 없다.
     {
-        let unset = |k: &str| std::env::var(k).map_or(true, |v| v.trim().is_empty());
-        // v2 값이 없을 때는 그 스위치 자체를 알린다(인박스가 그것 때문에 TS 로 간다. 글 쓰기는 v0 으로 맡는다).
-        if harkroom_server::loops::delegation_deadline::v2_switch(
-            std::env::var("HARKROOM_DELEGATION_V2").ok().as_deref(),
-        )
-        .is_none()
-        {
-            eprintln!("front: delegation inbox to TS — HARKROOM_DELEGATION_V2 unset")
-        }
         if std::env::var("ATTACHMENT_MAX_BYTES").is_err() {
             eprintln!("front: attachment upload to TS — ATTACHMENT_MAX_BYTES unset");
-        }
-        if unset("HARKROOM_BACKGROUND_ENABLED") {
-            eprintln!("front: background list to TS — HARKROOM_BACKGROUND_ENABLED unset");
         }
         if matches!(
             harkroom_server::core::invite_mail::load_mail_config(|k| std::env::var(k).ok()),
@@ -3651,10 +3632,9 @@ async fn main() {
         }
         None => None,
     };
-    // S5.4 — `POST /agent/pr-watches/{id}/status`. 글 올리기 코어(시스템 줄)와 [`PR_WATCH_STATUS_PRIVILEGES`] 가 다 있고
-    // `HARKROOM_DELEGATION_V2` 값이 있을 때만(due 와 같은 이유).
+    // S5.4 — `POST /agent/pr-watches/{id}/status`. 글 올리기 코어(시스템 줄)와 [`PR_WATCH_STATUS_PRIVILEGES`] 가 다 있을 때만.
     let pr_watch_status_write = match &post_write {
-        Some(w) if std::env::var("HARKROOM_DELEGATION_V2").is_ok_and(|v| !v.trim().is_empty()) => {
+        Some(w) => {
             use harkroom_server::core::pr_watch_status as c;
             match write::missing_in(w, c::PR_WATCH_STATUS_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
@@ -3762,14 +3742,37 @@ async fn main() {
     // CL-2′ — 글의 칸 표지(224)는 글 쓰기 풀에 칸 권한이 있을 때만 찍는다. 스위치(`HARKROOM_CHAT_LANE`)가 꺼져 있으면 권한이 있어도 안 찍는다.
     if let Some(w) = &post_write {
         use harkroom_server::core::chat_lane;
-        match write::missing_in(w, chat_lane::LANE_WRITE_PRIVILEGES, &[]).await {
-            Ok(m) if m.is_empty() => chat_lane::enable_write(),
-            Ok(m) => eprintln!("front: chat lane off — missing privileges {m:?}"),
-            Err(e) => eprintln!(
-                "front: chat lane off — privilege check failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
-            ),
+        // 스위치를 켰는데 권한이 없으면 크게 적고 지표(`harkroom_chat_lane_blocked`)를 세운다 — `HARKROOM_REQUIRE_GRANTS=1` 이면 기동 거절.
+        let mode = chat_lane::mode();
+        let missing = match write::missing_in(w, chat_lane::LANE_WRITE_PRIVILEGES, &[]).await {
+            Ok(m) => Some(m),
+            Err(e) => {
+                eprintln!(
+                    "front: chat lane privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                None
+            }
+        };
+        if missing.as_deref().is_some_and(<[String]>::is_empty) {
+            chat_lane::enable_write();
         }
+        let (blocked, line) = chat_lane::boot_report(mode, missing.as_deref());
+        chat_lane::set_blocked(blocked);
+        if let Some(line) = line {
+            eprintln!("{line}");
+        }
+        if let (true, Some(m)) = (blocked, &missing) {
+            refuse_missing_grants(m);
+        }
+    } else if harkroom_server::core::chat_lane::mode().stamps() {
+        // 글 쓰기 풀이 없으면 Rust 가 글을 쓰지 않으니 찍을 곳도 없다 — 스위치만 켠 판을 알린다.
+        use harkroom_server::core::chat_lane;
+        eprintln!(
+            "front: chat lane BLOCKED — {} is set to stamp but there is no write pool (DATABASE_WRITE_URL)",
+            chat_lane::SWITCH_ENV
+        );
+        chat_lane::set_blocked(true);
     }
     // P1 — `agent.call` 의 보고처는 위임 행에 보고처 칸(231)이 있을 때만 적는다. 없으면 자동 결정은 건너뛰고 `reportTo` 를 준 부름만 거절된다.
     if let (true, Some(w)) = (mcp_delegate_ok, &post_write) {
@@ -5574,9 +5577,6 @@ async fn main() {
                 state.pool.clone(),
                 auth.clone(),
                 state.cors.clone(),
-                harkroom_server::core::agent_memory_read::background_switch_known(
-                    std::env::var("HARKROOM_BACKGROUND_ENABLED").ok().as_deref(),
-                ),
             );
             core_routes.router = core_routes.router.merge(am.router);
             core_routes.http.extend(am.http);
@@ -5810,7 +5810,6 @@ async fn main() {
                 relay: relay_cell.clone(),
                 leak: leak_guard_any,
                 presence: presence_cell.clone(),
-                switches: harkroom_server::core::mcp::route::AdmitSwitches::from_env(),
             },
             auth.clone(),
             state.cors.clone(),
@@ -6105,10 +6104,6 @@ async fn enable_measure(pool: &sqlx::PgPool) {
 /// D1 그림자 — 위임마다 하위 작업 행(`work`). 권한이 모자라면 켜지 않는다(기록만 빠지고 나머지는 그대로).
 async fn enable_work_shadow(pool: &sqlx::PgPool) {
     use harkroom_server::core::work_shadow;
-    if work_shadow::switch_from_env() == work_shadow::Switch::Off {
-        eprintln!("front: work shadow off — switch");
-        return;
-    }
     match write::missing_in(
         pool,
         work_shadow::WORK_SHADOW_PRIVILEGES,
@@ -6168,7 +6163,7 @@ async fn enable_delegation_queue(pool: &sqlx::PgPool) {
     }
 }
 
-/// I2d 턴 ↔ 작업 잇기 — 임대가 설 때 잡은 줄에 턴을 적고(잡기 스위치 `HARKROOM_WORK_CLAIM`), 뿌리 작업을 `running`·`waiting` 으로
+/// I2d 턴 ↔ 작업 잇기 — 임대가 설 때 잡은 줄에 턴을 적고(잡기 권한이 있을 때), 뿌리 작업을 `running`·`waiting` 으로
 /// 옮긴다(스위치 `HARKROOM_WORK_RUN`, 기본 꺼짐). 권한이 모자란 쪽은 켜지 않는다(나머지는 그대로 돈다).
 async fn enable_work_run(pool: &sqlx::PgPool) {
     use harkroom_server::core::{work, work_claim, work_run};
@@ -6183,11 +6178,10 @@ async fn enable_work_run(pool: &sqlx::PgPool) {
             false
         }
     };
-    let note = work_claim::switch_from_env()
-        && has(
-            write::missing_in(pool, work_claim::WORK_CLAIM_PRIVILEGES, &[]).await,
-            "work claim turn note",
-        );
+    let note = has(
+        write::missing_in(pool, work_claim::WORK_CLAIM_PRIVILEGES, &[]).await,
+        "work claim turn note",
+    );
     let run = work_run::switch_from_env()
         && has(
             write::missing_in(
@@ -6338,7 +6332,7 @@ async fn enable_objective_loop(pool: &sqlx::PgPool) {
 }
 
 /// 턴이 서지 않은 위임 감시 — 읽기 권한이 다 있을 때만 켠다. 턴 끝 판정이 켜진 뒤에 부른다. 알림은 목적 루프의 위임자 알림이
-/// 켜져 있을 때만 나간다(`objective_loop::lead_notice_pool`). 기한 루프(`HARKROOM_DELEGATION_V2` 가 있을 때 뜬다)가 돈다.
+/// 켜져 있을 때만 나간다(`objective_loop::lead_notice_pool`). 기한 루프가 돈다.
 async fn enable_no_turn_sweep(pool: &sqlx::PgPool) {
     use harkroom_server::core::delegation_recall as dr;
     let needed = [dr::RECALL_PRIVILEGES, dr::UNJUDGED_PRIVILEGES].concat();
@@ -6475,16 +6469,11 @@ async fn enable_loop_shadow(pool: &sqlx::PgPool) {
     }
 }
 
-/// I2c 턴 끝 판정 — 임대가 끝날 때 판정을 작업 사건으로 적는다. 위임 그림자와 같은 스위치이고, 권한이 모자라면 켜지 않는다
-/// (기록만 빠지고 나머지는 그대로). 스위치가 `on` 이고 닫기 권한까지 있으면 판정대로 뿌리 작업을 닫고 옛 뿌리를 정리한다 —
+/// I2c 턴 끝 판정 — 임대가 끝날 때 판정을 작업 사건으로 적는다. 언제나 켬(옛 스위치 `HARKROOM_TURN_END_JUDGE` 는 걷었다)이고, 권한이 모자라면 켜지 않는다
+/// (기록만 빠지고 나머지는 그대로). 닫기 권한까지 있으면 판정대로 뿌리 작업을 닫고 옛 뿌리를 정리한다 —
 /// 닫기 권한이 없으면 `shadow` 로 돈다. 켤 때 닫히지 않은 옛 뿌리 작업을 세어 한 줄 남긴다.
 async fn enable_turn_end_judge(pool: &sqlx::PgPool) {
-    use harkroom_server::core::{turn_end_judge, work_shadow};
-    let switch = work_shadow::switch_from_env();
-    if switch == work_shadow::Switch::Off {
-        eprintln!("front: turn end judge off — switch");
-        return;
-    }
+    use harkroom_server::core::turn_end_judge;
     let db = |e: &sqlx::Error| e.as_database_error().map_or("io", |_| "db");
     match write::missing_in(
         pool,
@@ -6495,17 +6484,15 @@ async fn enable_turn_end_judge(pool: &sqlx::PgPool) {
     {
         Ok(m) if m.is_empty() => {
             let mut mode = turn_end_judge::Mode::Shadow;
-            if switch == work_shadow::Switch::On {
-                match write::missing_in(pool, turn_end_judge::TURN_CLOSE_PRIVILEGES, &[]).await {
-                    Ok(m) if m.is_empty() => mode = turn_end_judge::Mode::On,
-                    Ok(m) => eprintln!(
-                        "front: turn end judge stays shadow — missing close privileges {m:?}"
-                    ),
-                    Err(e) => eprintln!(
-                        "front: turn end judge stays shadow — privilege check failed ({})",
-                        db(&e)
-                    ),
+            match write::missing_in(pool, turn_end_judge::TURN_CLOSE_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => mode = turn_end_judge::Mode::On,
+                Ok(m) => {
+                    eprintln!("front: turn end judge stays shadow — missing close privileges {m:?}")
                 }
+                Err(e) => eprintln!(
+                    "front: turn end judge stays shadow — privilege check failed ({})",
+                    db(&e)
+                ),
             }
             let on = mode == turn_end_judge::Mode::On;
             eprintln!(
@@ -6734,22 +6721,17 @@ async fn enable_thread_home(pool: &sqlx::PgPool) {
     }
 }
 
-/// G1 원장 위임장 그림자(`shadow`·`on`)와 실제 판정 갈래(`on` 만). `HARKROOM_LEDGER_MANDATE` 가 둘 다 아니거나 권한이 모자라면 켜지 않는다 — 머지 판정은 그대로 돈다.
+/// G1 원장 위임장 기록과 실제 판정 갈래 — 언제나 켬(옛 스위치 `HARKROOM_LEDGER_MANDATE` 는 걷었다). 권한이 모자라면 켜지 않는다 — 머지 판정은 그대로 돈다.
 async fn enable_ledger_mandate(pool: &sqlx::PgPool) {
     use harkroom_server::core::{ledger_mandate, mandate_line_match};
-    if ledger_mandate::switch_from_env() == ledger_mandate::Switch::Off {
-        return;
-    }
     let mut need = ledger_mandate::LEDGER_MANDATE_PRIVILEGES.to_vec();
     need.extend_from_slice(mandate_line_match::MERGE_CHECKS_MANDATE_PRIVILEGES);
     match write::missing_in(pool, &need, &[]).await {
         Ok(m) if m.is_empty() => {
             eprintln!("front: ledger mandate shadow on");
             ledger_mandate::enable(pool.clone());
-            if ledger_mandate::switch_from_env() == ledger_mandate::Switch::On {
-                eprintln!("front: ledger mandate judge on");
-                ledger_mandate::enable_judge();
-            }
+            eprintln!("front: ledger mandate judge on");
+            ledger_mandate::enable_judge();
         }
         Ok(m) => eprintln!("front: ledger mandate shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
@@ -6799,7 +6781,7 @@ async fn require_wake(read: &sqlx::PgPool, write: Option<&sqlx::PgPool>) {
     }
 }
 
-/// PX5 조각 판정 — MCP `piece.verdict` 가 판정 한 줄을 쓸 풀. 스위치 둘(`HARKROOM_SELF_SPLIT`·`HARKROOM_PIECE_VERDICT`)이 켜져 있을 때만
+/// PX5 조각 판정 — MCP `piece.verdict` 가 판정 한 줄을 쓸 풀. 스위치(`HARKROOM_PIECE_VERDICT`)가 켜져 있을 때만
 /// 권한을 대조하고, 모자라면 켜지 않는다(그 도구는 `piece_verdict_disabled` 로 답한다). 꺼져 있으면 권한도 보지 않는다.
 async fn enable_piece_verdict(pool: &sqlx::PgPool) {
     use harkroom_server::core::piece_verdict as pv;
@@ -6833,29 +6815,22 @@ async fn enable_objective(pool: &sqlx::PgPool) {
     }
 }
 
-/// B2 글 → 작업 라우팅. `HARKROOM_WORK_ROUTE=off` 거나 권한이 모자라면 켜지 않는다 — 기록만 빠지고 글 올리기는 그대로 돈다.
-/// `on` 이고 `work` 고치기 권한이 있으면 글이 간 열린 작업의 시각도 고친다. 없으면 `shadow` 로 돈다.
+/// B2 글 → 작업 라우팅(언제나 켬 — 옛 스위치 `HARKROOM_WORK_ROUTE` 는 걷었다). 권한이 모자라면 켜지 않는다 — 기록만 빠지고
+/// 글 올리기는 그대로 돈다. `work` 고치기 권한이 있으면 글이 간 열린 작업의 시각도 고친다. 없으면 `shadow` 로 돈다.
 async fn enable_work_route(pool: &sqlx::PgPool) {
     use harkroom_server::core::{work, work_route};
-    let switch = work_route::switch_from_env();
-    if switch == work_route::Switch::Off {
-        eprintln!("front: work route off — switch");
-        return;
-    }
     let db = |e: &sqlx::Error| e.as_database_error().map_or("io", |_| "db");
     let seq = work::WORK_SEQUENCE_PRIVILEGES;
     match write::missing_in(pool, work_route::WORK_ROUTE_PRIVILEGES, seq).await {
         Ok(m) if m.is_empty() => {
             let mut on = false;
-            if switch == work_route::Switch::On {
-                match write::missing_in(pool, work_route::WORK_ROUTE_ON_PRIVILEGES, &[]).await {
-                    Ok(m) if m.is_empty() => on = true,
-                    Ok(m) => eprintln!("front: work route stays shadow — missing privileges {m:?}"),
-                    Err(e) => eprintln!(
-                        "front: work route stays shadow — privilege check failed ({})",
-                        db(&e)
-                    ),
-                }
+            match write::missing_in(pool, work_route::WORK_ROUTE_ON_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => on = true,
+                Ok(m) => eprintln!("front: work route stays shadow — missing privileges {m:?}"),
+                Err(e) => eprintln!(
+                    "front: work route stays shadow — privilege check failed ({})",
+                    db(&e)
+                ),
             }
             eprintln!(
                 "front: work route on ({})",
@@ -7168,25 +7143,20 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
         Ok(m) => eprintln!("front: loop permission.expire off — missing privileges {m:?}"),
         Err(e) => eprintln!("front: loop permission.expire off — privilege check failed: {e}"),
     }
-    // S5.4 L1 — 위임 기한 스윕. 스위치(`HARKROOM_DELEGATION_V2`) 값을 모르면 v0/v1 을 못 고르므로 띄우지 않는다(TS 에 남는다).
-    match delegation_deadline::v2_switch(std::env::var("HARKROOM_DELEGATION_V2").ok().as_deref()) {
-        None => eprintln!("front: loop delegation.deadline off — HARKROOM_DELEGATION_V2 unset"),
-        Some(v2) => match write::missing_in(
-            &pool,
-            delegation_deadline::DELEGATION_DEADLINE_PRIVILEGES,
-            delegation_deadline::DELEGATION_DEADLINE_SEQUENCE_PRIVILEGES,
-        )
-        .await
-        {
-            Ok(m) if m.is_empty() => {
-                eprintln!("front: loop delegation.deadline on (v2={v2})");
-                delegation_deadline::spawn(gate.clone(), pool.clone(), v2);
-            }
-            Ok(m) => eprintln!("front: loop delegation.deadline off — missing privileges {m:?}"),
-            Err(e) => {
-                eprintln!("front: loop delegation.deadline off — privilege check failed: {e}")
-            }
-        },
+    // S5.4 L1 — 위임 기한 스윕. 위임 v2 는 언제나 켬(옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다).
+    match write::missing_in(
+        &pool,
+        delegation_deadline::DELEGATION_DEADLINE_PRIVILEGES,
+        delegation_deadline::DELEGATION_DEADLINE_SEQUENCE_PRIVILEGES,
+    )
+    .await
+    {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: loop delegation.deadline on");
+            delegation_deadline::spawn(gate.clone(), pool.clone(), true);
+        }
+        Ok(m) => eprintln!("front: loop delegation.deadline off — missing privileges {m:?}"),
+        Err(e) => eprintln!("front: loop delegation.deadline off — privilege check failed: {e}"),
     }
     // C5c-4 — event_outbox 정리(보존 5분이 지난 줄, 1분마다). 문지기 이름 `outbox.prune`.
     match write::missing_in(&pool, outbox_prune::OUTBOX_PRUNE_PRIVILEGES, &[]).await {
@@ -7246,9 +7216,8 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
         Ok(m) => eprintln!("front: loop automation off — missing privileges {m:?}"),
         Err(e) => eprintln!("front: loop automation off — privilege check failed: {e}"),
     }
-    // C5c-3a — 백그라운드 회차 닫기. 스위치는 TS 와 같은 env.
-    let bg_on =
-        bg::background_enabled(std::env::var("HARKROOM_BACKGROUND_ENABLED").ok().as_deref());
+    // C5c-3a — 백그라운드 회차 닫기. 서버 쪽 백그라운드는 언제나 켬(옛 스위치 `HARKROOM_BACKGROUND_ENABLED` 는 걷었다).
+    let bg_on = true;
     match write::missing_in(&pool, bg::BG_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => {
             eprintln!("front: loop bg on");

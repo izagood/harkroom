@@ -1,29 +1,11 @@
 //! 턴 임대(`secret_turn_lease`) 읽기 — 여러 라우트가 같이 쓴다.
 //!
 //! - [`read_lease`]: TS `mergeGrants.readLease`(정본 `READ_LEASE_SQL` 을 `golden/sql_fragments.json` 의 `grant_read_lease` 로 읽는다).
-//!   머지 판정(`checkMerge`)의 성공 길이 쓸 [`LeaseRow`]·[`LeaseRow::cause_by_human`]·[`mandate_enforced`] 를 함께 둔다.
+//!   머지 판정(`checkMerge`)의 성공 길이 쓸 [`LeaseRow`]·[`LeaseRow::cause_by_human`]를 함께 둔다(위임장 강제는 언제나 켬 — 옛 스위치 `HARKROOM_MANDATE_ENFORCE` 는 걷었다).
 //! - [`read_create_lease`]: TS `readCreateLease`(에이전트 비밀 만들기·회전, `agent_secret_create.rs`).
 use super::agent_secret_create::LeaseCause;
 use super::merge_approval_peek::sha256_hex;
 use sqlx::PgPool;
-
-/// TS `mandateEnforced` — `HARKROOM_MANDATE_ENFORCE` 를 다듬고 소문자로 바꿔 `on` 일 때만 켠다. 부를 때마다 읽는다.
-pub fn mandate_enforced(v: Option<&str>) -> bool {
-    v.unwrap_or("").trim().to_lowercase() == "on"
-}
-
-/// 앞단이 아는 위임 스위치 — 값이 **없으면(비었으면) 모른다**(`None`). TS 는 없으면 꺼짐이지만, 앞단의 env 는 TS 서버의 env 와
-/// 따로 실리므로 없다는 것만으로 TS 가 꺼져 있다고 볼 수 없다. 모르면 머지 판정을 통째로 TS 에 넘긴다(`HARKROOM_DELEGATION_V2`
-/// 와 같은 꼴). 값이 있으면 [`mandate_enforced`] 그대로(`on` 만 켜짐, 그 밖의 값은 꺼짐).
-pub fn mandate_switch(v: Option<&str>) -> Option<bool> {
-    let v = v?;
-    (!v.trim().is_empty()).then(|| mandate_enforced(Some(v)))
-}
-
-/// [`mandate_switch`] 를 지금 환경에서. env 는 프로세스에서 한 번 읽는다(`env_once`).
-pub fn mandate_enforced_env() -> Option<bool> {
-    mandate_switch(crate::env_once::get(&crate::env_once::MANDATE_ENFORCE))
-}
 
 /// TS `LeaseRow`.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -239,28 +221,6 @@ pub async fn read_create_lease(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn mandate_enforced_like_ts() {
-        assert!(mandate_enforced(Some("on")));
-        assert!(mandate_enforced(Some(" ON \n")));
-        assert!(!mandate_enforced(Some("1")));
-        assert!(!mandate_enforced(Some("true")));
-        assert!(!mandate_enforced(Some("")));
-        assert!(!mandate_enforced(None));
-    }
-
-    #[test]
-    fn mandate_switch_unset_is_unknown() {
-        // 없거나 빈 값은 모름 — 꺼짐이 아니다. 값이 있으면 TS 와 같은 낱말 판정.
-        assert_eq!(mandate_switch(None), None);
-        assert_eq!(mandate_switch(Some("")), None);
-        assert_eq!(mandate_switch(Some("  \n")), None);
-        assert_eq!(mandate_switch(Some("on")), Some(true));
-        assert_eq!(mandate_switch(Some(" ON ")), Some(true));
-        assert_eq!(mandate_switch(Some("off")), Some(false));
-        assert_eq!(mandate_switch(Some("1")), Some(false));
-    }
 
     #[test]
     fn cause_by_human_on_lease_like_ts() {

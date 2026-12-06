@@ -1,4 +1,4 @@
-//! `harkroom-operator-rs agent <list|add|remove> --base-url <url> …` — 화면 없는 기기(리눅스 서버 등)에서 이 오퍼레이터가
+//! `harkroom-operator agent <list|add|remove> --base-url <url> …` — 화면 없는 기기(리눅스 서버 등)에서 이 오퍼레이터가
 //! 돌릴 수 있는 에이전트 목록(`operator.json` 의 `agents`)을 터미널로 다룬다.
 //!
 //! 배정은 양쪽 동의다 — 서버의 배정과 이 기기의 로컬 목록. 앱이 있는 기기는 앱이 목록을 채우지만, 앱이 없으면 채울 길이
@@ -16,7 +16,7 @@ use harkroom_roots::community_root_key;
 use serde_json::{Map, Value, json};
 use std::io::Write;
 
-pub const USAGE: &str = "사용법:\n  harkroom-operator-rs agent list --base-url <url> [--json]\n  harkroom-operator-rs agent add <agent-id> --base-url <url> [--working-dir <절대 경로>] [--claude-pool <풀>]\n  harkroom-operator-rs agent remove <agent-id> --base-url <url>\n  공통: [--home <dir>] [--app-data <dir>]\n  <agent-id> 는 에이전트의 uuid 다(이름이 아니다) — 앱의 에이전트 상세에서 본다.";
+pub const USAGE: &str = "사용법:\n  harkroom-operator agent list --base-url <url> [--json]\n  harkroom-operator agent add <agent-id> --base-url <url> [--working-dir <절대 경로>] [--claude-pool <풀>]\n  harkroom-operator agent remove <agent-id> --base-url <url>\n  공통: [--home <dir>] [--app-data <dir>]\n  <agent-id> 는 에이전트의 uuid 다(이름이 아니다) — 앱의 에이전트 상세에서 본다.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {

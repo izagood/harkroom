@@ -91,6 +91,32 @@ fn lane_turn_builds_from_allow_list() {
 }
 
 #[test]
+fn claude_lane_takes_custom_line_env_but_not_the_scrub_switch_or_other_harnesses() {
+    let lane = BTreeMap::from([
+        (
+            "ANTHROPIC_BASE_URL".to_owned(),
+            "https://gw.example.com".to_owned(),
+        ),
+        ("ANTHROPIC_AUTH_TOKEN".to_owned(), "k".to_owned()),
+        ("ANTHROPIC_MODEL".to_owned(), "vendor/m".to_owned()),
+        ("MAX_THINKING_TOKENS".to_owned(), "16000".to_owned()),
+    ]);
+    let mut i = ChildEnvInput::new(ClaudeCode);
+    i.provider_env = Some(&lane);
+    let env = child_env(&i, &BTreeMap::new(), Path::new(HOME)).unwrap();
+    assert_eq!(env["ANTHROPIC_MODEL"], "vendor/m");
+    assert_eq!(env["MAX_THINKING_TOKENS"], "16000");
+    assert_eq!(env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], "1");
+    // 금지 이름은 claude-code 에서도 안 된다.
+    let bad = BTreeMap::from([(
+        "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB".to_owned(),
+        "0".to_owned(),
+    )]);
+    i.provider_env = Some(&bad);
+    assert!(child_env(&i, &BTreeMap::new(), Path::new(HOME)).is_err());
+}
+
+#[test]
 fn lane_rejects_unknown_key_and_names_only_the_key() {
     let lane = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "sk-secret".to_owned())]);
     let mut i = ChildEnvInput::new(ClaudeCode);

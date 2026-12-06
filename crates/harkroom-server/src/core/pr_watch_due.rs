@@ -1,8 +1,7 @@
 //! S5.4 — `GET /agent/pr-watches/due`(TS `mergeRoutes.ts` → `dueWatches`). 오퍼레이터를 거친 에이전트가 구독한, 폴링할 때가 된 열린
 //! 감시 `{ watches: [{ id, repo, number, head, until }] }`.
 //!
-//! - 위임 v2 스위치(`HARKROOM_DELEGATION_V2`)가 꺼져 있으면 빈 목록. TS 처럼 부를 때마다 읽는다. 값이 **없는** 채로 뜬 서버는
-//!   이 라우트를 붙이지 않는다(`main.rs`) — 앞단에 변수가 빠져 두 서버가 다르게 구는 일을 막는다(`msg_post::delegation_v2`).
+//! - 위임 v2 는 언제나 켬이다(옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다).
 //! - 고르기 전에 만료된 감시를 닫는다(TS `expireWatches`). 그래서 **쓰기 풀**이 필요하다 — [`PR_WATCH_DUE_PRIVILEGES`] 가 다 있어야
 //!   켠다(fail-closed). 새 운영 GRANT: `grant update (state, ended_at) on pr_watch`.
 //! - TS 의 `now`(JS `new Date()`)는 DB `now()` 로 본다. 403 에는 `cache-control` 이 없고 200 에만 `no-store`.
@@ -47,9 +46,9 @@ fn view((id, repo, number, head, until): &Row) -> String {
     )
 }
 
+/// 위임 v2 는 언제나 켬(옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다).
 fn v2_on() -> bool {
-    crate::core::msg_post::delegation_v2(crate::env_once::get(&crate::env_once::DELEGATION_V2))
-        .unwrap_or(false)
+    true
 }
 
 pub async fn due(

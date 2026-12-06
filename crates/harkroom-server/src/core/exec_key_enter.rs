@@ -4,6 +4,8 @@
 //! - 누가: **그 에이전트의 주인인 사람**만. 에이전트 계정·오퍼레이터 토큰은 거절이고, 주인이 아닌 것과 에이전트가 없는 것을
 //!   가르지 않는다(둘 다 `Forbidden`). 관리자여도 남의 에이전트에는 못 넣는다 — 비밀 주인 = 에이전트 주인이어야 값이 꺼내진다.
 //! - 주소: 서버가 가진 공급자 표([`PROVIDERS`])에서만 고른다. 직접 주소(`baseUrl`)는 관리자이면서 주인인 사람만.
+//! - 커스텀(직접 주소) 줄만 `model`·`env`(추가 설정 env `{이름: 값}`)를 함께 받는다 — 규칙은 `harkroom_proto::exec_key_env`.
+//!   공급자 표 줄은 하네스 공식 경로 그대로라 둘 다 받지 않는다.
 //! - 값: 답·감사·오류·로그 어디에도 싣지 않는다. 끝 글자도 저장하지 않는다(이름에도 넣지 않는다).
 //! - 부여는 모든 채널·기기 안 고름(= 도는 기기 중 내 기기 전부, `secret_device::unbound_ok`).
 //! - 기존 턴 길(자격 고르기·값 꺼내기 사슬)은 고치지 않는다 — 이 길이 세우는 줄은 옛 키 줄과 같은 모양이다.
@@ -100,6 +102,10 @@ pub struct KeyInput {
     pub label: String,
     pub base_url: String,
     pub harnesses: Vec<String>,
+    /// 커스텀 줄의 모델 이름.
+    pub model: Option<String>,
+    /// 커스텀 줄의 추가 env(이름 순).
+    pub env: Vec<(String, String)>,
 }
 
 /// `{ provider | baseUrl, value, harness }` 를 푼다. `harness` 는 그 에이전트의 하네스다(서버가 읽어 준다) —
@@ -111,9 +117,12 @@ pub fn parse(
     harness: &str,
 ) -> Result<KeyInput, ComboError> {
     let o = body.as_object().ok_or(ComboError::Invalid("body"))?;
-    if o.keys()
-        .any(|k| !matches!(k.as_str(), "provider" | "baseUrl" | "value"))
-    {
+    if o.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "provider" | "baseUrl" | "value" | "model" | "env"
+        )
+    }) {
         return Err(ComboError::Invalid("body"));
     }
     if !super::exec_credential::KEY_HARNESSES.contains(&harness) {
@@ -121,6 +130,9 @@ pub fn parse(
     }
     match (o.get("provider"), o.get("baseUrl")) {
         (Some(Value::String(id)), None) => {
+            if o.contains_key("model") || o.contains_key("env") {
+                return Err(ComboError::Invalid("provider"));
+            }
             let p = provider(id).ok_or(ComboError::Invalid("provider"))?;
             if !p.harnesses.contains(&harness) {
                 return Err(ComboError::Invalid("provider"));
@@ -130,6 +142,8 @@ pub fn parse(
                 label: p.label.to_owned(),
                 base_url: p.base_url.to_owned(),
                 harnesses: vec![harness.to_owned()],
+                model: None,
+                env: Vec::new(),
             })
         }
         (None, Some(Value::String(raw))) => {
@@ -137,16 +151,50 @@ pub fn parse(
                 return Err(ComboError::Forbidden);
             }
             let base_url = base_url_ok(raw).ok_or(ComboError::Invalid("baseUrl"))?;
+            let model = match o.get("model") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(m)) if m.trim().is_empty() => None,
+                Some(Value::String(m)) if harkroom_proto::exec_key_env::model_ok(m.trim()) => {
+                    Some(m.trim().to_owned())
+                }
+                Some(_) => return Err(ComboError::Invalid("model")),
+            };
+            let env = match o.get("env") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(v) => {
+                    harkroom_proto::exec_key_env::parse_env(v).ok_or(ComboError::Invalid("env"))?
+                }
+            };
             Ok(KeyInput {
                 provider: None,
-                label: "custom".to_owned(),
+                label: host_label(&base_url),
                 base_url,
                 harnesses: vec![harness.to_owned()],
+                model,
+                env,
             })
         }
         _ => Err(ComboError::Invalid("provider")),
     }
 }
+
+/// 커스텀 줄 이름에 넣을 주소의 호스트 — 줄 이름(64자) 안에 들게 40자에서 자른다. 호스트를 못 읽으면 `custom`.
+pub fn host_label(base_url: &str) -> String {
+    let host = base_url
+        .strip_prefix("https://")
+        .and_then(|r| r.split(['/', ':']).next())
+        .filter(|h| !h.is_empty());
+    match host {
+        Some(h) => h.chars().take(40).collect(),
+        None => "custom".to_owned(),
+    }
+}
+
+/// 커스텀 키 연결 넣기 — `exec_combo::KEY_LINK_INSERT_SQL` 에 모델·추가 env 두 칸을 더한 것. `$5` 모델(null 가능) · `$6` env(jsonb 객체).
+pub const KEY_LINK_INSERT_EXTRA_SQL: &str = "insert into exec_key_link (name, base_url, secret_id, secret_name, created_by, model, env) \
+     select $2, $3, s.id, s.name, $1::uuid, $5, $6::jsonb \
+       from secret s where s.id = $4::uuid and s.owner_account_id = $1::uuid \
+     returning id::text";
 
 /// 키 값 — 앞뒤 공백을 뗀 한 줄. 비었거나 [`KEY_MAX_BYTES`] 를 넘거나 공백·제어 문자가 섞였으면 `None`.
 /// 오류에는 값을 싣지 않는다.
@@ -310,11 +358,20 @@ pub async fn enter(
         .bind(actor)
         .execute(&mut *tx)
         .await?;
-    let link_id = sqlx::query_scalar::<_, String>(super::exec_combo::KEY_LINK_INSERT_SQL)
+    let env_json = serde_json::Value::Object(
+        input
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+            .collect(),
+    );
+    let link_id = sqlx::query_scalar::<_, String>(KEY_LINK_INSERT_EXTRA_SQL)
         .bind(actor)
         .bind(&link_name)
         .bind(&input.base_url)
         .bind(s.secret_id)
+        .bind(input.model.as_deref())
+        .bind(env_json.to_string())
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(ComboError::Forbidden)?;
@@ -583,6 +640,8 @@ mod tests {
         ));
         let ok = parse(&body, &account("human", "admin"), &via(), "codex").unwrap();
         assert_eq!(ok.provider, None);
+        assert_eq!(ok.label, "gw.example.com");
+        assert_eq!((ok.model.clone(), ok.env.len()), (None, 0));
         assert!(matches!(
             parse(
                 &json!({"baseUrl": "http://gw.example.com", "value": "k"}),
@@ -600,6 +659,64 @@ mod tests {
         ] {
             assert!(parse(&b, &account("human", "admin"), &via(), "codex").is_err());
         }
+    }
+
+    #[test]
+    fn custom_lines_take_a_model_and_allowed_env_only() {
+        let admin = account("human", "admin");
+        let ok = parse(
+            &json!({"baseUrl": "https://gw.example.com", "value": "k", "model": " vendor/m-1 ",
+                    "env": {"MAX_THINKING_TOKENS": "16000", "CLAUDE_CODE_AUTO_MODE_SERVER": "0"}}),
+            &admin,
+            &via(),
+            "claude-code",
+        )
+        .unwrap();
+        assert_eq!(ok.model.as_deref(), Some("vendor/m-1"));
+        assert_eq!(ok.env.len(), 2);
+        for (b, code) in [
+            (
+                json!({"baseUrl": "https://gw.example.com", "value": "k", "env": {"PATH": "/x"}}),
+                "env",
+            ),
+            (
+                json!({"baseUrl": "https://gw.example.com", "value": "k", "env": {"ANTHROPIC_AUTH_TOKEN": "x"}}),
+                "env",
+            ),
+            (
+                json!({"baseUrl": "https://gw.example.com", "value": "k", "model": "a b"}),
+                "model",
+            ),
+            (
+                json!({"baseUrl": "https://gw.example.com", "value": "k", "model": 3}),
+                "model",
+            ),
+            // 공급자 표 줄은 하네스 공식 경로 그대로 — 모델·env 를 받지 않는다.
+            (
+                json!({"provider": "anthropic", "value": "k", "model": "m"}),
+                "provider",
+            ),
+            (
+                json!({"provider": "anthropic", "value": "k", "env": {}}),
+                "provider",
+            ),
+        ] {
+            assert!(
+                matches!(parse(&b, &admin, &via(), "claude-code"), Err(ComboError::Invalid(c)) if c == code),
+                "{b}"
+            );
+        }
+    }
+
+    #[test]
+    fn host_label_fits_the_line_name() {
+        assert_eq!(host_label("https://gw.example.com/v1"), "gw.example.com");
+        assert_eq!(host_label("https://gw.example.com:8443"), "gw.example.com");
+        let (_, _, line) = names(
+            "0a1b2c3d-0000-4000-8000-000000000001",
+            &host_label(&format!("https://{}.example.com", "a".repeat(80))),
+        );
+        assert!(line.chars().count() <= 64);
     }
 
     #[test]

@@ -72,7 +72,7 @@ pub const SERVED: &[&str] = &[
 ];
 
 /// TS 가 조건부로 싣는 도구 — `/mcp/admit` 이 `registered: true` 라고 답했을 때만 Rust 가 답한다([`super::route::serve`]).
-/// `delegation.close` 는 TS env `HARKROOM_DELEGATION_V2` 가 켜졌을 때만 실린다. 앞단은 그 env 를 읽지 않는다.
+/// `delegation.close` 는 위임 v2 가 언제나 켬이라 늘 실린다(옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다).
 pub const NEEDS_REGISTERED: &[&str] = &["delegation.close"];
 
 /// `delegation.close` 의 쓰기 권한(표, 권한) — 고치는 칸(UPDATE)과, update 의 where·set 식·returning 이 읽는 칸(SELECT)만(security W6).
@@ -196,9 +196,6 @@ pub struct McpWrites {
     /// 릴레이 줄이 `McpWrites` 뒤에 서므로 그때 채운다. 비어 있으면 입장 확인은 TS `/mcp/admit` 이 한다(그쪽이 mark 한다).
     pub presence:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<crate::core::relay_live::PresenceMark>>>,
-    /// P2 — 입장 확인 답의 조건부 칸(TS `toolRegisteredNow`·`backgroundEnabled`)을 Rust env 로 정한다. env 가 없으면 `None` 이고 그 도구는
-    /// TS `/mcp/admit` 에 묻는다(앞단과 TS 의 env 가 갈릴 수 있으니 값이 있을 때만 믿는다).
-    pub switches: super::route::AdmitSwitches,
 }
 
 /// JS `Number.MAX_SAFE_INTEGER` — 이 밖의 수는 TS 에서 값이 뭉개진다. Rust 는 같은 결과를 낼 수 없으니 TS 로 넘긴다.
@@ -272,16 +269,7 @@ pub async fn answer(
             .duration_since(std::time::UNIX_EPOCH)
             .ok()?
             .as_millis() as i64;
-        return Some(
-            super::bg_claim::claim(
-                read,
-                write,
-                &me.id,
-                now_ms,
-                writes.switches.background == Some(true),
-            )
-            .await,
-        );
+        return Some(super::bg_claim::claim(read, write, &me.id, now_ms, true).await);
     }
     if tool == "message.askBundle" {
         let Some(write) = writes.bundle.as_ref() else {

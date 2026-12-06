@@ -7,12 +7,51 @@
  *   넣었거나 실패하면 칸을 비운다 — 값을 화면·상태에 오래 두지 않는다. 오류 문구에 값을 싣지 않는다.
  * - 공급자 표는 서버의 `PROVIDERS`(exec_key_enter.rs)와 같아야 한다 — 서버에 목록 길이 없어 여기에 옮겨 적었다.
  *   모르는 공급자를 보내면 서버가 400 으로 거절한다.
+ * - 커스텀(직접 주소): 공식 공급자 옆에 「커스텀」을 둔다 — 주소(https)·모델·추가 설정 env(`이름=값` 한 줄씩). 지금은
+ *   claude-code 만 턴에 모델·env 까지 붙인다(다른 하네스는 서버가 받기만 한다). env 이름 규칙은 서버·러너가 정본
+ *   (`harkroom-proto::exec_key_env`)이고, 여기서는 꼴(`이름=값`)만 본다. 비밀은 env 칸이 아니라 키 칸으로.
  */
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { getController } from '../../state/controller';
 import { ApiError } from '../../lib/api';
 import { useT } from '../../i18n/useT';
 import type { Translate } from '../../i18n';
+import type { ExecKeyCustom } from '../../lib/api';
+
+/** 커스텀 줄을 열 수 있는 하네스 — 턴에 모델·추가 env 를 실제로 붙이는 하네스만. */
+export const CUSTOM_KEY_HARNESSES: readonly string[] = ['claude-code'];
+
+/**
+ * `이름=값` 한 줄씩 → env. 빈 줄·`#` 줄은 건너뛴다. 꼴이 어긋난 첫 줄 번호(1부터)를 돌려준다 — 값은 싣지 않는다.
+ * 이름이 허용 목록에 드는지는 서버가 본다.
+ */
+export function parseEnvLines(text: string): { env: Record<string, string> } | { badLine: number } {
+  const env: Record<string, string> = {};
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!.trim();
+    if (line === '' || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    const name = eq > 0 ? line.slice(0, eq).trim() : '';
+    if (!/^[A-Z][A-Z0-9_]{0,63}$/.test(name)) return { badLine: i + 1 };
+    let value = line.slice(eq + 1).trim();
+    if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
+      value = value.slice(1, -1);
+    }
+    env[name] = value;
+  }
+  return { env };
+}
+
+/** 주소 꼴 — https 만. 나머지 규칙(사용자 정보·질의 없음 등)은 서버가 본다. */
+export function customUrlOk(raw: string): boolean {
+  try {
+    const u = new URL(raw.trim());
+    return u.protocol === 'https:' && u.hostname !== '';
+  } catch {
+    return false;
+  }
+}
 
 export interface ExecKeyProvider { id: 'anthropic' | 'openai'; harnesses: readonly string[] }
 export const EXEC_KEY_PROVIDERS: readonly ExecKeyProvider[] = [
@@ -52,6 +91,9 @@ export function keyFailReason(err: unknown, t: Translate): string {
 const field = 'w-full min-w-0 rounded-row border border-border-strong bg-field px-2.5 py-1.5 text-body';
 const primary = 'rounded-row bg-accent px-3 py-1 text-meta font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50';
 const secondary = 'rounded-row border border-border-strong px-3 py-1 text-meta';
+/** 고르기 단추(눌린 것·안 눌린 것) — 실행 단추(primary)와 모양을 가른다. 설정의 다른 고르기(MessageSettings)와 같은 꼴이다. */
+const choiceOn = 'rounded-row border border-accent bg-accent-surface px-3 py-1 text-meta font-medium text-accent disabled:opacity-50';
+const choiceOff = 'rounded-row border border-border px-3 py-1 text-meta text-fg hover:bg-surface disabled:opacity-50';
 
 /**
  * 칸이 열리면 첫 입력(공급자 고르개가 있으면 그것, 없으면 키 칸)에 포커스를 주고 칸을 화면 안으로 들인다.
@@ -108,32 +150,49 @@ function KeyInput({ id, value, onChange, disabled, describedBy }: {
  * 키 넣기(K1). `lineNumber` = 넣으면 설 줄 번호(목록 끝). `unset` 이면 서버가 「기기 로그인」을 1번에 같이 넣는다(K1b).
  * `onDone(true, id)` = 넣음(부모가 목록을 다시 읽고 완료 줄을 세운다, `id` = 새 줄). `again` 은 `useOpenFocus` 에 넘긴다.
  */
-export function AddExecKeyForm({ agentId, harness, lineNumber, unset, again = 0, onDone }: {
-  agentId: string; harness: string; lineNumber: number; unset: boolean; again?: number; onDone: (made: boolean, id?: string) => void;
+export function AddExecKeyForm({ agentId, harness, lineNumber, unset, again = 0, canCustomAddress = false, onDone }: {
+  agentId: string; harness: string; lineNumber: number; unset: boolean; again?: number;
+  /** 직접 주소를 넣을 수 있는가(지금은 관리자) — 아니면 [커스텀]을 막고 까닭을 미리 보인다. 다 채운 뒤 403 으로 막히지 않게. */
+  canCustomAddress?: boolean;
+  onDone: (made: boolean, id?: string) => void;
 }) {
   const t = useT();
   const providers = providersFor(harness);
   const formRef = useOpenFocus(again);
   const [provider, setProvider] = useState<string>(providers[0]?.id ?? '');
+  const canCustom = CUSTOM_KEY_HARNESSES.includes(harness);
+  const [custom, setCustom] = useState(false);
+  const [baseUrl, setBaseUrl] = useState('');
+  const [model, setModel] = useState('');
+  const [envText, setEnvText] = useState('');
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const tail = keyTail(value);
-  const ready = provider !== '' && value.trim() !== '' && !busy;
+  const parsedEnv = custom ? parseEnvLines(envText) : { env: {} };
+  const envBad = 'badLine' in parsedEnv ? parsedEnv.badLine : null;
+  const urlBad = custom && baseUrl.trim() !== '' && !customUrlOk(baseUrl);
+  const ready = (custom ? customUrlOk(baseUrl) && envBad === null : provider !== '') && value.trim() !== '' && !busy;
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!ready) return;
     const sent = value.trim();
+    const target: string | ExecKeyCustom = custom && 'env' in parsedEnv
+      ? { baseUrl: baseUrl.trim(), model: model.trim() || undefined, env: parsedEnv.env }
+      : provider;
     setBusy(true);
     setFailed(null);
     // 보내는 순간 칸을 비운다 — 성공이든 실패든 값이 화면에 남지 않는다.
     setValue('');
     void (async () => {
       try {
-        const made = await getController().api.enterAgentExecKey(agentId, provider, sent);
+        const made = await getController().api.enterAgentExecKey(agentId, target, sent);
         onDone(true, typeof made?.id === 'string' ? made.id : undefined);
       } catch (err) {
-        setFailed(keyFailReason(err, t));
+        // 커스텀 줄의 400 은 키가 아니라 주소·모델·env 칸 탓일 수 있다. 403 은 관리자 제한이다.
+        setFailed(custom && err instanceof ApiError && (err.status === 400 || err.status === 403)
+          ? t(err.status === 400 ? 'execKey.custom.fail.invalid' : 'execKey.custom.fail.forbidden')
+          : keyFailReason(err, t));
         setBusy(false);
       }
     })();
@@ -145,6 +204,48 @@ export function AddExecKeyForm({ agentId, harness, lineNumber, unset, again = 0,
         <p data-testid="exec-key-no-provider" className="text-meta text-fg-muted">{t('execKey.noProvider', { harness })}</p>
       ) : (
         <>
+          {canCustom && (
+            <div>
+              <div className="flex gap-2" role="group" aria-label={t('execKey.custom.mode')}>
+                <button type="button" data-testid="exec-key-mode-official" aria-pressed={!custom} disabled={busy}
+                  className={!custom ? choiceOn : choiceOff} onClick={() => setCustom(false)}>{t('execKey.custom.official')}</button>
+                <button type="button" data-testid="exec-key-mode-custom" aria-pressed={custom} disabled={busy || !canCustomAddress}
+                  aria-describedby={canCustomAddress ? undefined : 'exec-key-custom-locked'}
+                  className={custom ? choiceOn : choiceOff} onClick={() => setCustom(true)}>{t('execKey.custom.custom')}</button>
+              </div>
+              {!canCustomAddress && (
+                <p id="exec-key-custom-locked" data-testid="exec-key-custom-locked" className="mt-1 text-meta text-fg-subtle">{t('execKey.custom.fail.forbidden')}</p>
+              )}
+            </div>
+          )}
+          {custom ? (
+            <div data-testid="exec-key-custom" className="space-y-3">
+              <div className="text-meta text-fg-muted">
+                <label htmlFor="exec-key-base-url">{t('execKey.custom.baseUrl')}</label>
+                <input id="exec-key-base-url" type="url" className={`mt-1 ${field}`} value={baseUrl} disabled={busy}
+                  placeholder="https://gateway.example.com" autoComplete="off" spellCheck={false}
+                  aria-invalid={urlBad} onChange={(e) => setBaseUrl(e.target.value)} />
+                <span className={`mt-1 block ${urlBad ? 'text-danger' : 'text-fg-subtle'}`}>
+                  {urlBad ? t('execKey.custom.baseUrlBad') : t('execKey.custom.baseUrlHint')}
+                </span>
+              </div>
+              <div className="text-meta text-fg-muted">
+                <label htmlFor="exec-key-model">{t('execKey.custom.model')}</label>
+                <input id="exec-key-model" className={`mt-1 ${field}`} value={model} disabled={busy}
+                  placeholder="vendor/model-name" autoComplete="off" spellCheck={false} onChange={(e) => setModel(e.target.value)} />
+                <span className="mt-1 block text-fg-subtle">{t('execKey.custom.modelHint')}</span>
+              </div>
+              <div className="text-meta text-fg-muted">
+                <label htmlFor="exec-key-env">{t('execKey.custom.env')}</label>
+                <textarea id="exec-key-env" rows={4} className={`mt-1 font-mono ${field}`} value={envText} disabled={busy}
+                  placeholder={t('execKey.custom.envPlaceholder')} spellCheck={false}
+                  aria-invalid={envBad !== null} onChange={(e) => setEnvText(e.target.value)} />
+                <span data-testid="exec-key-env-hint" className={`mt-1 block ${envBad !== null ? 'text-danger' : 'text-fg-subtle'}`}>
+                  {envBad !== null ? t('execKey.custom.envBad', { n: String(envBad) }) : t('execKey.custom.envHint')}
+                </span>
+              </div>
+            </div>
+          ) : (
           <div className="text-meta text-fg-muted">
             {/* 공급자가 하나면 고를 것이 없다 — label 이 입력 아닌 글자를 가리키면 스크린리더가 빈 연결을 읽는다. */}
             {providers.length === 1
@@ -158,7 +259,9 @@ export function AddExecKeyForm({ agentId, harness, lineNumber, unset, again = 0,
                 </select>
               )}
             <span className="mt-1 block text-fg-subtle">{t('execKey.providerHint', { harness })}</span>
+            {canCustom && <span data-testid="exec-key-official-hint" className="mt-1 block text-fg-subtle">{t('execKey.custom.officialHint')}</span>}
           </div>
+          )}
           <div className="text-meta text-fg-muted">
             <label htmlFor="exec-key-value">{t('execKey.key')}</label>
             <KeyInput id="exec-key-value" value={value} onChange={setValue} disabled={busy} describedBy="exec-key-masked" />

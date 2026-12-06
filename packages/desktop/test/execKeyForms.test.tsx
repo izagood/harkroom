@@ -4,7 +4,7 @@ import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/re
 import { usePrefsStore } from '../src/state/prefsStore';
 import { Controller, setController } from '../src/state/controller';
 import { AgentExecCredentials } from '../src/components/settings/AgentExecCredentials';
-import { AddExecKeyForm, keyTail, providersFor } from '../src/components/settings/ExecKeyForms';
+import { AddExecKeyForm, keyTail, providersFor, parseEnvLines, customUrlOk } from '../src/components/settings/ExecKeyForms';
 import { ApiError, type ExecCredentialRow, type SecretView } from '../src/lib/api';
 import { fakeApi } from './helpers/fakeApi';
 
@@ -20,7 +20,7 @@ const secret = (id: string, name: string, execEntered: boolean): SecretView => (
 });
 const KEY = 'sk-test-0000000000000000a1f3';
 
-function setup(over: Record<string, unknown> = {}, allowed: ExecCredentialRow[] = [LOCAL, ENTERED, LEGACY], harness = 'claude-code') {
+function setup(over: Record<string, unknown> = {}, allowed: ExecCredentialRow[] = [LOCAL, ENTERED, LEGACY], harness = 'claude-code', admin = true) {
   const api = fakeApi({
     execCredentials: vi.fn(async () => allowed),
     agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: allowed })),
@@ -29,7 +29,8 @@ function setup(over: Record<string, unknown> = {}, allowed: ExecCredentialRow[] 
     ...over,
   } as never);
   setController(new Controller(api));
-  render(<AgentExecCredentials agentId="a1" harness={harness} canEdit />);
+  const devices = { assignedOperatorId: null, operators: null, isAdmin: admin, myId: undefined };
+  render(<AgentExecCredentials agentId="a1" harness={harness} canEdit devices={devices} />);
   return api;
 }
 
@@ -274,5 +275,74 @@ describe('키 줄 빼기 확인(K6)', () => {
     fireEvent.click(await screen.findByTestId(`exec-credential-remove-${LOCAL.id}`));
     await waitFor(() => expect(api.disallowAgentExecCredential).toHaveBeenCalledWith('a1', LOCAL.id));
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
+describe('커스텀 키(직접 주소·모델·추가 env)', () => {
+  it('이름=값 줄을 env 로 읽고, 꼴이 어긋난 첫 줄 번호만 돌려준다', () => {
+    expect(parseEnvLines('MAX_THINKING_TOKENS=16000\n\n# note\nCLAUDE_CODE_AUTO_MODE_SERVER="0"')).toEqual({
+      env: { MAX_THINKING_TOKENS: '16000', CLAUDE_CODE_AUTO_MODE_SERVER: '0' },
+    });
+    expect(parseEnvLines('MAX_THINKING_TOKENS=1\nnope')).toEqual({ badLine: 2 });
+    expect(parseEnvLines('lower=1')).toEqual({ badLine: 1 });
+    expect(parseEnvLines('=1')).toEqual({ badLine: 1 });
+    expect(customUrlOk('https://gateway.example.com')).toBe(true);
+    expect(customUrlOk('http://gateway.example.com')).toBe(false);
+    expect(customUrlOk('nope')).toBe(false);
+  });
+
+  it('claude-code 는 「커스텀」으로 주소·모델·추가 env 를 함께 넣는다', async () => {
+    const api = setup();
+    fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+    expect(screen.getByTestId('exec-key-official-hint')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('exec-key-mode-custom'));
+    expect(screen.getByTestId('exec-key-custom')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('주소'), { target: { value: 'https://gateway.example.com' } });
+    fireEvent.change(screen.getByLabelText('모델 (선택)'), { target: { value: ' vendor/m-1 ' } });
+    fireEvent.change(screen.getByLabelText('추가 설정 (선택)'), { target: { value: 'MAX_THINKING_TOKENS=16000\nbad line' } });
+    fireEvent.change(screen.getByLabelText('키'), { target: { value: KEY } });
+    expect(screen.getByTestId('exec-key-env-hint').textContent).toContain('2번째 줄');
+    expect((screen.getByText('넣기') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('추가 설정 (선택)'), { target: { value: 'MAX_THINKING_TOKENS=16000' } });
+    fireEvent.click(screen.getByText('넣기'));
+    await waitFor(() => expect(api.enterAgentExecKey).toHaveBeenCalledWith('a1', {
+      baseUrl: 'https://gateway.example.com', model: 'vendor/m-1', env: { MAX_THINKING_TOKENS: '16000' },
+    }, KEY));
+  });
+
+  it('커스텀 거절(403)은 관리자 제한으로 말한다', async () => {
+    setup({ enterAgentExecKey: vi.fn(async () => { throw new ApiError(403, 'forbidden', 'forbidden'); }) });
+    fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+    fireEvent.click(screen.getByTestId('exec-key-mode-custom'));
+    fireEvent.change(screen.getByLabelText('주소'), { target: { value: 'https://gateway.example.com' } });
+    fireEvent.change(screen.getByLabelText('키'), { target: { value: KEY } });
+    fireEvent.click(screen.getByText('넣기'));
+    expect((await screen.findByTestId('exec-key-failed')).textContent).toContain('관리자만');
+  });
+
+  it('관리자가 아니면 [커스텀]을 막고 까닭을 미리 보인다 — 다 채운 뒤 403 으로 막히지 않게(designer #2941)', async () => {
+    setup({}, undefined, 'claude-code', false);
+    fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+    const btn = screen.getByTestId('exec-key-mode-custom') as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    expect(screen.getByTestId('exec-key-custom-locked').textContent).toContain('관리자만');
+    fireEvent.click(btn);
+    expect(screen.queryByTestId('exec-key-custom')).toBeNull();
+  });
+
+  it('고르기 단추는 실행 단추(넣기)와 모양이 다르다 — 눌린 쪽은 aria-pressed 와 테두리 강조', async () => {
+    setup();
+    fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+    const on = screen.getByTestId('exec-key-mode-official');
+    expect(on.getAttribute('aria-pressed')).toBe('true');
+    expect(on.className).toContain('bg-accent-surface');
+    expect(on.className).not.toContain(' bg-accent ');
+    expect(screen.queryByTestId('exec-key-custom-locked')).toBeNull();
+  });
+
+  it('codex 처럼 아직 턴에 붙이지 않는 하네스에는 「커스텀」이 없다', async () => {
+    setup({}, [LOCAL], 'codex');
+    fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+    expect(screen.queryByTestId('exec-key-mode-custom')).toBeNull();
   });
 });

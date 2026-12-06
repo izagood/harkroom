@@ -1,7 +1,7 @@
 //! I2d 턴 ↔ 작업 잇기 — 턴 임대가 서는 자리와 턴 끝 판정 자리에서 두 가지를 한다.
 //!
 //! 1. **잡은 줄에 턴 적기**(기록): 러너가 임대를 받으며 넘긴 `(작업, 횟수)` 의 `work_claim.turn_id` 에 그 임대 id 를 적는다
-//!    ([`super::work_claim::note_lease_with`]). 잡기 스위치(`HARKROOM_WORK_CLAIM`)가 켜져 있을 때만.
+//!    ([`super::work_claim::note_lease_with`]). 잡기 권한이 있을 때만.
 //! 2. **뿌리 작업의 `running`·`waiting`**(스위치 `HARKROOM_WORK_RUN`, `on`·`1`·`true` 만 켬, 기본 꺼짐):
 //!    - 임대가 서면 그 턴이 맡은 뿌리 작업을 `open`·`waiting` → `running` 으로([`START_SQL`]).
 //!    - 턴 끝 판정이 그 뿌리를 **닫지 않았으면** `running` → `waiting` 으로([`WAIT_SQL`]) — 그 스레드에서 그 에이전트의 다른 턴이

@@ -99,7 +99,7 @@ describe('에이전트 배정', () => {
     expect(alert.textContent).toContain('로컬 설정에 이 에이전트가 없어 거절했다');
     // 명령은 문장에 섞지 않는다 — 따로 선 칸에 한 덩어리로 있어야 그대로 복사된다.
     expect(alert.textContent).not.toContain('--base-url');
-    const command = `harkroom-operator-rs agent add ${AGENT_ID} --base-url https://chat.example.com`;
+    const command = `harkroom-operator agent add ${AGENT_ID} --base-url https://chat.example.com`;
     const box = screen.getByTestId('error-command');
     expect(box.querySelector('code')?.textContent).toBe(command);
     fireEvent.click(within(box).getByRole('button', { name: '복사' }));

@@ -1,4 +1,4 @@
-//! `harkroom-operator-rs mcp-bridge` — 하네스와 오퍼레이터 사이의 stdio 파이프(TS `mcpBridge.ts` 이식, s21b-2b).
+//! `harkroom-operator mcp-bridge` — 하네스와 오퍼레이터 사이의 stdio 파이프(TS `mcpBridge.ts` 이식, s21b-2b).
 //!
 //! stdin 의 JSON-RPC 한 줄 → 오퍼레이터 소켓에 `mcp.request{id, payload}` · 소켓의 `mcp.response` → 그 안의
 //! 메시지들을 stdout 에 한 줄씩 · `mcp.error` → 그 요청의 JSON-RPC 오류 한 줄. **해석하지 않는다** — JSON 인지만 본다.

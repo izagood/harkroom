@@ -135,7 +135,6 @@ async fn a_quota_failure_waits_instead_of_closing() {
     };
     // 스위치는 처음 읽힐 때 한 번만 읽힌다 — 이 바이너리의 시험은 이것 하나다.
     unsafe {
-        std::env::set_var("HARKROOM_DELEGATION_V2", "on");
         std::env::set_var("HARKROOM_QUOTA_WAIT", "on");
     }
     let pool = PgPool::connect(&url).await.unwrap();

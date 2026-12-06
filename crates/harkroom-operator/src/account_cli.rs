@@ -1,4 +1,4 @@
-//! `harkroom-operator-rs account <list|login|remove> --base-url <url> …` — 화면 없는 기기(리눅스 서버 등)에서 claude 계정을
+//! `harkroom-operator account <list|login|remove> --base-url <url> …` — 화면 없는 기기(리눅스 서버 등)에서 claude 계정을
 //! 터미널로 다룬다(L1a-2). **도는 오퍼레이터의 앱 소켓**에 앱과 같은 요청을 보낸다 — 계정 풀을 직접 건드리지 않는다.
 //!
 //! - `list`: `claudeAccountsList` 를 표로(또는 `--json` 그대로).
@@ -23,7 +23,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-pub const USAGE: &str = "사용법:\n  harkroom-operator-rs account list --base-url <url> [--json]\n  harkroom-operator-rs account login <pool> <account> --base-url <url> [--reauth]\n  harkroom-operator-rs account remove <pool> <account> --base-url <url> [--yes]\n  공통: [--home <dir>] [--app-data <dir>]";
+pub const USAGE: &str = "사용법:\n  harkroom-operator account list --base-url <url> [--json]\n  harkroom-operator account login <pool> <account> --base-url <url> [--reauth]\n  harkroom-operator account remove <pool> <account> --base-url <url> [--yes]\n  공통: [--home <dir>] [--app-data <dir>]";
 
 /// 토큰 파일 상한 — 토큰은 hex 64자다.
 const MAX_TOKEN_BYTES: u64 = 4096;
@@ -246,7 +246,7 @@ pub struct Conn {
 
 /// 앱이 오퍼레이터를 띄우는 기기(macOS)의 안내.
 #[cfg(not(target_os = "linux"))]
-pub const NOT_RUNNING: &str = "이 커뮤니티의 오퍼레이터가 떠 있지 않다 — 앱을 열거나 `harkroom-operator-rs serve --base-url <url>` 을 먼저 띄운다";
+pub const NOT_RUNNING: &str = "이 커뮤니티의 오퍼레이터가 떠 있지 않다 — 앱을 열거나 `harkroom-operator serve --base-url <url>` 을 먼저 띄운다";
 /// Linux 는 앱이 없다 — 설치기가 깐 유닛(키는 `register` 가 찍은 설정 경로의 `c/<8자>`)이나 `serve` 로 띄운다.
 #[cfg(target_os = "linux")]
 pub const NOT_RUNNING: &str = "이 커뮤니티의 오퍼레이터가 떠 있지 않다 — `systemctl --user start harkroom-operator@<키>` 로 띄우거나 `harkroom-operator serve --base-url <url>` 을 먼저 띄운다";

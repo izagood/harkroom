@@ -1769,6 +1769,21 @@ export const ko = {
   'execKey.add.done': "API 키를 넣었다 — 비밀로 저장해 이 에이전트에게 주었다",
   'execKey.add.failed': "넣지 못했다 — 아무것도 바뀌지 않았다 ({reason}) — 키를 다시 붙여 넣는다",
   'execKey.cancel': "취소",
+  'execKey.custom.mode': "키 종류",
+  'execKey.custom.official': "공식 공급자",
+  'execKey.custom.custom': "커스텀(직접 주소)",
+  'execKey.custom.officialHint': "공식 공급자는 그 회사 주소로만 키를 보낸다. 게이트웨이·프록시 키는 「커스텀」으로 넣는다.",
+  'execKey.custom.baseUrl': "주소",
+  'execKey.custom.baseUrlHint': "https만 — 하네스가 공식 주소 대신 여기로 이 키를 보낸다.",
+  'execKey.custom.baseUrlBad': "https:// 주소를 넣는다.",
+  'execKey.custom.model': "모델 (선택)",
+  'execKey.custom.modelHint': "이 키로 도는 턴의 모델이다(하네스가 읽는 모델 env로 간다). 에이전트 기본 모델이 있으면 그쪽이 이긴다.",
+  'execKey.custom.env': "추가 설정 (선택)",
+  'execKey.custom.envHint': "한 줄에 이름=값 하나. 정해 둔 설정 이름만 받는다(예: ANTHROPIC_DEFAULT_HAIKU_MODEL, CLAUDE_CODE_AUTO_COMPACT_WINDOW, MAX_THINKING_TOKENS). 비밀은 여기가 아니라 키 칸에 넣는다.",
+  'execKey.custom.envPlaceholder': "MAX_THINKING_TOKENS=16000\nCLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+  'execKey.custom.envBad': "{n}번째 줄이 이름=값 꼴이 아니다.",
+  'execKey.custom.fail.invalid': "주소·모델·추가 설정 중 받지 않는 칸이 있다 — 허용된 설정 이름만, 비밀은 빼고",
+  'execKey.custom.fail.forbidden': "커스텀 주소는 에이전트 주인인 관리자만 넣을 수 있다",
   'execKey.fail.tooMany': "이 에이전트의 키 줄이 이미 상한이다",
   'execKey.fail.gateOff': "이 서버에서는 아직 키 넣기를 쓸 수 없다",
   'execKey.fail.rate': "잠시 뒤 다시 시도한다",
@@ -4325,7 +4340,7 @@ export const ko = {
   'agents.assignment.notCapable':
     '그 오퍼레이터의 로컬 설정에 이 에이전트가 없어 거절했다. 앱이 없는 기기라면 그 기기에서 먼저 등록(agent add)한 뒤 다시 배정한다.',
   // 명령은 번역하지 않는다 — 그대로 칠 글자다. 문장과 키를 나눈 것은 화면이 따로 코드 칸에 그리기 때문이다.
-  'agents.assignment.notCapableCmd': 'harkroom-operator-rs agent add {id} --base-url {baseUrl}',
+  'agents.assignment.notCapableCmd': 'harkroom-operator agent add {id} --base-url {baseUrl}',
   'agents.assignment.note':
     '배정하면 그 오퍼레이터가 러너를 띄운다. 다른 곳으로 옮기면 옛 러너는 진행 중인 턴을 마치고 물러난다. '
     + '오퍼레이터 쪽 설정에도 이 에이전트가 있어야 한다 — 양쪽이 동의해야 돈다.',

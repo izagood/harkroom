@@ -1,4 +1,4 @@
-//! `harkroom-operator-rs doctor [--json] [--base-url <url>] [--home <dir>] [--app-data <dir>]`
+//! `harkroom-operator doctor [--json] [--base-url <url>] [--home <dir>] [--app-data <dir>]`
 //! — 이 기기에서 오퍼레이터가 기대는 것들이 있는지 본다. **읽기만 한다**(파일·소켓·설정을 만들거나 고치지 않는다).
 //!
 //! 화면 없는 기기(리눅스 서버)에 오퍼레이터를 놓을 때, 배정을 받고 나서야 「러너가 안 뜬다」로 알게 되는 것들을
@@ -13,7 +13,7 @@
 //! | gh | 고정 자리 셋(`default_gh_path`) | 머지 래퍼·`pr.status` |
 //! | avcs | 로그인 PATH 의 `avcs` | 턴에 싣는 avcs MCP(없으면 그 MCP 만 뺀다) |
 //! | 하네스 | 설치·로그인(`detect_harnesses`) | 턴 실행 |
-//! | 러너 | 이 실행 파일 옆의 `harkroom-runner-rs` | 배정된 에이전트 띄우기 |
+//! | 러너 | 이 실행 파일 옆의 `harkroom-runner` | 배정된 에이전트 띄우기 |
 //! | 용량 | 메모리·디스크로 잰 동시 턴 상한 | `turn_slots` |
 //! | 뿌리 | (`--base-url` 을 줬을 때만) 그 커뮤니티의 뿌리·등록 여부 | `serve`·`register` |
 //!
@@ -334,7 +334,8 @@ pub struct DoctorArgs {
     pub app_data: Option<String>,
 }
 
-pub const USAGE: &str = "usage: harkroom-operator-rs doctor [--json] [--base-url <url>] [--home <dir>] [--app-data <dir>]";
+pub const USAGE: &str =
+    "usage: harkroom-operator doctor [--json] [--base-url <url>] [--home <dir>] [--app-data <dir>]";
 
 pub fn parse_doctor_args(argv: &[String]) -> Result<DoctorArgs, String> {
     let mut a = DoctorArgs::default();
@@ -395,7 +396,7 @@ fn gather(args: &DoctorArgs, env: &dyn Fn(&str) -> Option<String>, home: &str) -
             .and_then(|p| find_on_path(p, bin, &executable))
     };
     let runner = std::env::current_exe().ok().and_then(|exe| {
-        let p: PathBuf = exe.parent()?.join(RUST_RUNNER_NAME);
+        let p: PathBuf = crate::serve::runner_beside(exe.parent()?);
         let ok = executable(&p);
         Some((p.to_string_lossy().into_owned(), ok))
     });
@@ -515,7 +516,7 @@ mod tests {
                     logged_in: true,
                 },
             ],
-            runner: Some(("/opt/harkroom/harkroom-runner-rs".into(), true)),
+            runner: Some(("/opt/harkroom/harkroom-runner".into(), true)),
             capacity: "동시 턴 상한: 8".into(),
             memory_readable: true,
             root: None,
@@ -639,7 +640,7 @@ mod tests {
             }),
             ("하네스", |f| f.harnesses.clear()),
             ("러너", |f| {
-                f.runner = Some(("/x/harkroom-runner-rs".into(), false))
+                f.runner = Some(("/x/harkroom-runner".into(), false))
             }),
             ("러너", |f| f.runner = None),
         ];
