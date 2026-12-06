@@ -1355,6 +1355,57 @@ async fn main() {
             }
         }
     };
+    // env 정리 ⑤-a — 워크스페이스·에이전트 한도를 DB 에서 읽는다(DB → env → 기본). 읽기 칸 권한이 없으면 env 로 머문다.
+    // 첫 읽기는 라우터를 짜기 전에 끝낸다(검토 게이트 경고 줄 등이 DB 값을 본다). 그 뒤 1분마다 새로 읽는다.
+    let workspace_limits_on = {
+        use harkroom_server::core::workspace_limits as wl;
+        match write::missing_in(&state.pool, wl::WORKSPACE_LIMITS_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => {
+                if let Err(e) = wl::refresh(&state.pool).await {
+                    eprintln!(
+                        "front: workspace limits — first read failed ({}), env until the next read",
+                        e.as_database_error().map_or("io", |_| "db")
+                    );
+                }
+                wl::spawn_refresh(state.pool.clone());
+                eprintln!("front: workspace limits from db on");
+                true
+            }
+            Ok(m) => {
+                eprintln!(
+                    "front: workspace limits from db off — missing privileges {m:?} (env only)"
+                );
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: workspace limits from db off — privilege check failed ({}) (env only)",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                false
+            }
+        }
+    };
+    let workspace_limits_write = match (&state.write, workspace_limits_on) {
+        (Some(w), true) => {
+            use harkroom_server::core::workspace_limits as wl;
+            match write::missing_in(w, wl::WORKSPACE_LIMITS_WRITE_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: workspace limits write off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: workspace limits write off — privilege check failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     // `PUT /settings/projection` — 읽기 줄이 섰고 쓰기 풀에 그 칸 권한이 있을 때만(아니면 TS).
     let settings_projection_write = match (&state.write, settings_rest_on) {
         (Some(w), true) => {
@@ -4379,7 +4430,7 @@ async fn main() {
                     rv::GATES_ENV
                 );
             }
-            let r = rv::routes(w, gates, auth.clone(), state.cors.clone());
+            let r = rv::routes(w, auth.clone(), state.cors.clone());
             core_routes.router = core_routes.router.merge(r.router);
             core_routes.http.extend(r.http);
             core_routes.sockets.extend(r.sockets);
@@ -4918,6 +4969,21 @@ async fn main() {
             core_routes.router = core_routes.router.merge(sr.router);
             core_routes.http.extend(sr.http);
             core_routes.sockets.extend(sr.sockets);
+        }
+        // env 정리 ⑤-a — 한도 설정 읽기(+ 쓰기 권한이 있으면 저장) 줄. 읽기 칸 권한이 있을 때만.
+        if workspace_limits_on {
+            let wl = harkroom_server::core::workspace_limits::routes(
+                harkroom_server::core::workspace_limits::LimitsState {
+                    read: state.pool.clone(),
+                    write: workspace_limits_write.clone(),
+                    trust: state.trust.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(wl.router);
+            core_routes.http.extend(wl.http);
+            core_routes.sockets.extend(wl.sockets);
         }
         // S5.4 TP1 — 계획판 읽기 1줄. 권한이 있을 때만 — 아니면 TS 에 남는다(시작·관리자·자동 끄기·MCP 쓰기는 언제나 TS).
         if thread_plan_read_on {
@@ -7398,13 +7464,8 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     // C5c-3b-2 — 백그라운드 회차 생산(distill → cleanup → organize, 1시간에 한 번). 문지기 이름 `bg.produce` — 주인이 rust 일 때만 돈다.
     match write::missing_in(&pool, bg_produce::BG_PRODUCE_PRIVILEGES, &[]).await {
         Ok(m) if m.is_empty() => {
-            let max = bg_produce::daily_max(
-                std::env::var("HARKROOM_BACKGROUND_DAILY_MAX")
-                    .ok()
-                    .as_deref(),
-            );
             eprintln!("front: loop bg.produce on (enabled={bg_on})");
-            bg_produce::spawn(gate, pool, bg_on, max);
+            bg_produce::spawn(gate, pool, bg_on);
         }
         Ok(m) => eprintln!("front: loop bg.produce off — missing privileges {m:?}"),
         Err(e) => eprintln!("front: loop bg.produce off — privilege check failed: {e}"),

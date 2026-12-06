@@ -216,7 +216,7 @@ fn dynamic_capacities(
 ) -> HashMap<String, usize> {
     let mut out = HashMap::new();
     let Some(hub) = hub else { return out };
-    let turn_cap = super::turn_cap::cap_from_env();
+    let cap_for = super::turn_cap::cap_for;
     for s in doc["steps"].as_array().into_iter().flatten() {
         if let Some(a) = s["assigneeId"].as_str()
             && s["state"].as_str() != Some("done")
@@ -226,7 +226,8 @@ fn dynamic_capacities(
             if !out.contains_key(&key)
                 && let Some(max) = hub.turns_max_of(&key)
             {
-                out.insert(key, plan_seats::dynamic_capacity(max, turn_cap));
+                let cap = cap_for(&key);
+                out.insert(key, plan_seats::dynamic_capacity(max, cap));
             }
         }
     }

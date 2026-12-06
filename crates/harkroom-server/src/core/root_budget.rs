@@ -79,9 +79,15 @@ pub fn parse_turn_cap(raw: Option<&str>) -> Option<i64> {
         .filter(|n| (1..=TURN_CAP_MAX).contains(n))
 }
 
-/// 환경에서 읽은 상한(프로세스에 한 번).
+/// 지금 상한 — DB(`workspace_profile.root_turn_cap`, ⑤-a) → env → 없음.
 pub fn turn_cap_from_env() -> Option<i64> {
-    parse_turn_cap(crate::env_once::get(&crate::env_once::ROOT_TURN_CAP))
+    use super::workspace_limits as wl;
+    wl::num_or_env(
+        wl::snapshot().ws.root_turn_cap,
+        wl::ROOT_TURN_RANGE,
+        crate::env_once::get(&crate::env_once::ROOT_TURN_CAP),
+        parse_turn_cap,
+    )
 }
 
 /// 턴 시작 판정의 갈래(순수). `turns` 는 사람 신호 뒤 이미 끝난 턴 수, `human` 은 이 턴을 깨운 글이 사람 것인가.

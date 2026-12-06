@@ -112,8 +112,13 @@ impl Gates {
         Gates(out)
     }
 
+    /// 지금 값 — DB(`workspace_profile.review_gates`, ⑤-a) 가 있으면 그것, 없으면 env. 요청마다 부른다(사본이라 DB 를 읽지 않는다).
     pub fn from_env() -> Gates {
-        Gates::parse(crate::env_once::get(&crate::env_once::REVIEW_GATES))
+        let snap = super::workspace_limits::snapshot();
+        Gates::parse(super::workspace_limits::text_or_env(
+            snap.ws.review_gates.as_deref(),
+            crate::env_once::get(&crate::env_once::REVIEW_GATES),
+        ))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -415,7 +420,6 @@ fn no_store(mut r: Response) -> Response {
 #[derive(Clone)]
 pub struct St {
     pub write: PgPool,
-    pub gates: Arc<Gates>,
 }
 
 /// `POST /agent/review-verdicts`.
@@ -437,7 +441,13 @@ pub async fn route(
         return json_err(StatusCode::BAD_REQUEST, "bad_request", BAD);
     };
     match record(
-        &st.write, &st.gates, &agent, &operator, &lease_id, &token, &input,
+        &st.write,
+        &Gates::from_env(),
+        &agent,
+        &operator,
+        &lease_id,
+        &token,
+        &input,
     )
     .await
     {
@@ -470,7 +480,6 @@ pub async fn route(
 /// 코어 라우터에 합칠 줄(인증은 `route_layer`, CORS 는 `layer`).
 pub fn routes(
     write: PgPool,
-    gates: Gates,
     auth: crate::auth::AuthPools,
     cors: Arc<crate::cors::Cors>,
 ) -> crate::route_table::Routes<()> {
@@ -489,10 +498,7 @@ pub fn routes(
         })
         .finish();
     crate::route_table::Routes {
-        router: t.router.with_state(Arc::new(St {
-            write,
-            gates: Arc::new(gates),
-        })),
+        router: t.router.with_state(Arc::new(St { write })),
         http: t.http,
         sockets: t.sockets,
     }

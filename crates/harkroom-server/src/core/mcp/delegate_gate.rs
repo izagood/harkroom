@@ -50,6 +50,21 @@ pub(crate) const OPEN_PIECES_SQL: &str = "select count(*)::int8 from team_delega
       where d.thread_root_id = $1::uuid and d.lead_account_id = $2::uuid \
         and i.delegate_account_id = d.lead_account_id and i.outcome is null";
 
+/// env 의 조각 수 상한(워크스페이스 기본값).
+pub fn env_piece_cap() -> Option<i64> {
+    piece_cap(crate::env_once::get(&crate::env_once::SELF_PIECE_CAP))
+}
+
+/// 그 에이전트의 조각 수 상한 — DB(`agent_config.self_piece_cap`, ⑤-a, 0 = 상한 없음) → env → 기본.
+pub fn piece_cap_for(agent: &str) -> Option<i64> {
+    let snap = crate::core::workspace_limits::snapshot();
+    let db = snap
+        .agents
+        .get(&agent.to_ascii_lowercase())
+        .and_then(|c| c.self_piece_cap);
+    crate::core::workspace_limits::agent_cap(db, env_piece_cap)
+}
+
 /// `HARKROOM_SELF_PIECE_CAP` 글자 → 상한(순수). `None` 이 「상한 없음」이다.
 pub(crate) fn piece_cap(raw: Option<&str>) -> Option<i64> {
     let v = raw.map(|v| v.trim().to_ascii_lowercase());
@@ -521,7 +536,7 @@ async fn write(
         )));
     }
     // 조각 수 상한(F1c) — 이 길에는 자기 조각만 온다. 열린 조각이 상한에 닿았으면 아무것도 쓰지 않고 거절한다.
-    if let Some(cap) = piece_cap(crate::env_once::get(&crate::env_once::SELF_PIECE_CAP)) {
+    if let Some(cap) = piece_cap_for(&me.id) {
         let open: i64 = sqlx::query_scalar(OPEN_PIECES_SQL)
             .bind(&a.root)
             .bind(&me.id)
