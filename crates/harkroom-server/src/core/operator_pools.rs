@@ -76,10 +76,19 @@ pub const REPORT_INSERT_SQL: &str = "insert into exec_credential (name, kind, ha
        from operator o \
       where o.id = $1::uuid and o.revoked_at is null \
         and not exists (select 1 from exec_credential c \
-                         where c.kind = 'pool' and c.operator_id = o.id and c.pool_harness = $2::text and c.pool_name = $3::text) \
+                         where c.kind = 'pool' and c.owner_account_id = o.owner_account_id and c.pool_harness = $2::text and c.pool_name = $3::text) \
         and (select count(*) from exec_credential c where c.kind = 'pool' and c.operator_id = o.id) < $4::bigint \
      on conflict do nothing \
      returning id::text";
+
+/// 있음 줄 하나 세우기(X1) — `$1` = 오퍼레이터, `$2` = 하네스, `$3` = 풀 이름. 그 기기 주인의 풀 줄에만 선다
+/// (풀 정체 = 주인·하네스·이름). 다른 주인의 같은 이름 풀에는 서지 않는다 — 기기는 제 주인 줄만 「있음」으로 만든다.
+pub const PRESENCE_UPSERT_SQL: &str = "insert into credential_presence (credential_id, operator_id) \
+     select c.id, o.id from operator o \
+       join exec_credential c on c.kind = 'pool' and c.owner_account_id = o.owner_account_id \
+                             and c.pool_harness = $2::text and c.pool_name = $3::text \
+      where o.id = $1::uuid and o.revoked_at is null and o.owner_account_id is not null \
+     on conflict (credential_id, operator_id) do update set seen_at = now()";
 
 /// hello 프레임의 `accountPools` → (하네스, 풀 이름) 목록. 모양이 틀린 것은 그 조각만 버린다.
 pub fn reported_pools(frame: &Map<String, Value>) -> Vec<(String, String)> {
@@ -129,6 +138,13 @@ pub async fn record(
             .fetch_optional(pool)
             .await?;
         made.extend(id);
+        // 있음 표가 없는 DB(마이그레이션 238 전)에서는 줄 세우기만 한다.
+        let _ = sqlx::query(PRESENCE_UPSERT_SQL)
+            .bind(operator_id)
+            .bind(harness)
+            .bind(name)
+            .execute(pool)
+            .await;
     }
     Ok(made)
 }
