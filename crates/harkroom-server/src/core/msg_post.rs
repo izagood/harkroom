@@ -1004,6 +1004,9 @@ pub(crate) async fn post_tx(
         }
         _ => None,
     };
+    // CL-2′ 칸 표지 — 스위치·권한이 있을 때만 재료를 쥔다(기록만, 읽는 곳 없음).
+    let lane_meta = super::chat_lane::active().then(|| meta.clone());
+    let lane_cause = cause_link_id.clone();
     let id: String = sqlx::query_scalar(s.insert.as_str())
         .bind(channel)
         .bind(root)
@@ -1016,6 +1019,17 @@ pub(crate) async fn post_tx(
         .bind(origin.ui.as_ref().map(Value::to_string))
         .fetch_one(&mut *tx)
         .await?;
+    if let Some(m) = &lane_meta {
+        super::chat_lane::stamp_post(
+            &mut tx,
+            &id,
+            kind,
+            m,
+            !author_is_agent,
+            lane_cause.as_deref(),
+        )
+        .await?;
+    }
     if !attachment_ids.is_empty() {
         let found: Vec<(String, String, Option<String>)> = sqlx::query_as(attach_find_raw())
             .bind(attachment_ids)

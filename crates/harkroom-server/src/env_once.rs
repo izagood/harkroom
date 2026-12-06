@@ -21,6 +21,8 @@ macro_rules! env_once {
 env_once! {
     /// 위임 v2 스위치(`msg_post::delegation_v2`).
     DELEGATION_V2 = "HARKROOM_DELEGATION_V2";
+    /// 글의 칸 표지 스위치(`chat_lane::mode`) — `shadow`·`on` 일 때 찍는다(기록만). 없으면 꺼짐.
+    CHAT_LANE = "HARKROOM_CHAT_LANE";
     /// 서버 쪽 백그라운드 켜짐(`loops::bg::background_enabled`).
     BACKGROUND_ENABLED = "HARKROOM_BACKGROUND_ENABLED";
     /// 원인 제공자 부름 스위치(`mention_calls::principal_invoke_enabled`).
