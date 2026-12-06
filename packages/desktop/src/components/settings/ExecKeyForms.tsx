@@ -91,6 +91,9 @@ export function keyFailReason(err: unknown, t: Translate): string {
 const field = 'w-full min-w-0 rounded-row border border-border-strong bg-field px-2.5 py-1.5 text-body';
 const primary = 'rounded-row bg-accent px-3 py-1 text-meta font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50';
 const secondary = 'rounded-row border border-border-strong px-3 py-1 text-meta';
+/** 고르기 단추(눌린 것·안 눌린 것) — 실행 단추(primary)와 모양을 가른다. 설정의 다른 고르기(MessageSettings)와 같은 꼴이다. */
+const choiceOn = 'rounded-row border border-accent bg-accent-surface px-3 py-1 text-meta font-medium text-accent disabled:opacity-50';
+const choiceOff = 'rounded-row border border-border px-3 py-1 text-meta text-fg hover:bg-surface disabled:opacity-50';
 
 /**
  * 칸이 열리면 첫 입력(공급자 고르개가 있으면 그것, 없으면 키 칸)에 포커스를 주고 칸을 화면 안으로 들인다.
@@ -147,8 +150,11 @@ function KeyInput({ id, value, onChange, disabled, describedBy }: {
  * 키 넣기(K1). `lineNumber` = 넣으면 설 줄 번호(목록 끝). `unset` 이면 서버가 「기기 로그인」을 1번에 같이 넣는다(K1b).
  * `onDone(true, id)` = 넣음(부모가 목록을 다시 읽고 완료 줄을 세운다, `id` = 새 줄). `again` 은 `useOpenFocus` 에 넘긴다.
  */
-export function AddExecKeyForm({ agentId, harness, lineNumber, unset, again = 0, onDone }: {
-  agentId: string; harness: string; lineNumber: number; unset: boolean; again?: number; onDone: (made: boolean, id?: string) => void;
+export function AddExecKeyForm({ agentId, harness, lineNumber, unset, again = 0, canCustomAddress = false, onDone }: {
+  agentId: string; harness: string; lineNumber: number; unset: boolean; again?: number;
+  /** 직접 주소를 넣을 수 있는가(지금은 관리자) — 아니면 [커스텀]을 막고 까닭을 미리 보인다. 다 채운 뒤 403 으로 막히지 않게. */
+  canCustomAddress?: boolean;
+  onDone: (made: boolean, id?: string) => void;
 }) {
   const t = useT();
   const providers = providersFor(harness);
@@ -199,11 +205,17 @@ export function AddExecKeyForm({ agentId, harness, lineNumber, unset, again = 0,
       ) : (
         <>
           {canCustom && (
-            <div className="flex gap-2" role="group" aria-label={t('execKey.custom.mode')}>
-              <button type="button" data-testid="exec-key-mode-official" aria-pressed={!custom} disabled={busy}
-                className={!custom ? primary : secondary} onClick={() => setCustom(false)}>{t('execKey.custom.official')}</button>
-              <button type="button" data-testid="exec-key-mode-custom" aria-pressed={custom} disabled={busy}
-                className={custom ? primary : secondary} onClick={() => setCustom(true)}>{t('execKey.custom.custom')}</button>
+            <div>
+              <div className="flex gap-2" role="group" aria-label={t('execKey.custom.mode')}>
+                <button type="button" data-testid="exec-key-mode-official" aria-pressed={!custom} disabled={busy}
+                  className={!custom ? choiceOn : choiceOff} onClick={() => setCustom(false)}>{t('execKey.custom.official')}</button>
+                <button type="button" data-testid="exec-key-mode-custom" aria-pressed={custom} disabled={busy || !canCustomAddress}
+                  aria-describedby={canCustomAddress ? undefined : 'exec-key-custom-locked'}
+                  className={custom ? choiceOn : choiceOff} onClick={() => setCustom(true)}>{t('execKey.custom.custom')}</button>
+              </div>
+              {!canCustomAddress && (
+                <p id="exec-key-custom-locked" data-testid="exec-key-custom-locked" className="mt-1 text-meta text-fg-subtle">{t('execKey.custom.fail.forbidden')}</p>
+              )}
             </div>
           )}
           {custom ? (

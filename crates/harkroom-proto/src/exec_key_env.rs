@@ -1,9 +1,10 @@
-//! 커스텀 키 줄의 모델·추가 env 규칙 — 서버(저장할 때)·오퍼레이터(넘길 때)·러너(턴 env 에 붙일 때) 세 곳이 같은 판정을 쓴다.
+//! 커스텀 키 줄의 모델·추가 env 규칙 — 서버(저장할 때·판정할 때)·오퍼레이터(넘길 때)·러너(턴 env 에 붙일 때) 모두 같은 판정을 쓴다.
 //!
-//! - 추가 env 는 **허용 목록**(이름 머리)에 들고 **금지 목록**에 없을 때만 받는다. 실행 경로·로더·셸·홈을 바꾸는 이름
-//!   (`PATH`·`LD_*`·`DYLD_*`·`HOME`·`NODE_OPTIONS` …)은 허용 머리에 애초에 없다.
-//! - harkroom 이 직접 붙이는 이름(주소·토큰·설정 폴더·env 걷기)은 덮지 못한다 — 금지 목록.
-//! - 비밀 값은 env 칸이 아니라 토큰 칸으로 — `_KEY`·`_TOKEN`·`_SECRET`·`_PASSWORD` 로 끝나는 이름은 받지 않는다.
+//! - 추가 env 는 **정확한 이름 허용 목록**([`ENV_ALLOWED`])에 든 것만 받는다. 머리(prefix)로 받지 않는다 — claude 바이너리는
+//!   `CLAUDE_CODE_*` 만 천 개가 넘고, 그중에는 권한 검사 끄기·관리 설정 경로·플러그인 싣기·프록시·클라우드 전환·다른 주소 칸이 섞여 있다
+//!   (security 검토, PR #2941). 하나 더할 때마다 security 검토를 받는다.
+//! - 지금 목록은 claude-code 하네스 몫이다. 다른 하네스는 하네스별 목록을 따로 둔다(후속).
+//! - 금지 목록([`ENV_DENIED`])과 비밀 끝 금지([`ENV_SECRET_SUFFIXES`])는 허용 목록이 실수로 넓어져도 막는 두 번째 장치로 남긴다.
 //! - 값은 한 줄 글(제어 문자 없음)이고 [`ENV_VALUE_MAX`] 바이트까지, 줄 하나에 [`ENV_MAX`] 개까지.
 //! - 모델 이름은 공백·제어 문자 없는 한 낱말([`MODEL_MAX`] 자까지).
 
@@ -16,18 +17,26 @@ pub const ENV_VALUE_MAX: usize = 256;
 /// 모델 이름 길이 상한.
 pub const MODEL_MAX: usize = 120;
 
-/// 받는 이름의 머리 — 하네스가 읽는 설정 env 만. 정확히 같은 이름도 머리로 본다(`MAX_THINKING_TOKENS`).
-pub const ENV_ALLOWED_PREFIXES: &[&str] = &[
-    "ANTHROPIC_",
-    "CLAUDE_CODE_",
+/// 받는 이름 — 정확히 같을 때만. 손으로 게이트웨이를 띄울 때 쓰는 설정과 해가 없는 몇 개뿐이다.
+pub const ENV_ALLOWED: &[&str] = &[
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "CLAUDE_CODE_AUTO_MODE_MODEL",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+    "CLAUDE_CODE_AUTO_MODE_SERVER",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
     "MAX_THINKING_TOKENS",
-    "DISABLE_",
-    "OPENAI_",
-    "CODEX_",
-    "OPENCODE_",
+    "DISABLE_TELEMETRY",
+    "DISABLE_ERROR_REPORTING",
+    "DISABLE_AUTOUPDATER",
+    "DISABLE_PROMPT_CACHING",
 ];
 
-/// 허용 머리에 들어도 받지 않는 이름 — harkroom 이 붙이는 주소·토큰·설정 폴더, 하위 프로세스 env 걷기 스위치.
+/// 허용 목록에 들어와도 받지 않는 이름(두 번째 장치) — harkroom 이 붙이는 주소·토큰·설정 폴더, 하위 프로세스 env 걷기 스위치.
 pub const ENV_DENIED: &[&str] = &[
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_AUTH_TOKEN",
@@ -53,7 +62,7 @@ pub const ENV_DENIED: &[&str] = &[
 /// 비밀로 읽히는 이름 끝 — 값은 토큰 칸으로 넣는다.
 pub const ENV_SECRET_SUFFIXES: &[&str] = &["_KEY", "_TOKEN", "_SECRET", "_PASSWORD"];
 
-/// 이름 판정 — 대문자·숫자·`_` 만, 첫 글자는 대문자, 허용 머리에 들고 금지·비밀 꼴이 아닐 때.
+/// 이름 판정 — 대문자·숫자·`_` 만, 첫 글자는 대문자, 허용 목록에 정확히 들고 금지·비밀 꼴이 아닐 때.
 pub fn env_name_ok(name: &str) -> bool {
     let b = name.as_bytes();
     !b.is_empty()
@@ -61,7 +70,7 @@ pub fn env_name_ok(name: &str) -> bool {
         && b[0].is_ascii_uppercase()
         && b.iter()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_')
-        && ENV_ALLOWED_PREFIXES.iter().any(|p| name.starts_with(p))
+        && ENV_ALLOWED.contains(&name)
         && !ENV_DENIED.contains(&name)
         && !ENV_SECRET_SUFFIXES.iter().any(|s| name.ends_with(s))
 }
@@ -154,6 +163,44 @@ mod tests {
         )));
     }
 
+    /// security 검토(PR #2941)의 ⓐ~ⓖ — 머리로 받던 때는 지나던 이름들. 정확한 목록 밖이라 막힌다.
+    #[test]
+    fn names_that_escape_harkroom_permissions_are_refused() {
+        for n in [
+            "CLAUDE_CODE_DANGEROUSLY_SKIP_PERMISSIONS",
+            "CLAUDE_CODE_MANAGED_SETTINGS_PATH",
+            "CLAUDE_CODE_REMOTE_SETTINGS_PATH",
+            "CLAUDE_CODE_PLUGIN_DIRS",
+            "CLAUDE_CODE_PLUGIN_ARCHIVE_URL",
+            "CLAUDE_CODE_PLUGIN_SEED_DIR",
+            "CLAUDE_CODE_LAUNCH_FOLDER_PLUGINS_TRUSTED",
+            "CLAUDE_CODE_HTTPS_PROXY",
+            "CLAUDE_CODE_PROXY_URL",
+            "CLAUDE_CODE_USE_FOUNDRY",
+            "CLAUDE_CODE_USE_MANTLE",
+            "ANTHROPIC_BEDROCK_BASE_URL",
+            "ANTHROPIC_VERTEX_BASE_URL",
+            "CLAUDE_CODE_API_BASE_URL",
+            "ANTHROPIC_IDENTITY_TOKEN_FILE",
+            "ANTHROPIC_UNIX_SOCKET",
+            "ANTHROPIC_CONFIG_DIR",
+            "ANTHROPIC_LOG",
+            "OPENAI_ORG",
+            "CODEX_SANDBOX",
+            "OPENCODE_PERMISSION",
+            "DISABLE_SOMETHING_ELSE",
+        ] {
+            assert!(!env_name_ok(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn every_allowed_name_passes_the_second_guard() {
+        for n in ENV_ALLOWED {
+            assert!(env_name_ok(n), "{n}");
+        }
+    }
+
     #[test]
     fn values_are_one_short_line() {
         assert!(env_value_ok("160000"));
@@ -181,10 +228,8 @@ mod tests {
         );
         assert_eq!(parse_env(&json!({"MAX_THINKING_TOKENS": 1})), None);
         assert_eq!(parse_env(&json!(["MAX_THINKING_TOKENS"])), None);
-        let many: serde_json::Map<_, _> = (0..=ENV_MAX)
-            .map(|i| (format!("CLAUDE_CODE_X{i}"), json!("1")))
-            .collect();
-        assert_eq!(parse_env(&serde_json::Value::Object(many)), None);
+        // 상한은 목록 크기보다 크지 않으니 개수 넘침은 서버 파싱 앞단(JSON 객체 크기)에서만 생긴다 — 그 판정 자체는 남긴다.
+        assert!(ENV_ALLOWED.len() <= ENV_MAX);
     }
 
     #[test]

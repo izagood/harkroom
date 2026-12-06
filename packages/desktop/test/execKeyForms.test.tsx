@@ -20,7 +20,7 @@ const secret = (id: string, name: string, execEntered: boolean): SecretView => (
 });
 const KEY = 'sk-test-0000000000000000a1f3';
 
-function setup(over: Record<string, unknown> = {}, allowed: ExecCredentialRow[] = [LOCAL, ENTERED, LEGACY], harness = 'claude-code') {
+function setup(over: Record<string, unknown> = {}, allowed: ExecCredentialRow[] = [LOCAL, ENTERED, LEGACY], harness = 'claude-code', admin = true) {
   const api = fakeApi({
     execCredentials: vi.fn(async () => allowed),
     agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: allowed })),
@@ -29,7 +29,8 @@ function setup(over: Record<string, unknown> = {}, allowed: ExecCredentialRow[] 
     ...over,
   } as never);
   setController(new Controller(api));
-  render(<AgentExecCredentials agentId="a1" harness={harness} canEdit />);
+  const devices = { assignedOperatorId: null, operators: null, isAdmin: admin, myId: undefined };
+  render(<AgentExecCredentials agentId="a1" harness={harness} canEdit devices={devices} />);
   return api;
 }
 
@@ -317,6 +318,26 @@ describe('커스텀 키(직접 주소·모델·추가 env)', () => {
     fireEvent.change(screen.getByLabelText('키'), { target: { value: KEY } });
     fireEvent.click(screen.getByText('넣기'));
     expect((await screen.findByTestId('exec-key-failed')).textContent).toContain('관리자만');
+  });
+
+  it('관리자가 아니면 [커스텀]을 막고 까닭을 미리 보인다 — 다 채운 뒤 403 으로 막히지 않게(designer #2941)', async () => {
+    setup({}, undefined, 'claude-code', false);
+    fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+    const btn = screen.getByTestId('exec-key-mode-custom') as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    expect(screen.getByTestId('exec-key-custom-locked').textContent).toContain('관리자만');
+    fireEvent.click(btn);
+    expect(screen.queryByTestId('exec-key-custom')).toBeNull();
+  });
+
+  it('고르기 단추는 실행 단추(넣기)와 모양이 다르다 — 눌린 쪽은 aria-pressed 와 테두리 강조', async () => {
+    setup();
+    fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+    const on = screen.getByTestId('exec-key-mode-official');
+    expect(on.getAttribute('aria-pressed')).toBe('true');
+    expect(on.className).toContain('bg-accent-surface');
+    expect(on.className).not.toContain(' bg-accent ');
+    expect(screen.queryByTestId('exec-key-custom-locked')).toBeNull();
   });
 
   it('codex 처럼 아직 턴에 붙이지 않는 하네스에는 「커스텀」이 없다', async () => {

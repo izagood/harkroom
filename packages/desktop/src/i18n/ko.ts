@@ -1779,7 +1779,7 @@ export const ko = {
   'execKey.custom.model': "모델 (선택)",
   'execKey.custom.modelHint': "이 키로 도는 턴의 모델이다(하네스가 읽는 모델 env로 간다). 에이전트 기본 모델이 있으면 그쪽이 이긴다.",
   'execKey.custom.env': "추가 설정 (선택)",
-  'execKey.custom.envHint': "한 줄에 이름=값 하나. 하네스 설정 이름만 받는다(예: CLAUDE_CODE_…, MAX_THINKING_TOKENS). 비밀은 여기가 아니라 키 칸에 넣는다.",
+  'execKey.custom.envHint': "한 줄에 이름=값 하나. 정해 둔 설정 이름만 받는다(예: ANTHROPIC_DEFAULT_HAIKU_MODEL, CLAUDE_CODE_AUTO_COMPACT_WINDOW, MAX_THINKING_TOKENS). 비밀은 여기가 아니라 키 칸에 넣는다.",
   'execKey.custom.envPlaceholder': "MAX_THINKING_TOKENS=16000\nCLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
   'execKey.custom.envBad': "{n}번째 줄이 이름=값 꼴이 아니다.",
   'execKey.custom.fail.invalid': "주소·모델·추가 설정 중 받지 않는 칸이 있다 — 허용된 설정 이름만, 비밀은 빼고",

@@ -2840,7 +2840,7 @@ export const en = {
   'execKey.custom.model': "Model (optional)",
   'execKey.custom.modelHint': "Used for turns on this key (sets the model env the harness reads). An agent's own default model still wins.",
   'execKey.custom.env': "Extra settings (optional)",
-  'execKey.custom.envHint': "One NAME=value per line. Only harness setting names are accepted (e.g. CLAUDE_CODE_…, MAX_THINKING_TOKENS). Put secrets in the Key field, not here.",
+  'execKey.custom.envHint': "One NAME=value per line. Only a fixed set of setting names is accepted (e.g. ANTHROPIC_DEFAULT_HAIKU_MODEL, CLAUDE_CODE_AUTO_COMPACT_WINDOW, MAX_THINKING_TOKENS). Put secrets in the Key field, not here.",
   'execKey.custom.envPlaceholder': "MAX_THINKING_TOKENS=16000\nCLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
   'execKey.custom.envBad': "Line {n} isn't NAME=value.",
   'execKey.custom.fail.invalid': "the address, model or an extra setting wasn't accepted — only allowed setting names, no secrets",
