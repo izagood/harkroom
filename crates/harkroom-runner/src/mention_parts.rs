@@ -344,6 +344,9 @@ pub type ReadPlanFn<'a> = Box<dyn Fn(&str) -> Result<Option<serde_json::Value>, 
 /// `turn.context` 읽기 닫개(스레드 루트 id) — 서버 턴 맥락 문서의 층들.
 pub type ReadContextFn<'a> =
     Box<dyn Fn(&str) -> Result<Vec<crate::mcp::TurnContextLayer>, String> + 'a>;
+/// `message.read` 닫개(인자 그대로 → 글 행들) — 사람 말 층(TC3)의 로컬 조립 읽기.
+pub type ReadMessagesFn<'a> =
+    Box<dyn Fn(&serde_json::Value) -> Result<Vec<serde_json::Value>, String> + 'a>;
 /// 승인된 스킬 목록 닫개(정본 `harkroom.listApprovedSkills`). 실패는 던진다 — 빈 목록으로 뭉개면 있는 스킬이 지워진다.
 pub type ListSkillsFn<'a> = Box<dyn Fn() -> Result<Vec<crate::skills_sync::Skill>, String> + 'a>;
 /// 진행 줄 닫개(`message.progress` — channel·body·anchor). lane 판 경고 한 줄에 쓴다.
@@ -512,6 +515,8 @@ pub struct MentionParts<'a, P: PrepareIo, S: PtyTurnSink> {
     /// s20 TC12b — 서버 `turn.context`. 메모·계획판을 **전문으로** 싣는 턴이면 그 글자를 이것에서 받는다(판 비교·바뀐 때만
     /// 싣기는 위 두 읽기로 그대로). 없거나 실패하면 로컬 조립(옛 서버 대비).
     pub read_context: Option<ReadContextFn<'a>>,
+    /// s31 TC3 — 사람 말 층의 로컬 조립 읽기(`message.read`). 서버 문서에 `human-words` 층이 없을 때만 쓴다. 없으면 로컬 조립을 하지 않는다.
+    pub read_messages: Option<ReadMessagesFn<'a>>,
     /// 정본 `syncSkills` 의 목록 읽기 — 있으면 띄우기 전에 스킬을 깔고 작업 폴더 설정을 걷는다(`scrubWorkspaceSettings`).
     /// 없으면 둘 다 하지 않는다(시험용).
     pub list_skills: Option<ListSkillsFn<'a>>,
@@ -593,6 +598,7 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             read_note: None,
             read_plan: None,
             read_context: None,
+            read_messages: None,
             list_skills: None,
             drop_tool_grants: false,
             post_progress: None,
@@ -671,6 +677,7 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
         crate::thread_plan_pin::ThreadPlanPlan,
         crate::thread_note_pin::ThreadNotePlan,
         crate::thread_plan_pin::ThreadPlanState,
+        Vec<String>,
     ) {
         use crate::thread_note_pin::ThreadNoteState;
         use crate::thread_plan_pin::ThreadPlanState;
@@ -746,10 +753,22 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             }
             _ => false,
         };
-        if let (true, Some(a), Some(read)) =
-            (full_note || full_plan, anchor, self.read_context.as_ref())
+        // 사람 말 층(s31 TC3)은 매 턴 싣는다(세션 안 씀, S0) — 그래서 서버 문서는 앵커가 있으면 늘 묻는다.
+        let served = match (anchor, self.read_context.as_ref()) {
+            (Some(a), Some(read)) => Some(read(a)),
+            _ => None,
+        };
+        let mut human: Option<Vec<String>> = None;
+        if let Some(Ok(layers)) = &served
+            && let Some(l) = layers.iter().find(|l| l.name == "human-words")
         {
-            match read(a) {
+            human = Some(l.text.split('\n').map(str::to_owned).collect());
+        }
+        if let (None, Some(a), Some(read)) = (&human, anchor, self.read_messages.as_ref()) {
+            human = self.local_human_words(a, &target.channel_id, read);
+        }
+        if let (true, Some(served)) = (full_note || full_plan, served) {
+            match served {
                 Ok(layers) => {
                     let layer = |name: &str| {
                         layers
@@ -781,7 +800,29 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
                 ),
             }
         }
-        (plan_pin, note_pin, plan)
+        (plan_pin, note_pin, plan, human.unwrap_or_default())
+    }
+
+    /// 사람 말 층의 로컬 조립(서버 문서에 그 층이 없을 때 — 옛 서버·거절, 또는 사람 말이 없는 스레드). 못 읽으면 싣지 않는다.
+    fn local_human_words(
+        &self,
+        root: &str,
+        channel_id: &str,
+        read: &ReadMessagesFn<'a>,
+    ) -> Option<Vec<String>> {
+        let [h, c] = crate::human_words_pin::read_filters(channel_id, root);
+        let rows = |base: &serde_json::Value| crate::human_words_pin::read_rows(base, &|a| read(a));
+        match (rows(&h), rows(&c)) {
+            (Ok(h), Ok(c)) => crate::human_words_pin::human_words_lines(&h, &c),
+            (Err(e), _) | (_, Err(e)) => {
+                // 오류 원문은 코드·메시지뿐이다(글 본문은 없다).
+                eprintln!(
+                    "[mentionTurn] {}: 사람 말 읽기 실패 — 이번 턴은 싣지 않는다: {e}",
+                    self.key
+                );
+                None
+            }
+        }
     }
 
     /// 부른 글이 가리키는 계획 단계를 펼친다(정본 `planRefLines`) — 이 스레드의 계획판은 이미 받은 판을, 다른 스레드는
@@ -971,7 +1012,8 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         let memory = self.plan_memory_for(&prepared, target);
         // 스레드 계획판·메모(정본 `planThreadPlan`·`planThreadNote`) — 새 세션 전문, 이어받으면 바뀐 때만. 앞머리 차례는
         // 정본과 같다: 기억 → 계획판 → 메모.
-        let (plan_pin, note_pin, plan_state) = self.plan_thread_pins_for(&prepared, target);
+        let (plan_pin, note_pin, plan_state, human_lines) =
+            self.plan_thread_pins_for(&prepared, target);
         let plan_refs = self.plan_ref_lines_for(&prepared, target, &plan_state);
         // 하네스 파일 메모리 수확 알림(정본 U5 `planHarnessMemoryNotice`) — 그 자리를 아는 하네스만(claude). 깨움 세션은 싣지 않는다.
         let harness_notice = match crate::adapter::file_memory_dir_under_config(self.harness) {
@@ -993,8 +1035,14 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         let empty: Vec<String> = Vec::new();
         let notice_lines = harness_notice.as_ref().map_or(&empty, |n| &n.lines);
         let mut head: Vec<String> = memory.turn_lines.clone();
-        // 앞머리 차례는 정본과 같다: 기억 → 계획판 → 계획 단계 펼치기 → 메모 → 하네스 메모리 알림.
-        for lines in [&plan_pin.lines, &plan_refs, &note_pin.lines, notice_lines] {
+        // 앞머리 차례: 기억 → 사람 말(s31 TC3, 스레드 공통이라 먼저) → 계획판 → 계획 단계 펼치기 → 메모 → 하네스 메모리 알림.
+        for lines in [
+            &human_lines,
+            &plan_pin.lines,
+            &plan_refs,
+            &note_pin.lines,
+            notice_lines,
+        ] {
             if !lines.is_empty() {
                 head.push(String::new());
                 head.extend(lines.iter().cloned());

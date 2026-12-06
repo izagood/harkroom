@@ -1109,6 +1109,17 @@ async fn turn_context_reads_only_own_note_and_refuses_unreadable_thread() {
             .await
             .unwrap();
     }
+    // TC3 사람 말 층 — 사람 답글은 실리고, 에이전트 답글은 안 실린다.
+    for (who, body) in [(&fx.human, "HUMAN-SAYS"), (&other, "AGENT-SAYS")] {
+        sqlx::query("insert into message(channel_id, author_id, body, kind, thread_root_id) values ($1::uuid, $2::uuid, $3, 'user', $4::uuid)")
+            .bind(&fx.ch)
+            .bind(who)
+            .bind(body)
+            .bind(&root)
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
     let me = agent_account(&fx.manager, "tp_m_tctx");
     let out = answer(&admin, &admin, &me, &json!({ "threadRootId": root }))
         .await
@@ -1118,7 +1129,10 @@ async fn turn_context_reads_only_own_note_and_refuses_unreadable_thread() {
     let doc = inner["doc"].as_str().unwrap();
     assert!(doc.contains("MINE-NOTE"), "{doc}");
     assert!(!doc.contains("OTHER-AGENT-NOTE"), "{doc}");
-    assert_eq!(inner["layers"][0]["name"], "thread-note");
+    assert!(doc.contains("HUMAN-SAYS"), "{doc}");
+    assert!(!doc.contains("AGENT-SAYS"), "{doc}");
+    assert_eq!(inner["layers"][0]["name"], "human-words");
+    assert_eq!(inner["layers"][1]["name"], "thread-note");
 
     // 멤버가 아닌 비공개 채널의 스레드 — 문서 없이 거절.
     let hidden_ch = one(

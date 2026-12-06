@@ -317,7 +317,7 @@ fn read_args(args: &Value) -> Result<ReadArgs, Option<String>> {
     }
 }
 
-async fn message_read(pool: &PgPool, me: &Account, args: &Value) -> Option<String> {
+pub(super) async fn message_read(pool: &PgPool, me: &Account, args: &Value) -> Option<String> {
     let (channel, since, limit, thread, turn, filter) = match read_args(args) {
         Ok(a) => a,
         Err(r) => return r,
