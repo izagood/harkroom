@@ -908,3 +908,78 @@ async fn capacity_is_written_and_seats_are_read() {
     );
     println!("thread_plan: 담당 용량 — 적기·지우기와 자리·줄·긴 사슬 읽기, 오퍼레이터 기본값");
 }
+
+/// TC12a `turn.context` — 부른 에이전트 자신의 메모만 실리고(같은 스레드의 남의 메모는 빠진다), 볼 수 없는 스레드는 거절된다.
+#[tokio::test]
+async fn turn_context_reads_only_own_note_and_refuses_unreadable_thread() {
+    use harkroom_server::core::mcp::turn_context::answer;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let fx = fixture(&admin, "tctx").await;
+    let other = one(
+        &admin,
+        "insert into account(handle, display_name, kind) values ('tp_o_tctx', 'tp_o_tctx', 'agent') returning id::text",
+        &[],
+    )
+    .await;
+    sqlx::query("insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)")
+        .bind(&fx.ch)
+        .bind(&other)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'root', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    for (who, body) in [(&fx.manager, "MINE-NOTE"), (&other, "OTHER-AGENT-NOTE")] {
+        sqlx::query("insert into thread_note (account_id, thread_root_id, body) values ($1::uuid, $2::uuid, $3)")
+            .bind(who)
+            .bind(&root)
+            .bind(body)
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+    let me = agent_account(&fx.manager, "tp_m_tctx");
+    let out = answer(&admin, &admin, &me, &json!({ "threadRootId": root }))
+        .await
+        .unwrap();
+    let outer: Value = serde_json::from_str(&out).unwrap();
+    let inner: Value = serde_json::from_str(outer["content"][0]["text"].as_str().unwrap()).unwrap();
+    let doc = inner["doc"].as_str().unwrap();
+    assert!(doc.contains("MINE-NOTE"), "{doc}");
+    assert!(!doc.contains("OTHER-AGENT-NOTE"), "{doc}");
+    assert_eq!(inner["layers"][0]["name"], "thread-note");
+
+    // 멤버가 아닌 비공개 채널의 스레드 — 문서 없이 거절.
+    let hidden_ch = one(
+        &admin,
+        "insert into channel(name, kind, visibility) values ('thread-plan-rs-tctx-hidden', 'standard', 'private') returning id::text",
+        &[],
+    )
+    .await;
+    let hidden_root = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'secret root', 'user') returning id::text",
+        &[&hidden_ch, &fx.human],
+    )
+    .await;
+    sqlx::query("insert into thread_note (account_id, thread_root_id, body) values ($1::uuid, $2::uuid, 'HIDDEN-NOTE')")
+        .bind(&fx.manager)
+        .bind(&hidden_root)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let refused = answer(&admin, &admin, &me, &json!({ "threadRootId": hidden_root }))
+        .await
+        .unwrap();
+    assert!(refused.contains("forbidden"), "{refused}");
+    assert!(!refused.contains("HIDDEN-NOTE"));
+    assert!(!refused.contains("\\\"doc\\\""));
+}

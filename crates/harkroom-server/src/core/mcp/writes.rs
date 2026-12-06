@@ -301,6 +301,13 @@ pub async fn answer(
         };
         return Some(super::note::answer(read, w, me, args).await);
     }
+    // TC12a — 턴 맥락 문서(읽기 전용). 메모·계획판 읽기를 부른 계정 그대로 다시 쓴다 — 둘 다 Rust 가 답할 때만.
+    if tool == "turn.context" {
+        let Some(w) = writes.note.as_ref().filter(|_| writes.plan_read) else {
+            return Some(None);
+        };
+        return Some(super::turn_context::answer(read, w, me, args).await);
+    }
     if tool == "thread.plan" {
         if !writes.plan_read {
             return Some(None);
