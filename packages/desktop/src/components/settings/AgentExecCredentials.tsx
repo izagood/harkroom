@@ -253,8 +253,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           if (nt.blocked) return false;
           const idx = nt.credentialId ? ordered.findIndex((r) => r.id === nt.credentialId) : -1;
           const hit = idx >= 0 ? ordered[idx] : undefined;
-          if (hit) return `${idx + 1} ${rowName(hit)}`;
-          return nt.local ? t('execCred.localName') : null;
+          // 기기 칸의 로컬 줄은 「이 기기 로그인」이다 — 더한 기기에서 「배정 기기의…」라고 읽히면 틀린 말이 된다.
+          if (hit) return `${idx + 1} ${hit.kind === 'local' ? t('agents.devices.localLine') : rowName(hit)}`;
+          return nt.local ? t('agents.devices.localLine') : null;
         };
         const iconBtn = 'inline-flex min-h-7 min-w-7 items-center justify-center rounded-row px-1.5 py-0.5 text-meta text-fg-muted hover:bg-surface-sunken disabled:opacity-30';
         return (
@@ -396,19 +397,6 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               </ol>
             )}
             {!hasLocalRow && localExtra}
-            {devices && (
-              <ExtraDevicesSection
-                agentId={agentId}
-                assignedOperatorId={devices.assignedOperatorId}
-                operators={devices.operators}
-                isAdmin={devices.isAdmin}
-                myId={devices.myId}
-                disabled={devices.disabled || busy}
-                lineChoices={lineChoices}
-                newThread={newThread}
-                onChanged={() => void load()}
-              />
-            )}
             <div className="pt-1 text-meta font-semibold text-fg-muted">{t('execCred.others')}</div>
             <div className="rounded-row border border-border bg-surface-raised">
               {KINDS.map((kind) => {
@@ -466,6 +454,20 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 );
               })}
             </div>
+            {/* 목록 → 더할 자격 → 도는 기기: 순서 정하기와 줄 더하기는 한 동선이라 기기 칸이 그 사이를 가르지 않는다(designer). */}
+            {devices && (
+              <ExtraDevicesSection
+                agentId={agentId}
+                assignedOperatorId={devices.assignedOperatorId}
+                operators={devices.operators}
+                isAdmin={devices.isAdmin}
+                myId={devices.myId}
+                disabled={devices.disabled || busy}
+                lineChoices={lineChoices}
+                newThread={newThread}
+                onChanged={() => void load()}
+              />
+            )}
             {creating && <CreateKeyCredential harness={harness} onDone={(made) => { setCreating(false); if (made) void load(); }} />}
           </>
         );

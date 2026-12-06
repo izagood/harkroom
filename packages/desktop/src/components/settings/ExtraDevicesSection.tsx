@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useRef } from 'react';
 import type { OperatorView } from '@harkroom/shared';
 import type { MergeAccountsView } from '@harkroom/shared/operatorProtocol';
 import { getController } from '../../state/controller';
@@ -98,6 +98,9 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   const [pick, setPick] = useState('');
   const [needLine, setNeedLine] = useState(false);
   const [line, setLine] = useState('');
+  const firstLineRef = useRef<HTMLInputElement>(null);
+  // 줄 고르기가 나타나면 [더하기]가 잠긴다 — 포커스가 본문으로 빠지지 않게 첫 줄로 옮긴다.
+  useEffect(() => { if (needLine) firstLineRef.current?.focus(); }, [needLine]);
 
   const reload = useCallback(async () => {
     if (!isAdmin) { setView(null); return; }
@@ -224,9 +227,10 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
                 {(() => {
                   const nt = newThread?.(r.operatorId);
                   if (nt === null || nt === undefined) return null;
+                  const text = nt === false ? t('agents.devices.newThreadNone') : t('agents.devices.newThread', { line: nt });
                   return (
-                    <span data-testid="agent-extra-device-new-thread" className={`min-w-0 truncate text-meta ${nt === false ? 'text-warning' : 'text-fg-subtle'}`}>
-                      {nt === false ? t('agents.devices.newThreadNone') : t('agents.devices.newThread', { line: nt })}
+                    <span data-testid="agent-extra-device-new-thread" title={text} className={`min-w-0 truncate text-meta ${nt === false ? 'text-warning' : 'text-fg-subtle'}`}>
+                      {text}
                     </span>
                   );
                 })()}
@@ -321,13 +325,13 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
         )}
       </div>
       {adding && needLine && (
-        <fieldset className="mt-2 rounded-row bg-warning-surface px-3 py-2 text-meta" data-testid="agent-extra-devices-need-line">
+        <fieldset className="mt-2 rounded-row bg-surface-sunken px-3 py-2 text-meta" data-testid="agent-extra-devices-need-line">
           <legend className="sr-only">{t('agents.devices.needLineTitle')}</legend>
-          <p className="max-w-[68ch] text-warning [overflow-wrap:anywhere]">{t('agents.devices.needLine', { name: nameOf(pick) })}</p>
+          <p role="status" className="max-w-[68ch] text-fg [overflow-wrap:anywhere]">{t('agents.devices.needLine', { name: nameOf(pick) })}</p>
           <div className="mt-1.5 flex flex-col gap-1">
-            {choices.map((c) => (
+            {choices.map((c, i) => (
               <label key={c.id} className="flex min-w-0 items-center gap-2 text-fg">
-                <input type="radio" name={`device-line-${agentId}`} className="accent-accent" value={c.id}
+                <input ref={i === 0 ? firstLineRef : undefined} type="radio" name={`device-line-${agentId}`} className="accent-accent" value={c.id}
                   checked={line === c.id} disabled={off} onChange={() => setLine(c.id)} />
                 <span className="min-w-0 [overflow-wrap:anywhere]">{c.name}</span>
               </label>

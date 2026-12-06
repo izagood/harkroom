@@ -7,7 +7,7 @@ import { ApiError, type AllowedOperatorsView } from '../../lib/api';
 import { usePrefsStore } from '../../state/prefsStore';
 
 /**
- * MO6 — 「추가로 돌릴 기기」. 지키는 것:
+ * MO6 — 「도는 기기」(옛 「추가로 돌릴 기기」). 지키는 것:
  * 1) 꺼짐·shadow·옛 서버·404 에서는 **아무것도 그리지 않는다** — 그래야 「어디서 돌리나」 절이 지금과 글자 하나까지 같다.
  * 2) 켬일 때 재시작은 API 와 1:1(전부=쿼리 없음, 하나=operatorId), 409 `not_allowed_device` 는 안내 + 목록 다시 읽기.
  * 3) 더하기 거절 3종은 각자의 문장, 남의 기기는 「소유자 아님」, 2대 이상이면 모델 교집합 힌트.
@@ -198,6 +198,9 @@ describe('RT6 — add a device together with a line (AG4)', () => {
     expect(addAllowedOperator).toHaveBeenLastCalledWith('ag', B);
     // 줄을 고르기 전에는 더하기가 잠긴다.
     expect((screen.getByText('더하기') as HTMLButtonElement).disabled).toBe(true);
+    // 잠긴 버튼에서 포커스가 본문으로 빠지지 않는다 — 첫 줄로 옮기고, 안내는 화면 읽기에 알린다.
+    expect(document.activeElement).toBe(screen.getByLabelText('기기 로그인 · 로컬'));
+    expect(box.querySelector('[role="status"]')?.textContent).toContain('linux-b');
     fireEvent.click(screen.getByLabelText('기기 로그인 · 로컬'));
     fireEvent.click(screen.getByText('더하기'));
     await waitFor(() => expect(addAllowedOperator).toHaveBeenLastCalledWith('ag', B, CRED));
@@ -244,5 +247,8 @@ describe('RT6 — add a device together with a line (AG4)', () => {
       newThread={(id) => (id === A ? '1 기기 로그인' : false)} />);
     const marks = await screen.findAllByTestId('agent-extra-device-new-thread');
     expect(marks.map((m) => m.textContent)).toEqual(['새 스레드: 1 기기 로그인', '이 기기에서 쓸 줄 없음']);
+    // 잘린 긴 줄 이름도 끝까지 읽을 길이 있다.
+    expect(marks.map((m) => m.getAttribute('title'))).toEqual(['새 스레드: 1 기기 로그인', '이 기기에서 쓸 줄 없음']);
+    expect(screen.getByText('도는 기기')).toBeTruthy();
   });
 });
