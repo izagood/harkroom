@@ -176,17 +176,118 @@ pub fn stamp(mode: Mode, i: Input) -> Option<Lane> {
 // 원인은 오퍼레이터가 보낸 헤더가 아니라 **확인된 원인**(`cause_link::verified_cause_link`, 나를 최근에 깨운 글)만 쓴다.
 
 use serde_json::{Map, Value};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// 칸을 찍는 데 드는 권한(글 쓰기 풀). 없으면 꺼진 채 남는다 — 글 쓰기는 그대로다.
 pub const LANE_WRITE_PRIVILEGES: &[(&str, &str)] =
     &[("message.lane", "UPDATE"), ("message.meta", "UPDATE")];
 
 static WRITE_READY: AtomicBool = AtomicBool::new(false);
+/// 스위치는 켜졌는데(`shadow`·`on`) 권한 확인이 실패해 찍지 못하는 판 — 지표 `harkroom_chat_lane_blocked` 로 드러낸다.
+static BLOCKED: AtomicBool = AtomicBool::new(false);
+static STAMPED_HUMAN: AtomicU64 = AtomicU64::new(0);
+static STAMPED_WORK: AtomicU64 = AtomicU64::new(0);
+static STAMPED_NONE: AtomicU64 = AtomicU64::new(0);
+static STAMP_FAILURES: AtomicU64 = AtomicU64::new(0);
 
 /// 기동 때 [`LANE_WRITE_PRIVILEGES`] 가 다 있으면 켠다.
 pub fn enable_write() {
     WRITE_READY.store(true, Ordering::Relaxed);
+}
+
+/// 기동 때 권한 확인 결과를 한 줄로 — `missing` 이 `None` 이면 확인 자체가 실패한 것이다.
+/// 스위치가 켜졌는데 못 찍으면 `blocked = true` 와 크게 적은 줄을 돌려준다(조용히 꺼진 채 남지 않게).
+/// 스위치가 꺼져 있으면 권한이 없어도 막힘이 아니다 — 알리는 줄만 낮게.
+pub fn boot_report(mode: Mode, missing: Option<&[String]>) -> (bool, Option<String>) {
+    let what = match missing {
+        Some([]) => return (false, None),
+        Some(m) => format!("missing privileges {m:?}"),
+        None => "privilege check failed".to_string(),
+    };
+    if mode.stamps() {
+        (
+            true,
+            Some(format!(
+                "front: chat lane BLOCKED — {SWITCH_ENV} is set to stamp but {what}; posts are not stamped (metric harkroom_chat_lane_blocked=1)"
+            )),
+        )
+    } else {
+        (false, Some(format!("front: chat lane off — {what}")))
+    }
+}
+
+/// [`boot_report`] 의 막힘 표지를 지표에 싣는다.
+pub fn set_blocked(blocked: bool) {
+    BLOCKED.store(blocked, Ordering::Relaxed);
+}
+
+/// 찍은 글 하나를 센다 — 칸을 정하지 못한 글(원인 모름)은 `none`.
+fn count_stamp(lane: Option<Lane>) {
+    let c = match lane {
+        Some(Lane::Human) => &STAMPED_HUMAN,
+        Some(Lane::Work) => &STAMPED_WORK,
+        None => &STAMPED_NONE,
+    };
+    c.fetch_add(1, Ordering::Relaxed);
+}
+
+/// 찍기가 DB 오류로 실패했다 — 글은 그대로 들어가고(세이브포인트로 되돌림) 칸만 비는 것을 세고 한 줄 남긴다.
+/// 글 id·본문은 적지 않는다.
+pub fn record_failure(e: &sqlx::Error) {
+    STAMP_FAILURES.fetch_add(1, Ordering::Relaxed);
+    let code = e
+        .as_database_error()
+        .and_then(|d| d.code().map(|c| c.into_owned()))
+        .unwrap_or_else(|| "io".into());
+    eprintln!(
+        "front: chat lane stamp failed (sqlstate {code}) — post kept without a lane (metric harkroom_chat_lane_stamp_failures_total)"
+    );
+}
+
+/// `/metrics` 에 싣는다 — 계열은 처음부터 0 이다.
+/// - `harkroom_chat_lane_active`: 지금 찍는 판인가(스위치 + 권한).
+/// - `harkroom_chat_lane_blocked`: 스위치는 켰는데 권한이 없어 못 찍는다 — 0 이 아니면 경보.
+/// - `harkroom_chat_lane_stamps_total{lane}`: 찍은 글(`none` 은 원인을 몰라 칸을 비운 에이전트 글).
+/// - `harkroom_chat_lane_stamp_failures_total`: 찍다가 DB 오류가 나 칸 없이 남은 글.
+pub fn render(out: &mut String) {
+    let gauge = |out: &mut String, n: &str, help: &str, v: bool| {
+        let _ = writeln!(
+            out,
+            "# HELP {n} {help}\n# TYPE {n} gauge\n{n} {}",
+            u8::from(v)
+        );
+    };
+    gauge(
+        out,
+        "harkroom_chat_lane_active",
+        "message lane stamping is on (switch and grants)",
+        active(),
+    );
+    gauge(
+        out,
+        "harkroom_chat_lane_blocked",
+        "lane switch is on but the write pool lacks the lane grants",
+        BLOCKED.load(Ordering::Relaxed),
+    );
+    let n = "harkroom_chat_lane_stamps_total";
+    let _ = writeln!(
+        out,
+        "# HELP {n} posts stamped with a lane\n# TYPE {n} counter"
+    );
+    for (lane, c) in [
+        ("human", &STAMPED_HUMAN),
+        ("work", &STAMPED_WORK),
+        ("none", &STAMPED_NONE),
+    ] {
+        let _ = writeln!(out, "{n}{{lane=\"{lane}\"}} {}", c.load(Ordering::Relaxed));
+    }
+    let n = "harkroom_chat_lane_stamp_failures_total";
+    let _ = writeln!(
+        out,
+        "# HELP {n} lane stamps that failed with a database error (post kept without a lane)\n# TYPE {n} counter\n{n} {}",
+        STAMP_FAILURES.load(Ordering::Relaxed)
+    );
 }
 
 /// 이 판이 칸을 찍나 — 스위치와 권한 둘 다.
@@ -334,6 +435,7 @@ pub async fn stamp_post(
         lane_origin(turn_cause, origin.as_deref())
     };
     if lane.is_none() && carry.is_none() {
+        count_stamp(None);
         return Ok(());
     }
     sqlx::query(STAMP_SQL)
@@ -342,6 +444,7 @@ pub async fn stamp_post(
         .bind(carry.map(|v| v.to_string()))
         .execute(&mut *tx)
         .await?;
+    count_stamp(lane);
     Ok(())
 }
 
@@ -453,6 +556,43 @@ mod tests {
     #[test]
     fn off_by_default() {
         assert!(!active());
+    }
+
+    #[test]
+    fn boot_report_is_loud_only_when_the_switch_is_on() {
+        let missing = vec!["UPDATE on message.lane".to_string()];
+        assert_eq!(boot_report(Mode::On, Some(&[])), (false, None));
+        assert_eq!(boot_report(Mode::Off, Some(&[])), (false, None));
+        for mode in [Mode::Shadow, Mode::On] {
+            let (blocked, line) = boot_report(mode, Some(&missing));
+            assert!(blocked);
+            let line = line.unwrap();
+            assert!(line.contains("BLOCKED"), "{line}");
+            assert!(line.contains("message.lane"), "{line}");
+            let (blocked, line) = boot_report(mode, None);
+            assert!(blocked);
+            assert!(line.unwrap().contains("privilege check failed"));
+        }
+        let (blocked, line) = boot_report(Mode::Off, Some(&missing));
+        assert!(!blocked);
+        assert!(!line.unwrap().contains("BLOCKED"));
+    }
+
+    #[test]
+    fn metrics_series_exist_from_zero() {
+        let mut out = String::new();
+        render(&mut out);
+        for s in [
+            "\nharkroom_chat_lane_active ",
+            "\nharkroom_chat_lane_blocked ",
+            "harkroom_chat_lane_stamps_total{lane=\"human\"} ",
+            "harkroom_chat_lane_stamps_total{lane=\"work\"} ",
+            "harkroom_chat_lane_stamps_total{lane=\"none\"} ",
+            "\nharkroom_chat_lane_stamp_failures_total ",
+        ] {
+            assert!(out.contains(s), "{s} missing in\n{out}");
+        }
+        assert!(out.contains("# TYPE harkroom_chat_lane_blocked gauge"));
     }
 
     fn agent(kind: Kind, meta: Meta, cause: TurnCause) -> Input {
