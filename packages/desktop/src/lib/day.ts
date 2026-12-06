@@ -115,6 +115,20 @@ export function timeLabel(iso: string, locale: Locale): string {
 }
 
 /**
+ * 목록 안 **날짜 구분 줄**의 이름표(`12. 7. (월)`, 올해가 아니면 `2025. 12. 7. (일)`). 「여기서 날이
+ * 바뀐다」를 말하는 자리라 그날이 오늘이어도 날짜를 낸다 — `stampLabel` 은 오늘이면 시각만 내서
+ * 어제 밤 → 오늘 새벽 경계가 보이지 않았다. 시각은 싣지 않는다(줄마다 `timeLabel` 이 있다).
+ */
+export function dayDividerLabel(iso: string, locale: Locale, now: Date = new Date()): string {
+  const d = new Date(iso);
+  const sameYear = d.getFullYear() === now.getFullYear();
+  return new Intl.DateTimeFormat(locale, {
+    ...(sameYear ? {} : { year: 'numeric' as const }),
+    month: 'numeric', day: 'numeric', weekday: 'short',
+  }).format(d);
+}
+
+/**
  * 좁은 자리(사이드바의 저장한 메시지 줄)에 서는 **짧은 도장**. 오늘이면 시각만, 올해면
  * 월·일만, 그 전이면 연·월·일이다(`오후 11:26` / `10. 14.` / `2025. 10. 14.`).
  *
