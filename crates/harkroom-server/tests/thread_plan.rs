@@ -1415,9 +1415,18 @@ async fn turn_context_work_facts_are_my_own() {
     // 열린 카드: 내 것 하나, 닫힌 내 것 하나, 남의 것 하나.
     let mut cards = Vec::new();
     for (who, meta) in [
-        (&fx.manager, json!({"kind": "ask", "ask": {"prompt": "MY-OPEN-CARD"}})),
-        (&fx.manager, json!({"kind": "ask", "ask": {"prompt": "MY-CLOSED-CARD", "closedAt": "2026-12-01T00:00:00Z"}})),
-        (&other, json!({"kind": "ask", "ask": {"prompt": "OTHER-CARD"}})),
+        (
+            &fx.manager,
+            json!({"kind": "ask", "ask": {"prompt": "MY-OPEN-CARD"}}),
+        ),
+        (
+            &fx.manager,
+            json!({"kind": "ask", "ask": {"prompt": "MY-CLOSED-CARD", "closedAt": "2026-12-01T00:00:00Z"}}),
+        ),
+        (
+            &other,
+            json!({"kind": "ask", "ask": {"prompt": "OTHER-CARD"}}),
+        ),
     ] {
         cards.push(one(
             &admin,
@@ -1464,7 +1473,11 @@ async fn turn_context_work_facts_are_my_own() {
         .await
         .unwrap();
     // 도는 턴: 내 다른 스레드, 남의 것.
-    for (who, r) in [(&fx.manager, &elsewhere), (&other, &elsewhere), (&fx.manager, &root)] {
+    for (who, r) in [
+        (&fx.manager, &elsewhere),
+        (&other, &elsewhere),
+        (&fx.manager, &root),
+    ] {
         sqlx::query("insert into agent_thread_claim (agent_id, channel_id, thread_root_id, holder, expires_at) values ($1::uuid, $2::uuid, $3::uuid, 'h', now() + interval '10 minutes')")
             .bind(who)
             .bind(&fx.ch)
@@ -1488,14 +1501,30 @@ async fn turn_context_work_facts_are_my_own() {
         .collect();
     assert_eq!(names.last(), Some(&"work-facts"), "{doc}");
     let facts = &doc[doc.find("<work-facts>").unwrap()..];
-    assert!(facts.contains(&format!("열린 내 카드 harkroom://message/{}", cards[0])), "{facts}");
-    assert!(!facts.contains("MY-CLOSED-CARD") && !facts.contains("OTHER-CARD"), "{facts}");
-    assert!(facts.contains(&format!("걸어 둔 예약 harkroom://message/{}", wakes[0])), "{facts}");
-    assert!(!facts.contains(&wakes[1]), "{facts}");
     assert!(
-        facts.contains(&format!("넘긴 일 harkroom://message/{deleg_msg} (단계 s7) · 담당 {other} 진행 중")),
+        facts.contains(&format!("열린 내 카드 harkroom://message/{}", cards[0])),
         "{facts}"
     );
-    assert!(facts.contains(&format!("지금 도는 내 다른 턴 · 스레드 harkroom://message/{elsewhere}")), "{facts}");
+    assert!(
+        !facts.contains("MY-CLOSED-CARD") && !facts.contains("OTHER-CARD"),
+        "{facts}"
+    );
+    assert!(
+        facts.contains(&format!("걸어 둔 예약 harkroom://message/{}", wakes[0])),
+        "{facts}"
+    );
+    assert!(!facts.contains(&wakes[1]), "{facts}");
+    assert!(
+        facts.contains(&format!(
+            "넘긴 일 harkroom://message/{deleg_msg} (단계 s7) · 담당 {other} 진행 중"
+        )),
+        "{facts}"
+    );
+    assert!(
+        facts.contains(&format!(
+            "지금 도는 내 다른 턴 · 스레드 harkroom://message/{elsewhere}"
+        )),
+        "{facts}"
+    );
     assert_eq!(facts.matches("지금 도는 내 다른 턴").count(), 1, "{facts}");
 }
