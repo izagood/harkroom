@@ -4,7 +4,7 @@ import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/re
 import { usePrefsStore } from '../src/state/prefsStore';
 import { Controller, setController } from '../src/state/controller';
 import { AgentExecCredentials } from '../src/components/settings/AgentExecCredentials';
-import { keyTail, providersFor } from '../src/components/settings/ExecKeyForms';
+import { AddExecKeyForm, keyTail, providersFor } from '../src/components/settings/ExecKeyForms';
 import { ApiError, type ExecCredentialRow, type SecretView } from '../src/lib/api';
 import { fakeApi } from './helpers/fakeApi';
 
@@ -79,7 +79,7 @@ describe('키 한 칸 넣기(K1)', () => {
     fireEvent.change(screen.getByLabelText('키'), { target: { value: KEY } });
     fireEvent.click(screen.getByText('넣기'));
     const alert = await screen.findByTestId('exec-key-failed');
-    expect(alert.textContent).toBe('넣지 못했다 — 아무것도 바뀌지 않았다 (이 에이전트의 키 줄이 이미 상한이다)');
+    expect(alert.textContent).toBe('넣지 못했다 — 아무것도 바뀌지 않았다 (이 에이전트의 키 줄이 이미 상한이다) — 키를 다시 붙여 넣는다');
     expect((screen.getByLabelText('키') as HTMLInputElement).value).toBe('');
     expect(document.body.innerHTML).not.toContain(KEY);
     expect(api.enterAgentExecKey).toHaveBeenCalledTimes(1);
@@ -100,6 +100,78 @@ describe('키 한 칸 넣기(K1)', () => {
       fireEvent.click(screen.getByTestId('exec-key-replace-open-k1'));
       expect(document.activeElement).toBe(screen.getByLabelText('새 키'));
       expect(scrolled).toHaveBeenCalledWith('exec-key-replace-k1', { block: 'nearest' });
+    } finally {
+      proto.scrollIntoView = before;
+    }
+  });
+
+  it('칸이 이미 열린 채 여는 단추를 또 누르면(again 이 바뀜) 다시 포커스·스크롤한다', () => {
+    const scrolled = vi.fn();
+    const proto = HTMLElement.prototype as { scrollIntoView?: unknown };
+    const before = proto.scrollIntoView;
+    proto.scrollIntoView = function (this: HTMLElement, arg: unknown) { scrolled(this.dataset.testid, arg); };
+    try {
+      setController(new Controller(fakeApi({} as never)));
+      const form = (again: number) => <AddExecKeyForm agentId="a1" harness="claude-code" lineNumber={2} unset={false} again={again} onDone={() => {}} />;
+      const { rerender } = render(form(1));
+      expect(scrolled).toHaveBeenCalledTimes(1);
+      (document.activeElement as HTMLElement).blur();
+      // 같은 값으로 다시 그리면 아무 일도 없다 — 타자 중에 포커스를 뺏지 않는다.
+      rerender(form(1));
+      expect(scrolled).toHaveBeenCalledTimes(1);
+      rerender(form(2));
+      expect(scrolled).toHaveBeenCalledTimes(2);
+      expect(document.activeElement).toBe(screen.getByLabelText('키'));
+    } finally {
+      proto.scrollIntoView = before;
+    }
+  });
+
+  it('공급자가 하나면 label 이 아니라 글자다 — 빈 연결을 만들지 않는다', async () => {
+    setup();
+    fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+    const form = screen.getByTestId('exec-key-add');
+    expect(screen.getByTestId('exec-key-provider-only').textContent).toBe('Anthropic');
+    expect([...form.querySelectorAll('label')].map((l) => l.getAttribute('for'))).toEqual(['exec-key-value']);
+    expect(form.querySelector('#exec-key-provider')).toBeNull();
+  });
+
+  it('Esc 는 취소다 — 넣기·바꾸기 칸 모두, 서버는 부르지 않는다', async () => {
+    const api = setup();
+    fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+    fireEvent.change(screen.getByLabelText('키'), { target: { value: KEY } });
+    fireEvent.keyDown(screen.getByLabelText('키'), { key: 'Escape' });
+    expect(screen.queryByTestId('exec-key-add')).toBeNull();
+    fireEvent.click(screen.getByTestId('exec-key-replace-open-k1'));
+    fireEvent.keyDown(screen.getByLabelText('새 키'), { key: 'Escape' });
+    expect(screen.queryByTestId('exec-key-replace-k1')).toBeNull();
+    expect(api.enterAgentExecKey).not.toHaveBeenCalled();
+    expect(api.replaceAgentExecKey).not.toHaveBeenCalled();
+    expect(document.body.innerHTML).not.toContain(KEY);
+  });
+
+  it('넣은 뒤 새 줄을 강조하고 화면 안으로 들인다 — 다른 칸을 열면 강조가 걷힌다', async () => {
+    const scrolled = vi.fn();
+    const proto = HTMLElement.prototype as { scrollIntoView?: unknown };
+    const before = proto.scrollIntoView;
+    proto.scrollIntoView = function (this: HTMLElement, arg: unknown) { scrolled(this.dataset.testid, arg); };
+    try {
+      const rows = [LOCAL, ENTERED];
+      const made = cred('k9', 'key', { name: 'API key · Anthropic 2', keyLinkId: 'l9', position: 2 });
+      setup({
+        execCredentials: vi.fn(async () => [...rows]),
+        agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [...rows] })),
+        enterAgentExecKey: vi.fn(async () => { rows.push(made); return { id: 'k9' }; }),
+      });
+      fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+      fireEvent.change(screen.getByLabelText('키'), { target: { value: KEY } });
+      fireEvent.click(screen.getByText('넣기'));
+      const line = await screen.findByTestId('exec-credential-k9');
+      expect(line.getAttribute('data-fresh')).toBe('true');
+      expect(screen.getByTestId('exec-credential-k1').getAttribute('data-fresh')).toBeNull();
+      await waitFor(() => expect(scrolled).toHaveBeenCalledWith('exec-credential-k9', { block: 'nearest' }));
+      fireEvent.click(screen.getByTestId('exec-key-replace-open-k1'));
+      expect(screen.getByTestId('exec-credential-k9').getAttribute('data-fresh')).toBeNull();
     } finally {
       proto.scrollIntoView = before;
     }
@@ -154,7 +226,7 @@ describe('키 바꾸기(K5)', () => {
     fireEvent.click(await screen.findByTestId('exec-key-replace-open-k1'));
     fireEvent.change(screen.getByLabelText('새 키'), { target: { value: KEY } });
     fireEvent.click(screen.getByText('바꾸기'));
-    expect((await screen.findByTestId('exec-key-replace-failed')).textContent).toBe('바꾸지 못했다 — 옛 키가 그대로다 (에이전트 주인만 할 수 있다)');
+    expect((await screen.findByTestId('exec-key-replace-failed')).textContent).toBe('바꾸지 못했다 — 옛 키가 그대로다 (에이전트 주인만 할 수 있다) — 키를 다시 붙여 넣는다');
   });
 
   it('키 연결을 못 읽는 주인(모름)에게도 단추는 선다 — 옛 줄이면 서버가 거절한다', async () => {
@@ -191,7 +263,7 @@ describe('키 줄 빼기 확인(K6)', () => {
     const api = setup();
     fireEvent.click(await screen.findByTestId('exec-credential-remove-k2'));
     const dialog = await screen.findByRole('dialog');
-    expect(dialog.textContent).toContain('비밀 gateway-key은(는) 남는다');
+    expect(dialog.textContent).toContain('이 줄의 비밀(gateway-key)은 남는다');
     expect(dialog.textContent).not.toContain('함께 지워진다');
     fireEvent.click(screen.getByText('빼기'));
     await waitFor(() => expect(api.disallowAgentExecCredential).toHaveBeenCalledWith('a1', 'k2'));

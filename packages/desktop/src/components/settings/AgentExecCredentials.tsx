@@ -15,8 +15,10 @@
  * - 풀 줄 이름 바꾸기(N14e, 서버 s308 ①): 그 오퍼레이터의 **주인**에게만 연필이 선다. `poolName` 은 관리자에게도
  *   오므로 그것으로 가르지 않고 `GET /operators` 의 `ownerAccountId` 로 가른다(관리자는 서버가 403). 편집은 Operators
  *   이름 바꾸기와 같은 인라인 꼴이다 — Enter·칸 밖 = 저장, Esc = 취소, 비우면 그대로. 이름은 글자로만 그린다.
+ * - 한도 표지(RT9, 서버 `limit`): 한도에 걸린 줄에 「구독 한도 — hh:mm까지」 알약을 단다. 표시뿐이다 — 「지금 씀」·순서·
+ *   못 쓰는 까닭은 건드리지 않는다. 풀 줄은 그 기기 주인이 넣은 줄일 때만 그린다(`limitMark`).
  */
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { OperatorView } from '@harkroom/shared';
 import { ExtraDevicesSection } from './ExtraDevicesSection';
 import { AddExecKeyForm, ReplaceExecKeyForm } from './ExecKeyForms';
@@ -25,7 +27,34 @@ import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
 import { ApiError, type ExecCredentialRow, type ExecLineStatus, type ExecLinesView } from '../../lib/api';
 import { operatorNameOf } from '../../lib/operatorName';
-import { useT } from '../../i18n/useT';
+import { useLocale, useT } from '../../i18n/useT';
+
+/** 한도 표지로 그릴 것 — 까닭 갈래와 풀리는 때. */
+export interface LimitMark { reason: 'quota' | 'keyCap' | 'other'; until: Date }
+
+/**
+ * 그 줄에 그릴 한도 표지. 없으면 null.
+ * - 풀리는 때가 지났거나 읽을 수 없는 시각이면 그리지 않는다(화면이 열려 있는 사이 풀린 표지).
+ * - 풀 줄은 **어느 기기에서든 쓸 수 있다고 판정된 줄만** 그린다. 풀 줄이 쓸 수 있으려면 그 기기 주인이 넣은 줄이어야 하므로
+ *   (서버 `usable_on`), 남의 기기 풀을 주인 아닌 사람이 넣어 둔 줄의 한도 시각은 화면에 내지 않는다.
+ */
+export function limitMark(line: ExecLineStatus | undefined, now: number): LimitMark | null {
+  const limit = line?.limit;
+  if (!line || !limit) return null;
+  const until = new Date(limit.until);
+  if (Number.isNaN(until.getTime()) || until.getTime() <= now) return null;
+  if (line.kind === 'pool' && !line.devices.some((d) => d.usable)) return null;
+  return { reason: limit.reason === 'quota' ? 'quota' : limit.reason === 'key_cap' ? 'keyCap' : 'other', until };
+}
+
+/** 풀리는 때 — 오늘이면 시각만, 날이 다르면 날짜도 붙인다(주간 한도는 며칠 뒤에 풀린다). */
+export function limitUntilText(until: Date, now: number, locale: string): string {
+  const today = new Date(now);
+  const sameDay = until.getFullYear() === today.getFullYear() && until.getMonth() === today.getMonth() && until.getDate() === today.getDate();
+  return sameDay
+    ? until.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false })
+    : until.toLocaleString(locale, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+}
 
 const KINDS = ['key', 'pool', 'local'] as const;
 type Kind = (typeof KINDS)[number];
@@ -145,11 +174,17 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   devices?: ExecDevicesProps;
 }) {
   const t = useT();
+  const locale = useLocale();
   const [data, setData] = useState<Loaded | 'error' | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<false | 'save' | 'stale'>(false);
-  /** 키 한 칸 넣기(K1)가 열렸나 · 방금 넣었나(완료 줄) · 값을 바꾸는 줄 · 빼기 확인을 기다리는 줄. */
-  const [addingKey, setAddingKey] = useState(false);
+  /**
+   * 키 한 칸 넣기(K1)가 열렸나(0 = 닫힘, 열 때마다 1씩 는다 — 열린 채 또 누르면 칸이 다시 포커스·스크롤된다) ·
+   * 방금 넣었나(완료 줄) · 방금 넣은 줄(강조) · 값을 바꾸는 줄 · 빼기 확인을 기다리는 줄.
+   */
+  const [addingKey, setAddingKey] = useState(0);
+  const [freshId, setFreshId] = useState<string | null>(null);
+  const freshRef = useRef<HTMLLIElement | null>(null);
   const [keyNote, setKeyNote] = useState<'added' | 'replaced' | null>(null);
   const [replacing, setReplacing] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
@@ -178,7 +213,13 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       setData('error');
     }
   }, [agentId, myId]);
-  useEffect(() => { setData(null); setAddingKey(false); setKeyNote(null); setReplacing(null); setRemoving(null); void load(); }, [load]);
+  useEffect(() => { setData(null); setAddingKey(0); setFreshId(null); setKeyNote(null); setReplacing(null); setRemoving(null); void load(); }, [load]);
+  // 방금 넣은 줄은 목록 끝에 선다 — 목록이 길면 화면 밖이라 그 줄을 화면 안으로 들인다(강조는 줄의 테두리가 한다).
+  const freshShown = freshId !== null && data !== null && data !== 'error' && data.allowed.some((r) => r.id === freshId);
+  useEffect(() => {
+    const el = freshRef.current;
+    if (freshShown && el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
+  }, [freshShown, freshId]);
   useEffect(() => {
     if (data === null) return;
     if (data === 'error') onHead?.(null, null);
@@ -221,8 +262,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
     <section data-testid="exec-credentials" className="space-y-2">
       <div className="flex flex-wrap items-baseline gap-3">
         <h3 className="min-w-0 flex-1 text-body font-semibold text-fg-muted">{t('execCred.title')}</h3>
-        {canEdit && data !== null && data !== 'error' && !addingKey && (
-          <button type="button" data-testid="exec-key-add-open" className="text-meta text-link hover:underline" onClick={() => { setKeyNote(null); setAddingKey(true); }}>
+        {canEdit && data !== null && data !== 'error' && addingKey === 0 && (
+          <button type="button" data-testid="exec-key-add-open" className="text-meta text-link hover:underline" onClick={() => { setKeyNote(null); setFreshId(null); setAddingKey((n) => n + 1); }}>
             {t('execKey.add.open')}
           </button>
         )}
@@ -294,6 +335,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           && !ordered.some((r) => r.kind === 'key' || r.kind === 'local' || (r.kind === 'pool' && r.operatorId === operatorId));
         const removingRow = removing ? ordered.find((r) => r.id === removing) : undefined;
         const removingIdx = removingRow ? ordered.indexOf(removingRow) : -1;
+        const now = Date.now();
         const iconBtn = 'inline-flex min-h-7 min-w-7 items-center justify-center rounded-row px-1.5 py-0.5 text-meta text-fg-muted hover:bg-surface-sunken disabled:opacity-30';
         return (
           <>
@@ -343,9 +385,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 )}
               </div>
             )}
-            {addingKey && (
-              <AddExecKeyForm agentId={agentId} harness={harness} lineNumber={ordered.length + 1} unset={!data.configured}
-                onDone={(made) => { setAddingKey(false); if (made) { setKeyNote('added'); void load(); } }} />
+            {addingKey > 0 && (
+              <AddExecKeyForm agentId={agentId} harness={harness} lineNumber={ordered.length + 1} unset={!data.configured} again={addingKey}
+                onDone={(made, id) => { setAddingKey(0); if (made) { setKeyNote('added'); setFreshId(id ?? null); void load(); } }} />
             )}
             {ordered.length > 0 && (
               <ol data-testid="exec-credentials-order" aria-label={t('execCred.title')} className="space-y-1.5">
@@ -365,9 +407,11 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                   const keyLine = row.kind === 'key' ? data.keyLines.get(row.id) : undefined;
                   // 「넣기」 줄만 값을 바꿀 수 있다. 모르는 키 줄(연결을 못 읽는 주인)에도 단추는 선다 — 옛 줄이면 서버가 거절한다.
                   const canReplace = row.kind === 'key' && keyLine?.entered !== false;
+                  const mark = limitMark(status, now);
+                  const fresh = row.id === freshId;
                   return (
-                    <li key={row.id} data-testid={`exec-credential-${row.id}`} data-now={inUse ? 'true' : 'false'}
-                      className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${inUse ? 'border-accent bg-accent-surface' : !row.usable || allOff ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>
+                    <li key={row.id} ref={fresh ? freshRef : undefined} data-testid={`exec-credential-${row.id}`} data-now={inUse ? 'true' : 'false'} data-fresh={fresh ? 'true' : undefined}
+                      className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${fresh ? 'ring-2 ring-accent ' : ''}${inUse ? 'border-accent bg-accent-surface' : !row.usable || allOff ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>
                       <span aria-hidden className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-meta font-semibold ${inUse ? 'border-accent bg-accent text-fg-on-strong' : 'border-border text-fg-muted'}`}>{i + 1}</span>
                       <div className="min-w-0 flex-1 basis-48">
                         <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
@@ -379,6 +423,12 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                           {inUse && <span className="rounded-row bg-accent px-1.5 text-meta font-semibold text-fg-on-strong">{t('execCred.inUse')}</span>}
                           {!row.usable && (
                             <span className="rounded-row border border-danger-border bg-danger-surface px-1.5 text-meta font-normal text-danger">{t('execCred.unusable')}</span>
+                          )}
+                          {mark && (
+                            <span data-testid={`exec-credential-limit-${row.id}`} className="rounded-row border border-border bg-surface-sunken px-1.5 text-meta font-normal text-fg-muted">
+                              {t(mark.reason === 'keyCap' ? 'execCred.limit.keyCap' : mark.reason === 'other' ? 'execCred.limit.other' : row.kind === 'key' ? 'execCred.limit.quotaKey' : 'execCred.limit.quota',
+                                { until: limitUntilText(mark.until, now, locale) })}
+                            </span>
                           )}
                         </div>
                         <div className="flex flex-wrap gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">{meta(row)}</div>
@@ -430,7 +480,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                           )}
                           {canReplace && (
                             <button type="button" disabled={busy} className="min-h-7 px-1.5 text-meta text-link hover:underline" data-testid={`exec-key-replace-open-${row.id}`}
-                              aria-label={t('execKey.replace.aria', { name })} onClick={() => { setKeyNote(null); setReplacing(replacing === row.id ? null : row.id); }}>
+                              aria-label={t('execKey.replace.aria', { name })} onClick={() => { setKeyNote(null); setFreshId(null); setReplacing(replacing === row.id ? null : row.id); }}>
                               {t('execKey.replace.open')}
                             </button>
                           )}
@@ -523,7 +573,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 lineChoices={lineChoices}
                 newThread={newThread}
                 lineless={lineless}
-                onAddKey={canEdit ? () => { setKeyNote(null); setAddingKey(true); } : undefined}
+                onAddKey={canEdit ? () => { setKeyNote(null); setFreshId(null); setAddingKey((n) => n + 1); } : undefined}
                 onChanged={() => void load()}
               />
             )}

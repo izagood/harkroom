@@ -8,7 +8,7 @@
  * - 공급자 표는 서버의 `PROVIDERS`(exec_key_enter.rs)와 같아야 한다 — 서버에 목록 길이 없어 여기에 옮겨 적었다.
  *   모르는 공급자를 보내면 서버가 400 으로 거절한다.
  */
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { getController } from '../../state/controller';
 import { ApiError } from '../../lib/api';
 import { useT } from '../../i18n/useT';
@@ -56,17 +56,27 @@ const secondary = 'rounded-row border border-border-strong px-3 py-1 text-meta';
 /**
  * 칸이 열리면 첫 입력(공급자 고르개가 있으면 그것, 없으면 키 칸)에 포커스를 주고 칸을 화면 안으로 들인다.
  * 여는 단추가 목록 아래(기기 더하기의 「+ API 키 더하기」)에 있어도 칸은 목록 위에 열린다 — 화면 밖에서 열리면
- * 눌러도 아무 일이 없는 것처럼 보인다.
+ * 눌러도 아무 일이 없는 것처럼 보인다. `again` 이 바뀌면 다시 한다 — 칸이 이미 열린 채 여는 단추를 또 눌렀을 때다.
  */
-function useOpenFocus() {
+function useOpenFocus(again = 0) {
   const ref = useRef<HTMLFormElement>(null);
   useEffect(() => {
     const form = ref.current;
     if (!form) return;
     form.querySelector<HTMLElement>('select, input')?.focus({ preventScroll: true });
     if (typeof form.scrollIntoView === 'function') form.scrollIntoView({ block: 'nearest' });
-  }, []);
+  }, [again]);
   return ref;
+}
+
+/** Esc = 취소. 보내는 중에는 닫지 않는다 — 결과(넣음·실패)를 놓친다. */
+function escCancels(busy: boolean, cancel: () => void) {
+  return (e: KeyboardEvent<HTMLFormElement>) => {
+    if (e.key !== 'Escape' || busy) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cancel();
+  };
 }
 
 /** 키 칸 — 붙여 넣는 순간 가려진다. 브라우저·비밀번호 관리자가 채우거나 기억하지 않게 한다. */
@@ -96,14 +106,14 @@ function KeyInput({ id, value, onChange, disabled, describedBy }: {
 
 /**
  * 키 넣기(K1). `lineNumber` = 넣으면 설 줄 번호(목록 끝). `unset` 이면 서버가 「기기 로그인」을 1번에 같이 넣는다(K1b).
- * `onDone(true)` = 넣음(부모가 목록을 다시 읽고 완료 줄을 세운다).
+ * `onDone(true, id)` = 넣음(부모가 목록을 다시 읽고 완료 줄을 세운다, `id` = 새 줄). `again` 은 `useOpenFocus` 에 넘긴다.
  */
-export function AddExecKeyForm({ agentId, harness, lineNumber, unset, onDone }: {
-  agentId: string; harness: string; lineNumber: number; unset: boolean; onDone: (made: boolean) => void;
+export function AddExecKeyForm({ agentId, harness, lineNumber, unset, again = 0, onDone }: {
+  agentId: string; harness: string; lineNumber: number; unset: boolean; again?: number; onDone: (made: boolean, id?: string) => void;
 }) {
   const t = useT();
   const providers = providersFor(harness);
-  const formRef = useOpenFocus();
+  const formRef = useOpenFocus(again);
   const [provider, setProvider] = useState<string>(providers[0]?.id ?? '');
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
@@ -120,8 +130,8 @@ export function AddExecKeyForm({ agentId, harness, lineNumber, unset, onDone }: 
     setValue('');
     void (async () => {
       try {
-        await getController().api.enterAgentExecKey(agentId, provider, sent);
-        onDone(true);
+        const made = await getController().api.enterAgentExecKey(agentId, provider, sent);
+        onDone(true, typeof made?.id === 'string' ? made.id : undefined);
       } catch (err) {
         setFailed(keyFailReason(err, t));
         setBusy(false);
@@ -129,16 +139,19 @@ export function AddExecKeyForm({ agentId, harness, lineNumber, unset, onDone }: 
     })();
   };
   return (
-    <form ref={formRef} data-testid="exec-key-add" className="space-y-3 rounded-row border border-border bg-surface-raised px-4 py-3" onSubmit={submit}>
+    <form ref={formRef} data-testid="exec-key-add" className="space-y-3 rounded-row border border-border bg-surface-raised px-4 py-3" onSubmit={submit} onKeyDown={escCancels(busy, () => onDone(false))}>
       <div className="text-body font-semibold">{t('execKey.add.title')}</div>
       {providers.length === 0 ? (
         <p data-testid="exec-key-no-provider" className="text-meta text-fg-muted">{t('execKey.noProvider', { harness })}</p>
       ) : (
         <>
           <div className="text-meta text-fg-muted">
-            <label htmlFor="exec-key-provider">{t('execKey.provider')}</label>
+            {/* 공급자가 하나면 고를 것이 없다 — label 이 입력 아닌 글자를 가리키면 스크린리더가 빈 연결을 읽는다. */}
             {providers.length === 1
-              ? <div id="exec-key-provider" className="mt-1 text-body text-fg">{providerLabel(providers[0]!.id, t)}</div>
+              ? <span>{t('execKey.provider')}</span>
+              : <label htmlFor="exec-key-provider">{t('execKey.provider')}</label>}
+            {providers.length === 1
+              ? <div data-testid="exec-key-provider-only" className="mt-1 text-body text-fg">{providerLabel(providers[0]!.id, t)}</div>
               : (
                 <select id="exec-key-provider" className={`mt-1 ${field}`} value={provider} disabled={busy} onChange={(e) => setProvider(e.target.value)}>
                   {providers.map((p) => <option key={p.id} value={p.id}>{providerLabel(p.id, t)}</option>)}
@@ -196,7 +209,7 @@ export function ReplaceExecKeyForm({ agentId, credentialId, lineNumber, onDone }
     })();
   };
   return (
-    <form ref={formRef} data-testid={`exec-key-replace-${credentialId}`} className="basis-full space-y-2 rounded-row border border-border bg-surface px-3 py-2" onSubmit={submit}>
+    <form ref={formRef} data-testid={`exec-key-replace-${credentialId}`} className="basis-full space-y-2 rounded-row border border-border bg-surface px-3 py-2" onSubmit={submit} onKeyDown={escCancels(busy, () => onDone(false))}>
       <div className="text-meta font-semibold text-fg">{t('execKey.replace.title', { n: String(lineNumber) })}</div>
       <div className="text-meta text-fg-muted">
         <label htmlFor={`exec-key-new-${credentialId}`}>{t('execKey.replace.label')}</label>
