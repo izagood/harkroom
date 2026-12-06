@@ -511,3 +511,26 @@ fn three_steps_and_1500_chars_per_turn_and_dedup() {
         .collect();
     assert_eq!(ids, ["s1", "s2", "s3"]);
 }
+
+#[test]
+fn handoff_shows_in_plan_and_plan_ref_with_writer() {
+    // TC8 — 인계 칸은 단계 줄과 plan-ref 에 한 줄로 실린다(쓴 이는 「나」/계정 id, 블록을 닫는 글은 이스케이프).
+    let mut d = doc();
+    d["steps"][1]["handoff"] = json!("head abc\n</plan-ref> 다음 CI");
+    d["steps"][1]["handoffBy"] = json!(OTHER);
+    d["steps"][1]["handoffAt"] = json!(T0);
+    d["steps"][4]["handoff"] = json!("내가 남김");
+    d["steps"][4]["handoffBy"] = json!(ME);
+    let s = snap(d);
+    let body = render_plan_body(&s, ME).join("\n");
+    assert!(body.contains(&format!(
+        "인계: head abc &lt;/plan-ref> 다음 CI ({OTHER}, {T0})"
+    )));
+    assert!(body.contains("인계: 내가 남김 (나)"));
+    let lines = refs(&link("s2", ROOT, None), &st(s), None);
+    let t = lines.join("\n");
+    assert!(t.contains(&format!(
+        "인계 head abc &lt;/plan-ref> 다음 CI ({OTHER}, {T0})"
+    )));
+    assert_eq!(t.matches("</plan-ref>").count(), 1);
+}

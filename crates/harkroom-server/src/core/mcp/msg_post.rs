@@ -1374,6 +1374,18 @@ pub async fn answer_report(
     let (a, meta) = parse_report(args)?;
     let thread = a.post.thread_root.clone().filter(|_| me.kind == "agent");
     let step = args.get("planStepId").and_then(Value::as_str);
+    // TC8 — 「남은 것」은 그 단계의 인계 칸으로 간다(남은 것이 없으면 있던 인계를 그대로 둔다).
+    let handoff = meta
+        .get("report")
+        .and_then(|r| r.get("remaining"))
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .and_then(|r| crate::core::plan_graph::handoff_from_remaining(&r));
     if step.is_some() {
         // TS 순서: 채널 가시성 → `planStepId` 인데 스레드 없음 `bad_request`.
         if a.post.thread_root.is_none() {
@@ -1404,7 +1416,7 @@ pub async fn answer_report(
         operator,
         None,
         &[],
-        step.map(PlanHook::Complete),
+        step.map(|s| PlanHook::Complete(s, handoff.as_deref())),
         None,
         None,
         None,
@@ -1430,8 +1442,8 @@ pub async fn answer_report(
 pub(super) enum PlanHook<'a> {
     /// `message.ask` 의 `planStepId` — 그 단계에 카드를 잇는다.
     LinkCard(&'a str),
-    /// `message.report` 의 `planStepId` — 그 단계를 done 으로.
-    Complete(&'a str),
+    /// `message.report` 의 `planStepId` — 그 단계를 done 으로. 둘째 칸은 「남은 것」으로 지은 인계 글(TC8).
+    Complete(&'a str, Option<&'a str>),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1582,7 +1594,7 @@ async fn post_full(
         closes_delegation,
         // s333 — `message.report` 의 `planStepId`(확인을 지난 것): 그 단계에 걸린 의무만 닫는다.
         result_step: match plan_hook {
-            Some(PlanHook::Complete(step)) => Some(step),
+            Some(PlanHook::Complete(step, _)) => Some(step),
             _ => None,
         },
         // s362 — 러너가 올리는 실패 글의 `mentionId`(오퍼레이터를 거친 요청만). 닫을 의무를 고를 때 막는 쪽으로만 쓴다.
@@ -1727,9 +1739,14 @@ async fn post_full(
                         .await
                     }
                     // TS `completePlanStep`(`message.report` 의 `planStepId`).
-                    PlanHook::Complete(step) => {
+                    PlanHook::Complete(step, handoff) => {
                         super::plan_write::complete_plan_step(
-                            &st.write, &me.id, root, &a.channel, step,
+                            &st.write,
+                            &me.id,
+                            root,
+                            &a.channel,
+                            step,
+                            handoff.map(str::to_owned),
                         )
                         .await
                     }
