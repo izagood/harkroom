@@ -549,4 +549,70 @@ describe('정지된 부여 다시 허락', () => {
       expect((await screen.findByTestId('secrets-error')).textContent).not.toBe('');
     });
   });
+
+  describe('실행 줄에서 만든 비밀(AG7) — 여기서는 지우기만', () => {
+    const entered = () => secret('alpha-api-key', { execEntered: true, grantCount: 1 });
+    /** 허용 줄 둘째가 이 비밀을 쓰는 키 줄이다. */
+    const api = () => ({
+      agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [
+        { id: 'c0', name: 'local', kind: 'local', harnesses: [], keyLinkId: null, operatorId: null, poolName: null, usable: true, position: 0 },
+        { id: 'c1', name: 'key', kind: 'key', harnesses: [], keyLinkId: 'k1', operatorId: null, poolName: null, usable: true, position: 1 },
+      ] })),
+      execKeyLinks: vi.fn(async () => [{ id: 'k1', name: 'key', secretId: 'id-alpha-api-key' }]),
+    });
+
+    it('표지에 에이전트를 적고, 값 보기·⋯ 메뉴 없이 [지우기] 하나만 둔다', async () => {
+      setup({ api: api() }, [entered(), secret('api-token')]);
+      render(<SecretsSettings />);
+      await waitFor(() => expect(screen.getByTestId('secret-line-made-alpha-api-key').textContent).toBe('실행 줄에서 만듦 · @alpha'));
+      const row = screen.getByTestId('secret-alpha-api-key');
+      expect(screen.queryByTestId('secret-more-alpha-api-key')).toBeNull();
+      expect(within(row).queryByRole('button', { name: /값 보기|내려받기/ })).toBeNull();
+      expect(within(row).getByRole('button', { name: 'alpha-api-key 지우기' })).toBeTruthy();
+      // 보통 비밀은 그대로다.
+      expect(screen.getByTestId('secret-more-api-token')).toBeTruthy();
+      expect(screen.queryByTestId('secret-line-made-api-token')).toBeNull();
+    });
+
+    it('펼치면 주기·거두기 대신 안내와 실행 탭 링크, 접근 기록만 보인다', async () => {
+      const onOpenAgent = vi.fn();
+      setup({ api: api() }, [entered()]);
+      render(<SecretsSettings onOpenAgent={onOpenAgent} />);
+      await screen.findByText('실행 줄에서 만듦 · @alpha');
+      await expand('alpha-api-key');
+      const hint = await screen.findByTestId('secret-line-hint-alpha-api-key');
+      expect(hint.textContent).toContain('실행 줄과 묶여 있다');
+      expect(screen.queryByTestId('secret-grants')).toBeNull();
+      expect(screen.queryByTestId('secret-tab-grants')).toBeNull();
+      expect(await screen.findByTestId('secret-access')).toBeTruthy();
+      fireEvent.click(within(hint).getByRole('button'));
+      expect(onOpenAgent).toHaveBeenCalledWith('agent-1#run');
+    });
+
+    it('지우기 확인창이 어느 실행 줄이 막히는지 말하고, 확인해야 지운다', async () => {
+      const c = setup({ api: api() }, [entered()]);
+      render(<SecretsSettings />);
+      await screen.findByText('실행 줄에서 만듦 · @alpha');
+      fireEvent.click(screen.getByRole('button', { name: 'alpha-api-key 지우기' }));
+      const dialog = await screen.findByRole('dialog');
+      expect(dialog.textContent).toContain('@alpha 실행 줄 2번이 「키 없음」이 되어');
+      expect(c.deleteSecret).not.toHaveBeenCalled();
+      fireEvent.click(within(dialog).getByRole('button', { name: '지우기' }));
+      await waitFor(() => expect(c.deleteSecret).toHaveBeenCalledWith('id-alpha-api-key'));
+    });
+
+    it('줄을 읽지 못하면 번호 없이, 받은 에이전트를 모르면 이름 없이 말한다', async () => {
+      setup({ listSecretGrants: vi.fn(async () => []) }, [entered()]);
+      render(<SecretsSettings />);
+      expect((await screen.findByTestId('secret-line-made-alpha-api-key')).textContent).toBe('실행 줄에서 만듦');
+      fireEvent.click(screen.getByRole('button', { name: 'alpha-api-key 지우기' }));
+      expect((await screen.findByRole('dialog')).textContent).toContain('이 키를 쓰는 실행 줄이 「키 없음」이 되어');
+      cleanup();
+      setup({}, [entered()]); // 부여는 읽히지만 허용 줄 읽기(api)가 없다
+      render(<SecretsSettings />);
+      await screen.findByText('실행 줄에서 만듦 · @alpha');
+      fireEvent.click(screen.getByRole('button', { name: 'alpha-api-key 지우기' }));
+      expect((await screen.findByRole('dialog')).textContent).toContain('이 키를 쓰는 @alpha 실행 줄이 「키 없음」이 되어');
+    });
+  });
 });

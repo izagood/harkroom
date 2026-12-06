@@ -57,6 +57,8 @@ export interface SecretView {
    * 그 에이전트는 값을 안다(security L2). 사람이 값을 바꾸면 null. 옛 서버는 칸이 없다(undefined) — 배지를 그리지 않는다.
    */
   createdByAgentId?: string | null; createdCauseMessageId?: string | null; valueSetByAgentId?: string | null;
+  /** 실행 탭의 「키 넣기」로 만든 비밀(서버 230). 키 줄 하나와 수명을 같이한다 — 비밀 화면에서는 지우기만 한다. 옛 서버는 칸이 없다. */
+  execEntered?: boolean;
 }
 /** 비밀을 파일로 받을 수 있는 에이전트(`secret.mount`). channelId null = 모든 채널, operatorId null = 아무 오퍼레이터. */
 export interface SecretGrantView {

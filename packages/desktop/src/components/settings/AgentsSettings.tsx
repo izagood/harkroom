@@ -66,6 +66,7 @@ import { Button, DangerZone, SettingsColumns, SettingsWrap } from './primitives'
 import { AvatarAdjustTrigger, AvatarCropHost, AvatarStatus, useAvatarEdit, type AvatarEditInput } from './avatarEdit';
 import { useAgentPool } from './useAgentPool';
 import { AgentPoolChain } from './AgentPoolChain';
+import { AgentLineSecrets } from './AgentLineSecrets';
 import { PoolGateBand, PoolGateKept, type RecentPoolTurn } from './PoolGateBand';
 import { useLocalAgentPresence } from './useLocalAgentPresence';
 import { navKey } from './sections';
@@ -3160,6 +3161,10 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   onToolAllowOpened={() => setOpenToolAllowFor(null)}
                   onCountChange={(n) => setMergeCounts((prev) => (prev[selected.id]?.repos === n.repos && prev[selected.id]?.orgs === n.orgs ? prev : { ...prev, [selected.id]: n }))}
                 />
+              )}
+              {/* 실행 줄에서 만든 비밀(AG7) — 보이기만 하고 바꾸기·빼기는 실행 탭으로 잇는다. 열려 있는 탭에서만 읽는다. */}
+              {selected && (isAdmin || isOwner) && detailTab === 'permissions' && (
+                <AgentLineSecrets agentId={selected.id} onOpenRun={() => setDetailTab('run')} />
               )}
 
               {/* 권한은 머지·API 권한(꽉 찬 폭) 아래에 설정 두 칸이다 — 권한 | 누가 부를 수 있나 + 고를 수 있는 모델
