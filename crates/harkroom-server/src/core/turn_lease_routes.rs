@@ -236,6 +236,15 @@ pub async fn issue(
                 cause_message_id: &cause,
                 reissue: i.reissue.is_some(),
             });
+            // TC0b — 이 턴이 돌 하네스를 임대마다 한 줄(측정만). 러너가 실은 칸이 없거나 틀리면 줄이 없다 — 발급·답은 그대로다.
+            super::measure::turn_harness(
+                &agent_id,
+                &i.lease_id,
+                &i.channel_id,
+                &i.thread_root_id,
+                v.as_ref().and_then(|v| v.get("harness")),
+                i.reissue.is_some(),
+            );
             // R2b — 넘김이 `on` 이면 이 임대에 턴이 쓸 풀·로컬 자격 줄을 적고, 넘긴 줄이면 스레드에 한 줄 남긴다(요청 밖).
             super::cred_failover::turn_started(super::cred_failover::Turn {
                 lease_id: &i.lease_id,

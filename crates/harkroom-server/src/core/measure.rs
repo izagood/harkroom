@@ -55,6 +55,10 @@ pub const KIND_TURN_JUDGE_LATE: &str = "turn.judge_late";
 pub const KIND_WAKE_CAUSE_MISMATCH: &str = "wake.cause_mismatch";
 /// 같은 대조에서 답이 같았던 묶음 — `value` 는 묶음 크기(`wake_cause::SAME_BATCH`). 불일치 0 을 볼 때의 분모다.
 pub const KIND_WAKE_CAUSE_SAME: &str = "wake.cause_same";
+/// 턴 하나가 돈 하네스(TC0b) — 턴 임대를 낼 때 한 줄. `ref_id`·`detail.turnLeaseId` 는 임대 id, `detail.harness` 는 러너가 임대
+/// 요청에 실은 하네스 이름, `detail.reissue` 는 다시 낸 임대인가. `value` 는 없다. 토큰을 못 읽은 턴(줄이 없는 [`KIND_TURN_TOKENS`])·
+/// 하네스가 돌기 전에 끝난 턴도 임대마다 하네스를 남긴다 — 옛 러너(칸 없음)는 줄을 남기지 않는다. [`turn_harness`].
+pub const KIND_TURN_HARNESS: &str = "turn.harness";
 
 /// 기록이 쓰는 권한 — homelab GRANT 와 같아야 한다. 없으면 `main.rs` 가 기록을 켜지 않는다(나머지는 그대로 돈다).
 pub const MEASURE_PRIVILEGES: &[(&str, &str)] =
@@ -227,6 +231,58 @@ fn bounded(v: Option<&Value>, max: i64) -> Option<i64> {
     v.and_then(Value::as_i64).filter(|n| (0..=max).contains(n))
 }
 
+/// 러너가 보낸 하네스 이름 — 소문자·숫자·`-` 만, 1..=[`HARNESS_NAME_MAX_CHARS`] 바이트. 아니면 `None`(그 칸만 버린다).
+pub fn harness_name(v: Option<&Value>) -> Option<&str> {
+    v.and_then(Value::as_str).filter(|h| {
+        !h.is_empty()
+            && h.len() <= HARNESS_NAME_MAX_CHARS
+            && h.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+}
+
+/// 턴 임대 하나의 하네스 줄([`KIND_TURN_HARNESS`]). 하네스 이름이 없거나 틀리면 줄을 만들지 않는다(`None`) — 발급은 막지 않는다.
+pub fn turn_harness_event(
+    agent: &str,
+    lease_id: &str,
+    channel_id: &str,
+    thread_root_id: &str,
+    harness: Option<&Value>,
+    reissue: bool,
+) -> Option<Event> {
+    let h = harness_name(harness)?;
+    Some(Event {
+        kind: KIND_TURN_HARNESS,
+        account_id: Some(agent.to_string()),
+        channel_id: Some(channel_id.to_string()),
+        thread_root_id: Some(thread_root_id.to_string()),
+        ref_id: Some(lease_id.to_string()),
+        value: None,
+        detail: Some(json!({ "harness": h, "turnLeaseId": lease_id, "reissue": reissue })),
+    })
+}
+
+/// [`turn_harness_event`] 을 요청 밖에서 적는다 — 기다리지 않는다(best-effort).
+pub fn turn_harness(
+    agent: &str,
+    lease_id: &str,
+    channel_id: &str,
+    thread_root_id: &str,
+    harness: Option<&Value>,
+    reissue: bool,
+) {
+    if let Some(e) = turn_harness_event(
+        agent,
+        lease_id,
+        channel_id,
+        thread_root_id,
+        harness,
+        reissue,
+    ) {
+        record(e);
+    }
+}
+
 /// 러너가 턴 끝 보고(`POST /agent/activity`)의 선택 칸 `tokens` 로 보낸 값 → [`KIND_TURN_TOKENS`] 한 줄.
 /// 거절하지 않는다: 음수·상한 넘는 수·수가 아닌 칸은 그 칸만 버리고, 모르는 칸은 무시한다. 토큰 수가 하나도
 /// 남지 않으면 줄을 만들지 않는다(`None`). `value` 는 남은 토큰 수의 합. 글·경로는 싣지 않는다 — 수와 이름만.
@@ -252,12 +308,7 @@ pub fn turn_tokens_event(account: &str, tokens: &Value) -> Option<Event> {
         detail.insert("durationMs".into(), json!(n));
     }
     // 하네스 이름은 소문자·숫자·`-` 만(아니면 버린다). 모델 id 는 하네스가 준 글자 그대로 — 제어 문자만 빼고 길이를 자른다.
-    if let Some(h) = t.get("harness").and_then(Value::as_str).filter(|h| {
-        !h.is_empty()
-            && h.len() <= HARNESS_NAME_MAX_CHARS
-            && h.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    }) {
+    if let Some(h) = harness_name(t.get("harness")) {
         detail.insert("harness".into(), json!(h));
     }
     if let Some(m) = t.get("model").and_then(Value::as_str) {
@@ -511,6 +562,39 @@ mod tests {
                 "cacheRead": 100, "cacheWrite": 7, "messages": 3, "durationMs": 1200
             })
         );
+    }
+
+    #[test]
+    fn turn_harness_keeps_valid_name_only() {
+        let e =
+            turn_harness_event("a1", "l1", "c1", "r1", Some(&json!("claude-code")), false).unwrap();
+        assert_eq!(e.kind, KIND_TURN_HARNESS);
+        assert_eq!(e.ref_id.as_deref(), Some("l1"));
+        assert_eq!(e.account_id.as_deref(), Some("a1"));
+        assert_eq!(e.channel_id.as_deref(), Some("c1"));
+        assert_eq!(e.thread_root_id.as_deref(), Some("r1"));
+        assert_eq!(e.value, None);
+        assert_eq!(
+            e.detail,
+            Some(json!({ "harness": "claude-code", "turnLeaseId": "l1", "reissue": false }))
+        );
+        let reissued =
+            turn_harness_event("a1", "l2", "c1", "r1", Some(&json!("codex")), true).unwrap();
+        assert_eq!(reissued.detail.unwrap()["reissue"], json!(true));
+        // 옛 러너(칸 없음)·틀린 이름은 줄이 없다.
+        for bad in [
+            None,
+            Some(json!("")),
+            Some(json!("Claude")),
+            Some(json!("a b")),
+            Some(json!("x".repeat(HARNESS_NAME_MAX_CHARS + 1))),
+            Some(json!(7)),
+        ] {
+            assert!(
+                turn_harness_event("a1", "l1", "c1", "r1", bad.as_ref(), false).is_none(),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

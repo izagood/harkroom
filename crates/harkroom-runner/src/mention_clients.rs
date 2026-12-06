@@ -103,6 +103,7 @@ impl<L: RunnerLink> AgentClients<L> {
         &'a self,
         claim_holder: Option<&'a str>,
         thread_key: Option<&'a str>,
+        harness: Option<AgentHarness>,
         log: &'a dyn Fn(&str),
     ) -> LinkIo<'a, L> {
         LinkIo {
@@ -110,6 +111,7 @@ impl<L: RunnerLink> AgentClients<L> {
             rest: &self.rest,
             claim_holder,
             thread_key,
+            harness,
             log,
         }
     }
