@@ -13,6 +13,7 @@ import { SecretAgentPicker } from './SecretAgentPicker';
 import { Identity } from '../Identity';
 import { downloadSecretFile, RevealPanel, RevealToast, UnlockDialog, UnlockHeader, useRevealSupported, type Ticket, type UnlockState } from './SecretReveal';
 import { errorText } from '../../lib/errorText';
+import { lineOfSecret } from '../../lib/lineSecrets';
 
 /**
  * 설정 › 나 › **비밀과 API** — 비밀 절(외부 API 권한 C안 P1, 스레드 07519d86 · designer v3 ①).
@@ -142,6 +143,27 @@ export function SecretsSettings({ targetId, onOpenAgent }: { targetId?: string; 
     return () => clearTimeout(timer);
   }, [flash]);
 
+  /**
+   * 실행 줄에서 만든 비밀(AG7, `execEntered`)이 묶인 에이전트와 줄 자리 — 표지·실행 탭 링크·지우기 확인 문구에 쓴다.
+   * 곁들임이라 읽지 못하면 비워 둔다(표지는 에이전트 이름 없이, 확인 문구는 줄 번호 없이).
+   */
+  const accounts = useActiveStore((s) => s.accounts);
+  const [lineInfo, setLineInfo] = useState<Record<string, { agentId: string; position: number | null }>>({});
+  const enteredKey = typeof state === 'object' ? state.secrets.filter((s) => s.execEntered === true).map((s) => s.id).join(',') : '';
+  useEffect(() => {
+    if (!enteredKey) { setLineInfo({}); return; }
+    let live = true;
+    const ids = enteredKey.split(',');
+    void Promise.all(ids.map((id) => lineOfSecret(id).catch(() => null))).then((found) => {
+      if (!live) return;
+      const next: Record<string, { agentId: string; position: number | null }> = {};
+      found.forEach((f, i) => { if (f) next[ids[i]!] = f; });
+      setLineInfo(next);
+    });
+    return () => { live = false; };
+  }, [enteredKey]);
+  const handleOf = (id: string) => accounts[id]?.handle ?? id.slice(0, 8);
+
   const explain = useExplain();
   const run = async (fn: () => Promise<void>): Promise<boolean> => {
     setBusy(true); setError(null);
@@ -195,6 +217,10 @@ export function SecretsSettings({ targetId, onOpenAgent }: { targetId?: string; 
               const shown = panel?.id === s.id ? panel.kind : null;
               const tab = open?.id === s.id ? open.tab : null;
               const setTab = (next: Tab | null) => { setError(null); setOpen(next ? { id: s.id, tab: next } : null); };
+              // 실행 줄에서 만든 비밀(AG7, designer 시안 v3 K7): 여기서는 지우기만 — 값 바꾸기·주기·거두기는 실행 탭 줄에서 한다.
+              const entered = s.execEntered === true;
+              const line = entered ? lineInfo[s.id] : undefined;
+              const firstTab: Tab = entered ? 'access' : 'grants';
               const locked = unlock.until === null;
               /** [값 보기]·[내려받기] — 잠겨 있으면 확인 창 하나(풀리면 이 행을 바로 연다), 풀려 있으면 바로. */
               const reveal = () => {
@@ -227,16 +253,20 @@ export function SecretsSettings({ targetId, onOpenAgent }: { targetId?: string; 
                   data-testid={`secret-${s.name}`} data-flash={flash === s.id || undefined}>
                   {/* 한 줄 격자: ▸ · 이름(굵게)+설명 · 받는 에이전트 · 만료 · [값 보기] ⋯ (#3). 줄을 누르면 펼친다. */}
                   <div className={`grid cursor-pointer grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 px-3 py-2 sm:grid-cols-[16px_minmax(0,1fr)_7.5rem_7.5rem] ${tab ? '' : 'hover:bg-surface-hover'} ${expired ? 'text-fg-subtle' : 'text-fg'}`}
-                    onClick={() => setTab(tab ? null : 'grants')}>
+                    onClick={() => setTab(tab ? null : firstTab)}>
                     <button type="button" aria-expanded={tab !== null} aria-label={t('secrets.expandAria', { name: s.name })}
                       data-testid={`secret-expand-${s.name}`}
                       className={`text-fg-subtle transition-transform ${tab ? 'rotate-90' : ''}`}
-                      onClick={(e) => { e.stopPropagation(); setTab(tab ? null : 'grants'); }}>▸</button>
+                      onClick={(e) => { e.stopPropagation(); setTab(tab ? null : firstTab); }}>▸</button>
                     <span className="min-w-0">
                       <span className="flex min-w-0 items-center gap-x-2">
                         <span className="min-w-0 truncate font-mono text-body font-semibold" title={s.name}>{s.name}</span>
                         {s.kind === 'file' && <span className="shrink-0 whitespace-nowrap rounded bg-surface-raised px-1 text-fg-muted">{t('secrets.kindFile')}</span>}
-                        <span className="shrink-0 whitespace-nowrap"><AgentMadeBadge secret={s} /></span>
+                        {entered
+                          ? <span className="shrink-0 whitespace-nowrap rounded border border-border px-1 text-fg-muted" data-testid={`secret-line-made-${s.name}`}>
+                              {line ? t('secrets.madeByLine', { handle: handleOf(line.agentId) }) : t('secrets.madeByLineNoAgent')}
+                            </span>
+                          : <span className="shrink-0 whitespace-nowrap"><AgentMadeBadge secret={s} /></span>}
                       </span>
                       {sub && <span className="block truncate text-fg-subtle">{sub}</span>}
                     </span>
@@ -254,7 +284,10 @@ export function SecretsSettings({ targetId, onOpenAgent }: { targetId?: string; 
                       </span>
                     </span>
                     <span className="flex items-center justify-end gap-0.5" onClick={(e) => e.stopPropagation()}>
-                      {mine && state.enabled && revealSupported && (
+                      {entered && (
+                        <SmallButton danger disabled={busy} onClick={() => setDeleting(s)} ariaLabel={t('secrets.deleteLineAria', { name: s.name })}>{t('secrets.delete')}</SmallButton>
+                      )}
+                      {!entered && mine && state.enabled && revealSupported && (
                         <SmallButton onClick={reveal} disabled={busy} pressed={shown === 'reveal'} className="inline-flex min-w-[5.25rem] items-center justify-center gap-1"
                           ariaLabel={t(s.kind === 'file' ? 'secrets.downloadAria' : 'secrets.revealAria', { name: s.name })}>
                           {/* 잠겨 있을 때만 단색 자물쇠(designer n7) — 컬러 이모지는 버튼 사이에서 혼자 튀었다. */}
@@ -263,13 +296,13 @@ export function SecretsSettings({ targetId, onOpenAgent }: { targetId?: string; 
                         </SmallButton>
                       )}
                       {/* Menu 는 가장 가까운 positioned 조상에 붙는다 — 여기 relative 가 없으면 페이지 끝으로 날아간다. */}
-                      <span className="relative">
+                      {!entered && <span className="relative">
                       <Menu placement="bottom" className="right-0" items={menu} renderTrigger={(p) => (
                         <button type="button" {...p} aria-label={t('secrets.moreAria', { name: s.name })} data-testid={`secret-more-${s.name}`}
                           disabled={busy}
                           className="h-7 w-7 rounded-row text-body leading-none text-fg-muted hover:bg-surface-hover hover:text-fg disabled:opacity-50">⋯</button>
                       )} />
-                      </span>
+                      </span>}
                     </span>
                   </div>
                   {(shown || tab) && (
@@ -286,7 +319,17 @@ export function SecretsSettings({ targetId, onOpenAgent }: { targetId?: string; 
                         <ExpiryForm secret={s} busy={busy} onCancel={() => setPanel(null)}
                           onSubmit={async (expiresAt) => { if (await run(async () => { await getController().patchSecret(s.id, { expiresAt }); })) setPanel(null); }} />
                       )}
-                      {tab && (
+                      {tab && entered && (
+                        <>
+                          <p className="text-meta text-fg-muted" data-testid={`secret-line-hint-${s.name}`}>
+                            {t('secrets.lineBoundHint')}
+                            {line && onOpenAgent && <>{' '}<button type="button" className="text-accent hover:underline"
+                              onClick={() => onOpenAgent(`${line.agentId}#run`)}>{t('secrets.openRunTab', { handle: handleOf(line.agentId) })} →</button></>}
+                          </p>
+                          <AccessPanel secret={s} />
+                        </>
+                      )}
+                      {tab && !entered && (
                         <>
                           {/* 펼침 탭(D2): 받는 에이전트 / 접근 기록. 버튼 다섯 개가 있던 자리다(#2). */}
                           <div role="tablist" aria-label={s.name} className={`inline-flex gap-0.5 rounded-row bg-surface p-0.5 ${shown ? 'mt-2' : ''}`}>
@@ -341,9 +384,17 @@ export function SecretsSettings({ targetId, onOpenAgent }: { targetId?: string; 
       {deleting && (
         <ConfirmDialog
           title={t('secrets.deleteTitle', { name: deleting.name })}
-          detail={deleting.grantCount > 0
-            ? t('secrets.deleteDetailUsed', { n: String(deleting.grantCount) })
-            : t('secrets.deleteDetail')}
+          detail={deleting.execEntered === true
+            ? (() => {
+                const line = lineInfo[deleting.id];
+                if (!line) return t('secrets.deleteDetailLineNoAgent');
+                return line.position === null
+                  ? t('secrets.deleteDetailLineNoNumber', { handle: handleOf(line.agentId) })
+                  : t('secrets.deleteDetailLine', { handle: handleOf(line.agentId), n: String(line.position + 1) });
+              })()
+            : deleting.grantCount > 0
+              ? t('secrets.deleteDetailUsed', { n: String(deleting.grantCount) })
+              : t('secrets.deleteDetail')}
           detailKind="note"
           confirmLabel={t('secrets.delete')}
           cancelLabel={t('secrets.cancel')}
