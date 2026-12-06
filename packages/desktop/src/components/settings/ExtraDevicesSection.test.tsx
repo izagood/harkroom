@@ -169,3 +169,80 @@ describe('on — device list', () => {
     expect(box.querySelector('select, input')).toBeNull();
   });
 });
+
+describe('RT6 — add a device together with a line (AG4)', () => {
+  const view: AllowedOperatorsView = { allowed: [row(A)], mode: 'on' };
+  const CRED = '11111111-1111-4111-8111-111111111111';
+  function mountWith(extra: Record<string, unknown>, props: Record<string, unknown>) {
+    const listAllowedOperators = vi.fn(async () => view);
+    setController({ listAllowedOperators, ...extra } as unknown as Controller);
+    render(<ExtraDevicesSection agentId="ag" assignedOperatorId={A} operators={OPS} isAdmin myId={ME} {...props} />);
+  }
+  async function pickB() {
+    fireEvent.click(await screen.findByText('＋ 기기 더하기'));
+    fireEvent.change(screen.getByLabelText('기기 고르기…'), { target: { value: B } });
+    fireEvent.click(screen.getByText('더하기'));
+  }
+
+  it('no_credential_on_operator asks for a line instead of refusing, then sends device + line in one request', async () => {
+    const addAllowedOperator = vi.fn()
+      .mockRejectedValueOnce(new ApiError(409, 'no_credential_on_operator', 'no credential'))
+      .mockResolvedValueOnce(undefined);
+    const onChanged = vi.fn();
+    const lineChoices = vi.fn(() => [{ id: CRED, name: '기기 로그인 · 로컬', kind: 'local' }]);
+    mountWith({ addAllowedOperator }, { lineChoices, onChanged });
+    await pickB();
+    const box = await screen.findByTestId('agent-extra-devices-need-line');
+    expect(box.textContent).toContain('linux-b');
+    expect(screen.queryByTestId('agent-extra-devices-notice')).toBeNull();
+    expect(addAllowedOperator).toHaveBeenLastCalledWith('ag', B);
+    // 줄을 고르기 전에는 더하기가 잠긴다.
+    expect((screen.getByText('더하기') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText('기기 로그인 · 로컬'));
+    fireEvent.click(screen.getByText('더하기'));
+    await waitFor(() => expect(addAllowedOperator).toHaveBeenLastCalledWith('ag', B, CRED));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('agent-extra-devices-need-line')).toBeNull();
+  });
+
+  it('with nothing to pick the refusal sentence stays', async () => {
+    const addAllowedOperator = vi.fn().mockRejectedValue(new ApiError(409, 'no_credential_on_operator', 'no credential'));
+    mountWith({ addAllowedOperator }, { lineChoices: () => [] });
+    await pickB();
+    expect((await screen.findByTestId('agent-extra-devices-notice')).textContent).toContain('실행 자격이 없다');
+    expect(screen.queryByTestId('agent-extra-devices-need-line')).toBeNull();
+  });
+
+  it('a refusal of the device + line request is shown, not looped back into the picker', async () => {
+    const addAllowedOperator = vi.fn()
+      .mockRejectedValueOnce(new ApiError(409, 'no_credential_on_operator', 'no credential'))
+      .mockRejectedValueOnce(new ApiError(409, 'no_credential_on_operator', 'no credential'));
+    mountWith({ addAllowedOperator }, { lineChoices: () => [{ id: CRED, name: 'key-1 · API 키', kind: 'key' }] });
+    await pickB();
+    fireEvent.click(await screen.findByLabelText('key-1 · API 키'));
+    fireEvent.click(screen.getByText('더하기'));
+    expect((await screen.findByTestId('agent-extra-devices-notice')).textContent).toContain('실행 자격이 없다');
+    expect(addAllowedOperator).toHaveBeenCalledTimes(2);
+  });
+
+  it('removing a device tells the list to reload (its pool lines go with it)', async () => {
+    const removeAllowedOperator = vi.fn(async () => undefined);
+    const onChanged = vi.fn();
+    const listAllowedOperators = vi.fn(async () => ({ allowed: [row(A), row(B)], mode: 'on' as const }));
+    setController({ listAllowedOperators, removeAllowedOperator } as unknown as Controller);
+    render(<ExtraDevicesSection agentId="ag" assignedOperatorId={A} operators={OPS} isAdmin myId={ME} onChanged={onChanged} />);
+    fireEvent.click(await screen.findByLabelText('linux-b 메뉴'));
+    fireEvent.click(screen.getByText('목록에서 빼기'));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    expect(removeAllowedOperator).toHaveBeenCalledWith('ag', B);
+  });
+
+  it('shows what a new thread would use on each device, and a warning when nothing works there', async () => {
+    const listAllowedOperators = vi.fn(async () => ({ allowed: [row(A), row(B)], mode: 'on' as const }));
+    setController({ listAllowedOperators } as unknown as Controller);
+    render(<ExtraDevicesSection agentId="ag" assignedOperatorId={A} operators={OPS} isAdmin myId={ME}
+      newThread={(id) => (id === A ? '1 기기 로그인' : false)} />);
+    const marks = await screen.findAllByTestId('agent-extra-device-new-thread');
+    expect(marks.map((m) => m.textContent)).toEqual(['새 스레드: 1 기기 로그인', '이 기기에서 쓸 줄 없음']);
+  });
+});

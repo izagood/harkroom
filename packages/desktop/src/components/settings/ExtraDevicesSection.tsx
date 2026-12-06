@@ -18,6 +18,9 @@ import { operatorNameOf, operatorPickerLabels } from '../../lib/operatorName';
  * - 재시작은 API 와 1:1: 머리 [전부 재시작]=쿼리 없이, 줄 메뉴 [이 기기만]=`?operatorId=`. 보낸 대수는 202 의 `operatorIds` 로 센다.
  * - 409 `not_allowed_device` 면 안내를 띄우고 목록을 곧바로 다시 읽는다.
  * - 남의 기기는 「소유자 아님」(security n1) — 머지 줄은 읽기만 한다(로그인 이름은 서버가 가린다).
+ * - RT6(AG6 끝 조각): 이 절은 실행 탭의 실행 줄 목록 안에 선다. 더하기가 `no_credential_on_operator` 로 거절되면
+ *   거절 문구 대신 **그 기기에서 쓸 줄을 함께 고르게** 한다(`PUT … { credentialId }`, 서버 AG4 — 기기와 줄이 한 tx).
+ *   고를 줄이 없거나 옛 서버(본문을 주면 404)면 전처럼 거절 문구다. 줄이 함께 바뀌는 조작 뒤에는 `onChanged` 로 목록을 다시 읽힌다.
  */
 export type DevicesMode = 'off' | 'shadow' | 'on';
 
@@ -68,13 +71,22 @@ export function addRefusalText(err: unknown, t: Translate): string {
   return t('agents.devices.failed', { reason: errorText(err, t) });
 }
 
-export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled }: {
+/** 기기를 더할 때 함께 고를 수 있는 실행 줄 하나. 이름은 글자로만 그린다. */
+export interface DeviceLineChoice { id: string; name: string; kind: string }
+
+export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, newThread, onChanged }: {
   agentId: string;
   assignedOperatorId: string | null;
   operators: OperatorView[] | 'error' | null;
   isAdmin: boolean;
   myId: string | undefined;
   disabled?: boolean;
+  /** 그 기기에 더할 때 함께 넣을 수 있는 줄(아직 목록에 없는 것). 없으면 「줄 함께 고르기」는 서지 않는다. */
+  lineChoices?: (operatorId: string) => DeviceLineChoice[];
+  /** 그 기기에서 새 스레드가 쓸 줄(서버 줄 상태 답) — 문구, 못 쓰면 `false`, 모르면 `null`. */
+  newThread?: (operatorId: string) => string | false | null;
+  /** 기기를 더하거나 뺀 뒤 — 실행 줄도 함께 바뀌었을 수 있다(AG4). */
+  onChanged?: () => void;
 }) {
   const t = useT();
   const [view, setView] = useState<AllowedOperatorsView | null>(null);
@@ -84,6 +96,8 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   const [merge, setMerge] = useState<{ operatorId: string; data: MergeAccountsView | 'loading' | 'error' } | null>(null);
   const [adding, setAdding] = useState(false);
   const [pick, setPick] = useState('');
+  const [needLine, setNeedLine] = useState(false);
+  const [line, setLine] = useState('');
 
   const reload = useCallback(async () => {
     if (!isAdmin) { setView(null); return; }
@@ -96,7 +110,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   }, [agentId, isAdmin]);
 
   useEffect(() => {
-    setView(null); setNotice(null); setMenuFor(null); setMerge(null); setAdding(false); setPick('');
+    setView(null); setNotice(null); setMenuFor(null); setMerge(null); setAdding(false); setPick(''); setNeedLine(false); setLine('');
     void reload();
   }, [reload, assignedOperatorId]);
 
@@ -109,6 +123,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   const online = running.filter((r) => r.online).length;
   const addable = operators.filter((o) => !o.revokedAt && !rows.some((r) => r.operatorId === o.id));
   const off = busy || !!disabled;
+  const choices = pick ? (lineChoices?.(pick) ?? []) : [];
 
   const notAllowed = async (operatorId: string) => {
     setNotice({ tone: 'warn', text: t('agents.devices.notAllowed', { name: nameOf(operatorId) }) });
@@ -137,20 +152,28 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
     try {
       await getController().removeAllowedOperator(agentId, operatorId);
       await reload();
+      onChanged?.();
     } catch (err) {
       setNotice({ tone: 'danger', text: t('agents.devices.failed', { reason: errorText(err, t) }) });
     } finally { setBusy(false); }
   };
 
   const add = async () => {
-    if (!pick) return;
+    if (!pick || (needLine && !line)) return;
     setBusy(true); setNotice(null);
     try {
-      await getController().addAllowedOperator(agentId, pick);
-      setPick(''); setAdding(false);
+      if (needLine) await getController().addAllowedOperator(agentId, pick, line);
+      else await getController().addAllowedOperator(agentId, pick);
+      setPick(''); setAdding(false); setNeedLine(false); setLine('');
       await reload();
+      onChanged?.();
     } catch (err) {
-      setNotice({ tone: 'danger', text: addRefusalText(err, t) });
+      // 「쓸 줄 없음」은 거절로 끝내지 않는다 — 그 자리에서 줄을 함께 고르게 한다(시안 B3). 고를 줄이 없으면 전처럼 문구다.
+      if (!needLine && err instanceof ApiError && err.code === 'no_credential_on_operator' && choices.length > 0) {
+        setNeedLine(true); setLine('');
+      } else {
+        setNotice({ tone: 'danger', text: addRefusalText(err, t) });
+      }
     } finally { setBusy(false); }
   };
 
@@ -169,7 +192,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   const toneClass = { ok: 'text-success', warn: 'text-warning', danger: 'text-danger' } as const;
 
   return (
-    <div className="mt-3 border-t border-border pt-3" data-testid="agent-extra-devices">
+    <div className="rounded-row border border-border p-3" data-testid="agent-extra-devices">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-meta font-medium text-fg-muted">{t('agents.devices.heading')}</span>
         <span className="text-meta text-fg-subtle" data-testid="agent-extra-devices-count">
@@ -198,6 +221,15 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
                 {!r.online && <span className="shrink-0 rounded-full bg-surface-sunken px-1.5 text-meta text-fg-muted">{t('agents.devices.offline')}</span>}
                 {!r.effective && <span className="shrink-0 rounded-full bg-warning-surface px-1.5 text-meta text-warning">{t('agents.devices.notEffective')}</span>}
                 {r.foreign && <span className="shrink-0 rounded-full bg-surface-sunken px-1.5 text-meta text-fg-muted">{t('agents.devices.notOwner')}</span>}
+                {(() => {
+                  const nt = newThread?.(r.operatorId);
+                  if (nt === null || nt === undefined) return null;
+                  return (
+                    <span data-testid="agent-extra-device-new-thread" className={`min-w-0 truncate text-meta ${nt === false ? 'text-warning' : 'text-fg-subtle'}`}>
+                      {nt === false ? t('agents.devices.newThreadNone') : t('agents.devices.newThread', { line: nt })}
+                    </span>
+                  );
+                })()}
               </span>
               <button
                 type="button"
@@ -270,7 +302,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
               className="min-w-0 max-w-full rounded-row border border-border bg-surface px-2 py-1 text-meta text-fg"
               value={pick}
               disabled={off}
-              onChange={(e) => setPick(e.target.value)}
+              onChange={(e) => { setPick(e.target.value); setNeedLine(false); setLine(''); setNotice(null); }}
             >
               <option value="">{t('agents.devices.addPick')}</option>
               {addable.map((o) => (
@@ -278,12 +310,31 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
               ))}
             </select>
             <button type="button" className="rounded-row border border-border px-2 py-1 text-meta font-medium text-fg hover:bg-surface-sunken disabled:opacity-50"
-              disabled={off || !pick} onClick={() => void add()}>
+              disabled={off || !pick || (needLine && !line)} onClick={() => void add()}>
               {t('agents.devices.addAction')}
+            </button>
+            <button type="button" className="rounded-row px-1 text-meta text-fg-muted hover:underline disabled:opacity-50"
+              disabled={busy} onClick={() => { setAdding(false); setPick(''); setNeedLine(false); setLine(''); setNotice(null); }}>
+              {t('agents.devices.addCancel')}
             </button>
           </>
         )}
       </div>
+      {adding && needLine && (
+        <fieldset className="mt-2 rounded-row bg-warning-surface px-3 py-2 text-meta" data-testid="agent-extra-devices-need-line">
+          <legend className="sr-only">{t('agents.devices.needLineTitle')}</legend>
+          <p className="max-w-[68ch] text-warning [overflow-wrap:anywhere]">{t('agents.devices.needLine', { name: nameOf(pick) })}</p>
+          <div className="mt-1.5 flex flex-col gap-1">
+            {choices.map((c) => (
+              <label key={c.id} className="flex min-w-0 items-center gap-2 text-fg">
+                <input type="radio" name={`device-line-${agentId}`} className="accent-accent" value={c.id}
+                  checked={line === c.id} disabled={off} onChange={() => setLine(c.id)} />
+                <span className="min-w-0 [overflow-wrap:anywhere]">{c.name}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      )}
       {notice && (
         <p role={notice.tone === 'danger' ? 'alert' : 'status'} className={`mt-2 max-w-[68ch] text-meta ${toneClass[notice.tone]}`} data-testid="agent-extra-devices-notice">
           {notice.text}

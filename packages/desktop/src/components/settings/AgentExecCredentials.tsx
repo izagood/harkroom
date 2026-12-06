@@ -16,10 +16,12 @@
  *   오므로 그것으로 가르지 않고 `GET /operators` 의 `ownerAccountId` 로 가른다(관리자는 서버가 403). 편집은 Operators
  *   이름 바꾸기와 같은 인라인 꼴이다 — Enter·칸 밖 = 저장, Esc = 취소, 비우면 그대로. 이름은 글자로만 그린다.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import type { OperatorView } from '@harkroom/shared';
+import { ExtraDevicesSection } from './ExtraDevicesSection';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
-import { ApiError, type ExecCredentialRow, type ExecKeyLinkRow, type ExecLineStatus } from '../../lib/api';
+import { ApiError, type ExecCredentialRow, type ExecKeyLinkRow, type ExecLineStatus, type ExecLinesView } from '../../lib/api';
 import { operatorNameOf } from '../../lib/operatorName';
 import { useT } from '../../i18n/useT';
 
@@ -32,7 +34,18 @@ type Loaded = {
   /** 줄 상태(AG1) — 줄 id → 기기별 판정. 옛 서버·읽을 수 없는 사람·읽기 실패면 null 이고 그 칸은 그리지 않는다. */
   lines: ReadonlyMap<string, ExecLineStatus> | null;
   opNames: ReadonlyMap<string, string>;
+  /** 기기마다 새 스레드가 쓸 줄(AG1 답의 `devices`) — 답이 없으면 null. */
+  deviceThreads: ReadonlyMap<string, ExecLinesView['devices'][number]['newThread']> | null;
 };
+
+/** 실행 줄 목록 안에 서는 「도는 기기」 칸(RT6)에 넘길 것 — 배정·오퍼레이터 목록은 부모가 이미 들고 있다. */
+export interface ExecDevicesProps {
+  assignedOperatorId: string | null;
+  operators: OperatorView[] | 'error' | null;
+  isAdmin: boolean;
+  myId: string | undefined;
+  disabled?: boolean;
+}
 
 /** 서버의 이름 규칙(`label(n, 64)`)과 같은 길이 — 앞뒤 공백은 서버도 깎는다. */
 const CRED_NAME_MAX = 64;
@@ -83,7 +96,7 @@ export function execLaneUse(configured: boolean, allowed: readonly ExecCredentia
   return allowed.some((r) => r.kind === 'local') ? 'pinned' : 'idle';
 }
 
-export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = false, onHead, stdioServers = [], onOpenPermissions }: {
+export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = false, onHead, stdioServers = [], onOpenPermissions, localExtra, devices }: {
   agentId: string; harness: string; canEdit: boolean;
   /**
    * 목록을 읽거나 고칠 때마다 지금 쓰이는 줄의 종류(`execHeadKind`)와 기기 설정이 쓰이는 정도(`execLaneUse`)를 알린다.
@@ -98,6 +111,13 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
    * 세우지 않는다(띠가 대신 단다). 1번이 키 줄·풀 줄이면 기기 설정은 쓰이지 않으니 목록이 평소대로 그린다.
    */
   laneActive?: boolean;
+  /**
+   * 「기기 로그인」 줄에 딸린 것(이 기기 계정 풀 순서, RT6) — 그 줄이 목록에 있으면 줄 안에, 없으면(미설정 등) 목록 아래에 선다.
+   * 풀 순서는 그 줄로 돌 때만 쓰이므로 줄과 한 자리에서 읽힌다.
+   */
+  localExtra?: ReactNode;
+  /** 주면 목록 아래에 「도는 기기」 칸이 선다(관리자 + 서버 문지기 켬일 때만 실제로 그려진다). */
+  devices?: ExecDevicesProps;
 }) {
   const t = useT();
   const [data, setData] = useState<Loaded | 'error' | null>(null);
@@ -122,7 +142,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       const opNames = new Map<string, string>();
       for (const o of ops) { const n = operatorNameOf(o); if (n) opNames.set(o.id, n); }
       const lines = status ? new Map(status.lines.map((l) => [l.id, l])) : null;
-      setData({ all, allowed: mine.credentials, configured: mine.configured, myOperators, lines, opNames });
+      const deviceThreads = status ? new Map(status.devices.map((d) => [d.operatorId, d.newThread])) : null;
+      setData({ all, allowed: mine.credentials, configured: mine.configured, myOperators, lines, opNames, deviceThreads });
     } catch {
       setData('error');
     }
@@ -180,6 +201,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       {!canEdit && <p className="text-meta text-fg-subtle">{t('execCred.readOnly')}</p>}
       {data === null && <p className="text-meta text-fg-muted">{t('execCred.loading')}</p>}
       {data === 'error' && <p role="note" data-testid="exec-credentials-error" className="text-meta text-fg-muted">{t('execCred.loadFailed')}</p>}
+      {/* 목록을 읽는 중·못 읽었을 때도 풀 순서 칸은 선다 — 감추면 「이 앱에 그런 기능이 없다」로 읽힌다. */}
+      {(data === null || data === 'error') && localExtra}
       {failed && <p role="alert" data-testid={failed === 'stale' ? 'exec-credentials-stale' : 'exec-credentials-save-failed'} className="text-meta text-danger">{t(failed === 'stale' ? 'execCred.orderStale' : 'execCred.saveFailed')}</p>}
       {data !== null && data !== 'error' && (() => {
         const allowedById = new Map(data.allowed.map((r) => [r.id, r]));
@@ -217,6 +240,22 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         // 순서는 막지 않고(잠깐 못 쓰는 줄을 앞에 둔 순서도 뜻이 있다) 경고만 한다. 기기 설정으로 도는 동안은 띠가 답이다.
         const head = ordered.find((r, i) => (canOrder ? i === 0 : r.isDefault === true));
         const headDown = !laneWins && head !== undefined && (!head.usable || !credentialFitsHarness(head, harness));
+        const hasLocalRow = ordered.some((r) => r.kind === 'local');
+        // 기기를 더할 때 함께 넣을 수 있는 줄: 아직 목록에 없고, 쓸 수 있고, 이 하네스에 맞는 것. 풀 줄은 그 기기의 풀만.
+        // 최종 판정은 서버다(`usable_on`) — 여기는 고를 거리를 좁힐 뿐이다.
+        const lineChoices = (operatorId: string) => data.all
+          .filter((r) => !allowedById.has(r.id) && r.usable && credentialFitsHarness(r, harness)
+            && (r.kind !== 'pool' || r.operatorId === operatorId))
+          .map((r) => ({ id: r.id, name: `${rowName(r)} · ${kindLabel(r.kind)}`, kind: r.kind }));
+        const newThread = (operatorId: string): string | false | null => {
+          const nt = data.deviceThreads?.get(operatorId);
+          if (!nt) return null;
+          if (nt.blocked) return false;
+          const idx = nt.credentialId ? ordered.findIndex((r) => r.id === nt.credentialId) : -1;
+          const hit = idx >= 0 ? ordered[idx] : undefined;
+          if (hit) return `${idx + 1} ${rowName(hit)}`;
+          return nt.local ? t('execCred.localName') : null;
+        };
         const iconBtn = 'inline-flex min-h-7 min-w-7 items-center justify-center rounded-row px-1.5 py-0.5 text-meta text-fg-muted hover:bg-surface-sunken disabled:opacity-30';
         return (
           <>
@@ -350,10 +389,25 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                           </button>
                         </div>
                       )}
+                      {row.kind === 'local' && localExtra && <div className="min-w-0 basis-full">{localExtra}</div>}
                     </li>
                   );
                 })}
               </ol>
+            )}
+            {!hasLocalRow && localExtra}
+            {devices && (
+              <ExtraDevicesSection
+                agentId={agentId}
+                assignedOperatorId={devices.assignedOperatorId}
+                operators={devices.operators}
+                isAdmin={devices.isAdmin}
+                myId={devices.myId}
+                disabled={devices.disabled || busy}
+                lineChoices={lineChoices}
+                newThread={newThread}
+                onChanged={() => void load()}
+              />
             )}
             <div className="pt-1 text-meta font-semibold text-fg-muted">{t('execCred.others')}</div>
             <div className="rounded-row border border-border bg-surface-raised">

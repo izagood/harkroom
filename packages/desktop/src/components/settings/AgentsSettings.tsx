@@ -36,7 +36,6 @@ import type { Translate } from '../../i18n';
 import { RunnerStatusLine, runnerStatusLabel } from '../RunnerStatus';
 import { AgentGrid } from './AgentGrid';
 import { LocalOperatorRow } from './LocalOperatorRow';
-import { ExtraDevicesSection } from './ExtraDevicesSection';
 import { ModelPicker } from './ModelPicker';
 import { AgentExecCredentials, execHeadKind, execLaneUse, type ExecLaneUse } from './AgentExecCredentials';
 import { ExecLaneMoveBand } from './ExecLaneMoveBand';
@@ -65,7 +64,7 @@ import { Identity } from '../Identity';
 import { Button, DangerZone, SettingsColumns, SettingsWrap } from './primitives';
 import { AvatarAdjustTrigger, AvatarCropHost, AvatarStatus, useAvatarEdit, type AvatarEditInput } from './avatarEdit';
 import { useAgentPool } from './useAgentPool';
-import { AgentPoolChain } from './AgentPoolChain';
+import { AgentPoolChain, PoolOrderFold } from './AgentPoolChain';
 import { AgentLineSecrets } from './AgentLineSecrets';
 import { PoolGateBand, PoolGateKept, type RecentPoolTurn } from './PoolGateBand';
 import { useLocalAgentPresence } from './useLocalAgentPresence';
@@ -2739,6 +2738,97 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 )}
                 </FieldGroup>
                 );
+                // 풀 순서(RT6): 상세에서는 「기기 로그인」 줄 안에 접혀 서고, 만들기에서는 [계정 풀] 칸에 펼쳐 선다 — 같은 부품이다.
+                const poolBlock = agentPool.available && harnessHasAccountPool(draft.harness)
+                && (selected || createdAgentId || (runHere && localOperator !== 'none')) && (
+                <PoolOrderFold
+                  title={t(selected ? 'agents.run.poolFold' : 'agents.run.pool')}
+                  summary={agentPool.chain.length > 0 ? agentPool.chain.join(' → ') : null}
+                  // 만들기에서는 [계정 풀]을 고른 자리라 펼쳐 둔다. 상세에서는 할 일이 있을 때(띠·오류)만 펼친다.
+                  defaultOpen={!selected || poolGate !== null || !!agentPool.error}
+                >
+                  {poolGate && (
+                    <PoolGateBand
+                      gate={poolGate}
+                      operatorName={poolGate.kind === 'elsewhere' && Array.isArray(operators)
+                        ? operatorNameOf(operators.find((o) => o.id === poolGate.operatorId)) ?? null : null}
+                      recent={recentPoolTurn}
+                      busy={poolGateBusy || !agentPool.ready}
+                      canAct={isAdmin || isOwner}
+                      canRunHere={typeof localOperator === 'object' && localOperator !== null}
+                      onRunHere={() => {
+                        if (!selected || typeof localOperator !== 'object' || localOperator === null) return;
+                        setPoolGateBusy(true);
+                        setError(null);
+                        const target = localOperator;
+                        // 누르기 직전에 배정을 다시 읽는다(security n3) — 화면이 들고 있는 "배정 없음"이 낡았으면
+                        // 그 사이 다른 머신에 붙은 배정을 덮어 그 러너를 멈추게 된다. 바뀌었으면 화면만 고친다.
+                        void getController().listAgents()
+                          .then(async (fresh) => {
+                            const now = fresh.find((x) => x.id === selected.id);
+                            if (now?.assignment) {
+                              setSelected(now);
+                              setAgents(fresh);
+                              return;
+                            }
+                            const assignment = await getController().assignAgentHere(selected.id, target);
+                            const updated = { ...selected, assignment };
+                            setSelected(updated);
+                            setAgents((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+                          })
+                          .catch((err: unknown) => setError(t('agents.assignment.failed', { reason: errorText(err, t) })))
+                          .finally(() => setPoolGateBusy(false));
+                      }}
+                      onEnableHere={() => {
+                        const baseUrl = getController().api?.baseUrl ?? null;
+                        if (!selected || !baseUrl) return;
+                        setPoolGateBusy(true);
+                        // 다시 읽고 **없을 때만** 넣는다(security n2) — 그 사이 다른 곳에서 켰다면 다시 쓰면 작업 폴더가 지워진다.
+                        void listLocalAgents()
+                          .then((r) => (r.communities.find((c) => c.baseUrl === baseUrl)?.agents[selected.id] === undefined
+                            ? setLocalAgent(baseUrl, selected.id, {})
+                            : undefined))
+                          .catch((err: unknown) => setError(t('agents.local.failed', { reason: errorText(err, t) })))
+                          .finally(() => setPoolGateBusy(false));
+                      }}
+                      onGoToAssignment={() => {
+                        document.querySelector('[data-testid="agent-assignment-section"]')
+                          ?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+                        setAssignmentFlash(true);
+                        window.setTimeout(() => setAssignmentFlash(false), 1600);
+                      }}
+                    />
+                  )}
+                  {/* **풀 순서 목록**(2026-10-15 풀 n개). 앞 풀의 계정이 모두 소진되면 다음 풀로
+                      넘어가고, 앞 풀이 풀리면 새 스레드부터 돌아온다. 판정은 러너와 같은 식이다
+                      (`useAgentPool` 의 `state`). */}
+                  <AgentPoolChain
+                    chain={agentPool.chain}
+                    pools={agentPool.pools}
+                    defaultPool={agentPool.defaultPool}
+                    state={agentPool.state}
+                    ready={agentPool.ready}
+                    onChange={(next) => void agentPool.setChain(next)}
+                    locked={poolGate !== null && !poolGateEditable(poolGate)}
+                    bypassed={selected && laneUse !== null && laneUse !== 'runs' ? laneUse : false}
+                  />
+                  {poolGate !== null && !poolGateEditable(poolGate) && agentPool.chain.length > 0 && (
+                    <PoolGateKept busy={poolGateBusy || !agentPool.ready} onClear={() => void agentPool.setChain([])} />
+                  )}
+                  {/* 만들기와 상세에서 **적용 시점이 다르다.** 상세는 고치는 즉시 데몬에 쓰이고
+                      러너가 5초마다 다시 읽어 **다음 새 스레드부터** 적용된다(재시작 필요 없음).
+                      만들기에는 쓸 대상이 아직 없어 생성 시점에 쓰인다. */}
+                  {(poolGate === null || poolGateEditable(poolGate)) && <span className="mt-1 block text-meta text-fg-subtle">
+                    {t('agents.run.poolLocalNote')}{' '}
+                    {selected || createdAgentId
+                      ? t('agents.run.poolNextThreadNote')
+                      : t('agents.run.poolOnCreateNote')}
+                  </span>}
+                  {agentPool.error && (
+                    <span className="mt-1 block text-meta text-danger">{agentPool.error}</span>
+                  )}
+                </PoolOrderFold>
+                );
                 const linesGroup = (
                 <FieldGroup title={t('agents.run.title')} note={t('agents.run.note')}>
                 {/* 쓸 자격(CR7 결정 2) — 모델 칸 바로 아래. 「무엇으로 도나」를 한 곳에서 읽는다. 저장 바와 따로 바로 쓴다. */}
@@ -2765,6 +2855,14 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     onHead={(kind, use) => { setKeyHead(kind === 'key'); setLaneUse(use); }}
                     stdioServers={stdioServers}
                     onOpenPermissions={() => setDetailTab('permissions')}
+                    localExtra={poolBlock || undefined}
+                    devices={(isAdmin || isOwner) ? {
+                      assignedOperatorId: selected.assignment?.operatorId ?? null,
+                      operators,
+                      isAdmin,
+                      myId,
+                      disabled: busy || assigning,
+                    } : undefined}
                   />
                 )}
 
@@ -2811,92 +2909,6 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   </label>
                 )}
                 {(() => {
-                  const poolBlock = agentPool.available && harnessHasAccountPool(draft.harness)
-                  && (selected || createdAgentId || (runHere && localOperator !== 'none')) && (
-                  <div className={label}>
-                    {t('agents.run.pool')}
-                    {poolGate && (
-                      <PoolGateBand
-                        gate={poolGate}
-                        operatorName={poolGate.kind === 'elsewhere' && Array.isArray(operators)
-                          ? operatorNameOf(operators.find((o) => o.id === poolGate.operatorId)) ?? null : null}
-                        recent={recentPoolTurn}
-                        busy={poolGateBusy || !agentPool.ready}
-                        canAct={isAdmin || isOwner}
-                        canRunHere={typeof localOperator === 'object' && localOperator !== null}
-                        onRunHere={() => {
-                          if (!selected || typeof localOperator !== 'object' || localOperator === null) return;
-                          setPoolGateBusy(true);
-                          setError(null);
-                          const target = localOperator;
-                          // 누르기 직전에 배정을 다시 읽는다(security n3) — 화면이 들고 있는 "배정 없음"이 낡았으면
-                          // 그 사이 다른 머신에 붙은 배정을 덮어 그 러너를 멈추게 된다. 바뀌었으면 화면만 고친다.
-                          void getController().listAgents()
-                            .then(async (fresh) => {
-                              const now = fresh.find((x) => x.id === selected.id);
-                              if (now?.assignment) {
-                                setSelected(now);
-                                setAgents(fresh);
-                                return;
-                              }
-                              const assignment = await getController().assignAgentHere(selected.id, target);
-                              const updated = { ...selected, assignment };
-                              setSelected(updated);
-                              setAgents((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
-                            })
-                            .catch((err: unknown) => setError(t('agents.assignment.failed', { reason: errorText(err, t) })))
-                            .finally(() => setPoolGateBusy(false));
-                        }}
-                        onEnableHere={() => {
-                          const baseUrl = getController().api?.baseUrl ?? null;
-                          if (!selected || !baseUrl) return;
-                          setPoolGateBusy(true);
-                          // 다시 읽고 **없을 때만** 넣는다(security n2) — 그 사이 다른 곳에서 켰다면 다시 쓰면 작업 폴더가 지워진다.
-                          void listLocalAgents()
-                            .then((r) => (r.communities.find((c) => c.baseUrl === baseUrl)?.agents[selected.id] === undefined
-                              ? setLocalAgent(baseUrl, selected.id, {})
-                              : undefined))
-                            .catch((err: unknown) => setError(t('agents.local.failed', { reason: errorText(err, t) })))
-                            .finally(() => setPoolGateBusy(false));
-                        }}
-                        onGoToAssignment={() => {
-                          document.querySelector('[data-testid="agent-assignment-section"]')
-                            ?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
-                          setAssignmentFlash(true);
-                          window.setTimeout(() => setAssignmentFlash(false), 1600);
-                        }}
-                      />
-                    )}
-                    {/* **풀 순서 목록**(2026-10-15 풀 n개). 앞 풀의 계정이 모두 소진되면 다음 풀로
-                        넘어가고, 앞 풀이 풀리면 새 스레드부터 돌아온다. 판정은 러너와 같은 식이다
-                        (`useAgentPool` 의 `state`). */}
-                    <AgentPoolChain
-                      chain={agentPool.chain}
-                      pools={agentPool.pools}
-                      defaultPool={agentPool.defaultPool}
-                      state={agentPool.state}
-                      ready={agentPool.ready}
-                      onChange={(next) => void agentPool.setChain(next)}
-                      locked={poolGate !== null && !poolGateEditable(poolGate)}
-                      bypassed={selected && laneUse !== null && laneUse !== 'runs' ? laneUse : false}
-                    />
-                    {poolGate !== null && !poolGateEditable(poolGate) && agentPool.chain.length > 0 && (
-                      <PoolGateKept busy={poolGateBusy || !agentPool.ready} onClear={() => void agentPool.setChain([])} />
-                    )}
-                    {/* 만들기와 상세에서 **적용 시점이 다르다.** 상세는 고치는 즉시 데몬에 쓰이고
-                        러너가 5초마다 다시 읽어 **다음 새 스레드부터** 적용된다(재시작 필요 없음).
-                        만들기에는 쓸 대상이 아직 없어 생성 시점에 쓰인다. */}
-                    {(poolGate === null || poolGateEditable(poolGate)) && <span className="mt-1 block text-meta text-fg-subtle">
-                      {t('agents.run.poolLocalNote')}{' '}
-                      {selected || createdAgentId
-                        ? t('agents.run.poolNextThreadNote')
-                        : t('agents.run.poolOnCreateNote')}
-                    </span>}
-                    {agentPool.error && (
-                      <span className="mt-1 block text-meta text-danger">{agentPool.error}</span>
-                    )}
-                  </div>
-                );
                   // API 키 연결(designer v3 안 A): 상세 화면에서 이 맥 로컬 설정에 이 에이전트가 있으면 풀 칸이 「모델 연결」의
                   // [계정 풀] 자리로 들어간다. 이 맥에 없으면 고를 수 없다(설정이 이 기기에 산다 — `useProviderLane`).
                   // 만들기(n19): [계정 풀 | API 키]를 만들 때 고른다. API 키를 고르면 만들기가 내 비밀을 새 에이전트에게 준다.
@@ -2915,8 +2927,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     );
                   }
                   // 상세(s363 R6): 「모델 연결」 칸은 걷었다 — API 키는 위 자격 목록의 키 줄로 쓴다. 이 기기에 옛 API 키 설정이
-                  // 남아 있으면 위의 띠(`ExecLaneMoveBand`)가 목록으로 옮기게 한다. 여기는 계정 풀 순서만 남는다.
-                  return poolBlock || null;
+                  // 남아 있으면 위의 띠(`ExecLaneMoveBand`)가 목록으로 옮기게 한다. 계정 풀 순서는 위 목록의 「기기 로그인」 줄 안에 선다(RT6).
+                  return null;
                 })()}
 
                 {/* **어디서 돌리나 — 만들기의 기본값**(#856).
@@ -3046,15 +3058,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     </div>
                   )}
                   <p className="mt-2 max-w-[68ch] text-meta text-fg-subtle">{t('agents.assignment.note')}</p>
-                  {/* MO6 — 문지기 켬(서버 `mode: 'on'`)일 때만 선다. 꺼짐·shadow 면 아무것도 그리지 않아 위 절이 지금 그대로다. */}
-                  <ExtraDevicesSection
-                    agentId={selected.id}
-                    assignedOperatorId={selected.assignment?.operatorId ?? null}
-                    operators={operators}
-                    isAdmin={isAdmin}
-                    myId={myId}
-                    disabled={busy || assigning}
-                  />
+                  {/* 「추가로 돌릴 기기」(MO6)는 실행 탭의 실행 줄 목록 안으로 옮겼다(RT6) — 기기를 더할 때 그 기기에서 쓸 줄을 함께 고른다. */}
                   {/* 양쪽 동의의 둘째 절반 — 이 머신의 오퍼레이터 로컬 설정(스펙 §3 능력). */}
                   <LocalOperatorRow agentId={selected.id} disabled={busy} />
                 </div>
