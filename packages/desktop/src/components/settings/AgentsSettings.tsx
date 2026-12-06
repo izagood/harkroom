@@ -41,7 +41,7 @@ import { AgentExecCredentials, execHeadKind, execLaneUse, type ExecLaneUse } fro
 import { ExecLaneMoveBand } from './ExecLaneMoveBand';
 import { hasOperatorLocalSurface, listLocalAgents, listLocalMcpServers, setLocalAgent } from '../../lib/operatorLocal';
 import type { SectionId } from './sections';
-import { poolGateEditable, poolGateOf } from '../../lib/poolGate';
+import { poolGateEditable, poolGateOf, poolOrderUnused } from '../../lib/poolGate';
 import { useAgentTurns } from '../../lib/agentTurns';
 import { isAccountRank, isPoolRank } from '@harkroom/shared';
 import { AgentScopeSection } from './AgentScopeSection';
@@ -2744,8 +2744,13 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 <PoolOrderFold
                   title={t(selected ? 'agents.run.poolFold' : 'agents.run.pool')}
                   summary={agentPool.chain.length > 0 ? agentPool.chain.join(' → ') : null}
-                  // 만들기에서는 [계정 풀]을 고른 자리라 펼쳐 둔다. 상세에서는 할 일이 있을 때(띠·오류)만 펼친다.
-                  defaultOpen={!selected || poolGate !== null || !!agentPool.error}
+                  // 접히면 머리 줄만 보인다 — 잠겼거나(다른 기기·배정 없음·반쪽) 목록의 다른 줄이 먼저면 이 순서로 돌지 않는다고 적는다(designer s415 #1).
+                  // 「모름」은 잠그지 않으니 붙이지 않고, 옛 스레드가 이 순서로 도는 'pinned' 도 칩과 같이 붙이지 않는다.
+                  unusedLabel={poolOrderUnused(poolGate, selected ? laneUse : null)
+                    ? t('agents.run.poolChain.chip.unused') : null}
+                  // 만들기에서는 [계정 풀]을 고른 자리라 펼쳐 둔다. 상세에서는 할 일이 있을 때(경고 띠·오류)만 펼친다(designer s415 B).
+                  // `poolGate` 는 상세에서 늘 값이 있다 — 띠가 없는 「여기서 씀」·안내뿐인 「모름」·다른 기기 안내는 접어 둔다.
+                  defaultOpen={!selected || poolGate?.kind === 'unassigned' || poolGate?.kind === 'half' || !!agentPool.error}
                 >
                   {poolGate && (
                     <PoolGateBand

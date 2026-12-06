@@ -3,9 +3,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 
-import { poolGateEditable, poolGateOf, type PoolGate } from '../src/lib/poolGate';
+import { poolGateEditable, poolGateOf, poolOrderUnused, type PoolGate } from '../src/lib/poolGate';
 import { PoolGateBand, PoolGateKept } from '../src/components/settings/PoolGateBand';
-import { AgentPoolChain } from '../src/components/settings/AgentPoolChain';
+import { AgentPoolChain, PoolOrderFold } from '../src/components/settings/AgentPoolChain';
 import { onLocalAgentsChanged, removeLocalAgent, setLocalAgent } from '../src/lib/operatorLocal';
 import { usePrefsStore } from '../src/state/prefsStore';
 
@@ -180,6 +180,36 @@ describe('AgentPoolChain — 목록의 다른 줄이 먼저(s363 R6c)', () => {
     render(<AgentPoolChain chain={['work']} pools={['work']} defaultPool="work" state={null} ready onChange={() => {}} bypassed="pinned" />);
     expect(screen.getByTestId('agent-pool-chain-bypassed').textContent).toContain('계속 이 순서로 돈다');
     expect(screen.queryByText('쓰이지 않음')).toBeNull();
+  });
+});
+
+describe('접힌 풀 순서 머리 — 쓰이지 않을 때(designer s415 #1)', () => {
+  it('다른 기기에서 돌거나 다른 줄이 먼저면 쓰이지 않는다 — 모름·여기·pinned 는 아니다', () => {
+    expect(poolOrderUnused({ kind: 'elsewhere', operatorId: 'op-vm' }, 'runs')).toBe(true);
+    expect(poolOrderUnused({ kind: 'unassigned' }, null)).toBe(true);
+    expect(poolOrderUnused({ kind: 'half' }, null)).toBe(true);
+    expect(poolOrderUnused({ kind: 'here' }, 'idle')).toBe(true);
+    expect(poolOrderUnused({ kind: 'here' }, 'blocked')).toBe(true);
+    expect(poolOrderUnused({ kind: 'here' }, 'runs')).toBe(false);
+    expect(poolOrderUnused({ kind: 'here' }, 'pinned')).toBe(false);
+    expect(poolOrderUnused({ kind: 'unknown' }, 'runs')).toBe(false);
+    expect(poolOrderUnused(null, null)).toBe(false);
+  });
+
+  it('elsewhere 면 접힌 머리에 순서 뒤 「쓰이지 않음」이 붙고, 펼쳐 있으면 없다', () => {
+    const unused = poolOrderUnused({ kind: 'elsewhere', operatorId: 'op-vm' }, null) ? '쓰이지 않음' : null;
+    render(<PoolOrderFold title="이 기기 계정 풀 순서" summary="main → work" unusedLabel={unused} defaultOpen={false}><p>body</p></PoolOrderFold>);
+    const head = screen.getByTestId('pool-order-fold').querySelector('summary')!;
+    expect(head.textContent).toBe('이 기기 계정 풀 순서 — main → work · 쓰이지 않음');
+    expect(screen.getByTestId('pool-order-fold-unused').parentElement!.className).toMatch(/text-fg-subtle/);
+    cleanup();
+    render(<PoolOrderFold title="T" summary="main → work" unusedLabel={unused} defaultOpen><p>body</p></PoolOrderFold>);
+    expect(screen.queryByTestId('pool-order-fold-unused')).toBeNull();
+  });
+
+  it('쓰일 때는 순서만 적는다', () => {
+    render(<PoolOrderFold title="T" summary="main → work" defaultOpen={false}><p>body</p></PoolOrderFold>);
+    expect(screen.getByTestId('pool-order-fold').querySelector('summary')!.textContent).toBe('T — main → work');
   });
 });
 

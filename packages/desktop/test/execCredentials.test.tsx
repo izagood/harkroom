@@ -43,7 +43,8 @@ describe('AgentExecCredentials', () => {
     render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit />);
     await screen.findByTestId('exec-credentials-unset');
     expect(screen.queryByTestId('exec-credentials-blocked')).toBeNull();
-    expect(screen.getByTestId('exec-credentials-empty-pool').textContent).toContain('오퍼레이터가 올린 구독 풀이 아직 없다');
+    // 빈 묶음(구독 풀 0)은 그리지 않는다(designer s415 B).
+    expect(screen.queryByTestId('exec-credentials-group-pool')).toBeNull();
     expect(screen.getByText('배정 기기 로컬')).toBeTruthy();
     // 하네스가 안 맞는 줄은 흐리게 + 까닭, 더하지 못한다.
     expect(screen.getByTestId('exec-credential-router key').getAttribute('data-dim')).toBe('true');
@@ -245,7 +246,7 @@ describe('AgentExecCredentials', () => {
       setup([{ ...K1, position: 1, isDefault: false }, { ...LOCAL, position: 0, isDefault: true }], {}, true);
       await screen.findByTestId('exec-credentials-order');
       expect(screen.getByTestId(`exec-credential-${LOCAL.id}`).getAttribute('data-now')).toBe('false');
-      expect(screen.getAllByTestId('exec-credential-default-badge')).toHaveLength(1);
+      expect(screen.queryByTestId('exec-credential-default-badge')).toBeNull();
       expect(screen.queryByText('지금 씀')).toBeNull();
     });
 
@@ -318,7 +319,10 @@ describe('AgentExecCredentials', () => {
       expect(order()).toEqual(['exec-credential-p1', 'exec-credential-k1']);
       expect(screen.getByTestId('exec-credential-p1').getAttribute('data-now')).toBe('true');
       expect(screen.getByTestId('exec-credential-k1').getAttribute('data-now')).toBe('false');
-      expect(screen.getAllByTestId('exec-credential-default-badge')).toHaveLength(1);
+      // 「지금 씀」은 알약 하나로만 — 줄 바탕을 주황으로 채우지 않는다(designer s415 A).
+      expect(screen.getByTestId('exec-credential-p1').className).not.toContain('bg-accent-surface');
+      expect(screen.getByTestId('exec-credential-p1').textContent).toContain('지금 씀');
+      expect(screen.queryByTestId('exec-credential-default-badge')).toBeNull();
       expect(screen.queryByRole('radio')).toBeNull();
       // 목록에 넣은 줄은 아래 「더할 수 있는 자격」에 다시 나오지 않는다.
       expect(screen.getAllByTestId('exec-credential-p1')).toHaveLength(1);

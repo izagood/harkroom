@@ -73,8 +73,11 @@ function AccountUsage({ a }: { a: PoolChainAccount }) {
  * 풀 순서는 기기 로그인 줄로 돌 때만 쓰이는 딸린 설정이라, 줄 안에 접어 두고 머리에 지금 순서를 한 줄로 적는다.
  * 풀 이름은 글자로만 그린다.
  */
-export function PoolOrderFold({ title, summary, defaultOpen, children }: {
-  title: string; summary: string | null; defaultOpen: boolean; children: ReactNode;
+export function PoolOrderFold({ title, summary, unusedLabel = null, defaultOpen, children }: {
+  title: string; summary: string | null;
+  /** 이 순서가 지금 쓰이지 않을 때(다른 기기에서 돎·목록의 다른 줄이 먼저) 접힌 머리 끝에 흐리게 붙일 낱말(designer s415 #1). */
+  unusedLabel?: string | null;
+  defaultOpen: boolean; children: ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   // 할 일(띠·오류)이 뒤늦게 생기면 펼친다 — 사람이 접은 것을 다시 접지는 않는다.
@@ -84,7 +87,12 @@ export function PoolOrderFold({ title, summary, defaultOpen, children }: {
       onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
       <summary className="cursor-pointer select-none font-medium [overflow-wrap:anywhere]">
         {title}
-        {summary && !open && <span className="font-normal text-fg-subtle"> — {summary}</span>}
+        {!open && (summary || unusedLabel) && (
+          <span className="font-normal text-fg-subtle">
+            {' — '}{summary}{summary && unusedLabel ? ' · ' : ''}
+            {unusedLabel && <span data-testid="pool-order-fold-unused">{unusedLabel}</span>}
+          </span>
+        )}
       </summary>
       <div className="mt-2">{children}</div>
     </details>
