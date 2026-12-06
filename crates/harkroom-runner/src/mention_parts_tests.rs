@@ -770,6 +770,74 @@ fn prepare_pins_thread_plan_and_note_with_reference_preface() {
     assert!(prompt.contains("THREAD_BODY_TEXT"));
 }
 
+/// s20 TC12b: 전문으로 싣는 메모·계획판은 서버 턴 맥락 문서(`turn.context`)의 글자를 싣는다 — 차례는 그대로(계획판 → 메모).
+/// 서버가 못 주면(옛 서버 `unsupported_call`) 지금처럼 로컬로 지어 싣는다. 이어받은 세션의 「바뀌지 않음」(빈 줄)에는 부르지 않는다.
+#[test]
+fn prepare_takes_full_layers_from_server_turn_context() {
+    let w = world("tctx");
+    let store = SessionStore::new(w.root.join("sessions.json"));
+    let stale = PathBuf::from("/x");
+    let asked = std::cell::RefCell::new(Vec::<String>::new());
+    let mut p = parts(&w, &store, &stale, false);
+    p.read_note = Some(Box::new(|_| {
+        Ok(Some(crate::mcp::ThreadNote {
+            body: "NOTE_BODY_TEXT".into(),
+            updated_at: "2026-11-14T00:00:00Z".into(),
+            flagged: None,
+        }))
+    }));
+    p.read_plan = Some(Box::new(|_| Ok(Some(plan_value()))));
+    p.read_context = Some(Box::new(|root| {
+        asked.borrow_mut().push(root.to_string());
+        // 서버 문서 차례(메모 → 계획판)와 상관없이 러너 차례로 놓인다.
+        Ok(vec![
+            crate::mcp::TurnContextLayer {
+                name: "thread-note".into(),
+                text: "<thread-note>\nSERVER_NOTE_TEXT\n</thread-note>".into(),
+            },
+            crate::mcp::TurnContextLayer {
+                name: "thread-plan".into(),
+                text: "<thread-plan>\nSERVER_PLAN_TEXT\n</thread-plan>".into(),
+            },
+        ])
+    }));
+    p.prepare(&target(), None, true, "t-1").unwrap();
+    let prompt = p.prompt().unwrap().to_owned();
+    assert!(
+        !prompt.contains("NOTE_BODY_TEXT") && !prompt.contains("PLAN_GOAL_TEXT"),
+        "{prompt}"
+    );
+    let plan_at = prompt.find("SERVER_PLAN_TEXT").expect("서버 계획판 층");
+    let note_at = prompt.find("SERVER_NOTE_TEXT").expect("서버 메모 층");
+    assert!(plan_at < note_at, "계획판 → 메모 차례");
+    assert!(note_at < prompt.find("THREAD_BODY_TEXT").unwrap());
+    assert_eq!(asked.borrow().as_slice(), &["root".to_string()]);
+
+    // 서버 문서에 메모 층만 있으면 계획판은 로컬 조립.
+    p.read_context = Some(Box::new(|_| {
+        Ok(vec![crate::mcp::TurnContextLayer {
+            name: "thread-note".into(),
+            text: "<thread-note>\nSERVER_NOTE_TEXT\n</thread-note>".into(),
+        }])
+    }));
+    p.prepare(&target(), None, true, "t-2").unwrap();
+    let prompt = p.prompt().unwrap().to_owned();
+    assert!(
+        prompt.contains("SERVER_NOTE_TEXT") && prompt.contains("PLAN_GOAL_TEXT"),
+        "{prompt}"
+    );
+
+    // 옛 서버 — 지금 방식(로컬 조립)으로 떨어진다.
+    p.read_context = Some(Box::new(|_| Err("turn.context: unsupported_call".into())));
+    p.prepare(&target(), None, true, "t-3").unwrap();
+    let prompt = p.prompt().unwrap().to_owned();
+    assert!(
+        prompt.contains("NOTE_BODY_TEXT") && prompt.contains("PLAN_GOAL_TEXT"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("SERVER_"), "{prompt}");
+}
+
 /// T4e: TUI 턴은 사람을 부를 수 있게 띄운다(정본 `onAttention`) — 준비 대기·주입 확인이 실패 대신 사람을 부른다.
 #[test]
 fn attempt_pty_options_can_call_human() {
