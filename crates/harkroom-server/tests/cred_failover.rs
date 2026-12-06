@@ -390,19 +390,29 @@ async fn a_limited_row_fails_over_to_the_next_row_without_pinning_body() {
     assert_eq!((reason.as_str(), live, fresh), ("key_cap", true, true));
     run(
         &pool,
-        "update exec_credential_limit set reason = 'quota', until = now() + interval '24 hours 30 minutes', noted_at = now() \
+        "update exec_credential_limit set reason = 'quota', until = now() + interval '24 hours 30 minutes', noted_at = now(), \
+                operator_id = (select c.operator_id from exec_credential c where c.id = $1::uuid) \
           where credential_id = $1::uuid",
         &[&b],
     )
     .await;
+    // X1: 기기 quota 표지와 어디서나 key_cap 표지는 (자격, 기기) 단위로 따로 선다 — key_cap 이 기기 표지를 덮지 않는다.
     cf::mark_key_cap(&pool, &b, now_ms()).await.unwrap();
     let kept: String = one(
         &pool,
-        "select reason from exec_credential_limit where credential_id = $1::uuid",
+        "select reason from exec_credential_limit where credential_id = $1::uuid and operator_id is not null",
         &[&b],
     )
     .await;
     assert_eq!(kept, "quota");
+    let caps: String = one(
+        &pool,
+        "select count(*)::text from exec_credential_limit \
+          where credential_id = $1::uuid and operator_id is null and reason = 'key_cap'",
+        &[&b],
+    )
+    .await;
+    assert_eq!(caps, "1");
 }
 
 /// 구독 한도 알림(`cf::report_quota`) — 표지는 그 임대가 턴 답에서 받은 풀 줄에만 선다.
