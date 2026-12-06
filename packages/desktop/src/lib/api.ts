@@ -1431,6 +1431,10 @@ export class ApiClient {
   async renameExecCredential(id: string, name: string): Promise<void> {
     await this.req('PATCH', `/exec/credentials/${encodeURIComponent(id)}`, { name });
   }
+  /** 자격 줄 지우기 — `key` 는 그 비밀의 주인, `pool` 은 그 오퍼레이터의 주인이나 관리자만(서버가 가른다). */
+  async deleteExecCredential(id: string): Promise<void> {
+    await this.req('DELETE', `/exec/credentials/${encodeURIComponent(id)}`);
+  }
   /** 키 연결 만들기(s363 R6 — 기기 API 키 설정을 목록으로 옮길 때). 그 비밀의 주인이면서 소유자·관리자만. 값은 안 간다 — 주소와 비밀 id 뿐이다. */
   createExecKeyLink(name: string, baseUrl: string, secretId: string): Promise<{ id: string }> {
     return this.req('POST', '/exec/key-links', { name, baseUrl, secretId });

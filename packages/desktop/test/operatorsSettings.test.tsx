@@ -26,7 +26,7 @@ const op = (id: string, name: string, extra: Partial<OperatorView> = {}): Operat
 function fakeController(operators: OperatorView[] = []) {
   const c = {
     operators: vi.fn(async () => operators),
-    api: { baseUrl: 'https://example.com' },
+    api: { baseUrl: 'https://example.com', execCredentials: vi.fn(async () => []), deleteExecCredential: vi.fn(async () => undefined) },
     operatorCapabilities: vi.fn(async (id: string) => (id === 'op-1'
       ? { agentIds: ['a-1', 'a-2'], harnesses: { 'claude-code': { installed: true, loggedIn: true }, codex: { installed: false, loggedIn: false } } }
       : Promise.reject(new Error('offline')))),

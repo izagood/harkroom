@@ -14,6 +14,7 @@ import { normalizeOperatorLabel } from '@harkroom/shared';
 import { errorText } from '../../lib/errorText';
 import { operatorDisk } from '../../lib/operatorDisk';
 import { formatBytes } from '../../lib/workspaceCleanupView';
+import type { ExecCredentialRow } from '../../lib/api';
 
 /**
  * 설정 › Operators — 스펙 2026-09-20 §3.
@@ -58,7 +59,36 @@ export function OperatorsSettings({ onOpenSection }: {
       }
     }).catch(() => setOperators('error'));
   }, []);
-  useEffect(() => { reload(); }, [reload]);
+  /**
+   * 기기별 자격 줄(P5) — 워크스페이스 자격 표 하나를 읽어 기기마다 나눠 그린다. 기기에 묶인 줄만 보인다:
+   * 풀 줄(기기가 30초마다 알린 풀 이름으로 서버가 세운다 — 기기에서 풀을 지워도 서버 줄은 남는다)과
+   * 그 기기의 로컬 줄. 키 줄·워크스페이스 로컬 줄(기기 없음)은 기기의 것이 아니라 여기 안 선다.
+   * 못 읽으면(옛 서버·실패) 그 칸만 빠진다 — 오퍼레이터 목록은 그대로 선다.
+   */
+  const [lines, setLines] = useState<ExecCredentialRow[] | null>(null);
+  const reloadLines = useCallback(() => {
+    const api = getController().api;
+    if (!api || typeof api.execCredentials !== 'function') { setLines(null); return; }
+    void api.execCredentials().then(setLines).catch(() => setLines(null));
+  }, []);
+  useEffect(() => { reload(); reloadLines(); }, [reload, reloadLines]);
+  const [confirmingLine, setConfirmingLine] = useState<ExecCredentialRow | null>(null);
+  const [deletingLine, setDeletingLine] = useState(false);
+  const [deleteLineError, setDeleteLineError] = useState<string | null>(null);
+  const deleteLine = async (row: ExecCredentialRow) => {
+    setDeleteLineError(null);
+    setDeletingLine(true);
+    try {
+      await getController().api.deleteExecCredential(row.id);
+      setConfirmingLine(null);
+      reloadLines();
+    } catch (e) {
+      // 권한은 서버가 가른다(풀 = 그 오퍼레이터의 주인·관리자) — 403 도 서버의 글을 그대로 보인다.
+      setDeleteLineError(errorText(e, t, t('operators.lines.deleteFailed')));
+    } finally {
+      setDeletingLine(false);
+    }
+  };
   // 실행 파일 경로는 앱 번들에서 온다(Tauri). 웹·시험에는 없고, 그때는 기본 설치 경로를 보인다.
   useEffect(() => {
     if (!localAvailable) return;
@@ -139,6 +169,7 @@ export function OperatorsSettings({ onOpenSection }: {
       <SettingsColumns
         testId="operators-columns"
         main={(
+      <>
       <SettingsGrid testId="operators-grid">
         {operators === null && <p className="rounded-compose border border-border bg-surface-raised px-4 py-3 text-meta text-fg-muted">{t('operators.loading')}</p>}
         {operators === 'error' && <p role="alert" className="rounded-compose border border-border bg-surface-raised px-4 py-3 text-meta text-danger">{t('operators.listFailed')}</p>}
@@ -146,7 +177,8 @@ export function OperatorsSettings({ onOpenSection }: {
           <p className="rounded-compose border border-border bg-surface-raised px-4 py-3 text-meta text-fg-subtle">{t('operators.none')}</p>
         )}
         {Array.isArray(operators) && operators.map((op) => (
-          <div key={op.id} className="flex items-center justify-between gap-4 rounded-compose border border-border bg-surface-raised px-4 py-3">
+          <div key={op.id} className="rounded-compose border border-border bg-surface-raised px-4 py-3">
+          <div className="flex items-center justify-between gap-4">
             <span className="min-w-0 flex-1">
               {editing?.id === op.id ? (
                 <span className="block">
@@ -288,8 +320,21 @@ export function OperatorsSettings({ onOpenSection }: {
             )}
             </span>
           </div>
+          {lines && (
+            <OperatorDeviceLines
+              operatorId={op.id}
+              rows={lines}
+              onDelete={(row) => { setDeleteLineError(null); setConfirmingLine(row); }}
+            />
+          )}
+          </div>
         ))}
       </SettingsGrid>
+      {/* 풀 만드는 법은 목록 아래 한 번만(designer #2) — 기기 카드마다 되풀이하면 기기 수만큼 같은 글이 선다. */}
+      {lines && Array.isArray(operators) && operators.length > 0 && (
+        <DeviceLinesHint onOpenAccounts={localAvailable && onOpenSection ? () => onOpenSection('claude-accounts') : undefined} />
+      )}
+      </>
         )}
         /* 곁 칸은 할 것이 있을 때만 세운다 — 등록 권한이 없으면 빈 380px 칸이 오른쪽에 남는다(격자가 그 폭을 쓴다). */
         side={canRegister || error ? (
@@ -357,6 +402,107 @@ export function OperatorsSettings({ onOpenSection }: {
           onCancel={() => { setConfirming(null); setRevokeError(null); }}
         />
       )}
+      {confirmingLine && (
+        <ConfirmDialog
+          title={t('operators.lines.confirmTitle', { name: deviceLineLabel(confirmingLine, t) })}
+          detail={t('operators.lines.confirmDetailPool')}
+          confirmLabel={t('operators.revoke')}
+          cancelLabel={t('operators.cancel')}
+          detailKind="note"
+          danger
+          busy={deletingLine}
+          error={deleteLineError}
+          onConfirm={() => void deleteLine(confirmingLine)}
+          onCancel={() => { setConfirmingLine(null); setDeleteLineError(null); }}
+        />
+      )}
     </SettingsPage>
+  );
+}
+
+/** 기기에 묶인 줄만 — 풀 줄과 그 기기의 로컬 줄. 풀 먼저, 하네스·풀 이름 순. */
+export function deviceLines(rows: ExecCredentialRow[], operatorId: string): ExecCredentialRow[] {
+  const rank = (r: ExecCredentialRow) => (r.kind === 'pool' ? 0 : 1);
+  return rows
+    .filter((r) => (r.kind === 'pool' || r.kind === 'local') && r.operatorId === operatorId)
+    .sort((a, b) => rank(a) - rank(b)
+      || (a.harnesses.join(',')).localeCompare(b.harnesses.join(','))
+      || (a.poolName ?? a.name).localeCompare(b.poolName ?? b.name));
+}
+
+/** 줄 이름 — 풀은 「하네스 · 풀」, 로컬은 「로컬 · 하네스」. 하네스·풀 이름은 값이라 번역하지 않는다. */
+function deviceLineLabel(row: ExecCredentialRow, t: ReturnType<typeof useT>): string {
+  const harness = row.harnesses.join(', ');
+  if (row.kind === 'pool') return harness ? `${harness} · ${row.poolName ?? row.name}` : (row.poolName ?? row.name);
+  return harness ? `${t('execCred.kind.local')} · ${harness}` : t('execCred.kind.local');
+}
+
+/** 오퍼레이터 카드 아래 칸 — 그 기기의 풀·로그인 줄과 [삭제], 풀 만드는 법 한 줄. */
+function OperatorDeviceLines({ operatorId, rows, onDelete }: {
+  operatorId: string;
+  rows: ExecCredentialRow[];
+  onDelete: (row: ExecCredentialRow) => void;
+}) {
+  const t = useT();
+  const mine = deviceLines(rows, operatorId);
+  return (
+    <div className="mt-2 border-t border-border pt-2" data-testid={`operator-lines-${operatorId}`}>
+      <div className="text-meta font-medium text-fg-muted">{t('operators.lines.heading')}</div>
+      {mine.length === 0 ? (
+        <p className="mt-1 text-meta text-fg-subtle" data-testid={`operator-lines-empty-${operatorId}`}>{t('operators.lines.empty')}</p>
+      ) : (
+        <ul className="mt-1 space-y-1">
+          {mine.map((row) => {
+            const label = deviceLineLabel(row, t);
+            return (
+              <li key={row.id} className="flex items-center justify-between gap-2" data-testid={`operator-line-${row.id}`}>
+                {/* 툴팁도 화면 글과 같게 — 로컬 줄의 name 은 기기 id 를 품은 내부 값이다(designer #3). */}
+                <span className="min-w-0 truncate text-meta text-fg" title={label}>{label}</span>
+                {/* 서버는 풀 줄만 지운다(로컬 줄 지우기는 아직 없다) — 로컬 줄에는 단추를 두지 않는다. */}
+                {/* 기기 [삭제](테두리)보다 한 단계 낮춘 글자 단추 — 한 카드 안의 두 [삭제]가 무엇을 지우는지 갈리게(designer #1). */}
+                {row.kind === 'pool' && (
+                <button
+                  type="button"
+                  className="shrink-0 rounded-row px-1.5 py-0.5 text-meta text-fg-muted hover:bg-surface-sunken hover:text-danger"
+                  aria-label={t('operators.lines.deleteAction', { name: label })}
+                  onClick={() => onDelete(row)}
+                >
+                  {t('operators.revoke')}
+                </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** 풀 만드는 법 — 목록 아래 한 번. 이 머신은 설정 › 제공업체 계정으로 가는 글자 단추, 다른 기기는 명령을 따로 뗀다. */
+function DeviceLinesHint({ onOpenAccounts }: { onOpenAccounts?: () => void }) {
+  const t = useT();
+  return (
+    <div className="mt-3 space-y-1 text-meta text-fg-subtle" data-testid="operator-lines-hint">
+      <div className="font-medium text-fg-muted">{t('operators.lines.hintTitle')}</div>
+      <div>
+        {t('operators.lines.hintThisMachine')}{' '}
+        {onOpenAccounts ? (
+          <button
+            type="button"
+            data-testid="operator-lines-open-accounts"
+            className="rounded-row px-1 text-meta text-accent hover:bg-surface-sunken"
+            onClick={onOpenAccounts}
+          >
+            {t('operators.lines.hintAccounts')}
+          </button>
+        ) : (
+          <span className="text-fg-muted">{t('operators.lines.hintAccounts')}</span>
+        )}
+      </div>
+      <div>{t('operators.lines.hintOtherDevice')}</div>
+      {/* 명령은 셸에 그대로 들어가는 값 — 좁은 폭에서도 낱말 가운데가 아니라 글자 단위로 접히게 따로 뗀다. */}
+      <code className="block break-all rounded-row bg-surface-sunken px-2 py-1 font-mono text-fg">{t('operators.lines.hintCommand')}</code>
+    </div>
   );
 }

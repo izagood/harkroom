@@ -3,6 +3,7 @@
   "DELETE /accounts/agents/:p/allowed-operators/:p": "0.5.230",
   "DELETE /channel-sections/:p": "0.4.140",
   "DELETE /exec/agents/:p/credentials/:p": "0.5.143",
+  "DELETE /exec/credentials/:p": "0.5.143",
   "DELETE /invites/:p": "0.4.276",
   "DELETE /mandates/:p/lines/:p": "0.4.200",
   "GET /accounts/agents/:p/allowed-operators": "0.5.230",
