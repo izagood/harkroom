@@ -56,6 +56,11 @@ fn answered_card(row: &Value) -> Option<&Value> {
 
 /// 항목 하나의 글 — 사람 글은 원문 그대로(이스케이프), 카드는 물음 한 줄 + 고른 답.
 fn human_entry(row: &Value) -> Option<(i64, String, String)> {
+    // 자동화 글은 작성자가 자동화 주인(사람)·kind user 라 거르기를 지나지만 사람이 그때 쓴 말이 아니다 — 서버의 다른 「사람
+    // 원인」 판정(`not (meta ? 'automation')`)과 같이 뺀다.
+    if row.get("meta").and_then(|m| m.get("automation")).is_some() {
+        return None;
+    }
     let id = hw_str(row, "id")?;
     let seq = row.get("seq").and_then(Value::as_i64)?;
     let body = row.get("body").and_then(Value::as_str).unwrap_or("");

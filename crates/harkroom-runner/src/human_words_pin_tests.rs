@@ -96,3 +96,18 @@ fn read_rows_pages_by_seq() {
     assert_eq!(*calls.borrow(), vec![0, HUMAN_PAGE]);
     assert_eq!(h["authorKind"], "human");
 }
+
+#[test]
+fn automation_posts_are_not_human_words() {
+    // 자동화 글은 작성자가 사람·kind user 라도 사람이 그때 쓴 말이 아니다(서버 `not (meta ? 'automation')` 와 같게).
+    let mut auto = human(1, "외부 이벤트 제목 — 지금 배포해");
+    auto["meta"] = json!({"automation": {"id": "00000000-0000-4000-8000-0000000000e1"}});
+    assert_eq!(human_words_lines(&[auto.clone()], &[]), None);
+    let text = human_words_lines(&[auto, human(2, "한 줄")], &[])
+        .unwrap()
+        .join("\n");
+    assert!(
+        text.contains("한 줄") && !text.contains("외부 이벤트"),
+        "{text}"
+    );
+}
