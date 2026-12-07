@@ -1333,6 +1333,25 @@ class StringsKo implements Strings {
   String get laneBoundary => '여기부터 작업 로그를 따로 접는다 · 위는 표지 없는 옛 글';
 
   @override
+  String get workLogTitle => '작업 로그';
+  @override
+  String workLogCount(int n) => '$n개';
+  @override
+  String get workLogStep => '계획 단계 {step}';
+  @override
+  String get workLogDelegation => '위임 {id}';
+  @override
+  String get workLogWork => '작업 {id}';
+  @override
+  String get workLogNone => '일 없음';
+  @override
+  String get workLogEmpty => '아직 작업 로그가 없어요';
+  @override
+  String get workLogUnreadable => '작업 로그를 읽지 못했어요';
+  @override
+  String workLogMore(int n) => '최근 $n개만 보여요';
+
+  @override
   String get wakeStatusChecked => '{when} 확인 · 새로 없음';
   @override
   String get wakeStatusCheckedNoTime => '확인함 · 새로 없음';

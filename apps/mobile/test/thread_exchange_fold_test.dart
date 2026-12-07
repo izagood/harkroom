@@ -171,28 +171,25 @@ void main() {
     expect(find.textContaining('실패 둘 고쳤다'), findsOneWidget);
   });
 
-  testWidgets('칸 표지가 work 면 「작업 로그 N줄 · 참여자」 띠로 접고 횟수는 싣지 않는다(CL-6)', (tester) async {
+  testWidgets('칸 표지가 work 인 글은 채팅 창에 서지 않고 작업 로그로 간다(CL-9 N7)', (tester) async {
     _lanes = {'r2': 'work', 'r3': 'work', 'r4': 'work', 'r5': 'human'};
     addTearDown(() => _lanes = {});
     await _open(tester);
-    expect(_fold, findsOneWidget);
-    final line = tester.widget<Text>(find.byKey(const Key('exchange-line-r2'))).textSpan!.toPlainText();
-    // 참여자는 말이 많은 순(codex 2줄 > forge 1줄), 쉼표로 잇는다 — 데스크톱 띠와 같다.
-    expect(line, startsWith('${stringsFor('ko').laneWorkLog(3)} · codex, forge'));
+    expect(_fold, findsNothing);
     expect(_count, findsNothing);
+    expect(find.textContaining('실패 둘 고쳤다'), findsNothing);
     expect(find.textContaining('사람 말: 고마워'), findsOneWidget);
+    expect(find.byKey(const Key('thread-work-log')), findsOneWidget);
   });
 
-  testWidgets('human 칸 에이전트 글은 사람 뒤 첫 답이 아니어도 펼친다(CL-6)', (tester) async {
+  testWidgets('human 칸 에이전트 글은 work 글 사이에 있어도 채팅 창에 펼쳐 선다(CL-6 · CL-9 N7)', (tester) async {
     _lanes = {'r2': 'work', 'r3': 'human', 'r4': 'work'};
     addTearDown(() => _lanes = {});
     await _open(tester);
     expect(find.textContaining('실패 둘 고쳤다'), findsOneWidget);
-    // human 글이 구간을 끊어 앞뒤가 따로 작업 로그 띠가 된다.
-    expect(find.byKey(const Key('exchange-r2')), findsOneWidget);
-    expect(find.byKey(const Key('exchange-r4')), findsOneWidget);
-    final line = tester.widget<Text>(find.byKey(const Key('exchange-line-r2'))).textSpan!.toPlainText();
-    expect(line, startsWith(stringsFor('ko').laneWorkLog(1)));
+    // work 글은 채팅 창에서 빠지니 띠가 서지 않는다.
+    expect(find.byKey(const Key('exchange-r2')), findsNothing);
+    expect(find.byKey(const Key('exchange-r4')), findsNothing);
   });
 
   testWidgets('작업 로그 띠 문구 — en', (tester) async {

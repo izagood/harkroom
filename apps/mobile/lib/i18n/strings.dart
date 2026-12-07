@@ -500,6 +500,17 @@ abstract class Strings {
   /// 옛/새 경계 줄 — 데스크톱 `speech.lane.boundary`.
   String get laneBoundary;
 
+  // CL-9 N7 — 스레드 작업 로그 칸(일에 붙임).
+  String get workLogTitle;
+  String workLogCount(int n);
+  String get workLogStep;
+  String get workLogDelegation;
+  String get workLogWork;
+  String get workLogNone;
+  String get workLogEmpty;
+  String get workLogUnreadable;
+  String workLogMore(int n);
+
   /// 대기 줄의 머리말.
   String get wakeStatusChecked;
   String get wakeStatusCheckedNoTime;
@@ -1846,6 +1857,15 @@ Map<String, String> stringsToMap(Strings s) => {
       'lanePeriod': s.lanePeriod,
       'laneSystemAuthor': s.laneSystemAuthor,
       'laneBoundary': s.laneBoundary,
+      'workLogTitle': s.workLogTitle,
+      'workLogCount': s.workLogCount(0),
+      'workLogStep': s.workLogStep,
+      'workLogDelegation': s.workLogDelegation,
+      'workLogWork': s.workLogWork,
+      'workLogNone': s.workLogNone,
+      'workLogEmpty': s.workLogEmpty,
+      'workLogUnreadable': s.workLogUnreadable,
+      'workLogMore': s.workLogMore(0),
       'wakeStatusChecked': s.wakeStatusChecked,
       'wakeStatusCheckedNoTime': s.wakeStatusCheckedNoTime,
       'wakeStatusCanceled': s.wakeStatusCanceled,

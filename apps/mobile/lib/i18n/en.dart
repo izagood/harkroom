@@ -1332,6 +1332,25 @@ class StringsEn implements Strings {
   String get laneBoundary => 'Work logs fold separately from here · messages above have no lane tag';
 
   @override
+  String get workLogTitle => 'Work log';
+  @override
+  String workLogCount(int n) => '$n';
+  @override
+  String get workLogStep => 'Plan step {step}';
+  @override
+  String get workLogDelegation => 'Delegation {id}';
+  @override
+  String get workLogWork => 'Work {id}';
+  @override
+  String get workLogNone => 'No work';
+  @override
+  String get workLogEmpty => 'No work log yet';
+  @override
+  String get workLogUnreadable => "Couldn't read the work log";
+  @override
+  String workLogMore(int n) => 'Showing the latest $n';
+
+  @override
   String get wakeStatusChecked => 'Checked {when} · nothing new';
   @override
   String get wakeStatusCheckedNoTime => 'Checked · nothing new';
