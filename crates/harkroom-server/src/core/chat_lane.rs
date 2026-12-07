@@ -13,8 +13,15 @@
 //! 4. 위임 글(`meta.kind = delegation`) → `work`.
 //! 5. 시스템 줄(`kind = system`) → `work`. 사람이 누를 것이 달린 줄(멈춤 카드·막힘·비밀 알림)만 `human`.
 //! 6. 사람이 쓴 글 → `human`.
-//! 7. 에이전트의 글·보고 → **그 턴을 연 원인의 칸**. 사람 글·사람의 카드 답이 연 턴이면 `human`, 위임 글이 연 턴이면 `work`.
-//!    본문에서 사람을 불러도 바뀌지 않는다(위임받은 턴의 글은 `work`). 원인을 모르면 찍지 않는다(null).
+//! 7. 에이전트의 글·보고가 **사람에게 하는 말**이면 → `human`(CL-4b). 깨운 글의 칸과 상관없다.
+//!    - 본문이 사람 계정을 부른다(`@사람`).
+//!    - 사람 글에서 시작된 사슬(`laneOrigin.messageId`)의 끝 보고(`message.report`·`objective: done`)이고, 쓴 이가 이 스레드에서
+//!      아직 안 닫힌 위임을 받은 담당이 아니다 — 담당의 보고는 위임자에게 가는 말이라 `work` 로 남는다.
+//!
+//!    왜: 사람 「켜」 → 위임 → 담당 보고 → 관리자 결과 보고 사슬에서 관리자의 마지막 보고는 담당 보고(`work`)가 연 턴이라
+//!    칸을 물려받아 `work` 로 찍혔고, 사람에게 알림이 0 이 됐다(예약으로 깬 턴도 같다).
+//! 8. 그 밖의 에이전트 글 → **그 턴을 연 원인의 칸**. 사람 글·사람의 카드 답이 연 턴이면 `human`, 위임 글이 연 턴이면 `work`.
+//!    원인을 모르면 찍지 않는다(null).
 
 /// 스위치 이름(README 환경변수 표).
 pub const SWITCH_ENV: &str = "HARKROOM_CHAT_LANE";
@@ -130,6 +137,8 @@ pub struct Input {
     /// 시스템 줄에 사람이 누를 것이 달렸는가(멈춤 카드·막힘·비밀 알림). 시스템 줄이 아니면 보지 않는다.
     pub actionable: bool,
     pub turn_cause: TurnCause,
+    /// 에이전트 글이 사람에게 하는 말인가 — 사람을 부르거나, 사람 요청 사슬의 관리자 끝 보고(모듈 머리말 7).
+    pub addresses_human: bool,
 }
 
 /// 글의 칸을 정한다 — `None` 은 찍지 않는다(null). 차례는 모듈 머리말의 분류와 같다.
@@ -151,7 +160,7 @@ pub fn decide(i: Input) -> Option<Lane> {
             Lane::Work
         });
     }
-    if i.author_human {
+    if i.author_human || i.addresses_human {
         return Some(Lane::Human);
     }
     match i.turn_cause {
@@ -387,14 +396,47 @@ const STAMP_SQL: &str = "update message set lane = $2, \
        meta = case when $3::jsonb is null then meta else coalesce(meta, '{}'::jsonb) || jsonb_build_object('laneOrigin', $3::jsonb) end \
        where id = $1::uuid";
 
+/// 8-4-4-4-12 꼴의 16진 uuid 인가.
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// 본문이 부른 계정 가운데 사람이 있는가.
+pub const MENTIONS_HUMAN_SQL: &str =
+    "select exists(select 1 from account where id = any($1::uuid[]) and kind = 'human')";
+
+/// 쓴 이가 이 스레드에서 아직 안 닫힌 위임을 받은 담당인가(보고하면 닫힐 것 포함 — 찍기는 닫기보다 먼저다).
+pub const OPEN_DELEGATE_SQL: &str = "select exists(select 1 from team_delegation_item i \
+       join team_delegation d on d.id = i.delegation_id \
+       where d.thread_root_id = $2::uuid and i.delegate_account_id = $1::uuid and i.outcome is null)";
+
+/// 끝 보고인가 — `message.report`(`meta.kind = report`) 또는 `message.post` 의 `objective: done`.
+pub fn is_end_report(meta: &Map<String, Value>) -> bool {
+    meta.get("kind").and_then(Value::as_str) == Some("report")
+        || meta.get("objective").and_then(Value::as_str) == Some("done")
+}
+
+/// 사람 요청 사슬의 끝 보고가 사람 칸인가 — 사람 글 원점이 있고, 쓴 이가 이 스레드의 열린 담당이 아닐 때.
+pub fn end_report_is_human(end_report: bool, has_human_origin: bool, open_delegate: bool) -> bool {
+    end_report && has_human_origin && !open_delegate
+}
+
 /// 글을 넣은 같은 tx 에서 칸과 원점을 찍는다. [`active`] 가 거짓이면 아무것도 하지 않는다.
-/// `cause` 는 확인된 원인 글 id(에이전트 글만).
+/// `cause` 는 확인된 원인 글 id(에이전트 글만). `mentioned` 는 본문이 부른 계정 id, `root` 는 스레드 머리.
+#[allow(clippy::too_many_arguments)]
 pub async fn stamp_post(
     tx: &mut sqlx::PgConnection,
     id: &str,
     kind: &str,
     meta: &Map<String, Value>,
     author_human: bool,
+    author: &str,
+    root: Option<&str>,
+    mentioned: &[String],
     cause: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     if !active() {
@@ -428,12 +470,37 @@ pub async fn stamp_post(
         _ => None,
     };
     let (turn_cause, origin) = cause_of(row.as_ref());
+    let mut addresses_human = false;
+    // uuid 꼴만 넘긴다 — `<@…36자…>` 토큰은 대시만으로도 맞아서, 그대로 넘기면 `::uuid[]` 캐스트 오류로 찍기가 실패한다.
+    let mentioned: Vec<&str> = mentioned
+        .iter()
+        .map(String::as_str)
+        .filter(|s| is_uuid(s))
+        .collect();
+    if !author_human && !mentioned.is_empty() {
+        addresses_human = sqlx::query_scalar(MENTIONS_HUMAN_SQL)
+            .bind(&mentioned)
+            .fetch_one(&mut *tx)
+            .await?;
+    }
+    if let (false, false, Some(r), Some(_)) =
+        (author_human, addresses_human, root, origin.as_deref())
+        && is_end_report(meta)
+    {
+        let open_delegate: bool = sqlx::query_scalar(OPEN_DELEGATE_SQL)
+            .bind(author)
+            .bind(r)
+            .fetch_one(&mut *tx)
+            .await?;
+        addresses_human = end_report_is_human(true, true, open_delegate);
+    }
     let lane = decide(Input {
         kind: Kind::parse(kind),
         meta: meta_of(meta),
         author_human,
         actionable: false,
         turn_cause,
+        addresses_human,
     });
     let carry = if author_human {
         None
@@ -458,7 +525,7 @@ pub async fn stamp_post(
 //
 // `shadow` 는 찍기만 하고 아래는 모두 지금 그대로다. 칸이 없는 글(null)은 언제나 지금처럼 센다·알린다.
 // 에이전트에게 가는 깨움(부름·머리 주인 `thread_reply`)은 칸과 상관없이 그대로다 — 빼는 것은 **사람 계정**의 inbox·푸시뿐이다.
-// 위임받은 턴의 글이 본문에서 사람을 불러도 알림은 가지 않는다(CL1 결정 3 — 사람을 부르려면 카드·fail).
+// 사람을 부르는 글·관리자의 끝 보고는 판정에서 이미 `human` 이라 여기서 빠지지 않는다(CL-4b, 머리말 7).
 
 /// 알림·답글 수·안 읽음을 칸으로 가르는 판인가 — `on` 만.
 pub fn splits(mode: Mode) -> bool {
@@ -729,6 +796,14 @@ mod tests {
             author_human: false,
             actionable: false,
             turn_cause: cause,
+            addresses_human: false,
+        }
+    }
+
+    fn to_human(i: Input) -> Input {
+        Input {
+            addresses_human: true,
+            ..i
         }
     }
 
@@ -828,11 +903,59 @@ mod tests {
         );
     }
 
-    /// 위임받은 턴의 글은 본문에서 사람을 불러도 `work` 다 — 판정은 본문·부름을 재료로 받지 않는다.
+    /// CL-4b — 사람에게 하는 말은 깨운 글(위임 결과·예약)의 칸과 상관없이 `human`, 같은 턴의 다른 글은 물려받은 `work`.
     #[test]
-    fn delegated_turn_post_stays_work_when_it_mentions_a_human() {
-        let post = agent(Kind::User, Meta::Plain, TurnCause::Work);
-        assert_eq!(decide(post), Some(Lane::Work));
+    fn post_addressing_a_human_is_human_whatever_woke_the_turn() {
+        for cause in [TurnCause::Human, TurnCause::Work, TurnCause::Unknown] {
+            assert_eq!(
+                decide(to_human(agent(Kind::User, Meta::Plain, cause))),
+                Some(Lane::Human)
+            );
+        }
+        // 같은 턴의 @ 없는 글은 그대로 원인의 칸이다.
+        assert_eq!(
+            decide(agent(Kind::User, Meta::Plain, TurnCause::Work)),
+            Some(Lane::Work)
+        );
+        // 진행·대기 줄과 에이전트에게 가는 카드·위임 글은 사람을 불러도 작업 로그다.
+        for i in [
+            agent(Kind::Progress, Meta::Plain, TurnCause::Work),
+            agent(Kind::Wake, Meta::Plain, TurnCause::Work),
+            agent(Kind::User, Meta::Card { to_human: false }, TurnCause::Work),
+            agent(Kind::User, Meta::Delegation, TurnCause::Human),
+            agent(Kind::System, Meta::Plain, TurnCause::Work),
+        ] {
+            assert_eq!(decide(to_human(i)), Some(Lane::Work), "{i:?}");
+        }
+    }
+
+    #[test]
+    fn end_report_reading() {
+        assert!(is_end_report(&json_meta(json!({"kind": "report"}))));
+        assert!(is_end_report(&json_meta(json!({"objective": "done"}))));
+        assert!(!is_end_report(&json_meta(json!({"objective": "waiting"}))));
+        assert!(!is_end_report(&json_meta(json!({"kind": "failure"}))));
+        assert!(!is_end_report(&json_meta(json!({}))));
+    }
+
+    /// 관리자의 끝 보고만 사람 칸 — 담당의 보고(열린 위임을 받은 쪽)·사람 원점이 없는 사슬은 아니다.
+    #[test]
+    fn end_report_is_human_only_for_the_top_of_a_human_chain() {
+        assert!(end_report_is_human(true, true, false));
+        assert!(!end_report_is_human(true, true, true));
+        assert!(!end_report_is_human(true, false, false));
+        assert!(!end_report_is_human(false, true, false));
+    }
+
+    #[test]
+    fn helper_queries_read_what_they_say() {
+        assert!(MENTIONS_HUMAN_SQL.contains("kind = 'human'"));
+        assert!(is_uuid("00000000-0000-4000-8000-00000000000a"));
+        assert!(!is_uuid("------------------------------------"));
+        assert!(!is_uuid("00000000-0000-4000-8000-00000000000"));
+        assert!(OPEN_DELEGATE_SQL.contains("i.outcome is null"));
+        assert!(OPEN_DELEGATE_SQL.contains("d.thread_root_id = $2::uuid"));
+        assert!(OPEN_DELEGATE_SQL.contains("i.delegate_account_id = $1::uuid"));
     }
 
     #[test]
