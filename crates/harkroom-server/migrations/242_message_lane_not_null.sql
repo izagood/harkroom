@@ -1,3 +1,4 @@
+-- contract: `set not null` 이 옛 판(v0.5.393·c4c561ae, N1 뒤)을 깨지 않는다 — 옛 판도 글을 넣는 두 길(msg_post `lane_at_insert` 는 Option 아닌 Lane 을 bind, 233·234 bg_round 는 'work')에서 언제나 칸을 싣고 null 을 쓰지 않는다.
 -- CL-9 N3 — 글의 칸(`lane`)을 빼놓을 수 없게 한다: 기본값 `human`, NOT NULL.
 --
 -- 앞 단계: 224 가 칸을 null 허용으로 더했고, N1(`core/chat_lane.rs`)부터 글을 넣는 INSERT 가 언제나 칸을 싣고,
