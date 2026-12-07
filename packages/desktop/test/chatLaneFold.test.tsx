@@ -296,6 +296,27 @@ describe('대화 / 전체 스위치 (⑥ 시안 s350 D3)', () => {
     render(<AgentExchange messages={rows()} lane />);
     expect(screen.getByTestId('agent-exchange').getAttribute('data-open')).toBe('false');
   });
+
+  it('「전체」면 긴 띠의 시간 묶음도 펼치고 「N줄 더」 없이 다 그린다(designer #2959 1)', () => {
+    const long = Array.from({ length: 55 }, (_, i) => laned(msg(`v${i}`, 'c1', i + 1, `로그 ${i}`, i % 2 ? FORGE : CODEX), 'work'));
+    render(<><LaneViewSwitch /><AgentExchange messages={long} lane /></>);
+    fireEvent.click(screen.getByTestId('lane-view-all'));
+    const hours = screen.getAllByTestId('lane-log-hour');
+    expect(hours.every((h) => h.dataset.open === 'true')).toBe(true);
+    expect(hours.every((h) => h.querySelector('button')!.disabled)).toBe(true);
+    expect(screen.getAllByTestId('lane-log-row')).toHaveLength(55);
+    expect(screen.queryByTestId('lane-log-more')).toBeNull();
+  });
+
+  it('스위치는 켜진 칸만 Tab 에 서고 화살표로 바뀐다(n2)', () => {
+    render(<LaneViewSwitch />);
+    expect(screen.getByTestId('lane-view-chat').tabIndex).toBe(0);
+    expect(screen.getByTestId('lane-view-all').tabIndex).toBe(-1);
+    fireEvent.keyDown(screen.getByTestId('lane-view-switch'), { key: 'ArrowRight' });
+    expect(screen.getByTestId('lane-view-all').getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByTestId('lane-view-all').tabIndex).toBe(0);
+    expect(document.activeElement).toBe(screen.getByTestId('lane-view-all'));
+  });
 });
 
 describe('작업 로그 참여자 순서 (⑥)', () => {

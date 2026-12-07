@@ -1,20 +1,30 @@
+import type { KeyboardEvent } from 'react';
 import { useT } from '../i18n/useT';
 import { useActiveStore } from '../state/communities';
 import { setLaneView, useLaneView, type LaneView } from '../lib/laneView';
 
 /**
  * 머리 오른쪽 「대화 / 전체」 두 칸 스위치(CL-5 ⑥, 시안 s350 `.seg`). 켜진 칸은 글색 바탕·바탕색 글.
- * 라디오 묶음이라 화면 읽기는 「보기: 대화(선택됨)」로 읽는다.
+ * 라디오 묶음이라 화면 읽기는 「보기: 대화(선택됨)」로 읽는다. ARIA radiogroup 관례대로 Tab 은 켜진 칸
+ * 하나에만 서고, ←/→(↑/↓)로 칸을 바꾼다(designer #2959 n2).
  */
 export function LaneViewSwitch({ className = '' }: { className?: string }) {
   const t = useT();
   const meId = useActiveStore((s) => s.me?.id ?? null);
   const view = useLaneView(meId);
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    e.preventDefault();
+    const next: LaneView = view === 'chat' ? 'all' : 'chat';
+    setLaneView(meId, next);
+    e.currentTarget.querySelector<HTMLButtonElement>(`[data-testid="lane-view-${next}"]`)?.focus();
+  };
   const opt = (v: LaneView, label: string) => (
     <button
       type="button"
       role="radio"
       aria-checked={view === v}
+      tabIndex={view === v ? 0 : -1}
       data-testid={`lane-view-${v}`}
       onClick={() => setLaneView(meId, v)}
       className={view === v
@@ -30,6 +40,7 @@ export function LaneViewSwitch({ className = '' }: { className?: string }) {
       aria-label={t('speech.lane.view.label')}
       title={t('speech.lane.view.title')}
       data-testid="lane-view-switch"
+      onKeyDown={onKeyDown}
       className={`inline-flex shrink-0 overflow-hidden whitespace-nowrap rounded-row border border-border text-meta ${className}`}
     >
       {opt('chat', t('speech.lane.view.chat'))}

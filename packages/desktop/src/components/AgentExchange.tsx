@@ -83,6 +83,9 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
    * 접는다 — 「대화」는 접힌 모습이라는 약속이다. 강조 점프 대상이 든 구간은 그대로 둔다.
    */
   const viewAll = useLaneView(useActiveStore((s) => s.me?.id ?? null)) === 'all';
+  // deps 에 holdsHighlight 를 넣지 않는다 — 강조가 풀릴 때 접히면 읽던 구간이 사라진다(위 「다시 접지 않는다」).
+  // 이 효과는 스위치를 「대화」로 돌린 그 순간에만 돈다.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { if (!viewAll && !holdsHighlight) setOpen(false); }, [viewAll]);
   const accounts = useActiveStore((s) => s.accounts);
   const names = useActiveStore(selectAccountNames);
@@ -156,7 +159,7 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
         {/* 펼치면 **평소의 메시지 그대로** 보인다 — 접힘은 표시 단계의 일이고, 펼친 뒤에는
             다른 말과 같은 대접을 받아야 한다(별도 조판을 두면 어휘가 하나 더 늘어난다). */}
         {lane ? (
-          <LaneLogList items={slots} inThread={inThread} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
+          <LaneLogList items={slots} inThread={inThread} viewAll={viewAll} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
         ) : (
         <div className="border-l-2 border-border-agent">
           {/* 진행은 원래 자리에 **평소의 진행 줄** 그대로 선다(판정 ③) — 따로 조판하지 않는다. */}
@@ -206,8 +209,9 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
             {laneSummary}
           </span>
         ) : <>
+        {/* 칸 참여자는 쉼표로 잇는다 — 필드 구분자 「·」와 같으면 참여자가 어디서 끝나는지 안 갈린다(designer #2959 n1). */}
         <span data-testid="exchange-participants" className={lane ? 'min-w-0 truncate' : 'shrink-0 font-medium'}>
-          {participants.join(lane ? ' · ' : ' ↔ ')}
+          {participants.join(lane ? ', ' : ' ↔ ')}
         </span>
         {conclusion ? (
           <>
