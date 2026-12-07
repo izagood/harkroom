@@ -515,6 +515,20 @@ async fn operator_server_link_retry_now(
     .await
 }
 
+/// 읽기 전용 gate 창의 [다시 연결] — 서버가 러너의 입력 능력(caps)을 모를 때 오퍼레이터가 announce 를 다시 낸다.
+/// 받는 값이 없다(웹뷰가 넘기는 것은 커뮤니티뿐). `{resynced}` 를 돌려준다.
+#[tauri::command]
+async fn operator_relay_resync(
+    app: tauri::AppHandle,
+    community: Option<String>,
+) -> Result<serde_json::Value, String> {
+    on_daemon_pool(app, move |app, state| {
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
+        conn.relay_resync()
+    })
+    .await
+}
+
 #[tauri::command]
 async fn claude_accounts_configure(
     app: tauri::AppHandle,
@@ -1261,6 +1275,7 @@ fn main() {
             claude_accounts_list,
             operator_server_link_get,
             operator_server_link_retry_now,
+            operator_relay_resync,
             claude_accounts_configure,
             claude_account_login_start,
             claude_account_login_submit,

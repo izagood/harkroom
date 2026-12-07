@@ -3479,7 +3479,7 @@ export const en = {
   // |---|---|
   // | `observeOnly` | 기다리거나 **이어받는다** (그 자리에 버튼이 선다) |
   // | `otherWriter` | **그 창을 닫는다** |
-  // | `runnerOutdated` | **러너를 올린다** |
+  // | `runnerOutdated` | **[다시 연결]** — 서버가 러너의 caps 를 모른다(구버전이든 announce 유실이든). 배너가 선다(C안) |
   // | `unknown` | **아무것도 단정하지 않는다** — 구 서버는 이유를 안 싣는다 |
   //
   // ## 영어를 새로 설계한 자리
@@ -3598,6 +3598,19 @@ export const en = {
 
   /** `runnerState.running` 과 **다른 것을 센다** — 저쪽은 러너, 이쪽은 그 PTY 세션의 턴이다. */
   'terminal.state.running': 'Running',
+  'terminal.state.waitingInput': 'Waiting for input',
+  'terminal.gate.title': "Can't send input — the server doesn't know this runner accepts input",
+  'terminal.gate.detail': "@{handle} is waiting for you, but keys typed here and the choices on screen don't reach the runner. If left alone, the agent will soon decline this request on its own.",
+  'terminal.gate.observeTitle': "View only — the server doesn't know this runner accepts input",
+  'terminal.gate.observeDetail': "It isn't waiting for you right now. If you need to type, Reconnect.",
+  'terminal.gate.reconnect': 'Reconnect',
+  'terminal.gate.reconnecting': 'Reconnecting…',
+  'terminal.gate.stopTurn': 'Stop turn',
+  'terminal.gate.okTitle': 'Input ready — you can choose here now',
+  'terminal.gate.okDetail': 'The runner reported its input support again.',
+  'terminal.gate.failedTitle': 'Still read-only after reconnecting',
+  'terminal.gate.failedDetail': "The runner couldn't report its input support. Stop this turn and the agent will retry on the next mention. If it keeps happening, restart the app.",
+  'terminal.gate.lock': '🔒 View only',
   /** **`Ended` 만 두면 무엇이 끝났는지가 빠진다** — 세션이 아니라 턴이 끝났다. */
   'terminal.state.ended': 'Turn ended',
   /** *"'끝났다'로 쓰지 않는다 — 다른 사실이다"*(그 상수 주석). 턴은 안 끝났고 소켓만 끊겼다. */
@@ -3621,9 +3634,8 @@ export const en = {
     + 'cannot accept input. To type yourself, open a terminal after the turn ends.',
   /** 뒤 문장이 **대가**를 말한다 — 없으면 사람은 쳐 보고 나서야 안다. */
   'terminal.writer.otherWriter': 'Read-only — another window is typing. What you type here goes nowhere.',
-  /** 괄호가 **두 가능성**을 남긴다 — 하나로 단정하면 러너를 올려도 안 낫는 사람이 생긴다. */
-  'terminal.writer.runnerOutdated':
-    'Read-only — this runner does not know how to handle input (it is outdated, or not attached).',
+  /** 사실만 적는다 — 「outdated·not attached」는 started/announce 경쟁(#2961)에서 둘 다 틀렸다. */
+  'terminal.writer.runnerOutdated': "Read-only — the server doesn't know this runner accepts input.",
   /** 구 서버는 이유를 안 싣는다. **원인을 지어내지 않고** 무엇이 참인지만 적는다(`#368`). */
   'terminal.writer.unknown': 'Read-only — input from this window does not reach the runner.',
 

@@ -344,6 +344,9 @@ pub struct LinkControl {
     pub link_state: Box<dyn Fn() -> Option<Value> + Send + Sync>,
     /// 재접속 대기를 건너뛴다(`serverLinkRetryNow`) — 깨웠으면 true(붙어 있거나 링크가 없으면 false).
     pub retry_now: Box<dyn Fn() -> bool + Send + Sync>,
+    /// 붙어 있는 러너들의 announce(세션·caps)를 서버에 다시 낸다(`relayResync`, 앱의 읽기 전용 gate 창 [다시 연결]).
+    /// 링크가 없으면 false.
+    pub resync_runners: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl ServerState {
@@ -929,6 +932,16 @@ impl ServerState {
                     .map(|c| (c.retry_now)())
                     .unwrap_or(false);
                 Ok(json!({ "retried": retried }))
+            }
+            // 서버가 러너의 입력 능력(caps)을 모를 때(읽기 전용 gate 창) 앱이 부른다 — 받은 값은 없다.
+            "relayResync" => {
+                let resynced = self
+                    .link_control
+                    .get()
+                    .map(|c| (c.resync_runners)())
+                    .unwrap_or(false);
+                eprintln!("러너 announce 다시 내기(앱 요청): {resynced}");
+                Ok(json!({ "resynced": resynced }))
             }
             "operatorAgentRemove" => {
                 let local = self.local()?;
@@ -2008,6 +2021,7 @@ mod tests {
         let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let attached = Arc::new(AtomicUsize::new(0));
         let renewed = Arc::new(AtomicUsize::new(0));
+        let resynced = Arc::new(AtomicUsize::new(0));
         state.set_link_control(LinkControl {
             is_up: {
                 let up = up.clone();
@@ -2022,6 +2036,13 @@ mod tests {
             },
             link_state: Box::new(|| None),
             retry_now: Box::new(|| false),
+            resync_runners: {
+                let resynced = resynced.clone();
+                Box::new(move || {
+                    resynced.fetch_add(1, Ordering::SeqCst);
+                    true
+                })
+            },
             renew: {
                 let renewed = renewed.clone();
                 Box::new(move || {
@@ -2041,6 +2062,10 @@ mod tests {
         assert_eq!(claim.0.load(Ordering::SeqCst), 2);
         assert_eq!(attached.load(Ordering::SeqCst), 1, "링크는 하나다");
         assert_eq!(renewed.load(Ordering::SeqCst), 1);
+        // 앱의 [다시 연결](읽기 전용 gate 창) — 링크 손잡이의 resync 로 간다. 인자는 받지 않는다.
+        let out = state.dispatch("relayResync", None).unwrap();
+        assert_eq!(out["resynced"], true);
+        assert_eq!(resynced.load(Ordering::SeqCst), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 

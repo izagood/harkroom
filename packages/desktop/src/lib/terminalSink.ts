@@ -50,6 +50,12 @@ export interface TerminalSink {
    */
   setReadOnly?(readOnly: boolean): void;
   /**
+   * 커서를 **숨기거나 되살린다**(읽기 전용 gate 창, C안). 입력이 러너에 닿지 않는데 커서가 남아 있으면 화면 속
+   * 선택지가 눌릴 것처럼 보인다. TUI 의 커서 모드(DECTCEM)는 건드리지 않고 색만 투명하게 한다 — 풀리면 TUI 가
+   * 정한 그대로 돌아온다. 옵셔널: 가짜 sink(테스트)는 구현하지 않아도 된다.
+   */
+  setCursorHidden?(hidden: boolean): void;
+  /**
    * **남이 정한 PTY 크기로 그린다**(2026-10-12, 터미널 T2). 폭을 못 정하는 창이 자기 패널로
    * 접으면 PTY(폭의 주인 폭)와 줄 폭이 달라 줄이 꺾이고 상태 줄이 섞인다. `null` 이면 지금처럼
    * 자기 패널로 맞춘다(폭의 주인이 됐거나 서버가 크기를 안 알려 줬다).
@@ -131,6 +137,8 @@ export interface TerminalDiagnostics {
  * 작게 남는다. 정수로 올리는 이유: 글리프가 device px 격자에 맞아야 흐리지 않다.
  */
 const FONT_SIZE = 13;
+/** 커서를 투명하게 그리는 테마 조각(`setCursorHidden`). 나머지 색은 xterm 기본값 그대로다. */
+const HIDDEN_CURSOR_THEME = { cursor: 'transparent', cursorAccent: 'transparent' };
 /**
  * 남의 크기로 그릴 때(`follow`) 줄여도 되는 하한(designer, 2026-10-12). 이보다 작으면 못 읽으므로
  * 여기서 멈추고 나머지는 가로 스크롤로 넘긴다. CSS transform 으로 줄이지 않는 이유: webgl 그림이 흐려진다.
@@ -528,7 +536,7 @@ const xtermSink: TerminalSinkFactory = (el, opts) => {
   let term: {
     write(data: Uint8Array): void;
     resize(cols: number, rows: number): void;
-    options: { disableStdin?: boolean; fontSize?: number };
+    options: { disableStdin?: boolean; fontSize?: number; theme?: { cursor?: string; cursorAccent?: string } };
     dispose(): void;
   } | null = null;
   /** 읽기 전용 휠 해제(`attachReadOnlyWheel`). */
@@ -538,6 +546,8 @@ const xtermSink: TerminalSinkFactory = (el, opts) => {
    */
   let webgl: LoadedAddon | null = null;
   let disposed = false;
+  /** 커서를 숨긴 채인가(`setCursorHidden`) — xterm 이 늦게 떠도 그 값으로 연다. */
+  let cursorHidden = false;
   let observer: ResizeObserver | null = null;
   /**
    * 지금 이 창이 못 치는 상태인가. xterm 쪽 문은 `options.disableStdin` 이지만, 조합 경로는
@@ -707,6 +717,7 @@ const xtermSink: TerminalSinkFactory = (el, opts) => {
       // 키를 눌러도 아무것도 그려지지 않으므로, 화면이 "여기는 읽기 전용이다"를 스스로
       // 말한다. 이유는 패널이 글로 따로 적는다(TerminalPanel.tsx).
       disableStdin: !opts?.onInput,
+      ...(cursorHidden ? { theme: HIDDEN_CURSOR_THEME } : {}),
     });
     t.open(el);
     if (opts?.onInput) t.onData(sendInput);
@@ -785,6 +796,10 @@ const xtermSink: TerminalSinkFactory = (el, opts) => {
       // 아직 xterm 이 안 떴으면 생성자의 `disableStdin` 이 이미 옳은 값을 잡고 있다
       // (`onInput` 이 없으면 처음부터 꺼진다) — 뜬 뒤의 차례 변동만 여기서 반영한다.
       if (term) term.options.disableStdin = next;
+    },
+    setCursorHidden(hidden) {
+      cursorHidden = hidden;
+      if (term) term.options.theme = hidden ? HIDDEN_CURSOR_THEME : {};
     },
     follow(size) {
       const same = size && followSize && size.cols === followSize.cols && size.rows === followSize.rows;
