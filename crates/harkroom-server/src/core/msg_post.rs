@@ -1008,6 +1008,9 @@ pub(crate) async fn post_tx(
             kind,
             m,
             !author_is_agent,
+            author,
+            root,
+            &super::mention_parse::mentioned_ids(&calls.normalized_body),
             lane_cause.as_deref(),
         )
         .await
