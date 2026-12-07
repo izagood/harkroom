@@ -2,7 +2,7 @@
 //! 스레드 델타를 한 줄씩 싣는 부품(`renderLine`·`lineNote`·`fitDelta`·`omittedLine`·`turnClockLine`).
 //! 메시지 줄은 서버 JSON 그대로(`serde_json::Value`, camelCase 필드)다.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -240,7 +240,7 @@ fn leading_handles(body: &str) -> Vec<&str> {
 }
 
 /// 정본 `delegationRecipients` — 위임 글(`meta.kind == "delegation"`)의 `meta.delegation.to` handle 들. 아니면 `None`.
-fn delegation_recipients(m: &Value) -> Option<Vec<&str>> {
+pub(crate) fn delegation_recipients(m: &Value) -> Option<Vec<&str>> {
     let meta = m.get("meta")?;
     if meta.get("kind").and_then(Value::as_str) != Some("delegation") {
         return None;
@@ -323,6 +323,9 @@ pub struct FitDeltaOpts<'a> {
     pub gap_after_seq: Option<i64>,
     pub max_messages: Option<usize>,
     pub max_chars: Option<usize>,
+    /// TC3b — 칸별 자리. 최신 일반 채우기 전에 (id 집합, 자리 수)마다 그 집합의 글을 최신부터 먼저 남긴다.
+    /// 자리는 전체 개수·글자 예산 안에서 잡고, 틈(`gap_after_seq`) 앞 글은 잡지 않는다.
+    pub reserved: &'a [(HashSet<&'a str>, usize)],
 }
 
 /// 정본 `fitDelta` 의 결과.
@@ -331,6 +334,8 @@ pub struct FitDelta {
     pub shown: Vec<Value>,
     pub omitted: usize,
     pub omitted_at_least: bool,
+    /// TC3b — 칸별 자리로 남긴 글 중 최신 연속 구간 밖(사이에 빠진 글이 있는 자리)의 수.
+    pub pulled: usize,
 }
 
 /// 정본 `fitDelta` — 멘션은 언제나, 나머지는 최신부터 개수·글자 예산까지 싣는다(틈 앞은 안 싣는다). seq 순서 유지.
@@ -354,6 +359,35 @@ pub fn fit_delta(
         kept_ids.push(str_field(&messages[i], "id"));
         count += 1;
         chars += line_len(&messages[i]);
+    }
+    for (ids, slots) in opts.reserved {
+        let mut used = 0;
+        for i in (0..messages.len()).rev() {
+            if used >= *slots || count >= max_messages {
+                break;
+            }
+            let m = &messages[i];
+            let id = str_field(m, "id");
+            if !id.is_some_and(|x| ids.contains(x)) {
+                continue;
+            }
+            if gap.is_some_and(|g| seq_of(m) <= g) {
+                break;
+            }
+            if kept_ids.contains(&id) {
+                used += 1;
+                continue;
+            }
+            let len = line_len(m);
+            if chars + len > max_chars {
+                continue;
+            }
+            keep[i] = true;
+            kept_ids.push(id);
+            used += 1;
+            count += 1;
+            chars += len;
+        }
     }
     for i in (0..messages.len()).rev() {
         let m = &messages[i];
@@ -380,10 +414,23 @@ pub fn fit_delta(
         .filter(|(i, m)| keep[*i] || kept_ids.contains(&str_field(m, "id")))
         .map(|(_, m)| m.clone())
         .collect();
+    let pulled = if opts.reserved.is_empty() {
+        0
+    } else {
+        let run = keep.iter().rev().take_while(|k| **k).count();
+        keep[..messages.len() - run].iter().filter(|k| **k).count()
+            - usize::from(
+                opts.mention_id.is_some()
+                    && messages[..messages.len() - run]
+                        .iter()
+                        .any(|m| str_field(m, "id") == opts.mention_id),
+            )
+    };
     FitDelta {
         omitted: messages.len() - shown.len(),
         shown,
         omitted_at_least: gap.is_some(),
+        pulled,
     }
 }
 

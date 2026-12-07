@@ -409,3 +409,41 @@ fn neutralize_blocks_markers_only_nfkc_reveals() {
         assert!(out.starts_with("&lt;"), "{f:?} -> {out:?}");
     }
 }
+
+#[test]
+fn fit_delta_reserved_slots_pull_older_posts() {
+    let ids: HashSet<&str> = ["m2", "m4"].into_iter().collect();
+    let reserved = [(ids, 1)];
+    let r = fit_delta(
+        &many(1, 50),
+        &handles(),
+        &FitDeltaOpts {
+            max_messages: Some(5),
+            reserved: &reserved,
+            ..Default::default()
+        },
+    );
+    // 자리 1개 → 가장 최신의 m4 만, 나머지 4자리는 최신 연속.
+    assert_eq!(seqs(&r.shown), [4, 47, 48, 49, 50]);
+    assert_eq!(r.pulled, 1);
+    assert_eq!(r.omitted, 45);
+}
+
+#[test]
+fn fit_delta_reserved_slot_skips_too_big_and_counts_in_window() {
+    let mut v = many(1, 10);
+    v[1] = msg(2, "p1", &"x".repeat(500));
+    let ids: HashSet<&str> = ["m2", "m9"].into_iter().collect();
+    let reserved = [(ids, 2)];
+    let r = fit_delta(
+        &v,
+        &handles(),
+        &FitDeltaOpts {
+            max_chars: Some(200),
+            reserved: &reserved,
+            ..Default::default()
+        },
+    );
+    assert!(!seqs(&r.shown).contains(&2));
+    assert_eq!(r.pulled, 0, "m9 는 최신 연속 구간 안이다");
+}

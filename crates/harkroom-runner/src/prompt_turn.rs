@@ -114,6 +114,78 @@ pub struct TurnPromptInput<'a> {
     /// TC1 — 최근 창에서 소음(진행 줄·예약 줄·행동 없는 상태 알림 시스템 줄)을 빼고 그 수를 따로 적는다.
     /// 끄면(기본) 예전 그대로다. 턴 준비는 `HARKROOM_QUIET_RECENT_WINDOW=1` 일 때 켠다.
     pub quiet_window: bool,
+    /// TC3b — 최근 창을 칸별 자리로 채운다: 사람 칸(lane human) 글 [`HUMAN_LANE_SLOTS`]개와
+    /// 내 일의 결말 글 [`MY_OUTCOME_SLOTS`]개를 최신부터 먼저 남기고, 남은 자리를 최신 글로 채운다.
+    /// 끄면 예전 그대로(최신부터 연속). 턴 준비는 `HARKROOM_LANE_RECENT_WINDOW=0` 이 아니면 켠다.
+    pub lane_slots: bool,
+}
+
+/// TC3b — 최근 창에서 사람 칸 글에 먼저 주는 자리 수.
+pub const HUMAN_LANE_SLOTS: usize = 8;
+/// TC3b — 최근 창에서 내 일의 결말 글에 먼저 주는 자리 수.
+pub const MY_OUTCOME_SLOTS: usize = 8;
+
+/// TC3b — 사람 칸 글인가(서버가 찍은 칸 표지 `lane == "human"`). 표지 없는 옛 글은 아니다.
+pub fn is_human_lane(m: &Value) -> bool {
+    s(m, "lane") == Some("human")
+}
+
+fn meta_kind(m: &Value) -> Option<&str> {
+    m.get("meta")
+        .and_then(|x| x.get("kind"))
+        .and_then(Value::as_str)
+}
+
+/// TC3b — 내 일의 결말 글 id 들: 내가 쓴 위임·보고·실패 글 · 나에게 온 위임 글 ·
+/// 내가 위임한 상대가 쓴 보고·실패 글 · 머지 결과 시스템 줄(`system.merge.*`).
+pub fn my_outcome_ids<'m>(
+    messages: &'m [Value],
+    me_id: &str,
+    handles: &HashMap<String, String>,
+) -> HashSet<&'m str> {
+    let me_handle = handles.get(me_id).map(String::as_str);
+    let handle_ids: HashMap<&str, &str> = handles
+        .iter()
+        .map(|(id, h)| (h.as_str(), id.as_str()))
+        .collect();
+    let bare = |h: &str| h.trim_start_matches('@').to_owned();
+    let mut delegatees: HashSet<&str> = HashSet::new();
+    for m in messages.iter().filter(|m| s(m, "authorId") == Some(me_id)) {
+        for h in crate::prompt::delegation_recipients(m).unwrap_or_default() {
+            if let Some(id) = handle_ids.get(bare(h).as_str()) {
+                delegatees.insert(id);
+            }
+        }
+    }
+    let ends = |m: &Value| matches!(meta_kind(m), Some("report" | "fail"));
+    messages
+        .iter()
+        .filter(|m| {
+            let author = s(m, "authorId");
+            let mine = author == Some(me_id)
+                && matches!(meta_kind(m), Some("delegation" | "report" | "fail"));
+            let to_me = me_handle.is_some_and(|me| {
+                crate::prompt::delegation_recipients(m)
+                    .is_some_and(|to| to.iter().any(|h| bare(h) == me))
+            });
+            let from_delegatee = author.is_some_and(|a| delegatees.contains(a)) && ends(m);
+            let merge = s(m, "kind") == Some("system")
+                && m.get("meta")
+                    .and_then(|x| x.get("i18n"))
+                    .and_then(|x| x.get("key"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| k.starts_with("system.merge."));
+            mine || to_me || from_delegatee || merge
+        })
+        .filter_map(|m| s(m, "id"))
+        .collect()
+}
+
+/// TC3b — 칸별 자리로 남긴 글 사이에 빠진 글이 있음을 알리는 줄.
+pub fn lane_slots_line(pulled: usize) -> String {
+    format!(
+        "(최근 창은 사람 칸 글·내 일의 결말 글을 먼저 남겼다 — 그중 {pulled}개는 더 앞 글이라 사이에 빠진 글이 있다. 필요하면 `message.read` 로 읽어라)"
+    )
 }
 
 /// TC1 — 행동 없는 상태 알림으로 보는 시스템 줄의 i18n 키 머리. 머지·계획판·API 결과·권한·비밀·체크 목록처럼
@@ -294,12 +366,28 @@ pub fn build_turn_prompt(o: &TurnPromptInput<'_>) -> TurnPrompt {
         .filter(|m| !in_bundle(m) && !is_noise(m))
         .map(|m| (*m).clone())
         .collect();
+    let reserved: Vec<(HashSet<&str>, usize)> = if o.lane_slots {
+        vec![
+            (
+                delta
+                    .iter()
+                    .filter(|m| is_human_lane(m))
+                    .filter_map(|m| s(m, "id"))
+                    .collect(),
+                HUMAN_LANE_SLOTS,
+            ),
+            (my_outcome_ids(&delta, me_id, handles), MY_OUTCOME_SLOTS),
+        ]
+    } else {
+        Vec::new()
+    };
     let fit = fit_delta(
         &delta,
         handles,
         &FitDeltaOpts {
             mention_id: o.mention_id,
             gap_after_seq: o.gap_after_seq,
+            reserved: &reserved,
             ..Default::default()
         },
     );
@@ -320,6 +408,9 @@ pub fn build_turn_prompt(o: &TurnPromptInput<'_>) -> TurnPrompt {
             fit.omitted_at_least,
             omitted_since,
         ));
+    }
+    if fit.pulled > 0 {
+        omitted_lines.push(lane_slots_line(fit.pulled));
     }
     if noise_count > 0 {
         omitted_lines.push(quiet_noise_line(noise_count));
