@@ -1,4 +1,4 @@
-import type { MessageRow } from '@harkroom/shared';
+import { readDelegationMeta, type MessageRow } from '@harkroom/shared';
 
 /**
  * CL-9 N6 — 작업 로그 칸(일에 붙임). 서버의 작업 로그 피드(`?thread=&lane=work`, N4·N5)가 글마다 실어 주는
@@ -12,6 +12,8 @@ export interface WorkRef {
   id: string | null;
   delegationId: string | null;
   planStepId: string | null;
+  /** 그 일의 담당 계정 id — 피드가 실어 줄 때만 있다(없으면 null). 머리 이름은 이 값이 먼저다(designer n5). */
+  assigneeId?: string | null;
 }
 
 export type WorkLogRow = MessageRow & { work?: WorkRef | null };
@@ -37,7 +39,9 @@ export function readWorkRef(row: { work?: unknown }): WorkRef | null {
   if (typeof w !== 'object' || w === null) return null;
   const r = w as Record<string, unknown>;
   const ref = { id: str(r.id), delegationId: str(r.delegationId), planStepId: str(r.planStepId) };
-  return ref.id === null && ref.delegationId === null && ref.planStepId === null ? null : ref;
+  if (ref.id === null && ref.delegationId === null && ref.planStepId === null) return null;
+  const assigneeId = str(r.assigneeId);
+  return assigneeId === null ? ref : { ...ref, assigneeId };
 }
 
 export function workLogKey(row: { work?: unknown }): WorkLogKey {
@@ -79,4 +83,30 @@ export function groupWorkLog(rows: readonly WorkLogRow[], rootId: string | null)
  */
 export function chatFeed<T extends { id: string; lane?: string | null }>(rows: readonly T[], rootId: string | null): T[] {
   return rows.filter((m) => m.id === rootId || m.lane !== 'work');
+}
+
+/** 묶음 머리 이름의 주인 — 계정 id 또는(위임 글이 handle 만 줄 때) handle. */
+export type GroupWho = { accountId: string } | { handle: string };
+
+/**
+ * 묶음 머리에 쓸 **담당**(designer n5). 첫 글 작성자는 위임한 쪽일 수 있어 「A에게 위임」이 거꾸로 읽힌다.
+ * 차례: ① 피드 `work.assigneeId` ② 묶음 안 위임 글의 받는 이(`delegation.to`) ③ 위임 글이 아닌 첫 글의 작성자. 모르면 null.
+ */
+export function groupAssignee(rows: readonly WorkLogRow[]): GroupWho | null {
+  for (const r of rows) {
+    const id = readWorkRef(r)?.assigneeId;
+    if (id) return { accountId: id };
+  }
+  for (const r of rows) {
+    const to = readDelegationMeta(r.meta)?.to.filter((h) => typeof h === 'string' && h.length > 0) ?? [];
+    if (to.length > 0) return { handle: to.join(', ') };
+  }
+  const worker = rows.find((r) => readDelegationMeta(r.meta) === null && typeof r.authorId === 'string' && r.authorId.length > 0);
+  return worker ? { accountId: worker.authorId } : null;
+}
+
+/** 글의 첫 줄(빈 줄 건너뜀)을 `max` 자에서 자른다. 받는 글은 화면 글(`displayBody`)이어야 한다 — 원문은 멘션 토큰 꼴이다. */
+export function firstLineOf(text: string, max = 60): string {
+  const line = text.split('\n').map((l) => l.trim()).find((l) => l.length > 0) ?? '';
+  return line.length > max ? `${line.slice(0, max)}…` : line;
 }

@@ -5015,6 +5015,8 @@ export const en = {
   'thread.workLog.step': "Plan step {step}",
   'thread.workLog.delegation': "Delegated to {who}",
   'thread.workLog.work': "{who}'s work",
+  'thread.workLog.delegationNoName': "Delegated",
+  'thread.workLog.workNoName': "Work",
   'thread.workLog.none': "Not tied to any work",
   'thread.workLog.groupMeta': "{count} · {time}",
   'thread.workLog.empty': "No work log yet",

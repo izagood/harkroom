@@ -3080,6 +3080,8 @@ export const ko = {
   'thread.workLog.step': "계획 단계 {step}",
   'thread.workLog.delegation': "{who}에게 위임",
   'thread.workLog.work': "{who}의 작업",
+  'thread.workLog.delegationNoName': "위임",
+  'thread.workLog.workNoName': "작업",
   'thread.workLog.none': "어느 일인지 모르는 글",
   'thread.workLog.groupMeta': "{count}개 · {time}",
   'thread.workLog.empty': "아직 작업 로그가 없다",

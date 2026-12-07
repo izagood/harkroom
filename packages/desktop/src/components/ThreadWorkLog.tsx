@@ -3,7 +3,9 @@ import type { MessageRow } from '@harkroom/shared';
 import { getController } from '../state/controller';
 import { useActiveStore } from '../state/communities';
 import { groupProgress } from '../lib/progressGroup';
-import { groupWorkLog, type WorkLogGroup, type WorkLogRow } from '../lib/workLog';
+import { firstLineOf, groupAssignee, groupWorkLog, type WorkLogGroup, type WorkLogRow } from '../lib/workLog';
+import { selectAccountNames } from '../lib/accountNames';
+import { displayBody } from '../lib/mention';
 import { stampLabel } from '../lib/day';
 import { useLocale, useT } from '../i18n/useT';
 import { LaneLogList } from './LaneLogList';
@@ -41,29 +43,31 @@ export function useThreadWorkLog(channelId: string | null, rootId: string | null
   return read.key === key && channelId && rootId ? read.read : { kind: 'loading' };
 }
 
-/** 묶음 첫 글의 첫 줄 — 머리에 붙여 무슨 일인지 짐작하게 한다. */
-function firstLine(rows: readonly WorkLogRow[]): string {
-  const body = rows[0]?.body ?? '';
-  const line = body.split('\n').map((l) => l.trim()).find((l) => l.length > 0) ?? '';
-  return line.length > 60 ? `${line.slice(0, 60)}…` : line;
-}
+const NO_TEAMS_FALLBACK: never[] = [];
 
 /**
- * 묶음 머리 — 사람이 읽는 이름을 쓴다(designer #1). 단계는 계획판의 단계 제목, 위임·작업은 첫 글 쓴이 handle 과
- * 첫 줄. id 는 hover(`title`)로만 남긴다.
+ * 묶음 머리 — 사람이 읽는 이름을 쓴다(designer #1). 단계는 계획판의 단계 제목, 위임·작업은 **담당** 이름(n5)과
+ * 첫 글의 첫 줄. 첫 줄은 화면 글(`displayBody`)에서 자른다 — 원문은 멘션이 토큰 꼴이다(security nit).
+ * 담당을 모르면 「?에게 위임」 대신 앞말만 둔다(n4). id 는 hover(`title`)로만 남긴다.
  */
 function GroupTitle({ group, rootId }: { group: WorkLogGroup; rootId: string | null }) {
   const t = useT();
   const r = group.ref;
   const stepTitle = useActiveStore((s) =>
     r.kind === 'step' && rootId ? s.threadPlans[rootId]?.doc.steps.find((x) => x.id === r.planStepId)?.title ?? '' : '');
-  const authorId = group.rows[0]?.authorId;
-  const who = useActiveStore((s) => (authorId ? s.accounts[authorId]?.handle ?? '' : ''));
-  const line = firstLine(group.rows);
+  const accounts = useActiveStore(selectAccountNames);
+  const groups = useActiveStore((s) => s.groups);
+  const teams = useActiveStore((s) => s.teams) ?? NO_TEAMS_FALLBACK;
+  const assignee = groupAssignee(group.rows);
+  const who = assignee === null ? '' : 'handle' in assignee ? assignee.handle : accounts[assignee.accountId]?.handle ?? '';
+  const first = group.rows[0];
+  const line = first ? firstLineOf(displayBody(first, accounts, groups, teams)) : '';
+  const lead = r.kind === 'delegation'
+    ? (who ? t('thread.workLog.delegation', { who }) : t('thread.workLog.delegationNoName'))
+    : (who ? t('thread.workLog.work', { who }) : t('thread.workLog.workNoName'));
   const label = r.kind === 'step' ? (stepTitle ? `${r.planStepId} · ${stepTitle}` : t('thread.workLog.step', { step: r.planStepId }))
     : r.kind === 'none' ? t('thread.workLog.none')
-    : [r.kind === 'delegation' ? t('thread.workLog.delegation', { who: who || '?' }) : t('thread.workLog.work', { who: who || '?' }), line]
-        .filter((x) => x.length > 0).join(' · ');
+    : [lead, line].filter((x) => x.length > 0).join(' · ');
   const hover = r.kind === 'step' ? r.planStepId : r.kind === 'delegation' ? r.delegationId : r.kind === 'work' ? r.workId : undefined;
   return <span title={hover} className="min-w-0 truncate font-medium text-fg">{label}</span>;
 }

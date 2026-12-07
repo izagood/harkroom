@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MessageRow } from '@harkroom/shared';
 
-import { chatFeed, groupWorkLog, readWorkRef, workLogKey, type WorkLogRow } from './workLog';
+import { chatFeed, firstLineOf, groupAssignee, groupWorkLog, readWorkRef, workLogKey, type WorkLogRow } from './workLog';
 
 const ROOT = 'root';
 
@@ -16,7 +16,7 @@ function row(seq: number, over: Partial<WorkLogRow> & { work?: unknown } = {}): 
   } as unknown as WorkLogRow;
 }
 
-const ref = (r: Partial<{ id: string; delegationId: string; planStepId: string }>) =>
+const ref = (r: Partial<{ id: string; delegationId: string; planStepId: string; assigneeId: string }>) =>
   ({ id: null, delegationId: null, planStepId: null, ...r });
 
 describe('readWorkRef — work 칸 읽기', () => {
@@ -97,5 +97,36 @@ describe('chatFeed — 채팅 창 글 고르기', () => {
   });
   it('머리를 모르면(null) work 글은 다 뺀다', () => {
     expect(chatFeed([{ id: 'x', lane: 'work' }, { id: 'y', lane: 'human' }], null).map((r) => r.id)).toEqual(['y']);
+  });
+});
+
+describe('groupAssignee — 묶음 머리 이름은 담당(designer n5)', () => {
+  const deleg = { kind: 'delegation', delegation: { to: ['mate'], open: [], unreachable: [] } };
+  it('피드 work.assigneeId 가 있으면 그 값이 먼저', () => {
+    const rows = [row(1, { authorId: 'boss', meta: deleg }), row(2, { authorId: 'mate', work: ref({ id: 'w', assigneeId: 'acc-mate' }) })];
+    expect(groupAssignee(rows)).toEqual({ accountId: 'acc-mate' });
+  });
+  it('없으면 위임 글의 받는 이(to) — 첫 글 작성자(위임한 쪽)가 아니다', () => {
+    const rows = [row(1, { authorId: 'boss', meta: deleg }), row(2, { authorId: 'mate', meta: {} })];
+    expect(groupAssignee(rows)).toEqual({ handle: 'mate' });
+  });
+  it('위임 글이 없으면 위임 글이 아닌 첫 글의 작성자', () => {
+    expect(groupAssignee([row(1, { authorId: 'mate', meta: {} })])).toEqual({ accountId: 'mate' });
+  });
+  it('아무것도 모르면 null', () => {
+    expect(groupAssignee([])).toBeNull();
+    expect(groupAssignee([row(1, { authorId: '', meta: {} })])).toBeNull();
+  });
+  it('readWorkRef 는 assigneeId 를 있을 때만 싣는다', () => {
+    expect(readWorkRef({ work: { id: 'w', assigneeId: 'a' } })).toEqual({ id: 'w', delegationId: null, planStepId: null, assigneeId: 'a' });
+    expect(readWorkRef({ work: { assigneeId: 'a' } })).toBeNull();
+  });
+});
+
+describe('firstLineOf — 첫 줄 자르기', () => {
+  it('빈 줄을 건너뛰고 60자에서 자른다', () => {
+    expect(firstLineOf('\n  \n 첫 줄 \n둘째')).toBe('첫 줄');
+    expect(firstLineOf('가'.repeat(61))).toBe(`${'가'.repeat(60)}…`);
+    expect(firstLineOf('')).toBe('');
   });
 });
