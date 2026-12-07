@@ -1533,3 +1533,102 @@ async fn turn_context_work_facts_are_my_own() {
         "{facts}"
     );
 }
+
+/// s41 TC11 `turn.context` — 하위 스레드 턴에 **같은 채널** 부모 계획의 연결 그룹 한 줄 + 앞뒤 인계 칸이 실린다. 볼 수 있어도
+/// 다른 채널의 부모는 싣지 않는다(대리 노출 막기).
+#[tokio::test]
+async fn turn_context_parent_plan_same_channel_only() {
+    use harkroom_server::core::mcp::turn_context::answer;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let fx = fixture(&admin, "tcpar").await;
+    let child = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'child', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    let parent = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'parent', 'user') returning id::text",
+        &[&fx.ch, &fx.human],
+    )
+    .await;
+    // 부른 에이전트도 멤버인 다른 채널 — 볼 수 있어도 싣지 않는다.
+    let other_ch = one(
+        &admin,
+        "insert into channel(name, kind, visibility) values ('thread-plan-rs-tcpar-other', 'standard', 'private') returning id::text",
+        &[],
+    )
+    .await;
+    sqlx::query("insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)")
+        .bind(&other_ch)
+        .bind(&fx.manager)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let far = one(
+        &admin,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'far parent', 'user') returning id::text",
+        &[&other_ch, &fx.human],
+    )
+    .await;
+    let near_doc = json!({
+        "goal": "NEAR-GOAL",
+        "groups": [{ "id": "g1", "title": "하위 묶음", "linkedRootId": child, "dependsOn": ["s1"] }],
+        "steps": [
+            { "id": "s1", "title": "앞", "state": "done", "dependsOn": [], "handoff": "NEAR-HANDOFF" },
+            { "id": "s2", "title": "딴 단계", "state": "active", "dependsOn": [], "handoff": "UNRELATED-HANDOFF" },
+        ],
+    });
+    let far_doc = json!({
+        "goal": "FAR-GOAL",
+        "groups": [{ "id": "g1", "title": "멀리", "linkedRootId": child, "dependsOn": [] }],
+        "steps": [],
+    });
+    for (root, ch, doc) in [(&parent, &fx.ch, &near_doc), (&far, &other_ch, &far_doc)] {
+        sqlx::query("insert into thread_plan (root_id, channel_id, doc, updated_by) values ($1::uuid, $2::uuid, $3::jsonb, $4::uuid)")
+            .bind(root)
+            .bind(ch)
+            .bind(doc)
+            .bind(&fx.manager)
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query(
+            "insert into thread_plan_link (parent_root, child_root) values ($1::uuid, $2::uuid)",
+        )
+        .bind(root)
+        .bind(&child)
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
+    let me = agent_account(&fx.manager, "tp_m_tcpar");
+    let out = answer(&admin, &admin, &me, &json!({ "threadRootId": child }))
+        .await
+        .unwrap();
+    let outer: Value = serde_json::from_str(&out).unwrap();
+    let inner: Value = serde_json::from_str(outer["content"][0]["text"].as_str().unwrap()).unwrap();
+    let doc = inner["doc"].as_str().unwrap();
+    let names: Vec<&str> = inner["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l["name"].as_str())
+        .collect();
+    assert!(names.contains(&"parent-plan"), "{names:?}");
+    assert!(doc.contains("NEAR-GOAL"), "{doc}");
+    assert!(doc.contains("NEAR-HANDOFF"), "{doc}");
+    assert!(!doc.contains("UNRELATED-HANDOFF"), "{doc}");
+    assert!(!doc.contains("FAR-GOAL"), "{doc}");
+
+    // 부모 스레드 자신의 턴에는 부모 층이 없다.
+    let out = answer(&admin, &admin, &me, &json!({ "threadRootId": parent }))
+        .await
+        .unwrap();
+    assert!(!out.contains("parent-plan"), "{out}");
+}

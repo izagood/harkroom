@@ -524,3 +524,22 @@ fn work_facts_layer_is_taken_verbatim() {
     }];
     assert!(work_facts_lines(&odd).is_empty());
 }
+
+/// s41 TC11 — 서버 `parent-plan` 층을 글자 그대로 받는다. 없거나 블록 꼴이 아니면 빈 목록(로컬 조립 없음).
+#[test]
+fn parent_plan_layer_is_taken_verbatim() {
+    let parent = "<parent-plan>\n부모 목표: x\n▶ g2 하위\n</parent-plan>";
+    let facts = "<work-facts>\ny\n</work-facts>";
+    let u = |s: &str| s.encode_utf16().count();
+    let v = json!({"doc": format!("{parent}\n\n{facts}"), "layers": [
+        {"name": "parent-plan", "chars": u(parent)}, {"name": "work-facts", "chars": u(facts)}]});
+    let layers = split_turn_context(&v).unwrap();
+    assert_eq!(parent_plan_lines(&layers).join("\n"), parent);
+    assert_eq!(work_facts_lines(&layers).join("\n"), facts);
+    assert!(parent_plan_lines(&layers[1..]).is_empty());
+    let odd = vec![TurnContextLayer {
+        name: "parent-plan".into(),
+        text: "<work-facts>\nx\n</work-facts>".into(),
+    }];
+    assert!(parent_plan_lines(&odd).is_empty());
+}
