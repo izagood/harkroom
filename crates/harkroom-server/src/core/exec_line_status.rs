@@ -61,7 +61,7 @@ pub const LINE_LIMIT_PRIVILEGES: &[(&str, &str)] = &[("exec_credential_limit", "
 /// (넘김의 후보 읽기 [`super::cred_failover::CANDIDATES_SQL`] 와 같은 조건 `until > now()`). 허용 목록 밖 줄의 표지는 안 나온다.
 /// 보는 사람 조건은 여기 없다 — [`read`] 가 [`material`] 로 먼저 가린 뒤에만 부른다.
 pub const LIMITS_SQL: &str = "select lm.credential_id::text, lm.reason, \
-          (extract(epoch from lm.until) * 1000)::bigint \
+          (extract(epoch from lm.until) * 1000)::bigint, lm.operator_id::text \
      from exec_credential_limit lm \
     where lm.until > now() \
       and exists (select 1 from agent_exec_credential a \
@@ -74,6 +74,29 @@ pub struct LimitRow {
     /// `exec_credential_limit.reason` 글자 그대로(`quota` | `key_cap`).
     pub reason: String,
     pub until_ms: i64,
+    /// 표지에 적힌 기기(`exec_credential_limit.operator_id`). 어느 기기에 걸리는지는 [`limit_hits`] 가 정한다.
+    pub operator_id: Option<String>,
+}
+
+/// 기기에 안 묶인 줄 — 키, 기기 없는 로컬. SQL 쪽 같은 조건은 [`UNBOUND_SQL`].
+pub fn line_unbound(kind: &str, line_operator: Option<&str>) -> bool {
+    kind == "key" || (kind == "local" && line_operator.is_none())
+}
+
+/// SQL 에서 「기기에 안 묶인 줄」(`c` = exec_credential). [`line_unbound`] 와 같은 조건이다.
+pub const UNBOUND_SQL: &str = "(c.kind = 'key' or (c.kind = 'local' and c.operator_id is null))";
+
+/// 한도 표지 규칙 L1(D11 뒤, 그림자·지금 넘김·X3 단계 고르기가 모두 이것을 쓴다) — 살아 있는 표지가 (줄, 기기)에 걸리는가.
+/// - 표지에 기기가 없으면 → 모든 기기에 걸린다.
+/// - 기기에 안 묶인 줄(키·기기 없는 로컬)이면 → 표지의 기기와 상관없이 모든 기기에 걸린다(키 한도는 키에 붙는다).
+/// - 기기에 묶인 줄(풀·기기 로그인)이면 → 표지의 기기 = 그 기기일 때만 걸린다.
+pub fn limit_hits(
+    kind: &str,
+    line_operator: Option<&str>,
+    mark_operator: Option<&str>,
+    device: &str,
+) -> bool {
+    mark_operator.is_none() || line_unbound(kind, line_operator) || mark_operator == Some(device)
 }
 
 static LIMITS: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -464,16 +487,17 @@ pub fn with_limits(mut answer: Value, limits: Option<&[LimitRow]>) -> Value {
 
 /// [`LIMITS_SQL`] 을 읽는다.
 pub async fn limits(pool: &sqlx::PgPool, agent_id: &str) -> Result<Vec<LimitRow>, sqlx::Error> {
-    let rows: Vec<(String, String, i64)> = sqlx::query_as(LIMITS_SQL)
+    let rows: Vec<(String, String, i64, Option<String>)> = sqlx::query_as(LIMITS_SQL)
         .bind(agent_id)
         .fetch_all(pool)
         .await?;
     Ok(rows
         .into_iter()
-        .map(|(credential_id, reason, until_ms)| LimitRow {
+        .map(|(credential_id, reason, until_ms, operator_id)| LimitRow {
             credential_id,
             reason,
             until_ms,
+            operator_id,
         })
         .collect())
 }
@@ -762,6 +786,23 @@ mod tests {
     }
 
     #[test]
+    fn limit_rule_l1_is_one_rule_for_shadow_failover_and_tier_pick() {
+        // 키·기기 없는 로컬: 표지의 기기와 상관없이 모든 기기에 걸린다(D11 — 키 줄 기기 표지를 넘김이 못 읽던 것).
+        assert!(limit_hits("key", None, Some("op-1"), "op-2"));
+        assert!(limit_hits("key", None, None, "op-2"));
+        assert!(limit_hits("local", None, Some("op-1"), "op-2"));
+        // 풀·기기 로그인: 기기 없는 표지 또는 그 기기 표지만.
+        assert!(limit_hits("pool", Some("op-1"), None, "op-2"));
+        assert!(limit_hits("pool", Some("op-1"), Some("op-2"), "op-2"));
+        assert!(!limit_hits("pool", Some("op-1"), Some("op-1"), "op-2"));
+        assert!(!limit_hits("local", Some("op-1"), Some("op-1"), "op-2"));
+        // SQL 두 곳(지금 넘김 · X3 고르기)이 같은 「안 묶인 줄」 조건을 쓴다. 그림자는 이 함수를 쓴다.
+        assert!(super::super::cred_failover::CANDIDATES_SQL.contains(UNBOUND_SQL));
+        assert!(super::super::cred_tier::TIER_SQL.contains(UNBOUND_SQL));
+        assert!(LIMITS_SQL.contains("lm.operator_id::text"));
+    }
+
+    #[test]
     fn limit_marks_ride_on_the_answer_without_touching_the_verdict() {
         let mut second = line("pool");
         second.id = "line-b".into();
@@ -772,6 +813,7 @@ mod tests {
             credential_id: id.into(),
             reason: reason.into(),
             until_ms: 1_796_396_400_000,
+            operator_id: None,
         };
         // 안 읽었으면 표지 칸이 없고 `limits: false` — 「한도 없음」과 가른다.
         let off = with_limits(plain.clone(), None);

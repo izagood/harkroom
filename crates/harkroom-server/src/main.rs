@@ -1267,6 +1267,7 @@ async fn main() {
                             xc::enable(w.clone());
                             enable_cred_failover(w).await;
                             enable_lease_pick(w).await;
+                            enable_cred_tier(w).await;
                             enable_run_resolve(w).await;
                         }
                         Some(st.with_credential(credential))
@@ -6490,6 +6491,30 @@ async fn enable_lease_pick(pool: &sqlx::PgPool) {
         }
         Ok(m) => eprintln!("front: lease credential pick off — missing privileges {m:?}"),
         Err(_) => eprintln!("front: lease credential pick off — privilege check failed"),
+    }
+}
+
+/// X3 — 단계 거름·점수로 자격 고르기. 스위치(`HARKROOM_CRED_TIER`, 기본 off)가 켜져 있고 발급 때 고르기가 켜졌고 읽기 권한이
+/// 다 있을 때만. `shadow` 는 고른 답을 적기만, `on` 은 임대 발급 때 이 고르기로 답한다.
+async fn enable_cred_tier(pool: &sqlx::PgPool) {
+    use harkroom_server::core::{cred_failover as cf, cred_tier as ct};
+    let Some(mode) = ct::mode_from_env() else {
+        return;
+    };
+    if !cf::lease_pick_enabled() {
+        eprintln!("front: credential tier off — lease credential pick is off");
+        return;
+    }
+    match write::missing_in(pool, ct::CRED_TIER_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!(
+                "front: credential tier on ({})",
+                if mode == ct::Mode::On { "on" } else { "shadow" }
+            );
+            ct::enable(mode);
+        }
+        Ok(m) => eprintln!("front: credential tier off — missing privileges {m:?}"),
+        Err(_) => eprintln!("front: credential tier off — privilege check failed"),
     }
 }
 

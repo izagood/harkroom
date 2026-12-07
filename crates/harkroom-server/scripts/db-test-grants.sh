@@ -223,14 +223,138 @@ grants_for() {
   esac
 }
 
-TESTS=(auth perm operator loops wake outbox_listener retention mandate_idle permission_expire bg bg_produce bg_write memory_daily outbox_prune memory_embed memory_redup push_loop work_shadow
-  turn_lease inbox_list decide_core_db card_state_db no_daily_cap_db card_thread_open_db relay_live turn_settle turn_cancel health scheduled stale migrate delegation_deadline
-  ui_action automation_grant claim_seed automation_sweep hook_debounce thread_status thread_plan db_retry deny_accounts invoke_gate deny_channels deny_reset work measure device_allow wake_write
-  work_route self_split agent_call_team agent_call_expect delegation_paths call_report_to call_parent delegation_queue self_serve piece_verdict exec_combo exec_credential agent_exec_credential credential_pins implicit_mention_obligation split_collect work_claim
-  memory_when memory_recall_event memory_set_similar thread_stat turn_cap scale_explain turn_end_judge wake_source wake_orphan_close wake_redeliver objective objective_loop late_judge memory_hybrid pr_watch_queue ledger_mandate ledger_mandate_merge plan_dispose late_report
-  ui_check ui_check_off thread_home root_budget delegation_no_turn_notice review_verdict ask_late_answer path_wait merge_scope text_mention_fanout gate_shadow secret_device root_cascade wake_only wake_only_on key_budget quota_wait cred_failover run_resolve
-  grant_delegate_daily_cap delegation_close_match ui_image_ref ui_media_ref thread_credential_failure account_delete ask_reply_close search_custom_plan exec_line_status exec_key_enter exec_key_remove exec_key_replace exec_key_guard
-  bg_round bg_round_cred device_lines unset_local_line list_filters_db credential_owner_presence lease_pick chat_lane_stamp thread_feeds message_work_id message_lane_backfill message_lane_not_null credential_presence_report)
+# 한 줄에 이름 하나 — PR 마다 끝에 붙이다 같은 줄에서 부딪히던 것을 막는다. 새 시험은 아무 줄 사이에나 한 줄로 더한다.
+TESTS=(
+  auth
+  perm
+  operator
+  loops
+  wake
+  outbox_listener
+  retention
+  mandate_idle
+  permission_expire
+  bg
+  bg_produce
+  bg_write
+  memory_daily
+  outbox_prune
+  memory_embed
+  memory_redup
+  push_loop
+  work_shadow
+  turn_lease
+  inbox_list
+  decide_core_db
+  card_state_db
+  no_daily_cap_db
+  card_thread_open_db
+  relay_live
+  turn_settle
+  turn_cancel
+  health
+  scheduled
+  stale
+  migrate
+  delegation_deadline
+  ui_action
+  automation_grant
+  claim_seed
+  automation_sweep
+  hook_debounce
+  thread_status
+  thread_plan
+  db_retry
+  deny_accounts
+  invoke_gate
+  deny_channels
+  deny_reset
+  work
+  measure
+  device_allow
+  wake_write
+  work_route
+  self_split
+  agent_call_team
+  agent_call_expect
+  delegation_paths
+  call_report_to
+  call_parent
+  delegation_queue
+  self_serve
+  piece_verdict
+  exec_combo
+  exec_credential
+  agent_exec_credential
+  credential_pins
+  implicit_mention_obligation
+  split_collect
+  work_claim
+  memory_when
+  memory_recall_event
+  memory_set_similar
+  thread_stat
+  turn_cap
+  scale_explain
+  turn_end_judge
+  wake_source
+  wake_orphan_close
+  wake_redeliver
+  objective
+  objective_loop
+  late_judge
+  memory_hybrid
+  pr_watch_queue
+  ledger_mandate
+  ledger_mandate_merge
+  plan_dispose
+  late_report
+  ui_check
+  ui_check_off
+  thread_home
+  root_budget
+  delegation_no_turn_notice
+  review_verdict
+  ask_late_answer
+  path_wait
+  merge_scope
+  text_mention_fanout
+  gate_shadow
+  secret_device
+  root_cascade
+  wake_only
+  wake_only_on
+  key_budget
+  quota_wait
+  cred_failover
+  run_resolve
+  grant_delegate_daily_cap
+  delegation_close_match
+  ui_image_ref
+  ui_media_ref
+  thread_credential_failure
+  account_delete
+  ask_reply_close
+  search_custom_plan
+  exec_line_status
+  exec_key_enter
+  exec_key_remove
+  exec_key_replace
+  exec_key_guard
+  bg_round
+  bg_round_cred
+  device_lines
+  unset_local_line
+  list_filters_db
+  credential_owner_presence
+  lease_pick
+  chat_lane_stamp
+  thread_feeds
+  message_work_id
+  message_lane_backfill
+  message_lane_not_null
+  credential_presence_report
+)
 
 # DB 가 있어야 도는데 위 목록에 **넣지 않은** 시험 — 까닭과 함께 여기 적는다. 셋 다 옛 TS 시험이 픽스처를 깔고 사례를 env
 # (`HARKROOM_AUDIENCE_CHANNELS`·`HARKROOM_MENTION_CASES`·`HARKROOM_FANOUT_CASES`)로 넘겨 답을 맞춰 보던 대조 시험이다. 넘겨 주던
