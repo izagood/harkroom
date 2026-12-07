@@ -50,8 +50,9 @@ async fn main() {
                 }
             }
             Err(e) => {
-                eprintln!("front: refusing to start — {e}");
-                std::process::exit(1);
+                // 3 = 직전 시도가 끊긴 파일이라 멈춤(사람이 `HARKROOM_MIGRATE_RETRY` 로 다시) · 143 = SIGTERM — `migrate.rs`.
+                eprintln!("front: refusing to start — {}", e.message);
+                std::process::exit(e.exit_code);
             }
         },
         Err(e) => {
