@@ -326,7 +326,9 @@ fn link_group_follows_link_plan_group() {
 fn complete_step_follows_complete_plan_step() {
     // TS `completePlanStep` — 판이 없으면 no_plan.
     assert_eq!(
-        build_complete_step(None, "s1", None).unwrap_err().code,
+        build_complete_step(None, "s1", None, None)
+            .unwrap_err()
+            .code,
         "no_plan"
     );
     let doc = json!({ "goal": "x", "groups": [], "steps": [
@@ -335,23 +337,23 @@ fn complete_step_follows_complete_plan_step() {
         { "id": "s3", "title": "c", "state": "blocked", "blockedReason": "기다림" },
     ] });
     // 없는 단계 → unknown_item(id 칸).
-    let e = build_complete_step(Some((&doc, 7)), "s9", None).unwrap_err();
+    let e = build_complete_step(Some((&doc, 7)), "s9", None, None).unwrap_err();
     assert_eq!(e.fields, r#""code":"unknown_item","id":"s9""#);
     // 이미 done → unchanged — 성공으로 접힌다(rev 를 올리지 않는다).
-    let e = build_complete_step(Some((&doc, 7)), "s2", None).unwrap_err();
+    let e = build_complete_step(Some((&doc, 7)), "s2", None, None).unwrap_err();
     assert_eq!(e.code, "unchanged");
     assert_eq!(plan_hook_out(Err(e)), r#"{"ok":true,"unchanged":true}"#);
     // 그 단계만 done 으로 — 다른 단계는 그대로.
-    let out = build_complete_step(Some((&doc, 7)), "s1", None).unwrap();
+    let out = build_complete_step(Some((&doc, 7)), "s1", None, None).unwrap();
     let steps = out["steps"].as_array().unwrap();
     assert_eq!(steps[0]["state"], json!("done"));
     assert_eq!(steps[1]["state"], json!("done"));
     assert_eq!(steps[2]["state"], json!("blocked"));
     // 막힌 단계도 done 으로 닫힌다(applyPlanItem 과 같은 판정).
-    let out = build_complete_step(Some((&doc, 7)), "s3", None).unwrap();
+    let out = build_complete_step(Some((&doc, 7)), "s3", None, None).unwrap();
     assert_eq!(out["steps"][2]["state"], json!("done"));
     // TC8 — 보고의 「남은 것」으로 지은 인계 글은 같은 판에서 그 단계의 handoff 칸에 들어간다(쓴 이·때는 저장 앞 settle 몫).
-    let out = build_complete_step(Some((&doc, 7)), "s1", Some("· 판올림".into())).unwrap();
+    let out = build_complete_step(Some((&doc, 7)), "s1", Some("· 판올림".into()), None).unwrap();
     assert_eq!(out["steps"][0]["state"], json!("done"));
     assert_eq!(out["steps"][0]["handoff"], json!("· 판올림"));
     assert!(out["steps"][2].get("handoff").is_none());

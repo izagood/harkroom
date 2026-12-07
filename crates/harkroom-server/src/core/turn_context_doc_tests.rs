@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 
 /// 러너와 같은 골든 — 러너 `tests/turn_context_doc_parity.rs` 가 같은 파일을 러너 층 함수로 대조한다.
 const CASES: &str = include_str!("../../../fixtures/turn-context-doc/cases.json");
@@ -129,4 +130,35 @@ fn parent_plan_is_capped() {
     assert!(body.last().unwrap().contains("줄 뺐다"));
     assert!(body[0].starts_with("부모 목표:"));
     assert!(body[1].contains("g2"));
+}
+
+/// EC4 — 단계 결과 칸: 내 열린 단계의 앞 단계 결과 + 최근 끝난 10개(at 늦은 차례). 결과 없는 단계·안 끝난 단계는 싣지 않는다.
+#[test]
+fn result_lines_pick_my_deps_then_recent_ten() {
+    let me = "00000000-0000-4000-8000-0000000000aa";
+    let mut steps = vec![
+        json!({ "id": "s1", "title": "앞", "state": "done", "result": { "kind": "done", "text": "옛 결과", "at": "2026-01-01T00:00:00.000Z" } }),
+    ];
+    for i in 2..=13 {
+        steps.push(json!({ "id": format!("s{i}"), "title": "t", "state": "done",
+            "result": { "kind": if i == 13 { "dropped" } else { "done" }, "text": format!("결과 {i}"), "at": format!("2026-02-{i:02}T00:00:00.000Z") } }));
+    }
+    steps.push(json!({ "id": "s14", "title": "진행 중", "state": "active", "result": { "kind": "done", "text": "안 실림" } }));
+    steps.push(json!({ "id": "s15", "title": "내 것", "state": "pending", "assigneeId": me, "dependsOn": ["s1"] }));
+    let v = json!({ "doc": { "goal": "g", "steps": steps }, "rev": 1, "updatedAt": "2026-03-01T00:00:00.000Z",
+        "derived": {}, "progress": { "done": 13, "total": 15, "active": 1, "blocked": 0, "waiting": 0 }, "linked": [] });
+    let plan: ThreadPlanSnapshot = serde_json::from_value(v).unwrap();
+    let out = result_lines(&plan, me);
+    assert_eq!(
+        out[0],
+        format!("단계 결과(내 앞 단계 + 최근 끝난 {RECENT_RESULTS}개 — 나머지는 thread.plan):")
+    );
+    assert_eq!(out[1], "  s1 끝: 옛 결과");
+    assert_eq!(out[2], "  s13 뺌: 결과 13");
+    assert_eq!(out.len(), 1 + 1 + RECENT_RESULTS);
+    assert!(!out.iter().any(|l| l.contains("s14") || l.contains("s3 ")));
+    assert!(render_plan_body(&plan, me).ends_with(&out));
+    let none: ThreadPlanSnapshot = serde_json::from_value(json!({ "doc": { "goal": "g", "steps": [] }, "rev": 1,
+        "updatedAt": "x", "derived": {}, "progress": { "done": 0, "total": 0, "active": 0, "blocked": 0, "waiting": 0 }, "linked": [] })).unwrap();
+    assert!(result_lines(&none, me).is_empty());
 }

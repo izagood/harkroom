@@ -91,6 +91,18 @@ pub struct PlanStep {
     pub handoff_by: Option<String>,
     #[serde(default)]
     pub handoff_at: Option<String>,
+    /// 단계 결과 칸(EC4) — 끝난(`done`)·뺀(`dropped`) 단계의 한 줄(160자). `at` 은 서버가 찍는다.
+    #[serde(default)]
+    pub result: Option<StepResult>,
+}
+
+/// 정본 `PlanStepResult`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct StepResult {
+    pub kind: String,
+    pub text: String,
+    #[serde(default)]
+    pub at: Option<String>,
 }
 
 /// 정본 `PlanDoc`(필요한 칸만).
@@ -433,6 +445,70 @@ fn step_rank(
 ///
 /// 서버 `turn_context_doc.rs` 가 같은 글자를 내야 한다 — 골든 `crates/fixtures/turn-context-doc/cases.json`.
 pub fn render_plan_body(plan: &ThreadPlanSnapshot, me_id: &str) -> Vec<String> {
+    let mut out = render_plan_steps(plan, me_id);
+    out.extend(result_lines(plan, me_id));
+    out
+}
+
+/// 단계 결과 칸(EC4)에서 실을 것 — 내 열린 단계의 앞 단계 결과 전부 + 최근 끝난 [`RECENT_RESULTS`]개(적은 때 `at` 이 늦은
+/// 차례, 같으면 계획판 뒤쪽 먼저). 결과 칸이 빈 단계는 싣지 않는다. 실을 것이 없으면 빈 목록(머리줄도 없음).
+pub const RECENT_RESULTS: usize = 10;
+
+fn result_lines(plan: &ThreadPlanSnapshot, me_id: &str) -> Vec<String> {
+    let steps = &plan.doc.steps;
+    let group_of: HashMap<&str, &PlanGroup> =
+        plan.doc.groups.iter().map(|g| (g.id.as_str(), g)).collect();
+    let with_result = |s: &PlanStep| {
+        s.state == "done" && s.result.as_ref().is_some_and(|r| !r.text.trim().is_empty())
+    };
+    let by_id: HashMap<&str, &PlanStep> = steps.iter().map(|s| (s.id.as_str(), s)).collect();
+    let mut picked: Vec<&PlanStep> = Vec::new();
+    for s in steps
+        .iter()
+        .filter(|s| s.state != "done" && assignee_of(s, &group_of) == Some(me_id))
+    {
+        for dep in &s.depends_on {
+            if let Some(d) = by_id.get(dep.as_str()).copied().filter(|d| with_result(d))
+                && !picked.iter().any(|p| p.id == d.id)
+            {
+                picked.push(d);
+            }
+        }
+    }
+    let mut recent: Vec<(usize, &PlanStep)> = steps
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| with_result(s))
+        .collect();
+    recent.sort_by(|(ai, a), (bi, b)| {
+        let at = |s: &PlanStep| {
+            s.result
+                .as_ref()
+                .and_then(|r| r.at.clone())
+                .unwrap_or_default()
+        };
+        at(b).cmp(&at(a)).then(bi.cmp(ai))
+    });
+    for (_, s) in recent.into_iter().take(RECENT_RESULTS) {
+        if !picked.iter().any(|p| p.id == s.id) {
+            picked.push(s);
+        }
+    }
+    if picked.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![format!(
+        "단계 결과(내 앞 단계 + 최근 끝난 {RECENT_RESULTS}개 — 나머지는 thread.plan):"
+    )];
+    for s in picked {
+        let Some(r) = &s.result else { continue };
+        let label = if r.kind == "dropped" { "뺌" } else { "끝" };
+        out.push(format!("  {} {label}: {}", s.id, one(Some(&r.text))));
+    }
+    out
+}
+
+fn render_plan_steps(plan: &ThreadPlanSnapshot, me_id: &str) -> Vec<String> {
     let manager_view = non_empty(&plan.doc.manager_id).is_none_or(|m| m == me_id);
     if !manager_view {
         return cut_to_fit(member_body_lines(plan, me_id), THREAD_PLAN_MEMBER_MAX_CHARS);

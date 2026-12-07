@@ -28,6 +28,8 @@ pub mod limits {
     pub const HOLD: usize = 300;
     /// 단계 인계 칸(`handoff`, TC8) — 그 단계를 잡는 누구든 읽을 짧은 글.
     pub const HANDOFF: usize = 600;
+    /// 단계 결과 칸(`result.text`, EC4) — 끝난·뺀 단계의 한 줄.
+    pub const RESULT: usize = 160;
     /// 담당 용량(`capacity`)에 적을 수 있는 담당 수.
     pub const CAPACITY: usize = super::super::plan_seats::MAX_CAPACITY_ENTRIES;
     /// 직렬화한 문서(`Value::to_string`, 공백 없는 JSON)의 바이트 상한. 칸을 가득 채운 단계 1,000개(약 480KB)의 두 배 남짓이다.
@@ -357,6 +359,9 @@ pub(crate) fn validate_plan_uncounted(doc: &Value) -> Result<(), PlanError> {
         if len(&s["handoff"]) > L::HANDOFF {
             return lim("handoff", L::HANDOFF, Some(id_of(s)));
         }
+        if len(&s["result"]["text"]) > L::RESULT {
+            return lim("result", L::RESULT, Some(id_of(s)));
+        }
     }
 
     // 아래 검사는 모두 집합·표로 찾는다 — 노드 수에 선형이다.
@@ -562,6 +567,80 @@ pub fn settle_handoffs(prev: Option<&Value>, doc: &mut Value, me: &str, now: &st
     }
 }
 
+/// 단계 결과 칸을 서버가 맞춘다(EC4) — [`settle_handoffs`] 와 같은 자리에서 부른다.
+/// - 결과(`result {kind, text}`)가 새로 적혔거나 바뀌었으면 적은 때(`at` = `now`)를 찍고, 그대로면 앞 판의 `at` 을 잇는다.
+///   입력으로 온 `at` 은 믿지 않는다.
+/// - 통째 쓰기에서 단계에 `result` **키가 없으면** 앞 판의 결과를 잇는다(인계 칸과 같다). `null`·빈 글이면 지운다.
+pub fn settle_results(prev: Option<&Value>, doc: &mut Value, now: &str) {
+    let was: HashMap<String, Value> = prev
+        .map(|p| {
+            arr(&p["steps"])
+                .iter()
+                .filter(|s| s["result"].is_object())
+                .map(|s| (id_of(s).to_string(), s["result"].clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let Some(steps) = doc.get_mut("steps").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for st in steps {
+        let id = id_of(st).to_string();
+        let Some(o) = st.as_object_mut() else {
+            continue;
+        };
+        let old = was.get(&id);
+        let Some(cur) = o.get("result") else {
+            if let Some(r) = old {
+                o.insert("result".into(), r.clone());
+            }
+            continue;
+        };
+        let kind = cur["kind"].as_str().unwrap_or("").to_string();
+        let text = cur["text"].as_str().unwrap_or("").trim().to_string();
+        if text.is_empty() || !["done", "dropped"].contains(&kind.as_str()) {
+            o.remove("result");
+            continue;
+        }
+        let at = old
+            .filter(|r| {
+                r["kind"].as_str() == Some(kind.as_str())
+                    && r["text"].as_str() == Some(text.as_str())
+            })
+            .and_then(|r| r.get("at").cloned())
+            .unwrap_or_else(|| Value::String(now.to_string()));
+        let mut m = Map::new();
+        m.insert("kind".into(), Value::String(kind));
+        m.insert("text".into(), Value::String(text));
+        m.insert("at".into(), at);
+        o.insert("result".into(), Value::Object(m));
+    }
+}
+
+/// report 본문 첫 줄(빈 줄은 건너뜀)을 결과 글로 — [`limits::RESULT`](UTF-16)를 넘으면 자르고 `…` 를 붙인다. 글이 없으면 `None`.
+pub fn result_from_report(explicit: Option<&str>, body: &str) -> Option<String> {
+    let pick = explicit
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .or_else(|| body.lines().map(str::trim).find(|l| !l.is_empty()))?;
+    let one: String = pick.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.encode_utf16().count() <= limits::RESULT {
+        return Some(one);
+    }
+    let mut out = String::new();
+    let mut n = 0;
+    for c in one.chars() {
+        let w = c.len_utf16();
+        if n + w > limits::RESULT - 1 {
+            break;
+        }
+        n += w;
+        out.push(c);
+    }
+    out.push('…');
+    Some(out)
+}
+
 /// report 의 「남은 것」(`remaining`)을 인계 글 하나로 — 줄마다 `· ` 를 붙여 줄바꿈으로 잇고, [`limits::HANDOFF`](UTF-16)를 넘으면
 /// 앞에서 자르고 `…` 를 붙인다. 남은 것이 없으면 `None`(있던 인계를 건드리지 않는다).
 pub fn handoff_from_remaining(remaining: &[String]) -> Option<String> {
@@ -698,6 +777,8 @@ pub struct ItemPatch {
     pub review_at: Option<Option<String>>,
     /// 인계 글(TC8). `Some(None)` = 지운다. 쓴 이·때는 서버가 찍는다([`settle_handoffs`]).
     pub handoff: Option<Option<String>>,
+    /// 단계 결과(EC4) `{kind, text}`. `Some(None)` = 지운다. 적은 때 `at` 은 서버가 찍는다([`settle_results`]).
+    pub result: Option<Option<Value>>,
     pub manager_id: Option<Option<String>>,
     /// 담당 용량(`type: 'plan'` 만) — 준 담당만 고친다. `(계정 id, Some(N))` = N 줄, `(계정 id, None)` = 지운다(기본 1).
     pub capacity: Option<Vec<(String, Option<u64>)>>,
@@ -731,6 +812,7 @@ impl ItemPatch {
         on(self.hold.is_some(), "hold");
         on(self.review_at.is_some(), "reviewAt");
         on(self.handoff.is_some(), "handoff");
+        on(self.result.is_some(), "result");
         on(self.manager_id.is_some(), "managerId");
         on(self.capacity.is_some(), "capacity");
         on(self.if_rev.is_some(), "ifRev");
@@ -907,6 +989,7 @@ pub fn apply_plan_item(
             "hold",
             "reviewAt",
             "handoff",
+            "result",
         ]
     } else {
         &["linkedRootId"]
@@ -1054,6 +1137,16 @@ pub fn apply_plan_item(
     }
     if let Some(h) = &p.handoff {
         node.insert("handoff".into(), opt_str(h));
+    }
+    match &p.result {
+        Some(r) => {
+            node.insert("result".into(), r.clone().unwrap_or(Value::Null));
+        }
+        // 다시 연 단계(done 밖으로)의 옛 결과는 근거를 잃는다 — 결과를 같이 주지 않았으면 지운다.
+        None if p.state.as_deref().is_some_and(|s| s != "done") => {
+            node.remove("result");
+        }
+        None => {}
     }
     node.insert("links".into(), Value::Array(links));
     let deps = apply_deps(

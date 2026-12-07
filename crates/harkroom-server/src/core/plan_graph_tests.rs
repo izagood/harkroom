@@ -1173,3 +1173,73 @@ fn handoff_counts_in_limits_texts_and_item_patch() {
         }
     );
 }
+
+/// EC4 — 결과 칸: 새로 적으면 at 을 찍고, 같으면 앞 판 at 을 잇고, 통째 쓰기에 키가 없으면 앞 판을 잇고, null·빈 글·모르는 종류는 지운다.
+#[test]
+fn settle_results_stamps_and_carries() {
+    let prev = json!({ "steps": [
+        { "id": "s1", "result": { "kind": "done", "text": "a", "at": "T0" } },
+        { "id": "s2", "result": { "kind": "done", "text": "b", "at": "T0" } },
+        { "id": "s3", "result": { "kind": "done", "text": "c", "at": "T0" } },
+    ] });
+    let mut doc = json!({ "steps": [
+        { "id": "s1", "result": { "kind": "done", "text": "a", "at": "가짜" } },
+        { "id": "s2", "result": { "kind": "dropped", "text": "b" } },
+        { "id": "s3" },
+        { "id": "s4", "result": null },
+        { "id": "s5", "result": { "kind": "x", "text": "y" } },
+    ] });
+    settle_results(Some(&prev), &mut doc, "T1");
+    assert_eq!(
+        doc["steps"][0]["result"],
+        json!({ "kind": "done", "text": "a", "at": "T0" })
+    );
+    assert_eq!(
+        doc["steps"][1]["result"],
+        json!({ "kind": "dropped", "text": "b", "at": "T1" })
+    );
+    assert_eq!(doc["steps"][2]["result"]["at"], "T0");
+    assert!(doc["steps"][3].get("result").is_none());
+    assert!(doc["steps"][4].get("result").is_none());
+}
+
+#[test]
+fn result_from_report_prefers_explicit_then_first_line() {
+    assert_eq!(
+        result_from_report(Some("  직접 "), "본문").as_deref(),
+        Some("직접")
+    );
+    assert_eq!(
+        result_from_report(None, "\n\n  첫  줄 \n둘째").as_deref(),
+        Some("첫 줄")
+    );
+    assert_eq!(result_from_report(Some(" "), ""), None);
+    let long = "가".repeat(200);
+    let r = result_from_report(None, &long).unwrap();
+    assert_eq!(r.encode_utf16().count(), limits::RESULT);
+    assert!(r.ends_with('…'));
+}
+
+/// EC4 — done 밖으로 되돌리면 옛 결과를 지운다(결과를 같이 주지 않았을 때).
+#[test]
+fn reopening_step_drops_result() {
+    let doc = json!({ "goal": "g", "groups": [], "steps": [
+        { "id": "s1", "title": "t", "state": "done", "links": [], "dependsOn": [], "result": { "kind": "done", "text": "a" } }
+    ] });
+    let p = ItemPatch {
+        type_: Some("step".into()),
+        id: Some("s1".into()),
+        state: Some("active".into()),
+        ..ItemPatch::default()
+    };
+    let (out, _) = apply_plan_item(Some((&doc, 1)), &p).unwrap();
+    assert!(out["steps"][0].get("result").is_none());
+    let p = ItemPatch {
+        type_: Some("step".into()),
+        id: Some("s1".into()),
+        title: Some("u".into()),
+        ..ItemPatch::default()
+    };
+    let (out, _) = apply_plan_item(Some((&doc, 1)), &p).unwrap();
+    assert_eq!(out["steps"][0]["result"]["text"], "a");
+}
