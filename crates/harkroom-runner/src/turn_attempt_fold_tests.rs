@@ -64,6 +64,7 @@ fn fold_outcome_masks_with_mounted_secrets() {
         exit_code: 1,
         timed_out: false,
         tail: String::new(),
+        injected: true,
     }));
     let e = fold_outcome(ran, &s, &live, &end, inputs(Some(&tm))).unwrap_err();
     assert!(!e.message.contains(SECRET) && !e.message.contains(PAT));
@@ -87,6 +88,7 @@ fn fold_outcome_ok_passes_stop_time() {
             exit_code: 0,
             timed_out: false,
             tail: String::new(),
+            injected: true,
         })),
         &s,
         &LiveTurn::default(),
@@ -198,6 +200,7 @@ fn fold_outcome_drops_quotes_when_lease_unreadable() {
         exit_code: 1,
         timed_out: false,
         tail: format!("screen {SECRET}"),
+        injected: true,
     }));
     let e = fold_outcome(ran, &s, &live, &end, inputs(None)).unwrap_err();
     assert_eq!(e.message, BLIND_FAILURE);

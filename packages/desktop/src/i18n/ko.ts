@@ -1215,6 +1215,7 @@ export const ko = {
   'lane.code.turn_key_missing': '이 턴의 연결 열쇠를 받지 못해 API 키 연결 턴을 띄우지 않았다 — 오퍼레이터를 다시 띄운 뒤 다시 불러 보라',
   'lane.code.combo_pool_unknown': '이 스레드의 자격이 쓰는 계정 풀이 이 기기의 오퍼레이터 설정에 없어 턴을 띄우지 않았다 — 에이전트 설정에서 계정 풀을 확인한 뒤 다시 불러라',
   'lane.code.key_cap': '이 API 키의 하루 사용 상한에 닿아 턴을 띄우지 않았다 — 설정은 고칠 것이 없다. 상한은 한국 시각 자정에 풀린다',
+  'lane.code.sandbox_missing': '이 기기에 bubblewrap(bwrap)이 없어 API 키 턴을 격리할 수 없어 띄우지 않았다 — 이 기기에서 sudo apt-get install -y bubblewrap 을 실행한 뒤 다시 불러라',
   'lane.code.combo_refused': '오퍼레이터가 이 스레드의 자격을 받지 않아 턴을 띄우지 않았다 — 스레드의 자격과 에이전트 설정을 확인한 뒤 다시 불러라',
   'lane.code.harness_version.join': '·',
   'lane.code.bad_model': '모델 이름이 비었거나 쓸 수 없는 글자가 있다 — [이 에이전트만 따로]에서 gateway 가 받는 모델 이름을 그대로 넣어라(예: ExampleOrg/example-model)',

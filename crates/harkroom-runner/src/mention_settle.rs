@@ -353,6 +353,13 @@ pub fn settle(
                     "API 키 하루 상한에 닿아 턴을 띄우지 않았다",
                     "상한은 한국 시각 자정에 풀린다 — 설정은 고칠 것이 없다",
                 )
+            } else if code == crate::fail_text::SANDBOX_MISSING_CODE {
+                // 키·주소 문제가 아니다 — 기기에 격리 도구를 깔아야 풀린다. 깔기 전에는 다시 불러도 같은 자리에서 막힌다.
+                (
+                    false,
+                    "이 기기에 bubblewrap(bwrap)이 없어 API 키 턴을 격리할 수 없어 띄우지 않았다",
+                    "이 기기에서 sudo apt-get install -y bubblewrap 을 실행한 뒤 다시 불러야 한다 — 키 설정은 고칠 것이 없다",
+                )
             } else if recallable {
                 (
                     true,

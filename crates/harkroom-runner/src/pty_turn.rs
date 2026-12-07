@@ -741,6 +741,9 @@ pub struct TurnResult {
     pub exit_code: i32,
     pub timed_out: bool,
     pub tail: String,
+    /// 프롬프트를 넣었다(넣는 장치가 없는 턴은 `true` — argv 로 받았다). `false` 면 하네스가 프롬프트 전에 끝났다 —
+    /// 그 꼬리에는 사람 글(에코)이 섞일 수 없어 실패 글에 출력 끝 몇 줄을 실을 수 있다(B2).
+    pub injected: bool,
 }
 
 /// 정본이 reject 하는 둘(실행 파일 부재·프롬프트 미전달)과 spawn 의 그 밖의 I/O 오류.
@@ -1001,6 +1004,7 @@ pub fn run_pty_turn<S: PtyTurnSink>(
                         exit_code: exit.node_exit_code(),
                         timed_out,
                         tail: decode_tail_text(&tail.snapshot()),
+                        injected: injector.as_ref().is_none_or(|(m, _)| m.injected()),
                     });
                 }
             }
@@ -1021,6 +1025,7 @@ pub fn run_pty_turn<S: PtyTurnSink>(
                 exit_code: exit.node_exit_code(),
                 timed_out,
                 tail: decode_tail_text(&tail.snapshot()),
+                injected: injector.as_ref().is_none_or(|(m, _)| m.injected()),
             });
         }
         if !timed_out && timeout_at.is_some_and(|d| now >= d) {

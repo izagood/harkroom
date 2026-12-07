@@ -1277,6 +1277,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             home: self.home.clone(),
             turn_pi_home: turn_pi_home.clone(),
             omp_thread_ready: omp_thread.is_some(),
+            sandbox_missing: crate::lane_sandbox::lane_sandbox_missing(self.harness),
         });
         self.prompt_file = Some(file.clone());
         self.cur = Some(Current {

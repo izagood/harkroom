@@ -227,6 +227,7 @@ fn thread_model_rejection_notice_carries_masked_api_error_only() {
             exit_code: 1,
             timed_out: false,
             tail: "",
+            injected: true,
         },
         end: &end,
         canceled_by: None,

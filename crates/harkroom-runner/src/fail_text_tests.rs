@@ -145,3 +145,16 @@ fn account_trail_appends_kinds_and_gate_hint() {
     let no_gate = with_account_trail("x", &trail[1..]);
     assert!(!no_gate.contains("설정 확인 화면에 선 계정은"));
 }
+
+/// B1 — 격리 도구가 없는 실패는 키·주소가 아니라 기기 설치를 말한다. 코드는 허용 목록 안이라 `unknown` 으로 접히지 않는다.
+#[test]
+fn sandbox_missing_notice_points_to_install_not_settings() {
+    let n = provider_lane_notice("sandbox_missing");
+    assert!(n.contains("bubblewrap") && n.contains("sudo apt-get install -y bubblewrap"));
+    assert!(!n.contains("API 주소"));
+    assert!(!provider_lane_recallable("sandbox_missing"));
+    assert_eq!(
+        crate::provider_lane::ProviderLaneError::new("sandbox_missing").code(),
+        "sandbox_missing"
+    );
+}

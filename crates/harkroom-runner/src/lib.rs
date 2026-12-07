@@ -60,6 +60,7 @@ pub mod interactive_life;
 pub mod interactive_open;
 pub mod interactive_turn;
 pub mod lane_guard;
+pub mod lane_sandbox;
 pub mod lane_version;
 pub mod link;
 pub mod local_clock;

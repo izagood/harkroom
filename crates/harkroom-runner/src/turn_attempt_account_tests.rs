@@ -219,6 +219,7 @@ impl AttemptParts for Parts {
             exit_code: 1,
             timed_out: false,
             tail: String::new(),
+            injected: true,
         })
     }
     fn outcome(
