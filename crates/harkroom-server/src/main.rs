@@ -3791,11 +3791,10 @@ async fn main() {
             ),
         }
     }
-    // CL-2′ — 글의 칸 표지(224)는 글 쓰기 풀에 칸 권한이 있을 때만 찍는다. 스위치(`HARKROOM_CHAT_LANE`)가 꺼져 있으면 권한이 있어도 안 찍는다.
+    // CL-9 N1 — 글의 칸(224)은 INSERT 에 언제나 실린다. 글 쓰기 풀에 그 칸의 INSERT 권한이 없으면 글 쓰기가 실패하므로 크게 적고
+    // 지표(`harkroom_chat_lane_blocked`)를 세운다 — `HARKROOM_REQUIRE_GRANTS=1` 이면 기동 거절.
     if let Some(w) = &post_write {
         use harkroom_server::core::chat_lane;
-        // 스위치를 켰는데 권한이 없으면 크게 적고 지표(`harkroom_chat_lane_blocked`)를 세운다 — `HARKROOM_REQUIRE_GRANTS=1` 이면 기동 거절.
-        let mode = chat_lane::mode();
         let missing = match write::missing_in(w, chat_lane::LANE_WRITE_PRIVILEGES, &[]).await {
             Ok(m) => Some(m),
             Err(e) => {
@@ -3806,10 +3805,7 @@ async fn main() {
                 None
             }
         };
-        if missing.as_deref().is_some_and(<[String]>::is_empty) {
-            chat_lane::enable_write();
-        }
-        let (blocked, line) = chat_lane::boot_report(mode, missing.as_deref());
+        let (blocked, line) = chat_lane::boot_report(missing.as_deref());
         chat_lane::set_blocked(blocked);
         if let Some(line) = line {
             eprintln!("{line}");
@@ -3817,14 +3813,6 @@ async fn main() {
         if let (true, Some(m)) = (blocked, &missing) {
             refuse_missing_grants(m);
         }
-    } else if harkroom_server::core::chat_lane::mode().stamps() {
-        // 글 쓰기 풀이 없으면 Rust 가 글을 쓰지 않으니 찍을 곳도 없다 — 스위치만 켠 판을 알린다.
-        use harkroom_server::core::chat_lane;
-        eprintln!(
-            "front: chat lane BLOCKED — {} is set to stamp but there is no write pool (DATABASE_WRITE_URL)",
-            chat_lane::SWITCH_ENV
-        );
-        chat_lane::set_blocked(true);
     }
     // P1 — `agent.call` 의 보고처는 위임 행에 보고처 칸(231)이 있을 때만 적는다. 없으면 자동 결정은 건너뛰고 `reportTo` 를 준 부름만 거절된다.
     if let (true, Some(w)) = (mcp_delegate_ok, &post_write) {

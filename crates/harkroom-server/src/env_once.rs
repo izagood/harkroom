@@ -19,7 +19,7 @@ macro_rules! env_once {
 }
 
 env_once! {
-    /// 글의 칸 표지 스위치(`chat_lane::mode`) — `shadow`·`on` 일 때 찍는다(기록만). 없으면 꺼짐.
+    /// 칸 가르기 스위치(`chat_lane::mode`) — `on` 이면 작업 로그 칸 글을 사람 알림·답글 수·안 읽음에서 뺀다. 칸 찍기와는 무관. 없으면 꺼짐.
     CHAT_LANE = "HARKROOM_CHAT_LANE";
     /// 자기 조각 수 상한(`mcp::delegate_gate::piece_cap`).
     SELF_PIECE_CAP = "HARKROOM_SELF_PIECE_CAP";

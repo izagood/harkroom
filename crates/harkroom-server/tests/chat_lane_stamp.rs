@@ -1,7 +1,7 @@
-//! CL-4b — 칸 물려받기 고침을 실제 Postgres 로 본다(`chat_lane::stamp_post`).
-//! 위임 결과(작업 로그 칸 보고)·예약 줄로 깬 턴에서 사람에게 하는 말은 `human`, 같은 턴의 다른 글은 물려받은 `work`.
-//! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
-use harkroom_server::core::chat_lane;
+//! CL-9 N1 — 칸 판정 한 길을 실제 Postgres 로 본다(`chat_lane::lane_at_insert`).
+//! 사람 부름·사람이 깨운 턴(사람 글·사람이 답한 카드)은 채팅, 열린 위임 담당의 그 밖 글은 로그, 창구(담당 아님)는 채팅,
+//! 재료를 못 읽으면 채팅이고 tx 는 그대로 쓸 수 있다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
+use harkroom_server::core::chat_lane::{self, Lane, Post};
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 
@@ -35,69 +35,67 @@ async fn say(
     .unwrap()
 }
 
-fn obj(v: Value) -> Map<String, Value> {
-    match v {
+/// 에이전트 글의 칸과 원점을 정한다(같은 tx, 커밋하지 않음).
+async fn lane(
+    db: &PgPool,
+    root: &str,
+    author: &str,
+    kind: &str,
+    meta: Value,
+    mentioned: &[String],
+    cause: Option<&str>,
+) -> (Lane, Option<Value>) {
+    let meta: Map<String, Value> = match meta {
         Value::Object(m) => m,
         _ => Map::new(),
-    }
-}
-
-struct Post<'a> {
-    author: &'a str,
-    kind: &'a str,
-    meta: Value,
-    mentioned: Vec<String>,
-    cause: &'a str,
-}
-
-/// 글을 넣고 같은 tx 에서 찍은 뒤 칸을 돌려준다.
-async fn stamped(db: &PgPool, ch: &str, root: &str, p: Post<'_>) -> Option<String> {
-    let id = say(db, ch, Some(root), p.author, p.kind, p.meta.clone()).await;
+    };
     let mut tx = db.begin().await.unwrap();
-    chat_lane::stamp_post(
+    let out = chat_lane::lane_at_insert(
         &mut tx,
-        &id,
-        p.kind,
-        &obj(p.meta),
-        false,
-        p.author,
-        Some(root),
-        &p.mentioned,
-        Some(p.cause),
+        Post {
+            kind,
+            meta: &meta,
+            author_human: false,
+            author,
+            root: Some(root),
+            mentioned,
+            cause,
+        },
     )
     .await
     .unwrap();
-    tx.commit().await.unwrap();
-    sqlx::query_scalar("select lane from message where id = $1::uuid")
-        .bind(&id)
-        .fetch_one(db)
-        .await
-        .unwrap()
+    tx.rollback().await.unwrap();
+    out
 }
 
 #[tokio::test]
-async fn post_addressing_a_human_is_human_whatever_woke_the_turn() {
+async fn lane_is_decided_at_insert_by_the_four_rules() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
     };
-    // 스위치는 프로세스에서 처음 읽을 때 정해진다 — 이 파일의 시험은 하나뿐이다.
-    unsafe { std::env::set_var("HARKROOM_CHAT_LANE", "on") };
-    chat_lane::enable_write();
-    assert!(chat_lane::active());
-
     let db = PgPool::connect(&url).await.unwrap();
-    let person = one(&db, "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text", "cls_person").await;
-    let lead = one(&db, "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text", "cls_lead").await;
-    let worker = one(&db, "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text", "cls_worker").await;
+    let person = one(&db, "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text", "cln_person").await;
+    let lead = one(
+        &db,
+        "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text",
+        "cln_lead",
+    )
+    .await;
+    let worker = one(
+        &db,
+        "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text",
+        "cln_worker",
+    )
+    .await;
     let ch = one(
         &db,
         "insert into channel(name, kind) values ($1, 'standard') returning id::text",
-        "chat-lane-stamp",
+        "chat-lane-n1",
     )
     .await;
 
-    // 사람 「켜」 → 관리자가 담당에게 위임(열린 위임) → 담당의 결과 보고(work, 원점 = 사람 글).
+    // 사람 요청 → 관리자가 담당에게 위임(열린 위임).
     let root = say(&db, &ch, None, &person, "user", json!({})).await;
     let deleg = say(
         &db,
@@ -105,14 +103,9 @@ async fn post_addressing_a_human_is_human_whatever_woke_the_turn() {
         Some(&root),
         &lead,
         "user",
-        json!({"kind": "delegation", "laneOrigin": {"lane": "human", "messageId": root}}),
+        json!({"kind": "delegation", "laneOrigin": {"messageId": root}}),
     )
     .await;
-    sqlx::query("update message set lane = 'work' where id = $1::uuid")
-        .bind(&deleg)
-        .execute(&db)
-        .await
-        .unwrap();
     let d: String = sqlx::query_scalar(
         "insert into team_delegation (message_id, lead_account_id, channel_id, thread_root_id, deadline_at, kind) \
          values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, now() + interval '1 hour', 'delegate') returning id::text",
@@ -130,103 +123,152 @@ async fn post_addressing_a_human_is_human_whatever_woke_the_turn() {
         .execute(&db)
         .await
         .unwrap();
+    let origin = Some(json!({"messageId": root}));
+    let none: &[String] = &[];
 
-    // 담당의 끝 보고 — 위임자에게 가는 말이라 work(열린 담당).
-    let worker_report = Post {
-        author: &worker,
-        kind: "user",
-        meta: json!({"kind": "report"}),
-        mentioned: vec![],
-        cause: &deleg,
-    };
-    assert_eq!(
-        stamped(&db, &ch, &root, worker_report).await.as_deref(),
-        Some("work")
-    );
-    let report: String = sqlx::query_scalar(
-        "select id::text from message where thread_root_id = $1::uuid and author_id = $2::uuid order by created_at desc limit 1",
+    // 담당의 보고(위임 글이 깬 턴) → 로그. 원점은 위임 글이 실어 온 사람 글.
+    let r = lane(
+        &db,
+        &root,
+        &worker,
+        "user",
+        json!({"kind": "report"}),
+        none,
+        Some(&deleg),
     )
-    .bind(&root)
-    .bind(&worker)
-    .fetch_one(&db)
-    .await
-    .unwrap();
-
-    // 담당 보고(work)로 깬 관리자 턴.
-    let cases = [
-        // @사람 글 → human.
-        ("user", json!({}), vec![person.clone()], "human"),
-        // 같은 턴의 @ 없는 글 → 물려받은 work.
-        ("user", json!({}), vec![], "work"),
-        // 에이전트만 부른 글 → work.
-        ("user", json!({}), vec![worker.clone()], "work"),
-        // 사람 요청 사슬의 끝 보고(관리자) → human.
-        ("user", json!({"kind": "report"}), vec![], "human"),
-        ("user", json!({"objective": "done"}), vec![], "human"),
-        // 기다림 선언은 끝 보고가 아니다 → work.
-        ("user", json!({"objective": "waiting"}), vec![], "work"),
-        // 진행 줄은 사람을 불러도 work.
-        ("progress", json!({}), vec![person.clone()], "work"),
-    ];
-    for (kind, meta, mentioned, want) in cases {
-        let got = stamped(
-            &db,
-            &ch,
-            &root,
-            Post {
-                author: &lead,
-                kind,
-                meta: meta.clone(),
-                mentioned: mentioned.clone(),
-                cause: &report,
-            },
-        )
-        .await;
-        assert_eq!(got.as_deref(), Some(want), "{kind} {meta} {mentioned:?}");
-    }
-
-    // 예약 줄로 깬 턴 — 줄을 건 턴의 칸(work)을 잇지만 @사람 글은 human.
+    .await;
+    assert_eq!(r, (Lane::Work, origin.clone()));
+    // 담당이 사람을 부르면 → 채팅. 에이전트만 부르면 → 로그.
+    let at = [person.clone()];
+    let r = lane(&db, &root, &worker, "user", json!({}), &at, Some(&deleg)).await;
+    assert_eq!(r.0, Lane::Human);
+    let at = [lead.clone()];
+    let r = lane(&db, &root, &worker, "user", json!({}), &at, Some(&deleg)).await;
+    assert_eq!(r.0, Lane::Work);
+    // 담당이어도 사람 글이 직접 깨운 턴 → 채팅(원점은 그 사람 글).
+    let r = lane(&db, &root, &worker, "user", json!({}), none, Some(&root)).await;
+    assert_eq!(r, (Lane::Human, origin.clone()));
+    // 사람이 답한 카드가 깬 턴 → 채팅. 에이전트가 답한 카드는 아니다.
+    let card = |by: &str| json!({"kind": "ask", "ask": {"options": [], "to": {"kind": "human"}, "answeredBy": by}});
+    let answered = say(&db, &ch, Some(&root), &worker, "user", card(&person)).await;
+    let by_agent = say(&db, &ch, Some(&root), &worker, "user", card(&lead)).await;
+    let r = lane(
+        &db,
+        &root,
+        &worker,
+        "user",
+        json!({}),
+        none,
+        Some(&answered),
+    )
+    .await;
+    assert_eq!(r.0, Lane::Human);
+    let r = lane(
+        &db,
+        &root,
+        &worker,
+        "user",
+        json!({}),
+        none,
+        Some(&by_agent),
+    )
+    .await;
+    assert_eq!(r.0, Lane::Work);
+    // 예약 줄이 깬 담당의 턴 → 로그(사슬을 따라가지 않는다), 원점은 줄이 실어 온 것.
     let wake = say(
         &db,
         &ch,
         Some(&root),
         &worker,
         "wake",
-        json!({"laneOrigin": {"lane": "work", "messageId": root}}),
+        json!({"laneOrigin": {"messageId": root}}),
     )
     .await;
-    let at_person = Post {
-        author: &worker,
-        kind: "user",
-        meta: json!({}),
-        mentioned: vec![person.clone()],
-        cause: &wake,
-    };
-    assert_eq!(
-        stamped(&db, &ch, &root, at_person).await.as_deref(),
-        Some("human")
-    );
-    let plain = Post {
-        author: &worker,
-        kind: "user",
-        meta: json!({}),
-        mentioned: vec![],
-        cause: &wake,
-    };
-    assert_eq!(
-        stamped(&db, &ch, &root, plain).await.as_deref(),
-        Some("work")
-    );
-    // 열린 담당의 끝 보고는 예약으로 깬 턴에서도 work.
-    let wreport = Post {
-        author: &worker,
-        kind: "user",
-        meta: json!({"kind": "report"}),
-        mentioned: vec![],
-        cause: &wake,
-    };
-    assert_eq!(
-        stamped(&db, &ch, &root, wreport).await.as_deref(),
-        Some("work")
+    let r = lane(&db, &root, &worker, "user", json!({}), none, Some(&wake)).await;
+    assert_eq!(r, (Lane::Work, origin.clone()));
+
+    // 관리자(창구) — 담당 보고가 깬 턴의 보통 글·보고 → 채팅. 진행 줄·위임 글·에이전트 카드·알림 줄은 로그.
+    let report = say(
+        &db,
+        &ch,
+        Some(&root),
+        &worker,
+        "user",
+        json!({"kind": "report"}),
+    )
+    .await;
+    for (kind, meta, want) in [
+        ("user", json!({}), Lane::Human),
+        ("user", json!({"kind": "report"}), Lane::Human),
+        ("user", json!({"objective": "waiting"}), Lane::Human),
+        ("progress", json!({}), Lane::Work),
+        ("user", json!({"kind": "delegation"}), Lane::Work),
+        (
+            "user",
+            json!({"kind": "ask", "ask": {"to": {"kind": "agent"}}}),
+            Lane::Work,
+        ),
+        (
+            "user",
+            json!({"kind": "askBundle", "askBundle": {"items": []}}),
+            Lane::Human,
+        ),
+        ("user", json!({"kind": "failure"}), Lane::Human),
+        ("system", json!({"merge": {"result": "merged"}}), Lane::Work),
+        ("system", json!({"skillSlug": "x"}), Lane::Human),
+    ] {
+        let r = lane(&db, &root, &lead, kind, meta.clone(), none, Some(&report)).await;
+        assert_eq!(r.0, want, "{kind} {meta}");
+    }
+    // 원인 없는 글 — 창구면 채팅, 담당이면 로그. 원점 없음.
+    let r = lane(&db, &root, &lead, "user", json!({}), none, None).await;
+    assert_eq!(r, (Lane::Human, None));
+    let r = lane(&db, &root, &worker, "user", json!({}), none, None).await;
+    assert_eq!(r, (Lane::Work, None));
+
+    // 위임이 닫히면 그 담당도 창구다 → 채팅.
+    sqlx::query("update team_delegation_item set outcome = 'done', closed_at = now() where delegation_id = $1::uuid")
+        .bind(&d)
+        .execute(&db)
+        .await
+        .unwrap();
+    let r = lane(&db, &root, &worker, "user", json!({}), none, Some(&deleg)).await;
+    assert_eq!(r.0, Lane::Human);
+
+    // 규칙 4 — 재료를 못 읽으면 채팅이고, tx 는 그대로 쓸 수 있다(세이브포인트로 되돌림).
+    let mut tx = db.begin().await.unwrap();
+    // 임시 표가 같은 이름의 표를 가린다(pg_temp 가 먼저) — 열린 담당 읽기가 칸 없음 오류로 실패한다.
+    sqlx::query("create temp table team_delegation_item (x int) on commit drop")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let meta = Map::new();
+    let out = chat_lane::lane_at_insert(
+        &mut tx,
+        Post {
+            kind: "user",
+            meta: &meta,
+            author_human: false,
+            author: &worker,
+            root: Some(&root),
+            mentioned: none,
+            cause: Some(&deleg),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, (Lane::Human, None));
+    let n: i64 = sqlx::query_scalar("select count(*) from message where id = $1::uuid")
+        .bind(&root)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    tx.rollback().await.unwrap();
+    let mut m = String::new();
+    chat_lane::render(&mut m);
+    assert!(
+        !m.contains("\nharkroom_chat_lane_fallbacks_total 0\n"),
+        "{m}"
     );
 }
