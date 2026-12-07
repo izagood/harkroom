@@ -188,6 +188,8 @@ pub struct Issued {
     pub expires_at: String,
     pub waited_sec: i64,
     pub reissue: Option<Reissue>,
+    /// X3a — 발급 tx 에서 고른 자격(발급 때 고르기가 꺼져 있으면 None). 커밋 뒤 `cred_failover::after_commit` 에 넘긴다.
+    pub pick: Option<Box<super::cred_failover::LeasePick>>,
 }
 
 impl std::fmt::Debug for Issued {
@@ -200,6 +202,7 @@ impl std::fmt::Debug for Issued {
             .field("expires_at", &self.expires_at)
             .field("waited_sec", &self.waited_sec)
             .field("reissue", &self.reissue)
+            .field("pick", &self.pick)
             .finish()
     }
 }
@@ -366,6 +369,25 @@ pub async fn issue(
         .bind(reissue.as_ref().map(|r| r.old_lease_id.as_str()))
         .fetch_one(&mut *tx)
         .await?;
+    // X3a(D10) — 이 턴의 자격 줄을 여기서 한 번 고르고 같은 tx 에서 임대에 적는다. 고르기가 실패해도 임대는 나간다(저장점).
+    let pick = if super::cred_failover::lease_pick_enabled() {
+        Some(Box::new(
+            super::cred_failover::pick_for_lease(
+                &mut tx,
+                pool,
+                &super::cred_failover::Turn {
+                    lease_id: &lease_id,
+                    agent_id,
+                    operator_id,
+                    channel_id: &channel_id,
+                    thread_root_id: &thread_root_id,
+                },
+            )
+            .await?,
+        ))
+    } else {
+        None
+    };
     tx.commit().await?;
     // TS `auditAutomationMandateCreated` — 새로 만든 위임장만, 커밋 뒤에, 실패는 삼킨다(임대는 이미 나갔다).
     if let Some(m) = automation_mandate.filter(|m| m.created) {
@@ -400,6 +422,7 @@ pub async fn issue(
         expires_at: expires_iso,
         waited_sec: round_div(now_ms - inbox_ms, 1000).max(0),
         reissue,
+        pick,
     }))
 }
 
@@ -601,6 +624,7 @@ mod tests {
             expires_at: "e".into(),
             waited_sec: 0,
             reissue: None,
+            pick: None,
         };
         let d = format!("{:?}", Issue::Ok(i));
         assert!(!d.contains("SECRET-TOKEN") && d.contains("<redacted>"));

@@ -155,6 +155,8 @@ pub enum Source {
     Default,
     /// 한 번도 설정하지 않은 에이전트 — 로컬 줄.
     Unset,
+    /// X3a — 임대 발급 때 고른 줄(임대 값을 읽기만 한다).
+    Lease,
 }
 
 /// [`RESOLVE_SQL`] 한 줄.
@@ -399,6 +401,7 @@ fn source_of(s: Option<&str>) -> Option<Source> {
         "pin" => Some(Source::Pin),
         "default" => Some(Source::Default),
         "unset" => Some(Source::Unset),
+        "lease" => Some(Source::Lease),
         _ => None,
     }
 }
@@ -410,13 +413,63 @@ pub async fn resolve(
     thread_root_id: Option<&str>,
     operator_id: &str,
 ) -> sqlx::Result<Row> {
-    use sqlx::Row as _;
+    let mut c = pool.acquire().await?;
+    resolve_on(&mut c, agent_id, thread_root_id, operator_id).await
+}
+
+/// [`resolve`] 를 주어진 연결(트랜잭션)에서 읽는다.
+pub async fn resolve_on(
+    conn: &mut sqlx::PgConnection,
+    agent_id: &str,
+    thread_root_id: Option<&str>,
+    operator_id: &str,
+) -> sqlx::Result<Row> {
     let r = sqlx::query(RESOLVE_SQL)
         .bind(agent_id)
         .bind(thread_root_id)
         .bind(operator_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *conn)
         .await?;
+    row_of(&r)
+}
+
+/// X3a — 임대에 적힌 자격 줄(`$4`) 하나를 [`RESOLVE_SQL`] 과 같은 판정 재료로 읽는다(고르지 않는다 — 읽기만).
+/// 허용 목록·기기 주인·하네스·채널은 지금 값으로 다시 본다(발급 뒤 목록에서 빠졌거나 기기가 폐기됐으면 막힌다).
+pub async fn resolve_id_on(
+    conn: &mut sqlx::PgConnection,
+    agent_id: &str,
+    thread_root_id: &str,
+    operator_id: &str,
+    credential_id: &str,
+) -> sqlx::Result<Row> {
+    let r = sqlx::query(resolve_id_sql())
+        .bind(agent_id)
+        .bind(thread_root_id)
+        .bind(operator_id)
+        .bind(credential_id)
+        .fetch_one(&mut *conn)
+        .await?;
+    row_of(&r)
+}
+
+/// [`RESOLVE_SQL`] 의 `pick` 을 임대 값 하나(`$4`, 출처 `lease`)로 바꾼 문장 — 판정 칸은 글자 그대로 같다.
+pub fn resolve_id_sql() -> &'static str {
+    static S: OnceLock<String> = OnceLock::new();
+    S.get_or_init(|| {
+        let start = RESOLVE_SQL.find("), pick as (").expect("RESOLVE_SQL pick");
+        let tail = RESOLVE_SQL
+            .find("select k.src")
+            .expect("RESOLVE_SQL select");
+        format!(
+            "{}), pick as (select $4::uuid as credential_id, 'lease' as src) {}",
+            &RESOLVE_SQL[..start],
+            &RESOLVE_SQL[tail..]
+        )
+    })
+}
+
+fn row_of(r: &sqlx::postgres::PgRow) -> sqlx::Result<Row> {
+    use sqlx::Row as _;
     let src: Option<String> = r.try_get(0)?;
     Ok(Row {
         source: source_of(src.as_deref()),
@@ -446,11 +499,23 @@ pub async fn pin(
     agent_id: &str,
     credential_id: &str,
 ) -> sqlx::Result<bool> {
+    let mut c = pool.acquire().await?;
+    pin_on(&mut c, when, thread_root_id, agent_id, credential_id).await
+}
+
+/// [`pin`] 을 주어진 연결(트랜잭션)에서.
+pub async fn pin_on(
+    conn: &mut sqlx::PgConnection,
+    when: PinWhen,
+    thread_root_id: &str,
+    agent_id: &str,
+    credential_id: &str,
+) -> sqlx::Result<bool> {
     let n = sqlx::query(when.sql())
         .bind(thread_root_id)
         .bind(agent_id)
         .bind(credential_id)
-        .execute(pool)
+        .execute(&mut *conn)
         .await?
         .rows_affected();
     Ok(n == 1)
@@ -469,7 +534,19 @@ pub async fn resolve_and_judge(
     thread_root_id: Option<&str>,
     lease_channel: Option<&str>,
 ) -> sqlx::Result<Judged> {
-    let row = resolve(pool, agent_id, thread_root_id, operator_id).await?;
+    let mut c = pool.acquire().await?;
+    resolve_and_judge_on(&mut c, agent_id, operator_id, thread_root_id, lease_channel).await
+}
+
+/// [`resolve_and_judge`] 를 주어진 연결(트랜잭션)에서.
+pub async fn resolve_and_judge_on(
+    conn: &mut sqlx::PgConnection,
+    agent_id: &str,
+    operator_id: &str,
+    thread_root_id: Option<&str>,
+    lease_channel: Option<&str>,
+) -> sqlx::Result<Judged> {
+    let row = resolve_on(conn, agent_id, thread_root_id, operator_id).await?;
     Ok(Judged {
         source: row.source,
         verdict: judge(&row, operator_id, lease_channel),
@@ -489,8 +566,29 @@ pub async fn choose(
     lease_channel: Option<&str>,
     when: PinWhen,
 ) -> sqlx::Result<Result<Chosen, Denial>> {
+    let mut c = pool.acquire().await?;
+    choose_on(
+        &mut c,
+        agent_id,
+        operator_id,
+        thread_root_id,
+        lease_channel,
+        when,
+    )
+    .await
+}
+
+/// [`choose`] 를 주어진 연결(트랜잭션)에서 — 임대 발급 tx 가 고르고 고정하고 임대에 적는 것을 한 번에 한다(X3a).
+pub async fn choose_on(
+    conn: &mut sqlx::PgConnection,
+    agent_id: &str,
+    operator_id: &str,
+    thread_root_id: Option<&str>,
+    lease_channel: Option<&str>,
+    when: PinWhen,
+) -> sqlx::Result<Result<Chosen, Denial>> {
     let first =
-        resolve_and_judge(pool, agent_id, operator_id, thread_root_id, lease_channel).await?;
+        resolve_and_judge_on(conn, agent_id, operator_id, thread_root_id, lease_channel).await?;
     let (Some(root), Ok(chosen)) = (thread_root_id, &first.verdict) else {
         return Ok(first.verdict);
     };
@@ -500,13 +598,13 @@ pub async fn choose(
     let Some(id) = chosen.id() else {
         return Ok(first.verdict);
     };
-    if pin(pool, when, root, agent_id, id).await? {
+    if pin_on(conn, when, root, agent_id, id).await? {
         return Ok(first.verdict);
     }
     // 못 넣었다 — 다른 턴이 먼저 고정했거나, 그 스레드가 없거나, 기동 답의 고정 조건을 못 지났다.
     // 다시 읽은 것이 답이다(고정 줄이 있으면 그 줄).
     Ok(
-        resolve_and_judge(pool, agent_id, operator_id, thread_root_id, lease_channel)
+        resolve_and_judge_on(conn, agent_id, operator_id, thread_root_id, lease_channel)
             .await?
             .verdict,
     )
@@ -1031,6 +1129,13 @@ mod tests {
                 .contains("cm.channel_id = m.channel_id and cm.account_id = $2::uuid")
         );
         assert_eq!(PinWhen::Lease.sql(), PIN_SQL);
+        // X3a — 임대 값 읽기 문장은 고르는 칸만 바꾸고 판정 칸은 글자 그대로다(고정 줄·기본 줄을 보지 않는다).
+        let id_sql = resolve_id_sql();
+        assert!(id_sql.contains("pick as (select $4::uuid as credential_id, 'lease' as src)"));
+        assert!(!id_sql.contains("from pin"));
+        let tail = &RESOLVE_SQL[RESOLVE_SQL.find("select k.src").unwrap()..];
+        assert!(id_sql.ends_with(tail));
+        assert_eq!(source_of(Some("lease")), Some(Source::Lease));
         assert_eq!(PinWhen::RootMember.sql(), PIN_ROOT_MEMBER_SQL);
         assert!(
             AGENT_EXEC_CREDENTIAL_PRIVILEGES

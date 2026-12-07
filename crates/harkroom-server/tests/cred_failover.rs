@@ -597,7 +597,7 @@ async fn a_quota_report_marks_only_the_row_its_lease_was_given_body() {
     }
 }
 
-/// 임대 발급 때 자격 적기(`cf::note_lease`) — 턴 답을 묻지 않는 풀 방식 턴의 임대에도 받은 줄과 넘김 줄이 남는다.
+/// 임대 발급 tx 에서 자격 적기(X3a `cf::pick_for_lease`) — 턴 답을 묻지 않는 풀 방식 턴의 임대에도 받은 줄과 넘김 줄이 남는다.
 #[test]
 fn a_pool_turn_gets_its_row_and_line_at_lease_time() {
     rt().block_on(a_pool_turn_gets_its_row_and_line_at_lease_time_body());
@@ -668,9 +668,18 @@ async fn a_pool_turn_gets_its_row_and_line_at_lease_time_body() {
     assert_eq!(startup(&st, &bot, &op, &r1).await, "pool:ln-alpha");
     let l1 = lease(&pool, "ln-tok-1", &bot, &op, &owner, &ch, &r1).await;
     assert_eq!(lease_credential(&pool, &l1).await, None);
-    let noted = cf::note_lease(&pool, &bot, &op, &l1, &ch, &r1)
-        .await
-        .unwrap();
+    let noted = cf::pick_and_settle(
+        &pool,
+        &cf::Turn {
+            lease_id: &l1,
+            agent_id: &bot,
+            operator_id: &op,
+            channel_id: &ch,
+            thread_root_id: &r1,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(noted.as_deref(), Some(a.as_str()));
     assert_eq!(
         lease_credential(&pool, &l1).await.as_deref(),
@@ -695,18 +704,36 @@ async fn a_pool_turn_gets_its_row_and_line_at_lease_time_body() {
     assert_eq!(startup(&st, &bot, &op, &r1).await, "pool:ln-beta");
     assert_eq!(failover_lines(&pool, &r1).await, 0);
     let l2 = lease(&pool, "ln-tok-2", &bot, &op, &owner, &ch, &r1).await;
-    let noted = cf::note_lease(&pool, &bot, &op, &l2, &ch, &r1)
-        .await
-        .unwrap();
+    let noted = cf::pick_and_settle(
+        &pool,
+        &cf::Turn {
+            lease_id: &l2,
+            agent_id: &bot,
+            operator_id: &op,
+            channel_id: &ch,
+            thread_root_id: &r1,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(noted.as_deref(), Some(b.as_str()));
     assert_eq!(
         lease_credential(&pool, &l2).await.as_deref(),
         Some(b.as_str())
     );
     assert_eq!(failover_lines(&pool, &r1).await, 1);
-    cf::note_lease(&pool, &bot, &op, &l2, &ch, &r1)
-        .await
-        .unwrap();
+    cf::pick_and_settle(
+        &pool,
+        &cf::Turn {
+            lease_id: &l2,
+            agent_id: &bot,
+            operator_id: &op,
+            channel_id: &ch,
+            thread_root_id: &r1,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(failover_lines(&pool, &r1).await, 1);
     // 앞 턴의 임대는 그대로다.
     assert_eq!(

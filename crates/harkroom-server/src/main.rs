@@ -1266,6 +1266,7 @@ async fn main() {
                             // 자격 고르기(`agent.call` 의 credentialId)·자격 목록(modelOptions)·사람 길이 이 풀로 판정한다.
                             xc::enable(w.clone());
                             enable_cred_failover(w).await;
+                            enable_lease_pick(w).await;
                             enable_run_resolve(w).await;
                         }
                         Some(st.with_credential(credential))
@@ -6460,10 +6461,6 @@ async fn enable_cred_failover(pool: &sqlx::PgPool) {
                 if mode == cf::Mode::On { "on" } else { "shadow" }
             );
             cf::enable(mode);
-            // 풀·로컬 방식 턴은 턴 답을 묻지 않는다 — 임대 발급 때 받은 줄과 넘김 줄을 남긴다(`on` 만).
-            if mode == cf::Mode::On {
-                cf::enable_lease_note(pool.clone());
-            }
             // 구독 한도 알림(`POST /agent/exec-combo/credential/limit`)은 임대에 적힌 자격 줄을 읽는다 — 그 권한이 없으면
             // 넘김은 그대로 두고 알림만 적지 않는다.
             match write::missing_in(pool, cf::LIMIT_REPORT_PRIVILEGES, &[]).await {
@@ -6476,6 +6473,20 @@ async fn enable_cred_failover(pool: &sqlx::PgPool) {
         }
         Ok(m) => eprintln!("front: credential failover off — missing privileges {m:?}"),
         Err(_) => eprintln!("front: credential failover off — privilege check failed"),
+    }
+}
+
+/// X3a(D10) — 임대 발급 때 자격을 한 번 골라 임대에 적는다. 자격 고르기가 켜졌고 임대 자격 칸을 읽고 적을 권한이 있을 때만.
+/// 넘김 스위치와 따로다 — 꺼져 있으면 발급은 그대로고 턴 답이 예전처럼 고른다.
+async fn enable_lease_pick(pool: &sqlx::PgPool) {
+    use harkroom_server::core::cred_failover as cf;
+    match write::missing_in(pool, cf::LEASE_PICK_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: lease credential pick on");
+            cf::enable_lease_pick();
+        }
+        Ok(m) => eprintln!("front: lease credential pick off — missing privileges {m:?}"),
+        Err(_) => eprintln!("front: lease credential pick off — privilege check failed"),
     }
 }
 

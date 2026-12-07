@@ -245,14 +245,18 @@ pub async fn issue(
                 v.as_ref().and_then(|v| v.get("harness")),
                 i.reissue.is_some(),
             );
-            // R2b — 넘김이 `on` 이면 이 임대에 턴이 쓸 풀·로컬 자격 줄을 적고, 넘긴 줄이면 스레드에 한 줄 남긴다(요청 밖).
-            super::cred_failover::turn_started(super::cred_failover::Turn {
+            // X3a — 발급 tx 가 고른 자격: 빈 칸이면 그 길을 세고, 넘겨서 고른 줄이면 스레드에 한 줄 남긴다(요청 밖).
+            let turn = super::cred_failover::Turn {
                 lease_id: &i.lease_id,
                 agent_id: &agent_id,
                 operator_id: &operator_id,
                 channel_id: &i.channel_id,
                 thread_root_id: &i.thread_root_id,
-            });
+            };
+            match i.pick.clone() {
+                Some(p) => super::cred_failover::after_commit(&turn, *p),
+                None => super::cred_failover::lease_pick_off(&agent_id, &i.lease_id),
+            }
             let mut lease = json!({
                 "id": i.lease_id, "token": i.token, "channelId": i.channel_id,
                 "threadRootId": i.thread_root_id, "expiresAt": i.expires_at,
