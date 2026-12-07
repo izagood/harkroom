@@ -175,6 +175,20 @@ describe('C안 — 읽기 전용 gate 창', () => {
     expect(screen.getByTestId('terminal-gate-reconnect').dataset.primary).toBeUndefined();
   });
 
+  it('[다시 연결] 뒤 다른 까닭(other-writer)으로 막히면 초록을 띄우지 않고 배너를 걷어 writer 줄이 까닭을 말한다', async () => {
+    await mount({ gate: true });
+    fireEvent.click(screen.getByTestId('terminal-gate-reconnect'));
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(RESYNC_SETTLE_MS); });
+    await flush();
+    await act(async () => {
+      FakeSocket.last!.deliver({ type: 'writer', writer: false, resize: false, reason: 'other-writer' });
+    });
+    expect(screen.queryByTestId('terminal-gate-banner')).toBeNull();
+    expect(screen.getByTestId('writer-note').textContent).toContain('다른 창이 입력 중이다');
+    expect(screen.getByTestId('writer-note').textContent).not.toContain('입력 가능');
+  });
+
   it('[다시 연결] 시간 초과: writer 프레임이 안 오면 10초 뒤 실패로 본다', async () => {
     await mount({ gate: true });
     fireEvent.click(screen.getByTestId('terminal-gate-reconnect'));

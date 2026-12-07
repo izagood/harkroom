@@ -286,7 +286,9 @@ export function TerminalPanel() {
         onWriter: (turn) => {
           if (reconnectWaitRef.current) {
             reconnectWaitRef.current = false;
-            settleReconnect(turn.writer || turn.reason !== 'runner-outdated');
+            // 초록은 정말 칠 수 있을 때만(designer #2965 1). caps 는 되살아났지만 다른 까닭(other-writer 등)으로
+            // 못 치면 배너를 걷고 원래 writer 줄이 까닭을 말하게 한다.
+            settleReconnect(turn.writer ? 'ok' : turn.reason === 'runner-outdated' ? 'failed' : 'idle');
           }
           writerRef.current = turn.writer;
           resizeRef.current = turn.resize;
@@ -401,10 +403,10 @@ export function TerminalPanel() {
   }
 
   /** 다시 붙은 뒤 첫 writer 프레임(또는 시간 초과)으로 [다시 연결]을 닫는다. */
-  function settleReconnect(opened: boolean): void {
+  function settleReconnect(outcome: 'ok' | 'failed' | 'idle'): void {
     for (const id of reconnectTimers.current) clearTimeout(id);
     reconnectTimers.current = [];
-    if (!opened) { setReconnect('failed'); return; }
+    if (outcome !== 'ok') { setReconnect(outcome); return; }
     setReconnect('ok');
     later(RECONNECT_OK_MS, () => setReconnect('idle'));
   }
@@ -677,7 +679,7 @@ export function TerminalPanel() {
         {dimmed && (
           <span
             data-testid="terminal-lock-chip"
-            className="pointer-events-none absolute bottom-2.5 right-2.5 rounded-full border border-danger bg-danger-surface px-2.5 py-0.5 text-meta font-semibold text-danger"
+            className="pointer-events-none absolute bottom-2.5 right-2.5 rounded-full border border-danger-border bg-danger-surface px-2.5 py-0.5 text-meta font-semibold text-danger"
           >
             {t('terminal.gate.lock')}
           </span>
@@ -709,7 +711,7 @@ export function GateBanner({ kind, handle, reconnect, canStop, onReconnect, onSt
   const pending = reconnect === 'pending';
   const tone = kind === 'ok'
     ? 'border-success bg-success-surface'
-    : kind === 'gate' ? 'border-danger bg-danger-surface' : 'border-warning bg-warning-surface';
+    : kind === 'gate' ? 'border-danger-border bg-danger-surface' : 'border-warning-border bg-warning-surface';
   const icon = kind === 'ok' ? 'bg-success' : kind === 'gate' ? 'bg-danger' : 'bg-warning';
   const title = kind === 'ok'
     ? t('terminal.gate.okTitle')

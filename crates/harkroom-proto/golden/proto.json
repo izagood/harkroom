@@ -51,7 +51,8 @@
    "terminalInput",
    "terminalResize",
    "serverLinkGet",
-   "serverLinkRetryNow"
+   "serverLinkRetryNow",
+   "relayResync"
   ],
   "eventNames": [
    "runnerExit",
