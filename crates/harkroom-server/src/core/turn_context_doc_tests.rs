@@ -130,3 +130,35 @@ fn parent_plan_is_capped() {
     assert!(body[0].starts_with("부모 목표:"));
     assert!(body[1].contains("g2"));
 }
+
+/// EC3 — 사람 글 원문·카드 물음·고른 답·덧붙인 답에 든 비밀 꼴은 가려서 싣는다(저장된 글은 그대로 — 옛 글도 덮인다).
+/// 값은 합성이고 실행 때 조각을 잇는다(gitleaks).
+#[test]
+fn secret_shapes_are_masked_in_every_human_field() {
+    let tok = ["gh", "p_", &"Q".repeat(36)].concat();
+    let key = ["sk", "-ant-", &"R".repeat(30)].concat();
+    let aws = ["AK", "IA", "ABCDEFGHIJKLMNOP"].concat();
+    let jwt = ["ey", "JAAAAAAAAA.", "BBBBBBBBBB.", "CCCCCCCCCC"].concat();
+    let post = serde_json::json!({"id": "00000000-0000-4000-8000-000000000001", "seq": 1, "kind": "user",
+        "authorId": "00000000-0000-4000-8000-0000000000bb", "createdAt": "2026-12-01T00:00:00.000Z",
+        "body": format!("이 토큰 써 {tok}")});
+    let card = serde_json::json!({"id": "00000000-0000-4000-8000-000000000002", "seq": 2, "kind": "user",
+        "authorId": "00000000-0000-4000-8000-0000000000aa", "body": format!("키 {key} 로 할까?"),
+        "meta": {"kind": "ask", "ask": {
+            "options": [{"id": "a", "label": format!("{aws} 쓰기")}],
+            "answeredWith": "a", "answeredBy": "00000000-0000-4000-8000-0000000000bb",
+            "answeredAt": "2026-12-01T01:00:00.000Z", "answeredText": format!("이걸로 {jwt}")}}});
+    let out = human_words_lines(&[post], &[card]).unwrap().join("\n");
+    for v in [&tok, &key, &aws, &jwt] {
+        assert!(!out.contains(v.as_str()), "{out}");
+    }
+    assert!(out.contains("이 토큰 써 [비밀 가림: GitHub 토큰]"), "{out}");
+    assert!(
+        out.contains("물음: 키 [비밀 가림: API 키] 로 할까?"),
+        "{out}"
+    );
+    assert!(
+        out.contains("답: [비밀 가림: AWS 키] 쓰기 — 이걸로 [비밀 가림: JWT]"),
+        "{out}"
+    );
+}

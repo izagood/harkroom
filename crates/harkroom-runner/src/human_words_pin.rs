@@ -64,6 +64,8 @@ fn hw_fold(text: &str) -> String {
     format!("{head}\n{cut}…(접음 — 원문 약 {raw}자는 머리줄 링크)")
 }
 
+use crate::secret_mask::mask_secret_shapes as mask;
+
 fn hw_str<'v>(v: &'v Value, key: &str) -> Option<&'v str> {
     v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
 }
@@ -89,7 +91,9 @@ fn human_entry(row: &Value) -> Option<(i64, String, String)> {
     }
     let id = hw_str(row, "id")?;
     let seq = row.get("seq").and_then(Value::as_i64)?;
-    let body = row.get("body").and_then(Value::as_str).unwrap_or("");
+    // EC3 — 실을 글(사람 글 원문·카드 물음·고른 답·덧붙인 답)은 비밀 꼴을 가린 뒤 싣는다. 저장된 글은 그대로라 옛 글도 덮인다.
+    let body = mask(row.get("body").and_then(Value::as_str).unwrap_or(""));
+    let body = body.as_ref();
     if let Some(ask) = answered_card(row) {
         let picked = hw_str(ask, "answeredWith").unwrap_or("");
         let label = ask
@@ -101,9 +105,9 @@ fn human_entry(row: &Value) -> Option<(i64, String, String)> {
             })
             .and_then(|o| hw_str(o, "label"))
             .unwrap_or(picked);
-        let mut answer = hw_one(label);
+        let mut answer = hw_one(&mask(label));
         if let Some(t) = hw_str(ask, "answeredText") {
-            answer.push_str(&format!(" — {}", hw_one(t)));
+            answer.push_str(&format!(" — {}", hw_one(&mask(t))));
         }
         let head = format!(
             "[seq {seq} · 카드 답 · 답한 이 {} · {} · harkroom://message/{id}]",

@@ -111,6 +111,7 @@ pub mod review_fork;
 pub mod runner_boot;
 pub mod runner_version;
 pub mod runner_wire;
+pub mod secret_mask;
 pub mod secret_scrub;
 pub mod session_store;
 pub mod silent_notice;
