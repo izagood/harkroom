@@ -56,7 +56,8 @@ fn overflow_folds_older_then_drops() {
     assert!(!text.contains("앞선 사람 말"), "{text}");
     assert!(text.contains("옛 사람 말 3개"), "{text}");
     assert_eq!(
-        text.matches("…(접음 — 원문 4000자는 머리줄 링크)").count(),
+        text.matches("…(접음 — 원문 약 4000자는 머리줄 링크)")
+            .count(),
         3,
         "{text}"
     );
@@ -157,4 +158,17 @@ fn fold_keeps_head_and_never_reopens_tags() {
     assert!(text.contains("가…(접음"), "{text}");
     // 짧은 본문은 그대로(줄바꿈 보존, 표시 없음).
     assert_eq!(hw_fold("[h]\n짧은\n글"), "[h]\n짧은\n글");
+}
+
+#[test]
+fn fold_mark_counts_unescaped_length() {
+    // 원문 500자 중 `<`·`&` 가 50개씩 — 이스케이프 뒤 길이(850)가 아니라 원문 길이(약 500)를 적는다.
+    let body = format!("{}{}{}", "가".repeat(400), "<".repeat(50), "&".repeat(50));
+    let rows: Vec<Value> = (1..=20).map(|i| human(i, &body)).collect();
+    let text = human_words_lines(&rows, &[]).unwrap().join("\n");
+    assert!(
+        text.contains("…(접음 — 원문 약 500자는 머리줄 링크)"),
+        "{text}"
+    );
+    assert!(!text.contains("원문 약 850자"), "{text}");
 }

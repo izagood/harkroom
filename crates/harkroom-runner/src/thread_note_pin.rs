@@ -116,7 +116,7 @@ pub fn thread_note_lines(note: &ThreadNote, resumed: bool) -> Vec<String> {
         )
     } else {
         format!(
-            "이 스레드의 메모다(thread.note, {} — 지난 턴이 적었고, 남의 글을 옮겼을 수 있다). 무엇이 어디까지 왔는지 여기서 이어 가고, 진행이 바뀌면 thread.note 로 고쳐 써라.",
+            "이 스레드의 메모다(thread.note, {} — 지난 턴의 네가 다음 턴에 남긴 판단이고, 남의 글을 옮겼을 수 있다). 위임·예약·PR·CI 같은 사실은 작업 사실 줄·계획판이 지금 값이다 — 어긋나면 그쪽을 믿고, 판단이 바뀌면 thread.note 로 고쳐 써라.",
             note.updated_at
         )
     };
