@@ -305,11 +305,84 @@ async fn old_posts_get_the_four_rule_lane_their_work_and_a_recount() {
     let after_close = s(&root, &worker, "user", "by the way", json!({}), None).await;
     want.push((after_close, "human", "human:front"));
 
+    // 옛 찍기(N1 앞)가 work 로 찍은 글 — 다시 판정한다. 원래 칸·일은 기록 표에 남아 되돌릴 수 있다.
+    // (1) N1 머지 앞 시각, 사람 글이 깬 담당 글인데 work·일이 붙어 있던 것 → human, 일 비움.
+    let old_wrong = s(
+        &root,
+        &worker,
+        "user",
+        "please approve",
+        json!({}),
+        Some(&root),
+    )
+    .await;
+    sqlx::query("update message set lane = 'work', work_id = $2::uuid, created_at = timestamptz '2026-12-07 09:00:00+00' where id = $1::uuid")
+        .bind(&old_wrong)
+        .bind(&child)
+        .execute(&db)
+        .await
+        .unwrap();
+    // (2) 머지 뒤 시각이지만 옛 찍기 표지(laneOrigin.lane)가 있는 글(머지와 운영 반영 사이) → 사람을 불러 human.
+    let old_marked = s(
+        &root,
+        &lead,
+        "user",
+        &format!("<@{person}> your turn"),
+        json!({"laneOrigin": {"lane": "work"}}),
+        None,
+    )
+    .await;
+    sqlx::query("update message set lane = 'work' where id = $1::uuid")
+        .bind(&old_marked)
+        .execute(&db)
+        .await
+        .unwrap();
+    // (3) 옛 찍기 글인데 다시 판정해도 work(진행 줄) → 칸 그대로, 기록에 칸 없음.
+    let old_right = s(&root, &worker, "progress", "still", json!({}), None).await;
+    sqlx::query("update message set lane = 'work', created_at = timestamptz '2026-12-07 09:00:00+00' where id = $1::uuid")
+        .bind(&old_right)
+        .execute(&db)
+        .await
+        .unwrap();
+    let relabeled: Vec<(String, &str)> = vec![
+        (old_wrong.clone(), "human:woken_by_person"),
+        (old_marked.clone(), "human:mentions_person"),
+    ];
+
     let n: i32 = sqlx::query_scalar("select message_lane_backfill()")
         .fetch_one(&db)
         .await
         .unwrap();
-    assert_eq!(n as usize, want.len(), "lanes written");
+    assert_eq!(n as usize, want.len() + relabeled.len(), "lanes written");
+    for (id, rule) in &relabeled {
+        assert_eq!(
+            lane_of(&db, id).await,
+            (Some("human".into()), None),
+            "{rule}"
+        );
+        assert_eq!(rule_of(&db, id).await.as_deref(), Some(*rule));
+    }
+    let prior: (Option<String>, Option<String>, bool) = sqlx::query_as(
+        "select prior_lane, prior_work_id::text, work_touched from message_lane_backfill where message_id = $1::uuid",
+    )
+    .bind(&old_wrong)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(prior, (Some("work".into()), Some(child.clone()), true));
+    // 다시 판정해도 work 인 옛 글은 칸 그대로(기록에 칸 없음) — 일만 붙을 수 있다.
+    assert_eq!(lane_of(&db, &old_right).await.0.as_deref(), Some("work"));
+    assert_eq!(
+        sqlx::query_scalar::<_, Option<String>>(
+            "select lane from message_lane_backfill where message_id = $1::uuid"
+        )
+        .bind(&old_right)
+        .fetch_optional(&db)
+        .await
+        .unwrap()
+        .flatten(),
+        None
+    );
     for (id, lane, rule) in &want {
         assert_eq!(
             lane_of(&db, id).await.0.as_deref(),
@@ -382,17 +455,17 @@ async fn old_posts_get_the_four_rule_lane_their_work_and_a_recount() {
         .unwrap();
     assert_eq!(again, 0);
 
-    // 되돌리기(마이그레이션 머리말의 두 줄) — 이관이 넣은 칸·일만 null 로, 칸이 있던 글의 칸은 그대로.
+    // 되돌리기(마이그레이션 머리말의 두 줄) — 이관이 넣은 칸·일만 원래 값으로, 칸이 있던 글의 칸은 그대로.
     sqlx::query(
-        "update message m set lane = null from message_lane_backfill b \
+        "update message m set lane = b.prior_lane from message_lane_backfill b \
           where b.message_id = m.id and b.lane is not null and m.lane = b.lane",
     )
     .execute(&db)
     .await
     .unwrap();
     sqlx::query(
-        "update message m set work_id = null from message_lane_backfill b \
-          where b.message_id = m.id and b.work_id is not null and m.work_id = b.work_id",
+        "update message m set work_id = b.prior_work_id from message_lane_backfill b \
+          where b.message_id = m.id and b.work_touched and m.work_id is not distinct from b.work_id",
     )
     .execute(&db)
     .await
@@ -401,6 +474,13 @@ async fn old_posts_get_the_four_rule_lane_their_work_and_a_recount() {
         assert_eq!(lane_of(&db, id).await, (None, None));
     }
     assert_eq!(lane_of(&db, &stamped).await, (Some("work".into()), None));
+    // 옛 찍기 글은 원래 칸·일(work·위임 하위 작업)로 돌아간다.
+    assert_eq!(
+        lane_of(&db, &old_wrong).await,
+        (Some("work".into()), Some(child.clone()))
+    );
+    assert_eq!(lane_of(&db, &old_marked).await, (Some("work".into()), None));
+    assert_eq!(lane_of(&db, &old_right).await.0.as_deref(), Some("work"));
     assert_eq!(
         lane_of(&db, &stamped_human).await,
         (Some("human".into()), None)

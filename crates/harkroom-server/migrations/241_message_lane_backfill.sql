@@ -13,13 +13,20 @@
 -- 재료는 모두 **그 글의 스레드 안**이다: 위임은 `d.thread_root_id = 글의 스레드`, 일은 `w.thread_root_id = 글의 스레드` 로만 잇는다.
 -- 원인 글·부른 계정은 계정 종류(사람인가)만 읽는다.
 --
--- 한 번 더 부를 수 있다: `message_lane_backfill()` 은 칸이 빈 글만 고치므로 되풀이해도 같은 결과다(N3 의 NOT NULL 앞에서 다시 부를 수 있다).
--- 판정은 `message_lane_backfill_plan()` 하나에 있고 이관과 dry-run(읽기만)이 같은 함수를 쓴다.
+-- 옛 찍기 다시 판정: N1(INSERT 안에서 칸을 정함) 앞의 찍기(CL-2′, 넣은 뒤 UPDATE)가 `work` 로 찍은 글도 같은 규칙으로 다시 본다 —
+--   「사람 할 일이 작업 로그로 간」 글이 여기 있다. 대상은 칸이 `work` 이고 (N1 머지 시각 2026-12-07 09:43:42Z 앞에 쓴 글이거나
+--   옛 찍기만 남기는 `meta.laneOrigin.lane` 이 있는 글)이다. 머지와 운영 반영 사이에 옛 서버가 찍은 에이전트 글은 이 표지로 잡힌다
+--   (N1 은 `laneOrigin` 에 `messageId` 만 싣는다). N1 뒤 INSERT 안에서 정해진 칸은 건드리지 않는다. 다시 판정해 칸이 그대로면
+--   고치지도 적지도 않고, `human` 으로 옮긴 글은 일(`work_id`)도 비운다(작업 로그 칸 글만 일에 붙는다).
 --
--- 되돌리기: 고친 글을 `message_lane_backfill` 표에 적는다(글 id·넣은 칸·붙인 일). 이 표로 원래 값(null)으로 돌릴 수 있다 —
---   update message m set lane = null from message_lane_backfill b where b.message_id = m.id and b.lane is not null and m.lane = b.lane;
---   update message m set work_id = null from message_lane_backfill b where b.message_id = m.id and b.work_id is not null and m.work_id = b.work_id;
---   그 뒤 사람 칸 답글 수는 239 의 칸 트리거가 따라 고친다. N3(NOT NULL) 뒤에는 칸을 null 로 되돌릴 수 없다.
+-- 한 번 더 부를 수 있다: 칸이 빈 글과 위 대상만 고치고 칸이 그대로인 글은 건너뛰므로 되풀이해도 같은 결과다(N3 의 NOT NULL 앞에서 다시 부를 수 있다).
+-- 판정은 `message_lane_backfill_plan()` 하나에 있고 이관과 dry-run(읽기만)이 같은 함수를 쓴다. 판정이 돌려주는 줄은 모두 칸이 바뀌는 글이다.
+--
+-- 되돌리기: 고친 글을 `message_lane_backfill` 표에 적는다(글 id·넣은 칸·원래 칸·붙이거나 비운 일·원래 일). 이 표로 원래 값으로 돌린다 —
+--   update message m set lane = b.prior_lane from message_lane_backfill b where b.message_id = m.id and b.lane is not null and m.lane = b.lane;
+--   update message m set work_id = b.prior_work_id from message_lane_backfill b
+--    where b.message_id = m.id and b.work_touched and m.work_id is not distinct from b.work_id;
+--   그 뒤 사람 칸 답글 수는 239 의 칸 트리거가 따라 고친다. N3(NOT NULL) 뒤에는 칸을 null 로 되돌릴 수 없다(옛 찍기 글은 원래 값이 `work` 라 돌릴 수 있다).
 --
 -- 역할: 두 함수와 기록 표는 마이그레이션 역할만 쓴다(글 쓰기 역할에 권한을 주지 않는다).
 -- 시간: 운영 최대 테넌트(글 약 10만)에서 한 트랜잭션이다. 칸이 바뀌는 줄마다 239 의 칸 트리거가 그 스레드의 `thread_stat` 한 줄을 고친다 —
@@ -27,27 +34,36 @@
 
 create table message_lane_backfill (
   message_id uuid primary key references message(id) on delete cascade,
-  -- 이관이 넣은 칸(원래 값은 null). 칸을 고치지 않은 글(이미 칸이 있던 작업 로그 글에 일만 붙인 것)은 null.
+  -- 이관이 넣은 칸. 칸을 고치지 않은 글(이미 칸이 있던 작업 로그 글에 일만 붙인 것)은 null.
   lane text check (lane is null or lane in ('human', 'work')),
+  -- 원래 칸: 칸이 빈 글은 null, 옛 찍기 다시 판정 글은 'work'.
+  prior_lane text check (prior_lane is null or prior_lane in ('human', 'work')),
   -- 칸을 정한 규칙 이름(dry-run 의 줄 이름과 같다).
   rule text,
-  -- 이관이 붙인 일(원래 값은 null).
+  -- 이관이 붙이거나(작업 로그 칸) 비운(human 으로 옮긴 옛 찍기 글, null) 일. `work_touched` 일 때만 뜻이 있다.
   work_id uuid,
+  -- 원래 일(이관 앞 `message.work_id`).
+  prior_work_id uuid,
+  -- 이관이 이 글의 `work_id` 를 썼는가(되돌리기는 이 줄만 `prior_work_id` 로 돌린다).
+  work_touched boolean not null default false,
   at timestamptz not null default now()
 );
 revoke all on message_lane_backfill from public;
 
--- 칸이 빈 글마다 넣을 칸과 규칙 이름. 읽기만 한다.
+-- 칸이 바뀔 글마다 넣을 칸·규칙 이름·원래 칸(칸이 빈 글은 null, 옛 찍기 다시 판정은 'work'). 읽기만 한다.
 create function message_lane_backfill_plan()
-returns table (message_id uuid, lane text, rule text)
+returns table (message_id uuid, lane text, rule text, prior_lane text)
 language sql stable set search_path = public, pg_temp as $$
 -- plan:begin
 with m as (
   select m.id, m.kind, coalesce(m.meta, '{}'::jsonb) as meta, m.body, m.thread_root_id, m.created_at, m.author_id,
-         m.cause_message_id, coalesce(a.kind = 'human', false) as author_human
+         m.cause_message_id, coalesce(a.kind = 'human', false) as author_human, m.lane as prior_lane
     from message m
     left join account a on a.id = m.author_id
    where m.lane is null
+      or (m.lane = 'work'
+          and (m.created_at < timestamptz '2026-12-07 09:43:42+00'
+               or (jsonb_typeof(m.meta->'laneOrigin') = 'object' and m.meta->'laneOrigin' ? 'lane')))
 ), c as (
   select m.*,
          -- 사람 앞 카드: 묶음 카드·서버 권한 카드(`HUMAN_CARD_KEYS`), 또는 받는 쪽이 사람이거나 적히지 않은 `ask`.
@@ -75,7 +91,8 @@ with m as (
 )
 select k.id,
        split_part(r.rule, ':', 1),
-       r.rule
+       r.rule,
+       k.prior_lane
   from k
   cross join lateral (
     select coalesce(k.by_kind,
@@ -97,6 +114,7 @@ select k.id,
         else 'human:front'
       end) as rule
   ) r
+ where k.prior_lane is distinct from split_part(r.rule, ':', 1)
 -- plan:end
 $$;
 revoke execute on function message_lane_backfill_plan() from public;
@@ -107,13 +125,20 @@ language plpgsql set search_path = public, pg_temp as $$
 declare
   n integer;
 begin
+  -- 원래 값은 UPDATE 앞 판(`o`)에서 읽는다. 옛 찍기 글은 판정 뒤 칸이 그대로(`m.lane is not distinct from p.prior_lane`)일 때만 고친다.
+  -- human 으로 옮긴 옛 찍기 글은 일도 비운다(work_touched).
   with p as (select * from message_lane_backfill_plan()),
-       u as (update message m set lane = p.lane from p
-              where m.id = p.message_id and m.lane is null
-             returning m.id, p.lane, p.rule)
-  insert into message_lane_backfill (message_id, lane, rule)
-  select u.id, u.lane, u.rule from u
-  on conflict (message_id) do update set lane = excluded.lane, rule = excluded.rule, at = excluded.at;
+       o as (select m.id, m.work_id from message m join p on p.message_id = m.id),
+       u as (update message m
+                set lane = p.lane,
+                    work_id = case when p.prior_lane is not null and p.lane = 'human' then null else m.work_id end
+               from p
+              where m.id = p.message_id and m.lane is not distinct from p.prior_lane
+             returning m.id, p.lane, p.rule, p.prior_lane, (p.prior_lane is not null and p.lane = 'human') as cleared)
+  insert into message_lane_backfill (message_id, lane, rule, prior_lane, work_id, prior_work_id, work_touched)
+  select u.id, u.lane, u.rule, u.prior_lane, null, o.work_id, u.cleared from u join o on o.id = u.id
+  on conflict (message_id) do update set lane = excluded.lane, rule = excluded.rule, prior_lane = excluded.prior_lane,
+    work_id = excluded.work_id, prior_work_id = excluded.prior_work_id, work_touched = excluded.work_touched, at = excluded.at;
   get diagnostics n = row_count;
 
   -- 일 붙이기(`core/message_work.rs` 와 같은 차례): 위임 글은 그 위임의 첫 하위 작업(담당 순), 그 밖 작업 로그 칸 에이전트 글은
@@ -135,9 +160,10 @@ begin
        u as (update message m set work_id = g.work_id from g
               where m.id = g.id and g.work_id is not null and m.work_id is null
              returning m.id, g.work_id)
-  insert into message_lane_backfill (message_id, work_id)
-  select u.id, u.work_id from u
-  on conflict (message_id) do update set work_id = excluded.work_id, at = excluded.at;
+  -- 원래 일은 null(위 조건 `m.work_id is null`)이다.
+  insert into message_lane_backfill (message_id, work_id, prior_work_id, work_touched)
+  select u.id, u.work_id, null, true from u
+  on conflict (message_id) do update set work_id = excluded.work_id, prior_work_id = null, work_touched = true, at = excluded.at;
 
   -- 답글 수: 칸 트리거(239)가 줄마다 고쳤지만, 이번에 바뀐 스레드는 한 번 더 통째로 센다(239 의 백필과 같은 식).
   update thread_stat s
