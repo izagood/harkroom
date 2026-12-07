@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { GalleryScopeContext } from './Attachments';
 import { hideMyPressLinesUnderCards } from '../lib/cardPressLine';
 import type { GalleryScope } from '../lib/imageGallery';
@@ -10,7 +10,9 @@ import { MessageItem } from './MessageItem';
 import { ProgressRow } from './ProgressRow';
 import { groupProgress } from '../lib/progressGroup';
 import { AgentExchange } from './AgentExchange';
+import { LaneBoundary } from './LaneBoundary';
 import { groupAgentExchanges, exchangeRows } from '../lib/agentExchange';
+import { laneBoundaryId } from '../lib/laneBoundary';
 import { foldLoopWakes } from '../lib/loopWake';
 import { credFoldKeyHiding, foldCredFailovers } from '../lib/credFailoverFold';
 import { LoopFoldRow } from './LoopFoldRow';
@@ -35,7 +37,7 @@ import { JumpToLatestPill } from './JumpToLatestPill';
 import { distanceFromBottom, isNearBottom } from '../lib/stickyBottom';
 import { appendedFromHere } from '../lib/ownSends';
 import type { SectionId } from './settings/sections';
-import type { AgentWakeView } from '@harkroom/shared';
+import type { AgentWakeView, MessageRow } from '@harkroom/shared';
 import { useLocale, useT } from '../i18n/useT';
 import { stampLabel } from '../lib/day';
 import { hasLiveWork, isIdle, threadProgress, type ThreadTurn } from '../lib/threadProgress';
@@ -137,6 +139,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       .filter((m) => m.id === threadRootId || m.threadRootId === threadRootId)
       .sort((a, b) => a.seq - b.seq);
   }, [channelMessages, activeChannelId, threadRootId]);
+  // 옛/새 경계 줄 자리 — 받아 둔 글만으로 정한다(앞이 덜 받혔으면 옛 글이 안 보여 서지 않는다 — 보수적인 쪽이다).
+  const laneBoundary = useMemo(() => laneBoundaryId(thread), [thread]);
   // 자격 고정 줄 — 접힌 칩과 칩 줄이 같은 값을 본다(s213). 글이 늘면(시스템 줄 포함) 다시 읽는다.
   const credentials = useThreadCredentialRows(activeChannelId ?? null, threadRootId, thread.length);
   const planProgress = thread.find((m) => m.id === threadRootId)?.planProgress;
@@ -527,6 +531,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
 
   if (!threadRootId) return null;
 
+  // 옛/새 경계 줄은 한 번만 — 목록을 그리는 동안 처음 표지 글이 든 자리에서 켠다(아래 map).
+  let boundaryDrawn = false;
   return (
     /**
      * 폭: 고정 `w-96`(384px) → **가변 + 최소 480px**(계획 Task 10 Step 3) → 이제 **사람이
@@ -644,8 +650,18 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         {/* 지난 목적 확인 줄은 맨 끝에 접는다 — 앞 두 묶음이 낸 자리는 건드리지 않는다(`lib/loopWake`). */}
         {/* 내가 누른 에이전트 그림의 누름 줄은 그 카드가 이 스레드에 보이면 감춘다 — 카드 안 ✓ 가 대신한다(선택지 A안 #6). */}
         {/* 같은 실행 자격 넘김 줄은 마지막 하나만 남긴다(「×N」) — 이웃하지 않아도 묶는다(`lib/credFailoverFold`). */}
-        {foldCredFailovers(foldLoopWakes(groupAgentExchanges(groupProgress(hideMyPressLinesUnderCards(thread, me?.id)), isAgent, threadRootId ?? undefined)), credFoldOpen, highlightedId).map((slot) => (
-          slot.kind === 'credFold'
+        {foldCredFailovers(foldLoopWakes(groupAgentExchanges(groupProgress(hideMyPressLinesUnderCards(thread, me?.id)), isAgent, threadRootId ?? undefined)), credFoldOpen, highlightedId).map((slot) => {
+          // 옛/새 경계 줄은 경계 글이 든 자리 **바로 앞에** 한 번(시안 s350 ③, `lib/laneBoundary`).
+          const rows: readonly MessageRow[] = slot.kind === 'credFold' || slot.kind === 'message'
+            ? [slot.message]
+            : slot.kind === 'exchange' ? exchangeRows(slot) : slot.messages;
+          // 경계 글 자체가 감춰졌을 수 있어서(누름 줄 감춤) id 가 아니라 **표지 글이 처음 든 자리**로 찾는다.
+          const boundaryHere = laneBoundary !== null && !boundaryDrawn && rows.some((m) => m.lane != null);
+          if (boundaryHere) boundaryDrawn = true;
+          return (
+          <Fragment key={rows[0]!.id}>
+          {boundaryHere && <LaneBoundary />}
+          {slot.kind === 'credFold'
             ? (
               <MessageItem
                 key={slot.message.id}
@@ -684,8 +700,10 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
                   onOpenProfile={onOpenProfile}
                   onOpenSettings={onOpenSettings}
                 />
-              )
-        ))}
+              )}
+          </Fragment>
+          );
+        })}
         {/* 답글이 하나도 없는 스레드 — 머리 하나만 서 있으면 "열렸다"가 아니라 "빈 화면"으로
             읽힌다. 머리는 목록에 포함되므로 길이 1 이 곧 '답글 없음'이다. */}
         {thread.length <= 1 && !unfetchedEmpty && (

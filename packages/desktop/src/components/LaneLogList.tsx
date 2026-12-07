@@ -156,7 +156,11 @@ export function LaneLogList({ items, inThread, onOpenProfile, onOpenSettings }: 
           <span data-testid="lane-log-stamp" className="shrink-0 tabular-nums text-fg-subtle">{timeLabel(m.createdAt, locale)}</span>
           <span data-testid="lane-log-kind" className={`justify-self-start truncate rounded px-1 ${KIND_TONE[kind]}`}>{t(KIND_KEY[kind])}</span>
           <span className="truncate text-fg-muted">
-            {accounts[m.authorId]?.handle ?? '…'}{to.length > 0 ? ` → ${to.join('·')}` : ''}
+            {/* 시스템 줄(머지 포함)의 authorId 는 말한 사람이 아니라 **그 줄을 일으킨 계정**이다 — 그 이름을 적으면
+                그 계정이 머지를 말한 것처럼 읽힌다(designer #2954 n2, 시안 「02:11 머지 시스템 #2810 머지됨」). */}
+            {kind === 'system' || kind === 'merge'
+              ? t('speech.lane.systemAuthor')
+              : <>{accounts[m.authorId]?.handle ?? '…'}{to.length > 0 ? ` → ${to.join('·')}` : ''}</>}
           </span>
           <span className="min-w-0 truncate text-fg-subtle">{firstLine(displayBody(m, names, groups, teams))}</span>
         </button>

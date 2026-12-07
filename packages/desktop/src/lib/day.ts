@@ -145,3 +145,25 @@ export function shortStampLabel(iso: string, locale: Locale, now: Date = new Dat
     sameYear ? { month: 'numeric', day: 'numeric' } : { year: 'numeric', month: 'numeric', day: 'numeric' },
   ).format(d);
 }
+
+/**
+ * 기간 이름표 `{from}–{to}` 의 두 시각(작업 로그 띠, 시안 s350 ④).
+ * - 앞뒤가 같은 오전·오후면 **뒤쪽의 오전·오후를 뺀다**(`오전 12:10–02:16`) — 같은 말이 두 번 서면
+ *   읽는 사람이 둘을 견주게 된다(designer #2954 n3). 12시간제가 아닌 언어는 그대로다.
+ * - 24시간을 넘는 구간이면 **앞쪽에 날짜를 붙인다**(`stampLabel`) — `01:00–03:00 (26시간)` 은 어느 날
+ *   01:00 인지 말하지 않는다(n4).
+ */
+export function timeRangeLabels(fromIso: string, toIso: string, locale: Locale, now: Date = new Date()): { from: string; to: string } {
+  const a = new Date(fromIso);
+  const b = new Date(toIso);
+  const fmt = new Intl.DateTimeFormat(locale, TIME_PARTS);
+  const from = b.getTime() - a.getTime() > 24 * 60 * 60_000 ? stampLabel(fromIso, locale, now) : fmt.format(a);
+  const pa = fmt.formatToParts(a);
+  const pb = fmt.formatToParts(b);
+  const period = (ps: Intl.DateTimeFormatPart[]): string | undefined => ps.find((p) => p.type === 'dayPeriod')?.value;
+  const same = period(pa) !== undefined && period(pa) === period(pb) && localDayKey(fromIso) === localDayKey(toIso);
+  const to = same
+    ? pb.filter((p) => p.type !== 'dayPeriod').map((p) => p.value).join('').trim()
+    : fmt.format(b);
+  return { from, to };
+}

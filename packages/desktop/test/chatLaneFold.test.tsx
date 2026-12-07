@@ -179,7 +179,12 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
       expect(period).toContain('머지 6');
       expect(period).not.toContain('보고');
       expect(screen.queryByTestId('exchange-participants')).toBeNull();
+      // 앞뒤가 같은 오전이면 뒤쪽 오전은 뺀다(designer #2954 n3)
+      // (노드 ICU 판에 따라 ko 오전이 「AM」으로 나와서 둘 다 받는다)
+      expect(period).toMatch(/^(오전|AM) 12:10–02:08 /);
       fireEvent.click(screen.getByTestId('agent-exchange-toggle'));
+      // 펼쳐도 띠의 기간·수는 남는다(n1)
+      expect(screen.getByTestId('lane-period').textContent).toContain('위임 18');
       const hours = screen.getAllByTestId('lane-log-hour');
       expect(hours.map((h) => h.textContent?.match(/\d+시/)?.[0])).toEqual(['00시', '01시', '02시']);
       expect(hours[0]!.textContent).toContain('25줄');
@@ -188,6 +193,11 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
       const rows = screen.getAllByTestId('lane-log-row');
       expect(rows).toHaveLength(30);
       expect(rows.some((r) => r.dataset.kind === 'merge')).toBe(true);
+      // 머지 줄의 「누가」는 일으킨 계정이 아니라 「시스템」(n2)
+      fireEvent.click(hours[0]!.querySelector('button')!);
+      const merge = screen.getAllByTestId('lane-log-row').find((r) => r.dataset.kind === 'merge')!;
+      expect(merge.textContent).toContain('시스템');
+      expect(merge.textContent).not.toContain('codex');
     });
 
     it('한 묶음이 40줄을 넘으면 20줄 + 「N줄 더」', () => {
