@@ -727,6 +727,7 @@ pub fn spawn_server_link(
         use crate::community::{AssignmentFrames, SystemDeps};
         let mcp = state.local_mcp();
         let started_link = link.clone();
+        let started_mux = std::sync::Arc::clone(&mux);
         let oauth = mcp.map_or_else(
             || {
                 std::sync::Arc::new(crate::mcp_oauth::McpOAuth::new(
@@ -759,6 +760,8 @@ pub fn spawn_server_link(
                     agent_id: agent_id.to_string(),
                     runner_id: runner_id.to_string(),
                 });
+                // 러너 링크의 첫 announce 가 started 를 앞질렀으면 서버가 버렸다 — caps 째로 한 번 더 낸다(relay_mux::reannounce).
+                started_mux.reannounce(runner_id);
             }),
             combo_boot: std::sync::Arc::clone(&bridge.combo_boot),
             app_launched,
