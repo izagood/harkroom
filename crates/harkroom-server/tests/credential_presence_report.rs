@@ -1,0 +1,141 @@
+//! X2 — 기기가 hello·`account.pools` 로 올린 풀마다의 계정 수가 있음 줄(`credential_presence`)의 `usable`·`capacity` 로 들어가는지
+//! 실제 스키마에서 본다. 수는 서버가 자르고, 남의 풀 이름은 남의 줄에 닿지 않으며, 표·권한이 없으면 쓰기만 건너뛴다.
+//! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
+use harkroom_server::core::operator_pools as op;
+use serde_json::{Map, Value, json};
+use sqlx::PgPool;
+
+async fn account(pool: &PgPool, handle: &str) -> String {
+    sqlx::query_scalar(
+        "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text",
+    )
+    .bind(handle)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn operator(pool: &PgPool, owner: &str, name: &str) -> String {
+    sqlx::query_scalar(
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, $2, md5($2)) returning id::text",
+    )
+    .bind(owner)
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// (기기, 쓸 수 있음, 용량) — 그 주인의 「x2team」 풀 줄의 있음 줄.
+async fn presence(pool: &PgPool, owner: &str) -> Vec<(String, Option<i32>, Option<i32>)> {
+    sqlx::query_as(
+        "select p.operator_id::text, p.usable, p.capacity from credential_presence p \
+           join exec_credential c on c.id = p.credential_id \
+          where c.owner_account_id = $1::uuid and c.pool_name = 'x2team' order by p.operator_id",
+    )
+    .bind(owner)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+fn frame(v: Value) -> Map<String, Value> {
+    v.as_object().cloned().unwrap()
+}
+
+async fn report(pool: &PgPool, operator: &str, f: &Map<String, Value>) -> Vec<String> {
+    let pools = op::reported_pools(f);
+    let sizes = |h: &str, n: &str| op::reported_presence(f, h, n);
+    op::record_sized(pool, operator, &pools, &sizes, op::MAX_OPERATOR_POOL_ROWS)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn reported_sizes_land_on_the_owners_presence_only() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let a = account(&pool, "x2-a").await;
+    let b = account(&pool, "x2-b").await;
+    let a1 = operator(&pool, &a, "x2-a1").await;
+    let a2 = operator(&pool, &a, "x2-a2").await;
+    let b1 = operator(&pool, &b, "x2-b1").await;
+
+    let sized = |accounts: i64, usable: i64| {
+        frame(json!({"type": "hello",
+            "accountPools": {"claude-code": ["x2team"]},
+            "accountPoolSizes": {"claude-code": {"x2team": {"accounts": accounts, "usable": usable}}}}))
+    };
+
+    // 첫 기기가 줄을 세우고 있음 줄에 수를 적는다.
+    assert_eq!(report(&pool, &a1, &sized(3, 2)).await.len(), 1);
+    assert_eq!(
+        presence(&pool, &a).await,
+        vec![(a1.clone(), Some(2), Some(3))]
+    );
+
+    // 같은 주인 둘째 기기: 새 줄 없이 있음 줄만 — 부풀린 수는 서버가 자른다.
+    assert!(report(&pool, &a2, &sized(1000, 1000)).await.is_empty());
+    let cap = op::MAX_POOL_CAPACITY;
+    let mut want = vec![
+        (a1.clone(), Some(2), Some(3)),
+        (a2.clone(), Some(cap), Some(cap)),
+    ];
+    want.sort();
+    assert_eq!(presence(&pool, &a).await, want);
+
+    // 다른 주인 기기가 같은 이름을 올려도 A 줄에는 닿지 않는다(제 주인의 새 줄에만 선다).
+    assert_eq!(report(&pool, &b1, &sized(5, 5)).await.len(), 1);
+    assert_eq!(presence(&pool, &a).await, want);
+    assert_eq!(
+        presence(&pool, &b).await,
+        vec![(b1.clone(), Some(5), Some(5))]
+    );
+
+    // 다시 올리면 수를 갈아 끼운다(로그인이 끊기면 0).
+    report(&pool, &a1, &sized(3, 0)).await;
+    assert!(
+        presence(&pool, &a)
+            .await
+            .contains(&(a1.clone(), Some(0), Some(3)))
+    );
+
+    // 크기를 싣지 않는 옛 오퍼레이터는 수를 비운다(모름).
+    report(
+        &pool,
+        &a1,
+        &frame(json!({"type": "hello", "accountPools": {"claude-code": ["x2team"]}})),
+    )
+    .await;
+    assert!(
+        presence(&pool, &a)
+            .await
+            .contains(&(a1.clone(), None, None))
+    );
+
+    // 폐기된 기기는 있음 줄을 고치지 못한다.
+    sqlx::query("update operator set revoked_at = now() where id = $1::uuid")
+        .bind(&a2)
+        .execute(&pool)
+        .await
+        .unwrap();
+    report(&pool, &a2, &sized(1, 1)).await;
+    assert!(
+        presence(&pool, &a)
+            .await
+            .contains(&(a2.clone(), Some(cap), Some(cap)))
+    );
+
+    // 있음 표를 못 쓰는 DB(판올림 전 권한 없음과 같은 꼴)에서도 줄 세우기와 hello 는 그대로다 — 쓰기 실패는 삼킨다.
+    sqlx::raw_sql("drop table credential_presence")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let new_pool = frame(json!({"type": "hello",
+        "accountPools": {"claude-code": ["x2side"]},
+        "accountPoolSizes": {"claude-code": {"x2side": {"accounts": 1, "usable": 1}}}}));
+    assert_eq!(report(&pool, &a1, &new_pool).await.len(), 1);
+}

@@ -1032,7 +1032,7 @@ pub fn spawn_server_link(
     let assign_gen = hello_gen.clone();
     let hello_frames = std::sync::Arc::clone(&frames);
     // 이 연결에서 마지막으로 올린 계정 풀 이름(CR4) — hello 가 새로 채우고(다시 붙으면 갈아 끼운다), 아래 일꾼이 바뀐 것만 다시 올린다.
-    let pools_sent: std::sync::Arc<std::sync::Mutex<Option<crate::hello::AccountPools>>> =
+    let pools_sent: std::sync::Arc<std::sync::Mutex<Option<crate::hello::PoolReport>>> =
         std::sync::Arc::default();
     {
         let (sent, pools_link, home) = (
@@ -1049,7 +1049,7 @@ pub fn spawn_server_link(
                         continue;
                     }
                     let now =
-                        crate::hello::account_pools(&|k| std::env::var(k).ok(), Path::new(&home));
+                        crate::hello::pool_report(&|k| std::env::var(k).ok(), Path::new(&home));
                     let f = {
                         let mut last = sent.lock().unwrap_or_else(|p| p.into_inner());
                         crate::hello::pools_rereport(&mut last, now)
@@ -1078,15 +1078,17 @@ pub fn spawn_server_link(
         if let OperatorToServerFrame::Hello {
             pool_agents,
             account_pools,
+            account_pool_sizes,
             ..
         } = &mut hello
         {
             *pool_agents = Some(hello_frames.pool_agents()).filter(|v| !v.is_empty());
-            // 계정 풀 이름만(CR4) — 서버가 「쓸 자격」의 구독 풀 줄로 세운다. 값은 로그에 적지 않는다.
-            let pools =
-                crate::hello::account_pools(&|k| std::env::var(k).ok(), Path::new(&pools_home));
-            *hello_pools_sent.lock().unwrap_or_else(|p| p.into_inner()) = Some(pools.clone());
-            *account_pools = Some(pools);
+            // 계정 풀 이름(CR4)과 풀마다의 계정 수(X2) — 서버가 「쓸 자격」의 구독 풀 줄과 있음 줄로 세운다. 값은 로그에 적지 않는다.
+            let report =
+                crate::hello::pool_report(&|k| std::env::var(k).ok(), Path::new(&pools_home));
+            *hello_pools_sent.lock().unwrap_or_else(|p| p.into_inner()) = Some(report.clone());
+            *account_pools = Some(report.0);
+            *account_pool_sizes = Some(report.1);
         }
         hello
     });

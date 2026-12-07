@@ -424,6 +424,7 @@ mod tests {
             work_claim: None,
             pool_agents: None,
             account_pools: None,
+            account_pool_sizes: None,
         }
     }
 

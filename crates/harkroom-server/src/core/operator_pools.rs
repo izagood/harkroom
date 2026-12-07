@@ -81,14 +81,84 @@ pub const REPORT_INSERT_SQL: &str = "insert into exec_credential (name, kind, ha
      on conflict do nothing \
      returning id::text";
 
-/// 있음 줄 하나 세우기(X1) — `$1` = 오퍼레이터, `$2` = 하네스, `$3` = 풀 이름. 그 기기 주인의 풀 줄에만 선다
-/// (풀 정체 = 주인·하네스·이름). 다른 주인의 같은 이름 풀에는 서지 않는다 — 기기는 제 주인 줄만 「있음」으로 만든다.
-pub const PRESENCE_UPSERT_SQL: &str = "insert into credential_presence (credential_id, operator_id) \
-     select c.id, o.id from operator o \
+/// 있음 줄 하나 세우기(X1·X2) — `$1` = 오퍼레이터, `$2` = 하네스, `$3` = 풀 이름, `$4` = 쓸 수 있는 계정 수, `$5` = 용량(둘 다
+/// 서버가 자른 값, 옛 오퍼레이터면 null). 그 기기 주인의 풀 줄에만 선다(풀 정체 = 주인·하네스·이름). 다른 주인의 같은 이름 풀에는
+/// 서지 않는다 — 기기는 제 주인 줄만 「있음」으로 만든다. 다시 올리면 수와 본 때를 이번 보고로 갈아 끼운다.
+pub const PRESENCE_UPSERT_SQL: &str = "insert into credential_presence (credential_id, operator_id, usable, capacity) \
+     select c.id, o.id, $4::int, $5::int from operator o \
        join exec_credential c on c.kind = 'pool' and c.owner_account_id = o.owner_account_id \
                              and c.pool_harness = $2::text and c.pool_name = $3::text \
       where o.id = $1::uuid and o.revoked_at is null and o.owner_account_id is not null \
-     on conflict (credential_id, operator_id) do update set seen_at = now()";
+     on conflict (credential_id, operator_id) do update \
+       set usable = excluded.usable, capacity = excluded.capacity, seen_at = now()";
+
+/// 기기가 보고한 풀 하나의 용량을 이 이상 받지 않는다(X2) — 기기 한 대의 동시 턴 천장(오퍼레이터 `MAX_TURNS_CAP`)과 같다.
+/// 표의 check(0~64)보다 작다.
+pub const MAX_POOL_CAPACITY: i32 = 32;
+const _: () = assert!(MAX_POOL_CAPACITY <= 64, "표 check(0~64) 안");
+
+/// 기기가 보고한 풀 하나의 크기(X2) — 서버가 자른 값.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Presence {
+    /// 그 기기에서 그 풀을 쓸 수 있는 계정 수(로그인 흔적 있음) — `capacity` 를 넘지 않는다.
+    pub usable: i32,
+    /// 그 기기에서 그 풀의 계정 수 — [`MAX_POOL_CAPACITY`] 를 넘지 않는다.
+    pub capacity: i32,
+}
+
+/// 보고한 수를 자른다(순수): 용량 = min(보고한 계정 수, 고정 상한), 쓸 수 있음 = min(보고한 쓸 수 있음, 용량).
+/// 수가 아니거나 음수·소수면 그 풀의 크기는 없는 것(null)으로 본다 — 줄은 그대로 선다.
+pub fn clamp_presence(v: Option<&Value>) -> Option<Presence> {
+    let o = v?.as_object()?;
+    let n = |k: &str| -> Option<i64> {
+        let x = o.get(k)?;
+        x.as_i64().or_else(|| {
+            x.as_f64()
+                .filter(|f| f.fract() == 0.0 && *f >= 0.0 && *f <= 1e9)
+                .map(|f| f as i64)
+        })
+    };
+    let (accounts, usable) = (n("accounts")?, n("usable")?);
+    if accounts < 0 || usable < 0 {
+        return None;
+    }
+    let capacity = accounts.min(i64::from(MAX_POOL_CAPACITY)) as i32;
+    Some(Presence {
+        usable: usable.min(i64::from(capacity)) as i32,
+        capacity,
+    })
+}
+
+/// hello·`account.pools` 프레임의 `accountPoolSizes` 에서 그 (하네스, 풀 이름)의 크기 — 서버가 자른 값.
+pub fn reported_presence(
+    frame: &Map<String, Value>,
+    harness: &str,
+    name: &str,
+) -> Option<Presence> {
+    clamp_presence(
+        frame
+            .get("accountPoolSizes")?
+            .as_object()?
+            .get(harness)?
+            .as_object()?
+            .get(name),
+    )
+}
+
+/// 있음 줄 쓰기가 실패했다는 로그를 이미 남겼나 — 쓰기 권한이 판올림 전이면 hello 마다 실패하므로 한 번만 적는다.
+static PRESENCE_FAIL_LOGGED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 있음 줄 쓰기 실패 — 삼킨다(hello·줄 세우기는 그대로). 로그는 프로세스에 한 번, SQLSTATE 코드만(풀 이름·id 없음).
+fn presence_failed(e: &sqlx::Error) {
+    if !PRESENCE_FAIL_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        let code = e
+            .as_database_error()
+            .and_then(|d| d.code())
+            .map_or_else(|| "io".to_owned(), |c| c.into_owned());
+        eprintln!("core: credential presence write skipped ({code})");
+    }
+}
 
 /// hello 프레임의 `accountPools` → (하네스, 풀 이름) 목록. 모양이 틀린 것은 그 조각만 버린다.
 pub fn reported_pools(frame: &Map<String, Value>) -> Vec<(String, String)> {
@@ -114,11 +184,23 @@ pub fn reported_pools(frame: &Map<String, Value>) -> Vec<(String, String)> {
     out
 }
 
-/// 올라온 풀마다 줄을 세운다(없을 때만). 새로 세운 줄의 id 를 돌려준다.
+/// 올라온 풀마다 줄을 세운다(없을 때만). 새로 세운 줄의 id 를 돌려준다. 크기 보고가 없는 꼴 — 있음 줄의 수는 비운다.
 pub async fn record(
     pool: &PgPool,
     operator_id: &str,
     pools: &[(String, String)],
+    max_rows: i64,
+) -> Result<Vec<String>, sqlx::Error> {
+    record_sized(pool, operator_id, pools, &|_, _| None, max_rows).await
+}
+
+/// [`record`] 에 풀마다의 크기를 더한 꼴. `sizes` 는 풀마다의 자른 크기(X2) — 줄 세우기 뒤에
+/// 그 기기의 있음 줄에 적는다. 있음 줄 쓰기 실패(표·권한이 아직 없는 DB)는 삼킨다 — 줄 세우기와 hello 는 그대로다.
+pub async fn record_sized(
+    pool: &PgPool,
+    operator_id: &str,
+    pools: &[(String, String)],
+    sizes: &(dyn Fn(&str, &str) -> Option<Presence> + Sync),
     max_rows: i64,
 ) -> Result<Vec<String>, sqlx::Error> {
     let mut made = vec![];
@@ -138,13 +220,19 @@ pub async fn record(
             .fetch_optional(pool)
             .await?;
         made.extend(id);
-        // 있음 표가 없는 DB(마이그레이션 238 전)에서는 줄 세우기만 한다.
-        let _ = sqlx::query(PRESENCE_UPSERT_SQL)
+        // 있음 표·쓰기 권한이 없는 DB(판올림 전)에서는 줄 세우기만 한다 — 실패는 삼킨다.
+        let size = sizes(harness, name);
+        if let Err(e) = sqlx::query(PRESENCE_UPSERT_SQL)
             .bind(operator_id)
             .bind(harness)
             .bind(name)
+            .bind(size.map(|p| p.usable))
+            .bind(size.map(|p| p.capacity))
             .execute(pool)
-            .await;
+            .await
+        {
+            presence_failed(&e);
+        }
     }
     Ok(made)
 }
@@ -183,7 +271,8 @@ pub fn spawn(write: PgPool, hub: OperatorHub) {
             if pools.is_empty() {
                 continue;
             }
-            match record(&write, &operator_id, &pools, MAX_OPERATOR_POOL_ROWS).await {
+            let sizes = |h: &str, n: &str| reported_presence(&frame, h, n);
+            match record_sized(&write, &operator_id, &pools, &sizes, MAX_OPERATOR_POOL_ROWS).await {
                 Ok(made) => {
                     for id in made {
                         record_audit(
@@ -293,6 +382,77 @@ mod tests {
         assert!(!rereport_due(&mut seen, "op1", t0 + Duration::from_secs(3)));
         assert!(rereport_due(&mut seen, "op2", t0 + Duration::from_secs(3)));
         assert!(rereport_due(&mut seen, "op1", t0 + REREPORT_MIN_GAP));
+    }
+
+    #[test]
+    fn reported_sizes_are_clamped_by_the_server() {
+        let f = frame(
+            json!({"type": "hello", "accountPoolSizes": {"claude-code": {
+                "team": {"accounts": 3, "usable": 2},
+                "huge": {"accounts": 1000, "usable": 1000},
+                "liar": {"accounts": 1, "usable": 9},
+                "neg": {"accounts": -1, "usable": 0},
+                "frac": {"accounts": 1.5, "usable": 0},
+                "whole": {"accounts": 2.0, "usable": 1},
+                "half": {"accounts": 2},
+                "str": {"accounts": "2", "usable": 1},
+            }}}),
+        );
+        let p = |n: &str| reported_presence(&f, "claude-code", n);
+        assert_eq!(
+            p("team"),
+            Some(Presence {
+                usable: 2,
+                capacity: 3
+            })
+        );
+        // 용량은 고정 상한, 쓸 수 있음은 용량을 넘지 않는다.
+        assert_eq!(
+            p("huge"),
+            Some(Presence {
+                usable: MAX_POOL_CAPACITY,
+                capacity: MAX_POOL_CAPACITY
+            })
+        );
+        assert_eq!(
+            p("liar"),
+            Some(Presence {
+                usable: 1,
+                capacity: 1
+            })
+        );
+        assert_eq!(
+            p("whole"),
+            Some(Presence {
+                usable: 1,
+                capacity: 2
+            })
+        );
+        for n in ["neg", "frac", "half", "str", "absent"] {
+            assert_eq!(p(n), None, "{n}");
+        }
+        // 다른 하네스·칸 없음·틀린 모양은 크기 없음이다.
+        assert_eq!(reported_presence(&f, "codex", "team"), None);
+        assert_eq!(
+            reported_presence(&frame(json!({"type": "hello"})), "claude-code", "team"),
+            None
+        );
+        assert_eq!(
+            reported_presence(
+                &frame(json!({"type": "hello", "accountPoolSizes": ["team"]})),
+                "claude-code",
+                "team"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn presence_is_bound_to_the_live_owner_device_and_takes_clamped_numbers_only() {
+        assert!(PRESENCE_UPSERT_SQL.contains("c.owner_account_id = o.owner_account_id"));
+        assert!(PRESENCE_UPSERT_SQL.contains("o.id = $1::uuid and o.revoked_at is null"));
+        assert!(PRESENCE_UPSERT_SQL.contains("$4::int, $5::int"));
+        assert!(PRESENCE_UPSERT_SQL.contains("seen_at = now()"));
     }
 
     #[test]
