@@ -39,6 +39,20 @@ struct Sql {
     /// `message.read` 의 거르기 갈래(TC2+CL-7) — since 문장에 [`FILTER_COND`] 만 더한 것([`filter_scoped`]).
     thread_since_filtered: String,
     since_filtered: String,
+    /// CL-9 N4 — 스레드 두 피드(`lane=human` 채팅 · `lane=work` 작업 로그). 스레드 갈래 넷과 hasMore 에 칸 조건만 더한 것([`lane_scoped`]).
+    lane_human: LaneSql,
+    lane_work: LaneSql,
+}
+
+/// 한 피드(칸)의 스레드 갈래 — [`Sql`] 의 `thread_*`·`has_older_thread` 와 같은 자리·같은 bind.
+struct LaneSql {
+    thread_around: String,
+    thread_before: String,
+    thread_since: String,
+    thread_latest: String,
+    has_older_thread: String,
+    /// 작업 로그 글이 어느 일(위임·계획 단계)의 글인지 — [`WORK_OF_SQL`]. 채팅 피드는 쓰지 않는다.
+    work_of: bool,
 }
 
 /// 갈래 문장을 감싼다 — 행마다 (본문 json, id, seq, 머리인가). 갈래는 모두 seq 오름차순으로 끝나므로 겉 `order by` 가 같은 순서다.
@@ -124,8 +138,114 @@ fn sql() -> &'static Sql {
                 "m.seq > $2 and",
                 "$4",
             )),
+            lane_human: lane_sql(&frag, FeedLane::Chat),
+            lane_work: lane_sql(&frag, FeedLane::Work),
         }
     })
+}
+
+/// CL-9 N4 — 스레드 목록의 피드 칸(`lane=`). 채팅(`human`)·작업 로그(`work`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedLane {
+    /// 사람 채팅 줄기. 칸이 비어 있는 글(N2 이관 전 옛 글·TS 로 넘어간 글)도 여기 — 규칙 4 「못 정하면 채팅」(숨기지 않는 쪽).
+    Chat,
+    /// 작업 로그 줄기 — `lane = 'work'` 로 찍힌 글만. 글마다 어느 일의 것인지(`work`) 붙는다.
+    Work,
+}
+
+impl FeedLane {
+    /// 답글(머리 아님)에 거는 조건 — 머리 글은 두 피드 모두에 늘 실린다(스레드 집계·계획 진행률이 머리에 붙는다).
+    fn cond(self, col: &str) -> String {
+        match self {
+            FeedLane::Chat => format!("coalesce({col}, 'human') = 'human' and"),
+            FeedLane::Work => format!("{col} = 'work' and"),
+        }
+    }
+}
+
+/// 스레드 갈래에 피드 칸 조건을 더한다 — 답글을 고르는 기준 조건(`anchor`) 바로 뒤. 기준 조건이 없으면 골든 문장이 바뀐 것이니
+/// 시작할 때 터뜨린다(조용히 칸 조건 없는 문장을 쓰지 않는다).
+fn lane_scoped(branch: &str, anchor: &str, cond: &str) -> String {
+    assert!(
+        branch.contains(anchor),
+        "lane_scoped: 기준 조건 `{anchor}` 이 없다"
+    );
+    branch.replace(anchor, &format!("{anchor} {cond}"))
+}
+
+fn lane_sql(frag: &dyn Fn(&str) -> String, lane: FeedLane) -> LaneSql {
+    const REPLIES: &str = "m.channel_id = $1::uuid and m.thread_root_id = $2::uuid and";
+    let m = lane.cond("m.lane");
+    LaneSql {
+        thread_around: wrap(&lane_scoped(
+            &frag("list_messages_threadAround"),
+            REPLIES,
+            &m,
+        )),
+        thread_before: wrap(&lane_scoped(
+            &frag("list_messages_threadBefore"),
+            REPLIES,
+            &m,
+        )),
+        thread_since: wrap(&lane_scoped(
+            &frag("list_messages_threadSince"),
+            REPLIES,
+            &m,
+        )),
+        thread_latest: wrap(&lane_scoped(
+            &frag("list_messages_threadLatest"),
+            REPLIES,
+            &m,
+        )),
+        has_older_thread: lane_scoped(
+            &frag("has_older_thread"),
+            "thread_root_id = $2::uuid and",
+            &lane.cond("lane"),
+        ),
+        work_of: lane == FeedLane::Work,
+    }
+}
+
+/// 작업 로그 글 → 어느 일(위임·계획 단계)의 글인가. `$1` 스레드 머리, `$2` 글 id 들.
+/// N5(`message.work_id`) 전이라 위임 정본에서 고른다 — ① 그 위임 글 자체 ② 그 위임을 닫은 글 ③ 쓴 이가 그때 열린 담당
+/// (`d.created_at ≤ 글 ≤ i.closed_at`, 안 닫혔으면 열림). 여럿이면 ①②가 먼저, 그다음 가장 늦게 연 위임. 못 찾으면 `work` 는 null.
+pub const WORK_OF_SQL: &str = "select m.id::text, w.id::text, w.plan_step_id    from message m left join lateral (      select d.id, d.plan_step_id from team_delegation d       where d.thread_root_id = $1::uuid and (         d.message_id = m.id or exists (           select 1 from team_delegation_item i where i.delegation_id = d.id and (             i.closed_by_message_id = m.id or (               i.delegate_account_id = m.author_id and d.created_at <= m.created_at               and (i.closed_at is null or i.closed_at >= m.created_at)))))       order by (d.message_id = m.id or exists (select 1 from team_delegation_item i2                  where i2.delegation_id = d.id and i2.closed_by_message_id = m.id)) desc,                d.created_at desc, d.id       limit 1) w on true   where m.id = any($2::uuid[]) and m.thread_root_id = $1::uuid";
+
+/// 작업 로그 행마다 `work: {delegationId, planStepId}` 를 맨 끝 키로 붙인다(못 찾으면 `work: null`). 머리 행은 건드리지 않는다.
+async fn attach_work_of(pool: &PgPool, root: &str, rows: &mut [Row]) -> Result<(), sqlx::Error> {
+    let ids: Vec<String> = rows
+        .iter()
+        .filter(|r| !r.is_root && r.thread_root_id.is_some())
+        .map(|r| r.id.clone())
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let got: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(WORK_OF_SQL)
+        .bind(root)
+        .bind(&ids)
+        .fetch_all(pool)
+        .await?;
+    let by: HashMap<String, (Option<String>, Option<String>)> =
+        got.into_iter().map(|(m, d, s)| (m, (d, s))).collect();
+    for r in rows.iter_mut() {
+        if r.is_root || r.thread_root_id.is_none() {
+            continue;
+        }
+        let work = match by.get(&r.id) {
+            Some((Some(d), step)) => serde_json::json!({"delegationId": d, "planStepId": step}),
+            _ => Value::Null,
+        };
+        if let Some(stripped) = r.body.strip_suffix('}') {
+            let mut b = String::with_capacity(r.body.len() + 96);
+            b.push_str(stripped);
+            b.push_str(",\"work\":");
+            b.push_str(&work.to_string());
+            b.push('}');
+            r.body = b;
+        }
+    }
+    Ok(())
 }
 
 /// since 갈래 문장에 「작성자 = 나, `meta.turnId` = 그 턴」 조건을 더한다 — 러너가 턴 뒤·턴 도중에 「이 턴이 무엇을 올렸나」를 물을 때
@@ -293,6 +413,8 @@ struct Query {
     limit: Option<i64>,
     thread: Option<String>,
     feed: bool,
+    /// CL-9 N4 — 스레드 피드 칸(`lane=human|work`). 스레드(`thread=`)와만 쓴다.
+    lane: Option<FeedLane>,
 }
 
 /// TS 의 zod 쿼리 검사와 같은 판정. 모르는 키는 버린다(zod strip). 같은 키가 둘 이상이면 배열이라 zod 가 거절한다.
@@ -334,7 +456,16 @@ fn parse_query(raw: Option<&str>) -> Result<Query, &'static str> {
             Some("1") => true,
             Some(_) => return Err("feed: must be 1"),
         },
+        lane: match one("lane")? {
+            None => None,
+            Some("human") => Some(FeedLane::Chat),
+            Some("work") => Some(FeedLane::Work),
+            Some(_) => return Err("lane: must be human or work"),
+        },
     };
+    if q.lane.is_some() && q.thread.is_none() {
+        return Err("lane goes with thread (the two feeds are per thread)");
+    }
     if [q.before, q.since, q.around].iter().flatten().count() > 1 {
         return Err("before, since and around are different directions — send one");
     }
@@ -863,34 +994,48 @@ async fn fetch_rows_with(
     let base = |text: &'static str| {
         sqlx::query_as::<_, (String, String, i64, Option<String>, bool)>(text).bind(id)
     };
+    let lane = q.lane.map(|l| match l {
+        FeedLane::Chat => &s.lane_human,
+        FeedLane::Work => &s.lane_work,
+    });
+    let (t_around, t_before, t_since, t_latest) = match lane {
+        Some(l) => (
+            &l.thread_around,
+            &l.thread_before,
+            &l.thread_since,
+            &l.thread_latest,
+        ),
+        None => (
+            &s.thread_around,
+            &s.thread_before,
+            &s.thread_since,
+            &s.thread_latest,
+        ),
+    };
     let fetched = if let Some(t) = q.thread.as_deref() {
         if let Some(a) = q.around {
-            base(&s.thread_around)
+            base(t_around)
                 .bind(t)
                 .bind(a)
                 .bind(half)
                 .fetch_all(pool)
                 .await
         } else if let Some(b) = q.before {
-            base(&s.thread_before)
+            base(t_before)
                 .bind(t)
                 .bind(b)
                 .bind(limit)
                 .fetch_all(pool)
                 .await
         } else if let Some(n) = q.since.filter(|n| *n > 0) {
-            base(&s.thread_since)
+            base(t_since)
                 .bind(t)
                 .bind(n)
                 .bind(limit)
                 .fetch_all(pool)
                 .await
         } else {
-            base(&s.thread_latest)
-                .bind(t)
-                .bind(limit)
-                .fetch_all(pool)
-                .await
+            base(t_latest).bind(t).bind(limit).fetch_all(pool).await
         }
     } else if let Some(a) = q.around {
         base(&s.around).bind(a).bind(half).fetch_all(pool).await
@@ -922,6 +1067,12 @@ async fn fetch_rows_with(
     {
         let mut conn = pool.acquire().await?;
         attach_plan_progress(&mut conn, &mut rows, with_undisposed).await?;
+    }
+    // CL-9 N4 — 작업 로그 피드는 글마다 어느 일의 글인지 붙인다(N5 `work_id` 전까지는 위임 정본에서 고른다).
+    if let (Some(l), Some(t)) = (lane, q.thread.as_deref())
+        && l.work_of
+    {
+        attach_work_of(pool, t, &mut rows).await?;
     }
     // R5 카드 B(Q1): 모든 행에 출처 도장·서버 투영을 붙인다 — 읽을 때만, 저장하지 않는다.
     for r in rows.iter_mut() {
@@ -974,6 +1125,25 @@ pub async fn rows_for_mcp(
         since,
         limit,
         thread,
+        ..Query::default()
+    };
+    Ok(fetch_rows(pool, channel, &q)
+        .await?
+        .into_iter()
+        .map(|r| r.body)
+        .collect())
+}
+
+/// CL-9 N4 — 스레드 한 피드의 최신 쪽 행 JSON 글자들(REST `?thread=&lane=` 과 같은 길, 가시성은 부른 쪽이 본다). DB 시험이 쓴다.
+pub async fn thread_feed_rows(
+    pool: &PgPool,
+    channel: &str,
+    thread: &str,
+    lane: FeedLane,
+) -> Result<Vec<String>, sqlx::Error> {
+    let q = Query {
+        thread: Some(thread.to_string()),
+        lane: Some(lane),
         ..Query::default()
     };
     Ok(fetch_rows(pool, channel, &q)
@@ -1109,7 +1279,12 @@ pub async fn list_messages(
         let oldest = rows.iter().find(|r| r.thread_root_id.as_deref() == Some(t));
         match oldest {
             Some(r) if q.since.is_none() && q.around.is_none() => {
-                exists(pool, &s.has_older_thread, (id.as_str(), Some(t), r.seq)).await
+                let text = match q.lane {
+                    Some(FeedLane::Chat) => &s.lane_human.has_older_thread,
+                    Some(FeedLane::Work) => &s.lane_work.has_older_thread,
+                    None => &s.has_older_thread,
+                };
+                exists(pool, text, (id.as_str(), Some(t), r.seq)).await
             }
             _ => Ok(false),
         }
@@ -1284,6 +1459,47 @@ mod tests {
         assert!(parse_query(Some("feed=1&before=3")).unwrap().feed);
         assert!(parse_query(Some("thread=nope")).is_err());
         assert_eq!(parse_query(Some("x=1&limit=3")).unwrap().limit, Some(3));
+        let t = "thread=0f8fad5b-d9cb-469f-a165-70867728950e";
+        assert_eq!(
+            parse_query(Some(&format!("{t}&lane=human"))).unwrap().lane,
+            Some(FeedLane::Chat)
+        );
+        assert_eq!(
+            parse_query(Some(&format!("{t}&lane=work&before=9")))
+                .unwrap()
+                .lane,
+            Some(FeedLane::Work)
+        );
+        assert!(parse_query(Some(&format!("{t}&lane=unset"))).is_err());
+        assert!(parse_query(Some("lane=human")).is_err());
+    }
+
+    /// 두 피드 문장은 옛 스레드 갈래에 답글 칸 조건만 더한 것이다 — 갈래마다 답글을 고르는 자리 수만큼(머리는 그대로).
+    #[test]
+    fn lane_feeds_add_only_the_reply_condition() {
+        let s = sql();
+        for (l, cond) in [
+            (&s.lane_human, "coalesce(m.lane, 'human') = 'human' and"),
+            (&s.lane_work, "m.lane = 'work' and"),
+        ] {
+            for (old, new) in [
+                (&s.thread_around, &l.thread_around),
+                (&s.thread_before, &l.thread_before),
+                (&s.thread_since, &l.thread_since),
+                (&s.thread_latest, &l.thread_latest),
+            ] {
+                let n = new.matches(cond).count();
+                assert!(n >= 1, "칸 조건이 없다");
+                assert_eq!(new.replace(&format!(" {cond}"), ""), *old);
+            }
+        }
+        assert!(
+            s.lane_human
+                .has_older_thread
+                .contains("coalesce(lane, 'human') = 'human' and")
+        );
+        assert!(s.lane_work.has_older_thread.contains("lane = 'work' and"));
+        assert!(s.lane_work.work_of && !s.lane_human.work_of);
     }
 
     fn step(id: &str, group: Option<&str>, state: &str, deps: &[&str]) -> Value {
