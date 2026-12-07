@@ -2606,6 +2606,8 @@ export const ko = {
   'speech.lane.lines': { other: '{count}줄' },
   'speech.lane.more': { other: '{count}줄 더' },
   'speech.lane.period': '{from}–{to} ({duration})',
+  'speech.lane.systemAuthor': '시스템',
+  'speech.lane.boundary': '여기부터 작업 로그를 따로 접는다 · 위는 표지 없는 옛 글',
 
   // ---------------------------------------------------------------------------
   // thread — **키 순서는 `en.ts` 와 같다**. 다섯이 한 사다리이고, 원래 화면의 낱말을

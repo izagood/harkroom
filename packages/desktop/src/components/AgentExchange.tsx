@@ -15,7 +15,7 @@ import { ProgressRow } from './ProgressRow';
 import { LANE_HOUR_GROUP_MIN, LaneLogList, laneKindCounts } from './LaneLogList';
 import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
-import { stampLabel, timeLabel } from '../lib/day';
+import { stampLabel, timeRangeLabels } from '../lib/day';
 
 /**
  * 에이전트 둘 사이의 주고받기를 **접힌 한 줄**로 그린다(규칙 04 · 계획 Task 5).
@@ -94,8 +94,7 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
   const laneLast = messages[messages.length - 1]!;
   const lanePeriod = longLane && laneFirst
     ? t('speech.lane.period', {
-      from: timeLabel(laneFirst.createdAt, locale),
-      to: timeLabel(laneLast.createdAt, locale),
+      ...timeRangeLabels(laneFirst.createdAt, laneLast.createdAt, locale),
       // 분까지(시안 「7시간 30분」) — 초는 버린다. coarse 는 1시간 58분을 「1시간」으로 줄여 거짓에 가깝다.
       duration: durationLabel(Math.floor(Math.max(0, Date.parse(laneLast.createdAt) - Date.parse(laneFirst.createdAt)) / 60_000) * 60_000, locale),
     })
@@ -103,6 +102,10 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
   const laneCounts = longLane
     ? laneKindCounts(slots.map((it) => (it.kind === 'message' ? it.message : it.messages[0]!)))
     : [];
+  /** 띠의 기간·종류 수 — 접혔을 때도 펼쳤을 때도 같은 글이다(펼쳐 훑는 동안 전체 규모가 머리에 남게, designer #2954 n1). */
+  const laneSummary = lanePeriod !== null
+    ? `${lanePeriod}${laneCounts.map((c) => ` · ${t(`speech.lane.kind.${c.kind}`)} ${c.count}`).join('')}`
+    : null;
   const participants = exchangeParticipants(messages).map((id) => accounts[id]?.handle ?? '…');
   // 시각도 **마지막 말**의 것이다 — 뒤에 붙은 예약 줄이 "마지막"을 끌고 가지 않게.
   const last = speech[speech.length - 1] ?? messages[messages.length - 1]!;
@@ -134,7 +137,9 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
           className="mx-4 my-0.5 rounded-sm px-1 text-meta text-fg-agent hover:bg-surface-hover"
           onClick={() => setOpen(false)}
         >
-          {lane ? t('speech.lane.workLog', { count: laneLines }) : participants.join(' ↔ ')} · {t('speech.exchange.collapse')}
+          {lane ? t('speech.lane.workLog', { count: laneLines }) : participants.join(' ↔ ')}
+          {laneSummary !== null && <span data-testid="lane-period" className="text-fg-muted"> · {laneSummary}</span>}
+          {' · '}{t('speech.exchange.collapse')}
         </button>
         {/* 펼치면 **평소의 메시지 그대로** 보인다 — 접힘은 표시 단계의 일이고, 펼친 뒤에는
             다른 말과 같은 대접을 받아야 한다(별도 조판을 두면 어휘가 하나 더 늘어난다). */}
@@ -186,8 +191,7 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
             시각(`shrink-0`)은 남는다(designer #2952 판정 3). */}
         {lanePeriod !== null ? (
           <span data-testid="lane-period" className="min-w-0 truncate text-fg-muted">
-            {lanePeriod}
-            {laneCounts.map((c) => ` · ${t(`speech.lane.kind.${c.kind}`)} ${c.count}`).join('')}
+            {laneSummary}
           </span>
         ) : <>
         <span data-testid="exchange-participants" className={lane ? 'min-w-0 truncate' : 'shrink-0 font-medium'}>

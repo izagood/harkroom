@@ -4352,6 +4352,8 @@ export const en = {
   'speech.lane.lines': { one: '{count} line', other: '{count} lines' },
   'speech.lane.more': { one: '{count} more line', other: '{count} more lines' },
   'speech.lane.period': '{from}–{to} ({duration})',
+  'speech.lane.systemAuthor': 'System',
+  'speech.lane.boundary': 'Work logs fold separately from here · messages above have no lane tag',
 
   // ---------------------------------------------------------------------------
   // thread — **판정 이름이지 화면 이름이 아니다**(`waitChain`·`daemonFacts` 와 같은 근거).
