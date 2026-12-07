@@ -222,6 +222,10 @@ SERVER_BIN=crates/harkroom-server/target/debug/harkroom-server \
   crates/harkroom-server/scripts/db-tests.sh
 ```
 
+## Database Migrations
+
+Before adding a file under `crates/harkroom-server/migrations/`, read [`docs/migrations.md`](docs/migrations.md) (locks, moving large data changes out of migrations, FK / NOT NULL / index patterns, pre-merge checklist) and the expand/contract rules in [`docs/operations.md`](docs/operations.md) section 12.
+
 ## Regression Testing Convention
 
 When fixing a bug or adding a new feature, write a regression test that:
