@@ -1296,6 +1296,40 @@ class StringsEn implements Strings {
   String laneWorkLog(int n) => n == 1 ? 'Work log · 1 line' : 'Work log · $n lines';
   @override
   String exchangeAttachments(int n) => n == 1 ? '1 attachment' : '$n attachments';
+  @override
+  String get exchangeLast => 'last {time}';
+  @override
+  String get laneViewLabel => 'View';
+  @override
+  String get laneViewChat => 'Chat';
+  @override
+  String get laneViewAll => 'All';
+  @override
+  String get laneKindDelegation => 'Handoff';
+  @override
+  String get laneKindReport => 'Report';
+  @override
+  String get laneKindProgress => 'Progress';
+  @override
+  String get laneKindWake => 'Scheduled';
+  @override
+  String get laneKindSystem => 'System';
+  @override
+  String get laneKindPost => 'Post';
+  @override
+  String get laneKindMerge => 'Merge';
+  @override
+  String get laneHour => '{hour}:00';
+  @override
+  String laneLines(int n) => n == 1 ? '1 line' : '$n lines';
+  @override
+  String laneMore(int n) => n == 1 ? '1 more line' : '$n more lines';
+  @override
+  String get lanePeriod => '{from}–{to} ({duration})';
+  @override
+  String get laneSystemAuthor => 'System';
+  @override
+  String get laneBoundary => 'Work logs fold separately from here · messages above have no lane tag';
 
   @override
   String get wakeStatusChecked => 'Checked {when} · nothing new';

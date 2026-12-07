@@ -369,3 +369,61 @@ String _stripMarkdown(String line) => line
     .replaceAll(RegExp(r'(\*\*|__|~~|`)'), '')
     .replaceAllMapped(RegExp(r'(^|\s)[*_](\S)'), (m) => '${m[1]}${m[2]}')
     .replaceAllMapped(RegExp(r'(\S)[*_](?=\s|$)'), (m) => m[1]!);
+
+/// 원본 `laneBoundaryId`(lib/laneBoundary.ts) — 스레드의 **옛/새 경계 줄**이 설 자리: 표지 없는 옛 글 뒤에 오는
+/// 첫 칸 표지(`lane`) 글의 id. 옛 글만 있거나 처음부터 표지가 붙은 스레드는 `null` 이다.
+String? laneBoundaryId(Iterable<MessageRow> thread) {
+  var sawOld = false;
+  for (final m in thread) {
+    if (m.lane == null) {
+      sawOld = true;
+      continue;
+    }
+    return sawOld ? m.id : null;
+  }
+  return null;
+}
+
+/// 작업 로그 한 줄의 종류 — 원본 `laneRowKind`(components/LaneLogList.tsx).
+enum LaneRowKind { delegation, report, progress, wake, merge, system, post }
+
+LaneRowKind laneRowKind(MessageRow m) {
+  if (m.kind == MessageKind.progress) return LaneRowKind.progress;
+  if (m.kind == MessageKind.wake) return LaneRowKind.wake;
+  if (m.kind == MessageKind.system) {
+    // 머지 결과 줄은 서버가 `meta.i18n` 키(`system.merge.merged*`)를 싣는다 — 본문 글자로 짐작하지 않는다.
+    final tag = m.meta['i18n'];
+    final key = tag is Map ? tag['key'] : null;
+    return key is String && key.startsWith('system.merge.merged') ? LaneRowKind.merge : LaneRowKind.system;
+  }
+  if (_isDelegation(m.meta)) return LaneRowKind.delegation;
+  if (_reportChecks(m.meta) != null) return LaneRowKind.report;
+  return LaneRowKind.post;
+}
+
+/// 위임 글의 받는 쪽(원본 `readDelegationMeta(m.meta)?.to`) — 문자열만 남긴다.
+List<String> laneDelegationTo(MessageRow m) {
+  if (!_isDelegation(m.meta)) return const [];
+  final to = (m.meta['delegation']! as Map)['to']! as List;
+  return [for (final x in to) if (x is String) x];
+}
+
+/// 이 줄 수 이상인 구간은 띠에 기간·종류 수를 싣고, 펼치면 **1시간 묶음**으로 한 번 더 접는다(원본 `LANE_HOUR_GROUP_MIN`).
+const int laneHourGroupMin = 50;
+
+/// 한 시간 묶음이 이보다 길면 앞 [laneHourPage] 줄만 그리고 「N줄 더」를 둔다.
+const int laneHourPageMin = 40;
+const int laneHourPage = 20;
+
+/// 띠·묶음 머리에 세는 종류 — 사람이 신경 쓸 것만(진행·예약은 뺀다).
+const List<LaneRowKind> laneCountedKinds = [LaneRowKind.delegation, LaneRowKind.report, LaneRowKind.merge];
+
+/// 종류별 수(0인 종류는 뺀다) — 원본 `laneKindCounts`.
+List<(LaneRowKind, int)> laneKindCounts(Iterable<MessageRow> rows) {
+  final n = <LaneRowKind, int>{};
+  for (final m in rows) {
+    final k = laneRowKind(m);
+    n[k] = (n[k] ?? 0) + 1;
+  }
+  return [for (final k in laneCountedKinds) if ((n[k] ?? 0) > 0) (k, n[k]!)];
+}

@@ -1297,6 +1297,40 @@ class StringsKo implements Strings {
   String laneWorkLog(int n) => '작업 로그 $n줄';
   @override
   String exchangeAttachments(int n) => '첨부 $n개';
+  @override
+  String get exchangeLast => '마지막 {time}';
+  @override
+  String get laneViewLabel => '보기';
+  @override
+  String get laneViewChat => '대화';
+  @override
+  String get laneViewAll => '전체';
+  @override
+  String get laneKindDelegation => '위임';
+  @override
+  String get laneKindReport => '보고';
+  @override
+  String get laneKindProgress => '진행';
+  @override
+  String get laneKindWake => '예약';
+  @override
+  String get laneKindSystem => '시스템';
+  @override
+  String get laneKindPost => '글';
+  @override
+  String get laneKindMerge => '머지';
+  @override
+  String get laneHour => '{hour}시';
+  @override
+  String laneLines(int n) => '$n줄';
+  @override
+  String laneMore(int n) => '$n줄 더';
+  @override
+  String get lanePeriod => '{from}–{to} ({duration})';
+  @override
+  String get laneSystemAuthor => '시스템';
+  @override
+  String get laneBoundary => '여기부터 작업 로그를 따로 접는다 · 위는 표지 없는 옛 글';
 
   @override
   String get wakeStatusChecked => '{when} 확인 · 새로 없음';

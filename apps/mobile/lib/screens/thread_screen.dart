@@ -17,6 +17,7 @@ import 'agent_model.dart';
 import 'agent_rows.dart';
 import 'composer_attachments.dart';
 import 'feed_pin.dart';
+import 'lane_log.dart';
 import 'mention_button.dart';
 import 'message_feed.dart';
 import 'message_list_screen.dart';
@@ -101,6 +102,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
     _community = app.activeKey;
     _composer.text = app.draftFor(widget.rootId);
     _composer.addListener(_keepDraft);
+    // 「대화 / 전체」 기억(CL-6b)을 한 번 읽는다 — 못 읽으면 「대화」로 그린다.
+    unawaited(app.loadLaneView());
     if (widget.askStepId != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _startAsk(widget.askStepId!);
@@ -332,6 +335,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// 이 화면에서 펼친 주고받기(구간 첫 행 id). 화면을 떠나면 다시 접힌다 — 데스크톱도 펼침을 기억하지 않는다.
   final Set<String> _openExchanges = {};
 
+  /// 지난 빌드의 「전체」 — 「전체」→「대화」로 바뀐 그 빌드에서만 손으로 편 띠를 접는다.
+  bool _lastViewAll = false;
+
   /// 이 화면에서 펼친 지난 줄 묶음(첫 행 id). 찾은 줄이 그 안에 있으면 펼친 채로 연다.
   final Set<String> _openPastRuns = {};
 
@@ -355,17 +361,32 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   /// 접힌 주고받기. 찾기·링크로 온 줄([ThreadScreen.highlightId])이 그 안에 있으면 **펼쳐서** 연다 —
   /// 접힌 줄 뒤에 숨은 것을 가리키면 사람은 엉뚱한 자리에 떨어진다.
-  List<Widget> _exchangeRows(BuildContext context, FeedExchange item) {
+  ///
+  /// 머리 「전체」([AppState.laneViewAll])면 모든 띠가 펼쳐 선다. 작업 로그 칸 띠(`lane`)는 펼치면 **한 줄 목록**
+  /// ([LaneLogList])이고, 줄을 누르면 그 자리에서 본문이 열린다. 옛 주고받기는 지금처럼 글이 통째로 선다.
+  List<Widget> _exchangeRows(BuildContext context, FeedExchange item, {required bool viewAll}) {
     final hit = widget.highlightId != null && item.slot.rows.any((m) => m.id == widget.highlightId);
-    final open = hit || _openExchanges.contains(item.key);
+    final open = viewAll || hit || _openExchanges.contains(item.key);
     void toggle() => setState(() {
           if (!_openExchanges.remove(item.key)) _openExchanges.add(item.key);
         });
     final header = KeyedSubtree(
       key: feedItemKey(item),
-      child: ExchangeRow(exchange: item.slot, open: open, onToggle: hit ? () {} : toggle),
+      child: ExchangeRow(exchange: item.slot, open: open, onToggle: hit ? () {} : toggle, viewAll: viewAll),
     );
     if (!open) return [header];
+    if (item.slot.lane) {
+      return [
+        header,
+        LaneLogList(
+          key: ValueKey('${feedItemKey(item).value}:lane'),
+          items: item.items,
+          viewAll: viewAll,
+          highlightId: widget.highlightId,
+          buildItem: (it) => _replyRow(context, it),
+        ),
+      ];
+    }
     final k = context.tokens;
     return [
       header,
@@ -465,6 +486,13 @@ class _ThreadScreenState extends State<ThreadScreen> {
         ? [FeedMessage(first.message, continued: first.continued), ...built.skip(1)]
         : built;
     final allReplies = foldPastRuns(foldExchanges(unfolded, folds), DateTime.now().toUtc());
+    // 「대화」로 돌아오면 손으로 펼친 띠도 접는다 — 「대화」는 접힌 모습이라는 약속이다(데스크톱과 같다).
+    final viewAll = app.laneViewAll;
+    if (_lastViewAll && !viewAll) _openExchanges.clear();
+    _lastViewAll = viewAll;
+    // 옛/새 경계 줄(CL-6b): 표지 없는 옛 글 뒤 첫 칸 표지 글 앞에 한 번.
+    final boundaryId = laneBoundaryId([?root, ...threadRows]);
+    final hasFold = allReplies.any((it) => it is FeedExchange);
     final firstReplyAt = first is FeedMessage ? first.message.createdAt : null;
     final failed = app.failedSends[widget.rootId] ?? const <FailedSend>[];
     final load = app.threadLoad[widget.rootId];
@@ -544,11 +572,13 @@ class _ThreadScreenState extends State<ThreadScreen> {
           ),
         )
       else
-        for (final item in replies)
+        for (final item in replies) ...[
+          if (boundaryId != null && laneLead(item).id == boundaryId) const LaneBoundaryRow(),
           if (item is FeedExchange)
-            ..._exchangeRows(context, item)
+            ..._exchangeRows(context, item, viewAll: viewAll)
           else
             _replyRow(context, item),
+        ],
       // 링크·찾기로 받은 창 **아래**가 비었다(최신 답글이 안 실렸다) — 스레드가 여기서 끝난 것처럼 보이지 않게
       // 띠를 세운다. 누르면 최신 페이지로 간다(designer n1, #1191 후속 d1).
       if (load == LoadState.loaded && app.threadTailMissing.contains(widget.rootId))
@@ -568,11 +598,13 @@ class _ThreadScreenState extends State<ThreadScreen> {
       if (newReplies.isEmpty) ...failed.map((item) => FailedSendRow(item: item)),
     ];
     final belowRows = <Widget>[
-      for (final item in newReplies)
+      for (final item in newReplies) ...[
+        if (boundaryId != null && laneLead(item).id == boundaryId) const LaneBoundaryRow(),
         if (item is FeedExchange)
-          ..._exchangeRows(context, item)
+          ..._exchangeRows(context, item, viewAll: viewAll)
         else
           _replyRow(context, item),
+      ],
       if (newReplies.isNotEmpty) ...failed.map((item) => FailedSendRow(item: item)),
     ];
 
@@ -590,6 +622,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
         ),
         // 머리 돋보기 → **이 스레드** 범위로 연다(데스크톱 ⌘F 와 같은 물음).
         actions: [
+          // 「대화 / 전체」(CL-6b) — 접힌 띠가 있는 스레드에서만 선다(없으면 바꿀 것이 없다).
+          if (hasFold || viewAll) const LaneViewSwitch(),
           SearchButton(
             key: const Key('thread-search'),
             scope: SearchScope.thread,

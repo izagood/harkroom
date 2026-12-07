@@ -471,6 +471,35 @@ abstract class Strings {
   String laneWorkLog(int n);
   String exchangeAttachments(int n);
 
+  /// 접힌 줄 끝 「마지막 {time}」 — 데스크톱 `speech.exchange.last`.
+  String get exchangeLast;
+
+  /// 스레드 머리 「대화 / 전체」 스위치(CL-6b) — 데스크톱 `speech.lane.view.*`.
+  String get laneViewLabel;
+  String get laneViewChat;
+  String get laneViewAll;
+
+  /// 작업 로그 한 줄 목록의 종류 칩 — 데스크톱 `speech.lane.kind.*`.
+  String get laneKindDelegation;
+  String get laneKindReport;
+  String get laneKindProgress;
+  String get laneKindWake;
+  String get laneKindSystem;
+  String get laneKindPost;
+  String get laneKindMerge;
+
+  /// 1시간 묶음 머리(`{hour}` 는 두 자리) · 줄 수 · 「N줄 더」 · 긴 구간 기간 `{from}–{to} ({duration})`.
+  String get laneHour;
+  String laneLines(int n);
+  String laneMore(int n);
+  String get lanePeriod;
+
+  /// 시스템 줄의 「누가」 자리 — 줄을 일으킨 계정을 말한 사람처럼 적지 않는다.
+  String get laneSystemAuthor;
+
+  /// 옛/새 경계 줄 — 데스크톱 `speech.lane.boundary`.
+  String get laneBoundary;
+
   /// 대기 줄의 머리말.
   String get wakeStatusChecked;
   String get wakeStatusCheckedNoTime;
@@ -1609,6 +1638,8 @@ abstract class Strings {
 /// 무조건 빨개지고, 그 시험을 끄면 진짜로 번역이 빠진 키도 함께 통과한다. 예외를
 /// **값으로** 적어 두는 것이 시험을 끄는 것보다 낫다 — 늘어나면 눈에 보인다.
 const Set<String> i18nAllowSameAsEnglish = {
+  // 작업 로그 긴 구간의 기간 「{from}–{to} ({duration})」 — 시각·길이뿐이라 두 언어가 같다(데스크톱 `speech.lane.period`).
+  'lanePeriod',
   // 카드 B 상태 줄 — 기호·선택지 이름·시각·계정 이름뿐이라 두 언어가 같다(Q4 designer a).
   'cardAnswered',
   'cardAnsweredBy',
@@ -1798,6 +1829,23 @@ Map<String, String> stringsToMap(Strings s) => {
       'exchangeCount': s.exchangeCount(0),
       'laneWorkLog': s.laneWorkLog(0),
       'exchangeAttachments': s.exchangeAttachments(0),
+      'exchangeLast': s.exchangeLast,
+      'laneViewLabel': s.laneViewLabel,
+      'laneViewChat': s.laneViewChat,
+      'laneViewAll': s.laneViewAll,
+      'laneKindDelegation': s.laneKindDelegation,
+      'laneKindReport': s.laneKindReport,
+      'laneKindProgress': s.laneKindProgress,
+      'laneKindWake': s.laneKindWake,
+      'laneKindSystem': s.laneKindSystem,
+      'laneKindPost': s.laneKindPost,
+      'laneKindMerge': s.laneKindMerge,
+      'laneHour': s.laneHour,
+      'laneLines': s.laneLines(0),
+      'laneMore': s.laneMore(0),
+      'lanePeriod': s.lanePeriod,
+      'laneSystemAuthor': s.laneSystemAuthor,
+      'laneBoundary': s.laneBoundary,
       'wakeStatusChecked': s.wakeStatusChecked,
       'wakeStatusCheckedNoTime': s.wakeStatusCheckedNoTime,
       'wakeStatusCanceled': s.wakeStatusCanceled,
