@@ -192,6 +192,13 @@ impl ProviderLaneError {
 
 impl fmt::Display for ProviderLaneError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.code == crate::fail_text::WORKSPACE_PROTECTED_CODE {
+            return write!(
+                f,
+                "작업 폴더에 지시를 바꾸는 이름이 있어 멈췄다({}) — 키 설정은 고칠 것이 없다",
+                self.code
+            );
+        }
         write!(
             f,
             "API 키 연결을 준비하지 못했다({}) — 데스크톱의 에이전트 설정에서 API 주소·키를 확인하라",

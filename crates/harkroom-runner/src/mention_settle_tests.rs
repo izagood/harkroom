@@ -423,3 +423,22 @@ fn lease_gate_unreachable_runs_after_cap() {
         assert_eq!(lease_gate(&mut l, &mut d, 2, 1, s), LeaseGate::Run);
     }
 }
+
+/// 작업 폴더 보호(`workspace_protected`)는 키·주소가 아니라 폴더를 가리킨다 — 다시 불러도 같은 자리라 retryable 이 아니다. 경로는 싣지 않는다.
+#[test]
+fn workspace_protected_points_to_folder_not_key_settings() {
+    let (mut l, tried) = started(&[11]);
+    let mut d = Fake::default();
+    let end = TurnEnd::ProviderLane {
+        code: "workspace_protected".into(),
+        recallable: false,
+    };
+    settle(&mut l, &mut d, 11, tried, end, false, false);
+    let f = &d.fails[0];
+    assert!(!f.retryable);
+    assert_eq!(f.lane_code.as_deref(), Some("workspace_protected"));
+    assert!(f.what.contains("작업 폴더"), "{}", f.what);
+    let reason = f.reason.as_deref().unwrap();
+    assert!(reason.contains("키 설정은 고칠 것이 없다"), "{reason}");
+    assert!(!f.what.contains("API 주소") && !reason.contains("API 주소"));
+}

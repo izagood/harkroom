@@ -158,3 +158,30 @@ fn sandbox_missing_notice_points_to_install_not_settings() {
         "sandbox_missing"
     );
 }
+
+/// 작업 폴더 보호 실패는 키·주소가 아니라 폴더의 이름을 치우라고 말한다. 경로·폴더 이름은 싣지 않는다(코드만).
+#[test]
+fn workspace_protected_notice_points_to_folder_not_settings() {
+    let n = provider_lane_notice("workspace_protected");
+    assert!(
+        n.contains("작업 폴더") && n.contains("키 설정은 고칠 것이 없습니다"),
+        "{n}"
+    );
+    assert!(n.contains("까닭: workspace_protected"), "{n}");
+    assert!(!n.contains("API 주소"), "{n}");
+    assert!(!provider_lane_recallable("workspace_protected"));
+    let e = crate::provider_lane::ProviderLaneError::new("workspace_protected");
+    assert_eq!(e.code(), "workspace_protected");
+    let shown = e.to_string();
+    assert!(
+        shown.contains("키 설정은 고칠 것이 없다") && !shown.contains("API 주소"),
+        "{shown}"
+    );
+    // 다른 코드는 지금처럼 키·주소 확인을 말한다.
+    assert!(provider_lane_notice("bad_value").contains("API 주소"));
+    assert!(
+        crate::provider_lane::ProviderLaneError::new("bad_value")
+            .to_string()
+            .contains("API 주소")
+    );
+}

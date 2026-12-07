@@ -360,6 +360,13 @@ pub fn settle(
                     "이 기기에 bubblewrap(bwrap)이 없어 API 키 턴을 격리할 수 없어 띄우지 않았다",
                     "이 기기에서 sudo apt-get install -y bubblewrap 을 실행한 뒤 다시 불러야 한다 — 키 설정은 고칠 것이 없다",
                 )
+            } else if code == crate::fail_text::WORKSPACE_PROTECTED_CODE {
+                // 키·주소 문제가 아니다 — 작업 폴더의 이름을 치워야 풀린다. 치우기 전에는 다시 불러도 같은 자리에서 막힌다.
+                (
+                    false,
+                    "작업 폴더에 지시를 바꾸는 이름이 있어 API 키 턴을 띄우지 않았다",
+                    "작업 폴더에서 그 이름(.claude·CLAUDE.md 등)을 치운 뒤 다시 불러야 한다 — 키 설정은 고칠 것이 없다",
+                )
             } else if recallable {
                 (
                     true,
