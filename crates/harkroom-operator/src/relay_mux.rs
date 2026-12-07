@@ -387,6 +387,26 @@ impl RelayMux {
         }
     }
 
+    /// `runner.started` 를 서버에 낸 **직후** 부른다 — 그 러너의 마지막 announce(세션·caps)를 한 번 더 낸다.
+    ///
+    /// 러너 링크(첫 announce)와 spawn 반환(`runner.started`)은 다른 스레드라 서버 채널에 들어가는 순서가 보장되지 않는다.
+    /// 서버는 `runner.started` 전에 온 러너 프레임을 버리므로, announce 가 앞질렀으면 서버의 그 러너 caps 가 빈 채로 남아
+    /// 모든 터미널이 읽기 전용(`runner-outdated`)으로 열렸다. announce 가 아직 안 왔으면 보낼 것이 없다 — 그때는 그 announce 가
+    /// started 뒤에 간다(`track` 이 `send` 보다 먼저라, 앞질러 간 announce 는 여기서 반드시 보인다).
+    /// 잠근 채 보낸다(보내기는 큐에 넣을 뿐이다) — 그 사이 끝난 세션을 낡은 목록으로 되살리지 않게.
+    pub fn reannounce(&self, runner_id: &str) -> bool {
+        let known = lock(&self.known);
+        let Some(e) = known.get(runner_id) else {
+            return false;
+        };
+        self.deps
+            .send_to_server(&OperatorToServerFrame::RunnerAnnounce {
+                runner_id: runner_id.to_string(),
+                sessions: e.sessions.iter().map(|(_, s)| s.clone()).collect(),
+                caps: e.caps.clone(),
+            })
+    }
+
     /// 러너가 죽었다 — 그 목록을 잊는다.
     pub fn forget(&self, runner_id: &str) {
         lock(&self.known).remove(runner_id);
@@ -600,6 +620,43 @@ mod tests {
         assert_eq!(
             lock(&f.to_server)[0],
             json!({"type":"interactive.error","runnerId":"r1","requestId":"q1","message":"막힘"})
+        );
+    }
+
+    #[test]
+    fn reannounce_after_started_restores_caps_when_announce_raced_ahead() {
+        // 순서가 뒤집힌 경우: 러너 링크의 첫 announce 가 runner.started 보다 먼저 서버 채널에 들어갔다(서버는 그것을 버린다).
+        let (f, m) = mux();
+        m.on_runner_frame(
+            "r1",
+            json!({"type":"announce","sessions":[sess("s1")],"caps":["input"]}),
+        );
+        m.on_runner_frame("r1", json!({"type":"session.started","session":sess("s2")}));
+        lock(&f.to_server).clear();
+        // runner.started 를 낸 직후 — 마지막 announce 가 caps 째로 다시 나가야 한다.
+        assert!(m.reannounce("r1"));
+        let sent = lock(&f.to_server).clone();
+        assert_eq!(
+            sent,
+            vec![
+                json!({"type":"runner.announce","runnerId":"r1","sessions":[sess("s1"),sess("s2")],"caps":["input"]})
+            ]
+        );
+    }
+
+    #[test]
+    fn reannounce_before_first_announce_sends_nothing() {
+        // 바른 순서: runner.started 가 먼저 — announce 는 아직 안 왔고, 오면 그대로 started 뒤에 간다.
+        let (f, m) = mux();
+        assert!(!m.reannounce("r1"));
+        assert!(lock(&f.to_server).is_empty());
+        m.on_runner_frame(
+            "r1",
+            json!({"type":"announce","sessions":[],"caps":["input"]}),
+        );
+        assert_eq!(
+            lock(&f.to_server).clone(),
+            vec![json!({"type":"runner.announce","runnerId":"r1","sessions":[],"caps":["input"]})]
         );
     }
 
