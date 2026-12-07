@@ -34,9 +34,13 @@ class FoldProgress extends FoldSlot {
 
 /// 접힌 주고받기. [items] 는 말과 진행 묶음이 원래 순서로, [messages] 는 그중 말(예약 줄 포함)만.
 class FoldExchange extends FoldSlot {
-  const FoldExchange({required this.messages, required this.items});
+  const FoldExchange({required this.messages, required this.items, this.lane = false});
   final List<MessageRow> messages;
   final List<FoldSlot> items;
+
+  /// 서버 칸 표지(`lane == 'work'`)로 접은 작업 로그 구간인가(CL-6, 원본 `lane`). 참이면 접힌 줄이
+  /// 「작업 로그 N줄」 띠로 서고, 참여자는 [laneParticipants] 순서다.
+  final bool lane;
 
   /// 구간이 담은 행 전부(진행 포함) — 원본 `exchangeRows`.
   List<MessageRow> get rows => [
@@ -87,9 +91,14 @@ List<FoldSlot> groupAgentExchanges(
   var run = <FoldSlot>[];
   var turnOpen = false;
   final answered = <String>{};
+  // 지금 모으는 구간에 서버가 작업 로그 칸(`work`)으로 찍은 글이 있는가.
+  var laneRun = false;
 
   void flush({bool atEnd = false}) {
-    if (run.isEmpty) return;
+    if (run.isEmpty) {
+      laneRun = false;
+      return;
+    }
     final tail = <FoldSlot>[];
     if (atEnd) {
       while (run.isNotEmpty) {
@@ -101,13 +110,17 @@ List<FoldSlot> groupAgentExchanges(
     final messages = [for (final it in run) if (it is FoldMessage) it.message];
     final speech = messages.where(isExchangeSpeech).toList();
     final authors = {for (final m in speech) m.authorId};
-    if (authors.length >= 2 && speech.length >= 2) {
+    if (laneRun && messages.any((m) => m.lane == 'work')) {
+      // 칸 표지로 접는 구간 — 말 한 줄·혼잣말도 접는다(서버 판정이라 문턱이 없다).
+      out.add(FoldExchange(messages: messages, items: run, lane: true));
+    } else if (authors.length >= 2 && speech.length >= 2) {
       out.add(FoldExchange(messages: messages, items: run));
     } else {
       out.addAll(run);
     }
     out.addAll(tail);
     run = <FoldSlot>[];
+    laneRun = false;
   }
 
   for (final slot in slots) {
@@ -124,6 +137,24 @@ List<FoldSlot> groupAgentExchanges(
         turnOpen = true;
         answered.clear();
       }
+      out.add(slot);
+      continue;
+    }
+    // 서버 칸 표지가 있으면 그것을 따른다(CL-5·CL-6). 표지 없는 옛 글만 아래 규칙 04 로 간다.
+    if (m.lane == 'work' && isAgent(m.authorId)) {
+      // 표지 없는 옛 run 은 첫 표지 글에서 끊는다(원본 ⑥ nit n1).
+      if (!laneRun && run.any((it) => it is FoldMessage && it.message.lane == null)) flush();
+      if (_isDelegation(m.meta)) {
+        turnOpen = false;
+        answered.clear();
+      }
+      laneRun = true;
+      run.add(slot);
+      continue;
+    }
+    if (m.lane == 'human' && isAgent(m.authorId)) {
+      flush();
+      answered.add(m.authorId);
       out.add(slot);
       continue;
     }
@@ -199,6 +230,19 @@ final RegExp _mentionToken = RegExp(r'<@([0-9a-f-]{36})>');
 
 List<String> _mentionedIds(String body) =>
     {for (final m in _mentionToken.allMatches(body)) if (m[1] != null) m[1]!}.toList(growable: false);
+
+/// 원본 `laneParticipants` — 작업 로그 띠의 참여자. 말한 줄이 많은 순(같으면 처음 나온 순).
+List<String> laneParticipants(List<MessageRow> messages) {
+  final count = <String, int>{};
+  for (final m in messages) {
+    if (isExchangeSpeech(m)) count[m.authorId] = (count[m.authorId] ?? 0) + 1;
+  }
+  final first = exchangeParticipants(messages);
+  return [...first]..sort((a, b) {
+      final d = count[b]! - count[a]!;
+      return d != 0 ? d : first.indexOf(a) - first.indexOf(b);
+    });
+}
 
 /// 원본 `exchangeParticipants` — 말한 쪽만, 등장 순서대로.
 List<String> exchangeParticipants(List<MessageRow> messages) {

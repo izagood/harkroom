@@ -1294,6 +1294,8 @@ class StringsKo implements Strings {
   @override
   String exchangeCount(int n) => '$n번 주고받음';
   @override
+  String laneWorkLog(int n) => '작업 로그 $n줄';
+  @override
   String exchangeAttachments(int n) => '첨부 $n개';
 
   @override

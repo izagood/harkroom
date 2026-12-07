@@ -340,9 +340,14 @@ class MessageRow {
     this.uiOrigin,
     this.cardUi,
     this.uiState,
+    this.lane,
   });
 
   final String id;
+
+  /// 서버가 찍은 칸 표지(CL-2′) — `'human'`(사람 칸)·`'work'`(작업 로그 칸). 표지 없는 옛 글과
+  /// 모르는 값은 `null` 이다 — 그때는 규칙 04 추측으로 접는다(데스크톱 `lane` 과 같다).
+  final String? lane;
 
   /// 채널 안에서 **단조 증가**한다. 목록을 이어 붙일 때의 커서이고, 같은 메시지가 두 번
   /// 와도 이것으로 가려낸다(재연결 직후에 실제로 그런 일이 생긴다).
@@ -433,6 +438,7 @@ class MessageRow {
         uiOrigin: uiOrigin,
         cardUi: cardUi,
         uiState: uiState,
+        lane: lane,
       );
 
   /// 스레드 상태를 바꾼 사본(`thread.status` 이벤트).
@@ -460,6 +466,7 @@ class MessageRow {
         uiOrigin: uiOrigin,
         cardUi: cardUi,
         uiState: uiState,
+        lane: lane,
       );
 
   /// 계획판 진행률을 갈아 끼운 사본(`thread.plan.changed`·앞 값 지키기).
@@ -487,6 +494,7 @@ class MessageRow {
         uiOrigin: uiOrigin,
         cardUi: cardUi,
         uiState: uiState,
+        lane: lane,
       );
 
   bool get isThreadRoot => threadRootId == null;
@@ -536,6 +544,7 @@ class MessageRow {
       uiOrigin: uiOrigin,
       cardUi: cardUi,
       uiState: next,
+      lane: lane,
     );
   }
 
@@ -589,6 +598,7 @@ class MessageRow {
         uiOrigin: uiOrigin,
         cardUi: cardUi,
         uiState: uiState,
+        lane: lane,
     );
   }
 
@@ -627,6 +637,7 @@ class MessageRow {
         status: ThreadStatusMark.fromJson(j['statusReaction']),
         planProgress: PlanProgressMark.fromJson(j['planProgress']),
         planProgressKnown: j.containsKey('planProgress'),
+        lane: const ['human', 'work'].contains(j['lane']) ? j['lane']! as String : null,
         ui: j['ui'] is List ? List<Object?>.unmodifiable(j['ui']! as List) : null,
         uiOrigin: const ['agent', 'server_choice', 'server_grant'].contains(j['uiOrigin']) ? j['uiOrigin']! as String : null,
         cardUi: j['cardUi'] is List ? List<Object?>.unmodifiable(j['cardUi']! as List) : null,
