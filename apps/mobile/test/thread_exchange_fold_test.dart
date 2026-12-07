@@ -25,6 +25,9 @@ const _shortLast = '다시 돌렸다 전부 통과';
 /// 구간의 마지막 말(r4). 긴 말에서도 횟수가 보이는지 볼 때 바꾼다.
 var _lastBody = _shortLast;
 
+/// 글 id → 서버 칸 표지(CL-6). 비면 표지 없는 옛 글이다(규칙 04).
+var _lanes = <String, String>{};
+
 List<(String, String, String)> get _rows => [
       ('root', 'forge', '원글: 테스트 돌려 줘'),
       ('r2', 'codex', '돌리는 중이다'),
@@ -65,6 +68,7 @@ MockClient _client() => MockClient((req) async {
                 'authorId': author,
                 'body': body,
                 'kind': 'user',
+                if (_lanes[id] != null) 'lane': _lanes[id],
                 'replyCount': id == 'root' ? _rows.length - 1 : null,
                 'createdAt': DateTime.utc(2026, 10, 13, 9).add(Duration(minutes: seq)).toIso8601String(),
               },
@@ -165,5 +169,34 @@ void main() {
     await tester.tap(_fold);
     await tester.pump();
     expect(find.textContaining('실패 둘 고쳤다'), findsOneWidget);
+  });
+
+  testWidgets('칸 표지가 work 면 「작업 로그 N줄 · 참여자」 띠로 접고 횟수는 싣지 않는다(CL-6)', (tester) async {
+    _lanes = {'r2': 'work', 'r3': 'work', 'r4': 'work', 'r5': 'human'};
+    addTearDown(() => _lanes = {});
+    await _open(tester);
+    expect(_fold, findsOneWidget);
+    final line = tester.widget<Text>(find.byKey(const Key('exchange-line-r2'))).textSpan!.toPlainText();
+    // 참여자는 말이 많은 순(codex 2줄 > forge 1줄), 쉼표로 잇는다 — 데스크톱 띠와 같다.
+    expect(line, startsWith('${stringsFor('ko').laneWorkLog(3)} · codex, forge'));
+    expect(_count, findsNothing);
+    expect(find.textContaining('사람 말: 고마워'), findsOneWidget);
+  });
+
+  testWidgets('human 칸 에이전트 글은 사람 뒤 첫 답이 아니어도 펼친다(CL-6)', (tester) async {
+    _lanes = {'r2': 'work', 'r3': 'human', 'r4': 'work'};
+    addTearDown(() => _lanes = {});
+    await _open(tester);
+    expect(find.textContaining('실패 둘 고쳤다'), findsOneWidget);
+    // human 글이 구간을 끊어 앞뒤가 따로 작업 로그 띠가 된다.
+    expect(find.byKey(const Key('exchange-r2')), findsOneWidget);
+    expect(find.byKey(const Key('exchange-r4')), findsOneWidget);
+    final line = tester.widget<Text>(find.byKey(const Key('exchange-line-r2'))).textSpan!.toPlainText();
+    expect(line, startsWith(stringsFor('ko').laneWorkLog(1)));
+  });
+
+  testWidgets('작업 로그 띠 문구 — en', (tester) async {
+    expect(stringsFor('en').laneWorkLog(1), 'Work log · 1 line');
+    expect(stringsFor('en').laneWorkLog(4), 'Work log · 4 lines');
   });
 }

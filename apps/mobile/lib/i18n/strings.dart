@@ -467,6 +467,8 @@ abstract class Strings {
   String get exchangeFinished;
   String get exchangeCollapse;
   String exchangeCount(int n);
+  /// 작업 로그 칸(CL-6)으로 접힌 띠의 머리 — 데스크톱 `speech.lane.workLog`.
+  String laneWorkLog(int n);
   String exchangeAttachments(int n);
 
   /// 대기 줄의 머리말.
@@ -1794,6 +1796,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'exchangeFinished': s.exchangeFinished,
       'exchangeCollapse': s.exchangeCollapse,
       'exchangeCount': s.exchangeCount(0),
+      'laneWorkLog': s.laneWorkLog(0),
       'exchangeAttachments': s.exchangeAttachments(0),
       'wakeStatusChecked': s.wakeStatusChecked,
       'wakeStatusCheckedNoTime': s.wakeStatusCheckedNoTime,

@@ -1293,6 +1293,8 @@ class StringsEn implements Strings {
   @override
   String exchangeCount(int n) => n == 1 ? '1 exchange' : '$n exchanges';
   @override
+  String laneWorkLog(int n) => n == 1 ? 'Work log · 1 line' : 'Work log · $n lines';
+  @override
   String exchangeAttachments(int n) => n == 1 ? '1 attachment' : '$n attachments';
 
   @override

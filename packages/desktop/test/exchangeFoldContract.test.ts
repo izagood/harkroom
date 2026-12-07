@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { MessageRow } from '@harkroom/shared';
 import {
-  groupAgentExchanges, exchangeParticipants, exchangeConclusion, exchangeLastLine, firstLine,
+  groupAgentExchanges, exchangeParticipants, laneParticipants, exchangeConclusion, exchangeLastLine, firstLine,
   type ExchangeSlot,
 } from '../src/lib/agentExchange';
 import { groupProgress, type Slot } from '../src/lib/progressGroup';
@@ -40,6 +40,8 @@ interface In {
   body?: string;
   meta?: Record<string, unknown>;
   attachments?: number;
+  /** 서버 칸 표지(CL-2′). 없으면 표지 없는 옛 글이다. */
+  lane?: 'human' | 'work';
 }
 interface Case { name: string; rootId?: string; messages: In[] }
 
@@ -104,6 +106,16 @@ const CASES: Case[] = [
   { name: '첨부만 있는 마지막 말', messages: [F('m1'), C('m2', '', { attachments: 2 })] },
   { name: '빈 마지막 말', messages: [F('m1'), C('m2', '   ')] },
   { name: '모르는 저자는 사람이다', messages: [F('m1'), { id: 'x1', authorId: STRANGER, body: '누구' }, C('m2'), F('m3')] },
+  // ── 칸 표지(CL-5·CL-6) — 표지가 있으면 규칙 04 대신 서버 판정을 따른다.
+  { name: '칸: work 한 줄도 접는다', messages: [H('h1'), F('m1', 'm1 말', { lane: 'work' })] },
+  { name: '칸: work 혼잣말도 접는다', messages: [F('m1', 'm1 말', { lane: 'work' }), F('m2', 'm2 말', { lane: 'work' })] },
+  { name: '칸: human 에이전트 글은 펼치고 구간을 끊는다', messages: [F('m1', 'm1 말', { lane: 'work' }), C('m2', 'm2 말', { lane: 'work' }), F('m3', '끝났다', { lane: 'human' }), C('m4', 'm4 말', { lane: 'work' })] },
+  { name: '칸: 사람 뒤 첫 답이라도 work 면 접는다', messages: [H('h1', '봐 줘', { lane: 'human' }), F('m1', '봤다', { lane: 'work' }), C('m2', '나도', { lane: 'work' })] },
+  { name: '칸: 참여자는 말이 많은 순', messages: [F('m1', 'm1 말', { lane: 'work' }), C('m2', 'm2 말', { lane: 'work' }), C('m3', 'm3 말', { lane: 'work' }), P('p1', FORGE), C('m4', 'm4 말', { lane: 'work' })] },
+  { name: '칸: 표지 없는 옛 run 은 첫 work 글에서 끊는다', messages: [F('o1'), C('o2'), F('o3'), F('w1', 'w1 말', { lane: 'work' }), C('w2', 'w2 말', { lane: 'work' })] },
+  { name: '칸: work 위임도 작업 로그에 든다', messages: [H('h1'), F('m1', '나눈다', { lane: 'work', meta: deleg([CODEX]) }), C('m2', 'm2 말', { lane: 'work' })] },
+  { name: '칸: 사람이 쓴 work 글은 접지 않는다', messages: [F('m1', 'm1 말', { lane: 'work' }), H('h1', '사람', { lane: 'work' }), C('m2', 'm2 말', { lane: 'work' })] },
+  { name: '칸: 진행만 있는 끝은 구간 밖', messages: [F('m1', 'm1 말', { lane: 'work' }), C('m2', 'm2 말', { lane: 'work' }), P('p1', FORGE)] },
   { name: '긴 대화', messages: [H('h1'), F('m1'), C('m2'), P('p1', FORGE), F('m3'), C('m4'), W('w1', FORGE), S('m5'), C('m6', '끝', { meta: report(['배포 확인']) }), F('m7'), H('h2', '고마워'), F('m8'), C('m9'), F('m10'), P('p2', CODEX)] },
 ];
 
@@ -154,6 +166,7 @@ function toRow(m: In, i: number): MessageRow {
     // 1분 간격 — 진행의 `endedAt` 이 같은 시각끼리 비교되지 않게 한다.
     createdAt: new Date(Date.UTC(2026, 9, 13, 0, i)).toISOString(),
     attachments: Array.from({ length: m.attachments ?? 0 }, (_, k) => ({ id: `${m.id}-att${k}` })),
+    ...(m.lane ? { lane: m.lane } : {}),
   } as unknown as MessageRow;
 }
 
@@ -167,7 +180,9 @@ function encode(s: ExchangeSlot): unknown {
   if (s.kind !== 'exchange') return encodeSlot(s);
   return {
     exchange: s.items.map(encodeSlot),
-    participants: exchangeParticipants(s.messages),
+    // 칸 접힘은 참여자를 말이 많은 순으로 싣는다(⑥) — 옛 접힘은 등장 순 그대로.
+    ...(s.lane ? { lane: true } : {}),
+    participants: s.lane ? laneParticipants(s.messages) : exchangeParticipants(s.messages),
     conclusion: exchangeConclusion(s.messages),
     lastLine: exchangeLastLine(s.messages, (m) => m.body),
   };
@@ -185,6 +200,7 @@ function compute() {
         messages: rows.map((r) => ({
           id: r.id, seq: r.seq, authorId: r.authorId, body: r.body, kind: r.kind, meta: r.meta,
           createdAt: r.createdAt, attachments: r.attachments,
+          ...(r.lane ? { lane: r.lane } : {}),
         })),
         slots: groupAgentExchanges(groupProgress(rows), isAgent, c.rootId).map(encode),
       };

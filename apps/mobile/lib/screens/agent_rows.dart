@@ -499,7 +499,11 @@ class ExchangeRow extends StatelessWidget {
     final app = context.app;
     final k = context.tokens;
     final messages = exchange.messages;
-    final names = exchangeParticipants(messages).map(app.displayNameOf).join(' ↔ ');
+    final lane = exchange.lane;
+    // 칸 접힘(CL-6)은 데스크톱 띠와 같다: 「작업 로그 N줄 · 참여자(말 많은 순, 쉼표)」, 횟수는 싣지 않는다.
+    final names = lane
+        ? laneParticipants(messages).map(app.displayNameOf).join(', ')
+        : exchangeParticipants(messages).map(app.displayNameOf).join(' ↔ ');
     final speech = messages.where(isExchangeSpeech).length;
 
     final List<InlineSpan> rest;
@@ -555,7 +559,12 @@ class ExchangeRow extends StatelessWidget {
                   TextSpan(
                     style: base,
                     children: [
-                      TextSpan(text: names, style: const TextStyle(fontWeight: FontWeight.w600)),
+                      if (lane)
+                        TextSpan(
+                          text: '${t.laneWorkLog(exchange.items.length)} · ',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      TextSpan(text: names, style: TextStyle(fontWeight: lane ? null : FontWeight.w600)),
                       ...rest,
                     ],
                   ),
@@ -566,7 +575,7 @@ class ExchangeRow extends StatelessWidget {
               ),
               // 횟수는 **말줄임 밖** 줄 끝에 따로 선다(designer d1) — 미리보기와 한 글에 두면 마지막 말이 길 때
               // 말줄임이 횟수까지 잘랐다. 데스크톱 접힌 줄의 `truncate` + `shrink-0` 과 같은 꼴이다.
-              if (!open)
+              if (!open && !lane)
                 Text(
                   ' · ${t.exchangeCount(speech)}',
                   key: Key('exchange-count-${exchange.rows.first.id}'),
