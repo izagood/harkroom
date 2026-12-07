@@ -154,4 +154,70 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
     expect(screen.getByTestId('exchange-participants').className).toContain('truncate');
     expect(screen.getByTestId('exchange-participants').className).not.toContain('shrink-0');
   });
+
+  describe('긴 구간은 1시간 묶음 (s350 ④)', () => {
+    /** 00:10 부터 분 단위로 n 줄 — 3줄마다 위임 하나, 10줄마다 머지 시스템 줄 하나. */
+    const longRows = (n: number, stepMin: number): MessageRow[] => Array.from({ length: n }, (_, i) => {
+      const createdAt = new Date(new Date('2026-01-05T00:10:00').getTime() + i * stepMin * 60_000).toISOString();
+      const base = { ...msg(`l${i}`, 'c1', i + 1, `줄 ${i}`, i % 2 ? CODEX : FORGE), createdAt, lane: 'work' as const };
+      if (i % 10 === 9) {
+        return { ...base, kind: 'system' as const,
+          meta: { i18n: { key: 'system.merge.merged', args: { repo: 'o/r', number: i, sha: 'abc' } } } };
+      }
+      if (i % 3 === 0) {
+        return { ...base, meta: { kind: 'delegation', delegation: { to: ['codex'], open: [], closeOn: 'report', unreachable: [] } } };
+      }
+      return base;
+    });
+
+    it('띠에 기간과 위임·머지 수를 싣고, 펼치면 시간 묶음이 닫힌 채로 선다', () => {
+      // 60줄 · 2분 간격 → 00:10–02:08, 00시·01시·02시 세 묶음
+      render(<AgentExchange messages={longRows(60, 2)} lane />);
+      const period = screen.getByTestId('lane-period').textContent ?? '';
+      expect(period).toContain('1시간 58분');
+      expect(period).toContain('위임 18'); // 3의 배수 20개 중 머지 줄(9·39) 둘은 머지
+      expect(period).toContain('머지 6');
+      expect(period).not.toContain('보고');
+      expect(screen.queryByTestId('exchange-participants')).toBeNull();
+      fireEvent.click(screen.getByTestId('agent-exchange-toggle'));
+      const hours = screen.getAllByTestId('lane-log-hour');
+      expect(hours.map((h) => h.textContent?.match(/\d+시/)?.[0])).toEqual(['00시', '01시', '02시']);
+      expect(hours[0]!.textContent).toContain('25줄');
+      expect(screen.queryAllByTestId('lane-log-row')).toHaveLength(0);
+      fireEvent.click(hours[1]!.querySelector('button')!);
+      const rows = screen.getAllByTestId('lane-log-row');
+      expect(rows).toHaveLength(30);
+      expect(rows.some((r) => r.dataset.kind === 'merge')).toBe(true);
+    });
+
+    it('한 묶음이 40줄을 넘으면 20줄 + 「N줄 더」', () => {
+      render(<AgentExchange messages={longRows(55, 1)} lane />);
+      fireEvent.click(screen.getByTestId('agent-exchange-toggle'));
+      fireEvent.click(screen.getAllByTestId('lane-log-hour')[0]!.querySelector('button')!);
+      expect(screen.getAllByTestId('lane-log-row')).toHaveLength(20);
+      const more = screen.getByTestId('lane-log-more');
+      expect(more.textContent).toBe('30줄 더');
+      fireEvent.click(more);
+      expect(screen.getAllByTestId('lane-log-row')).toHaveLength(50);
+      expect(screen.queryByTestId('lane-log-more')).toBeNull();
+    });
+
+    it('강조 점프 대상이 든 묶음은 처음부터 열리고 「더」 뒤에 있어도 그 줄이 그려진다', () => {
+      useAppStore.getState().set({ highlightedMessageId: 'l45' });
+      render(<AgentExchange messages={longRows(55, 1)} lane />);
+      const hours = screen.getAllByTestId('lane-log-hour');
+      expect(hours[0]!.dataset.open).toBe('true');
+      expect(hours[1]!.dataset.open).toBeUndefined();
+      const hl = screen.getAllByTestId('lane-log-row').find((r) => r.dataset.highlighted === 'true');
+      expect(hl).toBeDefined();
+    });
+
+    it('50줄 미만은 묶지 않고 띠도 지금 그대로다', () => {
+      render(<AgentExchange messages={longRows(49, 2)} lane />);
+      expect(screen.queryByTestId('lane-period')).toBeNull();
+      fireEvent.click(screen.getByTestId('agent-exchange-toggle'));
+      expect(screen.queryAllByTestId('lane-log-hour')).toHaveLength(0);
+      expect(screen.getAllByTestId('lane-log-row')).toHaveLength(49);
+    });
+  });
 });

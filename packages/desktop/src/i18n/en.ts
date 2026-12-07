@@ -4347,6 +4347,11 @@ export const en = {
   'speech.lane.kind.wake': 'Scheduled',
   'speech.lane.kind.system': 'System',
   'speech.lane.kind.post': 'Post',
+  'speech.lane.kind.merge': 'Merge',
+  'speech.lane.hour': '{hour}:00',
+  'speech.lane.lines': { one: '{count} line', other: '{count} lines' },
+  'speech.lane.more': { one: '{count} more line', other: '{count} more lines' },
+  'speech.lane.period': '{from}–{to} ({duration})',
 
   // ---------------------------------------------------------------------------
   // thread — **판정 이름이지 화면 이름이 아니다**(`waitChain`·`daemonFacts` 와 같은 근거).
