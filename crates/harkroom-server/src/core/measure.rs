@@ -60,6 +60,82 @@ pub const KIND_WAKE_CAUSE_SAME: &str = "wake.cause_same";
 /// 하네스가 돌기 전에 끝난 턴도 임대마다 하네스를 남긴다 — 옛 러너(칸 없음)는 줄을 남기지 않는다. [`turn_harness`].
 pub const KIND_TURN_HARNESS: &str = "turn.harness";
 
+/// 턴 임대의 자격 칸(`secret_turn_lease.credential_id`)이 **비게 되는 길**(X0, 자격 설계 최종판 §2 E1~E5) — 길마다 한 줄.
+/// `ref_id` 는 임대 id(모르면 없음), `detail.cause` 는 [`LeaseGap`] 코드, `detail.sub` 는 그 안의 갈래(코드뿐). 값·이름은 싣지 않는다.
+/// 답은 바꾸지 않는다 — 셈만 한다. E6(기동 답과 임대 값 불일치)은 [`KIND_STARTUP_PICK`] 과 임대를 이어 세어 낸다.
+pub const KIND_LEASE_CREDENTIAL_GAP: &str = "lease.credential_gap";
+/// 기동 답(`GET /agent/exec-combo/credential`)이 고른 줄(X0 · E6 재료). `ref_id` 는 줄 id(로컬·막힘은 없음),
+/// `detail.pick` 는 `local`·`line`·막힘 코드. 같은 (에이전트, 기기, 스레드)의 가까운 임대 `credential_id` 와 견줘 불일치를 센다.
+pub const KIND_STARTUP_PICK: &str = "startup.credential_pick";
+
+/// 자격 칸이 비는 길(X0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseGap {
+    /// E1 — 한 번도 설정하지 않은 에이전트(로컬 id 없음).
+    Unset,
+    /// E2 — 넘김 스위치가 `on` 이 아닐 때 발급된 임대(발급 note 가 돌지 않음).
+    SwitchOff,
+    /// E3 — 키 줄이 턴 답에서 값 사슬을 지나지 못함(key_cap·거절·경합).
+    KeyNotRevealed,
+    /// E4 — 고르기가 거절(막힘).
+    Refused,
+    /// E5 — 비동기 note 가 못 돌았거나 실패·칸 권한 없음.
+    NoteFailed,
+}
+
+impl LeaseGap {
+    pub fn code(self) -> &'static str {
+        match self {
+            LeaseGap::Unset => "e1_unset",
+            LeaseGap::SwitchOff => "e2_switch_off",
+            LeaseGap::KeyNotRevealed => "e3_key_not_revealed",
+            LeaseGap::Refused => "e4_refused",
+            LeaseGap::NoteFailed => "e5_note_failed",
+        }
+    }
+}
+
+/// 자격 칸이 비는 길 한 줄(순수).
+pub fn lease_gap_event(
+    agent_id: &str,
+    lease_id: Option<&str>,
+    cause: LeaseGap,
+    sub: &'static str,
+) -> Event {
+    Event {
+        kind: KIND_LEASE_CREDENTIAL_GAP,
+        account_id: Some(agent_id.to_owned()),
+        ref_id: lease_id.map(str::to_owned),
+        value: Some(1),
+        detail: Some(json!({ "cause": cause.code(), "sub": sub })),
+        ..Event::default()
+    }
+}
+
+/// best-effort — [`lease_gap_event`] 를 적는다.
+pub fn lease_gap(agent_id: &str, lease_id: Option<&str>, cause: LeaseGap, sub: &'static str) {
+    record(lease_gap_event(agent_id, lease_id, cause, sub));
+}
+
+/// 기동 답 한 줄(순수). `credential_id` 는 고른 줄(로컬 id 없음·막힘이면 None), `pick` 은 `local`·`line`·막힘 코드.
+pub fn startup_pick_event(
+    agent_id: &str,
+    operator_id: &str,
+    thread_root_id: Option<&str>,
+    credential_id: Option<&str>,
+    pick: &str,
+) -> Event {
+    Event {
+        kind: KIND_STARTUP_PICK,
+        account_id: Some(agent_id.to_owned()),
+        thread_root_id: thread_root_id.map(str::to_owned),
+        ref_id: credential_id.map(str::to_owned),
+        value: None,
+        detail: Some(json!({ "pick": pick, "operatorId": operator_id })),
+        ..Event::default()
+    }
+}
+
 /// 기록이 쓰는 권한 — homelab GRANT 와 같아야 한다. 없으면 `main.rs` 가 기록을 켜지 않는다(나머지는 그대로 돈다).
 pub const MEASURE_PRIVILEGES: &[(&str, &str)] =
     &[("measure_event", "SELECT"), ("measure_event", "INSERT")];
@@ -757,5 +833,39 @@ mod tests {
         }
         assert!(INSERT_SQL.starts_with("insert into measure_event"));
         assert!(SUMMARY_SQL.contains("from measure_event"));
+    }
+    #[test]
+    fn lease_gap_lines_carry_codes_and_ids_only() {
+        let e = lease_gap_event("a", Some("l"), LeaseGap::KeyNotRevealed, "key_cap");
+        assert_eq!(e.kind, KIND_LEASE_CREDENTIAL_GAP);
+        assert_eq!(e.ref_id.as_deref(), Some("l"));
+        assert_eq!(e.value, Some(1));
+        let d = e.detail.unwrap();
+        assert_eq!(d["cause"], "e3_key_not_revealed");
+        assert_eq!(d["sub"], "key_cap");
+        let codes: Vec<&str> = [
+            LeaseGap::Unset,
+            LeaseGap::SwitchOff,
+            LeaseGap::KeyNotRevealed,
+            LeaseGap::Refused,
+            LeaseGap::NoteFailed,
+        ]
+        .iter()
+        .map(|g| g.code())
+        .collect();
+        assert_eq!(
+            codes,
+            [
+                "e1_unset",
+                "e2_switch_off",
+                "e3_key_not_revealed",
+                "e4_refused",
+                "e5_note_failed"
+            ]
+        );
+        let s = startup_pick_event("a", "o", Some("r"), None, "local");
+        assert_eq!(s.kind, KIND_STARTUP_PICK);
+        assert!(s.ref_id.is_none());
+        assert_eq!(s.detail.unwrap()["pick"], "local");
     }
 }

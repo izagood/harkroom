@@ -86,18 +86,36 @@ pub async fn startup_credential(
 ) -> sqlx::Result<Startup> {
     // AG3 그림자 — 새 고르기 규칙이 냈을 답을 따로 견줘 적는다(꺼져 있으면 아무것도 안 한다). 답은 그대로다.
     super::run_resolve::shadow(&st.write, agent_id, operator_id, root, None);
-    Ok(Startup::Chosen(
-        super::cred_failover::choose(
-            &st.write,
-            agent_id,
-            operator_id,
-            root,
-            None,
-            xc::PinWhen::RootMember,
-        )
-        .await?
-        .verdict,
-    ))
+    let verdict = super::cred_failover::choose(
+        &st.write,
+        agent_id,
+        operator_id,
+        root,
+        None,
+        xc::PinWhen::RootMember,
+    )
+    .await?
+    .verdict;
+    // X0 E6 재료 — 기동 답이 고른 줄을 적는다(임대 값과 이어 불일치를 센다). 답은 그대로다.
+    let (id, pick) = match &verdict {
+        Ok(c) => (
+            c.id(),
+            if matches!(c, xc::Chosen::Local { .. }) {
+                "local"
+            } else {
+                "line"
+            },
+        ),
+        Err(d) => (None, d.code()),
+    };
+    super::measure::record(super::measure::startup_pick_event(
+        agent_id,
+        operator_id,
+        root,
+        id,
+        pick,
+    ));
+    Ok(Startup::Chosen(verdict))
 }
 
 /// `{leaseId: uuid, token: 1–200}` — 다른 칸은 읽지 않는다.
@@ -171,6 +189,7 @@ pub async fn turn_credential(
             break;
         }
     }
+    count_gap(agent_id, lease_id, &answer);
     Ok(answer)
 }
 
@@ -179,13 +198,33 @@ pub async fn turn_credential(
 pub(crate) const RECORD_LEASE_CREDENTIAL_SQL: &str =
     "update secret_turn_lease set credential_id = $2::uuid where id = $1::uuid";
 
-async fn record_lease_credential(w: &PgPool, lease_id: &str, credential_id: &str) {
+/// X0 — 턴 답이 임대 자격 칸을 비워 두는 길을 센다(E1·E3·E4). 답은 그대로다.
+fn count_gap(agent_id: &str, lease_id: &str, answer: &Answer) {
+    use super::measure::{LeaseGap, lease_gap};
+    let (cause, sub) = match answer {
+        Answer::KeyCap => (LeaseGap::KeyNotRevealed, "key_cap"),
+        Answer::Raced => (LeaseGap::KeyNotRevealed, "raced"),
+        Answer::Secret(d) => (LeaseGap::KeyNotRevealed, d.code()),
+        Answer::Refused(d) => (LeaseGap::Refused, d.code()),
+        Answer::Chosen(c) if c.id().is_none() => (LeaseGap::Unset, "local_no_id"),
+        _ => return,
+    };
+    lease_gap(agent_id, Some(lease_id), cause, sub);
+}
+
+async fn record_lease_credential(w: &PgPool, agent_id: &str, lease_id: &str, credential_id: &str) {
     if let Err(e) = sqlx::query(RECORD_LEASE_CREDENTIAL_SQL)
         .bind(lease_id)
         .bind(credential_id)
         .execute(w)
         .await
     {
+        super::measure::lease_gap(
+            agent_id,
+            Some(lease_id),
+            super::measure::LeaseGap::NoteFailed,
+            "record_error",
+        );
         eprintln!("exec-combo credential: lease credential not recorded: {e}");
     }
 }
@@ -232,7 +271,7 @@ async fn turn_chosen(
             Ok(_) if !capped.is_empty() => return Ok(Answer::KeyCap),
             Ok(c) => {
                 if let Some(id) = c.id() {
-                    record_lease_credential(&st.write, &lease_id, id).await;
+                    record_lease_credential(&st.write, agent_id, &lease_id, id).await;
                 }
                 // 넘겨서 고른 줄이다 — 그 스레드에 한 줄 남긴다(같은 임대·같은 넘김은 한 줄, 실패해도 답은 그대로다).
                 if let Some(over) = &picked.over {
@@ -311,7 +350,7 @@ async fn turn_chosen(
                 {
                     return Ok(Answer::Raced);
                 }
-                record_lease_credential(&st.write, &lease_id, &credential_id).await;
+                record_lease_credential(&st.write, agent_id, &lease_id, &credential_id).await;
                 // 넘겨서 고른 키다(값 사슬을 지났다) — 그 스레드에 한 줄 남긴다. 실패해도 답은 그대로다.
                 if let Some(over) = &picked.over {
                     cf::announce(agent_id, &lease_id, &channel, &root, over).await;

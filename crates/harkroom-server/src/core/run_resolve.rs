@@ -14,6 +14,14 @@
 //! 키·하네스 안 맞음)을 건너뛴다. 한도 표지(넘김)는 여기서 보지 않는다 — 넘김은 [`super::cred_failover`] 가 따로 잰다.
 //! 채널에 묶인 부여만 있는 키 줄은 [`usable_on`] 그대로 「쓸 수 있음」으로 친다(채널은 값 사슬이 본다).
 //!
+//! X0 — **단계(tier) 견줌**([`tier_rule`], 순수): 자격 설계 최종판(D1·D6)의 단계 고르기가 냈을 답도 같은 줄에 싣는다.
+//! 아직 단계 칸이 없으니 D6 옮기기와 같게 「목록 순서 = 줄마다 단계 하나」(`tier = 목록 자리 + 1`)로 본다.
+//! - `T*`(`tStar`) = 쓸 수 있는 줄이 하나라도 있는 가장 앞 단계. 쓸 수 있음 = 살아 있는 한도 표지 없음 ∧ 에이전트의 살아 있는
+//!   기기 중 하나에서 [`usable_on`] 이 지남.
+//! - `T_o`(`tDevice`) = 이 턴의 기기에서 쓸 수 있는 가장 앞 단계. `T_o = T*` 면 그 줄, `T_o > T*` 면 [`LOWER_TIER`](이 기기는
+//!   잡지 않았을 것), 없으면 [`NO_LINE`].
+//! - `failover` = `T* > 1`(1단계가 한도로 다 막혀 넘김이 났을 것). 「바쁨」은 아직 셀 재료가 없어 보지 않는다(X3·D7).
+//!
 //! 적는 것([`KIND_SHADOW`]): 물음마다 한 줄 — `value` 1 = 답이 다름. 줄 id·까닭 코드뿐이고 이름·주소·값은 없다.
 use super::agent_exec_credential::{Chosen, Denial};
 use super::cred_failover::pin_follows_list;
@@ -27,6 +35,9 @@ pub const KIND_SHADOW: &str = "run.resolve_shadow";
 
 /// 새 규칙에서 「이 기기에서 쓸 줄이 없다」.
 pub const NO_LINE: &str = "no_line_on_device";
+
+/// 단계 견줌에서 「더 앞 단계를 쓸 수 있는 기기가 따로 있다 — 이 기기는 잡지 않는다」.
+pub const LOWER_TIER: &str = "lower_tier_on_device";
 
 /// 건너뛴 까닭을 적는 수의 상한.
 pub const SKIPPED_MAX: usize = 16;
@@ -130,6 +141,81 @@ pub fn new_rule(
     blocked(NO_LINE, skipped)
 }
 
+/// 단계 견줌의 답.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TierPick {
+    pub pick: Pick,
+    /// 쓸 수 있는 가장 앞 단계(1부터) — 없으면 None.
+    pub t_star: Option<usize>,
+    /// 이 기기에서 쓸 수 있는 가장 앞 단계 — 없으면 None.
+    pub t_device: Option<usize>,
+    /// 한도 표지로 빠진 줄 수(허용 목록 안).
+    pub limited: usize,
+}
+
+impl TierPick {
+    /// 1단계가 다 못 써서 넘김이 났을 답인가.
+    pub fn failover(&self) -> bool {
+        self.t_star.is_some_and(|t| t > 1)
+    }
+}
+
+/// 단계 견줌(순수, X0). 고정 가름·설정 안 함은 [`new_rule`] 과 같다. `limited` 는 살아 있는 한도 표지가 선 줄 id.
+/// 단계 = 목록 자리 + 1(D6 — 줄마다 단계 하나). 같은 단계가 여럿이 되는 것은 X1 의 tier 칸 뒤다.
+pub fn tier_rule(
+    m: &Material,
+    device: Option<&DeviceRow>,
+    pin: Option<&Pin>,
+    device_gate: bool,
+    limited: &[String],
+) -> Option<TierPick> {
+    if !pin_follows_list(pin.map(|p| p.set_by_kind.as_str())) {
+        return None;
+    }
+    let lim = |id: &str| limited.iter().any(|l| l == id);
+    let n_limited = m.lines.iter().filter(|l| lim(&l.id)).count();
+    if !m.configured {
+        return Some(TierPick {
+            pick: Pick::Local,
+            t_star: None,
+            t_device: None,
+            limited: n_limited,
+        });
+    }
+    let usable_here = |line: &super::exec_line_status::LineRow, d: &DeviceRow| {
+        !lim(&line.id) && usable_on(m, line, d, device_gate).is_ok()
+    };
+    let t_star = m
+        .lines
+        .iter()
+        .position(|line| m.devices.iter().any(|d| usable_here(line, d)))
+        .map(|i| i + 1);
+    let t_device = device.and_then(|d| {
+        m.lines
+            .iter()
+            .position(|line| usable_here(line, d))
+            .map(|i| i + 1)
+    });
+    let pick = match (t_star, t_device) {
+        (Some(s), Some(o)) if s == o => {
+            let line = &m.lines[o - 1];
+            if line.kind == "local" {
+                Pick::Local
+            } else {
+                Pick::Line(line.id.clone())
+            }
+        }
+        (Some(_), Some(_)) => Pick::Blocked(LOWER_TIER),
+        _ => Pick::Blocked(NO_LINE),
+    };
+    Some(TierPick {
+        pick,
+        t_star,
+        t_device,
+        limited: n_limited,
+    })
+}
+
 /// 두 답이 어떻게 다른가(순수). 같으면 `same`.
 /// - `turn_pin_moved`: `turn` 고정 스레드가 다른 줄로 옮겨 간다.
 /// - `other_line`: 고정 없는 물음이 다른 줄을 고른다(기본 줄이 맨 위가 아니거나 맨 위 줄을 이 기기에서 못 쓴다).
@@ -161,6 +247,7 @@ pub struct Seen {
 }
 
 /// 그림자 한 줄(순수). `asked` 는 물은 길(`startup`·`turn`).
+#[allow(clippy::too_many_arguments)]
 pub fn shadow_event(
     agent_id: &str,
     thread_root_id: Option<&str>,
@@ -169,9 +256,22 @@ pub fn shadow_event(
     new: &NewPick,
     pin: Option<&Pin>,
     seen: Seen,
+    tier: Option<&TierPick>,
 ) -> super::measure::Event {
     let turn_pinned = pin.is_some();
     let cls = class(old, &new.pick, turn_pinned);
+    let tier_detail = tier.map(|t| {
+        let tcls = class(old, &t.pick, turn_pinned);
+        serde_json::json!({
+            "pick": t.pick.tag(),
+            "class": tcls,
+            "differs": differs(tcls),
+            "tStar": t.t_star,
+            "tDevice": t.t_device,
+            "failover": t.failover(),
+            "limited": t.limited,
+        })
+    });
     super::measure::Event {
         kind: KIND_SHADOW,
         account_id: Some(agent_id.to_owned()),
@@ -188,6 +288,8 @@ pub fn shadow_event(
             "deviceListed": seen.device_listed,
             "lines": seen.lines,
             "skipped": new.skipped,
+            // X0 단계 견줌 — 한도 표지를 못 읽는 서버면 null(「표지 없음」과 가른다).
+            "tier": tier_detail,
         })),
     }
 }
@@ -259,6 +361,14 @@ pub async fn compare(
     let Some(new) = new_rule(&m, device, pin.as_ref(), device_gate) else {
         return Ok(None);
     };
+    // X0 — 한도 표지를 읽을 수 있을 때만 단계 견줌을 싣는다(못 읽으면 넘김을 볼 수 없다).
+    let tier = if super::exec_line_status::limits_on() {
+        let marks = super::exec_line_status::limits(pool, agent_id).await?;
+        let ids: Vec<String> = marks.into_iter().map(|r| r.credential_id).collect();
+        tier_rule(&m, device, pin.as_ref(), device_gate, &ids)
+    } else {
+        None
+    };
     let old = super::agent_exec_credential::resolve_and_judge(
         pool,
         agent_id,
@@ -283,6 +393,7 @@ pub async fn compare(
             device_listed: device.is_some(),
             lines: m.lines.len(),
         },
+        tier.as_ref(),
     )))
 }
 
@@ -545,8 +656,10 @@ mod tests {
                 device_listed: true,
                 lines: 3,
             },
+            None,
         );
         assert_eq!(e.kind, KIND_SHADOW);
+        assert!(e.detail.as_ref().unwrap()["tier"].is_null());
         assert_eq!(e.value, Some(1));
         let d = e.detail.unwrap();
         assert_eq!(d["class"], "turn_pin_moved");
@@ -563,5 +676,85 @@ mod tests {
     fn pin_sql_reads_one_thread_of_one_agent() {
         assert!(PIN_SQL.contains("agent_id = $1::uuid and thread_root_id = $2::uuid"));
         assert!(!PIN_SQL.to_ascii_lowercase().contains("insert"));
+    }
+    #[test]
+    fn tier_star_is_the_first_unlimited_line_usable_on_any_live_device() {
+        // 1단계 p1(op-1) · 2단계 p2(op-2) · 3단계 k-on(어디서나).
+        let m = mat(
+            true,
+            vec![
+                pool("p1", "op-1", true),
+                pool("p2", "op-2", false),
+                key("k-on", true),
+            ],
+        );
+        let op1 = dev("op-1");
+        let op2 = dev("op-2");
+        // 표지 없음 — T*=1. op-1 은 1단계를 잡고, op-2 는 더 앞 단계가 따로 있어 잡지 않는다.
+        let t = tier_rule(&m, Some(&op1), None, false, &[]).unwrap();
+        assert_eq!(
+            (t.t_star, t.t_device, t.failover()),
+            (Some(1), Some(1), false)
+        );
+        assert_eq!(t.pick, Pick::Line("p1".into()));
+        let t = tier_rule(&m, Some(&op2), None, false, &[]).unwrap();
+        assert_eq!((t.t_star, t.t_device), (Some(1), Some(2)));
+        assert_eq!(t.pick, Pick::Blocked(LOWER_TIER));
+        // p1 에 한도 표지 — T*=2(넘김), op-2 가 2단계를 잡는다. op-1 은 3단계 키뿐이라 안 잡는다.
+        let lim = vec!["p1".to_owned()];
+        let t = tier_rule(&m, Some(&op2), None, false, &lim).unwrap();
+        assert_eq!(
+            (t.t_star, t.t_device, t.failover(), t.limited),
+            (Some(2), Some(2), true, 1)
+        );
+        assert_eq!(t.pick, Pick::Line("p2".into()));
+        let t = tier_rule(&m, Some(&op1), None, false, &lim).unwrap();
+        assert_eq!((t.t_star, t.t_device), (Some(2), Some(3)));
+        assert_eq!(t.pick, Pick::Blocked(LOWER_TIER));
+    }
+
+    #[test]
+    fn tier_skips_pins_like_the_list_rule_and_unset_stays_local() {
+        let m = mat(true, vec![pool("p1", "op-1", true)]);
+        assert!(tier_rule(&m, Some(&dev("op-1")), Some(&pin("human")), false, &[]).is_none());
+        let u = tier_rule(&mat(false, vec![]), None, None, false, &[]).unwrap();
+        assert_eq!(u.pick, Pick::Local);
+        // 기기가 목록 밖 · 모든 줄 표지 — 쓸 줄 없음.
+        let t = tier_rule(&m, None, None, false, &[]).unwrap();
+        assert_eq!(t.pick, Pick::Blocked(NO_LINE));
+        let t = tier_rule(&m, Some(&dev("op-1")), None, false, &["p1".into()]).unwrap();
+        assert_eq!((t.t_star, t.pick), (None, Pick::Blocked(NO_LINE)));
+    }
+
+    #[test]
+    fn tier_detail_rides_on_the_shadow_line_with_ids_only() {
+        let m = mat(
+            true,
+            vec![pool("p1", "op-1", true), pool("p2", "op-2", false)],
+        );
+        let tier = tier_rule(&m, Some(&dev("op-2")), None, false, &["p1".into()]).unwrap();
+        let new = NewPick {
+            pick: Pick::Line("p2".into()),
+            skipped: vec![],
+        };
+        let e = shadow_event(
+            "agent-1",
+            None,
+            "turn",
+            &Pick::Line("p2".into()),
+            &new,
+            None,
+            Seen {
+                device_listed: true,
+                lines: 2,
+            },
+            Some(&tier),
+        );
+        let d = e.detail.unwrap();
+        assert_eq!(d["tier"]["tStar"], 2);
+        assert_eq!(d["tier"]["failover"], true);
+        assert_eq!(d["tier"]["class"], "same");
+        assert_eq!(d["tier"]["differs"], false);
+        assert!(!d.to_string().contains("main"));
     }
 }
