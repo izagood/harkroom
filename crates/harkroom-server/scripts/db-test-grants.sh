@@ -351,6 +351,7 @@ TESTS=(
   chat_lane_stamp
   thread_feeds
   message_work_id
+  message_lane_backfill
   credential_presence_report
 )
 
