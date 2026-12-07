@@ -88,7 +88,8 @@ export function keyFailReason(err: unknown, t: Translate): string {
   return t('execKey.fail.network');
 }
 
-const field = 'w-full min-w-0 rounded-row border border-border-strong bg-field px-2.5 py-1.5 text-body';
+// 칸은 라벨(`text-fg-muted`) 안에 있어 글자색을 물려받는다 — 넣은 값은 본문 색(`text-fg`), 안내(placeholder)만 흐리게.
+const field = 'w-full min-w-0 rounded-row border border-border-strong bg-field px-2.5 py-1.5 text-body text-fg placeholder:text-fg-subtle';
 const primary = 'rounded-row bg-accent px-3 py-1 text-meta font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50';
 const secondary = 'rounded-row border border-border-strong px-3 py-1 text-meta';
 /** 고르기 단추(눌린 것·안 눌린 것) — 실행 단추(primary)와 모양을 가른다. 설정의 다른 고르기(MessageSettings)와 같은 꼴이다. */
