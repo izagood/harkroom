@@ -56,3 +56,10 @@ fn my_step_prs_takes_only_my_open_steps() {
     );
     assert!(my_step_prs(None, "me").is_empty());
 }
+
+/// EC1 — 답한 카드(`answeredWith` 만 찍히고 `closedAt` 은 빈 카드)를 「열린 내 카드」에서 뺀다.
+#[test]
+fn cards_sql_skips_answered_cards() {
+    assert!(CARDS_SQL.contains("meta->'ask'->>'answeredWith' is null"));
+    assert!(CARDS_SQL.contains("meta->'ask'->>'closedAt' is null"));
+}
