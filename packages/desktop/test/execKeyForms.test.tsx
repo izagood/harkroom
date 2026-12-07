@@ -310,6 +310,17 @@ describe('커스텀 키(직접 주소·모델·추가 env)', () => {
     }, KEY));
   });
 
+  it('칸에 넣은 값은 본문 글자색, 안내(placeholder)만 흐리게 — 라벨의 흐린 색을 물려받지 않는다', async () => {
+    setup();
+    fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+    fireEvent.click(screen.getByTestId('exec-key-mode-custom'));
+    for (const label of ['주소', '모델 (선택)', '추가 설정 (선택)', '키']) {
+      const cls = screen.getByLabelText(label).className.split(/\s+/);
+      expect(cls).toContain('text-fg');
+      expect(cls).toContain('placeholder:text-fg-subtle');
+    }
+  });
+
   it('커스텀 거절(403)은 관리자 제한으로 말한다', async () => {
     setup({ enterAgentExecKey: vi.fn(async () => { throw new ApiError(403, 'forbidden', 'forbidden'); }) });
     fireEvent.click(await screen.findByTestId('exec-key-add-open'));
