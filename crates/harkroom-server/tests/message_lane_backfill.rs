@@ -80,6 +80,13 @@ async fn old_posts_get_the_four_rule_lane_their_work_and_a_recount() {
         return;
     };
     let db = PgPool::connect(&url).await.unwrap();
+    // N3(마이그레이션 242) 앞의 스키마로 돌린다 — 칸이 빈 옛 글을 만들고 null 로 되돌려 보려면 NOT NULL·기본값이 없어야 한다.
+    sqlx::query(
+        "alter table message alter column lane drop not null, alter column lane drop default",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
     let person = one(&db, "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text", "bf_person").await;
     let agent = "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text";
     let lead = one(&db, agent, "bf_lead").await;

@@ -55,6 +55,13 @@ async fn thread_splits_into_chat_and_work_feeds() {
         return;
     };
     let db = PgPool::connect(&url).await.unwrap();
+    // 읽기 SQL 은 칸 빈 글(null)을 아직 견딘다(`coalesce(lane, …)`·`unset`). 그 갈래를 보려고 N3(마이그레이션 242) 앞 스키마로 돌린다.
+    sqlx::query(
+        "alter table message alter column lane drop not null, alter column lane drop default",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
     let person = one(&db, "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text", "n4_person").await;
     let lead = one(
         &db,

@@ -14,7 +14,15 @@ async fn pool() -> Option<PgPool> {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return None;
     };
-    Some(PgPool::connect(&url).await.unwrap())
+    let db = PgPool::connect(&url).await.unwrap();
+    // 읽기 SQL 은 칸 빈 글(null)을 아직 견딘다(`coalesce(lane, …)`·`unset`). 그 갈래를 보려고 N3(마이그레이션 242) 앞 스키마로 돌린다.
+    sqlx::query(
+        "alter table message alter column lane drop not null, alter column lane drop default",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    Some(db)
 }
 
 fn tag() -> String {

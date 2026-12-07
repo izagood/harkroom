@@ -16,35 +16,12 @@
 //!    - 그 밖(창구) → `human`.
 //! 4. 재료를 못 읽으면(DB 오류) → `human`(숨기지 않는 쪽). 판정 실패가 글 쓰기 실패가 되지 않는다.
 //!
-//! 스위치 `HARKROOM_CHAT_LANE` 는 이제 **찍기와 무관**하다 — `on` 일 때 알림·답글 수·안 읽음을 칸으로 가르는 일(CL-4, 아래)만 켠다.
+//! 칸은 언제나 선다(CL-9 N3, 마이그레이션 242 — `message.lane` NOT NULL·기본값 `human`). 알림·답글 수·안 읽음은 언제나 칸으로
+//! 가른다(CL-4, 아래). 예전 스위치 `HARKROOM_CHAT_LANE` 는 지웠다 — 값이 남아 있어도 읽지 않는다.
 
 use serde_json::{Map, Value};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-
-/// 스위치 이름(README 환경변수 표).
-pub const SWITCH_ENV: &str = "HARKROOM_CHAT_LANE";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    Off,
-    Shadow,
-    On,
-}
-
-/// 스위치 글자를 읽는다 — `on`·`shadow` 만 뜻이 있고, 없거나 다른 값이면 꺼짐. 앞뒤 공백·대소문자는 가리지 않는다.
-pub fn parse_mode(raw: Option<&str>) -> Mode {
-    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("on") => Mode::On,
-        Some("shadow") => Mode::Shadow,
-        _ => Mode::Off,
-    }
-}
-
-/// 프로세스에 한 번 읽은 값([`crate::env_once`]).
-pub fn mode() -> Mode {
-    parse_mode(crate::env_once::CHAT_LANE.as_deref())
-}
 
 /// 글의 칸 — `message.lane` 에 적는 글자는 [`Lane::as_str`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,7 +246,7 @@ pub fn record_failure(e: &sqlx::Error) {
 /// - `harkroom_chat_lane_blocked`: 글 쓰기 풀에 칸 권한이 없다(또는 확인 실패) — 0 이 아니면 경보.
 /// - `harkroom_chat_lane_stamps_total{lane}`: 칸을 정해 넣은 글.
 /// - `harkroom_chat_lane_fallbacks_total`: 재료를 못 읽어 `human` 으로 넣은 글(규칙 4).
-/// - `harkroom_chat_lane_quieted_total`: 작업 로그 칸이라 사람 알림을 쓰지 않은 수(스위치 `on`).
+/// - `harkroom_chat_lane_quieted_total`: 작업 로그 칸이라 사람 알림을 쓰지 않은 수.
 pub fn render(out: &mut String) {
     let n = "harkroom_chat_lane_blocked";
     let _ = writeln!(
@@ -288,7 +265,7 @@ pub fn render(out: &mut String) {
     let n = "harkroom_chat_lane_quieted_total";
     let _ = writeln!(
         out,
-        "# HELP {n} human inbox entries not written because the post is in the work lane (switch on)\n# TYPE {n} counter\n{n} {}",
+        "# HELP {n} human inbox entries not written because the post is in the work lane\n# TYPE {n} counter\n{n} {}",
         QUIETED.load(Ordering::Relaxed)
     );
     let n = "harkroom_chat_lane_fallbacks_total";
@@ -461,43 +438,30 @@ pub async fn lane_at_insert(
     Ok(out)
 }
 
-// ---- CL-4: 스위치 `on` 이면 작업 로그 칸 글을 사람의 알림·답글 수·안 읽음에서 뺀다 --------------------------------------
+// ---- CL-4: 작업 로그 칸 글을 사람의 알림·답글 수·안 읽음에서 뺀다 ---------------------------------------------------------
 //
-// `shadow`·꺼짐이면 아래는 모두 칸과 무관하게 센다·알린다. 칸이 없는 옛 글(null)은 언제나 지금처럼 센다·알린다(N2 이관 전).
+// N3 부터 언제나 켜져 있다(스위치 없음). 칸은 NOT NULL 이라 null 글이 없다 — SQL 의 `coalesce(lane, 'human')` 은 옛 꼴로 남은 무해한 덧칠이다.
 // 에이전트에게 가는 깨움(부름·머리 주인 `thread_reply`)은 칸과 상관없이 그대로다 — 빼는 것은 **사람 계정**의 inbox·푸시뿐이다.
 // 사람을 부르는 글·사람이 깨운 턴의 글·창구의 글은 판정에서 이미 `human` 이라 여기서 빠지지 않는다(머리말 규칙 3).
 
-/// 알림·답글 수·안 읽음을 칸으로 가르는 판인가 — `on` 만.
-pub fn splits(mode: Mode) -> bool {
-    matches!(mode, Mode::On)
-}
-
-/// 답글 수를 사람 칸만 세는 읽기 함수(마이그레이션 239)로 바꾼다 — `on` 이 아니면 글자 그대로.
+/// 답글 수를 사람 칸만 세는 읽기 함수(마이그레이션 239)로 바꾼다.
 /// `thread_stat_of_human` 은 `thread_stat_of` 와 out 칸 이름·차례가 같다.
-pub fn reply_count_sql(mode: Mode, sql: String) -> String {
-    if splits(mode) {
-        sql.replace("thread_stat_of(", "thread_stat_of_human(")
-    } else {
-        sql
-    }
+pub fn reply_count_sql(sql: String) -> String {
+    sql.replace("thread_stat_of(", "thread_stat_of_human(")
 }
 
-/// 채널 안 읽음 수(`read_state`·`all_read_states`)에서 작업 로그 칸 글을 뺀다 — `on` 이 아니면 글자 그대로.
+/// 채널 안 읽음 수(`read_state`·`all_read_states`)에서 작업 로그 칸 글을 뺀다.
 pub const UNREAD_ANCHOR: &str = "and m.author_id <> $1::uuid";
-pub fn unread_sql(mode: Mode, sql: String) -> String {
-    if splits(mode) {
-        sql.replace(
-            UNREAD_ANCHOR,
-            "and m.author_id <> $1::uuid and coalesce(m.lane, 'human') <> 'work'",
-        )
-    } else {
-        sql
-    }
+pub fn unread_sql(sql: String) -> String {
+    sql.replace(
+        UNREAD_ANCHOR,
+        "and m.author_id <> $1::uuid and coalesce(m.lane, 'human') <> 'work'",
+    )
 }
 
 static QUIETED: AtomicU64 = AtomicU64::new(0);
 
-/// 이 글이 작업 로그 칸이면 받는 사람 가운데 **사람 계정**을 돌려준다(뺄 것). `on` 이 아니면 DB 를 읽지 않고 빈 목록.
+/// 이 글이 작업 로그 칸이면 받는 사람 가운데 **사람 계정**을 돌려준다(뺄 것).
 /// 칸은 글을 넣는 INSERT 에 실려 알림보다 먼저 선다([`lane_at_insert`]).
 pub const QUIET_SQL: &str = "select a.id::text from account a join message m on m.id = $2::uuid \
      where a.id = any($1::uuid[]) and a.kind = 'human' and m.lane = 'work'";
@@ -507,7 +471,7 @@ pub async fn quiet_humans(
     message_id: &str,
     ids: &[String],
 ) -> Result<Vec<String>, sqlx::Error> {
-    if !splits(mode()) || ids.is_empty() {
+    if ids.is_empty() {
         return Ok(Vec::new());
     }
     let quiet: Vec<String> = sqlx::query_scalar(QUIET_SQL)
@@ -557,16 +521,6 @@ mod tests {
             open_delegate: true,
             ..i
         }
-    }
-
-    #[test]
-    fn switch_like_other_modes() {
-        assert_eq!(parse_mode(None), Mode::Off);
-        assert_eq!(parse_mode(Some("")), Mode::Off);
-        assert_eq!(parse_mode(Some("off")), Mode::Off);
-        assert_eq!(parse_mode(Some("1")), Mode::Off);
-        assert_eq!(parse_mode(Some("shadow")), Mode::Shadow);
-        assert_eq!(parse_mode(Some(" ON ")), Mode::On);
     }
 
     #[test]
@@ -798,23 +752,16 @@ mod tests {
     }
 
     #[test]
-    fn only_on_splits_reply_counts_unread_and_inbox() {
-        assert!(!splits(Mode::Off));
-        assert!(!splits(Mode::Shadow));
-        assert!(splits(Mode::On));
+    fn reply_counts_and_unread_always_split_by_lane() {
         let feed = "SELECT * FROM thread_stat_of(CASE WHEN m.thread_root_id IS NULL THEN m.id END)"
             .to_string();
-        for m in [Mode::Off, Mode::Shadow] {
-            assert_eq!(reply_count_sql(m, feed.clone()), feed);
-        }
         assert_eq!(
-            reply_count_sql(Mode::On, feed),
+            reply_count_sql(feed),
             "SELECT * FROM thread_stat_of_human(CASE WHEN m.thread_root_id IS NULL THEN m.id END)"
         );
         let unread = "where m.channel_id = $2::uuid and m.author_id <> $1::uuid -- x".to_string();
-        assert_eq!(unread_sql(Mode::Shadow, unread.clone()), unread);
         assert_eq!(
-            unread_sql(Mode::On, unread),
+            unread_sql(unread),
             "where m.channel_id = $2::uuid and m.author_id <> $1::uuid and coalesce(m.lane, 'human') <> 'work' -- x"
         );
     }
@@ -842,7 +789,7 @@ mod tests {
             "inbox_thread_heads",
         ] {
             let s = v[k].as_str().unwrap();
-            let on = reply_count_sql(Mode::On, s.to_string());
+            let on = reply_count_sql(s.to_string());
             assert!(!on.contains("thread_stat_of("), "{k}");
             assert_eq!(
                 on.matches("thread_stat_of_human(").count(),

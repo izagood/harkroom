@@ -352,6 +352,7 @@ TESTS=(
   thread_feeds
   message_work_id
   message_lane_backfill
+  message_lane_not_null
   credential_presence_report
 )
 
