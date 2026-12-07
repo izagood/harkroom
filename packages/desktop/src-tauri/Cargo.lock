@@ -1485,7 +1485,7 @@ dependencies = [
 
 [[package]]
 name = "harkroom-desktop"
-version = "0.5.378"
+version = "0.5.379"
 dependencies = [
  "block2",
  "keyring",
