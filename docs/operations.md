@@ -807,7 +807,12 @@ PAT 절에서 폐기한다.
 
 **Linux 는 설치 스크립트가 위 표의 앞 절반을 대신한다**(L1b). 릴리스의 `install.sh` 는 묶음을 https 로 받아
 `SHA256SUMS` 와 맞지 않으면 멈추고, sudo 없이 `~/.local/share/harkroom` 에 풀고 `~/.local/bin/harkroom-operator` 를 잇고,
-유닛 `~/.config/systemd/user/harkroom-operator@.service` 를 쓴다. **아무것도 켜지 않는다** — 남은 순서는 사람 몫이다:
+유닛 `~/.config/systemd/user/harkroom-operator@.service` 를 쓴다. 이어서 API 키 턴의 격리(linux claude 는 bubblewrap·socat 이
+있어야 뜬다)를 준비한다 — sudo 를 쓰는 단계는 이것뿐이고 돌리기 전에 `[sudo]` 줄로 찍는다: 없으면 `apt-get` 으로 `bubblewrap`·`socat`
+을 깔고(다른 배포판은 명령만 찍는다), `kernel.apparmor_restrict_unprivileged_userns=1` 이면서 `bwrap` 이 못 뜰 때만
+`/etc/apparmor.d/bwrap`(userns 허용)을 깐다 — bwrap 프로필이 이미 있으면 덮지 않고, AppArmor 가 없으면 건너뛴다. 끝에
+`bwrap --ro-bind / / true` 로 점검하고 실패하면 할 일을 찍는다. 어느 것도 설치를 멈추지 않으며, `--no-sandbox-deps` 는 sudo 단계를 빼고
+명령만 찍는다. 깐 AppArmor 프로필은 `--uninstall` 이 지우지 않는다(다른 프로그램도 bwrap 을 쓴다). **아무것도 켜지 않는다** — 남은 순서는 사람 몫이다:
 
 1. `harkroom-operator doctor` — 이 기기의 환경 점검을 먼저 본다.
 2. `harkroom-operator register <서버 주소> <등록 코드>` — 찍힌 설정 경로의 `c/<8자>` 가 커뮤니티 키다.

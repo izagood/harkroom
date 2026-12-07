@@ -282,9 +282,19 @@ What it does:
   enable or start anything — the script prints the remaining steps (`doctor`, `register`,
   `account login`, `systemctl --user enable --now harkroom-operator@<key>`)
 - leaves operator state and your `~/.config/harkroom/*.env` files alone, so running it again upgrades in place
+- prepares the sandbox Claude Code needs for API key turns on Linux. These are the only steps that use
+  `sudo`, and each one is printed with `[sudo]` before it runs:
+  - installs `bubblewrap` and `socat` with `apt-get` if they are missing (on other distributions it prints
+    the command to run)
+  - only when `kernel.apparmor_restrict_unprivileged_userns=1` (Ubuntu 23.10+) and `bwrap` cannot start, adds
+    `/etc/apparmor.d/bwrap` so `bwrap` may create its user namespace. An existing profile for `bwrap` is never
+    overwritten, and machines without AppArmor are skipped
+  - finally runs `bwrap --ro-bind / / true` and, if that fails, says what to do. None of this stops the
+    install; `--no-sandbox-deps` skips the `sudo` steps and only prints them
 
 Options: `--version <x.y.z>` (or `HARKROOM_VERSION`) pins a release, `--prefix <dir>` and
-`--bin-dir <dir>` change where it installs, `--no-unit` skips the systemd unit, `--from-dir <dir>`
+`--bin-dir <dir>` change where it installs, `--no-unit` skips the systemd unit, `--no-sandbox-deps` skips the
+`sudo` steps, `--from-dir <dir>`
 installs from files you already downloaded. Run `sh install.sh --help` for the full list.
 
 To uninstall: `sh install.sh --uninstall` stops and removes the units, the binaries and the link. It
