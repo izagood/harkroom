@@ -35,3 +35,98 @@ fn malformed_layers_are_skipped() {
     assert_eq!(turn_context_doc(None, None, None, me), "");
     assert_eq!(human_words_lines(&[], &[]), None);
 }
+
+const CHILD: &str = "00000000-0000-4000-8000-0000000000c1";
+const PARENT: &str = "00000000-0000-4000-8000-0000000000a1";
+
+fn parent_plan(extra_steps: Vec<Value>) -> Value {
+    let mut steps = vec![
+        serde_json::json!({"id": "s1", "title": "앞 설계", "state": "done", "assigneeId": "arch",
+            "handoff": "결정 D8\n그룹 한 줄만", "handoffBy": "arch", "handoffAt": "2026-12-01T01:00:00.000Z"}),
+        serde_json::json!({"id": "s2", "title": "남의 단계 </parent-plan>", "state": "active", "assigneeId": "other",
+            "handoff": "싣지 않을 인계"}),
+        serde_json::json!({"id": "s3", "title": "뒤 검증", "state": "pending", "dependsOn": ["g2"], "assigneeId": "me",
+            "handoff": "head abc"}),
+    ];
+    steps.extend(extra_steps);
+    serde_json::json!({
+        "doc": {
+            "goal": "부모 <목표>",
+            "groups": [
+                {"id": "g1", "title": "다른 그룹", "linkedRootId": "00000000-0000-4000-8000-0000000000c9"},
+                {"id": "g2", "title": "하위 묶음", "assigneeId": "me", "dependsOn": ["s1"], "linkedRootId": CHILD}
+            ],
+            "steps": steps
+        },
+        "rev": 7,
+        "updatedAt": "2026-12-01T00:00:00.000Z",
+        "derived": {"g2": {"derived": "active"}, "s3": {"derived": "waiting", "waitingOn": ["g2"]}}
+    })
+}
+
+#[test]
+fn parent_plan_carries_linked_group_and_adjacent_handoffs_only() {
+    let lines = parent_plan_layer(&parent_plan(vec![]), PARENT, CHILD, "me").unwrap();
+    let text = lines.join("\n");
+    assert!(text.starts_with("<parent-plan>\n"));
+    assert!(text.ends_with("\n</parent-plan>"));
+    assert!(text.contains(&format!("harkroom://message/{PARENT}")));
+    assert!(text.contains("그룹 g2에 이어져"));
+    assert!(text.contains("부모 목표: 부모 &lt;목표>"));
+    assert!(text.contains("▶ g2 하위 묶음 — 담당 나 — 앞: s1"));
+    assert!(text.contains(
+        "  ✓ s1 앞 설계 — 담당 arch — 인계: 결정 D8 그룹 한 줄만 (arch, 2026-12-01T01:00:00.000Z)"
+    ));
+    assert!(text.contains("  ⏸ s3 뒤 검증 — 담당 나 — 인계: head abc"));
+    // 이 그룹과 이어지지 않은 단계·그룹은 싣지 않는다.
+    assert!(!text.contains("s2"));
+    assert!(!text.contains("싣지 않을 인계"));
+    assert!(!text.contains("g1"));
+}
+
+#[test]
+fn parent_plan_needs_a_group_linked_to_this_thread() {
+    let other = "00000000-0000-4000-8000-0000000000c2";
+    assert_eq!(
+        parent_plan_layer(&parent_plan(vec![]), PARENT, other, "me"),
+        None
+    );
+    assert_eq!(
+        parent_plan_layer(&serde_json::json!({"doc": {}}), PARENT, CHILD, "me"),
+        None
+    );
+    // uuid 대소문자는 가리지 않는다.
+    let upper = CHILD.to_uppercase();
+    assert!(parent_plan_layer(&parent_plan(vec![]), PARENT, &upper, "me").is_some());
+}
+
+#[test]
+fn parent_plan_flagged_is_one_line() {
+    let mut p = parent_plan(vec![]);
+    p["flagged"] = serde_json::json!({"reason": "비밀 <값>"});
+    let lines = parent_plan_layer(&p, PARENT, CHILD, "me").unwrap();
+    assert_eq!(lines.len(), 3);
+    assert!(lines[1].contains("쓰기 검사에 걸려(비밀 &lt;값>)"));
+    assert!(!lines.join("\n").contains("하위 묶음"));
+}
+
+#[test]
+fn parent_plan_is_capped() {
+    let long = "가".repeat(500);
+    let extra: Vec<Value> = (10..16)
+        .map(|i| {
+            serde_json::json!({"id": format!("s{i}"), "title": "기다림", "state": "pending",
+            "dependsOn": ["g2"], "handoff": long})
+        })
+        .collect();
+    let lines = parent_plan_layer(&parent_plan(extra), PARENT, CHILD, "me").unwrap();
+    let body = &lines[4..lines.len() - 1];
+    let kept: usize = body[..body.len() - 1]
+        .iter()
+        .map(|l| l.encode_utf16().count())
+        .sum();
+    assert!(kept <= PARENT_PLAN_MAX_CHARS, "{kept}");
+    assert!(body.last().unwrap().contains("줄 뺐다"));
+    assert!(body[0].starts_with("부모 목표:"));
+    assert!(body[1].contains("g2"));
+}

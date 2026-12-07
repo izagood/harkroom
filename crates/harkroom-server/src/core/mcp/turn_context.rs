@@ -8,13 +8,18 @@
 //! - 사람 말(TC3): [`super::tools::message_read`] 두 번 — 작성자 사람·글 kind user, 그리고 meta.kind ask·delegation(카드 답·위임 원점).
 //!   같은 채널 가시성 검사이고, 같은 스레드 안만 읽는다(위쪽 사슬은 링크만).
 //!
+//! - 부모 계획(TC11): 이 스레드를 그룹으로 이은 부모 스레드(`thread_plan_link`)의 계획판을 [`super::plan_read::answer`] 로 부른 계정
+//!   그대로 읽는다. **같은 채널의 부모만**(다른 채널 부모를 펼치면 대리 노출) — 보조 층이라 못 읽으면 그 층만 빠진다.
+//!
 //! - 작업 사실 줄(TC9): [`crate::core::turn_context_facts::read_facts`] — 부른 계정 자신의 위임·예약·카드·내 단계 PR·다른 턴.
 //!   거절이 아니라 보조 층이라, 못 읽으면 그 층만 빠진다.
 //!
 //! 하나라도 거절(`not_found`·`not_root`·`forbidden`·`agents_only` 등)이면 문서 없이 그 거절을 그대로 돌려준다.
 //! 답 모양: `{doc, layers:[{name, chars}]}` — `chars` 는 UTF-16 길이(프롬프트 예산 단위).
 use crate::auth::Account;
-use crate::core::turn_context_doc::{human_words_lines, thread_note_layer, thread_plan_layer};
+use crate::core::turn_context_doc::{
+    human_words_lines, parent_plan_layer, thread_note_layer, thread_plan_layer,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -45,6 +50,8 @@ pub fn compose(
     human: Result<(Vec<Value>, Vec<Value>), String>,
     note_result: String,
     plan_result: String,
+    parents: &[(String, Value)],
+    child_root: &str,
     facts: Option<&Value>,
     me_id: &str,
 ) -> String {
@@ -72,6 +79,13 @@ pub fn compose(
     let plan_v = plan.get("plan").filter(|p| p.is_object());
     if let Some(l) = plan_v.and_then(|p| thread_plan_layer(p, me_id)) {
         blocks.push(("thread-plan", l.join("\n")));
+    }
+    // TC11 — 부모 계획 층은 하나만(같은 채널 부모 중 먼저 이 스레드에 이은 그룹이 보이는 것).
+    if let Some(l) = parents
+        .iter()
+        .find_map(|(root, p)| parent_plan_layer(p, root, child_root, me_id))
+    {
+        blocks.push(("parent-plan", l.join("\n")));
     }
     if let Some(l) = facts.and_then(crate::core::turn_context_facts::work_facts_layer) {
         blocks.push(("work-facts", l.join("\n")));
@@ -124,7 +138,54 @@ pub async fn answer(
         },
         _ => None,
     };
-    Some(compose(human, note, plan, facts.as_ref(), &me.id))
+    let parents = if human.is_ok() && inner(plan.clone()).is_ok() {
+        parent_plans(read, me, &root).await
+    } else {
+        Vec::new()
+    };
+    Some(compose(
+        human,
+        note,
+        plan,
+        &parents,
+        &root,
+        facts.as_ref(),
+        &me.id,
+    ))
+}
+
+/// 부모 계획 층에서 볼 부모 수 상한 — 한 스레드가 여러 부모 그룹에 이어질 수 있다.
+const PARENT_MAX: i64 = 3;
+
+/// TC11 — 이 스레드를 그룹으로 이은 **같은 채널의** 부모 스레드들과 그 계획판(`thread.plan` 읽기의 `plan`). 부른 계정 그대로
+/// [`super::plan_read::answer`] 를 부르므로 가시성 검사는 그쪽 것이다. DB 오류·거절·계획 없음은 그 부모만 빠진다.
+async fn parent_plans(read: &PgPool, me: &Account, root: &str) -> Vec<(String, Value)> {
+    let parents: Vec<String> = sqlx::query_scalar(
+        "select l.parent_root::text from thread_plan_link l \
+         join message c on c.id = l.child_root \
+         join message p on p.id = l.parent_root and p.deleted_at is null \
+         where l.child_root = $1::uuid and p.channel_id = c.channel_id \
+         order by l.parent_root limit $2",
+    )
+    .bind(root)
+    .bind(PARENT_MAX)
+    .fetch_all(read)
+    .await
+    .unwrap_or_default();
+    let mut out = Vec::new();
+    for parent in parents {
+        let Some(res) =
+            super::plan_read::answer(read, me, &json!({ "threadRootId": parent })).await
+        else {
+            continue;
+        };
+        if let Ok(v) = inner(res)
+            && let Some(p) = v.get("plan").filter(|p| p.is_object())
+        {
+            out.push((parent, p.clone()));
+        }
+    }
+    out
 }
 
 /// 스레드 머리의 채널 — 메모 읽기가 이미 볼 수 있는 머리인지 봤다. 없으면 `None`(DB 오류도 → TS 와 같은 길).
@@ -210,6 +271,8 @@ mod tests {
             Ok((vec![], vec![])),
             refused.clone(),
             ok(json!({"plan": null})),
+            &[],
+            "c",
             None,
             "me",
         );
@@ -219,6 +282,8 @@ mod tests {
             Ok((vec![], vec![])),
             ok(json!({"note": null})),
             refused.clone(),
+            &[],
+            "c",
             None,
             "me",
         );
@@ -227,6 +292,8 @@ mod tests {
             Err(refused.clone()),
             ok(json!({"note": null})),
             ok(json!({"plan": null})),
+            &[],
+            "c",
             None,
             "me",
         );
@@ -239,6 +306,8 @@ mod tests {
             Ok((vec![], vec![])),
             ok(json!({"note": {"body": "판단", "updatedAt": "2026-12-01T00:00:00.000Z"}})),
             ok(json!({"plan": null})),
+            &[],
+            "c",
             None,
             "me",
         );
@@ -260,6 +329,8 @@ mod tests {
             Ok((human, vec![])),
             ok(json!({"note": {"body": "판단", "updatedAt": "2026-12-01T00:00:00.000Z"}})),
             ok(json!({"plan": null})),
+            &[],
+            "c",
             None,
             "me",
         );
@@ -276,11 +347,47 @@ mod tests {
             Ok((vec![], vec![])),
             ok(json!({"note": {"body": "판단", "updatedAt": "2026-12-01T00:00:00.000Z"}})),
             ok(json!({"plan": null})),
+            &[],
+            "c",
             Some(&facts),
             "me",
         );
         let v = inner(out).unwrap();
         assert_eq!(v["layers"][1]["name"], "work-facts");
         assert!(v["doc"].as_str().unwrap().ends_with("</work-facts>"));
+    }
+
+    #[test]
+    fn parent_plan_layer_sits_between_plan_and_facts() {
+        let child = "00000000-0000-4000-8000-0000000000c1";
+        let parent = "00000000-0000-4000-8000-0000000000a1";
+        let pplan = json!({"doc": {"goal": "부모", "groups": [{"id": "g1", "title": "하위", "linkedRootId": child}]},
+            "rev": 1, "updatedAt": "2026-12-01T00:00:00.000Z"});
+        let unrelated = json!({"doc": {"goal": "다른 부모", "groups": [{"id": "g1", "title": "남"}]},
+            "rev": 1, "updatedAt": "2026-12-01T00:00:00.000Z"});
+        let facts = json!({"wakes": [{"messageId": "00000000-0000-4000-8000-000000000004", "wakeAt": "2026-12-01T01:00:00Z"}]});
+        let out = compose(
+            Ok((vec![], vec![])),
+            ok(json!({"note": {"body": "판단", "updatedAt": "2026-12-01T00:00:00.000Z"}})),
+            ok(json!({"plan": null})),
+            &[("x".into(), unrelated), (parent.into(), pplan)],
+            child,
+            Some(&facts),
+            "me",
+        );
+        let v = inner(out).unwrap();
+        let names: Vec<&str> = v["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["thread-note", "parent-plan", "work-facts"]);
+        assert!(
+            v["doc"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("harkroom://message/{parent}"))
+        );
     }
 }

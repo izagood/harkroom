@@ -78,8 +78,20 @@ pub struct TurnContextLayer {
 /// `chars` 는 UTF-16 길이다. 길이·구분이 하나라도 맞지 않으면 `None` — 부르는 쪽은 그 턴에 로컬 조립으로 떨어진다.
 /// s23 TC9 — 서버 문서의 `work-facts` 층(작업 사실 줄)을 줄로. 층이 없거나(옛 서버·사실 없음) 블록 꼴이 아니면 빈 목록.
 pub fn work_facts_lines(layers: &[TurnContextLayer]) -> Vec<String> {
-    match layers.iter().find(|l| l.name == "work-facts") {
-        Some(l) if l.text.starts_with("<work-facts>\n") && l.text.ends_with("\n</work-facts>") => {
+    server_only_layer_lines(layers, "work-facts")
+}
+
+/// s41 TC11 — 서버 문서의 `parent-plan` 층(하위 스레드에 부모 계획의 연결 그룹 한 줄 + 앞뒤 인계 칸). 로컬 조립 없음 — 옛 서버·
+/// 부모 없음이면 빈 목록.
+pub fn parent_plan_lines(layers: &[TurnContextLayer]) -> Vec<String> {
+    server_only_layer_lines(layers, "parent-plan")
+}
+
+/// 서버에만 있는 층을 줄로 — `<name>` 으로 열고 `</name>` 으로 닫힌 블록일 때만.
+fn server_only_layer_lines(layers: &[TurnContextLayer], name: &str) -> Vec<String> {
+    let (open, close) = (format!("<{name}>\n"), format!("\n</{name}>"));
+    match layers.iter().find(|l| l.name == name) {
+        Some(l) if l.text.starts_with(&open) && l.text.ends_with(&close) => {
             l.text.split('\n').map(str::to_owned).collect()
         }
         _ => Vec::new(),
