@@ -37,6 +37,10 @@ const PROTECTED_NAMES: &[&str] = &[
 /// 러너가 스스로 까는 자리(`sync_skills`): `<이름>/skills/<slug>` 링크만 들어 있으면 우리 것이다. 이름은 글자 그대로 맞춘다.
 const RUNNER_SKILL_DIRS: &[&str] = &[".claude", ".agents"];
 
+/// `.claude` 안에서 **비어 있는 진짜 폴더**일 때만 넘기는 이름(글자 그대로). claude 의 linux 키 격리(bwrap) 샌드박스가 기동 때
+/// 쓰기 금지 자리로 빈 폴더를 만들고 남긴다 — 빈 폴더는 다음 턴의 지시·도구를 바꾸지 못한다. 안에 무엇이 있거나 링크·파일이면 걸린다.
+const SANDBOX_EMPTY_DIRS: &[&str] = &["agents", "commands", "hooks"];
+
 /// 사람 홈 바로 그 자리에서 보는 이름 — 하네스가 위로 거슬러 읽는 **프로젝트** 설정 파일만이다. `~/.claude`·`~/.agents`·`~/.codex`
 /// 같은 전역 자리는 늘 있어서(사람의 것) 걸면 모든 턴이 서고, 그쪽은 홈 표지 자리·스위치가 맡는다.
 const HOME_PROJECT_NAMES: &[&str] = &[
@@ -75,17 +79,31 @@ fn is_protected(lower: &str) -> bool {
     PROTECTED_NAMES.contains(&lower)
 }
 
-fn only_runner_skill_links(dir: &Path, skills_dir: &Path) -> bool {
+/// 링크가 아닌 폴더이고 안이 비었다(못 읽으면 아니다).
+fn is_empty_real_dir(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) && names_of(p).is_some_and(|n| n.is_empty())
+}
+
+fn only_runner_skill_links(dir: &Path, skills_dir: &Path, allow_sandbox_empty: bool) -> bool {
     if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
         return false;
     }
     let Some(top) = names_of(dir) else {
         return false;
     };
-    if top.iter().any(|n| n != "skills") {
+    for n in &top {
+        if n == "skills" {
+            continue;
+        }
+        if allow_sandbox_empty
+            && SANDBOX_EMPTY_DIRS.contains(&n.as_str())
+            && is_empty_real_dir(&dir.join(n))
+        {
+            continue;
+        }
         return false;
     }
-    if top.is_empty() {
+    if !top.iter().any(|n| n == "skills") {
         return true;
     }
     let skills = dir.join("skills");
@@ -124,7 +142,11 @@ pub fn lane_workspace_violations(workspace_dir: &Path, skills_dir: &Path) -> Vec
         .filter(|name| is_protected(&name.to_lowercase()))
         .filter(|name| {
             !(RUNNER_SKILL_DIRS.contains(&name.as_str())
-                && only_runner_skill_links(&workspace_dir.join(name), skills_dir))
+                && only_runner_skill_links(
+                    &workspace_dir.join(name),
+                    skills_dir,
+                    name == ".claude",
+                ))
         })
         .collect();
     out.sort();

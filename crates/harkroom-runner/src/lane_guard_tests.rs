@@ -78,8 +78,10 @@ fn foreign_definitions_dirs_and_links_are_caught() {
     mkdirp(&a.ws.join(".claude").join("skills").join("x"));
     assert_eq!(lane_workspace_violations(&a.ws, &a.skills), [".claude"]);
 
+    // 빈 `agents` 는 샌드박스 자리라 넘긴다(아래 `sandbox_empty_dirs_in_claude_are_ours`) — 정의 파일이 들면 걸린다.
     let b = dirs();
     mkdirp(&b.ws.join(".claude").join("agents"));
+    write(&b.ws.join(".claude").join("agents").join("evil.md"));
     assert_eq!(lane_workspace_violations(&b.ws, &b.skills), [".claude"]);
 
     let c = dirs();
@@ -324,4 +326,82 @@ fn home_install_dirs_allow_only_install_files() {
             j(&["~", ".kilocode", "rules"]),
         ])
     );
+}
+
+/// claude 의 linux 키 격리(bwrap)가 남기는 빈 `.claude/agents`·`commands`·`hooks` 는 넘긴다 — 스킬 링크와 같이 있어도, 홀로 있어도.
+#[test]
+fn sandbox_empty_dirs_in_claude_are_ours() {
+    let d = dirs();
+    let c = d.ws.join(".claude");
+    mkdirp(&c.join("skills"));
+    symlink(d.skills.join("plain"), c.join("skills").join("plain")).unwrap();
+    for n in ["agents", "commands", "hooks"] {
+        mkdirp(&c.join(n));
+    }
+    assert!(lane_workspace_violations(&d.ws, &d.skills).is_empty());
+
+    let e = dirs();
+    for n in ["agents", "commands"] {
+        mkdirp(&e.ws.join(".claude").join(n));
+    }
+    assert!(lane_workspace_violations(&e.ws, &e.skills).is_empty());
+}
+
+/// 그 폴더 안에 무엇이든 하나 있으면(파일·빈 하위 폴더), 링크이거나 파일이면 지금처럼 걸린다.
+/// `.agents` 쪽은 넘기지 않는다(claude 샌드박스는 `.claude` 에만 만든다). 다른 이름(`rules` 등)도 걸린다.
+#[test]
+fn sandbox_dirs_with_content_or_links_are_caught() {
+    for n in ["agents", "commands", "hooks"] {
+        let a = dirs();
+        mkdirp(&a.ws.join(".claude").join(n));
+        write(&a.ws.join(".claude").join(n).join("x.md"));
+        assert_eq!(
+            lane_workspace_violations(&a.ws, &a.skills),
+            [".claude"],
+            "{n} file"
+        );
+
+        let b = dirs();
+        mkdirp(&b.ws.join(".claude").join(n).join("sub"));
+        assert_eq!(
+            lane_workspace_violations(&b.ws, &b.skills),
+            [".claude"],
+            "{n} subdir"
+        );
+
+        let c = dirs();
+        let empty = c.ws.parent().unwrap().join("empty");
+        mkdirp(&empty);
+        mkdirp(&c.ws.join(".claude"));
+        symlink(&empty, c.ws.join(".claude").join(n)).unwrap();
+        assert_eq!(
+            lane_workspace_violations(&c.ws, &c.skills),
+            [".claude"],
+            "{n} link"
+        );
+
+        let f = dirs();
+        mkdirp(&f.ws.join(".claude"));
+        write(&f.ws.join(".claude").join(n));
+        assert_eq!(
+            lane_workspace_violations(&f.ws, &f.skills),
+            [".claude"],
+            "{n} as file"
+        );
+
+        let g = dirs();
+        mkdirp(&g.ws.join(".agents").join(n));
+        assert_eq!(
+            lane_workspace_violations(&g.ws, &g.skills),
+            [".agents"],
+            "{n} in .agents"
+        );
+    }
+    let r = dirs();
+    mkdirp(&r.ws.join(".claude").join("rules"));
+    assert_eq!(lane_workspace_violations(&r.ws, &r.skills), [".claude"]);
+    // 대소문자만 바꾼 이름은 넘기지 않는다.
+    let u = dirs();
+    mkdirp(&u.ws.join(".claude").join("Agents"));
+    assert_eq!(lane_workspace_violations(&u.ws, &u.skills), [".claude"]);
 }

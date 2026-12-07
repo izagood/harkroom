@@ -21,6 +21,8 @@ const RETRY_REASON_MAX_CHARS: usize = 160;
 pub const KEY_CAP_CODE: &str = "key_cap";
 /// 이 기기에 lane 턴 격리 도구(linux bubblewrap)가 없어 띄우지 않았다(B1) — 키 설정이 아니라 기기에 설치할 것.
 pub use crate::lane_sandbox::SANDBOX_MISSING_CODE;
+/// 작업 폴더(또는 그 위)에 다음 턴의 지시를 바꾸는 이름이 있어 띄우지 않았다 — 키 설정이 아니라 폴더를 봐야 한다. 경로는 싣지 않는다.
+pub const WORKSPACE_PROTECTED_CODE: &str = "workspace_protected";
 
 pub fn provider_lane_recallable(code: &str) -> bool {
     PROVIDER_LANE_RECALLABLE_CODES.contains(&code)
@@ -49,6 +51,11 @@ pub fn provider_lane_notice(code: &str) -> String {
     if code == SANDBOX_MISSING_CODE {
         return "(이 기기에 bubblewrap(bwrap)이 없어 API 키 턴을 격리할 수 없어 띄우지 않았습니다 — 키 설정은 고칠 것이 없습니다. \
                 이 기기에서 sudo apt-get install -y bubblewrap 을 실행한 뒤 다시 불러 주세요. 까닭: sandbox_missing)"
+            .into();
+    }
+    if code == WORKSPACE_PROTECTED_CODE {
+        return "(작업 폴더에 다음 턴의 지시를 바꿀 수 있는 이름(.claude·CLAUDE.md·.mcp.json 같은 것)이 있어 API 키 턴을 띄우지 않았습니다 — \
+                키 설정은 고칠 것이 없습니다. 이 에이전트의 작업 폴더에서 그 이름을 치운 뒤 다시 불러 주세요. 까닭: workspace_protected)"
             .into();
     }
     if provider_lane_recallable(code) {
