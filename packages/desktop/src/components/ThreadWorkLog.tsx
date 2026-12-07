@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { MessageRow } from '@harkroom/shared';
 import { getController } from '../state/controller';
+import { useActiveStore } from '../state/communities';
 import { groupProgress } from '../lib/progressGroup';
 import { groupWorkLog, type WorkLogGroup, type WorkLogRow } from '../lib/workLog';
 import { stampLabel } from '../lib/day';
@@ -21,31 +22,50 @@ export type WorkLogRead =
  * 실시간으로 온 글에는 어느 일의 글인지(`work`)가 실리지 않아서, 일마다 묶으려면 피드를 다시 받는다.
  */
 export function useThreadWorkLog(channelId: string | null, rootId: string | null, refreshKey: number): WorkLogRead {
-  const [read, setRead] = useState<WorkLogRead>({ kind: 'loading' });
+  // 읽은 결과에 어느 스레드 것인지 같이 둔다 — 스레드를 옮기면 새 피드가 오기 전까지 앞 스레드 묶음 대신 「읽는 중」이다.
+  const [read, setRead] = useState<{ key: string; read: WorkLogRead }>({ key: '', read: { kind: 'loading' } });
+  const key = `${channelId ?? ''}:${rootId ?? ''}`;
   useEffect(() => {
-    if (!channelId || !rootId) { setRead({ kind: 'loading' }); return; }
+    if (!channelId || !rootId) return;
     let live = true;
     (async () => {
       try {
         const page = await getController().api.messages(channelId, { thread: rootId, lane: 'work', limit: WORK_LOG_LIMIT });
-        if (live) setRead({ kind: 'ok', rows: page.messages as WorkLogRow[], hasMore: page.hasMore });
+        if (live) setRead({ key, read: { kind: 'ok', rows: page.messages as WorkLogRow[], hasMore: page.hasMore } });
       } catch {
-        if (live) setRead({ kind: 'unknown' });
+        if (live) setRead({ key, read: { kind: 'unknown' } });
       }
     })();
     return () => { live = false; };
-  }, [channelId, rootId, refreshKey]);
-  return read;
+  }, [channelId, rootId, refreshKey, key]);
+  return read.key === key && channelId && rootId ? read.read : { kind: 'loading' };
 }
 
-function GroupTitle({ group }: { group: WorkLogGroup }) {
+/** 묶음 첫 글의 첫 줄 — 머리에 붙여 무슨 일인지 짐작하게 한다. */
+function firstLine(rows: readonly WorkLogRow[]): string {
+  const body = rows[0]?.body ?? '';
+  const line = body.split('\n').map((l) => l.trim()).find((l) => l.length > 0) ?? '';
+  return line.length > 60 ? `${line.slice(0, 60)}…` : line;
+}
+
+/**
+ * 묶음 머리 — 사람이 읽는 이름을 쓴다(designer #1). 단계는 계획판의 단계 제목, 위임·작업은 첫 글 쓴이 handle 과
+ * 첫 줄. id 는 hover(`title`)로만 남긴다.
+ */
+function GroupTitle({ group, rootId }: { group: WorkLogGroup; rootId: string | null }) {
   const t = useT();
   const r = group.ref;
-  const label = r.kind === 'step' ? t('thread.workLog.step', { step: r.planStepId })
-    : r.kind === 'delegation' ? t('thread.workLog.delegation', { id: r.delegationId.slice(0, 8) })
-    : r.kind === 'work' ? t('thread.workLog.work', { id: r.workId.slice(0, 8) })
-    : t('thread.workLog.none');
-  return <span className="min-w-0 truncate font-medium text-fg">{label}</span>;
+  const stepTitle = useActiveStore((s) =>
+    r.kind === 'step' && rootId ? s.threadPlans[rootId]?.doc.steps.find((x) => x.id === r.planStepId)?.title ?? '' : '');
+  const authorId = group.rows[0]?.authorId;
+  const who = useActiveStore((s) => (authorId ? s.accounts[authorId]?.handle ?? '' : ''));
+  const line = firstLine(group.rows);
+  const label = r.kind === 'step' ? (stepTitle ? `${r.planStepId} · ${stepTitle}` : t('thread.workLog.step', { step: r.planStepId }))
+    : r.kind === 'none' ? t('thread.workLog.none')
+    : [r.kind === 'delegation' ? t('thread.workLog.delegation', { who: who || '?' }) : t('thread.workLog.work', { who: who || '?' }), line]
+        .filter((x) => x.length > 0).join(' · ');
+  const hover = r.kind === 'step' ? r.planStepId : r.kind === 'delegation' ? r.delegationId : r.kind === 'work' ? r.workId : undefined;
+  return <span title={hover} className="min-w-0 truncate font-medium text-fg">{label}</span>;
 }
 
 /**
@@ -70,6 +90,9 @@ export function ThreadWorkLog({ read, rootId, onOpenProfile, onOpenSettings }: {
         <span className="font-semibold text-fg">{t('thread.workLog.title')}</span>
         {read.kind === 'ok' && <span className="text-fg-subtle">{t('thread.workLog.count', { count: read.rows.length })}</span>}
       </div>
+      {read.kind === 'loading' && (
+        <p data-testid="thread-work-log-loading" className="px-3 py-1 text-fg-subtle">{t('thread.workLog.loading')}</p>
+      )}
       {read.kind === 'unknown' && (
         <p data-testid="thread-work-log-notice" className="mx-3 mb-1 rounded-row border border-dashed border-border px-2 py-1 text-fg-muted">
           {t('thread.workLog.unreadable')}
@@ -92,7 +115,7 @@ export function ThreadWorkLog({ read, rootId, onOpenProfile, onOpenSettings }: {
               className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-surface-sunken"
             >
               <span aria-hidden="true" className="text-fg-subtle">{expanded ? '▾' : '▸'}</span>
-              <GroupTitle group={g} />
+              <GroupTitle group={g} rootId={rootId} />
               <span className="ml-auto shrink-0 text-fg-subtle">
                 {t('thread.workLog.groupMeta', { count: g.rows.length, time: stampLabel(g.lastAt, locale) })}
               </span>

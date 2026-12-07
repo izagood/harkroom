@@ -146,6 +146,10 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   const chatThread = useMemo(() => chatFeed(thread, threadRootId ?? null), [thread, threadRootId]);
   const workLogRead = useThreadWorkLog(activeChannelId ?? null, threadRootId ?? null, thread.length - chatThread.length);
   const workLogShown = thread.length !== chatThread.length || (workLogRead.kind === 'ok' && workLogRead.rows.length > 0);
+  const workLogCount = workLogRead.kind === 'ok' ? workLogRead.rows.length : thread.length - chatThread.length;
+  // 채팅 끝 「작업 로그 펴기」 줄의 열림 — 스레드마다 닫힌 채로 시작한다.
+  const [workLogInlineOpen, setWorkLogInlineOpen] = useState(false);
+  useEffect(() => { setWorkLogInlineOpen(false); }, [threadRootId]);
   // 옛/새 경계 줄 자리 — 받아 둔 글만으로 정한다(앞이 덜 받혔으면 옛 글이 안 보여 서지 않는다 — 보수적인 쪽이다).
   const laneBoundary = useMemo(() => laneBoundaryId(thread), [thread]);
   // 자격 고정 줄 — 접힌 칩과 칩 줄이 같은 값을 본다(s213). 글이 늘면(시스템 줄 포함) 다시 읽는다.
@@ -787,15 +791,29 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
           {workLogShown && <div className="border-t border-border"><ThreadWorkLog read={workLogRead} rootId={threadRootId ?? null} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} /></div>}
         </ThreadWorkDrawer>
       )}
-      {!(stripShown && drawerShown) && workLogShown && (
-        <aside
-          data-testid="thread-work-log-pane"
-          className="hidden w-[340px] shrink-0 flex-col overflow-y-auto border-l border-border text-meta @[700px]:flex"
-        >
-          <ThreadWorkLog read={workLogRead} rootId={threadRootId ?? null} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
-        </aside>
-      )}
       </div>
+      {/* 오른쪽 칸은 서랍 하나다(designer #2) — 작업 로그는 열린 서랍 아래에만 붙는다. 서랍이 닫혔거나 좁아서(700px 미만)
+          서랍이 안 보이면 채팅 끝에 「작업 로그 N개 · 펴기」 한 줄을 두고 눌러서 아래로 편다(designer #3) — 채팅에서 뺀
+          작업 글이 어디에도 안 보이는 일이 없게. 서랍이 열려 있으면 넓을 때는 이 줄을 감춘다. */}
+      {workLogShown && (
+        <div data-testid="thread-work-log-inline" className={`border-t border-border text-meta ${stripShown && drawerShown ? '@[700px]:hidden' : ''}`}>
+          <button
+            type="button"
+            aria-expanded={workLogInlineOpen}
+            onClick={() => setWorkLogInlineOpen(!workLogInlineOpen)}
+            className="flex w-full items-center gap-2 px-4 py-1.5 text-left text-fg-muted hover:bg-surface-sunken"
+          >
+            <span aria-hidden="true">{workLogInlineOpen ? '▾' : '▸'}</span>
+            <span>{t('thread.workLog.toggle', { count: workLogCount })}</span>
+            <span className="ml-auto text-fg-subtle">{t(workLogInlineOpen ? 'thread.workLog.collapse' : 'thread.workLog.expand')}</span>
+          </button>
+          {workLogInlineOpen && (
+            <div className="max-h-[40vh] overflow-y-auto border-t border-border">
+              <ThreadWorkLog read={workLogRead} rootId={threadRootId ?? null} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
+            </div>
+          )}
+        </div>
+      )}
       <TypingLine />
       <div className="border-t border-border p-3">
         <PlanAskBar rootId={threadRootId} />

@@ -58,10 +58,10 @@ describe('groupWorkLog — 일마다 묶기', () => {
     ];
     const groups = groupWorkLog(rows, ROOT);
     expect(groups.map((g) => g.key)).toEqual(['step:s83', 'work:w1', 'delegation:d1', 'none']);
-    expect(groups[0].rows.map((r) => r.seq)).toEqual([1, 5]);
-    expect(groups[0].lastAt).toBe(rows[0].createdAt);
+    expect(groups[0]!.rows.map((r) => r.seq)).toEqual([1, 5]);
+    expect(groups[0]!.lastAt).toBe(rows[0]!.createdAt);
     // 일 없음 묶음은 마지막 글(seq 9)이 가장 늦어도 맨 끝이다.
-    expect(groups[3].rows.map((r) => r.seq)).toEqual([2, 9]);
+    expect(groups[3]!.rows.map((r) => r.seq)).toEqual([2, 9]);
   });
 
   it('머리 글과 work 칸이 아닌 글(human·null)은 넣지 않는다', () => {
@@ -73,7 +73,7 @@ describe('groupWorkLog — 일마다 묶기', () => {
     ];
     const groups = groupWorkLog(rows, ROOT);
     expect(groups).toHaveLength(1);
-    expect(groups[0].rows.map((r) => r.seq)).toEqual([3]);
+    expect(groups[0]!.rows.map((r) => r.seq)).toEqual([3]);
   });
 
   it('글이 없으면 빈 목록, 넘긴 배열은 고치지 않는다', () => {
