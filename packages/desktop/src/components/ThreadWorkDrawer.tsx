@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { useActiveStore } from '../state/communities';
 import { useLocale, useT } from '../i18n/useT';
@@ -52,12 +53,14 @@ const EDGE: Record<DrawerGroup, string> = {
 /** 모르는 것을 말하는 줄 — 수에 넣지 않고 점선으로 그린다. */
 const isUnknown = (item: DrawerItem): boolean => item.detail.kind === 'turnUnknown' || item.detail.kind === 'wakeUnknown';
 
-export function ThreadWorkDrawer({ items, work, onOpenMessage, onClose }: {
+export function ThreadWorkDrawer({ items, work, onOpenMessage, onClose, children }: {
   items: readonly DrawerItem[];
   /** 작업 행 읽기의 형편. `off` 는 그 길이 없는 서버, `unknown` 은 못 읽음 — 맨 위 한 줄로 말하고 나머지로 계속 그린다. */
   work: 'ok' | 'off' | 'unknown';
   onOpenMessage: (messageId: string) => void;
   onClose: () => void;
+  /** 서랍 아래에 이어 붙일 것 — 작업 로그 칸(CL-9 N6). */
+  children?: ReactNode;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -198,6 +201,7 @@ export function ThreadWorkDrawer({ items, work, onOpenMessage, onClose }: {
           </section>
         );
       })}
+      {children}
     </aside>
   );
 }
