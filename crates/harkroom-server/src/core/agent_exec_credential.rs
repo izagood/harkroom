@@ -653,6 +653,11 @@ pub const PICK_ALLOWED_SQL: &str = "select (cardinality(c.harnesses) = 0 \
        from agent_exec_credential x join exec_credential c on c.id = x.credential_id \
       where x.agent_id = $1::uuid and x.credential_id = $2::uuid";
 
+/// X3d(security C6) — 그 자격 줄(`$2`)이 그 에이전트(`$1`) 허용 줄의 **1단계 밖**(가장 앞 tier 보다 뒤)인가.
+/// 기준은 X3b 의 스레드 자격 PUT(`thread_credential::TIER_OWNER_SQL`)과 같은 `min(tier)` 이다. 줄이 없으면 행 없음.
+pub const PICK_TIER_SQL: &str = "select x.tier > (select min(y.tier) from agent_exec_credential y where y.agent_id = x.agent_id) \
+       from agent_exec_credential x where x.agent_id = $1::uuid and x.credential_id = $2::uuid";
+
 /// 에이전트의 첫 지정 넣기 — 뿌리 글(`$1`, 채널 `$4`)일 때만, 이미 고정 줄이 있으면 건드리지 않는다.
 /// `$2` 대상 에이전트 · `$3` 자격 줄 · `$5` 고른 에이전트.
 pub const PICK_INSERT_SQL: &str = "insert into thread_agent_credential (thread_root_id, agent_id, credential_id, set_by, set_by_kind) \
@@ -675,13 +680,16 @@ pub enum PickDenial {
     Pinned,
     /// 뿌리 글이 아니다(그 채널의 스레드가 아니다).
     NotARoot,
+    /// X3d(security C6) — 1단계 밖(긴급용 뒤 단계) 자격은 에이전트가 고르지 못한다. 이렇게 만든 고정은
+    /// `set_by_kind='agent'` 라 X3 의 단계 규칙을 건너뛰므로, 주인만 쓰는 스레드 자격 PUT 으로만 정한다.
+    OutsideFirstTier,
 }
 
 impl PickDenial {
     pub fn status(self) -> u16 {
         match self {
             PickDenial::Off | PickDenial::Pinned => 409,
-            PickDenial::NotAllowed | PickDenial::NotARoot => 403,
+            PickDenial::NotAllowed | PickDenial::NotARoot | PickDenial::OutsideFirstTier => 403,
         }
     }
 
@@ -691,6 +699,7 @@ impl PickDenial {
             PickDenial::NotAllowed => "credential_not_allowed",
             PickDenial::Pinned => "credential_pinned",
             PickDenial::NotARoot => "not_called",
+            PickDenial::OutsideFirstTier => "credential_tier_owner_only",
         }
     }
 
@@ -706,6 +715,9 @@ impl PickDenial {
                 "이 스레드에서 그 에이전트의 자격은 이미 정해졌다 — 바꾸는 것은 사람만 한다"
             }
             PickDenial::NotARoot => "그 대상에는 자격을 정할 수 없다",
+            PickDenial::OutsideFirstTier => {
+                "1단계 밖 자격은 에이전트가 고르지 못한다 — 그 에이전트의 주인이 스레드 자격으로 정한다"
+            }
         }
     }
 }
@@ -718,6 +730,16 @@ pub fn pick_allowed(enabled: bool, row: Option<bool>) -> Result<(), PickDenial> 
     match row {
         Some(true) => Ok(()),
         _ => Err(PickDenial::NotAllowed),
+    }
+}
+
+/// X3d 단계 판정(DB 없이). `outside` 는 [`PICK_TIER_SQL`] 의 값(줄이 없으면 None — 앞의 허용 판정이 이미 막았다).
+/// 에이전트의 고르기는 그 일을 일으킨 사람을 확정하지 못하므로(원인 사슬은 끊길 수 있다) 1단계 밖은 늘 닫는다.
+pub fn pick_tier(outside: Option<bool>) -> Result<(), PickDenial> {
+    match outside {
+        Some(false) => Ok(()),
+        Some(true) => Err(PickDenial::OutsideFirstTier),
+        None => Err(PickDenial::NotAllowed),
     }
 }
 
@@ -751,6 +773,14 @@ pub async fn agent_pick(
         None
     };
     if let Err(d) = pick_allowed(enabled, row) {
+        return Ok(Err(d));
+    }
+    let outside: Option<bool> = sqlx::query_scalar(PICK_TIER_SQL)
+        .bind(agent_id)
+        .bind(credential_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if let Err(d) = pick_tier(outside) {
         return Ok(Err(d));
     }
     let n = sqlx::query(PICK_INSERT_SQL)
@@ -1159,6 +1189,15 @@ mod tests {
         // 목록에는 있는데 지금 하네스로 못 쓴다 — 같은 답이다.
         assert_eq!(pick_allowed(true, Some(false)), Err(PickDenial::NotAllowed));
         assert_eq!(pick_allowed(true, Some(true)), Ok(()));
+        // X3d — 1단계 밖은 에이전트가 못 고른다. 코드는 스레드 자격 PUT 의 주인 판정과 같다.
+        assert_eq!(pick_tier(Some(false)), Ok(()));
+        assert_eq!(pick_tier(Some(true)), Err(PickDenial::OutsideFirstTier));
+        assert_eq!(pick_tier(None), Err(PickDenial::NotAllowed));
+        assert_eq!(PickDenial::OutsideFirstTier.status(), 403);
+        assert_eq!(
+            PickDenial::OutsideFirstTier.code(),
+            "credential_tier_owner_only"
+        );
         // 넣지 못했을 때: 같은 자격이면 지나고, 다른 자격·지워진 자격이면 막는다. 줄이 없으면 뿌리 글이 아니다.
         assert_eq!(pick_against(Some(Some("c")), "c"), Ok(()));
         assert_eq!(pick_against(Some(Some("d")), "c"), Err(PickDenial::Pinned));
