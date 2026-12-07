@@ -254,11 +254,21 @@ pub async fn plan(
     agent_id: &str,
     thread_root_id: Option<&str>,
 ) -> sqlx::Result<Option<Vec<Candidate>>> {
+    let mut c = pool.acquire().await?;
+    plan_on(&mut c, agent_id, thread_root_id).await
+}
+
+/// [`plan`] 을 주어진 연결(트랜잭션)에서.
+pub async fn plan_on(
+    conn: &mut sqlx::PgConnection,
+    agent_id: &str,
+    thread_root_id: Option<&str>,
+) -> sqlx::Result<Option<Vec<Candidate>>> {
     use sqlx::Row as _;
     let rows = sqlx::query(CANDIDATES_SQL)
         .bind(agent_id)
         .bind(thread_root_id)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
     let Some(first) = rows.first() else {
         return Ok(None);
@@ -399,9 +409,32 @@ pub async fn choose(
     lease_channel: Option<&str>,
     when: super::agent_exec_credential::PinWhen,
 ) -> sqlx::Result<Picked> {
+    let mut c = pool.acquire().await?;
+    choose_on(
+        &mut c,
+        pool,
+        agent_id,
+        operator_id,
+        thread_root_id,
+        lease_channel,
+        when,
+    )
+    .await
+}
+
+/// [`choose`] 를 주어진 연결(트랜잭션)에서 — 임대 발급 tx 가 부른다(X3a). `pool` 은 그림자 줄을 따로 적을 때만 쓴다.
+pub async fn choose_on(
+    conn: &mut sqlx::PgConnection,
+    pool: &sqlx::PgPool,
+    agent_id: &str,
+    operator_id: &str,
+    thread_root_id: Option<&str>,
+    lease_channel: Option<&str>,
+    when: super::agent_exec_credential::PinWhen,
+) -> sqlx::Result<Picked> {
     match mode() {
         Some(Mode::On) => {
-            if let Some(cands) = plan(pool, agent_id, thread_root_id).await? {
+            if let Some(cands) = plan_on(conn, agent_id, thread_root_id).await? {
                 let outcome = walk(&cands, operator_id, lease_channel);
                 if let Some(p) = settle(&cands, outcome) {
                     return Ok(p);
@@ -418,8 +451,8 @@ pub async fn choose(
         ),
         None => {}
     }
-    let verdict = super::agent_exec_credential::choose(
-        pool,
+    let verdict = super::agent_exec_credential::choose_on(
+        conn,
         agent_id,
         operator_id,
         thread_root_id,
@@ -812,17 +845,30 @@ pub async fn announce_on(
 }
 
 // ---------------------------------------------------------------------------------------------
-// 임대 발급 때 자격 적기 — 턴 답을 묻지 않는 턴(풀·로컬 방식 러너)의 임대에도 받은 줄과 넘김 줄을 남긴다
+// X3a — 임대 발급 때 자격을 한 번 골라 같은 tx 에서 임대에 적는다(D10). 턴 답·한도 알림은 그 값을 읽기만 한다.
 // ---------------------------------------------------------------------------------------------
 
-static LEASE_NOTE: std::sync::OnceLock<sqlx::PgPool> = std::sync::OnceLock::new();
+/// 발급 때 고르기가 더 쓰는 권한 — 임대의 자격 칸을 읽고 적는다(마이그레이션 217). 고르기 자체의 권한은
+/// [`super::agent_exec_credential::AGENT_EXEC_CREDENTIAL_PRIVILEGES`] 가 이미 본다.
+pub const LEASE_PICK_PRIVILEGES: &[(&str, &str)] = &[
+    ("secret_turn_lease.credential_id", "SELECT"),
+    ("secret_turn_lease.credential_id", "UPDATE"),
+];
 
-/// 임대 발급 때 자격 적기를 켠다(프로세스에 한 번) — `main.rs` 가 넘김을 `on` 으로 켠 뒤 부른다.
-pub fn enable_lease_note(pool: sqlx::PgPool) {
-    let _ = LEASE_NOTE.set(pool);
+static LEASE_PICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 발급 때 고르기를 켠다(프로세스에 한 번) — `main.rs` 가 자격 고르기를 켜고 [`LEASE_PICK_PRIVILEGES`] 를 본 뒤 부른다.
+/// 넘김 스위치와 따로다(꺼짐·그림자에서도 발급 때 고른다 — 넘김만 안 할 뿐).
+pub fn enable_lease_pick() {
+    LEASE_PICK.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// 방금 발급된 임대.
+/// 발급 때 고르기가 켜졌나.
+pub fn lease_pick_enabled() -> bool {
+    LEASE_PICK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 방금 넣은 임대(아직 커밋 전).
 pub struct Turn<'a> {
     pub lease_id: &'a str,
     pub agent_id: &'a str,
@@ -831,90 +877,154 @@ pub struct Turn<'a> {
     pub thread_root_id: &'a str,
 }
 
-/// 임대가 발급됐다 — 요청 밖에서 [`note_lease`] 를 돌린다. 넘김이 `on` 이 아니면 아무것도 하지 않는다. 실패는 로그 한 줄이다.
-pub fn turn_started(t: Turn<'_>) {
-    use super::measure::{LeaseGap, lease_gap};
-    if mode() != Some(Mode::On) {
-        // X0 E2 — 이 임대에는 발급 note 가 돌지 않는다(키 러너면 턴 답이 적을 수 있다 — 셈은 길만 센다).
-        lease_gap(t.agent_id, Some(t.lease_id), LeaseGap::SwitchOff, "mode");
-        return;
-    }
-    let (Some(pool), Ok(rt)) = (LEASE_NOTE.get(), tokio::runtime::Handle::try_current()) else {
-        lease_gap(
-            t.agent_id,
-            Some(t.lease_id),
-            LeaseGap::NoteFailed,
-            "not_spawned",
-        );
-        return;
-    };
-    let pool = pool.clone();
-    let (lease, agent, op) = (
-        t.lease_id.to_owned(),
-        t.agent_id.to_owned(),
-        t.operator_id.to_owned(),
-    );
-    let (channel, root) = (t.channel_id.to_owned(), t.thread_root_id.to_owned());
-    rt.spawn(async move {
-        if let Err(e) = note_lease(&pool, &agent, &op, &lease, &channel, &root).await {
-            lease_gap(&agent, Some(&lease), LeaseGap::NoteFailed, "note_error");
-            eprintln!(
-                "front: credential failover lease note failed ({})",
-                e.as_database_error().map_or("io", |_| "db")
-            );
-        }
-    });
+/// 발급 때 고른 결과. 커밋 뒤 [`after_commit`] 에 넘긴다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeasePick {
+    /// 임대에 적었다(줄 id). `over` 가 있으면 넘겨서 고른 줄이다.
+    Noted { id: String, over: Option<Over> },
+    /// 적을 줄이 없다 — 셈 길과 그 갈래.
+    Gap {
+        cause: super::measure::LeaseGap,
+        sub: &'static str,
+    },
 }
 
-/// 그 임대의 턴이 쓸 자격 줄을 턴 답과 같은 고르기로 다시 골라, 키가 아닌 줄(풀·로컬)이면 임대에 적고 넘긴 줄이면 스레드에
-/// 한 줄 남긴다. 풀·로컬 방식 러너는 턴 답(`POST /agent/exec-combo/credential`)을 묻지 않는다 — 기동 답만 받고 돈다. 그래서
-/// 이 자리가 없으면 그 턴의 임대에는 받은 줄이 없고(한도 알림이 줄을 찾지 못한다) 넘김 줄도 서지 않는다.
-/// 키 줄은 건드리지 않는다 — 값 사슬을 지난 턴 답이 적는다. 적은 줄 id 를 돌려준다.
-pub async fn note_lease(
+/// 임대 발급 tx 안에서 그 턴의 자격 줄을 **한 번** 고르고 임대에 적는다 — 고르기·고정·적기가 한 tx 다(D10).
+///
+/// - 오퍼레이터가 바라는 자격은 받지 않는다 — 서버가 임대의 스레드·채널로만 고른다.
+/// - 키 줄도 적는다(값은 아직 안 연다). 턴 답이 이 값을 읽고 그 줄로 값 사슬을 지난다.
+/// - 고르기가 DB 오류로 실패해도 임대는 나가야 한다 — 저장점(savepoint) 안에서 고르고, 실패면 저장점만 되돌려 빈 칸으로 둔다(E5).
+pub async fn pick_for_lease(
+    tx: &mut sqlx::PgConnection,
     pool: &sqlx::PgPool,
-    agent_id: &str,
-    operator_id: &str,
-    lease_id: &str,
-    channel: &str,
-    root: &str,
-) -> sqlx::Result<Option<String>> {
-    use super::agent_exec_credential::{Chosen, PinWhen};
-    let picked = choose(
+    t: &Turn<'_>,
+) -> sqlx::Result<LeasePick> {
+    use super::agent_exec_credential::PinWhen;
+    use super::measure::LeaseGap;
+    use sqlx::Connection as _;
+    let mut sp = tx.begin().await?;
+    let picked = match choose_on(
+        &mut sp,
         pool,
-        agent_id,
-        operator_id,
-        Some(root),
-        Some(channel),
+        t.agent_id,
+        t.operator_id,
+        Some(t.thread_root_id),
+        Some(t.channel_id),
         PinWhen::Lease,
     )
-    .await?;
-    use super::measure::{LeaseGap, lease_gap};
+    .await
+    {
+        Ok(p) => p,
+        Err(e) => {
+            sp.rollback().await?;
+            eprintln!(
+                "front: lease credential pick failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            );
+            return Ok(LeasePick::Gap {
+                cause: LeaseGap::NoteFailed,
+                sub: "pick_error",
+            });
+        }
+    };
     let id = match &picked.verdict {
-        // 키 줄은 턴 답이 적는다 — 거기서 비면 E3 로 센다.
-        Ok(Chosen::Key { .. }) => return Ok(None),
         Err(d) => {
-            lease_gap(agent_id, Some(lease_id), LeaseGap::Refused, d.code());
-            return Ok(None);
+            sp.commit().await?;
+            return Ok(LeasePick::Gap {
+                cause: LeaseGap::Refused,
+                sub: d.code(),
+            });
         }
         Ok(c) => match c.id() {
             Some(id) => id.to_owned(),
             None => {
-                lease_gap(agent_id, Some(lease_id), LeaseGap::Unset, "local_no_id");
-                return Ok(None);
+                sp.commit().await?;
+                return Ok(LeasePick::Gap {
+                    cause: LeaseGap::Unset,
+                    sub: "local_no_id",
+                });
             }
         },
     };
-    // 임대에 적지 못해도(칸 권한이 아직 없는 서버) 넘김 줄은 세운다 — 줄이 보안 조건이고 임대 칸은 한도 알림의 편의다.
     let noted = sqlx::query(super::agent_combo_credential::RECORD_LEASE_CREDENTIAL_SQL)
-        .bind(lease_id)
+        .bind(t.lease_id)
         .bind(&id)
-        .execute(pool)
+        .execute(&mut *sp)
         .await;
-    if let Some(over) = &picked.over {
-        announce(agent_id, lease_id, channel, root, over).await;
+    if let Err(e) = noted {
+        sp.rollback().await?;
+        eprintln!(
+            "front: lease credential not recorded ({})",
+            e.as_database_error().map_or("io", |_| "db")
+        );
+        return Ok(LeasePick::Gap {
+            cause: LeaseGap::NoteFailed,
+            sub: "record_error",
+        });
     }
-    noted?;
-    Ok(Some(id))
+    sp.commit().await?;
+    Ok(LeasePick::Noted {
+        id,
+        over: picked.over,
+    })
+}
+
+/// 커밋 뒤 — 빈 칸이면 그 길을 세고(X0), 넘겨서 고른 줄이면 스레드에 한 줄 남긴다(요청 밖, 실패는 로그 한 줄).
+pub fn after_commit(t: &Turn<'_>, pick: LeasePick) {
+    match pick {
+        LeasePick::Gap { cause, sub } => {
+            super::measure::lease_gap(t.agent_id, Some(t.lease_id), cause, sub);
+        }
+        LeasePick::Noted { over: None, .. } => {}
+        LeasePick::Noted {
+            over: Some(over), ..
+        } => {
+            let Ok(rt) = tokio::runtime::Handle::try_current() else {
+                return;
+            };
+            let (agent, lease) = (t.agent_id.to_owned(), t.lease_id.to_owned());
+            let (channel, root) = (t.channel_id.to_owned(), t.thread_root_id.to_owned());
+            rt.spawn(async move {
+                announce(&agent, &lease, &channel, &root, &over).await;
+            });
+        }
+    }
+}
+
+/// 시험·도구용 — 한 tx 에서 고르고 적은 뒤 커밋하고, 넘김 줄을 **기다려** 세운다. 적은 줄 id 를 돌려준다.
+pub async fn pick_and_settle(pool: &sqlx::PgPool, t: &Turn<'_>) -> sqlx::Result<Option<String>> {
+    let mut tx = pool.begin().await?;
+    let pick = pick_for_lease(&mut tx, pool, t).await?;
+    tx.commit().await?;
+    match pick {
+        LeasePick::Noted { id, over } => {
+            if let Some(over) = over {
+                announce(
+                    t.agent_id,
+                    t.lease_id,
+                    t.channel_id,
+                    t.thread_root_id,
+                    &over,
+                )
+                .await;
+            }
+            Ok(Some(id))
+        }
+        LeasePick::Gap { cause, sub } => {
+            super::measure::lease_gap(t.agent_id, Some(t.lease_id), cause, sub);
+            Ok(None)
+        }
+    }
+}
+
+/// 발급 때 고르기가 꺼진 서버(권한 없음)에서 발급된 임대 — 그 길을 센다(X0 E2 자리).
+pub fn lease_pick_off(agent_id: &str, lease_id: &str) {
+    super::measure::lease_gap(
+        agent_id,
+        Some(lease_id),
+        super::measure::LeaseGap::SwitchOff,
+        "lease_pick_off",
+    );
 }
 
 #[cfg(test)]
