@@ -1003,6 +1003,15 @@ pub(crate) async fn post_tx(
     if let Some(o) = lane_origin {
         meta.insert("laneOrigin".into(), o);
     }
+    // CL-9 N5 — 작업 로그 칸 에이전트 글은 쓴 이의 그 스레드 열린 작업에 붙인다(새 글만, 못 읽으면 비움).
+    let work_id = super::message_work::author_work(
+        &mut tx,
+        lane == super::chat_lane::Lane::Work,
+        author_is_agent,
+        root,
+        author,
+    )
+    .await?;
     let id: String = sqlx::query_scalar(s.insert.as_str())
         .bind(channel)
         .bind(root)
@@ -1014,6 +1023,7 @@ pub(crate) async fn post_tx(
         .bind(cause_link_id)
         .bind(origin.ui.as_ref().map(Value::to_string))
         .bind(lane.as_str())
+        .bind(work_id)
         .fetch_one(&mut *tx)
         .await?;
     if !attachment_ids.is_empty() {
@@ -1442,6 +1452,13 @@ pub(crate) async fn post_tx(
             _ => None,
         },
     };
+    // CL-9 N5 — 위임 작업 행을 위임 글과 같은 tx 에서 세우고 글을 그 일에 붙인다. 꺼져 있거나 되돌렸으면 커밋 뒤 예전 길(그림자).
+    let mut delegation_work_after_commit = delegation_id.is_some();
+    if let Some(d) = &delegation_id
+        && super::message_work::delegation_in_tx(&mut tx, d, &id).await?
+    {
+        delegation_work_after_commit = false;
+    }
     // TS `planAutoStamp` — 시스템 글에만, 커밋 앞 같은 tx 에서.
     if let (true, Some((mandate, principal))) = (origin.system, origin.plan_auto_stamp) {
         sqlx::query(PLAN_AUTO_STAMP_SQL)
@@ -1531,9 +1548,11 @@ pub(crate) async fn post_tx(
         ask_reply_close::close_by_reply(&mut tx, r, channel, seq, author, &id, body).await?;
     }
     tx.commit().await?;
-    // D1 그림자 — 위임마다 하위 작업 행. 커밋 뒤에만 부른다(작업 행의 FK 가 글·위임 행을 본다). 기록만.
+    // D1 그림자 — 위임마다 하위 작업 행. 같은 tx 에서 서지 않았을 때만 커밋 뒤에 부른다(작업 행의 FK 가 글·위임 행을 본다).
     if let Some(d) = &delegation_id {
-        super::work_shadow::delegation_created(d);
+        if delegation_work_after_commit {
+            super::work_shadow::delegation_created(d);
+        }
         // U3 측정 — 어느 문·어느 `expect` 로 선 의무인가. 기록만.
         let (door, expect, omitted) = match (&origin.delegation, &origin.call_obligation) {
             // 자기 조각도 `agent.call` 로 들어온다 — 옛 위임 도구(문 `delegate`)는 걷혔다(U5).

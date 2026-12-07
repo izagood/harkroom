@@ -153,6 +153,7 @@ pub mod merge_checks;
 pub mod merge_closed;
 pub mod merge_denial_grant;
 pub mod merge_scope;
+pub mod message_work;
 pub mod misc_reads;
 pub mod msg_delete;
 pub mod msg_edit;

@@ -203,6 +203,21 @@ pub async fn set_state(
         return Ok(false);
     }
     let mut tx = pool.begin().await?;
+    let changed = set_state_on(&mut tx, work_id, state, actor).await?;
+    tx.commit().await?;
+    Ok(changed)
+}
+
+/// [`set_state`] 의 몸통 — 부르는 쪽의 트랜잭션 안에서 상태와 `state` 사건을 쓴다(커밋은 부르는 쪽 몫, CL-9 N5).
+pub async fn set_state_on(
+    tx: &mut sqlx::PgConnection,
+    work_id: &str,
+    state: &str,
+    actor: Option<&str>,
+) -> sqlx::Result<bool> {
+    if !STATES.contains(&state) {
+        return Ok(false);
+    }
     // 앞 상태는 잠근 행에서 읽는다 — 두 쓰기가 겹쳐도 사건의 `from` 이 실제 앞 상태다.
     let from: Option<String> =
         sqlx::query_scalar("select state from work where id = $1::uuid for update")
@@ -228,7 +243,6 @@ pub async fn set_state(
         .bind(json!({ "from": from, "to": state }).to_string())
         .fetch_one(&mut *tx)
         .await?;
-    tx.commit().await?;
     Ok(true)
 }
 
