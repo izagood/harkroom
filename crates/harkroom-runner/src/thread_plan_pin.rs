@@ -553,6 +553,40 @@ fn push_steps(
     }
 }
 
+/// 「다음:」 한 칸에 실을 단계 id 수 — 넘치면 「외 N」.
+const NEXT_IDS_MAX: usize = 8;
+
+/// 「다음:」 줄 — 단계 상태(파생 포함)에서 진행·시작 가능·막힘 단계 id 를 계획판 차례대로 뽑는다. 셋 다 없으면 줄을 싣지 않는다.
+fn derived_next_line(
+    steps: &[PlanStep],
+    derived: &BTreeMap<String, PlanDerivedNode>,
+) -> Option<String> {
+    let parts: Vec<String> = [
+        ("active", "진행"),
+        ("ready", "시작 가능"),
+        ("blocked", "막힘"),
+    ]
+    .iter()
+    .filter_map(|(st, label)| {
+        let ids: Vec<&str> = steps
+            .iter()
+            .filter(|s| state_of(s, derived) == *st)
+            .map(|s| s.id.as_str())
+            .collect();
+        if ids.is_empty() {
+            return None;
+        }
+        let shown = ids[..ids.len().min(NEXT_IDS_MAX)].join(" ");
+        Some(if ids.len() > NEXT_IDS_MAX {
+            format!("{label} {shown} 외 {}", ids.len() - NEXT_IDS_MAX)
+        } else {
+            format!("{label} {shown}")
+        })
+    })
+    .collect();
+    (!parts.is_empty()).then(|| format!("다음(단계 상태에서 뽑음): {}", parts.join(" · ")))
+}
+
 /// 머리줄 — 목표·내 시작 가능 단계·관리자·다음·막힌 것. 보는 이와 상관없이 같다.
 fn head_lines(
     plan: &ThreadPlanSnapshot,
@@ -585,8 +619,9 @@ fn head_lines(
     if let Some(m) = non_empty(&doc.manager_id) {
         lines.push(BodyLine::fixed(format!("관리자: {}", who(Some(m), me_id))));
     }
-    if let Some(n) = non_empty(&doc.next) {
-        lines.push(BodyLine::fixed(format!("다음: {}", one(Some(n)))));
+    // 「다음:」은 단계 상태에서 뽑는다(EC2) — 자유 글 `next` 는 처음 판 그대로 낡아 턴에 옛 지시를 실었다. 화면용으로만 남긴다.
+    if let Some(n) = derived_next_line(&doc.steps, derived) {
+        lines.push(BodyLine::fixed(n));
     }
     if let Some(b) = non_empty(&doc.blocked) {
         lines.push(BodyLine::fixed(format!("막힌 것: {}", one(Some(b)))));
