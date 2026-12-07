@@ -145,6 +145,8 @@ class AppState extends ChangeNotifier {
     if (_laneViewFor == key) return;
     final all = await _laneViewStore.loadAll(key);
     if ((activeKey ?? '') != key) return;
+    // 기다리는 사이 사람이 스위치를 눌렀으면 그 값이 이긴다(security n1) — 늦게 온 load 로 덮지 않는다.
+    if (_laneViewFor == key) return;
     _laneViewAll = all;
     _laneViewFor = key;
     notifyListeners();

@@ -620,7 +620,7 @@ class ExchangeRow extends StatelessWidget {
               // 긴 구간은 기간이 이미 끝 시각을 말하므로 싣지 않는다(데스크톱과 같다).
               if (!open && lane && longSummary == null)
                 Text(
-                  ' · ${t.exchangeLast.replaceFirst('{time}', stampLabel(lastSpeech.createdAt, DateTime.now()))}',
+                  ' · ${t.exchangeLast.replaceFirst('{time}', dayOrClockLabel(lastSpeech.createdAt, DateTime.now()))}',
                   key: Key('exchange-last-${exchange.rows.first.id}'),
                   style: base.copyWith(color: k.fgSubtle),
                   maxLines: 1,

@@ -25,29 +25,46 @@ class LaneViewSwitch extends StatelessWidget {
     final app = context.app;
     final k = context.tokens;
     final all = app.laneViewAll;
+    // 보이는 칸은 28 높이로 묶는다 — `alignment` 만 준 Container 는 앱바의 남는 높이를 다 먹어 기둥이 됐다(designer 수1).
+    // 손 닿는 면은 칸마다 위아래 8 을 더해 44(HIG)다: 누름 영역(GestureDetector)이 바깥 padding 까지 감싼다.
+    const radius = Radius.circular(6);
     Widget seg(bool value, String label) {
       final on = all == value;
+      final first = !value;
+      final side = BorderSide(color: k.border);
       return Semantics(
         inMutuallyExclusiveGroup: true,
         selected: on,
         button: true,
         label: '${t.laneViewLabel}: $label',
         excludeSemantics: true,
-        child: InkWell(
+        child: GestureDetector(
           key: Key(value ? 'lane-view-all' : 'lane-view-chat'),
+          behavior: HitTestBehavior.opaque,
           onTap: on ? null : () => app.setLaneViewAll(value),
-          child: Container(
-            // 탭 영역은 44 높이로(HIG) — 글자 상자는 작아도 손이 닿는 면은 줄 높이다.
-            constraints: const BoxConstraints(minHeight: 28, minWidth: 40),
-            alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            color: on ? k.fg : null,
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: on ? FontWeight.w600 : FontWeight.w400,
-                color: on ? k.surface : k.fgMuted,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Container(
+              key: Key(value ? 'lane-view-all-box' : 'lane-view-chat-box'),
+              height: 28,
+              constraints: const BoxConstraints(minWidth: 40),
+              alignment: Alignment.center,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              decoration: BoxDecoration(
+                color: on ? k.fg : null,
+                // 두 칸이 맞닿는 가운데 선은 한 번만(오른쪽 칸의 왼쪽 선).
+                border: first ? Border(top: side, bottom: side, left: side) : Border.all(color: k.border),
+                borderRadius: first
+                    ? const BorderRadius.horizontal(left: radius)
+                    : const BorderRadius.horizontal(right: radius),
+              ),
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: on ? FontWeight.w600 : FontWeight.w400,
+                  color: on ? k.surface : k.fgMuted,
+                ),
               ),
             ),
           ),
@@ -56,17 +73,11 @@ class LaneViewSwitch extends StatelessWidget {
     }
 
     return Center(
-      child: Container(
+      heightFactor: 1,
+      child: Row(
         key: const Key('lane-view-switch'),
-        clipBehavior: Clip.antiAlias,
-        decoration: BoxDecoration(
-          border: Border.all(color: k.border),
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [seg(false, t.laneViewChat), seg(true, t.laneViewAll)],
-        ),
+        mainAxisSize: MainAxisSize.min,
+        children: [seg(false, t.laneViewChat), seg(true, t.laneViewAll)],
       ),
     );
   }
@@ -160,8 +171,12 @@ String lanePeriodText(Strings t, DateTime from, DateTime to) {
   return t.lanePeriod
       .replaceFirst('{from}', stampLabel(from, now))
       .replaceFirst('{to}', sameLocalDay(from, to) ? clockLabel(to) : stampLabel(to, now))
-      .replaceFirst('{duration}', durationLabel(Duration(minutes: minutes), t));
+      .replaceFirst('{duration}', noBreak(durationLabel(Duration(minutes: minutes), t)));
 }
+
+/// 한 덩어리로 꺾이지 않게 — 한글은 음절마다 줄이 꺾일 수 있어(「1시 / 간 23분」, designer n1) 공백은 줄바꿈 없는
+/// 공백으로, 글자 사이에는 word joiner(U+2060)를 끼운다. 보이는 글자는 그대로다.
+String noBreak(String s) => s.replaceAll(' ', '\u00A0').split('').join('\u2060');
 
 /// 작업 로그 구간을 펼친 모양 — **시간순 한 줄 목록**(시각 · 종류 · 누가 → 누구 · 첫 줄). 줄을 누르면 그 자리에서
 /// 본문이 열린다(두 번째 펼침). 50줄 이상이면 1시간 묶음으로 한 번 더 접고, 40줄 넘는 묶음은 앞 20줄 + 「N줄 더」.

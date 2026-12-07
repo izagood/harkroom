@@ -13,6 +13,7 @@ import 'package:harkroom/session/session_store.dart';
 import 'package:harkroom/state/app_scope.dart';
 import 'package:harkroom/state/app_state.dart';
 import 'package:harkroom/theme.dart';
+import 'package:harkroom/time.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
@@ -148,10 +149,23 @@ void main() {
     _replies = _short();
     await _open(tester);
     final last = tester.widget<Text>(find.byKey(const Key('exchange-last-r2')));
-    // r4 는 원글 + 3분 = 00:08 UTC → 이 기기 시간대의 hh:mm.
+    // r4 는 원글 + 3분 — 오늘이 아니므로 **날짜만**(designer CL-6b 수2: 375px 에서 참여자 칸을 덜 먹게).
     final at = _t0.add(const Duration(minutes: 3)).toLocal();
-    expect(last.data, contains('${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}'));
+    expect(last.data, contains('${at.month.toString().padLeft(2, '0')}/${at.day.toString().padLeft(2, '0')}'));
+    expect(last.data, isNot(contains(':')));
     expect(last.data, contains('마지막'));
+  });
+
+  testWidgets('스위치 칸은 28 높이로 서고, 누르는 면은 44 다(designer 수1)', (tester) async {
+    _replies = _short();
+    final app = await _open(tester);
+    expect(tester.getSize(find.byKey(const Key('lane-view-chat-box'))).height, 28);
+    expect(tester.getSize(find.byKey(const Key('lane-view-all'))).height, 44);
+    // 보이는 칸 바깥(위 가장자리)을 눌러도 바뀐다.
+    final r = tester.getRect(find.byKey(const Key('lane-view-all')));
+    await tester.tapAt(Offset(r.center.dx, r.top + 3));
+    await tester.pump();
+    expect(app.laneViewAll, isTrue);
   });
 
   testWidgets('띠를 펼치면 한 줄 목록이고, 줄을 누르면 그 자리에서 본문이 열린다', (tester) async {
@@ -368,6 +382,15 @@ void main() {
           });
       final blocks = laneHourBlocks([at('a', 9, 1), at('b', 9, 59), at('c', 10, 0), at('d', 11, 5)]);
       expect([for (final b in blocks) (b.start, b.end)], [(0, 2), (2, 3), (3, 4)]);
+    });
+
+    test('dayOrClockLabel — 오늘은 시각, 아니면 날짜만 · noBreak 는 보이는 글자를 그대로 둔다', () {
+      final now = DateTime(2026, 10, 13, 12);
+      expect(dayOrClockLabel(DateTime(2026, 10, 13, 9, 10), now), '09:10');
+      expect(dayOrClockLabel(DateTime(2026, 10, 12, 9, 10), now), '10/12');
+      final nb = noBreak('1시간 23분');
+      expect(nb.replaceAll('\u2060', '').replaceAll('\u00A0', ' '), '1시간 23분');
+      expect(nb.contains(' '), isFalse);
     });
 
     test('문구 — en', () {
