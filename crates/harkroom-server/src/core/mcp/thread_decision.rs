@@ -1,0 +1,594 @@
+//! EC5 — MCP `thread.decision`: 스레드 공용 결정 장부(쓰기·뒤집기·읽기). 표는 마이그 243 `thread_decision`.
+//!
+//! - 한 줄 = **사람 글 id + 원문 구간 + 이름표(40자)**. 장부는 요지를 쓰지 않는다 — 읽을 때 서버가 원문에서 구간을 잘라 싣는다.
+//! - 근거 글 검증(쓰기 때, 한 트랜잭션): 지워지지 않은 `user` 글 · 자동화가 쓰지 않음 · 작성자가 살아 있는 사람 계정이고,
+//!   (가) 이 스레드의 글이거나 (나) **위임 사슬 위쪽** — 이 스레드에 있는 에이전트 글의 `meta.laneOrigin.messageId` 가 그 글이다.
+//!   `laneOrigin` 은 글 쓰기 한 길([`crate::core::chat_lane`])이 확인된 원인에서만 찍고, 도구 인자로 실을 수 없다.
+//!   그리고 근거 글 작성자가 지금도 그 채널을 보고, **쓰는 에이전트도 그 채널을 본다**(위쪽 글이 다른 채널이면 그 채널도).
+//! - 읽기는 각 줄의 근거 채널을 **읽는 계정**이 볼 때만 원문 구간을 싣고, 아니면 `hidden: true` 로 글자를 빼고 싣는다.
+//! - 뒤집기: `supersedes` 의 옛 줄(같은 스레드, 아직 안 뒤집힘)에 새 줄 id 를 찍는다. 뒤집힌 줄은 읽기에서 빠진다(`includeSuperseded` 로 볼 수 있다).
+//! - 단계 범위: `stepId` 가 있는 줄은 그 단계가 계획판에서 끝(done)이거나 지워졌으면 읽기에서 빠진다(행은 남는다).
+//! - 쓰기 풀은 [`THREAD_DECISION_PRIVILEGES`] 가 다 있을 때만 붙는다(`main.rs`). 읽기는 읽기 풀로 한다.
+use super::respond::text_result;
+use super::tools::err;
+use crate::auth::Account;
+use serde_json::{Map, Value, json};
+use sqlx::PgPool;
+
+/// 쓰기 역할에 있어야 하는 권한 — homelab GRANT 와 같아야 한다.
+pub const THREAD_DECISION_PRIVILEGES: &[(&str, &str)] = &[
+    ("thread_decision", "SELECT"),
+    ("thread_decision", "INSERT"),
+    ("thread_decision", "UPDATE"),
+];
+
+/// 이름표 상한(글자).
+pub const LABEL_MAX: usize = 40;
+/// 구간 상한(글자) — 마이그 243 의 check 와 같다.
+pub const SPAN_MAX: usize = 2000;
+/// 한 스레드의 살아 있는(안 뒤집힌) 줄 상한.
+pub const ACTIVE_MAX: i64 = 200;
+/// 한 번에 뒤집을 수 있는 옛 줄 수.
+pub const SUPERSEDES_MAX: usize = 16;
+
+const KINDS: &[&str] = &["directive", "decision", "scope", "close"];
+
+/// 근거 글 — 사람이 쓴, 지워지지 않은, 자동화가 쓰지 않은 `user` 글. (채널, 작성자, 본문, edited_at, 이 스레드 글인가)
+const SOURCE_SQL: &str = "select m.channel_id::text, m.author_id::text, m.body, m.edited_at::text, \
+       coalesce(m.thread_root_id, m.id) = $2::uuid \
+     from message m join account a on a.id = m.author_id \
+     where m.id = $1::uuid and m.deleted_at is null and m.kind = 'user' \
+       and not jsonb_exists(m.meta, 'automation') \
+       and a.kind = 'human' and a.deleted_at is null and a.disabled_at is null";
+
+/// 위임 사슬 위쪽인가 — 이 스레드의 지워지지 않은 에이전트 글이 그 글을 원점(`laneOrigin`)으로 실어 왔다.
+const UPPER_SQL: &str = "select 1::int4 from message d join account a on a.id = d.author_id \
+     where coalesce(d.thread_root_id, d.id) = $2::uuid and d.deleted_at is null and a.kind = 'agent' \
+       and d.meta->'laneOrigin'->>'messageId' = $1::text limit 1";
+
+const ACTIVE_COUNT_SQL: &str = "select count(*)::int8 from thread_decision \
+     where thread_root_id = $1::uuid and superseded_by is null";
+
+/// 뒤집을 옛 줄 잠그기 — 같은 스레드의 것만.
+const LOCK_OLD_SQL: &str = "select id::text, superseded_by is not null from thread_decision \
+     where thread_root_id = $1::uuid and id = any($2::uuid[]) for update";
+
+const INSERT_SQL: &str = concat!(
+    "insert into thread_decision (thread_root_id, kind, source_message_id, span_start, span_end, source_edited_at, \
+       label, step_id, author_id, supersedes) \
+     values ($1::uuid, $2, $3::uuid, $4, $5, $6::timestamptz, $7, $8, $9::uuid, $10::uuid[]) \
+     returning id::text, ",
+    crate::iso!("created_at")
+);
+
+const SUPERSEDE_SQL: &str = "update thread_decision set superseded_by = $2::uuid, superseded_at = now() \
+     where id = any($1::uuid[]) and superseded_by is null";
+
+/// 읽기 — 한 스레드의 줄 전부(오래된 것부터). 근거 글 본문·채널은 같이 읽는다.
+const LIST_SQL: &str = concat!(
+    "select d.id::text, d.kind, d.source_message_id::text, d.span_start, d.span_end, d.label, d.step_id, \
+       d.author_id::text, d.supersedes::text[], d.superseded_by::text, ",
+    crate::iso!("d.created_at"),
+    ", m.channel_id::text, m.author_id::text, m.body, \
+       (m.deleted_at is not null), (m.edited_at is distinct from d.source_edited_at) \
+     from thread_decision d join message m on m.id = d.source_message_id \
+     where d.thread_root_id = $1::uuid order by d.created_at, d.id"
+);
+
+const PLAN_DOC_SQL: &str = "select doc::text from thread_plan where root_id = $1::uuid";
+
+/// 쓰기 인자.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Add {
+    pub kind: String,
+    pub source: String,
+    pub span: Option<(usize, usize)>,
+    pub label: String,
+    pub step: Option<String>,
+    pub supersedes: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Args {
+    Read {
+        root: String,
+        include_superseded: bool,
+    },
+    Write {
+        root: String,
+        add: Add,
+    },
+}
+
+fn is_step_id(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 2
+        && b.len() <= 5
+        && b[0] == b's'
+        && (b'1'..=b'9').contains(&b[1])
+        && b[2..].iter().all(u8::is_ascii_digit)
+}
+
+/// 인자 읽기. 꼴은 zod 관문(골든 스키마)이 이미 봤다 — 여기서는 스키마로 못 거르는 것만 `Err(code, 문구)`.
+fn parse(args: &Value) -> Result<Args, (&'static str, String)> {
+    let bad = |m: &str| ("bad_request", m.to_owned());
+    let o = args
+        .as_object()
+        .ok_or_else(|| bad("arguments must be an object"))?;
+    let root = o
+        .get("threadRootId")
+        .and_then(Value::as_str)
+        .filter(|s| crate::core::channels::is_uuid(s))
+        .ok_or_else(|| bad("threadRootId must be a uuid"))?
+        .to_ascii_lowercase();
+    let Some(add) = o.get("add") else {
+        let include_superseded = o
+            .get("includeSuperseded")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        return Ok(Args::Read {
+            root,
+            include_superseded,
+        });
+    };
+    let a = add
+        .as_object()
+        .ok_or_else(|| bad("add must be an object"))?;
+    let kind = a
+        .get("kind")
+        .and_then(Value::as_str)
+        .filter(|k| KINDS.contains(k))
+        .ok_or_else(|| bad("add.kind must be directive|decision|scope|close"))?
+        .to_owned();
+    let source = a
+        .get("sourceMessageId")
+        .and_then(Value::as_str)
+        .filter(|s| crate::core::channels::is_uuid(s))
+        .ok_or_else(|| bad("add.sourceMessageId must be a uuid"))?
+        .to_ascii_lowercase();
+    let label = a
+        .get("label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .ok_or_else(|| bad("add.label is required"))?;
+    if label.chars().count() > LABEL_MAX {
+        return Err((
+            "label_too_long",
+            format!("add.label is at most {LABEL_MAX} characters"),
+        ));
+    }
+    let span = match a.get("span") {
+        None | Some(Value::Null) => None,
+        Some(s) => {
+            let n = |k: &str| s.get(k).and_then(Value::as_u64).map(|v| v as usize);
+            let (Some(start), Some(end)) = (n("start"), n("end")) else {
+                return Err(bad("add.span needs integer start and end"));
+            };
+            if end <= start {
+                return Err(("bad_span", "add.span.end must be greater than start".into()));
+            }
+            if end - start > SPAN_MAX {
+                return Err((
+                    "bad_span",
+                    format!("add.span is at most {SPAN_MAX} characters"),
+                ));
+            }
+            Some((start, end))
+        }
+    };
+    let step = match a.get("stepId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if is_step_id(s) => Some(s.clone()),
+        Some(_) => return Err(bad("add.stepId must look like s12")),
+    };
+    let mut supersedes: Vec<String> = Vec::new();
+    if let Some(list) = a.get("supersedes").and_then(Value::as_array) {
+        for v in list {
+            let id = v
+                .as_str()
+                .filter(|s| crate::core::channels::is_uuid(s))
+                .ok_or_else(|| bad("add.supersedes must be uuids"))?
+                .to_ascii_lowercase();
+            if !supersedes.contains(&id) {
+                supersedes.push(id);
+            }
+        }
+    }
+    if supersedes.len() > SUPERSEDES_MAX {
+        return Err(bad(&format!(
+            "add.supersedes takes at most {SUPERSEDES_MAX} ids"
+        )));
+    }
+    Ok(Args::Write {
+        root,
+        add: Add {
+            kind,
+            source,
+            span,
+            label: label.to_owned(),
+            step,
+            supersedes,
+        },
+    })
+}
+
+/// 본문의 글자 구간 [start, end). 범위를 벗어나면 `None`.
+pub fn cut(body: &str, start: usize, end: usize) -> Option<String> {
+    if end <= start {
+        return None;
+    }
+    let n = body.chars().count();
+    if end > n {
+        return None;
+    }
+    Some(body.chars().skip(start).take(end - start).collect())
+}
+
+/// 구간을 정한다 — 없으면 글 전체(상한 안일 때만). 공백뿐인 구간은 받지 않는다.
+fn resolve_span(body: &str, span: Option<(usize, usize)>) -> Result<(usize, usize), &'static str> {
+    let n = body.chars().count();
+    let (s, e) = match span {
+        Some(v) => v,
+        None if n == 0 => return Err("bad_span"),
+        None if n > SPAN_MAX => return Err("span_required"),
+        None => (0, n),
+    };
+    match cut(body, s, e) {
+        Some(t) if !t.trim().is_empty() => Ok((s, e)),
+        _ => Err("bad_span"),
+    }
+}
+
+/// 계획판에서 끝났거나(done) 없는 단계 — 그 단계 범위의 줄은 빠진다. 계획판이 없으면 아무 단계도 빼지 않는다.
+fn step_closed(doc: Option<&Value>, step: &str) -> bool {
+    let Some(doc) = doc else { return false };
+    let Some(steps) = doc.get("steps").and_then(Value::as_array) else {
+        return false;
+    };
+    match steps
+        .iter()
+        .find(|s| s.get("id").and_then(Value::as_str) == Some(step))
+    {
+        None => true,
+        Some(s) => s.get("state").and_then(Value::as_str) == Some("done"),
+    }
+}
+
+fn step_known(doc: Option<&Value>, step: &str) -> bool {
+    let Some(steps) = doc.and_then(|d| d.get("steps")).and_then(Value::as_array) else {
+        return false;
+    };
+    steps
+        .iter()
+        .any(|s| s.get("id").and_then(Value::as_str) == Some(step))
+}
+
+fn refused(code: &str) -> String {
+    let msg = match code {
+        "invalid_source" => {
+            "sourceMessageId must be a live human message (not a card answer or automation post)"
+        }
+        "source_outside" => {
+            "the source must be in this thread or be the human message that opened this delegation upstream"
+        }
+        "source_hidden" => "the source author can no longer see that channel",
+        "source_forbidden" => "you cannot see the channel of that source message",
+        "span_required" => "the source is long — give add.span {start, end}",
+        "bad_span" => "add.span is out of the source text or covers only whitespace",
+        "unknown_step" => "add.stepId is not a step of this thread's plan",
+        "unknown_supersedes" => "add.supersedes has an id that is not a decision of this thread",
+        "already_superseded" => "add.supersedes has a decision that is already superseded",
+        "too_many" => {
+            "this thread already has the maximum number of live decisions — supersede old ones"
+        }
+        _ => code,
+    };
+    err(code, msg)
+}
+
+fn internal() -> String {
+    err("internal", "the write failed; it was not retried")
+}
+
+async fn plan_doc<'e, E: sqlx::PgExecutor<'e>>(ex: E, root: &str) -> sqlx::Result<Option<Value>> {
+    let d: Option<String> = sqlx::query_scalar(PLAN_DOC_SQL)
+        .bind(root)
+        .fetch_optional(ex)
+        .await?;
+    Ok(d.and_then(|s| serde_json::from_str(&s).ok()))
+}
+
+/// 계정이 채널을 보는가([`crate::core::msg_read::channel_visible`] 와 같은 판정, 트랜잭션 안).
+async fn sees(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    who: &str,
+    channel: &str,
+) -> sqlx::Result<bool> {
+    let v: Option<bool> = sqlx::query_scalar(crate::core::msg_read::visible_sql())
+        .bind(who)
+        .bind(channel)
+        .fetch_optional(&mut **tx)
+        .await?;
+    Ok(v != Some(false))
+}
+
+async fn write(
+    w: &PgPool,
+    me: &Account,
+    root: &str,
+    add: &Add,
+) -> sqlx::Result<Result<(String, String, Vec<String>), &'static str>> {
+    let mut tx = w.begin().await?;
+    let src: Option<(String, String, String, Option<String>, bool)> = sqlx::query_as(SOURCE_SQL)
+        .bind(&add.source)
+        .bind(root)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some((channel, author, body, edited_at, in_thread)) = src else {
+        return Ok(Err("invalid_source"));
+    };
+    if !in_thread {
+        let upper: Option<i32> = sqlx::query_scalar(UPPER_SQL)
+            .bind(&add.source)
+            .bind(root)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if upper.is_none() {
+            return Ok(Err("source_outside"));
+        }
+    }
+    if !sees(&mut tx, &author, &channel).await? {
+        return Ok(Err("source_hidden"));
+    }
+    if !sees(&mut tx, &me.id, &channel).await? {
+        return Ok(Err("source_forbidden"));
+    }
+    let (s, e) = match resolve_span(&body, add.span) {
+        Ok(v) => v,
+        Err(c) => return Ok(Err(c)),
+    };
+    if let Some(step) = &add.step {
+        let doc = plan_doc(&mut *tx, root).await?;
+        if !step_known(doc.as_ref(), step) {
+            return Ok(Err("unknown_step"));
+        }
+    }
+    if !add.supersedes.is_empty() {
+        let old: Vec<(String, bool)> = sqlx::query_as(LOCK_OLD_SQL)
+            .bind(root)
+            .bind(&add.supersedes)
+            .fetch_all(&mut *tx)
+            .await?;
+        if old.len() != add.supersedes.len() {
+            return Ok(Err("unknown_supersedes"));
+        }
+        if old.iter().any(|(_, done)| *done) {
+            return Ok(Err("already_superseded"));
+        }
+    }
+    let active: i64 = sqlx::query_scalar(ACTIVE_COUNT_SQL)
+        .bind(root)
+        .fetch_one(&mut *tx)
+        .await?;
+    if active - add.supersedes.len() as i64 >= ACTIVE_MAX {
+        return Ok(Err("too_many"));
+    }
+    let (id, at): (String, String) = sqlx::query_as(INSERT_SQL)
+        .bind(root)
+        .bind(&add.kind)
+        .bind(&add.source)
+        .bind(s as i32)
+        .bind(e as i32)
+        .bind(edited_at)
+        .bind(&add.label)
+        .bind(add.step.as_deref())
+        .bind(&me.id)
+        .bind(&add.supersedes)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !add.supersedes.is_empty() {
+        sqlx::query(SUPERSEDE_SQL)
+            .bind(&add.supersedes)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(Ok((id, at, add.supersedes.clone())))
+}
+
+/// 읽기 한 줄의 재료(LIST_SQL 한 행).
+#[derive(Debug, Clone)]
+pub struct Row {
+    pub id: String,
+    pub kind: String,
+    pub source: String,
+    pub span: (i32, i32),
+    pub label: String,
+    pub step: Option<String>,
+    pub by: String,
+    pub supersedes: Vec<String>,
+    pub superseded_by: Option<String>,
+    pub at: String,
+    pub source_channel: String,
+    pub source_author: String,
+    pub source_body: String,
+    pub source_deleted: bool,
+    pub stale: bool,
+}
+
+type ListRow = (
+    String,
+    String,
+    String,
+    i32,
+    i32,
+    String,
+    Option<String>,
+    String,
+    Vec<String>,
+    Option<String>,
+    String,
+    String,
+    String,
+    String,
+    bool,
+    bool,
+);
+
+/// 읽기 결과 — 실을 줄과 빠진 수. `visible` 은 읽는 계정이 근거 채널을 보는지(채널 id → 참/거짓).
+pub fn render(
+    rows: &[Row],
+    doc: Option<&Value>,
+    include_superseded: bool,
+    visible: &dyn Fn(&str) -> bool,
+) -> Value {
+    let (mut superseded, mut step_done, mut gone) = (0, 0, 0);
+    let mut out = Vec::new();
+    for r in rows {
+        if r.superseded_by.is_some() && !include_superseded {
+            superseded += 1;
+            continue;
+        }
+        if r.step.as_deref().is_some_and(|s| step_closed(doc, s)) && !include_superseded {
+            step_done += 1;
+            continue;
+        }
+        if r.source_deleted {
+            gone += 1;
+            continue;
+        }
+        let mut o = Map::new();
+        o.insert("id".into(), json!(r.id));
+        o.insert("kind".into(), json!(r.kind));
+        o.insert("label".into(), json!(r.label));
+        o.insert("sourceMessageId".into(), json!(r.source));
+        o.insert("sourceAuthorId".into(), json!(r.source_author));
+        o.insert("span".into(), json!({ "start": r.span.0, "end": r.span.1 }));
+        if visible(&r.source_channel) {
+            match cut(&r.source_body, r.span.0 as usize, r.span.1 as usize) {
+                Some(t) => {
+                    o.insert("text".into(), json!(t));
+                }
+                None => {
+                    o.insert("text".into(), Value::Null);
+                    o.insert("stale".into(), json!(true));
+                }
+            }
+            if r.stale {
+                o.insert("stale".into(), json!(true));
+            }
+        } else {
+            o.insert("text".into(), Value::Null);
+            o.insert("hidden".into(), json!(true));
+        }
+        if let Some(s) = &r.step {
+            o.insert("stepId".into(), json!(s));
+        }
+        if !r.supersedes.is_empty() {
+            o.insert("supersedes".into(), json!(r.supersedes));
+        }
+        if let Some(s) = &r.superseded_by {
+            o.insert("supersededBy".into(), json!(s));
+        }
+        o.insert("by".into(), json!(r.by));
+        o.insert("at".into(), json!(r.at));
+        out.push(Value::Object(o));
+    }
+    json!({
+        "decisions": out,
+        "omitted": { "superseded": superseded, "stepDone": step_done, "sourceDeleted": gone },
+    })
+}
+
+async fn read_rows(read: &PgPool, root: &str) -> sqlx::Result<Vec<Row>> {
+    let rows: Vec<ListRow> = sqlx::query_as(LIST_SQL).bind(root).fetch_all(read).await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| Row {
+            id: r.0,
+            kind: r.1,
+            source: r.2,
+            span: (r.3, r.4),
+            label: r.5,
+            step: r.6,
+            by: r.7,
+            supersedes: r.8,
+            superseded_by: r.9,
+            at: r.10,
+            source_channel: r.11,
+            source_author: r.12,
+            source_body: r.13,
+            source_deleted: r.14,
+            stale: r.15,
+        })
+        .collect())
+}
+
+/// `thread.decision` 답. `write` 가 없으면 쓰기는 `unavailable`(쓰기 역할 GRANT 가 없다).
+pub async fn answer(
+    read: &PgPool,
+    write_pool: Option<&PgPool>,
+    me: &Account,
+    args: &Value,
+) -> Option<String> {
+    let parsed = match parse(args) {
+        Ok(a) => a,
+        Err((code, m)) => return Some(err(code, &m)),
+    };
+    if me.kind != "agent" {
+        return Some(err(
+            "agents_only",
+            "the decision ledger is written and read by agents",
+        ));
+    }
+    let root = match &parsed {
+        Args::Read { root, .. } | Args::Write { root, .. } => root.clone(),
+    };
+    let channel = match super::plan_write::gate(read, me, &root).await? {
+        Ok(c) => c,
+        Err(t) => return Some(t),
+    };
+    match parsed {
+        Args::Write { add, .. } => {
+            let Some(w) = write_pool else {
+                return Some(err(
+                    "unavailable",
+                    "the decision ledger is not writable on this server (missing grants)",
+                ));
+            };
+            Some(match write(w, me, &root, &add).await {
+                Err(_) => internal(),
+                Ok(Err(code)) => refused(code),
+                Ok(Ok((id, at, sup))) => text_result(
+                    &json!({ "ok": true, "id": id, "at": at, "superseded": sup, "channelId": channel })
+                        .to_string(),
+                ),
+            })
+        }
+        Args::Read {
+            include_superseded, ..
+        } => {
+            let rows = read_rows(read, &root).await.ok()?;
+            let doc = plan_doc(read, &root).await.ok()?;
+            let mut seen: std::collections::HashMap<String, bool> = Default::default();
+            for r in &rows {
+                if !seen.contains_key(&r.source_channel) {
+                    let v = crate::core::msg_read::channel_visible(read, &me.id, &r.source_channel)
+                        .await
+                        .ok()?;
+                    seen.insert(r.source_channel.clone(), v);
+                }
+            }
+            let v = render(&rows, doc.as_ref(), include_superseded, &|c| {
+                seen.get(c).copied().unwrap_or(false)
+            });
+            Some(text_result(&v.to_string()))
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "thread_decision_tests.rs"]
+mod tests;
