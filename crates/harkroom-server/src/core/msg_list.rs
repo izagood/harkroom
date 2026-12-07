@@ -206,12 +206,48 @@ fn lane_sql(frag: &dyn Fn(&str) -> String, lane: FeedLane) -> LaneSql {
     }
 }
 
-/// 작업 로그 글 → 어느 일(위임·계획 단계)의 글인가. `$1` 스레드 머리, `$2` 글 id 들.
-/// N5(`message.work_id`) 전이라 위임 정본에서 고른다 — ① 그 위임 글 자체 ② 그 위임을 닫은 글 ③ 쓴 이가 그때 열린 담당
-/// (`d.created_at ≤ 글 ≤ i.closed_at`, 안 닫혔으면 열림). 여럿이면 ①②가 먼저, 그다음 가장 늦게 연 위임. 못 찾으면 `work` 는 null.
-pub const WORK_OF_SQL: &str = "select m.id::text, w.id::text, w.plan_step_id    from message m left join lateral (      select d.id, d.plan_step_id from team_delegation d       where d.thread_root_id = $1::uuid and (         d.message_id = m.id or exists (           select 1 from team_delegation_item i where i.delegation_id = d.id and (             i.closed_by_message_id = m.id or (               i.delegate_account_id = m.author_id and d.created_at <= m.created_at               and (i.closed_at is null or i.closed_at >= m.created_at)))))       order by (d.message_id = m.id or exists (select 1 from team_delegation_item i2                  where i2.delegation_id = d.id and i2.closed_by_message_id = m.id)) desc,                d.created_at desc, d.id       limit 1) w on true   where m.id = any($2::uuid[]) and m.thread_root_id = $1::uuid";
+/// 작업 로그 글 → 어느 일의 글인가(CL-9 N5). `$1` 스레드 머리, `$2` 글 id 들. 글에 적힌 `message.work_id`(240)를 그대로 읽는다 —
+/// 추론하지 않는다. 그 일이 위임이 낳은 작업이면 위임 id·계획 단계를 같이 준다. `work_id` 가 빈 글(240 전 옛 글 — N2 이관이 채운다,
+/// 쓴 이에게 열린 작업이 없던 글)은 행이 없고 `work` 는 null 이다.
+pub const WORK_OF_SQL: &str = "select m.id::text, w.id::text, w.delegation_id::text, d.plan_step_id \
+     from message m join work w on w.id = m.work_id \
+     left join team_delegation d on d.id = w.delegation_id \
+     where m.id = any($2::uuid[]) and m.thread_root_id = $1::uuid and w.thread_root_id = $1::uuid";
 
-/// 작업 로그 행마다 `work: {delegationId, planStepId}` 를 맨 끝 키로 붙인다(못 찾으면 `work: null`). 머리 행은 건드리지 않는다.
+/// 행 본문(JSON 객체 글자)에 키 하나를 붙인다. 이미 그 키가 있으면 값을 바꾼다 — 키가 둘이 되지 않는다.
+/// 없으면 끝 `}` 앞에 이어 붙여 다른 키의 차례를 그대로 둔다.
+pub(crate) fn put_key(body: &mut String, key: &str, value: &Value) {
+    let has = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.as_object().map(|o| o.contains_key(key)));
+    match has {
+        Some(false) => {
+            if let Some(stripped) = body.strip_suffix('}') {
+                let empty = stripped.trim_end().ends_with('{');
+                let mut b = String::with_capacity(body.len() + key.len() + 64);
+                b.push_str(stripped);
+                if !empty {
+                    b.push(',');
+                }
+                b.push_str(&Value::from(key).to_string());
+                b.push(':');
+                b.push_str(&value.to_string());
+                b.push('}');
+                *body = b;
+            }
+        }
+        Some(true) => {
+            if let Ok(Value::Object(mut o)) = serde_json::from_str::<Value>(body) {
+                o.insert(key.to_owned(), value.clone());
+                *body = Value::Object(o).to_string();
+            }
+        }
+        // 객체가 아니면 건드리지 않는다.
+        None => {}
+    }
+}
+
+/// 작업 로그 행마다 `work: {id, delegationId, planStepId}` 를 붙인다(일에 안 붙은 글은 `work: null`). 머리 행은 건드리지 않는다.
 async fn attach_work_of(pool: &PgPool, root: &str, rows: &mut [Row]) -> Result<(), sqlx::Error> {
     let ids: Vec<String> = rows
         .iter()
@@ -221,29 +257,24 @@ async fn attach_work_of(pool: &PgPool, root: &str, rows: &mut [Row]) -> Result<(
     if ids.is_empty() {
         return Ok(());
     }
-    let got: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(WORK_OF_SQL)
+    let got: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(WORK_OF_SQL)
         .bind(root)
         .bind(&ids)
         .fetch_all(pool)
         .await?;
-    let by: HashMap<String, (Option<String>, Option<String>)> =
-        got.into_iter().map(|(m, d, s)| (m, (d, s))).collect();
+    let by: HashMap<String, (String, Option<String>, Option<String>)> =
+        got.into_iter().map(|(m, w, d, s)| (m, (w, d, s))).collect();
     for r in rows.iter_mut() {
         if r.is_root || r.thread_root_id.is_none() {
             continue;
         }
         let work = match by.get(&r.id) {
-            Some((Some(d), step)) => serde_json::json!({"delegationId": d, "planStepId": step}),
-            _ => Value::Null,
+            Some((w, d, step)) => {
+                serde_json::json!({"id": w, "delegationId": d, "planStepId": step})
+            }
+            None => Value::Null,
         };
-        if let Some(stripped) = r.body.strip_suffix('}') {
-            let mut b = String::with_capacity(r.body.len() + 96);
-            b.push_str(stripped);
-            b.push_str(",\"work\":");
-            b.push_str(&work.to_string());
-            b.push('}');
-            r.body = b;
-        }
+        put_key(&mut r.body, "work", &work);
     }
     Ok(())
 }
@@ -1068,7 +1099,7 @@ async fn fetch_rows_with(
         let mut conn = pool.acquire().await?;
         attach_plan_progress(&mut conn, &mut rows, with_undisposed).await?;
     }
-    // CL-9 N4 — 작업 로그 피드는 글마다 어느 일의 글인지 붙인다(N5 `work_id` 전까지는 위임 정본에서 고른다).
+    // CL-9 N4·N5 — 작업 로그 피드는 글마다 어느 일의 글인지 붙인다(`message.work_id`).
     if let (Some(l), Some(t)) = (lane, q.thread.as_deref())
         && l.work_of
     {
@@ -1500,6 +1531,27 @@ mod tests {
         );
         assert!(s.lane_work.has_older_thread.contains("lane = 'work' and"));
         assert!(s.lane_work.work_of && !s.lane_human.work_of);
+    }
+
+    #[test]
+    fn put_key_never_duplicates_a_key() {
+        let w = serde_json::json!({"id": "w1"});
+        // 없으면 끝에 이어 붙여 다른 키의 차례를 둔다.
+        let mut b = r#"{"id":"m1","body":"x"}"#.to_string();
+        put_key(&mut b, "work", &w);
+        assert_eq!(b, r#"{"id":"m1","body":"x","work":{"id":"w1"}}"#);
+        // 이미 있으면 바꾼다 — 키가 둘이 되지 않는다.
+        put_key(&mut b, "work", &Value::Null);
+        let v: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(v["work"], Value::Null);
+        assert_eq!(b.matches("\"work\"").count(), 1, "{b}");
+        // 빈 객체·객체가 아닌 본문.
+        let mut e = "{}".to_string();
+        put_key(&mut e, "work", &Value::Null);
+        assert_eq!(e, r#"{"work":null}"#);
+        let mut a = "[1]".to_string();
+        put_key(&mut a, "work", &Value::Null);
+        assert_eq!(a, "[1]");
     }
 
     fn step(id: &str, group: Option<&str>, state: &str, deps: &[&str]) -> Value {

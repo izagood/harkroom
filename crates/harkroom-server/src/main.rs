@@ -3814,6 +3814,21 @@ async fn main() {
             refuse_missing_grants(m);
         }
     }
+    // CL-9 N5 — 글을 일에 붙인다(240). 글 쓰기 풀에 `message.work_id` 쓰기 권한이 없으면 꺼진 채(지금 동작) 둔다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::message_work;
+        match write::missing_in(w, message_work::WORK_ID_WRITE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => {
+                message_work::enable_write();
+                eprintln!("front: message work_id on");
+            }
+            Ok(m) => eprintln!("front: message work_id off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: message work_id off — privilege check failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            ),
+        }
+    }
     // P1 — `agent.call` 의 보고처는 위임 행에 보고처 칸(231)이 있을 때만 적는다. 없으면 자동 결정은 건너뛰고 `reportTo` 를 준 부름만 거절된다.
     if let (true, Some(w)) = (mcp_delegate_ok, &post_write) {
         use harkroom_server::core::call_report_to;

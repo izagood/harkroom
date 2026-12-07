@@ -852,7 +852,7 @@ mod tests {
         }
         // 글 넣기는 칸을 INSERT 안에서 싣는다.
         let ins = v["post_insert"].as_str().unwrap();
-        assert!(ins.contains(", lane)"), "{ins}");
+        assert!(ins.contains(", lane, work_id)"), "{ins}");
         assert!(ins.contains("$10"), "{ins}");
     }
 

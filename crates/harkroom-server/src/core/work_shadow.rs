@@ -6,7 +6,9 @@
 //!   위임 글이 커밋된 뒤 [`delegation_created`] 가 위임자의 부모 작업을 찾거나 만들고 담당마다 하위 작업(`running`)을 세운다.
 //!   의무가 닫히는 자리마다(`measure::delegation_outcomes` 옆) [`delegation_closed`] 가 그 하위 작업을 닫고
 //!   `delegation.closed` 사건을 남긴다.
-//! - **기존 트랜잭션 안에서 문장을 돌리지 않는다.** 모두 요청 밖(`tokio::spawn`)에서 다른 연결로 돈다 — 실패는 로그 한 줄
+//! - 만들기는 CL-9 N5 부터 **위임 글과 같은 트랜잭션**에서 돈다([`super::message_work::delegation_in_tx`], 세이브포인트 안).
+//!   그 길이 꺼져 있거나(권한) 실패하면 예전처럼 커밋 뒤 요청 밖(`tokio::spawn`)에서 다른 연결로 [`delegation_created`] 가 돈다.
+//! - 닫기는 여전히 기존 트랜잭션 안에서 돌리지 않는다. 요청 밖(`tokio::spawn`)에서 다른 연결로 돈다 — 실패는 로그 한 줄
 //!   (오류 갈래만)로 삼킨다. 닫힘 훅은 부른 쪽 tx 가 커밋되기 전에 돌 수 있어, 그 tx 가 롤백되면 작업 행이 앞서 닫힌다(근삿값).
 //! - 결말 → 작업 상태는 [`state_for`] 의 표다.
 //! - 닫힘 훅을 놓친 하위 작업은 [`resync_closed`] 가 다시 맞춘다(FX2a) — 위임 기한 루프(문지기 아래)가 부르고, [`RESYNC_EVERY`] 에
@@ -116,27 +118,39 @@ pub fn delegation_created(delegation_id: &str) {
 }
 
 /// [`delegation_created`] 의 몸통. 되풀이해도 같은 결과다 — 부모는 열린 행을 다시 찾고, 하위는 (위임, 담당) 유일 인덱스가 막는다.
-/// 새로 만든 하위 작업 수를 돌려준다. 위임 행이 없으면 0.
+/// 새로 만든 하위 작업 수를 돌려준다. 위임 행이 없으면 0. 한 트랜잭션이다(부모·하위·상태가 함께 서거나 함께 없다).
 pub async fn delegation_created_with(pool: &PgPool, delegation_id: &str) -> sqlx::Result<usize> {
+    let mut tx = pool.begin().await?;
+    let made = delegation_created_on(&mut tx, delegation_id).await?.len();
+    tx.commit().await?;
+    Ok(made)
+}
+
+/// [`delegation_created_with`] 를 부르는 쪽의 트랜잭션 안에서(CL-9 N5 — 위임 글과 같은 tx). 커밋은 부르는 쪽 몫이다.
+/// 이번에 새로 세운 하위 작업 id 를 담당 순(`delegate_account_id`)으로 돌려준다. 위임 행이 없거나 이미 섰으면 빈 목록.
+pub async fn delegation_created_on(
+    tx: &mut sqlx::PgConnection,
+    delegation_id: &str,
+) -> sqlx::Result<Vec<String>> {
     let head: Option<(String, String, String, String)> = sqlx::query_as(
         "select channel_id::text, thread_root_id::text, lead_account_id::text, message_id::text \
            from team_delegation where id = $1::uuid",
     )
     .bind(delegation_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
     let Some((channel, thread, lead, message)) = head else {
-        return Ok(0);
+        return Ok(Vec::new());
     };
     let delegates: Vec<String> = sqlx::query_scalar(
         "select delegate_account_id::text from team_delegation_item \
           where delegation_id = $1::uuid order by delegate_account_id",
     )
     .bind(delegation_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
     if delegates.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     // 위임자의 부모 작업 — 그 스레드에서 위임자가 맡은 열린 작업 가운데 가장 새것(위임자 자신이 받은 위임의 하위 작업일 수 있다).
     // F1a 자기 조각(담당 = 위임자)이면 앞서 세운 자기 조각의 작업은 부모로 잡지 않는다 — 조각끼리는 사슬이 아니라 형제다.
@@ -152,7 +166,7 @@ pub async fn delegation_created_with(pool: &PgPool, delegation_id: &str) -> sqlx
     .bind(&thread)
     .bind(&lead)
     .bind(self_piece)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
     let parent = match found {
         Some(p) => p,
@@ -164,13 +178,13 @@ pub async fn delegation_created_with(pool: &PgPool, delegation_id: &str) -> sqlx
                 assignee_account_id: Some(&lead),
                 ..Default::default()
             };
-            match work::create(pool, &root, None).await? {
+            match work::create_on(&mut *tx, &root, None).await? {
                 Some(p) => p,
-                None => return Ok(0),
+                None => return Ok(Vec::new()),
             }
         }
     };
-    let mut made = 0;
+    let mut made = Vec::new();
     for d in &delegates {
         let child = NewWork {
             channel_id: &channel,
@@ -184,12 +198,17 @@ pub async fn delegation_created_with(pool: &PgPool, delegation_id: &str) -> sqlx
             ..Default::default()
         };
         // 이미 있으면(되풀이) `None` — 상태도 건드리지 않는다.
-        if let Some(id) = work::create(pool, &child, Some(&lead)).await? {
-            work::set_state(pool, &id, "running", None).await?;
-            made += 1;
+        if let Some(id) = work::create_on(&mut *tx, &child, Some(&lead)).await? {
+            work::set_state_on(&mut *tx, &id, "running", None).await?;
+            made.push(id);
         }
     }
     Ok(made)
+}
+
+/// 그림자 기록이 켜져 있나 — 기동 때 쓰기 풀에 [`WORK_SHADOW_PRIVILEGES`] 가 다 있었다.
+pub fn enabled() -> bool {
+    POOL.get().is_some()
 }
 
 /// 닫힌 위임 의무들 — `ids` 는 **위임 id**(`team_delegation.id`)다(`measure::delegation_outcomes` 와 같은 값).

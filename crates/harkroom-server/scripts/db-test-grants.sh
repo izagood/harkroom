@@ -129,6 +129,9 @@ WORK_GRANTS=(
   'insert on work_event'
   'usage on sequence work_event_id_seq'
 )
+# CL-9 N5 — 글을 일에 붙이기(`core/message_work.rs` WORK_ID_WRITE_PRIVILEGES) + 위임 작업 행(WORK_GRANTS)을 글 쓰기 tx 에서.
+# 글 쓰기 자체는 아래 줄들(부름이 쓰는 표)이 덮는다.
+MESSAGE_WORK_ID_GRANTS=("${WORK_GRANTS[@]}" 'insert (work_id), update (work_id) on message')
 
 # R5 그림 버튼 누름(`core/ui_action.rs` UI_ACTION_PRIVILEGES) — 시스템 줄·누름 행·inbox·깨움 행.
 UI_ACTION_GRANTS=(
@@ -207,6 +210,7 @@ grants_for() {
     thread_status) echo THREAD_STATUS_GRANTS ;;
     work) echo WORK_GRANTS ;;
     work_shadow) echo WORK_GRANTS ;;
+    message_work_id) echo MESSAGE_WORK_ID_GRANTS ;;
     work_claim) echo WORK_CLAIM_GRANTS ;;
     stale) echo WAKE_ONLY_GRANTS ;;
     turn_cap) echo TURN_CAP_GRANTS ;;
@@ -226,7 +230,7 @@ TESTS=(auth perm operator loops wake outbox_listener retention mandate_idle perm
   memory_when memory_recall_event memory_set_similar thread_stat turn_cap scale_explain turn_end_judge wake_source wake_orphan_close wake_redeliver objective objective_loop late_judge memory_hybrid pr_watch_queue ledger_mandate ledger_mandate_merge plan_dispose late_report
   ui_check ui_check_off thread_home root_budget delegation_no_turn_notice review_verdict ask_late_answer path_wait merge_scope text_mention_fanout gate_shadow secret_device root_cascade wake_only wake_only_on key_budget quota_wait cred_failover run_resolve
   grant_delegate_daily_cap delegation_close_match ui_image_ref ui_media_ref thread_credential_failure account_delete ask_reply_close search_custom_plan exec_line_status exec_key_enter exec_key_remove exec_key_replace exec_key_guard
-  bg_round bg_round_cred device_lines unset_local_line list_filters_db credential_owner_presence lease_pick chat_lane_stamp thread_feeds credential_presence_report)
+  bg_round bg_round_cred device_lines unset_local_line list_filters_db credential_owner_presence lease_pick chat_lane_stamp thread_feeds message_work_id credential_presence_report)
 
 # DB 가 있어야 도는데 위 목록에 **넣지 않은** 시험 — 까닭과 함께 여기 적는다. 셋 다 옛 TS 시험이 픽스처를 깔고 사례를 env
 # (`HARKROOM_AUDIENCE_CHANNELS`·`HARKROOM_MENTION_CASES`·`HARKROOM_FANOUT_CASES`)로 넘겨 답을 맞춰 보던 대조 시험이다. 넘겨 주던

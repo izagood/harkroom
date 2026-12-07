@@ -1,5 +1,6 @@
 //! CL-9 N4 — 스레드 두 피드(`lane=human` 채팅 · `lane=work` 작업 로그)를 실제 Postgres 로 본다(`msg_list::thread_feed_rows`).
-//! 채팅 피드: 머리 + `human` + 칸 빈 옛 글(규칙 4). 작업 로그 피드: 머리 + `work` 만, 글마다 어느 위임·단계의 글인지(`work`).
+//! 채팅 피드: 머리 + `human` + 칸 빈 옛 글(규칙 4). 작업 로그 피드: 머리 + `work` 만, 글마다 어느 일의 글인지(`work`) —
+//! N5 부터 글에 적힌 `message.work_id`(240)를 읽는다(추론하지 않는다).
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use harkroom_server::core::msg_list::{FeedLane, thread_feed_rows};
 use serde_json::Value;
@@ -94,9 +95,28 @@ async fn thread_splits_into_chat_and_work_feeds() {
         .execute(&db)
         .await
         .unwrap();
-    let _progress = say(&db, &ch, Some(&root), &worker, "worker-log", Some("work")).await;
+    let progress = say(&db, &ch, Some(&root), &worker, "worker-log", Some("work")).await;
     let _ask = say(&db, &ch, Some(&root), &lead, "to-person", Some("human")).await;
     let _stray = say(&db, &ch, Some(&root), &lead, "stray-work", Some("work")).await;
+    // N5 — 위임 하위 작업 한 줄과, 위임 글·담당 글에 적힌 `work_id`. 「stray-work」 는 일에 안 붙었다(null).
+    let child: String = sqlx::query_scalar(
+        "with n as (select gen_random_uuid() as id) \
+         insert into work(id, root_id, channel_id, thread_root_id, assignee_account_id, delegation_id) \
+         select n.id, n.id, $1::uuid, $2::uuid, $3::uuid, $4::uuid from n returning id::text",
+    )
+    .bind(&ch)
+    .bind(&root)
+    .bind(&worker)
+    .bind(&d)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    sqlx::query("update message set work_id = $1::uuid where id = any($2::uuid[])")
+        .bind(&child)
+        .bind(vec![deleg.clone(), progress.clone()])
+        .execute(&db)
+        .await
+        .unwrap();
 
     let chat = bodies(
         &thread_feed_rows(&db, &ch, &root, FeedLane::Chat)
@@ -114,14 +134,14 @@ async fn thread_splits_into_chat_and_work_feeds() {
             .unwrap(),
     );
     let got: Vec<(&str, Value)> = work.iter().map(|(b, w)| (b.as_str(), w.clone())).collect();
-    let step = serde_json::json!({"delegationId": d, "planStepId": "s7"});
+    let step = serde_json::json!({"id": child, "delegationId": d, "planStepId": "s7"});
     assert_eq!(
         got,
         [
             ("root", Value::String("-".into())),
             ("delegation", step.clone()),
             ("worker-log", step),
-            // 열린 담당이 아닌 이의 work 글 — 어느 일인지 못 정해 null.
+            // 일에 안 붙은 work 글(`work_id` 빔) — null.
             ("stray-work", Value::Null),
         ]
     );
