@@ -207,7 +207,8 @@ pub const CANDIDATES_SQL: &str = "with a as ( \
               (select m.channel_id::text from message m where m.id = $2::uuid) as channel, \
               (select lm.reason from exec_credential_limit lm \
                 where lm.credential_id = c.id and lm.until > now() \
-                  and (lm.operator_id is null or lm.operator_id = c.operator_id) \
+                  and (lm.operator_id is null or lm.operator_id = c.operator_id \
+                       or (c.kind = 'key' or (c.kind = 'local' and c.operator_id is null))) \
                 order by lm.until desc limit 1) as limited, \
               ((c.id = (select id from lead)) is true) as lead, \
               exists (select 1 from pin) as pinned, \

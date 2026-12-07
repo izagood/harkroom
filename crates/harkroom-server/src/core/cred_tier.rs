@@ -230,6 +230,8 @@ pub fn event(
         value: Some(i64::from(failover)),
         detail: Some(serde_json::json!({
             "mode": if mode == Mode::On { "on" } else { "shadow" },
+            // 단계 기준 — X3 는 허용 줄의 tier 칸(풀 1·로컬 2·키 100 기본). X0 그림자 줄은 "position"(목록 자리).
+            "basis": "tier",
             "verdict": t.tag(),
             "pick": pick,
             "tStar": t_star,
@@ -270,7 +272,8 @@ pub const TIER_SQL: &str = "with a as ( \
                        where sg.secret_id = l.secret_id and sg.agent_id = $1::uuid and sg.suspended_at is null) \
                      and not exists (select 1 from exec_credential_limit lm \
                        where lm.credential_id = c.id and lm.until > now()) \
-                   when c.kind = 'local' and c.operator_id is null then true \
+                   when c.kind = 'local' and c.operator_id is null then not exists (select 1 from exec_credential_limit lm \
+                       where lm.credential_id = c.id and lm.until > now()) \
                    else exists (select 1 from credential_presence p join live o on o.id = p.operator_id \
                      where p.credential_id = c.id and o.owner_account_id = c.owner_account_id \
                        and coalesce(p.usable, 1) > 0 \
@@ -280,7 +283,8 @@ pub const TIER_SQL: &str = "with a as ( \
               end as anywhere, \
               (select lm.reason from exec_credential_limit lm \
                 where lm.credential_id = c.id and lm.until > now() \
-                  and (lm.operator_id is null or lm.operator_id = $3::uuid) \
+                  and (lm.operator_id is null or lm.operator_id = $3::uuid \
+                       or (c.kind = 'key' or (c.kind = 'local' and c.operator_id is null))) \
                 order by lm.until desc limit 1) as limited, \
               (select p.usable from credential_presence p where p.credential_id = c.id and p.operator_id = $3::uuid) as usable, \
               (select p.capacity from credential_presence p where p.credential_id = c.id and p.operator_id = $3::uuid) as capacity, \
