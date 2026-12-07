@@ -2127,6 +2127,22 @@ export const ko = {
   'terminal.state.ended': '턴 종료',
   /** *"'끝났다'로 쓰지 않는다 — 다른 사실이다"* — 턴은 안 끝났고 소켓만 끊겼다. */
   'terminal.state.runnerOffline': '러너 연결 끊김',
+  /** 러너가 사람 손을 청했다(관문) — 헤더만 봐도 사람 차례임을 안다. */
+  'terminal.state.waitingInput': '입력 기다림',
+
+  // 읽기 전용 gate 창(C안) — 서버가 러너의 입력 능력을 모를 때 막다른 길을 없앤다. 붉은색은 사람이 지금 막혔을 때만.
+  'terminal.gate.title': '입력할 수 없다 — 서버가 이 러너의 입력 능력을 모른다',
+  'terminal.gate.detail': '@{handle} 이 사람 입력을 기다리지만, 여기서 친 키와 화면 속 선택지는 러너에 닿지 않는다. 그대로 두면 에이전트가 곧 이 요청을 스스로 거절한다.',
+  'terminal.gate.observeTitle': '보기 전용 — 서버가 이 러너의 입력 능력을 모른다',
+  'terminal.gate.observeDetail': '지금 사람 입력을 기다리지는 않는다. 입력이 필요하면 [다시 연결].',
+  'terminal.gate.reconnect': '다시 연결',
+  'terminal.gate.reconnecting': '다시 연결 중…',
+  'terminal.gate.stopTurn': '턴 멈추기',
+  'terminal.gate.okTitle': '입력 가능 — 이제 이 창에서 고를 수 있다',
+  'terminal.gate.okDetail': '러너가 입력 능력을 다시 알렸다.',
+  'terminal.gate.failedTitle': '다시 연결했지만 그대로다',
+  'terminal.gate.failedDetail': '러너가 입력 능력을 알리지 못했다. 이 턴을 멈추면 에이전트가 다음 멘션에서 다시 시도한다. 계속되면 앱을 다시 켠다.',
+  'terminal.gate.lock': '🔒 보기 전용',
 
   'terminal.follow.size': '그 창 크기({cols}×{rows})에 맞춰 보는 중',
   'terminal.follow.tooltip': '입력 중인 창과 같은 크기로 그려야 줄이 깨지지 않습니다. 입력을 가져오면 이 창 크기로 바뀝니다.',
@@ -2137,7 +2153,8 @@ export const ko = {
     '관찰 전용 — 진행 중인 멘션 턴은 프롬프트를 파일로 받으므로 이 터미널은 입력을 받을 수 없다. '
     + '직접 치려면 턴이 끝난 뒤 터미널을 열어라.',
   'terminal.writer.otherWriter': '읽기 전용 — 다른 창이 입력 중이다. 이 창에 치면 아무 데도 가지 않는다.',
-  'terminal.writer.runnerOutdated': '읽기 전용 — 이 러너는 입력을 다룰 줄 모른다(구버전이거나 붙어 있지 않다).',
+  /** 서버가 러너의 `input` 능력을 모른다는 **사실만** 적는다 — 「구버전·안 붙음」은 started/announce 경쟁(#2961)에서 둘 다 틀렸다. */
+  'terminal.writer.runnerOutdated': '읽기 전용 — 서버가 이 러너의 입력 능력을 모른다.',
   /** 구 서버는 이유를 안 싣는다 — **원인을 지어내지 않는다**(`#368`). */
   'terminal.writer.unknown': '읽기 전용 — 이 창의 입력은 러너에 닿지 않는다.',
 

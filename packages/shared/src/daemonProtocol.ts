@@ -158,6 +158,8 @@ export const REQUEST_TYPES = [
   // `serverLinkRetryNow`(재접속 대기를 건너뛴다). 바뀔 때마다는 `serverLinkState` 이벤트로 온다.
   'serverLinkGet',
   'serverLinkRetryNow',
+  // 붙어 있는 러너들의 announce(세션·caps)를 서버에 다시 낸다 — 읽기 전용 gate 창의 [다시 연결]. `{ resynced }`.
+  'relayResync',
 ] as const;
 export type DaemonRequestType = (typeof REQUEST_TYPES)[number];
 

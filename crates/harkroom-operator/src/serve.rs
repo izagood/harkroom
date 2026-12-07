@@ -331,6 +331,15 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                         slot.as_ref().map(|h| h.link.retry_now()).unwrap_or(false)
                     })
                 },
+                // 앱의 [다시 연결](읽기 전용 gate 창) — 서버가 러너 caps 를 잃었을 때 announce 를 다시 낸다.
+                // 서버의 announce 처리는 덮어쓰기라 몇 번 불러도 같다. 링크가 없으면(등록 전) false.
+                resync_runners: {
+                    let slot = std::sync::Arc::clone(&link_slot);
+                    Box::new(move || {
+                        let slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+                        slot.as_ref().map(|h| h.mux.resync()).is_some()
+                    })
+                },
             });
             println!(
                 "{}",
@@ -721,6 +730,8 @@ pub fn spawn_server_link(
     let local_hub = std::sync::Arc::clone(&bridge.hub);
     let local_link = std::sync::Arc::clone(&bridge.runner_link);
     let mux = bridge.mux;
+    // 앱의 [다시 연결](읽기 전용 gate 창)이 `relayResync` 로 부른다 — 링크 손잡이가 쥔다.
+    let handle_mux = std::sync::Arc::clone(&mux);
     // 배정 조정기(s21c-1b-2b, TS communities.ts runnerDeps·community.ts onFrame).
     let frames = {
         use crate::assignments::{AssignmentOptions, AssignmentReconciler};
@@ -1418,6 +1429,7 @@ pub fn spawn_server_link(
         link: handle_link,
         token: handle_token,
         state: handle_link_state,
+        mux: handle_mux,
     })
 }
 
@@ -1429,6 +1441,8 @@ pub struct LinkHandle {
     pub token: crate::op_token::SharedToken,
     /// 링크 상태(안 A) — `serverLinkGet` 이 읽는다.
     pub state: std::sync::Arc<crate::link_state::LinkState>,
+    /// 러너 announce 장부 — `relayResync` 가 붙어 있는 러너들의 announce(caps 포함)를 다시 낸다.
+    pub mux: std::sync::Arc<crate::relay_mux::RelayMux>,
 }
 
 impl LinkHandle {

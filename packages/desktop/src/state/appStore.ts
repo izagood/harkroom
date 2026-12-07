@@ -352,6 +352,11 @@ export interface AppState {
    */
   gates: GateItem[];
   /**
+   * 터미널을 열어 카드에서 내린 관문(읽기 전용 gate 창, C안). 카드는 내려도 「사람 손을 기다린다」는 사실은
+   * `agent.attention.cleared` 까지 남는다 — 터미널 패널이 붉은 배너·「입력 기다림」 배지를 그 사실로 판정한다.
+   */
+  openedGates: GateItem[];
+  /**
    * **조용한 실패로 끝난 집합 호출**(정본 문서: 집합 호출의 결과). messageId → 말할 한 줄.
    *
    * 왜 `MessageRow` 가 아니라 여기인가: 이 사실은 서버에서 **헤더로** 오고
@@ -581,7 +586,7 @@ const initial = {
   online: [], terminalTarget: null, channelSheetId: null, myTurnOpen: false, artifactPreview: null, artifactPreviewFrom: null, channelSheetTab: null, leases: [], connected: false, link: 'online' as AppState['link'], offlineSince: null, threadFetch: null as AppState['threadFetch'], serverVersion: null, workspaceIconUrl: null,
   projectionStatus: null, projectionStatusError: null,
   channelPrefs: {}, channelSections: null, pins: {}, channelDocs: {}, channelMembers: {}, channelAutoMentions: {}, threadAgentModels: {}, threadPlans: {}, threadPlanDenied: {}, planAsks: {}, planFocus: null, drafts: {}, stickyMentions: {}, uploads: {},
-  history: [], historyIndex: -1, notices: [], attachmentSaving: {}, saveToast: null, gates: [], notifiedGaps: {}, projectionBannerDismissed: null, serverCompatBannerDismissed: null, operatorStartupIssue: null, operatorStartupBannerDismissed: null,
+  history: [], historyIndex: -1, notices: [], attachmentSaving: {}, saveToast: null, gates: [], openedGates: [], notifiedGaps: {}, projectionBannerDismissed: null, serverCompatBannerDismissed: null, operatorStartupIssue: null, operatorStartupBannerDismissed: null,
   ownSendIds: {}, sendsInFlight: {},
   highlightedMessageId: null, channelRevealSeq: 0,
   runnerStates: {}, daemonRunners: {}, appVersion: null, savedIds: [], savedCount: 0, savedChange: null,
@@ -647,7 +652,12 @@ export function createAppStore() {
       if (target) {
         const gates = get().gates.filter((g) => !(g.agentAccountId === target.agentAccountId
           && g.channelId === target.channelId && g.threadRootId === target.threadRootId));
-        if (gates.length !== get().gates.length) { set({ ...partial, gates }); return; }
+        if (gates.length !== get().gates.length) {
+          const opened = get().gates.filter((g) => !gates.includes(g));
+          const openedGates = [...get().openedGates.filter((g) => !opened.some((o) => o.sessionId === g.sessionId)), ...opened];
+          set({ ...partial, gates, openedGates });
+          return;
+        }
       }
       set(partial);
     },
@@ -660,7 +670,10 @@ export function createAppStore() {
     raiseGate: (gate) => set({
       gates: [...get().gates.filter((g) => g.sessionId !== gate.sessionId), { ...gate, dismissed: false }],
     }),
-    clearGate: (sessionId) => set({ gates: get().gates.filter((g) => g.sessionId !== sessionId) }),
+    clearGate: (sessionId) => set({
+      gates: get().gates.filter((g) => g.sessionId !== sessionId),
+      openedGates: get().openedGates.filter((g) => g.sessionId !== sessionId),
+    }),
     dismissGate: (sessionId) => set({
       gates: get().gates.map((g) => (g.sessionId === sessionId ? { ...g, dismissed: true } : g)),
     }),

@@ -2403,6 +2403,11 @@ impl DaemonConnection {
         self.request("serverLinkRetryNow", json!({}))
     }
 
+    /// 붙어 있는 러너들의 announce(caps 포함)를 다시 낸다 — 읽기 전용 gate 창의 [다시 연결].
+    pub fn relay_resync(&self) -> Result<Value, String> {
+        self.request("relayResync", json!({}))
+    }
+
     pub fn operator_agents_list(&self) -> Result<Value, String> {
         self.request("operatorAgentsList", json!({}))
     }

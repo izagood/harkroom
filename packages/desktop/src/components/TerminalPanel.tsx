@@ -11,6 +11,8 @@ import { isInteractiveUnsupported } from '../lib/laneCodes';
 import { useT } from '../i18n/useT';
 import type { MessageKey, Translate } from '../i18n';
 import { errorText } from '../lib/errorText';
+import { resyncOperatorRelay } from '../lib/operatorLink';
+import type { GateItem } from '../state/appStore';
 
 /**
  * 진행 중인 에이전트 터미널 패널(#141 Phase 2, 스펙 §5).
@@ -56,6 +58,18 @@ import { errorText } from '../lib/errorText';
  */
 const TERMINAL_PATH: 'server' | 'local' = 'server';
 
+/** [다시 연결] 뒤 오퍼레이터의 announce 가 서버에 닿기를 기다리는 틈. 다시 붙기 전에 둔다. */
+export const RESYNC_SETTLE_MS = 1_500;
+/** [다시 연결]을 실패로 볼 때까지(시안 2절 ①: 최대 10초). */
+export const RECONNECT_TIMEOUT_MS = 10_000;
+/** 성공 배너(초록)가 보이는 시간(시안 2절 ②). */
+export const RECONNECT_OK_MS = 3_000;
+
+/** 이 터미널 자리(에이전트·채널·스레드)의 관문인가. */
+function sameSpot(g: GateItem, t: { agentAccountId: string; channelId: string; threadRootId: string }): boolean {
+  return g.agentAccountId === t.agentAccountId && g.channelId === t.channelId && g.threadRootId === t.threadRootId;
+}
+
 export function TerminalPanel() {
   const target = useActiveStore((s) => s.terminalTarget);
   const agent = useActiveStore((s) => (s.terminalTarget ? s.accounts[s.terminalTarget.agentAccountId] : undefined));
@@ -77,6 +91,16 @@ export function TerminalPanel() {
    * 것인가"이고, 패널이 닫힌 채로도 값이 남는다.
    */
   const threadOpen = useActiveStore((s) => s.threadRootId !== null);
+  /**
+   * **러너가 사람 손을 청해 연 창(관문)인가**(C안). 카드가 서 있거나, 이 터미널을 열어 카드를 내렸어도
+   * `agent.attention.cleared` 가 오기 전이면 관문이다. 같은 읽기 전용이라도 관문이면 사람이 지금 막혀 있다 — 붉게,
+   * 아니면 주황으로 그린다(늘 붉으면 무뎌진다).
+   */
+  const gateWaiting = useActiveStore((s) => {
+    const t = s.terminalTarget;
+    if (!t) return false;
+    return s.gates.some((g) => sameSpot(g, t)) || s.openedGates.some((g) => sameSpot(g, t));
+  });
   const set = useActiveStore((s) => s.set);
   const hostRef = useRef<HTMLDivElement | null>(null);
   /**
@@ -154,6 +178,19 @@ export function TerminalPanel() {
    * 두 번 간다. 그래서 프레임이 올 때까지 버튼을 「끝내는 중」으로 묶는다.
    */
   const [ending, setEnding] = useState(false);
+  /**
+   * [다시 연결](C안)의 상태. 'pending' 은 오퍼레이터에 announce 를 다시 내게 하고 다시 붙는 중, 'ok' 는 다시 붙은 뒤
+   * 입력이 열렸다(초록 3초), 'failed' 는 다시 붙어도 서버가 여전히 러너의 입력 능력을 모른다.
+   */
+  const [reconnect, setReconnect] = useState<'idle' | 'pending' | 'ok' | 'failed'>('idle');
+  /** 다시 붙이기 — 값이 바뀌면 attach effect 가 같은 자리에 새로 붙는다(서버는 붙을 때 caps 로 차례를 정한다). */
+  const [reattach, setReattach] = useState(0);
+  /** 다시 붙은 뒤 **첫 writer 프레임**이 [다시 연결]의 결과다. */
+  const reconnectWaitRef = useRef(false);
+  const reconnectTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const sinkRef = useRef<TerminalSink | null>(null);
+  /** 커서를 숨겨야 하는가(흐림과 같은 조건) — 새로 만든 sink 에도 그 값으로 건다. */
+  const cursorHiddenRef = useRef(false);
 
   /** 패널 폭. 스레드 패널과 같은 규약이다 — 바꿀 때마다 기기 로컬에 적는다. */
   const [terminalWidth, setWidth] = useState(() => paneStorage.loadTerminalWidth());
@@ -216,6 +253,8 @@ export function TerminalPanel() {
       // 그 사이 커서가 깜빡여 "칠 수 있다"고 말한다. 이 결함이 정확히 그 거짓말이다.
       // 프레임이 영영 안 와도(구 서버) 읽기 전용으로 남는 규칙과도 같은 방향이다.
       sink.setReadOnly?.(true);
+      sink.setCursorHidden?.(cursorHiddenRef.current);
+      sinkRef.current = sink;
       setSession(attached);
       setEnding(false);
       setPhase('attached');
@@ -245,6 +284,12 @@ export function TerminalPanel() {
           // 폴링을 새로 만들지 않는다.
         },
         onWriter: (turn) => {
+          if (reconnectWaitRef.current) {
+            reconnectWaitRef.current = false;
+            // 초록은 정말 칠 수 있을 때만(designer #2965 1). caps 는 되살아났지만 다른 까닭(other-writer 등)으로
+            // 못 치면 배너를 걷고 원래 writer 줄이 까닭을 말하게 한다.
+            settleReconnect(turn.writer ? 'ok' : turn.reason === 'runner-outdated' ? 'failed' : 'idle');
+          }
           writerRef.current = turn.writer;
           resizeRef.current = turn.resize;
           setWriter(turn.writer);
@@ -336,12 +381,58 @@ export function TerminalPanel() {
       // 흘러들고, 그것은 사람이 보지 않는 화면으로 비밀이 계속 오간다는 뜻이다.
       disposed = true;
       openRef.current = null;
+      if (sinkRef.current === sink) sinkRef.current = null;
       attach?.close();
       sink?.dispose();
     };
     // 객체가 아니라 필드 셋을 의존성으로 둔다 — 칩을 누를 때마다 target 은 새 객체인데,
     // 같은 대상을 다시 눌렀다는 이유로 attach 를 끊고 다시 여는 것은 낭비이자 화면 깜빡임이다.
+    // `reattach` 는 [다시 연결](C안)이 올린다 — 같은 자리에 새로 붙어 서버가 caps 로 차례를 다시 정하게 한다.
+  }, [target?.agentAccountId, target?.channelId, target?.threadRootId, reattach]);
+
+  /** 자리가 바뀌거나 패널이 내려가면 [다시 연결]의 진행을 버린다. */
+  useEffect(() => () => {
+    reconnectWaitRef.current = false;
+    for (const id of reconnectTimers.current) clearTimeout(id);
+    reconnectTimers.current = [];
+    setReconnect('idle');
   }, [target?.agentAccountId, target?.channelId, target?.threadRootId]);
+
+  function later(ms: number, fn: () => void): void {
+    reconnectTimers.current.push(setTimeout(fn, ms));
+  }
+
+  /** 다시 붙은 뒤 첫 writer 프레임(또는 시간 초과)으로 [다시 연결]을 닫는다. */
+  function settleReconnect(outcome: 'ok' | 'failed' | 'idle'): void {
+    for (const id of reconnectTimers.current) clearTimeout(id);
+    reconnectTimers.current = [];
+    if (outcome !== 'ok') { setReconnect(outcome); return; }
+    setReconnect('ok');
+    later(RECONNECT_OK_MS, () => setReconnect('idle'));
+  }
+
+  /**
+   * [다시 연결] — 이 머신 오퍼레이터에 러너 announce(caps)를 다시 내게 하고(#2961 의 `reannounce` 와 같은 프레임),
+   * 잠깐 뒤 같은 자리에 다시 붙는다. 서버는 붙을 때 caps 로 차례를 정하므로 결과는 다시 붙은 뒤의 writer 프레임이
+   * 말한다. 오퍼레이터가 다른 기기에 있으면(표면 없음) 다시 붙기만 한다 — 그래도 결과는 같은 곳에서 읽는다.
+   */
+  const onReconnect = (): void => {
+    if (reconnect === 'pending') return;
+    for (const id of reconnectTimers.current) clearTimeout(id);
+    reconnectTimers.current = [];
+    setReconnect('pending');
+    void resyncOperatorRelay().then(() => {
+      later(RESYNC_SETTLE_MS, () => {
+        reconnectWaitRef.current = true;
+        setReattach((n) => n + 1);
+        later(RECONNECT_TIMEOUT_MS, () => {
+          if (!reconnectWaitRef.current) return;
+          reconnectWaitRef.current = false;
+          setReconnect('failed');
+        });
+      });
+    });
+  };
 
   /**
    * 이 패널 **왼쪽에 반드시 남길 폭**. `PaneResizer` 에 넘기는 것과 같은 값이고, 아래
@@ -349,6 +440,20 @@ export function TerminalPanel() {
    * 참이다(그 절반이 이 결함이었다).
    */
   const roomLeftReserve = MIN_CHANNEL_WIDTH + (threadOpen ? MIN_THREAD_WIDTH : 0);
+
+  /*
+    **읽기 전용 배너(C안).** 서버가 러너의 입력 능력을 모른다(`runner-outdated`)는 이유로 못 칠 때 선다. 관문이면 붉게 +
+    터미널 흐림·커서 숨김·🔒 칩, 관문이 아니면 주황에 흐림 없음. 성공(초록)은 3초만 보이고 걷힌다.
+  */
+  const capsLost = phase === 'attached' && writer === false && writerReason === 'runner-outdated' && state !== 'ended';
+  const bannerKind: 'gate' | 'observe' | 'ok' | null = reconnect === 'ok'
+    ? 'ok'
+    : capsLost ? (gateWaiting ? 'gate' : 'observe') : null;
+  const dimmed = bannerKind === 'gate';
+  useEffect(() => {
+    cursorHiddenRef.current = dimmed;
+    sinkRef.current?.setCursorHidden?.(dimmed);
+  }, [dimmed]);
 
   if (!target) return null;
 
@@ -406,7 +511,13 @@ export function TerminalPanel() {
           {' · '}
           {threadRoot ? threadExcerpt(threadRoot.body) : t('terminal.header.thread')}
         </span>
-        {state && <span className="shrink-0 rounded-row bg-surface-raised px-1.5 py-0.5">{t(STATE_LABEL[state])}</span>}
+        {state && (gateWaiting && state === 'running' ? (
+          <span data-testid="terminal-state" data-state="waiting-input" className="shrink-0 rounded-row bg-warning-surface px-1.5 py-0.5 text-warning">
+            {t('terminal.state.waitingInput')}
+          </span>
+        ) : (
+          <span data-testid="terminal-state" data-state={state} className="shrink-0 rounded-row bg-surface-raised px-1.5 py-0.5">{t(STATE_LABEL[state])}</span>
+        ))}
         {canEnd && (
           <button
             type="button"
@@ -492,7 +603,18 @@ export function TerminalPanel() {
           {t('terminal.writer.can')}
         </p>
       )}
-      {phase === 'attached' && writer === false && (
+      {bannerKind && (
+        <GateBanner
+          kind={bannerKind}
+          handle={handle}
+          reconnect={reconnect}
+          canStop={canEnd && !ending}
+          onReconnect={onReconnect}
+          onStop={() => setConfirmEnd(session?.sessionId ?? null)}
+          t={t}
+        />
+      )}
+      {phase === 'attached' && writer === false && !capsLost && (
         <div className="px-3 py-2 text-fg-subtle">
           <p role="note" data-testid="writer-note" data-writer-reason={writerReason ?? 'unknown'}>
             {writerDeniedText(writerReason, t)}
@@ -545,8 +667,111 @@ export function TerminalPanel() {
       )}
       {/* 이 자리는 항상 렌더한다 — 조건부로 만들면 세션을 찾은 순간 ref 가 아직 null 이라
           xterm 을 붙일 곳이 없다. */}
-      <div ref={hostRef} data-testid="terminal-host" className="min-h-0 flex-1 overflow-hidden" />
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {/* 흐림은 xterm 을 싸는 칸에만 건다 — 글은 읽혀야 한다(무엇을 묻는지 보고 멈출지 정한다). 스크롤·선택 복사는 그대로. */}
+        <div
+          ref={hostRef}
+          data-testid="terminal-host"
+          data-dimmed={dimmed ? 'true' : undefined}
+          className="min-h-0 flex-1 overflow-hidden"
+          style={dimmed ? { opacity: 0.42, filter: 'grayscale(1)' } : undefined}
+        />
+        {dimmed && (
+          <span
+            data-testid="terminal-lock-chip"
+            className="pointer-events-none absolute bottom-2.5 right-2.5 rounded-full border border-danger-border bg-danger-surface px-2.5 py-0.5 text-meta font-semibold text-danger"
+          >
+            {t('terminal.gate.lock')}
+          </span>
+        )}
+      </div>
     </aside>
+  );
+}
+
+/**
+ * 읽기 전용 배너(C안, designer 시안1). 서버가 러너의 입력 능력을 모를 때 사람이 막다른 길에 서지 않게 다음 행동을 단다.
+ *
+ * - `gate`: 러너가 사람 손을 청한 창 — 붉게, [다시 연결]·[턴 멈추기]. 다시 연결해도 그대로면 주 버튼이 [턴 멈추기]로 바뀐다.
+ * - `observe`: 관문이 아닌 관찰 창 — 같은 원인이어도 주황, [다시 연결]만(실패하고 턴이 돌면 [턴 멈추기]도).
+ * - `ok`: 다시 연결 뒤 입력이 열렸다 — 초록, 3초 뒤 걷힌다.
+ *
+ * 관문만 `role="alert"` 다 — 관찰 창까지 소리 내면 무뎌진다.
+ */
+export function GateBanner({ kind, handle, reconnect, canStop, onReconnect, onStop, t }: {
+  kind: 'gate' | 'observe' | 'ok';
+  handle: string;
+  reconnect: 'idle' | 'pending' | 'ok' | 'failed';
+  canStop: boolean;
+  onReconnect: () => void;
+  onStop: () => void;
+  t: Translate;
+}) {
+  const failed = reconnect === 'failed';
+  const pending = reconnect === 'pending';
+  const tone = kind === 'ok'
+    ? 'border-success bg-success-surface'
+    : kind === 'gate' ? 'border-danger-border bg-danger-surface' : 'border-warning-border bg-warning-surface';
+  const icon = kind === 'ok' ? 'bg-success' : kind === 'gate' ? 'bg-danger' : 'bg-warning';
+  const title = kind === 'ok'
+    ? t('terminal.gate.okTitle')
+    : failed ? t('terminal.gate.failedTitle')
+      : kind === 'gate' ? t('terminal.gate.title') : t('terminal.gate.observeTitle');
+  const detail = kind === 'ok'
+    ? t('terminal.gate.okDetail')
+    : failed ? t('terminal.gate.failedDetail')
+      : kind === 'gate' ? t('terminal.gate.detail', { handle }) : t('terminal.gate.observeDetail');
+  const primary = 'rounded-row px-2.5 py-1 text-meta font-semibold text-fg-on-strong disabled:opacity-60';
+  const secondary = 'rounded-row border border-border px-2.5 py-1 text-meta font-semibold text-fg hover:bg-surface-raised disabled:opacity-60';
+  const reconnectBtn = (main: boolean) => (
+    <button
+      key="reconnect"
+      type="button"
+      data-testid="terminal-gate-reconnect"
+      data-primary={main ? 'true' : undefined}
+      disabled={pending}
+      onClick={onReconnect}
+      className={main ? `${primary} ${kind === 'gate' ? 'bg-danger' : 'bg-warning'}` : secondary}
+    >
+      {pending ? t('terminal.gate.reconnecting') : t('terminal.gate.reconnect')}
+    </button>
+  );
+  const stopBtn = (main: boolean) => (
+    <button
+      key="stop"
+      type="button"
+      data-testid="terminal-gate-stop"
+      data-primary={main ? 'true' : undefined}
+      disabled={!canStop}
+      onClick={onStop}
+      className={main ? `${primary} bg-danger` : secondary}
+    >
+      {t('terminal.gate.stopTurn')}
+    </button>
+  );
+  // 다시 연결해도 그대로면 주 버튼이 [턴 멈추기]다 — 막다른 길을 남기지 않는다(시안 2절 ③).
+  const actions = kind === 'ok'
+    ? []
+    : kind === 'gate'
+      ? (failed ? [stopBtn(true), reconnectBtn(false)] : [reconnectBtn(true), stopBtn(false)])
+      : (failed && canStop ? [stopBtn(true), reconnectBtn(false)] : [reconnectBtn(false)]);
+  return (
+    <div
+      data-testid="terminal-gate-banner"
+      data-kind={kind}
+      data-reconnect={reconnect}
+      role={kind === 'gate' ? 'alert' : 'status'}
+      className={`mx-2.5 my-2 flex items-start gap-2.5 rounded-row border px-3 py-2.5 text-fg ${tone}`}
+    >
+      <span aria-hidden className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-meta font-bold text-fg-on-strong ${icon}`}>
+        {kind === 'ok' ? '✓' : kind === 'gate' ? '!' : 'i'}
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="font-semibold" data-testid="terminal-gate-title">{title}</p>
+        <p className="mt-0.5 text-fg-muted">{detail}</p>
+        {actions.length > 0 && <div className="mt-2 flex flex-wrap gap-1.5">{actions}</div>}
+      </div>
+    </div>
   );
 }
 

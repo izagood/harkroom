@@ -44,4 +44,5 @@
 "terminalInput",
 "terminalResize",
 "serverLinkGet",
-"serverLinkRetryNow"]
+"serverLinkRetryNow",
+"relayResync"]
