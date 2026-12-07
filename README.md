@@ -346,7 +346,10 @@ Deployment notes:
   **everything in that volume** — if the volume is shared with anything else, change only the
   attachments directory instead. On Kubernetes, `fsGroup` decides the owner of a mounted volume.
 - **Migrations run at startup** when `HARKROOM_RUST_MIGRATE=1` (the compose file sets it); or run
-  them as a separate job with `HARKROOM_RUST_MIGRATE=only`.
+  them as a separate job with `HARKROOM_RUST_MIGRATE=only`. Each file runs with `lock_timeout` 5s,
+  `statement_timeout` 5 min and `idle_in_transaction_session_timeout` 1 min; a file that needs longer
+  says so in a header line (`-- migrate: statement-timeout=30m`). The runner logs a start/done line per
+  file and, while a file runs, what that session is waiting on every 30 s.
 - **Health checks:** readiness `GET /readyz` (checks PostgreSQL), liveness `GET /healthz` (always
   200; it reports the running version and AVCS connectivity).
 
@@ -372,7 +375,8 @@ The server reads these environment variables:
 | `DATABASE_WRITE_URL` | PostgreSQL connection string for the server's narrow write role. Without it (or when that role lacks a route's grants) the routes that write stay closed and answer `404 not_found` / `unsupported_call` | - | No |
 | `HARKROOM_REQUIRE_GRANTS` | `1` makes the server refuse to start when the write role is missing grants for a route or loop, instead of starting with those routes closed | unset | No |
 | `HARKROOM_CORE` | Ignored — the realtime core (`/ws`, `/ws-ticket`, the operator and attach sockets) is always on. Still accepted for one release so older manifests keep starting; a value other than `rust` logs one line. Remove it from your deployment | - | No |
-| `HARKROOM_RUST_MIGRATE` | `1` runs the database migrations at startup before serving; `only` runs them and exits (`0` on success, `1` on failure) for a migration Job | unset (off) | No |
+| `HARKROOM_RUST_MIGRATE` | `1` runs the database migrations at startup before serving; `only` runs them and exits (`0` on success, `1` on failure, `3` when a file's previous attempt was cancelled or cut off — see `HARKROOM_MIGRATE_RETRY`, `143` on SIGTERM) for a migration Job | unset (off) | No |
+| `HARKROOM_MIGRATE_RETRY` | File name of one migration whose previous attempt was cancelled or cut off (exit `3`); the runner runs it again instead of stopping. Set it only after checking why it stopped, then remove it | unset | No |
 | `HARKROOM_MACHINE_ID_KEY` | 64 hex chars (32 bytes) used to derive the operator `machine_id`; unset skips writing `machine_id` | - | No |
 | `AVCS_BASE_URL` | AVCS server URL for event projection | - | No |
 | `HARKROOM_EMBED_URL` | Base URL of an OpenAI-compatible embedding service used for memory vector search (the `embed` service in `docker-compose.yml`, started with `--profile embed`). The server sends memory text to it, so point it at a service you run yourself. Unset, invalid or not ready means word search only | unset (off) | No |
