@@ -26,6 +26,7 @@ import '../api/ws.dart';
 import '../api/ws_socket.dart';
 import '../mention/sticky.dart';
 import '../mention/usage.dart';
+import '../session/lane_view_store.dart';
 import '../session/plan_fold_store.dart';
 import '../session/recent_search_store.dart';
 import '../session/session_store.dart';
@@ -120,7 +121,9 @@ class AppState extends ChangeNotifier {
     this.otherRequestTimeout = const Duration(seconds: 10),
     RecentSearchStore? recentSearchStore,
     PlanFoldStore? planFoldStore,
+    LaneViewStore? laneViewStore,
   })  : _sessions = sessions,
+        _laneViewStore = laneViewStore ?? LaneViewStore.inMemory(),
         _recentStore = recentSearchStore ?? RecentSearchStore.inMemory(),
         _foldStore = planFoldStore ?? PlanFoldStore.inMemory(),
         _apiFactory = apiFactory ?? ((b, t) => ApiClient(baseUrl: b, token: t)),
@@ -129,6 +132,33 @@ class AppState extends ChangeNotifier {
   final SessionStore _sessions;
   final RecentSearchStore _recentStore;
   final PlanFoldStore _foldStore;
+  final LaneViewStore _laneViewStore;
+
+  /// 스레드 머리 「대화 / 전체」(CL-6b). 참이면 「전체」 — 접힌 작업 로그·주고받기 띠를 모두 펼쳐 그린다.
+  /// 지금 커뮤니티의 값이고, [loadLaneView] 가 처음 한 번 키체인에서 채운다(못 읽으면 「대화」).
+  bool get laneViewAll => _laneViewFor == (activeKey ?? '') && _laneViewAll;
+  bool _laneViewAll = false;
+  String? _laneViewFor;
+
+  Future<void> loadLaneView() async {
+    final key = activeKey ?? '';
+    if (_laneViewFor == key) return;
+    final all = await _laneViewStore.loadAll(key);
+    if ((activeKey ?? '') != key) return;
+    // 기다리는 사이 사람이 스위치를 눌렀으면 그 값이 이긴다(security n1) — 늦게 온 load 로 덮지 않는다.
+    if (_laneViewFor == key) return;
+    _laneViewAll = all;
+    _laneViewFor = key;
+    notifyListeners();
+  }
+
+  void setLaneViewAll(bool all) {
+    final key = activeKey ?? '';
+    _laneViewAll = all;
+    _laneViewFor = key;
+    notifyListeners();
+    unawaited(_laneViewStore.saveAll(key, all));
+  }
 
   /// 지금 커뮤니티의 계획판 접힘 기억(스레드 id → 그룹 id → 접힘). [loadPlanFolds] 가 처음 한 번 채운다.
   Map<String, Map<String, bool>>? _planFolds;
@@ -147,6 +177,11 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _dropPlanFolds(String key) async {
+    if (_laneViewFor == key) {
+      _laneViewFor = null;
+      _laneViewAll = false;
+    }
+    await _laneViewStore.delete(key);
     if (_foldsFor == key) {
       _planFolds = null;
       _foldsFor = null;

@@ -10,6 +10,7 @@ import '../time.dart';
 import '../ui/tokens.dart';
 import '../mention/render.dart';
 import 'agent_exchange.dart';
+import 'lane_log.dart' show laneCountsText, lanePeriodText;
 import 'message_feed.dart';
 
 /// 살아 있는 줄의 상대 시각이 멈추지 않게 1분마다 다시 그린다. 끝난 줄은 값이 바뀌지 않으므로 쓰지 않는다.
@@ -487,11 +488,20 @@ class _Section extends StatelessWidget {
 /// 마지막 말 한 줄) → 횟수. **줄 전체가 손잡이다**(데스크톱과 같다 — 「펼치기」 글자를 두지 않는다).
 /// 펼친 상태에서는 머리 줄 「forge ↔ codex · 접기」가 되고, 펼친 줄들은 부르는 쪽이 아래에 세운다.
 class ExchangeRow extends StatelessWidget {
-  const ExchangeRow({super.key, required this.exchange, required this.open, required this.onToggle});
+  const ExchangeRow({
+    super.key,
+    required this.exchange,
+    required this.open,
+    required this.onToggle,
+    this.viewAll = false,
+  });
 
   final FoldExchange exchange;
   final bool open;
   final VoidCallback onToggle;
+
+  /// 머리 「전체」 보기(CL-6b) — 펼친 채로 서고, 접기는 머리 스위치 몫이라 이 줄은 누를 수 없는 머리말이다.
+  final bool viewAll;
 
   @override
   Widget build(BuildContext context) {
@@ -505,10 +515,32 @@ class ExchangeRow extends StatelessWidget {
         ? laneParticipants(messages).map(app.displayNameOf).join(', ')
         : exchangeParticipants(messages).map(app.displayNameOf).join(' ↔ ');
     final speech = messages.where(isExchangeSpeech).length;
+    final lines = exchange.items.length;
+    final leads = [
+      for (final it in exchange.items)
+        switch (it) {
+          FoldMessage(:final message) => message,
+          FoldProgress(messages: final ms) => ms.first,
+          FoldExchange(:final rows) => rows.first,
+        },
+    ];
+    // 긴 작업 로그 구간(≥ 50줄)은 참여자·마지막 말 대신 기간과 종류별 수(designer n2, 데스크톱 D2).
+    // 접혔을 때도 펼쳤을 때도 같은 글이다 — 펼쳐 훑는 동안 전체 규모가 머리에 남게.
+    final longSummary = lane && lines >= laneHourGroupMin && leads.isNotEmpty
+        ? '${lanePeriodText(t, leads.first.createdAt, messages.isEmpty ? leads.last.createdAt : messages.last.createdAt)}'
+            '${laneCountsText(t, leads)}'
+        : null;
+    // 시각은 **마지막 말**의 것이다(뒤에 붙은 예약 줄이 「마지막」을 끌고 가지 않게, 데스크톱과 같다).
+    final lastSpeech = messages.lastWhere(isExchangeSpeech, orElse: () => messages.last);
 
     final List<InlineSpan> rest;
     if (open) {
-      rest = [TextSpan(text: ' · ${t.exchangeCollapse}', style: TextStyle(color: k.fgSubtle))];
+      rest = [
+        if (longSummary != null) TextSpan(text: ' · $longSummary', style: TextStyle(color: k.fgMuted)),
+        if (!viewAll) TextSpan(text: ' · ${t.exchangeCollapse}', style: TextStyle(color: k.fgSubtle)),
+      ];
+    } else if (longSummary != null) {
+      rest = [TextSpan(text: ' · $longSummary', style: TextStyle(color: k.fgMuted))];
     } else {
       final conclusion = exchangeConclusion(messages);
       final last = conclusion == null
@@ -537,7 +569,7 @@ class ExchangeRow extends StatelessWidget {
       expanded: open,
       child: InkWell(
         key: Key('exchange-${exchange.rows.first.id}'),
-        onTap: onToggle,
+        onTap: viewAll ? null : onToggle,
         child: Padding(
           // 본문 열(아바타 뒤)에 맞춘다 — 진행 줄(`ProgressRow`)과 같은 들여쓰기.
           padding: const EdgeInsets.fromLTRB(
@@ -561,10 +593,11 @@ class ExchangeRow extends StatelessWidget {
                     children: [
                       if (lane)
                         TextSpan(
-                          text: '${t.laneWorkLog(exchange.items.length)} · ',
+                          text: '${t.laneWorkLog(lines)}${longSummary == null ? ' · ' : ''}',
                           style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
-                      TextSpan(text: names, style: TextStyle(fontWeight: lane ? null : FontWeight.w600)),
+                      if (longSummary == null)
+                        TextSpan(text: names, style: TextStyle(fontWeight: lane ? null : FontWeight.w600)),
                       ...rest,
                     ],
                   ),
@@ -583,7 +616,17 @@ class ExchangeRow extends StatelessWidget {
                   maxLines: 1,
                   softWrap: false,
                 ),
-              Icon(open ? Icons.expand_less : Icons.expand_more, size: 16, color: k.fgSubtle),
+              // 칸 띠는 횟수 대신 **마지막 시각**을 줄 끝에 흐리게(designer n1) — 「지금 도는지 오래된 건지」.
+              // 긴 구간은 기간이 이미 끝 시각을 말하므로 싣지 않는다(데스크톱과 같다).
+              if (!open && lane && longSummary == null)
+                Text(
+                  ' · ${t.exchangeLast.replaceFirst('{time}', dayOrClockLabel(lastSpeech.createdAt, DateTime.now()))}',
+                  key: Key('exchange-last-${exchange.rows.first.id}'),
+                  style: base.copyWith(color: k.fgSubtle),
+                  maxLines: 1,
+                  softWrap: false,
+                ),
+              if (!viewAll) Icon(open ? Icons.expand_less : Icons.expand_more, size: 16, color: k.fgSubtle),
             ],
           ),
         ),
