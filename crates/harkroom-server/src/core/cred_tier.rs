@@ -1,0 +1,502 @@
+//! X3 — 단계(tier) 거름 · 점수로 자격 고르기(자격 설계 최종판 harkroom://message/2974cf31-a1ec-4d62-8600-86c05c3a9fe2, D1·D7·D8·D9).
+//!
+//! 스위치 [`SWITCH_ENV`](`shadow`·`on`, 없으면 꺼짐). 꺼져 있으면 아무것도 하지 않는다 — 임대 발급 고르기는 X3a 그대로다.
+//! - `shadow`: 단계 고르기가 냈을 답을 [`KIND_SHADOW`] 한 줄로 적기만 한다(X0 `run.resolve_shadow` 의 `detail.tier` 와 같은
+//!   스레드·에이전트로 견준다). 답은 그대로다.
+//! - `on`: 임대 발급 tx 에서 이 고르기로 답한다([`super::cred_failover::pick_for_lease`]).
+//!
+//! 규칙([`pick`], 순수):
+//! 1. 사람(`human`)·에이전트(`agent`)가 고른 스레드 자격이면 단계를 보지 않는다 — `None` 을 돌려 지금 고르기(고정 줄)로 답한다.
+//!    첫 턴이 저절로 적은 `turn` 고정은 따르지 않는다(D3).
+//! 2. 줄마다 「어디서든 쓸 수 있음」(`anywhere`)·「이 기기에서 쓸 수 있음」(`here`)을 본다. 쓸 수 있음 = 판정(`judge`) 통과
+//!    (허용·하네스·풀 이름·키 주소) ∧ 한도 표지 없음 ∧ 로그인 살아 있음(있음 줄 `usable` ≠ 0) ∧ 기기 살아 있음.
+//! 3. `T*` = 「어디서든 쓸 수 있는」 줄이 있는 가장 앞 단계. 없으면 [`Tier::Exhausted`] — 지금 고르기로 돌아가 한도 대기 길이 받는다.
+//! 4. `T*` 안에서 이 기기에서 쓸 수 있고 바쁘지 않은(살아 있는 임대 수 < 용량) 줄 중 점수가 가장 높은 줄. 점수 =
+//!    `usable − 임대 수 / 용량`(같으면 목록 순서). 하나도 없으면 [`Tier::Wait`] — **다음 단계로 넘기지 않는다**(바쁨은 기다림, D1 카드 답).
+//! 5. `T*` 가 목록의 가장 앞 단계보다 뒤면 넘김이다 — 가장 앞 단계 첫 줄에서 넘어온 것으로 [`super::cred_failover::Over`] 를 단다
+//!    (부르는 쪽이 스레드 시스템 줄·감사를 남긴다).
+//!
+//! 판정 재료([`TIER_SQL`]):
+//! - `allowed` 는 **고를 때** 다시 본다: 풀·기기 로그인 줄은 허용 줄 넣은 이 = 자격 주인 ∧ 자격 안 폐기(D9).
+//! - 있음 줄은 기기 주인 = 자격 주인인 것만 · 기기는 `revoked_at` 없음 ∧ `last_seen_at` 이 [`LIVE_SECS`] 안.
+//!   `credential_presence.seen_at` 은 hello·`account.pools` 보고가 **값이 바뀔 때만** 고친다(심장박동이 아니다) — 그래서 낡은 줄은
+//!   `seen_at` 이 아니라 기기의 `last_seen_at`(붙어 있는 동안 30초마다 씀)으로 거른다. `seen_at` 으로 거르면 오래 붙은 기기가 다 못 씀이 된다.
+//! - 키 줄은 점수 앞에서 비밀 부여(`secret_grant`, 안 멈춤, 기기·채널 맞음)로 거른다.
+use super::agent_exec_credential::{Chosen, Row, Source, judge};
+use super::cred_failover::{Limit, Over, pin_follows_list};
+
+/// 스위치 환경 변수.
+pub const SWITCH_ENV: &str = "HARKROOM_CRED_TIER";
+
+/// 측정 종류 — 단계 고르기 한 번.
+pub const KIND_SHADOW: &str = "cred.tier_pick";
+
+/// 기기가 살아 있다고 보는 `operator.last_seen_at` 의 나이(초, D8). 오퍼레이터는 붙어 있는 동안 30초마다 적는다.
+pub const LIVE_SECS: i64 = 120;
+
+/// 스위치 단계.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Shadow,
+    On,
+}
+
+/// 스위치 글자(순수) — `shadow`·`on` 만 켠다.
+pub fn parse_mode(raw: Option<&str>) -> Option<Mode> {
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("shadow") => Some(Mode::Shadow),
+        Some("on") => Some(Mode::On),
+        _ => None,
+    }
+}
+
+static MODE: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
+
+/// 켠다(프로세스에 한 번) — `main.rs` 가 권한([`CRED_TIER_PRIVILEGES`])을 본 뒤 부른다.
+pub fn enable(mode: Mode) {
+    let _ = MODE.set(mode);
+}
+
+pub fn mode() -> Option<Mode> {
+    MODE.get().copied()
+}
+
+pub fn mode_from_env() -> Option<Mode> {
+    parse_mode(crate::env_once::get(&crate::env_once::CRED_TIER))
+}
+
+/// 단계 고르기가 더 읽는 칸. 하나라도 없으면 켜지 않는다.
+pub const CRED_TIER_PRIVILEGES: &[(&str, &str)] = &[
+    ("credential_presence", "SELECT"),
+    ("agent_exec_credential.tier", "SELECT"),
+    ("exec_credential.owner_account_id", "SELECT"),
+    ("exec_credential_limit.operator_id", "SELECT"),
+    ("operator.last_seen_at", "SELECT"),
+    ("secret_turn_lease.credential_id", "SELECT"),
+];
+
+/// 후보 한 줄.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TierRow {
+    /// 판정 재료 — 풀·기기 로그인 줄의 `operator_id` 는 이 턴의 기기다(있음 줄로 본다, 판정은 `here` 가 가른다).
+    pub row: Row,
+    pub tier: i16,
+    /// 이 기기에 살아 있는 있음 줄(풀·기기 로그인) · 기기에 맞는 부여(키) · 기기 없는 로컬은 참.
+    pub here: bool,
+    /// 살아 있는 기기 어디든 한도 표지 없이 있음(풀·기기 로그인) · 키는 부여 있음 ∧ 키 상한 없음.
+    pub anywhere: bool,
+    /// 이 기기에서 살아 있는 한도 표지.
+    pub limited_here: Option<Limit>,
+    /// 이 기기의 있음 줄이 보고한 쓸 수 있는 계정 수 · 용량(없으면 모름).
+    pub usable: Option<i32>,
+    pub capacity: Option<i32>,
+    /// 이 기기에서 이 줄로 살아 있는 임대 수.
+    pub leases: i64,
+}
+
+/// 고른 결과.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Tier {
+    /// 그 줄을 쓴다. `over` 가 있으면 앞 단계가 다 못 써서 넘어온 줄이다.
+    Use {
+        index: usize,
+        chosen: Chosen,
+        t_star: i16,
+        over: Option<Over>,
+    },
+    /// `T*` 에 쓸 줄이 있지만 이 기기에서는 다 바쁘거나 없다 — 다음 단계로 넘기지 않고 기다린다.
+    Wait { t_star: i16 },
+    /// 쓸 줄이 어느 단계에도 없다.
+    Exhausted,
+}
+
+impl Tier {
+    pub fn tag(&self) -> &'static str {
+        match self {
+            Tier::Use { .. } => "use",
+            Tier::Wait { .. } => "wait",
+            Tier::Exhausted => "exhausted",
+        }
+    }
+}
+
+/// 판정만(기기 무관) — 풀·기기 로그인 줄은 이 기기 것으로 놓고 본다(어느 기기인지는 `here`·`anywhere` 가 따로 본다).
+fn fits(r: &TierRow, operator_id: &str, lease_channel: Option<&str>) -> Option<Chosen> {
+    let mut row = r.row.clone();
+    if matches!(row.kind.as_deref(), Some("pool"))
+        || (row.kind.as_deref() == Some("local") && row.operator_id.is_some())
+    {
+        row.operator_id = Some(operator_id.to_owned());
+        row.operator_live = true;
+    }
+    match judge(&row, operator_id, lease_channel) {
+        Ok(Chosen::Local { id: None }) => None,
+        Ok(c) => Some(c),
+        Err(_) => None,
+    }
+}
+
+fn busy(r: &TierRow) -> bool {
+    match r.capacity {
+        Some(c) => r.leases >= i64::from(c.max(0)),
+        None => false,
+    }
+}
+
+/// 점수 — 높을수록 먼저. 용량을 모르면 1 로 본다.
+pub fn score(r: &TierRow) -> f64 {
+    let usable = f64::from(r.usable.unwrap_or(1).max(0));
+    let cap = f64::from(r.capacity.unwrap_or(1).max(1));
+    usable - (r.leases as f64) / cap
+}
+
+/// 단계 고르기(순수). `rows` 는 목록 순서(단계, 자리)다.
+pub fn pick(rows: &[TierRow], operator_id: &str, lease_channel: Option<&str>) -> Tier {
+    let fit: Vec<Option<Chosen>> = rows
+        .iter()
+        .map(|r| fits(r, operator_id, lease_channel))
+        .collect();
+    let Some(t_star) = rows
+        .iter()
+        .zip(&fit)
+        .filter(|(r, f)| f.is_some() && r.anywhere)
+        .map(|(r, _)| r.tier)
+        .min()
+    else {
+        return Tier::Exhausted;
+    };
+    let mut best: Option<(usize, f64)> = None;
+    for (i, r) in rows.iter().enumerate() {
+        if r.tier != t_star || fit[i].is_none() || !r.here || r.limited_here.is_some() || busy(r) {
+            continue;
+        }
+        let s = score(r);
+        if best.is_none_or(|(_, b)| s > b) {
+            best = Some((i, s));
+        }
+    }
+    let Some((index, _)) = best else {
+        return Tier::Wait { t_star };
+    };
+    let chosen = fit[index].clone().expect("fit checked");
+    let first_tier = rows.iter().map(|r| r.tier).min().unwrap_or(t_star);
+    let over = (t_star > first_tier)
+        .then(|| {
+            let lead = rows.iter().find(|r| r.tier == first_tier)?;
+            Some(Over {
+                from: lead.row.id.clone()?,
+                to: chosen.id()?.to_owned(),
+                reason: lead.limited_here.unwrap_or(Limit::Quota),
+            })
+        })
+        .flatten();
+    Tier::Use {
+        index,
+        chosen,
+        t_star,
+        over,
+    }
+}
+
+/// 그림자·판정 한 줄(순수). 줄 id·단계·까닭뿐이다.
+pub fn event(
+    agent_id: &str,
+    thread_root_id: Option<&str>,
+    lease_id: Option<&str>,
+    mode: Mode,
+    rows: &[TierRow],
+    t: &Tier,
+) -> super::measure::Event {
+    let (pick, t_star, failover) = match t {
+        Tier::Use {
+            chosen,
+            t_star,
+            over,
+            ..
+        } => (
+            chosen.id().map(str::to_owned),
+            Some(*t_star),
+            over.is_some(),
+        ),
+        Tier::Wait { t_star } => (None, Some(*t_star), false),
+        Tier::Exhausted => (None, None, false),
+    };
+    super::measure::Event {
+        kind: KIND_SHADOW,
+        account_id: Some(agent_id.to_owned()),
+        channel_id: rows.first().and_then(|r| r.row.channel.clone()),
+        thread_root_id: thread_root_id.map(str::to_owned),
+        ref_id: lease_id.map(str::to_owned),
+        value: Some(i64::from(failover)),
+        detail: Some(serde_json::json!({
+            "mode": if mode == Mode::On { "on" } else { "shadow" },
+            "verdict": t.tag(),
+            "pick": pick,
+            "tStar": t_star,
+            "failover": failover,
+            "lines": rows.len(),
+            "here": rows.iter().filter(|r| r.here).count(),
+            "limited": rows.iter().filter(|r| r.limited_here.is_some()).count(),
+        })),
+    }
+}
+
+/// 그 (에이전트 `$1`, 스레드 `$2`, 이 턴의 기기 `$3`, 임대 채널 `$4`)의 허용 줄 전부와 단계 고르기 재료. 목록 순서는
+/// (단계, 자리, 기본, 넣은 때, 줄 id). 고정 줄의 `set_by_kind` 는 맨 끝 칸(모든 줄에 같다).
+pub const TIER_SQL: &str = "with a as ( \
+         select coalesce((select g.harness from agent_config g where g.account_id = $1::uuid), 'claude-code') as harness \
+       ), live as ( \
+         select o.id, o.owner_account_id from operator o \
+          where o.revoked_at is null and o.last_seen_at > now() - make_interval(secs => 120) \
+       ) \
+       select c.id::text, c.kind, a.harness, \
+              (cardinality(c.harnesses) = 0 or a.harness = any (c.harnesses)) as harness_ok, \
+              (c.kind = 'key' or (c.kind = 'local' and c.operator_id is null) \
+                 or (c.owner_account_id is not null and x.added_by = c.owner_account_id)) as allowed, \
+              c.operator_id::text, c.pool_harness, c.pool_name, l.base_url, l.secret_id::text, \
+              (select m.channel_id::text from message m where m.id = $2::uuid) as channel, \
+              l.model as key_model, l.env::text as key_env, \
+              x.tier, \
+              case when c.kind = 'key' then exists (select 1 from secret_grant sg \
+                     where sg.secret_id = l.secret_id and sg.agent_id = $1::uuid and sg.suspended_at is null \
+                       and (sg.operator_id is null or sg.operator_id = $3::uuid) \
+                       and (sg.channel_id is null or sg.channel_id = $4::uuid)) \
+                   when c.kind = 'local' and c.operator_id is null then true \
+                   else exists (select 1 from credential_presence p join live o on o.id = p.operator_id \
+                     where p.credential_id = c.id and p.operator_id = $3::uuid \
+                       and o.owner_account_id = c.owner_account_id and coalesce(p.usable, 1) > 0) \
+              end as here, \
+              case when c.kind = 'key' then exists (select 1 from secret_grant sg \
+                       where sg.secret_id = l.secret_id and sg.agent_id = $1::uuid and sg.suspended_at is null) \
+                     and not exists (select 1 from exec_credential_limit lm \
+                       where lm.credential_id = c.id and lm.until > now()) \
+                   when c.kind = 'local' and c.operator_id is null then true \
+                   else exists (select 1 from credential_presence p join live o on o.id = p.operator_id \
+                     where p.credential_id = c.id and o.owner_account_id = c.owner_account_id \
+                       and coalesce(p.usable, 1) > 0 \
+                       and not exists (select 1 from exec_credential_limit lm \
+                         where lm.credential_id = c.id and lm.until > now() \
+                           and (lm.operator_id is null or lm.operator_id = p.operator_id))) \
+              end as anywhere, \
+              (select lm.reason from exec_credential_limit lm \
+                where lm.credential_id = c.id and lm.until > now() \
+                  and (lm.operator_id is null or lm.operator_id = $3::uuid) \
+                order by lm.until desc limit 1) as limited, \
+              (select p.usable from credential_presence p where p.credential_id = c.id and p.operator_id = $3::uuid) as usable, \
+              (select p.capacity from credential_presence p where p.credential_id = c.id and p.operator_id = $3::uuid) as capacity, \
+              (select count(*) from secret_turn_lease s \
+                where s.credential_id = c.id and s.operator_id = $3::uuid \
+                  and s.ended_at is null and s.expires_at > now()) as leases, \
+              (select p.set_by_kind from thread_agent_credential p \
+                where p.agent_id = $1::uuid and p.thread_root_id = $2::uuid) as pin_kind \
+         from agent_exec_credential x \
+         join exec_credential c on c.id = x.credential_id \
+        cross join a \
+         left join exec_key_link l on l.id = c.key_link_id \
+        where x.agent_id = $1::uuid \
+        order by x.tier, x.position, x.is_default desc, x.added_at, x.credential_id \
+        limit 64";
+
+/// 재료를 읽는다. 사람·에이전트가 고른 스레드 자격이 있거나 목록이 비면 `None`(지금 고르기로 답한다).
+pub async fn load(
+    conn: &mut sqlx::PgConnection,
+    agent_id: &str,
+    thread_root_id: &str,
+    operator_id: &str,
+    lease_channel: &str,
+) -> sqlx::Result<Option<Vec<TierRow>>> {
+    use sqlx::Row as _;
+    let rows = sqlx::query(TIER_SQL)
+        .bind(agent_id)
+        .bind(thread_root_id)
+        .bind(operator_id)
+        .bind(lease_channel)
+        .fetch_all(&mut *conn)
+        .await?;
+    let Some(first) = rows.first() else {
+        return Ok(None);
+    };
+    let pin_kind: Option<String> = first.try_get("pin_kind")?;
+    if !pin_follows_list(pin_kind.as_deref()) {
+        return Ok(None);
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let limited: Option<String> = r.try_get("limited")?;
+        out.push(TierRow {
+            row: Row {
+                source: Some(Source::Default),
+                id: r.try_get(0)?,
+                kind: r.try_get(1)?,
+                harness: r.try_get(2)?,
+                configured: true,
+                harness_ok: r.try_get(3)?,
+                allowed: r.try_get(4)?,
+                operator_id: r.try_get(5)?,
+                operator_live: true,
+                pool_harness: r.try_get(6)?,
+                pool_name: r.try_get(7)?,
+                base_url: r.try_get(8)?,
+                secret_id: r.try_get(9)?,
+                key_model: r.try_get("key_model")?,
+                key_env: r.try_get("key_env")?,
+                channel: r.try_get(10)?,
+            },
+            tier: r.try_get("tier")?,
+            here: r.try_get("here")?,
+            anywhere: r.try_get("anywhere")?,
+            // `auth`(로그인 끊김) 표지도 넘김 까닭이다 — 줄에는 구독 한도로 적는다(`Limit` 은 두 갈래뿐).
+            limited_here: limited
+                .as_deref()
+                .map(|t| Limit::from_tag(t).unwrap_or(Limit::Quota)),
+            usable: r.try_get("usable")?,
+            capacity: r.try_get("capacity")?,
+            leases: r.try_get("leases")?,
+        });
+    }
+    Ok(Some(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OP: &str = "00000000-0000-4000-8000-0000000000aa";
+
+    fn row(id: &str, kind: &str, tier: i16) -> TierRow {
+        TierRow {
+            row: Row {
+                source: Some(Source::Default),
+                id: Some(id.into()),
+                kind: Some(kind.into()),
+                harness: "claude-code".into(),
+                configured: true,
+                harness_ok: true,
+                allowed: true,
+                operator_id: (kind == "pool")
+                    .then(|| "00000000-0000-4000-8000-0000000000bb".into()),
+                operator_live: true,
+                pool_harness: (kind == "pool").then(|| "claude-code".into()),
+                pool_name: (kind == "pool").then(|| "default".into()),
+                base_url: None,
+                secret_id: None,
+                key_model: None,
+                key_env: None,
+                channel: None,
+            },
+            tier,
+            here: true,
+            anywhere: true,
+            limited_here: None,
+            usable: Some(2),
+            capacity: Some(2),
+            leases: 0,
+        }
+    }
+
+    fn picked(t: &Tier) -> Option<String> {
+        match t {
+            Tier::Use { chosen, .. } => chosen.id().map(str::to_owned),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn switch_knows_shadow_and_on_only() {
+        assert_eq!(parse_mode(Some(" On ")), Some(Mode::On));
+        assert_eq!(parse_mode(Some("shadow")), Some(Mode::Shadow));
+        assert_eq!(parse_mode(Some("off")), None);
+        assert_eq!(parse_mode(None), None);
+    }
+
+    #[test]
+    fn same_tier_is_split_by_score() {
+        let mut a = row("a", "pool", 1);
+        a.leases = 1;
+        let b = row("b", "pool", 1);
+        let t = pick(&[a, b], OP, None);
+        assert_eq!(picked(&t).as_deref(), Some("b"));
+        assert!(matches!(
+            t,
+            Tier::Use {
+                t_star: 1,
+                over: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn second_tier_only_when_every_first_tier_line_is_limited_or_logged_out() {
+        let mut a = row("a", "pool", 1);
+        a.anywhere = false;
+        a.limited_here = Some(Limit::Quota);
+        let mut b = row("b", "pool", 1);
+        b.anywhere = false; // 로그인 끊김(usable 0) — 어디서도 못 씀
+        let z = row("z", "pool", 2);
+        let t = pick(&[a, b, z], OP, None);
+        assert_eq!(picked(&t).as_deref(), Some("z"));
+        match t {
+            Tier::Use { t_star, over, .. } => {
+                assert_eq!(t_star, 2);
+                let o = over.expect("failover");
+                assert_eq!((o.from.as_str(), o.to.as_str()), ("a", "z"));
+            }
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn busy_first_tier_waits_instead_of_moving_on() {
+        let mut a = row("a", "pool", 1);
+        a.leases = 2;
+        let z = row("z", "pool", 2);
+        assert_eq!(pick(&[a, z], OP, None), Tier::Wait { t_star: 1 });
+    }
+
+    #[test]
+    fn first_tier_usable_on_another_device_only_waits_here() {
+        let mut a = row("a", "pool", 1);
+        a.here = false;
+        let z = row("z", "pool", 2);
+        assert_eq!(pick(&[a, z], OP, None), Tier::Wait { t_star: 1 });
+    }
+
+    #[test]
+    fn disallowed_or_wrong_harness_lines_do_not_count_for_t_star() {
+        let mut a = row("a", "pool", 1);
+        a.row.allowed = false;
+        let mut b = row("b", "pool", 1);
+        b.row.harness_ok = false;
+        let z = row("z", "pool", 2);
+        assert_eq!(picked(&pick(&[a, b, z], OP, None)).as_deref(), Some("z"));
+    }
+
+    #[test]
+    fn nothing_usable_is_exhausted() {
+        let mut a = row("a", "pool", 1);
+        a.anywhere = false;
+        assert_eq!(pick(&[a], OP, None), Tier::Exhausted);
+        assert_eq!(pick(&[], OP, None), Tier::Exhausted);
+    }
+
+    #[test]
+    fn unknown_capacity_is_not_busy_and_scores_as_one() {
+        let mut a = row("a", "pool", 1);
+        a.capacity = None;
+        a.usable = None;
+        a.leases = 5;
+        assert!(!busy(&a));
+        assert!((score(&a) - (1.0 - 5.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn sql_orders_by_tier_and_gates_on_live_devices_and_owner() {
+        assert!(TIER_SQL.contains("order by x.tier, x.position"));
+        assert!(TIER_SQL.contains("o.last_seen_at > now() - make_interval(secs => 120)"));
+        assert!(TIER_SQL.contains("x.added_by = c.owner_account_id"));
+        assert!(TIER_SQL.contains("o.owner_account_id = c.owner_account_id"));
+        assert!(TIER_SQL.contains("s.ended_at is null"));
+        assert_eq!(LIVE_SECS, 120);
+    }
+}
