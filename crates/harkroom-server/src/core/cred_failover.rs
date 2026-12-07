@@ -207,7 +207,8 @@ pub const CANDIDATES_SQL: &str = "with a as ( \
               (select m.channel_id::text from message m where m.id = $2::uuid) as channel, \
               (select lm.reason from exec_credential_limit lm \
                 where lm.credential_id = c.id and lm.until > now() \
-                  and (lm.operator_id is null or lm.operator_id = c.operator_id) \
+                  and (lm.operator_id is null or lm.operator_id = c.operator_id \
+                       or (c.kind = 'key' or (c.kind = 'local' and c.operator_id is null))) \
                 order by lm.until desc limit 1) as limited, \
               ((c.id = (select id from lead)) is true) as lead, \
               exists (select 1 from pin) as pinned, \
@@ -903,17 +904,70 @@ pub async fn pick_for_lease(
     use super::measure::LeaseGap;
     use sqlx::Connection as _;
     let mut sp = tx.begin().await?;
-    let picked = match choose_on(
-        &mut sp,
-        pool,
-        t.agent_id,
-        t.operator_id,
-        Some(t.thread_root_id),
-        Some(t.channel_id),
-        PinWhen::Lease,
-    )
-    .await
-    {
+    // X3 — 단계 고르기(스위치 기본 꺼짐). `on` 이면 그 답을 쓰고, 사람 고정·빈 목록·쓸 줄 없음이면 아래 지금 고르기로 간다.
+    let tiered = match super::cred_tier::mode() {
+        None => None,
+        Some(mode) => {
+            match super::cred_tier::load(
+                &mut sp,
+                t.agent_id,
+                t.thread_root_id,
+                t.operator_id,
+                t.channel_id,
+            )
+            .await
+            {
+                Ok(Some(rows)) => {
+                    let tier = super::cred_tier::pick(&rows, t.operator_id, Some(t.channel_id));
+                    super::measure::record(super::cred_tier::event(
+                        t.agent_id,
+                        Some(t.thread_root_id),
+                        Some(t.lease_id),
+                        mode,
+                        &rows,
+                        &tier,
+                    ));
+                    (mode == super::cred_tier::Mode::On).then_some(tier)
+                }
+                Ok(None) => None,
+                Err(e) => {
+                    sp.rollback().await?;
+                    eprintln!(
+                        "front: lease credential tier pick failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    );
+                    sp = tx.begin().await?;
+                    None
+                }
+            }
+        }
+    };
+    let picked_res = match tiered {
+        Some(super::cred_tier::Tier::Wait { .. }) => {
+            sp.commit().await?;
+            return Ok(LeasePick::Gap {
+                cause: LeaseGap::Refused,
+                sub: "tier_wait",
+            });
+        }
+        Some(super::cred_tier::Tier::Use { chosen, over, .. }) => Ok(Picked {
+            verdict: Ok(chosen),
+            over,
+        }),
+        Some(super::cred_tier::Tier::Exhausted) | None => {
+            choose_on(
+                &mut sp,
+                pool,
+                t.agent_id,
+                t.operator_id,
+                Some(t.thread_root_id),
+                Some(t.channel_id),
+                PinWhen::Lease,
+            )
+            .await
+        }
+    };
+    let picked = match picked_res {
         Ok(p) => p,
         Err(e) => {
             sp.rollback().await?;
