@@ -198,6 +198,12 @@ export function groupAgentExchanges(
      * 옛 글(`null`)만 아래 규칙 04 추측으로 간다. 사람이 쓴 글은 서버가 늘 `human` 으로 찍는다.
      */
     if (m.lane === 'work' && isAgent(m.authorId)) {
+      /**
+       * **표지 없는 옛 run 은 첫 표지 글에서 끊는다**(⑥ designer nit n1). 안 끊으면 옛 줄과 새 줄이
+       * 한 작업 로그 묶음이 되고, 경계 줄(「위는 표지 없는 옛 글」)이 그 묶음 **앞**에 서서 옛 줄이
+       * 경계 아래로 내려간다. 옛 run 은 따로 확정돼 규칙 04 문턱으로 접히거나 원래 자리에 선다.
+       */
+      if (!laneRun && run.some((it) => it.kind === 'message' && it.message.lane == null)) flush();
       if (readDelegationMeta(m.meta)) { turnOpen = false; answered.clear(); }
       laneRun = true;
       run.push(slot);
@@ -292,6 +298,18 @@ function addressesHuman(m: MessageRow, isAgent: IsAgent): boolean {
 }
 
 /** 접힌 줄이 말할 참여자 — 등장 순서를 지킨다(먼저 말한 쪽이 먼저 읽힌다). */
+/**
+ * 작업 로그 띠의 참여자 — **말한 줄이 많은 순**(같으면 처음 나온 순)이다(⑥, designer #2952 nit).
+ * 처음 나온 순서를 「A → B → C」로 이으면 위임 경로처럼 읽혔다. 칸 접힘은 순서가 아니라 누가
+ * 주로 일했는지를 말하고, 화살표 대신 「·」로 잇는다.
+ */
+export function laneParticipants(messages: MessageRow[]): string[] {
+  const count = new Map<string, number>();
+  for (const m of messages) if (isSpeech(m)) count.set(m.authorId, (count.get(m.authorId) ?? 0) + 1);
+  const first = exchangeParticipants(messages);
+  return [...first].sort((a, b) => (count.get(b)! - count.get(a)!) || (first.indexOf(a) - first.indexOf(b)));
+}
+
 export function exchangeParticipants(messages: MessageRow[]): string[] {
   const seen: string[] = [];
   // 말한 쪽만 — 예약 줄만 세운 에이전트는 주고받기의 참여자가 아니다(판정 ③).
