@@ -1,27 +1,26 @@
-//! CL-2 — 글의 **칸(lane)** 판정. 서버가 글을 넣는 순간 그 글이 사람이 읽을 칸(`human`)인지 작업 로그(`work`)인지 정한다.
-//! 칸은 `message.lane`(마이그레이션 224)에 적는다 — null 은 표지 없는 글(옛 글, 찍지 않는 판이 쓴 글, 원인을 모르는 글)이다.
+//! CL-9 N1 — 글의 **칸(lane)** 판정 한 길. 서버가 글을 **넣는 INSERT 안에서** 그 글이 사람 채팅(`human`)인지 작업 로그(`work`)인지
+//! 정한다. 뒤따르는 UPDATE·물려받기 사슬은 없다 — 넣는 순간 칸이 서고, 판정은 언제나 둘 중 하나다(null 을 만들지 않는다).
 //!
-//! 여기는 **DB 를 읽지 않는 판정**만 둔다. 재료(글 종류·`meta.kind`·작성자·카드 대상·턴의 원인 칸)는 부르는 쪽이 모아 넘긴다.
+//! 분류(위에서부터 처음 맞는 줄 — 4줄 규칙):
+//! 1. 사람이 쓴 보통 글 → `human`.
+//! 2. 글 종류로 정해지는 것:
+//!    - 진행 줄(`kind = progress`)·대기 줄(`kind = wake`) → `work`(누가 썼든).
+//!    - 실패(`meta.kind = failure`) → `human`(위임받은 쪽의 실패도 — 막힘은 숨기지 않는다).
+//!    - 카드 → 받는 쪽이 사람이면 `human`, 에이전트면 `work`. 묶음 카드(`askBundle`)·서버 권한 카드([`HUMAN_CARD_KEYS`])는 사람 카드다.
+//!    - 위임 글(`meta.kind = delegation`) → `work`.
+//!    - 시스템 줄(`kind = system`) → `work`. 사람이 누르거나 고칠 것이 달린 줄([`ACTIONABLE_SYSTEM_KEYS`])만 `human`.
+//! 3. 에이전트의 보통 글·보고:
+//!    - 본문이 사람 계정을 부른다(저장된 `<@id>` 토큰 가운데 사람 계정) → `human`.
+//!    - 이 턴을 사람이 직접 깨웠다(확인된 원인 글의 작성자가 사람, 또는 사람이 답한 카드) → `human`.
+//!    - 쓴 이가 지금 이 스레드에서 안 닫힌 위임을 받은 담당이다(`team_delegation`·`team_delegation_item`) → `work`.
+//!    - 그 밖(창구) → `human`.
+//! 4. 재료를 못 읽으면(DB 오류) → `human`(숨기지 않는 쪽). 판정 실패가 글 쓰기 실패가 되지 않는다.
 //!
-//! 스위치 `HARKROOM_CHAT_LANE`: 없거나 모르는 값이면 꺼짐(찍지 않는다 = null) · `shadow` 는 찍기만 한다(알림·화면은 그대로) ·
-//! `on` 은 뒤 단계가 알림을 가른다. **찍는 일에서는 `shadow` 와 `on` 이 같다**([`Mode::stamps`]).
-//!
-//! 분류(위에서부터 처음 맞는 줄):
-//! 1. 진행 줄(`kind = progress`)·대기 줄(`kind = wake`) → `work`.
-//! 2. 실패(`meta.kind = failure`) → `human` — 위임받은 쪽의 실패도 그렇다(막힘은 숨기지 않는다).
-//! 3. 카드(선택·묶음·권한·머지 거절) → 받는 쪽이 사람이면 `human`, 에이전트면 `work`.
-//! 4. 위임 글(`meta.kind = delegation`) → `work`.
-//! 5. 시스템 줄(`kind = system`) → `work`. 사람이 누를 것이 달린 줄(멈춤 카드·막힘·비밀 알림)만 `human`.
-//! 6. 사람이 쓴 글 → `human`.
-//! 7. 에이전트의 글·보고가 **사람에게 하는 말**이면 → `human`(CL-4b). 깨운 글의 칸과 상관없다.
-//!    - 본문이 사람 계정을 부른다(`@사람`).
-//!    - 사람 글에서 시작된 사슬(`laneOrigin.messageId`)의 끝 보고(`message.report`·`objective: done`)이고, 쓴 이가 이 스레드에서
-//!      아직 안 닫힌 위임을 받은 담당이 아니다 — 담당의 보고는 위임자에게 가는 말이라 `work` 로 남는다.
-//!
-//!    왜: 사람 「켜」 → 위임 → 담당 보고 → 관리자 결과 보고 사슬에서 관리자의 마지막 보고는 담당 보고(`work`)가 연 턴이라
-//!    칸을 물려받아 `work` 로 찍혔고, 사람에게 알림이 0 이 됐다(예약으로 깬 턴도 같다).
-//! 8. 그 밖의 에이전트 글 → **그 턴을 연 원인의 칸**. 사람 글·사람의 카드 답이 연 턴이면 `human`, 위임 글이 연 턴이면 `work`.
-//!    원인을 모르면 찍지 않는다(null).
+//! 스위치 `HARKROOM_CHAT_LANE` 는 이제 **찍기와 무관**하다 — `on` 일 때 알림·답글 수·안 읽음을 칸으로 가르는 일(CL-4, 아래)만 켠다.
+
+use serde_json::{Map, Value};
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// 스위치 이름(README 환경변수 표).
 pub const SWITCH_ENV: &str = "HARKROOM_CHAT_LANE";
@@ -31,13 +30,6 @@ pub enum Mode {
     Off,
     Shadow,
     On,
-}
-
-impl Mode {
-    /// 칸을 찍는 판인가 — `shadow`·`on` 둘 다 찍는다.
-    pub fn stamps(self) -> bool {
-        !matches!(self, Mode::Off)
-    }
 }
 
 /// 스위치 글자를 읽는다 — `on`·`shadow` 만 뜻이 있고, 없거나 다른 값이면 꺼짐. 앞뒤 공백·대소문자는 가리지 않는다.
@@ -97,7 +89,7 @@ impl Kind {
 pub enum Meta {
     /// 표지 없는 글, 그리고 판정에 쓰지 않는 종류(`report` 등).
     Plain,
-    /// 카드(선택·묶음·권한·머지 거절). `to_human` 은 받는 쪽이 사람인가(`ask.to.kind = human`).
+    /// 카드. `to_human` 은 받는 쪽이 사람인가.
     Card { to_human: bool },
     /// `meta.kind = failure`.
     Failure,
@@ -105,214 +97,53 @@ pub enum Meta {
     Delegation,
 }
 
-/// 이 글을 쓴 턴을 연 원인의 칸.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TurnCause {
-    /// 사람 글·사람의 카드 답이 연 턴.
-    Human,
-    /// 위임 글이 연 턴.
-    Work,
-    /// 원인이 없거나 따라갈 수 없다.
-    Unknown,
+/// 사람에게 가는 카드로 보는 meta 칸 — 묶음 카드와 서버만 쓰는 권한 카드(권한 요청·거울·머지 거절·API 막힘).
+/// 이 칸이 있으면 `ask.to` 를 보지 않고 사람 카드다(누를 사람이 사람뿐이다).
+pub const HUMAN_CARD_KEYS: [&str; 5] = [
+    "askBundle",
+    "permissionRequest",
+    "permissionMirror",
+    "mergeDenial",
+    "blocked",
+];
+
+/// 사람이 누르거나 고칠 것이 달린 **시스템 줄**의 meta 칸 — 칸 판정에서 이것만 `human`, 나머지 시스템 줄은 `work`.
+/// 이 목록이 한 곳이다(옛 글 이관 N2 도 같은 목록을 쓴다).
+/// - `secretNotice`: 에이전트가 만든 비밀을 소유자에게 알림(소유자가 맡거나 거둔다).
+/// - `planStall`: 계획판 「멈춤?」 줄(사람이 다시 정한다, 옛 줄).
+/// - `skillSlug`: 스킬 제안(사람이 승인한다).
+/// - `chatApproval`: 사람이 글로 쓴 「승인」에 대한 결과·거절·안내(그 사람이 링크를 붙여 다시 쓴다).
+/// - `permissionUserDecision`: 소유자 아닌 사람이 권한을 승인했음을 소유자에게 알림(소유자가 거둘 수 있다).
+/// - `operatorOutdated`: 오퍼레이터 판이 낮음(사람이 앱을 올린다).
+///
+/// 머지 결과 줄(`merge`)·PR 감시(`prWatch`)·자격 넘김·모델/자격 설정·누름 기록 같은 알림 줄은 누를 것이 없어 `work` 다.
+/// 머지 **거절**은 카드(`mergeDenial`·`ask`)라 카드 규칙으로 `human` 이다.
+pub const ACTIONABLE_SYSTEM_KEYS: [&str; 6] = [
+    "secretNotice",
+    "planStall",
+    "skillSlug",
+    "chatApproval",
+    "permissionUserDecision",
+    "operatorOutdated",
+];
+
+fn present(meta: &Map<String, Value>, key: &str) -> bool {
+    meta.get(key).is_some_and(|v| !v.is_null())
 }
 
-impl TurnCause {
-    /// 원인 글에서 읽은 칸 글자(`human`·`work`)를 옮긴다 — null·모르는 글자는 [`TurnCause::Unknown`].
-    pub fn from_lane(raw: Option<&str>) -> TurnCause {
-        match raw {
-            Some("human") => TurnCause::Human,
-            Some("work") => TurnCause::Work,
-            _ => TurnCause::Unknown,
-        }
-    }
-}
-
-/// 판정 재료.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Input {
-    pub kind: Kind,
-    pub meta: Meta,
-    /// 작성자 계정이 사람인가.
-    pub author_human: bool,
-    /// 시스템 줄에 사람이 누를 것이 달렸는가(멈춤 카드·막힘·비밀 알림). 시스템 줄이 아니면 보지 않는다.
-    pub actionable: bool,
-    pub turn_cause: TurnCause,
-    /// 에이전트 글이 사람에게 하는 말인가 — 사람을 부르거나, 사람 요청 사슬의 관리자 끝 보고(모듈 머리말 7).
-    pub addresses_human: bool,
-}
-
-/// 글의 칸을 정한다 — `None` 은 찍지 않는다(null). 차례는 모듈 머리말의 분류와 같다.
-pub fn decide(i: Input) -> Option<Lane> {
-    if matches!(i.kind, Kind::Progress | Kind::Wake) {
-        return Some(Lane::Work);
-    }
-    match i.meta {
-        Meta::Failure => return Some(Lane::Human),
-        Meta::Card { to_human: true } => return Some(Lane::Human),
-        Meta::Card { to_human: false } => return Some(Lane::Work),
-        Meta::Delegation => return Some(Lane::Work),
-        Meta::Plain => {}
-    }
-    if i.kind == Kind::System {
-        return Some(if i.actionable {
-            Lane::Human
-        } else {
-            Lane::Work
-        });
-    }
-    if i.author_human || i.addresses_human {
-        return Some(Lane::Human);
-    }
-    match i.turn_cause {
-        TurnCause::Human => Some(Lane::Human),
-        TurnCause::Work => Some(Lane::Work),
-        TurnCause::Unknown => None,
-    }
-}
-
-/// 스위치까지 본 판정 — 꺼져 있으면 언제나 `None`(찍지 않는다).
-pub fn stamp(mode: Mode, i: Input) -> Option<Lane> {
-    if mode.stamps() { decide(i) } else { None }
-}
-
-// ---- 글 넣는 자리에 잇기(CL-2′) ----------------------------------------------------------------------------------
-//
-// [`super::msg_post`] 가 글을 넣은 같은 tx 에서 [`stamp_post`] 를 부른다. 알림·답글 수·안 읽음은 스위치 `on` 일 때만
-// 이 칸을 읽는다(CL-4, 아래). 스위치가 꺼졌거나 칸 권한이 없는 DB 에서는 아무것도 쓰지 않는다.
-//
-// 「턴을 연 글」(원점) 물려주기: 에이전트 글의 `meta.laneOrigin = { lane, messageId? }` 에 그 턴의 칸과, 이 턴을 연 **사람 글**의
-// id 를 적는다. 다음 턴의 원인이 이 글(예약 줄·보고)이면 거기서 이어받는다 — 사슬을 몇 번 거쳐도 사람 글 id 가 이어진다.
-// 원인은 오퍼레이터가 보낸 헤더가 아니라 **확인된 원인**(`cause_link::verified_cause_link`, 나를 최근에 깨운 글)만 쓴다.
-
-use serde_json::{Map, Value};
-use std::fmt::Write as _;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-
-/// 칸을 찍는 데 드는 권한(글 쓰기 풀). 없으면 꺼진 채 남는다 — 글 쓰기는 그대로다.
-pub const LANE_WRITE_PRIVILEGES: &[(&str, &str)] =
-    &[("message.lane", "UPDATE"), ("message.meta", "UPDATE")];
-
-static WRITE_READY: AtomicBool = AtomicBool::new(false);
-/// 스위치는 켜졌는데(`shadow`·`on`) 권한 확인이 실패해 찍지 못하는 판 — 지표 `harkroom_chat_lane_blocked` 로 드러낸다.
-static BLOCKED: AtomicBool = AtomicBool::new(false);
-static STAMPED_HUMAN: AtomicU64 = AtomicU64::new(0);
-static STAMPED_WORK: AtomicU64 = AtomicU64::new(0);
-static STAMPED_NONE: AtomicU64 = AtomicU64::new(0);
-static STAMP_FAILURES: AtomicU64 = AtomicU64::new(0);
-
-/// 기동 때 [`LANE_WRITE_PRIVILEGES`] 가 다 있으면 켠다.
-pub fn enable_write() {
-    WRITE_READY.store(true, Ordering::Relaxed);
-}
-
-/// 기동 때 권한 확인 결과를 한 줄로 — `missing` 이 `None` 이면 확인 자체가 실패한 것이다.
-/// 스위치가 켜졌는데 못 찍으면 `blocked = true` 와 크게 적은 줄을 돌려준다(조용히 꺼진 채 남지 않게).
-/// 스위치가 꺼져 있으면 권한이 없어도 막힘이 아니다 — 알리는 줄만 낮게.
-pub fn boot_report(mode: Mode, missing: Option<&[String]>) -> (bool, Option<String>) {
-    let what = match missing {
-        Some([]) => return (false, None),
-        Some(m) => format!("missing privileges {m:?}"),
-        None => "privilege check failed".to_string(),
-    };
-    if mode.stamps() {
-        (
-            true,
-            Some(format!(
-                "front: chat lane BLOCKED — {SWITCH_ENV} is set to stamp but {what}; posts are not stamped (metric harkroom_chat_lane_blocked=1)"
-            )),
-        )
-    } else {
-        (false, Some(format!("front: chat lane off — {what}")))
-    }
-}
-
-/// [`boot_report`] 의 막힘 표지를 지표에 싣는다.
-pub fn set_blocked(blocked: bool) {
-    BLOCKED.store(blocked, Ordering::Relaxed);
-}
-
-/// 찍은 글 하나를 센다 — 칸을 정하지 못한 글(원인 모름)은 `none`.
-fn count_stamp(lane: Option<Lane>) {
-    let c = match lane {
-        Some(Lane::Human) => &STAMPED_HUMAN,
-        Some(Lane::Work) => &STAMPED_WORK,
-        None => &STAMPED_NONE,
-    };
-    c.fetch_add(1, Ordering::Relaxed);
-}
-
-/// 찍기가 DB 오류로 실패했다 — 글은 그대로 들어가고(세이브포인트로 되돌림) 칸만 비는 것을 세고 한 줄 남긴다.
-/// 글 id·본문은 적지 않는다.
-pub fn record_failure(e: &sqlx::Error) {
-    STAMP_FAILURES.fetch_add(1, Ordering::Relaxed);
-    let code = e
-        .as_database_error()
-        .and_then(|d| d.code().map(|c| c.into_owned()))
-        .unwrap_or_else(|| "io".into());
-    eprintln!(
-        "front: chat lane stamp failed (sqlstate {code}) — post kept without a lane (metric harkroom_chat_lane_stamp_failures_total)"
-    );
-}
-
-/// `/metrics` 에 싣는다 — 계열은 처음부터 0 이다.
-/// - `harkroom_chat_lane_active`: 지금 찍는 판인가(스위치 + 권한).
-/// - `harkroom_chat_lane_blocked`: 스위치는 켰는데 권한이 없어 못 찍는다 — 0 이 아니면 경보.
-/// - `harkroom_chat_lane_stamps_total{lane}`: 찍은 글(`none` 은 원인을 몰라 칸을 비운 에이전트 글).
-/// - `harkroom_chat_lane_stamp_failures_total`: 찍다가 DB 오류가 나 칸 없이 남은 글.
-pub fn render(out: &mut String) {
-    let gauge = |out: &mut String, n: &str, help: &str, v: bool| {
-        let _ = writeln!(
-            out,
-            "# HELP {n} {help}\n# TYPE {n} gauge\n{n} {}",
-            u8::from(v)
-        );
-    };
-    gauge(
-        out,
-        "harkroom_chat_lane_active",
-        "message lane stamping is on (switch and grants)",
-        active(),
-    );
-    gauge(
-        out,
-        "harkroom_chat_lane_blocked",
-        "lane switch is on but the write pool lacks the lane grants",
-        BLOCKED.load(Ordering::Relaxed),
-    );
-    let n = "harkroom_chat_lane_stamps_total";
-    let _ = writeln!(
-        out,
-        "# HELP {n} posts stamped with a lane\n# TYPE {n} counter"
-    );
-    for (lane, c) in [
-        ("human", &STAMPED_HUMAN),
-        ("work", &STAMPED_WORK),
-        ("none", &STAMPED_NONE),
-    ] {
-        let _ = writeln!(out, "{n}{{lane=\"{lane}\"}} {}", c.load(Ordering::Relaxed));
-    }
-    let n = "harkroom_chat_lane_quieted_total";
-    let _ = writeln!(
-        out,
-        "# HELP {n} human inbox entries not written because the post is in the work lane (switch on)\n# TYPE {n} counter\n{n} {}",
-        QUIETED.load(Ordering::Relaxed)
-    );
-    let n = "harkroom_chat_lane_stamp_failures_total";
-    let _ = writeln!(
-        out,
-        "# HELP {n} lane stamps that failed with a database error (post kept without a lane)\n# TYPE {n} counter\n{n} {}",
-        STAMP_FAILURES.load(Ordering::Relaxed)
-    );
-}
-
-/// 이 판이 칸을 찍나 — 스위치와 권한 둘 다.
-pub fn active() -> bool {
-    WRITE_READY.load(Ordering::Relaxed) && mode().stamps()
+/// 시스템 줄에 사람이 누를 것이 달렸는가([`ACTIONABLE_SYSTEM_KEYS`]).
+pub fn actionable(meta: &Map<String, Value>) -> bool {
+    ACTIONABLE_SYSTEM_KEYS.iter().any(|k| present(meta, k))
 }
 
 /// 글 `meta` 에서 판정 재료를 읽는다.
 pub fn meta_of(meta: &Map<String, Value>) -> Meta {
-    if let Some(ask) = meta.get("ask") {
+    if meta.get("kind").and_then(Value::as_str) == Some("askBundle")
+        || HUMAN_CARD_KEYS.iter().any(|k| present(meta, k))
+    {
+        return Meta::Card { to_human: true };
+    }
+    if let Some(ask) = meta.get("ask").filter(|v| !v.is_null()) {
         // 받는 쪽을 적지 않은 카드는 사람에게 가는 카드다(`message.ask` 의 기본).
         let to_human = ask
             .get("to")
@@ -328,73 +159,187 @@ pub fn meta_of(meta: &Map<String, Value>) -> Meta {
     }
 }
 
+/// 규칙 1·2 — 글 종류와 작성자만으로 정해지면 그 칸, 에이전트 보통 글·보고면 `None`(규칙 3 으로).
+pub fn by_kind(kind: Kind, meta: Meta, author_human: bool, actionable: bool) -> Option<Lane> {
+    if matches!(kind, Kind::Progress | Kind::Wake) {
+        return Some(Lane::Work);
+    }
+    match meta {
+        Meta::Failure | Meta::Card { to_human: true } => return Some(Lane::Human),
+        Meta::Card { to_human: false } | Meta::Delegation => return Some(Lane::Work),
+        Meta::Plain => {}
+    }
+    if kind == Kind::System {
+        return Some(if actionable { Lane::Human } else { Lane::Work });
+    }
+    author_human.then_some(Lane::Human)
+}
+
+/// 규칙 3 — 에이전트의 보통 글·보고.
+pub fn agent_post(mentions_human: bool, woken_by_human: bool, open_delegate: bool) -> Lane {
+    if mentions_human || woken_by_human || !open_delegate {
+        Lane::Human
+    } else {
+        Lane::Work
+    }
+}
+
+/// 판정 재료(시험·설명용으로 한데 모은 꼴).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Input {
+    pub kind: Kind,
+    pub meta: Meta,
+    /// 작성자 계정이 사람인가.
+    pub author_human: bool,
+    /// 시스템 줄에 사람이 누를 것이 달렸는가([`actionable`]). 시스템 줄이 아니면 보지 않는다.
+    pub actionable: bool,
+    /// 본문이 사람 계정을 부른다.
+    pub mentions_human: bool,
+    /// 이 턴을 사람이 직접 깨웠다(사람 글·사람이 답한 카드).
+    pub woken_by_human: bool,
+    /// 쓴 이가 지금 이 스레드의 열린 위임 담당이다.
+    pub open_delegate: bool,
+}
+
+/// 글의 칸을 정한다(규칙 1~3). 규칙 4(못 읽음 → 채팅)는 [`lane_at_insert`] 가 맡는다.
+pub fn decide(i: Input) -> Lane {
+    by_kind(i.kind, i.meta, i.author_human, i.actionable)
+        .unwrap_or_else(|| agent_post(i.mentions_human, i.woken_by_human, i.open_delegate))
+}
+
+// ---- 글 넣는 자리에 잇기 ------------------------------------------------------------------------------------------
+//
+// [`super::msg_post`] 가 INSERT **앞**에서 [`lane_at_insert`] 를 부르고, 받은 칸을 INSERT 의 `lane` 칸에, 원점을 `meta.laneOrigin` 에 싣는다.
+// 읽기는 세이브포인트 안에서 하고, 실패하면 되돌린 뒤 `human` 으로 넣는다(글 쓰기는 그대로).
+//
+// 원점(`meta.laneOrigin.messageId`): 이 턴을 연 **사람 글**의 id. 턴 맥락이 위쪽 사슬의 사람 말을 찾는 데 쓴다(칸 판정에는 쓰지 않는다).
+// 원인은 오퍼레이터가 보낸 헤더가 아니라 **확인된 원인**(`cause_link::verified_cause_link`, 나를 최근에 깨운 글)만 쓴다.
+
+/// 칸을 넣는 데 드는 권한(글 쓰기 풀). 없으면 글 쓰기 자체가 실패하므로 기동 때 크게 적는다.
+pub const LANE_WRITE_PRIVILEGES: &[(&str, &str)] = &[("message.lane", "INSERT")];
+
+/// 기동 때 권한 확인이 실패했거나 권한이 없다 — 지표 `harkroom_chat_lane_blocked` 로 드러낸다.
+static BLOCKED: AtomicBool = AtomicBool::new(false);
+static STAMPED_HUMAN: AtomicU64 = AtomicU64::new(0);
+static STAMPED_WORK: AtomicU64 = AtomicU64::new(0);
+static FALLBACKS: AtomicU64 = AtomicU64::new(0);
+
+/// 기동 때 권한 확인 결과를 한 줄로 — `missing` 이 `None` 이면 확인 자체가 실패한 것이다.
+/// 칸은 언제나 INSERT 에 실리므로 권한이 없으면 막힘(`blocked = true`)이고 크게 적는다.
+pub fn boot_report(missing: Option<&[String]>) -> (bool, Option<String>) {
+    let what = match missing {
+        Some([]) => return (false, None),
+        Some(m) => format!("missing privileges {m:?}"),
+        None => "privilege check failed".to_string(),
+    };
+    (
+        true,
+        Some(format!(
+            "front: chat lane BLOCKED — posts carry message.lane at insert but {what} (metric harkroom_chat_lane_blocked=1)"
+        )),
+    )
+}
+
+/// [`boot_report`] 의 막힘 표지를 지표에 싣는다.
+pub fn set_blocked(blocked: bool) {
+    BLOCKED.store(blocked, Ordering::Relaxed);
+}
+
+fn count_stamp(lane: Lane) {
+    let c = match lane {
+        Lane::Human => &STAMPED_HUMAN,
+        Lane::Work => &STAMPED_WORK,
+    };
+    c.fetch_add(1, Ordering::Relaxed);
+}
+
+/// 판정 재료 읽기가 DB 오류로 실패했다 — 글은 `human` 으로 들어가고(규칙 4), 그것을 세고 한 줄 남긴다. 글 id·본문은 적지 않는다.
+pub fn record_failure(e: &sqlx::Error) {
+    FALLBACKS.fetch_add(1, Ordering::Relaxed);
+    let code = e
+        .as_database_error()
+        .and_then(|d| d.code().map(|c| c.into_owned()))
+        .unwrap_or_else(|| "io".into());
+    eprintln!(
+        "front: chat lane read failed (sqlstate {code}) — post kept in the human lane (metric harkroom_chat_lane_fallbacks_total)"
+    );
+}
+
+/// `/metrics` 에 싣는다 — 계열은 처음부터 0 이다.
+/// - `harkroom_chat_lane_blocked`: 글 쓰기 풀에 칸 권한이 없다(또는 확인 실패) — 0 이 아니면 경보.
+/// - `harkroom_chat_lane_stamps_total{lane}`: 칸을 정해 넣은 글.
+/// - `harkroom_chat_lane_fallbacks_total`: 재료를 못 읽어 `human` 으로 넣은 글(규칙 4).
+/// - `harkroom_chat_lane_quieted_total`: 작업 로그 칸이라 사람 알림을 쓰지 않은 수(스위치 `on`).
+pub fn render(out: &mut String) {
+    let n = "harkroom_chat_lane_blocked";
+    let _ = writeln!(
+        out,
+        "# HELP {n} the write pool lacks the lane grant (posts would fail to insert)\n# TYPE {n} gauge\n{n} {}",
+        u8::from(BLOCKED.load(Ordering::Relaxed))
+    );
+    let n = "harkroom_chat_lane_stamps_total";
+    let _ = writeln!(
+        out,
+        "# HELP {n} posts inserted with a lane\n# TYPE {n} counter"
+    );
+    for (lane, c) in [("human", &STAMPED_HUMAN), ("work", &STAMPED_WORK)] {
+        let _ = writeln!(out, "{n}{{lane=\"{lane}\"}} {}", c.load(Ordering::Relaxed));
+    }
+    let n = "harkroom_chat_lane_quieted_total";
+    let _ = writeln!(
+        out,
+        "# HELP {n} human inbox entries not written because the post is in the work lane (switch on)\n# TYPE {n} counter\n{n} {}",
+        QUIETED.load(Ordering::Relaxed)
+    );
+    let n = "harkroom_chat_lane_fallbacks_total";
+    let _ = writeln!(
+        out,
+        "# HELP {n} posts put in the human lane because the lane inputs could not be read\n# TYPE {n} counter\n{n} {}",
+        FALLBACKS.load(Ordering::Relaxed)
+    );
+}
+
 /// 원인 글 한 줄 — [`CAUSE_SQL`] 의 결과.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CauseRow {
     pub id: String,
-    pub kind: String,
+    /// 원인 글의 작성자가 사람이다.
     pub author_human: bool,
-    pub lane: Option<String>,
-    pub meta_kind: Option<String>,
-    pub origin_lane: Option<String>,
+    /// 원인 글이 사람이 답한 카드다(`meta.ask.answeredBy` 가 사람 계정).
+    pub answered_by_human: bool,
+    /// 원인 글이 실어 온 원점(`meta.laneOrigin.messageId`).
     pub origin_id: Option<String>,
 }
 
-/// 원인 글 읽기.
-pub const CAUSE_SQL: &str = "select m.id::text, m.kind, (a.kind = 'human') as author_human, m.lane, m.meta->>'kind', \
-       m.meta->'laneOrigin'->>'lane', m.meta->'laneOrigin'->>'messageId' \
+/// 원인 글 읽기. `answeredBy` 는 글자로 견준다(모양이 틀려도 캐스트 오류가 나지 않게).
+pub const CAUSE_SQL: &str = "select m.id::text, (a.kind = 'human') as author_human, \
+       exists(select 1 from account b where b.kind = 'human' and b.id::text = m.meta->'ask'->>'answeredBy') as answered_by_human, \
+       m.meta->'laneOrigin'->>'messageId' \
        from message m join account a on a.id = m.author_id where m.id = $1::uuid";
 
-/// 원인 글이 연 턴의 칸과 원점(사람 글 id).
-/// - 예약 줄은 그 줄을 건 턴의 칸을 이어받는다(`laneOrigin.lane`) — 줄 자체는 `work` 지만 깨어난 턴은 원래 턴의 칸이다.
-/// - 위임 글이 연 턴은 `work`.
-/// - 그 밖은 원인 글에 찍힌 칸, 없으면 작성자가 사람이면 `human`, 모르면 찍지 않는다.
-pub fn cause_of(c: Option<&CauseRow>) -> (TurnCause, Option<String>) {
-    let Some(c) = c else {
-        return (TurnCause::Unknown, None);
-    };
-    let origin = if c.author_human {
-        Some(c.id.clone())
-    } else {
-        c.origin_id.clone()
-    };
-    let cause = if c.kind == "wake" {
-        TurnCause::from_lane(c.origin_lane.as_deref())
-    } else if c.meta_kind.as_deref() == Some("delegation") {
-        TurnCause::Work
-    } else if c.lane.is_some() {
-        TurnCause::from_lane(c.lane.as_deref())
-    } else if c.author_human {
-        TurnCause::Human
-    } else {
-        TurnCause::Unknown
-    };
-    (cause, origin)
+impl CauseRow {
+    /// 사람이 직접 깨운 턴인가 — 사람 글, 또는 사람이 답한 카드. 예약 줄·위임 글·에이전트 글은 아니다(사슬을 따라가지 않는다).
+    pub fn woken_by_human(&self) -> bool {
+        self.author_human || self.answered_by_human
+    }
+
+    /// 이 턴의 원점(사람 글 id) — 원인이 사람 글이면 그 글, 아니면 원인 글이 실어 온 원점.
+    pub fn origin(&self) -> Option<&str> {
+        if self.author_human {
+            Some(&self.id)
+        } else {
+            self.origin_id.as_deref()
+        }
+    }
 }
 
-/// 에이전트 글의 `meta.laneOrigin` — 칸도 원점도 모르면 싣지 않는다.
-pub fn lane_origin(cause: TurnCause, origin: Option<&str>) -> Option<Value> {
-    let lane = match cause {
-        TurnCause::Human => Some("human"),
-        TurnCause::Work => Some("work"),
-        TurnCause::Unknown => None,
-    };
-    if lane.is_none() && origin.is_none() {
-        return None;
-    }
+/// 에이전트 글의 `meta.laneOrigin` — 원점이 없으면 싣지 않는다.
+pub fn lane_origin(origin: Option<&str>) -> Option<Value> {
+    let id = origin?;
     let mut o = Map::new();
-    if let Some(l) = lane {
-        o.insert("lane".into(), Value::from(l));
-    }
-    if let Some(id) = origin {
-        o.insert("messageId".into(), Value::from(id));
-    }
+    o.insert("messageId".into(), Value::from(id));
     Some(Value::Object(o))
 }
-
-const STAMP_SQL: &str = "update message set lane = $2, \
-       meta = case when $3::jsonb is null then meta else coalesce(meta, '{}'::jsonb) || jsonb_build_object('laneOrigin', $3::jsonb) end \
-       where id = $1::uuid";
 
 /// 8-4-4-4-12 꼴의 16진 uuid 인가.
 fn is_uuid(s: &str) -> bool {
@@ -409,123 +354,118 @@ fn is_uuid(s: &str) -> bool {
 pub const MENTIONS_HUMAN_SQL: &str =
     "select exists(select 1 from account where id = any($1::uuid[]) and kind = 'human')";
 
-/// 쓴 이가 이 스레드에서 아직 안 닫힌 위임을 받은 담당인가(보고하면 닫힐 것 포함 — 찍기는 닫기보다 먼저다).
+/// 쓴 이가 지금 이 스레드에서 안 닫힌 위임을 받은 담당인가 — 위임 정본(`team_delegation`·`team_delegation_item`)에서 본다.
+/// 닫는 보고는 이 판정 **뒤에** 위임을 닫으므로 아직 열린 것으로 보인다(담당의 끝 보고는 위임자에게 가는 말이라 로그).
 pub const OPEN_DELEGATE_SQL: &str = "select exists(select 1 from team_delegation_item i \
        join team_delegation d on d.id = i.delegation_id \
-       where d.thread_root_id = $2::uuid and i.delegate_account_id = $1::uuid and i.outcome is null)";
+       where d.thread_root_id = $2::uuid and i.delegate_account_id = $1::uuid \
+       and i.closed_at is null and i.outcome is null)";
 
-/// 끝 보고인가 — `message.report`(`meta.kind = report`) 또는 `message.post` 의 `objective: done`.
-pub fn is_end_report(meta: &Map<String, Value>) -> bool {
-    meta.get("kind").and_then(Value::as_str) == Some("report")
-        || meta.get("objective").and_then(Value::as_str) == Some("done")
+/// 칸 판정에 넘기는 글.
+#[derive(Debug, Clone, Copy)]
+pub struct Post<'a> {
+    pub kind: &'a str,
+    pub meta: &'a Map<String, Value>,
+    pub author_human: bool,
+    pub author: &'a str,
+    /// 스레드 머리(최상위 글이면 `None`).
+    pub root: Option<&'a str>,
+    /// 본문의 저장 토큰 `<@id>` 가 가리킨 계정 id([`super::mention_parse::mentioned_ids`]).
+    pub mentioned: &'a [String],
+    /// 확인된 원인 글 id(에이전트 글만).
+    pub cause: Option<&'a str>,
 }
 
-/// 사람 요청 사슬의 끝 보고가 사람 칸인가 — 사람 글 원점이 있고, 쓴 이가 이 스레드의 열린 담당이 아닐 때.
-pub fn end_report_is_human(end_report: bool, has_human_origin: bool, open_delegate: bool) -> bool {
-    end_report && has_human_origin && !open_delegate
-}
-
-/// 글을 넣은 같은 tx 에서 칸과 원점을 찍는다. [`active`] 가 거짓이면 아무것도 하지 않는다.
-/// `cause` 는 확인된 원인 글 id(에이전트 글만). `mentioned` 는 본문이 부른 계정 id, `root` 는 스레드 머리.
-#[allow(clippy::too_many_arguments)]
-pub async fn stamp_post(
-    tx: &mut sqlx::PgConnection,
-    id: &str,
-    kind: &str,
-    meta: &Map<String, Value>,
-    author_human: bool,
-    author: &str,
-    root: Option<&str>,
-    mentioned: &[String],
-    cause: Option<&str>,
-) -> Result<(), sqlx::Error> {
-    if !active() {
-        return Ok(());
-    }
-    let row = match (author_human, cause) {
-        (false, Some(c)) => sqlx::query_as::<
-            _,
-            (
-                String,
-                String,
-                bool,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-            ),
-        >(CAUSE_SQL)
-        .bind(c)
-        .fetch_optional(&mut *tx)
-        .await?
-        .map(|r| CauseRow {
-            id: r.0,
-            kind: r.1,
-            author_human: r.2,
-            lane: r.3,
-            meta_kind: r.4,
-            origin_lane: r.5,
-            origin_id: r.6,
-        }),
+/// 재료를 읽어 칸과 원점을 정한다 — 읽기 오류는 그대로 돌려준다([`lane_at_insert`] 가 `human` 으로 바꾼다).
+pub async fn decide_post(
+    conn: &mut sqlx::PgConnection,
+    p: Post<'_>,
+) -> Result<(Lane, Option<Value>), sqlx::Error> {
+    let cause = match (p.author_human, p.cause) {
+        (false, Some(c)) if is_uuid(c) => {
+            sqlx::query_as::<_, (String, bool, bool, Option<String>)>(CAUSE_SQL)
+                .bind(c)
+                .fetch_optional(&mut *conn)
+                .await?
+                .map(|r| CauseRow {
+                    id: r.0,
+                    author_human: r.1,
+                    answered_by_human: r.2,
+                    origin_id: r.3,
+                })
+        }
         _ => None,
     };
-    let (turn_cause, origin) = cause_of(row.as_ref());
-    let mut addresses_human = false;
-    // uuid 꼴만 넘긴다 — `<@…36자…>` 토큰은 대시만으로도 맞아서, 그대로 넘기면 `::uuid[]` 캐스트 오류로 찍기가 실패한다.
-    let mentioned: Vec<&str> = mentioned
+    let origin = if p.author_human {
+        None
+    } else {
+        lane_origin(cause.as_ref().and_then(CauseRow::origin))
+    };
+    if let Some(l) = by_kind(
+        Kind::parse(p.kind),
+        meta_of(p.meta),
+        p.author_human,
+        actionable(p.meta),
+    ) {
+        return Ok((l, origin));
+    }
+    // 규칙 3 — 에이전트의 보통 글·보고. 앞 줄이 맞으면 뒤 읽기는 하지 않는다.
+    // uuid 꼴만 넘긴다 — `<@…36자…>` 토큰은 대시만으로도 맞아서, 그대로 넘기면 `::uuid[]` 캐스트 오류가 난다.
+    let mentioned: Vec<&str> = p
+        .mentioned
         .iter()
         .map(String::as_str)
         .filter(|s| is_uuid(s))
         .collect();
-    if !author_human && !mentioned.is_empty() {
-        addresses_human = sqlx::query_scalar(MENTIONS_HUMAN_SQL)
+    let mentions_human = !mentioned.is_empty()
+        && sqlx::query_scalar(MENTIONS_HUMAN_SQL)
             .bind(&mentioned)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut *conn)
             .await?;
-    }
-    if let (false, false, Some(r), Some(_)) =
-        (author_human, addresses_human, root, origin.as_deref())
-        && is_end_report(meta)
-    {
-        let open_delegate: bool = sqlx::query_scalar(OPEN_DELEGATE_SQL)
-            .bind(author)
-            .bind(r)
-            .fetch_one(&mut *tx)
-            .await?;
-        addresses_human = end_report_is_human(true, true, open_delegate);
-    }
-    let lane = decide(Input {
-        kind: Kind::parse(kind),
-        meta: meta_of(meta),
-        author_human,
-        actionable: false,
-        turn_cause,
-        addresses_human,
-    });
-    let carry = if author_human {
-        None
-    } else {
-        lane_origin(turn_cause, origin.as_deref())
+    let woken_by_human = cause.as_ref().is_some_and(CauseRow::woken_by_human);
+    let open_delegate = match (mentions_human || woken_by_human, p.root) {
+        (false, Some(r)) if is_uuid(r) => {
+            sqlx::query_scalar(OPEN_DELEGATE_SQL)
+                .bind(p.author)
+                .bind(r)
+                .fetch_one(&mut *conn)
+                .await?
+        }
+        _ => false,
     };
-    if lane.is_none() && carry.is_none() {
-        count_stamp(None);
-        return Ok(());
-    }
-    sqlx::query(STAMP_SQL)
-        .bind(id)
-        .bind(lane.map(Lane::as_str))
-        .bind(carry.map(|v| v.to_string()))
-        .execute(&mut *tx)
-        .await?;
-    count_stamp(lane);
-    Ok(())
+    Ok((
+        agent_post(mentions_human, woken_by_human, open_delegate),
+        origin,
+    ))
+}
+
+/// INSERT 앞에서 칸을 정한다 — 읽기는 세이브포인트 안에서 하고, 실패하면 되돌린 뒤 `human`(규칙 4)·원점 없음.
+/// 세이브포인트를 열거나 닫는 것 자체가 실패하면 그 오류는 돌려준다(그때는 tx 가 이미 쓸 수 없다).
+pub async fn lane_at_insert(
+    tx: &mut sqlx::PgConnection,
+    p: Post<'_>,
+) -> Result<(Lane, Option<Value>), sqlx::Error> {
+    let mut sp = sqlx::Acquire::begin(&mut *tx).await?;
+    let out = match decide_post(&mut sp, p).await {
+        Ok(v) => {
+            sp.commit().await?;
+            v
+        }
+        Err(e) => {
+            sp.rollback().await?;
+            record_failure(&e);
+            (Lane::Human, None)
+        }
+    };
+    count_stamp(out.0);
+    Ok(out)
 }
 
 // ---- CL-4: 스위치 `on` 이면 작업 로그 칸 글을 사람의 알림·답글 수·안 읽음에서 뺀다 --------------------------------------
 //
-// `shadow` 는 찍기만 하고 아래는 모두 지금 그대로다. 칸이 없는 글(null)은 언제나 지금처럼 센다·알린다.
+// `shadow`·꺼짐이면 아래는 모두 칸과 무관하게 센다·알린다. 칸이 없는 옛 글(null)은 언제나 지금처럼 센다·알린다(N2 이관 전).
 // 에이전트에게 가는 깨움(부름·머리 주인 `thread_reply`)은 칸과 상관없이 그대로다 — 빼는 것은 **사람 계정**의 inbox·푸시뿐이다.
-// 사람을 부르는 글·관리자의 끝 보고는 판정에서 이미 `human` 이라 여기서 빠지지 않는다(CL-4b, 머리말 7).
+// 사람을 부르는 글·사람이 깨운 턴의 글·창구의 글은 판정에서 이미 `human` 이라 여기서 빠지지 않는다(머리말 규칙 3).
 
 /// 알림·답글 수·안 읽음을 칸으로 가르는 판인가 — `on` 만.
 pub fn splits(mode: Mode) -> bool {
@@ -558,7 +498,7 @@ pub fn unread_sql(mode: Mode, sql: String) -> String {
 static QUIETED: AtomicU64 = AtomicU64::new(0);
 
 /// 이 글이 작업 로그 칸이면 받는 사람 가운데 **사람 계정**을 돌려준다(뺄 것). `on` 이 아니면 DB 를 읽지 않고 빈 목록.
-/// 칸은 글을 넣은 같은 tx 에서 알림보다 먼저 찍힌다([`stamp_post`]).
+/// 칸은 글을 넣는 INSERT 에 실려 알림보다 먼저 선다([`lane_at_insert`]).
 pub const QUIET_SQL: &str = "select a.id::text from account a join message m on m.id = $2::uuid \
      where a.id = any($1::uuid[]) and a.kind = 'human' and m.lane = 'work'";
 
@@ -593,60 +533,142 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn row(kind: &str, human: bool) -> CauseRow {
-        CauseRow {
-            id: "c".into(),
-            kind: kind.into(),
-            author_human: human,
-            ..CauseRow::default()
+    fn agent(kind: Kind, meta: Meta) -> Input {
+        Input {
+            kind,
+            meta,
+            author_human: false,
+            actionable: false,
+            mentions_human: false,
+            woken_by_human: false,
+            open_delegate: false,
+        }
+    }
+
+    fn human(kind: Kind, meta: Meta) -> Input {
+        Input {
+            author_human: true,
+            ..agent(kind, meta)
+        }
+    }
+
+    fn delegate(i: Input) -> Input {
+        Input {
+            open_delegate: true,
+            ..i
         }
     }
 
     #[test]
-    fn human_cause_is_human_and_is_the_origin() {
-        assert_eq!(
-            cause_of(Some(&row("user", true))),
-            (TurnCause::Human, Some("c".into()))
-        );
-        assert_eq!(cause_of(None), (TurnCause::Unknown, None));
+    fn switch_like_other_modes() {
+        assert_eq!(parse_mode(None), Mode::Off);
+        assert_eq!(parse_mode(Some("")), Mode::Off);
+        assert_eq!(parse_mode(Some("off")), Mode::Off);
+        assert_eq!(parse_mode(Some("1")), Mode::Off);
+        assert_eq!(parse_mode(Some("shadow")), Mode::Shadow);
+        assert_eq!(parse_mode(Some(" ON ")), Mode::On);
     }
 
     #[test]
-    fn delegation_cause_is_work_but_keeps_the_origin() {
-        let r = CauseRow {
-            meta_kind: Some("delegation".into()),
-            lane: Some("work".into()),
-            origin_lane: Some("human".into()),
-            origin_id: Some("h".into()),
-            ..row("user", false)
-        };
-        assert_eq!(cause_of(Some(&r)), (TurnCause::Work, Some("h".into())));
+    fn lane_letters_match_the_column_check() {
+        assert_eq!(Lane::Human.as_str(), "human");
+        assert_eq!(Lane::Work.as_str(), "work");
     }
 
     #[test]
-    fn wake_cause_inherits_the_turn_that_set_it() {
-        let r = CauseRow {
-            lane: Some("work".into()),
-            origin_lane: Some("human".into()),
-            origin_id: Some("h".into()),
-            ..row("wake", false)
-        };
-        assert_eq!(cause_of(Some(&r)), (TurnCause::Human, Some("h".into())));
-        // 칸을 모르는 옛 예약 줄은 찍지 않는다.
+    fn kind_letters() {
+        assert_eq!(Kind::parse("user"), Kind::User);
+        assert_eq!(Kind::parse("progress"), Kind::Progress);
+        assert_eq!(Kind::parse("wake"), Kind::Wake);
+        assert_eq!(Kind::parse("system"), Kind::System);
+        assert_eq!(Kind::parse("?"), Kind::User);
+    }
+
+    /// 규칙 1 — 사람 글은 담당이든 아니든 채팅.
+    #[test]
+    fn human_post_is_human() {
+        assert_eq!(decide(human(Kind::User, Meta::Plain)), Lane::Human);
         assert_eq!(
-            cause_of(Some(&row("wake", false))),
-            (TurnCause::Unknown, None)
+            decide(delegate(human(Kind::User, Meta::Plain))),
+            Lane::Human
         );
     }
 
     #[test]
-    fn agent_cause_follows_its_stamp_or_stays_unknown() {
-        let stamped = CauseRow {
-            lane: Some("human".into()),
-            ..row("user", false)
+    fn progress_and_wake_lines_are_work_whoever_wrote_them() {
+        for kind in [Kind::Progress, Kind::Wake] {
+            assert_eq!(decide(agent(kind, Meta::Plain)), Lane::Work);
+            assert_eq!(decide(human(kind, Meta::Plain)), Lane::Work);
+            let loud = Input {
+                mentions_human: true,
+                woken_by_human: true,
+                ..agent(kind, Meta::Failure)
+            };
+            assert_eq!(decide(loud), Lane::Work);
+        }
+    }
+
+    #[test]
+    fn failure_is_human_even_for_a_delegate() {
+        assert_eq!(decide(agent(Kind::User, Meta::Failure)), Lane::Human);
+        assert_eq!(
+            decide(delegate(agent(Kind::User, Meta::Failure))),
+            Lane::Human
+        );
+    }
+
+    #[test]
+    fn card_follows_its_target() {
+        for i in [
+            agent(Kind::User, Meta::Card { to_human: true }),
+            delegate(agent(Kind::User, Meta::Card { to_human: true })),
+            agent(Kind::System, Meta::Card { to_human: true }),
+        ] {
+            assert_eq!(decide(i), Lane::Human, "{i:?}");
+        }
+        let to_agent = Input {
+            mentions_human: true,
+            ..agent(Kind::User, Meta::Card { to_human: false })
         };
-        assert_eq!(cause_of(Some(&stamped)).0, TurnCause::Human);
-        assert_eq!(cause_of(Some(&row("user", false))).0, TurnCause::Unknown);
+        assert_eq!(decide(to_agent), Lane::Work);
+    }
+
+    #[test]
+    fn delegation_post_is_work_even_when_it_names_a_human() {
+        let i = Input {
+            mentions_human: true,
+            woken_by_human: true,
+            ..agent(Kind::User, Meta::Delegation)
+        };
+        assert_eq!(decide(i), Lane::Work);
+    }
+
+    #[test]
+    fn system_line_is_work_unless_actionable() {
+        assert_eq!(decide(agent(Kind::System, Meta::Plain)), Lane::Work);
+        // 사람이 남긴 시스템 줄(멤버 넣기 등)도 작업 로그다.
+        assert_eq!(decide(human(Kind::System, Meta::Plain)), Lane::Work);
+        let actionable = Input {
+            actionable: true,
+            ..agent(Kind::System, Meta::Plain)
+        };
+        assert_eq!(decide(actionable), Lane::Human);
+        // 누를 것 표지는 시스템 줄에서만 본다 — 담당의 보통 글이면 규칙 3 으로 간다.
+        let not_system = Input {
+            actionable: true,
+            ..delegate(agent(Kind::User, Meta::Plain))
+        };
+        assert_eq!(decide(not_system), Lane::Work);
+    }
+
+    /// 규칙 3 — 사람 부름·사람이 깨운 턴은 담당이어도 채팅, 담당의 그 밖 글은 로그, 담당이 아니면(창구) 채팅.
+    #[test]
+    fn agent_post_rule() {
+        assert_eq!(agent_post(false, false, false), Lane::Human);
+        assert_eq!(agent_post(false, false, true), Lane::Work);
+        assert_eq!(agent_post(true, false, true), Lane::Human);
+        assert_eq!(agent_post(false, true, true), Lane::Human);
+        assert_eq!(agent_post(true, true, false), Lane::Human);
     }
 
     #[test]
@@ -669,19 +691,110 @@ mod tests {
             meta_of(&json_meta(json!({"ask": {"to": {"kind": "agent"}}}))),
             Meta::Card { to_human: false }
         );
+        assert_eq!(meta_of(&json_meta(json!({"ask": null}))), Meta::Plain);
+    }
+
+    /// 묶음 카드·서버 권한 카드는 `ask.to` 와 상관없이 사람 카드다.
+    #[test]
+    fn bundle_and_grant_cards_go_to_the_human_lane() {
+        assert_eq!(
+            meta_of(&json_meta(
+                json!({"kind": "askBundle", "askBundle": {"items": []}})
+            )),
+            Meta::Card { to_human: true }
+        );
+        assert_eq!(
+            meta_of(&json_meta(json!({"kind": "askBundle"}))),
+            Meta::Card { to_human: true }
+        );
+        for k in HUMAN_CARD_KEYS {
+            let m = json_meta(json!({ k: {}, "ask": {"to": {"kind": "agent"}} }));
+            assert_eq!(meta_of(&m), Meta::Card { to_human: true }, "{k}");
+            assert_eq!(decide(agent(Kind::System, meta_of(&m))), Lane::Human, "{k}");
+        }
+        // 값이 null 이면 표지가 없는 것이다.
+        assert_eq!(
+            meta_of(&json_meta(json!({"permissionRequest": null}))),
+            Meta::Plain
+        );
+    }
+
+    /// 누를 것 있는 시스템 줄 목록 — 목록에 든 것만 채팅, 알림 줄은 로그.
+    #[test]
+    fn actionable_system_lines_are_one_list() {
+        for k in ACTIONABLE_SYSTEM_KEYS {
+            let m = json_meta(json!({ k: {"x": 1} }));
+            assert!(actionable(&m), "{k}");
+            let line = Input {
+                actionable: actionable(&m),
+                ..agent(Kind::System, meta_of(&m))
+            };
+            assert_eq!(decide(line), Lane::Human, "{k}");
+        }
+        for k in [
+            "merge",
+            "prWatch",
+            "uiAction",
+            "uiCheck",
+            "accountId",
+            "permissionUserDecisionX",
+        ] {
+            let m = json_meta(json!({ k: {"x": 1} }));
+            assert!(!actionable(&m), "{k}");
+            let line = Input {
+                actionable: actionable(&m),
+                ..agent(Kind::System, meta_of(&m))
+            };
+            assert_eq!(decide(line), Lane::Work, "{k}");
+        }
+        assert!(!actionable(&json_meta(json!({"skillSlug": null}))));
+    }
+
+    #[test]
+    fn cause_reading() {
+        let human = CauseRow {
+            id: "h".into(),
+            author_human: true,
+            ..CauseRow::default()
+        };
+        assert!(human.woken_by_human());
+        assert_eq!(human.origin(), Some("h"));
+        let card = CauseRow {
+            id: "c".into(),
+            answered_by_human: true,
+            origin_id: Some("h".into()),
+            ..CauseRow::default()
+        };
+        assert!(card.woken_by_human());
+        assert_eq!(card.origin(), Some("h"));
+        // 위임 글·예약 줄·보고(에이전트 글)는 사람이 깨운 것이 아니다 — 원점만 잇는다.
+        let agent_line = CauseRow {
+            id: "w".into(),
+            origin_id: Some("h".into()),
+            ..CauseRow::default()
+        };
+        assert!(!agent_line.woken_by_human());
+        assert_eq!(agent_line.origin(), Some("h"));
     }
 
     #[test]
     fn lane_origin_shape() {
-        assert_eq!(lane_origin(TurnCause::Unknown, None), None);
-        assert_eq!(
-            lane_origin(TurnCause::Human, Some("h")),
-            Some(json!({"lane": "human", "messageId": "h"}))
-        );
-        assert_eq!(
-            lane_origin(TurnCause::Work, None),
-            Some(json!({"lane": "work"}))
-        );
+        assert_eq!(lane_origin(None), None);
+        assert_eq!(lane_origin(Some("h")), Some(json!({"messageId": "h"})));
+    }
+
+    #[test]
+    fn helper_queries_read_what_they_say() {
+        assert!(MENTIONS_HUMAN_SQL.contains("kind = 'human'"));
+        assert!(is_uuid("00000000-0000-4000-8000-00000000000a"));
+        assert!(!is_uuid("------------------------------------"));
+        assert!(!is_uuid("00000000-0000-4000-8000-00000000000"));
+        assert!(OPEN_DELEGATE_SQL.contains("i.closed_at is null"));
+        assert!(OPEN_DELEGATE_SQL.contains("i.outcome is null"));
+        assert!(OPEN_DELEGATE_SQL.contains("d.thread_root_id = $2::uuid"));
+        assert!(OPEN_DELEGATE_SQL.contains("i.delegate_account_id = $1::uuid"));
+        assert!(CAUSE_SQL.contains("b.kind = 'human'"));
+        assert!(!CAUSE_SQL.contains("'lane'"));
     }
 
     #[test]
@@ -737,6 +850,10 @@ mod tests {
                 "{k}"
             );
         }
+        // 글 넣기는 칸을 INSERT 안에서 싣는다.
+        let ins = v["post_insert"].as_str().unwrap();
+        assert!(ins.contains(", lane)"), "{ins}");
+        assert!(ins.contains("$10"), "{ins}");
     }
 
     #[test]
@@ -747,28 +864,17 @@ mod tests {
     }
 
     #[test]
-    fn off_by_default() {
-        assert!(!active());
-    }
-
-    #[test]
-    fn boot_report_is_loud_only_when_the_switch_is_on() {
-        let missing = vec!["UPDATE on message.lane".to_string()];
-        assert_eq!(boot_report(Mode::On, Some(&[])), (false, None));
-        assert_eq!(boot_report(Mode::Off, Some(&[])), (false, None));
-        for mode in [Mode::Shadow, Mode::On] {
-            let (blocked, line) = boot_report(mode, Some(&missing));
-            assert!(blocked);
-            let line = line.unwrap();
-            assert!(line.contains("BLOCKED"), "{line}");
-            assert!(line.contains("message.lane"), "{line}");
-            let (blocked, line) = boot_report(mode, None);
-            assert!(blocked);
-            assert!(line.unwrap().contains("privilege check failed"));
-        }
-        let (blocked, line) = boot_report(Mode::Off, Some(&missing));
-        assert!(!blocked);
-        assert!(!line.unwrap().contains("BLOCKED"));
+    fn boot_report_is_loud_when_the_grant_is_missing() {
+        assert_eq!(boot_report(Some(&[])), (false, None));
+        let missing = vec!["INSERT on message.lane".to_string()];
+        let (blocked, line) = boot_report(Some(&missing));
+        assert!(blocked);
+        let line = line.unwrap();
+        assert!(line.contains("BLOCKED"), "{line}");
+        assert!(line.contains("message.lane"), "{line}");
+        let (blocked, line) = boot_report(None);
+        assert!(blocked);
+        assert!(line.unwrap().contains("privilege check failed"));
     }
 
     #[test]
@@ -776,251 +882,15 @@ mod tests {
         let mut out = String::new();
         render(&mut out);
         for s in [
-            "\nharkroom_chat_lane_active ",
             "\nharkroom_chat_lane_blocked ",
             "harkroom_chat_lane_stamps_total{lane=\"human\"} ",
             "harkroom_chat_lane_stamps_total{lane=\"work\"} ",
-            "harkroom_chat_lane_stamps_total{lane=\"none\"} ",
-            "\nharkroom_chat_lane_stamp_failures_total ",
+            "\nharkroom_chat_lane_fallbacks_total ",
             "\nharkroom_chat_lane_quieted_total ",
         ] {
             assert!(out.contains(s), "{s} missing in\n{out}");
         }
+        assert!(!out.contains("lane=\"none\""));
         assert!(out.contains("# TYPE harkroom_chat_lane_blocked gauge"));
-    }
-
-    fn agent(kind: Kind, meta: Meta, cause: TurnCause) -> Input {
-        Input {
-            kind,
-            meta,
-            author_human: false,
-            actionable: false,
-            turn_cause: cause,
-            addresses_human: false,
-        }
-    }
-
-    fn to_human(i: Input) -> Input {
-        Input {
-            addresses_human: true,
-            ..i
-        }
-    }
-
-    fn human(kind: Kind, meta: Meta) -> Input {
-        Input {
-            author_human: true,
-            ..agent(kind, meta, TurnCause::Unknown)
-        }
-    }
-
-    #[test]
-    fn switch_like_other_modes() {
-        assert_eq!(parse_mode(None), Mode::Off);
-        assert_eq!(parse_mode(Some("")), Mode::Off);
-        assert_eq!(parse_mode(Some("off")), Mode::Off);
-        assert_eq!(parse_mode(Some("1")), Mode::Off);
-        assert_eq!(parse_mode(Some("true")), Mode::Off);
-        assert_eq!(parse_mode(Some("shadow")), Mode::Shadow);
-        assert_eq!(parse_mode(Some(" ON ")), Mode::On);
-        assert!(!Mode::Off.stamps());
-        assert!(Mode::Shadow.stamps());
-        assert!(Mode::On.stamps());
-    }
-
-    #[test]
-    fn lane_letters_match_the_column_check() {
-        assert_eq!(Lane::Human.as_str(), "human");
-        assert_eq!(Lane::Work.as_str(), "work");
-    }
-
-    #[test]
-    fn kind_letters() {
-        assert_eq!(Kind::parse("user"), Kind::User);
-        assert_eq!(Kind::parse("progress"), Kind::Progress);
-        assert_eq!(Kind::parse("wake"), Kind::Wake);
-        assert_eq!(Kind::parse("system"), Kind::System);
-        assert_eq!(Kind::parse("?"), Kind::User);
-    }
-
-    #[test]
-    fn human_post_is_human() {
-        assert_eq!(decide(human(Kind::User, Meta::Plain)), Some(Lane::Human));
-    }
-
-    #[test]
-    fn card_follows_its_target() {
-        for cause in [TurnCause::Human, TurnCause::Work, TurnCause::Unknown] {
-            assert_eq!(
-                decide(agent(Kind::User, Meta::Card { to_human: true }, cause)),
-                Some(Lane::Human)
-            );
-            assert_eq!(
-                decide(agent(Kind::User, Meta::Card { to_human: false }, cause)),
-                Some(Lane::Work)
-            );
-        }
-        // 서버가 시스템 줄로 세운 카드도 받는 쪽을 따른다.
-        assert_eq!(
-            decide(agent(
-                Kind::System,
-                Meta::Card { to_human: true },
-                TurnCause::Unknown
-            )),
-            Some(Lane::Human)
-        );
-    }
-
-    #[test]
-    fn failure_is_human_even_in_a_delegated_turn() {
-        for cause in [TurnCause::Human, TurnCause::Work, TurnCause::Unknown] {
-            assert_eq!(
-                decide(agent(Kind::User, Meta::Failure, cause)),
-                Some(Lane::Human)
-            );
-        }
-    }
-
-    #[test]
-    fn delegation_post_is_work() {
-        for cause in [TurnCause::Human, TurnCause::Work, TurnCause::Unknown] {
-            assert_eq!(
-                decide(agent(Kind::User, Meta::Delegation, cause)),
-                Some(Lane::Work)
-            );
-        }
-    }
-
-    #[test]
-    fn agent_post_follows_the_turn_cause() {
-        assert_eq!(
-            decide(agent(Kind::User, Meta::Plain, TurnCause::Human)),
-            Some(Lane::Human)
-        );
-        assert_eq!(
-            decide(agent(Kind::User, Meta::Plain, TurnCause::Work)),
-            Some(Lane::Work)
-        );
-    }
-
-    /// CL-4b — 사람에게 하는 말은 깨운 글(위임 결과·예약)의 칸과 상관없이 `human`, 같은 턴의 다른 글은 물려받은 `work`.
-    #[test]
-    fn post_addressing_a_human_is_human_whatever_woke_the_turn() {
-        for cause in [TurnCause::Human, TurnCause::Work, TurnCause::Unknown] {
-            assert_eq!(
-                decide(to_human(agent(Kind::User, Meta::Plain, cause))),
-                Some(Lane::Human)
-            );
-        }
-        // 같은 턴의 @ 없는 글은 그대로 원인의 칸이다.
-        assert_eq!(
-            decide(agent(Kind::User, Meta::Plain, TurnCause::Work)),
-            Some(Lane::Work)
-        );
-        // 진행·대기 줄과 에이전트에게 가는 카드·위임 글은 사람을 불러도 작업 로그다.
-        for i in [
-            agent(Kind::Progress, Meta::Plain, TurnCause::Work),
-            agent(Kind::Wake, Meta::Plain, TurnCause::Work),
-            agent(Kind::User, Meta::Card { to_human: false }, TurnCause::Work),
-            agent(Kind::User, Meta::Delegation, TurnCause::Human),
-            agent(Kind::System, Meta::Plain, TurnCause::Work),
-        ] {
-            assert_eq!(decide(to_human(i)), Some(Lane::Work), "{i:?}");
-        }
-    }
-
-    #[test]
-    fn end_report_reading() {
-        assert!(is_end_report(&json_meta(json!({"kind": "report"}))));
-        assert!(is_end_report(&json_meta(json!({"objective": "done"}))));
-        assert!(!is_end_report(&json_meta(json!({"objective": "waiting"}))));
-        assert!(!is_end_report(&json_meta(json!({"kind": "failure"}))));
-        assert!(!is_end_report(&json_meta(json!({}))));
-    }
-
-    /// 관리자의 끝 보고만 사람 칸 — 담당의 보고(열린 위임을 받은 쪽)·사람 원점이 없는 사슬은 아니다.
-    #[test]
-    fn end_report_is_human_only_for_the_top_of_a_human_chain() {
-        assert!(end_report_is_human(true, true, false));
-        assert!(!end_report_is_human(true, true, true));
-        assert!(!end_report_is_human(true, false, false));
-        assert!(!end_report_is_human(false, true, false));
-    }
-
-    #[test]
-    fn helper_queries_read_what_they_say() {
-        assert!(MENTIONS_HUMAN_SQL.contains("kind = 'human'"));
-        assert!(is_uuid("00000000-0000-4000-8000-00000000000a"));
-        assert!(!is_uuid("------------------------------------"));
-        assert!(!is_uuid("00000000-0000-4000-8000-00000000000"));
-        assert!(OPEN_DELEGATE_SQL.contains("i.outcome is null"));
-        assert!(OPEN_DELEGATE_SQL.contains("d.thread_root_id = $2::uuid"));
-        assert!(OPEN_DELEGATE_SQL.contains("i.delegate_account_id = $1::uuid"));
-    }
-
-    #[test]
-    fn unknown_cause_is_not_stamped() {
-        assert_eq!(
-            decide(agent(Kind::User, Meta::Plain, TurnCause::Unknown)),
-            None
-        );
-    }
-
-    #[test]
-    fn progress_and_wake_lines_are_work() {
-        for kind in [Kind::Progress, Kind::Wake] {
-            for cause in [TurnCause::Human, TurnCause::Work, TurnCause::Unknown] {
-                assert_eq!(decide(agent(kind, Meta::Plain, cause)), Some(Lane::Work));
-            }
-            // 진행·대기 줄은 종류 표지나 작성자가 무엇이든 작업 로그다.
-            assert_eq!(decide(human(kind, Meta::Plain)), Some(Lane::Work));
-            assert_eq!(
-                decide(agent(kind, Meta::Failure, TurnCause::Human)),
-                Some(Lane::Work)
-            );
-        }
-    }
-
-    #[test]
-    fn system_line_is_work_unless_actionable() {
-        let line = agent(Kind::System, Meta::Plain, TurnCause::Human);
-        assert_eq!(decide(line), Some(Lane::Work));
-        // 사람이 남긴 시스템 줄(멤버 넣기 등)도 작업 로그다.
-        assert_eq!(decide(human(Kind::System, Meta::Plain)), Some(Lane::Work));
-        let actionable = Input {
-            actionable: true,
-            ..line
-        };
-        assert_eq!(decide(actionable), Some(Lane::Human));
-        // 누를 것 표지는 시스템 줄에서만 본다.
-        let not_system = Input {
-            actionable: true,
-            ..agent(Kind::User, Meta::Plain, TurnCause::Work)
-        };
-        assert_eq!(decide(not_system), Some(Lane::Work));
-    }
-
-    #[test]
-    fn cause_from_stamped_lane() {
-        assert_eq!(TurnCause::from_lane(Some("human")), TurnCause::Human);
-        assert_eq!(TurnCause::from_lane(Some("work")), TurnCause::Work);
-        assert_eq!(TurnCause::from_lane(None), TurnCause::Unknown);
-        assert_eq!(TurnCause::from_lane(Some("x")), TurnCause::Unknown);
-    }
-
-    #[test]
-    fn off_never_stamps_and_shadow_equals_on() {
-        let cases = [
-            human(Kind::User, Meta::Plain),
-            agent(Kind::User, Meta::Failure, TurnCause::Work),
-            agent(Kind::User, Meta::Plain, TurnCause::Work),
-            agent(Kind::Progress, Meta::Plain, TurnCause::Human),
-            agent(Kind::User, Meta::Plain, TurnCause::Unknown),
-        ];
-        for c in cases {
-            assert_eq!(stamp(Mode::Off, c), None);
-            assert_eq!(stamp(Mode::Shadow, c), decide(c));
-            assert_eq!(stamp(Mode::On, c), decide(c));
-        }
     }
 }

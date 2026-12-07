@@ -425,7 +425,7 @@ async fn thread_kind_filter_matches_unfiltered() {
 }
 
 /// CL-4(마이그레이션 239) — `thread_stat_of_human` 의 답글 수는 작업 로그 칸(`lane = 'work'`) 글을 빼고, 칸 없는 글은 센다.
-/// 칸은 넣은 뒤 UPDATE 로 찍히므로(서버 `stamp_post`) 그 순서대로 지나고, 지우기 뒤 다시 세기도 같은 규칙인지 본다.
+/// 칸이 넣은 뒤 UPDATE 로 바뀌는 길(옛 글 이관)을 그 순서대로 지나고, 지우기 뒤 다시 세기도 같은 규칙인지 본다.
 #[tokio::test]
 async fn human_reply_count_skips_work_lane() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
