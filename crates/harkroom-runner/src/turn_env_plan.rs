@@ -45,10 +45,13 @@ pub struct LanePreflight<'a> {
     pub home: &'a Path,
     /// pi lane 턴의 스레드 홈(`ensure_pi_lane_thread`). pi 가 아니거나 lane 이 아니면 None.
     pub turn_pi_home: Option<&'a Path>,
+    /// 이 기기에 lane 턴 격리 도구(linux bwrap)가 없다 — 부르는 쪽이 [`crate::lane_sandbox::lane_sandbox_missing`] 으로 잰다.
+    pub sandbox_missing: bool,
 }
 
 /// 정본 순서: ① `bad_model`(opencode·kilo·codex·pi lane 모델이 비었거나 문법 밖) ② `workspace_protected`(작업 폴더와 그 위 ~ 까지에
-/// 우리 것이 아닌 보호 이름) ③ `harness_login_present`(pi lane 홈에 로그인 — `models.json` 의 키를 이긴다). 셋 다 키를 받기 전이다.
+/// 우리 것이 아닌 보호 이름) ③ `harness_login_present`(pi lane 홈에 로그인 — `models.json` 의 키를 이긴다)
+/// ④ `sandbox_missing`(linux 에서 claude lane 턴의 격리 도구 bwrap 이 없다 — 띄우면 claude 가 시작을 거부한다, B1). 넷 다 키를 받기 전이다.
 pub fn lane_preflight(p: &LanePreflight<'_>) -> Result<(), ProviderLaneError> {
     if !p.provider_lane {
         return Ok(());
@@ -74,6 +77,16 @@ pub fn lane_preflight(p: &LanePreflight<'_>) -> Result<(), ProviderLaneError> {
     }
     if uses_pi_home(p.harness) && p.turn_pi_home.is_some_and(pi_lane_login_present) {
         return Err(ProviderLaneError::new("harness_login_present"));
+    }
+    if p.sandbox_missing {
+        eprintln!(
+            "[mentionTurn] {}: API 키 연결 턴 — 이 기기에 bubblewrap(bwrap)이 없어 하위 프로세스를 격리할 수 없다. 띄우지 않는다 \
+             (sudo apt-get install -y bubblewrap)",
+            p.key
+        );
+        return Err(ProviderLaneError::new(
+            crate::lane_sandbox::SANDBOX_MISSING_CODE,
+        ));
     }
     Ok(())
 }

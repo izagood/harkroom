@@ -393,6 +393,7 @@ fn one_turn_secrets_masks_failure_after_turn_text_and_records() {
             exit_code: 1,
             timed_out: false,
             tail: "",
+            injected: true,
         },
         end: &end,
         canceled_by: None,

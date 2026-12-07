@@ -19,6 +19,8 @@ const RETRY_REASON_MAX_CHARS: usize = 160;
 
 /// 서버가 API 키 하루 상한으로 그 턴의 키를 내주지 않았다(`key_budget`) — 설정 문제가 아니라 기다리면 풀린다.
 pub const KEY_CAP_CODE: &str = "key_cap";
+/// 이 기기에 lane 턴 격리 도구(linux bubblewrap)가 없어 띄우지 않았다(B1) — 키 설정이 아니라 기기에 설치할 것.
+pub use crate::lane_sandbox::SANDBOX_MISSING_CODE;
 
 pub fn provider_lane_recallable(code: &str) -> bool {
     PROVIDER_LANE_RECALLABLE_CODES.contains(&code)
@@ -42,6 +44,11 @@ pub fn provider_lane_notice(code: &str) -> String {
     if code == KEY_CAP_CODE {
         return "(이 API 키의 하루 사용 상한에 닿아 이 턴을 띄우지 않았습니다 — 설정은 고칠 것이 없습니다. \
                 상한은 한국 시각 자정에 풀립니다.)"
+            .into();
+    }
+    if code == SANDBOX_MISSING_CODE {
+        return "(이 기기에 bubblewrap(bwrap)이 없어 API 키 턴을 격리할 수 없어 띄우지 않았습니다 — 키 설정은 고칠 것이 없습니다. \
+                이 기기에서 sudo apt-get install -y bubblewrap 을 실행한 뒤 다시 불러 주세요. 까닭: sandbox_missing)"
             .into();
     }
     if provider_lane_recallable(code) {

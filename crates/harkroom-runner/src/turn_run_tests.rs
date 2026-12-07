@@ -191,6 +191,7 @@ fn input<'a>(
                 exit_code: code,
                 timed_out: false,
                 tail: String::new(),
+                injected: true,
             })
         }),
         after_run: None,
@@ -341,6 +342,7 @@ fn activity_report_carries_turn_tokens_from_the_record() {
             exit_code: 0,
             timed_out: false,
             tail: String::new(),
+            injected: true,
         })
     });
     let r = run_attempt(
@@ -495,6 +497,7 @@ fn turn_end_line_matches_ts_shape() {
         exit_code: 0,
         timed_out: false,
         tail: String::new(),
+        injected: true,
     });
     assert_eq!(
         super::turn_end_line("c/a", 28_000, &ok, false).as_deref(),
@@ -504,6 +507,7 @@ fn turn_end_line_matches_ts_shape() {
         exit_code: 143,
         timed_out: true,
         tail: "x".into(),
+        injected: true,
     });
     assert_eq!(
         super::turn_end_line("c/a", 5, &slow, false).as_deref(),
@@ -519,6 +523,7 @@ fn turn_end_line_matches_ts_shape() {
             exit_code: code,
             timed_out: false,
             tail: String::new(),
+            injected: true,
         })
     };
     // 끝난 차례를 러너가 거둔 143 만 정상 회수다.

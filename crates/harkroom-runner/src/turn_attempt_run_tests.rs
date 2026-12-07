@@ -205,6 +205,7 @@ impl AttemptParts for Parts {
             exit_code: code,
             timed_out: false,
             tail: String::new(),
+            injected: true,
         })
     }
 
@@ -334,6 +335,7 @@ fn parts(w: &World, log: &Log, secrets: bool, exits: Vec<i32>) -> Parts {
             workspace_dir: w.ws.clone(),
             home: w.home.clone(),
             turn_pi_home: None,
+            sandbox_missing: false,
         }),
         readonly_query: false,
         queried_bridge: Vec::new(),
@@ -1212,4 +1214,34 @@ fn list_with_turn_keys_ends_even_on_panic() {
     }));
     assert!(r.is_err());
     assert!(ended.get());
+}
+
+/// B1 — linux 에서 격리 도구(bwrap)가 없으면 키를 받지 않고, 계획·띄우기 없이 `sandbox_missing` 으로 접는다.
+#[test]
+fn lane_without_bwrap_refuses_before_keys() {
+    let w = world("lanebwrap");
+    let log: Log = Log::default();
+    let link = link_of(Arc::clone(&log));
+    let client = HarkroomRestClient::new(&link);
+    let notice = Notice {
+        log: Arc::clone(&log),
+        lease: w.lease.clone(),
+    };
+    let lane = FakeLane(Arc::clone(&log));
+    let mut p = parts(&w, &log, false, vec![0]);
+    p.lane_pre.as_mut().unwrap().sandbox_missing = true;
+    let mut a = attempt(&w, &client, &notice, true, p).with_lane(&lane);
+    let mut d = false;
+    assert!(a.run(&target(), None, true, &mut d).is_err());
+    assert_eq!(
+        *log.lock().unwrap(),
+        [
+            "bind".to_string(),
+            "prepare t-1 -".into(),
+            "outcome".into(),
+            "setup_failed sandbox_missing".into(),
+            "unbind".into(),
+        ]
+    );
+    assert!(a.parts.borrow().lane_envs.is_empty());
 }

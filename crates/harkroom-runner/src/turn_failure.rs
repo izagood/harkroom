@@ -22,13 +22,15 @@ use crate::adapter::AgentHarness;
 use crate::mention_turn_parts::{StallScreen, StallSignal, stall_screen_of};
 use crate::thread_model::{TurnModel, uses_thread_model};
 use crate::turn_end::{EndState, MASKED_API_ERROR};
-use crate::turn_notice::{TurnFailure, quoted_line, stall_screen_line};
+use crate::turn_notice::{TurnFailure, early_exit_lines, quoted_line, stall_screen_line};
 
 /// 하네스가 끝난 모양(정본 `result`). `tail` 은 턴 열쇠를 이미 지운 꼬리(정본 3067행 `scrubText`).
 pub struct ExitFacts<'a> {
     pub exit_code: i32,
     pub timed_out: bool,
     pub tail: &'a str,
+    /// 프롬프트를 넣었다([`crate::pty_turn::TurnResult::injected`]). 넣기 전에 끝난 턴만 꼬리 끝 몇 줄을 실패 글에 싣는다.
+    pub injected: bool,
 }
 
 /// 실패 갈래가 보는 턴 사실(정본 `end` 중 이 갈래 몫과 `deps` 의 한도).
@@ -111,10 +113,16 @@ pub fn pick_failure(f: &FailFacts<'_>, pat: &str, secrets: &[String]) -> TurnFai
             ms: f.turn_timeout_ms,
         };
     }
+    // B2 — 프롬프트를 넣기 **전에** 스스로 끝난 하네스(시작 거부)만 출력 끝 몇 줄을 싣는다. 그 꼬리에는 주입한 사람 글의
+    // 에코가 있을 수 없다(설계 §3-4 의 걱정이 없다). 넣은 뒤·시간 초과·정상 종료는 지금처럼 싣지 않는다.
+    let early = (!f.exit.injected && !f.exit.timed_out && f.exit.exit_code != 0)
+        .then(|| early_exit_lines(f.exit.tail, pat, secrets))
+        .flatten();
     TurnFailure::Exited {
         code: f.exit.exit_code,
         timed_out: f.exit.timed_out,
         tail: f.exit.tail.to_owned(),
+        early,
     }
 }
 

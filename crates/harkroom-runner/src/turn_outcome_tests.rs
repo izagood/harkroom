@@ -34,6 +34,7 @@ fn ran(code: i32, tail: &str) -> Attempted<Result<TurnResult, PtyTurnError>> {
         exit_code: code,
         timed_out: false,
         tail: tail.into(),
+        injected: true,
     }))
 }
 
