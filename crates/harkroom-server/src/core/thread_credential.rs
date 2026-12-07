@@ -767,7 +767,9 @@ mod tests {
         assert!(tier_pick_allowed(true, Some("me"), "me"));
         assert!(!tier_pick_allowed(true, Some("other"), "me"));
         assert!(!tier_pick_allowed(true, None, "me"));
-        assert!(TIER_OWNER_SQL.contains("min(y.tier)") && TIER_OWNER_SQL.contains("g.owner_account_id"));
+        assert!(
+            TIER_OWNER_SQL.contains("min(y.tier)") && TIER_OWNER_SQL.contains("g.owner_account_id")
+        );
     }
 
     #[test]
