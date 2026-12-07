@@ -70,6 +70,10 @@ fn run_case(input: &Value) -> TurnPrompt {
             .get("quietWindow")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        lane_slots: input
+            .get("laneSlots")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     };
     build_turn_prompt(&i)
 }
@@ -360,4 +364,120 @@ fn tc1_on_keeps_mention_even_if_noise_kind() {
     msgs.push(anchor);
     let p = run_case(&tc1_input(msgs, true)).prompt;
     assert!(p.contains("부른 줄"));
+}
+
+fn tc3b_input(messages: Vec<Value>, on: bool) -> Value {
+    let mut i = tc1_input(messages, false);
+    i["handles"] =
+        serde_json::json!({ "me": "me", "a-other": "other", "h1": "jay", "d1": "worker" });
+    i["laneSlots"] = Value::from(on);
+    i
+}
+
+fn shown_in(p: &str, seq: i64) -> bool {
+    p.lines().any(|l| l.ends_with(&format!(": 글 {seq}")))
+}
+
+/// 사람 칸 글 2개가 앞쪽에 있고 뒤로 work 칸 글 60개가 쌓인 스레드.
+fn tc3b_thread() -> Vec<Value> {
+    let mut msgs = Vec::new();
+    for i in 1..=62 {
+        let mut m = tc1_msg(i, "user", None);
+        if i == 3 || i == 5 {
+            m["authorId"] = Value::from("h1");
+            m["lane"] = Value::from("human");
+        } else {
+            m["lane"] = Value::from("work");
+        }
+        msgs.push(m);
+    }
+    msgs.push(tc1_msg(99, "user", None));
+    msgs
+}
+
+#[test]
+fn tc3b_off_keeps_contiguous_window() {
+    let p = run_case(&tc3b_input(tc3b_thread(), false)).prompt;
+    assert!(!shown_in(&p, 3) && !shown_in(&p, 5), "{p}");
+    assert!(!p.contains("사이에 빠진 글"));
+}
+
+#[test]
+fn tc3b_on_keeps_human_lane_posts_from_far_back() {
+    let p = run_case(&tc3b_input(tc3b_thread(), true)).prompt;
+    assert!(shown_in(&p, 3) && shown_in(&p, 5), "{p}");
+    assert!(
+        p.contains("그중 2개는 더 앞 글이라 사이에 빠진 글이 있다"),
+        "{p}"
+    );
+    // 창의 크기는 그대로다(30개) — 자리를 준 만큼 최신 연속 구간이 줄어든다.
+    let shown = (1..=62).filter(|i| shown_in(&p, *i)).count();
+    assert_eq!(shown + 1, crate::prompt::DELTA_MAX_MESSAGES, "{p}");
+    // 생략 수와 실린 수의 합은 그대로다.
+    let omitted_line = p.lines().find(|l| l.starts_with("(앞선 글 ")).unwrap();
+    let omitted: usize = omitted_line
+        .trim_start_matches("(앞선 글 ")
+        .split('개')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(shown + omitted, 62);
+    // seq 순서는 그대로다.
+    let at = |s: i64| p.find(&format!(": 글 {s}\n")).unwrap();
+    assert!(at(3) < at(5) && at(5) < at(62));
+}
+
+#[test]
+fn tc3b_human_slots_are_capped() {
+    let mut msgs = Vec::new();
+    for i in 1..=80 {
+        let mut m = tc1_msg(i, "user", None);
+        if i <= 20 {
+            m["authorId"] = Value::from("h1");
+            m["lane"] = Value::from("human");
+        }
+        msgs.push(m);
+    }
+    msgs.push(tc1_msg(99, "user", None));
+    let p = run_case(&tc3b_input(msgs, true)).prompt;
+    let human = (1..=20).filter(|i| shown_in(&p, *i)).collect::<Vec<_>>();
+    assert_eq!(
+        human,
+        (13..=20).collect::<Vec<_>>(),
+        "최신 사람 칸 8개만: {p}"
+    );
+}
+
+#[test]
+fn tc3b_keeps_my_delegation_and_its_report() {
+    let mut msgs = Vec::new();
+    for i in 1..=60 {
+        msgs.push(tc1_msg(i, "user", None));
+    }
+    // 2: 내가 worker 에게 위임 · 4: worker 의 보고 · 6: 남의 보고(내 일 아님) · 8: 머지 결과 줄
+    msgs[1]["authorId"] = Value::from("me");
+    msgs[1]["meta"] =
+        serde_json::json!({ "kind": "delegation", "delegation": { "to": ["worker"] } });
+    msgs[3]["authorId"] = Value::from("d1");
+    msgs[3]["meta"] = serde_json::json!({ "kind": "report" });
+    msgs[5]["meta"] = serde_json::json!({ "kind": "report" });
+    msgs[7]["kind"] = Value::from("system");
+    msgs[7]["meta"] = serde_json::json!({ "i18n": { "key": "system.merge.merged", "args": {} } });
+    msgs.push(tc1_msg(99, "user", None));
+    let p = run_case(&tc3b_input(msgs, true)).prompt;
+    assert!(p.contains("글 2\n") && shown_in(&p, 4), "{p}");
+    assert!(!shown_in(&p, 6), "남의 보고는 자리를 받지 않는다: {p}");
+    assert!(p.contains("글 8\n"), "{p}");
+}
+
+#[test]
+fn tc3b_slots_respect_gap() {
+    let mut i = tc3b_input(tc3b_thread(), true);
+    i["gapAfterSeq"] = Value::from(10);
+    let p = run_case(&i).prompt;
+    assert!(
+        !shown_in(&p, 3) && !shown_in(&p, 5),
+        "틈 앞 글은 자리를 받지 않는다: {p}"
+    );
 }
