@@ -59,7 +59,9 @@ fn hw_fold(text: &str) -> String {
     {
         cut.truncate(i);
     }
-    format!("{head}\n{cut}…(접음 — 원문 {n}자는 머리줄 링크)")
+    // 표시 길이는 이스케이프를 푼 글자 수(`&lt;`→`<`, `&amp;`→`&`) — 공백은 이미 한 칸으로 접었으니 「약」을 붙인다.
+    let raw = hw_utf16(&flat.replace("&lt;", "<").replace("&amp;", "&"));
+    format!("{head}\n{cut}…(접음 — 원문 약 {raw}자는 머리줄 링크)")
 }
 
 fn hw_str<'v>(v: &'v Value, key: &str) -> Option<&'v str> {

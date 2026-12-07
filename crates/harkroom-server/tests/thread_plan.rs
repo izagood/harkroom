@@ -1162,6 +1162,17 @@ async fn turn_context_reads_only_own_note_and_refuses_unreadable_thread() {
             .await
             .unwrap();
     }
+    // TC10 메모 낡음 — 메모 뒤 내 글·진행 줄은 세지 않는다(남의 kind user 글 둘만).
+    for (who, kind) in [(&fx.manager, "user"), (&other, "progress")] {
+        sqlx::query("insert into message(channel_id, author_id, body, kind, thread_root_id) values ($1::uuid, $2::uuid, 'NOT-COUNTED', $3, $4::uuid)")
+            .bind(&fx.ch)
+            .bind(who)
+            .bind(kind)
+            .bind(&root)
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
     let me = agent_account(&fx.manager, "tp_m_tctx");
     let out = answer(&admin, &admin, &me, &json!({ "threadRootId": root }))
         .await
@@ -1169,6 +1180,8 @@ async fn turn_context_reads_only_own_note_and_refuses_unreadable_thread() {
     let outer: Value = serde_json::from_str(&out).unwrap();
     let inner: Value = serde_json::from_str(outer["content"][0]["text"].as_str().unwrap()).unwrap();
     let doc = inner["doc"].as_str().unwrap();
+    assert!(doc.contains("다른 이의 새 글 2개가 올라왔다"), "{doc}");
+    assert!(!doc.contains("계획판이 바뀌었다"), "{doc}");
     assert!(doc.contains("MINE-NOTE"), "{doc}");
     assert!(!doc.contains("OTHER-AGENT-NOTE"), "{doc}");
     assert!(doc.contains("HUMAN-SAYS"), "{doc}");

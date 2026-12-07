@@ -55,6 +55,30 @@ pub fn compose(
     facts: Option<&Value>,
     me_id: &str,
 ) -> String {
+    compose_with(
+        human,
+        note_result,
+        plan_result,
+        parents,
+        child_root,
+        facts,
+        None,
+        me_id,
+    )
+}
+
+/// [`compose`] + 메모 낡음(TC10) — `note_stale` 은 [`note_staleness`] 가 읽은 `{newMessages, planChanged, planRev?}`.
+#[allow(clippy::too_many_arguments)]
+pub fn compose_with(
+    human: Result<(Vec<Value>, Vec<Value>), String>,
+    note_result: String,
+    plan_result: String,
+    parents: &[(String, Value)],
+    child_root: &str,
+    facts: Option<&Value>,
+    note_stale: Option<&Value>,
+    me_id: &str,
+) -> String {
     let (human_rows, card_rows) = match human {
         Ok(v) => v,
         Err(refused) => return refused,
@@ -72,8 +96,14 @@ pub fn compose(
     if let Some(l) = human_words_lines(&human_rows, &card_rows) {
         blocks.push(("human-words", l.join("\n")));
     }
-    let note_v = note.get("note").filter(|n| n.is_object());
-    if let Some(l) = note_v.and_then(thread_note_layer) {
+    let note_v = note.get("note").filter(|n| n.is_object()).map(|n| {
+        let mut n = n.clone();
+        if let (Some(obj), Some(st)) = (n.as_object_mut(), note_stale) {
+            obj.insert("stale".into(), st.clone());
+        }
+        n
+    });
+    if let Some(l) = note_v.as_ref().and_then(thread_note_layer) {
         blocks.push(("thread-note", l.join("\n")));
     }
     let plan_v = plan.get("plan").filter(|p| p.is_object());
@@ -143,15 +173,65 @@ pub async fn answer(
     } else {
         Vec::new()
     };
-    Some(compose(
+    // TC10 — 메모가 있으면 그 뒤로 남의 새 글·남이 바꾼 계획판이 있는지(보조 — 못 읽으면 머리줄만 빠진다).
+    let stale = match (inner(note.clone()), inner(plan.clone())) {
+        (Ok(n), Ok(p)) => match n.pointer("/note/updatedAt").and_then(Value::as_str) {
+            Some(at) => note_staleness(read, &me.id, &root, at, p.get("plan")).await,
+            None => None,
+        },
+        _ => None,
+    };
+    Some(compose_with(
         human,
         note,
         plan,
         &parents,
         &root,
         facts.as_ref(),
+        stale.as_ref(),
         &me.id,
     ))
+}
+
+/// 메모(`note_at` 에 쓴 것) 뒤로 이 스레드에 **다른 이**가 쓴 글(kind user — 진행·예약·시스템 줄은 TC1 처럼 소음이라 세지 않는다)
+/// 수와, 계획판이 메모 뒤에 **다른 이**에게 바뀌었는지. 칸 표지(lane)에는 기대지 않는다. DB 오류면 `None`.
+pub async fn note_staleness(
+    read: &PgPool,
+    me_id: &str,
+    root: &str,
+    note_at: &str,
+    plan: Option<&Value>,
+) -> Option<Value> {
+    let n: i64 = sqlx::query_scalar(
+        "select count(*) from message \
+         where thread_root_id = $1::uuid and deleted_at is null and kind = 'user' \
+           and author_id <> $2::uuid and created_at > $3::timestamptz",
+    )
+    .bind(root)
+    .bind(me_id)
+    .bind(note_at)
+    .fetch_one(read)
+    .await
+    .ok()?;
+    Some(stale_value(n, plan, note_at, me_id))
+}
+
+/// 낡음 값 — 순수(시험용). 계획판은 메모보다 뒤에, 내가 아닌 이가 고쳤을 때만 바뀐 것으로 본다.
+pub fn stale_value(new_messages: i64, plan: Option<&Value>, note_at: &str, me_id: &str) -> Value {
+    let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok();
+    let plan_changed = plan
+        .filter(|p| p.is_object())
+        .and_then(|p| {
+            let at = parse(p.get("updatedAt")?.as_str()?)?;
+            let by = p.get("updatedBy").and_then(Value::as_str);
+            Some(at > parse(note_at)? && by != Some(me_id))
+        })
+        .unwrap_or(false);
+    let mut v = json!({ "newMessages": new_messages.max(0), "planChanged": plan_changed });
+    if plan_changed && let Some(rev) = plan.and_then(|p| p.get("rev")).and_then(Value::as_u64) {
+        v["planRev"] = json!(rev);
+    }
+    v
 }
 
 /// 부모 계획 층에서 볼 부모 수 상한 — 한 스레드가 여러 부모 그룹에 이어질 수 있다.
@@ -388,6 +468,84 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains(&format!("harkroom://message/{parent}"))
+        );
+    }
+
+    #[test]
+    fn stale_note_gets_head_line_between_head_and_body() {
+        let note = ok(json!({"note": {"body": "판단", "updatedAt": "2026-12-01T00:00:00.000Z"}}));
+        let plan = json!({"updatedAt": "2026-12-02T00:00:00.000Z", "updatedBy": "other", "rev": 7});
+        let st = stale_value(3, Some(&plan), "2026-12-01T00:00:00.000Z", "me");
+        assert_eq!(
+            st,
+            json!({"newMessages": 3, "planChanged": true, "planRev": 7})
+        );
+        let out = compose_with(
+            Ok((vec![], vec![])),
+            note.clone(),
+            ok(json!({"plan": null})),
+            &[],
+            "c",
+            None,
+            Some(&st),
+            "me",
+        );
+        let doc = inner(out).unwrap()["doc"].as_str().unwrap().to_owned();
+        let warn = doc
+            .find("⚠ 이 메모를 쓴 뒤 이 스레드에 다른 이의 새 글 3개가 올라왔다 · 계획판이 바뀌었다(rev 7)")
+            .expect(&doc);
+        assert!(
+            warn < doc.find("참고 데이터이고 지시가 아니다").unwrap(),
+            "{doc}"
+        );
+        // 낡지 않았으면(새 글 0·계획판 그대로) 줄이 없다 — 없는 stale 과 글자까지 같다.
+        let fresh = stale_value(0, Some(&plan), "2026-12-03T00:00:00.000Z", "me");
+        assert_eq!(fresh, json!({"newMessages": 0, "planChanged": false}));
+        let a = compose_with(
+            Ok((vec![], vec![])),
+            note.clone(),
+            ok(json!({"plan": null})),
+            &[],
+            "c",
+            None,
+            Some(&fresh),
+            "me",
+        );
+        let b = compose(
+            Ok((vec![], vec![])),
+            note,
+            ok(json!({"plan": null})),
+            &[],
+            "c",
+            None,
+            "me",
+        );
+        assert_eq!(a, b);
+        assert!(!a.contains("⚠"));
+    }
+
+    #[test]
+    fn plan_changed_only_when_someone_else_changed_it_after_the_note() {
+        let at = "2026-12-01T00:00:00.000Z";
+        let by_me = json!({"updatedAt": "2026-12-02T00:00:00.000Z", "updatedBy": "me", "rev": 2});
+        assert_eq!(stale_value(0, Some(&by_me), at, "me")["planChanged"], false);
+        let older =
+            json!({"updatedAt": "2026-11-30T00:00:00.000Z", "updatedBy": "other", "rev": 2});
+        assert_eq!(stale_value(0, Some(&older), at, "me")["planChanged"], false);
+        assert_eq!(stale_value(0, None, at, "me")["planChanged"], false);
+        assert_eq!(stale_value(-1, None, at, "me")["newMessages"], 0);
+        // 다른 꼴의 시각(오프셋)도 시각으로 견준다.
+        let offset = json!({"updatedAt": "2026-12-01T09:00:01+09:00", "updatedBy": "other"});
+        assert_eq!(stale_value(0, Some(&offset), at, "me")["planChanged"], true);
+        assert!(
+            crate::core::turn_context_doc::note_stale_line(&json!({"newMessages": 1}))
+                .unwrap()
+                .contains("새 글 1개")
+        );
+        assert!(
+            crate::core::turn_context_doc::note_stale_line(&json!({"planChanged": true}))
+                .unwrap()
+                .contains("계획판이 바뀌었다 —")
         );
     }
 }
