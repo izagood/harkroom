@@ -22,6 +22,11 @@
 //!   `credential_presence.seen_at` 은 hello·`account.pools` 보고가 **값이 바뀔 때만** 고친다(심장박동이 아니다) — 그래서 낡은 줄은
 //!   `seen_at` 이 아니라 기기의 `last_seen_at`(붙어 있는 동안 30초마다 씀)으로 거른다. `seen_at` 으로 거르면 오래 붙은 기기가 다 못 씀이 된다.
 //! - 키 줄은 점수 앞에서 비밀 부여(`secret_grant`, 안 멈춤, 기기·채널 맞음)로 거른다.
+//!   `anywhere` 도 같은 채널 조건을 쓰고, 기기를 적은 부여는 그 기기가 살아 있을 때만 센다(security C4) — 다른 채널 부여만
+//!   있는 키가 `T*` 가 돼 이 채널에서 늘 기다리는 일을 막는다.
+//! - 기기 로그인 줄(`local` + `operator_id`)은 그 기기에 묶여 있다(security C3): `here` = 줄의 기기 = 이 턴의 기기 ∧ 그 기기
+//!   살아 있음 ∧ 기기 주인 = 자격 주인. 있음 줄은 **없어도 된다** — 줄 자체가 그 기기의 로그인이라 있음 줄이 겹치는 정보이고,
+//!   238 뒤에 만든 로그인 줄에는 있음 줄이 서지 않는다(`PRESENCE_UPSERT_SQL` 은 풀만). 있음 줄이 있으면 `usable` 만 따른다.
 use super::agent_exec_credential::{Chosen, Row, Source, judge};
 use super::cred_failover::{Limit, Over, pin_follows_list};
 
@@ -120,14 +125,18 @@ impl Tier {
     }
 }
 
-/// 판정만(기기 무관) — 풀·기기 로그인 줄은 이 기기 것으로 놓고 본다(어느 기기인지는 `here`·`anywhere` 가 따로 본다).
+/// 판정만 — 풀 줄은 이 기기 것으로 놓고 본다(어느 기기에 있는지는 `here`·`anywhere` 가 따로 본다).
+/// 기기 로그인 줄(`local` + `operator_id`)은 **그 기기에 묶인 줄**이라 덮지 않는다 — 다른 기기의 턴이면 `judge` 가
+/// `WrongOperator` 로 떨군다(security C3). 기기 생존은 SQL 의 `live` 가 이미 봤다.
 fn fits(r: &TierRow, operator_id: &str, lease_channel: Option<&str>) -> Option<Chosen> {
     let mut row = r.row.clone();
-    if matches!(row.kind.as_deref(), Some("pool"))
-        || (row.kind.as_deref() == Some("local") && row.operator_id.is_some())
-    {
-        row.operator_id = Some(operator_id.to_owned());
-        row.operator_live = true;
+    match row.kind.as_deref() {
+        Some("pool") => {
+            row.operator_id = Some(operator_id.to_owned());
+            row.operator_live = true;
+        }
+        Some("local") if row.operator_id.is_some() => row.operator_live = true,
+        _ => {}
     }
     match judge(&row, operator_id, lease_channel) {
         Ok(Chosen::Local { id: None }) => None,
@@ -264,16 +273,29 @@ pub const TIER_SQL: &str = "with a as ( \
                        and (sg.operator_id is null or sg.operator_id = $3::uuid) \
                        and (sg.channel_id is null or sg.channel_id = $4::uuid)) \
                    when c.kind = 'local' and c.operator_id is null then true \
+                   when c.kind = 'local' then c.operator_id = $3::uuid \
+                     and exists (select 1 from live o where o.id = c.operator_id and o.owner_account_id = c.owner_account_id) \
+                     and coalesce((select p.usable from credential_presence p \
+                       where p.credential_id = c.id and p.operator_id = c.operator_id), 1) > 0 \
                    else exists (select 1 from credential_presence p join live o on o.id = p.operator_id \
                      where p.credential_id = c.id and p.operator_id = $3::uuid \
                        and o.owner_account_id = c.owner_account_id and coalesce(p.usable, 1) > 0) \
               end as here, \
               case when c.kind = 'key' then exists (select 1 from secret_grant sg \
-                       where sg.secret_id = l.secret_id and sg.agent_id = $1::uuid and sg.suspended_at is null) \
+                       where sg.secret_id = l.secret_id and sg.agent_id = $1::uuid and sg.suspended_at is null \
+                         and (sg.channel_id is null or sg.channel_id = $4::uuid) \
+                         and (sg.operator_id is null or exists (select 1 from live o where o.id = sg.operator_id))) \
                      and not exists (select 1 from exec_credential_limit lm \
                        where lm.credential_id = c.id and lm.until > now()) \
                    when c.kind = 'local' and c.operator_id is null then not exists (select 1 from exec_credential_limit lm \
                        where lm.credential_id = c.id and lm.until > now()) \
+                   when c.kind = 'local' then exists (select 1 from live o \
+                       where o.id = c.operator_id and o.owner_account_id = c.owner_account_id) \
+                     and coalesce((select p.usable from credential_presence p \
+                       where p.credential_id = c.id and p.operator_id = c.operator_id), 1) > 0 \
+                     and not exists (select 1 from exec_credential_limit lm \
+                       where lm.credential_id = c.id and lm.until > now() \
+                         and (lm.operator_id is null or lm.operator_id = c.operator_id)) \
                    else exists (select 1 from credential_presence p join live o on o.id = p.operator_id \
                      where p.credential_id = c.id and o.owner_account_id = c.owner_account_id \
                        and coalesce(p.usable, 1) > 0 \
@@ -474,6 +496,19 @@ mod tests {
         b.row.harness_ok = false;
         let z = row("z", "pool", 2);
         assert_eq!(picked(&pick(&[a, b, z], OP, None)).as_deref(), Some("z"));
+    }
+
+    #[test]
+    fn device_login_line_only_fits_on_its_own_device() {
+        // security C3 — 기기 로그인 줄은 이 기기로 덮지 않는다.
+        let mut r = row("login", "local", 1);
+        r.row.operator_id = Some("00000000-0000-4000-8000-0000000000bb".into());
+        assert!(
+            fits(&r, OP, None).is_none(),
+            "다른 기기의 로그인 줄은 못 씀"
+        );
+        r.row.operator_id = Some(OP.into());
+        assert!(fits(&r, OP, None).is_some(), "제 기기의 로그인 줄은 씀");
     }
 
     #[test]

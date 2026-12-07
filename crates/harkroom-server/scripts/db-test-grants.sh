@@ -327,6 +327,7 @@ TESTS=(
   key_budget
   quota_wait
   cred_failover
+  cred_tier
   run_resolve
   grant_delegate_daily_cap
   delegation_close_match

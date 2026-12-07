@@ -1,0 +1,380 @@
+//! 단계 고르기(`core/cred_tier.rs`) 재료 SQL 을 실제 스키마에서 본다 — security #2976 판정의 켜기 전 조건 C3·C4·C5.
+//! - 단계 거름: 1단계 줄이 모든 기기에서 한도에 걸려야 2단계로 넘는다 · 1단계가 다 바쁘면 기다린다(넘기지 않는다).
+//! - C3: 기기 로그인 줄은 제 기기에서만 쓰고, 238 뒤 새로 만들어 있음 줄이 없어도 쓴다.
+//! - C4: 다른 채널 부여만 있는 키는 `T*` 가 되지 않는다.
+//! - 주인 다른 기기·폐기된 기기의 있음 줄은 세지 않는다 · 낡은 기기(`last_seen_at` 2분 밖)도 세지 않는다.
+//! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
+use harkroom_server::core::cred_tier::{self as ct, Tier, TierRow};
+use sqlx::PgPool;
+
+async fn one(pool: &PgPool, sql: &str, args: &[&str]) -> String {
+    let mut q = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()));
+    for a in args {
+        q = q.bind(*a);
+    }
+    q.fetch_one(pool).await.unwrap()
+}
+
+async fn run(pool: &PgPool, sql: &str, args: &[&str]) {
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()));
+    for a in args {
+        q = q.bind(*a);
+    }
+    q.execute(pool).await.unwrap();
+}
+
+async fn account(pool: &PgPool, handle: &str, kind: &str) -> String {
+    one(
+        pool,
+        "insert into account(handle, display_name, kind, login_id, role, is_admin) \
+         values ($1, $1, $2, case when $2 = 'human' then $1 end, 'member', false) returning id::text",
+        &[handle, kind],
+    )
+    .await
+}
+
+async fn operator(pool: &PgPool, owner: &str, name: &str) -> String {
+    one(
+        pool,
+        "insert into operator(owner_account_id, name, token_hash, last_seen_at) \
+         values ($1::uuid, $2, $2 || '-hash', now()) returning id::text",
+        &[owner, name],
+    )
+    .await
+}
+
+/// 풀 줄 — 주인 `owner` 의 기기 `op` 에서 만든 줄. 있음 줄은 따로 세운다.
+async fn pool_line(pool: &PgPool, owner: &str, op: &str, name: &str) -> String {
+    one(
+        pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name, owner_account_id) \
+         values ('ct-' || $3, 'pool', array['claude-code'], $2::uuid, 'claude-code', $3, $1::uuid) returning id::text",
+        &[owner, op, name],
+    )
+    .await
+}
+
+/// 기기 로그인 줄 — 238 뒤에 만든 것처럼 있음 줄 없이.
+async fn login_line(pool: &PgPool, owner: &str, op: &str, name: &str) -> String {
+    one(
+        pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id, owner_account_id) \
+         values ('ct-' || $3, 'local', array['claude-code'], $2::uuid, $1::uuid) returning id::text",
+        &[owner, op, name],
+    )
+    .await
+}
+
+async fn presence(pool: &PgPool, credential: &str, op: &str, usable: &str, capacity: &str) {
+    run(
+        pool,
+        "insert into credential_presence(credential_id, operator_id, usable, capacity) \
+         values ($1::uuid, $2::uuid, $3::int, $4::int) \
+         on conflict (credential_id, operator_id) do update set usable = excluded.usable, capacity = excluded.capacity",
+        &[credential, op, usable, capacity],
+    )
+    .await;
+}
+
+/// 허용 줄 — 넣은 이 `added_by`, 단계 `tier`.
+async fn allow(
+    pool: &PgPool,
+    agent: &str,
+    credential: &str,
+    position: &str,
+    tier: &str,
+    added_by: &str,
+) {
+    run(
+        pool,
+        "insert into agent_exec_credential_set(agent_id) values ($1::uuid) on conflict do nothing",
+        &[agent],
+    )
+    .await;
+    run(
+        pool,
+        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by) \
+         values ($1::uuid, $2::uuid, $3::int = 0, $3::int, $4::smallint, $5::uuid)",
+        &[agent, credential, position, tier, added_by],
+    )
+    .await;
+}
+
+/// 한도 표지 — 기기 `op` 에 적는다(비우려면 빈 글).
+async fn limit(pool: &PgPool, credential: &str, op: &str) {
+    run(
+        pool,
+        "insert into exec_credential_limit(credential_id, operator_id, reason, until, noted_at) \
+         values ($1::uuid, nullif($2, '')::uuid, 'quota', now() + interval '10 minutes', now())",
+        &[credential, op],
+    )
+    .await;
+}
+
+async fn load(pool: &PgPool, agent: &str, root: &str, op: &str, ch: &str) -> Vec<TierRow> {
+    let mut conn = pool.acquire().await.unwrap();
+    ct::load(&mut conn, agent, root, op, ch)
+        .await
+        .unwrap()
+        .expect("허용 줄이 있고 고정이 없으면 재료가 나온다")
+}
+
+fn line<'a>(rows: &'a [TierRow], id: &str) -> &'a TierRow {
+    rows.iter()
+        .find(|r| r.row.id.as_deref() == Some(id))
+        .expect("그 줄이 재료에 있다")
+}
+
+fn picked(t: &Tier) -> Option<String> {
+    match t {
+        Tier::Use { chosen, .. } => chosen.id().map(str::to_owned),
+        _ => None,
+    }
+}
+
+struct Fx {
+    pool: PgPool,
+    owner: String,
+    bot: String,
+    ch: String,
+    other_ch: String,
+    root: String,
+}
+
+async fn fixture(pool: PgPool, tag: &str) -> Fx {
+    let owner = account(&pool, &format!("ct-owner-{tag}"), "human").await;
+    let bot = account(&pool, &format!("ct-bot-{tag}"), "agent").await;
+    run(
+        &pool,
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+        &[&bot, &owner],
+    )
+    .await;
+    let ch = one(
+        &pool,
+        "insert into channel(name, kind) values ($1, 'standard') returning id::text",
+        &[&format!("ct-{tag}")],
+    )
+    .await;
+    let other_ch = one(
+        &pool,
+        "insert into channel(name, kind) values ($1, 'standard') returning id::text",
+        &[&format!("ct-{tag}-other")],
+    )
+    .await;
+    let root = one(
+        &pool,
+        "insert into message(channel_id, author_id, body, kind, meta) \
+         values ($1::uuid, $2::uuid, 'x', 'user', '{}') returning id::text",
+        &[&ch, &owner],
+    )
+    .await;
+    Fx {
+        pool,
+        owner,
+        bot,
+        ch,
+        other_ch,
+        root,
+    }
+}
+
+async fn connect() -> Option<PgPool> {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return None;
+    };
+    Some(PgPool::connect(&url).await.unwrap())
+}
+
+/// 1단계 풀 둘(기기 A·B) · 2단계 풀 하나. 단계 거름·바쁨 기다림·주인 다른 있음 줄·폐기 기기·낡은 기기.
+#[tokio::test]
+async fn tiers_move_on_only_when_every_first_tier_line_is_unusable_everywhere() {
+    let Some(pool) = connect().await else { return };
+    let fx = fixture(pool, "tier").await;
+    let p = &fx.pool;
+    let a = operator(p, &fx.owner, "ct-a").await;
+    let b = operator(p, &fx.owner, "ct-b").await;
+    let one1 = pool_line(p, &fx.owner, &a, "one").await;
+    let two = pool_line(p, &fx.owner, &a, "two").await;
+    presence(p, &one1, &a, "1", "1").await;
+    presence(p, &one1, &b, "1", "1").await;
+    presence(p, &two, &a, "1", "1").await;
+    allow(p, &fx.bot, &one1, "0", "1", &fx.owner).await;
+    allow(p, &fx.bot, &two, "1", "2", &fx.owner).await;
+
+    // 표지 없음 — 1단계.
+    let rows = load(p, &fx.bot, &fx.root, &a, &fx.ch).await;
+    let t = ct::pick(&rows, &a, Some(&fx.ch));
+    assert_eq!(picked(&t).as_deref(), Some(one1.as_str()));
+
+    // 기기 A 에만 표지 — B 에서는 1단계가 살아 있으니 T* = 1, A 에서는 기다림(다음 단계로 안 넘김).
+    limit(p, &one1, &a).await;
+    let rows = load(p, &fx.bot, &fx.root, &a, &fx.ch).await;
+    assert!(line(&rows, &one1).anywhere);
+    assert_eq!(ct::pick(&rows, &a, Some(&fx.ch)), Tier::Wait { t_star: 1 });
+
+    // B 가 폐기되면 B 의 있음 줄은 세지 않는다 → 1단계 모두 못 씀 → 2단계로 넘김.
+    run(
+        p,
+        "update operator set revoked_at = now() where id = $1::uuid",
+        &[&b],
+    )
+    .await;
+    let rows = load(p, &fx.bot, &fx.root, &a, &fx.ch).await;
+    assert!(
+        !line(&rows, &one1).anywhere,
+        "폐기 기기의 있음 줄은 세지 않는다"
+    );
+    let t = ct::pick(&rows, &a, Some(&fx.ch));
+    assert_eq!(picked(&t).as_deref(), Some(two.as_str()));
+    match &t {
+        Tier::Use { t_star, over, .. } => {
+            assert_eq!(*t_star, 2);
+            assert!(over.is_some(), "1단계를 건너뛰면 넘김 표시가 붙는다");
+        }
+        other => panic!("2단계를 써야 한다: {other:?}"),
+    }
+
+    // 주인이 다른 기기 C 의 있음 줄은 1단계를 살리지 못한다.
+    let stranger = account(p, "ct-stranger-tier", "human").await;
+    let c = operator(p, &stranger, "ct-c").await;
+    presence(p, &one1, &c, "1", "1").await;
+    let rows = load(p, &fx.bot, &fx.root, &a, &fx.ch).await;
+    assert!(
+        !line(&rows, &one1).anywhere,
+        "주인 다른 기기의 있음 줄은 세지 않는다"
+    );
+
+    // 낡은 기기(심장박동 2분 밖)도 세지 않는다 — B 를 되살리되 오래 조용했던 것으로.
+    run(
+        p,
+        "update operator set revoked_at = null, last_seen_at = now() - interval '10 minutes' where id = $1::uuid",
+        &[&b],
+    )
+    .await;
+    let rows = load(p, &fx.bot, &fx.root, &a, &fx.ch).await;
+    assert!(
+        !line(&rows, &one1).anywhere,
+        "낡은 기기의 있음 줄은 세지 않는다"
+    );
+    run(
+        p,
+        "update operator set last_seen_at = now() where id = $1::uuid",
+        &[&b],
+    )
+    .await;
+    let rows = load(p, &fx.bot, &fx.root, &a, &fx.ch).await;
+    assert!(
+        line(&rows, &one1).anywhere,
+        "B 가 살아나면 1단계가 다시 산다"
+    );
+
+    // 1단계가 B 에서만 살아 있고 B 에서 다 바쁘면 B 에서도 기다린다(2단계로 안 넘김).
+    run(
+        p,
+        "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, expires_at, credential_id) \
+         values (encode(sha256(convert_to('ct-busy', 'UTF8')), 'hex'), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $3::uuid, now() + interval '5 minutes', $5::uuid)",
+        &[&fx.bot, &b, &fx.root, &fx.ch, &one1],
+    )
+    .await;
+    let rows = load(p, &fx.bot, &fx.root, &b, &fx.ch).await;
+    assert_eq!(line(&rows, &one1).leases, 1);
+    assert_eq!(ct::pick(&rows, &b, Some(&fx.ch)), Tier::Wait { t_star: 1 });
+}
+
+/// C3 — 238 뒤 만든 기기 로그인 줄(있음 줄 없음)은 제 기기에서 쓰고, 다른 기기에서는 못 쓴다(기다림).
+#[tokio::test]
+async fn device_login_line_without_presence_is_usable_on_its_own_device_only() {
+    let Some(pool) = connect().await else { return };
+    let fx = fixture(pool, "login").await;
+    let p = &fx.pool;
+    let a = operator(p, &fx.owner, "ct-la").await;
+    let b = operator(p, &fx.owner, "ct-lb").await;
+    let login = login_line(p, &fx.owner, &a, "login").await;
+    allow(p, &fx.bot, &login, "0", "1", &fx.owner).await;
+
+    let rows = load(p, &fx.bot, &fx.root, &a, &fx.ch).await;
+    let r = line(&rows, &login);
+    assert!(
+        r.here && r.anywhere,
+        "있음 줄이 없어도 제 기기 로그인 줄은 쓴다"
+    );
+    assert_eq!(
+        picked(&ct::pick(&rows, &a, Some(&fx.ch))).as_deref(),
+        Some(login.as_str())
+    );
+
+    let rows = load(p, &fx.bot, &fx.root, &b, &fx.ch).await;
+    let r = line(&rows, &login);
+    assert!(!r.here, "다른 기기에서는 이 기기 것이 아니다");
+    assert_eq!(ct::pick(&rows, &b, Some(&fx.ch)), Tier::Wait { t_star: 1 });
+
+    // 그 기기에 표지가 서면 어디서든 못 씀.
+    limit(p, &login, &a).await;
+    let rows = load(p, &fx.bot, &fx.root, &a, &fx.ch).await;
+    assert!(!line(&rows, &login).anywhere);
+    assert_eq!(ct::pick(&rows, &a, Some(&fx.ch)), Tier::Exhausted);
+}
+
+/// C4 — 다른 채널 부여만 있는 키는 `T*` 가 되지 않아, 이 채널에서는 다음 단계 줄로 답한다.
+#[tokio::test]
+async fn key_granted_only_in_another_channel_does_not_become_t_star() {
+    let Some(pool) = connect().await else { return };
+    let fx = fixture(pool, "key").await;
+    let p = &fx.pool;
+    let a = operator(p, &fx.owner, "ct-ka").await;
+    let secret = one(
+        p,
+        "insert into secret(name, kind, owner_account_id) values ('ct-key', 'text', $1::uuid) returning id::text",
+        &[&fx.owner],
+    )
+    .await;
+    let link = one(
+        p,
+        "insert into exec_key_link(name, base_url, secret_id, secret_name, created_by) \
+         values ('ct-link', 'https://llm.example.com/v1', $1::uuid, 'ct-key', $2::uuid) returning id::text",
+        &[&secret, &fx.owner],
+    )
+    .await;
+    let key = one(
+        p,
+        "insert into exec_credential(name, kind, harnesses, key_link_id) \
+         values ('ct-key-line', 'key', array['claude-code'], $1::uuid) returning id::text",
+        &[&link],
+    )
+    .await;
+    let pl = pool_line(p, &fx.owner, &a, "keyfb").await;
+    presence(p, &pl, &a, "1", "1").await;
+    allow(p, &fx.bot, &key, "0", "1", &fx.owner).await;
+    allow(p, &fx.bot, &pl, "1", "2", &fx.owner).await;
+    run(
+        p,
+        "insert into secret_grant(secret_id, agent_id, channel_id, granted_by) values ($1::uuid, $2::uuid, $3::uuid, $4::uuid)",
+        &[&secret, &fx.bot, &fx.other_ch, &fx.owner],
+    )
+    .await;
+
+    let rows = load(p, &fx.bot, &fx.root, &a, &fx.ch).await;
+    let k = line(&rows, &key);
+    assert!(
+        !k.here && !k.anywhere,
+        "다른 채널 부여는 이 채널에서 세지 않는다"
+    );
+    assert_eq!(
+        picked(&ct::pick(&rows, &a, Some(&fx.ch))).as_deref(),
+        Some(pl.as_str()),
+        "키가 T* 가 돼 늘 기다리지 않고 다음 단계로 답한다"
+    );
+
+    // 이 채널 부여가 생기면 키가 1단계로 산다.
+    run(
+        p,
+        "insert into secret_grant(secret_id, agent_id, channel_id, granted_by) values ($1::uuid, $2::uuid, $3::uuid, $4::uuid)",
+        &[&secret, &fx.bot, &fx.ch, &fx.owner],
+    )
+    .await;
+    let rows = load(p, &fx.bot, &fx.root, &a, &fx.ch).await;
+    let k = line(&rows, &key);
+    assert!(k.here && k.anywhere);
+}
