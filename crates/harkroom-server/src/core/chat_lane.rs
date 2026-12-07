@@ -396,6 +396,15 @@ const STAMP_SQL: &str = "update message set lane = $2, \
        meta = case when $3::jsonb is null then meta else coalesce(meta, '{}'::jsonb) || jsonb_build_object('laneOrigin', $3::jsonb) end \
        where id = $1::uuid";
 
+/// 8-4-4-4-12 꼴의 16진 uuid 인가.
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
 /// 본문이 부른 계정 가운데 사람이 있는가.
 pub const MENTIONS_HUMAN_SQL: &str =
     "select exists(select 1 from account where id = any($1::uuid[]) and kind = 'human')";
@@ -462,9 +471,15 @@ pub async fn stamp_post(
     };
     let (turn_cause, origin) = cause_of(row.as_ref());
     let mut addresses_human = false;
+    // uuid 꼴만 넘긴다 — `<@…36자…>` 토큰은 대시만으로도 맞아서, 그대로 넘기면 `::uuid[]` 캐스트 오류로 찍기가 실패한다.
+    let mentioned: Vec<&str> = mentioned
+        .iter()
+        .map(String::as_str)
+        .filter(|s| is_uuid(s))
+        .collect();
     if !author_human && !mentioned.is_empty() {
         addresses_human = sqlx::query_scalar(MENTIONS_HUMAN_SQL)
-            .bind(mentioned)
+            .bind(&mentioned)
             .fetch_one(&mut *tx)
             .await?;
     }
@@ -935,6 +950,9 @@ mod tests {
     #[test]
     fn helper_queries_read_what_they_say() {
         assert!(MENTIONS_HUMAN_SQL.contains("kind = 'human'"));
+        assert!(is_uuid("00000000-0000-4000-8000-00000000000a"));
+        assert!(!is_uuid("------------------------------------"));
+        assert!(!is_uuid("00000000-0000-4000-8000-00000000000"));
         assert!(OPEN_DELEGATE_SQL.contains("i.outcome is null"));
         assert!(OPEN_DELEGATE_SQL.contains("d.thread_root_id = $2::uuid"));
         assert!(OPEN_DELEGATE_SQL.contains("i.delegate_account_id = $1::uuid"));
