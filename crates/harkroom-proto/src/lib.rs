@@ -239,6 +239,17 @@ pub mod p2 {
     use super::Value;
     use serde::{Deserialize, Serialize};
 
+    /// 풀 하나의 크기(X2) — 계정 수와 로그인 흔적이 있는 계정 수. 이름·경로는 없다.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AccountPoolSize {
+        pub accounts: u32,
+        pub usable: u32,
+    }
+
+    /// 하네스 → 풀 이름 → 크기(X2).
+    pub type AccountPoolSizes =
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, AccountPoolSize>>;
+
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
     pub struct RunnerAnnounce {
@@ -371,6 +382,14 @@ pub mod p2 {
                 skip_serializing_if = "Option::is_none"
             )]
             account_pools: Option<std::collections::BTreeMap<String, Vec<String>>>,
+            /// 풀마다의 크기(X2) — 하네스 → 풀 이름 → 계정 수·로그인 흔적 있는 계정 수. 이름은 `accountPools` 에 있는 것만 싣는다.
+            /// 서버는 이 수를 그대로 믿지 않고 자른다. 옛 오퍼레이터는 싣지 않고, 옛 서버는 모르는 칸을 버린다.
+            #[serde(
+                default,
+                rename = "accountPoolSizes",
+                skip_serializing_if = "Option::is_none"
+            )]
+            account_pool_sizes: Option<AccountPoolSizes>,
         },
         #[serde(rename = "runner.started", rename_all = "camelCase")]
         RunnerStarted { agent_id: String, runner_id: String },
@@ -472,6 +491,9 @@ pub mod p2 {
         #[serde(rename = "account.pools", rename_all = "camelCase")]
         AccountPools {
             account_pools: std::collections::BTreeMap<String, Vec<String>>,
+            /// hello 의 `accountPoolSizes` 와 같다(X2). 옛 오퍼레이터는 싣지 않는다.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            account_pool_sizes: Option<AccountPoolSizes>,
         },
         /// 쥔 임대를 묶어서 민다(I2b). `held` 의 횟수는 잡을 때 받은 값 그대로다. 답은 `work.renewed`.
         #[serde(rename = "work.renew", rename_all = "camelCase")]
@@ -939,6 +961,7 @@ mod tests {
                 ("codex".to_string(), vec![]),
             ]
             .into(),
+            account_pool_sizes: None,
         };
         let v = serde_json::to_value(&f).unwrap();
         assert_eq!(
@@ -950,5 +973,44 @@ mod tests {
             f
         );
         assert!(OPERATOR_TO_SERVER_TYPES.contains(&"account.pools"));
+    }
+
+    #[test]
+    fn account_pool_sizes_ride_along_and_are_optional() {
+        use super::p2::AccountPoolSize;
+        let sizes: super::p2::AccountPoolSizes = [(
+            "claude-code".to_string(),
+            [(
+                "team".to_string(),
+                AccountPoolSize {
+                    accounts: 3,
+                    usable: 2,
+                },
+            )]
+            .into(),
+        )]
+        .into();
+        let f = OperatorToServerFrame::AccountPools {
+            account_pools: [("claude-code".to_string(), vec!["team".to_string()])].into(),
+            account_pool_sizes: Some(sizes),
+        };
+        let v = serde_json::to_value(&f).unwrap();
+        assert_eq!(
+            v["accountPoolSizes"],
+            json!({"claude-code": {"team": {"accounts": 3, "usable": 2}}})
+        );
+        assert_eq!(
+            serde_json::from_value::<OperatorToServerFrame>(v).unwrap(),
+            f
+        );
+        // 옛 오퍼레이터의 프레임(크기 없음)도 그대로 읽힌다.
+        let old = json!({"type": "account.pools", "accountPools": {"codex": []}});
+        assert!(matches!(
+            serde_json::from_value::<OperatorToServerFrame>(old).unwrap(),
+            OperatorToServerFrame::AccountPools {
+                account_pool_sizes: None,
+                ..
+            }
+        ));
     }
 }

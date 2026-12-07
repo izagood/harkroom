@@ -658,23 +658,57 @@ pub fn named_pool_known(
     get: impl Fn(&str) -> Option<String>,
     home: &Path,
 ) -> bool {
+    named_pool_size(harness, name, get, home).is_some()
+}
+
+/// 이 기기에 있는 풀 하나의 크기(X2) — 계정 수와 그 가운데 로그인 흔적이 있는 계정 수. 계정 이름·경로는 싣지 않는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolSize {
+    /// 그 풀의 계정 수(러너가 그 풀로 돌 때 쓰는 계정 목록과 같다).
+    pub accounts: u32,
+    /// 그 가운데 로그인 흔적이 있는 계정 수 — claude 는 `.credentials.json` 이 있거나 `.claude.json` 에 `oauthAccount` 가 있고,
+    /// codex 는 `auth.json` 이 있다. 흔적은 파일 있음만 본다(값을 읽지 않는다 — `oauthAccount` 는 객체인지만 본다).
+    pub usable: u32,
+}
+
+/// 계정 디렉터리 하나에 로그인 흔적이 있나([`PoolSize::usable`]).
+fn account_logged_in(harness: AccountHarness, dir: &Path) -> bool {
+    match harness {
+        AccountHarness::Codex => fs::symlink_metadata(dir.join("auth.json")).is_ok(),
+        AccountHarness::Claude => {
+            fs::symlink_metadata(dir.join(".credentials.json")).is_ok()
+                || fs::read(dir.join(".claude.json"))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                    .is_some_and(|v| v.get("oauthAccount").is_some_and(Value::is_object))
+        }
+    }
+}
+
+/// [`named_pool_known`] 이 참일 때만 그 풀의 크기. 판정은 그 함수와 같다(아래 넷 + codex 기본 풀 물러섬).
+pub fn named_pool_size(
+    harness: AccountHarness,
+    name: &str,
+    get: impl Fn(&str) -> Option<String>,
+    home: &Path,
+) -> Option<PoolSize> {
     if !is_account_name(name) {
-        return false;
+        return None;
     }
     let root = accounts_root(harness, &get, home);
-    let Ok(path) = pools_file_path(harness, &root, &get) else {
-        return false;
-    };
+    let path = pools_file_path(harness, &root, &get).ok()?;
     let bytes = match fs::read(&path) {
         Ok(b) => b,
         Err(e) if harness == AccountHarness::Codex && e.kind() == ErrorKind::NotFound => {
-            return name == CODEX_DEFAULT_POOL && codex_default_pool_has_account(&root, &get);
+            return (name == CODEX_DEFAULT_POOL && codex_default_pool_has_account(&root, &get))
+                .then_some(PoolSize {
+                    accounts: 1,
+                    usable: 1,
+                });
         }
-        Err(_) => return false,
+        Err(_) => return None,
     };
-    let Ok(raw) = serde_json::from_str::<Value>(&String::from_utf8_lossy(&bytes)) else {
-        return false;
-    };
+    let raw = serde_json::from_str::<Value>(&String::from_utf8_lossy(&bytes)).ok()?;
     // 순서 env 는 claude 에만 있다.
     let order = match harness {
         AccountHarness::Claude => get("HARKROOM_CLAUDE_ACCOUNTS"),
@@ -682,10 +716,20 @@ pub fn named_pool_known(
     };
     // 배정·기본 풀은 강제 풀 앞에서 보지 않는다 — 에이전트 id 는 결과에 닿지 않는다.
     let cfg = Some(parse_pools_config(&raw));
-    match lane_from(&root, cfg, "", Some(name), order.as_deref()) {
-        Ok(lane) => lane.pool.as_deref() == Some(name) && !lane.accounts.is_empty(),
-        Err(_) => false,
+    let lane = lane_from(&root, cfg, "", Some(name), order.as_deref()).ok()?;
+    if lane.pool.as_deref() != Some(name) || lane.accounts.is_empty() {
+        return None;
     }
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    Some(PoolSize {
+        accounts: count(lane.accounts.len()),
+        usable: count(
+            lane.accounts
+                .iter()
+                .filter(|a| account_logged_in(harness, &a.config_dir))
+                .count(),
+        ),
+    })
 }
 
 /// 서버에 올릴 풀 이름을 하네스마다 이만큼까지만 싣는다.
@@ -701,6 +745,18 @@ pub fn known_pool_names(
     get: impl Fn(&str) -> Option<String>,
     home: &Path,
 ) -> Vec<String> {
+    known_pool_sizes(harness, get, home)
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect()
+}
+
+/// [`known_pool_names`] 와 같은 이름(같은 순서·상한)에 풀마다의 크기([`PoolSize`])를 붙인다(X2).
+pub fn known_pool_sizes(
+    harness: AccountHarness,
+    get: impl Fn(&str) -> Option<String>,
+    home: &Path,
+) -> Vec<(String, PoolSize)> {
     let root = accounts_root(harness, &get, home);
     let mut names: Vec<String> = load_claude_accounts(&root, None)
         .unwrap_or_default()
@@ -714,7 +770,7 @@ pub fn known_pool_names(
     names.dedup();
     names
         .into_iter()
-        .filter(|n| named_pool_known(harness, n, &get, home))
+        .filter_map(|n| named_pool_size(harness, &n, &get, home).map(|s| (n, s)))
         .take(MAX_REPORTED_POOLS)
         .collect()
 }
