@@ -6,6 +6,11 @@ use serde_json::{Value, json};
 
 /// 사람 말 층(TC3) 본문 상한 — 항목 글자(UTF-16) 합. 머리줄·꼬리줄은 세지 않는다(설계 D4: 사람 말 10,000자).
 pub const HUMAN_WORDS_MAX_CHARS: usize = 10_000;
+/// TC4 — 다 못 실을 때 원문 그대로 남기는 몫(새 말부터). 이 몫을 넘는 옛 말은 앞 [`HUMAN_WORDS_FOLD_CHARS`]자만 남겨 접는다.
+/// 전부 [`HUMAN_WORDS_MAX_CHARS`] 안에 들면 접지 않는다.
+pub const HUMAN_WORDS_FULL_CHARS: usize = 7_000;
+/// TC4 — 접은 항목의 본문 앞부분 글자 수(UTF-16, 한 줄로 접은 뒤). 머리줄(seq·작성자·원문 링크)은 그대로 둔다.
+pub const HUMAN_WORDS_FOLD_CHARS: usize = 200;
 /// 카드 물음은 한 줄로 이만큼만 싣는다 — 물음은 에이전트가 쓴 글이라 원문 링크로 넘긴다.
 const CARD_QUESTION_MAX_CHARS: usize = 300;
 /// 위쪽 사슬(다른 스레드의 원점 사람 글) 링크 수 상한.
@@ -36,6 +41,25 @@ fn hw_cut(s: &str, max: usize) -> String {
         out.push(ch);
     }
     out
+}
+
+/// TC4 — 항목을 모델 없이 접는다: 머리줄(첫 줄)은 그대로, 본문은 한 줄로 접어 앞 [`HUMAN_WORDS_FOLD_CHARS`]자 + 원래 길이.
+/// 본문이 이미 그보다 짧으면 원문 그대로 돌려준다(접음 표시 없음). 본문은 이미 이스케이프된 글이라 잘라도 `<` 는 생기지 않는다.
+fn hw_fold(text: &str) -> String {
+    let (head, body) = text.split_once('\n').unwrap_or((text, ""));
+    let flat = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let n = hw_utf16(&flat);
+    if n <= HUMAN_WORDS_FOLD_CHARS {
+        return text.to_owned();
+    }
+    let mut cut = hw_cut(&flat, HUMAN_WORDS_FOLD_CHARS);
+    // 이스케이프 글을 잘랐으니 꼬리에 반쯤 남은 `&amp;`·`&lt;` 는 `&` 앞까지 걷는다(글 속 `&` 는 늘 이스케이프 머리다).
+    if let Some(i) = cut.rfind('&')
+        && !cut[i..].contains(';')
+    {
+        cut.truncate(i);
+    }
+    format!("{head}\n{cut}…(접음 — 원문 {n}자는 머리줄 링크)")
 }
 
 fn hw_str<'v>(v: &'v Value, key: &str) -> Option<&'v str> {
@@ -109,8 +133,9 @@ fn human_entry(row: &Value) -> Option<(i64, String, String)> {
 }
 
 /// 사람 말 층(TC3) — `message.read` 두 읽기의 행 그대로: `human_rows`(작성자 사람·글 kind user) · `card_rows`(meta.kind
-/// ask·delegation). 사람 글과 사람이 답한 카드를 seq 차례로 원문 그대로 싣고, 넘치면 오래된 것부터 빼고 그 수를 적는다(접기는
-/// TC4). 위임 글의 원점(`meta.laneOrigin.messageId`)이 이 스레드 사람 글에 없으면 위쪽 사슬로 보고 링크만 단다. 실을 것이
+/// ask·delegation). 사람 글과 사람이 답한 카드를 seq 차례로 원문 그대로 싣는다. 넘치면(TC4) 새 말부터
+/// [`HUMAN_WORDS_FULL_CHARS`] 까지 원문, 그 앞 말은 머리줄 + 본문 앞 [`HUMAN_WORDS_FOLD_CHARS`]자로 모델 없이 접고, 접어도 안 들면
+/// 오래된 것부터 빼고 그 수를 적는다. 위임 글의 원점(`meta.laneOrigin.messageId`)이 이 스레드 사람 글에 없으면 위쪽 사슬로 보고 링크만 단다. 실을 것이
 /// 하나도 없으면 `None`.
 pub fn human_words_lines(human_rows: &[Value], card_rows: &[Value]) -> Option<Vec<String>> {
     let mut entries: Vec<(i64, String, String)> = Vec::new();
@@ -150,23 +175,49 @@ pub fn human_words_lines(human_rows: &[Value], card_rows: &[Value]) -> Option<Ve
     if entries.is_empty() && upper.is_empty() {
         return None;
     }
-    // 새것부터 자리를 채운다 — 가장 새 항목은 넘쳐도 잘라서 싣는다.
+    // 새것부터 자리를 채운다 — 가장 새 항목은 넘쳐도 잘라서 싣는다. 전부 들면 접지 않는다(TC4). 넘치면 원문 몫
+    // (FULL)까지 원문, 그 뒤(더 옛 말)는 접은 꼴로 전체 상한까지, 그래도 안 들면 뺀다.
+    let total: usize = entries.iter().map(|e| hw_utf16(&e.2)).sum();
+    let full_cap = if total <= HUMAN_WORDS_MAX_CHARS {
+        HUMAN_WORDS_MAX_CHARS
+    } else {
+        HUMAN_WORDS_FULL_CHARS
+    };
     let mut kept: Vec<String> = Vec::new();
     let mut used = 0usize;
+    let mut folded = 0usize;
+    let mut folding = false;
     for (_, _, text) in entries.iter().rev() {
         let n = hw_utf16(text);
-        if used + n <= HUMAN_WORDS_MAX_CHARS {
+        if kept.is_empty() {
+            if n <= HUMAN_WORDS_MAX_CHARS {
+                used += n;
+                kept.push(text.clone());
+            } else {
+                kept.push(format!(
+                    "{}…(잘림 — 원문은 머리줄 링크)",
+                    hw_cut(text, HUMAN_WORDS_MAX_CHARS)
+                ));
+                break;
+            }
+            continue;
+        }
+        if !folding && used + n <= full_cap {
             used += n;
             kept.push(text.clone());
-        } else if kept.is_empty() {
-            kept.push(format!(
-                "{}…(잘림 — 원문은 머리줄 링크)",
-                hw_cut(text, HUMAN_WORDS_MAX_CHARS)
-            ));
-            break;
-        } else {
+            continue;
+        }
+        folding = true;
+        let f = hw_fold(text);
+        let fnum = hw_utf16(&f);
+        if used + fnum > HUMAN_WORDS_MAX_CHARS {
             break;
         }
+        used += fnum;
+        if f != *text {
+            folded += 1;
+        }
+        kept.push(f);
     }
     kept.reverse();
     let dropped = entries.len() - kept.len();
@@ -180,6 +231,11 @@ pub fn human_words_lines(human_rows: &[Value], card_rows: &[Value]) -> Option<Ve
     if dropped > 0 {
         lines.push(format!(
             "(앞선 사람 말 {dropped}개는 자리({HUMAN_WORDS_MAX_CHARS}자)가 없어 뺐다 — 위 message.read 로 읽어라)"
+        ));
+    }
+    if folded > 0 {
+        lines.push(format!(
+            "(옛 사람 말 {folded}개는 자리가 모자라 본문 앞 {HUMAN_WORDS_FOLD_CHARS}자만 실었다 — 「…(접음」 표시가 붙은 항목이다. 원문은 그 머리줄의 seq 로 message.read(since seq−1) 해 읽어라)"
         ));
     }
     for text in kept {

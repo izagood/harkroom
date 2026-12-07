@@ -184,7 +184,7 @@ pub fn my_outcome_ids<'m>(
 /// TC3b — 칸별 자리로 남긴 글 사이에 빠진 글이 있음을 알리는 줄.
 pub fn lane_slots_line(pulled: usize) -> String {
     format!(
-        "(최근 창은 사람 칸 글·내 일의 결말 글을 먼저 남겼다 — 그중 {pulled}개는 더 앞 글이라 사이에 빠진 글이 있다. 필요하면 `message.read` 로 읽어라)"
+        "(최근 창은 사람 칸(사람에게 간 글)·내 일의 결말 글을 먼저 남겼다 — 그중 {pulled}개는 더 앞 글이라 사이에 빠진 글이 있다. 필요하면 `message.read` 로 읽어라)"
     )
 }
 

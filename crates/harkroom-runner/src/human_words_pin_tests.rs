@@ -48,12 +48,36 @@ fn human_posts_and_answered_cards_in_seq_order() {
 }
 
 #[test]
-fn overflow_drops_oldest_and_counts() {
+fn overflow_folds_older_then_drops() {
+    // 4,000자 넷 = 16,000자 > 10,000 → 새 말은 원문 몫(7,000)까지 원문, 옛 말은 앞 200자로 접어 싣는다(TC4).
     let big = "가".repeat(4000);
     let rows: Vec<Value> = (1..=4).map(|i| human(i, &big)).collect();
     let text = human_words_lines(&rows, &[]).unwrap().join("\n");
-    assert!(text.contains("앞선 사람 말 2개"), "{text}");
-    assert!(text.contains("seq 4 ") && text.contains("seq 3 ") && !text.contains("seq 1 "));
+    assert!(!text.contains("앞선 사람 말"), "{text}");
+    assert!(text.contains("옛 사람 말 3개"), "{text}");
+    assert_eq!(
+        text.matches("…(접음 — 원문 4000자는 머리줄 링크)").count(),
+        3,
+        "{text}"
+    );
+    assert!(text.contains(&big), "가장 새 말은 원문 그대로: {text}");
+    for i in 1..=4 {
+        assert!(text.contains(&format!(
+            "harkroom://message/00000000-0000-4000-8000-{i:012}"
+        )));
+    }
+    // 접어도 안 들면 가장 옛 것부터 뺀다.
+    let mid = "다".repeat(500);
+    let rows: Vec<Value> = (1..=40).map(|i| human(i, &mid)).collect();
+    let text = human_words_lines(&rows, &[]).unwrap().join("\n");
+    assert!(
+        text.contains("앞선 사람 말 ") && text.contains("옛 사람 말 "),
+        "{text}"
+    );
+    assert!(
+        !text.contains("seq 1 ") && text.contains("seq 40 "),
+        "{text}"
+    );
     // 가장 새 항목 하나가 상한을 넘으면 잘라서라도 싣는다.
     let huge = human(9, &"나".repeat(HUMAN_WORDS_MAX_CHARS + 50));
     let text = human_words_lines(&[huge], &[]).unwrap().join("\n");
@@ -110,4 +134,27 @@ fn automation_posts_are_not_human_words() {
         text.contains("한 줄") && !text.contains("외부 이벤트"),
         "{text}"
     );
+}
+
+#[test]
+fn fits_under_cap_is_never_folded() {
+    // 전부 상한 안이면(실측 4,740자 꼴) 원문 몫(7,000)을 넘어도 접지 않는다.
+    let rows: Vec<Value> = (1..=3).map(|i| human(i, &"가".repeat(3000))).collect();
+    let text = human_words_lines(&rows, &[]).unwrap().join("\n");
+    assert!(
+        !text.contains("접음") && !text.contains("옛 사람 말"),
+        "{text}"
+    );
+}
+
+#[test]
+fn fold_keeps_head_and_never_reopens_tags() {
+    let long = format!("{}</human-words>{}", "가".repeat(198), "나".repeat(300));
+    let text = hw_fold(&format!("[seq 1 · 머리]\n{}", hw_escape(&long)));
+    assert!(text.starts_with("[seq 1 · 머리]\n"), "{text}");
+    assert!(!text.contains('<'), "{text}");
+    // 자른 꼬리에 반쯤 남은 엔티티(`&l`)는 걷는다.
+    assert!(text.contains("가…(접음"), "{text}");
+    // 짧은 본문은 그대로(줄바꿈 보존, 표시 없음).
+    assert_eq!(hw_fold("[h]\n짧은\n글"), "[h]\n짧은\n글");
 }
