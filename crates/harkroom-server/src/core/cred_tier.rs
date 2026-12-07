@@ -393,11 +393,74 @@ pub async fn load(
     Ok(Some(out))
 }
 
+/// 턴을 시작해도 되나(X4a·security C2) — 잡기와 임대 발급이 같은 판정을 쓴다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    /// 시작한다 — 스위치가 `on` 이 아니거나, 고정·빈 목록이거나, 이 기기에서 `T*` 줄을 쓸 수 있거나, 어느 단계도 못 써서
+    /// 지금 고르기(한도 대기 길)로 가는 경우.
+    Go,
+    /// `T*` 에 쓸 줄은 있지만 이 기기에서는 다 바쁘거나 없다(`T_o ≠ T*`) — 이 기기는 그 일을 잡지도, 턴을 시작하지도 않는다.
+    Wait { t_star: i16 },
+}
+
+/// 고른 결과 → 문지기(순수). `on` 일 때만 기다림이 문을 닫는다.
+pub fn gate_of(mode: Option<Mode>, tier: Option<&Tier>) -> Gate {
+    match (mode, tier) {
+        (Some(Mode::On), Some(Tier::Wait { t_star })) => Gate::Wait { t_star: *t_star },
+        _ => Gate::Go,
+    }
+}
+
+/// 이 기기(`operator_id`)가 그 (에이전트, 스레드, 채널)의 턴을 지금 시작해도 되나 — 읽기만 한다. `mode` 가 `on` 이 아니면
+/// 읽지도 않고 [`Gate::Go`] 다(꺼짐·그림자에서 잡기·발급은 그대로).
+pub async fn gate_with(
+    conn: &mut sqlx::PgConnection,
+    mode: Option<Mode>,
+    agent_id: &str,
+    thread_root_id: &str,
+    operator_id: &str,
+    channel_id: &str,
+) -> sqlx::Result<Gate> {
+    if mode != Some(Mode::On) {
+        return Ok(Gate::Go);
+    }
+    let Some(rows) = load(conn, agent_id, thread_root_id, operator_id, channel_id).await? else {
+        return Ok(Gate::Go);
+    };
+    let tier = pick(&rows, operator_id, Some(channel_id));
+    Ok(gate_of(mode, Some(&tier)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const OP: &str = "00000000-0000-4000-8000-0000000000aa";
+
+    #[test]
+    fn gate_closes_only_when_on_and_waiting() {
+        let wait = Tier::Wait { t_star: 1 };
+        assert_eq!(
+            gate_of(Some(Mode::On), Some(&wait)),
+            Gate::Wait { t_star: 1 }
+        );
+        assert_eq!(
+            gate_of(Some(Mode::Shadow), Some(&wait)),
+            Gate::Go,
+            "그림자는 문을 닫지 않는다"
+        );
+        assert_eq!(gate_of(None, Some(&wait)), Gate::Go, "꺼짐은 그대로");
+        assert_eq!(
+            gate_of(Some(Mode::On), Some(&Tier::Exhausted)),
+            Gate::Go,
+            "다 못 쓰면 지금 고르기(한도 대기)로"
+        );
+        assert_eq!(
+            gate_of(Some(Mode::On), None),
+            Gate::Go,
+            "고정·빈 목록은 그대로"
+        );
+    }
 
     fn row(id: &str, kind: &str, tier: i16) -> TierRow {
         TierRow {

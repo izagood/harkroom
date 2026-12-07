@@ -394,3 +394,84 @@ async fn key_granted_only_in_another_channel_does_not_become_t_star() {
     let k = line(&rows, &key);
     assert!(k.here && k.anywhere);
 }
+
+/// X4a·security C2 — 「기다림」이면 턴이 시작되지 않는다: 1단계 로그인 줄이 기기 A 에만 있으면 기기 B 는 그 일을 잡지 않고
+/// (작업은 판에 열린 채 남는다) 문지기도 닫힌다. A 는 잡는다.
+#[tokio::test]
+async fn tier_wait_keeps_the_turn_from_starting_on_a_device_without_the_first_tier() {
+    use harkroom_server::core::work_claim;
+    let Some(pool) = connect().await else { return };
+    let fx = fixture(pool, "x4a").await;
+    let p = &fx.pool;
+    let a = operator(p, &fx.owner, "ct-x4a-a").await;
+    let b = operator(p, &fx.owner, "ct-x4a-b").await;
+    let login = login_line(p, &fx.owner, &a, "x4alogin").await;
+    allow(p, &fx.bot, &login, "0", "1", &fx.owner).await;
+    // B 에는 2단계 풀만 — B 가 2단계로 넘겨 돌면 안 된다.
+    let z = pool_line(p, &fx.owner, &b, "x4afb").await;
+    presence(p, &z, &b, "1", "1").await;
+    allow(p, &fx.bot, &z, "1", "2", &fx.owner).await;
+    for op in [&a, &b] {
+        run(
+            p,
+            "insert into agent_operator_allow (agent_id, operator_id) values ($1::uuid, $2::uuid)",
+            &[&fx.bot, op],
+        )
+        .await;
+        run(
+            p,
+            "insert into agent_assignment (agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $1::uuid) \
+             on conflict do nothing",
+            &[&fx.bot, op],
+        )
+        .await;
+    }
+    let work = one(
+        p,
+        "insert into work (id, channel_id, thread_root_id, root_id, assignee_account_id, requester_account_id, state) \
+         select g.id, $1::uuid, $2::uuid, g.id, $3::uuid, $4::uuid, 'open' \
+           from (select gen_random_uuid() as id) g returning id::text",
+        &[&fx.ch, &fx.root, &fx.bot, &fx.owner],
+    )
+    .await;
+
+    // 문지기 — 꺼짐·그림자는 늘 연다(동작 그대로), on 이면 B 는 기다림 · A 는 연다.
+    let mut conn = p.acquire().await.unwrap();
+    for mode in [None, Some(ct::Mode::Shadow)] {
+        let g = ct::gate_with(&mut conn, mode, &fx.bot, &fx.root, &b, &fx.ch)
+            .await
+            .unwrap();
+        assert_eq!(g, ct::Gate::Go, "{mode:?}");
+    }
+    let on = Some(ct::Mode::On);
+    let g = ct::gate_with(&mut conn, on, &fx.bot, &fx.root, &b, &fx.ch)
+        .await
+        .unwrap();
+    assert_eq!(g, ct::Gate::Wait { t_star: 1 });
+    let g = ct::gate_with(&mut conn, on, &fx.bot, &fx.root, &a, &fx.ch)
+        .await
+        .unwrap();
+    assert_eq!(g, ct::Gate::Go);
+    drop(conn);
+
+    // 잡기 — on 에서 B 는 못 잡고 작업은 열린 채(잡은 줄 없음), A 는 잡는다.
+    ct::enable(ct::Mode::On);
+    let got = work_claim::claim_narrowed_with(p, true, &b, 1, None, None, Some(&fx.root))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(got.is_none(), "기다림인 기기는 그 일을 잡지 않는다");
+    let claims = one(
+        p,
+        "select count(*)::text from work_claim where work_id = $1::uuid",
+        &[&work],
+    )
+    .await;
+    assert_eq!(claims, "0", "잡은 줄이 서지 않는다 — 턴이 시작되지 않는다");
+    let got = work_claim::claim_narrowed_with(p, true, &a, 1, None, None, Some(&fx.root))
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("1단계 줄이 있는 기기는 잡는다");
+    assert_eq!(got.work_id, work);
+}

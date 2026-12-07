@@ -214,6 +214,11 @@ pub enum Issue {
     NotInvoked,
     /// TS `lease_used` — 그 부름에 이미 임대를 줬고 다시 주기 조건도, 새 부름([`REWAKE_SQL`])도 아니다.
     LeaseUsed,
+    /// X4a·security C2 — 단계 고르기(`HARKROOM_CRED_TIER=on`)가 「기다림」을 냈다: `T*` 단계 줄이 이 기기에서 다 바쁘거나 없다.
+    /// 임대를 **만들지 않는다**(발급 tx 를 통째로 되돌린다) — 턴이 시작되지 않고 부름은 그대로 남는다.
+    TierWait {
+        t_star: i16,
+    },
 }
 
 /// 원인 글 한 줄: 채널·스레드·위임장·principal·인박스 시각(epoch ms).
@@ -388,6 +393,11 @@ pub async fn issue(
     } else {
         None
     };
+    // C2 — 기다림이면 임대를 내지 않는다. 고른 칸만 비우고 턴을 예전 고르기로 돌리던 구멍(security C2)을 닫는다.
+    if let Some(t_star) = pick.as_deref().and_then(super::cred_failover::tier_wait) {
+        tx.rollback().await?;
+        return Ok(Issue::TierWait { t_star });
+    }
     tx.commit().await?;
     // TS `auditAutomationMandateCreated` — 새로 만든 위임장만, 커밋 뒤에, 실패는 삼킨다(임대는 이미 나갔다).
     if let Some(m) = automation_mandate.filter(|m| m.created) {
