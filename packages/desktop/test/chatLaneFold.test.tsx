@@ -5,7 +5,9 @@ import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { setController, type Controller } from '../src/state/controller';
 import { AgentExchange } from '../src/components/AgentExchange';
-import { groupAgentExchanges } from '../src/lib/agentExchange';
+import { groupAgentExchanges, laneParticipants } from '../src/lib/agentExchange';
+import { setLaneView, resetLaneViewCache, laneViewKey } from '../src/lib/laneView';
+import { LaneViewSwitch } from '../src/components/LaneViewSwitch';
 import { groupProgress } from '../src/lib/progressGroup';
 import { acc, msg } from './helpers/fakeApi';
 
@@ -37,14 +39,25 @@ describe('칸 표지로 접기 (CL-5)', () => {
     expect(kinds(rows)).toEqual(['o1', 'o2']);
   });
 
-  it('옛 글과 work 글이 이어지면 한 구간으로 접고 칸 접힘으로 그린다', () => {
+  it('옛 글 run 은 첫 work 글에서 끊는다 — 옛 줄이 작업 로그(경계 아래)로 내려가지 않는다 (⑥ nit n1)', () => {
     const rows = [
       laned(msg('h1', 'c1', 1, '해 줘', ME), 'human'),
       laned(msg('f1', 'c1', 2, '첫 답', FORGE), 'human'),
       msg('o1', 'c1', 3, '옛 글', FORGE),
       laned(msg('w1', 'c1', 4, '로그', CODEX), 'work'),
     ];
-    expect(kinds(rows)).toEqual(['h1', 'f1', 'fold:lane(o1,w1)']);
+    expect(kinds(rows)).toEqual(['h1', 'f1', 'o1', 'fold:lane(w1)']);
+  });
+
+  it('옛 주고받음 묶음 한가운데에 표지가 켜지면 옛 묶음과 작업 로그로 갈린다 (⑥ nit n1)', () => {
+    const rows = [
+      msg('o1', 'c1', 1, '옛 하나', FORGE),
+      msg('o2', 'c1', 2, '옛 둘', CODEX),
+      msg('o3', 'c1', 3, '옛 셋', FORGE),
+      laned(msg('w1', 'c1', 4, '새 로그', CODEX), 'work'),
+      laned(msg('w2', 'c1', 5, '새 로그 둘', FORGE), 'work'),
+    ];
+    expect(kinds(rows)).toEqual(['fold(o1,o2,o3)', 'fold:lane(w1,w2)']);
   });
 });
 
@@ -229,5 +242,91 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
       expect(screen.queryAllByTestId('lane-log-hour')).toHaveLength(0);
       expect(screen.getAllByTestId('lane-log-row')).toHaveLength(49);
     });
+  });
+});
+
+describe('대화 / 전체 스위치 (⑥ 시안 s350 D3)', () => {
+  beforeEach(() => {
+    usePrefsStore.getState().setLocale('ko');
+    useAppStore.getState().reset();
+    setController({} as unknown as Controller);
+    useAppStore.getState().set({
+      me: acc(ME, 'alice'),
+      accounts: { [ME]: acc(ME, 'alice'), [FORGE]: acc(FORGE, 'forge', 'agent'), [CODEX]: acc(CODEX, 'codex', 'agent') },
+    });
+    localStorage.clear();
+    resetLaneViewCache();
+  });
+  afterEach(() => { cleanup(); localStorage.clear(); resetLaneViewCache(); });
+
+  const rows = () => [
+    laned(msg('w1', 'c1', 1, '로그 하나', FORGE), 'work'),
+    laned(msg('w2', 'c1', 2, '로그 둘', CODEX), 'work'),
+  ];
+
+  it('기본은 「대화」 — 접힌 줄로 선다', () => {
+    render(<><LaneViewSwitch /><AgentExchange messages={rows()} lane /></>);
+    expect(screen.getByTestId('lane-view-chat').getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByTestId('agent-exchange').getAttribute('data-open')).toBe('false');
+  });
+
+  it('「전체」를 누르면 접힌 줄이 모두 펼쳐지고, 보는 사람별로 기억한다', () => {
+    render(<><LaneViewSwitch /><AgentExchange messages={rows()} lane /><AgentExchange messages={rows().map((m) => ({ ...m, id: `${m.id}b` }))} lane /></>);
+    fireEvent.click(screen.getByTestId('lane-view-all'));
+    expect(screen.getAllByTestId('agent-exchange').every((el) => el.getAttribute('data-open') === 'true')).toBe(true);
+    expect(localStorage.getItem(laneViewKey(ME))).toBe('all');
+    // 「전체」에서는 머리말이 접기 버튼이 아니다 — 접기는 스위치 몫
+    const toggle = screen.getAllByTestId('agent-exchange-toggle')[0]!;
+    expect((toggle as HTMLButtonElement).disabled).toBe(true);
+    expect(toggle.textContent).not.toContain('접기');
+  });
+
+  it('「대화」로 돌아오면 손으로 펼친 구간도 접힌다', () => {
+    render(<><LaneViewSwitch /><AgentExchange messages={rows()} lane /></>);
+    fireEvent.click(screen.getByTestId('agent-exchange-toggle'));
+    expect(screen.getByTestId('agent-exchange').getAttribute('data-open')).toBe('true');
+    fireEvent.click(screen.getByTestId('lane-view-all'));
+    fireEvent.click(screen.getByTestId('lane-view-chat'));
+    expect(screen.getByTestId('agent-exchange').getAttribute('data-open')).toBe('false');
+    expect(localStorage.getItem(laneViewKey(ME))).toBeNull();
+  });
+
+  it('기억은 계정마다 따로다', () => {
+    setLaneView('someone-else', 'all');
+    render(<AgentExchange messages={rows()} lane />);
+    expect(screen.getByTestId('agent-exchange').getAttribute('data-open')).toBe('false');
+  });
+
+  it('「전체」면 긴 띠의 시간 묶음도 펼치고 「N줄 더」 없이 다 그린다(designer #2959 1)', () => {
+    const long = Array.from({ length: 55 }, (_, i) => laned(msg(`v${i}`, 'c1', i + 1, `로그 ${i}`, i % 2 ? FORGE : CODEX), 'work'));
+    render(<><LaneViewSwitch /><AgentExchange messages={long} lane /></>);
+    fireEvent.click(screen.getByTestId('lane-view-all'));
+    const hours = screen.getAllByTestId('lane-log-hour');
+    expect(hours.every((h) => h.dataset.open === 'true')).toBe(true);
+    expect(hours.every((h) => h.querySelector('button')!.disabled)).toBe(true);
+    expect(screen.getAllByTestId('lane-log-row')).toHaveLength(55);
+    expect(screen.queryByTestId('lane-log-more')).toBeNull();
+  });
+
+  it('스위치는 켜진 칸만 Tab 에 서고 화살표로 바뀐다(n2)', () => {
+    render(<LaneViewSwitch />);
+    expect(screen.getByTestId('lane-view-chat').tabIndex).toBe(0);
+    expect(screen.getByTestId('lane-view-all').tabIndex).toBe(-1);
+    fireEvent.keyDown(screen.getByTestId('lane-view-switch'), { key: 'ArrowRight' });
+    expect(screen.getByTestId('lane-view-all').getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByTestId('lane-view-all').tabIndex).toBe(0);
+    expect(document.activeElement).toBe(screen.getByTestId('lane-view-all'));
+  });
+});
+
+describe('작업 로그 참여자 순서 (⑥)', () => {
+  it('말한 줄이 많은 순, 같으면 처음 나온 순 — 위임 경로처럼 읽히지 않게', () => {
+    const rs = [
+      laned(msg('w1', 'c1', 1, 'a', FORGE), 'work'),
+      laned(msg('w2', 'c1', 2, 'b', CODEX), 'work'),
+      laned(msg('w3', 'c1', 3, 'c', CODEX), 'work'),
+    ];
+    expect(laneParticipants(rs)).toEqual([CODEX, FORGE]);
+    expect(laneParticipants(rs.slice(0, 2))).toEqual([FORGE, CODEX]);
   });
 });

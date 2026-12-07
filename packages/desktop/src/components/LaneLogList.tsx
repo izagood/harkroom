@@ -87,9 +87,11 @@ export function localHourKey(iso: string): string {
  * 첫 줄)이고, 줄을 누르면 그 자리에서 본문이 열린다(두 번째 펼침). 스크롤 자리는 바뀌지 않는다.
  * 진행 묶음은 첫 줄 하나로 선다.
  */
-export function LaneLogList({ items, inThread, onOpenProfile, onOpenSettings }: {
+export function LaneLogList({ items, inThread, viewAll = false, onOpenProfile, onOpenSettings }: {
   items: Slot[];
   inThread?: boolean;
+  /** 머리 「전체」 보기 — 시간 묶음도 펼치고 「N줄 더」도 걷는다(접힌 줄을 모두 펼친다는 약속, designer #2959 1). */
+  viewAll?: boolean;
   onOpenProfile?: (accountId: string) => void;
   onOpenSettings?: (section?: SectionId, targetId?: string) => void;
 }) {
@@ -201,9 +203,11 @@ export function LaneLogList({ items, inThread, onOpenProfile, onOpenSettings }: 
       {hours === null
         ? rows.map((_, i) => renderRow(i, 0))
         : hours.map((h, hi) => {
-          const open = openHours.has(h.key);
+          // 「전체」에서는 묶음이 다 열린 채로 서고 머리는 누를 수 없다 — 「대화」로 돌아오면 띠째 접히니
+          // 따로 되돌릴 상태가 없다(손으로 연 묶음 상태는 그대로 남는다).
+          const open = viewAll || openHours.has(h.key);
           const len = h.end - h.start;
-          const paged = len > LANE_HOUR_PAGE_MIN && !fullHours.has(h.key);
+          const paged = !viewAll && len > LANE_HOUR_PAGE_MIN && !fullHours.has(h.key);
           const shownEnd = paged ? h.start + LANE_HOUR_PAGE : h.end;
           const counts = laneKindCounts(rows.slice(h.start, h.end));
           const newDay = hi > 0 && localDayKey(rows[h.start]!.createdAt) !== localDayKey(rows[hours[hi - 1]!.start]!.createdAt);
@@ -217,7 +221,8 @@ export function LaneLogList({ items, inThread, onOpenProfile, onOpenSettings }: 
               <li className="col-span-full" data-testid="lane-log-hour" data-open={open || undefined}>
                 <button
                   aria-expanded={open}
-                  className="flex w-full min-w-0 items-center gap-1.5 border-t border-border px-2 py-0.5 text-left text-meta text-fg-muted hover:bg-surface-hover"
+                  disabled={viewAll}
+                  className="flex w-full min-w-0 items-center gap-1.5 border-t border-border px-2 py-0.5 text-left text-meta text-fg-muted enabled:hover:bg-surface-hover"
                   onClick={() => toggle(setOpenHours, h.key)}
                 >
                   <span aria-hidden="true" className="shrink-0 text-fg-subtle">{open ? '▾' : '▸'}</span>

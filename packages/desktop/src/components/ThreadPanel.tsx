@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { GalleryScopeContext } from './Attachments';
 import { hideMyPressLinesUnderCards } from '../lib/cardPressLine';
 import type { GalleryScope } from '../lib/imageGallery';
+import { LaneViewSwitch } from './LaneViewSwitch';
 import { getCommunityController, useActiveStore, useCommunityRegistry } from '../state/communities';
 import { getController } from '../state/controller';
 import { useWindowView } from '../state/windowView';
@@ -582,6 +583,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         {/* 참여자 줄과 터미널 선택자는 **헤더**다 — 세션이 (에이전트, 스레드)당 하나이므로
             문이 달릴 자리가 여기다(규칙 06). */}
         <div className="ml-auto flex items-center gap-2">
+          <LaneViewSwitch />
           <ThreadModelCollapsed rootId={threadRootId} expanded={modelsOpen} onToggle={() => setModelsOpen((v) => !v)}
             credentialPinned={(credentials.rows ?? []).length > 0} />
           <ThreadParticipants messages={thread} live={live} onMore={() => { setModelsOpen(true); setAgentsPanelOpen(true); }} />

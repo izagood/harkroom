@@ -1,3 +1,4 @@
+import { LaneViewSwitch } from './LaneViewSwitch';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { GalleryScopeContext } from './Attachments';
 import type { GalleryScope } from '../lib/imageGallery';
@@ -821,8 +822,10 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
         {/* 검색은 ⌘K 로도 열리지만 단축키만으로는 보이지 않는다(#258). 헤더 버튼은
             **지금 보는 대화로 좁힌 채** 열고, ⌘K 는 전역으로 남는다 — 두 진입점이 서로
             다른 뜻을 가지므로 title 에 그 차이를 적는다. DM 에도 같은 버튼이 나온다. */}
+        {/* 「대화 / 전체」 스위치(⑥, 시안 s350 D3) — 머리 오른쪽, 검색 앞. */}
+        <LaneViewSwitch className="ml-auto" />
         <button
-          className="ml-auto shrink-0 rounded-row border border-border px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-sunken"
+          className="shrink-0 rounded-row border border-border px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-sunken"
           onClick={() => onOpenSearch?.(true)}
           aria-label={t('channel.header.searchLabel')}
           title={t('channel.header.searchTitle')}
