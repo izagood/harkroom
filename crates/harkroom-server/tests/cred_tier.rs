@@ -3,6 +3,7 @@
 //! - C3: 기기 로그인 줄은 제 기기에서만 쓰고, 238 뒤 새로 만들어 있음 줄이 없어도 쓴다.
 //! - C4: 다른 채널 부여만 있는 키는 `T*` 가 되지 않는다.
 //! - 주인 다른 기기·폐기된 기기의 있음 줄은 세지 않는다 · 낡은 기기(`last_seen_at` 2분 밖)도 세지 않는다.
+//!
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 use harkroom_server::core::cred_tier::{self as ct, Tier, TierRow};
 use sqlx::PgPool;
@@ -310,11 +311,26 @@ async fn device_login_line_without_presence_is_usable_on_its_own_device_only() {
     assert!(!r.here, "다른 기기에서는 이 기기 것이 아니다");
     assert_eq!(ct::pick(&rows, &b, Some(&fx.ch)), Tier::Wait { t_star: 1 });
 
-    // 그 기기에 표지가 서면 어디서든 못 씀.
+    // security B1 — B 에 2단계 풀이 있어도 A 의 1단계 로그인이 살아 있으면 B 는 기다린다(긴급용으로 안 넘김).
+    let z = pool_line(p, &fx.owner, &b, "loginfb").await;
+    presence(p, &z, &b, "1", "1").await;
+    allow(p, &fx.bot, &z, "1", "2", &fx.owner).await;
+    let rows = load(p, &fx.bot, &fx.root, &b, &fx.ch).await;
+    assert!(line(&rows, &z).here);
+    assert_eq!(ct::pick(&rows, &b, Some(&fx.ch)), Tier::Wait { t_star: 1 });
+
+    // 그 기기에 표지가 서면 어디서든 못 씀 → 그때만 2단계로 넘어간다.
     limit(p, &login, &a).await;
     let rows = load(p, &fx.bot, &fx.root, &a, &fx.ch).await;
     assert!(!line(&rows, &login).anywhere);
-    assert_eq!(ct::pick(&rows, &a, Some(&fx.ch)), Tier::Exhausted);
+    let rows = load(p, &fx.bot, &fx.root, &b, &fx.ch).await;
+    match ct::pick(&rows, &b, Some(&fx.ch)) {
+        Tier::Use { t_star, over, .. } => {
+            assert_eq!(t_star, 2);
+            assert!(over.is_some(), "1단계를 다 못 써서 넘어온 줄");
+        }
+        t => panic!("2단계 풀을 써야 한다: {t:?}"),
+    }
 }
 
 /// C4 — 다른 채널 부여만 있는 키는 `T*` 가 되지 않아, 이 채널에서는 다음 단계 줄로 답한다.

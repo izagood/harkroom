@@ -145,6 +145,16 @@ fn fits(r: &TierRow, operator_id: &str, lease_channel: Option<&str>) -> Option<C
     }
 }
 
+/// 기기와 무관한 판정 — `T*` 후보용(security B1). 기기 로그인 줄은 **그 줄 자신의 기기**로 판정한다: 기기 A 의 로그인
+/// 줄은 B 의 턴에서도 1단계를 살아 있게 한다(B 는 그 줄을 못 쓰니 기다린다, 2단계로 넘기지 않는다). 그 기기가 살아
+/// 있는지·로그인이 살아 있는지는 SQL 의 `anywhere` 가 본다. 풀·키는 기기를 가리지 않으니 [`fits`] 와 같다.
+fn fits_anywhere(r: &TierRow, operator_id: &str, lease_channel: Option<&str>) -> Option<Chosen> {
+    match (r.row.kind.as_deref(), r.row.operator_id.as_deref()) {
+        (Some("local"), Some(own)) => fits(r, own, lease_channel),
+        _ => fits(r, operator_id, lease_channel),
+    }
+}
+
 fn busy(r: &TierRow) -> bool {
     match r.capacity {
         Some(c) => r.leases >= i64::from(c.max(0)),
@@ -161,19 +171,19 @@ pub fn score(r: &TierRow) -> f64 {
 
 /// 단계 고르기(순수). `rows` 는 목록 순서(단계, 자리)다.
 pub fn pick(rows: &[TierRow], operator_id: &str, lease_channel: Option<&str>) -> Tier {
-    let fit: Vec<Option<Chosen>> = rows
-        .iter()
-        .map(|r| fits(r, operator_id, lease_channel))
-        .collect();
+    // `T*` 는 기기와 무관하게 정한다(security B1) — 이 기기 판정(`fit`)은 아래 고르기 반복에만 쓴다.
     let Some(t_star) = rows
         .iter()
-        .zip(&fit)
-        .filter(|(r, f)| f.is_some() && r.anywhere)
-        .map(|(r, _)| r.tier)
+        .filter(|r| r.anywhere && fits_anywhere(r, operator_id, lease_channel).is_some())
+        .map(|r| r.tier)
         .min()
     else {
         return Tier::Exhausted;
     };
+    let fit: Vec<Option<Chosen>> = rows
+        .iter()
+        .map(|r| fits(r, operator_id, lease_channel))
+        .collect();
     let mut best: Option<(usize, f64)> = None;
     for (i, r) in rows.iter().enumerate() {
         if r.tier != t_star || fit[i].is_none() || !r.here || r.limited_here.is_some() || busy(r) {
@@ -507,8 +517,28 @@ mod tests {
             fits(&r, OP, None).is_none(),
             "다른 기기의 로그인 줄은 못 씀"
         );
+        assert!(
+            fits_anywhere(&r, OP, None).is_some(),
+            "다른 기기의 로그인 줄도 T* 후보에는 든다(B1)"
+        );
         r.row.operator_id = Some(OP.into());
         assert!(fits(&r, OP, None).is_some(), "제 기기의 로그인 줄은 씀");
+    }
+
+    #[test]
+    fn other_device_login_line_holds_first_tier_and_waits() {
+        // security B1 — 기기 A 의 1단계 로그인 줄이 살아 있으면 B 의 턴은 2단계로 넘기지 않고 기다린다.
+        let mut login = row("login", "local", 1);
+        login.row.operator_id = Some("00000000-0000-4000-8000-0000000000bb".into());
+        login.here = false;
+        let z = row("z", "pool", 2);
+        assert_eq!(
+            pick(&[login.clone(), z.clone()], OP, None),
+            Tier::Wait { t_star: 1 }
+        );
+        // A 의 로그인이 못 씀(anywhere 거짓)이면 그때만 2단계로 넘어간다.
+        login.anywhere = false;
+        assert_eq!(picked(&pick(&[login, z], OP, None)).as_deref(), Some("z"));
     }
 
     #[test]
