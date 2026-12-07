@@ -6,7 +6,8 @@ cd "$(dirname "$0")"
 bad=0
 for f in migration-risk-fixtures/*.sql; do
   set +e
-  out=$(python3 check-migration-risk.py "$f" 2>&1)
+  # CI 의 ::error 꼴 대신 「FAIL 파일:줄 R? …」 꼴로 받아 규칙 이름을 본다.
+  out=$(GITHUB_ACTIONS= python3 check-migration-risk.py "$f" 2>&1)
   rc=$?
   set -e
   case "$(basename "$f")" in
