@@ -206,7 +206,9 @@ pub const CANDIDATES_SQL: &str = "with a as ( \
               c.pool_harness, c.pool_name, l.base_url, l.secret_id::text, \
               (select m.channel_id::text from message m where m.id = $2::uuid) as channel, \
               (select lm.reason from exec_credential_limit lm \
-                where lm.credential_id = c.id and lm.until > now()) as limited, \
+                where lm.credential_id = c.id and lm.until > now() \
+                  and (lm.operator_id is null or lm.operator_id = c.operator_id) \
+                order by lm.until desc limit 1) as limited, \
               ((c.id = (select id from lead)) is true) as lead, \
               exists (select 1 from pin) as pinned, \
               (select p.set_by_kind from pin p) as pin_kind, \
@@ -223,7 +225,7 @@ pub const CANDIDATES_SQL: &str = "with a as ( \
 /// 더 늦게 풀리는 표지가 이미 있으면 그 때와 까닭을 둔다.
 pub const MARK_KEY_CAP_SQL: &str = "insert into exec_credential_limit as t (credential_id, reason, until, noted_at) \
        values ($1::uuid, 'key_cap', to_timestamp($2::bigint / 1000.0), now()) \
-       on conflict (credential_id) do update \
+       on conflict (credential_id, operator_id) do update \
          set reason = case when t.until > excluded.until then t.reason else excluded.reason end, \
              until = greatest(t.until, excluded.until), \
              noted_at = now()";
@@ -522,7 +524,7 @@ const LEASE_POOL_ROW: &str = "from secret_turn_lease l          join exec_creden
 /// (지난 때면 적지 않고, 24시간 뒤보다 늦으면 자른다). 더 늦게 풀리는 표지가 이미 있으면 그 때와 까닭을 둔다([`MARK_KEY_CAP_SQL`] 과 같다).
 pub fn mark_quota_sql() -> String {
     format!(
-        "insert into exec_credential_limit as t (credential_id, reason, until, noted_at)          select c.id, 'quota', least(to_timestamp($2::bigint / 1000.0), now() + interval '24 hours'), now()            {LEASE_POOL_ROW} and c.pool_name = $3 and to_timestamp($2::bigint / 1000.0) > now()          on conflict (credential_id) do update            set reason = case when t.until > excluded.until then t.reason else excluded.reason end,                until = greatest(t.until, excluded.until),                noted_at = now()"
+        "insert into exec_credential_limit as t (credential_id, operator_id, reason, until, noted_at)          select c.id, l.operator_id, 'quota', least(to_timestamp($2::bigint / 1000.0), now() + interval '24 hours'), now()            {LEASE_POOL_ROW} and c.pool_name = $3 and to_timestamp($2::bigint / 1000.0) > now()          on conflict (credential_id, operator_id) do update            set reason = case when t.until > excluded.until then t.reason else excluded.reason end,                until = greatest(t.until, excluded.until),                noted_at = now()"
     )
 }
 
@@ -1270,7 +1272,9 @@ mod tests {
         assert!(sql.contains("and c.pool_name = $3 and to_timestamp("));
         assert!(!sql.contains("$4"));
         assert!(quota_row_sql().ends_with("c.operator_id = l.operator_id and c.pool_name = $2"));
-        assert!(sql.contains("select c.id, 'quota', least("));
+        assert!(sql.contains("select c.id, l.operator_id, 'quota', least("));
+        // 표지는 (자격, 기기) 단위다(X1) — 임대의 기기를 적는다.
+        assert!(sql.contains("on conflict (credential_id, operator_id)"));
         assert!(sql.contains("now() + interval '24 hours'), now()"));
         assert!(sql.contains("to_timestamp($2::bigint / 1000.0) > now()"));
         assert!(sql.contains("until = greatest(t.until, excluded.until)"));

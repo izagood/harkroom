@@ -139,7 +139,7 @@ async fn follows_assignment_and_applies_the_personal_rule() {
 async fn pool_line(admin: &PgPool, agent: &str, op: &str, name: &str) {
     let line: String = sqlx::query_scalar(
         "insert into exec_credential (name, kind, harnesses, operator_id, pool_harness, pool_name) \
-         values ($1, 'pool', array['claude'], $2::uuid, 'claude', 'main') returning id::text",
+         values ($1, 'pool', array['claude'], $2::uuid, 'claude', $1) returning id::text",
     )
     .bind(format!("{name}-{}", &uuid_like()[..12]))
     .bind(op)
