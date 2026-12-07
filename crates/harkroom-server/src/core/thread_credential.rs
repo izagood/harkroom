@@ -16,7 +16,7 @@
 //! - 답·시스템 줄에 싣는 것은 자격 줄의 id·이름·종류뿐이다. 주소·비밀·풀 이름·기기는 읽지도 싣지도 않는다.
 //! - 판정 순서: 인증(401) → 경로 id(400 `invalid_request`) → 사람만(403 `human_only`) → 본문(400 `bad_request`) → 채널 문
 //!   (403 `forbidden`·`channel_archived`) → 뿌리 글(404 `not_a_root`) → 에이전트(404 `not_found`·400 `not_an_agent`) →
-//!   허용 목록(403 `credential_not_allowed`) → 쓰기 + 시스템 줄(**한 트랜잭션** — 줄을 못 올리면 지정도 안 바뀐다) →
+//!   허용 목록(403 `credential_not_allowed`) → 1단계 밖 자격은 에이전트 주인만(403 `credential_tier_owner_only`, X3b) → 쓰기 + 시스템 줄(**한 트랜잭션** — 줄을 못 올리면 지정도 안 바뀐다) →
 //!   감사 `thread.agent_credential.set` → 200 `{ row }`. 같은 줄을 다시 고른 것은 쓰기만 한다(줄·감사 없음).
 use super::agent_exec_credential::PICK_ALLOWED_SQL;
 use super::audience::audience_for;
@@ -53,8 +53,24 @@ pub const THREAD_CREDENTIAL_PRIVILEGES: &[(&str, &str)] = &[
     ("account.deleted_at", "SELECT"),
     ("agent_config.account_id", "SELECT"),
     ("agent_config.harness", "SELECT"),
+    // X3b — 1단계 밖 자격은 에이전트 주인만([`TIER_OWNER_SQL`]).
+    ("agent_config.owner_account_id", "SELECT"),
     ("audit_log", "INSERT"),
 ];
+
+/// X3b(자격 설계 최종판 §3 X3 줄) — 고른 자격이 그 에이전트 허용 줄의 **1단계 밖**(가장 앞 tier 보다 뒤)인지와
+/// 에이전트 주인(`agent_config.owner_account_id` — 허용 줄 `added_by` 와 같은 주인 칸, `cred_tier` 의 allowed 판정이 쓰는 칸).
+/// 줄이 없으면 행 없음(앞의 [`PICK_ALLOWED_SQL`] 이 이미 403 으로 막았다). `$1` 에이전트 · `$2` 자격 줄.
+pub const TIER_OWNER_SQL: &str = "select x.tier > (select min(y.tier) from agent_exec_credential y where y.agent_id = x.agent_id), \
+              g.owner_account_id::text \
+         from agent_exec_credential x left join agent_config g on g.account_id = x.agent_id \
+        where x.agent_id = $1::uuid and x.credential_id = $2::uuid";
+
+/// 1단계 밖 자격을 고를 수 있는가 — 1단계 안이면 누구든(채널에 쓸 수 있는 사람), 밖이면 에이전트 주인만.
+/// 주인 칸이 비었으면(옛 에이전트) 1단계 밖은 아무도 못 고른다(닫힌 쪽으로).
+pub fn tier_pick_allowed(outside_first: bool, owner: Option<&str>, me: &str) -> bool {
+    !outside_first || owner == Some(me)
+}
 
 const BODY_LIMIT: usize = 16 * 1024;
 /// 시스템 줄에서 행위자 자리(`thread_model_set` 과 같다).
@@ -420,6 +436,30 @@ pub async fn set(
         }
         Err(e) => return internal(e),
     }
+    // X3b — 1단계 밖(긴급용 뒤 단계) 자격을 스레드에 고정하는 것은 에이전트 주인만. 남이 싼/비싼 풀을 마음대로 못 쓰게.
+    match sqlx::query_as::<_, (bool, Option<String>)>(TIER_OWNER_SQL)
+        .bind(&agent)
+        .bind(&credential)
+        .fetch_optional(w)
+        .await
+    {
+        Ok(Some((outside, owner))) if tier_pick_allowed(outside, owner.as_deref(), &me.id) => {}
+        Ok(Some(_)) => {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                "credential_tier_owner_only",
+                "1단계 밖 자격은 그 에이전트의 주인만 스레드에 정한다",
+            );
+        }
+        Ok(None) => {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                "credential_not_allowed",
+                "그 에이전트의 소유자가 허용한 자격이 아니거나 지금 하네스로 쓸 수 없다",
+            );
+        }
+        Err(e) => return internal(e),
+    }
     let peek: Option<Option<String>> = match sqlx::query_scalar(PEEK_SQL)
         .bind(&root)
         .bind(&agent)
@@ -718,6 +758,18 @@ mod tests {
         let (body, meta) = change_line(A, B, "bot", A, "team key", true);
         assert!(body.contains("바꿨습니다") && body.contains("앞 대화를 포함해"));
         assert_eq!(meta["i18n"]["key"], "system.threadCredential.changed");
+    }
+
+    #[test]
+    fn outside_first_tier_is_owner_only() {
+        assert!(tier_pick_allowed(false, None, "me"));
+        assert!(tier_pick_allowed(false, Some("other"), "me"));
+        assert!(tier_pick_allowed(true, Some("me"), "me"));
+        assert!(!tier_pick_allowed(true, Some("other"), "me"));
+        assert!(!tier_pick_allowed(true, None, "me"));
+        assert!(
+            TIER_OWNER_SQL.contains("min(y.tier)") && TIER_OWNER_SQL.contains("g.owner_account_id")
+        );
     }
 
     #[test]
