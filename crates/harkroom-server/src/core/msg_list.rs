@@ -78,11 +78,9 @@ fn sql() -> &'static Sql {
     S.get_or_init(|| {
         let v: Value = serde_json::from_str(include_str!("../../golden/sql_fragments.json"))
             .expect("golden/sql_fragments.json");
-        // CL-4 — 스위치 `on` 이면 답글 수를 사람 칸만 센다(마이그레이션 239).
-        let lane = super::chat_lane::mode();
+        // CL-4 — 답글 수를 사람 칸만 센다(마이그레이션 239).
         let frag = |k: &str| {
             super::chat_lane::reply_count_sql(
-                lane,
                 v[k].as_str()
                     .unwrap_or_else(|| panic!("golden fragment {k}"))
                     .to_string(),
