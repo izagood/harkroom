@@ -1065,3 +1065,130 @@ async fn harness_on_allow_only_device_counts_only_when_multi_device_claim_is_on(
         other => panic!("{other:?}"),
     }
 }
+
+/// P2 security ①(소유자 결정 a) — 스레드 모델의 하네스(하네스 선호)는 단계를 건너뛰지 못한다. 1단계(claude-code)가 한도가
+/// 아니면 하네스 선호가 codex 라도 2단계 codex 줄로 넘어가지 않는다 — 고르기·문지기·임대 발급이 모두. 1단계가 한도가 되면
+/// 그때 2단계에서 그 하네스 줄을 먼저 본다.
+#[tokio::test]
+async fn harness_preference_never_skips_first_tier() {
+    let Some(pool) = connect().await else {
+        return;
+    };
+    let fx = fixture(pool, "p2h").await;
+    let p = &fx.pool;
+    run(
+        p,
+        "insert into agent_harness(agent_id, harness, position) values ($1::uuid, 'codex', 2)",
+        &[&fx.bot],
+    )
+    .await;
+    let a = operator(p, &fx.owner, "ct-p2h-a").await;
+    run(
+        p,
+        "insert into operator_capability(operator_id, body) values \
+         ($1::uuid, '{\"harnesses\":{\"codex\":{\"installed\":true}}}'::jsonb)",
+        &[&a],
+    )
+    .await;
+    let t1 = login_line_for(p, &fx.owner, &a, "p2h-t1", "claude-code").await;
+    let t2 = login_line_for(p, &fx.owner, &a, "p2h-t2", "codex").await;
+    allow(p, &fx.bot, &t1, "0", "1", &fx.owner).await;
+    allow(p, &fx.bot, &t2, "1", "2", &fx.owner).await;
+    // 채널 멤버가 모델을 고르면 그때의 하네스가 저절로 적힌다 — 주인이 아니어도.
+    run(
+        p,
+        "insert into thread_agent_model(thread_root_id, agent_id, harness, model, set_by_kind) \
+         values ($1::uuid, $2::uuid, 'codex', 'gpt-5', 'human')",
+        &[&fx.root, &fx.bot],
+    )
+    .await;
+
+    let mut conn = p.acquire().await.unwrap();
+    let pref = ct::load_pref_or_none(&mut conn, &fx.bot, &fx.root, true)
+        .await
+        .unwrap();
+    assert_eq!(pref.harness.as_deref(), Some("codex"));
+    assert_eq!(pref.credential_id, None);
+    let off = ct::load_pref_or_none(&mut conn, &fx.bot, &fx.root, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        off.harness, None,
+        "하네스 집합 판이 아니면 하네스 선호를 읽지 않는다"
+    );
+    drop(conn);
+
+    let rows = load_multi(p, &fx.bot, &fx.root, &a, &fx.ch).await;
+    let (t, out) = ct::pick_with(&rows, &pref, &a, Some(&fx.ch));
+    match &t {
+        Tier::Use {
+            chosen,
+            harness,
+            t_star,
+            ..
+        } => {
+            assert_eq!(
+                chosen.id(),
+                Some(t1.as_str()),
+                "1단계에 남은 한도가 있으면 1단계"
+            );
+            assert_eq!((harness.as_str(), *t_star), ("claude-code", 1));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(out, ct::PrefOut::Miss(ct::Miss::NoHarness));
+
+    // 임대 발급(on ∧ 권한)도 같은 답 — 2단계 codex 줄로 넘어가지 않는다.
+    ct::enable(ct::Mode::On);
+    ct::enable_harness_pick();
+    let issue = |tag: &'static str| {
+        let (bot, a, root, ch) = (fx.bot.clone(), a.clone(), fx.root.clone(), fx.ch.clone());
+        async move {
+            let lease = one(
+                p,
+                "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, expires_at) \
+                 values ($5, $1::uuid, $2::uuid, $3::uuid, $4::uuid, $3::uuid, now() + interval '10 minutes') returning id::text",
+                &[&bot, &a, &root, &ch, tag],
+            )
+            .await;
+            let mut tx = p.begin().await.unwrap();
+            let got = cf::pick_for_lease(
+                &mut tx,
+                p,
+                &cf::Turn {
+                    lease_id: &lease,
+                    agent_id: &bot,
+                    operator_id: &a,
+                    channel_id: &ch,
+                    thread_root_id: &root,
+                },
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            run(
+                p,
+                "update secret_turn_lease set ended_at = now() where id = $1::uuid",
+                &[&lease],
+            )
+            .await;
+            one(
+                p,
+                "select coalesce(harness, '') || '/' || coalesce(credential_id::text, '') from secret_turn_lease where id = $1::uuid",
+                &[&lease],
+            )
+            .await
+            .to_owned()
+                + if matches!(got, cf::LeasePick::Noted { .. }) { "" } else { "!" }
+        }
+    };
+    assert_eq!(issue("p2h-1").await, format!("claude-code/{t1}"));
+
+    // 1단계가 한도가 되면 그때 2단계 — 거기서는 하네스 선호(codex) 줄.
+    limit(p, &t1, &a).await;
+    let rows = load_multi(p, &fx.bot, &fx.root, &a, &fx.ch).await;
+    let (t, out) = ct::pick_with(&rows, &pref, &a, Some(&fx.ch));
+    assert_eq!(out, ct::PrefOut::Hit);
+    assert!(matches!(&t, Tier::Use { t_star: 2, harness, .. } if harness == "codex"));
+    assert_eq!(issue("p2h-2").await, format!("codex/{t2}"));
+}

@@ -128,13 +128,14 @@ pub fn route_of(now: &Now, prev: Option<&Prev>) -> Option<Route> {
                 harness: now.harness.clone(),
             })
         }
-        PrefOut::Hit => prev
-            .is_some_and(|p| !on_pref(p, &now.pref))
-            .then(|| Route::PrefBack {
-                to: now.cred.clone(),
-                harness: now.harness.clone(),
-            }),
-        PrefOut::Unset => {
+        PrefOut::Hit if prev.is_some_and(|p| !on_pref(p, &now.pref)) => Some(Route::PrefBack {
+            to: now.cred.clone(),
+            harness: now.harness.clone(),
+        }),
+        // 자격 선호로 고른 줄은 단계를 건너뛴 것이라 넘김이 아니다. 하네스 선호는 `T*` 안에서만 고르므로(security ①)
+        // 그 단계가 뒤 단계면 단계 넘어감·돌아옴 줄은 선호가 없을 때와 같다.
+        PrefOut::Hit if now.pref.credential_id.is_some() => None,
+        PrefOut::Hit | PrefOut::Unset => {
             let prev_tier = prev.and_then(|p| p.tier);
             if now.tier > now.first_tier && prev_tier != Some(now.tier) {
                 Some(Route::Down {
@@ -448,6 +449,28 @@ mod tests {
             route_of(&n, Some(&prev("b", 1))).map(|r| r.tag()),
             Some("pref_back")
         );
+    }
+
+    #[test]
+    fn harness_hit_in_a_later_tier_is_still_a_tier_line() {
+        // 하네스 선호는 T* 안에서만 고른다 — 뒤 단계에서 그 하네스로 돌면 단계 넘어감 줄(선호 줄 아님).
+        let h = Pref {
+            credential_id: None,
+            harness: Some("claude-code".into()),
+        };
+        let mut down = now(PrefOut::Hit, 2, h.clone());
+        down.cred = "b".into();
+        let mut p = prev("x", 1);
+        p.harness = Some("claude-code".into());
+        assert_eq!(
+            route_of(&down, Some(&p)).map(|r| r.tag()),
+            Some("tier_down")
+        );
+        // 자격 선호로 고른 뒤 단계 줄은 넘김이 아니다.
+        let mut cred = now(PrefOut::Hit, 2, pref_a());
+        cred.cred = "a".into();
+        assert_eq!(route_of(&cred, Some(&prev("a", 2))), None);
+        assert_eq!(route_of(&cred, None), None);
     }
 
     #[test]

@@ -961,24 +961,15 @@ pub async fn pick_for_lease(
             .await
             {
                 Ok(Some(rows)) => {
-                    // P2(s47) — 스레드 선호(사람·에이전트가 고른 자격 · 스레드 모델의 하네스)를 ⓪ 로 먼저 본다.
-                    let pref = match super::cred_tier::load_pref(
+                    // P2(s47) — 스레드 선호: 자격 선호(사람·에이전트가 고른 줄)는 ⓪ 로 단계를 건너뛰고, 스레드 모델의
+                    // 하네스는 `T*` 안에서만 본다. 읽기는 안쪽 저장점이라 실패해도 이 발급을 깨뜨리지 않는다.
+                    let pref = super::cred_tier::load_pref_or_none(
                         &mut sp,
                         t.agent_id,
                         t.thread_root_id,
                         multi,
                     )
-                    .await
-                    {
-                        Ok(p) => p,
-                        Err(e) => {
-                            eprintln!(
-                                "front: lease credential preference read failed ({})",
-                                e.as_database_error().map_or("io", |_| "db")
-                            );
-                            super::cred_tier::Pref::default()
-                        }
-                    };
+                    .await?;
                     let (tier, pref_out) = super::cred_tier::pick_with(
                         &rows,
                         &pref,
@@ -1110,18 +1101,26 @@ pub async fn pick_for_lease(
             });
         }
     }
-    // P2 — 바뀔 때만 줄: 같은 (에이전트, 스레드)의 바로 앞 임대와 견준다. 읽기 실패는 줄 없이 지나간다.
+    // P2 — 바뀔 때만 줄: 같은 (에이전트, 스레드)의 바로 앞 임대와 견준다. 안쪽 저장점에서 읽어 실패는 줄 없이 지나간다
+    // (바깥 저장점을 깨뜨려 임대 발급이 실패하지 않게).
     let route = match route_now {
-        Some(now) => match super::cred_route::prev_on(&mut sp, t).await {
-            Ok(prev) => super::cred_route::route_of(&now, prev.as_ref()),
-            Err(e) => {
-                eprintln!(
-                    "front: credential route prev read failed ({})",
-                    e.as_database_error().map_or("io", |_| "db")
-                );
-                None
+        Some(now) => {
+            let mut inner = sp.begin().await?;
+            match super::cred_route::prev_on(&mut inner, t).await {
+                Ok(prev) => {
+                    inner.commit().await?;
+                    super::cred_route::route_of(&now, prev.as_ref())
+                }
+                Err(e) => {
+                    inner.rollback().await?;
+                    eprintln!(
+                        "front: credential route prev read failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    );
+                    None
+                }
             }
-        },
+        }
         None => None,
     };
     sp.commit().await?;
