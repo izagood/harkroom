@@ -196,7 +196,7 @@ export function groupAgentExchanges(
      * **결과는 언제나 채팅 칸에 선다**(s127 A). 미리보기·사람에게 온 카드·머지 줄·실패는 작업 칸
      * 글이어도 띠에 들지 않는다 — 띠가 그 자리에서 둘로 갈라지고 시간 순서는 그대로다.
      */
-    if (isAgent(m.authorId) && isResult(m)) {
+    if (m.lane != null && isAgent(m.authorId) && isResult(m)) {
       flush();
       answered.add(m.authorId);
       out.push(slot);
