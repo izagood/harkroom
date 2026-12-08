@@ -195,6 +195,9 @@ impl std::fmt::Debug for TurnLease {
     }
 }
 
+/// 서버 `turn_lease_routes::TIER_WAIT_CODE` 와 같은 글자.
+pub const TIER_WAIT_CODE: &str = "credential_tier_wait";
+
 /// `issueTurnLease` 의 결말.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeaseOutcome {
@@ -505,7 +508,9 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
                 "[secretLeases] 임대 발급 거절 cause={cause_message_id} status={} code={code}",
                 res.status
             ));
-            if res.status == 409 && code == "lease_used" {
+            // `credential_tier_wait`(서버 X4a·security C2): 단계 고르기가 기다림을 냈다 — 임대가 없다. 비밀 없이 돌면
+            // 「바쁘면 기다림」이 깨지므로 `lease_used` 와 같이 조용히 미뤘다 다시 묻는다(상한이면 시작하지 않고 실패로 알린다).
+            if res.status == 409 && (code == "lease_used" || code == TIER_WAIT_CODE) {
                 return LeaseOutcome::LeaseUsed;
             }
             return if res.status == 0 || res.status >= 500 {
@@ -1011,6 +1016,18 @@ mod tests {
         assert_eq!(r.reach, Some(vec!["a".to_string()]));
         // 끊김 → 빈 규칙·reach 없음
         assert_eq!(c.tool_rule_sets("ch", None), ToolRuleSets::default());
+    }
+
+    #[test]
+    fn tier_wait_defers_like_lease_used() {
+        let f = Fake::with(&[(409, r#"{"error":{"code":"credential_tier_wait"}}"#)]);
+        let c = HarkroomRestClient::new(&f);
+        let log = |_: &str| {};
+        assert_eq!(
+            c.issue_turn_lease("m1", &log, None, None, None),
+            LeaseOutcome::LeaseUsed,
+            "단계 기다림은 비밀 없이 돌지 않고 미룬다"
+        );
     }
 
     #[test]

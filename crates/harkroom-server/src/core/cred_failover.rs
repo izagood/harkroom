@@ -888,6 +888,16 @@ pub enum LeasePick {
         cause: super::measure::LeaseGap,
         sub: &'static str,
     },
+    /// 단계 고르기(`on`)가 기다림을 냈다 — 부르는 쪽(발급)이 임대를 내지 않는다(security C2).
+    Wait { t_star: i16 },
+}
+
+/// 기다림이면 그 `T*`(순수) — 발급이 임대를 되돌릴지 정한다.
+pub fn tier_wait(pick: &LeasePick) -> Option<i16> {
+    match pick {
+        LeasePick::Wait { t_star } => Some(*t_star),
+        _ => None,
+    }
 }
 
 /// 임대 발급 tx 안에서 그 턴의 자격 줄을 **한 번** 고르고 임대에 적는다 — 고르기·고정·적기가 한 tx 다(D10).
@@ -943,12 +953,9 @@ pub async fn pick_for_lease(
         }
     };
     let picked_res = match tiered {
-        Some(super::cred_tier::Tier::Wait { .. }) => {
+        Some(super::cred_tier::Tier::Wait { t_star }) => {
             sp.commit().await?;
-            return Ok(LeasePick::Gap {
-                cause: LeaseGap::Refused,
-                sub: "tier_wait",
-            });
+            return Ok(LeasePick::Wait { t_star });
         }
         Some(super::cred_tier::Tier::Use { chosen, over, .. }) => Ok(Picked {
             verdict: Ok(chosen),
@@ -1029,6 +1036,8 @@ pub fn after_commit(t: &Turn<'_>, pick: LeasePick) {
         LeasePick::Gap { cause, sub } => {
             super::measure::lease_gap(t.agent_id, Some(t.lease_id), cause, sub);
         }
+        // 발급이 되돌려서 여기 오지 않는다(임대가 없다).
+        LeasePick::Wait { .. } => {}
         LeasePick::Noted { over: None, .. } => {}
         LeasePick::Noted {
             over: Some(over), ..
@@ -1068,6 +1077,7 @@ pub async fn pick_and_settle(pool: &sqlx::PgPool, t: &Turn<'_>) -> sqlx::Result<
             super::measure::lease_gap(t.agent_id, Some(t.lease_id), cause, sub);
             Ok(None)
         }
+        LeasePick::Wait { .. } => Ok(None),
     }
 }
 

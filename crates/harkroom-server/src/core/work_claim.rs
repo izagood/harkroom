@@ -465,7 +465,148 @@ pub async fn claim_narrowed_with(
     .map(Ok)
 }
 
+/// X4a — 단계 고르기가 `on` 일 때 후보를 여럿 본다: 앞 후보가 이 기기에서 「기다림」(`T_o ≠ T*`)이면 건너뛰고 다음 후보를 본다.
+/// 후보 보기 문장에서 머리(담당·채널·스레드를 더 읽음)와 꼬리(`limit`)만 바꾼 판이다 — 자격·순서·겹침 조건은 같은 문장이다.
+const TIER_CANDIDATES: i64 = 16;
+
+fn tier_candidate_sql(base: &'static str) -> &'static str {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<usize, &'static str>>> = OnceLock::new();
+    let key = base.as_ptr() as usize;
+    let mut m = CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    m.entry(key)
+        .or_insert_with(|| Box::leak(tier_candidate_text(base).into_boxed_str()))
+}
+
+/// [`tier_candidate_sql`] 의 글자 바꾸기(순수).
+pub fn tier_candidate_text(base: &str) -> String {
+    let head = "select w.id::text, w.root_id::text ";
+    let body = base.strip_prefix(head).unwrap_or(base);
+    let body = body.trim_end();
+    let body = body.strip_suffix("limit 1").unwrap_or(body);
+    format!(
+        "select w.id::text, w.root_id::text, w.assignee_account_id::text, w.channel_id::text, w.thread_root_id::text \
+         {body}limit {TIER_CANDIDATES}"
+    )
+}
+
+type TierCand = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+/// 단계 문지기를 지난 후보만 잡는다(`on` 일 때만 부른다). 기다림인 후보는 판에 그대로 남는다 — 같은 단계 줄이 있는 다른
+/// 기기가 잡거나, 줄이 풀린 뒤 이 기기가 다시 당긴다.
+async fn claim_tiered(
+    pool: &PgPool,
+    sql: (&'static str, &'static str),
+    operator_id: &str,
+    slot_generation: i64,
+    lease: Option<i32>,
+    agents: Option<&[String]>,
+    thread_root_id: Option<&str>,
+) -> sqlx::Result<Option<Claimed>> {
+    let cands: Vec<TierCand> = sqlx::query_as(tier_candidate_sql(sql.0))
+        .bind(operator_id)
+        .bind(agents)
+        .bind(None::<&str>)
+        .bind(thread_root_id)
+        .fetch_all(pool)
+        .await?;
+    for (cand_id, root_id, agent, channel, thread) in cands {
+        if let (Some(agent), Some(channel), Some(thread)) = (agent, channel, thread) {
+            let mut conn = pool.acquire().await?;
+            let gate = super::cred_tier::gate_with(
+                &mut conn,
+                Some(super::cred_tier::Mode::On),
+                &agent,
+                &thread,
+                operator_id,
+                &channel,
+            )
+            .await?;
+            if let super::cred_tier::Gate::Wait { .. } = gate {
+                continue;
+            }
+        }
+        if let Some(c) = claim_at(
+            pool,
+            sql.1,
+            operator_id,
+            slot_generation,
+            lease,
+            agents,
+            thread_root_id,
+            &cand_id,
+            &root_id,
+        )
+        .await?
+        {
+            return Ok(Some(c));
+        }
+    }
+    Ok(None)
+}
+
+/// 고른 후보 하나를 뿌리 잠금 안에서 잡는다 — 못 잡았으면(겹쳐 잡다 짐) `None`.
+#[allow(clippy::too_many_arguments)]
+async fn claim_at(
+    pool: &PgPool,
+    claim_sql: &'static str,
+    operator_id: &str,
+    slot_generation: i64,
+    lease: Option<i32>,
+    agents: Option<&[String]>,
+    thread_root_id: Option<&str>,
+    cand_id: &str,
+    root_id: &str,
+) -> sqlx::Result<Option<Claimed>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(ROOT_LOCK_SQL)
+        .bind(root_id)
+        .execute(&mut *tx)
+        .await?;
+    let row: Option<ClaimRow> = sqlx::query_as(claim_sql)
+        .bind(operator_id)
+        .bind(agents)
+        .bind(cand_id)
+        .bind(thread_root_id)
+        .bind(slot_generation)
+        .bind(lease_secs(lease))
+        .fetch_optional(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(match row {
+        Some((
+            work_id,
+            agent_id,
+            channel_id,
+            thread_root_id,
+            root_id,
+            Some(attempts),
+            Some(lease_expires_at),
+        )) => Some(Claimed {
+            work_id,
+            agent_id,
+            channel_id,
+            thread_root_id,
+            root_id,
+            attempts,
+            lease_expires_at,
+        }),
+        _ => None,
+    })
+}
+
 /// 후보 하나를 골라 잡는다 — `sql` 은 (후보 보기, 잡는 문장) 짝이다(좁힌 잡기 또는 pull). 인자는 이미 본 것으로 친다.
+/// 단계 고르기가 `on` 이면 [`claim_tiered`] — 이 기기에서 기다림인 후보는 건너뛴다(X4a `T_o = T*`). 꺼짐·그림자는 그대로다.
 async fn claim_one(
     pool: &PgPool,
     sql: (&'static str, &'static str),
@@ -475,6 +616,18 @@ async fn claim_one(
     agents: Option<&[String]>,
     thread_root_id: Option<&str>,
 ) -> sqlx::Result<Option<Claimed>> {
+    if super::cred_tier::mode() == Some(super::cred_tier::Mode::On) {
+        return claim_tiered(
+            pool,
+            sql,
+            operator_id,
+            slot_generation,
+            lease,
+            agents,
+            thread_root_id,
+        )
+        .await;
+    }
     for _ in 0..RACE_RETRIES {
         // ① 잠그지 않고 후보와 그 뿌리를 본다.
         let cand: Option<(String, String)> = sqlx::query_as(sql.0)
@@ -707,6 +860,27 @@ pub async fn note_turn_with(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tier_candidate_text_keeps_conditions_and_widens_limit() {
+        for base in [CANDIDATE_SQL, PULL_CANDIDATE_SQL, PULL_CANDIDATE_WAKE_SQL] {
+            let t = tier_candidate_text(base);
+            assert!(
+                t.starts_with("select w.id::text, w.root_id::text, w.assignee_account_id::text"),
+                "{t}"
+            );
+            assert!(
+                t.trim_end().ends_with(&format!("limit {TIER_CANDIDATES}")),
+                "{t}"
+            );
+            assert!(!t.trim_end().ends_with("limit 1"), "{t}");
+            let body = base
+                .strip_prefix("select w.id::text, w.root_id::text ")
+                .unwrap();
+            let body = body.trim_end().strip_suffix("limit 1").unwrap();
+            assert!(t.contains(body), "자격·순서·겹침 조건은 같은 문장");
+        }
+    }
+
     use super::*;
 
     #[test]
