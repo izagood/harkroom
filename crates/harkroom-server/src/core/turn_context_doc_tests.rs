@@ -151,7 +151,9 @@ fn result_lines_pick_my_deps_then_recent_ten() {
     let out = result_lines(&plan, me);
     assert_eq!(
         out[0],
-        format!("단계 결과(내 앞 단계 + 최근 끝난 {RECENT_RESULTS}개 — 나머지는 thread.plan):")
+        format!(
+            "단계 결과(내 앞 단계 + 최근 끝난 {RECENT_RESULTS}개 + 뺀 단계 — 나머지는 thread.plan):"
+        )
     );
     assert_eq!(out[1], "  s1 끝: 옛 결과");
     assert_eq!(out[2], "  s13 뺌: 결과 13");
@@ -161,6 +163,72 @@ fn result_lines_pick_my_deps_then_recent_ten() {
     let none: ThreadPlanSnapshot = serde_json::from_value(json!({ "doc": { "goal": "g", "steps": [] }, "rev": 1,
         "updatedAt": "x", "derived": {}, "progress": { "done": 0, "total": 0, "active": 0, "blocked": 0, "waiting": 0 }, "linked": [] })).unwrap();
     assert!(result_lines(&none, me).is_empty());
+}
+
+fn results_plan(steps: Vec<Value>) -> ThreadPlanSnapshot {
+    serde_json::from_value(json!({ "doc": { "goal": "g", "steps": steps }, "rev": 1,
+        "updatedAt": "2026-03-01T00:00:00.000Z", "derived": {},
+        "progress": { "done": 0, "total": 0, "active": 0, "blocked": 0, "waiting": 0 }, "linked": [] }))
+    .unwrap()
+}
+
+/// P2 — 최근 10개 밖으로 밀린 뺀 단계도 늘 싣는다(끝난 단계는 그대로 빠진다). 내 앞 단계로 이미 실린 것은 두 번 싣지 않는다.
+#[test]
+fn result_lines_keep_old_dropped_steps() {
+    let me = "00000000-0000-4000-8000-0000000000aa";
+    let mut steps = vec![
+        json!({ "id": "s1", "title": "옛 뺌", "state": "done", "result": { "kind": "dropped", "text": "안 하기로 함", "at": "2026-01-01T00:00:00.000Z" } }),
+        json!({ "id": "s2", "title": "옛 끝", "state": "done", "result": { "kind": "done", "text": "옛 끝 결과", "at": "2026-01-02T00:00:00.000Z" } }),
+        json!({ "id": "s3", "title": "옛 뺌·앞 단계", "state": "done", "result": { "kind": "dropped", "text": "앞 단계로 실림", "at": "2026-01-03T00:00:00.000Z" } }),
+    ];
+    for i in 4..=13 {
+        steps.push(json!({ "id": format!("s{i}"), "title": "t", "state": "done",
+            "result": { "kind": "done", "text": format!("결과 {i}"), "at": format!("2026-02-{i:02}T00:00:00.000Z") } }));
+    }
+    steps.push(json!({ "id": "s14", "title": "내 것", "state": "pending", "assigneeId": me, "dependsOn": ["s3"] }));
+    let out = result_lines(&results_plan(steps), me);
+    assert_eq!(out[1], "  s3 뺌: 앞 단계로 실림");
+    assert_eq!(out.len(), 1 + 1 + RECENT_RESULTS + 1, "{out:#?}");
+    assert_eq!(out.last().unwrap(), "  s1 뺌: 안 하기로 함");
+    assert!(!out.iter().any(|l| l.contains("s2 ")), "{out:#?}");
+    assert_eq!(out.iter().filter(|l| l.contains("s3 ")).count(), 1);
+}
+
+/// P2 — 옛 뺀 단계는 10줄·1,000자까지, 넘치면 꼬리 한 줄로 수만.
+#[test]
+fn result_lines_cap_old_dropped_steps() {
+    let me = "00000000-0000-4000-8000-0000000000aa";
+    let mut steps: Vec<Value> = (1..=12)
+        .map(|i| json!({ "id": format!("s{i}"), "title": "뺌", "state": "done",
+            "result": { "kind": "dropped", "text": format!("뺀 까닭 {i}"), "at": format!("2026-01-{i:02}T00:00:00.000Z") } }))
+        .collect();
+    for i in 13..=22 {
+        steps.push(json!({ "id": format!("s{i}"), "title": "t", "state": "done",
+            "result": { "kind": "done", "text": format!("결과 {i}"), "at": format!("2026-02-{:02}T00:00:00.000Z", i - 10) } }));
+    }
+    let out = result_lines(&results_plan(steps), me);
+    let older = &out[1 + RECENT_RESULTS..];
+    assert_eq!(older.len(), DROPPED_RESULTS_MAX_LINES + 1, "{out:#?}");
+    assert_eq!(older[0], "  s12 뺌: 뺀 까닭 12");
+    assert_eq!(older.last().unwrap(), "  (뺀 단계 2개 더 — thread.plan)");
+
+    let long = "가".repeat(300);
+    let steps: Vec<Value> = (1..=5)
+        .map(|i| json!({ "id": format!("s{i}"), "title": "뺌", "state": "done",
+            "result": { "kind": "dropped", "text": long, "at": format!("2026-01-{i:02}T00:00:00.000Z") } }))
+        .chain((6..=15).map(|i| json!({ "id": format!("s{i}"), "title": "t", "state": "done",
+            "result": { "kind": "done", "text": "끝", "at": format!("2026-02-{i:02}T00:00:00.000Z") } })))
+        .collect();
+    let out = result_lines(&results_plan(steps), me);
+    let older = &out[1 + RECENT_RESULTS..];
+    let body = &older[..older.len() - 1];
+    let used: usize = body.iter().map(|l| l.encode_utf16().count() + 1).sum();
+    assert!(used <= DROPPED_RESULTS_MAX_CHARS, "{used}");
+    assert!(!body.is_empty());
+    assert_eq!(
+        older.last().unwrap(),
+        &format!("  (뺀 단계 {}개 더 — thread.plan)", 5 - body.len())
+    );
 }
 
 /// EC3 — 사람 글 원문·카드 물음·고른 답·덧붙인 답에 든 비밀 꼴은 가려서 싣는다(저장된 글은 그대로 — 옛 글도 덮인다).

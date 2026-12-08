@@ -384,8 +384,13 @@ pub fn render_plan_body(plan: &ThreadPlanSnapshot, me_id: &str) -> Vec<String> {
 }
 
 /// 단계 결과 칸(EC4)에서 실을 것 — 내 열린 단계의 앞 단계 결과 전부 + 최근 끝난 [`RECENT_RESULTS`]개(적은 때 `at` 이 늦은
-/// 차례, 같으면 계획판 뒤쪽 먼저). 결과 칸이 빈 단계는 싣지 않는다. 실을 것이 없으면 빈 목록(머리줄도 없음).
+/// 차례, 같으면 계획판 뒤쪽 먼저) + 그 밖의 뺀 단계(`result.kind = dropped`, P2). 결과 칸이 빈 단계는 싣지 않는다.
+/// 실을 것이 없으면 빈 목록(머리줄도 없음).
 pub const RECENT_RESULTS: usize = 10;
+/// P2 — 최근 [`RECENT_RESULTS`]개 밖의 뺀 단계는 늘 싣되 이만큼까지만(줄 수·UTF-16 글자 수, 줄 끝 개행 포함). 「안 하기로
+/// 한 일」은 오래돼도 다음 턴이 다시 꺼내지 않게 남아야 한다 — 넘치면 꼬리 한 줄로 수만 알린다.
+pub const DROPPED_RESULTS_MAX_LINES: usize = 10;
+pub const DROPPED_RESULTS_MAX_CHARS: usize = 1_000;
 
 fn result_lines(plan: &ThreadPlanSnapshot, me_id: &str) -> Vec<String> {
     let steps = &plan.doc.steps;
@@ -422,21 +427,44 @@ fn result_lines(plan: &ThreadPlanSnapshot, me_id: &str) -> Vec<String> {
         };
         at(b).cmp(&at(a)).then(bi.cmp(ai))
     });
-    for (_, s) in recent.into_iter().take(RECENT_RESULTS) {
-        if !picked.iter().any(|p| p.id == s.id) {
+    let mut older = Vec::new();
+    for (i, (_, s)) in recent.into_iter().enumerate() {
+        if picked.iter().any(|p| p.id == s.id) {
+            continue;
+        }
+        if i < RECENT_RESULTS {
             picked.push(s);
+        } else if s.result.as_ref().is_some_and(|r| r.kind == "dropped") {
+            older.push(s);
         }
     }
-    if picked.is_empty() {
+    if picked.is_empty() && older.is_empty() {
         return Vec::new();
     }
-    let mut out = vec![format!(
-        "단계 결과(내 앞 단계 + 최근 끝난 {RECENT_RESULTS}개 — 나머지는 thread.plan):"
-    )];
-    for s in picked {
-        let Some(r) = &s.result else { continue };
+    let line = |s: &PlanStep| {
+        let r = s.result.as_ref()?;
         let label = if r.kind == "dropped" { "뺌" } else { "끝" };
-        out.push(format!("  {} {label}: {}", s.id, one(Some(&r.text))));
+        Some(format!("  {} {label}: {}", s.id, one(Some(&r.text))))
+    };
+    let mut out = vec![format!(
+        "단계 결과(내 앞 단계 + 최근 끝난 {RECENT_RESULTS}개 + 뺀 단계 — 나머지는 thread.plan):"
+    )];
+    out.extend(picked.into_iter().filter_map(line));
+    let (mut kept, mut used) = (0usize, 0usize);
+    for l in older.iter().filter_map(|s| line(s)) {
+        let size = utf16_len(&l) + 1;
+        if kept >= DROPPED_RESULTS_MAX_LINES || used + size > DROPPED_RESULTS_MAX_CHARS {
+            break;
+        }
+        out.push(l);
+        kept += 1;
+        used += size;
+    }
+    if kept < older.len() {
+        out.push(format!(
+            "  (뺀 단계 {}개 더 — thread.plan)",
+            older.len() - kept
+        ));
     }
     out
 }
