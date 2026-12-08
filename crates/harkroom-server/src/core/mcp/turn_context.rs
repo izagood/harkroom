@@ -14,6 +14,9 @@
 //! - 작업 사실 줄(TC9): [`crate::core::turn_context_facts::read_facts`] — 부른 계정 자신의 위임·예약·카드·내 단계 PR·다른 턴.
 //!   거절이 아니라 보조 층이라, 못 읽으면 그 층만 빠진다.
 //!
+//! - 최근 창(EC9): [`crate::core::turn_context_recent::read_window`] — 채팅 칸의 에이전트 답 최근 N + 부른 계정의 작업 로그 최근 M
+//!   (일반 글만). 같은 스레드 안만 읽고, 가시성은 앞 읽기가 봤다. 보조 층이라 못 읽으면 그 층만 빠진다.
+//!
 //! 하나라도 거절(`not_found`·`not_root`·`forbidden`·`agents_only` 등)이면 문서 없이 그 거절을 그대로 돌려준다.
 //! 답 모양: `{doc, layers:[{name, chars}]}` — `chars` 는 UTF-16 길이(프롬프트 예산 단위).
 use crate::auth::Account;
@@ -100,6 +103,8 @@ pub struct Ec6 {
     pub decisions: Option<Value>,
     /// 처분 안 된 사람 글 id(EC7 셈).
     pub undisposed: Option<std::collections::HashSet<String>>,
+    /// EC9 — 최근 창 두 질의(채팅 최근 N · 내 일 로그 최근 M). 보조라 못 읽으면 `None`(층 없음).
+    pub recent: Option<crate::core::turn_context_recent::RecentWindow>,
 }
 
 /// [`compose_with`] + EC6 — 사람 말 층은 원문 창(6,000자 · 처분 안 된 말 먼저 · 권한·머지 카드 답 한 줄)으로, 그 앞에 결정 장부 층.
@@ -159,6 +164,13 @@ pub fn compose_ec6(
     }
     if let Some(l) = facts.and_then(crate::core::turn_context_facts::work_facts_layer) {
         blocks.push(("work-facts", l.join("\n")));
+    }
+    if let Some(l) = ec6
+        .recent
+        .as_ref()
+        .and_then(crate::core::turn_context_recent::recent_window_layer)
+    {
+        blocks.push(("recent-window", l.join("\n")));
     }
     for (name, text) in &blocks {
         layers.push(json!({"name": name, "chars": text.encode_utf16().count()}));
@@ -226,6 +238,7 @@ pub async fn answer(
         Ec6 {
             decisions: super::thread_decision::read_for(read, &me.id, &root, false).await,
             undisposed: super::disposal::undisposed_ids(read, &root).await,
+            recent: crate::core::turn_context_recent::read_window(read, &me.id, &root).await,
         }
     } else {
         Ec6::default()
