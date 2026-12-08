@@ -80,6 +80,31 @@ pub const CRED_TIER_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_turn_lease.credential_id", "SELECT"),
 ];
 
+/// X5b — 하네스 집합으로 고르기([`TIER_SQL_MULTI`])가 더 쓰는 칸. 없으면 고르기는 첫 하네스 하나로만 본다(지금 그대로).
+/// `secret_turn_lease.harness`(migration 245)는 고른 하네스를 임대에 적는 칸이다.
+pub const HARNESS_PICK_PRIVILEGES: &[(&str, &str)] = &[
+    ("agent_harness", "SELECT"),
+    ("operator_capability", "SELECT"),
+    ("secret_turn_lease.harness", "SELECT"),
+    ("secret_turn_lease.harness", "UPDATE"),
+];
+
+static HARNESS_PICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 하네스 집합 고르기를 켠다(프로세스에 한 번) — `main.rs` 가 [`HARNESS_PICK_PRIVILEGES`] 를 본 뒤 부른다.
+pub fn enable_harness_pick() {
+    HARNESS_PICK.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn harness_pick_enabled() -> bool {
+    HARNESS_PICK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 하네스 집합으로 고르나(순수) — 스위치가 `on` 이고 권한이 있을 때만. 꺼짐·그림자는 첫 하네스 하나(지금 그대로).
+pub fn multi_of(mode: Option<Mode>, harness_pick: bool) -> bool {
+    mode == Some(Mode::On) && harness_pick
+}
+
 /// 후보 한 줄.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TierRow {
@@ -101,11 +126,14 @@ pub struct TierRow {
 
 /// 고른 결과.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)] // 한 번 고르고 바로 푸는 값이다 — 상자에 담을 까닭이 없다.
 pub enum Tier {
     /// 그 줄을 쓴다. `over` 가 있으면 앞 단계가 다 못 써서 넘어온 줄이다.
     Use {
         index: usize,
         chosen: Chosen,
+        /// 고른 줄의 하네스(X5b) — 하네스 집합 판이면 집합 중 하나, 아니면 첫 하네스.
+        harness: String,
         t_star: i16,
         over: Option<Over>,
     },
@@ -212,6 +240,7 @@ pub fn pick(rows: &[TierRow], operator_id: &str, lease_channel: Option<&str>) ->
     Tier::Use {
         index,
         chosen,
+        harness: rows[index].row.harness.clone(),
         t_star,
         over,
     }
@@ -262,15 +291,10 @@ pub fn event(
     }
 }
 
-/// 그 (에이전트 `$1`, 스레드 `$2`, 이 턴의 기기 `$3`, 임대 채널 `$4`)의 허용 줄 전부와 단계 고르기 재료. 목록 순서는
-/// (단계, 자리, 기본, 넣은 때, 줄 id). 고정 줄의 `set_by_kind` 는 맨 끝 칸(모든 줄에 같다).
-pub const TIER_SQL: &str = "with a as ( \
-         select coalesce((select g.harness from agent_config g where g.account_id = $1::uuid), 'claude-code') as harness \
-       ), live as ( \
-         select o.id, o.owner_account_id from operator o \
-          where o.revoked_at is null and o.last_seen_at > now() - make_interval(secs => 120) \
-       ) \
-       select c.id::text, c.kind, a.harness, \
+/// 두 판이 같이 쓰는 몸통 — `a`(하네스 후보: harness·hpos·h_here·h_any)와 `live` 를 앞에서 정한다.
+macro_rules! tier_body {
+    () => {
+        "select c.id::text, c.kind, a.harness, \
               (cardinality(c.harnesses) = 0 or a.harness = any (c.harnesses)) as harness_ok, \
               (c.kind = 'key' or (c.kind = 'local' and c.operator_id is null) \
                  or (c.owner_account_id is not null and x.added_by = c.owner_account_id)) as allowed, \
@@ -281,15 +305,15 @@ pub const TIER_SQL: &str = "with a as ( \
               case when c.kind = 'key' then exists (select 1 from secret_grant sg \
                      where sg.secret_id = l.secret_id and sg.agent_id = $1::uuid and sg.suspended_at is null \
                        and (sg.operator_id is null or sg.operator_id = $3::uuid) \
-                       and (sg.channel_id is null or sg.channel_id = $4::uuid)) \
-                   when c.kind = 'local' and c.operator_id is null then true \
-                   when c.kind = 'local' then c.operator_id = $3::uuid \
+                       and (sg.channel_id is null or sg.channel_id = $4::uuid)) and a.h_here \
+                   when c.kind = 'local' and c.operator_id is null then a.h_here \
+                   when c.kind = 'local' then c.operator_id = $3::uuid and a.h_here \
                      and exists (select 1 from live o where o.id = c.operator_id and o.owner_account_id = c.owner_account_id) \
                      and coalesce((select p.usable from credential_presence p \
                        where p.credential_id = c.id and p.operator_id = c.operator_id), 1) > 0 \
                    else exists (select 1 from credential_presence p join live o on o.id = p.operator_id \
                      where p.credential_id = c.id and p.operator_id = $3::uuid \
-                       and o.owner_account_id = c.owner_account_id and coalesce(p.usable, 1) > 0) \
+                       and o.owner_account_id = c.owner_account_id and coalesce(p.usable, 1) > 0) and a.h_here \
               end as here, \
               case when c.kind = 'key' then exists (select 1 from secret_grant sg \
                        where sg.secret_id = l.secret_id and sg.agent_id = $1::uuid and sg.suspended_at is null \
@@ -312,7 +336,7 @@ pub const TIER_SQL: &str = "with a as ( \
                        and not exists (select 1 from exec_credential_limit lm \
                          where lm.credential_id = c.id and lm.until > now() \
                            and (lm.operator_id is null or lm.operator_id = p.operator_id))) \
-              end as anywhere, \
+              end and a.h_any as anywhere, \
               (select lm.reason from exec_credential_limit lm \
                 where lm.credential_id = c.id and lm.until > now() \
                   and (lm.operator_id is null or lm.operator_id = $3::uuid \
@@ -330,8 +354,47 @@ pub const TIER_SQL: &str = "with a as ( \
         cross join a \
          left join exec_key_link l on l.id = c.key_link_id \
         where x.agent_id = $1::uuid \
-        order by x.tier, x.position, x.is_default desc, x.added_at, x.credential_id \
-        limit 64";
+        order by x.tier, x.position, x.is_default desc, x.added_at, x.credential_id, a.hpos \
+        limit 256"
+    };
+}
+
+/// 그 (에이전트 `$1`, 스레드 `$2`, 이 턴의 기기 `$3`, 임대 채널 `$4`)의 허용 줄 전부와 단계 고르기 재료. 목록 순서는
+/// (단계, 자리, 기본, 넣은 때, 줄 id). 고정 줄의 `set_by_kind` 는 맨 끝 칸(모든 줄에 같다).
+pub const TIER_SQL: &str = concat!(
+    "with live as ( \
+         select o.id, o.owner_account_id from operator o \
+          where o.revoked_at is null and o.last_seen_at > now() - make_interval(secs => 120) \
+       ), a as ( \
+         select coalesce((select g.harness from agent_config g where g.account_id = $1::uuid), 'claude-code') as harness, \
+                1 as hpos, true as h_here, true as h_any \
+       ) ",
+    tier_body!()
+);
+
+/// X5b — [`TIER_SQL`] 의 하네스 **집합** 판(`CRED_TIER=on` ∧ [`HARNESS_PICK_PRIVILEGES`] 있을 때만). 후보가 (하네스 h, 자격 c) 다:
+/// - h ∈ `agent_harness`(자리 차례). 표에 줄이 없으면 `agent_config.harness` 하나(지금과 같다).
+/// - 첫 하네스(자리 1)는 지금처럼 늘 후보다 — 설치 보고를 보지 않는다(러너가 이미 그 하네스로 돈다).
+/// - 자리 2 부터는 그 기기가 hello 로 설치를 보고했을 때만(`operator_capability.body.harnesses[h].installed = true`):
+///   `h_here` 는 이 턴의 기기, `h_any` 는 살아 있는 기기 어디든(`T*` 재료).
+/// - c 의 하네스 맞음(`harness_ok`)·풀 하네스 맞음(`judge`)은 줄마다 그 h 로 본다.
+pub const TIER_SQL_MULTI: &str = concat!(
+    "with live as ( \
+         select o.id, o.owner_account_id from operator o \
+          where o.revoked_at is null and o.last_seen_at > now() - make_interval(secs => 120) \
+       ), a as ( \
+         select h.harness, h.position as hpos, \
+                (h.position = 1 or exists (select 1 from operator_capability oc join live o on o.id = oc.operator_id \
+                   where oc.operator_id = $3::uuid and oc.body -> 'harnesses' -> h.harness ->> 'installed' = 'true')) as h_here, \
+                (h.position = 1 or exists (select 1 from operator_capability oc join live o on o.id = oc.operator_id \
+                   where oc.body -> 'harnesses' -> h.harness ->> 'installed' = 'true')) as h_any \
+           from agent_harness h where h.agent_id = $1::uuid \
+         union all \
+         select coalesce((select g.harness from agent_config g where g.account_id = $1::uuid), 'claude-code'), 1, true, true \
+          where not exists (select 1 from agent_harness h2 where h2.agent_id = $1::uuid) \
+       ) ",
+    tier_body!()
+);
 
 /// 재료를 읽는다. 사람·에이전트가 고른 스레드 자격이 있거나 목록이 비면 `None`(지금 고르기로 답한다).
 pub async fn load(
@@ -341,8 +404,28 @@ pub async fn load(
     operator_id: &str,
     lease_channel: &str,
 ) -> sqlx::Result<Option<Vec<TierRow>>> {
+    load_with(
+        conn,
+        agent_id,
+        thread_root_id,
+        operator_id,
+        lease_channel,
+        false,
+    )
+    .await
+}
+
+/// [`load`] — `multi` 면 하네스 집합 판([`TIER_SQL_MULTI`], 후보 = (하네스, 자격)). 부르는 쪽이 [`multi_of`] 로 정한다.
+pub async fn load_with(
+    conn: &mut sqlx::PgConnection,
+    agent_id: &str,
+    thread_root_id: &str,
+    operator_id: &str,
+    lease_channel: &str,
+    multi: bool,
+) -> sqlx::Result<Option<Vec<TierRow>>> {
     use sqlx::Row as _;
-    let rows = sqlx::query(TIER_SQL)
+    let rows = sqlx::query(if multi { TIER_SQL_MULTI } else { TIER_SQL })
         .bind(agent_id)
         .bind(thread_root_id)
         .bind(operator_id)
@@ -424,7 +507,17 @@ pub async fn gate_with(
     if mode != Some(Mode::On) {
         return Ok(Gate::Go);
     }
-    let Some(rows) = load(conn, agent_id, thread_root_id, operator_id, channel_id).await? else {
+    let multi = multi_of(mode, harness_pick_enabled());
+    let Some(rows) = load_with(
+        conn,
+        agent_id,
+        thread_root_id,
+        operator_id,
+        channel_id,
+        multi,
+    )
+    .await?
+    else {
         return Ok(Gate::Go);
     };
     let tier = pick(&rows, operator_id, Some(channel_id));
@@ -630,5 +723,71 @@ mod tests {
         assert!(TIER_SQL.contains("o.owner_account_id = c.owner_account_id"));
         assert!(TIER_SQL.contains("s.ended_at is null"));
         assert_eq!(LIVE_SECS, 120);
+    }
+
+    #[test]
+    fn multi_harness_only_when_on_with_privileges() {
+        assert!(multi_of(Some(Mode::On), true));
+        assert!(
+            !multi_of(Some(Mode::On), false),
+            "권한 없으면 첫 하네스 하나"
+        );
+        assert!(!multi_of(Some(Mode::Shadow), true), "그림자는 지금 그대로");
+        assert!(!multi_of(None, true), "꺼짐은 지금 그대로");
+    }
+
+    #[test]
+    fn multi_sql_reads_the_set_and_device_install_only_past_primary() {
+        assert!(
+            !TIER_SQL.contains("agent_harness"),
+            "단일 판은 새 표를 안 읽는다"
+        );
+        assert!(!TIER_SQL.contains("operator_capability"));
+        assert!(TIER_SQL_MULTI.contains("from agent_harness h where h.agent_id = $1::uuid"));
+        assert!(TIER_SQL_MULTI.contains("h.position = 1 or exists"));
+        assert!(TIER_SQL_MULTI.contains("->> 'installed' = 'true'"));
+        assert!(TIER_SQL_MULTI.contains("oc.operator_id = $3::uuid"));
+        assert!(TIER_SQL_MULTI.contains("x.credential_id, a.hpos"));
+        // 몸통은 두 판이 같다.
+        let body = |q: &str| q[q.find(") select").unwrap()..].to_owned();
+        assert_eq!(body(TIER_SQL), body(TIER_SQL_MULTI));
+    }
+
+    #[test]
+    fn picked_line_carries_its_harness() {
+        // 같은 줄이 두 하네스로 두 후보 — 자격이 codex 만 받으면(claude-code 후보 harness_ok=false) codex 후보가 골린다.
+        let mut cc = row("l", "local", 1);
+        cc.row.harness_ok = false;
+        let mut cx = row("l", "local", 1);
+        cx.row.harness = "codex".into();
+        match pick(&[cc, cx], OP, None) {
+            Tier::Use { index, harness, .. } => {
+                assert_eq!(index, 1);
+                assert_eq!(harness, "codex");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn equal_score_keeps_the_primary_harness_first() {
+        let a = row("l", "local", 1);
+        let mut b = a.clone();
+        b.row.harness = "codex".into();
+        // 같은 점수면 목록 순서 — SQL 이 자리(hpos) 차례로 준다.
+        match pick(&[a, b], OP, None) {
+            Tier::Use { harness, .. } => assert_eq!(harness, "claude-code"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn harness_not_installed_here_waits_not_moves_on() {
+        // 1단계 줄의 하네스가 다른 기기에만 깔려 있으면(here=false, anywhere=true) 기다린다 — 2단계로 넘기지 않는다.
+        let mut a = row("a", "local", 1);
+        a.row.harness = "codex".into();
+        a.here = false;
+        let b = row("b", "local", 2);
+        assert_eq!(pick(&[a, b], OP, None), Tier::Wait { t_star: 1 });
     }
 }

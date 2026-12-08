@@ -6,7 +6,9 @@
 //!   - 첫 칸은 지금 `agent_config.harness` 와 같아야 한다(아니면 409 `primary_via_agent`). 첫 하네스를 바꾸는 길은 지금처럼
 //!     에이전트 PATCH 하나다 — 정의 변경 감사·grant 정지가 거기 있다. 여기서 바꾸면 그 문을 비켜 간다.
 //!   - 이름은 러너가 돌릴 수 있는 하네스(`RUNNABLE`)만, 겹치지 않게, 8개까지.
-//! - **아직 아무도 이 표를 읽지 않는다** — 고르기(X5b)·러너(X5c)가 읽기 전까지 동작은 그대로다. 스위치와도 무관하다.
+//!   - 하네스를 **더하면**(자리 2 부터, 앞 집합에 없던 것) 에이전트 PATCH 의 정의 변경과 같이 비밀 부여를 정지하고
+//!     `secret.grant.suspended`(까닭 `definition_changed`, 칸 `harnesses`) 감사를 남긴다(X5b·security ①). 빼기만 하면 그대로.
+//! - 이 표를 읽는 것은 하네스 집합 고르기(X5b, `HARKROOM_CRED_TIER=on` ∧ 권한일 때만 — `cred_tier::TIER_SQL_MULTI`)다.
 //! - 권한은 [`AGENT_HARNESS_PRIVILEGES`] — 없으면 `main.rs` 가 이 줄을 붙이지 않는다(앱은 404 면 절을 그리지 않는다).
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err};
@@ -34,6 +36,11 @@ pub const AGENT_HARNESS_PRIVILEGES: &[(&str, &str)] = &[
     ("agent_harness", "SELECT"),
     ("agent_harness", "INSERT"),
     ("agent_harness", "DELETE"),
+    // X5b — 하네스를 더하면 비밀 부여 정지(에이전트 PATCH 와 같은 칸, 운영 역할에 이미 있다).
+    ("secret_grant.agent_id", "SELECT"),
+    ("secret_grant.suspended_at", "SELECT"),
+    ("secret_grant.suspended_at", "UPDATE"),
+    ("secret_grant.suspend_reason", "UPDATE"),
 ];
 
 /// shared `RUNNABLE_HARNESSES` — 에이전트 PATCH 가 받는 목록과 같은 것을 쓴다.
@@ -95,6 +102,11 @@ const LOCK_SQL: &str = "select c.owner_account_id::text, c.harness
 /// 자리 차례. 표에 줄이 없으면(244 앞에서 만든 줄이 어떤 까닭으로 빠졌을 때) 첫 하네스 하나로 본다.
 pub const LIST_SQL: &str =
     "select h.harness from agent_harness h where h.agent_id = $1::uuid order by h.position";
+/// 정지 까닭 — 에이전트 PATCH 와 같은 글자(앱·`exec_line_status` 가 이 글자로 「정의가 바뀌어 멈춤」을 보인다).
+pub const SUSPEND_REASON: &str = "definition_changed";
+const SUSPEND_ALL_SQL: &str = "update secret_grant set suspended_at = now(), suspend_reason = $2 where agent_id = $1::uuid and suspended_at is null";
+const ANY_SUSPENDED_SQL: &str =
+    "select 1 from secret_grant where agent_id = $1::uuid and suspended_at is not null limit 1";
 const DROP_REST_SQL: &str = "delete from agent_harness where agent_id = $1::uuid and position > 1";
 const PRIMARY_SQL: &str =
     "insert into agent_harness (agent_id, harness, position) values ($1::uuid, $2, 1)
@@ -126,7 +138,7 @@ pub async fn save(
     me_id: &str,
     agent_id: &str,
     harnesses: &[String],
-) -> Result<Result<Vec<String>, Refusal>, sqlx::Error> {
+) -> Result<Result<Saved, Refusal>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let row: Option<(Option<String>, String)> = sqlx::query_as(LOCK_SQL)
         .bind(agent_id)
@@ -140,6 +152,36 @@ pub async fn save(
     }
     if harnesses.first().map(String::as_str) != Some(primary.as_str()) {
         return Ok(Err(Refusal::PrimaryViaAgent(primary)));
+    }
+    let before: Vec<String> = sqlx::query_scalar(LIST_SQL)
+        .bind(agent_id)
+        .fetch_all(&mut *tx)
+        .await?;
+    let added = added_of(&before, &primary, harnesses);
+    // X5b·security — 하네스를 **더하면** 정의 변경이다(다른 하네스는 샌드박스·설정 읽기·readonly 강제가 다르다). 에이전트 PATCH 의
+    // `definition_changed` 와 같이 비밀 부여를 정지한다 — 같은 tx 라 표가 바뀌었는데 부여가 살아 있는 틈이 없다. 빼기만 하면 그대로.
+    let mut suspended = 0;
+    let mut any_suspended = false;
+    if !added.is_empty() {
+        use super::exec_key_guard as guard;
+        // 이 길은 사람 세션의 소유자만 온다(`put` 이 거른다) — PATCH 의 K3 규칙과 같다.
+        let q = if guard::keeps_entered(guard::enabled(), true, &["harnesses"]) {
+            sqlx::query(guard::SUSPEND_KEEP_ENTERED_SQL)
+                .bind(agent_id)
+                .bind(SUSPEND_REASON)
+                .bind(me_id)
+        } else {
+            sqlx::query(SUSPEND_ALL_SQL)
+                .bind(agent_id)
+                .bind(SUSPEND_REASON)
+        };
+        suspended = q.execute(&mut *tx).await?.rows_affected();
+        any_suspended = suspended > 0
+            || sqlx::query_scalar::<_, i32>(ANY_SUSPENDED_SQL)
+                .bind(agent_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .is_some();
     }
     sqlx::query(DROP_REST_SQL)
         .bind(agent_id)
@@ -159,7 +201,36 @@ pub async fn save(
             .await?;
     }
     tx.commit().await?;
-    Ok(Ok(harnesses.to_vec()))
+    Ok(Ok(Saved {
+        harnesses: harnesses.to_vec(),
+        added,
+        suspended,
+        any_suspended,
+    }))
+}
+
+/// 쓰기 결과.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Saved {
+    pub harnesses: Vec<String>,
+    /// 새로 더한 하네스(자리 2 부터, 앞 집합에 없던 것). 비어 있지 않으면 비밀 부여를 정지했다.
+    pub added: Vec<String>,
+    /// 이번에 정지한 부여 수.
+    pub suspended: u64,
+    /// 정지된 부여가 하나라도 있나(이번 것·앞서 정지된 것) — PATCH 와 같이 이때 감사 줄을 남긴다.
+    pub any_suspended: bool,
+}
+
+/// 더한 하네스(순수) — 새 집합의 자리 2 부터 중 앞 집합(없으면 첫 하네스 하나)에 없던 것. 순서는 새 집합 차례.
+pub fn added_of(before: &[String], primary: &str, after: &[String]) -> Vec<String> {
+    let had = |h: &str| {
+        if before.is_empty() {
+            h == primary
+        } else {
+            before.iter().any(|b| b == h)
+        }
+    };
+    after.iter().skip(1).filter(|h| !had(h)).cloned().collect()
 }
 
 fn ok_json(list: &[String]) -> Response {
@@ -251,7 +322,7 @@ pub async fn put(
         Ok(r) => r,
         Err(e) => return internal(e),
     };
-    let list = match saved {
+    let saved = match saved {
         Ok(l) => l,
         Err(Refusal::NotFound) => {
             return json_err(StatusCode::NOT_FOUND, "not_found", "no such agent");
@@ -286,11 +357,26 @@ pub async fn put(
             actor_handle: Some(&me.handle),
             target: Some(&agent_id),
             ip: ip.as_deref(),
-            detail: json!({ "harnesses": list }),
+            detail: json!({ "harnesses": saved.harnesses, "added": saved.added }),
         },
     )
     .await;
-    ok_json(&list)
+    if saved.any_suspended {
+        record_audit(
+            &st.write,
+            AuditEntry {
+                action: "secret.grant.suspended",
+                actor_id: Some(&me.id),
+                actor_handle: Some(&me.handle),
+                target: Some(&agent_id),
+                ip: ip.as_deref(),
+                detail: json!({ "reason": SUSPEND_REASON, "fields": ["harnesses"],
+                    "suspended": saved.suspended, "added": saved.added }),
+            },
+        )
+        .await;
+    }
+    ok_json(&saved.harnesses)
 }
 
 pub fn routes(
@@ -322,6 +408,42 @@ pub fn routes(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn added_is_only_new_rest_harnesses() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            added_of(
+                &v(&["claude-code"]),
+                "claude-code",
+                &v(&["claude-code", "codex"])
+            ),
+            v(&["codex"])
+        );
+        assert!(
+            added_of(
+                &v(&["claude-code", "codex", "pi"]),
+                "claude-code",
+                &v(&["claude-code", "pi"])
+            )
+            .is_empty(),
+            "빼기만 하면 더한 것 없음"
+        );
+        assert!(
+            added_of(
+                &v(&["claude-code", "pi", "codex"]),
+                "claude-code",
+                &v(&["claude-code", "codex", "pi"])
+            )
+            .is_empty(),
+            "차례만 바꾸면 더한 것 없음"
+        );
+        assert_eq!(
+            added_of(&[], "claude-code", &v(&["claude-code", "opencode"])),
+            v(&["opencode"]),
+            "줄이 없으면 첫 하네스 하나로 본다"
+        );
+    }
+
     use super::*;
 
     fn b(v: Value) -> Body {

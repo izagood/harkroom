@@ -6549,6 +6549,19 @@ async fn enable_cred_tier(pool: &sqlx::PgPool) {
                 if mode == ct::Mode::On { "on" } else { "shadow" }
             );
             ct::enable(mode);
+            // X5b — 하네스 집합으로 고르기(`on` 일 때만 쓰인다). 권한이 없으면 첫 하네스 하나로 고른다(지금 그대로) — 기동은 막지 않는다.
+            match write::missing_in(pool, ct::HARNESS_PICK_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => {
+                    eprintln!("front: credential harness set pick on");
+                    ct::enable_harness_pick();
+                }
+                Ok(m) => {
+                    eprintln!("front: credential harness set pick off — missing privileges {m:?}")
+                }
+                Err(_) => {
+                    eprintln!("front: credential harness set pick off — privilege check failed")
+                }
+            }
         }
         Ok(m) => eprintln!("front: credential tier off — missing privileges {m:?}"),
         Err(_) => eprintln!("front: credential tier off — privilege check failed"),
