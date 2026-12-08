@@ -475,3 +475,130 @@ async fn tier_wait_keeps_the_turn_from_starting_on_a_device_without_the_first_ti
         .expect("1단계 줄이 있는 기기는 잡는다");
     assert_eq!(got.work_id, work);
 }
+
+/// X4a-2 — 여러 기기 잡기: 1단계 줄이 기기 A·B 모두에 있으면 배정(A)이 아닌 B 도 잡고, 갱신도 이어진다.
+/// 꺼짐(배정 판)이면 B 는 못 잡고 갱신도 끊긴다. 회수된 기기·주인 다른 기기(개인 자격증명)는 여러 기기 판에서도 후보가 아니다.
+#[tokio::test]
+async fn multi_device_claim_opens_only_to_entitled_devices_in_the_first_tier() {
+    use harkroom_server::core::work_claim;
+    let Some(pool) = connect().await else { return };
+    let fx = fixture(pool, "x4a2").await;
+    let p = &fx.pool;
+    run(
+        p,
+        "update agent_config set credential_scope = 'personal' where account_id = $1::uuid",
+        &[&fx.bot],
+    )
+    .await;
+    let stranger = account(p, "ct-x4a2-stranger", "human").await;
+    let a = operator(p, &fx.owner, "ct-x4a2-a").await;
+    let b = operator(p, &fx.owner, "ct-x4a2-b").await;
+    let c = operator(p, &stranger, "ct-x4a2-c").await;
+    let d = operator(p, &fx.owner, "ct-x4a2-d").await;
+    run(
+        p,
+        "update operator set revoked_at = now() where id = $1::uuid",
+        &[&d],
+    )
+    .await;
+    for (i, op) in [&a, &b].into_iter().enumerate() {
+        let l = login_line(p, &fx.owner, op, &format!("x4a2login{i}")).await;
+        allow(p, &fx.bot, &l, &i.to_string(), "1", &fx.owner).await;
+    }
+    for op in [&a, &b, &c, &d] {
+        run(
+            p,
+            "insert into agent_operator_allow (agent_id, operator_id) values ($1::uuid, $2::uuid)",
+            &[&fx.bot, op],
+        )
+        .await;
+    }
+    // 배정은 A 하나(에이전트마다 한 줄).
+    run(
+        p,
+        "insert into agent_assignment (agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $1::uuid)",
+        &[&fx.bot, &a],
+    )
+    .await;
+    let work = one(
+        p,
+        "insert into work (id, channel_id, thread_root_id, root_id, assignee_account_id, requester_account_id, state) \
+         select g.id, $1::uuid, $2::uuid, g.id, $3::uuid, $4::uuid, 'open' \
+           from (select gen_random_uuid() as id) g returning id::text",
+        &[&fx.ch, &fx.root, &fx.bot, &fx.owner],
+    )
+    .await;
+
+    // 후보 문장 — 단계 문지기 앞에서 자격만 본다.
+    let cand = |sql: &'static str, op: String| {
+        let p = p.clone();
+        let root = fx.root.clone();
+        async move {
+            sqlx::query_as::<_, (String, String)>(sql)
+                .bind(op)
+                .bind(None::<Vec<String>>)
+                .bind(None::<&str>)
+                .bind(root)
+                .fetch_optional(&p)
+                .await
+                .unwrap()
+                .map(|r| r.0)
+        }
+    };
+    let multi = work_claim::multi_sql(work_claim::CANDIDATE_SQL);
+    assert_eq!(
+        cand(work_claim::CANDIDATE_SQL, a.clone()).await.as_deref(),
+        Some(work.as_str())
+    );
+    assert!(
+        cand(work_claim::CANDIDATE_SQL, b.clone()).await.is_none(),
+        "배정 판: B 는 후보 아님"
+    );
+    assert_eq!(
+        cand(multi, b.clone()).await.as_deref(),
+        Some(work.as_str()),
+        "여러 기기 판: B 도 후보"
+    );
+    assert!(
+        cand(multi, c.clone()).await.is_none(),
+        "개인 자격증명 — 주인 다른 기기는 후보 아님"
+    );
+    assert!(
+        cand(multi, d.clone()).await.is_none(),
+        "회수된 기기는 후보 아님"
+    );
+
+    // 잡기 — 단계 on. 배정 판이면 B 는 못 잡고, 여러 기기 판이면 잡는다(1단계 로그인 줄이 B 에도 있다).
+    ct::enable(ct::Mode::On);
+    let got = work_claim::claim_narrowed_multi(p, false, &b, 1, None, None, Some(&fx.root))
+        .await
+        .unwrap();
+    assert!(got.is_none(), "꺼짐: 배정 아닌 기기는 잡지 않는다");
+    let got = work_claim::claim_narrowed_multi(p, true, &b, 1, None, None, Some(&fx.root))
+        .await
+        .unwrap()
+        .expect("여러 기기 판: 1단계 줄이 있는 B 가 잡는다");
+    assert_eq!(got.work_id, work);
+    let held = [work_claim::Held {
+        work_id: work.clone(),
+        attempts: got.attempts,
+    }];
+
+    // 갱신 — 잡을 때와 같은 판이어야 이어진다.
+    let r = work_claim::renew_multi(p, true, false, &b, None, &held)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(r.is_empty(), "배정 판 갱신은 B 의 줄을 잇지 못한다");
+    let r = work_claim::renew_multi(p, true, true, &b, None, &held)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(r, vec![work.clone()], "여러 기기 판 갱신은 잇는다");
+
+    // 이미 B 가 쥐고 있으니 A 는 같은 일을 잡지 못한다(한 일 한 줄).
+    let got = work_claim::claim_narrowed_multi(p, true, &a, 1, None, None, Some(&fx.root))
+        .await
+        .unwrap();
+    assert!(got.is_none(), "살아 있는 줄이 있으면 다른 기기는 못 잡는다");
+}

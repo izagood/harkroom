@@ -144,8 +144,9 @@ macro_rules! live {
 }
 
 /// 자격 술어 — 허용 줄 `al`·오퍼레이터 `o`·에이전트 `a`·설정 `cfg` 가 이미 이어져 있다고 본다. 잡기와 갱신이 같이 쓴다.
-/// 허용 줄만으로는 모자라다: 그 기기가 그 에이전트의 배정(기본 기기)이어야 한다. 추가 기기 줄은 기록일 뿐이고,
-/// 여러 기기 판정을 여는 단계에서 이 조건을 다시 본다.
+/// 허용 줄만으로는 모자라다: 그 기기가 그 에이전트의 배정(기본 기기)이어야 한다. 추가 기기 줄은 기록일 뿐이다.
+/// 여러 기기 잡기(X4a-2, [`multi_device_now`])가 켜지면 [`ASSIGNED_HERE`] 한 조각만 뺀 판([`multi_sql`])을 쓴다 —
+/// 회수·개인 자격증명·「어딘가에 배정된 에이전트」 조건은 그대로 남아 MO2b 문지기의 「허용 표에 유효」(`gate_shadow::allowed!`)와 같아진다.
 macro_rules! entitled {
     () => {
         "o.revoked_at is null and a.kind = 'agent' and a.deleted_at is null \
@@ -153,6 +154,49 @@ macro_rules! entitled {
          and exists (select 1 from agent_assignment aa \
                       where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id)"
     };
+}
+
+/// [`entitled!`] 에서 「이 기기가 배정이다」만 말하는 조각 — 여러 기기 잡기에서 이것만 뺀다.
+pub const ASSIGNED_HERE: &str = " and aa.operator_id = al.operator_id";
+
+/// 여러 기기 잡기(X4a-2) 판 문장의 글자 바꾸기(순수) — [`ASSIGNED_HERE`] 를 지운다. 다른 조건은 한 글자도 바꾸지 않는다.
+pub fn multi_text(base: &str) -> String {
+    base.replace(ASSIGNED_HERE, "")
+}
+
+/// 문장 바꾸기를 한 번만 하고 붙들어 두는 곳 — (바꾸기 종류, 원문 주소)마다 한 판.
+fn leak_cached(tag: u8, base: &'static str, f: fn(&str) -> String) -> &'static str {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<(u8, usize), &'static str>>> = OnceLock::new();
+    let key = (tag, base.as_ptr() as usize);
+    let mut m = CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    m.entry(key)
+        .or_insert_with(|| Box::leak(f(base).into_boxed_str()))
+}
+
+/// [`multi_text`] 판 문장(붙들어 둔 것).
+pub fn multi_sql(base: &'static str) -> &'static str {
+    leak_cached(1, base, multi_text)
+}
+
+/// 여러 기기 잡기(X4a-2) 켬 — 단계 고르기가 `on` 이고(`HARKROOM_CRED_TIER`) 문지기가 허용 표로 판정할 때(`HARKROOM_MULTI_DEVICE=on`,
+/// MO2b)만. 앞것만 켜지면 배정 아닌 기기가 잡아도 그 러너가 인증(`NotAssigned`)에서 막혀 잡기만 돌고, 뒤것만 켜지면 단계 문지기
+/// (`T_o = T*`)가 없어 아무 기기나 잡는다 — 그래서 둘 다일 때만 연다. 꺼짐이면 지금 그대로 배정 기기만 잡는다.
+pub fn multi_device_now() -> bool {
+    super::cred_tier::mode() == Some(super::cred_tier::Mode::On) && super::gate_shadow::gate_on()
+}
+
+/// 문장 짝을 여러 기기 판으로(켜져 있을 때만).
+fn sqls_for(sql: (&'static str, &'static str), multi: bool) -> (&'static str, &'static str) {
+    if multi {
+        (multi_sql(sql.0), multi_sql(sql.1))
+    } else {
+        sql
+    }
 }
 
 /// 후보 하나를 고르는 몸통(`from` 부터 `limit 1` 까지). `$1` 오퍼레이터, `$2` 후보를 좁힐 에이전트 목록(null 이면 안 좁힘),
@@ -455,6 +499,7 @@ pub async fn claim_narrowed_with(
     claim_one(
         pool,
         (CANDIDATE_SQL, CLAIM_SQL),
+        multi_device_now(),
         operator_id,
         slot_generation,
         lease,
@@ -465,21 +510,36 @@ pub async fn claim_narrowed_with(
     .map(Ok)
 }
 
+/// [`claim_narrowed`] 를 여러 기기 잡기 여부(`multi`)를 정해 부른다 — 시험용(켬 판정은 [`multi_device_now`] 가 env·풀로 한다).
+/// 단계 문지기는 그대로 [`super::cred_tier::mode`] 를 본다.
+pub async fn claim_narrowed_multi(
+    pool: &PgPool,
+    multi: bool,
+    operator_id: &str,
+    slot_generation: i64,
+    lease: Option<i32>,
+    agents: Option<&[String]>,
+    thread_root_id: Option<&str>,
+) -> sqlx::Result<Option<Claimed>> {
+    claim_one(
+        pool,
+        (CANDIDATE_SQL, CLAIM_SQL),
+        multi,
+        operator_id,
+        slot_generation,
+        lease,
+        agents,
+        thread_root_id,
+    )
+    .await
+}
+
 /// X4a — 단계 고르기가 `on` 일 때 후보를 여럿 본다: 앞 후보가 이 기기에서 「기다림」(`T_o ≠ T*`)이면 건너뛰고 다음 후보를 본다.
 /// 후보 보기 문장에서 머리(담당·채널·스레드를 더 읽음)와 꼬리(`limit`)만 바꾼 판이다 — 자격·순서·겹침 조건은 같은 문장이다.
 const TIER_CANDIDATES: i64 = 16;
 
 fn tier_candidate_sql(base: &'static str) -> &'static str {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<HashMap<usize, &'static str>>> = OnceLock::new();
-    let key = base.as_ptr() as usize;
-    let mut m = CACHE
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    m.entry(key)
-        .or_insert_with(|| Box::leak(tier_candidate_text(base).into_boxed_str()))
+    leak_cached(0, base, tier_candidate_text)
 }
 
 /// [`tier_candidate_sql`] 의 글자 바꾸기(순수).
@@ -607,15 +667,19 @@ async fn claim_at(
 
 /// 후보 하나를 골라 잡는다 — `sql` 은 (후보 보기, 잡는 문장) 짝이다(좁힌 잡기 또는 pull). 인자는 이미 본 것으로 친다.
 /// 단계 고르기가 `on` 이면 [`claim_tiered`] — 이 기기에서 기다림인 후보는 건너뛴다(X4a `T_o = T*`). 꺼짐·그림자는 그대로다.
+/// `multi` 면 [`ASSIGNED_HERE`] 를 뺀 판으로 고르고 잡는다(X4a-2, [`multi_device_now`]).
+#[allow(clippy::too_many_arguments)]
 async fn claim_one(
     pool: &PgPool,
     sql: (&'static str, &'static str),
+    multi: bool,
     operator_id: &str,
     slot_generation: i64,
     lease: Option<i32>,
     agents: Option<&[String]>,
     thread_root_id: Option<&str>,
 ) -> sqlx::Result<Option<Claimed>> {
+    let sql = sqls_for(sql, multi);
     if super::cred_tier::mode() == Some(super::cred_tier::Mode::On) {
         return claim_tiered(
             pool,
@@ -705,6 +769,7 @@ pub async fn pull_with(
         let got = claim_one(
             pool,
             pull_sqls_now(),
+            multi_device_now(),
             operator_id,
             slot_generation,
             lease,
@@ -775,6 +840,19 @@ pub async fn renew_with(
     lease: Option<i32>,
     held: &[Held],
 ) -> sqlx::Result<Result<Vec<String>, Refusal>> {
+    renew_multi(pool, on, multi_device_now(), operator_id, lease, held).await
+}
+
+/// [`renew_with`] 를 여러 기기 잡기 여부(`multi`)를 정해 부른다. 갱신은 잡기와 같은 자격 술어를 봐야 한다 — 배정 아닌 기기가
+/// 여러 기기 판으로 잡은 줄을 배정 판 문장으로 갱신하면 첫 갱신에서 끊겨 임대(90초)가 끝나고 다른 기기가 같은 일을 다시 잡는다.
+pub async fn renew_multi(
+    pool: &PgPool,
+    on: bool,
+    multi: bool,
+    operator_id: &str,
+    lease: Option<i32>,
+    held: &[Held],
+) -> sqlx::Result<Result<Vec<String>, Refusal>> {
     if !on {
         return Ok(Err(Refusal::Disabled));
     }
@@ -786,7 +864,12 @@ pub async fn renew_with(
     }
     let work_ids: Vec<&str> = held.iter().map(|h| h.work_id.as_str()).collect();
     let attempts: Vec<i32> = held.iter().map(|h| h.attempts).collect();
-    let rows: Vec<String> = sqlx::query_scalar(RENEW_SQL)
+    let sql = if multi {
+        multi_sql(RENEW_SQL)
+    } else {
+        RENEW_SQL
+    };
+    let rows: Vec<String> = sqlx::query_scalar(sql)
         .bind(operator_id)
         .bind(lease_secs(lease))
         .bind(&work_ids)
@@ -860,6 +943,66 @@ pub async fn note_turn_with(
 
 #[cfg(test)]
 mod tests {
+    /// X4a-2 — 여러 기기 판은 「이 기기가 배정」 한 조각만 빼고, 회수·개인 자격증명·「어딘가에 배정」은 그대로다.
+    #[test]
+    fn multi_text_drops_only_the_assigned_here_condition() {
+        for base in [
+            CANDIDATE_SQL,
+            CLAIM_SQL,
+            PULL_CANDIDATE_SQL,
+            PULL_CLAIM_SQL,
+            PULL_CANDIDATE_WAKE_SQL,
+            PULL_CLAIM_WAKE_SQL,
+            RENEW_SQL,
+        ] {
+            assert_eq!(
+                base.matches(ASSIGNED_HERE).count(),
+                1,
+                "원문마다 그 조각이 정확히 한 번: {base}"
+            );
+            let m = multi_text(base);
+            assert!(!m.contains("aa.operator_id"), "{m}");
+            assert_eq!(
+                m.len() + ASSIGNED_HERE.len(),
+                base.len(),
+                "그 조각만 빠진다"
+            );
+            for keep in [
+                "o.revoked_at is null",
+                "coalesce(cfg.credential_scope, 'none') <> 'personal' or cfg.owner_account_id = o.owner_account_id",
+                "exists (select 1 from agent_assignment aa where aa.agent_id = al.agent_id)",
+                "a.kind = 'agent' and a.deleted_at is null",
+            ] {
+                assert!(m.contains(keep), "{keep} 는 남는다: {m}");
+            }
+        }
+        // 깨움 행 정본 판(바꾸기를 겹쳐도)과 단계 후보 판에도 같은 조각이 한 번씩 있다.
+        let (c, k) = pull_sqls_alone();
+        for base in [c.as_str(), k.as_str()] {
+            assert_eq!(base.matches(ASSIGNED_HERE).count(), 1);
+        }
+        let t = tier_candidate_text(multi_sql(CANDIDATE_SQL));
+        assert!(!t.contains(ASSIGNED_HERE) && t.contains("o.revoked_at is null"));
+        assert!(
+            std::ptr::eq(multi_sql(CLAIM_SQL), multi_sql(CLAIM_SQL)),
+            "한 번만 바꾼다"
+        );
+    }
+
+    #[test]
+    fn sqls_for_is_identity_when_off() {
+        let s = sqls_for((CANDIDATE_SQL, CLAIM_SQL), false);
+        assert!(std::ptr::eq(s.0, CANDIDATE_SQL) && std::ptr::eq(s.1, CLAIM_SQL));
+        let s = sqls_for((CANDIDATE_SQL, CLAIM_SQL), true);
+        assert!(!s.0.contains(ASSIGNED_HERE) && !s.1.contains(ASSIGNED_HERE));
+    }
+
+    #[test]
+    fn multi_device_is_off_by_default() {
+        // 시험 프로세스에서 문지기(MO2b)는 켜지지 않는다 — 단계 스위치와 무관하게 꺼짐이다.
+        assert!(!multi_device_now());
+    }
+
     #[test]
     fn tier_candidate_text_keeps_conditions_and_widens_limit() {
         for base in [CANDIDATE_SQL, PULL_CANDIDATE_SQL, PULL_CANDIDATE_WAKE_SQL] {

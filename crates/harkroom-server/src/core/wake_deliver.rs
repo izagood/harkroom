@@ -4,6 +4,9 @@
 //! - **프레임은 오퍼레이터에서 실제로 쓰인다**(그림자가 아니다): 러너를 반납한 풀 에이전트의 러너 빌려 띄우기(I1b)와 작업 잡기(I2b)가
 //!   이 프레임으로 시작하고, 오퍼레이터의 `HARKROOM_WAKE_TURN=on` 이면 러너로 넘겨 폴 쉼을 끊는다(E2b). `inbox` 줄은 그대로 남고
 //!   상주 러너의 폴링은 이 일꾼과 무관하게 돈다 — 이 일꾼이 꺼지거나 실패하면 프레임에 기대는 위 길들만 신호를 받지 못한다.
+//! - **단계 문지기(X4a-2)**: `HARKROOM_CRED_TIER=on` 이면 보낼 (깨움, 기기)마다 잡기·임대 발급과 같은 판정(`cred_tier::gate_with`,
+//!   `T_o = T*`)을 보고 기다림인 기기에는 보내지 않는다. 꺼짐·그림자는 그대로다. 10분 제한은 그대로 둔다 — 깨움은 알림이고
+//!   일을 잡는 정본은 pull(`work_claim::pull_open_wake!`, 나이 제한 없음)이다. 오래 기다린 일은 기기의 pull 주기와 반납 알림(X4b)이 줍는다.
 //! - **받겠다고 밝힌 오퍼레이터에게만** 보낸다(hello 의 `wakeFrames: true` — [`OperatorHub::send_wake`]). 옛 오퍼레이터는 받지 않는다.
 //! - `inbox` 를 고치지 않고 이벤트를 내지 않는다. 글 내용은 싣지 않는다(id·사유뿐).
 //! - 루프 문지기(`loops::run_gated`)를 쓰지 않는다 — 붙어 있는 소켓은 이 프로세스의 것이라 서버가 여럿이면 저마다 자기 소켓에 보내야
@@ -244,6 +247,10 @@ pub async fn deliver(
         rows.iter().map(|r| (r.0.clone(), r.7.clone())).collect();
     sent.retain(&current);
     let after = Duration::from_secs(UNACKED_AFTER_SECS);
+    // X4a-2 깨움 대상 고르기 — 단계 고르기가 `on` 이면 잡기·발급과 같은 문지기(`T_o = T*`)가 여는 기기에만 보낸다.
+    // 기다림인 기기는 깨워도 그 일을 잡지 못한다(잡기가 건너뛰고 발급이 409). 이번 훑기 안에서 (에이전트, 스레드, 기기)마다 한 번 본다.
+    let tier_on = super::cred_tier::mode() == Some(super::cred_tier::Mode::On);
+    let mut gates: HashMap<(String, String, String), bool> = HashMap::new();
     let mut n = 0;
     for (id, agent, message, channel, root, work, reason, operator) in rows {
         let key = (id, operator);
@@ -255,6 +262,21 @@ pub async fn deliver(
                 ));
             }
             continue;
+        }
+        if tier_on {
+            let gk = (agent.clone(), root.clone(), key.1.clone());
+            let go = match gates.get(&gk) {
+                Some(g) => *g,
+                None => {
+                    let g = tier_go(pool, &agent, &root, &key.1, &channel).await;
+                    gates.insert(gk, g);
+                    g
+                }
+            };
+            if !go {
+                // 보내지 않은 쌍은 `sent` 에 넣지 않는다 — 다음 훑기에서 다시 본다(그 사이 1단계 줄이 풀렸을 수 있다).
+                continue;
+            }
         }
         let frame = wake_frame(
             &key.0,
@@ -273,6 +295,36 @@ pub async fn deliver(
         }
     }
     Ok(n)
+}
+
+/// 깨움을 이 기기에 보내도 되나(단계 `on` 일 때만 부른다) — [`super::cred_tier::gate_with`] 가 [`Go`](super::cred_tier::Gate::Go) 일 때만.
+/// 읽기가 실패하면 보내지 않는다(깨움은 알림일 뿐이고 잡기 정본은 pull 이다 — 닫는 쪽) — 로그 한 줄.
+async fn tier_go(pool: &PgPool, agent: &str, thread: &str, operator: &str, channel: &str) -> bool {
+    let res = async {
+        let mut conn = pool.acquire().await?;
+        super::cred_tier::gate_with(
+            &mut conn,
+            Some(super::cred_tier::Mode::On),
+            agent,
+            thread,
+            operator,
+            channel,
+        )
+        .await
+    }
+    .await;
+    match res {
+        Ok(g) => wake_admits(g),
+        Err(e) => {
+            eprintln!("core: wake tier gate failed: {e}");
+            false
+        }
+    }
+}
+
+/// 문지기 판정 → 보내나(순수). 기다림이면 보내지 않는다.
+pub fn wake_admits(g: super::cred_tier::Gate) -> bool {
+    matches!(g, super::cred_tier::Gate::Go)
 }
 
 /// ack 하나를 적는다 — 바뀐 행 수(0 또는 1).
@@ -370,6 +422,14 @@ pub fn spawn(write: PgPool, hub: OperatorHub, every: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// X4a-2 — 기다림인 기기에는 깨움을 보내지 않는다.
+    #[test]
+    fn wake_goes_only_where_the_tier_gate_opens() {
+        use crate::core::cred_tier::Gate;
+        assert!(wake_admits(Gate::Go));
+        assert!(!wake_admits(Gate::Wait { t_star: 1 }));
+    }
 
     #[test]
     fn sql_matches_constants() {
