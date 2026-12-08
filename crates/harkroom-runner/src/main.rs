@@ -237,6 +237,14 @@ fn main() {
         },
     );
     let report_link = Arc::clone(&link);
+    // codex 계정 축(C1b) — lane 러너는 계정 풀을 쓰지 않으므로 만들지 않는다.
+    let codex_lane_source = (!provider_lane).then(|| {
+        harkroom_runner::account_lane::LaneSource::codex_from_env(
+            &maker_cfg.runner_env,
+            &maker_cfg.home,
+            &me_id,
+        )
+    });
     let lane_source = harkroom_runner::account_lane::LaneSource::from_env(
         &maker_cfg.runner_env,
         &maker_cfg.home,
@@ -423,6 +431,22 @@ fn main() {
         Err(e) => {
             eprintln!("claude 계정 축을 정하지 못했다 — 뜨지 않는다: {e}");
             std::process::exit(1);
+        }
+    }
+    // codex 계정 축(C1b). 못 읽어도 러너는 뜬다 — codex 턴은 빈 축(`[None]`)으로 지금 길(`active.json` 계정)을 탄다.
+    // 오류 글에는 경로·풀 이름이 있을 수 있다 — 싣지 않는다.
+    if let Some(src) = codex_lane_source {
+        match harkroom_runner::account_lane::AccountLaneHub::start(
+            src,
+            maker.store(),
+            Arc::new(|l: &str| eprintln!("{l}")),
+        ) {
+            Ok(hub) => {
+                let n = hub.snapshot().lane.iter().flatten().count();
+                eprintln!("codex 풀 계정 {n}개");
+                maker.set_codex_accounts(hub);
+            }
+            Err(_) => eprintln!("codex 계정 축을 정하지 못했다 — codex 턴은 활성 계정 하나로 돈다"),
         }
     }
     maker.set_relay(Arc::clone(&relay));

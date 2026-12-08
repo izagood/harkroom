@@ -340,7 +340,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
         // 못 풀거나 거절이면 띄우지 않는다(기동 축·기본 로그인으로 대신 돌지 않는다).
         let lane = crate::account_lane::terminal_lane(
             self.clients.rest().terminal_turn_pool(&key),
-            self.accounts.as_deref(),
+            self.hub_for(harness).map(|h| h.as_ref()),
             crate::adapter::account_pool_harness(harness)
                 == Some(harkroom_accounts::AccountHarness::Claude),
             &key,
@@ -373,7 +373,21 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
             })
             .unwrap_or(MentionPermission::Auto);
         // codex 턴은 그 턴의 계정 홈으로 돈다(security S5, 멘션 턴과 같다). 못 정하면 홈을 비워 띄우지 않는다.
+        // C1b — 계정 축이 codex 풀 계정을 골랐으면 그 계정 홈(`codex-pool-homes/<풀>/<계정>`)으로만 돈다. 못 맞추면 띄우지 않는다.
+        let pool_account = account
+            .as_ref()
+            .filter(|_| {
+                harness == AgentHarness::Codex
+                    && crate::adapter::has_account_pool(harness).unwrap_or(false)
+            })
+            .and_then(|a| Some((a.pool.clone()?, a)));
         let codex_turn = match c.codex.as_ref() {
+            Some(cx) if harness == AgentHarness::Codex && pool_account.is_some() => {
+                let (pool, a) = pool_account.expect("위 갈래에서 본 값");
+                cx.for_pool_account(&pool, &a.name, &a.config_dir, &|l| eprintln!("{l}"))
+                    .map_err(|_| eprintln!("[interactive] codex 풀 계정 홈을 맞추지 못했다"))
+                    .ok()
+            }
             Some(cx) if harness == AgentHarness::Codex => cx
                 .for_turn(&|l| eprintln!("{l}"))
                 .map_err(|e| eprintln!("[interactive] codex 계정 홈을 맞추지 못했다: {e}"))
@@ -415,8 +429,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
         // 계정 칩 — 풀 표면이 있는 하네스에만, 이름 없이 순번만(계정 칩 A, #1039). 기록 계정을 따르면 그 계정의 풀로 센다.
         let ranks = if crate::adapter::has_account_pool(harness).unwrap_or(false) {
             let snap = self
-                .accounts
-                .as_ref()
+                .hub_for(harness)
                 .map(|h| h.snapshot())
                 .unwrap_or_default();
             crate::turn_attempt_account::account_ranks(&snap, account.as_ref())

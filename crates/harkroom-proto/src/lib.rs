@@ -393,6 +393,15 @@ pub mod p2 {
                 skip_serializing_if = "Option::is_none"
             )]
             account_pool_sizes: Option<AccountPoolSizes>,
+            /// 이 기기의 러너가 **턴마다 풀 계정을 바꿔 가며** 돌릴 줄 아는 하네스(서버 하네스 이름, C1b). 서버는 여기 든 하네스의
+            /// 풀 줄만 이 기기에 「있음」으로 친다(C2) — 옛 러너는 codex 풀을 받아도 `active.json` 계정 하나로만 돈다.
+            /// 옛 오퍼레이터는 싣지 않고(= claude-code 만), 옛 서버는 모르는 칸을 버린다.
+            #[serde(
+                default,
+                rename = "poolHarnesses",
+                skip_serializing_if = "Option::is_none"
+            )]
+            pool_harnesses: Option<Vec<String>>,
         },
         #[serde(rename = "runner.started", rename_all = "camelCase")]
         RunnerStarted { agent_id: String, runner_id: String },

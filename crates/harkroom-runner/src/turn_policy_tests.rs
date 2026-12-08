@@ -343,26 +343,23 @@ fn codex_other_and_credential_are_not_quota() {
 /// codex 는 아직 계정 축이 없다(C1b 전) — 지금 축은 claude 계정이라, codex 오류로 축을 넘기거나 claude 계정에 로그인 풀림
 /// 표식을 세우면 안 된다.
 #[test]
-fn codex_errors_do_not_drive_the_claude_axis_before_c1b() {
+fn codex_errors_drive_the_codex_axis_after_c1b() {
+    // C1b — codex 가 제 계정 축(codex 풀 계정)을 가진다. 축은 하네스별 허브라 이 표식은 codex 계정 폴더에 선다.
     use crate::adapter::AgentHarness;
-    assert!(!crate::adapter::has_account_pool(AgentHarness::Codex).unwrap());
+    assert!(crate::adapter::has_account_pool(AgentHarness::Codex).unwrap());
     let q = turn_err(
         AgentHarness::Codex,
         HarnessErrorKind::Quota {
-            resets_at_ms: Some(1),
+            resets_at_ms: Some(1_785_910_168_000),
         },
     );
-    assert_eq!(
-        q.account_failure(),
-        None,
-        "한도로 claude 축을 넘기지 않는다"
-    );
+    let f = q.account_failure().unwrap();
+    assert_eq!(f.kind, AccountFailureKind::Quota);
+    assert_eq!(f.resets_at.as_deref(), Some("2026-08-05T06:09:28Z"));
     let c = turn_err(AgentHarness::Codex, HarnessErrorKind::Credential);
-    assert_eq!(c.account_failure(), None);
     assert_eq!(
-        c.attempt_end(),
-        AttemptEnd::OtherErr,
-        "claude 계정에 로그인 풀림 표식을 세우지 않는다"
+        c.account_failure().unwrap().kind,
+        AccountFailureKind::Credential
     );
 }
 

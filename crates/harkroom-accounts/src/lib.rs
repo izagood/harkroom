@@ -380,6 +380,53 @@ pub fn load_claude_account_lane(
     )
 }
 
+/// [`load_claude_account_lane`] 의 하네스판(C1b) — 계정 뿌리·풀 설정 자리를 하네스가 정하고 해석은 같은 몸통이다.
+///
+/// codex 는 풀 설정 파일이 **없으면** 풀 모드가 아니다 — 빈 축(`accounts` 비고 `pool` 없음)을 돌려 부르는 쪽이 지금 길
+/// (`active.json` 계정 하나)로 돌게 한다. 뿌리 아래 평평한 계정을 축으로 삼지 않는다(그 자리는 `active.json` 이 고른다).
+/// 순서 env(`HARKROOM_CLAUDE_ACCOUNTS`)는 claude 에만 있다 — codex 에서는 `order` 를 보지 않는다.
+pub fn load_account_lane(
+    harness: AccountHarness,
+    root: &Path,
+    agent_id: &str,
+    forced_pool: Option<&str>,
+    order: Option<&str>,
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<ClaudeAccountLane, String> {
+    match harness {
+        AccountHarness::Claude => load_claude_account_lane(root, agent_id, forced_pool, order, get),
+        AccountHarness::Codex => {
+            let cfg = codex_pools_config(root, &get)?;
+            let Some(cfg) = cfg else {
+                return Ok(ClaudeAccountLane {
+                    pool: None,
+                    accounts: Vec::new(),
+                    chain: None,
+                });
+            };
+            lane_from(root, Some(cfg), agent_id, forced_pool, None)
+        }
+    }
+}
+
+/// codex 풀 설정 — 파일이 없으면 `None`(풀 모드 아님), 깨졌으면 빈 설정(claude 와 같다), 자리를 못 정하면 `Err`.
+fn codex_pools_config(
+    root: &Path,
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<Option<PoolsConfig>, String> {
+    let path = pools_file_path(AccountHarness::Codex, root, get)?;
+    match fs::read(&path) {
+        Ok(b) => Ok(Some(
+            serde_json::from_str::<Value>(&String::from_utf8_lossy(&b))
+                .map(|v| parse_pools_config(&v))
+                .unwrap_or_default(),
+        )),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        // 이름·경로는 싣지 않는다.
+        Err(_) => Err("codex 풀 설정을 읽지 못했다".into()),
+    }
+}
+
 /// [`load_claude_account_lane`] 의 몸통 — 설정을 어디서 읽었는지는 부르는 쪽(하네스)이 정한다.
 fn lane_from(
     root: &Path,

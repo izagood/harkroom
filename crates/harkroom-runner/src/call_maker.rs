@@ -103,6 +103,8 @@ pub struct RunnerMaker<L: AgentLink> {
     memory: MemoryCache,
     /// 계정 축(L3c-3b). 없으면 기본 로그인 하나(`[None]`) — API 키 lane 러너는 L3c-3d 가 채운다.
     accounts: Option<Arc<crate::account_lane::AccountLaneHub>>,
+    /// codex 계정 축(C1b). codex 풀 설정이 없으면 빈 축(`[None]`)이라 codex 턴은 지금 길(`active.json` 계정)로 돈다.
+    codex_accounts: Option<Arc<crate::account_lane::AccountLaneHub>>,
     /// API 키 연결(lane, 정본 `createProviderLane`) — lane 러너만 있다(L3c-3d2).
     provider_lane: Option<Arc<crate::provider_lane::ProviderLane>>,
     names: RwLock<Names>,
@@ -172,6 +174,7 @@ impl<L: AgentLink> RunnerMaker<L> {
             mcp_config: cfg.mcp_config_path.to_string_lossy().into_owned(),
             store: Arc::new(SessionStore::new(cfg.state_dir.join("sessions.json"))),
             accounts: None,
+            codex_accounts: None,
             provider_lane: None,
             memory: MemoryCache::new(&cfg.state_dir),
             names: RwLock::new(Names::default()),
@@ -196,6 +199,27 @@ impl<L: AgentLink> RunnerMaker<L> {
     /// 계정 축을 붙인다(기동 때 한 번, `Arc` 로 감싸기 전).
     pub fn set_accounts(&mut self, hub: crate::account_lane::AccountLaneHub) {
         self.accounts = Some(Arc::new(hub));
+    }
+
+    /// codex 계정 축을 붙인다(C1b, 기동 때 한 번).
+    pub fn set_codex_accounts(&mut self, hub: crate::account_lane::AccountLaneHub) {
+        self.codex_accounts = Some(Arc::new(hub));
+    }
+
+    /// 그 하네스의 계정 축(C1b) — 계정 풀이 codex 것이고 풀을 돌리는 하네스면 codex 축, 아니면 claude 축(옛 동작).
+    /// codex 축이 없으면(lane 러너·기동 때 못 읽음) `None` — 부르는 쪽은 기본 축(`[None]`)으로 돈다.
+    pub fn hub_for(
+        &self,
+        harness: AgentHarness,
+    ) -> Option<&Arc<crate::account_lane::AccountLaneHub>> {
+        let codex = crate::adapter::account_pool_harness(harness)
+            == Some(harkroom_accounts::AccountHarness::Codex)
+            && crate::adapter::has_account_pool(harness).unwrap_or(false);
+        if codex {
+            self.codex_accounts.as_ref()
+        } else {
+            self.accounts.as_ref()
+        }
     }
 
     /// lane 을 붙인다(기동 때 한 번, lane 러너만).
@@ -445,8 +469,7 @@ where
         let record_dir = c.pty_record_dir.clone();
         // 칩이 보는 계정 축(정본 `liveLane.snapshot()`) — 멘션마다 지금 값.
         let lane_snapshot = self
-            .accounts
-            .as_ref()
+            .hub_for(harness)
             .map(|h| h.snapshot())
             .unwrap_or_default();
         // 이 턴에 Claude in Chrome 을 여는가(정본 `chromeTurnFor(def, deps.chromeHost)`) — 소유자가 켰고 이 머신이 열 수 있을 때만.
@@ -619,7 +642,7 @@ where
             key,
             // 계정 축(L3c-3b): 스레드별 고르기 → 지운 계정 거르기. 축이 없는 러너(API 키 lane)는 기본 로그인 하나.
             // 모델은 스레드 지정 → 정의 순으로 푼 이 턴의 모델이다 — 풀 순서·풀 안 계정 판정이 그 모델의 주간 창도 본다.
-            lane: match self.accounts.as_ref() {
+            lane: match self.hub_for(harness) {
                 Some(hub) => {
                     let hub = Arc::clone(hub);
                     // 턴 칸 답에 실려 온 풀(CR5)은 그 턴만의 강제 풀이다 — 계정 풀이 claude 것인 하네스에서만 읽는다.

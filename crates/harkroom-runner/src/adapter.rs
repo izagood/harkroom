@@ -322,9 +322,11 @@ static CODEX: LazyLock<HarnessAdapter> = LazyLock::new(|| HarnessAdapter {
     last_said_record: Some(LastSaidRecord::CodexRollout),
     turn_end_record: Some(TurnEndRecord::CodexRollout),
     file_memory_dir_under_config: None,
+    // C1b — codex 도 계정 축을 돈다(풀 계정마다 격리 홈 `codex-pool-homes/<풀>/<계정>`). 풀 설정이 없으면 축은 `[None]` 이라
+    // 지금 길(`active.json` 계정 하나)과 같다.
     account: Some(AccountAxis {
         config_dir_env: &["CODEX_HOME"],
-        pooled: false,
+        pooled: true,
     }),
     xdg_app: None,
     readonly_tools: None,
@@ -565,6 +567,12 @@ pub fn supports_review_fork(h: AgentHarness) -> bool {
 /// 이 하네스의 계정 풀이 어느 계정 묶음 것인가(계정 크레이트의 고정 표). 풀이 없는 하네스는 `None`.
 pub fn account_pool_harness(h: AgentHarness) -> Option<harkroom_accounts::AccountHarness> {
     harkroom_accounts::account_harness_of_server(h.as_str())
+}
+
+/// 세션 기록이 **계정 폴더 안에** 있는가 — claude 는 계정마다 기록 폴더가 따로라 계정을 바꾸면 세션을 이을 수 없다. codex 는
+/// 계정 홈들이 `sessions` 하나를 같이 쓰므로(C1b) 계정을 넘겨도 세션을 잇는다.
+pub fn sessions_per_account(h: AgentHarness) -> bool {
+    account_pool_harness(h) == Some(harkroom_accounts::AccountHarness::Claude)
 }
 
 pub fn has_account_pool(h: AgentHarness) -> Result<bool, Unsupported> {

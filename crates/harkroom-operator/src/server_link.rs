@@ -426,6 +426,7 @@ mod tests {
             pool_agents: None,
             account_pools: None,
             account_pool_sizes: None,
+            pool_harnesses: None,
         }
     }
 

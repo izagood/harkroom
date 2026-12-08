@@ -155,8 +155,13 @@ pub fn build_hello_labeled(
         // 계정 풀 이름도 기기 설정을 읽는 쪽(serve)이 채운다.
         account_pools: None,
         account_pool_sizes: None,
+        // C1b — 이 판의 러너는 claude·codex 풀 계정을 턴마다 바꿔 돌린다.
+        pool_harnesses: Some(POOL_TURN_HARNESSES.iter().map(|h| h.to_string()).collect()),
     }
 }
+
+/// 러너가 턴마다 풀 계정을 바꿔 돌릴 줄 아는 하네스 — **서버 하네스 이름**(C1b). hello `poolHarnesses` 로 싣는다.
+pub const POOL_TURN_HARNESSES: &[&str] = &["claude-code", "codex"];
 
 /// 풀 이름을 올리는 하네스 — **서버 하네스 이름**이다. 계정 저장 하네스로는 고정 대응표로만 잇는다.
 pub const POOL_REPORT_HARNESSES: &[&str] = &["claude-code", "codex"];
@@ -383,6 +388,13 @@ mod tests {
     }
 
     #[test]
+    fn hello_says_which_harnesses_rotate_pool_accounts() {
+        // C1b — 서버(C2)가 codex 풀 줄을 이 기기에 「있음」으로 칠지 가르는 칸.
+        let v = serde_json::to_value(build_hello(json!({}), vec![], vec![], None)).unwrap();
+        assert_eq!(v["poolHarnesses"], json!(["claude-code", "codex"]));
+    }
+
+    #[test]
     fn device_labels_ride_hello_and_absent_ones_are_omitted() {
         let labels = DeviceLabels {
             platform: Some("linux".into()),
@@ -517,7 +529,9 @@ mod tests {
                 // E2a — `wake` 프레임을 받을 줄 안다고 밝힌다.
                 "wakeFrames": true,
                 "workClaim": true,
-                "workNudge": true
+                "workNudge": true,
+                // C1b — 턴마다 풀 계정을 바꿔 돌리는 하네스.
+                "poolHarnesses": ["claude-code", "codex"]
             })
         );
         let no_ver =

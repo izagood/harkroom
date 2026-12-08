@@ -407,12 +407,47 @@ pub fn ensure_codex_account_home(
         return Err(CodexHomeError::InvalidAccountName);
     }
     let home = codex_account_homes_root(base_home).join(account);
-    private_dir(&home)?;
     let source_auth = codex_accounts_root(env).join(account).join("auth.json");
+    ensure_linked_home(base_home, home, &source_auth)
+}
+
+/// 풀 계정 홈의 뿌리(C1b) — 계정 없는 홈의 형제 `codex-pool-homes`. 평평한 계정 홈(`codex-homes`)과 이름이 겹치지 않게 따로 둔다.
+pub fn codex_pool_homes_root(base_home: &Path) -> PathBuf {
+    base_home
+        .parent()
+        .unwrap_or(Path::new("/"))
+        .join("codex-pool-homes")
+}
+
+/// 풀 계정 하나의 격리 홈(`codex-pool-homes/<풀>/<계정>`, C1b) — [`ensure_codex_account_home`] 과 같은 규칙인데 로그인 원본이
+/// 계정 축이 준 **그 풀 계정 폴더의 `auth.json`** 이다(`active.json` 을 읽지 않는다). 시도마다 계정이 바뀌어도 그 시도의 홈은
+/// 그 계정 로그인만 가리킨다. `sessions` 는 계정 없는 홈의 것을 같이 쓴다 — 계정을 넘겨도 스레드 세션이 이어진다.
+/// 풀·계정 이름은 경로 칸이 된다 — 계정 이름 문법 밖이면 `InvalidAccountName`(턴을 띄우지 않는다).
+pub fn ensure_codex_pool_account_home(
+    base_home: &Path,
+    pool: &str,
+    account: &str,
+    account_dir: &Path,
+) -> Result<(PathBuf, AuthFileFix), CodexHomeError> {
+    if !is_account_name(account) || !is_account_name(pool) {
+        return Err(CodexHomeError::InvalidAccountName);
+    }
+    let home = codex_pool_homes_root(base_home).join(pool).join(account);
+    private_dir(home.parent().unwrap_or(Path::new("/")))?;
+    ensure_linked_home(base_home, home, &account_dir.join("auth.json"))
+}
+
+/// 계정 홈 하나를 맞춘다 — `auth.json` 링크는 `source_auth` 만, `sessions` 는 계정 없는 홈의 것을 가리킨다.
+fn ensure_linked_home(
+    base_home: &Path,
+    home: PathBuf,
+    source_auth: &Path,
+) -> Result<(PathBuf, AuthFileFix), CodexHomeError> {
+    private_dir(&home)?;
     let link = home.join("auth.json");
     let wrote_back = fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_file())
-        && write_back_auth(&link, &source_auth);
-    let fix = match (point_link(&link, &source_auth)?, wrote_back) {
+        && write_back_auth(&link, source_auth);
+    let fix = match (point_link(&link, source_auth)?, wrote_back) {
         (true, true) => AuthFileFix::WroteBack,
         (true, false) => AuthFileFix::Discarded,
         (false, _) => AuthFileFix::None,

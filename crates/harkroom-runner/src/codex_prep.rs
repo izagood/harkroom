@@ -36,6 +36,9 @@ pub struct CodexPin {
     pub account: Option<String>,
     /// 계정 없는 홈(`<state>/codex-home`) — 계정마다의 홈 뿌리와 같이 쓰는 `sessions` 가 여기서 나온다.
     pub base: PathBuf,
+    /// 계정 축의 풀 계정(C1b) — `(풀, 계정 폴더)`. 있으면 `account` 는 그 풀 안 계정 이름이고, 홈은
+    /// `codex-pool-homes/<풀>/<계정>` 이며 로그인 원본은 그 계정 폴더의 `auth.json` 이다(`active.json` 을 읽지 않는다).
+    pub pool: Option<(String, PathBuf)>,
 }
 
 impl CodexPrep {
@@ -55,7 +58,41 @@ impl CodexPrep {
             home: base.clone(),
             sync_auth: true,
             env: self.env.clone(),
-            pin: Some(CodexPin { account, base }),
+            pin: Some(CodexPin {
+                account,
+                base,
+                pool: None,
+            }),
+        };
+        turn.home = turn.sync_pinned(log).map_err(|e| e.to_string())?;
+        Ok(turn)
+    }
+
+    /// 이 시도의 codex 홈을 계정 축의 풀 계정으로 정한다(C1b) — 시도마다 부른다. 계정이 바뀌면 홈도 그 계정 홈으로 바뀐다.
+    /// lane 러너(`sync_auth == false`)는 풀 계정을 받지 않는다(`Err`). `Err` 면 그 시도를 띄우지 않는다.
+    pub fn for_pool_account(
+        &self,
+        pool: &str,
+        account: &str,
+        account_dir: &std::path::Path,
+        log: &dyn Fn(&str),
+    ) -> Result<CodexPrep, String> {
+        if !self.sync_auth {
+            return Err("lane 러너는 codex 풀 계정으로 돌지 않는다".into());
+        }
+        let base = match &self.pin {
+            Some(p) => p.base.clone(),
+            None => self.home.clone(),
+        };
+        let mut turn = CodexPrep {
+            home: base.clone(),
+            sync_auth: true,
+            env: self.env.clone(),
+            pin: Some(CodexPin {
+                account: Some(account.to_string()),
+                base,
+                pool: Some((pool.to_string(), account_dir.to_path_buf())),
+            }),
         };
         turn.home = turn.sync_pinned(log).map_err(|e| e.to_string())?;
         Ok(turn)
@@ -72,8 +109,14 @@ impl CodexPrep {
         match &pin.account {
             Some(account) => {
                 use crate::codex_home::AuthFileFix;
-                let (home, fix) =
-                    crate::codex_home::ensure_codex_account_home(&pin.base, account, &self.env)?;
+                let (home, fix) = match &pin.pool {
+                    Some((pool, dir)) => crate::codex_home::ensure_codex_pool_account_home(
+                        &pin.base, pool, account, dir,
+                    )?,
+                    None => {
+                        crate::codex_home::ensure_codex_account_home(&pin.base, account, &self.env)?
+                    }
+                };
                 match fix {
                     AuthFileFix::None => {}
                     AuthFileFix::WroteBack => log(
@@ -138,6 +181,22 @@ pub struct CodexTurn {
 }
 
 impl CodexTurn {
+    /// 이 시도의 풀 계정으로 묶은 준비 묶음(C1b) — 홈만 바뀌고 바깥 손잡이는 같다.
+    pub fn for_pool_account(
+        &self,
+        pool: &str,
+        account: &str,
+        account_dir: &Path,
+        log: &dyn Fn(&str),
+    ) -> Result<CodexTurn, String> {
+        Ok(CodexTurn {
+            prep: self
+                .prep
+                .for_pool_account(pool, account, account_dir, log)?,
+            deps: Arc::clone(&self.deps),
+        })
+    }
+
     /// 턴 직전(모든 codex 턴): 로그인 링크 맞추기 + 남은 규칙 지우기.
     pub fn before_turn(&self) -> Result<(), String> {
         self.prep.run(self.deps.as_ref())

@@ -55,10 +55,9 @@ pub fn quota_exhausted(marks: &FailureMarks) -> Option<Option<String>> {
     marks.harness_api_error.as_deref().and_then(quota_from_text)
 }
 
-/// 구조값 오류를 낸 하네스가 **계정 축을 가진 하네스인가**(C1a). 지금 러너의 계정 축은 claude 계정뿐이라, codex 의 한도·로그인
-/// 풀림으로 축을 넘기면 같은 codex 로그인으로 다시 돌고(헛걸음), 로그인 풀림 표식이 **claude 계정 폴더**에 선다. 그래서 codex 가
-/// 계정 풀을 갖기 전(`has_account_pool` 거짓, C1b 전)에는 그 오류로 축을 넘기지도 표식을 세우지도 않는다 — 턴은 한도·실패로만 닫힌다.
-/// 표식 자리가 곧 계정 폴더라 C1b 에서 codex 계정 축이 서면 키는 저절로 (하네스, 계정)이 된다(D7).
+/// 구조값 오류를 낸 하네스가 **계정 축을 가진 하네스인가**(C1a). C1b 부터 codex 도 제 계정 축(codex 풀 계정, 하네스별 허브)을
+/// 돌므로 한도·로그인 풀림으로 그 축을 넘기고, 표식은 그 시도의 codex 계정 폴더에 선다(키 = (하네스, 계정), D7).
+/// 계정 축이 없는 하네스의 오류는 축을 넘기지도 표식을 세우지도 않는다 — 턴은 한도·실패로만 닫힌다.
 fn axis_owns(marks: &FailureMarks) -> bool {
     marks
         .harness_turn_error
