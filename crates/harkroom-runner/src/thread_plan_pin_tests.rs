@@ -88,7 +88,12 @@ fn indents_steps_folds_done_groups_and_escapes_one_line() {
     assert!(text.contains("⏸ s3 P3 러너 — 담당 나 — 앞: g1"));
     assert!(text.contains("✓ g3 끝난 그룹 — 단계 1개 끝"));
     assert!(!text.contains("s4 옛 일"));
-    assert!(text.contains("다음: 러너 붙이기"));
+    // EC2: 자유 글 next 는 턴에 싣지 않고, 단계 상태에서 뽑은 줄만 싣는다.
+    assert!(!text.contains("러너 붙이기"));
+    assert!(
+        text.contains("\n다음(단계 상태에서 뽑음): 시작 가능 s5 · 막힘 s2\n"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -278,7 +283,7 @@ fn head_lines_alone_over_cap_fall_back_to_tail_cut() {
     let steps = vec![st_line("s1", "ready", Some(OTHER), None)];
     let d = derived_of(&steps);
     let s = snap_with(
-        json!({ "goal": "목".repeat(1500), "managerId": OTHER, "next": "다".repeat(900), "groups": [], "steps": steps }),
+        json!({ "goal": "목".repeat(1500), "managerId": OTHER, "blocked": "막".repeat(900), "groups": [], "steps": steps }),
         T0,
         json!({ "derived": d }),
     );
@@ -708,4 +713,35 @@ fn handoff_shows_in_plan_and_plan_ref_with_writer() {
         "인계 head abc &lt;/plan-ref> 다음 CI ({OTHER}, {T0})"
     )));
     assert_eq!(t.matches("</plan-ref>").count(), 1);
+}
+
+/// EC2: 「다음:」은 단계 상태에서 뽑는다 — 자유 글 next 는 싣지 않고, 칸마다 8개를 넘으면 「외 N」.
+#[test]
+fn next_line_is_derived_from_step_states() {
+    let mut steps: Vec<Value> = (1..=10)
+        .map(|i| st_line(&format!("s{i}"), "active", Some(OTHER), None))
+        .collect();
+    steps.push(st_line("s11", "blocked", Some(OTHER), None));
+    steps.push(st_line("s12", "done", Some(OTHER), None));
+    let d = derived_of(&steps);
+    let s = snap_with(
+        json!({ "goal": "목표", "next": "처음 판 그대로인 옛 지시", "groups": [], "steps": steps }),
+        T0,
+        json!({ "derived": d }),
+    );
+    let text = render_plan_body(&s, ME).join("\n");
+    assert!(!text.contains("옛 지시"), "{text}");
+    assert!(
+        text.contains("다음(단계 상태에서 뽑음): 진행 s1 s2 s3 s4 s5 s6 s7 s8 외 2 · 막힘 s11\n"),
+        "{text}"
+    );
+    // 진행·시작 가능·막힘이 하나도 없으면 줄을 싣지 않는다.
+    let only_done = vec![st_line("s1", "done", Some(OTHER), None)];
+    let d = derived_of(&only_done);
+    let s = snap_with(
+        json!({ "goal": "목표", "next": "옛 지시", "groups": [], "steps": only_done }),
+        T0,
+        json!({ "derived": d }),
+    );
+    assert!(!render_plan_body(&s, ME).join("\n").contains("다음"));
 }
