@@ -1339,17 +1339,21 @@ class StringsKo implements Strings {
   @override
   String get workLogStep => '계획 단계 {step}';
   @override
-  String get workLogDelegation => '위임 {id}';
+  String get workLogDelegation => '{who}에게 위임';
   @override
-  String get workLogWork => '작업 {id}';
+  String get workLogWork => '{who}의 작업';
   @override
-  String get workLogNone => '일 없음';
+  String get workLogDelegationNoName => '위임';
   @override
-  String get workLogEmpty => '아직 작업 로그가 없어요';
+  String get workLogWorkNoName => '작업';
   @override
-  String get workLogUnreadable => '작업 로그를 읽지 못했어요';
+  String get workLogNone => '어느 일인지 모르는 글';
   @override
-  String workLogMore(int n) => '최근 $n개만 보여요';
+  String get workLogEmpty => '아직 작업 로그가 없다';
+  @override
+  String get workLogUnreadable => '작업 로그를 읽지 못했다. 채팅 글만 보인다.';
+  @override
+  String workLogMore(int n) => '최근 $n개만 보인다';
 
   @override
   String get wakeStatusChecked => '{when} 확인 · 새로 없음';

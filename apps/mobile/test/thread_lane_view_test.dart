@@ -212,6 +212,21 @@ void main() {
     expect(find.byKey(const Key('lane-view-switch')), findsNothing);
   });
 
+  testWidgets('작업 로그 묶음 제목은 id 가 아니라 담당 이름 · 첫 줄이다(designer #1)', (tester) async {
+    _replies = [
+      for (final r in _short().take(3)) _r(r.id, r.author, r.body, lane: 'work', meta: r.meta, work: {'id': 'w-1', 'delegationId': 'd1a2b3c4-9999'}),
+      _r('r7', 'codex', '혼자 하는 일\n둘째', lane: 'work', gap: 0, work: {'id': 'w9f8e7d6-9999'}),
+    ];
+    await _open(tester);
+    await tester.tap(find.byKey(const Key('thread-work-log')));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await tester.pumpAndSettle();
+    expect(find.text('codex에게 위임 · @codex 테스트 맡아 줘'), findsOneWidget);
+    expect(find.text('codex의 작업 · 혼자 하는 일'), findsOneWidget);
+    expect(find.textContaining('d1a2b3c4'), findsNothing);
+    expect(find.textContaining('w9f8e7d6'), findsNothing);
+  });
+
   testWidgets('작업 로그 시트: 일마다 묶고 최근 일 하나만 펴며, 일 없는 글은 맨 끝(CL-9 N7)', (tester) async {
     _replies = _worked();
     await _open(tester);

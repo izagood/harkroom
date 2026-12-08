@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 
 import '../api/models.dart';
 import '../i18n/i18n.dart';
+import '../mention/render.dart';
 import '../state/app_scope.dart';
 import '../time.dart';
 import '../ui/tokens.dart';
+import 'agent_exchange.dart';
 import 'lane_log.dart';
 import 'message_feed.dart';
 import 'message_list_screen.dart';
@@ -14,7 +16,7 @@ import 'message_list_screen.dart';
 /// - 채팅 창은 작업 로그 칸(`lane == 'work'`) 글을 뺀다. 칸이 없는 글(`null`·옛 서버)은 서버 규칙 4 「못 정하면
 ///   채팅」처럼 채팅에 둔다(숨기지 않는 쪽). 원글은 늘 남긴다.
 /// - 작업 로그는 서버의 작업 로그 피드(`?thread=&lane=work`, N4)가 글마다 싣는 `work` 로 **일마다** 묶는다:
-///   계획 단계(`planStepId`) > 위임(`delegationId`) > 작업 행(`id`) > 「일 없음」(버리지 않고 맨 끝).
+///   계획 단계(`planStepId`) > 위임(`delegationId`) > 작업 행(`id`) > 「어느 일인지 모르는 글」(버리지 않고 맨 끝).
 /// - 묶음 차례는 마지막 글이 늦은 것이 위, 묶음 안은 seq 오름차순.
 
 /// 작업 로그 피드 한 번에 받는 글 수 — 서버 상한(200) 안. 넘으면 「최근 n개만」 한 줄로 말한다.
@@ -66,14 +68,49 @@ List<WorkLogGroup> groupWorkLog(List<MessageRow> rows, {String? rootId}) {
   return out;
 }
 
-String workLogGroupTitle(Strings t, WorkLogKey k) {
-  String short(String s) => s.length > 8 ? s.substring(0, 8) : s;
-  return switch (k.kind) {
-    WorkLogKind.step => t.workLogStep.replaceFirst('{step}', k.id!),
-    WorkLogKind.delegation => t.workLogDelegation.replaceFirst('{id}', short(k.id!)),
-    WorkLogKind.work => t.workLogWork.replaceFirst('{id}', short(k.id!)),
-    WorkLogKind.none => t.workLogNone,
-  };
+/// 묶음 머리 이름의 주인 — 계정 id 또는(위임 글이 handle 만 줄 때) handle. 데스크톱 `GroupWho` 와 같다.
+typedef WorkLogWho = ({String? accountId, String? handle});
+
+/// 묶음 머리에 쓸 **담당**(데스크톱 `groupAssignee`). 첫 글 작성자는 위임한 쪽일 수 있어 「A에게 위임」이 거꾸로 읽힌다.
+/// 차례: ① 피드 `work.assigneeId` ② 묶음 안 위임 글의 받는 이(`delegation.to`) ③ 위임 글이 아닌 첫 글의 작성자. 모르면 null.
+WorkLogWho? workLogAssignee(List<MessageRow> rows) {
+  for (final m in rows) {
+    final id = _str(m.work?['assigneeId']);
+    if (id != null) return (accountId: id, handle: null);
+  }
+  for (final m in rows) {
+    final to = laneDelegationTo(m).where((h) => h.isNotEmpty).toList();
+    if (to.isNotEmpty) return (accountId: null, handle: to.join(', '));
+  }
+  for (final m in rows) {
+    if (laneDelegationTo(m).isEmpty && m.authorId.isNotEmpty) return (accountId: m.authorId, handle: null);
+  }
+  return null;
+}
+
+/// 글의 첫 줄(빈 줄 건너뜀)을 [max] 자에서 자른다. 받는 글은 화면 글(`displayBody`)이어야 한다 — 원문은 멘션 토큰 꼴이다.
+String workLogFirstLine(String text, {int max = 60}) {
+  final line = text.split('\n').map((l) => l.trim()).firstWhere((l) => l.isNotEmpty, orElse: () => '');
+  return line.length > max ? '${line.substring(0, max)}…' : line;
+}
+
+/// 묶음 머리 — 사람이 읽는 이름을 쓴다(데스크톱 `GroupTitle` 과 같다). 단계는 `s7 · 단계 제목`(제목을 모르면 「계획 단계 s7」),
+/// 위임·작업은 담당 이름과 첫 글의 첫 줄. 담당을 모르면 앞말만(「위임」「작업」). id 는 제목에 넣지 않는다.
+String workLogGroupTitle(Strings t, WorkLogKey k, {String? stepTitle, String who = '', String firstLine = ''}) {
+  switch (k.kind) {
+    case WorkLogKind.step:
+      final title = stepTitle?.trim() ?? '';
+      return title.isNotEmpty ? '${k.id} · $title' : t.workLogStep.replaceFirst('{step}', k.id!);
+    case WorkLogKind.none:
+      return t.workLogNone;
+    case WorkLogKind.delegation:
+    case WorkLogKind.work:
+      final isDel = k.kind == WorkLogKind.delegation;
+      final lead = who.isNotEmpty
+          ? (isDel ? t.workLogDelegation : t.workLogWork).replaceFirst('{who}', who)
+          : (isDel ? t.workLogDelegationNoName : t.workLogWorkNoName);
+      return [lead, firstLine].where((x) => x.isNotEmpty).join(' · ');
+  }
 }
 
 /// 스레드 머리의 「작업 로그」 단추가 여는 아래 시트. 열 때 피드를 한 번 읽는다(실시간 글에는 `work` 가 없어
@@ -147,6 +184,24 @@ class _WorkLogSheetState extends State<WorkLogSheet> {
     }
   }
 
+  String _title(BuildContext context, WorkLogGroup g) {
+    final t = context.t;
+    final app = AppScope.read(context);
+    final k = g.key;
+    if (k.kind == WorkLogKind.step) {
+      final steps = app.threadPlans[widget.rootId]?.steps ?? const [];
+      final step = steps.where((s) => s.id == k.id).firstOrNull;
+      return workLogGroupTitle(t, k, stepTitle: step?.title);
+    }
+    if (k.kind == WorkLogKind.none) return workLogGroupTitle(t, k);
+    final who = workLogAssignee(g.rows);
+    final name = who == null ? '' : who.handle ?? app.accounts[who.accountId]?.handle ?? '';
+    final first = g.rows.first;
+    final line = workLogFirstLine(
+        displayBody(first, app.accounts, unknownMention: t.mentionUnknown, unknownAccount: t.systemAccountUnknown, t: t));
+    return workLogGroupTitle(t, k, who: name, firstLine: line);
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.t;
@@ -194,7 +249,7 @@ class _WorkLogSheetState extends State<WorkLogSheet> {
                     Icon(expanded ? Icons.expand_more : Icons.chevron_right, size: 18, color: k.fgSubtle),
                     const SizedBox(width: 6),
                     Expanded(
-                      child: Text(workLogGroupTitle(t, g.key),
+                      child: Text(_title(context, g),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: k.fg)),

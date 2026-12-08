@@ -1338,15 +1338,19 @@ class StringsEn implements Strings {
   @override
   String get workLogStep => 'Plan step {step}';
   @override
-  String get workLogDelegation => 'Delegation {id}';
+  String get workLogDelegation => 'Delegated to {who}';
   @override
-  String get workLogWork => 'Work {id}';
+  String get workLogWork => "{who}'s work";
   @override
-  String get workLogNone => 'No work';
+  String get workLogDelegationNoName => 'Delegated';
+  @override
+  String get workLogWorkNoName => 'Work';
+  @override
+  String get workLogNone => 'Not tied to any work';
   @override
   String get workLogEmpty => 'No work log yet';
   @override
-  String get workLogUnreadable => "Couldn't read the work log";
+  String get workLogUnreadable => 'Could not read the work log. Only chat messages are shown.';
   @override
   String workLogMore(int n) => 'Showing the latest $n';
 

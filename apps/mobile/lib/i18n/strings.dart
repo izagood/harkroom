@@ -506,6 +506,8 @@ abstract class Strings {
   String get workLogStep;
   String get workLogDelegation;
   String get workLogWork;
+  String get workLogDelegationNoName;
+  String get workLogWorkNoName;
   String get workLogNone;
   String get workLogEmpty;
   String get workLogUnreadable;
@@ -1862,6 +1864,8 @@ Map<String, String> stringsToMap(Strings s) => {
       'workLogStep': s.workLogStep,
       'workLogDelegation': s.workLogDelegation,
       'workLogWork': s.workLogWork,
+      'workLogDelegationNoName': s.workLogDelegationNoName,
+      'workLogWorkNoName': s.workLogWorkNoName,
       'workLogNone': s.workLogNone,
       'workLogEmpty': s.workLogEmpty,
       'workLogUnreadable': s.workLogUnreadable,
