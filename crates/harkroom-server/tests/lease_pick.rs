@@ -169,7 +169,8 @@ async fn the_lease_is_the_one_place_a_turn_credential_is_picked() {
         Some(&LeasePick::Noted {
             id: a.clone(),
             over: None,
-            harness: None
+            harness: None,
+            route: None
         })
     );
     assert_eq!(lease_credential(&pool, &i1.lease_id).await, Some(a.clone()));

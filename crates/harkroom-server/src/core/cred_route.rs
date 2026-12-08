@@ -1,0 +1,519 @@
+//! P2(s47) — 단계 고르기(`HARKROOM_CRED_TIER=on`)가 고른 턴의 **스레드 줄**: 선호 빗나감 ↪ · 선호로 돌아옴 ↩ ·
+//! 단계 넘어감 ⤵ · 첫 단계로 돌아옴 ⤴ (시안 v3 harkroom://message/5deacf38-54d7-4ddb-895a-779f3e3dd5ad, D6·D9).
+//!
+//! **바뀔 때만 한 줄**이다 — 같은 (에이전트, 스레드)의 바로 앞 임대(자격 줄·하네스·그 줄의 단계)와 견준다([`route_of`], 순수).
+//! 상태를 따로 적지 않는다: 앞 임대가 곧 「지난번 어디로 돌았나」다.
+//! - ↪ 선호를 못 써 다른 줄로 돈다: 앞 임대가 없거나, 앞 임대가 선호대로 돌았거나, 앞 임대와 줄·하네스가 다를 때.
+//! - ↩ 선호로 돈다: 앞 임대가 선호대로 돌지 않았을 때.
+//! - ⤵ 첫 단계가 아닌 단계로 돈다(선호 없음): 앞 임대의 단계가 지금과 다를 때.
+//! - ⤴ 첫 단계로 돈다(선호 없음): 앞 임대가 뒤 단계였을 때.
+//!
+//! 싣는 것: 에이전트 계정 id·핸들 · 자격 이름과 종류 · 하네스 이름 · 단계 번호 · 까닭 꼬리표. 자격 줄 id·비밀·주소·기기는 싣지 않는다.
+//! 줄을 못 올려도 턴의 답은 바뀌지 않는다(흔적만).
+use super::cred_failover::{LINE_KEY_PREFIX, Limit, Turn, plain_label};
+use super::cred_tier::{Miss, Pref, PrefOut, Tier, TierRow};
+
+/// 줄 meta 의 종류.
+pub const LINE_KIND: &str = "cred.route";
+
+/// 이 턴이 고른 것(임대 발급 tx 안에서 만든다).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Now {
+    pub cred: String,
+    pub harness: String,
+    pub tier: i16,
+    pub first_tier: i16,
+    pub pref: Pref,
+    pub out: PrefOut,
+    /// 첫 단계의 첫 줄에 살아 있는 한도 표지(⤵ 까닭).
+    pub lead_limit: Option<Limit>,
+}
+
+/// 바로 앞 임대.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Prev {
+    pub cred: Option<String>,
+    pub harness: Option<String>,
+    pub tier: Option<i16>,
+}
+
+/// 남길 줄.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route {
+    PrefMiss {
+        miss: Miss,
+        pref: Pref,
+        to: String,
+        harness: String,
+    },
+    PrefBack {
+        to: String,
+        harness: String,
+    },
+    Down {
+        from_tier: i16,
+        to_tier: i16,
+        to: String,
+        reason: Limit,
+    },
+    Up {
+        to_tier: i16,
+        to: String,
+    },
+}
+
+impl Route {
+    pub fn tag(&self) -> &'static str {
+        match self {
+            Route::PrefMiss { .. } => "pref_miss",
+            Route::PrefBack { .. } => "pref_back",
+            Route::Down { .. } => "tier_down",
+            Route::Up { .. } => "tier_up",
+        }
+    }
+}
+
+/// 고른 결과 → [`Now`](순수). 고른 줄이 없으면(기다림·다 못 씀) `None`.
+pub fn now_of(rows: &[TierRow], tier: &Tier, pref: &Pref, out: PrefOut) -> Option<Now> {
+    let Tier::Use {
+        index,
+        chosen,
+        harness,
+        ..
+    } = tier
+    else {
+        return None;
+    };
+    let first_tier = rows.iter().map(|r| r.tier).min()?;
+    Some(Now {
+        cred: chosen.id()?.to_owned(),
+        harness: harness.clone(),
+        tier: rows.get(*index)?.tier,
+        first_tier,
+        pref: pref.clone(),
+        out,
+        lead_limit: rows
+            .iter()
+            .filter(|r| r.tier == first_tier)
+            .find_map(|r| r.limited_here),
+    })
+}
+
+fn on_pref(p: &Prev, pref: &Pref) -> bool {
+    pref.credential_id
+        .as_deref()
+        .is_none_or(|c| p.cred.as_deref() == Some(c))
+        && pref
+            .harness
+            .as_deref()
+            .is_none_or(|h| p.harness.as_deref() == Some(h))
+}
+
+/// 바뀔 때만 줄(순수, D6·D9).
+pub fn route_of(now: &Now, prev: Option<&Prev>) -> Option<Route> {
+    match now.out {
+        PrefOut::Miss(miss) => {
+            let changed = match prev {
+                None => true,
+                Some(p) => {
+                    on_pref(p, &now.pref)
+                        || p.cred.as_deref() != Some(now.cred.as_str())
+                        || p.harness.as_deref().is_some_and(|h| h != now.harness)
+                }
+            };
+            changed.then(|| Route::PrefMiss {
+                miss,
+                pref: now.pref.clone(),
+                to: now.cred.clone(),
+                harness: now.harness.clone(),
+            })
+        }
+        PrefOut::Hit => prev
+            .is_some_and(|p| !on_pref(p, &now.pref))
+            .then(|| Route::PrefBack {
+                to: now.cred.clone(),
+                harness: now.harness.clone(),
+            }),
+        PrefOut::Unset => {
+            let prev_tier = prev.and_then(|p| p.tier);
+            if now.tier > now.first_tier && prev_tier != Some(now.tier) {
+                Some(Route::Down {
+                    from_tier: now.first_tier,
+                    to_tier: now.tier,
+                    to: now.cred.clone(),
+                    reason: now.lead_limit.unwrap_or(Limit::Quota),
+                })
+            } else if now.tier == now.first_tier && prev_tier.is_some_and(|t| t > now.first_tier) {
+                Some(Route::Up {
+                    to_tier: now.tier,
+                    to: now.cred.clone(),
+                })
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// 바로 앞 임대 — 하네스 칸(migration 245)은 하네스 집합 판에서만 읽는다(권한이 그 판에만 있다).
+pub const PREV_SQL: &str = "select s.credential_id::text, null::text, \
+       (select x.tier from agent_exec_credential x where x.agent_id = s.agent_id and x.credential_id = s.credential_id) \
+     from secret_turn_lease s \
+    where s.agent_id = $1::uuid and s.thread_root_id = $2::uuid and s.id <> $3::uuid and s.credential_id is not null \
+    order by s.created_at desc limit 1";
+
+pub const PREV_SQL_HARNESS: &str = "select s.credential_id::text, s.harness, \
+       (select x.tier from agent_exec_credential x where x.agent_id = s.agent_id and x.credential_id = s.credential_id) \
+     from secret_turn_lease s \
+    where s.agent_id = $1::uuid and s.thread_root_id = $2::uuid and s.id <> $3::uuid and s.credential_id is not null \
+    order by s.created_at desc limit 1";
+
+pub async fn prev_on(conn: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::Result<Option<Prev>> {
+    let multi = super::cred_tier::multi_of(
+        super::cred_tier::mode(),
+        super::cred_tier::harness_pick_enabled(),
+    );
+    let row: Option<(Option<String>, Option<String>, Option<i16>)> =
+        sqlx::query_as(if multi { PREV_SQL_HARNESS } else { PREV_SQL })
+            .bind(t.agent_id)
+            .bind(t.thread_root_id)
+            .bind(t.lease_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    Ok(row.map(|(cred, harness, tier)| Prev {
+        cred,
+        harness,
+        tier,
+    }))
+}
+
+/// 멱등 열쇠 — 같은 임대의 같은 갈래는 한 줄. 서버만 쓰는 머리([`LINE_KEY_PREFIX`])를 쓴다.
+pub fn line_key(lease_id: &str, route: &Route) -> String {
+    format!("{LINE_KEY_PREFIX}route:{lease_id}:{}", route.tag())
+}
+
+fn miss_why(m: Miss) -> &'static str {
+    match m {
+        Miss::NotListed => "선호한 자격이 목록에 없음",
+        Miss::NoHarness => "선호한 하네스를 쓸 수 없음",
+        Miss::Limited => "선호한 자격이 한도 소진·로그인 끊김",
+        Miss::NotHere => "이 기기에서 쓸 수 없음",
+        Miss::Busy => "선호한 자격이 바쁨",
+    }
+}
+
+/// 줄의 본문과 meta(순수). `name` 은 자격 줄 id → (이름, 종류).
+pub fn route_line(
+    agent: &str,
+    handle: &str,
+    route: &Route,
+    name: &dyn Fn(&str) -> Option<(String, String)>,
+) -> Option<(String, serde_json::Map<String, serde_json::Value>)> {
+    use serde_json::json;
+    let who = plain_label(handle);
+    let label = |id: &str| name(id).map(|(n, k)| (plain_label(&n), k));
+    let (body, detail, key) = match route {
+        Route::PrefMiss {
+            miss,
+            pref,
+            to,
+            harness,
+        } => {
+            let (to_name, to_kind) = label(to)?;
+            let pref_name = pref
+                .credential_id
+                .as_deref()
+                .map(|id| label(id).map_or_else(|| "?".to_owned(), |(n, _)| n));
+            let pref_txt = [pref_name.as_deref(), pref.harness.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(plain_label)
+                .collect::<Vec<_>>()
+                .join("·");
+            (
+                format!(
+                    "↪ {who}: 선호({pref_txt}) 대신 「{to_name}」·{}(으)로 돎 — 까닭: {}",
+                    plain_label(harness),
+                    miss_why(*miss)
+                ),
+                json!({ "miss": miss.tag(), "pref": { "name": pref_name, "harness": pref.harness },
+                        "to": { "name": to_name, "kind": to_kind, "harness": harness } }),
+                "system.credRoute.prefMiss",
+            )
+        }
+        Route::PrefBack { to, harness } => {
+            let (to_name, to_kind) = label(to)?;
+            (
+                format!(
+                    "↩ {who}: 선호한 「{to_name}」·{}(으)로 돌아옴",
+                    plain_label(harness)
+                ),
+                json!({ "to": { "name": to_name, "kind": to_kind, "harness": harness } }),
+                "system.credRoute.prefBack",
+            )
+        }
+        Route::Down {
+            from_tier,
+            to_tier,
+            to,
+            reason,
+        } => {
+            let (to_name, to_kind) = label(to)?;
+            let why = match reason {
+                Limit::Quota => "사용 한도 소진·로그인 끊김",
+                Limit::KeyCap => "키 예산 상한 도달",
+            };
+            (
+                format!(
+                    "⤵ {who}: Tier {from_tier} 대신 Tier {to_tier} · 「{to_name}」(으)로 돎 — 까닭: Tier {from_tier} 모두 {why}"
+                ),
+                json!({ "fromTier": from_tier, "toTier": to_tier, "reason": reason.tag(),
+                        "to": { "name": to_name, "kind": to_kind } }),
+                "system.credRoute.tierDown",
+            )
+        }
+        Route::Up { to_tier, to } => {
+            let (to_name, to_kind) = label(to)?;
+            (
+                format!("⤴ {who}: Tier {to_tier} · 「{to_name}」(으)로 돌아옴"),
+                json!({ "toTier": to_tier, "to": { "name": to_name, "kind": to_kind } }),
+                "system.credRoute.tierUp",
+            )
+        }
+    };
+    let mut meta = serde_json::Map::new();
+    meta.insert("accountId".into(), json!(agent));
+    let mut d = detail;
+    d["kind"] = json!(LINE_KIND);
+    d["route"] = json!(route.tag());
+    d["agentId"] = json!(agent);
+    meta.insert("credRoute".into(), d);
+    meta.insert(
+        "i18n".into(),
+        json!({ "key": key, "args": { "agentId": agent } }),
+    );
+    Some((body, meta))
+}
+
+const NAMES_SQL: &str =
+    "select c.id::text, c.name, c.kind from exec_credential c where c.id = any($1::uuid[])";
+
+/// 줄을 올린다(커밋 뒤, 요청 밖). 실패는 로그 한 줄.
+pub async fn announce(agent_id: &str, lease_id: &str, channel: &str, root: &str, route: &Route) {
+    let Some(post) = super::cred_failover::line_post() else {
+        eprintln!("front: credential route line off — no thread line");
+        return;
+    };
+    match announce_on(post, agent_id, lease_id, channel, root, route).await {
+        Ok(true) => {}
+        Ok(false) => eprintln!("front: credential route line not posted"),
+        Err(e) => eprintln!(
+            "front: credential route line failed ({})",
+            e.as_database_error().map_or("io", |_| "db")
+        ),
+    }
+}
+
+pub async fn announce_on(
+    post: &super::msg_post::PostState,
+    agent_id: &str,
+    lease_id: &str,
+    channel: &str,
+    root: &str,
+    route: &Route,
+) -> sqlx::Result<bool> {
+    use super::msg_post::{Origin, Outcome, PostBody, channel_is_dm, post_in_tx};
+    let mut ids: Vec<String> = Vec::new();
+    match route {
+        Route::PrefMiss { pref, to, .. } => {
+            ids.push(to.clone());
+            ids.extend(pref.credential_id.clone());
+        }
+        Route::PrefBack { to, .. } | Route::Down { to, .. } | Route::Up { to, .. } => {
+            ids.push(to.clone())
+        }
+    }
+    let rows: Vec<(String, String, String)> = sqlx::query_as(NAMES_SQL)
+        .bind(&ids)
+        .fetch_all(&post.write)
+        .await?;
+    let name = |id: &str| {
+        rows.iter()
+            .find(|(i, _, _)| i == id)
+            .map(|(_, n, k)| (n.clone(), k.clone()))
+    };
+    let handle: Option<String> = sqlx::query_scalar(super::cred_failover::HANDLE_SQL)
+        .bind(agent_id)
+        .fetch_optional(&post.write)
+        .await?;
+    let Some((body, meta)) = route_line(agent_id, handle.as_deref().unwrap_or(""), route, &name)
+    else {
+        return Ok(false);
+    };
+    let audience = super::audience::audience_for(&post.write, channel)
+        .await?
+        .to_json();
+    let is_dm = channel_is_dm(&post.write, channel).await?;
+    let input = PostBody {
+        body,
+        attachment_ids: Vec::new(),
+        thread_root: Some(root.to_owned()),
+        also_in_channel: false,
+    };
+    let origin = Origin {
+        ui: None,
+        meta,
+        system: true,
+        server_notice: true,
+        no_mentions: true,
+        ..Origin::default()
+    };
+    let key = line_key(lease_id, route);
+    let out = post_in_tx(
+        post,
+        channel,
+        agent_id,
+        true,
+        &input,
+        Some(&key),
+        &audience,
+        is_dm,
+        &origin,
+    )
+    .await?;
+    Ok(matches!(out, Outcome::Posted { .. } | Outcome::Replayed(_)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn now(out: PrefOut, tier: i16, pref: Pref) -> Now {
+        Now {
+            cred: "b".into(),
+            harness: "claude-code".into(),
+            tier,
+            first_tier: 1,
+            pref,
+            out,
+            lead_limit: Some(Limit::Quota),
+        }
+    }
+    fn prev(cred: &str, tier: i16) -> Prev {
+        Prev {
+            cred: Some(cred.into()),
+            harness: None,
+            tier: Some(tier),
+        }
+    }
+    fn pref_a() -> Pref {
+        Pref {
+            credential_id: Some("a".into()),
+            harness: None,
+        }
+    }
+
+    #[test]
+    fn pref_miss_line_only_when_route_changes() {
+        let n = now(PrefOut::Miss(Miss::Limited), 2, pref_a());
+        assert_eq!(
+            route_of(&n, None).map(|r| r.tag()),
+            Some("pref_miss"),
+            "처음"
+        );
+        assert_eq!(
+            route_of(&n, Some(&prev("a", 1))).map(|r| r.tag()),
+            Some("pref_miss"),
+            "앞 턴이 선호대로 돌았으면 빗나감의 시작"
+        );
+        assert_eq!(
+            route_of(&n, Some(&prev("b", 2))),
+            None,
+            "같은 빗나감은 한 줄"
+        );
+        assert_eq!(
+            route_of(&n, Some(&prev("c", 2))).map(|r| r.tag()),
+            Some("pref_miss"),
+            "다른 줄로 바뀌면 다시"
+        );
+    }
+
+    #[test]
+    fn pref_back_line_when_returning_to_preference() {
+        let mut n = now(PrefOut::Hit, 2, pref_a());
+        n.cred = "a".into();
+        assert_eq!(route_of(&n, None), None, "앞 턴 없음 — 그냥 선호");
+        assert_eq!(route_of(&n, Some(&prev("a", 2))), None, "계속 선호");
+        assert_eq!(
+            route_of(&n, Some(&prev("b", 1))).map(|r| r.tag()),
+            Some("pref_back")
+        );
+    }
+
+    #[test]
+    fn tier_lines_down_once_and_up_on_return() {
+        let down = now(PrefOut::Unset, 2, Pref::default());
+        assert_eq!(route_of(&down, None).map(|r| r.tag()), Some("tier_down"));
+        assert_eq!(
+            route_of(&down, Some(&prev("x", 1))).map(|r| r.tag()),
+            Some("tier_down")
+        );
+        assert_eq!(
+            route_of(&down, Some(&prev("b", 2))),
+            None,
+            "같은 단계는 한 줄"
+        );
+        let up = now(PrefOut::Unset, 1, Pref::default());
+        assert_eq!(
+            route_of(&up, Some(&prev("b", 2))).map(|r| r.tag()),
+            Some("tier_up")
+        );
+        assert_eq!(route_of(&up, Some(&prev("b", 1))), None);
+        assert_eq!(route_of(&up, None), None, "처음부터 1단계면 줄 없음");
+    }
+
+    #[test]
+    fn lines_carry_names_not_ids_and_strip_mentions() {
+        let name = |id: &str| match id {
+            "a" => Some(("내 @풀".to_owned(), "pool".to_owned())),
+            "b" => Some(("api key".to_owned(), "key".to_owned())),
+            _ => None,
+        };
+        let r = Route::PrefMiss {
+            miss: Miss::Busy,
+            pref: Pref {
+                credential_id: Some("a".into()),
+                harness: Some("codex".into()),
+            },
+            to: "b".into(),
+            harness: "claude-code".into(),
+        };
+        let (body, meta) = route_line("agent-1", "bot", &r, &name).unwrap();
+        assert_eq!(
+            body,
+            "↪ bot: 선호(내 ＠풀·codex) 대신 「api key」·claude-code(으)로 돎 — 까닭: 선호한 자격이 바쁨"
+        );
+        assert!(!body.contains("agent-1"));
+        assert_eq!(meta["credRoute"]["route"], "pref_miss");
+        assert_eq!(meta["credRoute"]["miss"], "busy");
+        let d = Route::Down {
+            from_tier: 1,
+            to_tier: 2,
+            to: "b".into(),
+            reason: Limit::Quota,
+        };
+        assert_eq!(
+            route_line("agent-1", "bot", &d, &name).unwrap().0,
+            "⤵ bot: Tier 1 대신 Tier 2 · 「api key」(으)로 돎 — 까닭: Tier 1 모두 사용 한도 소진·로그인 끊김"
+        );
+        let gone = Route::Up {
+            to_tier: 1,
+            to: "zzz".into(),
+        };
+        assert!(
+            route_line("agent-1", "bot", &gone, &name).is_none(),
+            "지워진 줄은 이름을 지어내지 않는다"
+        );
+        assert!(line_key("L", &d).starts_with(LINE_KEY_PREFIX));
+    }
+}
