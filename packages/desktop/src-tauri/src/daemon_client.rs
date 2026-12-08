@@ -1097,18 +1097,33 @@ pub fn ensure_daemon(
         .ok_or_else(|| "커뮤니티마다 오퍼레이터 모드인데 어느 커뮤니티인지 받지 못했다".to_string())?;
     let target = resolve_community_target(app, base_url)?;
     let slot = target.key.clone();
-    let mut guard = state
-        .inner
-        .lock()
-        .map_err(|_| "daemon 상태 락이 깨졌다".to_string())?;
-    if let Some(conn) = guard.get(&slot) {
-        // 이미 붙어 있다. 살아 있는지는 `ping` 으로 확인한다 — 소켓이 조용히 끊겨 있으면
-        // 다음 `spawnRunner` 가 실패하는데, 그 실패는 "daemon 이 죽었다"가 아니라
-        // "요청이 안 갔다"로 보인다.
+    let lock = || {
+        state
+            .inner
+            .lock()
+            .map_err(|_| "daemon 상태 락이 깨졌다".to_string())
+    };
+    // 이미 붙어 있다. 살아 있는지는 `ping` 으로 확인한다 — 소켓이 조용히 끊겨 있으면
+    // 다음 `spawnRunner` 가 실패하는데, 그 실패는 "daemon 이 죽었다"가 아니라
+    // "요청이 안 갔다"로 보인다.
+    // **ping 은 전역 잠금 밖에서 한다.** 같은 접속에 앞서 보낸 요청이 오퍼레이터에서 막히면 ping 도 그 뒤에 줄을
+    // 서 시한(30초)까지 기다린다 — 잠금을 쥔 채면 다른 커뮤니티·다른 명령의 `ensure_daemon` 까지 함께 굳는다.
+    let existing = lock()?.get(&slot).cloned();
+    if let Some(conn) = &existing {
         if conn.request("ping", json!({})).is_ok() {
             return Ok((conn.clone(), EnsureKind::Attached));
         }
-        guard.remove(&slot);
+    }
+    let mut guard = lock()?;
+    if let Some(cur) = guard.get(&slot) {
+        match &existing {
+            // ping 이 실패한 그 접속이 아직 자리에 있다 — 빼고 다시 붙는다.
+            Some(old) if Arc::ptr_eq(cur, old) => {
+                guard.remove(&slot);
+            }
+            // 잠금을 놓은 사이 다른 호출이 이미 새로 붙였다 — 그것을 쓴다.
+            _ => return Ok((cur.clone(), EnsureKind::Attached)),
+        }
     }
 
     let paths = community_endpoint_paths(&target)?;
