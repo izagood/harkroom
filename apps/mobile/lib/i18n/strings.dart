@@ -469,6 +469,10 @@ abstract class Strings {
   String exchangeCount(int n);
   /// 작업 로그 칸(CL-6)으로 접힌 띠의 머리 — 데스크톱 `speech.lane.workLog`.
   String laneWorkLog(int n);
+  /// 접힌 띠 칩(s127) — 띠 안에 든 미리보기·머지·카드 수.
+  String bandChipPreviews(int n);
+  String bandChipMerges(int n);
+  String bandChipCards(int n);
   String exchangeAttachments(int n);
 
   /// 접힌 줄 끝 「마지막 {time}」 — 데스크톱 `speech.exchange.last`.
@@ -501,17 +505,6 @@ abstract class Strings {
   String get laneBoundary;
 
   // CL-9 N7 — 스레드 작업 로그 칸(일에 붙임).
-  String get workLogTitle;
-  String workLogCount(int n);
-  String get workLogStep;
-  String get workLogDelegation;
-  String get workLogWork;
-  String get workLogDelegationNoName;
-  String get workLogWorkNoName;
-  String get workLogNone;
-  String get workLogEmpty;
-  String get workLogUnreadable;
-  String workLogMore(int n);
 
   /// 대기 줄의 머리말.
   String get wakeStatusChecked;
@@ -1841,6 +1834,9 @@ Map<String, String> stringsToMap(Strings s) => {
       'exchangeCollapse': s.exchangeCollapse,
       'exchangeCount': s.exchangeCount(0),
       'laneWorkLog': s.laneWorkLog(0),
+      'bandChipPreviews': s.bandChipPreviews(0),
+      'bandChipMerges': s.bandChipMerges(0),
+      'bandChipCards': s.bandChipCards(0),
       'exchangeAttachments': s.exchangeAttachments(0),
       'exchangeLast': s.exchangeLast,
       'laneViewLabel': s.laneViewLabel,
@@ -1859,17 +1855,6 @@ Map<String, String> stringsToMap(Strings s) => {
       'lanePeriod': s.lanePeriod,
       'laneSystemAuthor': s.laneSystemAuthor,
       'laneBoundary': s.laneBoundary,
-      'workLogTitle': s.workLogTitle,
-      'workLogCount': s.workLogCount(0),
-      'workLogStep': s.workLogStep,
-      'workLogDelegation': s.workLogDelegation,
-      'workLogWork': s.workLogWork,
-      'workLogDelegationNoName': s.workLogDelegationNoName,
-      'workLogWorkNoName': s.workLogWorkNoName,
-      'workLogNone': s.workLogNone,
-      'workLogEmpty': s.workLogEmpty,
-      'workLogUnreadable': s.workLogUnreadable,
-      'workLogMore': s.workLogMore(0),
       'wakeStatusChecked': s.wakeStatusChecked,
       'wakeStatusCheckedNoTime': s.wakeStatusCheckedNoTime,
       'wakeStatusCanceled': s.wakeStatusCanceled,

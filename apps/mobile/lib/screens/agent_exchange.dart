@@ -427,3 +427,73 @@ List<(LaneRowKind, int)> laneKindCounts(Iterable<MessageRow> rows) {
   }
   return [for (final k in laneCountedKinds) if ((n[k] ?? 0) > 0) (k, n[k]!)];
 }
+
+/// s127 — **결과물은 늘 채팅에 선다.** 미리보기 카드(아티팩트 첨부), 선택 카드(`meta.ask`), 머지 결과 줄,
+/// 실패는 작업 로그 띠에 접히지 않는다. [latestArtifactMessage] 는 아티팩트 id → 그 아티팩트를 실은 마지막
+/// 글 id 다 — 같은 아티팩트의 옛 버전은 결과로 치지 않아 띠 안에 남고(칩으로 세어진다) 최신만 선다.
+bool isBandResult(MessageRow m, {Map<String, String>? latestArtifactMessage}) {
+  if (_readAsk(m.meta) != null) return true;
+  if (laneRowKind(m) == LaneRowKind.merge) return true;
+  if (m.meta['kind'] == 'failure') return true;
+  for (final a in m.attachments) {
+    final ref = a.artifact;
+    if (ref == null) continue;
+    final latest = latestArtifactMessage?[ref.artifactId];
+    if (latest == null || latest == m.id) return true;
+  }
+  return false;
+}
+
+/// 아티팩트 id → 그것을 실은 **마지막** 글 id(입력 순서 = 시간 순).
+Map<String, String> latestArtifactMessages(Iterable<MessageRow> rows) => {
+      for (final m in rows)
+        for (final a in m.attachments)
+          if (a.artifact != null) a.artifact!.artifactId: m.id,
+    };
+
+/// s127 — 작업 로그 띠(`lane`)를 결과물 앞뒤로 쪼갠다. 결과물은 띠 밖 제자리에 서고, 시간 순서는 그대로다.
+/// 말이 하나도 없이 진행만 남은 조각은 띠로 만들지 않고 그대로 둔다.
+List<FoldSlot> splitBandsAtResults(List<FoldSlot> slots, {Map<String, String>? latestArtifactMessage}) {
+  final out = <FoldSlot>[];
+  for (final s in slots) {
+    if (s is! FoldExchange || !s.lane) {
+      out.add(s);
+      continue;
+    }
+    var part = <FoldSlot>[];
+    void close() {
+      if (part.isEmpty) return;
+      final messages = [for (final it in part) if (it is FoldMessage) it.message];
+      if (messages.isEmpty) {
+        out.addAll(part);
+      } else {
+        out.add(FoldExchange(messages: messages, items: part, lane: true));
+      }
+      part = <FoldSlot>[];
+    }
+
+    for (final it in s.items) {
+      if (it is FoldMessage && isBandResult(it.message, latestArtifactMessage: latestArtifactMessage)) {
+        close();
+        out.add(it);
+      } else {
+        part.add(it);
+      }
+    }
+    close();
+  }
+  return out;
+}
+
+/// 접힌 띠의 칩 — 띠 안(옛 버전 등)에 든 미리보기·머지·카드 수.
+typedef BandChips = ({int previews, int merges, int cards});
+
+BandChips bandChips(Iterable<MessageRow> rows) {
+  var previews = 0, merges = 0, cards = 0;
+  for (final m in rows) {
+    if (m.attachments.any((a) => a.artifact != null)) previews += 1;
+    if (laneRowKind(m) == LaneRowKind.merge) merges += 1;
+    if (_readAsk(m.meta) != null) cards += 1;
+  }
+  return (previews: previews, merges: merges, cards: cards);
+}

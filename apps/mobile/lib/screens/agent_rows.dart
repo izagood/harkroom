@@ -596,6 +596,9 @@ class ExchangeRow extends StatelessWidget {
                           text: '${t.laneWorkLog(lines)}${longSummary == null ? ' · ' : ''}',
                           style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
+                      if (lane && !open)
+                        for (final chip in _bandChipTexts(t, exchange.rows))
+                          TextSpan(text: '$chip · ', style: TextStyle(color: k.fgMuted)),
                       if (longSummary == null)
                         TextSpan(text: names, style: TextStyle(fontWeight: lane ? null : FontWeight.w600)),
                       ...rest,
@@ -633,4 +636,14 @@ class ExchangeRow extends StatelessWidget {
       ),
     );
   }
+}
+
+/// s127 — 접힌 작업 로그 띠의 칩 글(0인 것은 뺀다).
+List<String> _bandChipTexts(Strings t, Iterable<MessageRow> rows) {
+  final c = bandChips(rows);
+  return [
+    if (c.previews > 0) t.bandChipPreviews(c.previews),
+    if (c.merges > 0) t.bandChipMerges(c.merges),
+    if (c.cards > 0) t.bandChipCards(c.cards),
+  ];
 }

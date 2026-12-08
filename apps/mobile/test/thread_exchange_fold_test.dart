@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/api/api_client.dart';
+import 'package:harkroom/api/models.dart';
 import 'package:harkroom/i18n/i18n.dart';
+import 'package:harkroom/screens/agent_exchange.dart';
 import 'package:harkroom/screens/thread_screen.dart';
 import 'package:harkroom/session/session_store.dart';
 import 'package:harkroom/state/app_scope.dart';
@@ -171,25 +173,71 @@ void main() {
     expect(find.textContaining('실패 둘 고쳤다'), findsOneWidget);
   });
 
-  testWidgets('칸 표지가 work 인 글은 채팅 창에 서지 않고 작업 로그로 간다(CL-9 N7)', (tester) async {
+  testWidgets('칸 표지가 work 인 글은 채팅 제자리에서 작업 로그 띠로 접힌다(s127)', (tester) async {
     _lanes = {'r2': 'work', 'r3': 'work', 'r4': 'work', 'r5': 'human'};
     addTearDown(() => _lanes = {});
     await _open(tester);
-    expect(_fold, findsNothing);
-    expect(_count, findsNothing);
+    expect(find.byKey(const Key('exchange-r2')), findsOneWidget);
     expect(find.textContaining('실패 둘 고쳤다'), findsNothing);
     expect(find.textContaining('사람 말: 고마워'), findsOneWidget);
-    expect(find.byKey(const Key('thread-work-log')), findsOneWidget);
+    expect(find.byKey(const Key('thread-work-log')), findsNothing);
   });
 
-  testWidgets('human 칸 에이전트 글은 work 글 사이에 있어도 채팅 창에 펼쳐 선다(CL-6 · CL-9 N7)', (tester) async {
+  testWidgets('human 칸 에이전트 글은 work 띠를 둘로 끊고 펼쳐 선다(CL-6 · s127)', (tester) async {
     _lanes = {'r2': 'work', 'r3': 'human', 'r4': 'work'};
     addTearDown(() => _lanes = {});
     await _open(tester);
     expect(find.textContaining('실패 둘 고쳤다'), findsOneWidget);
-    // work 글은 채팅 창에서 빠지니 띠가 서지 않는다.
-    expect(find.byKey(const Key('exchange-r2')), findsNothing);
-    expect(find.byKey(const Key('exchange-r4')), findsNothing);
+    expect(find.byKey(const Key('exchange-r2')), findsOneWidget);
+    expect(find.byKey(const Key('exchange-r4')), findsOneWidget);
+  });
+
+  test('splitBandsAtResults — 결과물 앞뒤로 띠를 쪼개고, 같은 아티팩트 옛 버전은 띠에 남는다(s127)', () {
+    MessageRow m(String id, {Map<String, Object?>? meta, String? artifact}) => MessageRow.fromJson({
+      'id': id,
+      'seq': 1,
+      'channelId': 'c1',
+      'threadRootId': 'root',
+      'authorId': 'codex',
+      'body': id,
+      'kind': 'user',
+      'lane': 'work',
+      'meta': ?meta,
+      'createdAt': DateTime.utc(2026, 12, 1).toIso8601String(),
+      if (artifact != null)
+        'attachments': [
+          {
+            'id': 'f-$id',
+            'filename': 'p.html',
+            'contentType': 'text/html',
+            'sizeBytes': 1,
+            'artifact': {'artifactId': artifact, 'version': 1},
+          },
+        ],
+    });
+    final rows = [
+      m('a'),
+      m('v1', artifact: 'art'),
+      m('b'),
+      m(
+        'fail',
+        meta: {
+          'kind': 'failure',
+          'failure': {'retryable': true},
+        },
+      ),
+      m('v2', artifact: 'art'),
+      m('c'),
+    ];
+    final band = FoldExchange(messages: rows, items: [for (final r in rows) FoldMessage(r)], lane: true);
+    final out = splitBandsAtResults([band], latestArtifactMessage: latestArtifactMessages(rows));
+    String enc(FoldSlot s) => switch (s) {
+      FoldMessage(:final message) => message.id,
+      FoldExchange(:final messages) => '[${messages.map((x) => x.id).join(',')}]',
+      FoldProgress() => 'p',
+    };
+    expect(out.map(enc), ['[a,v1,b]', 'fail', 'v2', '[c]']);
+    expect(bandChips((out.first as FoldExchange).rows), (previews: 1, merges: 0, cards: 0));
   });
 
   testWidgets('작업 로그 띠 문구 — en', (tester) async {

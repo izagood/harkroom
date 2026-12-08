@@ -31,7 +31,6 @@ _Row _r(String id, String author, String body,
     (id: id, author: author, body: body, lane: lane, gap: gap, meta: meta, kind: kind, work: work);
 
 /// 작업 로그 피드(`lane=work`)를 못 읽게 한다.
-var _workFeedFails = false;
 
 var _replies = <_Row>[];
 
@@ -64,7 +63,6 @@ MockClient _client() => MockClient((req) async {
       if (path == '/channels/c1/messages') {
         if (req.url.queryParameters['thread'] != 'root') return _json({'messages': <Object?>[], 'hasMore': false});
         final lane = req.url.queryParameters['lane'];
-        if (lane == 'work' && _workFeedFails) return _json({'error': {'code': 'boom', 'message': 'x'}}, 500);
         var seq = 1;
         var at = _t0;
         final all = [
@@ -200,68 +198,36 @@ final _band = find.byKey(const ValueKey('x:r2:open'));
 void main() {
   tearDown(() => _replies = []);
 
-  testWidgets('채팅 창에서 작업 칸 글이 빠지고, 머리 「작업 로그」 단추가 선다(CL-9 N7)', (tester) async {
+  testWidgets('작업 칸 글은 채팅 제자리에서 회색 띠로 접히고, 시트 단추는 없다(s127)', (tester) async {
     _replies = _worked();
     await _open(tester);
-    for (final id in ['r2', 'r3', 'r4', 'r6']) {
-      expect(find.textContaining(_replies.firstWhere((r) => r.id == id).body.split('\n').first), findsNothing, reason: id);
-    }
+    expect(find.byKey(const Key('exchange-r2')), findsOneWidget);
     expect(find.textContaining('다 됐어'), findsOneWidget);
-    expect(find.byKey(const Key('thread-work-log')), findsOneWidget);
-    // 작업 칸 띠가 없으니 「대화 / 전체」도 없다.
-    expect(find.byKey(const Key('lane-view-switch')), findsNothing);
+    expect(find.byKey(const Key('thread-work-log')), findsNothing);
+    expect(find.byKey(const Key('lane-view-switch')), findsOneWidget);
   });
 
-  testWidgets('작업 로그 묶음 제목은 id 가 아니라 담당 이름 · 첫 줄이다(designer #1)', (tester) async {
+  testWidgets('결과물(선택 카드)은 띠를 둘로 쪼개고 제자리에 선다(s127)', (tester) async {
     _replies = [
-      for (final r in _short().take(3)) _r(r.id, r.author, r.body, lane: 'work', meta: r.meta, work: {'id': 'w-1', 'delegationId': 'd1a2b3c4-9999'}),
-      _r('r7', 'codex', '혼자 하는 일\n둘째', lane: 'work', gap: 0, work: {'id': 'w9f8e7d6-9999'}),
+      _r('r2', 'codex', '첫 작업', lane: 'work'),
+      _r('r3', 'codex', '고를 것', lane: 'work', meta: {
+        'kind': 'ask',
+        'ask': {
+          'question': '어느 쪽?',
+          'options': [
+            {'id': 'a', 'label': 'A'},
+            {'id': 'b', 'label': 'B'},
+          ],
+          'to': {'kind': 'account', 'accountId': 'forge'},
+        },
+      }),
+      _r('r4', 'forge', '다음 작업', lane: 'work'),
     ];
     await _open(tester);
-    await tester.tap(find.byKey(const Key('thread-work-log')));
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
-    await tester.pumpAndSettle();
-    expect(find.text('codex에게 위임 · @codex 테스트 맡아 줘'), findsOneWidget);
-    expect(find.text('codex의 작업 · 혼자 하는 일'), findsOneWidget);
-    expect(find.textContaining('d1a2b3c4'), findsNothing);
-    expect(find.textContaining('w9f8e7d6'), findsNothing);
-  });
-
-  testWidgets('작업 로그 시트: 일마다 묶고 최근 일 하나만 펴며, 일 없는 글은 맨 끝(CL-9 N7)', (tester) async {
-    _replies = _worked();
-    await _open(tester);
-    await tester.tap(find.byKey(const Key('thread-work-log')));
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('work-log-sheet')), findsOneWidget);
-    expect(find.text(_ko.workLogTitle), findsWidgets);
-    expect(find.text(_ko.workLogCount(4)), findsOneWidget);
-    final step = find.byKey(const Key('work-log-group-step:s7'));
-    final none = find.byKey(const Key('work-log-group-none'));
-    expect(step, findsOneWidget);
-    expect(none, findsOneWidget);
-    expect(tester.getRect(step).top, lessThan(tester.getRect(none).top));
-    expect(find.text(_ko.workLogStep.replaceFirst('{step}', 's7')), findsOneWidget);
-    expect(find.text(_ko.workLogNone), findsOneWidget);
-    // 첫 묶음(단계 s7)만 펴져 있다.
-    expect(find.byKey(const Key('work-log-list-step:s7')), findsOneWidget);
-    expect(find.byKey(const Key('work-log-list-none')), findsNothing);
-    await tester.tap(none);
-    await tester.pump();
-    expect(find.byKey(const Key('lane-log-row-r6')), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('작업 로그 피드를 못 읽으면 그렇다고 말한다(CL-9 N7)', (tester) async {
-    _replies = _worked();
-    _workFeedFails = true;
-    addTearDown(() => _workFeedFails = false);
-    await _open(tester);
-    await tester.tap(find.byKey(const Key('thread-work-log')));
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('work-log-unreadable')), findsOneWidget);
-    expect(find.text(_ko.workLogUnreadable), findsOneWidget);
+    expect(find.byKey(const Key('exchange-r2')), findsOneWidget);
+    expect(find.byKey(const Key('exchange-r4')), findsOneWidget);
+    expect(tester.getRect(find.byKey(const Key('exchange-r2'))).top,
+        lessThan(tester.getRect(find.byKey(const Key('exchange-r4'))).top));
   });
 
   testWidgets('스위치 칸은 28 높이로 서고, 누르는 면은 44 다(designer 수1)', (tester) async {
@@ -276,12 +242,11 @@ void main() {
     expect(app.laneViewAll, isTrue);
   });
 
-  testWidgets('작업 로그 시트의 묶음은 한 줄 목록이고, 줄을 누르면 그 자리에서 본문이 열린다', (tester) async {
+  testWidgets('작업 로그 띠는 펼치면 한 줄 목록이고, 줄을 누르면 그 자리에서 본문이 열린다', (tester) async {
     _replies = _worked();
     await _open(tester);
-    await tester.tap(find.byKey(const Key('thread-work-log')));
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
-    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('exchange-r2')));
+    await tester.pump();
     expect(find.byKey(const Key('lane-log-list')), findsOneWidget);
     for (final id in ['r2', 'r3', 'r4']) {
       expect(find.byKey(Key('lane-log-row-$id')), findsOneWidget, reason: id);
@@ -377,7 +342,7 @@ void main() {
     expect(find.byKey(const Key('lane-boundary')), findsNothing);
   });
 
-  testWidgets('50줄 이상 일: 작업 로그 시트에서 1시간 묶음 · 40줄 넘는 묶음은 20줄 + 더 보기(n2)', (tester) async {
+  testWidgets('50줄 이상 일: 펼친 띠에서 1시간 묶음 · 40줄 넘는 묶음은 20줄 + 더 보기(n2)', (tester) async {
     tester.view.physicalSize = const Size(375, 2000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -396,9 +361,8 @@ void main() {
       for (var i = 45; i < 55; i++) _r('w$i', 'forge', '작업 $i', lane: 'work', gap: i == 45 ? 30 : 1),
     ];
     await _open(tester);
-    await tester.tap(find.byKey(const Key('thread-work-log')));
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
-    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('exchange-w0')));
+    await tester.pump();
     final hours = find.byWidgetPredicate((w) => w.key is ValueKey<String> && (w.key! as ValueKey<String>).value.startsWith('lane-log-hour-'));
     expect(hours, findsNWidgets(2));
     // 묶음은 처음엔 닫혀 있다.
