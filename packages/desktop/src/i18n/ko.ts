@@ -3538,6 +3538,12 @@ export const ko = {
   'operators.codeWarning': '이 코드는 지금만 보인다 — 화면을 떠나면 사라진다',
   'operators.codeNextStep': '5분 안에 그 머신에서 실행하라. 이름을 묻고, 토큰은 그 머신이 스스로 보관한다.',
 
+  'agents.harnessSet.heading': "더 돌릴 수 있는 하네스",
+  'agents.harnessSet.note': "첫 하네스의 자격이 모두 막혔을 때 이 에이전트를 돌려도 되는 다른 하네스다. 다음 판부터 서버가 하네스와 자격을 함께 골라 쓴다 — 지금은 저장만 된다.",
+  'agents.harnessSet.primary': "첫 하네스: {harness} (위 「하네스」 칸에서 바꾼다)",
+  'agents.harnessSet.toggle': "{harness} 로도 돌리기",
+  'agents.harnessSet.save': "하네스 저장",
+  'agents.harnessSet.saveFailed': "저장하지 못했다: {reason}",
   'agents.pickable.heading': "다른 에이전트가 고를 수 있는 모델",
   'agents.pickable.note': "다른 에이전트가 이 에이전트를 부를 때, 그 스레드에서 쓸 모델·effort 를 이 목록 안에서만 고른다. 비어 있으면 고르지 못한다. 사람이 스레드에서 정하는 모델은 이 목록과 무관하다.",
   'agents.pickable.loading': "불러오는 중…",

@@ -1504,6 +1504,14 @@ export class ApiClient {
   setAgentPickableModels(agentId: string, models: AgentPickableModel[], clearOutside = false): Promise<AgentPickableSaved> {
     return this.req('PUT', `/accounts/agents/${agentId}/pickable-models`, { models, ...(clearOutside ? { clearOutside: true } : {}) });
   }
+  /** 에이전트 하네스 집합(X5a) — 첫 칸이 지금 하네스, 뒤가 더 돌릴 수 있는 하네스. 소유자·admin 만 읽는다. 옛 서버는 404. */
+  async agentHarnesses(agentId: string): Promise<string[]> {
+    return (await this.req<{ harnesses: string[] }>('GET', `/accounts/agents/${agentId}/harnesses`)).harnesses;
+  }
+  /** 하네스 집합 저장 — 사람·소유자만. 첫 칸은 지금 하네스여야 한다(409 `primary_via_agent`). */
+  async setAgentHarnesses(agentId: string, harnesses: string[]): Promise<string[]> {
+    return (await this.req<{ harnesses: string[] }>('PUT', `/accounts/agents/${agentId}/harnesses`, { harnesses })).harnesses;
+  }
   async channelAutoMentions(channelId: string): Promise<ChannelAutoMentionRow[]> {
     return (await this.req<{ autoMentions: ChannelAutoMentionRow[] }>('GET', `/channels/${channelId}/auto-mentions`)).autoMentions;
   }
