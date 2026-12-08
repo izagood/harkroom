@@ -122,9 +122,9 @@ describe('작성창 "부를 상대" 모델 칩 (결정 1·C·12·13)', () => {
     typeInto('@fizz 이어서');
     const chip = screen.getByTestId('model-chip-fizz');
     expect(chip.getAttribute('data-inherited')).toBe('true');
-    expect(chip.textContent).toContain('스레드 지정');
+    expect(chip.textContent).toContain('스레드 선호');
     fireEvent.click(chip);
-    await waitFor(() => expect(screen.getByTestId('model-reset').textContent).toBe('스레드 지정 풀기'));
+    await waitFor(() => expect(screen.getByTestId('model-reset').textContent).toBe('스레드 선호 풀기'));
     fireEvent.click(screen.getByTestId('model-reset'));
     await waitFor(() => expect(screen.getByTestId('model-chip-fizz').textContent).toContain('기본'));
     fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
@@ -173,7 +173,7 @@ describe('스레드 머리 모델 줄 (결정 1·A·9·10)', () => {
     </>);
     expect(screen.queryByTestId('thread-models-collapsed')).toBeNull();
     expect(screen.getByTestId('thread-models')).toBeTruthy();
-    expect(screen.getByTestId(`thread-credential-chip-${A1}`).textContent).toContain('고정됨');
+    expect(screen.getByTestId(`thread-credential-chip-${A1}`).textContent).toContain('선호');
   });
 
   it('지정이 있으면 줄이 서고, 적용하면 그 스레드의 지정을 바꾼다(다음 턴부터)', async () => {
@@ -189,15 +189,15 @@ describe('스레드 머리 모델 줄 (결정 1·A·9·10)', () => {
   it('에이전트가 정한 지정은 꼬리가 `@lead 지정` 이다(087 결정 7) — 사람 지정은 `스레드 지정`', () => {
     useAppStore.getState().set({ threadAgentModels: { r1: [row({ setBy: 'a2', setByKind: 'agent' })] } });
     const { rerender } = render(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} />);
-    expect(screen.getByTestId('model-chip-agent-set').textContent).toBe('@lead 지정');
+    expect(screen.getByTestId('model-chip-agent-set').textContent).toBe('@lead 선호');
     // 정한 계정을 모르면 사람 지정으로 떨어뜨리지 않는다.
     useAppStore.getState().set({ threadAgentModels: { r1: [row({ setBy: null, setByKind: 'agent' })] } });
     rerender(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} />);
-    expect(screen.getByTestId('model-chip-agent-set').textContent).toBe('에이전트 지정');
+    expect(screen.getByTestId('model-chip-agent-set').textContent).toBe('에이전트 선호');
     useAppStore.getState().set({ threadAgentModels: { r1: [row()] } });
     rerender(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} />);
     expect(screen.queryByTestId('model-chip-agent-set')).toBeNull();
-    expect(screen.getByTestId('model-chip-fizz').textContent).toContain('스레드 지정');
+    expect(screen.getByTestId('model-chip-fizz').textContent).toContain('스레드 선호');
   });
 
   it('하네스가 바뀐 지정은 취소선과 안내로 남는다 — 지우지 않는다', () => {

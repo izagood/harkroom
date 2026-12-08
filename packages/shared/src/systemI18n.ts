@@ -100,6 +100,13 @@ export const SYSTEM_I18N_ARGS = Object.freeze({
   // from·to 는 자격 줄의 이름이다(스레드 자격 줄 `system.threadCredential.*` 의 value 와 같은 것).
   'system.credFailover.quota': ['agentId', 'from', 'to'],
   'system.credFailover.keyCap': ['agentId', 'from', 'to'],
+  // 자격 길 줄(P2 s47, `crates/harkroom-server/src/core/cred_route.rs`) — 선호 빗나감 ↪ · 선호로 돌아옴 ↩ · 단계 넘어감 ⤵ · 첫 단계로 돌아옴 ⤴.
+  // 서버는 인자로 agentId 만 싣고, 문장 재료(자격 이름·하네스·단계·까닭)는 `meta.credRoute` 에 싣는다 — 앱이 그것을 따로 검사해 끼운다
+  // (desktop `credRouteArgs`, mobile `credRouteArgs`). 재료가 틀리면 번역을 버리고 본문으로 물러난다.
+  'system.credRoute.prefMiss': ['agentId'],
+  'system.credRoute.prefBack': ['agentId'],
+  'system.credRoute.tierDown': ['agentId'],
+  'system.credRoute.tierUp': ['agentId'],
   'system.skill.proposed': ['slug'],
   'system.skill.proposedFlagged': ['slug', 'reason'],
   'system.chatApproval.negated': [],

@@ -90,7 +90,7 @@ describe('AgentExecCredentials', () => {
     expect(screen.queryByTestId('exec-credential-pins-pool a')).toBeNull();
     // 어느 기기에서도 못 쓰는 줄은 까닭을 줄로 적는다.
     expect(screen.getByTestId('exec-credential-why-team key').textContent).toBe('키가 이 에이전트에게 주어지지 않았다');
-    expect(screen.getByTestId('exec-credential-pins-team key').textContent).toBe('스레드 2곳에 고정됨');
+    expect(screen.getByTestId('exec-credential-pins-team key').textContent).toBe('스레드 2곳에서 선호');
     // 모든 기기에서 못 쓰는 줄은 기본이어도 「지금 씀」이 아니다.
     expect(screen.getByTestId('exec-credential-team key').getAttribute('data-now')).toBe('false');
   });

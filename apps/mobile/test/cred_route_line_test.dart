@@ -1,0 +1,86 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:harkroom/api/models.dart';
+import 'package:harkroom/i18n/i18n.dart';
+import 'package:harkroom/i18n/system_text.dart';
+import 'package:harkroom/screens/system_line.dart';
+
+/// P5(s49) — 서버 P2(`cred_route.rs`)의 자격 길 줄(↪ 선호 빗나감 · ↩ 선호로 돌아옴 · ⤵ 단계 넘어감 · ⤴ 첫 단계로 돌아옴).
+/// 데스크톱 `credRouteLine.test.tsx` 와 같은 판정이다. 서버는 인자로 agentId 만 싣고 재료는 meta.credRoute 에 싣는다.
+const _id = '0f3c1b2a-1111-4222-8333-944455556666';
+const _keys = {'pref_miss': 'prefMiss', 'pref_back': 'prefBack', 'tier_down': 'tierDown', 'tier_up': 'tierUp'};
+
+MessageRow _line(String route, Map<String, Object?> detail, {String? key, String kind = 'system'}) => MessageRow.fromJson({
+      'id': 'm1',
+      'seq': 1,
+      'channelId': 'c1',
+      'authorId': _id,
+      'body': 'server body',
+      'kind': kind,
+      'meta': {
+        'accountId': _id,
+        'credRoute': {'kind': 'cred.route', 'route': route, 'agentId': _id, ...detail},
+        'i18n': {
+          'key': key ?? 'system.credRoute.${_keys[route]}',
+          'args': {'agentId': _id},
+        },
+      },
+    });
+
+MessageRow _miss() => _line('pref_miss', {
+      'miss': 'not_here',
+      'pref': {'name': null, 'harness': 'codex'},
+      'to': {'name': 'pool 812c7b', 'kind': 'pool', 'harness': 'claude-code'},
+    });
+MessageRow _back() => _line('pref_back', {
+      'to': {'name': 'Mac codex', 'kind': 'pool', 'harness': 'codex'},
+    });
+MessageRow _down() => _line('tier_down', {
+      'fromTier': 1,
+      'toTier': 2,
+      'reason': 'quota',
+      'to': {'name': 'Local login', 'kind': 'local'},
+    });
+MessageRow _up() => _line('tier_up', {
+      'toTier': 1,
+      'to': {'name': 'pool 812c7b', 'kind': 'pool'},
+    });
+
+void main() {
+  final accounts = {
+    _id: const AccountView(id: _id, handle: 'qa-cc-sub', displayName: 'QA', isAgent: true, isDisabled: false, avatarAttachmentId: null),
+  };
+  final ko = stringsFor('ko');
+  final en = stringsFor('en');
+
+  test('네 갈래를 앱 언어로 적는다', () {
+    expect(systemText(_miss(), accounts, ko), 'qa-cc-sub: 선호(codex) 대신 「pool 812c7b」 · claude-code(으)로 돎 — 까닭: 이 기기에서 쓸 수 없음');
+    expect(systemText(_back(), accounts, ko), 'qa-cc-sub: 선호한 「Mac codex」 · codex(으)로 돌아옴');
+    expect(systemText(_down(), accounts, ko), 'qa-cc-sub: Tier 1 대신 Tier 2 · 「Local login」(으)로 돎 — 까닭: Tier 1 모두 사용 한도 소진·로그인 끊김');
+    expect(systemText(_up(), accounts, ko), 'qa-cc-sub: 다시 Tier 1 · 「pool 812c7b」(으)로 돎');
+    expect(systemText(_down(), accounts, en), 'qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — every Tier 1 line is out of quota or logged out');
+  });
+
+  test('재료가 틀리면 번역하지 않는다(본문으로 물러남)', () {
+    final bad = [
+      _line('pref_miss', {'miss': 'weird', 'pref': {'harness': 'codex'}, 'to': {'name': 'p', 'kind': 'pool', 'harness': 'claude-code'}}),
+      _line('pref_miss', {'miss': 'busy', 'pref': {'name': null, 'harness': null}, 'to': {'name': 'p', 'kind': 'pool', 'harness': 'claude-code'}}),
+      _line('pref_back', {'to': {'name': 'p', 'kind': 'pool'}}),
+      _line('tier_down', {'fromTier': '1', 'toTier': 2, 'reason': 'quota', 'to': {'name': 'p', 'kind': 'pool'}}),
+      _line('tier_down', {'fromTier': 1, 'toTier': 2, 'reason': 'other', 'to': {'name': 'p', 'kind': 'pool'}}),
+      _line('tier_up', {'toTier': 1, 'to': {'name': 'x' * 201, 'kind': 'pool'}}),
+      _line('tier_up', {'toTier': 1}),
+      _line('tier_up', {'toTier': 1, 'to': {'name': 'p', 'kind': 'pool'}}, key: 'system.credRoute.tierDown'),
+    ];
+    for (final m in bad) {
+      expect(systemText(m, accounts, ko), isNull);
+    }
+  });
+
+  test('기록 줄 · 갈래 아이콘 · 선호/단계 색', () {
+    final all = [_miss(), _back(), _down(), _up()];
+    expect(all.map(systemLineShape).toSet(), {SystemLineShape.record});
+    expect(all.map(systemRecordIcon).toList(), ['↪', '↩', '⤵', '⤴']);
+    expect(all.map(systemRecordTone).toList(),
+        [SystemRecordTone.pref, SystemRecordTone.pref, SystemRecordTone.tier, SystemRecordTone.tier]);
+  });
+}

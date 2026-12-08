@@ -11,7 +11,8 @@ enum SystemLineShape { record, response }
 // runner: 러너 알림 줄(2026-11-02) — 누구의 요청에 대한 응답이 아니라 사람 멘션의 상태다.
 // plan: 계획판 「이제 시작 가능」 줄 — 계획 상태의 기록이다.
 // credFailover: 실행 자격 넘김 줄(R2b) — 그 턴이 다른 자격으로 돌았다는 기록이다.
-final RegExp _recordKey = RegExp(r'^system\.(member|threadModel|credFailover|runner|plan|uiCheck)\.');
+// credRoute: 자격 길 줄(P2 s47) — 선호 빗나감·단계 넘어감이 바뀐 때의 기록이다.
+final RegExp _recordKey = RegExp(r'^system\.(member|threadModel|credFailover|credRoute|runner|plan|uiCheck)\.');
 
 String? _i18nKey(MessageRow m) {
   final tag = m.meta['i18n'];
@@ -39,12 +40,32 @@ String systemRecordIcon(MessageRow m) {
   if (key.startsWith('system.member.added')) return '＋';
   if (key.startsWith('system.member.')) return '−';
   if (key.startsWith('system.threadModel.')) return '⚙';
+  switch (credRouteOf(m)) {
+    case 'pref_miss':
+      return '↪';
+    case 'pref_back':
+      return '↩';
+    case 'tier_down':
+      return '⤵';
+    case 'tier_up':
+      return '⤴';
+  }
   if (key == 'system.runner.fenced' || key.startsWith('system.credFailover.')) return '↪';
   if (key.startsWith('system.plan.')) return '▶';
   if (key.startsWith('system.uiCheck.')) return '☑';
   if (key.startsWith('system.runner.')) return '⏳';
   return '•';
 }
+
+enum SystemRecordTone { pref, tier }
+
+/// 기록 줄의 색(시안 v3 ④) — 선호 빗나감·돌아옴(↪↩)은 [SystemRecordTone.pref](accent), 단계 넘어감·돌아옴(⤵⤴)은
+/// [SystemRecordTone.tier](warning). 그 밖은 `null`(흐린 글자 그대로). 데스크톱 `systemRecordTone` 과 같다.
+SystemRecordTone? systemRecordTone(MessageRow m) => switch (credRouteOf(m)) {
+      'pref_miss' || 'pref_back' => SystemRecordTone.pref,
+      'tier_down' || 'tier_up' => SystemRecordTone.tier,
+      _ => null,
+    };
 
 /// 응답 줄 칩의 대상 — 채팅 승인 결과는 그 글([messageId])에 대한 것, 그 밖은 author(카드를 일으킨 에이전트)의 요청.
 ({String accountId, bool post, String? messageId}) systemLineTarget(MessageRow m) {

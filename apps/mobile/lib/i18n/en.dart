@@ -157,13 +157,13 @@ class StringsEn implements Strings {
   String get modelDefault => 'Default';
 
   @override
-  String get modelThreadSet => 'this thread';
+  String get modelThreadSet => 'thread preference';
 
   @override
-  String get modelAgentSet => 'set by {handle}';
+  String get modelAgentSet => 'preferred by {handle}';
 
   @override
-  String get modelAgentSetUnknown => 'set by an agent';
+  String get modelAgentSetUnknown => 'preferred by an agent';
 
   @override
   String get modelAllDefault => 'Model · all default';
@@ -187,7 +187,7 @@ class StringsEn implements Strings {
   String get modelCostNote => 'Stronger models use weekly limits faster; switching mid-thread misses the cache once; a smaller model may not fit a long thread.';
 
   @override
-  String get modelNextTurn => 'Applies from the next turn.';
+  String get modelNextTurn => 'Preferred from the next turn. If that harness can\'t be used in the current tier, it runs on a usable one and leaves a ↪ line in the thread.';
 
   @override
   String get modelReset => 'Reset to default';
@@ -199,7 +199,7 @@ class StringsEn implements Strings {
   String get modelCustom => 'Model name';
 
   @override
-  String get modelStale => 'Not used — the agent\'s harness changed since this was set.';
+  String get modelStale => 'Not used — the agent\'s harness changed since this preference was set.';
 
   @override
   String get modelSheetTitleThread => "This thread's model for {handle}";
@@ -211,10 +211,10 @@ class StringsEn implements Strings {
   String get modelQuickLabel => "{handle} model";
 
   @override
-  String get modelClearThread => "Clear the thread's model";
+  String get modelClearThread => "Clear the thread's preference";
 
   @override
-  String get modelStaleDetail => "Harness changed to {harness} — this thread's model is not used.";
+  String get modelStaleDetail => "Harness changed to {harness} — this thread's preference is not used.";
 
   @override
   String get modelRepick => "Choose again";
@@ -229,13 +229,13 @@ class StringsEn implements Strings {
   String get modelSummaryDefaultCount => 'default {n}';
 
   @override
-  String get modelSummaryKinds => '{n} kinds specified';
+  String get modelSummaryKinds => '{n} kinds preferred';
 
   @override
-  String get modelSummarySheetHeader => 'Agents {total} · specified {set}';
+  String get modelSummarySheetHeader => 'Agents {total} · preferred {set}';
 
   @override
-  String get modelFilterSetOnly => 'Specified only {n}';
+  String get modelFilterSetOnly => 'Preferred only {n}';
 
   @override
   String get modelFilterAll => 'All {n}';
@@ -1908,6 +1908,10 @@ class StringsEn implements Strings {
         'system.operator.outdatedUnknown': "⬆️ The operator on “{operatorName}” didn't report a version, so it can't take new turns (minimum {min}) — update the app on that device.",
         'system.credFailover.quota': '{agentId}: “{from}” hit its usage limit → this turn runs on “{to}”',
         'system.credFailover.keyCap': '{agentId}: “{from}” hit its key budget cap → this turn runs on “{to}”',
+        'system.credRoute.prefMiss': '{agentId}: runs on “{to}” · {harness} instead of the preference ({pref}) — because {why}',
+        'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}” · {harness}',
+        'system.credRoute.tierDown': '{agentId}: runs on Tier {toTier} · “{to}” instead of Tier {fromTier} — every Tier {fromTier} line {why}',
+        'system.credRoute.tierUp': '{agentId}: back on Tier {toTier} · “{to}”',
         'system.skill.proposed': 'Skill proposed: {slug} — waiting for approval.',
         'system.skill.proposedFlagged': 'Skill proposed: {slug} — waiting for approval.\n⚠️ It was flagged by the write check ({reason}). Check the body before approving.',
         'system.chatApproval.negated': '⚠️ Not approved: the message says no, wait or cancel, so nothing was decided.',
@@ -1942,6 +1946,17 @@ class StringsEn implements Strings {
         'system.runner.fenced': 'Another runner of {agentId} took over this thread and folded this turn — the thread lease expired while this runner was disconnected from the server. The runner that took over continues the rest.',
         'system.runner.controlled': '{handle} is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the harness in the terminal, or press End control in the Agents tab.',
         'system.runner.controlledByOwner': 'The owner is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the harness in the terminal, or press End control in the Agents tab.',
+      };
+
+  @override
+  Map<String, String> get credRouteWhy => const {
+        'miss.not_listed': 'the preferred credential is no longer listed',
+        'miss.no_harness': 'the preferred harness is not available',
+        'miss.limited': 'the preferred credential is out of quota or logged out',
+        'miss.not_here': "it can't be used on this device",
+        'miss.busy': 'the preferred credential is busy',
+        'reason.quota': 'is out of quota or logged out',
+        'reason.key_cap': 'hit its key budget cap',
       };
 
   @override
