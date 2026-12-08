@@ -1170,6 +1170,88 @@ pub fn parse_tiers(body: &Value) -> Result<(Vec<String>, Vec<i16>), ComboError> 
     Ok((ids, tiers))
 }
 
+// ---------------------------------------------------------------------------------------------
+// P3(s46) — 단계 그룹 쓰기 (s43 계획 harkroom://message/2b653f0b-80eb-4bf0-bb38-611fe8790343 · v3 5deacf38, D1·D2·D7)
+// ---------------------------------------------------------------------------------------------
+//
+// 화면(P4)은 단계를 **그룹**으로 다룬다 — 위에서부터 Tier 1, 2, … 이고 그룹 안에는 풀·키·로컬을 섞어 넣는다. 그룹 안 순서는
+// 없다(D1: 같은 단계 안은 점수로 고른다). 빈 그룹은 화면에만 있고 저장하면 빠진다(D2) — 남은 그룹을 1..n 으로 다시 매긴다.
+// 쓰기는 X7 [`set_tiers`] 를 그대로 탄다(문·잠금·`position`/`is_default` 다시 적기·감사가 같다).
+
+/// 단계 그룹 본문 `{ "groups": [[uuid, …], …] }` — 그룹 순서가 단계 순서다. 빈 그룹은 빼고 1..n 으로 매긴다(D2).
+/// 줄은 모두 합쳐 1~[`ORDER_MAX`]개, id 겹침 없음. 돌려주는 것은 [`parse_tiers`] 와 같은 (id 배열, 단계 배열).
+pub fn parse_groups(body: &Value) -> Result<(Vec<String>, Vec<i16>), ComboError> {
+    const F: &str = "groups";
+    let obj = body.as_object().ok_or(ComboError::Invalid(F))?;
+    if obj.keys().any(|k| k != F) {
+        return Err(ComboError::Invalid("body"));
+    }
+    let groups = obj
+        .get(F)
+        .and_then(Value::as_array)
+        .ok_or(ComboError::Invalid(F))?;
+    if groups.len() > ORDER_MAX {
+        return Err(ComboError::Invalid(F));
+    }
+    let mut ids: Vec<String> = Vec::new();
+    let mut tiers: Vec<i16> = Vec::new();
+    let mut tier: i16 = 0;
+    for g in groups {
+        let arr = g.as_array().ok_or(ComboError::Invalid(F))?;
+        if arr.is_empty() {
+            continue;
+        }
+        tier += 1;
+        for v in arr {
+            let id = v.as_str().ok_or(ComboError::Invalid("credentialId"))?;
+            uuid(id, "credentialId")?;
+            let id = id.to_ascii_lowercase();
+            if ids.contains(&id) {
+                return Err(ComboError::Invalid("credentialId"));
+            }
+            ids.push(id);
+            tiers.push(tier);
+            if ids.len() > ORDER_MAX {
+                return Err(ComboError::Invalid(F));
+            }
+        }
+    }
+    if ids.is_empty() {
+        return Err(ComboError::Invalid(F));
+    }
+    Ok((ids, tiers))
+}
+
+/// 단계 목록(`[{credentialId, tier}]`, 단계 순) → 그룹(`[[id, …], …]`). 값이 띄엄띄엄이어도(1·2·100) 그룹은 붙여 센다.
+pub fn groups_of(rows: &[Value]) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = Vec::new();
+    let mut last: Option<i64> = None;
+    for r in rows {
+        let (Some(id), Some(t)) = (
+            r.get("credentialId").and_then(Value::as_str),
+            r.get("tier").and_then(Value::as_i64),
+        ) else {
+            continue;
+        };
+        if last != Some(t) {
+            out.push(Vec::new());
+            last = Some(t);
+        }
+        if let Some(g) = out.last_mut() {
+            g.push(id.to_owned());
+        }
+    }
+    out
+}
+
+/// D7 옮기기 — 에이전트마다 (단계, 자리, 기본, 넣은 때, id) 순으로 세워 같은 단계를 한 그룹으로 1..n 다시 매긴다.
+/// 읽기만 하는 전/후 표(`scripts/cred-tier-renumber/dry-run.sql`)와 적용(`apply.sql`)이 같은 정렬 키다 —
+/// 적용은 마이그레이션이 아니다(소유자 확인 뒤 사람이 돌린다).
+pub const TIER_RENUMBER_DRY_RUN_SQL: &str =
+    include_str!("../../scripts/cred-tier-renumber/dry-run.sql");
+pub const TIER_RENUMBER_APPLY_SQL: &str =
+    include_str!("../../scripts/cred-tier-renumber/apply.sql");
+
 /// 한 에이전트 허용 줄의 단계 읽기 — 사람만. 단계 고르기가 켜졌을 때만 길이 부른다(꺼져 있으면 `tier` 칸 GRANT 가 없을 수 있다).
 pub async fn list_tiers(
     pool: &PgPool,
@@ -1254,6 +1336,73 @@ mod tests {
     use serde_json::json;
 
     const ID: &str = "00000000-0000-4000-8000-000000000001";
+
+    #[test]
+    fn groups_body_renumbers_and_drops_empty_groups() {
+        const ID2: &str = "00000000-0000-4000-8000-000000000002";
+        const ID3: &str = "00000000-0000-4000-8000-000000000003";
+        // 빈 그룹(가운데·맨 끝)은 빠지고 1..n 으로 다시 매긴다(D2).
+        assert_eq!(
+            parse_groups(&json!({ "groups": [[ID2, ID], [], [ID3], []] })).unwrap(),
+            (
+                vec![ID2.to_owned(), ID.to_owned(), ID3.to_owned()],
+                vec![1, 1, 2]
+            )
+        );
+        for (bad, field) in [
+            (json!([[ID]]), "groups"),
+            (json!({}), "groups"),
+            (json!({ "groups": [] }), "groups"),
+            (json!({ "groups": [[]] }), "groups"),
+            (json!({ "groups": [ID] }), "groups"),
+            (json!({ "groups": [[ID], [ID]] }), "credentialId"),
+            (json!({ "groups": [["x"]] }), "credentialId"),
+            (json!({ "groups": [[1]] }), "credentialId"),
+            (json!({ "groups": [[ID]], "tiers": [] }), "body"),
+        ] {
+            assert!(
+                matches!(parse_groups(&bad), Err(ComboError::Invalid(f)) if f == field),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn groups_of_joins_runs_of_the_same_tier() {
+        let rows = vec![
+            json!({ "credentialId": "a", "tier": 1 }),
+            json!({ "credentialId": "b", "tier": 1 }),
+            json!({ "credentialId": "c", "tier": 2 }),
+            json!({ "credentialId": "d", "tier": 100 }),
+        ];
+        assert_eq!(
+            groups_of(&rows),
+            vec![
+                vec!["a".to_owned(), "b".to_owned()],
+                vec!["c".to_owned()],
+                vec!["d".to_owned()]
+            ]
+        );
+        assert!(groups_of(&[]).is_empty());
+    }
+
+    #[test]
+    fn renumber_scripts_read_or_write_only_the_allow_table() {
+        let dry = TIER_RENUMBER_DRY_RUN_SQL.to_ascii_lowercase();
+        for w in ["update ", "insert ", "delete ", "alter ", "drop "] {
+            assert!(!dry.contains(w), "dry-run 은 읽기만: {w}");
+        }
+        let apply = TIER_RENUMBER_APPLY_SQL.to_ascii_lowercase();
+        assert!(apply.contains("update agent_exec_credential"));
+        assert!(!apply.contains("delete "));
+        // 같은 정렬 키
+        for sql in [&dry, &apply] {
+            assert!(sql.contains("dense_rank() over (partition by a.agent_id order by a.tier)"));
+            assert!(sql.contains(
+                "order by a.tier, a.position, a.is_default desc, a.added_at, a.credential_id"
+            ));
+        }
+    }
 
     #[test]
     fn order_body_is_a_full_list_of_distinct_ids() {
