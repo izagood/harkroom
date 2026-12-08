@@ -930,3 +930,138 @@ async fn harness_anywhere_is_judged_on_the_credentials_own_device() {
     let rows = load_multi(p, &fx.bot, &fx.root, &b, &fx.ch).await;
     assert_eq!(ct::pick(&rows, &b, Some(&fx.ch)), Tier::Wait { t_star: 1 });
 }
+
+/// X5b security 낮음 — 기기 안 적은 자격(키 — 기기 안 적은 부여 · 기기 없는 로컬도 같은 `h_agent`)의 「어디서든」(`h_agent`)은 잡기 `entitled!` 와 같은 기기 범위다.
+/// codex 가 허용 표에만 있는 기기 B 에 깔렸고 배정은 A 다: 여러 기기 잡기가 꺼져 있으면 B 는 그 에이전트를 못 잡으니
+/// 1단계 (codex, 로컬)은 anywhere=거짓 → 2단계로 넘어간다. 여러 기기 잡기가 켜지면 B 도 잡을 수 있으니 1단계가 살아 있다.
+#[tokio::test]
+async fn harness_on_allow_only_device_counts_only_when_multi_device_claim_is_on() {
+    let Some(pool) = connect().await else {
+        return;
+    };
+    let fx = fixture(pool, "x5b-hagent").await;
+    let p = &fx.pool;
+    run(
+        p,
+        "insert into agent_harness(agent_id, harness, position) values ($1::uuid, 'codex', 2)",
+        &[&fx.bot],
+    )
+    .await;
+    let a = operator(p, &fx.owner, "ct-x5bh-a").await;
+    let b = operator(p, &fx.owner, "ct-x5bh-b").await;
+    // codex 는 B 에만. A·B 둘 다 허용 표에 있고, 배정은 A 하나.
+    run(
+        p,
+        "insert into operator_capability(operator_id, body) values \
+         ($1::uuid, '{\"harnesses\":{\"codex\":{\"installed\":false}}}'::jsonb), \
+         ($2::uuid, '{\"harnesses\":{\"codex\":{\"installed\":true}}}'::jsonb)",
+        &[&a, &b],
+    )
+    .await;
+    for op in [&a, &b] {
+        run(
+            p,
+            "insert into agent_operator_allow (agent_id, operator_id) values ($1::uuid, $2::uuid)",
+            &[&fx.bot, op],
+        )
+        .await;
+    }
+    run(
+        p,
+        "insert into agent_assignment (agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $1::uuid)",
+        &[&fx.bot, &a],
+    )
+    .await;
+    // 1단계: 키 줄(codex 만 받음) — 기기 안 적은 부여(이 채널). 2단계: A 의 로그인 줄(claude-code).
+    let secret = one(
+        p,
+        "insert into secret(name, kind, owner_account_id) values ('ct-x5bh-key', 'text', $1::uuid) returning id::text",
+        &[&fx.owner],
+    )
+    .await;
+    let link = one(
+        p,
+        "insert into exec_key_link(name, base_url, secret_id, secret_name, created_by) \
+         values ('ct-x5bh-link', 'https://llm.example.com/v1', $1::uuid, 'ct-x5bh-key', $2::uuid) returning id::text",
+        &[&secret, &fx.owner],
+    )
+    .await;
+    let k1 = one(
+        p,
+        "insert into exec_credential(name, kind, harnesses, key_link_id) \
+         values ('ct-x5bh-k1', 'key', array['codex'], $1::uuid) returning id::text",
+        &[&link],
+    )
+    .await;
+    run(
+        p,
+        "insert into secret_grant(secret_id, agent_id, channel_id, granted_by) values ($1::uuid, $2::uuid, $3::uuid, $4::uuid)",
+        &[&secret, &fx.bot, &fx.ch, &fx.owner],
+    )
+    .await;
+    let k2 = login_line_for(p, &fx.owner, &a, "x5bh-k2", "claude-code").await;
+    allow(p, &fx.bot, &k1, "0", "1", &fx.owner).await;
+    allow(p, &fx.bot, &k2, "1", "2", &fx.owner).await;
+
+    let load_dev = |multi_device: bool| {
+        let (bot, root, ch, a) = (fx.bot.clone(), fx.root.clone(), fx.ch.clone(), a.clone());
+        async move {
+            let mut conn = p.acquire().await.unwrap();
+            ct::load_with_devices(&mut conn, &bot, &root, &a, &ch, true, multi_device)
+                .await
+                .unwrap()
+                .expect("재료가 나온다")
+        }
+    };
+    let codex_k1 = |rows: &[TierRow]| {
+        rows.iter()
+            .find(|r| r.row.id.as_deref() == Some(k1.as_str()) && r.row.harness == "codex")
+            .expect("(codex, k1) 후보 줄")
+            .anywhere
+    };
+
+    // 여러 기기 잡기 꺼짐 — B 는 배정이 아니라 못 잡는다 → 1단계는 어디서도 못 씀 → A 가 2단계 (claude-code, k2) 로 넘어간다.
+    let rows = load_dev(false).await;
+    assert!(
+        !codex_k1(&rows),
+        "허용 표에만 있는 기기의 설치는 여러 기기 잡기 꺼짐이면 세지 않는다"
+    );
+    match ct::pick(&rows, &a, Some(&fx.ch)) {
+        Tier::Use {
+            chosen,
+            harness,
+            t_star,
+            ..
+        } => {
+            assert_eq!(chosen.id(), Some(k2.as_str()));
+            assert_eq!(harness, "claude-code");
+            assert_eq!(t_star, 2);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // 여러 기기 잡기 켬 — B 도 잡을 수 있다 → 1단계가 살아 있다 → A 는 기다린다(넘기지 않는다).
+    let rows = load_dev(true).await;
+    assert!(
+        codex_k1(&rows),
+        "여러 기기 잡기가 켜지면 허용 표 기기의 설치도 센다"
+    );
+    assert_eq!(ct::pick(&rows, &a, Some(&fx.ch)), Tier::Wait { t_star: 1 });
+
+    // 배정 기기 A 에 codex 를 깔면 꺼짐 판에서도 1단계가 살아난다 — A 가 그 자리에서 쓴다.
+    run(
+        p,
+        "update operator_capability set body = '{\"harnesses\":{\"codex\":{\"installed\":true}}}'::jsonb where operator_id = $1::uuid",
+        &[&a],
+    )
+    .await;
+    let rows = load_dev(false).await;
+    assert!(codex_k1(&rows));
+    match ct::pick(&rows, &a, Some(&fx.ch)) {
+        Tier::Use { chosen, t_star, .. } => {
+            assert_eq!(chosen.id(), Some(k1.as_str()));
+            assert_eq!(t_star, 1);
+        }
+        other => panic!("{other:?}"),
+    }
+}
