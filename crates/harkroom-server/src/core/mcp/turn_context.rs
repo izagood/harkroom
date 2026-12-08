@@ -137,7 +137,7 @@ pub fn compose_ec6(
     if let Some(l) = ec6.decisions.as_ref().and_then(decisions_layer) {
         blocks.push(("thread-decisions", l.join("\n")));
     }
-    let window = HumanWordsWindow::ec6(ec6.undisposed.as_ref());
+    let window = HumanWordsWindow::ec6_rooted(ec6.undisposed.as_ref(), child_root);
     if let Some(l) = human_words_lines_with(&human_rows, &card_rows, &window) {
         blocks.push(("human-words", l.join("\n")));
     }

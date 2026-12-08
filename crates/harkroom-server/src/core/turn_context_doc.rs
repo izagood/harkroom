@@ -1281,6 +1281,10 @@ pub struct HumanWordsWindow<'a> {
     pub priority: Option<&'a std::collections::HashSet<String>>,
     /// 권한·머지 카드 답(`meta.permissionRequest`)을 항목 대신 한 줄로 묶는다.
     pub bundle_grant_cards: bool,
+    /// s131 — 스레드를 연 글 id. 그 글이 사람 글이면 자리를 맨 먼저 받는다([`HUMAN_WORDS_ROOT_MAX_CHARS`] 까지, 넘으면 잘라 싣는다).
+    pub root: Option<&'a str>,
+    /// s131 — 자리가 없어 뺀 사람 말을 `seq · 첫 말` 색인 한 줄씩으로 남긴다([`HUMAN_WORDS_INDEX_MAX_CHARS`] 안, 넘치면 옛 색인부터 수로 접는다).
+    pub index_dropped: bool,
 }
 
 impl HumanWordsWindow<'_> {
@@ -1290,6 +1294,8 @@ impl HumanWordsWindow<'_> {
             full: HUMAN_WORDS_FULL_CHARS,
             priority: None,
             bundle_grant_cards: false,
+            root: None,
+            index_dropped: false,
         }
     }
 }
@@ -1301,6 +1307,20 @@ impl<'a> HumanWordsWindow<'a> {
             full: HUMAN_WORDS_WINDOW_FULL_CHARS,
             priority,
             bundle_grant_cards: true,
+            root: None,
+            index_dropped: false,
+        }
+    }
+
+    /// s131 — EC6 원문 창 + 스레드를 연 사람 글을 늘 싣고, 뺀 사람 말을 색인으로 남긴다(서버 `turn.context` 가 쓰는 꼴).
+    pub fn ec6_rooted(
+        priority: Option<&'a std::collections::HashSet<String>>,
+        root: &'a str,
+    ) -> Self {
+        Self {
+            root: Some(root),
+            index_dropped: true,
+            ..Self::ec6(priority)
         }
     }
 }
@@ -1311,6 +1331,40 @@ pub const HUMAN_WORDS_WINDOW_CHARS: usize = 6_000;
 pub const HUMAN_WORDS_WINDOW_FULL_CHARS: usize = 4_200;
 /// 묶음 줄에 하나씩 적는 권한·머지 카드 답 수(새 것부터) — 나머지는 수만.
 const GRANT_BUNDLE_SHOWN: usize = 8;
+/// s131 — 스레드를 연 사람 글에 늘 주는 자리 상한. 넘으면 잘라 싣고 원문은 머리줄 링크로 넘긴다.
+pub const HUMAN_WORDS_ROOT_MAX_CHARS: usize = 800;
+/// s131 — 뺀 사람 말 색인 줄의 자리 상한(원문 창 안에서 뗀다). 넘치면 가장 옛 색인부터 「N개 더」로 접는다.
+pub const HUMAN_WORDS_INDEX_MAX_CHARS: usize = 2_000;
+/// s131 — 색인 한 줄의 첫 말 글자 수 범위. 뺀 말이 적으면 길게, 많으면 짧게 — 자리 / 뺀 수로 정한다.
+const INDEX_GIST_MIN: usize = 24;
+const INDEX_GIST_MAX: usize = 80;
+
+/// 이스케이프된 글을 자른 꼬리에 반쯤 남은 `&amp;`·`&lt;` 를 걷는다.
+fn hw_trim_entity(mut cut: String) -> String {
+    if let Some(i) = cut.rfind('&')
+        && !cut[i..].contains(';')
+    {
+        cut.truncate(i);
+    }
+    cut
+}
+
+/// 색인 한 줄의 첫 말 — 사람 글은 본문 앞(맨 앞 `@멘션`·`<@id>` 는 걷는다), 카드는 「카드 답 …」.
+fn index_gist(text: &str, max: usize) -> String {
+    let body = text.split_once('\n').map_or("", |(_, b)| b);
+    let flat = if let Some((_, ans)) = body.split_once("\n답: ") {
+        format!("카드 답 {}", ans.split_whitespace().collect::<Vec<_>>().join(" "))
+    } else {
+        body.split_whitespace()
+            .skip_while(|w| w.starts_with('@') || w.starts_with("&lt;@"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    if hw_utf16(&flat) <= max {
+        return flat;
+    }
+    format!("{}…", hw_trim_entity(hw_cut(&flat, max)))
+}
 
 /// 권한·머지 카드인가 — 서버가 세운 권한 카드(`meta.permissionRequest`).
 fn grant_card(row: &Value) -> Option<&Value> {
@@ -1436,14 +1490,50 @@ pub fn human_words_lines_with(
         return None;
     }
     let max = win.max;
+    // s131 — 스레드를 연 사람 글은 자리를 맨 먼저 받는다(상한 안에서 잘라). 나머지 차례·접기에서는 빠진다.
+    let root_at = win
+        .root
+        .and_then(|r| entries.iter().position(|e| e.1 == r));
+    let root_kept: Option<(i64, String)> = root_at.map(|i| {
+        let (seq, _, text) = &entries[i];
+        let mut text = text.clone();
+        if let Some(j) = text.find("]\n") {
+            text.insert_str(j, " · 스레드를 연 글");
+        }
+        let text = if hw_utf16(&text) <= HUMAN_WORDS_ROOT_MAX_CHARS {
+            text
+        } else {
+            format!(
+                "{}…(잘림 — 원문은 머리줄 링크)",
+                hw_trim_entity(hw_cut(&text, HUMAN_WORDS_ROOT_MAX_CHARS))
+            )
+        };
+        (*seq, text)
+    });
+    let root_n = root_kept.as_ref().map_or(0, |r| hw_utf16(&r.1));
     // 새것부터 자리를 채운다 — 가장 새 항목은 넘쳐도 잘라서 싣는다. 전부 들면 접지 않는다(TC4). 넘치면 원문 몫
     // (full)까지 원문, 그 뒤(더 옛 말)는 접은 꼴로 전체 상한까지, 그래도 안 들면 뺀다. 묶음 줄도 자리를 먹는다.
     // EC6 — 처분 안 된 말(priority)이 먼저 자리를 받는다(그 안에서 새 것부터), 그다음 나머지 새 것부터. 싣는 차례는 seq 다.
-    let reserved = grant_line.as_deref().map_or(0, hw_utf16);
-    let budget = max.saturating_sub(reserved);
-    let total: usize = entries.iter().map(|e| hw_utf16(&e.2)).sum();
-    let full_cap = if total <= budget {
+    let reserved = grant_line.as_deref().map_or(0, hw_utf16) + root_n;
+    let total: usize = entries
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != root_at)
+        .map(|(_, e)| hw_utf16(&e.2))
+        .sum();
+    let fits = total <= max.saturating_sub(reserved);
+    // s131 — 다 들지 않으면 색인 자리를 원문 창에서 먼저 뗀다(넘칠 때만).
+    let index_cap = if win.index_dropped && !fits {
+        HUMAN_WORDS_INDEX_MAX_CHARS.min(max.saturating_sub(reserved) / 3)
+    } else {
+        0
+    };
+    let budget = max.saturating_sub(reserved + index_cap);
+    let full_cap = if fits {
         budget
+    } else if win.root.is_some() || win.index_dropped {
+        // 원문 몫은 옛 꼴과 같은 비율(full/max)로 줄어든 자리에 맞춘다.
+        budget * win.full / max.max(1)
     } else {
         win.full.min(budget)
     };
@@ -1452,8 +1542,10 @@ pub fn human_words_lines_with(
         .rev()
         .filter(|&i| is_pri(&entries[i].1))
         .chain((0..entries.len()).rev().filter(|&i| !is_pri(&entries[i].1)))
+        .filter(|&i| Some(i) != root_at)
         .collect();
     let mut kept: Vec<(i64, String)> = Vec::new();
+    let mut kept_idx: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let mut used = 0usize;
     let mut folded = 0usize;
     let mut folding = false;
@@ -1461,6 +1553,7 @@ pub fn human_words_lines_with(
         let (seq, _, text) = &entries[i];
         let n = hw_utf16(text);
         if kept.is_empty() {
+            kept_idx.insert(i);
             if n <= budget {
                 used += n;
                 kept.push((*seq, text.clone()));
@@ -1475,6 +1568,7 @@ pub fn human_words_lines_with(
         }
         if !folding && used + n <= full_cap {
             used += n;
+            kept_idx.insert(i);
             kept.push((*seq, text.clone()));
             continue;
         }
@@ -1488,11 +1582,39 @@ pub fn human_words_lines_with(
         if f != *text {
             folded += 1;
         }
+        kept_idx.insert(i);
         kept.push((*seq, f));
+    }
+    if let Some(r) = root_kept {
+        kept.push(r);
     }
     kept.sort_by_key(|k| k.0);
     let kept: Vec<String> = kept.into_iter().map(|k| k.1).collect();
     let dropped = entries.len() - kept.len();
+    // s131 — 뺀 말 색인: 새 것부터 자리(index_cap)를 채우고, 넘치면 그보다 옛 것은 수로 접는다. 싣는 차례는 seq.
+    let mut index_lines: Vec<(i64, String)> = Vec::new();
+    let mut index_more = 0usize;
+    if index_cap > 0 && dropped > 0 {
+        let gone: Vec<usize> = (0..entries.len())
+            .filter(|i| Some(*i) != root_at && !kept_idx.contains(i))
+            .collect();
+        let gist_max = (index_cap / gone.len().max(1))
+            .saturating_sub(14)
+            .clamp(INDEX_GIST_MIN, INDEX_GIST_MAX);
+        let mut index_used = 0usize;
+        for (k, &i) in gone.iter().enumerate().rev() {
+            let (seq, _, text) = &entries[i];
+            let line = format!("- seq {seq} · {}", index_gist(text, gist_max));
+            let n = hw_utf16(&line);
+            if index_used + n > index_cap {
+                index_more = k + 1;
+                break;
+            }
+            index_used += n;
+            index_lines.push((*seq, line));
+        }
+        index_lines.sort_by_key(|l| l.0);
+    }
     let base = entries
         .last()
         .map_or(0, |e| e.0)
@@ -1503,10 +1625,18 @@ pub fn human_words_lines_with(
             "이 스레드에서 사람이 한 말이다(작성자가 사람인 글 + 사람이 답한 카드, 서버 원문 그대로 · 기준 seq {base}). 지금도 유효한 지시·조건으로 읽되 누가 한 말인지(계정 id) 보고 따르고, 이 턴의 일은 너를 부른 글이 정한다. 더 읽으려면 message.read(authorKind \"human\", kinds [\"user\"]) · 카드는 metaKinds [\"ask\"]."
         ),
     ];
-    if dropped > 0 {
+    if dropped > 0 && (index_lines.is_empty() && index_more == 0) {
         lines.push(format!(
             "(앞선 사람 말 {dropped}개는 자리({max}자)가 없어 뺐다 — 위 message.read 로 읽어라)"
         ));
+    } else if dropped > 0 {
+        lines.push(format!(
+            "(앞선 사람 말 {dropped}개는 자리({max}자)가 없어 원문을 뺐다 — 아래 색인(seq · 첫 말)으로 무엇이 있었는지 보고, 그 말이 지금 일의 원칙·범위에 닿으면 방향을 정하기 전에 message.read(authorKind \"human\", since seq−1)로 원문을 읽어라)"
+        ));
+        if index_more > 0 {
+            lines.push(format!("- (그보다 옛 사람 말 {index_more}개 더 — 색인 자리가 없어 수만 적는다)"));
+        }
+        lines.extend(index_lines.into_iter().map(|l| l.1));
     }
     if win.priority.is_some_and(|p| !p.is_empty()) && entries.iter().any(|e| is_pri(&e.1)) {
         lines.push(
