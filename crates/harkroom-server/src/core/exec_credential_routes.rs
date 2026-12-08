@@ -295,6 +295,62 @@ pub async fn set_tiers(
     }
 }
 
+/// P3(s46) — 단계 그룹 읽기 `{ "groups": [[id, …], …] }`(그룹 순서 = 단계 순서). 문은 X7 단계 읽기와 같다.
+pub async fn list_tier_groups(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path(agent_id): Path<String>,
+) -> Response {
+    if !tier_open() {
+        return tier_off();
+    }
+    match xc::list_tiers(&st.write, &me, &auth, &agent_id).await {
+        Ok(v) => json_ok(StatusCode::OK, json!({ "groups": xc::groups_of(&v) })),
+        Err(e) => fail(e),
+    }
+}
+
+/// P3(s46) — 단계 그룹 통째로 쓰기. 빈 그룹은 빠지고 1..n 으로 다시 매긴다(D2). 쓰기·감사는 X7 단계 쓰기와 같다
+/// (감사 action 만 `exec.credential.tier_groups_set`).
+pub async fn set_tier_groups(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path(agent_id): Path<String>,
+    parts: Parts,
+    raw: Bytes,
+) -> Response {
+    if !super::exec_combo::is_human(&me, &auth) {
+        return fail(ComboError::Forbidden);
+    }
+    if !tier_open() {
+        return tier_off();
+    }
+    let (ids, tiers) = match body_json(&raw).and_then(|b| xc::parse_groups(&b)) {
+        Ok(v) => v,
+        Err(e) => return fail(e),
+    };
+    match xc::set_tiers(&st.write, &me, &auth, &agent_id, &ids, &tiers).await {
+        Ok(order) => {
+            let set: Vec<_> = ids
+                .iter()
+                .zip(&tiers)
+                .map(|(id, t)| json!({ "credentialId": id, "tier": t }))
+                .collect();
+            audit(
+                &st,
+                &parts,
+                &me,
+                "exec.credential.tier_groups_set",
+                &agent_id,
+                json!({ "tiers": set, "order": order }),
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => fail(e),
+    }
+}
+
 /// AG1 — 줄 상태 읽기. 판정은 [`super::exec_line_status`] 가 한다. 기기 판정이 켜져 있을 때만(`On`) 기기를 본다 —
 /// 값 꺼내기 사슬이 실제로 막는 것과 같은 조건이다(shadow 는 막지 않는다).
 pub async fn line_status(
@@ -334,6 +390,8 @@ pub fn routes(
         .put("/exec/agents/{agentId}/credentials/order", set_order)
         .get("/exec/agents/{agentId}/credentials/tiers", list_tiers)
         .put("/exec/agents/{agentId}/credentials/tiers", set_tiers)
+        .get("/exec/agents/{agentId}/credential-tiers", list_tier_groups)
+        .put("/exec/agents/{agentId}/credential-tiers", set_tier_groups)
         .put(
             "/exec/agents/{agentId}/credentials/{credentialId}",
             allow_add,
