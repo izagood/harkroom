@@ -162,15 +162,16 @@ pub fn compose_ec6(
     {
         blocks.push(("parent-plan", l.join("\n")));
     }
-    if let Some(l) = facts.and_then(crate::core::turn_context_facts::work_facts_layer) {
-        blocks.push(("work-facts", l.join("\n")));
-    }
+    // EC9 최근 창은 작업 사실 줄 앞 — 작업 사실 줄이 문서 끝이라는 약속(TC9)을 지킨다.
     if let Some(l) = ec6
         .recent
         .as_ref()
         .and_then(crate::core::turn_context_recent::recent_window_layer)
     {
         blocks.push(("recent-window", l.join("\n")));
+    }
+    if let Some(l) = facts.and_then(crate::core::turn_context_facts::work_facts_layer) {
+        blocks.push(("work-facts", l.join("\n")));
     }
     for (name, text) in &blocks {
         layers.push(json!({"name": name, "chars": text.encode_utf16().count()}));
