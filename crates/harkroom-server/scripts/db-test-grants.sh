@@ -364,6 +364,7 @@ TESTS=(
   list_filters_db
   credential_owner_presence
   lease_pick
+  cred_one_pick
   chat_lane_stamp
   thread_feeds
   message_work_id

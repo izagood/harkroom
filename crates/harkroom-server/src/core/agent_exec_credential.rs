@@ -598,6 +598,10 @@ pub async fn choose_on(
     let Some(id) = chosen.id() else {
         return Ok(first.verdict);
     };
+    // P1(s45, D3) — 단계 고르기가 `on` 이면 `turn` 고정을 새로 적지 않는다.
+    if !super::cred_tier::writes_turn_pin() {
+        return Ok(first.verdict);
+    }
     if pin_on(conn, when, root, agent_id, id).await? {
         return Ok(first.verdict);
     }
@@ -619,6 +623,10 @@ pub async fn pin_after_reveal(
     lease_channel: &str,
     credential_id: &str,
 ) -> sqlx::Result<bool> {
+    // P1(s45, D3) — 단계 고르기가 `on` 이면 `turn` 고정을 적지 않는다. 적을 것이 없으니 경합도 없다(값을 내준다).
+    if !super::cred_tier::writes_turn_pin() {
+        return Ok(true);
+    }
     if pin(
         pool,
         PinWhen::Lease,

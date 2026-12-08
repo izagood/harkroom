@@ -89,16 +89,25 @@ pub async fn startup_credential(
 ) -> sqlx::Result<Startup> {
     // AG3 그림자 — 새 고르기 규칙이 냈을 답을 따로 견줘 적는다(꺼져 있으면 아무것도 안 한다). 답은 그대로다.
     super::run_resolve::shadow(&st.write, agent_id, operator_id, root, None);
-    let verdict = super::cred_failover::choose(
-        &st.write,
-        agent_id,
-        operator_id,
-        root,
-        None,
-        xc::PinWhen::RootMember,
-    )
-    .await?
-    .verdict;
+    // P1(s45) — 단계 고르기가 `on` 이면 임대 발급과 같은 고르기([`super::cred_tier::guide`])로 답한다. 러너의 자격 모드는 이
+    // 답 하나로 정해지므로, 위치 순서(지금 고르기)로 답하면 임대 줄과 모드가 갈린다(s42). 사람·에이전트 고정·빈 목록·
+    // 어느 단계도 못 씀은 `None` 이라 아래 지금 고르기로 간다.
+    let verdict =
+        match super::cred_tier::startup_pick(&st.write, agent_id, root, operator_id).await? {
+            Some(c) => Ok(c),
+            None => {
+                super::cred_failover::choose(
+                    &st.write,
+                    agent_id,
+                    operator_id,
+                    root,
+                    None,
+                    xc::PinWhen::RootMember,
+                )
+                .await?
+                .verdict
+            }
+        };
     // X0 E6 재료 — 기동 답이 고른 줄을 적는다(임대 값과 이어 불일치를 센다). 답은 그대로다.
     let (id, pick) = match &verdict {
         Ok(c) => (
@@ -257,14 +266,27 @@ async fn turn_leased(
     let root = lease.thread_root_id.clone();
     let channel = lease.channel_id.clone();
     let lease_id = lease.id.clone();
+    // P1(s45) — 단계 고르기가 `on` 이면 임대 줄이 정본이다. 스레드 고정과 견주지 않고(Raced 없음) 임대 줄을 지금 조건으로
+    // 다시 판정만 한다 — 막히면 `Refused`. 단계 고르기는 첫 턴이 적은 `turn` 고정을 따르지 않으니(D3) 그 고정과 견주면 늘 갈린다(s42).
+    // 사람·에이전트 고정은 발급 때 이미 따랐다(`pin_follows_list`) — 발급 뒤 사람이 바꾼 고정은 다음 턴부터 따른다.
+    let tier_on = !super::cred_tier::writes_turn_pin();
     let (row, lead) = {
         let mut c = st.write.acquire().await?;
         let row = xc::resolve_id_on(&mut c, agent_id, &root, operator_id, credential_id).await?;
-        let lead = xc::resolve_on(&mut c, agent_id, Some(&root), operator_id).await?;
+        let lead = if tier_on {
+            None
+        } else {
+            Some(xc::resolve_on(&mut c, agent_id, Some(&root), operator_id).await?)
+        };
         (row, lead)
     };
-    let lead_is_lease = lead.id.as_deref() == Some(credential_id);
-    if lead.source == Some(xc::Source::Pin) && !lead_is_lease {
+    let lead_is_lease = lead
+        .as_ref()
+        .is_some_and(|l| l.id.as_deref() == Some(credential_id));
+    let lead_pinned = lead
+        .as_ref()
+        .is_some_and(|l| l.source == Some(xc::Source::Pin));
+    if lead_pinned && !lead_is_lease {
         return Ok(Answer::Raced);
     }
     let (base_url, secret_id, model, env) = match xc::judge(&row, operator_id, Some(&channel)) {
@@ -337,7 +359,7 @@ async fn turn_leased(
         } => {
             // 넘김 없이 고를 줄(기본)이고 아직 고정 전이면 이제 고정한다 — 그 사이 다른 줄로 고정됐으면 값을 내주지 않는다.
             if lead_is_lease
-                && lead.source != Some(xc::Source::Pin)
+                && !lead_pinned
                 && !xc::pin_after_reveal(
                     &st.write,
                     agent_id,

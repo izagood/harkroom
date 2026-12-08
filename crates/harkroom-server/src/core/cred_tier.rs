@@ -579,6 +579,72 @@ pub async fn gate_with(
     Ok(gate_of(mode, Some(&tier)))
 }
 
+/// P1(s45) — 첫 턴이 저절로 적는 스레드 고정(`set_by_kind = 'turn'`)을 새로 적나. 단계 고르기가 `on` 이면 적지 않는다(D3):
+/// 단계 고르기는 `turn` 고정을 따르지 않으니, 적으면 기동 답·「고정」과 임대 고르기가 다시 갈린다(s42 Raced 503 의 원인).
+/// 이미 있는 `turn` 줄은 지우지 않는다(지우기는 s38). 사람·에이전트가 고른 고정은 이 스위치와 무관하다(그 길은 따로 적는다).
+pub fn writes_turn_pin() -> bool {
+    mode() != Some(Mode::On)
+}
+
+/// P1(s45) — 기동 답이 쓸 줄(순수). 임대 발급과 **같은** [`pick`] 을 쓴다 — 러너의 자격 모드(키·풀·로컬)는 기동 답 하나로
+/// 정해지므로, 기동 답과 임대가 같은 고르기를 써야 모드와 임대 줄이 맞는다(s42).
+/// - [`Tier::Use`] → 그 줄.
+/// - [`Tier::Wait`] → `T*` 안에서 이 기기에서 쓸 수 있는 줄 중 점수 1등(바쁨은 보지 않는다). 그 턴의 임대는 기다림으로
+///   나가지 않고(C2) 다음 폴의 기동 답이 다시 고른다 — 여기서는 「풀리면 쓸 줄」의 모드만 알려 준다. 없으면 `None`.
+/// - [`Tier::Exhausted`] → `None`(부르는 쪽이 지금 고르기로 간다 — 임대 발급도 같은 길이다).
+pub fn guide(rows: &[TierRow], operator_id: &str, lease_channel: Option<&str>) -> Option<Chosen> {
+    match pick(rows, operator_id, lease_channel) {
+        Tier::Use { chosen, .. } => Some(chosen),
+        Tier::Exhausted => None,
+        Tier::Wait { t_star } => {
+            let mut best: Option<(Chosen, f64)> = None;
+            for r in rows {
+                if r.tier != t_star || !r.here || r.limited_here.is_some() {
+                    continue;
+                }
+                let Some(c) = fits(r, operator_id, lease_channel) else {
+                    continue;
+                };
+                let s = score(r);
+                if best.as_ref().is_none_or(|(_, b)| s > *b) {
+                    best = Some((c, s));
+                }
+            }
+            best.map(|(c, _)| c)
+        }
+    }
+}
+
+/// 기동 답의 채널 — 스레드 뿌리 글의 채널(임대 발급은 임대의 채널을 쓴다. 키 부여의 채널 조건이 같아야 둘이 맞는다).
+pub const ROOT_CHANNEL_SQL: &str =
+    "select channel_id::text from message where id = $1::uuid and deleted_at is null";
+
+/// P1(s45) — 기동 답의 단계 고르기. 스위치가 `on` 이 아니거나, 스레드가 없거나, 사람·에이전트 고정·빈 목록이거나, 어느
+/// 단계도 못 쓰면 `None` — 부르는 쪽이 지금 고르기(사람 고정 줄·한도 대기 길)로 간다. 읽기만 한다(고정을 적지 않는다).
+pub async fn startup_pick(
+    pool: &sqlx::PgPool,
+    agent_id: &str,
+    thread_root_id: Option<&str>,
+    operator_id: &str,
+) -> sqlx::Result<Option<Chosen>> {
+    let (Some(Mode::On), Some(root)) = (mode(), thread_root_id) else {
+        return Ok(None);
+    };
+    let mut c = pool.acquire().await?;
+    let channel: Option<String> = sqlx::query_scalar(ROOT_CHANNEL_SQL)
+        .bind(root)
+        .fetch_optional(&mut *c)
+        .await?;
+    let Some(channel) = channel else {
+        return Ok(None);
+    };
+    let multi = multi_of(mode(), harness_pick_enabled());
+    let Some(rows) = load_with(&mut c, agent_id, root, operator_id, &channel, multi).await? else {
+        return Ok(None);
+    };
+    Ok(guide(&rows, operator_id, Some(&channel)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -852,5 +918,89 @@ mod tests {
         a.here = false;
         let b = row("b", "local", 2);
         assert_eq!(pick(&[a, b], OP, None), Tier::Wait { t_star: 1 });
+    }
+
+    fn key_row(id: &str, tier: i16) -> TierRow {
+        let mut r = row(id, "key", tier);
+        r.row.base_url = Some("https://api.example.com".into());
+        r.row.secret_id = Some("00000000-0000-4000-8000-0000000000cc".into());
+        r
+    }
+
+    fn kind_of(c: &Chosen) -> &'static str {
+        match c {
+            Chosen::Local { .. } => "local",
+            Chosen::Pool { .. } => "pool",
+            Chosen::Key { .. } => "key",
+        }
+    }
+
+    /// P1(s45) — 기동 답(러너 모드)과 임대가 같은 줄을 고른다. 자격 종류가 key↔local·pool 로 바뀌는 길도 같다.
+    #[test]
+    fn startup_guide_matches_lease_pick_across_kinds() {
+        // ① s42 그대로: 위치 0 이 키(단계 3)이고 1단계가 풀 — 둘 다 풀.
+        let cases: Vec<(Vec<TierRow>, &str, &str)> = vec![
+            (
+                vec![row("p", "pool", 1), row("l", "local", 2), key_row("k", 3)],
+                "p",
+                "pool",
+            ),
+            // ② 1단계 키가 한도 → 2단계 로컬(key → local).
+            (
+                {
+                    let mut k = key_row("k", 1);
+                    k.anywhere = false;
+                    k.limited_here = Some(Limit::KeyCap);
+                    vec![k, row("l", "local", 2)]
+                },
+                "l",
+                "local",
+            ),
+            // ③ 1단계 로컬이 로그인 끊김 → 2단계 키(local → key).
+            (
+                {
+                    let mut l = row("l", "local", 1);
+                    l.anywhere = false;
+                    l.here = false;
+                    vec![l, key_row("k", 2)]
+                },
+                "k",
+                "key",
+            ),
+            // ④ 한 단계 안에 키·로컬이 섞이면 점수 — 같은 점수면 목록 순서.
+            (vec![key_row("k", 1), row("l", "local", 1)], "k", "key"),
+        ];
+        for (rows, id, kind) in cases {
+            let lease = match pick(&rows, OP, None) {
+                Tier::Use { chosen, .. } => chosen,
+                t => panic!("lease pick {t:?}"),
+            };
+            let start = guide(&rows, OP, None).expect("guide");
+            assert_eq!(start, lease, "기동 답 = 임대");
+            assert_eq!((start.id(), kind_of(&start)), (Some(id), kind));
+        }
+    }
+
+    /// 기다림이면 기동 답은 `T*` 의 줄(바쁨 무시)로 모드만 알린다 — 다음 단계 줄로 모드를 바꾸지 않는다.
+    #[test]
+    fn startup_guide_on_wait_stays_in_t_star() {
+        let mut p = row("p", "pool", 1);
+        p.leases = 2;
+        let rows = vec![p, key_row("k", 2)];
+        assert_eq!(pick(&rows, OP, None), Tier::Wait { t_star: 1 });
+        let g = guide(&rows, OP, None).expect("guide");
+        assert_eq!((g.id(), kind_of(&g)), (Some("p"), "pool"));
+    }
+
+    #[test]
+    fn startup_guide_is_none_when_exhausted() {
+        let mut p = row("p", "pool", 1);
+        p.anywhere = false;
+        assert_eq!(guide(&[p], OP, None), None);
+    }
+
+    #[test]
+    fn root_channel_sql_reads_only() {
+        assert!(ROOT_CHANNEL_SQL.starts_with("select channel_id::text from message"));
     }
 }
