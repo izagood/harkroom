@@ -290,6 +290,7 @@ class ApiClient {
   /// 답글은 스레드를 열 때 따로 읽는다.
   /// [around] 는 **점프 창**이다 — 그 `seq` 를 가운데 두고 앞뒤 절반씩 온다(데스크톱의
   /// 검색·링크 점프와 같은 인자). `before`·`since` 와는 서로 다른 방향이라 함께 주지 않는다.
+  /// [lane] 은 [thread] 와 함께일 때만 싣는다(CL-9 N4 두 피드).
   Future<MessagePage> messages(
     String channelId, {
     int? before,
@@ -297,6 +298,7 @@ class ApiClient {
     int? around,
     int? limit,
     String? thread,
+    String? lane,
   }) async {
     final q = <String, String>{
       if (before != null) 'before': '$before',
@@ -304,6 +306,8 @@ class ApiClient {
       if (around != null) 'around': '$around',
       if (limit != null) 'limit': '$limit',
       'thread': ?thread,
+      // CL-9 N4 — 스레드 두 피드(`human` 채팅 · `work` 작업 로그). 스레드와만 쓴다(서버가 거절한다).
+      if (lane != null && thread != null) 'lane': lane,
     };
     final qs = q.isEmpty ? '' : '?${Uri(queryParameters: q).query}';
     return MessagePage.fromJson(_obj(await _send('GET', '/channels/$channelId/messages$qs')));
