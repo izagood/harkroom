@@ -133,7 +133,8 @@ where
             &launch.anchor,
             &launch.bundled,
         );
-        let reads = read_mention(clients, &target).ok()?;
+        let mut reads = read_mention(clients, &target).ok()?;
+        lease_harness_onto(&mut reads, sh.book.harness(&target.mention_id));
         let system = system_inputs(&reads, &target, sh.maker.system_context(&target, &reads));
         Some(
             sh.maker
@@ -178,6 +179,35 @@ where
             BodyEnd::PreparePanicked
         }
     }
+}
+
+/// X5c — 이 멘션의 임대가 하네스를 실었으면(`lease.harness`) 그 하네스로 짓게 정의의 `harness` 를 갈아 끼운다. 정의와 다른
+/// 하네스면 스레드·정의 모델·effort 는 그 하네스 것이 아니므로 비운다(그 하네스의 기본 모델로 돈다). 임대가 없거나 칸이 없으면
+/// (옛 서버·`CRED_TIER` off·첫 시도) 아무것도 바꾸지 않는다 — 지금 그대로다.
+pub fn lease_harness_onto(
+    reads: &mut crate::mention_inputs::MentionReads,
+    h: Option<crate::adapter::AgentHarness>,
+) {
+    let Some(h) = h else { return };
+    let def_harness = reads
+        .def
+        .get("harness")
+        .and_then(serde_json::Value::as_str)
+        .and_then(crate::adapter::AgentHarness::parse);
+    if def_harness == Some(h) {
+        return;
+    }
+    if let Some(o) = reads.def.as_object_mut() {
+        o.insert("harness".into(), serde_json::json!(h.as_str()));
+        o.remove("model");
+        o.remove("effort");
+    }
+    reads.turn_model.model = None;
+    reads.turn_model.effort = None;
+    reads.turn_model.source = crate::thread_model::TurnModelSource {
+        model: crate::thread_model::AxisSource::Agent,
+        effort: crate::thread_model::AxisSource::Agent,
+    };
 }
 
 /// `ThreadLauncher` 에 넘길 몸통 닫개.

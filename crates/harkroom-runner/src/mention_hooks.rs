@@ -80,6 +80,8 @@ struct Entry {
     beat: Option<Timer>,
     lease_id: Option<String>,
     transcripts: BTreeSet<PathBuf>,
+    /// X5c — 서버가 이 임대에 고른 하네스(`lease.harness`). 옛 서버·off 면 없다.
+    harness: Option<crate::adapter::AgentHarness>,
 }
 
 /// 러너 수명의 턴 임대 장부(정본 `secretLeases` 의 `held`) — 멘션 id → 받은 답. 토큰은 적지 않는다.
@@ -123,8 +125,18 @@ impl LeaseBook {
                 beat,
                 lease_id: lease_id.map(str::to_string),
                 transcripts: BTreeSet::new(),
+                harness: None,
             },
         );
+    }
+    /// X5c — 이 멘션의 임대가 실은 하네스. 다음 준비가 정의 하네스 대신 이것으로 명령을 짓는다.
+    pub fn harness(&self, cause: &str) -> Option<crate::adapter::AgentHarness> {
+        self.map().get(cause).and_then(|e| e.harness)
+    }
+    fn set_harness(&self, cause: &str, h: Option<crate::adapter::AgentHarness>) {
+        if let Some(e) = self.map().get_mut(cause) {
+            e.harness = h;
+        }
     }
     /// 이 멘션의 턴이 쓴 기록 파일을 적는다(정본 `noteTranscript`) — 놓을 때 가린다. 장부에 없는 멘션이면 버린다.
     pub fn note_transcript(&self, cause: &str, path: PathBuf) {
@@ -313,8 +325,12 @@ impl<O: LeaseHandoff, S: SchedulerHooks> MentionHooks for LinkHooks<'_, O, S> {
             lease.bg_round,
         );
         self.book.put(cause, Booked::Held, Some(&lease.id));
+        self.book.set_harness(cause, lease.harness);
         self.cause = Some(cause.to_string());
         self.log("턴 임대를 받아 오퍼레이터에 맡겼다");
+    }
+    fn prior_harness(&self, cause: &str) -> Option<crate::adapter::AgentHarness> {
+        self.book.harness(cause)
     }
     fn lease_declined(&mut self, cause: &str) {
         self.book.put(cause, Booked::Declined, None);

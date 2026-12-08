@@ -17,8 +17,12 @@ struct Io {
     pool: Option<String>,
     limits: Vec<(String, i64, String)>,
     limit_fails: bool,
+    built: Option<crate::adapter::AgentHarness>,
 }
 impl MentionIo for &mut Io {
+    fn built_harness(&self) -> Option<crate::adapter::AgentHarness> {
+        self.built
+    }
     fn fail(&mut self, c: &str, b: &str, a: Option<&str>, o: &FailOpts) -> Result<(), String> {
         self.fails
             .push((c.into(), b.into(), a.map(str::to_string), o.clone()));
@@ -52,8 +56,15 @@ impl MentionIo for &mut Io {
 #[derive(Default)]
 struct Hooks {
     events: Vec<String>,
+    prior: Option<(LeaseState, Option<crate::adapter::AgentHarness>)>,
 }
 impl MentionHooks for &mut Hooks {
+    fn prior_lease(&mut self, _cause: &str) -> Option<LeaseState> {
+        self.prior.map(|p| p.0)
+    }
+    fn prior_harness(&self, _cause: &str) -> Option<crate::adapter::AgentHarness> {
+        self.prior.and_then(|p| p.1)
+    }
     fn now(&self) -> u64 {
         1_000
     }
@@ -202,6 +213,7 @@ fn lease_outcomes_fold_to_state() {
                 token: "tok".into(),
                 expires_at: "x".into(),
                 bg_round: false,
+                harness: None,
             })),
             ..Io::default()
         },
@@ -390,4 +402,117 @@ fn pool_exhausted_reports_the_earliest_reset_once_and_only_logs_a_failure() {
     deps(&mut io, &mut h).pool_exhausted(&[], Some(&unknown), "m1");
     assert!(io.limits.is_empty());
     assert_eq!(logs(&h), 0);
+}
+
+fn lease_with(h: Option<crate::adapter::AgentHarness>) -> LeaseOutcome {
+    LeaseOutcome::Lease(TurnLease {
+        id: "L1".into(),
+        token: "tok".into(),
+        expires_at: "x".into(),
+        bg_round: false,
+        harness: h,
+    })
+}
+
+/// X5c: 임대 하네스가 지은 하네스와 다르면 Rebuild(임대는 장부에 넣고) · 같거나 어느 한쪽을 모르면 Ready(지금 그대로).
+#[test]
+fn lease_harness_mismatch_asks_rebuild_else_ready() {
+    use crate::adapter::AgentHarness::{ClaudeCode, Codex};
+    for (built, leased, want) in [
+        (Some(ClaudeCode), Some(Codex), LeaseState::Rebuild),
+        (Some(Codex), Some(Codex), LeaseState::Ready),
+        (Some(ClaudeCode), None, LeaseState::Ready),
+        (None, Some(Codex), LeaseState::Ready),
+    ] {
+        let (mut io, mut h) = (
+            Io {
+                lease: Some(lease_with(leased)),
+                built,
+                ..Io::default()
+            },
+            Hooks::default(),
+        );
+        assert_eq!(deps(&mut io, &mut h).acquire_lease("m1"), want);
+        assert_eq!(
+            h.events[0], "lease m1 L1",
+            "임대는 어느 경우든 장부에 넣는다"
+        );
+    }
+}
+
+/// X5c: 장부에 쥔 임대(prior)도 같은 문지기를 지난다 — 다시 지은 뒤에는 같은 하네스라 Ready, 여전히 다르면 Rebuild.
+/// Ready 가 아닌 앞 상태(LeaseUsed 등)는 하네스를 보지 않는다.
+#[test]
+fn prior_lease_passes_the_same_harness_gate() {
+    use crate::adapter::AgentHarness::{ClaudeCode, Codex};
+    for (prior, built, want) in [
+        (
+            (LeaseState::Ready, Some(Codex)),
+            Some(Codex),
+            LeaseState::Ready,
+        ),
+        (
+            (LeaseState::Ready, Some(Codex)),
+            Some(ClaudeCode),
+            LeaseState::Rebuild,
+        ),
+        (
+            (LeaseState::LeaseUsed, Some(Codex)),
+            Some(ClaudeCode),
+            LeaseState::LeaseUsed,
+        ),
+    ] {
+        let (mut io, mut h) = (
+            Io {
+                built,
+                ..Io::default()
+            },
+            Hooks {
+                prior: Some(prior),
+                ..Hooks::default()
+            },
+        );
+        assert_eq!(deps(&mut io, &mut h).acquire_lease("m1"), want);
+        assert!(io.lease.is_none(), "장부에 있으면 새로 받지 않는다");
+    }
+}
+
+struct LeaseLink(&'static str);
+impl RunnerLink for &LeaseLink {
+    fn request(&self, _req: LinkRequest) -> RunnerLinkResponse {
+        RunnerLinkResponse::HttpResponse {
+            id: "x".into(),
+            status: 200,
+            body: self.0.into(),
+        }
+    }
+}
+
+/// X5c: 임대 답의 `lease.harness` 를 읽는다 · 칸이 없으면(옛 서버·off) `None` · 모르는 이름도 `None`(로그 한 줄).
+#[test]
+fn lease_answer_harness_is_parsed_or_none() {
+    let lease = |body: &'static str| {
+        let link = LeaseLink(body);
+        let rest = HarkroomRestClient::new(&link);
+        let lines: RefCell<Vec<String>> = RefCell::default();
+        let out = rest.issue_turn_lease(
+            "m1",
+            &|l| lines.borrow_mut().push(l.into()),
+            None,
+            None,
+            None,
+        );
+        let LeaseOutcome::Lease(l) = out else {
+            panic!("임대를 받아야 한다")
+        };
+        (l.harness, lines.into_inner())
+    };
+    let (h, _) = lease(r#"{"lease":{"id":"L","token":"t","expiresAt":"x","harness":"codex"}}"#);
+    assert_eq!(h, Some(crate::adapter::AgentHarness::Codex));
+    let (h, logs) = lease(r#"{"lease":{"id":"L","token":"t","expiresAt":"x"}}"#);
+    assert_eq!(h, None);
+    assert!(logs.is_empty());
+    let (h, logs) = lease(r#"{"lease":{"id":"L","token":"t","expiresAt":"x","harness":"nope"}}"#);
+    assert_eq!(h, None);
+    assert!(logs.iter().any(|l| l.contains("임대 하네스를 모른다")));
 }
