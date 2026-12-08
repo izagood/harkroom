@@ -36,6 +36,8 @@ MEMORY_EMBED_GRANTS=('select, insert, delete on agent_memory_chunk')
 # 「또 적음」 지표 — 조각 권한 + 검수 표(`REDUP_TABLE_*`). 판 표 읽기는 pg_read_all_data 로 이미 있다.
 MEMORY_REDUP_GRANTS=('select, insert, delete on agent_memory_chunk' 'insert, delete on memory_new_nearest' 'usage on sequence memory_new_nearest_id_seq')
 MEASURE_GRANTS=('insert on measure_event')
+# X5a 하네스 집합 쓰기 — `for update of c` 가 agent_config UPDATE 칸 하나를 요구한다(시험 끝의 첫 하네스 바꾸기도 이 칸).
+AGENT_HARNESS_GRANTS=('select, insert, delete on agent_harness' 'update (harness) on agent_config')
 # 끝의 수열 권한은 단독 쓰기(`write_alone`, WAKE_ALONE_SEQUENCES)만 쓴다 — inbox PK 수열에서 `wire_id` 를 뽑는다.
 WAKE_WRITE_GRANTS=('select, insert, update on wake' 'select on work' 'update (read_at) on inbox' 'usage on sequence inbox_id_seq')
 WAKE_ONLY_GRANTS=('select, insert, update on wake' 'update (read_at, stale_notified_at) on inbox')
@@ -193,6 +195,7 @@ grants_for() {
     memory_embed) echo MEMORY_EMBED_GRANTS ;;
     memory_redup) echo MEMORY_REDUP_GRANTS ;;
     measure) echo MEASURE_GRANTS ;;
+    agent_harness) echo AGENT_HARNESS_GRANTS ;;
     work_route) echo WORK_GRANTS ;;
     objective) echo WORK_GRANTS ;;
     piece_verdict) echo PIECE_VERDICT_GRANTS ;;
@@ -355,6 +358,7 @@ TESTS=(
   message_lane_backfill
   message_lane_not_null
   credential_presence_report
+  agent_harness
 )
 
 # DB 가 있어야 도는데 위 목록에 **넣지 않은** 시험 — 까닭과 함께 여기 적는다. 셋 다 옛 TS 시험이 픽스처를 깔고 사례를 env

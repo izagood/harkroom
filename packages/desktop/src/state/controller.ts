@@ -3301,6 +3301,12 @@ export class Controller {
   setAgentPickableModels(agentId: string, models: AgentPickableModel[], clearOutside = false): Promise<AgentPickableSaved> {
     return this.api.setAgentPickableModels(agentId, models, clearOutside);
   }
+  agentHarnesses(agentId: string): Promise<string[]> {
+    return this.api.agentHarnesses(agentId);
+  }
+  setAgentHarnesses(agentId: string, harnesses: string[]): Promise<string[]> {
+    return this.api.setAgentHarnesses(agentId, harnesses);
+  }
 
   /** 스레드 계획판을 받아 둔다(P4). 실패는 던진다 — 삼킬지는 부르는 쪽이 정한다. */
   async loadThreadPlan(rootId: string): Promise<ThreadPlanView | null> {

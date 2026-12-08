@@ -47,6 +47,7 @@ import { isAccountRank, isPoolRank } from '@harkroom/shared';
 import { AgentScopeSection } from './AgentScopeSection';
 import { AgentGrantsSection, liveMergeCount, type MergeCount } from './AgentGrantsSection';
 import { AgentPickableSection } from './AgentPickableSection';
+import { AgentHarnessSection } from './AgentHarnessSection';
 import { kindLabel, MemoryDetail } from './MemoryDetail';
 import { MemoryBody } from './MemoryBody';
 import { AgentMemoryCleanup } from './AgentMemoryCleanup';
@@ -3273,6 +3274,11 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   admin 이어도 소유자가 아니면 그리지 않는다(저장이 403 owner_only). */}
               {selected && myId !== undefined && selected.ownerAccountId === myId && (
                 <AgentPickableSection agent={selected} disabled={busy} />
+              )}
+
+              {/* X5a: 더 돌릴 수 있는 하네스. 서버 문이 사람·소유자라서 소유자에게만 그린다. 옛 서버(404)면 절이 스스로 숨는다. */}
+              {selected && myId !== undefined && selected.ownerAccountId === myId && (
+                <AgentHarnessSection agent={selected} disabled={busy} />
               )}
 
                 </>) : undefined}

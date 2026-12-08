@@ -351,7 +351,7 @@ pub async fn post(
 const BODY_LIMIT: usize = 1024 * 1024;
 
 /// shared `RUNNABLE_HARNESSES`·`MENTION_PERMISSIONS`·`INVOKE_SCOPES`·`CREDENTIAL_SCOPES`.
-const HARNESSES: &[&str] = &["claude-code", "codex", "opencode", "kilo", "pi", "omp"];
+pub(crate) const HARNESSES: &[&str] = &["claude-code", "codex", "opencode", "kilo", "pi", "omp"];
 const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const MENTION_PERMISSIONS: &[&str] = &["auto", "readonly"];
 const INVOKE_SCOPES: &[&str] = &["owner", "list", "channel", "community"];
