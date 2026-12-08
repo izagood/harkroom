@@ -1098,6 +1098,32 @@ export interface ChannelFileRow extends AttachmentRow {
   createdAt: string;
 }
 
+/** s127 C — 스레드 결과 글의 갈래. 미리보기 > 질문 > 머지 > 보고 차례로 하나만 정한다. */
+export type ThreadResultKind = 'artifact' | 'ask' | 'merge' | 'report';
+
+/** 결과 글에 붙은 미리보기 버전 한 장 — 앱이 같은 `artifactId` 의 버전을 접는다. */
+export interface ThreadResultArtifact {
+  artifactId: string;
+  version: number;
+  latestVersion: number;
+  isLatest: boolean;
+}
+
+/** `GET /channels/:id/threads/:rootId/results` 의 한 줄 — 스레드 목록 행에 `result` 를 더한 것. */
+export type ThreadResultRow = MessageRow & {
+  result: { kind: ThreadResultKind; artifacts: ThreadResultArtifact[] };
+};
+
+/**
+ * `GET /channels/:id/threads/:rootId/results?before=<seq>&limit=<n>` 의 답(오름차순, 답글만).
+ * `limit` 기본 100·최대 500. `hasMore` 면 `nextBefore` 를 다음 `before` 로 넣어 끝까지 넘긴다.
+ */
+export interface ThreadResultsPage {
+  messages: ThreadResultRow[];
+  hasMore: boolean;
+  nextBefore: number | null;
+}
+
 /**
  * 미답 물음 한 마디 — **누가 누구를 기다리는가**(#488 A3-b).
  *
