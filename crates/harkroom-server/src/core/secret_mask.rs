@@ -19,16 +19,21 @@ pub struct MaskRule {
     pub pattern: &'static str,
 }
 
-pub const RULES: [MaskRule; 9] = [
+pub const RULES: [MaskRule; 16] = [
     MaskRule {
         id: "private-key",
         label: "개인 키",
         pattern: r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z ]*PRIVATE KEY-----|\z)",
     },
     MaskRule {
+        id: "url-cred",
+        label: "URL 안 자격",
+        pattern: r"://[^\s:/@]{1,64}:[^\s/@]{1,256}@",
+    },
+    MaskRule {
         id: "harkroom",
         label: "Harkroom 토큰",
-        pattern: r"(?-u:\b)(?:hrkp|murp)_[A-Za-z0-9_-]{8,}",
+        pattern: r"(?-u:\b)(?:hrk[sitp]|hk(?:op|reg|hook)|murp)_[A-Za-z0-9_-]{16,}",
     },
     MaskRule {
         id: "sk",
@@ -36,24 +41,49 @@ pub const RULES: [MaskRule; 9] = [
         pattern: r"(?-u:\b)sk-[A-Za-z0-9_-]{16,}",
     },
     MaskRule {
+        id: "stripe",
+        label: "Stripe 키",
+        pattern: r"(?-u:\b)[sr]k_(?:live|test)_[A-Za-z0-9]{16,}",
+    },
+    MaskRule {
         id: "github",
         label: "GitHub 토큰",
         pattern: r"(?-u:\b)(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})",
     },
     MaskRule {
+        id: "gitlab",
+        label: "GitLab 토큰",
+        pattern: r"(?-u:\b)glpat-[A-Za-z0-9_-]{20,}",
+    },
+    MaskRule {
         id: "aws",
         label: "AWS 키",
-        pattern: r"(?-u:\b)AKIA[0-9A-Z]{16}(?-u:\b)",
+        pattern: r"(?-u:\b)(?:AKIA|ASIA)[0-9A-Z]{16}(?-u:\b)",
     },
     MaskRule {
         id: "slack",
         label: "Slack 토큰",
-        pattern: r"(?-u:\b)xox[a-z]-[A-Za-z0-9-]{10,}",
+        pattern: r"(?-u:\b)(?:xox[a-z]|xapp)-[A-Za-z0-9-]{10,}",
+    },
+    MaskRule {
+        id: "slack-webhook",
+        label: "Slack 웹훅",
+        pattern: r"hooks\.slack\.com/services/[A-Za-z0-9/_-]{16,}",
     },
     MaskRule {
         id: "google",
         label: "Google API 키",
         pattern: r"(?-u:\b)AIza[0-9A-Za-z_-]{35}",
+    },
+    MaskRule {
+        id: "google-oauth",
+        label: "Google OAuth 토큰",
+        pattern: r"(?-u:\b)ya29\.[A-Za-z0-9_-]{20,}",
+    },
+    MaskRule {
+        id: "npm",
+        label: "npm 토큰",
+        pattern: r"(?-u:\b)npm_[A-Za-z0-9]{36}",
     },
     MaskRule {
         id: "jwt",
@@ -64,6 +94,11 @@ pub const RULES: [MaskRule; 9] = [
         id: "bearer",
         label: "Bearer 값",
         pattern: r"(?i-u:\bbearer)[ \t]+[A-Za-z0-9._~+/=-]{16,}",
+    },
+    MaskRule {
+        id: "basic",
+        label: "Basic 값",
+        pattern: r"(?i-u:\bbasic)[ \t]+[A-Za-z0-9+/]{16,}={0,2}",
     },
 ];
 

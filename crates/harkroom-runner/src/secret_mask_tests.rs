@@ -35,7 +35,29 @@ fn masks_each_shape_and_keeps_the_rest() {
         (cat(&["AK", "IA", "ABCDEFGHIJKLMNOP"]), "AWS 키"),
         (cat(&["xo", "xb-", "1234567890-abc"]), "Slack 토큰"),
         (cat(&["AI", "za", &"B".repeat(35)]), "Google API 키"),
-        (cat(&["hr", "kp_", "abcdefgh1234"]), "Harkroom 토큰"),
+        (cat(&["hr", "kp_", &a]), "Harkroom 토큰"),
+        (cat(&["hr", "ks_", &a]), "Harkroom 토큰"),
+        (cat(&["hr", "ki_", &a]), "Harkroom 토큰"),
+        (cat(&["hr", "kt_", &a]), "Harkroom 토큰"),
+        (cat(&["hk", "op_", &a]), "Harkroom 토큰"),
+        (cat(&["hk", "reg_", &a]), "Harkroom 토큰"),
+        (cat(&["hk", "hook_", &a]), "Harkroom 토큰"),
+        (cat(&["mu", "rp_", &a]), "Harkroom 토큰"),
+        (cat(&["sk", "_live_", &a]), "Stripe 키"),
+        (cat(&["rk", "_test_", &a]), "Stripe 키"),
+        (cat(&["gl", "pat-", &a]), "GitLab 토큰"),
+        (cat(&["AS", "IA", "ABCDEFGHIJKLMNOP"]), "AWS 키"),
+        (cat(&["xa", "pp-", "1-A0123456789-abc"]), "Slack 토큰"),
+        (
+            cat(&["https://hooks.sl", "ack.com/services/", "T000/B000/", &a]),
+            "Slack 웹훅",
+        ),
+        (cat(&["ya", "29.", &a]), "Google OAuth 토큰"),
+        (cat(&["np", "m_", &"C".repeat(36)]), "npm 토큰"),
+        (
+            cat(&["Authorization: Bas", "ic ", "dXNlcjpwYXNzd29yZDEyMzQ="]),
+            "Basic 값",
+        ),
         (
             cat(&["ey", "JAAAAAAAAA.", "BBBBBBBBBB.", "CCCCCCCCCC"]),
             "JWT",
@@ -88,4 +110,12 @@ fn leaves_ordinary_text_alone() {
     ] {
         assert!(matches!(mask_secret_shapes(t), Cow::Borrowed(_)), "{t}");
     }
+}
+
+/// URL 안 자격은 `://` 부터 `@` 까지만 가리고 앞뒤 주소는 남긴다.
+#[test]
+fn masks_url_userinfo() {
+    let url = cat(&["https://bot:", "hunter2pass", "@git.example.com/r.git"]);
+    let out = mask_secret_shapes(&url);
+    assert_eq!(out, "https[비밀 가림: URL 안 자격]git.example.com/r.git");
 }
