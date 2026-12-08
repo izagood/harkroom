@@ -151,9 +151,10 @@ impl WorkspaceCleanup {
         })
     }
 
-    /// `workspaceCleanupGet`.
+    /// `workspaceCleanupGet` — 회차 잠금을 **기다리지 않는다**. 원장은 tmp+rename 으로 통째로 바뀌므로
+    /// 잠금 없이 읽어도 반쯤 쓴 판은 보이지 않고, 회차가 도는 중이면 직전 판과 `running: true` 를 돌려준다.
+    /// (잠금을 기다리면 수백 개 워크트리를 훑는 회차 내내 — 수십 초 — 앱 접속이 묶였다.)
     pub fn get(&self) -> Value {
-        let _g = self.lock();
         self.view()
     }
 
@@ -437,4 +438,4 @@ fn _assert_send_sync() {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -475,42 +475,19 @@ impl ServerState {
         ty: &str,
         payload: Option<&Value>,
     ) -> Result<Value, DaemonError> {
-        use crate::workspace_cleanup::payload::{read_act_payload, read_settings_payload};
-        let port = self.workspace_cleanup.get().ok_or_else(|| {
+        let port = self.workspace_cleanup_port()?;
+        run_workspace_cleanup(&port, ty, payload)
+    }
+
+    fn workspace_cleanup_port(
+        &self,
+    ) -> Result<Arc<crate::workspace_cleanup::service::WorkspaceCleanup>, DaemonError> {
+        self.workspace_cleanup.get().cloned().ok_or_else(|| {
             err(
                 DaemonErrorCode::NoSuchRunner,
                 "이 daemon 에는 작업 폴더 정리가 배선되지 않았다",
             )
-        })?;
-        let bad = |m: String| err(DaemonErrorCode::BadPayload, m);
-        match ty {
-            "workspaceCleanupGet" => Ok(port.get()),
-            "workspaceCleanupSweep" => {
-                port.sweep().map_err(bad)?;
-                Ok(port.get())
-            }
-            "workspaceCleanupSettingsSet" => {
-                let p = read_settings_payload(payload).map_err(bad)?;
-                let v = port.set_settings(&p).map_err(bad)?;
-                let s = &v["settings"];
-                eprintln!(
-                    "작업 폴더 정리 설정: {} · {}일",
-                    if s["enabled"].as_bool() == Some(true) {
-                        "켬"
-                    } else {
-                        "끔"
-                    },
-                    s["graceDays"]
-                );
-                Ok(v)
-            }
-            _ => {
-                let (path, action, by) = read_act_payload(payload).map_err(bad)?;
-                let v = port.act(&path, action, &by).map_err(bad)?;
-                eprintln!("작업 폴더 정리: {action:?} {path}");
-                Ok(v)
-            }
-        }
+        })
     }
 
     /// 머지 gh 계정 설정을 배선한다(한 번만).
@@ -1313,6 +1290,17 @@ fn serve_connection_in(state: &ServerState, mut stream: UnixStream, slot: Option
                             }
                         }
                     }
+                    // 작업 폴더 정리는 회차(워크트리 수백 개를 git 으로 훑는다)와 잠금을 나눠 쓴다 — 이 접속의 다른 요청
+                    // (계정 목록·ping)이 그 뒤에 줄 서지 않게 따로 돈다. 답은 같은 writer 로 id 를 달아 쓴다.
+                    Ok((id, ty, payload)) if is_cleanup_request(&ty) => {
+                        match state.workspace_cleanup_port() {
+                            Err(e) => error_response(Some(id), &e),
+                            Ok(port) => {
+                                spawn_cleanup(port, id, ty, payload, Arc::clone(&writer));
+                                continue;
+                            }
+                        }
+                    }
                     // 터미널 직결은 접속을 알아야 한다(구독이 접속에 묶인다) — `dispatch` 가 아니라 여기서 받는다.
                     Ok((id, ty, payload)) if ty.starts_with("terminal") => {
                         match state.handle_terminal(conn_id, &writer, &ty, payload.as_ref()) {
@@ -1380,6 +1368,79 @@ impl ServerState {
             }
         });
     }
+}
+
+/// `workspaceCleanup*` 네 요청. 실패는 모두 `bad-payload` 다(TS 의 catch 와 같다).
+fn run_workspace_cleanup(
+    port: &crate::workspace_cleanup::service::WorkspaceCleanup,
+    ty: &str,
+    payload: Option<&Value>,
+) -> Result<Value, DaemonError> {
+    use crate::workspace_cleanup::payload::{read_act_payload, read_settings_payload};
+    let bad = |m: String| err(DaemonErrorCode::BadPayload, m);
+    match ty {
+        "workspaceCleanupGet" => Ok(port.get()),
+        "workspaceCleanupSweep" => {
+            port.sweep().map_err(bad)?;
+            Ok(port.get())
+        }
+        "workspaceCleanupSettingsSet" => {
+            let p = read_settings_payload(payload).map_err(bad)?;
+            let v = port.set_settings(&p).map_err(bad)?;
+            let s = &v["settings"];
+            eprintln!(
+                "작업 폴더 정리 설정: {} · {}일",
+                if s["enabled"].as_bool() == Some(true) {
+                    "켬"
+                } else {
+                    "끔"
+                },
+                s["graceDays"]
+            );
+            Ok(v)
+        }
+        _ => {
+            let (path, action, by) = read_act_payload(payload).map_err(bad)?;
+            let v = port.act(&path, action, &by).map_err(bad)?;
+            eprintln!("작업 폴더 정리: {action:?} {path}");
+            Ok(v)
+        }
+    }
+}
+
+/// 접속 스레드 밖에서 처리할 작업 폴더 정리 요청. 회차·사람의 손은 정리 잠금을 기다린다.
+fn is_cleanup_request(ty: &str) -> bool {
+    matches!(
+        ty,
+        "workspaceCleanupGet"
+            | "workspaceCleanupSweep"
+            | "workspaceCleanupSettingsSet"
+            | "workspaceCleanupAct"
+    )
+}
+
+/// 정리 요청 하나를 따로 돌려 같은 writer 로 답한다. 패닉해도 답은 한다 — 안 하면 앱이 시한까지 기다린다.
+fn spawn_cleanup(
+    port: Arc<crate::workspace_cleanup::service::WorkspaceCleanup>,
+    id: String,
+    ty: String,
+    payload: Option<Value>,
+    writer: Writer,
+) {
+    std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_workspace_cleanup(&port, &ty, payload.as_ref())
+        }));
+        let reply = match result {
+            Ok(Ok(p)) => json!({ "id": id, "ok": true, "payload": p }),
+            Ok(Err(e)) => error_response(Some(id), &e),
+            Err(_) => error_response(
+                Some(id),
+                &err(DaemonErrorCode::Internal, "작업 폴더 정리가 패닉했다"),
+            ),
+        };
+        let _ = write_value(&writer, &reply);
+    });
 }
 
 /// 접속 스레드 밖에서 처리할 요청 — 공급자 사용률(s21c3d-3).
@@ -1481,6 +1542,71 @@ pub fn accept_loop_with_limit(state: Arc<ServerState>, listener: UnixListener, l
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod cleanup_off_thread {
+        use super::*;
+        use std::io::{BufRead, BufReader};
+
+        /// 정리 회차가 잠금을 쥔 동안에도 같은 접속의 다른 요청(ping)과 정리 조회가 바로 답한다.
+        #[test]
+        fn cleanup_requests_do_not_block_the_connection() {
+            let root = std::env::temp_dir().join(format!("hk-cl-sock-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let (svc, started, release) =
+                crate::workspace_cleanup::service::tests::blocking_sweep_service(&root);
+            let st = ServerState::new(
+                DaemonIdentity {
+                    pid: 1,
+                    started_at_ms: 0,
+                    launch_nonce: String::new(),
+                    entry_path: String::new(),
+                    app_version: String::new(),
+                },
+                None,
+            );
+            st.set_token("app-token".into());
+            st.set_workspace_cleanup(Arc::new(svc));
+            let (mut c, theirs) = UnixStream::pair().unwrap();
+            {
+                let st = Arc::clone(&st);
+                std::thread::spawn(move || serve_connection(&st, theirs));
+            }
+            c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut read = || {
+                let mut line = String::new();
+                r.read_line(&mut line).expect("시한 안에 답이 와야 한다");
+                serde_json::from_str::<Value>(&line).unwrap()
+            };
+            c.write_all(
+                b"{\"type\":\"hello\",\"version\":1,\"token\":\"app-token\",\"role\":\"app\"}\n",
+            )
+            .unwrap();
+            assert_eq!(read()["ok"], json!(true));
+            c.write_all(b"{\"id\":\"s\",\"type\":\"workspaceCleanupSweep\"}\n")
+                .unwrap();
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            let t0 = Instant::now();
+            c.write_all(b"{\"id\":\"g\",\"type\":\"workspaceCleanupGet\"}\n")
+                .unwrap();
+            c.write_all(b"{\"id\":\"p\",\"type\":\"ping\"}\n").unwrap();
+            let mut got: HashMap<String, Value> = HashMap::new();
+            for _ in 0..2 {
+                let v = read();
+                got.insert(v["id"].as_str().unwrap().to_string(), v);
+            }
+            assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
+            assert_eq!(got["g"]["ok"], json!(true));
+            assert_eq!(got["g"]["payload"]["running"], json!(true));
+            assert_eq!(got["p"]["ok"], json!(true));
+            release.send(()).unwrap();
+            let v = read();
+            assert_eq!(v["id"], json!("s"));
+            assert_eq!(v["ok"], json!(true));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
 
     mod runner_hello {
         use super::*;
