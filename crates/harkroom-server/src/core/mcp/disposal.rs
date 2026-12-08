@@ -175,7 +175,10 @@ pub async fn after(
             out.push(match write {
                 None => json!({ "error": { "code": "unavailable" } }),
                 Some(w) => match thread_decision::write(w, me, root, a).await {
-                    Ok(Ok((id, _, sup))) => json!({ "id": id, "superseded": sup }),
+                    Ok(Ok(w)) if w.duplicate => {
+                        json!({ "id": w.id, "superseded": w.superseded, "duplicate": true })
+                    }
+                    Ok(Ok(w)) => json!({ "id": w.id, "superseded": w.superseded }),
                     Ok(Err(code)) => json!({ "error": { "code": code } }),
                     Err(_) => json!({ "error": { "code": "internal" } }),
                 },

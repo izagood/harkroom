@@ -7,6 +7,7 @@
 //!   `laneOrigin` 은 글 쓰기 한 길([`crate::core::chat_lane`])이 확인된 원인에서만 찍고, 도구 인자로 실을 수 없다.
 //!   그리고 근거 글 작성자가 지금도 그 채널을 보고, **쓰는 에이전트도 그 채널을 본다**(위쪽 글이 다른 채널이면 그 채널도).
 //! - 읽기는 각 줄의 근거 채널을 **읽는 계정**이 볼 때만 원문 구간을 싣고, 아니면 `hidden: true` 로 글자를 빼고 싣는다.
+//! - 중복(s119 P1): 같은 근거 글·같은 종류에 구간이 겹치는 살아 있는 줄이 있으면 새로 넣지 않고 그 줄 id 를 `duplicate: true` 로 돌려준다.
 //! - 뒤집기: `supersedes` 의 옛 줄(같은 스레드, 아직 안 뒤집힘)에 새 줄 id 를 찍는다. 뒤집힌 줄은 읽기에서 빠진다(`includeSuperseded` 로 볼 수 있다).
 //! - 단계 범위: `stepId` 가 있는 줄은 그 단계가 계획판에서 끝(done)이거나 지워졌으면 읽기에서 빠진다(행은 남는다).
 //! - 쓰기 풀은 [`THREAD_DECISION_PRIVILEGES`] 가 다 있을 때만 붙는다(`main.rs`). 읽기는 읽기 풀로 한다.
@@ -133,6 +134,18 @@ const INSERT_SQL: &str = concat!(
      values ($1::uuid, $2, $3::uuid, $4, $5, $6::timestamptz, $7, $8, $9::uuid, $10::uuid[]) \
      returning id::text, ",
     crate::iso!("created_at")
+);
+
+/// s119 P1 — 같은 사람 말이 두 번 처분되는 것을 막는다: 같은 스레드·같은 근거 글·같은 종류에 구간이 겹치는(반열린 [s, e))
+/// 살아 있는 줄. 이번에 뒤집을 줄(`$6`)은 빼고 본다(같은 글을 다시 자르는 뒤집기는 받는다). 스레드 advisory lock 안에서 부르므로
+/// 두 턴이 동시에 써도 두 번째가 첫 줄을 본다 — 부분 unique 색인(마이그)이 필요 없다.
+const DUPLICATE_SQL: &str = concat!(
+    "select id::text, ",
+    crate::iso!("created_at"),
+    " from thread_decision \
+     where thread_root_id = $1::uuid and source_message_id = $2::uuid and kind = $3 and superseded_by is null \
+       and span_start < $5 and $4 < span_end and not (id = any($6::uuid[])) \
+     order by created_at, id limit 1"
 );
 
 const SUPERSEDE_SQL: &str = "update thread_decision set superseded_by = $2::uuid, superseded_at = now() \
@@ -404,12 +417,21 @@ async fn sees(
     Ok(v != Some(false))
 }
 
+/// 쓰기 결과. `duplicate` 면 새 줄을 넣지 않고 겹치는 살아 있는 줄(`id`·`at`)을 돌려준 것이다(`superseded` 는 비어 있다).
+#[derive(Debug, Clone)]
+pub struct Wrote {
+    pub id: String,
+    pub at: String,
+    pub superseded: Vec<String>,
+    pub duplicate: bool,
+}
+
 pub(super) async fn write(
     w: &PgPool,
     me: &Account,
     root: &str,
     add: &Add,
-) -> sqlx::Result<Result<(String, String, Vec<String>), &'static str>> {
+) -> sqlx::Result<Result<Wrote, &'static str>> {
     let mut tx = w.begin().await?;
     sqlx::query(THREAD_LOCK_SQL)
         .bind(root)
@@ -466,6 +488,24 @@ pub(super) async fn write(
             return Ok(Err("supersede_not_newer"));
         }
     }
+    let dup: Option<(String, String)> = sqlx::query_as(DUPLICATE_SQL)
+        .bind(root)
+        .bind(&add.source)
+        .bind(&add.kind)
+        .bind(s as i32)
+        .bind(e as i32)
+        .bind(&add.supersedes)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if let Some((id, at)) = dup {
+        tx.rollback().await?;
+        return Ok(Ok(Wrote {
+            id,
+            at,
+            superseded: Vec::new(),
+            duplicate: true,
+        }));
+    }
     let active: i64 = sqlx::query_scalar(ACTIVE_COUNT_SQL)
         .bind(root)
         .fetch_one(&mut *tx)
@@ -494,7 +534,12 @@ pub(super) async fn write(
             .await?;
     }
     tx.commit().await?;
-    Ok(Ok((id, at, add.supersedes.clone())))
+    Ok(Ok(Wrote {
+        id,
+        at,
+        superseded: add.supersedes.clone(),
+        duplicate: false,
+    }))
 }
 
 /// 읽기 한 줄의 재료(LIST_SQL 한 행).
@@ -666,10 +711,18 @@ pub async fn answer(
             Some(match write(w, me, &root, &add).await {
                 Err(_) => internal(),
                 Ok(Err(code)) => refused(code),
-                Ok(Ok((id, at, sup))) => text_result(
-                    &json!({ "ok": true, "id": id, "at": at, "superseded": sup, "channelId": channel })
-                        .to_string(),
-                ),
+                Ok(Ok(Wrote {
+                    id,
+                    at,
+                    superseded,
+                    duplicate,
+                })) => {
+                    let mut v = json!({ "ok": true, "id": id, "at": at, "superseded": superseded, "channelId": channel });
+                    if duplicate {
+                        v["duplicate"] = json!(true);
+                    }
+                    text_result(&v.to_string())
+                }
             })
         }
         Args::Read {
