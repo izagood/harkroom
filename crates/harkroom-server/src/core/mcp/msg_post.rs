@@ -1315,6 +1315,13 @@ fn parse_report(args: &Value) -> Option<(Args, Map<String, Value>)> {
     };
     let files = str_list(o, "files", 400)?;
     let remaining = str_list(o, "remaining", 300)?;
+    // EC4 `result`(단계 결과 글, 160자) — 글자가 아니면 zod 가 받지 않을 꼴이다.
+    if o.get("result").is_some_and(|v| {
+        !v.as_str()
+            .is_some_and(|s| (1..=160).contains(&s.trim().encode_utf16().count()))
+    }) {
+        return None;
+    }
     let duration = match o.get("durationMs") {
         None => None,
         // `int().nonnegative()` — JS 안전 정수 안의 u64 만 맡는다(소수점·큰 수는 TS 가 판정).
@@ -1393,6 +1400,11 @@ pub async fn answer_report(
                 .collect::<Vec<_>>()
         })
         .and_then(|r| crate::core::plan_graph::handoff_from_remaining(&r));
+    // EC4 — 단계 결과 칸: `result` 가 있으면 그것, 비면 본문 첫 줄(160자).
+    let result = crate::core::plan_graph::result_from_report(
+        args.get("result").and_then(Value::as_str),
+        args.get("body").and_then(Value::as_str).unwrap_or(""),
+    );
     if step.is_some() {
         // TS 순서: 채널 가시성 → `planStepId` 인데 스레드 없음 `bad_request`.
         if a.post.thread_root.is_none() {
@@ -1423,7 +1435,7 @@ pub async fn answer_report(
         operator,
         None,
         &[],
-        step.map(|s| PlanHook::Complete(s, handoff.as_deref())),
+        step.map(|s| PlanHook::Complete(s, handoff.as_deref(), result.as_deref())),
         None,
         None,
         None,
@@ -1450,7 +1462,8 @@ pub(super) enum PlanHook<'a> {
     /// `message.ask` 의 `planStepId` — 그 단계에 카드를 잇는다.
     LinkCard(&'a str),
     /// `message.report` 의 `planStepId` — 그 단계를 done 으로. 둘째 칸은 「남은 것」으로 지은 인계 글(TC8).
-    Complete(&'a str, Option<&'a str>),
+    /// 셋째 칸은 단계 결과 글(EC4).
+    Complete(&'a str, Option<&'a str>, Option<&'a str>),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1602,7 +1615,7 @@ async fn post_full(
         closes_delegation,
         // s333 — `message.report` 의 `planStepId`(확인을 지난 것): 그 단계에 걸린 의무만 닫는다.
         result_step: match plan_hook {
-            Some(PlanHook::Complete(step, _)) => Some(step),
+            Some(PlanHook::Complete(step, _, _)) => Some(step),
             _ => None,
         },
         // s362 — 러너가 올리는 실패 글의 `mentionId`(오퍼레이터를 거친 요청만). 닫을 의무를 고를 때 막는 쪽으로만 쓴다.
@@ -1747,7 +1760,7 @@ async fn post_full(
                         .await
                     }
                     // TS `completePlanStep`(`message.report` 의 `planStepId`).
-                    PlanHook::Complete(step, handoff) => {
+                    PlanHook::Complete(step, handoff, result) => {
                         super::plan_write::complete_plan_step(
                             &st.write,
                             &me.id,
@@ -1755,6 +1768,7 @@ async fn post_full(
                             &a.channel,
                             step,
                             handoff.map(str::to_owned),
+                            result.map(str::to_owned),
                         )
                         .await
                     }

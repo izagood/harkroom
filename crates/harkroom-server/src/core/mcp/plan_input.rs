@@ -20,6 +20,7 @@ mod outer {
     pub const BLOCKED_REASON: usize = 600;
     pub const HOLD: usize = 600;
     pub const HANDOFF: usize = 1200;
+    pub const RESULT: usize = 320;
     /// 그룹·단계 수 — ×2 가 아니라 `plan_graph::limits` 와 같은 값이다(넘는 문서는 읽어 들이지도 않는다).
     pub const GROUPS: usize = crate::core::plan_graph::limits::GROUPS;
     pub const STEPS: usize = crate::core::plan_graph::limits::STEPS;
@@ -28,6 +29,27 @@ mod outer {
 }
 
 const STATES: &[&str] = &["pending", "active", "blocked", "done"];
+
+/// 단계 결과 칸(EC4)의 종류 — 끝(`done`)·뺌(`dropped`).
+const RESULT_KINDS: &[&str] = &["done", "dropped"];
+
+/// `result` 칸(EC4) — 키 없음 `Some(None)`, `null` `Some(Some(Null))`, `{kind, text}` `Some(Some(객체))`, 그 밖은 `None`(거절).
+/// `at` 은 받지 않는다 — 서버가 찍는다(`plan_graph::settle_results`).
+fn opt_result(v: Option<&Value>) -> Option<Option<Value>> {
+    match v {
+        None => Some(None),
+        Some(Value::Null) => Some(Some(Value::Null)),
+        Some(Value::Object(o)) => {
+            let kind = o
+                .get("kind")?
+                .as_str()
+                .filter(|k| RESULT_KINDS.contains(k))?;
+            let t = text(o.get("text")?, outer::RESULT)?;
+            Some(Some(serde_json::json!({ "kind": kind, "text": t })))
+        }
+        _ => None,
+    }
+}
 
 /// JS `Number.MAX_SAFE_INTEGER`.
 const MAX_SAFE: u64 = (1 << 53) - 1;
@@ -231,6 +253,10 @@ fn step(v: &Value) -> Option<Value> {
         "handoff",
         opt_text(o.get("handoff"), outer::HANDOFF)?,
     );
+    // 키가 없으면 앞 판 결과를 잇는다(`plan_graph::settle_results`). `null` 은 지움.
+    if let Some(r) = opt_result(o.get("result"))? {
+        m.insert("result".into(), r);
+    }
     Some(Value::Object(m))
 }
 
@@ -400,6 +426,7 @@ const ITEM_KEYS: &[&str] = &[
     "hold",
     "reviewAt",
     "handoff",
+    "result",
     "managerId",
     "capacity",
     "ifRev",
@@ -489,6 +516,7 @@ fn parse_patch(o: &Map<String, Value>) -> Option<(String, ItemPatch)> {
     p.hold = opt_s(opt_text(o.get("hold"), outer::HOLD)?);
     p.review_at = opt_s(opt_when(o.get("reviewAt"))?);
     p.handoff = opt_s(opt_text(o.get("handoff"), outer::HANDOFF)?);
+    p.result = opt_result(o.get("result"))?.map(|r| (!r.is_null()).then_some(r));
     p.manager_id = opt_uuid_s(o.get("managerId"))?;
     if let Some(v) = o.get("capacity") {
         p.capacity = Some(capacity(v, true)?);

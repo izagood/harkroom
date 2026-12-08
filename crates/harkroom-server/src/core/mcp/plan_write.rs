@@ -358,6 +358,8 @@ enum Build {
     CompleteStep {
         step: String,
         handoff: Option<String>,
+        /// 단계 결과 글(EC4) — report 의 `result`, 비면 본문 첫 줄. 종류는 늘 끝(`done`).
+        result: Option<String>,
     },
     /// HD4′ — 그 단계가 걸린 위임이 섰을 때 `pending` 단계를 `active` 로(`agent.call`, [`activate_plan_step`]).
     ActivateStep { step: String },
@@ -439,6 +441,7 @@ fn build_complete_step(
     now: Option<(&Value, i64)>,
     step: &str,
     handoff: Option<String>,
+    result: Option<String>,
 ) -> Result<Value, Refusal> {
     let Some((doc, rev)) = now else {
         return Err(Refusal::plain("no_plan"));
@@ -458,6 +461,7 @@ fn build_complete_step(
         id: Some(step.to_owned()),
         state: Some("done".to_owned()),
         handoff: handoff.map(Some),
+        result: result.map(|t| Some(json!({ "kind": "done", "text": t }))),
         ..ItemPatch::default()
     };
     apply_plan_item(Some((doc, rev)), &patch)
@@ -701,10 +705,17 @@ async fn write_plan(
             build_link_group(now.as_ref().map(|n| (&n.doc, n.rev)), &group, &child)
                 .map(|d| (Some(d), String::new()))
         }
-        Build::CompleteStep { step, handoff } => {
-            build_complete_step(now.as_ref().map(|n| (&n.doc, n.rev)), &step, handoff)
-                .map(|d| (Some(d), String::new()))
-        }
+        Build::CompleteStep {
+            step,
+            handoff,
+            result,
+        } => build_complete_step(
+            now.as_ref().map(|n| (&n.doc, n.rev)),
+            &step,
+            handoff,
+            result,
+        )
+        .map(|d| (Some(d), String::new())),
         Build::ActivateStep { step } => {
             build_activate_step(now.as_ref().map(|n| (&n.doc, n.rev)), &step)
                 .map(|d| (Some(d), String::new()))
@@ -738,6 +749,8 @@ async fn write_plan(
     crate::core::plan_graph::settle_holds(before, &mut doc, &stamp);
     // 인계 칸(TC8) — 쓴 이·적은 때는 서버가 찍고, 통째 쓰기가 칸을 주지 않으면 앞 판 인계를 잇는다.
     crate::core::plan_graph::settle_handoffs(before, &mut doc, me, &stamp);
+    // 단계 결과 칸(EC4) — 적은 때는 서버가 찍고, 통째 쓰기가 칸을 주지 않으면 앞 판 결과를 잇는다.
+    crate::core::plan_graph::settle_results(before, &mut doc, &stamp);
     let (manager, prev_manager) = settle_manager(&mut doc, before, me);
     // 담당 용량도 관리자 칸처럼 — 통째 쓰기가 칸을 주지 않으면 앞 판 값을 잇는다(비우려면 빈 객체를 준다).
     if let (Some(o), Some(cap)) = (
@@ -1282,10 +1295,12 @@ pub(crate) async fn complete_plan_step(
     channel: &str,
     step: &str,
     handoff: Option<String>,
+    result: Option<String>,
 ) -> sqlx::Result<String> {
     let build = Build::CompleteStep {
         step: step.to_owned(),
         handoff,
+        result,
     };
     let out = write_plan(write, me, root, channel, build, false).await?;
     Ok(plan_hook_out(match out {

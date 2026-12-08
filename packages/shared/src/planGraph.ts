@@ -56,6 +56,11 @@ export interface PlanStep {
   handoffBy?: string | null;
   /** 인계를 적은 때(ISO) — 서버가 찍는다. 입력으로는 받지 않는다. */
   handoffAt?: string | null;
+  /**
+   * 단계 결과 칸(EC4) — 끝난(`done`)·뺀(`dropped`) 단계의 한 줄(160자). `message.report(planStepId)` 가 채우고(비면 본문 첫 줄),
+   * `at` 은 서버가 찍는다. 옛 서버는 싣지 않는다. 진행률은 아직 `state` 만 센다 — 뺀 단계도 done 으로 센다(화면 EC11 에서 정한다).
+   */
+  result?: PlanStepResult | null;
 }
 
 export interface PlanDoc {
@@ -235,6 +240,12 @@ function findCycle(doc: PlanDoc): string[] | null {
 }
 
 // ── 파생 상태 ────────────────────────────────────────────────────────────────
+
+export interface PlanStepResult {
+  kind: 'done' | 'dropped';
+  text: string;
+  at?: string;
+}
 
 export interface PlanProgress {
   done: number;
