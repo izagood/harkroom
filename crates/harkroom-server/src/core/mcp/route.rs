@@ -205,6 +205,19 @@ pub async fn handle(
                 )
                 .await;
             }
+            // EC7 — 답 도구의 처분 칸(decisions·noDecision). 틀린 꼴이면 글을 올리지 않고 거절한다([`super::disposal::parse`]).
+            let disposal = if matches!(tool, "message.post" | "message.report" | "message.ask") {
+                match super::disposal::parse(&args) {
+                    Ok(d) => d,
+                    Err(refused) => return Some(refused),
+                }
+            } else {
+                super::disposal::Disposal::default()
+            };
+            let disposal_root = args
+                .get("threadRootId")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
             if tool == "message.ask" {
                 // 거절 앞머리·스레드의 열린 카드 검사는 읽기 풀로, 다 지난 평범한 카드는 글 올리기 풀로([`super::message_ask::answer_plain`]).
                 if let Some(r) = super::message_ask::answer(&pool, &me, &args).await {
@@ -220,6 +233,16 @@ pub async fn handle(
                     has_operator,
                 )
                 .await?;
+                // EC7 — 카드가 선 뒤 장부 줄 쓰기·처분 안 된 사람 말 힌트.
+                let r = super::disposal::after(
+                    &pool,
+                    writes.decision.as_ref(),
+                    &me,
+                    disposal_root.as_deref(),
+                    &disposal,
+                    r,
+                )
+                .await;
                 // Q1 그림자 — 카드가 선 뒤에 「이미 받은 것으로 할 수 있는 일인가」를 대조해 기록한다. 카드는 막지 않는다.
                 return Some(
                     crate::core::self_serve::after_ask(
@@ -246,7 +269,7 @@ pub async fn handle(
             ) {
                 let st = writes.post.as_ref()?;
                 let (c, t) = (cause.as_deref(), turn.as_deref());
-                return match tool {
+                let r = match tool {
                     "message.post" => {
                         // 비지 않은 모델 고르기는 거절 갈래만 Rust(하네스 목록이 스냅숏에 있을 때), 통과하면 TS.
                         if args
@@ -300,7 +323,22 @@ pub async fn handle(
                         super::msg_post::answer_fail(st, &me, &args, c, t, has_operator).await
                     }
                     _ => super::msg_post::answer_report(st, &me, &args, c, t, has_operator).await,
-                };
+                }?;
+                // EC7 — 글이 선 뒤 장부 줄 쓰기·처분 안 된 사람 말 힌트(post·report 만).
+                if !matches!(tool, "message.post" | "message.report") {
+                    return Some(r);
+                }
+                return Some(
+                    super::disposal::after(
+                        &pool,
+                        writes.decision.as_ref(),
+                        &me,
+                        disposal_root.as_deref(),
+                        &disposal,
+                        r,
+                    )
+                    .await,
+                );
             }
             if tool == "message.askBundle"
                 && args.get("bundleId").is_none()

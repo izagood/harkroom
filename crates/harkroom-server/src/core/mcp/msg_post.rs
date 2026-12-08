@@ -283,10 +283,12 @@ pub async fn answer(
         Err(refused) => return Some(refused),
     };
     let bound = cause.filter(|_| operator);
-    let meta = match objective_meta(st, me, args, a.post.thread_root.as_deref(), bound).await? {
+    let mut meta = match objective_meta(st, me, args, a.post.thread_root.as_deref(), bound).await? {
         Ok(m) => m,
         Err(refused) => return Some(refused),
     };
+    // EC7 — 「결정 없음」 처분 id(칸 검증은 `route` 가 글 앞에서 했다).
+    super::disposal::put_meta(&mut meta, &super::disposal::parse(args).unwrap_or_default());
     post(
         st,
         me,
@@ -461,10 +463,12 @@ pub async fn answer_picks(
         Err(refused) => return Some(refused),
     };
     let bound = cause.filter(|_| operator);
-    let meta = match objective_meta(st, me, args, a.post.thread_root.as_deref(), bound).await? {
+    let mut meta = match objective_meta(st, me, args, a.post.thread_root.as_deref(), bound).await? {
         Ok(m) => m,
         Err(refused) => return Some(refused),
     };
+    // EC7 — 「결정 없음」 처분 id(칸 검증은 `route` 가 글 앞에서 했다).
+    super::disposal::put_meta(&mut meta, &super::disposal::parse(args).unwrap_or_default());
     let picks: Vec<Pick> = raw.iter().map(to_model_pick).collect();
     let hook = AgentPicks::new(&a.channel, a.post.thread_root.as_deref(), &me.id, picks);
     post_with(
@@ -1372,7 +1376,9 @@ pub async fn answer_report(
     turn: Option<&str>,
     operator: bool,
 ) -> Option<String> {
-    let (a, meta) = parse_report(args)?;
+    let (a, mut meta) = parse_report(args)?;
+    // EC7 — 「결정 없음」 처분 id(칸 검증은 `route` 가 글 앞에서 했다).
+    super::disposal::put_meta(&mut meta, &super::disposal::parse(args).unwrap_or_default());
     let thread = a.post.thread_root.clone().filter(|_| me.kind == "agent");
     let step = args.get("planStepId").and_then(Value::as_str);
     // TC8 — 「남은 것」은 그 단계의 인계 칸으로 간다(남은 것이 없으면 있던 인계를 그대로 둔다).
