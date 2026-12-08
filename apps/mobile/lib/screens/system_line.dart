@@ -57,15 +57,12 @@ String systemRecordIcon(MessageRow m) {
   return '•';
 }
 
-enum SystemRecordTone { pref, tier }
+enum SystemRecordTone { tier }
 
-/// 기록 줄의 색(시안 v3 ④) — 선호 빗나감·돌아옴(↪↩)은 [SystemRecordTone.pref](accent), 단계 넘어감·돌아옴(⤵⤴)은
-/// [SystemRecordTone.tier](warning). 그 밖은 `null`(흐린 글자 그대로). 데스크톱 `systemRecordTone` 과 같다.
-SystemRecordTone? systemRecordTone(MessageRow m) => switch (credRouteOf(m)) {
-      'pref_miss' || 'pref_back' => SystemRecordTone.pref,
-      'tier_down' || 'tier_up' => SystemRecordTone.tier,
-      _ => null,
-    };
+/// 기록 줄의 색 — 경고색(warning)은 단계 넘어감(⤵)에만 [SystemRecordTone.tier]. 선호 빗나감·돌아옴(↪↩)·첫 단계로
+/// 돌아옴(⤴)과 그 밖은 `null`(흐린 글자) — 아이콘 모양으로 가른다. accent 는 안 읽음·보내기·내 차례 전용이라 쓰지 않는다.
+/// 데스크톱 `systemRecordTone` 과 같다.
+SystemRecordTone? systemRecordTone(MessageRow m) => credRouteOf(m) == 'tier_down' ? SystemRecordTone.tier : null;
 
 /// 응답 줄 칩의 대상 — 채팅 승인 결과는 그 글([messageId])에 대한 것, 그 밖은 author(카드를 일으킨 에이전트)의 요청.
 ({String accountId, bool post, String? messageId}) systemLineTarget(MessageRow m) {

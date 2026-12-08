@@ -41,8 +41,8 @@ describe('자격 길 줄 문장', () => {
   it('네 갈래를 앱 언어로 적는다', () => {
     expect(systemText(miss(), accounts, ko)).toBe('qa-cc-sub: 선호(codex) 대신 「pool 812c7b」 · claude-code(으)로 돎 — 까닭: 이 기기에서 쓸 수 없음');
     expect(systemText(back(), accounts, ko)).toBe('qa-cc-sub: 선호한 「Mac codex」 · codex(으)로 돌아옴');
-    expect(systemText(down(), accounts, ko)).toBe('qa-cc-sub: Tier 1 대신 Tier 2 · 「Local login」(으)로 돎 — 까닭: Tier 1 모두 사용 한도 소진·로그인 끊김');
-    expect(systemText(up(), accounts, ko)).toBe('qa-cc-sub: 다시 Tier 1 · 「pool 812c7b」(으)로 돎');
+    expect(systemText(down(), accounts, ko)).toBe('qa-cc-sub: 1단계 대신 2단계 · 「Local login」(으)로 돎 — 까닭: 1단계 모두 사용 한도 소진·로그인 끊김');
+    expect(systemText(up(), accounts, ko)).toBe('qa-cc-sub: 다시 1단계 · 「pool 812c7b」(으)로 돎');
     expect(systemText(miss(), accounts, en)).toBe('qa-cc-sub: runs on “pool 812c7b” · claude-code instead of the preference (codex) — because it can\'t be used on this device');
     expect(systemText(down(), accounts, en)).toBe('qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — every Tier 1 line is out of quota or logged out');
   });
@@ -73,16 +73,16 @@ describe('자격 길 줄 문장', () => {
 
   it('제어·방향 바꿈 문자를 지운다', () => {
     const m = line('tier_up', { toTier: 1, to: { name: 'a‮b', kind: 'pool' } });
-    expect(systemText(m, accounts, ko)).toBe('qa-cc-sub: 다시 Tier 1 · 「a b」(으)로 돎');
+    expect(systemText(m, accounts, ko)).toBe('qa-cc-sub: 다시 1단계 · 「a b」(으)로 돎');
   });
 });
 
 describe('자격 길 줄 모양', () => {
-  it('기록 줄 · 갈래 아이콘 · 선호/단계 색', () => {
+  it('기록 줄 · 갈래 아이콘 · ⤵만 경고색', () => {
     expect([miss(), back(), down(), up()].map(credRouteOf)).toEqual(['pref_miss', 'pref_back', 'tier_down', 'tier_up']);
     expect([miss(), back(), down(), up()].map(systemLineShape)).toEqual(['record', 'record', 'record', 'record']);
     expect([miss(), back(), down(), up()].map(systemRecordIcon)).toEqual(['↪', '↩', '⤵', '⤴']);
-    expect([miss(), back(), down(), up()].map(systemRecordTone)).toEqual(['pref', 'pref', 'tier', 'tier']);
+    expect([miss(), back(), down(), up()].map(systemRecordTone)).toEqual([null, null, 'tier', null]);
     expect(systemRecordTone({ kind: 'system', meta: { i18n: { key: 'system.credFailover.quota', args: { agentId: 'a1', from: 'a', to: 'b' } } } } as unknown as MessageRow)).toBeNull();
   });
 });
@@ -106,9 +106,20 @@ describe('스레드에 그림', () => {
     expect(gutter.dataset.tone).toBe('tier');
   });
 
-  it('↪ 줄은 accent 색', () => {
+  it('↪ 줄은 색 없이 흐린 글자(accent 아님)', () => {
     render(<MessageItem message={msg('r2', 'c1', 1, 'server body', 'a1', { kind: 'system', meta: miss().meta })} />);
-    expect(screen.getByTestId('system-record-line').className).toContain('text-accent-text');
+    const p = screen.getByTestId('system-record-line');
+    expect(p.dataset.tone).toBeUndefined();
+    expect(p.className).toContain('text-fg-muted');
+    expect(p.className).not.toContain('accent');
     expect(screen.getByTestId('author-gutter').textContent).toBe('↪');
+  });
+
+  it('⤴ 줄은 경고색 아님', () => {
+    render(<MessageItem message={msg('r3', 'c1', 1, 'server body', 'a1', { kind: 'system', meta: up().meta })} />);
+    const p = screen.getByTestId('system-record-line');
+    expect(p.className).toContain('text-fg-muted');
+    expect(p.className).not.toContain('text-warning');
+    expect(screen.getByTestId('author-gutter').textContent).toBe('⤴');
   });
 });

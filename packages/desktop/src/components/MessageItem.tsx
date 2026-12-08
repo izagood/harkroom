@@ -200,7 +200,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   const systemShape = systemLineShape(message);
   /** 자격 길 줄(P2 ↪↩ 선호 · ⤵⤴ 단계, 시안 v3 ④)의 색 — 아이콘과 글자에만 입힌다. */
   const recordTone = systemShape === 'record' ? systemRecordTone(message) : null;
-  const recordToneText = recordTone === 'pref' ? 'text-accent-text' : recordTone === 'tier' ? 'text-warning' : null;
+  const recordToneText = recordTone === 'tier' ? 'text-warning' : null;
   /**
    * 그릴 본문(#329). 시스템 메시지는 본문에 이름이 없고 자리표시자만 있으므로,
    * `displayBody` 가 `meta.accountId` 로 지금의 handle 을 찾아 채운다 — 본문을 보여 주는

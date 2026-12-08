@@ -55,8 +55,8 @@ void main() {
   test('네 갈래를 앱 언어로 적는다', () {
     expect(systemText(_miss(), accounts, ko), 'qa-cc-sub: 선호(codex) 대신 「pool 812c7b」 · claude-code(으)로 돎 — 까닭: 이 기기에서 쓸 수 없음');
     expect(systemText(_back(), accounts, ko), 'qa-cc-sub: 선호한 「Mac codex」 · codex(으)로 돌아옴');
-    expect(systemText(_down(), accounts, ko), 'qa-cc-sub: Tier 1 대신 Tier 2 · 「Local login」(으)로 돎 — 까닭: Tier 1 모두 사용 한도 소진·로그인 끊김');
-    expect(systemText(_up(), accounts, ko), 'qa-cc-sub: 다시 Tier 1 · 「pool 812c7b」(으)로 돎');
+    expect(systemText(_down(), accounts, ko), 'qa-cc-sub: 1단계 대신 2단계 · 「Local login」(으)로 돎 — 까닭: 1단계 모두 사용 한도 소진·로그인 끊김');
+    expect(systemText(_up(), accounts, ko), 'qa-cc-sub: 다시 1단계 · 「pool 812c7b」(으)로 돎');
     expect(systemText(_down(), accounts, en), 'qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — every Tier 1 line is out of quota or logged out');
   });
 
@@ -76,11 +76,10 @@ void main() {
     }
   });
 
-  test('기록 줄 · 갈래 아이콘 · 선호/단계 색', () {
+  test('기록 줄 · 갈래 아이콘 · ⤵만 경고색', () {
     final all = [_miss(), _back(), _down(), _up()];
     expect(all.map(systemLineShape).toSet(), {SystemLineShape.record});
     expect(all.map(systemRecordIcon).toList(), ['↪', '↩', '⤵', '⤴']);
-    expect(all.map(systemRecordTone).toList(),
-        [SystemRecordTone.pref, SystemRecordTone.pref, SystemRecordTone.tier, SystemRecordTone.tier]);
+    expect(all.map(systemRecordTone).toList(), [null, null, SystemRecordTone.tier, null]);
   });
 }

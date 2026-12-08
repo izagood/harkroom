@@ -3369,8 +3369,8 @@ export const ko = {
   // 자격 길 줄(P2 s47) — 아이콘(↪↩⤵⤴)은 거터에 그리므로 문장에 넣지 않는다. 재료는 meta.credRoute(`credRouteArgs`).
   'system.credRoute.prefMiss': '{agentId}: 선호({pref}) 대신 「{to}」 · {harness}(으)로 돎 — 까닭: {why}',
   'system.credRoute.prefBack': '{agentId}: 선호한 「{to}」 · {harness}(으)로 돌아옴',
-  'system.credRoute.tierDown': '{agentId}: Tier {fromTier} 대신 Tier {toTier} · 「{to}」(으)로 돎 — 까닭: Tier {fromTier} 모두 {why}',
-  'system.credRoute.tierUp': '{agentId}: 다시 Tier {toTier} · 「{to}」(으)로 돎',
+  'system.credRoute.tierDown': '{agentId}: {fromTier}단계 대신 {toTier}단계 · 「{to}」(으)로 돎 — 까닭: {fromTier}단계 모두 {why}',
+  'system.credRoute.tierUp': '{agentId}: 다시 {toTier}단계 · 「{to}」(으)로 돎',
   'credRoute.miss.not_listed': '선호한 자격이 목록에 없음',
   'credRoute.miss.no_harness': '선호한 하네스를 쓸 수 없음',
   'credRoute.miss.limited': '선호한 자격이 한도 소진·로그인 끊김',

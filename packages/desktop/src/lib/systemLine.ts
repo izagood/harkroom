@@ -35,14 +35,12 @@ export function systemLineShape(message: Pick<MessageRow, 'kind' | 'meta'>): Sys
 const CRED_ROUTE_ICON = { pref_miss: '↪', pref_back: '↩', tier_down: '⤵', tier_up: '⤴' } as const;
 
 /**
- * 기록 줄의 색(시안 v3 ④) — 선호 빗나감·돌아옴(↪↩)은 `pref`(accent), 단계 넘어감·돌아옴(⤵⤴)은 `tier`(warning).
- * 그 밖의 기록 줄은 `null`(지금처럼 흐린 글자).
+ * 기록 줄의 색 — 경고색(warning)은 사람이 알아차려야 할 단계 넘어감(⤵)에만 `tier` 로 입힌다.
+ * 선호 빗나감·돌아옴(↪↩)·첫 단계로 돌아옴(⤴)과 그 밖의 기록 줄은 `null`(흐린 글자) — 아이콘 모양으로 가른다.
+ * accent(주황)는 안 읽음·보내기·내 차례 전용이라 쓰지 않는다(designer #3024).
  */
-export function systemRecordTone(message: Pick<MessageRow, 'kind' | 'meta'>): 'pref' | 'tier' | null {
-  const route = credRouteOf(message);
-  if (route === 'pref_miss' || route === 'pref_back') return 'pref';
-  if (route === 'tier_down' || route === 'tier_up') return 'tier';
-  return null;
+export function systemRecordTone(message: Pick<MessageRow, 'kind' | 'meta'>): 'tier' | null {
+  return credRouteOf(message) === 'tier_down' ? 'tier' : null;
 }
 
 /** 기록 줄의 아이콘(시안 C) — 들어옴 ＋ · 나감/내보냄 − · 모델 ⚙ · 대기(앞 턴·조종) ⏳ · 넘겨받음 ↪ · 그 밖(옛 줄) •. */
