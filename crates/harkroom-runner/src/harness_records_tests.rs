@@ -601,3 +601,219 @@ fn pi_records_are_read_from_the_turn_pi_home_only() {
         T0
     ));
 }
+
+// ───────────────────────── C1a: codex 구조값 오류 ─────────────────────────
+
+fn ev(at: i64, payload: serde_json::Value) -> serde_json::Value {
+    json!({"type":"event_msg","timestamp":iso(at),"payload":payload})
+}
+
+fn limits(id: &str, primary: serde_json::Value, secondary: serde_json::Value) -> serde_json::Value {
+    json!({"type":"token_count","info":null,"rate_limits":{"limit_id":id,"primary":primary,"secondary":secondary}})
+}
+
+fn win(used: f64, resets_at: i64) -> serde_json::Value {
+    json!({"used_percent":used,"window_minutes":10080,"resets_at":resets_at})
+}
+
+fn complete_err(info: serde_json::Value, message: &str) -> serde_json::Value {
+    json!({"type":"task_complete","last_agent_message":null,"error":{"message":message,"codex_error_info":info}})
+}
+
+/// 2026-07-31 실측 rollout 의 꼴 — 다 쓴 창(codex 묶음)이 먼저 적히고, 오류 바로 앞 마지막 token_count 는 창이 빈
+/// 다른 묶음(premium, primary null)이다. 마지막 한 줄만 보면 풀리는 때를 잃는다.
+#[test]
+fn codex_usage_limit_reads_resets_from_exhausted_window_not_last_snapshot() {
+    let text = jl(&[
+        ev(T0 + 1000, json!({"type":"task_started"})),
+        ev(
+            T0 + 2000,
+            limits("codex", win(100.0, 1_785_910_168), serde_json::Value::Null),
+        ),
+        ev(
+            T0 + 3000,
+            limits("premium", serde_json::Value::Null, serde_json::Value::Null),
+        ),
+        ev(
+            T0 + 4000,
+            complete_err(
+                json!("usage_limit_exceeded"),
+                "You've hit your usage limit. … try again at Aug 5th, 2026 3:09 PM.",
+            ),
+        ),
+    ]);
+    let e = codex_turn_error_from_rollout(&text, T0).unwrap();
+    assert_eq!(
+        e.kind,
+        HarnessErrorKind::Quota {
+            resets_at_ms: Some(1_785_910_168_000)
+        }
+    );
+    assert_eq!(e.info, "usage_limit_exceeded");
+    assert!(e.message.starts_with("You've hit"));
+    // Debug 에 문장을 싣지 않는다.
+    assert!(!format!("{e:?}").contains("hit your"));
+}
+
+/// 다 쓴 창이 여럿이면 가장 늦게 풀리는 것 — 그때가 돼야 다 풀린다. 다 안 쓴 창·이 턴 앞의 창은 세지 않는다.
+#[test]
+fn codex_usage_limit_takes_latest_exhausted_window_of_this_turn() {
+    let text = jl(&[
+        ev(
+            T0 - 5000,
+            limits("codex", win(100.0, 9_999_999_999), serde_json::Value::Null),
+        ),
+        ev(T0 + 1000, json!({"type":"task_started"})),
+        ev(
+            T0 + 2000,
+            limits("codex", win(100.0, 1_000), win(100.0, 3_000)),
+        ),
+        ev(
+            T0 + 3000,
+            limits("codex", win(99.5, 5_000), serde_json::Value::Null),
+        ),
+        ev(
+            T0 + 4000,
+            complete_err(json!("usage_limit_exceeded"), "limit"),
+        ),
+    ]);
+    assert_eq!(
+        codex_turn_error_from_rollout(&text, T0).unwrap().kind,
+        HarnessErrorKind::Quota {
+            resets_at_ms: Some(3_000_000)
+        }
+    );
+}
+
+/// 창이 하나도 안 적힌 한도 — 풀리는 때 없는 한도다(문구 「try again at …」은 읽지 않는다, D3).
+#[test]
+fn codex_usage_limit_without_rate_limits_has_no_reset() {
+    let text = jl(&[
+        ev(T0 + 1000, json!({"type":"task_started"})),
+        ev(
+            T0 + 4000,
+            complete_err(
+                json!("usage_limit_exceeded"),
+                "try again at Aug 5th, 2026 3:09 PM.",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        codex_turn_error_from_rollout(&text, T0).unwrap().kind,
+        HarnessErrorKind::Quota { resets_at_ms: None }
+    );
+}
+
+/// 2026-12-08 실측 — 로그인 토큰 갱신 실패(401)는 `unauthorized`. API 키 401 은 `other`(실측) — 자격증명으로 가르지 않는다.
+#[test]
+fn codex_unauthorized_is_credential_and_other_names_are_other() {
+    let at = |info: serde_json::Value| {
+        let text = jl(&[
+            ev(T0 + 1000, json!({"type":"task_started"})),
+            ev(T0 + 2000, complete_err(info, "x")),
+        ]);
+        codex_turn_error_from_rollout(&text, T0).map(|e| (e.kind, e.info))
+    };
+    assert_eq!(
+        at(json!("unauthorized")),
+        Some((HarnessErrorKind::Credential, "unauthorized".into()))
+    );
+    for name in [
+        "other",
+        "cyber_policy",
+        "rate_limit_exceeded",
+        "server_overloaded",
+    ] {
+        assert_eq!(
+            at(json!(name)),
+            Some((HarnessErrorKind::Other, name.into()))
+        );
+    }
+    // 데이터가 붙은 꼴은 키가 이름이다.
+    assert_eq!(
+        at(json!({"http_connection_failed":{"http_status_code":502}})),
+        Some((HarnessErrorKind::Other, "http_connection_failed".into()))
+    );
+    // 이름이 없어도 오류는 오류다(그 밖).
+    assert_eq!(
+        at(serde_json::Value::Null),
+        Some((HarnessErrorKind::Other, "unknown".into()))
+    );
+    // 문장이 한도처럼 보여도 이름이 정한다(D2).
+    let text = jl(&[ev(
+        T0 + 2000,
+        complete_err(json!("other"), "You've hit your usage limit"),
+    )]);
+    assert_eq!(
+        codex_turn_error_from_rollout(&text, T0).unwrap().kind,
+        HarnessErrorKind::Other
+    );
+}
+
+/// 오류 없는 끝·일하는 중·중단·앞 턴의 끝은 오류가 아니다.
+#[test]
+fn codex_turn_error_only_for_this_turns_failed_completion() {
+    let ok = jl(&[ev(
+        T0 + 2000,
+        json!({"type":"task_complete","last_agent_message":"hi","error":null}),
+    )]);
+    assert_eq!(codex_turn_error_from_rollout(&ok, T0), None);
+    let no_field = jl(&[ev(T0 + 2000, json!({"type":"task_complete"}))]);
+    assert_eq!(codex_turn_error_from_rollout(&no_field, T0), None);
+    let working = jl(&[
+        ev(T0 + 1000, complete_err(json!("usage_limit_exceeded"), "x")),
+        ev(T0 + 2000, json!({"type":"task_started"})),
+    ]);
+    assert_eq!(
+        codex_turn_error_from_rollout(&working, T0),
+        None,
+        "재촉 뒤 새 차례가 돌고 있다"
+    );
+    let aborted = jl(&[ev(T0 + 2000, json!({"type":"turn_aborted"}))]);
+    assert_eq!(codex_turn_error_from_rollout(&aborted, T0), None);
+    let old = jl(&[ev(
+        T0 - 1000,
+        complete_err(json!("usage_limit_exceeded"), "x"),
+    )]);
+    assert_eq!(
+        codex_turn_error_from_rollout(&old, T0),
+        None,
+        "되살린 세션의 앞 턴 끝"
+    );
+}
+
+/// 파일에서 읽기 — 세션 id 를 모르는 첫 턴은 작업 폴더·턴 시각으로 찾는다.
+#[test]
+fn codex_turn_error_is_read_from_this_turns_rollout_file() {
+    let tmp = TempDir::new();
+    let sessions = tmp.0.join("sessions");
+    let work = tmp.0.join("work");
+    fs::create_dir_all(sessions.join("2026/09/21")).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    let file = sessions.join(format!("2026/09/21/rollout-2026-09-21T14-13-20-{ID}.jsonl"));
+    let body = jl(&[
+        json!({"type":"session_meta","payload":{"id":ID,"cwd":work.to_string_lossy()}}),
+        ev(T0 + 1000, json!({"type":"task_started"})),
+        ev(
+            T0 + 2000,
+            complete_err(
+                json!("unauthorized"),
+                "Your access token could not be refreshed.",
+            ),
+        ),
+    ]);
+    fs::write(&file, body).unwrap();
+    let since = mtime_ms(&file).unwrap() - 1000;
+    let found = codex_turn_rollout(&sessions, None, &work, since).unwrap();
+    assert_eq!(found, file);
+    assert_eq!(
+        codex_turn_rollout(&sessions, Some(ID), &work, since),
+        Some(file.clone())
+    );
+    let e = read_codex_turn_error(&found, T0).unwrap();
+    assert_eq!(e.kind, HarnessErrorKind::Credential);
+    assert_eq!(
+        e.into_harness(AgentHarness::Codex).harness,
+        AgentHarness::Codex
+    );
+}

@@ -19,6 +19,7 @@
 use std::fmt;
 
 use crate::adapter::AgentHarness;
+use crate::harness_records::HarnessTurnError;
 use crate::mention_turn_parts::{StallScreen, StallSignal, stall_screen_of};
 use crate::thread_model::{TurnModel, uses_thread_model};
 use crate::turn_end::{EndState, MASKED_API_ERROR};
@@ -137,6 +138,8 @@ pub struct FailureMarks {
     /// 같은 줄을 **보이는 글용으로 가린 것**(`quoted_line` — 통째 가림·조각 검사·토큰 가림; 가린 뒤 비면
     /// `MASKED_API_ERROR`). 스레드 모델 거절 실패 글은 이것만 싣는다(#2028 security 낮음).
     pub harness_api_error_shown: Option<String>,
+    /// 하네스가 자기 기록에 구조값으로 남긴 턴 오류(C1a, codex `codex_error_info`) — 한도·로그인 판정 재료.
+    pub harness_turn_error: Option<HarnessTurnError>,
     pub stalled_ms: Option<u64>,
     pub stalled_screen: Option<StallScreen>,
     /// 가린 화면의 오류 줄 한 줄(정본 `harnessStalledScreenLine`) — 보이는 글로만 쓴다.
@@ -157,6 +160,7 @@ impl fmt::Debug for FailureMarks {
                 "harness_api_error_shown_len",
                 &self.harness_api_error_shown.as_ref().map(String::len),
             )
+            .field("harness_turn_error", &self.harness_turn_error)
             .field("stalled_ms", &self.stalled_ms)
             .field("stalled_screen", &self.stalled_screen)
             .field("stalled_screen_line", &self.stalled_screen_line)
@@ -194,6 +198,7 @@ pub fn failure_marks(
             .api_error
             .clone()
             .or_else(|| recorded_after.map(str::to_owned)),
+        harness_turn_error: end.harness_turn_error.clone(),
         thread_model: uses_thread_model(turn_model)
             .then(|| turn_model.cloned())
             .flatten(),

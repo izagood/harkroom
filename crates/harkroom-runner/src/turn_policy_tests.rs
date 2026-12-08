@@ -264,3 +264,125 @@ fn thread_model_rejection_notice_carries_masked_api_error_only() {
         "{notice}"
     );
 }
+
+fn turn_err(harness: crate::adapter::AgentHarness, kind: HarnessErrorKind) -> AttemptError {
+    AttemptError {
+        message: "턴이 실패했다".into(),
+        marks: FailureMarks {
+            harness_turn_error: Some(crate::harness_records::HarnessTurnError {
+                harness,
+                kind,
+                info: "x".into(),
+                // 문장이 claude 한도 문구처럼 보여도 판정은 이름으로만 한다(D2).
+                message: "You've hit your usage limit. try again at Aug 5th".into(),
+            }),
+            ..FailureMarks::default()
+        },
+        ..AttemptError::default()
+    }
+}
+
+/// C1a — codex 한도는 「한도」로 닫히고 풀리는 때는 rate_limits 의 epoch 를 RFC 3339 로 옮긴 것이다(D3).
+#[test]
+fn codex_quota_folds_to_quota_with_rfc3339_reset() {
+    use crate::adapter::AgentHarness;
+    let e = turn_err(
+        AgentHarness::Codex,
+        HarnessErrorKind::Quota {
+            resets_at_ms: Some(1_785_910_168_000),
+        },
+    );
+    assert_eq!(
+        quota_exhausted(&e.marks),
+        Some(Some("2026-08-05T06:09:28Z".to_string()))
+    );
+    assert!(e.harness_api_error(), "턴 결과는 하네스 오류로 셈한다");
+    match e.into_turn_end() {
+        TurnEnd::Quota { resets_at, .. } => {
+            assert_eq!(resets_at.as_deref(), Some("2026-08-05T06:09:28Z"));
+            // 서버 waitUntil 로 그대로 읽힌다.
+            assert_eq!(
+                harkroom_accounts::reset_time::reset_wait_until(resets_at.as_deref().unwrap(), 0.0)
+                    .as_deref(),
+                Some("2026-08-05T06:09:28Z")
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    // 풀리는 때를 못 읽은 한도도 한도다.
+    let e = turn_err(
+        AgentHarness::Codex,
+        HarnessErrorKind::Quota { resets_at_ms: None },
+    );
+    assert!(matches!(
+        e.into_turn_end(),
+        TurnEnd::Quota {
+            resets_at: None,
+            ..
+        }
+    ));
+}
+
+/// codex 의 「그 밖」·로그인 풀림은 한도가 아니다. 문장이 한도 문구를 닮아도 이름이 정한다.
+#[test]
+fn codex_other_and_credential_are_not_quota() {
+    use crate::adapter::AgentHarness;
+    for kind in [HarnessErrorKind::Other, HarnessErrorKind::Credential] {
+        let e = turn_err(AgentHarness::Codex, kind);
+        assert_eq!(quota_exhausted(&e.marks), None, "{kind:?}");
+        assert!(
+            matches!(e.into_turn_end(), TurnEnd::Other { .. }),
+            "{kind:?}"
+        );
+    }
+    assert!(harness_credential(
+        &turn_err(AgentHarness::Codex, HarnessErrorKind::Credential).marks
+    ));
+}
+
+/// codex 는 아직 계정 축이 없다(C1b 전) — 지금 축은 claude 계정이라, codex 오류로 축을 넘기거나 claude 계정에 로그인 풀림
+/// 표식을 세우면 안 된다.
+#[test]
+fn codex_errors_do_not_drive_the_claude_axis_before_c1b() {
+    use crate::adapter::AgentHarness;
+    assert!(!crate::adapter::has_account_pool(AgentHarness::Codex).unwrap());
+    let q = turn_err(
+        AgentHarness::Codex,
+        HarnessErrorKind::Quota {
+            resets_at_ms: Some(1),
+        },
+    );
+    assert_eq!(
+        q.account_failure(),
+        None,
+        "한도로 claude 축을 넘기지 않는다"
+    );
+    let c = turn_err(AgentHarness::Codex, HarnessErrorKind::Credential);
+    assert_eq!(c.account_failure(), None);
+    assert_eq!(
+        c.attempt_end(),
+        AttemptEnd::OtherErr,
+        "claude 계정에 로그인 풀림 표식을 세우지 않는다"
+    );
+}
+
+/// 계정 축을 가진 하네스(claude)의 구조값 오류면 축이 쓴다 — C1b 에서 codex 가 풀을 가지면 같은 길을 탄다.
+#[test]
+fn structured_errors_drive_the_axis_for_a_pooled_harness() {
+    use crate::adapter::AgentHarness;
+    let q = turn_err(
+        AgentHarness::ClaudeCode,
+        HarnessErrorKind::Quota {
+            resets_at_ms: Some(1_785_910_168_000),
+        },
+    );
+    let f = q.account_failure().unwrap();
+    assert_eq!(f.kind, AccountFailureKind::Quota);
+    assert_eq!(f.resets_at.as_deref(), Some("2026-08-05T06:09:28Z"));
+    let c = turn_err(AgentHarness::ClaudeCode, HarnessErrorKind::Credential);
+    assert_eq!(
+        c.account_failure().unwrap().kind,
+        AccountFailureKind::Credential
+    );
+    assert_eq!(c.attempt_end(), AttemptEnd::Credential);
+}

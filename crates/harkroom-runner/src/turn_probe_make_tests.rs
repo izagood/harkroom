@@ -364,6 +364,9 @@ fn attempt_records(harness: AgentHarness, q: Option<OpencodeQuery>, since: i64) 
         since_ms: since,
         now: || 0,
         opencode: q.map(Arc::new),
+        codex_sessions_dir: None,
+        cwd: None,
+        codex_rollout: None,
     }
 }
 

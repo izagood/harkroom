@@ -9,6 +9,7 @@
 
 use crate::account_failover::{AccountFailureClass, AccountFailureKind, AttemptEnd, FailureOf};
 use crate::fail_text::provider_lane_recallable;
+use crate::harness_records::HarnessErrorKind;
 use crate::mention_run::TurnError;
 use crate::mention_settle::TurnEnd;
 use crate::turn_failure::FailureMarks;
@@ -39,9 +40,30 @@ static HIT_YOUR_LIMIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::
     regex::Regex::new(r"(?i)hit\s*your\s*(?:[a-z0-9.\-]+\s+){0,3}limit").expect("quota pattern")
 });
 
-/// 정본 `isQuotaExhausted` — 하네스 기록의 API 오류 줄만 본다.
+/// 정본 `isQuotaExhausted` — 하네스 기록만 본다. 구조값 오류(C1a, codex)가 먼저이고, 풀리는 때는 RFC 3339(UTC) 글자로
+/// 낸다(`reset_time::parse_reset` 이 읽는다). 그다음 API 오류 줄(claude).
 pub fn quota_exhausted(marks: &FailureMarks) -> Option<Option<String>> {
+    if let Some(e) = &marks.harness_turn_error {
+        return match e.kind {
+            HarnessErrorKind::Quota { resets_at_ms } => Some(resets_at_ms.and_then(|ms| {
+                #[allow(clippy::cast_precision_loss)]
+                harkroom_accounts::reset_time::rfc3339_utc(ms as f64)
+            })),
+            _ => None,
+        };
+    }
     marks.harness_api_error.as_deref().and_then(quota_from_text)
+}
+
+/// 구조값 오류를 낸 하네스가 **계정 축을 가진 하네스인가**(C1a). 지금 러너의 계정 축은 claude 계정뿐이라, codex 의 한도·로그인
+/// 풀림으로 축을 넘기면 같은 codex 로그인으로 다시 돌고(헛걸음), 로그인 풀림 표식이 **claude 계정 폴더**에 선다. 그래서 codex 가
+/// 계정 풀을 갖기 전(`has_account_pool` 거짓, C1b 전)에는 그 오류로 축을 넘기지도 표식을 세우지도 않는다 — 턴은 한도·실패로만 닫힌다.
+/// 표식 자리가 곧 계정 폴더라 C1b 에서 codex 계정 축이 서면 키는 저절로 (하네스, 계정)이 된다(D7).
+fn axis_owns(marks: &FailureMarks) -> bool {
+    marks
+        .harness_turn_error
+        .as_ref()
+        .is_none_or(|e| crate::adapter::has_account_pool(e.harness).unwrap_or(false))
 }
 
 /// 정본 `HARNESS_CREDENTIAL_PATTERNS` — 공백을 **전부** 지운 뒤 맞춘다(화면 폭 랩과 무관하게).
@@ -56,6 +78,9 @@ const HARNESS_CREDENTIAL_PATTERNS: [&str; 6] = [
 
 /// 정본 `isCredentialFailure` 의 하네스 갈래 — 하네스 기록의 API 오류 줄만 본다.
 pub fn harness_credential(marks: &FailureMarks) -> bool {
+    if let Some(e) = &marks.harness_turn_error {
+        return e.kind == HarnessErrorKind::Credential;
+    }
     let Some(s) = marks.harness_api_error.as_deref() else {
         return false;
     };
@@ -132,7 +157,8 @@ impl std::fmt::Debug for AttemptError {
 impl AccountFailureClass for AttemptError {
     /// 정본 `accountFailureOf` — 한도 → 프롬프트 미전달(관문·시한) → 하네스 자격증명.
     fn account_failure(&self) -> Option<FailureOf> {
-        if let Some(resets_at) = quota_exhausted(&self.marks) {
+        let owns = axis_owns(&self.marks);
+        if owns && let Some(resets_at) = quota_exhausted(&self.marks) {
             return Some(FailureOf {
                 kind: AccountFailureKind::Quota,
                 resets_at,
@@ -147,7 +173,7 @@ impl AccountFailureClass for AttemptError {
                 resets_at: None,
             });
         }
-        harness_credential(&self.marks).then_some(FailureOf {
+        (owns && harness_credential(&self.marks)).then_some(FailureOf {
             kind: AccountFailureKind::Credential,
             resets_at: None,
         })
@@ -159,14 +185,14 @@ impl TurnError for AttemptError {
         if self.not_delivered == Some(NotDelivered::Waiting) {
             return AttemptEnd::Waiting;
         }
-        if harness_credential(&self.marks) {
+        if axis_owns(&self.marks) && harness_credential(&self.marks) {
             return AttemptEnd::Credential;
         }
         AttemptEnd::OtherErr
     }
 
     fn harness_api_error(&self) -> bool {
-        self.marks.harness_api_error.is_some()
+        self.marks.harness_api_error.is_some() || self.marks.harness_turn_error.is_some()
     }
 
     /// 계정 관문으로 접힌 턴은 [`AttemptError`] 가 아니라 따로 온다(정본 `AccountGateRequeueError`).
