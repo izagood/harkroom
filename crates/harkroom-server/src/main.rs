@@ -3274,6 +3274,28 @@ async fn main() {
         }
         _ => None,
     };
+    // EC5 — MCP `thread.decision` 쓰기. 잠금: 쓰기 풀에 `THREAD_DECISION_PRIVILEGES` 가 다 있을 때만(없으면 읽기만 된다).
+    let decision_write = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::mcp::thread_decision as d;
+            match write::missing_in(w, d::THREAD_DECISION_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: thread decision writes off — missing privileges {m:?}");
+                    refuse_missing_grants(&m);
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: thread decision writes off — privilege check failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     // S5.4 A4b2 — MCP `thread.plan` 쓰기·`thread.plan.item`. 잠금: 계획 읽기가 켜짐(루트·가시성 판정을 같이 쓴다),
     // 쓰기 풀에 `PLAN_WRITE_PRIVILEGES` 가 다 있을 때만. 없으면 TS 가 답한다.
     let plan_write = match &state.write {
@@ -5877,6 +5899,7 @@ async fn main() {
                 delegation: mcp_deleg_write,
                 grant: grant_write,
                 note: note_write,
+                decision: decision_write,
                 plan_read: thread_plan_read_on,
                 plan_write,
                 plan_auto_off: plan_manager_post.clone().map(std::sync::Arc::new),

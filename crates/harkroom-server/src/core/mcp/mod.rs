@@ -48,6 +48,7 @@ pub mod respond;
 pub mod route;
 pub mod search;
 pub mod skill_propose;
+pub mod thread_decision;
 pub mod tools;
 pub mod ts_down;
 pub mod turn_cancel;
@@ -161,6 +162,8 @@ pub const TOOLS: &[ToolSpec] = &[
     // PX5 — 리더의 조각 판정(수락·재시도·버림). 스위치가 꺼져 있으면 `piece_verdict_disabled` 로만 답한다.
     t("piece.verdict", W, false),
     t("turn.context", R, false),
+    // EC5 — 스레드 공용 결정 장부(쓰기·뒤집기·읽기).
+    t("thread.decision", S, false),
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {

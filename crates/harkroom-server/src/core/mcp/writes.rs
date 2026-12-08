@@ -69,6 +69,8 @@ pub const SERVED: &[&str] = &[
     "piece.verdict",
     // TC12a — 턴 맥락 문서(읽기 전용). 메모 풀([`McpWrites::note`])과 계획판 읽기([`McpWrites::plan_read`])가 둘 다 있을 때만 답한다.
     "turn.context",
+    // EC5 — 결정 장부. 읽기는 읽기 풀, 쓰기(`add`)는 [`McpWrites::decision`] 이 있을 때만(없으면 `unavailable`).
+    "thread.decision",
 ];
 
 /// TS 가 조건부로 싣는 도구 — `/mcp/admit` 이 `registered: true` 라고 답했을 때만 Rust 가 답한다([`super::route::serve`]).
@@ -140,6 +142,8 @@ pub struct McpWrites {
     pub grant: Option<PgPool>,
     /// `thread.note`(B2-1) — `note::THREAD_NOTE_PRIVILEGES`.
     pub note: Option<PgPool>,
+    /// `thread.decision`(EC5) 쓰기 — `thread_decision::THREAD_DECISION_PRIVILEGES`.
+    pub decision: Option<PgPool>,
     /// `thread.plan` 읽기(S5.4 A4a) — 읽기 풀에 `thread_plan_read::THREAD_PLAN_READ_PRIVILEGES` 가 다 있을 때만 참. 쓰기 풀은 쓰지 않는다.
     pub plan_read: bool,
     /// `thread.plan` 쓰기·`thread.plan.item`(S5.4 A4b2) — `plan_read` 에 더해 `plan_write::PLAN_WRITE_PRIVILEGES`.
@@ -297,6 +301,15 @@ pub async fn answer(
             return Some(None);
         };
         return Some(super::turn_context::answer(read, w, me, args).await);
+    }
+    // EC5 — 결정 장부. 단계 범위를 보려고 계획판 읽기 권한이 있을 때만.
+    if tool == "thread.decision" {
+        if !writes.plan_read {
+            return Some(None);
+        }
+        return Some(
+            super::thread_decision::answer(read, writes.decision.as_ref(), me, args).await,
+        );
     }
     if tool == "thread.plan" {
         if !writes.plan_read {
@@ -643,7 +656,7 @@ mod tests {
             let s = super::super::find(n).expect(n);
             // `thread.note`·`thread.plan` 은 인자에 따라 읽기·쓰기가 갈리는 도구(Access 표의 ReadSide)다.
             // `turn.context` 는 읽기만 하지만 메모 풀(쓰기 묶음)을 다시 쓰므로 이 목록에 있다.
-            let want = if *n == "thread.note" || *n == "thread.plan" {
+            let want = if *n == "thread.note" || *n == "thread.plan" || *n == "thread.decision" {
                 super::super::Access::ReadSide
             } else if *n == "turn.context" {
                 super::super::Access::Read
