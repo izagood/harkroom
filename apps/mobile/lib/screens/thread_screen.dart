@@ -409,15 +409,15 @@ class _ThreadScreenState extends State<ThreadScreen> {
     return id != null && id == widget.highlightId ? HitFlash(key: _hitKey, child: body) : body;
   }
 
-  /// s127 ④⑤ — 이번 빌드의 미리보기 버전 표지와 승인된 결과 id.
+  /// s127 ④⑤ — 이번 빌드의 미리보기 버전 표지와 사람이 답한 미리보기(고른 라벨).
   Map<String, VersionTag> _versionTags = const {};
-  Set<String> _approved = const {};
+  Map<String, ({String? label})> _answered = const {};
 
-  /// 결과 아래 작은 줄 — 「v3 · 버전 3개」 · 「✓승인됨」. 둘 다 없으면 `null`.
+  /// 결과 아래 작은 줄 — 「v3 · 버전 3개」 · 「✓답함 · 고른 선택지」. 둘 다 없으면 `null`.
   Widget? _resultFooter(String id) {
     final tag = _versionTags[id];
-    final approved = _approved.contains(id);
-    if (tag == null && !approved) return null;
+    final answer = _answered[id];
+    if (tag == null && answer == null) return null;
     final t = context.t;
     final k = context.tokens;
     return Padding(
@@ -426,9 +426,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
       child: Text(
         [
           if (tag != null) t.resultVersions(tag.version, tag.count),
-          if (approved) t.resultApproved,
+          if (answer != null) answer.label == null ? t.resultAnswered : t.resultAnsweredWith(answer.label!),
         ].join(' · '),
-        style: TextStyle(fontSize: 11, color: approved ? k.accentText : k.fgSubtle),
+        style: TextStyle(fontSize: 11, color: answer != null ? k.accentText : k.fgSubtle),
       ),
     );
   }
@@ -514,7 +514,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
     ));
     final folds = versionFold.slots;
     _versionTags = versionFold.tags;
-    _approved = approvedResultIds([?root, ...threadRows]);
+    _answered = answeredResults([?root, ...threadRows], (id) {
+      final a = app.accounts[id];
+      return a != null && !a.isAgent;
+    });
     // **첫 답글 위에는 날짜 줄을 세우지 않는다** — 바로 위 「답글 n개」 줄과 구분선이 둘 연달아 서면
     // 위계가 흐려진다(designer #1040). 원글과 날짜가 다르면 그 날짜를 구분 줄 글자에 붙인다.
     final first = built.isEmpty ? null : built.first;

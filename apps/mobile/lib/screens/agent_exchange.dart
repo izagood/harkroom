@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import '../api/ask.dart' show askTextOptionId;
 import '../api/models.dart';
 import '../mention/mention.dart';
 
@@ -482,7 +483,7 @@ BandChips bandChips(Iterable<MessageRow> rows) {
 typedef VersionTag = ({int version, int count});
 
 /// s127 ④ — 원본 `collapseArtifactVersions`. 같은 `artifactId` 의 옛 버전 카드는 띠로 옮기고(바로 앞 띠가
-/// 있으면 합친다), 최신 카드에 버전 표지를 단다. 버전은 `max(version, latestVersion)`, 개수는 이 스레드에 받은 것만.
+/// 있으면 합친다), 최신 카드에 버전 표지를 단다. 버전은 그 카드 자체의 것(designer A n1), 개수는 이 스레드에 받은 것만.
 ({List<FoldSlot> slots, Map<String, VersionTag> tags}) collapseArtifactVersions(List<FoldSlot> slots) {
   final lastOf = <String, String>{};
   final count = <String, int>{};
@@ -513,7 +514,7 @@ typedef VersionTag = ({int version, int count});
       final a = artifactOf(s.message);
       if (a != null && (count[a.artifactId] ?? 0) > 1) {
         if (lastOf[a.artifactId] == s.message.id) {
-          tags[s.message.id] = (version: max(a.version, a.latestVersion), count: count[a.artifactId]!);
+          tags[s.message.id] = (version: a.version, count: count[a.artifactId]!);
           out.add(s);
         } else {
           pushBand(FoldExchange(messages: [s.message], items: [s], lane: true));
@@ -532,20 +533,37 @@ typedef VersionTag = ({int version, int count});
 
 final RegExp _messageLink = RegExp(r'harkroom://message/([0-9A-Za-z_-]+)');
 
-/// s127 ⑤ — 원본 `approvedResultIds`: 답한 선택 카드의 물음(본문·`prompt`)이 `harkroom://message/<id>` 로 가리킨 글.
-Set<String> approvedResultIds(Iterable<MessageRow> rows) {
-  final ids = <String>{};
-  for (final m in rows) {
+/// s127 ⑤ — 원본 `answeredResults`: 사람이 답한 선택 카드의 물음(본문·`prompt`)이 `harkroom://message/<id>` 로
+/// 가리킨 **미리보기 글**과 고른 선택지 라벨(글로 답했으면 `null`).
+///
+/// 답의 뜻은 판정하지 않는다(security #3021 막음 1) — 「거절」·글 답도 있으니 「승인됨」이 아니라 고른 라벨을 그대로
+/// 보인다. 답한 이(`answeredBy`)가 사람일 때만, 가리킨 글이 미리보기일 때만 붙는다(designer 1 — 「근거:」 링크로
+/// 가리킨 보고·판정 글에는 붙지 않는다). 같은 글을 여러 카드가 가리키면 나중 카드의 답이 선다.
+Map<String, ({String? label})> answeredResults(Iterable<MessageRow> rows, bool Function(String accountId) isHuman) {
+  final list = rows.toList();
+  final byId = {for (final r in list) r.id: r};
+  final out = <String, ({String? label})>{};
+  for (final m in list) {
     final ask = _readAsk(m.meta);
-    if (ask == null || ask['answeredWith'] == null) continue;
+    if (ask == null) continue;
+    final chose = ask['answeredWith'];
+    final by = ask['answeredBy'];
+    if (chose is! String || by is! String || !isHuman(by)) continue;
+    String? label;
+    if (chose != askTextOptionId) {
+      for (final o in ask['options']! as List) {
+        if ((o as Map)['id'] == chose) label = o['label'] as String;
+      }
+    }
     final prompt = ask['prompt'];
     for (final text in [m.body, if (prompt is String) prompt]) {
       for (final hit in _messageLink.allMatches(text)) {
-        ids.add(hit[1]!);
+        final target = byId[hit[1]!];
+        if (target != null && artifactOf(target) != null) out[target.id] = (label: label);
       }
     }
   }
-  return ids;
+  return out;
 }
 
 /// 펼친 띠가 이보다 길면 앞뒤 3줄만 보이고 가운데를 「N줄 더」로 접는다(원본 `BAND_LONG_MIN`).

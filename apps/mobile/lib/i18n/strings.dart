@@ -475,7 +475,8 @@ abstract class Strings {
   String bandChipCards(int n);
   /// 결과 아래 줄(s127) — 「v3 · 버전 3개」 · 「✓승인됨」.
   String resultVersions(int version, int count);
-  String get resultApproved;
+  String get resultAnswered;
+  String resultAnsweredWith(String label);
   /// 긴 띠 가운데를 여는 단추(s127 ⑥).
   String bandMore(int n);
   String exchangeAttachments(int n);
@@ -1846,7 +1847,8 @@ Map<String, String> stringsToMap(Strings s) => {
       'bandChipMerges': s.bandChipMerges(0),
       'bandChipCards': s.bandChipCards(0),
       'resultVersions': s.resultVersions(0, 0),
-      'resultApproved': s.resultApproved,
+      'resultAnswered': s.resultAnswered,
+      'resultAnsweredWith': s.resultAnsweredWith('x'),
       'bandMore': s.bandMore(0),
       'exchangeAttachments': s.exchangeAttachments(0),
       'exchangeLast': s.exchangeLast,

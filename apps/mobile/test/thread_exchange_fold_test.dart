@@ -218,37 +218,51 @@ void main() {
           FoldProgress() => 'p',
         };
     expect(folded.slots.map(enc), ['[a,v1,b]', 'fail', 'v2', '[c]']);
-    expect(folded.tags, {'v2': (version: 3, count: 2)});
+    expect(folded.tags, {'v2': (version: 2, count: 2)});
     expect(bandChips((folded.slots.first as FoldExchange).rows), (previews: 1, merges: 0, cards: 0));
     expect(stringsFor('ko').resultVersions(3, 2), 'v3 · 버전 2개');
     expect(stringsFor('en').resultVersions(3, 2), 'v3 · 2 versions');
   });
 
-  test('approvedResultIds — 답한 선택의 본문·prompt 링크만 센다(s127 ⑤)', () {
-    MessageRow ask(String id, String body, {Object? answered, String? prompt}) => MessageRow.fromJson({
+  test('answeredResults — 사람이 답한 카드가 링크로 가리킨 미리보기에 고른 라벨만(s127 ⑤)', () {
+    MessageRow row(String id, String body, {Map<String, Object?>? meta, bool preview = false}) => MessageRow.fromJson({
           'id': id, 'seq': 1, 'channelId': 'c1', 'threadRootId': 'root', 'authorId': 'codex', 'body': body,
-          'kind': 'user', 'createdAt': DateTime.utc(2026, 12, 1).toIso8601String(),
-          'meta': {
-            'kind': 'ask',
-            'ask': {
-              'options': [
-                {'id': 'a', 'label': 'A'},
-                {'id': 'b', 'label': 'B'},
-              ],
-              'to': {'kind': 'human'},
-              'answeredWith': ?answered,
-              'prompt': ?prompt,
-            },
+          'kind': 'user', 'createdAt': DateTime.utc(2026, 12, 1).toIso8601String(), 'meta': ?meta,
+          if (preview)
+            'attachments': [
+              {'id': 'f-$id', 'filename': 'p.html', 'contentType': 'text/html', 'sizeBytes': 1,
+                'artifact': {'artifactId': 'art-$id', 'version': 1}},
+            ],
+        });
+    MessageRow ask(String id, String body, {String? answered, String by = 'me', String? prompt}) => row(id, body, meta: {
+          'kind': 'ask',
+          'ask': {
+            'options': [
+              {'id': 'go', 'label': '이대로 가'},
+              {'id': 'no', 'label': '거절'},
+            ],
+            'to': {'kind': 'human'},
+            'answeredWith': ?answered,
+            'answeredBy': answered == null ? null : by,
+            'prompt': ?prompt,
           },
         });
-    expect(
-      approvedResultIds([
-        ask('q1', '이거 괜찮아? harkroom://message/m1', answered: 'a'),
-        ask('q2', '본문', answered: 'b', prompt: 'harkroom://message/m2 봐 줘'),
-        ask('q3', '아직 harkroom://message/m3'),
-      ]),
-      {'m1', 'm2'},
-    );
+    final out = answeredResults([
+      row('p1', '시안', preview: true),
+      row('p2', '시안2', preview: true),
+      row('p3', '시안3', preview: true),
+      row('p4', '시안4', preview: true),
+      row('rep', '보고'),
+      ask('q1', '이거 괜찮아? harkroom://message/p1', answered: 'go'),
+      ask('q2', '본문', answered: 'no', prompt: 'harkroom://message/p2 봐 줘'),
+      ask('q3', '아직 harkroom://message/p3'),
+      ask('q4', 'harkroom://message/p4', answered: '__text__'),
+      ask('q5', '근거: harkroom://message/rep', answered: 'go'),
+      ask('q6', 'harkroom://message/p3', answered: 'go', by: 'codex'),
+    ], (id) => id == 'me');
+    expect(out, {'p1': (label: '이대로 가'), 'p2': (label: '거절'), 'p4': (label: null)});
+    expect(stringsFor('ko').resultAnsweredWith('거절'), '✓답함 · 거절');
+    expect(stringsFor('en').resultAnswered, '✓ answered');
   });
 
   test('bandWindow — 21줄부터 앞 3 · 뒤 3, 찾은 줄 ±3 을 합친다(s127 ⑥)', () {

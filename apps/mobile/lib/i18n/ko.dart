@@ -1304,7 +1304,9 @@ class StringsKo implements Strings {
   @override
   String resultVersions(int version, int count) => 'v$version · 버전 $count개';
   @override
-  String get resultApproved => '✓승인됨';
+  String get resultAnswered => '✓답함';
+  @override
+  String resultAnsweredWith(String label) => '✓답함 · $label';
   @override
   String bandMore(int n) => '$n줄 더 보기';
   @override

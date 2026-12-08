@@ -591,16 +591,15 @@ class ExchangeRow extends StatelessWidget {
                   TextSpan(
                     style: base,
                     children: [
+                      // 구분점은 **뒤가 아니라 앞에** 붙인다(designer B 2) — 긴 띠(요약이 ` · ` 로 시작)에서
+                      // 칩 뒤 구분점과 겹쳐 두 번 찍히거나 라벨과 칩이 붙지 않게.
                       if (lane)
-                        TextSpan(
-                          text: '${t.laneWorkLog(lines)}${longSummary == null ? ' · ' : ''}',
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
+                        TextSpan(text: t.laneWorkLog(lines), style: const TextStyle(fontWeight: FontWeight.w600)),
                       if (lane && !open)
                         for (final chip in _bandChipTexts(t, exchange.rows))
-                          TextSpan(text: '$chip · ', style: TextStyle(color: k.fgMuted)),
+                          TextSpan(text: ' · $chip', style: TextStyle(color: k.fgMuted)),
                       if (longSummary == null)
-                        TextSpan(text: names, style: TextStyle(fontWeight: lane ? null : FontWeight.w600)),
+                        TextSpan(text: '${lane ? ' · ' : ''}$names', style: TextStyle(fontWeight: lane ? null : FontWeight.w600)),
                       ...rest,
                     ],
                   ),

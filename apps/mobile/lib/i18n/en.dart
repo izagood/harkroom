@@ -1303,7 +1303,9 @@ class StringsEn implements Strings {
   @override
   String resultVersions(int version, int count) => 'v$version · $count versions';
   @override
-  String get resultApproved => '✓approved';
+  String get resultAnswered => '✓ answered';
+  @override
+  String resultAnsweredWith(String label) => '✓ answered · $label';
   @override
   String bandMore(int n) => '$n more';
   @override

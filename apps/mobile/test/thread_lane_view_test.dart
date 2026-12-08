@@ -359,6 +359,33 @@ void main() {
     expect(find.byKey(const Key('lane-boundary')), findsNothing);
   });
 
+  testWidgets('50줄 이상 띠에 칩이 붙어도 구분점이 한 번씩만 찍힌다(designer B 2)', (tester) async {
+    tester.view.physicalSize = const Size(375, 2000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    _replies = [
+      for (var i = 0; i < 30; i++) _r('w$i', i.isEven ? 'forge' : 'codex', '작업 $i', lane: 'work'),
+      // 에이전트에게 온 카드 — 결과가 아니라 띠 안에 남아 「카드 1」 칩이 된다.
+      _r('w30', 'codex', '고를 것', lane: 'work', meta: {
+        'kind': 'ask',
+        'ask': {
+          'options': [
+            {'id': 'a', 'label': 'A'},
+            {'id': 'b', 'label': 'B'},
+          ],
+          'to': {'kind': 'account', 'accountId': 'forge'},
+        },
+      }),
+      for (var i = 31; i < 55; i++) _r('w$i', 'forge', '작업 $i', lane: 'work'),
+    ];
+    await _open(tester);
+    final line = tester.widget<Text>(find.byKey(const Key('exchange-line-w0'))).textSpan!.toPlainText();
+    expect(line, startsWith('${_ko.laneWorkLog(55)} · ${_ko.bandChipCards(1)} · '));
+    expect(line, isNot(contains(' ·  · ')));
+    expect(line, isNot(contains('·  ·')));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('50줄 이상 일: 펼친 띠에서 1시간 묶음 · 40줄 넘는 묶음은 20줄 + 더 보기(n2)', (tester) async {
     tester.view.physicalSize = const Size(375, 2000);
     tester.view.devicePixelRatio = 1;
