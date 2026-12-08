@@ -779,6 +779,18 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
         if let (None, Some(a), Some(read)) = (&human, anchor, self.read_messages.as_ref()) {
             human = self.local_human_words(a, &target.channel_id, read);
         }
+        // s99 EC6 — 결정 장부 층은 서버 층만(로컬 조립 없음). 사람 말 층 바로 앞에 싣는다(같은 스레드 공통 층).
+        if let Some(Ok(layers)) = &served {
+            let decisions = crate::mcp::thread_decisions_lines(layers);
+            if !decisions.is_empty() {
+                let mut both = decisions;
+                if let Some(h) = human.take() {
+                    both.push(String::new());
+                    both.extend(h);
+                }
+                human = Some(both);
+            }
+        }
         if let (true, Some(served)) = (full_note || full_plan, served) {
             match served {
                 Ok(layers) => {

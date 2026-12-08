@@ -162,3 +162,170 @@ fn secret_shapes_are_masked_in_every_human_field() {
         "{out}"
     );
 }
+
+// ── s99 EC6 — 결정 장부 층 · 원문 창 재배치 ──
+
+fn ec6_human(seq: i64, id: &str, body: &str) -> serde_json::Value {
+    serde_json::json!({"id": id, "seq": seq, "kind": "user", "authorId": "h1",
+        "createdAt": "2026-12-08T00:00:00Z", "body": body})
+}
+
+fn ec6_grant_card(seq: i64, id: &str, number: i64) -> serde_json::Value {
+    serde_json::json!({"id": id, "seq": seq, "kind": "user", "body": "권한 요청 · 머지",
+        "meta": {"kind": "ask",
+            "ask": {"to": {"kind": "human"}, "prompt": "권한을 줄까?",
+                "options": [{"id": "approve_new_mandate", "label": "이 스레드로 위임장 만들고 더하기"}, {"id": "deny", "label": "거절"}],
+                "answeredWith": "approve_new_mandate", "answeredBy": "h1", "answeredAt": "2026-12-08T01:00:00Z"},
+            "permissionRequest": {"kind": "merge", "target": "o/r", "once": {"number": number}}}})
+}
+
+#[test]
+fn ec6_window_puts_undisposed_first_and_marks_it() {
+    let long = "가".repeat(3_000);
+    // seq 1 은 처분 안 된 옛 말, 2·3 은 처분된 긴 새 말 — 옛 꼴이면 새 말이 자리를 다 먹는다.
+    let rows = vec![
+        ec6_human(
+            1,
+            "00000000-0000-0000-0000-000000000001",
+            "옛 지시: 머지는 내가 한다",
+        ),
+        ec6_human(2, "00000000-0000-0000-0000-000000000002", &long),
+        ec6_human(3, "00000000-0000-0000-0000-000000000003", &long),
+    ];
+    let pri: std::collections::HashSet<String> =
+        ["00000000-0000-0000-0000-000000000001".to_owned()].into();
+    let out = human_words_lines_with(&rows, &[], &HumanWordsWindow::ec6(Some(&pri)))
+        .unwrap()
+        .join("\n");
+    assert!(out.contains("옛 지시: 머지는 내가 한다"), "{out}");
+    assert!(out.contains("harkroom://message/00000000-0000-0000-0000-000000000001 · 처분 안 됨]"));
+    assert!(out.contains("「처분 안 됨」 표시가 붙은 말은"));
+    // 6,000 창: 처분 안 된 말 + 새 말 하나 원문, 그 앞 긴 말은 접힌다(빠지지 않음).
+    assert!(out.contains("…(접음"));
+    // 싣는 차례는 seq 그대로.
+    let a = out.find("seq 1 ").unwrap();
+    let b = out.find("seq 3 ").unwrap();
+    assert!(a < b);
+    // 옛 꼴(러너와 같은 글자)은 처분 표시가 없다.
+    let legacy = human_words_lines(&rows, &[]).unwrap().join("\n");
+    assert!(!legacy.contains("처분 안 됨"));
+}
+
+#[test]
+fn ec6_window_caps_at_6000() {
+    let body = "나".repeat(1_000);
+    let rows: Vec<_> = (1..=12)
+        .map(|i| {
+            ec6_human(
+                i,
+                &format!("00000000-0000-0000-0000-0000000000{i:02}"),
+                &body,
+            )
+        })
+        .collect();
+    let out = human_words_lines_with(&rows, &[], &HumanWordsWindow::ec6(None)).unwrap();
+    let items: usize = out
+        .iter()
+        .skip(2)
+        .filter(|l| !l.starts_with('(') && !l.starts_with('<'))
+        .map(|l| l.encode_utf16().count())
+        .sum();
+    assert!(items <= HUMAN_WORDS_WINDOW_CHARS + 200, "{items}");
+    assert!(out.iter().any(|l| l.contains("자리(6000자)가 없어 뺐다")));
+}
+
+#[test]
+fn ec6_grant_card_answers_fold_into_one_line() {
+    let cards: Vec<_> = (0..10)
+        .map(|i| {
+            ec6_grant_card(
+                100 + i,
+                &format!("00000000-0000-0000-0000-0000000001{i:02}"),
+                2980 + i,
+            )
+        })
+        .collect();
+    let rows = vec![ec6_human(
+        50,
+        "00000000-0000-0000-0000-000000000050",
+        "진행해",
+    )];
+    let out = human_words_lines_with(&rows, &cards, &HumanWordsWindow::ec6(None))
+        .unwrap()
+        .join("\n");
+    let bundle: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains("권한·머지 카드 답 10개"))
+        .collect();
+    assert_eq!(bundle.len(), 1, "{out}");
+    assert!(bundle[0].contains("seq 109 머지 o/r#2989 → 이 스레드로 위임장 만들고 더하기"));
+    assert!(bundle[0].contains("그 앞 2개"));
+    assert!(
+        !out.contains("물음: 권한 요청"),
+        "카드 항목으로 싣지 않는다: {out}"
+    );
+    assert!(out.contains("진행해"));
+    // 옛 꼴은 카드 항목 그대로.
+    let legacy = human_words_lines(&rows, &cards).unwrap().join("\n");
+    assert!(legacy.contains("물음: 권한 요청"));
+}
+
+#[test]
+fn ec6_decisions_layer_shows_span_source_and_drops_oldest() {
+    let row = |i: usize, text: &str| {
+        serde_json::json!({"id": format!("d{i}"), "kind": "directive",
+            "sourceMessageId": format!("00000000-0000-0000-0000-0000000000{i:02}"),
+            "span": {"start": 0, "end": text.chars().count()}, "label": format!("이름표 {i}"),
+            "sourceAuthorId": "h1", "text": text, "by": "a1", "at": "2026-12-08T00:00:00Z"})
+    };
+    let mut rows = vec![
+        serde_json::json!({"id": "dh", "kind": "decision", "sourceMessageId": "x", "span": {"start": 0, "end": 3},
+            "text": null, "hidden": true, "by": "a1", "at": "t"}),
+        serde_json::json!({"id": "ds", "kind": "scope", "sourceMessageId": "00000000-0000-0000-0000-000000000099",
+            "span": {"start": 2, "end": 9}, "label": "범위 <b>", "text": "a<b & c\nd", "stepId": "s3",
+            "stale": true, "by": "a1", "at": "t"}),
+    ];
+    let v = serde_json::json!({"decisions": rows.clone(), "omitted": {}});
+    let out = decisions_layer(&v).unwrap().join("\n");
+    assert!(out.starts_with("<thread-decisions>\n"));
+    assert!(out.ends_with("\n</thread-decisions>"));
+    assert!(out.contains("- [범위] 범위 &lt;b> — 근거 원문 구간 2–9자: 「a&lt;b &amp; c d」 · harkroom://message/00000000-0000-0000-0000-000000000099"), "{out}");
+    assert!(out.contains("· 단계 s3"));
+    assert!(out.contains("⚠ 근거 글이 올린 뒤 고쳐짐"));
+    assert!(out.contains("줄 1개는 글자 없이 뺐다"));
+    assert!(!out.contains("dh"));
+    // 넘치면 오래된 줄부터 뺀다 — 줄마다 400자 상한으로 잘린다.
+    for i in 1..=12 {
+        rows.push(row(i, &"다".repeat(600)));
+    }
+    let v = serde_json::json!({"decisions": rows, "omitted": {}});
+    let lines = decisions_layer(&v).unwrap();
+    let body: usize = lines
+        .iter()
+        .filter(|l| l.starts_with("- "))
+        .map(|l| l.encode_utf16().count())
+        .sum();
+    assert!(body <= DECISIONS_MAX_CHARS);
+    let out = lines.join("\n");
+    assert!(out.contains("이름표 12"));
+    assert!(!out.contains("이름표 1 "));
+    assert!(out.contains("…」(잘림)"));
+    assert!(out.contains("오래된 장부 줄"));
+    // 줄이 없으면 층도 없다.
+    assert!(decisions_layer(&serde_json::json!({"decisions": []})).is_none());
+}
+
+/// EC6 × EC3 — 장부 줄의 이름표·원문 구간에 든 비밀 꼴도 가려서 싣는다. 값은 합성이고 실행 때 조각을 잇는다(gitleaks).
+#[test]
+fn ec6_decisions_layer_masks_secret_shapes() {
+    let tok = ["gh", "p_", &"Q".repeat(36)].concat();
+    let key = ["sk", "-ant-", &"R".repeat(30)].concat();
+    let v = serde_json::json!({"decisions": [{
+        "kind": "directive", "label": format!("키 {key}"), "text": format!("이 토큰 써 {tok}"),
+        "span": {"start": 0, "end": 10}, "sourceMessageId": "00000000-0000-4000-8000-000000000001"}]});
+    let out = decisions_layer(&v).unwrap().join("\n");
+    for s in [&tok, &key] {
+        assert!(!out.contains(s.as_str()), "{out}");
+    }
+    assert!(out.contains("[비밀 가림: GitHub 토큰]"), "{out}");
+}

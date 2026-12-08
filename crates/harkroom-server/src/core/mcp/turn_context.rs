@@ -18,7 +18,8 @@
 //! 답 모양: `{doc, layers:[{name, chars}]}` — `chars` 는 UTF-16 길이(프롬프트 예산 단위).
 use crate::auth::Account;
 use crate::core::turn_context_doc::{
-    human_words_lines, parent_plan_layer, thread_note_layer, thread_plan_layer,
+    HumanWordsWindow, decisions_layer, human_words_lines_with, parent_plan_layer,
+    thread_note_layer, thread_plan_layer,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -79,6 +80,41 @@ pub fn compose_with(
     note_stale: Option<&Value>,
     me_id: &str,
 ) -> String {
+    compose_ec6(
+        human,
+        note_result,
+        plan_result,
+        parents,
+        child_root,
+        facts,
+        note_stale,
+        &Ec6::default(),
+        me_id,
+    )
+}
+
+/// EC6 — 결정 장부 층과 원문 창 차례의 재료. 둘 다 보조라 못 읽으면 `None`(장부 층 없음 · 처분 우선 없음).
+#[derive(Debug, Default)]
+pub struct Ec6 {
+    /// `thread.decision` 읽기 답(`{decisions, omitted}`).
+    pub decisions: Option<Value>,
+    /// 처분 안 된 사람 글 id(EC7 셈).
+    pub undisposed: Option<std::collections::HashSet<String>>,
+}
+
+/// [`compose_with`] + EC6 — 사람 말 층은 원문 창(6,000자 · 처분 안 된 말 먼저 · 권한·머지 카드 답 한 줄)으로, 그 앞에 결정 장부 층.
+#[allow(clippy::too_many_arguments)]
+pub fn compose_ec6(
+    human: Result<(Vec<Value>, Vec<Value>), String>,
+    note_result: String,
+    plan_result: String,
+    parents: &[(String, Value)],
+    child_root: &str,
+    facts: Option<&Value>,
+    note_stale: Option<&Value>,
+    ec6: &Ec6,
+    me_id: &str,
+) -> String {
     let (human_rows, card_rows) = match human {
         Ok(v) => v,
         Err(refused) => return refused,
@@ -93,7 +129,11 @@ pub fn compose_with(
     };
     let mut layers = Vec::new();
     let mut blocks = Vec::new();
-    if let Some(l) = human_words_lines(&human_rows, &card_rows) {
+    if let Some(l) = ec6.decisions.as_ref().and_then(decisions_layer) {
+        blocks.push(("thread-decisions", l.join("\n")));
+    }
+    let window = HumanWordsWindow::ec6(ec6.undisposed.as_ref());
+    if let Some(l) = human_words_lines_with(&human_rows, &card_rows, &window) {
         blocks.push(("human-words", l.join("\n")));
     }
     let note_v = note.get("note").filter(|n| n.is_object()).map(|n| {
@@ -181,7 +221,16 @@ pub async fn answer(
         },
         _ => None,
     };
-    Some(compose_with(
+    // EC6 — 장부·처분 셈은 앞 읽기(가시성)가 다 통과했을 때만. 보조 층이라 못 읽으면 빠진다.
+    let ec6 = if human.is_ok() && inner(plan.clone()).is_ok() {
+        Ec6 {
+            decisions: super::thread_decision::read_for(read, &me.id, &root, false).await,
+            undisposed: super::disposal::undisposed_ids(read, &root).await,
+        }
+    } else {
+        Ec6::default()
+    };
+    Some(compose_ec6(
         human,
         note,
         plan,
@@ -189,6 +238,7 @@ pub async fn answer(
         &root,
         facts.as_ref(),
         stale.as_ref(),
+        &ec6,
         &me.id,
     ))
 }

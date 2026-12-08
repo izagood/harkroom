@@ -599,23 +599,34 @@ pub async fn answer(
         Args::Read {
             include_superseded, ..
         } => {
-            let rows = read_rows(read, &root).await.ok()?;
-            let doc = plan_doc(read, &root).await.ok()?;
-            let mut seen: std::collections::HashMap<String, bool> = Default::default();
-            for r in &rows {
-                if !seen.contains_key(&r.source_channel) {
-                    let v = crate::core::msg_read::channel_visible(read, &me.id, &r.source_channel)
-                        .await
-                        .ok()?;
-                    seen.insert(r.source_channel.clone(), v);
-                }
-            }
-            let v = render(&rows, doc.as_ref(), include_superseded, &|c| {
-                seen.get(c).copied().unwrap_or(false)
-            });
+            let v = read_for(read, &me.id, &root, include_superseded).await?;
             Some(text_result(&v.to_string()))
         }
     }
+}
+
+/// 읽기 — `me_id` 가 근거 채널을 볼 때만 글자를 싣는다(`render`). 스레드 가시성 검사는 부르는 쪽 몫이다
+/// (`answer` 는 `plan_write::gate`, EC6 `turn.context` 는 메모·계획판 읽기가 먼저 본다). DB 오류면 `None`.
+pub async fn read_for(
+    read: &PgPool,
+    me_id: &str,
+    root: &str,
+    include_superseded: bool,
+) -> Option<Value> {
+    let rows = read_rows(read, root).await.ok()?;
+    let doc = plan_doc(read, root).await.ok()?;
+    let mut seen: std::collections::HashMap<String, bool> = Default::default();
+    for r in &rows {
+        if !seen.contains_key(&r.source_channel) {
+            let v = crate::core::msg_read::channel_visible(read, me_id, &r.source_channel)
+                .await
+                .ok()?;
+            seen.insert(r.source_channel.clone(), v);
+        }
+    }
+    Some(render(&rows, doc.as_ref(), include_superseded, &|c| {
+        seen.get(c).copied().unwrap_or(false)
+    }))
 }
 
 #[cfg(test)]
