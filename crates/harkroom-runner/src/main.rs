@@ -119,6 +119,18 @@ fn main() {
         );
         return;
     }
+    // s121 P3 — 프롬프트 덤프: 조립만 하고 하네스는 띄우지 않는다. 링크·설정 env 를 읽기 전에 답한다(오프라인).
+    if std::env::args().nth(1).as_deref() == Some("dump-prompt") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        match harkroom_runner::prompt_dump::run_cli(&args) {
+            Ok(line) => println!("{line}"),
+            Err(e) => {
+                ::std::eprintln!("{e}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
     let env = process_env();
     let config = match load_config(&env) {
         Ok(c) => c,

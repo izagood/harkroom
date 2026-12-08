@@ -1065,31 +1065,21 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         };
         let empty: Vec<String> = Vec::new();
         let notice_lines = harness_notice.as_ref().map_or(&empty, |n| &n.lines);
-        let mut head: Vec<String> = memory.turn_lines.clone();
         // 앞머리 차례: 기억 → 사람 말(s31 TC3, 스레드 공통이라 먼저) → 계획판 → 부모 계획(s41 TC11) → 계획 단계 펼치기 → 메모 →
-        // 작업 사실 줄(s23 TC9, 이 턴의 나만 — 가장 자주 바뀐다) → 하네스 메모리 알림.
-        for lines in [
-            &human_lines,
-            &plan_pin.lines,
-            &parent_lines,
-            &plan_refs,
-            &note_pin.lines,
-            &facts_lines,
-            notice_lines,
-        ] {
-            if !lines.is_empty() {
-                head.push(String::new());
-                head.extend(lines.iter().cloned());
-            }
-        }
-        if !head.is_empty() {
-            let head = head.join("\n");
-            prepared.prompt.prompt = format!(
-                "{}\n\n{}",
-                head.trim_start_matches('\n'),
-                prepared.prompt.prompt
-            );
-        }
+        // 작업 사실 줄(s23 TC9, 이 턴의 나만 — 가장 자주 바뀐다) → 하네스 메모리 알림. 덤프(`prompt_dump`)도 같은 함수를 쓴다.
+        prepared.prompt.prompt = crate::prompt_dump::attach_head(
+            &memory.turn_lines,
+            &[
+                &human_lines,
+                &plan_pin.lines,
+                &parent_lines,
+                &plan_refs,
+                &note_pin.lines,
+                &facts_lines,
+                notice_lines,
+            ],
+            &prepared.prompt.prompt,
+        );
         // omp 는 저장소 밖 빈 폴더에서 뜬다(security B4) — 셸이 거기서 시작하므로 작업 폴더를 본문 맨 앞에 알린다(정본 1557~1560).
         if crate::adapter::uses_omp_home(self.harness) {
             let ws = &prepared.session.rec.workspace_dir;

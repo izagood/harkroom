@@ -71,12 +71,12 @@ pub(crate) fn in_thread(m: &Value, channel_id: &str, root: &str) -> bool {
 }
 
 /// TC1 스위치 — `HARKROOM_QUIET_RECENT_WINDOW=1` 이면 최근 창에서 소음 줄을 뺀다(기본 끔 = 예전 그대로).
-fn quiet_recent_window() -> bool {
+pub(crate) fn quiet_recent_window() -> bool {
     std::env::var("HARKROOM_QUIET_RECENT_WINDOW").is_ok_and(|v| v == "1")
 }
 
 /// TC3b 스위치 — `HARKROOM_LANE_RECENT_WINDOW=0` 이 아니면 최근 창을 칸별 자리(사람 칸·내 결말 먼저)로 채운다.
-fn lane_recent_window() -> bool {
+pub(crate) fn lane_recent_window() -> bool {
     std::env::var("HARKROOM_LANE_RECENT_WINDOW").map_or(true, |v| v != "0")
 }
 

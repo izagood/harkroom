@@ -97,6 +97,7 @@ pub mod poll_admit;
 pub mod poll_loop;
 pub mod poll_sched;
 pub mod prompt;
+pub mod prompt_dump;
 pub mod prompt_sections;
 pub mod prompt_system;
 pub mod prompt_turn;
