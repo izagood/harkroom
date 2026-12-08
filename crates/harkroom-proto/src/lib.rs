@@ -366,6 +366,9 @@ pub mod p2 {
             /// 잡기 프레임(`work.claim`·`work.renew`·`work.release`)을 보낼 줄 안다(I2b). 서버는 이 칸으로 무엇도 판정하지 않는다 — 알림일 뿐이다.
             #[serde(default, rename = "workClaim", skip_serializing_if = "Option::is_none")]
             work_claim: Option<bool>,
+            /// `work.nudge` 프레임을 받을 줄 안다(X4b). 싣지 않으면 서버는 그 프레임을 보내지 않는다 — 옛 오퍼레이터는 싣지 않는다.
+            #[serde(default, rename = "workNudge", skip_serializing_if = "Option::is_none")]
+            work_nudge: Option<bool>,
             /// 이 오퍼레이터가 깨움으로 러너를 빌려 띄우는 풀 에이전트들(`runnerPool: true`). 서버는 이 에이전트를 러너가 내려가
             /// 있어도 부를 수 있는 대상으로 본다. 비었으면 싣지 않는다 — 옛 서버는 모르는 칸을 버린다.
             #[serde(
@@ -717,6 +720,11 @@ pub mod p2 {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             error: Option<String>,
         },
+        /// 반납 알림(X4b) — 그 에이전트의 자격 줄 하나가 풀렸다(임대가 끝났다). **에이전트 id 만** 싣는다(자격 이름·줄 id 없음).
+        /// 받은 쪽은 pull 주기를 기다리지 않고 곧 `work.pull` 을 묻는다 — 잡을지는 서버가 그때 다시 판정한다(알림일 뿐이다).
+        /// hello 에 `workNudge: true` 를 실은 오퍼레이터에게만 간다.
+        #[serde(rename = "work.nudge", rename_all = "camelCase")]
+        WorkNudge { agent_id: String },
         /// `work.renew` 의 답(I2b) — 실제로 갱신된 작업 id(빠진 것은 잃은 줄)와 적용된 임대 길이.
         #[serde(rename = "work.renewed", rename_all = "camelCase")]
         WorkRenewed {
@@ -730,7 +738,7 @@ pub mod p2 {
     }
 
     /// 정본의 `SERVER_TYPES`.
-    pub const SERVER_TO_OPERATOR_TYPES: [&str; 18] = [
+    pub const SERVER_TO_OPERATOR_TYPES: [&str; 19] = [
         "assign",
         "unassign",
         "assign.synced",
@@ -749,6 +757,7 @@ pub mod p2 {
         "work.claimed",
         "work.renewed",
         "work.pulled",
+        "work.nudge",
     ];
 }
 

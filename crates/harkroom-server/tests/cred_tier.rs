@@ -394,3 +394,319 @@ async fn key_granted_only_in_another_channel_does_not_become_t_star() {
     let k = line(&rows, &key);
     assert!(k.here && k.anywhere);
 }
+
+/// X4a·security C2 — 「기다림」이면 턴이 시작되지 않는다: 1단계 로그인 줄이 기기 A 에만 있으면 기기 B 는 그 일을 잡지 않고
+/// (작업은 판에 열린 채 남는다) 문지기도 닫힌다. A 는 잡는다.
+#[tokio::test]
+async fn tier_wait_keeps_the_turn_from_starting_on_a_device_without_the_first_tier() {
+    use harkroom_server::core::work_claim;
+    let Some(pool) = connect().await else { return };
+    let fx = fixture(pool, "x4a").await;
+    let p = &fx.pool;
+    let a = operator(p, &fx.owner, "ct-x4a-a").await;
+    let b = operator(p, &fx.owner, "ct-x4a-b").await;
+    let login = login_line(p, &fx.owner, &a, "x4alogin").await;
+    allow(p, &fx.bot, &login, "0", "1", &fx.owner).await;
+    // B 에는 2단계 풀만 — B 가 2단계로 넘겨 돌면 안 된다.
+    let z = pool_line(p, &fx.owner, &b, "x4afb").await;
+    presence(p, &z, &b, "1", "1").await;
+    allow(p, &fx.bot, &z, "1", "2", &fx.owner).await;
+    for op in [&a, &b] {
+        run(
+            p,
+            "insert into agent_operator_allow (agent_id, operator_id) values ($1::uuid, $2::uuid)",
+            &[&fx.bot, op],
+        )
+        .await;
+        run(
+            p,
+            "insert into agent_assignment (agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $1::uuid) \
+             on conflict do nothing",
+            &[&fx.bot, op],
+        )
+        .await;
+    }
+    let work = one(
+        p,
+        "insert into work (id, channel_id, thread_root_id, root_id, assignee_account_id, requester_account_id, state) \
+         select g.id, $1::uuid, $2::uuid, g.id, $3::uuid, $4::uuid, 'open' \
+           from (select gen_random_uuid() as id) g returning id::text",
+        &[&fx.ch, &fx.root, &fx.bot, &fx.owner],
+    )
+    .await;
+
+    // 문지기 — 꺼짐·그림자는 늘 연다(동작 그대로), on 이면 B 는 기다림 · A 는 연다.
+    let mut conn = p.acquire().await.unwrap();
+    for mode in [None, Some(ct::Mode::Shadow)] {
+        let g = ct::gate_with(&mut conn, mode, &fx.bot, &fx.root, &b, &fx.ch)
+            .await
+            .unwrap();
+        assert_eq!(g, ct::Gate::Go, "{mode:?}");
+    }
+    let on = Some(ct::Mode::On);
+    let g = ct::gate_with(&mut conn, on, &fx.bot, &fx.root, &b, &fx.ch)
+        .await
+        .unwrap();
+    assert_eq!(g, ct::Gate::Wait { t_star: 1 });
+    let g = ct::gate_with(&mut conn, on, &fx.bot, &fx.root, &a, &fx.ch)
+        .await
+        .unwrap();
+    assert_eq!(g, ct::Gate::Go);
+    drop(conn);
+
+    // 잡기 — on 에서 B 는 못 잡고 작업은 열린 채(잡은 줄 없음), A 는 잡는다.
+    ct::enable(ct::Mode::On);
+    let got = work_claim::claim_narrowed_with(p, true, &b, 1, None, None, Some(&fx.root))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(got.is_none(), "기다림인 기기는 그 일을 잡지 않는다");
+    let claims = one(
+        p,
+        "select count(*)::text from work_claim where work_id = $1::uuid",
+        &[&work],
+    )
+    .await;
+    assert_eq!(claims, "0", "잡은 줄이 서지 않는다 — 턴이 시작되지 않는다");
+    let got = work_claim::claim_narrowed_with(p, true, &a, 1, None, None, Some(&fx.root))
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("1단계 줄이 있는 기기는 잡는다");
+    assert_eq!(got.work_id, work);
+}
+
+/// X4a-2 — 여러 기기 잡기: 1단계 줄이 기기 A·B 모두에 있으면 배정(A)이 아닌 B 도 잡고, 갱신도 이어진다.
+/// 꺼짐(배정 판)이면 B 는 못 잡고 갱신도 끊긴다. 회수된 기기·주인 다른 기기(개인 자격증명)는 여러 기기 판에서도 후보가 아니다.
+#[tokio::test]
+async fn multi_device_claim_opens_only_to_entitled_devices_in_the_first_tier() {
+    use harkroom_server::core::work_claim;
+    let Some(pool) = connect().await else { return };
+    let fx = fixture(pool, "x4a2").await;
+    let p = &fx.pool;
+    run(
+        p,
+        "update agent_config set credential_scope = 'personal' where account_id = $1::uuid",
+        &[&fx.bot],
+    )
+    .await;
+    let stranger = account(p, "ct-x4a2-stranger", "human").await;
+    let a = operator(p, &fx.owner, "ct-x4a2-a").await;
+    let b = operator(p, &fx.owner, "ct-x4a2-b").await;
+    let c = operator(p, &stranger, "ct-x4a2-c").await;
+    let d = operator(p, &fx.owner, "ct-x4a2-d").await;
+    run(
+        p,
+        "update operator set revoked_at = now() where id = $1::uuid",
+        &[&d],
+    )
+    .await;
+    for (i, op) in [&a, &b].into_iter().enumerate() {
+        let l = login_line(p, &fx.owner, op, &format!("x4a2login{i}")).await;
+        allow(p, &fx.bot, &l, &i.to_string(), "1", &fx.owner).await;
+    }
+    for op in [&a, &b, &c, &d] {
+        run(
+            p,
+            "insert into agent_operator_allow (agent_id, operator_id) values ($1::uuid, $2::uuid)",
+            &[&fx.bot, op],
+        )
+        .await;
+    }
+    // 배정은 A 하나(에이전트마다 한 줄).
+    run(
+        p,
+        "insert into agent_assignment (agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $1::uuid)",
+        &[&fx.bot, &a],
+    )
+    .await;
+    let work = one(
+        p,
+        "insert into work (id, channel_id, thread_root_id, root_id, assignee_account_id, requester_account_id, state) \
+         select g.id, $1::uuid, $2::uuid, g.id, $3::uuid, $4::uuid, 'open' \
+           from (select gen_random_uuid() as id) g returning id::text",
+        &[&fx.ch, &fx.root, &fx.bot, &fx.owner],
+    )
+    .await;
+
+    // 후보 문장 — 단계 문지기 앞에서 자격만 본다.
+    let cand = |sql: &'static str, op: String| {
+        let p = p.clone();
+        let root = fx.root.clone();
+        async move {
+            sqlx::query_as::<_, (String, String)>(sql)
+                .bind(op)
+                .bind(None::<Vec<String>>)
+                .bind(None::<&str>)
+                .bind(root)
+                .fetch_optional(&p)
+                .await
+                .unwrap()
+                .map(|r| r.0)
+        }
+    };
+    let multi = work_claim::multi_sql(work_claim::CANDIDATE_SQL);
+    assert_eq!(
+        cand(work_claim::CANDIDATE_SQL, a.clone()).await.as_deref(),
+        Some(work.as_str())
+    );
+    assert!(
+        cand(work_claim::CANDIDATE_SQL, b.clone()).await.is_none(),
+        "배정 판: B 는 후보 아님"
+    );
+    assert_eq!(
+        cand(multi, b.clone()).await.as_deref(),
+        Some(work.as_str()),
+        "여러 기기 판: B 도 후보"
+    );
+    assert!(
+        cand(multi, c.clone()).await.is_none(),
+        "개인 자격증명 — 주인 다른 기기는 후보 아님"
+    );
+    assert!(
+        cand(multi, d.clone()).await.is_none(),
+        "회수된 기기는 후보 아님"
+    );
+
+    // 잡기 — 단계 on. 배정 판이면 B 는 못 잡고, 여러 기기 판이면 잡는다(1단계 로그인 줄이 B 에도 있다).
+    ct::enable(ct::Mode::On);
+    let got = work_claim::claim_narrowed_multi(p, false, &b, 1, None, None, Some(&fx.root))
+        .await
+        .unwrap();
+    assert!(got.is_none(), "꺼짐: 배정 아닌 기기는 잡지 않는다");
+    let got = work_claim::claim_narrowed_multi(p, true, &b, 1, None, None, Some(&fx.root))
+        .await
+        .unwrap()
+        .expect("여러 기기 판: 1단계 줄이 있는 B 가 잡는다");
+    assert_eq!(got.work_id, work);
+    let held = [work_claim::Held {
+        work_id: work.clone(),
+        attempts: got.attempts,
+    }];
+
+    // 갱신 — 잡을 때와 같은 판이어야 이어진다.
+    let r = work_claim::renew_multi(p, true, false, &b, None, &held)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(r.is_empty(), "배정 판 갱신은 B 의 줄을 잇지 못한다");
+    let r = work_claim::renew_multi(p, true, true, &b, None, &held)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(r, vec![work.clone()], "여러 기기 판 갱신은 잇는다");
+
+    // 이미 B 가 쥐고 있으니 A 는 같은 일을 잡지 못한다(한 일 한 줄).
+    let got = work_claim::claim_narrowed_multi(p, true, &a, 1, None, None, Some(&fx.root))
+        .await
+        .unwrap();
+    assert!(got.is_none(), "살아 있는 줄이 있으면 다른 기기는 못 잡는다");
+}
+
+/// X4b — 반납 알림 받을 기기: 끝난 임대의 풀 줄을 **가진**(있음, 주인 같음, 쓸 수 있음) 살아 있는 기기 가운데 그 에이전트를
+/// 잡을 **자격이 있는** 기기만. 배정 판이면 배정 기기만, 여러 기기 판이면 허용된 다른 기기도. 알림을 안 밝힌 기기·주인 다른 기기·
+/// 계정 0 기기·회수된 기기·끝나지 않은 임대·열린 작업 없음은 알리지 않는다.
+#[tokio::test]
+async fn release_nudge_goes_to_holders_that_may_claim_the_agent() {
+    use harkroom_server::core::release_nudge;
+    let Some(pool) = connect().await else { return };
+    let fx = fixture(pool, "x4b").await;
+    let p = &fx.pool;
+    let stranger = account(p, "ct-x4b-stranger", "human").await;
+    let a = operator(p, &fx.owner, "ct-x4b-a").await;
+    let b = operator(p, &fx.owner, "ct-x4b-b").await;
+    let c = operator(p, &stranger, "ct-x4b-c").await;
+    let d = operator(p, &fx.owner, "ct-x4b-d").await;
+    let e = operator(p, &fx.owner, "ct-x4b-e").await;
+    let n = operator(p, &fx.owner, "ct-x4b-n").await;
+    run(
+        p,
+        "update operator set revoked_at = now() where id = $1::uuid",
+        &[&e],
+    )
+    .await;
+    let line = pool_line(p, &fx.owner, &a, "x4bpool").await;
+    allow(p, &fx.bot, &line, "0", "1", &fx.owner).await;
+    for (op, usable) in [(&a, "1"), (&b, "1"), (&c, "1"), (&d, "0"), (&e, "1")] {
+        presence(p, &line, op, usable, "1").await;
+    }
+    for op in [&a, &b, &c, &d, &e, &n] {
+        run(
+            p,
+            "insert into agent_operator_allow (agent_id, operator_id) values ($1::uuid, $2::uuid)",
+            &[&fx.bot, op],
+        )
+        .await;
+    }
+    run(
+        p,
+        "insert into agent_assignment (agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $1::uuid)",
+        &[&fx.bot, &a],
+    )
+    .await;
+    let lease = one(
+        p,
+        "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, expires_at, credential_id) \
+         values (encode(sha256(convert_to('ct-x4b', 'UTF8')), 'hex'), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $3::uuid, now() + interval '5 minutes', $5::uuid) \
+         returning id::text",
+        &[&fx.bot, &a, &fx.root, &fx.ch, &line],
+    )
+    .await;
+    let all: Vec<String> = [&a, &b, &c, &d, &e, &n]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let ops = |v: Vec<(String, String)>| {
+        let mut o: Vec<String> = v
+            .into_iter()
+            .inspect(|(_, ag)| assert_eq!(ag, &fx.bot, "알림은 그 에이전트 id 뿐"))
+            .map(|(op, _)| op)
+            .collect();
+        o.sort();
+        o
+    };
+
+    // 끝나지 않은 임대 — 아무 기기에도.
+    let got = release_nudge::targets(p, &lease, &all, true).await.unwrap();
+    assert!(got.is_empty(), "살아 있는 임대는 반납이 아니다");
+    run(
+        p,
+        "update secret_turn_lease set ended_at = now() where id = $1::uuid",
+        &[&lease],
+    )
+    .await;
+    // 열린 작업이 없으면 알리지 않는다.
+    let got = release_nudge::targets(p, &lease, &all, true).await.unwrap();
+    assert!(got.is_empty(), "잡을 일이 없으면 알리지 않는다");
+    run(
+        p,
+        "insert into work (id, channel_id, thread_root_id, root_id, assignee_account_id, requester_account_id, state) \
+         select g.id, $1::uuid, $2::uuid, g.id, $3::uuid, $4::uuid, 'open' from (select gen_random_uuid() as id) g",
+        &[&fx.ch, &fx.root, &fx.bot, &fx.owner],
+    )
+    .await;
+
+    // 배정 판 — 배정 기기 A 만.
+    let got = ops(release_nudge::targets(p, &lease, &all, false)
+        .await
+        .unwrap());
+    assert_eq!(got, vec![a.clone()]);
+    // 여러 기기 판 — 있음·주인 같음·계정 있음·안 회수인 A·B. C(주인 다름)·D(계정 0)·E(회수)·N(있음 없음)은 아니다.
+    let got = ops(release_nudge::targets(p, &lease, &all, true).await.unwrap());
+    let mut want = vec![a.clone(), b.clone()];
+    want.sort();
+    assert_eq!(got, want);
+    // 알림을 받겠다고 밝힌(붙어 있는) 기기 안에서만.
+    let got = ops(
+        release_nudge::targets(p, &lease, std::slice::from_ref(&b), true)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(got, vec![b.clone()]);
+    assert!(
+        release_nudge::targets(p, &lease, &[], true)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

@@ -127,6 +127,9 @@ fn not_found() -> Response {
     json_err(StatusCode::NOT_FOUND, "not_found", "no such live lease")
 }
 
+/// 단계 기다림의 오류 코드 — 러너 `rest.rs` 가 같은 글자로 읽는다.
+pub const TIER_WAIT_CODE: &str = "credential_tier_wait";
+
 /// `POST /agent/turn-leases`.
 pub async fn issue(
     State(st): State<Arc<LeaseState>>,
@@ -190,6 +193,12 @@ pub async fn issue(
                 "this mention has already had a lease; a lease is issued once per mention",
             )
         }
+        // X4a·security C2 — 단계 기다림: 임대 없음 → 러너는 턴을 시작하지 않고 미뤘다 다시 묻는다(`lease_used` 와 같은 미룸).
+        Issue::TierWait { t_star } => json_err(
+            StatusCode::CONFLICT,
+            TIER_WAIT_CODE,
+            &format!("credential tier {t_star} is busy on this device; the turn waits"),
+        ),
         Issue::NotInvoked => json_err(
             StatusCode::FORBIDDEN,
             "not_invoked",
@@ -317,6 +326,8 @@ pub async fn end(
         Ok(true) => {
             // 턴 끝 판정(그림자) — 요청 밖에서 기록만 한다. 응답은 그대로다.
             super::turn_end_judge::turn_ended(&id, &agent_id);
+            // X4b — 풀린 자격 줄을 가진 기기에 반납 알림(단계 `on` 일 때만, 요청 밖).
+            super::release_nudge::lease_ended(&id);
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(false) => not_found(),

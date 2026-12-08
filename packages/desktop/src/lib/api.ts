@@ -418,7 +418,7 @@ export class ApiClient {
    */
   messages(
     channelId: string,
-    opts?: { since?: number; before?: number; around?: number; limit?: number; thread?: string; feed?: boolean },
+    opts?: { since?: number; before?: number; around?: number; limit?: number; thread?: string; feed?: boolean; lane?: 'human' | 'work' },
   ): Promise<{ messages: MessageRow[]; hasMore: boolean }> {
     const q = new URLSearchParams();
     if (opts?.since !== undefined) q.set('since', String(opts.since));
@@ -427,6 +427,8 @@ export class ApiClient {
     if (opts?.around !== undefined) q.set('around', String(opts.around));
     if (opts?.limit !== undefined) q.set('limit', String(opts.limit));
     if (opts?.thread) q.set('thread', opts.thread);
+    // CL-9 N4 — 스레드 두 피드(채팅 `human` · 작업 로그 `work`). 스레드와만 쓴다(서버가 거절한다).
+    if (opts?.lane && opts.thread) q.set('lane', opts.lane);
     const qs = q.size ? `?${q.toString()}` : '';
     return this.req('GET', `/channels/${channelId}/messages${qs}`);
   }
