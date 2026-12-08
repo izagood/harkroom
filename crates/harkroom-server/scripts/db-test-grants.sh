@@ -277,6 +277,7 @@ TESTS=(
   thread_status
   thread_plan
   thread_decision_db
+  thread_results_db
   disposal_db
   db_retry
   deny_accounts

@@ -1451,6 +1451,26 @@ async fn main() {
             }
         }
     };
+    // s127 C — 스레드 결과 읽기(`GET /channels/{id}/threads/{rootId}/results`). 읽기 풀만 쓴다.
+    // 잠금: 읽기 역할에 그 표들의 SELECT 가 다 있을 때만.
+    let thread_results_read = {
+        use harkroom_server::core::thread_results_read as tr;
+        match write::missing_in(&state.pool, tr::THREAD_RESULTS_READ_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => true,
+            Ok(m) => {
+                eprintln!("front: thread results read core off — missing privileges {m:?}");
+                refuse_missing_grants(&m);
+                false
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: thread results read core off — privilege check failed ({})",
+                    e.as_database_error().map_or("io", |_| "db")
+                );
+                false
+            }
+        }
+    };
     // S5.4 CF1 — 채널 파일 목록(`GET /channels/{id}/files`). 잠금: 읽기 역할 SELECT.
     let channel_files_on = {
         use harkroom_server::core::channel_files as cf;
@@ -4372,6 +4392,16 @@ async fn main() {
             core_routes.router = core_routes.router.merge(cf.router);
             core_routes.http.extend(cf.http);
             core_routes.sockets.extend(cf.sockets);
+        }
+        if thread_results_read {
+            let tr = harkroom_server::core::thread_results_read::routes(
+                state.pool.clone(),
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(tr.router);
+            core_routes.http.extend(tr.http);
+            core_routes.sockets.extend(tr.sockets);
         }
         if thread_models_read {
             let tm = harkroom_server::core::thread_models_read::routes(
