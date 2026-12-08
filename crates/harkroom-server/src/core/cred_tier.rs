@@ -5,9 +5,13 @@
 //!   스레드·에이전트로 견준다). 답은 그대로다.
 //! - `on`: 임대 발급 tx 에서 이 고르기로 답한다([`super::cred_failover::pick_for_lease`]).
 //!
-//! 규칙([`pick`], 순수):
-//! 1. 사람(`human`)·에이전트(`agent`)가 고른 스레드 자격이면 단계를 보지 않는다 — `None` 을 돌려 지금 고르기(고정 줄)로 답한다.
-//!    첫 턴이 저절로 적은 `turn` 고정은 따르지 않는다(D3).
+//! 규칙([`pick_with`] → [`pick`], 순수):
+//! 0. P2(s47) — 사람(`human`)·에이전트(`agent`)가 고른 스레드 자격은 **자격 선호**다([`prefer`]). 그 줄이 이 기기에서
+//!    **지금** 쓸 수 있고 바쁘지 않으면 단계와 상관없이 그 줄(D4). 못 쓰거나 바쁘면 기다리지 않고 아래 단계 규칙으로 고르고,
+//!    빗나간 까닭을 돌려준다(D5) — 부르는 쪽이 스레드에 ↪ 줄을 남긴다([`super::cred_route`]). 1단계 밖 자격을 고르는 것은
+//!    에이전트 주인만이다(X3b). 후보는 **허용 목록 안의 줄뿐**이다. 첫 턴이 저절로 적은 `turn` 고정은 선호가 아니다(D3).
+//! 1. 스레드 모델의 하네스는 **하네스 선호**다 — 누가 모델을 고르든 적히므로 단계를 건너뛰지 못한다(소유자 결정 a).
+//!    아래 3 의 `T*` 를 그대로 두고 4 에서 그 하네스 줄을 먼저 본다([`pick_in`]). `T*` 에 없거나 못 쓰면 버린다.
 //! 2. 줄마다 「어디서든 쓸 수 있음」(`anywhere`)·「이 기기에서 쓸 수 있음」(`here`)을 본다. 쓸 수 있음 = 판정(`judge`) 통과
 //!    (허용·하네스·풀 이름·키 주소) ∧ 한도 표지 없음 ∧ 로그인 살아 있음(있음 줄 `usable` ≠ 0) ∧ 기기 살아 있음.
 //! 3. `T*` = 「어디서든 쓸 수 있는」 줄이 있는 가장 앞 단계. 없으면 [`Tier::Exhausted`] — 지금 고르기로 돌아가 한도 대기 길이 받는다.
@@ -28,7 +32,7 @@
 //!   살아 있음 ∧ 기기 주인 = 자격 주인. 있음 줄은 **없어도 된다** — 줄 자체가 그 기기의 로그인이라 있음 줄이 겹치는 정보이고,
 //!   238 뒤에 만든 로그인 줄에는 있음 줄이 서지 않는다(`PRESENCE_UPSERT_SQL` 은 풀만). 있음 줄이 있으면 `usable` 만 따른다.
 use super::agent_exec_credential::{Chosen, Row, Source, judge};
-use super::cred_failover::{Limit, Over, pin_follows_list};
+use super::cred_failover::{Limit, Over};
 
 /// 스위치 환경 변수.
 pub const SWITCH_ENV: &str = "HARKROOM_CRED_TIER";
@@ -92,6 +96,8 @@ pub const HARNESS_PICK_PRIVILEGES: &[(&str, &str)] = &[
     ("agent_operator_allow", "SELECT"),
     ("agent_config.credential_scope", "SELECT"),
     ("agent_config.owner_account_id", "SELECT"),
+    // P2(s47) — 스레드 모델의 하네스를 선호로 읽는다(하네스 집합 판에서만 읽는다 — 다른 판은 글자로도 안 읽는다).
+    ("thread_agent_model", "SELECT"),
 ];
 
 static HARNESS_PICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -204,6 +210,18 @@ pub fn score(r: &TierRow) -> f64 {
 
 /// 단계 고르기(순수). `rows` 는 목록 순서(단계, 자리)다.
 pub fn pick(rows: &[TierRow], operator_id: &str, lease_channel: Option<&str>) -> Tier {
+    pick_in(rows, operator_id, lease_channel, None).0
+}
+
+/// 단계 고르기 + `T*` 안의 하네스 선호(순수, P2 security ①). `T*` 는 하네스 선호와 **무관하게** 단계 규칙으로 정하고,
+/// 그 단계 안에서만 그 하네스 줄을 먼저 본다 — 모델 고르기(누구나 적힌다)로 단계 넘김 조건(X3b)을 돌아갈 수 없다.
+/// 둘째 값은 하네스 선호를 봤을 때만 `Some`: 그 하네스 줄로 골랐으면 `Ok`, 못 골랐으면 까닭.
+pub fn pick_in(
+    rows: &[TierRow],
+    operator_id: &str,
+    lease_channel: Option<&str>,
+    harness: Option<&str>,
+) -> (Tier, Option<Result<(), Miss>>) {
     // `T*` 는 기기와 무관하게 정한다(security B1) — 이 기기 판정(`fit`)은 아래 고르기 반복에만 쓴다.
     let Some(t_star) = rows
         .iter()
@@ -211,24 +229,50 @@ pub fn pick(rows: &[TierRow], operator_id: &str, lease_channel: Option<&str>) ->
         .map(|r| r.tier)
         .min()
     else {
-        return Tier::Exhausted;
+        return (Tier::Exhausted, harness.map(|_| Err(Miss::NoHarness)));
     };
     let fit: Vec<Option<Chosen>> = rows
         .iter()
         .map(|r| fits(r, operator_id, lease_channel))
         .collect();
     let mut best: Option<(usize, f64)> = None;
+    let mut best_h: Option<(usize, f64)> = None;
+    let (mut h_seen, mut h_limited, mut h_busy) = (false, false, false);
     for (i, r) in rows.iter().enumerate() {
-        if r.tier != t_star || fit[i].is_none() || !r.here || r.limited_here.is_some() || busy(r) {
+        if r.tier != t_star {
+            continue;
+        }
+        // 그 하네스를 받는(판정을 어디서든 지나는) 줄만 「그 하네스 줄」로 센다.
+        let want = harness.is_some_and(|h| r.row.harness == h)
+            && fits_anywhere(r, operator_id, lease_channel).is_some();
+        h_seen |= want;
+        if want && r.limited_here.is_some() {
+            h_limited = true;
+        }
+        if fit[i].is_none() || !r.here || r.limited_here.is_some() {
+            continue;
+        }
+        if busy(r) {
+            h_busy |= want;
             continue;
         }
         let s = score(r);
         if best.is_none_or(|(_, b)| s > b) {
             best = Some((i, s));
         }
+        if want && best_h.is_none_or(|(_, b)| s > b) {
+            best_h = Some((i, s));
+        }
     }
-    let Some((index, _)) = best else {
-        return Tier::Wait { t_star };
+    let h_out = harness.map(|_| match best_h {
+        Some(_) => Ok(()),
+        None if !h_seen => Err(Miss::NoHarness),
+        None if h_limited => Err(Miss::Limited),
+        None if h_busy => Err(Miss::Busy),
+        None => Err(Miss::NotHere),
+    });
+    let Some((index, _)) = best_h.or(best) else {
+        return (Tier::Wait { t_star }, h_out);
     };
     let chosen = fit[index].clone().expect("fit checked");
     let first_tier = rows.iter().map(|r| r.tier).min().unwrap_or(t_star);
@@ -242,13 +286,16 @@ pub fn pick(rows: &[TierRow], operator_id: &str, lease_channel: Option<&str>) ->
             })
         })
         .flatten();
-    Tier::Use {
-        index,
-        chosen,
-        harness: rows[index].row.harness.clone(),
-        t_star,
-        over,
-    }
+    (
+        Tier::Use {
+            index,
+            chosen,
+            harness: rows[index].row.harness.clone(),
+            t_star,
+            over,
+        },
+        h_out,
+    )
 }
 
 /// 그림자·판정 한 줄(순수). 줄 id·단계·까닭뿐이다.
@@ -422,7 +469,7 @@ pub const TIER_SQL_MULTI: &str = concat!(
     tier_body!()
 );
 
-/// 재료를 읽는다. 사람·에이전트가 고른 스레드 자격이 있거나 목록이 비면 `None`(지금 고르기로 답한다).
+/// 재료를 읽는다. 목록이 비면 `None`(지금 고르기로 답한다). P2 부터 사람·에이전트 고정도 `None` 이 아니다 — 선호로 읽는다.
 pub async fn load(
     conn: &mut sqlx::PgConnection,
     agent_id: &str,
@@ -490,10 +537,8 @@ pub async fn load_with_devices(
     let Some(first) = rows.first() else {
         return Ok(None);
     };
-    let pin_kind: Option<String> = first.try_get("pin_kind")?;
-    if !pin_follows_list(pin_kind.as_deref()) {
-        return Ok(None);
-    }
+    // P2(s47) — 사람·에이전트 고정도 단계 고르기로 온다(선호는 [`load_pref`]·[`pick_with`] 가 ⓪ 로 본다).
+    let _ = first;
     let mut out = Vec::with_capacity(rows.len());
     for r in &rows {
         let limited: Option<String> = r.try_get("limited")?;
@@ -575,7 +620,8 @@ pub async fn gate_with(
     else {
         return Ok(Gate::Go);
     };
-    let tier = pick(&rows, operator_id, Some(channel_id));
+    let pref = load_pref_or_none(conn, agent_id, thread_root_id, multi).await?;
+    let (tier, _) = pick_with(&rows, &pref, operator_id, Some(channel_id));
     Ok(gate_of(mode, Some(&tier)))
 }
 
@@ -593,7 +639,17 @@ pub fn writes_turn_pin() -> bool {
 ///   나가지 않고(C2) 다음 폴의 기동 답이 다시 고른다 — 여기서는 「풀리면 쓸 줄」의 모드만 알려 준다. 없으면 `None`.
 /// - [`Tier::Exhausted`] → `None`(부르는 쪽이 지금 고르기로 간다 — 임대 발급도 같은 길이다).
 pub fn guide(rows: &[TierRow], operator_id: &str, lease_channel: Option<&str>) -> Option<Chosen> {
-    match pick(rows, operator_id, lease_channel) {
+    guide_with(rows, &Pref::default(), operator_id, lease_channel)
+}
+
+/// [`guide`] — P2: 선호 ⓪ 를 먼저 본다(임대 발급과 같은 [`pick_with`]).
+pub fn guide_with(
+    rows: &[TierRow],
+    pref: &Pref,
+    operator_id: &str,
+    lease_channel: Option<&str>,
+) -> Option<Chosen> {
+    match pick_with(rows, pref, operator_id, lease_channel).0 {
         Tier::Use { chosen, .. } => Some(chosen),
         Tier::Exhausted => None,
         Tier::Wait { t_star } => {
@@ -619,7 +675,7 @@ pub fn guide(rows: &[TierRow], operator_id: &str, lease_channel: Option<&str>) -
 pub const ROOT_CHANNEL_SQL: &str =
     "select channel_id::text from message where id = $1::uuid and deleted_at is null";
 
-/// P1(s45) — 기동 답의 단계 고르기. 스위치가 `on` 이 아니거나, 스레드가 없거나, 사람·에이전트 고정·빈 목록이거나, 어느
+/// P1(s45) — 기동 답의 단계 고르기(P2: 선호 ⓪ 포함). 스위치가 `on` 이 아니거나, 스레드가 없거나, 빈 목록이거나, 어느
 /// 단계도 못 쓰면 `None` — 부르는 쪽이 지금 고르기(사람 고정 줄·한도 대기 길)로 간다. 읽기만 한다(고정을 적지 않는다).
 pub async fn startup_pick(
     pool: &sqlx::PgPool,
@@ -642,7 +698,224 @@ pub async fn startup_pick(
     let Some(rows) = load_with(&mut c, agent_id, root, operator_id, &channel, multi).await? else {
         return Ok(None);
     };
-    Ok(guide(&rows, operator_id, Some(&channel)))
+    let pref = load_pref_or_none(&mut c, agent_id, root, multi).await?;
+    Ok(guide_with(&rows, &pref, operator_id, Some(&channel)))
+}
+
+// ---------------------------------------------------------------------------------------------
+// P2(s47) — 스레드 고정 → 선호(D4·D5). harkroom://message/5deacf38-54d7-4ddb-895a-779f3e3dd5ad
+// ---------------------------------------------------------------------------------------------
+
+/// 스레드 선호 — 사람·에이전트가 고른 자격 줄과 스레드 모델의 하네스. 둘 다 없으면 선호 없음.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pref {
+    pub credential_id: Option<String>,
+    pub harness: Option<String>,
+}
+
+impl Pref {
+    pub fn is_empty(&self) -> bool {
+        self.credential_id.is_none() && self.harness.is_none()
+    }
+}
+
+/// 선호가 빗나간 까닭.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Miss {
+    /// 선호한 자격 줄이 허용 목록에 없다(지워짐·빠짐).
+    NotListed,
+    /// 선호한 하네스가 에이전트의 하네스 집합에 없거나, 그 자격 줄과 맞지 않는다.
+    NoHarness,
+    /// 한도 표지(사용 한도·키 상한·로그인 끊김)가 살아 있다.
+    Limited,
+    /// 이 기기에서 못 쓴다(기기에 하네스 없음·다른 기기의 줄·비밀 부여 없음·로그인 없음).
+    NotHere,
+    /// 쓸 수 있지만 바쁘다(D5 — 기다리지 않는다).
+    Busy,
+}
+
+impl Miss {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Miss::NotListed => "not_listed",
+            Miss::NoHarness => "no_harness",
+            Miss::Limited => "limited",
+            Miss::NotHere => "not_here",
+            Miss::Busy => "busy",
+        }
+    }
+}
+
+/// 선호를 본 결과.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrefOut {
+    /// 선호가 없다 — 단계 규칙 그대로.
+    Unset,
+    /// 선호한 줄로 돈다.
+    Hit,
+    /// 선호를 못 써서 단계 규칙으로 골랐다.
+    Miss(Miss),
+}
+
+/// 선호 ⓪(순수) — 선호에 맞는 줄 중 이 기기에서 지금 쓸 수 있고 바쁘지 않은 줄의 점수 1등. 없으면 까닭.
+pub fn prefer(
+    rows: &[TierRow],
+    pref: &Pref,
+    operator_id: &str,
+    lease_channel: Option<&str>,
+) -> Result<usize, Miss> {
+    let cred_ok = |r: &TierRow| {
+        pref.credential_id
+            .as_deref()
+            .is_none_or(|id| r.row.id.as_deref() == Some(id))
+    };
+    let harness_ok = |r: &TierRow| pref.harness.as_deref().is_none_or(|h| r.row.harness == h);
+    let cands: Vec<usize> = (0..rows.len())
+        .filter(|&i| cred_ok(&rows[i]) && harness_ok(&rows[i]))
+        .collect();
+    if cands.is_empty() {
+        return Err(
+            if pref.credential_id.is_some() && !rows.iter().any(cred_ok) {
+                Miss::NotListed
+            } else {
+                Miss::NoHarness
+            },
+        );
+    }
+    let mut best: Option<(usize, f64)> = None;
+    let (mut limited, mut busy_seen) = (false, false);
+    for &i in &cands {
+        let r = &rows[i];
+        if fits(r, operator_id, lease_channel).is_none() || !r.here {
+            continue;
+        }
+        if r.limited_here.is_some() {
+            limited = true;
+            continue;
+        }
+        if busy(r) {
+            busy_seen = true;
+            continue;
+        }
+        let s = score(r);
+        if best.is_none_or(|(_, b)| s > b) {
+            best = Some((i, s));
+        }
+    }
+    if let Some((i, _)) = best {
+        return Ok(i);
+    }
+    // 한도 표지는 「이 기기에서 쓸 수 있음」 판정 전에도 보인다 — 키·기기 없는 로컬의 한도는 `here` 와 무관하다.
+    if limited || cands.iter().any(|&i| rows[i].limited_here.is_some()) {
+        return Err(Miss::Limited);
+    }
+    Err(if busy_seen { Miss::Busy } else { Miss::NotHere })
+}
+
+/// 선호 ⓪ → 단계 규칙(순수). 임대 발급·문지기·기동 답이 모두 이것을 쓴다(고르는 함수 하나, P1).
+///
+/// 단계를 건너뛰는 선호는 **자격 선호뿐**이다(소유자 결정 a) — 1단계 밖 자격을 스레드에 고르는 것은 에이전트 주인만
+/// 할 수 있다(X3b `thread_credential`). 하네스 선호(스레드 모델의 하네스)는 채널 멤버·다른 에이전트가 모델을 고르기만 해도
+/// 적히므로 단계 규칙이 고른 `T*` 안에서만 본다([`pick_in`]) — 그 단계에 그 하네스 줄이 없으면 버리고 `T*` 안에서 고른다.
+pub fn pick_with(
+    rows: &[TierRow],
+    pref: &Pref,
+    operator_id: &str,
+    lease_channel: Option<&str>,
+) -> (Tier, PrefOut) {
+    let harness = pref.harness.as_deref();
+    if pref.credential_id.is_some() {
+        return match prefer(rows, pref, operator_id, lease_channel) {
+            Ok(index) => {
+                let chosen =
+                    fits(&rows[index], operator_id, lease_channel).expect("prefer checked fit");
+                (
+                    Tier::Use {
+                        index,
+                        chosen,
+                        harness: rows[index].row.harness.clone(),
+                        t_star: rows[index].tier,
+                        // 선호로 고른 줄은 넘김이 아니다 — 단계 넘어감 줄을 달지 않는다.
+                        over: None,
+                    },
+                    PrefOut::Hit,
+                )
+            }
+            Err(m) => (
+                pick_in(rows, operator_id, lease_channel, harness).0,
+                PrefOut::Miss(m),
+            ),
+        };
+    }
+    let (tier, h) = pick_in(rows, operator_id, lease_channel, harness);
+    let out = match h {
+        None => PrefOut::Unset,
+        Some(Ok(())) => PrefOut::Hit,
+        Some(Err(m)) => PrefOut::Miss(m),
+    };
+    (tier, out)
+}
+
+/// 선호를 읽는다. `turn` 고정은 선호가 아니다(D3). 하네스 선호는 하네스 집합 판(`multi`)에서만 본다 — 첫 하네스 하나로
+/// 고르는 판에서는 고를 하네스가 하나뿐이라 선호가 고르기를 바꾸지 못한다. 그 판이 아니면 `thread_agent_model` 을
+/// 글자로도 읽지 않는다(그 권한은 하네스 집합 판에만 있다).
+pub const PREF_SQL: &str = "select p.credential_id::text from thread_agent_credential p \
+     where p.agent_id = $1::uuid and p.thread_root_id = $2::uuid and p.set_by_kind in ('human', 'agent')";
+
+pub const PREF_HARNESS_SQL: &str = "select m.harness from thread_agent_model m \
+     where m.agent_id = $1::uuid and m.thread_root_id = $2::uuid";
+
+pub async fn load_pref(
+    conn: &mut sqlx::PgConnection,
+    agent_id: &str,
+    thread_root_id: &str,
+    multi: bool,
+) -> sqlx::Result<Pref> {
+    let credential_id: Option<String> = sqlx::query_scalar(PREF_SQL)
+        .bind(agent_id)
+        .bind(thread_root_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let harness: Option<String> = if multi {
+        sqlx::query_scalar(PREF_HARNESS_SQL)
+            .bind(agent_id)
+            .bind(thread_root_id)
+            .fetch_optional(&mut *conn)
+            .await?
+            .flatten()
+    } else {
+        None
+    };
+    Ok(Pref {
+        credential_id,
+        harness,
+    })
+}
+
+/// [`load_pref`] 를 안쪽 저장점에서 읽는다 — 읽기가 실패해도 바깥 tx(임대 발급)를 깨뜨리지 않고 선호 없음으로 간다.
+/// 임대 발급·문지기·기동 답이 모두 이것을 써서, 읽기 실패 때도 셋이 같은 답(선호 없음)을 낸다.
+pub async fn load_pref_or_none(
+    conn: &mut sqlx::PgConnection,
+    agent_id: &str,
+    thread_root_id: &str,
+    multi: bool,
+) -> sqlx::Result<Pref> {
+    use sqlx::Connection as _;
+    let mut sp = conn.begin().await?;
+    match load_pref(&mut sp, agent_id, thread_root_id, multi).await {
+        Ok(p) => {
+            sp.commit().await?;
+            Ok(p)
+        }
+        Err(e) => {
+            sp.rollback().await?;
+            eprintln!(
+                "front: credential preference read failed ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            );
+            Ok(Pref::default())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -712,6 +985,175 @@ mod tests {
             Tier::Use { chosen, .. } => chosen.id().map(str::to_owned),
             _ => None,
         }
+    }
+
+    fn pref(id: Option<&str>, h: Option<&str>) -> Pref {
+        Pref {
+            credential_id: id.map(Into::into),
+            harness: h.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn preference_wins_over_tier_when_usable_now() {
+        let rows = vec![row("p", "pool", 1), row("l", "local", 2)];
+        let (t, out) = pick_with(&rows, &pref(Some("l"), None), OP, None);
+        assert_eq!(
+            (picked(&t).as_deref(), out),
+            (Some("l"), PrefOut::Hit),
+            "D4"
+        );
+        match t {
+            Tier::Use { over, t_star, .. } => {
+                assert_eq!((over, t_star), (None, 2), "선호는 넘김이 아니다")
+            }
+            _ => unreachable!(),
+        }
+        let (t, out) = pick_with(&rows, &Pref::default(), OP, None);
+        assert_eq!((picked(&t).as_deref(), out), (Some("p"), PrefOut::Unset));
+    }
+
+    #[test]
+    fn preference_miss_falls_back_to_tier_rule_with_reason() {
+        let mut rows = vec![row("p", "pool", 1), row("l", "local", 2)];
+        rows[1].limited_here = Some(Limit::Quota);
+        let (t, out) = pick_with(&rows, &pref(Some("l"), None), OP, None);
+        assert_eq!(
+            (picked(&t).as_deref(), out),
+            (Some("p"), PrefOut::Miss(Miss::Limited))
+        );
+
+        rows[1].limited_here = None;
+        rows[1].leases = 2; // 용량 2 — 바쁨
+        let (t, out) = pick_with(&rows, &pref(Some("l"), None), OP, None);
+        assert_eq!(
+            (picked(&t).as_deref(), out),
+            (Some("p"), PrefOut::Miss(Miss::Busy)),
+            "D5 — 바쁘면 기다리지 않고 지금 쓸 수 있는 것으로"
+        );
+
+        rows[1].leases = 0;
+        rows[1].here = false;
+        let (_, out) = pick_with(&rows, &pref(Some("l"), None), OP, None);
+        assert_eq!(out, PrefOut::Miss(Miss::NotHere));
+
+        let (t, out) = pick_with(&rows, &pref(Some("gone"), None), OP, None);
+        assert_eq!(
+            (picked(&t).as_deref(), out),
+            (Some("p"), PrefOut::Miss(Miss::NotListed)),
+            "목록 밖 줄을 열지 않는다"
+        );
+
+        let (t, out) = pick_with(&rows, &pref(None, Some("codex")), OP, None);
+        assert_eq!(
+            (picked(&t).as_deref(), out),
+            (Some("p"), PrefOut::Miss(Miss::NoHarness))
+        );
+    }
+
+    #[test]
+    fn harness_preference_never_skips_a_tier() {
+        // security ①: 1단계 풀 일부 사용(점수 0.5) · 3단계 codex 줄(점수 2) · 하네스 선호 codex → 1단계 풀.
+        let mut p = row("p", "pool", 1);
+        p.leases = 1;
+        let mut key = row("k", "local", 3);
+        key.row.harness = "codex".into();
+        let rows = vec![p, key];
+        let (t, out) = pick_with(&rows, &pref(None, Some("codex")), OP, None);
+        assert_eq!(
+            (picked(&t).as_deref(), out),
+            (Some("p"), PrefOut::Miss(Miss::NoHarness)),
+            "모델 고르기로 단계를 넘지 못한다"
+        );
+        assert!(matches!(
+            t,
+            Tier::Use {
+                t_star: 1,
+                over: None,
+                ..
+            }
+        ));
+        assert_eq!(
+            guide_with(&rows, &pref(None, Some("codex")), OP, None)
+                .and_then(|c| c.id().map(str::to_owned))
+                .as_deref(),
+            Some("p"),
+            "기동 답도 같은 고르기"
+        );
+
+        // 1단계가 다른 하네스 줄뿐이어도 같다. 1단계가 다 바빠도 기다림이지 3단계가 아니다.
+        let mut rows = rows;
+        rows[0].leases = 2;
+        let (t, out) = pick_with(&rows, &pref(None, Some("codex")), OP, None);
+        assert_eq!(t, Tier::Wait { t_star: 1 });
+        assert_eq!(out, PrefOut::Miss(Miss::NoHarness));
+    }
+
+    #[test]
+    fn harness_preference_picks_that_harness_inside_t_star() {
+        // 같은 단계 안에서는 점수가 낮아도 그 하네스 줄이 먼저다.
+        let p = row("p", "pool", 1);
+        let mut codex = row("c", "local", 1);
+        codex.row.harness = "codex".into();
+        codex.leases = 1;
+        let rows = vec![p, codex];
+        let (t, out) = pick_with(&rows, &pref(None, Some("codex")), OP, None);
+        assert_eq!(out, PrefOut::Hit);
+        match &t {
+            Tier::Use {
+                harness, t_star, ..
+            } => assert_eq!((harness.as_str(), *t_star), ("codex", 1)),
+            _ => unreachable!(),
+        }
+        // 그 하네스 줄이 T* 안에서 바쁘면 기다리지 않고 T* 안 다른 줄(D5).
+        let mut rows = rows;
+        rows[1].leases = 2;
+        let (t, out) = pick_with(&rows, &pref(None, Some("codex")), OP, None);
+        assert_eq!(
+            (picked(&t).as_deref(), out),
+            (Some("p"), PrefOut::Miss(Miss::Busy))
+        );
+        rows[1].leases = 0;
+        rows[1].limited_here = Some(Limit::Quota);
+        let (_, out) = pick_with(&rows, &pref(None, Some("codex")), OP, None);
+        assert_eq!(out, PrefOut::Miss(Miss::Limited));
+    }
+
+    #[test]
+    fn harness_preference_follows_t_star_when_first_tier_is_exhausted() {
+        // 1단계가 「모두 못 씀」(한도)이라 단계 규칙이 2단계로 넘어갔을 때만 2단계의 그 하네스 줄.
+        let mut p = row("p", "pool", 1);
+        p.anywhere = false;
+        p.limited_here = Some(Limit::Quota);
+        let l = row("l", "local", 2);
+        let mut codex = row("c", "local", 2);
+        codex.row.harness = "codex".into();
+        let rows = vec![p, l, codex];
+        let (t, out) = pick_with(&rows, &pref(None, Some("codex")), OP, None);
+        assert_eq!(out, PrefOut::Hit);
+        match t {
+            Tier::Use {
+                harness,
+                t_star,
+                over,
+                ..
+            } => {
+                assert_eq!((harness.as_str(), t_star), ("codex", 2));
+                assert!(over.is_some(), "단계 넘김은 넘김이다");
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn credential_preference_still_skips_tiers_with_harness_preference() {
+        // 자격 선호(주인만 1단계 밖을 고름)는 단계를 건너뛴다 — 하네스 선호가 같이 있어도.
+        let p = row("p", "pool", 1);
+        let mut key = row("k", "local", 3);
+        key.row.harness = "codex".into();
+        let rows = vec![p, key];
+        let (t, out) = pick_with(&rows, &pref(Some("k"), Some("codex")), OP, None);
+        assert_eq!((picked(&t).as_deref(), out), (Some("k"), PrefOut::Hit));
     }
 
     #[test]

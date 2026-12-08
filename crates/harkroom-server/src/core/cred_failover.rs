@@ -670,13 +670,18 @@ pub const LINE_PRIVILEGES: &[(&str, &str)] =
 pub const LABELS_SQL: &str = "select c.id::text, c.name, c.kind from exec_credential c \
       where c.id in ($1::uuid, $2::uuid)";
 
-const HANDLE_SQL: &str = "select handle from account where id = $1::uuid";
+pub const HANDLE_SQL: &str = "select handle from account where id = $1::uuid";
 
 static LINE_POST: std::sync::OnceLock<super::msg_post::PostState> = std::sync::OnceLock::new();
 
 /// 넘김 줄을 켠다(프로세스에 한 번) — `main.rs` 가 글 경로와 권한을 본 뒤 부른다.
 pub fn enable_line(post: super::msg_post::PostState) {
     let _ = LINE_POST.set(post);
+}
+
+/// 넘김 줄을 올릴 글 경로(P2 — 단계·선호 줄 [`super::cred_route`] 도 같은 길로 올린다).
+pub fn line_post() -> Option<&'static super::msg_post::PostState> {
+    LINE_POST.get()
 }
 
 /// 넘김 줄이 켜졌는가.
@@ -693,7 +698,7 @@ pub fn line_key(lease_id: &str, over: &Over) -> String {
 }
 
 /// 사람이 붙인 이름을 줄에 실을 꼴로 — 줄바꿈을 걷고 `@` 를 무력화하고 자른다. 잘렸으면 끝이 `…` 다(상한 안에서).
-fn plain_label(s: &str) -> String {
+pub fn plain_label(s: &str) -> String {
     let one: String = s
         .chars()
         .map(|c| match c {
@@ -887,6 +892,9 @@ pub enum LeasePick {
         id: String,
         over: Option<Over>,
         harness: Option<String>,
+        /// P2(s47) — 단계 고르기(`on`)가 고른 턴의 스레드 줄(선호 빗나감 ↪·돌아옴 ↩·단계 넘어감 ⤵·돌아옴 ⤴).
+        /// 바뀔 때만 있다(D6·D9). 단계 고르기 길에서는 `over` 대신 이것만 줄로 남긴다.
+        route: Option<super::cred_route::Route>,
     },
     /// 적을 줄이 없다 — 셈 길과 그 갈래.
     Gap {
@@ -938,6 +946,7 @@ pub async fn pick_for_lease(
         super::cred_tier::mode(),
         super::cred_tier::harness_pick_enabled(),
     );
+    let mut route_now: Option<super::cred_route::Now> = None;
     let tiered = match super::cred_tier::mode() {
         None => None,
         Some(mode) => {
@@ -952,7 +961,22 @@ pub async fn pick_for_lease(
             .await
             {
                 Ok(Some(rows)) => {
-                    let tier = super::cred_tier::pick(&rows, t.operator_id, Some(t.channel_id));
+                    // P2(s47) — 스레드 선호: 자격 선호(사람·에이전트가 고른 줄)는 ⓪ 로 단계를 건너뛰고, 스레드 모델의
+                    // 하네스는 `T*` 안에서만 본다. 읽기는 안쪽 저장점이라 실패해도 이 발급을 깨뜨리지 않는다.
+                    let pref = super::cred_tier::load_pref_or_none(
+                        &mut sp,
+                        t.agent_id,
+                        t.thread_root_id,
+                        multi,
+                    )
+                    .await?;
+                    let (tier, pref_out) = super::cred_tier::pick_with(
+                        &rows,
+                        &pref,
+                        t.operator_id,
+                        Some(t.channel_id),
+                    );
+                    route_now = super::cred_route::now_of(&rows, &tier, &pref, pref_out);
                     super::measure::record(super::cred_tier::event(
                         t.agent_id,
                         Some(t.thread_root_id),
@@ -989,9 +1013,11 @@ pub async fn pick_for_lease(
             ..
         }) => {
             picked_harness = multi.then_some(harness);
+            // 단계 고르기 길의 넘김은 `route` 줄(바뀔 때만)로 남긴다 — 임대마다 서던 넘김 줄은 세우지 않는다(D9).
+            let _ = over;
             Ok(Picked {
                 verdict: Ok(chosen),
-                over,
+                over: None,
             })
         }
         Some(super::cred_tier::Tier::Exhausted) | None => {
@@ -1075,11 +1101,34 @@ pub async fn pick_for_lease(
             });
         }
     }
+    // P2 — 바뀔 때만 줄: 같은 (에이전트, 스레드)의 바로 앞 임대와 견준다. 안쪽 저장점에서 읽어 실패는 줄 없이 지나간다
+    // (바깥 저장점을 깨뜨려 임대 발급이 실패하지 않게).
+    let route = match route_now {
+        Some(now) => {
+            let mut inner = sp.begin().await?;
+            match super::cred_route::prev_on(&mut inner, t).await {
+                Ok(prev) => {
+                    inner.commit().await?;
+                    super::cred_route::route_of(&now, prev.as_ref())
+                }
+                Err(e) => {
+                    inner.rollback().await?;
+                    eprintln!(
+                        "front: credential route prev read failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
+    };
     sp.commit().await?;
     Ok(LeasePick::Noted {
         id,
         over: picked.over,
         harness: picked_harness,
+        route,
     })
 }
 
@@ -1091,6 +1140,18 @@ pub fn after_commit(t: &Turn<'_>, pick: LeasePick) {
         }
         // 발급이 되돌려서 여기 오지 않는다(임대가 없다).
         LeasePick::Wait { .. } => {}
+        LeasePick::Noted {
+            route: Some(route), ..
+        } => {
+            let Ok(rt) = tokio::runtime::Handle::try_current() else {
+                return;
+            };
+            let (agent, lease) = (t.agent_id.to_owned(), t.lease_id.to_owned());
+            let (channel, root) = (t.channel_id.to_owned(), t.thread_root_id.to_owned());
+            rt.spawn(async move {
+                super::cred_route::announce(&agent, &lease, &channel, &root, &route).await;
+            });
+        }
         LeasePick::Noted { over: None, .. } => {}
         LeasePick::Noted {
             over: Some(over), ..
@@ -1113,8 +1174,19 @@ pub async fn pick_and_settle(pool: &sqlx::PgPool, t: &Turn<'_>) -> sqlx::Result<
     let pick = pick_for_lease(&mut tx, pool, t).await?;
     tx.commit().await?;
     match pick {
-        LeasePick::Noted { id, over, .. } => {
-            if let Some(over) = over {
+        LeasePick::Noted {
+            id, over, route, ..
+        } => {
+            if let Some(route) = route {
+                super::cred_route::announce(
+                    t.agent_id,
+                    t.lease_id,
+                    t.channel_id,
+                    t.thread_root_id,
+                    &route,
+                )
+                .await;
+            } else if let Some(over) = over {
                 announce(
                     t.agent_id,
                     t.lease_id,
@@ -1152,12 +1224,14 @@ mod tests {
             id: "c".into(),
             over: None,
             harness: Some("codex".into()),
+            route: None,
         };
         assert_eq!(lease_harness(Some(&with)), Some("codex"));
         let without = LeasePick::Noted {
             id: "c".into(),
             over: None,
             harness: None,
+            route: None,
         };
         assert_eq!(lease_harness(Some(&without)), None);
         assert_eq!(lease_harness(Some(&LeasePick::Wait { t_star: 1 })), None);

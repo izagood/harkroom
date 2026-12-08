@@ -4,6 +4,7 @@
 //! - 턴 답은 임대 줄로 답하고 `Raced` 를 내지 않는다.
 //! - `turn` 고정을 새로 적지 않는다(D3).
 //! - 1단계가 한도면 기동 답·임대가 함께 2단계 줄로 바뀐다(자격 종류 pool → local).
+//! - P2(s47): 사람이 고른 줄은 선호다 — 쓸 수 있으면 단계와 상관없이 그 줄, 한도면 지금 쓸 수 있는 줄로 돌고 바뀔 때만 ↪·↩ 줄.
 //!
 //! 단계 스위치·발급 때 고르기는 프로세스 전역이라 파일을 나눈다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use harkroom_server::core::agent_combo_credential::{self as cc, Answer, Startup};
@@ -38,14 +39,31 @@ async fn called(pool: &PgPool, ch: &str, author: &str, agent: &str) -> String {
         &[ch, author],
     )
     .await;
+    woke(pool, agent, &m).await;
+    m
+}
+
+/// P2 — 같은 스레드의 답글로 다시 부른다(같은 스레드의 다음 임대).
+async fn called_in(pool: &PgPool, ch: &str, root: &str, author: &str, agent: &str) -> String {
+    let m = one(
+        pool,
+        "insert into message(channel_id, author_id, body, kind, thread_root_id) \
+         values ($1::uuid, $2::uuid, 'again', 'user', $3::uuid) returning id::text",
+        &[ch, author, root],
+    )
+    .await;
+    woke(pool, agent, &m).await;
+    m
+}
+
+async fn woke(pool: &PgPool, agent: &str, m: &str) {
     run(
         pool,
         "insert into wake(account_id, message_id, reason, wire_id, state, created_at) \
          values ($1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - interval '1 minute')",
-        &[agent, &m],
+        &[agent, m],
     )
     .await;
-    m
 }
 
 async fn allow(pool: &PgPool, agent: &str, credential: &str, position: &str, tier: &str, by: &str) {
@@ -271,7 +289,7 @@ async fn startup_and_lease_use_one_tier_pick_and_never_race() {
         .unwrap();
     assert_eq!(tag(&t4), format!("pool:{pool_line}"));
 
-    // ── 5. 사람이 고른 고정은 그대로 따른다(기동 답·임대 모두) — 단계 고르기는 건너뛴다(P2 에서 선호로 바뀐다).
+    // ── 5. 사람이 고른 줄(선호)이 지금 쓸 수 있으면 단계와 상관없이 그 줄이다(P2 D4) — 기동 답·임대 모두.
     let r5 = called(p, &ch, &owner, &bot).await;
     run(
         p,
@@ -286,4 +304,86 @@ async fn startup_and_lease_use_one_tier_pick_and_never_race() {
         .await
         .unwrap();
     assert_eq!(tag(&t5), format!("local:{local}"));
+    run(
+        p,
+        "update secret_turn_lease set ended_at = now() where agent_id = $1::uuid",
+        &[&bot],
+    )
+    .await;
+
+    // ── 6. P2(s47) 선호: 사람이 고른 로컬이 한도면 막히지 않고 지금 쓸 수 있는 1단계 풀로 돈다(D4·D5) — 기동 답·임대·턴 답 모두.
+    //       앞 임대(로컬)와 줄이 바뀌었으니 ↪ 줄 하나.
+    run(
+        p,
+        "insert into exec_credential_limit(credential_id, operator_id, reason, until, noted_at) \
+         values ($1::uuid, $2::uuid, 'quota', now() + interval '10 minutes', now())",
+        // 한도 표지는 `key_cap` 이 아니면 기기가 있어야 한다(migration 238 `exec_credential_limit_operator_check`).
+        // 기기 없는 로컬 줄은 어느 기기의 표지든 그 줄 전체의 한도로 읽는다.
+        &[&local, &op],
+    )
+    .await;
+    let c6 = called_in(p, &ch, &r5, &owner, &bot).await;
+    assert_eq!(
+        startup(&st, &bot, &op, &r5).await,
+        format!("pool:{pool_line}"),
+        "선호가 한도면 지금 쓸 수 있는 것으로"
+    );
+    let i6 = issued(p, &bot, &op, &c6).await;
+    let t6 = cc::turn_credential(&st, &bot, &op, &i6.lease_id, &i6.token)
+        .await
+        .unwrap();
+    assert_eq!(tag(&t6), format!("pool:{pool_line}"));
+    match i6.pick.as_deref() {
+        Some(cf::LeasePick::Noted { route, .. }) => assert_eq!(
+            route.as_ref().map(|r| r.tag()),
+            Some("pref_miss"),
+            "선호 빗나감 줄"
+        ),
+        other => panic!("lease pick: {other:?}"),
+    }
+    assert_eq!(
+        pinned(p, &r5, &bot).await,
+        Some(format!("{local}/human")),
+        "선호(사람 고정 줄)는 그대로 둔다"
+    );
+    run(
+        p,
+        "update secret_turn_lease set ended_at = now() where agent_id = $1::uuid",
+        &[&bot],
+    )
+    .await;
+
+    // ── 7. 같은 빗나감이 이어지면 줄을 다시 세우지 않는다(D6).
+    let c7 = called_in(p, &ch, &r5, &owner, &bot).await;
+    let i7 = issued(p, &bot, &op, &c7).await;
+    match i7.pick.as_deref() {
+        Some(cf::LeasePick::Noted { id, route, .. }) => {
+            assert_eq!(id, &pool_line);
+            assert_eq!(route, &None, "바뀔 때만 한 줄");
+        }
+        other => panic!("lease pick: {other:?}"),
+    }
+    run(
+        p,
+        "update secret_turn_lease set ended_at = now() where agent_id = $1::uuid",
+        &[&bot],
+    )
+    .await;
+
+    // ── 8. 한도가 풀리면 선호로 돌아오고 ↩ 줄 하나.
+    run(
+        p,
+        "delete from exec_credential_limit where credential_id = $1::uuid",
+        &[&local],
+    )
+    .await;
+    let c8 = called_in(p, &ch, &r5, &owner, &bot).await;
+    let i8 = issued(p, &bot, &op, &c8).await;
+    match i8.pick.as_deref() {
+        Some(cf::LeasePick::Noted { id, route, .. }) => {
+            assert_eq!(id, &local);
+            assert_eq!(route.as_ref().map(|r| r.tag()), Some("pref_back"));
+        }
+        other => panic!("lease pick: {other:?}"),
+    }
 }

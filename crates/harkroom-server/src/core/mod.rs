@@ -90,6 +90,7 @@ pub mod connectors_upsert;
 pub mod connectors_write;
 pub mod content_scan;
 pub mod cred_failover;
+pub mod cred_route;
 pub mod cred_tier;
 pub mod decide_approve;
 pub mod decide_check;
