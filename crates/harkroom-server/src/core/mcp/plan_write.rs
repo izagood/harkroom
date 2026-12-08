@@ -759,6 +759,14 @@ async fn write_plan(
     ) {
         o.entry("capacity").or_insert_with(|| cap.clone());
     }
+    // 닫힘 칸(EC8)은 `thread.plan.item` 의 `closed` 갈래(사람 글 근거)로만 바뀐다 — 다른 쓰기는 앞 판 값을 그대로 잇고, 입력에 섞여
+    // 들어온 값은 버린다(근거 없이 닫거나 다시 여는 길을 막는다).
+    if let Some(o) = doc.as_object_mut() {
+        o.remove("closed");
+        if let Some(c) = before.map(|b| &b["closed"]).filter(|c| c.is_object()) {
+            o.insert("closed".into(), c.clone());
+        }
+    }
     let auto_off =
         if now.is_some() && manager != prev_manager && now.as_ref().is_some_and(|n| n.auto_on) {
             if !clear_auto {

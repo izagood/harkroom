@@ -116,6 +116,19 @@ pub struct PlanDoc {
     pub blocked: Option<String>,
     #[serde(default)]
     pub manager_id: Option<String>,
+    /// 계획 닫힘(EC8) — 있으면 닫힌 계획이다.
+    #[serde(default)]
+    pub closed: Option<PlanClosed>,
+}
+
+/// 계획 닫힘 칸(EC8, 필요한 칸만).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanClosed {
+    #[serde(default)]
+    pub source_message_id: Option<String>,
+    #[serde(default)]
+    pub at: Option<String>,
 }
 
 /// 정본 `PlanDerivedNode`.
@@ -609,6 +622,18 @@ fn head_lines(
         lines.push(BodyLine::fixed(format!(
             "나에게 맡겨진 시작 가능 단계: {}",
             mine.join(" · ")
+        )));
+    }
+    // 닫힌 계획(EC8) — 사람이 끝이라 한 일이다. 남은 단계를 시작하지 말라는 뜻을 목표 바로 아래에 둔다.
+    if let Some(c) = &doc.closed {
+        let src = c
+            .source_message_id
+            .as_deref()
+            .filter(|s| crate::core::wake_deliver::is_uuid_shaped(s))
+            .map(|s| format!(" · 근거 harkroom://message/{s}"))
+            .unwrap_or_default();
+        lines.push(BodyLine::fixed(format!(
+            "계획 닫힘{src} — 끝나지 않은 단계는 처분·목적 다시 알림에서 빠졌다. 새로 시작하지 않는다(다시 열기는 관리자의 closed: null)"
         )));
     }
     if let Some(m) = non_empty(&doc.manager_id) {

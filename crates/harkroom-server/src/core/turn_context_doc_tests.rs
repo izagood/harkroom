@@ -361,3 +361,32 @@ fn ec6_decisions_layer_masks_secret_shapes() {
     }
     assert!(out.contains("[비밀 가림: GitHub 토큰]"), "{out}");
 }
+
+/// EC8 — 닫힌 계획은 목표 바로 아래에 「계획 닫힘」 줄과 근거 링크를 싣는다. 열린 계획에는 없다.
+#[test]
+fn closed_plan_line_sits_under_the_goal() {
+    let me = "00000000-0000-4000-8000-0000000000aa";
+    let src = "00000000-0000-4000-8000-0000000000c1";
+    let snap = |closed: serde_json::Value| -> ThreadPlanSnapshot {
+        serde_json::from_value(json!({ "doc": { "goal": "g", "managerId": me, "closed": closed,
+            "steps": [{ "id": "s1", "title": "t", "state": "pending", "assigneeId": me }] },
+            "rev": 1, "updatedAt": "x", "derived": {},
+            "progress": { "done": 0, "total": 1, "active": 0, "blocked": 0, "waiting": 0 }, "linked": [] }))
+        .unwrap()
+    };
+    let body = render_plan_body(
+        &snap(json!({ "sourceMessageId": src, "by": me, "at": "t" })),
+        me,
+    );
+    assert!(body[0].starts_with("목표: g"), "{body:?}");
+    assert!(
+        body[1].starts_with("계획 닫힘 · 근거 harkroom://message/"),
+        "{body:?}"
+    );
+    assert!(body[1].contains(src));
+    let open = render_plan_body(&snap(serde_json::Value::Null), me);
+    assert!(!open.iter().any(|l| l.contains("계획 닫힘")), "{open:?}");
+    // 근거 id 꼴이 아니면 링크를 싣지 않는다.
+    let odd = render_plan_body(&snap(json!({ "sourceMessageId": "x\n@all" })), me);
+    assert!(odd[1].starts_with("계획 닫힘 — "), "{odd:?}");
+}

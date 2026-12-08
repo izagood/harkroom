@@ -3330,6 +3330,8 @@ export const ko = {
   'system.plan.autoOffManager': '자동 진행 꺼짐 · 관리 에이전트가 껐다',
   'system.plan.autoOffDone': '자동 진행 끝 · 끝점에 닿았다',
   'system.plan.autoOffManagerChanged': '자동 진행 꺼짐 · 관리 에이전트가 바뀌었다',
+  'system.plan.closed': '계획 닫힘 · {accountId} 글 기준 · 남은 단계는 처분·다시 알림에서 빠진다',
+  'system.plan.reopened': '계획 다시 열림',
   'system.plan.autoOffSourceGone': '자동 진행 꺼짐 · 근거 글이 지워졌다',
   'system.plan.autoOffByGone': '자동 진행 꺼짐 · 근거 글을 쓴 사람이 이 채널을 볼 수 없다',
   'system.plan.autoOffMandate': '자동 진행 꺼짐 · 위임이 끝났다',
