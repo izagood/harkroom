@@ -455,7 +455,8 @@ pub const ALLOW_MARK_SQL: &str = concat!(
 
 /// 풀 줄은 **그 오퍼레이터의 주인만**, **그 에이전트가 배정된 기기의 것만** 넣는다 — 풀 줄은 오퍼레이터가 올린 이름으로도
 /// 서므로(`operator_pools`), 줄이 있다는 것만으로는 기기 주인이 그 풀을 남의 에이전트에 내놓았다는 뜻이 아니다. 배정 안 된
-/// 기기의 풀은 넣어도 턴마다 막힌다. 키·로컬 줄은 에이전트 주인이면 넣는다.
+/// 기기의 풀은 넣어도 턴마다 막힌다. 키·옛 Local 줄은 에이전트 주인이면 넣는다. 기기 로그인 줄(C4, `local` + 기기)은 풀처럼
+/// **그 기기 주인만** 넣는다 — 남이 넣은 줄은 판정(`allowed`)에서 이미 거짓이라 쓰이지 않지만, 목록에 남의 기기 줄이 서지 않게 넣기에서 막는다.
 macro_rules! allow_add {
     ($device:expr, $extra:expr) => {
         allow_add!(
@@ -474,7 +475,9 @@ macro_rules! allow_add {
             $owner,
             " and ",
             $device,
-            ")) and ",
+            ")) and (c.kind <> 'local' or c.operator_id is null or ",
+            $owner,
+            ") and ",
             $extra,
             owns_agent!(),
             " on conflict (agent_id, credential_id) do update set added_at = agent_exec_credential.added_at \
@@ -554,7 +557,7 @@ pub const ALLOW_LOCK_SQL: &str =
 pub const ALLOW_SEED_LOCAL_SQL: &str = concat!(
     "insert into agent_exec_credential (agent_id, credential_id, added_by, position) \
          select $2::uuid, c.id, $1::uuid, 0 from exec_credential c \
-          where c.kind = 'local' \
+          where c.kind = 'local' and c.operator_id is null \
             and not exists (select 1 from agent_exec_credential_set s where s.agent_id = $2::uuid) \
             and not exists (select 1 from agent_exec_credential p where p.agent_id = $2::uuid) and ",
     owns_agent!(),
@@ -578,7 +581,7 @@ pub const ALLOW_PROMOTE_SQL: &str = concat!(
 /// 로컬 줄이 없는 DB 에서는 한 줄도 안 들어간다 — 줄 없이 표지만 서면 막힘이 되므로 표지는 줄이 들어갔을 때만 선다.
 pub const CREATE_SEED_SQL: &str = "with put as ( \
          insert into agent_exec_credential (agent_id, credential_id, is_default, added_by, position) \
-         select $1::uuid, c.id, true, $2::uuid, 0 from exec_credential c where c.kind = 'local' \
+         select $1::uuid, c.id, true, $2::uuid, 0 from exec_credential c where c.kind = 'local' and c.operator_id is null \
          on conflict do nothing returning agent_id \
        ) \
        insert into agent_exec_credential_set (agent_id, set_by) \
@@ -1563,7 +1566,8 @@ mod tests {
     #[test]
     fn first_add_leaves_a_default() {
         let seed = ALLOW_SEED_LOCAL_SQL;
-        assert!(seed.contains("c.kind = 'local'"));
+        // C4 — 기기 로그인 줄(`operator_id` 있음)은 심지 않는다. 옛 Local 줄 하나만.
+        assert!(seed.contains("c.kind = 'local' and c.operator_id is null"));
         assert!(seed.contains("not exists (select 1 from agent_exec_credential_set s"));
         assert!(seed.contains("not exists (select 1 from agent_exec_credential p"));
         assert!(seed.contains("on conflict (agent_id, credential_id) do nothing"));
@@ -1585,7 +1589,7 @@ mod tests {
     fn create_seed_is_local_first_default_and_marks_only_with_the_row() {
         let sql = CREATE_SEED_SQL;
         assert!(sql.contains(
-            "select $1::uuid, c.id, true, $2::uuid, 0 from exec_credential c where c.kind = 'local'"
+            "select $1::uuid, c.id, true, $2::uuid, 0 from exec_credential c where c.kind = 'local' and c.operator_id is null"
         ));
         assert!(sql.contains("select p.agent_id, $2::uuid from put p"));
         assert!(sql.contains("on conflict (agent_id) do nothing"));
@@ -1670,6 +1674,30 @@ mod tests {
         assert!(ALLOW_ADD_SQL.contains(
             "exists (select 1 from agent_assignment asg where asg.agent_id = $2::uuid and asg.operator_id = c.operator_id))) and "
         ));
+        // C4 — 기기 로그인 줄은 그 기기 주인만 넣는다(여덟 판 모두, 주인 조건은 판마다 같은 글자).
+        for sql in [
+            ALLOW_ADD_SQL,
+            ALLOW_ADD_WIDE_SQL,
+            ALLOW_ADD_GUARDED_SQL,
+            ALLOW_ADD_GUARDED_WIDE_SQL,
+        ] {
+            assert!(sql.contains(
+                "(c.kind <> 'local' or c.operator_id is null or exists (select 1 from operator o where o.id = c.operator_id and o.owner_account_id = $1::uuid))"
+            ), "{sql}");
+        }
+        for sql in [
+            ALLOW_ADD_TIER_SQL,
+            ALLOW_ADD_TIER_WIDE_SQL,
+            ALLOW_ADD_TIER_GUARDED_SQL,
+            ALLOW_ADD_TIER_GUARDED_WIDE_SQL,
+        ] {
+            assert!(
+                sql.contains(
+                    "(c.kind <> 'local' or c.operator_id is null or c.owner_account_id = $1::uuid)"
+                ),
+                "{sql}"
+            );
+        }
         // 허용 목록: 배정이 옮겨 간 뒤 남은 풀 줄은 못 쓰는 줄로 보인다.
         assert!(ALLOW_LIST_SQL.contains(
             "case when c.kind = 'pool' and not exists (select 1 from agent_assignment asg where asg.agent_id = a.agent_id and asg.operator_id = c.operator_id) then jsonb_build_object('usable', false)"

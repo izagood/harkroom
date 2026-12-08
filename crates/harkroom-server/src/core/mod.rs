@@ -172,6 +172,7 @@ pub mod operator_capability;
 pub mod operator_frames;
 pub mod operator_guard;
 pub mod operator_hub;
+pub mod operator_logins;
 pub mod operator_merge_lines;
 pub mod operator_outdated_notice;
 pub mod operator_pools;

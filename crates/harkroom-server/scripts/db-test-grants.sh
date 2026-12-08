@@ -372,6 +372,7 @@ TESTS=(
   message_lane_backfill
   message_lane_not_null
   credential_presence_report
+  device_login_lines
   agent_harness
 )
 

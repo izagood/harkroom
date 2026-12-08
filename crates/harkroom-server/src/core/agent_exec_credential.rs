@@ -93,6 +93,7 @@ pub const RESOLVE_SQL: &str = "with a as ( \
          select u.id, 'unset' from a, lateral ( \
            select c.id from exec_credential c \
             where c.kind = 'local' and (c.operator_id is null or c.operator_id::text = $3::text) \
+              and (cardinality(c.harnesses) = 0 or a.harness = any (c.harnesses)) \
             order by (c.operator_id is null), c.id limit 1) u \
           where not a.configured and not exists (select 1 from pin) \
        ) \
@@ -922,6 +923,11 @@ mod tests {
         ));
         assert!(RESOLVE_SQL.contains("(c.operator_id is null or c.operator_id::text = $3::text)"));
         assert!(RESOLVE_SQL.contains("order by (c.operator_id is null), c.id limit 1"));
+        // C4 — 미설정 에이전트가 이 기기 로그인 줄을 고를 때 하네스가 맞는 줄만(기기에 claude·codex 줄이 같이 선다).
+        assert!(RESOLVE_SQL.contains(
+            "and (cardinality(c.harnesses) = 0 or a.harness = any (c.harnesses)) \
+            order by (c.operator_id is null)"
+        ));
     }
 
     #[test]
