@@ -182,6 +182,9 @@ pub struct TurnLease {
     /// 서버가 이 임대를 정리 회차 임대로 판정했다(R2b, 발급 답의 `bgRound`). 오퍼레이터가 서버를 거치지 않는 도구(git 자격 등)를
     /// 먼저 거절하는 데 쓴다. 옛 서버는 칸이 없어 거짓이다.
     pub bg_round: bool,
+    /// X5c — 서버가 (하네스, 자격)으로 고른 하네스(X5b `lease.harness`, `CRED_TIER` on ∧ 권한일 때만). 옛 서버·off 는 칸이
+    /// 없어 `None` 이고 러너는 정의 하네스로 돈다. 이 러너가 모르는 이름도 `None`(로그 한 줄) — 서버는 러너가 아는 하네스만 받는다.
+    pub harness: Option<crate::adapter::AgentHarness>,
 }
 
 impl std::fmt::Debug for TurnLease {
@@ -191,6 +194,7 @@ impl std::fmt::Debug for TurnLease {
             .field("token", &"<redacted>")
             .field("expires_at", &self.expires_at)
             .field("bg_round", &self.bg_round)
+            .field("harness", &self.harness)
             .finish()
     }
 }
@@ -539,6 +543,15 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
                     .and_then(|l| l.get("bgRound"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                harness: s("harness").and_then(|h| {
+                    let parsed = crate::adapter::AgentHarness::parse(&h);
+                    if parsed.is_none() {
+                        log(&format!(
+                            "[secretLeases] 임대 하네스를 모른다 cause={cause_message_id} — 정의 하네스로 돈다"
+                        ));
+                    }
+                    parsed
+                }),
             }),
             _ => LeaseOutcome::None,
         }

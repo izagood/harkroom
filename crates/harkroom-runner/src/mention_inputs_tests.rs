@@ -385,3 +385,31 @@ fn bg_round_swaps_instructions_read_only_and_budget() {
     assert_ne!(s.instructions, crate::bg_executor::BG_ROUND_INSTRUCTIONS);
     assert_eq!(s.turn_budget_ms, Some(1_800_000));
 }
+
+/// X5c: 임대 하네스가 정의와 다르면 정의 하네스를 갈고 모델·effort 를 비운다(그 하네스의 기본) · 같거나 없으면 그대로.
+#[test]
+fn lease_harness_onto_swaps_harness_and_clears_model() {
+    use crate::adapter::AgentHarness;
+    use crate::mention_body::lease_harness_onto;
+    let with_model = || {
+        let mut r = reads();
+        r.def = json!({"harness": "claude-code", "model": "opus", "effort": "high"});
+        r.turn_model.model = Some("opus".into());
+        r.turn_model.effort = Some("high".into());
+        r.turn_model.source.model = AxisSource::Thread;
+        r
+    };
+    let mut r = with_model();
+    lease_harness_onto(&mut r, Some(AgentHarness::Codex));
+    assert_eq!(r.def["harness"], "codex");
+    assert!(r.def.get("model").is_none() && r.def.get("effort").is_none());
+    assert_eq!((r.turn_model.model, r.turn_model.effort), (None, None));
+    assert_eq!(r.turn_model.source.model, AxisSource::Agent);
+    for h in [Some(AgentHarness::ClaudeCode), None] {
+        let mut r = with_model();
+        lease_harness_onto(&mut r, h);
+        assert_eq!(r.def["model"], "opus");
+        assert_eq!(r.turn_model.model.as_deref(), Some("opus"));
+        assert_eq!(r.turn_model.source.model, AxisSource::Thread);
+    }
+}

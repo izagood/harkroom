@@ -577,6 +577,7 @@ fn each_attempt_notes_its_own_account_folder_transcript() {
             token: "t".into(),
             expires_at: "x".into(),
             bg_round: false,
+            harness: None,
         },
     );
     let mut fold = noting_outcome(

@@ -32,6 +32,8 @@ pub enum LeaseState {
     LeaseUsed,
     /// 무응답.
     Unreachable,
+    /// X5c — 임대가 부품과 다른 하네스를 실었다. 임대는 쥔 채 조용히 미루고 다음 준비가 그 하네스로 다시 짓는다.
+    Rebuild,
 }
 
 /// 턴 임대 판정의 결말.
@@ -199,13 +201,32 @@ pub fn lease_gate(
     tried: u32,
     state: LeaseState,
 ) -> LeaseGate {
-    if matches!(state, LeaseState::LeaseUsed | LeaseState::Unreachable) {
+    if matches!(
+        state,
+        LeaseState::LeaseUsed | LeaseState::Unreachable | LeaseState::Rebuild
+    ) {
         let now = deps.now();
         if ledger.lease_wait(lead, tried, now) {
             return LeaseGate::Deferred;
         }
     }
     ledger.lease_settled(lead);
+    // X5c — 상한까지 다시 짓고도 하네스가 어긋났다. 어긋난 채로 돌리지 않는다(그 하네스용 자격을 다른 하네스에 싣지 않는다).
+    if state == LeaseState::Rebuild {
+        deps.log("임대 하네스와 지은 하네스가 상한까지 어긋났다 — 돌리지 않고 실패로 알린다");
+        let notice = FailNotice {
+            body: FailBody::LeaseLost,
+            retryable: true,
+            what: "이 부름의 하네스를 임대와 맞추지 못했다".into(),
+            reason: Some(
+                "서버가 고른 하네스로 명령을 짓지 못해 시작하지 않았다 — 다시 부르면 새 임대로 돈다".into(),
+            ),
+            code: None,
+            lane_code: None,
+        };
+        fail_and_finish(ledger, deps, lead, &notice, "하네스 어긋남");
+        return LeaseGate::GaveUp;
+    }
     if state == LeaseState::LeaseUsed {
         deps.log(&format!(
             "턴 임대를 {}분 동안 다시 받지 못했다(409 lease_used) — 돌리지 않고 실패로 알린다",

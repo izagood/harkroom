@@ -442,3 +442,26 @@ fn workspace_protected_points_to_folder_not_key_settings() {
     assert!(reason.contains("키 설정은 고칠 것이 없다"), "{reason}");
     assert!(!f.what.contains("API 주소") && !reason.contains("API 주소"));
 }
+
+/// X5c: 하네스 어긋남(Rebuild)은 조용히 미뤘다가(다음 준비가 그 하네스로 다시 짓는다) 상한이면 돌리지 않고 실패로 알린다.
+#[test]
+fn lease_gate_rebuild_defers_then_gives_up_without_running() {
+    let (mut l, tried) = started(&[2]);
+    let mut d = Fake {
+        now: 100,
+        ..Fake::default()
+    };
+    assert_eq!(
+        lease_gate(&mut l, &mut d, 2, tried, LeaseState::Rebuild),
+        LeaseGate::Deferred
+    );
+    assert!(d.fails.is_empty() && d.read.is_empty());
+    d.now = 100 + LEASE_WAIT_MAX_MS;
+    assert_eq!(
+        lease_gate(&mut l, &mut d, 2, 1, LeaseState::Rebuild),
+        LeaseGate::GaveUp
+    );
+    assert_eq!(d.fails[0].body, FailBody::LeaseLost);
+    assert!(d.fails[0].retryable);
+    assert_eq!(d.read, vec![vec![2]]);
+}

@@ -20,6 +20,7 @@ fn rec(harness: AgentHarness) -> SessionRecord {
         claude_pool: Some(Some("p1".into())),
         unseen_own_after_seq: None,
         canceled_by: None,
+        parked: Default::default(),
     }
 }
 
@@ -278,4 +279,73 @@ fn persist_normal_turn_clears_marks_when_advanced() {
 fn start_seq_is_thread_end() {
     assert_eq!(turn_start_seq(&[m("a", 3), m("b", 9), m("c", 4)]), 9);
     assert_eq!(turn_start_seq(&[]), 0);
+}
+
+/// X5c: 하네스가 오가면 앞 하네스의 세션은 그 칸에 넣고, 돌아오면 그 세션(id·커서·횟수·계정)을 잇는다. 작업 폴더는 하나다.
+#[test]
+fn harness_switch_parks_and_resumes_each_harness_session() {
+    let mut new_id = ids();
+    let to_codex = used(reconcile_record(
+        Some(rec(AgentHarness::ClaudeCode)),
+        AgentHarness::Codex,
+        AX,
+        &mut new_id,
+    ));
+    assert_eq!(to_codex.harness, AgentHarness::Codex);
+    assert_eq!((to_codex.last_fed_seq, to_codex.turns_run), (0, 0));
+    assert_eq!(to_codex.workspace_dir, "/w");
+    assert!(to_codex.parked.contains_key("claude-code"));
+    // codex 가 한 턴 돈 뒤 claude-code 로 돌아온다.
+    let ran = SessionRecord {
+        session_id: Some("cx".into()),
+        last_fed_seq: 20,
+        turns_run: 1,
+        ..to_codex
+    };
+    let back = used(reconcile_record(
+        Some(ran),
+        AgentHarness::ClaudeCode,
+        AX,
+        &mut new_id,
+    ));
+    assert_eq!(back.session_id.as_deref(), Some("old"));
+    assert_eq!((back.last_fed_seq, back.turns_run), (10, 3));
+    assert_eq!(back.claude_account.as_deref(), Some("a1"));
+    assert_eq!(back.parked["codex"].session_id.as_deref(), Some("cx"));
+    assert!(!back.parked.contains_key("claude-code"));
+    // 그리고 다시 codex 로 — codex 세션을 잇는다.
+    let again = used(reconcile_record(
+        Some(back),
+        AgentHarness::Codex,
+        AX,
+        &mut new_id,
+    ));
+    assert_eq!(again.session_id.as_deref(), Some("cx"));
+    assert_eq!((again.last_fed_seq, again.turns_run), (20, 1));
+}
+
+/// X5c: 넣어 둔 세션도 계정 축이 바뀌었으면(풀 있는 하네스) 잇지 않는다 — 다른 하네스 칸은 남긴다.
+#[test]
+fn parked_session_still_honors_the_account_axis() {
+    let mut new_id = ids();
+    let mut r = rec(AgentHarness::Codex);
+    r.parked.insert(
+        "claude-code".into(),
+        crate::session_store::ParkedSession {
+            session_id: Some("cc".into()),
+            last_fed_seq: 5,
+            turns_run: 2,
+            claude_account: Some("other".into()),
+            claude_pool: Some(Some("p1".into())),
+        },
+    );
+    let got = used(reconcile_record(
+        Some(r),
+        AgentHarness::ClaudeCode,
+        AX,
+        &mut new_id,
+    ));
+    assert_ne!(got.session_id.as_deref(), Some("cc"));
+    assert_eq!((got.last_fed_seq, got.turns_run), (0, 0));
+    assert!(got.parked.contains_key("codex"));
 }

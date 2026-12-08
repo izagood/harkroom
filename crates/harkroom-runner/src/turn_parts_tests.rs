@@ -120,6 +120,7 @@ fn attempt_command_sets_only_attempt_fields() {
         claude_pool: Some(None),
         unseen_own_after_seq: None,
         canceled_by: None,
+        parked: Default::default(),
     };
     let session = TurnSession {
         rec: rec.clone(),
@@ -162,6 +163,7 @@ fn account_folder_is_applied_last() {
         claude_pool: Some(None),
         unseen_own_after_seq: None,
         canceled_by: None,
+        parked: Default::default(),
     };
     let session = TurnSession {
         rec: rec.clone(),

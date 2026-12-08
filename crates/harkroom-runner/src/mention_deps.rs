@@ -32,6 +32,10 @@ pub trait MentionIo {
     ) -> Result<(), String>;
     fn mark_read(&mut self, ids: &[i64]) -> Result<(), String>;
     fn issue_lease(&mut self, cause: &str) -> LeaseOutcome;
+    /// X5c — 이 멘션의 부품을 지은 하네스. 임대가 다른 하네스를 실었으면 다시 지어야 한다. 모르면 `None`(대조 안 함).
+    fn built_harness(&self) -> Option<crate::adapter::AgentHarness> {
+        None
+    }
     /// 이 턴의 계정 풀을 서버가 골랐으면 그 이름(턴 칸 답에 풀이 실려 왔다, CR5). 기본은 없다.
     fn server_pool(&mut self) -> Option<String> {
         None
@@ -81,6 +85,9 @@ impl<L: RunnerLink> MentionIo for LinkIo<'_, L> {
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
+    fn built_harness(&self) -> Option<crate::adapter::AgentHarness> {
+        self.harness
+    }
     fn issue_lease(&mut self, cause: &str) -> LeaseOutcome {
         crate::call_timing::timed("POST /agent/turn-leases", || {
             let work = self.thread_key.and_then(|k| self.rest.slot_work(k));
@@ -122,6 +129,10 @@ pub trait MentionHooks {
     fn lease_issued(&mut self, cause: &str, lease: TurnLease);
     /// 이 멘션에 이미 받은 답(재시도·계정 전환 — 정본 `held.get(cause)`). 있으면 다시 발급을 청하지 않는다.
     fn prior_lease(&mut self, _cause: &str) -> Option<LeaseState> {
+        None
+    }
+    /// X5c — 이 멘션의 받은 임대가 실은 하네스(없으면 `None`).
+    fn prior_harness(&self, _cause: &str) -> Option<crate::adapter::AgentHarness> {
         None
     }
     /// 서버가 임대를 주지 않았다 — 적어 두고 재시도마다 다시 묻지 않는다.
@@ -216,18 +227,51 @@ impl<I: MentionIo, H: MentionHooks> SettleDeps for MentionDeps<'_, I, H> {
     }
 }
 
+impl<I: MentionIo, H: MentionHooks> MentionDeps<'_, I, H> {
+    /// X5c — 임대가 실은 하네스 `h` 가 부품을 지은 하네스와 다르면 [`LeaseState::Rebuild`]: 임대는 장부에 쥔 채로 이번 시도를
+    /// 접고, 다음 준비가 `h` 로 다시 짓는다(`mention_body`). 같거나 어느 한쪽을 모르면 `None`(지금 그대로 돈다).
+    /// 다른 하네스로 지은 명령에 그 하네스용 자격을 싣지 않는다 — 어긋난 채로는 돌리지 않는다.
+    fn harness_gate(
+        &mut self,
+        mention_id: &str,
+        h: Option<crate::adapter::AgentHarness>,
+    ) -> Option<LeaseState> {
+        let (Some(h), Some(built)) = (h, self.io.built_harness()) else {
+            return None;
+        };
+        if h == built {
+            return None;
+        }
+        self.hooks.log(&format!(
+            "임대 하네스 {}가 지은 하네스 {}와 달라 {}의 부품을 다시 짓는다",
+            h.as_str(),
+            built.as_str(),
+            mention_id
+        ));
+        Some(LeaseState::Rebuild)
+    }
+}
+
 impl<I: MentionIo, H: MentionHooks> RunDeps<AttemptError> for MentionDeps<'_, I, H> {
     fn lane(&mut self, thread_key: &str, anchor: &str) -> Vec<Option<ClaudeAccount>> {
         (self.lane)(thread_key, anchor)
     }
     fn acquire_lease(&mut self, mention_id: &str) -> LeaseState {
         if let Some(prior) = self.hooks.prior_lease(mention_id) {
+            if prior == LeaseState::Ready {
+                let h = self.hooks.prior_harness(mention_id);
+                if let Some(state) = self.harness_gate(mention_id, h) {
+                    return state;
+                }
+            }
             return prior;
         }
         match self.io.issue_lease(mention_id) {
             LeaseOutcome::Lease(l) => {
+                let h = l.harness;
                 self.hooks.lease_issued(mention_id, l);
-                LeaseState::Ready
+                self.harness_gate(mention_id, h)
+                    .unwrap_or(LeaseState::Ready)
             }
             LeaseOutcome::LeaseUsed => LeaseState::LeaseUsed,
             LeaseOutcome::Unreachable => LeaseState::Unreachable,
