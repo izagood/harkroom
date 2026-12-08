@@ -192,52 +192,70 @@ void main() {
     expect(find.byKey(const Key('exchange-r4')), findsOneWidget);
   });
 
-  test('splitBandsAtResults — 결과물 앞뒤로 띠를 쪼개고, 같은 아티팩트 옛 버전은 띠에 남는다(s127)', () {
-    MessageRow m(String id, {Map<String, Object?>? meta, String? artifact}) => MessageRow.fromJson({
-      'id': id,
-      'seq': 1,
-      'channelId': 'c1',
-      'threadRootId': 'root',
-      'authorId': 'codex',
-      'body': id,
-      'kind': 'user',
-      'lane': 'work',
-      'meta': ?meta,
-      'createdAt': DateTime.utc(2026, 12, 1).toIso8601String(),
-      if (artifact != null)
-        'attachments': [
-          {
-            'id': 'f-$id',
-            'filename': 'p.html',
-            'contentType': 'text/html',
-            'sizeBytes': 1,
-            'artifact': {'artifactId': artifact, 'version': 1},
-          },
-        ],
-    });
+  test('결과는 띠를 쪼개고, 같은 미리보기 옛 버전은 앞 띠로 옮기며 최신에 버전 표지가 붙는다(s127 ②④)', () {
+    MessageRow m(String id, {Map<String, Object?>? meta, String body = '', Map<String, Object?>? artifact}) =>
+        MessageRow.fromJson({
+          'id': id, 'seq': 1, 'channelId': 'c1', 'threadRootId': 'root', 'authorId': 'codex', 'body': body.isEmpty ? id : body,
+          'kind': 'user', 'lane': 'work', 'meta': ?meta,
+          'createdAt': DateTime.utc(2026, 12, 1).toIso8601String(),
+          if (artifact != null)
+            'attachments': [
+              {'id': 'f-$id', 'filename': 'p.html', 'contentType': 'text/html', 'sizeBytes': 1, 'artifact': artifact},
+            ],
+        });
     final rows = [
       m('a'),
-      m('v1', artifact: 'art'),
+      m('v1', artifact: {'artifactId': 'art', 'version': 1}),
       m('b'),
-      m(
-        'fail',
-        meta: {
-          'kind': 'failure',
-          'failure': {'retryable': true},
-        },
-      ),
-      m('v2', artifact: 'art'),
+      m('fail', meta: {'kind': 'failure', 'failure': {'retryable': true}}),
+      m('v2', artifact: {'artifactId': 'art', 'version': 2, 'latestVersion': 3}),
       m('c'),
     ];
-    final band = FoldExchange(messages: rows, items: [for (final r in rows) FoldMessage(r)], lane: true);
-    final out = splitBandsAtResults([band], latestArtifactMessage: latestArtifactMessages(rows));
+    final folded = collapseArtifactVersions(groupAgentExchanges(groupProgress(rows), {'codex'}.contains));
     String enc(FoldSlot s) => switch (s) {
-      FoldMessage(:final message) => message.id,
-      FoldExchange(:final messages) => '[${messages.map((x) => x.id).join(',')}]',
-      FoldProgress() => 'p',
-    };
-    expect(out.map(enc), ['[a,v1,b]', 'fail', 'v2', '[c]']);
-    expect(bandChips((out.first as FoldExchange).rows), (previews: 1, merges: 0, cards: 0));
+          FoldMessage(:final message) => message.id,
+          FoldExchange(:final messages) => '[${messages.map((x) => x.id).join(',')}]',
+          FoldProgress() => 'p',
+        };
+    expect(folded.slots.map(enc), ['[a,v1,b]', 'fail', 'v2', '[c]']);
+    expect(folded.tags, {'v2': (version: 3, count: 2)});
+    expect(bandChips((folded.slots.first as FoldExchange).rows), (previews: 1, merges: 0, cards: 0));
+    expect(stringsFor('ko').resultVersions(3, 2), 'v3 · 버전 2개');
+    expect(stringsFor('en').resultVersions(3, 2), 'v3 · 2 versions');
+  });
+
+  test('approvedResultIds — 답한 선택의 본문·prompt 링크만 센다(s127 ⑤)', () {
+    MessageRow ask(String id, String body, {Object? answered, String? prompt}) => MessageRow.fromJson({
+          'id': id, 'seq': 1, 'channelId': 'c1', 'threadRootId': 'root', 'authorId': 'codex', 'body': body,
+          'kind': 'user', 'createdAt': DateTime.utc(2026, 12, 1).toIso8601String(),
+          'meta': {
+            'kind': 'ask',
+            'ask': {
+              'options': [
+                {'id': 'a', 'label': 'A'},
+                {'id': 'b', 'label': 'B'},
+              ],
+              'to': {'kind': 'human'},
+              'answeredWith': ?answered,
+              'prompt': ?prompt,
+            },
+          },
+        });
+    expect(
+      approvedResultIds([
+        ask('q1', '이거 괜찮아? harkroom://message/m1', answered: 'a'),
+        ask('q2', '본문', answered: 'b', prompt: 'harkroom://message/m2 봐 줘'),
+        ask('q3', '아직 harkroom://message/m3'),
+      ]),
+      {'m1', 'm2'},
+    );
+  });
+
+  test('bandWindow — 21줄부터 앞 3 · 뒤 3, 찾은 줄 ±3 을 합친다(s127 ⑥)', () {
+    expect(bandWindow(20, null), [(0, 20)]);
+    expect(bandWindow(30, null), [(0, 3), (27, 30)]);
+    expect(bandWindow(30, 15), [(0, 3), (12, 19), (27, 30)]);
+    expect(bandWindow(30, 4), [(0, 8), (27, 30)]);
   });
 
   testWidgets('작업 로그 띠 문구 — en', (tester) async {

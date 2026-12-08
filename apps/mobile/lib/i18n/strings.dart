@@ -473,6 +473,11 @@ abstract class Strings {
   String bandChipPreviews(int n);
   String bandChipMerges(int n);
   String bandChipCards(int n);
+  /// 결과 아래 줄(s127) — 「v3 · 버전 3개」 · 「✓승인됨」.
+  String resultVersions(int version, int count);
+  String get resultApproved;
+  /// 긴 띠 가운데를 여는 단추(s127 ⑥).
+  String bandMore(int n);
   String exchangeAttachments(int n);
 
   /// 접힌 줄 끝 「마지막 {time}」 — 데스크톱 `speech.exchange.last`.
@@ -1644,6 +1649,9 @@ abstract class Strings {
 /// 무조건 빨개지고, 그 시험을 끄면 진짜로 번역이 빠진 키도 함께 통과한다. 예외를
 /// **값으로** 적어 두는 것이 시험을 끄는 것보다 낫다 — 늘어나면 눈에 보인다.
 const Set<String> i18nAllowSameAsEnglish = {
+  // 띠 칩 「🎨 N」·「PR N」 — 그림 글자·약어와 수뿐이라 두 언어가 같다(데스크톱 `speech.band.chip.*`).
+  'bandChipPreviews',
+  'bandChipMerges',
   // 작업 로그 긴 구간의 기간 「{from}–{to} ({duration})」 — 시각·길이뿐이라 두 언어가 같다(데스크톱 `speech.lane.period`).
   'lanePeriod',
   // 카드 B 상태 줄 — 기호·선택지 이름·시각·계정 이름뿐이라 두 언어가 같다(Q4 designer a).
@@ -1837,6 +1845,9 @@ Map<String, String> stringsToMap(Strings s) => {
       'bandChipPreviews': s.bandChipPreviews(0),
       'bandChipMerges': s.bandChipMerges(0),
       'bandChipCards': s.bandChipCards(0),
+      'resultVersions': s.resultVersions(0, 0),
+      'resultApproved': s.resultApproved,
+      'bandMore': s.bandMore(0),
       'exchangeAttachments': s.exchangeAttachments(0),
       'exchangeLast': s.exchangeLast,
       'laneViewLabel': s.laneViewLabel,

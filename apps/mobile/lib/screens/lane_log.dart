@@ -208,6 +208,9 @@ class _LaneLogListState extends State<LaneLogList> {
   final Set<String> _openHours = {};
   final Set<String> _fullHours = {};
 
+  /// 긴 띠(21–49줄)의 가운데를 연 적이 있는가(s127 ⑥) — 한 번 열면 전부 보인다.
+  bool _showAllLines = false;
+
   /// 찾은 글이 든 줄의 대표 id(진행 묶음은 안의 어느 글이든 그 줄).
   String? get _hitRow {
     final h = widget.highlightId;
@@ -253,8 +256,30 @@ class _LaneLogListState extends State<LaneLogList> {
 
     final children = <Widget>[];
     if (rows.length < laneHourGroupMin) {
-      for (var i = 0; i < rows.length; i++) {
-        children.addAll(row(i, 0));
+      // s127 ⑥ — 21줄 이상이면 앞 3 · 뒤 3(+ 찾은 줄 ±3)만, 가운데는 「N줄 더 보기」 하나로 한 번에 연다.
+      final hitIndex = hit == null ? null : rows.indexWhere((m) => m.id == hit);
+      final windows = widget.viewAll || _showAllLines ? [(0, rows.length)] : bandWindow(rows.length, hitIndex);
+      for (var w = 0; w < windows.length; w++) {
+        final (start, end) = windows[w];
+        if (w > 0) {
+          final gap = start - windows[w - 1].$2;
+          children.add(Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              key: Key('band-more-${rows[start].id}'),
+              style: TextButton.styleFrom(
+                foregroundColor: k.fgAgent,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                textStyle: const TextStyle(fontSize: 12),
+              ),
+              onPressed: () => setState(() => _showAllLines = true),
+              child: Text(t.bandMore(gap)),
+            ),
+          ));
+        }
+        for (var i = start; i < end; i++) {
+          children.addAll(row(i, start));
+        }
       }
     } else {
       final hours = laneHourBlocks(rows);

@@ -1296,11 +1296,17 @@ class StringsKo implements Strings {
   @override
   String laneWorkLog(int n) => '작업 로그 $n줄';
   @override
-  String bandChipPreviews(int n) => '미리보기 $n';
+  String bandChipPreviews(int n) => '🎨 $n';
   @override
-  String bandChipMerges(int n) => '머지 $n';
+  String bandChipMerges(int n) => 'PR $n';
   @override
   String bandChipCards(int n) => '카드 $n';
+  @override
+  String resultVersions(int version, int count) => 'v$version · 버전 $count개';
+  @override
+  String get resultApproved => '✓승인됨';
+  @override
+  String bandMore(int n) => '$n줄 더 보기';
   @override
   String exchangeAttachments(int n) => '첨부 $n개';
   @override

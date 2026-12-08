@@ -1295,11 +1295,17 @@ class StringsEn implements Strings {
   @override
   String laneWorkLog(int n) => n == 1 ? 'Work log · 1 line' : 'Work log · $n lines';
   @override
-  String bandChipPreviews(int n) => n == 1 ? '1 preview' : '$n previews';
+  String bandChipPreviews(int n) => '🎨 $n';
   @override
-  String bandChipMerges(int n) => n == 1 ? '1 merge' : '$n merges';
+  String bandChipMerges(int n) => 'PR $n';
   @override
-  String bandChipCards(int n) => n == 1 ? '1 card' : '$n cards';
+  String bandChipCards(int n) => 'card $n';
+  @override
+  String resultVersions(int version, int count) => 'v$version · $count versions';
+  @override
+  String get resultApproved => '✓approved';
+  @override
+  String bandMore(int n) => '$n more';
   @override
   String exchangeAttachments(int n) => n == 1 ? '1 attachment' : '$n attachments';
   @override

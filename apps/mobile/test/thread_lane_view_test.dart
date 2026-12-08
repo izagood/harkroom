@@ -218,7 +218,7 @@ void main() {
             {'id': 'a', 'label': 'A'},
             {'id': 'b', 'label': 'B'},
           ],
-          'to': {'kind': 'account', 'accountId': 'forge'},
+          'to': {'kind': 'human'},
         },
       }),
       _r('r4', 'forge', '다음 작업', lane: 'work'),
@@ -228,6 +228,23 @@ void main() {
     expect(find.byKey(const Key('exchange-r4')), findsOneWidget);
     expect(tester.getRect(find.byKey(const Key('exchange-r2'))).top,
         lessThan(tester.getRect(find.byKey(const Key('exchange-r4'))).top));
+  });
+
+  testWidgets('21–49줄 띠는 앞 3 · 뒤 3 + 「N줄 더 보기」 하나로 나머지를 연다(s127 ⑥)', (tester) async {
+    tester.view.physicalSize = const Size(375, 2000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    _replies = [for (var i = 0; i < 25; i++) _r('w$i', i.isEven ? 'forge' : 'codex', '작업 $i', lane: 'work')];
+    await _open(tester);
+    await tester.tap(find.byKey(const Key('exchange-w0')));
+    await tester.pump();
+    final rows = find.byWidgetPredicate((w) => w.key is ValueKey<String> && (w.key! as ValueKey<String>).value.startsWith('lane-log-row-'));
+    expect(rows, findsNWidgets(6));
+    expect(find.text(_ko.bandMore(19)), findsOneWidget);
+    await tester.tap(find.byKey(const Key('band-more-w22')));
+    await tester.pump();
+    expect(rows, findsNWidgets(25));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('스위치 칸은 28 높이로 서고, 누르는 면은 44 다(designer 수1)', (tester) async {
