@@ -321,6 +321,7 @@ TESTS=(
   ledger_mandate
   ledger_mandate_merge
   plan_dispose
+  plan_close
   late_report
   ui_check
   ui_check_off

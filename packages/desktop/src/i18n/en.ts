@@ -5264,6 +5264,8 @@ export const en = {
   'system.plan.autoOffManager': 'Auto-run off · turned off by the manager agent',
   'system.plan.autoOffDone': 'Auto-run finished · reached the end point',
   'system.plan.autoOffManagerChanged': 'Auto-run off · the manager agent changed',
+  'system.plan.closed': 'Plan closed · from {accountId}’s message · remaining steps leave disposal and reminders',
+  'system.plan.reopened': 'Plan reopened',
   'system.plan.autoOffSourceGone': 'Auto-run off · the source message was deleted',
   'system.plan.autoOffByGone': 'Auto-run off · the source author can no longer see this channel',
   'system.plan.autoOffMandate': 'Auto-run off · the delegation ended',

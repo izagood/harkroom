@@ -34,6 +34,8 @@ const Map<String, List<String>> systemI18nArgs = {
   'system.plan.autoOffManager': [],
   'system.plan.autoOffDone': [],
   'system.plan.autoOffManagerChanged': [],
+  'system.plan.closed': ['accountId'],
+  'system.plan.reopened': [],
   'system.plan.autoOffSourceGone': [],
   'system.plan.autoOffByGone': [],
   'system.plan.autoOffMandate': [],

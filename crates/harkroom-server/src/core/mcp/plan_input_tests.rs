@@ -332,3 +332,47 @@ fn handoff_is_read_and_stamps_are_not() {
             .is_some()
     );
 }
+
+/// EC8 — `closed` 칸: 닫기(근거 글 id)·다시 열기(null)·다른 칸과 섞이면 alone=false. `parse_item` 은 그 꼴을 받지 않는다.
+#[test]
+fn closed_arg_parses_alone_or_not() {
+    let root = "00000000-0000-4000-8000-000000000001";
+    let src = "00000000-0000-4000-8000-000000000002";
+    let c = parse_closed(
+        &json!({ "threadRootId": root, "type": "plan", "closed": { "sourceMessageId": src } }),
+    )
+    .unwrap();
+    assert_eq!(
+        c,
+        CloseItem {
+            root: root.into(),
+            source: Some(src.into()),
+            alone: true
+        }
+    );
+    let c = parse_closed(&json!({ "threadRootId": root, "type": "plan", "closed": null })).unwrap();
+    assert_eq!((c.source, c.alone), (None, true));
+    let c = parse_closed(
+        &json!({ "threadRootId": root, "type": "plan", "closed": null, "auto": null }),
+    )
+    .unwrap();
+    assert!(!c.alone);
+    let c = parse_closed(&json!({ "threadRootId": root, "type": "step", "closed": null })).unwrap();
+    assert!(!c.alone);
+    assert!(
+        parse_closed(
+            &json!({ "threadRootId": root, "type": "plan", "closed": { "sourceMessageId": "x" } })
+        )
+        .is_none()
+    );
+    assert!(
+        parse_closed(&json!({ "threadRootId": root, "type": "plan", "closed": true })).is_none()
+    );
+    assert!(parse_closed(&json!({ "threadRootId": root, "type": "plan" })).is_none());
+    assert!(parse_item(&json!({ "threadRootId": root, "type": "plan", "closed": null })).is_none());
+    // auto 갈래도 closed 가 섞이면 혼자가 아니다.
+    let a =
+        parse_auto(&json!({ "threadRootId": root, "type": "plan", "auto": null, "closed": null }))
+            .unwrap();
+    assert!(!a.alone);
+}

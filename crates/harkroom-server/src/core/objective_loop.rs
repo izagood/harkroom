@@ -366,14 +366,15 @@ macro_rules! state_sql {
              and not (am.meta ? 'wake') and not (am.meta ? 'loopStall') \
              and coalesce(am.meta->>'kind', '') <> 'failure'), \
          w.state)), \
-       w.channel_id::text, w.source_message_id::text, w.title \
+       w.channel_id::text, w.source_message_id::text, w.title, \
+       coalesce((select jsonb_typeof(p.doc->'closed') = 'object' from thread_plan p where p.root_id = w.thread_root_id), false) \
      from work w where w.id = $1::uuid and w.assignee_account_id = $2::uuid"
     };
 }
 
 /// 작업 하나의 회차 상태 — `$1` 작업, `$2` 담당. 그 담당의 작업이 아니면 0줄.
 /// 돌려주는 칸: 닫혔는가, 회차, 진전 없는 회차 수, 지난 지문, 지난 회차 뒤 사람 글이 있는가, 걸린 예약이 있는가, 지금 지문,
-/// 채널, 목적 글, 제목. 지문은 계획 판 번호·아래 작업 상태·PR 감시 head·담당이 그 스레드에 쓴 글(수·마지막 시각)·작업 상태를
+/// 채널, 목적 글, 제목, 그 스레드 계획판이 닫혔는가(EC8). 지문은 계획 판 번호·아래 작업 상태·PR 감시 head·담당이 그 스레드에 쓴 글(수·마지막 시각)·작업 상태를
 /// 접은 md5 다(본문은 들어가지 않는다). 담당 이름으로 서버가 세운 줄(예약 대기 줄 `wake`·멈춤 카드 `loopStall`)은 세지 않는다 —
 /// 루프가 스스로 세운 줄이 진전으로 읽히면 멈추지 않는다. 커밋은 PR 감시 head 로만 보인다(서버에 커밋 원본이 없다).
 pub const STATE_SQL: &str = state_sql!();
@@ -409,6 +410,8 @@ pub struct State {
     pub channel_id: String,
     pub source_message_id: Option<String>,
     pub title: String,
+    /// 그 스레드 계획판이 닫혔다(EC8 `closed`) — 사람이 「끝」이라 한 스레드라 목적 다시 알림을 건너뛴다.
+    pub plan_closed: bool,
 }
 
 type StateRow = (
@@ -422,6 +425,7 @@ type StateRow = (
     String,
     Option<String>,
     String,
+    bool,
 );
 
 fn state(r: StateRow) -> State {
@@ -436,6 +440,7 @@ fn state(r: StateRow) -> State {
         channel_id: r.7,
         source_message_id: r.8,
         title: r.9,
+        plan_closed: r.10,
     }
 }
 
@@ -444,11 +449,14 @@ pub fn plan(s: &State) -> Result<Round, Step> {
     plan_with(s, false)
 }
 
+/// 계획판이 닫힌 스레드(EC8)는 `plan_closed` 로 건너뛴다 — 미처분 회차여도 그렇다(닫힌 계획에는 미처분이 없다).
 /// [`plan`] 에 미처분 회차인가(`undisposed`, HD2′)를 더한 것 — 미처분 때문에 부르는 회차는 걸린 예약을 보고 물러나지 않는다
 /// (상관없는 예약으로 빠져나가는 길을 막는다). 닫힘·회차 상한은 그대로다.
 pub fn plan_with(s: &State, undisposed: bool) -> Result<Round, Step> {
     if s.closed {
         Err(Step::Skip("closed"))
+    } else if s.plan_closed {
+        Err(Step::Skip("plan_closed"))
     } else if s.pending_wake && !undisposed {
         Err(Step::Wait("wake"))
     } else {
@@ -1623,7 +1631,19 @@ mod tests {
             channel_id: "c".into(),
             source_message_id: Some("00000000-0000-4000-8000-000000000001".into()),
             title: "배포  확인\n@someone 에게".into(),
+            plan_closed: false,
         }
+    }
+
+    #[test]
+    fn closed_plan_skips_the_recall_even_for_undisposed_rounds() {
+        let mut s = st();
+        s.plan_closed = true;
+        assert_eq!(plan(&s), Err(Step::Skip("plan_closed")));
+        assert_eq!(plan_with(&s, true), Err(Step::Skip("plan_closed")));
+        // 작업이 닫힌 것이 앞이다.
+        s.closed = true;
+        assert_eq!(plan(&s), Err(Step::Skip("closed")));
     }
 
     #[test]

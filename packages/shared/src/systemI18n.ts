@@ -52,6 +52,8 @@ export const SYSTEM_I18N_ARGS = Object.freeze({
   'system.plan.autoOffManager': [],
   'system.plan.autoOffDone': [],
   'system.plan.autoOffManagerChanged': [],
+  'system.plan.closed': ['accountId'],
+  'system.plan.reopened': [],
   'system.plan.autoOffSourceGone': [],
   'system.plan.autoOffByGone': [],
   'system.plan.autoOffMandate': [],

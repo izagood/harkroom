@@ -430,6 +430,7 @@ const ITEM_KEYS: &[&str] = &[
     "managerId",
     "capacity",
     "ifRev",
+    "closed",
 ];
 
 /// `auto` 칸이 있는 `thread.plan.item` 인자. 칸이 없거나 zod 가 거절할 꼴이면 `None`(거절 글은 TS 가 쓴다).
@@ -453,10 +454,47 @@ pub fn parse_auto(args: &Value) -> Option<AutoItem> {
     Some(AutoItem { root, auto, alone })
 }
 
-/// `thread.plan.item` 인자(zod `planItemShape`). `auto` 칸이 있으면 `None` — 그 꼴은 [`parse_auto`] 몫이다.
+/// `closed` 칸이 있는 `thread.plan.item` 인자(EC8 계획 닫기).
+#[derive(Debug, PartialEq, Eq)]
+pub struct CloseItem {
+    pub root: String,
+    /// `Some(근거 사람 글 id)` = 닫기, `None`(`closed: null`) = 다시 열기.
+    pub source: Option<String>,
+    /// `type: "plan"` 말고 다른 칸이 없다(`auto` 포함).
+    pub alone: bool,
+}
+
+/// `closed` 칸이 있는 `thread.plan.item` 인자. 칸이 없거나 zod 가 거절할 꼴이면 `None`.
+pub fn parse_closed(args: &Value) -> Option<CloseItem> {
+    let o = args.as_object()?;
+    let source = match o.get("closed")? {
+        Value::Null => None,
+        Value::Object(c) => Some(
+            c.get("sourceMessageId")?
+                .as_str()
+                .filter(|s| is_zod_uuid(s))?
+                .to_owned(),
+        ),
+        _ => return None,
+    };
+    let root = o.get("threadRootId")?.as_str().filter(|s| is_zod_uuid(s))?;
+    let type_plan = o.get("type").and_then(Value::as_str) == Some("plan");
+    let others = o
+        .keys()
+        .filter(|k| k.as_str() == "auto" || ITEM_KEYS.contains(&k.as_str()))
+        .filter(|k| !["type", "closed"].contains(&k.as_str()))
+        .count();
+    Some(CloseItem {
+        root: root.to_owned(),
+        source,
+        alone: type_plan && others == 0,
+    })
+}
+
+/// `thread.plan.item` 인자(zod `planItemShape`). `auto`·`closed` 칸이 있으면 `None` — 그 꼴은 [`parse_auto`]·[`parse_closed`] 몫이다.
 pub fn parse_item(args: &Value) -> Option<(String, ItemPatch)> {
     let o = args.as_object()?;
-    if o.contains_key("auto") {
+    if o.contains_key("auto") || o.contains_key("closed") {
         return None;
     }
     parse_patch(o)

@@ -326,6 +326,13 @@ pub async fn answer(
         }
         return Some(super::plan_read::answer(read, me, args).await);
     }
+    if tool == "thread.plan.item" && args.get("closed").is_some() {
+        // EC8 계획 닫기 — 자동 진행 켜기와 같은 쓰기·글 올리기 권한을 쓴다(새 칸·새 권한 없음).
+        let Some(post) = writes.plan_auto.as_deref().filter(|_| writes.plan_read) else {
+            return Some(None);
+        };
+        return Some(super::plan_close::answer(read, post, me, args).await);
+    }
     if tool == "thread.plan.item" && args.get("auto").is_some() {
         let Some(post) = writes.plan_auto.as_deref().filter(|_| writes.plan_read) else {
             return Some(None);

@@ -38,6 +38,7 @@ pub mod permission_request;
 pub mod permission_scope;
 pub mod piece_verdict;
 pub mod plan_auto;
+pub mod plan_close;
 pub mod plan_input;
 pub mod plan_read;
 pub mod plan_write;
