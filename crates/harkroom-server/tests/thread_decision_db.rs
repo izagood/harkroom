@@ -332,6 +332,33 @@ async fn ledger_accepts_human_answered_cards_only() {
     let mut perm_meta = card(&h.id, json!({}));
     perm_meta["permissionRequest"] = json!({ "kind": "tool" });
     let perm = say(&read, &pubc, Some(&root), &a.id, "권한", perm_meta).await;
+    // 결정이 TS 길로 가는 다른 표지(권한 거울·머지 거절·사슬 백스톱)도 근거가 아니다.
+    let mut ts_only = Vec::new();
+    for k in ["permissionMirror", "mergeDenial", "chainBackstop"] {
+        let mut m = card(&h.id, json!({}));
+        m[k] = json!({ "kind": "x" });
+        ts_only.push(say(&read, &pubc, Some(&root), &a.id, "권한류", m).await);
+    }
+    // 거울 카드: 원본이 다른 스레드에 있어도 거울은 이 스레드 — 근거로 받지 않는다(원본 카드를 쓴다).
+    let mirror = say(
+        &read,
+        &pubc,
+        Some(&root),
+        &a.id,
+        "물음(거울)",
+        card(&h.id, json!({ "mirrorOf": other_root })),
+    )
+    .await;
+    // 묶음 「추천대로 일괄」 답은 받되 「(일괄 답)」 표지를 붙인다.
+    let bundled = say(
+        &read,
+        &pubc,
+        Some(&root),
+        &a.id,
+        "물음(묶음)",
+        card(&h.id, json!({ "answeredVia": "bundle" })),
+    )
+    .await;
     let elsewhere = say(
         &read,
         &pubc,
@@ -362,19 +389,24 @@ async fn ledger_accepts_human_answered_cards_only() {
     assert_eq!(code(&call(&a, add(&by_agent)).await), "invalid_source");
     assert_eq!(code(&call(&a, add(&open)).await), "invalid_source");
     assert_eq!(code(&call(&a, add(&perm)).await), "invalid_source");
+    for src in &ts_only {
+        assert_eq!(code(&call(&a, add(src)).await), "invalid_source", "{src}");
+    }
+    assert_eq!(code(&call(&a, add(&mirror)).await), "invalid_source");
     assert_eq!(code(&call(&a, add(&elsewhere)).await), "source_outside");
 
-    for src in [&picked, &typed, &human_fake] {
+    for src in [&picked, &typed, &human_fake, &bundled] {
         let r = call(&a, add(src)).await;
         assert_eq!(r["ok"], true, "{r}");
     }
     let r = call(&b, json!({ "threadRootId": root })).await;
     let ds = r["decisions"].as_array().unwrap();
-    assert_eq!(ds.len(), 3, "{r}");
+    assert_eq!(ds.len(), 4, "{r}");
     assert_eq!(ds[0]["text"], "1~3 추천대로");
     assert_eq!(ds[0]["sourceAuthorId"], h.id.as_str());
     assert_eq!(ds[0]["by"], a.id.as_str());
     assert_eq!(ds[1]["text"], "1~3 추천대로 — N0부터");
     assert_eq!(ds[2]["text"], "사람 본문");
     assert_eq!(ds[2]["sourceAuthorId"], h.id.as_str());
+    assert_eq!(ds[3]["text"], "1~3 추천대로 (일괄 답)");
 }

@@ -162,7 +162,17 @@ fn ec10b_card_branch_requires_human_answer_and_skips_permission_cards() {
     assert!(
         SOURCE_SQL.contains("b.kind = 'human' and b.deleted_at is null and b.disabled_at is null")
     );
-    assert!(SOURCE_SQL.contains("not jsonb_exists(m.meta, 'permissionRequest')"));
+    // 결정이 TS 길로 가는 표지(권한·머지류 카드)는 하나도 빠짐없이 뺀다 — 상수에 표지가 늘면 이 시험이 깨진다.
+    let card = card_answered!();
+    for k in crate::core::ask::TS_ONLY_MARKERS {
+        assert!(card.contains(&format!("'{k}'")), "{k} not excluded");
+    }
+    assert!(card.contains("jsonb_exists_any(m.meta, array["));
+    // 거울 카드는 근거가 아니다(원본 카드를 쓴다).
+    assert!(card.contains("m.meta->'ask'->>'mirrorOf' is null"));
+    assert!(SOURCE_SQL.contains(card));
+    // 묶음 일괄 답은 표지를 붙인다.
+    assert!(body.contains("' (일괄 답)'"));
     assert!(SOURCE_SQL.contains("c.id = m.author_id and c.kind = 'human'"));
     // 지워진 글·자동화 글은 여전히 거른다.
     assert!(SOURCE_SQL.contains("m.deleted_at is null and m.kind = 'user'"));

@@ -43,14 +43,19 @@ macro_rules! is_card {
     };
 }
 
-/// EC10b — 근거로 받는 카드 답: [`is_card!`] 이고, 답한 이(`answeredBy`)가 살아 있는 사람 계정이며, 서버가 세운 권한·머지 카드
-/// (`permissionRequest`)가 아니다. `answeredBy` 는 글자로 견준다(모양이 틀려도 캐스트 오류가 나지 않게).
+/// EC10b — 근거로 받는 카드 답: [`is_card!`] 이고, 답한 이(`answeredBy`)가 살아 있는 사람 계정이며,
+/// - 권한·머지류 카드가 아니다 — 결정이 TS 길로 가는 표지(`ask.rs` `TS_ONLY_MARKERS`) 넷 모두. 시험이 상수와 이 목록을 묶는다.
+/// - 거울 카드(`meta.ask.mirrorOf`)가 아니다 — 거울의 선택지 이름표는 거울을 세운 에이전트가 쓴 값이고 범위도 원본이 아니라
+///   거울 자리로 읽히므로, 근거로는 원본 카드를 쓴다(원본에는 범위 규칙이 그대로 걸린다).
+///
+/// `answeredBy` 는 글자로 견준다(모양이 틀려도 캐스트 오류가 나지 않게).
 macro_rules! card_answered {
     () => {
         concat!(
             "(",
             is_card!(),
-            " and not jsonb_exists(m.meta, 'permissionRequest') \
+            " and not jsonb_exists_any(m.meta, array['permissionRequest', 'permissionMirror', 'mergeDenial', 'chainBackstop']) \
+              and m.meta->'ask'->>'mirrorOf' is null \
               and exists(select 1 from account b where b.kind = 'human' and b.deleted_at is null and b.disabled_at is null \
                          and b.id::text = m.meta->'ask'->>'answeredBy'))"
         )
@@ -69,7 +74,8 @@ macro_rules! source_author {
 }
 
 /// EC10b — 근거 글의 원문: 카드 답이면 **사람이 고른 답 이름표(+ 직접 덧붙인 답)** 만 — 에이전트가 쓴 물음은 사람 말이 아니라 넣지 않는다.
-/// 이름표는 고른 선택지(`options[].id == answeredWith`)의 `label`, 없으면 `answeredWith` 그대로. 쓰기·읽기가 같은 식을 써서 구간이 맞는다.
+/// 이름표는 고른 선택지(`options[].id == answeredWith`)의 `label`, 없으면 `answeredWith` 그대로. 묶음 「추천대로 일괄」 답(`answeredVia`)은
+/// 줄마다 고른 것이 아니라 끝에 「(일괄 답)」 표지를 붙인다. 쓰기·읽기가 같은 식을 써서 구간이 맞는다.
 macro_rules! source_body {
     () => {
         concat!(
@@ -80,6 +86,7 @@ macro_rules! source_body {
                              where o->>'id' = m.meta->'ask'->>'answeredWith' and coalesce(o->>'label', '') <> '' limit 1), \
                             m.meta->'ask'->>'answeredWith') \
                    || coalesce(' — ' || nullif(m.meta->'ask'->>'answeredText', ''), '') \
+                   || case when coalesce(m.meta->'ask'->>'answeredVia', '') <> '' then ' (일괄 답)' else '' end \
               else m.body end)"
         )
     };
