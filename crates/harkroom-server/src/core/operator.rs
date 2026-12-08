@@ -135,6 +135,8 @@ impl OperatorCore {
             core.hub.clone(),
             super::wake_deliver::WAKE_DELIVER_INTERVAL,
         );
+        // X4b — 반납 알림. 권한이 없으면 띄우지 않는다(보내는 것은 단계 고르기가 `on` 일 때만).
+        super::release_nudge::spawn(core.write.clone(), core.hub.clone());
         // I2b — 잡기 프레임. 스위치가 꺼져 있으면 `work_claim_disabled` 로만 답한다.
         super::work_claim_frames::spawn(core.write.clone(), core.hub.clone());
         super::operator_frames::spawn(

@@ -127,6 +127,9 @@ fn not_found() -> Response {
     json_err(StatusCode::NOT_FOUND, "not_found", "no such live lease")
 }
 
+/// 단계 기다림의 오류 코드 — 러너 `rest.rs` 가 같은 글자로 읽는다.
+pub const TIER_WAIT_CODE: &str = "credential_tier_wait";
+
 /// `POST /agent/turn-leases`.
 pub async fn issue(
     State(st): State<Arc<LeaseState>>,
@@ -190,6 +193,12 @@ pub async fn issue(
                 "this mention has already had a lease; a lease is issued once per mention",
             )
         }
+        // X4a·security C2 — 단계 기다림: 임대 없음 → 러너는 턴을 시작하지 않고 미뤘다 다시 묻는다(`lease_used` 와 같은 미룸).
+        Issue::TierWait { t_star } => json_err(
+            StatusCode::CONFLICT,
+            TIER_WAIT_CODE,
+            &format!("credential tier {t_star} is busy on this device; the turn waits"),
+        ),
         Issue::NotInvoked => json_err(
             StatusCode::FORBIDDEN,
             "not_invoked",
@@ -253,6 +262,8 @@ pub async fn issue(
                 channel_id: &i.channel_id,
                 thread_root_id: &i.thread_root_id,
             };
+            // X5b — 하네스 집합 고르기가 고른 하네스(`on` ∧ 권한일 때만). 러너(X5c)가 이 하네스로 명령을 짓는다.
+            let harness = super::cred_failover::lease_harness(i.pick.as_deref()).map(str::to_owned);
             match i.pick.clone() {
                 Some(p) => super::cred_failover::after_commit(&turn, *p),
                 None => super::cred_failover::lease_pick_off(&agent_id, &i.lease_id),
@@ -263,6 +274,9 @@ pub async fn issue(
             });
             // FX1a — 목적 루프가 이 임대의 턴 끝을 맡으면(루프 `on` + 이 임대의 러너 표지) 알린다 — 러너가 담당 쪽 대리 실패를
             // 건너뛴다. 아니면 칸을 싣지 않는다(답 모양 그대로).
+            if let Some(h) = harness {
+                lease["harness"] = json!(h);
+            }
             if recorded && super::objective_loop::covers(super::objective_loop::switch(), &caps) {
                 lease[super::objective_loop::LEASE_FIELD] = json!(true);
             }
@@ -317,6 +331,8 @@ pub async fn end(
         Ok(true) => {
             // 턴 끝 판정(그림자) — 요청 밖에서 기록만 한다. 응답은 그대로다.
             super::turn_end_judge::turn_ended(&id, &agent_id);
+            // X4b — 풀린 자격 줄을 가진 기기에 반납 알림(단계 `on` 일 때만, 요청 밖).
+            super::release_nudge::lease_ended(&id);
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(false) => not_found(),

@@ -51,6 +51,7 @@ pub fn fresh_record(
         claude_pool: Some(axis.pool.map(str::to_string)),
         unseen_own_after_seq: None,
         canceled_by: None,
+        parked: Default::default(),
     }
 }
 
@@ -66,6 +67,17 @@ pub fn reconcile_record(
     let Some(mut rec) = rec else {
         return RecordChoice::NeedWorkspace;
     };
+    // X5c — 하네스가 바뀌면 지금 세션은 그 하네스 칸에 넣어 두고, 이 하네스가 쓰던 세션이 있으면 잇는다(서버가 턴마다
+    // 하네스를 고르면 한 스레드가 하네스를 오간다). 없으면 대화 기억만 새로 — 작업 폴더는 재사용한다.
+    if rec.harness != harness {
+        let resumed = rec.parked.contains_key(harness.as_str());
+        rec = rec.switch_harness(harness, || None);
+        if !resumed {
+            let mut f = fresh_record(rec.workspace_dir, harness, axis, new_id);
+            f.parked = rec.parked;
+            return RecordChoice::Use(f);
+        }
+    }
     let pool_axis = pooled(harness);
     let account_changed = pool_axis
         && (rec.claude_account.as_deref() != axis.account
@@ -73,9 +85,11 @@ pub fn reconcile_record(
                 .claude_pool
                 .as_ref()
                 .is_some_and(|p| p.as_deref() != axis.pool));
-    if rec.harness != harness || account_changed {
-        // 대화 기억(세션 id·커서)만 버리고 작업 폴더는 재사용한다 — 산출물은 하네스와 무관하다.
-        return RecordChoice::Use(fresh_record(rec.workspace_dir, harness, axis, new_id));
+    if account_changed {
+        // 대화 기억(세션 id·커서)만 버리고 작업 폴더는 재사용한다 — 산출물은 하네스와 무관하다. 다른 하네스 칸은 남긴다.
+        let mut f = fresh_record(rec.workspace_dir, harness, axis, new_id);
+        f.parked = rec.parked;
+        return RecordChoice::Use(f);
     }
     // 풀을 적기 전의 옛 레코드는 이 턴의 풀로 채운다(security n2) — 이어 가는 세션은 이 풀의 디렉터리에 있다.
     if rec.claude_pool.is_none() && pool_axis {

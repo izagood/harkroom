@@ -50,8 +50,9 @@ async fn main() {
                 }
             }
             Err(e) => {
-                eprintln!("front: refusing to start — {e}");
-                std::process::exit(1);
+                // 3 = 직전 시도가 끊긴 파일이라 멈춤(사람이 `HARKROOM_MIGRATE_RETRY` 로 다시) · 143 = SIGTERM — `migrate.rs`.
+                eprintln!("front: refusing to start — {}", e.message);
+                std::process::exit(e.exit_code);
             }
         },
         Err(e) => {
@@ -2819,6 +2820,28 @@ async fn main() {
         }
         _ => None,
     };
+    // X5a — 에이전트 하네스 집합 설정(`GET/PUT /accounts/agents/{id}/harnesses`, migration 244). 쓰기 풀에 그 권한이 다 있을 때만.
+    let agent_harness_write = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::agent_harness as a;
+            match write::missing_in(w, a::AGENT_HARNESS_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: agent harness set core off — missing privileges {m:?}");
+                    refuse_missing_grants(&m);
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: agent harness set core off — privilege check failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     // S5.4 — 보관소 잠그기(`DELETE /auth/step-up`). 쓰기 풀에 세션의 창 칸 UPDATE 가 있을 때만 — 아니면 TS 에 남는다.
     let step_up_end_write = match &state.write {
         Some(w) => {
@@ -3243,6 +3266,28 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: thread note core off — privilege check failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    // EC5 — MCP `thread.decision` 쓰기. 잠금: 쓰기 풀에 `THREAD_DECISION_PRIVILEGES` 가 다 있을 때만(없으면 읽기만 된다).
+    let decision_write = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::mcp::thread_decision as d;
+            match write::missing_in(w, d::THREAD_DECISION_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: thread decision writes off — missing privileges {m:?}");
+                    refuse_missing_grants(&m);
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: thread decision writes off — privilege check failed ({})",
                         e.as_database_error().map_or("io", |_| "db")
                     );
                     None
@@ -5556,6 +5601,20 @@ async fn main() {
             core_routes.http.extend(pm.http);
             core_routes.sockets.extend(pm.sockets);
         }
+        // X5a — 하네스 집합 설정 2줄. 권한이 있을 때만 — 없으면 404(앱은 절을 그리지 않는다).
+        if let Some(write) = agent_harness_write {
+            let ah = harkroom_server::core::agent_harness::routes(
+                harkroom_server::core::agent_harness::AgentHarnessState {
+                    write,
+                    trust: state.trust.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(ah.router);
+            core_routes.http.extend(ah.http);
+            core_routes.sockets.extend(ah.sockets);
+        }
         // S5.4 — 보관소 잠그기 1줄. 권한이 있을 때만 — 아니면 TS 에 남는다(열기 POST 는 `step_up_open`).
         if let Some(write) = step_up_end_write {
             let su = harkroom_server::core::step_up_end::routes(
@@ -5840,6 +5899,7 @@ async fn main() {
                 delegation: mcp_deleg_write,
                 grant: grant_write,
                 note: note_write,
+                decision: decision_write,
                 plan_read: thread_plan_read_on,
                 plan_write,
                 plan_auto_off: plan_manager_post.clone().map(std::sync::Arc::new),
@@ -6512,6 +6572,19 @@ async fn enable_cred_tier(pool: &sqlx::PgPool) {
                 if mode == ct::Mode::On { "on" } else { "shadow" }
             );
             ct::enable(mode);
+            // X5b — 하네스 집합으로 고르기(`on` 일 때만 쓰인다). 권한이 없으면 첫 하네스 하나로 고른다(지금 그대로) — 기동은 막지 않는다.
+            match write::missing_in(pool, ct::HARNESS_PICK_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => {
+                    eprintln!("front: credential harness set pick on");
+                    ct::enable_harness_pick();
+                }
+                Ok(m) => {
+                    eprintln!("front: credential harness set pick off — missing privileges {m:?}")
+                }
+                Err(_) => {
+                    eprintln!("front: credential harness set pick off — privilege check failed")
+                }
+            }
         }
         Ok(m) => eprintln!("front: credential tier off — missing privileges {m:?}"),
         Err(_) => eprintln!("front: credential tier off — privilege check failed"),

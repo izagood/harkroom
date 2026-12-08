@@ -735,7 +735,12 @@ pub async fn schedule_with_tail(
     r: Round,
     tail: &str,
 ) -> sqlx::Result<bool> {
-    let body = format!("{}{tail}", recall_body(s, r));
+    // EC7 — 처분 안 된 사람 말이 남았으면 그 수를 꼬리에 더한다(읽기 실패면 빼고 올린다).
+    let human = match super::mcp::disposal::undisposed(&st.read, thread).await {
+        Ok((n, _)) => super::mcp::disposal::recall_tail(n),
+        Err(_) => String::new(),
+    };
+    let body = format!("{}{tail}{human}", recall_body(s, r));
     let wake_at = iso_ms(now_ms() + delay_sec(r.idle) * 1_000);
     let audience = audience_for(&st.write, &s.channel_id).await?.to_json();
     let is_dm = channel_is_dm(&st.write, &s.channel_id).await?;

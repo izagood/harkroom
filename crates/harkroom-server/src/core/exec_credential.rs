@@ -938,6 +938,161 @@ pub async fn set_order(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------------------------
+// X7 — 단계(tier) 쓰기 (설계 최종판 harkroom://message/2974cf31-a1ec-4d62-8600-86c05c3a9fe2 X7 줄, security 지점 2)
+// ---------------------------------------------------------------------------------------------
+//
+// 문은 허용 줄 쓰기와 같다: 사람 세션만 · 그 에이전트의 소유자(`owns_agent!`)만 — **관리자에게 열지 않는다** ·
+// 목록 잠금(`ALLOW_LOCK_SQL`) 안에서 단계와 함께 `position`·`is_default` 를 다시 적는다(목록 순서 = 단계 순서, 맨 앞 = 기본).
+// 그래서 스위치를 다시 끄더라도 옛 고르기(목록 순서·기본)가 사람이 정한 단계와 어긋나지 않는다. 감사는 길(route)이 남긴다.
+// 단계 고르기(`HARKROOM_CRED_TIER=on`)가 켜졌을 때만 길이 받는다 — 꺼져 있으면 아무것도 쓰지 않는다(지금 그대로).
+
+/// 단계 값의 범위 — 238 의 check(1~100)와 같다. 100 은 「단계를 모르는 옛 판이 넣은 줄」의 기본값(맨 뒤)이다.
+pub const TIER_MIN: i16 = 1;
+pub const TIER_MAX: i16 = 100;
+
+/// 한 에이전트 허용 줄의 단계 — `[{credentialId, tier}]`. 소유자 조건은 걸지 않는다(목록 읽기와 같은 문: 사람이면 읽는다).
+pub const TIER_LIST_SQL: &str = "select coalesce(json_agg(json_build_object('credentialId', a.credential_id::text, 'tier', a.tier) \
+         order by a.tier, a.position, a.credential_id), '[]'::json)::text \
+       from agent_exec_credential a where a.agent_id = $1::uuid";
+
+/// 단계 쓰기 ① — 배열 자리끼리 짝지어 단계를 적는다. `$3` id 배열 · `$4` 단계 배열(같은 길이).
+pub const TIER_SET_SQL: &str = concat!(
+    "update agent_exec_credential a set tier = t.tier \
+       from unnest($3::text[], $4::smallint[]) as t(id, tier) \
+      where a.agent_id = $2::uuid and a.credential_id = t.id::uuid and ",
+    owns_agent!()
+);
+
+/// 단계 쓰기 ② — 새 목록 순서: 단계 → 지금 순서 → 기본 먼저 → 넣은 때 → id. 이 순서로 [`ORDER_CLEAR_SQL`]·[`ORDER_SET_SQL`] 을
+/// 다시 돌려 `position` 을 0 부터 적고 맨 앞 줄을 기본으로 한다(238 옮기기 D6 와 같은 정렬 키).
+pub const TIER_ORDER_SQL: &str = concat!(
+    "select coalesce(array_agg(a.credential_id::text \
+              order by a.tier, a.position, a.is_default desc, a.added_at, a.credential_id), '{}') \
+       from agent_exec_credential a where a.agent_id = $2::uuid and ",
+    owns_agent!()
+);
+
+/// 단계 쓰기 본문 `{ "tiers": [{ "credentialId": uuid, "tier": 1~100 }, …] }` — 1~[`ORDER_MAX`]개, id 겹침 없음.
+/// 다른 칸은 받지 않는다. 돌려주는 것은 (id 배열, 단계 배열) — 같은 자리끼리 짝이다.
+pub fn parse_tiers(body: &Value) -> Result<(Vec<String>, Vec<i16>), ComboError> {
+    const F: &str = "tiers";
+    let obj = body.as_object().ok_or(ComboError::Invalid(F))?;
+    if obj.keys().any(|k| k != F) {
+        return Err(ComboError::Invalid("body"));
+    }
+    let arr = obj
+        .get(F)
+        .and_then(Value::as_array)
+        .ok_or(ComboError::Invalid(F))?;
+    if arr.is_empty() || arr.len() > ORDER_MAX {
+        return Err(ComboError::Invalid(F));
+    }
+    let mut ids: Vec<String> = Vec::with_capacity(arr.len());
+    let mut tiers: Vec<i16> = Vec::with_capacity(arr.len());
+    for v in arr {
+        let o = v.as_object().ok_or(ComboError::Invalid(F))?;
+        if o.keys().any(|k| k != "credentialId" && k != "tier") {
+            return Err(ComboError::Invalid(F));
+        }
+        let id = o
+            .get("credentialId")
+            .and_then(Value::as_str)
+            .ok_or(ComboError::Invalid("credentialId"))?;
+        uuid(id, "credentialId")?;
+        let id = id.to_ascii_lowercase();
+        if ids.contains(&id) {
+            return Err(ComboError::Invalid("credentialId"));
+        }
+        let tier = o
+            .get("tier")
+            .and_then(Value::as_i64)
+            .filter(|t| (i64::from(TIER_MIN)..=i64::from(TIER_MAX)).contains(t))
+            .ok_or(ComboError::Invalid("tier"))?;
+        ids.push(id);
+        tiers.push(tier as i16);
+    }
+    Ok((ids, tiers))
+}
+
+/// 한 에이전트 허용 줄의 단계 읽기 — 사람만. 단계 고르기가 켜졌을 때만 길이 부른다(꺼져 있으면 `tier` 칸 GRANT 가 없을 수 있다).
+pub async fn list_tiers(
+    pool: &PgPool,
+    account: &Account,
+    auth: &Auth,
+    agent_id: &str,
+) -> Result<Vec<Value>, ComboError> {
+    human(account, auth)?;
+    uuid(agent_id, "agentId")?;
+    let text: String = sqlx::query_scalar(TIER_LIST_SQL)
+        .bind(agent_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(rows(&text))
+}
+
+/// 단계를 통째로 쓴다 — 그 에이전트의 소유자인 사람만(관리자 아님). `ids` 는 **지금 허용 목록의 줄 전부**여야 한다
+/// (빠지거나 목록에 없는 줄이 있으면 `Invalid` — 그 사이 목록이 바뀐 것이다). 소유자가 아니거나 목록이 비었으면 `Forbidden`.
+/// 목록 잠금 → 줄 잠금 → 단계 → 순서·기본 다시 적기가 한 tx 다. 돌려주는 것은 새 목록 순서(id).
+pub async fn set_tiers(
+    pool: &PgPool,
+    account: &Account,
+    auth: &Auth,
+    agent_id: &str,
+    ids: &[String],
+    tiers: &[i16],
+) -> Result<Vec<String>, ComboError> {
+    let actor = human(account, auth)?;
+    uuid(agent_id, "agentId")?;
+    if ids.is_empty() || ids.len() != tiers.len() {
+        return Err(ComboError::Invalid("tiers"));
+    }
+    let mut tx = pool.begin().await?;
+    sqlx::query(ALLOW_LOCK_SQL)
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
+    let have: Vec<String> = sqlx::query_scalar(ORDER_LOCK_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .fetch_all(&mut *tx)
+        .await?;
+    if have.is_empty() {
+        return Err(ComboError::Forbidden);
+    }
+    let mut want = ids.to_vec();
+    want.sort();
+    if want != have {
+        return Err(ComboError::Invalid("tiers"));
+    }
+    sqlx::query(TIER_SET_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .bind(ids)
+        .bind(tiers)
+        .execute(&mut *tx)
+        .await?;
+    let order: Vec<String> = sqlx::query_scalar(TIER_ORDER_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    sqlx::query(ORDER_CLEAR_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .bind(&order)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(ORDER_SET_SQL)
+        .bind(actor)
+        .bind(agent_id)
+        .bind(&order)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(order)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -971,6 +1126,93 @@ mod tests {
             .collect();
         assert!(parse_order(&json!({ "credentialIds": many[..ORDER_MAX] })).is_ok());
         assert!(parse_order(&json!({ "credentialIds": many })).is_err());
+    }
+
+    #[test]
+    fn tier_body_pairs_ids_with_tiers_in_range() {
+        const ID2: &str = "00000000-0000-4000-8000-000000000002";
+        let (ids, tiers) = parse_tiers(&json!({ "tiers": [
+            { "credentialId": ID2, "tier": 2 },
+            { "credentialId": ID, "tier": 1 },
+        ] }))
+        .unwrap();
+        assert_eq!(ids, vec![ID2.to_owned(), ID.to_owned()]);
+        assert_eq!(tiers, vec![2, 1]);
+        // 같은 단계에 여러 줄 — D1(같은 단계 안은 점수로 나눠 씀).
+        assert!(
+            parse_tiers(&json!({ "tiers": [
+            { "credentialId": ID, "tier": 1 }, { "credentialId": ID2, "tier": 1 }
+        ] }))
+            .is_ok()
+        );
+        // 끝값 — 238 check(1~100)와 같다.
+        for t in [1, 100] {
+            assert!(parse_tiers(&json!({ "tiers": [{ "credentialId": ID, "tier": t }] })).is_ok());
+        }
+        for (bad, field) in [
+            (json!([]), "tiers"),
+            (json!({}), "tiers"),
+            (json!({ "tiers": [] }), "tiers"),
+            (json!({ "tiers": [ID] }), "tiers"),
+            (
+                json!({ "tiers": [{ "credentialId": ID, "tier": 0 }] }),
+                "tier",
+            ),
+            (
+                json!({ "tiers": [{ "credentialId": ID, "tier": 101 }] }),
+                "tier",
+            ),
+            (
+                json!({ "tiers": [{ "credentialId": ID, "tier": 1.5 }] }),
+                "tier",
+            ),
+            (
+                json!({ "tiers": [{ "credentialId": ID, "tier": "1" }] }),
+                "tier",
+            ),
+            (json!({ "tiers": [{ "credentialId": ID }] }), "tier"),
+            (json!({ "tiers": [{ "tier": 1 }] }), "credentialId"),
+            (
+                json!({ "tiers": [{ "credentialId": "x", "tier": 1 }] }),
+                "credentialId",
+            ),
+            (
+                json!({ "tiers": [{ "credentialId": ID, "tier": 1 }, { "credentialId": ID, "tier": 2 }] }),
+                "credentialId",
+            ),
+            (
+                json!({ "tiers": [{ "credentialId": ID, "tier": 1, "position": 0 }] }),
+                "tiers",
+            ),
+            (
+                json!({ "tiers": [{ "credentialId": ID, "tier": 1 }], "isDefault": true }),
+                "body",
+            ),
+        ] {
+            assert!(
+                matches!(parse_tiers(&bad), Err(ComboError::Invalid(f)) if f == field),
+                "{bad}"
+            );
+        }
+        let many: Vec<Value> = (0..=ORDER_MAX)
+            .map(|i| json!({ "credentialId": format!("00000000-0000-4000-8000-{i:012}"), "tier": 1 }))
+            .collect();
+        assert!(parse_tiers(&json!({ "tiers": many[..ORDER_MAX] })).is_ok());
+        assert!(parse_tiers(&json!({ "tiers": many })).is_err());
+    }
+
+    #[test]
+    fn tier_statements_touch_only_the_owners_agent() {
+        // security 지점 2 — 단계를 쓰는 문장은 「그 에이전트의 소유자」 조건을 달고, 관리자 표지(`can_manage`)를 받지 않는다.
+        for sql in [TIER_SET_SQL, TIER_ORDER_SQL] {
+            assert!(sql.contains("g.owner_account_id = $1::uuid"), "{sql}");
+            assert!(sql.contains("agent_id = $2::uuid"), "{sql}");
+            assert!(!sql.contains("$5"), "{sql}");
+        }
+        // 새 순서는 단계가 먼저, 그다음 지금 순서다(238 D6 와 같은 키).
+        assert!(TIER_ORDER_SQL.contains(
+            "order by a.tier, a.position, a.is_default desc, a.added_at, a.credential_id"
+        ));
     }
 
     #[test]

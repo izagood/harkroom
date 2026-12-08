@@ -182,6 +182,9 @@ pub struct TurnLease {
     /// 서버가 이 임대를 정리 회차 임대로 판정했다(R2b, 발급 답의 `bgRound`). 오퍼레이터가 서버를 거치지 않는 도구(git 자격 등)를
     /// 먼저 거절하는 데 쓴다. 옛 서버는 칸이 없어 거짓이다.
     pub bg_round: bool,
+    /// X5c — 서버가 (하네스, 자격)으로 고른 하네스(X5b `lease.harness`, `CRED_TIER` on ∧ 권한일 때만). 옛 서버·off 는 칸이
+    /// 없어 `None` 이고 러너는 정의 하네스로 돈다. 이 러너가 모르는 이름도 `None`(로그 한 줄) — 서버는 러너가 아는 하네스만 받는다.
+    pub harness: Option<crate::adapter::AgentHarness>,
 }
 
 impl std::fmt::Debug for TurnLease {
@@ -191,9 +194,13 @@ impl std::fmt::Debug for TurnLease {
             .field("token", &"<redacted>")
             .field("expires_at", &self.expires_at)
             .field("bg_round", &self.bg_round)
+            .field("harness", &self.harness)
             .finish()
     }
 }
+
+/// 서버 `turn_lease_routes::TIER_WAIT_CODE` 와 같은 글자.
+pub const TIER_WAIT_CODE: &str = "credential_tier_wait";
 
 /// `issueTurnLease` 의 결말.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -505,7 +512,9 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
                 "[secretLeases] 임대 발급 거절 cause={cause_message_id} status={} code={code}",
                 res.status
             ));
-            if res.status == 409 && code == "lease_used" {
+            // `credential_tier_wait`(서버 X4a·security C2): 단계 고르기가 기다림을 냈다 — 임대가 없다. 비밀 없이 돌면
+            // 「바쁘면 기다림」이 깨지므로 `lease_used` 와 같이 조용히 미뤘다 다시 묻는다(상한이면 시작하지 않고 실패로 알린다).
+            if res.status == 409 && (code == "lease_used" || code == TIER_WAIT_CODE) {
                 return LeaseOutcome::LeaseUsed;
             }
             return if res.status == 0 || res.status >= 500 {
@@ -534,6 +543,15 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
                     .and_then(|l| l.get("bgRound"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                harness: s("harness").and_then(|h| {
+                    let parsed = crate::adapter::AgentHarness::parse(&h);
+                    if parsed.is_none() {
+                        log(&format!(
+                            "[secretLeases] 임대 하네스를 모른다 cause={cause_message_id} — 정의 하네스로 돈다"
+                        ));
+                    }
+                    parsed
+                }),
             }),
             _ => LeaseOutcome::None,
         }
@@ -1011,6 +1029,18 @@ mod tests {
         assert_eq!(r.reach, Some(vec!["a".to_string()]));
         // 끊김 → 빈 규칙·reach 없음
         assert_eq!(c.tool_rule_sets("ch", None), ToolRuleSets::default());
+    }
+
+    #[test]
+    fn tier_wait_defers_like_lease_used() {
+        let f = Fake::with(&[(409, r#"{"error":{"code":"credential_tier_wait"}}"#)]);
+        let c = HarkroomRestClient::new(&f);
+        let log = |_: &str| {};
+        assert_eq!(
+            c.issue_turn_lease("m1", &log, None, None, None),
+            LeaseOutcome::LeaseUsed,
+            "단계 기다림은 비밀 없이 돌지 않고 미룬다"
+        );
     }
 
     #[test]

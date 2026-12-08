@@ -69,6 +69,7 @@ const SERVER_TYPES: &[&str] = &[
     "work.claimed",
     "work.renewed",
     "work.pulled",
+    "work.nudge",
 ];
 const NO_RUNNER_ID: &[&str] = &[
     "hello",
@@ -88,6 +89,7 @@ const NO_RUNNER_ID: &[&str] = &[
     "work.renewed",
     "work.pull",
     "work.pulled",
+    "work.nudge",
     "account.pools",
     "assign",
     "unassign",
@@ -146,6 +148,10 @@ fn parse(raw: &str, known: &[&str]) -> Option<Map<String, Value>> {
     if ty == "work.release" && !frame.get("workId").is_some_and(Value::is_string) {
         return None;
     }
+    // 반납 알림(X4b)은 에이전트 id 하나뿐이다.
+    if ty == "work.nudge" && !frame.get("agentId").is_some_and(Value::is_string) {
+        return None;
+    }
     // 버전이 틀린 모양이면 hello 를 버리지 않고 버전만 뗀다(TS 와 같음).
     if ty == "hello" && frame.get("version").is_some_and(|v| !is_version_string(v)) {
         frame.remove("version");
@@ -169,6 +175,11 @@ pub fn parse_operator_frame(raw: &str) -> Option<Map<String, Value>> {
 /// TS `parseServerFrame` — 서버가 보내는 프레임의 모양 점검(시험·`send` 의 디버그 단언).
 pub fn parse_server_frame(raw: &str) -> Option<Map<String, Value>> {
     parse(raw, SERVER_TYPES)
+}
+
+/// 반납 알림 프레임(X4b) — 에이전트 id 만(자격 이름·줄 id·스레드를 싣지 않는다).
+pub fn nudge_frame(agent_id: &str) -> Value {
+    json!({"type": "work.nudge", "agentId": agent_id})
 }
 
 /// TS `isMachineDigest` — sha256 hex 64자(소문자).
@@ -577,6 +588,8 @@ struct LiveOperator {
     capabilities: Option<Value>,
     /// hello 에 `wakeFrames: true` 가 있었는가(E2a) — 없으면 `wake` 프레임을 보내지 않는다. 새 연결은 hello 전까지 false.
     wake_frames: bool,
+    /// hello 에 `workNudge: true` 가 있었는가(X4b) — 없으면 `work.nudge` 를 보내지 않는다. 새 연결은 hello 전까지 false.
+    work_nudge: bool,
     /// 이 연결이 「깨움으로 러너를 빌려 띄운다」고 알린 풀 에이전트(hello 의 `poolAgents` · `runner.parked`). 연결이 바뀌면 비운다.
     /// 알림일 뿐이다 — 그 에이전트가 이 오퍼레이터에 배정됐는지는 읽는 쪽이 `agent_assignment` 로 따로 본다.
     pool_agents: HashSet<String>,
@@ -747,6 +760,7 @@ impl OperatorHub {
                     tx,
                     capabilities: None,
                     wake_frames: false,
+                    work_nudge: false,
                     pool_agents: HashSet::new(),
                     runners: HashMap::new(),
                     status: None,
@@ -875,6 +889,7 @@ impl OperatorHub {
                     self.cap_event(id, entry.capabilities.as_ref());
                     // 정확히 `true` 일 때만 — 다른 값·없음은 「못 받는다」.
                     entry.wake_frames = frame.get("wakeFrames") == Some(&Value::Bool(true));
+                    entry.work_nudge = frame.get("workNudge") == Some(&Value::Bool(true));
                     entry.pool_agents = frame
                         .get("poolAgents")
                         .and_then(Value::as_array)
@@ -1012,6 +1027,25 @@ impl OperatorHub {
         debug_assert_eq!(frame.get("type").and_then(Value::as_str), Some("wake"));
         match self.lock().live.get(operator_id) {
             Some(e) if e.wake_frames => e.tx.send(OpOut::Text(frame.to_string())).is_ok(),
+            _ => false,
+        }
+    }
+
+    /// `work.nudge` 를 받겠다고 hello 에 밝힌(`workNudge: true`) 붙어 있는 오퍼레이터(X4b).
+    pub fn nudge_capable_ids(&self) -> Vec<String> {
+        self.lock()
+            .live
+            .iter()
+            .filter(|(_, e)| e.work_nudge)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// 반납 알림 하나를 보낸다(X4b) — hello 에 `workNudge: true` 를 밝힌 연결에만. 프레임은 에이전트 id 뿐이다. 아니면 false.
+    pub fn send_nudge(&self, operator_id: &str, agent_id: &str) -> bool {
+        let frame = nudge_frame(agent_id);
+        match self.lock().live.get(operator_id) {
+            Some(e) if e.work_nudge => e.tx.send(OpOut::Text(frame.to_string())).is_ok(),
             _ => false,
         }
     }
@@ -1167,6 +1201,36 @@ mod tests {
         let (tx, _rx2) = mpsc::unbounded_channel();
         let _reg2 = hub.add_operator("op", tx);
         assert!(!hub.send_wake("op", &wake));
+    }
+
+    /// X4b — 반납 알림은 `workNudge: true` 를 밝힌 연결에만, 에이전트 id 하나만 싣고 간다.
+    #[test]
+    fn nudge_goes_only_to_operators_that_announced_it_and_carries_only_the_agent_id() {
+        let f = nudge_frame("a1");
+        assert_eq!(f, json!({"type": "work.nudge", "agentId": "a1"}));
+        assert!(parse_server_frame(&f.to_string()).is_some());
+        assert!(parse_server_frame(r#"{"type":"work.nudge"}"#).is_none());
+        let hello = |extra: &str| {
+            format!(
+                r#"{{"type":"hello","protocol":1,"capabilities":{{}},"runners":[],"sessions":[]{extra}}}"#
+            )
+        };
+        for extra in ["", r#","workNudge":"true""#, r#","wakeFrames":true"#] {
+            let (hub, reg, mut rx) = hub_with("op");
+            assert!(!hub.send_nudge("op", "a1"), "hello 전");
+            hub.on_operator_message(&reg, &hello(extra));
+            assert!(!hub.send_nudge("op", "a1"));
+            assert!(hub.nudge_capable_ids().is_empty());
+            assert!(rx.try_recv().is_err());
+        }
+        let (hub, reg, mut rx) = hub_with("op");
+        hub.on_operator_message(&reg, &hello(r#","workNudge":true"#));
+        assert_eq!(hub.nudge_capable_ids(), ["op"]);
+        assert!(hub.send_nudge("op", "a1"));
+        assert_eq!(rx.try_recv().unwrap(), OpOut::Text(f.to_string()));
+        let (tx, _rx2) = mpsc::unbounded_channel();
+        let _reg2 = hub.add_operator("op", tx);
+        assert!(!hub.send_nudge("op", "a1"), "다시 붙으면 hello 전까지 꺼짐");
     }
 
     #[test]

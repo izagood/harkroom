@@ -643,6 +643,28 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
         Err(xc::PickDenial::Pinned)
     );
     assert_eq!(pick(&r2, &bot, &local).await, Err(xc::PickDenial::Pinned));
+    // X3d(security C6) — 로컬만 1단계(tier 1)로 올리면 풀·키(100)는 1단계 밖이다. 에이전트는 그 줄을 고정하지 못하고
+    // 고정 줄도 안 생긴다.
+    let rt = message(&pool, &ch, &admin).await;
+    run(
+        &pool,
+        "update agent_exec_credential set tier = 1 where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[&bot, &local],
+    )
+    .await;
+    assert_eq!(
+        pick(&rt, &bot, &pool_line).await,
+        Err(xc::PickDenial::OutsideFirstTier)
+    );
+    assert_eq!(pinned(&pool, &rt, &bot).await, None);
+    // 1단계 안 줄은 그대로 고른다.
+    assert_eq!(pick(&rt, &bot, &local).await, Ok(true));
+    run(
+        &pool,
+        "update agent_exec_credential set tier = 100 where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[&bot, &local],
+    )
+    .await;
     assert_eq!(
         pinned(&pool, &r2, &bot).await,
         Some((Some(pool_line.clone()), "turn".into()))

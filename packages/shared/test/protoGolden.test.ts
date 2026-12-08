@@ -141,6 +141,7 @@ const p2ServerToOperator = [
   { type: 'work.renewed', requestId: 'q4', workIds: [], error: 'work_claim_disabled' },
   { type: 'work.pulled', requestId: 'q5', works: [{ workId: ID, agentId: ID, channelId: ID, threadRootId: ID, rootId: ID, attempts: 1, leaseExpiresAt: '2026-01-01T00:00:00.000Z' }] },
   { type: 'work.pulled', requestId: 'q6', works: [], error: 'work_pull_disabled' },
+  { type: 'work.nudge', agentId: ID },
 ] satisfies ServerToOperatorFrame[];
 
 // ── P3 앱(Tauri) ↔ 오퍼레이터 소켓 — 봉투. 요청별 payload 타입은 S2 앞 PR 에서 Rust 로 옮긴다. ─────────────

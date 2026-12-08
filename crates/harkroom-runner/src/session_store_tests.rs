@@ -18,6 +18,7 @@ fn rec() -> SessionRecord {
         claude_pool: Some(None),
         unseen_own_after_seq: None,
         canceled_by: None,
+        parked: Default::default(),
     }
 }
 
@@ -167,4 +168,27 @@ fn session_file_links_and_fifos_are_not_followed() {
             .expect("FIFO 에서 막히지 않는다"),
         0
     );
+}
+
+/// X5c: `parked` 는 비면 쓰지 않고(TS 러너·옛 파일과 같은 꼴), 칸이 없는 옛 레코드는 빈 표로 읽는다.
+#[test]
+fn parked_is_optional_on_disk() {
+    let r = rec();
+    let v = serde_json::to_value(&r).unwrap();
+    assert!(v.get("parked").is_none());
+    let mut p = r.clone();
+    p.parked.insert(
+        "codex".into(),
+        ParkedSession {
+            session_id: Some("cx".into()),
+            last_fed_seq: 3,
+            turns_run: 1,
+            claude_account: None,
+            claude_pool: Some(None),
+        },
+    );
+    let v = serde_json::to_value(&p).unwrap();
+    assert_eq!(v["parked"]["codex"]["sessionId"], "cx");
+    assert_eq!(parse_record(&v), Some(p));
+    assert_eq!(parse_record(&serde_json::to_value(&r).unwrap()), Some(r));
 }

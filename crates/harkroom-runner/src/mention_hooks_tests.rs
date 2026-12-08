@@ -54,6 +54,7 @@ fn lease_goes_to_operator_and_release_ends_that_cause_once() {
             token: "tok-secret-value".into(),
             expires_at: "x".into(),
             bg_round: false,
+            harness: None,
         },
     );
     assert_eq!(
@@ -92,6 +93,7 @@ fn lease() -> TurnLease {
         token: "t".into(),
         expires_at: "x".into(),
         bg_round: false,
+        harness: None,
     }
 }
 
@@ -157,6 +159,7 @@ fn lease_of(id: &str) -> TurnLease {
         token: "tok".into(),
         expires_at: "x".into(),
         bg_round: false,
+        harness: None,
     }
 }
 

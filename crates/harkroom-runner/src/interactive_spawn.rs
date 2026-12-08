@@ -288,17 +288,17 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
         };
         let rec = match self.store.get(&key) {
             // 하네스가 바뀌었으면 세션 기억만 버리고 작업 폴더는 재사용한다(멘션 턴과 같은 판단).
-            Some(r) if r.harness != harness => SessionRecord {
-                workspace_dir: r.workspace_dir,
-                session_id: new_session_id()?,
-                harness,
-                last_fed_seq: 0,
-                turns_run: 0,
-                claude_account: None,
-                claude_pool: None,
-                unseen_own_after_seq: None,
-                canceled_by: None,
-            },
+            // X5c — 앞 하네스의 세션은 그 하네스 칸에 넣어 두고, 이 하네스가 쓰던 세션이 있으면 잇는다.
+            Some(r) if r.harness != harness => {
+                let fresh = new_session_id()?;
+                let resumed = r.parked.contains_key(harness.as_str());
+                let mut n = r.switch_harness(harness, || fresh);
+                if !resumed {
+                    n.unseen_own_after_seq = None;
+                    n.canceled_by = None;
+                }
+                n
+            }
             Some(r) => r,
             None => {
                 let ws = crate::workspace::resolve_workspace_dir(
@@ -319,6 +319,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                     claude_pool: None,
                     unseen_own_after_seq: None,
                     canceled_by: None,
+                    parked: Default::default(),
                 }
             }
         };

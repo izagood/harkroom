@@ -881,13 +881,42 @@ pub struct Turn<'a> {
 /// 발급 때 고른 결과. 커밋 뒤 [`after_commit`] 에 넘긴다.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeasePick {
-    /// 임대에 적었다(줄 id). `over` 가 있으면 넘겨서 고른 줄이다.
-    Noted { id: String, over: Option<Over> },
+    /// 임대에 적었다(줄 id). `over` 가 있으면 넘겨서 고른 줄이다. `harness` 는 하네스 집합 고르기(X5b, `on` ∧ 권한)가
+    /// 고른 하네스다 — 임대 `harness` 칸에 적었고 임대 답에 싣는다. 그 밖에는 `None`(답 모양 그대로).
+    Noted {
+        id: String,
+        over: Option<Over>,
+        harness: Option<String>,
+    },
     /// 적을 줄이 없다 — 셈 길과 그 갈래.
     Gap {
         cause: super::measure::LeaseGap,
         sub: &'static str,
     },
+    /// 단계 고르기(`on`)가 기다림을 냈다 — 부르는 쪽(발급)이 임대를 내지 않는다(security C2).
+    Wait { t_star: i16 },
+}
+
+/// X5b — 고른 하네스를 임대에 적는다(migration 245).
+pub const RECORD_LEASE_HARNESS_SQL: &str =
+    "update secret_turn_lease set harness = $2 where id = $1::uuid";
+
+/// 임대 답에 실을 하네스(순수) — 하네스 집합 고르기가 고른 것만.
+pub fn lease_harness(pick: Option<&LeasePick>) -> Option<&str> {
+    match pick {
+        Some(LeasePick::Noted {
+            harness: Some(h), ..
+        }) => Some(h.as_str()),
+        _ => None,
+    }
+}
+
+/// 기다림이면 그 `T*`(순수) — 발급이 임대를 되돌릴지 정한다.
+pub fn tier_wait(pick: &LeasePick) -> Option<i16> {
+    match pick {
+        LeasePick::Wait { t_star } => Some(*t_star),
+        _ => None,
+    }
 }
 
 /// 임대 발급 tx 안에서 그 턴의 자격 줄을 **한 번** 고르고 임대에 적는다 — 고르기·고정·적기가 한 tx 다(D10).
@@ -905,15 +934,20 @@ pub async fn pick_for_lease(
     use sqlx::Connection as _;
     let mut sp = tx.begin().await?;
     // X3 — 단계 고르기(스위치 기본 꺼짐). `on` 이면 그 답을 쓰고, 사람 고정·빈 목록·쓸 줄 없음이면 아래 지금 고르기로 간다.
+    let multi = super::cred_tier::multi_of(
+        super::cred_tier::mode(),
+        super::cred_tier::harness_pick_enabled(),
+    );
     let tiered = match super::cred_tier::mode() {
         None => None,
         Some(mode) => {
-            match super::cred_tier::load(
+            match super::cred_tier::load_with(
                 &mut sp,
                 t.agent_id,
                 t.thread_root_id,
                 t.operator_id,
                 t.channel_id,
+                multi,
             )
             .await
             {
@@ -942,18 +976,24 @@ pub async fn pick_for_lease(
             }
         }
     };
+    let mut picked_harness: Option<String> = None;
     let picked_res = match tiered {
-        Some(super::cred_tier::Tier::Wait { .. }) => {
+        Some(super::cred_tier::Tier::Wait { t_star }) => {
             sp.commit().await?;
-            return Ok(LeasePick::Gap {
-                cause: LeaseGap::Refused,
-                sub: "tier_wait",
-            });
+            return Ok(LeasePick::Wait { t_star });
         }
-        Some(super::cred_tier::Tier::Use { chosen, over, .. }) => Ok(Picked {
-            verdict: Ok(chosen),
+        Some(super::cred_tier::Tier::Use {
+            chosen,
             over,
-        }),
+            harness,
+            ..
+        }) => {
+            picked_harness = multi.then_some(harness);
+            Ok(Picked {
+                verdict: Ok(chosen),
+                over,
+            })
+        }
         Some(super::cred_tier::Tier::Exhausted) | None => {
             choose_on(
                 &mut sp,
@@ -1016,10 +1056,30 @@ pub async fn pick_for_lease(
             sub: "record_error",
         });
     }
+    if let Some(h) = &picked_harness {
+        let noted = sqlx::query(RECORD_LEASE_HARNESS_SQL)
+            .bind(t.lease_id)
+            .bind(h)
+            .execute(&mut *sp)
+            .await;
+        if let Err(e) = noted {
+            // 하네스를 못 적으면 칸을 비운다 — 러너는 정의의 첫 하네스로 돈다(X5c 의 「없으면 def.harness」).
+            eprintln!(
+                "front: lease harness not recorded ({})",
+                e.as_database_error().map_or("io", |_| "db")
+            );
+            sp.rollback().await?;
+            return Ok(LeasePick::Gap {
+                cause: LeaseGap::NoteFailed,
+                sub: "record_harness_error",
+            });
+        }
+    }
     sp.commit().await?;
     Ok(LeasePick::Noted {
         id,
         over: picked.over,
+        harness: picked_harness,
     })
 }
 
@@ -1029,6 +1089,8 @@ pub fn after_commit(t: &Turn<'_>, pick: LeasePick) {
         LeasePick::Gap { cause, sub } => {
             super::measure::lease_gap(t.agent_id, Some(t.lease_id), cause, sub);
         }
+        // 발급이 되돌려서 여기 오지 않는다(임대가 없다).
+        LeasePick::Wait { .. } => {}
         LeasePick::Noted { over: None, .. } => {}
         LeasePick::Noted {
             over: Some(over), ..
@@ -1051,7 +1113,7 @@ pub async fn pick_and_settle(pool: &sqlx::PgPool, t: &Turn<'_>) -> sqlx::Result<
     let pick = pick_for_lease(&mut tx, pool, t).await?;
     tx.commit().await?;
     match pick {
-        LeasePick::Noted { id, over } => {
+        LeasePick::Noted { id, over, .. } => {
             if let Some(over) = over {
                 announce(
                     t.agent_id,
@@ -1068,6 +1130,7 @@ pub async fn pick_and_settle(pool: &sqlx::PgPool, t: &Turn<'_>) -> sqlx::Result<
             super::measure::lease_gap(t.agent_id, Some(t.lease_id), cause, sub);
             Ok(None)
         }
+        LeasePick::Wait { .. } => Ok(None),
     }
 }
 
@@ -1083,6 +1146,23 @@ pub fn lease_pick_off(agent_id: &str, lease_id: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lease_answer_carries_harness_only_from_harness_pick() {
+        let with = LeasePick::Noted {
+            id: "c".into(),
+            over: None,
+            harness: Some("codex".into()),
+        };
+        assert_eq!(lease_harness(Some(&with)), Some("codex"));
+        let without = LeasePick::Noted {
+            id: "c".into(),
+            over: None,
+            harness: None,
+        };
+        assert_eq!(lease_harness(Some(&without)), None);
+        assert_eq!(lease_harness(Some(&LeasePick::Wait { t_star: 1 })), None);
+        assert_eq!(lease_harness(None), None);
+    }
     use super::super::agent_exec_credential::Source;
     use super::*;
 

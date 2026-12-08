@@ -1,0 +1,266 @@
+//! EC5 결정 장부(`thread.decision`)를 실제 Postgres 로 본다 — 근거 글 검증(이 스레드 · 위임 사슬 위쪽 · 채널 가시성),
+//! 원문 구간 자르기, 뒤집기, 단계 범위 빠짐, 읽는 계정이 못 보는 채널의 구간 가리기.
+//! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI `db-tests` 가 마이그레이션을 다 적용한 DB 를 넘긴다).
+use harkroom_server::auth::Account;
+use harkroom_server::core::mcp::thread_decision::answer;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+async fn one(pool: &PgPool, sql: &'static str, binds: &[&str]) -> String {
+    let mut q = sqlx::query_scalar::<_, String>(sql);
+    for b in binds {
+        q = q.bind(*b);
+    }
+    q.fetch_one(pool).await.unwrap()
+}
+
+async fn mk(pool: &PgPool, handle: &str, kind: &str) -> Account {
+    let id = one(
+        pool,
+        "insert into account(handle, display_name, kind, login_id) \
+         values ($1, $1, $2, case when $2 = 'human' then $1 end) returning id::text",
+        &[handle, kind],
+    )
+    .await;
+    Account {
+        id,
+        handle: handle.into(),
+        display_name: handle.into(),
+        kind: kind.into(),
+        is_admin: false,
+        role: "member".into(),
+        status: "online".into(),
+        status_text: None,
+        avatar_attachment_id: None,
+    }
+}
+
+async fn channel(pool: &PgPool, name: &str, private: bool, members: &[&str]) -> String {
+    let vis = if private { "private" } else { "public" };
+    let ch = one(
+        pool,
+        "insert into channel(name, kind, visibility) values ($1, 'standard', $2) returning id::text",
+        &[name, vis],
+    )
+    .await;
+    for m in members {
+        sqlx::query(
+            "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+        )
+        .bind(&ch)
+        .bind(*m)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    ch
+}
+
+async fn say(
+    pool: &PgPool,
+    ch: &str,
+    root: Option<&str>,
+    by: &str,
+    body: &str,
+    meta: Value,
+) -> String {
+    sqlx::query_scalar::<_, String>(
+        "insert into message(channel_id, author_id, body, kind, thread_root_id, meta) \
+         values ($1::uuid, $2::uuid, $3, 'user', $4::uuid, $5::jsonb) returning id::text",
+    )
+    .bind(ch)
+    .bind(by)
+    .bind(body)
+    .bind(root)
+    .bind(meta.to_string())
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+fn inner(text: &str) -> Value {
+    let v: Value = serde_json::from_str(text).unwrap();
+    serde_json::from_str(v["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn ledger_validates_sources_and_reads_spans() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let read = PgPool::connect(&url).await.unwrap();
+    // 쓰기는 `THREAD_DECISION_PRIVILEGES` 만 가진 역할로(db-test-grants.sh 가 넘긴다 — 없으면 관리 연결).
+    let w = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => read.clone(),
+    };
+    let h = mk(&read, "ec5_h", "human").await;
+    let a = mk(&read, "ec5_a", "agent").await;
+    let b = mk(&read, "ec5_b", "agent").await;
+    let pubc = channel(&read, "ec5-pub", false, &[]).await;
+    // 위쪽 사슬 채널 — 사람과 a 만 본다.
+    let up = channel(&read, "ec5-up", true, &[&h.id, &a.id]).await;
+    // 사람만 보는 채널.
+    let solo = channel(&read, "ec5-solo", true, &[&h.id]).await;
+
+    let root = say(&read, &pubc, None, &h.id, "root", json!({})).await;
+    let m1 = say(
+        &read,
+        &pubc,
+        Some(&root),
+        &h.id,
+        "push 금지. 머지는 관리자가 한다",
+        json!({}),
+    )
+    .await;
+    let up_msg = say(
+        &read,
+        &up,
+        None,
+        &h.id,
+        "이 일을 맡겨. 공개 저장소에 경로 금지",
+        json!({}),
+    )
+    .await;
+    say(
+        &read,
+        &pubc,
+        Some(&root),
+        &a.id,
+        "위임",
+        json!({ "kind": "delegation", "laneOrigin": { "messageId": up_msg } }),
+    )
+    .await;
+    let solo_msg = say(&read, &solo, None, &h.id, "비밀 계획", json!({})).await;
+    say(
+        &read,
+        &pubc,
+        Some(&root),
+        &a.id,
+        "위임2",
+        json!({ "laneOrigin": { "messageId": solo_msg } }),
+    )
+    .await;
+    let stray = say(&read, &pubc, None, &h.id, "다른 스레드 말", json!({})).await;
+    let agent_msg = say(&read, &pubc, Some(&root), &a.id, "에이전트 말", json!({})).await;
+    sqlx::query(
+        "insert into thread_plan(root_id, channel_id, doc) values ($1::uuid, $2::uuid, $3::jsonb)",
+    )
+    .bind(&root)
+    .bind(&pubc)
+    .bind(json!({ "steps": [ { "id": "s1", "title": "t", "state": "active" } ] }).to_string())
+    .execute(&read)
+    .await
+    .unwrap();
+
+    let call = |who: &Account, args: Value| {
+        let (read, w, who) = (read.clone(), w.clone(), who.clone());
+        async move { inner(&answer(&read, Some(&w), &who, &args).await.unwrap()) }
+    };
+    let add = |src: &str, extra: Value| {
+        let mut a = json!({ "kind": "directive", "sourceMessageId": src, "label": "라벨" });
+        for (k, v) in extra.as_object().unwrap() {
+            a[k] = v.clone();
+        }
+        json!({ "threadRootId": root, "add": a })
+    };
+    let code = |v: &Value| v["error"]["code"].as_str().unwrap_or("").to_owned();
+
+    // 거절.
+    assert_eq!(
+        code(&call(&a, add(&stray, json!({}))).await),
+        "source_outside"
+    );
+    assert_eq!(
+        code(&call(&a, add(&agent_msg, json!({}))).await),
+        "invalid_source"
+    );
+    assert_eq!(
+        code(&call(&a, add(&solo_msg, json!({}))).await),
+        "source_forbidden"
+    );
+    assert_eq!(
+        code(&call(&a, add(&m1, json!({ "span": { "start": 0, "end": 999 } }))).await),
+        "bad_span"
+    );
+    assert_eq!(
+        code(&call(&a, add(&m1, json!({ "stepId": "s9" }))).await),
+        "unknown_step"
+    );
+
+    // 이 스레드 글 · 구간.
+    let first = call(&a, add(&m1, json!({ "span": { "start": 0, "end": 7 } }))).await;
+    assert_eq!(first["ok"], true, "{first}");
+    let first_id = first["id"].as_str().unwrap().to_owned();
+    // 위쪽 사슬 글(전체).
+    let upper = call(&a, add(&up_msg, json!({ "kind": "decision" }))).await;
+    assert_eq!(upper["ok"], true, "{upper}");
+    // 단계 범위.
+    let scoped = call(&a, add(&m1, json!({ "kind": "scope", "stepId": "s1" }))).await;
+    assert_eq!(scoped["ok"], true, "{scoped}");
+
+    let r = call(&a, json!({ "threadRootId": root })).await;
+    let ds = r["decisions"].as_array().unwrap();
+    assert_eq!(ds.len(), 3, "{r}");
+    assert_eq!(ds[0]["text"], "push 금지");
+    assert_eq!(ds[1]["text"], "이 일을 맡겨. 공개 저장소에 경로 금지");
+
+    // 위쪽 채널을 못 보는 b 에게는 그 구간을 가린다.
+    let rb = call(&b, json!({ "threadRootId": root })).await;
+    let d1 = &rb["decisions"].as_array().unwrap()[1];
+    assert_eq!(d1["hidden"], true, "{rb}");
+    assert_eq!(d1["text"], Value::Null);
+
+    // 뒤집기.
+    let next = call(
+        &a,
+        add(
+            &m1,
+            json!({ "span": { "start": 9, "end": 18 }, "supersedes": [first_id] }),
+        ),
+    )
+    .await;
+    assert_eq!(next["ok"], true, "{next}");
+    assert_eq!(
+        code(&call(&a, add(&m1, json!({ "supersedes": [first_id] }))).await),
+        "already_superseded"
+    );
+    assert_eq!(
+        code(&call(&a, add(&m1, json!({ "supersedes": [m1] }))).await),
+        "unknown_supersedes"
+    );
+
+    // 단계가 끝나면 그 범위 줄이 빠진다.
+    sqlx::query("update thread_plan set doc = $2::jsonb where root_id = $1::uuid")
+        .bind(&root)
+        .bind(json!({ "steps": [ { "id": "s1", "title": "t", "state": "done" } ] }).to_string())
+        .execute(&read)
+        .await
+        .unwrap();
+    let r = call(&a, json!({ "threadRootId": root })).await;
+    let ids: Vec<&str> = r["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 2, "{r}");
+    assert!(!ids.contains(&first_id.as_str()));
+    assert_eq!(
+        r["omitted"],
+        json!({ "superseded": 1, "stepDone": 1, "sourceDeleted": 0 })
+    );
+    let all = call(
+        &a,
+        json!({ "threadRootId": root, "includeSuperseded": true }),
+    )
+    .await;
+    assert_eq!(all["decisions"].as_array().unwrap().len(), 4, "{all}");
+
+    // 사람 계정은 이 도구를 쓰지 않는다.
+    assert_eq!(
+        code(&call(&h, json!({ "threadRootId": root })).await),
+        "agents_only"
+    );
+}

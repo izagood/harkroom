@@ -418,7 +418,7 @@ export class ApiClient {
    */
   messages(
     channelId: string,
-    opts?: { since?: number; before?: number; around?: number; limit?: number; thread?: string; feed?: boolean },
+    opts?: { since?: number; before?: number; around?: number; limit?: number; thread?: string; feed?: boolean; lane?: 'human' | 'work' },
   ): Promise<{ messages: MessageRow[]; hasMore: boolean }> {
     const q = new URLSearchParams();
     if (opts?.since !== undefined) q.set('since', String(opts.since));
@@ -427,6 +427,8 @@ export class ApiClient {
     if (opts?.around !== undefined) q.set('around', String(opts.around));
     if (opts?.limit !== undefined) q.set('limit', String(opts.limit));
     if (opts?.thread) q.set('thread', opts.thread);
+    // CL-9 N4 — 스레드 두 피드(채팅 `human` · 작업 로그 `work`). 스레드와만 쓴다(서버가 거절한다).
+    if (opts?.lane && opts.thread) q.set('lane', opts.lane);
     const qs = q.size ? `?${q.toString()}` : '';
     return this.req('GET', `/channels/${channelId}/messages${qs}`);
   }
@@ -1480,6 +1482,23 @@ export class ApiClient {
   async setAgentExecCredentialOrder(agentId: string, credentialIds: string[]): Promise<void> {
     await this.req('PUT', `/exec/agents/${agentId}/credentials/order`, { credentialIds });
   }
+  /**
+   * 허용 줄의 단계(X7, 서버 0.5.407~) — 줄 id → 단계(1 = 먼저). 단계 고르기(`HARKROOM_CRED_TIER=on`)가 켜진 서버만 답한다.
+   * 꺼져 있으면 409 `tier_off`, 옛 서버면 404 — 둘 다 null 이고 화면은 단계 칸 없이 지금 목록대로 그린다.
+   */
+  async agentExecCredentialTiers(agentId: string): Promise<Map<string, number> | null> {
+    try {
+      const r = await this.req<{ tiers: { credentialId: string; tier: number }[] }>('GET', `/exec/agents/${agentId}/credentials/tiers`);
+      return new Map(r.tiers.map((x) => [x.credentialId, x.tier]));
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 404 || e.status === 409)) return null;
+      throw e;
+    }
+  }
+  /** 단계 통째로 쓰기(X7) — 지금 목록의 줄 **전부**를 보낸다. 그 에이전트의 소유자만(관리자도 못 한다). 단계 읽기가 답한 뒤에만 부른다. */
+  async setAgentExecCredentialTiers(agentId: string, tiers: { credentialId: string; tier: number }[]): Promise<void> {
+    await this.req('PUT', `/exec/agents/${agentId}/credentials/tiers`, { tiers });
+  }
   /** 스레드 × 에이전트 자격 지정(CR2b). 풀 길은 없다. */
   async threadAgentCredentials(channelId: string, rootId: string): Promise<ThreadAgentCredentialRow[]> {
     return (await this.req<{ agentCredentials: ThreadAgentCredentialRow[] }>(
@@ -1501,6 +1520,14 @@ export class ApiClient {
   /** 다른 에이전트가 고를 수 있는 (모델·effort)(087). 소유자만. `clearOutside` 면 목록 밖 에이전트 지정을 푼다. */
   setAgentPickableModels(agentId: string, models: AgentPickableModel[], clearOutside = false): Promise<AgentPickableSaved> {
     return this.req('PUT', `/accounts/agents/${agentId}/pickable-models`, { models, ...(clearOutside ? { clearOutside: true } : {}) });
+  }
+  /** 에이전트 하네스 집합(X5a) — 첫 칸이 지금 하네스, 뒤가 더 돌릴 수 있는 하네스. 소유자·admin 만 읽는다. 옛 서버는 404. */
+  async agentHarnesses(agentId: string): Promise<string[]> {
+    return (await this.req<{ harnesses: string[] }>('GET', `/accounts/agents/${agentId}/harnesses`)).harnesses;
+  }
+  /** 하네스 집합 저장 — 사람·소유자만. 첫 칸은 지금 하네스여야 한다(409 `primary_via_agent`). */
+  async setAgentHarnesses(agentId: string, harnesses: string[]): Promise<string[]> {
+    return (await this.req<{ harnesses: string[] }>('PUT', `/accounts/agents/${agentId}/harnesses`, { harnesses })).harnesses;
   }
   async channelAutoMentions(channelId: string): Promise<ChannelAutoMentionRow[]> {
     return (await this.req<{ autoMentions: ChannelAutoMentionRow[] }>('GET', `/channels/${channelId}/auto-mentions`)).autoMentions;
