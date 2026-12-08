@@ -150,3 +150,21 @@ fn privileges_cover_writes() {
         assert!(THREAD_DECISION_PRIVILEGES.contains(&("thread_decision", p)));
     }
 }
+
+#[test]
+fn ec10b_card_branch_requires_human_answer_and_skips_permission_cards() {
+    // 쓰기·읽기가 같은 원문 식을 쓴다(구간이 어긋나지 않게).
+    let body = source_body!();
+    assert!(SOURCE_SQL.contains(body) && LIST_SQL.contains(body));
+    let author = source_author!();
+    assert!(SOURCE_SQL.contains(author) && LIST_SQL.contains(author));
+    // 카드 갈래: 답한 이가 살아 있는 사람 · 권한 카드 아님 · 글쓴이가 사람이 아님.
+    assert!(
+        SOURCE_SQL.contains("b.kind = 'human' and b.deleted_at is null and b.disabled_at is null")
+    );
+    assert!(SOURCE_SQL.contains("not jsonb_exists(m.meta, 'permissionRequest')"));
+    assert!(SOURCE_SQL.contains("c.id = m.author_id and c.kind = 'human'"));
+    // 지워진 글·자동화 글은 여전히 거른다.
+    assert!(SOURCE_SQL.contains("m.deleted_at is null and m.kind = 'user'"));
+    assert!(SOURCE_SQL.contains("not jsonb_exists(m.meta, 'automation')"));
+}

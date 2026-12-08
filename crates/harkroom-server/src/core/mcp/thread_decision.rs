@@ -1,7 +1,8 @@
 //! EC5 — MCP `thread.decision`: 스레드 공용 결정 장부(쓰기·뒤집기·읽기). 표는 마이그 245 `thread_decision`.
 //!
 //! - 한 줄 = **사람 글 id + 원문 구간 + 이름표(40자)**. 장부는 요지를 쓰지 않는다 — 읽을 때 서버가 원문에서 구간을 잘라 싣는다.
-//! - 근거 글 검증(쓰기 때, 한 트랜잭션): 지워지지 않은 `user` 글 · 자동화가 쓰지 않음 · 작성자가 살아 있는 사람 계정이고,
+//! - 근거 글 검증(쓰기 때, 한 트랜잭션): 지워지지 않은 `user` 글 · 자동화가 쓰지 않음 · 작성자가 살아 있는 사람 계정이거나
+//!   (EC10b) **사람이 답한 카드**(답한 이가 살아 있는 사람, 권한·머지 카드 아님 — 원문은 고른 답 이름표 + 덧붙인 답, 말한 이는 답한 사람)이고,
 //!   (가) 이 스레드의 글이거나 (나) **위임 사슬 위쪽** — 이 스레드에 있는 에이전트 글의 `meta.laneOrigin.messageId` 가 그 글이다.
 //!   `laneOrigin` 은 글 쓰기 한 길([`crate::core::chat_lane`])이 확인된 원인에서만 찍고, 도구 인자로 실을 수 없다.
 //!   그리고 근거 글 작성자가 지금도 그 채널을 보고, **쓰는 에이전트도 그 채널을 본다**(위쪽 글이 다른 채널이면 그 채널도).
@@ -33,13 +34,72 @@ pub const SUPERSEDES_MAX: usize = 16;
 
 const KINDS: &[&str] = &["directive", "decision", "scope", "close"];
 
-/// 근거 글 — 사람이 쓴, 지워지지 않은, 자동화가 쓰지 않은 `user` 글. (채널, 작성자, 본문, edited_at, 이 스레드 글인가)
-const SOURCE_SQL: &str = "select m.channel_id::text, m.author_id::text, m.body, m.edited_at::text, \
-       coalesce(m.thread_root_id, m.id) = $2::uuid \
+/// EC10b — 카드 답 꼴인가(SQL 조건, 별칭 `m`): 답(`meta.ask.answeredWith`)이 적혔고 글쓴이가 사람이 아니다(카드는 에이전트가 세운다 —
+/// 사람 글이 `meta.ask` 를 실어도 이 갈래로 읽지 않는다).
+macro_rules! is_card {
+    () => {
+        "(jsonb_typeof(m.meta->'ask') = 'object' and coalesce(m.meta->'ask'->>'answeredWith', '') <> '' \
+          and not exists(select 1 from account c where c.id = m.author_id and c.kind = 'human'))"
+    };
+}
+
+/// EC10b — 근거로 받는 카드 답: [`is_card!`] 이고, 답한 이(`answeredBy`)가 살아 있는 사람 계정이며, 서버가 세운 권한·머지 카드
+/// (`permissionRequest`)가 아니다. `answeredBy` 는 글자로 견준다(모양이 틀려도 캐스트 오류가 나지 않게).
+macro_rules! card_answered {
+    () => {
+        concat!(
+            "(",
+            is_card!(),
+            " and not jsonb_exists(m.meta, 'permissionRequest') \
+              and exists(select 1 from account b where b.kind = 'human' and b.deleted_at is null and b.disabled_at is null \
+                         and b.id::text = m.meta->'ask'->>'answeredBy'))"
+        )
+    };
+}
+
+/// EC10b — 근거 글의 말한 이: 카드 답이면 답한 사람, 아니면 글 작성자.
+macro_rules! source_author {
+    () => {
+        concat!(
+            "(case when ",
+            is_card!(),
+            " then m.meta->'ask'->>'answeredBy' else m.author_id::text end)"
+        )
+    };
+}
+
+/// EC10b — 근거 글의 원문: 카드 답이면 **사람이 고른 답 이름표(+ 직접 덧붙인 답)** 만 — 에이전트가 쓴 물음은 사람 말이 아니라 넣지 않는다.
+/// 이름표는 고른 선택지(`options[].id == answeredWith`)의 `label`, 없으면 `answeredWith` 그대로. 쓰기·읽기가 같은 식을 써서 구간이 맞는다.
+macro_rules! source_body {
+    () => {
+        concat!(
+            "(case when ",
+            is_card!(),
+            " then coalesce((select o->>'label' from jsonb_array_elements(case when jsonb_typeof(m.meta->'ask'->'options') = 'array' \
+                                  then m.meta->'ask'->'options' else '[]'::jsonb end) o \
+                             where o->>'id' = m.meta->'ask'->>'answeredWith' and coalesce(o->>'label', '') <> '' limit 1), \
+                            m.meta->'ask'->>'answeredWith') \
+                   || coalesce(' — ' || nullif(m.meta->'ask'->>'answeredText', ''), '') \
+              else m.body end)"
+        )
+    };
+}
+
+/// 근거 글 — (가) 사람이 쓴 `user` 글, 또는 (나, EC10b) 사람이 답한 카드. 둘 다 지워지지 않았고 자동화가 쓰지 않았다.
+/// (채널, 말한 이, 원문, edited_at, 이 스레드 글인가). 카드 답의 말한 이·원문은 [`source_author!`]·[`source_body!`].
+const SOURCE_SQL: &str = concat!(
+    "select m.channel_id::text, ",
+    source_author!(),
+    ", ",
+    source_body!(),
+    ", m.edited_at::text, coalesce(m.thread_root_id, m.id) = $2::uuid \
      from message m join account a on a.id = m.author_id \
      where m.id = $1::uuid and m.deleted_at is null and m.kind = 'user' \
        and not jsonb_exists(m.meta, 'automation') \
-       and a.kind = 'human' and a.deleted_at is null and a.disabled_at is null";
+       and ((a.kind = 'human' and a.deleted_at is null and a.disabled_at is null) or ",
+    card_answered!(),
+    ")"
+);
 
 /// 위임 사슬 위쪽인가 — 이 스레드의 지워지지 않은 에이전트 글이 그 글을 원점(`laneOrigin`)으로 실어 왔다.
 const UPPER_SQL: &str = "select 1::int4 from message d join account a on a.id = d.author_id \
@@ -76,7 +136,11 @@ const LIST_SQL: &str = concat!(
     "select d.id::text, d.kind, d.source_message_id::text, d.span_start, d.span_end, d.label, d.step_id, \
        d.author_id::text, d.supersedes::text[], d.superseded_by::text, ",
     crate::iso!("d.created_at"),
-    ", m.channel_id::text, m.author_id::text, m.body, \
+    ", m.channel_id::text, ",
+    source_author!(),
+    ", ",
+    source_body!(),
+    ", \
        (m.deleted_at is not null), (m.edited_at is distinct from d.source_edited_at) \
      from thread_decision d join message m on m.id = d.source_message_id \
      where d.thread_root_id = $1::uuid order by d.created_at, d.id"
@@ -284,7 +348,7 @@ fn step_known(doc: Option<&Value>, step: &str) -> bool {
 pub(super) fn refused(code: &str) -> String {
     let msg = match code {
         "invalid_source" => {
-            "sourceMessageId must be a live human message (not a card answer or automation post)"
+            "sourceMessageId must be a live human message or a card a human answered (not a permission card or automation post)"
         }
         "source_outside" => {
             "the source must be in this thread or be the human message that opened this delegation upstream"

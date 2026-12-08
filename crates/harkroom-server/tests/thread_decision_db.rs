@@ -264,3 +264,117 @@ async fn ledger_validates_sources_and_reads_spans() {
         "agents_only"
     );
 }
+
+/// EC10b — 사람이 답한 카드도 근거로 받는다. 원문은 고른 답 이름표(+ 덧붙인 답), 말한 이는 답한 사람.
+/// 에이전트가 답한 카드·안 답한 카드·권한 카드·다른 스레드 카드는 받지 않는다. 사람 글이 `meta.ask` 를 실어도 카드로 읽지 않는다.
+#[tokio::test]
+async fn ledger_accepts_human_answered_cards_only() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let read = PgPool::connect(&url).await.unwrap();
+    let w = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => read.clone(),
+    };
+    let h = mk(&read, "ec10b_h", "human").await;
+    let h2 = mk(&read, "ec10b_h2", "human").await;
+    let a = mk(&read, "ec10b_a", "agent").await;
+    let b = mk(&read, "ec10b_b", "agent").await;
+    let pubc = channel(&read, "ec10b-pub", false, &[]).await;
+    let root = say(&read, &pubc, None, &h.id, "root", json!({})).await;
+    let other_root = say(&read, &pubc, None, &h.id, "다른 스레드", json!({})).await;
+    let options = json!([{ "id": "a", "label": "1~3 추천대로" }, { "id": "b", "label": "보류" }]);
+    let card = |by: &str, extra: Value| {
+        let mut ask = json!({ "options": options, "answeredWith": "a", "answeredBy": by });
+        for (k, v) in extra.as_object().unwrap() {
+            ask[k] = v.clone();
+        }
+        json!({ "kind": "ask", "ask": ask })
+    };
+    let picked = say(
+        &read,
+        &pubc,
+        Some(&root),
+        &a.id,
+        "물음: 어느 안?",
+        card(&h.id, json!({})),
+    )
+    .await;
+    let typed = say(
+        &read,
+        &pubc,
+        Some(&root),
+        &a.id,
+        "물음: 어느 안?",
+        card(&h.id, json!({ "answeredText": "N0부터" })),
+    )
+    .await;
+    let by_agent = say(
+        &read,
+        &pubc,
+        Some(&root),
+        &a.id,
+        "물음",
+        card(&b.id, json!({})),
+    )
+    .await;
+    let open = say(
+        &read,
+        &pubc,
+        Some(&root),
+        &a.id,
+        "물음",
+        json!({ "kind": "ask", "ask": { "options": options } }),
+    )
+    .await;
+    let mut perm_meta = card(&h.id, json!({}));
+    perm_meta["permissionRequest"] = json!({ "kind": "tool" });
+    let perm = say(&read, &pubc, Some(&root), &a.id, "권한", perm_meta).await;
+    let elsewhere = say(
+        &read,
+        &pubc,
+        Some(&other_root),
+        &a.id,
+        "물음",
+        card(&h.id, json!({})),
+    )
+    .await;
+    // 사람 글이 카드 꼴 meta 를 실어도 말한 이는 그 사람 · 원문은 본문이다.
+    let human_fake = say(
+        &read,
+        &pubc,
+        Some(&root),
+        &h.id,
+        "사람 본문",
+        card(&h2.id, json!({})),
+    )
+    .await;
+
+    let call = |who: &Account, args: Value| {
+        let (read, w, who) = (read.clone(), w.clone(), who.clone());
+        async move { inner(&answer(&read, Some(&w), &who, &args).await.unwrap()) }
+    };
+    let add = |src: &str| json!({ "threadRootId": root, "add": { "kind": "decision", "sourceMessageId": src, "label": "카드 답" } });
+    let code = |v: &Value| v["error"]["code"].as_str().unwrap_or("").to_owned();
+
+    assert_eq!(code(&call(&a, add(&by_agent)).await), "invalid_source");
+    assert_eq!(code(&call(&a, add(&open)).await), "invalid_source");
+    assert_eq!(code(&call(&a, add(&perm)).await), "invalid_source");
+    assert_eq!(code(&call(&a, add(&elsewhere)).await), "source_outside");
+
+    for src in [&picked, &typed, &human_fake] {
+        let r = call(&a, add(src)).await;
+        assert_eq!(r["ok"], true, "{r}");
+    }
+    let r = call(&b, json!({ "threadRootId": root })).await;
+    let ds = r["decisions"].as_array().unwrap();
+    assert_eq!(ds.len(), 3, "{r}");
+    assert_eq!(ds[0]["text"], "1~3 추천대로");
+    assert_eq!(ds[0]["sourceAuthorId"], h.id.as_str());
+    assert_eq!(ds[0]["by"], a.id.as_str());
+    assert_eq!(ds[1]["text"], "1~3 추천대로 — N0부터");
+    assert_eq!(ds[2]["text"], "사람 본문");
+    assert_eq!(ds[2]["sourceAuthorId"], h.id.as_str());
+}
