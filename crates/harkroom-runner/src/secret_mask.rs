@@ -24,7 +24,7 @@ pub const RULES: [MaskRule; 16] = [
     MaskRule {
         id: "url-cred",
         label: "URL 안 자격",
-        pattern: r"://[^\s:/@]{1,64}:[^\s/@]{1,256}@",
+        pattern: r"://[^\s:/@]{1,64}:[^\s]{1,256}@",
     },
     MaskRule {
         id: "harkroom",

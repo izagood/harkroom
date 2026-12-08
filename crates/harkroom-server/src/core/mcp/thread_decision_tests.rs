@@ -144,6 +144,20 @@ fn render_drops_superseded_closed_and_hides_unseen_channels() {
     assert_eq!(all["decisions"].as_array().unwrap().len(), 5);
 }
 
+/// s108 — 읽기 답의 원문 구간은 근거 글 전체에서 비밀 꼴을 찾아 가린 뒤 자른다(경계에 걸린 값 조각도 가림).
+#[test]
+fn render_masks_secret_even_when_span_cuts_it() {
+    let tok = ["gh", "p_", &"Q".repeat(36)].concat();
+    let mut r = row("1");
+    r.source_body = format!("이거 써 {tok} 끝");
+    let q = r.source_body.chars().position(|c| c == 'Q').unwrap();
+    r.span = (0, (q + 5) as i32);
+    let v = render(&[r], None, false, &|_| true);
+    let text = v["decisions"][0]["text"].as_str().unwrap();
+    assert_eq!(text, "이거 써 [비밀 가림: GitHub 토큰]");
+    assert!(!text.contains("QQ"));
+}
+
 #[test]
 fn privileges_cover_writes() {
     for p in ["SELECT", "INSERT", "UPDATE"] {

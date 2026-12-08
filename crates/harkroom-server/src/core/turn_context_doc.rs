@@ -7,6 +7,7 @@
 //! 글 규칙(머리줄·이스케이프·보는 이별 계획판 범위와 넘칠 때 빼는 차례(TC7))은 러너 `thread_note_pin.rs`·`thread_plan_pin.rs`
 //! 의 첫 턴(이어받지 않은) 꼴을 옮겼다 — 형식을 바꿀 때는 두 쪽을 함께 고치고 골든을 다시 뜬다. 사람 말 층은 러너
 //! `human_words_pin.rs` 와 같은 코드다.
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use serde::Deserialize;
@@ -1575,6 +1576,16 @@ impl DecisionIds {
     }
 }
 
+/// s108(security nit) — 장부 줄의 이름표·원문 구간 안 `「`·`」` 를 `『`·`』` 로 바꾼다. 원문 구간은 「」 로 감싸 싣는데,
+/// 글 안의 `」` 가 그 괄호를 먼저 닫으면 뒤따르는 글(「 · 말한 이 h1」 같은 별칭 꼬리·근거 링크)이 서버가 단 칸처럼 읽힌다.
+fn quote_safe(text: &str) -> Cow<'_, str> {
+    if text.contains(['「', '」']) {
+        Cow::Owned(text.replace('「', "『").replace('」', "』"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 /// EC6 — 결정 장부 층(`<thread-decisions>`). 입력은 `thread.decision` 읽기 답(`render`)의 `{decisions, omitted}` 그대로 —
 /// 뒤집힌 줄·끝난 단계 줄·지워진 근거는 이미 빠져 있다. 읽는 계정이 근거 채널을 못 보는 줄(`hidden`)은 글자 없이 수만 센다.
 ///
@@ -1600,10 +1611,13 @@ pub fn decisions_layer(read: &Value) -> Option<Vec<String>> {
                 .unwrap_or(0)
         };
         // EC3 — 이름표·원문 구간도 비밀 꼴을 가린 뒤 싣는다(자르기 전에 가려 반쯤 잘린 값이 남지 않게).
-        let label = hw_cut(&hw_one(&mask(hw_str(r, "label").unwrap_or(""))), 60);
+        let label = hw_cut(
+            &hw_one(&quote_safe(&mask(hw_str(r, "label").unwrap_or("")))),
+            60,
+        );
         let text = match hw_str(r, "text") {
             Some(t) => {
-                let flat = hw_one(&mask(t));
+                let flat = hw_one(&quote_safe(&mask(t)));
                 let cut = hw_cut(&flat, DECISION_TEXT_MAX_CHARS);
                 if cut.len() < flat.len() {
                     // 이스케이프 글을 잘랐으니 반쯤 남은 `&amp;`·`&lt;` 는 걷는다.

@@ -119,3 +119,22 @@ fn masks_url_userinfo() {
     let out = mask_secret_shapes(&url);
     assert_eq!(out, "https[비밀 가림: URL 안 자격]git.example.com/r.git");
 }
+
+/// s108(n4) — 비밀번호에 인코딩 안 된 `@`·`/` 가 있어도 호스트 앞 마지막 `@` 까지 가린다.
+#[test]
+fn masks_url_userinfo_with_at_and_slash_in_password() {
+    for pass in ["hunt@er2", "hun/ter2", "a@b/c@d"] {
+        let url = cat(&["https://bot:", pass, "@git.example.com/r.git"]);
+        let out = mask_secret_shapes(&url);
+        assert_eq!(
+            out, "https[비밀 가림: URL 안 자격]git.example.com/r.git",
+            "{pass}"
+        );
+    }
+    // 공백에서 멈춘다 — 뒤 글의 `@` 까지 먹지 않는다.
+    let t = cat(&["https://bot:", "pw", "@h.example.com 그리고 @someone"]);
+    assert_eq!(
+        mask_secret_shapes(&t),
+        "https[비밀 가림: URL 안 자격]h.example.com 그리고 @someone"
+    );
+}
