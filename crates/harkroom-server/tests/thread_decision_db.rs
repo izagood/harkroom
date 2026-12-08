@@ -410,3 +410,124 @@ async fn ledger_accepts_human_answered_cards_only() {
     assert_eq!(ds[2]["sourceAuthorId"], h.id.as_str());
     assert_eq!(ds[3]["text"], "1~3 추천대로 (일괄 답)");
 }
+
+/// EC11a — 앱 라우트 `GET /threads/{rootId}/decisions` 는 MCP 읽기와 같은 답을 사람 계정에도 준다.
+/// uuid 아님·루트 아님·채널 못 봄은 404, `includeSuperseded` 는 `1`·`true` 만 참.
+#[tokio::test]
+async fn decisions_route_reads_for_viewers_only() {
+    use axum::extract::{Path, RawQuery, State};
+    use axum::http::StatusCode;
+    use harkroom_server::auth::{Auth, RequireAccount};
+    use harkroom_server::core::thread_plan_read::get_thread_decisions;
+    use std::sync::Arc;
+
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let read = PgPool::connect(&url).await.unwrap();
+    let w = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => read.clone(),
+    };
+    let h = mk(&read, "ec11_h", "human").await;
+    let a = mk(&read, "ec11_a", "agent").await;
+    let out = mk(&read, "ec11_out", "human").await;
+    let ch = channel(&read, "ec11-priv", true, &[&h.id, &a.id]).await;
+    let root = say(&read, &ch, None, &h.id, "root", json!({})).await;
+    let m1 = say(
+        &read,
+        &ch,
+        Some(&root),
+        &h.id,
+        "push 금지. 머지는 관리자가 한다",
+        json!({}),
+    )
+    .await;
+    let add = |span: Value, extra: Value| {
+        let mut d =
+            json!({ "kind": "directive", "sourceMessageId": m1, "label": "라벨", "span": span });
+        for (k, v) in extra.as_object().unwrap() {
+            d[k] = v.clone();
+        }
+        json!({ "threadRootId": root, "add": d })
+    };
+    let first = inner(
+        &answer(
+            &read,
+            Some(&w),
+            &a,
+            &add(json!({ "start": 0, "end": 7 }), json!({})),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(first["ok"], true, "{first}");
+    let next = inner(
+        &answer(
+            &read,
+            Some(&w),
+            &a,
+            &add(
+                json!({ "start": 9, "end": 18 }),
+                json!({ "supersedes": [first["id"]] }),
+            ),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(next["ok"], true, "{next}");
+
+    let get = |who: &Account, root: &str, q: Option<&str>| {
+        let (pool, who, root, q) = (
+            read.clone(),
+            who.clone(),
+            root.to_owned(),
+            q.map(str::to_owned),
+        );
+        async move {
+            let res = get_thread_decisions(
+                State(Arc::new(pool)),
+                RequireAccount(who, Auth::default()),
+                Path(root),
+                RawQuery(q),
+            )
+            .await;
+            let st = res.status();
+            let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (
+                st,
+                serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+            )
+        }
+    };
+
+    // 사람이 읽는다 — 뒤집힌 줄은 기본에서 빠진다(MCP 읽기와 같은 꼴).
+    let (st, v) = get(&h, &root, None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let ds = v["decisions"].as_array().unwrap();
+    assert_eq!(ds.len(), 1, "{v}");
+    assert_eq!(ds[0]["text"], "머지는 관리자가 ");
+    assert_eq!(v["omitted"]["superseded"], 1, "{v}");
+    let mcp = inner(
+        &answer(&read, Some(&w), &a, &json!({ "threadRootId": root }))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(v["decisions"], mcp["decisions"]);
+
+    // includeSuperseded 는 1·true 만.
+    let (_, all) = get(&h, &root, Some("includeSuperseded=1")).await;
+    assert_eq!(all["decisions"].as_array().unwrap().len(), 2, "{all}");
+    let (_, t) = get(&h, &root, Some("includeSuperseded=true")).await;
+    assert_eq!(t["decisions"].as_array().unwrap().len(), 2, "{t}");
+    let (_, zero) = get(&h, &root, Some("includeSuperseded=0")).await;
+    assert_eq!(zero["decisions"].as_array().unwrap().len(), 1, "{zero}");
+
+    // 채널을 못 보는 계정 · 루트 아님 · uuid 아님 → 404.
+    assert_eq!(get(&out, &root, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get(&h, &m1, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get(&h, "not-a-uuid", None).await.0, StatusCode::NOT_FOUND);
+}
