@@ -1712,6 +1712,7 @@ export const ko = {
   'execCred.remove': "목록에서 빼기",
   'execCred.harnesses': "하네스 {list}",
   'execCred.poolMeta': "풀 {pool}",
+  'execCred.presenceDevices': "있음 기기 {n}대",
   'execCred.poolHidden': "풀 이름·기기는 오퍼레이터 주인에게만 보인다",
   'execCred.rename.action': "{name} 이름 바꾸기",
   'execCred.rename.label': "풀 줄 이름",
