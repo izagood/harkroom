@@ -579,6 +579,17 @@ pub fn has_account_pool(h: AgentHarness) -> Result<bool, Unsupported> {
     Ok(adapter_for(h)?.account.is_some_and(|a| a.pooled))
 }
 
+/// 서버가 턴에 정해 준 풀(CR5)을 이 러너가 **그 하네스의 계정 축으로** 풀 수 있는가(C2). claude 는 언제나, codex 는 풀 계정을
+/// 턴마다 바꿔 돌릴 때(C1b `pooled`)만 — [`crate::call_maker::CallMaker::hub_for`] 가 codex 축을 고르는 조건과 같다. 그 밖의
+/// 하네스에 풀이 정해져 오면 부르는 쪽이 턴을 실패로 닫는다(기동 계정·기본 로그인으로 대신 돌지 않는다).
+pub fn turn_pool_capable(h: AgentHarness) -> bool {
+    match account_pool_harness(h) {
+        Some(harkroom_accounts::AccountHarness::Claude) => true,
+        Some(harkroom_accounts::AccountHarness::Codex) => has_account_pool(h).unwrap_or(false),
+        _ => false,
+    }
+}
+
 pub fn discovers_session_id_after_turn(h: AgentHarness) -> Result<bool, Unsupported> {
     Ok(adapter_for(h)?.allows_null_session_on_first_turn)
 }

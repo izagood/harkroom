@@ -645,14 +645,15 @@ where
             lane: match self.hub_for(harness) {
                 Some(hub) => {
                     let hub = Arc::clone(hub);
-                    // 턴 칸 답에 실려 온 풀(CR5)은 그 턴만의 강제 풀이다 — 계정 풀이 claude 것인 하네스에서만 읽는다.
+                    // 턴 칸 답에 실려 온 풀(CR5)은 그 턴만의 강제 풀이다 — 그 하네스의 계정 축으로 풀 수 있을 때만 읽는다
+                    // (claude, C2 부터 codex). 정해진 풀을 못 풀면(없는 풀·빈 계정 폴더) `lane_for_turn` 이 빈 축 → 턴 실패다 —
+                    // 기동 축·`active.json` 기본 로그인으로 넘어가지 않는다(security C1b 후속 ①).
                     let clients = Arc::clone(&self.clients);
-                    let claude_pools = crate::adapter::account_pool_harness(harness)
-                        == Some(harkroom_accounts::AccountHarness::Claude);
+                    let turn_pools = crate::adapter::turn_pool_capable(harness);
                     Box::new(move |k: &str, _a: &str| {
                         let pool = clients.rest().slot_pool(k);
                         // 풀을 턴마다 고를 수 없는 하네스에 풀이 정해져 왔다 — 기동 때 계정으로 대신 돌리지 않고 턴을 실패로 닫는다.
-                        if pool.is_some() && !claude_pools {
+                        if pool.is_some() && !turn_pools {
                             return turn_pool_unsupported();
                         }
                         hub.lane_for_turn(k, lane_model.as_deref(), pool.as_deref())

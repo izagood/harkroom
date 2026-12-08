@@ -208,7 +208,7 @@ macro_rules! credential_json {
        'usable', case c.kind \
            when 'key' then k.secret_id is not null \
            when 'pool' then o.id is not null and o.revoked_at is null \
-                and coalesce(c.pool_harness in ('claude-code'), false) \
+                and coalesce(c.pool_harness in ('claude-code', 'codex'), false) \
            else true end)"
     };
 }
@@ -235,7 +235,7 @@ macro_rules! credential_json_tier {
            when 'key' then k.secret_id is not null \
            when 'pool' then exists (select 1 from credential_presence pp \
                 join operator po on po.id = pp.operator_id and po.revoked_at is null where pp.credential_id = c.id) \
-                and coalesce(c.pool_harness in ('claude-code'), false) \
+                and coalesce(c.pool_harness in ('claude-code', 'codex'), false) \
            else true end)"
     };
 }
@@ -1691,6 +1691,13 @@ mod tests {
                 pool_name: "main-2".into(),
             }
         );
+        // codex 풀(C2) — 손으로도 만들 수 있다.
+        assert!(matches!(
+            CredentialInput::parse(&json!({
+                "name": "cx", "kind": "pool", "operatorId": ID, "harness": "codex", "poolName": "team"
+            })),
+            Ok(CredentialInput::Pool { ref harness, .. }) if harness == "codex"
+        ));
         for (bad, field) in [
             // 오퍼레이터 없이 이름만으로는 못 만든다.
             (
@@ -1701,12 +1708,7 @@ mod tests {
                 json!({ "name": "p", "kind": "pool", "operatorId": ID, "poolName": "main" }),
                 "harness",
             ),
-            // 서버가 풀 답을 주지 못하는 하네스 — 만들면 턴마다 막히는 줄이 된다.
-            (
-                json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "codex", "poolName": "main" }),
-                "harness",
-            ),
-            // 풀이 없는 하네스.
+            // 서버가 풀 답을 주지 못하는 하네스·풀이 없는 하네스 — 만들면 턴마다 막히는 줄이 된다(codex 는 C2 부터 받는다).
             (
                 json!({ "name": "p", "kind": "pool", "operatorId": ID, "harness": "opencode", "poolName": "main" }),
                 "harness",

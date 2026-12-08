@@ -795,7 +795,7 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
         "1"
     );
 
-    // ── 8. 오퍼레이터가 아직 읽지 못하는 하네스의 풀 — 로컬로 낮추지 않고 막는다.
+    // ── 8. codex 풀(C2) — 오퍼레이터가 풀 답을 읽고 러너가 codex 풀 계정으로 돈다. 로컬로 낮추지 않고 그 풀 이름이 나간다.
     run(
         &pool,
         "update agent_config set harness = 'codex' where account_id = $1::uuid",
@@ -805,14 +805,13 @@ async fn credential_is_resolved_in_order_pinned_per_thread_and_never_falls_throu
     allow(&pool, &bot, &codex_pool, false).await;
     set_default(&pool, &bot, &codex_pool).await;
     let r6 = message(&pool, &ch, &admin).await;
-    assert_eq!(turn(&bot, &op, &ch, &r6).await, "combo_unusable");
     assert!(matches!(
         cc::startup_credential(&st, &bot, &op, Some(&r6))
             .await
             .unwrap(),
-        Startup::Chosen(Err(Denial::Unsupported))
+        Startup::Chosen(Ok(Chosen::Pool { ref name, .. })) if name == "main"
     ));
-    assert_eq!(pinned(&pool, &r6, &bot).await, None);
+    assert_eq!(turn(&bot, &op, &ch, &r6).await, "pool:main");
     // 하네스가 바뀌면 옛 하네스의 줄로 고정된 스레드도 막힌다(다른 줄로 넘어가지 않는다).
     assert_eq!(turn(&bot, &op, &ch, &r2).await, "combo_unusable");
     run(
