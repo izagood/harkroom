@@ -435,12 +435,15 @@ fn codex_hub_at(root: &Path) -> AccountLaneHub {
             "HARKROOM_CODEX_ACCOUNTS_DIR".to_string(),
             root.to_string_lossy().into_owned(),
         ),
-        // claude 뿌리는 다른 자리 — codex 축이 claude 계정을 읽지 않는지 본다.
+        // claude 뿌리는 다른 자리 — codex 축이 claude 계정을 읽지 않는지 본다. 시험마다 따로 둔다(병렬로 돌면 같은 폴더를 지운다).
         (
             "HARKROOM_CLAUDE_ACCOUNTS_DIR".to_string(),
-            default_pool_root("codex-claude-side")
-                .to_string_lossy()
-                .into_owned(),
+            default_pool_root(&format!(
+                "codex-claude-side-{}",
+                root.file_name().unwrap().to_string_lossy()
+            ))
+            .to_string_lossy()
+            .into_owned(),
         ),
     ]);
     let source = LaneSource::codex_from_env(
@@ -477,5 +480,116 @@ fn codex_lane_with_pools_file_rotates_codex_accounts() {
     for a in lane.iter().flatten() {
         assert!(a.config_dir.starts_with(root.join("team")), "{a:?}");
         assert_eq!(a.pool.as_deref(), Some("team"));
+    }
+}
+
+/// C2 — 서버가 턴에 정해 준 풀을 codex 축으로 푼다: 그 풀의 codex 계정만, 기동 풀이 아니다. claude 계정은 섞이지 않는다.
+#[test]
+fn codex_turn_pool_resolves_to_that_pools_codex_accounts() {
+    let root = tmp("codex-turn-pool");
+    fs::create_dir_all(root.join("team/c1")).unwrap();
+    fs::create_dir_all(root.join("side/s1")).unwrap();
+    fs::write(root.join("pools.json"), r#"{"defaultPool":"team"}"#).unwrap();
+    let hub = codex_hub_at(&root);
+    let lane = hub.lane_for_turn("t1", None, Some("side"));
+    let names: Vec<&str> = lane.iter().flatten().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, vec!["s1"], "{lane:?}");
+    for a in lane.iter().flatten() {
+        assert!(a.config_dir.starts_with(root.join("side")), "{a:?}");
+        assert_eq!(a.pool.as_deref(), Some("side"));
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// C2 · security C1b 후속 ① — 서버가 codex 풀을 정해 준 턴은 그 풀을 못 풀면(계정 폴더가 빔·없는 풀·풀 설정 파일 없음)
+/// 빈 축 → 턴 실패다. `active.json` 기본 로그인(`[None]`)으로 넘어가지 않고, 로그에 풀 이름이 없다.
+#[test]
+fn codex_turn_pool_with_no_usable_account_fails_instead_of_the_default_login() {
+    // 풀 설정은 있는데 그 풀 폴더가 비었다.
+    let root = tmp("codex-turn-pool-hollow");
+    fs::create_dir_all(root.join("hollow")).unwrap();
+    fs::create_dir_all(root.join("acct-a")).unwrap();
+    fs::write(root.join("active.json"), r#"{"account":"acct-a"}"#).unwrap();
+    fs::write(root.join("pools.json"), r#"{"defaultPool":"hollow"}"#).unwrap();
+    let env = BTreeMap::from([(
+        "HARKROOM_CODEX_ACCOUNTS_DIR".to_string(),
+        root.to_string_lossy().into_owned(),
+    )]);
+    let source = LaneSource::codex_from_env(&env, Path::new("/nonexistent-home"), "agent-1");
+    let store = Arc::new(SessionStore::new(root.join("sessions.json")));
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&lines);
+    let hub = AccountLaneHub::start(
+        source,
+        store,
+        Arc::new(move |l: &str| sink.lock().unwrap().push(l.to_string())),
+    )
+    .unwrap();
+    // 정해진 풀이 없는 턴은 옛 동작 그대로(빈 풀 → 기본 로그인 `[None]`) — C2 는 정해진 풀의 턴만 닫는다.
+    assert_eq!(hub.lane_for_turn("t", None, None), vec![None]);
+    for pool in ["hollow", "ghost-pool"] {
+        assert!(
+            hub.lane_for_turn("t", None, Some(pool)).is_empty(),
+            "{pool}"
+        );
+    }
+    let logged = lines.lock().unwrap().join("\n");
+    assert!(!logged.is_empty());
+    assert!(
+        !logged.contains("hollow") && !logged.contains("ghost-pool"),
+        "{logged}"
+    );
+    let _ = fs::remove_dir_all(&root);
+
+    // 풀 설정 파일이 없는 기기(평평한 계정 + active.json) — 정해진 풀은 못 푼다.
+    let flat = tmp("codex-turn-pool-flat");
+    fs::create_dir_all(flat.join("acct-a")).unwrap();
+    fs::write(flat.join("active.json"), r#"{"account":"acct-a"}"#).unwrap();
+    let hub = codex_hub_at(&flat);
+    assert!(hub.lane_for_turn("t", None, Some("team")).is_empty());
+    let _ = fs::remove_dir_all(&flat);
+}
+
+/// C2 — codex 터미널 턴도 스레드에 정해진 풀로만 연다. 못 풀면 띄우지 않는다.
+#[test]
+fn codex_terminal_turn_follows_the_thread_pool() {
+    use crate::rest::TerminalPool;
+    let root = tmp("codex-terminal-pool");
+    fs::create_dir_all(root.join("team/c1")).unwrap();
+    fs::write(root.join("pools.json"), r#"{"defaultPool":"team"}"#).unwrap();
+    let hub = codex_hub_at(&root);
+    let capable = crate::adapter::turn_pool_capable(AgentHarness::Codex);
+    assert!(capable);
+    let no_fallback =
+        || -> Lane { panic!("계정 축이 있으면 기본 축을 읽지 않는다") };
+    let lane = terminal_lane(
+        TerminalPool::Pool("team".into()),
+        Some(&hub),
+        capable,
+        "t",
+        None,
+        no_fallback,
+    )
+    .unwrap();
+    assert_eq!(lane.iter().flatten().count(), 1);
+    let code = terminal_lane(
+        TerminalPool::Pool("ghost-pool".into()),
+        Some(&hub),
+        capable,
+        "t",
+        None,
+        no_fallback,
+    )
+    .expect_err("못 푼 풀은 띄우지 않는다");
+    assert_eq!(code, "combo_pool_unknown");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// C2 — 서버가 정한 풀을 턴마다 풀 수 있는 하네스는 claude·codex 뿐이다. 나머지는 풀이 정해져 오면 턴을 실패로 닫는다.
+#[test]
+fn turn_pool_capable_harnesses_are_claude_and_codex_only() {
+    for h in AgentHarness::ALL {
+        let want = matches!(h, AgentHarness::ClaudeCode | AgentHarness::Codex);
+        assert_eq!(crate::adapter::turn_pool_capable(h), want, "{h:?}");
     }
 }

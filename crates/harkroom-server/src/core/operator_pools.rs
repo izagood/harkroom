@@ -15,6 +15,10 @@
 //! - **지우지 않는다.** 올린 목록에서 빠진 풀의 줄은 남는다 — 지우면 허용 목록에서도 같이 빠져 에이전트가 막힌다. 기기에
 //!   없는 풀은 턴 길에서 오퍼레이터가 받지 않는다(`combo_pool_unknown`). 줄은 주인·관리자가 지운다.
 //! - 옛 오퍼레이터는 `accountPools` 를 싣지 않는다 — 아무 줄도 세우지 않는다(손으로 만든 줄은 그대로다).
+//! - **턴마다 풀 계정을 돌릴 줄 아는 하네스만 받는다(C2).** claude-code 는 옛 기기도 받는다([`LEGACY_POOL_TURN_HARNESSES`]).
+//!   그 밖(codex)은 hello `poolHarnesses` 에 그 하네스를 실은 기기의 보고만 받는다 — 옛 기기는 codex 풀 이름을 올려도(CR4 부터
+//!   올렸다) 그 턴을 풀 계정으로 돌리지 못하므로 그 기기에는 codex 풀 줄도 「있음」도 세우지 않는다. `account.pools` 다시 올림에는
+//!   그 칸이 없으니 그 연결의 마지막 hello 값을 쓴다.
 //! - 로그에 풀 이름을 적지 않는다.
 use super::agent_exec_credential::POOL_ANSWER_HARNESSES;
 use super::exec_credential::pool_name_ok;
@@ -51,6 +55,26 @@ fn rereport_due(seen: &mut HashMap<String, Instant>, operator_id: &str, now: Ins
     }
     seen.insert(operator_id.to_owned(), now);
     true
+}
+
+/// 연결의 hello `poolHarnesses` 를 적는다(없으면 지운다 — 옛 기기로 다시 붙었다). 표가 자라지 않게 상한을 넘으면 비운다 —
+/// 비워진 연결은 다음 hello 까지 옛 기본(claude-code)만 받는다(넓어지지 않는 쪽).
+fn remember_caps(
+    caps: &mut HashMap<String, Vec<&'static str>>,
+    operator_id: &str,
+    reported: Option<Vec<&'static str>>,
+) {
+    match reported {
+        Some(r) => {
+            if caps.len() >= 4096 && !caps.contains_key(operator_id) {
+                caps.clear();
+            }
+            caps.insert(operator_id.to_owned(), r);
+        }
+        None => {
+            caps.remove(operator_id);
+        }
+    }
 }
 
 /// 이 일꾼이 쓰는 권한 — 전부 실행 자격 줄 관리 길(CR1)이 이미 쓰는 것이다(새 GRANT 없음).
@@ -179,13 +203,61 @@ fn presence_failed(e: &sqlx::Error) {
     }
 }
 
-/// hello 프레임의 `accountPools` → (하네스, 풀 이름) 목록. 모양이 틀린 것은 그 조각만 버린다.
+/// `poolHarnesses` 칸이 없는 옛 기기도 턴마다 풀을 풀 줄 아는 하네스(CR5 부터) — 그 기기의 이 하네스 풀 보고는 지금처럼 받는다.
+pub const LEGACY_POOL_TURN_HARNESSES: &[&str] = &["claude-code"];
+const _: () = assert!(LEGACY_POOL_TURN_HARNESSES.len() == 1);
+
+/// hello 한 번에 `poolHarnesses` 에서 보는 글자 수.
+pub const MAX_POOL_HARNESSES: usize = 16;
+
+/// hello 의 `poolHarnesses`(C1b) → 그 기기가 턴마다 풀 계정을 돌릴 줄 안다고 한 하네스 중 **서버가 풀 답을 낼 수 있는 것만**
+/// ([`POOL_ANSWER_HARNESSES`] 의 글자 — 기기가 보낸 글자를 그대로 쓰지 않는다). 칸이 없거나 배열이 아니면 `None`(옛 기기).
+pub fn reported_pool_harnesses(frame: &Map<String, Value>) -> Option<Vec<&'static str>> {
+    let list = frame.get("poolHarnesses")?.as_array()?;
+    let mut out: Vec<&'static str> = vec![];
+    for v in list.iter().take(MAX_POOL_HARNESSES) {
+        let Some(h) = v
+            .as_str()
+            .and_then(|v| POOL_ANSWER_HARNESSES.iter().copied().find(|h| *h == v))
+        else {
+            continue;
+        };
+        if !out.contains(&h) {
+            out.push(h);
+        }
+    }
+    Some(out)
+}
+
+/// 이 기기에서 풀 줄·「있음」을 세울 하네스(순수) — 옛 기본([`LEGACY_POOL_TURN_HARNESSES`]) ∪ 기기가 실은 `poolHarnesses`.
+/// 결과는 [`POOL_ANSWER_HARNESSES`] 순서이고 그 안의 것뿐이다.
+pub fn turn_pool_harnesses(reported: Option<&[&'static str]>) -> Vec<&'static str> {
+    POOL_ANSWER_HARNESSES
+        .iter()
+        .copied()
+        .filter(|h| {
+            LEGACY_POOL_TURN_HARNESSES.contains(h) || reported.is_some_and(|r| r.contains(h))
+        })
+        .collect()
+}
+
+/// hello 프레임의 `accountPools` → (하네스, 풀 이름) 목록. 하네스는 그 프레임의 `poolHarnesses` 로 거른다([`turn_pool_harnesses`]).
+/// `account.pools` 다시 올림은 칸이 없으니 [`reported_pools_for`] 에 그 연결의 hello 값을 준다.
 pub fn reported_pools(frame: &Map<String, Value>) -> Vec<(String, String)> {
+    let harnesses = turn_pool_harnesses(reported_pool_harnesses(frame).as_deref());
+    reported_pools_for(frame, &harnesses)
+}
+
+/// `accountPools` → (하네스, 풀 이름) 목록 — `harnesses` 안의 하네스만. 모양이 틀린 것은 그 조각만 버린다.
+pub fn reported_pools_for(frame: &Map<String, Value>, harnesses: &[&str]) -> Vec<(String, String)> {
     let Some(by_harness) = frame.get("accountPools").and_then(Value::as_object) else {
         return vec![];
     };
     let mut out: Vec<(String, String)> = vec![];
-    for h in POOL_ANSWER_HARNESSES {
+    for h in POOL_ANSWER_HARNESSES
+        .iter()
+        .filter(|h| harnesses.contains(h))
+    {
         let Some(list) = by_harness.get(*h).and_then(Value::as_array) else {
             continue;
         };
@@ -276,6 +348,8 @@ pub fn spawn(write: PgPool, hub: OperatorHub) {
             }
         }
         let mut seen: HashMap<String, Instant> = HashMap::new();
+        // 연결마다 마지막 hello 의 `poolHarnesses`(C2) — `account.pools` 다시 올림에는 그 칸이 없다. 없으면 옛 기본만.
+        let mut caps: HashMap<String, Vec<&'static str>> = HashMap::new();
         loop {
             let (operator_id, frame) = match frames.recv().await {
                 Ok(f) => f,
@@ -290,7 +364,15 @@ pub fn spawn(write: PgPool, hub: OperatorHub) {
             {
                 continue;
             }
-            let pools = reported_pools(&frame);
+            let is_hello = frame.get("type").and_then(Value::as_str) == Some("hello");
+            let harnesses = if is_hello {
+                let reported = reported_pool_harnesses(&frame);
+                remember_caps(&mut caps, &operator_id, reported.clone());
+                turn_pool_harnesses(reported.as_deref())
+            } else {
+                turn_pool_harnesses(caps.get(&operator_id).map(Vec::as_slice))
+            };
+            let pools = reported_pools_for(&frame, &harnesses);
             if pools.is_empty() {
                 continue;
             }
@@ -328,12 +410,14 @@ mod tests {
 
     #[test]
     fn only_answerable_harnesses_and_well_formed_names_are_read() {
-        let f = frame(json!({"type": "hello", "accountPools": {
-            "claude-code": ["team", "side", "team", "Bad", "../x", "", 3, null, "a b"],
-            "codex": ["default"],
-            "gemini": ["g"],
-            "__proto__": ["p"]
-        }}));
+        let f = frame(
+            json!({"type": "hello", "poolHarnesses": ["claude-code", "codex"], "accountPools": {
+                "claude-code": ["team", "side", "team", "Bad", "../x", "", 3, null, "a b"],
+                "codex": ["default"],
+                "gemini": ["g"],
+                "__proto__": ["p"]
+            }}),
+        );
         let got = reported_pools(&f);
         let want: Vec<(String, String)> = POOL_ANSWER_HARNESSES
             .iter()
@@ -385,16 +469,13 @@ mod tests {
             assert!(!is_pool_report(&frame(json!({"type": t}))), "{t}");
         }
         assert!(!is_pool_report(&frame(json!({}))));
-        // 다시 올림도 같은 칸을 읽는다.
+        // 다시 올림도 같은 칸을 읽는다 — 하네스는 그 연결의 hello 값으로 거른다(다시 올림에는 `poolHarnesses` 가 없다).
         let f = frame(json!({"type": "account.pools", "accountPools": {"codex": ["default"]}}));
         assert_eq!(
-            reported_pools(&f),
-            if POOL_ANSWER_HARNESSES.contains(&"codex") {
-                vec![("codex".to_string(), "default".to_string())]
-            } else {
-                vec![]
-            }
+            reported_pools_for(&f, &turn_pool_harnesses(Some(&["codex"]))),
+            vec![("codex".to_string(), "default".to_string())]
         );
+        assert!(reported_pools_for(&f, &turn_pool_harnesses(None)).is_empty());
     }
 
     #[test]
@@ -515,5 +596,107 @@ mod tests {
                 "{p:?}"
             );
         }
+    }
+
+    /// C2 — codex 풀 줄은 hello `poolHarnesses` 에 codex 를 실은 기기의 보고만 받는다. 옛 기기(칸 없음)는 claude 만.
+    #[test]
+    fn codex_pools_are_read_only_from_devices_that_turn_codex_pools() {
+        let pools = json!({"claude-code": ["team"], "codex": ["cx"]});
+        let both = vec![
+            ("claude-code".to_string(), "team".to_string()),
+            ("codex".to_string(), "cx".to_string()),
+        ];
+        let claude_only = vec![("claude-code".to_string(), "team".to_string())];
+        // 새 판 기기.
+        let f = frame(
+            json!({"type": "hello", "poolHarnesses": ["claude-code", "codex"], "accountPools": pools}),
+        );
+        assert_eq!(reported_pools(&f), both);
+        // 옛 기기 — 칸이 없다: codex 풀 이름을 올려도 받지 않는다.
+        let f = frame(json!({"type": "hello", "accountPools": pools}));
+        assert_eq!(reported_pools(&f), claude_only);
+        // 칸이 있어도 codex 가 없거나 모양이 틀리면 claude 만 — claude 는 옛 기본이라 빠져도 받는다.
+        for ph in [
+            json!([]),
+            json!(["claude-code"]),
+            json!("codex"),
+            json!({"codex": true}),
+            json!(null),
+            json!([" codex", "Codex", 1]),
+        ] {
+            let f = frame(json!({"type": "hello", "poolHarnesses": ph, "accountPools": pools}));
+            assert_eq!(reported_pools(&f), claude_only, "{ph}");
+        }
+        let f = frame(json!({"type": "hello", "poolHarnesses": ["codex"], "accountPools": pools}));
+        assert_eq!(reported_pools(&f), both);
+    }
+
+    /// C2 — `poolHarnesses` 는 서버가 풀 답을 낼 수 있는 글자만 남긴다(모르는 하네스·`__proto__`·겹침은 버린다).
+    #[test]
+    fn pool_harnesses_keep_only_answerable_names() {
+        let f = frame(
+            json!({"poolHarnesses": ["gemini", "codex", "__proto__", "codex", "claude-code", 3]}),
+        );
+        assert_eq!(
+            reported_pool_harnesses(&f),
+            Some(vec!["codex", "claude-code"])
+        );
+        assert_eq!(reported_pool_harnesses(&frame(json!({}))), None);
+        assert_eq!(
+            reported_pool_harnesses(&frame(json!({"poolHarnesses": "codex"}))),
+            None
+        );
+        let many: Vec<Value> = (0..40)
+            .map(|_| json!("gemini"))
+            .chain([json!("codex")])
+            .collect();
+        assert_eq!(
+            reported_pool_harnesses(&frame(json!({"poolHarnesses": many}))),
+            Some(vec![])
+        );
+        // 합친 결과는 언제나 풀 답 하네스 안이고 claude 는 늘 든다.
+        for r in [None, Some(&[][..]), Some(&["codex"][..])] {
+            let got = turn_pool_harnesses(r);
+            assert!(got.contains(&"claude-code"));
+            assert!(got.iter().all(|h| POOL_ANSWER_HARNESSES.contains(h)));
+        }
+        assert_eq!(
+            turn_pool_harnesses(Some(&["codex"])),
+            vec!["claude-code", "codex"]
+        );
+        assert_eq!(turn_pool_harnesses(None), vec!["claude-code"]);
+    }
+
+    /// C2 — 연결의 hello 값을 기억하고, 칸 없는 hello(옛 판으로 다시 붙음)면 지운다. 상한을 넘으면 비운다(좁아지는 쪽).
+    #[test]
+    fn hello_pool_harnesses_are_remembered_per_connection() {
+        let mut caps = HashMap::new();
+        remember_caps(&mut caps, "op1", Some(vec!["claude-code", "codex"]));
+        assert_eq!(
+            turn_pool_harnesses(caps.get("op1").map(Vec::as_slice)),
+            vec!["claude-code", "codex"]
+        );
+        remember_caps(&mut caps, "op1", None);
+        assert_eq!(
+            turn_pool_harnesses(caps.get("op1").map(Vec::as_slice)),
+            vec!["claude-code"]
+        );
+        for i in 0..4096 {
+            remember_caps(&mut caps, &format!("x{i}"), Some(vec!["codex"]));
+        }
+        remember_caps(&mut caps, "op2", Some(vec!["codex"]));
+        assert_eq!(caps.len(), 1);
+        assert!(caps.contains_key("op2"));
+    }
+
+    /// C2 — 풀 답 하네스에 codex 가 들고, 옛 기본은 그 안에 있다.
+    #[test]
+    fn codex_is_an_answerable_pool_harness() {
+        assert!(POOL_ANSWER_HARNESSES.contains(&"codex"));
+        assert!(
+            LEGACY_POOL_TURN_HARNESSES
+                .iter()
+                .all(|h| POOL_ANSWER_HARNESSES.contains(h))
+        );
     }
 }

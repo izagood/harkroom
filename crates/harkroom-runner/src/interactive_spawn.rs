@@ -341,8 +341,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
         let lane = crate::account_lane::terminal_lane(
             self.clients.rest().terminal_turn_pool(&key),
             self.hub_for(harness).map(|h| h.as_ref()),
-            crate::adapter::account_pool_harness(harness)
-                == Some(harkroom_accounts::AccountHarness::Claude),
+            crate::adapter::turn_pool_capable(harness),
             &key,
             turn_model.model.as_deref(),
             || crate::account_lane::fallback_lane(&c.runner_env, &c.state_dir),
