@@ -262,6 +262,8 @@ pub async fn issue(
                 channel_id: &i.channel_id,
                 thread_root_id: &i.thread_root_id,
             };
+            // X5b — 하네스 집합 고르기가 고른 하네스(`on` ∧ 권한일 때만). 러너(X5c)가 이 하네스로 명령을 짓는다.
+            let harness = super::cred_failover::lease_harness(i.pick.as_deref()).map(str::to_owned);
             match i.pick.clone() {
                 Some(p) => super::cred_failover::after_commit(&turn, *p),
                 None => super::cred_failover::lease_pick_off(&agent_id, &i.lease_id),
@@ -272,6 +274,9 @@ pub async fn issue(
             });
             // FX1a — 목적 루프가 이 임대의 턴 끝을 맡으면(루프 `on` + 이 임대의 러너 표지) 알린다 — 러너가 담당 쪽 대리 실패를
             // 건너뛴다. 아니면 칸을 싣지 않는다(답 모양 그대로).
+            if let Some(h) = harness {
+                lease["harness"] = json!(h);
+            }
             if recorded && super::objective_loop::covers(super::objective_loop::switch(), &caps) {
                 lease[super::objective_loop::LEASE_FIELD] = json!(true);
             }

@@ -5,6 +5,7 @@
 //! - 주인 다른 기기·폐기된 기기의 있음 줄은 세지 않는다 · 낡은 기기(`last_seen_at` 2분 밖)도 세지 않는다.
 //!
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
+use harkroom_server::core::cred_failover as cf;
 use harkroom_server::core::cred_tier::{self as ct, Tier, TierRow};
 use sqlx::PgPool;
 
@@ -709,4 +710,223 @@ async fn release_nudge_goes_to_holders_that_may_claim_the_agent() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// 기기 로그인 줄 — 받는 하네스 `harnesses`(쉼표).
+async fn login_line_for(
+    pool: &PgPool,
+    owner: &str,
+    op: &str,
+    name: &str,
+    harnesses: &str,
+) -> String {
+    one(
+        pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id, owner_account_id) \
+         values ('ct-' || $3, 'local', string_to_array($4, ','), $2::uuid, $1::uuid) returning id::text",
+        &[owner, op, name, harnesses],
+    )
+    .await
+}
+
+async fn load_multi(pool: &PgPool, agent: &str, root: &str, op: &str, ch: &str) -> Vec<TierRow> {
+    let mut conn = pool.acquire().await.unwrap();
+    ct::load_with(&mut conn, agent, root, op, ch, true)
+        .await
+        .unwrap()
+        .expect("허용 줄이 있고 고정이 없으면 재료가 나온다")
+}
+
+/// X5b — 후보가 (하네스, 자격)이다: 집합 밖 하네스는 후보가 아니고, 자리 2 부터는 그 기기에 깔린 하네스만 이 기기 후보다.
+/// 꺼짐 판(`load`)은 첫 하네스 하나로 지금 그대로 고른다. 임대 발급(`on` ∧ 권한)은 고른 하네스를 임대에 적고 답에 싣는다.
+#[tokio::test]
+async fn harness_set_picks_installed_harness_and_records_it_on_the_lease() {
+    let Some(pool) = connect().await else {
+        return;
+    };
+    let fx = fixture(pool, "x5b").await;
+    let p = &fx.pool;
+    // 하네스 집합: claude-code(첫) · codex · opencode. pi 는 집합 밖.
+    run(
+        p,
+        "insert into agent_harness(agent_id, harness, position) values ($1::uuid, 'codex', 2), ($1::uuid, 'opencode', 3)",
+        &[&fx.bot],
+    )
+    .await;
+    let a = operator(p, &fx.owner, "ct-x5b-a").await;
+    let b = operator(p, &fx.owner, "ct-x5b-b").await;
+    // A 에만 codex 가 깔렸다. opencode 는 어디에도 없다.
+    run(
+        p,
+        "insert into operator_capability(operator_id, body) values \
+         ($1::uuid, '{\"harnesses\":{\"codex\":{\"installed\":true},\"opencode\":{\"installed\":false}}}'::jsonb), \
+         ($2::uuid, '{\"harnesses\":{\"codex\":{\"installed\":false}}}'::jsonb)",
+        &[&a, &b],
+    )
+    .await;
+    // 줄은 모두 기기 A 의 로그인 줄이다(기기 B 는 A 의 줄을 못 쓴다 — 1단계가 A 에서 살아 있으면 B 는 기다린다).
+    let k1 = login_line_for(p, &fx.owner, &a, "x5b-k1", "codex,opencode").await;
+    let kp = login_line_for(p, &fx.owner, &a, "x5b-kp", "pi").await;
+    let k2 = login_line_for(p, &fx.owner, &a, "x5b-k2", "claude-code").await;
+    allow(p, &fx.bot, &k1, "0", "1", &fx.owner).await;
+    allow(p, &fx.bot, &kp, "1", "1", &fx.owner).await;
+    allow(p, &fx.bot, &k2, "2", "2", &fx.owner).await;
+
+    // ── 꺼짐 판: 첫 하네스(claude-code) 하나 — 1단계 줄은 하네스가 안 맞아 2단계 k2 로(지금 그대로).
+    let rows = load(p, &fx.bot, &fx.root, &a, &fx.ch).await;
+    assert!(rows.iter().all(|r| r.row.harness == "claude-code"));
+    match ct::pick(&rows, &a, Some(&fx.ch)) {
+        Tier::Use {
+            chosen,
+            harness,
+            t_star,
+            ..
+        } => {
+            assert_eq!(chosen.id(), Some(k2.as_str()));
+            assert_eq!(harness, "claude-code");
+            assert_eq!(t_star, 2);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // ── 집합 판, 기기 A(codex 깔림): (codex, k1) 이 1단계에서 골린다.
+    let rows = load_multi(p, &fx.bot, &fx.root, &a, &fx.ch).await;
+    assert!(
+        rows.iter().all(|r| r.row.harness != "pi"),
+        "집합 밖 하네스는 후보가 아니다"
+    );
+    let oc = rows
+        .iter()
+        .find(|r| r.row.id.as_deref() == Some(k1.as_str()) && r.row.harness == "opencode")
+        .expect("opencode 후보 줄");
+    assert!(
+        !oc.here && !oc.anywhere,
+        "어디에도 안 깔린 하네스는 이 기기·T* 후보가 아니다"
+    );
+    match ct::pick(&rows, &a, Some(&fx.ch)) {
+        Tier::Use {
+            chosen,
+            harness,
+            t_star,
+            ..
+        } => {
+            assert_eq!(chosen.id(), Some(k1.as_str()));
+            assert_eq!(harness, "codex");
+            assert_eq!(t_star, 1);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // ── 집합 판, 기기 B: 1단계(codex, k1)는 A 에서 쓸 수 있으니 기다린다 — 2단계로 넘기지 않는다.
+    let rows = load_multi(p, &fx.bot, &fx.root, &b, &fx.ch).await;
+    assert_eq!(ct::pick(&rows, &b, Some(&fx.ch)), Tier::Wait { t_star: 1 });
+
+    // ── 임대 발급(on ∧ 권한): 고른 하네스를 임대에 적고 답(LeasePick)에 싣는다.
+    ct::enable(ct::Mode::On);
+    ct::enable_harness_pick();
+    let lease = one(
+        p,
+        "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, expires_at) \
+         values ('x5b-h', $1::uuid, $2::uuid, $3::uuid, $4::uuid, $3::uuid, now() + interval '10 minutes') returning id::text",
+        &[&fx.bot, &a, &fx.root, &fx.ch],
+    )
+    .await;
+    let mut tx = p.begin().await.unwrap();
+    let got = cf::pick_for_lease(
+        &mut tx,
+        p,
+        &cf::Turn {
+            lease_id: &lease,
+            agent_id: &fx.bot,
+            operator_id: &a,
+            channel_id: &fx.ch,
+            thread_root_id: &fx.root,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(cf::lease_harness(Some(&got)), Some("codex"));
+    assert_eq!(
+        one(
+            p,
+            "select coalesce(harness, '') || '/' || coalesce(credential_id::text, '') from secret_turn_lease where id = $1::uuid",
+            &[&lease]
+        )
+        .await,
+        format!("codex/{k1}")
+    );
+}
+
+/// X5b security 막음 1 — 「어디서든」은 (하네스, 자격) 짝이다. 로그인 기기(A) ≠ 설치 기기(B)면 1단계 (codex, A 로그인)은
+/// 어디서도 못 쓴다(anywhere 거짓) → T*=2 로 넘어간다. 다른 기기(남의 기기 포함)의 설치 보고가 넘김 판정을 바꾸지 않는다.
+#[tokio::test]
+async fn harness_anywhere_is_judged_on_the_credentials_own_device() {
+    let Some(pool) = connect().await else {
+        return;
+    };
+    let fx = fixture(pool, "x5b-pair").await;
+    let p = &fx.pool;
+    run(
+        p,
+        "insert into agent_harness(agent_id, harness, position) values ($1::uuid, 'codex', 2)",
+        &[&fx.bot],
+    )
+    .await;
+    let a = operator(p, &fx.owner, "ct-x5bp-a").await;
+    let b = operator(p, &fx.owner, "ct-x5bp-b").await;
+    // 남의 기기 X 에도 codex 가 깔렸다 — 예전 판은 이것만으로 anywhere=참이었다.
+    let stranger = account(p, "ct-x5bp-stranger", "human").await;
+    let x = operator(p, &stranger, "ct-x5bp-x").await;
+    // codex 는 B·X 에만. 로그인 줄은 A 에(codex 만 받음). 2단계는 B 의 로그인 줄(claude-code).
+    run(
+        p,
+        "insert into operator_capability(operator_id, body) values \
+         ($1::uuid, '{\"harnesses\":{\"codex\":{\"installed\":false}}}'::jsonb), \
+         ($2::uuid, '{\"harnesses\":{\"codex\":{\"installed\":true}}}'::jsonb), \
+         ($3::uuid, '{\"harnesses\":{\"codex\":{\"installed\":true}}}'::jsonb)",
+        &[&a, &b, &x],
+    )
+    .await;
+    let k1 = login_line_for(p, &fx.owner, &a, "x5bp-k1", "codex").await;
+    let k2 = login_line_for(p, &fx.owner, &b, "x5bp-k2", "claude-code").await;
+    allow(p, &fx.bot, &k1, "0", "1", &fx.owner).await;
+    allow(p, &fx.bot, &k2, "1", "2", &fx.owner).await;
+
+    for op in [&a, &b] {
+        let rows = load_multi(p, &fx.bot, &fx.root, op, &fx.ch).await;
+        let r1 = rows
+            .iter()
+            .find(|r| r.row.id.as_deref() == Some(k1.as_str()) && r.row.harness == "codex")
+            .expect("(codex, k1) 후보 줄");
+        assert!(
+            !r1.anywhere,
+            "로그인 기기 A 에 codex 가 없으면 (codex, k1) 은 어디서도 못 쓴다"
+        );
+    }
+    // 기기 B: 1단계가 어디서도 못 쓰니 기다리지 않고 2단계 (claude-code, k2) 로 넘어간다.
+    let rows = load_multi(p, &fx.bot, &fx.root, &b, &fx.ch).await;
+    match ct::pick(&rows, &b, Some(&fx.ch)) {
+        Tier::Use {
+            chosen,
+            harness,
+            t_star,
+            ..
+        } => {
+            assert_eq!(chosen.id(), Some(k2.as_str()));
+            assert_eq!(harness, "claude-code");
+            assert_eq!(t_star, 2);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // A 에 codex 를 깔면 그때는 1단계가 살아난다 — B 는 기다린다(넘기지 않는다).
+    run(
+        p,
+        "update operator_capability set body = '{\"harnesses\":{\"codex\":{\"installed\":true}}}'::jsonb where operator_id = $1::uuid",
+        &[&a],
+    )
+    .await;
+    let rows = load_multi(p, &fx.bot, &fx.root, &b, &fx.ch).await;
+    assert_eq!(ct::pick(&rows, &b, Some(&fx.ch)), Tier::Wait { t_star: 1 });
 }

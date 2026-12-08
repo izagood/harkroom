@@ -188,7 +188,8 @@ async fn only_the_owner_rewrites_the_rest_and_the_first_stays_the_agent_harness(
             &s(&["claude-code", "codex", "opencode"])
         )
         .await
-        .unwrap(),
+        .unwrap()
+        .map(|x| x.harnesses),
         Ok(s(&["claude-code", "codex", "opencode"]))
     );
     assert_eq!(
@@ -202,7 +203,8 @@ async fn only_the_owner_rewrites_the_rest_and_the_first_stays_the_agent_harness(
     assert_eq!(
         ah::save(&write, &owner, &bot, &s(&["claude-code", "pi"]))
             .await
-            .unwrap(),
+            .unwrap()
+            .map(|x| x.harnesses),
         Ok(s(&["claude-code", "pi"]))
     );
     assert_eq!(
@@ -216,7 +218,8 @@ async fn only_the_owner_rewrites_the_rest_and_the_first_stays_the_agent_harness(
     assert_eq!(
         ah::save(&write, &owner, &bot, &s(&["claude-code"]))
             .await
-            .unwrap(),
+            .unwrap()
+            .map(|x| x.harnesses),
         Ok(s(&["claude-code"]))
     );
     assert_eq!(rows(&admin, &bot).await, vec![("claude-code".into(), 1)]);
@@ -229,4 +232,74 @@ async fn only_the_owner_rewrites_the_rest_and_the_first_stays_the_agent_harness(
     )
     .await;
     assert_eq!(rows(&admin, &bot).await, vec![("codex".into(), 1)]);
+}
+
+/// X5b·security ① — 하네스를 **더하면** 비밀 부여가 정지된다(에이전트 PATCH 의 정의 변경과 같은 까닭 글자). 빼기·차례 바꾸기는 그대로.
+#[tokio::test]
+async fn adding_a_harness_suspends_secret_grants_like_a_definition_change() {
+    let Some((admin, write)) = pools().await else {
+        return;
+    };
+    let owner = human(&admin, "ah-owner-c").await;
+    let bot = agent(&admin, "ah-bot-c", &owner, "claude-code").await;
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+    let secret = one(
+        &admin,
+        "insert into secret(name, kind, owner_account_id) values ('ah-c', 'text', $1::uuid) returning id::text",
+        &[&owner],
+    )
+    .await;
+    let grant = || async {
+        run(
+            &admin,
+            "insert into secret_grant(secret_id, agent_id, granted_by) values ($1::uuid, $2::uuid, $3::uuid)",
+            &[&secret, &bot, &owner],
+        )
+        .await
+    };
+    let live = || async {
+        one(
+            &admin,
+            "select count(*)::text from secret_grant where agent_id = $1::uuid and suspended_at is null",
+            &[&bot],
+        )
+        .await
+    };
+    grant().await;
+    assert_eq!(live().await, "1");
+
+    // 더함 → 정지(까닭 definition_changed).
+    let saved = ah::save(&write, &owner, &bot, &s(&["claude-code", "codex"]))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.added, s(&["codex"]));
+    assert_eq!(saved.suspended, 1);
+    assert!(saved.any_suspended);
+    assert_eq!(live().await, "0");
+    assert_eq!(
+        one(
+            &admin,
+            "select suspend_reason from secret_grant where agent_id = $1::uuid limit 1",
+            &[&bot]
+        )
+        .await,
+        ah::SUSPEND_REASON
+    );
+
+    // 다시 승인한 뒤 빼기만 하면 그대로.
+    run(
+        &admin,
+        "delete from secret_grant where agent_id = $1::uuid",
+        &[&bot],
+    )
+    .await;
+    grant().await;
+    let saved = ah::save(&write, &owner, &bot, &s(&["claude-code"]))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(saved.added.is_empty());
+    assert_eq!(saved.suspended, 0);
+    assert_eq!(live().await, "1");
 }
