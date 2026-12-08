@@ -321,13 +321,16 @@ fn ec6_decisions_layer_shows_span_source_and_drops_oldest() {
     let out = decisions_layer(&v).unwrap().join("\n");
     assert!(out.starts_with("<thread-decisions>\n"));
     assert!(out.ends_with("\n</thread-decisions>"));
-    assert!(out.contains("- [범위] 범위 &lt;b> — 근거 원문 구간 2–9자: 「a&lt;b &amp; c d」 · harkroom://message/00000000-0000-0000-0000-000000000099"), "{out}");
+    assert!(out.contains("- [범위] 범위 &lt;b> — 원문 2–9자 「a&lt;b &amp; c d」 · harkroom://message/00000000-0000-0000-0000-000000000099 · 단계 s3"), "{out}");
+    // EC10a — 올린 이가 한 계정뿐이면 머리줄에 「모두」로 한 번, 줄에는 없다.
+    assert!(out.contains("\n올린 이(계정 id): 모두 a1\n"), "{out}");
+    assert!(!out.contains("· 올린 이"), "{out}");
     assert!(out.contains("· 단계 s3"));
     assert!(out.contains("⚠ 근거 글이 올린 뒤 고쳐짐"));
     assert!(out.contains("줄 1개는 글자 없이 뺐다"));
     assert!(!out.contains("dh"));
-    // 넘치면 오래된 줄부터 뺀다 — 줄마다 400자 상한으로 잘린다.
-    for i in 1..=12 {
+    // 넘치면 오래된 줄부터 뺀다 — 줄마다 원문 구간 상한(60)으로 잘린다.
+    for i in 1..=30 {
         rows.push(row(i, &"다".repeat(600)));
     }
     let v = serde_json::json!({"decisions": rows, "omitted": {}});
@@ -339,12 +342,84 @@ fn ec6_decisions_layer_shows_span_source_and_drops_oldest() {
         .sum();
     assert!(body <= DECISIONS_MAX_CHARS);
     let out = lines.join("\n");
-    assert!(out.contains("이름표 12"));
+    assert!(out.contains("이름표 30"));
     assert!(!out.contains("이름표 1 "));
-    assert!(out.contains("…」(잘림)"));
+    assert!(
+        out.contains(&format!("「{}…」", "다".repeat(DECISION_TEXT_MAX_CHARS))),
+        "{out}"
+    );
     assert!(out.contains("오래된 장부 줄"));
     // 줄이 없으면 층도 없다.
     assert!(decisions_layer(&serde_json::json!({"decisions": []})).is_none());
+}
+
+/// EC10a — 말한 이·올린 이가 섞이면 줄에는 짧은 별칭만, 머리줄에 별칭 = 계정 id 를 한 번 적는다.
+/// 이 스레드(61a77ac3) 되채움 dry-run 꼴(11줄, 사람 1·에이전트 2, 긴 원문)이 3,000자 안에 여유 있게 든다.
+#[test]
+fn ec10a_decisions_layer_ids_once_in_header_and_eleven_rows_fit() {
+    let human = "2c8c1910-da9c-47bc-a483-ce41a1217d85";
+    let agents = [
+        "fe7719ae-7d8c-412b-9e4d-a5d595a16fb8",
+        "4527ba9a-ac07-4aba-b347-bddd972fb969",
+    ];
+    let rows: Vec<serde_json::Value> = (0..11)
+        .map(|i| {
+            serde_json::json!({"kind": "decision",
+                "sourceMessageId": format!("00000000-0000-4000-8000-0000000000{i:02}"),
+                "span": {"start": 0, "end": 300}, "label": "결정 1~12 추천대로 진행 · 근본 통합 설계 N0부터",
+                "sourceAuthorId": human, "by": agents[i % 2], "stepId": format!("s{}", 90 + i),
+                "text": "물음: s92 결정 1~12 결정(✓추천 / 대안) 1 유효 지시를 남기는 법: ✓결정 장부(스레드 공용 표) 2 장부 한 줄의 글: ✓사람 글 id + 원문 구간 …".repeat(3)})
+        })
+        .collect();
+    let lines = decisions_layer(&serde_json::json!({"decisions": rows})).unwrap();
+    let out = lines.join("\n");
+    let body: usize = lines
+        .iter()
+        .filter(|l| l.starts_with("- "))
+        .map(|l| l.encode_utf16().count())
+        .sum();
+    assert!(!out.contains("오래된 장부 줄"), "{out}");
+    assert_eq!(lines.iter().filter(|l| l.starts_with("- ")).count(), 11);
+    assert!(body <= 2_400, "여유가 모자람: {body}");
+    // 계정 id 는 층 전체에 한 번씩만.
+    assert_eq!(out.matches(human).count(), 1, "{out}");
+    for a in agents {
+        assert_eq!(out.matches(a).count(), 1, "{out}");
+    }
+    assert!(
+        out.contains(&format!("말한 이(사람 계정 id): 모두 {human}")),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "올린 이(계정 id): a1 = {} · a2 = {}",
+            agents[0], agents[1]
+        )),
+        "{out}"
+    );
+    assert!(out.contains("· 올린 이 a2"), "{out}");
+    assert!(!out.contains("· 말한 이"), "{out}");
+}
+
+/// EC10a — 머리줄 풀이는 남긴 줄이 쓰는 계정만 적는다(뺀 옛 줄의 계정은 없다).
+#[test]
+fn ec10a_legend_lists_only_kept_rows() {
+    let mut rows = vec![
+        serde_json::json!({"kind": "directive", "sourceMessageId": "00000000-0000-4000-8000-000000000001",
+        "span": {"start": 0, "end": 1}, "label": "옛", "text": "x", "sourceAuthorId": "old-human", "by": "a"}),
+    ];
+    for i in 0..40 {
+        rows.push(serde_json::json!({"kind": "directive",
+            "sourceMessageId": format!("00000000-0000-4000-8000-0000000001{i:02}"),
+            "span": {"start": 0, "end": 1}, "label": "새", "text": "다".repeat(80), "sourceAuthorId": "new-human", "by": "a"}));
+    }
+    let out = decisions_layer(&serde_json::json!({"decisions": rows}))
+        .unwrap()
+        .join("\n");
+    assert!(out.contains("오래된 장부 줄"), "{out}");
+    assert!(!out.contains("old-human"), "{out}");
+    assert!(out.contains("h2 = new-human"), "{out}");
+    assert!(out.contains("올린 이(계정 id): 모두 a"), "{out}");
 }
 
 /// EC6 × EC3 — 장부 줄의 이름표·원문 구간에 든 비밀 꼴도 가려서 싣는다. 값은 합성이고 실행 때 조각을 잇는다(gitleaks).
