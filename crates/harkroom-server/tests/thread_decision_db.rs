@@ -531,3 +531,100 @@ async fn decisions_route_reads_for_viewers_only() {
     assert_eq!(get(&h, &m1, None).await.0, StatusCode::NOT_FOUND);
     assert_eq!(get(&h, "not-a-uuid", None).await.0, StatusCode::NOT_FOUND);
 }
+
+/// s119 P1 — 같은 근거 글·같은 종류에 구간이 겹치는 살아 있는 줄이 있으면 새 줄을 넣지 않고 그 줄 id 를 `duplicate: true` 로 돌려준다.
+/// 종류가 다르거나 구간이 겹치지 않으면(반열린 구간이라 맞닿기만 한 것 포함) 새 줄이다. 뒤집힌 줄·이번에 뒤집는 줄은 중복으로 보지 않는다.
+#[tokio::test]
+async fn ledger_returns_existing_row_for_duplicate() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let read = PgPool::connect(&url).await.unwrap();
+    let w = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => read.clone(),
+    };
+    let h = mk(&read, "p1dup_h", "human").await;
+    let a = mk(&read, "p1dup_a", "agent").await;
+    let b = mk(&read, "p1dup_b", "agent").await;
+    let ch = channel(&read, "p1dup-pub", false, &[]).await;
+    let root = say(&read, &ch, None, &h.id, "root", json!({})).await;
+    let m1 = say(
+        &read,
+        &ch,
+        Some(&root),
+        &h.id,
+        "push 금지. 머지는 관리자가 한다",
+        json!({}),
+    )
+    .await;
+    let m2 = say(&read, &ch, Some(&root), &h.id, "다른 글", json!({})).await;
+
+    let call = |who: &Account, args: Value| {
+        let (read, w, who) = (read.clone(), w.clone(), who.clone());
+        async move { inner(&answer(&read, Some(&w), &who, &args).await.unwrap()) }
+    };
+    let add = |src: &str, kind: &str, span: (u32, u32), extra: Value| {
+        let mut a = json!({ "kind": kind, "sourceMessageId": src, "label": "라벨",
+            "span": { "start": span.0, "end": span.1 } });
+        for (k, v) in extra.as_object().unwrap() {
+            a[k] = v.clone();
+        }
+        json!({ "threadRootId": root, "add": a })
+    };
+    let count = || async {
+        sqlx::query_scalar::<_, i64>(
+            "select count(*)::int8 from thread_decision where thread_root_id = $1::uuid",
+        )
+        .bind(&root)
+        .fetch_one(&read)
+        .await
+        .unwrap()
+    };
+
+    let first = call(&a, add(&m1, "directive", (0, 7), json!({}))).await;
+    assert_eq!(first["ok"], true, "{first}");
+    assert!(first.get("duplicate").is_none(), "{first}");
+    let first_id = first["id"].as_str().unwrap().to_owned();
+
+    // 다른 에이전트가 겹치게 다시 자름 → 있던 줄.
+    let again = call(&b, add(&m1, "directive", (2, 12), json!({}))).await;
+    assert_eq!(again["ok"], true, "{again}");
+    assert_eq!(again["duplicate"], true, "{again}");
+    assert_eq!(again["id"], first_id.as_str());
+    assert_eq!(again["superseded"], json!([]));
+    assert_eq!(count().await, 1);
+
+    // 종류가 다름 · 맞닿기만 함 · 다른 근거 글 → 새 줄.
+    for args in [
+        add(&m1, "scope", (0, 7), json!({})),
+        add(&m1, "directive", (7, 12), json!({})),
+        add(&m2, "directive", (0, 2), json!({})),
+    ] {
+        let r = call(&a, args).await;
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(r.get("duplicate").is_none(), "{r}");
+    }
+    assert_eq!(count().await, 4);
+
+    // 이번에 뒤집는 줄은 중복으로 보지 않는다(같은 구간 다시 자르기).
+    let next = call(
+        &a,
+        add(
+            &m1,
+            "directive",
+            (0, 7),
+            json!({ "supersedes": [first_id] }),
+        ),
+    )
+    .await;
+    assert_eq!(next["ok"], true, "{next}");
+    assert!(next.get("duplicate").is_none(), "{next}");
+    assert_ne!(next["id"], first_id.as_str());
+    // 뒤집힌 줄은 살아 있지 않다 — 이제 중복 상대는 새 줄이다.
+    let dup = call(&b, add(&m1, "directive", (1, 3), json!({}))).await;
+    assert_eq!(dup["duplicate"], true, "{dup}");
+    assert_eq!(dup["id"], next["id"]);
+    assert_eq!(count().await, 5);
+}
