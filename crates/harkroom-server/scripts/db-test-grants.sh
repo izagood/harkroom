@@ -198,6 +198,7 @@ grants_for() {
     memory_redup) echo MEMORY_REDUP_GRANTS ;;
     measure) echo MEASURE_GRANTS ;;
     thread_decision_db) echo THREAD_DECISION_GRANTS ;;
+    disposal_db) echo THREAD_DECISION_GRANTS ;;
     agent_harness) echo AGENT_HARNESS_GRANTS ;;
     work_route) echo WORK_GRANTS ;;
     objective) echo WORK_GRANTS ;;
@@ -271,6 +272,7 @@ TESTS=(
   thread_status
   thread_plan
   thread_decision_db
+  disposal_db
   db_retry
   deny_accounts
   invoke_gate

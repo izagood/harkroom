@@ -904,6 +904,15 @@ pub const OBJECTIVE_LINES: [&str; 6] = [
     "",
 ];
 
+/// EC7 처분 유도 — 답 도구의 `decisions`·`noDecision` 칸. 서버가 칸을 아는지는 도구 목록으로 가린다(옛 서버에서는 건너뛴다).
+pub const DISPOSAL_LINES: [&str; 5] = [
+    "**답할 때 사람 말을 처분한다**(답 도구에 `decisions` 칸이 보일 때 — 없으면 이 문단은 건너뛴다). 사람이 이 스레드에서 한 지시·결정은 결정 장부에 올려야 다음 턴이 잃지 않는다.",
+    "지금도 유효한 지시·결정·범위·닫기가 담긴 사람 글이면 `message.post`·`message.report`·`message.ask` 의 `decisions` 에 줄로 싣는다(`kind`·`sourceMessageId`·`label` 40자, 필요하면 `span`·`stepId`·`supersedes`). `label` 은 원문을 가리키는 이름표다 — 요지를 지어 쓰지 않는다.",
+    "읽었지만 장부에 올릴 것이 없는 사람 글(인사·질문·이미 끝난 일)은 `noDecision` 에 그 글 id 를 싣는다.",
+    "답 결과에 `undisposed`(처분 안 된 사람 말 수·id)가 오면 다음 답에서 처분한다. 거절이 아니다 — 글은 이미 섰다. 장부 줄 하나가 거절돼도(`decisions[i].error`) 글은 남는다.",
+    "",
+];
+
 const CLOSING_LINE: &str =
     "모르는 것은 모른다고 말한다. 확인하지 않은 것을 확인한 것처럼 쓰지 않는다.";
 
@@ -983,6 +992,7 @@ pub fn build_system_prompt(o: &SystemPromptOpts<'_>) -> String {
     }
     push_all(&mut out, &WAKE_LINES);
     push_all(&mut out, &OBJECTIVE_LINES);
+    push_all(&mut out, &DISPOSAL_LINES);
     out.push(format!(
         "답변은 {BODY_LIMIT}자를 넘길 수 없다(서버가 거절한다). 채팅이므로 짧고 구체적으로 쓴다."
     ));

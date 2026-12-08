@@ -46,12 +46,19 @@ const UPPER_SQL: &str = "select 1::int4 from message d join account a on a.id = 
      where coalesce(d.thread_root_id, d.id) = $2::uuid and d.deleted_at is null and a.kind = 'agent' \
        and d.meta->'laneOrigin'->>'messageId' = $1::text limit 1";
 
+/// security n2 — 살아 있는 줄 상한을 세기 전에 그 스레드 쓰기를 한 줄로 세운다(거래가 끝나면 풀린다). 권한이 필요 없다.
+const THREAD_LOCK_SQL: &str =
+    "select pg_advisory_xact_lock(hashtextextended('thread_decision:' || $1, 0))";
+
 const ACTIVE_COUNT_SQL: &str = "select count(*)::int8 from thread_decision \
      where thread_root_id = $1::uuid and superseded_by is null";
 
 /// 뒤집을 옛 줄 잠그기 — 같은 스레드의 것만.
-const LOCK_OLD_SQL: &str = "select id::text, superseded_by is not null from thread_decision \
-     where thread_root_id = $1::uuid and id = any($2::uuid[]) for update";
+/// security C2 — 옛 줄마다 근거 글이 새 근거 글보다 늦지 않은가(`$3` = 새 근거 글 id). 같은 글을 다시 자르는 것은 받는다.
+const LOCK_OLD_SQL: &str = "select d.id::text, d.superseded_by is not null, \
+       (d.source_message_id <> $3::uuid and m.created_at >= (select created_at from message where id = $3::uuid)) \
+     from thread_decision d join message m on m.id = d.source_message_id \
+     where d.thread_root_id = $1::uuid and d.id = any($2::uuid[]) for update of d";
 
 const INSERT_SQL: &str = concat!(
     "insert into thread_decision (thread_root_id, kind, source_message_id, span_start, span_end, source_edited_at, \
@@ -134,28 +141,38 @@ fn parse(args: &Value) -> Result<Args, (&'static str, String)> {
     let a = add
         .as_object()
         .ok_or_else(|| bad("add must be an object"))?;
+    Ok(Args::Write {
+        root,
+        add: parse_add(a, "add")?,
+    })
+}
+
+/// 장부 한 줄 인자 — `thread.decision` 의 `add` 와 답 도구(post·report·ask)의 `decisions[i]`([`super::disposal`])가 같이 쓴다.
+/// `at` 은 오류 글에 적을 자리 이름(`add`·`decisions[0]`).
+pub(super) fn parse_add(a: &Map<String, Value>, at: &str) -> Result<Add, (&'static str, String)> {
+    let bad = |m: &str| ("bad_request", format!("{at}.{m}"));
     let kind = a
         .get("kind")
         .and_then(Value::as_str)
         .filter(|k| KINDS.contains(k))
-        .ok_or_else(|| bad("add.kind must be directive|decision|scope|close"))?
+        .ok_or_else(|| bad("kind must be directive|decision|scope|close"))?
         .to_owned();
     let source = a
         .get("sourceMessageId")
         .and_then(Value::as_str)
         .filter(|s| crate::core::channels::is_uuid(s))
-        .ok_or_else(|| bad("add.sourceMessageId must be a uuid"))?
+        .ok_or_else(|| bad("sourceMessageId must be a uuid"))?
         .to_ascii_lowercase();
     let label = a
         .get("label")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .ok_or_else(|| bad("add.label is required"))?;
+        .ok_or_else(|| bad("label is required"))?;
     if label.chars().count() > LABEL_MAX {
         return Err((
             "label_too_long",
-            format!("add.label is at most {LABEL_MAX} characters"),
+            format!("{at}.label is at most {LABEL_MAX} characters"),
         ));
     }
     let span = match a.get("span") {
@@ -163,15 +180,18 @@ fn parse(args: &Value) -> Result<Args, (&'static str, String)> {
         Some(s) => {
             let n = |k: &str| s.get(k).and_then(Value::as_u64).map(|v| v as usize);
             let (Some(start), Some(end)) = (n("start"), n("end")) else {
-                return Err(bad("add.span needs integer start and end"));
+                return Err(bad("span needs integer start and end"));
             };
             if end <= start {
-                return Err(("bad_span", "add.span.end must be greater than start".into()));
+                return Err((
+                    "bad_span",
+                    format!("{at}.span.end must be greater than start"),
+                ));
             }
             if end - start > SPAN_MAX {
                 return Err((
                     "bad_span",
-                    format!("add.span is at most {SPAN_MAX} characters"),
+                    format!("{at}.span is at most {SPAN_MAX} characters"),
                 ));
             }
             Some((start, end))
@@ -180,7 +200,7 @@ fn parse(args: &Value) -> Result<Args, (&'static str, String)> {
     let step = match a.get("stepId") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if is_step_id(s) => Some(s.clone()),
-        Some(_) => return Err(bad("add.stepId must look like s12")),
+        Some(_) => return Err(bad("stepId must look like s12")),
     };
     let mut supersedes: Vec<String> = Vec::new();
     if let Some(list) = a.get("supersedes").and_then(Value::as_array) {
@@ -188,7 +208,7 @@ fn parse(args: &Value) -> Result<Args, (&'static str, String)> {
             let id = v
                 .as_str()
                 .filter(|s| crate::core::channels::is_uuid(s))
-                .ok_or_else(|| bad("add.supersedes must be uuids"))?
+                .ok_or_else(|| bad("supersedes must be uuids"))?
                 .to_ascii_lowercase();
             if !supersedes.contains(&id) {
                 supersedes.push(id);
@@ -197,19 +217,16 @@ fn parse(args: &Value) -> Result<Args, (&'static str, String)> {
     }
     if supersedes.len() > SUPERSEDES_MAX {
         return Err(bad(&format!(
-            "add.supersedes takes at most {SUPERSEDES_MAX} ids"
+            "supersedes takes at most {SUPERSEDES_MAX} ids"
         )));
     }
-    Ok(Args::Write {
-        root,
-        add: Add {
-            kind,
-            source,
-            span,
-            label: label.to_owned(),
-            step,
-            supersedes,
-        },
+    Ok(Add {
+        kind,
+        source,
+        span,
+        label: label.to_owned(),
+        step,
+        supersedes,
     })
 }
 
@@ -264,7 +281,7 @@ fn step_known(doc: Option<&Value>, step: &str) -> bool {
         .any(|s| s.get("id").and_then(Value::as_str) == Some(step))
 }
 
-fn refused(code: &str) -> String {
+pub(super) fn refused(code: &str) -> String {
     let msg = match code {
         "invalid_source" => {
             "sourceMessageId must be a live human message (not a card answer or automation post)"
@@ -279,6 +296,9 @@ fn refused(code: &str) -> String {
         "unknown_step" => "add.stepId is not a step of this thread's plan",
         "unknown_supersedes" => "add.supersedes has an id that is not a decision of this thread",
         "already_superseded" => "add.supersedes has a decision that is already superseded",
+        "supersede_not_newer" => {
+            "add.supersedes can only replace decisions whose source is older than this source message"
+        }
         "too_many" => {
             "this thread already has the maximum number of live decisions — supersede old ones"
         }
@@ -313,13 +333,17 @@ async fn sees(
     Ok(v != Some(false))
 }
 
-async fn write(
+pub(super) async fn write(
     w: &PgPool,
     me: &Account,
     root: &str,
     add: &Add,
 ) -> sqlx::Result<Result<(String, String, Vec<String>), &'static str>> {
     let mut tx = w.begin().await?;
+    sqlx::query(THREAD_LOCK_SQL)
+        .bind(root)
+        .execute(&mut *tx)
+        .await?;
     let src: Option<(String, String, String, Option<String>, bool)> = sqlx::query_as(SOURCE_SQL)
         .bind(&add.source)
         .bind(root)
@@ -355,16 +379,20 @@ async fn write(
         }
     }
     if !add.supersedes.is_empty() {
-        let old: Vec<(String, bool)> = sqlx::query_as(LOCK_OLD_SQL)
+        let old: Vec<(String, bool, bool)> = sqlx::query_as(LOCK_OLD_SQL)
             .bind(root)
             .bind(&add.supersedes)
+            .bind(&add.source)
             .fetch_all(&mut *tx)
             .await?;
         if old.len() != add.supersedes.len() {
             return Ok(Err("unknown_supersedes"));
         }
-        if old.iter().any(|(_, done)| *done) {
+        if old.iter().any(|(_, done, _)| *done) {
             return Ok(Err("already_superseded"));
+        }
+        if old.iter().any(|(_, _, not_newer)| *not_newer) {
+            return Ok(Err("supersede_not_newer"));
         }
     }
     let active: i64 = sqlx::query_scalar(ACTIVE_COUNT_SQL)
@@ -462,11 +490,11 @@ pub fn render(
         let mut o = Map::new();
         o.insert("id".into(), json!(r.id));
         o.insert("kind".into(), json!(r.kind));
-        o.insert("label".into(), json!(r.label));
         o.insert("sourceMessageId".into(), json!(r.source));
-        o.insert("sourceAuthorId".into(), json!(r.source_author));
         o.insert("span".into(), json!({ "start": r.span.0, "end": r.span.1 }));
         if visible(&r.source_channel) {
+            o.insert("label".into(), json!(r.label));
+            o.insert("sourceAuthorId".into(), json!(r.source_author));
             match cut(&r.source_body, r.span.0 as usize, r.span.1 as usize) {
                 Some(t) => {
                     o.insert("text".into(), json!(t));
@@ -480,6 +508,7 @@ pub fn render(
                 o.insert("stale".into(), json!(true));
             }
         } else {
+            // security n1 — 근거 채널을 못 보면 이름표·작성자도 싣지 않는다.
             o.insert("text".into(), Value::Null);
             o.insert("hidden".into(), json!(true));
         }

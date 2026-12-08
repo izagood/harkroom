@@ -18,6 +18,7 @@ pub mod bg_complete;
 pub mod bg_write;
 pub mod db_retry;
 pub mod delegate_gate;
+pub mod disposal;
 pub mod grant_delegate;
 pub mod grant_writes;
 pub mod image_downscale;

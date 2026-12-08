@@ -966,6 +966,8 @@ pub async fn answer_plain(
         return None;
     }
     let mut meta = plain_meta(o, audience)?;
+    // EC7 — 「결정 없음」 처분 id(칸 검증은 `route` 가 글 앞에서 했다).
+    super::disposal::put_meta(&mut meta, &super::disposal::parse(args).unwrap_or_default());
     if let Some(root) = o.get("mirrorOf").and_then(Value::as_str) {
         meta.get_mut("ask")?
             .as_object_mut()?
