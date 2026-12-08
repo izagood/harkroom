@@ -468,6 +468,21 @@ case "$c" in *'"hooks/list"'*) ;; *) exit 3;; esac
 echo '{"id":2,"result":{"data":[{"hooks":[{"key":"k","sourcePath":"/h/hooks.json","eventName":"preToolUse","currentHash":"x","trustStatus":"trusted"},{"bad":1}]},{"cwd":"/w"}]}}'
 sleep 5"#,
     );
+    // 다른 시험 스레드가 fork 한 순간 이 스크립트의 쓰기 fd 를 물고 있으면 exec 가
+    // ETXTBSY(Text file busy)로 실패한다(Linux). 그 경합만 잠깐 뒤 다시 띄운다.
+    fn call(o: &ListHooksOpts<'_>) -> Result<Vec<CodexHookListEntry>, ListHooksError> {
+        for _ in 0..50 {
+            match list_codex_hooks(o) {
+                Err(ListHooksError::Spawn(e))
+                    if e.kind() == std::io::ErrorKind::ExecutableFileBusy =>
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                r => return r,
+            }
+        }
+        list_codex_hooks(o)
+    }
     fn opts<'a>(bin: &'a Path, dir: &'a Path) -> ListHooksOpts<'a> {
         ListHooksOpts {
             codex_bin: bin,
@@ -478,7 +493,7 @@ sleep 5"#,
             timeout: Duration::from_secs(3),
         }
     }
-    let got = list_codex_hooks(&opts(&ok, &t.0)).unwrap();
+    let got = call(&opts(&ok, &t.0)).unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].key, "k");
     let err = script(
@@ -486,21 +501,18 @@ sleep 5"#,
         r#"read a; echo '{"id":1}'; read b; read c; echo '{"id":2,"error":{"message":"no"}}'"#,
     );
     assert!(matches!(
-        list_codex_hooks(&opts(&err, &t.0)),
+        call(&opts(&err, &t.0)),
         Err(ListHooksError::Failed)
     ));
     let quit = script("codex-quit", "exit 0");
     assert!(matches!(
-        list_codex_hooks(&opts(&quit, &t.0)),
+        call(&opts(&quit, &t.0)),
         Err(ListHooksError::Exited)
     ));
     let slow = script("codex-slow", "sleep 10");
     let start = Instant::now();
     let mut o = opts(&slow, &t.0);
     o.timeout = Duration::from_millis(300);
-    assert!(matches!(
-        list_codex_hooks(&o),
-        Err(ListHooksError::TimedOut)
-    ));
+    assert!(matches!(call(&o), Err(ListHooksError::TimedOut)));
     assert!(start.elapsed() < Duration::from_secs(5));
 }
