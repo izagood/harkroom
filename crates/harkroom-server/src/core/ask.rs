@@ -43,7 +43,7 @@ use crate::write::BODY_LIMIT;
 const LABEL: &str = "ask";
 
 /// 이 카드들의 결정은 Rust 가 하지 않는다(C3b-3). TS `askTakesText` 가 보는 표지와 같다.
-const TS_ONLY_MARKERS: &[&str] = &[
+pub(crate) const TS_ONLY_MARKERS: &[&str] = &[
     "permissionRequest",
     "permissionMirror",
     "mergeDenial",
