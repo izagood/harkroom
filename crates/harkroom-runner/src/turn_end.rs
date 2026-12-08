@@ -6,6 +6,7 @@
 //! 읽는 일은 부르는 쪽(턴 루프)이 돌려받은 [`EndAction`]·[`StallVerdict`] 대로 한다.
 //! 정본은 `await` 뒤에 끝 조건을 다시 보지만, 여기서는 읽은 값을 받아 한 번에 판정하므로 그 재확인이 같은 자리에 있다.
 
+use crate::harness_records::HarnessTurnError;
 use crate::turn_notice::quoted_line;
 
 /// 가린 뒤 남는 것이 없는 API 오류 줄 자리(정본 `'(오류 줄은 가려졌다)'`).
@@ -59,6 +60,9 @@ pub struct EndState {
     pub api_error: Option<String>,
     /// 하네스가 자기 기록에 남긴 API 오류 — 이미 [`quoted_line`] 을 거친 값(정본 `end.recordedApiError`). 실패 글로만 쓴다.
     pub recorded_api_error: Option<String>,
+    /// 하네스가 자기 기록에 구조값으로 남긴 이 턴의 오류(C1a) — 한도·로그인 판정 재료. 문장은 [`Self::recorded_api_error`] 에
+    /// 가려서 따로 든다.
+    pub harness_turn_error: Option<HarnessTurnError>,
     pub stalled: bool,
     pub stalled_idle_ms: i64,
     pub awaiting_human: bool,
@@ -101,6 +105,7 @@ impl std::fmt::Debug for EndState {
             .field("reclaimed", &self.reclaimed)
             .field("api_error", &len(&self.api_error))
             .field("recorded_api_error", &len(&self.recorded_api_error))
+            .field("harness_turn_error", &self.harness_turn_error)
             .field("stalled", &self.stalled)
             .field("stalled_idle_ms", &self.stalled_idle_ms)
             .field("awaiting_human", &self.awaiting_human)
@@ -174,6 +179,27 @@ impl EndState {
         } else {
             line
         });
+        Some(self.reclaim())
+    }
+
+    /// 하네스가 자기 기록에 구조값 오류를 남겼다(C1a). 판정 재료로 쥐고, 문장은 가려서 실패 글 자리에 둔다. 이미 끝났거나
+    /// 말했으면 무시(`None`) — 말한 뒤의 한도를 실패로 읽으면 재시도가 두 번 답한다.
+    pub fn on_harness_turn_error(
+        &mut self,
+        err: HarnessTurnError,
+        pat: &str,
+        secrets: &[String],
+    ) -> Option<bool> {
+        if self.exited || self.spoke {
+            return None;
+        }
+        let line = quoted_line(Some(&err.message), pat, secrets);
+        self.recorded_api_error = Some(if line.is_empty() {
+            MASKED_API_ERROR.to_owned()
+        } else {
+            line
+        });
+        self.harness_turn_error = Some(err);
         Some(self.reclaim())
     }
 

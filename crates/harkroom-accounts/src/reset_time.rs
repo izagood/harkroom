@@ -77,9 +77,47 @@ pub fn rfc3339_utc(ms: f64) -> Option<String> {
     ))
 }
 
+/// [`rfc3339_utc`] 가 낸 꼴(`2026-09-28T19:00:00Z`, UTC·초까지)만 읽는다 — 러너가 하네스의 구조값(codex `resets_at` epoch)을
+/// 글자로 옮겨 실은 풀리는 때다. 다른 꼴(오프셋·소수 초)은 `None`.
+pub fn parse_rfc3339_utc(text: &str) -> Option<f64> {
+    let b = text.trim().as_bytes();
+    if b.len() != 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'Z'
+    {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<i64> {
+        let s = std::str::from_utf8(&b[r]).ok()?;
+        s.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| s.parse().ok())?
+    };
+    let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (h, mi, s) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
+        return None;
+    }
+    let days = days_from_civil(y, mo, d);
+    // 날짜가 달을 넘지 않았는지(2월 30일 등) 되돌려 본다.
+    if civil_from_days(days) != (y, mo, d) {
+        return None;
+    }
+    Some(((days * 86_400 + h * 3600 + mi * 60 + s) * 1000) as f64)
+}
+
+/// 풀리는 때 글자 → epoch ms — 러너가 옮겨 실은 RFC 3339(UTC, codex) 또는 claude 가 적은 꼴(`7pm (Asia/Seoul)`).
+pub fn parse_reset(text: &str, now: f64) -> Option<f64> {
+    parse_rfc3339_utc(text).or_else(|| parse_claude_reset(text, now))
+}
+
 /// 풀리는 때 글자 → 서버 `message.fail` 의 `waitUntil`(RFC 3339). 못 읽으면 `None` — 그 실패는 기다림이 아니다.
 pub fn reset_wait_until(text: &str, now_ms: f64) -> Option<String> {
-    rfc3339_utc(parse_claude_reset(text, now_ms)?)
+    rfc3339_utc(parse_reset(text, now_ms)?)
 }
 
 #[cfg(test)]
@@ -88,6 +126,33 @@ mod tests {
 
     /// 2026-09-28T17:45:00Z
     const NOW: f64 = 1_790_617_500_000.0;
+
+    #[test]
+    fn rfc3339_round_trips_and_parse_reset_reads_both_forms() {
+        let at = rfc3339_utc(NOW).unwrap();
+        assert_eq!(parse_rfc3339_utc(&at), Some(NOW));
+        assert_eq!(parse_reset(&at, 0.0), Some(NOW));
+        assert_eq!(
+            reset_wait_until(&at, 0.0).as_deref(),
+            Some("2026-09-28T17:45:00Z")
+        );
+        // claude 꼴은 그대로 읽는다.
+        assert_eq!(
+            parse_reset("7pm (UTC)", NOW),
+            parse_claude_reset("7pm (UTC)", NOW)
+        );
+        // 다른 꼴은 읽지 않는다.
+        for bad in [
+            "2026-09-28T17:45:00+09:00",
+            "2026-09-28T17:45:00.5Z",
+            "2026-02-30T00:00:00Z",
+            "2026-13-01T00:00:00Z",
+            "2026-09-28 17:45:00Z",
+            "+026-09-28T17:45:00Z",
+        ] {
+            assert_eq!(parse_rfc3339_utc(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn rfc3339_is_utc_seconds() {

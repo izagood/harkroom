@@ -31,7 +31,9 @@ use crate::harness_errors::{
     MacPermissionWait, PermissionDenial, TranscriptDirs, read_last_assistant_text,
     session_transcript_mtime_ms,
 };
-use crate::harness_records::{HarnessLastSaidOpts, OpencodeCall, read_harness_last_said};
+use crate::harness_records::{
+    HarnessLastSaidOpts, HarnessTurnError, OpencodeCall, read_harness_last_said,
+};
 use crate::mcp::HarkroomMcpClient;
 use crate::mention_parts::LoopCtx;
 use crate::opencode_home::opencode_dirs;
@@ -189,9 +191,34 @@ pub struct AttemptRecords {
     pub since_ms: i64,
     pub now: fn() -> i64,
     pub opencode: Option<Arc<OpencodeQuery>>,
+    /// codex 기록 자리(러너 codex 홈의 `sessions/`)와 작업 폴더 — 이 턴의 rollout 을 찾아 구조값 오류를 읽는다(C1a).
+    /// codex 가 아니거나 자리가 없으면 `None`.
+    pub codex_sessions_dir: Option<PathBuf>,
+    pub cwd: Option<PathBuf>,
+    /// 찾은 이 턴의 rollout — 한 번 찾으면 다시 디렉터리를 훑지 않는다(탐침은 몇 초마다 돈다).
+    pub codex_rollout: Option<PathBuf>,
 }
 
 impl AttemptRecords {
+    /// codex rollout 의 이 턴 오류(C1a). 파일은 처음 찾을 때만 훑는다.
+    fn codex_turn_error(&mut self) -> Option<HarnessTurnError> {
+        if crate::adapter::turn_end_record_of(self.harness)
+            != Some(crate::adapter::TurnEndRecord::CodexRollout)
+        {
+            return None;
+        }
+        if self.codex_rollout.is_none() {
+            self.codex_rollout = crate::harness_records::codex_turn_rollout(
+                self.codex_sessions_dir.as_deref()?,
+                self.session_id.as_deref(),
+                self.cwd.as_deref()?,
+                self.since_ms,
+            );
+        }
+        crate::harness_records::read_codex_turn_error(self.codex_rollout.as_deref()?, self.since_ms)
+            .map(|e| e.into_harness(self.harness))
+    }
+
     fn dirs(&self) -> TranscriptDirs<'_> {
         TranscriptDirs {
             config_dir: self.config_dir.as_deref(),
@@ -233,6 +260,9 @@ impl ProbeRecords for AttemptRecords {
     }
     fn api_error(&mut self) -> Option<String> {
         self.view().api_error()
+    }
+    fn harness_turn_error(&mut self) -> Option<HarnessTurnError> {
+        self.codex_turn_error()
     }
 }
 
@@ -310,6 +340,12 @@ fn records_of<L: RunnerLink>(c: &ProbeLoopConfig<'_, L>, ctx: &LoopCtx) -> Attem
         since_ms: ctx.turn_started_at_ms,
         now: c.clock,
         opencode: c.opencode.clone(),
+        codex_sessions_dir: c
+            .codex_home
+            .as_deref()
+            .map(crate::codex_home::codex_sessions_dir),
+        cwd: c.workspace_dir.clone(),
+        codex_rollout: None,
     }
 }
 

@@ -23,6 +23,7 @@ use crate::harness_errors::{
     read_last_api_error, read_mac_permission_waits, read_mcp_auth_rejections,
     read_permission_denials,
 };
+use crate::harness_records::HarnessTurnError;
 use crate::omp_home::read_omp_recorded_api_error;
 use crate::prompt_system::BODY_LIMIT;
 use crate::turn_end::EndState;
@@ -51,6 +52,11 @@ pub trait ProbeRecords {
     fn recorded_api_error(&mut self) -> Option<String>;
     /// claude 기록의 마지막 API 오류 줄(원문).
     fn api_error(&mut self) -> Option<String>;
+    /// 하네스가 자기 기록에 **구조값으로** 남긴 이 턴의 오류(C1a — codex rollout 의 `task_complete.error`). 그런 기록이
+    /// 없는 하네스·못 읽음은 `None`.
+    fn harness_turn_error(&mut self) -> Option<HarnessTurnError> {
+        None
+    }
 }
 
 /// 알리는 자리. 실패는 로그만 남긴다.
@@ -231,6 +237,22 @@ pub fn probe_api_error(
     sink: &mut impl ProbeSink,
     secrets: &NoticeSecrets,
 ) -> Option<bool> {
+    // 구조값 갈래가 먼저다(C1a) — 판정은 하네스가 정한 이름으로, 글은 가린 문장으로.
+    if let Some(err) = records.harness_turn_error() {
+        let info = err.info.clone();
+        if let Some(kill) = end.on_harness_turn_error(
+            err,
+            &secrets.pat,
+            &secrets
+                .mounted_now()
+                .unwrap_or_else(|| secrets.mounted.clone()),
+        ) {
+            sink.log(&format!(
+                "하네스가 기록에 턴 오류({info})를 남겼다 — 회수한다"
+            ));
+            return Some(kill);
+        }
+    }
     if let Some(recorded) = records.recorded_api_error()
         && let Some(kill) = end.on_recorded_api_error(
             &recorded,

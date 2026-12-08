@@ -10,6 +10,7 @@ struct FakeRecords {
     mcp: Vec<String>,
     recorded: Option<String>,
     api: Option<String>,
+    turn_error: Option<HarnessTurnError>,
 }
 
 impl ProbeRecords for FakeRecords {
@@ -27,6 +28,9 @@ impl ProbeRecords for FakeRecords {
     }
     fn api_error(&mut self) -> Option<String> {
         self.api.clone()
+    }
+    fn harness_turn_error(&mut self) -> Option<HarnessTurnError> {
+        self.turn_error.clone()
     }
 }
 
@@ -321,4 +325,69 @@ fn notice_withheld_when_lease_unreadable() {
     // 폴더가 없다 = 마운트한 것 없음 → 평소대로
     std::fs::remove_dir_all(&base).unwrap();
     assert_eq!(s.guard_body("plain").as_deref(), Some("plain"));
+}
+
+fn codex_err(kind: crate::harness_records::HarnessErrorKind, msg: &str) -> HarnessTurnError {
+    HarnessTurnError {
+        harness: AgentHarness::Codex,
+        kind,
+        info: "usage_limit_exceeded".into(),
+        message: msg.into(),
+    }
+}
+
+/// C1a — codex 가 rollout 에 남긴 구조값 오류는 API 오류 줄보다 먼저 잡고, 문장은 가려서만 쥔다.
+#[test]
+fn harness_turn_error_wins_and_message_is_masked() {
+    let mut end = EndState {
+        has_controls: true,
+        ..EndState::default()
+    };
+    let quota = crate::harness_records::HarnessErrorKind::Quota {
+        resets_at_ms: Some(1_785_910_168_000),
+    };
+    let mut rec = FakeRecords {
+        turn_error: Some(codex_err(
+            quota,
+            &format!("You've hit your usage limit {MOUNTED}"),
+        )),
+        api: Some("other".into()),
+        ..FakeRecords::default()
+    };
+    let mut sink = FakeSink::default();
+    assert_eq!(
+        probe_api_error(&mut end, &mut rec, &mut sink, &secrets()),
+        Some(true),
+        "회수한다(SIGTERM)"
+    );
+    assert!(end.reclaimed);
+    assert_eq!(end.harness_turn_error.as_ref().map(|e| e.kind), Some(quota));
+    let stored = end.recorded_api_error.clone().unwrap();
+    assert!(!stored.contains(MOUNTED), "{stored}");
+    assert!(end.api_error.is_none(), "구조값 갈래가 먼저다");
+    assert!(sink.logs.iter().all(|l| !l.contains(MOUNTED)));
+    assert!(sink.logs.iter().any(|l| l.contains("usage_limit_exceeded")));
+}
+
+#[test]
+fn harness_turn_error_ignored_after_turn_spoke() {
+    let mut end = EndState {
+        spoke: true,
+        has_controls: true,
+        ..EndState::default()
+    };
+    let mut rec = FakeRecords {
+        turn_error: Some(codex_err(
+            crate::harness_records::HarnessErrorKind::Credential,
+            "token",
+        )),
+        ..FakeRecords::default()
+    };
+    let mut sink = FakeSink::default();
+    assert_eq!(
+        probe_api_error(&mut end, &mut rec, &mut sink, &secrets()),
+        None
+    );
+    assert!(end.harness_turn_error.is_none());
+    assert!(end.recorded_api_error.is_none());
 }

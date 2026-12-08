@@ -319,7 +319,7 @@ impl<I: MentionIo, H: MentionHooks> RunDeps<AttemptError> for MentionDeps<'_, I,
             trail,
             last,
             self.hooks.now() as f64,
-            &harkroom_accounts::reset_time::parse_claude_reset,
+            &harkroom_accounts::reset_time::parse_reset,
         ) else {
             return;
         };
