@@ -87,6 +87,11 @@ pub const HARNESS_PICK_PRIVILEGES: &[(&str, &str)] = &[
     ("operator_capability", "SELECT"),
     ("secret_turn_lease.harness", "SELECT"),
     ("secret_turn_lease.harness", "UPDATE"),
+    // 「어디서든」을 (h, c) 짝으로 볼 때 — 키·기기 없는 로컬은 그 에이전트를 잡을 수 있는 기기에 h 가 깔렸나(배정 ∪ 허용 표, personal 이면 주인 기기만).
+    ("agent_assignment", "SELECT"),
+    ("agent_operator_allow", "SELECT"),
+    ("agent_config.credential_scope", "SELECT"),
+    ("agent_config.owner_account_id", "SELECT"),
 ];
 
 static HARNESS_PICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -291,7 +296,13 @@ pub fn event(
     }
 }
 
-/// 두 판이 같이 쓰는 몸통 — `a`(하네스 후보: harness·hpos·h_here·h_any)와 `live` 를 앞에서 정한다.
+/// 두 판이 같이 쓰는 몸통 — `a`(하네스 후보: harness·hpos·h_here·h_ops·h_agent)와 `live` 를 앞에서 정한다.
+/// 「어디서든」(`anywhere`)은 (h, c) **짝**으로 본다(security X5b 막음 1) — 그 자격을 실제로 쓰는 기기에 h 가 깔렸나:
+/// - `h_ops`: h 가 깔린 살아 있는 기기 id 들. `null` 이면 가리지 않음(첫 하네스·집합 판이 아님).
+/// - `h_agent`: 그 에이전트를 잡을 수 있는 살아 있는 기기(배정 ∪ 허용 표, personal 이면 주인 기기) 중 h 가 깔린 곳이 있나.
+///
+/// 기기 로그인 줄은 `c.operator_id`, 풀 줄은 있음 줄의 `p.operator_id`, 기기를 적은 키 부여는 `sg.operator_id` 가 `h_ops` 안에
+/// 있어야 한다. 키(기기 안 적은 부여)·기기 없는 로컬은 `h_agent`.
 macro_rules! tier_body {
     () => {
         "select c.id::text, c.kind, a.harness, \
@@ -318,13 +329,16 @@ macro_rules! tier_body {
               case when c.kind = 'key' then exists (select 1 from secret_grant sg \
                        where sg.secret_id = l.secret_id and sg.agent_id = $1::uuid and sg.suspended_at is null \
                          and (sg.channel_id is null or sg.channel_id = $4::uuid) \
-                         and (sg.operator_id is null or exists (select 1 from live o where o.id = sg.operator_id))) \
+                         and (case when sg.operator_id is null then a.h_agent \
+                              else exists (select 1 from live o where o.id = sg.operator_id) \
+                                and (a.h_ops is null or sg.operator_id = any (a.h_ops)) end)) \
                      and not exists (select 1 from exec_credential_limit lm \
                        where lm.credential_id = c.id and lm.until > now()) \
-                   when c.kind = 'local' and c.operator_id is null then not exists (select 1 from exec_credential_limit lm \
+                   when c.kind = 'local' and c.operator_id is null then a.h_agent and not exists (select 1 from exec_credential_limit lm \
                        where lm.credential_id = c.id and lm.until > now()) \
                    when c.kind = 'local' then exists (select 1 from live o \
                        where o.id = c.operator_id and o.owner_account_id = c.owner_account_id) \
+                     and (a.h_ops is null or c.operator_id = any (a.h_ops)) \
                      and coalesce((select p.usable from credential_presence p \
                        where p.credential_id = c.id and p.operator_id = c.operator_id), 1) > 0 \
                      and not exists (select 1 from exec_credential_limit lm \
@@ -333,10 +347,11 @@ macro_rules! tier_body {
                    else exists (select 1 from credential_presence p join live o on o.id = p.operator_id \
                      where p.credential_id = c.id and o.owner_account_id = c.owner_account_id \
                        and coalesce(p.usable, 1) > 0 \
+                       and (a.h_ops is null or p.operator_id = any (a.h_ops)) \
                        and not exists (select 1 from exec_credential_limit lm \
                          where lm.credential_id = c.id and lm.until > now() \
                            and (lm.operator_id is null or lm.operator_id = p.operator_id))) \
-              end and a.h_any as anywhere, \
+              end as anywhere, \
               (select lm.reason from exec_credential_limit lm \
                 where lm.credential_id = c.id and lm.until > now() \
                   and (lm.operator_id is null or lm.operator_id = $3::uuid \
@@ -367,7 +382,7 @@ pub const TIER_SQL: &str = concat!(
           where o.revoked_at is null and o.last_seen_at > now() - make_interval(secs => 120) \
        ), a as ( \
          select coalesce((select g.harness from agent_config g where g.account_id = $1::uuid), 'claude-code') as harness, \
-                1 as hpos, true as h_here, true as h_any \
+                1 as hpos, true as h_here, null::uuid[] as h_ops, true as h_agent \
        ) ",
     tier_body!()
 );
@@ -376,7 +391,8 @@ pub const TIER_SQL: &str = concat!(
 /// - h ∈ `agent_harness`(자리 차례). 표에 줄이 없으면 `agent_config.harness` 하나(지금과 같다).
 /// - 첫 하네스(자리 1)는 지금처럼 늘 후보다 — 설치 보고를 보지 않는다(러너가 이미 그 하네스로 돈다).
 /// - 자리 2 부터는 그 기기가 hello 로 설치를 보고했을 때만(`operator_capability.body.harnesses[h].installed = true`):
-///   `h_here` 는 이 턴의 기기, `h_any` 는 살아 있는 기기 어디든(`T*` 재료).
+///   `h_here` 는 이 턴의 기기. `T*` 재료(`anywhere`)는 기기 아무거나가 아니라 **그 자격을 쓰는 기기**에 깔렸는지로 본다
+///   (`h_ops`·`h_agent`, [`tier_body!`] 머리말).
 /// - c 의 하네스 맞음(`harness_ok`)·풀 하네스 맞음(`judge`)은 줄마다 그 h 로 본다.
 pub const TIER_SQL_MULTI: &str = concat!(
     "with live as ( \
@@ -386,11 +402,18 @@ pub const TIER_SQL_MULTI: &str = concat!(
          select h.harness, h.position as hpos, \
                 (h.position = 1 or exists (select 1 from operator_capability oc join live o on o.id = oc.operator_id \
                    where oc.operator_id = $3::uuid and oc.body -> 'harnesses' -> h.harness ->> 'installed' = 'true')) as h_here, \
+                case when h.position = 1 then null::uuid[] \
+                     else array(select oc.operator_id from operator_capability oc join live o on o.id = oc.operator_id \
+                       where oc.body -> 'harnesses' -> h.harness ->> 'installed' = 'true') end as h_ops, \
                 (h.position = 1 or exists (select 1 from operator_capability oc join live o on o.id = oc.operator_id \
-                   where oc.body -> 'harnesses' -> h.harness ->> 'installed' = 'true')) as h_any \
+                   where oc.body -> 'harnesses' -> h.harness ->> 'installed' = 'true' \
+                     and (exists (select 1 from agent_assignment aa where aa.agent_id = $1::uuid and aa.operator_id = o.id) \
+                       or exists (select 1 from agent_operator_allow al where al.agent_id = $1::uuid and al.operator_id = o.id)) \
+                     and not exists (select 1 from agent_config g where g.account_id = $1::uuid \
+                       and g.credential_scope = 'personal' and g.owner_account_id is distinct from o.owner_account_id))) as h_agent \
            from agent_harness h where h.agent_id = $1::uuid \
          union all \
-         select coalesce((select g.harness from agent_config g where g.account_id = $1::uuid), 'claude-code'), 1, true, true \
+         select coalesce((select g.harness from agent_config g where g.account_id = $1::uuid), 'claude-code'), 1, true, null::uuid[], true \
           where not exists (select 1 from agent_harness h2 where h2.agent_id = $1::uuid) \
        ) ",
     tier_body!()

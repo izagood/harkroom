@@ -857,3 +857,76 @@ async fn harness_set_picks_installed_harness_and_records_it_on_the_lease() {
         format!("codex/{k1}")
     );
 }
+
+/// X5b security 막음 1 — 「어디서든」은 (하네스, 자격) 짝이다. 로그인 기기(A) ≠ 설치 기기(B)면 1단계 (codex, A 로그인)은
+/// 어디서도 못 쓴다(anywhere 거짓) → T*=2 로 넘어간다. 다른 기기(남의 기기 포함)의 설치 보고가 넘김 판정을 바꾸지 않는다.
+#[tokio::test]
+async fn harness_anywhere_is_judged_on_the_credentials_own_device() {
+    let Some(pool) = connect().await else {
+        return;
+    };
+    let fx = fixture(pool, "x5b-pair").await;
+    let p = &fx.pool;
+    run(
+        p,
+        "insert into agent_harness(agent_id, harness, position) values ($1::uuid, 'codex', 2)",
+        &[&fx.bot],
+    )
+    .await;
+    let a = operator(p, &fx.owner, "ct-x5bp-a").await;
+    let b = operator(p, &fx.owner, "ct-x5bp-b").await;
+    // 남의 기기 X 에도 codex 가 깔렸다 — 예전 판은 이것만으로 anywhere=참이었다.
+    let stranger = account(p, "ct-x5bp-stranger", "human").await;
+    let x = operator(p, &stranger, "ct-x5bp-x").await;
+    // codex 는 B·X 에만. 로그인 줄은 A 에(codex 만 받음). 2단계는 B 의 로그인 줄(claude-code).
+    run(
+        p,
+        "insert into operator_capability(operator_id, body) values \
+         ($1::uuid, '{\"harnesses\":{\"codex\":{\"installed\":false}}}'::jsonb), \
+         ($2::uuid, '{\"harnesses\":{\"codex\":{\"installed\":true}}}'::jsonb), \
+         ($3::uuid, '{\"harnesses\":{\"codex\":{\"installed\":true}}}'::jsonb)",
+        &[&a, &b, &x],
+    )
+    .await;
+    let k1 = login_line_for(p, &fx.owner, &a, "x5bp-k1", "codex").await;
+    let k2 = login_line_for(p, &fx.owner, &b, "x5bp-k2", "claude-code").await;
+    allow(p, &fx.bot, &k1, "0", "1", &fx.owner).await;
+    allow(p, &fx.bot, &k2, "1", "2", &fx.owner).await;
+
+    for op in [&a, &b] {
+        let rows = load_multi(p, &fx.bot, &fx.root, op, &fx.ch).await;
+        let r1 = rows
+            .iter()
+            .find(|r| r.row.id.as_deref() == Some(k1.as_str()) && r.row.harness == "codex")
+            .expect("(codex, k1) 후보 줄");
+        assert!(
+            !r1.anywhere,
+            "로그인 기기 A 에 codex 가 없으면 (codex, k1) 은 어디서도 못 쓴다"
+        );
+    }
+    // 기기 B: 1단계가 어디서도 못 쓰니 기다리지 않고 2단계 (claude-code, k2) 로 넘어간다.
+    let rows = load_multi(p, &fx.bot, &fx.root, &b, &fx.ch).await;
+    match ct::pick(&rows, &b, Some(&fx.ch)) {
+        Tier::Use {
+            chosen,
+            harness,
+            t_star,
+            ..
+        } => {
+            assert_eq!(chosen.id(), Some(k2.as_str()));
+            assert_eq!(harness, "claude-code");
+            assert_eq!(t_star, 2);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // A 에 codex 를 깔면 그때는 1단계가 살아난다 — B 는 기다린다(넘기지 않는다).
+    run(
+        p,
+        "update operator_capability set body = '{\"harnesses\":{\"codex\":{\"installed\":true}}}'::jsonb where operator_id = $1::uuid",
+        &[&a],
+    )
+    .await;
+    let rows = load_multi(p, &fx.bot, &fx.root, &b, &fx.ch).await;
+    assert_eq!(ct::pick(&rows, &b, Some(&fx.ch)), Tier::Wait { t_star: 1 });
+}

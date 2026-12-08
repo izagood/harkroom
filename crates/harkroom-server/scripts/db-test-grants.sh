@@ -37,7 +37,10 @@ MEMORY_EMBED_GRANTS=('select, insert, delete on agent_memory_chunk')
 MEMORY_REDUP_GRANTS=('select, insert, delete on agent_memory_chunk' 'insert, delete on memory_new_nearest' 'usage on sequence memory_new_nearest_id_seq')
 MEASURE_GRANTS=('insert on measure_event')
 # X5a 하네스 집합 쓰기 — `for update of c` 가 agent_config UPDATE 칸 하나를 요구한다(시험 끝의 첫 하네스 바꾸기도 이 칸).
-AGENT_HARNESS_GRANTS=('select, insert, delete on agent_harness' 'update (harness) on agent_config')
+# X5b — 하네스를 더하면 비밀 부여 정지(에이전트 PATCH 와 같은 칸). 키 넣기 예외 길(K3)은 secret 세 칸을 읽는다.
+AGENT_HARNESS_GRANTS=('select, insert, delete on agent_harness' 'update (harness) on agent_config'
+  'select (agent_id, secret_id, suspended_at), update (suspended_at, suspend_reason) on secret_grant'
+  'select (id, exec_entered, owner_account_id) on secret')
 # 끝의 수열 권한은 단독 쓰기(`write_alone`, WAKE_ALONE_SEQUENCES)만 쓴다 — inbox PK 수열에서 `wire_id` 를 뽑는다.
 WAKE_WRITE_GRANTS=('select, insert, update on wake' 'select on work' 'update (read_at) on inbox' 'usage on sequence inbox_id_seq')
 WAKE_ONLY_GRANTS=('select, insert, update on wake' 'update (read_at, stale_notified_at) on inbox')
