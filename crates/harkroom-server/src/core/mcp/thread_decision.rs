@@ -1,4 +1,4 @@
-//! EC5 — MCP `thread.decision`: 스레드 공용 결정 장부(쓰기·뒤집기·읽기). 표는 마이그 243 `thread_decision`.
+//! EC5 — MCP `thread.decision`: 스레드 공용 결정 장부(쓰기·뒤집기·읽기). 표는 마이그 245 `thread_decision`.
 //!
 //! - 한 줄 = **사람 글 id + 원문 구간 + 이름표(40자)**. 장부는 요지를 쓰지 않는다 — 읽을 때 서버가 원문에서 구간을 잘라 싣는다.
 //! - 근거 글 검증(쓰기 때, 한 트랜잭션): 지워지지 않은 `user` 글 · 자동화가 쓰지 않음 · 작성자가 살아 있는 사람 계정이고,
@@ -24,7 +24,7 @@ pub const THREAD_DECISION_PRIVILEGES: &[(&str, &str)] = &[
 
 /// 이름표 상한(글자).
 pub const LABEL_MAX: usize = 40;
-/// 구간 상한(글자) — 마이그 243 의 check 와 같다.
+/// 구간 상한(글자) — 마이그 245 의 check 와 같다.
 pub const SPAN_MAX: usize = 2000;
 /// 한 스레드의 살아 있는(안 뒤집힌) 줄 상한.
 pub const ACTIVE_MAX: i64 = 200;
