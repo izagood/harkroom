@@ -623,7 +623,16 @@ pub fn result_from_report(explicit: Option<&str>, body: &str) -> Option<String> 
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .or_else(|| body.lines().map(str::trim).find(|l| !l.is_empty()))?;
-    let one: String = pick.split_whitespace().collect::<Vec<_>>().join(" ");
+    // plan 입력(`text()`)이 거절하는 BOM·NEL 은 report 기본값에서도 남기지 않는다 — NEL 은 공백으로, BOM 은 뺀다.
+    let clean: String = pick
+        .chars()
+        .filter(|&c| c != '\u{feff}')
+        .map(|c| if c == '\u{85}' { ' ' } else { c })
+        .collect();
+    let one: String = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.is_empty() {
+        return None;
+    }
     if one.encode_utf16().count() <= limits::RESULT {
         return Some(one);
     }
@@ -724,6 +733,10 @@ pub fn plan_texts(doc: &Value) -> Vec<String> {
         }
         if st["handoff"].as_str().is_some_and(|h| !h.is_empty()) {
             out.push(s(&st["handoff"]));
+        }
+        // EC4 결과 글도 다른 에이전트 턴에 실린다 — 같은 쓰기 검사를 거친다(걸리면 판 전체가 턴에서 빠진다).
+        if st["result"]["text"].as_str().is_some_and(|t| !t.is_empty()) {
+            out.push(s(&st["result"]["text"]));
         }
     }
     out
