@@ -15,6 +15,9 @@
  * - 풀 줄 이름 바꾸기(N14e, 서버 s308 ①): 그 오퍼레이터의 **주인**에게만 연필이 선다. `poolName` 은 관리자에게도
  *   오므로 그것으로 가르지 않고 `GET /operators` 의 `ownerAccountId` 로 가른다(관리자는 서버가 403). 편집은 Operators
  *   이름 바꾸기와 같은 인라인 꼴이다 — Enter·칸 밖 = 저장, Esc = 취소, 비우면 그대로. 이름은 글자로만 그린다.
+ * - 단계(X7, 서버 `GET …/credentials/tiers`): 단계 고르기가 켜진 서버만 답한다. 답이 오면 줄마다 「n단계」를 달고, 소유자에게는
+ *   고르개를 세운다(바꾸면 줄 전부의 단계를 `PUT …/credentials/tiers` 로 보낸다 — 서버가 단계 순서로 목록 순서·기본을 다시 적는다).
+ *   같은 단계에 여러 줄을 둘 수 있다. 답이 없으면(꺼짐 409·옛 서버 404·실패) 단계 칸은 그리지 않는다.
  * - 한도 표지(RT9, 서버 `limit`): 한도에 걸린 줄에 「구독 한도 — hh:mm까지」 알약을 단다. 표시뿐이다 — 「지금 씀」·순서·
  *   못 쓰는 까닭은 건드리지 않는다. 풀 줄은 그 기기 주인이 넣은 줄일 때만 그린다(`limitMark`).
  */
@@ -71,7 +74,20 @@ type Loaded = {
    * false = 옛 키 연결 줄(빼도 비밀은 남는다). 표에 없는 키 줄은 모르는 것이다(키 연결·비밀 목록을 못 읽는 사람).
    */
   keyLines: ReadonlyMap<string, { entered: boolean; secretName: string | null }>;
+  /** 단계(X7) — 줄 id → 단계. 단계 고르기가 꺼진 서버·옛 서버·읽기 실패면 null 이고 단계 칸은 그리지 않는다. */
+  tiers: ReadonlyMap<string, number> | null;
 };
+
+/** 단계 고르개에 세울 값 — 1부터 줄 수(최소 3)까지, 지금 값이 그 밖이면(옛 판이 넣은 100 등) 그것도. */
+export function tierChoices(rowCount: number, current: readonly number[]): number[] {
+  const top = Math.max(3, rowCount);
+  const out = new Set<number>(Array.from({ length: top }, (_, i) => i + 1));
+  for (const c of current) out.add(c);
+  return [...out].sort((a, b) => a - b);
+}
+
+/** 서버 `TIER_MAX`(238 check) — 단계를 모르는 옛 판이 넣은 줄의 기본값(맨 뒤). */
+export const TIER_LAST = 100;
 
 /** 키 줄 → 비밀 표지. 키 연결·비밀 목록은 곁들이는 읽기다 — 못 읽으면 빈 표(모름)로 두고 목록은 그대로 선다. */
 async function readKeyLines(rows: readonly ExecCredentialRow[]): Promise<Loaded['keyLines']> {
@@ -196,11 +212,13 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       // 오퍼레이터 목록은 연필을 세울지 정하는 데만 쓴다 — 못 읽으면 연필만 빠지고 자격 칸은 그대로 선다.
       // 줄 상태는 곁들이는 칸이다 — 못 읽어도(옛 서버·주인이 아님·실패) 자격 칸은 그대로 선다.
       const readLines = async () => { try { return await api.agentExecLines(agentId); } catch { return null; } };
-      const [all, mine, ops, status] = await Promise.all([
+      const readTiers = async () => { try { return await api.agentExecCredentialTiers(agentId); } catch { return null; } };
+      const [all, mine, ops, status, tiers] = await Promise.all([
         api.execCredentials(),
         api.agentExecCredentials(agentId),
         api.operators().catch(() => []),
         readLines(),
+        readTiers(),
       ]);
       const myOperators = new Set(myId ? ops.filter((o) => o.ownerAccountId === myId).map((o) => o.id) : []);
       const opNames = new Map<string, string>();
@@ -208,7 +226,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       const lines = status ? new Map(status.lines.map((l) => [l.id, l])) : null;
       const deviceThreads = status ? new Map(status.devices.map((d) => [d.operatorId, d.newThread])) : null;
       const keyLines = await readKeyLines(mine.credentials);
-      setData({ all, allowed: mine.credentials, configured: mine.configured, myOperators, lines, opNames, deviceThreads, keyLines });
+      setData({ all, allowed: mine.credentials, configured: mine.configured, myOperators, lines, opNames, deviceThreads, keyLines, tiers });
     } catch {
       setData('error');
     }
@@ -294,6 +312,16 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           next.splice(to, 0, id);
           // 400 = 보낸 줄 묶음이 서버의 허용 목록과 다르다(다른 창에서 더하거나 뺌) — 권한 문제와 갈라 적는다.
           void run((api) => api.setAgentExecCredentialOrder(agentId, next), true);
+        };
+        // 단계(X7) — 서버가 단계를 답한 때만. 목록에 있는데 단계 답에 없는 줄(그 사이 더해짐)은 맨 뒤(100)로 본다.
+        const tiers = data.tiers;
+        const tierOf = (id: string) => tiers?.get(id) ?? TIER_LAST;
+        const choices = tiers ? tierChoices(ordered.length, ordered.map((r) => tierOf(r.id))) : [];
+        const tierText = (n: number) => (n === TIER_LAST ? t('execCred.tier.last') : t('execCred.tier.n', { n }));
+        const setTier = (id: string, tier: number) => {
+          const next = ordered.map((r) => ({ credentialId: r.id, tier: r.id === id ? tier : tierOf(r.id) }));
+          // 400 = 보낸 줄 묶음이 서버의 허용 목록과 다르다 — 순서 바꾸기와 같은 문구로 다시 읽는다.
+          void run((api) => api.setAgentExecCredentialTiers(agentId, next), true);
         };
         const rowName = (row: ExecCredentialRow) => (row.kind === 'local' ? t('execCred.localName') : row.name);
         const meta = (row: ExecCredentialRow) => (
@@ -391,6 +419,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 canCustomAddress={devices?.isAdmin ?? false}
                 onDone={(made, id) => { setAddingKey(0); if (made) { setKeyNote('added'); setFreshId(id ?? null); void load(); } }} />
             )}
+            {tiers && ordered.length > 0 && (
+              <p data-testid="exec-credentials-tier-desc" className="text-meta text-fg-subtle">{t('execCred.tier.desc')}</p>
+            )}
             {ordered.length > 0 && (
               <ol data-testid="exec-credentials-order" aria-label={t('execCred.title')} className="space-y-1.5">
                 {ordered.map((row, i) => {
@@ -422,6 +453,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                             ? <PoolRowName row={row} onSaved={load} />
                             : name}
                           <span className={tag}>{kindLabel(row.kind)}</span>
+                          {tiers && !canEdit && (
+                            <span data-testid={`exec-credential-tier-${row.id}`} className={tag}>{tierText(tierOf(row.id))}</span>
+                          )}
                           {inUse && <span className="rounded-row bg-accent px-1.5 text-meta font-semibold text-fg-on-strong">{t('execCred.inUse')}</span>}
                           {!row.usable && (
                             <span className="rounded-row border border-danger-border bg-danger-surface px-1.5 text-meta font-normal text-danger">{t('execCred.unusable')}</span>
@@ -469,6 +503,14 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                       </div>
                       {canEdit && (
                         <div className="flex shrink-0 items-center gap-0.5 whitespace-nowrap">
+                          {tiers && (
+                            <select data-testid={`exec-credential-tier-${row.id}`} disabled={busy} value={tierOf(row.id)}
+                              aria-label={t('execCred.tier.aria', { name })} title={t('execCred.tier.aria', { name })}
+                              className="min-h-7 rounded-row border border-border bg-surface-raised px-1 text-meta text-fg"
+                              onChange={(e) => setTier(row.id, Number(e.target.value))}>
+                              {choices.map((n) => <option key={n} value={n}>{tierText(n)}</option>)}
+                            </select>
+                          )}
                           {canOrder ? (
                             <>
                               <button type="button" className={iconBtn} disabled={busy || first} data-testid={`exec-credential-up-${row.id}`}

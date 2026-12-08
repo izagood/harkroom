@@ -8,6 +8,7 @@
 //! | `DELETE /exec/credentials/{id}` | `key` = 그 비밀의 소유자 · `pool` = 그 오퍼레이터의 소유자나 관리자 |
 //! | `GET /exec/agents/{agentId}/credentials` | 사람 |
 //! | `PUT`·`DELETE /exec/agents/{agentId}/credentials/{credentialId}` · `PUT …/default` | 그 에이전트의 소유자 |
+//! | `GET`·`PUT /exec/agents/{agentId}/credentials/tiers` (X7 단계) | 읽기 = 사람 · 쓰기 = 그 에이전트의 소유자(관리자도 못 함) · 단계 고르기(`HARKROOM_CRED_TIER=on`)일 때만 — 아니면 409 `tier_off` |
 //! | `GET /exec/agents/{agentId}/lines` (AG1 줄 상태) | 그 에이전트의 소유자·관리자 · 읽기 GRANT 가 다 있을 때만 붙는다 |
 //!
 //! - **판정은 전부 [`super::exec_credential`] 이 한다** — 이 파일은 요청을 풀고 답을 싸기만 한다. 에이전트 계정·오퍼레이터
@@ -225,6 +226,75 @@ pub async fn set_order(
     }
 }
 
+/// X7 — 단계 편집이 열려 있나: 단계 고르기가 `on` 일 때만. 꺼짐·shadow 에서는 단계가 고르기에 쓰이지 않으므로
+/// 쓰기를 받지 않는다(지금 그대로) — 화면은 409 `tier_off` 를 보고 단계 칸을 숨긴다.
+fn tier_open() -> bool {
+    super::cred_tier::mode() == Some(super::cred_tier::Mode::On)
+}
+
+fn tier_off() -> Response {
+    crate::directory::json_err(
+        StatusCode::CONFLICT,
+        "tier_off",
+        "credential tier is not on",
+    )
+}
+
+/// X7 — 한 에이전트 허용 줄의 단계 읽기.
+pub async fn list_tiers(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path(agent_id): Path<String>,
+) -> Response {
+    if !tier_open() {
+        return tier_off();
+    }
+    match xc::list_tiers(&st.write, &me, &auth, &agent_id).await {
+        Ok(v) => json_ok(StatusCode::OK, json!({ "tiers": v })),
+        Err(e) => fail(e),
+    }
+}
+
+/// X7 — 단계 통째로 쓰기. 감사에는 줄 id 와 단계만 싣는다(풀 이름 없음).
+pub async fn set_tiers(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path(agent_id): Path<String>,
+    parts: Parts,
+    raw: Bytes,
+) -> Response {
+    if !super::exec_combo::is_human(&me, &auth) {
+        return fail(ComboError::Forbidden);
+    }
+    if !tier_open() {
+        return tier_off();
+    }
+    let (ids, tiers) = match body_json(&raw).and_then(|b| xc::parse_tiers(&b)) {
+        Ok(v) => v,
+        Err(e) => return fail(e),
+    };
+    match xc::set_tiers(&st.write, &me, &auth, &agent_id, &ids, &tiers).await {
+        Ok(order) => {
+            let set: Vec<_> = ids
+                .iter()
+                .zip(&tiers)
+                .map(|(id, t)| json!({ "credentialId": id, "tier": t }))
+                .collect();
+            audit(
+                &st,
+                &parts,
+                &me,
+                "exec.credential.tiers_set",
+                &agent_id,
+                json!({ "tiers": set, "order": order }),
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => fail(e),
+    }
+}
+
 /// AG1 — 줄 상태 읽기. 판정은 [`super::exec_line_status`] 가 한다. 기기 판정이 켜져 있을 때만(`On`) 기기를 본다 —
 /// 값 꺼내기 사슬이 실제로 막는 것과 같은 조건이다(shadow 는 막지 않는다).
 pub async fn line_status(
@@ -262,6 +332,8 @@ pub fn routes(
     let t = t
         .get("/exec/agents/{agentId}/credentials", list_allowed)
         .put("/exec/agents/{agentId}/credentials/order", set_order)
+        .get("/exec/agents/{agentId}/credentials/tiers", list_tiers)
+        .put("/exec/agents/{agentId}/credentials/tiers", set_tiers)
         .put(
             "/exec/agents/{agentId}/credentials/{credentialId}",
             allow_add,

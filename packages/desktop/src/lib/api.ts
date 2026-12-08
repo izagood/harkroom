@@ -1482,6 +1482,23 @@ export class ApiClient {
   async setAgentExecCredentialOrder(agentId: string, credentialIds: string[]): Promise<void> {
     await this.req('PUT', `/exec/agents/${agentId}/credentials/order`, { credentialIds });
   }
+  /**
+   * 허용 줄의 단계(X7, 서버 0.5.407~) — 줄 id → 단계(1 = 먼저). 단계 고르기(`HARKROOM_CRED_TIER=on`)가 켜진 서버만 답한다.
+   * 꺼져 있으면 409 `tier_off`, 옛 서버면 404 — 둘 다 null 이고 화면은 단계 칸 없이 지금 목록대로 그린다.
+   */
+  async agentExecCredentialTiers(agentId: string): Promise<Map<string, number> | null> {
+    try {
+      const r = await this.req<{ tiers: { credentialId: string; tier: number }[] }>('GET', `/exec/agents/${agentId}/credentials/tiers`);
+      return new Map(r.tiers.map((x) => [x.credentialId, x.tier]));
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 404 || e.status === 409)) return null;
+      throw e;
+    }
+  }
+  /** 단계 통째로 쓰기(X7) — 지금 목록의 줄 **전부**를 보낸다. 그 에이전트의 소유자만(관리자도 못 한다). 단계 읽기가 답한 뒤에만 부른다. */
+  async setAgentExecCredentialTiers(agentId: string, tiers: { credentialId: string; tier: number }[]): Promise<void> {
+    await this.req('PUT', `/exec/agents/${agentId}/credentials/tiers`, { tiers });
+  }
   /** 스레드 × 에이전트 자격 지정(CR2b). 풀 길은 없다. */
   async threadAgentCredentials(channelId: string, rootId: string): Promise<ThreadAgentCredentialRow[]> {
     return (await this.req<{ agentCredentials: ThreadAgentCredentialRow[] }>(

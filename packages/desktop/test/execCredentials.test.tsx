@@ -4,7 +4,7 @@ import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/re
 import type { MessageRow } from '@harkroom/shared';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { Controller, setController } from '../src/state/controller';
-import { AgentExecCredentials, limitMark, limitUntilText } from '../src/components/settings/AgentExecCredentials';
+import { AgentExecCredentials, limitMark, limitUntilText, tierChoices } from '../src/components/settings/AgentExecCredentials';
 import { ThreadCredentialChips, useThreadCredentialRows } from '../src/components/ThreadCredentialChips';
 
 /** 패널처럼 훅으로 한 번 읽어 칩 줄에 넘긴다. */
@@ -378,6 +378,63 @@ describe('AgentExecCredentials', () => {
       expect((api.agentExecCredentials as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThanOrEqual(2);
       fireEvent.click(screen.getByTestId('exec-credential-remove-k1'));
       await waitFor(() => expect(api.disallowAgentExecCredential).toHaveBeenCalled());
+    });
+
+    it('단계(X7): 서버가 단계를 답하면 줄마다 고르개가 서고, 바꾸면 줄 전부의 단계를 보낸다', async () => {
+      const api = setup([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }, { ...LOCAL, position: 2 }], {
+        agentExecCredentialTiers: vi.fn(async () => new Map([['p1', 1], ['k1', 1], ['local-1', 2]])),
+        setAgentExecCredentialTiers: vi.fn(async () => undefined),
+      });
+      const sel = await screen.findByTestId('exec-credential-tier-local-1') as HTMLSelectElement;
+      expect(screen.getByTestId('exec-credentials-tier-desc').textContent).toContain('다음 단계');
+      expect(sel.value).toBe('2');
+      expect((screen.getByTestId('exec-credential-tier-k1') as HTMLSelectElement).value).toBe('1');
+      // 같은 단계에 여러 줄을 둘 수 있다 — 로컬도 1단계로.
+      fireEvent.change(sel, { target: { value: '1' } });
+      await waitFor(() => expect(api.setAgentExecCredentialTiers).toHaveBeenCalledWith('a1', [
+        { credentialId: 'p1', tier: 1 }, { credentialId: 'k1', tier: 1 }, { credentialId: 'local-1', tier: 1 },
+      ]));
+    });
+
+    it('단계(X7): 단계 답에 없는 줄은 맨 뒤(100)로 보고, 400 이면 「목록이 바뀌었다」고 적는다', async () => {
+      const api = setup([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }], {
+        agentExecCredentialTiers: vi.fn(async () => new Map([['p1', 1]])),
+        setAgentExecCredentialTiers: vi.fn(async () => { throw new ApiError(400, 'invalid_request', 'tiers: invalid'); }),
+      });
+      const sel = await screen.findByTestId('exec-credential-tier-k1') as HTMLSelectElement;
+      expect(sel.value).toBe('100');
+      expect(sel.textContent).toContain('맨 뒤 단계');
+      fireEvent.change(sel, { target: { value: '2' } });
+      await waitFor(() => expect(api.setAgentExecCredentialTiers).toHaveBeenCalledWith('a1', [
+        { credentialId: 'p1', tier: 1 }, { credentialId: 'k1', tier: 2 },
+      ]));
+      await screen.findByTestId('exec-credentials-stale');
+    });
+
+    it('단계(X7): 단계 고르기가 꺼진 서버(답 없음)면 단계 칸을 그리지 않는다', async () => {
+      setup([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }]);
+      await screen.findByTestId('exec-credentials-order');
+      expect(screen.queryByTestId('exec-credential-tier-p1')).toBeNull();
+      expect(screen.queryByTestId('exec-credentials-tier-desc')).toBeNull();
+    });
+
+    it('단계(X7): 소유자가 아니면 고르개 없이 「n단계」만 적는다', async () => {
+      const api = fakeApi({
+        execCredentials: vi.fn(async () => [K1, P1, LOCAL]),
+        agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [{ ...P1, position: 0, isDefault: true }, { ...LOCAL, position: 1 }] })),
+        agentExecCredentialTiers: vi.fn(async () => new Map([['p1', 1], ['local-1', 2]])),
+      } as never);
+      setController(new Controller(api));
+      render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit={false} />);
+      const tag = await screen.findByTestId('exec-credential-tier-local-1');
+      expect(tag.tagName).toBe('SPAN');
+      expect(tag.textContent).toBe('2단계');
+      expect(screen.queryByRole('combobox')).toBeNull();
+    });
+
+    it('tierChoices: 1부터 줄 수(최소 3)까지, 그 밖의 지금 값도 넣는다', () => {
+      expect(tierChoices(1, [1])).toEqual([1, 2, 3]);
+      expect(tierChoices(4, [2, 100])).toEqual([1, 2, 3, 4, 100]);
     });
 
     it('안 넣은 줄은 「추가」로 넣는다, 하네스가 안 맞으면 꺼져 있다', async () => {
