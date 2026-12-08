@@ -87,6 +87,11 @@ pub fn parent_plan_lines(layers: &[TurnContextLayer]) -> Vec<String> {
     server_only_layer_lines(layers, "parent-plan")
 }
 
+/// s99 EC6 — 서버 문서의 `thread-decisions` 층(결정 장부). 로컬 조립 없음 — 옛 서버·장부 없음이면 빈 목록.
+pub fn thread_decisions_lines(layers: &[TurnContextLayer]) -> Vec<String> {
+    server_only_layer_lines(layers, "thread-decisions")
+}
+
 /// 서버에만 있는 층을 줄로 — `<name>` 으로 열고 `</name>` 으로 닫힌 블록일 때만.
 fn server_only_layer_lines(layers: &[TurnContextLayer], name: &str) -> Vec<String> {
     let (open, close) = (format!("<{name}>\n"), format!("\n</{name}>"));

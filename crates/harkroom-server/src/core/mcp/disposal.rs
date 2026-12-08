@@ -123,6 +123,20 @@ pub async fn undisposed(read: &PgPool, root: &str) -> sqlx::Result<(usize, Vec<S
     Ok((n, ids.into_iter().take(IDS_MAX).collect()))
 }
 
+/// EC6 — 처분 안 된 사람 말 id 전부(원문 창이 자리를 먼저 준다). DB 오류면 `None`.
+pub async fn undisposed_ids(
+    read: &PgPool,
+    root: &str,
+) -> Option<std::collections::HashSet<String>> {
+    let ids: Vec<String> = sqlx::query_scalar(UNDISPOSED_SQL)
+        .bind(root)
+        .bind(SINCE)
+        .fetch_all(read)
+        .await
+        .ok()?;
+    Some(ids.into_iter().collect())
+}
+
 /// 힌트 글. 근거 글 id 는 `undisposed.ids` 칸에 있다.
 pub fn hint(n: usize) -> String {
     format!(
