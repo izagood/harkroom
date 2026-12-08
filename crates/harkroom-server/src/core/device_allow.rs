@@ -460,6 +460,15 @@ pub async fn add_judged(
 pub const REMOVE_POOL_LINES_SQL: &str = "delete from agent_exec_credential a using exec_credential c \
       where a.agent_id = $1::uuid and c.id = a.credential_id and c.kind = 'pool' and c.operator_id = $2::uuid";
 
+/// X6a — [`REMOVE_POOL_LINES_SQL`] 의 단계 고르기(`CRED_TIER=on`) 판. 풀 줄은 여러 기기에 「있다」(`credential_presence`) — 뺀 기기
+/// 말고 그 에이전트가 돌 수 있는 기기(배정 ∪ 허용 표) 어디에도 있음 줄이 없는 풀 줄만 뺀다. 바인드 같음.
+pub const REMOVE_POOL_LINES_TIER_SQL: &str = "delete from agent_exec_credential a using exec_credential c \
+      where a.agent_id = $1::uuid and c.id = a.credential_id and c.kind = 'pool' \
+        and not exists (select 1 from credential_presence p \
+              where p.credential_id = c.id and p.operator_id <> $2::uuid \
+                and (exists (select 1 from agent_assignment asg where asg.agent_id = $1::uuid and asg.operator_id = p.operator_id) \
+                  or exists (select 1 from agent_operator_allow alw where alw.agent_id = $1::uuid and alw.operator_id = p.operator_id)))";
+
 /// AG4 — 기본 줄이 빠졌으면 맨 앞 줄을 기본으로 세운다([`super::exec_credential::ALLOW_PROMOTE_SQL`] 과 같은 순서, 주인 조건 없음 —
 /// 기기 빼기는 관리자가 한다). `$1` 에이전트.
 pub const REMOVE_PROMOTE_SQL: &str = "update agent_exec_credential a set is_default = true \
@@ -510,11 +519,15 @@ pub async fn remove_with(
             .await?;
     }
     if done.rows_affected() > 0 && lines {
-        let gone = sqlx::query(REMOVE_POOL_LINES_SQL)
-            .bind(agent)
-            .bind(operator)
-            .execute(&mut *tx)
-            .await?;
+        let gone = sqlx::query(if super::exec_credential::tier_on() {
+            REMOVE_POOL_LINES_TIER_SQL
+        } else {
+            REMOVE_POOL_LINES_SQL
+        })
+        .bind(agent)
+        .bind(operator)
+        .execute(&mut *tx)
+        .await?;
         if gone.rows_affected() > 0 {
             sqlx::query(REMOVE_PROMOTE_SQL)
                 .bind(agent)

@@ -213,6 +213,30 @@ macro_rules! credential_json {
     };
 }
 
+/// X6a — [`credential_json`] 의 단계 고르기(`CRED_TIER=on`) 판. 바인드는 같다. 다른 것:
+/// - 풀 이름·오퍼레이터 id 를 보이는 주인 = 줄의 주인(`c.owner_account_id`, 238) — 「첫 기기」의 주인이 아니다.
+/// - 풀 줄 `usable` = 폐기 안 된 기기에 「있음」 줄이 하나라도 있나(`credential_presence`) — `c.operator_id`(첫 기기)를 안 읽는다.
+/// - `presenceDevices` = 그 풀이 있는 살아 있는 기기 수(풀 줄만, 나머지는 null) · `mine` = 보는 사람이 줄의 주인인가.
+/// 꺼짐·그림자는 [`credential_json`] 그대로다(`owner_account_id` 읽기 권한은 [`super::cred_tier::CRED_TIER_PRIVILEGES`] 에만 있다).
+macro_rules! credential_json_tier {
+    () => {
+        "json_build_object(\
+       'id', c.id, 'name', c.name, 'kind', c.kind, 'harnesses', c.harnesses, \
+       'keyLinkId', c.key_link_id, \
+       'operatorId', case when $2::boolean or c.owner_account_id = $1::uuid then c.operator_id end, \
+       'poolName', case when $2::boolean or c.owner_account_id = $1::uuid then c.pool_name end, \
+       'mine', coalesce(c.owner_account_id = $1::uuid, false), \
+       'presenceDevices', case when c.kind = 'pool' then (select count(*) from credential_presence pp \
+            join operator po on po.id = pp.operator_id and po.revoked_at is null where pp.credential_id = c.id) end, \
+       'usable', case c.kind \
+           when 'key' then k.secret_id is not null \
+           when 'pool' then exists (select 1 from credential_presence pp \
+                join operator po on po.id = pp.operator_id and po.revoked_at is null where pp.credential_id = c.id) \
+                and coalesce(c.pool_harness in ('claude-code'), false) \
+           else true end)"
+    };
+}
+
 macro_rules! credential_from {
     () => {
         " exec_credential c \
@@ -228,6 +252,28 @@ pub const CREDENTIAL_LIST_SQL: &str = concat!(
     " order by c.kind, c.name), '[]'::json)::text from",
     credential_from!()
 );
+
+/// X6a — [`CREDENTIAL_LIST_SQL`] 의 단계 고르기 판(바인드 같음).
+pub const CREDENTIAL_LIST_TIER_SQL: &str = concat!(
+    "select coalesce(json_agg(",
+    credential_json_tier!(),
+    " order by c.kind, c.name), '[]'::json)::text from",
+    credential_from!()
+);
+
+/// 단계 고르기가 `on` 인가 — X6a 의 「옛 칸 안 읽기」 판을 고르는 곳 모두가 이것을 본다. 꺼짐·그림자는 지금 그대로.
+pub fn tier_on() -> bool {
+    super::cred_tier::mode() == Some(super::cred_tier::Mode::On)
+}
+
+/// 지금 쓸 목록 문장.
+pub fn credential_list_sql(tier: bool) -> &'static str {
+    if tier {
+        CREDENTIAL_LIST_TIER_SQL
+    } else {
+        CREDENTIAL_LIST_SQL
+    }
+}
 
 /// 키 줄 만들기 — 쓰는 사람(`$1`)이 그 키 연결(`$3`)이 가리키는 비밀의 소유자일 때만 들어간다.
 /// 연결이 없거나 비밀이 지워진 연결이면 한 줄도 안 들어간다.
@@ -265,6 +311,19 @@ pub const CREDENTIAL_RENAME_SQL: &str = "update exec_credential c set name = $3:
         and exists (select 1 from operator o where o.id = c.operator_id and o.owner_account_id = $1::uuid) \
      returning c.id::text";
 
+/// X6a — [`CREDENTIAL_DELETE_SQL`] 의 단계 고르기 판: 풀 줄은 **줄의 주인**(`c.owner_account_id`)이나 관리자가 지운다. 바인드 같음.
+pub const CREDENTIAL_DELETE_TIER_SQL: &str = "delete from exec_credential c \
+      where c.id = $2::uuid and ( \
+        (c.kind = 'key' and $3::boolean and not exists ( \
+           select 1 from exec_key_link k join secret s on s.id = k.secret_id \
+            where k.id = c.key_link_id and s.owner_account_id <> $1::uuid)) \
+        or (c.kind = 'pool' and ($3::boolean or c.owner_account_id = $1::uuid)))";
+
+/// X6a — [`CREDENTIAL_RENAME_SQL`] 의 단계 고르기 판: **줄의 주인만**. 바인드 같음.
+pub const CREDENTIAL_RENAME_TIER_SQL: &str = "update exec_credential c set name = $3::text \
+      where c.id = $2::uuid and c.kind = 'pool' and c.owner_account_id = $1::uuid \
+     returning c.id::text";
+
 /// 쓰는 사람(`$1`)이 그 에이전트(`$2`)의 소유자인가 — 허용 목록을 쓰는 모든 문장이 이 조각을 같이 건다.
 macro_rules! owns_agent {
     () => {
@@ -299,6 +358,33 @@ macro_rules! pool_on_run_device {
     };
 }
 
+/// X6a — [`pool_on_assigned_device`] 의 단계 고르기 판: 그 풀이 **있는**(`credential_presence`) 기기 가운데 하나가 그 에이전트의
+/// 배정 기기인가. 줄의 `operator_id`(첫 기기)는 안 읽는다.
+macro_rules! pool_on_assigned_device_tier {
+    ($agent:literal) => {
+        concat!(
+            "exists (select 1 from credential_presence pq join agent_assignment asg on asg.operator_id = pq.operator_id \
+              where pq.credential_id = c.id and asg.agent_id = ",
+            $agent,
+            ")"
+        )
+    };
+}
+
+/// X6a — [`pool_on_run_device`] 의 단계 고르기 판: 있는 기기 가운데 하나가 배정 ∪ 더한 기기인가.
+macro_rules! pool_on_run_device_tier {
+    ($agent:literal) => {
+        concat!(
+            "(",
+            pool_on_assigned_device_tier!($agent),
+            " or exists (select 1 from credential_presence pq join agent_operator_allow alw on alw.operator_id = pq.operator_id \
+              where pq.credential_id = c.id and alw.agent_id = ",
+            $agent,
+            "))"
+        )
+    };
+}
+
 /// 풀 줄의 기기를 「배정 ∪ 더한 기기」로 볼까 — 기기 더하기·빼기가 켜져 있을 때만(`HARKROOM_MULTI_DEVICE`, 허용 표 읽기 권한 포함).
 pub fn wide_devices() -> bool {
     super::device_allow::manage_on()
@@ -308,9 +394,12 @@ pub fn wide_devices() -> bool {
 /// `usable: false` 다. 줄은 목록 순서로 나온다([`ALLOW_ORDER`]).
 macro_rules! allow_list {
     ($device:expr) => {
+        allow_list!($device, credential_json!())
+    };
+    ($device:expr, $json:expr) => {
         concat!(
             "select coalesce(json_agg((",
-            credential_json!(),
+            $json,
             ")::jsonb || jsonb_build_object('isDefault', a.is_default, 'position', a.position) \
               || case when c.kind = 'pool' and not ",
             $device,
@@ -327,12 +416,25 @@ pub const ALLOW_LIST_SQL: &str = allow_list!(pool_on_assigned_device!("a.agent_i
 /// AG4 — [`ALLOW_LIST_SQL`] 에서 풀 줄의 기기를 「배정 ∪ 더한 기기」로 본 것. 바인드 순서는 같다.
 pub const ALLOW_LIST_WIDE_SQL: &str = allow_list!(pool_on_run_device!("a.agent_id"));
 
-/// 지금 쓸 목록 문장.
-pub fn allow_list_sql(wide: bool) -> &'static str {
-    if wide {
-        ALLOW_LIST_WIDE_SQL
-    } else {
-        ALLOW_LIST_SQL
+/// X6a — 단계 고르기 판(바인드 같음): 풀 줄의 기기는 「있음」 줄로 보고, 줄 JSON 은 [`credential_json_tier`].
+pub const ALLOW_LIST_TIER_SQL: &str = allow_list!(
+    pool_on_assigned_device_tier!("a.agent_id"),
+    credential_json_tier!()
+);
+
+/// X6a — [`ALLOW_LIST_TIER_SQL`] 의 「배정 ∪ 더한 기기」 꼴.
+pub const ALLOW_LIST_TIER_WIDE_SQL: &str = allow_list!(
+    pool_on_run_device_tier!("a.agent_id"),
+    credential_json_tier!()
+);
+
+/// 지금 쓸 목록 문장 — `tier` = 단계 고르기 `on`([`tier_on`]).
+pub fn allow_list_sql(wide: bool, tier: bool) -> &'static str {
+    match (tier, wide) {
+        (true, true) => ALLOW_LIST_TIER_WIDE_SQL,
+        (true, false) => ALLOW_LIST_TIER_SQL,
+        (false, true) => ALLOW_LIST_WIDE_SQL,
+        (false, false) => ALLOW_LIST_SQL,
     }
 }
 
@@ -353,13 +455,21 @@ pub const ALLOW_MARK_SQL: &str = concat!(
 /// 기기의 풀은 넣어도 턴마다 막힌다. 키·로컬 줄은 에이전트 주인이면 넣는다.
 macro_rules! allow_add {
     ($device:expr, $extra:expr) => {
+        allow_add!(
+            $device,
+            $extra,
+            "exists (select 1 from operator o where o.id = c.operator_id and o.owner_account_id = $1::uuid)"
+        )
+    };
+    ($device:expr, $extra:expr, $owner:expr) => {
         concat!(
             "insert into agent_exec_credential (agent_id, credential_id, added_by, position) \
          select $2::uuid, c.id, $1::uuid, \
                 coalesce((select max(p.position) + 1 from agent_exec_credential p where p.agent_id = $2::uuid), 0) \
            from exec_credential c where c.id = $3::uuid \
-            and (c.kind <> 'pool' or (exists (select 1 from operator o \
-                  where o.id = c.operator_id and o.owner_account_id = $1::uuid) and ",
+            and (c.kind <> 'pool' or (",
+            $owner,
+            " and ",
             $device,
             ")) and ",
             $extra,
@@ -387,8 +497,42 @@ pub const ALLOW_ADD_GUARDED_WIDE_SQL: &str = allow_add!(
     concat!(super::exec_key_guard::add_owner_only!(), " and ")
 );
 
-/// 지금 쓸 넣기 문장 — 바인드 순서는 넷이 같다. `wide` = 풀 줄의 기기를 「배정 ∪ 더한 기기」로 본다.
-pub fn allow_add_sql(wide: bool) -> &'static str {
+/// X6a — 단계 고르기 판의 풀 줄 주인 조건: **줄의 주인**(`c.owner_account_id`).
+macro_rules! tier_pool_owner {
+    () => {
+        "c.owner_account_id = $1::uuid"
+    };
+}
+
+/// X6a — 넣기 문장의 단계 고르기 판 넷(주인 = 줄의 주인 · 기기 = 「있음」 줄). 바인드 같음.
+pub const ALLOW_ADD_TIER_SQL: &str = allow_add!(
+    pool_on_assigned_device_tier!("$2::uuid"),
+    "",
+    tier_pool_owner!()
+);
+pub const ALLOW_ADD_TIER_WIDE_SQL: &str =
+    allow_add!(pool_on_run_device_tier!("$2::uuid"), "", tier_pool_owner!());
+pub const ALLOW_ADD_TIER_GUARDED_SQL: &str = allow_add!(
+    pool_on_assigned_device_tier!("$2::uuid"),
+    concat!(super::exec_key_guard::add_owner_only!(), " and "),
+    tier_pool_owner!()
+);
+pub const ALLOW_ADD_TIER_GUARDED_WIDE_SQL: &str = allow_add!(
+    pool_on_run_device_tier!("$2::uuid"),
+    concat!(super::exec_key_guard::add_owner_only!(), " and "),
+    tier_pool_owner!()
+);
+
+/// 지금 쓸 넣기 문장 — 바인드 순서는 여덟이 같다. `wide` = 풀 줄의 기기를 「배정 ∪ 더한 기기」로 본다 · `tier` = 단계 고르기 `on`.
+pub fn allow_add_sql(wide: bool, tier: bool) -> &'static str {
+    if tier {
+        return match (super::exec_key_guard::enabled(), wide) {
+            (true, true) => ALLOW_ADD_TIER_GUARDED_WIDE_SQL,
+            (true, false) => ALLOW_ADD_TIER_GUARDED_SQL,
+            (false, true) => ALLOW_ADD_TIER_WIDE_SQL,
+            (false, false) => ALLOW_ADD_TIER_SQL,
+        };
+    }
     match (super::exec_key_guard::enabled(), wide) {
         (true, true) => ALLOW_ADD_GUARDED_WIDE_SQL,
         (true, false) => ALLOW_ADD_GUARDED_SQL,
@@ -575,7 +719,7 @@ pub async fn list_credentials(
     auth: &Auth,
 ) -> Result<Vec<Value>, ComboError> {
     let viewer = human(account, auth)?;
-    let text: String = sqlx::query_scalar(CREDENTIAL_LIST_SQL)
+    let text: String = sqlx::query_scalar(credential_list_sql(tier_on()))
         .bind(viewer)
         .bind(can_manage(account, auth))
         .fetch_one(pool)
@@ -630,13 +774,17 @@ pub async fn delete_credential(
 ) -> Result<(), ComboError> {
     let actor = human(account, auth)?;
     uuid(id, "id")?;
-    let n = sqlx::query(CREDENTIAL_DELETE_SQL)
-        .bind(actor)
-        .bind(id)
-        .bind(can_manage(account, auth))
-        .execute(pool)
-        .await?
-        .rows_affected();
+    let n = sqlx::query(if tier_on() {
+        CREDENTIAL_DELETE_TIER_SQL
+    } else {
+        CREDENTIAL_DELETE_SQL
+    })
+    .bind(actor)
+    .bind(id)
+    .bind(can_manage(account, auth))
+    .execute(pool)
+    .await?
+    .rows_affected();
     if n > 0 {
         return Ok(());
     }
@@ -677,12 +825,16 @@ pub async fn rename_credential(
 ) -> Result<(), ComboError> {
     let actor = human(account, auth)?;
     uuid(id, "id")?;
-    let done: Option<String> = sqlx::query_scalar(CREDENTIAL_RENAME_SQL)
-        .bind(actor)
-        .bind(id)
-        .bind(name)
-        .fetch_optional(pool)
-        .await?;
+    let done: Option<String> = sqlx::query_scalar(if tier_on() {
+        CREDENTIAL_RENAME_TIER_SQL
+    } else {
+        CREDENTIAL_RENAME_SQL
+    })
+    .bind(actor)
+    .bind(id)
+    .bind(name)
+    .fetch_optional(pool)
+    .await?;
     if done.is_some() {
         return Ok(());
     }
@@ -710,7 +862,7 @@ pub async fn list_allowed(
         .bind(agent_id)
         .fetch_one(pool)
         .await?;
-    let text: String = sqlx::query_scalar(allow_list_sql(wide_devices()))
+    let text: String = sqlx::query_scalar(allow_list_sql(wide_devices(), tier_on()))
         .bind(viewer)
         .bind(can_manage(account, auth))
         .bind(agent_id)
@@ -781,7 +933,7 @@ pub async fn allow_add_in(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
-    let hit = sqlx::query_scalar::<_, i32>(allow_add_sql(wide))
+    let hit = sqlx::query_scalar::<_, i32>(allow_add_sql(wide, tier_on()))
         .bind(actor)
         .bind(agent_id)
         .bind(credential_id)
@@ -1528,5 +1680,51 @@ mod tests {
                 .iter()
                 .any(|(t, _)| t.starts_with("operator.token") || *t == "operator")
         );
+    }
+
+    /// X6a — 단계 고르기 판은 풀 줄의 「첫 기기」(`c.operator_id`)로 주인·기기를 가르지 않는다. 꺼짐 판은 그대로 읽는다.
+    #[test]
+    fn tier_variants_judge_pools_by_owner_and_presence_not_first_device() {
+        for sql in [
+            CREDENTIAL_DELETE_TIER_SQL,
+            CREDENTIAL_RENAME_TIER_SQL,
+            ALLOW_ADD_TIER_SQL,
+            ALLOW_ADD_TIER_WIDE_SQL,
+            ALLOW_ADD_TIER_GUARDED_SQL,
+            ALLOW_ADD_TIER_GUARDED_WIDE_SQL,
+        ] {
+            assert!(!sql.contains("o.id = c.operator_id"), "{sql}");
+            assert!(!sql.contains("asg.operator_id = c.operator_id"), "{sql}");
+            assert!(sql.contains("c.owner_account_id = $1::uuid"), "{sql}");
+        }
+        for sql in [
+            ALLOW_LIST_TIER_SQL,
+            ALLOW_LIST_TIER_WIDE_SQL,
+            CREDENTIAL_LIST_TIER_SQL,
+        ] {
+            assert!(!sql.contains("asg.operator_id = c.operator_id"), "{sql}");
+            assert!(!sql.contains("o.owner_account_id = $1::uuid"), "{sql}");
+            assert!(sql.contains("credential_presence"), "{sql}");
+            assert!(sql.contains("'presenceDevices'"), "{sql}");
+        }
+        for sql in [ALLOW_ADD_TIER_WIDE_SQL, ALLOW_LIST_TIER_WIDE_SQL] {
+            assert!(sql.contains("agent_operator_allow"), "{sql}");
+        }
+        // 꺼짐 판은 옛 칸 그대로 — `owner_account_id`(CRED_TIER 권한에만 있음)를 읽지 않는다.
+        for sql in [
+            CREDENTIAL_LIST_SQL,
+            CREDENTIAL_DELETE_SQL,
+            CREDENTIAL_RENAME_SQL,
+            ALLOW_ADD_SQL,
+            ALLOW_ADD_WIDE_SQL,
+            ALLOW_LIST_SQL,
+            ALLOW_LIST_WIDE_SQL,
+        ] {
+            assert!(!sql.contains("c.owner_account_id"), "{sql}");
+            assert!(!sql.contains("credential_presence"), "{sql}");
+        }
+        assert_eq!(allow_list_sql(true, true), ALLOW_LIST_TIER_WIDE_SQL);
+        assert_eq!(allow_list_sql(false, false), ALLOW_LIST_SQL);
+        assert_eq!(credential_list_sql(true), CREDENTIAL_LIST_TIER_SQL);
     }
 }

@@ -261,7 +261,7 @@ async fn a_device_and_its_line_stand_together_or_not_at_all() {
 
     // ── 6. 목록 읽기 — 좁은 꼴은 더한 기기의 풀 줄을 못 쓰는 줄로, 넓은 꼴은 쓸 수 있는 줄로 읽는다.
     for (wide, unusable) in [(false, true), (true, false)] {
-        let text: String = sqlx::query_scalar(ec::allow_list_sql(wide))
+        let text: String = sqlx::query_scalar(ec::allow_list_sql(wide, false))
             .bind(&owner)
             .bind(false)
             .bind(&bot)
