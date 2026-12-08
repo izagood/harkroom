@@ -437,6 +437,34 @@ async fn tier_variants_read_presence_and_line_owner_off_stays() {
             assert!(row.get("presenceDevices").is_none(), "{row}");
         }
     }
+    // 켬 판 워크스페이스 목록: 있음 기기 수는 줄 주인·관리자에게만(`operatorId` 처럼). 남에게는 null.
+    for (actor, admin_flag, want) in [
+        (&owner, false, serde_json::json!(2)),
+        (&other, true, serde_json::json!(2)),
+        (&other, false, serde_json::Value::Null),
+    ] {
+        let text: String = sqlx::query_scalar(ec::CREDENTIAL_LIST_TIER_SQL)
+            .bind(actor)
+            .bind(admin_flag)
+            .fetch_one(&w)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let row = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == shared.as_str())
+            .unwrap()
+            .clone();
+        assert_eq!(row["presenceDevices"], want, "admin={admin_flag}: {row}");
+        if want.is_null() {
+            assert!(
+                row["operatorId"].is_null() && row["poolName"].is_null(),
+                "{row}"
+            );
+        }
+    }
 
     // ── 3. hello 풀 줄 상한: 둘째 기기는 「첫 기기」로 센 줄이 0개, 「있음」으로 센 줄이 1개다. 상한 1이면 켬 판만 막는다.
     for (tier, made) in [(false, true), (true, false)] {
@@ -455,6 +483,27 @@ async fn tier_variants_read_presence_and_line_owner_off_stays() {
         .unwrap();
         tx.rollback().await.unwrap();
         assert_eq!(id.is_some(), made, "tier={tier}");
+    }
+    // 있음 쓰기가 실패한 DB(있음 줄이 서지 않음)에서도 켬 판 상한이 선다 — 옛 셈(`operator_id`)이 같이 걸린다.
+    // 셋째 기기가 hello 로 줄 하나를 세웠는데 있음 줄은 못 섰다고 둔다: 있음 셈 0 · 옛 셈 1. 상한 1이면 두 판 모두 막는다.
+    let third = operator(&admin, &owner, "x6-third").await;
+    let _orphan = pool_line_own(&admin, &third, "x6-no-presence", "claude-code").await;
+    for tier in [false, true] {
+        let mut tx = admin.begin().await.unwrap();
+        let id: Option<String> = sqlx::query_scalar(if tier {
+            harkroom_server::core::operator_pools::REPORT_INSERT_TIER_SQL
+        } else {
+            harkroom_server::core::operator_pools::REPORT_INSERT_SQL
+        })
+        .bind(&third)
+        .bind("claude-code")
+        .bind("x6-renamed-each-hello")
+        .bind(1_i64)
+        .fetch_optional(&mut *tx)
+        .await
+        .unwrap();
+        tx.rollback().await.unwrap();
+        assert!(id.is_none(), "tier={tier}: 있음 줄 없이도 상한");
     }
 
     // ── 4. 이름 바꾸기·지우기: 켬 판은 줄의 주인 기준. 남은 못 바꾼다.

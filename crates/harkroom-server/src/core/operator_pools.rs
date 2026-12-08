@@ -82,14 +82,19 @@ pub const REPORT_INSERT_SQL: &str = "insert into exec_credential (name, kind, ha
      returning id::text";
 
 /// X6a — [`REPORT_INSERT_SQL`] 의 단계 고르기(`CRED_TIER=on`) 판. 바인드 같음. 다른 것은 상한 하나: 「이 기기에 **있는** 풀 줄 수」
-/// (`credential_presence`)로 센다 — 「첫 기기가 이 기기인 줄 수」(`c.operator_id`)가 아니다. 새 줄의 `operator_id` 는 계속 이 기기로
-/// 채운다(읽지는 않는다) — 비우면 스위치를 다시 끌 때 그 줄을 옛 고르기가 못 쓴다. 비우기는 X6b.
+/// (`credential_presence`)도 센다. 새 줄의 `operator_id` 는 계속 이 기기로 채운다 — 비우면 스위치를 다시 끌 때 그 줄을 옛 고르기가
+/// 못 쓴다. 비우기는 X6b.
+///
+/// 상한은 **두 셈 모두**(옛 셈 `c.operator_id` ∧ 있음 셈)다 — 있음 줄 쓰기([`PRESENCE_UPSERT_SQL`])는 실패를 삼키고 그 쓰기 권한은
+/// 켜기 문지기에 없어서, 있음 셈만 걸면 쓰기가 막힌 DB 에서 셈이 늘 0 이 되어 이름을 바꿔 올릴 때마다 줄이 쌓인다(security X6a 막음 1).
+/// 옛 셈이 같이 있으니 off 판보다 넓어지지 않는다.
 pub const REPORT_INSERT_TIER_SQL: &str = "insert into exec_credential (name, kind, harnesses, operator_id, pool_harness, pool_name, created_by) \
      select $2::text || ' pool ' || substr(md5(gen_random_uuid()::text), 1, 6), 'pool', array[$2::text], o.id, $2::text, $3::text, o.owner_account_id \
        from operator o \
       where o.id = $1::uuid and o.revoked_at is null \
         and not exists (select 1 from exec_credential c \
                          where c.kind = 'pool' and c.owner_account_id = o.owner_account_id and c.pool_harness = $2::text and c.pool_name = $3::text) \
+        and (select count(*) from exec_credential c where c.kind = 'pool' and c.operator_id = o.id) < $4::bigint \
         and (select count(*) from credential_presence p join exec_credential c on c.id = p.credential_id and c.kind = 'pool' \
               where p.operator_id = o.id) < $4::bigint \
      on conflict do nothing \
@@ -486,6 +491,12 @@ mod tests {
         assert!(REPORT_INSERT_SQL.contains("o.owner_account_id"));
         assert!(REPORT_INSERT_SQL.contains("< $4::bigint"));
         assert!(REPORT_INSERT_SQL.contains("on conflict do nothing"));
+        // 켬 판도 옛 셈을 그대로 건다 — 있음 쓰기가 실패해도 off 보다 넓어지지 않는다(security X6a 막음 1).
+        let old_cap = "(select count(*) from exec_credential c where c.kind = 'pool' and c.operator_id = o.id) < $4::bigint";
+        assert!(REPORT_INSERT_SQL.contains(old_cap));
+        assert!(REPORT_INSERT_TIER_SQL.contains(old_cap));
+        assert!(REPORT_INSERT_TIER_SQL.contains("from credential_presence p"));
+        assert!(!REPORT_INSERT_SQL.contains("credential_presence"));
         // 줄 이름을 짓는 식에 풀 이름($3)이 없다.
         let name_expr = REPORT_INSERT_SQL
             .split("select ")
