@@ -772,3 +772,186 @@ async fn pool_row_rename_is_operator_owner_only() {
     .unwrap();
     assert!(again.is_empty());
 }
+
+/// X7 — 단계(tier) 쓰기: 그 에이전트의 소유자인 사람만(관리자·남·에이전트 계정 아님) · 목록 줄 전부만 ·
+/// 단계와 함께 순서(`position`)·기본을 다시 적는다(목록 순서 = 단계 순서, 맨 앞 = 기본).
+#[tokio::test]
+async fn tier_write_is_agent_owner_only_and_reorders() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let s = session();
+    let owner = mk(&pool, "xt-owner", "human", "member").await;
+    let other = mk(&pool, "xt-other", "human", "member").await;
+    let admin = mk(&pool, "xt-admin", "human", "admin").await;
+    let bot = agent(&pool, "xt-bot", &owner).await;
+    let dev = operator(&pool, "xt-dev", &owner).await;
+    assign(&pool, &bot, &dev, &owner).await;
+    let a = xc::create_credential(
+        &pool,
+        &owner,
+        &s,
+        &pool_input("xt-a", &dev, "claude-code", "a"),
+    )
+    .await
+    .unwrap();
+    let b = xc::create_credential(
+        &pool,
+        &owner,
+        &s,
+        &pool_input("xt-b", &dev, "claude-code", "b"),
+    )
+    .await
+    .unwrap();
+    // 첫 넣기는 로컬 줄을 맨 앞(0)에 같이 심는다 → [local, a, b].
+    xc::allow_add_wide(&pool, &owner, &s, &bot.id, &a, false)
+        .await
+        .unwrap();
+    xc::allow_add_wide(&pool, &owner, &s, &bot.id, &b, false)
+        .await
+        .unwrap();
+    let local = local_id(&pool).await;
+
+    let order = |rows: &[Value]| -> Vec<(String, i64, bool)> {
+        rows.iter()
+            .map(|r| {
+                (
+                    r["id"].as_str().unwrap().to_owned(),
+                    r["position"].as_i64().unwrap(),
+                    r["isDefault"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let tiers = |rows: &[Value]| -> Vec<(String, i64)> {
+        rows.iter()
+            .map(|r| {
+                (
+                    r["credentialId"].as_str().unwrap().to_owned(),
+                    r["tier"].as_i64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let (_, rows) = xc::list_allowed(&pool, &owner, &s, &bot.id).await.unwrap();
+    assert_eq!(
+        order(&rows),
+        vec![
+            (local.clone(), 0, true),
+            (a.clone(), 1, false),
+            (b.clone(), 2, false)
+        ]
+    );
+
+    // ① 같은 단계에 풀 둘(1단계), 로컬은 긴급용 2단계 — 새 순서는 단계 먼저, 같은 단계 안은 지금 순서.
+    let order1 = xc::set_tiers(
+        &pool,
+        &owner,
+        &s,
+        &bot.id,
+        &[local.clone(), b.clone(), a.clone()],
+        &[2, 1, 1],
+    )
+    .await
+    .unwrap();
+    assert_eq!(order1, vec![a.clone(), b.clone(), local.clone()]);
+    let (_, rows) = xc::list_allowed(&pool, &owner, &s, &bot.id).await.unwrap();
+    assert_eq!(
+        order(&rows),
+        vec![
+            (a.clone(), 0, true),
+            (b.clone(), 1, false),
+            (local.clone(), 2, false)
+        ]
+    );
+    let t = xc::list_tiers(&pool, &owner, &s, &bot.id).await.unwrap();
+    assert_eq!(
+        tiers(&t),
+        vec![(a.clone(), 1), (b.clone(), 1), (local.clone(), 2)]
+    );
+    // 읽기는 사람이면 누구나(목록 읽기와 같은 문).
+    assert_eq!(
+        xc::list_tiers(&pool, &other, &s, &bot.id)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+    assert!(matches!(
+        xc::list_tiers(&pool, &bot, &s, &bot.id).await,
+        Err(ComboError::Forbidden)
+    ));
+
+    // ② 소유자가 아닌 사람(관리자여도)·에이전트 계정은 못 쓴다 — 아무것도 바뀌지 않는다.
+    for who in [&admin, &other, &bot] {
+        assert!(
+            matches!(
+                xc::set_tiers(
+                    &pool,
+                    who,
+                    &s,
+                    &bot.id,
+                    &[local.clone(), a.clone(), b.clone()],
+                    &[1, 2, 3]
+                )
+                .await,
+                Err(ComboError::Forbidden)
+            ),
+            "{}",
+            who.handle
+        );
+    }
+    // ③ 목록 줄 전부가 아니면(빠짐·목록 밖 줄) 거절 — 그 사이 목록이 바뀐 것이다.
+    for bad in [
+        vec![a.clone(), b.clone()],
+        vec![a.clone(), b.clone(), dev.clone()],
+    ] {
+        let n = bad.len();
+        assert!(matches!(
+            xc::set_tiers(&pool, &owner, &s, &bot.id, &bad, &vec![1; n]).await,
+            Err(ComboError::Invalid("tiers"))
+        ));
+    }
+    let (_, rows) = xc::list_allowed(&pool, &owner, &s, &bot.id).await.unwrap();
+    assert_eq!(
+        order(&rows),
+        vec![
+            (a.clone(), 0, true),
+            (b.clone(), 1, false),
+            (local.clone(), 2, false)
+        ]
+    );
+
+    // ④ 로컬을 1단계로 올리면 맨 앞·기본이 되고(기본은 여전히 하나), 다시 써도 같다(멱등).
+    for _ in 0..2 {
+        xc::set_tiers(
+            &pool,
+            &owner,
+            &s,
+            &bot.id,
+            &[a.clone(), b.clone(), local.clone()],
+            &[3, 2, 1],
+        )
+        .await
+        .unwrap();
+        let (_, rows) = xc::list_allowed(&pool, &owner, &s, &bot.id).await.unwrap();
+        assert_eq!(
+            order(&rows),
+            vec![
+                (local.clone(), 0, true),
+                (b.clone(), 1, false),
+                (a.clone(), 2, false)
+            ]
+        );
+    }
+    let defaults: i64 = sqlx::query_scalar(
+        "select count(*) from agent_exec_credential where agent_id = $1::uuid and is_default",
+    )
+    .bind(&bot.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(defaults, 1);
+}
