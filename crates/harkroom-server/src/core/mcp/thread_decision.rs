@@ -566,7 +566,12 @@ pub fn render(
         if visible(&r.source_channel) {
             o.insert("label".into(), json!(r.label));
             o.insert("sourceAuthorId".into(), json!(r.source_author));
-            match cut(&r.source_body, r.span.0 as usize, r.span.1 as usize) {
+            // s108 — 비밀 꼴은 근거 글 전체에서 찾아 가린 뒤 구간을 잘라 온다(경계에 걸린 값 조각도 가린다).
+            match crate::core::secret_mask::mask_span(
+                &r.source_body,
+                r.span.0 as usize,
+                r.span.1 as usize,
+            ) {
                 Some(t) => {
                     o.insert("text".into(), json!(t));
                 }

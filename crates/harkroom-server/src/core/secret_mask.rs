@@ -28,7 +28,7 @@ pub const RULES: [MaskRule; 16] = [
     MaskRule {
         id: "url-cred",
         label: "URL 안 자격",
-        pattern: r"://[^\s:/@]{1,64}:[^\s/@]{1,256}@",
+        pattern: r"://[^\s:/@]{1,64}:[^\s]{1,256}@",
     },
     MaskRule {
         id: "harkroom",
@@ -124,6 +124,57 @@ pub fn mask_secret_shapes(text: &str) -> Cow<'_, str> {
         }
     }
     out
+}
+
+/// 글 전체에서 비밀 꼴이 걸리는 바이트 구간(겹치거나 맞닿으면 합친다)과 그 꼴의 가림 글자.
+fn secret_ranges(text: &str) -> Vec<(std::ops::Range<usize>, &'static str)> {
+    let mut found: Vec<(std::ops::Range<usize>, &'static str)> = Vec::new();
+    for (re, mask) in COMPILED.iter() {
+        for m in re.find_iter(text) {
+            found.push((m.range(), mask.as_str()));
+        }
+    }
+    found.sort_by_key(|(r, _)| (r.start, std::cmp::Reverse(r.end)));
+    let mut merged: Vec<(std::ops::Range<usize>, &'static str)> = Vec::new();
+    for (r, label) in found {
+        match merged.last_mut() {
+            Some((last, _)) if r.start <= last.end => last.end = last.end.max(r.end),
+            _ => merged.push((r, label)),
+        }
+    }
+    merged
+}
+
+/// s108 — 글의 [start, end) 글자 구간(char 단위)을 가려서 잘라 온다. 비밀 꼴은 **글 전체에서** 먼저 찾으므로, 구간 경계가
+/// 값 한가운데를 지나도(앞머리 `ghp_` 가 구간 밖) 구간 안에 든 조각이 가려진다 — 자른 뒤에 가리면 접두가 없는 조각은 어느 꼴에도
+/// 걸리지 않는다. 구간이 글 밖이거나 비면 `None`(자르기 `cut` 과 같은 판정).
+pub fn mask_span(body: &str, start: usize, end: usize) -> Option<String> {
+    if end <= start {
+        return None;
+    }
+    let mut idx = body
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain(std::iter::once(body.len()));
+    let bs = idx.nth(start)?;
+    let be = idx.nth(end - start - 1)?;
+    let mut out = String::new();
+    let mut at = bs;
+    for (r, label) in secret_ranges(body) {
+        if r.end <= at || r.start >= be {
+            continue;
+        }
+        if r.start > at {
+            out.push_str(&body[at..r.start]);
+        }
+        out.push_str(label);
+        at = r.end.min(be);
+    }
+    if at < be {
+        out.push_str(&body[at..be]);
+    }
+    // 합친 구간 밖에서 가림 뒤에 새로 드러나는 꼴은 없지만, 한 번 더 걸어 `mask_secret_shapes` 와 같은 결과를 보장한다.
+    Some(mask_secret_shapes(&out).into_owned())
 }
 
 #[cfg(test)]

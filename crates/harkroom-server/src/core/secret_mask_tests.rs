@@ -147,6 +147,25 @@ fn masks_url_userinfo() {
     assert_eq!(out, "https[비밀 가림: URL 안 자격]git.example.com/r.git");
 }
 
+/// s108(n4) — 비밀번호에 인코딩 안 된 `@`·`/` 가 있어도 호스트 앞 마지막 `@` 까지 가린다.
+#[test]
+fn masks_url_userinfo_with_at_and_slash_in_password() {
+    for pass in ["hunt@er2", "hun/ter2", "a@b/c@d"] {
+        let url = cat(&["https://bot:", pass, "@git.example.com/r.git"]);
+        let out = mask_secret_shapes(&url);
+        assert_eq!(
+            out, "https[비밀 가림: URL 안 자격]git.example.com/r.git",
+            "{pass}"
+        );
+    }
+    // 공백에서 멈춘다 — 뒤 글의 `@` 까지 먹지 않는다.
+    let t = cat(&["https://bot:", "pw", "@h.example.com 그리고 @someone"]);
+    assert_eq!(
+        mask_secret_shapes(&t),
+        "https[비밀 가림: URL 안 자격]h.example.com 그리고 @someone"
+    );
+}
+
 /// 서버가 실제로 발급하는 토큰은 모두 가려진다 — 발급 접두가 바뀌면 이 시험이 깨진다(#2999 security #1).
 #[test]
 fn masks_tokens_the_server_issues() {
@@ -169,4 +188,32 @@ fn masks_tokens_the_server_issues() {
         let out = mask_secret_shapes(&text);
         assert_eq!(out, "이거 [비밀 가림: Harkroom 토큰] 써", "{t}");
     }
+}
+
+/// s108 — 구간 경계가 값 한가운데를 지나도(접두가 구간 밖) 구간 안 조각을 가린다. 자른 뒤에 가리면 놓치는 꼴이다.
+#[test]
+fn mask_span_hides_secret_cut_by_the_boundary() {
+    let tok = cat(&["gh", "p_", &"Q".repeat(36)]);
+    let body = format!("앞 {tok} 뒤");
+    let start = body.chars().position(|c| c == 'Q').unwrap() + 3; // 접두를 지나 값 안에서 시작
+    let n = body.chars().count();
+    let tail: String = body.chars().skip(start).collect();
+    assert!(
+        matches!(mask_secret_shapes(&tail), Cow::Borrowed(_)),
+        "자른 조각만으로는 안 걸린다"
+    );
+    assert_eq!(
+        mask_span(&body, start, n).unwrap(),
+        "[비밀 가림: GitHub 토큰] 뒤"
+    );
+    // 끝 경계가 값 안 — 앞머리 조각도 가린다.
+    let end = body.chars().position(|c| c == 'Q').unwrap() + 2;
+    assert_eq!(
+        mask_span(&body, 0, end).unwrap(),
+        "앞 [비밀 가림: GitHub 토큰]"
+    );
+    // 비밀 없는 구간은 그대로, 범위 밖은 None(cut 과 같은 판정).
+    assert_eq!(mask_span("가나다", 0, 2).unwrap(), "가나");
+    assert!(mask_span("가나다", 1, 4).is_none());
+    assert!(mask_span("가나다", 2, 2).is_none());
 }

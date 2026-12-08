@@ -241,6 +241,18 @@ fn render_line_author_note_system_and_attachments() {
     );
 }
 
+/// s108(EC3 후속 n2) — `<your-task>`·`<thread-context>` 로 실리는 남의 글도 비밀 꼴을 가린다. 값은 합성이고 실행 때 잇는다.
+#[test]
+fn render_line_masks_secret_shapes() {
+    let tok = ["gh", "p_", &"Q".repeat(36)].concat();
+    let line = render_line(
+        &msg(1, "u1", &format!("이 토큰 써 {tok}")),
+        &handles(),
+        None,
+    );
+    assert_eq!(line, "alice: 이 토큰 써 [비밀 가림: GitHub 토큰]");
+}
+
 #[test]
 fn line_note_anchor_root_and_delegation() {
     let root = msg(1, "p1", "@other @x 점검해");

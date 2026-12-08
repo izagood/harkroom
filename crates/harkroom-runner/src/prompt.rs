@@ -8,6 +8,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
+use crate::secret_mask::mask_secret_shapes;
+
 /// 정본 `MESSAGE_KIND_PROGRESS` — 진행 설명 메시지의 kind.
 pub const MESSAGE_KIND_PROGRESS: &str = "progress";
 /// 정본 `MESSAGE_KIND_WAKE` — 깨움 예약 대기 줄의 kind.
@@ -221,7 +223,10 @@ pub fn render_line(m: &Value, handles: &HashMap<String, String>, note: Option<&s
             .collect();
         format!(" [첨부: {}]", items.join(", "))
     });
-    format!("{handle}: {}{attachment_note}", js_display(m.get("body")))
+    // s108(EC3 후속 n2) — 앵커(`<your-task>`)·앞 대화(`<thread-context>`)·위임 갱신 줄로 실리는 남의 글도 비밀 꼴을 가린다.
+    // 줄은 통째로 싣고 자르지 않으므로(fit_delta 는 글 단위로 고른다) 가림이 자르기보다 늘 먼저다.
+    let body = js_display(m.get("body"));
+    format!("{handle}: {}{attachment_note}", mask_secret_shapes(&body))
 }
 
 static LEADING_HANDLES: LazyLock<Regex> =

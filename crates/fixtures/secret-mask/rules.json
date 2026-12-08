@@ -1,6 +1,6 @@
 [
   {"id": "private-key", "label": "개인 키", "pattern": "-----BEGIN [A-Z ]*PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z ]*PRIVATE KEY-----|\\z)"},
-  {"id": "url-cred", "label": "URL 안 자격", "pattern": "://[^\\s:/@]{1,64}:[^\\s/@]{1,256}@"},
+  {"id": "url-cred", "label": "URL 안 자격", "pattern": "://[^\\s:/@]{1,64}:[^\\s]{1,256}@"},
   {"id": "harkroom", "label": "Harkroom 토큰", "pattern": "(?-u:\\b)(?:hrk[sitp]|hk(?:op|reg|hook)|murp)_[A-Za-z0-9_-]{16,}"},
   {"id": "sk", "label": "API 키", "pattern": "(?-u:\\b)sk-[A-Za-z0-9_-]{16,}"},
   {"id": "stripe", "label": "Stripe 키", "pattern": "(?-u:\\b)[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"},
