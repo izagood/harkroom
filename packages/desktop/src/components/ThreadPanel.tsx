@@ -12,7 +12,7 @@ import { ProgressRow } from './ProgressRow';
 import { groupProgress } from '../lib/progressGroup';
 import { AgentExchange } from './AgentExchange';
 import { LaneBoundary } from './LaneBoundary';
-import { groupAgentExchanges, exchangeRows, collapseArtifactVersions, approvedResultIds } from '../lib/agentExchange';
+import { groupAgentExchanges, exchangeRows, collapseArtifactVersions, answeredResults, type ResultAnswer } from '../lib/agentExchange';
 import { laneBoundaryId } from '../lib/laneBoundary';
 import { foldLoopWakes } from '../lib/loopWake';
 import { credFoldKeyHiding, foldCredFailovers } from '../lib/credFailoverFold';
@@ -143,8 +143,11 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   // s127 A — 작업 칸(`lane = 'work'`) 글도 채팅 자리에 그대로 두고 `groupAgentExchanges` 가 회색 띠로 접는다.
   // 옛/새 경계 줄 자리 — 받아 둔 글만으로 정한다(앞이 덜 받혔으면 옛 글이 안 보여 서지 않는다 — 보수적인 쪽이다).
   const laneBoundary = useMemo(() => laneBoundaryId(thread), [thread]);
-  // s127 A ⑤ — 답한 카드의 물음이 링크로 가리킨 결과에만 「✓승인됨」.
-  const approved = useMemo(() => approvedResultIds(thread), [thread]);
+  // s127 A ⑤ — 사람이 답한 카드의 물음이 링크로 가리킨 미리보기에만 「✓답함 · 고른 선택지」.
+  const answered = useMemo(
+    () => answeredResults(thread, (id) => accounts[id]?.kind === 'human'),
+    [thread, accounts],
+  );
   // 자격 고정 줄 — 접힌 칩과 칩 줄이 같은 값을 본다(s213). 글이 늘면(시스템 줄 포함) 다시 읽는다.
   const credentials = useThreadCredentialRows(activeChannelId ?? null, threadRootId, thread.length);
   const planProgress = thread.find((m) => m.id === threadRootId)?.planProgress;
@@ -708,7 +711,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
                   onOpenProfile={onOpenProfile}
                   onOpenSettings={onOpenSettings}
                 />
-                <ResultTags tag={versionFold.tags.get(slot.message.id)} approved={approved.has(slot.message.id)} />
+                <ResultTags tag={versionFold.tags.get(slot.message.id)} answer={answered.get(slot.message.id)} />
                 </>
               )}
           </Fragment>
@@ -858,14 +861,18 @@ function replyStamp(at: string): number {
   return Number.isNaN(ms) ? 0 : ms;
 }
 
-/** 결과 카드 밑의 작은 표지 — 버전 수(④)와 승인(⑤). 둘 다 없으면 그리지 않는다. */
-function ResultTags({ tag, approved }: { tag: { version: number; count: number } | undefined; approved: boolean }) {
+/** 결과 카드 밑의 작은 표지 — 버전 수(④)와 사람의 답(⑤). 둘 다 없으면 그리지 않는다. */
+function ResultTags({ tag, answer }: { tag: { version: number; count: number } | undefined; answer: ResultAnswer | undefined }) {
   const t = useT();
-  if (!tag && !approved) return null;
+  if (!tag && !answer) return null;
   return (
     <div data-testid="result-tags" className="flex gap-2 px-4 pb-1 pl-14 text-meta text-fg-muted">
       {tag && <span data-testid="result-versions">{t('thread.result.versions', { version: tag.version, count: tag.count })}</span>}
-      {approved && <span data-testid="result-approved" className="text-state-done">{t('thread.result.approved')}</span>}
+      {answer && (
+        <span data-testid="result-answered" className="text-state-done">
+          {answer.label == null ? t('thread.result.answered') : t('thread.result.answeredWith', { label: answer.label })}
+        </span>
+      )}
     </div>
   );
 }

@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import type { AskMeta, AttachmentRow, MessageRow } from '@harkroom/shared';
 import {
-  approvedResultIds, bandChips, bandWindow, collapseArtifactVersions, groupAgentExchanges, isResult,
+  answeredResults, bandChips, bandWindow, collapseArtifactVersions, groupAgentExchanges, isResult,
   type ExchangeSlot,
 } from '../src/lib/agentExchange';
 import { groupProgress } from '../src/lib/progressGroup';
@@ -94,16 +94,40 @@ describe('collapseArtifactVersions', () => {
   });
 });
 
-describe('approvedResultIds', () => {
-  it('답한 카드의 물음이 링크로 가리킨 글만 승인이다', () => {
+describe('answeredResults', () => {
+  const isHuman = (id: string): boolean => id === ME;
+  const answeredAsk = (id: string, seq: number, body: string, answeredWith: string, answeredBy = ME): MessageRow => {
+    const a: AskMeta['ask'] = {
+      options: [{ id: 'go', label: '이대로 가' }, { id: 'no', label: '거절' }], to: { kind: 'human' },
+      answeredWith, answeredBy,
+    };
+    return msg(id, 'c1', seq, body, FORGE, { lane: 'work', meta: { kind: 'ask', ask: a } as unknown as Record<string, unknown> });
+  };
+  it('답한 카드가 링크로 가리킨 미리보기에 고른 라벨이 붙는다', () => {
     const rows = [
       preview('p1', 1, 'art', 1),
       preview('p2', 2, 'art2', 1),
       ask('k1', 3, { kind: 'human' }, true, '이 안으로 갈까? harkroom://message/p1'),
       ask('k2', 4, { kind: 'human' }, false, '이것은? harkroom://message/p2'),
     ];
-    const ids = approvedResultIds(rows);
-    expect([...ids]).toEqual(['p1']);
+    expect([...answeredResults(rows, isHuman)]).toEqual([['p1', { label: 'A' }]]);
+  });
+  it('거절 답은 「승인」이 아니라 고른 라벨 그대로다', () => {
+    const rows = [preview('p1', 1, 'art', 1), answeredAsk('k1', 2, 'harkroom://message/p1', 'no')];
+    expect(answeredResults(rows, isHuman).get('p1')).toEqual({ label: '거절' });
+  });
+  it('글로 답했으면 라벨 없이 「답함」만', () => {
+    const rows = [preview('p1', 1, 'art', 1), answeredAsk('k1', 2, 'harkroom://message/p1', '__text__')];
+    expect(answeredResults(rows, isHuman).get('p1')).toEqual({ label: null });
+  });
+  it('결과물이 아닌 글(보고·판정)은 링크로 가리켜도 붙지 않는다', () => {
+    const report = work('r1', 1, CODEX);
+    const rows = [report, answeredAsk('k1', 2, '근거: harkroom://message/r1', 'go')];
+    expect(answeredResults(rows, isHuman).size).toBe(0);
+  });
+  it('사람이 아닌 계정의 답은 세지 않는다', () => {
+    const rows = [preview('p1', 1, 'art', 1), answeredAsk('k1', 2, 'harkroom://message/p1', 'go', FORGE)];
+    expect(answeredResults(rows, isHuman).size).toBe(0);
   });
 });
 

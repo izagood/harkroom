@@ -598,7 +598,7 @@ export function collapseArtifactVersions<S extends ExchangeSlot>(slots: S[]): { 
       const a = artifactOf(s.message);
       if (a && (count.get(a.artifactId) ?? 0) > 1) {
         if (lastOf.get(a.artifactId) === s.message.id) {
-          tags.set(s.message.id, { version: Math.max(a.version, a.latestVersion), count: count.get(a.artifactId)! });
+          tags.set(s.message.id, { version: a.version, count: count.get(a.artifactId)! });
           out.push(s);
         } else {
           pushBand({ kind: 'exchange', lane: true, messages: [s.message], items: [s] });
@@ -614,20 +614,38 @@ export function collapseArtifactVersions<S extends ExchangeSlot>(slots: S[]): { 
 
 const MESSAGE_LINK = /harkroom:\/\/message\/([0-9A-Za-z_-]+)/g;
 
+/** 결과물 밑 「✓답함」 줄의 재료 — 고른 선택지 라벨(글로 답했으면 `null`). */
+export interface ResultAnswer { label: string | null }
+
 /**
- * **승인된 결과**(s127 A ⑤) — 답한 선택 카드의 물음(본문·`prompt`)이 `harkroom://message/<id>` 로
- * 가리킨 글의 id. 링크로 이어진 것만 센다 — 시간이 가깝다는 것으로 짐작하지 않는다.
+ * **답한 결과물**(s127 A ⑤) — 사람이 답한 선택 카드의 물음(본문·`prompt`)이 `harkroom://message/<id>` 로
+ * 가리킨 **미리보기 글**과 그 답. 링크로 이어진 것만 센다 — 시간이 가깝다는 것으로 짐작하지 않는다.
+ *
+ * 답의 **뜻은 판정하지 않는다**(security #3021·#3022 막음 1): 「거절」·「다시 해」·글 답도 있으니 「승인됨」이 아니라
+ * 고른 라벨을 그대로 보인다. 답한 이(`answeredBy`)가 사람 계정일 때만, 가리킨 글이 미리보기일 때만 붙는다
+ * — 카드가 「근거: harkroom://message/<보고>」로 보고·판정 글을 가리켜도 그 글에는 붙지 않는다(designer 1).
+ * 같은 글을 여러 카드가 가리키면 나중 카드의 답이 선다.
  */
-export function approvedResultIds(rows: readonly MessageRow[]): Set<string> {
-  const ids = new Set<string>();
+export function answeredResults(
+  rows: readonly MessageRow[],
+  isHuman: (accountId: string) => boolean,
+): Map<string, ResultAnswer> {
+  const byId = new Map(rows.map((r) => [r.id, r] as const));
+  const out = new Map<string, ResultAnswer>();
   for (const m of rows) {
     const ask = readAskMeta(m.meta);
-    if (ask?.answeredWith == null) continue;
+    if (ask?.answeredWith == null || !ask.answeredBy || !isHuman(ask.answeredBy)) continue;
+    const label = ask.answeredWith === ASK_TEXT_OPTION_ID
+      ? null
+      : ask.options.find((o) => o.id === ask.answeredWith)?.label ?? null;
     for (const text of [m.body, ask.prompt ?? '']) {
-      for (const hit of text.matchAll(MESSAGE_LINK)) ids.add(hit[1]!);
+      for (const hit of text.matchAll(MESSAGE_LINK)) {
+        const target = byId.get(hit[1]!);
+        if (target && artifactOf(target) != null) out.set(target.id, { label });
+      }
     }
   }
-  return ids;
+  return out;
 }
 
 /** 펼친 띠가 이보다 길면 앞뒤만 보이고 가운데를 「N개 더」로 접는다(s127 A ⑥). */
