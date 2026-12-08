@@ -1295,6 +1295,20 @@ class StringsEn implements Strings {
   @override
   String laneWorkLog(int n) => n == 1 ? 'Work log · 1 line' : 'Work log · $n lines';
   @override
+  String bandChipPreviews(int n) => '🎨 $n';
+  @override
+  String bandChipMerges(int n) => 'PR $n';
+  @override
+  String bandChipCards(int n) => 'card $n';
+  @override
+  String resultVersions(int version, int count) => 'v$version · $count versions';
+  @override
+  String get resultAnswered => '✓ answered';
+  @override
+  String resultAnsweredWith(String label) => '✓ answered · $label';
+  @override
+  String bandMore(int n) => '$n more';
+  @override
   String exchangeAttachments(int n) => n == 1 ? '1 attachment' : '$n attachments';
   @override
   String get exchangeLast => 'last {time}';
@@ -1331,28 +1345,6 @@ class StringsEn implements Strings {
   @override
   String get laneBoundary => 'Work logs fold separately from here · messages above have no lane tag';
 
-  @override
-  String get workLogTitle => 'Work log';
-  @override
-  String workLogCount(int n) => '$n';
-  @override
-  String get workLogStep => 'Plan step {step}';
-  @override
-  String get workLogDelegation => 'Delegated to {who}';
-  @override
-  String get workLogWork => "{who}'s work";
-  @override
-  String get workLogDelegationNoName => 'Delegated';
-  @override
-  String get workLogWorkNoName => 'Work';
-  @override
-  String get workLogNone => 'Not tied to any work';
-  @override
-  String get workLogEmpty => 'No work log yet';
-  @override
-  String get workLogUnreadable => 'Could not read the work log. Only chat messages are shown.';
-  @override
-  String workLogMore(int n) => 'Showing the latest $n';
 
   @override
   String get wakeStatusChecked => 'Checked {when} · nothing new';

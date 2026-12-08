@@ -24,7 +24,6 @@ import 'message_list_screen.dart';
 import 'message_tile.dart';
 import 'search_screen.dart';
 import 'thread_plan_sheet.dart';
-import 'work_log.dart';
 import 'attachments.dart';
 
 /// 스레드 하나. 루트를 맨 위에 두고 그 아래 답글이 붙는다.
@@ -402,8 +401,37 @@ class _ThreadScreenState extends State<ThreadScreen> {
     ];
   }
 
-  Widget _mark(String? id, Widget child) =>
-      id != null && id == widget.highlightId ? HitFlash(key: _hitKey, child: child) : child;
+  Widget _mark(String? id, Widget child) {
+    final footer = id == null ? null : _resultFooter(id);
+    final body = footer == null
+        ? child
+        : Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [child, footer]);
+    return id != null && id == widget.highlightId ? HitFlash(key: _hitKey, child: body) : body;
+  }
+
+  /// s127 ④⑤ — 이번 빌드의 미리보기 버전 표지와 사람이 답한 미리보기(고른 라벨).
+  Map<String, VersionTag> _versionTags = const {};
+  Map<String, ({String? label})> _answered = const {};
+
+  /// 결과 아래 작은 줄 — 「v3 · 버전 3개」 · 「✓답함 · 고른 선택지」. 둘 다 없으면 `null`.
+  Widget? _resultFooter(String id) {
+    final tag = _versionTags[id];
+    final answer = _answered[id];
+    if (tag == null && answer == null) return null;
+    final t = context.t;
+    final k = context.tokens;
+    return Padding(
+      key: Key('result-footer-$id'),
+      padding: const EdgeInsets.fromLTRB(HarkroomSize.gutter + HarkroomSize.avatar + 10, 0, HarkroomSize.gutter, 4),
+      child: Text(
+        [
+          if (tag != null) t.resultVersions(tag.version, tag.count),
+          if (answer != null) answer.label == null ? t.resultAnswered : t.resultAnsweredWith(answer.label!),
+        ].join(' · '),
+        style: TextStyle(fontSize: 11, color: answer != null ? k.accentText : k.fgSubtle),
+      ),
+    );
+  }
 
   /// 찾은 줄로 굴린다. 목록은 화면 밖 줄을 짓지 않으므로(지연 빌드) 아직 없으면 위로(reverse 라 끝 쪽으로)
   /// 한 화면씩 밀며 찾는다 — 찾거나 끝에 닿으면 멈춘다.
@@ -465,9 +493,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
     // 채널에서와 같은 기준이어야 같은 스레드가 두 화면에서 달라 보이지 않는다.
     // 원글은 상태층이 `threadRoots` 로 갈라 둔다 — `threads` 에는 답글만 있다.
     final receivedRows = app.threads[widget.rootId] ?? const <MessageRow>[];
-    // CL-9 N7 — 채팅 창은 채팅 줄기만 그린다. 작업 로그 칸(`lane == 'work'`) 글은 머리 「작업 로그」 시트로 간다.
-    final allThreadRows = chatFeed(receivedRows, rootId: widget.rootId);
-    final hasWorkLog = allThreadRows.length != receivedRows.length;
+    // s127 — 작업 로그 칸(`lane == 'work'`) 글도 채팅 제자리에 흘려 회색 띠로 접는다(시트로 빼지 않는다).
+    final allThreadRows = receivedRows;
     // 내가 누른 에이전트 그림의 누름 줄은 그 카드가 이 스레드에 보이면 감춘다(카드 안 ✓ 가 대신한다, 선택지 A안 #6).
     final threadRows = hideMyPressLinesUnderCards(
       allThreadRows,
@@ -478,11 +505,19 @@ class _ThreadScreenState extends State<ThreadScreen> {
     // 에이전트끼리의 주고받기를 **데스크톱과 같은 판정으로** 접는다(`agent_exchange.dart`). 판정은 원글까지
     // 넣어 돌린다 — 데스크톱 스레드 패널이 원글을 목록 첫 줄로 넣고 루트 id 를 주는 것과 같은 입력이어야
     // 같은 글이 접힌다. 원글 자체는 루트라 접히지 않고, 화면은 따로 그린다.
-    final folds = groupAgentExchanges(
+    // 결과물(미리보기·사람에게 온 카드·머지 줄·실패)은 판정이 띠를 앞뒤로 쪼갠다(s127).
+    // 같은 미리보기의 옛 버전은 띠로 옮기고 최신 카드에 버전 표지를 단다(s127 ④).
+    final versionFold = collapseArtifactVersions(groupAgentExchanges(
       groupProgress([?root, ...threadRows]),
       (id) => app.accounts[id]?.isAgent ?? false,
       rootId: widget.rootId,
-    );
+    ));
+    final folds = versionFold.slots;
+    _versionTags = versionFold.tags;
+    _answered = answeredResults([?root, ...threadRows], (id) {
+      final a = app.accounts[id];
+      return a != null && !a.isAgent;
+    });
     // **첫 답글 위에는 날짜 줄을 세우지 않는다** — 바로 위 「답글 n개」 줄과 구분선이 둘 연달아 서면
     // 위계가 흐려진다(designer #1040). 원글과 날짜가 다르면 그 날짜를 구분 줄 글자에 붙인다.
     final first = built.isEmpty ? null : built.first;
@@ -628,14 +663,6 @@ class _ThreadScreenState extends State<ThreadScreen> {
         actions: [
           // 「대화 / 전체」(CL-6b) — 접힌 띠가 있는 스레드에서만 선다(없으면 바꿀 것이 없다).
           if (hasFold || viewAll) const LaneViewSwitch(),
-          // CL-9 N7 — 채팅 창에서 뺀 작업 글을 일마다 묶어 보는 시트.
-          if (hasWorkLog)
-            IconButton(
-              key: const Key('thread-work-log'),
-              tooltip: t.workLogTitle,
-              icon: const Icon(Icons.receipt_long_outlined),
-              onPressed: () => showWorkLogSheet(context, channelId: widget.channelId, rootId: widget.rootId),
-            ),
           SearchButton(
             key: const Key('thread-search'),
             scope: SearchScope.thread,

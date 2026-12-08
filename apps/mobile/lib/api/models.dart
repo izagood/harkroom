@@ -351,7 +351,7 @@ class MessageRow {
   final String? lane;
 
   /// CL-9 N4 — 작업 로그 피드(`?thread=&lane=work`)가 글마다 싣는 「어느 일의 글인지」(`{id, delegationId, planStepId}`).
-  /// 그 피드에서 받은 글에만 있다 — 실시간 글·채팅 피드 글은 `null`. 해석은 `screens/work_log.dart` 가 한다.
+  /// 그 피드에서 받은 글에만 있다 — 실시간 글·채팅 피드 글은 `null`. (s127 이후 모바일은 쓰지 않는다.)
   final Map<String, Object?>? work;
 
   /// 채널 안에서 **단조 증가**한다. 목록을 이어 붙일 때의 커서이고, 같은 메시지가 두 번

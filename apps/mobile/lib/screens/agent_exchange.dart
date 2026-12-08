@@ -1,3 +1,6 @@
+import 'dart:math';
+
+import '../api/ask.dart' show askTextOptionId;
 import '../api/models.dart';
 import '../mention/mention.dart';
 
@@ -137,6 +140,14 @@ List<FoldSlot> groupAgentExchanges(
         turnOpen = true;
         answered.clear();
       }
+      out.add(slot);
+      continue;
+    }
+    // s127 — 결과는 언제나 채팅 칸에 선다(원본 `isResult` 분기). 띠가 그 자리에서 둘로 갈라진다.
+    // 칸 표지가 없는 옛 글은 예전 규칙 04 로 둔다 — 공유 계약 표(표지 없는 글뿐)의 「답한·닫힌 선택도 접힌다」를 지킨다.
+    if (m.lane != null && isAgent(m.authorId) && isBandResult(m)) {
+      flush();
+      answered.add(m.authorId);
       out.add(slot);
       continue;
     }
@@ -426,4 +437,154 @@ List<(LaneRowKind, int)> laneKindCounts(Iterable<MessageRow> rows) {
     n[k] = (n[k] ?? 0) + 1;
   }
   return [for (final k in laneCountedKinds) if ((n[k] ?? 0) > 0) (k, n[k]!)];
+}
+
+/// s127 — 머지 결과 줄인가(원본 `isMergeLine`) — `meta.merge` 또는 `system.merge.merged*` 키.
+bool isMergeLine(MessageRow m) => m.meta['merge'] != null || laneRowKind(m) == LaneRowKind.merge;
+
+/// 미리보기(아티팩트) 첨부의 버전 표지(원본 `artifactOf`) — 없으면 `null`.
+ArtifactRef? artifactOf(MessageRow m) {
+  for (final a in m.attachments) {
+    if (a.artifact != null) return a.artifact;
+  }
+  return null;
+}
+
+bool _isFailure(Map<String, Object?> meta) =>
+    meta['kind'] == 'failure' && meta['failure'] is Map && (meta['failure']! as Map)['retryable'] is bool;
+
+/// s127 — **결과**인가(원본 `isResult`): 미리보기 카드, 사람에게 온 선택 카드, 머지 줄, 실패. 띠에 접히지 않는다.
+bool isBandResult(MessageRow m) {
+  if (artifactOf(m) != null) return true;
+  if (_isFailure(m.meta)) return true;
+  if (isMergeLine(m)) return true;
+  final ask = _readAsk(m.meta);
+  return ask != null && (ask['to']! as Map)['kind'] == 'human';
+}
+
+/// 접힌 띠의 칩 — 띠 안에 든 미리보기·머지·카드 수(원본 `bandChips`).
+typedef BandChips = ({int previews, int merges, int cards});
+
+BandChips bandChips(Iterable<MessageRow> rows) {
+  var previews = 0, merges = 0, cards = 0;
+  for (final m in rows) {
+    if (artifactOf(m) != null) {
+      previews += 1;
+    } else if (isMergeLine(m)) {
+      merges += 1;
+    } else if (_readAsk(m.meta) != null) {
+      cards += 1;
+    }
+  }
+  return (previews: previews, merges: merges, cards: cards);
+}
+
+/// 같은 미리보기의 최신 카드에 붙는 표지 — 「v3 · 버전 3개」.
+typedef VersionTag = ({int version, int count});
+
+/// s127 ④ — 원본 `collapseArtifactVersions`. 같은 `artifactId` 의 옛 버전 카드는 띠로 옮기고(바로 앞 띠가
+/// 있으면 합친다), 최신 카드에 버전 표지를 단다. 버전은 그 카드 자체의 것(designer A n1), 개수는 이 스레드에 받은 것만.
+({List<FoldSlot> slots, Map<String, VersionTag> tags}) collapseArtifactVersions(List<FoldSlot> slots) {
+  final lastOf = <String, String>{};
+  final count = <String, int>{};
+  for (final s in slots) {
+    if (s is! FoldMessage) continue;
+    final a = artifactOf(s.message);
+    if (a == null) continue;
+    lastOf[a.artifactId] = s.message.id;
+    count[a.artifactId] = (count[a.artifactId] ?? 0) + 1;
+  }
+  final tags = <String, VersionTag>{};
+  final out = <FoldSlot>[];
+  void pushBand(FoldExchange band) {
+    final prev = out.isEmpty ? null : out.last;
+    if (prev is FoldExchange && prev.lane) {
+      out[out.length - 1] = FoldExchange(
+        messages: [...prev.messages, ...band.messages],
+        items: [...prev.items, ...band.items],
+        lane: true,
+      );
+    } else {
+      out.add(band);
+    }
+  }
+
+  for (final s in slots) {
+    if (s is FoldMessage) {
+      final a = artifactOf(s.message);
+      if (a != null && (count[a.artifactId] ?? 0) > 1) {
+        if (lastOf[a.artifactId] == s.message.id) {
+          tags[s.message.id] = (version: a.version, count: count[a.artifactId]!);
+          out.add(s);
+        } else {
+          pushBand(FoldExchange(messages: [s.message], items: [s], lane: true));
+        }
+        continue;
+      }
+    }
+    if (s is FoldExchange && s.lane) {
+      pushBand(s);
+      continue;
+    }
+    out.add(s);
+  }
+  return (slots: out, tags: tags);
+}
+
+final RegExp _messageLink = RegExp(r'harkroom://message/([0-9A-Za-z_-]+)');
+
+/// s127 ⑤ — 원본 `answeredResults`: 사람이 답한 선택 카드의 물음(본문·`prompt`)이 `harkroom://message/<id>` 로
+/// 가리킨 **미리보기 글**과 고른 선택지 라벨(글로 답했으면 `null`).
+///
+/// 답의 뜻은 판정하지 않는다(security #3021 막음 1) — 「거절」·글 답도 있으니 「승인됨」이 아니라 고른 라벨을 그대로
+/// 보인다. 답한 이(`answeredBy`)가 사람일 때만, 가리킨 글이 미리보기일 때만 붙는다(designer 1 — 「근거:」 링크로
+/// 가리킨 보고·판정 글에는 붙지 않는다). 같은 글을 여러 카드가 가리키면 나중 카드의 답이 선다.
+Map<String, ({String? label})> answeredResults(Iterable<MessageRow> rows, bool Function(String accountId) isHuman) {
+  final list = rows.toList();
+  final byId = {for (final r in list) r.id: r};
+  final out = <String, ({String? label})>{};
+  for (final m in list) {
+    final ask = _readAsk(m.meta);
+    if (ask == null) continue;
+    final chose = ask['answeredWith'];
+    final by = ask['answeredBy'];
+    if (chose is! String || by is! String || !isHuman(by)) continue;
+    String? label;
+    if (chose != askTextOptionId) {
+      for (final o in ask['options']! as List) {
+        if ((o as Map)['id'] == chose) label = o['label'] as String;
+      }
+    }
+    final prompt = ask['prompt'];
+    for (final text in [m.body, if (prompt is String) prompt]) {
+      for (final hit in _messageLink.allMatches(text)) {
+        final target = byId[hit[1]!];
+        if (target != null && artifactOf(target) != null) out[target.id] = (label: label);
+      }
+    }
+  }
+  return out;
+}
+
+/// 펼친 띠가 이보다 길면 앞뒤 3줄만 보이고 가운데를 「N줄 더」로 접는다(원본 `BAND_LONG_MIN`).
+const int bandLongMin = 21;
+const int _bandEdge = 3;
+
+/// 원본 `bandWindow` — 긴 띠에서 보일 `[start, end)` 구간들. 강조 대상이 있으면 그 앞뒤 3줄을 함께.
+List<(int, int)> bandWindow(int length, int? highlightIndex) {
+  if (length < bandLongMin) return [(0, length)];
+  final ranges = <(int, int)>[(0, _bandEdge), (length - _bandEdge, length)];
+  if (highlightIndex != null && highlightIndex >= 0) {
+    ranges.add((max(0, highlightIndex - _bandEdge), min(length, highlightIndex + _bandEdge + 1)));
+  }
+  ranges.sort((a, b) => a.$1 - b.$1);
+  final merged = <(int, int)>[];
+  for (final r in ranges) {
+    if (merged.isNotEmpty && r.$1 <= merged.last.$2) {
+      merged[merged.length - 1] = (merged.last.$1, max(merged.last.$2, r.$2));
+    } else {
+      merged.add(r);
+    }
+  }
+  return merged;
 }
