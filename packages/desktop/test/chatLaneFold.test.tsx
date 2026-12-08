@@ -240,6 +240,9 @@ describe('작업 로그 접힌 줄 (CL-5 화면)', () => {
       expect(screen.queryByTestId('lane-period')).toBeNull();
       fireEvent.click(screen.getByTestId('agent-exchange-toggle'));
       expect(screen.queryAllByTestId('lane-log-hour')).toHaveLength(0);
+      // s127 A ⑥ — 20줄 넘는 띠는 앞 3 + 뒤 3과 「43줄 더 보기」만, 누르면 전부.
+      expect(screen.getAllByTestId('lane-log-row')).toHaveLength(6);
+      fireEvent.click(screen.getByTestId('band-more'));
       expect(screen.getAllByTestId('lane-log-row')).toHaveLength(49);
     });
   });

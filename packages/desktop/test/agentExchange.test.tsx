@@ -169,16 +169,17 @@ describe('groupAgentExchanges — 사람을 막는 말은 접지 않는다', () 
     expect(out.map((s) => s.kind)).toEqual(['exchange']);
   });
 
-  it('이미 답한 선택은 접힌다 — 기록일 뿐 아무도 막지 않는다', () => {
+  // s127 A — 사람에게 온 카드는 결과라 답한 뒤에도 채팅 칸에 선다(승인 표지가 그 카드를 가리킨다).
+  it('이미 답한 사람 카드도 결과라 접히지 않는다 (s127 A)', () => {
     const out = slots([
       msg('m1', 'c1', 1, 'a', FORGE),
       askTo('ask1', FORGE, { kind: 'human' }, true),
       msg('m2', 'c1', 3, 'b', CODEX),
     ]);
-    expect(out.map((s) => s.kind)).toEqual(['exchange']);
+    expect(out.map((s) => s.kind)).toEqual(['message', 'message', 'message']);
   });
 
-  it('답 없이 닫힌 선택도 접힌다', () => {
+  it('답 없이 닫힌 사람 카드도 결과라 접히지 않는다 (s127 A)', () => {
     const closed = askTo('ask1', FORGE, { kind: 'human' });
     (closed.meta as { ask: AskMeta['ask'] }).ask.closedAt = '2026-10-09T00:00:00.000Z';
     const out = slots([
@@ -186,7 +187,7 @@ describe('groupAgentExchanges — 사람을 막는 말은 접지 않는다', () 
       closed,
       msg('m2', 'c1', 3, 'b', CODEX),
     ]);
-    expect(out.map((s) => s.kind)).toEqual(['exchange']);
+    expect(out.map((s) => s.kind)).toEqual(['message', 'message', 'message']);
   });
 });
 

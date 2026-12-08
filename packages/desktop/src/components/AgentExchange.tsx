@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import type { MessageRow } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import {
-  exchangeParticipants, laneParticipants, exchangeConclusion, exchangeLastLine, isSpeech,
+  exchangeParticipants, laneParticipants, exchangeConclusion, exchangeLastLine, isSpeech, bandChips, bandWindow,
 } from '../lib/agentExchange';
 import type { Slot } from '../lib/progressGroup';
 import { elapsedMs } from '../lib/progressGroup';
@@ -76,6 +76,11 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
     s.highlightedMessageId !== null && slots.some((it) => (it.kind === 'message'
       ? it.message.id === s.highlightedMessageId
       : it.messages.some((m) => m.id === s.highlightedMessageId))));
+  const highlightIndex = useActiveStore((s) => (s.highlightedMessageId === null ? -1 : slots.findIndex((it) => (it.kind === 'message'
+    ? it.message.id === s.highlightedMessageId
+    : it.messages.some((m) => m.id === s.highlightedMessageId)))));
+  /** 긴 띠(> 20줄)의 가운데를 손으로 다 펼쳤나(s127 A ⑥). */
+  const [showAllLines, setShowAllLines] = useState(false);
   const [open, setOpen] = useState(holdsHighlight);
   useEffect(() => { if (holdsHighlight) setOpen(true); }, [holdsHighlight]);
   /**
@@ -138,7 +143,38 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
       : t('speech.exchange.runningFor', { handle, duration: durationLabel(ms, locale, 'coarse') });
   }
 
+  const chips = bandChips(slots.map((it) => (it.kind === 'message' ? it.message : it.messages[0]!)));
+  const chipText = [
+    chips.previews > 0 ? t('speech.band.chip.preview', { count: chips.previews }) : null,
+    chips.merges > 0 ? t('speech.band.chip.merge', { count: chips.merges }) : null,
+    chips.cards > 0 ? t('speech.band.chip.card', { count: chips.cards }) : null,
+  ].filter((x): x is string => x !== null).join(' · ');
+
+  const renderSlots = (part: Slot[]) => (lane ? (
+    <LaneLogList items={part} inThread={inThread} viewAll={viewAll} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
+  ) : (
+    <div className="border-l-2 border-border-agent">
+      {/* 진행은 원래 자리에 **평소의 진행 줄** 그대로 선다(판정 ③) — 따로 조판하지 않는다. */}
+      {part.map((it) => (it.kind === 'progress'
+        ? <ProgressRow key={it.messages[0]!.id} messages={it.messages} endedAt={it.endedAt} />
+        : (
+          <MessageItem
+            key={it.message.id}
+            message={it.message}
+            inThread={inThread}
+            onOpenProfile={onOpenProfile}
+            onOpenSettings={onOpenSettings}
+          />
+        )))}
+    </div>
+  ));
+
   if (open || viewAll) {
+    /**
+     * 긴 띠는 앞 3줄 + 뒤 3줄과 「N줄 더 보기」만 보인다(s127 A ⑥). 링크로 연 자리면 그 줄 앞뒤 3줄도 보인다.
+     * 「전체」 보기는 모두 펼친다는 약속이라 걷지 않는다. 50줄 넘는 작업 띠는 `LaneLogList` 의 시간 묶음이 맡는다.
+     */
+    const windows = viewAll || showAllLines || longLane ? [[0, slots.length] as [number, number]] : bandWindow(slots.length, highlightIndex >= 0 ? highlightIndex : null);
     const head = lane ? t('speech.lane.workLog', { count: laneLines }) : participants.join(' ↔ ');
     return (
       <div data-testid="agent-exchange" data-open="true">
@@ -158,24 +194,21 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
         </button>
         {/* 펼치면 **평소의 메시지 그대로** 보인다 — 접힘은 표시 단계의 일이고, 펼친 뒤에는
             다른 말과 같은 대접을 받아야 한다(별도 조판을 두면 어휘가 하나 더 늘어난다). */}
-        {lane ? (
-          <LaneLogList items={slots} inThread={inThread} viewAll={viewAll} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
-        ) : (
-        <div className="border-l-2 border-border-agent">
-          {/* 진행은 원래 자리에 **평소의 진행 줄** 그대로 선다(판정 ③) — 따로 조판하지 않는다. */}
-          {slots.map((it) => (it.kind === 'progress'
-            ? <ProgressRow key={it.messages[0]!.id} messages={it.messages} endedAt={it.endedAt} />
-            : (
-              <MessageItem
-                key={it.message.id}
-                message={it.message}
-                inThread={inThread}
-                onOpenProfile={onOpenProfile}
-                onOpenSettings={onOpenSettings}
-              />
-            )))}
-        </div>
-        )}
+        {windows.map(([start, end], i) => (
+          <Fragment key={start}>
+            {i > 0 && (
+              <button
+                type="button"
+                data-testid="band-more"
+                className="mx-4 my-0.5 block rounded-sm px-1 text-left text-meta text-fg-muted hover:bg-surface-hover"
+                onClick={() => setShowAllLines(true)}
+              >
+                {t('speech.band.more', { count: start - windows[i - 1]![1] })}
+              </button>
+            )}
+            {renderSlots(slots.slice(start, end))}
+          </Fragment>
+        ))}
       </div>
     );
   }
@@ -265,6 +298,9 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
           수로 합친다: 칩이 이름을 줄줄이 늘어놓으면 참여자 줄과 겹쳐 읽힌다.
         */}
         </>}
+        {chipText !== '' && (
+          <span data-testid="band-chips" className="shrink-0 text-fg-muted">· {chipText}</span>
+        )}
         {running.length > 0 && (
           <span data-testid="exchange-running" className="ml-auto flex shrink-0 items-center gap-1 text-fg-muted">
             <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-state-running" />

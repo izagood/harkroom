@@ -1,4 +1,4 @@
-import { ASK_TEXT_OPTION_ID,
+import { ASK_TEXT_OPTION_ID, parseSystemI18n,
   isAskOpen, mentionedIds, mentionScanText, readAskMeta, readDelegationMeta, readFailureMeta, readReportMeta,
   type MessageRow,
 } from '@harkroom/shared';
@@ -188,6 +188,17 @@ export function groupAgentExchanges(
         turnOpen = true;
         answered.clear();
       }
+      out.push(slot);
+      continue;
+    }
+
+    /**
+     * **결과는 언제나 채팅 칸에 선다**(s127 A). 미리보기·사람에게 온 카드·머지 줄·실패는 작업 칸
+     * 글이어도 띠에 들지 않는다 — 띠가 그 자리에서 둘로 갈라지고 시간 순서는 그대로다.
+     */
+    if (isAgent(m.authorId) && isResult(m)) {
+      flush();
+      answered.add(m.authorId);
       out.push(slot);
       continue;
     }
@@ -516,4 +527,129 @@ function stripMarkdown(line: string): string {
     .replace(/(\*\*|__|~~|`)/g, '')
     .replace(/(^|\s)[*_](\S)/g, '$1$2')
     .replace(/(\S)[*_](?=\s|$)/g, '$1');
+}
+
+/** 머지 결과 줄인가 — 서버가 `meta.merge` 또는 `system.merge.merged*` 키를 싣는다. */
+export function isMergeLine(m: MessageRow): boolean {
+  const meta = m.meta as { merge?: unknown; i18n?: unknown } | null;
+  if (meta?.merge != null) return true;
+  if (m.kind !== 'system') return false;
+  return parseSystemI18n(meta?.i18n)?.key.startsWith('system.merge.merged') ?? false;
+}
+
+/** 미리보기(아티팩트) 첨부의 버전 표지 — 없으면 `null`. */
+export function artifactOf(m: MessageRow): NonNullable<NonNullable<MessageRow['attachments']>[number]['artifact']> | null {
+  return m.attachments?.find((a) => a.artifact != null)?.artifact ?? null;
+}
+
+/**
+ * **결과**인가(s127 A) — 띠에 접히지 않고 채팅 칸에 서는 글. 미리보기 카드, 사람에게 온 선택 카드,
+ * 머지 줄, 실패가 그것이다. 판정은 이 한 곳에서 한다(접힘·칩이 같은 질문에 같은 답을 하게).
+ */
+export function isResult(m: MessageRow): boolean {
+  if (artifactOf(m) != null) return true;
+  if (readFailureMeta(m.meta) != null) return true;
+  if (isMergeLine(m)) return true;
+  const ask = readAskMeta(m.meta);
+  return ask != null && ask.to.kind === 'human';
+}
+
+/** 접힌 띠에 붙는 칩 — 안에 든 미리보기·머지·카드 수(0이면 그리지 않는다). */
+export interface BandChips { previews: number; merges: number; cards: number }
+
+export function bandChips(rows: readonly MessageRow[]): BandChips {
+  const c: BandChips = { previews: 0, merges: 0, cards: 0 };
+  for (const m of rows) {
+    if (artifactOf(m) != null) c.previews += 1;
+    else if (isMergeLine(m)) c.merges += 1;
+    else if (readAskMeta(m.meta) != null) c.cards += 1;
+  }
+  return c;
+}
+
+/** 같은 미리보기의 최신 카드에 붙는 표지 — 「v3 · 3개 버전」. */
+export interface VersionTag { version: number; count: number }
+
+/**
+ * **같은 미리보기의 여러 버전은 최신 카드 하나만 선다**(s127 A ④). 결과 자리에 선 미리보기 카드 중
+ * 같은 `artifactId` 를 가진 옛 버전은 띠(작업 칸 접힘) 안으로 옮기고 — 바로 앞뒤에 띠가 있으면 거기에
+ * 합친다 — 최신 카드에 버전 표지를 단다. 시간 순서는 그대로다.
+ */
+export function collapseArtifactVersions<S extends ExchangeSlot>(slots: S[]): { slots: (S | ExchangeSlot)[]; tags: Map<string, VersionTag> } {
+  const lastOf = new Map<string, string>();
+  const count = new Map<string, number>();
+  for (const s of slots) {
+    if (s.kind !== 'message') continue;
+    const a = artifactOf(s.message);
+    if (!a) continue;
+    lastOf.set(a.artifactId, s.message.id);
+    count.set(a.artifactId, (count.get(a.artifactId) ?? 0) + 1);
+  }
+  const tags = new Map<string, VersionTag>();
+  const out: (S | ExchangeSlot)[] = [];
+  const pushBand = (band: Extract<ExchangeSlot, { kind: 'exchange' }>): void => {
+    const prev = out[out.length - 1];
+    if (prev && prev.kind === 'exchange' && prev.lane) {
+      out[out.length - 1] = { kind: 'exchange', lane: true, messages: [...prev.messages, ...band.messages], items: [...prev.items, ...band.items] };
+    } else out.push(band);
+  };
+  for (const s of slots) {
+    if (s.kind === 'message') {
+      const a = artifactOf(s.message);
+      if (a && (count.get(a.artifactId) ?? 0) > 1) {
+        if (lastOf.get(a.artifactId) === s.message.id) {
+          tags.set(s.message.id, { version: Math.max(a.version, a.latestVersion), count: count.get(a.artifactId)! });
+          out.push(s);
+        } else {
+          pushBand({ kind: 'exchange', lane: true, messages: [s.message], items: [s] });
+        }
+        continue;
+      }
+    }
+    if (s.kind === 'exchange' && s.lane) { pushBand(s); continue; }
+    out.push(s);
+  }
+  return { slots: out, tags };
+}
+
+const MESSAGE_LINK = /harkroom:\/\/message\/([0-9A-Za-z_-]+)/g;
+
+/**
+ * **승인된 결과**(s127 A ⑤) — 답한 선택 카드의 물음(본문·`prompt`)이 `harkroom://message/<id>` 로
+ * 가리킨 글의 id. 링크로 이어진 것만 센다 — 시간이 가깝다는 것으로 짐작하지 않는다.
+ */
+export function approvedResultIds(rows: readonly MessageRow[]): Set<string> {
+  const ids = new Set<string>();
+  for (const m of rows) {
+    const ask = readAskMeta(m.meta);
+    if (ask?.answeredWith == null) continue;
+    for (const text of [m.body, ask.prompt ?? '']) {
+      for (const hit of text.matchAll(MESSAGE_LINK)) ids.add(hit[1]!);
+    }
+  }
+  return ids;
+}
+
+/** 펼친 띠가 이보다 길면 앞뒤만 보이고 가운데를 「N개 더」로 접는다(s127 A ⑥). */
+export const BAND_LONG_MIN = 21;
+const BAND_EDGE = 3;
+
+/**
+ * 긴 띠에서 보일 자리 — `[start, end)` 구간들(오름차순). 짧으면 전체 하나. 강조 대상이 있으면
+ * 그 앞뒤 3줄을 함께 보인다(링크로 연 자리).
+ */
+export function bandWindow(length: number, highlightIndex: number | null): [number, number][] {
+  if (length < BAND_LONG_MIN) return [[0, length]];
+  const ranges: [number, number][] = [[0, BAND_EDGE], [length - BAND_EDGE, length]];
+  if (highlightIndex !== null && highlightIndex >= 0) {
+    ranges.push([Math.max(0, highlightIndex - BAND_EDGE), Math.min(length, highlightIndex + BAND_EDGE + 1)]);
+  }
+  ranges.sort((a, b) => a[0] - b[0]);
+  const merged: [number, number][] = [];
+  for (const r of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+    else merged.push([r[0], r[1]]);
+  }
+  return merged;
 }
