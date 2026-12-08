@@ -29,7 +29,7 @@ import { clock } from './AgentPoolChain';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
-import { ApiError, type ExecCredentialRow, type ExecLineStatus, type ExecLinesView } from '../../lib/api';
+import { ApiError, canRenamePool, poolMaybeOn, type ExecCredentialRow, type ExecLineStatus, type ExecLinesView } from '../../lib/api';
 import { operatorNameOf } from '../../lib/operatorName';
 import { useLocale, useT } from '../../i18n/useT';
 
@@ -331,6 +331,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
             {row.kind === 'pool' && (row.poolName
               ? <span>{t('execCred.poolMeta', { pool: row.poolName })}</span>
               : <span>{t('execCred.poolHidden')}</span>)}
+            {row.kind === 'pool' && typeof row.presenceDevices === 'number' && (
+              <span data-testid={`exec-credential-presence-${row.id}`}>{t('execCred.presenceDevices', { n: row.presenceDevices })}</span>
+            )}
             {!row.usable && <span>{row.kind === 'key' ? t('execCred.unusable.key') : t('execCred.unusable.pool')}</span>}
           </>
         );
@@ -346,7 +349,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         // 최종 판정은 서버다(`usable_on`) — 여기는 고를 거리를 좁힐 뿐이다.
         const lineChoices = (operatorId: string) => data.all
           .filter((r) => !allowedById.has(r.id) && r.usable && credentialFitsHarness(r, harness)
-            && (r.kind !== 'pool' || r.operatorId === operatorId))
+            && (r.kind !== 'pool' || poolMaybeOn(r, operatorId)))
           .map((r) => ({ id: r.id, name: `${rowName(r)} · ${kindLabel(r.kind)}`, kind: r.kind }));
         const newThread = (operatorId: string): string | false | null => {
           const nt = data.deviceThreads?.get(operatorId);
@@ -361,7 +364,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         // 아직 더하지 않은 기기에서 지금 목록의 줄을 하나라도 쓸 수 있나 — 로컬 줄은 어느 기기든, 풀 줄은 그 기기의 풀만.
         // 키 줄은 기기 주인에 달려 여기서 알 수 없다 → 키 줄이 있으면 「모름」(서버 거절이 줄 고르기를 연다).
         const lineless = (operatorId: string): boolean => ordered.length > 0
-          && !ordered.some((r) => r.kind === 'key' || r.kind === 'local' || (r.kind === 'pool' && r.operatorId === operatorId));
+          && !ordered.some((r) => r.kind === 'key' || r.kind === 'local' || (r.kind === 'pool' && poolMaybeOn(r, operatorId)));
         const removingRow = removing ? ordered.find((r) => r.id === removing) : undefined;
         const removingIdx = removingRow ? ordered.indexOf(removingRow) : -1;
         const now = Date.now();
@@ -449,7 +452,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                       <span aria-hidden className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border text-meta font-semibold text-fg-muted">{i + 1}</span>
                       <div className="min-w-0 flex-1 basis-48">
                         <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
-                          {row.kind === 'pool' && row.operatorId !== null && data.myOperators.has(row.operatorId)
+                          {canRenamePool(row, data.myOperators)
                             ? <PoolRowName row={row} onSaved={load} />
                             : name}
                           <span className={tag}>{kindLabel(row.kind)}</span>
@@ -569,7 +572,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                           className="flex flex-wrap items-start gap-x-3 gap-y-1 border-t border-border px-4 py-2 first:border-t-0">
                           <div className={`min-w-0 flex-1 basis-48 ${dim ? 'opacity-50' : ''}`}>
                             <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
-                              {row.kind === 'pool' && row.operatorId !== null && data.myOperators.has(row.operatorId)
+                              {canRenamePool(row, data.myOperators)
                                 ? <PoolRowName row={row} onSaved={load} />
                                 : name}
                               <span className={tag}>{kindLabel(row.kind)}</span>

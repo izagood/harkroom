@@ -259,6 +259,7 @@ TESTS=(
   card_state_db
   no_daily_cap_db
   card_thread_open_db
+  turn_context_cards_db
   relay_live
   turn_settle
   turn_cancel

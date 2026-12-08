@@ -237,11 +237,14 @@ const DELEG_OUT_SQL: &str = "select coalesce(jsonb_agg(jsonb_build_object('messa
             and (i.outcome is null or i.outcome = 'reported') \
           group by d.id order by d.created_at desc limit $3) t where $4::uuid is not null";
 
+/// 열린 내 카드 — 답하지도(`answeredWith`) 닫지도(`closedAt`) 않은 카드만. 답만 찍히고 `closedAt` 이 안 찍히는 카드가 있어
+/// 두 칸을 다 본다(다른 「열린 카드」 판정 `msg_post`·`turn_end_judge` 와 같은 조건).
 const CARDS_SQL: &str = "select coalesce(jsonb_agg(jsonb_build_object('messageId', id::text, \
      'prompt', left(meta->'ask'->>'prompt', 200)) order by seq), '[]'::jsonb)::text \
    from (select id, seq, meta from message \
           where author_id = $1::uuid and thread_root_id = $2::uuid and channel_id = $4::uuid \
-            and deleted_at is null and meta->>'kind' = 'ask' and meta->'ask'->>'closedAt' is null \
+            and deleted_at is null and meta->>'kind' = 'ask' \
+            and meta->'ask'->>'answeredWith' is null and meta->'ask'->>'closedAt' is null \
           order by seq desc limit $3) t";
 
 const WAKES_SQL: &str = "select coalesce(jsonb_agg(jsonb_build_object('messageId', message_id::text, \

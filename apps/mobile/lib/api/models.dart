@@ -341,6 +341,7 @@ class MessageRow {
     this.cardUi,
     this.uiState,
     this.lane,
+    this.work,
   });
 
   final String id;
@@ -348,6 +349,10 @@ class MessageRow {
   /// 서버가 찍은 칸 표지(CL-2′) — `'human'`(사람 칸)·`'work'`(작업 로그 칸). 표지 없는 옛 글과
   /// 모르는 값은 `null` 이다 — 그때는 규칙 04 추측으로 접는다(데스크톱 `lane` 과 같다).
   final String? lane;
+
+  /// CL-9 N4 — 작업 로그 피드(`?thread=&lane=work`)가 글마다 싣는 「어느 일의 글인지」(`{id, delegationId, planStepId}`).
+  /// 그 피드에서 받은 글에만 있다 — 실시간 글·채팅 피드 글은 `null`. 해석은 `screens/work_log.dart` 가 한다.
+  final Map<String, Object?>? work;
 
   /// 채널 안에서 **단조 증가**한다. 목록을 이어 붙일 때의 커서이고, 같은 메시지가 두 번
   /// 와도 이것으로 가려낸다(재연결 직후에 실제로 그런 일이 생긴다).
@@ -439,6 +444,7 @@ class MessageRow {
         cardUi: cardUi,
         uiState: uiState,
         lane: lane,
+        work: work,
       );
 
   /// 스레드 상태를 바꾼 사본(`thread.status` 이벤트).
@@ -467,6 +473,7 @@ class MessageRow {
         cardUi: cardUi,
         uiState: uiState,
         lane: lane,
+        work: work,
       );
 
   /// 계획판 진행률을 갈아 끼운 사본(`thread.plan.changed`·앞 값 지키기).
@@ -495,6 +502,7 @@ class MessageRow {
         cardUi: cardUi,
         uiState: uiState,
         lane: lane,
+        work: work,
       );
 
   bool get isThreadRoot => threadRootId == null;
@@ -545,6 +553,7 @@ class MessageRow {
       cardUi: cardUi,
       uiState: next,
       lane: lane,
+      work: work,
     );
   }
 
@@ -599,6 +608,7 @@ class MessageRow {
         cardUi: cardUi,
         uiState: uiState,
         lane: lane,
+        work: work,
     );
   }
 
@@ -638,6 +648,7 @@ class MessageRow {
         planProgress: PlanProgressMark.fromJson(j['planProgress']),
         planProgressKnown: j.containsKey('planProgress'),
         lane: const ['human', 'work'].contains(j['lane']) ? j['lane']! as String : null,
+        work: j['work'] is Map ? Map<String, Object?>.from(j['work']! as Map) : null,
         ui: j['ui'] is List ? List<Object?>.unmodifiable(j['ui']! as List) : null,
         uiOrigin: const ['agent', 'server_choice', 'server_grant'].contains(j['uiOrigin']) ? j['uiOrigin']! as String : null,
         cardUi: j['cardUi'] is List ? List<Object?>.unmodifiable(j['cardUi']! as List) : null,

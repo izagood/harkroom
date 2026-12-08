@@ -24,6 +24,7 @@ import 'message_list_screen.dart';
 import 'message_tile.dart';
 import 'search_screen.dart';
 import 'thread_plan_sheet.dart';
+import 'work_log.dart';
 import 'attachments.dart';
 
 /// 스레드 하나. 루트를 맨 위에 두고 그 아래 답글이 붙는다.
@@ -463,7 +464,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
     // 채널 화면에서 들어온 답글은 **말풍선이 되는 것만** 그린다(`progress`·`wake` 제외) —
     // 채널에서와 같은 기준이어야 같은 스레드가 두 화면에서 달라 보이지 않는다.
     // 원글은 상태층이 `threadRoots` 로 갈라 둔다 — `threads` 에는 답글만 있다.
-    final allThreadRows = app.threads[widget.rootId] ?? const <MessageRow>[];
+    final receivedRows = app.threads[widget.rootId] ?? const <MessageRow>[];
+    // CL-9 N7 — 채팅 창은 채팅 줄기만 그린다. 작업 로그 칸(`lane == 'work'`) 글은 머리 「작업 로그」 시트로 간다.
+    final allThreadRows = chatFeed(receivedRows, rootId: widget.rootId);
+    final hasWorkLog = allThreadRows.length != receivedRows.length;
     // 내가 누른 에이전트 그림의 누름 줄은 그 카드가 이 스레드에 보이면 감춘다(카드 안 ✓ 가 대신한다, 선택지 A안 #6).
     final threadRows = hideMyPressLinesUnderCards(
       allThreadRows,
@@ -624,6 +628,14 @@ class _ThreadScreenState extends State<ThreadScreen> {
         actions: [
           // 「대화 / 전체」(CL-6b) — 접힌 띠가 있는 스레드에서만 선다(없으면 바꿀 것이 없다).
           if (hasFold || viewAll) const LaneViewSwitch(),
+          // CL-9 N7 — 채팅 창에서 뺀 작업 글을 일마다 묶어 보는 시트.
+          if (hasWorkLog)
+            IconButton(
+              key: const Key('thread-work-log'),
+              tooltip: t.workLogTitle,
+              icon: const Icon(Icons.receipt_long_outlined),
+              onPressed: () => showWorkLogSheet(context, channelId: widget.channelId, rootId: widget.rootId),
+            ),
           SearchButton(
             key: const Key('thread-search'),
             scope: SearchScope.thread,

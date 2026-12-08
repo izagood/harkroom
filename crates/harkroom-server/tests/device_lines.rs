@@ -261,7 +261,7 @@ async fn a_device_and_its_line_stand_together_or_not_at_all() {
 
     // ── 6. 목록 읽기 — 좁은 꼴은 더한 기기의 풀 줄을 못 쓰는 줄로, 넓은 꼴은 쓸 수 있는 줄로 읽는다.
     for (wide, unusable) in [(false, true), (true, false)] {
-        let text: String = sqlx::query_scalar(ec::allow_list_sql(wide))
+        let text: String = sqlx::query_scalar(ec::allow_list_sql(wide, false))
             .bind(&owner)
             .bind(false)
             .bind(&bot)
@@ -328,5 +328,250 @@ async fn a_device_and_its_line_stand_together_or_not_at_all() {
     assert_eq!(
         devices(&w, &bot2).await,
         sorted(vec![base.clone(), extra.clone()])
+    );
+}
+
+/// 풀 줄 하나 — 풀 이름을 줄 이름으로(같은 주인 아래 풀 정체 (주인, 하네스, 이름) 가 겹치지 않게).
+async fn pool_line_own(pool: &PgPool, op: &str, name: &str, harness: &str) -> String {
+    one(
+        pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name) \
+         values ($1, 'pool', array[$3], $2::uuid, $3, $1) returning id::text",
+        &[name, op, harness],
+    )
+    .await
+}
+
+/// 있음 줄 하나(풀 줄 `cred` 가 기기 `op` 에 있다).
+async fn present(pool: &PgPool, cred: &str, op: &str) {
+    run(
+        pool,
+        "insert into credential_presence (credential_id, operator_id) values ($1::uuid, $2::uuid)",
+        &[cred, op],
+    )
+    .await;
+}
+
+/// 넣기 문장 하나만 tx 안에서 돌고 되돌린다 — 들어갔나.
+async fn add_hits(w: &PgPool, actor: &str, agent: &str, cred: &str, tier: bool) -> bool {
+    let mut tx = w.begin().await.unwrap();
+    let hit = sqlx::query_scalar::<_, i32>(ec::allow_add_sql(false, tier))
+        .bind(actor)
+        .bind(agent)
+        .bind(cred)
+        .fetch_optional(&mut *tx)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    hit.is_some()
+}
+
+/// X6a — 단계 고르기 판(`tier`)은 풀 줄의 기기를 「첫 기기」(`operator_id`)가 아니라 「있음」 줄로, 주인을 줄의 주인으로 본다.
+/// 꺼짐 판은 그대로다. 문장을 직접 고르므로 스위치(프로세스 전역)를 켜지 않는다.
+#[tokio::test]
+async fn tier_variants_read_presence_and_line_owner_off_stays() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let write_url =
+        std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or_else(|_| url.clone());
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = PgPool::connect(&write_url).await.unwrap();
+
+    let owner = human(&admin, "x6-owner").await;
+    let other = human(&admin, "x6-other").await;
+    let first = operator(&admin, &owner, "x6-first").await;
+    let second = operator(&admin, &owner, "x6-second").await;
+    let foreign = operator(&admin, &other, "x6-foreign").await;
+    // 에이전트는 둘째 기기에만 배정. 풀 줄의 「첫 기기」는 첫 기기지만 둘째 기기에도 있다.
+    let bot = agent(&admin, "x6-bot", &owner, &second).await;
+    let shared = pool_line_own(&admin, &first, "x6-shared", "claude-code").await;
+    present(&admin, &shared, &first).await;
+    present(&admin, &shared, &second).await;
+    // 첫 기기에만 있는 풀.
+    let only_first = pool_line_own(&admin, &first, "x6-only-first", "claude-code").await;
+    present(&admin, &only_first, &first).await;
+    // 남의 풀.
+    let foreign_pool = pool_line_own(&admin, &foreign, "x6-foreign-pool", "claude-code").await;
+    present(&admin, &foreign_pool, &foreign).await;
+
+    // ── 1. 넣기: 꺼짐 판은 첫 기기가 배정이 아니라 거절, 켬 판은 둘째 기기에 있으니 들어간다.
+    assert!(!add_hits(&w, &owner, &bot, &shared, false).await);
+    assert!(add_hits(&w, &owner, &bot, &shared, true).await);
+    // 배정 기기에 없는 풀은 두 판 모두 거절.
+    assert!(!add_hits(&w, &owner, &bot, &only_first, false).await);
+    assert!(!add_hits(&w, &owner, &bot, &only_first, true).await);
+    // 줄 주인이 아니면 켬 판도 거절(에이전트 주인도 아님). 남의 풀도 거절.
+    assert!(!add_hits(&w, &other, &bot, &shared, true).await);
+    assert!(!add_hits(&w, &owner, &bot, &foreign_pool, true).await);
+
+    // ── 2. 목록: 넣어 둔 줄을 꺼짐 판은 못 쓰는 줄로, 켬 판은 쓸 수 있는 줄 + 있음 기기 수 + 내 것으로 읽는다.
+    run(
+        &admin,
+        "insert into agent_exec_credential (agent_id, credential_id, added_by, position) values ($1::uuid, $2::uuid, $3::uuid, 0)",
+        &[&bot, &shared, &owner],
+    )
+    .await;
+    for tier in [false, true] {
+        let text: String = sqlx::query_scalar(ec::allow_list_sql(false, tier))
+            .bind(&owner)
+            .bind(false)
+            .bind(&bot)
+            .fetch_one(&w)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let row = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == shared.as_str())
+            .unwrap()
+            .clone();
+        assert_eq!(row["usable"] == true, tier, "tier={tier}: {row}");
+        if tier {
+            assert_eq!(row["presenceDevices"], 2, "{row}");
+            assert_eq!(row["mine"], true, "{row}");
+        } else {
+            assert!(row.get("presenceDevices").is_none(), "{row}");
+        }
+    }
+    // 켬 판 워크스페이스 목록: 있음 기기 수는 줄 주인·관리자에게만(`operatorId` 처럼). 남에게는 null.
+    for (actor, admin_flag, want) in [
+        (&owner, false, serde_json::json!(2)),
+        (&other, true, serde_json::json!(2)),
+        (&other, false, serde_json::Value::Null),
+    ] {
+        let text: String = sqlx::query_scalar(ec::CREDENTIAL_LIST_TIER_SQL)
+            .bind(actor)
+            .bind(admin_flag)
+            .fetch_one(&w)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let row = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == shared.as_str())
+            .unwrap()
+            .clone();
+        assert_eq!(row["presenceDevices"], want, "admin={admin_flag}: {row}");
+        if want.is_null() {
+            assert!(
+                row["operatorId"].is_null() && row["poolName"].is_null(),
+                "{row}"
+            );
+        }
+    }
+
+    // ── 3. hello 풀 줄 상한: 둘째 기기는 「첫 기기」로 센 줄이 0개, 「있음」으로 센 줄이 1개다. 상한 1이면 켬 판만 막는다.
+    for (tier, made) in [(false, true), (true, false)] {
+        let mut tx = admin.begin().await.unwrap();
+        let id: Option<String> = sqlx::query_scalar(if tier {
+            harkroom_server::core::operator_pools::REPORT_INSERT_TIER_SQL
+        } else {
+            harkroom_server::core::operator_pools::REPORT_INSERT_SQL
+        })
+        .bind(&second)
+        .bind("claude-code")
+        .bind("x6-new")
+        .bind(1_i64)
+        .fetch_optional(&mut *tx)
+        .await
+        .unwrap();
+        tx.rollback().await.unwrap();
+        assert_eq!(id.is_some(), made, "tier={tier}");
+    }
+    // 있음 쓰기가 실패한 DB(있음 줄이 서지 않음)에서도 켬 판 상한이 선다 — 옛 셈(`operator_id`)이 같이 걸린다.
+    // 셋째 기기가 hello 로 줄 하나를 세웠는데 있음 줄은 못 섰다고 둔다: 있음 셈 0 · 옛 셈 1. 상한 1이면 두 판 모두 막는다.
+    let third = operator(&admin, &owner, "x6-third").await;
+    let _orphan = pool_line_own(&admin, &third, "x6-no-presence", "claude-code").await;
+    for tier in [false, true] {
+        let mut tx = admin.begin().await.unwrap();
+        let id: Option<String> = sqlx::query_scalar(if tier {
+            harkroom_server::core::operator_pools::REPORT_INSERT_TIER_SQL
+        } else {
+            harkroom_server::core::operator_pools::REPORT_INSERT_SQL
+        })
+        .bind(&third)
+        .bind("claude-code")
+        .bind("x6-renamed-each-hello")
+        .bind(1_i64)
+        .fetch_optional(&mut *tx)
+        .await
+        .unwrap();
+        tx.rollback().await.unwrap();
+        assert!(id.is_none(), "tier={tier}: 있음 줄 없이도 상한");
+    }
+
+    // ── 4. 이름 바꾸기·지우기: 켬 판은 줄의 주인 기준. 남은 못 바꾼다.
+    for (actor, ok) in [(&owner, true), (&other, false)] {
+        let mut tx = admin.begin().await.unwrap();
+        let hit: Option<String> = sqlx::query_scalar(ec::CREDENTIAL_RENAME_TIER_SQL)
+            .bind(actor)
+            .bind(&shared)
+            .bind("x6-renamed")
+            .fetch_optional(&mut *tx)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        assert_eq!(hit.is_some(), ok);
+    }
+}
+
+/// X6a — 스위치 켬(`CRED_TIER=on`)에서 기기를 빼면, 그 기기에 있던 풀 줄 가운데 남은 배정·허용 기기에 있음 줄이 없는 것만 빠진다.
+/// (nextest 는 시험마다 프로세스 하나라 이 스위치가 다른 시험에 새지 않는다.)
+#[tokio::test]
+async fn tier_on_remove_keeps_pool_lines_present_on_remaining_devices() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    harkroom_server::core::cred_tier::enable(harkroom_server::core::cred_tier::Mode::On);
+    let write_url =
+        std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or_else(|_| url.clone());
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = PgPool::connect(&write_url).await.unwrap();
+
+    let owner = human(&admin, "x6r-owner").await;
+    let base = operator(&admin, &owner, "x6r-base").await;
+    let extra = operator(&admin, &owner, "x6r-extra").await;
+    let bot = agent(&admin, "x6r-bot", &owner, &base).await;
+    run(
+        &admin,
+        "insert into agent_operator_allow (agent_id, operator_id, added_by) values ($1::uuid, $2::uuid, $3::uuid)",
+        &[&bot, &extra, &owner],
+    )
+    .await;
+    // 더한 기기에만 있는 풀(빠져야 함) · 두 기기에 다 있는 풀(첫 기기는 더한 기기지만 남아야 함) · 어디에도 없는 풀(상관없음, 남음).
+    let gone = pool_line_own(&admin, &extra, "x6r-gone", "claude-code").await;
+    present(&admin, &gone, &extra).await;
+    let kept = pool_line_own(&admin, &extra, "x6r-kept", "claude-code").await;
+    present(&admin, &kept, &extra).await;
+    present(&admin, &kept, &base).await;
+    let idle = pool_line_own(&admin, &base, "x6r-idle", "claude-code").await;
+    for (i, c) in [&gone, &kept, &idle].into_iter().enumerate() {
+        run(
+            &admin,
+            "insert into agent_exec_credential (agent_id, credential_id, added_by, position, is_default) \
+             values ($1::uuid, $2::uuid, $3::uuid, $4::int, $4::int = 0)",
+            &[&bot, c, &owner, &i.to_string()],
+        )
+        .await;
+    }
+
+    assert_eq!(remove_with(&w, &bot, &extra, true).await.unwrap(), Ok(()));
+    let left: Vec<String> = lines(&admin, &bot)
+        .await
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect();
+    assert_eq!(sorted(left), sorted(vec![kept.clone(), idle.clone()]));
+    // 기본이던 줄(gone)이 빠졌으니 맨 앞 줄이 기본이 된다.
+    assert_eq!(
+        lines(&admin, &bot).await.iter().filter(|(_, d)| *d).count(),
+        1
     );
 }
