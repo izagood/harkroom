@@ -260,6 +260,7 @@ TESTS=(
   no_daily_cap_db
   card_thread_open_db
   turn_context_cards_db
+  turn_context_recent_db
   relay_live
   turn_settle
   turn_cancel

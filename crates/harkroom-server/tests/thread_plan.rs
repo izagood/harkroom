@@ -1184,8 +1184,10 @@ async fn turn_context_reads_only_own_note_and_refuses_unreadable_thread() {
     assert!(!doc.contains("계획판이 바뀌었다"), "{doc}");
     assert!(doc.contains("MINE-NOTE"), "{doc}");
     assert!(!doc.contains("OTHER-AGENT-NOTE"), "{doc}");
-    assert!(doc.contains("HUMAN-SAYS"), "{doc}");
-    assert!(!doc.contains("AGENT-SAYS"), "{doc}");
+    // 사람 말 층에는 사람 글만 — 에이전트 답글은 EC9 최근 창 층에만 실린다.
+    let human = &doc[..doc.find("</human-words>").unwrap()];
+    assert!(human.contains("HUMAN-SAYS"), "{doc}");
+    assert!(!human.contains("AGENT-SAYS"), "{doc}");
     assert_eq!(inner["layers"][0]["name"], "human-words");
     assert_eq!(inner["layers"][1]["name"], "thread-note");
 

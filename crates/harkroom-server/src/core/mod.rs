@@ -234,6 +234,7 @@ pub mod tickets;
 pub mod turn_cap;
 pub mod turn_context_doc;
 pub mod turn_context_facts;
+pub mod turn_context_recent;
 pub mod turn_end_judge;
 pub mod turn_lease;
 pub mod turn_lease_routes;
