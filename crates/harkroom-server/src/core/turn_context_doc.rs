@@ -1515,7 +1515,8 @@ pub fn human_words_lines_with(
 /// EC6 결정 장부 층 본문 상한 — 줄 글자(UTF-16) 합. 머리줄·꼬리줄은 세지 않는다(설계 결정 5: 장부 3,000).
 pub const DECISIONS_MAX_CHARS: usize = 3_000;
 /// 장부 한 줄에 싣는 원문 구간 상한 — 한 줄이 층을 다 먹지 않게. 넘으면 자르고 근거 링크로 넘긴다.
-const DECISION_TEXT_MAX_CHARS: usize = 400;
+/// EC10a(카드 f95fb31a 결정 1): 400 → 60 안팎. 11줄이 3,000자 안에 여유 있게 들게.
+pub const DECISION_TEXT_MAX_CHARS: usize = 60;
 
 fn decision_kind(kind: &str) -> &str {
     match kind {
@@ -1527,14 +1528,62 @@ fn decision_kind(kind: &str) -> &str {
     }
 }
 
+/// EC10a — 「말한 이·올린 이」 계정 id 를 줄마다 쓰지 않고 머리줄에 한 번만 적는다.
+/// 모든 줄이 같은 한 계정이면 머리줄 「모두 <id>」만, 섞여 있으면 짧은 별칭(`h1`·`a1` …)을 줄에 달고 머리줄에 풀이를 둔다.
+struct DecisionIds {
+    prefix: &'static str,
+    ids: Vec<String>,
+    uniform: bool,
+}
+
+impl DecisionIds {
+    fn new(prefix: &'static str, per_item: &[Option<String>]) -> Self {
+        let mut ids: Vec<String> = Vec::new();
+        for id in per_item.iter().flatten() {
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        let uniform = ids.len() == 1 && per_item.iter().all(Option::is_some);
+        Self {
+            prefix,
+            ids,
+            uniform,
+        }
+    }
+    /// 줄에 붙일 별칭 — 한 계정뿐이면 붙이지 않는다.
+    fn alias(&self, id: Option<&String>) -> Option<String> {
+        if self.uniform {
+            return None;
+        }
+        let i = self.ids.iter().position(|x| Some(x) == id)?;
+        Some(format!("{}{}", self.prefix, i + 1))
+    }
+    /// 머리줄 풀이 — 남긴 줄에 쓰인 계정만.
+    fn legend(&self, used: &[Option<String>]) -> Option<String> {
+        if self.uniform {
+            return self.ids.first().map(|id| format!("모두 {id}"));
+        }
+        let parts: Vec<String> = self
+            .ids
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| used.iter().any(|u| u.as_ref() == Some(*id)))
+            .map(|(i, id)| format!("{}{} = {id}", self.prefix, i + 1))
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+}
+
 /// EC6 — 결정 장부 층(`<thread-decisions>`). 입력은 `thread.decision` 읽기 답(`render`)의 `{decisions, omitted}` 그대로 —
 /// 뒤집힌 줄·끝난 단계 줄·지워진 근거는 이미 빠져 있다. 읽는 계정이 근거 채널을 못 보는 줄(`hidden`)은 글자 없이 수만 센다.
 ///
 /// 한 줄 = 종류·이름표(에이전트가 붙임)·근거 사람 글의 **원문 구간**(에이전트가 고름 — security C1: 고른 구간임을 표시하고 근거 링크를 단다).
-/// 넘치면 새 줄부터 남기고 오래된 줄을 빼고 그 수를 적는다. 실을 줄이 하나도 없으면 `None`.
+/// 말한 이·올린 이 계정 id 는 머리줄에 한 번(EC10a). 넘치면 새 줄부터 남기고 오래된 줄을 빼고 그 수를 적는다. 실을 줄이 하나도 없으면 `None`.
 pub fn decisions_layer(read: &Value) -> Option<Vec<String>> {
     let rows = read.get("decisions").and_then(Value::as_array)?;
-    let mut items: Vec<String> = Vec::new();
+    // (줄 몸통, 말한 이, 올린 이, 꼬리)
+    let mut items: Vec<(String, Option<String>, Option<String>, String)> = Vec::new();
     let mut hidden = 0usize;
     for r in rows {
         if r.get("hidden").and_then(Value::as_bool) == Some(true) {
@@ -1564,54 +1613,80 @@ pub fn decisions_layer(read: &Value) -> Option<Vec<String>> {
                     {
                         c.truncate(i);
                     }
-                    format!("「{c}…」(잘림)")
+                    format!("「{c}…」")
                 } else {
                     format!("「{cut}」")
                 }
             }
             None => "(원문 구간을 잘라 오지 못함 — 근거 링크로 읽어라)".to_owned(),
         };
-        let mut line = format!(
-            "- [{}] {label} — 근거 원문 구간 {}–{}자: {text} · harkroom://message/{}",
+        let head = format!(
+            "- [{}] {label} — 원문 {}–{}자 {text} · harkroom://message/{}",
             decision_kind(kind),
             at("start"),
             at("end"),
             hw_one(src)
         );
-        if let Some(a) = hw_str(r, "sourceAuthorId") {
-            line.push_str(&format!(" · 말한 이 {}", hw_one(a)));
-        }
+        let mut tail = String::new();
         if let Some(st) = hw_str(r, "stepId") {
-            line.push_str(&format!(" · 단계 {}", hw_one(st)));
-        }
-        if let Some(by) = hw_str(r, "by") {
-            line.push_str(&format!(" · 올린 이 {}", hw_one(by)));
+            tail.push_str(&format!(" · 단계 {}", hw_one(st)));
         }
         if r.get("stale").and_then(Value::as_bool) == Some(true) {
-            line.push_str(" · ⚠ 근거 글이 올린 뒤 고쳐짐");
+            tail.push_str(" · ⚠ 근거 글이 올린 뒤 고쳐짐");
         }
-        items.push(line);
+        items.push((
+            head,
+            hw_str(r, "sourceAuthorId").map(hw_one),
+            hw_str(r, "by").map(hw_one),
+            tail,
+        ));
     }
     if items.is_empty() && hidden == 0 {
         return None;
     }
+    let speakers = DecisionIds::new("h", &items.iter().map(|i| i.1.clone()).collect::<Vec<_>>());
+    let posters = DecisionIds::new("a", &items.iter().map(|i| i.2.clone()).collect::<Vec<_>>());
+    let rendered: Vec<String> = items
+        .iter()
+        .map(|(head, who, by, tail)| {
+            let mut line = head.clone();
+            if let Some(a) = speakers.alias(who.as_ref()) {
+                line.push_str(&format!(" · 말한 이 {a}"));
+            }
+            if let Some(a) = posters.alias(by.as_ref()) {
+                line.push_str(&format!(" · 올린 이 {a}"));
+            }
+            line.push_str(tail);
+            line
+        })
+        .collect();
     // 새 줄(뒤)부터 자리를 채운다.
-    let mut kept: Vec<String> = Vec::new();
+    let mut kept_idx: Vec<usize> = Vec::new();
     let mut used = 0usize;
-    for line in items.iter().rev() {
+    for (i, line) in rendered.iter().enumerate().rev() {
         let n = hw_utf16(line);
         if used + n > DECISIONS_MAX_CHARS {
             break;
         }
         used += n;
-        kept.push(line.clone());
+        kept_idx.push(i);
     }
-    kept.reverse();
-    let dropped = items.len() - kept.len();
+    kept_idx.reverse();
+    let dropped = items.len() - kept_idx.len();
     let mut lines = vec![
         "<thread-decisions>".to_owned(),
-        "이 스레드의 결정 장부다 — 아직 유효한 사람의 지시·결정·범위·닫기만 싣는다(뒤집힌 줄·끝난 단계의 줄은 빠졌다). 「」 안은 근거 사람 글에서 에이전트가 고른 원문 구간이고 이름표도 에이전트가 붙였다 — 뜻이 애매하면 근거 링크의 원문으로 판단한다. 전부는 thread.decision 읽기.".to_owned(),
+        format!(
+            "이 스레드의 결정 장부다 — 아직 유효한 사람의 지시·결정·범위·닫기만 싣는다(뒤집힌 줄·끝난 단계의 줄은 빠졌다). 「」 안은 근거 사람 글에서 에이전트가 고른 원문 구간({DECISION_TEXT_MAX_CHARS}자까지, 「…」 는 잘림)이고 이름표도 에이전트가 붙였다 — 뜻이 애매하면 근거 링크의 원문으로 판단한다. 전부는 thread.decision 읽기."
+        ),
     ];
+    let kept_who: Vec<Option<String>> = kept_idx.iter().map(|&i| items[i].1.clone()).collect();
+    let kept_by: Vec<Option<String>> = kept_idx.iter().map(|&i| items[i].2.clone()).collect();
+    if let Some(l) = speakers.legend(&kept_who) {
+        lines.push(format!("말한 이(사람 계정 id): {l}"));
+    }
+    if let Some(l) = posters.legend(&kept_by) {
+        lines.push(format!("올린 이(계정 id): {l}"));
+    }
     if dropped > 0 {
         lines.push(format!(
             "(오래된 장부 줄 {dropped}개는 자리({DECISIONS_MAX_CHARS}자)가 없어 뺐다 — thread.decision 으로 읽어라)"
@@ -1622,7 +1697,7 @@ pub fn decisions_layer(read: &Value) -> Option<Vec<String>> {
             "(네가 볼 수 없는 채널의 글을 근거로 한 줄 {hidden}개는 글자 없이 뺐다)"
         ));
     }
-    lines.extend(kept);
+    lines.extend(kept_idx.into_iter().map(|i| rendered[i].clone()));
     lines.push("</thread-decisions>".to_owned());
     Some(lines)
 }
