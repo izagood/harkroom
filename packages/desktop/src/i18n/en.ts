@@ -5570,6 +5570,12 @@ export const en = {
   'operators.codeNextStep': 'Run this on the machine within five minutes. It asks for a name and keeps its own token.',
 
   /** 에이전트 상세의 배정(스펙 §3). 배정이 곧 "어디서 돌리나"다 — 앱은 러너를 띄우지 않는다. */
+  'agents.harnessSet.heading': "Other harnesses it can run on",
+  'agents.harnessSet.note': "Other harnesses this agent may run on when every credential for its first harness is blocked. From the next release the server picks the harness and credential together — for now this only saves.",
+  'agents.harnessSet.primary': "First harness: {harness} (change it in the Harness field above)",
+  'agents.harnessSet.toggle': "Also run on {harness}",
+  'agents.harnessSet.save': "Save harnesses",
+  'agents.harnessSet.saveFailed': "Couldn’t save: {reason}",
   'agents.pickable.heading': "Models other agents can pick",
   'agents.pickable.note': "When another agent calls this one, it can pick the model and effort for that thread only from this list. Empty means it can’t pick. Models people set on a thread aren’t limited by this list.",
   'agents.pickable.loading': "Loading…",
