@@ -299,7 +299,10 @@ pub fn event(
 /// 두 판이 같이 쓰는 몸통 — `a`(하네스 후보: harness·hpos·h_here·h_ops·h_agent)와 `live` 를 앞에서 정한다.
 /// 「어디서든」(`anywhere`)은 (h, c) **짝**으로 본다(security X5b 막음 1) — 그 자격을 실제로 쓰는 기기에 h 가 깔렸나:
 /// - `h_ops`: h 가 깔린 살아 있는 기기 id 들. `null` 이면 가리지 않음(첫 하네스·집합 판이 아님).
-/// - `h_agent`: 그 에이전트를 잡을 수 있는 살아 있는 기기(배정 ∪ 허용 표, personal 이면 주인 기기) 중 h 가 깔린 곳이 있나.
+/// - `h_agent`: 그 에이전트를 **잡을 수 있는** 살아 있는 기기 중 h 가 깔린 곳이 있나 — 잡기 `work_claim::entitled!` 와 같은 조건:
+///   허용 줄이 있고, personal 이면 주인 기기, 여러 기기 잡기가 꺼져 있으면 그 기기가 배정이어야 한다
+///   (켜지면 [`super::work_claim::multi_sql`] 로 `ASSIGNED_HERE` 한 조각만 빠진다 — [`load_with_devices`]).
+///   배정 ∪ 허용 표로 넓게 보면 「허용 표에만 있는 기기에 h」가 anywhere=참을 만들어, 아무도 못 잡는데 다음 단계로 안 넘긴다.
 ///
 /// 기기 로그인 줄은 `c.operator_id`, 풀 줄은 있음 줄의 `p.operator_id`, 기기를 적은 키 부여는 `sg.operator_id` 가 `h_ops` 안에
 /// 있어야 한다. 키(기기 안 적은 부여)·기기 없는 로컬은 `h_agent`.
@@ -406,9 +409,9 @@ pub const TIER_SQL_MULTI: &str = concat!(
                      else array(select oc.operator_id from operator_capability oc join live o on o.id = oc.operator_id \
                        where oc.body -> 'harnesses' -> h.harness ->> 'installed' = 'true') end as h_ops, \
                 (h.position = 1 or exists (select 1 from operator_capability oc join live o on o.id = oc.operator_id \
+                     join agent_operator_allow al on al.agent_id = $1::uuid and al.operator_id = o.id \
                    where oc.body -> 'harnesses' -> h.harness ->> 'installed' = 'true' \
-                     and (exists (select 1 from agent_assignment aa where aa.agent_id = $1::uuid and aa.operator_id = o.id) \
-                       or exists (select 1 from agent_operator_allow al where al.agent_id = $1::uuid and al.operator_id = o.id)) \
+                     and exists (select 1 from agent_assignment aa where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id) \
                      and not exists (select 1 from agent_config g where g.account_id = $1::uuid \
                        and g.credential_scope = 'personal' and g.owner_account_id is distinct from o.owner_account_id))) as h_agent \
            from agent_harness h where h.agent_id = $1::uuid \
@@ -447,8 +450,37 @@ pub async fn load_with(
     lease_channel: &str,
     multi: bool,
 ) -> sqlx::Result<Option<Vec<TierRow>>> {
+    load_with_devices(
+        conn,
+        agent_id,
+        thread_root_id,
+        operator_id,
+        lease_channel,
+        multi,
+        super::work_claim::multi_device_now(),
+    )
+    .await
+}
+
+/// [`load_with`] — 여러 기기 잡기(`multi_device`, X4a-2)를 부르는 쪽이 정한다(시험용). 켜져 있으면 집합 판의 `h_agent` 가
+/// 잡기 문장처럼 「이 기기가 배정」 조각([`super::work_claim::ASSIGNED_HERE`])을 뺀 판을 쓴다. 단일 판(`multi` 거짓)은
+/// `h_agent` 가 늘 참이라 바뀌지 않는다.
+pub async fn load_with_devices(
+    conn: &mut sqlx::PgConnection,
+    agent_id: &str,
+    thread_root_id: &str,
+    operator_id: &str,
+    lease_channel: &str,
+    multi: bool,
+    multi_device: bool,
+) -> sqlx::Result<Option<Vec<TierRow>>> {
     use sqlx::Row as _;
-    let rows = sqlx::query(if multi { TIER_SQL_MULTI } else { TIER_SQL })
+    let sql = match (multi, multi_device) {
+        (false, _) => TIER_SQL,
+        (true, false) => TIER_SQL_MULTI,
+        (true, true) => super::work_claim::multi_sql(TIER_SQL_MULTI),
+    };
+    let rows = sqlx::query(sql)
         .bind(agent_id)
         .bind(thread_root_id)
         .bind(operator_id)
@@ -771,6 +803,14 @@ mod tests {
         assert!(TIER_SQL_MULTI.contains("->> 'installed' = 'true'"));
         assert!(TIER_SQL_MULTI.contains("oc.operator_id = $3::uuid"));
         assert!(TIER_SQL_MULTI.contains("x.credential_id, a.hpos"));
+        // h_agent 는 잡기 entitled! 와 같다 — 허용 줄 필수 · 「이 기기가 배정」 조각은 h_agent 에 한 번만(여러 기기 판은 그것만 뺀다).
+        use super::super::work_claim::{ASSIGNED_HERE, multi_text};
+        assert_eq!(TIER_SQL_MULTI.matches(ASSIGNED_HERE).count(), 1);
+        assert!(TIER_SQL_MULTI.contains("join agent_operator_allow al on al.agent_id = $1::uuid"));
+        let wide = multi_text(TIER_SQL_MULTI);
+        assert!(!wide.contains(ASSIGNED_HERE));
+        assert!(wide.contains("from agent_assignment aa where aa.agent_id = al.agent_id)"));
+        assert!(!TIER_SQL.contains(ASSIGNED_HERE), "단일 판은 그대로");
         // 몸통은 두 판이 같다.
         let body = |q: &str| q[q.find(") select").unwrap()..].to_owned();
         assert_eq!(body(TIER_SQL), body(TIER_SQL_MULTI));
