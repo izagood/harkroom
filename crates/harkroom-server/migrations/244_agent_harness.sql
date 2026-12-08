@@ -34,6 +34,7 @@ begin
   insert into agent_harness (agent_id, harness, position) values (new.account_id, new.harness, 1);
   return null;
 end $$;
+revoke execute on function agent_harness_primary_sync() from public;
 
 drop trigger if exists agent_harness_primary_sync on agent_config;
 create trigger agent_harness_primary_sync after insert or update of harness on agent_config

@@ -36,9 +36,9 @@ export function AgentHarnessSection({ agent, disabled }: { agent: AgentView; dis
     // 첫 하네스를 저장하면 서버 자리 1 이 바뀌므로 다시 읽는다.
   }, [agent.id, agent.harness]);
 
-  if (saved === null || saved === 'gone' || saved.length === 0) return null;
-
+  if (saved === null || saved === 'gone') return null;
   const primary = saved[0];
+  if (primary === undefined) return null;
   const rest = draft.slice(1);
   const off = busy || disabled;
   const dirty = !same(draft, saved);
