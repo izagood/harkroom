@@ -23,7 +23,7 @@ use super::plan_dispose_snapshot::{self as snapshot, Snapshot};
 use super::plan_seats::{self, Dag};
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_ok};
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
@@ -278,6 +278,47 @@ pub async fn get_thread_plan(
     }
 }
 
+/// EC11 — `GET /threads/{rootId}/decisions`: 결정 장부를 앱(사람·에이전트 누구든 스레드를 보는 계정)이 읽는다.
+/// 거절은 계획판 읽기와 같다(uuid 아님·루트 아님·채널을 못 봄 → 404). 답은 MCP `thread.decision` 읽기와 같은
+/// `{ decisions, omitted }` — 근거 채널을 못 보면 글자·이름표를 빼고, 비밀 꼴은 가려서 싣는다(`thread_decision::render`).
+pub async fn get_thread_decisions(
+    State(read): State<Arc<PgPool>>,
+    RequireAccount(me, _): RequireAccount,
+    Path(root_id): Path<String>,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    if !crate::lists::is_zod_uuid(&root_id) {
+        return not_found();
+    }
+    let pool = read.as_ref();
+    let channel = match sqlx::query_as::<_, (String, bool)>(ROOT_SQL)
+        .bind(&root_id)
+        .fetch_optional(pool)
+        .await
+    {
+        Ok(Some((c, true))) => c,
+        Ok(_) => return not_found(),
+        Err(e) => return internal(e),
+    };
+    match channel_visible(pool, &me.id, &channel).await {
+        Ok(true) => {}
+        Ok(false) => return not_found(),
+        Err(e) => return internal(e),
+    }
+    // 질의 `includeSuperseded=1` 이면 뒤집힌 줄·끝난 단계 줄도 싣는다.
+    let include = url::form_urlencoded::parse(raw.as_deref().unwrap_or("").as_bytes())
+        .any(|(k, v)| k == "includeSuperseded" && include_superseded(Some(&v)));
+    match super::mcp::thread_decision::read_for(pool, &me.id, &root_id, include).await {
+        Some(v) => json_ok(v.to_string()),
+        None => internal(sqlx::Error::Protocol("thread_decision read failed".into())),
+    }
+}
+
+/// `includeSuperseded` 는 `1`·`true` 만 참이다(`0`·`false` 를 참으로 읽지 않는다).
+fn include_superseded(v: Option<&str>) -> bool {
+    matches!(v, Some("1") | Some("true"))
+}
+
 /// 연결 그룹 자식들의 사실(보는 사람 기준) — TS `childFacts(db, roots, viewer)`.
 async fn child_facts(
     pool: &PgPool,
@@ -441,6 +482,7 @@ pub fn routes(
     use crate::route_table::Table;
     let t = Table::<Arc<PgPool>>::new()
         .get("/threads/{rootId}/plan", get_thread_plan)
+        .get("/threads/{rootId}/decisions", get_thread_decisions)
         .map(|r| {
             r.route_layer(axum::middleware::from_fn_with_state(
                 auth,
@@ -463,6 +505,16 @@ pub fn routes(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn include_superseded_only_explicit_true() {
+        assert!(include_superseded(Some("1")));
+        assert!(include_superseded(Some("true")));
+        assert!(!include_superseded(Some("0")));
+        assert!(!include_superseded(Some("false")));
+        assert!(!include_superseded(Some("")));
+        assert!(!include_superseded(None));
+    }
 
     #[test]
     fn children_sql_binds_viewer() {
