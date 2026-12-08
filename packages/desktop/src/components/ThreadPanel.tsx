@@ -12,7 +12,7 @@ import { ProgressRow } from './ProgressRow';
 import { groupProgress } from '../lib/progressGroup';
 import { AgentExchange } from './AgentExchange';
 import { LaneBoundary } from './LaneBoundary';
-import { groupAgentExchanges, exchangeRows } from '../lib/agentExchange';
+import { groupAgentExchanges, exchangeRows, collapseArtifactVersions, answeredResults, type ResultAnswer } from '../lib/agentExchange';
 import { laneBoundaryId } from '../lib/laneBoundary';
 import { foldLoopWakes } from '../lib/loopWake';
 import { credFoldKeyHiding, foldCredFailovers } from '../lib/credFailoverFold';
@@ -46,8 +46,6 @@ import { useThreadRead, useThreadTurns } from '../lib/threadTurns';
 import { threadTitle, useAgentWakes } from '../lib/agentTurns';
 import { firstMyTurnMessageId, flattenWork, threadWorkItems, type WorkRow } from '../lib/threadWork';
 import { ThreadWorkDrawer } from './ThreadWorkDrawer';
-import { ThreadWorkLog, useThreadWorkLog } from './ThreadWorkLog';
-import { chatFeed } from '../lib/workLog';
 import { ThreadProgressStrip } from './ThreadProgressStrip';
 
 // 빈 재료는 같은 배열을 돌려쓴다 — 그릴 때마다 새 배열이면 서랍의 줄을 매번 다시 고른다.
@@ -142,16 +140,14 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       .filter((m) => m.id === threadRootId || m.threadRootId === threadRootId)
       .sort((a, b) => a.seq - b.seq);
   }, [channelMessages, activeChannelId, threadRootId]);
-  // CL-9 N6 — 채팅 창은 채팅 줄기만 그린다. 작업 로그 칸(`lane = 'work'`) 글은 일마다 묶은 작업 로그 칸으로 간다.
-  const chatThread = useMemo(() => chatFeed(thread, threadRootId ?? null), [thread, threadRootId]);
-  const workLogRead = useThreadWorkLog(activeChannelId ?? null, threadRootId ?? null, thread.length - chatThread.length);
-  const workLogShown = thread.length !== chatThread.length || (workLogRead.kind === 'ok' && workLogRead.rows.length > 0);
-  const workLogCount = workLogRead.kind === 'ok' ? workLogRead.rows.length : thread.length - chatThread.length;
-  // 채팅 끝 「작업 로그 펴기」 줄의 열림 — 스레드마다 닫힌 채로 시작한다.
-  const [workLogInlineOpen, setWorkLogInlineOpen] = useState(false);
-  useEffect(() => { setWorkLogInlineOpen(false); }, [threadRootId]);
+  // s127 A — 작업 칸(`lane = 'work'`) 글도 채팅 자리에 그대로 두고 `groupAgentExchanges` 가 회색 띠로 접는다.
   // 옛/새 경계 줄 자리 — 받아 둔 글만으로 정한다(앞이 덜 받혔으면 옛 글이 안 보여 서지 않는다 — 보수적인 쪽이다).
   const laneBoundary = useMemo(() => laneBoundaryId(thread), [thread]);
+  // s127 A ⑤ — 사람이 답한 카드의 물음이 링크로 가리킨 미리보기에만 「✓답함 · 고른 선택지」.
+  const answered = useMemo(
+    () => answeredResults(thread, (id) => accounts[id]?.kind === 'human'),
+    [thread, accounts],
+  );
   // 자격 고정 줄 — 접힌 칩과 칩 줄이 같은 값을 본다(s213). 글이 늘면(시스템 줄 포함) 다시 읽는다.
   const credentials = useThreadCredentialRows(activeChannelId ?? null, threadRootId, thread.length);
   const planProgress = thread.find((m) => m.id === threadRootId)?.planProgress;
@@ -544,6 +540,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
 
   // 옛/새 경계 줄은 한 번만 — 목록을 그리는 동안 처음 표지 글이 든 자리에서 켠다(아래 map).
   let boundaryDrawn = false;
+  // s127 A ④ — 같은 미리보기의 옛 버전은 띠 안으로, 최신 카드에 「vN · N개 버전」.
+  const versionFold = collapseArtifactVersions(groupAgentExchanges(groupProgress(hideMyPressLinesUnderCards(thread, me?.id)), isAgent, threadRootId ?? undefined));
   return (
     /**
      * 폭: 고정 `w-96`(384px) → **가변 + 최소 480px**(계획 Task 10 Step 3) → 이제 **사람이
@@ -662,7 +660,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         {/* 지난 목적 확인 줄은 맨 끝에 접는다 — 앞 두 묶음이 낸 자리는 건드리지 않는다(`lib/loopWake`). */}
         {/* 내가 누른 에이전트 그림의 누름 줄은 그 카드가 이 스레드에 보이면 감춘다 — 카드 안 ✓ 가 대신한다(선택지 A안 #6). */}
         {/* 같은 실행 자격 넘김 줄은 마지막 하나만 남긴다(「×N」) — 이웃하지 않아도 묶는다(`lib/credFailoverFold`). */}
-        {foldCredFailovers(foldLoopWakes(groupAgentExchanges(groupProgress(hideMyPressLinesUnderCards(chatThread, me?.id)), isAgent, threadRootId ?? undefined)), credFoldOpen, highlightedId).map((slot) => {
+        {foldCredFailovers(foldLoopWakes(versionFold.slots), credFoldOpen, highlightedId).map((slot) => {
           // 옛/새 경계 줄은 경계 글이 든 자리 **바로 앞에** 한 번(시안 s350 ③, `lib/laneBoundary`).
           const rows: readonly MessageRow[] = slot.kind === 'credFold' || slot.kind === 'message'
             ? [slot.message]
@@ -705,6 +703,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
                 />
               )
               : (
+                <>
                 <MessageItem
                   key={slot.message.id}
                   message={slot.message}
@@ -712,6 +711,8 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
                   onOpenProfile={onOpenProfile}
                   onOpenSettings={onOpenSettings}
                 />
+                <ResultTags tag={versionFold.tags.get(slot.message.id)} answer={answered.get(slot.message.id)} />
+                </>
               )}
           </Fragment>
           );
@@ -787,33 +788,9 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
           work={workRead.kind === 'off' ? 'off' : workRead.kind === 'unknown' ? 'unknown' : 'ok'}
           onOpenMessage={openWorkMessage}
           onClose={() => setDrawerOpen(false)}
-        >
-          {workLogShown && <div className="border-t border-border"><ThreadWorkLog read={workLogRead} rootId={threadRootId ?? null} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} /></div>}
-        </ThreadWorkDrawer>
+        />
       )}
       </div>
-      {/* 오른쪽 칸은 서랍 하나다(designer #2) — 작업 로그는 열린 서랍 아래에만 붙는다. 서랍이 닫혔거나 좁아서(700px 미만)
-          서랍이 안 보이면 채팅 끝에 「작업 로그 N개 · 펴기」 한 줄을 두고 눌러서 아래로 편다(designer #3) — 채팅에서 뺀
-          작업 글이 어디에도 안 보이는 일이 없게. 서랍이 열려 있으면 넓을 때는 이 줄을 감춘다. */}
-      {workLogShown && (
-        <div data-testid="thread-work-log-inline" className={`border-t border-border text-meta ${stripShown && drawerShown ? '@[700px]:hidden' : ''}`}>
-          <button
-            type="button"
-            aria-expanded={workLogInlineOpen}
-            onClick={() => setWorkLogInlineOpen(!workLogInlineOpen)}
-            className="flex w-full items-center gap-2 px-4 py-1.5 text-left text-fg-muted hover:bg-surface-sunken"
-          >
-            <span aria-hidden="true">{workLogInlineOpen ? '▾' : '▸'}</span>
-            <span>{t('thread.workLog.toggle', { count: workLogCount })}</span>
-            <span className="ml-auto text-fg-subtle">{t(workLogInlineOpen ? 'thread.workLog.collapse' : 'thread.workLog.expand')}</span>
-          </button>
-          {workLogInlineOpen && (
-            <div className="max-h-[40vh] overflow-y-auto border-t border-border">
-              <ThreadWorkLog read={workLogRead} rootId={threadRootId ?? null} onOpenProfile={onOpenProfile} onOpenSettings={onOpenSettings} />
-            </div>
-          )}
-        </div>
-      )}
       <TypingLine />
       <div className="border-t border-border p-3">
         <PlanAskBar rootId={threadRootId} />
@@ -882,4 +859,20 @@ function replyStamp(at: string): number {
   const iso = at.replace(' ', 'T').replace(/([+-]\d\d)$/, '$1:00');
   const ms = Date.parse(iso);
   return Number.isNaN(ms) ? 0 : ms;
+}
+
+/** 결과 카드 밑의 작은 표지 — 버전 수(④)와 사람의 답(⑤). 둘 다 없으면 그리지 않는다. */
+function ResultTags({ tag, answer }: { tag: { version: number; count: number } | undefined; answer: ResultAnswer | undefined }) {
+  const t = useT();
+  if (!tag && !answer) return null;
+  return (
+    <div data-testid="result-tags" className="flex gap-2 px-4 pb-1 pl-14 text-meta text-fg-muted">
+      {tag && <span data-testid="result-versions">{t('thread.result.versions', { version: tag.version, count: tag.count })}</span>}
+      {answer && (
+        <span data-testid="result-answered" className="text-state-done">
+          {answer.label == null ? t('thread.result.answered') : t('thread.result.answeredWith', { label: answer.label })}
+        </span>
+      )}
+    </div>
+  );
 }
