@@ -460,10 +460,12 @@ pub async fn add_judged(
 pub const REMOVE_POOL_LINES_SQL: &str = "delete from agent_exec_credential a using exec_credential c \
       where a.agent_id = $1::uuid and c.id = a.credential_id and c.kind = 'pool' and c.operator_id = $2::uuid";
 
-/// X6a — [`REMOVE_POOL_LINES_SQL`] 의 단계 고르기(`CRED_TIER=on`) 판. 풀 줄은 여러 기기에 「있다」(`credential_presence`) — 뺀 기기
-/// 말고 그 에이전트가 돌 수 있는 기기(배정 ∪ 허용 표) 어디에도 있음 줄이 없는 풀 줄만 뺀다. 바인드 같음.
+/// X6a — [`REMOVE_POOL_LINES_SQL`] 의 단계 고르기(`CRED_TIER=on`) 판. 풀 줄은 여러 기기에 「있다」(`credential_presence`) — 뺀 기기에
+/// 있던 풀 줄 가운데, 그 에이전트가 돌 수 있는 다른 기기(배정 ∪ 허용 표) 어디에도 있음 줄이 없는 것만 뺀다. 뺀 기기와 상관없는 줄은
+/// 그대로 둔다. 바인드 같음.
 pub const REMOVE_POOL_LINES_TIER_SQL: &str = "delete from agent_exec_credential a using exec_credential c \
       where a.agent_id = $1::uuid and c.id = a.credential_id and c.kind = 'pool' \
+        and exists (select 1 from credential_presence px where px.credential_id = c.id and px.operator_id = $2::uuid) \
         and not exists (select 1 from credential_presence p \
               where p.credential_id = c.id and p.operator_id <> $2::uuid \
                 and (exists (select 1 from agent_assignment asg where asg.agent_id = $1::uuid and asg.operator_id = p.operator_id) \

@@ -2773,6 +2773,7 @@ export const en = {
   'execCred.remove': "Remove from list",
   'execCred.harnesses': "Harness {list}",
   'execCred.poolMeta': "Pool {pool}",
+  'execCred.presenceDevices': "On {n} device(s)",
   'execCred.poolHidden': "Pool name and device are visible only to the operator owner",
   'execCred.rename.action': "Rename {name}",
   'execCred.rename.label': "Pool row name",

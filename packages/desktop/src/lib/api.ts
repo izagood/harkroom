@@ -1805,6 +1805,24 @@ export interface ExecCredentialRow {
   keyLinkId: string | null; operatorId: string | null; poolName: string | null; usable: boolean; isDefault?: boolean;
   /** 허용 목록 안의 자리(0 이 맨 앞 = 기본). 서버 0.5.294~ — 없으면 옛 서버다. */
   position?: number;
+  /** X6a — 단계 고르기(`CRED_TIER=on`) 서버만 싣는다: 내가 그 줄의 주인인가(풀 줄 이름 바꾸기 판정). 없으면 옛 판정(첫 기기 주인). */
+  mine?: boolean;
+  /** X6a — 풀 줄이 「있다」고 보고한 살아 있는 기기 수(`on` 서버만, 풀 아니면 null). 있으면 풀 줄의 기기는 `operatorId` 하나가 아니다. */
+  presenceDevices?: number | null;
+}
+
+/** 풀 줄 이름을 바꿀 수 있나 — 서버가 `mine` 을 실으면(X6a, 단계 고르기 on) 그것, 아니면 옛 판정(그 줄 첫 기기의 주인). */
+export function canRenamePool(row: ExecCredentialRow, myOperators: ReadonlySet<string>): boolean {
+  if (row.kind !== 'pool') return false;
+  if (row.mine !== undefined) return row.mine;
+  return row.operatorId !== null && myOperators.has(row.operatorId);
+}
+
+/** 풀 줄이 그 기기에서 쓰일 수 있나(화면이 고를 거리를 좁힐 때만 — 최종 판정은 서버). X6a 서버(`presenceDevices` 있음)는 풀이 여러
+ *  기기에 있으므로 여기서 기기를 가르지 않는다 — 「모름」으로 두고 서버에 맡긴다. 옛 서버는 지금처럼 첫 기기와 견준다. */
+export function poolMaybeOn(row: ExecCredentialRow, operatorId: string): boolean {
+  if (row.presenceDevices !== undefined && row.presenceDevices !== null) return true;
+  return row.operatorId === operatorId;
 }
 /** 줄 상태 답의 한 줄(AG1). `why` 는 서버의 까닭 코드다 — 모르는 코드는 화면이 뭉뚱그려 적는다. */
 export interface ExecLineStatus {
