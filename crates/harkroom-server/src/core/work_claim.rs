@@ -235,6 +235,51 @@ macro_rules! candidate {
     };
 }
 
+/// 반납 알림 받을 기기(X4b) — 끝난 임대 `$1` 의 자격 줄을 **가진**(있음) 살아 있는 기기 가운데 `$2`(알림을 받겠다고 밝히고 붙어
+/// 있는 기기) 안에서, 그 에이전트를 잡을 **자격이 있고**(허용 줄 + [`entitled!`] — 여러 기기 잡기가 꺼져 있으면 배정 기기만) 그 에이전트에게
+/// 열린 작업이 있는 것. 돌려주는 줄: (기기 id, 에이전트 id). 알림일 뿐이다 — 받은 기기의 pull 이 잡기 술어·단계 문지기를 처음부터 다시 본다.
+/// - 있음 = 풀: 있음 줄(`credential_presence`, 쓸 수 있는 계정 수 ≠ 0) · 기기 로그인: 그 줄의 기기. 둘 다 기기 주인 = 자격 주인.
+/// - 키·기기 없는 로컬 줄은 기기에 묶인 칸이 없다 — 알리지 않는다(pull 주기가 줍는다).
+pub const NUDGE_TARGETS_SQL: &str = concat!(
+    "with l as ( \
+       select s.agent_id, s.credential_id from secret_turn_lease s \
+        where s.id = $1::uuid and s.ended_at is not null and s.credential_id is not null \
+     ), h as ( \
+       select p.operator_id, p.credential_id from credential_presence p join l on l.credential_id = p.credential_id \
+        where coalesce(p.usable, 1) > 0 \
+       union \
+       select c.operator_id, c.id from exec_credential c join l on l.credential_id = c.id \
+        where c.kind = 'local' and c.operator_id is not null \
+          and coalesce((select p.usable from credential_presence p \
+                         where p.credential_id = c.id and p.operator_id = c.operator_id), 1) > 0 \
+     ) \
+     select distinct o.id::text, l.agent_id::text \
+       from l \
+       join exec_credential c on c.id = l.credential_id \
+       join h on h.credential_id = c.id \
+       join operator o on o.id = h.operator_id \
+       join agent_operator_allow al on al.agent_id = l.agent_id and al.operator_id = o.id \
+       join account a on a.id = l.agent_id \
+       left join agent_config cfg on cfg.account_id = l.agent_id \
+      where c.kind in ('pool', 'local') and o.owner_account_id = c.owner_account_id \
+        and o.last_seen_at > now() - make_interval(secs => 120) \
+        and o.id = any($2::uuid[]) and ",
+    entitled!(),
+    " and exists (select 1 from work w where w.assignee_account_id = l.agent_id and w.closed_at is null \
+                    and (w.state = 'open' or (w.state in ('running', 'waiting') and not exists ( \
+                         select 1 from work ch where ch.parent_id = w.id and ch.closed_at is null)))) \
+      order by 1 limit 64"
+);
+
+/// 지금 스위치대로의 반납 알림 받을 기기 문장 — 여러 기기 잡기(X4a-2)가 켜져 있으면 배정 조각을 뺀 판.
+pub fn nudge_targets_sql(multi: bool) -> &'static str {
+    if multi {
+        multi_sql(NUDGE_TARGETS_SQL)
+    } else {
+        NUDGE_TARGETS_SQL
+    }
+}
+
 /// 후보 보기 — 잠그지 않고 「지금 잡을 수 있는 가장 앞 작업」과 그 뿌리를 읽는다. 인자는 [`candidate!`] 의 `$1`~`$4`(`$3` 은 null).
 pub const CANDIDATE_SQL: &str = concat!("select w.id::text, w.root_id::text ", candidate!(""));
 
@@ -1025,6 +1070,23 @@ mod tests {
     }
 
     use super::*;
+
+    /// X4b — 반납 알림 받을 기기 문장: 자격 술어를 그대로 쓰고, 여러 기기 판은 배정 조각만 뺀다.
+    #[test]
+    fn nudge_targets_keep_the_claim_predicate_and_drop_only_the_assignment_when_multi() {
+        let base = NUDGE_TARGETS_SQL;
+        assert!(base.contains(entitled!()));
+        assert_eq!(base.matches(ASSIGNED_HERE).count(), 1);
+        assert!(base.contains("s.ended_at is not null"));
+        assert!(base.contains("o.owner_account_id = c.owner_account_id"));
+        assert!(base.contains("o.id = any($2::uuid[])"));
+        assert!(base.contains("o.revoked_at is null"));
+        assert!(base.contains("c.kind in ('pool', 'local')"));
+        assert_eq!(nudge_targets_sql(false), base);
+        let m = nudge_targets_sql(true);
+        assert!(!m.contains(ASSIGNED_HERE));
+        assert_eq!(m.len() + ASSIGNED_HERE.len(), base.len());
+    }
 
     #[test]
     fn pull_wake_only_reads_the_wake_shape() {

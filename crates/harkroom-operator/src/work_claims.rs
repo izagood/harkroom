@@ -120,6 +120,8 @@ pub fn pull_enabled(raw: Option<&str>) -> bool {
 
 /// 좁히지 않은 잡기(I2d)를 이만큼마다 한 번 묻는다.
 pub const PULL_EVERY_MS: u64 = 15_000;
+/// 반납 알림(X4b, `work.nudge`)으로 당겨 묻는 최소 간격 — 알림이 몰려도 pull 을 이보다 잦게 보내지 않는다.
+pub const NUDGE_MIN_GAP_MS: u64 = 2_000;
 /// 한 번에 청하는 줄 수 상한(서버 상한과 같다).
 pub const PULL_MAX: usize = 8;
 /// pull 이 켜져 있을 때, 턴이 서지 않은 줄을 이만큼 지나면 놓는다(러너가 그 글을 집지 않았다).
@@ -363,6 +365,25 @@ impl WorkClaims {
             lease_secs: Some(LEASE_SECS),
             agents: Some(agents),
         })
+    }
+
+    /// 반납 알림(X4b, `work.nudge`)이 왔다 — pull 주기([`PULL_EVERY_MS`])를 기다리지 않고 다음 일(1초)에서 묻게 한다.
+    /// 잡을지는 서버가 그 pull 에서 다시 판정한다(알림은 힌트일 뿐이다). pull 이 꺼졌거나 · 물러났거나 · 그 에이전트가 이 기기의
+    /// 풀 에이전트가 아니거나 · 앞 pull 답을 기다리거나 · 마지막 pull 이 [`NUDGE_MIN_GAP_MS`] 안이면 아무 일도 없다. 당겼으면 true.
+    pub fn on_nudge(&mut self, pool_agent: bool, now: u64) -> bool {
+        if !self.pull_on
+            || self.off.is_some()
+            || self.pull_off.is_some()
+            || self.pulling.is_some()
+            || !pool_agent
+            || self
+                .last_pull_at
+                .is_some_and(|at| now.saturating_sub(at) < NUDGE_MIN_GAP_MS)
+        {
+            return false;
+        }
+        self.last_pull_at = None;
+        true
     }
 
     /// `work.pulled` 를 받았다.
@@ -1275,5 +1296,32 @@ mod tests {
         let rel = crate::turn_slots::TURN_SLOTS_RELEASE_PATH;
         on_slot_answer(&claims, "a1", &req(rel, "c1/t1"), ans(204, ""));
         assert_eq!(claims.lock().unwrap().tick(1, &|_| true).frames.len(), 1);
+    }
+
+    /// X4b — 반납 알림은 pull 이 켜진 풀 에이전트에서만, 최소 간격을 두고 다음 일에서 묻게 한다.
+    #[test]
+    fn nudge_pulls_early_only_when_pull_is_on_for_a_pool_agent() {
+        // pull 꺼짐 — 아무 일도 없다.
+        let mut off = opened();
+        assert!(!off.on_nudge(true, 100_000));
+        let mut w = pulling();
+        let now = 100_000;
+        assert!(w.pull(Some(4), 0, vec!["a1".into()], now).is_some());
+        // 앞 pull 답을 기다리는 동안은 당기지 않는다.
+        assert!(!w.on_nudge(true, now + 3_000));
+        let rid = match w.pulling.clone() {
+            Some((id, _, _)) => id,
+            None => panic!("pulling"),
+        };
+        w.on_pulled(&rid, &[], None, now + 100);
+        // 주기 안이라 그냥은 묻지 않는다.
+        assert!(w.pull(Some(4), 0, vec!["a1".into()], now + 3_000).is_none());
+        // 풀 에이전트가 아니면 당기지 않는다.
+        assert!(!w.on_nudge(false, now + 3_000));
+        // 최소 간격 안이면 당기지 않는다.
+        assert!(!w.on_nudge(true, now + NUDGE_MIN_GAP_MS - 1));
+        // 당기면 주기 전이라도 다음 일에서 묻는다.
+        assert!(w.on_nudge(true, now + 3_000));
+        assert!(w.pull(Some(4), 0, vec!["a1".into()], now + 3_001).is_some());
     }
 }

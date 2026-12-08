@@ -732,6 +732,10 @@
     "requestId": "q6",
     "works": [],
     "error": "work_pull_disabled"
+   },
+   {
+    "type": "work.nudge",
+    "agentId": "00000000-aaaa-4bbb-8ccc-000000000001"
    }
   ]
  },

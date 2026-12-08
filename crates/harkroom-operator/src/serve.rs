@@ -1221,6 +1221,12 @@ pub fn spawn_server_link(
             }
             return;
         }
+        // X4b — 반납 알림: 그 에이전트의 자격 줄이 풀렸다. 풀 에이전트면 pull 주기를 기다리지 않고 곧 묻는다(잡을지는 서버가 다시 판정).
+        if let harkroom_proto::p2::ServerToOperatorFrame::WorkNudge { agent_id } = &frame {
+            let pool = frames.is_pool(agent_id);
+            lock_claims(&frame_claims).on_nudge(pool, now_ms());
+            return;
+        }
         // I2b — 잡기·갱신의 답. 장부에만 적는다.
         match &frame {
             harkroom_proto::p2::ServerToOperatorFrame::WorkClaimed {

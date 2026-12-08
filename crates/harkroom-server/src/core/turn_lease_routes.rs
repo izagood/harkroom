@@ -326,6 +326,8 @@ pub async fn end(
         Ok(true) => {
             // 턴 끝 판정(그림자) — 요청 밖에서 기록만 한다. 응답은 그대로다.
             super::turn_end_judge::turn_ended(&id, &agent_id);
+            // X4b — 풀린 자격 줄을 가진 기기에 반납 알림(단계 `on` 일 때만, 요청 밖).
+            super::release_nudge::lease_ended(&id);
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(false) => not_found(),

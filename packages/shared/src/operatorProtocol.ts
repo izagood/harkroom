@@ -182,7 +182,12 @@ export type ServerToOperatorFrame =
   | {
       type: 'work.pulled'; requestId: string; error?: string;
       works: { workId: string; agentId: string; channelId: string; threadRootId: string; rootId: string; attempts: number; leaseExpiresAt: string }[];
-    };
+    }
+  /**
+   * 반납 알림(X4b) — 그 에이전트의 자격 줄 하나가 풀렸다. 에이전트 id 만 싣는다. 받은 쪽은 곧 `work.pull` 을 묻는다(잡을지는 서버가 다시 판정).
+   * hello 에 `workNudge: true` 를 실은 오퍼레이터에게만 간다.
+   */
+  | { type: 'work.nudge'; agentId: string };
 
 const OPERATOR_TYPES = new Set<OperatorToServerFrame['type']>([
   'hello', 'capabilities', 'runner.started', 'runner.exited', 'runner.parked', 'runner.announce', 'session.started', 'session.updated', 'session.ended',
@@ -191,11 +196,11 @@ const OPERATOR_TYPES = new Set<OperatorToServerFrame['type']>([
 ]);
 const SERVER_TYPES = new Set<ServerToOperatorFrame['type']>([
   'assign', 'unassign', 'assign.synced', 'agent.restart', 'runner.kill', 'pty.replay.request', 'pty.input', 'pty.resize', 'viewer.count', 'session.cancel', 'interactive.open',
-  'local.writer', 'local.view', 'gh.lines.set', 'wake', 'work.claimed', 'work.renewed', 'work.pulled',
+  'local.writer', 'local.view', 'gh.lines.set', 'wake', 'work.claimed', 'work.renewed', 'work.pulled', 'work.nudge',
 ]);
 
 /** `hello` 와 배정 넷(`assign`·`unassign`·`assign.synced`·`agent.restart`)만 러너 밖의 말이다 — 나머지는 전부 `runnerId` 가 있어야 한다. */
-const NO_RUNNER_ID = new Set<string>(['hello', 'runner.parked', 'capabilities', 'status', 'upgrade.progress', 'gh.report', 'gh.lines.result', 'gh.lines.set', 'wake', 'wake.ack', 'work.claim', 'work.renew', 'work.release', 'work.pull', 'work.claimed', 'work.renewed', 'work.pulled', 'account.pools', 'assign', 'unassign', 'assign.synced', 'agent.restart']);
+const NO_RUNNER_ID = new Set<string>(['hello', 'runner.parked', 'capabilities', 'status', 'upgrade.progress', 'gh.report', 'gh.lines.result', 'gh.lines.set', 'wake', 'wake.ack', 'work.claim', 'work.renew', 'work.release', 'work.pull', 'work.claimed', 'work.renewed', 'work.pulled', 'work.nudge', 'account.pools', 'assign', 'unassign', 'assign.synced', 'agent.restart']);
 
 function parse(raw: string, known: Set<string>): Record<string, unknown> | null {
   let value: unknown;
