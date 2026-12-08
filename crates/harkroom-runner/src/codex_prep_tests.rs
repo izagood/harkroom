@@ -303,3 +303,60 @@ fn turn_is_pinned_to_its_account_home() {
     assert!(!lane.home.exists());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// C1b — 시도마다 그 풀 계정 홈으로 묶는다. 활성 계정(`active.json`)과 무관하고, 턴 직전 맞추기도 그 풀 계정만 가리킨다.
+#[test]
+fn pool_account_turn_pins_that_pool_account() {
+    let root = std::env::temp_dir().join(format!("hk-codex-pool-turn-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (acc, pool_acc) = (root.join("acc"), root.join("acc/team/c2"));
+    for d in [acc.join("aa"), pool_acc.clone()] {
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("auth.json"), "{}").unwrap();
+    }
+    std::fs::write(acc.join("active.json"), r#"{"active":"aa"}"#).unwrap();
+    let env: Env = [
+        ("HOME", "/h".to_string()),
+        (
+            "HARKROOM_CODEX_ACCOUNTS_DIR",
+            acc.to_string_lossy().into_owned(),
+        ),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    let base = root.join("state/codex-home");
+    let prep = CodexPrep {
+        home: base.clone(),
+        sync_auth: true,
+        env,
+        pin: None,
+    };
+    let log = |_: &str| {};
+    let t = prep
+        .for_pool_account("team", "c2", &pool_acc, &log)
+        .unwrap();
+    assert_eq!(t.home, root.join("state/codex-pool-homes/team/c2"));
+    t.sync_link("t", &log);
+    assert_eq!(
+        std::fs::read_link(t.home.join("auth.json")).unwrap(),
+        pool_acc.join("auth.json")
+    );
+    // 이름이 경로 문법 밖이면 띄우지 않는다.
+    assert!(
+        prep.for_pool_account("../x", "c2", &pool_acc, &log)
+            .is_err()
+    );
+    // lane 러너는 풀 계정을 받지 않는다.
+    let lane = CodexPrep {
+        home: root.join("state/codex-provider-lane"),
+        sync_auth: false,
+        env: Env::new(),
+        pin: None,
+    };
+    assert!(
+        lane.for_pool_account("team", "c2", &pool_acc, &log)
+            .is_err()
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

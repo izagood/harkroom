@@ -428,3 +428,54 @@ fn terminal_turn_does_not_open_when_the_thread_pool_cannot_be_used() {
     }
     let _ = fs::remove_dir_all(&root);
 }
+
+fn codex_hub_at(root: &Path) -> AccountLaneHub {
+    let env = BTreeMap::from([
+        (
+            "HARKROOM_CODEX_ACCOUNTS_DIR".to_string(),
+            root.to_string_lossy().into_owned(),
+        ),
+        // claude 뿌리는 다른 자리 — codex 축이 claude 계정을 읽지 않는지 본다.
+        (
+            "HARKROOM_CLAUDE_ACCOUNTS_DIR".to_string(),
+            default_pool_root("codex-claude-side")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+    ]);
+    let source = LaneSource::codex_from_env(
+        &env,
+        Path::new("/nonexistent-home"),
+        "00000000-0000-4000-8000-000000000001",
+    );
+    assert_eq!(source.harness, harkroom_accounts::AccountHarness::Codex);
+    let store = Arc::new(SessionStore::new(root.join("sessions.json")));
+    AccountLaneHub::start(source, store, Arc::new(|_l: &str| {})).unwrap()
+}
+
+/// C1b — codex 풀 설정이 없으면 축은 `[None]`: codex 턴은 지금 길(`active.json` 계정 하나)로 돈다. 평평한 계정을 축으로 삼지 않는다.
+#[test]
+fn codex_lane_without_pools_file_is_the_default_login() {
+    let root = tmp("codex-nopools");
+    fs::create_dir_all(root.join("acct-a")).unwrap();
+    fs::write(root.join("active.json"), r#"{"account":"acct-a"}"#).unwrap();
+    let hub = codex_hub_at(&root);
+    assert_eq!(hub.lane_for("t1", None), vec![None]);
+    assert_eq!(hub.snapshot().pool, None);
+}
+
+/// C1b — codex 풀 설정이 있으면 그 풀의 계정들이 축이 되고, 계정 폴더는 codex 뿌리 아래다(claude 계정이 섞이지 않는다).
+#[test]
+fn codex_lane_with_pools_file_rotates_codex_accounts() {
+    let root = tmp("codex-pools");
+    fs::create_dir_all(root.join("team/c1")).unwrap();
+    fs::create_dir_all(root.join("team/c2")).unwrap();
+    fs::write(root.join("pools.json"), r#"{"defaultPool":"team"}"#).unwrap();
+    let hub = codex_hub_at(&root);
+    let lane = hub.lane_for("t1", None);
+    assert_eq!(lane.iter().flatten().count(), 2, "{lane:?}");
+    for a in lane.iter().flatten() {
+        assert!(a.config_dir.starts_with(root.join("team")), "{a:?}");
+        assert_eq!(a.pool.as_deref(), Some("team"));
+    }
+}

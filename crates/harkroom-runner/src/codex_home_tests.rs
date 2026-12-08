@@ -507,3 +507,37 @@ fn system_home_keeps_legacy_rules_and_never_follows_accounts() {
     assert!(fs::symlink_metadata(&auth).is_err());
     let _ = fs::remove_dir_all(&d);
 }
+
+#[test]
+fn pool_account_homes_link_the_pool_account_and_share_sessions() {
+    let (d, base, _e) = two_accounts("pool-acct");
+    let pool_acc = d.join("codex-pools/team/p1");
+    fs::create_dir_all(&pool_acc).unwrap();
+    fs::write(pool_acc.join("auth.json"), "{}").unwrap();
+    let (h, fix) = ensure_codex_pool_account_home(&base, "team", "p1", &pool_acc).unwrap();
+    assert_eq!(fix, AuthFileFix::None);
+    assert_eq!(h, d.join("state/codex-pool-homes/team/p1"));
+    assert_eq!(
+        fs::read_link(h.join("auth.json")).unwrap(),
+        pool_acc.join("auth.json")
+    );
+    // 평평한 계정 홈 자리와 겹치지 않는다.
+    assert!(!d.join("state/codex-homes/p1").exists());
+    assert_eq!(
+        fs::read_link(codex_sessions_dir(&h)).unwrap(),
+        codex_sessions_dir(&base)
+    );
+    // 같은 계정을 다시 맞춰도 링크는 그대로다.
+    let (h2, fix2) = ensure_codex_pool_account_home(&base, "team", "p1", &pool_acc).unwrap();
+    assert_eq!((h2, fix2), (h.clone(), AuthFileFix::None));
+    for (pool, acc) in [("..", "p1"), ("team", "../x"), ("a/b", "p1"), ("team", "")] {
+        assert!(
+            matches!(
+                ensure_codex_pool_account_home(&base, pool, acc, &pool_acc),
+                Err(CodexHomeError::InvalidAccountName)
+            ),
+            "{pool}/{acc}"
+        );
+    }
+    let _ = fs::remove_dir_all(&d);
+}

@@ -349,3 +349,46 @@ fn parked_session_still_honors_the_account_axis() {
     assert_eq!((got.last_fed_seq, got.turns_run), (0, 0));
     assert!(got.parked.contains_key("codex"));
 }
+
+#[test]
+fn codex_account_switch_keeps_session_and_moves_axis() {
+    // C1b — codex 계정 홈들은 세션 폴더 하나를 같이 쓴다: 계정을 넘겨도 대화를 잇고 기록의 계정·풀만 옮긴다.
+    let other = AccountAxis {
+        account: Some("a2"),
+        pool: Some("p2"),
+    };
+    let r = used(reconcile_record(
+        Some(rec(AgentHarness::Codex)),
+        AgentHarness::Codex,
+        other,
+        &mut ids(),
+    ));
+    assert_eq!(r.session_id.as_deref(), Some("old"));
+    assert_eq!((r.last_fed_seq, r.turns_run), (10, 3));
+    assert_eq!(r.claude_account.as_deref(), Some("a2"));
+    assert_eq!(r.claude_pool, Some(Some("p2".into())));
+}
+
+#[test]
+fn codex_without_pools_keeps_old_record() {
+    // 풀 설정이 없으면 축은 `[None]` — 계정 칸이 없던 옛 codex 기록은 세션을 그대로 잇는다.
+    let old = SessionRecord {
+        claude_account: None,
+        claude_pool: None,
+        ..rec(AgentHarness::Codex)
+    };
+    let none = AccountAxis {
+        account: None,
+        pool: None,
+    };
+    let r = used(reconcile_record(
+        Some(old.clone()),
+        AgentHarness::Codex,
+        none,
+        &mut ids(),
+    ));
+    assert_eq!(r.session_id.as_deref(), Some("old"));
+    assert_eq!((r.last_fed_seq, r.turns_run), (10, 3));
+    assert_eq!(r.claude_account, None);
+    assert_eq!(r.claude_pool, Some(None));
+}

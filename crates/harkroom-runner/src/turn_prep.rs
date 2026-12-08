@@ -79,6 +79,12 @@ pub fn reconcile_record(
         }
     }
     let pool_axis = pooled(harness);
+    // codex(C1b)는 계정 홈들이 세션 폴더 하나를 같이 쓴다 — 계정이 바뀌어도 대화를 잇고, 기록의 계정·풀만 이 턴 것으로 옮긴다.
+    if pool_axis && !crate::adapter::sessions_per_account(harness) {
+        rec.claude_account = axis.account.map(str::to_string);
+        rec.claude_pool = Some(axis.pool.map(str::to_string));
+        return RecordChoice::Use(rec);
+    }
     let account_changed = pool_axis
         && (rec.claude_account.as_deref() != axis.account
             || rec

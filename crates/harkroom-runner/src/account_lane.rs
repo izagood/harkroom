@@ -65,6 +65,8 @@ pub struct LaneSource {
     pub fixed: Option<CurrentLane>,
     /// 풀 env 의 새 이름과 옛 이름이 서로 다른 값이다 — 어느 풀인지 짐작하지 않고 `load` 가 이 글로 실패한다(풀 이름은 없다).
     pub pool_env_conflict: Option<String>,
+    /// 이 축이 어느 하네스의 계정 묶음인가(C1b). claude 가 기본 — codex 축은 [`LaneSource::codex_from_env`] 로만 만든다.
+    pub harness: harkroom_accounts::AccountHarness,
 }
 
 impl LaneSource {
@@ -84,7 +86,29 @@ impl LaneSource {
                 chain: None,
             }),
             pool_env_conflict: None,
+            harness: harkroom_accounts::AccountHarness::Claude,
         })
+    }
+
+    /// codex 계정 축(C1b) — 뿌리는 codex 계정 뿌리, 풀 설정은 codex 풀 파일이다. 풀 설정 파일이 없으면 축은 비고(`[None]`),
+    /// codex 턴은 지금 길(`active.json` 계정 하나의 홈)로 돈다. 강제 풀·순서 env 는 claude 것이라 읽지 않는다 — 그 턴의 풀은
+    /// 서버가 정하는 길(C2)이 따로 붙는다.
+    pub fn codex_from_env(env: &BTreeMap<String, String>, home: &Path, agent_id: &str) -> Self {
+        let get = |k: &str| env.get(k).cloned();
+        LaneSource {
+            root: harkroom_accounts::accounts_root(
+                harkroom_accounts::AccountHarness::Codex,
+                get,
+                home,
+            ),
+            agent_id: agent_id.to_string(),
+            forced_pool: None,
+            order: None,
+            env: env.clone(),
+            fixed: None,
+            pool_env_conflict: None,
+            harness: harkroom_accounts::AccountHarness::Codex,
+        }
     }
 
     pub fn from_env(env: &BTreeMap<String, String>, home: &Path, agent_id: &str) -> Self {
@@ -102,6 +126,7 @@ impl LaneSource {
             env: env.clone(),
             fixed: None,
             pool_env_conflict,
+            harness: harkroom_accounts::AccountHarness::Claude,
         }
     }
 
@@ -113,7 +138,8 @@ impl LaneSource {
         if let Some(conflict) = &self.pool_env_conflict {
             return Err(conflict.clone());
         }
-        let l = harkroom_accounts::load_claude_account_lane(
+        let l = harkroom_accounts::load_account_lane(
+            self.harness,
             &self.root,
             &self.agent_id,
             self.forced_pool.as_deref(),
