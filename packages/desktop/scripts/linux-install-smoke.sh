@@ -56,9 +56,13 @@ done
 runuser -u tester -- env LAUNCH_SMOKE_MATCH=/usr/bin/harkroom- xvfb-run -a /smoke.sh /usr/bin/harkroom-desktop 10
 '
 
-run "AppImage: webkit 없는 빈 24.04 → 기동" '
+# AppImage 는 gtk·pango·fribidi 같은 데스크톱 기본 라이브러리를 **동봉하지 않는다**(첫 실측: 아무것도 없는
+# 컨테이너에서 libfribidi.so.0 을 못 찾아 127 로 끝났다). Ubuntu 데스크톱에는 늘 있는 것이라 gtk3 만 깔아
+# 데스크톱 바닥을 흉내 내고, webkit 은 깔지 않아 AppImage 가 그것을 스스로 싣는지를 본다.
+run "AppImage: gtk3 만 있고 webkit 없는 24.04 → 기동" '
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
+apt-get install -y -qq --no-install-recommends libgtk-3-0t64 >/dev/null
 '"$harness"'
 if dpkg-query -W libwebkit2gtk-4.1-0 >/dev/null 2>&1; then echo "::error::시험 도구가 webkit 을 끌어왔다 — AppImage 동봉 확인이 무의미하다"; exit 1; fi
 cp "$APPIMAGE_PATH" /home/tester/app.AppImage && chown tester /home/tester/app.AppImage && chmod +x /home/tester/app.AppImage
