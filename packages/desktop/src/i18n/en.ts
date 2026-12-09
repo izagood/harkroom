@@ -5257,6 +5257,7 @@ export const en = {
   'notice.savedSessionExpired': 'Your saved session has expired, or it was signed out elsewhere. Please sign in again.',
   'notice.savedSessionUnreachable': 'Could not reach {host}. Your saved communities are kept — sign in again, or restart the app to retry.',
   'notice.sessionSaveFailed': 'Could not save your session to the OS keychain. You can keep using the app now, but you will need to sign in again the next time you open it.',
+  'notice.sessionSaveFailedLinux': 'Could not save your session — no secret store (Secret Service, e.g. GNOME Keyring) is available. Install or unlock gnome-keyring and sign in again to stay signed in next time. You can keep using the app now.',
   'notice.lastCommunity': 'The last community can\'t be removed.',
   // 서버 오류 code → 사전(i18n P5 ②b, lib/errorText.ts). 뜻이 code 하나로 정해지는 것만 — not_found·forbidden·bad_request
   // 처럼 자리마다 뜻이 다른 code 는 넣지 않는다(서버 원문이 「무엇이」 를 말한다).
@@ -6844,6 +6845,7 @@ export const en = {
   'loginItem.row.approval': "Waiting for macOS — allow Harkroom from Open System Settings to turn it on.",
   'loginItem.row.failed': "Couldn't turn it on — {reason}",
   'loginItem.row.system': "Removed from Login Items in System Settings. Turn this switch on to add it back.",
+  'loginItem.row.systemLinux': "Start at login was turned off or removed outside Harkroom. Turn this switch on to add it back.",
   'loginItem.chip.approval': "Approval needed",
   'loginItem.chip.failed': "Couldn't turn on",
   'loginItem.openSystem': "Open System Settings",

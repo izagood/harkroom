@@ -146,27 +146,171 @@ mod mac {
 #[cfg(target_os = "macos")]
 pub use mac::{launched_at_login, open_settings, raw_status, set, status};
 
-#[cfg(not(target_os = "macos"))]
+/// Linux: XDG autostart(`$XDG_CONFIG_HOME/autostart/harkroom.desktop`, L1a). macOS 로그인 항목과 같은 뜻 —
+/// 로그인하면 앱째 **창 없이** 뜬다(`--autostart` 인자로 `launched_at_login` 이 안다).
+///
+/// 무엇을 띄울지는 여기서 정한다(웹뷰는 불리언만 넘긴다): AppImage 로 떴으면 `$APPIMAGE`(그 파일), 아니면 지금 실행
+/// 파일(deb 은 `/usr/bin/harkroom`). 우리가 쓴 파일인지는 `X-Harkroom-Autostart=1` 줄로 가린다 — 사람이 손으로 만든 같은
+/// 이름 파일을 끄기가 지우지 않는다.
+#[cfg(target_os = "linux")]
+mod xdg {
+    use super::Status;
+    use std::path::{Path, PathBuf};
+
+    pub const FILE_NAME: &str = "harkroom.desktop";
+    pub const MARKER: &str = "X-Harkroom-Autostart=1";
+    pub const ARG: &str = "--autostart";
+
+    pub fn dir_from(xdg_config_home: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
+        match xdg_config_home {
+            // 명세: 절대 경로가 아니면 무시한다.
+            Some(x) if x.starts_with('/') => Some(PathBuf::from(x).join("autostart")),
+            _ => home.map(|h| h.join(".config").join("autostart")),
+        }
+    }
+
+    fn file() -> Option<PathBuf> {
+        let x = std::env::var("XDG_CONFIG_HOME").ok();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        dir_from(x.as_deref(), home.as_deref()).map(|d| d.join(FILE_NAME))
+    }
+
+    /// Desktop Entry 명세의 Exec 인자 따옴표: `"…"` 안에서 `"` `` ` `` `$` `\` 를 역슬래시로, `%` 는 `%%` 로.
+    pub fn exec_quote(arg: &str) -> String {
+        let mut out = String::from("\"");
+        for c in arg.chars() {
+            match c {
+                '"' | '`' | '$' | '\\' => {
+                    out.push('\\');
+                    out.push(c);
+                }
+                '%' => out.push_str("%%"),
+                _ => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+
+    pub fn entry_text(exe: &str) -> String {
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Harkroom\nExec={} {ARG}\nIcon=harkroom\nTerminal=false\nX-GNOME-Autostart-enabled=true\n{MARKER}\n",
+            exec_quote(exe)
+        )
+    }
+
+    /// 파일 글 → 상태. 우리 표지가 있고 `Hidden=true`·`X-GNOME-Autostart-enabled=false` 가 아니면 켜짐.
+    pub fn status_of(text: Option<&str>) -> Status {
+        let Some(text) = text else { return Status::Off };
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        if !lines.contains(&MARKER) {
+            return Status::Off;
+        }
+        if lines.iter().any(|l| *l == "Hidden=true" || *l == "X-GNOME-Autostart-enabled=false") {
+            return Status::Off;
+        }
+        Status::On
+    }
+
+    fn launch_target() -> Result<String, String> {
+        if let Some(app_image) = std::env::var_os("APPIMAGE") {
+            return app_image.into_string().map_err(|_| "AppImage path is not UTF-8".to_string());
+        }
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        exe.into_os_string().into_string().map_err(|_| "executable path is not UTF-8".to_string())
+    }
+
+    pub fn status() -> Status {
+        let Some(f) = file() else { return Status::Unknown };
+        status_at(&f)
+    }
+
+    pub fn set(enabled: bool) -> Result<Status, String> {
+        let f = file().ok_or("HOME is not set")?;
+        let target = if enabled { Some(launch_target()?) } else { None };
+        set_at(&f, target.as_deref())
+    }
+
+    pub fn status_at(f: &Path) -> Status {
+        status_of(std::fs::read_to_string(f).ok().as_deref())
+    }
+
+    /// `target` 이 있으면 그것을 띄우는 항목을 쓰고(켜기), 없으면 우리가 쓴 항목만 지운다(끄기).
+    pub fn set_at(f: &Path, target: Option<&str>) -> Result<Status, String> {
+        if let Some(exe) = target {
+            let dir = f.parent().ok_or("bad autostart path")?;
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            let tmp = dir.join(format!(".{FILE_NAME}.tmp"));
+            std::fs::write(&tmp, entry_text(exe)).map_err(|e| e.to_string())?;
+            std::fs::rename(&tmp, f).map_err(|e| e.to_string())?;
+        } else {
+            match std::fs::read_to_string(f) {
+                // 우리가 쓴 파일만 지운다.
+                Ok(text) if text.lines().any(|l| l.trim() == MARKER) => {
+                    std::fs::remove_file(f).map_err(|e| e.to_string())?;
+                }
+                Ok(_) => return Err(format!("{} was not written by Harkroom", f.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(status_at(f))
+    }
+
+    /// 기동 확인(`HARKROOM_LAUNCH_SMOKE`)용 — 실제 자리(`~/.config/autostart`)를 건드리지 않고 임시 폴더에서 켜고 끈다.
+    pub fn smoke_line() -> String {
+        let f = std::env::temp_dir().join(format!("harkroom-smoke-autostart-{}", std::process::id())).join(FILE_NAME);
+        let target = launch_target().unwrap_or_else(|e| format!("<{e}>"));
+        let on = set_at(&f, Some(&target));
+        let exec = std::fs::read_to_string(&f).ok().and_then(|t| t.lines().find(|l| l.starts_with("Exec=")).map(str::to_string));
+        let off = set_at(&f, None);
+        let _ = std::fs::remove_dir(f.parent().unwrap_or(Path::new("/nonexistent")));
+        format!("xdg autostart on={:?} off={:?} {}", on.map(|s| s.as_str()), off.map(|s| s.as_str()), exec.unwrap_or_default())
+    }
+
+    pub fn launched_at_login() -> bool {
+        std::env::args().skip(1).any(|a| a == ARG)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use xdg::{launched_at_login, set, smoke_line, status};
+
+#[cfg(target_os = "linux")]
+pub fn raw_status() -> Option<isize> {
+    Some(match status() {
+        Status::On => 1,
+        _ => 0,
+    })
+}
+
+/// Linux 에는 열 「시스템 설정 › 로그인 항목」이 없다 — 토글이 곧 그 설정이다.
+#[cfg(target_os = "linux")]
+pub fn open_settings() -> Result<(), String> {
+    Err("not available on Linux".into())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn status() -> Status {
     Status::Unsupported
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn set(_enabled: bool) -> Result<Status, String> {
-    Err("macOS only".into())
+    Err("not supported on this OS yet".into())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn open_settings() -> Result<(), String> {
-    Err("macOS only".into())
+    Err("not supported on this OS yet".into())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn raw_status() -> Option<isize> {
     None
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn launched_at_login() -> bool {
     false
 }
@@ -190,4 +334,36 @@ mod tests {
         let names: Vec<_> = all.iter().map(|s| s.as_str()).collect();
         assert_eq!(names, ["unsupported", "off", "on", "approval", "unknown"]);
     }
+
+    #[cfg(target_os = "linux")]
+    mod xdg_tests {
+        use super::super::xdg::*;
+        use super::Status;
+        use std::path::Path;
+
+        #[test]
+        fn 자리는_xdg_config_home_절대경로만_따르고_아니면_home_config() {
+            assert_eq!(dir_from(Some("/x/cfg"), Some(Path::new("/home/alice"))).unwrap(), Path::new("/x/cfg/autostart"));
+            assert_eq!(dir_from(Some("rel"), Some(Path::new("/home/alice"))).unwrap(), Path::new("/home/alice/.config/autostart"));
+            assert_eq!(dir_from(None, Some(Path::new("/home/alice"))).unwrap(), Path::new("/home/alice/.config/autostart"));
+            assert!(dir_from(None, None).is_none());
+        }
+
+        #[test]
+        fn exec_따옴표는_명세대로() {
+            assert_eq!(exec_quote("/usr/bin/harkroom"), "\"/usr/bin/harkroom\"");
+            assert_eq!(exec_quote("/h/My $Apps/a\"b%.AppImage"), "\"/h/My \\$Apps/a\\\"b%%.AppImage\"");
+        }
+
+        #[test]
+        fn 우리_표지가_있고_꺼짐_표시가_없을_때만_켜짐() {
+            let on = entry_text("/usr/bin/harkroom");
+            assert!(on.contains("Exec=\"/usr/bin/harkroom\" --autostart"));
+            assert_eq!(status_of(Some(&on)), Status::On);
+            assert_eq!(status_of(Some(&format!("{on}Hidden=true\n"))), Status::Off);
+            assert_eq!(status_of(Some("[Desktop Entry]\nExec=harkroom\n")), Status::Off);
+            assert_eq!(status_of(None), Status::Off);
+        }
+    }
 }
+

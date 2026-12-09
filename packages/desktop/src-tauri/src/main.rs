@@ -1234,6 +1234,8 @@ fn main() {
             // 기동 확인(`scripts/launch-smoke.sh`)이 "setup 을 지났다"를 읽는 표지. 켜지 않으면 아무것도 안 한다.
             if std::env::var_os("HARKROOM_LAUNCH_SMOKE").is_some() {
                 eprintln!("harkroom-launch-smoke: login_item raw_status={:?}", login_item::raw_status());
+                #[cfg(target_os = "linux")]
+                eprintln!("harkroom-launch-smoke: {}", login_item::smoke_line());
                 eprintln!("harkroom-launch-smoke: setup done");
             }
             Ok(())
