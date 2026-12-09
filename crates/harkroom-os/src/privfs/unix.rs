@@ -7,12 +7,7 @@ use std::path::Path;
 /// 그 자리에 링크가 있어도 링크를 따라가 대상을 덮지 않고 링크째 바뀐다. `tmp` 이름은 호출부가 짓는다.
 pub fn write_via_tmp(tmp: &Path, path: &Path, body: &[u8]) -> io::Result<()> {
     let res = (|| {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(tmp)?;
+        let mut f = create_new_private_nofollow(tmp)?;
         f.write_all(body)?;
         f.sync_all()?;
         fs::rename(tmp, path)
@@ -21,6 +16,30 @@ pub fn write_via_tmp(tmp: &Path, path: &Path, body: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(tmp);
     }
     res
+}
+
+/// 0600 새 파일(`create_new`)을 연다. 링크를 따로 막지 않는다(`create_new` 는 그 자리에 무엇이 있으면 실패한다).
+pub fn create_new_private(path: &Path) -> io::Result<fs::File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+/// 0600 새 파일(`create_new`·`O_NOFOLLOW`)을 연다.
+pub fn create_new_private_nofollow(path: &Path) -> io::Result<fs::File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+}
+
+/// 연 파일의 권한을 0600 으로 맞춘다(umask 를 탄 mode 를 다시 박는다).
+pub fn set_file_private(f: &fs::File) -> io::Result<()> {
+    f.set_permissions(fs::Permissions::from_mode(0o600))
 }
 
 /// `path` 를 0600 으로 열어(`create`·`truncate`) 그 자리에 쓴다. 새로 만들 때만 0600 이 먹는다(있던 파일의 권한은 그대로).
@@ -114,6 +133,29 @@ mod tests {
         assert!(ensure_owned_private_dir(&open).is_err());
         std::os::unix::fs::symlink(&ok, d.join("ln")).unwrap();
         assert!(ensure_owned_private_dir(&d.join("ln")).is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn create_new_private_is_0600_and_refuses_existing() {
+        let d = tmpdir("cnew");
+        let p = d.join("f");
+        drop(create_new_private(&p).unwrap());
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(create_new_private(&p).is_err());
+        std::os::unix::fs::symlink(d.join("nowhere"), d.join("ln")).unwrap();
+        assert!(create_new_private_nofollow(&d.join("ln")).is_err());
+        assert!(!d.join("nowhere").exists());
+        let f = create_new_private_nofollow(&d.join("g")).unwrap();
+        fs::set_permissions(d.join("g"), fs::Permissions::from_mode(0o644)).unwrap();
+        set_file_private(&f).unwrap();
+        assert_eq!(
+            fs::metadata(d.join("g")).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         fs::remove_dir_all(&d).unwrap();
     }
 

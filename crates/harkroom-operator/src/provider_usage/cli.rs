@@ -44,11 +44,7 @@ pub fn default_usage_probe_dir() -> PathBuf {
 }
 
 fn ensure_probe_dir(dir: &Path) {
-    use std::os::unix::fs::DirBuilderExt;
-    let _ = std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir);
+    let _ = harkroom_os::privfs::create_dir_all_private(dir);
 }
 
 // ── Claude `/usage` ─────────────────────────────────────────────────────────────

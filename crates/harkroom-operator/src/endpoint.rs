@@ -14,7 +14,7 @@ use harkroom_proto::p3::DaemonIdentity;
 use harkroom_roots::{EndpointPaths, daemon_endpoint_paths};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 
 const MAX_CLAIM_ATTEMPTS: u32 = 3;
@@ -39,11 +39,7 @@ pub fn random_hex(n: usize) -> std::io::Result<String> {
 
 fn write_private(path: &str, body: &[u8]) -> std::io::Result<()> {
     let tmp = format!("{path}.{}", random_hex(4)?);
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let mut f = harkroom_os::privfs::create_new_private(std::path::Path::new(&tmp))?;
     f.write_all(body)?;
     f.sync_all()?;
     fs::rename(&tmp, path)
@@ -171,7 +167,7 @@ fn reclaim_socket_name(socket_path: &str, evidenced: Option<Inode>) -> std::io::
 pub fn claim(root: &str, identity: &DaemonIdentity) -> std::io::Result<ClaimOutcome> {
     let paths = daemon_endpoint_paths(root);
     fs::create_dir_all(&paths.dir)?;
-    fs::set_permissions(&paths.dir, fs::Permissions::from_mode(0o700))?;
+    harkroom_os::privfs::set_dir_private(std::path::Path::new(&paths.dir))?;
     for _ in 0..MAX_CLAIM_ATTEMPTS {
         let temp = format!("{}/.p{}", paths.dir, random_hex(5)?);
         let listener = UnixListener::bind(&temp)?;
