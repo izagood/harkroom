@@ -712,6 +712,7 @@ where
                 agent_account_id: self.cfg.me_id.clone(),
                 channel_id: target.channel_id.clone(),
                 thread_root_id: Some(target.thread_root_id.clone()),
+                work_id: target.work_id.clone(),
                 harness: harness.as_str().to_string(),
                 mode: None,
                 // 첫 값일 뿐이다 — 계획(`TurnCommandOptions.stdin_file`)은 시도마다 지어지므로, 띄우기 직전에 그 시도의
