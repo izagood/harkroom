@@ -58,6 +58,11 @@ async fn agent_title_is_set_once_and_manual_overrides_and_clears() {
         return;
     };
     let pool = PgPool::connect(&url).await.unwrap();
+    // 쓰기는 `THREAD_TITLE_PRIVILEGES` 만 가진 역할로(db-test-grants.sh 가 넘긴다 — 없으면 관리 연결).
+    let wp = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => pool.clone(),
+    };
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -91,7 +96,7 @@ async fn agent_title_is_set_once_and_manual_overrides_and_clears() {
     // 사람 계정은 도구로 못 쓴다.
     let r = answer(
         &pool,
-        Some(&pool),
+        Some(&wp),
         &human,
         &json!({ "threadRootId": root, "title": "x" }),
     )
@@ -103,7 +108,7 @@ async fn agent_title_is_set_once_and_manual_overrides_and_clears() {
     let r = payload(
         &answer(
             &pool,
-            Some(&pool),
+            Some(&wp),
             &agent,
             &json!({ "threadRootId": root, "title": " 창 제목\n구별 " }),
         )
@@ -121,7 +126,7 @@ async fn agent_title_is_set_once_and_manual_overrides_and_clears() {
     let r = payload(
         &answer(
             &pool,
-            Some(&pool),
+            Some(&wp),
             &agent,
             &json!({ "threadRootId": root, "title": "다른 제목" }),
         )
@@ -134,7 +139,7 @@ async fn agent_title_is_set_once_and_manual_overrides_and_clears() {
 
     // 사람이 고치면 manual 칸, 비우면 null 로 돌아가고 agent 칸은 남는다.
     let w = write(
-        &pool,
+        &wp,
         &human.id,
         &ch,
         &root,
@@ -151,7 +156,7 @@ async fn agent_title_is_set_once_and_manual_overrides_and_clears() {
         }
     );
     let same = write(
-        &pool,
+        &wp,
         &human.id,
         &ch,
         &root,
@@ -160,7 +165,7 @@ async fn agent_title_is_set_once_and_manual_overrides_and_clears() {
     .await
     .unwrap();
     assert!(!same.changed);
-    let w = write(&pool, &human.id, &ch, &root, &TitleWrite::Manual(None))
+    let w = write(&wp, &human.id, &ch, &root, &TitleWrite::Manual(None))
         .await
         .unwrap();
     assert_eq!(
@@ -181,7 +186,7 @@ async fn agent_title_is_set_once_and_manual_overrides_and_clears() {
     .await;
     let r = answer(
         &pool,
-        Some(&pool),
+        Some(&wp),
         &agent,
         &json!({ "threadRootId": reply, "title": "x" }),
     )
