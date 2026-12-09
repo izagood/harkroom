@@ -259,14 +259,8 @@ impl SessionStore {
 /// 읽는다. 링크·일반 파일이 아닌 것은 「못 읽음」으로 다룬다(빈 상태로 시작 — 원본은 건드리지 않는다).
 fn read_nofollow(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let f = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    if !f.metadata()?.is_file() {
-        return Err(std::io::Error::other("일반 파일이 아니다"));
-    }
+    // 링크·FIFO·일반 파일이 아닌 것은 `open_read_nofollow` 가 오류로 돌려준다(Windows 는 reparse point 거절).
+    let f = harkroom_os::privfs::open_read_nofollow(path)?;
     let mut s = String::new();
     { f }.read_to_string(&mut s)?;
     Ok(s)
@@ -274,7 +268,6 @@ fn read_nofollow(path: &Path) -> std::io::Result<String> {
 
 /// 유일한 tmp 이름에 0o600 으로 다 쓴 뒤 rename — 쓰는 도중 죽어도 기존 파일은 온전하다.
 fn flush(file: &Path, sessions: &BTreeMap<String, SessionRecord>) -> std::io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -288,12 +281,7 @@ fn flush(file: &Path, sessions: &BTreeMap<String, SessionRecord>) -> std::io::Re
     let body = serde_json::to_string_pretty(&Value::Object(map)).map_err(std::io::Error::other)?;
     let tmp = PathBuf::from(format!("{}.{}.tmp", file.display(), random_uuid()));
     let res = (|| {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&tmp)?;
+        let mut f = harkroom_os::privfs::create_new_private_nofollow(&tmp)?;
         f.write_all(body.as_bytes())?;
         f.sync_all()?;
         fs::rename(&tmp, file)
