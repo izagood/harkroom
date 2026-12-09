@@ -249,6 +249,11 @@ export interface AgentView extends AccountView, AgentConfig {
   chromeEnabled?: boolean;
   /** 이 에이전트에 붙는 MCP 서버 **이름**들 — `mcp_server` 레지스트리의 부분집합(스펙 §6). 정의는 오퍼레이터 머신에 있다. */
   mcpServers: string[];
+  /**
+   * 하네스 집합(migration 244 `agent_harness`) — 첫 칸이 기본 하네스(`harness`), 뒤가 더 돌릴 수 있는 하네스. 목록
+   * (`GET /accounts/agents`)에만 싣는다. 옛 서버·그 표를 못 읽는 서버는 싣지 않는다 — 없으면 `harness` 하나로 본다.
+   */
+  harnesses?: string[];
 }
 
 /** MCP 레지스트리 한 줄(스펙 2026-09-20 §6). 이름과 자격증명 종류뿐이다 — 정의·토큰은 여기 없다. */

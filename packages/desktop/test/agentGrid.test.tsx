@@ -353,6 +353,25 @@ describe('AgentGrid — 카드가 올리는 셋 (설정)', () => {
     expect(card.textContent).toContain('sonnet-4.6');
   });
 
+  /** E — 하네스 집합이 둘 이상이면 칩 묶음. 기본(`harness`)이 맨 앞·★, 서버 차례가 어긋나도 기본을 다른 칩에 달지 않는다. */
+  it('하네스가 둘 이상이면 기본 ★ 칩이 맨 앞인 칩 묶음이다', () => {
+    grid({ agents: [agent('alpha', { harness: 'claude-code', harnesses: ['codex', 'claude-code', 'codex'] })] });
+    const [first, second, ...rest] = Array.from(screen.getByTestId('agent-harness-chips-alpha').children);
+    expect(rest).toHaveLength(0);
+    expect(first).toBe(screen.getByTestId('agent-harness-chip-default-alpha'));
+    expect(first?.textContent).toContain('claude-code');
+    expect(first?.textContent).toContain('★');
+    expect(first?.getAttribute('title')).toBe('claude-code · 기본 하네스');
+    expect(second?.textContent).toBe('codex');
+  });
+
+  it('하네스가 하나뿐이거나 칸이 없으면(옛 서버) 지금처럼 글자 하나다', () => {
+    grid({ agents: [agent('alpha', { harnesses: ['claude-code'] }), agent('beta', { handle: 'beta', id: 'id-beta' })] });
+    expect(screen.queryByTestId('agent-harness-chips-alpha')).toBeNull();
+    expect(screen.queryByTestId('agent-harness-chips-beta')).toBeNull();
+    expect(screen.getByTestId('agent-grid').textContent).not.toContain('★');
+  });
+
   /**
    * **`model === null` 은 '모른다'가 아니다** — `AgentConfig.model` 의 계약이 *"harness
    * 기본값 사용"* 이고, 그것은 **결정**이다. 빈 칸으로 두면 "모델을 모른다"로 읽히고
@@ -1122,5 +1141,17 @@ describe('AgentGrid — 「머지 N」(스레드 febe9ff8 P1)', () => {
   it('사이드바 자리에는 정보 줄이 없으니 숫자도 없다', () => {
     grid({ agents: [agent('alpha')], mergeCounts: { 'id-alpha': { repos: 2, orgs: 0 } }, place: 'sidebar' });
     expect(screen.queryByTestId('agent-merge-count-alpha')).toBeNull();
+  });
+});
+
+describe('withHarnessSet — 한 줄 답으로 갈 때 하네스 집합 지키기(E)', () => {
+  it('한 줄 답에 칸이 없고 기본 하네스가 같으면 옛 집합을 든다', async () => {
+    const { withHarnessSet } = await import('../src/components/settings/AgentsSettings');
+    const prev = agent('alpha', { harnesses: ['claude-code', 'codex'] });
+    expect(withHarnessSet(prev, agent('alpha', { model: 'x' })).harnesses).toEqual(['claude-code', 'codex']);
+    // 기본 하네스가 바뀌면 집합도 바뀌었다 — 옛 것을 들고 가지 않는다.
+    expect(withHarnessSet(prev, agent('alpha', { harness: 'codex' })).harnesses).toBeUndefined();
+    // 답에 칸이 있으면 그것이 이긴다.
+    expect(withHarnessSet(prev, agent('alpha', { harnesses: ['claude-code'] })).harnesses).toEqual(['claude-code']);
   });
 });

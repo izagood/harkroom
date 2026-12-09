@@ -136,3 +136,46 @@ async fn existing_harness_becomes_the_first_row_and_follows_agent_edits() {
         vec![("opencode".into(), 1), ("pi".into(), 2)]
     );
 }
+
+/// E(목록 카드 하네스 칩) — `sets_for` 는 넘긴 id 만 읽고, 자리 차례(기본 하네스 맨 앞)로 준다. 쓰기 풀로 읽는다(목록이 그 풀을 쓴다).
+#[tokio::test]
+async fn sets_for_reads_only_given_agents_in_position_order() {
+    let Some((admin, write)) = pools().await else {
+        return;
+    };
+    let owner = human(&admin, "ah-owner-e").await;
+    let two = agent(&admin, "ah-bot-e2", &owner, "claude-code").await;
+    let one_only = agent(&admin, "ah-bot-e1", &owner, "codex").await;
+    let other = agent(&admin, "ah-bot-e3", &owner, "claude-code").await;
+    run(
+        &admin,
+        "insert into agent_harness(agent_id, harness, position) values ($1::uuid, 'codex', 2)",
+        &[&two],
+    )
+    .await;
+    run(
+        &admin,
+        "insert into agent_harness(agent_id, harness, position) values ($1::uuid, 'pi', 2)",
+        &[&other],
+    )
+    .await;
+    let got =
+        harkroom_server::core::agent_harness::sets_for(&write, &[two.clone(), one_only.clone()])
+            .await
+            .unwrap();
+    assert_eq!(
+        got.get(&two).unwrap(),
+        &vec!["claude-code".to_owned(), "codex".to_owned()]
+    );
+    assert_eq!(got.get(&one_only).unwrap(), &vec!["codex".to_owned()]);
+    assert!(
+        !got.contains_key(&other),
+        "넘기지 않은 에이전트는 읽지 않는다"
+    );
+    assert!(
+        harkroom_server::core::agent_harness::sets_for(&write, &[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

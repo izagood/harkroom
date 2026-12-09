@@ -3105,6 +3105,7 @@ export const en = {
   'grid.card.harness': 'Harness',
   /** 모델이 `null` 일 때. **'모른다'가 아니라 '하네스가 고른다'다**(`AgentConfig.model`). */
   'grid.card.harnessDefault': 'harness default',
+  'grid.card.harnessDefaultChip': 'default harness',
   'grid.card.lastTurn': 'Activity',
   'grid.card.merge': 'Merge',
   'grid.card.mergeRepos': { one: '{count} repo', other: '{count} repos' },

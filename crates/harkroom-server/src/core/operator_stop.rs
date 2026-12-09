@@ -137,6 +137,21 @@ fn handle_of(view: &str) -> serde_json::Value {
         .unwrap_or(serde_json::Value::Null)
 }
 
+/// 목록 한 줄의 `harnesses` — 기본 하네스(`view.harness`)가 늘 맨 앞이고 중복은 없다. 표에 줄이 없으면 기본 하네스 하나.
+fn harnesses_json(view: &str, set: Option<&Vec<String>>) -> String {
+    let primary = serde_json::from_str::<serde_json::Value>(view)
+        .ok()
+        .and_then(|v| v.get("harness").and_then(|h| h.as_str()).map(str::to_owned))
+        .unwrap_or_else(|| "claude-code".to_owned());
+    let mut out = vec![primary.clone()];
+    for h in set.into_iter().flatten() {
+        if !out.contains(h) {
+            out.push(h.clone());
+        }
+    }
+    serde_json::Value::from(out).to_string()
+}
+
 /// `GET /accounts/agents` — TS `accountRoutes.ts`. `requireAccount`(401) → `listAgents` → 각 행 끝에 `runnerRefusal`
 /// (허브의 `refusalOf`, 없으면 null). TS 의 `{ ...a, runnerRefusal }` 처럼 그 키가 **마지막**이다. 이 줄은 오퍼레이터 코어와
 /// 함께만 선다 — 거절 사유는 `/operator` 소켓을 가진 프로세스의 허브에만 있다.
@@ -149,6 +164,17 @@ pub async fn list_agents(
         .bind(owner)
         .fetch_all(&core.pool)
         .await);
+    // E(목록 카드 하네스 칩) — 하네스 집합(migration 244 `agent_harness`). 쓰기 풀에서 읽는다: 그 표의 SELECT 는 쓰기 역할
+    // GRANT(`agent_harness::AGENT_HARNESS_PRIVILEGES`)에만 있다. 못 읽으면(GRANT 없음·옛 DB) 칸을 **빼고** 목록은 그대로 준다 —
+    // 화면은 칸이 없으면 기본 하네스 한 칩(지금 그대로)이다. 목록 SQL 이 이미 소유자·admin 으로 걸렀으니 같은 id 만 읽는다.
+    let ids: Vec<String> = rows.iter().map(|(id, _)| id.clone()).collect();
+    let sets = match super::agent_harness::sets_for(&core.write, &ids).await {
+        Ok(m) => Some(m),
+        Err(e) => {
+            eprintln!("agents list: harness set read failed — {e}");
+            None
+        }
+    };
     let mut out = String::from("{\"agents\":[");
     for (i, (id, view)) in rows.iter().enumerate() {
         if i > 0 {
@@ -157,6 +183,10 @@ pub async fn list_agents(
         let refusal = core.hub.refusal_of(id).unwrap_or(serde_json::Value::Null);
         // json_build_object 는 늘 `}` 로 끝난다 — 그 앞에 마지막 키를 붙인다.
         out.push_str(view.trim_end().strip_suffix('}').unwrap_or(view));
+        if let Some(sets) = &sets {
+            out.push_str(",\"harnesses\":");
+            out.push_str(&harnesses_json(view, sets.get(id)));
+        }
         out.push_str(",\"runnerRefusal\":");
         out.push_str(&refusal.to_string());
         out.push('}');
@@ -288,4 +318,25 @@ pub async fn stop_undo(
         }
     }
     json_text(view)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::harnesses_json;
+
+    #[test]
+    fn harnesses_keep_primary_first_without_duplicates() {
+        let view = r#"{"handle":"x","harness":"codex"}"#;
+        let set = vec!["claude-code".to_owned(), "codex".to_owned()];
+        assert_eq!(
+            harnesses_json(view, Some(&set)),
+            r#"["codex","claude-code"]"#
+        );
+    }
+
+    #[test]
+    fn harnesses_fall_back_to_primary_alone() {
+        let view = r#"{"handle":"x","harness":"claude-code"}"#;
+        assert_eq!(harnesses_json(view, None), r#"["claude-code"]"#);
+    }
 }
