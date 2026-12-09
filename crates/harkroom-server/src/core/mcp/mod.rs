@@ -51,6 +51,7 @@ pub mod route;
 pub mod search;
 pub mod skill_propose;
 pub mod thread_decision;
+pub mod thread_title;
 pub mod tools;
 pub mod ts_down;
 pub mod turn_cancel;
@@ -166,6 +167,8 @@ pub const TOOLS: &[ToolSpec] = &[
     t("turn.context", R, false),
     // EC5 — 스레드 공용 결정 장부(쓰기·뒤집기·읽기).
     t("thread.decision", S, false),
+    // 스레드 자동 제목 2단계 — 첫 답 에이전트가 제목 한 줄을 한 번 적는다.
+    t("thread.title", W, false),
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {

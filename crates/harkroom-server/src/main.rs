@@ -3349,6 +3349,34 @@ async fn main() {
         }
         _ => None,
     };
+    // 스레드 자동 제목 2단계 — MCP `thread.title`·사람 `PUT/DELETE /threads/{rootId}/title`. 잠금: 쓰기 풀에 `THREAD_TITLE_PRIVILEGES` 가 다 있을 때만.
+    let title_write = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::thread_title as tt;
+            match write::missing_in(
+                w,
+                tt::THREAD_TITLE_PRIVILEGES,
+                tt::THREAD_TITLE_SEQUENCE_PRIVILEGES,
+            )
+            .await
+            {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: thread title writes off — missing privileges {m:?}");
+                    refuse_missing_grants(&m);
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: thread title writes off — privilege check failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     // S5.4 A4b2 — MCP `thread.plan` 쓰기·`thread.plan.item`. 잠금: 계획 읽기가 켜짐(루트·가시성 판정을 같이 쓴다),
     // 쓰기 풀에 `PLAN_WRITE_PRIVILEGES` 가 다 있을 때만. 없으면 TS 가 답한다.
     let plan_write = match &state.write {
@@ -5304,6 +5332,17 @@ async fn main() {
             core_routes.http.extend(pa.http);
             core_routes.sockets.extend(pa.sockets);
         }
+        // 스레드 제목 — 사람이 고치기·비우기. 쓰기 권한이 있을 때만(없으면 라우트가 없다 → 앱은 연필을 숨기지 않고 실패를 알린다).
+        if let Some(write) = title_write.clone() {
+            let tr = harkroom_server::core::thread_title::routes(
+                harkroom_server::core::thread_title::TitleState { write },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(tr.router);
+            core_routes.http.extend(tr.http);
+            core_routes.sockets.extend(tr.sockets);
+        }
         // S5.4 TP4 — 계획 관리 에이전트 바꾸기. MCP 계획 쓰기(같은 쓰기 경로·같은 권한)가 켜졌을 때만 — 아니면 TS 에 남는다.
         if let Some(write) = plan_write.clone() {
             let pm = harkroom_server::core::thread_plan_manager::routes(
@@ -5983,6 +6022,7 @@ async fn main() {
                 grant: grant_write,
                 note: note_write,
                 decision: decision_write,
+                title: title_write.clone(),
                 plan_read: thread_plan_read_on,
                 plan_write,
                 plan_auto_off: plan_manager_post.clone().map(std::sync::Arc::new),
