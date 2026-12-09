@@ -25,13 +25,20 @@ export function ThreadTitleLine({ channelId, rootId }: { channelId: string | nul
   const [error, setError] = useState<null | 'failed' | 'oldServer'>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
+  const editRef = useRef<HTMLDivElement>(null);
+  // 고치기를 닫은 뒤 제목 줄로 포커스를 돌려준다 — 키보드 사용자가 자리를 잃지 않게(designer n2).
+  const refocus = useRef(false);
 
   const start = () => {
     setDraft(title?.manual ?? title?.text ?? '');
     setError(null);
     setEditing(true);
   };
-  useEffect(() => { if (editing) inputRef.current?.select(); }, [editing]);
+  useEffect(() => {
+    if (editing) inputRef.current?.select();
+    else if (refocus.current) { refocus.current = false; boxRef.current?.focus(); }
+  }, [editing]);
+  const close = () => { refocus.current = true; setEditing(false); };
   // 스레드가 바뀌면 고치던 것을 버린다 — 다른 스레드에 저장되면 안 된다.
   useEffect(() => { setEditing(false); }, [rootId]);
 
@@ -42,7 +49,7 @@ export function ThreadTitleLine({ channelId, rootId }: { channelId: string | nul
     try {
       const next = await getCommunityController(communityId).api.setThreadTitle(rootId, value);
       useActiveStore.getState().applyThreadTitle(channelId, rootId, next);
-      setEditing(false);
+      close();
     } catch (err) {
       // 옛 서버(마이그 250 전)는 이 라우트를 모른다 — 하한을 올리지 않고 한 줄로 말한다(serverSurface.test.ts).
       setError(err instanceof ApiError && (err.status === 404 || err.status === 405) ? 'oldServer' : 'failed');
@@ -53,7 +60,7 @@ export function ThreadTitleLine({ channelId, rootId }: { channelId: string | nul
 
   if (editing) {
     return (
-      <div className="flex items-center gap-2 border-b border-border px-4 py-1.5" data-testid="thread-title-edit">
+      <div ref={editRef} className="flex items-center gap-2 border-b border-border px-4 py-1.5" data-testid="thread-title-edit">
         <input
           ref={inputRef}
           className="min-w-0 flex-1 rounded-row border border-border bg-surface px-2 py-0.5 text-body font-semibold"
@@ -65,8 +72,20 @@ export function ThreadTitleLine({ channelId, rootId }: { channelId: string | nul
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return;
-            if (e.key === 'Enter') { e.preventDefault(); void save(draft.trim() || null); }
-            if (e.key === 'Escape') { e.preventDefault(); setEditing(false); }
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              const value = draft.trim();
+              // 자동 제목을 고치지 않고 Enter 만 쳤다 — 그 글자를 사람 제목으로 저장하면 「자동」이 풀리고
+              // 뒤의 계획판 목표·에이전트 제목에 잠긴다. 그냥 닫는다(designer #3066 2).
+              if (title?.source !== 'manual' && value === (title?.text ?? '')) { close(); return; }
+              void save(value || null);
+            }
+            if (e.key === 'Escape') { e.preventDefault(); close(); }
+          }}
+          onBlur={(e) => {
+            // 바깥을 누르면 취소로 닫는다. 「자동으로」 단추로 옮겨 가는 것은 닫지 않는다.
+            if (busy || editRef.current?.contains(e.relatedTarget as Node | null)) return;
+            setEditing(false);
           }}
         />
         {title?.manual && (
@@ -94,7 +113,8 @@ export function ThreadTitleLine({ channelId, rootId }: { channelId: string | nul
         disabled={!channelId}
         onClick={start}
       >
-        {title?.text ?? t('thread.title')}
+        {/* 제목을 아직 못 골랐으면(루트 못 받음) 빈 줄로 높이만 — 머리말의 「스레드」와 겹치지 않게(designer n4). */}
+        {title?.text ?? '\u00a0'}
       </button>
       {title && title.source !== 'manual' && (
         <span className="shrink-0 rounded-full border border-border px-1.5 text-meta leading-4 text-fg-subtle"

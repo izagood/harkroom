@@ -65,7 +65,8 @@ EffectiveThreadTitle effectiveThreadTitle({ThreadTitle? title, String? planGoal,
 }
 
 final _leadMarks = RegExp(r'^(?:[>\-*\s]|#+(?=\s))+');
-final _harkroomMdLink = RegExp(r'\[([^\]]*)\]\(harkroom://[^)\s]*\)');
+// 글자 칸에 `[`·`]`·줄바꿈을 넣지 않는다 — 넣으면 `]` 없는 긴 줄에서 여는 괄호마다 줄 끝까지 되돌아가 제곱으로 느려진다.
+final _harkroomMdLink = RegExp(r'\[([^\[\]\n]*)\]\(harkroom://[^)\s]*\)');
 final _harkroomBare = RegExp(r'harkroom://\S+');
 final _boldOrCode = RegExp(r'\*\*|`');
 final _leadMentions = RegExp(r'^(?:\s*@[A-Za-z0-9_-]+[\s,:]*)+');

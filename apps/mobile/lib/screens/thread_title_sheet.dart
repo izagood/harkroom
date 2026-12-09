@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../api/thread_title.dart';
 import '../i18n/i18n.dart';
 import '../state/app_scope.dart';
+import '../state/app_state.dart';
 import '../ui/tokens.dart';
 
 /// 스레드 머리 제목(시안 B) — 첫 줄은 보이는 제목, 둘째 줄은 「# 채널」. 자동 제목이면 옅은 「자동」 표지를 단다.
@@ -141,6 +142,17 @@ class _ThreadTitleSheetState extends State<_ThreadTitleSheet> {
     }
   }
 
+  /// 자동 제목을 고치지 않고 저장하면 그냥 닫는다 — 그 글자를 사람 제목으로 PUT 하면 「자동」이 풀리고
+  /// 뒤에 오는 계획판 목표·에이전트 제목에 잠긴다. 사람 제목이 있으면 같은 값이어도 지금처럼 보낸다.
+  void _save(AppState app) {
+    final draft = _field.text.trim();
+    if (widget.current?.manual == null && draft == widget.shown.trim()) {
+      Navigator.of(context).pop();
+      return;
+    }
+    _run(() => app.setThreadTitle(widget.channelId, widget.rootId, draft));
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.t;
@@ -170,7 +182,7 @@ class _ThreadTitleSheetState extends State<_ThreadTitleSheet> {
             ),
             onSubmitted: _busy
                 ? null
-                : (_) => _run(() => app.setThreadTitle(widget.channelId, widget.rootId, _field.text.trim())),
+                : (_) => _save(app),
           ),
           const SizedBox(height: 12),
           Row(children: [
@@ -191,7 +203,7 @@ class _ThreadTitleSheetState extends State<_ThreadTitleSheet> {
               key: const Key('thread-title-save'),
               onPressed: _busy
                   ? null
-                  : () => _run(() => app.setThreadTitle(widget.channelId, widget.rootId, _field.text.trim())),
+                  : () => _save(app),
               child: Text(t.threadTitleSave),
             ),
           ]),

@@ -8,6 +8,7 @@ import 'package:harkroom/api/models.dart';
 import 'package:harkroom/api/thread_title.dart';
 import 'package:harkroom/api/ws.dart';
 import 'package:harkroom/i18n/i18n.dart';
+import 'package:harkroom/mention/render.dart';
 import 'package:harkroom/screens/thread_title_sheet.dart';
 import 'package:harkroom/session/session_store.dart';
 import 'package:harkroom/state/app_scope.dart';
@@ -127,6 +128,23 @@ void main() {
       expect(ruleThreadTitle(''), isNull);
       expect(ruleThreadTitle('   \n  '), isNull);
       expect(ruleThreadTitle('@a harkroom://message/x'), isNull);
+    });
+
+    test('`]` 없는 긴 `[` 줄도 금방 끝난다 — md 링크 정규식이 되돌아가지 않는다', () {
+      final watch = Stopwatch()..start();
+      expect(ruleThreadTitle('[' * 8000), '[' * 59 + '…');
+      expect(watch.elapsedMilliseconds, lessThan(100));
+      expect(ruleThreadTitle('[a](harkroom://message/x) b'), 'a b');
+    });
+
+    test('서버 본문의 `<@계정id>` 는 displayBody 를 거쳐 앞 이름으로 걷힌다', () {
+      const id = 'fe7719ae-7d8c-4e2a-9d6f-000000000001';
+      final row = MessageRow.fromJson({..._rootRow(), 'body': '<@$id> jaebin 요청 정리해 줘'});
+      final accounts = {
+        id: const AccountView(id: id, handle: 'task_manager', displayName: 'TM', isAgent: true, isDisabled: false, avatarAttachmentId: null),
+      };
+      final shown = displayBody(row, accounts, unknownMention: '@?', unknownAccount: '?');
+      expect(ruleThreadTitle(shown), 'jaebin 요청 정리해 줘');
     });
 
     test('이름만 있는 줄은 그 이름을 쓴다(데스크톱과 같다)', () {
@@ -249,6 +267,13 @@ void main() {
       expect(find.text('한 번 정하면 그대로예요'), findsOneWidget);
       await tester.tap(find.byKey(const Key('thread-title-cancel')));
       await tester.pumpAndSettle();
+
+      // 자동 제목을 고치지 않고 [저장] — 사람 제목으로 잠그지 않고 그냥 닫는다.
+      await open(const ThreadTitle(agent: 'a'));
+      await tester.tap(find.byKey(const Key('thread-title-save')));
+      await tester.pumpAndSettle();
+      expect(s.titleCalls, isEmpty);
+      expect(find.byKey(const Key('thread-title-field')), findsNothing);
 
       await open(const ThreadTitle(agent: 'a', manual: '사람 제목'));
       expect(find.byKey(const Key('thread-title-auto-reset')), findsOneWidget);

@@ -22,7 +22,8 @@ export function ruleTitleFromText(text: string, max = 120): string | null {
     if (!bare) continue;
     if (fallback === null && !/harkroom:\/\//.test(bare)) fallback = bare;
     const cleaned = bare
-      .replace(/\[([^\]]*)\]\(harkroom:\/\/[^)\s]*\)/g, '$1')
+      // 글자 칸에 `[`·`]`·줄바꿈을 넣지 않는다 — 넣으면 `]` 없는 긴 줄에서 제곱으로 느려진다(security #3066).
+      .replace(/\[([^[\]\n]*)\]\(harkroom:\/\/[^)\s]*\)/g, '$1')
       .replace(/harkroom:\/\/\S+/g, ' ')
       .replace(/\*\*|`/g, '')
       // 부른 이름은 맨 앞에 몰려 있는 것만 걷는다 — 문장 안의 이름(「security 검토」)은 말의 일부다.

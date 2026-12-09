@@ -6,6 +6,7 @@ import '../api/models.dart';
 import '../api/thread_plan.dart';
 import '../api/thread_title.dart';
 import '../i18n/i18n.dart';
+import '../mention/render.dart';
 import '../mention/sticky.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart';
@@ -597,7 +598,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
         : effectiveThreadTitle(
             title: root.threadTitle,
             planGoal: app.threadPlans[widget.rootId]?.goal,
-            rootBody: root.body,
+            // 서버 본문은 `<@계정id>` 토큰이다 — 사람이 읽는 본문(@이름)으로 바꿔야 앞 이름 걷기가 먹는다.
+            rootBody: displayBody(root, app.accounts,
+                unknownMention: t.mentionUnknown, unknownAccount: t.systemAccountUnknown, t: t),
           );
     final pickedText = picked?.text;
 
@@ -681,7 +684,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
         title: pickedText != null
             ? ThreadTitleHeader(
                 title: pickedText,
-                subtitle: where.isEmpty ? countLabel : where,
+                subtitle: where.isEmpty ? countLabel : '$where · $countLabel',
                 auto: picked!.isAuto,
                 onTap: () => openThreadTitleSheet(
                   context,

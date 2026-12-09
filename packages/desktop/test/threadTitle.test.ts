@@ -53,6 +53,15 @@ describe('규칙 제목 — 첫 글에서 무엇을 걷어내나', () => {
   });
 });
 
+describe('md 링크 정규식 — 되돌아가지 않는다', () => {
+  it('`]` 없는 긴 `[` 줄도 금방 끝난다', () => {
+    const t0 = performance.now();
+    ruleTitleFromText('['.repeat(8000));
+    expect(performance.now() - t0).toBeLessThan(50);
+    expect(ruleTitleFromText('[a](harkroom://message/x) b')).toBe('a b');
+  });
+});
+
 describe('보이는 제목 — 고르는 순서', () => {
   it('사람 > 계획판 목표 > 에이전트 > 규칙', () => {
     expect(effectiveThreadTitle({ manual: '사람', goal: '목표', agent: '에이전트', rule: '규칙' })).toEqual({ text: '사람', source: 'manual' });
