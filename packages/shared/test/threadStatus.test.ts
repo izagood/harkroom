@@ -78,6 +78,19 @@ describe('decideThreadStatus — 위에서부터 이긴다', () => {
     // 옛 서버(키 없음)는 지금처럼 끝남이다.
     expect(decideThreadStatus(f({}), live)?.status).toBe('done');
   });
+  it('다른 스레드로 넘기고 보고처만 여기인 열린 위임은 ⏳ — 이 스레드 안의 대기 뒤, 깨움보다 앞이다', () => {
+    const rd = { waiterId: 'lead', blockedById: 'worker' };
+    expect(decideThreadStatus(f({ openReportDelegation: rd }), live)).toEqual({ status: 'waiting', accountId: 'lead', reason: 'worker' });
+    expect(decideThreadStatus(f({ openReportDelegation: rd, openWake: { accountId: 'bot', wakeAt: 'w' } }), live)?.accountId).toBe('lead');
+    expect(decideThreadStatus(f({ openReportDelegation: rd, agentWait: { waiterId: 'in', blockedById: 'b' } }), live)?.accountId).toBe('in');
+    // 마지막 말이 죽은 에이전트의 진행이어도 막힘이 아니라 기다림이다.
+    expect(decideThreadStatus(f({ openReportDelegation: rd, last: { kind: 'progress', authorId: 'gone', authorIsAgent: true } }), live)?.status)
+      .toBe('waiting');
+    expect(decideThreadStatus(f({ openReportDelegation: rd, humanAsk: { askerId: 'bot', prompt: 'p' } }), live)?.status).toBe('my-turn');
+    // 닫히면(null) 또는 옛 서버(키 없음)는 지금처럼 끝남이다.
+    expect(decideThreadStatus(f({ openReportDelegation: null }), live)?.status).toBe('done');
+  });
+
   it('배달됐지만 말이 없으면 받음, 아무것도 안 열려 있으면 끝남', () => {
     expect(decideThreadStatus(f({
       pendingMention: { agentId: 'bot' }, last: { kind: 'user', authorId: 'h', authorIsAgent: false },
