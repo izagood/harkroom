@@ -744,7 +744,7 @@ mod tests {
         let picked = json!({ "channelId": C, "threadRootId": R, "body": "x", "to": ["a"], "agentModels": [{ "agentId": C, "model": "opus" }] });
         assert_eq!(
             parse(&picked).unwrap().picks,
-            vec![(C.to_owned(), Some("opus".to_owned()), None, None)]
+            vec![(C.to_owned(), Some("opus".to_owned()), None, None, None)]
         );
         for bad in [
             json!({ "channelId": C, "body": "x", "to": ["a"] }),

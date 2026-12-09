@@ -40,6 +40,9 @@ pub struct Pick {
     /// 실행 자격 줄(CR2). 모델 축과 따로 간다 — 그 스레드에서 그 에이전트의 자격을 **처음** 정할 때만 들어간다
     /// ([`super::agent_exec_credential::agent_pick`]).
     pub credential_id: Option<String>,
+    /// H3(H0 D10) — 이 하네스로 고정한다. 그 에이전트의 허용 하네스(`agent_harness` 집합 · `agent_config.harness`) 안에서만.
+    /// 없으면 지금처럼 기본 하네스.
+    pub harness: Option<String>,
 }
 
 impl Pick {
@@ -60,6 +63,29 @@ fn reject(status: u16, code: &str, message: impl Into<String>) -> Rejection {
         code: code.to_owned(),
         message: message.into(),
     }
+}
+
+/// 하네스 이름 꼴(`agent_harness.harness` 와 같은 1~32자, 소문자·숫자·`-`).
+pub fn harness_name_ok(h: &str) -> bool {
+    (1..=32).contains(&h.len())
+        && h.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// D10 — 고른 하네스가 허용 하네스 안인가(순수). 고르지 않았으면 기본 하네스(`None` 이면 통과).
+pub fn harness_verdict(picked: Option<&str>, allowed: &[String]) -> Option<Rejection> {
+    let h = picked?;
+    if allowed.iter().any(|a| a == h) {
+        return None;
+    }
+    Some(reject(
+        403,
+        "harness_not_allowed",
+        format!(
+            "그 에이전트가 쓸 수 있는 하네스가 아니다({})",
+            allowed.join("·")
+        ),
+    ))
 }
 
 pub fn human_pinned() -> Rejection {
@@ -208,6 +234,9 @@ const CLEAR_AGENT_SQL: &str = "delete from thread_agent_model where thread_root_
      and agent_id = $2::uuid and set_by_kind = 'agent'";
 const ROOT_SQL: &str = "select 1 from message where id = $1::uuid and channel_id = $2::uuid \
      and thread_root_id is null and deleted_at is null";
+/// D10 — 허용 하네스: `agent_harness` 집합 ∪ `agent_config.harness`.
+const HARNESSES_SQL: &str = "select h.harness from agent_harness h where h.agent_id = $1::uuid \
+     union select c.harness from agent_config c where c.account_id = $1::uuid and c.harness is not null";
 const AGENT_SQL: &str = "select a.kind, c.harness from account a left join agent_config c on c.account_id = a.id \
       where a.id = $1::uuid and a.deleted_at is null";
 const UPSERT_AGENT_SQL: &str = "insert into thread_agent_model (thread_root_id, agent_id, harness, model, effort, set_by, set_by_kind) \
@@ -281,6 +310,15 @@ pub async fn apply(
                 return Ok(Err(r));
             }
         }
+        if p.harness.is_some() {
+            let allowed: Vec<String> = sqlx::query_scalar(HARNESSES_SQL)
+                .bind(&p.agent_id)
+                .fetch_all(&mut *tx)
+                .await?;
+            if let Some(r) = harness_verdict(p.harness.as_deref(), &allowed) {
+                return Ok(Err(r));
+            }
+        }
         let row = existing(&mut *tx, root, &p.agent_id).await?;
         if let Some(r) = pinned_verdict(row.as_ref()) {
             return Ok(Err(r));
@@ -334,9 +372,11 @@ pub async fn apply(
             .fetch_optional(&mut *tx)
             .await?;
         let harness = match (is_root, agent) {
-            (Some(_), Some((kind, h))) if kind == "agent" => {
-                h.unwrap_or_else(|| "claude-code".into())
-            }
+            (Some(_), Some((kind, h))) if kind == "agent" => p
+                .harness
+                .clone()
+                .or(h)
+                .unwrap_or_else(|| "claude-code".into()),
             _ => {
                 return Ok(Err(reject(
                     403,
@@ -450,6 +490,7 @@ mod tests {
             model: m.map(Into::into),
             effort: e.map(Into::into),
             credential_id: None,
+            harness: None,
         }
     }
     fn code(r: Option<Rejection>) -> Option<(u16, String)> {
@@ -559,5 +600,17 @@ mod tests {
         assert!(!c.credential_only());
         // 걷어 낸 조합 칸은 더 읽지도 쓰지도 않는다.
         assert!(!UPSERT_AGENT_SQL.contains("combo_id") && !EXISTING_SQL.contains("combo_id"));
+    }
+
+    #[test]
+    fn harness_pick_only_within_allowed() {
+        let allowed = vec!["claude-code".to_owned(), "codex".to_owned()];
+        assert!(harness_verdict(None, &allowed).is_none());
+        assert!(harness_verdict(Some("codex"), &allowed).is_none());
+        assert_eq!(
+            code(harness_verdict(Some("opencode"), &allowed)),
+            Some((403, "harness_not_allowed".into()))
+        );
+        assert!(harness_name_ok("claude-code") && !harness_name_ok("../x") && !harness_name_ok(""));
     }
 }
