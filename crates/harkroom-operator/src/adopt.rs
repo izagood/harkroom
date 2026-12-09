@@ -19,8 +19,6 @@
 //! `mktime`(지역 시각, `tm_isdst=-1`)으로 바꾼다. 둘 다 초 단위로 잘라 같은 값이 나온다(시험 `lstart_parses_like_date_parse`).
 use crate::runner_ledger::RunnerLedgerEntry;
 use std::collections::HashMap;
-#[cfg(not(target_os = "linux"))]
-use std::process::{Command, Stdio};
 
 /// 프로세스 신원을 묻는 표면(TS `ProcessIdentityProbe`). 시험이 실물 없이 판정을 밟게 한다.
 pub trait IdentityProbe {
@@ -42,112 +40,10 @@ impl IdentityProbe for PsProbe {
     }
 }
 
-/// 그 pid 의 커널 시작 시각(초 epoch). 러너 spawn 직후 장부에 적을 값도 이것으로 읽는다(c2b-2 배선).
-///
-/// - 리눅스: `/proc/<pid>/stat` 의 시작 틱과 `/proc/stat` 의 `btime` 으로 잰다 — `ps`(procps)가 없는 최소 설치·컨테이너에서도 읽힌다.
-/// - 그 밖(macOS): `ps -o lstart= -p <pid>`.
-///
-/// 장부에 적는 쪽과 대조하는 쪽이 **같은 길**로 읽으므로 두 길의 값이 서로 같을 필요는 없다.
-pub fn ps_boot_time_sec(pid: i32) -> Option<i64> {
-    if pid <= 0 {
-        return None;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        proc_boot_time_sec(pid)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        lstart_boot_time_sec(pid)
-    }
-}
-
-/// 시작 시각을 어디서 읽는지 — `doctor` 가 사람에게 보인다.
-pub const BOOT_TIME_SOURCE: &str = if cfg!(target_os = "linux") {
-    "/proc/<pid>/stat"
-} else {
-    "/bin/ps -o lstart="
+pub use harkroom_os::proctree::{
+    BOOT_TIME_SOURCE, parse_lstart, parse_proc_btime, parse_proc_stat_start_ticks, proc_start_sec,
+    ps_boot_time_sec,
 };
-
-#[cfg(not(target_os = "linux"))]
-fn lstart_boot_time_sec(pid: i32) -> Option<i64> {
-    let out = Command::new("/bin/ps")
-        .args(["-o", "lstart=", "-p", &pid.to_string()])
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    parse_lstart(String::from_utf8_lossy(&out.stdout).trim())
-}
-
-#[cfg(target_os = "linux")]
-fn proc_boot_time_sec(pid: i32) -> Option<i64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let sys = std::fs::read_to_string("/proc/stat").ok()?;
-    // SAFETY: sysconf 는 인자 하나만 읽는다.
-    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    proc_start_sec(&stat, &sys, hz)
-}
-
-/// `/proc/<pid>/stat` 한 줄에서 시작 틱(22번째 칸, 부팅 뒤 clock tick)을 고른다.
-/// 둘째 칸(`comm`)은 괄호로 싸여 있고 그 안에 공백·괄호가 들 수 있어 **마지막 `)`** 뒤부터 센다.
-pub fn parse_proc_stat_start_ticks(stat: &str) -> Option<u64> {
-    let rest = &stat[stat.rfind(')')? + 1..];
-    // rest 의 첫 칸이 3번째 칸(state)이다 → 22번째 칸은 19번째(0부터).
-    rest.split_ascii_whitespace().nth(19)?.parse().ok()
-}
-
-/// `/proc/stat` 의 `btime <초 epoch>` 줄.
-pub fn parse_proc_btime(sys_stat: &str) -> Option<i64> {
-    sys_stat.lines().find_map(|l| {
-        let mut w = l.split_ascii_whitespace();
-        (w.next() == Some("btime")).then(|| w.next()?.parse().ok())?
-    })
-}
-
-/// 부팅 시각 + 시작 틱 ÷ 초당 틱 → 초 epoch(초 아래는 버린다 — `lstart` 와 같은 1초 해상도).
-pub fn proc_start_sec(pid_stat: &str, sys_stat: &str, ticks_per_sec: i64) -> Option<i64> {
-    if ticks_per_sec <= 0 {
-        return None;
-    }
-    let ticks = i64::try_from(parse_proc_stat_start_ticks(pid_stat)?).ok()?;
-    parse_proc_btime(sys_stat)?.checked_add(ticks / ticks_per_sec)
-}
-
-/// `Wed Nov 11 17:30:56 2026` (C 로캘 `lstart`) → 지역 시각으로 본 초 epoch.
-pub fn parse_lstart(text: &str) -> Option<i64> {
-    let parts: Vec<&str> = text.split_whitespace().collect();
-    let [_, mon, day, hms, year] = parts.as_slice() else {
-        return None;
-    };
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let mon = MONTHS.iter().position(|m| m == mon)? as i32;
-    let day: i32 = day.parse().ok()?;
-    let year: i32 = year.parse().ok()?;
-    let mut t = hms.split(':').map(|x| x.parse::<i32>().ok());
-    let (h, m, s) = (t.next()??, t.next()??, t.next()??);
-    if t.next().is_some() || !(1..=31).contains(&day) || h > 23 || m > 59 || s > 60 {
-        return None;
-    }
-    // SAFETY: tm 은 지역 값으로 0 으로 채운 뒤 필드를 넣는다. mktime 은 그 구조체만 읽고 고친다.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    tm.tm_year = year - 1900;
-    tm.tm_mon = mon;
-    tm.tm_mday = day;
-    tm.tm_hour = h;
-    tm.tm_min = m;
-    tm.tm_sec = s;
-    tm.tm_isdst = -1;
-    // SAFETY: 위 tm 은 유효한 구조체다.
-    let secs = unsafe { libc::mktime(&mut tm) };
-    (secs != -1).then_some(secs as i64)
-}
 
 /// 후보 하나에 대한 판정(TS `AdoptionVerdict`).
 #[derive(Debug, Clone, PartialEq)]

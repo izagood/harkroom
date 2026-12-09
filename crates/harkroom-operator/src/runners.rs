@@ -191,15 +191,7 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// `kill(pid, sig)` 가 보내졌는가. ESRCH·EPERM 모두 "못 보냈다"다(TS `nodeRunnerHost.kill` 과 같은 판정 —
-/// 표에 있는 pid 에 EPERM 이 나면 그 pid 는 이미 남의 것으로 재사용된 것이다). pid ≤ 0 은 그룹·전체 대상이라 막는다.
-pub fn signal_sent(pid: i32, sig: i32) -> bool {
-    if pid <= 0 {
-        return false;
-    }
-    // SAFETY: kill(2) 는 메모리를 건드리지 않는다. pid > 0 이라 한 프로세스만 대상이다.
-    unsafe { libc::kill(pid, sig) == 0 }
-}
+pub use harkroom_os::proctree::signal_sent;
 
 /// RFC 4122 v4 UUID(TS `randomUUID`). `/dev/urandom` 에서 16바이트.
 pub fn new_incarnation_id() -> std::io::Result<String> {
