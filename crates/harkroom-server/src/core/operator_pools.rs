@@ -135,7 +135,7 @@ pub const PRESENCE_UPSERT_SQL: &str = "insert into credential_presence (credenti
      on conflict (credential_id, operator_id) do update \
        set usable = excluded.usable, capacity = excluded.capacity, seen_at = now()";
 
-/// 기기가 보고한 풀 하나의 용량을 이 이상 받지 않는다(X2) — 기기 한 대의 동시 턴 천장(오퍼레이터 `MAX_TURNS_CAP`)과 같다.
+/// 기기가 보고한 풀 하나의 용량을 이 이상 받지 않는다(X2) — 풀 하나에 담는 계정 수의 상한이다(기기 동시 턴 상한과는 따로다).
 /// 표의 check(0~64)보다 작다.
 pub const MAX_POOL_CAPACITY: i32 = 32;
 const _: () = assert!(MAX_POOL_CAPACITY <= 64, "표 check(0~64) 안");

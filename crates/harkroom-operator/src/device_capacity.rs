@@ -5,7 +5,8 @@
 //! 계산([`decide`]):
 //! - 천장 = 전체 메모리의 절반 ÷ 턴 하나 메모리([`TURN_MEM_BYTES`]). 기기가 바뀌지 않는 한 그대로다.
 //! - 지금 더 띄울 수 있는 수 = (가용 메모리 − 남겨 둘 몫) ÷ 턴 하나 메모리, (디스크 여유 − 남겨 둘 몫) ÷ 턴 하나 디스크.
-//! - 상한 = min(천장, 도는 턴 + 더 띄울 수 있는 수) 를 [`MIN_TURNS`]..=[`MAX_TURNS_CAP`] 로 자른다.
+//! - 상한 = min(천장, 도는 턴 + 더 띄울 수 있는 수). [`MIN_TURNS`] 밑으로만 올린다 — 위로는 자르지 않는다.
+//!   동시 실행을 막는 것은 기기 자원(메모리·디스크) 하나다. 사람이 숫자로 덮고 싶으면 `HARKROOM_MAX_TURNS` 를 쓴다.
 //!
 //! 「도는 턴 + 여유」로 세는 까닭: 가용 메모리는 이미 도는 턴이 쓴 뒤의 값이다. 여유만으로 상한을 잡으면 턴이 돌수록
 //! 상한이 내려가 도는 턴 수 밑으로 떨어진다.
@@ -37,8 +38,6 @@ pub const TURN_DISK_BYTES: u64 = GIB;
 pub const DISK_RESERVE_BYTES: u64 = 5 * GIB;
 /// 하한 — 자원이 바닥이어도 사람이 부른 턴 하나와 그 턴이 부른 턴 하나는 돈다.
 pub const MIN_TURNS: u32 = 2;
-/// 너무 큰 값의 상한 — 메모리가 아무리 커도 이 위로는 안 간다(계정 한도·API 속도가 먼저 걸린다).
-pub const MAX_TURNS_CAP: u32 = 32;
 /// 전체 메모리를 못 읽은 기기의 천장.
 pub const FALLBACK_TURNS: u32 = 4;
 
@@ -57,7 +56,6 @@ pub enum Bound {
     MemAvailable,
     DiskFree,
     Floor,
-    Cap,
     Unknown,
 }
 
@@ -68,7 +66,6 @@ impl Bound {
             Bound::MemAvailable => "가용 메모리",
             Bound::DiskFree => "디스크 여유",
             Bound::Floor => "하한",
-            Bound::Cap => "최대값",
             Bound::Unknown => "메모리를 못 읽음",
         }
     }
@@ -111,8 +108,6 @@ pub fn decide(cap: &Capacity, in_use: usize) -> Decision {
     }
     if limit < MIN_TURNS {
         (limit, bound) = (MIN_TURNS, Bound::Floor);
-    } else if limit > MAX_TURNS_CAP {
-        (limit, bound) = (MAX_TURNS_CAP, Bound::Cap);
     }
     Decision { limit, bound }
 }
@@ -251,9 +246,14 @@ mod tests {
             let d = decide(&cap(total, total, 500), 0);
             assert_eq!((d.limit, d.bound), (want, Bound::MemTotal), "{total}GB");
         }
-        // 큰 기기는 최대값에서 멈춘다.
+        // 큰 기기도 고정 최대값에서 멈추지 않는다 — 천장은 메모리 계산값 그대로다.
         let d = decide(&cap(128, 128, 500), 0);
-        assert_eq!((d.limit, d.bound), (MAX_TURNS_CAP, Bound::Cap));
+        assert_eq!((d.limit, d.bound), (128, Bound::MemTotal));
+        let d = decide(&cap(512, 512, 2000), 0);
+        assert_eq!((d.limit, d.bound), (512, Bound::MemTotal));
+        // 큰 기기에서도 디스크 여유가 누르면 그것이 상한이다.
+        let d = decide(&cap(128, 128, 45), 0);
+        assert_eq!((d.limit, d.bound), (40, Bound::DiskFree));
     }
 
     #[test]
