@@ -1209,6 +1209,8 @@ fn main() {
         .plugin(tauri_plugin_process::init())
         // 첨부 저장 창. Rust 의 `attachment_save::pick_with_dialog` 만 쓴다 — `dialog:*` 권한을 열지 않는다.
         .plugin(tauri_plugin_dialog::init())
+        // 메인·새 창의 위치·크기 저장과 복원(`app_windows::window_state_plugin`). 창 이동·크기·닫기·종료 때 적는다.
+        .plugin(app_windows::window_state_plugin())
         .manage(attachment_save::SavedFiles::default())
         // 채널(Stable/Ludicrous)을 고르는 확인·설치. 엔드포인트는 JS 가 못 바꿔서 Rust 명령이다(`update_channel.rs`).
         .manage(update_channel::PendingUpdate::default())

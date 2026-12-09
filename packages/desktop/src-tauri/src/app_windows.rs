@@ -65,8 +65,9 @@ pub fn build_main<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
     if std::env::var_os("HARKROOM_LAUNCH_SMOKE").is_some() {
         eprintln!("harkroom-launch-smoke: launched_at_login={at_login}");
     }
+    // 창은 **숨긴 채** 만들고 위치를 되살린 뒤에 보인다(`show_after_restore`) — 가운데에 떴다가 옮겨지는 깜빡임을 없앤다.
     let main = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
-        .visible(config.visible && !at_login)
+        .visible(false)
         .on_new_window(move |url, features| {
             let Some(label) = popup_label(&url) else {
                 return tauri::webview::NewWindowResponse::Deny;
@@ -83,6 +84,8 @@ pub fn build_main<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
                 tauri::WebviewUrl::External(url.clone()),
             )
             .window_features(features)
+            // 위치·크기는 `window-state` 플러그인이 라벨로 되살린다(`window_state_plugin`). 숨긴 채 만들어 옮겨지는 것이 안 보이게 한다.
+            .visible(false)
             .title("Harkroom")
             // 최소 크기는 판 3: 스레드 창 360×420, 채널 창 520×480.
             .min_inner_size(
@@ -96,13 +99,53 @@ pub fn build_main<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
             })
             .build();
             match built {
-                Ok(window) => tauri::webview::NewWindowResponse::Create { window },
+                Ok(window) => {
+                    show_after_restore(&window);
+                    tauri::webview::NewWindowResponse::Create { window }
+                }
                 Err(_) => tauri::webview::NewWindowResponse::Deny,
             }
         })
         .build()?;
     allow_script_windows(&main);
+    if config.visible && !at_login {
+        show_after_restore(&main);
+    }
     Ok(())
+}
+
+/// 창 위치·크기를 저장하고 되살리는 플러그인(소유자 결정 B, 2026-12-09).
+///
+/// **왜 웹 쪽 `screenX/screenY` 가 아닌가**: WKWebView 에서 그 값은 늘 가짜다(x=0, y=주 화면 높이) — wry 가 창 틀을
+/// 알려 주는 WebKit 콜백을 구현하지 않아서다. 그래서 그 값으로 되살린 새 창이 모두 주 화면 왼쪽 아래에 겹쳐 떴다.
+/// 플러그인은 Rust 창 API(물리 px)로 읽고, 창 이동·크기 변경·닫기·앱 종료(`RunEvent::Exit`, 업데이트 재시작 포함) 때 적는다.
+///
+/// - 대상: 메인과 새 창(`win-*`)만(`tracks_state`). 새 창은 라벨이 키라서 같은 스레드·채널 창이 같은 자리로 돌아온다.
+/// - 상태: 위치·크기·최대화만. **보임(VISIBLE)은 빼다** — 넣으면 로그인 항목으로 숨긴 채 뜬 메인이나 X 로 숨긴 메인을
+///   플러그인이 다시 보이게 한다. 장식(DECORATIONS)은 메인의 오버레이 제목줄을 건드리므로 뺀다.
+/// - 화면 밖: 저장 좌표가 지금 어느 모니터와도 겹치지 않으면 위치는 되살리지 않는다(플러그인 `restore_state`) —
+///   그때 창은 tao 기본 자리(주 화면 가운데)에 뜬다.
+pub fn window_state_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    use tauri_plugin_window_state::{Builder, StateFlags};
+    Builder::default()
+        .with_state_flags(StateFlags::POSITION | StateFlags::SIZE | StateFlags::MAXIMIZED)
+        .with_filter(tracks_state)
+        .build()
+}
+
+/// 위치를 저장·복원할 창인가 — 메인과 앱이 연 새 창(`win-*`). 그 밖의 창은 앱에 없지만, 생겨도 여기 들지 않는다.
+pub fn tracks_state(label: &str) -> bool {
+    label == MAIN_LABEL || label.starts_with(POPUP_PREFIX)
+}
+
+/// 플러그인이 위치를 되살린 **뒤에** 창을 보인다. 플러그인의 복원은 창이 붙을 때 `run_on_main_thread` 로 줄을 서므로
+/// (tauri `manager/window.rs` `attach_window`), 빌드가 끝난 뒤 같은 줄에 세운 보이기는 그 뒤에 돈다.
+fn show_after_restore<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+    let w = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let _ = w.show();
+        let _ = w.set_focus();
+    });
 }
 
 /// 창 X·⌘W 를 **숨김**으로 바꿀 창인가. macOS 의 메인 창만이다 — 맥 앱 관례(Slack·메일)대로
@@ -152,7 +195,7 @@ fn allow_script_windows<R: tauri::Runtime>(_window: &tauri::WebviewWindow<R>) {}
 
 #[cfg(test)]
 mod tests {
-    use super::{hides_on_close, popup_label};
+    use super::{hides_on_close, popup_label, tracks_state};
     use tauri::Url;
 
     fn label(s: &str) -> Option<String> {
@@ -187,6 +230,16 @@ mod tests {
         assert_eq!(label("about:blank?x=1#hk-win=thread-x"), None);
         assert_eq!(label("about:blank%23hk-win=thread-x%23hk-win=main"), None);
         assert_eq!(label("about:blankx#hk-win=thread-x"), None);
+    }
+
+    #[test]
+    fn 위치를_저장하는_창은_메인과_새_창뿐이다() {
+        assert!(tracks_state("main"));
+        assert!(tracks_state("win-thread-0b7e2c1a-1111-4a4a-9c9c-123456789abc"));
+        assert!(tracks_state("win-channel-abc"));
+        assert!(!tracks_state("Main"));
+        assert!(!tracks_state("settings"));
+        assert!(!tracks_state("xwin-channel-abc"));
     }
 
     #[test]
