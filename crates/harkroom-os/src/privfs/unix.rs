@@ -117,7 +117,13 @@ pub fn set_tree_private(dir: &Path) -> io::Result<()> {
         } else if ft.is_dir() {
             set_tree_private(&p)?;
         } else {
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o600))?;
+            // 실행 비트가 있던 파일은 0700 으로 — 실행 파일이 섞인 트리에서 실행 비트를 지우지 않는다.
+            let mode = if ent.metadata()?.permissions().mode() & 0o111 != 0 {
+                0o700
+            } else {
+                0o600
+            };
+            fs::set_permissions(&p, fs::Permissions::from_mode(mode))?;
         }
     }
     Ok(())
@@ -227,6 +233,8 @@ mod tests {
         fs::write(sub.join("f"), "x").unwrap();
         fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
         fs::set_permissions(sub.join("f"), fs::Permissions::from_mode(0o644)).unwrap();
+        fs::write(sub.join("bin"), "#!/bin/sh").unwrap();
+        fs::set_permissions(sub.join("bin"), fs::Permissions::from_mode(0o755)).unwrap();
         let outside = d.join("outside");
         fs::write(&outside, "y").unwrap();
         fs::set_permissions(&outside, fs::Permissions::from_mode(0o644)).unwrap();
@@ -235,6 +243,7 @@ mod tests {
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&sub), 0o700);
         assert_eq!(mode(&sub.join("f")), 0o600);
+        assert_eq!(mode(&sub.join("bin")), 0o700);
         assert_eq!(mode(&outside), 0o644);
         assert!(set_tree_private(&sub.join("ln")).is_err());
         fs::remove_dir_all(&d).unwrap();

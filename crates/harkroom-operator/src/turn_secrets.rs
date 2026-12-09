@@ -303,7 +303,7 @@ pub fn mount_for(
 
 /// 서버의 조합 턴 답 길(J2c — `POST /agent/exec-combo/credential {leaseId, token}`).
 pub const COMBO_CREDENTIAL_PATH: &str = "/agent/exec-combo/credential";
-/// 풀 자격 줄의 한도 알림 길(R4 — `POST /agent/exec-combo/credential/limit {leaseId, token, reason, untilMs, pool}`).
+/// 풀 자격 줄의 한도 알림 길(R4 — `POST /agent/exec-combo/credential/limit {leaseId, token, reason, untilMs, pool | local: true}`).
 /// 임대 칸은 [`COMBO_CREDENTIAL_PATH`] 와 같다([`with_lease`]).
 pub const COMBO_CREDENTIAL_LIMIT_PATH: &str = "/agent/exec-combo/credential/limit";
 /// 서버가 준 키 조합 주소의 길이 상한(C5).
@@ -420,13 +420,17 @@ pub fn report_combo_limit(
     lease: &TurnLease,
     post: Post<'_>,
     until_ms: i64,
-    pool: &str,
+    pool: Option<&str>,
 ) -> Result<bool, String> {
     let mut body = Map::new();
     body.insert("reason".into(), Value::String("quota".into()));
     body.insert("untilMs".into(), Value::from(until_ms));
-    // 러너가 그 턴에 실제로 쓴 풀 이름 — 서버가 임대에 적힌 줄의 이름과 대조한다(줄을 고르는 값이 아니다).
-    body.insert("pool".into(), Value::String(pool.into()));
+    match pool {
+        // 러너가 그 턴에 실제로 쓴 풀 이름 — 서버가 임대에 적힌 줄의 이름과 대조한다(줄을 고르는 값이 아니다).
+        Some(pool) => body.insert("pool".into(), Value::String(pool.into())),
+        // H12-A — 서버 풀 없이 기기 로그인으로 돈 턴. 서버가 임대 줄이 로컬일 때만 (줄, 이 기기)에 적는다.
+        None => body.insert("local".into(), Value::Bool(true)),
+    };
     let (status, text) = match post(COMBO_CREDENTIAL_LIMIT_PATH, with_lease(lease, body)) {
         Ok(r) if r.0 != 0 => r,
         _ => return Err("unavailable".into()),
@@ -1252,7 +1256,7 @@ mod tests {
             Ok(answer.borrow().clone())
         };
         assert_eq!(
-            report_combo_limit(&lease(), &post, 1_790_000_000_000, "team-a"),
+            report_combo_limit(&lease(), &post, 1_790_000_000_000, Some("team-a")),
             Ok(true)
         );
         let (p, b) = seen.borrow()[0].clone();
@@ -1263,22 +1267,25 @@ mod tests {
             json!({"leaseId": l.lease_id, "token": l.token, "reason": "quota", "untilMs": 1_790_000_000_000i64, "pool": "team-a"})
         );
         *answer.borrow_mut() = (200, r#"{"ok":true,"marked":false}"#.into());
-        assert_eq!(report_combo_limit(&lease(), &post, 1, "team-a"), Ok(false));
+        assert_eq!(
+            report_combo_limit(&lease(), &post, 1, Some("team-a")),
+            Ok(false)
+        );
         // 옛 서버(404)·거절·안 닿음은 코드 하나 — 다시 부르지 않는다.
         *answer.borrow_mut() = (404, "not found".into());
         assert_eq!(
-            report_combo_limit(&lease(), &post, 1, "team-a"),
+            report_combo_limit(&lease(), &post, 1, Some("team-a")),
             Err("http_404".into())
         );
         *answer.borrow_mut() = (403, r#"{"error":{"code":"lease_invalid"}}"#.into());
         assert_eq!(
-            report_combo_limit(&lease(), &post, 1, "team-a"),
+            report_combo_limit(&lease(), &post, 1, Some("team-a")),
             Err("lease_invalid".into())
         );
         assert_eq!(seen.borrow().len(), 4);
         let down = |_: &str, _: String| -> Result<(u16, String), String> { Err("x".into()) };
         assert_eq!(
-            report_combo_limit(&lease(), &down, 1, "team-a"),
+            report_combo_limit(&lease(), &down, 1, Some("team-a")),
             Err("unavailable".into())
         );
     }

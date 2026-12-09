@@ -94,20 +94,35 @@ impl LaneSource {
     /// codex 턴은 지금 길(`active.json` 계정 하나의 홈)로 돈다. 강제 풀·순서 env 는 claude 것이라 읽지 않는다 — 그 턴의 풀은
     /// 서버가 정하는 길(C2)이 따로 붙는다.
     pub fn codex_from_env(env: &BTreeMap<String, String>, home: &Path, agent_id: &str) -> Self {
+        Self::harness_from_env(
+            harkroom_accounts::AccountHarness::Codex,
+            env,
+            home,
+            agent_id,
+        )
+    }
+
+    /// 등록부 하네스 하나의 계정 축(H11a) — claude 는 [`LaneSource::from_env`](강제 풀·순서 env 가 claude 것이다),
+    /// 나머지는 등록부의 계정 뿌리·풀 설정 파일만 읽는 축이다.
+    pub fn harness_from_env(
+        harness: harkroom_accounts::AccountHarness,
+        env: &BTreeMap<String, String>,
+        home: &Path,
+        agent_id: &str,
+    ) -> Self {
+        if harness == harkroom_accounts::AccountHarness::Claude {
+            return Self::from_env(env, home, agent_id);
+        }
         let get = |k: &str| env.get(k).cloned();
         LaneSource {
-            root: harkroom_accounts::accounts_root(
-                harkroom_accounts::AccountHarness::Codex,
-                get,
-                home,
-            ),
+            root: harkroom_accounts::accounts_root(harness, get, home),
             agent_id: agent_id.to_string(),
             forced_pool: None,
             order: None,
             env: env.clone(),
             fixed: None,
             pool_env_conflict: None,
-            harness: harkroom_accounts::AccountHarness::Codex,
+            harness,
         }
     }
 

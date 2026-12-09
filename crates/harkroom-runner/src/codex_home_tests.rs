@@ -541,3 +541,25 @@ fn pool_account_homes_link_the_pool_account_and_share_sessions() {
     }
     let _ = fs::remove_dir_all(&d);
 }
+
+/// H11a — 오퍼레이터가 옛 꼴을 `default` 풀로 옮긴 뒤에도 활성 계정을 찾는다.
+#[test]
+fn auth_source_finds_active_in_default_pool_after_migration() {
+    let d = tmp("src-default");
+    let acc = d.join("acc");
+    let e = env(&[
+        ("HOME", "/h"),
+        ("CODEX_HOME", "/sys"),
+        ("HARKROOM_CODEX_ACCOUNTS_DIR", acc.to_str().unwrap()),
+    ]);
+    fs::create_dir_all(acc.join("default")).unwrap();
+    fs::write(acc.join("active.json"), r#"{"active":"work"}"#).unwrap();
+    login(&acc.join("default").join("work"));
+    assert_eq!(
+        codex_auth_source(&e),
+        AuthSource {
+            home: acc.join("default").join("work"),
+            account: Some("work".into()),
+        }
+    );
+}

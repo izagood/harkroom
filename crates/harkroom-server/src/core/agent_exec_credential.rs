@@ -476,11 +476,11 @@ pub async fn resolve_id_on(
 }
 
 /// 기본 하네스 식 — [`RESOLVE_SQL`]·[`PICK_ALLOWED_SQL`] 의 `a.harness`.
-const DEFAULT_HARNESS_EXPR: &str =
+pub(crate) const DEFAULT_HARNESS_EXPR: &str =
     "coalesce((select g.harness from agent_config g where g.account_id = $1::uuid), 'claude-code')";
 
 /// 그 허용 줄(`$1` 에이전트 · `{cred}` 자격)의 하네스(비면 기본 하네스)가 에이전트 하네스 집합 안인가(H2 security #3).
-fn line_in_set_expr(cred: &str) -> String {
+pub(crate) fn line_in_set_expr(cred: &str) -> String {
     format!(
         "(not exists (select 1 from agent_exec_credential lx where lx.agent_id = $1::uuid and lx.credential_id = {cred} and lx.harness is not null) \
            or exists (select 1 from agent_exec_credential lx join agent_harness ah on ah.agent_id = lx.agent_id and ah.harness = lx.harness \
@@ -492,7 +492,7 @@ fn line_in_set_expr(cred: &str) -> String {
 }
 
 /// 그 허용 줄의 하네스 식(비면 기본 하네스).
-fn line_harness_expr(cred: &str) -> String {
+pub(crate) fn line_harness_expr(cred: &str) -> String {
     format!(
         "coalesce((select lx.harness from agent_exec_credential lx where lx.agent_id = $1::uuid and lx.credential_id = {cred}), \
                   {DEFAULT_HARNESS_EXPR})"

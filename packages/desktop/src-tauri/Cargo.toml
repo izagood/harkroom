@@ -1,6 +1,6 @@
 [package]
 name = "harkroom-desktop"
-version = "0.5.454"
+version = "0.5.456"
 edition = "2021"
 
 [build-dependencies]
@@ -24,6 +24,9 @@ tauri-plugin-process = "2"
 # `app.dialog()` 로 macOS 저장 창을 띄우고 고른 경로에 직접 쓴다. capabilities 에 `dialog:*` 를 열지 않으므로
 # 웹뷰는 이 플러그인의 명령을 부를 수 없다. 의존으로 따라오는 `tauri-plugin-fs` 는 등록하지 않는다.
 tauri-plugin-dialog = "2.7"
+# 메인·새 창의 위치·크기 저장과 복원(`app_windows::window_state_plugin`, 소유자 결정 2026-12-09).
+# **2.4 에 묶는다** — 2.5 는 tauri 2.12 를 요구해 tauri·wry·tao 가 통째로 올라간다.
+tauri-plugin-window-state = "~2.4"
 # OS 키체인. Tauri 에 공식 플러그인이 없어 이 크레이트를 명령으로 노출한다(src/main.rs).
 # apple-native / windows-native / linux-native-sync-persistent 로 각 OS 의 기본 저장소를 쓴다.
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }

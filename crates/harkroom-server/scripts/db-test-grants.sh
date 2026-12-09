@@ -369,6 +369,7 @@ TESTS=(
   list_filters_db
   credential_owner_presence
   lease_pick
+  model_options_harness
   cred_one_pick
   cred_tier_groups
   chat_lane_stamp

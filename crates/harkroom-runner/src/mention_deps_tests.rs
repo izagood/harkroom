@@ -15,7 +15,7 @@ struct Io {
     read: Vec<Vec<i64>>,
     lease: Option<LeaseOutcome>,
     pool: Option<String>,
-    limits: Vec<(String, i64, String)>,
+    limits: Vec<(String, i64, Option<String>)>,
     limit_fails: bool,
     built: Option<crate::adapter::AgentHarness>,
     built_model: Option<BuiltModel>,
@@ -46,9 +46,10 @@ impl MentionIo for &mut Io {
         &mut self,
         cause: &str,
         until_ms: i64,
-        pool: &str,
+        pool: Option<&str>,
     ) -> Result<bool, String> {
-        self.limits.push((cause.into(), until_ms, pool.into()));
+        self.limits
+            .push((cause.into(), until_ms, pool.map(Into::into)));
         if self.limit_fails {
             Err("http_404".into())
         } else {
@@ -382,7 +383,7 @@ fn pool_exhausted_reports_the_earliest_reset_once_and_only_logs_a_failure() {
     deps(&mut io, &mut h).pool_exhausted(&trail, Some(&last), "m1");
     assert_eq!(
         io.limits,
-        vec![("m1".to_string(), 15 * 3_600_000, "team-a".to_string())]
+        vec![("m1".to_string(), 15 * 3_600_000, Some("team-a".to_string()))]
     );
     assert_eq!(logs(&h), 1);
 
@@ -399,9 +400,18 @@ fn pool_exhausted_reports_the_earliest_reset_once_and_only_logs_a_failure() {
         h.events
     );
 
-    // 서버가 고른 풀이 아니다 · 풀리는 때를 모른다 — 부르지 않는다.
+    // H12-A — 서버가 고른 풀이 아니면(기기 로그인으로 돈 턴) 로컬로 한 번 알린다.
     let (mut io, mut h) = (Io::default(), Hooks::default());
     deps(&mut io, &mut h).pool_exhausted(&trail, Some(&last), "m1");
+    assert_eq!(io.limits, vec![("m1".to_string(), 15 * 3_600_000, None)]);
+    assert!(
+        h.events.iter().any(|e| e.contains("로컬 한도")),
+        "{:?}",
+        h.events
+    );
+
+    // 풀리는 때를 모른다 — 부르지 않는다.
+    let (mut io, mut h) = (Io::default(), Hooks::default());
     io.pool = Some("team-a".into());
     let unknown = FailureOf {
         kind: AccountFailureKind::Quota,

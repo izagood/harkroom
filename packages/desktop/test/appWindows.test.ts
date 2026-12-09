@@ -140,7 +140,7 @@ describe('appWindows', () => {
     expect(useAppWindows.getState().entries[0]!.pinned).toBe(false);
   });
 
-  it('재시작 복원(W2): 위치·크기·📌 를 적어 두고 같은 커뮤니티의 것만 다시 연다', async () => {
+  it('재시작 복원(W2): 📌 를 적어 두고 같은 커뮤니티의 것만 다시 연다', async () => {
     setAppWindowInvoke(vi.fn(async () => undefined));
     setAppWindowScope('k1');
     setWindowOpener({ open: () => fakeWin() as unknown as Window });
@@ -149,7 +149,9 @@ describe('appWindows', () => {
     await setAppWindowPinned('channel-c2', true);
     const saved = loadSavedAppWindows();
     expect(saved.map((w) => w.target.kind)).toEqual(['thread', 'channel']);
-    expect(saved[1]).toMatchObject({ pinned: true, bounds: { x: 100, y: 50, width: 420, height: 680 } });
+    expect(saved[1]).toMatchObject({ pinned: true });
+    // 위치·크기는 웹 쪽에 적지 않는다 — Rust window-state 플러그인이 라벨로 적는다(WKWebView 의 screenX/screenY 는 가짜).
+    expect(saved.every((w) => !('bounds' in w))).toBe(true);
 
     // 앱을 다시 띄운 것처럼 장부만 비운다(저장은 남는다).
     useAppWindows.setState({ entries: [] });
@@ -157,8 +159,22 @@ describe('appWindows', () => {
     setWindowOpener({ open });
     expect(restoreAppWindows('k2')).toBe(0);
     expect(restoreAppWindows('k1')).toBe(2);
-    expect(open).toHaveBeenLastCalledWith(expect.any(String), expect.any(String), 'width=420,height=680,left=100,top=50');
+    expect(open).toHaveBeenLastCalledWith(expect.any(String), expect.any(String), 'width=820,height=720');
     await vi.waitFor(() => expect(useAppWindows.getState().entries.find((e) => e.key === 'channel-c2')?.pinned).toBe(true));
+  });
+
+  it('옛 판이 적은 가짜 bounds 는 버린다 — 복원 창에 left/top 을 넘기지 않고, 다음 저장에서 사라진다', () => {
+    // 고치기 전 판이 실제로 적던 꼴(WKWebView screenX=0, screenY=주 화면 높이).
+    localStorage.setItem('harkroom.appWindows', JSON.stringify([
+      { target: thread(ROOT), communityId: 'k1', pinned: false, bounds: { x: 0, y: 1440, width: 420, height: 680 } },
+    ]));
+    expect(loadSavedAppWindows()[0]).not.toHaveProperty('bounds');
+    const open = vi.fn(() => fakeWin() as unknown as Window);
+    setWindowOpener({ open });
+    setAppWindowScope('k1');
+    expect(restoreAppWindows('k1')).toBe(1);
+    expect(open).toHaveBeenCalledWith(expect.any(String), expect.any(String), 'width=420,height=680');
+    expect(localStorage.getItem('harkroom.appWindows')).not.toContain('bounds');
   });
 
   it('열 수 없는 스레드는 복원 목록에서 뺀다', () => {

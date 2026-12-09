@@ -45,12 +45,12 @@ fn wide(p: &Path) -> Vec<u16> {
         .collect()
 }
 
-fn last_err() -> io::Error {
+pub(crate) fn last_err() -> io::Error {
     io::Error::last_os_error()
 }
 
 /// `LocalAlloc` 으로 받은 것을 놓는다.
-struct Local(*mut core::ffi::c_void);
+pub(crate) struct Local(pub(crate) *mut core::ffi::c_void);
 impl Drop for Local {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -59,13 +59,27 @@ impl Drop for Local {
     }
 }
 
-/// 이 프로세스 토큰 정보 한 칸을 바이트로 받는다.
-fn token_info(class: i32) -> io::Result<Vec<u8>> {
+/// 토큰 정보 한 칸. `TOKEN_USER` 처럼 **자기 버퍼 안을 가리키는 포인터**(SID)를 품으므로 받은 버퍼를
+/// 그대로 쥐고 있어야 한다 — 바이트를 복사해 원래 버퍼를 놓으면 그 포인터가 해제된 메모리를 가리킨다.
+pub(crate) struct TokenInfo(Vec<u64>);
+impl TokenInfo {
+    pub(crate) fn as_ptr<T>(&self) -> *const T {
+        self.0.as_ptr().cast()
+    }
+}
+
+/// 이 프로세스 토큰 정보 한 칸을 받는다.
+fn token_info(class: i32) -> io::Result<TokenInfo> {
     let mut tok: HANDLE = null_mut();
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) } == 0 {
         return Err(last_err());
     }
     let tok = unsafe { OwnedHandle::from_raw_handle(tok) };
+    token_info_of(&tok, class)
+}
+
+/// 주어진 토큰(`TOKEN_QUERY` 로 열림)의 정보 한 칸을 받는다.
+pub(crate) fn token_info_of(tok: &OwnedHandle, class: i32) -> io::Result<TokenInfo> {
     let mut len = 0u32;
     unsafe { GetTokenInformation(tok.as_raw_handle(), class, null_mut(), 0, &mut len) };
     if len == 0 {
@@ -85,15 +99,26 @@ fn token_info(class: i32) -> io::Result<Vec<u8>> {
     {
         return Err(last_err());
     }
-    let bytes =
-        unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), buf.len() * 8) }.to_vec();
-    Ok(bytes)
+    Ok(TokenInfo(buf))
+}
+
+/// 토큰 정보(`TokenUser`) 바이트의 SID 가 이 프로세스 사용자 SID 와 같은가.
+pub(crate) fn token_user_is_me(info: &TokenInfo) -> io::Result<bool> {
+    let theirs = unsafe { (*info.as_ptr::<TOKEN_USER>()).User.Sid };
+    sid_is_me(theirs)
+}
+
+/// 이 SID 가 이 프로세스 사용자 SID 와 같은가.
+pub(crate) fn sid_is_me(sid: PSID) -> io::Result<bool> {
+    let mine = token_info(TokenUser)?;
+    let me = unsafe { (*mine.as_ptr::<TOKEN_USER>()).User.Sid };
+    Ok(!sid.is_null() && unsafe { EqualSid(sid, me) } != 0)
 }
 
 /// 이 프로세스 사용자 SID(`TokenUser`)를 SDDL 문자열(`S-1-5-21-…`)로.
 pub fn current_user_sid_string() -> io::Result<String> {
-    let mut info = token_info(TokenUser)?;
-    let user = unsafe { &*(info.as_mut_ptr() as *const TOKEN_USER) };
+    let info = token_info(TokenUser)?;
+    let user = unsafe { &*info.as_ptr::<TOKEN_USER>() };
     let mut s: *mut u16 = null_mut();
     if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut s) } == 0 {
         return Err(last_err());
@@ -109,7 +134,7 @@ pub fn current_user_sid_string() -> io::Result<String> {
 /// 시작부가 이 값을 보고 실행을 거부한다(설계 §5.1).
 pub fn is_elevated() -> io::Result<bool> {
     let info = token_info(TokenElevation)?;
-    let e = unsafe { &*(info.as_ptr() as *const TOKEN_ELEVATION) };
+    let e = unsafe { &*info.as_ptr::<TOKEN_ELEVATION>() };
     Ok(e.TokenIsElevated != 0)
 }
 
@@ -379,6 +404,12 @@ pub fn set_tree_private(dir: &Path) -> io::Result<()> {
         }
         let p = ent.path();
         if ft.is_dir() {
+            // 링크가 아닌 reparse 폴더(OneDrive 자리표시 등)는 파일 쪽처럼 건너뛴다 — 트리 전체를 멈추지 않는다.
+            let sub = open_dir(&p, READ_CONTROL, true)?;
+            if handle_info(&sub)?.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                continue;
+            }
+            drop(sub);
             set_tree_private(&p)?;
         } else {
             let f = open_raw(
@@ -432,8 +463,8 @@ fn check_owner_and_dacl(h: HANDLE) -> io::Result<()> {
         return Err(io::Error::from_raw_os_error(rc as i32));
     }
     let _free = Local(sd);
-    let mut info = token_info(TokenUser)?;
-    let me = unsafe { (*(info.as_mut_ptr() as *const TOKEN_USER)).User.Sid };
+    let info = token_info(TokenUser)?;
+    let me = unsafe { (*info.as_ptr::<TOKEN_USER>()).User.Sid };
     if owner.is_null() || unsafe { EqualSid(owner, me) } == 0 {
         return Err(io::Error::other("not owned by this user"));
     }

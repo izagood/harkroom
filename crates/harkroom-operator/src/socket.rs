@@ -795,6 +795,34 @@ impl ServerState {
     pub fn dispatch(&self, ty: &str, payload: Option<&Value>) -> Result<Value, DaemonError> {
         match ty {
             "ping" => Ok(json!({ "nowMs": now_ms() })),
+            // H11a — 등록부의 하네스 목록(고정 글자뿐 — 경로·env 이름은 싣지 않는다).
+            "accountsHarnesses" => Ok(json!({
+                "harnesses": harkroom_accounts::HARNESS_REGISTRY
+                    .iter()
+                    .map(harkroom_accounts::HarnessSpec::to_json)
+                    .collect::<Vec<_>>(),
+            })),
+            t if t.starts_with("accounts") && account_request_alias(t, payload).is_none() => {
+                if account_request_alias_any(t) {
+                    Err(err(
+                        DaemonErrorCode::BadPayload,
+                        "harness 가 없거나 그 하네스에 없는 요청이다",
+                    ))
+                } else {
+                    Err(err(
+                        DaemonErrorCode::Internal,
+                        format!("이 오퍼레이터(Rust)에는 아직 없는 요청이다: {t}"),
+                    ))
+                }
+            }
+            // 직접 부른 dispatch(시험·내부)도 접속 길과 같은 이름으로 옮긴다.
+            t if account_request_alias(t, payload).is_some() => {
+                let to = account_request_alias(t, payload).unwrap_or_default();
+                if is_slow_request(to) {
+                    return Ok(self.usage_job(to, payload)?());
+                }
+                self.dispatch(to, payload)
+            }
             "listRunners" => Ok(json!({ "runners": self.runners.list_runners() })),
             "spawnRunner" => {
                 let (agent_id, env) = read_spawn_params(payload)?;
@@ -1276,7 +1304,13 @@ fn serve_connection_in(state: &ServerState, mut stream: UnixStream, slot: Option
                         return;
                     }
                 },
-                Decoded::Ok(v) => match parse_request(&v) {
+                Decoded::Ok(v) => match parse_request(&v).map(|(id, ty, payload)| {
+                    // H11a — 하네스 공통 요청은 여기서 하네스별 요청 이름으로 옮긴다(느린 요청 판정도 옮긴 이름으로).
+                    let ty = account_request_alias(&ty, payload.as_ref())
+                        .map(str::to_string)
+                        .unwrap_or(ty);
+                    (id, ty, payload)
+                }) {
                     Err(e) => error_response(read_id(&v), &e),
                     // 사용률 요청은 처음 재거나 `force` 면 CLI 를 기다린다(45초까지) — 이 접속의 다른 요청을 막지 않게 따로 돈다
                     // (TS 는 await 사이에 다른 요청을 받는다). 답은 같은 writer 로 id 를 달아 쓴다.
@@ -1441,6 +1475,49 @@ fn spawn_cleanup(
         };
         let _ = write_value(&writer, &reply);
     });
+}
+
+/// H11a 하네스 공통 계정 요청 동사(`accounts<동사>` + payload `harness`).
+const ACCOUNT_VERBS: &[&str] = &[
+    "List",
+    "Configure",
+    "LoginStart",
+    "LoginSubmit",
+    "LoginCancel",
+    "Move",
+    "Remove",
+    "Usage",
+];
+
+fn account_request_alias_any(ty: &str) -> bool {
+    ty.strip_prefix("accounts")
+        .is_some_and(|v| ACCOUNT_VERBS.contains(&v))
+}
+
+/// H11a — 하네스 공통 계정 요청(`accounts<동사>` + payload `harness` = 등록부 저장 이름)을 지금의 하네스별 요청 이름으로
+/// 옮긴다. 옛 `claude*`·`codex*` 요청이 아직 몸통이고(H11b 가 화면을 공통 요청으로 옮긴 뒤 H11d 에서 옛 이름을 걷는다),
+/// 그 하네스에 없는 동사·등록부에 없는 하네스는 `None` 이다.
+pub fn account_request_alias(ty: &str, payload: Option<&Value>) -> Option<&'static str> {
+    use harkroom_accounts::AccountHarness::{Claude, Codex};
+    let verb = ty.strip_prefix("accounts")?;
+    let harness = payload?.get("harness")?.as_str()?;
+    let harness = harkroom_accounts::AccountHarness::parse(harness)?;
+    Some(match (harness, verb) {
+        (Claude, "List") => "claudeAccountsList",
+        (Claude, "Configure") => "claudeAccountsConfigure",
+        (Claude, "LoginStart") => "claudeAccountLoginStart",
+        (Claude, "LoginSubmit") => "claudeAccountLoginSubmit",
+        (Claude, "LoginCancel") => "claudeAccountLoginCancel",
+        (Claude, "Move") => "claudeAccountMove",
+        (Claude, "Remove") => "claudeAccountRemove",
+        (Claude, "Usage") => "claudeAccountsProviderUsage",
+        (Codex, "List") => "codexAccountsList",
+        (Codex, "LoginStart") => "codexAccountLoginStart",
+        (Codex, "LoginCancel") => "codexAccountLoginCancel",
+        (Codex, "Remove") => "codexAccountRemove",
+        (Codex, "Usage") => "codexAccountsProviderUsage",
+        _ => return None,
+    })
 }
 
 /// 접속 스레드 밖에서 처리할 요청 — 공급자 사용률(s21c3d-3).
@@ -2328,5 +2405,61 @@ mod tests {
             parse_request(&json!({"id":"1","type":"ping"})).unwrap().1,
             "ping"
         );
+    }
+}
+
+#[cfg(test)]
+mod account_alias_tests {
+    use super::*;
+
+    #[test]
+    fn generic_account_requests_map_to_legacy_names_by_registry_harness() {
+        let p = |h: &str| json!({ "harness": h, "account": "a" });
+        assert_eq!(
+            account_request_alias("accountsList", Some(&p("codex"))),
+            Some("codexAccountsList")
+        );
+        assert_eq!(
+            account_request_alias("accountsUsage", Some(&p("claude"))),
+            Some("claudeAccountsProviderUsage")
+        );
+        assert!(is_slow_request(
+            account_request_alias("accountsUsage", Some(&p("codex"))).unwrap()
+        ));
+        // 러너 id·모르는 하네스·하네스 없음·그 하네스에 없는 동사는 옮기지 않는다.
+        assert_eq!(
+            account_request_alias("accountsList", Some(&p("claude-code"))),
+            None
+        );
+        assert_eq!(
+            account_request_alias("accountsList", Some(&p("gemini"))),
+            None
+        );
+        assert_eq!(
+            account_request_alias("accountsList", Some(&json!({}))),
+            None
+        );
+        assert_eq!(account_request_alias("accountsList", None), None);
+        assert_eq!(
+            account_request_alias("accountsMove", Some(&p("codex"))),
+            None
+        );
+        assert!(account_request_alias_any("accountsMove"));
+        assert!(!account_request_alias_any("accountsHarnesses"));
+        // 모든 등록부 하네스가 목록·사용량을 갖는다.
+        for r in harkroom_accounts::HARNESS_REGISTRY {
+            for v in [
+                "accountsList",
+                "accountsUsage",
+                "accountsRemove",
+                "accountsLoginStart",
+            ] {
+                assert!(
+                    account_request_alias(v, Some(&p(r.id))).is_some(),
+                    "{} {v}",
+                    r.id
+                );
+            }
+        }
     }
 }

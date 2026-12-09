@@ -5,7 +5,7 @@ import { getController } from '../state/controller';
 import { WindowViewProvider, useLocalPreview, useLocalTerminal, type WindowView } from '../state/windowView';
 import { previewLayout } from '../lib/previewLayout';
 import {
-  closeAllAppWindows, closeAppWindow, closeAppWindowOnly, findAppWindow, markAppWindowGone, persistAppWindows, restoreAppWindows, setAppWindowPinned, setAppWindowScope, setAppWindowPaneWidth,
+  closeAllAppWindows, closeAppWindow, closeAppWindowOnly, findAppWindow, markAppWindowGone, restoreAppWindows, setAppWindowPinned, setAppWindowScope, setAppWindowPaneWidth,
   channelWindowPaneClamp, channelWindowPaneDefault, CHANNEL_WINDOW_MIN_CHANNEL, CHANNEL_WINDOW_MIN_THREAD, syncRootAttributes,
   useAppWindows, type AppWindowEntry,
 } from '../lib/appWindows';
@@ -52,13 +52,7 @@ export function AppWindowsHost() {
   // 화면이 내려가면(로그아웃·세션 만료) 새 창을 모두 닫는다(security L1). 메인 트리가 없으면 창은 그릴 것도 없다.
   useEffect(() => () => closeAllAppWindows(), []);
 
-  // 창을 옮기는 것에는 이벤트가 없다 — 열린 창이 있는 동안 위치를 가끔 적어 둔다(복원 자리).
-  const any = entries.length > 0;
-  useEffect(() => {
-    if (!any) return;
-    const id = setInterval(persistAppWindows, 10_000);
-    return () => clearInterval(id);
-  }, [any]);
+  // 창 위치·크기는 여기서 적지 않는다 — Rust `window-state` 플러그인이 창 이동·크기·종료 때 라벨로 적는다.
 
   return <>{entries.map((e) => <AppWindowPortal key={e.key} entry={e} />)}</>;
 }

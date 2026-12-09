@@ -182,7 +182,8 @@ pub const CRED_FAILOVER_PRIVILEGES: &[(&str, &str)] = &[
 /// 측정 종류 — 그림자에서 「넘겼을 것」 한 줄.
 pub const KIND_SHADOW: &str = "cred.failover_shadow";
 
-/// 그 (에이전트 `$1`, 스레드 `$2` — 없으면 null)의 허용 목록 전부와 줄마다의 판정 재료·살아 있는 한도 표지.
+/// 그 (에이전트 `$1`, 스레드 `$2` — 없으면 null, 이 턴의 기기 `$3`)의 허용 목록 전부와 줄마다의 판정 재료·살아 있는 한도 표지.
+/// 표지는 L1([`super::exec_line_status::limit_hits`])로 본다 — 기기 없는 로컬 줄은 `$3` 기기 표지만 걸린다(H12-A).
 /// 맨 앞은 **지금 고르기가 고를 줄**(고정 줄, 없으면 기본 줄 — `lead`)이고 그 뒤는 목록 순서다. 그래서 맨 앞 줄에 표지가
 /// 없으면 넘김은 아무것도 바꾸지 않는다. `allowed` 의 풀 조건은 `RESOLVE_SQL` 과 같다.
 pub const CANDIDATES_SQL: &str = "with a as ( \
@@ -207,8 +208,8 @@ pub const CANDIDATES_SQL: &str = "with a as ( \
               (select m.channel_id::text from message m where m.id = $2::uuid) as channel, \
               (select lm.reason from exec_credential_limit lm \
                 where lm.credential_id = c.id and lm.until > now() \
-                  and (lm.operator_id is null or lm.operator_id = c.operator_id \
-                       or (c.kind = 'key' or (c.kind = 'local' and c.operator_id is null))) \
+                  and (lm.operator_id is null or lm.operator_id = coalesce(c.operator_id, $3::uuid) \
+                       or (c.kind = 'key')) \
                 order by lm.until desc limit 1) as limited, \
               ((c.id = (select id from lead)) is true) as lead, \
               exists (select 1 from pin) as pinned, \
@@ -254,9 +255,10 @@ pub async fn plan(
     pool: &sqlx::PgPool,
     agent_id: &str,
     thread_root_id: Option<&str>,
+    operator_id: &str,
 ) -> sqlx::Result<Option<Vec<Candidate>>> {
     let mut c = pool.acquire().await?;
-    plan_on(&mut c, agent_id, thread_root_id).await
+    plan_on(&mut c, agent_id, thread_root_id, operator_id).await
 }
 
 /// [`plan`] 을 주어진 연결(트랜잭션)에서.
@@ -264,11 +266,13 @@ pub async fn plan_on(
     conn: &mut sqlx::PgConnection,
     agent_id: &str,
     thread_root_id: Option<&str>,
+    operator_id: &str,
 ) -> sqlx::Result<Option<Vec<Candidate>>> {
     use sqlx::Row as _;
     let rows = sqlx::query(CANDIDATES_SQL)
         .bind(agent_id)
         .bind(thread_root_id)
+        .bind(operator_id)
         .fetch_all(&mut *conn)
         .await?;
     let Some(first) = rows.first() else {
@@ -435,7 +439,7 @@ pub async fn choose_on(
 ) -> sqlx::Result<Picked> {
     match mode() {
         Some(Mode::On) => {
-            if let Some(cands) = plan_on(conn, agent_id, thread_root_id).await? {
+            if let Some(cands) = plan_on(conn, agent_id, thread_root_id, operator_id).await? {
                 let outcome = walk(&cands, operator_id, lease_channel);
                 if let Some(p) = settle(&cands, outcome) {
                     return Ok(p);
@@ -487,7 +491,7 @@ pub fn shadow(
     );
     let asked = if channel.is_some() { "turn" } else { "startup" };
     rt.spawn(async move {
-        match plan(&pool, &agent, root.as_deref()).await {
+        match plan(&pool, &agent, root.as_deref(), &op).await {
             Ok(Some(mut cands)) => {
                 if let (Some(id), Some(lead)) = (capped.as_deref(), cands.first_mut())
                     && lead.row.id.as_deref() == Some(id)
@@ -552,19 +556,49 @@ pub fn quota_until(now_ms: i64, until_ms: i64) -> Option<i64> {
 /// (부르는 쪽은 줄을 고르지 못한다). 키·로컬 줄, 자격이 안 적힌 임대는 줄이 없다.
 const LEASE_POOL_ROW: &str = "from secret_turn_lease l          join exec_credential c on c.id = l.credential_id         where l.id = $1::uuid and c.kind = 'pool' and c.operator_id = l.operator_id";
 
+/// H12-A — 그 임대(`$1`)가 실제로 받은 **로컬** 줄: 기기 없는 로컬(옛 로컬, 여러 기기·에이전트가 같이 쓰는 줄 하나)이거나
+/// 그 임대 기기의 기기 로그인 줄일 때만. 표지는 늘 **임대의 기기**(`l.operator_id`)로 적는다 — 공유 줄이라도 다른 기기의 로컬은
+/// 막지 않는다(L1 [`super::exec_line_status::limit_hits`]). 풀·키 줄, 자격이 안 적힌 임대는 줄이 없다.
+const LEASE_LOCAL_ROW: &str = "from secret_turn_lease l          join exec_credential c on c.id = l.credential_id         where l.id = $1::uuid and c.kind = 'local' and l.operator_id is not null           and (c.operator_id is null or c.operator_id = l.operator_id)";
+
+/// 표지 쓰기의 공통 끝 — 더 늦게 풀리는 표지가 이미 있으면 그 때와 까닭을 둔다.
+const MARK_QUOTA_UPSERT: &str = "on conflict (credential_id, operator_id) do update            set reason = case when t.until > excluded.until then t.reason else excluded.reason end,                until = greatest(t.until, excluded.until),                noted_at = now()";
+
 /// 구독 한도 표지 — `$1` 임대 · `$2` 풀리는 때(ms) · `$3` 러너가 그 턴에 실제로 쓴 풀 이름. 이름은 **대조만** 한다 —
 /// 임대에 적힌 줄의 풀 이름과 다르면(기동 답과 임대 발급 사이에 표지가 바뀌어 줄이 어긋났다) 적지 않는다. 이름으로 줄을 고르지 않는다.
 /// 적은 때는 서버 시각이고, 풀리는 때는 DB 시각으로 다시 본다
 /// (지난 때면 적지 않고, 24시간 뒤보다 늦으면 자른다). 더 늦게 풀리는 표지가 이미 있으면 그 때와 까닭을 둔다([`MARK_KEY_CAP_SQL`] 과 같다).
 pub fn mark_quota_sql() -> String {
     format!(
-        "insert into exec_credential_limit as t (credential_id, operator_id, reason, until, noted_at)          select c.id, l.operator_id, 'quota', least(to_timestamp($2::bigint / 1000.0), now() + interval '24 hours'), now()            {LEASE_POOL_ROW} and c.pool_name = $3 and to_timestamp($2::bigint / 1000.0) > now()          on conflict (credential_id, operator_id) do update            set reason = case when t.until > excluded.until then t.reason else excluded.reason end,                until = greatest(t.until, excluded.until),                noted_at = now()"
+        "insert into exec_credential_limit as t (credential_id, operator_id, reason, until, noted_at)          select c.id, l.operator_id, 'quota', least(to_timestamp($2::bigint / 1000.0), now() + interval '24 hours'), now()            {LEASE_POOL_ROW} and c.pool_name = $3 and to_timestamp($2::bigint / 1000.0) > now()          {MARK_QUOTA_UPSERT}"
     )
 }
 
 /// 그림자가 읽는 줄 — 표지를 적었을 풀 줄의 id(`$1` 임대 · `$2` 러너가 쓴 풀 이름 — 대조만).
 pub fn quota_row_sql() -> String {
     format!("select c.id::text {LEASE_POOL_ROW} and c.pool_name = $2")
+}
+
+/// H12-A — 로컬 줄의 구독 한도 표지(`$1` 임대 · `$2` 풀리는 때 ms). 러너가 서버 풀 없이(기기 로그인으로) 돈 턴의 알림이다.
+/// (줄, 임대 기기)에 적는다 — 풀리는 때 다루기는 [`mark_quota_sql`] 과 같다.
+pub fn mark_local_quota_sql() -> String {
+    format!(
+        "insert into exec_credential_limit as t (credential_id, operator_id, reason, until, noted_at)          select c.id, l.operator_id, 'quota', least(to_timestamp($2::bigint / 1000.0), now() + interval '24 hours'), now()            {LEASE_LOCAL_ROW} and to_timestamp($2::bigint / 1000.0) > now()          {MARK_QUOTA_UPSERT}"
+    )
+}
+
+/// 그림자가 읽는 로컬 줄(`$1` 임대).
+pub fn local_quota_row_sql() -> String {
+    format!("select c.id::text {LEASE_LOCAL_ROW}")
+}
+
+/// 알림이 가리키는 줄 갈래 — 러너가 그 턴에 무엇으로 돌았나.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RanOn<'a> {
+    /// 서버가 고른 계정 풀(이름은 임대 줄의 풀 이름과 **대조만** 한다).
+    Pool(&'a str),
+    /// 서버 풀 없이 기기 로그인으로(H12-A) — 임대 줄이 로컬일 때만 적는다.
+    Local,
 }
 
 static LIMIT_REPORT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -608,18 +642,19 @@ pub fn limit_shadow_event(
     }
 }
 
-/// 구독 한도 알림을 받는다 — 그 임대가 받은 풀 줄에 표지를 적었으면 `true`.
+/// 구독 한도 알림을 받는다 — 그 임대가 받은 풀(또는 로컬, H12-A) 줄에 표지를 적었으면 `true`.
 ///
 /// - 꺼짐(또는 알림 권한 없음): 아무것도 하지 않는다.
 /// - `shadow`: 적었을 줄이 있으면 측정 한 줄만 남긴다.
-/// - `on`: 표지를 적는다. 임대에 자격이 안 적혔거나 그 줄이 풀이 아니거나, 그 줄의 풀 이름이 `pool_name`(러너가 그 턴에
-///   실제로 쓴 풀)과 다르면 적지 않는다.
+/// - `on`: 표지를 적는다. [`RanOn::Pool`] 이면 임대에 자격이 안 적혔거나 그 줄이 풀이 아니거나, 그 줄의 풀 이름이
+///   (러너가 그 턴에 실제로 쓴 풀)과 다르면 적지 않는다. [`RanOn::Local`] 이면 그 줄이 로컬(기기 없는 로컬 또는 그 임대
+///   기기의 로그인 줄)일 때만 (줄, 임대 기기)에 적는다.
 ///
 /// `until_ms` 는 [`quota_until`] 을 지난 값이어야 한다.
 pub async fn report_quota(
     pool: &sqlx::PgPool,
     lease: &ReportLease<'_>,
-    pool_name: &str,
+    ran_on: RanOn<'_>,
     now_ms: i64,
     until_ms: i64,
 ) -> sqlx::Result<bool> {
@@ -628,20 +663,41 @@ pub async fn report_quota(
     }
     match mode() {
         Some(Mode::On) => {
-            let done = sqlx::query(sqlx::AssertSqlSafe(mark_quota_sql()))
-                .bind(lease.id)
-                .bind(until_ms)
-                .bind(pool_name)
-                .execute(pool)
-                .await?;
+            let done = match ran_on {
+                RanOn::Pool(name) => {
+                    sqlx::query(sqlx::AssertSqlSafe(mark_quota_sql()))
+                        .bind(lease.id)
+                        .bind(until_ms)
+                        .bind(name)
+                        .execute(pool)
+                        .await?
+                }
+                RanOn::Local => {
+                    sqlx::query(sqlx::AssertSqlSafe(mark_local_quota_sql()))
+                        .bind(lease.id)
+                        .bind(until_ms)
+                        .execute(pool)
+                        .await?
+                }
+            };
             Ok(done.rows_affected() > 0)
         }
         Some(Mode::Shadow) => {
-            let row: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(quota_row_sql()))
-                .bind(lease.id)
-                .bind(pool_name)
-                .fetch_optional(pool)
-                .await?;
+            let row: Option<String> = match ran_on {
+                RanOn::Pool(name) => {
+                    sqlx::query_scalar(sqlx::AssertSqlSafe(quota_row_sql()))
+                        .bind(lease.id)
+                        .bind(name)
+                        .fetch_optional(pool)
+                        .await?
+                }
+                RanOn::Local => {
+                    sqlx::query_scalar(sqlx::AssertSqlSafe(local_quota_row_sql()))
+                        .bind(lease.id)
+                        .fetch_optional(pool)
+                        .await?
+                }
+            };
             if let Some(id) = row {
                 super::measure::record(limit_shadow_event(lease, &id, now_ms, until_ms));
             }
@@ -1606,6 +1662,28 @@ mod tests {
                 .chain(CRED_FAILOVER_PRIVILEGES)
                 .all(|(_, p)| ["SELECT", "INSERT", "UPDATE"].contains(p))
         );
+    }
+
+    #[test]
+    fn local_quota_mark_is_per_lease_device_and_names_its_row_from_the_lease_only() {
+        let sql = mark_local_quota_sql();
+        // H12-A — 로컬 줄만: 기기 없는 로컬(공유 줄) 또는 그 임대 기기의 로그인 줄. 묶는 값은 임대와 때 둘뿐이다.
+        assert!(sql.contains("join exec_credential c on c.id = l.credential_id"));
+        assert!(sql.contains("l.id = $1::uuid and c.kind = 'local' and l.operator_id is not null"));
+        assert!(sql.contains("(c.operator_id is null or c.operator_id = l.operator_id)"));
+        assert!(!sql.contains("$3"));
+        // 표지는 늘 임대의 기기에 선다 — 공유 줄이라도 다른 기기의 로컬을 막지 않는다(L1).
+        assert!(sql.contains("select c.id, l.operator_id, 'quota', least("));
+        assert!(sql.contains("on conflict (credential_id, operator_id)"));
+        assert!(sql.contains("to_timestamp($2::bigint / 1000.0) > now()"));
+        assert!(sql.contains("until = greatest(t.until, excluded.until)"));
+        assert!(!local_quota_row_sql().contains("$2"));
+        for s in [sql, local_quota_row_sql()] {
+            assert!(!s.contains("c.kind = 'pool'"));
+            assert!(!s.to_ascii_lowercase().contains("delete"));
+        }
+        // 기기 없는 로컬 줄의 표지 읽기는 이 턴의 기기(`$3`)로 거른다.
+        assert!(CANDIDATES_SQL.contains("lm.operator_id = coalesce(c.operator_id, $3::uuid)"));
     }
 
     #[test]

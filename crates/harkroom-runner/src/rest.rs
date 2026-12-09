@@ -866,12 +866,13 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
     /// 풀 한도 알림(R4) — 이 턴(`cause`)이 쓴 풀 `pool` 이 `until_ms`(epoch ms)까지 전부 한도임을 한 번 알린다. 다시 시도하지 않는다.
     /// `pool` 은 이 턴이 실제로 쓴 풀 이름([`Self::slot_pool`])이다 — 서버가 임대에 적힌 줄과 대조한다.
     /// 답은 그대로 돌려준다(`status == 0` 은 링크 끊김) — 부른 쪽이 로그 한 줄로 끝낸다.
-    pub fn report_pool_limit(&self, cause: &str, until_ms: i64, pool: &str) -> HttpReply {
-        self.forward(
-            "POST",
-            COMBO_CREDENTIAL_LIMIT_PATH,
-            Some(&json!({ "cause": cause, "untilMs": until_ms, "pool": pool })),
-        )
+    /// `pool` 이 없으면 로컬(기기 로그인으로 돈 턴, H12-A)로 알린다 — 몸은 `pool` 대신 `local: true`.
+    pub fn report_pool_limit(&self, cause: &str, until_ms: i64, pool: Option<&str>) -> HttpReply {
+        let body = match pool {
+            Some(pool) => json!({ "cause": cause, "untilMs": until_ms, "pool": pool }),
+            None => json!({ "cause": cause, "untilMs": until_ms, "local": true }),
+        };
+        self.forward("POST", COMBO_CREDENTIAL_LIMIT_PATH, Some(&body))
     }
 
     fn post_turn_keys(&self, turn: &OpenTurn) -> Result<(), TurnKeyRegisterError> {

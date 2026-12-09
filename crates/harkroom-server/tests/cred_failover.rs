@@ -334,7 +334,12 @@ async fn a_limited_row_fails_over_to_the_next_row_without_pinning_body() {
         .await
         .unwrap();
     assert_eq!(tag(&a4), "pool:alpha");
-    assert!(cf::plan(&pool, &bot, Some(&r1)).await.unwrap().is_none());
+    assert!(
+        cf::plan(&pool, &bot, Some(&r1), &op)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     // ── 5. 다음 줄도 한도면 쓸 줄이 없다 — 넘김이 없던 때의 답(기본 줄)으로 돌아간다.
     limit(&pool, &b, "60").await;
@@ -509,7 +514,7 @@ async fn a_quota_report_marks_only_the_row_its_lease_was_given_body() {
                 channel_id: &ch,
                 thread_root_id: &root,
             };
-            cf::report_quota(&pool, &l, name, now_ms(), until)
+            cf::report_quota(&pool, &l, cf::RanOn::Pool(name), now_ms(), until)
                 .await
                 .unwrap()
         }
@@ -595,6 +600,134 @@ async fn a_quota_report_marks_only_the_row_its_lease_was_given_body() {
         assert!(!report(l2.clone(), r1.clone(), "lr-beta", now_ms() + hour).await);
         assert_eq!(marks(key).await, None);
     }
+}
+
+/// H12-A — 서버 풀 없이(기기 로그인으로) 돈 턴의 한도 알림. 기기 없는 로컬 줄(여러 기기·에이전트가 같이 쓰는 줄 하나)에도
+/// 표지는 (줄, 임대 기기)로만 선다 — 다른 기기의 로컬은 그대로 쓸 수 있다.
+#[test]
+fn a_local_quota_report_marks_the_shared_local_line_on_the_lease_device_only() {
+    rt().block_on(async {
+        let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+            eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+            return;
+        };
+        let pool = PgPool::connect(&url).await.unwrap();
+        cf::enable(cf::Mode::On);
+        cf::enable_limit_report();
+        let owner = one(
+            &pool,
+            "insert into account(handle, display_name, kind, login_id, role, is_admin) \
+             values ('ll-owner', 'll-owner', 'human', 'll-owner', 'member', false) returning id::text",
+            &[],
+        )
+        .await;
+        let bot = one(
+            &pool,
+            "insert into account(handle, display_name, kind, role, is_admin) \
+             values ('ll-bot', 'll-bot', 'agent', 'member', false) returning id::text",
+            &[],
+        )
+        .await;
+        run(
+            &pool,
+            "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+            &[&bot, &owner],
+        )
+        .await;
+        let ch = one(
+            &pool,
+            "insert into channel(name, kind) values ('ll-one', 'standard') returning id::text",
+            &[],
+        )
+        .await;
+        let op = one(
+            &pool,
+            "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, 'll', 'll-op-hash') returning id::text",
+            &[&owner],
+        )
+        .await;
+        let other_op = one(
+            &pool,
+            "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, 'll2', 'll-op2-hash') returning id::text",
+            &[&owner],
+        )
+        .await;
+        // 기기 없는 로컬 줄은 하나뿐이다(마이그레이션이 세웠다).
+        let local = one(
+            &pool,
+            "select id::text from exec_credential where kind = 'local' and operator_id is null",
+            &[],
+        )
+        .await;
+        let p = pool_line(&pool, &op, "ll-alpha").await;
+        allow(&pool, &bot, &local, "0").await;
+        allow(&pool, &bot, &p, "1").await;
+        let r = message(&pool, &ch, &owner).await;
+        let l = lease(&pool, "ll-tok-1", &bot, &op, &owner, &ch, &r).await;
+        let hour = 60 * 60 * 1000;
+        let report = |on: cf::RanOn<'static>| {
+            let (pool, bot, ch, l, r) = (pool.clone(), bot.clone(), ch.clone(), l.clone(), r.clone());
+            async move {
+                let lease = cf::ReportLease {
+                    id: &l,
+                    agent_id: &bot,
+                    channel_id: &ch,
+                    thread_root_id: &r,
+                };
+                cf::report_quota(&pool, &lease, on, now_ms(), now_ms() + hour)
+                    .await
+                    .unwrap()
+            }
+        };
+        let marks = |op: String| {
+            let (pool, local) = (pool.clone(), local.clone());
+            async move {
+                one(
+                    &pool,
+                    "select count(*)::text from exec_credential_limit \
+                      where credential_id = $1::uuid and operator_id = $2::uuid and reason = 'quota' and until > now()",
+                    &[&local, &op],
+                )
+                .await
+            }
+        };
+
+        // ── 1. 자격이 안 적힌 임대 — 서지 않는다.
+        assert!(!report(cf::RanOn::Local).await);
+        // ── 2. 임대 줄이 풀이면 local 알림으로는 서지 않는다(풀은 풀 이름 알림만).
+        run(
+            &pool,
+            "update secret_turn_lease set credential_id = $2::uuid where id = $1::uuid",
+            &[&l, &p],
+        )
+        .await;
+        assert!(!report(cf::RanOn::Local).await);
+        // ── 3. 임대 줄이 공유 로컬이면 (줄, 임대 기기)에만 선다. 풀 이름 알림으로는 서지 않는다.
+        run(
+            &pool,
+            "update secret_turn_lease set credential_id = $2::uuid where id = $1::uuid",
+            &[&l, &local],
+        )
+        .await;
+        assert!(!report(cf::RanOn::Pool("ll-alpha")).await);
+        assert!(report(cf::RanOn::Local).await);
+        assert_eq!(marks(op.clone()).await, "1");
+        assert_eq!(marks(other_op.clone()).await, "0");
+        // ── 4. 넘김 후보: 그 기기에서는 로컬에 표지가 보이고, 다른 기기에서는 안 보인다.
+        let here = cf::plan(&pool, &bot, Some(&r), &op).await.unwrap().unwrap();
+        assert_eq!(here[0].row.id.as_deref(), Some(local.as_str()));
+        assert_eq!(here[0].limit, Some(cf::Limit::Quota));
+        let there = cf::plan(&pool, &bot, Some(&r), &other_op).await.unwrap().unwrap();
+        assert_eq!(there[0].row.id.as_deref(), Some(local.as_str()));
+        assert_eq!(there[0].limit, None, "공유 로컬 줄이라도 다른 기기는 막지 않는다");
+
+        run(
+            &pool,
+            "delete from exec_credential_limit where credential_id = $1::uuid and operator_id = $2::uuid",
+            &[&local, &op],
+        )
+        .await;
+    });
 }
 
 /// 임대 발급 tx 에서 자격 적기(X3a `cf::pick_for_lease`) — 턴 답을 묻지 않는 풀 방식 턴의 임대에도 받은 줄과 넘김 줄이 남는다.
@@ -695,9 +828,15 @@ async fn a_pool_turn_gets_its_row_and_line_at_lease_time_body() {
         thread_root_id: &r1,
     };
     assert!(
-        cf::report_quota(&pool, &l, "ln-alpha", now_ms(), now_ms() + 60 * 60 * 1000)
-            .await
-            .unwrap()
+        cf::report_quota(
+            &pool,
+            &l,
+            cf::RanOn::Pool("ln-alpha"),
+            now_ms(),
+            now_ms() + 60 * 60 * 1000
+        )
+        .await
+        .unwrap()
     );
 
     // ── 3. 다음 턴 — 기동 답이 다음 줄로 넘기고, 임대 발급 때 그 줄이 적히며 스레드에 줄 하나가 선다. 다시 불러도 하나다.
