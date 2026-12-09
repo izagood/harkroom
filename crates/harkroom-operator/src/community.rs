@@ -15,7 +15,7 @@ use crate::local_agents::LocalAgents;
 use crate::mcp_config::{build_mcp_config, read_local_mcp_definitions, write_agent_mcp_config};
 use crate::mcp_oauth::{DefRef, McpOAuth};
 use crate::runner_link::RunnerLinkServer;
-use crate::runners::{RunnerTable, SpawnOutcome, signal_sent};
+use crate::runners::{RunnerTable, SpawnOutcome, pid_alive};
 use harkroom_proto::p2::{AgentDefinition, OperatorToServerFrame, ServerToOperatorFrame};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -233,7 +233,7 @@ impl AssignmentDeps for SystemDeps {
         self.runners
             .records()
             .iter()
-            .any(|r| r.agent_id == agent_id && signal_sent(r.pid, 0))
+            .any(|r| r.agent_id == agent_id && pid_alive(r.pid))
     }
 
     fn list_runners(&self) -> Vec<Value> {
