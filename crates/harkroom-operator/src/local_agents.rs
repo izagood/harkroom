@@ -22,7 +22,6 @@ use harkroom_roots::{community_root_hash, community_root_key};
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 fn err(code: DaemonErrorCode, message: impl Into<String>) -> DaemonError {
@@ -130,23 +129,15 @@ impl LocalAgents {
     /// 이 커뮤니티의 오퍼레이터 토큰을 쓴다(TS `fileSecrets.setToken`: 디렉터리 0700, 파일 0600, 토큰 + 개행).
     /// 임시 파일에 쓰고 rename 한다 — 쓰다 끊겨도 반쪽 토큰이 남지 않는다.
     pub fn save_token(&self, token: &str) -> Result<(), DaemonError> {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.secrets_dir)
+        harkroom_os::privfs::create_dir_all_private(&self.secrets_dir)
             .map_err(|e| internal(format!("secrets 디렉터리를 만들지 못했다: {e}")))?;
         // 이미 있던 디렉터리도 0700 으로 맞춘다(TS mkdir 은 있던 것의 모드를 바꾸지 않지만, 토큰 자리는 좁은 쪽이 맞다).
-        let _ = fs::set_permissions(&self.secrets_dir, fs::Permissions::from_mode(0o700));
+        let _ = harkroom_os::privfs::set_dir_private(&self.secrets_dir);
         let file = self.token_file();
         let tmp = file.with_extension(format!("tmp-{}", std::process::id()));
         let res = (|| {
             let _ = fs::remove_file(&tmp);
-            let mut f = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&tmp)?;
+            let mut f = harkroom_os::privfs::create_new_private(&tmp)?;
             f.write_all(format!("{token}\n").as_bytes())?;
             f.sync_all()?;
             fs::rename(&tmp, &file)
@@ -336,11 +327,7 @@ impl LocalAgents {
             std::process::id()
         ));
         let res = (|| {
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&tmp)?;
+            let mut file = harkroom_os::privfs::create_new_private(&tmp)?;
             file.write_all(text.as_bytes())?;
             file.sync_all()?;
             fs::rename(&tmp, &self.config_path)

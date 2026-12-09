@@ -217,21 +217,11 @@ pub fn ensure_instance_root(app_data: &str, base_url: &str) -> Result<String, St
 
 /// 색인을 옆 파일에 쓰고 바꿔 끼운다(반쯤 쓰인 색인은 `serve` 가 거절한다). 폴더를 새로 만들면 0700 이다.
 fn write_index(app_data: &str, path: &str, doc: &Value) -> Result<(), String> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let fail = |e: std::io::Error| format!("오퍼레이터 색인을 못 썼다({e}): {path}");
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(app_data)
-        .map_err(fail)?;
+    harkroom_os::privfs::create_dir_all_private(std::path::Path::new(app_data)).map_err(fail)?;
     let tmp = format!("{path}.{}.tmp", std::process::id());
     let body = serde_json::to_string_pretty(doc).map_err(|e| format!("{e}"))? + "\n";
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)
+    let written = harkroom_os::privfs::open_truncate_private(std::path::Path::new(&tmp))
         .and_then(|mut f| f.write_all(body.as_bytes()))
         .and_then(|()| std::fs::rename(&tmp, path));
     written.map_err(|e| {

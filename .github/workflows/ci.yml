@@ -463,3 +463,8 @@ jobs:
           done
           # 사람이 읽을 오류 문구(rendered)는 이 스크립트가 크레이트마다 접어 로그에 싣는다.
           python .github/scripts/cargo-check-tally.py --strict "$WINDOWS_STRICT_CRATES" "${args[@]}"
+
+      # 이식을 마친 OS 층은 Windows 에서 시험까지 돌린다(만들 때 DACL·소유자 확인·reparse 거절).
+      - name: harkroom-os cargo test (windows)
+        working-directory: crates/harkroom-os
+        run: cargo test --locked

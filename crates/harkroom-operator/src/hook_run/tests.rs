@@ -530,13 +530,7 @@ fn records_and_gate_do_not_follow_symlinks() {
     // gate 파일도 심링크를 따라가지 않는다.
     let gate_link = plain.join("gate");
     std::os::unix::fs::symlink(&elsewhere, &gate_link).unwrap();
-    assert!(
-        open_nofollow(
-            &gate_link,
-            std::fs::OpenOptions::new().append(true).create(true)
-        )
-        .is_err()
-    );
+    assert!(harkroom_os::privfs::open_append_private_nofollow(&gate_link).is_err());
     assert_eq!(std::fs::read(&elsewhere).unwrap(), b"");
     let _ = std::fs::remove_dir_all(&root);
 }

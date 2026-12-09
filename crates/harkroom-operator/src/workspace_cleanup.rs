@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 const DAY_MS: u64 = 86_400_000;
@@ -387,11 +386,10 @@ fn item_of(v: &Value) -> Option<CleanupItem> {
 
 /// TS `readLedger` — 없으면 빈 원장, 깨졌으면 옆으로 치우고 빈 원장. 심링크·일반 파일 아님이면 읽지 않고 빈 원장(치우지도 않는다).
 pub fn read_ledger(path: &Path) -> CleanupLedger {
-    let text = match crate::hook_run::open_nofollow(path, std::fs::OpenOptions::new().read(true))
-        .and_then(|mut f| {
-            let mut s = String::new();
-            f.read_to_string(&mut s).map(|_| s)
-        }) {
+    let text = match harkroom_os::privfs::open_read_nofollow(path).and_then(|mut f| {
+        let mut s = String::new();
+        f.read_to_string(&mut s).map(|_| s)
+    }) {
         Ok(t) => t,
         Err(_) => return CleanupLedger::default(),
     };
@@ -445,10 +443,7 @@ pub fn write_ledger(path: &Path, ledger: &CleanupLedger) -> std::io::Result<()> 
     let dir = path
         .parent()
         .ok_or_else(|| std::io::Error::other("no parent"))?;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
+    harkroom_os::privfs::create_dir_all_private(dir)?;
     crate::hook_run::plain_dir(dir)?;
     let tmp = dir.join(format!(
         ".ledger.json.tmp-{}-{}",
@@ -460,11 +455,7 @@ pub fn write_ledger(path: &Path, ledger: &CleanupLedger) -> std::io::Result<()> 
         serde_json::to_string_pretty(ledger).map_err(std::io::Error::other)?
     );
     let res = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut f = harkroom_os::privfs::create_new_private(&tmp)?;
         f.write_all(body.as_bytes())?;
         f.sync_all()?;
         std::fs::rename(&tmp, path)

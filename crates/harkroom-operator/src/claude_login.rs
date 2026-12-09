@@ -113,14 +113,7 @@ pub fn mark_account_gates(config_dir: &Path) -> Result<bool, String> {
     };
     let text = serde_json::to_string_pretty(&Value::Object(next)).map_err(|e| e.to_string())?;
     // 0600 — 이 파일에는 MCP 설정과 사용 통계가 함께 산다. TS 와 같은 제자리 쓰기(writeFile)다.
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)
-        .map_err(|e| e.to_string())?;
+    let mut f = harkroom_os::privfs::open_truncate_private(&path).map_err(|e| e.to_string())?;
     f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
     Ok(true)
 }
@@ -260,11 +253,7 @@ impl ClaudeLogins {
         // 이 로그인이 디렉터리를 만드는가 — 실패 때 치우는 것은 이 로그인이 만든 것뿐이다.
         let created = fs::symlink_metadata(&config_dir).is_err();
         {
-            use std::os::unix::fs::DirBuilderExt;
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&config_dir)
+            harkroom_os::privfs::create_dir_all_private(&config_dir)
                 .map_err(|e| format!("계정 디렉터리를 만들지 못했다: {e}"))?;
         }
         let mut child = match (self.inner.spawn)(&config_dir) {

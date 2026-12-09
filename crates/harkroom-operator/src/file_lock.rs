@@ -4,9 +4,8 @@
 //! - 잡기: `open(<lock>, O_CREAT|O_EXCL, 0600)` 에 `"<pid> <ms 시각> <무작위>\n"` 을 쓴다.
 //! - 버려진 잠금: 주인 pid 가 죽었거나(`kill(pid,0)` = ESRCH) 시각이 `stale` 을 넘김. 내용이 깨졌으면 mtime 으로 잰다.
 //! - 치우기·놓기: 옆 이름으로 rename 해 떼어 낸 뒤 내용이 기대와 같을 때만 지우고, 다르면 `link` 로 되돌린다.
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -118,12 +117,7 @@ pub fn with_file_lock<T>(
 ) -> io::Result<T> {
     let deadline = std::time::Instant::now() + opts.timeout;
     let mine = loop {
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(lock)
-        {
+        match harkroom_os::privfs::create_new_private(lock) {
             Ok(mut file) => {
                 let mine = format!("{} {} {}\n", std::process::id(), now_ms(), unique_token());
                 file.write_all(mine.as_bytes())?;

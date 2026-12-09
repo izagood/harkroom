@@ -16,7 +16,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -222,12 +221,7 @@ fn write_all(root: &Path, at: f64, accounts: Vec<Value>) -> std::io::Result<()> 
     let mut body = serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?;
     body.push('\n');
     {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut f = harkroom_os::privfs::open_truncate_private(&tmp)?;
         f.write_all(body.as_bytes())?;
     }
     fs::rename(&tmp, root.join(CLAUDE_USAGE_FILE))
