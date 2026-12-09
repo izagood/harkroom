@@ -763,6 +763,15 @@ impl RunnerTable {
             self.forget_reused(agent_id, &inc);
             return false;
         }
+        // Windows 채택 러너: 위 대조와 끝내기 사이에 pid 로 다시 열지 않는다 — 연 손잡이로 시작 시각을 한 번 더 맞추고
+        // 그 손잡이로 끝낸다(security #3092 nit 1). 내 자식은 waiter 가 `Child` 를 쥔 채 표 잠금 안에서만 기록을 빼므로
+        // 기록이 보이는 동안 번호가 재사용되지 않는다.
+        #[cfg(windows)]
+        if record.adopted {
+            return record.boot_time_sec.is_some_and(|b| {
+                harkroom_os::proctree::terminate_process_if_started(record.pid, b)
+            });
+        }
         pid_kill(record.pid)
     }
 
