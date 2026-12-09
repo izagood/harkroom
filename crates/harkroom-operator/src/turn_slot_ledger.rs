@@ -23,6 +23,8 @@ use crate::file_lock::{FileLockOptions, process_alive, with_file_lock};
 
 pub const LEDGER_FILE: &str = "turn-slots.json";
 pub const SHARED_ENV: &str = "HARKROOM_TURN_SLOTS_SHARED";
+/// 한 줄이 쥘 수 있는 칸 수의 상한 — 넘는 줄은 잘못된 줄로 보고 버린다(합계가 넘치지 않게).
+pub const MAX_ROW_HELD: usize = 1024;
 
 /// 끄는 낱말이면 false. 없음·빈 값·그 밖은 켜짐(기본).
 pub fn shared_enabled(raw: Option<&str>) -> bool {
@@ -68,7 +70,9 @@ impl Row {
             .filter(|p| *p > 0 && *p <= i32::MAX as u32)?;
         Some(Row {
             pid,
-            held: usize::try_from(u("held")?).ok()?,
+            held: usize::try_from(u("held")?)
+                .ok()
+                .filter(|h| *h <= MAX_ROW_HELD)?,
             at: u("at").unwrap_or(0),
             probed_at: u("probedAt"),
             limit: u("limit").and_then(|l| u32::try_from(l).ok()),
@@ -140,14 +144,17 @@ pub struct Others {
 
 impl Others {
     pub fn held(&self) -> usize {
-        self.rows.iter().map(|r| r.held).sum()
+        self.rows
+            .iter()
+            .fold(0usize, |a, r| a.saturating_add(r.held))
     }
 
-    /// 남이 가장 최근에 잰 상한 — `(잰 시각, 상한)`.
-    pub fn newest_probe(&self) -> Option<(u64, u32)> {
+    /// 남이 가장 최근에 잰 상한 — `(잰 시각, 상한)`. `now` 보다 뒤 시각(미래)의 줄은 믿지 않는다.
+    pub fn newest_probe(&self, now: u64) -> Option<(u64, u32)> {
         self.rows
             .iter()
             .filter_map(|r| r.probed_at.zip(r.limit))
+            .filter(|(at, _)| *at <= now)
             .max_by_key(|(at, _)| *at)
     }
 }
@@ -257,6 +264,20 @@ mod tests {
     }
 
     #[test]
+    fn oversized_held_rows_are_dropped_and_sum_saturates() {
+        let ok = json!({"pid": 7, "held": MAX_ROW_HELD});
+        let big = json!({"pid": 8, "held": MAX_ROW_HELD + 1});
+        let huge = json!({"pid": 9, "held": u64::MAX});
+        assert_eq!(Row::from_json(&ok).map(|r| r.held), Some(MAX_ROW_HELD));
+        assert!(Row::from_json(&big).is_none());
+        assert!(Row::from_json(&huge).is_none());
+        let o = Others {
+            rows: vec![row(1, usize::MAX), row(2, 5)],
+        };
+        assert_eq!(o.held(), usize::MAX);
+    }
+
+    #[test]
     fn newest_probe_wins_and_broken_file_reads_empty() {
         let mut r1 = row(1, 0);
         r1.probed_at = Some(10);
@@ -264,7 +285,15 @@ mod tests {
         let mut r2 = row(2, 0);
         r2.probed_at = Some(20);
         r2.limit = Some(6);
-        assert_eq!(Others { rows: vec![r1, r2] }.newest_probe(), Some((20, 6)));
+        let mut r3 = row(3, 0);
+        r3.probed_at = Some(u64::MAX);
+        r3.limit = Some(u32::MAX);
+        let o = Others {
+            rows: vec![r1, r2, r3],
+        };
+        // 미래 시각의 줄은 믿지 않는다.
+        assert_eq!(o.newest_probe(20), Some((20, 6)));
+        assert_eq!(o.newest_probe(15), Some((10, 4)));
         let d = dir("broken");
         let path = d.join(LEDGER_FILE);
         fs::write(&path, "{not json").unwrap();

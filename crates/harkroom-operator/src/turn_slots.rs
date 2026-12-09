@@ -214,27 +214,35 @@ impl TurnSlots {
     fn judge_shared(&mut self, keep_free: i64) -> Option<(bool, usize)> {
         let t = (self.now)();
         let count = self.count;
-        let my_probe = self.dynamic.as_ref()?.probed_at.zip(self.max);
+        let my_limit = self.max;
+        let my_probe = self.dynamic.as_ref()?.probed_at.zip(my_limit);
         let dy = self.dynamic.as_mut()?;
         let ledger = dy.ledger.as_ref()?;
         let probe = &dy.probe;
         let last_cap = dy.last_cap;
         let r = ledger.update(|others| {
-            let total = count + others.held();
-            // 나든 남이든 기기에서 가장 최근에 잰 상한 — 간격 안이면 그것을 쓴다(방금 받은 턴은 아직 메모리를 안 썼다).
-            let newest = [my_probe, others.newest_probe()]
-                .into_iter()
-                .flatten()
-                .max_by_key(|(at, _)| *at);
-            let (probed_at, limit, measured) = match newest {
-                Some((at, limit)) if t.saturating_sub(at) < PROBE_EVERY_MS => (at, limit, None),
-                _ => {
+            let total = count.saturating_add(others.held());
+            // 간격 안에 잰 상한이 있으면 그것을 쓴다(방금 받은 턴은 아직 메모리를 안 썼다).
+            // 남이 잰 값은 장부에서 온 것이라 더 받는 쪽으로는 믿지 않는다 — 내 상한보다 낮을 때만 쓴다.
+            let fresh = |p: &(u64, u32)| p.0 <= t && t - p.0 < PROBE_EVERY_MS;
+            let mine = my_probe.filter(fresh);
+            let theirs = others
+                .newest_probe(t)
+                .filter(fresh)
+                .filter(|(_, l)| my_limit.is_some_and(|m| *l <= m));
+            let chosen = match (mine, theirs) {
+                (Some(m), Some(o)) => Some(if o.1 < m.1 { o } else { m }),
+                (m, o) => m.or(o),
+            };
+            let (probed_at, limit, measured) = match chosen {
+                Some((at, limit)) => (at, limit, None),
+                None => {
                     let cap = probe();
                     let d = decide(&cap, total);
                     (t, d.limit, Some((cap, d)))
                 }
             };
-            let ok = (total as i64) < limit as i64 - keep_free;
+            let ok = i64::try_from(total).unwrap_or(i64::MAX) < i64::from(limit) - keep_free;
             let row = Row {
                 pid: 0,
                 held: count + usize::from(ok),
@@ -282,7 +290,7 @@ impl TurnSlots {
 
     /// 판정에 쓰는 도는 턴 수 — 이 오퍼레이터 것 + 장부에서 마지막으로 본 다른 오퍼레이터들 것.
     pub fn device_in_use(&self) -> usize {
-        self.count + self.others_held
+        self.count.saturating_add(self.others_held)
     }
 
     /// 계산하는 상한이면 다시 잰다. 간격([`PROBE_EVERY_MS`]) 안이면 앞 값을 둔다.
@@ -721,6 +729,33 @@ mod tests {
         // 러너가 죽어 자리를 돌려받아도 장부에 적힌다.
         a.release_runner("r");
         assert_eq!(ledger_rows(&path), [(100, 0), (200, 3)]);
+    }
+
+    #[test]
+    fn forged_rows_cannot_raise_the_limit() {
+        // 가용 4GB → 상한 4. 남의 줄이 미래 시각·큰 상한을 적어도, 칸 수를 터무니없이 적어도 더 받지 않는다.
+        let avail = Arc::new(Mutex::new(4u64));
+        let clock = Arc::new(Mutex::new(1_000_000u64));
+        let (mut a, _b, path) = pair("forge", avail, clock);
+        let forged = |rows: Value| {
+            std::fs::write(&path, json!({"v": 1, "rows": rows}).to_string()).unwrap();
+        };
+        forged(json!([{"pid": 200, "held": 0, "at": 1, "probedAt": u64::MAX - 1, "limit": 4000}]));
+        for k in ["a1", "a2", "a3", "a4"] {
+            assert_eq!(acquire(&mut a, k), 200);
+        }
+        assert_eq!(acquire(&mut a, "a5"), 409);
+        assert_eq!(a.max(), Some(4));
+        // 간격 안의 더 큰 상한도 남의 것이면 믿지 않는다.
+        forged(json!([
+            {"pid": 100, "held": 4, "at": 1},
+            {"pid": 200, "held": 0, "at": 1, "probedAt": 1_000_000, "limit": 4000}
+        ]));
+        assert_eq!(acquire(&mut a, "a5"), 409);
+        // 칸 수가 넘치는 줄은 버린다 — 합계가 음수로 돌아 받는 일이 없다.
+        forged(json!([{"pid": 200, "held": u64::MAX, "at": 1}]));
+        assert_eq!(acquire(&mut a, "a5"), 409);
+        assert_eq!(ledger_rows(&path), [(100, 4)]);
     }
 
     #[test]
