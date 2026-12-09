@@ -142,7 +142,7 @@ describe('<ThreadResults>', () => {
   });
 
   it('cleanResultTitle — 앞 멘션 여럿·링크·백틱', () => {
-    expect(cleanResultTitle('@alice, @forge 보고 `x` https://a.b/c')).toBe('보고 x ↗');
+    expect(cleanResultTitle('@alice, @forge 보고 `x` https://example.com/c')).toBe('보고 x ↗');
     expect(cleanResultTitle('<@zz-unknown> 모르는 토큰도 뗀다')).toBe('모르는 토큰도 뗀다');
     expect(cleanResultTitle('중간 @alice 는 둔다')).toBe('중간 @alice 는 둔다');
   });
