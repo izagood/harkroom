@@ -275,7 +275,10 @@ fn detached_command(program: &std::path::Path) -> std::process::Command {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        // 오퍼레이터·러너는 콘솔 프로그램이다. GUI 앱(콘솔 없음)이 그대로 띄우면 Windows 가 새 콘솔 창을 열어 사람 앞에
+        // 검은 창이 남는다 — 창 없이 띄운다. 출력은 어차피 로그 파일로 돌린다(`redirect_output_to_log`).
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     }
 
     cmd
