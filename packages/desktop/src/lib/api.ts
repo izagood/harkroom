@@ -1546,10 +1546,6 @@ export class ApiClient {
   async agentHarnesses(agentId: string): Promise<string[]> {
     return (await this.req<{ harnesses: string[] }>('GET', `/accounts/agents/${agentId}/harnesses`)).harnesses;
   }
-  /** 하네스 집합 저장 — 사람·소유자만. 첫 칸은 지금 하네스여야 한다(409 `primary_via_agent`). */
-  async setAgentHarnesses(agentId: string, harnesses: string[]): Promise<string[]> {
-    return (await this.req<{ harnesses: string[] }>('PUT', `/accounts/agents/${agentId}/harnesses`, { harnesses })).harnesses;
-  }
   /** 하네스별 기본 모델(H8, H0 D4) — 소유자·admin 만 읽는다. 옛 서버·권한 없음은 404(절을 그리지 않는다). */
   agentHarnessModels(agentId: string): Promise<AgentHarnessModels> {
     return this.req('GET', `/accounts/agents/${agentId}/harness-models`);

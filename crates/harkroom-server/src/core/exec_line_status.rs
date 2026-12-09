@@ -333,9 +333,11 @@ pub fn status_line_sql() -> &'static str {
             .replacen(
                 dev,
                 "'allowed', exists (select 1 from agent_operator_allow al where al.agent_id = g.account_id and al.operator_id = o.id), \
-          'installed', (select case when jsonb_typeof(oc.body -> 'harnesses') = 'object' \
+          'installed', (select case when oc.body -> 'harnesses' is null then null \
+               when jsonb_typeof(oc.body -> 'harnesses') = 'object' \
                then coalesce((select json_agg(e.key order by e.key) from jsonb_each(oc.body -> 'harnesses') e \
-                               where e.value ->> 'installed' = 'true'), '[]'::json) end \
+                               where e.value ->> 'installed' = 'true'), '[]'::json) \
+               else '[]'::json end \
              from operator_capability oc where oc.operator_id = o.id)) ",
                 1,
             )
@@ -760,9 +762,11 @@ mod tests {
         assert!(sql.contains("'multi', true"));
         assert!(sql.contains("'lineHarness', coalesce(a.harness, g.harness, 'claude-code')"));
         assert!(sql.contains("agent_harness ah"));
-        assert!(sql.contains(
-            "'installed', (select case when jsonb_typeof(oc.body -> 'harnesses') = 'object'"
-        ));
+        // security n1(#3050) — 보고 키가 없을 때만 null(옛 기기 = 기본 하네스), 객체가 아니면 아무것도 안 깔림(고르기 `i.hs is null` 과 같다).
+        assert!(
+            sql.contains("'installed', (select case when oc.body -> 'harnesses' is null then null")
+        );
+        assert!(sql.contains("else '[]'::json end"));
         // 보는 사람 조건은 그대로다.
         assert!(sql.contains("$3::boolean or g.owner_account_id = $2::uuid"));
         assert!(!STATUS_SQL.contains("lineHarness"));

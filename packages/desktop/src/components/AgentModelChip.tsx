@@ -163,6 +163,8 @@ function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clea
    * (designer #3048 #1). 지금 쓸 수 있는 하네스(`harnesses[]`)인지는 답이 와야 알므로 받은 뒤 한 번 더 거른다.
    */
   const [harness, setHarness] = useState<string | null>(mode === 'thread' && !stale ? pickedHarness(value) : null);
+  const harnessRef = useRef(harness);
+  harnessRef.current = harness;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -173,7 +175,11 @@ function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clea
         if (!alive) return;
         setOptions(o);
         // 집합 밖 하네스(권한 없음·옛 서버로 `harnesses` 없음 포함)면 기본 하네스로 되돌린다.
-        setHarness((h) => (h && (o.harnesses ?? []).some((g) => g.harness === h) ? h : null));
+        // 실제로 되돌렸으면 모델·effort 도 비운다 — 라디오로 하네스를 바꿀 때와 같다(옛 하네스 모델이 기본 하네스로 실리지 않게, designer #3048 n3).
+        const h = harnessRef.current;
+        if (h && !(o.harnesses ?? []).some((g) => g.harness === h)) {
+          setHarness(null); setModel(''); setEffort('');
+        }
       })
       // 못 받으면 "모른다" 로 둔다 — 직접 입력은 그대로 된다. 하네스는 기본으로 둔다.
       .catch(() => { if (alive) { setOptions({ harness: null, model: null, effort: null }); setHarness(null); } });

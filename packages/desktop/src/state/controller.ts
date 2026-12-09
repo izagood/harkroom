@@ -3356,9 +3356,6 @@ export class Controller {
   agentHarnesses(agentId: string): Promise<string[]> {
     return this.api.agentHarnesses(agentId);
   }
-  setAgentHarnesses(agentId: string, harnesses: string[]): Promise<string[]> {
-    return this.api.setAgentHarnesses(agentId, harnesses);
-  }
   agentHarnessModels(agentId: string) {
     return this.api.agentHarnessModels(agentId);
   }

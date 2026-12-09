@@ -2851,7 +2851,7 @@ async fn main() {
         }
         _ => None,
     };
-    // X5a — 에이전트 하네스 집합 설정(`GET/PUT /accounts/agents/{id}/harnesses`, migration 244). 쓰기 풀에 그 권한이 다 있을 때만.
+    // X5a — 에이전트 하네스 집합 읽기(`GET /accounts/agents/{id}/harnesses`, migration 244 — H9 로 PUT 걷음). 쓰기 풀에 그 권한이 다 있을 때만.
     let agent_harness_write = match &state.write {
         Some(w) => {
             use harkroom_server::core::agent_harness as a;
