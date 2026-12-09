@@ -73,9 +73,7 @@ pub fn opencode_config_lock_path(opencode_home: &Path) -> PathBuf {
 }
 
 fn process_alive(pid: i32) -> bool {
-    // SAFETY: 신호 0 은 보내지 않고 존재·권한만 본다.
-    let rc = unsafe { libc::kill(pid, 0) };
-    rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    harkroom_os::proctree::process_alive(pid)
 }
 
 fn now_ms() -> u128 {

@@ -290,9 +290,7 @@ fn ensure_unlocked(o: &EnsureOpencodeHome<'_>) -> Result<PathBuf, EnsureError> {
 }
 
 fn process_alive(pid: i32) -> bool {
-    // SAFETY: 신호 0 은 존재·권한만 본다.
-    let rc = unsafe { libc::kill(pid, 0) };
-    rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    harkroom_os::proctree::process_alive(pid)
 }
 
 /// 정본 `withConfigLock` — `O_EXCL` 잠금 파일. 주인 프로세스가 죽었거나 `stale` 이 지난 잠금은 같은 내용일 때만 걷는다.

@@ -122,6 +122,16 @@ pub fn signal_sent(pid: i32, sig: i32) -> bool {
     unsafe { libc::kill(pid, sig) == 0 }
 }
 
+/// 그 pid 가 살아 있는가 — 신호 0 으로 존재·권한만 본다. EPERM(남의 것)도 산 것으로 본다.
+pub fn process_alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: 신호 0 은 보내지 않고 존재·권한만 본다. pid > 0 이라 한 프로세스만 대상이다.
+    let rc = unsafe { libc::kill(pid, 0) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
 /// 프로세스 그룹 SIGKILL 결과.
 #[derive(Debug, PartialEq, Eq)]
 pub enum KillGroup {
