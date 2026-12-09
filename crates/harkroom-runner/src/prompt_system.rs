@@ -255,6 +255,23 @@ pub fn merge_section(merge: &MergeOpts<'_>) -> Vec<String> {
             "",
         ],
     );
+    // push 래퍼(`harkroom-operator push`) — auto 턴은 `Bash(<operator> push:*)` 규칙을 받는다. 지시문이 말하지 않으면
+    // 에이전트가 `git push` 를 쳐서 분류기에 막히고 권한 카드가 다시 선다.
+    out.push("**브랜치 push 도 이 명령으로만 한다**(저장소 범위는 머지와 같다) — `git push` 를 직접 치지 않는다:".to_string());
+    out.push(String::new());
+    out.push(format!(
+        "    {} push <owner/name> <branch>",
+        merge.operator_bin
+    ));
+    out.push(String::new());
+    push_all(
+        &mut out,
+        &[
+            "그 저장소의 작업 폴더에서 머지처럼 **명령 하나로만** 부른다(`;`·`&&`·파이프 금지). `main`·`master`·기본 브랜치와 force push 는 거절된다.",
+            "거절되면 `error.code` 를 본다 — `unsafe_repo_config` 는 `error.keys` 의 저장소 설정 키 때문이니 그 키를 지우거나 사람에게 넘기고, 그 밖의 코드(`rejected_non_fast_forward`·`protected_branch`·`no_gh_user` 등)는 원인을 고치거나 그 코드를 적어 사람에게 넘긴다 — 다른 꼴의 `git push` 로 돌아가지 않는다.",
+            "",
+        ],
+    );
     out
 }
 
