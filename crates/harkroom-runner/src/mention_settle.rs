@@ -201,12 +201,15 @@ pub fn lease_gate(
     tried: u32,
     state: LeaseState,
 ) -> LeaseGate {
-    if matches!(
-        state,
-        LeaseState::LeaseUsed | LeaseState::Unreachable | LeaseState::Rebuild
-    ) {
+    if matches!(state, LeaseState::LeaseUsed | LeaseState::Unreachable) {
         let now = deps.now();
         if ledger.lease_wait(lead, tried, now) {
+            return LeaseGate::Deferred;
+        }
+    }
+    if state == LeaseState::Rebuild {
+        let now = deps.now();
+        if ledger.rebuild_wait(lead, tried, now) {
             return LeaseGate::Deferred;
         }
     }

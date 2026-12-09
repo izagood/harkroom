@@ -185,6 +185,11 @@ pub struct TurnLease {
     /// X5c — 서버가 (하네스, 자격)으로 고른 하네스(X5b `lease.harness`, `CRED_TIER` on ∧ 권한일 때만). 옛 서버·off 는 칸이
     /// 없어 `None` 이고 러너는 정의 하네스로 돈다. 이 러너가 모르는 이름도 `None`(로그 한 줄) — 서버는 러너가 아는 하네스만 받는다.
     pub harness: Option<crate::adapter::AgentHarness>,
+    /// H6(H0 D5) — 서버가 그 턴 하네스에 맞춰 고른 모델·effort(H3 `lease.model`·`lease.effort`: 키 줄 → 같은 하네스 스레드 고정 →
+    /// 하네스별 기본 → 기본 하네스면 에이전트 설정). 칸이 없으면(옛 서버·값 없음) `None` 이고 러너는 지금처럼 스레드 지정 → 정의로
+    /// 돈다. 모양이 틀린 값은 argv 로 가지 않게 `None`(로그 한 줄).
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 impl std::fmt::Debug for TurnLease {
@@ -195,7 +200,23 @@ impl std::fmt::Debug for TurnLease {
             .field("expires_at", &self.expires_at)
             .field("bg_round", &self.bg_round)
             .field("harness", &self.harness)
+            .field("model", &self.model)
+            .field("effort", &self.effort)
             .finish()
+    }
+}
+
+/// H6 — 임대 답의 모델·effort 한 축. 이 값은 argv 로 가므로 스레드 지정과 같은 모양 검사를 한 겹 더 한다(`-` 시작은 다른
+/// 플래그가 된다). 틀리면 버리고 그 축은 지금 길(스레드 지정 → 정의)로 돈다.
+fn lease_axis(v: Option<String>, what: &str, cause: &str, log: &dyn Fn(&str)) -> Option<String> {
+    let v = v.filter(|s| !s.is_empty())?;
+    if crate::thread_model::safe_axis(Some(&v)) {
+        Some(v)
+    } else {
+        log(&format!(
+            "[secretLeases] 임대 {what} 값의 모양이 틀려 쓰지 않는다 cause={cause}"
+        ));
+        None
     }
 }
 
@@ -552,6 +573,8 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
                     }
                     parsed
                 }),
+                model: lease_axis(s("model"), "model", cause_message_id, log),
+                effort: lease_axis(s("effort"), "effort", cause_message_id, log),
             }),
             _ => LeaseOutcome::None,
         }
@@ -1100,6 +1123,44 @@ mod tests {
                 "[secretLeases] 임대 발급 거절 cause=m1 status=403 code=unknown",
                 "[secretLeases] 임대 발급 거절 cause=m1 status=0 code=unknown",
             ]
+        );
+    }
+
+    /// H6: 임대 답의 model·effort 를 읽는다 · 없으면 None(옛 서버) · 모양이 틀리면(`-` 시작 등) 버리고 로그 한 줄(값은 싣지 않음).
+    #[test]
+    fn turn_lease_reads_model_and_effort() {
+        let f = Fake::with(&[
+            (
+                200,
+                r#"{"lease":{"id":"l1","token":"t","expiresAt":"e","harness":"codex","model":"gpt-5","effort":"high"}}"#,
+            ),
+            (200, r#"{"lease":{"id":"l2","token":"t","expiresAt":"e"}}"#),
+            (
+                200,
+                r#"{"lease":{"id":"l3","token":"t","expiresAt":"e","model":"--yolo","effort":""}}"#,
+            ),
+        ]);
+        let c = HarkroomRestClient::new(&f);
+        let lines = Mutex::new(Vec::<String>::new());
+        let log = |l: &str| lines.lock().unwrap().push(l.to_string());
+        let get = |cause: &str| match c.issue_turn_lease(cause, &log, None, None, None) {
+            LeaseOutcome::Lease(l) => (l.harness, l.model, l.effort),
+            o => panic!("{o:?}"),
+        };
+        assert_eq!(
+            get("m1"),
+            (
+                Some(crate::adapter::AgentHarness::Codex),
+                Some("gpt-5".into()),
+                Some("high".into())
+            )
+        );
+        assert_eq!(get("m2"), (None, None, None));
+        assert_eq!(get("m3"), (None, None, None));
+        let lines = lines.lock().unwrap();
+        assert_eq!(
+            *lines,
+            vec!["[secretLeases] 임대 model 값의 모양이 틀려 쓰지 않는다 cause=m3"]
         );
     }
 

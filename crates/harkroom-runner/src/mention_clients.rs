@@ -112,6 +112,7 @@ impl<L: RunnerLink> AgentClients<L> {
             claim_holder,
             thread_key,
             harness,
+            built_model: None,
             log,
         }
     }

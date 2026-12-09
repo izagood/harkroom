@@ -134,7 +134,7 @@ where
             &launch.bundled,
         );
         let mut reads = read_mention(clients, &target).ok()?;
-        lease_harness_onto(&mut reads, sh.book.harness(&target.mention_id));
+        lease_pick_onto(&mut reads, &sh.book.pick(&target.mention_id));
         let system = system_inputs(&reads, &target, sh.maker.system_context(&target, &reads));
         Some(
             sh.maker
@@ -208,6 +208,31 @@ pub fn lease_harness_onto(
         model: crate::thread_model::AxisSource::Agent,
         effort: crate::thread_model::AxisSource::Agent,
     };
+}
+
+/// H6(H0 D5) — 임대가 실은 하네스·모델·effort 로 짓게 한다. 하네스는 [`lease_harness_onto`] 그대로, 그 뒤 임대가 모델·effort 를
+/// 실었으면 그 축을 임대 값으로 바꾼다 — 서버가 키 줄 → 같은 하네스 스레드 고정 → 하네스별 기본 → 기본 하네스면 에이전트 설정
+/// 순으로 이미 골랐다(H3). 값이 바뀐 축의 출처는 `Agent`(스레드 고정이 진 것)이고, 같으면 출처를 그대로 둔다. 칸이 없는 축은
+/// 지금 길(스레드 지정 → 정의, 하네스가 바뀌었으면 그 하네스 기본)이다.
+pub fn lease_pick_onto(
+    reads: &mut crate::mention_inputs::MentionReads,
+    pick: &crate::mention_hooks::LeasePick,
+) {
+    use crate::thread_model::AxisSource;
+    lease_harness_onto(reads, pick.harness);
+    let tm = &mut reads.turn_model;
+    if let Some(m) = &pick.model
+        && tm.model.as_ref() != Some(m)
+    {
+        tm.model = Some(m.clone());
+        tm.source.model = AxisSource::Agent;
+    }
+    if let Some(e) = &pick.effort
+        && tm.effort.as_ref() != Some(e)
+    {
+        tm.effort = Some(e.clone());
+        tm.source.effort = AxisSource::Agent;
+    }
 }
 
 /// `ThreadLauncher` 에 넘길 몸통 닫개.

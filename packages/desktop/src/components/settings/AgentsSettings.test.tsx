@@ -347,7 +347,7 @@ describe('AgentsSettings — 에이전트별 계정 풀', () => {
     (await screen.findByRole('button', { name: /bravo/ })).click();
     // 하네스가 실제로 codex 인 상세를 보고 있다는 것을 먼저 못 박는다 — 안 하면 "선택이
     // 없다"가 엉뚱한 화면을 본 결과일 수 있다.
-    await waitFor(() => expect((screen.getByLabelText('에이전트 하네스') as HTMLSelectElement).value).toBe('codex'));
+    await waitFor(() => expect((screen.getByLabelText('기본 하네스') as HTMLSelectElement).value).toBe('codex'));
     expect(screen.queryByTestId('agent-pool-chain')).toBeNull();
   });
 
@@ -438,7 +438,7 @@ describe('AgentsSettings — 에이전트별 계정 풀', () => {
     // 그려 두면 고를 수 있는데 아무 일도 안 난다.
     vi.unstubAllGlobals();
     await openDetail();
-    await screen.findByLabelText('에이전트 하네스');
+    await screen.findByLabelText('기본 하네스');
     expect(screen.queryByTestId('agent-pool-chain')).toBeNull();
   });
 

@@ -646,7 +646,7 @@ async fn write(
         } => {
             // 지정 행은 게시 tx 에서 이미 커밋됐다 — 시스템 줄(`byKind: 'agent'`)·이벤트는 커밋 뒤.
             if let Some((root, changes)) = hook.as_ref().and_then(|h| h.changes()) {
-                for (agent, axes) in &changes {
+                for (agent, axes, harness) in &changes {
                     if let Err(e) = crate::core::thread_model_set::announce_agent_pick(
                         st,
                         &a.channel,
@@ -654,6 +654,7 @@ async fn write(
                         &me.id,
                         agent,
                         axes.as_ref(),
+                        harness.as_deref(),
                     )
                     .await
                     {

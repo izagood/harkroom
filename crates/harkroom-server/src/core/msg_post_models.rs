@@ -132,7 +132,7 @@ impl RestPicks {
         let Some((root, changes)) = self.done.lock().ok().and_then(|g| g.clone()) else {
             return;
         };
-        for (agent, axes) in &changes {
+        for (agent, axes, harness) in &changes {
             if let Err(e) = announce_pick(
                 st,
                 &self.channel,
@@ -140,6 +140,7 @@ impl RestPicks {
                 &self.actor,
                 agent,
                 axes.as_ref(),
+                harness.as_deref(),
                 false,
             )
             .await
@@ -169,7 +170,7 @@ async fn write_one(
             .execute(&mut **tx)
             .await?
             .rows_affected();
-        return Ok((n > 0).then(|| (agent.clone(), None)));
+        return Ok((n > 0).then(|| (agent.clone(), None, None)));
     }
     let root_ok = sqlx::query_scalar::<_, i32>(ROOT_SQL)
         .bind(root)
@@ -197,7 +198,11 @@ async fn write_one(
         .bind(actor)
         .execute(&mut **tx)
         .await?;
-    Ok(Some((agent.clone(), Some((model.clone(), effort.clone())))))
+    Ok(Some((
+        agent.clone(),
+        Some((model.clone(), effort.clone())),
+        None,
+    )))
 }
 
 impl BeforeCommit for RestPicks {
