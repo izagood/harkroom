@@ -13,26 +13,12 @@ pub fn connect_address(_root: &str, paths: &EndpointPaths) -> io::Result<String>
     Ok(paths.socket_path.clone())
 }
 
-/// 이름 파일 상한(전체 이름은 100바이트 남짓이다).
+/// Windows: 이름 파일을 지금 읽어 pipe 이름을 고른다 — 풀이는 러너·mcp-bridge 와 같은 `harkroom_os::ipc::operator_pipe_name` 하나다.
+/// 이름 파일은 **신원이 아니라 길잡이**다 — 소유자를 보지 않는다. 남이 쓴 이름이 끼어도 내 앞부분과 맞아야 하고,
+/// 붙을 때 `Stream::connect` 가 pipe 소유자·서버 프로세스 사용자·무결성을 확인해 거절한다.
 #[cfg(windows)]
-const MAX_PIPE_NAME_FILE_BYTES: u64 = 512;
-
-#[cfg(windows)]
-pub fn connect_address(root: &str, paths: &EndpointPaths) -> io::Result<String> {
-    use std::io::Read;
-    let none = || io::Error::new(io::ErrorKind::NotFound, "operator pipe name not found");
-    let sid = harkroom_os::privfs::current_user_sid_string()?;
-    let prefix = harkroom_roots::pipe_name_prefix_for_root(&sid, root).ok_or_else(none)?;
-    // 이름 파일은 **신원이 아니라 길잡이**다 — 소유자를 보지 않는다. 남이 쓴 이름이 끼어도 내 앞부분과 맞아야 하고,
-    // 붙을 때 `Stream::connect` 가 pipe 소유자·서버 프로세스 사용자·무결성을 확인해 거절한다.
-    let f = harkroom_os::privfs::open_read_nofollow(std::path::Path::new(&paths.pipe_name_path))?;
-    let mut s = String::new();
-    f.take(MAX_PIPE_NAME_FILE_BYTES).read_to_string(&mut s)?;
-    let full = harkroom_roots::parse_pipe_name_file(&s, &prefix).ok_or_else(none)?;
-    // `Stream::connect` 는 네임스페이스를 뺀 이름 한 칸을 받는다.
-    full.strip_prefix(harkroom_roots::PIPE_NAMESPACE)
-        .map(str::to_string)
-        .ok_or_else(none)
+pub fn connect_address(root: &str, _paths: &EndpointPaths) -> io::Result<String> {
+    harkroom_os::ipc::operator_pipe_name(root)
 }
 
 #[cfg(all(test, unix))]

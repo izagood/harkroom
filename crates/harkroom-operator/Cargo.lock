@@ -231,6 +231,7 @@ dependencies = [
 name = "harkroom-os"
 version = "0.1.0"
 dependencies = [
+ "harkroom-roots",
  "libc",
  "windows-sys 0.61.2",
 ]

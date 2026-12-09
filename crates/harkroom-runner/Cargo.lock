@@ -101,6 +101,7 @@ dependencies = [
 name = "harkroom-os"
 version = "0.1.0"
 dependencies = [
+ "harkroom-roots",
  "libc",
  "windows-sys",
 ]
@@ -112,6 +113,14 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "harkroom-roots"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "sha2",
 ]
 
 [[package]]

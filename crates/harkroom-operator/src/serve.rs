@@ -305,7 +305,7 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                             (auto_update == crate::auto_update::Mode::On)
                                 .then(|| crate::auto_update::CHANNEL.to_string())
                         });
-                // 러너·하네스가 붙을 주소 — Windows 는 소켓 경로가 아니라 pipe 이름이다.
+                // 러너·하네스가 붙을 주소 — Windows 는 소켓 경로가 아니라 커뮤니티 뿌리다(접속마다 이름 파일을 다시 읽는다).
                 let socket_path = connect_addr.clone();
                 move || {
                     let Some(state) = weak.upgrade() else { return };

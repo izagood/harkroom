@@ -507,7 +507,7 @@ impl LinkClient {
             if self.state.lock().unwrap().stopped {
                 return;
             }
-            match Stream::connect(&self.opts.link.socket_path) {
+            match harkroom_os::ipc::connect_operator(&self.opts.link.socket_path) {
                 Err(e) => {
                     // 못 붙은 것(ENOENT 등)은 거절 셈을 그대로 둔다 — 오퍼레이터 교체 중의 소켓 없음은 거절도 수락도 아니다.
                     if !outage_reported {
