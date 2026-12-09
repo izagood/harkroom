@@ -320,6 +320,21 @@ bool _version(Object? v) => v == '1.0';
 
 final _valueRe = RegExp(r'^[a-z0-9_-]{1,32}$');
 bool _actionLabel(Object? v) => _str(v, min: 1, max: 40);
+/// ChoicePicker 선택지 라벨(`choiceOptionLabel`) — message.ask 입구 상한과 같은 200. 에이전트 층은 40(아래 [_agentOptionLabelsOk]).
+bool _choiceOptionLabel(Object? v) => _str(v, min: 1, max: 200);
+
+/// 에이전트 층 ChoicePicker 선택지 라벨 ≤ 40 코드포인트(shared `checkUiStructure` 머리와 같은 규칙, 거절 코드 schema).
+bool _agentOptionLabelsOk(Object? ui) {
+  final comps = ((ui! as List)[1] as Map)['updateComponents']['components'] as List;
+  for (final c in comps.whereType<Map>()) {
+    if (c['component'] != 'ChoicePicker') continue;
+    for (final o in (c['options'] as List? ?? const []).whereType<Map>()) {
+      final l = o['label'];
+      if (l is String && l.runes.length > 40) return false;
+    }
+  }
+  return true;
+}
 bool _actionValue(Object? v) => v is String && _valueRe.hasMatch(v);
 bool _clickers(Map c) => !c.containsKey('allowedClickers') || const ['thread_viewers', 'requester'].contains(c['allowedClickers']);
 
@@ -582,7 +597,7 @@ bool _componentShape(Map c) {
       if (opts is! List || opts.length < 2 || opts.length > 8) return false;
       for (final o in opts) {
         if (o is! Map || !_keysOnly(o, {'label', 'value'})) return false;
-        if (!_actionLabel(o['label']) || !_actionValue(o['value'])) return false;
+        if (!_choiceOptionLabel(o['label']) || !_actionValue(o['value'])) return false;
       }
       return _clickers(c);
     case 'TextField':
@@ -1194,5 +1209,6 @@ UiCheck checkUiForTier(Object? ui, String tier) {
   final tier_ = checkUiTier(ui, tier);
   if (!tier_.ok) return tier_;
   if (!checkUiSchema(ui)) return const UiCheck.fail('schema');
+  if (tier == 'agent' && !_agentOptionLabelsOk(ui)) return const UiCheck.fail('schema');
   return checkUiStructure(ui! as List, requireInputBinding: tier == 'agent');
 }

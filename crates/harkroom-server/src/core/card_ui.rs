@@ -32,7 +32,9 @@ const CARD_KEYS: [&str; 6] = [
     "blocked",
 ];
 const SURFACE: &str = "card";
-const OPTION_LABEL_MAX: usize = 40;
+/// 선택지 라벨 상한 = 스키마 `choiceOptionLabel` = message.ask 입구 상한(200). 입구가 받은 글을 그대로 보인다 —
+/// 40 으로 자르면 말줄임 없이 뒤가 사라졌다. 자르기는 입구 밖 옛 행을 위한 방어로만 남긴다.
+const OPTION_LABEL_MAX: usize = a2ui_check::CHOICE_OPTION_LABEL_MAX;
 const SCOPE_VALUE_MAX: usize = 200;
 const REPLY_LABEL: &str = "Reply";
 
