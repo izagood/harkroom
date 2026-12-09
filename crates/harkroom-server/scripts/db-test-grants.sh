@@ -276,6 +276,7 @@ TESTS=(
   hook_debounce
   thread_status
   thread_plan
+  thread_note_work
   thread_decision_db
   thread_results_db
   disposal_db

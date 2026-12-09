@@ -76,6 +76,47 @@ fn sql() -> &'static Sql {
     })
 }
 
+/// P2a D1 — 작업 범위 변형(열쇠가 `''` 이 아닐 때만 쓴다. `''` 이면 위 골든 문장 그대로).
+/// - 보고처 물려받기·감시 대체: 같은 작업과 작업 없는(`''`, 옛·스레드) 감시만 본다 — 다른 작업의 감시는 두고 간다.
+/// - 넣기: `work_key` 칸을 더한다(표 단위 INSERT 가 덮는다).
+struct WorkSql {
+    open_watch_report_to: String,
+    insert: String,
+    replace_watch: String,
+}
+
+fn splice(base: &str, at: &str, add: &str) -> String {
+    let i = base
+        .find(at)
+        .unwrap_or_else(|| panic!("golden anchor {at}"));
+    format!("{}{add}{}", &base[..i], &base[i..])
+}
+
+fn work_sql() -> &'static WorkSql {
+    static S: std::sync::OnceLock<WorkSql> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        let g = sql();
+        let insert = g
+            .insert
+            .replacen("wake_at, mandate_id)", "wake_at, mandate_id, work_key)", 1)
+            .replacen("where id = $3::uuid))", "where id = $3::uuid), $5)", 1);
+        assert!(insert.contains("work_key)") && insert.contains("), $5)"));
+        WorkSql {
+            open_watch_report_to: splice(
+                &g.open_watch_report_to,
+                " order by m.seq desc",
+                " and w.work_key in ('', $3)",
+            ),
+            insert,
+            replace_watch: splice(
+                &g.replace_watch,
+                "\n      returning",
+                " and w.work_key in ('', $5)",
+            ),
+        }
+    })
+}
+
 /// zod 가 받는 인자. 모르는 키는 zod 처럼 버린다.
 #[derive(Debug, PartialEq, Eq)]
 struct Args {
@@ -214,6 +255,7 @@ async fn pre_checks(
     st: &PostState,
     me: &str,
     a: &Args,
+    key: &str,
 ) -> Result<Result<Option<(String, String)>, String>, sqlx::Error> {
     if !channel_visible(&st.read, me, &a.channel).await? {
         return Ok(Err(err("forbidden", "not a member of this channel")));
@@ -243,11 +285,20 @@ async fn pre_checks(
     }
     // TS `scheduleWake` — 대체될 감시의 보고처를 물려받는다(새 예약이 말하지 않았다고 다른 스레드의 약속이 사라지지 않게).
     if report.is_none() && a.watch {
-        let v: Option<Option<Value>> = sqlx::query_scalar(sql().open_watch_report_to.as_str())
-            .bind(&a.thread)
-            .bind(me)
-            .fetch_optional(&st.read)
-            .await?;
+        let v: Option<Option<Value>> = if key.is_empty() {
+            sqlx::query_scalar(sql().open_watch_report_to.as_str())
+                .bind(&a.thread)
+                .bind(me)
+                .fetch_optional(&st.read)
+                .await?
+        } else {
+            sqlx::query_scalar(work_sql().open_watch_report_to.as_str())
+                .bind(&a.thread)
+                .bind(me)
+                .bind(key)
+                .fetch_optional(&st.read)
+                .await?
+        };
         report = v.flatten().as_ref().and_then(turn_settle::report_to);
     }
     if let Some(d) = a.delegation.as_deref() {
@@ -285,6 +336,7 @@ async fn schedule_tx(
     st: &PostState,
     me: &str,
     a: &Args,
+    key: &str,
     report: Option<&(String, String)>,
     message_id: &str,
     wake_at: &str,
@@ -306,23 +358,41 @@ async fn schedule_tx(
                 .await?;
         }
     }
-    let id: String = sqlx::query_scalar(sql().insert.as_str())
-        .bind(me)
-        .bind(&a.channel)
-        .bind(message_id)
-        .bind(wake_at)
-        .fetch_one(&mut *tx)
-        .await?;
+    let id: String = if key.is_empty() {
+        sqlx::query_scalar(sql().insert.as_str())
+            .bind(me)
+            .bind(&a.channel)
+            .bind(message_id)
+            .bind(wake_at)
+            .fetch_one(&mut *tx)
+            .await?
+    } else {
+        sqlx::query_scalar(work_sql().insert.as_str())
+            .bind(me)
+            .bind(&a.channel)
+            .bind(message_id)
+            .bind(wake_at)
+            .bind(key)
+            .fetch_one(&mut *tx)
+            .await?
+    };
     let mut signal = wake_preempt::Preempted::default();
     let mut replaced = Vec::new();
     if a.watch {
-        let rows: Vec<FoldRow> = sqlx::query_as(sql().replace_watch.as_str())
+        let replace = if key.is_empty() {
+            sql().replace_watch.as_str()
+        } else {
+            work_sql().replace_watch.as_str()
+        };
+        let mut q = sqlx::query_as(replace)
             .bind(&a.thread)
             .bind(me)
             .bind(&target)
-            .bind(&id)
-            .fetch_all(&mut *tx)
-            .await?;
+            .bind(&id);
+        if !key.is_empty() {
+            q = q.bind(key);
+        }
+        let rows: Vec<FoldRow> = q.fetch_all(&mut *tx).await?;
         if !rows.is_empty() {
             let ids: Vec<String> = rows.iter().map(|r| r.2.clone()).collect();
             let at = turn_settle::now_iso(&mut tx).await?;
@@ -369,7 +439,17 @@ pub async fn answer(
     operator: bool,
 ) -> Option<String> {
     let a = parse(args)?;
-    let report = match pre_checks(st, &me.id, &a).await.ok()? {
+    // P2a D1 — 이 턴의 작업(쪼개기 `on`·오퍼레이터를 거친 원인 글일 때만, 아니면 `''` = 옛 동작). 내 열린 작업만 고른다.
+    let key = crate::core::work_scope::turn_work(
+        &st.read,
+        &me.id,
+        &a.channel,
+        &a.thread,
+        cause.filter(|_| operator),
+    )
+    .await
+    .ok()?;
+    let report = match pre_checks(st, &me.id, &a, &key).await.ok()? {
         Ok(r) => r,
         Err(refused) => return Some(refused),
     };
@@ -451,7 +531,7 @@ pub async fn answer(
     let message_id = message.get("id").and_then(Value::as_str)?.to_owned();
     // 여기부터는 대기 줄이 이미 커밋됐다 — TS 로 넘기면 두 번 선다.
     let Ok((id, replaced)) =
-        schedule_tx(st, &me.id, &a, report.as_ref(), &message_id, &wake_at).await
+        schedule_tx(st, &me.id, &a, &key, report.as_ref(), &message_id, &wake_at).await
     else {
         return Some(err(
             "internal",
@@ -473,6 +553,27 @@ pub async fn answer(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn work_variants_only_add_the_work_filter() {
+        let (g, w) = (sql(), work_sql());
+        assert_eq!(
+            w.open_watch_report_to
+                .replace(" and w.work_key in ('', $3)", ""),
+            g.open_watch_report_to
+        );
+        assert_eq!(
+            w.replace_watch.replace(" and w.work_key in ('', $5)", ""),
+            g.replace_watch
+        );
+        assert!(w.insert.contains("mandate_id, work_key)"));
+        assert!(w.insert.contains("where id = $3::uuid), $5)"));
+        // 골든 문장은 그대로 — 작업 칸을 모른다.
+        for s in [&g.open_watch_report_to, &g.replace_watch, &g.insert] {
+            assert!(!s.contains("work_key"));
+        }
+    }
+
     use super::*;
 
     const C: &str = "11111111-1111-1111-1111-111111111111";

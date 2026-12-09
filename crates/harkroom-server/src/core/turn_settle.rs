@@ -38,6 +38,8 @@ struct Sql {
     inbox: String,
     fold: String,
     wakes: String,
+    /// P2a D1 — 작업 범위 중단: 그 작업과 작업 없는(`''`) 예약만 닫는다(`$3` 작업 id). 다른 작업의 예약은 산다.
+    wakes_work: String,
     stamp: String,
 }
 
@@ -62,6 +64,13 @@ fn sql() -> &'static Sql {
             inbox: frag("settled_inbox"),
             fold: frag("fold_wakes_for_delegation"),
             wakes: frag("cancel_wakes_for_turn"),
+            wakes_work: {
+                let g = frag("cancel_wakes_for_turn");
+                let i = g
+                    .find("\n      returning")
+                    .expect("golden anchor returning");
+                format!("{} and w.work_key in ('', $3){}", &g[..i], &g[i..])
+            },
             stamp: frag("stamp_wake_closed"),
         }
     })
@@ -216,6 +225,7 @@ async fn settle_in(
     conn: &mut sqlx::PgConnection,
     thread_root: &str,
     agent: &str,
+    work: &str,
 ) -> Result<Preempted, sqlx::Error> {
     let s = sql();
     let mut out = Preempted::default();
@@ -256,21 +266,42 @@ async fn settle_in(
             .execute(&mut *conn)
             .await?;
     }
-    // 그 에이전트·그 스레드의 예약.
-    let wakes: Vec<(Option<Value>, String)> = sqlx::query_as(s.wakes.as_str())
-        .bind(thread_root)
-        .bind(agent)
-        .fetch_all(&mut *conn)
-        .await?;
+    // 그 에이전트·그 스레드의 예약. 끊긴 턴이 작업을 밝혔으면(러너 세션 `workId`) 그 작업과 `''` 예약만.
+    // 위임 ①②는 스레드 단위 그대로다 — 작업과 위임의 잇기는 아직 확인하지 않았다(후속).
+    let wakes: Vec<(Option<Value>, String)> = if work.is_empty() {
+        sqlx::query_as(s.wakes.as_str())
+            .bind(thread_root)
+            .bind(agent)
+            .fetch_all(&mut *conn)
+            .await?
+    } else {
+        sqlx::query_as(s.wakes_work.as_str())
+            .bind(thread_root)
+            .bind(agent)
+            .bind(work)
+            .fetch_all(&mut *conn)
+            .await?
+    };
     closed_wakes(conn, wakes, &mut out).await?;
     Ok(out)
 }
 
 /// TS `settleCanceledTurn`. 무엇을 닫았는지 돌려준다(시험용). 실패하면 롤백하고 빈 결과 — 던지지 않는다.
-pub async fn settle_canceled_turn(write: &PgPool, thread_root: &str, agent: &str) -> Preempted {
+/// `work` 는 끊긴 턴의 작업 id(`''` = 밝히지 않음 — 옛 동작). uuid 꼴이 아니면 `''` 로 본다.
+pub async fn settle_canceled_turn(
+    write: &PgPool,
+    thread_root: &str,
+    agent: &str,
+    work: &str,
+) -> Preempted {
+    let work = if crate::core::channels::is_uuid(work) {
+        work
+    } else {
+        ""
+    };
     let run = async {
         let mut tx = write.begin().await?;
-        let out = settle_in(&mut tx, thread_root, agent).await?;
+        let out = settle_in(&mut tx, thread_root, agent, work).await?;
         announce(&mut tx, &out).await?;
         tx.commit().await?;
         Ok::<_, sqlx::Error>(out)
@@ -290,16 +321,27 @@ pub async fn settle_canceled_turn(write: &PgPool, thread_root: &str, agent: &str
 
 /// 릴레이 라우트의 손잡이([`super::relay_routes::SettleCancel`])로 감싼다.
 pub fn settle_hook(write: PgPool) -> super::relay_routes::SettleCancel {
-    std::sync::Arc::new(move |thread: String, agent: String| {
+    std::sync::Arc::new(move |thread: String, agent: String, work: String| {
         let write = write.clone();
         Box::pin(async move {
-            settle_canceled_turn(&write, &thread, &agent).await;
+            settle_canceled_turn(&write, &thread, &agent, &work).await;
         })
     })
 }
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn work_wakes_only_add_the_work_filter() {
+        let s = sql();
+        assert_eq!(
+            s.wakes_work.replace(" and w.work_key in ('', $3)", ""),
+            s.wakes
+        );
+        assert!(!s.wakes.contains("work_key"));
+    }
+
     use super::*;
 
     #[test]

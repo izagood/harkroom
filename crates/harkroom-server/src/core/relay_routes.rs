@@ -36,7 +36,7 @@ pub const MAX_VIEWER_FRAME: usize = 1024 * 1024;
 
 /// 중단 뒤 그 스레드의 위임 의무·예약을 닫는 손잡이(TS `settleCanceledTurn`). 던지지 않는다.
 pub type SettleCancel =
-    Arc<dyn Fn(String, String) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+    Arc<dyn Fn(String, String, String) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 /// attach 티켓이 운반하는 것 — 인가 결정만(쓰기 차례는 허브가 산다).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -459,7 +459,9 @@ pub async fn cancel(
         }
     }
     if let Some(thread) = str_of(&session, "threadRootId") {
-        (core.settle)(thread.to_owned(), agent.clone()).await;
+        // P2a D1 — 러너가 세션에 작업을 실었으면(C) 그 작업 범위로만 정리한다. 없으면 '' = 옛 동작.
+        let work = str_of(&session, "workId").unwrap_or("").to_owned();
+        (core.settle)(thread.to_owned(), agent.clone(), work).await;
     }
     let channel = session.get("channelId").cloned().unwrap_or(Value::Null);
     audit(

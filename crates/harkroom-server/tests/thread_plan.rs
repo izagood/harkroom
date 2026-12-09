@@ -1174,7 +1174,7 @@ async fn turn_context_reads_only_own_note_and_refuses_unreadable_thread() {
             .unwrap();
     }
     let me = agent_account(&fx.manager, "tp_m_tctx");
-    let out = answer(&admin, &admin, &me, &json!({ "threadRootId": root }))
+    let out = answer(&admin, &admin, &me, &json!({ "threadRootId": root }), None)
         .await
         .unwrap();
     let outer: Value = serde_json::from_str(&out).unwrap();
@@ -1210,9 +1210,15 @@ async fn turn_context_reads_only_own_note_and_refuses_unreadable_thread() {
         .execute(&admin)
         .await
         .unwrap();
-    let refused = answer(&admin, &admin, &me, &json!({ "threadRootId": hidden_root }))
-        .await
-        .unwrap();
+    let refused = answer(
+        &admin,
+        &admin,
+        &me,
+        &json!({ "threadRootId": hidden_root }),
+        None,
+    )
+    .await
+    .unwrap();
     assert!(refused.contains("forbidden"), "{refused}");
     assert!(!refused.contains("HIDDEN-NOTE"));
     assert!(!refused.contains("\\\"doc\\\""));
@@ -1330,7 +1336,7 @@ async fn note_write_requires_guard() {
     let call = |args: Value| {
         let (admin, me) = (admin.clone(), me.clone());
         async move {
-            let out = answer(&admin, &admin, &me, &args)
+            let out = answer(&admin, &admin, &me, &args, None)
                 .await
                 .expect("rust 가 답한다");
             let v: Value = serde_json::from_str(&out).unwrap();
@@ -1502,7 +1508,7 @@ async fn turn_context_work_facts_are_my_own() {
             .unwrap();
     }
     let me = agent_account(&fx.manager, "tp_m_tfact");
-    let out = answer(&admin, &admin, &me, &json!({ "threadRootId": root }))
+    let out = answer(&admin, &admin, &me, &json!({ "threadRootId": root }), None)
         .await
         .unwrap();
     let outer: Value = serde_json::from_str(&out).unwrap();
@@ -1623,7 +1629,7 @@ async fn turn_context_parent_plan_same_channel_only() {
         .unwrap();
     }
     let me = agent_account(&fx.manager, "tp_m_tcpar");
-    let out = answer(&admin, &admin, &me, &json!({ "threadRootId": child }))
+    let out = answer(&admin, &admin, &me, &json!({ "threadRootId": child }), None)
         .await
         .unwrap();
     let outer: Value = serde_json::from_str(&out).unwrap();
@@ -1642,8 +1648,14 @@ async fn turn_context_parent_plan_same_channel_only() {
     assert!(!doc.contains("FAR-GOAL"), "{doc}");
 
     // 부모 스레드 자신의 턴에는 부모 층이 없다.
-    let out = answer(&admin, &admin, &me, &json!({ "threadRootId": parent }))
-        .await
-        .unwrap();
+    let out = answer(
+        &admin,
+        &admin,
+        &me,
+        &json!({ "threadRootId": parent }),
+        None,
+    )
+    .await
+    .unwrap();
     assert!(!out.contains("parent-plan"), "{out}");
 }

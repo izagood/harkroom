@@ -189,6 +189,7 @@ pub async fn answer(
     note_write: &PgPool,
     me: &Account,
     args: &Value,
+    cause: Option<&str>,
 ) -> Option<String> {
     let root = match args.get("threadRootId") {
         Some(Value::String(s)) if crate::core::channels::is_uuid(s) => s.clone(),
@@ -207,7 +208,7 @@ pub async fn answer(
     };
     let only_root = json!({ "threadRootId": root });
     // 메모 읽기를 먼저 — 사람 계정·없는 글·볼 수 없는 채널 거절이 여기서 난다.
-    let note = super::note::answer(read, note_write, me, &only_root).await?;
+    let note = super::note::answer(read, note_write, me, &only_root, cause).await?;
     let plan = super::plan_read::answer(read, me, &only_root).await?;
     let human = human_rows(read, me, &root).await?;
     // 사실 줄은 앞 읽기가 다 통과했을 때만(가시성은 메모·계획판 읽기가 봤다).
