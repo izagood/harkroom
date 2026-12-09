@@ -178,6 +178,7 @@ fn target(n: u8, wake: Option<TargetWake>, author: &str) -> MentionTarget {
         delegated_by: None,
         edited_mention: None,
         bg_round: None,
+        work_id: None,
     }
 }
 

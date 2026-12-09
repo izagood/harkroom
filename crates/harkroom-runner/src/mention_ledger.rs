@@ -235,6 +235,13 @@ impl Ledger {
         self.in_flight_threads.contains(key)
     }
 
+    /// P2a C — `key` 와 부딪치는 턴이 도는가([`turn_keys_clash`]). 작업 키가 없으면 [`Self::thread_in_flight`] 와 같다.
+    pub fn turn_in_flight(&self, key: &str) -> bool {
+        self.in_flight_threads
+            .iter()
+            .any(|k| turn_keys_clash(k, key))
+    }
+
     /// 앞 턴 대기 통지를 이 entry 에 처음 하는가(entry 당 1회). 상한을 넘으면 오래된 것부터 잊는다.
     pub fn note_blocked(&mut self, id: i64) -> bool {
         if !self.blocked_noticed.insert(id) {

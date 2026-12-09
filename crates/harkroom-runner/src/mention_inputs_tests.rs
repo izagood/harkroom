@@ -24,6 +24,7 @@ fn target(wake: Option<TargetWake>) -> MentionTarget {
         delegated_by: None,
         edited_mention: None,
         bg_round: None,
+        work_id: None,
     }
 }
 

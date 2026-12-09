@@ -296,3 +296,67 @@ fn empty_scope_keeps_old_bodies() {
     let works = lock(&f.works).clone();
     assert!(works.iter().all(|w| w == "c::" || w == "r:"), "{works:?}");
 }
+
+#[test]
+fn cause_claim_keys_by_the_granted_work_and_does_not_wait_on_other_works() {
+    let f = Fake::with(vec![]);
+    let tc = claims(&f);
+    *lock(&f.grant) = Some("w1".into());
+    let a = held(tc.hold_scoped("c", "t", scope(None, Some("m1")), None));
+    assert_eq!(a.work(), Some("w1"));
+    assert_eq!(tc.held_count(), 1);
+    // w1 이 도는 중에도 다음 글은 서버에 물어 다른 작업으로 잡힌다(스레드 열쇠로 미리 막지 않는다).
+    *lock(&f.grant) = Some("w2".into());
+    let b = held(tc.hold_scoped("c", "t", scope(None, Some("m2")), None));
+    assert_eq!(b.work(), Some("w2"));
+    let releases = f.releases.load(Ordering::SeqCst);
+    // 같은 작업으로 정해지면 그 행은 a 의 것이다 — 놓지 않고 Busy.
+    *lock(&f.grant) = Some("w1".into());
+    assert!(matches!(
+        tc.hold_scoped("c", "t", scope(None, Some("m3")), None),
+        ClaimHold::Busy
+    ));
+    assert_eq!(f.releases.load(Ordering::SeqCst), releases);
+    // 못 정했으면(스레드 전체) 작업과 섞이니 방금 잡은 `''` 행만 놓고 Busy.
+    *lock(&f.grant) = None;
+    assert!(matches!(
+        tc.hold_scoped("c", "t", scope(None, Some("m4")), None),
+        ClaimHold::Busy
+    ));
+    assert_eq!(f.releases.load(Ordering::SeqCst), releases + 1);
+    assert_eq!(lock(&f.works).last().map(String::as_str), Some("r:"));
+    a.release();
+    b.release();
+    assert_eq!(tc.held_count(), 0);
+    // 다 놓은 뒤 못 정한 글은 스레드 전체로 잡히고, 그동안 작업 글은 서버에 묻지도 않고 Busy.
+    let whole = held(tc.hold_scoped("c", "t", scope(None, Some("m5")), None));
+    assert_eq!(whole.work(), None);
+    let asked = f.claims.load(Ordering::SeqCst);
+    assert!(matches!(
+        tc.hold_scoped("c", "t", scope(None, Some("m6")), None),
+        ClaimHold::Busy
+    ));
+    assert_eq!(f.claims.load(Ordering::SeqCst), asked);
+}
+
+#[test]
+fn cause_claim_refused_or_unconfirmed_holds_nothing() {
+    let f = Fake::with(vec![Err("down".into()), Ok(ClaimOutcome::Taken)]);
+    let tc = claims(&f);
+    for _ in 0..2 {
+        assert!(matches!(
+            tc.hold_scoped("c", "t", scope(None, Some("m1")), None),
+            ClaimHold::Busy
+        ));
+    }
+    assert_eq!(tc.held_count(), 0);
+    // 끝난 잡기는 `resolving` 에서 빠진다 — 다음은 다시 묻는다.
+    let _c = held(tc.hold_scoped("c", "t", scope(None, Some("m1")), None));
+}
+
+#[test]
+fn switch_defaults_off() {
+    let f = Fake::with(vec![]);
+    assert!(!claims(&f).work_key_on());
+    assert!(claims(&f).with_work_key(true).work_key_on());
+}

@@ -185,3 +185,16 @@ fn work_reservations_do_not_mix_with_whole_thread() {
         .unwrap();
     assert!(MentionReservation::try_reserve(&c, "c/r#w1").is_none());
 }
+
+#[test]
+fn work_reservation_is_seen_as_starting_by_its_thread() {
+    // P2a C — 인터랙티브 open 은 스레드 키로 묻는다. 그 스레드의 작업 키 예약도 「시작 중」이다.
+    let mut r = TurnRegistry::new();
+    r.reserve_mention("c/t#w1");
+    assert!(r.mention_starting("c/t"));
+    assert!(!r.mention_starting("c/u"));
+    r.register("c/t#w1", rec(TurnKind::Mention, None)).unwrap();
+    assert!(!r.mention_starting("c/t"));
+    r.reserve_mention("c/t#w2");
+    assert!(r.mention_starting("c/t"), "다른 작업 예약이 남았다");
+}

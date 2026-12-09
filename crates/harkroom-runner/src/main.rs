@@ -522,10 +522,9 @@ fn main() {
         slots.clone(),
         body_fn::<_, RunnerSink, _>(Arc::clone(&body)),
     ));
-    let claims = Arc::new(ThreadClaims::new(
-        Arc::clone(&clients),
-        claim_holder.clone(),
-    ));
+    let claims = Arc::new(
+        ThreadClaims::new(Arc::clone(&clients), claim_holder.clone()).with_work_key(work_key_on),
+    );
     let running = Arc::new(Running::default());
     let shutdown_slots = slots.clone();
     let admit = link_admit_fn(

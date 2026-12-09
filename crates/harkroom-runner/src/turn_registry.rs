@@ -110,8 +110,12 @@ impl TurnRegistry {
     }
 
     /// 멘션 턴이 시작되는 중인가(예약은 있고 아직 등록은 안 됐다).
+    /// P2a C — 스레드 키로 묻는다: 그 스레드의 어느 작업 키(`채널/뿌리#작업`) 예약이든 시작 중이면 참이다. 작업 키가 없으면(꺼짐) 옛 판정과 같다.
     pub fn mention_starting(&self, thread_key: &str) -> bool {
-        self.reserved.contains(thread_key) && !self.turns.contains_key(thread_key)
+        use crate::mention_ledger::thread_of_turn_key;
+        self.reserved
+            .iter()
+            .any(|k| thread_of_turn_key(k) == thread_key && !self.turns.contains_key(k.as_str()))
     }
 
     /// 이 종류의 턴이 도는 스레드들(러너 종료 때 인터랙티브 PTY 회수가 돈다).
