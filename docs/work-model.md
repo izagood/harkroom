@@ -47,7 +47,7 @@
 |---|---|---|---|
 | `HARKROOM_WAKE_TURN`(또는 `operator.json` 의 `wakeTurn`) | 오퍼레이터(러너에는 오퍼레이터가 넘긴다) | 꺼짐 | 깨움 프레임을 러너로 넘겨 바로 잡게 한다 |
 | `HARKROOM_WAKE_REDELIVER` | 서버 | `off` | 전달된 뒤 턴이 서지 않은 깨움을 센다(기록만) |
-| `HARKROOM_AGENT_TURN_CAP` | 서버 | `16` | 에이전트 하나가 동시에 잡을 수 있는 스레드 수(`0`·`off` 는 상한 없음) |
+| `HARKROOM_AGENT_TURN_CAP` | 서버 | 없음(상한 없음) | 에이전트 하나가 동시에 잡을 수 있는 스레드 수(`1`~`256`; 없음·`0`·`off` 는 상한 없음). 에이전트별 설정 `turn_cap` 이 먼저다 — 동시 실행의 기본 제약은 기기 리소스 한도(턴 슬롯) 하나다 |
 
 오퍼레이터 쪽 스위치 둘(`HARKROOM_WAKE_TURN`·`HARKROOM_WORK_PULL`)은 env 대신 그 커뮤니티의 `operator.json` 최상위에
 `"wakeTurn": true`·`"workPull": true` 로도 켤 수 있다(`crates/harkroom-operator/src/switches.rs`). env 는 오퍼레이터를 띄운

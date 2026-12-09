@@ -13,8 +13,10 @@
 //!   전체를 쥔 것으로 본다 — 남이 쥔 같은 스레드의 어떤 줄과도 겹치지 않는다. 작업을 밝힌 잡기끼리만 같은 스레드에서 동시에 돈다.
 //! - 기록: 막힌 잡기는 측정 한 줄(`turn.cap_wait`, (에이전트, 스레드)마다 [`NOTE_EVERY`] 에 한 번)과 로그 한 줄(같은 간격에 한 번)을
 //!   남긴다. 기다린 시간은 이미 있는 `queue.wait`(멘션 → 턴 임대)로 잰다.
-//! - 스위치 `HARKROOM_AGENT_TURN_CAP` — 없으면 [`DEFAULT_CAP`], `0`·`off` 면 상한 없음, 1..=[`CAP_MAX`] 면 그 값.
-//!   잘못 적은 값은 기본값으로 읽는다(상한을 조용히 끄지 않는다).
+//! - **기본은 상한 없음이다**(소유자 결정 2026-12-09 — 에이전트 동시 실행을 막는 제약은 기기 리소스 한도 하나만 둔다).
+//!   사람이 특정 에이전트만 조이고 싶을 때 쓰는 자리만 남긴다: 에이전트 설정 `agent_config.turn_cap`(0 = 끔, 1..=[`CAP_MAX`])
+//!   → 스위치 `HARKROOM_AGENT_TURN_CAP`(`0`·`off`·없음 = 상한 없음, 1..=[`CAP_MAX`] 면 그 값) → 상한 없음.
+//!   잘못 적은 env 값은 상한 없음으로 읽고 로그 한 줄을 남긴다.
 use serde_json::json;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -23,8 +25,8 @@ use std::time::{Duration, Instant};
 
 /// 스위치 환경 변수.
 pub const SWITCH_ENV: &str = "HARKROOM_AGENT_TURN_CAP";
-/// 기본 상한 — 폭주만 막는 값이다(평소의 병렬 작업을 줄 세우려는 값이 아니다).
-pub const DEFAULT_CAP: i64 = 16;
+/// 기본 상한 — 없음. 동시 실행은 기기 리소스 한도(오퍼레이터의 턴 슬롯)만 막는다.
+pub const DEFAULT_CAP: Option<i64> = None;
 /// 받는 가장 큰 값.
 pub const CAP_MAX: i64 = 256;
 /// 같은 (에이전트, 스레드)의 막힘을 다시 적기까지의 간격 — 러너는 몇 초마다 다시 묻는다.
@@ -78,24 +80,41 @@ const LIVE_SQL: &str = "select count(*)::int8 from agent_thread_claim \
 pub fn parse_cap(raw: Option<&str>) -> Option<i64> {
     let v = raw.map(|v| v.trim().to_ascii_lowercase());
     match v.as_deref() {
-        None | Some("") => Some(DEFAULT_CAP),
-        Some("0" | "off") => None,
-        Some(s) if s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit()) => {
-            match s.parse::<i64>() {
-                Ok(n) if (1..=CAP_MAX).contains(&n) => Some(n),
-                _ => Some(DEFAULT_CAP),
-            }
-        }
-        Some(_) => Some(DEFAULT_CAP),
+        None | Some("") | Some("0" | "off") => DEFAULT_CAP,
+        Some(s) if valid(s) => s.parse::<i64>().ok(),
+        Some(_) => DEFAULT_CAP,
     }
+}
+
+/// 1..=[`CAP_MAX`] 의 숫자 글자인가(앞 0·부호·소수점은 받지 않는다).
+fn valid(s: &str) -> bool {
+    s.len() <= 3
+        && s.bytes().all(|b| b.is_ascii_digit())
+        && !s.starts_with('0')
+        && s.parse::<i64>().is_ok_and(|n| (1..=CAP_MAX).contains(&n))
+}
+
+/// 적힌 env 값이 읽히지 않았는가 — 상한 없음으로 읽은 까닭을 로그에 남길 때 쓴다(순수).
+fn ignored(raw: Option<&str>) -> bool {
+    let Some(v) = raw.map(|v| v.trim().to_ascii_lowercase()) else {
+        return false;
+    };
+    !(v.is_empty() || v == "0" || v == "off" || valid(&v))
 }
 
 /// 환경 변수 [`SWITCH_ENV`] 에서 읽는다(프로세스에 한 번) — 워크스페이스 기본값.
 pub fn env_cap() -> Option<i64> {
-    parse_cap(crate::env_once::get(&crate::env_once::AGENT_TURN_CAP))
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    let raw = crate::env_once::get(&crate::env_once::AGENT_TURN_CAP);
+    if ignored(raw) {
+        WARNED.call_once(|| {
+            eprintln!("front: {SWITCH_ENV} is not 0, off or 1..={CAP_MAX} — no per-agent turn cap");
+        });
+    }
+    parse_cap(raw)
 }
 
-/// 그 에이전트의 상한 — DB(`agent_config.turn_cap`, ⑤-a, 0 = 상한 없음) → env → 기본.
+/// 그 에이전트의 상한 — DB(`agent_config.turn_cap`, ⑤-a, 0 = 상한 없음) → env → 기본(상한 없음).
 pub fn cap_for(agent: &str) -> Option<i64> {
     let snap = super::workspace_limits::snapshot();
     let db = snap
@@ -253,25 +272,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cap_parses_with_a_default_and_an_off() {
-        for (raw, want) in [
-            (None, Some(DEFAULT_CAP)),
-            (Some(""), Some(DEFAULT_CAP)),
-            (Some("  "), Some(DEFAULT_CAP)),
-            (Some("0"), None),
-            (Some(" OFF "), None),
-            (Some("1"), Some(1)),
-            (Some(" 4 "), Some(4)),
-            (Some("256"), Some(256)),
-            // 잘못 적은 값은 상한을 끄지 않는다.
-            (Some("257"), Some(DEFAULT_CAP)),
-            (Some("9999"), Some(DEFAULT_CAP)),
-            (Some("-1"), Some(DEFAULT_CAP)),
-            (Some("3.5"), Some(DEFAULT_CAP)),
-            (Some("on"), Some(DEFAULT_CAP)),
-            (Some("00"), Some(DEFAULT_CAP)),
+    fn cap_is_off_unless_a_valid_number_is_set() {
+        assert_eq!(DEFAULT_CAP, None);
+        for (raw, want, warn) in [
+            (None, None, false),
+            (Some(""), None, false),
+            (Some("  "), None, false),
+            (Some("0"), None, false),
+            (Some(" OFF "), None, false),
+            (Some("1"), Some(1), false),
+            (Some(" 4 "), Some(4), false),
+            (Some("16"), Some(16), false),
+            (Some("256"), Some(256), false),
+            // 잘못 적은 값은 상한 없음으로 읽고 로그로 알린다.
+            (Some("257"), None, true),
+            (Some("9999"), None, true),
+            (Some("-1"), None, true),
+            (Some("3.5"), None, true),
+            (Some("on"), None, true),
+            (Some("00"), None, true),
+            (Some("04"), None, true),
         ] {
             assert_eq!(parse_cap(raw), want, "{raw:?}");
+            assert_eq!(ignored(raw), warn, "{raw:?}");
         }
     }
 
