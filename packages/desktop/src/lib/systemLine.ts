@@ -1,5 +1,6 @@
 import { parseSystemI18n, type MessageRow } from '@harkroom/shared';
 import { messageLinkFromMeta } from './link';
+import { credRouteOf } from './systemText';
 
 /**
  * 시스템 줄의 두 겹(시스템 줄 C안, designer 시안 2026-10-24 · jaebin 선택).
@@ -18,7 +19,8 @@ export type SystemLineShape = 'record' | 'response';
 // runner: 러너 알림 줄(앞 턴 대기·임대 잃음·조종 대기, 2026-11-02) — 누구의 요청에 대한 응답이 아니라 사람 멘션의 상태다.
 // plan: 계획판 「이제 시작 가능」 줄(P6) — 누구의 요청에 대한 응답이 아니라 계획 상태의 기록이다.
 // credFailover: 실행 자격 넘김 줄(R2b) — 그 턴이 다른 자격으로 돌았다는 기록이다.
-const RECORD_KEY = /^system\.(member|threadModel|threadCredential|credFailover|runner|plan|uiCheck)\./;
+// credRoute: 자격 길 줄(P2 s47) — 선호 빗나감·단계 넘어감이 바뀐 때의 기록이다.
+const RECORD_KEY = /^system\.(member|threadModel|threadCredential|credFailover|credRoute|runner|plan|uiCheck)\./;
 
 export function systemLineShape(message: Pick<MessageRow, 'kind' | 'meta'>): SystemLineShape | null {
   if (message.kind !== 'system') return null;
@@ -30,8 +32,19 @@ export function systemLineShape(message: Pick<MessageRow, 'kind' | 'meta'>): Sys
   return RECORD_KEY.test(parsed.key) ? 'record' : 'response';
 }
 
+const CRED_ROUTE_ICON = { pref_miss: '↪', pref_back: '↩', tier_down: '⤵', tier_up: '⤴' } as const;
+
+/**
+ * 기록 줄의 색 — 경고색(warning)은 사람이 알아차려야 할 단계 넘어감(⤵)에만 `tier` 로 입힌다.
+ * 선호 빗나감·돌아옴(↪↩)·첫 단계로 돌아옴(⤴)과 그 밖의 기록 줄은 `null`(흐린 글자) — 아이콘 모양으로 가른다.
+ * accent(주황)는 안 읽음·보내기·내 차례 전용이라 쓰지 않는다(designer #3024).
+ */
+export function systemRecordTone(message: Pick<MessageRow, 'kind' | 'meta'>): 'tier' | null {
+  return credRouteOf(message) === 'tier_down' ? 'tier' : null;
+}
+
 /** 기록 줄의 아이콘(시안 C) — 들어옴 ＋ · 나감/내보냄 − · 모델 ⚙ · 대기(앞 턴·조종) ⏳ · 넘겨받음 ↪ · 그 밖(옛 줄) •. */
-export function systemRecordIcon(message: Pick<MessageRow, 'meta'>): string {
+export function systemRecordIcon(message: Pick<MessageRow, 'meta'> & Partial<Pick<MessageRow, 'kind'>>): string {
   // 에이전트 그림 누름 기록 — 카드 안 접힌 줄과 같은 ✓(선택지 A안 #6).
   const ui = (message.meta as Record<string, unknown> | null | undefined)?.uiAction;
   if (ui && typeof ui === 'object') return '✓';
@@ -39,6 +52,10 @@ export function systemRecordIcon(message: Pick<MessageRow, 'meta'>): string {
   if (key.startsWith('system.member.added')) return '＋';
   if (key.startsWith('system.member.')) return '−';
   if (key.startsWith('system.threadModel.') || key.startsWith('system.threadCredential.')) return '⚙';
+  if (key.startsWith('system.credRoute.')) {
+    const route = credRouteOf(message as Pick<MessageRow, 'kind' | 'meta'>);
+    if (route) return CRED_ROUTE_ICON[route];
+  }
   if (key === 'system.runner.fenced' || key.startsWith('system.credFailover.')) return '↪';
   if (key.startsWith('system.plan.')) return '▶';
   if (key.startsWith('system.uiCheck.')) return '☑';

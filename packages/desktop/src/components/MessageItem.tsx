@@ -43,7 +43,7 @@ import { stampLabel } from '../lib/day';
 import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
 import { systemText, chainBackstopText, loopStallText, planStallText } from '../lib/systemText';
-import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon } from '../lib/systemLine';
+import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon, systemRecordTone } from '../lib/systemLine';
 import { isPressLine } from '../lib/cardPressLine';
 
 /**
@@ -198,6 +198,9 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   const isSystem = message.kind === 'system';
   /** 시스템 줄의 두 겹(C안) — `record` 는 이름줄 없는 한 줄, `response` 는 「Harkroom · 시스템」 + 대상 칩. */
   const systemShape = systemLineShape(message);
+  /** 자격 길 줄(P2 ↪↩ 선호 · ⤵⤴ 단계, 시안 v3 ④)의 색 — 아이콘과 글자에만 입힌다. */
+  const recordTone = systemShape === 'record' ? systemRecordTone(message) : null;
+  const recordToneText = recordTone === 'tier' ? 'text-warning' : null;
   /**
    * 그릴 본문(#329). 시스템 메시지는 본문에 이름이 없고 자리표시자만 있으므로,
    * `displayBody` 가 `meta.accountId` 로 지금의 handle 을 찾아 채운다 — 본문을 보여 주는
@@ -656,9 +659,9 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
           이름줄로 가고, 여기는 얼굴을 눌러 여는 마우스 길이다. */}
       {systemShape ? (
         /* 시스템 줄의 거터는 **누구의 얼굴도 아니다**(C안). 기록 줄은 작은 아이콘, 응답 줄은 점선 ⚙ 타일. */
-        <div data-testid="author-gutter" data-system={systemShape} aria-hidden="true"
+        <div data-testid="author-gutter" data-system={systemShape} data-tone={recordTone ?? undefined} aria-hidden="true"
           className={systemShape === 'record'
-            ? 'flex w-8 shrink-0 justify-center text-meta text-fg-subtle'
+            ? `flex w-8 shrink-0 justify-center text-meta ${recordToneText ?? 'text-fg-subtle'}`
             : 'flex h-8 w-8 shrink-0 items-center justify-center rounded-avatar border border-dashed border-border-strong bg-surface-sunken text-fg-muted'}
         >{systemShape === 'record' ? systemRecordIcon(message) : '⚙'}</div>
       ) : authorOpen ? (
@@ -865,7 +868,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             )}
             {systemShape === 'record'
               /* 기록 줄(C안) — 이름줄 없이 작은 한 줄, 시각은 끝에. 보조기술에는 「시스템 알림」 이 먼저 간다(c2). */
-              ? <p className="whitespace-pre-wrap break-words text-meta text-fg-muted" data-testid="system-record-line">
+              ? <p className={`whitespace-pre-wrap break-words text-meta ${recordToneText ?? 'text-fg-muted'}`} data-testid="system-record-line" data-tone={recordTone ?? undefined}>
                   <span className="sr-only">{t('message.system.srLabel')}: </span>
                   {avcsType && <span className="mr-1.5 rounded-sm bg-warning-surface-strong px-1 text-warning">{avcsType}</span>}
                   {planReady.length

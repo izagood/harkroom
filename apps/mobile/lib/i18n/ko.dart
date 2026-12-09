@@ -156,13 +156,13 @@ class StringsKo implements Strings {
   String get modelDefault => '기본';
 
   @override
-  String get modelThreadSet => '스레드 지정';
+  String get modelThreadSet => '스레드 선호';
 
   @override
-  String get modelAgentSet => '{handle} 지정';
+  String get modelAgentSet => '{handle} 선호';
 
   @override
-  String get modelAgentSetUnknown => '에이전트 지정';
+  String get modelAgentSetUnknown => '에이전트 선호';
 
   @override
   String get modelAllDefault => '모델 · 모두 기본';
@@ -186,7 +186,7 @@ class StringsKo implements Strings {
   String get modelCostNote => '고급 모델은 주간 한도를 빨리 쓴다. 도중에 바꾸면 캐시가 한 번 빗나가고, 작은 모델은 긴 스레드를 다 못 담을 수 있다.';
 
   @override
-  String get modelNextTurn => '다음 턴부터 적용된다.';
+  String get modelNextTurn => '다음 턴부터 선호한다. 그 하네스를 지금 단계에서 쓸 수 없으면 쓸 수 있는 하네스로 돌고 스레드에 ↪ 줄이 남는다.';
 
   @override
   String get modelReset => '기본으로 되돌리기';
@@ -198,7 +198,7 @@ class StringsKo implements Strings {
   String get modelCustom => '모델 이름';
 
   @override
-  String get modelStale => '쓰지 않음 — 지정한 뒤 에이전트의 하네스가 바뀌었다.';
+  String get modelStale => '쓰지 않음 — 선호를 정한 뒤 에이전트의 하네스가 바뀌었다.';
 
   @override
   String get modelSheetTitleThread => "이 스레드의 {handle} 모델";
@@ -210,10 +210,10 @@ class StringsKo implements Strings {
   String get modelQuickLabel => "{handle} 모델";
 
   @override
-  String get modelClearThread => "스레드 지정 풀기";
+  String get modelClearThread => "스레드 선호 풀기";
 
   @override
-  String get modelStaleDetail => "하네스가 {harness} 로 바뀌어 이 지정을 쓰지 않는다.";
+  String get modelStaleDetail => "하네스가 {harness} 로 바뀌어 이 선호를 쓰지 않는다.";
 
   @override
   String get modelRepick => "다시 고르기";
@@ -228,13 +228,13 @@ class StringsKo implements Strings {
   String get modelSummaryDefaultCount => '기본 {n}';
 
   @override
-  String get modelSummaryKinds => '지정 {n}종';
+  String get modelSummaryKinds => '선호 {n}종';
 
   @override
-  String get modelSummarySheetHeader => '에이전트 {total} · 지정 {set}';
+  String get modelSummarySheetHeader => '에이전트 {total} · 선호 {set}';
 
   @override
-  String get modelFilterSetOnly => '지정만 {n}';
+  String get modelFilterSetOnly => '선호만 {n}';
 
   @override
   String get modelFilterAll => '전체 {n}';
@@ -1908,6 +1908,10 @@ class StringsKo implements Strings {
         'system.operator.outdatedUnknown': '⬆️ 기기 「{operatorName}」의 오퍼레이터가 판을 알리지 않아 새 턴을 맡지 못한다(최소 판 {min}) — 그 기기에서 앱을 업데이트하면 다시 맡는다.',
         'system.credFailover.quota': '{agentId}: 「{from}」 사용 한도 도달 → 이 턴은 「{to}」(으)로 실행',
         'system.credFailover.keyCap': '{agentId}: 「{from}」 키 예산 상한 도달 → 이 턴은 「{to}」(으)로 실행',
+        'system.credRoute.prefMiss': '{agentId}: 선호({pref}) 대신 「{to}」 · {harness}(으)로 돎 — 까닭: {why}',
+        'system.credRoute.prefBack': '{agentId}: 선호한 「{to}」 · {harness}(으)로 돌아옴',
+        'system.credRoute.tierDown': '{agentId}: {fromTier}단계 대신 {toTier}단계 · 「{to}」(으)로 돎 — 까닭: {fromTier}단계 모두 {why}',
+        'system.credRoute.tierUp': '{agentId}: 다시 {toTier}단계 · 「{to}」(으)로 돎',
         'system.skill.proposed': '스킬이 제안됐다: {slug} — 승인을 기다린다.',
         'system.skill.proposedFlagged': '스킬이 제안됐다: {slug} — 승인을 기다린다.\n⚠️ 쓰기 검사에 걸렸다({reason}). 승인 전에 본문을 확인해라.',
         'system.chatApproval.negated': '⚠️ 승인 안 됨: 부정·보류하는 말이 있어 아무것도 정하지 않았다.',
@@ -1942,6 +1946,17 @@ class StringsKo implements Strings {
         'system.runner.fenced': '{agentId}의 다른 러너가 이 스레드를 넘겨받아 이 턴을 접었다 — 러너가 서버와 끊긴 사이 스레드 임대가 만료됐다. 남은 일은 넘겨받은 쪽이 잇는다.',
         'system.runner.controlled': '지금 {handle} 님이 {agentId} 에이전트를 직접 조종 중이다 — 이 멘션은 대기 {pending}건째다. 조종이 끝나면 처리한다: 터미널에서 하네스를 종료하거나 Agents 탭에서 「조종 끝내기」.',
         'system.runner.controlledByOwner': '지금 소유자가 {agentId} 에이전트를 직접 조종 중이다 — 이 멘션은 대기 {pending}건째다. 조종이 끝나면 처리한다: 터미널에서 하네스를 종료하거나 Agents 탭에서 「조종 끝내기」.',
+      };
+
+  @override
+  Map<String, String> get credRouteWhy => const {
+        'miss.not_listed': '선호한 자격이 목록에 없음',
+        'miss.no_harness': '선호한 하네스를 쓸 수 없음',
+        'miss.limited': '선호한 자격이 한도 소진·로그인 끊김',
+        'miss.not_here': '이 기기에서 쓸 수 없음',
+        'miss.busy': '선호한 자격이 바쁨',
+        'reason.quota': '사용 한도 소진·로그인 끊김',
+        'reason.key_cap': '키 예산 상한 도달',
       };
 
   @override

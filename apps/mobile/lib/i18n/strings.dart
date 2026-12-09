@@ -1338,6 +1338,10 @@ abstract class Strings {
   /// 그때 화면은 code 글자를 그대로 보인다(security n2).
   Map<String, String> get blockedWhy;
 
+  /// 자격 길 줄(P2 s47)의 까닭 — 선호 빗나감 `miss.<갈래>`, 단계 넘어감 `reason.<갈래>`. 데스크톱 `credRoute.*` 와 같다.
+  /// 모르는 갈래면 줄 전체가 본문으로 물러난다(`credRouteArgs`).
+  Map<String, String> get credRouteWhy;
+
   /// 시스템 줄은 부르는 말이 아니다(`fillSystemAccount`).
   String get systemAccountUnknown;
 
