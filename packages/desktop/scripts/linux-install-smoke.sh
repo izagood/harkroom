@@ -33,7 +33,7 @@ run() { # run <이름> <컨테이너 안 스크립트>
 
 # 시험 도구(xvfb·openssl·ps)는 앱 의존을 확인한 **뒤에** 깐다 — 먼저 깔면 그 의존이 모자란 라이브러리를 메운다.
 harness='apt-get install -y -qq --no-install-recommends xvfb xauth openssl procps >/dev/null
-useradd -m tester'
+useradd -m alice'
 
 run "deb: 빈 24.04 에 apt 설치 → 기동" '
 export DEBIAN_FRONTEND=noninteractive
@@ -53,19 +53,19 @@ for f in harkroom-desktop harkroom-operator harkroom-runner; do
 done
 [ "$missing" -eq 0 ]
 '"$harness"'
-runuser -u tester -- env LAUNCH_SMOKE_MATCH=/usr/bin/harkroom- xvfb-run -a /smoke.sh /usr/bin/harkroom-desktop 10
+runuser -u alice -- env LAUNCH_SMOKE_MATCH=/usr/bin/harkroom- xvfb-run -a /smoke.sh /usr/bin/harkroom-desktop 10
 '
 
 # AppImage 는 gtk·pango·fribidi 같은 데스크톱 기본 라이브러리를 **동봉하지 않는다**(첫 실측: 아무것도 없는
 # 컨테이너에서 libfribidi.so.0 을 못 찾아 127 로 끝났다). Ubuntu 데스크톱에는 늘 있는 것이라 gtk3 만 깔아
-# 데스크톱 바닥을 흉내 내고, webkit 은 깔지 않아 AppImage 가 그것을 스스로 싣는지를 본다.
+# 데스크톱 바닥을 흉내 내고(두 번째 실측: libEGL.so.1 도 호스트 몫이라 mesa EGL·GLES·gbm 을 같이 깐다), webkit 은 깔지 않아 AppImage 가 그것을 스스로 싣는지를 본다.
 run "AppImage: gtk3 만 있고 webkit 없는 24.04 → 기동" '
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends libgtk-3-0t64 >/dev/null
+apt-get install -y -qq --no-install-recommends libgtk-3-0t64 libegl1 libgles2 libgbm1 >/dev/null
 '"$harness"'
 if dpkg-query -W libwebkit2gtk-4.1-0 >/dev/null 2>&1; then echo "::error::시험 도구가 webkit 을 끌어왔다 — AppImage 동봉 확인이 무의미하다"; exit 1; fi
-cp "$APPIMAGE_PATH" /home/tester/app.AppImage && chown tester /home/tester/app.AppImage && chmod +x /home/tester/app.AppImage
-runuser -u tester -- env APPIMAGE_EXTRACT_AND_RUN=1 LAUNCH_SMOKE_MATCH=/tmp/appimage_extracted_ xvfb-run -a /smoke.sh /home/tester/app.AppImage 10
+cp "$APPIMAGE_PATH" /home/alice/app.AppImage && chown alice /home/alice/app.AppImage && chmod +x /home/alice/app.AppImage
+runuser -u alice -- env APPIMAGE_EXTRACT_AND_RUN=1 LAUNCH_SMOKE_MATCH=/tmp/appimage_extracted_ xvfb-run -a /smoke.sh /home/alice/app.AppImage 10
 '
 echo "ok  deb·AppImage 모두 빈 Ubuntu 24.04 에서 설치·기동"
