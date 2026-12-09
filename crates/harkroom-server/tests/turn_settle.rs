@@ -349,6 +349,43 @@ async fn settle_canceled_turn_scoped_to_work() {
             .await
             .unwrap();
     }
+    // 임대 줄에 없는 작업을 밝히면 믿지 않고 스레드 전체로 닫는다 — 먼저 임대 없는 K1 은 '' 로 본다(아래에서 K1 을 쥔 뒤 다시).
+    let spare = wake(&admin, &ch, &a, &root, json!({})).await;
+    sqlx::query("update agent_wake set work_key = $2 where message_id = $1::uuid")
+        .bind(&spare)
+        .bind(k2)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let out = settle_canceled_turn(&write, &root, &a, k1).await;
+    let mut got = out.rows.clone();
+    got.sort();
+    let mut want = vec![plain.clone(), w1.clone(), w2.clone(), spare.clone()];
+    want.sort();
+    assert_eq!(got, want, "임대 없는 작업은 '' — 스레드 전체를 닫는다");
+    // 다시 세운다.
+    let plain = wake(&admin, &ch, &a, &root, json!({})).await;
+    let w1 = wake(&admin, &ch, &a, &root, json!({})).await;
+    let w2 = wake(&admin, &ch, &a, &root, json!({})).await;
+    for (m, k) in [(&w1, k1), (&w2, k2)] {
+        sqlx::query("update agent_wake set work_key = $2 where message_id = $1::uuid")
+            .bind(m)
+            .bind(k)
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "insert into agent_thread_claim(agent_id, channel_id, thread_root_id, work_key, holder, expires_at) \
+         values ($1::uuid, $2::uuid, $3::uuid, $4, 'h', now() + interval '10 minutes')",
+    )
+    .bind(&a)
+    .bind(&ch)
+    .bind(&root)
+    .bind(k1)
+    .execute(&admin)
+    .await
+    .unwrap();
     let out = settle_canceled_turn(&write, &root, &a, k1).await;
     let mut got = out.rows.clone();
     got.sort();

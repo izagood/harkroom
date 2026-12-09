@@ -268,6 +268,13 @@ async fn settle_in(
     }
     // 그 에이전트·그 스레드의 예약. 끊긴 턴이 작업을 밝혔으면(러너 세션 `workId`) 그 작업과 `''` 예약만.
     // 위임 ①②는 스레드 단위 그대로다 — 작업과 위임의 잇기는 아직 확인하지 않았다(후속).
+    // 밝힌 작업은 서버 임대 줄(`agent_thread_claim.work_key`)과 대조한다 — 그 (에이전트, 스레드)로 그 작업을
+    // 쥔 줄이 없으면 러너 값을 믿지 않고 `''`(스레드 전체 — 옛 동작)로 닫는다. 넓게 닫는 쪽으로 떨어진다.
+    let work = if work.is_empty() || work_claimed(conn, agent, thread_root, work).await? {
+        work
+    } else {
+        ""
+    };
     let wakes: Vec<(Option<Value>, String)> = if work.is_empty() {
         sqlx::query_as(s.wakes.as_str())
             .bind(thread_root)
@@ -284,6 +291,24 @@ async fn settle_in(
     };
     closed_wakes(conn, wakes, &mut out).await?;
     Ok(out)
+}
+
+/// 그 에이전트가 그 스레드에서 그 작업으로 턴 임대를 쥐었는가(만료 여부는 보지 않는다 — 끊긴 턴의 임대는 막 풀렸을 수 있다).
+const WORK_CLAIMED_SQL: &str = "select exists(select 1 from agent_thread_claim \
+     where agent_id = $1::uuid and thread_root_id = $2::uuid and work_key = $3)";
+
+async fn work_claimed(
+    conn: &mut sqlx::PgConnection,
+    agent: &str,
+    thread_root: &str,
+    work: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(WORK_CLAIMED_SQL)
+        .bind(agent)
+        .bind(thread_root)
+        .bind(work)
+        .fetch_one(&mut *conn)
+        .await
 }
 
 /// TS `settleCanceledTurn`. 무엇을 닫았는지 돌려준다(시험용). 실패하면 롤백하고 빈 결과 — 던지지 않는다.
