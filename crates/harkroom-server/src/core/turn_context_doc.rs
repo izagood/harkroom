@@ -1353,7 +1353,10 @@ fn hw_trim_entity(mut cut: String) -> String {
 fn index_gist(text: &str, max: usize) -> String {
     let body = text.split_once('\n').map_or("", |(_, b)| b);
     let flat = if let Some((_, ans)) = body.split_once("\n답: ") {
-        format!("카드 답 {}", ans.split_whitespace().collect::<Vec<_>>().join(" "))
+        format!(
+            "카드 답 {}",
+            ans.split_whitespace().collect::<Vec<_>>().join(" ")
+        )
     } else {
         body.split_whitespace()
             .skip_while(|w| w.starts_with('@') || w.starts_with("&lt;@"))
@@ -1491,9 +1494,7 @@ pub fn human_words_lines_with(
     }
     let max = win.max;
     // s131 — 스레드를 연 사람 글은 자리를 맨 먼저 받는다(상한 안에서 잘라). 나머지 차례·접기에서는 빠진다.
-    let root_at = win
-        .root
-        .and_then(|r| entries.iter().position(|e| e.1 == r));
+    let root_at = win.root.and_then(|r| entries.iter().position(|e| e.1 == r));
     let root_kept: Option<(i64, String)> = root_at.map(|i| {
         let (seq, _, text) = &entries[i];
         let mut text = text.clone();
@@ -1634,7 +1635,9 @@ pub fn human_words_lines_with(
             "(앞선 사람 말 {dropped}개는 자리({max}자)가 없어 원문을 뺐다 — 아래 색인(seq · 첫 말)으로 무엇이 있었는지 보고, 그 말이 지금 일의 원칙·범위에 닿으면 방향을 정하기 전에 message.read(authorKind \"human\", since seq−1)로 원문을 읽어라)"
         ));
         if index_more > 0 {
-            lines.push(format!("- (그보다 옛 사람 말 {index_more}개 더 — 색인 자리가 없어 수만 적는다)"));
+            lines.push(format!(
+                "- (그보다 옛 사람 말 {index_more}개 더 — 색인 자리가 없어 수만 적는다)"
+            ));
         }
         lines.extend(index_lines.into_iter().map(|l| l.1));
     }
