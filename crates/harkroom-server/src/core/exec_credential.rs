@@ -906,14 +906,68 @@ pub async fn allow_add_wide(
     credential_id: &str,
     wide: bool,
 ) -> Result<(), ComboError> {
+    allow_add_wide_harness(pool, account, auth, agent_id, credential_id, wide)
+        .await
+        .map(|_| ())
+}
+
+/// H1 — [`allow_add`] 와 같고, 그 줄의 하네스가 에이전트 하네스 집합에 **새로** 들어갔으면 그 이름을 돌려준다(D3).
+/// 그때 migration 247 트리거가 같은 tx 에서 집합에 넣고 비밀 부여를 정지했다 — 부른 쪽은 감사를 남긴다.
+pub async fn allow_add_harness(
+    pool: &PgPool,
+    account: &Account,
+    auth: &Auth,
+    agent_id: &str,
+    credential_id: &str,
+) -> Result<Option<String>, ComboError> {
+    allow_add_wide_harness(pool, account, auth, agent_id, credential_id, wide_devices()).await
+}
+
+async fn allow_add_wide_harness(
+    pool: &PgPool,
+    account: &Account,
+    auth: &Auth,
+    agent_id: &str,
+    credential_id: &str,
+    wide: bool,
+) -> Result<Option<String>, ComboError> {
     let actor = human(account, auth)?;
     allow_ids(agent_id, credential_id)?;
     let mut tx = pool.begin().await?;
-    if !allow_add_in(&mut tx, actor, agent_id, credential_id, wide).await? {
+    let Some(added) = allow_add_in_harness(&mut tx, actor, agent_id, credential_id, wide).await?
+    else {
         return Err(ComboError::Forbidden);
-    }
+    };
     tx.commit().await?;
-    Ok(())
+    Ok(added)
+}
+
+/// H1 — 넣으려는 줄의 하네스가 집합에 없으면 그 이름(migration 247 `agent_exec_line_new_harness`). 세이브포인트 안에서 묻는다 —
+/// 함수가 없거나(247 앞) 실행 권한이 없으면 `None` 으로 보고 넣기는 그대로 간다(감사만 빠진다. 집합 맞춤·정지는 트리거가 한다).
+pub const LINE_NEW_HARNESS_SQL: &str = "select agent_exec_line_new_harness($1::uuid, $2::uuid)";
+
+async fn line_new_harness(
+    tx: &mut sqlx::PgConnection,
+    agent_id: &str,
+    credential_id: &str,
+) -> Option<String> {
+    use sqlx::Connection;
+    let mut sp = tx.begin().await.ok()?;
+    match sqlx::query_scalar::<_, Option<String>>(LINE_NEW_HARNESS_SQL)
+        .bind(agent_id)
+        .bind(credential_id)
+        .fetch_one(&mut *sp)
+        .await
+    {
+        Ok(v) => {
+            sp.commit().await.ok()?;
+            v
+        }
+        Err(_) => {
+            let _ = sp.rollback().await;
+            None
+        }
+    }
 }
 
 /// 넣기의 문장들을 **부른 쪽 tx 안에서** 돈다 — 목록 잠금 → 줄 잠금 → 로컬 심기 → 넣기 → 기본 세우기 → 표지.
@@ -926,6 +980,21 @@ pub async fn allow_add_in(
     credential_id: &str,
     wide: bool,
 ) -> Result<bool, sqlx::Error> {
+    Ok(
+        allow_add_in_harness(tx, actor, agent_id, credential_id, wide)
+            .await?
+            .is_some(),
+    )
+}
+
+/// [`allow_add_in`] — 넣었으면 `Some(새로 집합에 든 하네스)`, 거절이면 `None`.
+pub async fn allow_add_in_harness(
+    tx: &mut sqlx::PgConnection,
+    actor: &str,
+    agent_id: &str,
+    credential_id: &str,
+    wide: bool,
+) -> Result<Option<Option<String>>, sqlx::Error> {
     sqlx::query(ALLOW_LOCK_SQL)
         .bind(agent_id)
         .execute(&mut *tx)
@@ -939,6 +1008,7 @@ pub async fn allow_add_in(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
+    let new_harness = line_new_harness(&mut *tx, agent_id, credential_id).await;
     let hit = sqlx::query_scalar::<_, i32>(allow_add_sql(wide, tier_on()))
         .bind(actor)
         .bind(agent_id)
@@ -946,7 +1016,7 @@ pub async fn allow_add_in(
         .fetch_optional(&mut *tx)
         .await?;
     if hit.is_none() {
-        return Ok(false);
+        return Ok(None);
     }
     sqlx::query(ALLOW_PROMOTE_SQL)
         .bind(actor)
@@ -958,7 +1028,7 @@ pub async fn allow_add_in(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
-    Ok(true)
+    Ok(Some(new_harness))
 }
 
 /// 허용 목록에서 빼기. 없던 줄이거나 소유자가 아니면 `Forbidden`. 표지는 건드리지 않는다 — 다 빼면 막힌 상태가 된다.
