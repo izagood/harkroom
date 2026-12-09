@@ -104,6 +104,9 @@ pub const HARNESS_PICK_PRIVILEGES: &[(&str, &str)] = &[
     // H2 — 줄 하네스(migration 247)로 후보를 짓고, D8′ 지난 하네스를 임대에서 읽는다.
     ("agent_exec_credential.harness", "SELECT"),
     ("secret_turn_lease.created_at", "SELECT"),
+    // H2 r7 — D8′ `last_harness` 가 (에이전트, 스레드)로 지난 임대를 찾는다. 없으면 기동 때 꺼진다(고르기 때 SQL 오류로 임대가 멈추지 않게).
+    ("secret_turn_lease.agent_id", "SELECT"),
+    ("secret_turn_lease.thread_root_id", "SELECT"),
 ];
 
 static HARNESS_PICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1359,7 +1362,10 @@ mod tests {
             "단일 판은 새 표를 안 읽는다"
         );
         assert!(!TIER_SQL.contains("operator_capability"));
-        assert!(!TIER_SQL.contains("x.harness"), "단일 판은 줄 하네스 칸을 안 읽는다");
+        assert!(
+            !TIER_SQL.contains("x.harness"),
+            "단일 판은 줄 하네스 칸을 안 읽는다"
+        );
         // H2 — 후보는 줄 하네스 하나(곱 없음), 집합 밖이면 허용 안 함.
         assert!(TIER_SQL_MULTI.contains("coalesce(x.harness, d.harness)"));
         assert!(!TIER_SQL_MULTI.contains("from agent_harness h where h.agent_id = $1::uuid"));
@@ -1384,7 +1390,10 @@ mod tests {
         // 몸통(select … from agent_exec_credential … join exec_credential)은 두 판이 같다.
         let body = |q: &str| {
             let a = q.find(") select").unwrap();
-            q[a..q.find("join exec_credential c on c.id = x.credential_id").unwrap()].to_owned()
+            q[a..q
+                .find("join exec_credential c on c.id = x.credential_id")
+                .unwrap()]
+                .to_owned()
         };
         assert_eq!(body(TIER_SQL), body(TIER_SQL_MULTI));
     }

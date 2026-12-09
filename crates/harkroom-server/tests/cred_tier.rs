@@ -737,7 +737,7 @@ async fn load_multi(pool: &PgPool, agent: &str, root: &str, op: &str, ch: &str) 
         .expect("허용 줄이 있고 고정이 없으면 재료가 나온다")
 }
 
-/// X5b — 후보가 (하네스, 자격)이다: 집합 밖 하네스는 후보가 아니고, 자리 2 부터는 그 기기에 깔린 하네스만 이 기기 후보다.
+/// X5b·H2 — 후보가 (자격, 줄 하네스)다: 집합 밖 하네스 줄은 허용 안 함이고, 자리 2 부터는 그 기기에 깔린 하네스만 이 기기 후보다.
 /// 꺼짐 판(`load`)은 첫 하네스 하나로 지금 그대로 고른다. 임대 발급(`on` ∧ 권한)은 고른 하네스를 임대에 적고 답에 싣는다.
 #[tokio::test]
 async fn harness_set_picks_installed_harness_and_records_it_on_the_lease() {
@@ -765,12 +765,16 @@ async fn harness_set_picks_installed_harness_and_records_it_on_the_lease() {
     )
     .await;
     // 줄은 모두 기기 A 의 로그인 줄이다(기기 B 는 A 의 줄을 못 쓴다 — 1단계가 A 에서 살아 있으면 B 는 기다린다).
+    // H2(D1) — 줄 하나 = (자격, 줄 하네스) 후보 하나. k1 은 codex·opencode 를 받지만 줄 하네스는 247 채우기 규칙으로
+    // codex(기본 하네스 claude-code 가 목록 밖 → 첫 하네스) 하나다. opencode 후보는 따로 ko 줄로 둔다.
     let k1 = login_line_for(p, &fx.owner, &a, "x5b-k1", "codex,opencode").await;
     let kp = login_line_for(p, &fx.owner, &a, "x5b-kp", "pi").await;
     let k2 = login_line_for(p, &fx.owner, &a, "x5b-k2", "claude-code").await;
+    let ko = login_line_for(p, &fx.owner, &a, "x5b-ko", "opencode").await;
     allow(p, &fx.bot, &k1, "0", "1", &fx.owner).await;
     allow(p, &fx.bot, &kp, "1", "1", &fx.owner).await;
     allow(p, &fx.bot, &k2, "2", "2", &fx.owner).await;
+    allow(p, &fx.bot, &ko, "3", "1", &fx.owner).await;
     // H1(D3) — 줄을 넣으면 줄 하네스(pi)가 집합에 저절로 든다. 「집합 밖 하네스」를 보려고 주인이 집합에서 뺀 판을 만든다.
     assert_eq!(
         one(
@@ -808,13 +812,23 @@ async fn harness_set_picks_installed_harness_and_records_it_on_the_lease() {
 
     // ── 집합 판, 기기 A(codex 깔림): (codex, k1) 이 1단계에서 골린다.
     let rows = load_multi(p, &fx.bot, &fx.root, &a, &fx.ch).await;
-    assert!(
-        rows.iter().all(|r| r.row.harness != "pi"),
-        "집합 밖 하네스는 후보가 아니다"
-    );
+    // H2 — 「집합 × 줄」 곱이 없다: 줄마다 후보 하나. k1 은 codex 하나뿐이다.
+    let k1_rows: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.row.id.as_deref() == Some(k1.as_str()))
+        .map(|r| r.row.harness.as_str())
+        .collect();
+    assert_eq!(k1_rows, ["codex"], "줄 하나 = 후보 하나(줄 하네스)");
+    // H2(security #3) — 집합 밖 하네스 줄은 후보 목록에 남되 허용 안 함(harness_ok 거짓)이라 고르기·T* 에 안 든다.
+    let pi = rows
+        .iter()
+        .find(|r| r.row.id.as_deref() == Some(kp.as_str()))
+        .expect("pi 줄");
+    assert_eq!(pi.row.harness, "pi");
+    assert!(!pi.row.harness_ok, "집합 밖 하네스 줄은 허용 안 함");
     let oc = rows
         .iter()
-        .find(|r| r.row.id.as_deref() == Some(k1.as_str()) && r.row.harness == "opencode")
+        .find(|r| r.row.id.as_deref() == Some(ko.as_str()) && r.row.harness == "opencode")
         .expect("opencode 후보 줄");
     assert!(
         !oc.here && !oc.anywhere,
