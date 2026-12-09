@@ -345,6 +345,9 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                 "{}",
                 json!({"ok": true, "listening": paths.socket_path, "root": root, "pid": identity.pid})
             );
+            // 턴 칸 표를 기동 때 만든다 — 계산하는 상한이면 기기 공용 장부에 내 줄이 바로 선다(S3). 첫 턴을 기다리면
+            // 그 사이 다른 오퍼레이터가 이 오퍼레이터를 모르고 잰다.
+            drop(crate::turn_slots::TurnSlots::process());
             // 소켓을 쥔 뒤에 띄운다 — 자리를 못 잡은 프로세스(occupied)는 바이너리를 건드리지 않는다.
             #[cfg(unix)]
             crate::auto_update::spawn(
