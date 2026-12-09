@@ -665,6 +665,7 @@ pub fn run_login(
 }
 
 /// INT·TERM·HUP(터미널 닫힘)을 이 스레드부터 막고(뒤에 띄우는 스레드가 물려받는다) 전용 스레드가 기다렸다가 알린다.
+#[cfg(unix)]
 fn watch_signals(tx: Sender<Msg>) {
     // SAFETY: 초기화한 신호 집합을 넘기는 표준 호출이다. 다른 스레드를 띄우기 전에 부른다.
     let set = unsafe {
@@ -683,6 +684,19 @@ fn watch_signals(tx: Sender<Msg>) {
             let _ = tx.send(Msg::Interrupt);
         }
     });
+}
+
+/// Windows 판: 콘솔의 Ctrl-C·Ctrl-Break·창 닫기를 같은 `Interrupt` 로 알린다 — 로그인 자식을 거두는 길은 유닉스와 같다.
+/// 처리를 못 걸면(이미 걸림 등) 기본 처리(곧바로 끝)로 남는다.
+#[cfg(windows)]
+fn watch_signals(tx: Sender<Msg>) {
+    let tx = std::sync::Mutex::new(tx);
+    let _ = harkroom_os::proctree::on_console_interrupt(Box::new(move || {
+        let _ = tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(Msg::Interrupt);
+    }));
 }
 
 /// `account` 진입점. 주소·표는 `out`, 오류는 `err`. 돌려주는 것은 종료 코드(0 됨 · 1 실패 · 2 인자 틀림 · 130 취소).
