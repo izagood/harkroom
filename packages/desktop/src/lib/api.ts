@@ -1494,21 +1494,25 @@ export class ApiClient {
     await this.req('PUT', `/exec/agents/${agentId}/credentials/order`, { credentialIds });
   }
   /**
-   * 허용 줄의 단계(X7, 서버 0.5.407~) — 줄 id → 단계(1 = 먼저). 단계 고르기(`HARKROOM_CRED_TIER=on`)가 켜진 서버만 답한다.
-   * 꺼져 있으면 409 `tier_off`, 옛 서버면 404 — 둘 다 null 이고 화면은 단계 칸 없이 지금 목록대로 그린다.
+   * 허용 줄의 단계 그룹(P3, 서버 0.5.425~) — 그룹 순서 = 단계 순서(1단계가 먼저), 그룹 안 순서는 뜻이 없다(점수로 고른다).
+   * 단계 고르기(`HARKROOM_CRED_TIER=on`)가 켜진 서버만 답한다. 꺼져 있으면 409 `tier_off`, 옛 서버면 404, 그 에이전트의
+   * 소유자·관리자가 아니면 403 — 셋 다 null 이고 화면은 단계 없이 지금 목록대로 그린다.
    */
-  async agentExecCredentialTiers(agentId: string): Promise<Map<string, number> | null> {
+  async agentExecCredentialTierGroups(agentId: string): Promise<string[][] | null> {
     try {
-      const r = await this.req<{ tiers: { credentialId: string; tier: number }[] }>('GET', `/exec/agents/${agentId}/credentials/tiers`);
-      return new Map(r.tiers.map((x) => [x.credentialId, x.tier]));
+      const r = await this.req<{ groups: string[][] }>('GET', `/exec/agents/${agentId}/credential-tiers`);
+      return r.groups;
     } catch (e) {
-      if (e instanceof ApiError && (e.status === 404 || e.status === 409)) return null;
+      if (e instanceof ApiError && (e.status === 403 || e.status === 404 || e.status === 409)) return null;
       throw e;
     }
   }
-  /** 단계 통째로 쓰기(X7) — 지금 목록의 줄 **전부**를 보낸다. 그 에이전트의 소유자만(관리자도 못 한다). 단계 읽기가 답한 뒤에만 부른다. */
-  async setAgentExecCredentialTiers(agentId: string, tiers: { credentialId: string; tier: number }[]): Promise<void> {
-    await this.req('PUT', `/exec/agents/${agentId}/credentials/tiers`, { tiers });
+  /**
+   * 단계 그룹 통째로 쓰기(P3) — 지금 목록의 줄 **전부**를 그룹으로 보낸다. 빈 그룹은 서버가 빼고 1..n 으로 다시 매긴다(D2).
+   * 그 에이전트의 소유자만(관리자도 못 한다). 그룹 읽기가 답한 뒤에만 부른다.
+   */
+  async setAgentExecCredentialTierGroups(agentId: string, groups: string[][]): Promise<void> {
+    await this.req('PUT', `/exec/agents/${agentId}/credential-tiers`, { groups });
   }
   /** 스레드 × 에이전트 자격 지정(CR2b). 풀 길은 없다. */
   async threadAgentCredentials(channelId: string, rootId: string): Promise<ThreadAgentCredentialRow[]> {

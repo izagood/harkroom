@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { GalleryScopeContext } from './Attachments';
 import type { GalleryScope } from '../lib/imageGallery';
 import { getCommunityController, useActiveStore, useCommunityRegistry } from '../state/communities';
-import { useWindowView } from '../state/windowView';
+import { useHighlightedId, useWindowView } from '../state/windowView';
 import { popOutChannel } from '../lib/windowActions';
 import { getController } from '../state/controller';
 import { MessageRows, OLDER_SKELETON_ROWS } from './MessageRows';
@@ -120,7 +120,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
    * 강조 점프가 걸린 커밋에 **이 화면도 함께 커밋되게** 구독한다. 그려지는 데는 쓰지 않는다 —
    * `jumpedThisCommitRef` 를 그 커밋 끝에서 지우는 효과가 돌려면 이 컴포넌트가 커밋돼야 한다.
    */
-  useActiveStore((s) => s.highlightedMessageId);
+  useHighlightedId();
   const bottomRef = useRef<HTMLDivElement>(null);
   /** 스크롤 상자 자체. 바닥에서 얼마나 떨어졌는지는 이 요소만 안다. */
   const listRef = useRef<HTMLDivElement>(null);
@@ -896,7 +896,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
                       패널까지 열고 강조를 거는 일이 이미 거기 한 곳에 있다(#178). */}
                   <button
                     className="flex w-full gap-2 px-6 py-0.5 text-left text-body text-fg hover:bg-surface-sunken"
-                    onClick={() => void getController().openMessage(p.messageId)}
+                    onClick={() => void windowView.openMessage(p.messageId).catch(() => {})}
                   >
                     <span className="shrink-0 font-semibold">{p.message.kind === 'system' ? t('message.system.author') : accounts[p.message.authorId]?.handle ?? '…'}</span>
                     {/* 본문은 한 줄만 미리 보여 준다 — 목록이 대화를 두 번 그리는 자리가 되면

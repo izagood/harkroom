@@ -10,6 +10,7 @@ import type { Translate } from '../i18n';
 import { answerErrorText, cardContextText, MandateLineBody, readRootSource, type CardSource } from './MandateLineBody';
 import { elsewhereResult, lineResultKey, standingResultOf } from './AskCard';
 import { serverCardClose } from '../lib/cardClose';
+import { useWindowView } from '../state/windowView';
 
 /**
  * **묶음 카드**(선택 카드 P1, 2026-10-10, 스레드 596146cc). 관리 에이전트가 여러 에이전트의 사람 앞 카드를 한 장에
@@ -241,7 +242,9 @@ function BundleRow({ item, state, accounts, t, canPick, canDecide, collapsed, on
   bundle: MessageRow; error: string | null; result?: BundleAcceptResult;
 }) {
   const asker = nameOf(accounts, item.askerId, t);
-  const goOriginal = () => { void getController().openMessage(item.rootId); };
+  // 누른 창만 움직인다 — 새 창이면 그 창(또는 원래 카드의 스레드 창), 메인이면 메인(2026-12-09 소유자 신고).
+  const view = useWindowView();
+  const goOriginal = () => { void view.openMessage(item.rootId).catch(() => {}); };
   const settled = state.kind !== 'open' && state.kind !== 'link' && state.kind !== 'loading' && state.kind !== 'decide';
   const locale = useLocale();
   // 보류한 줄을 「그래도 고르기」로 다시 폈다 — 원 카드의 그것과 같다. 보류 줄은 다시 서지 않는다.

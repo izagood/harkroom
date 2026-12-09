@@ -8,7 +8,7 @@ import { UNKNOWN_ACCOUNT_LABEL, countsAsReply, isAskOpen, messagePermalink, read
 import { readAutomationMeta } from '../lib/automation';
 import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
-import { useWindowView } from '../state/windowView';
+import { useIsHighlighted, useWindowView } from '../state/windowView';
 import { openThreadFrom, openWindow } from '../lib/windowActions';
 import { useHostView } from '../lib/hostDocument';
 import { copyText } from '../lib/clipboard';
@@ -171,7 +171,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   const liveToolbar = () => { if (!toolbarLive) setToolbarLive(true); };
   // 링크로 방금 온 메시지인가. **스토어의 화면 상태**를 보고 그린다 — 이 사실을 message 에
   // 넣으면 서버에서 온 데이터와 지금 화면의 사정이 한 값에 섞인다(#178).
-  const highlighted = useActiveStore((s) => s.highlightedMessageId === message.id);
+  // 이 창의 강조만 본다(`highlightIn`) — 같은 글을 띄운 다른 창의 점프에 끌려가지 않는다.
+  const highlighted = useIsHighlighted(message.id);
   const rowRef = useRef<HTMLDivElement>(null);
 
   // 강조만 하고 화면 밖에 두면 긴 채널에서는 아무 일도 안 일어난 것과 같다.
@@ -189,7 +190,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
     const timeout = setTimeout(() => {
       const store = useActiveStore.getState();
       if (store.highlightedMessageId === message.id) {
-        store.set({ highlightedMessageId: null });
+        store.set({ highlightedMessageId: null, highlightIn: null });
       }
     }, 5000);
     return () => clearTimeout(timeout);
@@ -198,7 +199,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   const isSystem = message.kind === 'system';
   /** 시스템 줄의 두 겹(C안) — `record` 는 이름줄 없는 한 줄, `response` 는 「Harkroom · 시스템」 + 대상 칩. */
   const systemShape = systemLineShape(message);
-  /** 자격 길 줄(P2 ↪↩ 선호 · ⤵⤴ 단계, 시안 v3 ④)의 색 — 아이콘과 글자에만 입힌다. */
+  /** 자격 길 줄의 색 — ⤵(단계 넘어감)만 경고색이고, ↪↩(선호)·⤴(돌아옴)은 다른 기록 줄처럼 흐린 글자다(designer s61). */
   const recordTone = systemShape === 'record' ? systemRecordTone(message) : null;
   const recordToneText = recordTone === 'tier' ? 'text-warning' : null;
   /**

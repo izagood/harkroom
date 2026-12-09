@@ -7,7 +7,7 @@ import { ThreadResults } from './ThreadResults';
 import { useLaneView } from '../lib/laneView';
 import { getCommunityController, useActiveStore, useCommunityRegistry } from '../state/communities';
 import { getController } from '../state/controller';
-import { useWindowView } from '../state/windowView';
+import { useHighlightedId, useWindowView } from '../state/windowView';
 import { openWindow } from '../lib/windowActions';
 import { MessageItem } from './MessageItem';
 import { ProgressRow } from './ProgressRow';
@@ -274,9 +274,10 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     setDrawerHeld(open && !liveWork ? 'own' : false);
     paneStorage.saveWorkDrawerOpen(open);
   }, [liveWork, drawerOpen, drawerHeld]);
+  // 누른 창이 간다(`WindowView.openMessage`) — 새 창의 칩이 메인을 옮기지 않는다.
   const openWorkMessage = useCallback(
-    (id: string) => { void getController().openMessage(id).catch(() => {}); },
-    [],
+    (id: string) => { void view.openMessage(id).catch(() => {}); },
+    [view],
   );
   const myTurnMessageId = firstMyTurnMessageId(workItems);
 
@@ -377,7 +378,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
    * 한 강조에 한 번만 한다 — 그 뒤에 사람이 바닥으로 내려가 다시 붙는 것을 막지 않는다.
    */
   const resultsView = useLaneView(useActiveStore((s) => s.me?.id ?? null)) === 'results';
-  const highlightedId = useActiveStore((s) => s.highlightedMessageId);
+  const highlightedId = useHighlightedId();
   const highlightInThread = !!highlightedId && thread.some((m) => m.id === highlightedId);
   const jumpedForRef = useRef<string | null>(null);
   const jumpedThisCommitRef = useRef(false);
@@ -526,7 +527,10 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     setJumpLoading(true);
     try {
       // `aroundSeq` 없이 열면 최신 페이지를 받아 손에 든 줄에 합친다(`controller.openThread`).
-      await getController().openThread(threadRootId, { channelId: activeChannelId ?? undefined });
+      // 새 창은 **자기 몫으로만** 받는다(`loadThreadForWindow`) — `openThread` 는 메인의 채널·스레드를 바꾼다
+      // (2026-12-09: 새 창의 이 알약을 누르면 메인이 그 스레드로 옮겨 갔다).
+      if (view.windowKey !== null && activeChannelId) await getController().loadThreadForWindow(activeChannelId, threadRootId);
+      else await getController().openThread(threadRootId, { channelId: activeChannelId ?? undefined });
     } finally {
       setJumpLoading(false);
     }
@@ -632,7 +636,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       <DelegationChips
         rootId={threadRootId}
         summaries={delegationSummaries}
-        onOpenMessage={(id) => { void getController().openMessage(id).catch(() => {}); }}
+        onOpenMessage={(id) => { void view.openMessage(id).catch(() => {}); }}
       />
       {/* 사슬은 헤더 **바로 아래**다 — "무엇을 기다리는가"는 대화를 읽기 전에 알아야 한다. */}
       {/* 모델 줄은 사슬보다 **위**다 — 이 스레드가 어떤 비용으로 도는지가 기다림보다 먼저 정해진다. */}

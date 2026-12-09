@@ -18,7 +18,7 @@
 //!   (403 `forbidden`·`channel_archived`) → 뿌리 글(404 `not_a_root`) → 에이전트(404 `not_found`·400 `not_an_agent`) →
 //!   허용 목록(403 `credential_not_allowed`) → 1단계 밖 자격은 에이전트 주인만(403 `credential_tier_owner_only`, X3b) → 쓰기 + 시스템 줄(**한 트랜잭션** — 줄을 못 올리면 지정도 안 바뀐다) →
 //!   감사 `thread.agent_credential.set` → 200 `{ row }`. 같은 줄을 다시 고른 것은 쓰기만 한다(줄·감사 없음).
-use super::agent_exec_credential::PICK_ALLOWED_SQL;
+use super::agent_exec_credential::pick_allowed_sql;
 use super::audience::audience_for;
 use super::msg_post::{
     BeforeCommit, BeforeCommitFuture, Origin, Outcome, PostBody, PostState, channel_is_dm,
@@ -60,7 +60,7 @@ pub const THREAD_CREDENTIAL_PRIVILEGES: &[(&str, &str)] = &[
 
 /// X3b(자격 설계 최종판 §3 X3 줄) — 고른 자격이 그 에이전트 허용 줄의 **1단계 밖**(가장 앞 tier 보다 뒤)인지와
 /// 에이전트 주인(`agent_config.owner_account_id` — 허용 줄 `added_by` 와 같은 주인 칸, `cred_tier` 의 allowed 판정이 쓰는 칸).
-/// 줄이 없으면 행 없음(앞의 [`PICK_ALLOWED_SQL`] 이 이미 403 으로 막았다). `$1` 에이전트 · `$2` 자격 줄.
+/// 줄이 없으면 행 없음(앞의 [`super::agent_exec_credential::PICK_ALLOWED_SQL`] 이 이미 403 으로 막았다). `$1` 에이전트 · `$2` 자격 줄.
 pub const TIER_OWNER_SQL: &str = "select x.tier > (select min(y.tier) from agent_exec_credential y where y.agent_id = x.agent_id), \
               g.owner_account_id::text \
          from agent_exec_credential x left join agent_config g on g.account_id = x.agent_id \
@@ -420,7 +420,7 @@ pub async fn set(
         Some(_) => {}
     }
     // 허용 목록에 없는 것과 지금 하네스로 못 쓰는 것을 구분해 알려 주지 않는다(남의 자격 줄이 있는지 새지 않게).
-    match sqlx::query_scalar::<_, bool>(PICK_ALLOWED_SQL)
+    match sqlx::query_scalar::<_, bool>(pick_allowed_sql())
         .bind(&agent)
         .bind(&credential)
         .fetch_optional(w)

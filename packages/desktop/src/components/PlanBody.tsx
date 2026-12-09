@@ -15,6 +15,8 @@ import { PlanStartBox } from './PlanStartBox';
 import { CardMessageLink } from './CardMessageLink';
 import { useHostDocument, viewOf } from '../lib/hostDocument';
 import { useLocale, useT } from '../i18n/useT';
+import { useWindowView } from '../state/windowView';
+import { openThreadFromWindow } from '../lib/windowLinks';
 
 /**
  * 판을 받는 곳(architect R1·R3). 루트 행의 rev 가 들고 있는 판과 다르면 받는다 — 버튼과 계획판 창이 같이 쓴다.
@@ -42,7 +44,7 @@ export function usePlanSync(rootId: string, progress: ThreadPlanProgress | null 
  *
  * - 목표·제목·사유는 남이 쓴 글이라 **글자로만** 그린다. 앱 밖으로 나가는 주소는 꼴을 지난 PR 번호로만 짓는다(`stepGoTargets`).
  */
-export function PlanBody({ plan, headActions, onLeave, onOpenMessage, onAsked }: {
+export function PlanBody({ plan, headActions, onLeave, onOpenMessage, onAsked, windowKey }: {
   plan: ThreadPlanView;
   /** 머리 오른쪽 끝에 틀이 놓는 단추. */
   headActions?: ReactNode;
@@ -52,6 +54,8 @@ export function PlanBody({ plan, headActions, onLeave, onOpenMessage, onAsked }:
   onOpenMessage?: (id: string) => void;
   /** 💬 를 누른 뒤. 작성칸이 다른 창이면 틀이 그 창을 앞으로 가져온다. */
   onAsked?: () => void;
+  /** 단계 초점(`planFocus.window`)을 받을 창의 키 — 공급자 없는 계획 창이 자기 키를 준다. 없으면 이 창의 것. */
+  windowKey?: string | null;
 }) {
   // 뒤에 깔린 메인 창의 프레임은 멈출 수 있다 — 이 본문이 그려지는 창의 것을 쓴다.
   const hostView = viewOf(useHostDocument());
@@ -141,7 +145,10 @@ export function PlanBody({ plan, headActions, onLeave, onOpenMessage, onAsked }:
     goTo(p.id);
   };
   // 글 안 칩이 이 판의 단계를 가리켰다. 막힌 단계면 까닭도 편다.
-  const planFocus = useActiveStore((s) => (s.planFocus?.rootId === plan.rootId ? s.planFocus : null));
+  // 이 창으로 온 초점만 받는다(`planFocus.window`). 계획 창은 공급자가 없어 자기 키를 `windowKey` 로 준다.
+  const windowView = useWindowView();
+  const focusKey = windowKey !== undefined ? windowKey : windowView.windowKey;
+  const planFocus = useActiveStore((s) => (s.planFocus?.rootId === plan.rootId && (s.planFocus.window ?? null) === focusKey ? s.planFocus : null));
   useEffect(() => {
     if (!planFocus) return;
     const step = plan.doc.steps.find((s) => s.id === planFocus.stepId);
@@ -157,9 +164,14 @@ export function PlanBody({ plan, headActions, onLeave, onOpenMessage, onAsked }:
   const goToMessage = (id: string) => {
     onLeave?.();
     if (onOpenMessage) onOpenMessage(id);
-    else void getController().openMessage(id).catch(() => {});
+    else void windowView.openMessage(id).catch(() => {});
   };
-  const shared: RowActions = { plan, me, flash, whyOpen, attn: new Set(attnIds), goTo, goToMessage, ask, human, started, startFor, setStartFor, onStarted,
+  // 메인(focusKey null)이면 지금까지대로 메인 패널. 새 창·계획 창이면 메인은 그대로 두고 그 창의 길로(2026-12-09 소유자 신고).
+  const openLinked = (rootId: string, channelId: string) => {
+    if (focusKey === null) { window.focus(); void getController().openThread(rootId, { channelId }).catch(() => {}); return; }
+    openThreadFromWindow(windowView, rootId, channelId);
+  };
+  const shared: RowActions = { plan, me, flash, whyOpen, attn: new Set(attnIds), goTo, goToMessage, openLinked, ask, human, started, startFor, setStartFor, onStarted,
     toggleWhy: (id) => setWhyOpen((w) => ({ ...w, [id]: !w[id] })) };
   const loose = stepsOf(plan.doc, null);
 
@@ -295,6 +307,8 @@ interface RowActions {
   attn: ReadonlySet<string>;
   goTo: (id: string, why?: boolean) => void;
   goToMessage: (id: string) => void;
+  /** 이어진 스레드를 연다 — 메인에서 누르면 메인 패널, 새 창(계획 창 포함)에서 누르면 메인은 그대로 두고 그 창의 길로. */
+  openLinked: (rootId: string, channelId: string) => void;
   toggleWhy: (id: string) => void;
   human: boolean;
   started: Record<string, { who: string; messageId: string | null }>;
@@ -334,7 +348,7 @@ function GroupRow({ group, collapsed, onToggle, actions }: { group: PlanGroup; c
         ? <div data-testid="plan-linked-hidden" className="ml-8 mr-1 rounded-row border border-dashed border-border px-2.5 py-1.5 text-meta text-fg-subtle">{t('plan.linkedHidden')}</div>
         : (
           <button type="button" data-testid="plan-open-linked" className="ml-8 mr-1 block rounded-row border border-border px-2.5 py-1.5 text-meta font-semibold text-link hover:bg-surface-sunken"
-            onClick={() => { window.focus(); void getController().openThread(linked.rootId, { channelId: linked.channelId! }).catch(() => {}); }}>
+            onClick={() => actions.openLinked(linked.rootId, linked.channelId!)}>
             {t('plan.openLinked')}
           </button>
         ))}
@@ -574,7 +588,7 @@ function Waiting({ ids, fromGroupId, actions, goTo, indent = false }: {
   const press = (id: string) => {
     const linked = plan.linked.find((l) => l.groupId === id);
     if (linked && linked.channelId && !linked.hidden) {
-      void getController().openThread(linked.rootId, { channelId: linked.channelId }).catch(() => {});
+      actions.openLinked(linked.rootId, linked.channelId);
       return;
     }
     goTo(id);

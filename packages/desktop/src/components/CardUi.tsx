@@ -57,6 +57,7 @@ import {
   type A2uiDataCtx,
   type DataModel,
 } from './A2uiV10';
+import { useWindowView, type WindowView } from '../state/windowView';
 
 /**
  * 카드 B(R5, 플래그 `cardUiB` 뒤) — 한 틀(`CardFrame`) 안에 A2UI 트리를 층(tier)으로 그린다.
@@ -84,13 +85,18 @@ export interface PressDeps {
   getMergeAccounts(agentId: string): Promise<{ report?: { logins?: string[] | null } | null }>;
 }
 
-export function defaultPressDeps(): PressDeps {
+/**
+ * `view` 는 카드가 놓인 창이다. 「원래 카드 열기」(open_bundle_source)는 **누른 창만** 움직인다 —
+ * 예전에는 메인 `controller.openMessage` 를 불러 새 창에서 눌러도 메인이 그 글로 옮겨 갔다(2026-12-09 소유자 신고).
+ * 없으면 메인이다(지금까지와 같다).
+ */
+export function defaultPressDeps(view?: Pick<WindowView, 'openMessage'>): PressDeps {
   const c = getController();
   return {
     uiAction: (id, body) => c.api.uiAction(id, body),
     answerAsk: (id, opt, ch) => c.answerAsk(id, opt, ch),
     answerAskText: (id, text, ch) => c.answerAskText(id, text, ch),
-    openMessage: (id) => c.openMessage(id),
+    openMessage: (id) => (view ? view.openMessage(id) : c.openMessage(id)),
     // 계획판 「시작」은 계획판이 스스로 미리보기·확인을 거친다 — 카드는 그 길(`startPlanAsk`)만 연다.
     planStart: async (m) => { c.startPlanAsk(m.threadRootId ?? m.id, String(m.meta.planStepId ?? '')); },
     grantFromMergeDenial: (a, d) => c.grantFromMergeDenial(a, d),
@@ -684,6 +690,7 @@ function PressButton({ node }: { node: A2uiComponent }) {
  */
 function LinkButton({ node }: { node: A2uiComponent }) {
   const t = useT();
+  const view = useWindowView();
   const ctx = useCard();
   const h = linkButtonHref(node);
   const label = String(node.label ?? '');
@@ -691,7 +698,7 @@ function LinkButton({ node }: { node: A2uiComponent }) {
   return (
     <div data-a2ui="LinkButton">
       <button type="button" data-testid="card-link-button" className={btnClass(ctx.origin)}
-        onClick={() => { void openA2uiLink(h, (href) => t('chat.openLinkFailed', { href })); }}>
+        onClick={() => { void openA2uiLink(h, (href) => t('chat.openLinkFailed', { href }), view); }}>
         {label} <span aria-hidden="true">↗</span>
       </button>
       {h.kind === 'https' && (
@@ -952,7 +959,8 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
     const p = myPressOf(s.messages[message.channelId], message, s.me?.id);
     return p ? `${p.at}\u0000${p.label}` : null;
   });
-  const usedDeps = useMemo(() => deps ?? defaultPressDeps(), [deps]);
+  const view = useWindowView();
+  const usedDeps = useMemo(() => deps ?? defaultPressDeps(view), [deps, view]);
   // v10 데이터 모델 — 이 보는 사람의 그림 안에만 산다. 처음 값은 셋째 메시지 updateDataModel.
   const [data, setData] = useState<DataModel>(() => (origin === 'agent' ? initialDataModel(ui) : {}));
   const dataCtx = useMemo<A2uiDataCtx | null>(

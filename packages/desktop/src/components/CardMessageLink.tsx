@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { messageLinkFromMeta } from '../lib/link';
 import { getController } from '../state/controller';
+import { useWindowView } from '../state/windowView';
 
 /**
  * 카드 안 메시지 링크(원본 열기·새 카드·글로 답함). 본문 링크(`MessageBody` 의 `BodyLink`)처럼 **앱 안에서** 옮겨 간다 —
@@ -10,6 +11,7 @@ import { getController } from '../state/controller';
 export function CardMessageLink({ messageId, className, testId, children }: {
   messageId: unknown; className: string; testId?: string; children: ReactNode;
 }) {
+  const view = useWindowView();
   const href = messageLinkFromMeta(messageId);
   if (!href || typeof messageId !== 'string') return null;
   return (
@@ -19,7 +21,7 @@ export function CardMessageLink({ messageId, className, testId, children }: {
       data-testid={testId}
       onClick={(e) => {
         e.preventDefault();
-        void getController().openMessage(messageId);
+        void view.openMessage(messageId);
       }}
     >
       {children}

@@ -132,6 +132,7 @@ pub mod join_page;
 pub mod key_budget;
 pub mod late_report;
 pub mod leak_guard;
+pub mod lease_model;
 pub mod lease_read;
 pub mod ledger_mandate;
 pub mod link_preview_fetch;

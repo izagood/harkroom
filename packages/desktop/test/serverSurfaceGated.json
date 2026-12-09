@@ -17,7 +17,7 @@
   "GET /channels/:p/threads/:p/agent-credentials/:p/options": "0.5.143",
   "GET /channels/:p/threads/:p/results": "0.5.429",
   "GET /exec/agents/:p/credentials": "0.5.143",
-  "GET /exec/agents/:p/credentials/tiers": "0.5.407",
+  "GET /exec/agents/:p/credential-tiers": "0.5.425",
   "GET /exec/agents/:p/lines": "0.5.317",
   "GET /exec/credentials": "0.5.143",
   "GET /exec/key-links": "0.5.143",
@@ -49,7 +49,7 @@
   "PUT /exec/agents/:p/credentials/:p": "0.5.143",
   "PUT /exec/agents/:p/credentials/:p/default": "0.5.143",
   "PUT /exec/agents/:p/credentials/order": "0.5.294",
-  "PUT /exec/agents/:p/credentials/tiers": "0.5.407",
+  "PUT /exec/agents/:p/credential-tiers": "0.5.425",
   "PUT /exec/agents/:p/keys/:p/value": "0.5.327",
   "PUT /settings/memory-cleanup": "0.5.87"
 }

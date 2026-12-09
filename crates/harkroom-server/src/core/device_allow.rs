@@ -400,6 +400,24 @@ pub async fn add_judged(
     credential: Option<&str>,
     judge: Judge,
 ) -> Result<Result<(), Refusal>, sqlx::Error> {
+    Ok(
+        add_judged_harness(pool, agent, operator, by, credential, judge)
+            .await?
+            .map(|_| ()),
+    )
+}
+
+/// H2(security r1) — [`add_judged`] 와 같고, 같이 넣은 실행 줄의 하네스가 에이전트 하네스 집합에 **새로** 들었으면 그 이름을
+/// 돌려준다. 그때 migration 247 트리거가 같은 tx 에서 집합에 넣고 비밀 부여를 정지했다 — 라우트가 감사를 남긴다.
+pub async fn add_judged_harness(
+    pool: &PgPool,
+    agent: &str,
+    operator: &str,
+    by: &str,
+    credential: Option<&str>,
+    judge: Judge,
+) -> Result<Result<Option<String>, Refusal>, sqlx::Error> {
+    let mut new_harness: Option<String> = None;
     let mut tx = pool.begin().await?;
     let gate = match judge {
         Judge::Legacy if credential.is_some() => return Ok(Err(Refusal::NotFound)),
@@ -431,10 +449,13 @@ pub async fn add_judged(
     .execute(&mut *tx)
     .await?;
     if let Some(device_gate) = gate {
-        if let Some(cred) = credential
-            && !super::exec_credential::allow_add_in(&mut tx, by, agent, cred, true).await?
-        {
-            return Ok(Err(Refusal::LineRefused));
+        if let Some(cred) = credential {
+            match super::exec_credential::allow_add_in_harness(&mut tx, by, agent, cred, true)
+                .await?
+            {
+                None => return Ok(Err(Refusal::LineRefused)),
+                Some(h) => new_harness = h,
+            }
         }
         // 배정된 기기 자신은 줄을 묻지 않는다(이미 도는 기기다).
         if c.base.as_deref() != Some(operator) {
@@ -453,7 +474,7 @@ pub async fn add_judged(
         }
     }
     tx.commit().await?;
-    Ok(Ok(()))
+    Ok(Ok(new_harness))
 }
 
 /// AG4 — 뺀 기기의 풀 줄을 그 에이전트의 허용 목록에서 뺀다(그 기기에서만 쓰는 줄이다). `$1` 에이전트 · `$2` 기기.
@@ -635,7 +656,7 @@ pub async fn add_route(
             return crate::directory::json_err(StatusCode::FORBIDDEN, "forbidden", "forbidden");
         }
     }
-    let out = add_judged(
+    let out = add_judged_harness(
         pool,
         &agent,
         &operator,
@@ -644,7 +665,11 @@ pub async fn add_route(
         judge_now(),
     )
     .await;
-    manage_answer(out)
+    // H2(security r1) — 줄의 하네스가 집합에 새로 들었으면 247 트리거가 부여를 정지했다. 허용 줄 넣기 라우트와 같은 감사.
+    if let (Ok(Ok(Some(h))), Some(cred)) = (&out, credential.as_deref()) {
+        audit_new_harness(pool, &me, &agent, cred, h).await;
+    }
+    manage_answer(out.map(|r| r.map(|_| ())))
 }
 
 /// `DELETE /accounts/agents/{id}/allowed-operators/{operatorId}` — 관리자만. 스위치가 꺼져 있으면 404. 없는 줄도 204.
@@ -678,6 +703,38 @@ pub fn withdraw_from(operator: &str, agent: &str) {
 
 pub fn withdraw_frame(agent: &str) -> serde_json::Value {
     serde_json::json!({ "type": "unassign", "agentId": agent, "drain": true })
+}
+
+/// H2(security r1) — 기기 더하기로 넣은 줄이 하네스 집합을 넓혔을 때의 감사 두 줄(`agent.harnesses.auto`·`secret.grant.suspended`).
+/// 허용 줄 넣기 라우트(`exec_credential_routes::allow_add`)와 같은 꼴이다.
+async fn audit_new_harness(
+    pool: &PgPool,
+    me: &crate::auth::Account,
+    agent: &str,
+    credential_id: &str,
+    harness: &str,
+) {
+    use crate::write::{AuditEntry, record_audit};
+    let auto = serde_json::json!({ "credentialId": credential_id, "added": [harness], "via": "device_allow" });
+    let suspended = serde_json::json!({ "reason": super::agent_harness::SUSPEND_REASON,
+        "fields": ["harnesses"], "added": [harness], "credentialId": credential_id, "via": "device_allow" });
+    for (action, detail) in [
+        ("agent.harnesses.auto", auto),
+        ("secret.grant.suspended", suspended),
+    ] {
+        let _ = record_audit(
+            pool,
+            AuditEntry {
+                action,
+                actor_id: Some(&me.id),
+                actor_handle: Some(&me.handle),
+                target: Some(agent),
+                ip: None,
+                detail,
+            },
+        )
+        .await;
+    }
 }
 
 #[cfg(test)]

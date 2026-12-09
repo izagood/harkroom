@@ -109,6 +109,9 @@ export function ArtifactPanel({ fill = false, windowed }: {
   const save = useSaveButtonLabel(attachment?.id);
   const channelId = view.channelId;
   const [expanded, setExpanded] = useState(false);
+  // 글 안 뷰어의 [크게 보기]로 열었나(0 보다 크면). 창 전체는 메인 창에만 있다 — 새 창은 스토어 값을 보지 않는다.
+  const expandSeq = useActiveStore((s) => s.artifactPreviewExpandSeq);
+  const openedLarge = !windowed && inMain && expandSeq > 0;
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
   const loads = useRef(0);
   const attempt = useRef(0);
@@ -177,9 +180,13 @@ export function ArtifactPanel({ fill = false, windowed }: {
 
   useEffect(() => {
     if (!attachment) return;
-    setExpanded(false);
+    setExpanded(openedLarge);
     load(attachment);
   }, [attachment, load]);
+  // 같은 판을 [크게 보기]로 다시 누르면(이미 패널에 떠 있어 `attachment` 는 그대로) 번호만 바뀐다 — 그때도 펼친다.
+  useEffect(() => {
+    if (openedLarge) setExpanded(true);
+  }, [expandSeq]);
 
   /*
     선택 표시가 닫은 뒤에도 남던 것(소유자 신고 2026-10-05). 가게의 `artifactPreview` 는 닫으면 비지만, 누른
@@ -234,12 +241,13 @@ export function ArtifactPanel({ fill = false, windowed }: {
       // 겹창(Overlay)이 먼저 받아 막았으면 그쪽 일이다.
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       e.preventDefault();
-      if (expanded) setExpanded(false);
+      // [크게 보기]로 바로 펼친 것이면 접을 패널이 없었다 — 한 번에 닫는다(글 안 뷰어로 돌아간다).
+      if (expanded && !openedLarge) setExpanded(false);
       else closePreview();
     };
     hostDoc.addEventListener('keydown', onKey);
     return () => hostDoc.removeEventListener('keydown', onKey);
-  }, [attachment, expanded, closePreview]);
+  }, [attachment, expanded, openedLarge, closePreview]);
 
   /*
     ⌘+/⌘−/⌘0 은 **새 창·⤢ 창 전체에서만** 미리보기 배율이다(designer 결정 표 #5). 옆 패널에서는 지금처럼 앱 배율이다 —

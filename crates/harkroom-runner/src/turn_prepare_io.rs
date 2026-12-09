@@ -2,6 +2,7 @@
 //!
 //! - 옛 페이지: 커서(`lastFedSeq`) 뒤 가장 옛 글부터 한 페이지(정본 `readThread(channelId, anchor, rec.lastFedSeq)`).
 //!   못 읽으면 `Err` — 준비가 `ThreadUnreadable` 로 멈춘다.
+//! - 새 세션(커서 0)은 옛 페이지 대신 최신 한 페이지만 읽는다(H0 D11 — 맨 앞 30개에 갇히지 않게).
 //! - 최신 페이지: 커서가 있을 때만(`> 0`) 커서 없이 최신 한 페이지. 못 읽으면 **빈 페이지**로 두고 옛 페이지만 쓴다
 //!   (정본 `.catch(() => null)`). 실패 원문은 로컬 로그에만.
 //!
@@ -30,14 +31,20 @@ impl<L: RunnerLink> PrepareIo for McpPrepareIo<'_, L> {
         thread_root_id: &str,
         since: u64,
     ) -> Result<(Vec<Value>, Vec<Value>), String> {
+        // H0 D11 — 새 세션(커서 0)은 스레드 **최신** 한 페이지를 읽는다. `since: 0` 으로 물으면 맨 앞 30개만 와서 긴 스레드의
+        // 새 세션(하네스 넘김·깨움 뒤 첫 턴)이 최근 대화를 못 봤다. 커서 없이 물으면 서버가 최신 페이지를 준다(아래 최신 페이지와 같은 꼴).
+        if since == 0 {
+            let latest = self
+                .client
+                .read_thread(channel_id, Some(thread_root_id), None, THREAD_PAGE)
+                .map_err(|e| e.to_string())?;
+            return Ok((latest, Vec::new()));
+        }
         let since_i = i64::try_from(since).unwrap_or(i64::MAX);
         let oldest = self
             .client
             .read_thread(channel_id, Some(thread_root_id), Some(since_i), THREAD_PAGE)
             .map_err(|e| e.to_string())?;
-        if since == 0 {
-            return Ok((oldest, Vec::new()));
-        }
         let latest = self
             .client
             .read_thread(

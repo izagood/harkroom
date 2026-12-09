@@ -243,6 +243,18 @@ pub(crate) async fn check_offered(
     model: Option<&str>,
     effort: Option<&str>,
 ) -> sqlx::Result<Result<(), (&'static str, String)>> {
+    check_offered_in(w, agent, None, model, effort).await
+}
+
+/// H2(security #4) — [`check_offered`] 를 그 하네스(`harness`, 없으면 기본 하네스)의 기기 목록으로 본다. 에이전트 기본 모델
+/// (`agent_config.model`)은 기본 하네스일 때만 견준다 — 다른 하네스 턴에는 그 하네스의 모델만 실린다(H0 D5).
+pub(crate) async fn check_offered_in(
+    w: &sqlx::PgPool,
+    agent: &str,
+    harness: Option<&str>,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> sqlx::Result<Result<(), (&'static str, String)>> {
     if model.is_none() && effort.is_none() {
         return Ok(Ok(()));
     }
@@ -250,8 +262,12 @@ pub(crate) async fn check_offered(
         .bind(agent)
         .fetch_optional(w)
         .await?;
-    let (harness, cfg_model) = cfg.unwrap_or((None, None));
-    let harness = harness.unwrap_or_else(|| "claude-code".into());
+    let (base, cfg_model) = cfg.unwrap_or((None, None));
+    let base = base.unwrap_or_else(|| "claude-code".into());
+    let (harness, cfg_model) = match harness {
+        Some(h) if h != base => (h.to_owned(), None),
+        _ => (base, cfg_model),
+    };
     // MO5 — 턴을 받을 수 있는 기기 전부가 밝힌 목록의 교집합. 아는 기기가 없으면 막지 않는다(지금과 같다).
     let Some(models) = offered_models(w, agent, &harness).await? else {
         return Ok(Ok(()));

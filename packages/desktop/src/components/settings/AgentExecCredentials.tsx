@@ -1,32 +1,38 @@
 /**
- * 에이전트 상세 「실행」 탭 › 쓸 자격(CR7, designer 시안 v1 A·B).
+ * 에이전트 상세 「실행」 탭 › 쓸 자격(CR7, designer 시안 v1 A·B · P4 단계 그룹 시안 v3).
  *
- * - 옛 서버(`position` 없음)에서는 「기본」·「지금 씀」을 서버의 기본 표지(`isDefault`)로만 그린다 — 기본이 없는 목록의 첫 줄을
- *   기본이라 부르지 않는다. 순서 저장이 400 이면(다른 창에서 목록이 바뀜) 「목록이 바뀌었다」고 적고 다시 읽는다(s363 R6).
- * - 2안(s363 R5): 이 에이전트가 쓸 자격을 **순서 있는 목록 하나**로 그린다 — 1번이 기본이다(Default 라디오 없음).
- *   순서는 ↑·↓ 로 바꾸고(`PUT …/credentials/order`, 목록 답에 `position` 이 올 때만 = 새 서버), 아직 안 넣은 줄은
- *   아래 「더할 수 있는 자격」에서 더한다. 옛 서버 앞에서는 ↑·↓ 대신 「맨 위로」(= 기본 정하기)만 선다.
+ * - **단계 그룹(P4, 서버 `GET …/credential-tiers`)**: 단계 고르기가 켜진 서버가 그룹을 답하면, 단계(Tier)를 위에서부터
+ *   차례로 쌓인 그룹으로 그린다. 그룹 안에는 풀·API 키·로컬 줄을 섞어 담고, 그룹 안 순서는 없다(서버가 점수로 고른다, D1).
+ *   단계 머리에는 이름·줄 수·↑↓·⋯ 만 둔다 — 기기 이름·「지금 쓰는 단계」는 그리지 않는다(평소엔 1단계가 쓰인다).
+ *   빈 단계는 화면에서만 있다 — 저장하면 서버가 빼고 1..n 으로 다시 매긴다(D2). 줄 옮기기는 끌어다 놓기 또는 줄의 「옮기기」.
+ *   쓰기는 그 에이전트의 소유자만(관리자도 못 함) — 그 밖의 사람에게는 같은 그룹을 읽기로만 그린다.
+ * - 그룹 답이 없으면(꺼짐 409·옛 서버 404·소유자·관리자 아님 403·실패) 지금처럼 **순서 있는 목록 하나**로 그린다 —
+ *   1번이 기본이고 ↑·↓ 로 순서를 바꾼다(`PUT …/credentials/order`, 목록 답에 `position` 이 올 때만). 옛 서버(`position`
+ *   없음)는 「맨 위로」(= 기본 정하기)만 선다. 순서 저장이 400 이면(다른 창에서 목록이 바뀜) 「목록이 바뀌었다」고 적고 다시 읽는다.
+ * - 「지금 씀」·기기 칸 「새 스레드」는 그리지 않는다(P4, 시안 v3) — 단계 고르기 결과를 다시 보여 주는 것이라 기기가 단계를
+ *   정하는 것처럼 읽힌다. 대신 줄마다 **상태 배지**(쓸 수 있음 / 한도 · 풀리는 때 / 로그인 끊김 / 비밀 부여 없음 / 쓸 수 없음)를
+ *   단다 — 「왜 다음 단계로 넘어가나」를 이 탭에서 볼 수 있는 자리다. 그 턴이 실제로 무엇으로 돌았는지는 스레드의 ⤵⤴ 줄이 말한다.
  * - 빈 상태는 둘이고 뜻이 반대다: 한 번도 설정 안 함(`configured: false`) = 로컬로 돈다(설명) ·
  *   설정했는데 비었음 = 막힘(빨강 + 「배정 기기 로컬로 돌리기」 한 버튼 = 로컬 체크 + 기본).
  * - 못 쓰는 줄은 목록에서 빼지 않는다 — 「쓸 수 없음」으로 남긴다. 이 에이전트의 하네스로 못 쓰는 줄은 흐리게 + 까닭.
+ * - 로컬 줄은 둘이다: **옛 로컬**(기기·하네스 없음 = 배정 기기 로그인)과 **기기 로그인 줄**(C4 — 기기 하나·하네스 하나, 서버가
+ *   `<하네스> login <6자>` 로 이름 짓는다). 기기 로그인 줄이 보이면 옛 줄에 「옛 로컬」 표지를 달아 둘이 겹쳐 읽히지 않게 한다.
  * - 쓰기는 누를 때마다 바로 서버에 간다(저장 바와 따로다). 고칠 수 있는 사람은 그 에이전트의 소유자뿐이다.
- * - 줄 상태(AG1, `GET …/lines`): 허용 줄마다 「기기: ✓ 쓸 수 있는 기기 ✕ 못 쓰는 기기」와 사람이 고정한 스레드 수를 그린다.
+ * - 줄 상태(AG1, `GET …/lines`): 허용 줄마다 「기기: ✓ 쓸 수 있는 기기 ✕ 못 쓰는 기기」와 사람이 선호한 스레드 수를 그린다.
  *   판정은 서버가 한다 — 화면은 까닭 코드를 문구로 옮길 뿐이다. 답이 없으면(옛 서버·주인 아님·실패) 그 칸만 빠진다.
  * - 풀 줄 이름 바꾸기(N14e, 서버 s308 ①): 그 오퍼레이터의 **주인**에게만 연필이 선다. `poolName` 은 관리자에게도
  *   오므로 그것으로 가르지 않고 `GET /operators` 의 `ownerAccountId` 로 가른다(관리자는 서버가 403). 편집은 Operators
  *   이름 바꾸기와 같은 인라인 꼴이다 — Enter·칸 밖 = 저장, Esc = 취소, 비우면 그대로. 이름은 글자로만 그린다.
- * - 단계(X7, 서버 `GET …/credentials/tiers`): 단계 고르기가 켜진 서버만 답한다. 답이 오면 줄마다 「n단계」를 달고, 소유자에게는
- *   고르개를 세운다(바꾸면 줄 전부의 단계를 `PUT …/credentials/tiers` 로 보낸다 — 서버가 단계 순서로 목록 순서·기본을 다시 적는다).
- *   같은 단계에 여러 줄을 둘 수 있다. 답이 없으면(꺼짐 409·옛 서버 404·실패) 단계 칸은 그리지 않는다.
- * - 한도 표지(RT9, 서버 `limit`): 한도에 걸린 줄에 「구독 한도 — hh:mm까지」 알약을 단다. 표시뿐이다 — 「지금 씀」·순서·
- *   못 쓰는 까닭은 건드리지 않는다. 풀 줄은 그 기기 주인이 넣은 줄일 때만 그린다(`limitMark`).
+ * - 한도 표지(RT9, 서버 `limit`): 한도에 걸린 줄의 상태 배지는 「구독 한도 — hh:mm까지」다. 풀 줄은 그 기기 주인이 넣은
+ *   줄일 때만 그린다(`limitMark`).
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import type { OperatorView } from '@harkroom/shared';
 import { ExtraDevicesSection } from './ExtraDevicesSection';
 import { AddExecKeyForm, ReplaceExecKeyForm } from './ExecKeyForms';
 import { clock } from './AgentPoolChain';
 import { ConfirmDialog } from '../ConfirmDialog';
+import { Menu } from '../Menu';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
 import { ApiError, canRenamePool, poolMaybeOn, type ExecCredentialRow, type ExecLineStatus, type ExecLinesView } from '../../lib/api';
@@ -62,32 +68,87 @@ export function limitUntilText(until: Date, now: number, locale: string): string
 const KINDS = ['key', 'pool', 'local'] as const;
 type Kind = (typeof KINDS)[number];
 
+/** 옛 로컬 줄 — 기기·하네스가 없는 로컬 줄(배정 기기 로그인). C4 기기 로그인 줄은 하네스 하나를 갖는다. */
+export function isLegacyLocal(row: Pick<ExecCredentialRow, 'kind' | 'harnesses'>): boolean {
+  return row.kind === 'local' && row.harnesses.length === 0;
+}
+
+/**
+ * 서버 그룹 답 → 지금 허용 목록의 줄만 남긴 그룹(빈 그룹은 뺀다). 답에 없는 허용 줄(그 사이 더해짐)은 맨 뒤 새 그룹으로 —
+ * 서버도 단계를 모르는 줄을 맨 뒤로 본다.
+ */
+export function tierGroupsOf(groups: readonly (readonly string[])[], allowedIds: readonly string[]): string[][] {
+  const allowed = new Set(allowedIds);
+  const seen = new Set<string>();
+  const out: string[][] = [];
+  for (const g of groups) {
+    const kept = g.filter((id) => allowed.has(id) && !seen.has(id));
+    kept.forEach((id) => seen.add(id));
+    if (kept.length > 0) out.push(kept);
+  }
+  const rest = allowedIds.filter((id) => !seen.has(id));
+  if (rest.length > 0) out.push(rest);
+  return out;
+}
+
+/** 줄 하나를 `to` 번째 단계로 옮긴다(0부터). `to` 가 그룹 수 이상이면 맨 뒤 새 단계. 비게 된 단계는 뺀다(D2). */
+export function moveToTier(groups: readonly (readonly string[])[], id: string, to: number): string[][] {
+  const next = groups.map((g) => g.filter((x) => x !== id));
+  if (to >= next.length) next.push([id]);
+  else next[to] = [...next[to]!, id];
+  return next.filter((g) => g.length > 0);
+}
+
+/** 단계 `i` 와 `j` 의 자리를 바꾼다. */
+export function swapTiers(groups: readonly (readonly string[])[], i: number, j: number): string[][] {
+  const next = groups.map((g) => [...g]);
+  if (i < 0 || j < 0 || i >= next.length || j >= next.length) return next;
+  [next[i], next[j]] = [next[j]!, next[i]!];
+  return next;
+}
+
+/** 단계 `i` 를 바로 위 단계에 합친다. */
+export function mergeIntoAbove(groups: readonly (readonly string[])[], i: number): string[][] {
+  if (i <= 0 || i >= groups.length) return groups.map((g) => [...g]);
+  const next = groups.map((g) => [...g]);
+  next[i - 1] = [...next[i - 1]!, ...next[i]!];
+  next.splice(i, 1);
+  return next;
+}
+
+/** 줄 상태 배지 갈래 — 한도·로그인 끊김·비밀 부여 없음·쓸 수 없음·쓸 수 있음. */
+export type RowState = 'ok' | 'limit' | 'loggedOut' | 'noGrant' | 'unusable';
+
+/**
+ * 줄 상태 배지. 판정은 서버가 한 것을 옮길 뿐이다.
+ * - 한도 표지가 서 있으면 한도(풀리는 때까지 그 단계에서 빠진다).
+ * - 풀 줄이 「있다」고 보고한 살아 있는 기기가 없으면(`presenceDevices === 0`, 단계 고르기 서버만) 로그인 끊김.
+ * - 줄 자체가 못 쓰이거나 이 하네스에 안 맞거나 어느 기기에서도 못 쓰이면 쓸 수 없음 — 까닭이 「부여 없음」이면 그것을 적는다.
+ */
+export function rowState(row: ExecCredentialRow, status: ExecLineStatus | undefined, limited: boolean, fits: boolean): RowState {
+  if (limited) return 'limit';
+  if (row.kind === 'pool' && row.presenceDevices === 0) return 'loggedOut';
+  const allOff = !!status && status.devices.length > 0 && status.devices.every((d) => !d.usable);
+  if (allOff && status.devices.some((d) => d.why === 'not_granted') && status.devices.every((d) => d.why === 'not_granted' || d.why === 'other_device')) return 'noGrant';
+  if (!row.usable || !fits || allOff) return 'unusable';
+  return 'ok';
+}
+
 type Loaded = {
   all: ExecCredentialRow[]; allowed: ExecCredentialRow[]; configured: boolean; myOperators: ReadonlySet<string>;
   /** 줄 상태(AG1) — 줄 id → 기기별 판정. 옛 서버·읽을 수 없는 사람·읽기 실패면 null 이고 그 칸은 그리지 않는다. */
   lines: ReadonlyMap<string, ExecLineStatus> | null;
   opNames: ReadonlyMap<string, string>;
-  /** 기기마다 새 스레드가 쓸 줄(AG1 답의 `devices`) — 답이 없으면 null. */
-  deviceThreads: ReadonlyMap<string, ExecLinesView['devices'][number]['newThread']> | null;
+  /** 기기마다 쓸 줄이 하나도 없나(AG1 답의 `devices[].newThread.blocked`) — 답이 없으면 null. */
+  deviceBlocked: ReadonlyMap<string, boolean> | null;
   /**
    * 키 줄 id → 그 줄의 비밀(RT3). `entered` = 「API 키 넣기」로 만든 줄(빼면 키도 지워지고 값을 바꿀 수 있다) ·
    * false = 옛 키 연결 줄(빼도 비밀은 남는다). 표에 없는 키 줄은 모르는 것이다(키 연결·비밀 목록을 못 읽는 사람).
    */
   keyLines: ReadonlyMap<string, { entered: boolean; secretName: string | null }>;
-  /** 단계(X7) — 줄 id → 단계. 단계 고르기가 꺼진 서버·옛 서버·읽기 실패면 null 이고 단계 칸은 그리지 않는다. */
-  tiers: ReadonlyMap<string, number> | null;
+  /** 단계 그룹(P3·P4) — 단계 순서대로 줄 id 묶음. 단계 고르기가 꺼진 서버·옛 서버·소유자·관리자 아님·실패면 null 이고 한 목록으로 그린다. */
+  groups: string[][] | null;
 };
-
-/** 단계 고르개에 세울 값 — 1부터 줄 수(최소 3)까지, 지금 값이 그 밖이면(옛 판이 넣은 100 등) 그것도. */
-export function tierChoices(rowCount: number, current: readonly number[]): number[] {
-  const top = Math.max(3, rowCount);
-  const out = new Set<number>(Array.from({ length: top }, (_, i) => i + 1));
-  for (const c of current) out.add(c);
-  return [...out].sort((a, b) => a - b);
-}
-
-/** 서버 `TIER_MAX`(238 check) — 단계를 모르는 옛 판이 넣은 줄의 기본값(맨 뒤). */
-export const TIER_LAST = 100;
 
 /** 키 줄 → 비밀 표지. 키 연결·비밀 목록은 곁들이는 읽기다 — 못 읽으면 빈 표(모름)로 두고 목록은 그대로 선다. */
 async function readKeyLines(rows: readonly ExecCredentialRow[]): Promise<Loaded['keyLines']> {
@@ -119,6 +180,9 @@ export interface ExecDevicesProps {
 
 /** 서버의 이름 규칙(`label(n, 64)`)과 같은 길이 — 앞뒤 공백은 서버도 깎는다. */
 const CRED_NAME_MAX = 64;
+
+/** 끌어다 놓기에 싣는 자료 종류 — 이 탭의 줄만 받는다(다른 곳에서 끌어온 글자는 무시). */
+const DRAG_TYPE = 'application/x-harkroom-exec-credential';
 
 /** 이 하네스로 쓸 수 있는 줄인가 — `harnesses` 가 비면(로컬) 어느 하네스든 된다. */
 export function credentialFitsHarness(row: Pick<ExecCredentialRow, 'harnesses'>, harness: string): boolean {
@@ -177,12 +241,12 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   stdioServers?: readonly string[];
   onOpenPermissions?: () => void;
   /**
-   * 이 기기에 API 키 설정이 남아 있다. 그 설정은 로컬로 돌 때만 쓰인다(`execLocalRuns`) — 그때는 목록에 「지금 씀」을
-   * 세우지 않는다(띠가 대신 단다). 1번이 키 줄·풀 줄이면 기기 설정은 쓰이지 않으니 목록이 평소대로 그린다.
+   * 이 기기에 API 키 설정이 남아 있다. 그 설정은 로컬로 돌 때만 쓰인다(`execLocalRuns`) — 그때는 1번 줄이 못 쓰인다는
+   * 경고를 세우지 않는다(띠가 대신 말한다). 1번이 키 줄·풀 줄이면 기기 설정은 쓰이지 않으니 목록이 평소대로 그린다.
    */
   laneActive?: boolean;
   /**
-   * 「기기 로그인」 줄에 딸린 것(이 기기 계정 풀 순서, RT6) — 그 줄이 목록에 있으면 줄 안에, 없으면(미설정 등) 목록 아래에 선다.
+   * 옛 로컬 줄에 딸린 것(이 기기 계정 풀 순서, RT6) — 그 줄이 목록에 있으면 줄 안에, 없으면(미설정 등) 목록 아래에 선다.
    * 풀 순서는 그 줄로 돌 때만 쓰이므로 줄과 한 자리에서 읽힌다.
    */
   localExtra?: ReactNode;
@@ -204,32 +268,37 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   const [keyNote, setKeyNote] = useState<'added' | 'replaced' | null>(null);
   const [replacing, setReplacing] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
+  /** 화면에만 있는 빈 단계 수(D2) — 맨 뒤에 붙는다. 다시 읽으면 0 이다(저장하면 서버가 빈 단계를 뺀다). */
+  const [emptyTiers, setEmptyTiers] = useState(0);
+  /** ⋯ 메뉴가 열린 단계(0부터) · 끌어다 놓기가 지나는 단계. */
+  const [dropOn, setDropOn] = useState<number | null>(null);
 
   const myId = useActiveStore((s) => s.me?.id ?? null);
   const load = useCallback(async () => {
     try {
       const api = getController().api;
       // 오퍼레이터 목록은 연필을 세울지 정하는 데만 쓴다 — 못 읽으면 연필만 빠지고 자격 칸은 그대로 선다.
-      // 줄 상태는 곁들이는 칸이다 — 못 읽어도(옛 서버·주인이 아님·실패) 자격 칸은 그대로 선다.
+      // 줄 상태·단계 그룹은 곁들이는 칸이다 — 못 읽어도(옛 서버·주인이 아님·실패) 자격 칸은 그대로 선다.
       const readLines = async () => { try { return await api.agentExecLines(agentId); } catch { return null; } };
-      const readTiers = async () => { try { return await api.agentExecCredentialTiers(agentId); } catch { return null; } };
-      const [all, mine, ops, status, tiers] = await Promise.all([
+      const readGroups = async () => { try { return await api.agentExecCredentialTierGroups(agentId); } catch { return null; } };
+      const [all, mine, ops, status, groups] = await Promise.all([
         api.execCredentials(),
         api.agentExecCredentials(agentId),
         api.operators().catch(() => []),
         readLines(),
-        readTiers(),
+        readGroups(),
       ]);
       const myOperators = new Set(myId ? ops.filter((o) => o.ownerAccountId === myId).map((o) => o.id) : []);
       const opNames = new Map<string, string>();
       for (const o of ops) { const n = operatorNameOf(o); if (n) opNames.set(o.id, n); }
       const lines = status ? new Map(status.lines.map((l) => [l.id, l])) : null;
-      const deviceThreads = status ? new Map(status.devices.map((d) => [d.operatorId, d.newThread])) : null;
+      const deviceBlocked = status ? new Map(status.devices.map((d) => [d.operatorId, !!d.newThread.blocked])) : null;
       const keyLines = await readKeyLines(mine.credentials);
-      setData({ all, allowed: mine.credentials, configured: mine.configured, myOperators, lines, opNames, deviceThreads, keyLines, tiers });
+      setData({ all, allowed: mine.credentials, configured: mine.configured, myOperators, lines, opNames, deviceBlocked, keyLines, groups });
     } catch {
       setData('error');
     }
+    setEmptyTiers(0);
   }, [agentId, myId]);
   useEffect(() => { setData(null); setAddingKey(0); setFreshId(null); setKeyNote(null); setReplacing(null); setRemoving(null); void load(); }, [load]);
   // 방금 넣은 줄은 목록 끝에 선다 — 목록이 길면 화면 밖이라 그 줄을 화면 안으로 들인다(강조는 줄의 테두리가 한다).
@@ -286,7 +355,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           </button>
         )}
       </div>
-      <p className="text-meta text-fg-subtle">{t('execCred.desc')}</p>
+      <p className="text-meta text-fg-subtle">{t(data !== null && data !== 'error' && data.groups ? 'execCred.tier.desc' : 'execCred.desc')}</p>
       {!canEdit && <p className="text-meta text-fg-subtle">{t('execCred.readOnly')}</p>}
       {keyNote && <p role="status" data-testid="exec-key-note" className="text-meta text-success">{t(keyNote === 'added' ? 'execKey.add.done' : 'execKey.replace.done')}</p>}
       {data === null && <p className="text-meta text-fg-muted">{t('execCred.loading')}</p>}
@@ -297,7 +366,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       {data !== null && data !== 'error' && (() => {
         const allowedById = new Map(data.allowed.map((r) => [r.id, r]));
         const addableKinds = KINDS.filter((kind) => data.all.some((r) => r.kind === kind && !allowedById.has(r.id)));
-        const local = data.all.find((r) => r.kind === 'local');
+        const local = data.all.find((r) => isLegacyLocal(r));
         const blocked = data.configured && data.allowed.length === 0;
         // 순서 칸(`position`)은 새 서버만 싣는다 — 있을 때만 순서 바꾸기 길을 부른다. 없으면(옛 서버) 기본 줄을 맨 앞에 그린다.
         const canOrder = data.allowed.length > 0 && data.allowed.every((r) => typeof r.position === 'number');
@@ -313,20 +382,29 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           // 400 = 보낸 줄 묶음이 서버의 허용 목록과 다르다(다른 창에서 더하거나 뺌) — 권한 문제와 갈라 적는다.
           void run((api) => api.setAgentExecCredentialOrder(agentId, next), true);
         };
-        // 단계(X7) — 서버가 단계를 답한 때만. 목록에 있는데 단계 답에 없는 줄(그 사이 더해짐)은 맨 뒤(100)로 본다.
-        const tiers = data.tiers;
-        const tierOf = (id: string) => tiers?.get(id) ?? TIER_LAST;
-        const choices = tiers ? tierChoices(ordered.length, ordered.map((r) => tierOf(r.id))) : [];
-        const tierText = (n: number) => (n === TIER_LAST ? t('execCred.tier.last') : t('execCred.tier.n', { n }));
-        const setTier = (id: string, tier: number) => {
-          const next = ordered.map((r) => ({ credentialId: r.id, tier: r.id === id ? tier : tierOf(r.id) }));
+        // 단계 그룹(P4) — 서버가 그룹을 답한 때만. 목록에 있는데 그룹 답에 없는 줄(그 사이 더해짐)은 맨 뒤 새 단계로 본다.
+        const groups = data.groups ? tierGroupsOf(data.groups, ids) : null;
+        const tierCount = groups ? groups.length + emptyTiers : 0;
+        const tierName = (i: number) => t('execCred.tier.n', { n: i + 1 });
+        const saveGroups = (next: string[][]) => {
+          const kept = next.filter((g) => g.length > 0);
+          if (kept.length === 0) return;
           // 400 = 보낸 줄 묶음이 서버의 허용 목록과 다르다 — 순서 바꾸기와 같은 문구로 다시 읽는다.
-          void run((api) => api.setAgentExecCredentialTiers(agentId, next), true);
+          void run((api) => api.setAgentExecCredentialTierGroups(agentId, kept), true);
         };
-        const rowName = (row: ExecCredentialRow) => (row.kind === 'local' ? t('execCred.localName') : row.name);
+        // 빈 단계(화면에만 있음)로 옮기면 그 앞의 빈 단계는 저장에서 빠진다 — 서버가 1..n 으로 다시 매긴다(D2).
+        const moveRow = (id: string, to: number) => { if (groups) saveGroups(moveToTier(groups, id, Math.min(to, groups.length))); };
+        const hasDeviceLogins = data.all.some((r) => r.kind === 'local' && !isLegacyLocal(r));
+        const rowName = (row: ExecCredentialRow) => (isLegacyLocal(row) ? t('execCred.localName') : row.name);
         const meta = (row: ExecCredentialRow) => (
           <>
-            {row.kind === 'local' && <span>{t('execCred.localMeta', { harness })}</span>}
+            {isLegacyLocal(row) && <span>{t('execCred.localMeta', { harness })}</span>}
+            {row.kind === 'local' && !isLegacyLocal(row) && (
+              <span data-testid={`exec-credential-device-login-${row.id}`}>
+                {t('execCred.deviceLogin', { harness: row.harnesses.join(' · ') })}
+                {row.operatorId && data.opNames.get(row.operatorId) ? ` · ${data.opNames.get(row.operatorId)}` : ''}
+              </span>
+            )}
             {row.kind !== 'local' && row.harnesses.length > 0 && <span>{t('execCred.harnesses', { list: row.harnesses.join(' · ') })}</span>}
             {row.kind === 'pool' && (row.poolName
               ? <span>{t('execCred.poolMeta', { pool: row.poolName })}</span>
@@ -337,30 +415,22 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
             {!row.usable && <span>{row.kind === 'key' ? t('execCred.unusable.key') : t('execCred.unusable.pool')}</span>}
           </>
         );
+        const tag = 'rounded-row border border-border px-1.5 text-meta font-normal text-fg-muted';
         // 기기 설정이 실제로 쓰이는 때만 띠가 답이다 — 남아 있기만 하고 안 쓰이면 목록이 평소대로 말한다.
         const laneWins = laneActive && execLocalRuns(data.configured, data.allowed);
-        const tag = 'rounded-row border border-border px-1.5 text-meta font-normal text-fg-muted';
-        // 1번(기본) 줄이 못 쓰이면 서버는 그 턴을 막는다 — 넘김은 한도와 「이 기기엔 없는 풀」만 건너뛴다.
+        // 1번(기본) 줄이 못 쓰이면 서버는 그 턴을 막는다 — 단계 없는 목록에서만 맞는 말이다(단계 그룹은 1단계 안 다른 줄을 고른다).
         // 순서는 막지 않고(잠깐 못 쓰는 줄을 앞에 둔 순서도 뜻이 있다) 경고만 한다. 기기 설정으로 도는 동안은 띠가 답이다.
         const head = ordered.find((r, i) => (canOrder ? i === 0 : r.isDefault === true));
-        const headDown = !laneWins && head !== undefined && (!head.usable || !credentialFitsHarness(head, harness));
-        const hasLocalRow = ordered.some((r) => r.kind === 'local');
+        const headDown = !groups && !laneWins && head !== undefined && (!head.usable || !credentialFitsHarness(head, harness));
+        const hasLocalRow = ordered.some((r) => isLegacyLocal(r));
         // 기기를 더할 때 함께 넣을 수 있는 줄: 아직 목록에 없고, 쓸 수 있고, 이 하네스에 맞는 것. 풀 줄은 그 기기의 풀만.
         // 최종 판정은 서버다(`usable_on`) — 여기는 고를 거리를 좁힐 뿐이다.
         const lineChoices = (operatorId: string) => data.all
           .filter((r) => !allowedById.has(r.id) && r.usable && credentialFitsHarness(r, harness)
             && (r.kind !== 'pool' || poolMaybeOn(r, operatorId)))
           .map((r) => ({ id: r.id, name: `${rowName(r)} · ${kindLabel(r.kind)}`, kind: r.kind }));
-        const newThread = (operatorId: string): string | false | null => {
-          const nt = data.deviceThreads?.get(operatorId);
-          if (!nt) return null;
-          if (nt.blocked) return false;
-          const idx = nt.credentialId ? ordered.findIndex((r) => r.id === nt.credentialId) : -1;
-          const hit = idx >= 0 ? ordered[idx] : undefined;
-          // 기기 칸의 로컬 줄은 「이 기기 로그인」이다 — 더한 기기에서 「배정 기기의…」라고 읽히면 틀린 말이 된다.
-          if (hit) return `${idx + 1} ${hit.kind === 'local' ? t('agents.devices.localLine') : rowName(hit)}`;
-          return nt.local ? t('agents.devices.localLine') : null;
-        };
+        // 그 기기에서 쓸 줄이 하나도 없다(서버 판정) — 그 기기가 일을 못 잡는 설정 실수라 기기 칸에 남긴다(시안 v3 ③-4).
+        const noLine = (operatorId: string): boolean => data.deviceBlocked?.get(operatorId) === true;
         // 아직 더하지 않은 기기에서 지금 목록의 줄을 하나라도 쓸 수 있나 — 로컬 줄은 어느 기기든, 풀 줄은 그 기기의 풀만.
         // 키 줄은 기기 주인에 달려 여기서 알 수 없다 → 키 줄이 있으면 「모름」(서버 거절이 줄 고르기를 연다).
         const lineless = (operatorId: string): boolean => ordered.length > 0
@@ -369,6 +439,215 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const removingIdx = removingRow ? ordered.indexOf(removingRow) : -1;
         const now = Date.now();
         const iconBtn = 'inline-flex min-h-7 min-w-7 items-center justify-center rounded-row px-1.5 py-0.5 text-meta text-fg-muted hover:bg-surface-sunken disabled:opacity-30';
+        const linkBtn = 'min-h-7 px-1.5 text-meta text-link hover:underline';
+        const canDrag = canEdit && !!groups && !busy;
+
+        /** 줄 하나. `n` = 단계 없는 목록의 번호(1부터), 단계 그룹이면 null(그룹 안 순서는 뜻이 없다). */
+        const rowItem = (row: ExecCredentialRow, n: number | null, tierIdx: number | null) => {
+          const i = n === null ? -1 : n - 1;
+          const fits = credentialFitsHarness(row, harness);
+          const name = rowName(row);
+          const first = i === 0;
+          // 옛 서버에는 순서가 없다 — 첫 줄이라고 기본이 아니다. 서버가 기본이라 한 줄만 기본이다.
+          const isDefault = canOrder ? first : row.isDefault === true;
+          const status = data.lines?.get(row.id);
+          const allOff = !!status && status.devices.length > 0 && status.devices.every((d) => !d.usable);
+          // 대표 까닭: 「다른 기기의 풀」은 정상이라 다른 까닭이 있으면 그것을 적는다. 하네스 불일치는 위 줄이 이미 말한다.
+          const offWhy = allOff ? (status.devices.find((d) => d.why !== 'other_device') ?? status.devices[0])?.why : undefined;
+          const showWhy = allOff && !(offWhy === 'harness_mismatch' && !fits);
+          const keyLine = row.kind === 'key' ? data.keyLines.get(row.id) : undefined;
+          // 「넣기」 줄만 값을 바꿀 수 있다. 모르는 키 줄(연결을 못 읽는 주인)에도 단추는 선다 — 옛 줄이면 서버가 거절한다.
+          const canReplace = row.kind === 'key' && keyLine?.entered !== false;
+          const mark = limitMark(status, now);
+          const state = rowState(row, status, mark !== null, fits);
+          const fresh = row.id === freshId;
+          const stateText = state === 'limit' && mark
+            ? t(mark.reason === 'keyCap' ? 'execCred.limit.keyCap' : mark.reason === 'other' ? 'execCred.limit.other' : row.kind === 'key' ? 'execCred.limit.quotaKey' : 'execCred.limit.quota',
+              { until: limitUntilText(mark.until, now, locale) })
+            : state === 'loggedOut' ? t('execCred.state.loggedOut')
+              : state === 'noGrant' ? t('execCred.state.noGrant')
+                : state === 'unusable' ? t('execCred.unusable') : t('execCred.state.ok');
+          // 배지 색: 쓸 수 있음 = 초록 점만 · 한도·로그인 끊김 = 경고(다음 단계로 넘어가는 까닭) · 못 씀 = 위험.
+          const stateTone = state === 'ok' ? 'border-border text-fg-muted'
+            : state === 'unusable' || state === 'noGrant' ? 'border-danger-border bg-danger-surface text-danger'
+              : 'border-warning-border bg-warning-surface text-warning';
+          const dot = state === 'ok' ? 'bg-success' : state === 'unusable' || state === 'noGrant' ? 'bg-danger' : 'bg-warning';
+          const onDragStart = (e: DragEvent<HTMLLIElement>) => {
+            e.dataTransfer.setData(DRAG_TYPE, row.id);
+            e.dataTransfer.effectAllowed = 'move';
+          };
+          return (
+            <li key={row.id} ref={fresh ? freshRef : undefined} data-testid={`exec-credential-${row.id}`} data-fresh={fresh ? 'true' : undefined}
+              draggable={canDrag || undefined} onDragStart={canDrag ? onDragStart : undefined}
+              className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${fresh ? 'ring-2 ring-accent ' : ''}${state === 'unusable' && (!row.usable || allOff) ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>
+              {n !== null
+                ? <span aria-hidden className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border text-meta font-semibold text-fg-muted">{n}</span>
+                // 저장하는 동안(busy)에도 손잡이 자리는 둔다 — 지우면 줄 글자가 왼쪽으로 밀린다. 흐리게만 한다.
+                : canEdit && !!groups && <span aria-hidden className={`mt-0.5 shrink-0 select-none text-meta text-fg-subtle ${canDrag ? 'cursor-grab' : 'opacity-30'}`}>⋮⋮</span>}
+              <div className="min-w-0 flex-1 basis-48">
+                <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
+                  {canRenamePool(row, data.myOperators)
+                    ? <PoolRowName row={row} onSaved={load} />
+                    : name}
+                  <span className={tag}>{kindLabel(row.kind)}</span>
+                  {isLegacyLocal(row) && hasDeviceLogins && (
+                    <span data-testid={`exec-credential-legacy-${row.id}`} title={t('execCred.legacyLocal.hint')} className={tag}>{t('execCred.legacyLocal')}</span>
+                  )}
+                  <span data-testid={`exec-credential-state-${row.id}`} data-state={state}
+                    className={`inline-flex items-center gap-1 rounded-row border px-1.5 text-meta font-normal ${stateTone}`}>
+                    <span aria-hidden className={`inline-block h-1.5 w-1.5 rounded-full ${dot}`} />
+                    {stateText}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">{meta(row)}</div>
+                {!fits && (
+                  <div data-testid={`exec-credential-reason-${row.id}`} className="text-meta text-fg-muted">
+                    {t('execCred.harnessMismatch', { harness })}
+                  </div>
+                )}
+                {/* 줄 상태(AG1) — 이 줄을 어느 기기에서 쓸 수 있나. 판정·까닭은 서버 답 그대로다. 기기 이름은 글자로만 그린다. */}
+                {status && status.devices.length > 0 && (
+                  <div data-testid={`exec-credential-devices-${row.id}`} className="flex flex-wrap items-baseline gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">
+                    <span>{t('execCred.devices')}</span>
+                    {status.devices.map((d) => {
+                      const device = data.opNames.get(d.operatorId) ?? t('execCred.device.unknown');
+                      const say = d.usable ? t('execCred.device.ok', { name: device }) : t('execCred.device.no', { name: device, why: whyText(d.why) });
+                      return (
+                        <span key={d.operatorId} data-usable={d.usable ? 'true' : 'false'} title={say} className={d.usable ? 'text-fg' : 'text-fg-subtle'}>
+                          <span aria-hidden>{d.usable ? '✓' : '✕'} {device}</span>
+                          <span className="sr-only">{say}</span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+                {/* 어느 기기에서도 못 쓰는 줄은 까닭을 줄로 적는다 — 칩의 title 만으로는 왜 막혔는지 읽히지 않는다. */}
+                {showWhy && (
+                  <div data-testid={`exec-credential-why-${row.id}`} className="text-meta text-danger">
+                    {whyText(offWhy)}
+                  </div>
+                )}
+                {status && status.humanPins > 0 && (
+                  <div data-testid={`exec-credential-pins-${row.id}`} className="text-meta text-fg-muted">
+                    {t('execCred.humanPins', { n: status.humanPins })}
+                  </div>
+                )}
+              </div>
+              {canEdit && (
+                <div className="flex shrink-0 items-center gap-0.5 whitespace-nowrap">
+                  {tierIdx !== null && (
+                    // 끌어다 놓기를 못 쓰는 사람(키보드·화면 읽기)도 같은 일을 한다 — 고르면 바로 저장된다.
+                    <select data-testid={`exec-credential-move-${row.id}`} disabled={busy} value=""
+                      aria-label={t('execCred.tier.moveAria', { name })} title={t('execCred.tier.moveAria', { name })}
+                      className="min-h-7 rounded-row border border-border bg-surface-raised px-1 text-meta text-fg"
+                      onChange={(e) => { const to = Number(e.target.value); if (Number.isInteger(to) && to !== tierIdx) moveRow(row.id, to); }}>
+                      <option value="" disabled>{t('execCred.tier.move')}</option>
+                      {Array.from({ length: tierCount }, (_, k) => (
+                        <option key={k} value={k} disabled={k === tierIdx}>{tierName(k)}</option>
+                      ))}
+                      <option value={tierCount}>{t('execCred.tier.moveNew')}</option>
+                    </select>
+                  )}
+                  {n !== null && (canOrder ? (
+                    <>
+                      <button type="button" className={iconBtn} disabled={busy || first} data-testid={`exec-credential-up-${row.id}`}
+                        aria-label={t('execCred.move.up', { name })} title={t('execCred.move.up', { name })} onClick={() => move(i, i - 1)}>↑</button>
+                      <button type="button" className={iconBtn} disabled={busy || i === ordered.length - 1} data-testid={`exec-credential-down-${row.id}`}
+                        aria-label={t('execCred.move.down', { name })} title={t('execCred.move.down', { name })} onClick={() => move(i, i + 1)}>↓</button>
+                    </>
+                  ) : !isDefault && row.usable && fits && (
+                    <button type="button" className={linkBtn} disabled={busy} data-testid={`exec-credential-top-${row.id}`}
+                      aria-label={t('execCred.defaultAria', { name })} onClick={() => void run((api) => api.setAgentExecCredentialDefault(agentId, row.id))}>{t('execCred.move.top')}</button>
+                  ))}
+                  {canReplace && (
+                    <button type="button" disabled={busy} className={linkBtn} data-testid={`exec-key-replace-open-${row.id}`}
+                      aria-label={t('execKey.replace.aria', { name })} onClick={() => { setKeyNote(null); setFreshId(null); setReplacing(replacing === row.id ? null : row.id); }}>
+                      {t('execKey.replace.open')}
+                    </button>
+                  )}
+                  {/* 키 줄은 빼기 전에 한 번 묻는다 — 「넣기」 줄이면 키도 함께 지워진다(K6). 풀·로컬 줄은 목록에서만 빠진다. */}
+                  <button type="button" disabled={busy} className={linkBtn} data-testid={`exec-credential-remove-${row.id}`}
+                    aria-label={t('execCred.removeAria', { name })} onClick={() => (row.kind === 'key' && row.keyLinkId
+                      ? setRemoving(row.id)
+                      : void run((api) => api.disallowAgentExecCredential(agentId, row.id)))}>
+                    {t('execCred.remove')}
+                  </button>
+                </div>
+              )}
+              {isLegacyLocal(row) && localExtra && <div className="min-w-0 basis-full">{localExtra}</div>}
+              {replacing === row.id && (
+                <ReplaceExecKeyForm agentId={agentId} credentialId={row.id} lineNumber={ordered.indexOf(row) + 1}
+                  onDone={(done) => { setReplacing(null); if (done) { setKeyNote('replaced'); void load(); } }} />
+              )}
+            </li>
+          );
+        };
+
+        /** 단계 그룹 하나. `ids` 가 비면 화면에만 있는 빈 단계다(D2). */
+        const tierBox = (tierIds: readonly string[], k: number) => {
+          const rows = tierIds.map((id) => allowedById.get(id)).filter((r): r is ExecCredentialRow => r !== undefined);
+          const name = tierName(k);
+          const draft = rows.length === 0;
+          const lastReal = (groups?.length ?? 0) - 1;
+          const onDrop = (e: DragEvent<HTMLDivElement>) => {
+            const id = e.dataTransfer.getData(DRAG_TYPE);
+            setDropOn(null);
+            if (!id || !allowedById.has(id) || tierIds.includes(id)) return;
+            e.preventDefault();
+            moveRow(id, k);
+          };
+          const onDragOver = (e: DragEvent<HTMLDivElement>) => {
+            if (!canDrag || !Array.from(e.dataTransfer.types).includes(DRAG_TYPE)) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            if (dropOn !== k) setDropOn(k);
+          };
+          return (
+            <div key={draft ? `empty-${k}` : tierIds[0]} data-testid={`exec-tier-${k + 1}`} data-empty={draft ? 'true' : undefined}
+              role="group" aria-label={name}
+              onDragOver={canDrag ? onDragOver : undefined} onDragLeave={canDrag ? () => setDropOn(null) : undefined} onDrop={canDrag ? onDrop : undefined}
+              className={`rounded-row border ${dropOn === k ? 'border-accent' : 'border-border'}`}>
+              {/* 단계 머리는 이름·줄 수·↑↓·⋯ 만이다 — 기기 이름·「지금 쓰는 단계」는 두지 않는다(시안 v3 ③-1). */}
+              <div className="flex flex-wrap items-center gap-2 border-b border-border bg-surface-sunken px-3 py-1.5">
+                <span className="text-body font-semibold text-fg">{name}</span>
+                <span data-testid={`exec-tier-count-${k + 1}`} className="text-meta text-fg-subtle">
+                  {draft ? t('execCred.tier.empty') : t('execCred.tier.rows', { count: rows.length })}
+                </span>
+                <span className="flex-1" />
+                {canEdit && (
+                  <span className="relative flex items-center gap-0.5">
+                    <button type="button" className={iconBtn} disabled={busy || draft || k === 0} data-testid={`exec-tier-up-${k + 1}`}
+                      aria-label={t('execCred.tier.up', { tier: name })} title={t('execCred.tier.up', { tier: name })}
+                      onClick={() => groups && saveGroups(swapTiers(groups, k, k - 1))}>↑</button>
+                    <button type="button" className={iconBtn} disabled={busy || draft || k >= lastReal} data-testid={`exec-tier-down-${k + 1}`}
+                      aria-label={t('execCred.tier.down', { tier: name })} title={t('execCred.tier.down', { tier: name })}
+                      onClick={() => groups && saveGroups(swapTiers(groups, k, k + 1))}>↓</button>
+                    {/* ⋯ 메뉴는 공용 Menu 프리미티브다 — 밖 누름·Esc(⋯에 포커스가 있어도)·↑↓ 이동·포커스 되돌림을 거기서 받는다. */}
+                    <Menu
+                      placement="bottom"
+                      className="right-0"
+                      items={draft
+                        ? [{ label: t('execCred.tier.removeEmpty'), onSelect: () => setEmptyTiers((m) => Math.max(0, m - 1)) }]
+                        : [{ label: t('execCred.tier.mergeUp'), disabled: k === 0, onSelect: () => { if (groups) saveGroups(mergeIntoAbove(groups, k)); } }]}
+                      renderTrigger={(props) => (
+                        <button type="button" {...props} className={iconBtn} disabled={busy} data-testid={`exec-tier-menu-${k + 1}`}
+                          aria-label={t('execCred.tier.menu', { tier: name })} title={t('execCred.tier.menu', { tier: name })}>⋯</button>
+                      )}
+                    />
+                  </span>
+                )}
+              </div>
+              {draft ? (
+                <p className="px-3 py-2 text-meta italic text-fg-subtle">{t('execCred.tier.emptyHint')}</p>
+              ) : (
+                <ul className="space-y-1.5 p-2">
+                  {rows.map((r) => rowItem(r, null, k))}
+                </ul>
+              )}
+            </div>
+          );
+        };
+
         return (
           <>
             {!data.configured && (
@@ -422,132 +701,22 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 canCustomAddress={devices?.isAdmin ?? false}
                 onDone={(made, id) => { setAddingKey(0); if (made) { setKeyNote('added'); setFreshId(id ?? null); void load(); } }} />
             )}
-            {tiers && ordered.length > 0 && (
-              <p data-testid="exec-credentials-tier-desc" className="text-meta text-fg-subtle">{t('execCred.tier.desc')}</p>
+            {groups && ordered.length > 0 && (
+              <div data-testid="exec-credentials-tiers" className="space-y-2">
+                {groups.map((g, k) => tierBox(g, k))}
+                {Array.from({ length: emptyTiers }, (_, m) => tierBox([], groups.length + m))}
+                {canEdit && (
+                  <button type="button" data-testid="exec-tier-new" disabled={busy}
+                    className="w-full rounded-row border border-dashed border-border px-3 py-1.5 text-meta text-link hover:bg-surface-sunken disabled:opacity-50"
+                    onClick={() => setEmptyTiers((m) => m + 1)}>
+                    {t('execCred.tier.new')}
+                  </button>
+                )}
+              </div>
             )}
-            {ordered.length > 0 && (
+            {!groups && ordered.length > 0 && (
               <ol data-testid="exec-credentials-order" aria-label={t('execCred.title')} className="space-y-1.5">
-                {ordered.map((row, i) => {
-                  const fits = credentialFitsHarness(row, harness);
-                  const name = rowName(row);
-                  const first = i === 0;
-                  // 옛 서버에는 순서가 없다 — 첫 줄이라고 기본이 아니다. 서버가 기본이라 한 줄만 기본이다.
-                  const isDefault = canOrder ? first : row.isDefault === true;
-                  const status = data.lines?.get(row.id);
-                  // 서버가 「어느 기기에서도 못 쓴다」고 한 줄은 「지금 씀」이 아니다 — 같은 줄에서 두 말을 하지 않는다.
-                  const allOff = !!status && status.devices.length > 0 && status.devices.every((d) => !d.usable);
-                  const inUse = !laneWins && isDefault && row.usable && fits && !allOff;
-                  // 대표 까닭: 「다른 기기의 풀」은 정상이라 다른 까닭이 있으면 그것을 적는다. 하네스 불일치는 위 줄이 이미 말한다.
-                  const offWhy = allOff ? (status.devices.find((d) => d.why !== 'other_device') ?? status.devices[0])?.why : undefined;
-                  const showWhy = allOff && !(offWhy === 'harness_mismatch' && !fits);
-                  const keyLine = row.kind === 'key' ? data.keyLines.get(row.id) : undefined;
-                  // 「넣기」 줄만 값을 바꿀 수 있다. 모르는 키 줄(연결을 못 읽는 주인)에도 단추는 선다 — 옛 줄이면 서버가 거절한다.
-                  const canReplace = row.kind === 'key' && keyLine?.entered !== false;
-                  const mark = limitMark(status, now);
-                  const fresh = row.id === freshId;
-                  return (
-                    <li key={row.id} ref={fresh ? freshRef : undefined} data-testid={`exec-credential-${row.id}`} data-now={inUse ? 'true' : 'false'} data-fresh={fresh ? 'true' : undefined}
-                      className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${fresh ? 'ring-2 ring-accent ' : ''}${!row.usable || allOff ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>
-                      {/* 「지금 씀」은 알약 하나로만 말한다(designer s415 A) — 줄 바탕·번호를 주황으로 칠하지 않는다. */}
-                      <span aria-hidden className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border text-meta font-semibold text-fg-muted">{i + 1}</span>
-                      <div className="min-w-0 flex-1 basis-48">
-                        <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
-                          {canRenamePool(row, data.myOperators)
-                            ? <PoolRowName row={row} onSaved={load} />
-                            : name}
-                          <span className={tag}>{kindLabel(row.kind)}</span>
-                          {tiers && !canEdit && (
-                            <span data-testid={`exec-credential-tier-${row.id}`} className={tag}>{tierText(tierOf(row.id))}</span>
-                          )}
-                          {inUse && <span className="rounded-row bg-accent px-1.5 text-meta font-semibold text-fg-on-strong">{t('execCred.inUse')}</span>}
-                          {!row.usable && (
-                            <span className="rounded-row border border-danger-border bg-danger-surface px-1.5 text-meta font-normal text-danger">{t('execCred.unusable')}</span>
-                          )}
-                          {mark && (
-                            <span data-testid={`exec-credential-limit-${row.id}`} className="rounded-row border border-border bg-surface-sunken px-1.5 text-meta font-normal text-fg-muted">
-                              {t(mark.reason === 'keyCap' ? 'execCred.limit.keyCap' : mark.reason === 'other' ? 'execCred.limit.other' : row.kind === 'key' ? 'execCred.limit.quotaKey' : 'execCred.limit.quota',
-                                { until: limitUntilText(mark.until, now, locale) })}
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">{meta(row)}</div>
-                        {!fits && (
-                          <div data-testid={`exec-credential-reason-${row.id}`} className="text-meta text-fg-muted">
-                            {t('execCred.harnessMismatch', { harness })}
-                          </div>
-                        )}
-                        {/* 줄 상태(AG1) — 이 줄을 어느 기기에서 쓸 수 있나. 판정·까닭은 서버 답 그대로다. 기기 이름은 글자로만 그린다. */}
-                        {status && status.devices.length > 0 && (
-                          <div data-testid={`exec-credential-devices-${row.id}`} className="flex flex-wrap items-baseline gap-x-2 text-meta text-fg-muted [overflow-wrap:anywhere]">
-                            <span>{t('execCred.devices')}</span>
-                            {status.devices.map((d) => {
-                              const device = data.opNames.get(d.operatorId) ?? t('execCred.device.unknown');
-                              const say = d.usable ? t('execCred.device.ok', { name: device }) : t('execCred.device.no', { name: device, why: whyText(d.why) });
-                              return (
-                                <span key={d.operatorId} data-usable={d.usable ? 'true' : 'false'} title={say} className={d.usable ? 'text-fg' : 'text-fg-subtle'}>
-                                  <span aria-hidden>{d.usable ? '✓' : '✕'} {device}</span>
-                                  <span className="sr-only">{say}</span>
-                                </span>
-                              );
-                            })}
-                          </div>
-                        )}
-                        {/* 어느 기기에서도 못 쓰는 줄은 까닭을 줄로 적는다 — 칩의 title 만으로는 왜 막혔는지 읽히지 않는다. */}
-                        {showWhy && (
-                          <div data-testid={`exec-credential-why-${row.id}`} className="text-meta text-danger">
-                            {whyText(offWhy)}
-                          </div>
-                        )}
-                        {status && status.humanPins > 0 && (
-                          <div data-testid={`exec-credential-pins-${row.id}`} className="text-meta text-fg-muted">
-                            {t('execCred.humanPins', { n: status.humanPins })}
-                          </div>
-                        )}
-                      </div>
-                      {canEdit && (
-                        <div className="flex shrink-0 items-center gap-0.5 whitespace-nowrap">
-                          {tiers && (
-                            <select data-testid={`exec-credential-tier-${row.id}`} disabled={busy} value={tierOf(row.id)}
-                              aria-label={t('execCred.tier.aria', { name })} title={t('execCred.tier.aria', { name })}
-                              className="min-h-7 rounded-row border border-border bg-surface-raised px-1 text-meta text-fg"
-                              onChange={(e) => setTier(row.id, Number(e.target.value))}>
-                              {choices.map((n) => <option key={n} value={n}>{tierText(n)}</option>)}
-                            </select>
-                          )}
-                          {canOrder ? (
-                            <>
-                              <button type="button" className={iconBtn} disabled={busy || first} data-testid={`exec-credential-up-${row.id}`}
-                                aria-label={t('execCred.move.up', { name })} title={t('execCred.move.up', { name })} onClick={() => move(i, i - 1)}>↑</button>
-                              <button type="button" className={iconBtn} disabled={busy || i === ordered.length - 1} data-testid={`exec-credential-down-${row.id}`}
-                                aria-label={t('execCred.move.down', { name })} title={t('execCred.move.down', { name })} onClick={() => move(i, i + 1)}>↓</button>
-                            </>
-                          ) : !isDefault && row.usable && fits && (
-                            <button type="button" className="min-h-7 px-1.5 text-meta text-link hover:underline" disabled={busy} data-testid={`exec-credential-top-${row.id}`}
-                              aria-label={t('execCred.defaultAria', { name })} onClick={() => void run((api) => api.setAgentExecCredentialDefault(agentId, row.id))}>{t('execCred.move.top')}</button>
-                          )}
-                          {canReplace && (
-                            <button type="button" disabled={busy} className="min-h-7 px-1.5 text-meta text-link hover:underline" data-testid={`exec-key-replace-open-${row.id}`}
-                              aria-label={t('execKey.replace.aria', { name })} onClick={() => { setKeyNote(null); setFreshId(null); setReplacing(replacing === row.id ? null : row.id); }}>
-                              {t('execKey.replace.open')}
-                            </button>
-                          )}
-                          {/* 키 줄은 빼기 전에 한 번 묻는다 — 「넣기」 줄이면 키도 함께 지워진다(K6). 풀·로컬 줄은 목록에서만 빠진다. */}
-                          <button type="button" disabled={busy} className="min-h-7 px-1.5 text-meta text-link hover:underline" data-testid={`exec-credential-remove-${row.id}`}
-                            aria-label={t('execCred.removeAria', { name })} onClick={() => (row.kind === 'key' && row.keyLinkId
-                              ? setRemoving(row.id)
-                              : void run((api) => api.disallowAgentExecCredential(agentId, row.id)))}>
-                            {t('execCred.remove')}
-                          </button>
-                        </div>
-                      )}
-                      {row.kind === 'local' && localExtra && <div className="min-w-0 basis-full">{localExtra}</div>}
-                      {replacing === row.id && (
-                        <ReplaceExecKeyForm agentId={agentId} credentialId={row.id} lineNumber={i + 1}
-                          onDone={(done) => { setReplacing(null); if (done) { setKeyNote('replaced'); void load(); } }} />
-                      )}
-                    </li>
-                  );
-                })}
+                {ordered.map((row, i) => rowItem(row, i + 1, null))}
               </ol>
             )}
             {!hasLocalRow && localExtra}
@@ -576,10 +745,13 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                                 ? <PoolRowName row={row} onSaved={load} />
                                 : name}
                               <span className={tag}>{kindLabel(row.kind)}</span>
+                              {isLegacyLocal(row) && hasDeviceLogins && (
+                                <span data-testid={`exec-credential-legacy-${row.id}`} title={t('execCred.legacyLocal.hint')} className={tag}>{t('execCred.legacyLocal')}</span>
+                              )}
                               {!row.usable && (
                                 <span className="rounded-row border border-danger-border bg-danger-surface px-1.5 text-meta font-normal text-danger">{t('execCred.unusable')}</span>
                               )}
-                              {row.kind === 'local' && !data.configured && (
+                              {isLegacyLocal(row) && !data.configured && (
                                 <span className="rounded-row border border-dashed border-border px-1.5 text-meta font-normal text-fg-subtle">{t('execCred.runsNow')}</span>
                               )}
                             </div>
@@ -615,7 +787,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 myId={devices.myId}
                 disabled={devices.disabled || busy}
                 lineChoices={lineChoices}
-                newThread={newThread}
+                noLine={noLine}
                 lineless={lineless}
                 onAddKey={canEdit ? () => { setKeyNote(null); setFreshId(null); setAddingKey((n) => n + 1); } : undefined}
                 onChanged={() => void load()}

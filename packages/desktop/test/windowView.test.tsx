@@ -29,8 +29,8 @@ const fakeController = () => {
 };
 
 const windowView = (over: Partial<WindowView> = {}): WindowView => ({
-  kind: 'thread', channelId: 'c2', threadRootId: 'r2',
-  openThread: vi.fn(), closeThread: vi.fn(), ...over,
+  kind: 'thread', windowKey: 'thread-r2', channelId: 'c2', threadRootId: 'r2',
+  openThread: vi.fn(), closeThread: vi.fn(), openMessage: vi.fn(async () => undefined), ...over,
 });
 
 beforeEach(() => {

@@ -11,6 +11,7 @@ import type { Locale } from '../i18n';
 import { markFirstMessagePaint } from '../lib/bootTimings';
 import { useT } from '../i18n/useT';
 import { topRowShift, type HeldTopRow } from '../lib/holdTopRow';
+import { useHighlightedId } from '../state/windowView';
 
 /**
  * 채널 대화 줄들 — **화면에 보이는 줄과 그 앞뒤 버퍼만 마운트한다**(대화 불러오기 성능,
@@ -194,7 +195,7 @@ function VirtualRows({ slots, scrollRef, dividerBeforeId, locale, hasMore, skele
    * 한 강조에 한 번만 옮긴다(`jumpedRef`). 과거가 앞에 붙어 번호가 바뀔 때마다 다시 옮기면
    * 사람이 그 뒤로 굴린 자리를 빼앗는다.
    */
-  const highlightedId = useActiveStore((s) => s.highlightedMessageId);
+  const highlightedId = useHighlightedId();
   const highlightIndex = useMemo(() => {
     const i = highlightedId ? slots.findIndex((s) => slotHas(s, highlightedId)) : -1;
     return i < 0 ? -1 : i + skeleton;

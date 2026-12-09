@@ -10,6 +10,7 @@ import { TOP_BAR_BG, TOP_BAR_H, macTopBarMinHeight } from '../lib/platform';
 import { AgentsIcon, CollabIcon, DmIcon, HomeIcon, SavedIcon } from './RailIcons';
 import type { SectionId } from './settings/sections';
 import { useT } from '../i18n/useT';
+import { appChordYields } from '../lib/appChord';
 import type { MessageKey, Translate } from '../i18n';
 
 /**
@@ -176,8 +177,8 @@ export function Rail({ panel, onPanelChange, onOpenSettings, onManageCommunities
    * `⌘1` 은 문서가 커뮤니티 스위처 그림에서 이미 쓴 표기이고, 이 앱의 다른 전역
    * 단축키(`⌘K`·`⌘[`·`⌘]`·`⌘\`·`⌘,`)와 같은 modifier 를 쓴다.
    *
-   * `Workspace`·`Sidebar` 의 전역 핸들러와 같은 규칙을 따른다: 입력 요소에 포커스가
-   * 있으면 가로채지 않는다. 숫자는 사람이 실제로 타이핑하는 글자다.
+   * `Workspace` 의 전역 핸들러와 같은 규칙을 따른다: **입력 중에도 먹는다**(`lib/appChord`). ⌘ 를 누른
+   * 숫자는 타이핑하는 글자가 아니고, 포커스는 대개 작성창에 있어서 거기서 안 들으면 키가 없는 것과 같다.
    */
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
@@ -186,8 +187,7 @@ export function Rail({ panel, onPanelChange, onOpenSettings, onManageCommunities
       const index = Number(e.key) - 1;
       const cell = RAIL_CELLS[index];
       if (!Number.isInteger(index) || !cell) return;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      if (appChordYields(e)) return;
       e.preventDefault();
       onPanelChange(cell.panel);
     };
@@ -203,13 +203,12 @@ export function Rail({ panel, onPanelChange, onOpenSettings, onManageCommunities
    *
    * 위 숫자 단축키와 한 효과로 합치지 않는다: 두 단축키가 사는 이유가 다르고(하나는
    * 메뉴가 가르치는 약속, 하나는 레일 순서), 합치면 한쪽을 고칠 때 다른 쪽 조건을 읽어야
-   * 한다. 입력 요소 예외는 쉼표에서 특히 중요하다 — 사람이 실제로 타이핑하는 글자다.
+   * 한다. 입력 중에도 먹는 규칙은 숫자 단축키와 같다(`lib/appChord`).
    */
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       if (!(e.metaKey || e.ctrlKey) || e.key !== ',') return;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      if (appChordYields(e)) return;
       e.preventDefault();
       onOpenSettings();
     };

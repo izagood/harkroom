@@ -5,6 +5,7 @@ import { getController } from '../state/controller';
 import { formatSize } from './Attachments';
 import { useT } from '../i18n/useT';
 import { errorText } from '../lib/errorText';
+import { useWindowView } from '../state/windowView';
 
 /**
  * 채널 파일 색인(#232) — 이 채널에 오간 첨부를 최신순으로 모아 보여 준다.
@@ -95,6 +96,7 @@ const PAGE = 50;
 /** 이 채널의 파일을 불러와 `FilesPanel` 에 넘긴다. */
 export function ChannelFiles({ channelId, onClose }: { channelId: string; onClose: () => void }) {
   const t = useT();
+  const view = useWindowView();
   const [files, setFiles] = useState<ChannelFileRow[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -131,7 +133,8 @@ export function ChannelFiles({ channelId, onClose }: { channelId: string; onClos
       onClose={onClose}
       // 패널은 닫지 않는다. 파일 하나를 찾으러 온 사람이 대개 두세 개를 확인하고,
       // 누를 때마다 닫히면 그때마다 다시 열어 처음부터 스크롤해야 한다.
-      onOpen={(f) => void getController().openMessage(f.messageId)}
+      // 누른 창만 움직인다 — 채널 창에서 열었으면 그 창 안에서 간다(메인은 그대로).
+      onOpen={(f) => void view.openMessage(f.messageId).catch(() => {})}
     />
   );
 }
