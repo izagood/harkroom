@@ -127,11 +127,11 @@ describe('<ThreadResults>', () => {
   });
 
   it('멘션으로 시작하는 보고는 handle 로 바꾼 뒤 앞 멘션·링크·** 를 떼고 제목을 단다(designer 1·2)', async () => {
-    const JB = '2c8c1910-0000-4000-8000-000000000001';
-    useAppStore.getState().set({ accounts: { ...useAppStore.getState().accounts, [JB]: acc(JB, 'jb') } });
+    const BOB = '00000000-0000-4000-8000-000000000001';
+    useAppStore.getState().set({ accounts: { ...useAppStore.getState().accounts, [BOB]: acc(BOB, 'bob') } });
     threadResults.mockResolvedValue({ messages: [
-      report('r1', 1, `<@${JB}> **s9 끝** — 근거 harkroom://message/abc 와 https://example.com/x`),
-      card('k1', 2, `<@${JB}> \`#12\` 머지할까?`),
+      report('r1', 1, `<@${BOB}> **s9 끝** — 근거 harkroom://message/abc 와 https://example.com/x`),
+      card('k1', 2, `<@${BOB}> \`#12\` 머지할까?`),
     ], hasMore: false, nextBefore: null });
     render(<ThreadResults channelId="c1" rootId="root" />);
     await screen.findByTestId('thread-results');
@@ -154,6 +154,21 @@ describe('<ThreadResults>', () => {
     fireEvent.click(await screen.findByTestId('thread-results-retry'));
     await screen.findByTestId('thread-results');
     expect(threadResults).toHaveBeenCalledTimes(2);
+  });
+
+  it('새 글(refreshKey)로 다시 받을 때는 「불러오는 중」으로 돌리지 않고 목록을 둔다(designer 재검토 1)', async () => {
+    let release: (v: ThreadResultsPage) => void = () => {};
+    threadResults.mockResolvedValueOnce({ messages: [report('r1', 1, '보고')], hasMore: false, nextBefore: null })
+      .mockImplementationOnce(() => new Promise<ThreadResultsPage>((r) => { release = r; }));
+    const { rerender } = render(<ThreadResults channelId="c1" rootId="root" refreshKey={1} />);
+    await screen.findByTestId('thread-results');
+    rerender(<ThreadResults channelId="c1" rootId="root" refreshKey={2} />);
+    await waitFor(() => expect(threadResults).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId('thread-results-loading')).toBeNull();
+    expect(screen.getAllByTestId('thread-result-entry')).toHaveLength(1);
+    release({ messages: [report('r1', 1, '보고'), report('r2', 2, '둘째')], hasMore: false, nextBefore: null });
+    await waitFor(() => expect(screen.getAllByTestId('thread-result-entry')).toHaveLength(2));
+    expect(screen.queryByTestId('thread-results-loading')).toBeNull();
   });
 
   it('옛 서버(404)면 조용한 한 줄로 물러난다', async () => {

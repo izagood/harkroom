@@ -52,9 +52,17 @@ export function ThreadResults({ channelId, rootId, refreshKey = 0 }: { channelId
   const [kind, setKind] = useState<ResultKindFilter>('all');
   const [query, setQuery] = useState('');
 
+  // 「불러오는 중」으로 돌리는 건 스레드가 바뀔 때와 [다시]를 누를 때뿐이다 — refreshKey(새 글)로 다시 받을 때는
+  // 지금 목록을 둔 채 바꿔 넣는다(깜빡임·스크롤 맨 위로 튐 방지, designer 재검토 1).
+  const target = `${channelId}/${rootId}`;
+  const [loadedFor, setLoadedFor] = useState(target);
+  if (loadedFor !== target) {
+    setLoadedFor(target);
+    setLoad({ state: 'loading' });
+  }
+
   useEffect(() => {
     let alive = true;
-    setLoad({ state: 'loading' });
     void (async () => {
       const api = getController().api;
       const seen = new Map<string, ThreadResultRow>();
@@ -97,7 +105,7 @@ export function ThreadResults({ channelId, rootId, refreshKey = 0 }: { channelId
           <button
             type="button"
             data-testid="thread-results-retry"
-            onClick={() => setRetry((n) => n + 1)}
+            onClick={() => { setLoad({ state: 'loading' }); setRetry((n) => n + 1); }}
             className="rounded-row px-2 py-px text-meta text-fg-muted underline hover:bg-surface-sunken hover:text-fg"
           >
             {t('thread.results.retry')}
