@@ -795,6 +795,11 @@ pub fn spawn_server_link(
                     eprintln!("이관 보류 풀기: agent={agent} runner={runner}");
                 }
             }));
+        // Windows 에는 SIGTERM 이 없다 — 러너 회수의 「물러나라」를 그 러너 자신의 링크로 보낸다(W3a-2). 유닉스는 쓰지 않는다.
+        let link = std::sync::Arc::clone(&bridge.runner_link);
+        state.runners.set_request_shutdown(Box::new(move |runner| {
+            link.send(runner, &serde_json::json!({ "type": "runner.shutdown" }))
+        }));
     }
     // 로컬 터미널 허브(s21c-4) — 서버의 `local.view`·`local.writer` 를 여기서 걸러 넣는다.
     let local_hub = std::sync::Arc::clone(&bridge.hub);

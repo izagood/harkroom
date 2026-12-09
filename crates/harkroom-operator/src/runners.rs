@@ -26,7 +26,10 @@
 use crate::runner_ledger::{RunnerLedgerEntry, RunnerLedgerWriter};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -167,6 +170,8 @@ pub struct RunnerTable {
     retiring: Mutex<crate::retiring::RetiringSet>,
     /// 이관 보류를 풀라고 지금 세대 러너에게 알리는 자리(TS `releaseHandover` → `handover.released`). 없으면 러너의 시한이 백스톱.
     release_handover: OnceLock<ReleaseHandover>,
+    /// 러너에게 물러나라고 청하는 자리 — Windows 에서만 쓴다(SIGTERM 자리, W3a-2). 유닉스는 SIGTERM 을 보낸다.
+    request_shutdown: OnceLock<RequestShutdown>,
     on_exit: ExitSink,
     /// 장부. 배선 전(시험·토큰 없는 기동)에는 비어 있고 아무것도 쓰지 않는다.
     ledger: OnceLock<LedgerBinding>,
@@ -191,7 +196,42 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+#[cfg(unix)]
 pub use harkroom_os::proctree::signal_sent;
+
+/// 그 pid 가 살아 있는가 — 유닉스 `kill(pid, 0)`, Windows `OpenProcess`+종료 코드(W3a-2). 신원 대조는 하지 않는다 —
+/// 채택한 러너는 부르는 쪽이 커널 시작 시각을 따로 맞춘다.
+pub fn pid_alive(pid: i32) -> bool {
+    #[cfg(unix)]
+    {
+        signal_sent(pid, 0)
+    }
+    #[cfg(windows)]
+    {
+        harkroom_os::proctree::process_alive(pid)
+    }
+}
+
+/// 러너를 강제로 끝낸다 — 유닉스 SIGKILL, Windows `TerminateProcess`(종료 코드 137). 보냈으면 `true`.
+/// 채택한 러너의 신원 대조는 부르는 쪽이 **직전에** 한다(`force_kill`).
+pub fn pid_kill(pid: i32) -> bool {
+    #[cfg(unix)]
+    {
+        signal_sent(pid, libc::SIGKILL)
+    }
+    #[cfg(windows)]
+    {
+        harkroom_os::proctree::terminate_process(pid)
+    }
+}
+
+/// Windows 에서 새 러너를 콘솔의 새 프로세스 그룹에 둔다(`CREATE_NEW_PROCESS_GROUP`) — 유닉스 `process_group(0)` 자리다.
+/// 오퍼레이터 콘솔의 Ctrl-C 가 러너에 번지지 않는다. 러너를 멈추는 길은 신호가 아니라 링크의 `runner.shutdown` 이다.
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+/// 러너 링크로 `runner.shutdown` 을 보낸다(runner id = 세대 id). 보냈으면 `true`.
+pub type RequestShutdown = Box<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// RFC 4122 v4 UUID(TS `randomUUID`). `/dev/urandom` 에서 16바이트.
 pub fn new_incarnation_id() -> std::io::Result<String> {
@@ -212,6 +252,7 @@ pub fn new_incarnation_id() -> std::io::Result<String> {
     ))
 }
 
+#[cfg(unix)]
 fn signal_name(sig: i32) -> String {
     match sig {
         libc::SIGTERM => "SIGTERM",
@@ -272,8 +313,11 @@ fn runner_command(
         cmd.env_remove(k);
     }
     cmd.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .stdin(Stdio::null())
-        .process_group(0);
+        .stdin(Stdio::null());
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
     // 같은 열린 파일을 둘이 나눠 쓴다(TS `['ignore', logFd, logFd]`). 복제 실패는 버린다 — 로그는 기동 조건이 아니다.
     match log.map(|f| (f.try_clone(), f.try_clone())) {
         Some((Ok(out), Ok(err))) => cmd.stdout(out).stderr(err),
@@ -298,6 +342,7 @@ impl RunnerTable {
             by_agent: Mutex::new(HashMap::new()),
             retiring: Mutex::new(crate::retiring::RetiringSet::new()),
             release_handover: OnceLock::new(),
+            request_shutdown: OnceLock::new(),
             on_exit,
             ledger: OnceLock::new(),
             boot_probe: crate::adopt::ps_boot_time_sec,
@@ -344,6 +389,27 @@ impl RunnerTable {
         }
     }
 
+    /// 러너 링크로 물러나라고 청하는 자리를 건다(Windows 의 SIGTERM 자리, 한 번만). 유닉스에서는 걸어도 쓰지 않는다.
+    pub fn set_request_shutdown(&self, f: RequestShutdown) {
+        if self.request_shutdown.set(f).is_err() {
+            eprintln!("러너 물러나기 요청이 이미 배선돼 있다 — 두 번째 배선을 버린다");
+        }
+    }
+
+    /// Windows: 러너 링크로 `runner.shutdown` 을 보낸다. 링크는 그 러너 자신의 인증된 세션이라 pid 재사용과 무관하다.
+    /// 링크가 없으면(아직 안 붙음·끊김) 보내지 못한다 — 그때는 유예 뒤 강제 종료(`force_kill`)가 백스톱이다.
+    /// **표 잠금 밖에서** 부른다(링크 쓰기가 막혀도 표를 쥐고 있지 않게).
+    #[cfg(windows)]
+    fn ask_runner_to_stop(&self, runner_id: &str) -> bool {
+        let sent = self.request_shutdown.get().is_some_and(|f| f(runner_id));
+        if !sent {
+            eprintln!(
+                "러너 물러나기 요청을 못 보냈다: runner={runner_id} — 링크가 없다. 유예 뒤 강제 종료가 백스톱이다"
+            );
+        }
+        sent
+    }
+
     /// 그 pid 가 장부가 아는 바로 그 프로세스인가 — 커널 시작 시각을 `ps` 로 다시 읽어 맞춘다. 모르면 **다르다**.
     /// 채택 러너의 신호(`kill_runner_if`)와 회수 중 세대의 생사·신호가 같은 판정을 쓴다(security #1898·#1906).
     fn same_boot(&self, pid: i32, expected: Option<i64>) -> bool {
@@ -362,7 +428,7 @@ impl RunnerTable {
         let measured = boots
             .into_iter()
             .map(|(pid, boot)| {
-                let alive = signal_sent(pid, 0) && self.same_boot(pid, boot);
+                let alive = pid_alive(pid) && self.same_boot(pid, boot);
                 (pid, (boot, alive))
             })
             .collect();
@@ -395,8 +461,14 @@ impl RunnerTable {
                 }),
             },
         );
+        #[cfg(unix)]
         let sent = signal_sent(entry.pid, libc::SIGTERM);
         self.save_locked(&table);
+        #[cfg(windows)]
+        let sent = {
+            drop(table);
+            self.ask_runner_to_stop(&entry.incarnation_id)
+        };
         sent
     }
 
@@ -437,7 +509,7 @@ impl RunnerTable {
             self.save_locked(&table);
             table
                 .values()
-                .filter(|r| signal_sent(r.pid, 0))
+                .filter(|r| pid_alive(r.pid))
                 .map(|r| (r.agent_id.clone(), r.incarnation_id.clone()))
                 .collect()
         };
@@ -511,7 +583,7 @@ impl RunnerTable {
         let probe = self.probe_retiring();
         let mut table = self.table();
         if let Some(existing) = table.get(agent_id)
-            && signal_sent(existing.pid, 0)
+            && pid_alive(existing.pid)
         {
             return Ok(SpawnOutcome::Existing(existing.clone()));
         }
@@ -608,7 +680,11 @@ impl RunnerTable {
                 }
             }
             let (code, signal) = match status {
+                #[cfg(unix)]
                 Ok(s) => (s.code(), s.signal().map(signal_name)),
+                // Windows 에는 시그널이 없다 — 강제 종료는 종료 코드 137 로 보인다.
+                #[cfg(windows)]
+                Ok(s) => (s.code(), None),
                 Err(_) => (None, None),
             };
             // 꼬리를 **읽고 나서** 알린다 — 코드만 실린 통지가 먼저 가면 앱이 그 순간 사유를 단정한다(TS #473).
@@ -660,8 +736,18 @@ impl RunnerTable {
         if record.term_sent_at_ms.is_none() {
             record.term_sent_at_ms = Some(now_ms());
         }
-        signal_sent(record.pid, libc::SIGTERM);
-        Some(record.clone())
+        #[cfg(unix)]
+        {
+            signal_sent(record.pid, libc::SIGTERM);
+            Some(record.clone())
+        }
+        #[cfg(windows)]
+        {
+            let out = record.clone();
+            drop(table);
+            self.ask_runner_to_stop(&out.incarnation_id);
+            Some(out)
+        }
     }
 
     /// SIGKILL — 배정 해제의 유예가 끝났을 때(TS `deps.signal(agentId, 'SIGKILL')`). 보냈으면 `true`.
@@ -677,7 +763,7 @@ impl RunnerTable {
             self.forget_reused(agent_id, &inc);
             return false;
         }
-        signal_sent(record.pid, libc::SIGKILL)
+        pid_kill(record.pid)
     }
 
     /// 채택한 러너가 아직 그 프로세스인가 — 신호 **직전**에 커널 시작 시각을 `ps` 로 다시 읽어 장부 값과 맞춘다.
@@ -732,7 +818,7 @@ impl RunnerTable {
                     "pid": r.pid,
                     "incarnationId": r.incarnation_id,
                     "startedAtMs": r.started_at_ms,
-                    "alive": signal_sent(r.pid, 0),
+                    "alive": pid_alive(r.pid),
                     "termSentAtMs": r.term_sent_at_ms,
                     "adopted": r.adopted,
                 });
@@ -750,23 +836,19 @@ impl RunnerTable {
 
     /// 오퍼레이터 옆 Rust 러너가 실행할 수 있는 일반 파일로 있는가(B4-5c, TS `rustRunnerPresent`). 링크를 따라가지 않는다.
     pub fn rust_runner_present(&self) -> bool {
-        use std::os::unix::fs::PermissionsExt;
         let Some(path) = self.launch.as_ref().and_then(|l| l.rust_command.as_deref()) else {
             return false;
         };
-        std::fs::symlink_metadata(path)
-            .is_ok_and(|m| m.file_type().is_file() && m.permissions().mode() & 0o111 != 0)
+        runnable_regular_file(path)
     }
 
     /// node 러너 프로그램(`--runner-command`)이 실행할 수 있는 일반 파일로 있는가. 앱 번들은 node 러너를 싣지 않는다 —
     /// 프로그램이 없는데 node 로 고르면 띄우는 족족 죽는다. 링크를 따라가지 않는다([`Self::rust_runner_present`] 와 같은 잣대).
     pub fn node_runner_present(&self) -> bool {
-        use std::os::unix::fs::PermissionsExt;
         let Some(path) = self.launch.as_ref().and_then(|l| l.command.as_deref()) else {
             return false;
         };
-        std::fs::symlink_metadata(path)
-            .is_ok_and(|m| m.file_type().is_file() && m.permissions().mode() & 0o111 != 0)
+        runnable_regular_file(path)
     }
 
     /// 표의 기록 사본, 시작 순 — hello announce 가 쓴다.
@@ -790,7 +872,7 @@ impl RunnerTable {
     pub fn adopt_runner(&self, entry: &RunnerLedgerEntry) -> Option<RunnerRecord> {
         let mut table = self.table();
         if let Some(existing) = table.get(&entry.agent_id)
-            && signal_sent(existing.pid, 0)
+            && pid_alive(existing.pid)
         {
             return None;
         }
@@ -828,7 +910,7 @@ impl RunnerTable {
             let mut table = self.table();
             let dead: Vec<String> = table
                 .values()
-                .filter(|r| r.adopted && !signal_sent(r.pid, 0))
+                .filter(|r| r.adopted && !pid_alive(r.pid))
                 .map(|r| r.agent_id.clone())
                 .collect();
             for agent in dead {
@@ -880,7 +962,25 @@ impl RetiringProbe {
     }
 }
 
-#[cfg(test)]
+/// 링크가 아닌 일반 파일이고 실행할 수 있는가. 유닉스는 실행 비트를 본다. Windows 에는 실행 비트가 없어 일반 파일이면 된다
+/// (실행 파일인지는 띄울 때 OS 가 가른다).
+fn runnable_regular_file(path: &str) -> bool {
+    let Ok(m) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        m.file_type().is_file() && m.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(windows)]
+    {
+        m.file_type().is_file()
+    }
+}
+
+// 시험은 유닉스 프로세스(sh·시그널·mode)를 띄운다 — Windows 실측은 W7.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::sync::mpsc;
@@ -1243,6 +1343,7 @@ mod tests {
             by_agent: Mutex::new(HashMap::new()),
             retiring: Mutex::new(crate::retiring::RetiringSet::new()),
             release_handover: OnceLock::new(),
+            request_shutdown: OnceLock::new(),
             on_exit: Arc::new(move |e| {
                 let _ = tx.lock().unwrap().send(e);
             }),

@@ -140,6 +140,36 @@ pub fn kill_process_group(pid: u32) -> KillGroup {
     KillGroup::Sent
 }
 
+/// 강제 종료 코드 — 유닉스 SIGKILL 의 `128+9` 와 같은 수를 쓴다(보통의 실패 1 과 가른다).
+pub const KILLED_EXIT_CODE: u32 = 137;
+
+/// 오퍼레이터가 회수하는 러너를 끝낸다(유닉스 SIGKILL 자리). 그 프로세스 하나만 `TerminateProcess` 한다 —
+/// 러너의 턴 자식은 러너가 쥔 Job 이 러너와 함께 닫히며 끝난다(W3b). 자기 자신·시스템 번호는 거절한다.
+/// 끝냈으면 `true`. 신원 대조(채택 러너의 시작 시각)는 부르는 쪽이 **직전에** 한다.
+pub fn terminate_process(pid: i32) -> bool {
+    // SAFETY: 인자 없는 읽기 호출.
+    if u32::try_from(pid).ok() == Some(unsafe { GetCurrentProcessId() }) {
+        return false;
+    }
+    let Some(p) = Proc::open(pid, PROCESS_TERMINATE) else {
+        return false;
+    };
+    // SAFETY: PROCESS_TERMINATE 로 연 유효한 손잡이.
+    unsafe { TerminateProcess(p.0, KILLED_EXIT_CODE) != 0 }
+}
+
+/// 아직 거두지 않은 내 자식을 끝낸다(로그인 자식 등). Windows 에는 콘솔을 따로 쓰는 자식에게 보낼 「부드러운
+/// 그만두기」가 없어 `force` 와 상관없이 `TerminateProcess`(종료 코드 137)다. pid 로 다시 열지 않고 `Child` 가 쥔
+/// 손잡이를 쓴다 — 손잡이가 살아 있는 동안 번호가 재사용되지 않으니 남의 프로세스를 끝낼 일이 없다.
+/// 이미 끝난 자식이면 실패하고 조용히 지나간다.
+pub fn stop_child(child: &std::process::Child, _force: bool) {
+    use std::os::windows::io::AsRawHandle;
+    // SAFETY: `child` 가 살아 있는 동안 유효한 프로세스 손잡이(std 가 모든 권한으로 연다).
+    unsafe {
+        TerminateProcess(child.as_raw_handle() as HANDLE, KILLED_EXIT_CODE);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,5 +206,29 @@ mod tests {
         c.wait().unwrap();
         // 손잡이(c)가 살아 있는 동안 번호는 재사용되지 않는다 — 끝난 프로세스로 읽혀야 한다.
         assert!(!process_alive(pid));
+    }
+
+    #[test]
+    fn terminate_process_ends_child_with_137_and_refuses_self() {
+        assert!(!terminate_process(std::process::id() as i32));
+        assert!(!terminate_process(0));
+        let mut c = std::process::Command::new("cmd")
+            .args(["/C", "ping -n 30 127.0.0.1 >NUL"])
+            .spawn()
+            .unwrap();
+        assert!(terminate_process(c.id() as i32));
+        assert_eq!(c.wait().unwrap().code(), Some(KILLED_EXIT_CODE as i32));
+    }
+
+    #[test]
+    fn stop_child_ends_child_with_137_and_tolerates_exited() {
+        let mut c = std::process::Command::new("cmd")
+            .args(["/C", "ping -n 30 127.0.0.1 >NUL"])
+            .spawn()
+            .unwrap();
+        stop_child(&c, false);
+        assert_eq!(c.wait().unwrap().code(), Some(KILLED_EXIT_CODE as i32));
+        // 거둔 뒤에도 손잡이는 c 가 쥐고 있다 — 다시 불러도 아무것도 안 한다.
+        stop_child(&c, true);
     }
 }
