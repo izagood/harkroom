@@ -699,6 +699,132 @@ jobs:
           gh release upload "${{ needs.prepare.outputs.tag }}" \
             "$DMG" "$dmg_latest" "$UPDATER_TARBALL" "$UPDATER_SIG" --clobber
 
+  # ## Linux 데스크톱 앱 (Ubuntu 24.04 x86_64) — AppImage·deb 와 AppImage 의 updater 서명
+  #
+  # **macOS 길에 걸리지 않는다.** 이 잡이 실패해도 `finalize` 는 `.dmg` 를 그대로 공개하고,
+  # `latest.json` 에서 `linux-x86_64` 항목만 빠진다(이미 깔린 Linux 앱은 이 판을 못 볼 뿐 고장 나지 않는다).
+  # 런은 빨갛게 남는다.
+  #
+  # 러너는 `ubuntu-24.04` 로 고정한다 — 1차 지원 바닥이 24.04 이고(22.04 는 대상 밖), AppImage 가 요구하는
+  # glibc·webkit 바닥이 빌드 러너를 따른다. `ci.yml` 의 `linux-desktop-build` 와 같은 러너·같은 의존이다.
+  #
+  # **자동 갱신은 AppImage 만이다.** `latest.json` 의 `linux-x86_64` 는 AppImage 를 가리킨다. deb 은
+  # updater 서명을 올리지 않고 `linux-x86_64-deb` 키도 만들지 않는다 — deb 갱신은 사람이 새 deb 을 받아 깐다
+  # (`dpkg -i` 는 root 가 필요하다).
+  #
+  # 서명 키는 `.dmg` 쪽과 **같은 minisign 키 한 벌**이다 — 공개키는 `tauri.conf.json` 의
+  # `plugins.updater.pubkey` 하나뿐이고 플랫폼마다 따로 두지 않는다.
+  linux-desktop:
+    name: Linux 데스크톱 앱을 만든다 (x86_64)
+    needs: prepare
+    if: needs.prepare.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # `build` 와 같은 이유로 태그를 받는다.
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6
+        with:
+          version: 11
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      # 의존 목록은 `ci.yml` 의 `linux-desktop-build` 와 같다(xvfb 는 아래 기동 확인용).
+      - name: Linux 빌드 의존을 깐다
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev \
+            libssl-dev libdbus-1-dev pkg-config patchelf file xvfb
+
+      # 캐시 키를 `build` 와 같은 꼴로 잡는다(restore-keys 없음 — `ci.yml` 같은 자리 주석).
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            packages/desktop/src-tauri/target
+            crates/harkroom-operator/target
+            crates/harkroom-runner/target
+          key: release-cargo-linux-x86_64-${{ hashFiles('packages/desktop/src-tauri/Cargo.lock', 'crates/harkroom-operator/Cargo.lock', 'crates/harkroom-runner/Cargo.lock') }}
+
+      - run: pnpm install --frozen-lockfile
+
+      # 사이드카가 `tauri build` 보다 앞인 이유는 `build` 의 같은 단계 주석(#441).
+      - name: 사이드카를 먼저 만든다 (#441)
+        # 러너가 x86_64 라 host triple 그대로다(`ci.yml` 의 `linux-desktop-build` 와 같다).
+        run: pnpm --filter @harkroom/desktop build:sidecar
+
+      # `createUpdaterArtifacts: true`(tauri.conf.json) 라 번들러가 AppImage 를 만든 자리에서 바로 서명한다 —
+      # 개인키가 없으면 여기서 죽는다(`build` 의 「앱을 빌드한다」 주석과 같은 사정).
+      - name: 앱을 빌드한다
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm --filter @harkroom/desktop tauri build --verbose
+
+      - name: 산출물을 찾고 판·서명을 확인한다
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          b=packages/desktop/src-tauri/target/release/bundle
+          appimage="$b/appimage/Harkroom_${VERSION}_amd64.AppImage"
+          deb="$b/deb/Harkroom_${VERSION}_amd64.deb"
+          for f in "$appimage" "$deb" "$appimage.sig"; do
+            if [ ! -s "$f" ]; then
+              echo "::error::산출물이 없다: $f"
+              find "$b" -maxdepth 2 -type f
+              exit 1
+            fi
+          done
+          # deb 의 판이 태그와 같은가 — 다르면 사람이 받은 deb 과 latest.json 의 판이 갈린다.
+          deb_version=$(dpkg-deb -f "$deb" Version)
+          if [ "$deb_version" != "$VERSION" ]; then
+            echo "::error::deb 판($deb_version)이 태그 판($VERSION)과 다르다"; exit 1
+          fi
+          {
+            echo "APPIMAGE=$appimage"
+            echo "DEB=$deb"
+            echo "BUNDLE_DIR=$b"
+          } >> "$GITHUB_ENV"
+
+      # PR 의 `linux-desktop-build` 와 같은 확인을 서명된 산출물에 한 번 더 한다 — deb 을 푼 실행 파일 기동,
+      # 빈 24.04 컨테이너에 deb 설치·AppImage 기동(스크립트 머리 주석).
+      - name: 앱을 띄워 기동을 확인한다
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/deb-root" && dpkg-deb -x "$DEB" "$RUNNER_TEMP/deb-root"
+          xvfb-run -a packages/desktop/scripts/launch-smoke.sh "$RUNNER_TEMP/deb-root/usr/bin/harkroom-desktop" 10
+
+      - name: 빈 Ubuntu 24.04 에 설치해 띄운다 (deb·AppImage)
+        run: >
+          packages/desktop/scripts/linux-install-smoke.sh
+          "$BUNDLE_DIR"
+          packages/desktop/scripts/launch-smoke.sh
+
+      - name: draft 릴리즈에 올린다
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # 버전 없는 이름의 사본도 올린다 — 소개 페이지 받기 버튼이 `releases/latest/download/` 고정 주소로
+          # 걸 자리다(`build` 의 `Harkroom_aarch64.dmg` 와 같은 이유). 업데이터 서명은 버전 든 AppImage 에만 둔다.
+          appimage_latest="$RUNNER_TEMP/Harkroom_amd64.AppImage"
+          deb_latest="$RUNNER_TEMP/Harkroom_amd64.deb"
+          cp "$APPIMAGE" "$appimage_latest"
+          cp "$DEB" "$deb_latest"
+          gh release upload "${{ needs.prepare.outputs.tag }}" \
+            "$APPIMAGE" "$APPIMAGE.sig" "$DEB" "$appimage_latest" "$deb_latest" \
+            --repo "$GITHUB_REPOSITORY" --clobber
+
   # Linux 헤드리스 오퍼레이터 묶음 (L1b) — `harkroom-operator-<판>-linux-<arch>.tar.gz` 와 그 체크섬, 설치 스크립트.
   #
   # **데스크톱 릴리즈 길에 걸리지 않는다.** `finalize`·`cleanup` 의 `needs` 에 이 잡들을 넣지 마라 — 이 잡이
@@ -946,13 +1072,18 @@ jobs:
 
   finalize:
     name: 산출물을 검증하고 공개한다
-    needs: [prepare, build]
+    # `linux-desktop` 을 기다리되 **그 결과에 묶이지 않는다** — macOS `build` 가 초록이면 공개한다.
+    # Linux 가 실패하면 `latest.json` 에서 `linux-x86_64` 만 빠지고 Linux 자산은 검증 목록에 넣지 않는다.
+    # `!cancelled()` 가 없으면 `linux-desktop` 실패가 이 잡을 건너뛰게 만든다(암묵 `success()`).
+    needs: [prepare, build, linux-desktop]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: 검증 후 공개
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          LINUX_RESULT: ${{ needs.linux-desktop.result }}
         run: |
           set -euo pipefail
           version="${TAG#v}"
@@ -996,10 +1127,38 @@ jobs:
             "repos/$GITHUB_REPOSITORY/releases/assets/$sig_asset_id")
 
           notes_url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$tarball"
+          platforms=$(jq -n --arg sig "$signature" --arg url "$notes_url" \
+            '{"darwin-aarch64": {signature: $sig, url: $url}}')
+
+          # ### `linux-x86_64` — AppImage 만(자동 갱신). `linux-desktop` 이 초록일 때만 붙인다.
+          #
+          # 업데이터는 `{os}-{arch}-{installer}` → `{os}-{arch}` 순으로 찾는다(tauri-plugin-updater
+          # `get_urls`). `linux-x86_64-appimage`·`-deb` 는 만들지 않는다 — AppImage 는 `linux-x86_64` 로
+          # 찾아지고, deb 은 수동 갱신이라 키를 두지 않는다.
+          linux_appimage="Harkroom_${version}_amd64.AppImage"
+          linux_ok=false
+          if [ "$LINUX_RESULT" = "success" ]; then
+            linux_sig_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+              --jq ".assets[] | select(.name == \"$linux_appimage.sig\") | .id")
+            if [ -z "$linux_sig_id" ]; then
+              echo "::error::linux-desktop 은 초록인데 AppImage 서명이 없다: $linux_appimage.sig"
+              exit 1
+            fi
+            linux_sig=$(gh api -H "Accept: application/octet-stream" \
+              "repos/$GITHUB_REPOSITORY/releases/assets/$linux_sig_id")
+            linux_url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$linux_appimage"
+            platforms=$(jq --arg sig "$linux_sig" --arg url "$linux_url" \
+              '. + {"linux-x86_64": {signature: $sig, url: $url}}' <<< "$platforms")
+            linux_ok=true
+          else
+            echo "::warning::linux-desktop 결과가 $LINUX_RESULT — 이 판은 Linux 앱 없이 공개한다(latest.json 에 linux-x86_64 없음)"
+          fi
+
           jq -n --arg v "$version" --arg d "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-                --arg sig "$signature" --arg url "$notes_url" \
-            '{version: $v, pub_date: $d, platforms: {"darwin-aarch64": {signature: $sig, url: $url}}}' \
+                --argjson p "$platforms" \
+            '{version: $v, pub_date: $d, platforms: $p}' \
             > "$RUNNER_TEMP/latest.json"
+          cat "$RUNNER_TEMP/latest.json" | jq '.platforms | keys'
           # **`--repo` 가 반드시 있어야 한다.** 이 잡에는 checkout 이 없어 git 저장소가
           # 없고, 그러면 `gh release` 는 리모트를 추론하다 `fatal: not a git repository`
           # 로 죽는다(실측 2026-09-06, v0.1.1). 위 `gh api` 들이 `$GITHUB_REPOSITORY` 를
@@ -1024,6 +1183,16 @@ jobs:
             "$tarball.sig"
             "latest.json"
           )
+          # Linux 는 `linux-desktop` 이 초록일 때만 요구한다(위 `finalize` 머리 주석).
+          if [ "$linux_ok" = true ]; then
+            expected+=(
+              "$linux_appimage"
+              "$linux_appimage.sig"
+              "Harkroom_${version}_amd64.deb"
+              "Harkroom_amd64.AppImage"
+              "Harkroom_amd64.deb"
+            )
+          fi
           for asset in "${expected[@]}"; do
             if ! grep -Fxq "$asset" <<< "$assets"; then
               echo "::error::필수 자산이 없다: $asset"
@@ -1042,6 +1211,8 @@ jobs:
           Harkroom 데스크톱 설치 파일이다.
 
           - macOS (Apple Silicon · M1 이상): `_aarch64.dmg` 를 받아라.
+          - Ubuntu 24.04 (x86_64): `_amd64.AppImage`(앱 안에서 자동 갱신) 또는 `_amd64.deb`(새 판은 deb 을 다시 받아 설치).
+            목록에 없으면 이 판에는 Linux 앱이 없는 것이다.
 
           서명·공증된 빌드다 — 받아서 바로 열 수 있다.
 

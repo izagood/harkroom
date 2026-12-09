@@ -179,6 +179,41 @@ describe('릴리즈 워크플로(release.yml)', () => {
     }
   });
 
+  /**
+   * ## Linux 데스크톱(AppImage·deb)은 macOS 공개를 막지 않는다
+   *
+   * `linux-desktop` 이 실패해도 `.dmg` 는 나가야 한다. `finalize` 가 그 잡을 `needs` 에 두면서
+   * `if:` 를 빼면 암묵 `success()` 가 되어 Linux 실패 하나로 macOS 릴리즈까지 서 버린다.
+   * 거꾸로 `latest.json` 의 `linux-x86_64` 는 그 잡이 초록일 때만 붙어야 한다 — 없는 AppImage 를
+   * 가리키면 이미 깔린 Linux 앱이 받다 실패한다.
+   *
+   * **되돌려 RED**: `if:` 를 지우거나, `linux-x86_64` 를 결과와 상관없이 붙이면 빨개진다.
+   */
+  it('linux-desktop 은 finalize 를 막지 않고, 초록일 때만 linux-x86_64 를 싣는다', () => {
+    const fin = workflow.slice(workflow.indexOf('\n  finalize:'), workflow.indexOf('\n  cleanup:'));
+    expect(fin).toMatch(/needs: \[prepare, build, linux-desktop\]/);
+    expect(fin).toContain("if: ${{ !cancelled() && needs.build.result == 'success' }}");
+    expect(fin).toContain('LINUX_RESULT: ${{ needs.linux-desktop.result }}');
+    const gate = fin.indexOf('if [ "$LINUX_RESULT" = "success" ]; then');
+    const key = fin.indexOf('"linux-x86_64": {signature: $sig, url: $url}');
+    expect(gate, 'linux-x86_64 를 결과로 가르는 자리가 없다').toBeGreaterThan(-1);
+    expect(key).toBeGreaterThan(gate);
+    expect(key).toBeLessThan(fin.indexOf('\n          else', gate));
+    // darwin 항목은 그대로 늘 싣는다.
+    expect(fin).toContain('{"darwin-aarch64": {signature: $sig, url: $url}}');
+  });
+
+  it('linux-desktop 은 AppImage 서명까지 확인하고 올린다', () => {
+    const job = workflow.slice(workflow.indexOf('\n  linux-desktop:'), workflow.indexOf('\n  linux-operator:'));
+    expect(job, 'linux-desktop 잡이 없다').not.toBe('');
+    expect(job).toContain('runs-on: ubuntu-24.04');
+    expect(job).toContain('TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}');
+    expect(job).toContain('"$appimage.sig"');
+    expect(job).toMatch(/gh release upload[\s\S]*"\$APPIMAGE\.sig"[\s\S]*--repo "\$GITHUB_REPOSITORY"/);
+    // deb 은 수동 갱신이다 — updater 키를 따로 두지 않는다.
+    expect(workflow).not.toContain('linux-x86_64-deb"');
+  });
+
   it('공증 뒤에 updater 산출물을 다시 만든다', () => {
     // **`- name:` 으로 짚는다.** 그냥 문구를 찾으면 이 파일 위쪽 설명 주석이 먼저
     // 걸려서, 실제 단계가 어디 있든 통과해 버린다(이 회귀선을 처음 쓸 때 실제로
