@@ -1699,7 +1699,7 @@ async fn post_full(
         } => {
             // TS: 지정이 바뀌었으면 커밋 뒤 시스템 줄(`byKind: 'agent'`)·`thread.agent_model.changed`. 행은 이미 커밋됐다.
             if let Some((root, changes)) = picks.and_then(|h| h.changes()) {
-                for (agent, axes) in &changes {
+                for (agent, axes, harness) in &changes {
                     if let Err(e) = crate::core::thread_model_set::announce_agent_pick(
                         st,
                         &a.channel,
@@ -1707,6 +1707,7 @@ async fn post_full(
                         &me.id,
                         agent,
                         axes.as_ref(),
+                        harness.as_deref(),
                     )
                     .await
                     {

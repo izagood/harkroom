@@ -2862,6 +2862,28 @@ async fn main() {
         }
         _ => None,
     };
+    // H8(H0 D4) — 하네스별 기본 모델(`GET/PUT /accounts/agents/{id}/harness-models`, migration 248). 쓰기 풀에 그 권한이 다 있을 때만.
+    let agent_harness_model_write = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::agent_harness_model as a;
+            match write::missing_in(w, a::AGENT_HARNESS_MODEL_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: agent harness model core off — missing privileges {m:?}");
+                    refuse_missing_grants(&m);
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: agent harness model core off — privilege check failed ({})",
+                        e.as_database_error().map_or("io", |_| "db")
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     // S5.4 — 보관소 잠그기(`DELETE /auth/step-up`). 쓰기 풀에 세션의 창 칸 UPDATE 가 있을 때만 — 아니면 TS 에 남는다.
     let step_up_end_write = match &state.write {
         Some(w) => {
@@ -5644,6 +5666,20 @@ async fn main() {
             core_routes.router = core_routes.router.merge(ah.router);
             core_routes.http.extend(ah.http);
             core_routes.sockets.extend(ah.sockets);
+        }
+        // H8 — 하네스별 기본 모델 2줄. 권한이 있을 때만 — 없으면 404(앱은 절을 그리지 않는다).
+        if let Some(write) = agent_harness_model_write {
+            let ahm = harkroom_server::core::agent_harness_model::routes(
+                harkroom_server::core::agent_harness_model::AgentHarnessModelState {
+                    write,
+                    trust: state.trust.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(ahm.router);
+            core_routes.http.extend(ahm.http);
+            core_routes.sockets.extend(ahm.sockets);
         }
         // S5.4 — 보관소 잠그기 1줄. 권한이 있을 때만 — 아니면 TS 에 남는다(열기 POST 는 `step_up_open`).
         if let Some(write) = step_up_end_write {

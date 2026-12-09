@@ -16,11 +16,15 @@ import { useT } from '../../i18n/useT';
 
 const CUSTOM = '__custom__';
 
-export function ModelPicker({ value, models, onChange, className }: {
+export function ModelPicker({ value, models, onChange, className, disabled, ariaLabel }: {
   value: string;
   models: HarnessModel[] | undefined | null;
   onChange: (next: string) => void;
   className: string;
+  /** 저장 중처럼 바깥이 잠글 때(H8 designer n1). */
+  disabled?: boolean;
+  /** 고르개 이름 — 안 주면 「모델」. 한 화면에 고르개가 여럿이면 줄마다 이름을 준다(H8 designer n2). */
+  ariaLabel?: string;
 }) {
   const t = useT();
   const listed = Array.isArray(models) && models.some((m) => m.id === value);
@@ -31,7 +35,8 @@ export function ModelPicker({ value, models, onChange, className }: {
     <input
       className={className}
       // 고르개와 같이 설 때는 이름이 겹치지 않게 한다 — 둘 다 'Model' 이면 라벨로 집을 수 없다.
-      aria-label={models === undefined ? t('agents.run.model') : t('agents.model.nameAria')}
+      aria-label={models === undefined ? (ariaLabel ?? t('agents.run.model')) : t('agents.model.nameAria')}
+      disabled={disabled}
       data-testid="model-custom-input"
       placeholder={t('agents.run.harnessDefault')}
       value={value}
@@ -50,9 +55,9 @@ export function ModelPicker({ value, models, onChange, className }: {
     <>
       <select
         className={className}
-        aria-label={t('agents.run.model')}
+        aria-label={ariaLabel ?? t('agents.run.model')}
         data-testid="model-select"
-        disabled={models === null}
+        disabled={disabled || models === null}
         value={showCustom ? CUSTOM : value}
         onChange={(e) => {
           if (e.target.value === CUSTOM) { setCustom(true); return; }
