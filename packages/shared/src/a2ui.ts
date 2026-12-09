@@ -979,6 +979,9 @@ export function pressRoute(origin: string, component: string): A2uiPressRoute | 
   return A2UI_PRESS_ROUTES.find((r) => r.origin === origin && r.component === component)?.route ?? null;
 }
 
+/** 에이전트 층 ChoicePicker 선택지 라벨 상한(코드포인트) — actionLabel 과 같다. 서버 층(server_choice)은 스키마의 200. */
+export const A2UI_AGENT_OPTION_LABEL_MAX = 40;
+
 /**
  * 스키마를 **통과한** payload 의 구조 규칙을 본다. 스키마를 안 거친 값에 부르면 결과는 뜻이 없다.
  *
@@ -987,6 +990,16 @@ export function pressRoute(origin: string, component: string): A2uiPressRoute | 
  */
 export function checkUiStructure(payload: HarkroomUiPayload, tier: A2uiTier = 'agent'): UiCheck {
   const [create, update, dataModel] = payload;
+  // 스키마의 choiceOptionLabel 은 200(ask 입구 상한)이다 — 서버가 지은 ask 카드가 선택지를 자르지 않게.
+  // 에이전트 층은 actionLabel 과 같은 40 을 지킨다. 스키마 규칙의 층별 갈래라 코드도 schema 다.
+  if (tier === 'agent') {
+    for (const c of update.updateComponents.components) {
+      if (c.component !== 'ChoicePicker') continue;
+      if ((c.options ?? []).some((o) => typeof o.label === 'string' && [...o.label].length > A2UI_AGENT_OPTION_LABEL_MAX)) {
+        return { ok: false, code: 'schema' };
+      }
+    }
+  }
   if (create.createSurface.surfaceId !== update.updateComponents.surfaceId) {
     return { ok: false, code: 'surface_mismatch' };
   }
