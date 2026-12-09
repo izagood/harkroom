@@ -334,6 +334,15 @@ pub fn open_read_nofollow(path: &Path) -> io::Result<fs::File> {
     regular_file(f)
 }
 
+/// 비밀 파일(토큰 등)을 읽기로 연다 — reparse point 는 따라가지 않고, 연 핸들이 일반 파일이며 소유자가 나이고 DACL 이
+/// 나·SYSTEM 에게만 허용할 때만 돌려준다. 확인은 **연 핸들**에서 하므로 잰 뒤 바뀌는 틈이 없다. 없으면 `NotFound`.
+pub fn open_read_owned_private(path: &Path) -> io::Result<fs::File> {
+    // GENERIC_READ 는 READ_CONTROL 을 품는다 — 같은 핸들로 보안 정보를 읽는다.
+    let f = open_read_nofollow(path)?;
+    check_owner_and_dacl(f.as_raw_handle())?;
+    Ok(f)
+}
+
 /// 단일 실행 lock 파일을 **공유 없이**(share 0) 연다 — 없으면 비공개 DACL 로 만든다. 다른 프로세스가 이미 쥐고 있으면
 /// `Ok(None)`(그 프로세스가 살아 있다는 뜻 — 프로세스가 죽으면 OS 가 핸들을 닫아 lock 이 풀린다). 돌려받은 파일을
 /// 쥐고 있는 동안이 lock 이다. reparse point 는 따라가지 않고 연 핸들에서 거절하며, 일반 파일인지 본다. 설계: internal#8 §2.1.
@@ -461,6 +470,12 @@ pub fn set_tree_private(dir: &Path) -> io::Result<()> {
 /// 아니면 쓰지 않게 오류. 이미 있던 폴더는 만들 때 DACL 이 먹지 않으므로 이 확인이 본체다.
 pub fn ensure_owned_private_dir(dir: &Path) -> io::Result<()> {
     create_dir_all_private(dir)?;
+    check_owned_private_dir(dir)
+}
+
+/// 만들지 않고 본다 — 그 자리가 reparse point 아닌 폴더이고 소유자가 나이며 DACL 이 나·SYSTEM 에게만 허용하는지.
+/// 없으면 `NotFound`.
+pub fn check_owned_private_dir(dir: &Path) -> io::Result<()> {
     let f = open_dir(dir, READ_CONTROL, true)?;
     let attrs = handle_info(&f)?.dwFileAttributes;
     if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {

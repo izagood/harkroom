@@ -91,3 +91,32 @@ fn append_read_and_single_dir() {
     );
     fs::remove_dir_all(&d).unwrap();
 }
+
+#[test]
+fn open_read_owned_private_reads_private_file_only() {
+    let d = tmpdir("own-read");
+    let missing = d.join("none");
+    assert_eq!(
+        open_read_owned_private(&missing).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    // 만드는 순간 비공개 DACL 을 실은 파일은 읽힌다.
+    let p = d.join("tok");
+    write_via_tmp(&d.join("tok.tmp"), &p, b"t").unwrap();
+    let mut s = String::new();
+    std::io::Read::read_to_string(&mut open_read_owned_private(&p).unwrap(), &mut s).unwrap();
+    assert_eq!(s, "t");
+    // 폴더는 일반 파일이 아니라 거절한다.
+    assert!(open_read_owned_private(&d).is_err());
+    // 만들지 않고 보는 폴더 확인: 없으면 NotFound, 비공개 폴더면 통과.
+    assert_eq!(
+        check_owned_private_dir(&d.join("nodir"))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    let priv_dir = d.join("p");
+    create_dir_private(&priv_dir).unwrap();
+    check_owned_private_dir(&priv_dir).unwrap();
+    fs::remove_dir_all(&d).unwrap();
+}

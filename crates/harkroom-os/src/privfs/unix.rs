@@ -79,6 +79,20 @@ pub fn open_read_nofollow(path: &Path) -> io::Result<fs::File> {
     regular_file(f)
 }
 
+/// 비밀 파일(토큰 등)을 읽기로 연다 — 링크는 열지 않고, **연 핸들**이 일반 파일이며 내 것이고 그룹·남에게 닫혀(0600 이하)
+/// 있을 때만 돌려준다. 없으면 `NotFound`.
+pub fn open_read_owned_private(path: &Path) -> io::Result<fs::File> {
+    let f = open_read_nofollow(path)?;
+    let meta = f.metadata()?;
+    if meta.uid() != unsafe { libc::geteuid() } {
+        return Err(io::Error::other("not owned by this user"));
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        return Err(io::Error::other("group/other access"));
+    }
+    Ok(f)
+}
+
 fn regular_file(f: fs::File) -> io::Result<fs::File> {
     if !f.metadata()?.is_file() {
         return Err(io::Error::other("not a regular file"));
@@ -133,6 +147,11 @@ pub fn set_tree_private(dir: &Path) -> io::Result<()> {
 /// 이미 있던 폴더는 mode 가 먹지 않으므로 이 확인이 본체다.
 pub fn ensure_owned_private_dir(dir: &Path) -> io::Result<()> {
     create_dir_all_private(dir)?;
+    check_owned_private_dir(dir)
+}
+
+/// 만들지 않고 본다 — 그 자리가 링크 아닌 폴더이고 그룹·남에게 닫혀 있고 내 것인지. 없으면 `NotFound`.
+pub fn check_owned_private_dir(dir: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(dir)?;
     if !meta.is_dir() {
         return Err(io::Error::other("not a directory"));
@@ -272,6 +291,37 @@ mod tests {
         assert!(open_append_private_nofollow(&d.join("ln")).is_err());
         assert!(open_read_nofollow(&d.join("ln")).is_err());
         assert!(open_read_nofollow(&d).is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn open_read_owned_private_refuses_open_mode_links_and_dirs() {
+        let d = tmpdir("ownread");
+        assert_eq!(
+            open_read_owned_private(&d.join("none")).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        let p = d.join("tok");
+        write_via_tmp(&d.join("tok.tmp"), &p, b"t").unwrap();
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut open_read_owned_private(&p).unwrap(), &mut s).unwrap();
+        assert_eq!(s, "t");
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(open_read_owned_private(&p).is_err());
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&p, d.join("ln")).unwrap();
+        assert!(open_read_owned_private(&d.join("ln")).is_err());
+        assert!(open_read_owned_private(&d).is_err());
+        assert_eq!(
+            check_owned_private_dir(&d.join("nodir"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o700)).unwrap();
+        check_owned_private_dir(&d).unwrap();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(check_owned_private_dir(&d).is_err());
         fs::remove_dir_all(&d).unwrap();
     }
 
