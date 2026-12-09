@@ -18,6 +18,7 @@ import { getController } from '../state/controller';
 import { LinkPreview } from './LinkPreview';
 import { MentionCard, type MentionCardTarget } from './MentionCard';
 import type { SectionId } from './settings/sections';
+import { useWindowView } from '../state/windowView';
 
 /**
  * 본문을 그리면서 멘션만 강조한다. 존재하는 handle 만 칠한다 — 오타를 멘션처럼 보여 주면
@@ -132,9 +133,10 @@ function CodeBlock({ code, lang }: { code: string; lang: string | null }) {
  * 여는 데 실패하면 반드시 사람에게 보인다. 조용히 삼키면 사람은 앱이 멈춘 것으로 본다.
  * (`openMessage` 는 자기 실패를 스스로 알린다 — 사유마다 다음에 할 일이 다르기 때문이다.)
  */
-async function followLink(target: LinkTarget, t: Translate): Promise<void> {
+async function followLink(target: LinkTarget, t: Translate, openMessage: (messageId: string) => Promise<void>): Promise<void> {
   if (target.kind === 'message') {
-    await getController().openMessage(target.messageId);
+    // 누른 창이 간다(`WindowView.openMessage`) — 새 창의 링크가 메인을 옮기지 않는다.
+    await openMessage(target.messageId);
     return;
   }
   try {
@@ -157,6 +159,7 @@ async function followLink(target: LinkTarget, t: Translate): Promise<void> {
  */
 function BodyLink({ label, href, target, t }: { label: string; href: string; target: LinkTarget; t: Translate }) {
   const [busy, setBusy] = useState(false);
+  const view = useWindowView();
   const busyRef = useRef(false);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
@@ -175,7 +178,7 @@ function BodyLink({ label, href, target, t }: { label: string; href: string; tar
         if (busyRef.current) return;
         busyRef.current = true;
         setBusy(true);
-        void followLink(target, t).finally(() => {
+        void followLink(target, t, view.openMessage).finally(() => {
           busyRef.current = false;
           // 이동하면서 이 줄이 화면에서 내려갔을 수 있다 — 내려간 컴포넌트에는 쓰지 않는다.
           if (alive.current) setBusy(false);

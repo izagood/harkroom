@@ -3,29 +3,50 @@ import type { PlanRef } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
 import { findAppWindow } from '../lib/appWindows';
+import { openWindow } from '../lib/windowActions';
+import { useWindowView, type WindowView } from '../state/windowView';
 import { planRefView } from '../lib/planRef';
 import { savePlanOpen } from '../lib/threadPlan';
 import { useT } from '../i18n/useT';
 import { MARK_LABEL, PlanMark } from './PlanBody';
 
-/** 칩이 가리키는 단계로 간다 — 계획 창이 있으면 그 창, 아니면 스레드의 패널을 연다. */
-export async function openPlanStep(ref: PlanRef): Promise<void> {
+/**
+ * 칩이 가리키는 단계로 간다 — 계획 창이 있으면 그 창, 아니면 스레드의 패널을 연다.
+ * **누른 창이 받는다**(2026-12-09 소유자 신고): 새 창에서 누르면 메인을 옮기지 않는다. 초점(`planFocus.window`)은
+ * 받을 창의 키를 적는다 — 같은 스레드를 메인과 새 창이 함께 띄워도 그 창의 패널만 열린다. 메인은 `null` 이다.
+ */
+export async function openPlanStep(ref: PlanRef, view: Pick<WindowView, 'kind' | 'windowKey' | 'channelId' | 'threadRootId' | 'openThread'>): Promise<void> {
   const store = useActiveStore.getState();
-  const go = () => useActiveStore.getState().set({ planFocus: { rootId: ref.rootId, stepId: ref.stepId, at: Date.now() } });
+  const go = (window: string | null) => useActiveStore.getState().set({ planFocus: { rootId: ref.rootId, stepId: ref.stepId, at: Date.now(), window } });
   const planWindow = findAppWindow({ kind: 'plan', channelId: '', rootId: ref.rootId });
   if (planWindow) {
     planWindow.win.focus();
-    go();
+    go(planWindow.key);
     return;
   }
   savePlanOpen(ref.rootId, true);
+  // 이 창이 그 스레드를 띄우고 있다 — 이 창의 패널이 받는다.
+  if (view.windowKey !== null && view.threadRootId === ref.rootId) { go(view.windowKey); return; }
   const threadWindow = findAppWindow({ kind: 'thread', channelId: '', rootId: ref.rootId });
-  if (threadWindow) threadWindow.win.focus();
-  else if (store.threadRootId !== ref.rootId) {
-    const channelId = store.threadPlans[ref.rootId]?.channelId;
-    await (channelId ? getController().openThread(ref.rootId, { channelId }) : getController().openMessage(ref.rootId));
+  if (threadWindow) { threadWindow.win.focus(); go(threadWindow.key); return; }
+  const channelId = store.threadPlans[ref.rootId]?.channelId;
+  if (view.windowKey === null) {
+    if (store.threadRootId !== ref.rootId) {
+      await (channelId ? getController().openThread(ref.rootId, { channelId }) : getController().openMessage(ref.rootId));
+    }
+    go(null);
+    return;
   }
-  go();
+  // 새 창에서 다른 스레드의 단계 — 채널 창이 그 채널이면 자기 스레드 패널, 아니면 그 스레드의 창. 메인은 그대로다.
+  if (view.kind === 'channel' && channelId && channelId === view.channelId) {
+    view.openThread(ref.rootId);
+    go(view.windowKey);
+    return;
+  }
+  const root = await getController().resolveMessage(ref.rootId);
+  if (!root) return;
+  const r = openWindow({ kind: 'thread', channelId: root.channelId, rootId: root.threadRootId ?? root.id });
+  if (r.kind === 'opened' || r.kind === 'focused') go(r.entry.key);
 }
 
 /**
@@ -37,6 +58,7 @@ export function PlanRefChip({ planRef, interactive = true }: { planRef: PlanRef;
   const plan = useActiveStore((s) => s.threadPlans[planRef.rootId]);
   const denied = useActiveStore((s) => !!s.threadPlanDenied[planRef.rootId]);
   const me = useActiveStore((s) => s.me?.id ?? null);
+  const windowView = useWindowView();
   const unknown = plan === undefined && !denied;
   useEffect(() => {
     if (unknown) void getController().loadPlanForRef(planRef.rootId);
@@ -79,7 +101,7 @@ export function PlanRefChip({ planRef, interactive = true }: { planRef: PlanRef;
       onClick={() => {
         if (busy) return;
         setBusy(true);
-        void openPlanStep(planRef).catch(() => {}).finally(() => { if (alive.current) setBusy(false); });
+        void openPlanStep(planRef, windowView).catch(() => {}).finally(() => { if (alive.current) setBusy(false); });
       }}
       className={`${base} border-border bg-surface-sunken hover:bg-surface-hover active:bg-surface-hover ${busy ? 'cursor-progress opacity-70' : ''}`}
     >

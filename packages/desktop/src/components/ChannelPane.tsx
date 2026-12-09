@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { GalleryScopeContext } from './Attachments';
 import type { GalleryScope } from '../lib/imageGallery';
 import { getCommunityController, useActiveStore, useCommunityRegistry } from '../state/communities';
-import { useWindowView } from '../state/windowView';
+import { useHighlightedId, useWindowView } from '../state/windowView';
 import { popOutChannel } from '../lib/windowActions';
 import { getController } from '../state/controller';
 import { MessageRows, OLDER_SKELETON_ROWS } from './MessageRows';
@@ -120,7 +120,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
    * 강조 점프가 걸린 커밋에 **이 화면도 함께 커밋되게** 구독한다. 그려지는 데는 쓰지 않는다 —
    * `jumpedThisCommitRef` 를 그 커밋 끝에서 지우는 효과가 돌려면 이 컴포넌트가 커밋돼야 한다.
    */
-  useActiveStore((s) => s.highlightedMessageId);
+  useHighlightedId();
   const bottomRef = useRef<HTMLDivElement>(null);
   /** 스크롤 상자 자체. 바닥에서 얼마나 떨어졌는지는 이 요소만 안다. */
   const listRef = useRef<HTMLDivElement>(null);

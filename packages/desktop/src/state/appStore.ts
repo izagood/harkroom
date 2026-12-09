@@ -302,7 +302,7 @@ export interface AppState {
   /** 단계에 대해 묻는 중인 스레드 — 작성칸 위 띠가 그린다. 뿌리 id 가 키다. */
   planAsks: Record<string, PlanAsk>;
   /** 계획판이 그 단계로 갈 차례다. 패널·창이 받아 스크롤하고 비운다. */
-  planFocus: { rootId: string; stepId: string; at: number } | null;
+  planFocus: { rootId: string; stepId: string; at: number; window?: string | null } | null;
   /**
    * 스코프별 초안. 키는 scopeKey (channelId 또는 thread:<rootId>).
    * 설정과 달리 사용자가 쓴 문장 전체이므로 로그아웃 시 반드시 삭제한다.
@@ -412,6 +412,13 @@ export interface AppState {
    * 다음 이동 때 갈아탄다(`openChannel` 이 지우고 `openMessage` 가 다시 건다).
    */
   highlightedMessageId: string | null;
+  /**
+   * 강조가 **어느 창의 것인가**(2026-12-09 소유자 신고: 새 창에서 링크를 누르면 메인도 같이 움직였다).
+   * `null` 은 메인 창, 문자열은 새 창의 키(`lib/appWindows` 의 `appWindowKey`)다. 화면은 자기 창 몫만 읽는다
+   * (`state/windowView` 의 `useHighlightedId`) — 같은 스레드를 메인과 새 창이 함께 띄워도 누른 창만 그 줄로 간다.
+   * 강조를 거는 곳이 이 값을 같이 적지 않으면 메인이다(지금까지와 같다).
+   */
+  highlightIn: string | null;
   /**
    * **본문 자리를 채널에게 돌려 달라는 요구**를 센 수(2026-09-16).
    *
@@ -594,7 +601,7 @@ const initial = {
   channelPrefs: {}, channelSections: null, pins: {}, channelDocs: {}, channelMembers: {}, channelAutoMentions: {}, threadAgentModels: {}, threadPlans: {}, threadPlanDenied: {}, planAsks: {}, planFocus: null, drafts: {}, stickyMentions: {}, uploads: {},
   history: [], historyIndex: -1, notices: [], attachmentSaving: {}, saveToast: null, gates: [], openedGates: [], notifiedGaps: {}, projectionBannerDismissed: null, serverCompatBannerDismissed: null, operatorStartupIssue: null, operatorStartupBannerDismissed: null,
   ownSendIds: {}, sendsInFlight: {},
-  highlightedMessageId: null, channelRevealSeq: 0,
+  highlightedMessageId: null, highlightIn: null, channelRevealSeq: 0,
   runnerStates: {}, daemonRunners: {}, appVersion: null, savedIds: [], savedCount: 0, savedChange: null,
   linkPreviewReadyAt: {}, skillsRevision: 0, operatorsRevision: 0,
 };

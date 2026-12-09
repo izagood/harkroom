@@ -17,6 +17,7 @@ import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
 import { stampLabel, timeRangeLabels } from '../lib/day';
 import { useLaneView } from '../lib/laneView';
+import { useWindowKey } from '../state/windowView';
 
 /**
  * 에이전트 둘 사이의 주고받기를 **접힌 한 줄**로 그린다(규칙 04 · 계획 Task 5).
@@ -72,13 +73,13 @@ export function AgentExchange({ messages, items, onOpenProfile, onOpenSettings, 
    * 그 뒤로 사람의 손이다.
    */
   const slots: Slot[] = items ?? messages.map((m) => ({ kind: 'message' as const, message: m }));
-  const holdsHighlight = useActiveStore((s) =>
-    s.highlightedMessageId !== null && slots.some((it) => (it.kind === 'message'
-      ? it.message.id === s.highlightedMessageId
-      : it.messages.some((m) => m.id === s.highlightedMessageId))));
-  const highlightIndex = useActiveStore((s) => (s.highlightedMessageId === null ? -1 : slots.findIndex((it) => (it.kind === 'message'
-    ? it.message.id === s.highlightedMessageId
-    : it.messages.some((m) => m.id === s.highlightedMessageId)))));
+  // 이 창의 강조만 본다(`highlightIn`, `state/windowView` 의 `useHighlightedId`).
+  const highlightKey = useWindowKey();
+  const highlightIndex = useActiveStore((s) => {
+    const h = s.highlightIn === highlightKey ? s.highlightedMessageId : null;
+    return h === null ? -1 : slots.findIndex((it) => (it.kind === 'message' ? it.message.id === h : it.messages.some((m) => m.id === h)));
+  });
+  const holdsHighlight = highlightIndex >= 0;
   /** 긴 띠(> 20줄)의 가운데를 손으로 다 펼쳤나(s127 A ⑥). */
   const [showAllLines, setShowAllLines] = useState(false);
   const [open, setOpen] = useState(holdsHighlight);
