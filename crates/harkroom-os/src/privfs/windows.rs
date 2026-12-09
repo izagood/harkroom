@@ -379,6 +379,12 @@ pub fn set_tree_private(dir: &Path) -> io::Result<()> {
         }
         let p = ent.path();
         if ft.is_dir() {
+            // 링크가 아닌 reparse 폴더(OneDrive 자리표시 등)는 파일 쪽처럼 건너뛴다 — 트리 전체를 멈추지 않는다.
+            let sub = open_dir(&p, READ_CONTROL, true)?;
+            if handle_info(&sub)?.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                continue;
+            }
+            drop(sub);
             set_tree_private(&p)?;
         } else {
             let f = open_raw(
