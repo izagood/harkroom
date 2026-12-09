@@ -125,6 +125,8 @@ export type OperatorToServerFrame =
   | { type: 'pty.replay'; runnerId: string; sessionId: string; bytes: string }
   | { type: 'interactive.opened'; runnerId: string; requestId: string; sessionId: string; created: boolean }
   | { type: 'interactive.error'; runnerId: string; requestId: string; message: string }
+  /** 러너가 `session.cancel` 을 받았는지(F1). `reached` = 그 세션이 러너에 살아 있어 중단 경로를 탔다. */
+  | { type: 'session.cancel.ack'; runnerId: string; sessionId: string; reached: boolean }
   | { type: 'attention.required'; runnerId: string; sessionId: string; screen: string;
       claudePoolRank?: number; claudeAccountRank?: number | null; accountLabel?: string }
   /** 로컬 직결 입력의 바이트 수(R1) — 러너가 아니라 오퍼레이터의 로컬 터미널 허브가 낸다. 내용은 없다. */
@@ -191,7 +193,7 @@ export type ServerToOperatorFrame =
 
 const OPERATOR_TYPES = new Set<OperatorToServerFrame['type']>([
   'hello', 'capabilities', 'runner.started', 'runner.exited', 'runner.parked', 'runner.announce', 'session.started', 'session.updated', 'session.ended',
-  'pty.output', 'pty.replay', 'interactive.opened', 'interactive.error', 'attention.required', 'status', 'upgrade.progress',
+  'pty.output', 'pty.replay', 'interactive.opened', 'interactive.error', 'session.cancel.ack', 'attention.required', 'status', 'upgrade.progress',
   'local.input', 'gh.report', 'gh.lines.result', 'wake.ack', 'work.claim', 'work.renew', 'work.release', 'work.pull', 'account.pools',
 ]);
 const SERVER_TYPES = new Set<ServerToOperatorFrame['type']>([

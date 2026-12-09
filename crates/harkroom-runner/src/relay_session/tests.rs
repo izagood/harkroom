@@ -183,6 +183,63 @@ fn viewer_count_cancel_and_link_down() {
     );
 }
 
+/// F1: `session.cancel` 은 도는 세션이면 끊고 `reached: true`, 모르는 세션이면 끊지 않고 `reached: false` 로 답한다.
+/// 받은 것과 세션 시작(relay 세션 id)은 로그 줄로 남는다 — 「서버가 보냈다」와 「러너가 받았다」를 로컬 로그로 가르려고.
+#[test]
+fn session_cancel_acks_and_logs() {
+    let logs = Arc::new(Mutex::new(Vec::<String>::new()));
+    let lg = logs.clone();
+    let l = RelaySessions::new(
+        None,
+        Box::new(move |line: &str| lg.lock().unwrap().push(line.to_string())),
+    );
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let s = sent.clone();
+    l.set_sink(Arc::new(move |f: &Value| s.lock().unwrap().push(f.clone())));
+    let cancels = Arc::new(Mutex::new(Vec::<String>::new()));
+    let c = cancels.clone();
+    let h = l.open_session(OpenSessionInput {
+        on_cancel: Some(Arc::new(move |by: &str| {
+            c.lock().unwrap().push(by.to_string())
+        })),
+        ..input()
+    });
+    let sid = h.session_id().to_string();
+    l.on_frame(json!({"type": "session.cancel", "sessionId": sid, "byHandle": "lead"}));
+    l.on_frame(json!({"type": "session.cancel", "sessionId": "gone", "byHandle": "lead"}));
+    assert_eq!(&*cancels.lock().unwrap(), &["lead".to_string()]);
+    let acks: Vec<Value> = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "session.cancel.ack")
+        .cloned()
+        .collect();
+    assert_eq!(
+        acks,
+        vec![
+            json!({"type": "session.cancel.ack", "sessionId": sid, "reached": true}),
+            json!({"type": "session.cancel.ack", "sessionId": "gone", "reached": false}),
+        ]
+    );
+    let logs = logs.lock().unwrap();
+    assert!(
+        logs.iter()
+            .any(|x| x.contains("세션 시작") && x.contains(&sid)),
+        "{logs:?}"
+    );
+    assert!(
+        logs.iter()
+            .any(|x| x.contains("session.cancel 받음") && x.contains(&sid) && x.contains("닿음")),
+        "{logs:?}"
+    );
+    assert!(
+        logs.iter()
+            .any(|x| x.contains("session.cancel 받음") && x.contains("gone") && x.contains("버림")),
+        "{logs:?}"
+    );
+}
+
 #[test]
 fn attention_screen_is_capped_tail() {
     let (l, sent) = ledger(None);

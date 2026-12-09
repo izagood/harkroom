@@ -153,6 +153,8 @@ struct State {
     attention_raised: HashMap<String, Raised>,
     pending_viewer_counts: HashSet<String>,
     pending_opens: HashMap<String, Pending>,
+    /// 세션별 마지막 `session.cancel.ack`(F1) — `reached` 값. 새 cancel 을 보낼 때 지우고, 그 세션을 가진 러너의 ack 만 받는다.
+    cancel_acks: HashMap<String, bool>,
     /// 러너가 끊긴 에이전트의 관문 정리 세대. 다시 붙으면 올라가 앞 타이머를 무효로 만든다.
     orphan_epoch: HashMap<String, u64>,
     next_gen: u64,
@@ -634,6 +636,19 @@ impl RelayHub {
                     };
                     let _ = p.tx.send(outcome);
                 }
+                "session.cancel.ack" => {
+                    let (Some(sid), Some(reached)) = (
+                        str_of("sessionId"),
+                        frame.get("reached").and_then(Value::as_bool),
+                    ) else {
+                        return;
+                    };
+                    // 그 세션을 가진(또는 방금까지 가졌던) 러너의 답만 받는다 — 남의 세션 ack 로 확인을 꾸미지 못하게.
+                    if s.owner_of.get(&sid).is_some_and(|a| a != agent) {
+                        return;
+                    }
+                    s.cancel_acks.insert(sid, reached);
+                }
                 "attention.required" => {
                     let Some(sid) = str_of("sessionId") else {
                         return;
@@ -853,10 +868,25 @@ impl RelayHub {
         if !runner.caps.contains("cancel") {
             return CancelOutcome::RunnerOutdated;
         }
-        (runner.sink)(
-            &json!({ "type": "session.cancel", "sessionId": sid, "byHandle": by_handle }),
-        );
+        let sink = runner.sink.clone();
+        let mut s = s;
+        s.cancel_acks.remove(sid);
+        (sink)(&json!({ "type": "session.cancel", "sessionId": sid, "byHandle": by_handle }));
         CancelOutcome::Ok
+    }
+
+    /// 그 세션에 마지막으로 보낸 cancel 에 러너가 답한 값(F1 `session.cancel.ack`). `None` = 아직 답이 없다(옛 러너 포함).
+    pub fn cancel_ack(&self, sid: &str) -> Option<bool> {
+        self.lock().cancel_acks.get(sid).copied()
+    }
+
+    /// 이 세션을 가진 러너가 cancel 확인응답을 할 줄 아는가(caps `cancel_ack`). 세션·러너를 모르면 false.
+    pub fn runner_acks_cancel(&self, sid: &str) -> bool {
+        let s = self.lock();
+        s.owner_of
+            .get(sid)
+            .and_then(|a| s.runners.get(a))
+            .is_some_and(|r| r.caps.contains("cancel_ack"))
     }
 
     /// TS `openInteractive`.
@@ -1204,6 +1234,40 @@ mod tests {
                 .iter()
                 .any(|f| f["type"] == "session.cancel" && f["byHandle"] == "h")
         );
+    }
+
+    /// F1: 러너의 `session.cancel.ack` 를 그 세션 주인 러너에게서만 받아 적고, 새 cancel 을 보내면 앞 답을 지운다.
+    /// `runner_acks_cancel` 은 caps `cancel_ack` 로 가른다(옛 러너 = 확인 불가).
+    #[test]
+    fn cancel_ack_is_owner_checked_and_reset_per_cancel() {
+        let hub = RelayHub::new(None);
+        let (_r1, _) = runner(&hub, "a1");
+        let (_r2, _) = runner(&hub, "a2");
+        announce(&hub, "a1", &["cancel"]);
+        assert!(!hub.runner_acks_cancel("s1"));
+        announce(&hub, "a1", &["cancel", "cancel_ack"]);
+        assert!(hub.runner_acks_cancel("s1"));
+        assert_eq!(hub.cancel_session("s1", "h"), CancelOutcome::Ok);
+        assert_eq!(hub.cancel_ack("s1"), None);
+        // 남의 러너가 보낸 ack 는 버린다.
+        hub.on_runner_frame(
+            "a2",
+            &frame(json!({ "type": "session.cancel.ack", "sessionId": "s1", "reached": true })),
+        );
+        assert_eq!(hub.cancel_ack("s1"), None);
+        hub.on_runner_frame(
+            "a1",
+            &frame(json!({ "type": "session.cancel.ack", "sessionId": "s1", "reached": false })),
+        );
+        assert_eq!(hub.cancel_ack("s1"), Some(false));
+        // 다시 보내면 앞 답은 지워진다.
+        assert_eq!(hub.cancel_session("s1", "h"), CancelOutcome::Ok);
+        assert_eq!(hub.cancel_ack("s1"), None);
+        hub.on_runner_frame(
+            "a1",
+            &frame(json!({ "type": "session.cancel.ack", "sessionId": "s1", "reached": true })),
+        );
+        assert_eq!(hub.cancel_ack("s1"), Some(true));
     }
 
     #[test]

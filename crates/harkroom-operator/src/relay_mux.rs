@@ -100,6 +100,11 @@ pub fn wrap_runner_frame(runner_id: &str, f: &Value) -> Option<OperatorToServerF
             request_id: s(f, "requestId")?,
             message: s(f, "message")?,
         },
+        "session.cancel.ack" => OperatorToServerFrame::SessionCancelAck {
+            runner_id,
+            session_id: s(f, "sessionId")?,
+            reached: f.get("reached")?.as_bool()?,
+        },
         "attention.required" => OperatorToServerFrame::AttentionRequired {
             runner_id,
             session_id: s(f, "sessionId")?,
@@ -332,6 +337,17 @@ impl RelayMux {
         let Some(wrapped) = wrap_runner_frame(runner_id, &frame) else {
             return;
         };
+        if let OperatorToServerFrame::SessionCancelAck {
+            session_id,
+            reached,
+            ..
+        } = &wrapped
+        {
+            // F1: cancel 의 돌아오는 홉 — 러너가 닿았다/못 닿았다를 서버로 넘긴다.
+            self.deps.log(&format!(
+                "session.cancel.ack 러너 {runner_id} → 서버로 넘김: 세션 {session_id} reached={reached}"
+            ));
+        }
         self.track(runner_id, &frame);
         self.deps.send_to_server(&wrapped);
     }
@@ -360,6 +376,14 @@ impl RelayMux {
                 });
             return true;
         }
+        let cancel_sid =
+            (inner["type"] == "session.cancel").then(|| s(&inner, "sessionId").unwrap_or_default());
+        if let Some(sid) = &cancel_sid {
+            // F1: cancel 의 가는 홉 — 서버에게서 받은 것을 남긴다(러너가 없으면 아래 「버린 서버 프레임」 줄이 뒤따른다).
+            self.deps.log(&format!(
+                "session.cancel 서버에게서 받음: 러너 {runner_id} 세션 {sid}"
+            ));
+        }
         if !self.deps.is_linked(&runner_id) {
             // 큐에 담지 않는다 — 입력은 안 보이는 화면에 친 것이고, 재생 요청은 뷰어가 다시 붙으며 다시 온다.
             self.deps.log(&format!(
@@ -368,7 +392,14 @@ impl RelayMux {
             ));
             return false;
         }
-        self.deps.send_to_runner(&runner_id, &inner)
+        let sent = self.deps.send_to_runner(&runner_id, &inner);
+        if let Some(sid) = cancel_sid {
+            self.deps.log(&format!(
+                "session.cancel 러너 {runner_id} 로 {}: 세션 {sid}",
+                if sent { "넘김" } else { "못 넘김" }
+            ));
+        }
+        sent
     }
 
     /// 서버 (재)접속 뒤 — 붙어 있는 러너들의 세션 목록을 다시 낸다.
@@ -465,6 +496,42 @@ mod tests {
 
     fn sess(id: &str) -> Value {
         json!({"sessionId": id, "agentId": "a1"})
+    }
+
+    /// F1: cancel 의 가는 홉(서버 → 러너)과 돌아오는 홉(러너 ack → 서버)이 둘 다 로그 줄로 남고, ack 는 서버로 넘어간다.
+    /// 러너가 없으면 「버린 서버 프레임」 줄이 남는다 — 그래야 다음 사건에서 어느 홉에서 사라졌는지 로컬 로그로 가른다.
+    #[test]
+    fn session_cancel_hops_are_logged_and_ack_is_forwarded() {
+        let (f, m) = mux();
+        let cancel = |r: &str| ServerToOperatorFrame::SessionCancel {
+            runner_id: r.into(),
+            session_id: "s9".into(),
+            by_handle: "lead".into(),
+        };
+        assert!(m.on_server_frame(&cancel("r1")));
+        assert!(!m.on_server_frame(&cancel("r-gone")));
+        m.on_runner_frame(
+            "r1",
+            json!({"type":"session.cancel.ack","sessionId":"s9","reached":true}),
+        );
+        // 꼴이 틀린 ack(reached 없음)는 넘기지 않는다.
+        m.on_runner_frame("r1", json!({"type":"session.cancel.ack","sessionId":"s9"}));
+        assert_eq!(
+            lock(&f.to_server).clone(),
+            vec![
+                json!({"type":"session.cancel.ack","runnerId":"r1","sessionId":"s9","reached":true})
+            ]
+        );
+        let logs = lock(&f.logs).clone();
+        let has = |a: &str, b: &str| logs.iter().any(|l| l.contains(a) && l.contains(b));
+        assert!(has("session.cancel 서버에게서 받음", "r1"), "{logs:?}");
+        assert!(has("session.cancel 러너 r1 로 넘김", "s9"), "{logs:?}");
+        assert!(has("session.cancel 서버에게서 받음", "r-gone"), "{logs:?}");
+        assert!(
+            has("버린 서버 프레임: session.cancel", "r-gone"),
+            "{logs:?}"
+        );
+        assert!(has("session.cancel.ack", "reached=true"), "{logs:?}");
     }
 
     #[test]

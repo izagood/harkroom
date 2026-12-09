@@ -70,7 +70,7 @@ fn hello_then_announce_then_request_roundtrip() {
     let announce = read_json(&mut r);
     assert_eq!(
         announce,
-        json!({"type":"announce","sessions":[{"sessionId":"x"}],"caps":["input","interactive","attention","cancel","bg_round"]})
+        json!({"type":"announce","sessions":[{"sessionId":"x"}],"caps":["input","interactive","attention","cancel","bg_round","cancel_ack"]})
     );
     assert_eq!(
         read_json(&mut r),

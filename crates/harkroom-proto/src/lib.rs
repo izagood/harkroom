@@ -564,6 +564,13 @@ pub mod p2 {
             request_id: String,
             message: String,
         },
+        /// 러너가 `session.cancel` 을 받았는지(F1). `reached` = 그 세션이 러너에 살아 있어 중단 경로를 탔다.
+        #[serde(rename = "session.cancel.ack", rename_all = "camelCase")]
+        SessionCancelAck {
+            runner_id: String,
+            session_id: String,
+            reached: bool,
+        },
         #[serde(rename = "attention.required", rename_all = "camelCase")]
         AttentionRequired {
             runner_id: String,
@@ -590,7 +597,7 @@ pub mod p2 {
     }
 
     /// 정본의 `OPERATOR_TYPES`.
-    pub const OPERATOR_TO_SERVER_TYPES: [&str; 25] = [
+    pub const OPERATOR_TO_SERVER_TYPES: [&str; 26] = [
         "hello",
         "capabilities",
         "runner.started",
@@ -604,6 +611,7 @@ pub mod p2 {
         "pty.replay",
         "interactive.opened",
         "interactive.error",
+        "session.cancel.ack",
         "attention.required",
         "status",
         "upgrade.progress",

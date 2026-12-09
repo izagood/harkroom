@@ -377,16 +377,29 @@ impl RelaySessions {
                 else {
                     return;
                 };
-                // 없는 세션은 조용히 버린다 — 누르는 사이에 턴이 스스로 끝났다.
+                // 없는 세션은 끊지 않는다 — 누르는 사이에 턴이 스스로 끝났거나 낡은 세션 id 다. 어느 쪽이든 로그를 남기고
+                // `reached: false` 로 답해, 서버가 「보냈다」를 「끊었다」로 읽지 않게 한다(F1 확인응답).
                 let hook = self
                     .sessions
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .get(sid)
                     .and_then(|l| l.on_cancel.clone());
+                let reached = hook.is_some();
+                (self.log)(&format!(
+                    "[relay] session.cancel 받음 세션 {sid} (by {by}) — {}",
+                    if reached {
+                        "도는 턴에 닿음"
+                    } else {
+                        "모르는 세션이라 버림"
+                    }
+                ));
                 if let Some(h) = hook {
                     guarded(|| h(by));
                 }
+                self.send(
+                    &json!({"type": "session.cancel.ack", "sessionId": sid, "reached": reached}),
+                );
             }
             "interactive.open" => {
                 let Some(request_id) = frame.get("requestId").and_then(Value::as_str) else {
@@ -478,6 +491,17 @@ impl RelaySessions {
                     on_cancel: input.on_cancel,
                 },
             );
+        {
+            let mode = info.get("mode").and_then(Value::as_str).unwrap_or("?");
+            let thread = info
+                .get("threadRootId")
+                .and_then(Value::as_str)
+                .unwrap_or("-");
+            // relay 세션 id 를 턴 시작에 남긴다 — 서버의 session.cancel 이 어느 턴을 가리켰는지 로컬 로그로 대조하려고(F1).
+            (self.log)(&format!(
+                "[relay] 세션 시작 {session_id} ({mode}, 스레드 {thread})"
+            ));
+        }
         self.send(&json!({"type": "session.started", "session": info}));
         SessionHandle {
             session_id,

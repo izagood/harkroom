@@ -143,6 +143,9 @@ pub fn unwrap_operator_frame(f: &Map<String, Value>) -> Option<(String, Map<Stri
         "local.input" => json!({
             "type": "local.input", "sessionId": g("sessionId"), "gen": g("gen"), "bytes": g("bytes"),
         }),
+        "session.cancel.ack" => json!({
+            "type": "session.cancel.ack", "sessionId": g("sessionId"), "reached": g("reached"),
+        }),
         _ => return None,
     };
     let Value::Object(m) = out.take() else {
@@ -413,7 +416,15 @@ impl RelayLink {
                 let ops = self.ops.clone();
                 let (o, r) = (op.clone(), runner.clone());
                 let sink: RunnerSink = Arc::new(move |f: &Value| {
-                    wrap_server_frame(&r, f).is_some_and(|w| ops.send(&o, &w))
+                    let sent = wrap_server_frame(&r, f).is_some_and(|w| ops.send(&o, &w));
+                    if f.get("type").and_then(Value::as_str) == Some("session.cancel") {
+                        // F1: cancel 의 첫 홉 — 오퍼레이터 소켓에 실었는지까지 남긴다(러너 도착은 ack 로 따로 온다).
+                        eprintln!(
+                            "core: session.cancel → operator {o} runner {r} session {} sent={sent}",
+                            f.get("sessionId").and_then(Value::as_str).unwrap_or("-")
+                        );
+                    }
+                    sent
                 });
                 Some(self.relay.add_runner(&agent, sink))
             }
@@ -443,6 +454,15 @@ impl RelayLink {
                     pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                     if reg.is_none() {
                         continue;
+                    }
+                    if f.get("type").and_then(Value::as_str) == Some("session.cancel.ack") {
+                        eprintln!(
+                            "core: session.cancel.ack ← operator {op} runner {runner} agent {agent} session {} reached={}",
+                            f.get("sessionId").and_then(Value::as_str).unwrap_or("-"),
+                            f.get("reached")
+                                .and_then(Value::as_bool)
+                                .map_or("?".to_string(), |b| b.to_string())
+                        );
                     }
                     if let Some(h) = &self.hooks.on_frame {
                         h(&op, &agent, &f);
