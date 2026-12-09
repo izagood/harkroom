@@ -41,11 +41,18 @@ impl<L: RunnerLink> ClaimClient for AgentClients<L> {
         root: &str,
         holder: &str,
         ttl_sec: u64,
-    ) -> Result<crate::rest::ClaimOutcome, String> {
-        ClaimClient::claim(self.rest(), channel_id, root, holder, ttl_sec)
+        scope: crate::rest::ClaimScope<'_>,
+    ) -> Result<(crate::rest::ClaimOutcome, Option<String>), String> {
+        ClaimClient::claim(self.rest(), channel_id, root, holder, ttl_sec, scope)
     }
-    fn release(&self, channel_id: &str, root: &str, holder: &str) -> Result<(), String> {
-        ClaimClient::release(self.rest(), channel_id, root, holder)
+    fn release(
+        &self,
+        channel_id: &str,
+        root: &str,
+        holder: &str,
+        work: Option<&str>,
+    ) -> Result<(), String> {
+        ClaimClient::release(self.rest(), channel_id, root, holder, work)
     }
 }
 

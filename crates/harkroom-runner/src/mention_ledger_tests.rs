@@ -332,3 +332,14 @@ fn work_turn_key_splits_only_with_a_work() {
     assert_eq!(work_of_turn_key("c/r"), None);
     assert_eq!(work_of_turn_key("c/r#"), None);
 }
+
+#[test]
+fn turn_keys_clash_only_for_same_key_or_whole_thread() {
+    assert!(turn_keys_clash("c/r", "c/r"));
+    assert!(turn_keys_clash("c/r", "c/r#w"));
+    assert!(turn_keys_clash("c/r#w", "c/r"));
+    assert!(turn_keys_clash("c/r#w", "c/r#w"));
+    assert!(!turn_keys_clash("c/r#w", "c/r#v"));
+    assert!(!turn_keys_clash("c/r", "c/s"));
+    assert!(!turn_keys_clash("c/r#w", "c/s#w"));
+}

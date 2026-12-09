@@ -52,6 +52,14 @@ pub fn thread_of_turn_key(key: &str) -> &str {
     key.split_once(WORK_SEP).map_or(key, |(t, _)| t)
 }
 
+/// 두 턴 키가 한 러너 안에서 함께 설 수 없는가(P2a C). 같은 키이거나, 같은 스레드에서 한쪽이 스레드 전체(`''`)면 부딪친다 —
+/// **`''` 와 작업을 섞어 쥐지 않는다.** 같은 스레드의 서로 다른 작업끼리는 부딪치지 않는다.
+pub fn turn_keys_clash(a: &str, b: &str) -> bool {
+    a == b
+        || (thread_of_turn_key(a) == thread_of_turn_key(b)
+            && (work_of_turn_key(a).is_none() || work_of_turn_key(b).is_none()))
+}
+
 /// 턴 키의 작업. 작업 없는 키(`''`, 스레드 전체)면 `None`.
 pub fn work_of_turn_key(key: &str) -> Option<&str> {
     key.split_once(WORK_SEP)

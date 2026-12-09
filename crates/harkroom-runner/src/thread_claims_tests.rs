@@ -10,6 +10,10 @@ struct Fake {
     replies: Mutex<VecDeque<Result<ClaimOutcome, String>>>,
     claims: AtomicU32,
     releases: AtomicU32,
+    /// 받은 작업 칸(잡기·박동은 `c:`, 놓기는 `r:`) — 되싣기 확인용.
+    works: Mutex<Vec<String>>,
+    /// 잡혔을 때 서버가 정한 작업으로 돌려줄 값.
+    grant: Mutex<Option<String>>,
 }
 
 impl Fake {
@@ -22,14 +26,31 @@ impl Fake {
 }
 
 impl ClaimClient for Fake {
-    fn claim(&self, _c: &str, _r: &str, _h: &str, _t: u64) -> Result<ClaimOutcome, String> {
+    fn claim(
+        &self,
+        _c: &str,
+        _r: &str,
+        _h: &str,
+        _t: u64,
+        scope: ClaimScope<'_>,
+    ) -> Result<(ClaimOutcome, Option<String>), String> {
         self.claims.fetch_add(1, Ordering::SeqCst);
-        lock(&self.replies)
+        lock(&self.works).push(format!(
+            "c:{}:{}",
+            scope.work_id.unwrap_or(""),
+            scope.cause_message_id.unwrap_or("")
+        ));
+        let o = lock(&self.replies)
             .pop_front()
-            .unwrap_or(Ok(ClaimOutcome::Held))
+            .unwrap_or(Ok(ClaimOutcome::Held))?;
+        let grant = matches!(o, ClaimOutcome::Held)
+            .then(|| lock(&self.grant).clone())
+            .flatten();
+        Ok((o, grant))
     }
-    fn release(&self, _c: &str, _r: &str, _h: &str) -> Result<(), String> {
+    fn release(&self, _c: &str, _r: &str, _h: &str, work: Option<&str>) -> Result<(), String> {
         self.releases.fetch_add(1, Ordering::SeqCst);
+        lock(&self.works).push(format!("r:{}", work.unwrap_or("")));
         Ok(())
     }
 }
@@ -201,4 +222,77 @@ fn dropping_the_handle_releases_and_stops_heartbeat() {
     let after = f.claims.load(Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(30));
     assert_eq!(f.claims.load(Ordering::SeqCst), after, "놓은 뒤 박동 없음");
+}
+
+fn scope<'a>(work: Option<&'a str>, cause: Option<&'a str>) -> ClaimScope<'a> {
+    ClaimScope {
+        work_id: work,
+        cause_message_id: cause,
+    }
+}
+
+#[test]
+fn work_claims_do_not_mix_with_whole_thread() {
+    let f = Fake::with(vec![]);
+    let tc = claims(&f);
+    // 작업 하나를 쥐면 같은 스레드의 스레드 전체(`''`)는 Busy, 다른 작업은 따로 잡힌다.
+    let a = held(tc.hold_scoped("c", "t", scope(Some("w1"), None), None));
+    assert!(
+        matches!(tc.hold("c", "t", None), ClaimHold::Busy),
+        "작업을 쥔 채 스레드 전체는 Busy"
+    );
+    assert!(
+        matches!(
+            tc.hold_scoped("c", "t", scope(Some("w1"), None), None),
+            ClaimHold::Busy
+        ),
+        "같은 작업은 놓기 전까지 Busy"
+    );
+    let b = held(tc.hold_scoped("c", "t", scope(Some("w2"), None), None));
+    // 다른 스레드는 상관없다.
+    let _u = held(tc.hold("c", "u", None));
+    a.release();
+    assert!(
+        matches!(tc.hold("c", "t", None), ClaimHold::Busy),
+        "작업 하나라도 남았으면 Busy"
+    );
+    b.release();
+    let whole = held(tc.hold("c", "t", None));
+    // 스레드 전체를 쥐면 어떤 작업도 Busy.
+    assert!(matches!(
+        tc.hold_scoped("c", "t", scope(Some("w3"), None), None),
+        ClaimHold::Busy
+    ));
+    whole.release();
+    let _w3 = held(tc.hold_scoped("c", "t", scope(Some("w3"), None), None));
+}
+
+#[test]
+fn heartbeat_and_release_resend_granted_work() {
+    let f = Fake::with(vec![]);
+    *lock(&f.grant) = Some("srv".into());
+    let tc = claims(&f);
+    let c = held(tc.hold_scoped("c", "t", scope(None, Some("m1")), None));
+    // 첫 잡기는 원인 글만 싣고, 박동·놓기는 서버가 준 작업을 되싣는다.
+    while f.claims.load(Ordering::SeqCst) < 2 {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    c.release();
+    let works = lock(&f.works).clone();
+    assert_eq!(works.first().map(String::as_str), Some("c::m1"));
+    assert!(
+        works[1..works.len() - 1].iter().all(|w| w == "c:srv:"),
+        "{works:?}"
+    );
+    assert_eq!(works.last().map(String::as_str), Some("r:srv"));
+}
+
+#[test]
+fn empty_scope_keeps_old_bodies() {
+    let f = Fake::with(vec![]);
+    let tc = claims(&f);
+    let c = held(tc.hold("c", "t", None));
+    c.release();
+    let works = lock(&f.works).clone();
+    assert!(works.iter().all(|w| w == "c::" || w == "r:"), "{works:?}");
 }
