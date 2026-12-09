@@ -1110,9 +1110,11 @@ pub const TIER_MIN: i16 = 1;
 pub const TIER_MAX: i16 = 100;
 
 /// 한 에이전트 허용 줄의 단계 — `[{credentialId, tier}]`. 소유자 조건은 걸지 않는다(목록 읽기와 같은 문: 사람이면 읽는다).
-pub const TIER_LIST_SQL: &str = "select coalesce(json_agg(json_build_object('credentialId', a.credential_id::text, 'tier', a.tier) \
+pub const TIER_LIST_SQL: &str = "select case when exists (select 1 from agent_config g \
+         where g.account_id = $1::uuid and ($3::boolean or g.owner_account_id = $2::uuid)) then \
+       (select coalesce(json_agg(json_build_object('credentialId', a.credential_id::text, 'tier', a.tier) \
          order by a.tier, a.position, a.credential_id), '[]'::json)::text \
-       from agent_exec_credential a where a.agent_id = $1::uuid";
+       from agent_exec_credential a where a.agent_id = $1::uuid) end";
 
 /// 단계 쓰기 ① — 배열 자리끼리 짝지어 단계를 적는다. `$3` id 배열 · `$4` 단계 배열(같은 길이).
 pub const TIER_SET_SQL: &str = concat!(
@@ -1255,20 +1257,24 @@ pub const TIER_RENUMBER_DRY_RUN_SQL: &str =
 pub const TIER_RENUMBER_APPLY_SQL: &str =
     include_str!("../../scripts/cred-tier-renumber/apply.sql");
 
-/// 한 에이전트 허용 줄의 단계 읽기 — 사람만. 단계 고르기가 켜졌을 때만 길이 부른다(꺼져 있으면 `tier` 칸 GRANT 가 없을 수 있다).
+/// 한 에이전트 허용 줄의 단계 읽기 — 그 에이전트의 소유자이거나 관리자인 사람만(줄 상태 읽기와 같은 문, P4).
+/// 남의 에이전트 단계 배치는 읽지 못한다 — 에이전트가 없거나 볼 수 없으면 `Forbidden` 이다(둘을 가르지 않는다).
+/// 단계 고르기가 켜졌을 때만 길이 부른다(꺼져 있으면 `tier` 칸 GRANT 가 없을 수 있다).
 pub async fn list_tiers(
     pool: &PgPool,
     account: &Account,
     auth: &Auth,
     agent_id: &str,
 ) -> Result<Vec<Value>, ComboError> {
-    human(account, auth)?;
+    let viewer = human(account, auth)?;
     uuid(agent_id, "agentId")?;
-    let text: String = sqlx::query_scalar(TIER_LIST_SQL)
+    let text: Option<String> = sqlx::query_scalar(TIER_LIST_SQL)
         .bind(agent_id)
+        .bind(viewer)
+        .bind(can_manage(account, auth))
         .fetch_one(pool)
         .await?;
-    Ok(rows(&text))
+    text.map(|t| rows(&t)).ok_or(ComboError::Forbidden)
 }
 
 /// 단계를 통째로 쓴다 — 그 에이전트의 소유자인 사람만(관리자 아님). `ids` 는 **지금 허용 목록의 줄 전부**여야 한다

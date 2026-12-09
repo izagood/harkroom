@@ -285,15 +285,15 @@ describe('RT6 — add a device together with a line (AG4)', () => {
     expect(removeAllowedOperator).toHaveBeenCalledWith('ag', B);
   });
 
-  it('shows what a new thread would use on each device, and a warning when nothing works there', async () => {
+  it('does not show what a new thread would use, only a warning when nothing works on a device (P4)', async () => {
     const listAllowedOperators = vi.fn(async () => ({ allowed: [row(A), row(B)], mode: 'on' as const }));
     setController({ listAllowedOperators } as unknown as Controller);
     render(<ExtraDevicesSection agentId="ag" assignedOperatorId={A} operators={OPS} isAdmin myId={ME}
-      newThread={(id) => (id === A ? '1 기기 로그인' : false)} />);
-    const marks = await screen.findAllByTestId('agent-extra-device-new-thread');
-    expect(marks.map((m) => m.textContent)).toEqual(['새 스레드: 1 기기 로그인', '이 기기에서 쓸 줄 없음']);
-    // 잘린 긴 줄 이름도 끝까지 읽을 길이 있다.
-    expect(marks.map((m) => m.getAttribute('title'))).toEqual(['새 스레드: 1 기기 로그인', '이 기기에서 쓸 줄 없음']);
+      noLine={(id) => id === B} />);
+    const marks = await screen.findAllByTestId('agent-extra-device-no-line');
+    expect(marks.map((m) => m.textContent)).toEqual(['이 기기에서 쓸 줄 없음']);
+    expect(marks.map((m) => m.getAttribute('title'))).toEqual(['이 기기에서 쓸 줄 없음']);
+    expect(screen.queryByText(/새 스레드:/)).toBeNull();
     expect(screen.getByText('도는 기기')).toBeTruthy();
   });
 });

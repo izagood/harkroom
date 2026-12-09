@@ -266,7 +266,7 @@ pub fn route_line(
             };
             (
                 format!(
-                    "⤵ {who}: Tier {from_tier} 대신 Tier {to_tier} · 「{to_name}」(으)로 돎 — 까닭: Tier {from_tier} 모두 {why}"
+                    "⤵ {who}: {from_tier}단계 대신 {to_tier}단계 · 「{to_name}」(으)로 돎 — 까닭: {from_tier}단계 모두 {why}"
                 ),
                 json!({ "fromTier": from_tier, "toTier": to_tier, "reason": reason.tag(),
                         "to": { "name": to_name, "kind": to_kind } }),
@@ -276,7 +276,7 @@ pub fn route_line(
         Route::Up { to_tier, to } => {
             let (to_name, to_kind) = label(to)?;
             (
-                format!("⤴ {who}: Tier {to_tier} · 「{to_name}」(으)로 돌아옴"),
+                format!("⤴ {who}: 다시 {to_tier}단계 · 「{to_name}」(으)로 돌아옴"),
                 json!({ "toTier": to_tier, "to": { "name": to_name, "kind": to_kind } }),
                 "system.credRoute.tierUp",
             )
@@ -527,7 +527,7 @@ mod tests {
         };
         assert_eq!(
             route_line("agent-1", "bot", &d, &name).unwrap().0,
-            "⤵ bot: Tier 1 대신 Tier 2 · 「api key」(으)로 돎 — 까닭: Tier 1 모두 사용 한도 소진·로그인 끊김"
+            "⤵ bot: 1단계 대신 2단계 · 「api key」(으)로 돎 — 까닭: 1단계 모두 사용 한도 소진·로그인 끊김"
         );
         let gone = Route::Up {
             to_tier: 1,

@@ -113,10 +113,7 @@ export function ExecLaneMoveBand({ agentId, harness, lane, canEdit, onMoved, use
     <section data-testid="exec-lane-band" className="space-y-2 rounded-row border border-border-strong bg-surface-raised px-4 py-3">
       <div className="flex flex-wrap items-baseline gap-1.5 text-body font-semibold">
         {t('execCred.lane.title')}
-        {/* 로컬로 도는 동안은 이것이 실제로 도는 자격이다 — 목록의 「지금 씀」을 여기로 옮겨 단다. */}
-        {use === 'runs' && (
-          <span data-testid="exec-lane-in-use" className="rounded-row bg-accent px-1.5 text-meta font-semibold text-fg-on-strong">{t('execCred.inUse')}</span>
-        )}
+        {/* 「지금 씀」은 달지 않는다(P4, 시안 v3) — 로컬로 도는지는 아래 본문이 말한다. */}
       </div>
       <p className="break-words text-meta text-fg-muted" data-testid="exec-lane-body">
         {t(use === null ? 'execCred.lane.bodyUnknown' : BODY_KEY[use], { baseUrl: cfg.baseUrl, secret: cfg.secretName })}
