@@ -50,6 +50,23 @@ describe('키 한 칸 넣기(K1)', () => {
     expect(keyTail('short')).toBe('');
   });
 
+  it('H7 — 줄 하네스 서버면 모든 공급자를 보이고, 돌 하네스를 골라 함께 보낸다', async () => {
+    const api = fakeApi({ enterAgentExecKey: vi.fn(async () => ({ id: 'new' })) });
+    setController(new Controller(api));
+    const done = vi.fn();
+    render(<AddExecKeyForm agentId="a1" harness="claude-code" anyHarness lineNumber={2} unset={false} onDone={done} />);
+    const provider = screen.getByLabelText('공급자') as HTMLSelectElement;
+    expect(Array.from(provider.options).map((o) => o.value)).toEqual(['anthropic', 'openai']);
+    // Anthropic 이면 에이전트 하네스(claude-code)가 기본이다.
+    expect((screen.getByTestId('exec-key-run-harness') as HTMLSelectElement).value).toBe('claude-code');
+    fireEvent.change(provider, { target: { value: 'openai' } });
+    const run = screen.getByTestId('exec-key-run-harness') as HTMLSelectElement;
+    expect(run.value).toBe('codex');
+    fireEvent.change(screen.getByLabelText('키'), { target: { value: KEY } });
+    fireEvent.click(screen.getByText('넣기'));
+    await waitFor(() => expect(api.enterAgentExecKey).toHaveBeenCalledWith('a1', 'openai', KEY, 'codex'));
+  });
+
   it('공급자·키만 묻고 한 번에 넣는다 — 칸은 가려지고, 넣은 뒤 완료 줄이 서고 목록을 다시 읽는다', async () => {
     const api = setup();
     fireEvent.click(await screen.findByTestId('exec-key-add-open'));

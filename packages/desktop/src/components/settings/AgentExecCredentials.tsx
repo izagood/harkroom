@@ -15,6 +15,8 @@
  * - 빈 상태는 둘이고 뜻이 반대다: 한 번도 설정 안 함(`configured: false`) = 로컬로 돈다(설명) ·
  *   설정했는데 비었음 = 막힘(빨강 + 「배정 기기 로컬로 돌리기」 한 버튼 = 로컬 체크 + 기본).
  * - 못 쓰는 줄은 목록에서 빼지 않는다 — 「쓸 수 없음」으로 남긴다. 이 에이전트의 하네스로 못 쓰는 줄은 흐리게 + 까닭.
+ *   H7(H0 「에이전트 하나 · 하네스 여럿」): 서버가 줄 하네스로 고르면(`lineHarness`) 흐림·「이 하네스로 못 쓴다」를 그리지 않는다 —
+ *   줄이 자기 하네스를 정한다. 줄마다 **하네스 칩**을 달고, 그 하네스가 깔린 기기가 없으면 상태 배지가 「깔린 기기 없음」이다.
  * - 로컬 줄은 둘이다: **옛 로컬**(기기·하네스 없음 = 배정 기기 로그인)과 **기기 로그인 줄**(C4 — 기기 하나·하네스 하나, 서버가
  *   `<하네스> login <6자>` 로 이름 짓는다). 기기 로그인 줄이 보이면 옛 줄에 「옛 로컬」 표지를 달아 둘이 겹쳐 읽히지 않게 한다.
  * - 쓰기는 누를 때마다 바로 서버에 간다(저장 바와 따로다). 고칠 수 있는 사람은 그 에이전트의 소유자뿐이다.
@@ -29,7 +31,7 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import type { OperatorView } from '@harkroom/shared';
 import { ExtraDevicesSection } from './ExtraDevicesSection';
-import { AddExecKeyForm, ReplaceExecKeyForm } from './ExecKeyForms';
+import { AddExecKeyForm, ReplaceExecKeyForm, harnessName } from './ExecKeyForms';
 import { clock } from './AgentPoolChain';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Menu } from '../Menu';
@@ -117,7 +119,7 @@ export function mergeIntoAbove(groups: readonly (readonly string[])[], i: number
 }
 
 /** 줄 상태 배지 갈래 — 한도·로그인 끊김·비밀 부여 없음·쓸 수 없음·쓸 수 있음. */
-export type RowState = 'ok' | 'limit' | 'loggedOut' | 'noGrant' | 'unusable';
+export type RowState = 'ok' | 'limit' | 'loggedOut' | 'noGrant' | 'notInstalled' | 'unusable';
 
 /**
  * 줄 상태 배지. 판정은 서버가 한 것을 옮길 뿐이다.
@@ -130,6 +132,9 @@ export function rowState(row: ExecCredentialRow, status: ExecLineStatus | undefi
   if (row.kind === 'pool' && row.presenceDevices === 0) return 'loggedOut';
   const allOff = !!status && status.devices.length > 0 && status.devices.every((d) => !d.usable);
   if (allOff && status.devices.some((d) => d.why === 'not_granted') && status.devices.every((d) => d.why === 'not_granted' || d.why === 'other_device')) return 'noGrant';
+  // H7 — 줄 자체는 멀쩡한데 그 하네스가 깔린 기기가 없다(줄 하네스 서버만 이 까닭을 낸다). 기기에 하네스를 깔면 풀린다.
+  if (allOff && row.usable && status.devices.some((d) => d.why === 'harness_not_installed')
+    && status.devices.every((d) => d.why === 'harness_not_installed' || d.why === 'other_device')) return 'notInstalled';
   if (!row.usable || !fits || allOff) return 'unusable';
   return 'ok';
 }
@@ -148,6 +153,8 @@ type Loaded = {
   keyLines: ReadonlyMap<string, { entered: boolean; secretName: string | null }>;
   /** 단계 그룹(P3·P4) — 단계 순서대로 줄 id 묶음. 단계 고르기가 꺼진 서버·옛 서버·소유자·관리자 아님·실패면 null 이고 한 목록으로 그린다. */
   groups: string[][] | null;
+  /** H7 — 서버가 줄마다 그 줄의 하네스로 고른다(`lineHarness`). 참이면 줄이 기본 하네스와 달라도 흐리지 않는다. */
+  lineHarness: boolean;
 };
 
 /** 키 줄 → 비밀 표지. 키 연결·비밀 목록은 곁들이는 읽기다 — 못 읽으면 빈 표(모름)로 두고 목록은 그대로 선다. */
@@ -183,6 +190,15 @@ const CRED_NAME_MAX = 64;
 
 /** 끌어다 놓기에 싣는 자료 종류 — 이 탭의 줄만 받는다(다른 곳에서 끌어온 글자는 무시). */
 const DRAG_TYPE = 'application/x-harkroom-exec-credential';
+
+/**
+ * H7 — 줄의 칩에 그릴 하네스. 허용 줄은 서버가 실은 줄 하네스(`harness`), 아직 안 넣은 줄은 그 줄이 돌 하네스가 하나뿐일 때 그것
+ * (풀·기기 로그인 줄). 키 줄처럼 여럿을 덮거나 옛 로컬처럼 비면 null — 칩을 그리지 않는다.
+ */
+export function rowHarness(row: Pick<ExecCredentialRow, 'harness' | 'harnesses'>): string | null {
+  if (row.harness) return row.harness;
+  return row.harnesses.length === 1 ? row.harnesses[0]! : null;
+}
 
 /** 이 하네스로 쓸 수 있는 줄인가 — `harnesses` 가 비면(로컬) 어느 하네스든 된다. */
 export function credentialFitsHarness(row: Pick<ExecCredentialRow, 'harnesses'>, harness: string): boolean {
@@ -294,7 +310,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       const lines = status ? new Map(status.lines.map((l) => [l.id, l])) : null;
       const deviceBlocked = status ? new Map(status.devices.map((d) => [d.operatorId, !!d.newThread.blocked])) : null;
       const keyLines = await readKeyLines(mine.credentials);
-      setData({ all, allowed: mine.credentials, configured: mine.configured, myOperators, lines, opNames, deviceBlocked, keyLines, groups });
+      setData({ all, allowed: mine.credentials, configured: mine.configured, myOperators, lines, opNames, deviceBlocked, keyLines, groups, lineHarness: mine.lineHarness === true });
     } catch {
       setData('error');
     }
@@ -329,6 +345,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
     switch (why) {
       case 'device_unusable': return t('execCred.why.deviceUnusable');
       case 'harness_mismatch': return t('execCred.why.harnessMismatch');
+      case 'harness_not_installed': return t('execCred.why.harnessNotInstalled');
       case 'other_device': return t('execCred.why.otherDevice');
       case 'not_owner_added': return t('execCred.why.notOwnerAdded');
       case 'no_key': return t('execCred.why.noKey');
@@ -395,6 +412,19 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         // 빈 단계(화면에만 있음)로 옮기면 그 앞의 빈 단계는 저장에서 빠진다 — 서버가 1..n 으로 다시 매긴다(D2).
         const moveRow = (id: string, to: number) => { if (groups) saveGroups(moveToTier(groups, id, Math.min(to, groups.length))); };
         const hasDeviceLogins = data.all.some((r) => r.kind === 'local' && !isLegacyLocal(r));
+        // H7 — 줄 하네스 서버면 모든 줄이 자기 하네스로 산다(흐림 없음). 옛 서버·꺼짐이면 에이전트 하네스와 견준다(지금 그대로).
+        const fitsRow = (row: ExecCredentialRow) => data.lineHarness || credentialFitsHarness(row, harness);
+        /** 하네스 칩(H7) — 줄 하네스 서버에서만. 색은 따로 두지 않는다(글자로 읽힌다 — 색만으로 가르지 않는다). */
+        const harnessChip = (row: ExecCredentialRow) => {
+          const h = data.lineHarness ? rowHarness(row) : null;
+          if (!h) return null;
+          return (
+            <span data-testid={`exec-credential-harness-${row.id}`} title={t('execCred.harnessChip', { harness: harnessName(h) })}
+              className="rounded-row border border-accent bg-accent-surface px-1.5 text-meta font-normal text-accent">
+              {harnessName(h)}
+            </span>
+          );
+        };
         const rowName = (row: ExecCredentialRow) => (isLegacyLocal(row) ? t('execCred.localName') : row.name);
         const meta = (row: ExecCredentialRow) => (
           <>
@@ -405,7 +435,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 {row.operatorId && data.opNames.get(row.operatorId) ? ` · ${data.opNames.get(row.operatorId)}` : ''}
               </span>
             )}
-            {row.kind !== 'local' && row.harnesses.length > 0 && <span>{t('execCred.harnesses', { list: row.harnesses.join(' · ') })}</span>}
+            {row.kind !== 'local' && row.harnesses.length > 0 && !(data.lineHarness && rowHarness(row)) && <span>{t('execCred.harnesses', { list: row.harnesses.join(' · ') })}</span>}
             {row.kind === 'pool' && (row.poolName
               ? <span>{t('execCred.poolMeta', { pool: row.poolName })}</span>
               : <span>{t('execCred.poolHidden')}</span>)}
@@ -421,12 +451,12 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         // 1번(기본) 줄이 못 쓰이면 서버는 그 턴을 막는다 — 단계 없는 목록에서만 맞는 말이다(단계 그룹은 1단계 안 다른 줄을 고른다).
         // 순서는 막지 않고(잠깐 못 쓰는 줄을 앞에 둔 순서도 뜻이 있다) 경고만 한다. 기기 설정으로 도는 동안은 띠가 답이다.
         const head = ordered.find((r, i) => (canOrder ? i === 0 : r.isDefault === true));
-        const headDown = !groups && !laneWins && head !== undefined && (!head.usable || !credentialFitsHarness(head, harness));
+        const headDown = !groups && !laneWins && head !== undefined && (!head.usable || !fitsRow(head));
         const hasLocalRow = ordered.some((r) => isLegacyLocal(r));
         // 기기를 더할 때 함께 넣을 수 있는 줄: 아직 목록에 없고, 쓸 수 있고, 이 하네스에 맞는 것. 풀 줄은 그 기기의 풀만.
         // 최종 판정은 서버다(`usable_on`) — 여기는 고를 거리를 좁힐 뿐이다.
         const lineChoices = (operatorId: string) => data.all
-          .filter((r) => !allowedById.has(r.id) && r.usable && credentialFitsHarness(r, harness)
+          .filter((r) => !allowedById.has(r.id) && r.usable && fitsRow(r)
             && (r.kind !== 'pool' || poolMaybeOn(r, operatorId)))
           .map((r) => ({ id: r.id, name: `${rowName(r)} · ${kindLabel(r.kind)}`, kind: r.kind }));
         // 그 기기에서 쓸 줄이 하나도 없다(서버 판정) — 그 기기가 일을 못 잡는 설정 실수라 기기 칸에 남긴다(시안 v3 ③-4).
@@ -445,7 +475,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         /** 줄 하나. `n` = 단계 없는 목록의 번호(1부터), 단계 그룹이면 null(그룹 안 순서는 뜻이 없다). */
         const rowItem = (row: ExecCredentialRow, n: number | null, tierIdx: number | null) => {
           const i = n === null ? -1 : n - 1;
-          const fits = credentialFitsHarness(row, harness);
+          const fits = fitsRow(row);
           const name = rowName(row);
           const first = i === 0;
           // 옛 서버에는 순서가 없다 — 첫 줄이라고 기본이 아니다. 서버가 기본이라 한 줄만 기본이다.
@@ -466,6 +496,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               { until: limitUntilText(mark.until, now, locale) })
             : state === 'loggedOut' ? t('execCred.state.loggedOut')
               : state === 'noGrant' ? t('execCred.state.noGrant')
+                : state === 'notInstalled' ? t('execCred.state.notInstalled')
                 : state === 'unusable' ? t('execCred.unusable') : t('execCred.state.ok');
           // 배지 색: 쓸 수 있음 = 초록 점만 · 한도·로그인 끊김 = 경고(다음 단계로 넘어가는 까닭) · 못 씀 = 위험.
           const stateTone = state === 'ok' ? 'border-border text-fg-muted'
@@ -490,6 +521,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                     ? <PoolRowName row={row} onSaved={load} />
                     : name}
                   <span className={tag}>{kindLabel(row.kind)}</span>
+                  {harnessChip(row)}
                   {isLegacyLocal(row) && hasDeviceLogins && (
                     <span data-testid={`exec-credential-legacy-${row.id}`} title={t('execCred.legacyLocal.hint')} className={tag}>{t('execCred.legacyLocal')}</span>
                   )}
@@ -697,7 +729,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               </div>
             )}
             {addingKey > 0 && (
-              <AddExecKeyForm agentId={agentId} harness={harness} lineNumber={ordered.length + 1} unset={!data.configured} again={addingKey}
+              <AddExecKeyForm agentId={agentId} harness={harness} anyHarness={data.lineHarness} lineNumber={ordered.length + 1} unset={!data.configured} again={addingKey}
                 canCustomAddress={devices?.isAdmin ?? false}
                 onDone={(made, id) => { setAddingKey(0); if (made) { setKeyNote('added'); setFreshId(id ?? null); void load(); } }} />
             )}
@@ -733,7 +765,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                       {groupLabel(kind)} <span className="font-normal text-fg-subtle">{rows.length}</span>
                     </div>
                     {rows.map((row) => {
-                      const fits = credentialFitsHarness(row, harness);
+                      const fits = fitsRow(row);
                       const name = rowName(row);
                       const dim = !fits;
                       return (
@@ -745,6 +777,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                                 ? <PoolRowName row={row} onSaved={load} />
                                 : name}
                               <span className={tag}>{kindLabel(row.kind)}</span>
+                              {harnessChip(row)}
                               {isLegacyLocal(row) && hasDeviceLogins && (
                                 <span data-testid={`exec-credential-legacy-${row.id}`} title={t('execCred.legacyLocal.hint')} className={tag}>{t('execCred.legacyLocal')}</span>
                               )}

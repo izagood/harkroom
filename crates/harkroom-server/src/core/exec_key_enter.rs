@@ -116,15 +116,38 @@ pub fn parse(
     auth: &Auth,
     harness: &str,
 ) -> Result<KeyInput, ComboError> {
+    parse_with(body, account, auth, harness, false)
+}
+
+/// H7 — [`parse`] 에 `harness`(그 키 줄로 돌 하네스) 칸을 더한 것. 없으면 에이전트 기본 하네스(`default_harness`)다.
+/// 기본 하네스와 다른 하네스는 줄 하네스 판(`line_harness`, [`super::exec_credential::line_harness_on`])에서만 받는다 —
+/// 꺼져 있으면 고르기가 기본 하네스로만 판정하므로 그 줄은 넣어도 쓰이지 않는다. 공급자는 고른 하네스의 프로토콜과 맞아야 한다.
+pub fn parse_with(
+    body: &Value,
+    account: &Account,
+    auth: &Auth,
+    default_harness: &str,
+    line_harness: bool,
+) -> Result<KeyInput, ComboError> {
     let o = body.as_object().ok_or(ComboError::Invalid("body"))?;
     if o.keys().any(|k| {
         !matches!(
             k.as_str(),
-            "provider" | "baseUrl" | "value" | "model" | "env"
+            "provider" | "baseUrl" | "value" | "model" | "env" | "harness"
         )
     }) {
         return Err(ComboError::Invalid("body"));
     }
+    let harness = match o.get("harness") {
+        None | Some(Value::Null) => default_harness,
+        Some(Value::String(h)) if h == default_harness => default_harness,
+        Some(Value::String(h)) if line_harness => super::exec_credential::KEY_HARNESSES
+            .iter()
+            .copied()
+            .find(|x| *x == h)
+            .ok_or(ComboError::Invalid("harness"))?,
+        Some(_) => return Err(ComboError::Invalid("harness")),
+    };
     if !super::exec_credential::KEY_HARNESSES.contains(&harness) {
         return Err(ComboError::Invalid("harness"));
     }
@@ -286,6 +309,8 @@ pub struct Entered {
     /// 공급자 id, 직접 주소면 `None`.
     pub provider: Option<&'static str>,
     pub harness: String,
+    /// H7 — 이 넣기로 에이전트 하네스 집합에 새로 든 하네스(있으면 비밀 부여가 정지됐다).
+    pub new_harness: Option<String>,
 }
 
 #[derive(Debug)]
@@ -334,7 +359,9 @@ pub async fn enter(
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(ComboError::Forbidden)?;
-    let input = parse(body, account, auth, &harness)?;
+    let input = parse_with(body, account, auth, &harness, xc::line_harness_on())?;
+    // 줄로 돌 하네스 — 넣기 감사에 싣는다(H7: 기본 하네스 밖일 수 있다).
+    let harness = input.harnesses.first().cloned().unwrap_or(harness);
     let have: i64 = sqlx::query_scalar(ENTERED_COUNT_SQL)
         .bind(agent_id)
         .fetch_one(&mut *tx)
@@ -383,17 +410,13 @@ pub async fn enter(
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(ComboError::Forbidden)?;
-    sqlx::query(GRANT_INSERT_SQL)
-        .bind(s.secret_id)
-        .bind(agent_id)
-        .bind(actor)
-        .execute(&mut *tx)
-        .await?;
     sqlx::query(xc::ALLOW_SEED_LOCAL_SQL)
         .bind(actor)
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
+    // H7 — 줄의 하네스가 집합에 새로 드나(247 트리거가 집합에 넣고 이 에이전트의 비밀 부여를 정지한다, X5b security ①).
+    let new_harness = xc::line_new_harness(&mut tx, agent_id, &credential_id).await;
     sqlx::query_scalar::<_, i32>(xc::ALLOW_ADD_SQL)
         .bind(actor)
         .bind(agent_id)
@@ -401,6 +424,14 @@ pub async fn enter(
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(ComboError::Forbidden)?;
+    // 부여는 줄을 넣은 **뒤에** 건다 — 새 하네스로 집합이 바뀌면 그 앞의 부여는 정지되지만, 사람이 이 하네스로 돌 줄이라고 보고
+    // 방금 넣은 키의 부여는 바뀐 정의 위에서 준 것이다. 하네스가 같으면 순서는 뜻이 없다.
+    sqlx::query(GRANT_INSERT_SQL)
+        .bind(s.secret_id)
+        .bind(agent_id)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(xc::ALLOW_PROMOTE_SQL)
         .bind(actor)
         .bind(agent_id)
@@ -416,6 +447,7 @@ pub async fn enter(
         credential_id,
         provider: input.provider,
         harness,
+        new_harness,
     })
 }
 
@@ -513,6 +545,33 @@ pub async fn enter_route(
                 },
             )
             .await;
+            if let Some(h) = &done.new_harness {
+                // H1(D3)·X5b 와 같은 감사 — 하네스 집합이 저절로 늘었고 부여가 정지됐다.
+                for (action, detail) in [
+                    (
+                        "agent.harnesses.auto",
+                        serde_json::json!({ "credentialId": done.credential_id, "added": [h] }),
+                    ),
+                    (
+                        "secret.grant.suspended",
+                        serde_json::json!({ "reason": super::agent_harness::SUSPEND_REASON,
+                            "fields": ["harnesses"], "added": [h], "credentialId": done.credential_id }),
+                    ),
+                ] {
+                    crate::write::record_audit(
+                        &st.write,
+                        crate::write::AuditEntry {
+                            action,
+                            actor_id: Some(&me.id),
+                            actor_handle: Some(&me.handle),
+                            target: Some(&agent_id),
+                            ip: ip.as_deref(),
+                            detail,
+                        },
+                    )
+                    .await;
+                }
+            }
             json_ok(
                 StatusCode::CREATED,
                 serde_json::json!({ "id": done.credential_id }),
@@ -618,6 +677,34 @@ mod tests {
             ),
             Err(ComboError::Invalid("provider"))
         ));
+    }
+
+    #[test]
+    fn chosen_harness_only_on_line_harness() {
+        let a = account("human", "member");
+        let body = json!({"provider": "openai", "value": "k", "harness": "codex"});
+        // 꺼짐: 기본 하네스 밖은 거절, 같으면 받는다.
+        assert!(matches!(
+            parse_with(&body, &a, &via(), "claude-code", false),
+            Err(ComboError::Invalid("harness"))
+        ));
+        assert!(parse_with(&body, &a, &via(), "codex", false).is_ok());
+        // 켜짐: 고른 하네스로 줄을 만들고, 공급자는 그 하네스와 맞아야 한다.
+        let ok = parse_with(&body, &a, &via(), "claude-code", true).unwrap();
+        assert_eq!(ok.harnesses, vec!["codex"]);
+        assert_eq!(ok.provider, Some("openai"));
+        let bad = json!({"provider": "anthropic", "value": "k", "harness": "codex"});
+        assert!(matches!(
+            parse_with(&bad, &a, &via(), "claude-code", true),
+            Err(ComboError::Invalid("provider"))
+        ));
+        for h in [json!("gemini"), json!("../codex"), json!(1)] {
+            let b = json!({"provider": "openai", "value": "k", "harness": h});
+            assert!(matches!(
+                parse_with(&b, &a, &via(), "claude-code", true),
+                Err(ComboError::Invalid("harness"))
+            ));
+        }
     }
 
     #[test]

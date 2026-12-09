@@ -122,7 +122,7 @@ pub async fn list_allowed(
     match xc::list_allowed(&st.write, &me, &auth, &agent_id).await {
         Ok((configured, v)) => json_ok(
             StatusCode::OK,
-            json!({ "configured": configured, "credentials": v }),
+            json!({ "configured": configured, "credentials": v, "lineHarness": xc::line_harness_on() }),
         ),
         Err(e) => fail(e),
     }

@@ -54,6 +54,44 @@ describe('AgentExecCredentials', () => {
     await waitFor(() => expect(api.allowAgentExecCredential).toHaveBeenCalledWith('a1', 'team key'));
   });
 
+  it('H7 — 줄 하네스 서버면 다른 하네스 줄도 흐리지 않고, 줄마다 하네스 칩을 달고, 깔린 기기가 없으면 그렇게 적는다', async () => {
+    const codexPool = cred('codex pool', 'pool', { harnesses: ['codex'], operatorId: 'op-1', position: 0, isDefault: true, harness: 'codex' });
+    const api = fakeApi({
+      execCredentials: vi.fn(async () => [codexPool, cred('router key', 'key', { harnesses: ['opencode'] }), LOCAL]),
+      agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [codexPool], lineHarness: true })),
+      agentExecLines: vi.fn(async (): Promise<ExecLinesView> => ({
+        configured: true, harness: 'claude-code', deviceGate: false,
+        lines: [{ id: 'codex pool', kind: 'pool', position: 0, isDefault: true, humanPins: 0,
+          devices: [{ operatorId: 'op-1', usable: false, why: 'harness_not_installed' }] }],
+        devices: [{ operatorId: 'op-1', assigned: true, usable: true, newThread: {} }],
+      })),
+    });
+    setController(new Controller(api));
+    render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit />);
+    await screen.findByTestId('exec-credential-harness-codex pool');
+    expect(screen.getByTestId('exec-credential-harness-codex pool').textContent).toBe('Codex');
+    // 「이 하네스로 못 쓴다」 줄은 없다.
+    expect(screen.queryByTestId('exec-credential-reason-codex pool')).toBeNull();
+    expect(screen.getByTestId('exec-credential-state-codex pool').getAttribute('data-state')).toBe('notInstalled');
+    expect(screen.getByTestId('exec-credential-state-codex pool').textContent).toContain('깔린 기기 없음');
+    // 더할 줄도 흐리지 않고 더할 수 있다(키 줄은 하네스가 하나라 칩도 선다).
+    expect(screen.getByTestId('exec-credential-router key').getAttribute('data-dim')).toBe('false');
+    expect((screen.getByTestId('exec-credential-add-router key') as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByTestId('exec-credential-harness-router key').textContent).toBe('OpenCode');
+  });
+
+  it('H7 — 옛 서버(lineHarness 없음)는 하네스 칩 없이 지금처럼 흐린다', async () => {
+    const api = fakeApi({
+      execCredentials: vi.fn(async () => [cred('router key', 'key', { harnesses: ['opencode'] }), LOCAL]),
+      agentExecCredentials: vi.fn(async () => ({ configured: false, credentials: [] })),
+    });
+    setController(new Controller(api));
+    render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit />);
+    await screen.findByTestId('exec-credential-router key');
+    expect(screen.getByTestId('exec-credential-router key').getAttribute('data-dim')).toBe('true');
+    expect(screen.queryByTestId('exec-credential-harness-router key')).toBeNull();
+  });
+
   it('줄 상태 답이 오면 줄마다 기기 칩·못 쓰는 까닭·고정 스레드 수를 그린다', async () => {
     const api = fakeApi({
       execCredentials: vi.fn(async () => [cred('team key', 'key'), cred('pool a', 'pool', { operatorId: 'op-1' }), LOCAL]),
