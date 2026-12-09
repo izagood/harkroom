@@ -5,7 +5,7 @@
 //! - 에이전트 칸은 **한 번 정하면 그대로다** — 이미 있으면 바꾸지 않고 `already: true` 로 지금 값을 돌려준다.
 //! - 사람 칸은 덮어쓰고, 비우면(`DELETE` 또는 빈 글자) null 이 되어 자동 제목으로 돌아간다.
 //! - 바뀌면 같은 트랜잭션에서 `thread.title.changed` 를 그 채널 청중에게 낸다.
-//! - 목록 행에는 [`attach_thread_title`] 이 루트 행에 `threadTitle` 을 싣는다.
+//! - 목록 행에는 `msg_list::attach_thread_title` 이 루트 행에 `threadTitle` 을 싣는다.
 use super::audience::audience_on;
 use super::msg_post::gate_sql;
 use super::msg_read::channel_visible;
@@ -25,7 +25,10 @@ pub const THREAD_TITLE_PRIVILEGES: &[(&str, &str)] = &[
     ("thread_title", "SELECT"),
     ("thread_title", "INSERT"),
     ("thread_title", "UPDATE"),
+    ("event_outbox", "INSERT"),
 ];
+/// 시퀀스 권한 — `event_outbox.id` 는 bigserial.
+pub const THREAD_TITLE_SEQUENCE_PRIVILEGES: &[(&str, &str)] = &[("event_outbox_id_seq", "USAGE")];
 
 /// 제목 상한(글자) — 마이그 250 의 check 와 같다.
 pub const MAX_THREAD_TITLE: usize = 80;
@@ -99,7 +102,10 @@ pub async fn write(
         TitleWrite::AgentOnce(t) => {
             if before.agent.is_some() {
                 tx.rollback().await?;
-                return Ok(Wrote { row: before, changed: false });
+                return Ok(Wrote {
+                    row: before,
+                    changed: false,
+                });
             }
             sqlx::query(
                 "insert into thread_title (thread_root_id, agent_title, agent_set_by, agent_set_at) \
@@ -113,12 +119,18 @@ pub async fn write(
             .bind(who)
             .execute(&mut *tx)
             .await?;
-            TitleRow { agent: Some(t.clone()), manual: before.manual.clone() }
+            TitleRow {
+                agent: Some(t.clone()),
+                manual: before.manual.clone(),
+            }
         }
         TitleWrite::Manual(t) => {
             if before.manual == *t {
                 tx.rollback().await?;
-                return Ok(Wrote { row: before, changed: false });
+                return Ok(Wrote {
+                    row: before,
+                    changed: false,
+                });
             }
             sqlx::query(
                 "insert into thread_title (thread_root_id, manual_title, manual_set_by, manual_set_at) \
@@ -131,7 +143,10 @@ pub async fn write(
             .bind(who)
             .execute(&mut *tx)
             .await?;
-            TitleRow { agent: before.agent.clone(), manual: t.clone() }
+            TitleRow {
+                agent: before.agent.clone(),
+                manual: t.clone(),
+            }
         }
     };
     let audience = audience_on(&mut tx, channel).await?.to_json();
@@ -147,25 +162,10 @@ pub async fn write(
     )
     .await?;
     tx.commit().await?;
-    Ok(Wrote { row: after, changed: true })
-}
-
-/// 목록 행(JSON 객체 글자들)의 루트 행에 `threadTitle` 을 싣는다. 제목이 없는 루트에는 칸을 달지 않는다.
-pub async fn titles_for(read: &PgPool, roots: &[String]) -> sqlx::Result<Vec<(String, TitleRow)>> {
-    if roots.is_empty() {
-        return Ok(Vec::new());
-    }
-    let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
-        "select thread_root_id::text, agent_title, manual_title from thread_title \
-         where thread_root_id = any($1::uuid[]) and (agent_title is not null or manual_title is not null)",
-    )
-    .bind(roots)
-    .fetch_all(read)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, agent, manual)| (id, TitleRow { agent, manual }))
-        .collect())
+    Ok(Wrote {
+        row: after,
+        changed: true,
+    })
 }
 
 // ─── HTTP(사람) ───
@@ -185,7 +185,12 @@ fn code_err(status: StatusCode, code: &str) -> Response {
 }
 
 /// 사람·세션·루트·보관 안 됨·보임을 확인하고 채널 id 를 돌려준다.
-async fn human_gate(w: &PgPool, me: &crate::auth::Account, via: Option<Via>, root: &str) -> Result<String, Response> {
+async fn human_gate(
+    w: &PgPool,
+    me: &crate::auth::Account,
+    via: Option<Via>,
+    root: &str,
+) -> Result<String, Response> {
     if me.kind != "human" || via != Some(Via::Session) {
         return Err(code_err(StatusCode::FORBIDDEN, "human_only"));
     }
@@ -243,12 +248,26 @@ pub async fn put_title(
     {
         Some(Value::String(s)) => match clean_title(&s) {
             Ok(t) => t,
-            Err(()) => return json_err(StatusCode::BAD_REQUEST, "invalid_request", "title: too long"),
+            Err(()) => {
+                return json_err(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "title: too long",
+                );
+            }
         },
         Some(Value::Null) => None,
         _ => return json_err(StatusCode::BAD_REQUEST, "invalid_request", "title: invalid"),
     };
-    match write(&st.write, &me.id, &channel, &root, &TitleWrite::Manual(title)).await {
+    match write(
+        &st.write,
+        &me.id,
+        &channel,
+        &root,
+        &TitleWrite::Manual(title),
+    )
+    .await
+    {
         Ok(w) => answer(w),
         Err(e) => internal(e),
     }
@@ -264,7 +283,15 @@ pub async fn delete_title(
         Ok(c) => c,
         Err(r) => return r,
     };
-    match write(&st.write, &me.id, &channel, &root, &TitleWrite::Manual(None)).await {
+    match write(
+        &st.write,
+        &me.id,
+        &channel,
+        &root,
+        &TitleWrite::Manual(None),
+    )
+    .await
+    {
         Ok(w) => answer(w),
         Err(e) => internal(e),
     }
@@ -281,8 +308,14 @@ pub fn routes(
         .put("/threads/{rootId}/title", put_title)
         .delete("/threads/{rootId}/title", delete_title)
         .map(|r| {
-            r.route_layer(axum::middleware::from_fn_with_state(auth, crate::auth::layer))
-                .layer(axum::middleware::from_fn_with_state(cors, crate::cors::layer))
+            r.route_layer(axum::middleware::from_fn_with_state(
+                auth,
+                crate::auth::layer,
+            ))
+            .layer(axum::middleware::from_fn_with_state(
+                cors,
+                crate::cors::layer,
+            ))
         })
         .finish();
     crate::route_table::Routes {
@@ -298,7 +331,10 @@ mod tests {
 
     #[test]
     fn clean_title_folds_whitespace_and_caps_length() {
-        assert_eq!(clean_title("  창 제목\n 고치기 "), Ok(Some("창 제목 고치기".into())));
+        assert_eq!(
+            clean_title("  창 제목\n 고치기 "),
+            Ok(Some("창 제목 고치기".into()))
+        );
         assert_eq!(clean_title(" \n "), Ok(None));
         assert_eq!(clean_title(&"가".repeat(80)), Ok(Some("가".repeat(80))));
         assert_eq!(clean_title(&"가".repeat(81)), Err(()));
@@ -307,7 +343,10 @@ mod tests {
     #[test]
     fn row_json_is_null_when_both_empty() {
         assert_eq!(TitleRow::default().to_json(), Value::Null);
-        let r = TitleRow { agent: Some("a".into()), manual: None };
+        let r = TitleRow {
+            agent: Some("a".into()),
+            manual: None,
+        };
         assert_eq!(r.to_json(), json!({ "agent": "a", "manual": null }));
     }
 }

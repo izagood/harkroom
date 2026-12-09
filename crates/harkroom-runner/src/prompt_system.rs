@@ -387,6 +387,7 @@ pub fn thread_note_section(memory: &MemoryContext) -> Vec<String> {
             "`<thread-note>` 로 자동으로 실린다. 머리줄에 메모 뒤로 새 글·계획판 변경이 있다고 적혀 있으면 메모가 낡은 것이다 — 본문을 믿기 전에 그 글·계획판을 본다.",
             "쓰거나 지울 때는 읽은 `updatedAt` 을 `ifUpdatedAt` 으로 꼭 준다(새로 쓸 땐 `null`) — 빠지거나 낡으면 거절되고 지금 메모가 같이 오니 합쳐서 다시 쓴다.",
             "스레드를 넘는 대장(열린 위임·검토 대기 목록)은 따로 적지 말고 `thread.note.list` 로 내 메모 목록을 본다.",
+            "스레드에 처음 답하는 턴이면 같은 턴에 `thread.title`(threadRootId·title)로 그 스레드의 일을 가리키는 40자 안팎 명사구 제목을 한 번 적는다(부른 이름·링크 없이) — 이미 있으면 `already: true` 로 그대로 두고 다시 쓰지 않는다.",
         ],
     );
     if !matches!(memory, MemoryContext::Unavailable) {

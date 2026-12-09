@@ -7,7 +7,7 @@
 --   (이미 있으면 도구가 아무것도 바꾸지 않는다) — 창 제목이 흔들리면 창을 못 찾는다.
 -- - manual_title: 사람이 ✎/F2 로 고친 제목. 비우면(null) 자동 제목으로 돌아간다. 참여자 모두에게 같은 값이다(개인 별칭 아님).
 --
--- 쓰기 역할 GRANT: `thread_title` select·insert·update. 없으면 MCP `thread.title` 과 사람 쓰기 길이 닫히고(기동 로그),
+-- 쓰기 역할 GRANT: `thread_title` select·insert·update (+ 이벤트용 `event_outbox` insert·`event_outbox_id_seq` usage — 이미 있는 것). 없으면 MCP `thread.title` 과 사람 쓰기 길이 닫히고(기동 로그),
 -- `HARKROOM_REQUIRE_GRANTS=1` 이면 기동을 거절한다. 읽기는 읽기 역할(pg_read_all_data)로 한다.
 create table thread_title (
   -- 채널 삭제(#155)는 message 를 실제로 지운다 — 제목이 그것을 막으면 안 된다(thread_note 와 같이 cascade).
