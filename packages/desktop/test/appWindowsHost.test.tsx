@@ -213,17 +213,20 @@ describe('계획판 창', () => {
     expect(popup.querySelector('[data-testid="window-back-to-main"]')!.textContent).toContain('⇲');
   });
 
-  it('글로 가면 메인 창을 앞으로 가져와 열고, 창은 닫지 않는다', async () => {
+  it('글로 가면 메인은 옮기지 않고 그 글의 스레드 창을 열며, 계획 창은 닫지 않는다(2026-12-09 소유자 신고)', async () => {
     withPlan();
     const c = await openPlan();
-    const focus = vi.spyOn(window, 'focus').mockImplementation(() => undefined);
+    const m2 = useAppStore.getState().messages.c1!.find((m) => m.id === 'm2')!;
+    const extra = { resolveMessage: vi.fn(async () => m2), jumpInWindow: vi.fn(async () => undefined) };
+    Object.assign(c, extra);
     const popup = wins[0]!.document;
     await waitFor(() => expect(popup.querySelector('[data-testid="plan-row"]')).toBeTruthy());
     act(() => { (popup.querySelector('[data-testid="plan-row"]') as HTMLElement).click(); });
-    await waitFor(() => expect(c.openMessage).toHaveBeenCalledWith('m2'));
-    expect(focus).toHaveBeenCalled();
+    await waitFor(() => expect(extra.jumpInWindow).toHaveBeenCalledWith('thread-m1', expect.objectContaining({ id: 'm2' }), 'thread'));
+    expect(useAppWindows.getState().entries.map((e) => e.key)).toContain('thread-m1');
+    expect(c.openMessage).not.toHaveBeenCalled();
+    expect(c.openThread).not.toHaveBeenCalled();
     expect(wins[0]!.closed).toBe(false);
-    focus.mockRestore();
   });
 
   it('그 스레드가 새 창에 열려 있으면 그 창을 앞으로 가져오고 메인은 옮기지 않는다', async () => {
@@ -233,7 +236,7 @@ describe('계획판 창', () => {
     const popup = wins[0]!.document;
     await waitFor(() => expect(popup.querySelector('[data-testid="plan-row"]')).toBeTruthy());
     act(() => { (popup.querySelector('[data-testid="plan-row"]') as HTMLElement).click(); });
-    await waitFor(() => expect(c.highlightInThreadWindow).toHaveBeenCalledWith('c1', 'm1', 'm2'));
+    await waitFor(() => expect(c.highlightInThreadWindow).toHaveBeenCalledWith('thread-m1', 'c1', 'm1', 'm2'));
     expect(wins[1]!.focus).toHaveBeenCalled();
     expect(c.openMessage).not.toHaveBeenCalled();
   });

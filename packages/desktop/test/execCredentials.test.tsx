@@ -4,7 +4,7 @@ import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/re
 import type { MessageRow } from '@harkroom/shared';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { Controller, setController } from '../src/state/controller';
-import { AgentExecCredentials, limitMark, limitUntilText, tierChoices } from '../src/components/settings/AgentExecCredentials';
+import { AgentExecCredentials, isLegacyLocal, limitMark, limitUntilText, mergeIntoAbove, moveToTier, rowState, swapTiers, tierGroupsOf } from '../src/components/settings/AgentExecCredentials';
 import { ThreadCredentialChips, useThreadCredentialRows } from '../src/components/ThreadCredentialChips';
 
 /** 패널처럼 훅으로 한 번 읽어 칩 줄에 넘긴다. */
@@ -90,9 +90,12 @@ describe('AgentExecCredentials', () => {
     expect(screen.queryByTestId('exec-credential-pins-pool a')).toBeNull();
     // 어느 기기에서도 못 쓰는 줄은 까닭을 줄로 적는다.
     expect(screen.getByTestId('exec-credential-why-team key').textContent).toBe('키가 이 에이전트에게 주어지지 않았다');
-    expect(screen.getByTestId('exec-credential-pins-team key').textContent).toBe('스레드 2곳에 고정됨');
-    // 모든 기기에서 못 쓰는 줄은 기본이어도 「지금 씀」이 아니다.
-    expect(screen.getByTestId('exec-credential-team key').getAttribute('data-now')).toBe('false');
+    expect(screen.getByTestId('exec-credential-pins-team key').textContent).toBe('스레드 2곳에서 선호');
+    // 모든 기기에서 부여가 없는 줄은 상태 배지가 「비밀 부여 없음」이다. 「지금 씀」은 어디에도 없다(P4).
+    expect(screen.getByTestId('exec-credential-state-team key').getAttribute('data-state')).toBe('noGrant');
+    expect(screen.getByTestId('exec-credential-state-team key').textContent).toBe('비밀 부여 없음');
+    expect(screen.getByTestId('exec-credential-state-pool a').textContent).toBe('쓸 수 있음');
+    expect(screen.queryByText('지금 씀')).toBeNull();
   });
 
   it('한도 표지(RT9): 한도에 걸린 줄에 「구독 한도 — hh:mm까지」를 달고, 남의 기기 풀 줄·지난 표지는 그리지 않는다', async () => {
@@ -130,16 +133,17 @@ describe('AgentExecCredentials', () => {
     });
     setController(new Controller(api));
     render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit />);
-    const mark = await screen.findByTestId('exec-credential-limit-pool mine');
+    const mark = await screen.findByTestId('exec-credential-state-pool mine');
+    expect(mark.getAttribute('data-state')).toBe('limit');
     const hhmm = soon.toLocaleTimeString('ko', { hour: '2-digit', minute: '2-digit', hour12: false });
     const text = limitUntilText(soon, Date.now(), 'ko');
     expect(mark.textContent).toBe(`구독 한도 — ${text}까지`);
     expect(text).toContain(hhmm);
-    expect(screen.getByTestId('exec-credential-limit-team key').textContent).toBe(`키 하루 상한 — ${text}까지`);
-    expect(screen.queryByTestId('exec-credential-limit-pool theirs')).toBeNull();
-    expect(screen.queryByTestId('exec-credential-limit-local-1')).toBeNull();
-    // 표시뿐이다 — 한도에 걸려도 「지금 씀」·못 쓰는 까닭은 서버 판정 그대로다.
-    expect(screen.getByTestId('exec-credential-pool mine').getAttribute('data-now')).toBe('true');
+    expect(screen.getByTestId('exec-credential-state-team key').textContent).toBe(`키 하루 상한 — ${text}까지`);
+    // 남의 기기 풀 줄은 한도 시각을 내지 않는다 — 어느 기기에서도 못 쓰는 줄로만 보인다. 지난 표지는 그리지 않는다.
+    expect(screen.getByTestId('exec-credential-state-pool theirs').getAttribute('data-state')).toBe('unusable');
+    expect(screen.getByTestId('exec-credential-state-pool theirs').textContent).not.toContain('까지');
+    expect(screen.getByTestId('exec-credential-state-local-1').getAttribute('data-state')).toBe('ok');
   });
 
   it('limitMark·limitUntilText: 모르는 까닭은 뭉뚱그리고, 날이 다르면 날짜를 붙인다', () => {
@@ -245,16 +249,16 @@ describe('AgentExecCredentials', () => {
     it('기기 API 키 설정이 남아 있고 1번이 로컬 줄이면 1번은 기본만이고 지금 씀·강조는 세우지 않는다(띠가 단다)', async () => {
       setup([{ ...K1, position: 1, isDefault: false }, { ...LOCAL, position: 0, isDefault: true }], {}, true);
       await screen.findByTestId('exec-credentials-order');
-      expect(screen.getByTestId(`exec-credential-${LOCAL.id}`).getAttribute('data-now')).toBe('false');
+      expect(screen.queryByText('지금 씀')).toBeNull();
       expect(screen.queryByTestId('exec-credential-default-badge')).toBeNull();
       expect(screen.queryByText('지금 씀')).toBeNull();
     });
 
-    it('기기 API 키 설정이 남아 있어도 1번이 풀 줄·키 줄이면 그 줄이 지금 씀이다 — 기기 설정은 안 쓰인다(s363 R6c)', async () => {
+    it('기기 API 키 설정이 남아 있어도 1번이 풀 줄·키 줄이면 목록이 평소대로 그린다 — 「지금 씀」은 없다(P4)', async () => {
       setup([{ ...K1, position: 1, isDefault: false }, { ...P1, position: 0, isDefault: true }], {}, true);
       await screen.findByTestId('exec-credentials-order');
-      expect(screen.getByTestId('exec-credential-p1').getAttribute('data-now')).toBe('true');
-      expect(screen.getAllByText('지금 씀')).toHaveLength(1);
+      expect(screen.queryByText('지금 씀')).toBeNull();
+      expect(screen.queryByText('지금 씀')).toBeNull();
     });
 
     it('1번 줄이 못 쓰이면 목록 위에 경고 한 줄 — 쓸 수 있는 1번에는 없고, 기기 설정이 남아 있어도 선다(대신 돌지 않는다)', async () => {
@@ -313,15 +317,15 @@ describe('AgentExecCredentials', () => {
       expect(screen.queryByTestId('exec-credentials-stdio-warn')).toBeNull();
     });
 
-    it('position 순서로 그리고 1번만 기본·지금 씀이다, Default 라디오는 없다', async () => {
+    it('position 순서로 그린다, 「지금 씀」·Default 라디오는 없다(P4)', async () => {
       setup([{ ...K1, position: 1, isDefault: false }, { ...P1, position: 0, isDefault: true }]);
       await screen.findByTestId('exec-credentials-order');
       expect(order()).toEqual(['exec-credential-p1', 'exec-credential-k1']);
-      expect(screen.getByTestId('exec-credential-p1').getAttribute('data-now')).toBe('true');
-      expect(screen.getByTestId('exec-credential-k1').getAttribute('data-now')).toBe('false');
+      expect(screen.queryByText('지금 씀')).toBeNull();
+      expect(screen.queryByText('지금 씀')).toBeNull();
       // 「지금 씀」은 알약 하나로만 — 줄 바탕을 주황으로 채우지 않는다(designer s415 A).
       expect(screen.getByTestId('exec-credential-p1').className).not.toContain('bg-accent-surface');
-      expect(screen.getByTestId('exec-credential-p1').textContent).toContain('지금 씀');
+      expect(screen.getByTestId('exec-credential-p1').textContent).not.toContain('지금 씀');
       expect(screen.queryByTestId('exec-credential-default-badge')).toBeNull();
       expect(screen.queryByRole('radio')).toBeNull();
       // 목록에 넣은 줄은 아래 「더할 수 있는 자격」에 다시 나오지 않는다.
@@ -338,12 +342,12 @@ describe('AgentExecCredentials', () => {
       await waitFor(() => expect(api.setAgentExecCredentialOrder).toHaveBeenCalledWith('a1', ['k1', 'p1']));
     });
 
-    it('못 쓰는 1번 줄은 「지금 씀」이 아니다 — 못 씀으로 남고 뺄 수 있다', async () => {
+    it('못 쓰는 1번 줄은 「쓸 수 없음」으로 남고 뺄 수 있다', async () => {
       const api = setup([{ ...DEAD, position: 0, isDefault: true }, { ...P1, position: 1 }]);
       const row = await screen.findByTestId('exec-credential-k2');
-      expect(row.getAttribute('data-now')).toBe('false');
+      expect(screen.queryByText('지금 씀')).toBeNull();
       expect(row.textContent).toContain('쓸 수 없음');
-      expect(screen.getByTestId('exec-credential-p1').getAttribute('data-now')).toBe('false');
+      expect(screen.queryByText('지금 씀')).toBeNull();
       fireEvent.click(screen.getByTestId('exec-credential-remove-k2'));
       await waitFor(() => expect(api.disallowAgentExecCredential).toHaveBeenCalledWith('a1', 'k2'));
     });
@@ -362,7 +366,7 @@ describe('AgentExecCredentials', () => {
       setup([{ ...K1, isDefault: false }, { ...P1, isDefault: false }]);
       await screen.findByTestId('exec-credentials-order');
       expect(screen.queryByTestId('exec-credential-default-badge')).toBeNull();
-      expect(screen.getByTestId('exec-credential-k1').getAttribute('data-now')).toBe('false');
+      expect(screen.queryByText('지금 씀')).toBeNull();
       // 기본이 없으니 두 줄 모두 「맨 위로」(= 기본 정하기)가 선다.
       expect(screen.getByTestId('exec-credential-top-k1')).toBeTruthy();
       expect(screen.getByTestId('exec-credential-top-p1')).toBeTruthy();
@@ -380,61 +384,176 @@ describe('AgentExecCredentials', () => {
       await waitFor(() => expect(api.disallowAgentExecCredential).toHaveBeenCalled());
     });
 
-    it('단계(X7): 서버가 단계를 답하면 줄마다 고르개가 서고, 바꾸면 줄 전부의 단계를 보낸다', async () => {
-      const api = setup([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }, { ...LOCAL, position: 2 }], {
-        agentExecCredentialTiers: vi.fn(async () => new Map([['p1', 1], ['k1', 1], ['local-1', 2]])),
-        setAgentExecCredentialTiers: vi.fn(async () => undefined),
+    it('단계 그룹(P4): 단계가 위에서부터 그룹으로 쌓이고, 머리에는 이름·줄 수만 — 기기·「지금 씀」은 없다', async () => {
+      setup([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }, { ...LOCAL, position: 2 }], {
+        agentExecCredentialTierGroups: vi.fn(async () => [['p1', 'k1'], ['local-1']]),
       });
-      const sel = await screen.findByTestId('exec-credential-tier-local-1') as HTMLSelectElement;
-      expect(screen.getByTestId('exec-credentials-tier-desc').textContent).toContain('다음 단계');
-      expect(sel.value).toBe('2');
-      expect((screen.getByTestId('exec-credential-tier-k1') as HTMLSelectElement).value).toBe('1');
-      // 같은 단계에 여러 줄을 둘 수 있다 — 로컬도 1단계로.
-      fireEvent.change(sel, { target: { value: '1' } });
-      await waitFor(() => expect(api.setAgentExecCredentialTiers).toHaveBeenCalledWith('a1', [
-        { credentialId: 'p1', tier: 1 }, { credentialId: 'k1', tier: 1 }, { credentialId: 'local-1', tier: 1 },
-      ]));
+      const box = await screen.findByTestId('exec-credentials-tiers');
+      expect(screen.queryByTestId('exec-credentials-order')).toBeNull();
+      const tiers = Array.from(box.querySelectorAll('[data-testid^="exec-tier-"][role="group"]'));
+      expect(tiers.map((el) => el.getAttribute('aria-label'))).toEqual(['1단계', '2단계']);
+      expect(screen.getByTestId('exec-tier-count-1').textContent).toBe('2줄');
+      expect(screen.getByTestId('exec-tier-1').querySelector('[data-testid="exec-credential-k1"]')).toBeTruthy();
+      expect(screen.getByTestId('exec-tier-2').querySelector('[data-testid="exec-credential-local-1"]')).toBeTruthy();
+      // 단계 설명이 목록 설명을 대신한다 — 「1번이 기본」은 단계 그룹에서 맞지 않는 말이다.
+      expect(screen.getByText(/다음 단계는 앞 단계 줄이 모두/)).toBeTruthy();
+      expect(screen.queryByText(/1번이 기본이다/)).toBeNull();
+      expect(screen.queryByText('지금 씀')).toBeNull();
+      // 그룹 안 순서는 없다 — 줄 번호·↑↓ 대신 「옮기기」다.
+      expect(screen.queryByTestId('exec-credential-up-k1')).toBeNull();
+      expect((screen.getByTestId('exec-tier-up-1') as HTMLButtonElement).disabled).toBe(true);
+      expect((screen.getByTestId('exec-tier-down-2') as HTMLButtonElement).disabled).toBe(true);
     });
 
-    it('단계(X7): 단계 답에 없는 줄은 맨 뒤(100)로 보고, 400 이면 「목록이 바뀌었다」고 적는다', async () => {
-      const api = setup([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }], {
-        agentExecCredentialTiers: vi.fn(async () => new Map([['p1', 1]])),
-        setAgentExecCredentialTiers: vi.fn(async () => { throw new ApiError(400, 'invalid_request', 'tiers: invalid'); }),
+    it('단계 그룹(P4): 줄을 다른 단계·새 단계로 옮기면 그룹 전부를 보낸다, 비게 된 단계는 빠진다(D2)', async () => {
+      const api = setup([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }, { ...LOCAL, position: 2 }], {
+        agentExecCredentialTierGroups: vi.fn(async () => [['p1', 'k1'], ['local-1']]),
+        setAgentExecCredentialTierGroups: vi.fn(async () => undefined),
       });
-      const sel = await screen.findByTestId('exec-credential-tier-k1') as HTMLSelectElement;
-      expect(sel.value).toBe('100');
-      expect(sel.textContent).toContain('맨 뒤 단계');
-      fireEvent.change(sel, { target: { value: '2' } });
-      await waitFor(() => expect(api.setAgentExecCredentialTiers).toHaveBeenCalledWith('a1', [
-        { credentialId: 'p1', tier: 1 }, { credentialId: 'k1', tier: 2 },
-      ]));
+      const sel = await screen.findByTestId('exec-credential-move-local-1') as HTMLSelectElement;
+      fireEvent.change(sel, { target: { value: '0' } });
+      await waitFor(() => expect(api.setAgentExecCredentialTierGroups).toHaveBeenCalledWith('a1', [['p1', 'k1', 'local-1']]));
+      fireEvent.change(screen.getByTestId('exec-credential-move-k1'), { target: { value: '2' } });
+      await waitFor(() => expect(api.setAgentExecCredentialTierGroups).toHaveBeenLastCalledWith('a1', [['p1'], ['local-1'], ['k1']]));
+    });
+
+    it('단계 그룹(P4): 단계 ↑·위 단계와 합치기, 새 빈 단계는 화면에만 있고 지울 수 있다', async () => {
+      const api = setup([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }, { ...LOCAL, position: 2 }], {
+        agentExecCredentialTierGroups: vi.fn(async () => [['p1'], ['k1'], ['local-1']]),
+        setAgentExecCredentialTierGroups: vi.fn(async () => undefined),
+      });
+      fireEvent.click(await screen.findByTestId('exec-tier-up-3'));
+      await waitFor(() => expect(api.setAgentExecCredentialTierGroups).toHaveBeenCalledWith('a1', [['p1'], ['local-1'], ['k1']]));
+      fireEvent.click(await screen.findByTestId('exec-tier-menu-2'));
+      fireEvent.click(screen.getByRole('menuitem', { name: '위 단계와 합치기' }));
+      await waitFor(() => expect(api.setAgentExecCredentialTierGroups).toHaveBeenLastCalledWith('a1', [['p1', 'k1'], ['local-1']]));
+      const calls = (api.setAgentExecCredentialTierGroups as ReturnType<typeof vi.fn>).mock.calls.length;
+      fireEvent.click(screen.getByTestId('exec-tier-new'));
+      const empty = await screen.findByTestId('exec-tier-4');
+      expect(empty.getAttribute('data-empty')).toBe('true');
+      expect(screen.getByTestId('exec-tier-count-4').textContent).toBe('비어 있음');
+      // 「옮기기」에 빈 단계도 서고, 빈 단계를 더하는 것만으로는 저장하지 않는다.
+      expect(Array.from((screen.getByTestId('exec-credential-move-p1') as HTMLSelectElement).options).map((o) => o.textContent))
+        .toEqual(['옮기기', '1단계', '2단계', '3단계', '4단계', '새 단계']);
+      expect((api.setAgentExecCredentialTierGroups as ReturnType<typeof vi.fn>).mock.calls.length).toBe(calls);
+      fireEvent.click(screen.getByTestId('exec-tier-menu-4'));
+      fireEvent.click(screen.getByRole('menuitem', { name: '빈 단계 지우기' }));
+      await waitFor(() => expect(screen.queryByTestId('exec-tier-4')).toBeNull());
+    });
+
+    it('단계 그룹(P4): ⋯ 메뉴는 Menu 프리미티브 — Esc·밖 누름으로 닫히고 1단계의 「합치기」는 못 누른다', async () => {
+      setup([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }], {
+        agentExecCredentialTierGroups: vi.fn(async () => [['p1'], ['k1']]),
+        setAgentExecCredentialTierGroups: vi.fn(async () => undefined),
+      });
+      const trigger = await screen.findByTestId('exec-tier-menu-1');
+      fireEvent.click(trigger);
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      const item = screen.getByRole('menuitem', { name: '위 단계와 합치기' }) as HTMLButtonElement;
+      expect(item.disabled).toBe(true);
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+      fireEvent.click(trigger);
+      fireEvent.mouseDown(document.body);
+      expect(screen.queryByRole('menu')).toBeNull();
+    });
+
+    it('단계 그룹(P4): 400 이면 「목록이 바뀌었다」고 적는다', async () => {
+      setup([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }], {
+        agentExecCredentialTierGroups: vi.fn(async () => [['p1'], ['k1']]),
+        setAgentExecCredentialTierGroups: vi.fn(async () => { throw new ApiError(400, 'invalid_request', 'groups: invalid'); }),
+      });
+      fireEvent.change(await screen.findByTestId('exec-credential-move-k1'), { target: { value: '0' } });
       await screen.findByTestId('exec-credentials-stale');
     });
 
-    it('단계(X7): 단계 고르기가 꺼진 서버(답 없음)면 단계 칸을 그리지 않는다', async () => {
-      setup([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }]);
-      await screen.findByTestId('exec-credentials-order');
-      expect(screen.queryByTestId('exec-credential-tier-p1')).toBeNull();
-      expect(screen.queryByTestId('exec-credentials-tier-desc')).toBeNull();
+    it('단계 그룹(P4): 끌어다 놓으면 그 단계로 옮긴다', async () => {
+      const api = setup([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }], {
+        agentExecCredentialTierGroups: vi.fn(async () => [['p1'], ['k1']]),
+        setAgentExecCredentialTierGroups: vi.fn(async () => undefined),
+      });
+      const row = await screen.findByTestId('exec-credential-k1');
+      expect(row.getAttribute('draggable')).toBe('true');
+      const store = new Map<string, string>();
+      const dataTransfer = {
+        setData: (k: string, v: string) => store.set(k, v), getData: (k: string) => store.get(k) ?? '',
+        get types() { return [...store.keys()]; }, effectAllowed: '', dropEffect: '',
+      };
+      fireEvent.dragStart(row, { dataTransfer });
+      fireEvent.dragOver(screen.getByTestId('exec-tier-1'), { dataTransfer });
+      fireEvent.drop(screen.getByTestId('exec-tier-1'), { dataTransfer });
+      await waitFor(() => expect(api.setAgentExecCredentialTierGroups).toHaveBeenCalledWith('a1', [['p1', 'k1']]));
     });
 
-    it('단계(X7): 소유자가 아니면 고르개 없이 「n단계」만 적는다', async () => {
+    it('단계 그룹 답이 없으면(꺼짐·옛 서버·소유자 아님) 한 목록으로 그린다', async () => {
+      setup([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }]);
+      await screen.findByTestId('exec-credentials-order');
+      expect(screen.queryByTestId('exec-credentials-tiers')).toBeNull();
+      expect(screen.queryByTestId('exec-credential-move-p1')).toBeNull();
+    });
+
+    it('단계 그룹(P4): 고칠 수 없는 사람에게는 그룹만 읽기로 — 옮기기·단계 단추·끌기가 없다', async () => {
       const api = fakeApi({
         execCredentials: vi.fn(async () => [K1, P1, LOCAL]),
         agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [{ ...P1, position: 0, isDefault: true }, { ...LOCAL, position: 1 }] })),
-        agentExecCredentialTiers: vi.fn(async () => new Map([['p1', 1], ['local-1', 2]])),
+        agentExecCredentialTierGroups: vi.fn(async () => [['p1'], ['local-1']]),
       } as never);
       setController(new Controller(api));
       render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit={false} />);
-      const tag = await screen.findByTestId('exec-credential-tier-local-1');
-      expect(tag.tagName).toBe('SPAN');
-      expect(tag.textContent).toBe('2단계');
+      await screen.findByTestId('exec-tier-2');
       expect(screen.queryByRole('combobox')).toBeNull();
+      expect(screen.queryByTestId('exec-tier-up-1')).toBeNull();
+      expect(screen.queryByTestId('exec-tier-new')).toBeNull();
+      expect(screen.getByTestId('exec-credential-p1').getAttribute('draggable')).toBeNull();
     });
 
-    it('tierChoices: 1부터 줄 수(최소 3)까지, 그 밖의 지금 값도 넣는다', () => {
-      expect(tierChoices(1, [1])).toEqual([1, 2, 3]);
-      expect(tierChoices(4, [2, 100])).toEqual([1, 2, 3, 4, 100]);
+    it('옛 로컬 줄: 기기 로그인 줄(C4)이 보이면 「옛 로컬」 표지를 달고, 기기 로그인 줄은 제 이름·하네스로 그린다', async () => {
+      const LOGIN = cred('login-1', 'local', { name: 'codex login a1b2c3', harnesses: ['codex'] });
+      const api = fakeApi({
+        execCredentials: vi.fn(async () => [K1, LOCAL, LOGIN]),
+        agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [{ ...LOCAL, position: 0, isDefault: true }] })),
+      } as never);
+      setController(new Controller(api));
+      render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit />);
+      const legacy = await screen.findAllByTestId('exec-credential-legacy-local-1');
+      expect(legacy[0]!.textContent).toBe('옛 로컬');
+      expect(screen.getByTestId('exec-credential-login-1').textContent).toContain('codex login a1b2c3');
+      expect(screen.getByTestId('exec-credential-device-login-login-1').textContent).toBe('codex 기기 로그인');
+      expect(screen.queryByTestId('exec-credential-legacy-login-1')).toBeNull();
+      cleanup();
+      // 기기 로그인 줄이 없으면 「옛」 이라 부를 까닭이 없다.
+      setController(new Controller(fakeApi({
+        execCredentials: vi.fn(async () => [K1, LOCAL]),
+        agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [{ ...LOCAL, position: 0, isDefault: true }] })),
+      } as never)));
+      render(<AgentExecCredentials agentId="a1" harness="claude-code" canEdit />);
+      await screen.findByTestId('exec-credentials-order');
+      expect(screen.queryByTestId('exec-credential-legacy-local-1')).toBeNull();
+    });
+
+    it('단계 그룹 셈: 답에 없는 줄은 맨 뒤 새 단계 · 옮기기·자리 바꾸기·합치기', () => {
+      expect(tierGroupsOf([['a', 'gone'], [], ['b']], ['a', 'b', 'c'])).toEqual([['a'], ['b'], ['c']]);
+      expect(moveToTier([['a'], ['b', 'c']], 'a', 1)).toEqual([['b', 'c', 'a']]);
+      expect(moveToTier([['a', 'b']], 'b', 5)).toEqual([['a'], ['b']]);
+      expect(swapTiers([['a'], ['b']], 0, 1)).toEqual([['b'], ['a']]);
+      expect(mergeIntoAbove([['a'], ['b'], ['c']], 2)).toEqual([['a'], ['b', 'c']]);
+      expect(mergeIntoAbove([['a'], ['b']], 0)).toEqual([['a'], ['b']]);
+      expect(isLegacyLocal(LOCAL)).toBe(true);
+      expect(isLegacyLocal(cred('l2', 'local', { harnesses: ['codex'] }))).toBe(false);
+    });
+
+    it('rowState: 한도 > 로그인 끊김 > 부여 없음 > 쓸 수 없음 > 쓸 수 있음', () => {
+      const pool = cred('p', 'pool');
+      expect(rowState(pool, undefined, true, true)).toBe('limit');
+      expect(rowState({ ...pool, presenceDevices: 0 }, undefined, false, true)).toBe('loggedOut');
+      expect(rowState({ ...pool, presenceDevices: 2 }, undefined, false, true)).toBe('ok');
+      const key = cred('k', 'key');
+      const st = (why: string[]) => ({ id: 'k', kind: 'key', position: 0, isDefault: true, humanPins: 0, devices: why.map((w, i) => ({ operatorId: `o${i}`, usable: false, why: w })) });
+      expect(rowState(key, st(['not_granted', 'other_device']), false, true)).toBe('noGrant');
+      expect(rowState(key, st(['not_granted', 'secret_expired']), false, true)).toBe('unusable');
+      expect(rowState({ ...key, usable: false }, undefined, false, true)).toBe('unusable');
+      expect(rowState(key, undefined, false, false)).toBe('unusable');
     });
 
     it('안 넣은 줄은 「추가」로 넣는다, 하네스가 안 맞으면 꺼져 있다', async () => {

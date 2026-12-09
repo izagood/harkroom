@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentSessionState, AgentSessionView, WriterDeniedReason } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
+import { useWindowTerminal, useWindowView } from '../state/windowView';
 import { connectAgentAttach, type AttachHandle } from '../lib/agentTerminal';
 import { getTerminalSinkFactory, type TerminalSink, type TerminalDiagnostics, type TerminalFollowView } from '../lib/terminalSink';
 import { PaneResizer } from './PaneResizer';
@@ -70,18 +71,25 @@ function sameSpot(g: GateItem, t: { agentAccountId: string; channelId: string; t
   return g.agentAccountId === t.agentAccountId && g.channelId === t.channelId && g.threadRootId === t.threadRootId;
 }
 
-export function TerminalPanel() {
-  const target = useActiveStore((s) => s.terminalTarget);
-  const agent = useActiveStore((s) => (s.terminalTarget ? s.accounts[s.terminalTarget.agentAccountId] : undefined));
+export function TerminalPanel({ fill = false }: {
+  /**
+   * 창을 채운다 — 스레드 창(420)처럼 곁에 둘 폭이 없을 때. 폭 손잡이를 그리지 않고 사람이 고른 폭을 쓰지 않는다.
+   */
+  fill?: boolean;
+} = {}) {
+  // **이 창의** 터미널 자리(`useWindowTerminal`) — 새 창에서 연 터미널은 그 창에 선다. 메인은 스토어 그대로다.
+  const terminal = useWindowTerminal();
+  const target = terminal.target;
+  const agent = useActiveStore((s) => (target ? s.accounts[target.agentAccountId] : undefined));
   const channel = useActiveStore((s) =>
-    (s.terminalTarget ? s.channels.find((c) => c.id === s.terminalTarget!.channelId) : undefined));
+    (target ? s.channels.find((c) => c.id === target.channelId) : undefined));
   /**
    * 스레드 루트 메시지 — 헤더의 스레드 표기에 쓴다(#339). 스토어에 **이미 있으면** 본문
    * 한 줄을 보여 주고, 없으면(스크롤 밖·다른 채널) 스레드라는 사실만 적는다. 이 표기
    * 하나 때문에 메시지를 새로 받아오지는 않는다 — 헤더는 방향 표지판이지 본문이 아니다.
    */
   const threadRoot = useActiveStore((s) => {
-    const t = s.terminalTarget;
+    const t = target;
     if (!t) return undefined;
     return s.messages[t.channelId]?.find((m) => m.id === t.threadRootId);
   });
@@ -90,18 +98,18 @@ export function TerminalPanel() {
    * `terminalTarget.threadRootId` 와 다른 물음이다 — 그것은 "이 터미널이 어느 스레드의
    * 것인가"이고, 패널이 닫힌 채로도 값이 남는다.
    */
-  const threadOpen = useActiveStore((s) => s.threadRootId !== null);
+  // 이 창의 스레드 자리 — 메인이면 스토어의 `threadRootId` 그대로다(`useWindowView`).
+  const threadOpen = useWindowView().threadRootId !== null;
   /**
    * **러너가 사람 손을 청해 연 창(관문)인가**(C안). 카드가 서 있거나, 이 터미널을 열어 카드를 내렸어도
    * `agent.attention.cleared` 가 오기 전이면 관문이다. 같은 읽기 전용이라도 관문이면 사람이 지금 막혀 있다 — 붉게,
    * 아니면 주황으로 그린다(늘 붉으면 무뎌진다).
    */
   const gateWaiting = useActiveStore((s) => {
-    const t = s.terminalTarget;
+    const t = target;
     if (!t) return false;
     return s.gates.some((g) => sameSpot(g, t)) || s.openedGates.some((g) => sameSpot(g, t));
   });
-  const set = useActiveStore((s) => s.set);
   const hostRef = useRef<HTMLDivElement | null>(null);
   /**
    * 네 가지를 갈라 말한다(docs/design.md §4). 'loading' 은 "진행 중인 세션이 있는지 아직
@@ -478,11 +486,14 @@ export function TerminalPanel() {
          — 스레드처럼 창 사정에 맞춰 양보할 대상이 아니다. 폭은 사람이 고른 값 그대로다.
          xterm 은 `terminalSink` 의 `ResizeObserver` 가 스스로 다시 맞추고 새 크기를
          PTY 에 알리므로, 여기서 refit 을 따로 부르지 않는다. */
-      className="relative flex shrink-0 flex-col border-l border-border bg-surface-sunken"
-      style={{ width: terminalWidth, maxWidth: paneMaxWidth(MIN_TERMINAL_WIDTH, roomLeftReserve) }}
+      className={fill
+        ? 'relative flex min-w-0 flex-1 flex-col bg-surface-sunken'
+        : 'relative flex shrink-0 flex-col border-l border-border bg-surface-sunken'}
+      style={fill ? undefined : { width: terminalWidth, maxWidth: paneMaxWidth(MIN_TERMINAL_WIDTH, roomLeftReserve) }}
       aria-label={t('terminal.header.panel')}
+      data-testid="terminal-panel"
     >
-      <PaneResizer
+      {!fill && <PaneResizer
         label={t('terminal.header.resize')}
         width={terminalWidth}
         min={MIN_TERMINAL_WIDTH}
@@ -492,7 +503,7 @@ export function TerminalPanel() {
            안 나오고, 줄이 넘쳐 `overflow-hidden` 에 조용히 잘린다. */
         minRoomLeft={roomLeftReserve}
         onWidth={setTerminalWidth}
-      />
+      />}
       {/* 머리띠는 **아랫단 11px** — 여기 있는 것은 전부 꼬리표다(에이전트 핸들·어느 스레드·
           상태 칩·닫기). 아래 문구들은 반대로 본문단이다: 세션이 없거나 실패했을 때 사람이
           다음에 무엇을 할 수 있는지가 그 문장에만 적혀 있다. */}
@@ -533,7 +544,7 @@ export function TerminalPanel() {
             버튼 하나다 — 꼬리표(핸들·스코프)는 줄어들거나 말줄임표가 되면 그만이지만,
             이것이 사라지면 패널을 닫을 길이 없어진다. */}
         <button
-          onClick={() => set({ terminalTarget: null })}
+          onClick={() => terminal.close()}
           className="ml-auto shrink-0 rounded-row px-2 py-0.5 text-fg-muted hover:bg-surface-raised"
           aria-label={t('terminal.header.closeAction')}
         >

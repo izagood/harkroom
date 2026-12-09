@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { AccountView, MessageRow } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
+import { useWindowTerminal } from '../state/windowView';
 import { Identity } from './Identity';
 import { useT } from '../i18n/useT';
 import { useLocalLanes } from '../lib/localLanes';
@@ -38,7 +39,8 @@ export function ThreadParticipants({ messages, live, onMore }: {
   const lanes = useLocalLanes();
   const accounts = useActiveStore((s) => s.accounts);
   const me = useActiveStore((s) => s.me);
-  const set = useActiveStore((s) => s.set);
+  // 이 패널이 선 **창의** 터미널 자리 — 스레드·채널 창에서 고르면 그 창에 연다(`useWindowTerminal`).
+  const terminal = useWindowTerminal();
   const [open, setOpen] = useState(false);
 
   // 등장 순서를 지킨다 — 먼저 말한 쪽이 먼저 선다.
@@ -132,13 +134,11 @@ export function ThreadParticipants({ messages, live, onMore }: {
                     className="w-full px-3 py-1 text-left text-meta hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-60"
                     onClick={() => {
                       const m = lastOf(a.id);
-                      set({
-                        terminalTarget: {
-                          agentAccountId: a.id,
-                          channelId: m.channelId,
-                          // #98 앵커식 — `TerminalChip` 과 같은 식이어야 러너가 만든 세션을 찾는다.
-                          threadRootId: m.threadRootId ?? m.id,
-                        },
+                      terminal.open({
+                        agentAccountId: a.id,
+                        channelId: m.channelId,
+                        // #98 앵커식 — `TerminalChip` 과 같은 식이어야 러너가 만든 세션을 찾는다.
+                        threadRootId: m.threadRootId ?? m.id,
                       });
                       setOpen(false);
                     }}

@@ -129,6 +129,80 @@ jobs:
         if: always()
         run: docker compose -p e2e down -v
 
+  # ## Ubuntu 데스크톱 — deb·AppImage 가 만들어지고 **켜지는가**
+  #
+  # Windows·Ubuntu 지원 작업의 첫 단계(L1)다. 질문은 `macos-build` 와 같다: 만들어지는가, 그 안에 사이드카가
+  # 들어갔는가, 띄우면 setup 을 지나 10초를 버티는가. 서명·업로드는 하지 않는다 — 릴리스(L2)의 일이다.
+  # 번들 설정은 `tauri.linux.conf.json`(targets: deb·appimage)이 macOS 설정을 건드리지 않고 얹는다.
+  #
+  # 이 잡은 **실물 확인이 아니다** — 화면 없는 Xvfb 위에서 deb 을 푼 실행 파일을 띄울 뿐, 로그인·러너 턴은
+  # 보지 않는다. 그 확인은 L3 의 몫이다.
+  linux-desktop-build:
+    runs-on: ubuntu-24.04
+    # 콜드 캐시로 Rust 셋(데스크톱·오퍼레이터·러너)을 릴리스 빌드한다. 실측 전 값이라 넉넉히 잡았다 — 첫 실측 뒤 줄인다.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6
+        with:
+          version: 11
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      # Tauri 2 의 Linux 빌드 의존(webkit2gtk 4.1·appindicator·rsvg) + keyring 의 Secret Service(libdbus)
+      # + 띄워 볼 화면(xvfb).
+      - name: Linux 빌드 의존을 깐다
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev \
+            libssl-dev libdbus-1-dev pkg-config patchelf file xvfb
+
+      # 캐시 키·restore-keys 없는 이유는 `macos-build` 의 같은 단계 주석과 같다.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            packages/desktop/src-tauri/target
+            crates/harkroom-operator/target
+            crates/harkroom-runner/target
+          key: linux-desktop-cargo-${{ hashFiles('packages/desktop/src-tauri/Cargo.lock', 'crates/harkroom-operator/Cargo.lock', 'crates/harkroom-runner/Cargo.lock') }}
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm --filter @harkroom/desktop build:sidecar
+
+      # updater 산출물을 끄는 이유는 `macos-build` 와 같다(개인키를 이 잡에 넘기지 않는다).
+      - run: >
+          pnpm --filter @harkroom/desktop tauri build
+          --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: 번들 산출물을 검증한다
+        run: |
+          set -euo pipefail
+          b=packages/desktop/src-tauri/target/release/bundle
+          deb=$(ls "$b"/deb/*.deb)
+          appimage=$(ls "$b"/appimage/*.AppImage)
+          echo "deb      $deb ($(stat -c %s "$deb") B)"
+          echo "AppImage $appimage ($(stat -c %s "$appimage") B)"
+          rm -rf /tmp/deb-root && dpkg-deb -x "$deb" /tmp/deb-root
+          missing=0
+          for f in harkroom-desktop harkroom-operator harkroom-runner; do
+            p="/tmp/deb-root/usr/bin/$f"
+            if [ ! -x "$p" ]; then echo "::error::deb 에 실행 파일이 없다: usr/bin/$f"; missing=1
+            elif ! grep -q '^ELF' <<<"$(file -b "$p")"; then echo "::error::ELF 가 아니다: $p"; missing=1
+            else echo "ok  usr/bin/$f ($(file -b "$p" | cut -c1-60))"; fi
+          done
+          if [ "$missing" -ne 0 ]; then find /tmp/deb-root -maxdepth 4; exit 1; fi
+
+      # deb 을 푼 실행 파일을 띄운다 — 설치 없이 번들 안의 것 그대로다.
+      - name: 앱을 띄워 기동을 확인한다
+        run: xvfb-run -a packages/desktop/scripts/launch-smoke.sh /tmp/deb-root/usr/bin/harkroom-desktop 10
 
   macos-build:
     # ## 왜 이 잡이 있는가 — `cargo check` 도 `pnpm test` 도 못 잡는 것이 있다

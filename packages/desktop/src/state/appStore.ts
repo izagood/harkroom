@@ -168,6 +168,12 @@ export interface AppState {
    * 이고 나머지(채널·스레드·터미널)는 접었다가 닫으면 그대로 돌아온다(`Workspace.tsx`).
    */
   artifactPreviewFrom: 'channel' | 'thread' | null;
+  /**
+   * 「창 전체로 열기」 요청 번호. 글 안 뷰어의 [크게 보기]가 올리고, 보통 열기(카드)·닫기는 0 으로 되돌린다.
+   * 0 보다 크면 패널은 창 전체(⤢)로 서고 Esc 는 패널로 접지 않고 바로 닫는다(연 적 없는 패널로 돌아가지 않게).
+   * 같은 판을 다시 눌러도 다시 펼쳐지도록 불 값이 아니라 늘어나는 번호다.
+   */
+  artifactPreviewExpandSeq: number;
   /** 시트를 어느 탭으로 여는가. `leave` 는 멤버 탭에서 나가기 절차를 바로 시작한다(메뉴의 "나가기"). null = 정보. */
   channelSheetTab: 'info' | 'members' | 'notify' | 'agents' | 'leave' | null;
   leases: LeaseRow[];
@@ -296,7 +302,7 @@ export interface AppState {
   /** 단계에 대해 묻는 중인 스레드 — 작성칸 위 띠가 그린다. 뿌리 id 가 키다. */
   planAsks: Record<string, PlanAsk>;
   /** 계획판이 그 단계로 갈 차례다. 패널·창이 받아 스크롤하고 비운다. */
-  planFocus: { rootId: string; stepId: string; at: number } | null;
+  planFocus: { rootId: string; stepId: string; at: number; window?: string | null } | null;
   /**
    * 스코프별 초안. 키는 scopeKey (channelId 또는 thread:<rootId>).
    * 설정과 달리 사용자가 쓴 문장 전체이므로 로그아웃 시 반드시 삭제한다.
@@ -406,6 +412,13 @@ export interface AppState {
    * 다음 이동 때 갈아탄다(`openChannel` 이 지우고 `openMessage` 가 다시 건다).
    */
   highlightedMessageId: string | null;
+  /**
+   * 강조가 **어느 창의 것인가**(2026-12-09 소유자 신고: 새 창에서 링크를 누르면 메인도 같이 움직였다).
+   * `null` 은 메인 창, 문자열은 새 창의 키(`lib/appWindows` 의 `appWindowKey`)다. 화면은 자기 창 몫만 읽는다
+   * (`state/windowView` 의 `useHighlightedId`) — 같은 스레드를 메인과 새 창이 함께 띄워도 누른 창만 그 줄로 간다.
+   * 강조를 거는 곳이 이 값을 같이 적지 않으면 메인이다(지금까지와 같다).
+   */
+  highlightIn: string | null;
   /**
    * **본문 자리를 채널에게 돌려 달라는 요구**를 센 수(2026-09-16).
    *
@@ -583,12 +596,12 @@ export const NO_TEAMS: AgentTeamRow[] = [];
 const initial = {
   me: null, accounts: {}, groups: [], teams: null, channels: [], dms: [], activeChannelId: null, threadRootId: null,
   messages: {}, typing: {}, hasMore: {}, firstPageLoading: {}, backfilling: {}, olderFailed: {}, unread: [], reads: {}, dividerSeq: {},
-  online: [], terminalTarget: null, channelSheetId: null, myTurnOpen: false, artifactPreview: null, artifactPreviewFrom: null, channelSheetTab: null, leases: [], connected: false, link: 'online' as AppState['link'], offlineSince: null, threadFetch: null as AppState['threadFetch'], serverVersion: null, workspaceIconUrl: null,
+  online: [], terminalTarget: null, channelSheetId: null, myTurnOpen: false, artifactPreview: null, artifactPreviewFrom: null, artifactPreviewExpandSeq: 0, channelSheetTab: null, leases: [], connected: false, link: 'online' as AppState['link'], offlineSince: null, threadFetch: null as AppState['threadFetch'], serverVersion: null, workspaceIconUrl: null,
   projectionStatus: null, projectionStatusError: null,
   channelPrefs: {}, channelSections: null, pins: {}, channelDocs: {}, channelMembers: {}, channelAutoMentions: {}, threadAgentModels: {}, threadPlans: {}, threadPlanDenied: {}, planAsks: {}, planFocus: null, drafts: {}, stickyMentions: {}, uploads: {},
   history: [], historyIndex: -1, notices: [], attachmentSaving: {}, saveToast: null, gates: [], openedGates: [], notifiedGaps: {}, projectionBannerDismissed: null, serverCompatBannerDismissed: null, operatorStartupIssue: null, operatorStartupBannerDismissed: null,
   ownSendIds: {}, sendsInFlight: {},
-  highlightedMessageId: null, channelRevealSeq: 0,
+  highlightedMessageId: null, highlightIn: null, channelRevealSeq: 0,
   runnerStates: {}, daemonRunners: {}, appVersion: null, savedIds: [], savedCount: 0, savedChange: null,
   linkPreviewReadyAt: {}, skillsRevision: 0, operatorsRevision: 0,
 };

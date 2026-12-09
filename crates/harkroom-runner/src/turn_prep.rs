@@ -67,16 +67,11 @@ pub fn reconcile_record(
     let Some(mut rec) = rec else {
         return RecordChoice::NeedWorkspace;
     };
-    // X5c — 하네스가 바뀌면 지금 세션은 그 하네스 칸에 넣어 두고, 이 하네스가 쓰던 세션이 있으면 잇는다(서버가 턴마다
-    // 하네스를 고르면 한 스레드가 하네스를 오간다). 없으면 대화 기억만 새로 — 작업 폴더는 재사용한다.
+    // H0 D6′ — 하네스가 바뀌면 **늘 새 세션**이다(돌아와도 옛 하네스의 parked 세션을 잇지 않는다). 맥락은 세션이 아니라
+    // 매 턴 서버가 싣는 층(S0, `turn.context`)과 최신 글 페이지가 준다 — 세션은 버려도 되는 캐시다. parked 칸은 비운다
+    // (이을 일이 없으니 낡은 세션 id 를 들고 다니지 않는다). 작업 폴더는 재사용한다. 같은 하네스 연속 턴의 resume 은 그대로.
     if rec.harness != harness {
-        let resumed = rec.parked.contains_key(harness.as_str());
-        rec = rec.switch_harness(harness, || None);
-        if !resumed {
-            let mut f = fresh_record(rec.workspace_dir, harness, axis, new_id);
-            f.parked = rec.parked;
-            return RecordChoice::Use(f);
-        }
+        return RecordChoice::Use(fresh_record(rec.workspace_dir, harness, axis, new_id));
     }
     let pool_axis = pooled(harness);
     // codex(C1b)는 계정 홈들이 세션 폴더 하나를 같이 쓴다 — 계정이 바뀌어도 대화를 잇고, 기록의 계정·풀만 이 턴 것으로 옮긴다.

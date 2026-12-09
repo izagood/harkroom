@@ -15,7 +15,10 @@ const REPO = 'https://github.com/izagood/harkroom';
 const LINKS = {
   repo: REPO,
   install: `${REPO}#getting-started`,
-  mac: `${REPO}/releases/latest`,
+  // 누르면 바로 최신 `.dmg` 가 받아진다. `releases/latest/download/<이름>` 은 GitHub 이 latest
+  // 릴리즈의 그 이름 자산으로 보내 주는 고정 주소이고, 버전 없는 이 이름은 `release.yml` 이
+  // 판마다 같이 올린다 — 판이 바뀌어도 이 줄을 고치지 않는다.
+  mac: `${REPO}/releases/latest/download/Harkroom_aarch64.dmg`,
   releases: `${REPO}/releases`,
   security: `${REPO}/security/policy`,
   // 호스팅 워크스페이스는 초대받은 사람만 만든다(homelab 자원이 적다). 초대 코드는 앱의

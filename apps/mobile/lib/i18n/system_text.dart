@@ -78,6 +78,10 @@ const Map<String, List<String>> systemI18nArgs = {
   'system.operator.outdatedUnknown': ['operatorName', 'min'],
   'system.credFailover.quota': ['agentId', 'from', 'to'],
   'system.credFailover.keyCap': ['agentId', 'from', 'to'],
+  'system.credRoute.prefMiss': ['agentId'],
+  'system.credRoute.prefBack': ['agentId'],
+  'system.credRoute.tierDown': ['agentId'],
+  'system.credRoute.tierUp': ['agentId'],
   'system.skill.proposed': ['slug'],
   'system.skill.proposedFlagged': ['slug', 'reason'],
   'system.chatApproval.negated': [],
@@ -148,6 +152,12 @@ String? systemText(MessageRow message, Map<String, AccountView> accounts, String
     } else {
       return null;
     }
+  }
+  if (key.startsWith('system.credRoute.')) {
+    // 자격 길 줄(P2) — 서버는 agentId 만 인자로 싣는다. 나머지는 meta.credRoute 에서 검사해 끼우고, 틀리면 본문으로 물러난다.
+    final extra = credRouteArgs(message, t);
+    if (extra == null) return null;
+    out.addAll(extra);
   }
   // **한 번에** 바꾼다(security F1). 인자를 하나씩 차례로 바꾸면 앞에서 끼운 값 안의 `{뒤 인자}` 가
   // 뒤 차례에서 또 풀린다 — 에이전트가 보고한 path 에 `{granterId}` 를 넣어 남의 이름을 줄 중간에 지어낼 수 있다.
@@ -220,4 +230,78 @@ String? loopStallText(MessageRow message, Map<String, AccountView> accounts, Str
   // 회차 상한 카드는 진전과 상관없이 멈춘다 — 「바뀐 것이 없어」로 적으면 틀린다(FX2c n5).
   if (s.cap) return '${t.loopStallCapHead}\n${t.loopStallCapBody(handle, LoopStall.roundMax)}';
   return '${t.loopStallHead}\n${t.loopStallBody(handle, s.idle, s.round, LoopStall.roundMax)}';
+}
+
+/// 자격 길 줄 문장이 meta.credRoute 에서 더 받는 자리표시자(키 표의 agentId 밖). 데스크톱 `CRED_ROUTE_META_ARGS` 와 같다.
+const Map<String, List<String>> credRouteMetaArgs = {
+  'system.credRoute.prefMiss': ['pref', 'to', 'harness', 'why'],
+  'system.credRoute.prefBack': ['to', 'harness'],
+  'system.credRoute.tierDown': ['fromTier', 'toTier', 'to', 'why'],
+  'system.credRoute.tierUp': ['toTier', 'to'],
+};
+
+const Map<String, String> _credRouteKey = {
+  'pref_miss': 'system.credRoute.prefMiss',
+  'pref_back': 'system.credRoute.prefBack',
+  'tier_down': 'system.credRoute.tierDown',
+  'tier_up': 'system.credRoute.tierUp',
+};
+
+/// 자격 길 줄의 갈래(`pref_miss`·`pref_back`·`tier_down`·`tier_up`) — 키와 갈래가 같고 서버가 만든 `kind: system` 줄일 때만.
+/// 아이콘·색(`system_line.dart`)과 문장이 같은 판정을 쓴다. 원본은 데스크톱 `credRouteOf`.
+String? credRouteOf(MessageRow m) {
+  if (m.kind != MessageKind.system) return null;
+  final r = m.meta['credRoute'];
+  final tag = m.meta['i18n'];
+  if (r is! Map || r['kind'] != 'cred.route' || tag is! Map) return null;
+  final route = r['route'];
+  if (route is! String || !_credRouteKey.containsKey(route)) return null;
+  return tag['key'] == _credRouteKey[route] ? route : null;
+}
+
+String? _routeText(Object? v) {
+  if (v is! String) return null;
+  final s = v.replaceAll(_unsafe, ' ').trim();
+  return s.isNotEmpty && s.length <= _maxArgLength ? s : null;
+}
+
+String? _routeTier(Object? v) => v is int && v >= 0 && v <= 32767 ? '$v' : null;
+
+/// 자격 길 줄의 문장 재료(데스크톱 `credRouteArgs` 와 같은 검사). 하나라도 틀리면 `null` — 본문으로 물러난다.
+Map<String, String>? credRouteArgs(MessageRow m, Strings t) {
+  final route = credRouteOf(m);
+  if (route == null) return null;
+  final r = m.meta['credRoute'] as Map;
+  final to = r['to'] is Map ? r['to'] as Map : null;
+  final toName = _routeText(to?['name']);
+  if (toName == null) return null;
+  switch (route) {
+    case 'pref_miss':
+      final harness = _routeText(to?['harness']);
+      final pref = r['pref'];
+      final why = r['miss'] is String ? t.credRouteWhy['miss.${r['miss']}'] : null;
+      if (harness == null || pref is! Map || why == null) return null;
+      final parts = <String>[];
+      for (final v in [pref['name'], pref['harness']]) {
+        if (v == null) continue;
+        final one = _routeText(v);
+        if (one == null) return null;
+        parts.add(one);
+      }
+      if (parts.isEmpty) return null;
+      return {'pref': parts.join(' · '), 'to': toName, 'harness': harness, 'why': why};
+    case 'pref_back':
+      final harness = _routeText(to?['harness']);
+      return harness == null ? null : {'to': toName, 'harness': harness};
+    case 'tier_down':
+      final fromTier = _routeTier(r['fromTier']);
+      final toTier = _routeTier(r['toTier']);
+      final why = r['reason'] is String ? t.credRouteWhy['reason.${r['reason']}'] : null;
+      if (fromTier == null || toTier == null || why == null) return null;
+      return {'fromTier': fromTier, 'toTier': toTier, 'to': toName, 'why': why};
+    case 'tier_up':
+      final toTier = _routeTier(r['toTier']);
+      return toTier == null ? null : {'toTier': toTier, 'to': toName};
+  }
+  return null;
 }

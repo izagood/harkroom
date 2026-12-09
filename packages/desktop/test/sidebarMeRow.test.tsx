@@ -228,17 +228,18 @@ describe('A1 · 내 자리가 얼굴을 갖고 눌린다', () => {
     expect(onOpenSettings).toHaveBeenCalledWith();
   });
 
-  it('입력 중에는 `⌘,` 를 가로채지 않는다', () => {
-    // 쉼표는 사람이 실제로 타이핑하는 글자다. 컴포저에서 `⌘,` 가 설정을 열면 쓰던 말이
-    // 화면 뒤로 사라진다.
+  it('입력 중에도 `⌘,` 는 설정을 연다 — ⌘ 없는 쉼표는 글자다', () => {
+    // ⌘ 를 누른 쉼표는 타이핑하는 글자가 아니다(`lib/appChord`). 포커스는 대개 작성창에 있다.
     fakeController();
     const onOpenSettings = vi.fn();
     mount({ onOpenSettings });
 
     const input = document.createElement('input');
     document.body.appendChild(input);
-    fireEvent.keyDown(input, { key: ',', metaKey: true });
+    fireEvent.keyDown(input, { key: ',' });
     expect(onOpenSettings).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: ',', metaKey: true });
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
     input.remove();
   });
 

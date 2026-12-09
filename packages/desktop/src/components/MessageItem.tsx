@@ -8,7 +8,7 @@ import { UNKNOWN_ACCOUNT_LABEL, countsAsReply, isAskOpen, messagePermalink, read
 import { readAutomationMeta } from '../lib/automation';
 import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
-import { useWindowView } from '../state/windowView';
+import { useIsHighlighted, useWindowView } from '../state/windowView';
 import { openThreadFrom, openWindow } from '../lib/windowActions';
 import { useHostView } from '../lib/hostDocument';
 import { copyText } from '../lib/clipboard';
@@ -43,7 +43,7 @@ import { stampLabel } from '../lib/day';
 import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
 import { systemText, chainBackstopText, loopStallText, planStallText } from '../lib/systemText';
-import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon } from '../lib/systemLine';
+import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon, systemRecordTone } from '../lib/systemLine';
 import { isPressLine } from '../lib/cardPressLine';
 
 /**
@@ -171,7 +171,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   const liveToolbar = () => { if (!toolbarLive) setToolbarLive(true); };
   // 링크로 방금 온 메시지인가. **스토어의 화면 상태**를 보고 그린다 — 이 사실을 message 에
   // 넣으면 서버에서 온 데이터와 지금 화면의 사정이 한 값에 섞인다(#178).
-  const highlighted = useActiveStore((s) => s.highlightedMessageId === message.id);
+  // 이 창의 강조만 본다(`highlightIn`) — 같은 글을 띄운 다른 창의 점프에 끌려가지 않는다.
+  const highlighted = useIsHighlighted(message.id);
   const rowRef = useRef<HTMLDivElement>(null);
 
   // 강조만 하고 화면 밖에 두면 긴 채널에서는 아무 일도 안 일어난 것과 같다.
@@ -189,7 +190,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
     const timeout = setTimeout(() => {
       const store = useActiveStore.getState();
       if (store.highlightedMessageId === message.id) {
-        store.set({ highlightedMessageId: null });
+        store.set({ highlightedMessageId: null, highlightIn: null });
       }
     }, 5000);
     return () => clearTimeout(timeout);
@@ -198,6 +199,9 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   const isSystem = message.kind === 'system';
   /** 시스템 줄의 두 겹(C안) — `record` 는 이름줄 없는 한 줄, `response` 는 「Harkroom · 시스템」 + 대상 칩. */
   const systemShape = systemLineShape(message);
+  /** 자격 길 줄의 색 — ⤵(단계 넘어감)만 경고색이고, ↪↩(선호)·⤴(돌아옴)은 다른 기록 줄처럼 흐린 글자다(designer s61). */
+  const recordTone = systemShape === 'record' ? systemRecordTone(message) : null;
+  const recordToneText = recordTone === 'tier' ? 'text-warning' : null;
   /**
    * 그릴 본문(#329). 시스템 메시지는 본문에 이름이 없고 자리표시자만 있으므로,
    * `displayBody` 가 `meta.accountId` 로 지금의 handle 을 찾아 채운다 — 본문을 보여 주는
@@ -656,9 +660,9 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
           이름줄로 가고, 여기는 얼굴을 눌러 여는 마우스 길이다. */}
       {systemShape ? (
         /* 시스템 줄의 거터는 **누구의 얼굴도 아니다**(C안). 기록 줄은 작은 아이콘, 응답 줄은 점선 ⚙ 타일. */
-        <div data-testid="author-gutter" data-system={systemShape} aria-hidden="true"
+        <div data-testid="author-gutter" data-system={systemShape} data-tone={recordTone ?? undefined} aria-hidden="true"
           className={systemShape === 'record'
-            ? 'flex w-8 shrink-0 justify-center text-meta text-fg-subtle'
+            ? `flex w-8 shrink-0 justify-center text-meta ${recordToneText ?? 'text-fg-subtle'}`
             : 'flex h-8 w-8 shrink-0 items-center justify-center rounded-avatar border border-dashed border-border-strong bg-surface-sunken text-fg-muted'}
         >{systemShape === 'record' ? systemRecordIcon(message) : '⚙'}</div>
       ) : authorOpen ? (
@@ -865,7 +869,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             )}
             {systemShape === 'record'
               /* 기록 줄(C안) — 이름줄 없이 작은 한 줄, 시각은 끝에. 보조기술에는 「시스템 알림」 이 먼저 간다(c2). */
-              ? <p className="whitespace-pre-wrap break-words text-meta text-fg-muted" data-testid="system-record-line">
+              ? <p className={`whitespace-pre-wrap break-words text-meta ${recordToneText ?? 'text-fg-muted'}`} data-testid="system-record-line" data-tone={recordTone ?? undefined}>
                   <span className="sr-only">{t('message.system.srLabel')}: </span>
                   {avcsType && <span className="mr-1.5 rounded-sm bg-warning-surface-strong px-1 text-warning">{avcsType}</span>}
                   {planReady.length

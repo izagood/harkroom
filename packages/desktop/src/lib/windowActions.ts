@@ -60,7 +60,7 @@ export async function popOutChannel(channelId: string): Promise<OpenResult> {
   if (store.getState().activeChannelId === channelId) {
     const moved = await getController().goBack().catch(() => false);
     if (!moved || store.getState().activeChannelId === channelId) {
-      store.getState().set({ activeChannelId: null, threadRootId: null, highlightedMessageId: null });
+      store.getState().set({ activeChannelId: null, threadRootId: null, ...(store.getState().highlightIn === null ? { highlightedMessageId: null } : {}) });
     }
   }
   return result;

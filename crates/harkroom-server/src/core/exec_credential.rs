@@ -906,14 +906,68 @@ pub async fn allow_add_wide(
     credential_id: &str,
     wide: bool,
 ) -> Result<(), ComboError> {
+    allow_add_wide_harness(pool, account, auth, agent_id, credential_id, wide)
+        .await
+        .map(|_| ())
+}
+
+/// H1 — [`allow_add`] 와 같고, 그 줄의 하네스가 에이전트 하네스 집합에 **새로** 들어갔으면 그 이름을 돌려준다(D3).
+/// 그때 migration 247 트리거가 같은 tx 에서 집합에 넣고 비밀 부여를 정지했다 — 부른 쪽은 감사를 남긴다.
+pub async fn allow_add_harness(
+    pool: &PgPool,
+    account: &Account,
+    auth: &Auth,
+    agent_id: &str,
+    credential_id: &str,
+) -> Result<Option<String>, ComboError> {
+    allow_add_wide_harness(pool, account, auth, agent_id, credential_id, wide_devices()).await
+}
+
+async fn allow_add_wide_harness(
+    pool: &PgPool,
+    account: &Account,
+    auth: &Auth,
+    agent_id: &str,
+    credential_id: &str,
+    wide: bool,
+) -> Result<Option<String>, ComboError> {
     let actor = human(account, auth)?;
     allow_ids(agent_id, credential_id)?;
     let mut tx = pool.begin().await?;
-    if !allow_add_in(&mut tx, actor, agent_id, credential_id, wide).await? {
+    let Some(added) = allow_add_in_harness(&mut tx, actor, agent_id, credential_id, wide).await?
+    else {
         return Err(ComboError::Forbidden);
-    }
+    };
     tx.commit().await?;
-    Ok(())
+    Ok(added)
+}
+
+/// H1 — 넣으려는 줄의 하네스가 집합에 없으면 그 이름(migration 247 `agent_exec_line_new_harness`). 세이브포인트 안에서 묻는다 —
+/// 함수가 없거나(247 앞) 실행 권한이 없으면 `None` 으로 보고 넣기는 그대로 간다(감사만 빠진다. 집합 맞춤·정지는 트리거가 한다).
+pub const LINE_NEW_HARNESS_SQL: &str = "select agent_exec_line_new_harness($1::uuid, $2::uuid)";
+
+async fn line_new_harness(
+    tx: &mut sqlx::PgConnection,
+    agent_id: &str,
+    credential_id: &str,
+) -> Option<String> {
+    use sqlx::Connection;
+    let mut sp = tx.begin().await.ok()?;
+    match sqlx::query_scalar::<_, Option<String>>(LINE_NEW_HARNESS_SQL)
+        .bind(agent_id)
+        .bind(credential_id)
+        .fetch_one(&mut *sp)
+        .await
+    {
+        Ok(v) => {
+            sp.commit().await.ok()?;
+            v
+        }
+        Err(_) => {
+            let _ = sp.rollback().await;
+            None
+        }
+    }
 }
 
 /// 넣기의 문장들을 **부른 쪽 tx 안에서** 돈다 — 목록 잠금 → 줄 잠금 → 로컬 심기 → 넣기 → 기본 세우기 → 표지.
@@ -926,6 +980,21 @@ pub async fn allow_add_in(
     credential_id: &str,
     wide: bool,
 ) -> Result<bool, sqlx::Error> {
+    Ok(
+        allow_add_in_harness(tx, actor, agent_id, credential_id, wide)
+            .await?
+            .is_some(),
+    )
+}
+
+/// [`allow_add_in`] — 넣었으면 `Some(새로 집합에 든 하네스)`, 거절이면 `None`.
+pub async fn allow_add_in_harness(
+    tx: &mut sqlx::PgConnection,
+    actor: &str,
+    agent_id: &str,
+    credential_id: &str,
+    wide: bool,
+) -> Result<Option<Option<String>>, sqlx::Error> {
     sqlx::query(ALLOW_LOCK_SQL)
         .bind(agent_id)
         .execute(&mut *tx)
@@ -939,6 +1008,7 @@ pub async fn allow_add_in(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
+    let new_harness = line_new_harness(&mut *tx, agent_id, credential_id).await;
     let hit = sqlx::query_scalar::<_, i32>(allow_add_sql(wide, tier_on()))
         .bind(actor)
         .bind(agent_id)
@@ -946,7 +1016,7 @@ pub async fn allow_add_in(
         .fetch_optional(&mut *tx)
         .await?;
     if hit.is_none() {
-        return Ok(false);
+        return Ok(None);
     }
     sqlx::query(ALLOW_PROMOTE_SQL)
         .bind(actor)
@@ -958,7 +1028,7 @@ pub async fn allow_add_in(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
-    Ok(true)
+    Ok(Some(new_harness))
 }
 
 /// 허용 목록에서 빼기. 없던 줄이거나 소유자가 아니면 `Forbidden`. 표지는 건드리지 않는다 — 다 빼면 막힌 상태가 된다.
@@ -1109,10 +1179,13 @@ pub async fn set_order(
 pub const TIER_MIN: i16 = 1;
 pub const TIER_MAX: i16 = 100;
 
-/// 한 에이전트 허용 줄의 단계 — `[{credentialId, tier}]`. 소유자 조건은 걸지 않는다(목록 읽기와 같은 문: 사람이면 읽는다).
-pub const TIER_LIST_SQL: &str = "select coalesce(json_agg(json_build_object('credentialId', a.credential_id::text, 'tier', a.tier) \
+/// 한 에이전트 허용 줄의 단계 — `[{credentialId, tier}]`. 그 에이전트의 소유자 또는 관리자(`$3` = can_manage)만 읽는다 —
+/// `/lines` 의 `STATUS_SQL` 과 같은 문이다. 조건이 안 맞으면(에이전트가 없을 때도) NULL → 길이 403 으로 바꾼다.
+pub const TIER_LIST_SQL: &str = "select case when exists (select 1 from agent_config g \
+         where g.account_id = $1::uuid and ($3::boolean or g.owner_account_id = $2::uuid)) then \
+       (select coalesce(json_agg(json_build_object('credentialId', a.credential_id::text, 'tier', a.tier) \
          order by a.tier, a.position, a.credential_id), '[]'::json)::text \
-       from agent_exec_credential a where a.agent_id = $1::uuid";
+       from agent_exec_credential a where a.agent_id = $1::uuid) end";
 
 /// 단계 쓰기 ① — 배열 자리끼리 짝지어 단계를 적는다. `$3` id 배열 · `$4` 단계 배열(같은 길이).
 pub const TIER_SET_SQL: &str = concat!(
@@ -1255,20 +1328,24 @@ pub const TIER_RENUMBER_DRY_RUN_SQL: &str =
 pub const TIER_RENUMBER_APPLY_SQL: &str =
     include_str!("../../scripts/cred-tier-renumber/apply.sql");
 
-/// 한 에이전트 허용 줄의 단계 읽기 — 사람만. 단계 고르기가 켜졌을 때만 길이 부른다(꺼져 있으면 `tier` 칸 GRANT 가 없을 수 있다).
+/// 한 에이전트 허용 줄의 단계 읽기 — 그 에이전트의 소유자이거나 관리자인 사람만(줄 상태 읽기와 같은 문, P4).
+/// 남의 에이전트 단계 배치는 읽지 못한다 — 에이전트가 없거나 볼 수 없으면 `Forbidden` 이다(둘을 가르지 않는다).
+/// 단계 고르기가 켜졌을 때만 길이 부른다(꺼져 있으면 `tier` 칸 GRANT 가 없을 수 있다).
 pub async fn list_tiers(
     pool: &PgPool,
     account: &Account,
     auth: &Auth,
     agent_id: &str,
 ) -> Result<Vec<Value>, ComboError> {
-    human(account, auth)?;
+    let viewer = human(account, auth)?;
     uuid(agent_id, "agentId")?;
-    let text: String = sqlx::query_scalar(TIER_LIST_SQL)
+    let text: Option<String> = sqlx::query_scalar(TIER_LIST_SQL)
         .bind(agent_id)
+        .bind(viewer)
+        .bind(can_manage(account, auth))
         .fetch_one(pool)
         .await?;
-    Ok(rows(&text))
+    text.map(|t| rows(&t)).ok_or(ComboError::Forbidden)
 }
 
 /// 단계를 통째로 쓴다 — 그 에이전트의 소유자인 사람만(관리자 아님). `ids` 는 **지금 허용 목록의 줄 전부**여야 한다

@@ -115,6 +115,16 @@ fn main() {
             println!("{line}");
             std::process::exit(exit);
         }
+        Some("push") => {
+            let cwd = std::env::current_dir()
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned());
+            let link = LinkEnv::from_env(|k| std::env::var(k).ok(), cwd);
+            let (line, exit) =
+                harkroom_operator::push::push_main(&args[1..], link, REQUEST_TIMEOUT);
+            println!("{line}");
+            std::process::exit(exit);
+        }
         Some("api") => {
             let cwd = std::env::current_dir().ok();
             let link = LinkEnv::from_env(
@@ -201,7 +211,7 @@ fn main() {
         }
         other => {
             eprintln!(
-                "harkroom-operator: {} is not implemented yet (only `merge`, `api`, `hook`, `mcp-bridge`, `register`, `doctor`, `update`, `account`, `agent`, `git-credential`, `serve` and `--version`)",
+                "harkroom-operator: {} is not implemented yet (only `merge`, `push`, `api`, `hook`, `mcp-bridge`, `register`, `doctor`, `update`, `account`, `agent`, `git-credential`, `serve` and `--version`)",
                 other.unwrap_or("(none)")
             );
             std::process::exit(2);

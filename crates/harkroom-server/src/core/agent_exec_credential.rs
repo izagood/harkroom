@@ -445,7 +445,17 @@ pub async fn resolve_id_on(
     operator_id: &str,
     credential_id: &str,
 ) -> sqlx::Result<Row> {
-    let r = sqlx::query(resolve_id_sql())
+    // H2 — 줄 하네스 판(하네스 고르기 켜짐)이면 임대 줄을 **그 줄의 하네스**로 판정한다(codex 줄 임대가 기본 하네스로 막히지 않게).
+    let multi = super::cred_tier::multi_of(
+        super::cred_tier::mode(),
+        super::cred_tier::harness_pick_enabled(),
+    );
+    let sql = if multi {
+        resolve_id_line_sql()
+    } else {
+        resolve_id_sql()
+    };
+    let r = sqlx::query(sql)
         .bind(agent_id)
         .bind(thread_root_id)
         .bind(operator_id)
@@ -453,6 +463,83 @@ pub async fn resolve_id_on(
         .fetch_one(&mut *conn)
         .await?;
     row_of(&r)
+}
+
+/// 기본 하네스 식 — [`RESOLVE_SQL`]·[`PICK_ALLOWED_SQL`] 의 `a.harness`.
+const DEFAULT_HARNESS_EXPR: &str =
+    "coalesce((select g.harness from agent_config g where g.account_id = $1::uuid), 'claude-code')";
+
+/// 그 허용 줄(`$1` 에이전트 · `{cred}` 자격)의 하네스(비면 기본 하네스)가 에이전트 하네스 집합 안인가(H2 security #3).
+fn line_in_set_expr(cred: &str) -> String {
+    format!(
+        "(not exists (select 1 from agent_exec_credential lx where lx.agent_id = $1::uuid and lx.credential_id = {cred} and lx.harness is not null) \
+           or exists (select 1 from agent_exec_credential lx join agent_harness ah on ah.agent_id = lx.agent_id and ah.harness = lx.harness \
+                       where lx.agent_id = $1::uuid and lx.credential_id = {cred}) \
+           or (not exists (select 1 from agent_harness ah where ah.agent_id = $1::uuid) \
+               and exists (select 1 from agent_exec_credential lx where lx.agent_id = $1::uuid and lx.credential_id = {cred} \
+                            and lx.harness = {DEFAULT_HARNESS_EXPR})))"
+    )
+}
+
+/// 그 허용 줄의 하네스 식(비면 기본 하네스).
+fn line_harness_expr(cred: &str) -> String {
+    format!(
+        "coalesce((select lx.harness from agent_exec_credential lx where lx.agent_id = $1::uuid and lx.credential_id = {cred}), \
+                  {DEFAULT_HARNESS_EXPR})"
+    )
+}
+
+/// H2 — [`resolve_id_sql`] 의 **줄 하네스** 판. `a.harness` = 임대 줄(`$4`)의 하네스, 줄 하네스가 집합 밖이면 `harness_ok` 거짓.
+/// 하네스 고르기(`CRED_TIER=on` ∧ [`super::cred_tier::HARNESS_PICK_PRIVILEGES`])가 켜졌을 때만 쓴다.
+pub fn resolve_id_line_sql() -> &'static str {
+    static S: OnceLock<String> = OnceLock::new();
+    S.get_or_init(|| {
+        let base = resolve_id_sql();
+        let head = format!("select {DEFAULT_HARNESS_EXPR} as harness,");
+        assert!(base.contains(&head), "RESOLVE_SQL a.harness");
+        let ok = "(c.id is not null and (cardinality(c.harnesses) = 0 or a.harness = any (c.harnesses))) as harness_ok";
+        assert!(base.contains(ok), "RESOLVE_SQL harness_ok");
+        base.replacen(
+            &head,
+            &format!(
+                "select {} as harness, {} as in_set,",
+                line_harness_expr("$4::uuid"),
+                line_in_set_expr("$4::uuid")
+            ),
+            1,
+        )
+        .replacen(
+            ok,
+            "(c.id is not null and a.in_set and (cardinality(c.harnesses) = 0 or a.harness = any (c.harnesses))) as harness_ok",
+            1,
+        )
+    })
+}
+
+/// 지금 쓸 허용 판정 문장 — 하네스 고르기가 켜졌으면 줄 하네스 판.
+pub fn pick_allowed_sql() -> &'static str {
+    if super::cred_tier::multi_of(
+        super::cred_tier::mode(),
+        super::cred_tier::harness_pick_enabled(),
+    ) {
+        pick_allowed_line_sql()
+    } else {
+        PICK_ALLOWED_SQL
+    }
+}
+
+/// H2 — [`PICK_ALLOWED_SQL`] 의 줄 하네스 판: 그 줄의 하네스로 보고, 집합 밖이면 거짓.
+pub fn pick_allowed_line_sql() -> &'static str {
+    static S: OnceLock<String> = OnceLock::new();
+    S.get_or_init(|| {
+        format!(
+            "select ((cardinality(c.harnesses) = 0 or {} = any (c.harnesses)) and {}) \
+               from agent_exec_credential x join exec_credential c on c.id = x.credential_id \
+              where x.agent_id = $1::uuid and x.credential_id = $2::uuid",
+            line_harness_expr("$2::uuid"),
+            line_in_set_expr("$2::uuid")
+        )
+    })
 }
 
 /// [`RESOLVE_SQL`] 의 `pick` 을 임대 값 하나(`$4`, 출처 `lease`)로 바꾼 문장 — 판정 칸은 글자 그대로 같다.
@@ -775,7 +862,7 @@ pub async fn agent_pick(
 ) -> sqlx::Result<Result<bool, PickDenial>> {
     let enabled = pool().is_some();
     let row: Option<bool> = if enabled {
-        sqlx::query_scalar(PICK_ALLOWED_SQL)
+        sqlx::query_scalar(pick_allowed_sql())
             .bind(agent_id)
             .bind(credential_id)
             .fetch_optional(&mut *tx)
@@ -1240,6 +1327,14 @@ mod tests {
         assert_eq!(PickDenial::Pinned.status(), 409);
         // 허용 목록은 그 에이전트의 줄로만 읽고, 넣기는 그 채널의 뿌리 글에만 한다.
         assert!(PICK_ALLOWED_SQL.contains("x.agent_id = $1::uuid and x.credential_id = $2::uuid"));
+        // H2 — 줄 하네스 판은 줄 하네스·집합을 본다.
+        assert!(
+            pick_allowed_line_sql().contains("lx.harness")
+                && pick_allowed_line_sql().contains("agent_harness")
+        );
+        let line = resolve_id_line_sql();
+        assert!(line.contains("as in_set") && line.contains("a.in_set and"));
+        assert!(line.contains("lx.credential_id = $4::uuid"));
         assert!(PICK_INSERT_SQL.contains("m.channel_id = $4::uuid and m.thread_root_id is null"));
         assert!(PICK_INSERT_SQL.contains("'agent'"));
     }

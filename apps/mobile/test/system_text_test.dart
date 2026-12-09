@@ -38,7 +38,7 @@ void main() {
         final tpl = t.systemTemplates[entry.key];
         expect(tpl, isNotNull, reason: entry.key);
         final names = RegExp(r'\{(\w+)\}').allMatches(tpl!).map((m) => m.group(1)!).toSet();
-        expect(names, entry.value.toSet(), reason: '${entry.key} $tpl');
+        expect(names, {...entry.value, ...?credRouteMetaArgs[entry.key]}, reason: '${entry.key} $tpl');
       }
     }
   });

@@ -4,7 +4,7 @@ import { SYSTEM_I18N_ARGS, UNKNOWN_ACCOUNT_LABEL, type MessageRow } from '@harkr
 import { en } from '../src/i18n/en';
 import { ko } from '../src/i18n/ko';
 import { translator } from '../src/i18n';
-import { systemText, chainBackstopText, planStallText, stallTitleShort } from '../src/lib/systemText';
+import { systemText, chainBackstopText, planStallText, stallTitleShort, CRED_ROUTE_META_ARGS } from '../src/lib/systemText';
 import { displayBody } from '../src/lib/mention';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { useActiveStore } from '../src/state/communities';
@@ -26,7 +26,7 @@ describe('사전과 서버 키 표가 맞는다', () => {
     for (const [key, names] of Object.entries(SYSTEM_I18N_ARGS) as [string, readonly string[]][]) {
       for (const [lang, dict] of [['en', en], ['ko', ko]] as const) {
         expect(Object.hasOwn(dict, key), `${lang} ${key}`).toBe(true);
-        expect([...placeholders((dict as Record<string, unknown>)[key])].sort(), `${lang} ${key}`).toEqual([...names].sort());
+        expect([...placeholders((dict as Record<string, unknown>)[key])].sort(), `${lang} ${key}`).toEqual([...names, ...(CRED_ROUTE_META_ARGS[key] ?? [])].sort());
       }
     }
   });

@@ -8,7 +8,7 @@
 //! | `DELETE /exec/credentials/{id}` | `key` = 그 비밀의 소유자 · `pool` = 그 오퍼레이터의 소유자나 관리자 |
 //! | `GET /exec/agents/{agentId}/credentials` | 사람 |
 //! | `PUT`·`DELETE /exec/agents/{agentId}/credentials/{credentialId}` · `PUT …/default` | 그 에이전트의 소유자 |
-//! | `GET`·`PUT /exec/agents/{agentId}/credentials/tiers` (X7 단계) | 읽기 = 사람 · 쓰기 = 그 에이전트의 소유자(관리자도 못 함) · 단계 고르기(`HARKROOM_CRED_TIER=on`)일 때만 — 아니면 409 `tier_off` |
+//! | `GET`·`PUT /exec/agents/{agentId}/credentials/tiers` (X7 단계) · `…/credential-tiers` (P3 그룹) | 읽기 = 그 에이전트의 소유자·관리자 · 쓰기 = 그 에이전트의 소유자(관리자도 못 함) · 단계 고르기(`HARKROOM_CRED_TIER=on`)일 때만 — 아니면 409 `tier_off` |
 //! | `GET /exec/agents/{agentId}/lines` (AG1 줄 상태) | 그 에이전트의 소유자·관리자 · 읽기 GRANT 가 다 있을 때만 붙는다 |
 //!
 //! - **판정은 전부 [`super::exec_credential`] 이 한다** — 이 파일은 요청을 풀고 답을 싸기만 한다. 에이전트 계정·오퍼레이터
@@ -160,7 +160,24 @@ pub async fn allow_add(
     Path((agent_id, credential_id)): Path<(String, String)>,
     parts: Parts,
 ) -> Response {
-    let res = xc::allow_add(&st.write, &me, &auth, &agent_id, &credential_id).await;
+    let res = xc::allow_add_harness(&st.write, &me, &auth, &agent_id, &credential_id).await;
+    // H1(D3) — 줄의 하네스가 집합에 새로 들었으면 247 트리거가 집합에 넣고 비밀 부여를 정지했다. 하네스 집합 쓰기(X5b)와 같은 감사.
+    if let Ok(Some(h)) = &res {
+        let detail = json!({ "credentialId": credential_id, "added": [h] });
+        audit(&st, &parts, &me, "agent.harnesses.auto", &agent_id, detail).await;
+        let detail = json!({ "reason": super::agent_harness::SUSPEND_REASON,
+            "fields": ["harnesses"], "added": [h], "credentialId": credential_id });
+        audit(
+            &st,
+            &parts,
+            &me,
+            "secret.grant.suspended",
+            &agent_id,
+            detail,
+        )
+        .await;
+    }
+    let res = res.map(|_| ());
     let action = "exec.credential.allow_added";
     allow_done(&st, &parts, &me, action, &agent_id, &credential_id, res).await
 }

@@ -8,6 +8,7 @@ import { runningLabel, tookLabel } from '../lib/time';
 import { useMinuteTick } from '../lib/useMinuteTick';
 import { useT, useLocale } from '../i18n/useT';
 import { TerminalChip } from './TerminalChip';
+import { useWindowKey } from '../state/windowView';
 
 /**
  * 진행(progress)을 **상태 한 줄**로 그린다(규칙 02 · 계획 Task 4).
@@ -40,9 +41,11 @@ export function ProgressRow({ messages, endedAt = null }: {
    * 같은 자리 주석). 진행 줄은 `MessageItem` 이 아니라 글줄(`<li>`)이라 강조가 스스로 화면에
    * 서지 못한다 — 그래서 여기서 그 줄로 옮기고 강조 색을 입힌다. 강조가 풀려도 접지 않는다.
    */
-  const highlightedId = useActiveStore((s) =>
-    s.highlightedMessageId !== null && messages.some((m) => m.id === s.highlightedMessageId)
-      ? s.highlightedMessageId : null);
+  const highlightKey = useWindowKey();
+  const highlightedId = useActiveStore((s) => {
+    const h = s.highlightIn === highlightKey ? s.highlightedMessageId : null;
+    return h !== null && messages.some((m) => m.id === h) ? h : null;
+  });
   const [open, setOpen] = useState(highlightedId !== null);
   useEffect(() => { if (highlightedId) setOpen(true); }, [highlightedId]);
   const highlightRef = useRef<HTMLLIElement>(null);
@@ -54,7 +57,7 @@ export function ProgressRow({ messages, endedAt = null }: {
     if (!highlightedId) return;
     const timeout = setTimeout(() => {
       const store = useActiveStore.getState();
-      if (store.highlightedMessageId === highlightedId) store.set({ highlightedMessageId: null });
+      if (store.highlightedMessageId === highlightedId) store.set({ highlightedMessageId: null, highlightIn: null });
     }, 5000);
     return () => clearTimeout(timeout);
   }, [highlightedId]);

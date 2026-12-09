@@ -245,6 +245,19 @@ GitHub 의 `mergeStateStatus: UNSTABLE` 은 「초록이 아닌 체크가 있지
   `thread_plan.auto_mandate` SELECT · `mandate_line`(`id`·`via`·`scope`·`limits`·`revoked_at`) SELECT ·
   `mandate_line.revoked_at` UPDATE. 위임장 줄 쓰기 칸(있는 위임장에 줄을 더하는 승인이 이미 쓰는 것)도 있어야 한다.
 
+## push 래퍼 (`harkroom-operator push <owner/name> <branch>`)
+
+턴 셸의 **지금 폴더**(git 저장소)에서 로컬 브랜치 하나를 origin 의 같은 이름으로 올린다(`-u`). 명령에 작업 폴더·자격 파일
+경로가 없으므로 허용 규칙 `Bash(<operator> push:*)` 하나로 끝난다(러너가 auto 멘션 턴에 머지 래퍼와 함께 얹는다).
+
+- **저장소 범위 = 머지 줄(`merge.byScope`)** — 자격은 `git.credential`(머지와 같은 줄·같은 gh 계정)에서만 받는다. 줄이 없으면 `no_gh_user`.
+- **자격은 래퍼가 쥔다** — 토큰은 자식 git 의 env 로만 넘긴다. 앞서 쌓인 자격 도우미는 비운다.
+- **저장소 설정·훅 격리** — 작업 폴더의 저장소 설정은 허용 목록 안의 키만 받는다(밖이면 `unsafe_repo_config`, 걸린 키는 `error.keys`).
+- origin 이 그 저장소가 아니면 `origin_mismatch`, 로컬 브랜치가 없으면 `no_local_branch`.
+- `main`·`master`·원격 기본 브랜치는 `protected_branch`. 기본 브랜치를 못 읽으면 `no_default_branch`(올리지 않는다).
+- force 는 없다 — 인자는 둘뿐이고 refspec 에 `+` 를 붙이지 않는다. 되감긴 브랜치는 `rejected_non_fast_forward`.
+- 출력은 JSON 한 줄(`pushed`·`exit`·`head`·`error.code`).
+
 ## 한계
 
 - **codex·opencode·kilo·pi 에는 deny/allow 문법이 없다.** 그 하네스에서는 프롬프트의 "머지는 래퍼로만" 지시가
