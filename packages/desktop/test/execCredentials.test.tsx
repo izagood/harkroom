@@ -425,7 +425,7 @@ describe('AgentExecCredentials', () => {
       fireEvent.click(await screen.findByTestId('exec-tier-up-3'));
       await waitFor(() => expect(api.setAgentExecCredentialTierGroups).toHaveBeenCalledWith('a1', [['p1'], ['local-1'], ['k1']]));
       fireEvent.click(await screen.findByTestId('exec-tier-menu-2'));
-      fireEvent.click(screen.getByTestId('exec-tier-merge-2'));
+      fireEvent.click(screen.getByRole('menuitem', { name: '위 단계와 합치기' }));
       await waitFor(() => expect(api.setAgentExecCredentialTierGroups).toHaveBeenLastCalledWith('a1', [['p1', 'k1'], ['local-1']]));
       const calls = (api.setAgentExecCredentialTierGroups as ReturnType<typeof vi.fn>).mock.calls.length;
       fireEvent.click(screen.getByTestId('exec-tier-new'));
@@ -437,8 +437,26 @@ describe('AgentExecCredentials', () => {
         .toEqual(['옮기기', '1단계', '2단계', '3단계', '4단계', '새 단계']);
       expect((api.setAgentExecCredentialTierGroups as ReturnType<typeof vi.fn>).mock.calls.length).toBe(calls);
       fireEvent.click(screen.getByTestId('exec-tier-menu-4'));
-      fireEvent.click(screen.getByTestId('exec-tier-remove-4'));
+      fireEvent.click(screen.getByRole('menuitem', { name: '빈 단계 지우기' }));
       await waitFor(() => expect(screen.queryByTestId('exec-tier-4')).toBeNull());
+    });
+
+    it('단계 그룹(P4): ⋯ 메뉴는 Menu 프리미티브 — Esc·밖 누름으로 닫히고 1단계의 「합치기」는 못 누른다', async () => {
+      setup([{ ...P1, position: 0, isDefault: true }, { ...K1, position: 1 }], {
+        agentExecCredentialTierGroups: vi.fn(async () => [['p1'], ['k1']]),
+        setAgentExecCredentialTierGroups: vi.fn(async () => undefined),
+      });
+      const trigger = await screen.findByTestId('exec-tier-menu-1');
+      fireEvent.click(trigger);
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      const item = screen.getByRole('menuitem', { name: '위 단계와 합치기' }) as HTMLButtonElement;
+      expect(item.disabled).toBe(true);
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+      fireEvent.click(trigger);
+      fireEvent.mouseDown(document.body);
+      expect(screen.queryByRole('menu')).toBeNull();
     });
 
     it('단계 그룹(P4): 400 이면 「목록이 바뀌었다」고 적는다', async () => {

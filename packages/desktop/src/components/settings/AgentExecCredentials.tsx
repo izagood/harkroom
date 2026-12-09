@@ -32,6 +32,7 @@ import { ExtraDevicesSection } from './ExtraDevicesSection';
 import { AddExecKeyForm, ReplaceExecKeyForm } from './ExecKeyForms';
 import { clock } from './AgentPoolChain';
 import { ConfirmDialog } from '../ConfirmDialog';
+import { Menu } from '../Menu';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
 import { ApiError, canRenamePool, poolMaybeOn, type ExecCredentialRow, type ExecLineStatus, type ExecLinesView } from '../../lib/api';
@@ -270,7 +271,6 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   /** 화면에만 있는 빈 단계 수(D2) — 맨 뒤에 붙는다. 다시 읽으면 0 이다(저장하면 서버가 빈 단계를 뺀다). */
   const [emptyTiers, setEmptyTiers] = useState(0);
   /** ⋯ 메뉴가 열린 단계(0부터) · 끌어다 놓기가 지나는 단계. */
-  const [tierMenu, setTierMenu] = useState<number | null>(null);
   const [dropOn, setDropOn] = useState<number | null>(null);
 
   const myId = useActiveStore((s) => s.me?.id ?? null);
@@ -299,7 +299,6 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       setData('error');
     }
     setEmptyTiers(0);
-    setTierMenu(null);
   }, [agentId, myId]);
   useEffect(() => { setData(null); setAddingKey(0); setFreshId(null); setKeyNote(null); setReplacing(null); setRemoving(null); void load(); }, [load]);
   // 방금 넣은 줄은 목록 끝에 선다 — 목록이 길면 화면 밖이라 그 줄을 화면 안으로 들인다(강조는 줄의 테두리가 한다).
@@ -471,7 +470,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           // 배지 색: 쓸 수 있음 = 초록 점만 · 한도·로그인 끊김 = 경고(다음 단계로 넘어가는 까닭) · 못 씀 = 위험.
           const stateTone = state === 'ok' ? 'border-border text-fg-muted'
             : state === 'unusable' || state === 'noGrant' ? 'border-danger-border bg-danger-surface text-danger'
-              : 'border-border bg-warning-surface text-warning';
+              : 'border-warning-border bg-warning-surface text-warning';
           const dot = state === 'ok' ? 'bg-success' : state === 'unusable' || state === 'noGrant' ? 'bg-danger' : 'bg-warning';
           const onDragStart = (e: DragEvent<HTMLLIElement>) => {
             e.dataTransfer.setData(DRAG_TYPE, row.id);
@@ -483,7 +482,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-row border px-3 py-2 ${fresh ? 'ring-2 ring-accent ' : ''}${state === 'unusable' && (!row.usable || allOff) ? 'border-danger-border bg-danger-surface' : 'border-border bg-surface-raised'}`}>
               {n !== null
                 ? <span aria-hidden className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border text-meta font-semibold text-fg-muted">{n}</span>
-                : canDrag && <span aria-hidden className="mt-0.5 shrink-0 cursor-grab select-none text-meta text-fg-subtle">⋮⋮</span>}
+                // 저장하는 동안(busy)에도 손잡이 자리는 둔다 — 지우면 줄 글자가 왼쪽으로 밀린다. 흐리게만 한다.
+                : canEdit && !!groups && <span aria-hidden className={`mt-0.5 shrink-0 select-none text-meta text-fg-subtle ${canDrag ? 'cursor-grab' : 'opacity-30'}`}>⋮⋮</span>}
               <div className="min-w-0 flex-1 basis-48">
                 <div className="flex flex-wrap items-baseline gap-1.5 text-body font-medium [overflow-wrap:anywhere]">
                   {canRenamePool(row, data.myOperators)
@@ -622,27 +622,18 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                     <button type="button" className={iconBtn} disabled={busy || draft || k >= lastReal} data-testid={`exec-tier-down-${k + 1}`}
                       aria-label={t('execCred.tier.down', { tier: name })} title={t('execCred.tier.down', { tier: name })}
                       onClick={() => groups && saveGroups(swapTiers(groups, k, k + 1))}>↓</button>
-                    <button type="button" className={iconBtn} disabled={busy} data-testid={`exec-tier-menu-${k + 1}`}
-                      aria-haspopup="menu" aria-expanded={tierMenu === k}
-                      aria-label={t('execCred.tier.menu', { tier: name })} title={t('execCred.tier.menu', { tier: name })}
-                      onClick={() => setTierMenu(tierMenu === k ? null : k)}>⋯</button>
-                    {tierMenu === k && (
-                      <span role="menu" className="absolute right-0 top-full z-10 mt-1 flex min-w-40 flex-col rounded-row border border-border bg-surface-raised py-1 shadow-md"
-                        onKeyDown={(e) => { if (e.key === 'Escape') setTierMenu(null); }}>
-                        {draft ? (
-                          <button type="button" role="menuitem" data-testid={`exec-tier-remove-${k + 1}`} className="px-3 py-1 text-left text-meta text-fg hover:bg-surface-sunken"
-                            onClick={() => { setTierMenu(null); setEmptyTiers((m) => Math.max(0, m - 1)); }}>
-                            {t('execCred.tier.removeEmpty')}
-                          </button>
-                        ) : (
-                          <button type="button" role="menuitem" disabled={k === 0} data-testid={`exec-tier-merge-${k + 1}`}
-                            className="px-3 py-1 text-left text-meta text-fg hover:bg-surface-sunken disabled:opacity-40"
-                            onClick={() => { setTierMenu(null); if (groups) saveGroups(mergeIntoAbove(groups, k)); }}>
-                            {t('execCred.tier.mergeUp')}
-                          </button>
-                        )}
-                      </span>
-                    )}
+                    {/* ⋯ 메뉴는 공용 Menu 프리미티브다 — 밖 누름·Esc(⋯에 포커스가 있어도)·↑↓ 이동·포커스 되돌림을 거기서 받는다. */}
+                    <Menu
+                      placement="bottom"
+                      className="right-0"
+                      items={draft
+                        ? [{ label: t('execCred.tier.removeEmpty'), onSelect: () => setEmptyTiers((m) => Math.max(0, m - 1)) }]
+                        : [{ label: t('execCred.tier.mergeUp'), disabled: k === 0, onSelect: () => { if (groups) saveGroups(mergeIntoAbove(groups, k)); } }]}
+                      renderTrigger={(props) => (
+                        <button type="button" {...props} className={iconBtn} disabled={busy} data-testid={`exec-tier-menu-${k + 1}`}
+                          aria-label={t('execCred.tier.menu', { tier: name })} title={t('execCred.tier.menu', { tier: name })}>⋯</button>
+                      )}
+                    />
                   </span>
                 )}
               </div>

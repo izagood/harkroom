@@ -1109,7 +1109,8 @@ pub async fn set_order(
 pub const TIER_MIN: i16 = 1;
 pub const TIER_MAX: i16 = 100;
 
-/// 한 에이전트 허용 줄의 단계 — `[{credentialId, tier}]`. 소유자 조건은 걸지 않는다(목록 읽기와 같은 문: 사람이면 읽는다).
+/// 한 에이전트 허용 줄의 단계 — `[{credentialId, tier}]`. 그 에이전트의 소유자 또는 관리자(`$3` = can_manage)만 읽는다 —
+/// `/lines` 의 `STATUS_SQL` 과 같은 문이다. 조건이 안 맞으면(에이전트가 없을 때도) NULL → 길이 403 으로 바꾼다.
 pub const TIER_LIST_SQL: &str = "select case when exists (select 1 from agent_config g \
          where g.account_id = $1::uuid and ($3::boolean or g.owner_account_id = $2::uuid)) then \
        (select coalesce(json_agg(json_build_object('credentialId', a.credential_id::text, 'tier', a.tier) \
