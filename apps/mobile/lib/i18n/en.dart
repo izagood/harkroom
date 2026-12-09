@@ -580,6 +580,30 @@ class StringsEn implements Strings {
   String get threadTitle => 'Thread';
 
   @override
+  String get threadTitleAuto => 'Auto';
+
+  @override
+  String get threadTitleEditTooltip => 'Edit thread title';
+
+  @override
+  String get threadTitleSheetTitle => 'Thread title';
+
+  @override
+  String get threadTitleHelper => 'Once set, it stays';
+
+  @override
+  String get threadTitleSave => 'Save';
+
+  @override
+  String get threadTitleUseAuto => 'Use automatic';
+
+  @override
+  String get threadTitleCancel => 'Cancel';
+
+  @override
+  String get threadTitleSaveFailed => 'Couldn\'t save the title';
+
+  @override
   String get threadReplyHint => 'Reply in thread';
 
   @override

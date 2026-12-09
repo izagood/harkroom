@@ -10,6 +10,7 @@ import 'content_type.dart';
 import 'ask.dart';
 import 'models.dart';
 import 'thread_plan.dart';
+import 'thread_title.dart';
 import 'thread_results.dart';
 import 'permission_card.dart' show DecideCheck;
 
@@ -402,6 +403,14 @@ class ApiClient {
     final res = _obj(await _send('PUT', '/threads/$rootId/plan/manager', body: {'managerId': managerId}));
     return ThreadPlanView.fromJson(res['plan']);
   }
+
+  /// 스레드 제목을 사람이 정한다(빈 글자 = 비우기). 사람 세션만. 바뀐 뒤의 두 칸을 돌려준다(둘 다 없으면 null).
+  Future<ThreadTitle?> setThreadTitle(String rootId, String title) async =>
+      ThreadTitle.fromJson(_obj(await _send('PUT', '/threads/$rootId/title', body: {'title': title}))['title']);
+
+  /// 사람이 정한 제목을 비운다 — 자동 제목으로 돌아간다.
+  Future<ThreadTitle?> clearThreadTitle(String rootId) async =>
+      ThreadTitle.fromJson(_obj(await _send('DELETE', '/threads/$rootId/title'))['title']);
 
   /// s132 E — 스레드 결과물(시안·보고·PR·카드) 한 페이지. 서버 v0.5.429 부터.
   /// [before] 는 역방향 커서(앞 페이지의 `nextBefore`).
