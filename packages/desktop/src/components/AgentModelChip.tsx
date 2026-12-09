@@ -118,6 +118,7 @@ export function AgentModelChip({
           agentId={agentId}
           handle={handle}
           value={value}
+          stale={stale}
           mode={mode}
           placement={placement}
           clearsThread={inherited && set}
@@ -133,8 +134,8 @@ export function AgentModelChip({
 
 type PickerOptions = Omit<AgentModelOptions, 'harness'> & { harness: AgentModelOptions['harness'] | null };
 
-function AgentModelPicker({ agentId, handle, value, mode, placement, clearsThread, inPanel = false, onClose, onApply, onReset }: {
-  agentId: string; handle: string; value: ModelValue | null; mode: 'thread' | 'composer';
+function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clearsThread, inPanel = false, onClose, onApply, onReset }: {
+  agentId: string; handle: string; value: ModelValue | null; stale: boolean; mode: 'thread' | 'composer';
   placement: 'below' | 'above'; clearsThread: boolean; inPanel?: boolean; onClose: () => void;
   onApply: (next: ModelValue) => void | Promise<unknown>;
   onReset: () => void | Promise<unknown>;
@@ -156,17 +157,26 @@ function AgentModelPicker({ agentId, handle, value, mode, placement, clearsThrea
   }, []);
   const [model, setModel] = useState(value?.model ?? '');
   const [effort, setEffort] = useState(value?.effort ?? '');
-  /** H8b — 고른 하네스. null 이면 기본 하네스. 스레드 칩에서만 고른다(작성창 `agentModels[]` 는 하네스를 싣지 않는다). */
-  const [harness, setHarness] = useState<string | null>(mode === 'thread' ? pickedHarness(value) : null);
+  /**
+   * H8b — 고른 하네스. null 이면 기본 하네스. 스레드 칩에서만 고른다(작성창 `agentModels[]` 는 하네스를 싣지 않는다).
+   * 낡은(stale) 지정의 옛 하네스로 시작하지 않는다 — 그대로 적용하면 서버가 403 `harness_not_allowed` 로 막는다
+   * (designer #3048 #1). 지금 쓸 수 있는 하네스(`harnesses[]`)인지는 답이 와야 알므로 받은 뒤 한 번 더 거른다.
+   */
+  const [harness, setHarness] = useState<string | null>(mode === 'thread' && !stale ? pickedHarness(value) : null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
     getController().agentModelOptions(agentId)
-      .then((o) => { if (alive) setOptions(o); })
-      // 못 받으면 "모른다" 로 둔다 — 직접 입력은 그대로 된다.
-      .catch(() => { if (alive) setOptions({ harness: null, model: null, effort: null }); });
+      .then((o) => {
+        if (!alive) return;
+        setOptions(o);
+        // 집합 밖 하네스(권한 없음·옛 서버로 `harnesses` 없음 포함)면 기본 하네스로 되돌린다.
+        setHarness((h) => (h && (o.harnesses ?? []).some((g) => g.harness === h) ? h : null));
+      })
+      // 못 받으면 "모른다" 로 둔다 — 직접 입력은 그대로 된다. 하네스는 기본으로 둔다.
+      .catch(() => { if (alive) { setOptions({ harness: null, model: null, effort: null }); setHarness(null); } });
     return () => { alive = false; };
   }, [agentId]);
 
@@ -229,13 +239,10 @@ function AgentModelPicker({ agentId, handle, value, mode, placement, clearsThrea
       <p className="mb-2 font-medium">
         {t(mode === 'thread' ? 'threadModel.picker.title' : 'threadModel.picker.composerTitle', { handle })}
       </p>
-      <p className="-mt-1 mb-2 text-meta text-fg-subtle" data-testid="model-agent-default">
-        {t('threadModel.picker.agentDefault', { value: agentDefault })}
-      </p>
       {others.length > 0 && options && (
         <fieldset className="mb-2" data-testid="model-harness-group">
           <legend className="mb-1 text-meta text-fg-muted">{t('threadModel.picker.harness')}</legend>
-          <div role="radiogroup" aria-label={t('threadModel.picker.harness')} className="flex flex-wrap gap-1">
+          <div role="radiogroup" className="flex flex-wrap gap-1">
             {[null, ...others.map((h) => h.harness)].map((h) => {
               const on = h === harness;
               return (
@@ -252,6 +259,9 @@ function AgentModelPicker({ agentId, handle, value, mode, placement, clearsThrea
           </div>
         </fieldset>
       )}
+      <p className="-mt-1 mb-2 text-meta text-fg-subtle" data-testid="model-agent-default">
+        {t('threadModel.picker.agentDefault', { value: agentDefault })}
+      </p>
       <label className="mb-1 block text-meta text-fg-muted">{t('threadModel.picker.model')}</label>
       <div className="mb-2 flex flex-col gap-1">
         <ModelPicker value={model} models={models} onChange={setModel} className={FIELD} />

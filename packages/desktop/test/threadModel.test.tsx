@@ -211,6 +211,40 @@ describe('스레드 머리 모델 줄 (결정 1·A·9·10)', () => {
     expect(note.textContent).toContain('codex');
     expect(screen.getByTestId('model-trigger-fizz').textContent).toBe('다시 고르기');
   });
+
+  it('낡은 지정의 본 칩을 열어 적용하면 옛 하네스를 싣지 않는다 — 기본 하네스로 다시 정한다(#3048 designer #1)', async () => {
+    // 옛 하네스 claude-code 로 정했는데 기본 하네스가 codex 로 바뀌었고, claude-code 는 집합에도 없다.
+    useAppStore.getState().set({ threadAgentModels: { r1: [row({ stale: true, currentHarness: 'codex' })] } });
+    render(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} />);
+    fireEvent.click(screen.getByTestId('model-chip-fizz'));
+    await waitFor(() => expect(api.agentModelOptions).toHaveBeenCalled());
+    fireEvent.change(screen.getByTestId('effort-select'), { target: { value: 'high' } });
+    fireEvent.click(screen.getByTestId('model-apply'));
+    await waitFor(() => expect(api.setThreadAgentModel).toHaveBeenCalled());
+    const call = vi.mocked(api.setThreadAgentModel).mock.calls[0]!;
+    expect(call.slice(0, 5)).toEqual(['c1', 'r1', A1, 'opus', 'high']);
+    expect(call[5] ?? undefined).toBeUndefined();
+  });
+
+  it('집합 안 하네스 지정은 그 하네스로 열리고, 하네스 고르기가 기본값 줄보다 위에 한 이름으로 선다', async () => {
+    vi.mocked(api.agentModelOptions).mockResolvedValue({
+      harness: 'claude-code', model: 'sonnet', effort: 'medium',
+      models: [{ id: 'opus', efforts: ['low', 'high', 'xhigh'] }],
+      harnesses: [{ harness: 'codex', model: 'gpt-5', effort: 'high', models: [{ id: 'gpt-5', efforts: ['low', 'high'] }] }],
+    } as never);
+    useAppStore.getState().set({ threadAgentModels: { r1: [row({ harness: 'codex', model: 'gpt-5', effort: null })] } });
+    render(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} />);
+    fireEvent.click(screen.getByTestId('model-chip-fizz'));
+    const group = await screen.findByTestId('model-harness-group');
+    expect(screen.getByTestId('model-harness-codex').getAttribute('aria-checked')).toBe('true');
+    // n1 — 하네스 고르기가 「에이전트 기본값」 줄보다 먼저 · n2 — 이름은 legend 하나뿐이다.
+    const fallback = screen.getByTestId('model-agent-default');
+    expect(group.compareDocumentPosition(fallback) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(fallback.textContent).toContain('gpt-5');
+    expect(group.querySelector('[role="radiogroup"]')?.getAttribute('aria-label')).toBeNull();
+    fireEvent.click(screen.getByTestId('model-apply'));
+    await waitFor(() => expect(api.setThreadAgentModel).toHaveBeenCalledWith('c1', 'r1', A1, 'gpt-5', null, 'codex'));
+  });
 });
 
 describe('설정 › 에이전트: 다른 에이전트가 고를 수 있는 모델 (087 결정 3·9·11)', () => {
