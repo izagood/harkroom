@@ -138,6 +138,8 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             listener,
             paths,
             token,
+            // 자리(Windows 는 lock 파일 핸들)는 이 갈래가 끝날 때(= accept_loop 가 끝날 때)까지 쥔다.
+            guard: _claim_guard,
         }) => {
             // 자동 업데이트(묶음) — 방금 바꾼 판이 뜨자마자 죽기를 되풀이하면 일을 시작하기 전에 이전 판으로 되돌리고 끝낸다.
             // 자리를 쥔 뒤에만 센다: 이미 도는 오퍼레이터 옆에서 뜬 `serve`(occupied 로 곧 끝난다)는 「시작」이 아니고,

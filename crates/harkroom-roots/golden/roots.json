@@ -43,7 +43,8 @@
   "socketPath": "/home/example/.harkroom-agent/c/abcd1234/operator/operator-v1.sock",
   "pidPath": "/home/example/.harkroom-agent/c/abcd1234/operator/operator-v1.pid",
   "tokenPath": "/home/example/.harkroom-agent/c/abcd1234/operator/operator-v1.token",
-  "pipeNamePath": "/home/example/.harkroom-agent/c/abcd1234/operator/operator-v1.pipe"
+  "pipeNamePath": "/home/example/.harkroom-agent/c/abcd1234/operator/operator-v1.pipe",
+  "lockPath": "/home/example/.harkroom-agent/c/abcd1234/operator/operator-v1.lock"
  },
  "resolve": [
   {

@@ -153,6 +153,8 @@ export interface DaemonEndpointPaths {
   tokenPath: string;
   /** Windows 에서 지금 pipe 이름 한 줄을 적어 두는 파일(`operator-v1.pipe`). 유닉스는 쓰지 않는다. */
   pipeNamePath: string;
+  /** Windows 단일 실행 lock 파일(`operator-v1.lock`, 공유 없이 열어 쥔다). 유닉스는 쓰지 않는다. */
+  lockPath: string;
 }
 
 /**
@@ -191,6 +193,7 @@ export function daemonEndpointPaths(
     pidPath: join(dir, `${base}.pid`),
     tokenPath: join(dir, `${base}.token`),
     pipeNamePath: join(dir, `${base}.pipe`),
+    lockPath: join(dir, `${base}.lock`),
   };
 }
 

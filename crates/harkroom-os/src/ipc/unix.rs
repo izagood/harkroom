@@ -44,6 +44,10 @@ pub fn is_socket_file(m: &Metadata) -> bool {
     m.file_type().is_socket()
 }
 
+/// 두 OS 공통 이름 — 유닉스에서는 표준 소켓 타입 그대로다(Windows 는 named pipe `Stream`·`Listener`).
+pub type Stream = UnixStream;
+pub type Listener = UnixListener;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,7 +75,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
-
-/// 두 OS 공통 이름 — 유닉스에서는 표준 소켓 타입 그대로다(Windows 는 named pipe `Stream`·`Listener`).
-pub type Stream = UnixStream;
-pub type Listener = UnixListener;

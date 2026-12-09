@@ -14,8 +14,8 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
-    LocalFree,
+    ERROR_ALREADY_EXISTS, ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL,
+    INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -332,6 +332,35 @@ pub fn open_read_nofollow(path: &Path) -> io::Result<fs::File> {
         None,
     )?;
     regular_file(f)
+}
+
+/// 단일 실행 lock 파일을 **공유 없이**(share 0) 연다 — 없으면 비공개 DACL 로 만든다. 다른 프로세스가 이미 쥐고 있으면
+/// `Ok(None)`(그 프로세스가 살아 있다는 뜻 — 프로세스가 죽으면 OS 가 핸들을 닫아 lock 이 풀린다). 돌려받은 파일을
+/// 쥐고 있는 동안이 lock 이다. reparse point 는 따라가지 않고 연 핸들에서 거절하며, 일반 파일인지 본다. 설계: internal#8 §2.1.
+pub fn open_lock_exclusive(path: &Path) -> io::Result<Option<fs::File>> {
+    let sd = PrivateSd::new(false)?;
+    let sa = sd.attrs();
+    let w = wide(path);
+    let h = unsafe {
+        CreateFileW(
+            w.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            &sa,
+            OPEN_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        )
+    };
+    if h == INVALID_HANDLE_VALUE {
+        let e = last_err();
+        if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) {
+            return Ok(None);
+        }
+        return Err(e);
+    }
+    let f = unsafe { fs::File::from_raw_handle(h) };
+    regular_file(f).map(Some)
 }
 
 fn regular_file(f: fs::File) -> io::Result<fs::File> {
