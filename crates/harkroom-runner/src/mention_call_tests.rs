@@ -346,6 +346,7 @@ fn call<'a>(
         }),
         base: BaseInputs {
             harness: AgentHarness::ClaudeCode,
+            built_model: None,
             can_register_turn_keys: false,
             state_dir: state,
             mcp_config_path: state,
@@ -578,6 +579,8 @@ fn each_attempt_notes_its_own_account_folder_transcript() {
             expires_at: "x".into(),
             bg_round: false,
             harness: None,
+            model: None,
+            effort: None,
         },
     );
     let mut fold = noting_outcome(

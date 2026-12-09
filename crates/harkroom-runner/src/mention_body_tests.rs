@@ -284,6 +284,7 @@ impl CallMaker<&'static Link, Sink> for Maker {
             }),
             base: BaseInputs {
                 harness: AgentHarness::ClaudeCode,
+                built_model: None,
                 can_register_turn_keys: false,
                 state_dir: state,
                 mcp_config_path: state,

@@ -17,6 +17,8 @@ use crate::poll_loop::BatchContext;
 
 /// 한 번에 묶어 싣는 본문 글자 수 상한(정본 `BUNDLE_MAX_CHARS = DELTA_MAX_CHARS / 2`, `prompt.ts` 60,000).
 pub const BUNDLE_MAX_CHARS: usize = 30_000;
+/// H6 — 임대와 맞추려 바로 다시 짓는 상한(항목별). 다시 지은 부품은 임대 값으로 지어지므로 보통 한 번이면 맞는다.
+pub const REBUILD_FAST_MAX: u32 = 2;
 
 /// 정본 `mentionAnchor` — 스레드 안이면 그 루트, 채널 최상위면 그 멘션 자신.
 pub fn mention_anchor(mention: &Value) -> &str {
@@ -92,6 +94,8 @@ pub struct Ledger {
     gate_waits: HashMap<i64, GateWait>,
     gate_requeues: HashMap<i64, GateRequeue>,
     lease_waits: HashMap<i64, u64>,
+    /// H6 — 임대와 맞추려 바로 다시 지은 횟수(항목별). 상한을 넘으면 `lease_wait` 의 느린 길로 간다.
+    rebuilds: HashMap<i64, u32>,
     in_flight_entries: HashSet<i64>,
     in_flight_threads: HashSet<String>,
     blocked_noticed: HashSet<i64>,
@@ -385,6 +389,7 @@ impl Ledger {
     pub fn settle(&mut self, lead: i64) {
         self.attempts.remove(&lead);
         self.gate_requeues.remove(&lead);
+        self.rebuilds.remove(&lead);
     }
 
     /// 턴 임대가 아직 정해지지 않았다(409 `lease_used`·무응답). 상한 안이면 `true` — 조용히 미뤘다 다시 묻는다(시도로 세지 않는다).
@@ -407,9 +412,38 @@ impl Ledger {
         false
     }
 
+    /// X5c·H6 — 임대의 하네스·모델과 지은 부품이 어긋나 다시 짓는다. 앞 [`REBUILD_FAST_MAX`] 번은 **바로** 다시 띄울 수 있게 두고
+    /// (다시 지은 부품은 임대 값으로 지어지므로 보통 한 번이면 맞는다 — 매 턴 15초를 물지 않는다), 그 뒤로는 [`Self::lease_wait`]
+    /// 처럼 미룬다. 시간 상한(`LEASE_WAIT_MAX_MS`)은 첫 어긋남부터 같이 센다 — 넘으면 `false`(호출자가 실패로 알린다).
+    pub fn rebuild_wait(&mut self, lead: i64, tried: u32, now: u64) -> bool {
+        let since = self.lease_waits.get(&lead).copied().unwrap_or(now);
+        if now.saturating_sub(since) >= LEASE_WAIT_MAX_MS {
+            self.lease_waits.remove(&lead);
+            self.rebuilds.remove(&lead);
+            return false;
+        }
+        let n = self.rebuilds.entry(lead).or_insert(0);
+        if *n >= REBUILD_FAST_MAX {
+            return self.lease_wait(lead, tried, now);
+        }
+        *n += 1;
+        self.lease_waits.insert(lead, since);
+        let noticed = self.attempts.get(&lead).is_some_and(|a| a.noticed);
+        self.attempts.insert(
+            lead,
+            Attempt {
+                tried: tried.saturating_sub(1),
+                not_before: now,
+                noticed,
+            },
+        );
+        true
+    }
+
     /// 임대가 정해졌다(받았든 상한을 넘겼든) — 대기 표에서 지운다.
     pub fn lease_settled(&mut self, lead: i64) {
         self.lease_waits.remove(&lead);
+        self.rebuilds.remove(&lead);
     }
 
     /// 실패가 아닌 접힘(스레드 임대 잃음) — 이번 시도를 세지 않고 바로 다시 띄울 수 있게 둔다.
@@ -507,6 +541,7 @@ impl Ledger {
             && self.gate_waits.is_empty()
             && self.gate_requeues.is_empty()
             && self.lease_waits.is_empty()
+            && self.rebuilds.is_empty()
             && self.in_flight_entries.is_empty()
             && self.in_flight_threads.is_empty()
             && self.done_unread.is_empty()
