@@ -234,7 +234,7 @@ fn check_socket_place(dir: &str, socket_path: &str, euid: u32) -> Result<(), Str
 /// 나·SYSTEM 에게만 허용해야 한다. pipe 는 파일이 아니라 여기서 보지 않는다 — 서버가 누구인지는 `Stream::connect` 가
 /// 소유자·서버 프로세스 사용자·무결성으로 확인한다.
 #[cfg(windows)]
-fn check_endpoint_dir(dir: &str) -> Result<(), String> {
+pub(crate) fn check_endpoint_dir(dir: &str) -> Result<(), String> {
     harkroom_os::privfs::check_owned_private_dir(std::path::Path::new(dir))
         .map_err(|e| format!("엔드포인트 폴더가 내 소유의 닫힌 디렉터리가 아니다: {dir} — {e}"))
 }

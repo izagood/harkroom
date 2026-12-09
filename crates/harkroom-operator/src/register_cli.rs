@@ -249,6 +249,11 @@ pub fn register_via_running_operator(
     let Ok(Some(token)) = crate::account_cli::read_socket_token(&paths.token_path) else {
         return Ok(None);
     };
+    // account CLI 와 같은 확인 — 엔드포인트 폴더가 내 소유의 닫힌 폴더가 아니면 「도는 오퍼레이터 없음」으로 파일 길로 간다.
+    #[cfg(windows)]
+    if crate::account_cli::check_endpoint_dir(&paths.dir).is_err() {
+        return Ok(None);
+    }
     let Ok(addr) = crate::connect_addr::connect_address(root, &paths) else {
         return Ok(None);
     };

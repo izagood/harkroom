@@ -345,7 +345,8 @@ pub fn open_read_owned_private(path: &Path) -> io::Result<fs::File> {
 
 /// 단일 실행 lock 파일을 **공유 없이**(share 0) 연다 — 없으면 비공개 DACL 로 만든다. 다른 프로세스가 이미 쥐고 있으면
 /// `Ok(None)`(그 프로세스가 살아 있다는 뜻 — 프로세스가 죽으면 OS 가 핸들을 닫아 lock 이 풀린다). 돌려받은 파일을
-/// 쥐고 있는 동안이 lock 이다. reparse point 는 따라가지 않고 연 핸들에서 거절하며, 일반 파일인지 본다. 설계: internal#8 §2.1.
+/// 쥐고 있는 동안이 lock 이다. reparse point 는 따라가지 않고 연 핸들에서 거절하며, 일반 파일이고 소유자가 나이며 DACL 이
+/// 나·SYSTEM 에게만 열렸는지 본다(이미 있던 파일도). 설계: internal#8 §2.1.
 pub fn open_lock_exclusive(path: &Path) -> io::Result<Option<fs::File>> {
     let sd = PrivateSd::new(false)?;
     let sa = sd.attrs();
@@ -369,7 +370,11 @@ pub fn open_lock_exclusive(path: &Path) -> io::Result<Option<fs::File>> {
         return Err(e);
     }
     let f = unsafe { fs::File::from_raw_handle(h) };
-    regular_file(f).map(Some)
+    let f = regular_file(f)?;
+    // 이미 있던 lock 파일에는 만들 때 거는 DACL 이 먹지 않는다 — 연 핸들(GENERIC_READ ⊃ READ_CONTROL)에서 소유자가 나이고
+    // DACL 이 나·SYSTEM 에게만 열렸는지 본다. 아니면 시작을 멈춘다(닫힌 쪽).
+    check_owner_and_dacl(f.as_raw_handle())?;
+    Ok(Some(f))
 }
 
 fn regular_file(f: fs::File) -> io::Result<fs::File> {

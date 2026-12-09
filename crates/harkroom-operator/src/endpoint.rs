@@ -270,6 +270,14 @@ pub fn claim(root: &str, identity: &DaemonIdentity) -> std::io::Result<ClaimOutc
     harkroom_os::privfs::create_dir_all_private(Path::new(&paths.dir))?;
     harkroom_os::privfs::set_dir_private(Path::new(&paths.dir))?;
     let Some(lock) = harkroom_os::privfs::open_lock_exclusive(Path::new(&paths.lock_path))? else {
+        // 점유인데 이름 파일이 없으면 lock 을 쥔 쪽이 오퍼레이터가 아닐 수 있다(같은 사용자의 다른 프로세스) — 시작은
+        // 못 하지만 원인을 찾을 수 있게 남긴다. 이름 파일은 신원이 아니므로 있다고 정상이라는 뜻은 아니다.
+        if !Path::new(&paths.pipe_name_path).exists() {
+            eprintln!(
+                "엔드포인트: lock 은 누가 쥐고 있는데 이름 파일이 없다 — 오퍼레이터가 아닌 프로세스가 lock 을 쥐었을 수 있다: {}",
+                paths.lock_path
+            );
+        }
         return Ok(ClaimOutcome::Occupied { paths });
     };
     let sid = harkroom_os::privfs::current_user_sid_string()?;
