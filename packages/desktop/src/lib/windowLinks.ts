@@ -39,6 +39,21 @@ export async function openMessageInWindow(view: WindowView, messageId: string): 
   await openInThreadWindow(target);
 }
 
+/**
+ * **새 창에서 누른 「스레드 열기」**(계획판 「연결된 스레드 열기」·「⏳ 앞」, 스레드 창의 다른 스레드 손짓) — 메인은 그대로다.
+ *
+ * - 채널 창이고 그 채널의 스레드면 이 창의 스레드 패널에 연다.
+ * - 스레드 창이 이미 그 스레드면 할 일이 없다.
+ * - 그 밖(다른 채널·다른 스레드, 공급자가 없는 계획 창)은 그 스레드의 **스레드 창**을 연다(있으면 앞으로).
+ *
+ * 메인 창에서 누른 것은 이 함수를 부르지 않는다 — 부르는 쪽이 메인이면 지금까지대로 `controller.openThread` 다.
+ */
+export function openThreadFromWindow(view: Pick<WindowView, 'kind' | 'channelId' | 'threadRootId' | 'openThread'>, rootId: string, channelId: string): void {
+  if (view.kind === 'channel' && view.channelId === channelId) { view.openThread(rootId); return; }
+  if (view.kind === 'thread' && view.channelId === channelId && view.threadRootId === rootId) return;
+  openWindow({ kind: 'thread', channelId, rootId });
+}
+
 /** 그 글의 스레드 창을 열고(있으면 앞으로) 그 창에서 그 줄로 간다. 9번째 창이면 `openWindow` 가 사유를 알린다. */
 export async function openInThreadWindow(target: MessageRow): Promise<void> {
   const rootId = target.threadRootId ?? target.id;

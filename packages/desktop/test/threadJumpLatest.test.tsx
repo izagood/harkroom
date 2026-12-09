@@ -14,6 +14,7 @@ import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/re
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { setController, type Controller } from '../src/state/controller';
 import { ThreadPanel } from '../src/components/ThreadPanel';
+import { WindowViewProvider, type WindowView } from '../src/state/windowView';
 import { acc, msg } from './helpers/fakeApi';
 
 const T0 = Date.parse('2026-10-29T10:00:00.000Z');
@@ -104,5 +105,21 @@ describe('스레드 「↓ 최신 답글」 알약', () => {
     useAppStore.getState().set({ messages: { c1: [root('2026-10-29 10:00:02.000400+00'), reply('m2', 2, 'u2')] } });
     render(<ThreadPanel />);
     expect(screen.queryByTestId('thread-jump-to-latest')).toBeNull();
+  });
+
+  it('새 창에서 누르면 그 창 몫으로만 최신 페이지를 받고 메인 스레드는 열지 않는다(2026-12-09 소유자 신고)', async () => {
+    const loadThreadForWindow = vi.fn(async () => true);
+    setController({ reply: vi.fn(async () => undefined), closeThread: vi.fn(), openThread, loadThreadForWindow } as unknown as Controller);
+    // 메인은 다른 스레드를 보고 있다 — 새 창의 알약이 그 자리를 옮기면 안 된다.
+    useAppStore.getState().set({ threadRootId: 'x9', messages: { c1: [root('2026-10-29 10:05:00.123456+00'), reply('m2', 2, 'u2')] } });
+    const v: WindowView = {
+      kind: 'thread', windowKey: 'thread-m1', channelId: 'c1', threadRootId: 'm1',
+      openThread: vi.fn(), closeThread: vi.fn(), openMessage: vi.fn(async () => undefined),
+    };
+    render(<WindowViewProvider value={v}><ThreadPanel /></WindowViewProvider>);
+    fireEvent.click(screen.getByTestId('thread-jump-to-latest'));
+    await waitFor(() => expect(loadThreadForWindow).toHaveBeenCalledWith('c1', 'm1'));
+    expect(openThread).not.toHaveBeenCalled();
+    expect(useAppStore.getState().threadRootId).toBe('x9');
   });
 });

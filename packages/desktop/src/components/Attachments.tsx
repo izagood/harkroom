@@ -13,7 +13,7 @@ import { useT, useLocale } from '../i18n/useT';
 import { useLatestKnownVersion, noteArtifactOpener } from './ArtifactPreview';
 import { findAppWindow } from '../lib/appWindows';
 import { InlineArtifact } from './InlineArtifact';
-import { useWindowPreview } from '../state/windowView';
+import { useWindowPreview, useWindowView } from '../state/windowView';
 
 /**
  * 그림을 연 **칸**의 넘겨 보기 범위 — 채널 본문(`ChannelPane`)과 스레드 패널(`ThreadPanel`)이 준다.
@@ -512,6 +512,7 @@ export function ImageGallery({ items, start, startUrl, onClose }: {
   onClose: () => void;
 }) {
   const locale = useLocale();
+  const view = useWindowView();
   const [index, setIndex] = useState(start);
   const startId = items[start]?.attachment.id;
   const [urls, setUrls] = useState<Record<string, string>>(() => (startId ? { [startId]: startUrl } : {}));
@@ -563,7 +564,12 @@ export function ImageGallery({ items, start, startUrl, onClose }: {
         onNext: index < items.length - 1 ? () => setIndex(index + 1) : undefined,
         sender: author?.handle ?? '…',
         at: stampLabel(item.message.createdAt, locale),
-        onGoTo: () => { onClose(); void getController().openMessage(item.message.id, item.message); },
+        // 누른 창만 움직인다 — 새 창이면 그 창의 길(`openMessageInWindow`), 메인이면 지금까지대로 받아 둔 줄과 함께.
+        onGoTo: () => {
+          onClose();
+          if (view.windowKey === null) void getController().openMessage(item.message.id, item.message);
+          else void view.openMessage(item.message.id).catch(() => {});
+        },
       }}
     />
   );

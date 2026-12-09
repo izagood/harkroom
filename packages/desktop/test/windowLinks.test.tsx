@@ -6,7 +6,8 @@ import { setController, type Controller } from '../src/state/controller';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { AppWindowsHost } from '../src/components/AppWindowsHost';
 import { openAppWindow, resetAppWindowsForTest, setWindowOpener, useAppWindows } from '../src/lib/appWindows';
-import { openMessageInWindow } from '../src/lib/windowLinks';
+import { openMessageInWindow, openThreadFromWindow } from '../src/lib/windowLinks';
+import { defaultPressDeps } from '../src/components/CardUi';
 import { openPlanStep } from '../src/components/PlanRefChip';
 import { useHighlightedId, useIsHighlighted, WindowViewProvider, type WindowView } from '../src/state/windowView';
 import { acc, msg, scheduledApiStub } from './helpers/fakeApi';
@@ -160,5 +161,62 @@ describe('새 창의 계획판 단계 링크', () => {
     await openPlanStep({ rootId: 'm1', stepId: 's1', title: null }, view({ kind: 'main', windowKey: null, threadRootId: 'o1' }));
     expect(c.openMessage).toHaveBeenCalledWith('m1');
     expect(useAppStore.getState().planFocus).toMatchObject({ rootId: 'm1', window: null });
+  });
+});
+
+describe('새 창의 「스레드 열기」·「원래 카드 열기」는 메인을 옮기지 않는다(2026-12-09 재발 신고)', () => {
+  it('묶음 카드 「원래 카드 열기」의 누름 길은 카드가 놓인 창의 openMessage 를 부른다', async () => {
+    const c = fakeController();
+    const v = view({});
+    await defaultPressDeps(v).openMessage('o2');
+    expect(v.openMessage).toHaveBeenCalledWith('o2');
+    expect(c.openMessage).not.toHaveBeenCalled();
+    // 창을 주지 않으면(메인) 지금까지대로 컨트롤러다.
+    await defaultPressDeps().openMessage('o2');
+    expect(c.openMessage).toHaveBeenCalledWith('o2');
+  });
+
+  it('스레드 창에서 다른 스레드를 열면 그 스레드 창을 열고 메인은 그대로다', () => {
+    const c = fakeController();
+    openThreadFromWindow(view({}), 'o1', 'c1');
+    expect(useAppWindows.getState().entries.map((e) => e.key)).toEqual(['thread-o1']);
+    expect(c.openThread).not.toHaveBeenCalled();
+    expect(useAppStore.getState().threadRootId).toBe('o1'); // 처음 값 그대로(메인)
+  });
+
+  it('스레드 창이 이미 그 스레드면 아무것도 열지 않는다', () => {
+    const c = fakeController();
+    openThreadFromWindow(view({}), 'm1', 'c1');
+    expect(useAppWindows.getState().entries).toEqual([]);
+    expect(c.openThread).not.toHaveBeenCalled();
+  });
+
+  it('채널 창에서 그 채널의 스레드면 이 창의 패널에, 다른 채널이면 그 스레드 창에 연다', () => {
+    const c = fakeController();
+    const v = view({ kind: 'channel', windowKey: 'channel-c1', threadRootId: null });
+    openThreadFromWindow(v, 'o1', 'c1');
+    expect(v.openThread).toHaveBeenCalledWith('o1');
+    openThreadFromWindow(v, 'z1', 'c9');
+    expect(useAppWindows.getState().entries.map((e) => e.key)).toEqual(['thread-z1']);
+    expect(c.openThread).not.toHaveBeenCalled();
+  });
+
+  it('스레드 창 안의 묶음 카드 「Open original card」를 누르면 원래 카드의 스레드 창이 열리고 메인은 그대로다', async () => {
+    const c = fakeController();
+    const bundle = msg('b1', 'c1', 6, 'bundle', 'u2', {
+      threadRootId: 'm1',
+      meta: { kind: 'askBundle', askBundle: { items: [{ link: true, prompt: '권한을 줄까?', rootId: 'o2', askerId: 'u2', channelId: 'c1', threadRootId: 'o1', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }] } },
+    });
+    useAppStore.getState().set({ messages: { c1: [...rows.c1, bundle] } });
+    render(<AppWindowsHost />);
+    act(() => { openAppWindow({ kind: 'thread', channelId: 'c1', rootId: 'm1' }); });
+    const popup = wins[0]!.document;
+    await waitFor(() => expect(popup.querySelector('[data-testid="card-bundle-row"], [data-testid^="ask-bundle-link-"], [data-testid^="ask-bundle-original-"]')).toBeTruthy());
+    act(() => { (popup.querySelector('[data-testid="card-bundle-row"], [data-testid^="ask-bundle-link-"], [data-testid^="ask-bundle-original-"]') as HTMLElement).click(); });
+    await waitFor(() => expect(c.jumpInWindow).toHaveBeenCalledWith('thread-o1', expect.objectContaining({ id: 'o2' }), 'thread'));
+    expect(c.openMessage).not.toHaveBeenCalled();
+    expect(c.openThread).not.toHaveBeenCalled();
+    expect(useAppStore.getState().threadRootId).toBe('o1');
+    expect(useAppStore.getState().activeChannelId).toBe('c1');
   });
 });

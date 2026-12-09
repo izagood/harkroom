@@ -16,6 +16,7 @@ import { CardMessageLink } from './CardMessageLink';
 import { useHostDocument, viewOf } from '../lib/hostDocument';
 import { useLocale, useT } from '../i18n/useT';
 import { useWindowView } from '../state/windowView';
+import { openThreadFromWindow } from '../lib/windowLinks';
 
 /**
  * 판을 받는 곳(architect R1·R3). 루트 행의 rev 가 들고 있는 판과 다르면 받는다 — 버튼과 계획판 창이 같이 쓴다.
@@ -165,7 +166,12 @@ export function PlanBody({ plan, headActions, onLeave, onOpenMessage, onAsked, w
     if (onOpenMessage) onOpenMessage(id);
     else void windowView.openMessage(id).catch(() => {});
   };
-  const shared: RowActions = { plan, me, flash, whyOpen, attn: new Set(attnIds), goTo, goToMessage, ask, human, started, startFor, setStartFor, onStarted,
+  // 메인(focusKey null)이면 지금까지대로 메인 패널. 새 창·계획 창이면 메인은 그대로 두고 그 창의 길로(2026-12-09 소유자 신고).
+  const openLinked = (rootId: string, channelId: string) => {
+    if (focusKey === null) { window.focus(); void getController().openThread(rootId, { channelId }).catch(() => {}); return; }
+    openThreadFromWindow(windowView, rootId, channelId);
+  };
+  const shared: RowActions = { plan, me, flash, whyOpen, attn: new Set(attnIds), goTo, goToMessage, openLinked, ask, human, started, startFor, setStartFor, onStarted,
     toggleWhy: (id) => setWhyOpen((w) => ({ ...w, [id]: !w[id] })) };
   const loose = stepsOf(plan.doc, null);
 
@@ -301,6 +307,8 @@ interface RowActions {
   attn: ReadonlySet<string>;
   goTo: (id: string, why?: boolean) => void;
   goToMessage: (id: string) => void;
+  /** 이어진 스레드를 연다 — 메인에서 누르면 메인 패널, 새 창(계획 창 포함)에서 누르면 메인은 그대로 두고 그 창의 길로. */
+  openLinked: (rootId: string, channelId: string) => void;
   toggleWhy: (id: string) => void;
   human: boolean;
   started: Record<string, { who: string; messageId: string | null }>;
@@ -340,7 +348,7 @@ function GroupRow({ group, collapsed, onToggle, actions }: { group: PlanGroup; c
         ? <div data-testid="plan-linked-hidden" className="ml-8 mr-1 rounded-row border border-dashed border-border px-2.5 py-1.5 text-meta text-fg-subtle">{t('plan.linkedHidden')}</div>
         : (
           <button type="button" data-testid="plan-open-linked" className="ml-8 mr-1 block rounded-row border border-border px-2.5 py-1.5 text-meta font-semibold text-link hover:bg-surface-sunken"
-            onClick={() => { window.focus(); void getController().openThread(linked.rootId, { channelId: linked.channelId! }).catch(() => {}); }}>
+            onClick={() => actions.openLinked(linked.rootId, linked.channelId!)}>
             {t('plan.openLinked')}
           </button>
         ))}
@@ -580,7 +588,7 @@ function Waiting({ ids, fromGroupId, actions, goTo, indent = false }: {
   const press = (id: string) => {
     const linked = plan.linked.find((l) => l.groupId === id);
     if (linked && linked.channelId && !linked.hidden) {
-      void getController().openThread(linked.rootId, { channelId: linked.channelId }).catch(() => {});
+      actions.openLinked(linked.rootId, linked.channelId);
       return;
     }
     goTo(id);

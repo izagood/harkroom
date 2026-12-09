@@ -896,7 +896,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
                       패널까지 열고 강조를 거는 일이 이미 거기 한 곳에 있다(#178). */}
                   <button
                     className="flex w-full gap-2 px-6 py-0.5 text-left text-body text-fg hover:bg-surface-sunken"
-                    onClick={() => void getController().openMessage(p.messageId)}
+                    onClick={() => void windowView.openMessage(p.messageId).catch(() => {})}
                   >
                     <span className="shrink-0 font-semibold">{p.message.kind === 'system' ? t('message.system.author') : accounts[p.message.authorId]?.handle ?? '…'}</span>
                     {/* 본문은 한 줄만 미리 보여 준다 — 목록이 대화를 두 번 그리는 자리가 되면

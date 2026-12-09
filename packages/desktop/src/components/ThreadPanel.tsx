@@ -524,7 +524,10 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     setJumpLoading(true);
     try {
       // `aroundSeq` 없이 열면 최신 페이지를 받아 손에 든 줄에 합친다(`controller.openThread`).
-      await getController().openThread(threadRootId, { channelId: activeChannelId ?? undefined });
+      // 새 창은 **자기 몫으로만** 받는다(`loadThreadForWindow`) — `openThread` 는 메인의 채널·스레드를 바꾼다
+      // (2026-12-09: 새 창의 이 알약을 누르면 메인이 그 스레드로 옮겨 갔다).
+      if (view.windowKey !== null && activeChannelId) await getController().loadThreadForWindow(activeChannelId, threadRootId);
+      else await getController().openThread(threadRootId, { channelId: activeChannelId ?? undefined });
     } finally {
       setJumpLoading(false);
     }
