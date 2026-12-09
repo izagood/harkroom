@@ -160,7 +160,24 @@ pub async fn allow_add(
     Path((agent_id, credential_id)): Path<(String, String)>,
     parts: Parts,
 ) -> Response {
-    let res = xc::allow_add(&st.write, &me, &auth, &agent_id, &credential_id).await;
+    let res = xc::allow_add_harness(&st.write, &me, &auth, &agent_id, &credential_id).await;
+    // H1(D3) — 줄의 하네스가 집합에 새로 들었으면 247 트리거가 집합에 넣고 비밀 부여를 정지했다. 하네스 집합 쓰기(X5b)와 같은 감사.
+    if let Ok(Some(h)) = &res {
+        let detail = json!({ "credentialId": credential_id, "added": [h] });
+        audit(&st, &parts, &me, "agent.harnesses.auto", &agent_id, detail).await;
+        let detail = json!({ "reason": super::agent_harness::SUSPEND_REASON,
+            "fields": ["harnesses"], "added": [h], "credentialId": credential_id });
+        audit(
+            &st,
+            &parts,
+            &me,
+            "secret.grant.suspended",
+            &agent_id,
+            detail,
+        )
+        .await;
+    }
+    let res = res.map(|_| ());
     let action = "exec.credential.allow_added";
     allow_done(&st, &parts, &me, action, &agent_id, &credential_id, res).await
 }
