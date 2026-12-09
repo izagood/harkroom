@@ -124,7 +124,7 @@ mod unix {
 pub use unix::exited_unreaped;
 
 #[cfg(windows)]
-mod win {
+pub(crate) mod win {
     use std::io;
     use std::os::windows::io::AsRawHandle;
     use std::process::Child;
@@ -138,7 +138,7 @@ mod win {
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
     /// 강제로 걷은 자식의 종료 코드 — 유닉스 SIGKILL(128+9)과 같은 수로 둔다.
-    const KILLED_EXIT: u32 = 137;
+    pub(crate) const KILLED_EXIT: u32 = 137;
 
     pub struct Job(HANDLE);
 
@@ -181,8 +181,23 @@ mod win {
         }
 
         pub fn terminate(&self) -> bool {
+            self.terminate_with(KILLED_EXIT)
+        }
+
+        /// 안의 프로세스(손자까지)를 모두 `code` 로 끝낸다. 협조 종료의 유예가 지난 PTY 턴은 143(유닉스 SIGTERM 회수와
+        /// 같은 수)을 준다 — 러너의 「정상 회수」 판정이 그 수를 본다.
+        pub fn terminate_with(&self, code: u32) -> bool {
             // SAFETY: 살아 있는 Job 손잡이다.
-            unsafe { TerminateJobObject(self.0, KILLED_EXIT) != 0 }
+            unsafe { TerminateJobObject(self.0, code) != 0 }
+        }
+
+        /// 날 프로세스 손잡이를 Job 에 넣는다(ConPTY 처럼 `Child` 없이 `CreateProcessW` 로 띄운 자식).
+        pub fn assign_raw(&self, process: HANDLE) -> io::Result<()> {
+            // SAFETY: 부른 쪽이 살아 있는 프로세스 손잡이를 넘긴다.
+            if unsafe { AssignProcessToJobObject(self.0, process) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
         }
     }
 
