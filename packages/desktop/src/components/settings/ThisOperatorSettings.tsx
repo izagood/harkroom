@@ -7,6 +7,8 @@ import { hasOperatorLocalSurface, listLocalAgents, registerLocalOperator } from 
 import type { SectionId } from './sections';
 import { SettingsGroup, SettingsPage, Toggle } from './primitives';
 import { getLoginItemSurface, setLoginItem, useLoginItem, type LoginItemView } from '../../lib/loginItem';
+import { readCloseAction, trayAttach, writeCloseAction, type CloseAction } from '../../lib/tray';
+import { desktopOs } from '../../lib/platform';
 import { operatorNameOf } from '../../lib/operatorName';
 import { errorText } from '../../lib/errorText';
 import { getFdaSurface, useFdaStatus, type FdaStatus } from '../../lib/fullDiskAccess';
@@ -230,6 +232,7 @@ export function ThisOperatorSettings({ onOpenSection }: {
         </div>
       </SettingsGroup>
       <LoginItemGroup />
+      <CloseActionGroup />
       <FullDiskAccessGroup />
     </SettingsPage>
   );
@@ -360,3 +363,48 @@ function LoginItemGroup() {
     </SettingsGroup>
   );
 }
+
+/**
+ * 「창을 닫으면: 트레이에 남기 / 종료」(L1a-2, D2 시안 6절) — 맥이 아닌 OS 에만 보인다. 시안은 설정 › 일반이지만 이 앱에는
+ * 일반 칸이 없어, 같은 「시작」 묶음(로그인할 때 자동 실행) 옆에 둔다. 트레이를 못 띄우면 경고 한 줄(닫기 = 최소화).
+ */
+function CloseActionGroup() {
+  const t = useT();
+  const [value, setValue] = useState<CloseAction>(() => readCloseAction());
+  const [trayOk, setTrayOk] = useState<boolean | null>(null);
+  useEffect(() => { if (desktopOs() !== 'mac') void trayAttach().then(setTrayOk); }, []);
+  if (desktopOs() === 'mac' || trayOk === null) return null;
+  const pick = (v: CloseAction) => {
+    setValue(v);
+    writeCloseAction(v);
+    // 트레이 문구를 다시 밀 때 이 값도 실린다 — 지금 바로 Rust 에 알리려고 러너 상태 갱신을 기다리지 않는다.
+    window.dispatchEvent(new Event('harkroom:close-action'));
+  };
+  const seg = (v: CloseAction, label: string) => (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={value === v}
+      data-testid={`close-action-${v}`}
+      className={`px-3 py-1 text-meta ${value === v ? 'bg-accent text-fg-on-strong' : 'text-fg hover:bg-surface-sunken'}`}
+      onClick={() => pick(v)}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <SettingsGroup title={t('tray.closeAction.label')}>
+      <div data-testid="close-action-row" className="flex items-start justify-between gap-3 px-4 py-3">
+        <div className="min-w-0">
+          <p className="text-meta text-fg-muted">{t('tray.closeAction.hint')}</p>
+          {trayOk === false && <p role="alert" className="mt-1 text-meta text-warning">{t('tray.closeAction.noTray')}</p>}
+        </div>
+        <div role="radiogroup" aria-label={t('tray.closeAction.label')} className="flex shrink-0 overflow-hidden rounded-row border border-border-strong">
+          {seg('tray', t('tray.closeAction.tray'))}
+          {seg('quit', t('tray.closeAction.quit'))}
+        </div>
+      </div>
+    </SettingsGroup>
+  );
+}
+

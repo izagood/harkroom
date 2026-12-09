@@ -19,6 +19,7 @@ mod login_path;
 mod mcp_stdio_confirm;
 mod notification;
 mod pinch_zoom;
+mod tray;
 mod concealed_clipboard;
 mod update_channel;
 
@@ -1180,7 +1181,14 @@ fn reveal_saved_attachment(
 fn main() {
     // 전체 디스크 접근 확인용으로 띄워진 프로세스면 확인만 하고 끝난다(`fda_probe.rs`).
     fda_probe::exit_if_probe_child();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // 맥이 아닌 OS: 앱을 한 번 더 실행하면 새로 띄우지 않고 기존 창을 앞으로(L1a-2, D2 시안 7번).
+    // 트레이를 못 띄운 환경에서 숨긴/최소화한 창을 다시 여는 마지막 길이기도 하다. 맨 처음 등록해야 한다(플러그인 문서).
+    // macOS 는 LaunchServices 가 이미 한 벌만 띄우고 Dock `Reopen` 이 창을 연다 — 바꾸지 않는다.
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| app_windows::show_main(app)));
+    builder
+        .manage(tray::TrayState::default())
         // 알림 표면. **발신은 `notification::notification_send` 가 한다** — 이 플러그인의
         // 데스크탑 구현은 클릭을 알려줄 수 없어서다(`src/notification.rs` 머리 주석).
         // 플러그인은 macOS 밖의 발신 경로로 남는다.
@@ -1211,6 +1219,9 @@ fn main() {
             // 메인 창은 설정이 아니라 여기서 세운다 — 채널·스레드 새 창 문(`app_windows`)을
             // 빌더에 걸어야 해서다.
             app_windows::build_main(app)?;
+            // 트레이 상주(맥이 아닌 OS 만, `tray.rs`). 실패해도 앱은 뜬다 — 그때 닫기는 최소화다.
+            #[cfg(not(target_os = "macos"))]
+            tray::install(app.handle());
             notification::install(app.handle());
             pinch_zoom::install(app.handle());
             update_channel::spawn_probe(app.handle());
@@ -1247,6 +1258,24 @@ fn main() {
                 if app_windows::hides_on_close(window.label()) {
                     api.prevent_close();
                     let _ = window.hide();
+                } else if app_windows::is_main_off_mac(window.label()) {
+                    // 맥이 아닌 OS 의 메인 창(D2 시안): 트레이에 남기 · 트레이 없음이면 최소화 · 설정 「종료」면 종료 길.
+                    let app = window.app_handle();
+                    match tray::current_close_action(app) {
+                        tray::CloseAction::Hide => {
+                            api.prevent_close();
+                            let _ = window.hide();
+                            tray::first_close_notice(app);
+                        }
+                        tray::CloseAction::Minimize => {
+                            api.prevent_close();
+                            let _ = window.minimize();
+                        }
+                        tray::CloseAction::Quit => {
+                            api.prevent_close();
+                            tray::request_quit(app);
+                        }
+                    }
                 }
             }
         })
@@ -1310,6 +1339,9 @@ fn main() {
             workspace_cleanup_sweep,
             operator_mcp_auth,
             operator_agent_remove,
+            tray::tray_attach,
+            tray::tray_update,
+            tray::app_quit,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Harkroom")

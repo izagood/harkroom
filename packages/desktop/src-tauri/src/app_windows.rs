@@ -108,7 +108,7 @@ pub fn build_main<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
 /// 창 X·⌘W 를 **숨김**으로 바꿀 창인가. macOS 의 메인 창만이다 — 맥 앱 관례(Slack·메일)대로
 /// 마지막 창을 닫아도 앱은 살아 있어야 연결·러너·알림이 끊기지 않는다. 메인 창을 실제로 닫으면
 /// 웹뷰(스토어·컨트롤러·연결)가 함께 사라지고, 새 창(`win-*`)은 그 웹뷰가 포털로 그리던 것이라
-/// 껍데기만 남는다. 새 창은 지금처럼 그냥 닫는다. 맥이 아닌 OS 는 바꾸지 않는다.
+/// 껍데기만 남는다. 새 창은 지금처럼 그냥 닫는다. 맥이 아닌 OS 는 `is_main_off_mac` → `tray.rs` 가 정한다.
 ///
 /// **종료 경로는 여기를 지나지 않는다**(Tauri 2.11.5·tao 0.35.3 소스로 확인): ⌘Q·메뉴 Quit 은
 /// `NSApp terminate:` → 루프 끝, 업데이트 뒤 재시작(`plugin-process` 의 `request_restart`)은
@@ -116,6 +116,11 @@ pub fn build_main<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
 /// 숨김이 종료를 막을 수 없다.
 pub fn hides_on_close(label: &str) -> bool {
     cfg!(target_os = "macos") && label == MAIN_LABEL
+}
+
+/// 맥이 아닌 OS 의 메인 창인가 — 닫기를 트레이 설정(`tray::current_close_action`)으로 바꾼다(L1a-2).
+pub fn is_main_off_mac(label: &str) -> bool {
+    !cfg!(target_os = "macos") && label == MAIN_LABEL
 }
 
 /// 숨긴(또는 최소화한) 메인 창을 다시 앞으로. Dock 아이콘 클릭(`RunEvent::Reopen`)과 알림 클릭이 쓴다.
