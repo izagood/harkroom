@@ -21,7 +21,8 @@ import { useT } from '../i18n/useT';
 import { HostDocumentContext } from '../lib/hostDocument';
 import { paneStorage } from '../lib/prefs';
 import { isFileDrag } from '../lib/fileDrag';
-import { openMessageInWindow } from '../lib/windowLinks';
+import { openInThreadWindow, openMessageInWindow, openThreadFromWindow } from '../lib/windowLinks';
+import { openWindow } from '../lib/windowActions';
 
 /**
  * 열린 새 창마다 **포털을 단다**(채널·스레드 새 창). 메인 창의 React 트리 안에 있으므로 스토어·
@@ -150,8 +151,9 @@ function ThreadWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; cha
       threadRootId: rootId,
       preview,
       terminal,
-      // 스레드 창 안에서 다른 스레드로 가는 손짓(답글 N 등)은 메인 창이 받는다 — 이 창은 이 스레드 하나다.
-      openThread: (other, opts) => { void getController().openThread(other, { channelId, ...opts }); },
+      // 스레드 창 안에서 다른 스레드로 가는 손짓은 그 스레드의 새 창이 받는다 — 이 창은 이 스레드 하나이고, 메인은 그대로다
+      // (2026-12-09 소유자 신고: 새 창에서 누른 것이 메인을 옮겼다).
+      openThread: (other, opts) => openThreadFromWindow(v, other, opts?.channelId ?? channelId),
       closeThread: () => closeAppWindow(entry.target),
       // 링크는 이 창이 받는다 — 이 스레드의 글이면 여기서, 아니면 그 글의 스레드 창(`lib/windowLinks`). 메인은 그대로다.
       openMessage: (id) => openMessageInWindow(v, id),
@@ -228,24 +230,22 @@ function PlanWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; chann
     entry.win.document.title = [t('plan.panel.title'), where, ...(short ? [short] : [])].join(' · ');
   }, [entry, t, where, goal]);
 
-  /** 글로 간다 — 그 스레드가 새 창에 열려 있으면 그 창, 아니면 메인 창을 앞으로 가져온다. 이 창은 닫지 않는다(Y5). */
+  /**
+   * 글로 간다 — 그 스레드가 새 창에 열려 있으면 그 창, 아니면 그 글의 **스레드 창**을 연다. 이 창은 닫지 않는다(Y5).
+   * 메인은 옮기지 않는다(2026-12-09 소유자 신고: 새 창에서 누른 것이 메인을 옮겼다 — 예전에는 메인을 앞으로 가져와 거기서 열었다).
+   */
   const openMessage = async (id: string) => {
     const threadWindow = findAppWindow({ kind: 'thread', channelId, rootId });
     if (threadWindow) {
       threadWindow.win.focus();
       if (await getController().highlightInThreadWindow(threadWindow.key, channelId, rootId, id)) return;
     }
-    window.focus();
-    await getController().openMessage(id);
+    const target = await getController().resolveMessage(id);
+    if (target) await openInThreadWindow(target);
   };
 
-  /** 묻는 작성칸은 그 스레드에 있다 — 스레드 창이 있으면 그 창, 아니면 메인 창에서 스레드를 연다. */
-  const toComposer = async () => {
-    const threadWindow = findAppWindow({ kind: 'thread', channelId, rootId });
-    if (threadWindow) { threadWindow.win.focus(); return; }
-    window.focus();
-    await getController().openThread(rootId, { channelId });
-  };
+  /** 묻는 작성칸은 그 스레드에 있다 — 그 스레드 창을 연다(있으면 앞으로). 메인은 그대로다. */
+  const toComposer = () => { openWindow({ kind: 'thread', channelId, rootId }); };
 
   if (state !== 'ok' || planGone || !plan) {
     const close = state === 'gone' || planGone;
@@ -268,7 +268,7 @@ function PlanWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; chann
   }
   return (
     <div data-testid="plan-window" className="flex min-h-0 flex-1 flex-col bg-surface-raised text-body">
-      <PlanBody plan={plan} windowKey={entry.key} onOpenMessage={(id) => { void openMessage(id).catch(() => {}); }} onAsked={() => { void toComposer().catch(() => {}); }} />
+      <PlanBody plan={plan} windowKey={entry.key} onOpenMessage={(id) => { void openMessage(id).catch(() => {}); }} onAsked={toComposer} />
     </div>
   );
 }
@@ -413,8 +413,8 @@ function ChannelWindow({ entry, channelId }: { entry: AppWindowEntry; channelId:
       preview,
       terminal,
       openThread: (rootId, opts) => {
-        // 다른 채널의 스레드(대기 줄 등)는 이 창의 패널이 그릴 수 없다 — 메인이 받는다.
-        if (opts?.channelId && opts.channelId !== channelId) { void getController().openThread(rootId, opts); return; }
+        // 다른 채널의 스레드(대기 줄 등)는 이 창의 패널이 그릴 수 없다 — 그 스레드의 새 창이 받는다(메인은 그대로).
+        if (opts?.channelId && opts.channelId !== channelId) { openThreadFromWindow(v, rootId, opts.channelId); return; }
         setThreadRootId(rootId);
         void getController().loadThreadForWindow(channelId, rootId).then((ok) => { if (!ok) setThreadRootId(null); }).catch(() => undefined);
       },
