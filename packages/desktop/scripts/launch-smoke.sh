@@ -15,14 +15,18 @@
 #   3. `setup` 끝 표지(`HARKROOM_LAUNCH_SMOKE` 를 켜면 `main.rs` 의 setup 이 찍는다)가 없다 —
 #      살아 있어도 setup 에 못 닿았으면(이벤트 루프 전에 매달림) 확인한 것이 없다.
 #
-# `ci.yml` 의 `macos-build`(서명 전 .app)와 `release.yml`(서명한 .app, 공증·업로드 전)이 부른다.
+# `ci.yml` 의 `macos-build`(서명 전 .app)·`linux-desktop-build`(deb 을 푼 실행 파일)와 `release.yml`(서명한 .app, 공증·업로드 전)이 부른다.
 set -uo pipefail
 bin="$1"
 secs="${2:-10}"
 marker="harkroom-launch-smoke: setup done"
 test -x "$bin" || { echo "::error::실행 파일이 없다: $bin"; exit 1; }
 # 번들 경로(`…/Harkroom.app`). 끝에 이 안의 실행 파일이 하나라도 남았는지 본다.
-app="${bin%/Contents/MacOS/*}"
+# Linux(deb·AppImage 를 푼 자리)는 `Contents/MacOS` 가 없다 — 실행 파일이 놓인 폴더가 번들 자리다(사이드카가 옆에 있다).
+case "$bin" in
+  */Contents/MacOS/*) app="${bin%/Contents/MacOS/*}" ;;
+  *) app="$(cd "$(dirname "$bin")" && pwd)" ;;
+esac
 
 log="$(mktemp)"
 # `set -m` — 앱을 **자기 프로세스 그룹**(pgid = pid)으로 띄운다. 끌 때 그룹째 보내야 손자
@@ -55,7 +59,9 @@ fi
 # 그룹을 벗어난 것(`setsid` 로 떼어 낸 데몬 등)까지 — 이 번들 안의 실행 파일로 도는 프로세스가
 # 남으면 다음 단계(릴리스에서는 공증 키를 푸는 단계)까지 살아남는다. `comm` 은 macOS 에서
 # 실행 파일의 전체 경로라 이 스크립트(`bash …`) 자신은 걸리지 않는다.
-leftover() { ps -axo pid=,comm= | awk -v p="$app/" 'index($0, p) { print $1 }'; }
+# Linux 의 `comm` 은 경로 없는 짧은 이름이라 `args` 를 본다(첫 낱말이 실행 파일 경로).
+if [ "$(uname -s)" = Darwin ]; then col=comm; else col=args; fi
+leftover() { ps -axo "pid=,$col=" | awk -v p="$app/" 'index($0, p) { print $1 }'; }
 left="$(leftover)"
 if [ -n "$left" ]; then
   echo "번들 프로세스가 남아 끈다: $left"
