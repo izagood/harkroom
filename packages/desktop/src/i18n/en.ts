@@ -3976,6 +3976,7 @@ export const en = {
   'artifact.panel.download': 'Save…',
   'artifact.panel.madeBy': 'A page made by an agent',
   'artifact.inline.waiting': 'Waiting — too many previews open',
+  'artifact.inline.expand': 'View larger — {title}',
   'artifact.panel.loading': 'Loading…',
   'artifact.panel.tooLarge': 'Too large to preview ({size}). You can save the file to view it',
   'artifact.panel.forbidden': 'You cannot see this preview',

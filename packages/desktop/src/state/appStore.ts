@@ -168,6 +168,12 @@ export interface AppState {
    * 이고 나머지(채널·스레드·터미널)는 접었다가 닫으면 그대로 돌아온다(`Workspace.tsx`).
    */
   artifactPreviewFrom: 'channel' | 'thread' | null;
+  /**
+   * 「창 전체로 열기」 요청 번호. 글 안 뷰어의 [크게 보기]가 올리고, 보통 열기(카드)·닫기는 0 으로 되돌린다.
+   * 0 보다 크면 패널은 창 전체(⤢)로 서고 Esc 는 패널로 접지 않고 바로 닫는다(연 적 없는 패널로 돌아가지 않게).
+   * 같은 판을 다시 눌러도 다시 펼쳐지도록 불 값이 아니라 늘어나는 번호다.
+   */
+  artifactPreviewExpandSeq: number;
   /** 시트를 어느 탭으로 여는가. `leave` 는 멤버 탭에서 나가기 절차를 바로 시작한다(메뉴의 "나가기"). null = 정보. */
   channelSheetTab: 'info' | 'members' | 'notify' | 'agents' | 'leave' | null;
   leases: LeaseRow[];
@@ -583,7 +589,7 @@ export const NO_TEAMS: AgentTeamRow[] = [];
 const initial = {
   me: null, accounts: {}, groups: [], teams: null, channels: [], dms: [], activeChannelId: null, threadRootId: null,
   messages: {}, typing: {}, hasMore: {}, firstPageLoading: {}, backfilling: {}, olderFailed: {}, unread: [], reads: {}, dividerSeq: {},
-  online: [], terminalTarget: null, channelSheetId: null, myTurnOpen: false, artifactPreview: null, artifactPreviewFrom: null, channelSheetTab: null, leases: [], connected: false, link: 'online' as AppState['link'], offlineSince: null, threadFetch: null as AppState['threadFetch'], serverVersion: null, workspaceIconUrl: null,
+  online: [], terminalTarget: null, channelSheetId: null, myTurnOpen: false, artifactPreview: null, artifactPreviewFrom: null, artifactPreviewExpandSeq: 0, channelSheetTab: null, leases: [], connected: false, link: 'online' as AppState['link'], offlineSince: null, threadFetch: null as AppState['threadFetch'], serverVersion: null, workspaceIconUrl: null,
   projectionStatus: null, projectionStatusError: null,
   channelPrefs: {}, channelSections: null, pins: {}, channelDocs: {}, channelMembers: {}, channelAutoMentions: {}, threadAgentModels: {}, threadPlans: {}, threadPlanDenied: {}, planAsks: {}, planFocus: null, drafts: {}, stickyMentions: {}, uploads: {},
   history: [], historyIndex: -1, notices: [], attachmentSaving: {}, saveToast: null, gates: [], openedGates: [], notifiedGaps: {}, projectionBannerDismissed: null, serverCompatBannerDismissed: null, operatorStartupIssue: null, operatorStartupBannerDismissed: null,
