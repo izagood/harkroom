@@ -2,7 +2,7 @@ import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, 
 import type {
   AutomationIngressIssued, AutomationRunView, AutomationTrigger, AutomationView,
   McpServerRow, AccountStatus, AddTeamToChannelResult, AgentConfig, AgentDefaults, AgentSessionView,
-  AgentModelOptions, AgentPickableModel, AgentPickableSaved, AgentModelPick, ThreadAgentModelView, ThreadPlanView,
+  AgentModelOptions, AgentPickableModel, AgentPickableSaved, AgentModelPick, ThreadAgentModelView, ThreadPlanView, ThreadResultsPage,
   AgentWakeView, AgentTeamMemberRow, AgentTeamRow, AgentView, AgentAssignmentView, AccountView, MeView, OperatorView, OperatorCapabilities, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelFileRow, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, CollabProposalsView, DmView, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, LeaseRow, MentionEditSkipReason, LinkPreviewView, MessageRow, NotifyLevel, PatView, PinRow, ProjectionConfigView, ProjectionStatus, ServerHealth, ServerVersion, SavedMessageRow, ScheduledMessageView, WorkspaceSkillView } from '@harkroom/shared';
 import { AVATAR_SOURCE_HEADER, MENTION_EDIT_SKIPPED_HEADER, type AvatarCrop, type AvatarSourceMeta, type GrantRow, type Capability, type Role, type ApiAuthKind, type ApiConnectorView, type ApiGrantLimits, type ApiTokenForm, type ApiMethod, type ApiErrorDetail, type InboxTodayOpen } from '@harkroom/shared';
 import type { MemoryAudit, MemoryBatchResult, MemoryEdit, MemoryEntry, MemoryRevision } from './memoryList';
@@ -1397,6 +1397,17 @@ export class ApiClient {
   /** 관리 에이전트를 바꾸거나 비운다(사람 세션만). */
   async setPlanManager(rootId: string, managerId: string | null): Promise<ThreadPlanView> {
     return (await this.req<{ plan: ThreadPlanView }>('PUT', `/threads/${rootId}/plan/manager`, { managerId })).plan;
+  }
+  /**
+   * 스레드 결과물(s132 D) — 미리보기·보고·머지·카드 답글만, 오름차순. `hasMore` 면 `nextBefore` 를 다음 `before` 로 넣는다.
+   * 옛 서버(0.5.429 전)는 404 — 부르는 쪽(`ThreadResults`)이 「서버 업데이트 필요」 한 줄로 물러난다.
+   */
+  async threadResults(channelId: string, rootId: string, opts: { before?: number | null; limit?: number } = {}): Promise<ThreadResultsPage> {
+    const q = new URLSearchParams();
+    if (opts.before != null) q.set('before', String(opts.before));
+    if (opts.limit != null) q.set('limit', String(opts.limit));
+    const qs = q.size > 0 ? `?${q.toString()}` : '';
+    return this.req<ThreadResultsPage>('GET', `/channels/${channelId}/threads/${rootId}/results${qs}`);
   }
   /** 스레드 × 에이전트 모델 지정(079). 채널을 볼 수 있으면 누구나 읽는다. */
   async threadAgentModels(channelId: string, rootId: string): Promise<ThreadAgentModelView[]> {

@@ -22,6 +22,7 @@
 // `…/exec/agents/:p/keys`·`…/keys/:p/value`(RT3 키 한 칸 넣기·바꾸기)도 같다 — 단추는 자격 목록을 읽은 뒤에만 서고, 옛 서버의 404·405 는 「서버가 이 기능을 아직 모른다」 한 줄로 끝난다(`execKeyForms.test.tsx`).
 // `…/allowed-operators` 셋(MO6 추가로 돌릴 기기)도 같다 — 읽기가 404·403·`mode` 없음이면 절을 그리지 않고, 더하기·빼기는 읽기가 `mode: 'on'` 을 준 뒤에만 부른다(`ExtraDevicesSection.test.tsx`).
 // `…/harnesses` 둘(X5a 하네스 집합)·`…/harness-models` 둘(H8 하네스별 기본 모델)도 같다 — 읽기가 실패하면 절을 그리지 않고, 저장은 읽은 뒤에만 부른다(`AgentHarnessModelSection.test.tsx`).
+// `…/threads/:p/results`(s132 D 결과물 탭)도 같다 — 404 면 다시 묻지 않고 「서버 업데이트가 필요하다」 한 줄로 물러난다(`threadResults.test.tsx`).
 // `…/memory-cleanup` 넷도 같다 — 읽기가 404 면 카드를 그리지 않고, 고치기는 읽은 뒤에만 부른다(`memoryCleanupSettings.test.tsx`).
 //
 // **못 잡는 것:** 있던 라우트에 필드를 더하는 것(#797 `PATCH /channels/:id` 의 `name` —
