@@ -4,6 +4,7 @@ import '../api/api_client.dart';
 import '../api/models.dart';
 import '../api/thread_results.dart';
 import '../i18n/i18n.dart';
+import '../mention/render.dart';
 import '../state/app_scope.dart';
 import '../ui/states.dart';
 import '../ui/tokens.dart';
@@ -73,8 +74,22 @@ List<ResultEntry> groupThreadResults(List<ThreadResultRow> rows) {
   return out;
 }
 
+final _linkRe = RegExp(r'(?:https?|harkroom)://\S+');
+final _markRe = RegExp(r'\*\*|`');
+final _leadMentionRe = RegExp(r'^(?:(?:<@[^>\s]+>|@[^\s,:]+)[\s,:]*)+');
+final _spaceRe = RegExp(r'[ \t]+');
+
+/// 사람에게 보일 한 줄로 다듬는다(designer s132 E 1) — 링크는 「↗」 하나로, 마크다운 `**`·백틱은 뗀다.
+/// [dropLeadMention] 이면 줄 맨 앞의 멘션도 뗀다(제목용). 찾기는 원문으로 하므로 여기서만 다듬는다.
+String cleanResultText(String text, {bool dropLeadMention = false}) {
+  var s = text.replaceAll(_linkRe, '↗').replaceAll(_markRe, '');
+  if (dropLeadMention) s = s.replaceFirst(_leadMentionRe, '');
+  return s.split('\n').map((l) => l.replaceAll(_spaceRe, ' ').trim()).where((l) => l.isNotEmpty).join('\n');
+}
+
 /// 항목의 이름 — 미리보기 제목, 없으면 첨부 이름, 없으면 본문 첫 줄.
-String resultEntryName(ResultEntry e) {
+/// [shown] 은 `displayBody` 를 거친 본문(`<@id>` → `@handle`)이다 — 주면 그것으로 제목을 만든다.
+String resultEntryName(ResultEntry e, {String? shown}) {
   final a = artifactOf(e.message);
   if (a != null) {
     final title = a.latestTitle ?? a.title;
@@ -83,9 +98,11 @@ String resultEntryName(ResultEntry e) {
   for (final att in e.message.attachments) {
     if (att.filename.isNotEmpty) return att.filename;
   }
-  final body = e.message.body.trim();
-  final nl = body.indexOf('\n');
-  return nl < 0 ? body : body.substring(0, nl);
+  final raw = (shown ?? e.message.body).trim();
+  final nl = raw.indexOf('\n');
+  final first = nl < 0 ? raw : raw.substring(0, nl);
+  final clean = cleanResultText(first, dropLeadMention: true);
+  return clean.isNotEmpty ? clean : first;
 }
 
 bool _kindMatches(ResultFilter f, ThreadResultKind k) => switch (f) {
@@ -114,11 +131,12 @@ String _filterLabel(Strings t, ResultFilter f) => switch (f) {
       ResultFilter.card => t.resultsFilterCard,
     };
 
+/// 줄 앞 표지 — 칩(복수형)과 따로 단수 낱말을 쓴다(designer s132 E 3).
 String _kindLabel(Strings t, ThreadResultKind k) => switch (k) {
-      ThreadResultKind.artifact => t.resultsFilterArtifact,
-      ThreadResultKind.report => t.resultsFilterReport,
-      ThreadResultKind.merge => t.resultsFilterPr,
-      ThreadResultKind.ask => t.resultsFilterCard,
+      ThreadResultKind.artifact => t.resultsLabelArtifact,
+      ThreadResultKind.report => t.resultsLabelReport,
+      ThreadResultKind.merge => t.resultsLabelPr,
+      ThreadResultKind.ask => t.resultsLabelCard,
     };
 
 /// 결과물 화면. 「자리로」는 `Navigator.pop(context, message)` 로 그 글을 돌려준다.
@@ -215,7 +233,12 @@ class _ThreadResultsScreenState extends State<ThreadResultsScreen> {
                     : ListView.separated(
                         itemCount: entries.length,
                         separatorBuilder: (_, _) => Divider(height: 1, color: k.border),
-                        itemBuilder: (context, i) => _ResultTile(entry: entries[i], answer: answered[entries[i].message.id]),
+                        itemBuilder: (context, i) => _ResultTile(
+                    entry: entries[i],
+                    shown: displayBody(entries[i].message, app.accounts,
+                        unknownMention: t.mentionUnknown, unknownAccount: t.systemAccountUnknown, t: t),
+                    answer: answered[entries[i].message.id],
+                  ),
                       ),
               ),
             ],
@@ -227,9 +250,11 @@ class _ThreadResultsScreenState extends State<ThreadResultsScreen> {
 }
 
 class _ResultTile extends StatelessWidget {
-  const _ResultTile({required this.entry, this.answer});
+  const _ResultTile({required this.entry, required this.shown, this.answer});
 
   final ResultEntry entry;
+  /// `displayBody` 를 거친 본문 — 제목·미리보기가 이것을 다듬어 쓴다.
+  final String shown;
   final ({String? label})? answer;
 
   @override
@@ -238,7 +263,8 @@ class _ResultTile extends StatelessWidget {
     final k = context.tokens;
     final m = entry.message;
     final tag = entry.versions;
-    final body = m.body.trim();
+    final name = resultEntryName(entry, shown: shown);
+    final body = cleanResultText(shown);
     return Padding(
       key: Key('result-entry-${m.id}'),
       padding: const EdgeInsets.fromLTRB(HarkroomSize.gutter, 8, 8, 8),
@@ -249,12 +275,12 @@ class _ResultTile extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '${_kindLabel(t, entry.kind)} · ${resultEntryName(entry)}',
+                  '${_kindLabel(t, entry.kind)} · $name',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: k.fg),
                 ),
-                if (body.isNotEmpty && body != resultEntryName(entry))
+                if (body.isNotEmpty && body != name)
                   Text(body, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: k.fgMuted)),
                 if (tag != null || answer != null)
                   ResultFooterText(key: Key('result-tail-${m.id}'), tag: tag, answer: answer),

@@ -1321,13 +1321,21 @@ class StringsEn implements Strings {
   @override
   String get resultsFilterAll => 'All';
   @override
-  String get resultsFilterArtifact => 'Drafts';
+  String get resultsFilterArtifact => 'Previews';
   @override
   String get resultsFilterReport => 'Reports';
   @override
   String get resultsFilterPr => 'PRs';
   @override
   String get resultsFilterCard => 'Cards';
+  @override
+  String get resultsLabelArtifact => 'Preview';
+  @override
+  String get resultsLabelReport => 'Report';
+  @override
+  String get resultsLabelPr => 'PR';
+  @override
+  String get resultsLabelCard => 'Card';
   @override
   String get resultsJump => 'Jump';
   @override

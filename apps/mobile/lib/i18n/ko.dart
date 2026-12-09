@@ -1330,13 +1330,21 @@ class StringsKo implements Strings {
   @override
   String get resultsFilterCard => '카드';
   @override
+  String get resultsLabelArtifact => '시안';
+  @override
+  String get resultsLabelReport => '보고';
+  @override
+  String get resultsLabelPr => 'PR';
+  @override
+  String get resultsLabelCard => '카드';
+  @override
   String get resultsJump => '자리로';
   @override
-  String get resultsEmpty => '아직 결과물이 없어요';
+  String get resultsEmpty => '아직 결과물이 없다';
   @override
-  String get resultsNoMatch => '맞는 결과물이 없어요';
+  String get resultsNoMatch => '맞는 결과물이 없다';
   @override
-  String get resultsLoadFailed => '결과물을 못 불러왔어요';
+  String get resultsLoadFailed => '결과물을 불러오지 못했다';
   @override
   String get laneViewLabel => '보기';
   @override
