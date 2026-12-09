@@ -15,6 +15,7 @@
   "GET /auth/password-reset-notices": "0.4.122",
   "GET /channels/:p/threads/:p/agent-credentials": "0.5.143",
   "GET /channels/:p/threads/:p/agent-credentials/:p/options": "0.5.143",
+  "GET /channels/:p/threads/:p/results": "0.5.429",
   "GET /exec/agents/:p/credentials": "0.5.143",
   "GET /exec/agents/:p/credentials/tiers": "0.5.407",
   "GET /exec/agents/:p/lines": "0.5.317",

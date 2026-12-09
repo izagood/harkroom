@@ -3,6 +3,8 @@ import { GalleryScopeContext } from './Attachments';
 import { hideMyPressLinesUnderCards } from '../lib/cardPressLine';
 import type { GalleryScope } from '../lib/imageGallery';
 import { LaneViewSwitch } from './LaneViewSwitch';
+import { ThreadResults } from './ThreadResults';
+import { useLaneView } from '../lib/laneView';
 import { getCommunityController, useActiveStore, useCommunityRegistry } from '../state/communities';
 import { getController } from '../state/controller';
 import { useWindowView } from '../state/windowView';
@@ -374,6 +376,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
    * 이 효과는 아래 길이 효과보다 **먼저 선언해야 한다**(같은 컴포넌트의 효과는 선언 순서대로 돈다).
    * 한 강조에 한 번만 한다 — 그 뒤에 사람이 바닥으로 내려가 다시 붙는 것을 막지 않는다.
    */
+  const resultsView = useLaneView(useActiveStore((s) => s.me?.id ?? null)) === 'results';
   const highlightedId = useActiveStore((s) => s.highlightedMessageId);
   const highlightInThread = !!highlightedId && thread.some((m) => m.id === highlightedId);
   const jumpedForRef = useRef<string | null>(null);
@@ -591,7 +594,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         {/* 참여자 줄과 터미널 선택자는 **헤더**다 — 세션이 (에이전트, 스레드)당 하나이므로
             문이 달릴 자리가 여기다(규칙 06). */}
         <div className="ml-auto flex items-center gap-2">
-          <LaneViewSwitch />
+          <LaneViewSwitch withResults />
           <ThreadModelCollapsed rootId={threadRootId} expanded={modelsOpen} onToggle={() => setModelsOpen((v) => !v)}
             credentialPinned={(credentials.rows ?? []).length > 0} />
           <ThreadParticipants messages={thread} live={live} onMore={() => { setModelsOpen(true); setAgentsPanelOpen(true); }} />
@@ -645,6 +648,12 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       <div className="flex min-h-0 flex-1">
       {/* 알약이 목록 위에 뜨려면 목록을 감싸는 기준 상자가 필요하다 — 작성창 위 오른쪽(시안 #5). */}
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      {/* 「결과물」 보기(s132 D) — 글 목록 위를 덮는다. 목록은 그대로 두어 「자리로」로 돌아오면 스크롤·펼침이 그대로다. */}
+      {resultsView && activeChannelId && (
+        <div className="absolute inset-0 z-10 flex flex-col bg-surface">
+          <ThreadResults channelId={activeChannelId} rootId={threadRootId} refreshKey={thread.length} />
+        </div>
+      )}
       <div
         ref={listRef}
         onScroll={onListScroll}
