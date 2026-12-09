@@ -212,7 +212,7 @@ async fn settle_canceled_turn_like_ts() {
 
     // ① 팀원 a 중단 — b 가 남았으니 팀장을 깨우지 않는다.
     let o0 = outbox_top(&admin).await;
-    let out = settle_canceled_turn(&write, &root, &a).await;
+    let out = settle_canceled_turn(&write, &root, &a, "").await;
     assert!(out.woke.is_empty());
     assert_eq!(out.rows, vec![a_here.clone()]);
     assert_eq!(out.report, vec![(ch.clone(), root.clone())]);
@@ -247,7 +247,7 @@ async fn settle_canceled_turn_like_ts() {
 
     // ② 팀원 b 중단 — 마지막 미결이었으니 팀장을 한 번 깨우고, 이 위임에 걸린 팀장 예약을 접는다.
     let o1 = outbox_top(&admin).await;
-    let out = settle_canceled_turn(&write, &root, &b).await;
+    let out = settle_canceled_turn(&write, &root, &b, "").await;
     assert_eq!(out.woke, vec![lead.clone()]);
     assert_eq!(out.rows, vec![lead_d1.clone()]);
     assert!(notified(&admin, &d1).await);
@@ -275,7 +275,7 @@ async fn settle_canceled_turn_like_ts() {
     assert_eq!(ev[2]["message"]["id"], d1_msg.as_str());
 
     // ③ 다시 불러도 아무 일 없다 — 한 번만 깨운다.
-    let out = settle_canceled_turn(&write, &root, &b).await;
+    let out = settle_canceled_turn(&write, &root, &b, "").await;
     assert!(out.woke.is_empty() && out.rows.is_empty() && out.updated.is_empty());
     assert_eq!(inbox(&admin, &lead).await.len(), 1);
 
@@ -283,7 +283,7 @@ async fn settle_canceled_turn_like_ts() {
     let (d2, d2_msg) = delegation(&admin, &ch, &root, &lead2, &[&c]).await;
     let lead2_wake = wake(&admin, &ch, &lead2, &root, json!({})).await;
     let o2 = outbox_top(&admin).await;
-    let out = settle_canceled_turn(&write, &root, &lead2).await;
+    let out = settle_canceled_turn(&write, &root, &lead2, "").await;
     assert!(out.woke.is_empty());
     assert_eq!(out.rows, vec![lead2_wake.clone()]);
     assert_eq!(
@@ -308,8 +308,61 @@ async fn settle_canceled_turn_like_ts() {
 
     // ④ 실패는 롤백하고 던지지 않는다 — 깨진 스레드 id 로 부르면 빈 결과, 남은 예약(a_there)은 그대로.
     let o3 = outbox_top(&admin).await;
-    let out = settle_canceled_turn(&write, "not-a-uuid", &a).await;
+    let out = settle_canceled_turn(&write, "not-a-uuid", &a, "").await;
     assert!(out.woke.is_empty() && out.rows.is_empty() && out.report.is_empty());
     assert!(!wake_state(&admin, &a_there).await.0);
     assert!(events_since(&admin, o3).await.is_empty());
+}
+
+/// P2a D1 — 끊긴 턴이 작업을 밝히면 그 작업과 작업 없는(`''`) 예약만 닫는다. 다른 작업의 예약은 산다.
+#[tokio::test]
+async fn settle_canceled_turn_scoped_to_work() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let write = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(w) => PgPool::connect(&w).await.unwrap(),
+        Err(_) => admin.clone(),
+    };
+    let tag = format!("tw{}", std::process::id());
+    let a = account(&admin, &format!("{tag}-a")).await;
+    let ch: String = sqlx::query_scalar(
+        "insert into channel(name, kind) values ($1, 'standard') returning id::text",
+    )
+    .bind(format!("{tag}-ch"))
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let root = message(&admin, &ch, &a, None, "user", json!({})).await;
+    let k1 = "00000000-0000-4000-8000-0000000000a1";
+    let k2 = "00000000-0000-4000-8000-0000000000a2";
+    let plain = wake(&admin, &ch, &a, &root, json!({})).await;
+    let w1 = wake(&admin, &ch, &a, &root, json!({})).await;
+    let w2 = wake(&admin, &ch, &a, &root, json!({})).await;
+    for (m, k) in [(&w1, k1), (&w2, k2)] {
+        sqlx::query("update agent_wake set work_key = $2 where message_id = $1::uuid")
+            .bind(m)
+            .bind(k)
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+    let out = settle_canceled_turn(&write, &root, &a, k1).await;
+    let mut got = out.rows.clone();
+    got.sort();
+    let mut want = vec![plain.clone(), w1.clone()];
+    want.sort();
+    assert_eq!(got, want, "K1 과 '' 예약만 닫힌다");
+    assert!(wake_state(&admin, &plain).await.0);
+    assert!(wake_state(&admin, &w1).await.0);
+    assert!(!wake_state(&admin, &w2).await.0, "다른 작업의 예약은 산다");
+    // 작업을 밝히지 않으면(옛 러너) 스레드 전체 — 남은 K2 도 닫힌다.
+    let out = settle_canceled_turn(&write, &root, &a, "").await;
+    assert_eq!(out.rows, vec![w2.clone()]);
+    // uuid 꼴이 아닌 작업은 '' 로 본다.
+    let w3 = wake(&admin, &ch, &a, &root, json!({})).await;
+    let out = settle_canceled_turn(&write, &root, &a, "not-a-uuid").await;
+    assert_eq!(out.rows, vec![w3]);
 }

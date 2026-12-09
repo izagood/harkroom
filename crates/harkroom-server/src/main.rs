@@ -3310,7 +3310,19 @@ async fn main() {
         Some(w) => {
             use harkroom_server::core::mcp::note as n;
             match write::missing_in(w, n::THREAD_NOTE_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) if m.is_empty() => {
+                    // P2a D1 — 작업 메모(마이그 250 표). 권한이 없으면 작업 범위만 꺼지고 메모는 스레드 단위로 돈다.
+                    match write::missing_in(w, n::WORK_NOTE_PRIVILEGES, &[]).await {
+                        Ok(wm) if wm.is_empty() => n::enable_work_note(),
+                        Ok(wm) => eprintln!(
+                            "front: work-scoped thread note off — missing privileges {wm:?}"
+                        ),
+                        Err(_) => {
+                            eprintln!("front: work-scoped thread note off — privilege check failed")
+                        }
+                    }
+                    Some(w.clone())
+                }
                 Ok(m) => {
                     eprintln!("front: thread note core off — missing privileges {m:?}");
                     refuse_missing_grants(&m);

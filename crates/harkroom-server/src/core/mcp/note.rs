@@ -26,6 +26,35 @@ pub const THREAD_NOTE_PRIVILEGES: &[(&str, &str)] = &[
     ("thread_note", "DELETE"),
 ];
 
+/// P2a D1 — 작업 메모 표(마이그 250)의 권한. 없으면 작업 범위를 끄고 스레드 메모로만 돈다(메모 자체는 그대로 Rust).
+pub const WORK_NOTE_PRIVILEGES: &[(&str, &str)] = &[
+    ("thread_work_note", "SELECT"),
+    ("thread_work_note", "INSERT"),
+    ("thread_work_note", "UPDATE"),
+    ("thread_work_note", "DELETE"),
+];
+
+static WORK_NOTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 작업 메모를 켠다(기동 때 [`WORK_NOTE_PRIVILEGES`] 가 다 있을 때 한 번).
+pub fn enable_work_note() {
+    WORK_NOTE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 이 턴의 메모 열쇠 — `''` 면 스레드 메모(옛 동작·스위치 꺼짐), 아니면 작업 id.
+async fn note_key(
+    read: &PgPool,
+    me: &str,
+    channel: &str,
+    root: &str,
+    cause: Option<&str>,
+) -> Result<String, sqlx::Error> {
+    if !WORK_NOTE.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(String::new());
+    }
+    crate::core::work_scope::turn_work(read, me, channel, root, cause).await
+}
+
 /// timestamptz → JS `toISOString()` 꼴(밀리초 버림). `thread.note.list`(reads2)와 같은 식.
 macro_rules! iso {
     () => {
@@ -182,7 +211,13 @@ async fn root_channel(
     })
 }
 
-pub async fn answer(read: &PgPool, write: &PgPool, me: &Account, args: &Value) -> Option<String> {
+pub async fn answer(
+    read: &PgPool,
+    write: &PgPool,
+    me: &Account,
+    args: &Value,
+    cause: Option<&str>,
+) -> Option<String> {
     // SDK 는 핸들러 앞에서 인자를 검사한다 — 사람 계정 거절보다 먼저.
     let (root, body, guard) = match parse(args) {
         Ok(p) => p,
@@ -194,7 +229,7 @@ pub async fn answer(read: &PgPool, write: &PgPool, me: &Account, args: &Value) -
     }
     // 쓰기 전 DB 오류만 `Err` 로 온다(아직 아무것도 안 썼다) — 다시 돈다. TS 로는 넘기지 않는다.
     for n in 0..super::db_retry::ATTEMPTS {
-        if let Ok(r) = attempt(read, write, me, root, &body, &guard).await {
+        if let Ok(r) = attempt(read, write, me, root, &body, &guard, cause).await {
             return Some(r);
         }
         if let Some(ms) = super::db_retry::GAPS_MS.get(n) {
@@ -212,8 +247,9 @@ async fn attempt(
     root: &str,
     body: &BodyArg<'_>,
     guard: &Guard,
+    cause: Option<&str>,
 ) -> Result<String, sqlx::Error> {
-    match root_channel(read, root).await? {
+    let channel = match root_channel(read, root).await? {
         Err("not_found") => return Ok(err("not_found", "그런 글이 없다")),
         Err(_) => {
             return Ok(err(
@@ -225,10 +261,12 @@ async fn attempt(
             if !crate::core::channels::visible(read, &me.id, &channel).await? {
                 return Ok(err("forbidden", "not a member of this channel"));
             }
+            channel
         }
-    }
+    };
+    let key = note_key(read, &me.id, &channel, root, cause).await?;
     let text = match body {
-        BodyArg::Read => return read_note(read, &me.id, root).await,
+        BodyArg::Read => return read_note(read, write, &me.id, root, &key).await,
         BodyArg::Delete => None,
         BodyArg::Write(s) => Some(*s),
     };
@@ -239,6 +277,7 @@ async fn attempt(
             write,
             &me.id,
             root,
+            &key,
             text,
             guard,
             flag.as_ref().map(|f| f.reason.as_str()),
@@ -278,7 +317,28 @@ async fn attempt(
 }
 
 /// TS `getThreadNote` + 답 모양. 보관된 메모는 없는 것으로 본다.
-async fn read_note(read: &PgPool, me: &str, root: &str) -> Result<String, sqlx::Error> {
+/// 작업 메모는 쓰기 풀로 읽는다 — 새 표의 SELECT 는 기동 때 그 풀에서만 확인했다([`WORK_NOTE_PRIVILEGES`]).
+async fn read_note(
+    read: &PgPool,
+    write: &PgPool,
+    me: &str,
+    root: &str,
+    key: &str,
+) -> Result<String, sqlx::Error> {
+    // 작업 열쇠가 있으면 그 작업 메모 먼저, 없으면 스레드 메모로 떨어진다(쪼개기 전 메모를 잇는다).
+    let mut scope = None;
+    if !key.is_empty() {
+        let row: Option<(String, String, Option<String>)> = sqlx::query_as(WORK_READ_SQL)
+            .bind(me)
+            .bind(root)
+            .bind(key)
+            .fetch_optional(write)
+            .await?;
+        if let Some(r) = row {
+            return Ok(note_reply(r, Some("work")));
+        }
+        scope = Some("thread");
+    }
     let row: Option<(String, String, Option<String>)> = sqlx::query_as(concat!(
         "select body, ",
         iso!(),
@@ -289,9 +349,22 @@ async fn read_note(read: &PgPool, me: &str, root: &str) -> Result<String, sqlx::
     .bind(root)
     .fetch_optional(read)
     .await?;
-    let Some((body, at, flag)) = row else {
+    let Some(r) = row else {
         return Ok(json(serde_json::json!({ "note": null })));
     };
+    Ok(note_reply(r, scope))
+}
+
+/// 작업 메모 읽기 — $1 me, $2 root, $3 work. 보관된 것은 없는 것.
+const WORK_READ_SQL: &str = concat!(
+    "select body, ",
+    iso!(),
+    ", flag_reason from thread_work_note \
+      where account_id = $1::uuid and thread_root_id = $2::uuid and work_id = $3::uuid and archived_at is null"
+);
+
+/// 메모 답 모양. `scope` 는 작업 범위가 켜진 턴에서만 붙는다(꺼진 턴의 답은 글자까지 같다).
+fn note_reply((body, at, flag): (String, String, Option<String>), scope: Option<&str>) -> String {
     // TS `{ body, updatedAt, ...(note.flagReason ? { flagged: { reason } } : {}) }` — 그 키 순서. 빈 문자열은 거짓이다.
     let mut pairs = vec![
         ("body", Value::from(body).to_string()),
@@ -300,7 +373,10 @@ async fn read_note(read: &PgPool, me: &str, root: &str) -> Result<String, sqlx::
     if let Some(r) = flag.filter(|r| !r.is_empty()) {
         pairs.push(("flagged", obj(&[("reason", Value::from(r).to_string())])));
     }
-    Ok(super::respond::text_result(&obj(&[("note", obj(&pairs))])))
+    if let Some(s) = scope {
+        pairs.push(("scope", Value::from(s).to_string()));
+    }
+    super::respond::text_result(&obj(&[("note", obj(&pairs))]))
 }
 
 /// 지금 판 — (updatedAt, 본문). 없거나 보관됐으면 `None`.
@@ -318,10 +394,14 @@ async fn set_note(
     write: &PgPool,
     me: &str,
     root: &str,
+    key: &str,
     body: Option<&str>,
     guard: &Guard,
     flag_reason: Option<&str>,
 ) -> Result<Set, sqlx::Error> {
+    if !key.is_empty() {
+        return set_work_note(write, me, root, key, body, guard, flag_reason).await;
+    }
     let mut tx = write.begin().await?;
     let cur: Option<(String, String, bool)> = sqlx::query_as(concat!(
         "select ",
@@ -372,6 +452,94 @@ async fn set_note(
     .bind(flag_reason)
     .fetch_one(&mut *tx)
     .await?;
+    tx.commit().await?;
+    Ok(Set::Done(Some(at)))
+}
+
+/// 작업 메모 잠금 읽기 — $1 me, $2 root, $3 work.
+const WORK_LOCK_SQL: &str = concat!(
+    "select ",
+    iso!(),
+    ", body, archived_at is not null from thread_work_note \
+      where account_id = $1::uuid and thread_root_id = $2::uuid and work_id = $3::uuid for update"
+);
+
+/// 작업 메모 덮어쓰기 — $1 me, $2 root, $3 work, $4 body, $5 flag.
+const WORK_UPSERT_SQL: &str = concat!(
+    "insert into thread_work_note (account_id, thread_root_id, work_id, body, flag_reason) \
+       values ($1::uuid, $2::uuid, $3::uuid, $4, $5) \
+     on conflict (account_id, thread_root_id, work_id) do update \
+       set body = excluded.body, flag_reason = excluded.flag_reason, archived_at = null, archived_by_run = null, \
+           updated_at = greatest(now(), thread_work_note.updated_at + interval '1 millisecond') \
+     returning ",
+    iso!()
+);
+
+const WORK_DELETE_SQL: &str = "delete from thread_work_note \
+      where account_id = $1::uuid and thread_root_id = $2::uuid and work_id = $3::uuid";
+
+/// 작업 범위 쓰기·지우기. 판 대조는 **읽기가 보여 준 판**(작업 메모, 없으면 스레드 메모)과 한다 — 쓰기·지우기는 작업 메모만.
+/// 작업 메모를 지우면 스레드 메모가 다시 보인다. 스레드 메모는 건드리지 않는다(잠그기만).
+async fn set_work_note(
+    write: &PgPool,
+    me: &str,
+    root: &str,
+    key: &str,
+    body: Option<&str>,
+    guard: &Guard,
+    flag_reason: Option<&str>,
+) -> Result<Set, sqlx::Error> {
+    let mut tx = write.begin().await?;
+    let work: Option<(String, String, bool)> = sqlx::query_as(WORK_LOCK_SQL)
+        .bind(me)
+        .bind(root)
+        .bind(key)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let thread: Option<(String, String, bool)> = sqlx::query_as(concat!(
+        "select ",
+        iso!(),
+        ", body, archived_at is not null from thread_note \
+          where account_id = $1::uuid and thread_root_id = $2::uuid for share"
+    ))
+    .bind(me)
+    .bind(root)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let live = |r: Option<(String, String, bool)>| {
+        r.and_then(|(at, b, archived)| (!archived).then_some((at, b)))
+    };
+    let now: Current = live(work).or_else(|| live(thread));
+    let differs = match guard {
+        Guard::Any => {
+            tx.rollback().await?;
+            return Ok(Set::Required(now));
+        }
+        Guard::Expect(want) => *want != now.as_ref().map(|(at, _)| at.clone()),
+        Guard::Never => true,
+    };
+    if differs {
+        tx.rollback().await?;
+        return Ok(Set::Conflict(now));
+    }
+    let Some(body) = body else {
+        sqlx::query(WORK_DELETE_SQL)
+            .bind(me)
+            .bind(root)
+            .bind(key)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        return Ok(Set::Done(None));
+    };
+    let at: String = sqlx::query_scalar(WORK_UPSERT_SQL)
+        .bind(me)
+        .bind(root)
+        .bind(key)
+        .bind(body)
+        .bind(flag_reason)
+        .fetch_one(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(Set::Done(Some(at)))
 }
@@ -570,15 +738,18 @@ mod tests {
             json!({"threadRootId": root["threadRootId"], "body": null}),
             json!({"threadRootId": root["threadRootId"], "body": "x"}),
         ] {
-            let r = answer(&dead, &dead, &agent(), &args)
+            let r = answer(&dead, &dead, &agent(), &args, None)
                 .await
                 .expect("answered");
             assert!(r.contains("temporarily_unavailable"), "{r}");
         }
-        let r = answer(&dead, &dead, &agent(), &json!({"threadRootId": "x"}))
+        let r = answer(&dead, &dead, &agent(), &json!({"threadRootId": "x"}), None)
             .await
             .expect("answered");
         assert!(r.contains("Invalid uuid at threadRootId"), "{r}");
-        assert_eq!(answer(&dead, &dead, &agent(), &Value::Null).await, None);
+        assert_eq!(
+            answer(&dead, &dead, &agent(), &Value::Null, None).await,
+            None
+        );
     }
 }

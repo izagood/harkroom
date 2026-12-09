@@ -169,6 +169,11 @@ pub fn set_split(mode: Split) {
     SPLIT.store(mode.as_u8(), Ordering::Relaxed);
 }
 
+/// 지금 쪼개기 모드(기동 때 [`set_split`] 로 정한 값).
+pub fn split() -> Split {
+    Split::from_u8(SPLIT.load(Ordering::Relaxed))
+}
+
 /// 라우팅을 켠다(프로세스에 한 번). 두 번째 부름은 무시한다. `on` 이면 열린 작업의 `updated_at` 도 고친다.
 pub fn enable(pool: PgPool, on: bool) {
     if POOL.set(pool).is_ok() {

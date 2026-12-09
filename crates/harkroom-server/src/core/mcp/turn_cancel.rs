@@ -86,7 +86,7 @@ pub async fn answer(pool: &PgPool, rc: &RelayCore, me: &Account, args: &Value) -
     let s = |m: &crate::core::relay::Session, k: &str| {
         m.get(k).and_then(Value::as_str).unwrap_or("").to_owned()
     };
-    let targets: Vec<(String, String)> = rc
+    let targets: Vec<(String, String, String)> = rc
         .link
         .relay()
         .list_sessions(Some(&delegates))
@@ -96,11 +96,11 @@ pub async fn answer(pool: &PgPool, rc: &RelayCore, me: &Account, args: &Value) -
                 && s(x, "threadRootId") == a.thread
                 && a.session.is_none_or(|sid| s(x, "sessionId") == sid)
         })
-        .map(|x| (s(x, "sessionId"), s(x, "agentAccountId")))
+        .map(|x| (s(x, "sessionId"), s(x, "agentAccountId"), s(x, "workId")))
         .collect();
     let mut canceled = Vec::new();
     let mut failed = Vec::new();
-    for (sid, agent) in &targets {
+    for (sid, agent, work) in &targets {
         let outcome = rc.link.relay().cancel_session(sid, &me.handle);
         match outcome {
             // 누르는 사이에 스스로 끝났다 — 원한 결과와 같다(사람의 문과 같은 판단).
@@ -112,7 +112,7 @@ pub async fn answer(pool: &PgPool, rc: &RelayCore, me: &Account, args: &Value) -
             }
         }
         canceled.push(json!({ "sessionId": sid, "agentAccountId": agent }));
-        (rc.settle)(a.thread.to_owned(), agent.clone()).await;
+        (rc.settle)(a.thread.to_owned(), agent.clone(), work.clone()).await;
         // 감사는 사람의 문과 **같은 액션**이다. `via` 로 문을 가른다(TS 는 MCP 문에서 ip 를 싣지 않는다).
         record_audit(
             &rc.write,

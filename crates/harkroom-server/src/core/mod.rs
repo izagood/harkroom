@@ -265,3 +265,4 @@ pub mod ws;
 
 // B2 — 글 → 작업 라우팅(그림자). 위 묶음과 떼어 둔다.
 pub mod work_route;
+pub mod work_scope;
