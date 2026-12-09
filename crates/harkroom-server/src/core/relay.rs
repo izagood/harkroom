@@ -934,6 +934,11 @@ impl RelayHub {
         self.lock().cancel_acks.remove(sid);
     }
 
+    /// 허브가 아직 이 세션을 알고 있는가(주인 러너가 붙어 있고 끝났다고 알리지 않았다). F3 `turn.cancel` 이 「끝남」을 읽는다.
+    pub fn session_live(&self, sid: &str) -> bool {
+        self.lock().owner_of.contains_key(sid)
+    }
+
     /// 이 세션을 가진 러너가 cancel 확인응답을 할 줄 아는가(caps `cancel_ack`). 세션·러너를 모르면 false.
     pub fn runner_acks_cancel(&self, sid: &str) -> bool {
         let s = self.lock();
