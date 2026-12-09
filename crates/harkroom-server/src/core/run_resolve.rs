@@ -470,6 +470,7 @@ mod tests {
             usable: true,
             assigned: true,
             allowed: false,
+            installed: None,
         }
     }
 
@@ -480,6 +481,7 @@ mod tests {
             position: 0,
             is_default: default,
             harness_ok: true,
+            line_harness: None,
             operator_id: None,
             operator_live: false,
             owner_added: false,
@@ -530,6 +532,7 @@ mod tests {
     fn mat(configured: bool, lines: Vec<LineRow>) -> Material {
         Material {
             harness: "claude-code".into(),
+            multi: false,
             configured,
             agent_owner: Some(OWNER.into()),
             devices: vec![dev("op-1"), dev("op-2")],

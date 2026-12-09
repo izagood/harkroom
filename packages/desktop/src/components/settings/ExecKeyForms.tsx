@@ -59,6 +59,19 @@ export const EXEC_KEY_PROVIDERS: readonly ExecKeyProvider[] = [
   { id: 'openai', harnesses: ['codex', 'pi', 'omp'] },
 ];
 
+/** 하네스 이름 — 칩에 그린다. 모르는 이름은 그대로(서버가 거른 글자다). */
+export function harnessName(h: string): string {
+  switch (h) {
+    case 'claude-code': return 'Claude Code';
+    case 'codex': return 'Codex';
+    case 'opencode': return 'OpenCode';
+    case 'kilo': return 'Kilo';
+    case 'pi': return 'Pi';
+    case 'omp': return 'OMP';
+    default: return h;
+  }
+}
+
 /** 이 하네스로 돌 수 있는 공급자. */
 export function providersFor(harness: string): readonly ExecKeyProvider[] {
   return EXEC_KEY_PROVIDERS.filter((p) => p.harnesses.includes(harness));
@@ -151,16 +164,27 @@ function KeyInput({ id, value, onChange, disabled, describedBy }: {
  * 키 넣기(K1). `lineNumber` = 넣으면 설 줄 번호(목록 끝). `unset` 이면 서버가 「기기 로그인」을 1번에 같이 넣는다(K1b).
  * `onDone(true, id)` = 넣음(부모가 목록을 다시 읽고 완료 줄을 세운다, `id` = 새 줄). `again` 은 `useOpenFocus` 에 넘긴다.
  */
-export function AddExecKeyForm({ agentId, harness, lineNumber, unset, again = 0, canCustomAddress = false, onDone }: {
+export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumber, unset, again = 0, canCustomAddress = false, onDone }: {
   agentId: string; harness: string; lineNumber: number; unset: boolean; again?: number;
+  /**
+   * H7(s54 C3 흡수) — 서버가 줄마다 하네스로 고른다. 참이면 공급자를 모두 보이고, 공식 키 줄은 「돌 하네스」를 고른다
+   * (기본은 에이전트 하네스, 그 공급자가 못 덮으면 그 공급자의 첫 하네스). 거짓이면 지금처럼 기본 하네스의 공급자만.
+   */
+  anyHarness?: boolean;
   /** 직접 주소를 넣을 수 있는가(지금은 관리자) — 아니면 [커스텀]을 막고 까닭을 미리 보인다. 다 채운 뒤 403 으로 막히지 않게. */
   canCustomAddress?: boolean;
   onDone: (made: boolean, id?: string) => void;
 }) {
   const t = useT();
-  const providers = providersFor(harness);
+  const providers = anyHarness ? EXEC_KEY_PROVIDERS : providersFor(harness);
   const formRef = useOpenFocus(again);
   const [provider, setProvider] = useState<string>(providers[0]?.id ?? '');
+  const runChoices = anyHarness ? (EXEC_KEY_PROVIDERS.find((p) => p.id === provider)?.harnesses ?? []) : [];
+  const [runPicked, setRunPicked] = useState<string | null>(null);
+  // 고른 하네스가 지금 공급자에 없으면(공급자를 바꿈) 에이전트 하네스, 그것도 없으면 그 공급자의 첫 하네스로 돌아간다.
+  const runHarness = anyHarness
+    ? (runPicked && runChoices.includes(runPicked) ? runPicked : runChoices.includes(harness) ? harness : runChoices[0] ?? harness)
+    : harness;
   const canCustom = CUSTOM_KEY_HARNESSES.includes(harness);
   const [custom, setCustom] = useState(false);
   const [baseUrl, setBaseUrl] = useState('');
@@ -187,7 +211,11 @@ export function AddExecKeyForm({ agentId, harness, lineNumber, unset, again = 0,
     setValue('');
     void (async () => {
       try {
-        const made = await getController().api.enterAgentExecKey(agentId, target, sent);
+        // 커스텀 줄은 지금처럼 에이전트 하네스로 돈다 — 돌 하네스는 공식 키 줄만 고른다.
+        const api = getController().api;
+        const made = anyHarness && typeof target === 'string' && runHarness !== harness
+          ? await api.enterAgentExecKey(agentId, target, sent, runHarness)
+          : await api.enterAgentExecKey(agentId, target, sent);
         onDone(true, typeof made?.id === 'string' ? made.id : undefined);
       } catch (err) {
         // 커스텀 줄의 400 은 키가 아니라 주소·모델·env 칸 탓일 수 있다. 403 은 관리자 제한이다.
@@ -259,7 +287,17 @@ export function AddExecKeyForm({ agentId, harness, lineNumber, unset, again = 0,
                   {providers.map((p) => <option key={p.id} value={p.id}>{providerLabel(p.id, t)}</option>)}
                 </select>
               )}
-            <span className="mt-1 block text-fg-subtle">{t('execKey.providerHint', { harness })}</span>
+            <span className="mt-1 block text-fg-subtle">{anyHarness ? t('execKey.providerHintAll') : t('execKey.providerHint', { harness })}</span>
+            {anyHarness && runChoices.length > 0 && (
+              <div className="mt-3">
+                <label htmlFor="exec-key-run-harness">{t('execKey.runHarness')}</label>
+                <select id="exec-key-run-harness" data-testid="exec-key-run-harness" className={`mt-1 ${field}`} value={runHarness} disabled={busy}
+                  aria-describedby="exec-key-run-harness-hint" onChange={(e) => setRunPicked(e.target.value)}>
+                  {runChoices.map((h) => <option key={h} value={h}>{harnessName(h)}</option>)}
+                </select>
+                <span id="exec-key-run-harness-hint" className="mt-1 block text-fg-subtle">{t('execKey.runHarnessHint')}</span>
+              </div>
+            )}
             {canCustom && <span data-testid="exec-key-official-hint" className="mt-1 block text-fg-subtle">{t('execKey.custom.officialHint')}</span>}
           </div>
           )}

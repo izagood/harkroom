@@ -1433,7 +1433,7 @@ export class ApiClient {
    * API 키 한 칸 넣기(K1) — 비밀 저장 → 이 에이전트에게 줌 → 실행 줄 → 목록 끝을 서버가 한 tx 로 세운다. 그 에이전트의 주인만.
    * 값은 이 요청 본문으로만 간다 — 답·오류에 돌아오지 않는다.
    */
-  enterAgentExecKey(agentId: string, provider: string | ExecKeyCustom, value: string): Promise<{ id: string }> {
+  enterAgentExecKey(agentId: string, provider: string | ExecKeyCustom, value: string, harness?: string): Promise<{ id: string }> {
     // 커스텀(직접 주소) — 모델·추가 env 는 있을 때만 싣는다. 서버가 관리자이면서 주인일 때만 받는다.
     const body: Record<string, unknown> = typeof provider === 'string'
       ? { provider, value }
@@ -1442,6 +1442,8 @@ export class ApiClient {
       if (provider.model) body.model = provider.model;
       if (provider.env && Object.keys(provider.env).length > 0) body.env = provider.env;
     }
+    // H7 — 그 키 줄로 돌 하네스(줄 하네스 서버만 기본 하네스 밖을 받는다). 없으면 서버가 기본 하네스로 본다.
+    if (harness) body.harness = harness;
     return this.req('POST', `/exec/agents/${encodeURIComponent(agentId)}/keys`, body);
   }
   /** 키 바꾸기(K2b) — 「키 넣기」로 만든 줄의 값만 새 판으로. 줄 id·순서·범위는 그대로다. */
@@ -1465,7 +1467,8 @@ export class ApiClient {
     return (await this.req<{ keyLinks: ExecKeyLinkRow[] }>('GET', '/exec/key-links')).keyLinks;
   }
   /** 한 에이전트의 허용 목록. `configured` = 한 번이라도 설정했나(설정했는데 비면 막힌다). */
-  agentExecCredentials(agentId: string): Promise<{ configured: boolean; credentials: ExecCredentialRow[] }> {
+  /** `lineHarness` — H7: 서버가 줄마다 하네스로 고르나(참이면 줄의 하네스가 기본 하네스와 달라도 그 줄은 산다). 없으면 옛 서버. */
+  agentExecCredentials(agentId: string): Promise<{ configured: boolean; credentials: ExecCredentialRow[]; lineHarness?: boolean }> {
     return this.req('GET', `/exec/agents/${agentId}/credentials`);
   }
   /**
@@ -1832,6 +1835,8 @@ export interface ExecCredentialRow {
   mine?: boolean;
   /** X6a — 풀 줄이 「있다」고 보고한 살아 있는 기기 수(`on` 서버만, 풀 아니면 null). 있으면 풀 줄의 기기는 `operatorId` 하나가 아니다. */
   presenceDevices?: number | null;
+  /** H7 — 그 줄로 돌 하네스(`agent_exec_credential.harness`). 줄 하네스 판(하네스 고르기 켜짐) 서버가 허용 목록에만 싣는다. */
+  harness?: string;
 }
 
 /** 풀 줄 이름을 바꿀 수 있나 — 서버가 `mine` 을 실으면(X6a, 단계 고르기 on) 그것, 아니면 옛 판정(그 줄 첫 기기의 주인). */
