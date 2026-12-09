@@ -44,6 +44,10 @@ pub enum ClaimOutcome {
         listener: Listener,
         paths: EndpointPaths,
         token: String,
+        /// 이 오퍼레이터의 주소(`harkroom_os::ipc::connect_operator` 에 넘긴다) — 러너·하네스에게
+        /// `HARKROOM_OPERATOR_SOCKET` 으로 건넨다. 유닉스는 소켓 경로, Windows 는 **커뮤니티 뿌리**다(pipe 이름은
+        /// 오퍼레이터가 뜰 때마다 바뀌므로 받는 쪽이 접속마다 이름 파일을 다시 읽는다 — 재시작 뒤 러너 채택).
+        connect_addr: String,
         guard: ClaimGuard,
     },
     /// 살아 있는 오퍼레이터가 이 뿌리를 쓴다.
@@ -227,10 +231,12 @@ pub fn claim(root: &str, identity: &DaemonIdentity) -> std::io::Result<ClaimOutc
                     let _ = fs::remove_file(&paths.socket_path);
                     return Err(e);
                 }
+                let connect_addr = paths.socket_path.clone();
                 return Ok(ClaimOutcome::Claimed {
                     listener,
                     paths,
                     token,
+                    connect_addr,
                     guard: ClaimGuard {},
                 });
             }
@@ -270,6 +276,14 @@ pub fn claim(root: &str, identity: &DaemonIdentity) -> std::io::Result<ClaimOutc
     harkroom_os::privfs::create_dir_all_private(Path::new(&paths.dir))?;
     harkroom_os::privfs::set_dir_private(Path::new(&paths.dir))?;
     let Some(lock) = harkroom_os::privfs::open_lock_exclusive(Path::new(&paths.lock_path))? else {
+        // 점유인데 이름 파일이 없으면 lock 을 쥔 쪽이 오퍼레이터가 아닐 수 있다(같은 사용자의 다른 프로세스) — 시작은
+        // 못 하지만 원인을 찾을 수 있게 남긴다. 이름 파일은 신원이 아니므로 있다고 정상이라는 뜻은 아니다.
+        if !Path::new(&paths.pipe_name_path).exists() {
+            eprintln!(
+                "엔드포인트: lock 은 누가 쥐고 있는데 이름 파일이 없다 — 오퍼레이터가 아닌 프로세스가 lock 을 쥐었을 수 있다: {}",
+                paths.lock_path
+            );
+        }
         return Ok(ClaimOutcome::Occupied { paths });
     };
     let sid = harkroom_os::privfs::current_user_sid_string()?;
@@ -281,6 +295,7 @@ pub fn claim(root: &str, identity: &DaemonIdentity) -> std::io::Result<ClaimOutc
         )
     })?;
     let (listener, full) = bind_fresh_pipe(&prefix)?;
+    let connect_addr = root.to_string();
     let token = random_hex(32)?;
     let pid = pid_record(identity)?;
     write_private(&paths.pid_path, &pid)?;
@@ -290,11 +305,12 @@ pub fn claim(root: &str, identity: &DaemonIdentity) -> std::io::Result<ClaimOutc
         listener,
         paths,
         token,
+        connect_addr,
         guard: ClaimGuard { _lock: lock },
     })
 }
 
-/// 무작위 접미사로 pipe 첫 인스턴스를 만든다. 두 번 실패하면 멈춘다. 네임스페이스를 붙인 전체 이름도 돌려준다.
+/// 무작위 접미사로 pipe 첫 인스턴스를 만든다. 두 번 실패하면 멈춘다. 네임스페이스를 붙인 전체 이름(이름 파일에 적는다)도 돌려준다.
 #[cfg(windows)]
 fn bind_fresh_pipe(prefix: &str) -> std::io::Result<(Listener, String)> {
     let mut last = None;

@@ -52,7 +52,8 @@
    "terminalResize",
    "serverLinkGet",
    "serverLinkRetryNow",
-   "relayResync"
+   "relayResync",
+   "operatorShutdown"
   ],
   "eventNames": [
    "runnerExit",

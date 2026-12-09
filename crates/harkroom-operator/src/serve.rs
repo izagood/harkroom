@@ -131,6 +131,16 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             .unwrap_or(option_env!("HARKROOM_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")))
             .to_string(),
     };
+    // 관리자(승격)로 뜨면 만드는 폴더·파일·pipe 의 소유자가 Administrators 가 되어 소유자 확인이 어긋난다 — 자리를
+    // 잡기 전에 거부한다(설계 §5.1). 못 재면 닫힌 쪽(거부)이다.
+    #[cfg(windows)]
+    if !matches!(harkroom_os::privfs::is_elevated(), Ok(false)) {
+        return (
+            json!({"ok": false, "error": "관리자 권한(승격)으로는 오퍼레이터를 띄우지 않는다 — 일반 사용자로 다시 실행"})
+                .to_string(),
+            1,
+        );
+    }
     let auto_update = crate::auto_update::mode_for(args, flag(args, "--launch-nonce").is_some());
     let state = ServerState::new(identity.clone(), launch);
     match claim(&root, &identity) {
@@ -138,6 +148,7 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             listener,
             paths,
             token,
+            connect_addr,
             // 자리(Windows 는 lock 파일 핸들)는 이 갈래가 끝날 때(= accept_loop 가 끝날 때)까지 쥔다.
             guard: _claim_guard,
         }) => {
@@ -294,7 +305,8 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                             (auto_update == crate::auto_update::Mode::On)
                                 .then(|| crate::auto_update::CHANNEL.to_string())
                         });
-                let socket_path = paths.socket_path.clone();
+                // 러너·하네스가 붙을 주소 — Windows 는 소켓 경로가 아니라 커뮤니티 뿌리다(접속마다 이름 파일을 다시 읽는다).
+                let socket_path = connect_addr.clone();
                 move || {
                     let Some(state) = weak.upgrade() else { return };
                     let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -391,7 +403,27 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                     })
                 },
             );
-            accept_loop(state, listener);
+            // 종료 길(W2a-3): accept 는 막혀 있는 호출이라 따로 돌리고, 이 갈래는 `shutdown` 요청(또는 accept 가 끝남)을
+            // 기다린다. 받으면 진행 중인 로그인 자식을 거두고 돌아간다 — main 이 `process::exit` 로 남은 스레드(막힌
+            // accept 포함)를 같이 끝낸다. 자리(lock 핸들)는 프로세스와 함께 놓인다.
+            let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+            {
+                let tx = std::sync::Mutex::new(stop_tx.clone());
+                state.set_shutdown_hook(Box::new(move || {
+                    let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
+                }));
+            }
+            {
+                let st = std::sync::Arc::clone(&state);
+                std::thread::spawn(move || {
+                    accept_loop(st, listener);
+                    let _ = stop_tx.send(());
+                });
+            }
+            let _ = stop_rx.recv();
+            eprintln!("오퍼레이터를 내린다 — 진행 중인 로그인을 거둔다");
+            state.shutdown_logins();
+            state.shutdown_codex_logins();
             if let Some(p) = &poller {
                 p.stop();
             }

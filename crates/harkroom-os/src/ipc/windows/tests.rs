@@ -128,3 +128,84 @@ fn peer_close_is_eof_for_reader() {
     let mut buf = [0u8; 4];
     assert_eq!((&s).read(&mut buf).unwrap(), 0);
 }
+
+/// W2a-3 왕복: 뿌리 → 이름 파일 → `connect_operator` → pipe. 오퍼레이터가 다시 떠 접미사가 바뀌어도 접속마다 이름 파일을
+/// 다시 읽어 새 pipe 에 붙고, 이름 파일이 없거나 남의 앞부분이면 「오퍼레이터 없음」(NotFound)이다.
+#[test]
+fn connect_operator_follows_name_file_across_restart() {
+    use harkroom_roots::{
+        COMMUNITY_ROOT_HASH_LENGTH, PIPE_NAMESPACE, daemon_endpoint_paths,
+        pipe_name_prefix_for_root,
+    };
+    let base = std::env::temp_dir().join(format!("hk-os-rt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let root = base.join(&"0123456789abcdef"[..COMMUNITY_ROOT_HASH_LENGTH]);
+    let root = root.to_string_lossy().into_owned();
+    let paths = daemon_endpoint_paths(&root);
+    std::fs::create_dir_all(&paths.dir).unwrap();
+    let sid = crate::privfs::current_user_sid_string().unwrap();
+    let prefix = pipe_name_prefix_for_root(&sid, &root).unwrap();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+
+    // 이름 파일이 아직 없으면 오퍼레이터 없음.
+    assert_eq!(
+        crate::ipc::connect_operator(&root).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+
+    let serve_once = |suffix: u64| {
+        let n = format!("{prefix}-{suffix:016x}");
+        let l = Listener::bind(&n).unwrap();
+        std::fs::write(&paths.pipe_name_path, format!("{PIPE_NAMESPACE}{n}\n")).unwrap();
+        let h = thread::spawn(move || {
+            let s = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            (&s).write_all(line.as_bytes()).unwrap();
+            // 접속이 끝날 때까지 l 을 쥐고 있다가 같이 놓는다(= 오퍼레이터가 내려감).
+            let mut rest = Vec::new();
+            let _ = r.read_to_end(&mut rest);
+            drop(l);
+        });
+        (n, h)
+    };
+    let ask = |msg: &str| {
+        let mut c = crate::ipc::connect_operator(&root).unwrap();
+        c.write_all(msg.as_bytes()).unwrap();
+        let mut got = String::new();
+        BufReader::new(&c).read_line(&mut got).unwrap();
+        drop(c);
+        got
+    };
+
+    // 첫 오퍼레이터.
+    let (first, h1) = serve_once(nanos);
+    assert_eq!(ask("one\n"), "one\n");
+    h1.join().unwrap();
+    // 다시 뜬 오퍼레이터 — 접미사가 다르다. 같은 뿌리로 새 pipe 에 붙는다.
+    let (second, h2) = serve_once(nanos.wrapping_add(1));
+    assert_ne!(first, second);
+    assert_eq!(ask("two\n"), "two\n");
+    h2.join().unwrap();
+    // 옛 이름은 이제 없다.
+    assert_eq!(
+        Stream::connect(&first).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+
+    // 남의 앞부분(다른 커뮤니티 해시)이 적힌 이름 파일은 받지 않는다 — 접속을 시도하지도 않는다.
+    let foreign = format!(
+        "{PIPE_NAMESPACE}harkroom-op-00000000-ffffffff-{:016x}\n",
+        nanos
+    );
+    std::fs::write(&paths.pipe_name_path, foreign).unwrap();
+    assert_eq!(
+        crate::ipc::connect_operator(&root).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -222,7 +222,7 @@ fn spawn_connect(path: String, gen_id: u64, tx: Sender<Event>, delay: Duration) 
         if !delay.is_zero() {
             std::thread::sleep(delay);
         }
-        match Stream::connect(&path) {
+        match harkroom_os::ipc::connect_operator(&path) {
             Ok(s) => {
                 let _ = tx.send(Event::Connected(gen_id, s));
             }

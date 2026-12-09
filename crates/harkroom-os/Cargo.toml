@@ -12,11 +12,14 @@ description = "OS layer for the operator and runner (ipc · pty · proctree · p
 libc = "=0.2.191"
 
 [target.'cfg(windows)'.dependencies]
+# 오퍼레이터 주소(뿌리) → 이름 파일 → pipe 이름 풀이(`ipc::connect_operator`). 뿌리·pipe 이름 규칙의 정본이다.
+harkroom-roots = { path = "../harkroom-roots" }
 windows-sys = { version = "=0.61.2", features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",
+  "Win32_System_Console",
   "Win32_System_IO",
   "Win32_System_Pipes",
   "Win32_System_Threading",
