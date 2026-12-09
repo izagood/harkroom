@@ -60,9 +60,11 @@ pub enum TurnEnd {
         queued_config_dir: Option<String>,
     },
     /// 사용량 한도. `api_line` 은 하네스가 자기 기록에 적은 오류 한 줄(화면이 아니다).
+    /// `marked` 는 서버가 이 턴의 임대 줄에 한도 표지를 적었다는 답(H12-B″) — 그러면 실패 글 대신 한 번 다시 띄운다.
     Quota {
         resets_at: Option<String>,
         api_line: Option<String>,
+        marked: bool,
     },
     SessionConflict {
         message: String,
@@ -318,7 +320,18 @@ pub fn settle(
         TurnEnd::Quota {
             resets_at,
             api_line,
+            marked,
         } => {
+            // H12-B″ — 서버가 이 임대 줄에 표지를 적었으면 실패 글 대신 1회 다시 띄운다. 임대를 먼저 놓아야 서버가 「끝난 임대 +
+            // 그 임대가 살아 있는 동안 적힌 표지」를 보고 새 임대(표지 없는 다른 자격)를 준다. 두 번째 한도는 아래 실패 글로 간다.
+            if marked && ledger.quota_requeue(lead, tried) {
+                deps.release_lease();
+                deps.log(&format!(
+                    "사용량 한도 — 서버가 표지를 적었다, 다른 자격으로 한 번 다시 띄운다 (풀림: {})",
+                    resets_at.as_deref().unwrap_or("알 수 없음")
+                ));
+                return;
+            }
             let api = if resets_at.is_none() {
                 api_line
                     .map(|l| format!(" 하네스 오류: {}", l.chars().take(200).collect::<String>()))

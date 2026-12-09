@@ -53,6 +53,7 @@ impl TurnError for Err {
             Err::Quota => TurnEnd::Quota {
                 resets_at: None,
                 api_line: None,
+                marked: false,
             },
             Err::Gate => TurnEnd::GateRequeue {
                 why: "passed".into(),
@@ -123,6 +124,8 @@ struct Fake {
     /// 정리 때 멘션 자리가 열려 있었나(`run_mention` 시험).
     probe: Option<crate::turn_attempt_account::MentionSlots>,
     open_at_release: Vec<bool>,
+    /// H12-B″ — 서버가 한도 표지를 적었다고 답할지.
+    pool_marked: bool,
 }
 
 impl SettleDeps for Fake {
@@ -170,6 +173,15 @@ impl RunDeps<Err> for Fake {
     }
     fn account_trail(&mut self, trail: &[AccountFailure]) {
         self.trails.push(trail.to_vec());
+    }
+    fn pool_exhausted(
+        &mut self,
+        _trail: &[AccountFailure],
+        _last: Option<&FailureOf>,
+        _mention_id: &str,
+    ) -> bool {
+        self.order.push("pool_exhausted");
+        self.pool_marked
     }
     fn before_fail(&mut self, err: &Err, _mention_id: &str) {
         self.order.push("before_fail");
@@ -351,10 +363,51 @@ fn exhausted_lane_runs_before_fail_then_trail_then_fail_notice() {
     assert_eq!(d.fails.len(), 1);
     assert!(matches!(d.fails[0].body, FailBody::Quota { .. }));
     // 물러남 판정은 통지보다 먼저, 정리는 그 뒤.
-    assert_eq!(d.order, vec!["before_fail", "fail", "slot", "ended"]);
+    assert_eq!(
+        d.order,
+        vec!["before_fail", "pool_exhausted", "fail", "slot", "ended"]
+    );
     assert_eq!(d.outcomes, vec![false]);
     assert_eq!(d.read, vec![vec![7]]);
     assert_eq!(s.released.load(Ordering::SeqCst), 1);
+}
+
+/// H12-B″ — 축이 한도로 끝나고 서버가 표지를 적었으면(`pool_exhausted` → true) 첫 턴은 실패 글·읽음 없이 접혀 다시 띄워진다.
+/// 다시 띄운 턴도 한도면 그때 실패 글이다.
+#[test]
+fn marked_pool_limit_requeues_once_through_run_one() {
+    let s = setup();
+    let mut d = Fake {
+        lane: vec![acc("a")],
+        pool_marked: true,
+        ..Fake::default()
+    };
+    let mut t = turn(vec![(Err(Err::Quota), true)]);
+    run_one(&s.ledger, &mut d, &mut t, s.launch);
+    assert!(d.fails.is_empty(), "{:?}", d.fails);
+    assert!(d.read.is_empty());
+    assert_eq!(d.lease_released, 1);
+    assert_eq!(s.released.load(Ordering::SeqCst), 1, "스레드 임대도 놓는다");
+    assert!(!s.ledger.lock().unwrap().thread_in_flight("c:t"));
+
+    // 폴이 같은 항목을 다시 내준다 — 두 번째 한도는 실패 글.
+    let tried = s.ledger.lock().unwrap().start(&[7], "c:t");
+    let launch = Launch {
+        lead_entry: json!({ "id": 7, "reason": "mention", "messageId": "m7" }),
+        lead_mention: json!({ "id": "m7", "channelId": "c" }),
+        bundled: vec![],
+        anchor: "t".into(),
+        thread_key: "c:t".into(),
+        tried,
+        claim: None,
+        slot_held: true,
+        reservation: None,
+    };
+    let mut t = turn(vec![(Err(Err::Quota), true)]);
+    run_one(&s.ledger, &mut d, &mut t, launch);
+    assert_eq!(d.fails.len(), 1);
+    assert!(matches!(d.fails[0].body, FailBody::Quota { .. }));
+    assert_eq!(d.read, vec![vec![7]]);
 }
 
 #[test]

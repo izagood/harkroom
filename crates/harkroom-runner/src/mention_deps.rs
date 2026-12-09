@@ -358,7 +358,7 @@ impl<I: MentionIo, H: MentionHooks> RunDeps<AttemptError> for MentionDeps<'_, I,
         trail: &[AccountFailure],
         last: Option<&FailureOf>,
         mention_id: &str,
-    ) {
+    ) -> bool {
         // 풀 이름은 이 턴이 실제로 쓴 것이다 — 서버가 임대에 적힌 줄의 이름과 대조한다. 서버 풀이 없으면(기기 로그인으로
         // 돈 턴) 로컬로 알린다(H12-A) — 서버가 임대 줄이 로컬일 때만 (줄, 이 기기)에 표지를 적어, 다음 고르기가 같은 단계의
         // 다른 줄로 간다. 임대·자격이 없는 턴이면 서버가 적지 않는다(marked=false).
@@ -370,18 +370,26 @@ impl<I: MentionIo, H: MentionHooks> RunDeps<AttemptError> for MentionDeps<'_, I,
             self.hooks.now() as f64,
             &harkroom_accounts::reset_time::parse_reset,
         ) else {
-            return;
+            return false;
         };
-        // 최선 노력 — 한 번 보내고 로그 한 줄. 실패(옛 서버·임대 없음·안 닿음)는 이 턴의 결말을 바꾸지 않는다.
+        // 최선 노력 — 한 번 보내고 로그 한 줄. 실패(옛 서버·임대 없음·안 닿음)는 `false` 라 이 턴의 결말을 바꾸지 않는다.
+        // 적혔으면(`marked`) 결말이 실패 글 대신 1회 다시 띄우기가 된다(H12-B″ — 서버가 그 표지를 보고 새 임대를 준다).
         let what = if pool.is_some() { "풀" } else { "로컬" };
-        let line = match self
+        let (line, marked) = match self
             .io
             .report_pool_limit(mention_id, until_ms, pool.as_deref())
         {
-            Ok(marked) => format!("  {mention_id} {what} 한도를 서버에 알렸다 (marked={marked})"),
-            Err(code) => format!("  {mention_id} {what} 한도를 알리지 못했다 — {code}"),
+            Ok(marked) => (
+                format!("  {mention_id} {what} 한도를 서버에 알렸다 (marked={marked})"),
+                marked,
+            ),
+            Err(code) => (
+                format!("  {mention_id} {what} 한도를 알리지 못했다 — {code}"),
+                false,
+            ),
         };
         self.hooks.log(&line);
+        marked
     }
     fn before_fail(&mut self, err: &AttemptError, _mention_id: &str) {
         if err.executable_missing {

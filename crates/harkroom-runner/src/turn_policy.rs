@@ -205,6 +205,7 @@ impl TurnError for AttemptError {
             return TurnEnd::Quota {
                 resets_at,
                 api_line: self.marks.harness_api_error.clone(),
+                marked: false,
             };
         }
         if session_id_conflict(&self.tail) {

@@ -368,6 +368,7 @@ TESTS=(
   lease_pick
   model_options_harness
   cred_one_pick
+  turn_lease_quota
   cred_tier_groups
   chat_lane_stamp
   thread_feeds

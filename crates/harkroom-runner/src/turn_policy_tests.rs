@@ -87,7 +87,9 @@ fn quota_folds_with_reset_and_api_line() {
         TurnEnd::Quota {
             resets_at,
             api_line,
+            marked,
         } => {
+            assert!(!marked, "표지 답은 축 소진 뒤 run 이 싣는다");
             assert_eq!(resets_at.as_deref(), Some("10:50pm"));
             assert!(api_line.is_some());
         }

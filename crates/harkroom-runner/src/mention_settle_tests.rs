@@ -193,6 +193,7 @@ fn unrecoverable_failures_notice_read_and_release() {
             TurnEnd::Quota {
                 resets_at: None,
                 api_line: Some("rate".into()),
+                marked: false,
             },
             true,
             None,
@@ -277,6 +278,7 @@ fn quota_logs_api_line_only_when_reset_unknown() {
         TurnEnd::Quota {
             resets_at: Some("15:00".into()),
             api_line: Some("secret-ish".into()),
+            marked: false,
         },
         false,
         false,
@@ -309,6 +311,7 @@ fn quota_reset_text_becomes_wait_until() {
         TurnEnd::Quota {
             resets_at: Some("7pm (UTC)".into()),
             api_line: None,
+            marked: false,
         },
         false,
         false,
@@ -321,6 +324,71 @@ fn quota_reset_text_becomes_wait_until() {
         }
     );
     assert!(d.fails[0].retryable);
+}
+
+/// H12-B″ — 서버가 표지를 적었으면(`marked`) 실패 글·읽음 없이 임대만 놓고 한 번 다시 띄운다(시도로 세지 않는다).
+/// 같은 항목의 두 번째 한도는 표지가 적혔어도 지금처럼 실패 글로 닫는다. 표지가 없으면 처음부터 실패 글이다.
+#[test]
+fn marked_quota_requeues_once_then_fails() {
+    let q = |marked| TurnEnd::Quota {
+        resets_at: Some("15:00".into()),
+        api_line: None,
+        marked,
+    };
+    let (mut l, tried) = started(&[3]);
+    let mut d = Fake::default();
+    settle(&mut l, &mut d, 3, tried, q(true), false, false);
+    assert!(d.fails.is_empty(), "첫 한도는 실패 글이 없다");
+    assert!(d.read.is_empty(), "읽음 처리하지 않는다 — 폴이 다시 내준다");
+    assert_eq!(d.lease_released, 1, "임대를 놓아야 서버가 새 임대를 준다");
+    assert_eq!(l.attempt(3).unwrap().tried, tried - 1, "시도로 세지 않는다");
+    assert_eq!(
+        l.attempt(3).unwrap().not_before,
+        0,
+        "바로 다시 띄울 수 있다"
+    );
+    assert!(d.logs.iter().any(|s| s.contains("한 번 다시 띄운다")));
+
+    l.release(3, "c:t");
+    let tried2 = l.start(&[3], "c:t");
+    settle(&mut l, &mut d, 3, tried2, q(true), false, false);
+    assert_eq!(d.fails.len(), 1, "두 번째 한도는 실패 글");
+    assert!(matches!(d.fails[0].body, FailBody::Quota { .. }));
+    assert_eq!(d.read, vec![vec![3]]);
+    assert_eq!(d.lease_released, 2);
+    assert!(l.attempt(3).is_none(), "결말로 회계를 지운다");
+
+    // 결말 뒤 같은 항목이 다시 오면(새 부름) 1회가 다시 열린다 — 결말에서 지웠다.
+    l.release(3, "c:t");
+    let tried3 = l.start(&[3], "c:t");
+    let mut d3 = Fake::default();
+    settle(&mut l, &mut d3, 3, tried3, q(true), false, false);
+    assert!(d3.fails.is_empty());
+
+    // 표지가 없으면 지금처럼 실패 글.
+    let (mut l, tried) = started(&[4]);
+    let mut d = Fake::default();
+    settle(&mut l, &mut d, 4, tried, q(false), false, false);
+    assert_eq!(d.fails.len(), 1);
+    assert_eq!(d.read, vec![vec![4]]);
+}
+
+/// 묶음 — 한도 다시 띄우기를 쓴 구성원이 대표가 되지 않아도 1회 상한을 물려받는다.
+#[test]
+fn bundled_quota_requeue_is_inherited() {
+    let q = TurnEnd::Quota {
+        resets_at: None,
+        api_line: None,
+        marked: true,
+    };
+    let (mut l, tried) = started(&[5]);
+    let mut d = Fake::default();
+    settle(&mut l, &mut d, 5, tried, q.clone(), false, false);
+    assert!(d.fails.is_empty());
+    l.release(5, "c:t");
+    let tried2 = l.start(&[5, 6], "c:t");
+    settle(&mut l, &mut d, 6, tried2, q, false, false);
+    assert_eq!(d.fails.len(), 1, "대표(6)가 5 의 1회를 물려받아 실패 글");
 }
 
 #[test]
