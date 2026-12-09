@@ -59,6 +59,8 @@ fn thread_key_splits_to_channel_and_anchor() {
     assert_eq!(split_thread_key("c/a"), Some(("c", "a")));
     assert_eq!(split_thread_key("c/_root"), None);
     assert_eq!(split_thread_key("c"), None);
+    assert_eq!(split_thread_key("c/a#w1"), Some(("c", "a")));
+    assert_eq!(split_thread_key("c/_root#w1"), None);
     assert_eq!(split_thread_key("/a"), None);
 }
 

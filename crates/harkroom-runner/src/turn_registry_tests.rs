@@ -144,3 +144,57 @@ fn second_reservation_on_same_thread_is_refused_so_drop_cannot_erase_it() {
     assert!(lock_control(&c).registry.mention_starting("c/s"));
     drop(other);
 }
+
+#[test]
+fn work_reservations_do_not_mix_with_whole_thread() {
+    let c = SharedControl::default();
+    // 작업끼리는 같은 스레드에서 함께 예약된다.
+    let a = MentionReservation::try_reserve(&c, "c/r#w1").expect("작업 예약");
+    let b = MentionReservation::try_reserve(&c, "c/r#w2").expect("다른 작업은 함께");
+    assert!(
+        MentionReservation::try_reserve(&c, "c/r#w1").is_none(),
+        "같은 작업은 하나"
+    );
+    assert!(
+        MentionReservation::try_reserve(&c, "c/r").is_none(),
+        "작업이 있으면 스레드 전체는 안 된다"
+    );
+    drop(a);
+    drop(b);
+    let whole = MentionReservation::try_reserve(&c, "c/r").expect("작업이 다 끝나면 스레드 전체");
+    assert!(
+        MentionReservation::try_reserve(&c, "c/r#w3").is_none(),
+        "스레드 전체가 있으면 작업은 안 된다"
+    );
+    assert!(
+        MentionReservation::try_reserve(&c, "c/s#w3").is_some(),
+        "다른 스레드는 상관없다"
+    );
+    drop(whole);
+    // 스레드 전체로 등록된 턴(인터랙티브)도 작업 예약을 막는다.
+    lock_control(&c)
+        .registry
+        .register(
+            "c/r",
+            TurnRecord {
+                kind: TurnKind::Interactive,
+                session_id: None,
+                opened_by_handle: Some("h".into()),
+            },
+        )
+        .unwrap();
+    assert!(MentionReservation::try_reserve(&c, "c/r#w1").is_none());
+}
+
+#[test]
+fn work_reservation_is_seen_as_starting_by_its_thread() {
+    // P2a C — 인터랙티브 open 은 스레드 키로 묻는다. 그 스레드의 작업 키 예약도 「시작 중」이다.
+    let mut r = TurnRegistry::new();
+    r.reserve_mention("c/t#w1");
+    assert!(r.mention_starting("c/t"));
+    assert!(!r.mention_starting("c/u"));
+    r.register("c/t#w1", rec(TurnKind::Mention, None)).unwrap();
+    assert!(!r.mention_starting("c/t"));
+    r.reserve_mention("c/t#w2");
+    assert!(r.mention_starting("c/t"), "다른 작업 예약이 남았다");
+}

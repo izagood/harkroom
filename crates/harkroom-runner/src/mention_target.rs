@@ -112,6 +112,8 @@ pub struct MentionTarget {
     /// 정리 회차 글(inbox `bg_round`)이면 그 회차 — 글의 `meta.bgRound`(서버 마이그 233). 이 턴은 지시문·프롬프트·권한을
     /// 회차 것으로 갈아 끼운다([`crate::bg_executor::bg_round_prompt`]).
     pub bg_round: Option<crate::bg_executor::BgJob>,
+    /// P2a C — 서버가 이 턴에 정한 작업(턴 키 `채널/뿌리#작업` 의 작업). 꺼짐·못 정함이면 `None`(스레드 전체).
+    pub work_id: Option<String>,
 }
 
 /// 정리 회차 글의 inbox 사유.
@@ -144,6 +146,13 @@ pub fn bg_round_of(mention: &Value) -> Option<crate::bg_executor::BgJob> {
 }
 
 impl MentionTarget {
+    /// P2a C — 턴 키에 붙은 작업을 싣는다(작업 없는 키면 그대로 `None`).
+    #[must_use]
+    pub fn with_turn_key(mut self, turn_key: &str) -> Self {
+        self.work_id = crate::mention_ledger::work_of_turn_key(turn_key).map(str::to_owned);
+        self
+    }
+
     /// `scheduledWake` — 예약 깨움일 때만 참(선택 답은 앞 대화가 필요하다).
     pub fn scheduled_wake(&self) -> bool {
         matches!(self.wake, Some(TargetWake::Scheduled(_)))
@@ -221,6 +230,7 @@ pub fn build_mention_target(
         bg_round: (reason == BG_ROUND_REASON)
             .then(|| bg_round_of(mention))
             .flatten(),
+        work_id: None,
     }
 }
 

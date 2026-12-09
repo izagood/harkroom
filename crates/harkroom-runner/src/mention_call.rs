@@ -189,7 +189,8 @@ fn run_mention_call_in<'scope, 'a: 'scope, L, S, H>(
         &launch.lead_mention,
         &launch.anchor,
         &launch.bundled,
-    );
+    )
+    .with_turn_key(&launch.thread_key);
     let note_cause = target.mention_id.clone();
     let log = i.log;
     // 👀(받음)·💬(진행 중): 멘션을 집은 **즉시** 곁 스레드에 맡긴다 — 턴 임대·준비는 그 왕복을 기다리지 않는다.

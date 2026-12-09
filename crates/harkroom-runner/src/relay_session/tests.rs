@@ -461,3 +461,31 @@ fn accepts_input_restated_from_plan_only_on_change() {
         ["session.started", "session.started", "session.ended"]
     );
 }
+
+/// P2a C — 작업 턴은 세션 정보에 `workId` 를 싣는다([중단] 뒤 서버 settle 이 그 작업 범위로만 정리한다).
+/// 작업이 없거나 빈 값이면 칸 자체가 없다(꺼짐 = 옛 세션 정보와 같다). 재알림(restate)도 같은 정보를 쓴다.
+#[test]
+fn session_info_carries_work_id_only_for_work_turns() {
+    let (l, sent) = ledger(None);
+    let _a = l.open_session(OpenSessionInput {
+        work_id: Some("w1".into()),
+        ..input()
+    });
+    let _b = l.open_session(input());
+    let _c = l.open_session(OpenSessionInput {
+        work_id: Some(String::new()),
+        ..input()
+    });
+    let frames = sent.lock().unwrap().clone();
+    assert_eq!(frames[0]["session"]["workId"], "w1");
+    for f in &frames[1..3] {
+        assert!(!f["session"].as_object().unwrap().contains_key("workId"));
+    }
+    let announced = l.announce();
+    let with_work: Vec<_> = announced
+        .iter()
+        .filter(|s| s.get("workId").is_some())
+        .collect();
+    assert_eq!(with_work.len(), 1);
+    assert_eq!(with_work[0]["workId"], "w1");
+}

@@ -180,7 +180,8 @@ fn build(app: &AppHandle) -> tauri::Result<Items> {
     let l = TrayLabels::default();
     let open = MenuItem::with_id(app, "tray-open", &l.open, true, None::<&str>)?;
     let status = MenuItem::with_id(app, "tray-status", &l.status, true, None::<&str>)?;
-    let autostart = if cfg!(target_os = "windows") {
+    // 자동 실행을 지원하는 OS(macOS 13+·Linux XDG·Windows HKCU Run)에서만 둔다.
+    let autostart = if crate::login_item::status() == crate::login_item::Status::Unsupported {
         None
     } else {
         let on = crate::login_item::status() == crate::login_item::Status::On;

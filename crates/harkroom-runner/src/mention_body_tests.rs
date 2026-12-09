@@ -126,6 +126,8 @@ struct Maker {
     store: SessionStore,
     env: BTreeMap<String, String>,
     seen: Mutex<Vec<(&'static str, String, Vec<u64>)>>,
+    /// 짓개에 닿은 대상의 작업 id(P2a C).
+    works: Mutex<Vec<Option<String>>>,
     /// 짓개가 패닉할 자리(시험).
     panic_at: Option<&'static str>,
 }
@@ -147,6 +149,7 @@ fn maker(tag: &str) -> Maker {
         root,
         env: BTreeMap::new(),
         seen: Mutex::default(),
+        works: Mutex::default(),
         panic_at: None,
     }
 }
@@ -194,6 +197,7 @@ impl CallMaker<&'static Link, Sink> for Maker {
             target.channel_id.clone(),
             target.thread_root_id.clone(),
         );
+        self.works.lock().unwrap().push(target.work_id.clone());
         self.seen
             .lock()
             .unwrap()
@@ -468,4 +472,21 @@ fn maker_panic_before_launch_releases_like_unreadable_definition() {
         );
         assert!(sh.book.get("m7").is_none(), "{at}: 턴 임대는 받지 않았다");
     }
+}
+
+/// P2a C — 작업 턴(`채널/뿌리#작업` 키)은 짓개에 닿는 대상에 작업 id 를 싣는다. 몸통이 대상을 다시 지을 때 키를 잃으면
+/// 세션·작업 폴더가 옛 스레드 키로 뜬다(실물 시험에서 잡힌 길).
+#[test]
+fn work_turn_key_reaches_the_maker_target() {
+    let l = link(true);
+    let (sh, rx) = shared(l, maker("work"));
+    let mut tl = ThreadLauncher::new(sh.slots.clone(), body_fn::<_, Sink, _>(Arc::clone(&sh)));
+    let mut work = launch_in(&sh, 1, "m1", "t1", None);
+    work.thread_key = "c/t1#w1".into();
+    tl.launch(work, "m1".into());
+    tl.launch(launch_in(&sh, 2, "m2", "t2", None), "m2".into());
+    ended(&rx, 2);
+    let mut works = sh.maker.works.lock().unwrap().clone();
+    works.sort();
+    assert_eq!(works, vec![None, Some("w1".to_string())]);
 }

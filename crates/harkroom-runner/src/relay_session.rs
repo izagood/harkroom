@@ -62,6 +62,9 @@ pub struct OpenSessionInput {
     pub agent_account_id: String,
     pub channel_id: String,
     pub thread_root_id: Option<String>,
+    /// P2a C — 서버가 정한 작업 id(켜진 에이전트의 작업 턴만). 있으면 세션 정보에 `workId` 로 실려 [중단] 뒤 settle 이
+    /// 그 작업 범위로만 정리한다. `None`·빈 값이면 싣지 않는다(옛 세션 정보와 같다).
+    pub work_id: Option<String>,
     pub harness: String,
     /// `None` 은 멘션 턴(`'mention'`).
     pub mode: Option<String>,
@@ -461,6 +464,9 @@ impl RelaySessions {
         info.insert("agentAccountId".into(), json!(input.agent_account_id));
         info.insert("channelId".into(), json!(input.channel_id));
         info.insert("threadRootId".into(), json!(input.thread_root_id));
+        if let Some(w) = input.work_id.as_deref().filter(|w| !w.is_empty()) {
+            info.insert("workId".into(), json!(w));
+        }
         info.insert("harness".into(), json!(input.harness));
         // 러너 시계다 — 세션이 언제 열렸는지는 러너만 안다(재접속 announce 에서 값이 바뀌지 않게).
         info.insert("startedAt".into(), json!(iso_now()));

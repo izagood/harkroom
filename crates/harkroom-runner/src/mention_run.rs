@@ -159,7 +159,8 @@ fn run_body<T, D>(
         &launch.lead_mention,
         &launch.anchor,
         &launch.bundled,
-    );
+    )
+    .with_turn_key(&launch.thread_key);
     let mention_id = target.mention_id.clone();
     let lane = deps.lane(&launch.thread_key, &launch.anchor);
     let state = deps.acquire_lease(&mention_id);

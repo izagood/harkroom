@@ -259,7 +259,7 @@ fn heartbeat_taken_fences_that_mention_and_does_not_release() {
         now,
         &mut got,
     );
-    let ClaimHold::Held(claim) = deps.hold_claim("c", "root") else {
+    let ClaimHold::Held(claim) = deps.hold_claim("c", "root", None) else {
         panic!("잡혀야 한다")
     };
     deps.launch(launch_of("m1", Some(claim)));
@@ -348,7 +348,7 @@ fn deps_and_read_mention_use_only_the_bundle_link() {
     deps.fail("c", "root", "본문", "w", "r").unwrap();
     assert!(deps.acquire_slot("c/root", None).is_some());
     deps.release_slot("c/root");
-    let ClaimHold::Held(claim) = deps.hold_claim("c", "root") else {
+    let ClaimHold::Held(claim) = deps.hold_claim("c", "root", None) else {
         panic!("잡혀야 한다")
     };
     claim.release();
@@ -384,7 +384,7 @@ fn unsupported_claim_still_launches_unfenced() {
         now,
         &mut got,
     );
-    let ClaimHold::Held(claim) = deps.hold_claim("c", "root") else {
+    let ClaimHold::Held(claim) = deps.hold_claim("c", "root", None) else {
         panic!("옛 서버도 잡힌 것으로")
     };
     deps.launch(launch_of("m1", Some(claim)));
@@ -437,19 +437,19 @@ fn releasing_without_launch_drops_that_cell() {
         now,
         &mut got,
     );
-    let ClaimHold::Held(claim) = deps.hold_claim("c", "root") else {
+    let ClaimHold::Held(claim) = deps.hold_claim("c", "root", None) else {
         panic!("잡혀야 한다")
     };
     assert_eq!(deps.cell_count(), 1);
     claim.release();
     assert_eq!(deps.cell_count(), 0, "놓으면 뺀다");
-    let ClaimHold::Held(claim) = deps.hold_claim("c", "root") else {
+    let ClaimHold::Held(claim) = deps.hold_claim("c", "root", None) else {
         panic!("잡혀야 한다")
     };
     drop(claim);
     assert_eq!(deps.cell_count(), 0, "떨어지면 뺀다");
     // 띄운 뒤 놓아도 새로 선 같은 열쇠의 칸은 건드리지 않는다.
-    let ClaimHold::Held(first) = deps.hold_claim("c", "root") else {
+    let ClaimHold::Held(first) = deps.hold_claim("c", "root", None) else {
         panic!("잡혀야 한다")
     };
     deps.launch(launch_of("m1", Some(first)));
@@ -524,9 +524,13 @@ fn hold_claims_asks_concurrently_and_keeps_each_answer_in_its_place() {
         now,
         &mut got,
     );
-    let wants: Vec<(String, String)> = ["r1", "r2", "r3", "r4"]
+    let wants: Vec<ClaimWant> = ["r1", "r2", "r3", "r4"]
         .iter()
-        .map(|r| ("c".to_string(), r.to_string()))
+        .map(|r| ClaimWant {
+            channel: "c".to_string(),
+            anchor: r.to_string(),
+            cause: None,
+        })
         .collect();
     let holds = deps.hold_claims(&wants);
     let held: Vec<bool> = holds
@@ -573,10 +577,12 @@ fn a_claim_taken_in_a_batch_still_fences_its_own_mention() {
         now,
         &mut got,
     );
-    let wants = vec![
-        ("c".to_string(), "ra".to_string()),
-        ("c".to_string(), "rb".to_string()),
-    ];
+    let want = |r: &str| ClaimWant {
+        channel: "c".to_string(),
+        anchor: r.to_string(),
+        cause: None,
+    };
+    let wants = vec![want("ra"), want("rb")];
     let mut holds = deps.hold_claims(&wants);
     let (ClaimHold::Held(b), ClaimHold::Held(a)) = (holds.pop().unwrap(), holds.pop().unwrap())
     else {

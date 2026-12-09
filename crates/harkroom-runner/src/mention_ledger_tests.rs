@@ -320,3 +320,26 @@ fn quiet_is_false_while_this_runner_alone_remembers_something() {
     // 앞 세대가 넘긴 읽음 남음도 같다.
     assert!(!Ledger::new(&[7], 0).quiet());
 }
+
+#[test]
+fn work_turn_key_splits_only_with_a_work() {
+    assert_eq!(work_turn_key("c/r", None), "c/r");
+    assert_eq!(work_turn_key("c/r", Some("")), "c/r");
+    assert_eq!(work_turn_key("c/r", Some("w1")), "c/r#w1");
+    assert_eq!(thread_of_turn_key("c/r#w1"), "c/r");
+    assert_eq!(thread_of_turn_key("c/r"), "c/r");
+    assert_eq!(work_of_turn_key("c/r#w1"), Some("w1"));
+    assert_eq!(work_of_turn_key("c/r"), None);
+    assert_eq!(work_of_turn_key("c/r#"), None);
+}
+
+#[test]
+fn turn_keys_clash_only_for_same_key_or_whole_thread() {
+    assert!(turn_keys_clash("c/r", "c/r"));
+    assert!(turn_keys_clash("c/r", "c/r#w"));
+    assert!(turn_keys_clash("c/r#w", "c/r"));
+    assert!(turn_keys_clash("c/r#w", "c/r#w"));
+    assert!(!turn_keys_clash("c/r#w", "c/r#v"));
+    assert!(!turn_keys_clash("c/r", "c/s"));
+    assert!(!turn_keys_clash("c/r#w", "c/s#w"));
+}

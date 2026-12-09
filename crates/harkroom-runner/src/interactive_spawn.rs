@@ -472,6 +472,8 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                         agent_account_id: c.me_id.clone(),
                         channel_id: req.channel_id.clone(),
                         thread_root_id: Some(req.thread_root_id.clone()),
+                        // 인터랙티브 터미널은 스레드 단위다 — 작업을 밝히지 않는다(settle 은 옛 동작).
+                        work_id: None,
                         harness: harness.as_str().to_string(),
                         mode: Some("interactive".into()),
                         accepts_input,

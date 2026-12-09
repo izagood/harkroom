@@ -27,7 +27,7 @@ use crate::mention_call::{BaseInputs, BundleParts, CallInputs};
 use crate::mention_clients::{AgentClients, AgentLink};
 use crate::mention_hooks::LeaseBook;
 use crate::mention_inputs::{MentionReads, SystemContext, report_promise};
-use crate::mention_ledger::thread_key;
+use crate::mention_ledger::{thread_key, work_turn_key};
 use crate::mention_parts::{MentionParts, SystemInputs, no_mount};
 use crate::mention_target::{MentionTarget, TargetWake};
 use crate::mention_turn_parts::{SilentCaller, silent_turn_caller};
@@ -343,7 +343,11 @@ where
         let c = &self.cfg;
         let harness = harness_of(&reads.def);
         let n = self.names();
-        let key = thread_key(&target.channel_id, Some(&target.thread_root_id));
+        // P2a C — 턴 키(작업이 있으면 `채널/뿌리#작업`): 세션·작업 폴더·지시문 파일이 작업마다 나뉜다.
+        let key = work_turn_key(
+            &thread_key(&target.channel_id, Some(&target.thread_root_id)),
+            target.work_id.as_deref(),
+        );
         let anchor = Some(target.thread_root_id.clone());
         let caller = nudge_caller(silent_turn_caller(
             n.agent_ids.as_ref(),
@@ -708,6 +712,7 @@ where
                 agent_account_id: self.cfg.me_id.clone(),
                 channel_id: target.channel_id.clone(),
                 thread_root_id: Some(target.thread_root_id.clone()),
+                work_id: target.work_id.clone(),
                 harness: harness.as_str().to_string(),
                 mode: None,
                 // 첫 값일 뿐이다 — 계획(`TurnCommandOptions.stdin_file`)은 시도마다 지어지므로, 띄우기 직전에 그 시도의

@@ -11,7 +11,10 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::mention_ledger::{Ledger, PreGate, mention_anchor, message_for, thread_key};
+use crate::mention_ledger::{
+    Ledger, PreGate, mention_anchor, message_for, thread_key, thread_of_turn_key, work_of_turn_key,
+    work_turn_key,
+};
 use crate::mention_scheduler::{DEFER_WARN_MS, DEFER_WARN_PENDING, is_blocked_notice_reason};
 use crate::poll_loop::{AdmitOutcome, BatchContext};
 use crate::rest::SlotOutcome;
@@ -32,6 +35,10 @@ pub trait ThreadClaimHandle: Send {
     /// 이 임대를 잃었다(정본 `claim.lost.aborted` — 펜싱). 잃는 길이 없는 임대는 늘 `false`.
     fn fenced(&self) -> bool {
         false
+    }
+    /// P2a C — 서버가 정한 작업(`None` = 스레드 전체 · 스위치 꺼짐). 턴 키가 `채널/뿌리#작업` 이 된다.
+    fn work(&self) -> Option<&str> {
+        None
     }
 }
 
@@ -77,14 +84,20 @@ pub trait AdmitDeps {
     ) -> Result<(), String>;
     /// 턴 자리에서 실행 조합이 거절됐다(`message.fail`, `provider_lane` + 고정 목록의 코드만).
     fn fail_refused(&mut self, channel_id: &str, anchor: &str, code: &str) -> Result<(), String>;
-    fn hold_claim(&mut self, channel_id: &str, anchor: &str) -> ClaimHold;
-    /// 서로 다른 스레드 여럿의 임대를 한꺼번에 잡는다 — `wants` 는 (채널, 앵커)이고 답은 같은 순서다. 기본은 하나씩
+    /// 스레드 임대를 잡는다. `cause` 는 P2a C 스위치가 켜졌을 때만 오는 그 턴을 띄운 글 — 서버가 그것으로 작업을 정해
+    /// 손잡이의 [`ThreadClaimHandle::work`] 로 돌려준다. `None` 이면 옛 본문이다.
+    fn hold_claim(&mut self, channel_id: &str, anchor: &str, cause: Option<&str>) -> ClaimHold;
+    /// 서로 다른 스레드 여럿의 임대를 한꺼번에 잡는다 — 답은 `wants` 와 같은 순서다. 기본은 하나씩
     /// 차례로 잡는다. 실물은 동시에 부른다(서버 왕복이 건수만큼 줄 서지 않게).
-    fn hold_claims(&mut self, wants: &[(String, String)]) -> Vec<ClaimHold> {
+    fn hold_claims(&mut self, wants: &[ClaimWant]) -> Vec<ClaimHold> {
         wants
             .iter()
-            .map(|(channel, anchor)| self.hold_claim(channel, anchor))
+            .map(|w| self.hold_claim(&w.channel, &w.anchor, w.cause.as_deref()))
             .collect()
+    }
+    /// P2a C 턴 키 스위치(기본 꺼짐). 켜지면 임대에 그 턴을 띄운 글을 싣고, 서버가 정한 작업으로 턴 키를 나눈다.
+    fn work_key_on(&self) -> bool {
+        false
     }
     /// 머신 전체 동시 턴 자리. `None` 이면 자리 제한을 쓰지 않는다(정본 `deps.turnSlots` 없음).
     /// `keep_free` — 사람이 직접 부른 턴이 아니면(에이전트 호출·예약·위임 결말·정리 회차) 한 칸을 사람 턴 몫으로 남긴다([`slot_keep_free`]).
@@ -97,6 +110,14 @@ pub trait AdmitDeps {
     fn launch(&mut self, launch: Launch);
 }
 
+/// 미리 잡을 임대 하나(채널, 앵커, P2a C 스위치가 켜졌을 때 그 턴을 띄운 글).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimWant {
+    pub channel: String,
+    pub anchor: String,
+    pub cause: Option<String>,
+}
+
 /// 띄우기로 정한 턴 하나(정본 `runOne` 인자).
 pub struct Launch {
     /// 대표 entry 줄(서버 inbox 줄 그대로 — reason·team·delegation·delegatedBy·viaEdit·canceledWakes·startedIn·delegations).
@@ -105,6 +126,7 @@ pub struct Launch {
     /// 묶여 함께 실리는 앞 글들(오래된 순, 대표 제외).
     pub bundled: Vec<Value>,
     pub anchor: String,
+    /// 턴 키 — 스레드 키, 또는 P2a C 스위치가 켜졌고 서버가 작업을 정했으면 `채널/뿌리#작업`.
     pub thread_key: String,
     /// 대표의 이번 시도 번호(1부터).
     pub tried: u32,
@@ -217,6 +239,7 @@ pub fn admit(
         .unwrap_or_default();
 
     // 스레드 임대는 미리 한꺼번에 잡는다 — 하나씩 잡으면 서버 왕복이 건수만큼 턴 시작 앞에 줄을 선다.
+    let work_key_on = deps.work_key_on();
     let mut prefetched = prefetch_claims(ledger, deps, batch, entries, &held);
     // 이 폴에서 「남이 쥠」으로 답이 온 스레드 — 같은 스레드의 다음 entry 는 서버에 다시 묻지 않는다.
     let mut claim_busy: HashSet<String> = HashSet::new();
@@ -259,7 +282,11 @@ pub fn admit(
 
         let channel = str_of(mention, "channelId");
         let anchor = mention_anchor(mention).to_string();
-        let key = thread_key(channel, Some(&anchor));
+        // 스레드 키. 조종·앞 턴 판정은 이것으로 한다 — 사람이 스레드를 쥐었으면 어떤 작업도 기다린다.
+        // P2a C: 턴 키(작업)는 임대 답을 받은 뒤 정한다(아래 `key`).
+        let thread = thread_key(channel, Some(&anchor));
+        let key = thread.clone();
+        let cause = work_key_on.then(|| str_of(mention, "id").to_string());
 
         // 조종 유예 — 아래 스레드 판정보다 앞이어야 한다(뒤면 인터랙티브 턴이 `blocked` 로 세어져 통지가 없다).
         if let Some(control) = deps.control_of(&key) {
@@ -319,12 +346,12 @@ pub fn admit(
             refused.push(id);
             continue;
         }
-        let hold = if claim_busy.contains(&key) {
+        // P2a C: 켜졌으면 「남이 쥠」을 스레드로 묶지 않는다 — 한 작업이 쥐였어도 같은 스레드의 다른 작업은 잡힐 수 있다.
+        let hold = if !work_key_on && claim_busy.contains(&key) {
             ClaimHold::Busy
         } else {
-            prefetched
-                .remove(&key)
-                .unwrap_or_else(|| deps.hold_claim(channel, &anchor))
+            take_prefetched(&mut prefetched, &key, cause.as_deref())
+                .unwrap_or_else(|| deps.hold_claim(channel, &anchor, cause.as_deref()))
         };
         let claim = match hold {
             ClaimHold::NotConfigured => None,
@@ -333,15 +360,17 @@ pub fn admit(
                 out.blocked += 1;
                 continue;
             }
-            ClaimHold::Held(c) => {
-                if ledger.thread_in_flight(&key) || deps.registry_busy(&key) {
-                    c.release();
-                    out.blocked += 1;
-                    continue;
-                }
-                Some(c)
-            }
+            ClaimHold::Held(c) => Some(c),
         };
+        // 턴 키 — 서버가 작업을 정했으면 `채널/뿌리#작업`(꺼짐·못 정함이면 스레드 키 그대로).
+        let key = work_turn_key(&thread, claim.as_ref().and_then(|c| c.work()));
+        if turn_busy(ledger, deps, &key) {
+            if let Some(c) = claim {
+                c.release();
+            }
+            out.blocked += 1;
+            continue;
+        }
 
         // 머신 전체의 동시 턴 상한 — 자리가 없으면 잡은 스레드 임대를 놓고 다음 폴로 미룬다.
         let mut slot_held = false;
@@ -369,12 +398,12 @@ pub fn admit(
                         str_of(entry, "messageId")
                     );
                 }
-                refused_threads.insert(key);
+                refused_threads.insert(thread.clone());
                 refused.push(id);
                 continue;
             }
             slot_held = slot == SlotOutcome::Granted;
-            if ledger.thread_in_flight(&key) || deps.registry_busy(&key) {
+            if turn_busy(ledger, deps, &key) {
                 if slot_held {
                     deps.release_slot(&key);
                 }
@@ -387,7 +416,12 @@ pub fn admit(
         }
 
         // 같은 사람이 이 스레드에 연달아 부른 보통 멘션은 한 턴으로. 대표는 그중 가장 새 글이다.
-        let group_idx = ledger.bundle_for(batch, idx, ctx, now, &held);
+        // P2a C: 작업 턴은 묶지 않는다 — 다른 글이 어느 작업으로 갔는지 러너는 모른다(임대는 이 글 하나로 정했다).
+        let group_idx = if work_of_turn_key(&key).is_some() {
+            vec![idx]
+        } else {
+            ledger.bundle_for(batch, idx, ctx, now, &held)
+        };
         let group_ids: Vec<i64> = group_idx.iter().map(|&i| entry_id(&entries[i])).collect();
         let lead_entry = &entries[*group_idx.last().expect("group is never empty")];
         let Some(lead_mention) = message_for(batch, lead_entry) else {
@@ -434,7 +468,7 @@ pub fn admit(
     }
 
     // 미리 잡았는데 쓰지 않은 임대는 놓는다(그 사이 조종·인터랙티브가 끼어들어 제 차례에 띄우지 않은 스레드).
-    for hold in prefetched.into_values() {
+    for (_, hold) in prefetched.into_values() {
         if let ClaimHold::Held(c) = hold {
             c.release();
         }
@@ -490,10 +524,11 @@ fn prefetch_claims(
     batch: &Value,
     entries: &[Value],
     held: &HashSet<i64>,
-) -> HashMap<String, ClaimHold> {
+) -> Prefetched {
     let now = deps.now();
+    let work_key_on = deps.work_key_on();
     let mut keys: Vec<String> = Vec::new();
-    let mut wants: Vec<(String, String)> = Vec::new();
+    let mut wants: Vec<ClaimWant> = Vec::new();
     for entry in entries {
         let Some(mention) = message_for(batch, entry) else {
             continue;
@@ -515,13 +550,44 @@ fn prefetch_claims(
             continue;
         }
         keys.push(key);
-        wants.push((channel.to_string(), anchor.to_string()));
+        wants.push(ClaimWant {
+            channel: channel.to_string(),
+            anchor: anchor.to_string(),
+            cause: work_key_on.then(|| str_of(mention, "id").to_string()),
+        });
     }
     if wants.len() < 2 {
         return HashMap::new();
     }
     let holds = deps.hold_claims(&wants);
-    keys.into_iter().zip(holds).collect()
+    keys.into_iter()
+        .zip(wants.into_iter().map(|w| w.cause).zip(holds))
+        .collect()
+}
+
+/// 미리 잡은 임대(스레드 키 → (그 잡기에 실은 글, 결과)).
+type Prefetched = HashMap<String, (Option<String>, ClaimHold)>;
+
+/// 이 entry 의 몫으로 미리 잡은 임대를 꺼낸다. P2a C — 다른 글로 잡은 것이면(작업이 그 글로 정해졌다) 놓고 `None`(제 글로 다시 잡는다).
+fn take_prefetched(
+    prefetched: &mut Prefetched,
+    thread: &str,
+    cause: Option<&str>,
+) -> Option<ClaimHold> {
+    let (by, hold) = prefetched.remove(thread)?;
+    if by.as_deref() == cause {
+        return Some(hold);
+    }
+    if let ClaimHold::Held(c) = hold {
+        c.release();
+    }
+    None
+}
+
+/// 이 턴 키와 부딪치는 턴이 이 프로세스에서 도는가. 장부는 [`crate::mention_ledger::turn_keys_clash`](같은 키, 또는 같은
+/// 스레드의 `''` 와 작업)로, 레지스트리(인터랙티브)는 스레드 키로 본다. 작업 키가 없으면(꺼짐) 옛 판정과 같다.
+fn turn_busy(ledger: &Ledger, deps: &dyn AdmitDeps, key: &str) -> bool {
+    ledger.turn_in_flight(key) || deps.registry_busy(thread_of_turn_key(key))
 }
 
 /// 정본 `noticeBlocked` — 사람이 부른 멘션이 같은 스레드 앞 턴 때문에 밀렸으면 entry 당 1회 알린다.

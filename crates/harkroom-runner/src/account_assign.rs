@@ -678,7 +678,8 @@ impl AccountAssigner {
         let recent = Self::recent_for(&mut state, t, |name| {
             usage.get(name).and_then(|e| e.read_at_ms)
         });
-        let pinned_raw = (self.deps.pinned_of)(thread_key);
+        let pinned_raw =
+            (self.deps.pinned_of)(crate::mention_ledger::thread_of_turn_key(thread_key));
         let pinned = pinned_raw.as_deref().filter(|p| by_name.contains_key(p));
         let names: Vec<String> = accounts.iter().map(|a| a.name.clone()).collect();
         let mut random = || self.random();
@@ -819,7 +820,8 @@ impl AccountAssigner {
             })
         };
 
-        let pinned_name = (self.deps.pinned_of)(thread_key);
+        let pinned_name =
+            (self.deps.pinned_of)(crate::mention_ledger::thread_of_turn_key(thread_key));
         let pinned_pool = self
             .deps
             .pinned_pool_of
