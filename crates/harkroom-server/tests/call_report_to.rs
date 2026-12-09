@@ -221,17 +221,9 @@ async fn report_to_is_recorded_from_argument_or_cause() {
         (Some(channel.clone()), Some(task.clone()))
     );
 
-    // 담당의 보고로 깬 턴 — 그 보고가 **닫은** 부름의 값을 쓴다. 같은 담당(rt-d)에게 보고처 없는 A 를 넘긴 뒤
-    // 다른 스레드 보고처를 단 B(열림)를 넘긴다. 예전에는 「보고처가 있는 가장 최근 부름」B 를 집었다.
-    let a = inner(&call(json!({ "to": ["rt-d"] }), None).await);
-    let a = a["delegationId"].as_str().expect("delegation").to_owned();
-    let b = inner(&call(json!({ "to": ["rt-d"], "reportTo": rt(&task) }), None).await);
-    let b = b["delegationId"].as_str().expect("delegation").to_owned();
-    assert_eq!(report_to(&pool, &a).await, (None, None));
-    assert_eq!(
-        report_to(&pool, &b).await,
-        (Some(channel.clone()), Some(task.clone()))
-    );
+    // 담당의 보고로 깬 턴 — 그 보고가 **닫은** 부름의 값을 쓴다. 같은 담당(rt-d)에게 보고처 없는 A 를 넘기고 그 보고가 A 를 닫은 뒤,
+    // 다른 스레드 보고처를 단 B(열림, 더 최근)를 넘긴다. 예전에는 「보고처가 있는 가장 최근 부름」B 를 집었다.
+    // (B 를 A 보다 먼저 닫지 않고 세우면 A 가 대체되므로, 실제 순서대로 A 가 닫힌 뒤 B 를 세운다.)
     let close = |delegation: String, by: String| {
         let pool = pool.clone();
         let d_id = d_agent.id.clone();
@@ -250,8 +242,17 @@ async fn report_to_is_recorded_from_argument_or_cause() {
             assert_eq!(n, 1, "close {delegation}");
         }
     };
+    let a = inner(&call(json!({ "to": ["rt-d"] }), None).await);
+    let a = a["delegationId"].as_str().expect("delegation").to_owned();
+    assert_eq!(report_to(&pool, &a).await, (None, None));
     let report_a = post(&pool, &channel, Some(&work), &d_agent.id).await;
     close(a.clone(), report_a.clone()).await;
+    let b = inner(&call(json!({ "to": ["rt-d"], "reportTo": rt(&task) }), None).await);
+    let b = b["delegationId"].as_str().expect("delegation").to_owned();
+    assert_eq!(
+        report_to(&pool, &b).await,
+        (Some(channel.clone()), Some(task.clone()))
+    );
     let after_a = inner(&call(json!({ "to": ["rt-b"] }), Some(report_a)).await);
     let next_a = after_a["delegationId"]
         .as_str()
