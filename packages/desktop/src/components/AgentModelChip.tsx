@@ -15,7 +15,7 @@ import { useHostDocument } from '../lib/hostDocument';
 import type { AgentModelOptions } from '@harkroom/shared';
 import { getController } from '../state/controller';
 import { ModelPicker } from './settings/ModelPicker';
-import { formatModelValue, type ModelValue } from '../lib/threadModels';
+import { formatModelValue, pickedHarness, type ModelValue } from '../lib/threadModels';
 import { useT } from '../i18n/useT';
 
 const FIELD = 'w-full rounded-row border border-border bg-surface px-2 py-1 text-meta';
@@ -156,6 +156,8 @@ function AgentModelPicker({ agentId, handle, value, mode, placement, clearsThrea
   }, []);
   const [model, setModel] = useState(value?.model ?? '');
   const [effort, setEffort] = useState(value?.effort ?? '');
+  /** H8b — 고른 하네스. null 이면 기본 하네스. 스레드 칩에서만 고른다(작성창 `agentModels[]` 는 하네스를 싣지 않는다). */
+  const [harness, setHarness] = useState<string | null>(mode === 'thread' ? pickedHarness(value) : null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -175,12 +177,22 @@ function AgentModelPicker({ agentId, handle, value, mode, placement, clearsThrea
     return () => hostDoc.removeEventListener('mousedown', onDown);
   }, [onClose]);
 
-  const models = options === null ? null : options.models;
-  // effort 목록은 **이 턴이 쓸 모델**의 것이다 — 모델을 안 골랐으면 에이전트 설정 모델.
-  const target = model || options?.model || null;
+  // H8b(H0 D4·D10) — 에이전트가 하네스 여럿을 쓰면 하네스별로 묶는다: 하네스를 고르면 그 하네스의 기본 모델·기기 목록으로 바뀐다
+  // (모델 이름이 하네스마다 다르다). 서버가 `harnesses` 를 안 실으면(옛 서버·권한 없음) 기본 하네스 하나뿐이다.
+  const others = mode === 'thread' ? (options?.harnesses ?? []) : [];
+  const group = harness ? others.find((h) => h.harness === harness) ?? null : null;
+  const base = group ?? (options && { model: options.model, effort: options.effort, models: options.models });
+  const models = options === null ? null : base?.models;
+  // effort 목록은 **이 턴이 쓸 모델**의 것이다 — 모델을 안 골랐으면 그 하네스의 기본 모델.
+  const target = model || base?.model || null;
   const efforts = target ? models?.find((m) => m.id === target)?.efforts : undefined;
-  const agentDefault = formatModelValue({ model: options?.model ?? null, effort: options?.effort ?? null })
+  const agentDefault = formatModelValue({ model: base?.model ?? null, effort: base?.effort ?? null })
     ?? t('threadModel.picker.harnessDefault');
+  const pickHarness = (next: string | null) => {
+    if (next === harness) return;
+    // 다른 하네스의 모델 이름은 이 하네스가 모른다 — 고른 모델·effort 는 비운다.
+    setHarness(next); setModel(''); setEffort('');
+  };
 
   const run = async (fn: () => void | Promise<unknown>) => {
     setBusy(true);
@@ -194,7 +206,7 @@ function AgentModelPicker({ agentId, handle, value, mode, placement, clearsThrea
       setBusy(false);
     }
   };
-  const apply = () => run(() => onApply({ model: model.trim() || null, effort: effort.trim() || null }));
+  const apply = () => run(() => onApply({ model: model.trim() || null, effort: effort.trim() || null, harness }));
 
   return (
     <div
@@ -220,6 +232,26 @@ function AgentModelPicker({ agentId, handle, value, mode, placement, clearsThrea
       <p className="-mt-1 mb-2 text-meta text-fg-subtle" data-testid="model-agent-default">
         {t('threadModel.picker.agentDefault', { value: agentDefault })}
       </p>
+      {others.length > 0 && options && (
+        <fieldset className="mb-2" data-testid="model-harness-group">
+          <legend className="mb-1 text-meta text-fg-muted">{t('threadModel.picker.harness')}</legend>
+          <div role="radiogroup" aria-label={t('threadModel.picker.harness')} className="flex flex-wrap gap-1">
+            {[null, ...others.map((h) => h.harness)].map((h) => {
+              const on = h === harness;
+              return (
+                <button key={h ?? ''} type="button" role="radio" aria-checked={on}
+                  data-testid={`model-harness-${h ?? options.harness}`}
+                  onClick={() => pickHarness(h)}
+                  className={`rounded-row border px-1.5 py-0.5 font-mono text-meta ${
+                    on ? 'border-accent bg-accent-surface text-fg' : 'border-border text-fg-muted hover:bg-surface-sunken'
+                  }`}>
+                  {h ?? t('threadModel.picker.harnessPrimary', { harness: options.harness ?? '' })}
+                </button>
+              );
+            })}
+          </div>
+        </fieldset>
+      )}
       <label className="mb-1 block text-meta text-fg-muted">{t('threadModel.picker.model')}</label>
       <div className="mb-2 flex flex-col gap-1">
         <ModelPicker value={model} models={models} onChange={setModel} className={FIELD} />

@@ -183,7 +183,7 @@ describe('스레드 머리 모델 줄 (결정 1·A·9·10)', () => {
     fireEvent.click(screen.getByTestId('model-chip-fizz'));
     await waitFor(() => expect(screen.getByTestId('model-picker').textContent).toContain('다음 턴부터'));
     fireEvent.click(screen.getByTestId('model-reset'));
-    await waitFor(() => expect(api.setThreadAgentModel).toHaveBeenCalledWith('c1', 'r1', A1, null, null));
+    await waitFor(() => expect(api.setThreadAgentModel).toHaveBeenCalledWith('c1', 'r1', A1, null, null, undefined));
   });
 
   it('에이전트가 정한 지정은 꼬리가 `@lead 지정` 이다(087 결정 7) — 사람 지정은 `스레드 지정`', () => {

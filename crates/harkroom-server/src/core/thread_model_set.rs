@@ -66,17 +66,38 @@ pub(crate) const UPSERT_SQL: &str = "insert into thread_agent_model (thread_root
      on conflict (thread_root_id, agent_id) do update set \
        harness = excluded.harness, model = excluded.model, effort = excluded.effort, \
        set_by = excluded.set_by, set_by_kind = excluded.set_by_kind, set_at = now()";
+macro_rules! row_sql {
+    ($stale:expr) => {
+        concat!(
+            "select json_build_object(",
+            "'threadRootId', t.thread_root_id, 'agentId', t.agent_id, 'harness', t.harness, ",
+            "'model', t.model, 'effort', t.effort, 'setBy', t.set_by, 'setByKind', t.set_by_kind, ",
+            "'setAt', to_char(t.set_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), ",
+            "'currentHarness', coalesce(c.harness, 'claude-code'), ",
+            $stale,
+            ")::text from thread_agent_model t left join agent_config c on c.account_id = t.agent_id ",
+            "where t.thread_root_id = $1::uuid and t.agent_id = $2::uuid"
+        )
+    };
+}
 /// TS `getThreadAgentModel` — `COLS`·`FROM` 과 `normalize`(setAt → `toISOString()` 꼴), 칸 순서 그대로.
-const ROW_SQL: &str = concat!(
-    "select json_build_object(",
-    "'threadRootId', t.thread_root_id, 'agentId', t.agent_id, 'harness', t.harness, ",
-    "'model', t.model, 'effort', t.effort, 'setBy', t.set_by, 'setByKind', t.set_by_kind, ",
-    "'setAt', to_char(t.set_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), ",
-    "'currentHarness', coalesce(c.harness, 'claude-code'), ",
-    "'stale', (t.harness is distinct from coalesce(c.harness, 'claude-code'))",
-    ")::text from thread_agent_model t left join agent_config c on c.account_id = t.agent_id ",
-    "where t.thread_root_id = $1::uuid and t.agent_id = $2::uuid"
+const ROW_SQL: &str =
+    row_sql!("'stale', (t.harness is distinct from coalesce(c.harness, 'claude-code'))");
+/// H8b — [`ROW_SQL`] 의 집합 판정 판(읽기 길 `thread_models_read` 의 집합 판정과 같은 식).
+const ROW_SQL_SET: &str = row_sql!(
+    "'stale', not (t.harness = coalesce(c.harness, 'claude-code') or exists(select 1 from agent_harness h where h.agent_id = t.agent_id and h.harness = t.harness))"
 );
+/// 쓰기 풀이 집합을 읽을 수 있으면 집합 판정.
+fn row_sql() -> &'static str {
+    if super::thread_models_read::write_harness_set() {
+        ROW_SQL_SET
+    } else {
+        ROW_SQL
+    }
+}
+/// D10 — 허용 하네스: `agent_harness` 집합 ∪ `agent_config.harness`([`super::agent_model_picks`] 와 같다).
+const HARNESSES_SQL: &str = "select h.harness from agent_harness h where h.agent_id = $1::uuid \
+     union select c.harness from agent_config c where c.account_id = $1::uuid and c.harness is not null";
 const HANDLE_SQL: &str = "select handle from account where id = $1::uuid";
 
 #[derive(Clone)]
@@ -109,6 +130,35 @@ pub(crate) fn parse_body(bytes: &[u8]) -> Result<(Option<String>, Option<String>
         axis_field(o, "model", MODEL_ID_MAX)?,
         axis_field(o, "effort", EFFORT_MAX)?,
     ))
+}
+
+/// H8b — 본문의 `harness`(빠짐·null 이면 `None` = 기본 하네스). 꼴이 틀리면 `Err`(400 `bad_request`).
+pub(crate) fn parse_harness(bytes: &[u8]) -> Result<Option<String>, ()> {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    let v: Value = serde_json::from_slice(bytes).map_err(|_| ())?;
+    match v.get("harness") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(h)) if super::agent_model_picks::harness_name_ok(h) => {
+            Ok(Some(h.clone()))
+        }
+        _ => Err(()),
+    }
+}
+
+/// H8b — 사람이 고른 하네스 판정(순수). 기본 하네스면 `None`(옛 줄과 같다), 집합 안이면 `Some`, 밖이면 `Err`.
+pub(crate) fn human_harness(
+    picked: Option<&str>,
+    primary: &str,
+    allowed: &[String],
+) -> Result<Option<String>, ()> {
+    match picked {
+        None => Ok(None),
+        Some(h) if h == primary => Ok(None),
+        Some(h) if allowed.iter().any(|a| a == h) => Ok(Some(h.to_owned())),
+        Some(_) => Err(()),
+    }
 }
 
 /// JS `String.prototype.trim` 의 공백(유니코드 White_Space + BOM).
@@ -332,6 +382,9 @@ pub async fn set(
         // 문구는 TS(zod 오류 JSON)와 다르다 — 대조는 상태·코드만 본다.
         return json_err(StatusCode::BAD_REQUEST, "bad_request", "invalid body");
     };
+    let Ok(raw_harness) = parse_harness(&bytes) else {
+        return json_err(StatusCode::BAD_REQUEST, "bad_request", "invalid body");
+    };
     let w = &st.post.write;
     let gate: Option<(bool, bool)> = match sqlx::query_as(gate_sql())
         .bind(&id)
@@ -368,7 +421,55 @@ pub async fn set(
             "모델·effort 는 영숫자로 시작하고 영숫자·._:/[]- 만 쓴다",
         );
     }
-    match check_offered(w, &agent, model.as_deref(), effort.as_deref()).await {
+    // H8b(H0 D10) — 사람도 하네스를 고른다. 그 에이전트의 허용 하네스(집합 ∪ 기본 하네스) 안에서만, 모델·effort 는 그 하네스의
+    // 기기 목록으로 본다. 쓰기 역할이 집합을 못 읽으면 기본 하네스만 받는다.
+    let picked = match raw_harness.as_deref() {
+        None => None,
+        Some(h) => {
+            let cfg: Option<(Option<String>, Option<String>)> =
+                match sqlx::query_as(CFG_SQL).bind(&agent).fetch_optional(w).await {
+                    Ok(c) => c,
+                    Err(e) => return internal(e),
+                };
+            let primary = cfg
+                .and_then(|c| c.0)
+                .unwrap_or_else(|| "claude-code".into());
+            let allowed: Vec<String> = if super::thread_models_read::write_harness_set() {
+                match sqlx::query_scalar(HARNESSES_SQL)
+                    .bind(&agent)
+                    .fetch_all(w)
+                    .await
+                {
+                    Ok(a) => a,
+                    Err(e) => return internal(e),
+                }
+            } else {
+                vec![primary.clone()]
+            };
+            match human_harness(Some(h), &primary, &allowed) {
+                Ok(p) => p,
+                Err(()) => {
+                    return json_err(
+                        StatusCode::FORBIDDEN,
+                        "harness_not_allowed",
+                        &format!(
+                            "그 에이전트가 쓸 수 있는 하네스가 아니다({})",
+                            allowed.join("·")
+                        ),
+                    );
+                }
+            }
+        }
+    };
+    match check_offered_in(
+        w,
+        &agent,
+        picked.as_deref(),
+        model.as_deref(),
+        effort.as_deref(),
+    )
+    .await
+    {
         Ok(Ok(())) => {}
         Ok(Err((code, msg))) => return json_err(StatusCode::BAD_REQUEST, code, &msg),
         Err(e) => return internal(e),
@@ -406,9 +507,12 @@ pub async fn set(
                 "에이전트에게만 모델을 정한다",
             );
         }
-        Some((_, h)) => h.unwrap_or_else(|| "claude-code".into()),
+        Some((_, h)) => picked
+            .clone()
+            .unwrap_or_else(|| h.unwrap_or_else(|| "claude-code".into())),
     };
-    let row: Option<String> = if model.is_none() && effort.is_none() {
+    // 기본 하네스가 아닌 하네스만 고른 줄(모델·effort 비움)은 풀기가 아니다 — 그 하네스의 기본 모델로 고정한다(에이전트 고르기와 같다).
+    let row: Option<String> = if model.is_none() && effort.is_none() && picked.is_none() {
         if let Err(e) = sqlx::query(CLEAR_SQL)
             .bind(&root)
             .bind(&agent)
@@ -431,7 +535,7 @@ pub async fn set(
         {
             return internal(e);
         }
-        match sqlx::query_scalar(ROW_SQL)
+        match sqlx::query_scalar(row_sql())
             .bind(&root)
             .bind(&agent)
             .fetch_optional(w)
@@ -453,7 +557,23 @@ pub async fn set(
             row_val["effort"].as_str().map(str::to_owned),
         ))
     };
-    if let Err(e) = announce(&st.post, &id, &root, &me.id, &agent, axes.as_ref()).await {
+    let announced = if axes.is_some() {
+        picked.as_deref()
+    } else {
+        None
+    };
+    if let Err(e) = announce_by(
+        &st.post,
+        &id,
+        &root,
+        &me.id,
+        &agent,
+        axes.as_ref(),
+        announced,
+        false,
+    )
+    .await
+    {
         return internal(e);
     }
     let audience = match audience_for(w, &id).await {
@@ -478,7 +598,7 @@ pub async fn set(
             actor_handle: Some(&me.handle),
             target: Some(&root),
             ip: ip.as_deref(),
-            detail: json!({ "agentId": agent, "model": model, "effort": effort }),
+            detail: json!({ "agentId": agent, "model": model, "effort": effort, "harness": picked }),
         },
     )
     .await;
@@ -486,17 +606,6 @@ pub async fn set(
         "{{\"row\":{}}}",
         row.unwrap_or_else(|| "null".to_owned())
     ))
-}
-
-async fn announce(
-    st: &PostState,
-    channel: &str,
-    root: &str,
-    actor: &str,
-    agent: &str,
-    axes: Option<&(Option<String>, Option<String>)>,
-) -> sqlx::Result<()> {
-    announce_by(st, channel, root, actor, agent, axes, None, false).await
 }
 
 /// TS `announceChange(…, byKind)` + `emitChanged` — 에이전트 고르기(`agentModels`)가 커밋된 뒤 바뀐 줄마다 부른다.
@@ -525,7 +634,7 @@ pub(crate) async fn announce_pick(
     by_agent: bool,
 ) -> sqlx::Result<()> {
     announce_by(st, channel, root, actor, agent, axes, harness, by_agent).await?;
-    let row: Option<String> = sqlx::query_scalar(ROW_SQL)
+    let row: Option<String> = sqlx::query_scalar(row_sql())
         .bind(root)
         .bind(agent)
         .fetch_optional(&st.write)
@@ -751,5 +860,39 @@ mod tests {
         assert!(body.contains("모델을 codex · gpt-5 · high 로 정했습니다"));
         let (_, meta) = change_line_by(A, G, "scout", Some((Some("opus"), None)), None, true);
         assert!(meta["threadAgentModel"].get("harness").is_none());
+    }
+
+    #[test]
+    fn human_put_takes_harness_within_set() {
+        assert_eq!(parse_harness(b""), Ok(None));
+        assert_eq!(parse_harness(br#"{"model":"x"}"#), Ok(None));
+        assert_eq!(
+            parse_harness(br#"{"harness":"codex"}"#),
+            Ok(Some("codex".into()))
+        );
+        assert!(parse_harness(br#"{"harness":"Codex"}"#).is_err());
+        assert!(parse_harness(br#"{"harness":"a b"}"#).is_err());
+        assert!(parse_harness(br#"{"harness":1}"#).is_err());
+        let allowed = vec!["claude-code".to_owned(), "codex".to_owned()];
+        assert_eq!(human_harness(None, "claude-code", &allowed), Ok(None));
+        // 기본 하네스를 적으면 옛 줄과 같다.
+        assert_eq!(
+            human_harness(Some("claude-code"), "claude-code", &allowed),
+            Ok(None)
+        );
+        assert_eq!(
+            human_harness(Some("codex"), "claude-code", &allowed),
+            Ok(Some("codex".into()))
+        );
+        assert!(human_harness(Some("opencode"), "claude-code", &allowed).is_err());
+        // 집합을 못 읽으면(기본 하네스만) 다른 하네스는 거절.
+        assert!(human_harness(Some("codex"), "claude-code", &["claude-code".into()]).is_err());
+    }
+
+    #[test]
+    fn row_stale_by_set() {
+        assert!(ROW_SQL_SET.contains("exists(select 1 from agent_harness h"));
+        assert!(!ROW_SQL.contains("agent_harness"));
+        assert!(HARNESSES_SQL.contains("from agent_harness h"));
     }
 }

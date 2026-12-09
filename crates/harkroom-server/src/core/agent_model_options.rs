@@ -129,13 +129,61 @@ pub async fn model_options(
         Ok(m) => m,
         Err(e) => return internal(e),
     };
-    json_ok(body_text(
+    let mut body = body_text(
         &harness,
         model.as_deref(),
         effort.as_deref(),
         &read_pickable(pickable.as_ref()),
         models.as_deref(),
-    ))
+    );
+    // H8b — 기본 하네스 밖 하네스(집합)마다 그 하네스의 기본 모델·effort 와 기기 목록. 칩 고르개가 하네스별로 묶어 보인다.
+    // 읽기 역할이 `agent_harness` 를 못 읽으면 싣지 않는다(옛 답 그대로 — 고르개는 기본 하네스만 보인다).
+    if super::thread_models_read::READ_HARNESS_MODELS.load(std::sync::atomic::Ordering::Relaxed) {
+        let rows: Vec<(String, Option<String>, Option<String>)> = match sqlx::query_as(OTHERS_SQL)
+            .bind(&agent)
+            .bind(&harness)
+            .fetch_all(pool)
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => return internal(e),
+        };
+        let mut items = Vec::with_capacity(rows.len());
+        for (h, m, e) in rows {
+            let ms = match offered_models(pool, &agent, &h).await {
+                Ok(m) => m,
+                Err(e) => return internal(e),
+            };
+            items.push(harness_text(&h, m.as_deref(), e.as_deref(), ms.as_deref()));
+        }
+        body.pop();
+        body.push_str(&format!(",\"harnesses\":[{}]}}", items.join(",")));
+    }
+    json_ok(body)
+}
+
+/// 기본 하네스 밖 집합 줄 — (하네스, 그 하네스 기본 모델, effort), 집합 순서.
+const OTHERS_SQL: &str = "select harness, model, effort from agent_harness \
+     where agent_id = $1::uuid and harness <> $2 order by position, harness";
+
+/// `harnesses[]` 한 줄 — `{ harness, model, effort, models? }`.
+fn harness_text(
+    harness: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    models: Option<&[HarnessModel]>,
+) -> String {
+    let mut s = format!(
+        "{{\"harness\":{},\"model\":{},\"effort\":{}",
+        q(harness),
+        opt(model),
+        opt(effort)
+    );
+    if let Some(ms) = models {
+        s.push_str(&format!(",\"models\":{}", models_text(ms)));
+    }
+    s.push('}');
+    s
 }
 
 pub fn routes(
@@ -192,5 +240,23 @@ mod tests {
             r#"{"harness":"codex","model":"m","effort":null,"pickable":[],"models":[{"id":"a","label":"A"},{"id":"b","efforts":["x"]}]}"#
         );
         assert!(body_text("h", None, None, &[], Some(&[])).ends_with(r#""models":[]}"#));
+    }
+
+    #[test]
+    fn harness_line_like_options() {
+        assert_eq!(
+            harness_text("codex", Some("gpt-5"), None, None),
+            r#"{"harness":"codex","model":"gpt-5","effort":null}"#
+        );
+        let ms = vec![HarnessModel {
+            id: "gpt-5".into(),
+            label: None,
+            efforts: Some(vec!["high".into()]),
+        }];
+        assert_eq!(
+            harness_text("codex", None, Some("high"), Some(&ms)),
+            r#"{"harness":"codex","model":null,"effort":"high","models":[{"id":"gpt-5","efforts":["high"]}]}"#
+        );
+        assert!(OTHERS_SQL.contains("harness <> $2"));
     }
 }

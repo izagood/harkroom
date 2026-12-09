@@ -1405,9 +1405,12 @@ export class ApiClient {
   /** 정한다. 두 축이 다 비면 서버가 풀고 `null` 을 준다. 사람만 된다. */
   async setThreadAgentModel(
     channelId: string, rootId: string, agentId: string, model: string | null, effort: string | null,
+    harness?: string | null,
   ): Promise<ThreadAgentModelView | null> {
+    // H8b — 하네스는 골랐을 때만 싣는다(옛 서버는 모르는 칸을 버린다 — 기본 하네스로 정해진다).
+    const body = harness ? { model, effort, harness } : { model, effort };
     return (await this.req<{ row: ThreadAgentModelView | null }>(
-      'PUT', `/channels/${channelId}/threads/${rootId}/agent-models/${agentId}`, { model, effort },
+      'PUT', `/channels/${channelId}/threads/${rootId}/agent-models/${agentId}`, body,
     )).row;
   }
   /** 실행 자격 줄(CR1) — 워크스페이스 표 전체. 사람만 읽는다. */
