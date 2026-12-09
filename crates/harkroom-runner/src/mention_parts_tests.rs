@@ -1356,3 +1356,53 @@ fn turn_pi_home_is_thread_home_on_lane_runner() {
         None
     );
 }
+
+/// F6 회귀: 지시문이 「턴 도중 새 글 hook 이 붙는다」(`new_posts_hook`)고 적는 claude 턴이면, 조립된 argv 의 `--settings` 에
+/// PostToolUse hook(`hook posttool --since <먹인 마지막 seq>`)이 **실제로** 실린다. Rust 러너 이전 때 `attempt_cmd` 가 이 칸을
+/// 채우지 않아 3주 넘게 어느 턴에도 hook 이 없었다 — 부품(`settings_args`)만 보는 시험은 그것을 놓쳤다.
+/// 지시문이 hook 을 약속하지 않는 턴(`new_posts_hook: false`)에는 싣지 않는다.
+#[test]
+fn attempt_command_attaches_post_tool_hook_when_prompt_promises_it() {
+    let w = world("posthook");
+    let store = SessionStore::new(w.root.join("sessions.json"));
+    let stale = PathBuf::from("/acct/STALE_BASE");
+    for promised in [true, false] {
+        let mut p = parts(&w, &store, &stale, false);
+        p.system.permissions = Some(PermissionInputs {
+            new_posts_hook: promised,
+            ..Default::default()
+        });
+        p.prepare(&target(), None, true, "t-1").unwrap();
+        let cmd = p.command_for("t-1").unwrap();
+        let want_seq = i64::try_from(crate::turn_prep::turn_start_seq(
+            &p.cur.as_ref().unwrap().prepared.fed.thread,
+        ))
+        .unwrap();
+        assert_eq!(
+            cmd.post_tool_since_seq,
+            promised.then_some(want_seq),
+            "promised={promised}"
+        );
+        let argv =
+            crate::turn_command::build_turn_command(&cmd, &BTreeMap::new(), Path::new("/home"))
+                .unwrap()
+                .args;
+        let settings = argv
+            .iter()
+            .position(|a| a == "--settings")
+            .and_then(|i| argv.get(i + 1))
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            settings.contains("PostToolUse"),
+            promised,
+            "promised={promised} settings={settings}"
+        );
+        if promised {
+            assert!(
+                settings.contains(&format!("hook posttool --since {want_seq}")),
+                "{settings}"
+            );
+        }
+    }
+}

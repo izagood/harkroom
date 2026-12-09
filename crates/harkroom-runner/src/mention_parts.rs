@@ -1934,6 +1934,19 @@ fn attempt_cmd<'s>(
     cmd.opencode_turn_config = homes.opencode_turn_config;
     cmd.extra_mcp_servers = &c.extra_mcp;
     cmd.preset_avcs = c.preset_avcs;
+    // 턴 도중 새 글 hook(PostToolUse, 정본 `mentionTurn.ts` `postToolSinceSeq: turnStartSeq`) — 지시문이 「hook 이 붙는다」고
+    // 적는 바로 그 판정(`new_posts_hook`)일 때만 이 시도가 먹인 스레드의 마지막 seq 부터 묻게 싣는다. 빠지면 지시문은 hook 을
+    // 약속하는데 argv 에는 없어 사람의 「멈춰」 글이 도는 턴에 닿지 않는다(Rust 러너 이전 때 빠졌던 줄).
+    if system
+        .permissions
+        .as_ref()
+        .is_some_and(|p| p.new_posts_hook)
+    {
+        cmd.post_tool_since_seq = Some(
+            i64::try_from(crate::turn_prep::turn_start_seq(&c.prepared.fed.thread))
+                .unwrap_or(i64::MAX),
+        );
+    }
     // omp: 러너 홈·스레드 자리·작업 폴더(조립이 cwd 가 작업 폴더 밖인지 본다). 스레드 자리가 없으면 조립에서 안 뜬다.
     if let Some(t) = c.omp_thread.as_ref() {
         cmd.omp_home = homes.omp;
