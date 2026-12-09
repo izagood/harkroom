@@ -119,6 +119,13 @@ async fn report_to_is_recorded_from_argument_or_cause() {
     let _b = agent(&pool, "rt-b", &alice, true).await;
     let _c = agent(&pool, "rt-c", &alice, true).await;
     let d_agent = agent(&pool, "rt-d", &alice, true).await;
+    let e_agent = agent(&pool, "rt-e", &alice, true).await;
+    let _f = agent(&pool, "rt-f", &alice, true).await;
+    let _g = agent(&pool, "rt-g", &alice, true).await;
+    let _h = agent(&pool, "rt-h", &alice, true).await;
+    let i_agent = agent(&pool, "rt-i", &alice, true).await;
+    let _j = agent(&pool, "rt-j", &alice, true).await;
+    let k_agent = agent(&pool, "rt-k", &alice, true).await;
     let channel: String = sqlx::query_scalar(
         "insert into channel(name, kind, visibility, created_by) values ('rt-ch', 'standard', 'public', $1::uuid) returning id::text",
     )
@@ -131,8 +138,10 @@ async fn report_to_is_recorded_from_argument_or_cause() {
     let task = post(&pool, &channel, None, &alice.id).await;
     let task_reply = post(&pool, &channel, Some(&task), &alice.id).await;
     let work_reply = post(&pool, &channel, Some(&work), &alice.id).await;
-    let call = |extra: Value, cause: Option<String>| {
-        let mut args = json!({ "channelId": channel, "threadRootId": work, "body": "해 줘" });
+    let task2 = post(&pool, &channel, None, &alice.id).await;
+    let side = post(&pool, &channel, None, &alice.id).await;
+    let call_at = |root: String, extra: Value, cause: Option<String>| {
+        let mut args = json!({ "channelId": channel, "threadRootId": root, "body": "해 줘" });
         args.as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
@@ -152,6 +161,7 @@ async fn report_to_is_recorded_from_argument_or_cause() {
             .expect("answered")
         }
     };
+    let call = |extra: Value, cause: Option<String>| call_at(work.clone(), extra, cause);
     let rt = |root: &str| json!({ "channelId": channel, "threadRootId": root });
 
     // 칸을 쓸 수 있는지 확인되기 전 — 인자를 준 부름만 거절하고, 원인으로 정하는 자동 결정은 건너뛴다.
@@ -224,22 +234,42 @@ async fn report_to_is_recorded_from_argument_or_cause() {
     // 담당의 보고로 깬 턴 — 그 보고가 **닫은** 부름의 값을 쓴다. 같은 담당(rt-d)에게 보고처 없는 A 를 넘기고 그 보고가 A 를 닫은 뒤,
     // 다른 스레드 보고처를 단 B(열림, 더 최근)를 넘긴다. 예전에는 「보고처가 있는 가장 최근 부름」B 를 집었다.
     // (B 를 A 보다 먼저 닫지 않고 세우면 A 가 대체되므로, 실제 순서대로 A 가 닫힌 뒤 B 를 세운다.)
-    let close = |delegation: String, by: String| {
+    let close_as = |delegation: String, delegate: String, by: String, outcome: &'static str| {
         let pool = pool.clone();
-        let d_id = d_agent.id.clone();
         async move {
             let n = sqlx::query(
-                "update team_delegation_item set outcome = 'reported', closed_by_message_id = $3::uuid, closed_at = now() \
+                "update team_delegation_item set outcome = $4, closed_by_message_id = $3::uuid, closed_at = now() \
                   where delegation_id = $1::uuid and delegate_account_id = $2::uuid and outcome is null",
             )
             .bind(&delegation)
-            .bind(&d_id)
+            .bind(&delegate)
             .bind(&by)
+            .bind(outcome)
             .execute(&pool)
             .await
             .unwrap()
             .rows_affected();
             assert_eq!(n, 1, "close {delegation}");
+        }
+    };
+    let close =
+        |delegation: String, by: String| close_as(delegation, d_agent.id.clone(), by, "reported");
+    let id_of = |v: String| {
+        inner(&v)["delegationId"]
+            .as_str()
+            .expect("delegation")
+            .to_owned()
+    };
+    let msg_of = |delegation: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "select message_id::text from team_delegation where id = $1::uuid",
+            )
+            .bind(&delegation)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
         }
     };
     let a = inner(&call(json!({ "to": ["rt-d"] }), None).await);
@@ -283,5 +313,87 @@ async fn report_to_is_recorded_from_argument_or_cause() {
     assert_eq!(
         report_to(&pool, d).await,
         (Some(channel.clone()), Some(task.clone()))
+    );
+
+    // ① 한 글이 여러 의무를 닫음 — 보고처가 갈리면 임의로 고르지 않고 비운다.
+    let e = id_of(call(json!({ "to": ["rt-e"], "reportTo": rt(&task) }), None).await);
+    let f = id_of(call(json!({ "to": ["rt-f"], "reportTo": rt(&task2) }), None).await);
+    let both = post(&pool, &channel, Some(&work), &e_agent.id).await;
+    let f_id: String = sqlx::query_scalar("select id::text from account where handle = 'rt-f'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    close_as(e, e_agent.id.clone(), both.clone(), "reported").await;
+    close_as(f, f_id, both.clone(), "reported").await;
+    let d = id_of(call(json!({ "to": ["rt-b"] }), Some(both)).await);
+    assert_eq!(
+        report_to(&pool, &d).await,
+        (None, None),
+        "split targets → none"
+    );
+    // 보고처가 같으면 그 값.
+    let g = id_of(call(json!({ "to": ["rt-g"], "reportTo": rt(&task2) }), None).await);
+    let h = id_of(call(json!({ "to": ["rt-h"], "reportTo": rt(&task2) }), None).await);
+    let both2 = post(&pool, &channel, Some(&work), &e_agent.id).await;
+    for (del, handle) in [(g, "rt-g"), (h, "rt-h")] {
+        let who: String = sqlx::query_scalar("select id::text from account where handle = $1")
+            .bind(handle)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        close_as(del, who, both2.clone(), "reported").await;
+    }
+    let d = id_of(call(json!({ "to": ["rt-b"] }), Some(both2)).await);
+    assert_eq!(
+        report_to(&pool, &d).await,
+        (Some(channel.clone()), Some(task2.clone())),
+        "same target → that target"
+    );
+
+    // ② `expect: reply` 를 보통 답글이 닫은 의무 — 글 종류로 가르지 않고 그 보고처를 물려받는다.
+    let r = id_of(
+        call(
+            json!({ "to": ["rt-i"], "expect": "reply", "reportTo": rt(&task) }),
+            None,
+        )
+        .await,
+    );
+    let answer = post(&pool, &channel, Some(&work), &i_agent.id).await;
+    close_as(r, i_agent.id.clone(), answer.clone(), "done").await;
+    let d = id_of(call(json!({ "to": ["rt-b"] }), Some(answer)).await);
+    assert_eq!(
+        report_to(&pool, &d).await,
+        (Some(channel.clone()), Some(task.clone())),
+        "reply-closed obligation"
+    );
+
+    // ③ ⓐ(원인 = 위임 글) — 위임 글 id 일치만. 같은 담당에게 더 최근에 넘긴(다른 스레드, 보고처 있음) 위임이 있어도
+    // 원인 위임의 빈 보고처를 그대로 쓴다.
+    let x = id_of(call(json!({ "to": ["rt-j"] }), None).await);
+    let _y = id_of(
+        call_at(
+            side.clone(),
+            json!({ "to": ["rt-j"], "reportTo": rt(&task) }),
+            None,
+        )
+        .await,
+    );
+    let x_msg = msg_of(x).await;
+    let d = id_of(call(json!({ "to": ["rt-b"] }), Some(x_msg)).await);
+    assert_eq!(
+        report_to(&pool, &d).await,
+        (None, None),
+        "ⓐ matches the delegation message only"
+    );
+
+    // 대체된 의무의 보고 — 대체된 의무는 그 글로 닫히지 않으므로 비움이 기대값이다(진짜 보고처는 다음 판 B 안이 잇는다).
+    let _k1 = id_of(call(json!({ "to": ["rt-k"], "reportTo": rt(&task) }), None).await);
+    let _k2 = id_of(call(json!({ "to": ["rt-k"], "reportTo": rt(&task2) }), None).await);
+    let late = post(&pool, &channel, Some(&work), &k_agent.id).await;
+    let d = id_of(call(json!({ "to": ["rt-b"] }), Some(late)).await);
+    assert_eq!(
+        report_to(&pool, &d).await,
+        (None, None),
+        "superseded obligation's report → none"
     );
 }

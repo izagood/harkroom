@@ -43,18 +43,19 @@ const CAUSE_SQL: &str = "select m.channel_id::text, coalesce(m.thread_root_id, m
        from message m left join account a on a.id = m.author_id \
       where m.id = $1::uuid and m.deleted_at is null";
 
-/// 물려받을 앞 부름 — 내가 넘긴 부름 가운데 ⓐ 원인 글이 그 위임 글이거나(결말 inbox 는 위임 글을 가리킨다)
-/// ⓑ 앵커 스레드에서 원인 글이 **닫은** 부름(담당의 보고·실패 글 = `team_delegation_item.closed_by_message_id`).
-/// 찾은 부름의 보고처는 비어 있어도 그대로 쓴다 — 비었으면 「보고처 없음」이지 「모름」이 아니다. 원인 글과 이어진 부름이 없으면
+/// 물려받을 앞 부름 — 내가 넘긴 부름(`lead = 나`) 가운데 ⓐ 원인 글이 그 위임 글이거나(결말 inbox 는 위임 글을 가리킨다)
+/// ⓑ 앵커 스레드에서 원인 글이 **닫은** 부름(`team_delegation_item.closed_by_message_id` — 글 종류는 가리지 않는다:
+/// 보고·실패 글이든 `expect: reply` 를 닫은 답글이든 같다). 찾은 부름의 보고처는 비어 있어도 그대로 쓴다 — 비었으면
+/// 「보고처 없음」이지 「모름」이 아니다. 서로 다른 보고처 줄을 모두 돌려주고 [`decide`] 가 하나로 모일 때만 쓴다 —
+/// 한 글이 여러 부름을 닫았는데 보고처가 갈리면 임의로 하나를 고르지 않고 비운다. 원인 글과 이어진 부름이 없으면
 /// 아무것도 물려받지 않는다(같은 담당에게 넘긴 다른 부름·가장 최근 부름으로 대신하지 않는다 — 그 부름은 이 결말과 상관없다).
-const INHERIT_SQL: &str = "select d.report_to_channel_id::text, d.report_to_root_id::text \
+const INHERIT_SQL: &str = "select distinct d.report_to_channel_id::text, d.report_to_root_id::text \
        from team_delegation d \
       where d.lead_account_id = $1::uuid \
         and (d.message_id = $2::uuid \
              or (d.thread_root_id = $3::uuid \
                  and exists (select 1 from team_delegation_item i \
-                              where i.delegation_id = d.id and i.closed_by_message_id = $2::uuid))) \
-      order by d.created_at desc, d.id desc limit 1";
+                              where i.delegation_id = d.id and i.closed_by_message_id = $2::uuid)))";
 
 /// [`CAUSE_SQL`] 한 줄 — 채널, 스레드 머리, 작성자 종류, 작성자, 예약 줄의 보고처.
 type CauseRow = (
@@ -144,17 +145,23 @@ pub(crate) async fn decide(
         Step::To(ch, rt) => Ok(Some((ch, rt))),
         Step::None => Ok(None),
         Step::Inherit => {
-            let got: Option<(Option<String>, Option<String>)> = sqlx::query_as(INHERIT_SQL)
+            let got: Vec<(Option<String>, Option<String>)> = sqlx::query_as(INHERIT_SQL)
                 .bind(me)
                 .bind(cause)
                 .bind(anchor_root)
-                .fetch_optional(&mut *conn)
+                .fetch_all(&mut *conn)
                 .await?;
-            Ok(got
+            Ok(only_one(got)
                 .and_then(|(ch, rt)| ch.zip(rt))
                 .filter(|(_, rt)| !rt.eq_ignore_ascii_case(anchor_root)))
         }
     }
+}
+
+/// 물려받을 값이 하나로 모일 때만 그 값 — 없거나 서로 다른 값이 둘 이상이면 없음(임의로 고르지 않는다).
+/// [`super::call_parent`] 도 같은 판정을 쓴다.
+pub(crate) fn only_one<T>(mut rows: Vec<T>) -> Option<T> {
+    if rows.len() == 1 { rows.pop() } else { None }
 }
 
 #[cfg(test)]
@@ -234,5 +241,22 @@ mod tests {
         assert!(!INHERIT_SQL.contains("delegate_account_id"));
         assert!(!INHERIT_SQL.contains("is not null"));
         assert!(!INHERIT_SQL.contains("$4"));
+    }
+
+    #[test]
+    fn inherit_returns_every_distinct_target_without_picking_one() {
+        // ⓐ·ⓑ 모두 원인 글 일치만 — 최신순 한 건으로 고르지 않고, 글 종류(보고·실패)로 가르지 않는다.
+        assert!(INHERIT_SQL.starts_with("select distinct "));
+        assert!(!INHERIT_SQL.contains("order by"));
+        assert!(!INHERIT_SQL.contains("limit"));
+        assert!(!INHERIT_SQL.contains("m.kind"));
+        assert!(INHERIT_SQL.contains("d.message_id = $2::uuid"));
+    }
+
+    #[test]
+    fn only_one_refuses_ambiguity() {
+        assert_eq!(only_one::<i32>(vec![]), None);
+        assert_eq!(only_one(vec![7]), Some(7));
+        assert_eq!(only_one(vec![7, 8]), None);
     }
 }
