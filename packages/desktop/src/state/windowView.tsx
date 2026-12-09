@@ -48,7 +48,11 @@ export type PreviewFrom = 'channel' | 'thread';
 export interface WindowPreview {
   attachment: AttachmentRow | null;
   from: PreviewFrom | null;
-  open(attachment: AttachmentRow, from: PreviewFrom): void;
+  /**
+   * `expanded` 는 창 전체(⤢)로 바로 연다 — 글 안 뷰어의 [크게 보기]. 창 전체는 메인 창에만 있어서 새 창은 이 값을
+   * 보지 않고 자기 패널에 연다(새 창은 창 자체를 키우면 된다, `ArtifactPreview` 의 ⤢ 주석).
+   */
+  open(attachment: AttachmentRow, from: PreviewFrom, opts?: { expanded?: boolean }): void;
   close(): void;
 }
 
@@ -78,7 +82,11 @@ export function useWindowView(): WindowView {
 }
 
 const MAIN_PREVIEW_ACTIONS = {
-  open: (attachment: AttachmentRow, from: PreviewFrom) => { getController().openArtifactPreview(attachment, from); },
+  open: (attachment: AttachmentRow, from: PreviewFrom, opts?: { expanded?: boolean }) => {
+    // 펼치기 요청이 없으면 예전 호출 모양 그대로(인자 둘) — 시험의 `toHaveBeenCalledWith` 가 갈리지 않게.
+    if (opts?.expanded) getController().openArtifactPreview(attachment, from, { expanded: true });
+    else getController().openArtifactPreview(attachment, from);
+  },
   close: () => { getController().closeArtifactPreview(); },
 };
 
