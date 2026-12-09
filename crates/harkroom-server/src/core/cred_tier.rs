@@ -391,6 +391,11 @@ pub fn event(
 ///
 /// 기기 로그인 줄은 `c.operator_id`, 풀 줄은 있음 줄의 `p.operator_id`, 기기를 적은 키 부여는 `sg.operator_id` 가 `h_ops` 안에
 /// 있어야 한다. 키(기기 안 적은 부여)·기기 없는 로컬은 `h_agent`.
+///
+/// 한도 표지(L1, [`super::exec_line_status::limit_hits`]): 키는 어느 기기 표지든 걸린다. 기기 없는 로컬(공유 줄)은
+/// **이 턴의 기기(`$3`) 표지만** 걸린다(H12-A) — 그 줄은 기기마다 다른 로그인이라 한 기기의 한도로 다른 기기·에이전트의
+/// 로컬을 막지 않는다. `anywhere` 도 같은 기기로 본다: 이 기기에서 로컬이 한도면 그 단계의 다른 줄로, 단계에 남은 줄이
+/// 없으면 다음 단계로 넘긴다(전에 표지가 줄 전체에 걸리던 때와 같은 넘김).
 macro_rules! tier_body {
     ($join:literal) => {
         concat!("select c.id::text, c.kind, a.harness, \
@@ -423,7 +428,8 @@ macro_rules! tier_body {
                      and not exists (select 1 from exec_credential_limit lm \
                        where lm.credential_id = c.id and lm.until > now()) \
                    when c.kind = 'local' and c.operator_id is null then a.h_agent and not exists (select 1 from exec_credential_limit lm \
-                       where lm.credential_id = c.id and lm.until > now()) \
+                       where lm.credential_id = c.id and lm.until > now() \
+                         and (lm.operator_id is null or lm.operator_id = $3::uuid)) \
                    when c.kind = 'local' then exists (select 1 from live o \
                        where o.id = c.operator_id and o.owner_account_id = c.owner_account_id) \
                      and (a.h_ops is null or c.operator_id = any (a.h_ops)) \
@@ -443,7 +449,7 @@ macro_rules! tier_body {
               (select lm.reason from exec_credential_limit lm \
                 where lm.credential_id = c.id and lm.until > now() \
                   and (lm.operator_id is null or lm.operator_id = $3::uuid \
-                       or (c.kind = 'key' or (c.kind = 'local' and c.operator_id is null))) \
+                       or (c.kind = 'key')) \
                 order by lm.until desc limit 1) as limited, \
               (select p.usable from credential_presence p where p.credential_id = c.id and p.operator_id = $3::uuid) as usable, \
               (select p.capacity from credential_presence p where p.credential_id = c.id and p.operator_id = $3::uuid) as capacity, \
@@ -1365,6 +1371,53 @@ mod tests {
         assert!(TIER_SQL.contains("o.owner_account_id = c.owner_account_id"));
         assert!(TIER_SQL.contains("s.ended_at is null"));
         assert_eq!(LIVE_SECS, 120);
+    }
+
+    #[test]
+    fn local_limit_is_read_per_device_so_a_shared_local_line_only_blocks_the_marked_device() {
+        // H12-A — 기기 없는 로컬 줄의 표지는 이 턴의 기기(`$3`) 것만 본다: `limited`·`anywhere` 둘 다.
+        assert!(TIER_SQL.contains(
+            "when c.kind = 'local' and c.operator_id is null then a.h_agent and not exists (select 1 from exec_credential_limit lm \
+                       where lm.credential_id = c.id and lm.until > now() \
+                         and (lm.operator_id is null or lm.operator_id = $3::uuid))"
+        ));
+        assert!(TIER_SQL.contains(
+            "or lm.operator_id = $3::uuid \
+                       or (c.kind = 'key')) \
+                order by lm.until desc limit 1) as limited"
+        ));
+        assert!(TIER_SQL_MULTI.contains(
+            "or (c.kind = 'key')) \
+                order by lm.until desc limit 1) as limited"
+        ));
+    }
+
+    #[test]
+    fn same_tier_moves_from_a_limited_local_to_the_codex_pool_on_that_device_only() {
+        // s60 — 1단계에 로컬(claude-code)·codex 풀. 이 기기에서 로컬이 한도면 같은 단계의 codex 풀을 고른다.
+        let mut local = row("l", "local", 1);
+        local.last_harness = Some("claude-code".into());
+        let mut codex = row("c", "pool", 1);
+        codex.row.harness = "codex".into();
+        codex.row.pool_harness = Some("codex".into());
+        codex.last_harness = Some("claude-code".into());
+        let mut rows = vec![local, codex];
+        rows[0].limited_here = Some(Limit::Quota);
+        let t = pick(&rows, OP, None);
+        assert_eq!(
+            picked(&t).as_deref(),
+            Some("c"),
+            "D8′ 끌림도 한도 줄로는 안 간다"
+        );
+        match t {
+            Tier::Use { over, t_star, .. } => {
+                assert_eq!((over, t_star), (None, 1), "같은 단계 안 — 넘김 아님")
+            }
+            _ => unreachable!(),
+        }
+        // 다른 기기(그 기기 표지 없음)에서는 공유 로컬 줄을 그대로 쓴다.
+        rows[0].limited_here = None;
+        assert_eq!(picked(&pick(&rows, OP, None)).as_deref(), Some("l"));
     }
 
     #[test]

@@ -9,8 +9,8 @@
 //!   그 줄을 **읽기만** 한다(다시 고르지 않고 지금 조건으로 다시 판정만 — [`turn_leased`]).
 //!   인자는 임대뿐이다. 어느 스레드·자격·비밀인지는 **서버가 임대에서** 고른다 — 본문의 다른 칸(`secretId`·`comboId`·
 //!   `threadRootId`·`baseUrl`·`name`)은 읽지 않는다.
-//! - `POST /agent/exec-combo/credential/limit` `{leaseId, token, reason: "quota", untilMs, pool}` (한도 알림) → `{ok, marked}`.
-//!   러너가 그 턴이 쓴 구독(풀) 줄의 사용 한도를 알린다. 줄은 **서버가 임대에서** 읽는다([`limit`]) — 몸에 줄 id 칸은 없다.
+//! - `POST /agent/exec-combo/credential/limit` `{leaseId, token, reason: "quota", untilMs, pool | local: true}` (한도 알림) → `{ok, marked}`.
+//!   러너가 그 턴이 쓴 구독(풀) 줄 또는 로컬 줄(H12-A, 서버 풀 없이 기기 로그인으로 돈 턴)의 사용 한도를 알린다. 줄은 **서버가 임대에서** 읽는다([`limit`]) — 몸에 줄 id 칸은 없다.
 //!
 //! 약속:
 //! - 고르는 순서는 스레드 고정 → 에이전트 기본 → 로컬(`kind: none`)이다. 답의 `comboId` 칸은 늘 `null` 이다(오퍼레이터와의
@@ -641,27 +641,45 @@ fn lease_invalid() -> Response {
     ))
 }
 
-/// 한도 알림의 몸에서 임대 밖의 세 칸(순수) — `reason` 은 `"quota"` 뿐이고 `untilMs` 는 정수(epoch ms), `pool` 은 러너가
-/// 그 턴에 실제로 쓴 풀 이름(풀 이름 문법)이다. 자격 줄을 가리키는 칸은 없다 — 있어도 읽지 않는다. `pool` 은 줄을 고르지
-/// 않고 임대에 적힌 줄의 풀 이름과 **대조만** 한다([`super::cred_failover::mark_quota_sql`]). 없으면 거절이다 — 무엇으로
-/// 돌았는지 모르는 알림은 적지 않는다.
-pub fn parse_limit(v: &Value) -> Option<(i64, String)> {
+/// 한도 알림이 말한 「그 턴이 무엇으로 돌았나」(순수 결과).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LimitOn {
+    /// 서버가 고른 계정 풀 — 이름은 임대 줄의 풀 이름과 대조만 한다.
+    Pool(String),
+    /// 서버 풀 없이 기기 로그인으로(H12-A) — 임대 줄이 로컬일 때만 표지가 선다.
+    Local,
+}
+
+/// 한도 알림의 몸에서 임대 밖의 칸(순수) — `reason` 은 `"quota"` 뿐이고 `untilMs` 는 정수(epoch ms). 그 턴이 무엇으로
+/// 돌았는지는 **둘 중 정확히 하나**다: `pool`(러너가 그 턴에 실제로 쓴 풀 이름, 풀 이름 문법) 또는 `local: true`(H12-A —
+/// 서버 풀 없이 기기 로그인으로). 자격 줄을 가리키는 칸은 없다 — 있어도 읽지 않는다. 둘 다 줄을 고르지 않고 임대에 적힌
+/// 줄과 **대조만** 한다([`super::cred_failover::mark_quota_sql`]·[`super::cred_failover::mark_local_quota_sql`]).
+/// 둘 다 없거나 둘 다 있으면 거절이다 — 무엇으로 돌았는지 모르는 알림은 적지 않는다.
+pub fn parse_limit(v: &Value) -> Option<(i64, LimitOn)> {
     let o = v.as_object()?;
     if o.get("reason")?.as_str()? != super::cred_failover::Limit::Quota.tag() {
         return None;
     }
-    let pool = o.get("pool")?.as_str()?;
-    if !super::exec_credential::pool_name_ok(pool) {
-        return None;
-    }
-    Some((o.get("untilMs")?.as_i64()?, pool.to_owned()))
+    let on = match (o.get("pool"), o.get("local")) {
+        (Some(p), None) => {
+            let pool = p.as_str()?;
+            if !super::exec_credential::pool_name_ok(pool) {
+                return None;
+            }
+            LimitOn::Pool(pool.to_owned())
+        }
+        (None, Some(Value::Bool(true))) => LimitOn::Local,
+        _ => return None,
+    };
+    Some((o.get("untilMs")?.as_i64()?, on))
 }
 
-/// `POST /agent/exec-combo/credential/limit` `{leaseId, token, reason: "quota", untilMs, pool}` → `{ok: true, marked}`.
+/// `POST /agent/exec-combo/credential/limit` `{leaseId, token, reason: "quota", untilMs, pool | local: true}` → `{ok: true, marked}`.
 ///
 /// 러너가 「이 턴이 쓴 구독(풀) 줄이 `untilMs` 까지 한도다」고 알린다. 인증은 턴 답 길과 같다(오퍼레이터를 거친 에이전트 +
 /// 살아 있는 임대). 표지는 **그 임대에 적힌 줄**(`secret_turn_lease.credential_id` — 턴 답이나 임대 발급 때 서버가 적는다)에만 선다 — 풀 줄이고 그 기기
-/// 것이고 그 줄의 풀 이름이 `pool`(러너가 실제로 쓴 풀)과 같을 때만. 지난 때는 400 이고 24시간 뒤보다 늦은 때는 자른다. 스위치가 `on` 이 아니면 적지 않는다(`marked: false`).
+/// 것이고 그 줄의 풀 이름이 `pool`(러너가 실제로 쓴 풀)과 같을 때만. `local: true` 면 그 줄이 로컬(기기 없는 로컬 또는
+/// 그 임대 기기의 로그인 줄)일 때만 (줄, 임대 기기)에 선다(H12-A). 지난 때는 400 이고 24시간 뒤보다 늦은 때는 자른다. 스위치가 `on` 이 아니면 적지 않는다(`marked: false`).
 pub async fn limit(State(st): State<Arc<AgentSecretRevealState>>, req: Request) -> Response {
     let (me, op, json) = match through_operator_json(req).await {
         Ok(x) => x,
@@ -671,8 +689,10 @@ pub async fn limit(State(st): State<Arc<AgentSecretRevealState>>, req: Request) 
     let Some((lease_id, token)) = parse_body(&json) else {
         return bad("leaseId and token are required");
     };
-    let Some((until_ms, pool_name)) = parse_limit(&json) else {
-        return bad("reason must be \"quota\", untilMs an integer and pool a pool name");
+    let Some((until_ms, on)) = parse_limit(&json) else {
+        return bad(
+            "reason must be \"quota\", untilMs an integer and exactly one of pool (a pool name) or local: true",
+        );
     };
     let now_ms = super::msg_post::now_ms();
     let now = super::msg_post::iso_ms(now_ms);
@@ -690,8 +710,11 @@ pub async fn limit(State(st): State<Arc<AgentSecretRevealState>>, req: Request) 
         channel_id: &lease.channel_id,
         thread_root_id: &lease.thread_root_id,
     };
-    match super::cred_failover::report_quota(&st.write, &lease, &pool_name, now_ms, until_ms).await
-    {
+    let ran_on = match &on {
+        LimitOn::Pool(name) => super::cred_failover::RanOn::Pool(name),
+        LimitOn::Local => super::cred_failover::RanOn::Local,
+    };
+    match super::cred_failover::report_quota(&st.write, &lease, ran_on, now_ms, until_ms).await {
         Err(e) => internal(e),
         Ok(marked) => no_store(json_ok(json!({"ok": true, "marked": marked}).to_string())),
     }
@@ -776,7 +799,13 @@ mod tests {
         let ok = json!({"reason": "quota", "untilMs": 1_800_000_000_000_i64, "pool": "main-2", "credentialId": "x"});
         assert_eq!(
             parse_limit(&ok),
-            Some((1_800_000_000_000, "main-2".to_owned()))
+            Some((1_800_000_000_000, LimitOn::Pool("main-2".to_owned())))
+        );
+        // H12-A — 서버 풀 없이 돈 턴은 `local: true`(풀 이름 없이).
+        let local = json!({"reason": "quota", "untilMs": 1_800_000_000_000_i64, "local": true});
+        assert_eq!(
+            parse_limit(&local),
+            Some((1_800_000_000_000, LimitOn::Local))
         );
         for bad in [
             json!({"pool": "main", "reason": "key_cap", "untilMs": 1}),
@@ -794,6 +823,11 @@ mod tests {
             json!({"pool": "Main", "reason": "quota", "untilMs": 1}),
             json!({"pool": "a/b", "reason": "quota", "untilMs": 1}),
             json!({"pool": 1, "reason": "quota", "untilMs": 1}),
+            // 둘 다 있거나 local 이 참이 아니면 거절 — 무엇으로 돌았는지 하나로 말해야 한다.
+            json!({"pool": "main", "local": true, "reason": "quota", "untilMs": 1}),
+            json!({"local": false, "reason": "quota", "untilMs": 1}),
+            json!({"local": "true", "reason": "quota", "untilMs": 1}),
+            json!({"local": null, "reason": "quota", "untilMs": 1}),
             json!("quota"),
         ] {
             assert_eq!(parse_limit(&bad), None, "{bad}");
