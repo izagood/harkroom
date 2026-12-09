@@ -433,8 +433,8 @@ pub async fn picks_refusal(st: &PostState, me: &Account, args: &Value) -> Option
 /// TS `preparePicks` 의 `axisValid`·`checkOffered` — `Some(Some(거절))`·`Some(None)`(지났다)·`None`(DB 오류).
 /// 자기 조각([`super::delegate_gate`])도 같은 판정을 쓴다.
 pub(crate) async fn check_picks(st: &PostState, picks: &[Pick]) -> Option<Option<String>> {
-    use crate::core::thread_model_set::{axis_valid, check_offered, clean_axis};
-    for (agent, model, effort, _credential, _harness) in picks {
+    use crate::core::thread_model_set::{axis_valid, check_offered_in, clean_axis};
+    for (agent, model, effort, _credential, harness) in picks {
         let model = clean_axis(model.as_deref(), cause_link::MODEL_ID_MAX);
         let effort = clean_axis(effort.as_deref(), 64);
         if model.is_none() && effort.is_none() {
@@ -447,9 +447,16 @@ pub(crate) async fn check_picks(st: &PostState, picks: &[Pick]) -> Option<Option
             )));
         }
         if let Err((code, message)) =
-            check_offered(&st.write, agent, model.as_deref(), effort.as_deref())
-                .await
-                .ok()?
+            // H2(security #4) — 고른 하네스가 있으면 그 하네스의 모델 목록으로 본다.
+            check_offered_in(
+                &st.write,
+                agent,
+                harness.as_deref(),
+                model.as_deref(),
+                effort.as_deref(),
+            )
+            .await
+            .ok()?
         {
             return Some(Some(err(code, &message)));
         }
