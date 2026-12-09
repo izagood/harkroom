@@ -329,8 +329,8 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target-win
       CARGO_TERM_COLOR: never
-      # 이식을 마쳐 오류 0 을 지켜야 하는 크레이트(쉼표로 잇는다).
-      WINDOWS_STRICT_CRATES: ""
+      # 이식을 마쳐 오류 0 을 지켜야 하는 크레이트(쉼표로 잇는다). 첫 측정(2026-12)에서 이미 깨끗했던 셋으로 시작한다.
+      WINDOWS_STRICT_CRATES: "harkroom-proto,harkroom-roots,harkroom-screen"
     defaults:
       run:
         shell: bash

@@ -45,6 +45,8 @@ def tally(path: str, name: str) -> dict:
     files: collections.Counter[str] = collections.Counter()
     rendered: list[str] = []
     seen = 0
+    # `--all-targets` 는 lib 과 lib test 를 따로 컴파일해 같은 오류를 두 번 낸다 — 자리·문구로 한 번만 센다.
+    dedup: set[tuple] = set()
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             line = line.strip()
@@ -70,16 +72,19 @@ def tally(path: str, name: str) -> dict:
             # 「aborting due to N previous errors」 같은 요약 줄은 세지 않는다.
             if text.startswith("aborting due to") or text.startswith("could not compile"):
                 continue
+            primary = next((sp for sp in msg.get("spans") or [] if sp.get("is_primary")), {})
+            key = (text, primary.get("file_name"), primary.get("line_start"), primary.get("column_start"))
+            if key in dedup:
+                continue
+            dedup.add(key)
             errors += 1
             if len(rendered) < RENDER_LIMIT:
                 rendered.append(msg.get("rendered") or text)
             code = (msg.get("code") or {}).get("code") or "-"
             codes[code] += 1
             shapes[f"{code} {shape(text)}"] += 1
-            for span in msg.get("spans") or []:
-                if span.get("is_primary"):
-                    files[span.get("file_name", "?")] += 1
-                    break
+            if primary:
+                files[primary.get("file_name", "?")] += 1
     return {
         "errors": errors,
         "warnings": warnings,
@@ -92,6 +97,12 @@ def tally(path: str, name: str) -> dict:
 
 
 def main(argv: list[str]) -> int:
+    # Windows 러너의 파이썬은 표준 출력이 cp1252 라 한글을 못 쓴다.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except AttributeError:
+            pass
     strict: set[str] = set()
     if len(argv) >= 2 and argv[0] == "--strict":
         strict = {x for x in argv[1].split(",") if x}
