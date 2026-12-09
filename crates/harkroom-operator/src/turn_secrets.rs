@@ -14,7 +14,6 @@ use base64::Engine;
 use harkroom_proto::p1::{RunnerLinkRequest, RunnerLinkResponse};
 use serde_json::{Map, Value, json};
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub const SECRET_MOUNT_TOOL: &str = "secret.mount";
@@ -129,16 +128,11 @@ impl SecretsRoot {
     /// 루트와 임대 폴더를 0700 으로 박는다(P4). 처음부터 0700 으로 만들고(`DirBuilder` mode — 잠깐이라도 넓게 열리지 않게),
     /// 심링크·폴더 아닌 것은 거절한다(남이 심어 둔 링크를 따라 다른 곳에 비밀을 쓰지 않게). mode 는 umask 를 타므로 끝에 다시 박는다.
     fn ensure_dir(&self, lease_id: &str) -> std::io::Result<PathBuf> {
-        use std::os::unix::fs::DirBuilderExt;
         let dir = self
             .dir_of(lease_id)
             .ok_or_else(|| std::io::Error::other("bad lease id"))?;
         for d in [&self.root, &dir] {
-            match std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(d)
-            {
+            match harkroom_os::privfs::create_dir_all_private(d) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e),
@@ -147,7 +141,7 @@ impl SecretsRoot {
             if m.file_type().is_symlink() || !m.is_dir() {
                 return Err(std::io::Error::other("not a plain directory"));
             }
-            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
+            harkroom_os::privfs::set_dir_private(d)?;
         }
         Ok(dir)
     }
@@ -159,14 +153,9 @@ impl SecretsRoot {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)?;
+        let mut f = harkroom_os::privfs::create_new_private_nofollow(path)?;
         f.write_all(value)?;
-        f.set_permissions(std::fs::Permissions::from_mode(0o600))
+        harkroom_os::privfs::set_file_private(&f)
     }
 }
 
@@ -814,6 +803,7 @@ pub fn maybe_handle(
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::os::unix::fs::PermissionsExt;
 
     const AGENT: &str = "11111111-2222-4333-8444-555555555555";
     // 시험용 가짜 값 — 비밀 검사에 걸리지 않게 쪼갠다.

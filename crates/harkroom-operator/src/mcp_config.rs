@@ -8,8 +8,7 @@
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// 늘 들어가고 정의로 덮어쓸 수 없는 둘(TS `RESERVED_MCP_NAMES`).
@@ -186,10 +185,7 @@ pub fn write_agent_mcp_config(
     {
         return Err(format!("agent id 가 파일 이름으로 맞지 않다: {agent_id:?}"));
     }
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
+    harkroom_os::privfs::create_dir_all_private(dir)
         .map_err(|e| format!("MCP 설정 폴더를 만들지 못했다: {e}"))?;
     match fs::symlink_metadata(dir) {
         Ok(m) if m.file_type().is_symlink() => {
@@ -202,7 +198,7 @@ pub fn write_agent_mcp_config(
         Err(e) => return Err(format!("MCP 설정 폴더를 보지 못했다: {e}")),
     }
     // 폴더가 이미 있었으면 `DirBuilder::mode` 는 권한을 건드리지 않는다 — 끝에서 0700 으로 다시 맞춘다(#1880 `ensure_dir` 과 같다).
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+    harkroom_os::privfs::set_dir_private(dir)
         .map_err(|e| format!("MCP 설정 폴더 권한을 맞추지 못했다: {e}"))?;
     let path = dir.join(format!("{agent_id}.json"));
     let text = serde_json::to_string_pretty(&json!({ "mcpServers": mcp_servers }))
@@ -212,19 +208,8 @@ pub fn write_agent_mcp_config(
         std::process::id(),
         crate::endpoint::random_hex(4).unwrap_or_default()
     ));
-    let res = (|| {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        fs::rename(&tmp, &path)
-    })();
-    if let Err(e) = res {
-        let _ = fs::remove_file(&tmp);
+    // 실패하면 tmp 는 `write_via_tmp` 가 지운다.
+    if let Err(e) = harkroom_os::privfs::write_via_tmp(&tmp, &path, text.as_bytes()) {
         return Err(format!("MCP 설정을 쓰지 못했다: {e}"));
     }
     Ok(path)

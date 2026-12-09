@@ -11,10 +11,10 @@
 //! TS 와 다른 점: 요청 답(`on_request`)은 Node 의 Promise 대신 요청마다 스레드 하나로 기다린다. 한 소켓에서
 //! 동시에 기다리는 요청은 [`MAX_INFLIGHT_PER_SOCKET`] 개까지이고, 넘치면 같은 id 로 곧바로 거절한다(삼키지 않는다).
 
+use harkroom_os::ipc::UnixStream;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 

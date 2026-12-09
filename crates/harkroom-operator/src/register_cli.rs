@@ -22,6 +22,7 @@ use crate::forward::Transport;
 use crate::index::{parse_index, read_roots_index, roots_index_path};
 use crate::local_agents::LocalAgents;
 use crate::local_register::{RegisterInput, claim_transport, register};
+use harkroom_os::ipc::UnixStream;
 use harkroom_roots::{
     COMMUNITY_ROOT_HASH_FALLBACK_LENGTH, COMMUNITY_ROOT_HASH_LENGTH, CommunityRootResolution,
     DAEMON_PROTOCOL_VERSION, OperatorRootsIndex, SOCKET_PATH_LIMIT_BYTES, community_root_hash,
@@ -30,7 +31,6 @@ use harkroom_roots::{
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 

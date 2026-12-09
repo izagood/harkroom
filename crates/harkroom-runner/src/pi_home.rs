@@ -17,12 +17,13 @@
 //! 루트는 `pi_prep` 이 기동·턴 직전에 맞춘다(p2). lane 스레드 홈은 `pi_lane`(p2-2a), 읽기 전용 목록 묻기는 턴 열쇠를 잠깐
 //! 맡겨 `pi_mcp_list_env` 로 묻는다(p2-2b, `turn_attempt_run::list_with_turn_keys`).
 
+use harkroom_os::privfs;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -421,12 +422,8 @@ pub(crate) fn io_err(
 }
 
 pub(crate) fn ensure_private_dir(dir: &Path) -> Result<(), PiHomeError> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .map_err(io_err("폴더 만들기", dir))?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(io_err("폴더 권한", dir))
+    privfs::create_dir_all_private(dir).map_err(io_err("폴더 만들기", dir))?;
+    privfs::set_dir_private(dir).map_err(io_err("폴더 권한", dir))
 }
 
 fn tmp_suffix() -> String {
@@ -441,22 +438,7 @@ fn tmp_suffix() -> String {
 /// 0600 임시 파일(`create_new`·`O_NOFOLLOW`) → rename. 그 자리의 링크는 링크째 바뀐다(대상을 덮지 않는다).
 pub(crate) fn write_private(path: &Path, body: &str) -> Result<(), PiHomeError> {
     let tmp = PathBuf::from(format!("{}{}", path.display(), tmp_suffix()));
-    let res = (|| {
-        use std::io::Write;
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&tmp)?;
-        f.write_all(body.as_bytes())?;
-        f.sync_all()?;
-        fs::rename(&tmp, path)
-    })();
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    res.map_err(io_err("파일 쓰기", path))
+    privfs::write_via_tmp(&tmp, path, body.as_bytes()).map_err(io_err("파일 쓰기", path))
 }
 
 fn read_json_object(path: &Path) -> Map<String, Value> {

@@ -10,12 +10,12 @@
 //! 이유로 실패하면(권한·자원 부족 등) 판정하지 않고 오류로 물러난다 — 살아 있는 오퍼레이터의 이름을 빼앗지 않는다.
 //! 지울 때는 격리 이름으로 rename 한 뒤 inode 가 증거를 세운 그 파일인지 보고, 아니면 되돌린다.
 //! 아직 옮기지 않은 것: 하드링크 미지원 파일시스템 폴백(macOS APFS 는 하드링크를 지원한다).
+use harkroom_os::ipc::{UnixListener, UnixStream};
 use harkroom_proto::p3::DaemonIdentity;
 use harkroom_roots::{EndpointPaths, daemon_endpoint_paths};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 const MAX_CLAIM_ATTEMPTS: u32 = 3;
 
@@ -39,11 +39,7 @@ pub fn random_hex(n: usize) -> std::io::Result<String> {
 
 fn write_private(path: &str, body: &[u8]) -> std::io::Result<()> {
     let tmp = format!("{path}.{}", random_hex(4)?);
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let mut f = harkroom_os::privfs::create_new_private(std::path::Path::new(&tmp))?;
     f.write_all(body)?;
     f.sync_all()?;
     fs::rename(&tmp, path)
@@ -62,7 +58,7 @@ pub fn probe_socket(path: &str) -> Probe {
     // 소켓이 아닌 파일(보통 파일·심볼릭 링크 등)은 잔해가 아니다. Linux 는 이런 파일에 connect 하면 ECONNREFUSED 를
     // 돌려줘(macOS 는 다른 오류) 잔해로 읽힐 수 있으므로 connect 전에 lstat 으로 갈라 판정을 보류한다(C1).
     if let Ok(m) = fs::symlink_metadata(path)
-        && !m.file_type().is_socket()
+        && !harkroom_os::ipc::is_socket_file(&m)
     {
         return Probe::Other(std::io::Error::new(
             ErrorKind::InvalidInput,
@@ -171,7 +167,7 @@ fn reclaim_socket_name(socket_path: &str, evidenced: Option<Inode>) -> std::io::
 pub fn claim(root: &str, identity: &DaemonIdentity) -> std::io::Result<ClaimOutcome> {
     let paths = daemon_endpoint_paths(root);
     fs::create_dir_all(&paths.dir)?;
-    fs::set_permissions(&paths.dir, fs::Permissions::from_mode(0o700))?;
+    harkroom_os::privfs::set_dir_private(std::path::Path::new(&paths.dir))?;
     for _ in 0..MAX_CLAIM_ATTEMPTS {
         let temp = format!("{}/.p{}", paths.dir, random_hex(5)?);
         let listener = UnixListener::bind(&temp)?;

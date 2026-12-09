@@ -753,15 +753,7 @@ fn now_ms() -> u128 {
 }
 
 fn write_private(path: &Path, body: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    f.write_all(body.as_bytes())
+    harkroom_os::privfs::write_truncate(path, body.as_bytes())
 }
 
 fn enqueue(job: Job) {

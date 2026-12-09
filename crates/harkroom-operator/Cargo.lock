@@ -212,6 +212,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "harkroom-accounts",
+ "harkroom-os",
  "harkroom-proto",
  "harkroom-roots",
  "indexmap",
@@ -224,6 +225,13 @@ dependencies = [
  "tungstenite",
  "ureq",
  "webpki-roots",
+]
+
+[[package]]
+name = "harkroom-os"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

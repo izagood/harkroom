@@ -1,5 +1,7 @@
 //! 정본 `mentionTurn.ts` 1607~1687·1755~1787 의 순서·코드를 붙잡는다.
 use super::*;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const MODEL: &str = "gpt-5.1";
