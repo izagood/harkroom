@@ -172,19 +172,22 @@ pub(crate) fn change_line_by(
     };
     let by_kind = if by_agent { "agent" } else { "human" };
     // H3 D10 — 하네스를 골랐으면 맨 앞에 적는다. 하네스만 골랐으면(모델·effort 비움) 그 하네스의 기본 모델로 돈다
-    // (security n1 — 전에는 「설정 모델 로 정했습니다」로 읽혀 모델을 지운 것처럼 보였다).
+    // (security n1 — 전에는 「설정 모델 로 정했습니다」로 읽혀 모델을 지운 것처럼 보였다). 괄호 없이 `·` 로 잇는다.
     let harness = harness.filter(|h| !h.is_empty());
     let value = row.map(|(m, e)| {
         let e = e.filter(|e| !e.is_empty());
         let mut parts: Vec<String> = Vec::new();
-        match (harness, m.filter(|m| !m.is_empty()), e) {
-            (Some(h), None, None) => parts.push(format!("{h} (하네스 기본 모델)")),
-            (h, m, e) => {
-                parts.extend(h.map(str::to_owned));
-                parts.push(m.unwrap_or("설정 모델").to_owned());
-                parts.extend(e.map(str::to_owned));
+        let m = m.filter(|m| !m.is_empty());
+        // designer #3 — 하네스를 골랐는데 모델이 비면 그 하네스의 기본 모델로 돈다. 「설정 모델」은 에이전트 설정
+        // (곧 기본 하네스)의 모델이라 codex 턴을 claude 모델로 읽게 하므로, 하네스가 있으면 늘 「하네스 기본 모델」.
+        match harness {
+            Some(h) => {
+                parts.push(h.to_owned());
+                parts.push(m.unwrap_or("하네스 기본 모델").to_owned());
             }
+            None => parts.push(m.unwrap_or("설정 모델").to_owned()),
         }
+        parts.extend(e.map(str::to_owned));
         parts.join(" · ")
     });
     let mut meta = Map::new();
@@ -720,10 +723,23 @@ mod tests {
         let (body, meta) = change_line_by(A, G, "scout", Some((None, None)), Some("codex"), true);
         assert_eq!(
             body,
-            "{account}님이 이 스레드에서 scout 의 모델을 codex (하네스 기본 모델) 로 정했습니다 (에이전트 지정). 다음 턴부터 적용됩니다."
+            "{account}님이 이 스레드에서 scout 의 모델을 codex · 하네스 기본 모델 로 정했습니다 (에이전트 지정). 다음 턴부터 적용됩니다."
         );
         assert_eq!(meta["threadAgentModel"]["harness"], "codex");
-        assert_eq!(meta["i18n"]["args"]["value"], "codex (하네스 기본 모델)");
+        assert_eq!(meta["i18n"]["args"]["value"], "codex · 하네스 기본 모델");
+        // designer #3 — 하네스와 effort만 고르면 「설정 모델」(기본 하네스의 모델)이 아니라 하네스 기본 모델.
+        let (body, _) = change_line_by(
+            A,
+            G,
+            "scout",
+            Some((None, Some("high"))),
+            Some("codex"),
+            true,
+        );
+        assert!(body.contains("모델을 codex · 하네스 기본 모델 · high 로 정했습니다"));
+        // 하네스가 없으면 옛 꼴.
+        let (body, _) = change_line_by(A, G, "scout", Some((None, Some("high"))), None, true);
+        assert!(body.contains("모델을 설정 모델 · high 로 정했습니다"));
         let (body, _) = change_line_by(
             A,
             G,

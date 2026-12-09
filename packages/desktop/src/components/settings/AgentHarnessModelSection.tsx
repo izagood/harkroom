@@ -7,12 +7,13 @@
  *
  * - **소유자에게만 그린다**(서버 문이 사람·소유자 `owner_only`).
  * - 기본 하네스 줄은 바꾸지 않는다 — 위 「모델」 칸(`agent_config.model`)이 그 줄이다(서버도 409 `primary_via_agent`).
- *   같은 값을 두 곳에 두면 어느 쪽이 이기는지 헷갈린다. 그 줄은 위 칸을 가리키는 글만 둔다.
+ *   같은 값을 두 곳에 두면 어느 쪽이 이기는지 헷갈린다. 그 줄은 **지금 값**(저장된 모델·effort)만 보이고 위에서 바꾼다고 적는다
+ *   (designer #3038 block 2 — 「하네스 기본값 쓰기」면 위 칸이 숨어 가리킬 곳이 없으니 값을 보인다).
  * - 집합이 기본 하네스 하나뿐이면 절을 그리지 않는다(고칠 줄이 없다).
  * - 읽기가 실패하면(옛 서버·권한 없음 404) **절을 그리지 않는다**.
  * - 모델 목록은 배정 기기의 능력(`caps[harness].models`)이다. 모르면 직접 입력으로 물러선다(`ModelPicker`).
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AgentView, HarnessModel, OperatorCapabilities } from '@harkroom/shared';
 import { getController } from '../../state/controller';
 import { useT } from '../../i18n/useT';
@@ -53,8 +54,13 @@ export function AgentHarnessModelSection({ agent, caps, disabled }: { agent: Age
       <p className="mt-1 text-meta text-fg-subtle">{t('agents.harnessModels.note')}</p>
       <ul className="mt-2 flex flex-col gap-2">
         <li className="flex flex-wrap items-center gap-2 text-meta" data-testid="harness-model-primary">
-          <span className="rounded-row bg-surface-sunken px-1.5 py-0.5 font-mono text-fg">{primary}</span>
-          <span className="text-fg-subtle">{t('agents.harnessModels.primary')}</span>
+          <span className="rounded-row bg-surface-sunken px-1.5 py-0.5 font-mono text-fg" aria-label={`${t('agents.harnessModels.primaryAria')} ${primary}`}>{primary}</span>
+          <span className="text-fg-subtle">
+            {t('agents.harnessModels.primary', {
+              model: agent.model || t('agents.harnessModels.harnessDefault'),
+              effort: agent.effort || t('agents.harnessModels.harnessDefault'),
+            })}
+          </span>
         </li>
         {others.map((r) => (
           <HarnessModelLine
@@ -80,14 +86,21 @@ function HarnessModelLine({ agentId, row, models, disabled, onSaved }: {
   const [effort, setEffort] = useState(row.effort ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** 저장이 됐다는 표시를 2초 보인다(designer n3 — 전에는 단추가 꺼지는 것뿐이었다). */
+  const [saved, setSaved] = useState(false);
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (savedTimer.current) clearTimeout(savedTimer.current); }, []);
   useEffect(() => { setModel(row.model ?? ''); setEffort(row.effort ?? ''); }, [row.model, row.effort]);
   const dirty = (model.trim() || null) !== row.model || (effort || null) !== row.effort;
   const off = busy || disabled;
 
   const save = async () => {
-    setBusy(true); setError(null);
+    setBusy(true); setError(null); setSaved(false);
     try {
       onSaved(await getController().setAgentHarnessModel(agentId, row.harness, model.trim() || null, effort || null));
+      setSaved(true);
+      if (savedTimer.current) clearTimeout(savedTimer.current);
+      savedTimer.current = setTimeout(() => setSaved(false), 2000);
     } catch (err) {
       setError(t('agents.harnessModels.saveFailed', { reason: errorText(err, t) }));
     } finally {
@@ -101,7 +114,14 @@ function HarnessModelLine({ agentId, row, models, disabled, onSaved }: {
         <span className="rounded-row bg-surface-sunken px-1.5 py-0.5 font-mono text-meta text-fg">{row.harness}</span>
         <label className="min-w-0">
           <span className="sr-only">{t('agents.harnessModels.model', { harness: row.harness })}</span>
-          <ModelPicker className={FIELD} value={model} models={models} onChange={setModel} />
+          <ModelPicker
+            className={FIELD}
+            value={model}
+            models={models}
+            onChange={setModel}
+            disabled={off}
+            ariaLabel={t('agents.harnessModels.model', { harness: row.harness })}
+          />
         </label>
         <select
           className={FIELD}
@@ -123,6 +143,7 @@ function HarnessModelLine({ agentId, row, models, disabled, onSaved }: {
           {t('agents.harnessModels.save')}
         </button>
       </div>
+      {saved && <p role="status" className="text-meta text-fg-subtle" data-testid={`harness-model-saved-${row.harness}`}>{t('agents.harnessModels.saved')}</p>}
       {error && <p role="alert" className="text-meta text-danger">{error}</p>}
     </li>
   );

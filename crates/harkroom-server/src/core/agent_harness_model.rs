@@ -70,9 +70,12 @@ const OWNER_SQL: &str = "select c.owner_account_id::text, c.harness
  where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null";
 const LIST_SQL: &str = "select h.harness, h.model, h.effort from agent_harness h \
  where h.agent_id = $1::uuid order by h.position";
-/// 집합 안의 그 하네스만 고친다 — 0행이면 집합 밖(404).
+/// 집합 안의 그 하네스만 고친다 — 0행이면 집합 밖(404). 소유 확인도 같은 문장에 묶는다(security n3 — 앞의
+/// `owner_of` 와 이 UPDATE 사이에 소유자가 넘어가면 옛 소유자가 한 번 쓸 수 있었다). 그 틈에 걸리면 0행이라 404 로 끝난다.
 const UPDATE_SQL: &str = "update agent_harness set model = $3, effort = $4 \
- where agent_id = $1::uuid and harness = $2 returning harness";
+ where agent_id = $1::uuid and harness = $2 \
+ and exists(select 1 from agent_config where account_id = $1::uuid and owner_account_id = $5::uuid) \
+ returning harness";
 
 /// 한 줄.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -278,6 +281,7 @@ pub async fn put(
         .bind(&harness)
         .bind(model.as_deref())
         .bind(effort.as_deref())
+        .bind(&me.id)
         .fetch_optional(w)
         .await
     {
@@ -341,6 +345,13 @@ pub fn routes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_binds_owner_in_the_same_statement() {
+        // security n3 — 소유 확인과 쓰기가 한 문장이어야 그 사이 소유자가 바뀌어도 옛 소유자가 못 쓴다.
+        assert!(UPDATE_SQL.contains("owner_account_id = $5::uuid"));
+        assert!(UPDATE_SQL.contains("where agent_id = $1::uuid and harness = $2"));
+    }
 
     fn r(h: &str, m: Option<&str>) -> Row {
         Row {

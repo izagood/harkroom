@@ -2737,6 +2737,13 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     </label>
                   </div>
                 )}
+
+                {/* H8(H0 D4): 하네스별 기본 모델. 하네스 집합은 풀·키 줄이 정하니(D3) 예전 「더 돌릴 하네스」 체크 칸은 없앴다.
+                    하네스·모델을 고르는 곳이 한 탭에 모이도록 실행 탭 모델 절 맨 아래에 둔다(designer #3038 block 1 — 전에는 권한 탭).
+                    서버 문이 사람·소유자라서 소유자에게만 그린다. 옛 서버(404)면 절이 스스로 숨는다. */}
+                {selected && myId !== undefined && selected.ownerAccountId === myId && (
+                  <AgentHarnessModelSection agent={selected} caps={modelCaps} disabled={busy} />
+                )}
                 </FieldGroup>
                 );
                 // 풀 순서(RT6): 상세에서는 「기기 로그인」 줄 안에 접혀 서고, 만들기에서는 [계정 풀] 칸에 펼쳐 선다 — 같은 부품이다.
@@ -3274,12 +3281,6 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   admin 이어도 소유자가 아니면 그리지 않는다(저장이 403 owner_only). */}
               {selected && myId !== undefined && selected.ownerAccountId === myId && (
                 <AgentPickableSection agent={selected} disabled={busy} />
-              )}
-
-              {/* H8(H0 D4): 하네스별 기본 모델. 하네스 집합은 풀·키 줄이 정하니(D3) 예전 「더 돌릴 하네스」 체크 칸은 없앴다.
-                  서버 문이 사람·소유자라서 소유자에게만 그린다. 옛 서버(404)면 절이 스스로 숨는다. */}
-              {selected && myId !== undefined && selected.ownerAccountId === myId && (
-                <AgentHarnessModelSection agent={selected} caps={modelCaps} disabled={busy} />
               )}
 
                 </>) : undefined}

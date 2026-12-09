@@ -5600,7 +5600,10 @@ export const en = {
   /** 에이전트 상세의 배정(스펙 §3). 배정이 곧 "어디서 돌리나"다 — 앱은 러너를 띄우지 않는다. */
   'agents.harnessModels.heading': "Default model per harness",
   'agents.harnessModels.note': "The model and effort this agent uses when it runs on that harness. Which harness it runs on comes from its pool and key lines. Leave blank to use that harness’s default.",
-  'agents.harnessModels.primary': "Default harness — the Model and Effort fields above are this line",
+  'agents.harnessModels.primary': "{model} · {effort} — change it above",
+  'agents.harnessModels.primaryAria': "Default harness",
+  'agents.harnessModels.harnessDefault': "harness default",
+  'agents.harnessModels.saved': "Saved",
   'agents.harnessModels.model': "{harness} default model",
   'agents.harnessModels.effort': "{harness} default effort",
   'agents.harnessModels.save': "Save",

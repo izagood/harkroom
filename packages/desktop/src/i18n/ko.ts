@@ -3568,7 +3568,10 @@ export const ko = {
 
   'agents.harnessModels.heading': "하네스별 기본 모델",
   'agents.harnessModels.note': "에이전트가 그 하네스로 돌 때 쓰는 모델·effort 다. 어느 하네스로 돌지는 풀·키 줄이 정한다. 비우면 그 하네스의 기본값으로 돈다.",
-  'agents.harnessModels.primary': "기본 하네스 — 위 「모델」·「Effort」 칸이 이 줄이다",
+  'agents.harnessModels.primary': "{model} · {effort} — 위에서 바꾼다",
+  'agents.harnessModels.primaryAria': "기본 하네스",
+  'agents.harnessModels.harnessDefault': "하네스 기본",
+  'agents.harnessModels.saved': "저장됨",
   'agents.harnessModels.model': "{harness} 기본 모델",
   'agents.harnessModels.effort': "{harness} 기본 effort",
   'agents.harnessModels.save': "저장",
