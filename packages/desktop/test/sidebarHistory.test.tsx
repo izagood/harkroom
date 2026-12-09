@@ -252,7 +252,7 @@ describe('뒤로/앞으로 탐색', () => {
 });
 
 describe('키보드 단축키', () => {
-  it('입력 요소에 포커스가 있으면 ⌘\\ 는 가로채지 않고, ⌘[·⌘] 는 이동한다', () => {
+  it('입력 요소에 포커스가 있어도 ⌘[·⌘] 는 이동하고 ⌘\\ 는 사이드바를 접는다', () => {
     const c = fakeController();
     useAppStore.getState().set({
       history: [
@@ -275,7 +275,8 @@ describe('키보드 단축키', () => {
     // 포커스는 대개 작성창에 있으므로 뒤로·앞으로는 입력 중에도 먹는다(`historyShortcut.test.tsx`). 글자 `[` 는 조합키 없이 쳐진다.
     expect(c.goBack).toHaveBeenCalledTimes(1);
     expect(c.goForward).toHaveBeenCalledTimes(1);
-    expect(screen.getByText('Harkroom')).toBeTruthy();
+    // ⌘\\ 도 조합키라 입력 중에 먹는다(`lib/appChord`).
+    expect(sidebarStorage.loadCollapsed()).toBe(true);
 
     document.body.removeChild(input);
   });

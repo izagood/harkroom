@@ -37,6 +37,7 @@ import { Profile } from './Profile';
 import { ChannelDirectory } from './ChannelDirectory';
 import type { SectionId } from './settings/sections';
 import { useT } from '../i18n/useT';
+import { appChordYields } from '../lib/appChord';
 import { historyShortcut } from '../lib/historyShortcut';
 
 const reloginNotWired: ReloginDone = async () => { throw new Error('relogin is not wired'); };
@@ -223,11 +224,12 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
         return;
       }
 
-      // 입력 요소에 포커스가 있으면 단축키를 가로채지 않는다.
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
-        return;
-      }
+      /*
+       * 아래 단축키도 **입력 중에 먹는다** — 예전에는 입력 요소에 포커스가 있으면 통째로 돌아가서, 작성창에 커서가
+       * 있는 동안 ⌘⇧O·⌘K·⌘\ 가 죽어 있었다. 모두 ⌘/Ctrl 조합이라 타이핑과 부딪치지 않는다. 안쪽 처리기가 이미
+       * 쓴 키(작성창의 ⌘K 링크)·조합 중·터미널·겹창 입력칸은 양보한다(`lib/appChord`).
+       */
+      if (!(e.metaKey || e.ctrlKey) || appChordYields(e)) return;
 
       /**
        * ⌘⇧O — **포커스가 있는 쪽**을 새 창으로 뗀다(판 3). 스레드 패널 안이면 그 스레드를, 아니면 채널을 옮긴다(W1:
