@@ -166,6 +166,21 @@ describe('설정 › 이 머신의 오퍼레이터 「시작」 줄', () => {
     expect(screen.queryByTestId('login-item-chip')).toBeNull();
     expect(screen.getByTestId('login-item-row').textContent).toContain(en['loginItem.row.system']);
   });
+
+  it('Linux 에서는 같은 상태를 「밖에서 꺼졌거나 지워짐」으로 — macOS 로그인 항목 문구를 쓰지 않는다', async () => {
+    const plat = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64');
+    try {
+      loginItemStorage.setWanted(true);
+      setLoginItemSurface(fakeSurface('off'));
+      render(<ThisOperatorSettings />);
+      await waitFor(() => expect(screen.getByTestId('login-item-row').dataset.state).toBe('system'));
+      const text = screen.getByTestId('login-item-row').textContent ?? '';
+      expect(text).toContain(en['loginItem.row.systemLinux']);
+      expect(text).not.toContain(en['loginItem.row.system']);
+    } finally {
+      plat.mockRestore();
+    }
+  });
 });
 
 describe('작업 화면의 띠', () => {
