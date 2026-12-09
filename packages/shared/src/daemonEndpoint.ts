@@ -151,6 +151,8 @@ export interface DaemonEndpointPaths {
   socketPath: string;
   pidPath: string;
   tokenPath: string;
+  /** Windows 에서 지금 pipe 이름 한 줄을 적어 두는 파일(`operator-v1.pipe`). 유닉스는 쓰지 않는다. */
+  pipeNamePath: string;
 }
 
 /**
@@ -188,6 +190,7 @@ export function daemonEndpointPaths(
     socketPath: join(dir, `${base}.sock`),
     pidPath: join(dir, `${base}.pid`),
     tokenPath: join(dir, `${base}.token`),
+    pipeNamePath: join(dir, `${base}.pipe`),
   };
 }
 
