@@ -9,7 +9,9 @@
 //!   흔적 한 줄. 통지 실패 사유는 로그로만(글로 가지 않는다).
 
 use crate::account_assign::ClaudeAccount;
-use crate::account_failover::{AccountFailure, FailureOf, Mark, pool_limit_until_ms};
+use crate::account_failover::{
+    AccountFailure, AccountFailureKind, FailureOf, Mark, pool_limit_until_ms,
+};
 use crate::account_marks;
 use crate::fail_text::{account_trail_reason, fail_body_text, with_account_trail};
 use crate::mcp::{FailOpts, HarkroomMcpClient};
@@ -370,6 +372,19 @@ impl<I: MentionIo, H: MentionHooks> RunDeps<AttemptError> for MentionDeps<'_, I,
             self.hooks.now() as f64,
             &harkroom_accounts::reset_time::parse_reset,
         ) else {
+            // 전부 한도였는데 풀림 시각을 못 읽었으면 알리지 않는다 — 그 사실을 한 줄 남긴다(조용히 빠지면 원인이 안 보인다).
+            let all_quota = last.is_some_and(|f| f.kind == AccountFailureKind::Quota)
+                && trail.iter().all(|f| f.kind == AccountFailureKind::Quota);
+            if all_quota {
+                let texts: Vec<&str> = trail
+                    .iter()
+                    .filter_map(|f| f.resets_at.as_deref())
+                    .chain(last.and_then(|f| f.resets_at.as_deref()))
+                    .collect();
+                self.hooks.log(&format!(
+                    "  {mention_id} 풀림 시각 못 읽음: {texts:?} — 한도를 서버에 알리지 않는다"
+                ));
+            }
             return false;
         };
         // 최선 노력 — 한 번 보내고 로그 한 줄. 실패(옛 서버·임대 없음·안 닿음)는 `false` 라 이 턴의 결말을 바꾸지 않는다.
