@@ -115,13 +115,13 @@ void main() {
 
   test('resultEntryName — 멘션으로 시작하는 보고는 앞 멘션·링크·** 를 떼고 이름을 단다(designer 1)', () {
     final e = groupThreadResults(rows([
-      _row('r1', 1, 'report', body: '<@2c8c1910-0000-4000-8000-000000000001> **s9 끝** — 근거 harkroom://message/abc\n둘째 줄 https://example.com/x'),
+      _row('r1', 1, 'report', body: '<@00000000-0000-4000-8000-000000000001> **s9 끝** — 근거 harkroom://message/abc\n둘째 줄 https://example.com/x'),
     ])).single;
     // displayBody 를 거친 본문(`<@id>` → `@handle`)을 주면 그것으로 만든다.
-    expect(resultEntryName(e, shown: '@jb **s9 끝** — 근거 harkroom://message/abc\n둘째 줄'), 's9 끝 — 근거 ↗');
+    expect(resultEntryName(e, shown: '@bob **s9 끝** — 근거 harkroom://message/abc\n둘째 줄'), 's9 끝 — 근거 ↗');
     // 안 줘도(모르는 계정) 토큰을 떼어 낸다.
     expect(resultEntryName(e), 's9 끝 — 근거 ↗');
-    expect(cleanResultText('@jb 보고 `x`\n둘째 https://a.b/c'), '@jb 보고 x\n둘째 ↗');
+    expect(cleanResultText('@bob 보고 `x`\n둘째 https://a.b/c'), '@bob 보고 x\n둘째 ↗');
     // 찾기는 원문 기준 그대로.
     expect(filterThreadResults([e], 'example.com', ResultFilter.all), hasLength(1));
   });
