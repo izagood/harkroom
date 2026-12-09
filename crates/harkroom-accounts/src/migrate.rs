@@ -104,6 +104,15 @@ fn migrate_locked(
     get: &impl Fn(&str) -> Option<String>,
 ) -> Result<MigrateOutcome, String> {
     let pool_dir = root.join(CODEX_DEFAULT_POOL);
+    // 풀 자리가 링크·파일이면 그 너머로 옮기거나 권한을 바꾸지 않는다 — 진짜 디렉터리이거나 없을 때만 간다.
+    match fs::symlink_metadata(&pool_dir) {
+        Ok(m) if !m.is_dir() => {
+            return Err("default 풀 자리가 디렉터리가 아니어서 옮기지 않았다".into());
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(_) => return Err("default 풀 자리를 읽지 못했다".into()),
+    }
     // 이름이 `default` 인 평평한 계정은 풀 폴더와 겹친다 — 손대지 않고 멈춘다(사람이 이름을 바꾼다).
     if crate::account_logged_in(harness, &pool_dir) {
         return Err("옛 계정 하나의 이름이 예약된 풀 이름과 같아 옮기지 않았다".into());
@@ -203,6 +212,10 @@ pub fn legacy_store_dir(
     root: &Path,
     get: impl Fn(&str) -> Option<String>,
 ) -> std::path::PathBuf {
+    // 커뮤니티마다 모드는 옮기기를 건너뛰므로([`migrate_legacy_layout`]) 여기서도 뿌리를 쓴다 — 같은 판정.
+    if get("HARKROOM_OPERATOR_PER_COMMUNITY").as_deref() == Some("1") {
+        return root.to_path_buf();
+    }
     let pooled = harness.spec().legacy == LegacyLayout::FlatActive
         && pools_file_path(harness, root, get).is_ok_and(|p| fs::symlink_metadata(p).is_ok());
     if pooled {

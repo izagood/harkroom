@@ -226,3 +226,51 @@ fn codex_per_community_is_skipped() {
         Ok(MigrateOutcome::SkippedPerCommunity)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn codex_default_slot_that_is_a_symlink_is_refused() {
+    let root = tmp("default-link");
+    let elsewhere = tmp("default-link-target");
+    flat(&root, &["a1"], "a1");
+    std::os::unix::fs::symlink(&elsewhere, root.join(CODEX_DEFAULT_POOL)).unwrap();
+    assert!(migrate_legacy_layout(AccountHarness::Codex, env(&root), &root).is_err());
+    assert!(
+        root.join("a1/auth.json").is_file(),
+        "링크 너머로 옮기지 않는다"
+    );
+    assert!(!elsewhere.join("a1").exists());
+    assert!(!root.join("pools.json").exists());
+}
+
+#[test]
+fn codex_default_slot_that_is_a_file_is_refused() {
+    let root = tmp("default-file");
+    flat(&root, &["a1"], "a1");
+    fs::write(root.join(CODEX_DEFAULT_POOL), b"x").unwrap();
+    assert!(migrate_legacy_layout(AccountHarness::Codex, env(&root), &root).is_err());
+    assert!(root.join("a1/auth.json").is_file());
+}
+
+#[test]
+fn legacy_store_dir_uses_root_in_per_community_mode() {
+    let root = tmp("legacy-percomm");
+    flat(&root, &["a1"], "a1");
+    let h = AccountHarness::Codex;
+    assert!(matches!(
+        migrate_legacy_layout(h, env(&root), &root),
+        Ok(MigrateOutcome::Migrated { .. })
+    ));
+    assert_eq!(
+        harkroom_accounts::legacy_store_dir(h, &root, env(&root)),
+        root.join(CODEX_DEFAULT_POOL)
+    );
+    let per = |k: &str| match k {
+        "HARKROOM_OPERATOR_PER_COMMUNITY" => Some("1".to_string()),
+        k if k == AccountHarness::Codex.accounts_dir_env() => {
+            Some(root.to_string_lossy().into_owned())
+        }
+        _ => None,
+    };
+    assert_eq!(harkroom_accounts::legacy_store_dir(h, &root, per), root);
+}

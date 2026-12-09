@@ -158,6 +158,12 @@ impl CodexLogins {
     pub fn start(&self, account: &str) -> Result<String, String> {
         // TS 는 `under`(글자 판정)다. 여기는 계정 칸이 심링크면 거절한다(만들고 자식에게 넘길 자리라 좁힌다).
         let codex_home = under_no_symlink(&self.inner.root, account)?;
+        self.start_at(account, codex_home)
+    }
+
+    /// 부른 쪽이 고른(이미 뿌리 안·심링크 아님을 확인한) 계정 디렉터리로 로그인을 띄운다 — 풀 단위 요청(H11b)이 쓴다.
+    /// `account` 는 표시·중복 판정용 이름이다.
+    pub fn start_at(&self, account: &str, codex_home: PathBuf) -> Result<String, String> {
         let mut table = self.table();
         if let Some(live) = table.values().find(|l| !l.settled) {
             // 콜백 포트가 하나다 — 계정이 달라도 둘을 동시에 띄우면 뒤의 것이 포트를 못 잡는다.

@@ -667,6 +667,23 @@ async fn codex_accounts_provider_usage(
     .await
 }
 
+/// H11b — 하네스 공통 계정 요청 하나. 웹뷰가 넘기는 것은 동사(고정 목록)·하네스 이름·이름들의 표뿐이다 —
+/// 경로·프로그램은 없다. 동사·이름 문법은 `daemon_client::harness_account_request` 가 재고, 나머지는 데몬이 잰다.
+#[tauri::command]
+async fn harness_accounts_request(
+    app: tauri::AppHandle,
+    verb: String,
+    harness: String,
+    payload: Option<serde_json::Value>,
+    community: Option<String>,
+) -> Result<serde_json::Value, String> {
+    on_daemon_pool(app, move |app, state| {
+        let (conn, _kind) = daemon_client::ensure_daemon(app, state, community.as_deref())?;
+        conn.harness_accounts_request(&verb, &harness, payload)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn codex_accounts_list(
     app: tauri::AppHandle,
@@ -1320,6 +1337,7 @@ fn main() {
             claude_accounts_provider_usage,
             codex_accounts_provider_usage,
             codex_accounts_list,
+            harness_accounts_request,
             codex_account_login_start,
             codex_account_login_cancel,
             codex_account_remove,

@@ -246,6 +246,21 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             }
             match crate::codex_accounts::active_file_path(&codex_root, |k| std::env::var(k).ok()) {
                 Ok(active_path) => {
+                    // H11b — 화면의 풀 단위 요청(`accounts*{harness:codex}`)은 진짜 뿌리 위 풀 포트로 간다.
+                    match harkroom_accounts::pools_file_path(
+                        harkroom_accounts::AccountHarness::Codex,
+                        &codex_root,
+                        |k| std::env::var(k).ok(),
+                    ) {
+                        Ok(pools_path) => {
+                            state.set_codex_pools(crate::claude_accounts::ClaudeAccounts::pooled(
+                                codex_root.clone(),
+                                pools_path,
+                                Box::new(crate::codex_accounts::status_from_disk),
+                            ))
+                        }
+                        Err(e) => eprintln!("codex 계정 풀을 배선하지 않는다: {e}"),
+                    }
                     // 옮긴 뒤면 옛 codex 요청(목록·로그인·삭제)은 `default` 풀 폴더를 다룬다. `active.json` 은 뿌리에 그대로 둔다.
                     let codex_root = harkroom_accounts::legacy_store_dir(
                         harkroom_accounts::AccountHarness::Codex,

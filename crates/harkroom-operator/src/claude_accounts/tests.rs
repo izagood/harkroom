@@ -538,3 +538,44 @@ fn move_refuses_pools() {
     );
     fs::remove_dir_all(d).ok();
 }
+
+/// H11b — codex 뿌리에 같은 풀 포트를 씌운다: 상태는 끼운 함수로, 계정 표식 `auth.json` 도 계정으로 본다.
+#[test]
+fn pooled_port_lists_codex_pools_with_injected_status() {
+    let root = std::env::temp_dir().join(format!("hk-codex-pooled-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("default/a1")).unwrap();
+    fs::write(root.join("default/a1/auth.json"), b"{}").unwrap();
+    fs::write(root.join("active.json"), b"{\"active\":\"a1\"}").unwrap();
+    let pools = root.join("pools.json");
+    fs::write(
+        &pools,
+        br#"{"defaultPool":"default","order":{"default":["a1"]}}"#,
+    )
+    .unwrap();
+    // 평평하게 남은 계정 하나 — 풀 밖(strays)으로 보여야 옮길 수 있다.
+    fs::create_dir_all(root.join("b2")).unwrap();
+    fs::write(root.join("b2/auth.json"), b"{}").unwrap();
+    let port = ClaudeAccounts::pooled(
+        root.clone(),
+        pools.clone(),
+        Box::new(|d: &Path| json!({ "loggedIn": d.join("auth.json").is_file() })),
+    );
+    let snap = port.list();
+    assert_eq!(snap["mode"], "pools");
+    assert_eq!(snap["defaultPool"], "default");
+    assert_eq!(snap["pools"][0]["name"], "default");
+    assert_eq!(snap["pools"][0]["accounts"][0]["name"], "a1");
+    assert_eq!(snap["pools"][0]["accounts"][0]["status"]["loggedIn"], true);
+    assert_eq!(snap["strays"], json!(["b2"]));
+    port.configure(
+        &json!({ "defaultPool": "default", "order": { "default": ["a1"], "team": [] } }),
+    )
+    .unwrap();
+    assert!(root.join("team").is_dir());
+    assert_eq!(port.move_account("b2", "team").unwrap()["loggedIn"], true);
+    assert!(root.join("team/b2/auth.json").is_file());
+    port.remove_account("team", "b2").unwrap();
+    assert!(!root.join("team/b2").exists());
+    let _ = fs::remove_dir_all(&root);
+}

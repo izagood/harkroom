@@ -1,13 +1,16 @@
 /**
- * 설정 > **제공업체 계정**(2026-09-28). 하네스마다 한 칸이 세로로 쌓인다 — Claude, Codex, OpenCode·Cursor(표시만).
+ * 설정 > **제공업체 계정**(2026-09-28). 하네스마다 한 칸이 세로로 쌓인다 — 데몬 하네스 등록부(`accountsHarnesses`)의
+ * 줄마다 같은 풀 UI(`HarnessAccountsSection`, H11b 2026-12-09), 그 뒤에 등록부 밖 OpenCode·Cursor(표시만).
  *
  * 한 화면에 모은 이유: 계정은 "이 기기에서 어느 로그인으로 에이전트를 돌리나"라는 **한 질문**
  * 이고, 하네스마다 설정 항목을 따로 두면 사람은 codex 계정을 claude 화면 옆에서 찾지 못한다.
  * 섹션 id 는 `claude-accounts` 그대로다 — 저장된 마지막 섹션·딴 화면의 배선이 그 값을 들고 있다.
  */
+import { useEffect, useState } from 'react';
+
 import { useT } from '../../i18n/useT';
-import { ClaudeAccountsSettings } from './ClaudeAccountsSettings';
-import { CodexAccountsSettings } from './CodexAccountsSettings';
+import { FALLBACK_HARNESSES, hasHarnessAccountsSurface, listHarnesses, type HarnessSpec } from '../../lib/harnessAccounts';
+import { HarnessAccountsSection } from './ClaudeAccountsSettings';
 import { CursorAccountsCard, OpenCodeAccountsCard } from './ProviderInfoCards';
 import { SettingsPage } from './primitives';
 
@@ -20,13 +23,24 @@ const PROVIDER_GRID = 'grid grid-cols-1 items-start gap-x-6 gap-y-8 pt-8 [&>sect
 
 export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agentId: string) => void } = {}) {
   const t = useT();
+  // 등록부는 데몬이 정본이다(K2). 답이 오기 전·옛 데몬이면 H11a 전과 같은 두 칸(claude·codex)을 그린다.
+  const [harnesses, setHarnesses] = useState<readonly HarnessSpec[]>(FALLBACK_HARNESSES);
+  useEffect(() => {
+    if (!hasHarnessAccountsSurface()) return;
+    let dead = false;
+    void listHarnesses().then((rows) => { if (!dead) setHarnesses(rows); });
+    return () => { dead = true; };
+  }, []);
+  const [first, ...rest] = harnesses;
   return (
     <SettingsPage section="claude-accounts" description={t('providerAccounts.page.subtitle')} layout="list">
-      {/* Claude 는 계정끼리 숫자를 견주는 표라 꽉 찬 폭을 쓴다. 나머지 하네스 칸은 넓은 창에서 2·3단으로 선다
-          (설정 폭 시안 v1 list) — 한 칸에 계정 몇 줄뿐이라 2200px 로 늘이면 이름과 단추가 멀어진다. */}
-      <ClaudeAccountsSettings embedded onOpenAgent={onOpenAgent} />
+      {/* 첫 하네스(claude)는 계정끼리 숫자를 견주는 표라 꽉 찬 폭을 쓴다. 나머지 하네스 칸은 넓은 창에서 2·3단으로 선다
+          (설정 폭 시안 v1 list) — 같은 풀 UI 지만 계정 몇 줄뿐이라 2200px 로 늘이면 이름과 단추가 멀어진다. */}
+      {first && <HarnessAccountsSection key={first.harness} spec={first} embedded onOpenAgent={onOpenAgent} />}
       <div data-testid="provider-accounts-grid" className={PROVIDER_GRID}>
-        <CodexAccountsSettings />
+        {rest.map((spec) => (
+          <HarnessAccountsSection key={spec.harness} spec={spec} embedded onOpenAgent={onOpenAgent} />
+        ))}
         <OpenCodeAccountsCard />
         <CursorAccountsCard />
       </div>
