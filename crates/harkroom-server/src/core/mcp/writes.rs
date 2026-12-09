@@ -71,6 +71,8 @@ pub const SERVED: &[&str] = &[
     "turn.context",
     // EC5 — 결정 장부. 읽기는 읽기 풀, 쓰기(`add`)는 [`McpWrites::decision`] 이 있을 때만(없으면 `unavailable`).
     "thread.decision",
+    // 스레드 제목 — 한 번 적기. 쓰기는 [`McpWrites::title`] 이 있을 때만(없으면 `unavailable`).
+    "thread.title",
 ];
 
 /// TS 가 조건부로 싣는 도구 — `/mcp/admit` 이 `registered: true` 라고 답했을 때만 Rust 가 답한다([`super::route::serve`]).
@@ -144,6 +146,8 @@ pub struct McpWrites {
     pub note: Option<PgPool>,
     /// `thread.decision`(EC5) 쓰기 — `thread_decision::THREAD_DECISION_PRIVILEGES`.
     pub decision: Option<PgPool>,
+    /// `thread.title` 쓰기 — `thread_title::THREAD_TITLE_PRIVILEGES`.
+    pub title: Option<PgPool>,
     /// `thread.plan` 읽기(S5.4 A4a) — 읽기 풀에 `thread_plan_read::THREAD_PLAN_READ_PRIVILEGES` 가 다 있을 때만 참. 쓰기 풀은 쓰지 않는다.
     pub plan_read: bool,
     /// `thread.plan` 쓰기·`thread.plan.item`(S5.4 A4b2) — `plan_read` 에 더해 `plan_write::PLAN_WRITE_PRIVILEGES`.
@@ -310,6 +314,9 @@ pub async fn answer(
         return Some(
             super::thread_decision::answer(read, writes.decision.as_ref(), me, args).await,
         );
+    }
+    if tool == "thread.title" {
+        return Some(super::thread_title::answer(read, writes.title.as_ref(), me, args).await);
     }
     if tool == "thread.plan" {
         if !writes.plan_read {

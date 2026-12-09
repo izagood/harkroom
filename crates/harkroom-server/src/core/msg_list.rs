@@ -948,6 +948,45 @@ async fn attach_plan_progress(
             r.body.push('}');
         }
     }
+    attach_thread_title(conn, rows, &roots).await
+}
+
+/// 스레드 제목(마이그 250) — 제목이 적힌 머리 행에만 `threadTitle: { agent, manual }` 을 단다(없으면 키가 없다 → 앱은 규칙 제목).
+/// 계획판 목표는 여기 싣지 않는다 — 앱이 계획판을 읽은 자리에서 끼운다.
+async fn attach_thread_title(
+    conn: &mut sqlx::PgConnection,
+    rows: &mut [Row],
+    roots: &[String],
+) -> Result<(), sqlx::Error> {
+    let got: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "select thread_root_id::text, agent_title, manual_title from thread_title \
+         where thread_root_id = any($1::uuid[]) and (agent_title is not null or manual_title is not null)",
+    )
+    .bind(roots)
+    .fetch_all(&mut *conn)
+    .await?;
+    if got.is_empty() {
+        return Ok(());
+    }
+    let titles: HashMap<String, Value> = got
+        .into_iter()
+        .map(|(id, agent, manual)| {
+            (
+                id,
+                super::thread_title::TitleRow { agent, manual }.to_json(),
+            )
+        })
+        .collect();
+    for r in rows.iter_mut().filter(|r| r.is_root) {
+        if let Some(t) = titles.get(&r.id)
+            && r.body.ends_with('}')
+        {
+            r.body.pop();
+            r.body.push_str(",\"threadTitle\":");
+            r.body.push_str(&t.to_string());
+            r.body.push('}');
+        }
+    }
     Ok(())
 }
 
