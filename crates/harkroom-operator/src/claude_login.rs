@@ -179,13 +179,10 @@ fn new_login_id() -> String {
     )
 }
 
-fn signal(child: &Child, sig: i32) {
-    if let Ok(pid) = i32::try_from(child.id()) {
-        // SAFETY: 아직 거두지 않은 내 자식의 pid 다(표 잠금 안에서 `settled` 를 본 뒤에만 부른다).
-        unsafe {
-            libc::kill(pid, sig);
-        }
-    }
+/// 아직 거두지 않은 내 자식만 부른다(표 잠금 안에서 `settled` 를 본 뒤). 유닉스 TERM/KILL, Windows 는 둘 다
+/// 손잡이로 `TerminateProcess` — `harkroom_os::proctree::stop_child`.
+fn signal(child: &Child, force: bool) {
+    harkroom_os::proctree::stop_child(child, force);
 }
 
 impl ClaudeLogins {
@@ -403,7 +400,7 @@ impl ClaudeLogins {
             let Some(l) = table.get(id).filter(|l| !l.settled) else {
                 return;
             };
-            signal(&l.child, libc::SIGTERM);
+            signal(&l.child, false);
         }
         let me = self.clone();
         let id = id.to_string();
@@ -412,7 +409,7 @@ impl ClaudeLogins {
             std::thread::sleep(grace);
             let table = me.table();
             if let Some(l) = table.get(&id).filter(|l| !l.settled) {
-                signal(&l.child, libc::SIGKILL);
+                signal(&l.child, true);
             }
         });
     }
@@ -424,8 +421,8 @@ impl ClaudeLogins {
             if l.settled {
                 continue;
             }
-            signal(&l.child, libc::SIGTERM);
-            signal(&l.child, libc::SIGKILL);
+            signal(&l.child, false);
+            signal(&l.child, true);
             let _ = l.child.wait();
             l.settled = true;
         }

@@ -167,3 +167,11 @@ pub fn kill_process_group(pid: u32) -> KillGroup {
 
 #[cfg(test)]
 mod tests;
+
+/// 아직 거두지 않은 내 자식을 끝낸다(로그인 자식 등). `force` 가 아니면 SIGTERM, 맞으면 SIGKILL.
+/// 부르는 쪽이 자식을 거두기 전에만 부른다 — 거둔 뒤라면 번호가 남의 것일 수 있다.
+pub fn stop_child(child: &std::process::Child, force: bool) {
+    if let Ok(pid) = i32::try_from(child.id()) {
+        signal_sent(pid, if force { libc::SIGKILL } else { libc::SIGTERM });
+    }
+}
