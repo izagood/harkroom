@@ -368,7 +368,7 @@ fn verify_server(h: &OwnedHandle) -> io::Result<()> {
         return Err(denied());
     }
     let tok = unsafe { OwnedHandle::from_raw_handle(tok) };
-    if !token_user_is_me(&mut token_info_of(&tok, TokenUser)?)? {
+    if !token_user_is_me(&token_info_of(&tok, TokenUser)?)? {
         return Err(denied());
     }
     Ok(())
@@ -390,7 +390,7 @@ fn client_is_me(h: HANDLE) -> io::Result<bool> {
         return Err(open_err);
     }
     let tok = unsafe { OwnedHandle::from_raw_handle(tok) };
-    token_user_is_me(&mut token_info_of(&tok, TokenUser)?)
+    token_user_is_me(&token_info_of(&tok, TokenUser)?)
 }
 
 /// pipe 서버. 다음 인스턴스를 미리 하나 만들어 두고 `accept` 마다 붙은 것을 내준다(접속마다 스레드 모델 그대로).
