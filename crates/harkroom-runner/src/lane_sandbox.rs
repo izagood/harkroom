@@ -31,9 +31,10 @@ pub fn lane_needs_bwrap(harness: AgentHarness, os: &str) -> bool {
 }
 
 /// 이 OS 에서는 lane 턴의 하위 프로세스 격리를 믿을 수 없어 lane 턴을 늘 막는가(하네스 무관). `os` 는
-/// `std::env::consts::OS` 꼴. Windows 는 실측 전까지 막는다(소유자 결정 2026-12-10, 닫힌 쪽).
+/// `std::env::consts::OS` 꼴. 허용 목록이다: 격리를 확인한 linux·macos 밖은 모두 막는다(닫힌 쪽).
+/// Windows 는 실측 전까지 여기서 막힌다(소유자 결정 2026-12-10).
 pub fn lane_blocked_on_os(os: &str) -> bool {
-    os == "windows"
+    !matches!(os, "linux" | "macos")
 }
 
 #[cfg(unix)]
@@ -73,9 +74,9 @@ pub fn lane_sandbox_missing(harness: AgentHarness) -> bool {
     lane_blocked_on_os(os)
         || lane_needs_bwrap(harness, os)
             && !bwrap_found(
-            std::env::var_os("PATH").as_deref(),
-            Path::new(CLAUDE_MANAGED_SETTINGS_LINUX),
-        )
+                std::env::var_os("PATH").as_deref(),
+                Path::new(CLAUDE_MANAGED_SETTINGS_LINUX),
+            )
 }
 
 #[cfg(test)]

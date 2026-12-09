@@ -1,8 +1,8 @@
 use super::*;
 use std::fs;
-use std::path::PathBuf;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 
 #[cfg(unix)]
 fn dir(tag: &str) -> PathBuf {
@@ -35,11 +35,14 @@ fn only_linux_claude_lane_needs_bwrap() {
     }
 }
 
-/// 결정 #9(소유자 2026-12-10) — Windows lane 턴은 실측 전까지 하네스와 상관없이 막는다. 다른 OS 는 이 관문을 쓰지 않는다.
+/// 결정 #9(소유자 2026-12-10) — Windows lane 턴은 실측 전까지 하네스와 상관없이 막는다. 허용 목록이라
+/// linux·macos 밖(freebsd 등 모르는 OS)도 막힌다.
 #[test]
 fn windows_blocks_every_lane_turn() {
-    assert!(lane_blocked_on_os("windows"));
-    for os in ["linux", "macos", "freebsd"] {
+    for os in ["windows", "freebsd", "openbsd", ""] {
+        assert!(lane_blocked_on_os(os), "{os}");
+    }
+    for os in ["linux", "macos"] {
         assert!(!lane_blocked_on_os(os), "{os}");
     }
 }
