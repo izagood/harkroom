@@ -369,17 +369,14 @@ fn write_back_auth(file: &Path, source: &Path) -> bool {
 
 /// 링크가 아닌 0700 폴더를 만든다(이미 있으면 권한만 맞춘다). 링크·폴더 아님이면 거절한다.
 fn private_dir(dir: &Path) -> io::Result<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
+    harkroom_os::privfs::create_dir_all_private(dir)?;
     if !fs::symlink_metadata(dir)?.file_type().is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "codex 홈 자리가 폴더가 아니다",
         ));
     }
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+    harkroom_os::privfs::set_dir_private(dir)
 }
 
 /// 계정마다의 격리 홈 뿌리 — 계정 없는 홈(`<state>/codex-home`)의 형제 `codex-homes`.

@@ -11,9 +11,7 @@
 //! [`ProviderLaneError`] 코드(`workspace_protected`) 하나뿐이라 서버로 경로가 나갈 길이 없다.
 
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::adapter::{
@@ -215,21 +213,10 @@ impl TurnMarker {
     }
 }
 
+/// 이미 있던 폴더는 mode 가 먹지 않는다 — 링크·남의 것(턴 연결 nit ⑥)·열린 권한이면 쓰지 않는다(공용 `/tmp` 로 떨어지지 않게 한
+/// 까닭과 같다). 몸통은 `os::privfs::ensure_owned_private_dir`.
 fn ensure_private_dir(dir: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    // 이미 있던 폴더는 mode 가 먹지 않는다 — 링크·남의 것·열린 권한이면 쓰지 않는다(공용 `/tmp` 로 떨어지지 않게 한 까닭과 같다).
-    let meta = fs::symlink_metadata(dir)?;
-    if !meta.is_dir() {
-        return Err(io::Error::other("not a directory"));
-    }
-    if meta.permissions().mode() & 0o077 != 0 {
-        return Err(io::Error::other("group/other access"));
-    }
-    // 남의 폴더면 쓰지 않는다(턴 연결 nit ⑥) — 권한이 닫혀 있어도 주인이 다르면 그 사람이 읽는다.
-    if meta.uid() != unsafe { libc::geteuid() } {
-        return Err(io::Error::other("not owned by this user"));
-    }
-    Ok(())
+    harkroom_os::privfs::ensure_owned_private_dir(dir)
 }
 
 /// 표식 파일 자리 `<state_dir>/<종류>/<새 id>`. 폴더를 못 만들면 None — 정본처럼 그 표식 없이 돈다(MCP 준비는 기다리지 않고,

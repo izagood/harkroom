@@ -104,11 +104,7 @@ pub fn ensure_opencode_home(o: &EnsureOpencodeHome<'_>) -> Result<PathBuf, Ensur
 }
 
 fn private_dir(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
+    harkroom_os::privfs::create_dir_all_private(dir)
 }
 
 fn read_json(path: &Path) -> Option<Map<String, Value>> {

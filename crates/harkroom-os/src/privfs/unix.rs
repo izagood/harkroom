@@ -1,0 +1,133 @@
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+
+/// `tmp` 에 0600 새 파일(`create_new`·`O_NOFOLLOW`)로 쓰고 fsync 한 뒤 `path` 로 rename 한다. 실패하면 `tmp` 를 지운다.
+/// 그 자리에 링크가 있어도 링크를 따라가 대상을 덮지 않고 링크째 바뀐다. `tmp` 이름은 호출부가 짓는다.
+pub fn write_via_tmp(tmp: &Path, path: &Path, body: &[u8]) -> io::Result<()> {
+    let res = (|| {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(tmp)?;
+        f.write_all(body)?;
+        f.sync_all()?;
+        fs::rename(tmp, path)
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    res
+}
+
+/// `path` 를 0600 으로 열어(`create`·`truncate`) 그 자리에 쓴다. 새로 만들 때만 0600 이 먹는다(있던 파일의 권한은 그대로).
+pub fn write_truncate(path: &Path, body: &[u8]) -> io::Result<()> {
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    f.write_all(body)
+}
+
+/// `mkdir -p` — 새로 만드는 폴더만 0700(이미 있으면 그대로).
+pub fn create_dir_all_private(dir: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)
+}
+
+/// 그 자리의 권한을 0700 으로 맞춘다(링크면 대상을 따라간다 — `chmod` 와 같다).
+pub fn set_dir_private(dir: &Path) -> io::Result<()> {
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+}
+
+/// `mkdir -p`(0700) 뒤, 그 자리가 링크 아닌 폴더이고 그룹·남에게 닫혀 있고 내 것인지 본다. 아니면 쓰지 않게 오류.
+/// 이미 있던 폴더는 mode 가 먹지 않으므로 이 확인이 본체다.
+pub fn ensure_owned_private_dir(dir: &Path) -> io::Result<()> {
+    create_dir_all_private(dir)?;
+    let meta = fs::symlink_metadata(dir)?;
+    if !meta.is_dir() {
+        return Err(io::Error::other("not a directory"));
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        return Err(io::Error::other("group/other access"));
+    }
+    if meta.uid() != unsafe { libc::geteuid() } {
+        return Err(io::Error::other("not owned by this user"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn tmpdir(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("hk-os-privfs-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn write_via_tmp_makes_0600_and_replaces_link_not_target() {
+        let d = tmpdir("tmp");
+        let target = d.join("target");
+        fs::write(&target, "keep").unwrap();
+        let path = d.join("f");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        write_via_tmp(&d.join("f.tmp"), &path, b"new").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+        let m = fs::symlink_metadata(&path).unwrap();
+        assert!(m.is_file());
+        assert_eq!(m.permissions().mode() & 0o777, 0o600);
+        assert!(!d.join("f.tmp").exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn write_via_tmp_refuses_linked_tmp_and_cleans_up() {
+        let d = tmpdir("tmplink");
+        std::os::unix::fs::symlink(d.join("nowhere"), d.join("t")).unwrap();
+        assert!(write_via_tmp(&d.join("t"), &d.join("f"), b"x").is_err());
+        assert!(fs::symlink_metadata(d.join("t")).is_err());
+        assert!(!d.join("nowhere").exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn ensure_owned_private_dir_refuses_open_mode_and_links() {
+        let d = tmpdir("own");
+        let ok = d.join("a/b");
+        ensure_owned_private_dir(&ok).unwrap();
+        assert_eq!(
+            fs::metadata(&ok).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let open = d.join("open");
+        fs::create_dir(&open).unwrap();
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(ensure_owned_private_dir(&open).is_err());
+        std::os::unix::fs::symlink(&ok, d.join("ln")).unwrap();
+        assert!(ensure_owned_private_dir(&d.join("ln")).is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn write_truncate_new_file_is_0600() {
+        let d = tmpdir("trunc");
+        let p = d.join("f");
+        write_truncate(&p, b"one").unwrap();
+        write_truncate(&p, b"2").unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "2");
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::remove_dir_all(&d).unwrap();
+    }
+}

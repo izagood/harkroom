@@ -1,6 +1,7 @@
 //! 정본 `packages/agent/test/piHome.test.ts` 의 경우를 옮긴 것 + Rust 쪽에서 좁힌 자리.
 use super::*;
 use crate::adapter::{AgentHarness, adapter};
+use std::os::unix::fs::PermissionsExt;
 
 struct Tmp(PathBuf);
 impl Drop for Tmp {
