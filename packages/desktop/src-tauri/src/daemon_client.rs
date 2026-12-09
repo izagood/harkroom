@@ -1505,7 +1505,33 @@ fn parse_procargs2(buf: &[u8]) -> Option<Vec<PathBuf>> {
     Some(out)
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Windows: 실행 파일 경로만(`QueryFullProcessImageNameW`). 남의 argv(PEB)는 읽지 않는다 — Windows 오퍼레이터는
+/// Rust 사이드카(`harkroom-operator.exe`)라 실행 파일이 곧 `entryPath` 다(node 스크립트 오퍼레이터는 Windows 에 없다).
+/// 열 권한은 `PROCESS_QUERY_LIMITED_INFORMATION` 하나 — 같은 사용자 프로세스면 열린다. 못 열면 None(내리지 않는다).
+#[cfg(windows)]
+fn process_image(pid: u32) -> Option<Vec<PathBuf>> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: 핸들 상속 없음. 실패하면 null.
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if h.is_null() {
+        return None;
+    }
+    let mut buf = vec![0u16; 32_768];
+    let mut len = buf.len() as u32;
+    // SAFETY: buf 는 len 칸이다. 성공하면 len 에 NUL 뺀 길이가 온다.
+    let ok = unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) };
+    // SAFETY: 위에서 연 핸들이다.
+    unsafe { CloseHandle(h) };
+    if ok == 0 || len == 0 {
+        return None;
+    }
+    buf.truncate(len as usize);
+    Some(vec![PathBuf::from(std::ffi::OsString::from_wide(&buf))])
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn process_image(pid: u32) -> Option<Vec<PathBuf>> {
     let mut out = vec![std::fs::read_link(format!("/proc/{pid}/exe")).ok()?];
     if let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) {

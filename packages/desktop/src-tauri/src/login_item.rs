@@ -290,27 +290,201 @@ pub fn open_settings() -> Result<(), String> {
     Err("not available on Linux".into())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+/// Windows: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 의 `Harkroom` 값(W5). macOS 로그인 항목·XDG
+/// autostart 와 같은 뜻 — 로그인하면 앱째 **창 없이** 뜬다(`--autostart` 인자로 `launched_at_login` 이 안다).
+///
+/// 사용자별 설치(NSIS currentUser)라 HKCU 만 쓴다 — 관리자 권한이 필요 없고 다른 사용자에게 번지지 않는다.
+/// 우리가 쓴 값인지는 값 글이 `--autostart` 로 끝나는지로 가린다 — 끄기는 그런 값만 지운다.
+/// 작업 관리자 › 시작 앱에서 사람이 「사용 안 함」으로 바꾸면 Windows 는 `…\Explorer\StartupApproved\Run` 에 표시를
+/// 남기고 Run 값은 그대로 둔다. 그때는 다음 로그인에 뜨지 않으므로 **꺼짐**으로 읽고, 앱에서 다시 켜면 그 표시를 지운다
+/// (사람이 이 앱에서 켜기를 고른 것이 가장 새 뜻이다).
+#[cfg(windows)]
+mod win {
+    use super::Status;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
+        KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
+    };
+
+    pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    pub const APPROVED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+    pub const VALUE: &str = "Harkroom";
+    pub const ARG: &str = "--autostart";
+
+    fn wide(s: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    /// Run 값 글: 실행 파일은 따옴표로 감싼다(경로에 빈칸이 있을 수 있다 — `%LOCALAPPDATA%\Programs\…`).
+    pub fn command_line(exe: &str) -> String {
+        format!("\"{exe}\" {ARG}")
+    }
+
+    pub fn is_ours(value: &str) -> bool {
+        value.trim_end().ends_with(ARG)
+    }
+
+    /// StartupApproved 값의 첫 바이트: 짝수(02·06 …)면 사용, 홀수(03·07 …)면 사람이 끔. 값이 없으면 사용.
+    pub fn approved(raw: Option<&[u8]>) -> bool {
+        raw.and_then(|b| b.first()).is_none_or(|b| b & 1 == 0)
+    }
+
+    struct Key(HKEY);
+    impl Drop for Key {
+        fn drop(&mut self) {
+            // SAFETY: open 이 돌려준 열린 키다.
+            unsafe { RegCloseKey(self.0) };
+        }
+    }
+
+    fn open(path: &str, access: u32) -> Result<Key, u32> {
+        let p = wide(path);
+        let mut h: HKEY = std::ptr::null_mut();
+        // SAFETY: p 는 NUL 로 끝난다. 없으면 만든다(HKCU 아래 사용자 키 — Run 은 보통 이미 있다).
+        let rc = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                p.as_ptr(),
+                0,
+                std::ptr::null(),
+                REG_OPTION_NON_VOLATILE,
+                access,
+                std::ptr::null(),
+                &mut h,
+                std::ptr::null_mut(),
+            )
+        };
+        if rc == ERROR_SUCCESS { Ok(Key(h)) } else { Err(rc) }
+    }
+
+    fn get(path: &str, flags: u32) -> Option<Vec<u8>> {
+        let p = wide(path);
+        let v = wide(VALUE);
+        let mut len: u32 = 0;
+        // SAFETY: 크기만 묻는다(버퍼 null).
+        let rc = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, p.as_ptr(), v.as_ptr(), flags, std::ptr::null_mut(), std::ptr::null_mut(), &mut len)
+        };
+        if rc != ERROR_SUCCESS || len == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; len as usize];
+        // SAFETY: buf 는 len 바이트다. 커널이 돌려준 len 만 남긴다.
+        let rc = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, p.as_ptr(), v.as_ptr(), flags, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut len)
+        };
+        if rc != ERROR_SUCCESS {
+            return None;
+        }
+        buf.truncate(len as usize);
+        Some(buf)
+    }
+
+    fn run_value() -> Option<String> {
+        let raw = get(RUN_KEY, RRF_RT_REG_SZ)?;
+        let u: Vec<u16> =
+            (0..raw.len() / 2).map(|i| u16::from_le_bytes([raw[2 * i], raw[2 * i + 1]])).take_while(|&c| c != 0).collect();
+        Some(String::from_utf16_lossy(&u))
+    }
+
+    pub fn status() -> Status {
+        match run_value() {
+            Some(v) if is_ours(&v) && approved(get(APPROVED_KEY, RRF_RT_REG_BINARY).as_deref()) => Status::On,
+            _ => Status::Off,
+        }
+    }
+
+    fn delete(path: &str) -> Result<(), String> {
+        let key = match open(path, KEY_SET_VALUE) {
+            Ok(k) => k,
+            Err(rc) => return Err(format!("open {path}: {rc}")),
+        };
+        let v = wide(VALUE);
+        // SAFETY: 열린 키, NUL 로 끝나는 이름.
+        let rc = unsafe { RegDeleteValueW(key.0, v.as_ptr()) };
+        if rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND { Ok(()) } else { Err(format!("delete {path}: {rc}")) }
+    }
+
+    pub fn set(enabled: bool) -> Result<Status, String> {
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let exe = exe.into_os_string().into_string().map_err(|_| "executable path is not UTF-8".to_string())?;
+            let key = open(RUN_KEY, KEY_SET_VALUE | KEY_QUERY_VALUE).map_err(|rc| format!("open Run: {rc}"))?;
+            let data = wide(&command_line(&exe));
+            let v = wide(VALUE);
+            // SAFETY: data 는 NUL 포함 UTF-16, 크기는 바이트로 준다.
+            let rc = unsafe {
+                windows_sys::Win32::System::Registry::RegSetValueExW(
+                    key.0,
+                    v.as_ptr(),
+                    0,
+                    REG_SZ,
+                    data.as_ptr().cast(),
+                    (data.len() * 2) as u32,
+                )
+            };
+            if rc != ERROR_SUCCESS {
+                return Err(format!("set Run: {rc}"));
+            }
+            // 작업 관리자에서 꺼 둔 표시가 있으면 지운다(머리 주석).
+            if get(APPROVED_KEY, RRF_RT_REG_BINARY).is_some() {
+                delete(APPROVED_KEY)?;
+            }
+        } else {
+            match run_value() {
+                Some(v) if is_ours(&v) => delete(RUN_KEY)?,
+                Some(_) => return Err("the Harkroom Run entry was not written by Harkroom".into()),
+                None => {}
+            }
+        }
+        Ok(status())
+    }
+
+    pub fn launched_at_login() -> bool {
+        std::env::args().skip(1).any(|a| a == ARG)
+    }
+}
+
+#[cfg(windows)]
+pub use win::{launched_at_login, set, status};
+
+#[cfg(windows)]
+pub fn raw_status() -> Option<isize> {
+    Some(match status() {
+        Status::On => 1,
+        _ => 0,
+    })
+}
+
+/// Windows 는 토글이 곧 그 설정이다(작업 관리자 › 시작 앱에서 끈 것도 위 status 가 읽는다).
+#[cfg(windows)]
+pub fn open_settings() -> Result<(), String> {
+    Err("not available on Windows".into())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn status() -> Status {
     Status::Unsupported
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn set(_enabled: bool) -> Result<Status, String> {
     Err("not supported on this OS yet".into())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn open_settings() -> Result<(), String> {
     Err("not supported on this OS yet".into())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn raw_status() -> Option<isize> {
     None
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn launched_at_login() -> bool {
     false
 }
@@ -365,5 +539,26 @@ mod tests {
             assert_eq!(status_of(None), Status::Off);
         }
     }
-}
 
+    #[cfg(windows)]
+    mod win_tests {
+        use super::super::win::*;
+
+        #[test]
+        fn run_값은_따옴표_exe_와_autostart_이고_그런_값만_우리_것() {
+            let v = command_line(r"C:\Users\a b\AppData\Local\Programs\Harkroom\harkroom.exe");
+            assert_eq!(v, "\"C:\\Users\\a b\\AppData\\Local\\Programs\\Harkroom\\harkroom.exe\" --autostart");
+            assert!(is_ours(&v));
+            assert!(!is_ours(r"C:\other\harkroom.exe"));
+        }
+
+        #[test]
+        fn startup_approved_홀수_첫_바이트만_꺼짐() {
+            assert!(approved(None));
+            assert!(approved(Some(&[2, 0, 0, 0])));
+            assert!(approved(Some(&[6, 0])));
+            assert!(!approved(Some(&[3, 0, 0, 0])));
+            assert!(!approved(Some(&[7])));
+        }
+    }
+}
