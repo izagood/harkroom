@@ -77,6 +77,11 @@ fn filetime_unix_sec(ft: FILETIME) -> Option<i64> {
 /// 장부에 적는 쪽과 대조하는 쪽이 같은 길로 읽는다. pid 를 못 열면(없음·권한) None.
 pub fn ps_boot_time_sec(pid: i32) -> Option<i64> {
     let p = Proc::open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    created_sec(&p)
+}
+
+/// 연 손잡이의 생성 시각(초 epoch).
+fn created_sec(p: &Proc) -> Option<i64> {
     let zero = FILETIME {
         dwLowDateTime: 0,
         dwHighDateTime: 0,
@@ -119,8 +124,8 @@ pub enum KillGroup {
     OwnGroup,
 }
 
-/// PTY 자식을 끝낸다(유닉스는 프로세스 그룹 SIGKILL). Windows 는 그 프로세스 하나만 `TerminateProcess` 한다 —
-/// 손자까지 걷는 것은 ConPTY 자식을 Job 에 넣는 W3b 에서다(그때 이 함수는 Job 을 끝내는 쪽으로 바뀐다).
+/// pid 로 그 프로세스 하나만 `TerminateProcess` 한다(유닉스는 프로세스 그룹 SIGKILL). 러너의 PTY 턴은 이것을 쓰지 않는다 —
+/// W3b 부터 `pty::PtyHandle::kill_group` 이 쥔 턴 Job 으로 끝내고 pid 로 다시 열지 않는다. 겉을 맞추려고 남긴다.
 pub fn kill_process_group(pid: u32) -> KillGroup {
     let Ok(pid) = i32::try_from(pid) else {
         return KillGroup::Invalid;
@@ -133,8 +138,8 @@ pub fn kill_process_group(pid: u32) -> KillGroup {
     let Some(p) = Proc::open(pid, PROCESS_TERMINATE) else {
         return KillGroup::Invalid;
     };
-    // SAFETY: PROCESS_TERMINATE 로 연 유효한 손잡이. 종료 코드 1 은 유닉스 SIGKILL 과 같은 「강제 종료」 표시다.
-    if unsafe { TerminateProcess(p.0, 1) } == 0 {
+    // SAFETY: PROCESS_TERMINATE 로 연 유효한 손잡이. 종료 코드는 다른 강제 종료와 같은 137 이다(security #3091 nit 1).
+    if unsafe { TerminateProcess(p.0, KILLED_EXIT_CODE) } == 0 {
         return KillGroup::Invalid;
     }
     KillGroup::Sent
@@ -155,6 +160,24 @@ pub fn terminate_process(pid: i32) -> bool {
         return false;
     };
     // SAFETY: PROCESS_TERMINATE 로 연 유효한 손잡이.
+    unsafe { TerminateProcess(p.0, KILLED_EXIT_CODE) != 0 }
+}
+
+/// 채택한 러너를 끝낸다 — 손잡이를 **먼저** 열고, **그 손잡이로** 생성 시각을 `boot_sec` 와 대조한 뒤, 같은 손잡이로
+/// `TerminateProcess`(137) 한다. 손잡이를 쥔 동안 번호가 재사용되지 않으므로 「대조 → pid 로 다시 열기」 사이의 틈이 없다
+/// (security #3092 nit 1). 시각이 다르거나 못 읽으면 끝내지 않는다. 자기 자신·시스템 번호는 거절한다. 끝냈으면 `true`.
+pub fn terminate_process_if_started(pid: i32, boot_sec: i64) -> bool {
+    // SAFETY: 인자 없는 읽기 호출.
+    if u32::try_from(pid).ok() == Some(unsafe { GetCurrentProcessId() }) {
+        return false;
+    }
+    let Some(p) = Proc::open(pid, PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION) else {
+        return false;
+    };
+    if created_sec(&p) != Some(boot_sec) {
+        return false;
+    }
+    // SAFETY: PROCESS_TERMINATE 로 연, 위에서 대조한 바로 그 손잡이다.
     unsafe { TerminateProcess(p.0, KILLED_EXIT_CODE) != 0 }
 }
 
@@ -194,6 +217,8 @@ mod tests {
         assert!(process_alive(me));
         assert!(ps_boot_time_sec(me).is_some());
         assert_eq!(kill_process_group(std::process::id()), KillGroup::OwnGroup);
+        let boot = ps_boot_time_sec(me).unwrap();
+        assert!(!terminate_process_if_started(me, boot), "자기 자신은 거절");
     }
 
     #[test]
