@@ -19,9 +19,11 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+mod migrate;
 mod pool_env;
 pub mod reset_time;
 pub mod tz;
+pub use migrate::{MigrateOutcome, legacy_store_dir, migrate_legacy_layout};
 pub use pool_env::{
     ACCOUNT_POOL_ENV, ACCOUNT_POOL_ENV_ALIAS, PoolEnvConflict, account_harness_of_server,
     forced_pool_env,
@@ -568,55 +570,198 @@ pub fn claude_named_pool_known(
 
 /// 계정 풀을 가진 하네스 — 풀은 (하네스, 이름)으로 가린다(CR3).
 ///
-/// **닫힌 enum** 이다: 계정 뿌리의 디렉터리 이름·env 이름은 아래 `match` 의 고정 글자에서만 나오고, 밖에서 온 글자는
-/// 경로에 닿지 않는다. 밖에서 온 이름은 [`AccountHarness::parse`] 로만 들인다.
+/// **닫힌 enum** 이다: 계정 뿌리의 디렉터리 이름·env 이름은 [`HARNESS_REGISTRY`] 의 고정 글자에서만 나오고, 밖에서 온
+/// 글자는 경로에 닿지 않는다. 밖에서 온 이름은 [`AccountHarness::parse`]·[`AccountHarness::from_runner_id`] 로만 들인다.
+/// 하네스마다 다른 것은 enum 의 `match` 가 아니라 등록부 줄 하나([`HarnessSpec`])에만 적는다(H11a).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AccountHarness {
     Claude,
     Codex,
 }
 
+/// 하네스 등록부(H11a) — 계정 풀을 가진 하네스마다 **줄 하나**. 하네스마다 다른 것은 여기 꽂음 칸뿐이고, 계정 저장소·
+/// 데몬 RPC·hello·러너 계정 축은 이 표를 읽기만 한다. 새 하네스는 이 표에 줄 하나 + 시험 줄 하나로 넣는다.
+pub const HARNESS_REGISTRY: &[HarnessSpec] = &[
+    HarnessSpec {
+        harness: AccountHarness::Claude,
+        runner_id: "claude-code",
+        id: "claude",
+        accounts_dir: "claude-accounts",
+        accounts_dir_env: "HARKROOM_CLAUDE_ACCOUNTS_DIR",
+        community_pools_file: "claude-pools.json",
+        home: HomeKind::Env("CLAUDE_CONFIG_DIR"),
+        login: LoginKind::CodePaste,
+        logged_in: LoggedInMarker::ClaudeCredentials,
+        usage: UsageKind::ClaudeOauth,
+        legacy: LegacyLayout::None,
+    },
+    HarnessSpec {
+        harness: AccountHarness::Codex,
+        runner_id: "codex",
+        id: "codex",
+        accounts_dir: "codex-accounts",
+        accounts_dir_env: "HARKROOM_CODEX_ACCOUNTS_DIR",
+        community_pools_file: "codex-pools.json",
+        home: HomeKind::Env("CODEX_HOME"),
+        login: LoginKind::Localhost,
+        logged_in: LoggedInMarker::File("auth.json"),
+        usage: UsageKind::CodexRateLimit,
+        legacy: LegacyLayout::FlatActive,
+    },
+];
+
+/// 등록부 한 줄 — 하네스 하나의 꽂음 칸(home·login·loggedIn·usage·legacy)과 고정 이름들.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HarnessSpec {
+    pub harness: AccountHarness,
+    /// 러너·서버 하네스 id(`agent_harness.harness`) — 등록부의 키다.
+    pub runner_id: &'static str,
+    /// 계정 저장 이름(데몬 RPC `{harness}`·풀 설정의 하네스 칸).
+    pub id: &'static str,
+    /// `<home>/.harkroom-agent/` 아래 계정 뿌리 디렉터리 이름(K1: 하네스마다 `<dir>-accounts/`).
+    pub accounts_dir: &'static str,
+    /// 계정 뿌리를 바꾸는 env.
+    pub accounts_dir_env: &'static str,
+    /// 커뮤니티마다 프로세스 모드에서 커뮤니티 뿌리 아래 풀 설정 파일 이름.
+    pub community_pools_file: &'static str,
+    /// 계정 폴더를 하네스 홈으로 넘기는 꼴.
+    pub home: HomeKind,
+    /// 로그인 방식(화면·데몬 login.* 이 고른다).
+    pub login: LoginKind,
+    /// 계정 폴더에 로그인 흔적이 있는지 보는 법(파일 있음만 — 값을 읽지 않는다).
+    pub logged_in: LoggedInMarker,
+    /// 사용량 공급자. 없으면 [`UsageKind::Unknown`](K4: 화면은 「모름」, 한도는 서버 표지로 안다).
+    pub usage: UsageKind,
+    /// 풀 이전의 옛 디스크 꼴 — 있으면 첫 기동 때 `default` 풀로 옮긴다([`migrate_legacy_layout`]).
+    pub legacy: LegacyLayout,
+}
+
+/// 계정 폴더를 하네스 홈으로 넘기는 꼴.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomeKind {
+    /// 그 env 에 계정 폴더를 준다(`CLAUDE_CONFIG_DIR`·`CODEX_HOME`).
+    Env(&'static str),
+}
+
+/// 로그인 방식.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginKind {
+    /// 브라우저에서 받은 코드를 붙여 넣는다.
+    CodePaste,
+    /// CLI 가 localhost 콜백을 연다.
+    Localhost,
+    /// 터미널에서 CLI 로그인 명령을 돌린다.
+    Terminal,
+}
+
+/// 로그인 흔적.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoggedInMarker {
+    /// 이 파일이 있으면 로그인됨.
+    File(&'static str),
+    /// claude: `.credentials.json` 이 있거나 `.claude.json` 의 `oauthAccount` 가 객체.
+    ClaudeCredentials,
+}
+
+/// 사용량 공급자.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageKind {
+    ClaudeOauth,
+    CodexRateLimit,
+    /// 계측 없음 — 화면은 「모름」.
+    Unknown,
+}
+
+/// 풀 이전의 옛 디스크 꼴.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LegacyLayout {
+    None,
+    /// `<뿌리>/<계정>/` 평평한 꼴 + `active.json` 하나(codex).
+    FlatActive,
+}
+
+impl LoginKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CodePaste => "codePaste",
+            Self::Localhost => "localhost",
+            Self::Terminal => "terminal",
+        }
+    }
+}
+
+impl UsageKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ClaudeOauth => "claudeOauth",
+            Self::CodexRateLimit => "codexRateLimit",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+impl HarnessSpec {
+    /// 데몬 `accounts.harnesses` 가 화면에 싣는 모양 — 고정 글자뿐이다(경로·env 이름은 싣지 않는다).
+    pub fn to_json(&self) -> Value {
+        json!({
+            "harness": self.id,
+            "runnerHarness": self.runner_id,
+            "login": self.login.as_str(),
+            "usage": self.usage.as_str(),
+        })
+    }
+}
+
 impl AccountHarness {
+    /// 등록부 순서 그대로.
     pub const ALL: [AccountHarness; 2] = [Self::Claude, Self::Codex];
 
-    /// 허용 목록(`claude`·`codex`)과 **글자 그대로** 같을 때만 받는다 — 다듬지도 대소문자를 접지도 않는다.
+    /// 이 하네스의 등록부 줄.
+    pub fn spec(self) -> &'static HarnessSpec {
+        HARNESS_REGISTRY
+            .iter()
+            .find(|s| s.harness == self)
+            .expect("every AccountHarness has a registry row")
+    }
+
+    /// 계정 저장 이름(`claude`·`codex`)과 **글자 그대로** 같을 때만 받는다 — 다듬지도 대소문자를 접지도 않는다.
     pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "claude" => Some(Self::Claude),
-            "codex" => Some(Self::Codex),
-            _ => None,
-        }
+        HARNESS_REGISTRY
+            .iter()
+            .find(|r| r.id == s)
+            .map(|r| r.harness)
+    }
+
+    /// 러너·서버 하네스 id(`claude-code`·`codex`)로 찾는다 — 등록부에 없으면 `None`.
+    pub fn from_runner_id(s: &str) -> Option<Self> {
+        HARNESS_REGISTRY
+            .iter()
+            .find(|r| r.runner_id == s)
+            .map(|r| r.harness)
     }
 
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-        }
+        self.spec().id
+    }
+
+    /// 러너·서버 하네스 id.
+    pub fn runner_id(self) -> &'static str {
+        self.spec().runner_id
     }
 
     /// `<home>/.harkroom-agent/` 아래 계정 뿌리의 디렉터리 이름.
     pub fn accounts_dir_name(self) -> &'static str {
-        match self {
-            Self::Claude => "claude-accounts",
-            Self::Codex => "codex-accounts",
-        }
+        self.spec().accounts_dir
     }
 
     /// 계정 뿌리를 바꾸는 env.
     pub fn accounts_dir_env(self) -> &'static str {
-        match self {
-            Self::Claude => "HARKROOM_CLAUDE_ACCOUNTS_DIR",
-            Self::Codex => "HARKROOM_CODEX_ACCOUNTS_DIR",
-        }
+        self.spec().accounts_dir_env
     }
 
     /// 커뮤니티마다 프로세스 모드에서 커뮤니티 뿌리 아래 풀 설정 파일 이름.
     fn community_pools_file(self) -> &'static str {
-        match self {
-            Self::Claude => "claude-pools.json",
-            Self::Codex => "codex-pools.json",
-        }
+        self.spec().community_pools_file
     }
 }
 
@@ -667,7 +812,7 @@ pub fn pools_file_path(
 pub const CODEX_DEFAULT_POOL: &str = "default";
 
 /// 오퍼레이터·러너의 `active_file_path`·`codex_active_file_path` 와 같은 자리.
-fn codex_active_file_path(
+pub(crate) fn codex_active_file_path(
     root: &Path,
     get: impl Fn(&str) -> Option<String>,
 ) -> Result<PathBuf, String> {
@@ -691,7 +836,12 @@ fn codex_default_pool_has_account(root: &Path, get: impl Fn(&str) -> Option<Stri
         .and_then(|p| fs::read(p).ok())
         .and_then(|b| serde_json::from_str::<Value>(&String::from_utf8_lossy(&b)).ok())
         .and_then(|v| v.get("active").and_then(name_of));
-    active.is_some_and(|a| fs::symlink_metadata(root.join(a).join("auth.json")).is_ok())
+    // 옮기는 중(H11a)에는 활성 계정이 이미 `default/<active>` 로 갔고 풀 설정은 아직 없을 수 있다 — 두 자리를 다 본다.
+    active.is_some_and(|a| {
+        fs::symlink_metadata(root.join(&a).join("auth.json")).is_ok()
+            || fs::symlink_metadata(root.join(CODEX_DEFAULT_POOL).join(&a).join("auth.json"))
+                .is_ok()
+    })
 }
 
 /// [`claude_named_pool_known`] 의 하네스판 — 어느 하네스든 **같은 넷**이 다 맞을 때만 참이다: 풀 설정 파일이 있고
@@ -719,10 +869,10 @@ pub struct PoolSize {
 }
 
 /// 계정 디렉터리 하나에 로그인 흔적이 있나([`PoolSize::usable`]).
-fn account_logged_in(harness: AccountHarness, dir: &Path) -> bool {
-    match harness {
-        AccountHarness::Codex => fs::symlink_metadata(dir.join("auth.json")).is_ok(),
-        AccountHarness::Claude => {
+pub fn account_logged_in(harness: AccountHarness, dir: &Path) -> bool {
+    match harness.spec().logged_in {
+        LoggedInMarker::File(f) => fs::symlink_metadata(dir.join(f)).is_ok(),
+        LoggedInMarker::ClaudeCredentials => {
             fs::symlink_metadata(dir.join(".credentials.json")).is_ok()
                 || fs::read(dir.join(".claude.json"))
                     .ok()
@@ -746,7 +896,10 @@ pub fn named_pool_size(
     let path = pools_file_path(harness, &root, &get).ok()?;
     let bytes = match fs::read(&path) {
         Ok(b) => b,
-        Err(e) if harness == AccountHarness::Codex && e.kind() == ErrorKind::NotFound => {
+        Err(e)
+            if harness.spec().legacy == LegacyLayout::FlatActive
+                && e.kind() == ErrorKind::NotFound =>
+        {
             return (name == CODEX_DEFAULT_POOL && codex_default_pool_has_account(&root, &get))
                 .then_some(PoolSize {
                     accounts: 1,
@@ -810,7 +963,7 @@ pub fn known_pool_sizes(
         .into_iter()
         .map(|a| a.name)
         .collect();
-    if harness == AccountHarness::Codex {
+    if harness.spec().legacy == LegacyLayout::FlatActive {
         names.push(CODEX_DEFAULT_POOL.to_string());
     }
     names.sort();

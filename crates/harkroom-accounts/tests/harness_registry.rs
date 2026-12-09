@@ -1,0 +1,228 @@
+//! 하네스 등록부(H11a) + codex 옛 꼴 → `default` 풀 옮기기. 실제 디렉터리로 잰다.
+use harkroom_accounts::{
+    AccountHarness, CODEX_DEFAULT_POOL, HARNESS_REGISTRY, LegacyLayout, MigrateOutcome,
+    account_harness_of_server, is_account_name, known_pool_names, known_pool_sizes,
+    migrate_legacy_layout, named_pool_known, pools_file_path,
+};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn tmp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("hk-acct-reg-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn env(root: &Path) -> impl Fn(&str) -> Option<String> + '_ {
+    move |k| {
+        (k == AccountHarness::Codex.accounts_dir_env()).then(|| root.to_string_lossy().into_owned())
+    }
+}
+
+/// 옛 꼴: `<뿌리>/<계정>/auth.json` + `active.json`.
+fn flat(root: &Path, accounts: &[&str], active: &str) {
+    for a in accounts {
+        fs::create_dir_all(root.join(a)).unwrap();
+        fs::write(root.join(a).join("auth.json"), b"{}").unwrap();
+    }
+    fs::write(
+        root.join("active.json"),
+        format!("{{\"active\":\"{active}\"}}"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn registry_rows_are_unique_and_cover_all() {
+    assert_eq!(HARNESS_REGISTRY.len(), AccountHarness::ALL.len());
+    for (row, h) in HARNESS_REGISTRY.iter().zip(AccountHarness::ALL) {
+        assert_eq!(row.harness, h, "ALL 은 등록부 순서");
+        assert_eq!(h.spec(), row);
+        assert!(is_account_name(row.id));
+        assert_eq!(AccountHarness::parse(row.id), Some(h));
+        assert_eq!(AccountHarness::from_runner_id(row.runner_id), Some(h));
+        assert_eq!(account_harness_of_server(row.runner_id), Some(h));
+        assert!(
+            row.accounts_dir.ends_with("-accounts"),
+            "K1: <dir>-accounts"
+        );
+        let n = HARNESS_REGISTRY
+            .iter()
+            .filter(|r| {
+                r.id == row.id
+                    || r.runner_id == row.runner_id
+                    || r.accounts_dir == row.accounts_dir
+                    || r.accounts_dir_env == row.accounts_dir_env
+            })
+            .count();
+        assert_eq!(n, 1, "등록부 키가 겹친다: {}", row.id);
+        let j = row.to_json();
+        assert_eq!(j["harness"], row.id);
+        assert!(j.get("accountsDir").is_none(), "경로·env 는 싣지 않는다");
+    }
+    // 러너 id 와 저장 이름은 섞지 않는다.
+    assert_eq!(AccountHarness::from_runner_id("claude"), None);
+    assert_eq!(AccountHarness::parse("claude-code"), None);
+    assert_eq!(AccountHarness::from_runner_id("gemini"), None);
+}
+
+#[test]
+fn only_codex_has_legacy_flat_layout() {
+    assert_eq!(AccountHarness::Claude.spec().legacy, LegacyLayout::None);
+    assert_eq!(
+        AccountHarness::Codex.spec().legacy,
+        LegacyLayout::FlatActive
+    );
+    let home = tmp("claude-skip");
+    assert_eq!(
+        migrate_legacy_layout(AccountHarness::Claude, |_| None, &home),
+        Ok(MigrateOutcome::NotNeeded)
+    );
+}
+
+/// 운영 꼴: 평평한 활성 계정 하나 → 서버가 본 풀 이름은 옮기기 전후 모두 `default`(정체 보존).
+#[test]
+fn codex_flat_migrates_to_default_pool_and_name_stays_default() {
+    let root = tmp("one");
+    flat(&root, &["acct-a"], "acct-a");
+    let h = AccountHarness::Codex;
+    assert_eq!(
+        known_pool_names(h, env(&root), &root),
+        vec![CODEX_DEFAULT_POOL]
+    );
+
+    let out = migrate_legacy_layout(h, env(&root), &root).unwrap();
+    assert_eq!(out, MigrateOutcome::Migrated { accounts: 1 });
+    assert!(root.join("default/acct-a/auth.json").is_file());
+    assert!(!root.join("acct-a").exists());
+    assert!(!root.join(".pool-migrate.lock").exists());
+    assert!(pools_file_path(h, &root, env(&root)).unwrap().is_file());
+
+    let sizes = known_pool_sizes(h, env(&root), &root);
+    assert_eq!(sizes.len(), 1);
+    assert_eq!(sizes[0].0, CODEX_DEFAULT_POOL);
+    assert_eq!((sizes[0].1.accounts, sizes[0].1.usable), (1, 1));
+    // 다시 불러도 같다.
+    assert_eq!(
+        migrate_legacy_layout(h, env(&root), &root),
+        Ok(MigrateOutcome::NotNeeded)
+    );
+}
+
+#[test]
+fn codex_migration_puts_active_first_in_order() {
+    let root = tmp("many");
+    flat(&root, &["a1", "b2", "c3"], "b2");
+    let h = AccountHarness::Codex;
+    assert_eq!(
+        migrate_legacy_layout(h, env(&root), &root),
+        Ok(MigrateOutcome::Migrated { accounts: 3 })
+    );
+    let cfg: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("pools.json")).unwrap()).unwrap();
+    assert_eq!(cfg["defaultPool"], "default");
+    assert_eq!(
+        cfg["order"]["default"],
+        serde_json::json!(["b2", "a1", "c3"])
+    );
+    assert!(cfg.get("agents").is_none(), "K3: agents 맵은 쓰지 않는다");
+}
+
+/// 확정점(풀 설정 쓰기) 앞에서 죽은 꼴: 일부는 `default/` 로, 활성은 이미 옮겨졌고 풀 설정은 없다.
+/// 그 사이에도 `default` 풀은 보이고, 다시 돌리면 끝까지 간다.
+#[test]
+fn codex_crash_before_commit_point_keeps_pool_and_resumes() {
+    let root = tmp("crash");
+    flat(&root, &["a1", "b2"], "b2");
+    fs::create_dir_all(root.join("default")).unwrap();
+    fs::rename(root.join("a1"), root.join("default/a1")).unwrap();
+    fs::rename(root.join("b2"), root.join("default/b2")).unwrap();
+    let h = AccountHarness::Codex;
+    assert!(
+        named_pool_known(h, CODEX_DEFAULT_POOL, env(&root), &root),
+        "옮기는 중에도 default 풀"
+    );
+
+    assert_eq!(
+        migrate_legacy_layout(h, env(&root), &root),
+        Ok(MigrateOutcome::Migrated { accounts: 2 })
+    );
+    assert_eq!(
+        known_pool_names(h, env(&root), &root),
+        vec![CODEX_DEFAULT_POOL]
+    );
+}
+
+/// 활성 계정을 옮기기 전에 죽은 꼴 — 활성 계정은 제자리에 있어 물러섬이 찾는다.
+#[test]
+fn codex_crash_before_active_moves() {
+    let root = tmp("crash2");
+    flat(&root, &["a1", "b2"], "b2");
+    fs::create_dir_all(root.join("default")).unwrap();
+    fs::rename(root.join("a1"), root.join("default/a1")).unwrap();
+    let h = AccountHarness::Codex;
+    assert!(named_pool_known(h, CODEX_DEFAULT_POOL, env(&root), &root));
+    assert_eq!(
+        migrate_legacy_layout(h, env(&root), &root),
+        Ok(MigrateOutcome::Migrated { accounts: 2 })
+    );
+    assert!(root.join("default/b2/auth.json").is_file());
+}
+
+#[test]
+fn codex_lock_held_by_other_process_skips() {
+    let root = tmp("lock");
+    flat(&root, &["a1"], "a1");
+    fs::write(root.join(".pool-migrate.lock"), b"1").unwrap();
+    let h = AccountHarness::Codex;
+    assert_eq!(
+        migrate_legacy_layout(h, env(&root), &root),
+        Ok(MigrateOutcome::Locked)
+    );
+    assert!(root.join("a1").is_dir(), "손대지 않는다");
+}
+
+#[test]
+fn codex_empty_or_missing_root_writes_nothing() {
+    let home = tmp("empty");
+    let root = home.join("nope");
+    let h = AccountHarness::Codex;
+    assert_eq!(
+        migrate_legacy_layout(h, env(&root), &home),
+        Ok(MigrateOutcome::Empty)
+    );
+    fs::create_dir_all(&root).unwrap();
+    assert_eq!(
+        migrate_legacy_layout(h, env(&root), &home),
+        Ok(MigrateOutcome::Empty)
+    );
+    assert!(!root.join("pools.json").exists());
+}
+
+#[test]
+fn codex_flat_account_named_default_is_refused() {
+    let root = tmp("named-default");
+    flat(&root, &["default"], "default");
+    let h = AccountHarness::Codex;
+    assert!(migrate_legacy_layout(h, env(&root), &root).is_err());
+    assert!(root.join("default/auth.json").is_file(), "손대지 않는다");
+}
+
+#[test]
+fn codex_per_community_is_skipped() {
+    let root = tmp("percomm");
+    flat(&root, &["a1"], "a1");
+    let get = |k: &str| match k {
+        "HARKROOM_OPERATOR_PER_COMMUNITY" => Some("1".to_string()),
+        "HARKROOM_OPERATOR_ROOT" => Some("/x".to_string()),
+        k if k == AccountHarness::Codex.accounts_dir_env() => {
+            Some(root.to_string_lossy().into_owned())
+        }
+        _ => None,
+    };
+    assert_eq!(
+        migrate_legacy_layout(AccountHarness::Codex, get, &root),
+        Ok(MigrateOutcome::SkippedPerCommunity)
+    );
+}

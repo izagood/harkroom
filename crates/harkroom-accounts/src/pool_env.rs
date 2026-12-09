@@ -39,11 +39,7 @@ pub fn forced_pool_env(
 
 /// 서버 하네스 이름 → 계정 저장 하네스. **이 표에 있는 글자만** 받는다.
 pub fn account_harness_of_server(harness: &str) -> Option<AccountHarness> {
-    match harness {
-        "claude-code" => Some(AccountHarness::Claude),
-        "codex" => Some(AccountHarness::Codex),
-        _ => None,
-    }
+    AccountHarness::from_runner_id(harness)
 }
 
 #[cfg(test)]
