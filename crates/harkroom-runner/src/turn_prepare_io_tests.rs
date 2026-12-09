@@ -73,22 +73,20 @@ fn read(link: &Link, since: u64) -> Result<(Vec<Value>, Vec<Value>), String> {
     McpPrepareIo { client: &client }.thread_pages("c", "root", since)
 }
 
+/// H0 D11: 새 세션(커서 0)은 `since: 0`(맨 앞 30개)이 아니라 커서 없이 최신 한 페이지를 묻는다.
 #[test]
-fn first_turn_reads_one_page_with_cursor_zero() {
+fn first_turn_reads_latest_page_with_cursor_zero() {
     let link = Link::with(vec![Ok(vec![m("a", 1)])]);
     let (oldest, latest) = read(&link, 0).unwrap();
     assert_eq!(oldest, vec![m("a", 1)]);
     assert!(latest.is_empty());
     let calls = link.calls();
-    assert_eq!(
-        calls.len(),
-        1,
-        "커서가 0 이면 최신 페이지를 따로 읽지 않는다"
-    );
+    assert_eq!(calls.len(), 1, "커서가 0 이면 한 번만 읽는다");
     assert_eq!(calls[0]["name"], "message.read");
     assert_eq!(
         calls[0]["arguments"],
-        json!({"channelId": "c", "threadRootId": "root", "since": 0, "limit": 30})
+        json!({"channelId": "c", "threadRootId": "root", "limit": 30}),
+        "since 를 싣지 않아야 서버가 최신 페이지를 준다"
     );
 }
 
