@@ -20,6 +20,7 @@ import { useT } from '../i18n/useT';
 import { HostDocumentContext } from '../lib/hostDocument';
 import { paneStorage } from '../lib/prefs';
 import { isFileDrag } from '../lib/fileDrag';
+import { openMessageInWindow } from '../lib/windowLinks';
 
 /**
  * 열린 새 창마다 **포털을 단다**(채널·스레드 새 창). 메인 창의 React 트리 안에 있으므로 스토어·
@@ -138,15 +139,21 @@ function ThreadWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; cha
   // 이 창의 미리보기 — 창 안 카드를 누르면 **이 창에** 연다(메인 스토어가 아니라).
   const preview = useLocalPreview();
 
-  const view = useMemo<WindowView>(() => ({
-    kind: 'thread',
-    channelId,
-    threadRootId: rootId,
-    preview,
-    // 스레드 창 안에서 다른 스레드로 가는 손짓(링크 등)은 메인 창이 받는다 — 이 창은 이 스레드 하나다.
-    openThread: (other, opts) => { void getController().openThread(other, { channelId, ...opts }); },
-    closeThread: () => closeAppWindow(entry.target),
-  }), [channelId, rootId, entry.target, preview]);
+  const view = useMemo<WindowView>(() => {
+    const v: WindowView = {
+      kind: 'thread',
+      windowKey: entry.key,
+      channelId,
+      threadRootId: rootId,
+      preview,
+      // 스레드 창 안에서 다른 스레드로 가는 손짓(답글 N 등)은 메인 창이 받는다 — 이 창은 이 스레드 하나다.
+      openThread: (other, opts) => { void getController().openThread(other, { channelId, ...opts }); },
+      closeThread: () => closeAppWindow(entry.target),
+      // 링크는 이 창이 받는다 — 이 스레드의 글이면 여기서, 아니면 그 글의 스레드 창(`lib/windowLinks`). 메인은 그대로다.
+      openMessage: (id) => openMessageInWindow(v, id),
+    };
+    return v;
+  }, [channelId, rootId, entry.key, entry.target, preview]);
 
   if (state !== 'ok') {
     return (
@@ -213,7 +220,7 @@ function PlanWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; chann
     const threadWindow = findAppWindow({ kind: 'thread', channelId, rootId });
     if (threadWindow) {
       threadWindow.win.focus();
-      if (await getController().highlightInThreadWindow(channelId, rootId, id)) return;
+      if (await getController().highlightInThreadWindow(threadWindow.key, channelId, rootId, id)) return;
     }
     window.focus();
     await getController().openMessage(id);
@@ -248,7 +255,7 @@ function PlanWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; chann
   }
   return (
     <div data-testid="plan-window" className="flex min-h-0 flex-1 flex-col bg-surface-raised text-body">
-      <PlanBody plan={plan} onOpenMessage={(id) => { void openMessage(id).catch(() => {}); }} onAsked={() => { void toComposer().catch(() => {}); }} />
+      <PlanBody plan={plan} windowKey={entry.key} onOpenMessage={(id) => { void openMessage(id).catch(() => {}); }} onAsked={() => { void toComposer().catch(() => {}); }} />
     </div>
   );
 }
@@ -380,21 +387,27 @@ function ChannelWindow({ entry, channelId }: { entry: AppWindowEntry; channelId:
   const preview = useLocalPreview();
   const { hideMain, hideThread, fillPreview } = previewLayout(preview.from, !!threadRootId);
 
-  const view = useMemo<WindowView>(() => ({
-    kind: 'channel',
-    channelId,
-    threadRootId,
-    dividerSeq: divider,
-    pane,
-    preview,
-    openThread: (rootId, opts) => {
-      // 다른 채널의 스레드(링크·대기 줄)는 이 창의 패널이 그릴 수 없다 — 메인이 받는다.
-      if (opts?.channelId && opts.channelId !== channelId) { void getController().openThread(rootId, opts); return; }
-      setThreadRootId(rootId);
-      void getController().loadThreadForWindow(channelId, rootId).then((ok) => { if (!ok) setThreadRootId(null); }).catch(() => undefined);
-    },
-    closeThread: () => setThreadRootId(null),
-  }), [channelId, threadRootId, divider, pane, preview]);
+  const view = useMemo<WindowView>(() => {
+    const v: WindowView = {
+      kind: 'channel',
+      windowKey: entry.key,
+      channelId,
+      threadRootId,
+      dividerSeq: divider,
+      pane,
+      preview,
+      openThread: (rootId, opts) => {
+        // 다른 채널의 스레드(대기 줄 등)는 이 창의 패널이 그릴 수 없다 — 메인이 받는다.
+        if (opts?.channelId && opts.channelId !== channelId) { void getController().openThread(rootId, opts); return; }
+        setThreadRootId(rootId);
+        void getController().loadThreadForWindow(channelId, rootId).then((ok) => { if (!ok) setThreadRootId(null); }).catch(() => undefined);
+      },
+      closeThread: () => setThreadRootId(null),
+      // 링크는 이 창이 받는다 — 이 채널의 글이면 여기서(답글이면 이 창의 스레드 패널), 아니면 그 글의 스레드 창.
+      openMessage: (id) => openMessageInWindow(v, id),
+    };
+    return v;
+  }, [entry.key, channelId, threadRootId, divider, pane, preview]);
 
   return (
     <WindowViewProvider value={view}>

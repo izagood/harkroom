@@ -233,7 +233,7 @@ describe('계획판 창', () => {
     const popup = wins[0]!.document;
     await waitFor(() => expect(popup.querySelector('[data-testid="plan-row"]')).toBeTruthy());
     act(() => { (popup.querySelector('[data-testid="plan-row"]') as HTMLElement).click(); });
-    await waitFor(() => expect(c.highlightInThreadWindow).toHaveBeenCalledWith('c1', 'm1', 'm2'));
+    await waitFor(() => expect(c.highlightInThreadWindow).toHaveBeenCalledWith('thread-m1', 'c1', 'm1', 'm2'));
     expect(wins[1]!.focus).toHaveBeenCalled();
     expect(c.openMessage).not.toHaveBeenCalled();
   });

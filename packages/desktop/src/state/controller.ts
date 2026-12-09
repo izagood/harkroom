@@ -1738,7 +1738,7 @@ export class Controller {
     // 자리 요구는 **활성 채널과 같은 `set` 에 실어** 즉시 전한다 — 아래 조회를 기다린 뒤에
     // 올리면 사람은 누른 뒤 한 박자 동안 여전히 옛 화면을 본다.
     store.set({
-      activeChannelId: channelId, threadRootId: null, highlightedMessageId: null,
+      activeChannelId: channelId, threadRootId: null, ...this.mainHighlightCleared(),
       ...(opts.reveal === false ? {} : { channelRevealSeq: store.channelRevealSeq + 1 }),
     });
     this.rememberChannel(channelId);
@@ -1941,7 +1941,7 @@ export class Controller {
       if (transport && (held.length > 0 || rootHeld)) {
         this.markThreadUnfetched(rootId);
         if (opts.focusMessageId && held.some((m) => m.id === opts.focusMessageId)) {
-          this.store.getState().set({ highlightedMessageId: opts.focusMessageId });
+          this.store.getState().set({ highlightedMessageId: opts.focusMessageId, highlightIn: null });
         }
         return;
       }
@@ -1980,7 +1980,7 @@ export class Controller {
       this.store.getState().pushNotice(this.t()('notice.threadGone'));
       return;
     }
-    if (opts.focusMessageId) this.store.getState().set({ highlightedMessageId: opts.focusMessageId });
+    if (opts.focusMessageId) this.store.getState().set({ highlightedMessageId: opts.focusMessageId, highlightIn: null });
   }
 
   /**
@@ -2152,24 +2152,73 @@ export class Controller {
       if (!stillHere()) return;
     }
     // 강조는 openChannel 이 지운 **뒤에** 건다. 순서가 뒤바뀌면 방금 건 강조를 스스로 지운다.
-    this.store.getState().set({ highlightedMessageId: target.id });
+    this.store.getState().set({ highlightedMessageId: target.id, highlightIn: null });
   }
 
   /**
    * 그 스레드가 새 창에 열려 있을 때 글로 간다(계획판 창). 메인의 자리를 옮기지 않고 그 글이 실리게 한 뒤 강조만 건다.
    * 이 스레드의 글이 아니거나 물을 수 없으면 `false` — 부르는 쪽이 메인 창의 `openMessage` 로 넘긴다.
    */
-  async highlightInThreadWindow(channelId: string, rootId: string, messageId: string): Promise<boolean> {
+  async highlightInThreadWindow(windowKey: string, channelId: string, rootId: string, messageId: string): Promise<boolean> {
     try {
       const target = this.findCachedMessage(messageId) ?? await this.api.message(messageId);
       if (target.channelId !== channelId || (target.threadRootId ?? target.id) !== rootId) return false;
       const page = await this.messagesPage(channelId, { thread: rootId, around: target.seq });
       this.store.getState().upsertMessages(channelId, page.messages, page.asOf);
-      this.store.getState().set({ highlightedMessageId: target.id });
+      this.store.getState().set({ highlightedMessageId: target.id, highlightIn: windowKey });
       return true;
     } catch {
       return false;
     }
+  }
+
+  /** 메인의 이동이 지우는 강조 — 새 창의 강조(`highlightIn`)는 그 창 몫이라 건드리지 않는다. */
+  private mainHighlightCleared(): { highlightedMessageId?: null } {
+    return this.store.getState().highlightIn === null ? { highlightedMessageId: null } : {};
+  }
+
+  /**
+   * 링크가 가리키는 글을 찾는다(새 창의 링크, `state/windowView` 의 `openMessage`). 메인의 자리는 옮기지 않는다.
+   * 못 찾으면 `openMessage` 와 같은 사유로 사람에게 알리고 `null`.
+   */
+  async resolveMessage(messageId: string): Promise<MessageRow | null> {
+    const cached = this.findCachedMessage(messageId);
+    if (cached) return cached;
+    try {
+      return await this.api.message(messageId);
+    } catch (e) {
+      const status = e instanceof ApiError ? e.status : 0;
+      this.store.getState().pushNotice(
+        status === 404
+          ? this.t()('notice.messageGone')
+          : status === 403
+            ? this.t()('notice.messageForbidden')
+            : this.t()('notice.openMessageFailed'),
+      );
+      return null;
+    }
+  }
+
+  /**
+   * 새 창 안에서 그 글로 간다 — 글이 실리게 받고 **그 창의** 강조를 건다(`highlightIn`). 메인의 채널·스레드는 그대로다.
+   * `thread` 를 주면 그 스레드 쪽(답글 창), 아니면 채널 쪽 창을 받는다. 이미 받은 구간이면 왕복하지 않는다.
+   */
+  async jumpInWindow(windowKey: string, target: MessageRow, where: 'channel' | 'thread'): Promise<void> {
+    try {
+      if (where === 'thread') {
+        const rootId = target.threadRootId ?? target.id;
+        const page = await this.messagesPage(target.channelId, { thread: rootId, around: target.seq });
+        this.store.getState().upsertMessages(target.channelId, page.messages, page.asOf);
+      } else if (!this.covers(target.channelId, target.seq)) {
+        const page = await this.messagesPage(target.channelId, { around: target.seq });
+        this.store.getState().upsertMessages(target.channelId, page.messages, page.asOf);
+        const seqs = page.messages.map((m) => m.seq);
+        this.addCoverage(target.channelId, Math.min(target.seq, ...seqs), Math.max(target.seq, ...seqs));
+      }
+    } catch {
+      // 창을 못 받아도 강조는 건다 — 이미 실린 줄이면 그대로 간다(메인 `jumpInto` 와 같다).
+    }
+    this.store.getState().set({ highlightedMessageId: target.id, highlightIn: windowKey });
   }
 
   /** 스토어 어느 채널에든 실려 있는 그 메시지. 없으면 `null` — 서버에 물어야 한다. */
@@ -2290,7 +2339,7 @@ export class Controller {
 
   closeThread(): void {
     // 스레드를 닫으면 강조도 해제 — 스레드로 도달해 확인하고 닫는 것이 가장 흔한 경로다(#397).
-    this.store.getState().set({ threadRootId: null, highlightedMessageId: null });
+    this.store.getState().set({ threadRootId: null, ...this.mainHighlightCleared() });
   }
 
   /**
@@ -3811,7 +3860,7 @@ export class Controller {
     // 뒤로·앞으로 이동도 채널을 새로 여는 것이다 — 접힘 기본값이 여기서 갈리면
     // 같은 채널이 어떻게 도착했는지에 따라 다르게 보인다(#217).
     this.navGen++;
-    store.set({ activeChannelId: channelId, threadRootId: null, highlightedMessageId: null });
+    store.set({ activeChannelId: channelId, threadRootId: null, ...this.mainHighlightCleared() });
     this.rememberChannel(channelId);
     const since = this.loadedChannels.has(channelId)
       ? Math.max(0, ...(store.messages[channelId] ?? []).map((m) => m.seq))

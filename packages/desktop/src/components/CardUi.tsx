@@ -57,6 +57,7 @@ import {
   type A2uiDataCtx,
   type DataModel,
 } from './A2uiV10';
+import { useWindowView } from '../state/windowView';
 
 /**
  * 카드 B(R5, 플래그 `cardUiB` 뒤) — 한 틀(`CardFrame`) 안에 A2UI 트리를 층(tier)으로 그린다.
@@ -684,6 +685,7 @@ function PressButton({ node }: { node: A2uiComponent }) {
  */
 function LinkButton({ node }: { node: A2uiComponent }) {
   const t = useT();
+  const view = useWindowView();
   const ctx = useCard();
   const h = linkButtonHref(node);
   const label = String(node.label ?? '');
@@ -691,7 +693,7 @@ function LinkButton({ node }: { node: A2uiComponent }) {
   return (
     <div data-a2ui="LinkButton">
       <button type="button" data-testid="card-link-button" className={btnClass(ctx.origin)}
-        onClick={() => { void openA2uiLink(h, (href) => t('chat.openLinkFailed', { href })); }}>
+        onClick={() => { void openA2uiLink(h, (href) => t('chat.openLinkFailed', { href }), view); }}>
         {label} <span aria-hidden="true">↗</span>
       </button>
       {h.kind === 'https' && (

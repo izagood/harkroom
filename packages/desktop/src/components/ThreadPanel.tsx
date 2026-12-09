@@ -5,7 +5,7 @@ import type { GalleryScope } from '../lib/imageGallery';
 import { LaneViewSwitch } from './LaneViewSwitch';
 import { getCommunityController, useActiveStore, useCommunityRegistry } from '../state/communities';
 import { getController } from '../state/controller';
-import { useWindowView } from '../state/windowView';
+import { useHighlightedId, useWindowView } from '../state/windowView';
 import { openWindow } from '../lib/windowActions';
 import { MessageItem } from './MessageItem';
 import { ProgressRow } from './ProgressRow';
@@ -272,9 +272,10 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     setDrawerHeld(open && !liveWork ? 'own' : false);
     paneStorage.saveWorkDrawerOpen(open);
   }, [liveWork, drawerOpen, drawerHeld]);
+  // 누른 창이 간다(`WindowView.openMessage`) — 새 창의 칩이 메인을 옮기지 않는다.
   const openWorkMessage = useCallback(
-    (id: string) => { void getController().openMessage(id).catch(() => {}); },
-    [],
+    (id: string) => { void view.openMessage(id).catch(() => {}); },
+    [view],
   );
   const myTurnMessageId = firstMyTurnMessageId(workItems);
 
@@ -374,7 +375,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
    * 이 효과는 아래 길이 효과보다 **먼저 선언해야 한다**(같은 컴포넌트의 효과는 선언 순서대로 돈다).
    * 한 강조에 한 번만 한다 — 그 뒤에 사람이 바닥으로 내려가 다시 붙는 것을 막지 않는다.
    */
-  const highlightedId = useActiveStore((s) => s.highlightedMessageId);
+  const highlightedId = useHighlightedId();
   const highlightInThread = !!highlightedId && thread.some((m) => m.id === highlightedId);
   const jumpedForRef = useRef<string | null>(null);
   const jumpedThisCommitRef = useRef(false);
@@ -629,7 +630,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       <DelegationChips
         rootId={threadRootId}
         summaries={delegationSummaries}
-        onOpenMessage={(id) => { void getController().openMessage(id).catch(() => {}); }}
+        onOpenMessage={(id) => { void view.openMessage(id).catch(() => {}); }}
       />
       {/* 사슬은 헤더 **바로 아래**다 — "무엇을 기다리는가"는 대화를 읽기 전에 알아야 한다. */}
       {/* 모델 줄은 사슬보다 **위**다 — 이 스레드가 어떤 비용으로 도는지가 기다림보다 먼저 정해진다. */}

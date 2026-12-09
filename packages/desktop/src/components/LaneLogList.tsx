@@ -10,6 +10,7 @@ import { useT, useLocale } from '../i18n/useT';
 import { MessageItem } from './MessageItem';
 import { ProgressRow } from './ProgressRow';
 import type { SectionId } from './settings/sections';
+import { useWindowKey } from '../state/windowView';
 
 const NO_TEAMS_FALLBACK: never[] = [];
 
@@ -108,8 +109,9 @@ export function LaneLogList({ items, inThread, viewAll = false, onOpenProfile, o
    * 펼치고 줄을 닫아 두면 점프가 한 줄 요약에서 멈춘다. 진행 묶음은 안의 어느 글이든 그 줄이다.
    * 강조가 풀려도 다시 닫지 않는다(`AgentExchange` 와 같은 이유 — 사람은 아직 읽는 중이다).
    */
+  const highlightKey = useWindowKey();
   const highlightedRow = useActiveStore((s) => {
-    const h = s.highlightedMessageId;
+    const h = s.highlightIn === highlightKey ? s.highlightedMessageId : null;
     if (h === null) return null;
     const it = items.find((x) => (x.kind === 'message' ? x.message.id === h : x.messages.some((m) => m.id === h)));
     return it ? (it.kind === 'message' ? it.message.id : it.messages[0]!.id) : null;

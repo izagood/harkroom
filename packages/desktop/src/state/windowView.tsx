@@ -18,6 +18,11 @@ export type WindowKind = 'main' | 'thread' | 'channel';
 
 export interface WindowView {
   kind: WindowKind;
+  /**
+   * 이 창의 키(`lib/appWindows` 의 `appWindowKey`). 메인은 `null` 이다. 강조·계획 단계 초점이 **어느 창의 것인지**
+   * 가르는 값이다(스토어 `highlightIn`·`planFocus.window`).
+   */
+  windowKey: string | null;
   channelId: string | null;
   threadRootId: string | null;
   /**
@@ -40,6 +45,12 @@ export interface WindowView {
   openThread(rootId: string, opts?: OpenThreadOpts): void;
   /** 이 창의 스레드를 닫는다. 스레드 창이면 창을 닫는다. */
   closeThread(): void;
+  /**
+   * 이 창에서 누른 메시지 링크(`harkroom://message/<id>`)로 간다. **누른 창만 움직인다**(2026-12-09 소유자 신고:
+   * 새 창에서 누르면 메인도 같이 옮겨 갔다 — 링크가 창을 가리지 않고 메인 `controller.openMessage` 를 불렀고,
+   * 강조도 스토어 하나라 같은 글을 띄운 모든 창이 그 줄로 갔다). 메인은 지금까지대로 `openMessage` 다.
+   */
+  openMessage(messageId: string): Promise<void>;
 }
 
 export type PreviewFrom = 'channel' | 'thread';
@@ -64,6 +75,8 @@ export function WindowViewProvider({ value, children }: { value: WindowView; chi
 
 /** 메인 창의 자리 — 스토어 그대로다. 공급자가 없을 때 쓴다. */
 const MAIN_ACTIONS = {
+  windowKey: null,
+  openMessage: (messageId: string) => getController().openMessage(messageId),
   // 인자를 그대로 넘긴다 — `opts` 가 없을 때 `undefined` 를 덧붙이지 않는다(호출 모양이 예전과 같다).
   openThread: (...args: [rootId: string, opts?: OpenThreadOpts]) => { void getController().openThread(...args); },
   closeThread: () => { getController().closeThread(); },
@@ -107,6 +120,26 @@ export function useLocalPreview(): WindowPreview {
   const open = useCallback((attachment: AttachmentRow, from: PreviewFrom) => setState({ attachment, from }), []);
   const close = useCallback(() => setState(null), []);
   return useMemo(() => ({ attachment: state?.attachment ?? null, from: state?.from ?? null, open, close }), [state, open, close]);
+}
+
+/** 이 창의 키 — 메인은 `null`. */
+export function useWindowKey(): string | null {
+  return useContext(WindowViewContext)?.windowKey ?? null;
+}
+
+/**
+ * 이 창의 강조된 메시지 id. 다른 창이 건 강조는 보지 않는다(`highlightIn`) — 메인에서 누른 링크가 같은 스레드를
+ * 띄운 새 창까지 스크롤시키지 않고, 새 창에서 누른 링크가 메인을 움직이지 않는다.
+ */
+export function useHighlightedId(): string | null {
+  const key = useWindowKey();
+  return useActiveStore((s) => (s.highlightIn === key ? s.highlightedMessageId : null));
+}
+
+/** 그 메시지가 이 창에서 강조됐는가 — 줄마다 부르는 자리(`MessageItem`)는 불리언만 구독한다. */
+export function useIsHighlighted(messageId: string): boolean {
+  const key = useWindowKey();
+  return useActiveStore((s) => s.highlightIn === key && s.highlightedMessageId === messageId);
 }
 
 /** 메인 창인가 — 메인에만 있는 것(이력·뒤로 가기·사이드바)을 가를 때. */
