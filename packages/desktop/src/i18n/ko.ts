@@ -4766,6 +4766,7 @@ export const ko = {
   'loginItem.row.failed': "켜지 못했다 — {reason}",
   'loginItem.row.system': "시스템 설정의 로그인 항목에서 지워졌다. 다시 켜려면 이 스위치를 켠다.",
   'loginItem.row.systemLinux': "자동 시작 항목이 꺼졌거나 지워졌다(다른 앱이나 직접 손댄 것). 다시 켜려면 이 스위치를 켠다.",
+  'loginItem.row.systemWindows': "작업 관리자 › 시작 앱에서 꺼졌거나 밖에서 지워졌다. 다시 켜려면 이 스위치를 켠다.",
   'loginItem.chip.approval': "승인 필요",
   'loginItem.chip.failed': "켜지 못함",
   'loginItem.openSystem': "시스템 설정 열기",
