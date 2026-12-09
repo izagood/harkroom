@@ -68,10 +68,12 @@ pub async fn startup(
     let Some(op) = auth.operator.as_ref() else {
         return json_err(StatusCode::FORBIDDEN, "forbidden", FORBIDDEN);
     };
-    match startup_credential(&st, &me.id, &op.id, root).await {
+    match startup_with_harness(&st, &me.id, &op.id, root).await {
         Err(e) => internal(e),
-        Ok(Startup::Chosen(Err(d))) => denied_code(d.code()),
-        Ok(Startup::Chosen(Ok(c))) => no_store(json_ok(xc::kind_body(&c))),
+        Ok((Startup::Chosen(Err(d)), _)) => denied_code(d.code()),
+        Ok((Startup::Chosen(Ok(c)), h)) => {
+            no_store(json_ok(xc::kind_body_with_harness(&c, h.as_deref())))
+        }
     }
 }
 
@@ -87,14 +89,31 @@ pub async fn startup_credential(
     operator_id: &str,
     root: Option<&str>,
 ) -> sqlx::Result<Startup> {
+    Ok(startup_with_harness(st, agent_id, operator_id, root)
+        .await?
+        .0)
+}
+
+/// [`startup_credential`] 에 고른 줄의 하네스를 같이 돌려준다(H4). 하네스는 단계 고르기가 줄 하네스 판으로 골랐을 때만 있다 —
+/// 지금 고르기(위치 순서)·로컬은 `None` 이라 오퍼레이터가 정의 하네스로 본다(지금 그대로).
+pub async fn startup_with_harness(
+    st: &AgentSecretRevealState,
+    agent_id: &str,
+    operator_id: &str,
+    root: Option<&str>,
+) -> sqlx::Result<(Startup, Option<String>)> {
     // AG3 그림자 — 새 고르기 규칙이 냈을 답을 따로 견줘 적는다(꺼져 있으면 아무것도 안 한다). 답은 그대로다.
     super::run_resolve::shadow(&st.write, agent_id, operator_id, root, None);
     // P1(s45) — 단계 고르기가 `on` 이면 임대 발급과 같은 고르기([`super::cred_tier::guide`])로 답한다. 러너의 자격 모드는 이
     // 답 하나로 정해지므로, 위치 순서(지금 고르기)로 답하면 임대 줄과 모드가 갈린다(s42). 사람·에이전트 고정·빈 목록·
     // 어느 단계도 못 씀은 `None` 이라 아래 지금 고르기로 간다.
+    let mut harness = None;
     let verdict =
         match super::cred_tier::startup_pick(&st.write, agent_id, root, operator_id).await? {
-            Some(c) => Ok(c),
+            Some((c, h)) => {
+                harness = h;
+                Ok(c)
+            }
             None => {
                 super::cred_failover::choose(
                     &st.write,
@@ -127,7 +146,7 @@ pub async fn startup_credential(
         id,
         pick,
     ));
-    Ok(Startup::Chosen(verdict))
+    Ok((Startup::Chosen(verdict), harness))
 }
 
 /// `{leaseId: uuid, token: 1–200}` — 다른 칸은 읽지 않는다.
