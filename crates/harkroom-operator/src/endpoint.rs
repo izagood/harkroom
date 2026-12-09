@@ -10,12 +10,12 @@
 //! 이유로 실패하면(권한·자원 부족 등) 판정하지 않고 오류로 물러난다 — 살아 있는 오퍼레이터의 이름을 빼앗지 않는다.
 //! 지울 때는 격리 이름으로 rename 한 뒤 inode 가 증거를 세운 그 파일인지 보고, 아니면 되돌린다.
 //! 아직 옮기지 않은 것: 하드링크 미지원 파일시스템 폴백(macOS APFS 는 하드링크를 지원한다).
+use harkroom_os::ipc::{UnixListener, UnixStream};
 use harkroom_proto::p3::DaemonIdentity;
 use harkroom_roots::{EndpointPaths, daemon_endpoint_paths};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 const MAX_CLAIM_ATTEMPTS: u32 = 3;
 
@@ -58,7 +58,7 @@ pub fn probe_socket(path: &str) -> Probe {
     // 소켓이 아닌 파일(보통 파일·심볼릭 링크 등)은 잔해가 아니다. Linux 는 이런 파일에 connect 하면 ECONNREFUSED 를
     // 돌려줘(macOS 는 다른 오류) 잔해로 읽힐 수 있으므로 connect 전에 lstat 으로 갈라 판정을 보류한다(C1).
     if let Ok(m) = fs::symlink_metadata(path)
-        && !m.file_type().is_socket()
+        && !harkroom_os::ipc::is_socket_file(&m)
     {
         return Probe::Other(std::io::Error::new(
             ErrorKind::InvalidInput,

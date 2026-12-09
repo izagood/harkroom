@@ -10,6 +10,7 @@
 //! - 거절 백오프와 일반 백오프는 따로 간다(1초에서 두 배씩, 60초 상한 — `policy.ts::nextBackoffMs`).
 //! - 못 붙는 장애는 장애당 한 줄만 외친다.
 
+use harkroom_os::ipc::UnixStream;
 use harkroom_proto::p1::{
     RUNNER_LINK_PROTOCOL_VERSION, RunnerHello, RunnerLinkKind, RunnerLinkNotice, RunnerLinkRequest,
     RunnerLinkResponse,
@@ -17,7 +18,6 @@ use harkroom_proto::p1::{
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
