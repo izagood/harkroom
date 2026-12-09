@@ -49,6 +49,7 @@ fn stale_rules_are_swept_before_codex_turn() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[cfg(unix)]
 /// 로그인 링크 갱신 실패는 턴을 죽이지 않는다(정본과 같음) — 로그만 남긴다.
 #[test]
 fn auth_sync_failure_only_logs() {
@@ -155,6 +156,7 @@ fn rules_come_only_from_server_lists_and_end_with_turn() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[cfg(unix)]
 /// security #2141 조건: codex lane 홈 자리가 링크·파일이면 거절한다(링크 너머 로그인과 lane 키가 섞이지 않게).
 #[test]
 fn codex_lane_home_refuses_link_and_file() {

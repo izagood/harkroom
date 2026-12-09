@@ -182,6 +182,7 @@ fn run_after_turn_masks_with_mounted_secrets() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(unix)]
 /// T3a(security 막음 1): 임대 폴더를 못 읽으면(권한 0000) 무엇을 가릴지 모른다 — 실패 글에서 화면·API 오류 인용을 뺀다.
 #[test]
 fn fold_outcome_drops_quotes_when_lease_unreadable() {

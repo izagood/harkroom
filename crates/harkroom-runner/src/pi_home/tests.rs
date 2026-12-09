@@ -1,6 +1,7 @@
 //! 정본 `packages/agent/test/piHome.test.ts` 의 경우를 옮긴 것 + Rust 쪽에서 좁힌 자리.
 use super::*;
 use crate::adapter::{AgentHarness, adapter};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 struct Tmp(PathBuf);
@@ -152,10 +153,12 @@ fn fixture(t: &Tmp) -> (PathBuf, PathBuf) {
     (t.0.join("runner-pi"), source)
 }
 
+#[cfg(unix)]
 fn mode(p: &Path) -> u32 {
     fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
 
+#[cfg(unix)]
 #[test]
 fn links_login_inherits_only_provider_model_and_writes_our_mcp() {
     let t = tmpdir();
@@ -262,6 +265,7 @@ fn lane_inherits_nothing_and_only_unlinks() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn settings_slot_symlink_is_replaced_not_followed() {
     let t = tmpdir();
@@ -293,6 +297,7 @@ fn lane_login_present_rules() {
     assert!(pi_lane_login_present(&home));
 }
 
+#[cfg(unix)]
 #[test]
 fn list_tools_runs_with_given_env_only_and_parses() {
     let t = tmpdir();
@@ -341,6 +346,7 @@ fn exited_unreaped_surfaces_non_eintr_errors() {
     assert_eq!(e.raw_os_error(), Some(libc::ECHILD));
 }
 
+#[cfg(unix)]
 #[test]
 fn exited_unreaped_sees_exit_without_reaping() {
     let mut child = std::process::Command::new("/bin/sh")

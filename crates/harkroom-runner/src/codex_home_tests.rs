@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 fn tmp(name: &str) -> PathBuf {
@@ -105,6 +106,7 @@ fn auth_source_falls_back_to_system() {
     let _ = fs::remove_dir_all(&d);
 }
 
+#[cfg(unix)]
 #[test]
 fn ensure_home_links_only_when_login_exists() {
     let d = tmp("ensure");
@@ -217,6 +219,7 @@ fn two_accounts(name: &str) -> (PathBuf, PathBuf, Env) {
     (d, base, e)
 }
 
+#[cfg(unix)]
 #[test]
 fn account_homes_are_separate_and_never_repointed() {
     let (d, base, e) = two_accounts("acct-two");
@@ -304,6 +307,7 @@ fn refreshed_file(
     (src, auth)
 }
 
+#[cfg(unix)]
 #[test]
 fn refreshed_regular_file_is_written_back_to_its_own_account() {
     let (d, base, e) = two_accounts("acct-writeback");

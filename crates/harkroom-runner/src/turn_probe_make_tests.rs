@@ -327,6 +327,7 @@ fn opencode_query_only_for_xdg_harnesses_with_a_home() {
     assert_eq!(k.env["KILO_DISABLE_PROJECT_CONFIG"], "1");
 }
 
+#[cfg(unix)]
 /// 가짜 `opencode` — 작업 폴더에서 불렸을 때만 목록을 내고, 받은 env 이름을 파일에 적는다.
 fn fake_opencode(tmp: &Path, ws: &Path, started: i64) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -370,6 +371,7 @@ fn attempt_records(harness: AgentHarness, q: Option<OpencodeQuery>, since: i64) 
     }
 }
 
+#[cfg(unix)]
 /// #2159 실물에서 Rust 러너 opencode lane 턴이 멈춘 자리 — 조회가 이어져 있으면 「끝났다」를 알아 재촉(`nudge_or_expire`)으로 간다.
 #[test]
 fn silent_opencode_turn_is_seen_ended_through_the_query() {

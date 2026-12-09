@@ -1,5 +1,6 @@
 use super::*;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 
 /// 설치기가 까는 꼴: <root>/agent/bin/pi(런처) · install/current-version · install/releases/<v>/node_modules/.bin/pi ·
@@ -12,12 +13,14 @@ impl Drop for Fx {
     }
 }
 
+#[cfg(unix)]
 fn exe(p: &Path) {
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(p, "#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+#[cfg(unix)]
 fn fx(version: Option<&str>, release: bool, bin: bool) -> Fx {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let raw = std::env::temp_dir().join(format!(
@@ -73,6 +76,7 @@ fn release_bin(fx: &Fx, v: &str) -> String {
         .into_owned()
 }
 
+#[cfg(unix)]
 #[test]
 fn 런처가_풀리면_판_실행_파일을_직접_부른다() {
     let f = fx(Some("1.4.0"), true, true);
@@ -81,18 +85,21 @@ fn 런처가_풀리면_판_실행_파일을_직접_부른다() {
     assert_eq!(got.path_prepend, None);
 }
 
+#[cfg(unix)]
 #[test]
 fn 폴백_current_version_없음() {
     let f = fx(None, false, false);
     assert_eq!(resolve_pi_launch(&env_of(&f, &[])), PiLaunch::fallback());
 }
 
+#[cfg(unix)]
 #[test]
 fn 폴백_판_폴더_없음() {
     let f = fx(Some("1.4.0"), false, false);
     assert_eq!(resolve_pi_launch(&env_of(&f, &[])), PiLaunch::fallback());
 }
 
+#[cfg(unix)]
 #[test]
 fn 폴백_실행_파일_없음_또는_실행_권한_없음() {
     let f = fx(Some("1.4.0"), true, false);
@@ -103,6 +110,7 @@ fn 폴백_실행_파일_없음_또는_실행_권한_없음() {
     assert_eq!(resolve_pi_launch(&env_of(&f, &[])), PiLaunch::fallback());
 }
 
+#[cfg(unix)]
 #[test]
 fn 판_문자가_규칙_밖이면_폴백() {
     for v in ["..", ".", "../x", "a b"] {
@@ -115,6 +123,7 @@ fn 판_문자가_규칙_밖이면_폴백() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn path_에_없거나_런처_꼴이_아니면_폴백() {
     let f = fx(Some("1.4.0"), true, true);
@@ -131,6 +140,7 @@ fn path_에_없거나_런처_꼴이_아니면_폴백() {
     assert_eq!(resolve_pi_launch(&e), PiLaunch::fallback());
 }
 
+#[cfg(unix)]
 #[test]
 fn pi_전용_node_가_있으면_path_앞에() {
     let f = fx(Some("1.4.0"), true, true);
@@ -147,6 +157,7 @@ fn pi_전용_node_가_있으면_path_앞에() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn 설치_폴더는_읽기만_한다() {
     let f = fx(Some("1.4.0"), true, true);

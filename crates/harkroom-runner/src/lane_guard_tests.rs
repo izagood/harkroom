@@ -1,5 +1,6 @@
 //! TS `packages/agent/test/laneWorkspaceGuard.test.ts` 의 사례를 그대로 옮겼다.
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -45,6 +46,7 @@ fn plain_files_only_is_empty() {
     assert!(lane_workspace_violations(&d.ws, &d.skills).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn runner_skill_links_only_are_ours() {
     let d = dirs();
@@ -72,6 +74,7 @@ fn case_only_changes_are_caught() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn foreign_definitions_dirs_and_links_are_caught() {
     let a = dirs();
@@ -107,6 +110,7 @@ fn other_instruction_names_are_caught() {
 }
 
 // security F2: 링크 대상은 `sync_skills` 가 만드는 꼴과 정확히 같을 때만 우리 것이다.
+#[cfg(unix)]
 #[test]
 fn sibling_prefix_and_dotdot_targets_are_caught() {
     let a = dirs();
@@ -195,6 +199,7 @@ fn kilo_rules_dirs_are_caught() {
     }
 }
 
+#[cfg(unix)]
 /// 러너 스킬 폴더 안 `skills/` 를 읽지 못하면 걸린 것으로 본다(TS 는 통과였다 — 머리말).
 #[test]
 fn unreadable_runner_skills_dir_is_caught() {
@@ -284,6 +289,7 @@ fn outside_home_is_skipped_and_unresolvable_is_caught() {
 }
 
 // security n1: 링크에서 멈추면 남은 부모를 안 보고 통과한다 — 하네스처럼 실제 경로 사슬을 본다.
+#[cfg(unix)]
 #[test]
 fn linked_workspace_walks_real_parent_chain() {
     let t = tree();
@@ -328,6 +334,7 @@ fn home_install_dirs_allow_only_install_files() {
     );
 }
 
+#[cfg(unix)]
 /// claude 의 linux 키 격리(bwrap)가 남기는 빈 `.claude/agents`·`commands`·`hooks` 는 넘긴다 — 스킬 링크와 같이 있어도, 홀로 있어도.
 #[test]
 fn sandbox_empty_dirs_in_claude_are_ours() {
@@ -347,6 +354,7 @@ fn sandbox_empty_dirs_in_claude_are_ours() {
     assert!(lane_workspace_violations(&e.ws, &e.skills).is_empty());
 }
 
+#[cfg(unix)]
 /// 그 폴더 안에 무엇이든 하나 있으면(파일·빈 하위 폴더), 링크이거나 파일이면 지금처럼 걸린다.
 /// `.agents` 쪽은 넘기지 않는다(claude 샌드박스는 `.claude` 에만 만든다). 다른 이름(`rules` 등)도 걸린다.
 #[test]

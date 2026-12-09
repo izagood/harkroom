@@ -1,6 +1,7 @@
 //! 정본 `packages/agent/test/reviewFork.test.ts` 의 대조 시험.
 
 use std::io::{Cursor, Read};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -445,6 +446,7 @@ fn only_claude_can_fork() {
     assert!(!supports_review_fork(AgentHarness::Gemini));
 }
 
+#[cfg(unix)]
 #[test]
 fn forks_on_fifth_turn_and_counter_persists() {
     let su = setup(true, None, Duration::from_millis(2_000));

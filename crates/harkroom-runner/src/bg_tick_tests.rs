@@ -414,6 +414,7 @@ fn default_spawn_clears_env() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
 #[test]
 fn default_spawn_kill_takes_down_the_whole_group() {
     let dir = state_dir();
@@ -443,6 +444,7 @@ fn default_spawn_kill_takes_down_the_whole_group() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
 #[test]
 fn default_spawn_normal_exit_also_takes_down_the_group() {
     // security #1961 낮음: 자식이 정상으로 끝나도 stdout 을 쥔 손자가 남지 않고, 읽기가 끝나야 한다.

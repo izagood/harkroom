@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use serde_json::{Value, json};
@@ -118,6 +119,7 @@ fn acct(name: &str, dir: &str) -> ClaudeAccount {
     }
 }
 
+#[cfg(unix)]
 /// 준비 → 명령: 이 시도 계정의 폴더가 마지막에 얹힌다(기본의 남은 폴더가 아니라) · 지시문 파일 0600 · 기록 찾기도 그 폴더 ·
 /// 프롬프트에 스레드 글은 있고 계정 폴더는 없다.
 #[test]
@@ -1194,6 +1196,7 @@ fn pi_lane_prepare_builds_thread_home_and_carries_it() {
     }
 }
 
+#[cfg(unix)]
 /// p2-2: pi lane 턴의 띄우기 직전 — 스레드 홈의 `models.json` 에 주소와 키 **파일 경로**만 쓰고 모델은 `harkroom-lane/<id>`.
 /// 홈·주소·모델이 없거나 주소가 틀리면 띄우지 않는다. pi 가 아니거나 lane env 가 없으면 아무것도 쓰지 않는다.
 #[test]
@@ -1257,6 +1260,7 @@ fn pi_lane_turn_model_writes_models_json_or_refuses() {
     let _ = std::fs::remove_dir_all(&w.root);
 }
 
+#[cfg(unix)]
 /// o2: omp 턴의 띄우기 직전 — 스레드 agentDir 의 `models.yml` 에 주소와 키 **파일 경로**만 쓰고 모델은 `harkroom-lane/<id>`.
 /// omp 는 lane 으로만 돌아 lane env 가 비어도 닫힌다(`lane_unset`). 스레드 자리가 없으면 `lane_setup`. omp 가 아니면 아무것도 안 한다.
 #[test]

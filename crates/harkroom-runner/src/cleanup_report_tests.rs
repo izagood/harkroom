@@ -169,6 +169,7 @@ fn turn_end_reports_not_running_and_closes() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn delete_thread_refuses_outside_root_and_symlink() {
     let root = std::env::temp_dir().join(format!("cr-del-{}", std::process::id()));

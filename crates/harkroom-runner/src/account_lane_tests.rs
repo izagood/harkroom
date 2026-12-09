@@ -227,6 +227,7 @@ fn fallback_lane_is_lane_dir_for_lane_runner_and_default_login_otherwise() {
     assert_eq!(fallback_lane(&BTreeMap::new(), state), vec![None]);
 }
 
+#[cfg(unix)]
 /// lane 축은 시작 때 lane 폴더 자리의 링크를 거절한다(#2129 security 조건) — 러너는 이 `Err` 로 뜨지 않는다
 #[test]
 fn lane_source_refuses_symlinked_lane_dir() {

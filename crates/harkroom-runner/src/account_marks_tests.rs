@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 use serde_json::Value;
@@ -18,6 +19,7 @@ fn tmp(tag: &str) -> Tmp {
     Tmp(d)
 }
 
+#[cfg(unix)]
 /// 본문은 `{"kind","atMs"}` 둘뿐(계정 이름·경로 없음) · 0600 · 읽기 쪽(배정기)이 그대로 읽는다 · 임시 파일이 남지 않는다.
 #[test]
 fn mark_writes_kind_and_time_only_private() {
@@ -50,6 +52,7 @@ fn mark_writes_kind_and_time_only_private() {
     assert!(!clear_attention(&t.0), "없으면 false");
 }
 
+#[cfg(unix)]
 /// 표식 자리에 링크가 있으면: 쓰기는 링크째 바꾸고 대상을 덮지 않는다 · 읽기는 따라가지 않는다 · 지우기는 링크만.
 #[test]
 fn symlinks_are_not_followed() {
@@ -95,6 +98,7 @@ fn directory_in_place_is_left_alone() {
     assert!(t.0.join(CLAUDE_AUTH_FILE).is_dir());
 }
 
+#[cfg(unix)]
 /// security nit: 표식 자리의 FIFO 에서 막히지 않고(없는 것으로 본다), 4KB 를 넘는 표식은 깨진 것으로 본다.
 #[test]
 fn fifo_and_oversized_markers_are_ignored() {

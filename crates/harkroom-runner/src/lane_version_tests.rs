@@ -1,5 +1,6 @@
 use super::*;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -21,6 +22,7 @@ fn tmpdir() -> Tmp {
     Tmp(d)
 }
 
+#[cfg(unix)]
 /// 가짜 하네스: `--version` 이면 판과 함께 받은 env 이름을 찍는다.
 fn fake(t: &Tmp, name: &str, version: &str) {
     let p = t.0.join("bin").join(name);
@@ -34,6 +36,7 @@ fn fake(t: &Tmp, name: &str, version: &str) {
     fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn reads_version_with_path_and_home_only() {
     let t = tmpdir();
@@ -48,6 +51,7 @@ fn reads_version_with_path_and_home_only() {
     assert_eq!(keys, vec!["HOME".to_string(), "PATH".to_string()]);
 }
 
+#[cfg(unix)]
 #[test]
 fn omp_asks_with_runner_omp_home() {
     let t = tmpdir();
@@ -69,6 +73,7 @@ fn omp_asks_with_runner_omp_home() {
     assert!(version_query(AgentHarness::Omp, Some(&path), &t.0, None, None, None).is_none());
 }
 
+#[cfg(unix)]
 #[test]
 fn missing_binary_or_empty_output_is_none() {
     let t = tmpdir();
@@ -84,6 +89,7 @@ fn missing_binary_or_empty_output_is_none() {
     );
 }
 
+#[cfg(unix)]
 /// codex 는 `--version` 에도 `$CODEX_HOME/tmp/arg0` 를 쓴다 — 러너 codex 홈을 `CODEX_HOME` 으로 주고, 모르면 묻지 않는다
 /// (사람 `~/.codex` 를 건드리지 않게).
 #[test]
@@ -136,6 +142,7 @@ fn codex_asks_with_runner_codex_home_or_not_at_all() {
     assert!(!env.contains_key("CODEX_HOME"));
 }
 
+#[cfg(unix)]
 /// pi 는 `PI_CODING_AGENT_DIR` 가 없으면 `--version` 에도 사람 `$HOME/.pi/agent` 를 건드린다(빈 HOME 실측) — 러너 pi 홈을
 /// `PI_CODING_AGENT_DIR` 로 주고, 모르면 묻지 않는다.
 #[test]
