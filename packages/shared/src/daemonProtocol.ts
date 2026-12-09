@@ -160,6 +160,9 @@ export const REQUEST_TYPES = [
   'serverLinkRetryNow',
   // 붙어 있는 러너들의 announce(세션·caps)를 서버에 다시 낸다 — 읽기 전용 gate 창의 [다시 연결]. `{ resynced }`.
   'relayResync',
+  // 오퍼레이터를 내린다(W2a-3). Windows 에는 SIGTERM 이 없어 앱이 이 요청으로 내린다 — 답을 먼저 쓰고 진행 중인 로그인을
+  // 거둔 뒤 끝난다. 토큰으로 인증한 app role 접속만 받는다(러너 role 접속은 링크로 넘어가 이 요청에 닿지 않는다).
+  'operatorShutdown',
 ] as const;
 export type DaemonRequestType = (typeof REQUEST_TYPES)[number];
 

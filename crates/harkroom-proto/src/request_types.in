@@ -45,4 +45,5 @@
 "terminalResize",
 "serverLinkGet",
 "serverLinkRetryNow",
-"relayResync"]
+"relayResync",
+"operatorShutdown"]

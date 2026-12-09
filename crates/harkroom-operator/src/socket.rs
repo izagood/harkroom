@@ -332,6 +332,8 @@ pub struct ServerState {
     link_control: OnceLock<LinkControl>,
     /// `operatorRegister` 가 claim 에 쓰는 HTTP. 시험은 가짜를 넣는다 — 없으면 ureq.
     register_transport: OnceLock<Arc<dyn crate::forward::Transport>>,
+    /// `operatorShutdown` 요청을 받으면 부르는 자리(W2a-3). `serve` 가 건다 — 없으면 그 요청은 배선 안 됨으로 답한다.
+    shutdown_hook: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// 서버 링크 제어(s9). `is_up` = 링크가 이미 떠 있는가(토큰을 쥐고 붙어 있거나 다시 붙는 중), `attach` = 없으면 지금 띄운다,
@@ -393,6 +395,7 @@ impl ServerState {
                 local_terminal: OnceLock::new(),
                 link_control: OnceLock::new(),
                 register_transport: OnceLock::new(),
+                shutdown_hook: OnceLock::new(),
             }
         })
     }
@@ -433,6 +436,13 @@ impl ServerState {
 
     pub fn set_runner_link(&self, link: Arc<RunnerLinkServer>) {
         let _ = self.runner_link.set(link);
+    }
+
+    /// `operatorShutdown` 요청의 끝을 배선한다(한 번만). `serve` 가 건다 — 부르면 accept 를 멈추고 오퍼레이터를 내린다.
+    /// Windows 에는 SIGTERM 이 없어 앱이 오퍼레이터를 내리는 길이 이 요청이다(설계 §7 #7). 유닉스에서도 같은 요청이
+    /// 되지만 지금 앱은 그대로 SIGTERM 을 쓴다.
+    pub fn set_shutdown_hook(&self, hook: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.shutdown_hook.set(hook);
     }
 
     /// 등록 뒤 링크 제어를 배선한다(한 번만). `serve` 가 건다.
@@ -1335,6 +1345,28 @@ fn serve_connection_in(state: &ServerState, mut stream: Stream, slot: Option<Slo
                             }
                         }
                     }
+                    // `operatorShutdown` — 앱(app role, 토큰 인증)만 여기까지 온다. 러너 role 접속은 hello 에서 링크로 넘어가
+                    // 이 분기를 지나지 않는다(설계 §2.3: 러너·남이 오퍼레이터를 내리지 못하게). 답을 **먼저** 쓰고 나서
+                    // 내린다 — 내리는 쪽이 프로세스를 끝내므로 거꾸로면 앱이 답을 못 받는다.
+                    Ok((id, ty, _)) if ty == "operatorShutdown" => {
+                        match state.shutdown_hook.get() {
+                            None => error_response(
+                                Some(id),
+                                &err(
+                                    DaemonErrorCode::Internal,
+                                    "이 오퍼레이터에는 종료가 배선되지 않았다",
+                                ),
+                            ),
+                            Some(hook) => {
+                                let _ = write_value(
+                                    &writer,
+                                    &json!({ "id": id, "ok": true, "payload": {} }),
+                                );
+                                hook();
+                                return;
+                            }
+                        }
+                    }
                     // 터미널 직결은 접속을 알아야 한다(구독이 접속에 묶인다) — `dispatch` 가 아니라 여기서 받는다.
                     Ok((id, ty, payload)) if ty.starts_with("terminal") => {
                         match state.handle_terminal(conn_id, &writer, &ty, payload.as_ref()) {
@@ -1682,6 +1714,110 @@ mod tests {
             assert_eq!(v["id"], json!("s"));
             assert_eq!(v["ok"], json!(true));
             let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    mod shutdown_request {
+        use super::*;
+        use std::io::{BufRead, BufReader};
+        use std::sync::mpsc;
+
+        fn state() -> Arc<ServerState> {
+            let st = ServerState::new(
+                DaemonIdentity {
+                    pid: 1,
+                    started_at_ms: 0,
+                    launch_nonce: String::new(),
+                    entry_path: String::new(),
+                    app_version: String::new(),
+                },
+                None,
+            );
+            st.set_token("app-token".into());
+            st
+        }
+
+        fn open(st: &Arc<ServerState>) -> (Stream, BufReader<Stream>) {
+            let (c, theirs) = Stream::pair().unwrap();
+            let st2 = Arc::clone(st);
+            std::thread::spawn(move || serve_connection(&st2, theirs));
+            c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let r = BufReader::new(c.try_clone().unwrap());
+            (c, r)
+        }
+
+        fn read(r: &mut BufReader<Stream>) -> Option<Value> {
+            let mut line = String::new();
+            match r.read_line(&mut line) {
+                Ok(0) | Err(_) => None,
+                Ok(_) => Some(serde_json::from_str(&line).unwrap()),
+            }
+        }
+
+        /// 앱(토큰 인증)이 보낸 `shutdown` 은 답을 먼저 받고, 그 뒤에 종료 자리가 불리며 접속이 닫힌다.
+        #[test]
+        fn app_shutdown_replies_then_fires_hook() {
+            let st = state();
+            let (tx, rx) = mpsc::channel::<()>();
+            let tx = Mutex::new(tx);
+            st.set_shutdown_hook(Box::new(move || {
+                let _ = tx.lock().unwrap().send(());
+            }));
+            let (mut c, mut r) = open(&st);
+            c.write_all(
+                b"{\"type\":\"hello\",\"version\":1,\"token\":\"app-token\",\"role\":\"app\"}\n",
+            )
+            .unwrap();
+            assert_eq!(read(&mut r).unwrap()["ok"], json!(true));
+            c.write_all(b"{\"id\":\"x\",\"type\":\"operatorShutdown\"}\n")
+                .unwrap();
+            let v = read(&mut r).unwrap();
+            assert_eq!(v["id"], json!("x"));
+            assert_eq!(v["ok"], json!(true));
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("종료 자리가 불려야 한다");
+            assert!(read(&mut r).is_none(), "답 뒤에는 접속이 닫힌다");
+        }
+
+        /// 인증 전(hello 없이)·토큰이 틀린 접속의 `shutdown` 은 종료 자리를 부르지 않는다.
+        #[test]
+        fn unauthenticated_shutdown_never_fires() {
+            let st = state();
+            let (tx, rx) = mpsc::channel::<()>();
+            let tx = Mutex::new(tx);
+            st.set_shutdown_hook(Box::new(move || {
+                let _ = tx.lock().unwrap().send(());
+            }));
+            let (mut c, mut r) = open(&st);
+            c.write_all(b"{\"id\":\"x\",\"type\":\"operatorShutdown\"}\n")
+                .unwrap();
+            let v = read(&mut r).unwrap();
+            assert_eq!(v["ok"], json!(false));
+            let (mut c2, mut r2) = open(&st);
+            c2.write_all(
+                b"{\"type\":\"hello\",\"version\":1,\"token\":\"nope\",\"role\":\"app\"}\n",
+            )
+            .unwrap();
+            assert_eq!(read(&mut r2).unwrap()["ok"], json!(false));
+            let _ = c2.write_all(b"{\"id\":\"y\",\"type\":\"operatorShutdown\"}\n");
+            assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        }
+
+        /// 배선이 없으면(serve 밖) 오류로 답하고 접속은 산다.
+        #[test]
+        fn unwired_shutdown_is_an_error() {
+            let st = state();
+            let (mut c, mut r) = open(&st);
+            c.write_all(
+                b"{\"type\":\"hello\",\"version\":1,\"token\":\"app-token\",\"role\":\"app\"}\n",
+            )
+            .unwrap();
+            assert_eq!(read(&mut r).unwrap()["ok"], json!(true));
+            c.write_all(b"{\"id\":\"x\",\"type\":\"operatorShutdown\"}\n")
+                .unwrap();
+            assert_eq!(read(&mut r).unwrap()["ok"], json!(false));
+            c.write_all(b"{\"id\":\"p\",\"type\":\"ping\"}\n").unwrap();
+            assert_eq!(read(&mut r).unwrap()["ok"], json!(true));
         }
     }
 

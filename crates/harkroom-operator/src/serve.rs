@@ -403,7 +403,27 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                     })
                 },
             );
-            accept_loop(state, listener);
+            // 종료 길(W2a-3): accept 는 막혀 있는 호출이라 따로 돌리고, 이 갈래는 `shutdown` 요청(또는 accept 가 끝남)을
+            // 기다린다. 받으면 진행 중인 로그인 자식을 거두고 돌아간다 — main 이 `process::exit` 로 남은 스레드(막힌
+            // accept 포함)를 같이 끝낸다. 자리(lock 핸들)는 프로세스와 함께 놓인다.
+            let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+            {
+                let tx = std::sync::Mutex::new(stop_tx.clone());
+                state.set_shutdown_hook(Box::new(move || {
+                    let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
+                }));
+            }
+            {
+                let st = std::sync::Arc::clone(&state);
+                std::thread::spawn(move || {
+                    accept_loop(st, listener);
+                    let _ = stop_tx.send(());
+                });
+            }
+            let _ = stop_rx.recv();
+            eprintln!("오퍼레이터를 내린다 — 진행 중인 로그인을 거둔다");
+            state.shutdown_logins();
+            state.shutdown_codex_logins();
             if let Some(p) = &poller {
                 p.stop();
             }
