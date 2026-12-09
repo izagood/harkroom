@@ -8,7 +8,9 @@
 //! - **이미 쥔 임대의 하트비트는 세지 않는다.** 같은 holder 가 같은 스레드를 다시 잡는 것은 늘리기다 — 여기서 409 를 주면 러너가
 //!   도는 턴을 임대 잃음으로 끊는다. 그래서 상한을 낮춰도 도는 턴은 그대로 끝까지 돈다.
 //! - 세는 것과 적는 것 사이에 같은 에이전트의 다른 잡기가 끼지 못하게 에이전트마다 줄을 세운다(트랜잭션 advisory lock).
-//!   상한이 꺼져 있으면(기본) 잠금도 세기도 없이 예전 문장 하나만 돈다.
+//!   상한이 꺼져 있어도 줄은 세운다(작업 없는 잡기와 작업 잡기가 서로를 막는 확인 때문) — 세기만 하지 않는다.
+//! - P2a(마이그레이션 249): 임대 열쇠는 (에이전트, 스레드, 작업)이다. 작업 칸 `''` 는 작업을 밝히지 않은 잡기(옛 러너)로 스레드
+//!   전체를 쥔 것으로 본다 — 남이 쥔 같은 스레드의 어떤 줄과도 겹치지 않는다. 작업을 밝힌 잡기끼리만 같은 스레드에서 동시에 돈다.
 //! - 기록: 막힌 잡기는 측정 한 줄(`turn.cap_wait`, (에이전트, 스레드)마다 [`NOTE_EVERY`] 에 한 번)과 로그 한 줄(같은 간격에 한 번)을
 //!   남긴다. 기다린 시간은 이미 있는 `queue.wait`(멘션 → 턴 임대)로 잰다.
 //! - **기본은 상한 없음이다**(소유자 결정 2026-12-09 — 에이전트 동시 실행을 막는 제약은 기기 리소스 한도 하나만 둔다).
@@ -34,9 +36,9 @@ const NOTED_MAX: usize = 2048;
 
 /// 잡기·하트비트 — 없으면 넣고, 같은 holder 거나 만료된 줄이면 덮는다. 남이 산 임대를 쥐었으면 0줄.
 const UPSERT_SQL: &str = concat!(
-    "insert into agent_thread_claim (agent_id, channel_id, thread_root_id, holder, expires_at) \
-     values ($1::uuid, $2::uuid, $3::uuid, $4, now() + make_interval(secs => $5::int)) \
-     on conflict (agent_id, channel_id, thread_root_id) do update \
+    "insert into agent_thread_claim (agent_id, channel_id, thread_root_id, work_key, holder, expires_at) \
+     values ($1::uuid, $2::uuid, $3::uuid, $6, $4, now() + make_interval(secs => $5::int)) \
+     on conflict (agent_id, channel_id, thread_root_id, work_key) do update \
        set holder = excluded.holder, expires_at = excluded.expires_at, \
            claimed_at = case when agent_thread_claim.holder = excluded.holder then agent_thread_claim.claimed_at else now() end \
        where agent_thread_claim.holder = excluded.holder or agent_thread_claim.expires_at <= now() \
@@ -44,25 +46,35 @@ const UPSERT_SQL: &str = concat!(
     crate::iso!("expires_at")
 );
 
-/// 그 스레드를 쥔 쪽의 만료 시각(409 응답에 싣는다).
+/// 그 (스레드, 작업)을 쥔 쪽의 만료 시각(409 응답에 싣는다).
 const HELD_SQL: &str = concat!(
     "select ",
     crate::iso!("expires_at"),
-    " from agent_thread_claim where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid"
+    " from agent_thread_claim where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid and work_key = $4"
+);
+
+/// 작업 없는 잡기('')와 작업 잡기는 서로를 막는다 — 남(다른 holder)이 같은 스레드에 쥔 살아 있는 줄 중
+/// 한쪽이라도 ''이고 열쇠가 다른 줄의 만료 시각. 옛 러너('')가 쥔 스레드에 새 러너가 작업 턴을 겹쳐 띄우지 않게 한다(#866).
+const CROSS_SQL: &str = concat!(
+    "select ",
+    crate::iso!("expires_at"),
+    " from agent_thread_claim where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid \
+       and work_key <> $4 and (work_key = '' or $4 = '') and holder <> $5 and expires_at > now() \
+     order by expires_at desc limit 1"
 );
 
 /// 에이전트마다 한 줄 — 트랜잭션이 끝나면 풀린다.
 const LOCK_SQL: &str =
     "select pg_advisory_xact_lock(hashtextextended('agent_turn_cap:' || $1::text, 0))";
 
-/// 이 holder 가 이 스레드의 줄을 이미 쥐고 있는가(하트비트). 만료됐어도 쥔 것으로 본다 — 늦은 하트비트로 도는 턴을 끊지 않는다.
+/// 이 holder 가 이 (스레드, 작업)의 줄을 이미 쥐고 있는가(하트비트). 만료됐어도 쥔 것으로 본다 — 늦은 하트비트로 도는 턴을 끊지 않는다.
 const MINE_SQL: &str = "select exists(select 1 from agent_thread_claim \
-       where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid and holder = $4)";
+       where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid and work_key = $5 and holder = $4)";
 
-/// 그 에이전트가 **다른 스레드에** 쥔 살아 있는 임대 수.
+/// 그 에이전트가 **다른 (스레드, 작업)에** 쥔 살아 있는 임대 수.
 const LIVE_SQL: &str = "select count(*)::int8 from agent_thread_claim \
        where agent_id = $1::uuid and expires_at > now() \
-         and not (channel_id = $2::uuid and thread_root_id = $3::uuid)";
+         and not (channel_id = $2::uuid and thread_root_id = $3::uuid and work_key = $4)";
 
 /// 스위치 글자 → 상한(순수). `None` 이 「상한 없음」이다.
 pub fn parse_cap(raw: Option<&str>) -> Option<i64> {
@@ -120,6 +132,8 @@ pub struct Want<'a> {
     pub root: &'a str,
     pub holder: &'a str,
     pub ttl_secs: i32,
+    /// 그 턴이 맡은 작업 id — `""` 는 작업을 밝히지 않은 잡기(옛 러너)로, 스레드 하나에 임대 하나인 예전 규칙 그대로다.
+    pub work: &'a str,
 }
 
 /// 잡기의 결과.
@@ -133,7 +147,7 @@ pub enum Outcome {
     Capped { live: i64, cap: i64 },
 }
 
-/// 스레드 임대를 잡는다. `cap` 이 `None` 이면 예전과 같은 문장 하나다.
+/// 스레드(·작업) 임대를 잡는다. 에이전트마다 줄을 세우고, `cap` 이 `None` 이면 세지 않는다.
 pub async fn claim(pool: &PgPool, want: Want<'_>, cap: Option<i64>) -> sqlx::Result<Outcome> {
     let Want {
         agent,
@@ -141,6 +155,7 @@ pub async fn claim(pool: &PgPool, want: Want<'_>, cap: Option<i64>) -> sqlx::Res
         root,
         holder,
         ttl_secs,
+        work,
     } = want;
     let upsert = || {
         sqlx::query_scalar::<_, String>(UPSERT_SQL)
@@ -149,26 +164,44 @@ pub async fn claim(pool: &PgPool, want: Want<'_>, cap: Option<i64>) -> sqlx::Res
             .bind(root)
             .bind(holder)
             .bind(ttl_secs)
+            .bind(work)
     };
     let held = || {
         sqlx::query_scalar::<_, String>(HELD_SQL)
             .bind(agent)
             .bind(channel)
             .bind(root)
+            .bind(work)
     };
-    let Some(cap) = cap else {
-        return Ok(match upsert().fetch_optional(pool).await? {
-            Some(at) => Outcome::Held(at),
-            None => Outcome::Taken(held().fetch_optional(pool).await?),
-        });
-    };
+    // 줄 세우기는 상한이 꺼져 있어도 한다 — 「작업 없는 잡기('')는 스레드 전체」 규칙(아래 CROSS)을 세기와 적기 사이에 지키려고.
     let mut tx = pool.begin().await?;
     sqlx::query(LOCK_SQL).bind(agent).execute(&mut *tx).await?;
+    let cross: Option<String> = sqlx::query_scalar(CROSS_SQL)
+        .bind(agent)
+        .bind(channel)
+        .bind(root)
+        .bind(work)
+        .bind(holder)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if let Some(at) = cross {
+        tx.commit().await?;
+        return Ok(Outcome::Taken(Some(at)));
+    }
+    let Some(cap) = cap else {
+        let out = match upsert().fetch_optional(&mut *tx).await? {
+            Some(at) => Outcome::Held(at),
+            None => Outcome::Taken(held().fetch_optional(&mut *tx).await?),
+        };
+        tx.commit().await?;
+        return Ok(out);
+    };
     let mine: bool = sqlx::query_scalar(MINE_SQL)
         .bind(agent)
         .bind(channel)
         .bind(root)
         .bind(holder)
+        .bind(work)
         .fetch_one(&mut *tx)
         .await?;
     if !mine {
@@ -176,6 +209,7 @@ pub async fn claim(pool: &PgPool, want: Want<'_>, cap: Option<i64>) -> sqlx::Res
             .bind(agent)
             .bind(channel)
             .bind(root)
+            .bind(work)
             .fetch_one(&mut *tx)
             .await?;
         if live >= cap {
@@ -267,10 +301,16 @@ mod tests {
     #[test]
     fn sql_counts_only_live_claims_on_other_threads() {
         assert!(LIVE_SQL.contains("expires_at > now()"));
-        assert!(LIVE_SQL.contains("not (channel_id = $2::uuid and thread_root_id = $3::uuid)"));
+        assert!(LIVE_SQL.contains(
+            "not (channel_id = $2::uuid and thread_root_id = $3::uuid and work_key = $4)"
+        ));
+        // 작업 칸은 잡기·하트비트·쥔 쪽 읽기 모두의 열쇠다.
+        for sql in [UPSERT_SQL, HELD_SQL, MINE_SQL] {
+            assert!(sql.contains("work_key"), "{sql}");
+        }
         // 하트비트 판정은 holder 까지 본다 — 남의 줄을 내 것으로 읽지 않는다.
         assert!(MINE_SQL.contains("holder = $4"));
-        for sql in [HELD_SQL, LOCK_SQL, MINE_SQL, LIVE_SQL] {
+        for sql in [HELD_SQL, LOCK_SQL, MINE_SQL, LIVE_SQL, CROSS_SQL] {
             let low = sql.to_ascii_lowercase();
             assert!(low.starts_with("select "), "{sql}");
             for w in ["insert ", "update ", "delete "] {
