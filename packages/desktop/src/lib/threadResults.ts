@@ -24,15 +24,34 @@ function firstLine(body: string): string {
   return body.split('\n').map((l) => l.trim()).find((l) => l.length > 0) ?? '';
 }
 
-function titleOf(row: ThreadResultRow): string {
+/**
+ * 줄 제목으로 쓸 한 줄을 다듬는다(designer s132 D 1·2) — 줄 맨 앞의 멘션(`@handle`)을 떼고, 링크(`https://…`·
+ * `harkroom://…`)는 「↗」 하나로 줄이고, 마크다운 `**`·백틱을 떼어 낸다. 찾기는 원문으로 하므로 여기서만 다듬는다.
+ */
+export function cleanResultTitle(line: string): string {
+  return line
+    .replace(/(?:https?|harkroom):\/\/\S+/g, '↗')
+    .replace(/\*\*|`/g, '')
+    .replace(/^(?:(?:<@[^>\s]+>|@[^\s,:]+)[\s,:]*)+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** 본문을 사람이 읽는 꼴(`<@id>` → `@handle`)로 바꾸는 함수 — 화면이 `displayBody` 로 준다. 안 주면 원문. */
+export type ResultDisplay = (row: ThreadResultRow) => string;
+
+function titleOf(row: ThreadResultRow, display?: ResultDisplay): string {
   const a = artifactOf(row);
-  return a ? (a.latestTitle ?? a.title) : firstLine(row.body);
+  if (a) return a.latestTitle ?? a.title;
+  const shown = cleanResultTitle(firstLine(display ? display(row) : row.body));
+  return shown.length > 0 ? shown : firstLine(row.body);
 }
 
 /** 결과 줄을 칸으로 묶는다. 칸의 차례는 대표 글의 `seq` 오름차순이다. */
 export function groupResults(
   rows: readonly ThreadResultRow[],
   isHuman: (accountId: string) => boolean,
+  display?: ResultDisplay,
 ): ResultEntry[] {
   const answered = answeredResults(rows, isHuman);
   const groups = new Map<string, ThreadResultRow[]>();
@@ -52,7 +71,7 @@ export function groupResults(
     let answer: ResultAnswer | null = null;
     for (const r of g) answer = answered.get(r.id) ?? answer;
     out.push({
-      key, kind: head.result.kind, row: head, rows: g, title: titleOf(head),
+      key, kind: head.result.kind, row: head, rows: g, title: titleOf(head, display),
       versions: isArtifact && (count > 1 || latest > 1) ? { version: latest, count } : null,
       answer,
     });

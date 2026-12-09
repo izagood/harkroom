@@ -7,7 +7,7 @@ import { usePrefsStore } from '../src/state/prefsStore';
 import { setController, type Controller } from '../src/state/controller';
 import { ApiError } from '../src/lib/api';
 import { readLaneView, resetLaneViewCache, setLaneView } from '../src/lib/laneView';
-import { filterResults, groupResults } from '../src/lib/threadResults';
+import { cleanResultTitle, filterResults, groupResults } from '../src/lib/threadResults';
 import { ThreadResults } from '../src/components/ThreadResults';
 import { LaneViewSwitch } from '../src/components/LaneViewSwitch';
 import { acc, msg } from './helpers/fakeApi';
@@ -124,6 +124,36 @@ describe('<ThreadResults>', () => {
     fireEvent.click(await screen.findByTestId('thread-result-jump'));
     expect(readLaneView(ME)).toBe('chat');
     expect(openMessage).toHaveBeenCalledWith('r1', expect.objectContaining({ id: 'r1' }));
+  });
+
+  it('멘션으로 시작하는 보고는 handle 로 바꾼 뒤 앞 멘션·링크·** 를 떼고 제목을 단다(designer 1·2)', async () => {
+    const JB = '2c8c1910-0000-4000-8000-000000000001';
+    useAppStore.getState().set({ accounts: { ...useAppStore.getState().accounts, [JB]: acc(JB, 'jb') } });
+    threadResults.mockResolvedValue({ messages: [
+      report('r1', 1, `<@${JB}> **s9 끝** — 근거 harkroom://message/abc 와 https://example.com/x`),
+      card('k1', 2, `<@${JB}> \`#12\` 머지할까?`),
+    ], hasMore: false, nextBefore: null });
+    render(<ThreadResults channelId="c1" rootId="root" />);
+    await screen.findByTestId('thread-results');
+    expect(screen.getAllByTestId('thread-result-title').map((e) => e.textContent)).toEqual(['s9 끝 — 근거 ↗ 와 ↗', '#12 머지할까?']);
+    expect(screen.getAllByTestId('thread-result-kind').map((e) => e.textContent)).toEqual(['보고', '카드']);
+    fireEvent.change(screen.getByTestId('thread-results-search'), { target: { value: 'example.com' } });
+    expect(screen.getAllByTestId('thread-result-entry').map((e) => e.getAttribute('data-message-id'))).toEqual(['r1']);
+  });
+
+  it('cleanResultTitle — 앞 멘션 여럿·링크·백틱', () => {
+    expect(cleanResultTitle('@alice, @forge 보고 `x` https://a.b/c')).toBe('보고 x ↗');
+    expect(cleanResultTitle('<@zz-unknown> 모르는 토큰도 뗀다')).toBe('모르는 토큰도 뗀다');
+    expect(cleanResultTitle('중간 @alice 는 둔다')).toBe('중간 @alice 는 둔다');
+  });
+
+  it('불러오기 실패면 [다시] 로 다시 받는다(designer 4)', async () => {
+    threadResults.mockRejectedValueOnce(new ApiError(500, 'boom', 'x'))
+      .mockResolvedValueOnce({ messages: [report('r1', 1, '보고')], hasMore: false, nextBefore: null });
+    render(<ThreadResults channelId="c1" rootId="root" />);
+    fireEvent.click(await screen.findByTestId('thread-results-retry'));
+    await screen.findByTestId('thread-results');
+    expect(threadResults).toHaveBeenCalledTimes(2);
   });
 
   it('옛 서버(404)면 조용한 한 줄로 물러난다', async () => {

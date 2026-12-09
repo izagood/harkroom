@@ -4,6 +4,7 @@ import { useLocale, useT } from '../i18n/useT';
 import type { MessageKey } from '../i18n';
 import { ApiError } from '../lib/api';
 import { setLaneView } from '../lib/laneView';
+import { displayBody } from '../lib/mention';
 import { filterResults, groupResults, type ResultKindFilter } from '../lib/threadResults';
 import { getController } from '../state/controller';
 import { useActiveStore } from '../state/communities';
@@ -19,12 +20,14 @@ const KINDS: readonly { id: ResultKindFilter; key: MessageKey }[] = [
   { id: 'ask', key: 'thread.results.kind.ask' },
 ];
 
+/** 줄 앞 표지 — 칩(복수형)과 따로 단수 낱말을 쓴다(designer s132 D 3). */
 const KIND_LABEL: Record<ThreadResultRow['result']['kind'], MessageKey> = {
-  artifact: 'thread.results.kind.artifact',
-  report: 'thread.results.kind.report',
-  merge: 'thread.results.kind.merge',
-  ask: 'thread.results.kind.ask',
+  artifact: 'thread.results.label.artifact',
+  report: 'thread.results.label.report',
+  merge: 'thread.results.label.merge',
+  ask: 'thread.results.label.ask',
 };
+const NO_TEAMS: readonly { id: string; name: string }[] = [];
 
 type Load =
   | { state: 'loading' }
@@ -41,13 +44,17 @@ export function ThreadResults({ channelId, rootId, refreshKey = 0 }: { channelId
   const t = useT();
   const locale = useLocale();
   const accounts = useActiveStore((s) => s.accounts);
+  const groups = useActiveStore((s) => s.groups);
+  const teams = useActiveStore((s) => s.teams) ?? NO_TEAMS;
   const meId = useActiveStore((s) => s.me?.id ?? null);
+  const [retry, setRetry] = useState(0);
   const [load, setLoad] = useState<Load>({ state: 'loading' });
   const [kind, setKind] = useState<ResultKindFilter>('all');
   const [query, setQuery] = useState('');
 
   useEffect(() => {
     let alive = true;
+    setLoad({ state: 'loading' });
     void (async () => {
       const api = getController().api;
       const seen = new Map<string, ThreadResultRow>();
@@ -67,11 +74,11 @@ export function ThreadResults({ channelId, rootId, refreshKey = 0 }: { channelId
       }
     })();
     return () => { alive = false; };
-  }, [channelId, rootId, refreshKey]);
+  }, [channelId, rootId, refreshKey, retry]);
 
   const entries = useMemo(
-    () => (load.state === 'ready' ? groupResults(load.rows, (id) => accounts[id]?.kind === 'human') : []),
-    [load, accounts],
+    () => (load.state === 'ready' ? groupResults(load.rows, (id) => accounts[id]?.kind === 'human', (r) => displayBody(r, accounts, groups, teams)) : []),
+    [load, accounts, groups, teams],
   );
   const shown = useMemo(() => filterResults(entries, kind, query), [entries, kind, query]);
 
@@ -83,7 +90,21 @@ export function ThreadResults({ channelId, rootId, refreshKey = 0 }: { channelId
   if (load.state !== 'ready') {
     const key: MessageKey = load.state === 'loading' ? 'thread.results.loading'
       : load.state === 'unsupported' ? 'thread.results.unsupported' : 'thread.results.failed';
-    return <div data-testid={`thread-results-${load.state}`} className="flex-1 px-4 py-3 text-meta text-fg-muted">{t(key)}</div>;
+    return (
+      <div data-testid={`thread-results-${load.state}`} className="flex flex-1 items-start gap-2 px-4 py-3 text-meta text-fg-muted">
+        <span>{t(key)}</span>
+        {load.state === 'failed' && (
+          <button
+            type="button"
+            data-testid="thread-results-retry"
+            onClick={() => setRetry((n) => n + 1)}
+            className="rounded-row px-2 py-px text-meta text-fg-muted underline hover:bg-surface-sunken hover:text-fg"
+          >
+            {t('thread.results.retry')}
+          </button>
+        )}
+      </div>
+    );
   }
   return (
     <div data-testid="thread-results" className="flex min-h-0 flex-1 flex-col">
@@ -123,7 +144,7 @@ export function ThreadResults({ channelId, rootId, refreshKey = 0 }: { channelId
             className="flex items-start gap-2 px-4 py-1.5 hover:bg-surface-sunken">
             <div className="min-w-0 flex-1">
               <div className="flex items-baseline gap-2">
-                <span className="shrink-0 text-meta text-fg-muted">{t(KIND_LABEL[e.kind])}</span>
+                <span data-testid="thread-result-kind" className="w-14 shrink-0 truncate text-meta text-fg-muted">{t(KIND_LABEL[e.kind])}</span>
                 <span data-testid="thread-result-title" className="truncate">{e.title}</span>
               </div>
               <div className="flex flex-wrap gap-2 text-meta text-fg-muted">
