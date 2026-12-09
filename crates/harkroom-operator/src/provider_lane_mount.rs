@@ -410,6 +410,9 @@ pub fn mount(
     }
 }
 
+/// 한도 알림을 서버로 넘기는 함수 — (cause, untilMs, 풀 이름 · 없으면 로컬) → `Ok(marked)` 또는 접힌 코드.
+pub type LimitReportFn<'a> = dyn Fn(&str, i64, Option<&str>) -> Result<bool, String> + 'a;
+
 /// 풀 한도 알림(R4, `POST /agent/exec-combo/credential/limit {cause, untilMs, pool | local: true}`) — 러너가 계정 축을 다 돌고도 전부 한도였을 때
 /// 한 번 보낸다. 오퍼레이터가 그 턴 임대를 찾아 서버의 같은 길로 알린다(`turn_secrets::report_combo_limit`). 러너에게는
 /// 임대가 없으므로 본문에서 `cause`·`untilMs`·`pool`(러너가 그 턴에 실제로 쓴 풀 이름 — 계정 이름 꼴)만 읽는다.
@@ -422,7 +425,7 @@ pub fn limit_report(
     agent_id: &str,
     req: &RunnerLinkRequest,
     from: RunnerLinkKind,
-    report_for: &dyn Fn(&str, i64, Option<&str>) -> Result<bool, String>,
+    report_for: &LimitReportFn<'_>,
     log: &dyn Fn(&str),
 ) -> Option<RunnerLinkResponse> {
     if !is_post_to(req, crate::turn_secrets::COMBO_CREDENTIAL_LIMIT_PATH) {
