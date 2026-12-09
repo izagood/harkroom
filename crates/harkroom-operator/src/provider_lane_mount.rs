@@ -44,7 +44,8 @@ pub trait LanePorts: Send + Sync {
         }
     }
     /// 그 계정 풀 이름이 이 기기 설정에서 계정으로 풀리는가(security J1). 모르면 false — 서버가 준 이름을 그냥 받지 않는다.
-    fn pool_known(&self, _agent_id: &str, _name: &str) -> bool {
+    /// `harness` 는 기동 답이 실은 고른 줄의 하네스(서버 이름, H4) — 없으면 배정된 에이전트 정의의 하네스로 본다.
+    fn pool_known(&self, _agent_id: &str, _harness: Option<&str>, _name: &str) -> bool {
         false
     }
     /// 러너가 relay 로 알린 제 모드(`providerLane.mode`, TS `noteRunnerLane`).
@@ -132,11 +133,28 @@ pub fn parse_combo_kind(status: u16, body: &str) -> Result<ComboWant, String> {
     }
 }
 
+/// 기동 답의 `harness`(H4) — 고른 줄의 하네스. 계정 풀이 있는 하네스 글자(고정 표 `account_harness_of_server`)만 받는다 —
+/// 풀 이름을 그 하네스의 풀로 보고 러너에 그 글자를 넘기므로, 표에 없는 글자는 없는 것으로 본다(옛 서버·키 줄의 다른 하네스는
+/// 러너가 임대에서 받는다). 200 이 아니면 없음.
+pub fn parse_combo_harness(status: u16, body: &str) -> Option<String> {
+    if status != 200 {
+        return None;
+    }
+    let v: Value = serde_json::from_str(body).ok()?;
+    let h = v.get("harness")?.as_str()?;
+    harkroom_accounts::account_harness_of_server(h).map(|_| h.to_string())
+}
+
+/// 스레드 id → 그 스레드 조합의 모드와 고른 줄의 하네스(H4, 기동 답).
+pub type ComboOf<'a> = dyn Fn(Option<&str>) -> Result<(ComboWant, Option<String>), String> + 'a;
+
 /// 문지기 판정 — 막거나(`Block`), 지나간다(`Pass`). 풀 조합으로 지나가면 그 풀 이름을 들고 간다(CR5): 턴 칸 답(200)에
 /// `accountPool` 로 실어 러너가 **그 턴에** 그 풀을 쓴다. 조합 줄 없음·키 조합·문지기가 안 보는 요청은 `None` 이다.
 pub enum Gate {
     Pass {
         account_pool: Option<String>,
+        /// 그 풀·키 줄의 하네스(서버 이름, H4) — 기동 답이 실었을 때만. 턴 칸 답·터미널 풀 답에 `harness` 로 싣는다.
+        harness: Option<String>,
         /// 그 스레드의 조합이 키 조합이다(대화형 물음의 답에만 쓴다).
         key: bool,
     },
@@ -150,6 +168,16 @@ pub fn with_account_pool(
     resp: RunnerLinkResponse,
     account_pool: Option<&str>,
 ) -> RunnerLinkResponse {
+    with_turn_pick(resp, account_pool, None)
+}
+
+/// [`with_account_pool`] 에 그 줄의 하네스(H4)를 더한다 — 하네스는 풀 이름이 실릴 때만 싣는다(키 조합 칸 답은 러너가 임대에서
+/// 하네스를 받는다). 러너는 이 하네스로 명령을 지어 임대 하네스와 어긋나 다시 짓는 일이 대부분 사라진다.
+pub fn with_turn_pick(
+    resp: RunnerLinkResponse,
+    account_pool: Option<&str>,
+    harness: Option<&str>,
+) -> RunnerLinkResponse {
     let Some(name) = account_pool else {
         return resp;
     };
@@ -162,6 +190,9 @@ pub fn with_account_pool(
             let body = match serde_json::from_str::<Value>(&body) {
                 Ok(Value::Object(mut o)) => {
                     o.insert("accountPool".into(), Value::String(name.to_string()));
+                    if let Some(h) = harness {
+                        o.insert("harness".into(), Value::String(h.to_string()));
+                    }
                     Value::Object(o).to_string()
                 }
                 _ => body,
@@ -184,6 +215,7 @@ pub fn turn_pool_reply(
     from: RunnerLinkKind,
     account_pool: Option<&str>,
     key: bool,
+    harness: Option<&str>,
 ) -> Option<RunnerLinkResponse> {
     if !is_post_to(req, TURN_POOL_PATH) {
         return None;
@@ -191,11 +223,18 @@ pub fn turn_pool_reply(
     if from != RunnerLinkKind::Relay {
         return Some(refuse(req, 403, "forbidden"));
     }
-    let body = match (account_pool, key) {
+    let mut body = match (account_pool, key) {
         (Some(name), _) => json!({"kind": "pool", "accountPool": name}),
         (None, true) => json!({"kind": "key"}),
         (None, false) => json!({"kind": "local"}),
     };
+    // H4 — 대화형 턴도 그 줄의 하네스로 뜬다(풀·키 조합일 때만, 기동 답이 실었을 때만).
+    if let (Some(h), Some(o)) = (
+        harness.filter(|_| account_pool.is_some() || key),
+        body.as_object_mut(),
+    ) {
+        o.insert("harness".into(), json!(h));
+    }
     Some(answer(req, 200, body))
 }
 
@@ -212,7 +251,10 @@ pub fn gate(
     logged: &GateLog,
     log: &dyn Fn(&str),
 ) -> Option<RunnerLinkResponse> {
-    match gate_step(runner_id, agent_id, req, from, ports, combo_of, logged, log) {
+    let combo_of = |t: Option<&str>| combo_of(t).map(|w| (w, None));
+    match gate_step(
+        runner_id, agent_id, req, from, ports, &combo_of, logged, log,
+    ) {
         Gate::Block(r) => Some(r),
         Gate::Pass { .. } => None,
     }
@@ -230,7 +272,7 @@ pub fn gate_step(
     req: &RunnerLinkRequest,
     from: RunnerLinkKind,
     ports: Option<&dyn LanePorts>,
-    combo_of: &dyn Fn(Option<&str>) -> Result<ComboWant, String>,
+    combo_of: &ComboOf<'_>,
     logged: &GateLog,
     log: &dyn Fn(&str),
 ) -> Gate {
@@ -238,6 +280,7 @@ pub fn gate_step(
         || !(is_post_to(req, TURN_SLOTS_PATH) || is_post_to(req, TURN_POOL_PATH))
     {
         return Gate::Pass {
+            harness: None,
             account_pool: None,
             key: false,
         };
@@ -246,11 +289,12 @@ pub fn gate_step(
     let Some(ports) = ports else {
         return Gate::Block(block(req, runner_id, agent_id, "lane_pending", logged, log));
     };
-    let want = match combo_of(thread_of_slot(req).as_deref()) {
-        Ok(ComboWant::Pool(name)) if !ports.pool_known(agent_id, &name) => {
-            Err("combo_pool_unknown".to_string())
+    let (want, harness) = match combo_of(thread_of_slot(req).as_deref()) {
+        Ok((ComboWant::Pool(name), h)) if !ports.pool_known(agent_id, h.as_deref(), &name) => {
+            (Err("combo_pool_unknown".to_string()), None)
         }
-        other => other,
+        Ok((w, h)) => (Ok(w), h),
+        Err(e) => (Err(e), None),
     };
     let code = match want {
         Ok(want) if !ports.combo_gate(runner_id, agent_id, &want) => {
@@ -261,7 +305,11 @@ pub fn gate_step(
                 ComboWant::Pool(name) => Some(name),
                 _ => None,
             };
-            return Gate::Pass { account_pool, key };
+            return Gate::Pass {
+                account_pool,
+                key,
+                harness,
+            };
         }
         Ok(_) => "lane_pending".to_string(),
         Err(raw) => mount_failure_code(&raw),
@@ -611,8 +659,12 @@ mod tests {
                 }
             }
         }
-        fn pool_known(&self, _: &str, name: &str) -> bool {
-            self.known.contains(&name)
+        fn pool_known(&self, _: &str, harness: Option<&str>, name: &str) -> bool {
+            // H4 — 하네스가 오면 그 하네스의 풀로 본다(시험: codex 풀은 `cx-` 로 시작).
+            match harness {
+                Some("codex") => name.starts_with("cx-"),
+                _ => self.known.contains(&name),
+            }
         }
         fn note_mode(&self, _: &str, _: bool) {}
         fn lane_of(&self, _: &str) -> Option<ProviderLane> {
@@ -711,26 +763,39 @@ mod tests {
             &json!({"key": format!("ch/{THREAD}")}).to_string(),
         );
         let lines = RefCell::new(Vec::<String>::new());
-        let step = |lane: bool, pool, want: ComboWant, req: &RunnerLinkRequest| {
-            let p = ComboPorts {
-                lane,
-                pool,
-                known: &["team-pool"],
-                asked: RefCell::default(),
+        let step_h =
+            |lane: bool, pool, want: ComboWant, harness: Option<&str>, req: &RunnerLinkRequest| {
+                let p = ComboPorts {
+                    lane,
+                    pool,
+                    known: &["team-pool"],
+                    asked: RefCell::default(),
+                };
+                match gate_step(
+                    "r1",
+                    "a1",
+                    req,
+                    RunnerLinkKind::Relay,
+                    Some(&p),
+                    &|_| Ok((want.clone(), harness.map(str::to_string))),
+                    &GateLog::default(),
+                    &|l| lines.borrow_mut().push(l.to_string()),
+                ) {
+                    Gate::Pass {
+                        account_pool,
+                        harness: h,
+                        ..
+                    } => Ok(account_pool.map(|p| match h {
+                        Some(h) => format!("{h}:{p}"),
+                        None => p,
+                    })),
+                    Gate::Block(r) => {
+                        Err(parts(Some(r)).1["error"]["code"].as_str().map(String::from))
+                    }
+                }
             };
-            match gate_step(
-                "r1",
-                "a1",
-                req,
-                RunnerLinkKind::Relay,
-                Some(&p),
-                &|_| Ok(want.clone()),
-                &GateLog::default(),
-                &|l| lines.borrow_mut().push(l.to_string()),
-            ) {
-                Gate::Pass { account_pool, .. } => Ok(account_pool),
-                Gate::Block(r) => Err(parts(Some(r)).1["error"]["code"].as_str().map(String::from)),
-            }
+        let step = |lane: bool, pool, want: ComboWant, req: &RunnerLinkRequest| {
+            step_h(lane, pool, want, None, req)
         };
         let team = || ComboWant::Pool("team-pool".into());
         for local_pool in [None, Some("other"), Some("team-pool")] {
@@ -749,6 +814,22 @@ mod tests {
         assert_eq!(
             step(false, None, ComboWant::Pool("stranger".into()), &take),
             Err(Some("combo_pool_unknown".into()))
+        );
+        // H4 — 기동 답이 하네스를 실으면 풀 이름을 **그 하네스의** 풀로 보고, 지나가면 하네스를 들고 간다.
+        let cx = || ComboWant::Pool("cx-main".into());
+        assert_eq!(
+            step_h(false, None, cx(), Some("codex"), &take),
+            Ok(Some("codex:cx-main".into()))
+        );
+        assert_eq!(
+            step(false, None, cx(), &take),
+            Err(Some("combo_pool_unknown".into())),
+            "하네스가 없으면 정의 하네스 풀로 본다"
+        );
+        assert_eq!(
+            step_h(false, None, team(), Some("codex"), &take),
+            Err(Some("combo_pool_unknown".into())),
+            "다른 하네스의 풀 이름은 받지 않는다"
         );
         // 자리 놓기는 문지기가 보지 않는다 — 이름도 싣지 않는다.
         let release = fwd("POST", "/agent/turn-slots/release", r#"{"key":"k"}"#);
@@ -780,6 +861,22 @@ mod tests {
         let (_, v) = parts(Some(with_account_pool(
             resp(200, r#"{"granted":true}"#),
             None,
+        )));
+        assert_eq!(v, json!({"granted": true}));
+        // H4 — 하네스는 풀 이름과 같이만 싣는다.
+        let (_, v) = parts(Some(with_turn_pick(
+            resp(200, r#"{"granted":true}"#),
+            Some("cx-main"),
+            Some("codex"),
+        )));
+        assert_eq!(
+            v,
+            json!({"granted": true, "accountPool": "cx-main", "harness": "codex"})
+        );
+        let (_, v) = parts(Some(with_turn_pick(
+            resp(200, r#"{"granted":true}"#),
+            None,
+            Some("codex"),
         )));
         assert_eq!(v, json!({"granted": true}));
         // 200 이 아니거나 객체가 아니면 아무것도 더하지 않는다.
@@ -849,6 +946,21 @@ mod tests {
         }
         // 그 길이 없는 서버는 조합 없음, 거절은 서버 코드(형식 밖은 접는다).
         assert_eq!(parse_combo_kind(404, "nope"), Ok(ComboWant::Local));
+        // H4 — 하네스는 계정 풀 하네스 글자만, 200 일 때만.
+        let pool_cx = r#"{"kind":"pool","accountPool":"cx","harness":"codex"}"#;
+        assert_eq!(parse_combo_harness(200, pool_cx), Some("codex".into()));
+        assert_eq!(parse_combo_harness(403, pool_cx), None);
+        assert_eq!(
+            parse_combo_harness(
+                200,
+                r#"{"kind":"pool","accountPool":"cx","harness":"../x"}"#
+            ),
+            None
+        );
+        assert_eq!(
+            parse_combo_harness(200, r#"{"kind":"pool","accountPool":"cx"}"#),
+            None
+        );
         assert_eq!(
             parse_combo_kind(403, r#"{"error":{"code":"combo_not_allowed"}}"#),
             Err("combo_not_allowed".into())

@@ -351,6 +351,15 @@ impl LinkHandler {
         agent_id: &str,
         thread: Option<&str>,
     ) -> Result<crate::assignments::ComboWant, String> {
+        self.combo_pick(agent_id, thread).map(|(w, _)| w)
+    }
+
+    /// [`Self::combo_kind`] 에 고른 줄의 하네스(H4, 계정 풀 하네스 글자만)를 같이 돌려준다 — 문지기가 그 하네스의 풀로 본다.
+    pub(crate) fn combo_pick(
+        &self,
+        agent_id: &str,
+        thread: Option<&str>,
+    ) -> Result<(crate::assignments::ComboWant, Option<String>), String> {
         let mut url = format!(
             "{}{}",
             self.base_url.trim_end_matches('/'),
@@ -374,7 +383,10 @@ impl LinkHandler {
             .transport
             .send("GET", &url, &headers, None)
             .map_err(|_| "unavailable".to_string())?;
-        crate::provider_lane_mount::parse_combo_kind(r.status, &r.body)
+        Ok((
+            crate::provider_lane_mount::parse_combo_kind(r.status, &r.body)?,
+            crate::provider_lane_mount::parse_combo_harness(r.status, &r.body),
+        ))
     }
 
     /// 에이전트 자격으로 이 커뮤니티 서버에 JSON POST(오퍼레이터 자체 요청 — `command.check` 의 match).
@@ -563,18 +575,22 @@ impl RunnerLinkHandler for LinkHandler {
         };
         // lane 턴 자리 막기(TS run.ts 순서: turnCommand → laneTurnGate → turnSlots, security ⓒ·67974 a).
         let lane = self.lane.get().map(Arc::as_ref);
-        let (account_pool, key_combo) = match crate::provider_lane_mount::gate_step(
+        let (account_pool, key_combo, pick_harness) = match crate::provider_lane_mount::gate_step(
             runner_id,
             agent_id,
             &req,
             kind,
             lane,
-            &|thread| self.combo_kind(agent_id, thread),
+            &|thread| self.combo_pick(agent_id, thread),
             &self.lane_gate_log,
             &|l| eprintln!("{l}"),
         ) {
             crate::provider_lane_mount::Gate::Block(r) => return Some(r),
-            crate::provider_lane_mount::Gate::Pass { account_pool, key } => (account_pool, key),
+            crate::provider_lane_mount::Gate::Pass {
+                account_pool,
+                key,
+                harness,
+            } => (account_pool, key, harness),
         };
         // 대화형 터미널 턴의 풀 물음(CR5) — 문지기를 지난 답만 돌려준다. 칸은 세지 않는다.
         if let Some(r) = crate::provider_lane_mount::turn_pool_reply(
@@ -582,6 +598,7 @@ impl RunnerLinkHandler for LinkHandler {
             kind,
             account_pool.as_deref(),
             key_combo,
+            pick_harness.as_deref(),
         ) {
             return Some(r);
         }
@@ -589,7 +606,11 @@ impl RunnerLinkHandler for LinkHandler {
         let slot_answer = lock(&self.slots).maybe_handle(runner_id, &req, kind);
         if let Some(r) = slot_answer {
             // 풀 조합으로 지나온 턴이면 그 풀 이름을 칸 답(200)에 싣는다(CR5) — 러너는 이 턴에 그 풀을 쓴다.
-            let r = crate::provider_lane_mount::with_account_pool(r, account_pool.as_deref());
+            let r = crate::provider_lane_mount::with_turn_pick(
+                r,
+                account_pool.as_deref(),
+                pick_harness.as_deref(),
+            );
             return Some(match self.work_claims.get() {
                 Some(claims) => crate::work_claims::on_slot_answer(claims, agent_id, &req, r),
                 None => r,
@@ -1772,7 +1793,7 @@ mod tests {
         fn combo_gate(&self, _: &str, _: &str, want: &crate::assignments::ComboWant) -> bool {
             *want == crate::assignments::ComboWant::Key
         }
-        fn pool_known(&self, _: &str, name: &str) -> bool {
+        fn pool_known(&self, _: &str, _: Option<&str>, name: &str) -> bool {
             name == "team"
         }
         fn note_mode(&self, _: &str, _: bool) {}

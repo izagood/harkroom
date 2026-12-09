@@ -134,7 +134,11 @@ where
             &launch.bundled,
         );
         let mut reads = read_mention(clients, &target).ok()?;
-        lease_pick_onto(&mut reads, &sh.book.pick(&target.mention_id));
+        let pick = with_slot_harness(
+            sh.book.pick(&target.mention_id),
+            clients.rest().slot_harness(&launch.thread_key),
+        );
+        lease_pick_onto(&mut reads, &pick);
         let system = system_inputs(&reads, &target, sh.maker.system_context(&target, &reads));
         Some(
             sh.maker
@@ -233,6 +237,20 @@ pub fn lease_pick_onto(
         tm.effort = Some(e.clone());
         tm.source.effort = AxisSource::Agent;
     }
+}
+
+/// H4 — 임대가 아직 하네스를 싣지 않았으면(첫 시도는 임대가 argv 를 지은 **뒤에** 온다) 턴 칸 답에 풀과 같이 실려 온 줄
+/// 하네스로 짓는다. 오퍼레이터는 서버 기동 답(임대 고르기와 같은 함수)의 하네스를 실으므로, 임대 하네스와 어긋나 다시 짓는
+/// 일이 대부분 사라지고, 계정 축(C1b codex 집 고르기)도 그 하네스로 바로 들어간다. 임대 하네스가 있으면 그것이 이긴다(정본).
+/// 모델·effort 는 임대 것만 쓴다 — 칸 답은 모델을 싣지 않는다(하네스가 바뀌면 그 하네스 기본으로 짓고, 임대 모델이 다르면 다시 짓는다).
+pub fn with_slot_harness(
+    mut pick: crate::mention_hooks::LeasePick,
+    slot: Option<crate::adapter::AgentHarness>,
+) -> crate::mention_hooks::LeasePick {
+    if pick.harness.is_none() {
+        pick.harness = slot;
+    }
+    pick
 }
 
 /// `ThreadLauncher` 에 넘길 몸통 닫개.

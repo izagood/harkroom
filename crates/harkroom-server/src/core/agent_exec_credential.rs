@@ -369,6 +369,16 @@ pub fn kind_body(c: &Chosen) -> String {
     }
 }
 
+/// [`kind_body`] 에 고른 줄의 하네스를 싣는다(H4, 서버 하네스 이름 — 오퍼레이터가 고정 표로만 옮긴다). 로컬·하네스 없음은
+/// [`kind_body`] 그대로다(옛 오퍼레이터는 모르는 칸을 읽지 않는다).
+pub fn kind_body_with_harness(c: &Chosen, harness: Option<&str>) -> String {
+    let body = kind_body(c);
+    match (c, harness) {
+        (Chosen::Local { .. }, _) | (_, None) => body,
+        (_, Some(h)) => format!("{},\"harness\":{}}}", &body[..body.len() - 1], s(h)),
+    }
+}
+
 /// 키 줄의 턴 답 — `{"comboId":null,"credentialId","kind":"key","baseUrl",["model",]["env",]"secret":{…},"valueBase64"}`.
 /// 모델·추가 env 는 커스텀 줄에 있을 때만 싣는다(공급자 표 줄의 답 모양은 그대로).
 pub fn key_body(
@@ -1235,6 +1245,22 @@ mod tests {
             r#"{"comboId":null,"credentialId":"c\"1","kind":"key","accountPool":null}"#
         );
         assert!(!b.contains("llm.example.com") && !b.contains("sid"));
+        // H4 — 고른 줄의 하네스를 싣는다(로컬·없음은 그대로).
+        assert_eq!(
+            kind_body_with_harness(
+                &Chosen::Pool {
+                    id: "c".into(),
+                    name: "cx".into()
+                },
+                Some("codex")
+            ),
+            r#"{"comboId":null,"credentialId":"c","kind":"pool","accountPool":"cx","harness":"codex"}"#
+        );
+        assert_eq!(kind_body_with_harness(&key, None), b);
+        assert_eq!(
+            kind_body_with_harness(&Chosen::Local { id: None }, Some("codex")),
+            r#"{"comboId":null,"kind":"none","accountPool":null}"#
+        );
         let reveal =
             super::super::agent_secret_reveal::reveal_body("i", "k", "text", None, 3, b"hi");
         assert_eq!(

@@ -304,6 +304,14 @@ fn parse_slot_pool(body: &str) -> Result<Option<String>, ()> {
     }
 }
 
+/// 턴 칸·터미널 풀 답(200) 본문의 `harness`(H4) — 오퍼레이터가 풀 이름과 같이 실은 그 줄의 하네스. 러너가 아는 하네스 글자만
+/// 받고, 없거나 모르는 글자면 `None` 이다(그 턴은 정의 하네스로 짓고 임대 하네스가 오면 그때 다시 짓는다 — 지금 그대로).
+fn parse_pick_harness(body: &str) -> Option<crate::adapter::AgentHarness> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    v.get("accountPool")?.as_str()?;
+    crate::adapter::AgentHarness::parse(v.get("harness")?.as_str()?)
+}
+
 /// 대화형 터미널 턴이 띄우기 전에 물은 그 스레드의 계정 풀(CR5, [`HarkroomRestClient::terminal_turn_pool`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalPool {
@@ -418,6 +426,8 @@ pub struct HarkroomRestClient<L: RunnerLink> {
     slot_work: Mutex<BTreeMap<String, SlotWork>>,
     /// 턴 칸을 받을 때 오퍼레이터가 넘긴 그 턴의 계정 풀(스레드 키 → 풀 이름, CR5). 칸을 놓으면 지운다. 디스크·로그에 쓰지 않는다.
     slot_pool: Mutex<BTreeMap<String, String>>,
+    /// 그 풀과 같이 실려 온 줄 하네스(스레드 키 → 하네스, H4). 칸을 놓으면 지운다.
+    slot_harness: Mutex<BTreeMap<String, crate::adapter::AgentHarness>>,
 }
 
 impl<L: RunnerLink> HarkroomRestClient<L> {
@@ -427,6 +437,7 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
             open_turn_keys: Mutex::new(BTreeMap::new()),
             slot_work: Mutex::new(BTreeMap::new()),
             slot_pool: Mutex::new(BTreeMap::new()),
+            slot_harness: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -555,27 +566,38 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
                 .map(str::to_string)
         };
         match (s("id"), s("token"), s("expiresAt")) {
-            (Some(id), Some(token), Some(expires_at)) => LeaseOutcome::Lease(TurnLease {
-                id,
-                token,
-                expires_at,
-                bg_round: lease
-                    .as_ref()
-                    .and_then(|l| l.get("bgRound"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                harness: s("harness").and_then(|h| {
-                    let parsed = crate::adapter::AgentHarness::parse(&h);
+            (Some(id), Some(token), Some(expires_at)) => {
+                let raw_harness = s("harness");
+                let harness = raw_harness.as_deref().and_then(|h| {
+                    let parsed = crate::adapter::AgentHarness::parse(h);
                     if parsed.is_none() {
                         log(&format!(
-                            "[secretLeases] 임대 하네스를 모른다 cause={cause_message_id} — 정의 하네스로 돈다"
+                            "[secretLeases] 임대 하네스를 모른다 cause={cause_message_id} — 정의 하네스로 돈다(모델·effort 도 버린다)"
                         ));
                     }
                     parsed
-                }),
-                model: lease_axis(s("model"), "model", cause_message_id, log),
-                effort: lease_axis(s("effort"), "effort", cause_message_id, log),
-            }),
+                });
+                // security n1(#3044) — 서버는 그 하네스에 맞춰 모델을 골랐다. 하네스 글자는 왔는데 모르는 이름이면 정의 하네스로
+                // 도니, 다른 하네스의 모델·effort 가 정의 하네스 argv 에 섞이지 않게 두 축도 버린다(칸이 없을 때는 그대로 읽는다).
+                let foreign = raw_harness.is_some() && harness.is_none();
+                LeaseOutcome::Lease(TurnLease {
+                    id,
+                    token,
+                    expires_at,
+                    bg_round: lease
+                        .as_ref()
+                        .and_then(|l| l.get("bgRound"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    harness,
+                    model: (!foreign)
+                        .then(|| lease_axis(s("model"), "model", cause_message_id, log))
+                        .flatten(),
+                    effort: (!foreign)
+                        .then(|| lease_axis(s("effort"), "effort", cause_message_id, log))
+                        .flatten(),
+                })
+            }
             _ => LeaseOutcome::None,
         }
     }
@@ -724,6 +746,17 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
                     }
                 };
                 {
+                    let mut hs = self.slot_harness.lock().unwrap_or_else(|p| p.into_inner());
+                    match parse_pick_harness(&res.body).filter(|_| pool.is_some()) {
+                        Some(h) => {
+                            hs.insert(key.to_string(), h);
+                        }
+                        None => {
+                            hs.remove(key);
+                        }
+                    }
+                }
+                {
                     let mut pools = self.slot_pool.lock().unwrap_or_else(|p| p.into_inner());
                     match pool {
                         Some(p) => {
@@ -755,8 +788,21 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
 
     /// 대화형 터미널 턴의 계정 풀을 오퍼레이터에 묻는다(CR5) — 턴 칸과 같은 문지기를 지나지만 칸은 잡지 않는다.
     pub fn terminal_turn_pool(&self, key: &str) -> TerminalPool {
+        self.terminal_turn_pick(key).0
+    }
+
+    /// [`Self::terminal_turn_pool`] 에 그 풀 줄의 하네스(H4)를 같이 돌려준다 — 풀로 지나간 답에만 있다. 대화형 턴도 그 하네스로 뜬다.
+    pub fn terminal_turn_pick(
+        &self,
+        key: &str,
+    ) -> (TerminalPool, Option<crate::adapter::AgentHarness>) {
         let res = self.forward("POST", "/agent/turn-pool", Some(&json!({ "key": key })));
-        parse_terminal_pool(res.status, &res.body)
+        let pool = parse_terminal_pool(res.status, &res.body);
+        let harness = match &pool {
+            TerminalPool::Pool(_) if res.status == 200 => parse_pick_harness(&res.body),
+            _ => None,
+        };
+        (pool, harness)
     }
 
     /// 그 스레드 키의 턴 칸을 받을 때 넘겨받은 쥔 줄(I2d). 없으면 `None`.
@@ -777,8 +823,21 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
             .cloned()
     }
 
+    /// 그 스레드 키의 턴 칸에 풀과 같이 실려 온 줄 하네스(H4). 없으면 `None` — 그 턴은 정의 하네스(또는 임대 하네스)로 짓는다.
+    pub fn slot_harness(&self, key: &str) -> Option<crate::adapter::AgentHarness> {
+        self.slot_harness
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(key)
+            .copied()
+    }
+
     /// 실패는 삼킨다 — 러너가 죽으면 오퍼레이터가 링크 끊김으로 돌려받는다.
     pub fn release_turn_slot(&self, key: &str) {
+        self.slot_harness
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(key);
         self.slot_pool
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1139,6 +1198,10 @@ mod tests {
                 200,
                 r#"{"lease":{"id":"l3","token":"t","expiresAt":"e","model":"--yolo","effort":""}}"#,
             ),
+            (
+                200,
+                r#"{"lease":{"id":"l4","token":"t","expiresAt":"e","harness":"mystery","model":"gpt-5","effort":"high"}}"#,
+            ),
         ]);
         let c = HarkroomRestClient::new(&f);
         let lines = Mutex::new(Vec::<String>::new());
@@ -1157,10 +1220,15 @@ mod tests {
         );
         assert_eq!(get("m2"), (None, None, None));
         assert_eq!(get("m3"), (None, None, None));
+        // security n1 — 모르는 하네스 글자면 정의 하네스로 돌고, 그 하네스에 맞춘 모델·effort 도 버린다.
+        assert_eq!(get("m4"), (None, None, None));
         let lines = lines.lock().unwrap();
         assert_eq!(
             *lines,
-            vec!["[secretLeases] 임대 model 값의 모양이 틀려 쓰지 않는다 cause=m3"]
+            vec![
+                "[secretLeases] 임대 model 값의 모양이 틀려 쓰지 않는다 cause=m3",
+                "[secretLeases] 임대 하네스를 모른다 cause=m4 — 정의 하네스로 돈다(모델·effort 도 버린다)",
+            ]
         );
     }
 
@@ -1333,6 +1401,57 @@ mod tests {
         // 칸을 놓으면 잊는다.
         c.release_turn_slot("c/t1");
         assert_eq!(c.slot_pool("c/t1"), None);
+    }
+
+    /// H4: 칸 답의 줄 하네스는 풀과 같이 왔을 때만, 러너가 아는 글자만 기억하고 칸을 놓으면 잊는다.
+    #[test]
+    fn slot_harness_comes_only_with_a_pool() {
+        let f = Fake::with(&[
+            (
+                200,
+                r#"{"max":4,"inUse":1,"accountPool":"cx","harness":"codex"}"#,
+            ),
+            (200, r#"{"max":4,"inUse":2,"harness":"codex"}"#),
+            (
+                200,
+                r#"{"max":4,"inUse":3,"accountPool":"cx","harness":"--yolo"}"#,
+            ),
+            (204, ""),
+        ]);
+        let c = HarkroomRestClient::new(&f);
+        assert_eq!(c.acquire_turn_slot("c/t1", None), SlotOutcome::Granted);
+        assert_eq!(c.acquire_turn_slot("c/t2", None), SlotOutcome::Granted);
+        assert_eq!(c.acquire_turn_slot("c/t3", None), SlotOutcome::Granted);
+        assert_eq!(
+            c.slot_harness("c/t1"),
+            Some(crate::adapter::AgentHarness::Codex)
+        );
+        assert_eq!(c.slot_harness("c/t2"), None, "풀 없이 온 하네스는 버린다");
+        assert_eq!(c.slot_harness("c/t3"), None, "모르는 글자는 버린다");
+        assert_eq!(c.slot_pool("c/t3").as_deref(), Some("cx"));
+        c.release_turn_slot("c/t1");
+        assert_eq!(c.slot_harness("c/t1"), None);
+    }
+
+    /// H4: 터미널 풀 답도 풀로 지나갔을 때만 줄 하네스를 낸다.
+    #[test]
+    fn terminal_pick_carries_the_pool_harness() {
+        let f = Fake::with(&[
+            (
+                200,
+                r#"{"kind":"pool","accountPool":"cx","harness":"codex"}"#,
+            ),
+            (200, r#"{"kind":"local","harness":"codex"}"#),
+        ]);
+        let c = HarkroomRestClient::new(&f);
+        assert_eq!(
+            c.terminal_turn_pick("c/t1"),
+            (
+                TerminalPool::Pool("cx".into()),
+                Some(crate::adapter::AgentHarness::Codex)
+            )
+        );
+        assert_eq!(c.terminal_turn_pick("c/t1"), (TerminalPool::Boot, None));
     }
 
     /// 409 는 본문 코드가 정확히 `operator_outdated` 일 때만 판 거절이다 — 그 밖의 409 는 남이 쥠.
