@@ -36,6 +36,11 @@ pub trait MentionIo {
     fn built_harness(&self) -> Option<crate::adapter::AgentHarness> {
         None
     }
+    /// H6 — 이 멘션의 부품을 지은 모델·effort(argv 에 실린 값, 없으면 하네스 기본). 임대가 다른 값을 실었으면 다시 지어야 한다.
+    /// 모르면 `None`(대조 안 함).
+    fn built_model(&self) -> Option<BuiltModel> {
+        None
+    }
     /// 이 턴의 계정 풀을 서버가 골랐으면 그 이름(턴 칸 답에 풀이 실려 왔다, CR5). 기본은 없다.
     fn server_pool(&mut self) -> Option<String> {
         None
@@ -51,6 +56,13 @@ pub trait MentionIo {
     }
 }
 
+/// H6 — 부품을 지은 모델·effort(`TurnModel` 의 두 축).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BuiltModel {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
 /// 실물 — MCP(실패 통지·읽음)와 REST(턴 임대).
 pub struct LinkIo<'a, L: RunnerLink> {
     pub mcp: &'a HarkroomMcpClient<L>,
@@ -60,7 +72,17 @@ pub struct LinkIo<'a, L: RunnerLink> {
     pub thread_key: Option<&'a str>,
     /// 이 멘션이 돌 하네스 — 임대 발급에 싣는다(TC0b, 측정 `turn.harness`). 없으면 싣지 않는다.
     pub harness: Option<crate::adapter::AgentHarness>,
+    /// H6 — 이 멘션의 부품을 지은 모델·effort. 없으면 모델 대조를 하지 않는다.
+    pub built_model: Option<BuiltModel>,
     pub log: &'a dyn Fn(&str),
+}
+
+impl<'a, L: RunnerLink> LinkIo<'a, L> {
+    /// H6 — 부품을 지은 모델·effort 를 싣는다(임대 모델 대조).
+    pub fn with_built_model(mut self, m: Option<BuiltModel>) -> Self {
+        self.built_model = m;
+        self
+    }
 }
 
 impl<L: RunnerLink> MentionIo for LinkIo<'_, L> {
@@ -87,6 +109,9 @@ impl<L: RunnerLink> MentionIo for LinkIo<'_, L> {
     }
     fn built_harness(&self) -> Option<crate::adapter::AgentHarness> {
         self.harness
+    }
+    fn built_model(&self) -> Option<BuiltModel> {
+        self.built_model.clone()
     }
     fn issue_lease(&mut self, cause: &str) -> LeaseOutcome {
         crate::call_timing::timed("POST /agent/turn-leases", || {
@@ -134,6 +159,13 @@ pub trait MentionHooks {
     /// X5c — 이 멘션의 받은 임대가 실은 하네스(없으면 `None`).
     fn prior_harness(&self, _cause: &str) -> Option<crate::adapter::AgentHarness> {
         None
+    }
+    /// H6 — 이 멘션의 받은 임대가 실은 하네스·모델·effort. 기본은 하네스만(`prior_harness`).
+    fn prior_pick(&self, cause: &str) -> crate::mention_hooks::LeasePick {
+        crate::mention_hooks::LeasePick {
+            harness: self.prior_harness(cause),
+            ..Default::default()
+        }
     }
     /// 서버가 임대를 주지 않았다 — 적어 두고 재시도마다 다시 묻지 않는다.
     fn lease_declined(&mut self, _cause: &str) {}
@@ -228,27 +260,43 @@ impl<I: MentionIo, H: MentionHooks> SettleDeps for MentionDeps<'_, I, H> {
 }
 
 impl<I: MentionIo, H: MentionHooks> MentionDeps<'_, I, H> {
-    /// X5c — 임대가 실은 하네스 `h` 가 부품을 지은 하네스와 다르면 [`LeaseState::Rebuild`]: 임대는 장부에 쥔 채로 이번 시도를
-    /// 접고, 다음 준비가 `h` 로 다시 짓는다(`mention_body`). 같거나 어느 한쪽을 모르면 `None`(지금 그대로 돈다).
-    /// 다른 하네스로 지은 명령에 그 하네스용 자격을 싣지 않는다 — 어긋난 채로는 돌리지 않는다.
+    /// X5c·H6 — 임대가 실은 하네스·모델·effort 가 부품을 지은 것과 다르면 [`LeaseState::Rebuild`]: 임대는 장부에 쥔 채로
+    /// 이번 시도를 접고, 다음 준비가 임대 값으로 다시 짓는다(`mention_body::lease_pick_onto`). 같거나 어느 한쪽을 모르면
+    /// `None`(지금 그대로 돈다). 다른 하네스로 지은 명령에 그 하네스용 자격을 싣지 않는다 — 어긋난 채로는 돌리지 않는다.
+    /// 모델·effort 는 임대가 값을 실었을 때만 본다(칸이 없으면 지금 길 — 스레드 지정 → 정의). 하네스가 다르면 모델은 보지 않는다
+    /// (다시 지을 때 어차피 바뀐다).
     fn harness_gate(
         &mut self,
         mention_id: &str,
-        h: Option<crate::adapter::AgentHarness>,
+        pick: &crate::mention_hooks::LeasePick,
     ) -> Option<LeaseState> {
-        let (Some(h), Some(built)) = (h, self.io.built_harness()) else {
-            return None;
-        };
-        if h == built {
-            return None;
+        if let (Some(h), Some(built)) = (pick.harness, self.io.built_harness())
+            && h != built
+        {
+            self.hooks.log(&format!(
+                "임대 하네스 {}가 지은 하네스 {}와 달라 {}의 부품을 다시 짓는다",
+                h.as_str(),
+                built.as_str(),
+                mention_id
+            ));
+            return Some(LeaseState::Rebuild);
         }
-        self.hooks.log(&format!(
-            "임대 하네스 {}가 지은 하네스 {}와 달라 {}의 부품을 다시 짓는다",
-            h.as_str(),
-            built.as_str(),
-            mention_id
-        ));
-        Some(LeaseState::Rebuild)
+        let built = self.io.built_model()?;
+        let off =
+            |leased: &Option<String>, built: &Option<String>| leased.is_some() && leased != built;
+        if off(&pick.model, &built.model) || off(&pick.effort, &built.effort) {
+            // 값은 로그에 싣는다 — 모델 이름은 비밀이 아니고, 왜 다시 짓는지 운영에서 봐야 한다.
+            self.hooks.log(&format!(
+                "임대 모델 {}·{}가 지은 {}·{}와 달라 {}의 부품을 다시 짓는다",
+                pick.model.as_deref().unwrap_or("-"),
+                pick.effort.as_deref().unwrap_or("-"),
+                built.model.as_deref().unwrap_or("-"),
+                built.effort.as_deref().unwrap_or("-"),
+                mention_id
+            ));
+            return Some(LeaseState::Rebuild);
+        }
+        None
     }
 }
 
@@ -259,8 +307,8 @@ impl<I: MentionIo, H: MentionHooks> RunDeps<AttemptError> for MentionDeps<'_, I,
     fn acquire_lease(&mut self, mention_id: &str) -> LeaseState {
         if let Some(prior) = self.hooks.prior_lease(mention_id) {
             if prior == LeaseState::Ready {
-                let h = self.hooks.prior_harness(mention_id);
-                if let Some(state) = self.harness_gate(mention_id, h) {
+                let pick = self.hooks.prior_pick(mention_id);
+                if let Some(state) = self.harness_gate(mention_id, &pick) {
                     return state;
                 }
             }
@@ -268,9 +316,9 @@ impl<I: MentionIo, H: MentionHooks> RunDeps<AttemptError> for MentionDeps<'_, I,
         }
         match self.io.issue_lease(mention_id) {
             LeaseOutcome::Lease(l) => {
-                let h = l.harness;
+                let pick = crate::mention_hooks::LeasePick::of(&l);
                 self.hooks.lease_issued(mention_id, l);
-                self.harness_gate(mention_id, h)
+                self.harness_gate(mention_id, &pick)
                     .unwrap_or(LeaseState::Ready)
             }
             LeaseOutcome::LeaseUsed => LeaseState::LeaseUsed,

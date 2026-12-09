@@ -438,6 +438,11 @@ where
         watch.workspace_dir = Some(std::path::PathBuf::from(&workspace));
         // 계정 축이 볼 모델 — 하네스에 넘기는 값과 같은 것(스레드 지정 → 정의).
         let lane_model = reads.turn_model.model.clone();
+        // H6 — 이 부품을 지은 모델·effort. 임대가 다른 값을 실었으면 문지기가 다시 짓게 한다(`MentionDeps::harness_gate`).
+        let built_model = crate::mention_deps::BuiltModel {
+            model: reads.turn_model.model.clone(),
+            effort: reads.turn_model.effort.clone(),
+        };
         let argv = owned_argv(
             &key,
             harness,
@@ -678,6 +683,7 @@ where
             build_parts,
             base: BaseInputs {
                 harness,
+                built_model: Some(built_model),
                 can_register_turn_keys: c.can_register_turn_keys,
                 state_dir: &c.state_dir,
                 mcp_config_path: &c.mcp_config_path,

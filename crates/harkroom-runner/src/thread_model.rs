@@ -36,7 +36,7 @@ static AXIS_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]*$").expect("axis pattern"));
 
 /// null 은 "지정 없음" 이라 통과.
-fn safe_axis(v: Option<&str>) -> bool {
+pub(crate) fn safe_axis(v: Option<&str>) -> bool {
     v.is_none_or(|s| AXIS_PATTERN.is_match(s))
 }
 

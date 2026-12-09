@@ -386,6 +386,79 @@ fn bg_round_swaps_instructions_read_only_and_budget() {
     assert_eq!(s.turn_budget_ms, Some(1_800_000));
 }
 
+/// H6: 임대가 모델·effort 를 실었으면 그 축을 임대 값으로(출처 Agent — 스레드 고정이 졌다) · 같으면 출처 그대로 · 칸이 없으면
+/// 지금 길 · 하네스가 바뀌고 모델이 실렸으면 그 하네스의 그 모델.
+#[test]
+fn lease_pick_onto_takes_lease_model_and_effort() {
+    use crate::adapter::AgentHarness;
+    use crate::mention_body::lease_pick_onto;
+    use crate::mention_hooks::LeasePick;
+    let base = || {
+        let mut r = reads();
+        r.def = json!({"harness": "claude-code", "model": "opus", "effort": "high"});
+        r.turn_model.model = Some("opus".into());
+        r.turn_model.effort = Some("high".into());
+        r.turn_model.source.model = AxisSource::Thread;
+        r.turn_model.source.effort = AxisSource::Thread;
+        r
+    };
+    // 같은 하네스, 다른 모델(키 줄 모델) — 모델만 바뀌고 출처는 Agent, effort 는 그대로(Thread).
+    let mut r = base();
+    lease_pick_onto(
+        &mut r,
+        &LeasePick {
+            harness: Some(AgentHarness::ClaudeCode),
+            model: Some("sonnet".into()),
+            effort: None,
+        },
+    );
+    assert_eq!(r.turn_model.model.as_deref(), Some("sonnet"));
+    assert_eq!(r.turn_model.source.model, AxisSource::Agent);
+    assert_eq!(r.turn_model.effort.as_deref(), Some("high"));
+    assert_eq!(r.turn_model.source.effort, AxisSource::Thread);
+    // 같은 값이면 출처를 지킨다(스레드 고정을 서버가 그대로 돌려줌).
+    let mut r = base();
+    lease_pick_onto(
+        &mut r,
+        &LeasePick {
+            harness: None,
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+        },
+    );
+    assert_eq!(r.turn_model.source.model, AxisSource::Thread);
+    assert_eq!(r.turn_model.source.effort, AxisSource::Thread);
+    // 빈 임대(옛 서버) — 그대로.
+    let mut r = base();
+    lease_pick_onto(&mut r, &LeasePick::default());
+    assert_eq!(r.turn_model, base().turn_model);
+    assert_eq!(r.def, base().def);
+    // 하네스가 바뀌고 모델·effort 가 실림 — 그 하네스의 그 모델로 짓는다(옛 하네스 값은 버림).
+    let mut r = base();
+    lease_pick_onto(
+        &mut r,
+        &LeasePick {
+            harness: Some(AgentHarness::Codex),
+            model: Some("gpt-5".into()),
+            effort: Some("medium".into()),
+        },
+    );
+    assert_eq!(r.def["harness"], "codex");
+    assert_eq!(r.turn_model.model.as_deref(), Some("gpt-5"));
+    assert_eq!(r.turn_model.effort.as_deref(), Some("medium"));
+    assert_eq!(r.turn_model.source.model, AxisSource::Agent);
+    // 하네스가 바뀌고 모델이 없음 — 그 하네스의 기본(X5c 그대로).
+    let mut r = base();
+    lease_pick_onto(
+        &mut r,
+        &LeasePick {
+            harness: Some(AgentHarness::Codex),
+            ..LeasePick::default()
+        },
+    );
+    assert_eq!((r.turn_model.model, r.turn_model.effort), (None, None));
+}
+
 /// X5c: 임대 하네스가 정의와 다르면 정의 하네스를 갈고 모델·effort 를 비운다(그 하네스의 기본) · 같거나 없으면 그대로.
 #[test]
 fn lease_harness_onto_swaps_harness_and_clears_model() {

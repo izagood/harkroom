@@ -443,6 +443,42 @@ fn workspace_protected_points_to_folder_not_key_settings() {
     assert!(!f.what.contains("API 주소") && !reason.contains("API 주소"));
 }
 
+/// H6: 어긋남(Rebuild)의 앞 두 번은 바로 다시 띄울 수 있게(not_before = 지금) 두고, 그 뒤로는 15초씩 미룬다 · 맞으면 셈을 지운다.
+#[test]
+fn lease_gate_rebuild_is_fast_then_slow() {
+    let (mut l, tried) = started(&[2]);
+    let mut d = Fake {
+        now: 100,
+        ..Fake::default()
+    };
+    for _ in 0..crate::mention_ledger::REBUILD_FAST_MAX {
+        assert_eq!(
+            lease_gate(&mut l, &mut d, 2, tried, LeaseState::Rebuild),
+            LeaseGate::Deferred
+        );
+        assert_eq!(l.attempt(2).unwrap().not_before, 100);
+    }
+    assert_eq!(
+        lease_gate(&mut l, &mut d, 2, tried, LeaseState::Rebuild),
+        LeaseGate::Deferred
+    );
+    assert_eq!(
+        l.attempt(2).unwrap().not_before,
+        100 + crate::mention_scheduler::LEASE_RETRY_MS
+    );
+    // 맞으면(Ready) 셈을 지운다 — 다음 어긋남은 다시 바로.
+    assert_eq!(
+        lease_gate(&mut l, &mut d, 2, tried, LeaseState::Ready),
+        LeaseGate::Run
+    );
+    assert_eq!(
+        lease_gate(&mut l, &mut d, 2, tried, LeaseState::Rebuild),
+        LeaseGate::Deferred
+    );
+    assert_eq!(l.attempt(2).unwrap().not_before, 100);
+    assert!(d.fails.is_empty());
+}
+
 /// X5c: 하네스 어긋남(Rebuild)은 조용히 미뤘다가(다음 준비가 그 하네스로 다시 짓는다) 상한이면 돌리지 않고 실패로 알린다.
 #[test]
 fn lease_gate_rebuild_defers_then_gives_up_without_running() {

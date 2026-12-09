@@ -80,8 +80,26 @@ struct Entry {
     beat: Option<Timer>,
     lease_id: Option<String>,
     transcripts: BTreeSet<PathBuf>,
-    /// X5c — 서버가 이 임대에 고른 하네스(`lease.harness`). 옛 서버·off 면 없다.
-    harness: Option<crate::adapter::AgentHarness>,
+    /// X5c·H6 — 서버가 이 임대에 고른 하네스·모델·effort(`lease.harness`·`lease.model`·`lease.effort`). 옛 서버·off 면 없다.
+    pick: LeasePick,
+}
+
+/// X5c·H6 — 받은 임대가 실은 「이 턴은 이것으로 지어라」(하네스·모델·effort). 칸마다 없으면 지금 길(정의·스레드 지정)이다.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LeasePick {
+    pub harness: Option<crate::adapter::AgentHarness>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+impl LeasePick {
+    pub fn of(lease: &TurnLease) -> Self {
+        Self {
+            harness: lease.harness,
+            model: lease.model.clone(),
+            effort: lease.effort.clone(),
+        }
+    }
 }
 
 /// 러너 수명의 턴 임대 장부(정본 `secretLeases` 의 `held`) — 멘션 id → 받은 답. 토큰은 적지 않는다.
@@ -125,17 +143,24 @@ impl LeaseBook {
                 beat,
                 lease_id: lease_id.map(str::to_string),
                 transcripts: BTreeSet::new(),
-                harness: None,
+                pick: LeasePick::default(),
             },
         );
     }
     /// X5c — 이 멘션의 임대가 실은 하네스. 다음 준비가 정의 하네스 대신 이것으로 명령을 짓는다.
     pub fn harness(&self, cause: &str) -> Option<crate::adapter::AgentHarness> {
-        self.map().get(cause).and_then(|e| e.harness)
+        self.map().get(cause).and_then(|e| e.pick.harness)
     }
-    fn set_harness(&self, cause: &str, h: Option<crate::adapter::AgentHarness>) {
+    /// H6 — 이 멘션의 임대가 실은 하네스·모델·effort 전부. 장부에 없으면 빈 값(지금 길).
+    pub fn pick(&self, cause: &str) -> LeasePick {
+        self.map()
+            .get(cause)
+            .map(|e| e.pick.clone())
+            .unwrap_or_default()
+    }
+    fn set_pick(&self, cause: &str, pick: LeasePick) {
         if let Some(e) = self.map().get_mut(cause) {
-            e.harness = h;
+            e.pick = pick;
         }
     }
     /// 이 멘션의 턴이 쓴 기록 파일을 적는다(정본 `noteTranscript`) — 놓을 때 가린다. 장부에 없는 멘션이면 버린다.
@@ -325,12 +350,15 @@ impl<O: LeaseHandoff, S: SchedulerHooks> MentionHooks for LinkHooks<'_, O, S> {
             lease.bg_round,
         );
         self.book.put(cause, Booked::Held, Some(&lease.id));
-        self.book.set_harness(cause, lease.harness);
+        self.book.set_pick(cause, LeasePick::of(&lease));
         self.cause = Some(cause.to_string());
         self.log("턴 임대를 받아 오퍼레이터에 맡겼다");
     }
     fn prior_harness(&self, cause: &str) -> Option<crate::adapter::AgentHarness> {
         self.book.harness(cause)
+    }
+    fn prior_pick(&self, cause: &str) -> LeasePick {
+        self.book.pick(cause)
     }
     fn lease_declined(&mut self, cause: &str) {
         self.book.put(cause, Booked::Declined, None);

@@ -18,10 +18,14 @@ struct Io {
     limits: Vec<(String, i64, String)>,
     limit_fails: bool,
     built: Option<crate::adapter::AgentHarness>,
+    built_model: Option<BuiltModel>,
 }
 impl MentionIo for &mut Io {
     fn built_harness(&self) -> Option<crate::adapter::AgentHarness> {
         self.built
+    }
+    fn built_model(&self) -> Option<BuiltModel> {
+        self.built_model.clone()
     }
     fn fail(&mut self, c: &str, b: &str, a: Option<&str>, o: &FailOpts) -> Result<(), String> {
         self.fails
@@ -214,6 +218,8 @@ fn lease_outcomes_fold_to_state() {
                 expires_at: "x".into(),
                 bg_round: false,
                 harness: None,
+                model: None,
+                effort: None,
             })),
             ..Io::default()
         },
@@ -244,6 +250,7 @@ fn lease_rest_error_body_never_leaks() {
     let lines: RefCell<Vec<String>> = RefCell::default();
     let log = |l: &str| lines.borrow_mut().push(l.to_string());
     let io = LinkIo {
+        built_model: None,
         mcp: &mcp,
         rest: &rest,
         claim_holder: None,
@@ -303,6 +310,7 @@ fn lease_request_carries_the_work_handed_with_the_slot_of_that_thread() {
     rest.acquire_turn_slot("c1/t1", None);
     let lease_body = |key: Option<&str>| {
         let mut io = LinkIo {
+            built_model: None,
             mcp: &mcp,
             rest: &rest,
             claim_holder: None,
@@ -411,6 +419,8 @@ fn lease_with(h: Option<crate::adapter::AgentHarness>) -> LeaseOutcome {
         expires_at: "x".into(),
         bg_round: false,
         harness: h,
+        model: None,
+        effort: None,
     })
 }
 
@@ -436,6 +446,70 @@ fn lease_harness_mismatch_asks_rebuild_else_ready() {
         assert_eq!(
             h.events[0], "lease m1 L1",
             "임대는 어느 경우든 장부에 넣는다"
+        );
+    }
+}
+
+/// H6: 임대가 실은 모델·effort 가 지은 것과 다르면 Rebuild · 같거나 임대에 칸이 없거나 지은 값을 모르면 Ready.
+#[test]
+fn lease_model_mismatch_asks_rebuild_else_ready() {
+    use crate::adapter::AgentHarness::ClaudeCode;
+    let bm = |m: Option<&str>, e: Option<&str>| {
+        Some(BuiltModel {
+            model: m.map(str::to_string),
+            effort: e.map(str::to_string),
+        })
+    };
+    let s = |v: Option<&str>| v.map(str::to_string);
+    for (built, model, effort, want) in [
+        (
+            bm(Some("opus"), None),
+            Some("sonnet"),
+            None,
+            LeaseState::Rebuild,
+        ),
+        (bm(None, None), Some("sonnet"), None, LeaseState::Rebuild),
+        (
+            bm(Some("opus"), Some("low")),
+            None,
+            Some("high"),
+            LeaseState::Rebuild,
+        ),
+        (
+            bm(Some("opus"), Some("high")),
+            Some("opus"),
+            Some("high"),
+            LeaseState::Ready,
+        ),
+        (
+            bm(Some("opus"), Some("high")),
+            None,
+            None,
+            LeaseState::Ready,
+        ),
+        (None, Some("sonnet"), None, LeaseState::Ready),
+    ] {
+        let (mut io, mut h) = (
+            Io {
+                lease: Some(LeaseOutcome::Lease(TurnLease {
+                    id: "L1".into(),
+                    token: "tok".into(),
+                    expires_at: "x".into(),
+                    bg_round: false,
+                    harness: Some(ClaudeCode),
+                    model: s(model),
+                    effort: s(effort),
+                })),
+                built: Some(ClaudeCode),
+                built_model: built.clone(),
+                ..Io::default()
+            },
+            Hooks::default(),
+        );
+        assert_eq!(
+            deps(&mut io, &mut h).acquire_lease("m1"),
+            want,
+            "{built:?} {model:?} {effort:?}"
         );
     }
 }

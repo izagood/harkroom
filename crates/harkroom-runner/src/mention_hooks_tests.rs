@@ -55,6 +55,8 @@ fn lease_goes_to_operator_and_release_ends_that_cause_once() {
             expires_at: "x".into(),
             bg_round: false,
             harness: None,
+            model: None,
+            effort: None,
         },
     );
     assert_eq!(
@@ -94,6 +96,8 @@ fn lease() -> TurnLease {
         expires_at: "x".into(),
         bg_round: false,
         harness: None,
+        model: None,
+        effort: None,
     }
 }
 
@@ -120,6 +124,33 @@ fn normal_drop_keeps_lease_in_book_for_next_call() {
     drop(h);
     assert_eq!(*op.ended.borrow(), vec!["men-2".to_string()]);
     assert!(book.is_empty());
+}
+
+/// H6: 받은 임대의 하네스·모델·effort 를 장부가 쥐고, 다음 준비(`pick`)·문지기(`prior_pick`)가 같은 값을 본다. 없는 멘션은 빈 값.
+#[test]
+fn book_keeps_lease_pick_for_next_prepare() {
+    let op = Operator::default();
+    let book = LeaseBook::default();
+    let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
+    h.lease_issued(
+        "men-9",
+        TurnLease {
+            harness: Some(crate::adapter::AgentHarness::Codex),
+            model: Some("gpt-5".into()),
+            effort: Some("high".into()),
+            ..lease()
+        },
+    );
+    let want = crate::mention_hooks::LeasePick {
+        harness: Some(crate::adapter::AgentHarness::Codex),
+        model: Some("gpt-5".into()),
+        effort: Some("high".into()),
+    };
+    assert_eq!(book.pick("men-9"), want);
+    assert_eq!(h.prior_pick("men-9"), want);
+    assert_eq!(book.harness("men-9"), want.harness);
+    assert_eq!(book.pick("other"), Default::default());
+    h.release_lease();
 }
 
 /// 패닉 풀림 중 떨어지면 한 번 놓는다(장부에서도 지운다).
@@ -160,6 +191,8 @@ fn lease_of(id: &str) -> TurnLease {
         expires_at: "x".into(),
         bg_round: false,
         harness: None,
+        model: None,
+        effort: None,
     }
 }
 

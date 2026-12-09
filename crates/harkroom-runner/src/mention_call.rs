@@ -133,6 +133,8 @@ pub struct CallInputs<'a, L: AgentLink, S: PtyTurnSink> {
 /// `AttemptBase` 의 손님 아닌 칸.
 pub struct BaseInputs<'a> {
     pub harness: crate::adapter::AgentHarness,
+    /// H6 — 부품을 지은 모델·effort(임대 대조용). 없으면 모델 대조를 하지 않는다.
+    pub built_model: Option<crate::mention_deps::BuiltModel>,
     pub can_register_turn_keys: bool,
     pub state_dir: &'a std::path::Path,
     pub mcp_config_path: &'a std::path::Path,
@@ -209,12 +211,14 @@ fn run_mention_call_in<'scope, 'a: 'scope, L, S, H>(
     // 이 멘션의 deps — 이 함수 안에서만 산다(정상·패닉 모두 여기서 떨어진다).
     let lease_key = launch.thread_key.clone();
     let mut deps = MentionDeps::new(
-        clients.link_io(
-            i.claim_holder,
-            Some(&lease_key),
-            Some(i.base.harness),
-            i.log,
-        ),
+        clients
+            .link_io(
+                i.claim_holder,
+                Some(&lease_key),
+                Some(i.base.harness),
+                i.log,
+            )
+            .with_built_model(i.base.built_model.clone()),
         hooks,
         target.channel_id.clone(),
         Some(target.thread_root_id.clone()),
