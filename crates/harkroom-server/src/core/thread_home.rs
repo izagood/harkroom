@@ -154,9 +154,10 @@ pub struct Refused {
     pub min: String,
 }
 
-/// 묻는 오퍼레이터의 판과, 이 holder 가 이 스레드의 임대 줄을 이미 쥐고 있는지(만료됐어도 쥔 것 — `turn_cap` 과 같다).
+/// 묻는 오퍼레이터의 판과, 이 holder 가 이 (스레드, 작업)의 임대 줄을 이미 쥐고 있는지(만료됐어도 쥔 것 — `turn_cap` 과 같다).
+/// 작업 칸까지 본다(security ②) — 같은 스레드의 다른 작업 줄을 쥔 것으로 새 작업 잡기를 하트비트로 통과시키지 않는다.
 /// 오퍼레이터가 없으면 0줄.
-pub const GATE_SQL: &str = "select o.version,             exists (select 1 from agent_thread_claim c                      where c.agent_id = $1::uuid and c.channel_id = $2::uuid                        and c.thread_root_id = $3::uuid and c.holder = $4)        from operator o where o.id = $5::uuid";
+pub const GATE_SQL: &str = "select o.version,             exists (select 1 from agent_thread_claim c                      where c.agent_id = $1::uuid and c.channel_id = $2::uuid                        and c.thread_root_id = $3::uuid and c.holder = $4 and c.work_key = $6)        from operator o where o.id = $5::uuid";
 
 /// 잡기 하나.
 #[derive(Debug, Clone, Copy)]
@@ -166,6 +167,8 @@ pub struct Ask<'a> {
     pub root: &'a str,
     pub holder: &'a str,
     pub operator: &'a str,
+    /// 잡는 작업 칸(`turn_cap::Want::work` 와 같다 — `""` 는 작업 없는 잡기).
+    pub work: &'a str,
 }
 
 /// 읽고 판정한다 — 쓰지 않는다. 오퍼레이터 줄이 없으면 통과(`None`).
@@ -180,6 +183,7 @@ pub async fn gate_read(
         .bind(ask.root)
         .bind(ask.holder)
         .bind(ask.operator)
+        .bind(ask.work)
         .fetch_optional(pool)
         .await?;
     Ok(row.and_then(|(version, holds)| {
@@ -199,6 +203,7 @@ pub async fn gate(
     channel: &str,
     root: &str,
     holder: &str,
+    work: &str,
     operator: Option<&str>,
 ) -> Option<Refused> {
     let (Some(pool), Some(operator)) = (POOL.get(), operator) else {
@@ -216,6 +221,7 @@ pub async fn gate(
         root,
         holder,
         operator,
+        work,
     };
     match gate_read(pool, ask, min).await {
         Ok(None) => None,
@@ -524,6 +530,7 @@ mod tests {
             root: "r",
             holder: "h",
             operator: "o",
+            work: "",
         };
         let r = Refused {
             reason: "below",
@@ -564,6 +571,7 @@ mod tests {
             root: "root",
             holder: "h",
             operator: "op",
+            work: "",
         };
         let e = refused_event(&r, ask);
         assert_eq!(e.kind, KIND_OPERATOR_REFUSED);
@@ -580,8 +588,8 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        assert_eq!(rt.block_on(gate("a", "c", "r", "h", Some("o"))), None);
-        assert_eq!(rt.block_on(gate("a", "c", "r", "h", None)), None);
+        assert_eq!(rt.block_on(gate("a", "c", "r", "h", "", Some("o"))), None);
+        assert_eq!(rt.block_on(gate("a", "c", "r", "h", "", None)), None);
     }
 
     #[test]
@@ -625,6 +633,10 @@ mod tests {
 
     #[test]
     fn judge_sql_only_reads() {
+        assert!(
+            GATE_SQL.contains("c.work_key = $6"),
+            "하트비트 판정은 작업 칸까지"
+        );
         for sql in [JUDGE_SQL, GATE_SQL] {
             let low = sql.to_ascii_lowercase();
             assert!(low.starts_with("select "));
