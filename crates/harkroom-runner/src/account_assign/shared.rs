@@ -438,12 +438,8 @@ fn read_marker(path: &Path, kind: AttentionKind, word: &str) -> Option<Attention
     // `O_NONBLOCK` 으로 열고, 연 뒤 일반 파일이 아니면 버린다. 표식은 작다 — 상한을 넘으면 깨진 것으로 본다.
     let text = {
         use std::io::Read;
-        use std::os::unix::fs::OpenOptionsExt;
-        let f = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-            .ok()?;
+        // `open_read_nofollow` 가 O_NOFOLLOW·O_NONBLOCK(Windows 는 reparse point 거절)으로 열고 일반 파일인지 본다.
+        let f = harkroom_os::privfs::open_read_nofollow(path).ok()?;
         let m = f.metadata().ok()?;
         if !m.is_file() || m.len() > MARKER_MAX_BYTES {
             return None;

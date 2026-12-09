@@ -9,7 +9,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -220,14 +219,10 @@ impl ThreadPlanPlan {
                 .or_else(|| s.session_id.clone()),
             announced: s.announced.clone(),
         };
-        let res = fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&s.dir)
-            .and_then(|()| {
-                let body = serde_json::to_string(&pin).map_err(std::io::Error::other)?;
-                write_private(&s.file, &body)
-            });
+        let res = harkroom_os::privfs::create_dir_all_private(&s.dir).and_then(|()| {
+            let body = serde_json::to_string(&pin).map_err(std::io::Error::other)?;
+            write_private(&s.file, &body)
+        });
         if let Err(e) = res {
             eprintln!("[threadPlan] 고정 저장 실패 — 다음 턴이 다시 싣는다: {e}");
         }

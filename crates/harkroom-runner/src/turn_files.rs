@@ -6,7 +6,6 @@
 use std::fmt;
 use std::fs;
 use std::io;
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -523,11 +522,7 @@ pub fn write_system_prompt_file(
         });
     }
     let sub = dir.join(SYSTEM_PROMPT_DIR);
-    if let Err(source) = fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&sub)
-    {
+    if let Err(source) = harkroom_os::privfs::create_dir_all_private(&sub) {
         return Err(TurnFileError::Io { path: sub, source });
     }
     let path = system_prompt_path(dir, thread_key);
