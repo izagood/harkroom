@@ -59,9 +59,13 @@ fi
 # 그룹을 벗어난 것(`setsid` 로 떼어 낸 데몬 등)까지 — 이 번들 안의 실행 파일로 도는 프로세스가
 # 남으면 다음 단계(릴리스에서는 공증 키를 푸는 단계)까지 살아남는다. `comm` 은 macOS 에서
 # 실행 파일의 전체 경로라 이 스크립트(`bash …`) 자신은 걸리지 않는다.
-# Linux 의 `comm` 은 경로 없는 짧은 이름이라 `args` 를 본다(첫 낱말이 실행 파일 경로).
-if [ "$(uname -s)" = Darwin ]; then col=comm; else col=args; fi
-leftover() { ps -axo "pid=,$col=" | awk -v p="$app/" 'index($0, p) { print $1 }'; }
+# Linux 의 `comm` 은 경로 없는 짧은 이름이라 `args` 의 **첫 낱말**(실행 파일 경로)만 본다 —
+# 줄 전체를 보면 인자로 그 경로를 받은 이 스크립트 자신과 부모(`xvfb-run`)까지 걸려 스스로를 죽인다.
+if [ "$(uname -s)" = Darwin ]; then
+  leftover() { ps -axo pid=,comm= | awk -v p="$app/" 'index($0, p) { print $1 }'; }
+else
+  leftover() { ps -axo pid=,args= | awk -v p="$app/" 'index($2, p) == 1 { print $1 }'; }
+fi
 left="$(leftover)"
 if [ -n "$left" ]; then
   echo "번들 프로세스가 남아 끈다: $left"
