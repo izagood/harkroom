@@ -42,7 +42,8 @@
   "dir": "/home/example/.harkroom-agent/c/abcd1234/operator",
   "socketPath": "/home/example/.harkroom-agent/c/abcd1234/operator/operator-v1.sock",
   "pidPath": "/home/example/.harkroom-agent/c/abcd1234/operator/operator-v1.pid",
-  "tokenPath": "/home/example/.harkroom-agent/c/abcd1234/operator/operator-v1.token"
+  "tokenPath": "/home/example/.harkroom-agent/c/abcd1234/operator/operator-v1.token",
+  "pipeNamePath": "/home/example/.harkroom-agent/c/abcd1234/operator/operator-v1.pipe"
  },
  "resolve": [
   {
@@ -189,5 +190,153 @@
     "root": "/home/example/.harkroom-agent/c/9eff331a"
    }
   }
+ },
+ "pipe": {
+  "constants": {
+   "head": "harkroom-op",
+   "namespace": "\\\\.\\pipe\\",
+   "suffixHexLength": 16
+  },
+  "prefixes": [
+   {
+    "sid": "S-1-5-21-1000000000-2000000000-3000000000-1001",
+    "baseUrl": "https://one.example.com",
+    "prefix": "harkroom-op-08e8d7c3-933c1326"
+   },
+   {
+    "sid": "S-1-5-21-1000000000-2000000000-3000000000-1001",
+    "baseUrl": "https://one.example.com/",
+    "prefix": "harkroom-op-08e8d7c3-933c1326"
+   },
+   {
+    "sid": "S-1-5-21-1000000000-2000000000-3000000000-1001",
+    "baseUrl": "https://one.example.com///",
+    "prefix": "harkroom-op-08e8d7c3-933c1326"
+   },
+   {
+    "sid": "S-1-5-21-1000000000-2000000000-3000000000-1001",
+    "baseUrl": "https://two.example.com/sub",
+    "prefix": "harkroom-op-08e8d7c3-4dac6a51"
+   },
+   {
+    "sid": "S-1-5-21-1000000000-2000000000-3000000000-1001",
+    "baseUrl": "http://127.0.0.1:3400",
+    "prefix": "harkroom-op-08e8d7c3-50b31ff4"
+   },
+   {
+    "sid": "S-1-5-21-1000000000-2000000000-3000000000-1002",
+    "baseUrl": "https://one.example.com",
+    "prefix": "harkroom-op-268be247-933c1326"
+   },
+   {
+    "sid": "S-1-5-21-1000000000-2000000000-3000000000-1002",
+    "baseUrl": "https://one.example.com/",
+    "prefix": "harkroom-op-268be247-933c1326"
+   },
+   {
+    "sid": "S-1-5-21-1000000000-2000000000-3000000000-1002",
+    "baseUrl": "https://one.example.com///",
+    "prefix": "harkroom-op-268be247-933c1326"
+   },
+   {
+    "sid": "S-1-5-21-1000000000-2000000000-3000000000-1002",
+    "baseUrl": "https://two.example.com/sub",
+    "prefix": "harkroom-op-268be247-4dac6a51"
+   },
+   {
+    "sid": "S-1-5-21-1000000000-2000000000-3000000000-1002",
+    "baseUrl": "http://127.0.0.1:3400",
+    "prefix": "harkroom-op-268be247-50b31ff4"
+   }
+  ],
+  "fullNames": [
+   {
+    "prefix": "harkroom-op-08e8d7c3-933c1326",
+    "suffix": "0123456789abcdef",
+    "name": "\\\\.\\pipe\\harkroom-op-08e8d7c3-933c1326-0123456789abcdef"
+   },
+   {
+    "prefix": "harkroom-op-08e8d7c3-933c1326",
+    "suffix": "fedcba9876543210",
+    "name": "\\\\.\\pipe\\harkroom-op-08e8d7c3-933c1326-fedcba9876543210"
+   },
+   {
+    "prefix": "harkroom-op-08e8d7c3-933c1326",
+    "suffix": "0123456789ABCDEF",
+    "name": null
+   },
+   {
+    "prefix": "harkroom-op-08e8d7c3-933c1326",
+    "suffix": "xyz",
+    "name": null
+   },
+   {
+    "prefix": "harkroom-op-08e8d7c3-933c1326",
+    "suffix": "",
+    "name": null
+   }
+  ],
+  "nameFiles": [
+   {
+    "prefix": "harkroom-op-08e8d7c3-933c1326",
+    "contents": "\\\\.\\pipe\\harkroom-op-08e8d7c3-933c1326-0123456789abcdef",
+    "name": "\\\\.\\pipe\\harkroom-op-08e8d7c3-933c1326-0123456789abcdef"
+   },
+   {
+    "prefix": "harkroom-op-08e8d7c3-933c1326",
+    "contents": "\\\\.\\pipe\\harkroom-op-08e8d7c3-933c1326-0123456789abcdef\n",
+    "name": "\\\\.\\pipe\\harkroom-op-08e8d7c3-933c1326-0123456789abcdef"
+   },
+   {
+    "prefix": "harkroom-op-08e8d7c3-933c1326",
+    "contents": "\\\\.\\pipe\\harkroom-op-08e8d7c3-933c1326-0123456789abcdef\r\n",
+    "name": "\\\\.\\pipe\\harkroom-op-08e8d7c3-933c1326-0123456789abcdef"
+   },
+   {
+    "prefix": "harkroom-op-08e8d7c3-933c1326",
+    "contents": "\\\\.\\pipe\\harkroom-op-08e8d7c3-933c1326-0123456789abcdef\n\n",
+    "name": null
+   },
+   {
+    "prefix": "harkroom-op-08e8d7c3-933c1326",
+    "contents": " \\\\.\\pipe\\harkroom-op-08e8d7c3-933c1326-0123456789abcdef",
+    "name": null
+   },
+   {
+    "prefix": "harkroom-op-08e8d7c3-933c1326",
+    "contents": "\\\\.\\pipe\\harkroom-op-08e8d7c3-933c1326-0123456789ABCDEF",
+    "name": null
+   },
+   {
+    "prefix": "harkroom-op-08e8d7c3-933c1326",
+    "contents": "\\\\.\\pipe\\harkroom-op-08e8d7c3-933c1326-0123456789abcde",
+    "name": null
+   },
+   {
+    "prefix": "harkroom-op-08e8d7c3-933c1326",
+    "contents": "\\\\.\\pipe\\harkroom-op-08e8d7c3-933c1326-0123456789abcdef0",
+    "name": null
+   },
+   {
+    "prefix": "harkroom-op-08e8d7c3-933c1326",
+    "contents": "\\\\.\\pipe\\harkroom-op-268be247-933c1326-0123456789abcdef",
+    "name": null
+   },
+   {
+    "prefix": "harkroom-op-08e8d7c3-933c1326",
+    "contents": "\\\\.\\pipe\\harkroom-op-08e8d7c3-4dac6a51-0123456789abcdef",
+    "name": null
+   },
+   {
+    "prefix": "harkroom-op-08e8d7c3-933c1326",
+    "contents": "harkroom-op-08e8d7c3-933c1326-0123456789abcdef",
+    "name": null
+   },
+   {
+    "prefix": "harkroom-op-08e8d7c3-933c1326",
+    "contents": "",
+    "name": null
+   }
+  ]
  }
 }

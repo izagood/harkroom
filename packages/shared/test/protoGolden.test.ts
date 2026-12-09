@@ -17,6 +17,7 @@ import type { OperatorToServerFrame, ServerToOperatorFrame } from '../src/operat
 import {
   COMMUNITY_ROOT_HASH_FALLBACK_LENGTH, COMMUNITY_ROOT_HASH_LENGTH, OPERATOR_ROOTS_INDEX_FILE, SOCKET_PATH_LIMIT_BYTES,
   communityRootHash, communityRootKey, resolveCommunityRoot, type OperatorRootsIndex,
+  PIPE_NAME_HEAD, PIPE_NAMESPACE, PIPE_SUFFIX_HEX_LENGTH, pipeNamePrefix, pipeFullName, parsePipeNameFile,
 } from '../src/operatorRoots.js';
 import { PROVIDER_LANE_FAILURE_CODES } from '../src/providerLane.js';
 import {
@@ -233,6 +234,26 @@ function buildRoots() {
     endpoint: daemonEndpointPaths(`${HOME}/.harkroom-agent/c/abcd1234`),
     resolve: cases.map((c) => ({ ...c, result: resolveCommunityRoot(c.home, c.baseUrl, c.index) })),
     indexSample: index,
+    pipe: buildPipe(),
+  };
+}
+
+// Windows named pipe 이름 규칙(§2.1) — SID 는 꾸민 값이다.
+const SIDS: readonly [string, string] = ['S-1-5-21-1000000000-2000000000-3000000000-1001', 'S-1-5-21-1000000000-2000000000-3000000000-1002'];
+function buildPipe() {
+  const prefix = pipeNamePrefix(SIDS[0], BASES[0]!);
+  const good = `${PIPE_NAMESPACE}${prefix}-0123456789abcdef`;
+  const files = [
+    good, `${good}\n`, `${good}\r\n`, `${good}\n\n`, ` ${good}`,
+    `${PIPE_NAMESPACE}${prefix}-0123456789ABCDEF`, `${PIPE_NAMESPACE}${prefix}-0123456789abcde`, `${PIPE_NAMESPACE}${prefix}-0123456789abcdef0`,
+    `${PIPE_NAMESPACE}${pipeNamePrefix(SIDS[1], BASES[0]!)}-0123456789abcdef`, `${PIPE_NAMESPACE}${pipeNamePrefix(SIDS[0], BASES[3]!)}-0123456789abcdef`,
+    `${prefix}-0123456789abcdef`, '',
+  ];
+  return {
+    constants: { head: PIPE_NAME_HEAD, namespace: PIPE_NAMESPACE, suffixHexLength: PIPE_SUFFIX_HEX_LENGTH },
+    prefixes: SIDS.flatMap((sid) => BASES.map((b) => ({ sid, baseUrl: b, prefix: pipeNamePrefix(sid, b) }))),
+    fullNames: ['0123456789abcdef', 'fedcba9876543210', '0123456789ABCDEF', 'xyz', ''].map((suffix) => ({ prefix, suffix, name: pipeFullName(prefix, suffix) })),
+    nameFiles: files.map((contents) => ({ prefix, contents, name: parsePipeNameFile(contents, prefix) })),
   };
 }
 

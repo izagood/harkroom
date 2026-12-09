@@ -92,3 +92,41 @@ fn root_taken_when_both_lengths_are_owned() {
     }
     assert!(same_root("/a/b/../b/./c", "/a//b/c"));
 }
+
+#[test]
+fn pipe_name_rules_match_ts() {
+    let g = golden();
+    let p = &g["pipe"];
+    assert_eq!(p["constants"]["head"], PIPE_NAME_HEAD);
+    assert_eq!(p["constants"]["namespace"], PIPE_NAMESPACE);
+    assert_eq!(p["constants"]["suffixHexLength"], PIPE_SUFFIX_HEX_LENGTH);
+    for c in p["prefixes"].as_array().unwrap() {
+        assert_eq!(
+            pipe_name_prefix(c["sid"].as_str().unwrap(), c["baseUrl"].as_str().unwrap()),
+            c["prefix"].as_str().unwrap()
+        );
+    }
+    for c in p["fullNames"].as_array().unwrap() {
+        let got = pipe_full_name(c["prefix"].as_str().unwrap(), c["suffix"].as_str().unwrap());
+        assert_eq!(
+            serde_json::to_value(&got).unwrap(),
+            c["name"],
+            "{}",
+            c["suffix"]
+        );
+    }
+    for c in p["nameFiles"].as_array().unwrap() {
+        let got = parse_pipe_name_file(
+            c["contents"].as_str().unwrap(),
+            c["prefix"].as_str().unwrap(),
+        );
+        assert_eq!(
+            serde_json::to_value(&got).unwrap(),
+            c["name"],
+            "{:?}",
+            c["contents"]
+        );
+    }
+    let pre = pipe_name_prefix("S-1-5-21-1-2-3-1001", "https://one.example.com");
+    assert!(pipe_full_name(&pre, "0123456789abcdef").unwrap().len() < 256);
+}
