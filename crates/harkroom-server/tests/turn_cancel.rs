@@ -430,10 +430,31 @@ async fn turn_cancel_answers_like_ts() {
     );
     // 판정을 끝낸 c 의 칸은 닫혔다.
     assert_eq!(hub.cancel_ack(&sc1), None);
-    // d 의 세션이 끝나면(러너가 끝을 알림) 뒤에서 닫힌다.
+    // 남의 러너(c)가 d 의 세션이 끝났다고 보내도 「끝남」이 아니다 — d 는 계속 열려 있다.
     let Value::Object(f) = json!({ "type": "session.ended", "sessionId": sd1 }) else {
         unreachable!()
     };
+    hub.on_runner_frame(&c, &f);
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(
+        outcome(&admin, &d2, &dd).await,
+        None,
+        "a foreign runner's session.ended must not confirm"
+    );
+    // cancel 뒤에 새로 생긴 일 — 같은 스레드의 새 위임(d 에게)과 d 의 새 예약. 뒤늦은 정리가 닫으면 안 된다.
+    let d3 = delegation(&admin, &ch, &root2, &lead, &[&dd]).await;
+    let wake_msg = message(&admin, &ch, &dd, Some(&root2), json!({ "kind": "wake" })).await;
+    let wake: String = sqlx::query_scalar(
+        "insert into agent_wake(account_id, channel_id, message_id, wake_at) \
+         values ($1::uuid, $2::uuid, $3::uuid, now() + interval '1 hour') returning id::text",
+    )
+    .bind(&dd)
+    .bind(&ch)
+    .bind(&wake_msg)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    // d 의 세션이 끝나면(주인 러너가 끝을 알림) 뒤에서 닫힌다.
     hub.on_runner_frame(&dd, &f);
     let mut closed = false;
     for _ in 0..50 {
@@ -444,4 +465,16 @@ async fn turn_cancel_answers_like_ts() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert!(closed, "d must settle once its session ends");
+    assert_eq!(
+        outcome(&admin, &d3, &dd).await,
+        None,
+        "a delegation made after the cancel must stay open"
+    );
+    let wake_canceled: bool =
+        sqlx::query_scalar("select canceled_at is not null from agent_wake where id = $1::uuid")
+            .bind(&wake)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert!(!wake_canceled, "a wake made after the cancel must stay");
 }
