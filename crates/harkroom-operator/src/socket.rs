@@ -20,7 +20,7 @@ use crate::local_merge::{self, LocalMerge};
 use crate::local_terminal::LocalTerminalHub;
 use crate::runner_link::RunnerLinkServer;
 use crate::runners::{RunnerLaunch, RunnerTable, SpawnOutcome};
-use harkroom_os::ipc::{UnixListener, UnixStream};
+use harkroom_os::ipc::{Listener, Stream};
 use harkroom_proto::p3::{
     DAEMON_PROTOCOL_VERSION, DaemonError, DaemonErrorCode, DaemonIdentity, EVENT_NAMES,
     MAX_LINE_BYTES, REQUEST_TYPES,
@@ -281,7 +281,7 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-type Writer = Arc<Mutex<UnixStream>>;
+type Writer = Arc<Mutex<Stream>>;
 /// 사용률 요청 열쇠 → 그 결과를 기다리는 (요청 id, 접속 writer)들.
 type UsageWaiters = HashMap<String, Vec<(String, Writer)>>;
 
@@ -1190,12 +1190,12 @@ pub fn read_kill_params(payload: Option<&Value>) -> Result<(String, Option<Strin
 }
 
 /// 접속 하나를 끝까지 서비스한다. `hello` 전에는 아무 요청도 받지 않고, 거절이면 사유 한 줄을 보내고 끊는다.
-pub fn serve_connection(state: &ServerState, stream: UnixStream) {
+pub fn serve_connection(state: &ServerState, stream: Stream) {
     serve_connection_in(state, stream, None);
 }
 
 /// `slot` 은 인증 전 자리다. 러너로 인증되면 링크가 러너 몫 자리를 잡은 뒤 놓는다(10:56 A안).
-fn serve_connection_in(state: &ServerState, mut stream: UnixStream, slot: Option<Slot>) {
+fn serve_connection_in(state: &ServerState, mut stream: Stream, slot: Option<Slot>) {
     // 쓰기 시간 제한은 소켓 옵션(SO_SNDTIMEO)이라 복제한 fd 에도 같이 걸린다. 못 걸면 받지 않는다.
     if stream.set_write_timeout(Some(WRITE_TIMEOUT)).is_err() {
         return;
@@ -1511,12 +1511,12 @@ fn take_slot(active: &Arc<AtomicUsize>, limit: usize) -> Option<Slot> {
     }
 }
 
-pub fn accept_loop(state: Arc<ServerState>, listener: UnixListener) {
+pub fn accept_loop(state: Arc<ServerState>, listener: Listener) {
     accept_loop_with_limit(state, listener, MAX_CONNECTIONS);
 }
 
 /// 상한을 넘은 연결은 사유 한 줄을 보내고 곧바로 닫는다 — 스레드를 띄우지 않는다.
-pub fn accept_loop_with_limit(state: Arc<ServerState>, listener: UnixListener, limit: usize) {
+pub fn accept_loop_with_limit(state: Arc<ServerState>, listener: Listener, limit: usize) {
     let active = Arc::new(AtomicUsize::new(0));
     for conn in listener.incoming() {
         let Ok(mut stream) = conn else { continue };
@@ -1567,7 +1567,7 @@ mod tests {
             );
             st.set_token("app-token".into());
             st.set_workspace_cleanup(Arc::new(svc));
-            let (mut c, theirs) = UnixStream::pair().unwrap();
+            let (mut c, theirs) = Stream::pair().unwrap();
             {
                 let st = Arc::clone(&st);
                 std::thread::spawn(move || serve_connection(&st, theirs));
@@ -1640,8 +1640,8 @@ mod tests {
             st
         }
 
-        fn serve(st: &Arc<ServerState>) -> UnixStream {
-            let (ours, theirs) = UnixStream::pair().unwrap();
+        fn serve(st: &Arc<ServerState>) -> Stream {
+            let (ours, theirs) = Stream::pair().unwrap();
             let st = Arc::clone(st);
             std::thread::spawn(move || serve_connection(&st, theirs));
             ours.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -1765,12 +1765,12 @@ mod tests {
         }
 
         struct App {
-            w: UnixStream,
-            r: BufReader<UnixStream>,
+            w: Stream,
+            r: BufReader<Stream>,
         }
         impl App {
             fn open(st: &Arc<ServerState>) -> Self {
-                let (ours, theirs) = UnixStream::pair().unwrap();
+                let (ours, theirs) = Stream::pair().unwrap();
                 let st = Arc::clone(st);
                 std::thread::spawn(move || serve_connection(&st, theirs));
                 ours.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -1930,7 +1930,6 @@ mod tests {
     #[test]
     fn same_usage_request_is_coalesced_and_panic_still_answers_all() {
         use std::io::{BufRead, BufReader};
-        use std::os::unix::net::UnixStream;
         use std::sync::atomic::{AtomicUsize, Ordering};
         let state = ServerState::new(
             DaemonIdentity {
@@ -1943,7 +1942,7 @@ mod tests {
             None,
         );
         let pair = || {
-            let (a, b) = UnixStream::pair().unwrap();
+            let (a, b) = Stream::pair().unwrap();
             (Arc::new(Mutex::new(a)) as Writer, BufReader::new(b))
         };
         let (w1, mut r1) = pair();
@@ -1972,7 +1971,7 @@ mod tests {
             Box::new(|| panic!("두 번째 측정은 돌지 않아야 한다")),
         );
         go_tx.send(()).unwrap();
-        let read = |r: &mut BufReader<UnixStream>| {
+        let read = |r: &mut BufReader<Stream>| {
             let mut l = String::new();
             r.read_line(&mut l).unwrap();
             serde_json::from_str::<Value>(&l).unwrap()
@@ -2030,7 +2029,7 @@ mod tests {
             None,
         );
         // 읽지 않는 상대. 시험은 짧은 제한으로 본다(실제 값은 `WRITE_TIMEOUT`).
-        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let (ours, _theirs) = Stream::pair().unwrap();
         ours.set_write_timeout(Some(Duration::from_millis(200)))
             .unwrap();
         state.authed().insert(7, Arc::new(Mutex::new(ours)));

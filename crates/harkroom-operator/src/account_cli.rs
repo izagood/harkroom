@@ -14,7 +14,7 @@
 //! - `login` 은 Ctrl-C·TERM·HUP·입력 끝(EOF)·시한에 `claudeAccountLoginCancel` 을 보내고 끝낸다 — 로그인 자식을 남기지 않는다.
 //!   시작 요청을 보낸 뒤 그 답(loginId) 전에 끝나게 되면 답을 잠깐 더 기다려 취소한다. 보내기 전에 온 신호면 시작하지 않는다.
 use crate::register_cli::{check_url, default_app_data, register_root};
-use harkroom_os::ipc::UnixStream;
+use harkroom_os::ipc::Stream;
 use harkroom_roots::{DAEMON_PROTOCOL_VERSION, community_root_key, daemon_endpoint_paths};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -211,8 +211,8 @@ fn check_socket_place(dir: &str, socket_path: &str, euid: u32) -> Result<(), Str
 
 /// 인증을 마친 앱 접속.
 pub struct Conn {
-    writer: UnixStream,
-    reader: BufReader<UnixStream>,
+    writer: Stream,
+    reader: BufReader<Stream>,
 }
 
 /// 앱이 오퍼레이터를 띄우는 기기(macOS)의 안내.
@@ -222,13 +222,13 @@ pub const NOT_RUNNING: &str = "이 커뮤니티의 오퍼레이터가 떠 있지
 #[cfg(target_os = "linux")]
 pub const NOT_RUNNING: &str = "이 커뮤니티의 오퍼레이터가 떠 있지 않다 — `systemctl --user start harkroom-operator@<키>` 로 띄우거나 `harkroom-operator serve --base-url <url>` 을 먼저 띄운다";
 
-fn send(w: &mut UnixStream, v: &Value) -> Result<(), String> {
+fn send(w: &mut Stream, v: &Value) -> Result<(), String> {
     w.write_all(format!("{v}\n").as_bytes())
         .map_err(|e| format!("오퍼레이터에 요청을 보내지 못했다: {e}"))
 }
 
 /// 한 줄(JSON)을 읽는다. 깨진 줄은 건너뛴다. 끊기거나 시한이면 `None`.
-fn next_line(r: &mut BufReader<UnixStream>) -> Option<Value> {
+fn next_line(r: &mut BufReader<Stream>) -> Option<Value> {
     let mut buf = String::new();
     loop {
         buf.clear();
@@ -259,7 +259,7 @@ impl Conn {
             return Err(NOT_RUNNING.to_string());
         };
         check_socket_place(&paths.dir, &paths.socket_path, euid)?;
-        let sock = UnixStream::connect(&paths.socket_path).map_err(|_| NOT_RUNNING.to_string())?;
+        let sock = Stream::connect(&paths.socket_path).map_err(|_| NOT_RUNNING.to_string())?;
         // 경로를 잰 뒤 붙기까지의 틈에 소켓이 바뀌었어도, 붙은 상대가 내 uid 가 아니면 토큰을 보내지 않는다.
         if harkroom_os::ipc::peer_uid(&sock) != Some(euid) {
             return Err(format!(
@@ -397,7 +397,7 @@ pub fn pump_stdin(mut input: Box<dyn BufRead + Send>, tx: Sender<Msg>) {
     });
 }
 
-struct Hangup(UnixStream);
+struct Hangup(Stream);
 impl Drop for Hangup {
     fn drop(&mut self) {
         let _ = self.0.shutdown(std::net::Shutdown::Both);
@@ -406,7 +406,7 @@ impl Drop for Hangup {
 
 /// 취소를 보낸다. id 를 아직 모르면(시작 답 전) 그 답을 `grace` 만큼 더 기다려 id 가 오면 취소한다 —
 /// 그냥 끊으면 오퍼레이터는 접속이 끊겨도 로그인을 거두지 않아 로그인 자식이 남는다.
-fn cancel_login(writer: &mut UnixStream, id: Option<&str>, rx: &Receiver<Msg>, grace: Duration) {
+fn cancel_login(writer: &mut Stream, id: Option<&str>, rx: &Receiver<Msg>, grace: Duration) {
     let late: Option<String>;
     let id = match id {
         Some(id) => id,
@@ -502,7 +502,7 @@ pub fn run_login(
     let mut url_shown = false;
     let mut submitted = false;
     let mut deadline = Instant::now() + t.url;
-    let cancel = |writer: &mut UnixStream, id: &Option<String>| {
+    let cancel = |writer: &mut Stream, id: &Option<String>| {
         cancel_login(writer, id.as_deref(), &rx, t.grace);
     };
     loop {

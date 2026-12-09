@@ -16,7 +16,7 @@
 //! 각자 스레드에서 사건을 보낸다. 시한은 고리가 **가장 가까운 시한까지만** 사건을 기다려서 잰다(타이머 스레드를 요청마다
 //! 띄우지 않고, 걸린 시한이 없으면 깨어나지 않는다).
 use crate::runner_link::RUNNER_LINK_MAX_LINE_BYTES;
-use harkroom_os::ipc::UnixStream;
+use harkroom_os::ipc::Stream;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -130,7 +130,7 @@ enum Event {
     Stdin(Vec<u8>),
     StdinEnd,
     /// 접속 시도 결과. `gen` 은 그 시도의 세대.
-    Connected(u64, UnixStream),
+    Connected(u64, Stream),
     ConnectFailed(u64),
     SocketLine(u64, Vec<u8>),
     SocketClosed(u64),
@@ -222,7 +222,7 @@ fn spawn_connect(path: String, gen_id: u64, tx: Sender<Event>, delay: Duration) 
         if !delay.is_zero() {
             std::thread::sleep(delay);
         }
-        match UnixStream::connect(&path) {
+        match Stream::connect(&path) {
             Ok(s) => {
                 let _ = tx.send(Event::Connected(gen_id, s));
             }
@@ -233,7 +233,7 @@ fn spawn_connect(path: String, gen_id: u64, tx: Sender<Event>, delay: Duration) 
     });
 }
 
-fn spawn_reader(stream: UnixStream, gen_id: u64, tx: Sender<Event>, max: usize) {
+fn spawn_reader(stream: Stream, gen_id: u64, tx: Sender<Event>, max: usize) {
     std::thread::spawn(move || {
         let tx2 = tx.clone();
         pump_lines(
@@ -258,7 +258,7 @@ fn run_loop<W: Write, E: Write>(
     let mut pending: HashMap<String, Pending> = HashMap::new();
     let mut queued: VecDeque<(String, String)> = VecDeque::new();
     let mut sent_unconfirmed: Vec<(String, String)> = Vec::new();
-    let mut socket: Option<UnixStream> = None;
+    let mut socket: Option<Stream> = None;
     let mut gen_id: u64 = 0;
     let mut frames_this_link: u64 = 0;
     let mut reconnect_delay = t.reconnect_initial;
@@ -584,7 +584,7 @@ pub fn mcp_bridge_main() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixListener;
+    use harkroom_os::ipc::Listener;
     use std::sync::{Arc, Mutex};
 
     #[derive(Clone, Default)]
@@ -640,8 +640,8 @@ mod tests {
     }
 
     /// stdin 을 손으로 넣는 파이프.
-    fn pipe() -> (UnixStream, UnixStream) {
-        UnixStream::pair().unwrap()
+    fn pipe() -> (Stream, Stream) {
+        Stream::pair().unwrap()
     }
 
     #[test]
@@ -684,7 +684,7 @@ mod tests {
     #[test]
     fn relays_request_and_response_and_marks_tools_list() {
         let path = tmp_sock("ok");
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = Listener::bind(&path).unwrap();
         let ready = std::env::temp_dir().join(format!("hkbr-ready-{}", std::process::id()));
         let _ = std::fs::remove_file(&ready);
         let srv = std::thread::spawn(move || {
@@ -739,7 +739,7 @@ mod tests {
     #[test]
     fn unanswered_request_times_out_without_any_other_event() {
         let path = tmp_sock("timeout");
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = Listener::bind(&path).unwrap();
         let (hold_tx, hold_rx) = channel::<()>();
         std::thread::spawn(move || {
             let (s, _) = listener.accept().unwrap();
@@ -786,7 +786,7 @@ mod tests {
     #[test]
     fn mcp_error_becomes_jsonrpc_error_and_notifications_get_no_answer() {
         let path = tmp_sock("err");
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = Listener::bind(&path).unwrap();
         std::thread::spawn(move || {
             let (s, _) = listener.accept().unwrap();
             let mut w = s.try_clone().unwrap();
@@ -844,7 +844,7 @@ mod tests {
     #[test]
     fn rejected_first_frame_requeues_and_next_link_delivers_once() {
         let path = tmp_sock("rej");
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = Listener::bind(&path).unwrap();
         let srv = std::thread::spawn(move || {
             // 1번째 연결: hello 와 요청을 받고 거절만 한 뒤 끊는다(요청은 처리하지 않음).
             let (s, _) = listener.accept().unwrap();
@@ -898,7 +898,7 @@ mod tests {
     #[test]
     fn sent_request_on_dropped_link_fails_with_unknown_and_is_not_resent() {
         let path = tmp_sock("drop");
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = Listener::bind(&path).unwrap();
         let seen = Arc::new(Mutex::new(0usize));
         let seen2 = seen.clone();
         std::thread::spawn(move || {

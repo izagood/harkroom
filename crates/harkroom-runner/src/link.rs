@@ -10,7 +10,7 @@
 //! - 거절 백오프와 일반 백오프는 따로 간다(1초에서 두 배씩, 60초 상한 — `policy.ts::nextBackoffMs`).
 //! - 못 붙는 장애는 장애당 한 줄만 외친다.
 
-use harkroom_os::ipc::UnixStream;
+use harkroom_os::ipc::Stream;
 use harkroom_proto::p1::{
     RUNNER_LINK_PROTOCOL_VERSION, RunnerHello, RunnerLinkKind, RunnerLinkNotice, RunnerLinkRequest,
     RunnerLinkResponse,
@@ -98,7 +98,7 @@ pub struct LinkClient {
     /// 보내는 쪽 잠금. 소켓에 쓰는 동안 쥔다 — 줄이 섞이지 않고 보낸 순서가 선 위 순서다.
     /// 오퍼레이터가 늦게 읽으면 여기서 오래 선다. 그래서 읽기 루프가 만지는 것(`state`)과 나눈다.
     /// 잠금 순서: `writer` → `state`. `state` 를 쥔 채 `writer` 를 잡지 않는다.
-    writer: Mutex<Option<UnixStream>>,
+    writer: Mutex<Option<Stream>>,
     /// 짧게만 쥔다(쓰기·콜백을 이 안에서 하지 않는다).
     state: Mutex<State>,
     /// 붙음·멈춤이 바뀔 때 깨운다(`when_connected`·재접속 대기).
@@ -247,7 +247,7 @@ impl LinkClient {
     }
 
     /// 한 줄을 쓴다(`writer` 잠금을 쥔 쪽이 부른다). 줄과 개행을 한 번의 `write_all` 로 낸다.
-    fn send_line(writer: &mut Option<UnixStream>, mut line: String) -> bool {
+    fn send_line(writer: &mut Option<Stream>, mut line: String) -> bool {
         let Some(w) = writer.as_mut() else {
             return false;
         };
@@ -330,7 +330,7 @@ impl LinkClient {
         self.send_poll_stopped(&mut w);
     }
 
-    fn send_poll_stopped(&self, writer: &mut Option<UnixStream>) {
+    fn send_poll_stopped(&self, writer: &mut Option<Stream>) {
         let Some((holding, done)) = self.state.lock().unwrap().poll_stopped.clone() else {
             return;
         };
@@ -393,7 +393,7 @@ impl LinkClient {
         self.send_notice(&RunnerLinkNotice::ProviderLaneTurn { ok });
     }
 
-    fn on_open(&self, stream: UnixStream) -> bool {
+    fn on_open(&self, stream: Stream) -> bool {
         // 첫 줄들(hello → announce → pollStopped → providerLane.mode)이 다 나갈 때까지 `writer` 를 쥔다 —
         // 그 사이 다른 프레임이 끼지 못하고, `connected` 는 다 나간 뒤에야 참이 된다.
         let mut w = self.writer.lock().unwrap();
@@ -426,7 +426,7 @@ impl LinkClient {
     }
 
     /// 한 연결의 읽기 루프. 첫 줄이 `link.rejected` 였으면 true.
-    fn read_loop(&self, stream: UnixStream) -> bool {
+    fn read_loop(&self, stream: Stream) -> bool {
         let mut reader = BufReader::new(stream);
         let mut first = true;
         let mut rejected = false;
@@ -507,7 +507,7 @@ impl LinkClient {
             if self.state.lock().unwrap().stopped {
                 return;
             }
-            match UnixStream::connect(&self.opts.link.socket_path) {
+            match Stream::connect(&self.opts.link.socket_path) {
                 Err(e) => {
                     // 못 붙은 것(ENOENT 등)은 거절 셈을 그대로 둔다 — 오퍼레이터 교체 중의 소켓 없음은 거절도 수락도 아니다.
                     if !outage_reported {

@@ -1,7 +1,7 @@
 //! `harkroom-operator merge <owner/name> <PR 번호> --head <40자 sha>` — 하네스 셸에서 도는 클라이언트.
 //! 인자를 재고, 브릿지와 같은 소켓·같은 자격으로 `tools/call repo.merge` 한 줄을 보낸 뒤 답 한 줄을 받아 JSON 한 줄로 찍는다.
 //! 판정·gh 실행은 전부 오퍼레이터 쪽이다 — 이 프로세스는 토큰도 임대도 모른다.
-use harkroom_os::ipc::UnixStream;
+use harkroom_os::ipc::Stream;
 use harkroom_proto::p1::{RUNNER_LINK_PROTOCOL_VERSION, RunnerLinkKind};
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -200,7 +200,7 @@ pub fn call_operator_tool_as(
     let started = std::time::Instant::now();
     let mut delay = Duration::from_millis(200);
     let mut sock = loop {
-        if let Ok(s) = UnixStream::connect(&link.socket_path) {
+        if let Ok(s) = Stream::connect(&link.socket_path) {
             break s;
         }
         if started.elapsed() + delay > LINK_DOWN_GRACE {

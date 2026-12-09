@@ -11,7 +11,7 @@
 //! TS 와 다른 점: 요청 답(`on_request`)은 Node 의 Promise 대신 요청마다 스레드 하나로 기다린다. 한 소켓에서
 //! 동시에 기다리는 요청은 [`MAX_INFLIGHT_PER_SOCKET`] 개까지이고, 넘치면 같은 id 로 곧바로 거절한다(삼키지 않는다).
 
-use harkroom_os::ipc::UnixStream;
+use harkroom_os::ipc::Stream;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::net::Shutdown;
@@ -198,7 +198,7 @@ pub trait LinkConn: Send + Sync {
     fn destroy(&self);
 }
 
-impl LinkConn for Mutex<UnixStream> {
+impl LinkConn for Mutex<Stream> {
     fn write_line(&self, bytes: &[u8]) -> std::io::Result<()> {
         lock(self).write_all(bytes)
     }
@@ -649,7 +649,7 @@ impl RunnerLinkServer {
     /// `release` 는 인증 전 자리를 놓는다 — 인증되고 러너 몫 자리를 잡은 뒤에 부른다(못 받으면 돌아갈 때 놓인다).
     pub fn serve(
         self: &Arc<Self>,
-        stream: UnixStream,
+        stream: Stream,
         hello: &Value,
         pending: Vec<Value>,
         buffered: Vec<u8>,
