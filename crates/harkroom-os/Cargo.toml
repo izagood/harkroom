@@ -1,0 +1,12 @@
+[package]
+name = "harkroom-os"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+publish = false
+description = "OS layer for the operator and runner (ipc · pty · proctree · privfs). W1.5: unix code moved as-is; windows parts come later."
+
+# 버전은 `=` 로 고정한다(Rust 전환 계획의 약속). 올리는 것은 따로 PR 로.
+[dependencies]
+libc = "=0.2.191"
