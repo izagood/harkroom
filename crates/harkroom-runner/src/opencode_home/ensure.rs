@@ -1,9 +1,8 @@
 //! 정본 `opencodeHome.ts` 의 파일을 건드리는 절반 — 공유 설정 잠금(`withConfigLock`)과 `ensureOpencodeHome`.
 //! 값 계산은 부모 모듈의 순수 함수를 그대로 쓴다.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -98,12 +97,7 @@ pub fn with_config_lock<T>(
     let deadline = Instant::now() + timeout.unwrap_or(LOCK_TIMEOUT);
     let stale = stale.unwrap_or(LOCK_STALE);
     loop {
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(lock_path)
-        {
+        match harkroom_os::privfs::create_new_private(lock_path) {
             Ok(mut fh) => {
                 // 정본처럼 쓰기 실패는 잠금 실패가 아니다(주인 표시만 비고, 시한으로 걷힌다).
                 let _ = writeln!(fh, "{} {}", std::process::id(), now_ms());
@@ -195,10 +189,7 @@ pub fn ensure_opencode_home(opts: &EnsureOpencodeHome<'_>) -> Result<PathBuf, Op
 }
 
 fn mkdir_0700(dir: &Path) -> io::Result<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
+    harkroom_os::privfs::create_dir_all_private(dir)
 }
 
 fn read_json(path: &Path) -> Option<Map<String, Value>> {
@@ -265,7 +256,7 @@ fn ensure_unlocked(opts: &EnsureOpencodeHome<'_>) -> Result<PathBuf, OpencodeHom
     let app = opts.app.unwrap_or(&OPENCODE_APP);
     let dirs = opencode_dirs(home);
     mkdir_0700(home)?;
-    fs::set_permissions(home, fs::Permissions::from_mode(0o700))?;
+    harkroom_os::privfs::set_dir_private(home)?;
     for d in [
         &dirs.xdg_config_home,
         &dirs.xdg_data_home,
@@ -394,7 +385,11 @@ fn ensure_unlocked(opts: &EnsureOpencodeHome<'_>) -> Result<PathBuf, OpencodeHom
     }
     mkdir_0700(&target_dir)?;
     let Ok(meta) = fs::symlink_metadata(&target_auth) else {
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&source_auth, &target_auth)?;
+        // Windows 파일 링크는 개발자 모드·관리자 권한이 없으면 실패한다 — 그때는 오류로 닫힌다(W4 실측에서 본다).
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(&source_auth, &target_auth)?;
         return Ok(home.to_path_buf());
     };
     // 러너 전용 로그인(일반 파일)은 보존하고, 엉뚱한 곳을 가리키는 링크만 크게 실패시킨다.
@@ -413,13 +408,7 @@ fn ensure_unlocked(opts: &EnsureOpencodeHome<'_>) -> Result<PathBuf, OpencodeHom
 }
 
 fn write_0600(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    f.write_all(bytes)
+    harkroom_os::privfs::write_truncate(path, bytes)
 }
 
 #[cfg(test)]

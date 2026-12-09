@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -175,18 +176,22 @@ pub fn scrub_file(path: &Path, needles: &[String]) -> io::Result<usize> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let tmp = tmp_name(dir);
     let write = || -> io::Result<()> {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(info.permissions().mode() & 0o777)
-            .open(&tmp)?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(info.permissions().mode() & 0o777);
+        let mut f = opts.open(&tmp)?;
         f.write_all(&text)?;
         f.sync_all()?;
         // umask 가 mode 를 깎았을 수 있다 — 원래 mode 로 맞춘다.
+        #[cfg(unix)]
         fs::set_permissions(
             &tmp,
             fs::Permissions::from_mode(info.permissions().mode() & 0o777),
         )?;
+        // Windows: 임시 파일은 폴더의 상속 DACL 을 받는다. 읽기 전용 표시만 원본대로 맞춘다.
+        #[cfg(windows)]
+        fs::set_permissions(&tmp, info.permissions())?;
         fs::rename(&tmp, path)
     };
     if let Err(e) = write() {

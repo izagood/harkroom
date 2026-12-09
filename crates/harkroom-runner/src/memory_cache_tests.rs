@@ -91,6 +91,7 @@ fn read(core: Option<&str>, slugs: &[&str]) -> MemoryRead {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn first_read_fetches_and_persists_0600_snapshot() {
     use std::os::unix::fs::PermissionsExt;

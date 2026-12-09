@@ -15,7 +15,6 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -289,10 +288,7 @@ impl BgExecutor {
         release: &mut Option<Box<dyn FnOnce() + Send>>,
         started: Instant,
     ) -> Result<BgOutcome, String> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(cwd)
+        harkroom_os::privfs::create_dir_all_private(cwd)
             .map_err(|e| format!("작업 폴더를 못 만들었다({})", e.kind()))?;
         if self.deps.provider_lane_on {
             return Err("bg_unsupported".into());

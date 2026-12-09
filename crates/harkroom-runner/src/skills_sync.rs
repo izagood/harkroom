@@ -403,7 +403,11 @@ fn link_skill(target: &Path, link_path: &Path) -> io::Result<()> {
         }
         rm_rf(link_path)?;
     }
-    std::os::unix::fs::symlink(target, link_path)
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link_path);
+    // Windows 폴더 링크는 개발자 모드·관리자 권한이 없으면 실패한다 — 그때는 오류로 닫힌다(W4 실측에서 본다).
+    #[cfg(windows)]
+    return std::os::windows::fs::symlink_dir(target, link_path);
 }
 
 #[cfg(test)]

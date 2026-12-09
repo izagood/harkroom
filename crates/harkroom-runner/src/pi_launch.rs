@@ -7,6 +7,7 @@
 //! 어느 하나라도 어긋나면(`current-version` 없음·판 폴더 없음·실행 파일 없음, 또는 런처 꼴이 아님) 지금처럼 `pi`.
 
 use std::collections::{BTreeMap, HashMap};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
@@ -66,7 +67,15 @@ impl EnvMap for HashMap<String, String> {
 
 fn executable(p: &Path) -> bool {
     // 런처의 `[ -x ]` 와 같다 — 실행 비트가 하나라도 있는 보통 파일(링크는 따라간다).
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    #[cfg(unix)]
+    {
+        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    // Windows 에는 실행 비트가 없다 — 보통 파일이면 실행 후보로 본다(실행 여부는 확장자·PATHEXT 가 정한다, W4).
+    #[cfg(not(unix))]
+    {
+        std::fs::metadata(p).is_ok_and(|m| m.is_file())
+    }
 }
 
 fn valid_version(v: &str) -> bool {

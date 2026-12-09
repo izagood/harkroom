@@ -1,5 +1,6 @@
 //! 정본 `packages/agent/test/providerLane.test.ts` 의 이식. 시험 이름 위 주석이 정본 시험 제목이다.
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -95,6 +96,7 @@ fn read_doc(p: &Path) -> Value {
     serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap()
 }
 
+#[cfg(unix)]
 fn mode(p: &Path) -> u32 {
     fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
@@ -175,6 +177,7 @@ fn claude_custom_line_with_a_forbidden_env_is_refused() {
     }
 }
 
+#[cfg(unix)]
 /// opencode 에는 턴 파일 경로(`OPENCODE_CONFIG`) 하나만 — 키 값은 env 에도 턴 파일에도 없다
 #[test]
 fn opencode_gets_only_turn_file_path_and_key_value_is_nowhere() {
@@ -449,6 +452,7 @@ fn operator_rejection_code_is_carried() {
     );
 }
 
+#[cfg(unix)]
 /// 턴 비밀 루트 밖 경로는 읽지 않는다
 #[test]
 fn path_outside_turn_secrets_root_is_not_read() {
@@ -688,6 +692,7 @@ fn env_name_tables_match_reused_turn_env_tables() {
     assert_eq!(lane_turn_file_env(AgentHarness::ClaudeCode), None);
 }
 
+#[cfg(unix)]
 /// lane claude 폴더 자리에 링크가 놓이면 키를 받기 전에 거절한다(#2129 security 조건) — 진짜 폴더면 그대로 간다
 #[test]
 fn lane_claude_dir_symlink_is_refused_before_mount() {

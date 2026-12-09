@@ -2,6 +2,7 @@ use super::*;
 use crate::adapter::AgentHarness;
 use crate::mention_run::TurnError;
 use crate::pty::PromptNotDelivered;
+#[cfg(unix)]
 use crate::pty_proc::ExecutableNotFound;
 use crate::thread_model::{AxisSource, TurnModelSource};
 use crate::turn_probe_records::SpawnBlocked;
@@ -128,6 +129,7 @@ fn not_delivered_feeds_account_axis() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn missing_executable_is_marked_without_path() {
     let (end, live) = (EndState::default(), LiveTurn::default());

@@ -340,6 +340,7 @@ fn gemini_is_unsupported_and_errors_carry_no_paths() {
     assert!(!msg.contains("secret"), "{msg}");
 }
 
+#[cfg(unix)]
 #[test]
 fn non_utf8_claude_config_dir_is_refused() {
     use std::os::unix::ffi::OsStrExt;

@@ -857,6 +857,7 @@ fn escapes_slug_and_core() {
     assert!(t.contains("mem/&lt;script>"));
 }
 
+#[cfg(unix)]
 #[test]
 fn pin_file_is_private() {
     use std::os::unix::fs::PermissionsExt;

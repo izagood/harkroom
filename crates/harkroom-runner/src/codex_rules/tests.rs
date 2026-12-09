@@ -2,6 +2,7 @@
 //! 턴 argv(`buildTurnCommand` codex 갈래)는 B3d 몫이다.
 use super::*;
 use std::cell::RefCell;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -133,6 +134,7 @@ fn prefix_lines(text: &str) -> Vec<&str> {
         .collect()
 }
 
+#[cfg(unix)]
 #[test]
 fn prepare_writes_hook_trust_then_rules_and_env() {
     let f = fx();
@@ -273,6 +275,7 @@ fn sweep_always_removes_and_fails_when_it_cannot() {
     assert!(sweep_codex_rules(&f.home).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn home_outside_writable_checks_above_below_same() {
     let f = fx();
@@ -451,6 +454,7 @@ fn list_hooks_spawn_failure_has_no_path_in_display() {
     assert!(!e.to_string().contains(&*t.0.to_string_lossy()));
 }
 
+#[cfg(unix)]
 /// 가짜 app-server(셸 스크립트)로 JSON-RPC 순서와 시한을 본다.
 #[test]
 fn list_hooks_talks_jsonrpc_and_times_out() {

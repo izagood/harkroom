@@ -192,6 +192,7 @@ fn panic_in_spawn_still_ends_lease_once() {
     assert_eq!(link.seen(), [TURN_KEYS_PATH, TURN_KEYS_END_PATH]);
 }
 
+#[cfg(unix)]
 /// after_run: 기록 파일 + `<sessionId>/` 의 tool-results·subagents 를 턴 열쇠 + 임대 비밀 바늘로 모두 가린다.
 #[test]
 fn scrub_after_run_covers_all_record_paths_with_key_and_secret_needles() {
@@ -426,6 +427,7 @@ fn one_turn_secrets_masks_failure_after_turn_text_and_records() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[cfg(unix)]
 /// T3a: 임대 폴더 읽기 — 없음은 빈 목록, 못 읽음(권한·링크 칸)은 `LeaseUnreadable`.
 #[test]
 fn lease_needles_checked_tells_missing_from_unreadable() {

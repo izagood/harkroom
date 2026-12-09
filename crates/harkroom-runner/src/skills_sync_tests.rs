@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -67,6 +68,7 @@ fn builtin_golden_loads() {
     assert!(!is_builtin_skill_slug("my-skill"));
 }
 
+#[cfg(unix)]
 #[test]
 fn scrub_removes_settings_files_dirs_and_links() {
     let ws = tmp();
@@ -90,6 +92,7 @@ fn scrub_removes_settings_files_dirs_and_links() {
     assert!(outside.join("keep.json").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn scrub_dot_claude_link_removes_only_the_link() {
     let ws = tmp();
@@ -155,6 +158,7 @@ fn sync_writes_skills_and_links_both_harness_dirs() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn sync_removes_stale_skills_and_only_our_links() {
     let state = tmp();
@@ -187,6 +191,7 @@ fn sync_removes_stale_skills_and_only_our_links() {
     assert_eq!(link_target(&legacy.join("keep")), Some(other));
 }
 
+#[cfg(unix)]
 #[test]
 fn sync_relinks_wrong_or_plain_entries() {
     let state = tmp();

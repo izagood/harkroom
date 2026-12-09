@@ -10,7 +10,6 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -354,14 +353,10 @@ impl MemoryPlan {
         if let Some(s) = session_id {
             pin.session_id = Some(s.to_owned());
         }
-        let res = fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .and_then(|()| {
-                let body = serde_json::to_string(&pin).map_err(std::io::Error::other)?;
-                write_private(file, &body)
-            });
+        let res = harkroom_os::privfs::create_dir_all_private(dir).and_then(|()| {
+            let body = serde_json::to_string(&pin).map_err(std::io::Error::other)?;
+            write_private(file, &body)
+        });
         if let Err(e) = res {
             eprintln!("[memoryPin] 고정 저장 실패 — 다음 턴이 다시 알린다: {e}");
         }
