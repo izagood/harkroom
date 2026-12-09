@@ -14,7 +14,7 @@ use crate::trust_proxy::TrustProxy;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::PgPool;
 use std::sync::Arc;
 
