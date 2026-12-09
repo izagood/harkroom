@@ -281,9 +281,9 @@ fn start_seq_is_thread_end() {
     assert_eq!(turn_start_seq(&[]), 0);
 }
 
-/// X5c: 하네스가 오가면 앞 하네스의 세션은 그 칸에 넣고, 돌아오면 그 세션(id·커서·횟수·계정)을 잇는다. 작업 폴더는 하나다.
+/// H0 D6′: 하네스가 바뀌면 늘 새 세션 — 돌아와도 옛 하네스 세션(id·커서·횟수)을 잇지 않는다. 작업 폴더는 하나다.
 #[test]
-fn harness_switch_parks_and_resumes_each_harness_session() {
+fn harness_switch_always_starts_fresh_session() {
     let mut new_id = ids();
     let to_codex = used(reconcile_record(
         Some(rec(AgentHarness::ClaudeCode)),
@@ -292,10 +292,14 @@ fn harness_switch_parks_and_resumes_each_harness_session() {
         &mut new_id,
     ));
     assert_eq!(to_codex.harness, AgentHarness::Codex);
+    assert_eq!(to_codex.session_id, None, "codex 는 첫 턴 뒤에 id 를 안다");
     assert_eq!((to_codex.last_fed_seq, to_codex.turns_run), (0, 0));
     assert_eq!(to_codex.workspace_dir, "/w");
-    assert!(to_codex.parked.contains_key("claude-code"));
-    // codex 가 한 턴 돈 뒤 claude-code 로 돌아온다.
+    assert!(
+        to_codex.parked.is_empty(),
+        "이을 일이 없으니 세션을 넣어 두지 않는다"
+    );
+    // codex 가 한 턴 돈 뒤 claude-code 로 돌아온다 — 옛 claude 세션("old")을 잇지 않고 새로.
     let ran = SessionRecord {
         session_id: Some("cx".into()),
         last_fed_seq: 20,
@@ -308,26 +312,15 @@ fn harness_switch_parks_and_resumes_each_harness_session() {
         AX,
         &mut new_id,
     ));
-    assert_eq!(back.session_id.as_deref(), Some("old"));
-    assert_eq!((back.last_fed_seq, back.turns_run), (10, 3));
-    assert_eq!(back.claude_account.as_deref(), Some("a1"));
-    assert_eq!(back.parked["codex"].session_id.as_deref(), Some("cx"));
-    assert!(!back.parked.contains_key("claude-code"));
-    // 그리고 다시 codex 로 — codex 세션을 잇는다.
-    let again = used(reconcile_record(
-        Some(back),
-        AgentHarness::Codex,
-        AX,
-        &mut new_id,
-    ));
-    assert_eq!(again.session_id.as_deref(), Some("cx"));
-    assert_eq!((again.last_fed_seq, again.turns_run), (20, 1));
+    assert_eq!(back.session_id.as_deref(), Some("new-1"));
+    assert_eq!((back.last_fed_seq, back.turns_run), (0, 0));
+    assert_eq!(back.workspace_dir, "/w");
+    assert!(back.parked.is_empty());
 }
 
-/// X5c: 넣어 둔 세션도 계정 축이 바뀌었으면(풀 있는 하네스) 잇지 않는다 — 다른 하네스 칸은 남긴다.
+/// H0 D6′: X5c 시절 디스크에 남은 parked 칸이 있어도 이어받지 않고 비운다(업데이트 뒤 첫 넘김).
 #[test]
-fn parked_session_still_honors_the_account_axis() {
-    let mut new_id = ids();
+fn legacy_parked_session_is_not_resumed() {
     let mut r = rec(AgentHarness::Codex);
     r.parked.insert(
         "claude-code".into(),
@@ -335,7 +328,7 @@ fn parked_session_still_honors_the_account_axis() {
             session_id: Some("cc".into()),
             last_fed_seq: 5,
             turns_run: 2,
-            claude_account: Some("other".into()),
+            claude_account: Some("a1".into()),
             claude_pool: Some(Some("p1".into())),
         },
     );
@@ -343,11 +336,11 @@ fn parked_session_still_honors_the_account_axis() {
         Some(r),
         AgentHarness::ClaudeCode,
         AX,
-        &mut new_id,
+        &mut ids(),
     ));
-    assert_ne!(got.session_id.as_deref(), Some("cc"));
+    assert_eq!(got.session_id.as_deref(), Some("new-1"));
     assert_eq!((got.last_fed_seq, got.turns_run), (0, 0));
-    assert!(got.parked.contains_key("codex"));
+    assert!(got.parked.is_empty());
 }
 
 #[test]
