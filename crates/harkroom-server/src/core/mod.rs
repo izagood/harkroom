@@ -22,6 +22,7 @@ pub mod agent_delete;
 pub mod agent_exec_credential;
 pub mod agent_grants_read;
 pub mod agent_harness;
+pub mod agent_harness_model;
 pub mod agent_invokers;
 pub mod agent_memory_audit_read;
 pub mod agent_memory_read;

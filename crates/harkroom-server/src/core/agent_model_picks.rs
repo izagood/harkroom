@@ -263,7 +263,13 @@ const UPSERT_AGENT_SQL: &str = "insert into thread_agent_model (thread_root_id, 
        set_by = excluded.set_by, set_by_kind = excluded.set_by_kind, set_at = now() \
      where thread_agent_model.set_by_kind = 'agent'";
 /// 쓰기가 끝난 한 줄 — 바뀐 에이전트와 새 (model, effort)(풀기면 `None`). 시스템 줄·이벤트는 커밋 뒤 호출자 몫.
-pub type Change = (String, Option<(Option<String>, Option<String>)>);
+/// 바뀐 줄 — (에이전트, 모델·effort(None=풀기), 고른 하네스). 하네스는 시스템 줄에 함께 적는다(security n1 — 하네스만 고르면
+/// 모델·effort 가 둘 다 비어 「설정 모델로 정함」처럼 읽혔다).
+pub type Change = (
+    String,
+    Option<(Option<String>, Option<String>)>,
+    Option<String>,
+);
 
 async fn existing(
     tx: &mut sqlx::PgConnection,
@@ -375,7 +381,7 @@ pub async fn apply(
             if n == 0 {
                 return Ok(Err(human_pinned()));
             }
-            changes.push((p.agent_id.clone(), None));
+            changes.push((p.agent_id.clone(), None, None));
             continue;
         }
         // TS `setThreadAgentModel(…, setByKind: 'agent')` — 루트·에이전트 판정 뒤 에이전트 행만 덮는다.
@@ -418,6 +424,7 @@ pub async fn apply(
         changes.push((
             p.agent_id.clone(),
             Some((p.model.clone(), p.effort.clone())),
+            p.harness.clone(),
         ));
     }
     Ok(Ok(changes))

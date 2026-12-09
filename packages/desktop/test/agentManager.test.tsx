@@ -120,7 +120,7 @@ describe('AgentsSettings', () => {
     // Task 15: 그리드가 먼저 뜬다 — 폼은 `+` 를 눌러야 열린다.
     fireEvent.click(await screen.findByTestId('agent-create'));
 
-    const options = (await screen.findByLabelText('에이전트 하네스')).querySelectorAll('option');
+    const options = (await screen.findByLabelText('기본 하네스')).querySelectorAll('option');
     const enabled = [...options].filter((o) => !(o as HTMLOptionElement).disabled);
 
     // 켜진 선택지는 정확히 RUNNABLE_HARNESSES 이고, 각자 자기 이름표를 단다.
@@ -138,7 +138,7 @@ describe('AgentsSettings', () => {
     // Task 15: 그리드가 먼저 뜬다 — 폼은 `+` 를 눌러야 열린다.
     fireEvent.click(await screen.findByTestId('agent-create'));
 
-    const options = [...(await screen.findByLabelText('에이전트 하네스')).querySelectorAll('option')];
+    const options = [...(await screen.findByLabelText('기본 하네스')).querySelectorAll('option')];
     const gemini = options.find((o) => o.textContent?.includes('gemini'));
 
     expect(gemini).toBeTruthy();
@@ -557,7 +557,7 @@ describe('새 에이전트 기본값', () => {
 
     expect((await screen.findByRole('alert')).textContent).toContain('기본값을 불러오지 못했다');
     // 조용한 기본값이 아니다 — 초안 자체가 없으므로 harness 를 고르는 자리도 없다.
-    expect(screen.queryByLabelText('에이전트 하네스')).toBeNull();
+    expect(screen.queryByLabelText('기본 하네스')).toBeNull();
     expect((screen.getByRole('button', { name: '에이전트 만들기' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -577,7 +577,7 @@ describe('새 에이전트 기본값', () => {
     expect(card.textContent).not.toMatch(/기본값|inherit/i);
 
     fireEvent.click(card);
-    const harness = await screen.findByLabelText('에이전트 하네스');
+    const harness = await screen.findByLabelText('기본 하네스');
     expect((harness as HTMLSelectElement).value).toBe('claude-code');
     expect(harness.closest('label')?.textContent).not.toMatch(/기본값|inherit/i);
   });

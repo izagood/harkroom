@@ -3359,6 +3359,12 @@ export class Controller {
   setAgentHarnesses(agentId: string, harnesses: string[]): Promise<string[]> {
     return this.api.setAgentHarnesses(agentId, harnesses);
   }
+  agentHarnessModels(agentId: string) {
+    return this.api.agentHarnessModels(agentId);
+  }
+  setAgentHarnessModel(agentId: string, harness: string, model: string | null, effort: string | null) {
+    return this.api.setAgentHarnessModel(agentId, harness, model, effort);
+  }
 
   /** 스레드 계획판을 받아 둔다(P4). 실패는 던진다 — 삼킬지는 부르는 쪽이 정한다. */
   async loadThreadPlan(rootId: string): Promise<ThreadPlanView | null> {

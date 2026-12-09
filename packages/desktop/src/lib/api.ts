@@ -1533,6 +1533,14 @@ export class ApiClient {
   async setAgentHarnesses(agentId: string, harnesses: string[]): Promise<string[]> {
     return (await this.req<{ harnesses: string[] }>('PUT', `/accounts/agents/${agentId}/harnesses`, { harnesses })).harnesses;
   }
+  /** 하네스별 기본 모델(H8, H0 D4) — 소유자·admin 만 읽는다. 옛 서버·권한 없음은 404(절을 그리지 않는다). */
+  agentHarnessModels(agentId: string): Promise<AgentHarnessModels> {
+    return this.req('GET', `/accounts/agents/${agentId}/harness-models`);
+  }
+  /** 한 하네스의 기본 모델·effort 저장 — 사람·소유자만. null 은 「하네스 기본」. 기본 하네스는 409 `primary_via_agent`. */
+  setAgentHarnessModel(agentId: string, harness: string, model: string | null, effort: string | null): Promise<AgentHarnessModelRow> {
+    return this.req('PUT', `/accounts/agents/${agentId}/harness-models/${encodeURIComponent(harness)}`, { model, effort });
+  }
   async channelAutoMentions(channelId: string): Promise<ChannelAutoMentionRow[]> {
     return (await this.req<{ autoMentions: ChannelAutoMentionRow[] }>('GET', `/channels/${channelId}/auto-mentions`)).autoMentions;
   }
@@ -1871,3 +1879,7 @@ export interface AllowedOperatorsView {
 
 /** 「키 넣기」 커스텀 줄 — 직접 주소(https)·모델·추가 설정 env(이름 → 값). 비밀은 env 가 아니라 키 칸으로 간다. */
 export interface ExecKeyCustom { baseUrl: string; model?: string; env?: Record<string, string> }
+
+/** H8 — 하네스 한 줄의 기본 모델·effort(`agent_harness.model·effort`). null 이면 다음 차례(기본 하네스면 에이전트 모델 → 하네스 기본). */
+export interface AgentHarnessModelRow { harness: string; model: string | null; effort: string | null }
+export interface AgentHarnessModels { primary: string; harnesses: AgentHarnessModelRow[] }

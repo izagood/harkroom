@@ -105,7 +105,7 @@ describe('소유자의 에이전트 설정 화면 (#299)', () => {
   it('6b. 소유자에게 열린 필드는 그대로 있다 — 지시문·harness·model·workingDir', async () => {
     await openAsOwner();
     expect(screen.getByLabelText('작업 디렉터리')).toBeTruthy();
-    expect(screen.getByLabelText('에이전트 하네스')).toBeTruthy();
+    expect(screen.getByLabelText('기본 하네스')).toBeTruthy();
   });
 
   /**
