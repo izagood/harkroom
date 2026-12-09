@@ -1962,6 +1962,19 @@ export interface AgentModelOptions {
    * 비면 못 고른다. 옛 서버(0.3.113 전)는 싣지 않는다.
    */
   pickable?: AgentPickableModel[];
+  /**
+   * H8b — 기본 하네스 밖 하네스(에이전트의 하네스 집합)마다 그 하네스로 돌 때의 기본 모델·effort 와 기기 목록. 스레드 칩 고르개가
+   * 하네스별로 묶어 보인다. 옛 서버·읽기 권한이 없으면 싣지 않는다(기본 하네스만).
+   */
+  harnesses?: AgentHarnessModelOption[];
+}
+
+/** `AgentModelOptions.harnesses` 한 줄. */
+export interface AgentHarnessModelOption {
+  harness: string;
+  model: string | null;
+  effort: string | null;
+  models?: HarnessModel[];
 }
 
 /** 허용 목록 한 줄 — 서버 `agent_pickable_models` jsonb 의 모양 그대로. `efforts` 가 비면 effort 는 못 고른다. */

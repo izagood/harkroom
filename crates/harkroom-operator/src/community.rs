@@ -710,6 +710,11 @@ impl AssignmentFrames {
         self.reconciler.pool_known(agent_id, name)
     }
 
+    /// [`Self::pool_known`] 을 기동 답이 실은 줄 하네스(H4)로 본다 — 없으면 정의 하네스.
+    pub fn pool_known_in(&self, agent_id: &str, harness: Option<&str>, name: &str) -> bool {
+        self.reconciler.pool_known_in(agent_id, harness, name)
+    }
+
     /// TS `community.noteRunnerLane` — 러너가 relay 로 알린 제 모드.
     pub fn note_runner_lane(&self, runner_id: &str, on: bool) {
         self.reconciler.note_runner_lane(runner_id, on);

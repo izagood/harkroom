@@ -165,6 +165,9 @@ pub struct DeviceRow {
     pub usable: bool,
     pub assigned: bool,
     pub allowed: bool,
+    /// H7 — 그 기기가 hello 로 「깔림」이라 보고한 하네스(줄 하네스 판만). `None` = 하네스 보고가 없는 옛 기기(기본 하네스만 있다고 본다).
+    #[serde(default)]
+    pub installed: Option<Vec<String>>,
 }
 
 /// 부여 한 줄.
@@ -186,6 +189,9 @@ pub struct LineRow {
     pub position: i32,
     pub is_default: bool,
     pub harness_ok: bool,
+    /// H7 — 그 줄로 돌 하네스(줄 하네스 판 [`status_sql`] 만 싣는다). 없으면 에이전트 기본 하네스(`Material::harness`)로 본다.
+    #[serde(default)]
+    pub line_harness: Option<String>,
     pub operator_id: Option<String>,
     pub operator_live: bool,
     pub owner_added: bool,
@@ -207,6 +213,9 @@ pub struct LineRow {
 #[serde(rename_all = "camelCase")]
 pub struct Material {
     pub harness: String,
+    /// H7 — 줄 하네스 판([`status_sql`])으로 읽었나. 참이면 줄마다 `line_harness` 로, 기기마다 `installed` 로 판정한다.
+    #[serde(default)]
+    pub multi: bool,
     pub configured: bool,
     pub agent_owner: Option<String>,
     pub devices: Vec<DeviceRow>,
@@ -218,8 +227,10 @@ pub struct Material {
 pub enum Why {
     /// 그 기기가 회수됐거나, 개인 자격증명 에이전트인데 남의 기기다.
     DeviceUnusable,
-    /// 줄의 하네스가 에이전트의 지금 하네스와 안 맞는다.
+    /// 줄의 하네스가 에이전트의 지금 하네스와 안 맞는다(줄 하네스 판: 줄 하네스가 에이전트 하네스 집합 밖이다).
     HarnessMismatch,
+    /// H7 — 줄 하네스 판: 그 기기에 줄의 하네스가 깔려 있지 않다.
+    HarnessNotInstalled,
     /// 풀 줄 — 다른 기기의 줄이다.
     OtherDevice,
     /// 풀 줄 — 그 기기 주인이 넣은 줄이 아니다.
@@ -251,6 +262,7 @@ impl Why {
         match self {
             Why::DeviceUnusable => "device_unusable",
             Why::HarnessMismatch => "harness_mismatch",
+            Why::HarnessNotInstalled => "harness_not_installed",
             Why::OtherDevice => "other_device",
             Why::NotOwnerAdded => "not_owner_added",
             Why::Unusable => "unusable",
@@ -267,6 +279,69 @@ impl Why {
     }
 }
 
+/// H7 — 그 기기에 하네스 `h` 가 깔렸나. 하네스 보고가 없는 옛 기기는 기본 하네스만 있다고 본다(고르기 [`super::cred_tier::TIER_SQL_MULTI`] 와 같음).
+fn installed_on(m: &Material, d: &DeviceRow, h: &str) -> bool {
+    match &d.installed {
+        Some(list) => list.iter().any(|x| x == h),
+        None => h == m.harness,
+    }
+}
+
+/// H7 — 지금 쓸 줄 상태 문장. 하네스 고르기(`CRED_TIER=on` ∧ [`super::cred_tier::HARNESS_PICK_PRIVILEGES`])가 켜졌으면
+/// 줄 하네스 판([`status_line_sql`]), 아니면 [`STATUS_SQL`] 그대로. 바인드는 같다.
+pub fn status_sql() -> &'static str {
+    if super::cred_tier::multi_of(
+        super::cred_tier::mode(),
+        super::cred_tier::harness_pick_enabled(),
+    ) {
+        status_line_sql()
+    } else {
+        STATUS_SQL
+    }
+}
+
+/// H7 — [`STATUS_SQL`] 의 **줄 하네스** 판. 고르기([`super::agent_exec_credential::resolve_id_line_sql`])와 같은 조건이다:
+/// - 줄마다 `lineHarness` = 줄 하네스(비면 기본 하네스) · `harnessOk` = 줄이 그 하네스를 허용하고 그 하네스가 에이전트 집합 안
+///   (집합이 비면 기본 하네스 하나).
+/// - 기기마다 `installed` = hello 의 `harnesses[h].installed` 가 참인 하네스(보고가 없으면 null = 옛 기기).
+/// - 더 읽는 표(`agent_harness`·`operator_capability`)는 하네스 고르기 권한에 들어 있다 — 그 권한이 없으면 이 판을 쓰지 않는다.
+pub fn status_line_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        let ok = "'harnessOk', (cardinality(c.harnesses) = 0 or coalesce(g.harness, 'claude-code') = any (c.harnesses)), ";
+        assert!(STATUS_SQL.contains(ok), "STATUS_SQL harnessOk");
+        let dev = "'allowed', exists (select 1 from agent_operator_allow al where al.agent_id = g.account_id and al.operator_id = o.id)) ";
+        assert!(STATUS_SQL.contains(dev), "STATUS_SQL devices");
+        let head = "select json_build_object(\
+     'harness', coalesce(g.harness, 'claude-code'), ";
+        assert!(STATUS_SQL.contains(head), "STATUS_SQL head");
+        let lh = "coalesce(a.harness, g.harness, 'claude-code')";
+        STATUS_SQL
+            .replacen(head, &format!("{head}'multi', true, "), 1)
+            .replacen(
+                ok,
+                &format!(
+                    "'lineHarness', {lh}, \
+                     'harnessOk', ((cardinality(c.harnesses) = 0 or {lh} = any (c.harnesses)) \
+                       and (a.harness is null \
+                         or exists (select 1 from agent_harness ah where ah.agent_id = a.agent_id and ah.harness = a.harness) \
+                         or (not exists (select 1 from agent_harness ah where ah.agent_id = a.agent_id) \
+                             and a.harness = coalesce(g.harness, 'claude-code')))), "
+                ),
+                1,
+            )
+            .replacen(
+                dev,
+                "'allowed', exists (select 1 from agent_operator_allow al where al.agent_id = g.account_id and al.operator_id = o.id), \
+          'installed', (select case when jsonb_typeof(oc.body -> 'harnesses') = 'object' \
+               then coalesce((select json_agg(e.key order by e.key) from jsonb_each(oc.body -> 'harnesses') e \
+                               where e.value ->> 'installed' = 'true'), '[]'::json) end \
+             from operator_capability oc where oc.operator_id = o.id)) ",
+                1,
+            )
+    })
+}
+
 /// 그 줄을 그 기기에서 쓸 수 있나(순수) — 고르기 [`super::agent_exec_credential::judge`] 와 값 사슬
 /// [`super::agent_secret_reveal::judge_grants`]·기기 판정을 같은 순서로 본다. 채널에 묶인 부여만 있는 키 줄은 「그 채널에서는
 /// 열린다」이므로 여기서는 쓸 수 있는 줄로 친다(채널 범위는 [`grant_scope`] 가 따로 말한다).
@@ -281,6 +356,14 @@ pub fn usable_on(
     }
     if !line.harness_ok {
         return Err(Why::HarnessMismatch);
+    }
+    // H7 — 줄 하네스 판이면 그 줄의 하네스로, 아니면 에이전트 기본 하네스로 본다.
+    let want = match (m.multi, line.line_harness.as_deref()) {
+        (true, Some(h)) => h,
+        _ => m.harness.as_str(),
+    };
+    if m.multi && !installed_on(m, d, want) {
+        return Err(Why::HarnessNotInstalled);
     }
     match line.kind.as_str() {
         // 기기 없는 옛 로컬 줄은 어느 기기에서나 그 기기의 로그인으로 돈다.
@@ -305,7 +388,7 @@ pub fn usable_on(
             let Some(h) = line.pool_harness.as_deref() else {
                 return Err(Why::Unusable);
             };
-            if h != m.harness {
+            if h != want {
                 return Err(Why::HarnessMismatch);
             }
             if !POOL_ANSWER_HARNESSES.contains(&h) {
@@ -509,7 +592,7 @@ pub async fn material(
     viewer: &str,
     manage: bool,
 ) -> Result<Option<Material>, sqlx::Error> {
-    let text: Option<String> = sqlx::query_scalar(STATUS_SQL)
+    let text: Option<String> = sqlx::query_scalar(status_sql())
         .bind(agent_id)
         .bind(viewer)
         .bind(manage)
@@ -572,6 +655,7 @@ mod tests {
             usable: true,
             assigned,
             allowed: !assigned,
+            installed: None,
         }
     }
 
@@ -582,6 +666,7 @@ mod tests {
             position: 0,
             is_default: true,
             harness_ok: true,
+            line_harness: None,
             operator_id: None,
             operator_live: false,
             owner_added: false,
@@ -621,11 +706,66 @@ mod tests {
     fn mat(lines: Vec<LineRow>) -> Material {
         Material {
             harness: "claude-code".into(),
+            multi: false,
             configured: true,
             agent_owner: Some(OWNER.into()),
             devices: vec![dev(D1, OWNER, true), dev(D2, OTHER, false)],
             lines,
         }
+    }
+
+    #[test]
+    fn line_harness_pool_judged_by_its_own_harness_and_installed() {
+        // H7 — 줄 하네스 판: claude-code 에이전트의 codex 풀 줄은 줄 하네스(codex)로 본다.
+        let pool = LineRow {
+            line_harness: Some("codex".into()),
+            operator_id: Some(D1.into()),
+            operator_live: true,
+            owner_added: true,
+            pool_harness: Some("codex".into()),
+            pool_name: Some("team".into()),
+            ..line("pool")
+        };
+        let mut m = mat(vec![pool.clone()]);
+        // 옛 판(multi 거짓)은 지금처럼 기본 하네스와 견준다.
+        assert_eq!(
+            usable_on(&m, &pool, &m.devices[0].clone(), false),
+            Err(Why::HarnessMismatch)
+        );
+        m.multi = true;
+        let mut d = m.devices[0].clone();
+        // 하네스 보고가 없는 옛 기기는 기본 하네스만 있다 → codex 없음.
+        assert_eq!(
+            usable_on(&m, &pool, &d, false),
+            Err(Why::HarnessNotInstalled)
+        );
+        d.installed = Some(vec!["claude-code".into()]);
+        assert_eq!(
+            usable_on(&m, &pool, &d, false),
+            Err(Why::HarnessNotInstalled)
+        );
+        d.installed = Some(vec!["claude-code".into(), "codex".into()]);
+        assert_eq!(usable_on(&m, &pool, &d, false), Ok(()));
+        // 집합 밖 줄(harnessOk 거짓)은 여전히 막힌다.
+        let out = LineRow {
+            harness_ok: false,
+            ..pool.clone()
+        };
+        assert_eq!(usable_on(&m, &out, &d, false), Err(Why::HarnessMismatch));
+    }
+
+    #[test]
+    fn status_line_sql_adds_only_line_harness_material() {
+        let sql = status_line_sql();
+        assert!(sql.contains("'multi', true"));
+        assert!(sql.contains("'lineHarness', coalesce(a.harness, g.harness, 'claude-code')"));
+        assert!(sql.contains("agent_harness ah"));
+        assert!(sql.contains(
+            "'installed', (select case when jsonb_typeof(oc.body -> 'harnesses') = 'object'"
+        ));
+        // 보는 사람 조건은 그대로다.
+        assert!(sql.contains("$3::boolean or g.owner_account_id = $2::uuid"));
+        assert!(!STATUS_SQL.contains("lineHarness"));
     }
 
     #[test]

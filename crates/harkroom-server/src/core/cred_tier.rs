@@ -704,11 +704,24 @@ pub fn guide_with(
     operator_id: &str,
     lease_channel: Option<&str>,
 ) -> Option<Chosen> {
+    guide_with_harness(rows, pref, operator_id, lease_channel).map(|(c, _)| c)
+}
+
+/// [`guide_with`] 에 고른 줄의 하네스(`agent_exec_credential.harness`, 비면 기본 하네스)를 같이 돌려준다(H4) — 기동 답이
+/// 오퍼레이터에 그 하네스를 실어, 오퍼레이터가 풀 이름을 **그 하네스의** 풀로 보고(`pool_known`) 턴 칸 답에 싣는다.
+pub fn guide_with_harness(
+    rows: &[TierRow],
+    pref: &Pref,
+    operator_id: &str,
+    lease_channel: Option<&str>,
+) -> Option<(Chosen, String)> {
     match pick_with(rows, pref, operator_id, lease_channel).0 {
-        Tier::Use { chosen, .. } => Some(chosen),
+        Tier::Use {
+            chosen, harness, ..
+        } => Some((chosen, harness)),
         Tier::Exhausted => None,
         Tier::Wait { t_star } => {
-            let mut best: Option<(Chosen, f64)> = None;
+            let mut best: Option<(Chosen, &str, f64)> = None;
             for r in rows {
                 if r.tier != t_star || !r.here || r.limited_here.is_some() {
                     continue;
@@ -717,11 +730,11 @@ pub fn guide_with(
                     continue;
                 };
                 let s = score(r);
-                if best.as_ref().is_none_or(|(_, b)| s > *b) {
-                    best = Some((c, s));
+                if best.as_ref().is_none_or(|(_, _, b)| s > *b) {
+                    best = Some((c, r.row.harness.as_str(), s));
                 }
             }
-            best.map(|(c, _)| c)
+            best.map(|(c, h, _)| (c, h.to_owned()))
         }
     }
 }
@@ -737,7 +750,7 @@ pub async fn startup_pick(
     agent_id: &str,
     thread_root_id: Option<&str>,
     operator_id: &str,
-) -> sqlx::Result<Option<Chosen>> {
+) -> sqlx::Result<Option<(Chosen, Option<String>)>> {
     let (Some(Mode::On), Some(root)) = (mode(), thread_root_id) else {
         return Ok(None);
     };
@@ -754,7 +767,11 @@ pub async fn startup_pick(
         return Ok(None);
     };
     let pref = load_pref_or_none(&mut c, agent_id, root, multi).await?;
-    Ok(guide_with(&rows, &pref, operator_id, Some(&channel)))
+    // H4 — 하네스는 줄 하네스 판(`multi`)에서만 싣는다. 아니면 늘 기본 하네스라 오퍼레이터의 정의 하네스와 같다(답 모양 그대로).
+    Ok(
+        guide_with_harness(&rows, &pref, operator_id, Some(&channel))
+            .map(|(c, h)| (c, multi.then_some(h))),
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1135,6 +1152,14 @@ mod tests {
                 .as_deref(),
             Some("p"),
             "기동 답도 같은 고르기"
+        );
+        // H4 — 기동 답은 고른 줄의 하네스를 같이 낸다(오퍼레이터가 그 하네스의 풀로 본다).
+        let mut cx = row("c", "local", 1);
+        cx.row.harness = "codex".into();
+        assert_eq!(
+            guide_with_harness(&[cx], &Pref::default(), OP, None)
+                .map(|(c, h)| (c.id().map(str::to_owned), h)),
+            Some((Some("c".to_owned()), "codex".to_owned()))
         );
 
         // 1단계가 다른 하네스 줄뿐이어도 같다. 1단계가 다 바빠도 기다림이지 3단계가 아니다.

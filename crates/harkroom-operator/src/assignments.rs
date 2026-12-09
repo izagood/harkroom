@@ -834,11 +834,16 @@ impl AssignmentReconciler {
     /// 받지 않고, 암묵 풀로 대신 돌게 두지도 않는다). 하네스는 **배정된 에이전트 정의**의 서버 글자를 고정 표
     /// (`account_harness_of_server`)로만 옮긴다 — 표에 없는 하네스·배정 없는 에이전트는 거짓이다(받은 글자로 경로를 만들지 않는다).
     pub fn pool_known(&self, agent_id: &str, name: &str) -> bool {
-        let harness = self
-            .st()
-            .assigned
-            .get(agent_id)
-            .and_then(|e| harkroom_accounts::account_harness_of_server(&e.definition.harness));
+        self.pool_known_in(agent_id, None, name)
+    }
+
+    /// H4 — 하네스를 기동 답이 실은 **고른 줄의 하네스**(서버 글자)로 본다. 없으면 정의 하네스(지금 그대로). 어느 쪽이든 글자는
+    /// 고정 표로만 옮기고, 배정 없는 에이전트는 거짓이다 — 에이전트 하나가 claude·codex 풀을 섞어 쓸 때(H0) 정의 하네스가
+    /// claude 여도 codex 줄의 풀 이름을 codex 풀에서 찾는다.
+    pub fn pool_known_in(&self, agent_id: &str, harness: Option<&str>, name: &str) -> bool {
+        let harness = self.st().assigned.get(agent_id).and_then(|e| {
+            harkroom_accounts::account_harness_of_server(harness.unwrap_or(&e.definition.harness))
+        });
         harness.is_some_and(|h| self.deps.account_pool_known(h, name))
     }
 
@@ -2010,6 +2015,15 @@ mod tests {
         *f.known_pools.lock().unwrap() = both();
         assert!(r.pool_known("a1", "cx"));
         assert!(!r.pool_known("a1", "team"));
+        // H4 — 기동 답이 줄 하네스를 실으면 그 하네스의 풀로 본다(정의 하네스와 달라도). 표에 없는 글자·배정 없음은 거짓.
+        let (f, r) = assign("claude-code");
+        *f.known_pools.lock().unwrap() = both();
+        assert!(r.pool_known_in("a1", Some("codex"), "cx"));
+        assert!(!r.pool_known_in("a1", Some("codex"), "team"));
+        assert!(r.pool_known_in("a1", Some("claude-code"), "team"));
+        assert!(r.pool_known_in("a1", None, "team"));
+        assert!(!r.pool_known_in("a1", Some("../codex"), "cx"));
+        assert!(!r.pool_known_in("nobody", Some("codex"), "cx"));
         // 표에 없는 하네스 글자(계정 폴더 이름 꼴이어도)는 거짓.
         for h in ["claude", "pi", "new-harness", "../codex", ""] {
             let (f, r) = assign(h);

@@ -441,6 +441,37 @@ pub fn allow_list_sql(wide: bool, tier: bool) -> &'static str {
     }
 }
 
+/// H7 — 줄 하네스 판인가(하네스 고르기 켜짐: `CRED_TIER=on` ∧ [`super::cred_tier::HARNESS_PICK_PRIVILEGES`]).
+/// 켜지면 허용 목록 답의 줄마다 `harness`(그 줄로 돌 하네스)를 싣고, 키 넣기가 기본 하네스 밖 하네스를 받는다.
+pub fn line_harness_on() -> bool {
+    super::cred_tier::multi_of(
+        super::cred_tier::mode(),
+        super::cred_tier::harness_pick_enabled(),
+    )
+}
+
+/// H7 — 허용 목록 문장에 줄 하네스(`agent_exec_credential.harness`)를 더한 판. 바인드 같음.
+fn with_line_harness(base: &str) -> String {
+    let at = "jsonb_build_object('isDefault', a.is_default, 'position', a.position)";
+    assert!(base.contains(at), "allow_list isDefault");
+    base.replacen(
+        at,
+        "jsonb_build_object('isDefault', a.is_default, 'position', a.position, 'harness', a.harness)",
+        1,
+    )
+}
+
+/// H7 — [`allow_list_sql`] 의 줄 하네스 판(단계 고르기 판에만 있다 — 줄 하네스 판은 `on` 에서만 켜진다).
+pub fn allow_list_line_sql(wide: bool) -> &'static str {
+    static W: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static N: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if wide {
+        W.get_or_init(|| with_line_harness(ALLOW_LIST_TIER_WIDE_SQL))
+    } else {
+        N.get_or_init(|| with_line_harness(ALLOW_LIST_TIER_SQL))
+    }
+}
+
 /// 「설정함」 표지가 있나.
 pub const ALLOW_MARKED_SQL: &str =
     "select exists (select 1 from agent_exec_credential_set where agent_id = $1::uuid)";
@@ -868,7 +899,12 @@ pub async fn list_allowed(
         .bind(agent_id)
         .fetch_one(pool)
         .await?;
-    let text: String = sqlx::query_scalar(allow_list_sql(wide_devices(), tier_on()))
+    let sql = if line_harness_on() {
+        allow_list_line_sql(wide_devices())
+    } else {
+        allow_list_sql(wide_devices(), tier_on())
+    };
+    let text: String = sqlx::query_scalar(sql)
         .bind(viewer)
         .bind(can_manage(account, auth))
         .bind(agent_id)
@@ -946,7 +982,7 @@ async fn allow_add_wide_harness(
 /// 함수가 없거나(247 앞) 실행 권한이 없으면 `None` 으로 보고 넣기는 그대로 간다(감사만 빠진다. 집합 맞춤·정지는 트리거가 한다).
 pub const LINE_NEW_HARNESS_SQL: &str = "select agent_exec_line_new_harness($1::uuid, $2::uuid)";
 
-async fn line_new_harness(
+pub(crate) async fn line_new_harness(
     tx: &mut sqlx::PgConnection,
     agent_id: &str,
     credential_id: &str,
@@ -1984,6 +2020,15 @@ mod tests {
         }
         assert_eq!(allow_list_sql(true, true), ALLOW_LIST_TIER_WIDE_SQL);
         assert_eq!(allow_list_sql(false, false), ALLOW_LIST_SQL);
+        // H7 — 줄 하네스 판은 단계 판에 줄 하네스 칸 하나만 더한다.
+        for wide in [false, true] {
+            let line = allow_list_line_sql(wide);
+            assert!(line.contains("'harness', a.harness"), "{line}");
+            assert_eq!(
+                line.replacen(", 'harness', a.harness", "", 1),
+                allow_list_sql(wide, true)
+            );
+        }
         assert_eq!(credential_list_sql(true), CREDENTIAL_LIST_TIER_SQL);
     }
 }

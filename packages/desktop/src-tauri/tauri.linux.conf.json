@@ -1,6 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "targets": ["deb", "appimage"]
+    "targets": ["deb", "appimage"],
+    "linux": {
+      "deb": {
+        "depends": ["libdbus-1-3", "bubblewrap", "socat"],
+        "recommends": ["gnome-keyring"]
+      }
+    }
   }
 }

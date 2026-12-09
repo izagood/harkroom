@@ -2,7 +2,7 @@ import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, 
 import type {
   AutomationIngressIssued, AutomationRunView, AutomationTrigger, AutomationView,
   McpServerRow, AccountStatus, AddTeamToChannelResult, AgentConfig, AgentDefaults, AgentSessionView,
-  AgentModelOptions, AgentPickableModel, AgentPickableSaved, AgentModelPick, ThreadAgentModelView, ThreadPlanView,
+  AgentModelOptions, AgentPickableModel, AgentPickableSaved, AgentModelPick, ThreadAgentModelView, ThreadPlanView, ThreadResultsPage,
   AgentWakeView, AgentTeamMemberRow, AgentTeamRow, AgentView, AgentAssignmentView, AccountView, MeView, OperatorView, OperatorCapabilities, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelFileRow, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, CollabProposalsView, DmView, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, LeaseRow, MentionEditSkipReason, LinkPreviewView, MessageRow, NotifyLevel, PatView, PinRow, ProjectionConfigView, ProjectionStatus, ServerHealth, ServerVersion, SavedMessageRow, ScheduledMessageView, WorkspaceSkillView } from '@harkroom/shared';
 import { AVATAR_SOURCE_HEADER, MENTION_EDIT_SKIPPED_HEADER, type AvatarCrop, type AvatarSourceMeta, type GrantRow, type Capability, type Role, type ApiAuthKind, type ApiConnectorView, type ApiGrantLimits, type ApiTokenForm, type ApiMethod, type ApiErrorDetail, type InboxTodayOpen } from '@harkroom/shared';
 import type { MemoryAudit, MemoryBatchResult, MemoryEdit, MemoryEntry, MemoryRevision } from './memoryList';
@@ -1398,6 +1398,17 @@ export class ApiClient {
   async setPlanManager(rootId: string, managerId: string | null): Promise<ThreadPlanView> {
     return (await this.req<{ plan: ThreadPlanView }>('PUT', `/threads/${rootId}/plan/manager`, { managerId })).plan;
   }
+  /**
+   * 스레드 결과물(s132 D) — 미리보기·보고·머지·카드 답글만, 오름차순. `hasMore` 면 `nextBefore` 를 다음 `before` 로 넣는다.
+   * 옛 서버(0.5.429 전)는 404 — 부르는 쪽(`ThreadResults`)이 「서버 업데이트 필요」 한 줄로 물러난다.
+   */
+  async threadResults(channelId: string, rootId: string, opts: { before?: number | null; limit?: number } = {}): Promise<ThreadResultsPage> {
+    const q = new URLSearchParams();
+    if (opts.before != null) q.set('before', String(opts.before));
+    if (opts.limit != null) q.set('limit', String(opts.limit));
+    const qs = q.size > 0 ? `?${q.toString()}` : '';
+    return this.req<ThreadResultsPage>('GET', `/channels/${channelId}/threads/${rootId}/results${qs}`);
+  }
   /** 스레드 × 에이전트 모델 지정(079). 채널을 볼 수 있으면 누구나 읽는다. */
   async threadAgentModels(channelId: string, rootId: string): Promise<ThreadAgentModelView[]> {
     return (await this.req<{ agentModels: ThreadAgentModelView[] }>('GET', `/channels/${channelId}/threads/${rootId}/agent-models`)).agentModels;
@@ -1405,9 +1416,12 @@ export class ApiClient {
   /** 정한다. 두 축이 다 비면 서버가 풀고 `null` 을 준다. 사람만 된다. */
   async setThreadAgentModel(
     channelId: string, rootId: string, agentId: string, model: string | null, effort: string | null,
+    harness?: string | null,
   ): Promise<ThreadAgentModelView | null> {
+    // H8b — 하네스는 골랐을 때만 싣는다(옛 서버는 모르는 칸을 버린다 — 기본 하네스로 정해진다).
+    const body = harness ? { model, effort, harness } : { model, effort };
     return (await this.req<{ row: ThreadAgentModelView | null }>(
-      'PUT', `/channels/${channelId}/threads/${rootId}/agent-models/${agentId}`, { model, effort },
+      'PUT', `/channels/${channelId}/threads/${rootId}/agent-models/${agentId}`, body,
     )).row;
   }
   /** 실행 자격 줄(CR1) — 워크스페이스 표 전체. 사람만 읽는다. */
@@ -1422,7 +1436,7 @@ export class ApiClient {
    * API 키 한 칸 넣기(K1) — 비밀 저장 → 이 에이전트에게 줌 → 실행 줄 → 목록 끝을 서버가 한 tx 로 세운다. 그 에이전트의 주인만.
    * 값은 이 요청 본문으로만 간다 — 답·오류에 돌아오지 않는다.
    */
-  enterAgentExecKey(agentId: string, provider: string | ExecKeyCustom, value: string): Promise<{ id: string }> {
+  enterAgentExecKey(agentId: string, provider: string | ExecKeyCustom, value: string, harness?: string): Promise<{ id: string }> {
     // 커스텀(직접 주소) — 모델·추가 env 는 있을 때만 싣는다. 서버가 관리자이면서 주인일 때만 받는다.
     const body: Record<string, unknown> = typeof provider === 'string'
       ? { provider, value }
@@ -1431,6 +1445,8 @@ export class ApiClient {
       if (provider.model) body.model = provider.model;
       if (provider.env && Object.keys(provider.env).length > 0) body.env = provider.env;
     }
+    // H7 — 그 키 줄로 돌 하네스(줄 하네스 서버만 기본 하네스 밖을 받는다). 없으면 서버가 기본 하네스로 본다.
+    if (harness) body.harness = harness;
     return this.req('POST', `/exec/agents/${encodeURIComponent(agentId)}/keys`, body);
   }
   /** 키 바꾸기(K2b) — 「키 넣기」로 만든 줄의 값만 새 판으로. 줄 id·순서·범위는 그대로다. */
@@ -1454,7 +1470,8 @@ export class ApiClient {
     return (await this.req<{ keyLinks: ExecKeyLinkRow[] }>('GET', '/exec/key-links')).keyLinks;
   }
   /** 한 에이전트의 허용 목록. `configured` = 한 번이라도 설정했나(설정했는데 비면 막힌다). */
-  agentExecCredentials(agentId: string): Promise<{ configured: boolean; credentials: ExecCredentialRow[] }> {
+  /** `lineHarness` — H7: 서버가 줄마다 하네스로 고르나(참이면 줄의 하네스가 기본 하네스와 달라도 그 줄은 산다). 없으면 옛 서버. */
+  agentExecCredentials(agentId: string): Promise<{ configured: boolean; credentials: ExecCredentialRow[]; lineHarness?: boolean }> {
     return this.req('GET', `/exec/agents/${agentId}/credentials`);
   }
   /**
@@ -1821,6 +1838,8 @@ export interface ExecCredentialRow {
   mine?: boolean;
   /** X6a — 풀 줄이 「있다」고 보고한 살아 있는 기기 수(`on` 서버만, 풀 아니면 null). 있으면 풀 줄의 기기는 `operatorId` 하나가 아니다. */
   presenceDevices?: number | null;
+  /** H7 — 그 줄로 돌 하네스(`agent_exec_credential.harness`). 줄 하네스 판(하네스 고르기 켜짐) 서버가 허용 목록에만 싣는다. */
+  harness?: string;
 }
 
 /** 풀 줄 이름을 바꿀 수 있나 — 서버가 `mine` 을 실으면(X6a, 단계 고르기 on) 그것, 아니면 옛 판정(그 줄 첫 기기의 주인). */

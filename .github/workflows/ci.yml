@@ -204,6 +204,15 @@ jobs:
       - name: 앱을 띄워 기동을 확인한다
         run: xvfb-run -a packages/desktop/scripts/launch-smoke.sh /tmp/deb-root/usr/bin/harkroom-desktop 10
 
+      # 위 단계는 빌드 의존이 다 깔린 러너라 deb 의 Depends 가 모자라도 초록이다. 여기서는 빈 ubuntu:24.04
+      # 컨테이너에 deb 을 apt 로 깔고(Depends 를 스스로 끌어오는가), webkit 없는 다른 빈 컨테이너에서 AppImage 를
+      # 띄운다. 둘 다 일반 사용자로 기동 판정(launch-smoke)을 지나야 한다 — 스크립트 머리 주석.
+      - name: 빈 Ubuntu 24.04 에 설치해 띄운다 (deb·AppImage)
+        run: >
+          packages/desktop/scripts/linux-install-smoke.sh
+          packages/desktop/src-tauri/target/release/bundle
+          packages/desktop/scripts/launch-smoke.sh
+
   macos-build:
     # ## 왜 이 잡이 있는가 — `cargo check` 도 `pnpm test` 도 못 잡는 것이 있다
     #

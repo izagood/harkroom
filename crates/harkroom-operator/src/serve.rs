@@ -840,8 +840,8 @@ pub fn spawn_server_link(
             ) -> bool {
                 self.frames.combo_gate(runner_id, agent_id, want)
             }
-            fn pool_known(&self, agent_id: &str, name: &str) -> bool {
-                self.frames.pool_known(agent_id, name)
+            fn pool_known(&self, agent_id: &str, harness: Option<&str>, name: &str) -> bool {
+                self.frames.pool_known_in(agent_id, harness, name)
             }
             fn note_mode(&self, runner_id: &str, on: bool) {
                 self.frames.note_runner_lane(runner_id, on);

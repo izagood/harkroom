@@ -459,7 +459,7 @@ pub async fn add_judged_harness(
         }
         // 배정된 기기 자신은 줄을 묻지 않는다(이미 도는 기기다).
         if c.base.as_deref() != Some(operator) {
-            let text: Option<String> = sqlx::query_scalar(super::exec_line_status::STATUS_SQL)
+            let text: Option<String> = sqlx::query_scalar(super::exec_line_status::status_sql())
                 .bind(agent)
                 .bind(by)
                 .bind(true)
@@ -843,6 +843,7 @@ mod tests {
             usable: true,
             assigned,
             allowed: true,
+            installed: None,
         };
         let line = |kind: &str, op: Option<&str>, owner_added: bool| LineRow {
             id: format!("l-{kind}"),
@@ -850,6 +851,7 @@ mod tests {
             position: 0,
             is_default: false,
             harness_ok: true,
+            line_harness: None,
             operator_id: op.map(str::to_owned),
             operator_live: op.is_some(),
             owner_added,
@@ -866,6 +868,7 @@ mod tests {
         };
         let m = |lines: Vec<LineRow>| Material {
             harness: "claude-code".into(),
+            multi: false,
             configured: true,
             agent_owner: Some("owner".into()),
             devices: vec![dev("base", true), dev("extra", false)],

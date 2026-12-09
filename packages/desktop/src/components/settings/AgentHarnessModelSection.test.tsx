@@ -53,7 +53,11 @@ describe('AgentHarnessModelSection', () => {
     const primaryLine = screen.getByTestId('harness-model-primary').textContent ?? '';
     expect(primaryLine).toContain('claude-code');
     // designer block 2 — 다른 탭 칸을 가리키지 않고 지금 값을 보인다(비면 「하네스 기본」).
-    expect(primaryLine).toContain('하네스 기본 · 하네스 기본 — 위에서 바꾼다');
+    // designer m1 — 둘 다 비면 「하네스 기본」을 한 번만.
+    expect(primaryLine).toContain('하네스 기본 — 위에서 바꾼다');
+    expect(primaryLine).not.toContain('하네스 기본 · 하네스 기본');
+    // designer m3 — 칩 앞 숨은 글로 「기본 하네스」를 읽힌다.
+    expect(screen.getByTestId('harness-model-primary').querySelector('.sr-only')?.textContent).toBe('기본 하네스');
     expect(screen.queryByTestId('harness-model-save-claude-code')).toBeNull();
     // designer n2 — 줄마다 고르개 이름이 하네스를 말한다.
     expect(screen.getByLabelText('codex 기본 모델')).toBeTruthy();
@@ -100,5 +104,19 @@ describe('AgentHarnessModelSection', () => {
     fireEvent.change(screen.getByLabelText('codex 기본 effort'), { target: { value: 'low' } });
     fireEvent.click(screen.getByTestId('harness-model-save-codex'));
     expect((await screen.findByRole('alert')).textContent).toContain('저장하지 못했다');
+  });
+
+  it('shows the unsaved draft of the fields above on the default line (designer m2)', async () => {
+    const agentHarnessModels = vi.fn(async () => ({
+      primary: 'claude-code',
+      harnesses: [{ harness: 'claude-code', model: null, effort: null }, { harness: 'codex', model: null, effort: null }],
+    }));
+    setController({ agentHarnessModels, setAgentHarnessModel: vi.fn() } as unknown as Controller);
+    render(<AgentHarnessModelSection agent={{ ...AGENT, model: 'opus', effort: 'high' } as AgentView} caps={CAPS}
+      draft={{ harness: 'claude-code', model: 'sonnet', effort: null }} />);
+    await screen.findByTestId('agent-harness-models');
+    const line = screen.getByTestId('harness-model-primary').textContent ?? '';
+    expect(line).toContain('sonnet · 하네스 기본 — 위에서 바꾼다');
+    expect(line).not.toContain('opus');
   });
 });

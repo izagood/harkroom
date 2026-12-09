@@ -486,3 +486,27 @@ fn lease_harness_onto_swaps_harness_and_clears_model() {
         assert_eq!(r.turn_model.source.model, AxisSource::Thread);
     }
 }
+
+/// H4: 임대 하네스가 아직 없으면 칸 답의 줄 하네스로 짓는다 · 임대 하네스가 있으면 그것이 이긴다 · 모델 축은 임대 것만.
+#[test]
+fn slot_harness_fills_only_a_missing_lease_harness() {
+    use crate::adapter::AgentHarness;
+    use crate::mention_body::with_slot_harness;
+    use crate::mention_hooks::LeasePick;
+    let p = with_slot_harness(LeasePick::default(), Some(AgentHarness::Codex));
+    assert_eq!(p.harness, Some(AgentHarness::Codex));
+    assert_eq!((p.model, p.effort), (None, None));
+    let leased = LeasePick {
+        harness: Some(AgentHarness::ClaudeCode),
+        model: Some("opus".into()),
+        effort: None,
+    };
+    assert_eq!(
+        with_slot_harness(leased.clone(), Some(AgentHarness::Codex)),
+        leased
+    );
+    assert_eq!(
+        with_slot_harness(LeasePick::default(), None),
+        LeasePick::default()
+    );
+}

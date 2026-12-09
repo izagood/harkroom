@@ -64,7 +64,9 @@ fi
 if [ "$(uname -s)" = Darwin ]; then
   leftover() { ps -axo pid=,comm= | awk -v p="$app/" 'index($0, p) { print $1 }'; }
 else
-  leftover() { ps -axo pid=,args= | awk -v p="$app/" 'index($2, p) == 1 { print $1 }'; }
+  # 설치본은 `/usr/bin` 에 다른 실행 파일과 섞여 놓인다 — 그때는 `LAUNCH_SMOKE_MATCH`(예: `/usr/bin/harkroom-`)로
+  # 견줄 앞머리를 좁힌다. AppImage 를 풀어 돌리면 실제 실행 자리는 풀린 폴더라 그 앞머리를 준다.
+  leftover() { ps -axo pid=,args= | awk -v p="${LAUNCH_SMOKE_MATCH:-$app/}" 'index($2, p) == 1 { print $1 }'; }
 fi
 left="$(leftover)"
 if [ -n "$left" ]; then

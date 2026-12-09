@@ -2742,7 +2742,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     하네스·모델을 고르는 곳이 한 탭에 모이도록 실행 탭 모델 절 맨 아래에 둔다(designer #3038 block 1 — 전에는 권한 탭).
                     서버 문이 사람·소유자라서 소유자에게만 그린다. 옛 서버(404)면 절이 스스로 숨는다. */}
                 {selected && myId !== undefined && selected.ownerAccountId === myId && (
-                  <AgentHarnessModelSection agent={selected} caps={modelCaps} disabled={busy} />
+                  <AgentHarnessModelSection agent={selected} caps={modelCaps} disabled={busy}
+                    draft={draft ? { harness: draft.harness, model: draft.model || null, effort: draft.effort || null } : undefined} />
                 )}
                 </FieldGroup>
                 );

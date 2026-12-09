@@ -26,7 +26,15 @@ const FIELD = 'w-full rounded-row border border-border bg-surface px-2 py-1 text
 
 type Caps = OperatorCapabilities['harnesses'] | 'unknown' | null;
 
-export function AgentHarnessModelSection({ agent, caps, disabled }: { agent: AgentView; caps: Caps; disabled?: boolean }) {
+/**
+ * 위 칸의 **저장 전** 값(designer m2). 주면 기본 하네스 줄이 저장된 값 대신 이것을 보인다 — 위에서 바꾸고 아직 저장하지 않아도
+ * 두 곳이 어긋나지 않는다. 하네스를 바꿨으면 그 하네스가 기본 하네스 줄이 된다.
+ */
+export interface HarnessModelDraft { harness?: string; model?: string | null; effort?: string | null }
+
+export function AgentHarnessModelSection({ agent, caps, disabled, draft }: {
+  agent: AgentView; caps: Caps; disabled?: boolean; draft?: HarnessModelDraft;
+}) {
   const t = useT();
   /** null = 읽는 중, 'gone' = 못 읽음(절을 그리지 않는다). */
   const [rows, setRows] = useState<AgentHarnessModelRow[] | null | 'gone'>(null);
@@ -43,8 +51,11 @@ export function AgentHarnessModelSection({ agent, caps, disabled }: { agent: Age
   }, [agent.id, agent.harness]);
 
   if (rows === null || rows === 'gone') return null;
-  const others = rows.filter((r) => r.harness !== primary);
+  const shownPrimary = draft?.harness || primary;
+  const others = rows.filter((r) => r.harness !== shownPrimary);
   if (others.length === 0) return null;
+  const pModel = (draft && 'model' in draft ? draft.model : agent.model) || null;
+  const pEffort = (draft && 'effort' in draft ? draft.effort : agent.effort) || null;
   const modelsOf = (h: string): HarnessModel[] | undefined | null =>
     (caps === null ? null : caps === 'unknown' ? undefined : (caps as Record<string, { models?: HarnessModel[] } | undefined>)[h]?.models);
 
@@ -54,11 +65,14 @@ export function AgentHarnessModelSection({ agent, caps, disabled }: { agent: Age
       <p className="mt-1 text-meta text-fg-subtle">{t('agents.harnessModels.note')}</p>
       <ul className="mt-2 flex flex-col gap-2">
         <li className="flex flex-wrap items-center gap-2 text-meta" data-testid="harness-model-primary">
-          <span className="rounded-row bg-surface-sunken px-1.5 py-0.5 font-mono text-fg" aria-label={`${t('agents.harnessModels.primaryAria')} ${primary}`}>{primary}</span>
+          {/* designer m3 — 역할 없는 span 의 aria-label 은 읽지 않는 스크린리더가 많다. 칩 앞에 숨은 글로 둔다. */}
+          <span className="sr-only">{t('agents.harnessModels.primaryAria')}</span>
+          <span className="rounded-row bg-surface-sunken px-1.5 py-0.5 font-mono text-fg">{shownPrimary}</span>
           <span className="text-fg-subtle">
-            {t('agents.harnessModels.primary', {
-              model: agent.model || t('agents.harnessModels.harnessDefault'),
-              effort: agent.effort || t('agents.harnessModels.harnessDefault'),
+            {/* designer m1 — 둘 다 비면 「하네스 기본」을 한 번만. */}
+            {!pModel && !pEffort ? t('agents.harnessModels.primaryDefault') : t('agents.harnessModels.primary', {
+              model: pModel || t('agents.harnessModels.harnessDefault'),
+              effort: pEffort || t('agents.harnessModels.harnessDefault'),
             })}
           </span>
         </li>
