@@ -365,6 +365,18 @@ describe('AgentGrid — 카드가 올리는 셋 (설정)', () => {
     expect(second?.textContent).toBe('codex');
   });
 
+  /** designer #3072 1 — 칩이 둘 이상이면 모델 줄 앞에도 ★ 를 붙여 기본 하네스의 모델로 읽히게 한다. */
+  it('하네스가 둘 이상이면 모델 줄 앞에 ★ 가 붙고, 하나뿐이면 안 붙는다', () => {
+    grid({ agents: [
+      agent('alpha', { harness: 'codex', model: 'gpt-5', harnesses: ['codex', 'claude-code'] }),
+      agent('beta', { handle: 'beta', id: 'id-beta', harness: 'claude-code', model: 'sonnet-4.6', harnesses: ['claude-code'] }),
+    ] });
+    const multi = screen.getByTestId('agent-model-alpha');
+    expect(multi.textContent).toBe('★ 기본 하네스 gpt-5');
+    expect(multi.querySelector('[aria-hidden="true"]')?.textContent).toBe('★ ');
+    expect(screen.getByTestId('agent-model-beta').textContent).toBe('sonnet-4.6');
+  });
+
   it('하네스가 하나뿐이거나 칸이 없으면(옛 서버) 지금처럼 글자 하나다', () => {
     grid({ agents: [agent('alpha', { harnesses: ['claude-code'] }), agent('beta', { handle: 'beta', id: 'id-beta' })] });
     expect(screen.queryByTestId('agent-harness-chips-alpha')).toBeNull();

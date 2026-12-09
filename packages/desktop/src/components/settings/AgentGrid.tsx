@@ -526,7 +526,7 @@ function HarnessValue({ handle, harness, harnesses }: { handle: string; harness:
     <span data-testid={`agent-harness-chips-${handle}`} className="flex min-w-0 flex-wrap items-center gap-1">
       {chips.map((h, i) => i === 0 ? (
         <span key={h} data-testid={`agent-harness-chip-default-${handle}`} title={`${h} · ${t('grid.card.harnessDefaultChip')}`}
-          className="inline-flex min-w-0 max-w-full items-baseline gap-0.5 rounded-full bg-accent-surface px-1.5 font-semibold text-accent-text">
+          className="inline-flex min-w-0 max-w-full items-baseline gap-0.5 rounded-full bg-accent-surface px-1.5 font-medium text-accent-text">
           {/* 좁은 카드에서 줄여도 ★ 는 남긴다 — 이름만 말줄임이고 별은 `shrink-0` 이다(별이 잘리면 기본 표시가 사라진다). */}
           <span className="truncate">{h}</span>
           <span aria-hidden="true" className="shrink-0">★</span><span className="sr-only">{t('grid.card.harnessDefaultChip')}</span>
@@ -1247,7 +1247,12 @@ export function AgentGrid<T extends AgentCardSubject>({
                       {/* **모델이 `null` 이면 `하네스 기본값`**(`AgentConfig.model` 의 계약).
                           빈 칸으로 두면 "모델을 모른다"로 읽히는데, `null` 은 모르는 것이
                           아니라 **하네스가 고른다는 결정**이다. */}
-                      <span className="block truncate text-fg-subtle">
+                      {/* 칩이 둘 이상이면 모델 줄이 마지막 칩 아래에 와 그 칩의 모델로 읽힌다(designer #3072 1) —
+                          기본 칩과 같은 `★` 를 앞에 붙여 기본 하네스의 모델임을 잇는다. 하나뿐이면 그대로다. */}
+                      <span data-testid={`agent-model-${a.handle}`} className="block truncate text-fg-subtle">
+                        {harnessChips(a.harness, a.harnesses).length > 1 && (
+                          <><span aria-hidden="true" className="text-accent-text">★ </span><span className="sr-only">{t('grid.card.harnessDefaultChip')} </span></>
+                        )}
                         {a.model ?? t('grid.card.harnessDefault')}
                       </span>
                     </InfoRow>
