@@ -44,6 +44,9 @@ pub enum ClaimOutcome {
         listener: Listener,
         paths: EndpointPaths,
         token: String,
+        /// 이 오퍼레이터에 붙을 주소(`harkroom_os::ipc::Stream::connect` 에 그대로 넘긴다) — 러너·하네스에게
+        /// `HARKROOM_OPERATOR_SOCKET` 으로 건넨다. 유닉스는 소켓 경로, Windows 는 네임스페이스를 뺀 pipe 이름이다.
+        connect_addr: String,
         guard: ClaimGuard,
     },
     /// 살아 있는 오퍼레이터가 이 뿌리를 쓴다.
@@ -227,10 +230,12 @@ pub fn claim(root: &str, identity: &DaemonIdentity) -> std::io::Result<ClaimOutc
                     let _ = fs::remove_file(&paths.socket_path);
                     return Err(e);
                 }
+                let connect_addr = paths.socket_path.clone();
                 return Ok(ClaimOutcome::Claimed {
                     listener,
                     paths,
                     token,
+                    connect_addr,
                     guard: ClaimGuard {},
                 });
             }
@@ -288,7 +293,7 @@ pub fn claim(root: &str, identity: &DaemonIdentity) -> std::io::Result<ClaimOutc
             format!("커뮤니티 뿌리의 마지막 칸이 커뮤니티 해시가 아니다: {root}"),
         )
     })?;
-    let (listener, full) = bind_fresh_pipe(&prefix)?;
+    let (listener, full, connect_addr) = bind_fresh_pipe(&prefix)?;
     let token = random_hex(32)?;
     let pid = pid_record(identity)?;
     write_private(&paths.pid_path, &pid)?;
@@ -298,13 +303,15 @@ pub fn claim(root: &str, identity: &DaemonIdentity) -> std::io::Result<ClaimOutc
         listener,
         paths,
         token,
+        connect_addr,
         guard: ClaimGuard { _lock: lock },
     })
 }
 
-/// 무작위 접미사로 pipe 첫 인스턴스를 만든다. 두 번 실패하면 멈춘다. 네임스페이스를 붙인 전체 이름도 돌려준다.
+/// 무작위 접미사로 pipe 첫 인스턴스를 만든다. 두 번 실패하면 멈춘다. 네임스페이스를 붙인 전체 이름(이름 파일에 적는다)과
+/// 뺀 이름(`Stream::connect` 주소)도 돌려준다.
 #[cfg(windows)]
-fn bind_fresh_pipe(prefix: &str) -> std::io::Result<(Listener, String)> {
+fn bind_fresh_pipe(prefix: &str) -> std::io::Result<(Listener, String, String)> {
     let mut last = None;
     for _ in 0..2 {
         let suffix = random_hex(harkroom_roots::PIPE_SUFFIX_HEX_LENGTH / 2)?;
@@ -314,7 +321,10 @@ fn bind_fresh_pipe(prefix: &str) -> std::io::Result<(Listener, String)> {
             .strip_prefix(harkroom_roots::PIPE_NAMESPACE)
             .ok_or_else(|| std::io::Error::other("pipe 이름에 네임스페이스가 없다"))?;
         match Listener::bind(name) {
-            Ok(l) => return Ok((l, full)),
+            Ok(l) => {
+                let name = name.to_string();
+                return Ok((l, full, name));
+            }
             Err(e) => {
                 eprintln!(
                     "엔드포인트: 새 pipe 이름을 이미 누가 쥐었다(이상 신호) — 새 접미사로 다시: {e}"
