@@ -1124,6 +1124,13 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                     {t('message.summary.replies', { count: message.replyCount ?? 0 })}
                   </span>
                 )}
+                {/* 스레드 제목(시안 7, 「답글 N개 · 제목 · 시각」). 저장된 제목(사람 > 에이전트)만 — 규칙 제목은 바로 위 본문
+                    첫 줄이라 겹치고, 계획판 목표는 목록 행에 없다. */}
+                {hasReplies && (message.threadTitle?.manual || message.threadTitle?.agent) && (
+                  <span data-testid="reply-summary-title" className="min-w-0 max-w-[24rem] truncate text-fg-muted">
+                    {message.threadTitle.manual || message.threadTitle.agent}
+                  </span>
+                )}
                 {lastReplyTime && <span className="text-fg-subtle">{lastReplyTime}</span>}
               </button>
             )}

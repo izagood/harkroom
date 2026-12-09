@@ -10,6 +10,7 @@ import { getController } from '../state/controller';
 import { useHighlightedId, useWindowView } from '../state/windowView';
 import { openWindow } from '../lib/windowActions';
 import { MessageItem } from './MessageItem';
+import { ThreadTitleLine } from './ThreadTitleLine';
 import { ProgressRow } from './ProgressRow';
 import { groupProgress } from '../lib/progressGroup';
 import { AgentExchange } from './AgentExchange';
@@ -584,8 +585,9 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
         minRoomLeft={paneReserve}
         onWidth={onPaneWidth}
       />}
-      <header className="flex items-center border-b border-border px-4 py-2">
-        <span className="font-semibold">{t('thread.title')}</span>
+      {/* 머리말 줄(시안 B안) — 작은 「스레드」 + 상태 배지 + 컨트롤. 제목은 그 아래 큰 한 줄(ThreadTitleLine). */}
+      <header className="flex items-center px-4 pt-2 pb-0.5">
+        <span className="text-meta font-medium text-fg-subtle">{t('thread.title')}</span>
         {/* `null` 은 '아직 아무 말도 못 봤다' — 그때는 배지를 그리지 않는다(`threadState`). */}
         {/* 끊긴 동안(경계 줄이 서는 동안)의 「끝남」은 「모름」이다(designer s1) — `done` 은 '남은 일이 없다'는
             주장이라 최신 줄을 봐야만 할 수 있고, 경계 줄은 「이 아래는 모른다」고 말한다. 둘이 반대 말을 하면
@@ -624,6 +626,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
           ×
         </button>
       </header>
+      <ThreadTitleLine channelId={activeChannelId ?? null} rootId={threadRootId} />
       {stripShown && (
         <ThreadProgressStrip
           progress={progress}

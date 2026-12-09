@@ -1116,6 +1116,10 @@ export class Controller {
         }
         break;
       }
+      case 'thread.title.changed':
+        // 스레드 제목(마이그 250) — 루트가 아직 없으면(안 받은 채널) 무시한다. 다음 목록 읽기가 싣는다.
+        store.applyThreadTitle(e.channelId, e.rootId, e.title);
+        break;
       case 'thread.status':
         // 상태 리액션(D안) — 서버가 바뀐 순간에만 보낸다. 루트가 아직 없으면(안 받은 채널) 무시한다.
         store.applyThreadStatus(e.channelId, e.rootId, e.statusReaction);

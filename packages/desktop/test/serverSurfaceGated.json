@@ -6,6 +6,7 @@
   "DELETE /exec/credentials/:p": "0.5.143",
   "DELETE /invites/:p": "0.4.276",
   "DELETE /mandates/:p/lines/:p": "0.4.200",
+  "DELETE /threads/:p/title": "0.5.459",
   "GET /accounts/agents/:p/allowed-operators": "0.5.230",
   "GET /accounts/agents/:p/harness-models": "0.5.441",
   "GET /accounts/agents/:p/harnesses": "0.5.405",
@@ -17,8 +18,8 @@
   "GET /channels/:p/threads/:p/agent-credentials": "0.5.143",
   "GET /channels/:p/threads/:p/agent-credentials/:p/options": "0.5.143",
   "GET /channels/:p/threads/:p/results": "0.5.429",
-  "GET /exec/agents/:p/credentials": "0.5.143",
   "GET /exec/agents/:p/credential-tiers": "0.5.425",
+  "GET /exec/agents/:p/credentials": "0.5.143",
   "GET /exec/agents/:p/lines": "0.5.317",
   "GET /exec/credentials": "0.5.143",
   "GET /exec/key-links": "0.5.143",
@@ -47,10 +48,11 @@
   "PUT /accounts/agents/:p/memory-cleanup": "0.5.87",
   "PUT /channel-sections/order": "0.4.140",
   "PUT /channels/:p/threads/:p/agent-credentials/:p": "0.5.143",
+  "PUT /exec/agents/:p/credential-tiers": "0.5.425",
   "PUT /exec/agents/:p/credentials/:p": "0.5.143",
   "PUT /exec/agents/:p/credentials/:p/default": "0.5.143",
   "PUT /exec/agents/:p/credentials/order": "0.5.294",
-  "PUT /exec/agents/:p/credential-tiers": "0.5.425",
   "PUT /exec/agents/:p/keys/:p/value": "0.5.327",
-  "PUT /settings/memory-cleanup": "0.5.87"
+  "PUT /settings/memory-cleanup": "0.5.87",
+  "PUT /threads/:p/title": "0.5.459"
 }
