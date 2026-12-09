@@ -9,8 +9,7 @@ import {
   channelWindowPaneClamp, channelWindowPaneDefault, CHANNEL_WINDOW_MIN_CHANNEL, CHANNEL_WINDOW_MIN_THREAD, syncRootAttributes,
   useAppWindows, type AppWindowEntry,
 } from '../lib/appWindows';
-import { displayBody } from '../lib/mention';
-import { ruleTitleFromText } from '../lib/threadTitle';
+import { useThreadTitle } from '../lib/useThreadTitle';
 import { planTone, savePlanOpen } from '../lib/threadPlan';
 import { PlanBody, usePlanSync } from './PlanBody';
 import { ThreadPanel } from './ThreadPanel';
@@ -281,17 +280,13 @@ function useWindowWhere(channelId: string): string {
 
 /**
  * 창 제목줄: 「스레드 제목 — #채널」. **제목이 앞이다** — OS 창 메뉴·Mission Control 은 앞에서 자르므로
- * 채널이 앞이면 같은 채널의 스레드 창들이 전부 「#task …」로 같아 보인다. 제목은 첫 글의 규칙 제목
- * (`ruleTitleFromText`: 부른 이름·harkroom:// 링크를 걷어냄). DM 이면 상대 이름. 루트를 아직 모르면 「어디」만.
+ * 채널이 앞이면 같은 채널의 스레드 창들이 전부 「#task …」로 같아 보인다. 제목은 `useThreadTitle`
+ * (사람이 고친 제목 > 계획판 목표 > 에이전트가 단 제목 > 첫 글 규칙 제목). DM 이면 상대 이름. 루트를 아직 모르면 「어디」만.
  */
 function useWindowTitle(entry: AppWindowEntry, channelId: string, rootId?: string): void {
   const where = useWindowWhere(channelId);
-  const title = useActiveStore((s) => {
-    if (!rootId) return '';
-    const root = (s.messages[channelId] ?? []).find((m) => m.id === rootId);
-    if (!root) return '';
-    return ruleTitleFromText(displayBody(root, s.accounts, s.groups, s.teams ?? []), 60) ?? '';
-  });
+  // 사람 > 계획판 목표 > 에이전트 > 첫 글 규칙 — 스레드 머리와 같은 고르기(useThreadTitle).
+  const title = useThreadTitle(channelId, rootId, 60)?.text ?? '';
   useEffect(() => {
     entry.win.document.title = title ? `${title} — ${where}` : where;
   }, [entry, where, title]);

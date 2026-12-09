@@ -44,7 +44,8 @@ describe('ThreadPanel', () => {
   it('shows root and replies only, in seq order', () => {
     fakeController();
     render(<ThreadPanel />);
-    expect(screen.getByText('root message')).toBeTruthy();
+    // 루트 첫 줄은 머리의 규칙 제목(ThreadTitleLine)과 본문에 두 번 선다.
+    expect(screen.getAllByText('root message')).toHaveLength(2);
     expect(screen.getByText('a reply')).toBeTruthy();
     expect(screen.queryByText('unrelated')).toBeNull();
   });

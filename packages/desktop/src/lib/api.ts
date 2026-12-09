@@ -2,7 +2,7 @@ import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, 
 import type {
   AutomationIngressIssued, AutomationRunView, AutomationTrigger, AutomationView,
   McpServerRow, AccountStatus, AddTeamToChannelResult, AgentConfig, AgentDefaults, AgentSessionView,
-  AgentModelOptions, AgentPickableModel, AgentPickableSaved, AgentModelPick, ThreadAgentModelView, ThreadPlanView, ThreadResultsPage,
+  AgentModelOptions, AgentPickableModel, AgentPickableSaved, AgentModelPick, ThreadAgentModelView, ThreadPlanView, ThreadResultsPage, ThreadTitle,
   AgentWakeView, AgentTeamMemberRow, AgentTeamRow, AgentView, AgentAssignmentView, AccountView, MeView, OperatorView, OperatorCapabilities, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelFileRow, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, CollabProposalsView, DmView, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, LeaseRow, MentionEditSkipReason, LinkPreviewView, MessageRow, NotifyLevel, PatView, PinRow, ProjectionConfigView, ProjectionStatus, ServerHealth, ServerVersion, SavedMessageRow, ScheduledMessageView, WorkspaceSkillView } from '@harkroom/shared';
 import { AVATAR_SOURCE_HEADER, MENTION_EDIT_SKIPPED_HEADER, type AvatarCrop, type AvatarSourceMeta, type GrantRow, type Capability, type Role, type ApiAuthKind, type ApiConnectorView, type ApiGrantLimits, type ApiTokenForm, type ApiMethod, type ApiErrorDetail, type InboxTodayOpen } from '@harkroom/shared';
 import type { MemoryAudit, MemoryBatchResult, MemoryEdit, MemoryEntry, MemoryRevision } from './memoryList';
@@ -1393,6 +1393,13 @@ export class ApiClient {
   async planStart(rootId: string, body: { steps: PlanStartStep[]; ifRev: number; locale: 'ko' | 'en' }): Promise<PlanStartDone>;
   async planStart(rootId: string, body: Record<string, unknown>): Promise<PlanStartPreview | PlanStartDone> {
     return this.req('POST', `/threads/${rootId}/plan/start`, body);
+  }
+  /** 스레드 제목을 사람이 고친다(사람 세션만, 마이그 250). 빈 글자·`null` 은 비움 → 자동 제목으로 돌아간다. */
+  async setThreadTitle(rootId: string, title: string | null): Promise<ThreadTitle | null> {
+    const r = title && title.trim()
+      ? await this.req<{ title: ThreadTitle | null }>('PUT', `/threads/${encodeURIComponent(rootId)}/title`, { title })
+      : await this.req<{ title: ThreadTitle | null }>('DELETE', `/threads/${encodeURIComponent(rootId)}/title`);
+    return r.title;
   }
   /** 관리 에이전트를 바꾸거나 비운다(사람 세션만). */
   async setPlanManager(rootId: string, managerId: string | null): Promise<ThreadPlanView> {

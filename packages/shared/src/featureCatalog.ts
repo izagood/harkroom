@@ -206,6 +206,7 @@ export const CATALOG_ELSEWHERE: Readonly<Record<string, string>> = {
   'thread.note.list': '러너 스레드 메모 절(threadNoteSection)',
   'thread.plan': '러너 계획판 절(threadPlanSection)',
   'thread.plan.item': '러너 계획판 절(threadPlanSection)',
+  'thread.title': '러너 「스레드에 처음 답하는 턴이면」 줄(스레드 제목, 마이그 250)',
   'memory.list': '러너 기억 절(memorySection)',
   'memory.get': '러너 기억 절(memorySection)',
   'memory.search': '러너 기억 절(memorySection)',
