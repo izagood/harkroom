@@ -125,6 +125,7 @@ env 가 있으면 env 가 이긴다. 오퍼레이터가 뜰 때 한 번 읽으�
 | `HARKROOM_SPLIT_COLLECT` | 꺼짐 | 열린 조각이 0 이 되는 순간 쪼갠 쪽을 깨운다 |
 | `HARKROOM_PIECE_VERDICT` | 꺼짐 | 닫힌 조각에 받아들임·다시·버림을 적는 도구 `piece.verdict` |
 | `HARKROOM_ROOT_BUDGET` · `HARKROOM_ROOT_CASCADE` · `HARKROOM_PATH_WAIT` | 꺼짐 | 뿌리 작업의 예산, 목적이 닫힐 때의 연쇄, 경로가 겹치는 일의 순서 — 지금은 기록만 한다 |
+| `HARKROOM_WORK_ROUTE_SPLIT` | 꺼짐 | 같은 스레드라도 사람이 새로 부른 맨글을 새 작업으로 보내기(P2a). `shadow` 는 라우팅 사건에 `wouldBe: "new"` 만 적는다 |
 | `HARKROOM_ROOT_TURN_CAP` | 없음 | 뿌리 예산이 켜져 있을 때 턴이 시작될 때마다 적는 「사람 글 뒤 턴 수」 줄의 판정 상한(1~10000). 없으면 수만 적는다 — 기록만 한다 |
 | `HARKROOM_KEY_BUDGET` | 꺼짐 | API 키마다 오늘(KST 자정부터) 쓴 가중 토큰을 상한과 견준다. `shadow` 는 턴이 키를 받을 때 줄만 적고, `on` 은 상한에 닿은 키의 턴을 `key_cap` 으로 거절한다(사람이 직접 부른 턴은 통과). 비용 상한이지 보안 경계가 아니다 — 토큰 수는 러너가 말한 값이다 |
 | `HARKROOM_QUOTA_WAIT` | 꺼짐 | `on` 이면 기다리면 풀리는 실패 글(API 키 하루 상한 `key_cap`, 러너가 풀리는 때 `waitUntil` 을 실은 한도)이 위임 의무를 닫지 않는다. 서버가 풀리는 때(키 상한은 다음 KST 자정, 그 밖은 1분~24시간 안으로 자른 값)에 대기 줄과 예약을 세워 그 에이전트를 다시 부른다. 같은 스레드의 한도 대기 줄은 하나다. 사람의 새 발화 없이 이어진 대기가 `turn.wake` 의 연속 상한(20회)에 닿으면 더 기다리지 않고 실패로 닫는다. `HARKROOM_KEY_BUDGET=on` 은 이 스위치와 함께 켠다. `shadow` 면 같은 판정을 `quota.wait_shadow` 한 줄(`detail.wait`·`verdict`: `would_wait` \| `capped`·`wakeAt`)로 적기만 한다 — 의무는 꺼졌을 때처럼 닫히고 대기 줄·예약은 없다(켜졌을 때와 달리 실패 글마다 한 줄). `shadow`·`on` 이 아닌 값은 꺼짐이다 |
