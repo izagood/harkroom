@@ -153,6 +153,27 @@ const REWAKE_SQL: &str = "select 1 from wake w \
                              where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid) + interval '1 millisecond' \
      limit 1";
 
+/// H12-B″ — 끝난 앞 임대(`$1`)가 **살아 있는 동안** 그 임대가 받은 줄·그 임대 기기에 구독 한도 표지가 적혔나.
+///
+/// - 표지는 서버만 쓴다(오퍼레이터의 한도 알림 → [`super::cred_failover::report_quota`] — 줄은 임대에서 읽고 부르는 쪽은 못 고른다).
+///   그래서 러너가 「다시 달라」고 우겨서는 이 길이 열리지 않는다.
+/// - 창은 그 임대의 `[created_at, ended_at]` 이다. 새 임대를 받으면 그 임대가 가장 새 임대가 되므로, 앞 임대에 적힌 표지 하나로
+///   받는 새 임대는 많아야 하나다(두 번째 한도는 새 임대에 새로 적혀야 한다 — 러너 장부는 1회로 더 좁힌다).
+/// - 읽는 칸: 임대의 `id`·`credential_id`·`operator_id`·`created_at`·`ended_at`, 표지 행 — 한도 알림([`super::cred_failover::LIMIT_REPORT_PRIVILEGES`])
+///   과 넘김([`super::cred_failover::CRED_FAILOVER_PRIVILEGES`])이 이미 쓰는 칸뿐이라 새 GRANT 없음. 그 둘이 켜졌을 때만 묻는다.
+pub const QUOTA_REWAKE_SQL: &str = "select 1 from secret_turn_lease l \
+       join exec_credential_limit lm on lm.credential_id = l.credential_id and lm.operator_id = l.operator_id \
+      where l.id = $1::uuid and l.ended_at is not null and lm.reason = 'quota' \
+        and lm.noted_at >= l.created_at and lm.noted_at <= l.ended_at \
+      limit 1";
+
+/// 한도 표지 길을 물을 수 있나 — 표지가 적히는 때(넘김 `on` + 한도 알림 켜짐)와 같다. 꺼져 있으면 표지가 없으니 묻지 않는다
+/// (그 칸의 GRANT 가 없을 수도 있다).
+fn quota_rewake_enabled() -> bool {
+    super::cred_failover::limit_report_enabled()
+        && super::cred_failover::mode() == Some(super::cred_failover::Mode::On)
+}
+
 /// 한 (에이전트, 글)에 주는 임대의 상한(다시 주기 포함) — 새 부름 길이 깨움 행 수만큼만 열리지만, 그 수가 비정상으로 커져도 여기서 멈춘다.
 const MAX_LEASES_PER_CAUSE: i64 = 8;
 
@@ -212,7 +233,7 @@ pub enum Issue {
     Ok(Issued),
     /// TS `not_invoked` — 이 에이전트가 최근에 그 글로 불리지 않았다(읽지 않은 6시간 안 인박스 항목 없음).
     NotInvoked,
-    /// TS `lease_used` — 그 부름에 이미 임대를 줬고 다시 주기 조건도, 새 부름([`REWAKE_SQL`])도 아니다.
+    /// TS `lease_used` — 그 부름에 이미 임대를 줬고 다시 주기 조건도, 새 부름([`REWAKE_SQL`])도, 앞 임대의 한도 표지([`QUOTA_REWAKE_SQL`])도 아니다.
     LeaseUsed,
     /// X4a·security C2 — 단계 고르기(`HARKROOM_CRED_TIER=on`)가 「기다림」을 냈다: `T*` 단계 줄이 이 기기에서 다 바쁘거나 없다.
     /// 임대를 **만들지 않는다**(발급 tx 를 통째로 되돌린다) — 턴이 시작되지 않고 부름은 그대로 남는다.
@@ -319,7 +340,17 @@ pub async fn issue(
                     .fetch_optional(&mut *tx)
                     .await?
                     .is_some();
-            if !rewoken {
+            // H12-B″ — 새 깨움 행이 없어도, 끝난 앞 임대가 살아 있는 동안 한도 표지가 적혔으면 같은 부름을 한 번 더 돌린다
+            // (러너가 한도로 끝난 턴을 실패 글 대신 다시 줄 세운 것). 새 임대의 자격은 아래 고르기가 표지를 보고 다시 고른다.
+            let quota_rewoken = !rewoken
+                && total < MAX_LEASES_PER_CAUSE
+                && quota_rewake_enabled()
+                && sqlx::query(QUOTA_REWAKE_SQL)
+                    .bind(&prior_id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .is_some();
+            if !(rewoken || quota_rewoken) {
                 tx.rollback().await?;
                 return Ok(Issue::LeaseUsed);
             }

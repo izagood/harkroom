@@ -104,6 +104,8 @@ pub struct Ledger {
     done_unread: Vec<(i64, u64)>,
     recently_done: HashMap<i64, u64>,
     bundles: HashMap<i64, Vec<i64>>,
+    /// H12-B″ — 한도 표지 뒤 다시 띄우기를 이미 한 항목(항목당 1회). 결말([`Self::settle`])에서 지운다.
+    quota_requeues: HashSet<i64>,
 }
 
 impl Ledger {
@@ -329,6 +331,10 @@ impl Ledger {
             if let Some(h) = heaviest {
                 self.gate_requeues.insert(lead, h);
             }
+            // 한도 다시 띄우기를 쓴 구성원이 있으면 대표가 물려받는다 — 묶음으로 1회 상한을 비껴가지 않게.
+            if group.iter().any(|id| self.quota_requeues.remove(id)) {
+                self.quota_requeues.insert(lead);
+            }
         }
         for &id in group {
             self.in_flight_entries.insert(id);
@@ -390,6 +396,18 @@ impl Ledger {
         self.attempts.remove(&lead);
         self.gate_requeues.remove(&lead);
         self.rebuilds.remove(&lead);
+        self.quota_requeues.remove(&lead);
+    }
+
+    /// H12-B″ — 사용량 한도로 끝났고 서버가 그 임대 줄에 표지를 적었다. 이 항목에서 처음이면 시도를 세지 않고 바로 다시 띄울 수
+    /// 있게 두고 `true`(호출자는 임대를 놓고 읽음 처리하지 않는다 — 서버가 표지를 보고 새 임대·새 자격을 준다). 이미 한 번 했으면
+    /// `false`(호출자가 지금처럼 실패로 알린다).
+    pub fn quota_requeue(&mut self, lead: i64, tried: u32) -> bool {
+        if !self.quota_requeues.insert(lead) {
+            return false;
+        }
+        self.uncount(lead, tried);
+        true
     }
 
     /// 턴 임대가 아직 정해지지 않았다(409 `lease_used`·무응답). 상한 안이면 `true` — 조용히 미뤘다 다시 묻는다(시도로 세지 않는다).

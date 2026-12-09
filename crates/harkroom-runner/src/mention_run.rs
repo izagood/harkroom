@@ -68,13 +68,15 @@ pub trait RunDeps<E>: SettleDeps {
     /// 계정 축 흔적 — 이어지는 실패 통지(`fail`)에 붙일 몫(정본 `withAccountTrail`·`accountTrailReason`). 축을 넘긴 적 없으면 빈 것.
     fn account_trail(&mut self, trail: &[AccountFailure]);
     /// 계정 축이 계정 탓 실패로 끝났다(R4) — 전부 한도였으면 서버에 풀 한도를 한 번 알릴 자리. `last` 는 축을 끝낸 오류의
-    /// 판정이다. 최선 노력이라 결과를 돌려주지 않는다 — 이 턴의 결말은 알림과 무관하다. 기본은 아무것도 하지 않는다.
+    /// 판정이다. 최선 노력이다. 돌려준 값은 서버가 표지를 적었다는 답(`marked`, H12-B″) — 그때만 결말이 실패 글 대신 1회
+    /// 다시 띄우기로 바뀐다. 알리지 않았거나 실패했으면 `false`(지금 결말 그대로). 기본은 아무것도 하지 않는다.
     fn pool_exhausted(
         &mut self,
         _trail: &[AccountFailure],
         _last: Option<&FailureOf>,
         _mention_id: &str,
-    ) {
+    ) -> bool {
+        false
     }
     /// 계정 축 소진 뒤, 통지보다 먼저(정본 `noticeHarnessLogin` → `exitIfUnrecoverable` — 물러날 수 있다).
     fn before_fail(&mut self, err: &E, mention_id: &str);
@@ -259,8 +261,12 @@ where
     }
     deps.account_trail(trail);
     // 풀 한도 알림(R4) — 축이 끝난 바로 이 자리에서 한 번. 판정은 `pool_limit_until_ms`, 실패해도 결말은 그대로다.
-    deps.pool_exhausted(trail, err.account_failure().as_ref(), mention_id);
-    err.into_turn_end()
+    let marked = deps.pool_exhausted(trail, err.account_failure().as_ref(), mention_id);
+    let mut end = err.into_turn_end();
+    if let TurnEnd::Quota { marked: m, .. } = &mut end {
+        *m = marked;
+    }
+    end
 }
 
 #[cfg(test)]

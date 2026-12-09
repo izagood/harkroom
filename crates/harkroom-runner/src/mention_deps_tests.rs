@@ -380,7 +380,10 @@ fn pool_exhausted_reports_the_earliest_reset_once_and_only_logs_a_failure() {
 
     let (mut io, mut h) = (Io::default(), Hooks::default());
     io.pool = Some("team-a".into());
-    deps(&mut io, &mut h).pool_exhausted(&trail, Some(&last), "m1");
+    assert!(
+        deps(&mut io, &mut h).pool_exhausted(&trail, Some(&last), "m1"),
+        "서버가 marked=true 면 true(H12-B″)"
+    );
     assert_eq!(
         io.limits,
         vec![("m1".to_string(), 15 * 3_600_000, Some("team-a".to_string()))]
@@ -391,7 +394,10 @@ fn pool_exhausted_reports_the_earliest_reset_once_and_only_logs_a_failure() {
     let (mut io, mut h) = (Io::default(), Hooks::default());
     io.pool = Some("team-a".into());
     io.limit_fails = true;
-    deps(&mut io, &mut h).pool_exhausted(&trail, Some(&last), "m1");
+    assert!(
+        !deps(&mut io, &mut h).pool_exhausted(&trail, Some(&last), "m1"),
+        "알리지 못했으면 false — 결말 그대로"
+    );
     assert_eq!(io.limits.len(), 1);
     assert_eq!(logs(&h), 1);
     assert!(
@@ -417,7 +423,7 @@ fn pool_exhausted_reports_the_earliest_reset_once_and_only_logs_a_failure() {
         kind: AccountFailureKind::Quota,
         resets_at: None,
     };
-    deps(&mut io, &mut h).pool_exhausted(&[], Some(&unknown), "m1");
+    assert!(!deps(&mut io, &mut h).pool_exhausted(&[], Some(&unknown), "m1"));
     assert!(io.limits.is_empty());
     assert_eq!(logs(&h), 0);
 }
