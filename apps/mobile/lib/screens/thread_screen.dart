@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../api/models.dart';
 import '../api/thread_plan.dart';
+import '../api/thread_title.dart';
 import '../i18n/i18n.dart';
 import '../mention/sticky.dart';
 import '../state/app_scope.dart';
@@ -25,6 +26,7 @@ import 'message_list_screen.dart';
 import 'message_tile.dart';
 import 'search_screen.dart';
 import 'thread_plan_sheet.dart';
+import 'thread_title_sheet.dart';
 import 'attachments.dart';
 
 /// 스레드 하나. 루트를 맨 위에 두고 그 아래 답글이 붙는다.
@@ -589,6 +591,15 @@ class _ThreadScreenState extends State<ThreadScreen> {
     final countLabel = repliesCountLabel(t, replyCount);
     final dividerLabel = threadDividerLabel(t, replyCount, rootAt: root?.createdAt, firstReplyAt: firstReplyAt);
     final where = channelLabel(channel);
+    // 보이는 제목(시안 B): 사람 > 계획판 목표(받아 둔 판이 있을 때만) > 에이전트 > 첫 글 규칙 제목. 없으면 채널 이름.
+    final picked = root == null
+        ? null
+        : effectiveThreadTitle(
+            title: root.threadTitle,
+            planGoal: app.threadPlans[widget.rootId]?.goal,
+            rootBody: root.body,
+          );
+    final pickedText = picked?.text;
 
     // 위에서 아래로 놓을 줄들. 화면에는 **뒤집어서**(아래부터) 쌓는다 — 열면 최신 답글이 작성칸
     // 바로 위에 오고, 새 답글이 와도 맨 아래에 붙은 채로 따라간다(개정판 3.5). 짧은 스레드는
@@ -667,10 +678,33 @@ class _ThreadScreenState extends State<ThreadScreen> {
       extendBodyBehindAppBar: true,
       // 개정판 3.5: 「스레드」 + 부제 「# task · 답글 n개」.
       appBar: GlassAppBar(bar: AppBar(
-        title: ScreenTitle(
-          title: t.threadTitle,
-          subtitle: where.isEmpty ? countLabel : '$where · $countLabel',
-        ),
+        title: pickedText != null
+            ? ThreadTitleHeader(
+                title: pickedText,
+                subtitle: where.isEmpty ? countLabel : where,
+                auto: picked!.isAuto,
+                onTap: () => openThreadTitleSheet(
+                  context,
+                  channelId: widget.channelId,
+                  rootId: widget.rootId,
+                  current: root?.threadTitle,
+                  shown: pickedText,
+                ),
+              )
+            : ThreadTitleHeader(
+                title: where.isEmpty ? t.threadTitle : where,
+                subtitle: countLabel,
+                auto: false,
+                onTap: root == null
+                    ? null
+                    : () => openThreadTitleSheet(
+                          context,
+                          channelId: widget.channelId,
+                          rootId: widget.rootId,
+                          current: root?.threadTitle,
+                          shown: '',
+                        ),
+              ),
         // 머리 돋보기 → **이 스레드** 범위로 연다(데스크톱 ⌘F 와 같은 물음).
         actions: [
           // 「대화 / 전체」(CL-6b) — 접힌 띠가 있는 스레드에서만 선다(없으면 바꿀 것이 없다).

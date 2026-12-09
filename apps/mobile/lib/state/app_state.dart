@@ -21,6 +21,7 @@ import '../api/api_error.dart';
 import '../api/ask.dart';
 import '../api/models.dart';
 import '../api/thread_plan.dart';
+import '../api/thread_title.dart';
 import '../api/permission_card.dart' show DecideCheck;
 import '../api/ws.dart';
 import '../api/ws_socket.dart';
@@ -1313,6 +1314,12 @@ class AppState extends ChangeNotifier {
         final rootId = event['rootId'];
         if (channelId is! String || rootId is! String) return;
         _applyThreadPlan(channelId, rootId, event['rev'], event['progress']);
+      case 'thread.title.changed':
+        // 스레드 제목(사람·에이전트 두 칸). null 이면 둘 다 비었다 — 자동 제목으로 돌아간다.
+        final channelId = event['channelId'];
+        final rootId = event['rootId'];
+        if (channelId is! String || rootId is! String) return;
+        _applyThreadTitle(channelId, rootId, ThreadTitle.fromJson(event['title']));
       case 'avatar.changed':
         // 다른 기기(데스크톱)에서 사진을 바꾸면 여기로 온다. 이것을 안 받으면 앱을 다시 켤 때까지 옛 사진(또는 글자)이다.
         final id = event['accountId'];
@@ -1433,7 +1440,32 @@ class AppState extends ChangeNotifier {
     final list = messages[root.channelId];
     if (list == null) return;
     final idx = list.indexWhere((m) => m.id == root.id);
-    if (idx >= 0) list[idx] = list[idx].withPlanProgress(root.planProgress);
+    if (idx >= 0) list[idx] = list[idx].withPlanProgress(root.planProgress).withThreadTitle(root.threadTitle);
+  }
+
+  /// 루트의 스레드 제목을 갈아 끼운다(`thread.title.changed`·고치기 응답). 모르는 루트는 버린다.
+  void _applyThreadTitle(String channelId, String rootId, ThreadTitle? title) {
+    _touch(rootId);
+    for (final list in [messages[channelId], ...threads.values]) {
+      if (list == null) continue;
+      final idx = list.indexWhere((m) => m.id == rootId);
+      if (idx >= 0) list[idx] = list[idx].withThreadTitle(title);
+    }
+    final root = threadRoots[rootId];
+    if (root != null && root.channelId == channelId) threadRoots[rootId] = root.withThreadTitle(title);
+    notifyListeners();
+  }
+
+  /// 사람이 스레드 제목을 정한다. 빈 글자면 비운다(자동 제목으로). 받은 값을 바로 싣는다 — 실패는 던진다.
+  Future<void> setThreadTitle(String channelId, String rootId, String title) async {
+    final next = await _api!.setThreadTitle(rootId, title);
+    _applyThreadTitle(channelId, rootId, next);
+  }
+
+  /// 사람이 정한 제목을 비워 자동 제목으로 돌아간다. 실패는 던진다.
+  Future<void> clearThreadTitle(String channelId, String rootId) async {
+    final next = await _api!.clearThreadTitle(rootId);
+    _applyThreadTitle(channelId, rootId, next);
   }
 
   /// 앞 행의 계획 진행률을 지킨다 — `planProgress` 키가 없는 응답(실시간·POST·PATCH)은 「모른다」이지 「없다」가 아니다
@@ -1441,7 +1473,8 @@ class AppState extends ChangeNotifier {
   /// 키는 있는데 멈춤 수만 없는 응답(쓰기 응답)은 같은 판이면 앞 행의 수를 지킨다.
   MessageRow _keepPlan(MessageRow? prev, MessageRow next) {
     if (prev == null || !prev.planProgressKnown) return next;
-    if (!next.planProgressKnown) return next.withPlanProgress(prev.planProgress);
+    // 제목 칸도 같은 목록 행에만 실린다 — 칸 없음이 「모른다」인 행은 앞 행의 제목을 지킨다.
+    if (!next.planProgressKnown) return next.withPlanProgress(prev.planProgress).withThreadTitle(prev.threadTitle);
     final mark = next.planProgress;
     final kept = mark?.keepUndisposed(prev.planProgress);
     return identical(kept, mark) ? next : next.withPlanProgress(kept);
