@@ -1,7 +1,7 @@
 //! 서버·에이전트가 준 이름을 경로 한 칸으로 쓸 때의 거름(두 OS 공통 규칙). 설계: internal#8 §9.
 
 /// `name` 이 어느 OS 에서든 **폴더 안의 이름 한 칸**으로만 읽히면 참. 경로 구분자·드라이브·`.`/`..`·NUL·`:`·
-/// Windows 예약 이름(CON·NUL·COM1 …, 확장자가 붙어도)·끝 점/공백·제어 문자는 거절한다.
+/// Windows 예약 이름(CON·NUL·COM1·CONIN$ …, 확장자가 붙어도)·끝 점/공백·제어 문자는 거절한다.
 /// 유닉스에서도 같은 규칙을 쓴다 — 같은 이름이 Windows 에서만 다르게 읽히는 일을 막는다.
 pub fn is_safe_component(name: &str) -> bool {
     if name.is_empty() || name.len() > 255 || name == "." || name == ".." {
@@ -21,7 +21,8 @@ pub fn is_safe_component(name: &str) -> bool {
         .unwrap_or("")
         .trim_end()
         .to_ascii_uppercase();
-    const RESERVED: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+    // CONIN$·CONOUT$ 는 콘솔 입출력 장치 이름이다(확장자가 붙어도 장치로 열린다).
+    const RESERVED: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
     if RESERVED.contains(&stem.as_str()) {
         return false;
     }
@@ -51,6 +52,7 @@ mod tests {
             "turn-1.json",
             "x y",
             "CONSOLE",
+            "CONIN",
             "com10",
             "lpt",
             ".hidden",
@@ -77,6 +79,8 @@ mod tests {
             "com1",
             "Lpt9.log",
             "COM¹",
+            "CONIN$",
+            "conout$.txt",
             "aux ",
             "trail.",
             "trail ",
