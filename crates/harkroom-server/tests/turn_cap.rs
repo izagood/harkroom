@@ -1,6 +1,6 @@
 //! 에이전트별 동시 턴 상한(`core::turn_cap`)을 실제 Postgres 로 본다 — 스레드 임대를 잡는 자리에서 세고, 하트비트는 세지 않는다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다. `HARKROOM_TEST_WRITE_DATABASE_URL` 이 있으면 잡기는 그 역할로 한다.
-use harkroom_server::core::turn_cap::{Outcome, Want, claim};
+use harkroom_server::core::turn_cap::{Outcome, Want, claim, work_for_cause};
 use sqlx::PgPool;
 
 async fn one(admin: &PgPool, sql: &'static str, binds: &[&str]) -> String {
@@ -36,6 +36,22 @@ impl Env {
             &[&self.ch, &self.human],
         )
         .await
+    }
+
+    /// 그 에이전트가 그 스레드에서 맡은 열린 뿌리 작업 하나(`source` 가 있으면 그 글이 낳은 작업).
+    async fn work(&self, agent: &str, root: &str, source: Option<&str>) -> String {
+        sqlx::query_scalar(
+            "with i as (select gen_random_uuid() as id) \
+             insert into work(id, root_id, channel_id, thread_root_id, assignee_account_id, source_message_id) \
+             select id, id, $1::uuid, $2::uuid, $3::uuid, $4::uuid from i returning id::text",
+        )
+        .bind(&self.ch)
+        .bind(root)
+        .bind(agent)
+        .bind(source)
+        .fetch_one(&self.admin)
+        .await
+        .unwrap()
     }
 
     async fn take(&self, agent: &str, root: &str, holder: &str, cap: Option<i64>) -> Outcome {
@@ -269,14 +285,11 @@ async fn work_key_splits_a_thread_only_for_runners_that_name_the_work() {
         ch,
     };
     let a = env.agent("tcap_rs_work").await;
-    let (w1, w2) = (
-        "00000000-0000-4000-8000-0000000000a1",
-        "00000000-0000-4000-8000-0000000000a2",
-    );
 
     for cap in [None, Some(16)] {
         // 옛 러너끼리 — 예전 그대로: 같은 스레드는 하나만, 하트비트는 늘린다.
         let t = env.thread().await;
+        let w1 = &env.work(&a, &t, None).await;
         assert!(held(&env.take(&a, &t, "old-1", cap).await));
         assert!(held(&env.take(&a, &t, "old-1", cap).await), "하트비트");
         assert!(matches!(
@@ -292,6 +305,7 @@ async fn work_key_splits_a_thread_only_for_runners_that_name_the_work() {
 
         // 작업을 밝힌 잡기끼리 — 같은 스레드라도 작업이 다르면 둘 다 잡힌다. 같은 작업은 하나만.
         let t = env.thread().await;
+        let (w1, w2) = (&env.work(&a, &t, None).await, &env.work(&a, &t, None).await);
         assert!(held(&env.take_work(&a, &t, w1, "new-1", cap).await));
         assert!(held(&env.take_work(&a, &t, w2, "new-2", cap).await));
         assert!(
@@ -317,11 +331,130 @@ async fn work_key_splits_a_thread_only_for_runners_that_name_the_work() {
 
     // 상한은 (스레드, 작업) 줄마다 센다 — 같은 스레드의 두 작업은 두 칸이다.
     let t = env.thread().await;
+    let (w1, w2) = (&env.work(&a, &t, None).await, &env.work(&a, &t, None).await);
     assert!(held(&env.take_work(&a, &t, w1, "r", Some(2)).await));
     assert!(held(&env.take_work(&a, &t, w2, "r", Some(2)).await));
     let t2 = env.thread().await;
+    let w3 = &env.work(&a, &t2, None).await;
     assert_eq!(
-        env.take_work(&a, &t2, w1, "r", Some(2)).await,
+        env.take_work(&a, &t2, w3, "r", Some(2)).await,
         Outcome::Capped { live: 2, cap: 2 }
     );
+
+    // P2a D2 · security ① — 러너가 밝힌 작업은 서버가 확인한다: 남의 스레드·남의 에이전트·닫힌 작업·없는 작업이면 BadWork.
+    let b = env.agent("tcap_rs_work_b").await;
+    let t3 = env.thread().await;
+    let other_thread = env.work(&a, &t2, None).await;
+    let others = env.work(&b, &t3, None).await;
+    let closed = env.work(&a, &t3, None).await;
+    sqlx::query("update work set closed_at = now(), state = 'done' where id = $1::uuid")
+        .bind(&closed)
+        .execute(&env.admin)
+        .await
+        .unwrap();
+    for bad in [
+        other_thread.as_str(),
+        others.as_str(),
+        closed.as_str(),
+        "00000000-0000-4000-8000-0000000000ff",
+    ] {
+        assert_eq!(
+            env.take_work(&a, &t3, bad, "chk", None).await,
+            Outcome::BadWork,
+            "{bad}"
+        );
+    }
+    // 이미 쥔 줄의 하트비트는 작업이 닫혀도 끊지 않는다.
+    let w4 = env.work(&a, &t3, None).await;
+    assert!(held(&env.take_work(&a, &t3, &w4, "chk", None).await));
+    sqlx::query("update work set closed_at = now(), state = 'done' where id = $1::uuid")
+        .bind(&w4)
+        .execute(&env.admin)
+        .await
+        .unwrap();
+    assert!(
+        held(&env.take_work(&a, &t3, &w4, "chk", None).await),
+        "하트비트"
+    );
+    assert_eq!(
+        env.take_work(&a, &t3, &w4, "chk-2", None).await,
+        Outcome::BadWork,
+        "다른 holder 의 새 잡기는 확인한다"
+    );
+}
+
+/// P2a D2 — 원인 글로 작업을 정한다: 라우팅된 작업이 먼저, 없으면 그 글이 낳은 작업. 「스레드의 아무 열린 작업」으로는 정하지 않는다.
+#[tokio::test]
+async fn cause_message_picks_the_routed_or_sourced_open_work_only() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => admin.clone(),
+    };
+    let human = one(
+        &admin,
+        "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text",
+        &["tcap_rs_human4"],
+    )
+    .await;
+    let ch = one(
+        &admin,
+        "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'private', $2::uuid) returning id::text",
+        &["tcap-rs-4", &human],
+    )
+    .await;
+    let env = Env {
+        admin,
+        w,
+        human,
+        ch,
+    };
+    let a = env.agent("tcap_rs_cause").await;
+    let t = env.thread().await;
+    let resolve = |cause: String| {
+        let (pool, a, ch, t) = (env.w.clone(), a.clone(), env.ch.clone(), t.clone());
+        async move { work_for_cause(&pool, &a, &ch, &t, &cause).await.unwrap() }
+    };
+    // 스레드에 열린 작업이 있어도, 그 글과 이어지지 않으면 정하지 않는다.
+    let unrelated = env.work(&a, &t, None).await;
+    let reply = env.thread().await;
+    assert_eq!(resolve(reply.clone()).await, None);
+    // 그 글이 낳은 작업.
+    let sourced = env.work(&a, &t, Some(&reply)).await;
+    assert_eq!(
+        resolve(reply.clone()).await.as_deref(),
+        Some(sourced.as_str())
+    );
+    // 라우팅된 작업이 낳은 작업보다 먼저다.
+    sqlx::query(
+        "insert into work_event(work_id, kind, payload) values ($1::uuid, 'message.routed', jsonb_build_object('messageId', $2::text))",
+    )
+    .bind(&unrelated)
+    .bind(&reply)
+    .execute(&env.admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        resolve(reply.clone()).await.as_deref(),
+        Some(unrelated.as_str())
+    );
+    // 닫힌 작업으로는 정하지 않는다 — 다음 갈래로 간다.
+    sqlx::query("update work set closed_at = now(), state = 'done' where id = $1::uuid")
+        .bind(&unrelated)
+        .execute(&env.admin)
+        .await
+        .unwrap();
+    assert_eq!(
+        resolve(reply.clone()).await.as_deref(),
+        Some(sourced.as_str())
+    );
+    // 다른 에이전트의 작업은 정하지 않는다.
+    let b = env.agent("tcap_rs_cause_b").await;
+    let reply2 = env.thread().await;
+    env.work(&b, &t, Some(&reply2)).await;
+    assert_eq!(resolve(reply2).await, None);
 }

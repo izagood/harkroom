@@ -65,11 +65,12 @@ const DROP_NOTE_EVERY: Duration = Duration::from_secs(60);
 /// 글 한 줄 — 채널, 스레드 뿌리(뿌리 글은 자기 자신), 작성자, `meta.kind`, `meta.callExpect`, 그리고 `fresh`(사람이 새로 부른
 /// 맨글인가 — 쪼개기 후보). 본문은 판정에만 쓰고 가져오지 않는다.
 /// `fresh` = 글쓴이가 사람 · 보통 글(`kind = 'user'`, `meta.kind` 없음) · 그림 버튼 누름(`uiAction`·`uiCheck`) 아님 ·
+/// 자동화 글(`meta.automation` — 승인한 사람 이름으로 나가지만 사람이 새로 부른 글이 아니다) 아님 ·
 /// 메시지 링크(`harkroom://message/` — 인용·카드 가리킴) 없음 · `>` 로 시작하는 인용 줄 없음.
 const HEAD_SQL: &str = "select m.channel_id::text, coalesce(m.thread_root_id, m.id)::text, m.author_id::text, \
             coalesce(m.meta->>'kind', ''), coalesce(m.meta->>'callExpect', ''), \
             coalesce(a.kind = 'human' and m.kind = 'user' and coalesce(m.meta->>'kind', '') = '' \
-              and not coalesce(m.meta ?| array['uiAction', 'uiCheck'], false) \
+              and not coalesce(m.meta ?| array['uiAction', 'uiCheck', 'automation'], false) \
               and strpos(m.body, 'harkroom://message/') = 0 \
               and m.body !~ '(^|\n)[ \t]*>', false) \
        from message m left join account a on a.id = m.author_id where m.id = $1::uuid";
@@ -530,6 +531,7 @@ mod tests {
             "m.kind = 'user'",
             "'uiAction'",
             "'uiCheck'",
+            "'automation'",
             "harkroom://message/",
             "left join account",
         ] {

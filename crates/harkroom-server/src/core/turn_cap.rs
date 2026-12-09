@@ -71,6 +71,43 @@ const LOCK_SQL: &str =
 const MINE_SQL: &str = "select exists(select 1 from agent_thread_claim \
        where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid and work_key = $5 and holder = $4)";
 
+/// 러너가 밝힌 작업이 그 에이전트가 그 스레드에서 맡은 **열린** 작업인가(security ① — 작업 id 는 러너 말이 아니라 서버가 확인한다).
+const WORK_OPEN_SQL: &str = "select exists(select 1 from work \
+       where id = $1::uuid and assignee_account_id = $2::uuid and channel_id = $3::uuid and thread_root_id = $4::uuid \
+         and closed_at is null)";
+
+/// 원인 글 → 그 에이전트의 열린 작업(P2a D2). 턴 끝 판정의 [`super::turn_end_judge::WORK_SQL`] 중 **정확한 두 갈래만** 쓴다 —
+/// 그 글이 라우팅된 작업(`message.routed`), 없으면 그 글이 낳은 작업(`source_message_id`). 「스레드의 아무 열린 작업」
+/// 갈래는 쓰지 않는다: 열쇠를 잘못 붙이느니 작업 없는 잡기(스레드 전체)로 떨어진다.
+pub const CAUSE_WORK_SQL: &str = "select x.id::text from ( \
+       (select rw.id, 1 as ord from work_event e join work rw on rw.id = e.work_id \
+         where rw.assignee_account_id = $1::uuid and rw.channel_id = $2::uuid and rw.thread_root_id = $3::uuid \
+           and rw.closed_at is null and e.kind = 'message.routed' and e.payload->>'messageId' = $4::uuid::text \
+         order by e.id desc limit 1) \
+       union all \
+       (select sw.id, 2 from work sw \
+         where sw.source_message_id = $4::uuid and sw.assignee_account_id = $1::uuid and sw.channel_id = $2::uuid \
+           and sw.thread_root_id = $3::uuid and sw.closed_at is null \
+         order by sw.created_at desc, sw.id desc limit 1) \
+     ) x order by x.ord limit 1";
+
+/// 원인 글로 작업을 정한다 — 없으면 `None`(작업 없는 잡기로 간다). 읽기뿐.
+pub async fn work_for_cause(
+    pool: &PgPool,
+    agent: &str,
+    channel: &str,
+    root: &str,
+    cause: &str,
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(CAUSE_WORK_SQL)
+        .bind(agent)
+        .bind(channel)
+        .bind(root)
+        .bind(cause)
+        .fetch_optional(pool)
+        .await
+}
+
 /// 그 에이전트가 **다른 (스레드, 작업)에** 쥔 살아 있는 임대 수.
 const LIVE_SQL: &str = "select count(*)::int8 from agent_thread_claim \
        where agent_id = $1::uuid and expires_at > now() \
@@ -145,6 +182,8 @@ pub enum Outcome {
     Taken(Option<String>),
     /// 상한이 찼다 — 다른 스레드에 쥔 살아 있는 임대 수와 상한.
     Capped { live: i64, cap: i64 },
+    /// 밝힌 작업이 그 에이전트·스레드의 열린 작업이 아니다(새 잡기만 — 이미 쥔 줄의 하트비트는 확인하지 않는다).
+    BadWork,
 }
 
 /// 스레드(·작업) 임대를 잡는다. 에이전트마다 줄을 세우고, `cap` 이 `None` 이면 세지 않는다.
@@ -176,6 +215,28 @@ pub async fn claim(pool: &PgPool, want: Want<'_>, cap: Option<i64>) -> sqlx::Res
     // 줄 세우기는 상한이 꺼져 있어도 한다 — 「작업 없는 잡기('')는 스레드 전체」 규칙(아래 CROSS)을 세기와 적기 사이에 지키려고.
     let mut tx = pool.begin().await?;
     sqlx::query(LOCK_SQL).bind(agent).execute(&mut *tx).await?;
+    let mine: bool = sqlx::query_scalar(MINE_SQL)
+        .bind(agent)
+        .bind(channel)
+        .bind(root)
+        .bind(holder)
+        .bind(work)
+        .fetch_one(&mut *tx)
+        .await?;
+    // 새로 잡는 작업 줄은 서버가 작업을 확인한다. 이미 쥔 줄의 하트비트는 보지 않는다 — 도는 사이 작업이 닫혀도 턴을 끊지 않는다.
+    if !mine && !work.is_empty() {
+        let open: bool = sqlx::query_scalar(WORK_OPEN_SQL)
+            .bind(work)
+            .bind(agent)
+            .bind(channel)
+            .bind(root)
+            .fetch_one(&mut *tx)
+            .await?;
+        if !open {
+            tx.commit().await?;
+            return Ok(Outcome::BadWork);
+        }
+    }
     let cross: Option<String> = sqlx::query_scalar(CROSS_SQL)
         .bind(agent)
         .bind(channel)
@@ -188,23 +249,7 @@ pub async fn claim(pool: &PgPool, want: Want<'_>, cap: Option<i64>) -> sqlx::Res
         tx.commit().await?;
         return Ok(Outcome::Taken(Some(at)));
     }
-    let Some(cap) = cap else {
-        let out = match upsert().fetch_optional(&mut *tx).await? {
-            Some(at) => Outcome::Held(at),
-            None => Outcome::Taken(held().fetch_optional(&mut *tx).await?),
-        };
-        tx.commit().await?;
-        return Ok(out);
-    };
-    let mine: bool = sqlx::query_scalar(MINE_SQL)
-        .bind(agent)
-        .bind(channel)
-        .bind(root)
-        .bind(holder)
-        .bind(work)
-        .fetch_one(&mut *tx)
-        .await?;
-    if !mine {
+    if let (Some(cap), false) = (cap, mine) {
         let live: i64 = sqlx::query_scalar(LIVE_SQL)
             .bind(agent)
             .bind(channel)
@@ -310,7 +355,15 @@ mod tests {
         }
         // 하트비트 판정은 holder 까지 본다 — 남의 줄을 내 것으로 읽지 않는다.
         assert!(MINE_SQL.contains("holder = $4"));
-        for sql in [HELD_SQL, LOCK_SQL, MINE_SQL, LIVE_SQL, CROSS_SQL] {
+        for sql in [
+            HELD_SQL,
+            LOCK_SQL,
+            MINE_SQL,
+            LIVE_SQL,
+            CROSS_SQL,
+            WORK_OPEN_SQL,
+            CAUSE_WORK_SQL,
+        ] {
             let low = sql.to_ascii_lowercase();
             assert!(low.starts_with("select "), "{sql}");
             for w in ["insert ", "update ", "delete "] {
@@ -319,6 +372,31 @@ mod tests {
         }
         // 넣는 줄은 부른 에이전트의 것뿐이다.
         assert!(UPSERT_SQL.starts_with("insert into agent_thread_claim (agent_id,"));
+    }
+
+    #[test]
+    fn work_is_checked_against_the_agent_thread_and_open_state() {
+        // 러너가 밝힌 작업은 그 에이전트·채널·스레드의 열린 작업이어야 한다.
+        for part in [
+            "id = $1::uuid",
+            "assignee_account_id = $2::uuid",
+            "channel_id = $3::uuid",
+            "thread_root_id = $4::uuid",
+            "closed_at is null",
+        ] {
+            assert!(WORK_OPEN_SQL.contains(part), "{part}");
+        }
+        // 원인 글 해석은 정확한 두 갈래(라우팅·낳은 글)뿐 — 「스레드의 아무 열린 작업」 갈래는 없다.
+        assert!(CAUSE_WORK_SQL.contains("'message.routed'"));
+        assert!(CAUSE_WORK_SQL.contains("source_message_id = $4::uuid"));
+        assert_eq!(CAUSE_WORK_SQL.matches("closed_at is null").count(), 2);
+        assert_eq!(
+            CAUSE_WORK_SQL
+                .matches("assignee_account_id = $1::uuid")
+                .count(),
+            2
+        );
+        assert!(!CAUSE_WORK_SQL.contains("updated_at desc"));
     }
 
     #[test]

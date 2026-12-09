@@ -124,6 +124,7 @@ async fn two_devices_cannot_hold_one_thread_at_once() {
             Outcome::Held(_) => held += 1,
             Outcome::Taken(at) => assert!(at.is_some()),
             Outcome::Capped { .. } => panic!("cap 16 is not reached by one thread"),
+            Outcome::BadWork => panic!("no work was named"),
         }
     }
     assert_eq!(held, 1);
@@ -272,6 +273,7 @@ async fn gate_refuses_an_outdated_device_but_not_its_running_turn() {
                     root: &w_root,
                     holder: &holder,
                     operator: &operator,
+                    work: "",
                 },
                 min,
             )
