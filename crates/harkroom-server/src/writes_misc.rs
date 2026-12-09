@@ -45,7 +45,8 @@ macro_rules! db {
 const TTL_DEFAULT: i64 = 90;
 const TTL_MIN: f64 = 15.0;
 const TTL_MAX: f64 = 600.0;
-const CLAIM_BAD: &str = "channelId, threadRootId (uuid) and holder are required";
+const CLAIM_BAD: &str =
+    "channelId, threadRootId (uuid) and holder are required; workId, when given, must be a uuid";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ClaimKey {
@@ -53,9 +54,11 @@ pub struct ClaimKey {
     pub root: String,
     pub holder: String,
     pub ttl: i64,
+    /// P2a 작업 칸 — 본문의 `workId`(uuid). 없거나 `null` 이면 `""`(옛 러너 = 스레드 하나에 임대 하나).
+    pub work: String,
 }
 
-/// zod `{ channelId: uuid, threadRootId: uuid, holder: string 1..100, ttlSec?: int 15..600 }`(`req.body ?? {}`).
+/// zod `{ channelId: uuid, threadRootId: uuid, holder: string 1..100, ttlSec?: int 15..600, workId?: uuid | null }`(`req.body ?? {}`).
 pub fn parse_claim(body: &Body, with_ttl: bool) -> Option<ClaimKey> {
     let empty = Map::new();
     let o = match body {
@@ -78,11 +81,17 @@ pub fn parse_claim(body: &Body, with_ttl: bool) -> Option<ClaimKey> {
         }
         _ => TTL_DEFAULT,
     };
+    let work = match o.get("workId") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(w)) if is_zod_uuid(w) => w.to_ascii_lowercase(),
+        Some(_) => return None,
+    };
     Some(ClaimKey {
         channel: channel.into(),
         root: root.into(),
         holder: holder.into(),
         ttl,
+        work,
     })
 }
 
@@ -117,6 +126,7 @@ pub async fn claim(State(st): State<AppState>, req: Request) -> Response {
         root: &k.root,
         holder: &k.holder,
         ttl_secs: k.ttl as i32,
+        work: &k.work,
     };
     let conflict = |body: Value| {
         let mut r = json_ok(body.to_string());
@@ -147,7 +157,7 @@ pub async fn claim(State(st): State<AppState>, req: Request) -> Response {
             json_ok(json!({ "claimed": true, "expiresAt": at }).to_string())
         }
         turn_cap::Outcome::Taken(held) => conflict(json!({
-            "error": { "code": "thread_claimed", "message": "another runner of this agent holds this thread" },
+            "error": { "code": "thread_claimed", "message": "another runner of this agent holds this thread (or this work in it)" },
             "expiresAt": held,
         })),
         // 에이전트별 동시 턴 상한 — 러너는 409 를 「지금은 못 잡는다」로 읽고 다음 폴에 다시 묻는다(인박스가 대기열).
@@ -172,11 +182,12 @@ pub async fn release(State(st): State<AppState>, req: Request) -> Response {
         return json_err(StatusCode::BAD_REQUEST, "bad_request", CLAIM_BAD);
     };
     let pool = tri!(write_pool(&st));
-    db!(sqlx::query("delete from agent_thread_claim where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid and holder = $4")
+    db!(sqlx::query("delete from agent_thread_claim where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid and work_key = $5 and holder = $4")
         .bind(&me.id)
         .bind(&k.channel)
         .bind(&k.root)
         .bind(&k.holder)
+        .bind(&k.work)
         .execute(pool)
         .await);
     StatusCode::NO_CONTENT.into_response()
@@ -352,6 +363,22 @@ mod tests {
             Body::Json(json!({ "channelId": U, "threadRootId": U, "holder": "h", "ttlSec": 30 }));
         assert_eq!(parse_claim(&ok, true).unwrap().ttl, 30);
         assert_eq!(parse_claim(&ok, false).unwrap().ttl, TTL_DEFAULT);
+        // 옛 러너(workId 없음·null)는 빈 작업 칸 — 예전 열쇠 그대로.
+        assert_eq!(parse_claim(&ok, true).unwrap().work, "");
+        let null_work =
+            Body::Json(json!({ "channelId": U, "threadRootId": U, "holder": "h", "workId": null }));
+        assert_eq!(parse_claim(&null_work, true).unwrap().work, "");
+        let w = "abcdef01-0000-4000-8000-00000000000a";
+        let with_work = Body::Json(
+            json!({ "channelId": U, "threadRootId": U, "holder": "h", "workId": w.to_ascii_uppercase() }),
+        );
+        assert_eq!(parse_claim(&with_work, false).unwrap().work, w, "소문자로");
+        for bad in [json!(""), json!("w1"), json!(7)] {
+            let b = Body::Json(
+                json!({ "channelId": U, "threadRootId": U, "holder": "h", "workId": bad }),
+            );
+            assert!(parse_claim(&b, true).is_none(), "{bad}");
+        }
         assert!(
             parse_claim(&Body::None, true).is_none(),
             "본문 없음은 빈 객체로 읽혀 400"

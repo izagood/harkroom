@@ -21,7 +21,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
@@ -309,11 +308,7 @@ fn has_brace_or_newline(s: &str) -> bool {
 
 /// `mkdir(dir, { recursive: true, mode: 0o700 })` — 새로 만드는 폴더만 0700(이미 있으면 그대로).
 fn mkdir_private(dir: &Path) -> Result<(), LaneFileError> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .map_err(io_err(dir))
+    harkroom_os::privfs::create_dir_all_private(dir).map_err(io_err(dir))
 }
 
 fn write_atomic(path: &Path, body: &str) -> Result<(), LaneFileError> {

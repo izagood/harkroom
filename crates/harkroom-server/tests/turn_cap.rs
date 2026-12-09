@@ -39,12 +39,24 @@ impl Env {
     }
 
     async fn take(&self, agent: &str, root: &str, holder: &str, cap: Option<i64>) -> Outcome {
+        self.take_work(agent, root, "", holder, cap).await
+    }
+
+    async fn take_work(
+        &self,
+        agent: &str,
+        root: &str,
+        work: &str,
+        holder: &str,
+        cap: Option<i64>,
+    ) -> Outcome {
         let want = Want {
             agent,
             channel: &self.ch,
             root,
             holder,
             ttl_secs: 90,
+            work,
         };
         claim(&self.w, want, cap).await.unwrap()
     }
@@ -223,4 +235,93 @@ async fn concurrent_claims_never_exceed_the_cap() {
     }
     assert_eq!(got, 3);
     assert_eq!(env.live(&a).await, 3);
+}
+
+/// P2a(마이그레이션 249) — 작업 칸. 옛 러너(작업 칸 '')는 예전과 똑같이 스레드 하나에 임대 하나이고, 작업을 밝힌 잡기끼리만
+/// 같은 스레드에서 동시에 잡힌다. '' 와 작업 잡기는 남의 것이면 서로를 막는다.
+#[tokio::test]
+async fn work_key_splits_a_thread_only_for_runners_that_name_the_work() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => admin.clone(),
+    };
+    let human = one(
+        &admin,
+        "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text",
+        &["tcap_rs_human3"],
+    )
+    .await;
+    let ch = one(
+        &admin,
+        "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'private', $2::uuid) returning id::text",
+        &["tcap-rs-3", &human],
+    )
+    .await;
+    let env = Env {
+        admin,
+        w,
+        human,
+        ch,
+    };
+    let a = env.agent("tcap_rs_work").await;
+    let (w1, w2) = (
+        "00000000-0000-4000-8000-0000000000a1",
+        "00000000-0000-4000-8000-0000000000a2",
+    );
+
+    for cap in [None, Some(16)] {
+        // 옛 러너끼리 — 예전 그대로: 같은 스레드는 하나만, 하트비트는 늘린다.
+        let t = env.thread().await;
+        assert!(held(&env.take(&a, &t, "old-1", cap).await));
+        assert!(held(&env.take(&a, &t, "old-1", cap).await), "하트비트");
+        assert!(matches!(
+            env.take(&a, &t, "old-2", cap).await,
+            Outcome::Taken(Some(_))
+        ));
+        // 옛 러너가 쥔 스레드에는 새 러너의 작업 잡기도 못 들어간다(#866 겹침 방지).
+        assert!(matches!(
+            env.take_work(&a, &t, w1, "new-1", cap).await,
+            Outcome::Taken(Some(_))
+        ));
+        env.release(&a, &t).await;
+
+        // 작업을 밝힌 잡기끼리 — 같은 스레드라도 작업이 다르면 둘 다 잡힌다. 같은 작업은 하나만.
+        let t = env.thread().await;
+        assert!(held(&env.take_work(&a, &t, w1, "new-1", cap).await));
+        assert!(held(&env.take_work(&a, &t, w2, "new-2", cap).await));
+        assert!(
+            held(&env.take_work(&a, &t, w2, "new-2", cap).await),
+            "하트비트"
+        );
+        assert!(matches!(
+            env.take_work(&a, &t, w1, "new-2", cap).await,
+            Outcome::Taken(Some(_))
+        ));
+        // 작업 턴이 도는 스레드에 옛 러너의 '' 잡기는 못 들어간다.
+        assert!(matches!(
+            env.take(&a, &t, "old-1", cap).await,
+            Outcome::Taken(Some(_))
+        ));
+        // 남의 작업 줄이 만료되면 '' 잡기가 넘겨받는다.
+        env.release(&a, &t).await;
+        assert!(held(&env.take_work(&a, &t, w1, "new-1", cap).await));
+        env.expire(&a, &t).await;
+        assert!(held(&env.take(&a, &t, "old-1", cap).await));
+        env.release(&a, &t).await;
+    }
+
+    // 상한은 (스레드, 작업) 줄마다 센다 — 같은 스레드의 두 작업은 두 칸이다.
+    let t = env.thread().await;
+    assert!(held(&env.take_work(&a, &t, w1, "r", Some(2)).await));
+    assert!(held(&env.take_work(&a, &t, w2, "r", Some(2)).await));
+    let t2 = env.thread().await;
+    assert_eq!(
+        env.take_work(&a, &t2, w1, "r", Some(2)).await,
+        Outcome::Capped { live: 2, cap: 2 }
+    );
 }

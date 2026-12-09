@@ -104,7 +104,7 @@ fn ask_tree_has_no_button_and_index_values() {
             .unwrap()
             .chars()
             .count(),
-        40
+        60
     );
     // 보는 사람에 따른 값(답한 것)은 트리에 없다(B7).
     let s = t.to_string();
@@ -224,9 +224,16 @@ fn attach_never_writes_ui() {
 fn agent_tier_refuses_server_trees() {
     // ask 트리의 서버 층 컴포넌트는 TextField 뿐이다 — v10 부터 에이전트 층에도 있어서, 바인딩 없는 ask 꼴은
     // 층(`unsupported`)이 아니라 `bad_binding` 으로 거절된다. 서버 트리를 에이전트 층으로 재는 실수는 여전히 빨갛다.
+    // ask_meta 의 60자 선택지는 서버 층(200)에서는 그대로지만 에이전트 층 상한(40)을 넘어 먼저 `schema` 로 거절된다.
     let t = project_card_ui(&ask_meta(), Some(ORIGIN_SERVER_CHOICE)).unwrap();
+    assert_eq!(check_ui_tier(&t, UiTier::Agent).unwrap_err().code, "schema");
+    let short = json!({
+        "kind": "ask",
+        "ask": { "options": [{ "id": "a", "label": "A" }, { "id": "b", "label": "B" }], "to": { "kind": "human" } }
+    });
+    let t2 = project_card_ui(&short, Some(ORIGIN_SERVER_CHOICE)).unwrap();
     assert_eq!(
-        check_ui_tier(&t, UiTier::Agent).unwrap_err().code,
+        check_ui_tier(&t2, UiTier::Agent).unwrap_err().code,
         "bad_binding"
     );
     assert_eq!(
@@ -358,4 +365,46 @@ fn no_approve_button_without_standing_option() {
         let tree = project_card_ui(&exp, ui_origin("user", &Value::Null, &exp)).unwrap();
         assert_eq!(grants(&tree), ["reapprove"]);
     }
+}
+
+/// 12-09 선택지 잘림: 입구(200)가 받은 선택지는 카드에서 원문 그대로다(옛 40자 자르기 회귀 시험).
+#[test]
+fn ask_option_label_is_not_cut() {
+    let long = "A+D + R 매핑: 대행 헤더 + 예시 기록 + 예시 테이블에 매핑 (예시 팀 R1~R4 요청, 끝까지 보여야 함)";
+    assert!(long.chars().count() > 40);
+    let meta = json!({
+        "kind": "ask",
+        "ask": { "prompt": "어느 쪽?", "options": [{ "id": "a", "label": long }, { "id": "b", "label": "가".repeat(200) }], "to": { "kind": "human" } }
+    });
+    let t = project_card_ui(&meta, Some(ORIGIN_SERVER_CHOICE)).unwrap();
+    let picker = components(&t)
+        .into_iter()
+        .find(|c| c["component"] == "ChoicePicker")
+        .unwrap();
+    assert_eq!(picker["options"][0]["label"], long);
+    assert_eq!(
+        picker["options"][1]["label"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        200
+    );
+    // 같은 트리를 에이전트 층으로 재면 거절된다(에이전트 선택지 상한 40 은 그대로 — cases.json choice-option-label-41).
+    assert!(check_ui_tier(&t, UiTier::Agent).is_err());
+}
+
+/// 입구 밖 옛 행이 200 을 넘으면 투영은 200 에서 자른다(방어) — 트리는 서버 층 검사를 지난다.
+#[test]
+fn ask_option_label_over_cap_is_clamped() {
+    let meta = json!({
+        "kind": "ask",
+        "ask": { "options": [{ "id": "a", "label": "x".repeat(250) }, { "id": "b", "label": "y" }], "to": { "kind": "human" } }
+    });
+    let t = project_card_ui(&meta, Some(ORIGIN_SERVER_CHOICE)).unwrap();
+    let picker = components(&t)
+        .into_iter()
+        .find(|c| c["component"] == "ChoicePicker")
+        .unwrap();
+    assert_eq!(picker["options"][0]["label"].as_str().unwrap().len(), 200);
 }

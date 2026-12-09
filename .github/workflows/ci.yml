@@ -413,7 +413,7 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target-win
       CARGO_TERM_COLOR: never
       # 이식을 마쳐 오류 0 을 지켜야 하는 크레이트(쉼표로 잇는다). 첫 측정(2026-12)에서 이미 깨끗했던 셋으로 시작한다.
-      WINDOWS_STRICT_CRATES: "harkroom-proto,harkroom-roots,harkroom-screen"
+      WINDOWS_STRICT_CRATES: "harkroom-proto,harkroom-roots,harkroom-screen,harkroom-os"
     defaults:
       run:
         shell: bash
@@ -429,7 +429,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target-win
-          key: windows-check-${{ hashFiles('crates/harkroom-proto/Cargo.lock', 'crates/harkroom-accounts/Cargo.lock', 'crates/harkroom-roots/Cargo.lock', 'crates/harkroom-screen/Cargo.lock', 'crates/harkroom-operator/Cargo.lock', 'crates/harkroom-runner/Cargo.lock', 'packages/desktop/src-tauri/Cargo.lock') }}
+          key: windows-check-${{ hashFiles('crates/harkroom-proto/Cargo.lock', 'crates/harkroom-accounts/Cargo.lock', 'crates/harkroom-roots/Cargo.lock', 'crates/harkroom-screen/Cargo.lock', 'crates/harkroom-os/Cargo.lock', 'crates/harkroom-operator/Cargo.lock', 'crates/harkroom-runner/Cargo.lock', 'packages/desktop/src-tauri/Cargo.lock') }}
 
       - name: 데스크톱 컴파일용 자리표시 파일
         run: |
@@ -448,7 +448,7 @@ jobs:
           mkdir -p "$out"
           args=()
           for dir in \
-            crates/harkroom-proto crates/harkroom-accounts crates/harkroom-roots crates/harkroom-screen \
+            crates/harkroom-proto crates/harkroom-accounts crates/harkroom-roots crates/harkroom-screen crates/harkroom-os \
             crates/harkroom-operator crates/harkroom-runner packages/desktop/src-tauri
           do
             name=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$dir/Cargo.toml" | head -1)

@@ -208,56 +208,6 @@ fn describe_never_carries_link_secret() {
 }
 
 #[test]
-fn lstart_parses_like_date_parse() {
-    assert_eq!(parse_lstart(""), None);
-    assert_eq!(parse_lstart("Wed Nov 11 17:30"), None);
-    assert_eq!(parse_lstart("Wed Foo 11 17:30:56 2026"), None);
-    let a = parse_lstart("Wed Nov 11 17:30:56 2026").unwrap();
-    let b = parse_lstart("Wed Nov 11 17:30:57 2026").unwrap();
-    assert_eq!(b - a, 1);
-    // node `Math.floor(Date.parse(t)/1000)` 를 TZ=Asia/Seoul 에서 잰 값과 같아야 한다(그 TZ 로 돌릴 때만 잰다).
-    if std::env::var("TZ").as_deref() == Ok("Asia/Seoul") {
-        assert_eq!(a, 1_794_385_856);
-        assert_eq!(
-            parse_lstart("Sun Nov  1 00:00:00 2026"),
-            Some(1_793_458_800)
-        );
-    }
-    // 한 자리 날짜도 받는다(`Nov  1` — 공백 둘).
-    assert!(parse_lstart("Sun Nov  1 00:00:00 2026").is_some());
-}
-
-#[test]
-fn proc_stat_start_time_survives_spaces_and_parens_in_comm() {
-    // 실제 줄 모양(칸 22 = 시작 틱). comm 에 공백·괄호가 들어도 마지막 `)` 뒤부터 센다.
-    let tail = "S 1 4242 4242 0 -1 4194304 100 0 0 0 5 3 0 0 20 0 1 0 987654 1000000 200 18446744073709551615 0 0";
-    for comm in ["(runner)", "(my runner)", "(a) b)", "(x (y))"] {
-        let line = format!("4242 {comm} {tail}");
-        assert_eq!(parse_proc_stat_start_ticks(&line), Some(987_654), "{comm}");
-    }
-    assert_eq!(parse_proc_stat_start_ticks(""), None);
-    assert_eq!(parse_proc_stat_start_ticks("4242 runner S 1"), None);
-    assert_eq!(parse_proc_stat_start_ticks("4242 (runner) S 1 2"), None);
-    // 시작 틱 자리가 숫자가 아니면 못 읽은 것이다.
-    let bad = format!("4242 (r) {}", tail.replace("987654", "x"));
-    assert_eq!(parse_proc_stat_start_ticks(&bad), None);
-
-    let sys = "cpu  1 2 3\nintr 5\nctxt 9\nbtime 1794385000\nprocesses 77\n";
-    assert_eq!(parse_proc_btime(sys), Some(1_794_385_000));
-    assert_eq!(parse_proc_btime("cpu 1 2\nbtimex 5\n"), None);
-    assert_eq!(parse_proc_btime("btime\n"), None);
-
-    let line = format!("4242 (runner) {tail}");
-    // 987654 틱 ÷ 100 = 9876초(초 아래 버림).
-    assert_eq!(proc_start_sec(&line, sys, 100), Some(1_794_385_000 + 9876));
-    // 1초 뒤에 뜬 프로세스는 다른 값이다 — pid 재사용을 가르는 축.
-    let later = line.replace("987654", "987754");
-    assert_eq!(proc_start_sec(&later, sys, 100), Some(1_794_385_000 + 9877));
-    assert_eq!(proc_start_sec(&line, sys, 0), None);
-    assert_eq!(proc_start_sec(&line, "cpu 1\n", 100), None);
-}
-
-#[test]
 fn real_probe_reads_own_process_and_rejects_nonsense() {
     let me = std::process::id() as i32;
     let p = PsProbe;

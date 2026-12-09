@@ -4,10 +4,9 @@
 //! 오류 Display 에는 경로·파일 내용·토큰을 싣지 않는다(security B3d 낮음 「오류 Display 경로」) — 경로는 `local_detail` 로만 꺼낸다.
 
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write as _};
+use std::fs;
+use std::io;
 use std::os::unix::fs::DirBuilderExt as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -494,21 +493,7 @@ pub(crate) fn write_private(path: &Path, body: &str) -> io::Result<()> {
         N.fetch_add(1, Ordering::Relaxed)
     ));
     let tmp = path.with_file_name(tmp_name);
-    let res = (|| {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&tmp)?;
-        f.write_all(body.as_bytes())?;
-        f.sync_all()?;
-        fs::rename(&tmp, path)
-    })();
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    res
+    harkroom_os::privfs::write_via_tmp(&tmp, path, body.as_bytes())
 }
 
 /// 스레드별 지시문 파일 자리(상태 폴더 아래, 0700).

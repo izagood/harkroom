@@ -16,10 +16,10 @@
 //! 각자 스레드에서 사건을 보낸다. 시한은 고리가 **가장 가까운 시한까지만** 사건을 기다려서 잰다(타이머 스레드를 요청마다
 //! 띄우지 않고, 걸린 시한이 없으면 깨어나지 않는다).
 use crate::runner_link::RUNNER_LINK_MAX_LINE_BYTES;
+use harkroom_os::ipc::UnixStream;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 

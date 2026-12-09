@@ -20,6 +20,7 @@ use crate::local_merge::{self, LocalMerge};
 use crate::local_terminal::LocalTerminalHub;
 use crate::runner_link::RunnerLinkServer;
 use crate::runners::{RunnerLaunch, RunnerTable, SpawnOutcome};
+use harkroom_os::ipc::{UnixListener, UnixStream};
 use harkroom_proto::p3::{
     DAEMON_PROTOCOL_VERSION, DaemonError, DaemonErrorCode, DaemonIdentity, EVENT_NAMES,
     MAX_LINE_BYTES, REQUEST_TYPES,
@@ -28,7 +29,6 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::Shutdown;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

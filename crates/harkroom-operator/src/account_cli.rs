@@ -14,12 +14,11 @@
 //! - `login` 은 Ctrl-C·TERM·HUP·입력 끝(EOF)·시한에 `claudeAccountLoginCancel` 을 보내고 끝낸다 — 로그인 자식을 남기지 않는다.
 //!   시작 요청을 보낸 뒤 그 답(loginId) 전에 끝나게 되면 답을 잠깐 더 기다려 취소한다. 보내기 전에 온 신호면 시작하지 않는다.
 use crate::register_cli::{check_url, default_app_data, register_root};
+use harkroom_os::ipc::UnixStream;
 use harkroom_roots::{DAEMON_PROTOCOL_VERSION, community_root_key, daemon_endpoint_paths};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
-use std::os::unix::io::AsRawFd;
-use std::os::unix::net::UnixStream;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -202,40 +201,12 @@ fn check_socket_place(dir: &str, socket_path: &str, euid: u32) -> Result<(), Str
     }
     let s = std::fs::symlink_metadata(socket_path)
         .map_err(|e| format!("소켓을 재지 못했다: {socket_path} — {e}"))?;
-    if !s.file_type().is_socket() || s.uid() != euid {
+    if !harkroom_os::ipc::is_socket_file(&s) || s.uid() != euid {
         return Err(format!(
             "소켓이 내 소유의 소켓 파일이 아니다: {socket_path}"
         ));
     }
     Ok(())
-}
-
-/// 붙은 상대의 uid. 못 읽으면 `None`.
-fn peer_uid(sock: &UnixStream) -> Option<u32> {
-    let fd = sock.as_raw_fd();
-    #[cfg(target_os = "linux")]
-    {
-        // SAFETY: 0 으로 채운 `ucred` 와 그 크기를 넘기는 표준 호출이다.
-        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-        let rc = unsafe {
-            libc::getsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                (&raw mut cred).cast(),
-                &raw mut len,
-            )
-        };
-        (rc == 0).then_some(cred.uid)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let (mut uid, mut gid): (libc::uid_t, libc::gid_t) = (0, 0);
-        // SAFETY: 열린 소켓 fd 와 받을 자리 둘을 넘기는 표준 호출이다.
-        let rc = unsafe { libc::getpeereid(fd, &raw mut uid, &raw mut gid) };
-        (rc == 0).then_some(uid)
-    }
 }
 
 /// 인증을 마친 앱 접속.
@@ -290,7 +261,7 @@ impl Conn {
         check_socket_place(&paths.dir, &paths.socket_path, euid)?;
         let sock = UnixStream::connect(&paths.socket_path).map_err(|_| NOT_RUNNING.to_string())?;
         // 경로를 잰 뒤 붙기까지의 틈에 소켓이 바뀌었어도, 붙은 상대가 내 uid 가 아니면 토큰을 보내지 않는다.
-        if peer_uid(&sock) != Some(euid) {
+        if harkroom_os::ipc::peer_uid(&sock) != Some(euid) {
             return Err(format!(
                 "소켓의 상대가 내 계정의 프로세스가 아니다: {}",
                 paths.socket_path

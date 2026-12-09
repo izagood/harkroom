@@ -373,35 +373,4 @@ mod tests;
 /// 물러나기로 접은 턴의 [중단] 주체 — 사람이 아니라 통지가 나가지 않는다(정본 `humanCancelOf` 가 거른다).
 pub const SHUTDOWN_CANCELED_BY: &str = "operator";
 
-/// 프로세스 그룹 SIGKILL 결과.
-#[derive(Debug, PartialEq, Eq)]
-pub enum KillGroup {
-    Sent,
-    /// pid·pgid 가 0·1·음수거나 그룹을 못 읽었다.
-    Invalid,
-    /// 러너 자신의 그룹이다 — 보내면 러너·오퍼레이터가 같이 죽는다.
-    OwnGroup,
-}
-
-/// PTY 자식의 프로세스 그룹에만 SIGKILL(security P2-2). 그룹이 러너 자신의 것과 같으면 보내지 않는다.
-pub fn kill_process_group(pid: u32) -> KillGroup {
-    let Ok(pid) = i32::try_from(pid) else {
-        return KillGroup::Invalid;
-    };
-    if pid <= 1 {
-        return KillGroup::Invalid;
-    }
-    // SAFETY: 읽기 전용 시스템 호출 — 인자는 위에서 거른 양의 pid.
-    let pgid = unsafe { libc::getpgid(pid) };
-    if pgid <= 1 {
-        return KillGroup::Invalid;
-    }
-    // SAFETY: 인자 없는 읽기 호출.
-    if pgid == unsafe { libc::getpgrp() } {
-        eprintln!("[shutdown] PTY 자식의 그룹이 러너 자신의 것과 같다 — SIGKILL 을 보내지 않는다");
-        return KillGroup::OwnGroup;
-    }
-    // SAFETY: 위에서 1 보다 크고 러너 그룹이 아님을 확인한 그룹에만 보낸다.
-    unsafe { libc::killpg(pgid, libc::SIGKILL) };
-    KillGroup::Sent
-}
+pub use harkroom_os::proctree::{KillGroup, kill_process_group};

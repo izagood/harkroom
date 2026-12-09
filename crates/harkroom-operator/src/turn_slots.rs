@@ -11,12 +11,16 @@
 //!   값이 있으면 그 값이 덮는다. `0` 이면 상한이 없다(일부러 끈 것).
 //! - 계산한 상한은 기동 때 한 번 잡고, **새 자리를 줄 때마다 다시 잰다**([`PROBE_EVERY_MS`] 안에서는 앞 값을 쓴다).
 //!   가용 메모리·디스크가 줄면 새 턴이 인박스에서 기다리고, 도는 턴은 건드리지 않는다.
+//! - 계산하는 상한은 **기기 합계**로 센다(S3) — 한 기기의 오퍼레이터들(커뮤니티마다 하나)이 공용 장부
+//!   ([`crate::turn_slot_ledger`])에 각자 쥔 칸 수와 잰 상한을 적고, 판정은 장부 잠금 안에서 합계로 한다.
+//!   [`PROBE_EVERY_MS`] 안의 「앞서 잰 상한」도 기기에서 가장 최근에 잰 것을 같이 쓴다. 장부를 못 쓰면 자기 턴만 센다.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::device_capacity::{Capacity, decide, describe, measure};
+use crate::turn_slot_ledger::{LEDGER_FILE, Ledger, Row, SHARED_ENV, shared_enabled};
 
 use harkroom_proto::p1::{RunnerLinkKind, RunnerLinkRequest, RunnerLinkResponse};
 use serde_json::{Value, json};
@@ -71,6 +75,12 @@ struct Dynamic {
     probe: Probe,
     probed_at: Option<u64>,
     logged_at: u64,
+    /// 기기 공용 장부(S3). 없으면 이 오퍼레이터 턴만 센다.
+    ledger: Option<Ledger>,
+    /// 마지막으로 잰 값 — 장부 줄에 싣는다.
+    last_cap: Capacity,
+    /// 장부를 못 써서 옛 판정으로 간 것을 마지막으로 찍은 시각.
+    ledger_fail_logged_at: Option<u64>,
 }
 
 pub struct TurnSlots {
@@ -78,6 +88,8 @@ pub struct TurnSlots {
     dynamic: Option<Dynamic>,
     held: HashMap<String, HashSet<String>>,
     count: usize,
+    /// 장부에서 마지막으로 본 다른 오퍼레이터들의 칸 합계(장부를 안 쓰면 0).
+    others_held: usize,
     last_full_log_at: u64,
     now: Box<dyn Fn() -> u64 + Send + Sync>,
     log: Box<dyn Fn(&str) + Send + Sync>,
@@ -102,6 +114,11 @@ fn answer(req: &RunnerLinkRequest, status: u16, body: String) -> RunnerLinkRespo
     RunnerLinkResponse::HttpResponse { id, status, body }
 }
 
+/// 남겨 둘 칸을 `상한 - 1` 까지로 묶는다 — 칸이 하나뿐이면 0 이 되어 에이전트 턴도 뜬다.
+fn clamp_keep_free(keep_free: i64, limit: i64) -> i64 {
+    keep_free.min((limit - 1).max(0))
+}
+
 impl TurnSlots {
     pub fn new(
         max: Option<u32>,
@@ -113,6 +130,7 @@ impl TurnSlots {
             dynamic: None,
             held: HashMap::new(),
             count: 0,
+            others_held: 0,
             last_full_log_at: 0,
             now: Box::new(now),
             log: Box::new(log),
@@ -155,8 +173,130 @@ impl TurnSlots {
             probe: Box::new(probe),
             probed_at: Some(t),
             logged_at: t,
+            ledger: None,
+            last_cap: cap,
+            ledger_fail_logged_at: None,
         });
         slots
+    }
+
+    /// 기기 공용 장부로 센다(계산하는 상한일 때만 — 정한 상한·상한 없음은 그대로 둔다). 내 줄을 바로 세운다.
+    /// 기동 때 잰 상한은 남의 턴을 모르고 잰 것이라 버린다 — 첫 요청이 기기 합계로 다시 잰다.
+    pub fn share(&mut self, ledger: Ledger) {
+        let Some(dy) = self.dynamic.as_mut() else {
+            return;
+        };
+        dy.probed_at = None;
+        let path = ledger.path.display().to_string();
+        dy.ledger = Some(ledger);
+        (self.log)(&format!("동시 턴 상한: 기기 공용 장부로 센다({path})"));
+        self.sync_ledger();
+    }
+
+    /// 내 줄을 지금 쥔 칸 수로 고친다(놓을 때). 실패해도 판정은 다음 요청이 다시 한다.
+    fn sync_ledger(&mut self) {
+        let Some(dy) = self.dynamic.as_ref() else {
+            return;
+        };
+        let Some(ledger) = dy.ledger.as_ref() else {
+            return;
+        };
+        let row = Row {
+            pid: 0,
+            held: self.count,
+            at: (self.now)(),
+            probed_at: dy.probed_at,
+            limit: self.max,
+            cap: dy.last_cap,
+        };
+        if let Ok(others) = ledger.update(|o| (Some(row), o.held())) {
+            self.others_held = others;
+        }
+    }
+
+    /// 장부 잠금 안에서 기기 합계로 판정하고, 받으면 내 줄을 +1 해 둔다. `(받음, 판정에 쓴 합계)`.
+    /// 장부를 못 쓰면 `None` — 부르는 쪽이 자기 턴만 세는 옛 판정으로 간다.
+    fn judge_shared(&mut self, keep_free: i64) -> Option<(bool, usize)> {
+        let t = (self.now)();
+        let count = self.count;
+        let my_limit = self.max;
+        let my_probe = self.dynamic.as_ref()?.probed_at.zip(my_limit);
+        let dy = self.dynamic.as_mut()?;
+        let ledger = dy.ledger.as_ref()?;
+        let probe = &dy.probe;
+        let last_cap = dy.last_cap;
+        let r = ledger.update(|others| {
+            let total = count.saturating_add(others.held());
+            // 간격 안에 잰 상한이 있으면 그것을 쓴다(방금 받은 턴은 아직 메모리를 안 썼다).
+            // 남이 잰 값은 장부에서 온 것이라 더 받는 쪽으로는 믿지 않는다 — 내 상한보다 낮을 때만 쓴다.
+            let fresh = |p: &(u64, u32)| p.0 <= t && t - p.0 < PROBE_EVERY_MS;
+            let mine = my_probe.filter(fresh);
+            let theirs = others
+                .newest_probe(t)
+                .filter(fresh)
+                .filter(|(_, l)| my_limit.is_some_and(|m| *l <= m));
+            let chosen = match (mine, theirs) {
+                (Some(m), Some(o)) => Some(if o.1 < m.1 { o } else { m }),
+                (m, o) => m.or(o),
+            };
+            let (probed_at, limit, measured) = match chosen {
+                Some((at, limit)) => (at, limit, None),
+                None => {
+                    let cap = probe();
+                    let d = decide(&cap, total);
+                    (t, d.limit, Some((cap, d)))
+                }
+            };
+            let ok = i64::try_from(total).unwrap_or(i64::MAX)
+                < i64::from(limit) - clamp_keep_free(keep_free, i64::from(limit));
+            let row = Row {
+                pid: 0,
+                held: count + usize::from(ok),
+                at: t,
+                probed_at: Some(probed_at),
+                limit: Some(limit),
+                cap: measured.map_or(last_cap, |(c, _)| c),
+            };
+            (
+                Some(row),
+                (ok, total, others.held(), probed_at, limit, measured),
+            )
+        });
+        let (ok, total, others, probed_at, limit, measured) = match r {
+            Ok(v) => v,
+            Err(e) => {
+                if dy
+                    .ledger_fail_logged_at
+                    .is_none_or(|at| t.saturating_sub(at) >= LIMIT_LOG_EVERY_MS)
+                {
+                    dy.ledger_fail_logged_at = Some(t);
+                    (self.log)(&format!(
+                        "동시 턴 장부를 못 썼다 — 이 오퍼레이터 턴만 세서 판정한다: {e}"
+                    ));
+                }
+                return None;
+            }
+        };
+        self.others_held = others;
+        dy.probed_at = Some(probed_at);
+        if let Some((cap, _)) = measured {
+            dy.last_cap = cap;
+        }
+        if self.max != Some(limit) {
+            self.max = Some(limit);
+            if let Some((cap, d)) = measured
+                && t.saturating_sub(dy.logged_at) >= LIMIT_LOG_EVERY_MS
+            {
+                dy.logged_at = t;
+                (self.log)(&format!("{} — 기기 합계", describe(&d, &cap, total)));
+            }
+        }
+        Some((ok, total))
+    }
+
+    /// 판정에 쓰는 도는 턴 수 — 이 오퍼레이터 것 + 장부에서 마지막으로 본 다른 오퍼레이터들 것.
+    pub fn device_in_use(&self) -> usize {
+        self.count.saturating_add(self.others_held)
     }
 
     /// 계산하는 상한이면 다시 잰다. 간격([`PROBE_EVERY_MS`]) 안이면 앞 값을 둔다.
@@ -207,7 +347,11 @@ impl TurnSlots {
                 MaxTurns::Auto => {
                     // 턴이 쓰는 자리(~/.harkroom-agent)의 디스크를 본다. 아직 없으면 홈.
                     let home = std::env::var_os("HOME").map(PathBuf::from);
-                    TurnSlots::dynamic(
+                    let ledger = home
+                        .as_ref()
+                        .filter(|_| shared_enabled(std::env::var(SHARED_ENV).ok().as_deref()))
+                        .map(|h| Ledger::new(h.join(".harkroom-agent").join(LEDGER_FILE)));
+                    let mut slots = TurnSlots::dynamic(
                         move || {
                             let agent = home.as_ref().map(|h| h.join(".harkroom-agent"));
                             let paths: Vec<&Path> = [agent.as_deref(), home.as_deref()]
@@ -218,7 +362,12 @@ impl TurnSlots {
                         },
                         now,
                         log,
-                    )
+                    );
+                    match ledger {
+                        Some(l) => slots.share(l),
+                        None => eprintln!("동시 턴 상한: 이 오퍼레이터 턴만 센다({SHARED_ENV} 로 껐거나 HOME 이 없다)"),
+                    }
+                    slots
                 }
             };
             Arc::new(Mutex::new(slots))
@@ -294,6 +443,7 @@ impl TurnSlots {
                     self.held.remove(runner_id);
                 }
                 self.notify(runner_id);
+                self.sync_ledger();
             }
             // 멱등 — 없는 자리를 놓아도 204 다.
             return Some(answer(req, 204, String::new()));
@@ -305,9 +455,8 @@ impl TurnSlots {
         if self.held.get(runner_id).is_some_and(|m| m.contains(&key)) {
             return Some(answer(req, 200, ok_body(self.count, self.max)));
         }
-        self.refresh_limit();
         // 사람이 직접 부른 턴이 아니면 러너가 `keepFree`(0~4 정수) 를 싣고, 그만큼 자리를 남겨 둔다. 옛 러너는 안 싣는다(0).
-        // 남기는 칸은 `max - 1` 을 넘지 않는다 — 칸이 하나뿐인 머신에서 에이전트 턴이 영영 못 뜨지 않게(그때는 0).
+        // 남기는 칸은 `상한 - 1` 을 넘지 않는다 — 칸이 하나뿐인 머신에서 에이전트 턴이 영영 못 뜨지 않게(그때는 0).
         let keep_free = Self::body_field(&parsed, "keepFree")
             .and_then(|v| {
                 // TS Number.isInteger: 2.0 도 정수다.
@@ -319,9 +468,21 @@ impl TurnSlots {
             })
             .filter(|n| *n <= 4)
             .unwrap_or(0) as i64;
-        if let Some(max) = self.max
-            && self.count as i64 >= max as i64 - keep_free.min((max as i64 - 1).max(0))
-        {
+        let shared = self.judge_shared(keep_free);
+        let in_use = match shared {
+            Some((_, total)) => total,
+            None => {
+                self.refresh_limit();
+                self.count
+            }
+        };
+        let full = match shared {
+            Some((ok, _)) => !ok,
+            None => self.max.is_some_and(|max| {
+                self.count as i64 >= max as i64 - clamp_keep_free(keep_free, max as i64)
+            }),
+        };
+        if let Some(max) = self.max.filter(|_| full) {
             let t = (self.now)();
             if t.saturating_sub(self.last_full_log_at) > FULL_LOG_EVERY_MS {
                 self.last_full_log_at = t;
@@ -335,7 +496,7 @@ impl TurnSlots {
                     json!({
                         "error": {"code": "turn_slots_full", "message": format!("동시 턴 상한 {max} 이 찼다")},
                         "max": max,
-                        "inUse": self.count,
+                        "inUse": in_use,
                     })
                     .to_string(),
                 ));
@@ -350,7 +511,7 @@ impl TurnSlots {
         }
         self.took.insert(runner_id.to_string());
         self.notify(runner_id);
-        Some(answer(req, 200, ok_body(self.count, self.max)))
+        Some(answer(req, 200, ok_body(in_use + 1, self.max)))
     }
 
     /// 러너가 죽었거나 relay 가 다시 붙었다 — 그 러너의 자리를 돌려받는다.
@@ -358,6 +519,7 @@ impl TurnSlots {
         if let Some(mine) = self.held.remove(runner_id) {
             self.count -= mine.len();
             self.notify(runner_id);
+            self.sync_ledger();
         }
     }
 }
@@ -499,6 +661,183 @@ mod tests {
         );
         // 기동 줄 + 「찼다」 줄 + 바뀐 상한 줄.
         assert_eq!(lines.len(), 3, "{lines:?}");
+    }
+
+    /// 같은 장부 파일을 보는 오퍼레이터 둘(pid 100·200). 가용 메모리·시계는 시험이 바꾼다.
+    fn pair(
+        name: &str,
+        avail_gib: Arc<Mutex<u64>>,
+        clock: Arc<Mutex<u64>>,
+    ) -> (TurnSlots, TurnSlots, PathBuf) {
+        let d = std::env::temp_dir().join(format!("hk-slots-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let path = d.join(LEDGER_FILE);
+        let mk = |pid: u32| {
+            let (a, c) = (Arc::clone(&avail_gib), Arc::clone(&clock));
+            let mut s = TurnSlots::dynamic(
+                move || Capacity {
+                    mem_total: Some(16 * GIB),
+                    mem_available: Some(*a.lock().unwrap() * GIB),
+                    disk_free: Some(500 * GIB),
+                },
+                move || *c.lock().unwrap(),
+                |_| {},
+            );
+            s.share(Ledger {
+                path: path.clone(),
+                pid,
+                alive: |p| p == 100 || p == 200,
+                lock: crate::turn_slot_ledger::lock_options(),
+            });
+            s
+        };
+        (mk(100), mk(200), path)
+    }
+
+    fn ledger_rows(path: &Path) -> Vec<(u64, u64)> {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        v["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["pid"].as_u64().unwrap(), r["held"].as_u64().unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn two_operators_share_one_device_limit() {
+        // 전체 16GB → 천장 16, 남겨 둘 몫 2GB. 가용 4GB → 여유 (4−2)÷0.5 = 4.
+        let avail = Arc::new(Mutex::new(4u64));
+        let clock = Arc::new(Mutex::new(1_000_000u64));
+        let (mut a, mut b, path) = pair("share", Arc::clone(&avail), Arc::clone(&clock));
+        // 둘 다 기동하자마자 줄이 선다.
+        assert_eq!(ledger_rows(&path), [(100, 0), (200, 0)]);
+        assert_eq!(acquire(&mut a, "a1"), 200);
+        assert_eq!(acquire(&mut a, "a2"), 200);
+        assert_eq!(acquire(&mut b, "b1"), 200);
+        assert_eq!(acquire(&mut b, "b2"), 200);
+        // 같은 간격 안 — 기기 합계 4 가 상한 4 에 닿았다. 각자 셌다면 b 는 2개를 더 받았을 것이다.
+        assert_eq!(acquire(&mut b, "b3"), 409);
+        assert_eq!(acquire(&mut a, "a3"), 409);
+        assert_eq!(ledger_rows(&path), [(100, 2), (200, 2)]);
+        assert_eq!(a.device_in_use(), 4);
+        // a 가 하나 놓으면 장부가 줄고 b 가 받는다.
+        assert_eq!(
+            status(a.maybe_handle(
+                "r",
+                &req(TURN_SLOTS_RELEASE_PATH, json!({"key":"a1"})),
+                RunnerLinkKind::Relay
+            )),
+            204
+        );
+        assert_eq!(ledger_rows(&path), [(100, 1), (200, 2)]);
+        assert_eq!(acquire(&mut b, "b3"), 200);
+        assert_eq!(ledger_rows(&path), [(100, 1), (200, 3)]);
+        // 러너가 죽어 자리를 돌려받아도 장부에 적힌다.
+        a.release_runner("r");
+        assert_eq!(ledger_rows(&path), [(100, 0), (200, 3)]);
+    }
+
+    #[test]
+    fn keep_free_counts_the_whole_device_on_the_shared_ledger() {
+        // 가용 4GB → 기기 상한 4. 사람이 부르지 않은 턴(keepFree 1)은 기기 합계 3 까지만 받는다.
+        let avail = Arc::new(Mutex::new(4u64));
+        let clock = Arc::new(Mutex::new(1_000_000u64));
+        let (mut a, mut b, _) = pair("keepfree", avail, clock);
+        let agent = |s: &mut TurnSlots, key: &str| {
+            status(s.maybe_handle(
+                "r",
+                &req(TURN_SLOTS_PATH, json!({"key": key, "keepFree": 1})),
+                RunnerLinkKind::Relay,
+            ))
+        };
+        assert_eq!(agent(&mut a, "a1"), 200);
+        assert_eq!(agent(&mut a, "a2"), 200);
+        assert_eq!(agent(&mut b, "b1"), 200);
+        // 다른 오퍼레이터가 받은 칸까지 세어 마지막 한 칸은 남긴다.
+        assert_eq!(agent(&mut b, "b2"), 409);
+        assert_eq!(agent(&mut a, "a3"), 409);
+        // 사람이 부른 턴(keepFree 없음)은 마지막 칸을 쓴다.
+        assert_eq!(acquire(&mut b, "b2"), 200);
+        assert_eq!(acquire(&mut a, "a3"), 409);
+    }
+
+    #[test]
+    fn forged_rows_cannot_raise_the_limit() {
+        // 가용 4GB → 상한 4. 남의 줄이 미래 시각·큰 상한을 적어도, 칸 수를 터무니없이 적어도 더 받지 않는다.
+        let avail = Arc::new(Mutex::new(4u64));
+        let clock = Arc::new(Mutex::new(1_000_000u64));
+        let (mut a, _b, path) = pair("forge", avail, clock);
+        let forged = |rows: Value| {
+            std::fs::write(&path, json!({"v": 1, "rows": rows}).to_string()).unwrap();
+        };
+        forged(json!([{"pid": 200, "held": 0, "at": 1, "probedAt": u64::MAX - 1, "limit": 4000}]));
+        for k in ["a1", "a2", "a3", "a4"] {
+            assert_eq!(acquire(&mut a, k), 200);
+        }
+        assert_eq!(acquire(&mut a, "a5"), 409);
+        assert_eq!(a.max(), Some(4));
+        // 간격 안의 더 큰 상한도 남의 것이면 믿지 않는다.
+        forged(json!([
+            {"pid": 100, "held": 4, "at": 1},
+            {"pid": 200, "held": 0, "at": 1, "probedAt": 1_000_000, "limit": 4000}
+        ]));
+        assert_eq!(acquire(&mut a, "a5"), 409);
+        // 칸 수가 넘치는 줄은 버린다 — 합계가 음수로 돌아 받는 일이 없다.
+        forged(json!([{"pid": 200, "held": u64::MAX, "at": 1}]));
+        assert_eq!(acquire(&mut a, "a5"), 409);
+        assert_eq!(ledger_rows(&path), [(100, 4)]);
+    }
+
+    #[test]
+    fn floor_of_two_is_for_the_device_not_each_operator() {
+        // 가용이 바닥 — 기기 전체에서 하한 2만 돈다(오퍼레이터마다 2가 아니다).
+        let avail = Arc::new(Mutex::new(0u64));
+        let clock = Arc::new(Mutex::new(1_000_000u64));
+        let (mut a, mut b, _) = pair("floor", avail, clock);
+        assert_eq!(acquire(&mut a, "a1"), 200);
+        assert_eq!(acquire(&mut b, "b1"), 200);
+        assert_eq!(acquire(&mut b, "b2"), 409);
+        assert_eq!(acquire(&mut a, "a2"), 409);
+        assert_eq!(a.max(), Some(2));
+    }
+
+    #[test]
+    fn dead_operator_rows_are_cleared_and_held_lock_falls_back_to_own_count() {
+        let avail = Arc::new(Mutex::new(4u64));
+        let clock = Arc::new(Mutex::new(1_000_000u64));
+        let (mut a, _b, path) = pair("dead", Arc::clone(&avail), Arc::clone(&clock));
+        // 죽은 pid 300 이 칸 9개를 쥔 채 남았다 — 치우고 센다.
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        v["rows"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"pid": 300, "held": 9, "at": 1}));
+        std::fs::write(&path, v.to_string()).unwrap();
+        assert_eq!(acquire(&mut a, "a1"), 200);
+        assert_eq!(ledger_rows(&path), [(100, 1), (200, 0)]);
+        // 살아 있는 남이 잠금을 쥐고 있다 — 기다리다 옛 판정(자기 턴만)으로 받는다. 장부는 그대로다.
+        let lock = path.with_file_name(format!("{LEDGER_FILE}.lock"));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        std::fs::write(&lock, format!("{} {now} x\n", std::process::id())).unwrap();
+        assert_eq!(acquire(&mut a, "a2"), 200);
+        assert_eq!(a.in_use(), 2);
+        assert_eq!(ledger_rows(&path), [(100, 1), (200, 0)]);
+        std::fs::remove_file(&lock).unwrap();
+    }
+
+    #[test]
+    fn fixed_limit_does_not_use_the_ledger() {
+        let d = std::env::temp_dir().join(format!("hk-slots-{}-fixed", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let path = d.join(LEDGER_FILE);
+        let mut s = slots(Some(2));
+        s.share(Ledger::new(path.clone()));
+        assert_eq!(acquire(&mut s, "a"), 200);
+        assert!(!path.exists());
     }
 
     #[test]
