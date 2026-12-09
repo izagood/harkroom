@@ -45,12 +45,12 @@ fn wide(p: &Path) -> Vec<u16> {
         .collect()
 }
 
-fn last_err() -> io::Error {
+pub(crate) fn last_err() -> io::Error {
     io::Error::last_os_error()
 }
 
 /// `LocalAlloc` 으로 받은 것을 놓는다.
-struct Local(*mut core::ffi::c_void);
+pub(crate) struct Local(pub(crate) *mut core::ffi::c_void);
 impl Drop for Local {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -66,6 +66,11 @@ fn token_info(class: i32) -> io::Result<Vec<u8>> {
         return Err(last_err());
     }
     let tok = unsafe { OwnedHandle::from_raw_handle(tok) };
+    token_info_of(&tok, class)
+}
+
+/// 주어진 토큰(`TOKEN_QUERY` 로 열림)의 정보 한 칸을 바이트로 받는다.
+pub(crate) fn token_info_of(tok: &OwnedHandle, class: i32) -> io::Result<Vec<u8>> {
     let mut len = 0u32;
     unsafe { GetTokenInformation(tok.as_raw_handle(), class, null_mut(), 0, &mut len) };
     if len == 0 {
@@ -88,6 +93,19 @@ fn token_info(class: i32) -> io::Result<Vec<u8>> {
     let bytes =
         unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), buf.len() * 8) }.to_vec();
     Ok(bytes)
+}
+
+/// 토큰 정보(`TokenUser`) 바이트의 SID 가 이 프로세스 사용자 SID 와 같은가.
+pub(crate) fn token_user_is_me(info: &mut [u8]) -> io::Result<bool> {
+    let theirs = unsafe { (*(info.as_mut_ptr() as *const TOKEN_USER)).User.Sid };
+    sid_is_me(theirs)
+}
+
+/// 이 SID 가 이 프로세스 사용자 SID 와 같은가.
+pub(crate) fn sid_is_me(sid: PSID) -> io::Result<bool> {
+    let mut mine = token_info(TokenUser)?;
+    let me = unsafe { (*(mine.as_mut_ptr() as *const TOKEN_USER)).User.Sid };
+    Ok(!sid.is_null() && unsafe { EqualSid(sid, me) } != 0)
 }
 
 /// 이 프로세스 사용자 SID(`TokenUser`)를 SDDL 문자열(`S-1-5-21-…`)로.
