@@ -111,6 +111,7 @@ async fn two_devices_cannot_hold_one_thread_at_once() {
                 root: &root,
                 holder: &holder,
                 ttl_secs: 90,
+                work: "",
             };
             // 상한이 켜진 갈래와 꺼진 갈래를 섞는다.
             let cap = if n % 2 == 0 { Some(16) } else { None };
@@ -293,6 +294,7 @@ async fn gate_refuses_an_outdated_device_but_not_its_running_turn() {
         root: &w.root,
         holder: "runner-a",
         ttl_secs: 90,
+        work: "",
     };
     assert!(matches!(
         claim(&pool, want, None).await.unwrap(),
