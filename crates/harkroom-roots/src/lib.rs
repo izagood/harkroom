@@ -118,6 +118,29 @@ pub fn pipe_name_prefix(user_sid: &str, base_url: &str) -> String {
     )
 }
 
+/// 뿌리 경로에서 pipe 이름 앞부분을 짓는다 — 클라이언트(CLI·러너)는 base URL 없이 뿌리만 안다.
+///
+/// 뿌리의 마지막 칸은 커뮤니티 해시(`COMMUNITY_ROOT_HASH_LENGTH` 자, 충돌 시 `COMMUNITY_ROOT_HASH_FALLBACK_LENGTH` 자)이고,
+/// 둘 다 같은 sha256 의 앞부분이라 앞 8자가 [`pipe_name_prefix`] 의 커뮤니티 칸과 같다. 마지막 칸이 그 꼴이 아니면
+/// (`--app-data` 밖의 임의 뿌리 등) `None` — 클라이언트는 「오퍼레이터 없음」으로 읽는다.
+pub fn pipe_name_prefix_for_root(user_sid: &str, root: &str) -> Option<String> {
+    let last = root
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()?;
+    let ok_len = last.len() == COMMUNITY_ROOT_HASH_LENGTH
+        || last.len() == COMMUNITY_ROOT_HASH_FALLBACK_LENGTH;
+    if !ok_len || !last.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let sid = Sha256::digest(user_sid.as_bytes());
+    let sid8: String = sid.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    Some(format!(
+        "{PIPE_NAME_HEAD}-{sid8}-{}",
+        &last[..COMMUNITY_ROOT_HASH_LENGTH]
+    ))
+}
+
 /// 앞부분 + 무작위 접미사(소문자 16진수 16자) → 네임스페이스를 붙인 전체 이름. 접미사 꼴이 틀리면 `None`.
 ///
 /// 접미사는 **비밀이 아니다**(같은 사용자는 이름 파일을 읽을 수 있다). 막는 것은 남이 이름을 미리 쥐어 두는 선점뿐이고,

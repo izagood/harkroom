@@ -27,8 +27,9 @@ use windows_sys::Win32::Security::Authorization::{
     SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, RevertToSelf, SECURITY_ATTRIBUTES,
-    TOKEN_QUERY, TokenUser,
+    GetSidSubAuthority, GetSidSubAuthorityCount, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    PSID, RevertToSelf, SECURITY_ATTRIBUTES, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    TokenIntegrityLevel, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
@@ -324,6 +325,12 @@ impl Write for &Stream {
     }
 }
 
+/// 붙은 상대가 이 프로세스와 같은 사용자인가 — 두 OS 공통 이름. Windows 는 `Stream::connect` 가 hello 전에
+/// pipe 소유자·서버 프로세스 사용자·무결성(medium 이상)을 이미 확인했으므로 연결이 있으면 참이다.
+pub fn peer_is_me(_sock: &Stream) -> bool {
+    true
+}
+
 /// 클라이언트 쪽 확인: pipe 객체 소유자가 나이고, 서버 프로세스 토큰 사용자도 나다. 둘 다 통과해야 한다
 /// (서버 PID 는 재사용 경합이 있어 소유자 확인이 주 판정이다).
 fn verify_server(h: &OwnedHandle) -> io::Result<()> {
@@ -371,7 +378,33 @@ fn verify_server(h: &OwnedHandle) -> io::Result<()> {
     if !token_user_is_me(&token_info_of(&tok, TokenUser)?)? {
         return Err(denied());
     }
+    // 같은 사용자라도 낮은 무결성(샌드박스·브라우저 렌더러 등) 프로세스가 이름을 먼저 쥐었을 수 있다 — medium 미만이면 거절.
+    if integrity_rid(&token_info_of(&tok, TokenIntegrityLevel)?)? < SECURITY_MANDATORY_MEDIUM_RID {
+        return Err(denied());
+    }
     Ok(())
+}
+
+/// `SECURITY_MANDATORY_MEDIUM_RID`(winnt.h). 기능 플래그 하나를 더 켜지 않으려고 값을 둔다.
+const SECURITY_MANDATORY_MEDIUM_RID: u32 = 0x2000;
+
+/// `TokenIntegrityLevel` 정보의 무결성 RID(라벨 SID 의 마지막 하위 권한). 꼴이 틀리면 오류(닫힌 쪽).
+fn integrity_rid(info: &crate::privfs::windows::TokenInfo) -> io::Result<u32> {
+    let sid = unsafe { (*info.as_ptr::<TOKEN_MANDATORY_LABEL>()).Label.Sid };
+    if sid.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "no integrity label",
+        ));
+    }
+    let n = unsafe { *GetSidSubAuthorityCount(sid) };
+    if n == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "bad integrity label",
+        ));
+    }
+    Ok(unsafe { *GetSidSubAuthority(sid, u32::from(n) - 1) })
 }
 
 /// 서버 쪽 확인: 붙은 클라이언트의 토큰 사용자가 나인가. Impersonate → 스레드 토큰 → RevertToSelf.
