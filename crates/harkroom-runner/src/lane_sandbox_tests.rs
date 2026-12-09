@@ -1,7 +1,10 @@
 use super::*;
 use std::fs;
 use std::path::PathBuf;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
+#[cfg(unix)]
 fn dir(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("hr-lane-sandbox-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
@@ -9,6 +12,7 @@ fn dir(tag: &str) -> PathBuf {
     d
 }
 
+#[cfg(unix)]
 fn exe(p: &Path, mode: u32) {
     fs::write(p, "#!/bin/sh\n").unwrap();
     fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
@@ -31,7 +35,33 @@ fn only_linux_claude_lane_needs_bwrap() {
     }
 }
 
+/// 결정 #9(소유자 2026-12-10) — Windows lane 턴은 실측 전까지 하네스와 상관없이 막는다. 다른 OS 는 이 관문을 쓰지 않는다.
 #[test]
+fn windows_blocks_every_lane_turn() {
+    assert!(lane_blocked_on_os("windows"));
+    for os in ["linux", "macos", "freebsd"] {
+        assert!(!lane_blocked_on_os(os), "{os}");
+    }
+}
+
+/// 이 기기가 Windows 면 bwrap 유무와 상관없이 어느 하네스든 lane 턴이 막힌다.
+#[test]
+#[cfg(windows)]
+fn sandbox_missing_on_windows_for_every_harness() {
+    for h in [
+        AgentHarness::ClaudeCode,
+        AgentHarness::Opencode,
+        AgentHarness::Codex,
+        AgentHarness::Kilo,
+        AgentHarness::Pi,
+        AgentHarness::Omp,
+    ] {
+        assert!(lane_sandbox_missing(h), "{}", h.as_str());
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn bwrap_on_path_is_found_only_when_executable() {
     let d = dir("path");
     let bin = d.join("bin");
@@ -58,6 +88,7 @@ fn bwrap_on_path_is_found_only_when_executable() {
 }
 
 #[test]
+#[cfg(unix)]
 fn managed_settings_bwrap_path_counts() {
     let d = dir("managed");
     let tool = d.join("my-bwrap");

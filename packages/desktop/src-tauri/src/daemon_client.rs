@@ -1600,7 +1600,7 @@ fn retire_operator_at(paths: &EndpointPaths, mine: &[PathBuf], lines: &mut Vec<S
             return;
         }
         let Some(rec) = read_pid_record(&paths.pid) else {
-            lines.push(format!("스위치 바뀜: `{}` 에 소켓은 있는데 pid 기록이 없어 건너뛴다", paths.dir.display()));
+            lines.push(format!("스위치 바뀜: `{}` 에 접속 자리 파일은 있는데 pid 기록이 없어 건너뛴다", paths.dir.display()));
             return;
         };
         if rec.pid == 0 || rec.entry_path.is_empty() {
