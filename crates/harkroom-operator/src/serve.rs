@@ -131,6 +131,16 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             .unwrap_or(option_env!("HARKROOM_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")))
             .to_string(),
     };
+    // 관리자(승격)로 뜨면 만드는 폴더·파일·pipe 의 소유자가 Administrators 가 되어 소유자 확인이 어긋난다 — 자리를
+    // 잡기 전에 거부한다(설계 §5.1). 못 재면 닫힌 쪽(거부)이다.
+    #[cfg(windows)]
+    if !matches!(harkroom_os::privfs::is_elevated(), Ok(false)) {
+        return (
+            json!({"ok": false, "error": "관리자 권한(승격)으로는 오퍼레이터를 띄우지 않는다 — 일반 사용자로 다시 실행"})
+                .to_string(),
+            1,
+        );
+    }
     let auto_update = crate::auto_update::mode_for(args, flag(args, "--launch-nonce").is_some());
     let state = ServerState::new(identity.clone(), launch);
     match claim(&root, &identity) {
@@ -138,6 +148,7 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             listener,
             paths,
             token,
+            connect_addr,
             // 자리(Windows 는 lock 파일 핸들)는 이 갈래가 끝날 때(= accept_loop 가 끝날 때)까지 쥔다.
             guard: _claim_guard,
         }) => {
@@ -294,7 +305,8 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                             (auto_update == crate::auto_update::Mode::On)
                                 .then(|| crate::auto_update::CHANNEL.to_string())
                         });
-                let socket_path = paths.socket_path.clone();
+                // 러너·하네스가 붙을 주소 — Windows 는 소켓 경로가 아니라 pipe 이름이다.
+                let socket_path = connect_addr.clone();
                 move || {
                     let Some(state) = weak.upgrade() else { return };
                     let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
