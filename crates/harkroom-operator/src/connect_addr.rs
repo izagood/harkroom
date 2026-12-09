@@ -23,6 +23,8 @@ pub fn connect_address(root: &str, paths: &EndpointPaths) -> io::Result<String> 
     let none = || io::Error::new(io::ErrorKind::NotFound, "operator pipe name not found");
     let sid = harkroom_os::privfs::current_user_sid_string()?;
     let prefix = harkroom_roots::pipe_name_prefix_for_root(&sid, root).ok_or_else(none)?;
+    // 이름 파일은 **신원이 아니라 길잡이**다 — 소유자를 보지 않는다. 남이 쓴 이름이 끼어도 내 앞부분과 맞아야 하고,
+    // 붙을 때 `Stream::connect` 가 pipe 소유자·서버 프로세스 사용자·무결성을 확인해 거절한다.
     let f = harkroom_os::privfs::open_read_nofollow(std::path::Path::new(&paths.pipe_name_path))?;
     let mut s = String::new();
     f.take(MAX_PIPE_NAME_FILE_BYTES).read_to_string(&mut s)?;
