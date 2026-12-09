@@ -443,7 +443,9 @@ pub fn claude_project_roots_under(root: &Path) -> Vec<PathBuf> {
 
 // ── 알리기 ───────────────────────────────────────────────────────────────────
 
+/// 세션 키 → (채널, 스레드 뿌리). 턴 키(`…#작업`)면 작업을 뗀다 — 알림은 스레드로 간다.
 fn ref_of(key: &str) -> Option<(String, String)> {
+    let key = crate::mention_ledger::thread_of_turn_key(key);
     let (c, t) = key.split_once('/')?;
     (!c.is_empty() && !t.is_empty() && !t.contains('/')).then(|| (c.to_string(), t.to_string()))
 }

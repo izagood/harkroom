@@ -98,6 +98,8 @@ fn root_from_key() {
     assert_eq!(root_from_thread_key("c1/r1"), Some("r1"));
     assert_eq!(root_from_thread_key("c1/_root"), None);
     assert_eq!(root_from_thread_key("c1/"), None);
+    assert_eq!(root_from_thread_key("c1/r1#w1"), Some("r1"));
+    assert_eq!(root_from_thread_key("c1/_root#w1"), None);
 }
 
 /// 턴 연결 nit ②(#1982): 서버가 `source: agent` 로 돌려준 값도 argv 로 가므로 모양을 본다 — 틀리면 에이전트 설정 값으로.

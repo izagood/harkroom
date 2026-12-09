@@ -34,6 +34,31 @@ pub fn thread_key(channel_id: &str, thread_root_id: Option<&str>) -> String {
     format!("{channel_id}/{}", thread_root_id.unwrap_or("_root"))
 }
 
+/// 턴 키를 스레드 키와 작업으로 가르는 구분자. `/` 가 아니어야 한다 — 열쇠를 `/` 로 자르는 곳(오퍼레이터
+/// `thread_of_key` 의 `rsplit_once('/')` 등)이 작업까지 뿌리로 읽는다.
+pub const WORK_SEP: char = '#';
+
+/// 턴 키(P2a C) — 작업이 있으면 `채널/뿌리#작업`, 없으면 스레드 키 그대로다(스위치가 꺼져 있으면 늘 없음 →
+/// 지금 키와 한 글자도 다르지 않다). 세션·작업 폴더·턴 칸·임대가 이 키로 작업마다 나뉜다.
+pub fn work_turn_key(thread_key: &str, work: Option<&str>) -> String {
+    match work.filter(|w| !w.is_empty()) {
+        Some(w) => format!("{thread_key}{WORK_SEP}{w}"),
+        None => thread_key.to_string(),
+    }
+}
+
+/// 턴 키 → 스레드 키(`#작업` 을 뗀다). 스레드 단위로 보는 곳(사람 제어·스레드 모델·고정 계정·표지)이 쓴다.
+pub fn thread_of_turn_key(key: &str) -> &str {
+    key.split_once(WORK_SEP).map_or(key, |(t, _)| t)
+}
+
+/// 턴 키의 작업. 작업 없는 키(`''`, 스레드 전체)면 `None`.
+pub fn work_of_turn_key(key: &str) -> Option<&str> {
+    key.split_once(WORK_SEP)
+        .map(|(_, w)| w)
+        .filter(|w| !w.is_empty())
+}
+
 /// 멘션 줄 하나의 스레드 키(앵커 기준).
 pub fn mention_thread_key(mention: &Value) -> String {
     let channel = mention
