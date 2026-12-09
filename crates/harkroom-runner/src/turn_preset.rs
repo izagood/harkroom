@@ -136,7 +136,11 @@ pub mod claude {
             return Ok(Vec::new());
         }
         let bin = a.operator_bin;
-        let mut allow = vec![format!("Bash({bin} merge:*)")];
+        // push 래퍼(`harkroom-operator push <repo> <branch>`) — 명령에 경로가 없어 규칙 하나로 끝난다. 범위·막음은 래퍼가 쥔다.
+        let mut allow = vec![
+            format!("Bash({bin} merge:*)"),
+            format!("Bash({bin} push:*)"),
+        ];
         if !a.api_connectors.is_empty() {
             allow.push(format!("Bash({bin} api:*)"));
         }
@@ -807,6 +811,7 @@ mod tests {
         assert_eq!(r[0], "--disallowedTools");
         let allow_at = r.iter().position(|x| x == "--allowedTools").unwrap();
         assert_eq!(r[allow_at + 1], "Bash(/op merge:*)");
+        assert_eq!(r[allow_at + 2], "Bash(/op push:*)");
         assert!(!r.iter().any(|x| x == "Bash(/op api:*)"));
         assert!(!r.iter().any(|x| x == GRANT_DELEGATE_TOOL));
         assert!(r.iter().any(|x| x == PERMISSION_REQUEST_TOOL));
