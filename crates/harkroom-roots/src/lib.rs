@@ -81,6 +81,10 @@ pub struct EndpointPaths {
     pub socket_path: String,
     pub pid_path: String,
     pub token_path: String,
+    /// Windows 에서 지금 pipe 이름 한 줄을 적어 두는 파일(`operator-v1.pipe`). 유닉스는 쓰지 않는다.
+    pub pipe_name_path: String,
+    /// Windows 단일 실행 lock 파일(`operator-v1.lock`, 공유 없이 열어 쥔다). 유닉스는 쓰지 않는다.
+    pub lock_path: String,
 }
 
 pub fn daemon_endpoint_paths(root: &str) -> EndpointPaths {
@@ -90,8 +94,78 @@ pub fn daemon_endpoint_paths(root: &str) -> EndpointPaths {
         socket_path: join(&[&dir, &format!("{base}.sock")]),
         pid_path: join(&[&dir, &format!("{base}.pid")]),
         token_path: join(&[&dir, &format!("{base}.token")]),
+        pipe_name_path: join(&[&dir, &format!("{base}.pipe")]),
+        lock_path: join(&[&dir, &format!("{base}.lock")]),
         dir,
     }
+}
+
+/// Windows named pipe 이름의 머리(`harkroom-op`). 전체 이름은 `\\.\pipe\harkroom-op-<SID해시8>-<커뮤니티해시8>-<무작위16hex>`.
+pub const PIPE_NAME_HEAD: &str = "harkroom-op";
+/// pipe 이름 앞에 붙는 Windows 네임스페이스.
+pub const PIPE_NAMESPACE: &str = r"\\.\pipe\";
+/// 무작위 접미사 길이(16진수 글자 수).
+pub const PIPE_SUFFIX_HEX_LENGTH: usize = 16;
+
+/// pipe 이름의 정해진 앞부분 — `harkroom-op-<sha256(사용자 SID 문자열) 앞 8자>-<커뮤니티 해시 8자>`.
+///
+/// 사용자 SID 를 넣는 까닭: 한 기계의 다른 사용자 오퍼레이터와 이름이 겹치지 않게. 커뮤니티를 넣는 까닭: 오퍼레이터는
+/// 커뮤니티마다 하나씩 뜬다. 해시 길이는 커뮤니티 뿌리가 16자로 비켜도 8자로 둔다 — 이름 파일이 뿌리 안에 있어
+/// 클라이언트는 이 앞부분을 「이름 파일 내용이 내 것인가」 확인에만 쓴다.
+pub fn pipe_name_prefix(user_sid: &str, base_url: &str) -> String {
+    let sid = Sha256::digest(user_sid.as_bytes());
+    let sid8: String = sid.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    format!(
+        "{PIPE_NAME_HEAD}-{sid8}-{}",
+        community_root_hash(base_url, COMMUNITY_ROOT_HASH_LENGTH)
+    )
+}
+
+/// 뿌리 경로에서 pipe 이름 앞부분을 짓는다 — 클라이언트(CLI·러너)는 base URL 없이 뿌리만 안다.
+///
+/// 뿌리의 마지막 칸은 커뮤니티 해시(`COMMUNITY_ROOT_HASH_LENGTH` 자, 충돌 시 `COMMUNITY_ROOT_HASH_FALLBACK_LENGTH` 자)이고,
+/// 둘 다 같은 sha256 의 앞부분이라 앞 8자가 [`pipe_name_prefix`] 의 커뮤니티 칸과 같다. 마지막 칸이 그 꼴이 아니면
+/// (`--app-data` 밖의 임의 뿌리 등) `None` — 클라이언트는 「오퍼레이터 없음」으로 읽는다.
+pub fn pipe_name_prefix_for_root(user_sid: &str, root: &str) -> Option<String> {
+    let last = root
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()?;
+    let ok_len = last.len() == COMMUNITY_ROOT_HASH_LENGTH
+        || last.len() == COMMUNITY_ROOT_HASH_FALLBACK_LENGTH;
+    if !ok_len || !last.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let sid = Sha256::digest(user_sid.as_bytes());
+    let sid8: String = sid.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    Some(format!(
+        "{PIPE_NAME_HEAD}-{sid8}-{}",
+        &last[..COMMUNITY_ROOT_HASH_LENGTH]
+    ))
+}
+
+/// 앞부분 + 무작위 접미사(소문자 16진수 16자) → 네임스페이스를 붙인 전체 이름. 접미사 꼴이 틀리면 `None`.
+///
+/// 접미사는 **비밀이 아니다**(같은 사용자는 이름 파일을 읽을 수 있다). 막는 것은 남이 이름을 미리 쥐어 두는 선점뿐이고,
+/// 누가 서버인지는 접속한 핸들의 소유자·서버 프로세스 사용자 확인이 맡는다.
+pub fn pipe_full_name(prefix: &str, suffix: &str) -> Option<String> {
+    is_pipe_suffix(suffix).then(|| format!("{PIPE_NAMESPACE}{prefix}-{suffix}"))
+}
+
+fn is_pipe_suffix(s: &str) -> bool {
+    s.len() == PIPE_SUFFIX_HEX_LENGTH && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// 이름 파일(`operator-v1.pipe`) 내용을 검사해 전체 pipe 이름을 돌려준다. 끝 줄바꿈 하나만 허용하고, 앞부분이 기대한
+/// `prefix` 와 다르거나 접미사 꼴이 틀리면 `None` — 클라이언트는 이것을 「오퍼레이터 없음」으로 읽는다.
+///
+/// 이름 파일은 오퍼레이터가 다시 뜰 때마다 바뀐다 → 클라이언트는 **접속을 시도할 때마다 다시 읽는다**(캐시하지 않는다).
+pub fn parse_pipe_name_file(contents: &str, prefix: &str) -> Option<String> {
+    let line = contents.strip_suffix('\n').unwrap_or(contents);
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let rest = line.strip_prefix(PIPE_NAMESPACE)?;
+    let suffix = rest.strip_prefix(prefix)?.strip_prefix('-')?;
+    pipe_full_name(prefix, suffix)
 }
 
 /// `resolveCommunityRoot` 의 결과.

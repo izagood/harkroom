@@ -1,8 +1,8 @@
 use super::*;
+use harkroom_os::ipc::{Listener, Stream};
 use harkroom_roots::daemon_endpoint_paths;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 
 const URL: &str = "http://c.example.com";
 const AGENT: &str = "11111111-2222-4333-8444-555555555555";
@@ -50,10 +50,10 @@ where
     chmod(&paths.dir, 0o700);
     std::fs::write(&paths.token_path, "sock-tok\n").unwrap();
     chmod(&paths.token_path, 0o600);
-    let listener = UnixListener::bind(&paths.socket_path).unwrap();
+    let listener = Listener::bind(&paths.socket_path).unwrap();
     std::thread::spawn(move || {
         let (sock, _) = listener.accept().unwrap();
-        let mut w: UnixStream = sock.try_clone().unwrap();
+        let mut w: Stream = sock.try_clone().unwrap();
         let mut r = BufReader::new(sock);
         let mut seen = Vec::new();
         let mut line = String::new();

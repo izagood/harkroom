@@ -22,7 +22,7 @@ use crate::forward::Transport;
 use crate::index::{parse_index, read_roots_index, roots_index_path};
 use crate::local_agents::LocalAgents;
 use crate::local_register::{RegisterInput, claim_transport, register};
-use harkroom_os::ipc::UnixStream;
+use harkroom_os::ipc::Stream;
 use harkroom_roots::{
     COMMUNITY_ROOT_HASH_FALLBACK_LENGTH, COMMUNITY_ROOT_HASH_LENGTH, CommunityRootResolution,
     DAEMON_PROTOCOL_VERSION, OperatorRootsIndex, SOCKET_PATH_LIMIT_BYTES, community_root_hash,
@@ -239,10 +239,20 @@ pub fn register_via_running_operator(
     timeout: Duration,
 ) -> Result<Option<Value>, String> {
     let paths = daemon_endpoint_paths(root);
+    #[cfg(unix)]
     let Ok(token) = std::fs::read_to_string(&paths.token_path) else {
         return Ok(None);
     };
-    let Ok(sock) = UnixStream::connect(&paths.socket_path) else {
+    // Windows 는 토큰을 내 소유·비공개 DACL·보통 파일일 때만 읽는다(`account_cli` 와 같은 확인). 아니면 도는 오퍼레이터가
+    // 없는 것으로 치고 파일 길로 간다.
+    #[cfg(windows)]
+    let Ok(Some(token)) = crate::account_cli::read_socket_token(&paths.token_path) else {
+        return Ok(None);
+    };
+    let Ok(addr) = crate::connect_addr::connect_address(root, &paths) else {
+        return Ok(None);
+    };
+    let Ok(sock) = Stream::connect(&addr) else {
         return Ok(None);
     };
     let _ = sock.set_read_timeout(Some(timeout));
@@ -574,7 +584,7 @@ pub fn register_main(
 mod tests {
     use super::*;
     use crate::forward::HttpReply;
-    use std::os::unix::net::UnixListener;
+    use harkroom_os::ipc::Listener;
     use std::sync::Mutex;
 
     const URL: &str = "http://c.example.com";
@@ -910,7 +920,7 @@ mod tests {
         let paths = daemon_endpoint_paths(root);
         std::fs::create_dir_all(&paths.dir).unwrap();
         std::fs::write(&paths.token_path, format!("{token}\n")).unwrap();
-        let listener = UnixListener::bind(&paths.socket_path).unwrap();
+        let listener = Listener::bind(&paths.socket_path).unwrap();
         std::thread::spawn(move || {
             let (sock, _) = listener.accept().unwrap();
             let mut w = sock.try_clone().unwrap();
@@ -938,7 +948,7 @@ mod tests {
         let paths = daemon_endpoint_paths(&root);
         std::fs::create_dir_all(&paths.dir).unwrap();
         std::fs::write(&paths.token_path, "sock-tok\n").unwrap();
-        let listener = UnixListener::bind(&paths.socket_path).unwrap();
+        let listener = Listener::bind(&paths.socket_path).unwrap();
         let reply = payload.clone();
         let h = std::thread::spawn(move || {
             let (sock, _) = listener.accept().unwrap();

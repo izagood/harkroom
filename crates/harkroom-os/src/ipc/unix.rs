@@ -32,10 +32,21 @@ pub fn peer_uid(sock: &UnixStream) -> Option<u32> {
     }
 }
 
+/// 붙은 상대가 이 프로세스와 같은 사용자인가(유닉스: 상대 uid == euid). 두 OS 공통 이름 — Windows 는 `connect` 가
+/// 이미 pipe 소유자·서버 프로세스 사용자·무결성을 확인했으므로 늘 참이다.
+pub fn peer_is_me(sock: &UnixStream) -> bool {
+    // SAFETY: 인자 없는 조회.
+    peer_uid(sock) == Some(unsafe { libc::geteuid() })
+}
+
 /// 이 메타데이터가 소켓 파일인가(`lstat` 결과에 쓴다 — 링크는 소켓이 아니다).
 pub fn is_socket_file(m: &Metadata) -> bool {
     m.file_type().is_socket()
 }
+
+/// 두 OS 공통 이름 — 유닉스에서는 표준 소켓 타입 그대로다(Windows 는 named pipe `Stream`·`Listener`).
+pub type Stream = UnixStream;
+pub type Listener = UnixListener;
 
 #[cfg(test)]
 mod tests {
@@ -47,6 +58,7 @@ mod tests {
         // SAFETY: 인자 없는 조회.
         let me = unsafe { libc::geteuid() };
         assert_eq!(peer_uid(&a), Some(me));
+        assert!(peer_is_me(&a));
     }
 
     #[test]

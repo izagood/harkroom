@@ -10,30 +10,62 @@
 //! 이유로 실패하면(권한·자원 부족 등) 판정하지 않고 오류로 물러난다 — 살아 있는 오퍼레이터의 이름을 빼앗지 않는다.
 //! 지울 때는 격리 이름으로 rename 한 뒤 inode 가 증거를 세운 그 파일인지 보고, 아니면 되돌린다.
 //! 아직 옮기지 않은 것: 하드링크 미지원 파일시스템 폴백(macOS APFS 는 하드링크를 지원한다).
-use harkroom_os::ipc::{UnixListener, UnixStream};
+//!
+//! Windows(W2a, 설계 internal#8 §2.1)는 흐름이 다르다: 단일 실행 판정은 보호 폴더 안 **lock 파일**(공유 없이 열어 쥔다)이
+//! 맡고, pipe 는 `harkroom-op-<SID해시8>-<커뮤니티해시8>-<무작위16hex>` 로 매번 새 이름을 만든 뒤 그 이름을 이름 파일
+//! (`operator-v1.pipe`)에 tmp→rename 으로 적는다. 오퍼레이터가 죽으면 lock 은 OS 가 풀고 pipe 는 사라지므로 잔해 판정
+//! (triple evidence·inode)은 유닉스 전용이다.
+use harkroom_os::ipc::Listener;
+#[cfg(unix)]
+use harkroom_os::ipc::Stream;
 use harkroom_proto::p3::DaemonIdentity;
 use harkroom_roots::{EndpointPaths, daemon_endpoint_paths};
 use std::fs;
-use std::io::{ErrorKind, Read, Write};
+use std::io::Write;
+#[cfg(unix)]
+use std::io::{ErrorKind, Read};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
+#[cfg(unix)]
 const MAX_CLAIM_ATTEMPTS: u32 = 3;
+
+/// 자리를 쥐고 있는 동안 살려 둘 것. 유닉스는 정규 소켓 이름이 자리라 따로 쥘 것이 없고, Windows 는 lock 파일 핸들이다
+/// — 이 값을 버리면 lock 이 풀린다. 서버가 도는 동안 끝까지 쥔다.
+#[derive(Debug)]
+pub struct ClaimGuard {
+    #[cfg(windows)]
+    _lock: fs::File,
+}
 
 #[derive(Debug)]
 pub enum ClaimOutcome {
     Claimed {
-        listener: UnixListener,
+        listener: Listener,
         paths: EndpointPaths,
         token: String,
+        guard: ClaimGuard,
     },
     /// 살아 있는 오퍼레이터가 이 뿌리를 쓴다.
     Occupied { paths: EndpointPaths },
 }
 
 /// `/dev/urandom` 에서 `n` 바이트를 16진수로.
+#[cfg(unix)]
 pub fn random_hex(n: usize) -> std::io::Result<String> {
     let mut b = vec![0u8; n];
     fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// OS 난수(`ring` 의 SystemRandom = BCryptGenRandom)에서 `n` 바이트를 16진수로.
+#[cfg(windows)]
+pub fn random_hex(n: usize) -> std::io::Result<String> {
+    use ring::rand::SecureRandom;
+    let mut b = vec![0u8; n];
+    ring::rand::SystemRandom::new()
+        .fill(&mut b)
+        .map_err(|_| std::io::Error::other("OS 난수를 읽지 못했다"))?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
@@ -45,6 +77,7 @@ fn write_private(path: &str, body: &[u8]) -> std::io::Result<()> {
     fs::rename(&tmp, path)
 }
 
+#[cfg(unix)]
 /// connect 한 번의 결과(TS `probeSocket`). `Other` 는 잔해 판정에 쓰지 않는다(C1).
 #[derive(Debug)]
 pub enum Probe {
@@ -54,6 +87,7 @@ pub enum Probe {
     Other(std::io::Error),
 }
 
+#[cfg(unix)]
 pub fn probe_socket(path: &str) -> Probe {
     // 소켓이 아닌 파일(보통 파일·심볼릭 링크 등)은 잔해가 아니다. Linux 는 이런 파일에 connect 하면 ECONNREFUSED 를
     // 돌려줘(macOS 는 다른 오류) 잔해로 읽힐 수 있으므로 connect 전에 lstat 으로 갈라 판정을 보류한다(C1).
@@ -65,7 +99,7 @@ pub fn probe_socket(path: &str) -> Probe {
             "엔드포인트 이름이 소켓이 아니다",
         ));
     }
-    match UnixStream::connect(path) {
+    match Stream::connect(path) {
         Ok(_) => Probe::Connected,
         Err(e) => match e.kind() {
             ErrorKind::ConnectionRefused => Probe::Refused,
@@ -75,12 +109,15 @@ pub fn probe_socket(path: &str) -> Probe {
     }
 }
 
+#[cfg(unix)]
 type Inode = (u64, u64);
 
+#[cfg(unix)]
 fn snapshot_inode(path: &str) -> Option<Inode> {
     fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
+#[cfg(unix)]
 /// `kill(pid, 0)`. EPERM 은 "있는데 내 것이 아니다"라 살아 있는 쪽으로 친다(TS `isProcessAlive`).
 pub fn is_process_alive(pid: i64) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
@@ -96,11 +133,13 @@ pub fn is_process_alive(pid: i64) -> bool {
     std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
+#[cfg(unix)]
 fn read_pid(pid_path: &str) -> Option<i64> {
     let v: serde_json::Value = serde_json::from_slice(&fs::read(pid_path).ok()?).ok()?;
     v.get("pid")?.as_i64()
 }
 
+#[cfg(unix)]
 #[derive(Debug, PartialEq)]
 enum Evidence {
     Alive,
@@ -108,6 +147,7 @@ enum Evidence {
     Dead(Option<Inode>),
 }
 
+#[cfg(unix)]
 fn usable(p: Probe) -> std::io::Result<Probe> {
     match p {
         // C1 — 권한·자원 부족 같은 오류는 "죽었다"는 증거가 아니다. 판정하지 않고 물러난다.
@@ -119,6 +159,7 @@ fn usable(p: Probe) -> std::io::Result<Probe> {
     }
 }
 
+#[cfg(unix)]
 /// 3중 증거(TS `tripleEvidenceSaysDead`). `Dead` 는 증거를 세운 파일의 inode 를 들고 온다.
 fn triple_evidence(socket_path: &str, pid_path: &str) -> std::io::Result<Evidence> {
     let before = snapshot_inode(socket_path);
@@ -142,6 +183,7 @@ fn triple_evidence(socket_path: &str, pid_path: &str) -> std::io::Result<Evidenc
     Ok(Evidence::Dead(after))
 }
 
+#[cfg(unix)]
 /// 잔해로 판정된 정규 이름을 치운다(TS `reclaimSocketName`) — 격리 rename → inode 대조 → 지우거나 되돌린다.
 fn reclaim_socket_name(socket_path: &str, evidenced: Option<Inode>) -> std::io::Result<()> {
     let hold = format!(
@@ -163,6 +205,7 @@ fn reclaim_socket_name(socket_path: &str, evidenced: Option<Inode>) -> std::io::
     Ok(())
 }
 
+#[cfg(unix)]
 /// 뿌리 `root` 의 정규 소켓 이름을 잡는다. 이기면 듣는 소켓과 새 토큰을 돌려준다.
 pub fn claim(root: &str, identity: &DaemonIdentity) -> std::io::Result<ClaimOutcome> {
     let paths = daemon_endpoint_paths(root);
@@ -170,20 +213,13 @@ pub fn claim(root: &str, identity: &DaemonIdentity) -> std::io::Result<ClaimOutc
     harkroom_os::privfs::set_dir_private(std::path::Path::new(&paths.dir))?;
     for _ in 0..MAX_CLAIM_ATTEMPTS {
         let temp = format!("{}/.p{}", paths.dir, random_hex(5)?);
-        let listener = UnixListener::bind(&temp)?;
+        let listener = Listener::bind(&temp)?;
         fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))?;
         match fs::hard_link(&temp, &paths.socket_path) {
             Ok(()) => {
                 let _ = fs::remove_file(&temp);
                 let token = random_hex(32)?;
-                let pid = serde_json::to_vec(&serde_json::json!({
-                    "pid": identity.pid,
-                    "startedAtMs": identity.started_at_ms,
-                    "entryPath": identity.entry_path,
-                    "appVersion": identity.app_version,
-                    "launchNonce": identity.launch_nonce,
-                }))
-                .map_err(std::io::Error::other)?;
+                let pid = pid_record(identity)?;
                 if let Err(e) = write_private(&paths.pid_path, &pid)
                     .and_then(|()| write_private(&paths.token_path, token.as_bytes()))
                 {
@@ -195,6 +231,7 @@ pub fn claim(root: &str, identity: &DaemonIdentity) -> std::io::Result<ClaimOutc
                     listener,
                     paths,
                     token,
+                    guard: ClaimGuard {},
                 });
             }
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
@@ -220,7 +257,79 @@ pub fn claim(root: &str, identity: &DaemonIdentity) -> std::io::Result<ClaimOutc
     )))
 }
 
-#[cfg(test)]
+/// 뿌리 `root` 의 오퍼레이터 자리를 잡는다(Windows). lock 파일을 공유 없이 쥐면 이긴 것이고, 이미 누가 쥐고 있으면
+/// **점유**(살아 있는 오퍼레이터가 있다)로 물러난다. 이기면 새 무작위 접미사로 pipe 를 만들고(`FIRST_PIPE_INSTANCE`),
+/// pid·토큰을 쓴 **뒤에** 이름 파일을 적는다 — 이름 파일이 보이면 토큰도 있다.
+///
+/// pipe 생성 실패는 「이미 떠 있다」가 아니라 「내 이름을 남이 쥐었다」는 이상 신호다(이름은 매번 무작위다) — 경고하고
+/// 새 접미사로 한 번 더, 그래도 실패면 시작을 멈춘다(설계 §2.1).
+#[cfg(windows)]
+pub fn claim(root: &str, identity: &DaemonIdentity) -> std::io::Result<ClaimOutcome> {
+    use std::path::Path;
+    let paths = daemon_endpoint_paths(root);
+    harkroom_os::privfs::create_dir_all_private(Path::new(&paths.dir))?;
+    harkroom_os::privfs::set_dir_private(Path::new(&paths.dir))?;
+    let Some(lock) = harkroom_os::privfs::open_lock_exclusive(Path::new(&paths.lock_path))? else {
+        return Ok(ClaimOutcome::Occupied { paths });
+    };
+    let sid = harkroom_os::privfs::current_user_sid_string()?;
+    // 클라이언트(CLI·러너·앱)는 뿌리만 알아 뿌리에서 앞부분을 짓는다 — 서버도 같은 함수로 지어야 서로 맞는다.
+    let prefix = harkroom_roots::pipe_name_prefix_for_root(&sid, root).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("커뮤니티 뿌리의 마지막 칸이 커뮤니티 해시가 아니다: {root}"),
+        )
+    })?;
+    let (listener, full) = bind_fresh_pipe(&prefix)?;
+    let token = random_hex(32)?;
+    let pid = pid_record(identity)?;
+    write_private(&paths.pid_path, &pid)?;
+    write_private(&paths.token_path, token.as_bytes())?;
+    write_private(&paths.pipe_name_path, format!("{full}\n").as_bytes())?;
+    Ok(ClaimOutcome::Claimed {
+        listener,
+        paths,
+        token,
+        guard: ClaimGuard { _lock: lock },
+    })
+}
+
+/// 무작위 접미사로 pipe 첫 인스턴스를 만든다. 두 번 실패하면 멈춘다. 네임스페이스를 붙인 전체 이름도 돌려준다.
+#[cfg(windows)]
+fn bind_fresh_pipe(prefix: &str) -> std::io::Result<(Listener, String)> {
+    let mut last = None;
+    for _ in 0..2 {
+        let suffix = random_hex(harkroom_roots::PIPE_SUFFIX_HEX_LENGTH / 2)?;
+        let full = harkroom_roots::pipe_full_name(prefix, &suffix)
+            .ok_or_else(|| std::io::Error::other("pipe 접미사 꼴이 틀렸다"))?;
+        let name = full
+            .strip_prefix(harkroom_roots::PIPE_NAMESPACE)
+            .ok_or_else(|| std::io::Error::other("pipe 이름에 네임스페이스가 없다"))?;
+        match Listener::bind(name) {
+            Ok(l) => return Ok((l, full)),
+            Err(e) => {
+                eprintln!(
+                    "엔드포인트: 새 pipe 이름을 이미 누가 쥐었다(이상 신호) — 새 접미사로 다시: {e}"
+                );
+                last = Some(e);
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("pipe 를 만들지 못했다")))
+}
+
+fn pid_record(identity: &DaemonIdentity) -> std::io::Result<Vec<u8>> {
+    serde_json::to_vec(&serde_json::json!({
+        "pid": identity.pid,
+        "startedAtMs": identity.started_at_ms,
+        "entryPath": identity.entry_path,
+        "appVersion": identity.app_version,
+        "launchNonce": identity.launch_nonce,
+    }))
+    .map_err(std::io::Error::other)
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::path::Path;
@@ -236,7 +345,7 @@ mod tests {
         let _g = crate::fork_guard();
         let d = dir();
         let sock = format!("{d}/s.sock");
-        drop(UnixListener::bind(&sock).unwrap()); // 파일만 남는다
+        drop(Listener::bind(&sock).unwrap()); // 파일만 남는다
         let ev = triple_evidence(&sock, &format!("{d}/none.pid")).unwrap();
         let Evidence::Dead(ino) = ev else {
             panic!("{ev:?}")
@@ -250,7 +359,7 @@ mod tests {
     fn listening_socket_is_alive() {
         let d = dir();
         let sock = format!("{d}/s.sock");
-        let _l = UnixListener::bind(&sock).unwrap();
+        let _l = Listener::bind(&sock).unwrap();
         assert_eq!(
             triple_evidence(&sock, "/nonexistent").unwrap(),
             Evidence::Alive
@@ -263,7 +372,7 @@ mod tests {
         let _g = crate::fork_guard();
         let d = dir();
         let sock = format!("{d}/s.sock");
-        drop(UnixListener::bind(&sock).unwrap());
+        drop(Listener::bind(&sock).unwrap());
         let pid = format!("{d}/p.json");
         fs::write(&pid, format!("{{\"pid\":{}}}", std::process::id())).unwrap();
         assert_eq!(triple_evidence(&sock, &pid).unwrap(), Evidence::Alive);
@@ -297,7 +406,7 @@ mod tests {
         let _g = crate::fork_guard();
         let d = dir();
         let sock = format!("{d}/s.sock");
-        drop(UnixListener::bind(&sock).unwrap());
+        drop(Listener::bind(&sock).unwrap());
         let other = snapshot_inode(&sock).map(|(dev, ino)| (dev, ino + 1));
         reclaim_socket_name(&sock, other).unwrap();
         assert!(Path::new(&sock).exists(), "남의 것이면 되돌려야 한다");
