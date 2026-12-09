@@ -34,7 +34,7 @@ def shape(message: str) -> str:
 
 def own_package(package_id: str, name: str) -> bool:
     """`package_id` 가 이 크레이트의 것인가 — 경로 의존(proto 등)의 오류를 두 번 세지 않는다."""
-    return re.search(rf"(^|[/ ]){re.escape(name)}([# @ ]|$)", package_id) is not None
+    return re.search(rf"(^|[/ #]){re.escape(name)}([# @]|$)", package_id) is not None
 
 
 def tally(path: str, name: str) -> dict:
