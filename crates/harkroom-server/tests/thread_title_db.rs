@@ -43,7 +43,7 @@ fn payload(text: &str) -> Value {
 
 async fn events(pool: &PgPool, root: &str) -> i64 {
     sqlx::query_scalar(
-        "select count(*) from event_outbox where payload->>'type' = 'thread.title.changed' and payload->>'rootId' = $1",
+        "select count(*) from event_outbox where event->>'type' = 'thread.title.changed' and event->>'rootId' = $1",
     )
     .bind(root)
     .fetch_one(pool)
