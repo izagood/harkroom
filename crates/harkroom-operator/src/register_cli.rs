@@ -242,7 +242,10 @@ pub fn register_via_running_operator(
     let Ok(token) = std::fs::read_to_string(&paths.token_path) else {
         return Ok(None);
     };
-    let Ok(sock) = Stream::connect(&paths.socket_path) else {
+    let Ok(addr) = crate::connect_addr::connect_address(root, &paths) else {
+        return Ok(None);
+    };
+    let Ok(sock) = Stream::connect(&addr) else {
         return Ok(None);
     };
     let _ = sock.set_read_timeout(Some(timeout));

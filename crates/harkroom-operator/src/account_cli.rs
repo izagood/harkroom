@@ -259,9 +259,11 @@ impl Conn {
             return Err(NOT_RUNNING.to_string());
         };
         check_socket_place(&paths.dir, &paths.socket_path, euid)?;
-        let sock = Stream::connect(&paths.socket_path).map_err(|_| NOT_RUNNING.to_string())?;
-        // 경로를 잰 뒤 붙기까지의 틈에 소켓이 바뀌었어도, 붙은 상대가 내 uid 가 아니면 토큰을 보내지 않는다.
-        if harkroom_os::ipc::peer_uid(&sock) != Some(euid) {
+        let addr = crate::connect_addr::connect_address(root, &paths)
+            .map_err(|_| NOT_RUNNING.to_string())?;
+        let sock = Stream::connect(&addr).map_err(|_| NOT_RUNNING.to_string())?;
+        // 경로를 잰 뒤 붙기까지의 틈에 소켓이 바뀌었어도, 붙은 상대가 내 계정이 아니면 토큰을 보내지 않는다.
+        if !harkroom_os::ipc::peer_is_me(&sock) {
             return Err(format!(
                 "소켓의 상대가 내 계정의 프로세스가 아니다: {}",
                 paths.socket_path

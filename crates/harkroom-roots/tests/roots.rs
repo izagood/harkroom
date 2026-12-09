@@ -130,3 +130,34 @@ fn pipe_name_rules_match_ts() {
     let pre = pipe_name_prefix("S-1-5-21-1-2-3-1001", "https://one.example.com");
     assert!(pipe_full_name(&pre, "0123456789abcdef").unwrap().len() < 256);
 }
+
+#[test]
+fn pipe_prefix_from_root_matches_base_url_prefix() {
+    let sid = "S-1-5-21-1-2-3-1001";
+    for url in ["https://one.example.com", "https://two.example.com/x"] {
+        let want = pipe_name_prefix(sid, url);
+        for len in [
+            COMMUNITY_ROOT_HASH_LENGTH,
+            COMMUNITY_ROOT_HASH_FALLBACK_LENGTH,
+        ] {
+            let root = computed_community_root("/home/u", url, len);
+            assert_eq!(
+                pipe_name_prefix_for_root(sid, &root).as_deref(),
+                Some(want.as_str())
+            );
+            let win = root.replace('/', "\\") + "\\";
+            assert_eq!(
+                pipe_name_prefix_for_root(sid, &win).as_deref(),
+                Some(want.as_str())
+            );
+        }
+    }
+    for bad in [
+        "/home/u/.harkroom-agent/c/ABCDEF12",
+        "/x/c/abc",
+        "/x/c/0123456789abcdeg",
+        "",
+    ] {
+        assert_eq!(pipe_name_prefix_for_root(sid, bad), None, "{bad}");
+    }
+}
