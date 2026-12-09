@@ -1,5 +1,7 @@
 use super::*;
 use crate::opencode_home::OPENCODE_APP;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 
 struct Root(PathBuf);
 impl Drop for Root {

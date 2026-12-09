@@ -32,7 +32,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{LazyLock, Mutex};
@@ -141,6 +142,26 @@ pub fn omp_unverified_binary_notice() -> String {
 /// (장치·inode·크기·mtime 초·ns·ctime 초·ns).
 type FileKey = (u64, u64, u64, i64, i64, i64, i64);
 
+/// 해시 캐시 열쇠. 유닉스는 (장치·inode·크기·mtime·ctime). Windows std 는 안정판에서 파일 id·ctime 을 주지 않는다 —
+/// 크기·mtime 만으로는 같은 크기·같은 시각으로 바꿔치기한 바이너리를 놓치므로 캐시하지 않고 매번 해시한다(닫힌 쪽).
+#[cfg(unix)]
+fn file_key(m: &fs::Metadata) -> Option<FileKey> {
+    Some((
+        m.dev(),
+        m.ino(),
+        m.size(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec(),
+    ))
+}
+
+#[cfg(not(unix))]
+fn file_key(_m: &fs::Metadata) -> Option<FileKey> {
+    None
+}
+
 static HASH_CACHE: LazyLock<Mutex<HashMap<FileKey, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -168,16 +189,8 @@ pub fn omp_binary_ok(binary: &Path, platform: &str) -> bool {
     if !m.is_file() {
         return false;
     }
-    let key = (
-        m.dev(),
-        m.ino(),
-        m.size(),
-        m.mtime(),
-        m.mtime_nsec(),
-        m.ctime(),
-        m.ctime_nsec(),
-    );
-    if let Some(got) = HASH_CACHE.lock().ok().and_then(|c| c.get(&key).cloned()) {
+    let key = file_key(&m);
+    if let Some(got) = key.and_then(|k| HASH_CACHE.lock().ok().and_then(|c| c.get(&k).cloned())) {
         return want.contains(&got.as_str());
     }
     let mut h = Sha256::new();
@@ -191,8 +204,8 @@ pub fn omp_binary_ok(binary: &Path, platform: &str) -> bool {
         }
     }
     let got = hex(&h.finalize());
-    if let Ok(mut c) = HASH_CACHE.lock() {
-        c.insert(key, got.clone());
+    if let (Some(k), Ok(mut c)) = (key, HASH_CACHE.lock()) {
+        c.insert(k, got.clone());
     }
     want.contains(&got.as_str())
 }
@@ -592,12 +605,7 @@ pub fn write_omp_session_header(
     });
     let res = (|| {
         use std::io::Write;
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)?;
+        let mut f = harkroom_os::privfs::create_new_private_nofollow(&path)?;
         f.write_all(format!("{header}\n").as_bytes())
     })();
     res.map_err(io_err("세션 헤더 쓰기", &path))?;
