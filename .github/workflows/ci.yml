@@ -380,3 +380,77 @@ jobs:
             find "$app/Contents" -maxdepth 3 -print
             exit 1
           fi
+
+  # ## Windows `cargo check` 측정 (W0 — Windows 이식의 첫 단계)
+  #
+  # 데스크톱 앱·오퍼레이터·러너를 Windows 11 x64 에서도 내려고 한다. 지금 코드는 Unix 소켓·libc·PTY 를
+  # 곧바로 써서 Windows 에서 컴파일되지 않는다. 이 잡은 **얼마나 안 되는지를 크레이트별로 센다** —
+  # 결과표는 잡 요약(Step Summary)과 로그에 남는다.
+  #
+  # - **이식 전에는 오류가 정상이라 잡을 빨갛게 하지 않는다.** 측정 자체가 깨졌을 때(cargo JSON 이 없음 ·
+  #   컴파일 오류 없이 cargo 가 실패)만 실패한다. 필수 체크에도 넣지 않는다.
+  # - `WINDOWS_STRICT_CRATES` 에 적은 크레이트는 오류가 하나라도 나면 실패한다. 이식을 마친(또는 이미
+  #   깨끗한) 크레이트가 다시 깨지지 않게 하는 회귀선이고, 이식이 진행되면 여기에 크레이트를 더한다.
+  # - 서버(`harkroom-server`)와 그것만 쓰는 `harkroom-bus` 는 Windows 에서 돌지 않으므로 재지 않는다.
+  # - 크레이트마다 Cargo.lock 이 따로라 하나씩 `cargo check` 한다. `--keep-going` 으로 한 크레이트 안에서
+  #   먼저 깨진 곳이 있어도 독립된 대상(lib·bin·test)은 끝까지 센다. 경로 의존(proto 등)의 오류는 그
+  #   크레이트 줄에서만 센다 — 두 번 세지 않는다.
+  # - 비밀은 쓰지 않는다. 데스크톱은 `tauri::generate_context!` 가 프런트 산출물(`../dist`)을, `tauri-build` 가
+  #   `externalBin` 사이드카 파일을 컴파일 때 요구하므로 **빈 자리표시 파일**을 둔다 — 실행하지 않는다.
+  windows-check:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target-win
+      CARGO_TERM_COLOR: never
+      # 이식을 마쳐 오류 0 을 지켜야 하는 크레이트(쉼표로 잇는다). 첫 측정(2026-12)에서 이미 깨끗했던 셋으로 시작한다.
+      WINDOWS_STRICT_CRATES: "harkroom-proto,harkroom-roots,harkroom-screen"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # macos-build 와 같은 방침: 키는 lock 해시만, restore-keys 없음.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target-win
+          key: windows-check-${{ hashFiles('crates/harkroom-proto/Cargo.lock', 'crates/harkroom-accounts/Cargo.lock', 'crates/harkroom-roots/Cargo.lock', 'crates/harkroom-screen/Cargo.lock', 'crates/harkroom-operator/Cargo.lock', 'crates/harkroom-runner/Cargo.lock', 'packages/desktop/src-tauri/Cargo.lock') }}
+
+      - name: 데스크톱 컴파일용 자리표시 파일
+        run: |
+          set -euo pipefail
+          mkdir -p packages/desktop/dist packages/desktop/src-tauri/binaries
+          printf '<!doctype html><title>placeholder</title>\n' > packages/desktop/dist/index.html
+          for b in harkroom-operator harkroom-runner; do
+            : > "packages/desktop/src-tauri/binaries/$b-x86_64-pc-windows-msvc.exe"
+          done
+
+      - name: 크레이트별 cargo check
+        run: |
+          set -uo pipefail
+          rustc -vV
+          out="$RUNNER_TEMP/win-check"
+          mkdir -p "$out"
+          args=()
+          for dir in \
+            crates/harkroom-proto crates/harkroom-accounts crates/harkroom-roots crates/harkroom-screen \
+            crates/harkroom-operator crates/harkroom-runner packages/desktop/src-tauri
+          do
+            name=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$dir/Cargo.toml" | head -1)
+            echo "::group::cargo check $name"
+            rc=0
+            (cd "$dir" && cargo check --locked --all-targets --keep-going --message-format=json) \
+              > "$out/$name.json" 2> "$out/$name.stderr" || rc=$?
+            tail -5 "$out/$name.stderr"
+            echo "::endgroup::"
+            echo "$name rc=$rc"
+            args+=("$name=$out/$name.json:$rc")
+          done
+          # 사람이 읽을 오류 문구(rendered)는 이 스크립트가 크레이트마다 접어 로그에 싣는다.
+          python .github/scripts/cargo-check-tally.py --strict "$WINDOWS_STRICT_CRATES" "${args[@]}"
