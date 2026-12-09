@@ -46,6 +46,8 @@ struct Fake {
     refusals: Vec<(String, String)>,
     refusal_fails: bool,
     slot_releases: Vec<String>,
+    /// 자리를 물을 때 실은 `keepFree`(물은 순서대로).
+    keep_free: Vec<Option<u32>>,
     started: Vec<String>,
     read: Vec<Vec<i64>>,
     read_fails: bool,
@@ -123,8 +125,9 @@ impl AdmitDeps for Fake {
             Some(ClaimMode::Grant) => ClaimHold::Held(Box::new(Claim(self.claim_releases.clone()))),
         }
     }
-    fn acquire_slot(&mut self, _: &str, _: Option<u32>) -> Option<SlotOutcome> {
+    fn acquire_slot(&mut self, _: &str, keep_free: Option<u32>) -> Option<SlotOutcome> {
         self.slot_asked += 1;
+        self.keep_free.push(keep_free);
         self.slot
     }
     fn release_slot(&mut self, key: &str) {
@@ -680,4 +683,70 @@ fn refused_slot_stays_closed_when_notice_and_mark_read_fail() {
     assert_eq!((f.slot_asked, f.refusals.len()), (1, 1));
     assert_eq!(f.read.last(), Some(&vec![1]));
     assert!(f.launches.borrow().is_empty());
+}
+
+#[test]
+fn only_turns_people_called_may_take_the_last_slot() {
+    let ctx = human_ctx();
+    let human = msg("m1", "u1", "r");
+    let mention = ent(1, "m1");
+    assert_eq!(slot_keep_free(&mention, &human, &ctx), None);
+    // 사람 글이라도 답글·DM 사유는 같다.
+    let dm = json!({ "id": 1, "messageId": "m1", "reason": "dm" });
+    assert_eq!(slot_keep_free(&dm, &human, &ctx), None);
+    // 에이전트가 부른 턴·예약·위임 결말은 마지막 칸을 남긴다.
+    let agent = msg("m2", "a1", "r");
+    assert_eq!(slot_keep_free(&mention, &agent, &ctx), Some(1));
+    let wake = json!({ "id": 2, "messageId": "m2", "reason": "wake" });
+    assert_eq!(slot_keep_free(&wake, &agent, &ctx), Some(1));
+    let followup = json!({ "id": 2, "messageId": "m2", "reason": "delegation_followup" });
+    assert_eq!(slot_keep_free(&followup, &agent, &ctx), Some(1));
+    // 자동화가 사람 이름으로 낸 글·사람 계정의 시스템 줄은 사람 턴이 아니다.
+    let mut automation = msg("m3", "u1", "r");
+    automation["meta"] = json!({ "automation": { "id": "x" } });
+    assert_eq!(slot_keep_free(&mention, &automation, &ctx), Some(1));
+    let mut system = msg("m4", "u1", "r");
+    system["kind"] = json!("system");
+    assert_eq!(slot_keep_free(&mention, &system, &ctx), Some(1));
+    // 정리 회차는 사람 글에 붙어도 남긴다.
+    let bg = json!({ "id": 5, "messageId": "m1", "reason": "bg_round" });
+    assert_eq!(slot_keep_free(&bg, &human, &ctx), Some(1));
+}
+
+#[test]
+fn a_card_a_person_answered_counts_as_a_person_calling() {
+    let ctx = human_ctx();
+    let answered = json!({ "id": 1, "messageId": "k1", "reason": "ask_answered" });
+    let mut card = msg("k1", "a1", "r");
+    card["meta"] = json!({ "ask": { "answeredBy": "u1", "answeredWith": "a" } });
+    assert_eq!(slot_keep_free(&answered, &card, &ctx), None);
+    card["meta"] = json!({ "ask": { "answeredBy": "a1", "answeredWith": "a" } });
+    assert_eq!(slot_keep_free(&answered, &card, &ctx), Some(1));
+    card["meta"] = json!({ "ask": { "closedReason": "superseded" } });
+    assert_eq!(slot_keep_free(&answered, &card, &ctx), Some(1));
+}
+
+#[test]
+fn unknown_roster_does_not_hold_back_a_slot() {
+    let agent = msg("m2", "a1", "r");
+    assert_eq!(
+        slot_keep_free(&ent(1, "m2"), &agent, &BatchContext::default()),
+        None
+    );
+}
+
+#[test]
+fn admit_asks_for_the_slot_with_the_reservation_of_its_cause() {
+    let mut l = Ledger::default();
+    let mut f = Fake {
+        now: 1_000,
+        slot: Some(SlotOutcome::Granted),
+        ..Fake::default()
+    };
+    let b = batch(
+        vec![ent(1, "m1"), ent(2, "m2")],
+        vec![msg("m1", "u1", "r1"), msg("m2", "a1", "r2")],
+    );
+    admit(&mut l, &mut f, &b, &human_ctx()).unwrap();
+    assert_eq!(f.keep_free, vec![None, Some(1)]);
 }

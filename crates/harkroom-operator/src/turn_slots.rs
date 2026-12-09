@@ -114,6 +114,11 @@ fn answer(req: &RunnerLinkRequest, status: u16, body: String) -> RunnerLinkRespo
     RunnerLinkResponse::HttpResponse { id, status, body }
 }
 
+/// 남겨 둘 칸을 `상한 - 1` 까지로 묶는다 — 칸이 하나뿐이면 0 이 되어 에이전트 턴도 뜬다.
+fn clamp_keep_free(keep_free: i64, limit: i64) -> i64 {
+    keep_free.min((limit - 1).max(0))
+}
+
 impl TurnSlots {
     pub fn new(
         max: Option<u32>,
@@ -242,7 +247,8 @@ impl TurnSlots {
                     (t, d.limit, Some((cap, d)))
                 }
             };
-            let ok = i64::try_from(total).unwrap_or(i64::MAX) < i64::from(limit) - keep_free;
+            let ok = i64::try_from(total).unwrap_or(i64::MAX)
+                < i64::from(limit) - clamp_keep_free(keep_free, i64::from(limit));
             let row = Row {
                 pid: 0,
                 held: count + usize::from(ok),
@@ -449,7 +455,8 @@ impl TurnSlots {
         if self.held.get(runner_id).is_some_and(|m| m.contains(&key)) {
             return Some(answer(req, 200, ok_body(self.count, self.max)));
         }
-        // 백그라운드 회차는 `keepFree`(0~4 정수) 만큼 자리를 남겨 둔다. 옛 러너는 안 싣는다(0).
+        // 사람이 직접 부른 턴이 아니면 러너가 `keepFree`(0~4 정수) 를 싣고, 그만큼 자리를 남겨 둔다. 옛 러너는 안 싣는다(0).
+        // 남기는 칸은 `상한 - 1` 을 넘지 않는다 — 칸이 하나뿐인 머신에서 에이전트 턴이 영영 못 뜨지 않게(그때는 0).
         let keep_free = Self::body_field(&parsed, "keepFree")
             .and_then(|v| {
                 // TS Number.isInteger: 2.0 도 정수다.
@@ -471,9 +478,9 @@ impl TurnSlots {
         };
         let full = match shared {
             Some((ok, _)) => !ok,
-            None => self
-                .max
-                .is_some_and(|max| self.count as i64 >= max as i64 - keep_free),
+            None => self.max.is_some_and(|max| {
+                self.count as i64 >= max as i64 - clamp_keep_free(keep_free, max as i64)
+            }),
         };
         if let Some(max) = self.max.filter(|_| full) {
             let t = (self.now)();
@@ -732,6 +739,30 @@ mod tests {
     }
 
     #[test]
+    fn keep_free_counts_the_whole_device_on_the_shared_ledger() {
+        // 가용 4GB → 기기 상한 4. 사람이 부르지 않은 턴(keepFree 1)은 기기 합계 3 까지만 받는다.
+        let avail = Arc::new(Mutex::new(4u64));
+        let clock = Arc::new(Mutex::new(1_000_000u64));
+        let (mut a, mut b, _) = pair("keepfree", avail, clock);
+        let agent = |s: &mut TurnSlots, key: &str| {
+            status(s.maybe_handle(
+                "r",
+                &req(TURN_SLOTS_PATH, json!({"key": key, "keepFree": 1})),
+                RunnerLinkKind::Relay,
+            ))
+        };
+        assert_eq!(agent(&mut a, "a1"), 200);
+        assert_eq!(agent(&mut a, "a2"), 200);
+        assert_eq!(agent(&mut b, "b1"), 200);
+        // 다른 오퍼레이터가 받은 칸까지 세어 마지막 한 칸은 남긴다.
+        assert_eq!(agent(&mut b, "b2"), 409);
+        assert_eq!(agent(&mut a, "a3"), 409);
+        // 사람이 부른 턴(keepFree 없음)은 마지막 칸을 쓴다.
+        assert_eq!(acquire(&mut b, "b2"), 200);
+        assert_eq!(acquire(&mut a, "a3"), 409);
+    }
+
+    #[test]
     fn forged_rows_cannot_raise_the_limit() {
         // 가용 4GB → 상한 4. 남의 줄이 미래 시각·큰 상한을 적어도, 칸 수를 터무니없이 적어도 더 받지 않는다.
         let avail = Arc::new(Mutex::new(4u64));
@@ -901,6 +932,45 @@ mod tests {
             )),
             200
         );
+    }
+
+    #[test]
+    fn keep_free_never_locks_out_a_one_slot_machine() {
+        let mut s = slots(Some(1));
+        // 칸이 하나뿐이면 남길 칸이 없다 — 사람이 부르지 않은 턴도 빈 칸을 쓴다.
+        assert_eq!(
+            status(s.maybe_handle(
+                "r",
+                &req(TURN_SLOTS_PATH, json!({"key":"a","keepFree":1})),
+                RunnerLinkKind::Relay
+            )),
+            200
+        );
+        // 찼으면 누구든 기다린다.
+        assert_eq!(
+            status(s.maybe_handle(
+                "r",
+                &req(TURN_SLOTS_PATH, json!({"key":"b"})),
+                RunnerLinkKind::Relay
+            )),
+            409
+        );
+        // 칸이 둘이면 사람이 부르지 않은 턴은 하나만 쓰고, 마지막 칸은 사람 턴이 쓴다.
+        let mut s = slots(Some(2));
+        let take = |s: &mut TurnSlots, key: &str, keep: Option<u32>| {
+            let body = match keep {
+                Some(k) => json!({"key": key, "keepFree": k}),
+                None => json!({"key": key}),
+            };
+            status(s.maybe_handle("r", &req(TURN_SLOTS_PATH, body), RunnerLinkKind::Relay))
+        };
+        assert_eq!(take(&mut s, "a", Some(1)), 200);
+        assert_eq!(take(&mut s, "b", Some(1)), 409);
+        assert_eq!(take(&mut s, "c", None), 200);
+        // keepFree 가 칸 수보다 커도 한 칸은 쓸 수 있다.
+        let mut s = slots(Some(2));
+        assert_eq!(take(&mut s, "a", Some(4)), 200);
+        assert_eq!(take(&mut s, "b", Some(4)), 409);
     }
 
     #[test]

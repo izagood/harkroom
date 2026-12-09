@@ -87,7 +87,7 @@ pub trait AdmitDeps {
             .collect()
     }
     /// 머신 전체 동시 턴 자리. `None` 이면 자리 제한을 쓰지 않는다(정본 `deps.turnSlots` 없음).
-    /// `keep_free` — 정리 회차(`bg_round`)는 한 칸을 사람 턴 몫으로 남긴다(옛 `BG_SLOT_KEY` 의 양보와 같다).
+    /// `keep_free` — 사람이 직접 부른 턴이 아니면(에이전트 호출·예약·위임 결말·정리 회차) 한 칸을 사람 턴 몫으로 남긴다([`slot_keep_free`]).
     fn acquire_slot(&mut self, key: &str, keep_free: Option<u32>) -> Option<SlotOutcome>;
     fn release_slot(&mut self, key: &str);
     /// 정본 `turnWatch.started` — 실패는 삼킨다.
@@ -159,6 +159,38 @@ fn held_minutes(held_ms: i64) -> i64 {
 
 fn entry_id(entry: &Value) -> i64 {
     entry.get("id").and_then(Value::as_i64).unwrap_or_default()
+}
+
+/// 사람이 직접 부른 턴이 아니면 머신의 마지막 한 칸을 남긴다(`keepFree: 1`) — 에이전트끼리의 부채꼴 호출·예약·
+/// 위임 결말·정리 회차가 칸을 다 채워 사람이 부른 턴이 뒤에 서지 않게 하는 순서 규칙이다. 칸이 하나뿐인 머신은
+/// 오퍼레이터가 `max - 1` 로 묶어(0) 에이전트 턴을 막지 않는다.
+pub(crate) fn slot_keep_free(entry: &Value, mention: &Value, ctx: &BatchContext) -> Option<u32> {
+    (!is_human_caused(entry, mention, ctx)).then_some(1)
+}
+
+/// 이 entry 의 턴을 사람이 직접 불렀는가. 서버 `key_budget::HUMAN_CAUSE_SQL`(사람 계정 · 사용자 글 · 자동화 글 아님)과
+/// 같은 꼴이고, 사람이 답한 카드(`ask_answered` · `meta.ask.answeredBy` 가 사람)를 더한다. 정리 회차는 언제나 아니다.
+/// 계정 명단을 못 받았으면(둘 다 비었으면) 모르는 것으로 보고 사람 턴으로 친다 — 명단 장애로 칸을 덜 쓰는 쪽이
+/// 사람 턴을 막는 쪽보다 낫다.
+pub(crate) fn is_human_caused(entry: &Value, mention: &Value, ctx: &BatchContext) -> bool {
+    let reason = str_of(entry, "reason");
+    if reason == BG_ROUND_REASON {
+        return false;
+    }
+    if ctx.agent_ids.is_empty() && ctx.human_ids.is_empty() {
+        return true;
+    }
+    let meta = mention.get("meta");
+    if reason == "ask_answered" {
+        return meta
+            .and_then(|m| m.get("ask"))
+            .and_then(|a| a.get("answeredBy"))
+            .and_then(Value::as_str)
+            .is_some_and(|by| ctx.human_ids.contains(by));
+    }
+    ctx.human_ids.contains(str_of(mention, "authorId"))
+        && str_of(mention, "kind") == "user"
+        && !meta.is_some_and(|m| m.get("automation").is_some_and(|a| !a.is_null()))
 }
 
 pub(crate) fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -313,7 +345,7 @@ pub fn admit(
 
         // 머신 전체의 동시 턴 상한 — 자리가 없으면 잡은 스레드 임대를 놓고 다음 폴로 미룬다.
         let mut slot_held = false;
-        let keep_free = (str_of(entry, "reason") == BG_ROUND_REASON).then_some(1);
+        let keep_free = slot_keep_free(entry, mention, ctx);
         if let Some(slot) = deps.acquire_slot(&key, keep_free) {
             if slot == SlotOutcome::Full {
                 if let Some(c) = claim {
