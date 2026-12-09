@@ -9,8 +9,12 @@
 //!   (`tray_update`) — 넘기기 전에는 영어 기본값.
 //! - 종료: 웹뷰가 붙어 있으면(`tray_attach`) 「진행 중인 턴이 있으면 확인창」을 웹뷰가 맡고 `app_quit` 으로 끝낸다.
 //!   웹뷰가 없으면(로그인 전 화면이 깨졌을 때 등) 바로 끝낸다 — 종료할 길이 막히면 안 된다.
+//!   웹뷰는 종료 요청을 받자마자 `tray_quit_ack` 로 답한다. [`QUIT_ACK_TIMEOUT`] 안에 답이 없으면(리스너가
+//!   내려갔거나 웹뷰가 멈춤) 그냥 끝낸다 — 리스너 자리가 어긋나도 종료가 막히지 않게 하는 안전판이다(#3049 security).
+//!   리스너가 내려갈 때는 `tray_detach` 로 표지를 되돌린다.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 use std::sync::Mutex;
 
 use tauri::image::Image;
@@ -22,6 +26,8 @@ pub const EVENT_QUIT_REQUESTED: &str = "tray://quit-requested";
 pub const EVENT_OPEN_RUNNERS: &str = "tray://open-runners";
 pub const EVENT_AUTOSTART_CHANGED: &str = "tray://autostart-changed";
 const NOTICE_FLAG_FILE: &str = "tray-close-notice-shown";
+/// 종료 요청에 웹뷰가 답할 시간. 넘으면 확인창 없이 끝낸다.
+pub const QUIT_ACK_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// 웹뷰가 넘기는 문구·상태(`src/lib/tray.ts` 의 `TrayLabels` 와 같은 꼴).
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -59,7 +65,8 @@ struct Items {
     tray: TrayIcon<Wry>,
     open: MenuItem<Wry>,
     status: MenuItem<Wry>,
-    autostart: CheckMenuItem<Wry>,
+    /// Windows 는 아직 자동 실행(`login_item`)이 없어 메뉴에서 뺀다(W 단계 전까지) — 그때는 `None`.
+    autostart: Option<CheckMenuItem<Wry>>,
     quit: MenuItem<Wry>,
 }
 
@@ -70,6 +77,9 @@ pub struct TrayState {
     labels: Mutex<TrayLabels>,
     items: Mutex<Option<Items>>,
     attention: AtomicBool,
+    /// 보낸 종료 요청 번호와 웹뷰가 답한 번호(`tray_quit_ack`). 안전판이 둘을 견준다.
+    quit_sent: AtomicU64,
+    quit_acked: AtomicU64,
 }
 
 /// 메인 창 닫기를 어떻게 바꿀지.
@@ -170,21 +180,20 @@ fn build(app: &AppHandle) -> tauri::Result<Items> {
     let l = TrayLabels::default();
     let open = MenuItem::with_id(app, "tray-open", &l.open, true, None::<&str>)?;
     let status = MenuItem::with_id(app, "tray-status", &l.status, true, None::<&str>)?;
-    let on = crate::login_item::status() == crate::login_item::Status::On;
-    let autostart = CheckMenuItem::with_id(app, "tray-autostart", &l.autostart, true, on, None::<&str>)?;
+    let autostart = if cfg!(target_os = "windows") {
+        None
+    } else {
+        let on = crate::login_item::status() == crate::login_item::Status::On;
+        Some(CheckMenuItem::with_id(app, "tray-autostart", &l.autostart, true, on, None::<&str>)?)
+    };
     let quit = MenuItem::with_id(app, "tray-quit", &l.quit, true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            &open,
-            &PredefinedMenuItem::separator(app)?,
-            &status,
-            &PredefinedMenuItem::separator(app)?,
-            &autostart,
-            &PredefinedMenuItem::separator(app)?,
-            &quit,
-        ],
-    )?;
+    let menu = Menu::with_items(app, &[&open, &PredefinedMenuItem::separator(app)?, &status])?;
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    if let Some(a) = &autostart {
+        menu.append(a)?;
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+    }
+    menu.append(&quit)?;
     let tray = TrayIconBuilder::with_id("harkroom-tray")
         .icon(icon(false))
         .tooltip(&l.tooltip)
@@ -212,8 +221,8 @@ fn on_menu(app: &AppHandle, event: MenuEvent) {
             let want = crate::login_item::status() != crate::login_item::Status::On;
             let res = crate::login_item::set(want);
             let now = crate::login_item::status() == crate::login_item::Status::On;
-            if let Some(items) = app.state::<TrayState>().items.lock().unwrap().as_ref() {
-                let _ = items.autostart.set_checked(now);
+            if let Some(a) = app.state::<TrayState>().items.lock().unwrap().as_ref().and_then(|i| i.autostart.as_ref()) {
+                let _ = a.set_checked(now);
             }
             if let Err(e) = res {
                 eprintln!("harkroom: 트레이에서 자동 실행을 바꾸지 못했다 — {e}");
@@ -226,13 +235,30 @@ fn on_menu(app: &AppHandle, event: MenuEvent) {
 }
 
 /// 종료 요청(트레이 [종료]·닫기 설정 「종료」). 웹뷰가 붙어 있으면 창을 보이고 웹뷰에 맡긴다(진행 중인 턴 확인창).
+/// 웹뷰가 [`QUIT_ACK_TIMEOUT`] 안에 `tray_quit_ack` 로 답하지 않으면 그냥 끝낸다(안전판).
 pub fn request_quit(app: &AppHandle) {
-    if app.state::<TrayState>().webview_attached.load(Ordering::SeqCst) {
-        crate::app_windows::show_main(app);
-        let _ = app.emit(EVENT_QUIT_REQUESTED, ());
-    } else {
+    let st = app.state::<TrayState>();
+    if !st.webview_attached.load(Ordering::SeqCst) {
         app.exit(0);
+        return;
     }
+    let seq = st.quit_sent.fetch_add(1, Ordering::SeqCst) + 1;
+    crate::app_windows::show_main(app);
+    let _ = app.emit(EVENT_QUIT_REQUESTED, ());
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(QUIT_ACK_TIMEOUT);
+        let st = app.state::<TrayState>();
+        if !quit_was_acked(st.quit_acked.load(Ordering::SeqCst), seq) {
+            eprintln!("harkroom: 종료 요청에 웹뷰가 답하지 않아 그냥 끝낸다");
+            app.exit(0);
+        }
+    });
+}
+
+/// 요청 `seq` 뒤로 웹뷰가 한 번이라도 답했나. 답 번호는 그때까지 보낸 요청 번호다.
+pub fn quit_was_acked(acked: u64, seq: u64) -> bool {
+    acked >= seq
 }
 
 /// 창을 숨긴 뒤 부른다 — 처음 한 번만 OS 알림을 띄우고 앱 데이터 폴더에 표지를 남긴다.
@@ -260,6 +286,19 @@ pub fn tray_attach(app: AppHandle) -> bool {
     st.available.load(Ordering::SeqCst)
 }
 
+/// 종료 리스너가 내려갈 때 부른다 — 그 뒤 종료 요청은 확인창 없이 바로 끝낸다.
+#[tauri::command]
+pub fn tray_detach(app: AppHandle) {
+    app.state::<TrayState>().webview_attached.store(false, Ordering::SeqCst);
+}
+
+/// 웹뷰가 종료 요청을 받았다는 답. 확인창을 띄운 뒤 사람이 고르는 동안 안전판이 끝내지 않게 한다.
+#[tauri::command]
+pub fn tray_quit_ack(app: AppHandle) {
+    let st = app.state::<TrayState>();
+    st.quit_acked.store(st.quit_sent.load(Ordering::SeqCst), Ordering::SeqCst);
+}
+
 /// 문구·상태를 갈아 끼운다. 아이콘은 주의 여부가 바뀔 때만 바꾼다(AppIndicator 깜빡임 줄이기).
 #[tauri::command]
 pub fn tray_update(app: AppHandle, labels: TrayLabels) {
@@ -267,14 +306,16 @@ pub fn tray_update(app: AppHandle, labels: TrayLabels) {
     if let Some(items) = st.items.lock().unwrap().as_ref() {
         let _ = items.open.set_text(&labels.open);
         let _ = items.status.set_text(&labels.status);
-        let _ = items.autostart.set_text(&labels.autostart);
         let _ = items.quit.set_text(&labels.quit);
         let _ = items.tray.set_tooltip(Some(&labels.tooltip));
         if st.attention.swap(labels.attention, Ordering::SeqCst) != labels.attention {
             let _ = items.tray.set_icon(Some(icon(labels.attention)));
         }
-        let on = crate::login_item::status() == crate::login_item::Status::On;
-        let _ = items.autostart.set_checked(on);
+        if let Some(a) = &items.autostart {
+            let on = crate::login_item::status() == crate::login_item::Status::On;
+            let _ = a.set_text(&labels.autostart);
+            let _ = a.set_checked(on);
+        }
     }
     *st.labels.lock().unwrap() = labels;
 }
@@ -295,6 +336,15 @@ mod tests {
         assert_eq!(close_action(false, true), CloseAction::Minimize);
         assert_eq!(close_action(true, false), CloseAction::Quit);
         assert_eq!(close_action(false, false), CloseAction::Quit);
+    }
+
+    #[test]
+    fn 종료_안전판은_요청_뒤_답이_있어야_멈춘다() {
+        assert!(!quit_was_acked(0, 1));
+        assert!(quit_was_acked(1, 1));
+        // 앞 요청에만 답하고 새 요청엔 답이 없으면 끝낸다.
+        assert!(!quit_was_acked(1, 2));
+        assert!(quit_was_acked(3, 2));
     }
 
     #[test]

@@ -1342,6 +1342,8 @@ fn main() {
             tray::tray_attach,
             tray::tray_update,
             tray::app_quit,
+            tray::tray_detach,
+            tray::tray_quit_ack,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Harkroom")
