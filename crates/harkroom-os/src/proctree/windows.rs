@@ -1,11 +1,15 @@
 //! Windows 의 「그만두라는 신호」 — 콘솔의 Ctrl-C·Ctrl-Break·창 닫기(W2a-3). 유닉스의 INT·TERM·HUP 자리다.
-//! 턴 Job·채택 신원(`GetProcessTimes`)은 W3a 에서 더한다.
+//! W3a: 채택 신원(`GetProcessTimes` 시작 시각)·생사·PTY 자식 끝내기.
 
 use std::sync::{Mutex, OnceLock};
 
-use windows_sys::Win32::Foundation::{FALSE, TRUE};
+use windows_sys::Win32::Foundation::{CloseHandle, FALSE, FILETIME, HANDLE, STILL_ACTIVE, TRUE};
 use windows_sys::Win32::System::Console::{
     CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, SetConsoleCtrlHandler,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, OpenProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
 };
 
 type Hook = Box<dyn Fn() + Send>;
@@ -40,4 +44,137 @@ pub fn on_console_interrupt(hook: Hook) -> std::io::Result<()> {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// 연 프로세스 손잡이 — 떨어지면 닫는다.
+struct Proc(HANDLE);
+
+impl Proc {
+    fn open(pid: i32, access: u32) -> Option<Proc> {
+        let pid = u32::try_from(pid).ok().filter(|p| *p > 4)?;
+        // SAFETY: 표준 호출 — 실패하면 null.
+        let h = unsafe { OpenProcess(access, FALSE, pid) };
+        (!h.is_null()).then_some(Proc(h))
+    }
+}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        // SAFETY: open 이 받은 유효한 손잡이를 한 번만 닫는다.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// FILETIME(1601-01-01 부터 100ns) → 유닉스 초.
+fn filetime_unix_sec(ft: FILETIME) -> Option<i64> {
+    let t = (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
+    const EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
+    let secs = t.checked_sub(EPOCH_DIFF_100NS)? / 10_000_000;
+    i64::try_from(secs).ok()
+}
+
+/// 그 pid 의 커널 시작 시각(초 epoch) — `GetProcessTimes` 의 생성 시각. 유닉스 `ps_boot_time_sec` 자리다.
+/// 장부에 적는 쪽과 대조하는 쪽이 같은 길로 읽는다. pid 를 못 열면(없음·권한) None.
+pub fn ps_boot_time_sec(pid: i32) -> Option<i64> {
+    let p = Proc::open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: 손잡이는 유효하고 네 포인터는 모두 지역 값이다.
+    let ok = unsafe { GetProcessTimes(p.0, &mut created, &mut exited, &mut kernel, &mut user) };
+    if ok == 0 {
+        return None;
+    }
+    filetime_unix_sec(created)
+}
+
+/// 시작 시각을 어디서 읽는지 — `doctor` 가 사람에게 보인다.
+pub const BOOT_TIME_SOURCE: &str = "GetProcessTimes";
+
+/// 그 pid 가 아직 살아 있는가(유닉스 `kill(pid, 0)` 자리). 열리는데 끝난 프로세스(손잡이만 남음)는 죽은 것으로 본다.
+/// 권한이 없어 못 여는 것은 유닉스 EPERM 처럼 산 것으로 본다 — 남의 잠금을 걷지 않는 닫힌 쪽이다.
+pub fn process_alive(pid: i32) -> bool {
+    if pid <= 4 {
+        return false;
+    }
+    let Some(p) = Proc::open(pid, PROCESS_QUERY_LIMITED_INFORMATION) else {
+        // ERROR_ACCESS_DENIED(5) 면 있다. 그 밖(ERROR_INVALID_PARAMETER 등)은 없다.
+        return std::io::Error::last_os_error().raw_os_error() == Some(5);
+    };
+    let mut code = 0u32;
+    // SAFETY: 손잡이는 유효하고 code 는 지역 값이다.
+    let ok = unsafe { GetExitCodeProcess(p.0, &mut code) };
+    ok != 0 && code == STILL_ACTIVE as u32
+}
+
+/// PTY 자식 끝내기 결과(유닉스와 같은 꼴).
+#[derive(Debug, PartialEq, Eq)]
+pub enum KillGroup {
+    Sent,
+    /// pid 가 0·시스템 번호거나 열지 못했다.
+    Invalid,
+    /// 러너 자신이다 — 끝내면 러너가 같이 죽는다.
+    OwnGroup,
+}
+
+/// PTY 자식을 끝낸다(유닉스는 프로세스 그룹 SIGKILL). Windows 는 그 프로세스 하나만 `TerminateProcess` 한다 —
+/// 손자까지 걷는 것은 ConPTY 자식을 Job 에 넣는 W3b 에서다(그때 이 함수는 Job 을 끝내는 쪽으로 바뀐다).
+pub fn kill_process_group(pid: u32) -> KillGroup {
+    let Ok(pid) = i32::try_from(pid) else {
+        return KillGroup::Invalid;
+    };
+    // SAFETY: 인자 없는 읽기 호출.
+    if pid as u32 == unsafe { GetCurrentProcessId() } {
+        eprintln!("[shutdown] PTY 자식 번호가 러너 자신과 같다 — 끝내지 않는다");
+        return KillGroup::OwnGroup;
+    }
+    let Some(p) = Proc::open(pid, PROCESS_TERMINATE) else {
+        return KillGroup::Invalid;
+    };
+    // SAFETY: PROCESS_TERMINATE 로 연 유효한 손잡이. 종료 코드 1 은 유닉스 SIGKILL 과 같은 「강제 종료」 표시다.
+    if unsafe { TerminateProcess(p.0, 1) } == 0 {
+        return KillGroup::Invalid;
+    }
+    KillGroup::Sent
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filetime_epoch() {
+        let ft = |t: u64| FILETIME {
+            dwLowDateTime: t as u32,
+            dwHighDateTime: (t >> 32) as u32,
+        };
+        assert_eq!(filetime_unix_sec(ft(116_444_736_000_000_000)), Some(0));
+        assert_eq!(
+            filetime_unix_sec(ft(116_444_736_000_000_000 + 10_000_000)),
+            Some(1)
+        );
+        assert_eq!(filetime_unix_sec(ft(0)), None);
+    }
+
+    #[test]
+    fn self_is_alive_and_has_start_time() {
+        let me = std::process::id() as i32;
+        assert!(process_alive(me));
+        assert!(ps_boot_time_sec(me).is_some());
+        assert_eq!(kill_process_group(std::process::id()), KillGroup::OwnGroup);
+    }
+
+    #[test]
+    fn exited_child_is_dead() {
+        let mut c = std::process::Command::new("cmd")
+            .args(["/C", "exit 0"])
+            .spawn()
+            .unwrap();
+        let pid = c.id() as i32;
+        c.wait().unwrap();
+        // 손잡이(c)가 살아 있는 동안 번호는 재사용되지 않는다 — 끝난 프로세스로 읽혀야 한다.
+        assert!(!process_alive(pid));
+    }
 }

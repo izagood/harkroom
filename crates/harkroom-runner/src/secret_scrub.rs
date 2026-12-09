@@ -9,7 +9,8 @@
 //! 보지 않는다(짧은 값은 정상 글을 망가뜨린다).
 //!
 //! 쓰기: 심링크는 따라가지 않는다(파일·디렉터리 모두). 같은 디렉터리에 임시 파일을 `create_new` 로 쓰고 rename 한다 —
-//! 도중에 죽어도 반쪽 파일이 남지 않는다. 원래 mode 를 지킨다. 깊이·파일 크기에 상한을 둔다.
+//! 도중에 죽어도 반쪽 파일이 남지 않는다. 원래 mode 를 지킨다(Windows: 임시 파일은 privfs 의 좁은 DACL, 읽기 전용
+//! 표시는 rename 동안만 풀었다가 다시 건다). 깊이·파일 크기에 상한을 둔다.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -175,24 +176,47 @@ pub fn scrub_file(path: &Path, needles: &[String]) -> io::Result<usize> {
     }
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let tmp = tmp_name(dir);
+    #[cfg(unix)]
     let write = || -> io::Result<()> {
         let mut opts = fs::OpenOptions::new();
         opts.write(true).create_new(true);
-        #[cfg(unix)]
         opts.mode(info.permissions().mode() & 0o777);
         let mut f = opts.open(&tmp)?;
         f.write_all(&text)?;
         f.sync_all()?;
         // umask 가 mode 를 깎았을 수 있다 — 원래 mode 로 맞춘다.
-        #[cfg(unix)]
         fs::set_permissions(
             &tmp,
             fs::Permissions::from_mode(info.permissions().mode() & 0o777),
         )?;
-        // Windows: 임시 파일은 폴더의 상속 DACL 을 받는다. 읽기 전용 표시만 원본대로 맞춘다.
-        #[cfg(windows)]
-        fs::set_permissions(&tmp, info.permissions())?;
         fs::rename(&tmp, path)
+    };
+    #[cfg(windows)]
+    let write = || -> io::Result<()> {
+        // 임시 파일은 나·SYSTEM 만 여는 DACL 로, 링크를 따라가지 않고 새로 만든다(폴더 상속 DACL 보다 좁다).
+        let mut f = harkroom_os::privfs::create_new_private_nofollow(&tmp)?;
+        f.write_all(&text)?;
+        f.sync_all()?;
+        drop(f);
+        // Windows rename 은 읽기 전용 대상을 덮지 못한다 — 원본의 표시를 잠깐 풀고, 덮은 뒤 새 파일에 다시 건다.
+        let readonly = info.permissions().readonly();
+        if readonly {
+            let mut p = info.permissions();
+            p.set_readonly(false);
+            fs::set_permissions(path, p)?;
+        }
+        if let Err(e) = fs::rename(&tmp, path) {
+            if readonly {
+                let _ = fs::set_permissions(path, info.permissions());
+            }
+            return Err(e);
+        }
+        if readonly {
+            let mut p = fs::metadata(path)?.permissions();
+            p.set_readonly(true);
+            fs::set_permissions(path, p)?;
+        }
+        Ok(())
     };
     if let Err(e) = write() {
         let _ = fs::remove_file(&tmp);

@@ -8,14 +8,13 @@
 //!   `Busy` 로 물러난다(정본은 회차가 돌기 시작한 뒤에만 busy). 하네스 읽기는 그때도 하지 않는다.
 //! ② 일감 꼴 검사(security): `kind` 는 서버 `BG_KINDS`(distill·cleanup·organize)만 돌린다 — 정본은 모르는 종류를 cleanup
 //!   프롬프트로 돌렸다. `id` 는 작업 폴더 이름이 되므로 uuid 꼴만 받는다. 둘 다 아니면 띄우지 않고 skipped 로 닫는다.
-//! ③ 자식은 자기 프로세스 그룹(`process_group(0)`)으로 띄우고 env 를 비운 뒤 plan env 만 준다(security). 시한에는
-//!   `killpg(SIGKILL)` 로 그룹째 죽이고 거둔다 — claude 가 띄운 MCP 브릿지 자식이 남지 않는다.
+//! ③ 자식은 통째로 걷을 수 있게(유닉스 프로세스 그룹 · Windows Job) 띄우고 env 를 비운 뒤 plan env 만 준다(security). 시한에는
+//!   손자까지 죽이고 거둔다 — claude 가 띄운 MCP 브릿지 자식이 남지 않는다.
 //! ④ `bg.complete` 의 `error` 는 고정 코드만(timeout·stopped·quota·max_turns·exit N·runner·unknown_kind·bad_job), 요약은 하네스의
 //!   마지막 답 첫 줄에서 상태 디렉터리·HOME 경로를 가린다(security: 행에 경로·키가 남지 않게). 러너 오류 본문은 로그에만.
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -466,46 +465,35 @@ pub fn classify(
 /// 자식이 끝난 뒤 읽기 스레드를 기다리는 상한.
 const READER_GRACE: Duration = Duration::from_secs(2);
 
-/// 자기 프로세스 그룹으로 띄운 자식 — 죽일 때 그룹째(`killpg`) 죽이고 거둔다.
-struct GroupChild(std::process::Child);
+/// 손자까지 통째로 걷는 자식(유닉스 프로세스 그룹 · Windows Job, `harkroom_os::proctree::TreeChild`).
+struct GroupChild(harkroom_os::proctree::TreeChild);
 
 impl ForkChild for GroupChild {
     fn take_stdout(&mut self) -> Option<Box<dyn Read + Send>> {
         self.0
+            .child_mut()
             .stdout
             .take()
             .map(|s| Box::new(s) as Box<dyn Read + Send>)
     }
     fn feed_stdin(&mut self, text: &str) -> io::Result<()> {
-        let Some(mut stdin) = self.0.stdin.take() else {
+        let Some(mut stdin) = self.0.child_mut().stdin.take() else {
             return Ok(());
         };
         stdin.write_all(text.as_bytes())
     }
-    /// 끝났는지는 회수하지 않고(`WNOWAIT`) 본다. 끝났으면 **회수 전에** 그룹을 걷어(손자 MCP 브릿지 등) 그 뒤 회수한다 —
+    /// 끝났는지는 회수하지 않고 본다. 끝났으면 **회수 전에** 통째로 걷어(손자 MCP 브릿지 등) 그 뒤 회수한다 —
     /// 먼저 회수하면 그룹 번호가 재사용될 틈이 생기고, 남은 손자가 stdout 을 쥐어 읽기가 끝나지 않는다(security #1961 낮음).
     fn try_wait(&mut self) -> io::Result<Option<Option<i32>>> {
-        let pid = self.0.id() as libc::pid_t;
-        if !crate::pi_home::exited_unreaped(pid)? {
+        if !self.0.exited_unreaped()? {
             return Ok(None);
         }
-        self.kill_group();
+        self.0.kill_tree();
         Ok(Some(self.0.wait()?.code()))
     }
     fn kill(&mut self) {
-        self.kill_group();
+        self.0.kill_tree();
         let _ = self.0.wait();
-    }
-}
-
-impl GroupChild {
-    /// 그룹째 SIGKILL — process_group(0) 이라 그룹 id = 자식 pid. 그룹이 없으면 자식만.
-    fn kill_group(&mut self) {
-        let pid = self.0.id() as libc::pid_t;
-        // SAFETY: killpg 는 신호만 보낸다 — 메모리를 건드리지 않는다. 자식은 아직 회수 전이라 번호가 살아 있다.
-        if pid <= 0 || unsafe { libc::killpg(pid, libc::SIGKILL) } != 0 {
-            let _ = self.0.kill();
-        }
     }
 }
 
@@ -515,16 +503,16 @@ fn default_spawn(
     cwd: &Path,
     env: &[(String, String)],
 ) -> io::Result<Box<dyn ForkChild>> {
-    let child = Command::new(command)
-        .args(args)
-        .current_dir(cwd)
-        .env_clear()
-        .envs(env.iter().map(|(k, v)| (k, v)))
-        .process_group(0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+    let child = harkroom_os::proctree::spawn_tree(
+        Command::new(command)
+            .args(args)
+            .current_dir(cwd)
+            .env_clear()
+            .envs(env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )?;
     Ok(Box::new(GroupChild(child)))
 }
 
