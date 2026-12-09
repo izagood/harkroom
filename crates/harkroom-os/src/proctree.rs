@@ -9,3 +9,8 @@ pub use unix::*;
 mod windows;
 #[cfg(windows)]
 pub use windows::*;
+
+mod tree;
+#[cfg(unix)]
+pub use tree::exited_unreaped;
+pub use tree::{TreeChild, spawn_tree};

@@ -304,13 +304,11 @@ pub fn list_codex_hooks(opts: &ListHooksOpts) -> Result<Vec<CodexHookListEntry>,
     if let Some(h) = opts.home {
         cmd.env("HOME", h);
     }
-    // 제 프로세스 그룹으로 띄워 끝낼 때 그룹째 죽인다 — 손자가 stdout 을 쥐고 남으면 읽기 스레드가 끝나지 않는다
-    // (security B3c 낮음 「list_codex_hooks 읽기 스레드」).
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    let mut child = cmd.spawn().map_err(ListHooksError::Spawn)?;
-    let pgid = child.id() as libc::pid_t;
-    let mut stdin = child.stdin.take().expect("stdin piped");
-    let stdout = child.stdout.take().expect("stdout piped");
+    // 통째로 걷을 수 있게 띄워(유닉스 프로세스 그룹 · Windows Job) 끝낼 때 손자까지 죽인다 — 손자가 stdout 을 쥐고 남으면
+    // 읽기 스레드가 끝나지 않는다(security B3c 낮음 「list_codex_hooks 읽기 스레드」).
+    let mut tree = harkroom_os::proctree::spawn_tree(&mut cmd).map_err(ListHooksError::Spawn)?;
+    let mut stdin = tree.child_mut().stdin.take().expect("stdin piped");
+    let stdout = tree.child_mut().stdout.take().expect("stdout piped");
     let (tx, rx) = mpsc::channel::<String>();
     // 읽기 스레드는 그룹이 죽어 파이프가 닫히면 끝난다. join 하지 않는다.
     std::thread::spawn(move || {
@@ -369,9 +367,8 @@ pub fn list_codex_hooks(opts: &ListHooksOpts) -> Result<Vec<CodexHookListEntry>,
         }
     };
     drop(stdin);
-    // SAFETY: 우리가 띄운 자식이 우두머리인 그룹에만 신호를 보낸다.
-    unsafe { libc::killpg(pgid, libc::SIGKILL) };
-    let _ = child.wait();
+    tree.kill_tree();
+    let _ = tree.wait();
     out
 }
 
