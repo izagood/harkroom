@@ -703,3 +703,241 @@ async fn turn_lease_like_ts() {
     assert_eq!(lease_mandate(&admin, &l8.lease_id).await, None);
     println!("turn-lease rust ok");
 }
+
+/// 스레드 `root` 안의 글(작성자 `author`)과, 그 글로 `agent` 를 깨운 깨움 행(`reason`, 1분 전). `meta` 는 글의 meta.
+async fn in_thread(
+    admin: &PgPool,
+    ch: &str,
+    root: &str,
+    author: &str,
+    agent: &str,
+    reason: &str,
+    meta: serde_json::Value,
+) -> String {
+    let m: String = sqlx::query_scalar(
+        "insert into message(channel_id, thread_root_id, author_id, body, kind, meta) \
+         values ($1::uuid, $2::uuid, $3::uuid, 'r', 'user', $4::jsonb) returning id::text",
+    )
+    .bind(ch)
+    .bind(root)
+    .bind(author)
+    .bind(meta)
+    .fetch_one(admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into wake(account_id, message_id, reason, wire_id, state, created_at) \
+         values ($1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - interval '1 minute')",
+    )
+    .bind(agent)
+    .bind(&m)
+    .bind(reason)
+    .execute(admin)
+    .await
+    .unwrap();
+    m
+}
+
+/// 스레드 머리 글(사람)과 그 머리에서 선 위임장.
+async fn thread_with_mandate(admin: &PgPool, ch: &str, human: &str) -> (String, String) {
+    let root: String = sqlx::query_scalar(
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'root', 'user') returning id::text",
+    )
+    .bind(ch)
+    .bind(human)
+    .fetch_one(admin)
+    .await
+    .unwrap();
+    let mandate: String = sqlx::query_scalar(
+        "insert into mandate(owner_account_id, delegator_account_id, root_message_id, channel_id, thread_root_id) \
+         values ($1::uuid, $1::uuid, $3::uuid, $2::uuid, $3::uuid) returning id::text",
+    )
+    .bind(human)
+    .bind(ch)
+    .bind(&root)
+    .fetch_one(admin)
+    .await
+    .unwrap();
+    sqlx::query("update message set mandate_id = $2::uuid where id = $1::uuid")
+        .bind(&root)
+        .bind(&mandate)
+        .execute(admin)
+        .await
+        .unwrap();
+    (root, mandate)
+}
+
+/// `agent` 가 맡은 열린 뿌리 작업(목적 글 = `source`).
+async fn open_work(admin: &PgPool, ch: &str, root: &str, source: &str, agent: &str) -> String {
+    sqlx::query_scalar(
+        "with g as (select gen_random_uuid() as id) \
+         insert into work(id, channel_id, thread_root_id, root_id, source_message_id, assignee_account_id) \
+         select g.id, $1::uuid, $2::uuid, g.id, $3::uuid, $4::uuid from g returning id::text",
+    )
+    .bind(ch)
+    .bind(root)
+    .bind(source)
+    .bind(agent)
+    .fetch_one(admin)
+    .await
+    .unwrap()
+}
+
+/// A2 — 위임 후속 보고·서버 목적 다시 알림으로 깬 턴은 같은 스레드의 목적 글 위임장을 임대에 잇는다(머지 줄·tool 줄은 임대의
+/// 위임장으로 찾는다). 다른 스레드 위임장·후속 보고 글 자신이 든 위임장·그림 버튼 누름 줄은 잇지 않는다.
+#[tokio::test]
+async fn followup_and_loop_wake_inherit_same_thread_mandate() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let write_url =
+        std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or_else(|_| url.clone());
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = PgPool::connect(&write_url).await.unwrap();
+    let human = account(&admin, "a2_human", "human").await;
+    let lead = account(&admin, "a2_lead", "agent").await;
+    let member = account(&admin, "a2_member", "agent").await;
+    let op = operator(&admin, &human, "op-a2").await;
+    sqlx::query(
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $3::uuid), ($2::uuid, $3::uuid)",
+    )
+    .bind(&lead)
+    .bind(&member)
+    .bind(&human)
+    .execute(&admin)
+    .await
+    .unwrap();
+    let ch: String = sqlx::query_scalar(
+        "insert into channel(name, kind) values ('a2-rs', 'standard') returning id::text",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+
+    // 스레드 T: 사람 머리 글 + 위임장 MT, lead 가 맡은 열린 작업(목적 글 = 머리).
+    let (t, mt) = thread_with_mandate(&admin, &ch, &human).await;
+    let work_t = open_work(&admin, &ch, &t, &t, &lead).await;
+
+    // ① 위임 후속 보고(member 의 보고 글)로 깬 lead 턴 → MT.
+    let fu = in_thread(
+        &admin,
+        &ch,
+        &t,
+        &member,
+        &lead,
+        "delegation_followup",
+        serde_json::json!({}),
+    )
+    .await;
+    let l1 = ok(issue(&w, &lead, &op, &fu, None).await.unwrap());
+    assert_eq!(
+        lease_mandate(&admin, &l1.lease_id).await.as_deref(),
+        Some(mt.as_str()),
+        "후속 보고"
+    );
+
+    // ② 서버 목적 다시 알림(담당 이름의 예약 줄, meta.wake.loop.workId = 그 작업)으로 깬 턴 → MT.
+    let loop_meta =
+        serde_json::json!({"kind": "wake", "wake": {"loop": {"workId": work_t, "round": 1}}});
+    let lw = in_thread(&admin, &ch, &t, &lead, &lead, "wake", loop_meta).await;
+    let l2 = ok(issue(&w, &lead, &op, &lw, None).await.unwrap());
+    assert_eq!(
+        lease_mandate(&admin, &l2.lease_id).await.as_deref(),
+        Some(mt.as_str()),
+        "목적 다시 알림"
+    );
+
+    // 스레드 U: 위임장 MU 가 있지만 lead 의 작업은 없다.
+    let (u, mu) = thread_with_mandate(&admin, &ch, &human).await;
+
+    // ③ U 의 후속 보고 → 잇지 않음(U 에 lead 의 작업이 없다 — T 의 위임장도, U 의 위임장도 아니다).
+    let fu_u = in_thread(
+        &admin,
+        &ch,
+        &u,
+        &member,
+        &lead,
+        "delegation_followup",
+        serde_json::json!({}),
+    )
+    .await;
+    let l3 = ok(issue(&w, &lead, &op, &fu_u, None).await.unwrap());
+    assert_eq!(
+        lease_mandate(&admin, &l3.lease_id).await,
+        None,
+        "다른 스레드 후속 보고"
+    );
+
+    // ④ U 에 선 목적 다시 알림 줄이 T 의 작업을 가리켜도 잇지 않는다(작업의 스레드 ≠ 줄의 스레드).
+    let forged =
+        serde_json::json!({"kind": "wake", "wake": {"loop": {"workId": work_t, "round": 1}}});
+    let lw_u = in_thread(&admin, &ch, &u, &lead, &lead, "wake", forged).await;
+    let l4 = ok(issue(&w, &lead, &op, &lw_u, None).await.unwrap());
+    assert_eq!(
+        lease_mandate(&admin, &l4.lease_id).await,
+        None,
+        "다른 스레드 작업을 가리킨 알림"
+    );
+
+    // ⑤ 후속 보고 글 자신이 위임장(MU)을 들고 와도 그 값은 잇지 않는다 — 스레드 T 의 목적 글 위임장만.
+    let fu_m = in_thread(
+        &admin,
+        &ch,
+        &t,
+        &member,
+        &lead,
+        "delegation_followup",
+        serde_json::json!({}),
+    )
+    .await;
+    sqlx::query("update message set mandate_id = $2::uuid where id = $1::uuid")
+        .bind(&fu_m)
+        .bind(&mu)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let l5 = ok(issue(&w, &lead, &op, &fu_m, None).await.unwrap());
+    assert_eq!(
+        lease_mandate(&admin, &l5.lease_id).await.as_deref(),
+        Some(mt.as_str()),
+        "보고 글의 위임장"
+    );
+
+    // ⑥ loop 표지 없는 보통 예약 줄(agent_wake 위임 없음)은 작업 위임장을 잇지 않는다 — 서버 목적 다시 알림만.
+    let plain = in_thread(
+        &admin,
+        &ch,
+        &t,
+        &lead,
+        &lead,
+        "wake",
+        serde_json::json!({"kind": "wake", "wake": {}}),
+    )
+    .await;
+    let l6 = ok(issue(&w, &lead, &op, &plain, None).await.unwrap());
+    assert_eq!(
+        lease_mandate(&admin, &l6.lease_id).await,
+        None,
+        "보통 예약 줄"
+    );
+
+    // ⑦ 작업이 닫히면 잇지 않는다.
+    sqlx::query("update work set closed_at = now(), state = 'done' where id = $1::uuid")
+        .bind(&work_t)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let fu_c = in_thread(
+        &admin,
+        &ch,
+        &t,
+        &member,
+        &lead,
+        "delegation_followup",
+        serde_json::json!({}),
+    )
+    .await;
+    let l7 = ok(issue(&w, &lead, &op, &fu_c, None).await.unwrap());
+    assert_eq!(lease_mandate(&admin, &l7.lease_id).await, None, "닫힌 작업");
+}
