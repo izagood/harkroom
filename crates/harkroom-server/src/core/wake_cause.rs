@@ -18,7 +18,7 @@ pub const WAKE_CAUSE_PRIVILEGES: &[(&str, &str)] = &[
 /// 깨움 행 문장이 표 이름 뒤에 붙이는 조건 — 지워진 inbox 줄의 깨움(`canceled`)은 「불렸다」가 아니다.
 pub const NOT_CANCELED: &str = "state <> 'canceled'";
 
-/// 임대 원인 문장에서 바꾸는 낱말 — 표 이름 셋과 「안 읽음」. 본 줄은 열린 깨움만 읽으므로 `canceled` 조건이 따로 없다.
+/// 임대 원인 문장에서 바꾸는 낱말 — 표 이름 넷과 「안 읽음」. 본 줄은 열린 깨움만 읽으므로 `canceled` 조건이 따로 없다.
 pub const LEASE_CAUSE_SWAPS: &[(&str, &str)] = &[
     (
         "from inbox fu where",
@@ -27,6 +27,10 @@ pub const LEASE_CAUSE_SWAPS: &[(&str, &str)] = &[
     (
         "from inbox iw where",
         "from wake iw where iw.state <> 'canceled' and",
+    ),
+    (
+        "from inbox ow where",
+        "from wake ow where ow.state <> 'canceled' and",
     ),
     ("from inbox i join message m", "from wake i join message m"),
     ("i.read_at is null", "i.state in ('pending', 'delivered')"),
@@ -102,9 +106,11 @@ mod tests {
         ));
         // 위임 키의 옛 깨움 표(`agent_wake`) 읽기는 건드리지 않는다.
         assert!(new.contains("from agent_wake w where"));
-        // 후속 보고로 깬 턴은 위임·principal 을 잇지 않는다 — 그 사유 검사가 깨움 행으로 옮겨져 남아 있다.
+        // 후속 보고로 깬 턴은 그 글의 위임·principal 을 잇지 않는다(A2 부터 같은 스레드 목적 글 위임장만) — 그 사유 검사가 깨움 행으로 옮겨져 남아 있다.
         assert!(new.contains("from wake fu where fu.state <> 'canceled' and fu.account_id = i.account_id and fu.message_id = m.id and fu.reason = 'delegation_followup'"));
         assert!(new.contains("from wake iw where iw.state <> 'canceled' and iw.account_id = i.account_id and iw.message_id = m.id and iw.reason in ('wake', 'delegation_followup')"));
+        // A2 — 후속 보고·목적 다시 알림 턴의 스레드 위임장 잇기도 열린 깨움 행만 읽는다.
+        assert!(new.contains("from wake ow where ow.state <> 'canceled' and ow.account_id = i.account_id and ow.message_id = m.id"));
     }
 
     #[test]
