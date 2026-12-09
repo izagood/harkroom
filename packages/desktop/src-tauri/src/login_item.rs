@@ -343,9 +343,9 @@ mod tests {
 
         #[test]
         fn 자리는_xdg_config_home_절대경로만_따르고_아니면_home_config() {
-            assert_eq!(dir_from(Some("/x/cfg"), Some(Path::new("/home/a"))).unwrap(), Path::new("/x/cfg/autostart"));
-            assert_eq!(dir_from(Some("rel"), Some(Path::new("/home/a"))).unwrap(), Path::new("/home/a/.config/autostart"));
-            assert_eq!(dir_from(None, Some(Path::new("/home/a"))).unwrap(), Path::new("/home/a/.config/autostart"));
+            assert_eq!(dir_from(Some("/x/cfg"), Some(Path::new("/home/alice"))).unwrap(), Path::new("/x/cfg/autostart"));
+            assert_eq!(dir_from(Some("rel"), Some(Path::new("/home/alice"))).unwrap(), Path::new("/home/alice/.config/autostart"));
+            assert_eq!(dir_from(None, Some(Path::new("/home/alice"))).unwrap(), Path::new("/home/alice/.config/autostart"));
             assert!(dir_from(None, None).is_none());
         }
 
