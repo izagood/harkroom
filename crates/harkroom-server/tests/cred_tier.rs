@@ -771,6 +771,23 @@ async fn harness_set_picks_installed_harness_and_records_it_on_the_lease() {
     allow(p, &fx.bot, &k1, "0", "1", &fx.owner).await;
     allow(p, &fx.bot, &kp, "1", "1", &fx.owner).await;
     allow(p, &fx.bot, &k2, "2", "2", &fx.owner).await;
+    // H1(D3) — 줄을 넣으면 줄 하네스(pi)가 집합에 저절로 든다. 「집합 밖 하네스」를 보려고 주인이 집합에서 뺀 판을 만든다.
+    assert_eq!(
+        one(
+            p,
+            "select count(*)::text from agent_harness where agent_id = $1::uuid and harness = 'pi'",
+            &[&fx.bot]
+        )
+        .await,
+        "1",
+        "줄 하네스는 집합에 저절로 든다"
+    );
+    run(
+        p,
+        "delete from agent_harness where agent_id = $1::uuid and harness = 'pi'",
+        &[&fx.bot],
+    )
+    .await;
 
     // ── 꺼짐 판: 첫 하네스(claude-code) 하나 — 1단계 줄은 하네스가 안 맞아 2단계 k2 로(지금 그대로).
     let rows = load(p, &fx.bot, &fx.root, &a, &fx.ch).await;
