@@ -14,7 +14,8 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GENERIC_WRITE, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
+    ERROR_ALREADY_EXISTS, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
+    LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -29,8 +30,9 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_ALWAYS, CREATE_NEW, CreateDirectoryW, CreateFileW,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA,
+    GetFileInformationByHandle, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -266,15 +268,64 @@ pub fn set_file_private(f: &fs::File) -> io::Result<()> {
 
 /// `path` 를 열어(없으면 비공개로 만들고, 있으면 비움) 그 자리에 쓴다. 있던 파일의 DACL 은 그대로(유닉스와 같다).
 pub fn write_truncate(path: &Path, body: &[u8]) -> io::Result<()> {
+    open_truncate_private(path)?.write_all(body)
+}
+
+/// `path` 를 연다(없으면 비공개로 만들고, 있으면 비움). 있던 파일의 DACL 은 그대로(유닉스와 같다).
+pub fn open_truncate_private(path: &Path) -> io::Result<fs::File> {
     let sd = PrivateSd::new(false)?;
-    let mut f = open_raw(
+    open_raw(
         path,
         GENERIC_WRITE,
         CREATE_ALWAYS,
         FILE_ATTRIBUTE_NORMAL,
         Some(&sd.attrs()),
+    )
+}
+
+/// 덧붙여 쓰기(없으면 비공개로 만듦)로 연다. reparse point 는 따라가지 않고 연 핸들에서 거절하며, 일반 파일인지 본다.
+/// 있던 파일의 DACL 은 그대로(유닉스와 같다).
+pub fn open_append_private_nofollow(path: &Path) -> io::Result<fs::File> {
+    let sd = PrivateSd::new(false)?;
+    let f = open_raw(
+        path,
+        FILE_GENERIC_WRITE & !FILE_WRITE_DATA,
+        OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        Some(&sd.attrs()),
     )?;
-    f.write_all(body)
+    regular_file(f)
+}
+
+/// 읽기로 연다. reparse point 는 따라가지 않고 연 핸들에서 거절하며, 일반 파일인지 본다.
+pub fn open_read_nofollow(path: &Path) -> io::Result<fs::File> {
+    let f = open_raw(
+        path,
+        GENERIC_READ,
+        OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+        None,
+    )?;
+    regular_file(f)
+}
+
+fn regular_file(f: fs::File) -> io::Result<fs::File> {
+    let attrs = handle_info(&f)?.dwFileAttributes;
+    if attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0 {
+        return Err(io::Error::other("not a regular file"));
+    }
+    Ok(f)
+}
+
+/// 폴더 하나를 비공개 DACL 로 새로 만든다(부모는 만들지 않음). 이미 있으면 `AlreadyExists` 로 실패한다.
+pub fn create_dir_private(dir: &Path) -> io::Result<()> {
+    let sd = PrivateSd::new(true)?;
+    let sa = sd.attrs();
+    let w = wide(dir);
+    if unsafe { CreateDirectoryW(w.as_ptr(), &sa) } == 0 {
+        return Err(last_err());
+    }
+    Ok(())
 }
 
 /// `mkdir -p` — 새로 만드는 폴더만 비공개 DACL(이미 있으면 그대로).

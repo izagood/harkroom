@@ -668,11 +668,7 @@ impl McpOAuth {
     /// 잠그고 읽어 고친 뒤 쓴다. 깨진 파일은 덮지 않는다(`read_object` 가 거절한다).
     fn update(&self, f: impl FnOnce(&mut Map<String, Value>)) -> Result<(), DaemonError> {
         if let Some(dir) = self.store_path.parent() {
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)
+            harkroom_os::privfs::create_dir_all_private(dir)
                 .map_err(|e| internal(format!("secrets 디렉터리를 만들지 못했다: {e}")))?;
         }
         with_file_lock(&self.lock_path(), &FileLockOptions::default(), || {

@@ -13,7 +13,6 @@
 use crate::codex_accounts::under_no_symlink;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
-use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -165,11 +164,7 @@ impl CodexLogins {
             return Err(format!("codex 로그인이 이미 진행 중이다: {}", live.account));
         }
         {
-            use std::os::unix::fs::DirBuilderExt;
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&codex_home)
+            harkroom_os::privfs::create_dir_all_private(&codex_home)
                 .map_err(|e| format!("계정 디렉터리를 만들지 못했다: {e}"))?;
         }
         let login_id = new_login_id()?;

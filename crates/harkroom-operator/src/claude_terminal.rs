@@ -16,7 +16,7 @@ use crate::claude_login::{ATTENTION_FILE, GLOBAL_CONFIG_FILE, mark_account_gates
 use serde_json::{Map, Value};
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// `.command` 파일을 여는 함수. 시험은 가짜를 끼운다 — 진짜 창을 띄우지 않게.
@@ -90,19 +90,9 @@ pub fn mark_workspace_trusted(config_dir: &Path, workspace_dir: &Path) -> Result
     entry.insert("hasTrustDialogAccepted".into(), Value::Bool(true));
     projects.insert(key, Value::Object(entry));
     doc.insert("projects".into(), Value::Object(projects));
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(config_dir)
-        .map_err(|e| e.to_string())?;
+    harkroom_os::privfs::create_dir_all_private(config_dir).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(&Value::Object(doc)).map_err(|e| e.to_string())?;
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)
-        .map_err(|e| e.to_string())?;
+    let mut f = harkroom_os::privfs::open_truncate_private(&path).map_err(|e| e.to_string())?;
     f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
     Ok(true)
 }
@@ -116,7 +106,7 @@ fn make_session_dir(base: &Path) -> Result<PathBuf, String> {
             crate::endpoint::random_hex(6).map_err(|e| e.to_string())?
         );
         let dir = base.join(name);
-        match fs::DirBuilder::new().mode(0o700).create(&dir) {
+        match harkroom_os::privfs::create_dir_private(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e.to_string()),
@@ -137,11 +127,7 @@ pub fn open_terminal(
         return Err(format!("계정이 없다: {pool}/{account}"));
     }
     let base = root.join(".terminal");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&base)
-        .map_err(|e| e.to_string())?;
+    harkroom_os::privfs::create_dir_all_private(&base).map_err(|e| e.to_string())?;
     let work_dir = make_session_dir(&base)?;
     // 폴더 신뢰 화면·첫 실행 화면이 먼저 뜨면 사람이 고쳐야 할 관문이 그 뒤에 가린다 — 미리 지난다.
     // 못 적었어도 터미널은 연다(TS `.catch(() => undefined)`).

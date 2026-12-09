@@ -65,3 +65,29 @@ fn create_new_private_refuses_existing() {
     assert_eq!(fs::read_to_string(&p).unwrap(), "2");
     fs::remove_dir_all(&d).unwrap();
 }
+
+#[test]
+fn append_read_and_single_dir() {
+    let d = tmpdir("app");
+    let p = d.join("log");
+    open_append_private_nofollow(&p)
+        .unwrap()
+        .write_all(b"a")
+        .unwrap();
+    open_append_private_nofollow(&p)
+        .unwrap()
+        .write_all(b"b")
+        .unwrap();
+    let mut s = String::new();
+    std::io::Read::read_to_string(&mut open_read_nofollow(&p).unwrap(), &mut s).unwrap();
+    assert_eq!(s, "ab");
+    assert!(open_read_nofollow(&d).is_err());
+    let sub = d.join("s");
+    create_dir_private(&sub).unwrap();
+    ensure_owned_private_dir(&sub).unwrap();
+    assert_eq!(
+        create_dir_private(&sub).unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    fs::remove_dir_all(&d).unwrap();
+}

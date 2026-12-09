@@ -22,7 +22,6 @@ use harkroom_proto::p3::{DaemonError, DaemonErrorCode};
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -507,10 +506,7 @@ pub(crate) fn write_object(
     let dir = path
         .parent()
         .ok_or_else(|| internal(format!("{label} 의 디렉터리를 모른다")))?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
+    harkroom_os::privfs::create_dir_all_private(dir)
         .map_err(|e| internal(format!("{label} 의 디렉터리를 만들지 못했다: {e}")))?;
     let mut text = serde_json::to_string_pretty(table)
         .map_err(|e| internal(format!("{label} 을 직렬화하지 못했다: {e}")))?;
@@ -526,11 +522,7 @@ pub(crate) fn write_object(
         TMP_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     let res = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut file = harkroom_os::privfs::create_new_private(&tmp)?;
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
         fs::rename(&tmp, path)
@@ -596,10 +588,7 @@ impl LocalMcp {
             .registry_path
             .parent()
             .ok_or_else(|| internal("mcp-servers.json 의 디렉터리를 모른다"))?;
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
+        harkroom_os::privfs::create_dir_all_private(dir)
             .map_err(|e| internal(format!("설정 디렉터리를 만들지 못했다: {e}")))?;
         let lock = self.registry_path.with_extension("json.lock");
         let forget = with_file_lock(&lock, &FileLockOptions::default(), || {

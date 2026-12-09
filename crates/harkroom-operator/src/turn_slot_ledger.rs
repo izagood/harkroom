@@ -10,9 +10,8 @@
 //!   장부가 턴을 막는 원인이 되지 않게.
 //! - `HARKROOM_TURN_SLOTS_SHARED=0`(또는 `off`·`false`)이면 장부를 쓰지 않는다(옛 동작).
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -126,12 +125,7 @@ fn write_rows(path: &Path, rows: &[Row]) -> io::Result<()> {
     tmp.push(format!(".{}.tmp", std::process::id()));
     let tmp = PathBuf::from(tmp);
     {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut f = harkroom_os::privfs::open_truncate_private(&tmp)?;
         f.write_all(body.as_bytes())?;
     }
     fs::rename(&tmp, path)

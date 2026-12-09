@@ -44,13 +44,51 @@ pub fn set_file_private(f: &fs::File) -> io::Result<()> {
 
 /// `path` 를 0600 으로 열어(`create`·`truncate`) 그 자리에 쓴다. 새로 만들 때만 0600 이 먹는다(있던 파일의 권한은 그대로).
 pub fn write_truncate(path: &Path, body: &[u8]) -> io::Result<()> {
-    let mut f = OpenOptions::new()
+    open_truncate_private(path)?.write_all(body)
+}
+
+/// `path` 를 0600 으로 연다(`write`·`create`·`truncate`). 새로 만들 때만 0600 이 먹는다(있던 파일의 권한은 그대로).
+pub fn open_truncate_private(path: &Path) -> io::Result<fs::File> {
+    OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
+        .open(path)
+}
+
+/// 0600 으로 덧붙여 쓰기(`append`·`create`)로 연다. 마지막 칸이 링크면 열지 않고(`O_NOFOLLOW`), FIFO 에 멈추지 않게
+/// (`O_NONBLOCK`) 연 뒤 **연 핸들**이 일반 파일인지 본다. 새로 만들 때만 0600 이 먹는다(있던 파일의 권한은 그대로).
+pub fn open_append_private_nofollow(path: &Path) -> io::Result<fs::File> {
+    let f = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
-    f.write_all(body)
+    regular_file(f)
+}
+
+/// 읽기로 연다. 마지막 칸이 링크면 열지 않고(`O_NOFOLLOW`), FIFO 에 멈추지 않게(`O_NONBLOCK`) 연 뒤 연 핸들이 일반
+/// 파일인지 본다.
+pub fn open_read_nofollow(path: &Path) -> io::Result<fs::File> {
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    regular_file(f)
+}
+
+fn regular_file(f: fs::File) -> io::Result<fs::File> {
+    if !f.metadata()?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    Ok(f)
+}
+
+/// 폴더 하나를 0700 으로 새로 만든다(`mkdir`, 부모는 만들지 않음). 이미 있으면 `AlreadyExists` 로 실패한다.
+pub fn create_dir_private(dir: &Path) -> io::Result<()> {
+    DirBuilder::new().mode(0o700).create(dir)
 }
 
 /// `mkdir -p` — 새로 만드는 폴더만 0700(이미 있으면 그대로).
@@ -199,6 +237,48 @@ mod tests {
         assert_eq!(mode(&sub.join("f")), 0o600);
         assert_eq!(mode(&outside), 0o644);
         assert!(set_tree_private(&sub.join("ln")).is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn append_and_read_nofollow_refuse_links_and_append_is_0600() {
+        let d = tmpdir("app");
+        let p = d.join("log");
+        open_append_private_nofollow(&p)
+            .unwrap()
+            .write_all(b"a")
+            .unwrap();
+        open_append_private_nofollow(&p)
+            .unwrap()
+            .write_all(b"b")
+            .unwrap();
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut open_read_nofollow(&p).unwrap(), &mut s).unwrap();
+        assert_eq!(s, "ab");
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        std::os::unix::fs::symlink(&p, d.join("ln")).unwrap();
+        assert!(open_append_private_nofollow(&d.join("ln")).is_err());
+        assert!(open_read_nofollow(&d.join("ln")).is_err());
+        assert!(open_read_nofollow(&d).is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn create_dir_private_is_0700_and_refuses_existing() {
+        let d = tmpdir("mk1");
+        let p = d.join("s");
+        create_dir_private(&p).unwrap();
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            create_dir_private(&p).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
         fs::remove_dir_all(&d).unwrap();
     }
 

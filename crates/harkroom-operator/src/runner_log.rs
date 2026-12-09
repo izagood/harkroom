@@ -8,9 +8,8 @@
 //! - 열지 못해도 러너는 띄운다(출력만 버린다). 꼬리를 못 읽으면 빈 배열 — 지어내지 않는다(`#368`).
 //! - 꼬리는 끝에서 64KiB 만 되짚고, 창이 파일 중간에서 시작했으면 첫 줄(반쪽)을 버린다. 최대 20줄.
 //! - 오퍼레이터는 꼬리를 해석하지 않는다 — 사유 판정(`runner_exit_reason`)은 shared `runnerExitReason` 과 같은 규칙 한 곳.
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 /// TS `RUNNER_LOG_MAX_BYTES`.
@@ -66,17 +65,11 @@ pub fn open_runner_log(
     // 폴더는 만들 때 0700, 심링크·폴더 아닌 것이면 거절. 파일은 마지막 칸 심링크를 따라가지 않고(O_NOFOLLOW)
     // 일반 파일일 때만 쓴다 — 같은 사용자의 다른 프로세스가 심어 둔 링크로 남의 파일에 러너 출력을 덧붙이지 않게(security 낮음).
     let dir = app_data_dir.join("operator");
-    let opened = std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)
+    let opened = harkroom_os::privfs::create_dir_all_private(&dir)
         .and_then(|()| crate::hook_run::plain_dir(&dir))
         .and_then(|()| {
             rotate_if_large(&path, max_bytes, log);
-            crate::hook_run::open_nofollow(
-                &path,
-                OpenOptions::new().append(true).create(true).mode(0o600),
-            )
+            harkroom_os::privfs::open_append_private_nofollow(&path)
         });
     match opened {
         Ok(f) => Some((f, path)),
@@ -118,7 +111,7 @@ fn rotate_if_large(path: &Path, max_bytes: u64, log: &dyn Fn(&str)) {
 /// TS `readRunnerLogTail` — 마지막 `max_lines` 줄을 그대로. 못 읽으면 빈 배열.
 pub fn read_runner_log_tail(path: &Path, max_lines: usize) -> Vec<String> {
     let read = || -> std::io::Result<Vec<String>> {
-        let mut f = crate::hook_run::open_nofollow(path, OpenOptions::new().read(true))?;
+        let mut f = harkroom_os::privfs::open_read_nofollow(path)?;
         let size = f.metadata()?.len();
         let start = size.saturating_sub(RUNNER_TAIL_READ_BYTES);
         if size == start {

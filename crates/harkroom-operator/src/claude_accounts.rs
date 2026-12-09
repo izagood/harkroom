@@ -9,7 +9,6 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 
 use indexmap::IndexMap;
@@ -278,11 +277,7 @@ pub fn write_pools_config(path: &Path, cfg: &PoolsConfig) -> std::io::Result<()>
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     text.push('\n');
     let res = (|| {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut f = harkroom_os::privfs::create_new_private(&tmp)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
         fs::rename(&tmp, path)
@@ -811,8 +806,7 @@ impl ClaudeAccounts {
 }
 
 fn mkdir_700(p: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(p)
+    harkroom_os::privfs::create_dir_all_private(p)
 }
 
 /// TS `readPoolsConfigPayload` — 모양만 잰다. 이름 문법은 `configure` 가 다시 잰다(떨어지면 던지게).

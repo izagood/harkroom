@@ -10,7 +10,6 @@
 //! `--codex` 판정은 `codex_hook.rs`(3d-3b-2b)에 있다. 턴 env `HARKROOM_CODEX_HOOK` 을 못 풀면 막는다(fail-closed).
 
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -275,37 +274,14 @@ pub(crate) fn plain_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 마지막 칸이 심링크면 열지 않고(O_NOFOLLOW), FIFO 에 멈추지 않게(O_NONBLOCK) 열어 일반 파일인지 핸들에서 본다.
-pub(crate) fn open_nofollow(
-    path: &Path,
-    opts: &mut std::fs::OpenOptions,
-) -> std::io::Result<std::fs::File> {
-    let f = opts
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    if !f.metadata()?.is_file() {
-        return Err(std::io::Error::other("not a regular file"));
-    }
-    Ok(f)
-}
-
 /// TS `appendPermissionRecord` — 디렉터리 0700·파일 0600(만들 때). 기록 실패는 판정을 바꾸지 않는다.
 fn append_record(path: &Path, rec: &Value) {
     let _ = (|| -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)?;
+            harkroom_os::privfs::create_dir_all_private(dir)?;
             plain_dir(dir)?;
         }
-        let mut f = open_nofollow(
-            path,
-            std::fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .mode(0o600),
-        )?;
+        let mut f = harkroom_os::privfs::open_append_private_nofollow(path)?;
         f.write_all(format!("{rec}\n").as_bytes())
     })();
 }
@@ -315,7 +291,7 @@ fn read_record(path: &Path) -> Option<Vec<u8>> {
     if let Some(dir) = path.parent() {
         plain_dir(dir).ok()?;
     }
-    let mut f = open_nofollow(path, std::fs::OpenOptions::new().read(true)).ok()?;
+    let mut f = harkroom_os::privfs::open_read_nofollow(path).ok()?;
     let mut b = Vec::new();
     f.read_to_end(&mut b).ok()?;
     Some(b)
@@ -390,14 +366,8 @@ fn notify_main(io: &mut HookIo) -> HookOutcome {
         && file.starts_with('/')
     {
         // gate 파일도 심링크를 따라가지 않는다(#1885 정리).
-        let _ = open_nofollow(
-            Path::new(&file),
-            std::fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .mode(0o600),
-        )
-        .and_then(|mut f| f.write_all(line.as_bytes()));
+        let _ = harkroom_os::privfs::open_append_private_nofollow(Path::new(&file))
+            .and_then(|mut f| f.write_all(line.as_bytes()));
     }
     quiet()
 }

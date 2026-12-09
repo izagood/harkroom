@@ -12,7 +12,6 @@ use base64::Engine;
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -203,8 +202,7 @@ fn logged_in(status: &Value) -> bool {
 }
 
 fn mkdir_700(p: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(p)
+    harkroom_os::privfs::create_dir_all_private(p)
 }
 
 /// 상태 읽기를 끼울 수 있다(시험).
@@ -264,11 +262,7 @@ impl CodexAccounts {
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         text.push('\n');
         let res = (|| {
-            let mut f = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&tmp)?;
+            let mut f = harkroom_os::privfs::create_new_private(&tmp)?;
             f.write_all(text.as_bytes())?;
             f.sync_all()?;
             fs::rename(&tmp, &self.active_path)

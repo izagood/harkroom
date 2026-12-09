@@ -18,7 +18,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -87,12 +86,10 @@ fn record_ok(r: &OwnerRecord) -> bool {
 
 /// owners.json 읽기 — 없거나 깨졌거나 심링크면 빈 장부. 모양이 틀린 기록은 버린다.
 pub fn read_owners(path: &Path) -> HashMap<String, OwnerRecord> {
-    let Ok(text) = crate::hook_run::open_nofollow(path, std::fs::OpenOptions::new().read(true))
-        .and_then(|mut f| {
-            let mut s = String::new();
-            f.read_to_string(&mut s).map(|_| s)
-        })
-    else {
+    let Ok(text) = harkroom_os::privfs::open_read_nofollow(path).and_then(|mut f| {
+        let mut s = String::new();
+        f.read_to_string(&mut s).map(|_| s)
+    }) else {
         return HashMap::new();
     };
     let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) else {
@@ -111,10 +108,7 @@ pub fn write_owners(path: &Path, all: &HashMap<String, OwnerRecord>) -> std::io:
     let dir = path
         .parent()
         .ok_or_else(|| std::io::Error::other("no parent"))?;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
+    harkroom_os::privfs::create_dir_all_private(dir)?;
     crate::hook_run::plain_dir(dir)?;
     let tmp = dir.join(format!(
         ".owners.json.tmp-{}-{}",
@@ -127,11 +121,7 @@ pub fn write_owners(path: &Path, all: &HashMap<String, OwnerRecord>) -> std::io:
         serde_json::to_string(&sorted).map_err(std::io::Error::other)?
     );
     let res = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut f = harkroom_os::privfs::create_new_private(&tmp)?;
         f.write_all(body.as_bytes())?;
         f.sync_all()?;
         std::fs::rename(&tmp, path)
