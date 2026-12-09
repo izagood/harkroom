@@ -1,4 +1,6 @@
 //! 링크 클라이언트를 가짜 오퍼레이터(진짜 unix 소켓)에 붙여 본다 — 정본 `relay.test.ts` 의 순서 약속.
+//! 유닉스 소켓 전용이다. Windows 링크(named pipe)는 W7 실물 E2E 에서 본다.
+#![cfg(unix)]
 
 use harkroom_proto::p1::RunnerLinkResponse;
 use harkroom_runner::config::OperatorLink;
