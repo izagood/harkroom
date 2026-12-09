@@ -13,7 +13,7 @@
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
 /// 러너에게 보낼 릴레이 프레임(옛 `RelayServerFrame` 모양 — `runnerId` 감싸기는 라우트가 한다). 보냈으면 true.
@@ -142,6 +142,18 @@ struct Pending {
     tx: oneshot::Sender<InteractiveOutcome>,
 }
 
+/// cancel 확인응답 칸이 사는 시간 — 그 뒤의 ack 는 버리고 칸도 지운다.
+const CANCEL_ACK_TTL: Duration = Duration::from_secs(15 * 60);
+/// cancel 확인응답 칸 상한 — 넘치면 가장 오래된 칸부터 지운다.
+const CANCEL_ACK_CAP: usize = 1024;
+
+/// `cancel_session` 이 연 확인응답 칸. 주인은 cancel 을 보낸 때의 것으로 묶는다(세션이 먼저 끝나도 그 러너의 늦은 ack 는 받는다).
+struct CancelAckSlot {
+    agent: String,
+    reached: Option<bool>,
+    opened: Instant,
+}
+
 #[derive(Default)]
 struct State {
     runners: HashMap<String, Runner>,
@@ -153,8 +165,9 @@ struct State {
     attention_raised: HashMap<String, Raised>,
     pending_viewer_counts: HashSet<String>,
     pending_opens: HashMap<String, Pending>,
-    /// 세션별 마지막 `session.cancel.ack`(F1) — `reached` 값. 새 cancel 을 보낼 때 지우고, 그 세션을 가진 러너의 ack 만 받는다.
-    cancel_acks: HashMap<String, bool>,
+    /// 서버가 보낸 `session.cancel` 마다 하나씩 여는 확인응답 칸(F1). 칸이 있고 그 cancel 때의 주인 러너가 보낸
+    /// `session.cancel.ack` 만 채운다 — 칸 없는 sid·남의 러너 ack 는 버린다. 만료([`CANCEL_ACK_TTL`])·상한([`CANCEL_ACK_CAP`])으로 줄어든다.
+    cancel_acks: HashMap<String, CancelAckSlot>,
     /// 러너가 끊긴 에이전트의 관문 정리 세대. 다시 붙으면 올라가 앞 타이머를 무효로 만든다.
     orphan_epoch: HashMap<String, u64>,
     next_gen: u64,
@@ -440,6 +453,32 @@ impl State {
             self.forget_size_if_unseen(&sid);
         }
     }
+
+    /// cancel 을 보낼 때 확인응답 칸을 (다시) 연다. 앞 답은 지우고, 만료된 칸을 치우고, 상한을 넘으면 오래된 칸부터 지운다.
+    fn open_cancel_ack(&mut self, sid: &str, agent: String, now: Instant) {
+        self.cancel_acks
+            .retain(|_, slot| now.duration_since(slot.opened) < CANCEL_ACK_TTL);
+        self.cancel_acks.remove(sid);
+        while self.cancel_acks.len() >= CANCEL_ACK_CAP {
+            let Some(oldest) = self
+                .cancel_acks
+                .iter()
+                .min_by_key(|(_, slot)| slot.opened)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.cancel_acks.remove(&oldest);
+        }
+        self.cancel_acks.insert(
+            sid.to_owned(),
+            CancelAckSlot {
+                agent,
+                reached: None,
+                opened: now,
+            },
+        );
+    }
 }
 
 impl RelayHub {
@@ -643,11 +682,15 @@ impl RelayHub {
                     ) else {
                         return;
                     };
-                    // 그 세션을 가진(또는 방금까지 가졌던) 러너의 답만 받는다 — 남의 세션 ack 로 확인을 꾸미지 못하게.
-                    if s.owner_of.get(&sid).is_some_and(|a| a != agent) {
-                        return;
+                    // 서버가 cancel 을 보내 연 칸이 있고, 그 cancel 때의 주인 러너가 보낸 답만 받는다 —
+                    // 칸 없는 sid(보낸 적 없음·만료)·남의 러너 ack 는 버린다(확인 위조·메모리 증가 막기).
+                    let now = Instant::now();
+                    if let Some(slot) = s.cancel_acks.get_mut(&sid)
+                        && slot.agent == agent
+                        && now.duration_since(slot.opened) < CANCEL_ACK_TTL
+                    {
+                        slot.reached = Some(reached);
                     }
-                    s.cancel_acks.insert(sid, reached);
                 }
                 "attention.required" => {
                     let Some(sid) = str_of("sessionId") else {
@@ -869,15 +912,26 @@ impl RelayHub {
             return CancelOutcome::RunnerOutdated;
         }
         let sink = runner.sink.clone();
+        let agent = agent.clone();
         let mut s = s;
-        s.cancel_acks.remove(sid);
+        s.open_cancel_ack(sid, agent, Instant::now());
         (sink)(&json!({ "type": "session.cancel", "sessionId": sid, "byHandle": by_handle }));
         CancelOutcome::Ok
     }
 
     /// 그 세션에 마지막으로 보낸 cancel 에 러너가 답한 값(F1 `session.cancel.ack`). `None` = 아직 답이 없다(옛 러너 포함).
+    /// 칸이 없거나 만료됐으면 `None`.
     pub fn cancel_ack(&self, sid: &str) -> Option<bool> {
-        self.lock().cancel_acks.get(sid).copied()
+        let s = self.lock();
+        s.cancel_acks
+            .get(sid)
+            .filter(|slot| slot.opened.elapsed() < CANCEL_ACK_TTL)
+            .and_then(|slot| slot.reached)
+    }
+
+    /// 확인응답 칸을 닫는다 — 읽은 쪽(F3 `turn.cancel`)이 판정을 끝내면 부른다.
+    pub fn forget_cancel_ack(&self, sid: &str) {
+        self.lock().cancel_acks.remove(sid);
     }
 
     /// 이 세션을 가진 러너가 cancel 확인응답을 할 줄 아는가(caps `cancel_ack`). 세션·러너를 모르면 false.
@@ -1268,6 +1322,80 @@ mod tests {
             &frame(json!({ "type": "session.cancel.ack", "sessionId": "s1", "reached": true })),
         );
         assert_eq!(hub.cancel_ack("s1"), Some(true));
+        hub.forget_cancel_ack("s1");
+        assert_eq!(hub.cancel_ack("s1"), None);
+    }
+
+    /// security #3085: 서버가 cancel 을 보낸 적 없는 sid 의 ack 는 칸을 만들지 않고 버린다(주인 러너가 보내도).
+    #[test]
+    fn cancel_ack_without_cancel_is_ignored() {
+        let hub = RelayHub::new(None);
+        let (_r1, _) = runner(&hub, "a1");
+        announce(&hub, "a1", &["cancel", "cancel_ack"]);
+        for sid in ["s1", "never-seen"] {
+            hub.on_runner_frame(
+                "a1",
+                &frame(json!({ "type": "session.cancel.ack", "sessionId": sid, "reached": true })),
+            );
+            assert_eq!(hub.cancel_ack(sid), None);
+        }
+        assert!(hub.lock().cancel_acks.is_empty());
+    }
+
+    /// security #3085: 세션이 끝나 주인이 빠진 뒤에도 칸의 주인은 cancel 때의 러너로 묶인다 —
+    /// 남의 러너 ack 는 버리고, 원래 주인의 늦은 ack 는 받는다.
+    #[test]
+    fn cancel_ack_after_session_end_only_from_cancel_time_owner() {
+        let hub = RelayHub::new(None);
+        let (_r1, _) = runner(&hub, "a1");
+        let (_r2, _) = runner(&hub, "a2");
+        announce(&hub, "a1", &["cancel", "cancel_ack"]);
+        assert_eq!(hub.cancel_session("s1", "h"), CancelOutcome::Ok);
+        hub.on_runner_frame(
+            "a1",
+            &frame(json!({ "type": "session.ended", "sessionId": "s1" })),
+        );
+        assert!(!hub.lock().owner_of.contains_key("s1"));
+        hub.on_runner_frame(
+            "a2",
+            &frame(json!({ "type": "session.cancel.ack", "sessionId": "s1", "reached": true })),
+        );
+        assert_eq!(hub.cancel_ack("s1"), None);
+        hub.on_runner_frame(
+            "a1",
+            &frame(json!({ "type": "session.cancel.ack", "sessionId": "s1", "reached": true })),
+        );
+        assert_eq!(hub.cancel_ack("s1"), Some(true));
+    }
+
+    /// 칸은 만료로 치워지고 상한을 넘지 않는다.
+    #[test]
+    fn cancel_ack_slots_expire_and_are_capped() {
+        let hub = RelayHub::new(None);
+        let t0 = Instant::now();
+        let old = t0
+            .checked_sub(CANCEL_ACK_TTL + Duration::from_secs(1))
+            .unwrap_or(t0);
+        {
+            let mut s = hub.lock();
+            s.open_cancel_ack("stale", "a1".into(), old);
+            for i in 0..CANCEL_ACK_CAP + 10 {
+                s.open_cancel_ack(&format!("s{i}"), "a1".into(), t0);
+            }
+            assert_eq!(s.cancel_acks.len(), CANCEL_ACK_CAP);
+            assert!(!s.cancel_acks.contains_key("stale"));
+        }
+        // 만료된 칸에는 ack 가 붙지 않는다.
+        if old < t0 {
+            hub.lock().open_cancel_ack("late", "a1".into(), old);
+            hub.on_runner_frame(
+                "a1",
+                &frame(
+                    json!({ "type": "session.cancel.ack", "sessionId": "late", "reached": true }),
+                ),
+            );
+            assert_eq!(hub.cancel_ack("late"), None);
+        }
     }
 
     #[test]
