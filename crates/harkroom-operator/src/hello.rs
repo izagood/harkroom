@@ -156,15 +156,22 @@ pub fn build_hello_labeled(
         account_pools: None,
         account_pool_sizes: None,
         // C1b — 이 판의 러너는 claude·codex 풀 계정을 턴마다 바꿔 돌린다.
-        pool_harnesses: Some(POOL_TURN_HARNESSES.iter().map(|h| h.to_string()).collect()),
+        pool_harnesses: Some(pool_turn_harnesses().map(str::to_string).collect()),
     }
 }
 
 /// 러너가 턴마다 풀 계정을 바꿔 돌릴 줄 아는 하네스 — **서버 하네스 이름**(C1b). hello `poolHarnesses` 로 싣는다.
-pub const POOL_TURN_HARNESSES: &[&str] = &["claude-code", "codex"];
+/// H11a — 하네스 등록부(`harkroom_accounts::HARNESS_REGISTRY`)의 러너 id 그대로다.
+pub fn pool_turn_harnesses() -> impl Iterator<Item = &'static str> {
+    harkroom_accounts::HARNESS_REGISTRY
+        .iter()
+        .map(|r| r.runner_id)
+}
 
-/// 풀 이름을 올리는 하네스 — **서버 하네스 이름**이다. 계정 저장 하네스로는 고정 대응표로만 잇는다.
-pub const POOL_REPORT_HARNESSES: &[&str] = &["claude-code", "codex"];
+/// 풀 이름을 올리는 하네스 — **서버 하네스 이름**이다. 등록부와 같다(계정 저장 하네스로는 등록부로만 잇는다).
+pub fn pool_report_harnesses() -> impl Iterator<Item = &'static str> {
+    pool_turn_harnesses()
+}
 
 /// hello 의 `accountPools`(CR4) — 하네스마다 이 기기가 지금 쓸 수 있는 풀 **이름만**. 풀이 없는 하네스는 빈 목록으로 싣는다.
 /// 이름은 `harkroom_accounts::known_pool_names` 가 고른 것뿐이다(문지기가 받는 이름과 같다). 로그에 적지 않는다.
@@ -185,7 +192,7 @@ pub type PoolReport = (AccountPools, harkroom_proto::p2::AccountPoolSizes);
 pub fn pool_report(get: &dyn Fn(&str) -> Option<String>, home: &std::path::Path) -> PoolReport {
     let mut names = AccountPools::new();
     let mut sizes = harkroom_proto::p2::AccountPoolSizes::new();
-    for h in POOL_REPORT_HARNESSES {
+    for h in pool_report_harnesses() {
         let Some(harness) = harkroom_accounts::account_harness_of_server(h) else {
             continue;
         };

@@ -195,3 +195,19 @@ fn write_atomic(path: &Path, v: &Value) -> Result<(), String> {
         "풀 설정을 쓰지 못했다".to_string()
     })
 }
+
+/// 옛 하네스별 계정 요청(`codexAccounts*`)이 계정 폴더를 놓는 자리 — 옮긴 뒤(풀 설정 있음)면 `<뿌리>/default`, 아니면 뿌리.
+/// H11b 가 화면을 풀 단위 공통 요청으로 옮기기 전까지 옛 요청은 `default` 풀 하나를 다룬다(새 로그인도 그 풀에 든다).
+pub fn legacy_store_dir(
+    harness: AccountHarness,
+    root: &Path,
+    get: impl Fn(&str) -> Option<String>,
+) -> std::path::PathBuf {
+    let pooled = harness.spec().legacy == LegacyLayout::FlatActive
+        && pools_file_path(harness, root, get).is_ok_and(|p| fs::symlink_metadata(p).is_ok());
+    if pooled {
+        root.join(CODEX_DEFAULT_POOL)
+    } else {
+        root.to_path_buf()
+    }
+}

@@ -106,14 +106,20 @@ pub fn codex_auth_source(env: &Env) -> AuthSource {
     let Some(active) = active else {
         return system;
     };
-    let home = root.join(&active);
-    if fs::symlink_metadata(home.join("auth.json")).is_ok() {
-        AuthSource {
+    // H11a — 오퍼레이터가 옛 평평한 꼴을 `default` 풀로 옮겼으면 활성 계정은 `default/<active>` 에 있다(옮기는 중이면 둘 중 하나).
+    let found = [
+        root.join(&active),
+        root.join(harkroom_accounts::CODEX_DEFAULT_POOL)
+            .join(&active),
+    ]
+    .into_iter()
+    .find(|h| fs::symlink_metadata(h.join("auth.json")).is_ok());
+    match found {
+        Some(home) => AuthSource {
             home,
             account: Some(active),
-        }
-    } else {
-        system
+        },
+        None => system,
     }
 }
 

@@ -219,8 +219,26 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             // 그때 `codex*` 요청은 TS 와 같은 `no-such-runner` 로 거절된다.
             let codex_root =
                 crate::codex_accounts::codex_accounts_root(|k| std::env::var(k).ok(), &home);
+            // H11a — 옛 평평한 codex 계정을 `default` 풀로 옮긴다(여러 번 불러도 같다). 이름·경로는 로그에 싣지 않는다.
+            match harkroom_accounts::migrate_legacy_layout(
+                harkroom_accounts::AccountHarness::Codex,
+                |k| std::env::var(k).ok(),
+                std::path::Path::new(&home),
+            ) {
+                Ok(harkroom_accounts::MigrateOutcome::Migrated { accounts }) => {
+                    eprintln!("codex 계정 {accounts}개를 default 풀로 옮겼다")
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!("codex 계정을 default 풀로 옮기지 못했다(옛 꼴로 둔다): {e}"),
+            }
             match crate::codex_accounts::active_file_path(&codex_root, |k| std::env::var(k).ok()) {
                 Ok(active_path) => {
+                    // 옮긴 뒤면 옛 codex 요청(목록·로그인·삭제)은 `default` 풀 폴더를 다룬다. `active.json` 은 뿌리에 그대로 둔다.
+                    let codex_root = harkroom_accounts::legacy_store_dir(
+                        harkroom_accounts::AccountHarness::Codex,
+                        &codex_root,
+                        |k| std::env::var(k).ok(),
+                    );
                     state.set_codex_logins(crate::codex_login::CodexLogins::new(
                         codex_root.clone(),
                         Box::new(crate::codex_login::os_spawn_login),
