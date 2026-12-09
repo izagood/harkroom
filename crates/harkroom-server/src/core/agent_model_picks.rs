@@ -46,9 +46,18 @@ pub struct Pick {
 }
 
 impl Pick {
-    /// 모델 지정 풀기 — 두 축이 다 비고 자격도 고르지 않은 줄.
+    /// 모델 지정 풀기 — 두 축이 다 비고 자격·하네스도 고르지 않은 줄.
     pub fn clearing(&self) -> bool {
-        self.model.is_none() && self.effort.is_none() && self.credential_id.is_none()
+        self.model.is_none()
+            && self.effort.is_none()
+            && self.credential_id.is_none()
+            && self.harness.is_none()
+    }
+
+    /// 하네스만 고른 줄(D10) — 모델은 고르지 않았다. 허용 모델 목록은 보지 않고(모델이 없으니) 허용 하네스만 본다.
+    /// 쓰면 그 하네스로 고정하고 모델은 비운다 — 모델은 D5 차례(그 하네스 기본)로 정해진다.
+    pub fn harness_only(&self) -> bool {
+        self.harness.is_some() && self.model.is_none() && self.effort.is_none()
     }
 
     /// 자격만 고른 줄 — 모델 지정은 건드리지 않는다(풀기로 읽지 않는다).
@@ -148,7 +157,7 @@ pub fn target_verdict(actor: &str, notified: &HashSet<String>, p: &Pick) -> Opti
 
 /// 허용 목록 판정(결정 11). 풀기는 목록을 보지 않는다.
 pub fn pickable_verdict(pickable: &[Entry], p: &Pick) -> Option<Rejection> {
-    if p.clearing() {
+    if p.clearing() || p.harness_only() {
         return None;
     }
     if pickable.is_empty() {
@@ -189,12 +198,12 @@ pub fn pickable_verdict(pickable: &[Entry], p: &Pick) -> Option<Rejection> {
     None
 }
 
-/// 지금 행(`set_by_kind`, model, effort). 사람이 정했으면 `human_pinned`.
-pub type Existing = (String, Option<String>, Option<String>);
+/// 지금 행(`set_by_kind`, model, effort, harness). 사람이 정했으면 `human_pinned`.
+pub type Existing = (String, Option<String>, Option<String>, Option<String>);
 
 pub fn pinned_verdict(row: Option<&Existing>) -> Option<Rejection> {
     match row {
-        Some((kind, _, _)) if kind == "human" => Some(human_pinned()),
+        Some((kind, _, _, _)) if kind == "human" => Some(human_pinned()),
         _ => None,
     }
 }
@@ -203,7 +212,11 @@ pub fn pinned_verdict(row: Option<&Existing>) -> Option<Rejection> {
 pub fn is_effective(p: &Pick, row: Option<&Existing>) -> bool {
     match row {
         None => !p.clearing(),
-        Some((_, m, e)) => p.clearing() || !(m == &p.model && e == &p.effort),
+        Some((_, m, e, h)) => {
+            p.clearing()
+                || !(m == &p.model && e == &p.effort)
+                || p.harness.as_ref().is_some_and(|ph| h.as_ref() != Some(ph))
+        }
     }
 }
 
@@ -224,7 +237,7 @@ pub fn limit_verdict(used: i32, effective: usize) -> Option<Rejection> {
 
 const PICKABLE_SQL: &str =
     "select agent_pickable_models from agent_config where account_id = $1::uuid";
-const EXISTING_SQL: &str = "select set_by_kind, model, effort from thread_agent_model \
+const EXISTING_SQL: &str = "select set_by_kind, model, effort, harness from thread_agent_model \
      where thread_root_id = $1::uuid and agent_id = $2::uuid";
 const COUNT_SQL: &str =
     "select n from thread_agent_pick_count where thread_root_id = $1::uuid for update";
@@ -566,8 +579,8 @@ mod tests {
 
     #[test]
     fn pinned_effective_limit() {
-        let human: Existing = ("human".into(), Some("opus".into()), None);
-        let agent: Existing = ("agent".into(), Some("opus".into()), None);
+        let human: Existing = ("human".into(), Some("opus".into()), None, None);
+        let agent: Existing = ("agent".into(), Some("opus".into()), None, None);
         assert_eq!(
             code(pinned_verdict(Some(&human))),
             Some((409, "human_pinned".into()))
@@ -600,6 +613,26 @@ mod tests {
         assert!(!c.credential_only());
         // 걷어 낸 조합 칸은 더 읽지도 쓰지도 않는다.
         assert!(!UPSERT_AGENT_SQL.contains("combo_id") && !EXISTING_SQL.contains("combo_id"));
+    }
+
+    #[test]
+    fn harness_only_pick_is_not_a_clear() {
+        // security r3 — 하네스만 준 줄을 풀기로 읽으면 에이전트 고정을 지운다.
+        let mut h = pick(None, None);
+        h.harness = Some("codex".into());
+        assert!(!h.clearing() && h.harness_only());
+        // 모델을 안 골랐으니 허용 모델 목록은 보지 않는다(빈 목록이어도 not_pickable 아님).
+        assert!(pickable_verdict(&[], &h).is_none());
+        // 지운 줄(CLEAR)이 아니라 쓰는 줄이다: 행이 없으면 바뀜, 같은 하네스·같은 모델이면 안 바뀜, 하네스가 다르면 바뀜.
+        assert!(is_effective(&h, None));
+        let same: Existing = ("agent".into(), None, None, Some("codex".into()));
+        let other: Existing = ("agent".into(), None, None, Some("claude-code".into()));
+        assert!(!is_effective(&h, Some(&same)));
+        assert!(is_effective(&h, Some(&other)));
+        // 하네스를 안 고른 줄은 행 하네스와 견주지 않는다(지금처럼).
+        assert!(!is_effective(&pick(None, None), None));
+        h.model = Some("o".into());
+        assert!(!h.harness_only());
     }
 
     #[test]
