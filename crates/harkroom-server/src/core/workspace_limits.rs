@@ -664,10 +664,14 @@ mod tests {
 
     #[test]
     fn agent_cap_zero_is_uncapped_null_falls_back() {
-        assert_eq!(agent_cap(Some(0), || Some(16)), None);
-        assert_eq!(agent_cap(Some(4), || Some(16)), Some(4));
-        assert_eq!(agent_cap(None, || Some(16)), Some(16));
-        assert_eq!(agent_cap(Some(999), || Some(16)), Some(16));
+        assert_eq!(agent_cap(Some(0), || Some(8)), None);
+        assert_eq!(agent_cap(Some(4), || Some(8)), Some(4));
+        assert_eq!(agent_cap(None, || Some(8)), Some(8));
+        assert_eq!(agent_cap(Some(999), || Some(8)), Some(8));
+        // env 도 없으면(기본) 상한 없음 — 설정 칸에 적은 에이전트만 조인다.
+        let env = || crate::core::turn_cap::parse_cap(None);
+        assert_eq!(agent_cap(None, env), None);
+        assert_eq!(agent_cap(Some(4), env), Some(4));
     }
 
     #[test]
