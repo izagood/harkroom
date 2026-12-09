@@ -1,6 +1,7 @@
 //! P1 — `agent.call` 의 보고처가 위임 행(`team_delegation.report_to_*`)과 위임 글 `meta.delegation.reportTo` 에 적히는지를 실제 스키마에서 본다:
 //! 인자(검사·앵커와 같으면 뺌·알리기 거절·칸 없는 서버 거절)와, 인자가 없을 때 원인 한 단계로 정하는 자동 결정
-//! (다른 스레드의 사람 글 → 그 스레드 · 같은 스레드 → 없음 · 내 위임 글의 결말 → 물려받기).
+//! (다른 스레드의 사람 글 → 그 스레드 · 같은 스레드 → 없음 · 내 위임 글의 결말 → 물려받기 · 담당의 보고 → 그 보고가 닫은 부름의 값,
+//! 보고처가 비었어도 그대로 · 아무것도 안 닫은 글 → 없음).
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 use harkroom_server::auth::Account;
 use harkroom_server::core::call_report_to;
@@ -117,6 +118,7 @@ async fn report_to_is_recorded_from_argument_or_cause() {
     let _a = agent(&pool, "rt-a", &alice, true).await;
     let _b = agent(&pool, "rt-b", &alice, true).await;
     let _c = agent(&pool, "rt-c", &alice, true).await;
+    let d_agent = agent(&pool, "rt-d", &alice, true).await;
     let channel: String = sqlx::query_scalar(
         "insert into channel(name, kind, visibility, created_by) values ('rt-ch', 'standard', 'public', $1::uuid) returning id::text",
     )
@@ -214,6 +216,69 @@ async fn report_to_is_recorded_from_argument_or_cause() {
             .unwrap();
     let inherit = inner(&call(json!({ "to": ["rt-b"] }), Some(d1_msg)).await);
     let d = inherit["delegationId"].as_str().expect("delegation");
+    assert_eq!(
+        report_to(&pool, d).await,
+        (Some(channel.clone()), Some(task.clone()))
+    );
+
+    // 담당의 보고로 깬 턴 — 그 보고가 **닫은** 부름의 값을 쓴다. 같은 담당(rt-d)에게 보고처 없는 A 를 넘긴 뒤
+    // 다른 스레드 보고처를 단 B(열림)를 넘긴다. 예전에는 「보고처가 있는 가장 최근 부름」B 를 집었다.
+    let a = inner(&call(json!({ "to": ["rt-d"] }), None).await);
+    let a = a["delegationId"].as_str().expect("delegation").to_owned();
+    let b = inner(&call(json!({ "to": ["rt-d"], "reportTo": rt(&task) }), None).await);
+    let b = b["delegationId"].as_str().expect("delegation").to_owned();
+    assert_eq!(report_to(&pool, &a).await, (None, None));
+    assert_eq!(
+        report_to(&pool, &b).await,
+        (Some(channel.clone()), Some(task.clone()))
+    );
+    let close = |delegation: String, by: String| {
+        let pool = pool.clone();
+        let d_id = d_agent.id.clone();
+        async move {
+            let n = sqlx::query(
+                "update team_delegation_item set outcome = 'reported', closed_by_message_id = $3::uuid, closed_at = now() \
+                  where delegation_id = $1::uuid and delegate_account_id = $2::uuid and outcome is null",
+            )
+            .bind(&delegation)
+            .bind(&d_id)
+            .bind(&by)
+            .execute(&pool)
+            .await
+            .unwrap()
+            .rows_affected();
+            assert_eq!(n, 1, "close {delegation}");
+        }
+    };
+    let report_a = post(&pool, &channel, Some(&work), &d_agent.id).await;
+    close(a.clone(), report_a.clone()).await;
+    let after_a = inner(&call(json!({ "to": ["rt-b"] }), Some(report_a)).await);
+    let next_a = after_a["delegationId"]
+        .as_str()
+        .expect("delegation")
+        .to_owned();
+    assert_eq!(report_to(&pool, &next_a).await, (None, None));
+    assert_eq!(meta_report_to(&pool, &next_a).await, Value::Null);
+    // 번짐 — 그 부름의 결말로 깬 턴(원인 = 그 위임 글, ⓐ)도 비어 있는 값을 물려받는다.
+    let next_a_msg: String =
+        sqlx::query_scalar("select message_id::text from team_delegation where id = $1::uuid")
+            .bind(&next_a)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let spread = inner(&call(json!({ "to": ["rt-c"] }), Some(next_a_msg)).await);
+    let d = spread["delegationId"].as_str().expect("delegation");
+    assert_eq!(report_to(&pool, d).await, (None, None));
+    // 담당이 아무것도 닫지 않은 글(진행 글 등)로 깬 턴 — 같은 담당의 열린 B 로 대신하지 않는다.
+    let chatter = post(&pool, &channel, Some(&work), &d_agent.id).await;
+    let loose = inner(&call(json!({ "to": ["rt-b"] }), Some(chatter)).await);
+    let d = loose["delegationId"].as_str().expect("delegation");
+    assert_eq!(report_to(&pool, d).await, (None, None));
+    // B 를 닫은 보고로 깬 턴은 B 의 보고처를 물려받는다.
+    let report_b = post(&pool, &channel, Some(&work), &d_agent.id).await;
+    close(b.clone(), report_b.clone()).await;
+    let after_b = inner(&call(json!({ "to": ["rt-b"] }), Some(report_b)).await);
+    let d = after_b["delegationId"].as_str().expect("delegation");
     assert_eq!(
         report_to(&pool, d).await,
         (Some(channel.clone()), Some(task.clone()))

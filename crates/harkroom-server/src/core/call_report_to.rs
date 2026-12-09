@@ -44,16 +44,17 @@ const CAUSE_SQL: &str = "select m.channel_id::text, coalesce(m.thread_root_id, m
       where m.id = $1::uuid and m.deleted_at is null";
 
 /// 물려받을 앞 부름 — 내가 넘긴 부름 가운데 ⓐ 원인 글이 그 위임 글이거나(결말 inbox 는 위임 글을 가리킨다)
-/// ⓑ 앵커 스레드에서 원인 글을 쓴 계정이 그 부름의 담당인 것, 보고처가 있는 가장 최근 것.
+/// ⓑ 앵커 스레드에서 원인 글이 **닫은** 부름(담당의 보고·실패 글 = `team_delegation_item.closed_by_message_id`).
+/// 찾은 부름의 보고처는 비어 있어도 그대로 쓴다 — 비었으면 「보고처 없음」이지 「모름」이 아니다. 원인 글과 이어진 부름이 없으면
+/// 아무것도 물려받지 않는다(같은 담당에게 넘긴 다른 부름·가장 최근 부름으로 대신하지 않는다 — 그 부름은 이 결말과 상관없다).
 const INHERIT_SQL: &str = "select d.report_to_channel_id::text, d.report_to_root_id::text \
        from team_delegation d \
       where d.lead_account_id = $1::uuid \
-        and d.report_to_root_id is not null \
         and (d.message_id = $2::uuid \
              or (d.thread_root_id = $3::uuid \
                  and exists (select 1 from team_delegation_item i \
-                              where i.delegation_id = d.id and i.delegate_account_id = $4::uuid))) \
-      order by d.created_at desc limit 1";
+                              where i.delegation_id = d.id and i.closed_by_message_id = $2::uuid))) \
+      order by d.created_at desc, d.id desc limit 1";
 
 /// [`CAUSE_SQL`] 한 줄 — 채널, 스레드 머리, 작성자 종류, 작성자, 예약 줄의 보고처.
 type CauseRow = (
@@ -103,7 +104,8 @@ pub(crate) fn step(c: &Cause, anchor_root: &str) -> Step {
     if human {
         return Step::None;
     }
-    // 에이전트 글(담당의 보고)·내 위임 글(결말 inbox) — 앞 부름에서 물려받을 수 있다.
+    // 에이전트 글(담당의 보고)·내 위임 글(결말 inbox) — 앞 부름에서 물려받을 수 있다. 어느 부름인지는 [`INHERIT_SQL`] 이
+    // 원인 글로 정한다(그 위임 글이거나 그 글이 닫은 부름).
     if c.author_id.is_some() {
         return Step::Inherit;
     }
@@ -142,14 +144,15 @@ pub(crate) async fn decide(
         Step::To(ch, rt) => Ok(Some((ch, rt))),
         Step::None => Ok(None),
         Step::Inherit => {
-            let got: Option<(String, String)> = sqlx::query_as(INHERIT_SQL)
+            let got: Option<(Option<String>, Option<String>)> = sqlx::query_as(INHERIT_SQL)
                 .bind(me)
                 .bind(cause)
                 .bind(anchor_root)
-                .bind(c.author_id.as_deref())
                 .fetch_optional(&mut *conn)
                 .await?;
-            Ok(got.filter(|(_, rt)| !rt.eq_ignore_ascii_case(anchor_root)))
+            Ok(got
+                .and_then(|(ch, rt)| ch.zip(rt))
+                .filter(|(_, rt)| !rt.eq_ignore_ascii_case(anchor_root)))
         }
     }
 }
@@ -222,5 +225,14 @@ mod tests {
         );
         assert!(INSERT_WITH_REPORT_TO_SQL.contains("$10::uuid, $11::uuid"));
         assert!(INHERIT_SQL.contains("d.lead_account_id = $1::uuid"));
+    }
+
+    #[test]
+    fn inherit_follows_the_delegation_the_cause_closed() {
+        // ⓑ 는 담당이 아니라 원인 글이 닫은 부름으로 찾는다 · 빈 보고처를 걸러 다른 부름으로 넘어가지 않는다.
+        assert!(INHERIT_SQL.contains("i.closed_by_message_id = $2::uuid"));
+        assert!(!INHERIT_SQL.contains("delegate_account_id"));
+        assert!(!INHERIT_SQL.contains("is not null"));
+        assert!(!INHERIT_SQL.contains("$4"));
     }
 }

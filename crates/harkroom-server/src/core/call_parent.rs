@@ -3,7 +3,7 @@
 //!
 //! - **정하는 법**: [`decide`] 가 이 턴을 깨운 글(오퍼레이터가 확인한 원인) **한 단계만** 본다. 사슬을 거슬러 올라가지 않는다.
 //!   ① 원인이 같은 스레드의 위임 글이고 내가 그 위임의 열린 담당이면 → 그 위임([`TAKEN_SQL`]).
-//!   ② 원인이 내가 넘긴 일의 결말이면(결말 inbox 는 위임 글을 가리키고, 답글이면 담당이 쓴 글이다) → 그 부름의 부모를 물려받는다
+//!   ② 원인이 내가 넘긴 일의 결말이면(결말 inbox 는 위임 글을 가리키고, 담당의 보고·실패 글이면 그 글이 닫은 부름이다) → 그 부름의 부모를 물려받는다
 //!   ([`INHERIT_SQL`]) — 결말을 받고 이어서 넘기는 부름은 앞 부름과 같은 의무 아래의 일이다.
 //!   ③ 그 밖(예약 줄·사람 글·다시 부름)은 모른다 — 비운다. 모르는 부름은 판정이 지금처럼 계정으로 오른다(덜 막는 쪽).
 //! - **같은 스레드만.** 경로 대기는 스레드 안의 순서라, 다른 스레드의 위임은 부모로 적지 않는다.
@@ -46,14 +46,14 @@ pub const TAKEN_SQL: &str = "select d.id::text \
       order by d.created_at desc, d.id desc limit 1";
 
 /// ② 물려받을 앞 부름 — `$1` 나, `$2` 원인 글, `$3` 앵커 스레드. 내가 이 스레드에서 넘긴 부름 가운데 ⓐ 원인 글이 그 위임 글이거나
-/// ⓑ 원인 글을 쓴 계정이 그 부름의 담당인 것, 가장 최근 것의 부모(비었으면 빈 채로 물려받는다).
+/// ⓑ 원인 글이 **닫은** 부름(담당의 보고·실패 글 = `team_delegation_item.closed_by_message_id`)의 부모(비었으면 빈 채로 물려받는다).
+/// 원인 글과 이어진 부름이 없으면(닫지 않은 답글 등) 물려받지 않는다 — 같은 담당에게 넘긴 가장 최근 부름으로 대신하지 않는다.
 pub const INHERIT_SQL: &str = "select d.parent_delegation_id::text \
        from team_delegation d \
       where d.lead_account_id = $1::uuid and d.thread_root_id = $3::uuid \
         and (d.message_id = $2::uuid \
-             or exists (select 1 from team_delegation_item i join message c on c.id = $2::uuid \
-                         where i.delegation_id = d.id and i.delegate_account_id = c.author_id \
-                           and coalesce(c.thread_root_id, c.id) = $3::uuid and c.deleted_at is null)) \
+             or exists (select 1 from team_delegation_item i \
+                         where i.delegation_id = d.id and i.closed_by_message_id = $2::uuid)) \
       order by d.created_at desc, d.id desc limit 1";
 
 /// 이 부름의 부모 위임. 원인이 없거나 형식이 아니면, 또는 칸이 없으면 없음.
@@ -106,5 +106,8 @@ mod tests {
         }
         // 받은 일은 열린 담당일 때만.
         assert!(TAKEN_SQL.contains("i.outcome is null"));
+        // 물려받기는 원인 글이 닫은 부름으로만 — 담당이 같은 가장 최근 부름으로 대신하지 않는다.
+        assert!(INHERIT_SQL.contains("i.closed_by_message_id = $2::uuid"));
+        assert!(!INHERIT_SQL.contains("delegate_account_id"));
     }
 }
