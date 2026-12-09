@@ -759,8 +759,8 @@ async fn harness_set_picks_installed_harness_and_records_it_on_the_lease() {
     run(
         p,
         "insert into operator_capability(operator_id, body) values \
-         ($1::uuid, '{\"harnesses\":{\"codex\":{\"installed\":true},\"opencode\":{\"installed\":false}}}'::jsonb), \
-         ($2::uuid, '{\"harnesses\":{\"codex\":{\"installed\":false}}}'::jsonb)",
+         ($1::uuid, '{\"harnesses\":{\"claude-code\":{\"installed\":true},\"codex\":{\"installed\":true},\"opencode\":{\"installed\":false}}}'::jsonb), \
+         ($2::uuid, '{\"harnesses\":{\"claude-code\":{\"installed\":true},\"codex\":{\"installed\":false}}}'::jsonb)",
         &[&a, &b],
     )
     .await;
@@ -899,9 +899,9 @@ async fn harness_anywhere_is_judged_on_the_credentials_own_device() {
     run(
         p,
         "insert into operator_capability(operator_id, body) values \
-         ($1::uuid, '{\"harnesses\":{\"codex\":{\"installed\":false}}}'::jsonb), \
-         ($2::uuid, '{\"harnesses\":{\"codex\":{\"installed\":true}}}'::jsonb), \
-         ($3::uuid, '{\"harnesses\":{\"codex\":{\"installed\":true}}}'::jsonb)",
+         ($1::uuid, '{\"harnesses\":{\"claude-code\":{\"installed\":true},\"codex\":{\"installed\":false}}}'::jsonb), \
+         ($2::uuid, '{\"harnesses\":{\"claude-code\":{\"installed\":true},\"codex\":{\"installed\":true}}}'::jsonb), \
+         ($3::uuid, '{\"harnesses\":{\"claude-code\":{\"installed\":true},\"codex\":{\"installed\":true}}}'::jsonb)",
         &[&a, &b, &x],
     )
     .await;
@@ -940,7 +940,7 @@ async fn harness_anywhere_is_judged_on_the_credentials_own_device() {
     // A 에 codex 를 깔면 그때는 1단계가 살아난다 — B 는 기다린다(넘기지 않는다).
     run(
         p,
-        "update operator_capability set body = '{\"harnesses\":{\"codex\":{\"installed\":true}}}'::jsonb where operator_id = $1::uuid",
+        "update operator_capability set body = '{\"harnesses\":{\"claude-code\":{\"installed\":true},\"codex\":{\"installed\":true}}}'::jsonb where operator_id = $1::uuid",
         &[&a],
     )
     .await;
@@ -970,8 +970,8 @@ async fn harness_on_allow_only_device_counts_only_when_multi_device_claim_is_on(
     run(
         p,
         "insert into operator_capability(operator_id, body) values \
-         ($1::uuid, '{\"harnesses\":{\"codex\":{\"installed\":false}}}'::jsonb), \
-         ($2::uuid, '{\"harnesses\":{\"codex\":{\"installed\":true}}}'::jsonb)",
+         ($1::uuid, '{\"harnesses\":{\"claude-code\":{\"installed\":true},\"codex\":{\"installed\":false}}}'::jsonb), \
+         ($2::uuid, '{\"harnesses\":{\"claude-code\":{\"installed\":true},\"codex\":{\"installed\":true}}}'::jsonb)",
         &[&a, &b],
     )
     .await;
@@ -1068,7 +1068,7 @@ async fn harness_on_allow_only_device_counts_only_when_multi_device_claim_is_on(
     // 배정 기기 A 에 codex 를 깔면 꺼짐 판에서도 1단계가 살아난다 — A 가 그 자리에서 쓴다.
     run(
         p,
-        "update operator_capability set body = '{\"harnesses\":{\"codex\":{\"installed\":true}}}'::jsonb where operator_id = $1::uuid",
+        "update operator_capability set body = '{\"harnesses\":{\"claude-code\":{\"installed\":true},\"codex\":{\"installed\":true}}}'::jsonb where operator_id = $1::uuid",
         &[&a],
     )
     .await;
@@ -1103,7 +1103,7 @@ async fn harness_preference_never_skips_first_tier() {
     run(
         p,
         "insert into operator_capability(operator_id, body) values \
-         ($1::uuid, '{\"harnesses\":{\"codex\":{\"installed\":true}}}'::jsonb)",
+         ($1::uuid, '{\"harnesses\":{\"claude-code\":{\"installed\":true},\"codex\":{\"installed\":true}}}'::jsonb)",
         &[&a],
     )
     .await;

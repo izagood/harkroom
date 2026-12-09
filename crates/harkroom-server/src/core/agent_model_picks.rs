@@ -157,15 +157,19 @@ pub fn target_verdict(actor: &str, notified: &HashSet<String>, p: &Pick) -> Opti
 
 /// 허용 목록 판정(결정 11). 풀기는 목록을 보지 않는다.
 pub fn pickable_verdict(pickable: &[Entry], p: &Pick) -> Option<Rejection> {
-    if p.clearing() || p.harness_only() {
+    if p.clearing() {
         return None;
     }
+    // H2 security r5 — 하네스만 고르는 줄도 「고르기는 주인이 켠 경우만」(결정 11)을 따른다.
     if pickable.is_empty() {
         return Some(reject(
             403,
             "not_pickable",
             "그 에이전트의 소유자가 다른 에이전트가 고를 수 있는 모델을 켜지 않았다",
         ));
+    }
+    if p.harness_only() {
+        return None;
     }
     let Some(model) = p.model.as_deref() else {
         return Some(reject(
@@ -621,8 +625,16 @@ mod tests {
         let mut h = pick(None, None);
         h.harness = Some("codex".into());
         assert!(!h.clearing() && h.harness_only());
-        // 모델을 안 골랐으니 허용 모델 목록은 보지 않는다(빈 목록이어도 not_pickable 아님).
-        assert!(pickable_verdict(&[], &h).is_none());
+        // H2 r5 — 주인이 고르기를 켜지 않았으면(빈 목록) 하네스만 고르기도 막는다. 켰으면 모델 목록은 보지 않는다.
+        assert_eq!(
+            code(pickable_verdict(&[], &h)),
+            Some((403, "not_pickable".into()))
+        );
+        let some = vec![Entry {
+            model: "opus".into(),
+            efforts: Vec::new(),
+        }];
+        assert!(pickable_verdict(&some, &h).is_none());
         // 지운 줄(CLEAR)이 아니라 쓰는 줄이다: 행이 없으면 바뀜, 같은 하네스·같은 모델이면 안 바뀜, 하네스가 다르면 바뀜.
         assert!(is_effective(&h, None));
         let same: Existing = ("agent".into(), None, None, Some("codex".into()));
