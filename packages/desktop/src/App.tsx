@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { AppWindowsHost } from './components/AppWindowsHost';
+import { TrayHost } from './components/TrayHost';
 import { forgetSavedAppWindows } from './lib/appWindows';
 import { createNotifier } from './lib/notify';
 import { sessionStore, type StoredCommunity, type StoredSessions } from './lib/session';
@@ -248,8 +249,17 @@ export default function App() {
    * 로그인 화면이 혼자 한 단 크게 서 있었다. 실측으로 발견한 세 번째 뿌리다.
    * 셋을 같은 값으로 맞추면 화면을 넘어가도 본문이 같은 크기로 남는다.
    */
+  /**
+   * 맥이 아닌 OS 의 트레이(L1a-2). 종료 요청을 듣는 자리라 **모든 화면**(부팅·접속·설정·작업)에 둔다 —
+   * `Workspace` 안에만 두면 설정 화면·로그아웃 뒤 트레이 [종료]·Ctrl+Q 가 먹지 않았다(#3049 security).
+   * 상태 줄을 누르면 러너 상태(설정 › 에이전트)를 연다 — 작업 화면이 없는 부팅·접속 화면에서는 창만 연다.
+   */
+  const trayHost = (
+    <TrayHost onOpenRunners={() => { if (phase === 'ready') setSettings({ section: 'agents' }); }} />
+  );
   const withDragStrip = (screen: ReactElement) => (
     <div className="flex h-full flex-col bg-surface-sunken text-body">
+      {trayHost}
       <WindowDragStrip />
       {/* 띠가 세로를 먹은 만큼 화면이 넘치지 않도록 나머지를 준다. */}
       <div className="min-h-0 flex-1">{screen}</div>
@@ -322,6 +332,7 @@ export default function App() {
         onCommunitiesEmpty={() => { setSettings(null); setPhase('connect'); }}
       />
       <AppWindowsHost />
+      {trayHost}
       </>
     );
   }
@@ -333,6 +344,7 @@ export default function App() {
       onOpenSettings={(section, targetId) => setSettings({ section, targetId })}
     />
     <AppWindowsHost />
+    {trayHost}
     </>
   );
 }
