@@ -302,7 +302,9 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
 
   it('토큰은 파일에서 읽는다 — 웹뷰가 값을 넘기지 않는다', () => {
     // 토큰이 파라미터로 들어오는 순간 인증이 무의미해진다(자기가 아는 값을 넘기면 된다).
-    expect(daemonRs).toContain('std::fs::read_to_string(&paths.token)');
+    // 유닉스는 그대로 파일을 읽고, Windows 는 연 핸들에서 소유자·DACL 을 확인하고 읽는다(`read_token` 두 판) — 어느 쪽이든 경로는 Rust 가 정한 `paths.token` 이다.
+    expect(daemonRs).toContain('read_token(&paths.token)');
+    expect(daemonRs).toMatch(/#\[cfg\(unix\)\]\s*fn read_token\(path: &Path\)[^{]*\{\s*std::fs::read_to_string\(path\)/);
     const connect = daemonRs.match(/fn connect\(([\s\S]*?)\)\s*->/);
     expect(splitParams(connect![1]!)).toEqual(['paths: &EndpointPaths']);
   });

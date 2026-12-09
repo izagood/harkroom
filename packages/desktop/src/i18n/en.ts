@@ -6886,7 +6886,7 @@ export const en = {
   'loginItem.row.failed': "Couldn't turn it on — {reason}",
   'loginItem.row.system': "Removed from Login Items in System Settings. Turn this switch on to add it back.",
   'loginItem.row.systemLinux': "Start at login was turned off or removed outside Harkroom. Turn this switch on to add it back.",
-  'loginItem.row.systemWindows': "Turned off or removed in Task Manager › Startup apps. Turn this switch on to enable it again.",
+  'loginItem.row.systemWindows': "Turned off in Task Manager › Startup apps, or removed outside Harkroom. Turn this switch on to enable it again.",
   'loginItem.chip.approval': "Approval needed",
   'loginItem.chip.failed': "Couldn't turn on",
   'loginItem.openSystem': "Open System Settings",

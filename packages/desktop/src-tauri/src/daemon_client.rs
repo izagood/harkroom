@@ -672,6 +672,34 @@ pub struct EndpointPaths {
     pub log: PathBuf,
 }
 
+/// 오퍼레이터가 「여기서 받는다」를 알리는 파일. 유닉스는 소켓 파일 자체이고, **Windows 는 `.pipe` 이름 파일**이다 —
+/// Windows 오퍼레이터의 claim 은 `.sock` 을 만들지 않는다(lock·pid·token·이름 파일만). 붙기·띄운 뒤 기다리기·회수가
+/// 모두 이 판정 하나를 쓴다 — 갈리면 Windows 앱이 떠 있는 오퍼레이터를 「없음」으로 읽는다.
+fn rendezvous_path(paths: &EndpointPaths, windows: bool) -> PathBuf {
+    if windows {
+        paths.dir.join(format!("operator-v{DAEMON_PROTOCOL_VERSION}.pipe"))
+    } else {
+        paths.socket.clone()
+    }
+}
+
+impl EndpointPaths {
+    /// 이 OS 에서 오퍼레이터가 접속 자리를 알리는 파일(`rendezvous_path`).
+    pub fn rendezvous(&self) -> PathBuf {
+        rendezvous_path(self, cfg!(windows))
+    }
+
+    /// 붙기를 시도할 만한가 — 접속 자리 파일과 토큰이 **둘 다** 있다. 누가 쥐었는지는 그 뒤 pid 기록·hello 가 가린다.
+    pub fn endpoint_present(&self) -> bool {
+        self.rendezvous().exists() && self.token.exists()
+    }
+
+    /// 엔드포인트가 아직 다 비지 않았다 — 접속 자리 파일이나 토큰 중 하나라도 남았다.
+    pub fn endpoint_any(&self) -> bool {
+        self.rendezvous().exists() || self.token.exists()
+    }
+}
+
 pub fn endpoint_paths(app_data_dir: &Path) -> EndpointPaths {
     let paths = endpoint_files(app_data_dir);
     // 앱 클라이언트 로그도 **같은 디렉터리**에 둔다 — 사람이 daemon 로그와 한자리에서
@@ -1390,7 +1418,7 @@ fn retire_daemon(paths: &EndpointPaths, pid: u32) -> bool {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         // 세 파일 중 소켓·토큰이 사라지면 엔드포인트가 빈 것이다 — 그 둘이 붙기의 조건이다.
-        if !paths.socket.exists() && !paths.token.exists() {
+        if !paths.endpoint_any() {
             log_line(&format!("낡은 daemon 이 물러났다: pid {pid}"));
             return true;
         }
@@ -1425,11 +1453,10 @@ fn retire_daemon(paths: &EndpointPaths, pid: u32) -> bool {
             return false;
         }
     }
-    let pipe_name_file = paths.dir.join(format!("operator-v{DAEMON_PROTOCOL_VERSION}.pipe"));
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         // 토큰과 이름 파일이 사라지면 엔드포인트가 빈 것이다 — 그 둘이 붙기의 조건이다.
-        if !paths.token.exists() && !pipe_name_file.exists() {
+        if !paths.endpoint_any() {
             log_line(&format!("낡은 오퍼레이터가 물러났다: pid {pid}"));
             return true;
         }
@@ -1569,7 +1596,7 @@ pub fn retire_operators_at(roots: &[PathBuf], mine: &[PathBuf]) -> Vec<String> {
 
 fn retire_operator_at(paths: &EndpointPaths, mine: &[PathBuf], lines: &mut Vec<String>) {
     {
-        if !paths.socket.exists() {
+        if !paths.rendezvous().exists() {
             return;
         }
         let Some(rec) = read_pid_record(&paths.pid) else {
@@ -1609,7 +1636,7 @@ fn ensure_at(
     // 물러나게 한 daemon 이 있었는가 — 그때만 "점유 중" 종료를 재시도로 읽는다(아래 2번).
     let mut retired_one = false;
     // ── 1. 붙어 본다 — 다만 **내 빌드의 daemon 에만** ──────────────────────────
-    if paths.socket.exists() && paths.token.exists() {
+    if paths.endpoint_present() {
         // **붙기 전에 pid 레코드를 읽는다.** 소켓·토큰은 워크트리를 가로질러 공유되므로
         // (`same_entry_path` 주석의 실측) 파일이 있다는 것만으로는 "내 daemon" 이 아니다.
         //
@@ -1708,7 +1735,7 @@ fn ensure_at(
                 ));
                 let free_by = std::time::Instant::now() + Duration::from_secs(20);
                 while std::time::Instant::now() < free_by
-                    && (paths.socket.exists() || paths.token.exists())
+                    && paths.endpoint_any()
                 {
                     std::thread::sleep(Duration::from_millis(100));
                 }
@@ -1716,7 +1743,7 @@ fn ensure_at(
             }
             return Err(reason);
         }
-        if paths.socket.exists() && paths.token.exists() {
+        if paths.endpoint_present() {
             // **여기서도 같은 관문을 지난다.** 우리가 띄운 daemon 이 소켓을 잡기 전에
             // 남의 daemon 이 아직 쥐고 있을 수 있고(우리 것이 `EXIT_OCCUPIED` 로 물러났다면
             // 계속 그렇다), 그때 붙으면 1번 관문을 통과한 것과 같은 상태가 된다.
@@ -2713,6 +2740,45 @@ fn usage_payload(force: bool, pool: Option<&str>, account: Option<&str>) -> Valu
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// **F1 회귀선 — Windows 앱은 `.pipe` 이름 파일+토큰으로 「오퍼레이터 있음」을 읽는다.** Windows 오퍼레이터는 `.sock` 을
+    /// 만들지 않아서, 소켓 파일로 판정하던 앞 판은 떠 있는 오퍼레이터에 붙지도, 띄운 뒤 기다리지도, 회수하지도 못했다.
+    #[test]
+    fn 접속_자리_파일은_유닉스는_소켓_windows_는_pipe_이름_파일() {
+        let dir = std::env::temp_dir().join(format!("hk-rendezvous-{}", std::process::id()));
+        let paths = endpoint_files(&dir);
+        assert_eq!(rendezvous_path(&paths, false), paths.socket);
+        let win = rendezvous_path(&paths, true);
+        assert_eq!(win.parent(), Some(paths.dir.as_path()));
+        assert_eq!(
+            win.file_name().and_then(|n| n.to_str()),
+            Some(format!("operator-v{DAEMON_PROTOCOL_VERSION}.pipe").as_str())
+        );
+        assert_eq!(paths.rendezvous(), rendezvous_path(&paths, cfg!(windows)));
+    }
+
+    /// 이 OS 의 접속 자리 파일+토큰이 있으면 붙기를 시도하고(`endpoint_present`), 하나만 남아도 「아직 안 빔」이다.
+    /// Windows CI 에서는 `.sock` 없이 이름 파일+토큰만으로 present 가 서는 것을 고정한다.
+    #[test]
+    fn 접속_자리_파일과_토큰이_둘_다_있어야_붙기를_시도한다() {
+        let dir = std::env::temp_dir().join(format!("hk-present-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let paths = endpoint_files(&dir);
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        assert!(!paths.endpoint_present());
+        assert!(!paths.endpoint_any());
+        std::fs::write(&paths.token, "t").unwrap();
+        assert!(!paths.endpoint_present());
+        assert!(paths.endpoint_any());
+        std::fs::write(paths.rendezvous(), "x").unwrap();
+        assert!(paths.endpoint_present());
+        if cfg!(windows) {
+            assert!(!paths.socket.exists(), "Windows 는 .sock 없이 붙기를 시도해야 한다");
+        }
+        std::fs::remove_file(&paths.token).unwrap();
+        assert!(!paths.endpoint_present());
+        assert!(paths.endpoint_any());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// **회귀선 — 낡은 번들이 띄운 daemon 은 물러나게 한다** (2026-09-07).
     ///

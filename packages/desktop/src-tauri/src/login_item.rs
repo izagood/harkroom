@@ -326,6 +326,12 @@ mod win {
         value.trim_end().ends_with(ARG)
     }
 
+    /// 그 Run 값이 **지금 이 실행 파일**을 띄우는가 — 설치 자리가 옮겨졌거나 옛 판이 남긴 값이면 켜져 있어도 이 앱은
+    /// 뜨지 않으니 꺼짐으로 읽는다(스위치를 켜면 지금 exe 로 다시 쓴다). Windows 경로는 대소문자를 가리지 않는다.
+    pub fn points_to(value: &str, exe: &str) -> bool {
+        value.trim().eq_ignore_ascii_case(&command_line(exe))
+    }
+
     /// StartupApproved 값의 첫 바이트: 짝수(02·06 …)면 사용, 홀수(03·07 …)면 사람이 끔. 값이 없으면 사용.
     pub fn approved(raw: Option<&[u8]>) -> bool {
         raw.and_then(|b| b.first()).is_none_or(|b| b & 1 == 0)
@@ -389,9 +395,14 @@ mod win {
         Some(String::from_utf16_lossy(&u))
     }
 
+    fn current_exe() -> Option<String> {
+        std::env::current_exe().ok()?.into_os_string().into_string().ok()
+    }
+
     pub fn status() -> Status {
+        let Some(exe) = current_exe() else { return Status::Off };
         match run_value() {
-            Some(v) if is_ours(&v) && approved(get(APPROVED_KEY, RRF_RT_REG_BINARY).as_deref()) => Status::On,
+            Some(v) if points_to(&v, &exe) && approved(get(APPROVED_KEY, RRF_RT_REG_BINARY).as_deref()) => Status::On,
             _ => Status::Off,
         }
     }
@@ -550,6 +561,15 @@ mod tests {
             assert_eq!(v, "\"C:\\Users\\a b\\AppData\\Local\\Programs\\Harkroom\\harkroom.exe\" --autostart");
             assert!(is_ours(&v));
             assert!(!is_ours(r"C:\other\harkroom.exe"));
+        }
+
+        #[test]
+        fn run_값이_다른_exe_를_가리키면_지금_앱의_것이_아니다() {
+            let exe = r"C:\Users\a b\AppData\Local\Programs\Harkroom\harkroom.exe";
+            assert!(points_to(&command_line(exe), exe));
+            assert!(points_to(&command_line(&exe.to_uppercase()), exe));
+            assert!(!points_to(&command_line(r"C:\Old\Harkroom\harkroom.exe"), exe));
+            assert!(!points_to(&format!("\"{exe}\""), exe));
         }
 
         #[test]
