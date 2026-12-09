@@ -14,7 +14,9 @@ use crate::mention_run::TurnError;
 use crate::mention_settle::TurnEnd;
 use crate::turn_failure::FailureMarks;
 
-/// 정본 `quotaFromText` — `You've hit your session|usage|<모델> limit … resets <시각>`. 시각은 줄 끝·ESC 에서 멈춘다.
+/// 정본 `quotaFromText` — `You've hit your session|usage|<모델> limit … resets <시각>`. 시각은 줄 끝·ESC·뒤꼬리 구분자
+/// (`·`·`•`)에서 멈춘다 — claude 가 `resets 3pm (Asia/Seoul) · out of usage credits` 처럼 시각 뒤에 덧붙이는 말을
+/// 시각에 섞으면 풀림 시각 파서가 못 읽어 한도 알림(표지·B″ 다시 줄 세우기)이 통째로 빠진다(2026-12-09 실측).
 ///
 /// 모델별 한도(`You've hit your Fable limit`)도 한도 소진이다 — 이것을 놓치면 그 턴은 「그 밖의 실패」로 닫혀 축의 다음
 /// 계정(다른 풀)으로 넘어가지 않고 같은 계정으로 되풀이 실패한다.
@@ -27,7 +29,7 @@ pub fn quota_from_text(text: &str) -> Option<Option<String>> {
         let rest = &text[i + "resets".len()..];
         let rest = rest.strip_prefix(|c: char| c.is_whitespace())?;
         let rest = rest.trim_start();
-        let end = rest.find(['\n', '\u{1b}']).unwrap_or(rest.len());
+        let end = rest.find(['\n', '\u{1b}', '·', '•']).unwrap_or(rest.len());
         let t = rest[..end].trim();
         (!t.is_empty()).then(|| t.to_string())
     });
