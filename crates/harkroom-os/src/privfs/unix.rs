@@ -63,6 +63,28 @@ pub fn set_dir_private(dir: &Path) -> io::Result<()> {
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
 }
 
+/// 폴더(0700)와 **이미 있는 하위 파일(0600)·폴더(0700) 전부**의 권한을 다시 건다(옛 설치를 고칠 때). 링크는 따라가지
+/// 않고 건너뛴다(그 너머는 이 폴더 밖이다). Windows 쪽은 같은 이름으로 DACL 을 다시 건다.
+pub fn set_tree_private(dir: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(dir)?.file_type().is_symlink() {
+        return Err(io::Error::other("not a directory"));
+    }
+    set_dir_private(dir)?;
+    for ent in fs::read_dir(dir)? {
+        let ent = ent?;
+        let ft = ent.file_type()?;
+        let p = ent.path();
+        if ft.is_symlink() {
+            continue;
+        } else if ft.is_dir() {
+            set_tree_private(&p)?;
+        } else {
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(())
+}
+
 /// `mkdir -p`(0700) 뒤, 그 자리가 링크 아닌 폴더이고 그룹·남에게 닫혀 있고 내 것인지 본다. 아니면 쓰지 않게 오류.
 /// 이미 있던 폴더는 mode 가 먹지 않으므로 이 확인이 본체다.
 pub fn ensure_owned_private_dir(dir: &Path) -> io::Result<()> {
@@ -156,6 +178,27 @@ mod tests {
             fs::metadata(d.join("g")).unwrap().permissions().mode() & 0o777,
             0o600
         );
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn set_tree_private_fixes_existing_children_and_skips_links() {
+        let d = tmpdir("tree");
+        let sub = d.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("f"), "x").unwrap();
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(sub.join("f"), fs::Permissions::from_mode(0o644)).unwrap();
+        let outside = d.join("outside");
+        fs::write(&outside, "y").unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&outside, sub.join("ln")).unwrap();
+        set_tree_private(&sub).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&sub), 0o700);
+        assert_eq!(mode(&sub.join("f")), 0o600);
+        assert_eq!(mode(&outside), 0o644);
+        assert!(set_tree_private(&sub.join("ln")).is_err());
         fs::remove_dir_all(&d).unwrap();
     }
 
