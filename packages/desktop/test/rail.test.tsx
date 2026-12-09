@@ -263,9 +263,8 @@ describe('숫자 단축키가 레일 순서를 그대로 따른다', () => {
     expect(onPanelChange).not.toHaveBeenCalled();
   });
 
-  it('입력 중에는 숫자를 가로채지 않는다', () => {
-    // 숫자는 사람이 실제로 타이핑하는 글자다 — 컴포저에서 `⌘2` 가 칸을 바꾸면
-    // 쓰던 말이 화면 뒤로 사라진다.
+  it('입력 중에도 ⌘숫자는 칸을 바꾼다 — 조합키 숫자는 타이핑하는 글자가 아니다', () => {
+    // 포커스는 대개 작성창에 있다 — 거기서 안 들으면 키가 없는 것과 같다(`lib/appChord`, `shortcutsInComposer.test.tsx`).
     fakeController();
     const onPanelChange = vi.fn();
     mountRail({ onPanelChange });
@@ -273,7 +272,9 @@ describe('숫자 단축키가 레일 순서를 그대로 따른다', () => {
     const input = document.createElement('input');
     document.body.appendChild(input);
     fireEvent.keyDown(input, { key: '2', metaKey: true });
-    expect(onPanelChange).not.toHaveBeenCalled();
+    // 조합 중인 키는 입력기 것이다.
+    fireEvent.keyDown(input, { key: '3', metaKey: true, isComposing: true });
+    expect(onPanelChange.mock.calls.map((c) => c[0])).toEqual(['dm']);
     input.remove();
   });
 

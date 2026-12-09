@@ -318,7 +318,7 @@ describe('찾기가 사이드바 맨 위로 (A · 찾기가 맨 위로)', () => 
       expect(screen.getByRole('dialog', { name: '메시지 검색' })).toBeTruthy();
     });
 
-    it('찾기 줄에 포커스가 있으면 ⌘1 이 칸을 바꾸지 않는다 — 입력 예외가 이 줄에도 걸린다', () => {
+    it('찾기 줄에 포커스가 있어도 ⌘1 은 칸을 바꾸고, ⌘ 없는 숫자는 글자다', () => {
       fakeController();
       setup();
       render(<Workspace onLogout={vi.fn()} onOpenSettings={vi.fn()} />);
@@ -328,14 +328,12 @@ describe('찾기가 사이드바 맨 위로 (A · 찾기가 맨 위로)', () => 
 
       const input = screen.getByTestId('sidebar-find');
       input.focus();
-      // `Rail` 의 숫자 단축키는 입력 요소에 포커스가 있으면 가로채지 않는다. 이 줄은
-      // `<input>` 이므로 그 예외가 그대로 걸린다 — 그렇지 않으면 채널 이름에 든 숫자를
-      // 칠 때마다 칸이 튄다.
+      // 채널 이름의 숫자는 ⌘ 없이 친다 — 그 키는 칸을 건드리지 않는다.
+      fireEvent.keyDown(input, { key: '1' });
+      expect(screen.getByTestId('rail-dm').getAttribute('aria-current'), '⌘ 없는 숫자에 칸이 바뀌었다').toBe('page');
+      // ⌘1 은 조합키라 입력 중에도 먹는다(`lib/appChord`) — 예전엔 입력칸에 커서가 있으면 죽어 있었다.
       fireEvent.keyDown(input, { key: '1', metaKey: true });
-      expect(
-        screen.getByTestId('rail-dm').getAttribute('aria-current'),
-        '찾기에 숫자를 치다가 칸이 바뀌었다',
-      ).toBe('page');
+      expect(screen.getByTestId('rail-home').getAttribute('aria-current')).toBe('page');
     });
   });
 });
