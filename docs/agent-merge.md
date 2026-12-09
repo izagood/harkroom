@@ -252,6 +252,7 @@ GitHub 의 `mergeStateStatus: UNSTABLE` 은 「초록이 아닌 체크가 있지
 
 - **저장소 범위 = 머지 줄(`merge.byScope`)** — 자격은 `git.credential`(머지와 같은 줄·같은 gh 계정)에서만 받는다. 줄이 없으면 `no_gh_user`.
 - **자격은 래퍼가 쥔다** — 토큰은 자식 git 의 env 로만 넘긴다. 앞서 쌓인 자격 도우미는 비운다.
+- **저장소 설정·훅 격리** — 작업 폴더의 저장소 설정은 허용 목록 안의 키만 받는다(밖이면 `unsafe_repo_config`, 걸린 키는 `error.keys`).
 - origin 이 그 저장소가 아니면 `origin_mismatch`, 로컬 브랜치가 없으면 `no_local_branch`.
 - `main`·`master`·원격 기본 브랜치는 `protected_branch`. 기본 브랜치를 못 읽으면 `no_default_branch`(올리지 않는다).
 - force 는 없다 — 인자는 둘뿐이고 refspec 에 `+` 를 붙이지 않는다. 되감긴 브랜치는 `rejected_non_fast_forward`.

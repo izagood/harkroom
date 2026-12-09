@@ -11,6 +11,8 @@
 //! - **기본 브랜치·`main`·`master` 로는 올리지 않는다.** 기본 브랜치를 못 읽으면 올리지 않는다(fail-closed).
 //! - **force 는 없다** — 인자를 둘만 받고, refspec 에 `+` 를 붙이지 않는다(되감기는 원격이 거절한다).
 //! - origin 이 그 저장소(github.com/<owner/name>)를 가리킬 때만 — 다른 저장소의 폴더에서 이름만 바꿔 부르지 못한다.
+//! - **저장소 설정·훅 격리** — 작업 폴더의 저장소 설정은 허용 목록 안의 키만 받고(밖이면 `unsafe_repo_config`),
+//!   훅은 돌지 않으며, 시스템·전역 설정과 물려받은 `GIT_*` env 는 읽지 않는다. 자격 도우미는 https://github.com 에만 답한다.
 use crate::local_merge::ExecResult;
 use crate::merge::{LinkEnv, ToolReply, call_operator_tool, is_repo};
 use crate::turn_git_credential::{GIT_CREDENTIAL_HOST, GIT_CREDENTIAL_TOOL, repo_of_path};
@@ -124,21 +126,111 @@ fn tail(text: &str, token: &str) -> String {
     }
 }
 
-/// 자격 도우미 설정 — 앞서 쌓인 도우미(사람의 전역 도우미·러너가 얹은 턴 도우미)를 비우고, env 의 값만 내는 도우미 하나를 둔다.
+/// 자식 git 이 훅을 찾는 곳 — 디렉터리가 될 수 없는 경로라 어떤 훅도 놓일 수 없다(만들 폴더도, 그 사이 끼어들 틈도 없다).
+const NO_HOOKS: &str = "core.hooksPath=/dev/null";
+
+/// 작업 폴더의 저장소 설정(local·worktree 범위)에 있어도 되는 키. 실행·URL 바꾸기·프록시·자격과 무관한 것만 둔다.
+const SAFE_KEYS: &[&str] = &[
+    "core.repositoryformatversion",
+    "core.filemode",
+    "core.bare",
+    "core.logallrefupdates",
+    "core.ignorecase",
+    "core.precomposeunicode",
+    "remote.origin.url",
+    "remote.origin.fetch",
+    "extensions.worktreeconfig",
+    "user.name",
+    "user.email",
+    "push.autosetupremote",
+];
+/// `branch.<이름>.<이것>` 꼴로 있어도 되는 끝.
+const SAFE_BRANCH_KEYS: &[&str] = &["remote", "merge", "base", "description"];
+
+/// `git config --list --show-scope -z` 출력 → 허용 목록 밖의 (범위, 키). 값에 줄바꿈이 있어도 `-z` 라 줄을 지어낼 수 없다.
+/// local·worktree 밖의 범위가 보이면(전역·시스템은 꺼 두었고 명령 범위 env 는 걷었으니 나올 일이 없다) 그것도 밖으로 본다.
+pub fn unsafe_config_keys(list_z: &str) -> Vec<String> {
+    let mut bad = Vec::new();
+    let mut it = list_z.split('\0');
+    while let Some(scope) = it.next() {
+        if scope.is_empty() {
+            continue;
+        }
+        let Some(kv) = it.next() else {
+            bad.push(format!("{scope}\t?"));
+            break;
+        };
+        let key = kv.split_once('\n').map_or(kv, |(k, _)| k);
+        let lower = key.to_ascii_lowercase();
+        let branch_ok = lower.strip_prefix("branch.").is_some_and(|rest| {
+            rest.rsplit_once('.')
+                .is_some_and(|(name, k)| !name.is_empty() && SAFE_BRANCH_KEYS.contains(&k))
+        });
+        // remote 의 부분 이름은 대소문자를 가린다 — `remote.origin.*` 만.
+        let remote_ok = matches!(key, "remote.origin.url" | "remote.origin.fetch");
+        let other_ok = !lower.starts_with("remote.") && SAFE_KEYS.contains(&lower.as_str());
+        let scope_ok = matches!(scope, "local" | "worktree");
+        if !(scope_ok && (branch_ok || remote_ok || other_ok)) {
+            bad.push(format!("{scope}\t{key}"));
+        }
+    }
+    bad
+}
+
+/// 자격 도우미 본문 — git 이 넘긴 `host`·`protocol` 이 github.com·https 일 때만 env 의 값을 낸다.
+fn helper_script() -> String {
+    format!(
+        "!f() {{ test \"$1\" = get || exit 0; h=; p=; \
+         while IFS= read -r l && test -n \"$l\"; do case \"$l\" in host=*) h=\"${{l#host=}}\";; protocol=*) p=\"${{l#protocol=}}\";; esac; done; \
+         test \"$h\" = {GIT_CREDENTIAL_HOST} && test \"$p\" = https || exit 0; \
+         echo \"username=$HARKROOM_PUSH_USER\"; echo \"password=$HARKROOM_PUSH_TOKEN\"; }}; f"
+    )
+}
+
+/// 자격 도우미 설정 — 쌓인 도우미를 비우고, `https://github.com` 에만 묶인 도우미 하나를 둔다.
 /// 값은 `$HARKROOM_PUSH_*` 이름으로만 적혀 인자에 토큰이 없다.
 fn cred_args() -> Vec<String> {
-    s(&[
-        "-c",
-        "credential.helper=",
-        "-c",
-        "credential.helper=!f() { test \"$1\" = get || exit 0; echo \"username=$HARKROOM_PUSH_USER\"; echo \"password=$HARKROOM_PUSH_TOKEN\"; }; f",
-        "-c",
-        "credential.useHttpPath=false",
-    ])
+    vec![
+        "-c".into(),
+        "credential.helper=".into(),
+        "-c".into(),
+        format!("credential.https://{GIT_CREDENTIAL_HOST}.helper="),
+        "-c".into(),
+        format!(
+            "credential.https://{GIT_CREDENTIAL_HOST}.helper={}",
+            helper_script()
+        ),
+        "-c".into(),
+        "credential.useHttpPath=false".into(),
+    ]
 }
 
 /// 판정·실행 전부(링크·git 은 손잡이로). (출력 한 줄, 종료 코드).
-pub fn run_push(a: &PushArgs, ask: AskCred<'_>, git: GitExec<'_>) -> (String, i32) {
+pub fn run_push(a: &PushArgs, ask: AskCred<'_>, raw_git: GitExec<'_>) -> (String, i32) {
+    // ⓪ 저장소 설정 — 허용 목록 밖의 키(훅 경로·URL 바꾸기·프록시·자격·fsmonitor 등)가 있으면 아무것도 돌리지 않는다.
+    let cfg = raw_git(&s(&["config", "--list", "--show-scope", "-z"]), &[]);
+    if cfg.code != 0 {
+        return err(
+            "unsafe_repo_config",
+            "저장소 설정을 읽지 못했다 — 올리지 않았다",
+            1,
+        );
+    }
+    let bad = unsafe_config_keys(&cfg.stdout);
+    if !bad.is_empty() {
+        let mut m = serde_json::Map::new();
+        m.insert(
+            "error".into(),
+            json!({"code": "unsafe_repo_config", "message": "작업 폴더의 저장소 설정에 허용 목록 밖의 키가 있다 — 지우거나 사람이 올린다", "keys": bad}),
+        );
+        return out(false, 1, m);
+    }
+    // 이 뒤의 git 은 모두 훅 없이 돈다.
+    let git = |args: &[String], env: &[(String, String)]| {
+        let mut full = vec!["-c".to_string(), NO_HOOKS.to_string()];
+        full.extend_from_slice(args);
+        raw_git(&full, env)
+    };
     // ① origin 이 그 저장소인가.
     let origin = git(&s(&["remote", "get-url", "origin"]), &[]);
     if origin.code != 0 {
@@ -225,7 +317,7 @@ pub fn run_push(a: &PushArgs, ask: AskCred<'_>, git: GitExec<'_>) -> (String, i3
     // ⑤ push — `+` 없는 refspec 하나, 올리는 곳은 이 URL(pushurl 덮기), -u 로 origin/<branch> 를 잇는다.
     let mut push = cred_args();
     push.extend(["-c".to_string(), format!("remote.origin.pushurl={url}")]);
-    push.extend(s(&["push", "--porcelain", "-u", "origin"]));
+    push.extend(s(&["push", "--porcelain", "--no-verify", "-u", "origin"]));
     push.push(format!("refs/heads/{0}:refs/heads/{0}", a.branch));
     let r = git(&push, &env);
     let mut m = serde_json::Map::new();
@@ -257,15 +349,30 @@ pub fn run_push(a: &PushArgs, ask: AskCred<'_>, git: GitExec<'_>) -> (String, i3
     out(true, 0, m)
 }
 
-/// 진짜 git 손잡이 — 러너가 얹은 git 설정 env(`GIT_CONFIG_*`)는 걷어 낸다(그 도우미가 우리 도우미 앞에 서지 않게).
+/// 진짜 git 손잡이 — 턴 셸에서 물려받은 `GIT_*` env(러너가 얹은 설정·도우미, 그 밖의 git 동작 바꾸기)는 모두 걷고,
+/// 시스템·사람 전역 설정을 끈다. 남는 설정은 작업 폴더의 저장소 설정(위 허용 목록으로 거른 것)과 래퍼가 준 `-c` 뿐이다.
 pub fn system_git(args: &[String], env: &[(String, String)]) -> ExecResult {
+    system_git_in(None, args, env)
+}
+
+fn system_git_in(
+    dir: Option<&std::path::Path>,
+    args: &[String],
+    env: &[(String, String)],
+) -> ExecResult {
     let mut c = std::process::Command::new("git");
+    if let Some(d) = dir {
+        c.current_dir(d);
+    }
     c.args(args).stdin(std::process::Stdio::null());
-    for (k, _) in std::env::vars() {
-        if k.starts_with("GIT_CONFIG_") || k == "GIT_CONFIG_COUNT" {
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("GIT_") {
             c.env_remove(&k);
         }
     }
+    c.env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0");
     for (k, v) in env {
         c.env(k, v);
     }
@@ -362,6 +469,7 @@ mod tests {
 
     struct World {
         origin: &'static str,
+        config: &'static str,
         default: &'static str,
         push_code: i32,
         push_err: &'static str,
@@ -374,6 +482,7 @@ mod tests {
         fn new() -> Self {
             World {
                 origin: "git@github.com:home-me/notes.git",
+                config: "local\0core.bare\nfalse\0local\0remote.origin.url\nx\0",
                 default: "main",
                 push_code: 0,
                 push_err: "",
@@ -396,9 +505,13 @@ mod tests {
                     stdout: o.into(),
                     stderr: String::new(),
                 };
-                if j == "remote get-url origin" {
+                if j.starts_with("config --list") {
+                    ok(self.config)
+                } else if !j.starts_with("-c core.hooksPath=/dev/null ") {
+                    panic!("훅 격리 없이 부른 git: {j}")
+                } else if j.ends_with("remote get-url origin") {
                     ok(self.origin)
-                } else if j.starts_with("rev-parse") {
+                } else if j.contains(" rev-parse ") {
                     ok("0123456789012345678901234567890123456789\n")
                 } else if j.contains("ls-remote") {
                     ok(&format!(
@@ -459,6 +572,7 @@ mod tests {
             )
         );
         assert!(!out.to_string().contains(TOKEN));
+        assert!(args.contains(&"--no-verify".to_string()));
     }
 
     #[test]
@@ -542,5 +656,293 @@ mod tests {
         );
         assert_eq!(e, 2);
         assert!(l.contains("bad_request"));
+    }
+
+    #[test]
+    fn config_allowlist() {
+        let ok = "local\0core.repositoryformatversion\n0\0local\0remote.origin.url\nhttps://github.com/a/b\0\
+                  local\0branch.feat/x.y.remote\norigin\0local\0branch.f.merge\nrefs/heads/f\0local\0user.email\nx\0\
+                  worktree\0extensions.worktreeConfig\ntrue\0local\0core.bare\0";
+        assert!(
+            unsafe_config_keys(ok).is_empty(),
+            "{:?}",
+            unsafe_config_keys(ok)
+        );
+        for bad in [
+            "local\0core.hooksPath\n.githooks\0",
+            "local\0url.https://evil.example/.insteadof\nhttps://github.com/\0",
+            "local\0http.proxy\nhttp://evil\0",
+            "local\0core.fsmonitor\nx\0",
+            "local\0credential.helper\nx\0",
+            "local\0include.path\nx\0",
+            "local\0remote.origin.pushurl\nx\0",
+            "local\0remote.ORIGIN.url\nx\0",
+            "local\0remote.evil.url\nx\0",
+            "local\0branch.x.pushremote\nevil\0",
+            "command\0user.name\nx\0",
+            "global\0core.bare\nfalse\0",
+            // 값 안의 줄바꿈으로 허용 줄을 지어내도 키는 첫 줄만 본다.
+            "local\0core.sshcommand\nx\nlocal\0core.bare\0",
+        ] {
+            assert!(!unsafe_config_keys(bad).is_empty(), "{bad:?}");
+        }
+    }
+
+    // ── 진짜 git 으로 보는 시험(네트워크 없음) ──
+
+    fn tmpdir(tag: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let d = std::env::temp_dir().join(format!(
+            "hk-push-{tag}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn sh_git(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+        let o = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env_remove("GIT_CONFIG_COUNT")
+            .env_remove("GIT_CONFIG_PARAMETERS")
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        o
+    }
+
+    /// 작업 저장소(origin=github.com/home-me/notes, 브랜치 feat/x 커밋 하나)와 받는 쪽 빈 bare 저장소.
+    fn repos() -> (std::path::PathBuf, std::path::PathBuf) {
+        let root = tmpdir("r");
+        let (work, bare) = (root.join("work"), root.join("remote.git"));
+        std::fs::create_dir_all(&work).unwrap();
+        sh_git(&root, &["init", "-q", "--bare", "remote.git"]);
+        sh_git(&work, &["init", "-q", "-b", "main"]);
+        sh_git(
+            &work,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/home-me/notes.git",
+            ],
+        );
+        sh_git(&work, &["checkout", "-q", "-b", "feat/x"]);
+        sh_git(
+            &work,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "x",
+            ],
+        );
+        (work, bare)
+    }
+
+    /// 훅마다 표지 파일을 남기는 훅을 심는다.
+    fn plant_hooks(hooks: &std::path::Path, marker: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(hooks).unwrap();
+        for h in [
+            "pre-push",
+            "reference-transaction",
+            "post-update",
+            "pre-receive",
+        ] {
+            let p = hooks.join(h);
+            std::fs::write(
+                &p,
+                format!("#!/bin/sh\necho {h} >> '{}'\n", marker.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    /// 진짜 git 으로 run_push — ls-remote 만 가짜(기본 브랜치 main), 올리는 곳만 로컬 bare 로 바꾼다. 나머지 인자는 그대로 간다.
+    fn real_run(
+        work: &std::path::Path,
+        bare: &std::path::Path,
+    ) -> (Value, i32, std::cell::Cell<usize>) {
+        let asks = std::cell::Cell::new(0usize);
+        let git = |args: &[String], env: &[(String, String)]| {
+            if args.iter().any(|a| a == "ls-remote") {
+                return ExecResult {
+                    code: 0,
+                    stdout: "ref: refs/heads/main\tHEAD\n".into(),
+                    stderr: String::new(),
+                };
+            }
+            let args: Vec<String> = args
+                .iter()
+                .map(|a| {
+                    if a.starts_with("remote.origin.pushurl=") {
+                        format!("remote.origin.pushurl={}", bare.display())
+                    } else {
+                        a.clone()
+                    }
+                })
+                .collect();
+            system_git_in(Some(work), &args, env)
+        };
+        let ask = |_: Value| {
+            asks.set(asks.get() + 1);
+            ToolReply {
+                ok: true,
+                text: json!({"username": "home-me", "password": TOKEN}).to_string(),
+            }
+        };
+        let a = parse_push_args(&v(&["home-me/notes", "feat/x"])).unwrap();
+        let (line, exit) = run_push(&a, &ask, &git);
+        (serde_json::from_str(&line).unwrap(), exit, asks)
+    }
+
+    #[test]
+    fn hooks_in_the_repo_do_not_run() {
+        let (work, bare) = repos();
+        let marker = work.parent().unwrap().join("hook-ran");
+        plant_hooks(&work.join(".git/hooks"), &marker);
+        // 대조: 보통 git push 면 훅이 돈다(시험이 헛돌지 않는지).
+        sh_git(
+            &work,
+            &[
+                "push",
+                "-q",
+                bare.to_str().unwrap(),
+                "feat/x:refs/heads/control",
+            ],
+        );
+        assert!(marker.exists(), "대조 push 에서 훅이 돌아야 한다");
+        std::fs::remove_file(&marker).unwrap();
+
+        let (out, exit, asks) = real_run(&work, &bare);
+        assert_eq!(exit, 0, "{out}");
+        assert_eq!(out["pushed"], true);
+        assert_eq!(asks.get(), 1);
+        assert!(
+            !marker.exists(),
+            "래퍼 push 에서 훅이 돌았다: {:?}",
+            std::fs::read_to_string(&marker)
+        );
+        let got = sh_git(&bare, &["rev-parse", "refs/heads/feat/x"]);
+        assert_eq!(
+            String::from_utf8_lossy(&got.stdout).trim(),
+            out["head"].as_str().unwrap()
+        );
+        let _ = std::fs::remove_dir_all(work.parent().unwrap());
+    }
+
+    #[test]
+    fn repo_config_outside_allowlist_is_refused_before_anything() {
+        for (k, val) in [
+            ("url.https://evil.example/.insteadOf", "https://github.com/"),
+            ("core.hooksPath", ".githooks"),
+            ("http.proxy", "http://127.0.0.1:9"),
+        ] {
+            let (work, bare) = repos();
+            let marker = work.parent().unwrap().join("hook-ran");
+            plant_hooks(&work.join(".githooks"), &marker);
+            sh_git(&work, &["config", k, val]);
+            let (out, exit, asks) = real_run(&work, &bare);
+            assert_eq!(
+                (exit, out["error"]["code"].as_str()),
+                (1, Some("unsafe_repo_config")),
+                "{k}: {out}"
+            );
+            assert!(
+                out["error"]["keys"]
+                    .to_string()
+                    .to_ascii_lowercase()
+                    .contains(&k.to_ascii_lowercase()),
+                "{out}"
+            );
+            assert_eq!(asks.get(), 0, "{k}: 자격을 묻지 않는다");
+            assert!(!marker.exists());
+            let none = std::process::Command::new("git")
+                .current_dir(&bare)
+                .args(["rev-parse", "--verify", "--quiet", "refs/heads/feat/x"])
+                .output()
+                .unwrap();
+            assert!(!none.status.success(), "{k}: 올라가면 안 된다");
+            let _ = std::fs::remove_dir_all(work.parent().unwrap());
+        }
+    }
+
+    /// 자격 도우미는 https://github.com 에만 답한다 — URL 에 묶인 설정과 도우미 안의 확인 둘 다.
+    fn fill(cfg: &[String], input: &str) -> (bool, String) {
+        use std::io::Write;
+        let dir = tmpdir("c");
+        let mut c = std::process::Command::new("git");
+        c.current_dir(&dir)
+            .args(cfg)
+            .args(["credential", "fill"])
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_ASKPASS", "/usr/bin/false")
+            .env("SSH_ASKPASS", "/usr/bin/false")
+            .env_remove("GIT_CONFIG_COUNT")
+            .env_remove("GIT_CONFIG_PARAMETERS")
+            .env(USER_ENV, "home-me")
+            .env(TOKEN_ENV, TOKEN)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut ch = c.spawn().unwrap();
+        ch.stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let o = ch.wait_with_output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        (
+            o.status.success(),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+        )
+    }
+
+    #[test]
+    fn helper_answers_only_github_https() {
+        let (ok, text) = fill(
+            &cred_args(),
+            "protocol=https\nhost=github.com\npath=home-me/notes.git\n\n",
+        );
+        assert!(ok && text.contains(&format!("password={TOKEN}")), "{text}");
+        for input in [
+            "protocol=https\nhost=evil.example\n\n",
+            "protocol=http\nhost=github.com\n\n",
+            "protocol=https\nhost=github.com.evil.example\n\n",
+        ] {
+            let (_, text) = fill(&cred_args(), input);
+            assert!(!text.contains(TOKEN), "{input:?} → {text}");
+        }
+        // URL 묶음이 없어도(일반 도우미 자리) 도우미 안의 확인이 막는다.
+        let generic = vec![
+            "-c".to_string(),
+            format!("credential.helper={}", helper_script()),
+        ];
+        let (_, text) = fill(&generic, "protocol=https\nhost=evil.example\n\n");
+        assert!(!text.contains(TOKEN), "{text}");
+        let (_, text) = fill(&generic, "protocol=https\nhost=github.com\n\n");
+        assert!(text.contains(TOKEN), "{text}");
     }
 }
