@@ -244,7 +244,8 @@ pub fn subdirs(dir: &Path) -> Vec<String> {
 
 /// 계정이었던 디렉터리인가 — 관측 가능한 표식은 이 두 파일뿐이다.
 pub fn looks_like_account(dir: &Path) -> bool {
-    [".credentials.json", ".claude.json"]
+    // claude(`.credentials.json`·`.claude.json`) + codex(`auth.json`) — 같은 풀 구조를 하네스 공통으로 쓴다(H11b).
+    [".credentials.json", ".claude.json", "auth.json"]
         .iter()
         .any(|f| fs::metadata(dir.join(f)).is_ok())
 }
@@ -566,6 +567,8 @@ fn at_ms_json(at: f64) -> Value {
 
 type StatusFn = Box<dyn Fn(&Path) -> bool + Send + Sync>;
 type DeleteFn = Box<dyn Fn(&Path) + Send + Sync>;
+/// 하네스마다 다른 계정 상태 읽기(H11b) — claude 밖의 하네스가 같은 풀 포트를 쓸 때 끼운다.
+pub type AccountStatusFn = Box<dyn Fn(&Path) -> Value + Send + Sync>;
 
 /// 계정 구조 포트(TS `ClaudeAccountsPort` 의 list·configure·removeAccount·removePool·move·reconcileOrder).
 pub struct ClaudeAccounts {
@@ -574,6 +577,8 @@ pub struct ClaudeAccounts {
     has_keychain: StatusFn,
     delete_keychain: DeleteFn,
     now_ms: fn() -> f64,
+    /// 있으면 claude 디스크 판정 대신 이것으로 상태를 읽는다(H11b codex 풀).
+    status_of: Option<AccountStatusFn>,
 }
 
 fn wall_ms() -> f64 {
@@ -612,7 +617,21 @@ impl ClaudeAccounts {
             has_keychain,
             delete_keychain,
             now_ms,
+            status_of: None,
         }
+    }
+
+    /// claude 밖 하네스의 같은 풀 구조(`<뿌리>/<풀>/<계정>/` + 풀 설정) — 상태 읽기만 하네스 것을 끼운다. Keychain 은 없다.
+    pub fn pooled(root: PathBuf, pools_path: PathBuf, status: AccountStatusFn) -> Self {
+        let mut me = Self::with(
+            root,
+            pools_path,
+            Box::new(|_| false),
+            Box::new(|_| {}),
+            wall_ms,
+        );
+        me.status_of = Some(status);
+        me
     }
 
     pub fn root(&self) -> &Path {
@@ -624,6 +643,9 @@ impl ClaudeAccounts {
     }
 
     fn status(&self, dir: &Path) -> Value {
+        if let Some(f) = &self.status_of {
+            return f(dir);
+        }
         account_status_from_disk(dir, &*self.has_keychain)
     }
 

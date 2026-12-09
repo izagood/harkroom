@@ -206,6 +206,8 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
     codex_account_login_cancel: ['community: Option<String>', 'login_id: String'],
     codex_account_remove: ['account: String', 'community: Option<String>'],
     codex_account_activate: ['account: Option<String>', 'community: Option<String>'],
+    // H11b(2026-12-09): 하네스 공통 계정 요청 — 동사(고정 목록)·하네스 이름·이름들의 표뿐이다.
+    harness_accounts_request: ['community: Option<String>', 'harness: String', 'payload: Option<serde_json::Value>', 'verb: String'],
   };
 
   for (const [fn, expected] of Object.entries(계정명령파라미터)) {
@@ -691,6 +693,7 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
           'codex_account_activate', 'codex_account_login_cancel', 'codex_account_login_start',
           'codex_account_remove', 'codex_accounts_provider_usage',
           'daemon_kill_runner', 'daemon_spawn_runner',
+          'harness_accounts_request',
           'login_item_set',
           'operator_agent_provider_lane_set', 'operator_agent_remove', 'operator_agent_set', 'operator_mcp_auth', 'operator_mcp_remove', 'operator_mcp_set', 'operator_mcp_set_stdio', 'operator_merge_check', 'operator_merge_set', 'operator_register',
           'pick_save_target', 'reveal_saved_attachment',

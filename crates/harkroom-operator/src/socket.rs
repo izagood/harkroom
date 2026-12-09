@@ -313,6 +313,8 @@ pub struct ServerState {
     codex_accounts: OnceLock<CodexAccounts>,
     /// codex 로그인(s21c3c-2). 계정이 배선될 때 같이 선다.
     codex_logins: OnceLock<CodexLogins>,
+    /// codex 계정 풀(H11b) — claude 와 같은 풀 포트를 codex 뿌리에 씌운 것. 없으면 `codexPool*` 요청은 거절된다.
+    codex_pools: OnceLock<ClaudeAccounts>,
     /// 공급자 사용률 측정기(s21c3d-3). 없으면 `*ProviderUsage` 요청은 거절된다. 폴러와 캐시를 함께 쓴다.
     usage_meters: OnceLock<crate::usage_meter::UsageMeters>,
     /// 지금 도는 사용률 요청(종류+payload) → 그 결과를 기다리는 (요청 id, 접속 writer)들. 같은 요청이 이미 돌면 스레드를 새로 띄우지 않고
@@ -386,6 +388,7 @@ impl ServerState {
                 usage_meters: OnceLock::new(),
                 usage_inflight: Arc::new(Mutex::new(HashMap::new())),
                 codex_logins: OnceLock::new(),
+                codex_pools: OnceLock::new(),
                 on_agents_changed: OnceLock::new(),
                 runner_link: OnceLock::new(),
                 workspace_cleanup: OnceLock::new(),
@@ -615,6 +618,20 @@ impl ServerState {
     /// codex 계정을 배선한다(한 번만).
     pub fn set_codex_accounts(&self, accounts: CodexAccounts) {
         let _ = self.codex_accounts.set(accounts);
+    }
+
+    /// codex 계정 풀을 배선한다(한 번만, H11b).
+    pub fn set_codex_pools(&self, pools: ClaudeAccounts) {
+        let _ = self.codex_pools.set(pools);
+    }
+
+    fn codex_pools(&self) -> Result<&ClaudeAccounts, DaemonError> {
+        self.codex_pools.get().ok_or_else(|| {
+            err(
+                DaemonErrorCode::NoSuchRunner,
+                "이 daemon 에는 codex 계정 풀이 배선되지 않았다",
+            )
+        })
     }
 
     /// codex 로그인을 배선한다(한 번만). 로그인 출력은 인증된 앱 접속에만 `codexLoginOutput` 으로 흘린다.
@@ -1160,6 +1177,56 @@ impl ServerState {
                 );
                 Ok(json!({}))
             }
+            // ── codex 계정 풀(H11b) — claude 풀과 같은 꼴(`<뿌리>/<풀>/<계정>/` + 풀 설정). 화면은 `accounts*{harness:codex}` 로 온다.
+            "codexPoolsList" => Ok(self.codex_pools()?.list()),
+            "codexPoolsConfigure" => {
+                let port = self.codex_pools()?;
+                let cfg = claude_accounts::read_configure_payload(payload).map_err(bad)?;
+                port.configure(&cfg).map_err(bad)?;
+                eprintln!(
+                    "codex 계정 설정 갱신: 기본 풀={}",
+                    cfg["defaultPool"].as_str().unwrap_or("(없음)")
+                );
+                Ok(json!({}))
+            }
+            "codexPoolLoginStart" => {
+                let pools = self.codex_pools()?;
+                let logins = self.codex_logins()?;
+                let (pool, account) = claude_accounts::read_account_ref(payload).map_err(bad)?;
+                let dir = claude_accounts::under_no_symlink(pools.root(), &[&pool, &account])
+                    .map_err(bad)?;
+                let login_id = logins.start_at(&account, dir).map_err(bad)?;
+                eprintln!("codex 계정 로그인 시작: {pool}/{account}");
+                Ok(json!({ "loginId": login_id }))
+            }
+            "codexPoolAccountRemove" => {
+                let port = self.codex_pools()?;
+                let (pool, account) = claude_accounts::read_account_ref(payload).map_err(bad)?;
+                port.remove_account(&pool, &account).map_err(bad)?;
+                if let (Some(m), Ok(dir)) = (
+                    self.usage_meters.get(),
+                    claude_accounts::under(port.root(), &[&pool, &account]),
+                ) {
+                    m.codex_cache.forget(&dir.to_string_lossy());
+                }
+                eprintln!("codex 계정 삭제: {pool}/{account}");
+                Ok(json!({}))
+            }
+            "codexPoolRemove" => {
+                let port = self.codex_pools()?;
+                let pool = claude_accounts::read_pool_ref(payload).map_err(bad)?;
+                port.remove_pool(&pool).map_err(bad)?;
+                eprintln!("codex 풀 삭제: {pool}");
+                Ok(json!({}))
+            }
+            "codexPoolMove" => {
+                let port = self.codex_pools()?;
+                let (account, to_pool) =
+                    claude_accounts::read_account_move(payload).map_err(bad)?;
+                let result = port.move_account(&account, &to_pool).map_err(bad)?;
+                eprintln!("codex 계정 이전: {account} → {to_pool}/{account}");
+                Ok(result)
+            }
             other => Err(err(
                 DaemonErrorCode::Internal,
                 format!("이 오퍼레이터(Rust)에는 아직 없는 요청이다: {other}"),
@@ -1486,6 +1553,7 @@ const ACCOUNT_VERBS: &[&str] = &[
     "LoginCancel",
     "Move",
     "Remove",
+    "PoolRemove",
     "Usage",
 ];
 
@@ -1510,11 +1578,16 @@ pub fn account_request_alias(ty: &str, payload: Option<&Value>) -> Option<&'stat
         (Claude, "LoginCancel") => "claudeAccountLoginCancel",
         (Claude, "Move") => "claudeAccountMove",
         (Claude, "Remove") => "claudeAccountRemove",
+        (Claude, "PoolRemove") => "claudePoolRemove",
         (Claude, "Usage") => "claudeAccountsProviderUsage",
-        (Codex, "List") => "codexAccountsList",
-        (Codex, "LoginStart") => "codexAccountLoginStart",
+        // H11b — codex 도 풀 단위(claude 와 같은 꼴). 옛 `codexAccount*` 는 H11d 까지 옛 화면 몫으로 남는다.
+        (Codex, "List") => "codexPoolsList",
+        (Codex, "Configure") => "codexPoolsConfigure",
+        (Codex, "LoginStart") => "codexPoolLoginStart",
         (Codex, "LoginCancel") => "codexAccountLoginCancel",
-        (Codex, "Remove") => "codexAccountRemove",
+        (Codex, "Move") => "codexPoolMove",
+        (Codex, "Remove") => "codexPoolAccountRemove",
+        (Codex, "PoolRemove") => "codexPoolRemove",
         (Codex, "Usage") => "codexAccountsProviderUsage",
         _ => return None,
     })
@@ -2416,7 +2489,7 @@ mod account_alias_tests {
         let p = |h: &str| json!({ "harness": h, "account": "a" });
         assert_eq!(
             account_request_alias("accountsList", Some(&p("codex"))),
-            Some("codexAccountsList")
+            Some("codexPoolsList")
         );
         assert_eq!(
             account_request_alias("accountsUsage", Some(&p("claude"))),
@@ -2441,7 +2514,12 @@ mod account_alias_tests {
         assert_eq!(account_request_alias("accountsList", None), None);
         assert_eq!(
             account_request_alias("accountsMove", Some(&p("codex"))),
-            None
+            Some("codexPoolMove")
+        );
+        assert_eq!(
+            account_request_alias("accountsLoginSubmit", Some(&p("codex"))),
+            None,
+            "codex 는 코드 붙여넣기 로그인이 아니다"
         );
         assert!(account_request_alias_any("accountsMove"));
         assert!(!account_request_alias_any("accountsHarnesses"));
@@ -2449,9 +2527,13 @@ mod account_alias_tests {
         for r in harkroom_accounts::HARNESS_REGISTRY {
             for v in [
                 "accountsList",
+                "accountsConfigure",
+                "accountsMove",
+                "accountsPoolRemove",
                 "accountsUsage",
                 "accountsRemove",
                 "accountsLoginStart",
+                "accountsLoginCancel",
             ] {
                 assert!(
                     account_request_alias(v, Some(&p(r.id))).is_some(),

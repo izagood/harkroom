@@ -2375,6 +2375,17 @@ impl DaemonConnection {
         )
     }
 
+    /// H11b — 하네스 공통 계정 요청(`accounts<동사>` + `harness`). 동사는 [`harness_account_request`] 가 고른 고정 글자뿐이다.
+    pub fn harness_accounts_request(
+        &self,
+        verb: &str,
+        harness: &str,
+        payload: Option<Value>,
+    ) -> Result<Value, String> {
+        let (ty, body) = harness_account_request(verb, harness, payload)?;
+        self.request(ty, body)
+    }
+
     pub fn codex_accounts_list(&self) -> Result<Value, String> {
         self.request("codexAccountsList", json!({}))
     }
@@ -3800,5 +3811,73 @@ target/release/bundle/macos/Harkroom.app/Contents/MacOS/harkroom-desktop";
         let got = parse_procargs2(&buf).unwrap();
         assert_eq!(got, vec![PathBuf::from("/usr/local/bin/node"), PathBuf::from("node"), PathBuf::from("/app/harkroom-operator")]);
         assert!(parse_procargs2(&[0, 0]).is_none());
+    }
+}
+
+
+/// H11b — 웹뷰가 고를 수 있는 하네스 공통 계정 동사. 이 밖의 동사는 소켓에 닿지 않는다.
+const HARNESS_ACCOUNT_VERBS: &[(&str, &str)] = &[
+    ("Harnesses", "accountsHarnesses"),
+    ("List", "accountsList"),
+    ("Configure", "accountsConfigure"),
+    ("LoginStart", "accountsLoginStart"),
+    ("LoginSubmit", "accountsLoginSubmit"),
+    ("LoginCancel", "accountsLoginCancel"),
+    ("Move", "accountsMove"),
+    ("Remove", "accountsRemove"),
+    ("PoolRemove", "accountsPoolRemove"),
+];
+
+/// 동사·하네스 이름을 재고 소켓 요청(이름, 몸통)을 만든다. 몸통은 객체여야 하고 `harness` 는 여기서 덮어쓴다.
+/// 이름·풀 문법은 데몬이 잰다(두 곳에 같은 규칙을 두지 않는다).
+pub fn harness_account_request(
+    verb: &str,
+    harness: &str,
+    payload: Option<Value>,
+) -> Result<(&'static str, Value), String> {
+    let ty = HARNESS_ACCOUNT_VERBS
+        .iter()
+        .find(|(v, _)| *v == verb)
+        .map(|(_, ty)| *ty)
+        .ok_or_else(|| format!("모르는 계정 동사다: {verb}"))?;
+    if ty == "accountsHarnesses" {
+        return Ok((ty, json!({})));
+    }
+    let ok = !harness.is_empty()
+        && harness.len() <= 32
+        && harness
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !ok {
+        return Err("하네스 이름 문법이 아니다".into());
+    }
+    let mut body = match payload {
+        None | Some(Value::Null) => serde_json::Map::new(),
+        Some(Value::Object(m)) => m,
+        Some(_) => return Err("계정 요청 몸통은 객체여야 한다".into()),
+    };
+    body.insert("harness".into(), Value::from(harness));
+    Ok((ty, Value::Object(body)))
+}
+
+#[cfg(test)]
+mod harness_account_request_tests {
+    use super::*;
+
+    #[test]
+    fn only_whitelisted_verbs_and_harness_names_reach_the_socket() {
+        let (ty, body) = harness_account_request("List", "codex", None).unwrap();
+        assert_eq!(ty, "accountsList");
+        assert_eq!(body, json!({ "harness": "codex" }));
+        let (ty, body) =
+            harness_account_request("Move", "codex", Some(json!({ "account": "a1", "toPool": "team", "harness": "x" })))
+                .unwrap();
+        assert_eq!(ty, "accountsMove");
+        assert_eq!(body["harness"], "codex", "harness 는 인자 값으로 덮는다");
+        assert!(harness_account_request("Activate", "codex", None).is_err());
+        assert!(harness_account_request("List", "../x", None).is_err());
+        assert!(harness_account_request("List", "Codex", None).is_err());
+        assert!(harness_account_request("List", "codex", Some(json!("s"))).is_err());
+        assert_eq!(harness_account_request("Harnesses", "", None).unwrap().0, "accountsHarnesses");
     }
 }
