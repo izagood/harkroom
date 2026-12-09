@@ -595,6 +595,14 @@ export const en = {
   'thread.alsoPostFallback': 'Also post to the channel',
   'thread.resizeHandle': 'Resize the thread panel',
   'thread.title': 'Thread',
+  'threadTitle.auto': 'Auto',
+  'threadTitle.autoHint': 'Title set automatically. Once set, it stays — click to edit',
+  'threadTitle.edit': 'Edit title (F2)',
+  'threadTitle.editLabel': 'Thread title',
+  'threadTitle.placeholder': 'Leave empty to use the automatic title',
+  'threadTitle.oldServer': "The server doesn't support this yet",
+  'threadTitle.useAuto': 'Use automatic',
+  'threadTitle.saveFailed': "Couldn't save",
   // 답글이 하나도 없는 스레드를 열었을 때. 이 줄이 없으면 패널에 머리말 하나만 서서
   // **눌린 것이 맞는지** 화면이 말하지 않는다(툴바의 스레드 칸이 상시 노출이 된 뒤로
   // 이 상태가 흔해졌다 — 전에는 답글이 있는 스레드만 열 수 있었다).

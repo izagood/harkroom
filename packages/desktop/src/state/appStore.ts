@@ -2,7 +2,7 @@ import type { PlanAsk } from '../lib/planRef';
 import { create } from 'zustand';
 import type { AttachmentSaveState } from '../lib/attachmentSaveProgress';
 import { draftsStorage, stickyMentionsStorage } from '../lib/prefs';
-import type { AccountStatus, AccountView, AgentTeamRow, AttachmentRow, ChannelAutoMentionRow, ThreadAgentModelView, ChannelDoc, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, DmView, HandleGroupRow, InboxEntry, LeaseRow, MessageRow, PinRow, ProjectionStatus, SavedMessageRow, ServerVersion, ThreadStatusReaction, ThreadPlanProgress, ThreadPlanView } from '@harkroom/shared';
+import type { AccountStatus, AccountView, AgentTeamRow, AttachmentRow, ChannelAutoMentionRow, ThreadAgentModelView, ChannelDoc, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, DmView, HandleGroupRow, InboxEntry, LeaseRow, MessageRow, PinRow, ProjectionStatus, SavedMessageRow, ServerVersion, ThreadStatusReaction, ThreadPlanProgress, ThreadPlanView, ThreadTitle } from '@harkroom/shared';
 import type { ObservedRunner, RunnerState } from '../lib/runnerLauncher';
 import type { NotifiedSummary } from '../lib/notified';
 import { withUiCheck, type UiCheckEvent } from '../lib/uiChecklist';
@@ -541,6 +541,8 @@ export interface AppState {
   applyThreadStatus(channelId: string, rootId: string, statusReaction: ThreadStatusReaction | null): void;
   /** `thread.plan.changed`(P1) — 루트 행의 칩 값만 바꾼다(architect D-b). 패널 판은 rev 를 보고 따로 다시 받는다. */
   applyThreadPlanProgress(channelId: string, rootId: string, planProgress: ThreadPlanProgress | null): void;
+  /** `thread.title.changed`(마이그 250)·고치기 응답 — 루트 행의 제목 칸을 갈아 끼운다. `null` 은 「제목 없음」. */
+  applyThreadTitle(channelId: string, rootId: string, threadTitle: ThreadTitle | null): void;
   removeMessage(channelId: string, messageId: string): void;
   /**
    * **페이지가 말한 범위에서 그 페이지에 없는 줄을 뺀다** — 끊긴 사이 지워진 줄이다(삭제 이벤트는 끊긴 소켓과
@@ -636,6 +638,10 @@ export function keepThreadFacts(prev: MessageRow | undefined, next: MessageRow):
   // 계획판 진행률(P5, architect D-a): 키가 없는 갱신(단건 행·옛 서버)은 「모른다」라 앞 값을 지킨다. `null` 은 「계획 없음」이라 지운다.
   if (next.planProgress === undefined && prev.planProgress !== undefined) {
     out = { ...out, planProgress: prev.planProgress };
+  }
+  // 스레드 제목(마이그 250): 키 없는 갱신은 「모른다」 — 앞 값을 지킨다. 서버는 제목 있는 루트에만 키를 싣는다.
+  if (next.threadTitle === undefined && prev.threadTitle !== undefined) {
+    out = { ...out, threadTitle: prev.threadTitle };
   }
   return out;
 }
@@ -738,6 +744,13 @@ export function createAppStore() {
           ? { ...planProgress, undisposed: prev.undisposed }
           : planProgress;
       const next = rows.map((m) => (m.id === rootId ? { ...m, planProgress: keepUndisposed(m.planProgress) } : m));
+      set({ messages: { ...get().messages, [channelId]: next } });
+    },
+    applyThreadTitle: (channelId, rootId, threadTitle) => {
+      const rows = get().messages[channelId];
+      if (!rows || !rows.some((m) => m.id === rootId)) return;
+      touch(rootId);
+      const next = rows.map((m) => (m.id === rootId ? { ...m, threadTitle } : m));
       set({ messages: { ...get().messages, [channelId]: next } });
     },
     applyThreadStatus: (channelId, rootId, statusReaction) => {

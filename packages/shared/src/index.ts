@@ -1310,6 +1310,12 @@ export interface MessageRow {
    * 화면은 키가 없는 갱신이 오면 앞서 받은 값을 지킨다.
    */
   planProgress?: ThreadPlanProgress | null;
+  /**
+   * 스레드 제목(마이그 250) — 루트에만. 에이전트가 처음 한 번 적은 제목(`agent`, 고정)과 사람이 고친 제목(`manual`).
+   * 보이는 제목은 「manual > 계획판 목표 > agent > 첫 글 규칙 제목」 순으로 화면이 고른다. **키가 없으면 모른다**
+   * (제목 없는 루트·답글 행·옛 서버) — 화면은 키가 없는 갱신이 오면 앞서 받은 값을 지킨다.
+   */
+  threadTitle?: ThreadTitle | null;
   /** 스레드 답을 채널에도 함께 올린다(#231). threadRootId 가 없으면 이 값은 항상 false 다. */
   alsoInChannel: boolean;
   /**
@@ -3321,7 +3327,15 @@ export type WsServerEvent =
    * 없으면 「모른다」다(옛 서버·판정이 꺼진 서버).
    */
   | { type: 'thread.plan.changed'; channelId: string; rootId: string; rev: number | null;
-      progress: (import('./planGraph.js').PlanProgress & { undisposed?: number }) | null; audience: 'all' | string[] };
+      progress: (import('./planGraph.js').PlanProgress & { undisposed?: number }) | null; audience: 'all' | string[] }
+  /** 스레드 제목이 바뀌었다(마이그 250) — 에이전트가 처음 적었거나 사람이 고쳤거나 비웠다. 둘 다 없으면 `title` 이 null. */
+  | { type: 'thread.title.changed'; channelId: string; rootId: string; title: ThreadTitle | null; audience: 'all' | string[] };
+
+/** 스레드 제목 두 칸(마이그 250) — 에이전트가 한 번 적은 것과 사람이 고친 것. */
+export interface ThreadTitle {
+  agent: string | null;
+  manual: string | null;
+}
 
 /** 채널 목록 행에 싣는 계획 진행률 — 진행률에 판 번호를 붙여 열린 패널이 다시 읽을지 견준다. */
 export type ThreadPlanProgress = import('./planGraph.js').PlanProgress & {
