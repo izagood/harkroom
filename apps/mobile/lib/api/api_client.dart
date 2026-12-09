@@ -10,6 +10,7 @@ import 'content_type.dart';
 import 'ask.dart';
 import 'models.dart';
 import 'thread_plan.dart';
+import 'thread_results.dart';
 import 'permission_card.dart' show DecideCheck;
 
 /// 서버 REST 클라이언트. 데스크탑 `api.ts` 의 **같은 규약**을 따른다:
@@ -400,6 +401,17 @@ class ApiClient {
   Future<ThreadPlanView?> setPlanManager(String rootId, String? managerId) async {
     final res = _obj(await _send('PUT', '/threads/$rootId/plan/manager', body: {'managerId': managerId}));
     return ThreadPlanView.fromJson(res['plan']);
+  }
+
+  /// s132 E — 스레드 결과물(시안·보고·PR·카드) 한 페이지. 서버 v0.5.429 부터.
+  /// [before] 는 역방향 커서(앞 페이지의 `nextBefore`).
+  Future<ThreadResultsPage> threadResults(String channelId, String rootId, {int? before, int? limit}) async {
+    final q = <String, String>{
+      if (before != null) 'before': '$before',
+      if (limit != null) 'limit': '$limit',
+    };
+    final qs = q.isEmpty ? '' : '?${Uri(queryParameters: q).query}';
+    return ThreadResultsPage.fromJson(_obj(await _send('GET', '/channels/$channelId/threads/$rootId/results$qs')));
   }
 
   /// 스레드 × 에이전트 모델 지정(서버 079).

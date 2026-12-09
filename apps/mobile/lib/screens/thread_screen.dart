@@ -14,6 +14,7 @@ import '../ui/status_bar_scroll.dart';
 import '../ui/tokens.dart';
 import 'agent_exchange.dart';
 import 'agent_model.dart';
+import 'thread_results_screen.dart';
 import 'agent_rows.dart';
 import 'composer_attachments.dart';
 import 'feed_pin.dart';
@@ -418,19 +419,30 @@ class _ThreadScreenState extends State<ThreadScreen> {
     final tag = _versionTags[id];
     final answer = _answered[id];
     if (tag == null && answer == null) return null;
-    final t = context.t;
-    final k = context.tokens;
     return Padding(
       key: Key('result-footer-$id'),
       padding: const EdgeInsets.fromLTRB(HarkroomSize.gutter + HarkroomSize.avatar + 10, 0, HarkroomSize.gutter, 4),
-      child: Text(
-        [
-          if (tag != null) t.resultVersions(tag.version, tag.count),
-          if (answer != null) answer.label == null ? t.resultAnswered : t.resultAnsweredWith(answer.label!),
-        ].join(' · '),
-        style: TextStyle(fontSize: 11, color: answer != null ? k.accentText : k.fgSubtle),
-      ),
+      // 한 줄 말줄임(n4) · 버전 표지는 흐린 색, 답한 부분만 강조색(n5).
+      child: ResultFooterText(tag: tag, answer: answer),
     );
+  }
+
+  /// s132 E — 결과물 화면을 연다. 「자리로」로 돌아오면 그 글로 굴려 강조한 스레드로 바꿔 선다
+  /// (링크 점프와 같은 길: [ThreadScreen.highlightId]·[ThreadScreen.highlightSeq] — 접힌 띠도 펼친다).
+  Future<void> _openResults() async {
+    final navigator = Navigator.of(context);
+    final row = await navigator.push<MessageRow>(MaterialPageRoute(
+      builder: (_) => ThreadResultsScreen(channelId: widget.channelId, rootId: widget.rootId),
+    ));
+    if (row == null || !mounted) return;
+    unawaited(navigator.pushReplacement(MaterialPageRoute<void>(
+      builder: (_) => ThreadScreen(
+        channelId: widget.channelId,
+        rootId: widget.rootId,
+        highlightId: row.id,
+        highlightSeq: row.seq,
+      ),
+    )));
   }
 
   /// 찾은 줄로 굴린다. 목록은 화면 밖 줄을 짓지 않으므로(지연 빌드) 아직 없으면 위로(reverse 라 끝 쪽으로)
@@ -663,6 +675,13 @@ class _ThreadScreenState extends State<ThreadScreen> {
         actions: [
           // 「대화 / 전체」(CL-6b) — 접힌 띠가 있는 스레드에서만 선다(없으면 바꿀 것이 없다).
           if (hasFold || viewAll) const LaneViewSwitch(),
+          // 「결과물」(s132 E) — 시안·보고·PR·카드만 모아 보는 화면.
+          IconButton(
+            key: const Key('thread-results'),
+            tooltip: t.resultsOpen,
+            icon: const Icon(Icons.inventory_2_outlined),
+            onPressed: _openResults,
+          ),
           SearchButton(
             key: const Key('thread-search'),
             scope: SearchScope.thread,

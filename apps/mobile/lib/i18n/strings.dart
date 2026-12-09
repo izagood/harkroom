@@ -485,6 +485,22 @@ abstract class Strings {
   String get exchangeLast;
 
   /// 스레드 머리 「대화 / 전체」 스위치(CL-6b) — 데스크톱 `speech.lane.view.*`.
+  String get resultsTitle;
+  String get resultsOpen;
+  String get resultsSearchHint;
+  String get resultsFilterAll;
+  String get resultsFilterArtifact;
+  String get resultsFilterReport;
+  String get resultsFilterPr;
+  String get resultsFilterCard;
+  String get resultsLabelArtifact;
+  String get resultsLabelReport;
+  String get resultsLabelPr;
+  String get resultsLabelCard;
+  String get resultsJump;
+  String get resultsEmpty;
+  String get resultsNoMatch;
+  String get resultsLoadFailed;
   String get laneViewLabel;
   String get laneViewChat;
   String get laneViewAll;
@@ -1654,6 +1670,8 @@ abstract class Strings {
 /// 무조건 빨개지고, 그 시험을 끄면 진짜로 번역이 빠진 키도 함께 통과한다. 예외를
 /// **값으로** 적어 두는 것이 시험을 끄는 것보다 낫다 — 늘어나면 눈에 보인다.
 const Set<String> i18nAllowSameAsEnglish = {
+  // 결과물 줄 앞 표지 「PR」 — 약어라 두 언어가 같다(s132 E designer 3, 데스크톱 `thread.results.label.merge`).
+  'resultsLabelPr',
   // 띠 칩 「🎨 N」·「PR N」 — 그림 글자·약어와 수뿐이라 두 언어가 같다(데스크톱 `speech.band.chip.*`).
   'bandChipPreviews',
   'bandChipMerges',
@@ -1856,6 +1874,22 @@ Map<String, String> stringsToMap(Strings s) => {
       'bandMore': s.bandMore(0),
       'exchangeAttachments': s.exchangeAttachments(0),
       'exchangeLast': s.exchangeLast,
+      'resultsTitle': s.resultsTitle,
+      'resultsOpen': s.resultsOpen,
+      'resultsSearchHint': s.resultsSearchHint,
+      'resultsFilterAll': s.resultsFilterAll,
+      'resultsFilterArtifact': s.resultsFilterArtifact,
+      'resultsFilterReport': s.resultsFilterReport,
+      'resultsFilterPr': s.resultsFilterPr,
+      'resultsFilterCard': s.resultsFilterCard,
+      'resultsLabelArtifact': s.resultsLabelArtifact,
+      'resultsLabelReport': s.resultsLabelReport,
+      'resultsLabelPr': s.resultsLabelPr,
+      'resultsLabelCard': s.resultsLabelCard,
+      'resultsJump': s.resultsJump,
+      'resultsEmpty': s.resultsEmpty,
+      'resultsNoMatch': s.resultsNoMatch,
+      'resultsLoadFailed': s.resultsLoadFailed,
       'laneViewLabel': s.laneViewLabel,
       'laneViewChat': s.laneViewChat,
       'laneViewAll': s.laneViewAll,
