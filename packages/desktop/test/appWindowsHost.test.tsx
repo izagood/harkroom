@@ -75,14 +75,14 @@ beforeEach(() => {
 afterEach(() => { cleanup(); usePrefsStore.getState().setLocale('system'); });
 
 describe('스레드 창', () => {
-  it('새 창 문서에 스레드를 그리고 제목줄은 「#채널 · 루트 첫 줄」이다', async () => {
+  it('새 창 문서에 스레드를 그리고 제목줄은 「규칙 제목 — #채널」이다', async () => {
     const c = fakeController();
     render(<AppWindowsHost />);
     act(() => { openAppWindow({ kind: 'thread', channelId: 'c1', rootId: 'm1' }); });
     const popup = wins[0]!.document;
     await waitFor(() => expect(within(popup.body).getByText('a reply')).toBeTruthy());
     expect(c.loadThreadForWindow).toHaveBeenCalledWith('c1', 'm1');
-    expect(popup.title).toBe('#room · root line');
+    expect(popup.title).toBe('root line — #room');
     // 스레드 창 안에는 ⧉ 가 없다 — 이미 창이다.
     expect(within(popup.body).queryByTestId('thread-pop-out')).toBeNull();
   });

@@ -10,6 +10,7 @@ import {
   useAppWindows, type AppWindowEntry,
 } from '../lib/appWindows';
 import { displayBody } from '../lib/mention';
+import { ruleTitleFromText } from '../lib/threadTitle';
 import { planTone, savePlanOpen } from '../lib/threadPlan';
 import { PlanBody, usePlanSync } from './PlanBody';
 import { ThreadPanel } from './ThreadPanel';
@@ -284,19 +285,22 @@ function useWindowWhere(channelId: string): string {
   });
 }
 
-/** 창 제목줄: 「#채널 · 루트 첫 줄」(판 3). DM 이면 상대 이름. 루트를 아직 모르면 채널만. */
+/**
+ * 창 제목줄: 「스레드 제목 — #채널」. **제목이 앞이다** — OS 창 메뉴·Mission Control 은 앞에서 자르므로
+ * 채널이 앞이면 같은 채널의 스레드 창들이 전부 「#task …」로 같아 보인다. 제목은 첫 글의 규칙 제목
+ * (`ruleTitleFromText`: 부른 이름·harkroom:// 링크를 걷어냄). DM 이면 상대 이름. 루트를 아직 모르면 「어디」만.
+ */
 function useWindowTitle(entry: AppWindowEntry, channelId: string, rootId?: string): void {
   const where = useWindowWhere(channelId);
-  const first = useActiveStore((s) => {
+  const title = useActiveStore((s) => {
     if (!rootId) return '';
     const root = (s.messages[channelId] ?? []).find((m) => m.id === rootId);
     if (!root) return '';
-    const line = displayBody(root, s.accounts, s.groups, s.teams ?? []).split('\n')[0]?.trim() ?? '';
-    return line.length > 60 ? `${line.slice(0, 60)}…` : line;
+    return ruleTitleFromText(displayBody(root, s.accounts, s.groups, s.teams ?? []), 60) ?? '';
   });
   useEffect(() => {
-    entry.win.document.title = first ? `${where} · ${first}` : where;
-  }, [entry, where, first]);
+    entry.win.document.title = title ? `${title} — ${where}` : where;
+  }, [entry, where, title]);
 }
 
 /**

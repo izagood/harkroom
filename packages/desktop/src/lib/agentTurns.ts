@@ -34,6 +34,7 @@ import { getController } from '../state/controller';
 import { getCommunityController, useCommunityRegistry } from '../state/communities';
 import { bodyWithHandles } from './mention';
 import { errorTextNow } from './errorText';
+import { ruleTitleFromText } from './threadTitle';
 
 export type AgentTurnsSnapshot =
   /** 첫 답이 아직 안 왔다. 빈 목록과 **다르다.** */
@@ -255,17 +256,6 @@ export function threadTitle(
   groups?: readonly { id: string; handle: string }[],
   teams?: readonly { id: string; name: string }[],
 ): string | null {
-  const lines = bodyWithHandles(row.body, accounts, groups, teams).split('\n');
-  for (const line of lines) {
-    // 인용 줄(`>`)·머리표(`#`)·목록표(`-`)를 걷어낸 첫 줄. 붙여넣은 인용으로 시작하는
-    // 스레드가 흔하고, 그때 `> @murmur …` 를 제목으로 세우면 죄다 같은 모양이 된다.
-    const bare = line.replace(/^[>#\-*\s]+/, '').trim();
-    // **부른 이름은 제목이 아니다.** 스레드 첫 줄은 거의 언제나 `@handle` 로 시작하고,
-    // 그 이름은 같은 줄의 턴 쪽에 이미 서 있다 — 남겨 두면 묶음 이름 열이 전부 `@…` 로
-    // 시작해 정작 일이 무엇인지가 오른쪽으로 밀린다. handle 글자만 걷어낸다:
-    // 모르는 계정은 `@알 수 없음`(공백이 있다)이 되므로 `@\S+` 로 자르면 말이 잘린다.
-    const text = bare.replace(/^(?:@[A-Za-z0-9_-]+[\s,]*)+/, '').trim() || bare;
-    if (text) return text.length > 120 ? `${text.slice(0, 119)}\u2026` : text;
-  }
-  return null;
+  // 걷어내는 규칙(인용표·부른 이름·harkroom:// 링크)은 창 제목과 같은 함수다 — 두 자리의 제목이 다르면 같은 스레드를 못 알아본다.
+  return ruleTitleFromText(bodyWithHandles(row.body, accounts, groups, teams), 120);
 }
