@@ -705,6 +705,38 @@ pub fn withdraw_frame(agent: &str) -> serde_json::Value {
     serde_json::json!({ "type": "unassign", "agentId": agent, "drain": true })
 }
 
+/// H2(security r1) — 기기 더하기로 넣은 줄이 하네스 집합을 넓혔을 때의 감사 두 줄(`agent.harnesses.auto`·`secret.grant.suspended`).
+/// 허용 줄 넣기 라우트(`exec_credential_routes::allow_add`)와 같은 꼴이다.
+async fn audit_new_harness(
+    pool: &PgPool,
+    me: &crate::auth::Account,
+    agent: &str,
+    credential_id: &str,
+    harness: &str,
+) {
+    use crate::write::{AuditEntry, record_audit};
+    let auto = serde_json::json!({ "credentialId": credential_id, "added": [harness], "via": "device_allow" });
+    let suspended = serde_json::json!({ "reason": super::agent_harness::SUSPEND_REASON,
+        "fields": ["harnesses"], "added": [harness], "credentialId": credential_id, "via": "device_allow" });
+    for (action, detail) in [
+        ("agent.harnesses.auto", auto),
+        ("secret.grant.suspended", suspended),
+    ] {
+        let _ = record_audit(
+            pool,
+            AuditEntry {
+                action,
+                actor_id: Some(&me.id),
+                actor_handle: Some(&me.handle),
+                target: Some(agent),
+                ip: None,
+                detail,
+            },
+        )
+        .await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -916,37 +948,5 @@ mod tests {
         // 켜지 않은 프로세스(권한 없음)에서는 아무 일도 하지 않는다 — 패닉도 없다.
         sync(None);
         sync(Some("00000000-0000-4000-8000-000000000001"));
-    }
-}
-
-/// H2(security r1) — 기기 더하기로 넣은 줄이 하네스 집합을 넓혔을 때의 감사 두 줄(`agent.harnesses.auto`·`secret.grant.suspended`).
-/// 허용 줄 넣기 라우트(`exec_credential_routes::allow_add`)와 같은 꼴이다.
-async fn audit_new_harness(
-    pool: &PgPool,
-    me: &crate::auth::Account,
-    agent: &str,
-    credential_id: &str,
-    harness: &str,
-) {
-    use crate::write::{AuditEntry, record_audit};
-    let auto = serde_json::json!({ "credentialId": credential_id, "added": [harness], "via": "device_allow" });
-    let suspended = serde_json::json!({ "reason": super::agent_harness::SUSPEND_REASON,
-        "fields": ["harnesses"], "added": [harness], "credentialId": credential_id, "via": "device_allow" });
-    for (action, detail) in [
-        ("agent.harnesses.auto", auto),
-        ("secret.grant.suspended", suspended),
-    ] {
-        let _ = record_audit(
-            pool,
-            AuditEntry {
-                action,
-                actor_id: Some(&me.id),
-                actor_handle: Some(&me.handle),
-                target: Some(agent),
-                ip: None,
-                detail,
-            },
-        )
-        .await;
     }
 }
