@@ -706,3 +706,34 @@ fn chrome_opens_only_when_definition_and_host_both_allow() {
         );
     }
 }
+
+/// P2a C 꺼짐 골든 — 작업 id 가 없으면(스위치 꺼짐: admit 이 `work_id` 를 채우지 않는다) 턴 키·감시 키·작업 폴더가
+/// 옛 `채널/뿌리` 그대로다. 작업 id 가 있을 때만 `#작업` 이 붙고 폴더가 따로 난다.
+#[test]
+fn work_key_off_keeps_old_turn_key_and_workspace() {
+    let (m, _l, _root) = maker("wkoff");
+    let off = target(1, None, "h");
+    let b = build(&m, &off, "turn-1");
+    assert_eq!(b.key, "c1/t1", "꺼짐: 턴 키는 옛 키");
+    assert_eq!(b.watch.0, "c1/t1", "꺼짐: 감시 키도 옛 키");
+    assert_eq!(b.after.0, "c1/t1", "꺼짐: 뒷정리 키도 옛 키");
+    assert_eq!(b.parts.0, "c1/t1", "꺼짐: 세션 키도 옛 키");
+    let w_off = workspace_of(&m, &off);
+    let w_empty = workspace_of(
+        &m,
+        &MentionTarget {
+            work_id: Some(String::new()),
+            ..target(1, None, "h")
+        },
+    );
+    assert_eq!(w_off, w_empty, "빈 작업 id 는 없는 것과 같다");
+
+    let on = MentionTarget {
+        work_id: Some("w1".into()),
+        ..target(1, None, "h")
+    };
+    let b_on = build(&m, &on, "turn-2");
+    assert_eq!(b_on.key, "c1/t1#w1");
+    assert_eq!(b_on.parts.0, "c1/t1#w1");
+    assert_ne!(workspace_of(&m, &on), w_off, "작업 턴은 폴더가 따로");
+}
