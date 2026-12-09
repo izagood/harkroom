@@ -226,6 +226,26 @@ describe('스레드 머리 모델 줄 (결정 1·A·9·10)', () => {
     expect(call[5] ?? undefined).toBeUndefined();
   });
 
+  it('집합 밖 하네스 지정(stale 아님)을 기본 하네스로 되돌리면 그 하네스의 모델·effort 도 비운다 (designer #3048 n3)', async () => {
+    vi.mocked(api.agentModelOptions).mockResolvedValue({
+      harness: 'claude-code', model: 'sonnet', effort: 'medium',
+      models: [{ id: 'opus', efforts: ['low', 'high'] }],
+    } as never);
+    useAppStore.getState().set({ threadAgentModels: { r1: [row({ harness: 'codex', model: 'gpt-5', effort: 'high' })] } });
+    render(<ThreadModelRow channelId="c1" rootId="r1" thread={thread} expanded={false} />);
+    fireEvent.click(screen.getByTestId('model-chip-fizz'));
+    await waitFor(() => expect(api.agentModelOptions).toHaveBeenCalled());
+    // 답을 받아 되돌린 뒤 적용 — 옛 하네스의 gpt-5·high 가 기본 하네스로 실리지 않는다.
+    await waitFor(() => expect(screen.queryByTestId('model-harness-group')).toBeNull());
+    await new Promise((r) => setTimeout(r, 0));
+    fireEvent.click(screen.getByTestId('model-apply'));
+    await waitFor(() => expect(api.setThreadAgentModel).toHaveBeenCalled());
+    const call = vi.mocked(api.setThreadAgentModel).mock.calls[0]!;
+    expect(call[3]).not.toBe('gpt-5');
+    expect(call[4]).not.toBe('high');
+    expect(call[5] ?? undefined).toBeUndefined();
+  });
+
   it('집합 안 하네스 지정은 그 하네스로 열리고, 하네스 고르기가 기본값 줄보다 위에 한 이름으로 선다', async () => {
     vi.mocked(api.agentModelOptions).mockResolvedValue({
       harness: 'claude-code', model: 'sonnet', effort: 'medium',

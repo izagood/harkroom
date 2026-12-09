@@ -414,13 +414,13 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const hasDeviceLogins = data.all.some((r) => r.kind === 'local' && !isLegacyLocal(r));
         // H7 — 줄 하네스 서버면 모든 줄이 자기 하네스로 산다(흐림 없음). 옛 서버·꺼짐이면 에이전트 하네스와 견준다(지금 그대로).
         const fitsRow = (row: ExecCredentialRow) => data.lineHarness || credentialFitsHarness(row, harness);
-        /** 하네스 칩(H7) — 줄 하네스 서버에서만. 색은 따로 두지 않는다(글자로 읽힌다 — 색만으로 가르지 않는다). */
+        /** 하네스 칩(H7) — 줄 하네스 서버에서만. 색은 따로 두지 않는다 — 종류 태그와 같은 중립 꼴(눌린 선택 버튼처럼 읽히지 않게, designer #3050 n1). */
         const harnessChip = (row: ExecCredentialRow) => {
           const h = data.lineHarness ? rowHarness(row) : null;
           if (!h) return null;
           return (
             <span data-testid={`exec-credential-harness-${row.id}`} title={t('execCred.harnessChip', { harness: harnessName(h) })}
-              className="rounded-row border border-accent bg-accent-surface px-1.5 text-meta font-normal text-accent">
+              className="rounded-row border border-border px-1.5 text-meta font-normal text-fg-muted">
               {harnessName(h)}
             </span>
           );
@@ -555,7 +555,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 )}
                 {/* 어느 기기에서도 못 쓰는 줄은 까닭을 줄로 적는다 — 칩의 title 만으로는 왜 막혔는지 읽히지 않는다. */}
                 {showWhy && (
-                  <div data-testid={`exec-credential-why-${row.id}`} className="text-meta text-danger">
+                  <div data-testid={`exec-credential-why-${row.id}`} className={`text-meta ${state === 'notInstalled' ? 'text-warning' : 'text-danger'}`}>
                     {whyText(offWhy)}
                   </div>
                 )}

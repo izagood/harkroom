@@ -288,6 +288,7 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
                 </select>
               )}
             <span className="mt-1 block text-fg-subtle">{anyHarness ? t('execKey.providerHintAll') : t('execKey.providerHint', { harness })}</span>
+            {canCustom && <span data-testid="exec-key-official-hint" className="mt-1 block text-fg-subtle">{t('execKey.custom.officialHint')}</span>}
             {anyHarness && runChoices.length > 0 && (
               <div className="mt-3">
                 <label htmlFor="exec-key-run-harness">{t('execKey.runHarness')}</label>
@@ -295,10 +296,15 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
                   aria-describedby="exec-key-run-harness-hint" onChange={(e) => setRunPicked(e.target.value)}>
                   {runChoices.map((h) => <option key={h} value={h}>{harnessName(h)}</option>)}
                 </select>
-                <span id="exec-key-run-harness-hint" className="mt-1 block text-fg-subtle">{t('execKey.runHarnessHint')}</span>
+                <span id="exec-key-run-harness-hint" className="mt-1 block text-fg-subtle">
+                  {t('execKey.runHarnessHint')}
+                  {/* 에이전트 하네스와 다를 때만 — 상시 회색 글이면 정작 중요한 경고가 묻힌다(designer #3050 n4). */}
+                  {runHarness !== harness && (
+                    <span data-testid="exec-key-run-harness-new" className="block text-warning">{t('execKey.runHarnessNew')}</span>
+                  )}
+                </span>
               </div>
             )}
-            {canCustom && <span data-testid="exec-key-official-hint" className="mt-1 block text-fg-subtle">{t('execKey.custom.officialHint')}</span>}
           </div>
           )}
           <div className="text-meta text-fg-muted">

@@ -421,7 +421,42 @@ pub async fn set(
             "모델·effort 는 영숫자로 시작하고 영숫자·._:/[]- 만 쓴다",
         );
     }
-    // H8b(H0 D10) — 사람도 하네스를 고른다. 그 에이전트의 허용 하네스(집합 ∪ 기본 하네스) 안에서만, 모델·effort 는 그 하네스의
+    match sqlx::query_scalar::<_, i32>(ROOT_SQL)
+        .bind(&root)
+        .bind(&id)
+        .fetch_optional(w)
+        .await
+    {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return json_err(
+                StatusCode::NOT_FOUND,
+                "not_a_root",
+                "그 채널의 최상위 글이 아니다",
+            );
+        }
+        Err(e) => return internal(e),
+    }
+    let found: Option<(String, Option<String>)> = match sqlx::query_as(AGENT_SQL)
+        .bind(&agent)
+        .fetch_optional(w)
+        .await
+    {
+        Ok(f) => f,
+        Err(e) => return internal(e),
+    };
+    let agent_harness = match found {
+        None => return json_err(StatusCode::NOT_FOUND, "not_found", "no such account"),
+        Some((kind, _)) if kind != "agent" => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "not_an_agent",
+                "에이전트에게만 모델을 정한다",
+            );
+        }
+        Some((_, h)) => h,
+    };
+    // H8b(H0 D10) — 사람도 하네스를 고른다. 루트·에이전트 확인 뒤에 본다(security n1 — 아무 uuid 로 집합을 떠보지 못하게, 문구에 목록도 안 싣는다). 그 에이전트의 허용 하네스(집합 ∪ 기본 하네스) 안에서만, 모델·effort 는 그 하네스의
     // 기기 목록으로 본다. 쓰기 역할이 집합을 못 읽으면 기본 하네스만 받는다.
     let picked = match raw_harness.as_deref() {
         None => None,
@@ -452,10 +487,7 @@ pub async fn set(
                     return json_err(
                         StatusCode::FORBIDDEN,
                         "harness_not_allowed",
-                        &format!(
-                            "그 에이전트가 쓸 수 있는 하네스가 아니다({})",
-                            allowed.join("·")
-                        ),
+                        "그 에이전트가 쓸 수 있는 하네스가 아니다",
                     );
                 }
             }
@@ -474,43 +506,9 @@ pub async fn set(
         Ok(Err((code, msg))) => return json_err(StatusCode::BAD_REQUEST, code, &msg),
         Err(e) => return internal(e),
     }
-    match sqlx::query_scalar::<_, i32>(ROOT_SQL)
-        .bind(&root)
-        .bind(&id)
-        .fetch_optional(w)
-        .await
-    {
-        Ok(Some(_)) => {}
-        Ok(None) => {
-            return json_err(
-                StatusCode::NOT_FOUND,
-                "not_a_root",
-                "그 채널의 최상위 글이 아니다",
-            );
-        }
-        Err(e) => return internal(e),
-    }
-    let found: Option<(String, Option<String>)> = match sqlx::query_as(AGENT_SQL)
-        .bind(&agent)
-        .fetch_optional(w)
-        .await
-    {
-        Ok(f) => f,
-        Err(e) => return internal(e),
-    };
-    let harness = match found {
-        None => return json_err(StatusCode::NOT_FOUND, "not_found", "no such account"),
-        Some((kind, _)) if kind != "agent" => {
-            return json_err(
-                StatusCode::BAD_REQUEST,
-                "not_an_agent",
-                "에이전트에게만 모델을 정한다",
-            );
-        }
-        Some((_, h)) => picked
-            .clone()
-            .unwrap_or_else(|| h.unwrap_or_else(|| "claude-code".into())),
-    };
+    let harness = picked
+        .clone()
+        .unwrap_or_else(|| agent_harness.unwrap_or_else(|| "claude-code".into()));
     // 기본 하네스가 아닌 하네스만 고른 줄(모델·effort 비움)은 풀기가 아니다 — 그 하네스의 기본 모델로 고정한다(에이전트 고르기와 같다).
     let row: Option<String> = if model.is_none() && effort.is_none() && picked.is_none() {
         if let Err(e) = sqlx::query(CLEAR_SQL)

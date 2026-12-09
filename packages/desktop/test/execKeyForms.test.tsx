@@ -59,9 +59,12 @@ describe('키 한 칸 넣기(K1)', () => {
     expect(Array.from(provider.options).map((o) => o.value)).toEqual(['anthropic', 'openai']);
     // Anthropic 이면 에이전트 하네스(claude-code)가 기본이다.
     expect((screen.getByTestId('exec-key-run-harness') as HTMLSelectElement).value).toBe('claude-code');
+    // 에이전트 하네스와 같으면 「하네스가 더해진다」 경고는 없다(designer #3050 n4).
+    expect(screen.queryByTestId('exec-key-run-harness-new')).toBeNull();
     fireEvent.change(provider, { target: { value: 'openai' } });
     const run = screen.getByTestId('exec-key-run-harness') as HTMLSelectElement;
     expect(run.value).toBe('codex');
+    expect(screen.getByTestId('exec-key-run-harness-new').className).toContain('text-warning');
     fireEvent.change(screen.getByLabelText('키'), { target: { value: KEY } });
     fireEvent.click(screen.getByText('넣기'));
     await waitFor(() => expect(api.enterAgentExecKey).toHaveBeenCalledWith('a1', 'openai', KEY, 'codex'));

@@ -381,7 +381,7 @@ pub fn event(
     }
 }
 
-/// 두 판이 같이 쓰는 몸통 — `a`(하네스 후보: harness·hpos·h_here·h_ops·h_agent)와 `live` 를 앞에서 정한다.
+/// 두 판이 같이 쓰는 몸통 — `a`(하네스 후보: harness·h_here·h_ops·h_agent)와 `live` 를 앞에서 정한다.
 /// 「어디서든」(`anywhere`)은 (h, c) **짝**으로 본다(security X5b 막음 1) — 그 자격을 실제로 쓰는 기기에 h 가 깔렸나:
 /// - `h_ops`: h 가 깔린 살아 있는 기기 id 들. `null` 이면 가리지 않음(첫 하네스·집합 판이 아님).
 /// - `h_agent`: 그 에이전트를 **잡을 수 있는** 살아 있는 기기 중 h 가 깔린 곳이 있나 — 잡기 `work_claim::entitled!` 와 같은 조건:
@@ -457,7 +457,7 @@ macro_rules! tier_body {
          join exec_credential c on c.id = x.credential_id ", $join, " \
          left join exec_key_link l on l.id = c.key_link_id \
         where x.agent_id = $1::uuid \
-        order by x.tier, x.position, x.is_default desc, x.added_at, x.credential_id, a.hpos \
+        order by x.tier, x.position, x.is_default desc, x.added_at, x.credential_id \
         limit 256")
     };
 }
@@ -470,7 +470,7 @@ pub const TIER_SQL: &str = concat!(
           where o.revoked_at is null and o.last_seen_at > now() - make_interval(secs => 120) \
        ), a as ( \
          select coalesce((select g.harness from agent_config g where g.account_id = $1::uuid), 'claude-code') as harness, \
-                1 as hpos, true as h_here, null::uuid[] as h_ops, true as h_agent, true as in_set, null::text as last_harness \
+                true as h_here, null::uuid[] as h_ops, true as h_agent, true as in_set, null::text as last_harness \
        ) ",
     tier_body!("cross join a")
 );
@@ -503,8 +503,6 @@ pub const TIER_SQL_MULTI: &str = concat!(
     tier_body!(
         "cross join lateral ( \
          select lh.harness, \
-                coalesce((select ah.position from agent_harness ah where ah.agent_id = $1::uuid and ah.harness = lh.harness), \
-                         case when lh.harness = d.harness then 1 else 99 end) as hpos, \
                 exists (select 1 from inst i where i.id = $3::uuid \
                    and (i.hs -> lh.harness ->> 'installed' = 'true' or (i.hs is null and lh.harness = d.harness))) as h_here, \
                 array(select i.id from inst i \
@@ -1401,7 +1399,9 @@ mod tests {
         assert!(TIER_SQL_MULTI.contains("->> 'installed' = 'true'"));
         assert!(TIER_SQL_MULTI.contains("i.hs is null and lh.harness = d.harness"));
         assert!(TIER_SQL_MULTI.contains("i.id = $3::uuid"));
-        assert!(TIER_SQL_MULTI.contains("x.credential_id, a.hpos"));
+        // H9 — `agent_harness.position` 은 고르기에 뜻이 없다(줄마다 하네스가 하나라 자리 차례가 갈라 줄 것이 없었다).
+        assert!(!TIER_SQL_MULTI.contains("hpos"));
+        assert!(!TIER_SQL_MULTI.contains("position from agent_harness"));
         // D8′ — 지난 하네스.
         assert!(TIER_SQL_MULTI.contains("as last_harness"));
         // h_agent 는 잡기 entitled! 와 같다 — 허용 줄 필수 · 「이 기기가 배정」 조각은 h_agent 에 한 번만(여러 기기 판은 그것만 뺀다).
@@ -1444,7 +1444,7 @@ mod tests {
         let a = row("l", "local", 1);
         let mut b = a.clone();
         b.row.harness = "codex".into();
-        // 같은 점수면 목록 순서 — SQL 이 자리(hpos) 차례로 준다.
+        // 같은 점수면 목록 순서(단계·자리·기본·넣은 때·줄 id).
         match pick(&[a, b], OP, None) {
             Tier::Use { harness, .. } => assert_eq!(harness, "claude-code"),
             other => panic!("{other:?}"),

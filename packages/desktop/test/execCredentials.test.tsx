@@ -74,6 +74,8 @@ describe('AgentExecCredentials', () => {
     expect(screen.queryByTestId('exec-credential-reason-codex pool')).toBeNull();
     expect(screen.getByTestId('exec-credential-state-codex pool').getAttribute('data-state')).toBe('notInstalled');
     expect(screen.getByTestId('exec-credential-state-codex pool').textContent).toContain('깔린 기기 없음');
+    // 까닭 줄도 배지와 같은 경고색이다(빨강 아님, designer #3050 n2).
+    expect(screen.getByTestId('exec-credential-why-codex pool').className).toContain('text-warning');
     // 더할 줄도 흐리지 않고 더할 수 있다(키 줄은 하네스가 하나라 칩도 선다).
     expect(screen.getByTestId('exec-credential-router key').getAttribute('data-dim')).toBe('false');
     expect((screen.getByTestId('exec-credential-add-router key') as HTMLButtonElement).disabled).toBe(false);
