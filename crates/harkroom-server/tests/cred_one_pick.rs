@@ -318,7 +318,7 @@ async fn startup_and_lease_use_one_tier_pick_and_never_race() {
         "insert into exec_credential_limit(credential_id, operator_id, reason, until, noted_at) \
          values ($1::uuid, $2::uuid, 'quota', now() + interval '10 minutes', now())",
         // 한도 표지는 `key_cap` 이 아니면 기기가 있어야 한다(migration 238 `exec_credential_limit_operator_check`).
-        // 기기 없는 로컬 줄은 어느 기기의 표지든 그 줄 전체의 한도로 읽는다.
+        // 기기 없는 로컬 줄은 그 기기의 표지만 그 기기에서 한도로 읽는다(H12-A — 다른 기기의 로컬은 막지 않는다).
         &[&local, &op],
     )
     .await;

@@ -78,18 +78,20 @@ pub struct LimitRow {
     pub operator_id: Option<String>,
 }
 
-/// 기기에 안 묶인 줄 — 키, 기기 없는 로컬. SQL 쪽 같은 조건은 [`UNBOUND_SQL`].
-pub fn line_unbound(kind: &str, line_operator: Option<&str>) -> bool {
-    kind == "key" || (kind == "local" && line_operator.is_none())
+/// 한도가 기기에 안 묶인 줄 — **키뿐**이다(키 하루 상한은 키에 붙는다). SQL 쪽 같은 조건은 [`UNBOUND_SQL`].
+/// 기기 없는 로컬(옛 로컬 줄)은 묶인 쪽이다(H12-A): 그 줄 하나를 여러 기기·에이전트가 같이 쓰지만 실제로 도는 것은
+/// **기기마다 다른 로그인**이라, 한 기기의 한도가 다른 기기의 로컬을 막으면 안 된다. `_line_operator` 는 부르는 쪽 모양을 지킨다.
+pub fn line_unbound(kind: &str, _line_operator: Option<&str>) -> bool {
+    kind == "key"
 }
 
-/// SQL 에서 「기기에 안 묶인 줄」(`c` = exec_credential). [`line_unbound`] 와 같은 조건이다.
-pub const UNBOUND_SQL: &str = "(c.kind = 'key' or (c.kind = 'local' and c.operator_id is null))";
+/// SQL 에서 「한도가 기기에 안 묶인 줄」(`c` = exec_credential). [`line_unbound`] 와 같은 조건이다.
+pub const UNBOUND_SQL: &str = "(c.kind = 'key')";
 
 /// 한도 표지 규칙 L1(D11 뒤, 그림자·지금 넘김·X3 단계 고르기가 모두 이것을 쓴다) — 살아 있는 표지가 (줄, 기기)에 걸리는가.
 /// - 표지에 기기가 없으면 → 모든 기기에 걸린다.
-/// - 기기에 안 묶인 줄(키·기기 없는 로컬)이면 → 표지의 기기와 상관없이 모든 기기에 걸린다(키 한도는 키에 붙는다).
-/// - 기기에 묶인 줄(풀·기기 로그인)이면 → 표지의 기기 = 그 기기일 때만 걸린다.
+/// - 키 줄이면 → 표지의 기기와 상관없이 모든 기기에 걸린다(키 한도는 키에 붙는다).
+/// - 그 밖(풀·기기 로그인·기기 없는 로컬)이면 → 표지의 기기 = 그 기기일 때만 걸린다(H12-A — 기기 없는 로컬도 (줄, 기기)).
 pub fn limit_hits(
     kind: &str,
     line_operator: Option<&str>,
@@ -934,7 +936,10 @@ mod tests {
         // 키·기기 없는 로컬: 표지의 기기와 상관없이 모든 기기에 걸린다(D11 — 키 줄 기기 표지를 넘김이 못 읽던 것).
         assert!(limit_hits("key", None, Some("op-1"), "op-2"));
         assert!(limit_hits("key", None, None, "op-2"));
-        assert!(limit_hits("local", None, Some("op-1"), "op-2"));
+        // 기기 없는 로컬(H12-A): 그 기기 표지만 걸린다 — 공유 줄이라 다른 기기의 로컬을 막지 않는다.
+        assert!(!limit_hits("local", None, Some("op-1"), "op-2"));
+        assert!(limit_hits("local", None, Some("op-2"), "op-2"));
+        assert!(limit_hits("local", None, None, "op-2"));
         // 풀·기기 로그인: 기기 없는 표지 또는 그 기기 표지만.
         assert!(limit_hits("pool", Some("op-1"), None, "op-2"));
         assert!(limit_hits("pool", Some("op-1"), Some("op-2"), "op-2"));
