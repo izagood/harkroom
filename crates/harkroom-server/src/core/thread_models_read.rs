@@ -16,6 +16,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use sqlx::PgPool;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 읽기 역할이 이 줄에 필요한 SELECT. 채널 가시성(`channel`·`channel_member`)과 루트 판정(`message`), 지정(`thread_agent_model`)과
 /// 지금 하네스(`agent_config`).
@@ -31,18 +32,68 @@ pub const THREAD_MODELS_READ_PRIVILEGES: &[(&str, &str)] = &[
 const ROOT_SQL: &str = "select 1 from message where id = $1::uuid and channel_id = $2::uuid \
      and thread_root_id is null and deleted_at is null";
 
+/// H8b(H0 D1·D3) — 에이전트 하나가 하네스 여럿(`agent_harness` 집합)을 쓰면 「행 하네스 ≠ 기본 하네스」는 무효가 아니다.
+/// 무효(`stale`)는 행 하네스가 **집합에도 기본 하네스에도 없을 때**다. 집합을 읽으려면 `agent_harness` SELECT 가 있어야 한다 —
+/// 역할에 없으면 옛 판정(기본 하네스와 다르면 무효)으로 남는다. `main.rs` 가 기동 때 [`HARNESS_SET_PRIVILEGES`] 를 보고 켠다
+/// (없다고 기동을 거절하지 않는다 — 판올림 전 서버가 그대로 돈다).
+pub const HARNESS_SET_PRIVILEGES: &[(&str, &str)] = &[
+    ("agent_harness.agent_id", "SELECT"),
+    ("agent_harness.harness", "SELECT"),
+];
+/// 하네스별 기본 모델까지 읽는 길([`super::agent_model_options`] 의 `harnesses`).
+pub const HARNESS_MODEL_READ_PRIVILEGES: &[(&str, &str)] = &[
+    ("agent_harness.agent_id", "SELECT"),
+    ("agent_harness.harness", "SELECT"),
+    ("agent_harness.position", "SELECT"),
+    ("agent_harness.model", "SELECT"),
+    ("agent_harness.effort", "SELECT"),
+];
+/// 읽기 풀이 집합을 읽을 수 있나(목록·`stale`).
+pub static READ_HARNESS_SET: AtomicBool = AtomicBool::new(false);
+/// 읽기 풀이 하네스별 기본 모델까지 읽을 수 있나(model-options `harnesses`).
+pub static READ_HARNESS_MODELS: AtomicBool = AtomicBool::new(false);
+/// 쓰기 풀이 집합을 읽을 수 있나(사람 PUT 의 `harness`·한 줄 `stale`).
+pub static WRITE_HARNESS_SET: AtomicBool = AtomicBool::new(false);
+
+pub fn read_harness_set() -> bool {
+    READ_HARNESS_SET.load(Ordering::Relaxed)
+}
+pub fn write_harness_set() -> bool {
+    WRITE_HARNESS_SET.load(Ordering::Relaxed)
+}
+
+/// 옛 판정 — 기본 하네스와 다르면 무효.
+#[cfg(test)]
+const STALE_PRIMARY: &str =
+    "'stale', (t.harness is distinct from coalesce(c.harness, 'claude-code'))";
+/// 집합 판정 — 기본 하네스도 집합의 하네스도 아니면 무효.
+#[cfg(test)]
+const STALE_SET: &str = "'stale', not (t.harness = coalesce(c.harness, 'claude-code') \
+     or exists(select 1 from agent_harness h where h.agent_id = t.agent_id and h.harness = t.harness))";
+
+macro_rules! list_sql {
+    ($stale:expr) => {
+        concat!(
+            "select coalesce(json_agg(json_build_object(",
+            "'threadRootId', t.thread_root_id, 'agentId', t.agent_id, 'harness', t.harness, ",
+            "'model', t.model, 'effort', t.effort, 'setBy', t.set_by, 'setByKind', t.set_by_kind, ",
+            "'setAt', to_char(t.set_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), ",
+            "'currentHarness', coalesce(c.harness, 'claude-code'), ",
+            $stale,
+            ") order by t.set_at), '[]')::text ",
+            "from thread_agent_model t left join agent_config c on c.account_id = t.agent_id ",
+            "where t.thread_root_id = $1::uuid"
+        )
+    };
+}
+
 /// TS `listThreadAgentModels` — `COLS`·`FROM`·`order by t.set_at`, 그리고 `normalize`(setAt → `toISOString()` 꼴).
 /// 칸 순서는 TS 행 + 스프레드 순서 그대로.
-const LIST_SQL: &str = concat!(
-    "select coalesce(json_agg(json_build_object(",
-    "'threadRootId', t.thread_root_id, 'agentId', t.agent_id, 'harness', t.harness, ",
-    "'model', t.model, 'effort', t.effort, 'setBy', t.set_by, 'setByKind', t.set_by_kind, ",
-    "'setAt', to_char(t.set_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), ",
-    "'currentHarness', coalesce(c.harness, 'claude-code'), ",
-    "'stale', (t.harness is distinct from coalesce(c.harness, 'claude-code'))",
-    ") order by t.set_at), '[]')::text ",
-    "from thread_agent_model t left join agent_config c on c.account_id = t.agent_id ",
-    "where t.thread_root_id = $1::uuid"
+const LIST_SQL: &str =
+    list_sql!("'stale', (t.harness is distinct from coalesce(c.harness, 'claude-code'))");
+/// [`LIST_SQL`] 의 집합 판정 판.
+const LIST_SQL_SET: &str = list_sql!(
+    "'stale', not (t.harness = coalesce(c.harness, 'claude-code') or exists(select 1 from agent_harness h where h.agent_id = t.agent_id and h.harness = t.harness))"
 );
 
 /// `GET /channels/{id}/threads/{rootId}/agent-models`.
@@ -86,7 +137,12 @@ pub async fn list_thread_agent_models(
         }
         Err(e) => return internal(e),
     }
-    match sqlx::query_scalar::<_, String>(LIST_SQL)
+    let sql = if read_harness_set() {
+        LIST_SQL_SET
+    } else {
+        LIST_SQL
+    };
+    match sqlx::query_scalar::<_, String>(sql)
         .bind(&root_id)
         .fetch_one(read.as_ref())
         .await
@@ -205,5 +261,13 @@ mod tests {
         assert!(!crate::lists::is_zod_uuid(
             "00000000-0000-4000-8000-00000000099"
         ));
+    }
+
+    #[test]
+    fn stale_by_set_keeps_primary_and_set_harnesses() {
+        assert!(LIST_SQL_SET.contains("exists(select 1 from agent_harness h where h.agent_id = t.agent_id and h.harness = t.harness)"));
+        assert!(LIST_SQL.contains(STALE_PRIMARY));
+        assert!(!LIST_SQL.contains("agent_harness"));
+        assert!(STALE_SET.contains("agent_harness"));
     }
 }

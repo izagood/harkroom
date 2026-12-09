@@ -35,7 +35,8 @@ export function ModelPicker({ value, models, onChange, className, disabled, aria
     <input
       className={className}
       // 고르개와 같이 설 때는 이름이 겹치지 않게 한다 — 둘 다 'Model' 이면 라벨로 집을 수 없다.
-      aria-label={models === undefined ? (ariaLabel ?? t('agents.run.model')) : t('agents.model.nameAria')}
+      // designer m4 — 목록이 있는 고르개의 「직접 입력」 칸도 줄마다 이름이 갈리게 `ariaLabel` 을 붙인다.
+      aria-label={models === undefined ? (ariaLabel ?? t('agents.run.model')) : (ariaLabel ? `${ariaLabel} · ${t('agents.model.nameAria')}` : t('agents.model.nameAria'))}
       disabled={disabled}
       data-testid="model-custom-input"
       placeholder={t('agents.run.harnessDefault')}

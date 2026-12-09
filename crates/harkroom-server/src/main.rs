@@ -1431,6 +1431,17 @@ async fn main() {
         }
         _ => None,
     };
+    // H8b — 하네스 집합(`agent_harness`)을 읽을 수 있으면 스레드 지정의 `stale` 을 집합 기준으로, model-options 에 하네스별 목록을.
+    // 없어도 기동은 거절하지 않는다(옛 판정으로 남는다) — 판올림 GRANT 전 서버가 그대로 돈다.
+    {
+        use harkroom_server::core::thread_models_read as tm;
+        use std::sync::atomic::Ordering;
+        let set = matches!(write::missing_in(&state.pool, tm::HARNESS_SET_PRIVILEGES, &[]).await, Ok(m) if m.is_empty());
+        let models = matches!(write::missing_in(&state.pool, tm::HARNESS_MODEL_READ_PRIVILEGES, &[]).await, Ok(m) if m.is_empty());
+        tm::READ_HARNESS_SET.store(set, Ordering::Relaxed);
+        tm::READ_HARNESS_MODELS.store(models, Ordering::Relaxed);
+        eprintln!("front: thread models harness set read={set} models={models}");
+    }
     // S5.4 TM1 — 스레드 모델 지정 읽기(`GET /channels/{id}/threads/{rootId}/agent-models`). 읽기 풀만 쓴다.
     // 잠금: 읽기 역할에 그 표들의 SELECT 가 다 있을 때만 — 아니면 TS 에 남는다.
     let thread_models_read = {
@@ -4217,6 +4228,12 @@ async fn main() {
     let thread_model_set = match (&post_write, operator_on) {
         (Some(w), true) => {
             use harkroom_server::core::thread_model_set as c;
+            {
+                use harkroom_server::core::thread_models_read as tm;
+                let set = matches!(write::missing_in(w, tm::HARNESS_SET_PRIVILEGES, &[]).await, Ok(m) if m.is_empty());
+                tm::WRITE_HARNESS_SET.store(set, std::sync::atomic::Ordering::Relaxed);
+                eprintln!("front: thread model set harness set write={set}");
+            }
             match write::missing_in(w, c::THREAD_MODEL_SET_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => Some(w.clone()),
                 Ok(m) => {

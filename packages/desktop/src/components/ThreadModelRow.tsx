@@ -163,7 +163,7 @@ export function ThreadModelRow({ channelId, rootId, thread, expanded, credential
               stale={row?.stale ?? false}
               setByAgent={setByAgentHandle(row, accounts)}
               mode="thread"
-              onApply={(v) => getController().setThreadAgentModel(channelId, rootId, id, v.model, v.effort)}
+              onApply={(v) => getController().setThreadAgentModel(channelId, rootId, id, v.model, v.effort, v.harness)}
               onReset={() => getController().setThreadAgentModel(channelId, rootId, id, null, null)}
             />
           );
@@ -195,7 +195,7 @@ export function ThreadModelRow({ channelId, rootId, thread, expanded, credential
             value={null}
             mode="thread"
             trigger={t('threadModel.repick')}
-            onApply={(v) => getController().setThreadAgentModel(channelId, rootId, r.agentId, v.model, v.effort)}
+            onApply={(v) => getController().setThreadAgentModel(channelId, rootId, r.agentId, v.model, v.effort, v.harness)}
             onReset={() => getController().setThreadAgentModel(channelId, rootId, r.agentId, null, null)}
           />
         </p>
@@ -294,7 +294,7 @@ function AgentTablePanel({ channelId, rootId, agentIds, rows, credentials, onCre
                 setByAgent={setByAgentHandle(row, accounts)}
                 mode="thread"
                 inPanel
-                onApply={(v) => getController().setThreadAgentModel(channelId, rootId, id, v.model, v.effort)}
+                onApply={(v) => getController().setThreadAgentModel(channelId, rootId, id, v.model, v.effort, v.harness)}
                 onReset={() => getController().setThreadAgentModel(channelId, rootId, id, null, null)}
               />
               {credentials !== null && (
