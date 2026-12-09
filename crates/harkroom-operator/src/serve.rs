@@ -1151,7 +1151,8 @@ pub fn spawn_server_link(
                         let (in_use, max) = {
                             let slots = crate::turn_slots::TurnSlots::process();
                             let s = slots.lock().unwrap_or_else(|p| p.into_inner());
-                            (s.in_use(), s.max())
+                            // 상한이 기기 합계면 도는 수도 기기 합계로 — 남의 턴 몫까지 잡지 않게(S3).
+                            (s.device_in_use(), s.max())
                         };
                         let agents = tick_frames.pool_agents();
                         let f = lock_claims(&claims).pull(max, in_use, agents, now_ms());
@@ -1186,7 +1187,7 @@ pub fn spawn_server_link(
                 let (in_use, max) = {
                     let slots = crate::turn_slots::TurnSlots::process();
                     let s = slots.lock().unwrap_or_else(|p| p.into_inner());
-                    (s.in_use(), s.max())
+                    (s.device_in_use(), s.max())
                 };
                 let runner = wake_runners.current_incarnation(agent_id);
                 let now = now_ms();
