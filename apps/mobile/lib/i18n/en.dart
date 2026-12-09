@@ -1313,6 +1313,30 @@ class StringsEn implements Strings {
   @override
   String get exchangeLast => 'last {time}';
   @override
+  String get resultsTitle => 'Results';
+  @override
+  String get resultsOpen => 'View results';
+  @override
+  String get resultsSearchHint => 'Search by name or text';
+  @override
+  String get resultsFilterAll => 'All';
+  @override
+  String get resultsFilterArtifact => 'Drafts';
+  @override
+  String get resultsFilterReport => 'Reports';
+  @override
+  String get resultsFilterPr => 'PRs';
+  @override
+  String get resultsFilterCard => 'Cards';
+  @override
+  String get resultsJump => 'Jump';
+  @override
+  String get resultsEmpty => 'No results yet';
+  @override
+  String get resultsNoMatch => 'No matching results';
+  @override
+  String get resultsLoadFailed => 'Couldn’t load results';
+  @override
   String get laneViewLabel => 'View';
   @override
   String get laneViewChat => 'Chat';

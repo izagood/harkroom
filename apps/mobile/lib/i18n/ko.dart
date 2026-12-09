@@ -1314,6 +1314,30 @@ class StringsKo implements Strings {
   @override
   String get exchangeLast => '마지막 {time}';
   @override
+  String get resultsTitle => '결과물';
+  @override
+  String get resultsOpen => '결과물 보기';
+  @override
+  String get resultsSearchHint => '이름·본문으로 찾기';
+  @override
+  String get resultsFilterAll => '전체';
+  @override
+  String get resultsFilterArtifact => '시안';
+  @override
+  String get resultsFilterReport => '보고';
+  @override
+  String get resultsFilterPr => 'PR';
+  @override
+  String get resultsFilterCard => '카드';
+  @override
+  String get resultsJump => '자리로';
+  @override
+  String get resultsEmpty => '아직 결과물이 없어요';
+  @override
+  String get resultsNoMatch => '맞는 결과물이 없어요';
+  @override
+  String get resultsLoadFailed => '결과물을 못 불러왔어요';
+  @override
   String get laneViewLabel => '보기';
   @override
   String get laneViewChat => '대화';

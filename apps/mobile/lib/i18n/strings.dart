@@ -485,6 +485,18 @@ abstract class Strings {
   String get exchangeLast;
 
   /// 스레드 머리 「대화 / 전체」 스위치(CL-6b) — 데스크톱 `speech.lane.view.*`.
+  String get resultsTitle;
+  String get resultsOpen;
+  String get resultsSearchHint;
+  String get resultsFilterAll;
+  String get resultsFilterArtifact;
+  String get resultsFilterReport;
+  String get resultsFilterPr;
+  String get resultsFilterCard;
+  String get resultsJump;
+  String get resultsEmpty;
+  String get resultsNoMatch;
+  String get resultsLoadFailed;
   String get laneViewLabel;
   String get laneViewChat;
   String get laneViewAll;
@@ -1856,6 +1868,18 @@ Map<String, String> stringsToMap(Strings s) => {
       'bandMore': s.bandMore(0),
       'exchangeAttachments': s.exchangeAttachments(0),
       'exchangeLast': s.exchangeLast,
+      'resultsTitle': s.resultsTitle,
+      'resultsOpen': s.resultsOpen,
+      'resultsSearchHint': s.resultsSearchHint,
+      'resultsFilterAll': s.resultsFilterAll,
+      'resultsFilterArtifact': s.resultsFilterArtifact,
+      'resultsFilterReport': s.resultsFilterReport,
+      'resultsFilterPr': s.resultsFilterPr,
+      'resultsFilterCard': s.resultsFilterCard,
+      'resultsJump': s.resultsJump,
+      'resultsEmpty': s.resultsEmpty,
+      'resultsNoMatch': s.resultsNoMatch,
+      'resultsLoadFailed': s.resultsLoadFailed,
       'laneViewLabel': s.laneViewLabel,
       'laneViewChat': s.laneViewChat,
       'laneViewAll': s.laneViewAll,

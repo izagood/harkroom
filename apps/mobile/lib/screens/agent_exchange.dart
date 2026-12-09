@@ -551,8 +551,12 @@ Map<String, ({String? label})> answeredResults(Iterable<MessageRow> rows, bool F
     if (chose is! String || by is! String || !isHuman(by)) continue;
     String? label;
     if (chose != askTextOptionId) {
-      for (final o in ask['options']! as List) {
-        if ((o as Map)['id'] == chose) label = o['label'] as String;
+      // 모양이 어긋난 카드(선택지가 목록이 아니거나 라벨이 글이 아님)는 강제 형변환으로 죽지 않고 건너뛴다.
+      final options = ask['options'];
+      if (options is List) {
+        for (final o in options) {
+          if (o is Map && o['id'] == chose && o['label'] is String) label = o['label'] as String;
+        }
       }
     }
     final prompt = ask['prompt'];
