@@ -130,35 +130,73 @@ pub const PINS_SQL: &str = "select coalesce(json_agg(json_build_object(\
                             where cm_vis.channel_id = c.id and cm_vis.account_id = $2::uuid)) \
          order by t.set_at desc limit 200) x";
 /// 그 에이전트에게 고를 수 있는 줄 — 소유자가 허용했고 지금 하네스로 쓸 수 있는 것. 고르는 데 드는 칸만 읽는다.
-pub const OPTIONS_SQL: &str = "select c.id::text, c.name, c.kind, x.is_default \
+/// 단일 하네스 판(하네스 고르기 꺼짐) — 모든 줄을 기본 하네스(`agent_config.harness`)로 본다([`PICK_ALLOWED_SQL`] 과 같은 판정).
+/// 다섯째 칸은 그 줄이 도는 하네스(이 판에서는 늘 기본 하네스).
+///
+/// [`PICK_ALLOWED_SQL`]: super::agent_exec_credential::PICK_ALLOWED_SQL
+pub const OPTIONS_SQL: &str = "select c.id::text, c.name, c.kind, x.is_default, \
+            coalesce((select g.harness from agent_config g where g.account_id = x.agent_id), 'claude-code') \
        from agent_exec_credential x join exec_credential c on c.id = x.credential_id \
       where x.agent_id = $1::uuid \
         and (cardinality(c.harnesses) = 0 \
              or coalesce((select g.harness from agent_config g where g.account_id = x.agent_id), 'claude-code') = any (c.harnesses)) \
       order by x.is_default desc, c.name";
+
+/// H12-D — [`OPTIONS_SQL`] 의 **줄 하네스** 판(`CRED_TIER=on` ∧ 하네스 고르기 권한). 줄 하네스 = `coalesce(x.harness, 기본)`,
+/// 그 하네스가 자격의 `harnesses` 안이고 에이전트 하네스 집합(`agent_harness`, 비면 기본) 안인 줄만 — `agent.call` picks 의
+/// 판정([`super::agent_exec_credential::pick_allowed_line_sql`])과 같은 식이라, 목록에 보인 id 는 picks 를 지난다.
+pub fn options_line_sql() -> &'static str {
+    use super::agent_exec_credential::{line_harness_expr, line_in_set_expr};
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        let lh = line_harness_expr("x.credential_id");
+        format!(
+            "select c.id::text, c.name, c.kind, x.is_default, {lh} \
+               from agent_exec_credential x join exec_credential c on c.id = x.credential_id \
+              where x.agent_id = $1::uuid \
+                and (cardinality(c.harnesses) = 0 or {lh} = any (c.harnesses)) \
+                and {} \
+              order by x.is_default desc, c.name",
+            line_in_set_expr("x.credential_id")
+        )
+    })
+}
+
+/// 지금 쓸 목록 문장 — 하네스 고르기가 켜졌으면 줄 하네스 판(고르기 판정 [`super::agent_exec_credential::pick_allowed_sql`] 과 같은 스위치).
+pub fn options_sql() -> &'static str {
+    if super::cred_tier::multi_of(
+        super::cred_tier::mode(),
+        super::cred_tier::harness_pick_enabled(),
+    ) {
+        options_line_sql()
+    } else {
+        OPTIONS_SQL
+    }
+}
 const NAME_SQL: &str = "select name from exec_credential where id = $1::uuid";
 const HANDLE_SQL: &str = "select handle from account where id = $1::uuid";
 
-/// 고를 수 있는 줄 하나 — (id, 이름, 종류, 기본인가).
-pub type CredentialOption = (String, String, String, bool);
+/// 고를 수 있는 줄 하나 — (id, 이름, 종류, 기본인가, 그 줄이 도는 하네스).
+pub type CredentialOption = (String, String, String, bool, String);
 
 pub async fn options(pool: &sqlx::PgPool, agent_id: &str) -> sqlx::Result<Vec<CredentialOption>> {
-    sqlx::query_as(OPTIONS_SQL)
+    sqlx::query_as(options_sql())
         .bind(agent_id)
         .fetch_all(pool)
         .await
 }
 
-/// `[{"id","name","kind","isDefault"}]`.
+/// `[{"id","name","kind","isDefault","harness"}]`.
 pub fn options_text(opts: &[CredentialOption]) -> String {
     let items: Vec<String> = opts
         .iter()
-        .map(|(id, name, kind, is_default)| {
+        .map(|(id, name, kind, is_default, harness)| {
             format!(
-                "{{\"id\":{},\"name\":{},\"kind\":{},\"isDefault\":{is_default}}}",
+                "{{\"id\":{},\"name\":{},\"kind\":{},\"isDefault\":{is_default},\"harness\":{}}}",
                 Value::from(id.as_str()),
                 Value::from(name.as_str()),
                 Value::from(kind.as_str()),
+                Value::from(harness.as_str()),
             )
         })
         .collect();
@@ -775,12 +813,21 @@ mod tests {
     #[test]
     fn sql_reads_only_pick_fields_and_only_this_module_updates() {
         // 고르는 데 드는 칸만 — 주소·비밀·풀 이름·기기는 읽지 않는다.
-        for q in [ROW_SQL, LIST_SQL, OPTIONS_SQL] {
+        for q in [ROW_SQL, LIST_SQL, OPTIONS_SQL, options_line_sql()] {
             for col in ["base_url", "secret", "pool_name", "operator_id", "key_link"] {
                 assert!(!q.contains(col), "{col} in {q}");
             }
         }
         assert!(OPTIONS_SQL.contains("x.agent_id = $1::uuid"));
+        // H12-D — 줄 하네스 판은 줄 하네스(비면 기본)와 하네스 집합으로 거른다 — 기본 하네스 하나로 거르지 않는다.
+        let line = options_line_sql();
+        assert!(line.contains("x.agent_id = $1::uuid"));
+        assert!(line.contains("lx.harness") && line.contains("agent_harness"));
+        assert!(line.contains("lx.credential_id = x.credential_id"));
+        assert!(
+            !line.contains("$2"),
+            "목록 문장은 인자 하나(에이전트)만 받는다"
+        );
         assert!(UPSERT_SQL.contains("'human'") && UPSERT_SQL.contains("do update"));
         assert_eq!(
             THREAD_CREDENTIAL_PRIVILEGES
@@ -792,11 +839,23 @@ mod tests {
         );
         assert_eq!(
             options_text(&[
-                (A.into(), "a \"b\"".into(), "key".into(), true),
-                (B.into(), "local".into(), "local".into(), false),
+                (
+                    A.into(),
+                    "a \"b\"".into(),
+                    "key".into(),
+                    true,
+                    "claude-code".into()
+                ),
+                (
+                    B.into(),
+                    "codex pool".into(),
+                    "pool".into(),
+                    false,
+                    "codex".into()
+                ),
             ]),
             format!(
-                "[{{\"id\":\"{A}\",\"name\":\"a \\\"b\\\"\",\"kind\":\"key\",\"isDefault\":true}},{{\"id\":\"{B}\",\"name\":\"local\",\"kind\":\"local\",\"isDefault\":false}}]"
+                "[{{\"id\":\"{A}\",\"name\":\"a \\\"b\\\"\",\"kind\":\"key\",\"isDefault\":true,\"harness\":\"claude-code\"}},{{\"id\":\"{B}\",\"name\":\"codex pool\",\"kind\":\"pool\",\"isDefault\":false,\"harness\":\"codex\"}}]"
             )
         );
     }

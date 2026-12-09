@@ -163,7 +163,7 @@ pub async fn model_options(
 }
 
 /// 기본 하네스 밖 집합 줄 — (하네스, 그 하네스 기본 모델, effort), 집합 순서.
-const OTHERS_SQL: &str = "select harness, model, effort from agent_harness \
+pub const OTHERS_SQL: &str = "select harness, model, effort from agent_harness \
      where agent_id = $1::uuid and harness <> $2 order by position, harness";
 
 /// `harnesses[]` 한 줄 — `{ harness, model, effort, models? }`.

@@ -6,7 +6,12 @@
 //! 코어가 TS 에 있으면 하네스 목록이 TS 허브(프로세스 메모리)에만 있으니 TS 가 답한다.
 //!
 //! CR2 — 자격 줄 해석이 켜져 있으면([`crate::core::agent_exec_credential::pool`]) 허용된 자격 줄을 `credentials` 로 싣는다
-//! (id·이름·종류·기본 여부만 — 주소·비밀·풀 이름·기기는 읽지 않는다). 없으면 칸 자체가 없다.
+//! (id·이름·종류·기본 여부·그 줄이 도는 하네스만 — 주소·비밀·풀 이름·기기는 읽지 않는다). 없으면 칸 자체가 없다.
+//! 하네스 고르기가 켜진 서버는 줄 하네스(비면 기본)가 에이전트 하네스 집합 안인 줄을 싣는다(H12-D — codex 풀 줄도 보인다).
+//!
+//! H12-D — 바깥 `harness`·`defaultModel`·`defaultEffort`·`pickable` 은 기본 하네스(`agent_config.harness`) 것이다. 집합에
+//! 다른 하네스가 있으면 `harnesses[]` 에 하네스마다 `{ harness, defaultModel, defaultEffort, pickable }`(`agent_harness.model`·
+//! `effort`, 허용 목록 ∩ 그 하네스로 밝힌 기기 목록)을 싣는다. 집합이 기본 하나뿐이면 칸이 없다.
 //!
 //! 글자는 TS `jsonResult` = `JSON.stringify` 와 같게 키 순서를 손으로 짓는다(serde_json 맵은 키를 정렬한다).
 //! 인자가 zod 를 못 지나거나(ASCII 밖 handle 포함 — UTF-16 길이·`lower` 차이를 피한다) DB 오류면 `None`(→ TS).
@@ -196,6 +201,29 @@ pub fn credentials_text(
     )
 }
 
+/// `harnesses[]` 한 줄 — `{ harness, defaultModel, defaultEffort, pickable }`(바깥 답의 기본 하네스 칸과 같은 이름).
+pub fn harness_text(
+    harness: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    picks: &str,
+) -> String {
+    format!(
+        "{{\"harness\":{},\"defaultModel\":{},\"defaultEffort\":{},\"pickable\":{picks}}}",
+        s(harness),
+        opt_s(model),
+        opt_s(effort)
+    )
+}
+
+/// `harnesses` 칸의 글자(앞 쉼표 포함). 비면 빈 글자 — 하네스가 하나뿐인 에이전트의 답은 전과 글자까지 같다.
+pub fn harnesses_text(items: &[String]) -> String {
+    if items.is_empty() {
+        return String::new();
+    }
+    format!(",\"harnesses\":[{}]", items.join(","))
+}
+
 fn unknown(handle: &str) -> String {
     super::tools::err("unknown_handle", &format!("no agent with handle @{handle}"))
 }
@@ -249,13 +277,39 @@ pub async fn answer(pool: &PgPool, me: &Account, args: &Value) -> Option<String>
         None => Vec::new(),
     };
     let credentials_txt = credentials_text(&credentials);
-    let reason = if n == 0 && credentials.is_empty() {
+    // H12-D — 기본 하네스 밖 집합 하네스(`agent_harness`)마다 그 하네스의 기본 모델·effort 와 고를 수 있는 모델
+    // (허용 목록 ∩ 그 하네스로 밝힌 기기 목록). 집합이 기본 하네스 하나뿐이거나 읽기 역할이 집합을 못 읽으면 칸을 내지 않는다
+    // (옛 답 그대로). 사람 화면의 model-options `harnesses` 와 같은 줄·같은 순서다.
+    let mut harness_n = 0;
+    let harnesses_txt = if crate::core::thread_models_read::READ_HARNESS_MODELS
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        let rows: Vec<(String, Option<String>, Option<String>)> =
+            sqlx::query_as(crate::core::agent_model_options::OTHERS_SQL)
+                .bind(&agent_id)
+                .bind(&harness)
+                .fetch_all(pool)
+                .await
+                .ok()?;
+        let allow = read_pickable(pickable.as_ref());
+        let mut items = Vec::with_capacity(rows.len());
+        for (h, m, e) in rows {
+            let ms = offered_models(pool, &agent_id, &h).await.ok()?;
+            let (p, k) = pickable_text(&allow, ms.as_deref());
+            harness_n += k;
+            items.push(harness_text(&h, m.as_deref(), e.as_deref(), &p));
+        }
+        harnesses_text(&items)
+    } else {
+        String::new()
+    };
+    let reason = if n == 0 && harness_n == 0 && credentials.is_empty() {
         format!(",\"reason\":{}", s(EMPTY_REASON))
     } else {
         String::new()
     };
     Some(super::respond::text_result(&format!(
-        "{{\"agentId\":{},\"harness\":{},\"defaultModel\":{},\"defaultEffort\":{},\"pickable\":{picks}{credentials_txt}{reason}}}",
+        "{{\"agentId\":{},\"harness\":{},\"defaultModel\":{},\"defaultEffort\":{},\"pickable\":{picks}{harnesses_txt}{credentials_txt}{reason}}}",
         s(&agent_id),
         s(&harness),
         opt_s(model.as_deref()),
@@ -286,8 +340,40 @@ mod tests {
     fn credentials_text_carries_only_pick_fields() {
         assert_eq!(credentials_text(&[]), "");
         assert_eq!(
-            credentials_text(&[("c1".into(), "team".into(), "pool".into(), true)]),
-            r#","credentials":[{"id":"c1","name":"team","kind":"pool","isDefault":true}]"#
+            credentials_text(&[(
+                "c1".into(),
+                "team".into(),
+                "pool".into(),
+                true,
+                "codex".into()
+            )]),
+            r#","credentials":[{"id":"c1","name":"team","kind":"pool","isDefault":true,"harness":"codex"}]"#
+        );
+    }
+
+    #[test]
+    fn harnesses_line_per_harness() {
+        assert_eq!(harnesses_text(&[]), "");
+        let allow = read_pickable(Some(&json!([
+            {"model": "claude-opus", "efforts": ["high"]},
+            {"model": "gpt-5", "efforts": ["low", "high"]}
+        ])));
+        let codex = vec![HarnessModel {
+            id: "gpt-5".into(),
+            label: None,
+            efforts: Some(vec!["high".into()]),
+        }];
+        // codex 로 밝힌 기기 목록과 겹치는 허용 모델만 — claude 모델은 codex 칸에 안 보인다.
+        let (p, k) = pickable_text(&allow, Some(&codex));
+        assert_eq!(k, 1);
+        let line = harness_text("codex", Some("gpt-5"), None, &p);
+        assert_eq!(
+            line,
+            r#"{"harness":"codex","defaultModel":"gpt-5","defaultEffort":null,"pickable":[{"id":"gpt-5","efforts":["high"]}]}"#
+        );
+        assert_eq!(
+            harnesses_text(std::slice::from_ref(&line)),
+            format!(r#","harnesses":[{line}]"#)
         );
     }
 
