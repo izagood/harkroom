@@ -277,6 +277,16 @@ pub async fn issue(
             if let Some(h) = harness {
                 lease["harness"] = json!(h);
             }
+            // H3(H0 D5) — 그 턴 하네스에 맞는 모델·effort. 없거나 읽기 실패면 칸을 싣지 않는다(답 모양 그대로).
+            // 러너가 이 값으로 짓는 것은 H6 몫이다.
+            if let Some(m) = super::lease_model::for_lease(&st.write, &i.lease_id).await {
+                if let Some(model) = m.model {
+                    lease["model"] = json!(model);
+                }
+                if let Some(effort) = m.effort {
+                    lease["effort"] = json!(effort);
+                }
+            }
             if recorded && super::objective_loop::covers(super::objective_loop::switch(), &caps) {
                 lease[super::objective_loop::LEASE_FIELD] = json!(true);
             }

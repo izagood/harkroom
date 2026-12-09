@@ -343,17 +343,25 @@ pub(super) async fn answer_artifact(
 /// zod `AGENT_MODELS_ARG` 한 칸 — `{ agentId: uuid, model?: string(≤MODEL_ID_MAX)|null, effort?: string(≤64)|null }`.
 /// 넷째는 CR2 의 `credentialId`(실행 자격 줄, uuid) — 도구 스키마는 `agent.call` 에만 이 칸을 둔다(다른 도구는 스키마
 /// 문지기가 막는다).
-pub(crate) type Pick = (String, Option<String>, Option<String>, Option<String>);
+/// 다섯째는 H3(H0 D10) 의 `harness` — 그 하네스로 고정한다(허용 하네스 안에서만).
+pub(crate) type Pick = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 /// 다듬은 한 줄을 게시 tx 의 고르기([`crate::core::agent_model_picks::Pick`])로 옮긴다.
 pub(crate) fn to_model_pick(p: &Pick) -> crate::core::agent_model_picks::Pick {
     use crate::core::thread_model_set::clean_axis;
-    let (agent_id, model, effort, credential_id) = p;
+    let (agent_id, model, effort, credential_id, harness) = p;
     crate::core::agent_model_picks::Pick {
         agent_id: agent_id.clone(),
         model: clean_axis(model.as_deref(), cause_link::MODEL_ID_MAX),
         effort: clean_axis(effort.as_deref(), 64),
         credential_id: credential_id.clone(),
+        harness: harness.clone(),
     }
 }
 
@@ -388,6 +396,15 @@ pub(crate) fn parse_picks(v: &Value) -> Option<Vec<Pick>> {
                 axis(o, "model", cause_link::MODEL_ID_MAX)?,
                 axis(o, "effort", 64)?,
                 uuid("credentialId")?,
+                match o.get("harness") {
+                    None => None,
+                    Some(Value::String(h))
+                        if crate::core::agent_model_picks::harness_name_ok(h) =>
+                    {
+                        Some(h.clone())
+                    }
+                    _ => return None,
+                },
             ))
         })
         .collect()
@@ -417,7 +434,7 @@ pub async fn picks_refusal(st: &PostState, me: &Account, args: &Value) -> Option
 /// 자기 조각([`super::delegate_gate`])도 같은 판정을 쓴다.
 pub(crate) async fn check_picks(st: &PostState, picks: &[Pick]) -> Option<Option<String>> {
     use crate::core::thread_model_set::{axis_valid, check_offered, clean_axis};
-    for (agent, model, effort, _credential) in picks {
+    for (agent, model, effort, _credential, _harness) in picks {
         let model = clean_axis(model.as_deref(), cause_link::MODEL_ID_MAX);
         let effort = clean_axis(effort.as_deref(), 64);
         if model.is_none() && effort.is_none() {
@@ -2802,7 +2819,7 @@ mod tests {
         );
         assert_eq!(
             parse_picks(&json!([{ "agentId": C, "model": "m", "effort": null }])),
-            Some(vec![(C.to_owned(), Some("m".to_owned()), None, None)])
+            Some(vec![(C.to_owned(), Some("m".to_owned()), None, None, None)])
         );
         assert!(parse_picks(&json!([{ "agentId": "x" }])).is_none());
         assert!(parse_picks(&json!([{ "agentId": C, "effort": "e".repeat(65) }])).is_none());
@@ -2813,7 +2830,8 @@ mod tests {
                 C.to_owned(),
                 Some("m".to_owned()),
                 None,
-                Some(C.to_owned())
+                Some(C.to_owned()),
+                None
             )])
         );
         assert!(parse_picks(&json!([{ "agentId": C, "credentialId": "x" }])).is_none());
@@ -2821,9 +2839,22 @@ mod tests {
         // 걷어 낸 `comboId` 칸은 읽지 않는다 — 그 칸만 든 줄은 아무것도 고르지 않은 줄(풀기)과 같다.
         assert_eq!(
             parse_picks(&json!([{ "agentId": C, "comboId": C }])),
-            Some(vec![(C.to_owned(), None, None, None)])
+            Some(vec![(C.to_owned(), None, None, None, None)])
         );
-        let p = to_model_pick(&(C.to_owned(), None, None, Some(C.to_owned())));
+        // H3(D10) — harness 는 하네스 이름 꼴만.
+        assert_eq!(
+            parse_picks(&json!([{ "agentId": C, "model": "m", "harness": "codex" }])),
+            Some(vec![(
+                C.to_owned(),
+                Some("m".to_owned()),
+                None,
+                None,
+                Some("codex".to_owned())
+            )])
+        );
+        assert!(parse_picks(&json!([{ "agentId": C, "harness": "../x" }])).is_none());
+        assert!(parse_picks(&json!([{ "agentId": C, "harness": null }])).is_none());
+        let p = to_model_pick(&(C.to_owned(), None, None, Some(C.to_owned()), None));
         assert!(p.credential_only() && !p.clearing());
         assert!(parse_picks(&json!(vec![json!({ "agentId": C }); 9])).is_none());
         // 빈 agentModels 는 고를 것이 없어 없는 것과 같다.

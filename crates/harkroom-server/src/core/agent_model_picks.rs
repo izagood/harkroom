@@ -40,12 +40,24 @@ pub struct Pick {
     /// 실행 자격 줄(CR2). 모델 축과 따로 간다 — 그 스레드에서 그 에이전트의 자격을 **처음** 정할 때만 들어간다
     /// ([`super::agent_exec_credential::agent_pick`]).
     pub credential_id: Option<String>,
+    /// H3(H0 D10) — 이 하네스로 고정한다. 그 에이전트의 허용 하네스(`agent_harness` 집합 · `agent_config.harness`) 안에서만.
+    /// 없으면 지금처럼 기본 하네스.
+    pub harness: Option<String>,
 }
 
 impl Pick {
-    /// 모델 지정 풀기 — 두 축이 다 비고 자격도 고르지 않은 줄.
+    /// 모델 지정 풀기 — 두 축이 다 비고 자격·하네스도 고르지 않은 줄.
     pub fn clearing(&self) -> bool {
-        self.model.is_none() && self.effort.is_none() && self.credential_id.is_none()
+        self.model.is_none()
+            && self.effort.is_none()
+            && self.credential_id.is_none()
+            && self.harness.is_none()
+    }
+
+    /// 하네스만 고른 줄(D10) — 모델은 고르지 않았다. 허용 모델 목록은 보지 않고(모델이 없으니) 허용 하네스만 본다.
+    /// 쓰면 그 하네스로 고정하고 모델은 비운다 — 모델은 D5 차례(그 하네스 기본)로 정해진다.
+    pub fn harness_only(&self) -> bool {
+        self.harness.is_some() && self.model.is_none() && self.effort.is_none()
     }
 
     /// 자격만 고른 줄 — 모델 지정은 건드리지 않는다(풀기로 읽지 않는다).
@@ -60,6 +72,29 @@ fn reject(status: u16, code: &str, message: impl Into<String>) -> Rejection {
         code: code.to_owned(),
         message: message.into(),
     }
+}
+
+/// 하네스 이름 꼴(`agent_harness.harness` 와 같은 1~32자, 소문자·숫자·`-`).
+pub fn harness_name_ok(h: &str) -> bool {
+    (1..=32).contains(&h.len())
+        && h.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// D10 — 고른 하네스가 허용 하네스 안인가(순수). 고르지 않았으면 기본 하네스(`None` 이면 통과).
+pub fn harness_verdict(picked: Option<&str>, allowed: &[String]) -> Option<Rejection> {
+    let h = picked?;
+    if allowed.iter().any(|a| a == h) {
+        return None;
+    }
+    Some(reject(
+        403,
+        "harness_not_allowed",
+        format!(
+            "그 에이전트가 쓸 수 있는 하네스가 아니다({})",
+            allowed.join("·")
+        ),
+    ))
 }
 
 pub fn human_pinned() -> Rejection {
@@ -122,7 +157,7 @@ pub fn target_verdict(actor: &str, notified: &HashSet<String>, p: &Pick) -> Opti
 
 /// 허용 목록 판정(결정 11). 풀기는 목록을 보지 않는다.
 pub fn pickable_verdict(pickable: &[Entry], p: &Pick) -> Option<Rejection> {
-    if p.clearing() {
+    if p.clearing() || p.harness_only() {
         return None;
     }
     if pickable.is_empty() {
@@ -163,12 +198,12 @@ pub fn pickable_verdict(pickable: &[Entry], p: &Pick) -> Option<Rejection> {
     None
 }
 
-/// 지금 행(`set_by_kind`, model, effort). 사람이 정했으면 `human_pinned`.
-pub type Existing = (String, Option<String>, Option<String>);
+/// 지금 행(`set_by_kind`, model, effort, harness). 사람이 정했으면 `human_pinned`.
+pub type Existing = (String, Option<String>, Option<String>, Option<String>);
 
 pub fn pinned_verdict(row: Option<&Existing>) -> Option<Rejection> {
     match row {
-        Some((kind, _, _)) if kind == "human" => Some(human_pinned()),
+        Some((kind, _, _, _)) if kind == "human" => Some(human_pinned()),
         _ => None,
     }
 }
@@ -177,7 +212,11 @@ pub fn pinned_verdict(row: Option<&Existing>) -> Option<Rejection> {
 pub fn is_effective(p: &Pick, row: Option<&Existing>) -> bool {
     match row {
         None => !p.clearing(),
-        Some((_, m, e)) => p.clearing() || !(m == &p.model && e == &p.effort),
+        Some((_, m, e, h)) => {
+            p.clearing()
+                || !(m == &p.model && e == &p.effort)
+                || p.harness.as_ref().is_some_and(|ph| h.as_ref() != Some(ph))
+        }
     }
 }
 
@@ -198,7 +237,7 @@ pub fn limit_verdict(used: i32, effective: usize) -> Option<Rejection> {
 
 const PICKABLE_SQL: &str =
     "select agent_pickable_models from agent_config where account_id = $1::uuid";
-const EXISTING_SQL: &str = "select set_by_kind, model, effort from thread_agent_model \
+const EXISTING_SQL: &str = "select set_by_kind, model, effort, harness from thread_agent_model \
      where thread_root_id = $1::uuid and agent_id = $2::uuid";
 const COUNT_SQL: &str =
     "select n from thread_agent_pick_count where thread_root_id = $1::uuid for update";
@@ -208,6 +247,9 @@ const CLEAR_AGENT_SQL: &str = "delete from thread_agent_model where thread_root_
      and agent_id = $2::uuid and set_by_kind = 'agent'";
 const ROOT_SQL: &str = "select 1 from message where id = $1::uuid and channel_id = $2::uuid \
      and thread_root_id is null and deleted_at is null";
+/// D10 — 허용 하네스: `agent_harness` 집합 ∪ `agent_config.harness`.
+const HARNESSES_SQL: &str = "select h.harness from agent_harness h where h.agent_id = $1::uuid \
+     union select c.harness from agent_config c where c.account_id = $1::uuid and c.harness is not null";
 const AGENT_SQL: &str = "select a.kind, c.harness from account a left join agent_config c on c.account_id = a.id \
       where a.id = $1::uuid and a.deleted_at is null";
 const UPSERT_AGENT_SQL: &str = "insert into thread_agent_model (thread_root_id, agent_id, harness, model, effort, set_by, set_by_kind) \
@@ -281,6 +323,15 @@ pub async fn apply(
                 return Ok(Err(r));
             }
         }
+        if p.harness.is_some() {
+            let allowed: Vec<String> = sqlx::query_scalar(HARNESSES_SQL)
+                .bind(&p.agent_id)
+                .fetch_all(&mut *tx)
+                .await?;
+            if let Some(r) = harness_verdict(p.harness.as_deref(), &allowed) {
+                return Ok(Err(r));
+            }
+        }
         let row = existing(&mut *tx, root, &p.agent_id).await?;
         if let Some(r) = pinned_verdict(row.as_ref()) {
             return Ok(Err(r));
@@ -334,9 +385,11 @@ pub async fn apply(
             .fetch_optional(&mut *tx)
             .await?;
         let harness = match (is_root, agent) {
-            (Some(_), Some((kind, h))) if kind == "agent" => {
-                h.unwrap_or_else(|| "claude-code".into())
-            }
+            (Some(_), Some((kind, h))) if kind == "agent" => p
+                .harness
+                .clone()
+                .or(h)
+                .unwrap_or_else(|| "claude-code".into()),
             _ => {
                 return Ok(Err(reject(
                     403,
@@ -450,6 +503,7 @@ mod tests {
             model: m.map(Into::into),
             effort: e.map(Into::into),
             credential_id: None,
+            harness: None,
         }
     }
     fn code(r: Option<Rejection>) -> Option<(u16, String)> {
@@ -525,8 +579,8 @@ mod tests {
 
     #[test]
     fn pinned_effective_limit() {
-        let human: Existing = ("human".into(), Some("opus".into()), None);
-        let agent: Existing = ("agent".into(), Some("opus".into()), None);
+        let human: Existing = ("human".into(), Some("opus".into()), None, None);
+        let agent: Existing = ("agent".into(), Some("opus".into()), None, None);
         assert_eq!(
             code(pinned_verdict(Some(&human))),
             Some((409, "human_pinned".into()))
@@ -559,5 +613,37 @@ mod tests {
         assert!(!c.credential_only());
         // 걷어 낸 조합 칸은 더 읽지도 쓰지도 않는다.
         assert!(!UPSERT_AGENT_SQL.contains("combo_id") && !EXISTING_SQL.contains("combo_id"));
+    }
+
+    #[test]
+    fn harness_only_pick_is_not_a_clear() {
+        // security r3 — 하네스만 준 줄을 풀기로 읽으면 에이전트 고정을 지운다.
+        let mut h = pick(None, None);
+        h.harness = Some("codex".into());
+        assert!(!h.clearing() && h.harness_only());
+        // 모델을 안 골랐으니 허용 모델 목록은 보지 않는다(빈 목록이어도 not_pickable 아님).
+        assert!(pickable_verdict(&[], &h).is_none());
+        // 지운 줄(CLEAR)이 아니라 쓰는 줄이다: 행이 없으면 바뀜, 같은 하네스·같은 모델이면 안 바뀜, 하네스가 다르면 바뀜.
+        assert!(is_effective(&h, None));
+        let same: Existing = ("agent".into(), None, None, Some("codex".into()));
+        let other: Existing = ("agent".into(), None, None, Some("claude-code".into()));
+        assert!(!is_effective(&h, Some(&same)));
+        assert!(is_effective(&h, Some(&other)));
+        // 하네스를 안 고른 줄은 행 하네스와 견주지 않는다(지금처럼).
+        assert!(!is_effective(&pick(None, None), None));
+        h.model = Some("o".into());
+        assert!(!h.harness_only());
+    }
+
+    #[test]
+    fn harness_pick_only_within_allowed() {
+        let allowed = vec!["claude-code".to_owned(), "codex".to_owned()];
+        assert!(harness_verdict(None, &allowed).is_none());
+        assert!(harness_verdict(Some("codex"), &allowed).is_none());
+        assert_eq!(
+            code(harness_verdict(Some("opencode"), &allowed)),
+            Some((403, "harness_not_allowed".into()))
+        );
+        assert!(harness_name_ok("claude-code") && !harness_name_ok("../x") && !harness_name_ok(""));
     }
 }
