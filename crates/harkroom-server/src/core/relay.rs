@@ -626,9 +626,14 @@ impl RelayHub {
                         }
                     }
                     let keep: HashSet<String> = s.runners[agent].sessions.keys().cloned().collect();
+                    // 「끝남」은 이 러너가 **실어 보낸 목록 원본**으로 판정한다 — 등록 결과(`keep`)는 남의 등록에 밀려 빠질 수 있다(security, F3).
+                    let announced: HashSet<&str> = list
+                        .iter()
+                        .filter_map(|v| v.get("sessionId").and_then(Value::as_str))
+                        .collect();
                     // 이 러너가 cancel 시점 주인인 칸 가운데 새 목록에 없는 세션은 끝났다(다시 붙은 러너의 첫 announce 포함).
                     for slot in s.cancel_acks.iter_mut() {
-                        if slot.1.agent == agent && !keep.contains(slot.0) {
+                        if slot.1.agent == agent && !announced.contains(slot.0.as_str()) {
                             slot.1.ended = true;
                         }
                     }
@@ -1513,6 +1518,28 @@ mod tests {
         // 다시 cancel 하면 칸이 새로 열려 끝 표시도 지워진다(세션이 살아 있어야 cancel 이 간다).
         announce(&hub, "a1", &["cancel", "cancel_ack"]);
         assert_eq!(hub.cancel_session("s1", "h"), CancelOutcome::Ok);
+        assert_eq!(hub.cancel_check("s1").map(|c| c.ended), Some(false));
+    }
+
+    /// 주인이 끊긴 틈에 남이 같은 sid 를 등록해도, 주인이 그 sid 를 싣고 다시 announce 하면 끝이 아니다(F3).
+    #[tokio::test]
+    async fn reannounce_with_session_taken_meanwhile_is_not_ended() {
+        let hub = RelayHub::new(None);
+        let (r1, _) = runner(&hub, "a1");
+        let (_r2, _) = runner(&hub, "a2");
+        announce(&hub, "a1", &["cancel", "cancel_ack"]);
+        assert_eq!(hub.cancel_session("s1", "h"), CancelOutcome::Ok);
+        hub.detach_runner(&r1);
+        hub.on_runner_frame(
+            "a2",
+            &frame(json!({ "type": "session.started", "session": { "sessionId": "s1", "agentAccountId": "a2" } })),
+        );
+        assert_eq!(
+            hub.lock().owner_of.get("s1").map(String::as_str),
+            Some("a2")
+        );
+        let (_r1b, _) = runner(&hub, "a1");
+        announce(&hub, "a1", &["cancel", "cancel_ack"]);
         assert_eq!(hub.cancel_check("s1").map(|c| c.ended), Some(false));
     }
 
