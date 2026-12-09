@@ -1133,6 +1133,8 @@ pub const HUMAN_WORDS_MAX_CHARS: usize = 10_000;
 pub const HUMAN_WORDS_FULL_CHARS: usize = 7_000;
 /// TC4 — 접은 항목의 본문 앞부분 글자 수(UTF-16, 한 줄로 접은 뒤). 머리줄(seq·작성자·원문 링크)은 그대로 둔다.
 pub const HUMAN_WORDS_FOLD_CHARS: usize = 200;
+/// s131 — 카드 답 항목을 접을 때 남기는 물음(에이전트 글) 앞 글자 수. 답(사람 말)은 [`HUMAN_WORDS_FOLD_CHARS`] 까지.
+pub const HUMAN_WORDS_FOLD_CARD_QUESTION_CHARS: usize = 80;
 /// 카드 물음은 한 줄로 이만큼만 싣는다 — 물음은 에이전트가 쓴 글이라 원문 링크로 넘긴다.
 const CARD_QUESTION_MAX_CHARS: usize = 300;
 /// 위쪽 사슬(다른 스레드의 원점 사람 글) 링크 수 상한.
@@ -1174,16 +1176,60 @@ fn hw_fold(text: &str) -> String {
     if n <= HUMAN_WORDS_FOLD_CHARS {
         return text.to_owned();
     }
-    let mut cut = hw_cut(&flat, HUMAN_WORDS_FOLD_CHARS);
-    // 이스케이프 글을 잘랐으니 꼬리에 반쯤 남은 `&amp;`·`&lt;` 는 `&` 앞까지 걷는다(글 속 `&` 는 늘 이스케이프 머리다).
+    let cut = hw_fold_cut(&flat, HUMAN_WORDS_FOLD_CHARS);
+    let raw = hw_raw_len(&flat);
+    format!("{head}\n{cut}…(접음 — 원문 약 {raw}자는 머리줄 링크)")
+}
+
+/// 한 줄로 편 이스케이프 글을 `max` 자로 자른다. 꼬리에 반쯤 남은 `&amp;`·`&lt;` 는 `&` 앞까지 걷는다(글 속 `&` 는 늘 이스케이프 머리다).
+fn hw_fold_cut(flat: &str, max: usize) -> String {
+    let mut cut = hw_cut(flat, max);
     if let Some(i) = cut.rfind('&')
         && !cut[i..].contains(';')
     {
         cut.truncate(i);
     }
-    // 표시 길이는 이스케이프를 푼 글자 수(`&lt;`→`<`, `&amp;`→`&`) — 공백은 이미 한 칸으로 접었으니 「약」을 붙인다.
-    let raw = hw_utf16(&flat.replace("&lt;", "<").replace("&amp;", "&"));
-    format!("{head}\n{cut}…(접음 — 원문 약 {raw}자는 머리줄 링크)")
+    cut
+}
+
+/// 표시 길이는 이스케이프를 푼 글자 수(`&lt;`→`<`, `&amp;`→`&`) — 공백은 이미 한 칸으로 접었으니 「약」을 붙인다.
+fn hw_raw_len(flat: &str) -> usize {
+    hw_utf16(&flat.replace("&lt;", "<").replace("&amp;", "&"))
+}
+
+/// s131 — 카드 답 항목 접기: 물음은 에이전트 글이라 [`HUMAN_WORDS_FOLD_CARD_QUESTION_CHARS`] 자로 짧게,
+/// 답은 사람 말이라 [`HUMAN_WORDS_FOLD_CHARS`] 자까지 남긴다. 그냥 앞에서 자르면 긴 물음에 밀려 답 줄이 통째로 빠진다.
+/// 카드 꼴이 아니면 [`hw_fold`] 와 같다.
+fn hw_fold_card(text: &str) -> String {
+    let (head, body) = text.split_once('\n').unwrap_or((text, ""));
+    let Some((q, ans)) = body
+        .strip_prefix("물음: ")
+        .and_then(|b| b.split_once("\n답: "))
+    else {
+        return hw_fold(text);
+    };
+    let qf = q.split_whitespace().collect::<Vec<_>>().join(" ");
+    let af = ans.split_whitespace().collect::<Vec<_>>().join(" ");
+    let q_cut = hw_utf16(&qf) > HUMAN_WORDS_FOLD_CARD_QUESTION_CHARS;
+    let a_cut = hw_utf16(&af) > HUMAN_WORDS_FOLD_CHARS;
+    if !q_cut && !a_cut {
+        return text.to_owned();
+    }
+    let q_out = if q_cut {
+        format!(
+            "{}…",
+            hw_fold_cut(&qf, HUMAN_WORDS_FOLD_CARD_QUESTION_CHARS)
+        )
+    } else {
+        qf.clone()
+    };
+    let a_out = if a_cut {
+        format!("{}…", hw_fold_cut(&af, HUMAN_WORDS_FOLD_CHARS))
+    } else {
+        af.clone()
+    };
+    let raw = hw_raw_len(&qf) + hw_raw_len(&af);
+    format!("{head}\n물음: {q_out}\n답: {a_out} (접음 — 원문 약 {raw}자는 머리줄 링크)")
 }
 
 use crate::core::secret_mask::mask_secret_shapes as mask;
@@ -1285,6 +1331,8 @@ pub struct HumanWordsWindow<'a> {
     pub root: Option<&'a str>,
     /// s131 — 자리가 없어 뺀 사람 말을 `seq · 첫 말` 색인 한 줄씩으로 남긴다([`HUMAN_WORDS_INDEX_MAX_CHARS`] 안, 넘치면 옛 색인부터 수로 접는다).
     pub index_dropped: bool,
+    /// s131 — 카드 답 항목을 접을 때 물음(에이전트 글)을 짧게 자르고 답(사람 말)을 먼저 남긴다([`hw_fold_card`]).
+    pub card_answer_first: bool,
 }
 
 impl HumanWordsWindow<'_> {
@@ -1296,6 +1344,7 @@ impl HumanWordsWindow<'_> {
             bundle_grant_cards: false,
             root: None,
             index_dropped: false,
+            card_answer_first: false,
         }
     }
 }
@@ -1309,6 +1358,7 @@ impl<'a> HumanWordsWindow<'a> {
             bundle_grant_cards: true,
             root: None,
             index_dropped: false,
+            card_answer_first: false,
         }
     }
 
@@ -1320,6 +1370,7 @@ impl<'a> HumanWordsWindow<'a> {
         Self {
             root: Some(root),
             index_dropped: true,
+            card_answer_first: true,
             ..Self::ec6(priority)
         }
     }
@@ -1574,7 +1625,11 @@ pub fn human_words_lines_with(
             continue;
         }
         folding = true;
-        let f = hw_fold(text);
+        let f = if win.card_answer_first {
+            hw_fold_card(text)
+        } else {
+            hw_fold(text)
+        };
         let fnum = hw_utf16(&f);
         if used + fnum > budget {
             break;

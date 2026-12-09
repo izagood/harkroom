@@ -729,3 +729,37 @@ fn s131_index_lines_mask_secret_shapes_in_dropped_words() {
     assert!(!out.contains("ghp_Q"), "{out}");
     assert!(!out.contains("sk-ant-R"), "{out}");
 }
+
+#[test]
+fn s131_folded_card_keeps_human_answer() {
+    // 실측(9b99d57d): 원문 창이 줄어 카드 답 항목이 접히자 긴 물음에 밀려 「답:」 줄이 통째로 빠졌다.
+    // 루트 고정 창은 물음을 짧게 자르고 사람 답을 남긴다.
+    let card = |seq: i64, ans: &str| {
+        serde_json::json!({"id": s131_id(seq), "seq": seq, "kind": "user",
+            "authorId": "00000000-0000-4000-8000-0000000000aa",
+            "body": format!("카드 물음 {seq} {}", "긴 설명 ".repeat(80)),
+            "meta": {"kind": "ask", "ask": {
+                "options": [{"id": "a", "label": ans}],
+                "answeredWith": "a", "answeredBy": "00000000-0000-4000-8000-0000000000bb",
+                "answeredAt": "2026-12-01T01:00:00.000Z"}}})
+    };
+    let mut rows = vec![
+        ec6_human(1, &s131_id(1), "루트"),
+        // 카드보다 옛 긴 말 — 전부 들지 않게(넘침) 한다.
+        ec6_human(3, &s131_id(3), &"옛 긴 말 ".repeat(1_000)),
+    ];
+    let cards = vec![card(5, "s379 때 KEY_BUDGET 도 on (상한 20M)")];
+    for k in 0..12 {
+        rows.push(ec6_human(100 + k, &s131_id(100 + k), &"새 말 ".repeat(40)));
+    }
+    let root = s131_id(1);
+    let out = human_words_lines_with(&rows, &cards, &HumanWordsWindow::ec6_rooted(None, &root))
+        .unwrap()
+        .join("\n");
+    let block = out.split("[seq 5 · 카드 답").nth(1).expect(&out);
+    assert!(block.contains("(접음 — 원문 약"), "{block}");
+    assert!(
+        block.contains("\n답: s379 때 KEY_BUDGET 도 on (상한 20M)"),
+        "{block}"
+    );
+}
