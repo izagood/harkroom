@@ -329,7 +329,8 @@ function LoginItemGroup() {
     on: { text: t('loginItem.row.on') },
     approval: { text: t('loginItem.row.approval'), cls: 'text-warning' },
     failed: { text: t('loginItem.row.failed', { reason: failure ?? '' }), cls: 'break-all text-danger' },
-    system: { text: t('loginItem.row.system') },
+    // Linux 는 「시스템 설정의 로그인 항목」이 없다 — XDG autostart 를 밖에서 끄거나 지운 경우다(L1a designer 1).
+    system: { text: t(desktopOs() === 'linux' ? 'loginItem.row.systemLinux' : 'loginItem.row.system') },
   };
   const chipCls = 'inline-flex items-center rounded-full bg-warning-surface px-2 py-0.5 text-meta font-semibold text-warning';
   const btnCls = 'rounded-row border border-border px-3 py-1 text-fg hover:bg-surface-sunken disabled:opacity-50';
