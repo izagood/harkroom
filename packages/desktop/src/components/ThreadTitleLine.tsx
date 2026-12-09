@@ -83,13 +83,17 @@ export function ThreadTitleLine({ channelId, rootId }: { channelId: string | nul
             if (e.key === 'Escape') { e.preventDefault(); close(); }
           }}
           onBlur={(e) => {
-            // 바깥을 누르면 취소로 닫는다. 「자동으로」 단추로 옮겨 가는 것은 닫지 않는다.
-            if (busy || editRef.current?.contains(e.relatedTarget as Node | null)) return;
+            // 바깥을 누르면 취소로 닫는다. 「자동으로」 단추로 옮겨 가는 것(키보드 Tab)은 닫지 않는다.
+            // 창이 포커스를 잃은 것(⌘Tab)이면 칸을 그대로 둔다 — 돌아오면 치던 제목이 남아 있다.
+            if (busy || !document.hasFocus() || editRef.current?.contains(e.relatedTarget as Node | null)) return;
             setEditing(false);
           }}
         />
         {title?.manual && (
           <button className="shrink-0 rounded-row px-2 text-meta text-fg-muted hover:bg-surface-sunken" disabled={busy}
+            // WebKit(macOS Tauri)은 단추를 눌러도 단추에 포커스를 주지 않아 relatedTarget 이 null 이 된다.
+            // mousedown 을 막아 입력칸 blur 가 일지 않게 한다(MentionSuggest·Composer 와 같은 방법).
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => void save(null)}>
             {t('threadTitle.useAuto')}
           </button>

@@ -138,13 +138,13 @@ void main() {
     });
 
     test('서버 본문의 `<@계정id>` 는 displayBody 를 거쳐 앞 이름으로 걷힌다', () {
-      const id = 'fe7719ae-7d8c-4e2a-9d6f-000000000001';
-      final row = MessageRow.fromJson({..._rootRow(), 'body': '<@$id> jaebin 요청 정리해 줘'});
+      const id = '00000000-0000-4000-8000-000000000001';
+      final row = MessageRow.fromJson({..._rootRow(), 'body': '<@$id> 요청 정리해 줘'});
       final accounts = {
-        id: const AccountView(id: id, handle: 'task_manager', displayName: 'TM', isAgent: true, isDisabled: false, avatarAttachmentId: null),
+        id: const AccountView(id: id, handle: 'helper', displayName: 'Helper', isAgent: true, isDisabled: false, avatarAttachmentId: null),
       };
       final shown = displayBody(row, accounts, unknownMention: '@?', unknownAccount: '?');
-      expect(ruleThreadTitle(shown), 'jaebin 요청 정리해 줘');
+      expect(ruleThreadTitle(shown), '요청 정리해 줘');
     });
 
     test('이름만 있는 줄은 그 이름을 쓴다(데스크톱과 같다)', () {

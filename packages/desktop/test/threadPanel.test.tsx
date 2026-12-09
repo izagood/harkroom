@@ -53,7 +53,7 @@ describe('ThreadPanel', () => {
   it('자동 제목을 고치지 않고 Enter 면 저장하지 않고 닫는다(사람 제목으로 잠그지 않음)', () => {
     fakeController();
     render(<ThreadPanel />);
-    fireEvent.click(screen.getAllByText('root message')[0]);
+    fireEvent.click(screen.getAllByText('root message')[0]!);
     const input = screen.getByTestId('thread-title-edit').querySelector('input')!;
     expect(input.value).toBe('root message');
     fireEvent.keyDown(input, { key: 'Enter' });
