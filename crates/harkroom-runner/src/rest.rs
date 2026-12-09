@@ -292,14 +292,24 @@ impl ClaimScope<'_> {
     }
 }
 
-/// 임대 200 본문의 `workId` — 비었거나 `null`·없으면 `None`(스레드 전체).
+/// 임대 200 본문의 `workId` — uuid 꼴이 아니거나(빈 값 포함) `null`·없으면 `None`(스레드 전체).
+/// 서버도 uuid 로 검사해 돌려주지만, 이 값이 세션 키·작업 폴더 해시에 들어가므로 한 겹 더 막는다.
 pub fn parse_claim_work(body: &str) -> Option<String> {
     serde_json::from_str::<Value>(body)
         .ok()?
         .get("workId")?
         .as_str()
-        .filter(|w| !w.is_empty())
+        .filter(|w| is_uuid_shape(w))
         .map(str::to_owned)
+}
+
+fn is_uuid_shape(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => *c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        })
 }
 
 /// 오퍼레이터가 판에서 잡아 쥔 줄(I2d) — 턴 임대 발급에 실어 서버가 그 줄에 턴을 적게 한다(기록).
@@ -1556,7 +1566,10 @@ mod tests {
     fn thread_claim_scope_adds_fields_only_when_given() {
         let f = Fake::with(&[
             (200, r#"{"claimed":true,"expiresAt":"x"}"#),
-            (200, r#"{"claimed":true,"expiresAt":"x","workId":"w1"}"#),
+            (
+                200,
+                r#"{"claimed":true,"expiresAt":"x","workId":"0b1c2d3e-4f50-4a61-8b72-9c8d7e6f5a40"}"#,
+            ),
             (200, r#"{"claimed":true,"expiresAt":"x","workId":null}"#),
             (200, ""),
             (200, ""),
@@ -1577,7 +1590,10 @@ mod tests {
         };
         assert_eq!(
             c.claim_thread_scoped("c", "t", "h", 60, cause),
-            Ok((ClaimOutcome::Held, Some("w1".to_string())))
+            Ok((
+                ClaimOutcome::Held,
+                Some("0b1c2d3e-4f50-4a61-8b72-9c8d7e6f5a40".to_string())
+            ))
         );
         assert_eq!(
             last(&f).2,
@@ -1610,6 +1626,15 @@ mod tests {
             Some(json!({"channelId":"c","threadRootId":"t","holder":"h","workId":"w1"}))
         );
         assert_eq!(parse_claim_work(r#"{"workId":""}"#), None);
+        assert_eq!(parse_claim_work(r#"{"workId":"w1"}"#), None);
+        assert_eq!(
+            parse_claim_work(r#"{"workId":"../0b1c2d3e-4f50-4a61-8b72-9c8d7e6f5a40"}"#),
+            None
+        );
+        assert_eq!(
+            parse_claim_work(r#"{"workId":"0b1c2d3e-4f50-4a61-8b72-9c8d7e6f5a40"}"#).as_deref(),
+            Some("0b1c2d3e-4f50-4a61-8b72-9c8d7e6f5a40")
+        );
     }
 
     #[test]
