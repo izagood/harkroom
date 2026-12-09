@@ -10,7 +10,7 @@
 //! 이유로 실패하면(권한·자원 부족 등) 판정하지 않고 오류로 물러난다 — 살아 있는 오퍼레이터의 이름을 빼앗지 않는다.
 //! 지울 때는 격리 이름으로 rename 한 뒤 inode 가 증거를 세운 그 파일인지 보고, 아니면 되돌린다.
 //! 아직 옮기지 않은 것: 하드링크 미지원 파일시스템 폴백(macOS APFS 는 하드링크를 지원한다).
-use harkroom_os::ipc::{UnixListener, UnixStream};
+use harkroom_os::ipc::{Listener, Stream};
 use harkroom_proto::p3::DaemonIdentity;
 use harkroom_roots::{EndpointPaths, daemon_endpoint_paths};
 use std::fs;
@@ -22,7 +22,7 @@ const MAX_CLAIM_ATTEMPTS: u32 = 3;
 #[derive(Debug)]
 pub enum ClaimOutcome {
     Claimed {
-        listener: UnixListener,
+        listener: Listener,
         paths: EndpointPaths,
         token: String,
     },
@@ -65,7 +65,7 @@ pub fn probe_socket(path: &str) -> Probe {
             "엔드포인트 이름이 소켓이 아니다",
         ));
     }
-    match UnixStream::connect(path) {
+    match Stream::connect(path) {
         Ok(_) => Probe::Connected,
         Err(e) => match e.kind() {
             ErrorKind::ConnectionRefused => Probe::Refused,
@@ -170,7 +170,7 @@ pub fn claim(root: &str, identity: &DaemonIdentity) -> std::io::Result<ClaimOutc
     harkroom_os::privfs::set_dir_private(std::path::Path::new(&paths.dir))?;
     for _ in 0..MAX_CLAIM_ATTEMPTS {
         let temp = format!("{}/.p{}", paths.dir, random_hex(5)?);
-        let listener = UnixListener::bind(&temp)?;
+        let listener = Listener::bind(&temp)?;
         fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))?;
         match fs::hard_link(&temp, &paths.socket_path) {
             Ok(()) => {
@@ -236,7 +236,7 @@ mod tests {
         let _g = crate::fork_guard();
         let d = dir();
         let sock = format!("{d}/s.sock");
-        drop(UnixListener::bind(&sock).unwrap()); // 파일만 남는다
+        drop(Listener::bind(&sock).unwrap()); // 파일만 남는다
         let ev = triple_evidence(&sock, &format!("{d}/none.pid")).unwrap();
         let Evidence::Dead(ino) = ev else {
             panic!("{ev:?}")
@@ -250,7 +250,7 @@ mod tests {
     fn listening_socket_is_alive() {
         let d = dir();
         let sock = format!("{d}/s.sock");
-        let _l = UnixListener::bind(&sock).unwrap();
+        let _l = Listener::bind(&sock).unwrap();
         assert_eq!(
             triple_evidence(&sock, "/nonexistent").unwrap(),
             Evidence::Alive
@@ -263,7 +263,7 @@ mod tests {
         let _g = crate::fork_guard();
         let d = dir();
         let sock = format!("{d}/s.sock");
-        drop(UnixListener::bind(&sock).unwrap());
+        drop(Listener::bind(&sock).unwrap());
         let pid = format!("{d}/p.json");
         fs::write(&pid, format!("{{\"pid\":{}}}", std::process::id())).unwrap();
         assert_eq!(triple_evidence(&sock, &pid).unwrap(), Evidence::Alive);
@@ -297,7 +297,7 @@ mod tests {
         let _g = crate::fork_guard();
         let d = dir();
         let sock = format!("{d}/s.sock");
-        drop(UnixListener::bind(&sock).unwrap());
+        drop(Listener::bind(&sock).unwrap());
         let other = snapshot_inode(&sock).map(|(dev, ino)| (dev, ino + 1));
         reclaim_socket_name(&sock, other).unwrap();
         assert!(Path::new(&sock).exists(), "남의 것이면 되돌려야 한다");

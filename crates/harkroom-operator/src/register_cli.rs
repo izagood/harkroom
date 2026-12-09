@@ -22,7 +22,7 @@ use crate::forward::Transport;
 use crate::index::{parse_index, read_roots_index, roots_index_path};
 use crate::local_agents::LocalAgents;
 use crate::local_register::{RegisterInput, claim_transport, register};
-use harkroom_os::ipc::UnixStream;
+use harkroom_os::ipc::Stream;
 use harkroom_roots::{
     COMMUNITY_ROOT_HASH_FALLBACK_LENGTH, COMMUNITY_ROOT_HASH_LENGTH, CommunityRootResolution,
     DAEMON_PROTOCOL_VERSION, OperatorRootsIndex, SOCKET_PATH_LIMIT_BYTES, community_root_hash,
@@ -242,7 +242,7 @@ pub fn register_via_running_operator(
     let Ok(token) = std::fs::read_to_string(&paths.token_path) else {
         return Ok(None);
     };
-    let Ok(sock) = UnixStream::connect(&paths.socket_path) else {
+    let Ok(sock) = Stream::connect(&paths.socket_path) else {
         return Ok(None);
     };
     let _ = sock.set_read_timeout(Some(timeout));
@@ -574,7 +574,7 @@ pub fn register_main(
 mod tests {
     use super::*;
     use crate::forward::HttpReply;
-    use std::os::unix::net::UnixListener;
+    use harkroom_os::ipc::Listener;
     use std::sync::Mutex;
 
     const URL: &str = "http://c.example.com";
@@ -910,7 +910,7 @@ mod tests {
         let paths = daemon_endpoint_paths(root);
         std::fs::create_dir_all(&paths.dir).unwrap();
         std::fs::write(&paths.token_path, format!("{token}\n")).unwrap();
-        let listener = UnixListener::bind(&paths.socket_path).unwrap();
+        let listener = Listener::bind(&paths.socket_path).unwrap();
         std::thread::spawn(move || {
             let (sock, _) = listener.accept().unwrap();
             let mut w = sock.try_clone().unwrap();
@@ -938,7 +938,7 @@ mod tests {
         let paths = daemon_endpoint_paths(&root);
         std::fs::create_dir_all(&paths.dir).unwrap();
         std::fs::write(&paths.token_path, "sock-tok\n").unwrap();
-        let listener = UnixListener::bind(&paths.socket_path).unwrap();
+        let listener = Listener::bind(&paths.socket_path).unwrap();
         let reply = payload.clone();
         let h = std::thread::spawn(move || {
             let (sock, _) = listener.accept().unwrap();
