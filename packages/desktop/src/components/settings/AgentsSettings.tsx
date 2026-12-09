@@ -124,6 +124,16 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
   사본을 두면 *"굵을 마디를 자리표시자 채우기 **전에** 찾는다"* 는 위 문단의 판단이
   두 곳에 있게 된다 — 그 판단은 실측으로 잡은 것이라 한 곳에 있어야 한다.
 */
+/**
+ * E — 목록의 한 줄을 PATCH·멈추기 답으로 갈아 끼울 때 하네스 집합(`harnesses`)을 잃지 않게 한다. 그 칸은 목록
+ * (`GET /accounts/agents`)에만 실리고 한 줄 답에는 없다 — 그대로 갈면 카드 칩이 다음 목록 받기까지 한 칸으로 줄어든다.
+ * 기본 하네스가 바뀌었으면 집합도 바뀌었으니(244 트리거) 옛 집합을 들고 가지 않는다.
+ */
+export function withHarnessSet(prev: AgentView, updated: AgentView): AgentView {
+  if (updated.harnesses !== undefined || prev.harnesses === undefined || prev.harness !== updated.harness) return updated;
+  return { ...updated, harnesses: prev.harnesses };
+}
+
 export function emphasize(template: string, strong: Record<string, string>): React.ReactNode[] {
   // `{이름}` 을 경계로 자른다. `split` 에 캡처 그룹이 있으면 구분자도 결과에 섞여 나오므로
   // 홀수 칸이 곧 자리표시자 이름이다.
@@ -1612,7 +1622,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
     try {
       const updated = await getController().requestAgentStop(selected.id);
       setSelected(updated);
-      setAgents((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      setAgents((prev) => prev.map((a) => (a.id === updated.id ? withHarnessSet(a, updated) : a)));
     } catch {
       setError(t('agents.stop.stopFailed'));
     } finally { setBusy(false); }
@@ -1638,7 +1648,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
     try {
       const updated = await getController().undoAgentStopRequest(selected.id);
       setSelected(updated);
-      setAgents((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      setAgents((prev) => prev.map((a) => (a.id === updated.id ? withHarnessSet(a, updated) : a)));
     } catch {
       setError(t('agents.stop.startFailed'));
     } finally { setBusy(false); }
@@ -1658,7 +1668,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
     try {
       const updated = await getController().setAgentDisabled(selected.id, willDisable);
       setSelected(updated);
-      setAgents((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      setAgents((prev) => prev.map((a) => (a.id === updated.id ? withHarnessSet(a, updated) : a)));
       // **양쪽 다** 다시 읽는다. 켤 때는 0개라는 사실이 재발급 안내의 근거이고, 끌 때는
       // 확인 문구가 "모든 PAT 가 폐기된다"고 말한 것이 화면에도 나타나야 한다 — 안 읽으면
       // 방금 폐기된 토큰이 살아 있는 것처럼 남는다.
@@ -2022,7 +2032,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
             if (!canSeeAgentConfig(a, myId ? { id: myId, isAdmin } : null)) return;
             void getController().requestAgentStop(a.id)
               .then((updated) => setAgents(
-                (prev) => prev.map((x) => (x.id === updated.id ? updated : x)),
+                (prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)),
               ))
               .catch(() => setError(t('agents.stop.stopFailed')));
           }}
@@ -2788,7 +2798,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                             const assignment = await getController().assignAgentHere(selected.id, target);
                             const updated = { ...selected, assignment };
                             setSelected(updated);
-                            setAgents((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+                            setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
                           })
                           .catch((err: unknown) => setError(t('agents.assignment.failed', { reason: errorText(err, t) })))
                           .finally(() => setPoolGateBusy(false));
@@ -3020,7 +3030,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                               // 것이 화면에 선다(`requestStop` 과 같은 규율).
                               const updated = { ...selected, assignment };
                               setSelected(updated);
-                              setAgents((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+                              setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
                             })
                             .catch((err: unknown) => {
                               if (err instanceof ApiError && err.code === 'not_capable') {
@@ -3058,7 +3068,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                               .then(() => {
                                 const updated = { ...selected, assignment: null };
                                 setSelected(updated);
-                                setAgents((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+                                setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
                               })
                               .catch((err: unknown) => setError(
                                 t('agents.assignment.failed', { reason: errorText(err, t) }),
@@ -3273,7 +3283,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   {...(onOpenSection ? { onOpenSection } : {})}
                   onUpdated={(updated) => {
                     setSelected(updated);
-                    setAgents((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+                    setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
                   }}
                 />
               )}

@@ -53,6 +53,11 @@ export type AgentCardSubject = AccountView & {
   instructions?: string;
   /** 카드 첫 줄(`하네스`). 없으면 그 줄을 안 그린다. */
   harness?: string;
+  /**
+   * 하네스 집합(`AgentView.harnesses`, 첫 칸 = 기본). 둘 이상이면 그 줄이 칩 묶음(`claude-code ★` · `codex`)이 된다.
+   * 없거나 하나뿐이면 지금처럼 `harness` 글자 하나다.
+   */
+  harnesses?: string[];
   /** 하네스 아래 줄. `null` 은 **'하네스 기본값'** 이다(`AgentConfig.model` 의 계약). */
   model?: string | null;
   /** 버전 칩의 값. `null`·`'unknown'` 둘 다 **모른다**다(`runnerVersions.ts` 의 판정). */
@@ -503,6 +508,36 @@ function StateChip({ handle, face, stopping, action, onAct, link = 'ok' }: {
  * 나란히 놓고 **세로로 훑는 비교**가 되고, 그것이 이 정보를 카드에 올린 이유다. 고정
  * 폭이 아니면 `하네스`(3자)와 `러너`(2자) 때문에 값이 카드 안에서도 지그재그로 선다.
  */
+/**
+ * E — 하네스 줄의 값. 집합(`harnesses`)이 둘 이상이면 칩 묶음: 기본 하네스가 맨 앞 · 진한 칩 · `★`, 나머지는 옅은 칩.
+ * 하나뿐이면(또는 옛 서버라 칸이 없으면) **지금 그대로** 글자 하나다 — 칩 하나로 바꾸면 하네스가 하나인 대부분의 카드가
+ * 이유 없이 달라진다. 기본은 늘 `harness` 다: 서버가 맨 앞에 두지만, 어긋나도 화면이 기본을 다른 칩에 달지 않게 다시 세운다.
+ */
+export function harnessChips(harness: string, harnesses: readonly string[] | undefined): string[] {
+  const rest = (harnesses ?? []).filter((h) => h !== harness);
+  return [harness, ...rest.filter((h, i) => rest.indexOf(h) === i)];
+}
+
+function HarnessValue({ handle, harness, harnesses }: { handle: string; harness: string; harnesses?: string[] }) {
+  const t = useT();
+  const chips = harnessChips(harness, harnesses);
+  if (chips.length < 2) return <span className="truncate">{harness}</span>;
+  return (
+    <span data-testid={`agent-harness-chips-${handle}`} className="flex min-w-0 flex-wrap items-center gap-1">
+      {chips.map((h, i) => i === 0 ? (
+        <span key={h} data-testid={`agent-harness-chip-default-${handle}`} title={`${h} · ${t('grid.card.harnessDefaultChip')}`}
+          className="inline-flex min-w-0 max-w-full items-baseline gap-0.5 rounded-full bg-accent-surface px-1.5 font-medium text-accent-text">
+          {/* 좁은 카드에서 줄여도 ★ 는 남긴다 — 이름만 말줄임이고 별은 `shrink-0` 이다(별이 잘리면 기본 표시가 사라진다). */}
+          <span className="truncate">{h}</span>
+          <span aria-hidden="true" className="shrink-0">★</span><span className="sr-only">{t('grid.card.harnessDefaultChip')}</span>
+        </span>
+      ) : (
+        <span key={h} title={h} className="max-w-full truncate rounded-full bg-surface-sunken px-1.5 text-fg-muted">{h}</span>
+      ))}
+    </span>
+  );
+}
+
 function InfoRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex items-baseline gap-2">
@@ -1187,7 +1222,7 @@ export function AgentGrid<T extends AgentCardSubject>({
                       {/* API 키 연결(이 맥 설정, designer v3 ③)은 하네스 값 **옆**에 둔다 — 줄 사이에 끼면 표 모양이 끊긴다(n12).
                           칩은 보라 하나다. 대기 중이면 ⏳(n13), 마지막 키 받기가 실패였으면 빨간 점 칩을 곁에 둔다. */}
                       <span className="flex min-w-0 flex-wrap items-center gap-1">
-                        <span className="truncate">{a.harness}</span>
+                        <HarnessValue handle={a.handle} harness={a.harness} harnesses={a.harnesses} />
                         {lanes.has(a.id) && (() => {
                           const lane = lanes.get(a.id)!;
                           const st = lane.status;
@@ -1212,7 +1247,12 @@ export function AgentGrid<T extends AgentCardSubject>({
                       {/* **모델이 `null` 이면 `하네스 기본값`**(`AgentConfig.model` 의 계약).
                           빈 칸으로 두면 "모델을 모른다"로 읽히는데, `null` 은 모르는 것이
                           아니라 **하네스가 고른다는 결정**이다. */}
-                      <span className="block truncate text-fg-subtle">
+                      {/* 칩이 둘 이상이면 모델 줄이 마지막 칩 아래에 와 그 칩의 모델로 읽힌다(designer #3072 1) —
+                          기본 칩과 같은 `★` 를 앞에 붙여 기본 하네스의 모델임을 잇는다. 하나뿐이면 그대로다. */}
+                      <span data-testid={`agent-model-${a.handle}`} className="block truncate text-fg-subtle">
+                        {harnessChips(a.harness, a.harnesses).length > 1 && (
+                          <><span aria-hidden="true" className="text-accent-text">★ </span><span className="sr-only">{t('grid.card.harnessDefaultChip')} </span></>
+                        )}
                         {a.model ?? t('grid.card.harnessDefault')}
                       </span>
                     </InfoRow>

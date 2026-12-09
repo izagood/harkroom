@@ -1966,6 +1966,7 @@ export const ko = {
 
   'grid.card.harness': '하네스',
   'grid.card.harnessDefault': '하네스 기본값',
+  'grid.card.harnessDefaultChip': '기본 하네스',
   'grid.card.lastTurn': '활동',
   'grid.card.merge': '머지',
   'grid.card.mergeRepos': { one: '저장소 {count}개', other: '저장소 {count}개' },

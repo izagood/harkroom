@@ -5,7 +5,8 @@
 //!   247 트리거로 맞추고(새 하네스 = grant 정지·감사), 기본 하네스는 에이전트 PATCH 가 244 트리거로 맞춘다. 앱은 이 PUT 을 부르지 않는다.
 //! - `position` 은 이제 **뜻이 없다** — 기본 하네스가 1 이고 나머지는 더해진 차례일 뿐, 고르기(`cred_tier`)는 읽지 않는다. 칸은
 //!   옛 판으로 되돌릴 수 있게 남긴다(drop 없음). 목록 차례는 보여 주기용이다.
-//! - 이 표를 읽는 것은 하네스 집합 고르기(`cred_tier::TIER_SQL_MULTI`)·하네스별 모델(`agent_harness_model`)이다.
+//! - 이 표를 읽는 것은 하네스 집합 고르기(`cred_tier::TIER_SQL_MULTI`)·하네스별 모델(`agent_harness_model`)·에이전트 목록의
+//!   `harnesses` 칸([`sets_for`], `operator_stop::list_agents`)이다.
 //! - 권한은 [`AGENT_HARNESS_PRIVILEGES`] — 없으면 `main.rs` 가 이 줄을 붙이지 않는다(앱은 404 면 절을 그리지 않는다).
 use crate::auth::RequireAccount;
 use crate::directory::{internal, json_err};
@@ -61,6 +62,26 @@ pub async fn list(
     } else {
         rows
     })
+}
+
+/// E(목록 카드) — 여러 에이전트의 하네스 집합을 한 번에. 차례는 [`LIST_SQL`] 과 같다(자리 1 = 기본 하네스가 맨 앞).
+/// 줄이 없는 에이전트는 답에 안 나온다 — 부르는 쪽이 기본 하네스 하나로 본다.
+pub const SETS_SQL: &str = "select h.agent_id::text, array_agg(h.harness order by h.position) \
+ from agent_harness h where h.agent_id = any($1::uuid[]) group by h.agent_id";
+
+/// 목록용 읽기 — 권한 판정은 호출자 몫(목록 SQL 이 이미 소유자·admin 으로 거른 id 만 넘긴다).
+pub async fn sets_for(
+    pool: &PgPool,
+    agent_ids: &[String],
+) -> Result<std::collections::HashMap<String, Vec<String>>, sqlx::Error> {
+    if agent_ids.is_empty() {
+        return Ok(Default::default());
+    }
+    let rows: Vec<(String, Vec<String>)> = sqlx::query_as(SETS_SQL)
+        .bind(agent_ids)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().collect())
 }
 
 fn ok_json(list: &[String]) -> Response {
