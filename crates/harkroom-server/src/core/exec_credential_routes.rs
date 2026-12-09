@@ -8,7 +8,7 @@
 //! | `DELETE /exec/credentials/{id}` | `key` = 그 비밀의 소유자 · `pool` = 그 오퍼레이터의 소유자나 관리자 |
 //! | `GET /exec/agents/{agentId}/credentials` | 사람 |
 //! | `PUT`·`DELETE /exec/agents/{agentId}/credentials/{credentialId}` · `PUT …/default` | 그 에이전트의 소유자 |
-//! | `GET`·`PUT /exec/agents/{agentId}/credentials/tiers` (X7 단계) | 읽기 = 사람 · 쓰기 = 그 에이전트의 소유자(관리자도 못 함) · 단계 고르기(`HARKROOM_CRED_TIER=on`)일 때만 — 아니면 409 `tier_off` |
+//! | `GET`·`PUT /exec/agents/{agentId}/credentials/tiers` (X7 단계) · `…/credential-tiers` (P3 그룹) | 읽기 = 그 에이전트의 소유자·관리자 · 쓰기 = 그 에이전트의 소유자(관리자도 못 함) · 단계 고르기(`HARKROOM_CRED_TIER=on`)일 때만 — 아니면 409 `tier_off` |
 //! | `GET /exec/agents/{agentId}/lines` (AG1 줄 상태) | 그 에이전트의 소유자·관리자 · 읽기 GRANT 가 다 있을 때만 붙는다 |
 //!
 //! - **판정은 전부 [`super::exec_credential`] 이 한다** — 이 파일은 요청을 풀고 답을 싸기만 한다. 에이전트 계정·오퍼레이터

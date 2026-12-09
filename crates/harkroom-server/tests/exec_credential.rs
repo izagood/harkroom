@@ -871,9 +871,13 @@ async fn tier_write_is_agent_owner_only_and_reorders() {
         tiers(&t),
         vec![(a.clone(), 1), (b.clone(), 1), (local.clone(), 2)]
     );
-    // 읽기는 사람이면 누구나(목록 읽기와 같은 문).
+    // 읽기는 그 에이전트의 소유자·관리자만(줄 상태 읽기와 같은 문, P4) — 남의 사람은 단계 배치를 못 읽는다.
+    assert!(matches!(
+        xc::list_tiers(&pool, &other, &s, &bot.id).await,
+        Err(ComboError::Forbidden)
+    ));
     assert_eq!(
-        xc::list_tiers(&pool, &other, &s, &bot.id)
+        xc::list_tiers(&pool, &admin, &s, &bot.id)
             .await
             .unwrap()
             .len(),

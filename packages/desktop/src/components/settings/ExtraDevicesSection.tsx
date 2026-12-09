@@ -76,7 +76,7 @@ export function addRefusalText(err: unknown, t: Translate): string {
 /** 기기를 더할 때 함께 고를 수 있는 실행 줄 하나. 이름은 글자로만 그린다. */
 export interface DeviceLineChoice { id: string; name: string; kind: string }
 
-export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, newThread, lineless, onAddKey, onChanged }: {
+export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, noLine, lineless, onAddKey, onChanged }: {
   agentId: string;
   assignedOperatorId: string | null;
   operators: OperatorView[] | 'error' | null;
@@ -85,8 +85,11 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   disabled?: boolean;
   /** 그 기기에 더할 때 함께 넣을 수 있는 줄(아직 목록에 없는 것). 없으면 「줄 함께 고르기」는 서지 않는다. */
   lineChoices?: (operatorId: string) => DeviceLineChoice[];
-  /** 그 기기에서 새 스레드가 쓸 줄(서버 줄 상태 답) — 문구, 못 쓰면 `false`, 모르면 `null`. */
-  newThread?: (operatorId: string) => string | false | null;
+  /**
+   * 그 기기에서 쓸 줄이 하나도 없다고 서버 줄 상태 답이 말했나(그 기기가 일을 못 잡는 설정 실수). 「새 스레드가 쓸 줄」은
+   * 그리지 않는다(P4, 시안 v3) — 단계 고르기 결과를 기기별로 다시 보여 주는 것이라 기기가 단계를 정하는 것처럼 읽힌다.
+   */
+  noLine?: (operatorId: string) => boolean;
   /**
    * 아직 더하지 않은 기기에서 지금 목록의 줄을 하나도 못 쓰는 것이 이미 알려져 있나 — 그러면 거절을 한 번 거치지 않고
    * 처음부터 줄 고르기를 보인다(designer n4). 모르면 false 다(서버 거절이 여전히 줄 고르기를 연다).
@@ -233,16 +236,11 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
                 {!r.online && <span className="shrink-0 rounded-full bg-surface-sunken px-1.5 text-meta text-fg-muted">{t('agents.devices.offline')}</span>}
                 {!r.effective && <span className="shrink-0 rounded-full bg-warning-surface px-1.5 text-meta text-warning">{t('agents.devices.notEffective')}</span>}
                 {r.foreign && <span className="shrink-0 rounded-full bg-surface-sunken px-1.5 text-meta text-fg-muted">{t('agents.devices.notOwner')}</span>}
-                {(() => {
-                  const nt = newThread?.(r.operatorId);
-                  if (nt === null || nt === undefined) return null;
-                  const text = nt === false ? t('agents.devices.newThreadNone') : t('agents.devices.newThread', { line: nt });
-                  return (
-                    <span data-testid="agent-extra-device-new-thread" title={text} className={`min-w-0 truncate text-meta ${nt === false ? 'text-warning' : 'text-fg-subtle'}`}>
-                      {text}
-                    </span>
-                  );
-                })()}
+                {noLine?.(r.operatorId) && (
+                  <span data-testid="agent-extra-device-no-line" title={t('agents.devices.newThreadNone')} className="min-w-0 truncate text-meta text-warning">
+                    {t('agents.devices.newThreadNone')}
+                  </span>
+                )}
               </span>
               <button
                 type="button"

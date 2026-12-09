@@ -123,8 +123,8 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     // 줄 상태(AG1) — 기본은 「길이 없는 서버」다.
     agentExecLines: vi.fn(async () => null),
     // 단계(X7) — 기본은 「단계 고르기가 꺼진 서버」다(단계 칸 없음).
-    agentExecCredentialTiers: vi.fn(async () => null),
-    setAgentExecCredentialTiers: vi.fn(async () => undefined),
+    agentExecCredentialTierGroups: vi.fn(async () => null),
+    setAgentExecCredentialTierGroups: vi.fn(async () => undefined),
     allowAgentExecCredential: vi.fn(async () => undefined),
     disallowAgentExecCredential: vi.fn(async () => undefined),
     setAgentExecCredentialDefault: vi.fn(async () => undefined),

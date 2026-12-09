@@ -198,7 +198,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   const isSystem = message.kind === 'system';
   /** 시스템 줄의 두 겹(C안) — `record` 는 이름줄 없는 한 줄, `response` 는 「Harkroom · 시스템」 + 대상 칩. */
   const systemShape = systemLineShape(message);
-  /** 자격 길 줄(P2 ↪↩ 선호 · ⤵⤴ 단계, 시안 v3 ④)의 색 — 아이콘과 글자에만 입힌다. */
+  /** 자격 길 줄의 색 — ⤵(단계 넘어감)만 경고색이고, ↪↩(선호)·⤴(돌아옴)은 다른 기록 줄처럼 흐린 글자다(designer s61). */
   const recordTone = systemShape === 'record' ? systemRecordTone(message) : null;
   const recordToneText = recordTone === 'tier' ? 'text-warning' : null;
   /**
