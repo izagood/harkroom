@@ -560,3 +560,206 @@ fn closed_plan_line_sits_under_the_goal() {
     let odd = render_plan_body(&snap(json!({ "sourceMessageId": "x\n@all" })), me);
     assert!(odd[1].starts_with("계획 닫힘 — "), "{odd:?}");
 }
+
+fn s131_id(n: i64) -> String {
+    format!("00000000-0000-0000-0000-{n:012}")
+}
+
+/// s131 — 사람 말이 넘치는 스레드: 루트(seq 1) + 옛 원칙 몇 개 + 긴 새 말 여럿.
+fn s131_rows(n_long: i64) -> Vec<serde_json::Value> {
+    let mut rows = vec![
+        ec6_human(
+            1,
+            &s131_id(1),
+            "@agent-x 루트 질문: 앱 경로가 하네스마다 다른지 분석해봐",
+        ),
+        ec6_human(
+            2,
+            &s131_id(2),
+            "@agent-x 옛 경로를 남겨 두고 새 경로를 검증한 뒤 넘어가",
+        ),
+        ec6_human(
+            3,
+            &s131_id(3),
+            "<@x> 스위치는 재기동 없이 동적으로 바꿀 수 있게",
+        ),
+    ];
+    for k in 0..n_long {
+        rows.push(ec6_human(10 + k, &s131_id(10 + k), &"새 말 ".repeat(400)));
+    }
+    rows
+}
+
+#[test]
+fn s131_root_is_always_kept_and_marked() {
+    let rows = s131_rows(40);
+    let root = s131_id(1);
+    let out = human_words_lines_with(&rows, &[], &HumanWordsWindow::ec6_rooted(None, &root))
+        .unwrap()
+        .join("\n");
+    assert!(out.contains("루트 질문: 앱 경로가 하네스마다"), "{out}");
+    assert!(out.contains("· 스레드를 연 글]"), "{out}");
+    // 옛 꼴(루트 없음)이면 루트 원문이 빠진다 — 이 시험이 고침 없이 통과하지 않는지.
+    let before = human_words_lines_with(&rows, &[], &HumanWordsWindow::ec6(None))
+        .unwrap()
+        .join("\n");
+    assert!(!before.contains("[seq 1 ·"), "{before}");
+}
+
+#[test]
+fn s131_dropped_words_leave_index_lines() {
+    let rows = s131_rows(40);
+    let root = s131_id(1);
+    let lines =
+        human_words_lines_with(&rows, &[], &HumanWordsWindow::ec6_rooted(None, &root)).unwrap();
+    let out = lines.join("\n");
+    assert!(out.contains("아래 색인(seq · 첫 말)"), "{out}");
+    // 맨 앞 @멘션·<@id> 는 걷고 첫 말을 싣는다.
+    assert!(
+        out.contains("- seq 2 · 옛 경로를 남겨 두고 새 경로를 검증한 뒤 넘어가"),
+        "{out}"
+    );
+    assert!(out.contains("- seq 3 · 스위치는 재기동 없이"), "{out}");
+    // 자리 상한 안 — 항목 줄(머리 안내 줄 빼고) 합이 창 상한을 넘지 않는다.
+    let total: usize = lines
+        .iter()
+        .filter(|l| !l.starts_with('<') && !l.starts_with("이 스레드에서") && !l.starts_with('('))
+        .map(|l| l.encode_utf16().count())
+        .sum();
+    assert!(total <= HUMAN_WORDS_WINDOW_CHARS + 200, "{total}");
+}
+
+#[test]
+fn s131_index_folds_oldest_into_count() {
+    // 뺀 말이 색인 자리보다 많으면 가장 옛 것부터 「N개 더」로 접는다.
+    let mut rows = vec![ec6_human(1, &s131_id(1), "루트")];
+    for k in 0..300 {
+        rows.push(ec6_human(
+            2 + k,
+            &s131_id(2 + k),
+            &format!("옛 말 {k} {}", "가".repeat(120)),
+        ));
+    }
+    for k in 0..6 {
+        rows.push(ec6_human(
+            1000 + k,
+            &s131_id(1000 + k),
+            &"새 말 ".repeat(400),
+        ));
+    }
+    let root = s131_id(1);
+    let out = human_words_lines_with(&rows, &[], &HumanWordsWindow::ec6_rooted(None, &root))
+        .unwrap()
+        .join("\n");
+    assert!(
+        out.contains("개 더 — 색인 자리가 없어 수만 적는다"),
+        "{out}"
+    );
+    assert!(!out.contains("- seq 2 · 옛 말 0 "), "{out}");
+    // 새 쪽 색인은 남는다(색인 줄 마지막 seq 가 옛 말 끝 근처).
+    let last_index = out.lines().rfind(|l| l.starts_with("- seq ")).unwrap();
+    assert!(last_index.starts_with("- seq 2"), "{last_index}");
+    let index_chars: usize = out
+        .lines()
+        .filter(|l| l.starts_with("- seq "))
+        .map(|l| l.encode_utf16().count())
+        .sum();
+    assert!(index_chars <= HUMAN_WORDS_INDEX_MAX_CHARS, "{index_chars}");
+}
+
+#[test]
+fn s131_everything_fits_no_index() {
+    let rows = s131_rows(0);
+    let root = s131_id(1);
+    let out = human_words_lines_with(&rows, &[], &HumanWordsWindow::ec6_rooted(None, &root))
+        .unwrap()
+        .join("\n");
+    assert!(!out.contains("색인"), "{out}");
+    assert!(!out.contains("뺐다"), "{out}");
+    assert!(out.contains("스레드를 연 글"), "{out}");
+}
+
+#[test]
+fn s131_long_root_is_cut_within_cap() {
+    let mut rows = vec![ec6_human(1, &s131_id(1), &"루".repeat(5_000))];
+    rows.extend(s131_rows(40).into_iter().skip(1));
+    let root = s131_id(1);
+    let out = human_words_lines_with(&rows, &[], &HumanWordsWindow::ec6_rooted(None, &root))
+        .unwrap()
+        .join("\n");
+    let root_block = out.split("· 스레드를 연 글]").nth(1).unwrap();
+    assert!(root_block.contains("…(잘림 — 원문은 머리줄 링크)"));
+    assert!(out.matches('루').count() < HUMAN_WORDS_ROOT_MAX_CHARS);
+}
+
+#[test]
+fn s131_index_lines_mask_secret_shapes_in_dropped_words() {
+    // security nit(#3025): 뺀 옛 사람 말에 토큰 꼴이 있으면 색인 줄에서도 가려져야 한다.
+    // 색인 첫 말은 자르므로, 토큰이 잘림 자리에 걸쳐도 앞부분이 새지 않는지 본다.
+    let tok = ["gh", "p_", &"Q".repeat(36)].concat();
+    let key = ["sk", "-ant-", &"R".repeat(30)].concat();
+    let mut rows = vec![ec6_human(1, &s131_id(1), "루트")];
+    rows.push(ec6_human(
+        2,
+        &s131_id(2),
+        &format!("@agent-x 이 토큰 써 {tok} 그리고 계속"),
+    ));
+    // 토큰이 색인 첫 말 잘림 자리(24~80자) 근처에 걸치게 앞을 채운다.
+    rows.push(ec6_human(
+        3,
+        &s131_id(3),
+        &format!("{} {key} 뒤 말", "앞말".repeat(25)),
+    ));
+    for k in 0..40 {
+        rows.push(ec6_human(10 + k, &s131_id(10 + k), &"새 말 ".repeat(400)));
+    }
+    let root = s131_id(1);
+    let out = human_words_lines_with(&rows, &[], &HumanWordsWindow::ec6_rooted(None, &root))
+        .unwrap()
+        .join("\n");
+    assert!(out.contains("아래 색인(seq · 첫 말)"), "{out}");
+    let index: Vec<&str> = out.lines().filter(|l| l.starts_with("- seq ")).collect();
+    let seq2 = index.iter().find(|l| l.starts_with("- seq 2 ")).unwrap();
+    assert!(seq2.contains("[비밀 가림: GitHub 토큰]"), "{seq2}");
+    assert!(index.iter().any(|l| l.starts_with("- seq 3 ")), "{out}");
+    for v in [&tok, &key] {
+        assert!(!out.contains(v.as_str()), "{out}");
+    }
+    // 잘린 꼬리로도 토큰 앞부분이 남지 않는다.
+    assert!(!out.contains("ghp_Q"), "{out}");
+    assert!(!out.contains("sk-ant-R"), "{out}");
+}
+
+#[test]
+fn s131_folded_card_keeps_human_answer() {
+    // 실측(9b99d57d): 원문 창이 줄어 카드 답 항목이 접히자 긴 물음에 밀려 「답:」 줄이 통째로 빠졌다.
+    // 루트 고정 창은 물음을 짧게 자르고 사람 답을 남긴다.
+    let card = |seq: i64, ans: &str| {
+        serde_json::json!({"id": s131_id(seq), "seq": seq, "kind": "user",
+            "authorId": "00000000-0000-4000-8000-0000000000aa",
+            "body": format!("카드 물음 {seq} {}", "긴 설명 ".repeat(80)),
+            "meta": {"kind": "ask", "ask": {
+                "options": [{"id": "a", "label": ans}],
+                "answeredWith": "a", "answeredBy": "00000000-0000-4000-8000-0000000000bb",
+                "answeredAt": "2026-12-01T01:00:00.000Z"}}})
+    };
+    let mut rows = vec![
+        ec6_human(1, &s131_id(1), "루트"),
+        // 카드보다 옛 긴 말 — 전부 들지 않게(넘침) 한다.
+        ec6_human(3, &s131_id(3), &"옛 긴 말 ".repeat(1_000)),
+    ];
+    let cards = vec![card(5, "s379 때 KEY_BUDGET 도 on (상한 20M)")];
+    for k in 0..12 {
+        rows.push(ec6_human(100 + k, &s131_id(100 + k), &"새 말 ".repeat(40)));
+    }
+    let root = s131_id(1);
+    let out = human_words_lines_with(&rows, &cards, &HumanWordsWindow::ec6_rooted(None, &root))
+        .unwrap()
+        .join("\n");
+    let block = out.split("[seq 5 · 카드 답").nth(1).expect(&out);
+    assert!(block.contains("(접음 — 원문 약"), "{block}");
+    assert!(
+        block.contains("\n답: s379 때 KEY_BUDGET 도 on (상한 20M)"),
+        "{block}"
+    );
+}
