@@ -87,6 +87,14 @@ impl TurnRegistry {
         }
     }
 
+    /// P2a C — `key` 와 부딪치는 턴이나 예약이 있는가([`crate::mention_ledger::turn_keys_clash`]: 같은 키, 또는 같은 스레드의
+    /// 스레드 전체 `''` 와 작업). 작업 키가 없으면(스위치 꺼짐) `get(key).is_some() || reserved.contains(key)` 와 같다.
+    pub fn clashes(&self, key: &str) -> bool {
+        use crate::mention_ledger::turn_keys_clash;
+        self.turns.keys().any(|k| turn_keys_clash(k, key))
+            || self.reserved.iter().any(|k| turn_keys_clash(k, key))
+    }
+
     pub fn get(&self, thread_key: &str) -> Option<&TurnRecord> {
         self.turns.get(thread_key)
     }
@@ -102,8 +110,12 @@ impl TurnRegistry {
     }
 
     /// 멘션 턴이 시작되는 중인가(예약은 있고 아직 등록은 안 됐다).
+    /// P2a C — 스레드 키로 묻는다: 그 스레드의 어느 작업 키(`채널/뿌리#작업`) 예약이든 시작 중이면 참이다. 작업 키가 없으면(꺼짐) 옛 판정과 같다.
     pub fn mention_starting(&self, thread_key: &str) -> bool {
-        self.reserved.contains(thread_key) && !self.turns.contains_key(thread_key)
+        use crate::mention_ledger::thread_of_turn_key;
+        self.reserved
+            .iter()
+            .any(|k| thread_of_turn_key(k) == thread_key && !self.turns.contains_key(k.as_str()))
     }
 
     /// 이 종류의 턴이 도는 스레드들(러너 종료 때 인터랙티브 PTY 회수가 돈다).
@@ -223,7 +235,8 @@ impl MentionReservation {
         // 스레드당 턴 하나(security B-2b 메모): `reserved` 는 집합이라 같은 스레드에 예약이 둘이면 먼저 끝난 쪽의
         // `Drop` 이 남의 예약까지 지운다 — 그러면 인터랙티브 open 이 「시작 중」을 못 보고 PTY 를 하나 더 띄운다.
         // 스레드 장부·임대가 이미 막지만, 그 전제를 여기서도 거절로 고정한다.
-        if c.registry.get(thread_key).is_some() || c.registry.reserved.contains(thread_key) {
+        // P2a C — 같은 스레드의 `''` 와 작업도 섞지 않는다(임대와 같은 규칙).
+        if c.registry.clashes(thread_key) {
             return None;
         }
         c.registry.reserve_mention(thread_key);

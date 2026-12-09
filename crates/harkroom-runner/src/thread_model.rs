@@ -128,6 +128,8 @@ pub fn uses_thread_model(m: Option<&TurnModel>) -> bool {
 
 /// 정본 `rootFromThreadKey` — 세션 키(`${channelId}/${root|_root}`)에서 스레드 루트. 채널 최상위면 `None`.
 pub fn root_from_thread_key(key: &str) -> Option<&str> {
+    // 턴 키(`…#작업`)면 작업을 뗀다 — 스레드 모델·고정은 스레드 단위다.
+    let key = crate::mention_ledger::thread_of_turn_key(key);
     // 정본은 `indexOf('/') + 1` — '/' 가 없으면 키 전체가 루트다.
     let root = match key.find('/') {
         Some(i) => &key[i + 1..],

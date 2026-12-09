@@ -272,6 +272,46 @@ pub enum ClaimOutcome {
     Outdated,
 }
 
+/// P2a C — 임대 본문에 더 싣는 작업 칸. 둘 다 `None` 이면 본문에 아무 칸도 더하지 않는다(스위치 꺼짐 = 옛 본문).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClaimScope<'a> {
+    /// 서버가 돌려준 작업 — 하트비트·놓기에 그대로 되싣는다. 러너가 지어내지 않는다.
+    pub work_id: Option<&'a str>,
+    /// 그 턴을 띄운 글 — 작업을 아직 모르는 첫 잡기에서 서버가 이것으로 작업을 정한다.
+    pub cause_message_id: Option<&'a str>,
+}
+
+impl ClaimScope<'_> {
+    fn put(&self, body: &mut Value) {
+        if let Some(w) = self.work_id.filter(|w| !w.is_empty()) {
+            body["workId"] = json!(w);
+        }
+        if let Some(c) = self.cause_message_id.filter(|c| !c.is_empty()) {
+            body["causeMessageId"] = json!(c);
+        }
+    }
+}
+
+/// 임대 200 본문의 `workId` — uuid 꼴이 아니거나(빈 값 포함) `null`·없으면 `None`(스레드 전체).
+/// 서버도 uuid 로 검사해 돌려주지만, 이 값이 세션 키·작업 폴더 해시에 들어가므로 한 겹 더 막는다.
+pub fn parse_claim_work(body: &str) -> Option<String> {
+    serde_json::from_str::<Value>(body)
+        .ok()?
+        .get("workId")?
+        .as_str()
+        .filter(|w| is_uuid_shape(w))
+        .map(str::to_owned)
+}
+
+fn is_uuid_shape(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => *c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
 /// 오퍼레이터가 판에서 잡아 쥔 줄(I2d) — 턴 임대 발급에 실어 서버가 그 줄에 턴을 적게 한다(기록).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlotWork {
@@ -691,13 +731,34 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
         holder: &str,
         ttl_sec: u64,
     ) -> Result<ClaimOutcome, HarkroomError> {
-        let body = json!({ "channelId": channel_id, "threadRootId": thread_root_id, "holder": holder, "ttlSec": ttl_sec });
+        self.claim_thread_scoped(
+            channel_id,
+            thread_root_id,
+            holder,
+            ttl_sec,
+            ClaimScope::default(),
+        )
+        .map(|(o, _)| o)
+    }
+
+    /// P2a C — 작업 칸 임대. `scope` 가 비면 본문이 [`Self::claim_thread`] 와 한 글자도 다르지 않다.
+    /// 200 이면 서버가 정한 작업(`workId`, 비었거나 `null` 이면 `None` = 스레드 전체)을 같이 돌려준다.
+    pub fn claim_thread_scoped(
+        &self,
+        channel_id: &str,
+        thread_root_id: &str,
+        holder: &str,
+        ttl_sec: u64,
+        scope: ClaimScope<'_>,
+    ) -> Result<(ClaimOutcome, Option<String>), HarkroomError> {
+        let mut body = json!({ "channelId": channel_id, "threadRootId": thread_root_id, "holder": holder, "ttlSec": ttl_sec });
+        scope.put(&mut body);
         let res = self.forward("POST", "/agent/thread-claims", Some(&body));
         match res.status {
-            200 => Ok(ClaimOutcome::Held),
-            409 if claim_refused_outdated(&res.body) => Ok(ClaimOutcome::Outdated),
-            409 => Ok(ClaimOutcome::Taken),
-            404 => Ok(ClaimOutcome::Unsupported),
+            200 => Ok((ClaimOutcome::Held, parse_claim_work(&res.body))),
+            409 if claim_refused_outdated(&res.body) => Ok((ClaimOutcome::Outdated, None)),
+            409 => Ok((ClaimOutcome::Taken, None)),
+            404 => Ok((ClaimOutcome::Unsupported, None)),
             0 => Err(HarkroomError::new(
                 format!("agent/thread-claims 실패: 0 ({})", res.body),
                 None,
@@ -716,8 +777,24 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
         thread_root_id: &str,
         holder: &str,
     ) -> Result<(), HarkroomError> {
-        let body =
+        self.release_thread_scoped(channel_id, thread_root_id, holder, None)
+    }
+
+    /// P2a C — 작업 칸 놓기. `work_id` 가 `None` 이면 본문이 [`Self::release_thread`] 와 같다.
+    pub fn release_thread_scoped(
+        &self,
+        channel_id: &str,
+        thread_root_id: &str,
+        holder: &str,
+        work_id: Option<&str>,
+    ) -> Result<(), HarkroomError> {
+        let mut body =
             json!({ "channelId": channel_id, "threadRootId": thread_root_id, "holder": holder });
+        ClaimScope {
+            work_id,
+            cause_message_id: None,
+        }
+        .put(&mut body);
         let res = self.forward("POST", "/agent/thread-claims/release", Some(&body));
         if !(200..300).contains(&res.status) && res.status != 404 {
             return Err(HarkroomError::new(
@@ -1482,6 +1559,81 @@ mod tests {
                 ClaimOutcome::Taken,
                 ClaimOutcome::Held,
             ]
+        );
+    }
+
+    #[test]
+    fn thread_claim_scope_adds_fields_only_when_given() {
+        let f = Fake::with(&[
+            (200, r#"{"claimed":true,"expiresAt":"x"}"#),
+            (
+                200,
+                r#"{"claimed":true,"expiresAt":"x","workId":"0b1c2d3e-4f50-4a61-8b72-9c8d7e6f5a40"}"#,
+            ),
+            (200, r#"{"claimed":true,"expiresAt":"x","workId":null}"#),
+            (200, ""),
+            (200, ""),
+        ]);
+        let c = HarkroomRestClient::new(&f);
+        // 꺼짐(빈 scope) — 옛 본문 그대로.
+        assert_eq!(
+            c.claim_thread_scoped("c", "t", "h", 60, ClaimScope::default()),
+            Ok((ClaimOutcome::Held, None))
+        );
+        assert_eq!(
+            last(&f).2,
+            Some(json!({"channelId":"c","threadRootId":"t","holder":"h","ttlSec":60}))
+        );
+        let cause = ClaimScope {
+            work_id: None,
+            cause_message_id: Some("m1"),
+        };
+        assert_eq!(
+            c.claim_thread_scoped("c", "t", "h", 60, cause),
+            Ok((
+                ClaimOutcome::Held,
+                Some("0b1c2d3e-4f50-4a61-8b72-9c8d7e6f5a40".to_string())
+            ))
+        );
+        assert_eq!(
+            last(&f).2,
+            Some(
+                json!({"channelId":"c","threadRootId":"t","holder":"h","ttlSec":60,"causeMessageId":"m1"})
+            )
+        );
+        let work = ClaimScope {
+            work_id: Some("w1"),
+            cause_message_id: None,
+        };
+        assert_eq!(
+            c.claim_thread_scoped("c", "t", "h", 60, work),
+            Ok((ClaimOutcome::Held, None))
+        );
+        assert_eq!(
+            last(&f).2,
+            Some(
+                json!({"channelId":"c","threadRootId":"t","holder":"h","ttlSec":60,"workId":"w1"})
+            )
+        );
+        c.release_thread_scoped("c", "t", "h", None).unwrap();
+        assert_eq!(
+            last(&f).2,
+            Some(json!({"channelId":"c","threadRootId":"t","holder":"h"}))
+        );
+        c.release_thread_scoped("c", "t", "h", Some("w1")).unwrap();
+        assert_eq!(
+            last(&f).2,
+            Some(json!({"channelId":"c","threadRootId":"t","holder":"h","workId":"w1"}))
+        );
+        assert_eq!(parse_claim_work(r#"{"workId":""}"#), None);
+        assert_eq!(parse_claim_work(r#"{"workId":"w1"}"#), None);
+        assert_eq!(
+            parse_claim_work(r#"{"workId":"../0b1c2d3e-4f50-4a61-8b72-9c8d7e6f5a40"}"#),
+            None
+        );
+        assert_eq!(
+            parse_claim_work(r#"{"workId":"0b1c2d3e-4f50-4a61-8b72-9c8d7e6f5a40"}"#).as_deref(),
+            Some("0b1c2d3e-4f50-4a61-8b72-9c8d7e6f5a40")
         );
     }
 

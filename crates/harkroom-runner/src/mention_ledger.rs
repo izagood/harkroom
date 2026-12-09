@@ -34,6 +34,39 @@ pub fn thread_key(channel_id: &str, thread_root_id: Option<&str>) -> String {
     format!("{channel_id}/{}", thread_root_id.unwrap_or("_root"))
 }
 
+/// 턴 키를 스레드 키와 작업으로 가르는 구분자. `/` 가 아니어야 한다 — 열쇠를 `/` 로 자르는 곳(오퍼레이터
+/// `thread_of_key` 의 `rsplit_once('/')` 등)이 작업까지 뿌리로 읽는다.
+pub const WORK_SEP: char = '#';
+
+/// 턴 키(P2a C) — 작업이 있으면 `채널/뿌리#작업`, 없으면 스레드 키 그대로다(스위치가 꺼져 있으면 늘 없음 →
+/// 지금 키와 한 글자도 다르지 않다). 세션·작업 폴더·턴 칸·임대가 이 키로 작업마다 나뉜다.
+pub fn work_turn_key(thread_key: &str, work: Option<&str>) -> String {
+    match work.filter(|w| !w.is_empty()) {
+        Some(w) => format!("{thread_key}{WORK_SEP}{w}"),
+        None => thread_key.to_string(),
+    }
+}
+
+/// 턴 키 → 스레드 키(`#작업` 을 뗀다). 스레드 단위로 보는 곳(사람 제어·스레드 모델·고정 계정·표지)이 쓴다.
+pub fn thread_of_turn_key(key: &str) -> &str {
+    key.split_once(WORK_SEP).map_or(key, |(t, _)| t)
+}
+
+/// 두 턴 키가 한 러너 안에서 함께 설 수 없는가(P2a C). 같은 키이거나, 같은 스레드에서 한쪽이 스레드 전체(`''`)면 부딪친다 —
+/// **`''` 와 작업을 섞어 쥐지 않는다.** 같은 스레드의 서로 다른 작업끼리는 부딪치지 않는다.
+pub fn turn_keys_clash(a: &str, b: &str) -> bool {
+    a == b
+        || (thread_of_turn_key(a) == thread_of_turn_key(b)
+            && (work_of_turn_key(a).is_none() || work_of_turn_key(b).is_none()))
+}
+
+/// 턴 키의 작업. 작업 없는 키(`''`, 스레드 전체)면 `None`.
+pub fn work_of_turn_key(key: &str) -> Option<&str> {
+    key.split_once(WORK_SEP)
+        .map(|(_, w)| w)
+        .filter(|w| !w.is_empty())
+}
+
 /// 멘션 줄 하나의 스레드 키(앵커 기준).
 pub fn mention_thread_key(mention: &Value) -> String {
     let channel = mention
@@ -200,6 +233,13 @@ impl Ledger {
     /// 이 프로세스 안에서 그 스레드에 턴을 띄우기로 이미 정했는가(정본 `inFlightThreads`). 레지스트리 판정은 호출자가 더한다.
     pub fn thread_in_flight(&self, key: &str) -> bool {
         self.in_flight_threads.contains(key)
+    }
+
+    /// P2a C — `key` 와 부딪치는 턴이 도는가([`turn_keys_clash`]). 작업 키가 없으면 [`Self::thread_in_flight`] 와 같다.
+    pub fn turn_in_flight(&self, key: &str) -> bool {
+        self.in_flight_threads
+            .iter()
+            .any(|k| turn_keys_clash(k, key))
     }
 
     /// 앞 턴 대기 통지를 이 entry 에 처음 하는가(entry 당 1회). 상한을 넘으면 오래된 것부터 잊는다.

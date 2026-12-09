@@ -219,6 +219,16 @@ fn main() {
     if swept > 0 {
         eprintln!("[main] 지난 실행이 남긴 지시문 파일 {swept}개를 지웠다");
     }
+    // P2a C 턴 키 스위치(기본 꺼짐) — 기동 때 한 번 읽는다.
+    let work_key_on = harkroom_runner::work_key::work_key_enabled(
+        &me_id,
+        &agent_state,
+        env.get(harkroom_runner::work_key::WORK_KEY_ENV)
+            .map(String::as_str),
+    );
+    if work_key_on {
+        eprintln!("[workKey] 켜짐 — 턴 키를 작업마다 나눈다");
+    }
     // 스레드 임대 holder — 이 러너 프로세스 하나(같은 에이전트 러너 둘을 가른다).
     let claim_holder = format!(
         "{}-{}-{started_at_ms}",
@@ -512,10 +522,9 @@ fn main() {
         slots.clone(),
         body_fn::<_, RunnerSink, _>(Arc::clone(&body)),
     ));
-    let claims = Arc::new(ThreadClaims::new(
-        Arc::clone(&clients),
-        claim_holder.clone(),
-    ));
+    let claims = Arc::new(
+        ThreadClaims::new(Arc::clone(&clients), claim_holder.clone()).with_work_key(work_key_on),
+    );
     let running = Arc::new(Running::default());
     let shutdown_slots = slots.clone();
     let admit = link_admit_fn(

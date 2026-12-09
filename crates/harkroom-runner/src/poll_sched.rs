@@ -86,8 +86,9 @@ pub trait EventSink: Send + Sync {
     fn executable_missing(&self);
 }
 
-/// 스레드 열쇠(`채널/앵커`) → (채널, 앵커). 앵커가 없거나 `_root` 면 `None` — 표지를 채널 최상위에 달지 않는다.
+/// 스레드 열쇠(`채널/앵커`, 턴 키면 `#작업` 을 뗀다) → (채널, 앵커). 앵커가 없거나 `_root` 면 `None` — 표지를 채널 최상위에 달지 않는다.
 pub fn split_thread_key(key: &str) -> Option<(&str, &str)> {
+    let key = crate::mention_ledger::thread_of_turn_key(key);
     let (channel, anchor) = key.split_once('/')?;
     if channel.is_empty() || anchor.is_empty() || anchor == "_root" {
         return None;

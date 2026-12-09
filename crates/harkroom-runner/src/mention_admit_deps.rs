@@ -24,10 +24,13 @@ use serde_json::json;
 
 use crate::account_assign::shared::{is_attention_active, read_account_attention};
 use crate::mcp::FailOpts;
-use crate::mention_admit::{AdmitDeps, AdmitNotice, ClaimHold, Launch, ThreadClaimHandle};
+use crate::mention_admit::{
+    AdmitDeps, AdmitNotice, ClaimHold, ClaimWant, Launch, ThreadClaimHandle,
+};
 use crate::mention_clients::AgentClients;
+use crate::mention_ledger::{work_of_turn_key, work_turn_key};
 use crate::mention_target::build_mention_target;
-use crate::rest::{RunnerLink, SlotOutcome};
+use crate::rest::{ClaimScope, RunnerLink, SlotOutcome};
 use crate::thread_claims::{ClaimClient, OnLost, ThreadClaims};
 use crate::turn_attempt_account::MentionSlots;
 use crate::turn_registry::{
@@ -41,11 +44,18 @@ impl<L: RunnerLink> ClaimClient for AgentClients<L> {
         root: &str,
         holder: &str,
         ttl_sec: u64,
-    ) -> Result<crate::rest::ClaimOutcome, String> {
-        ClaimClient::claim(self.rest(), channel_id, root, holder, ttl_sec)
+        scope: crate::rest::ClaimScope<'_>,
+    ) -> Result<(crate::rest::ClaimOutcome, Option<String>), String> {
+        ClaimClient::claim(self.rest(), channel_id, root, holder, ttl_sec, scope)
     }
-    fn release(&self, channel_id: &str, root: &str, holder: &str) -> Result<(), String> {
-        ClaimClient::release(self.rest(), channel_id, root, holder)
+    fn release(
+        &self,
+        channel_id: &str,
+        root: &str,
+        holder: &str,
+        work: Option<&str>,
+    ) -> Result<(), String> {
+        ClaimClient::release(self.rest(), channel_id, root, holder, work)
     }
 }
 
@@ -219,6 +229,9 @@ impl ThreadClaimHandle for CellClaim {
     fn fenced(&self) -> bool {
         self.inner.fenced()
     }
+    fn work(&self) -> Option<&str> {
+        self.inner.work()
+    }
 }
 
 impl Drop for CellClaim {
@@ -259,7 +272,8 @@ impl<L: RunnerLink + 'static, M: MentionLauncher> LinkAdmitDeps<'_, L, M> {
     ) -> ClaimHold {
         match hold {
             ClaimHold::Held(inner) => {
-                let key = (channel_id.to_string(), anchor.to_string());
+                // P2a C — 한 스레드에 작업마다 임대가 따로 선다. 칸 열쇠의 앵커 자리에 작업을 붙인다(꺼짐이면 앵커 그대로).
+                let key = (channel_id.to_string(), work_turn_key(anchor, inner.work()));
                 cells_lock(&self.cells).insert(key.clone(), cell.clone());
                 ClaimHold::Held(Box::new(CellClaim {
                     inner,
@@ -366,14 +380,19 @@ impl<L: RunnerLink + 'static, M: MentionLauncher> AdmitDeps for LinkAdmitDeps<'_
                 .map_err(|e| e.to_string())
         })
     }
-    fn hold_claim(&mut self, channel_id: &str, anchor: &str) -> ClaimHold {
+    fn hold_claim(&mut self, channel_id: &str, anchor: &str, cause: Option<&str>) -> ClaimHold {
         let cell = FenceCell::new(self.slots.clone());
-        let hold = self.claims.hold(channel_id, anchor, Some(cell.on_lost()));
+        let hold =
+            self.claims
+                .hold_scoped(channel_id, anchor, cause_scope(cause), Some(cell.on_lost()));
         self.with_cell(channel_id, anchor, cell, hold)
+    }
+    fn work_key_on(&self) -> bool {
+        self.claims.work_key_on()
     }
     /// 한꺼번에 — 스레드마다 곁 스레드 하나에서 잡고 모두 기다린다(오퍼레이터는 요청마다 따로 처리하고 링크는 요청 id 로
     /// 답을 가린다). 칸은 부르기 전에 짓고, 잡힌 것만 답이 다 온 뒤 이 스레드에서 칸 표에 올린다.
-    fn hold_claims(&mut self, wants: &[(String, String)]) -> Vec<ClaimHold> {
+    fn hold_claims(&mut self, wants: &[ClaimWant]) -> Vec<ClaimHold> {
         let cells: Vec<FenceCell> = wants
             .iter()
             .map(|_| FenceCell::new(self.slots.clone()))
@@ -384,9 +403,16 @@ impl<L: RunnerLink + 'static, M: MentionLauncher> AdmitDeps for LinkAdmitDeps<'_
                 let running: Vec<_> = wants
                     .iter()
                     .zip(&cells)
-                    .map(|((channel, anchor), cell)| {
+                    .map(|(w, cell)| {
                         let on_lost = cell.on_lost();
-                        s.spawn(move || claims.hold(channel, anchor, Some(on_lost)))
+                        s.spawn(move || {
+                            claims.hold_scoped(
+                                &w.channel,
+                                &w.anchor,
+                                cause_scope(w.cause.as_deref()),
+                                Some(on_lost),
+                            )
+                        })
                     })
                     .collect();
                 // 모두 거둔 뒤에 패닉을 올린다 — 먼저 올리면 잡힌 임대의 손잡이를 받지 못한 채 풀린다.
@@ -414,7 +440,7 @@ impl<L: RunnerLink + 'static, M: MentionLauncher> AdmitDeps for LinkAdmitDeps<'_
             .iter()
             .zip(cells)
             .zip(holds)
-            .map(|(((channel, anchor), cell), hold)| self.with_cell(channel, anchor, cell, hold))
+            .map(|((w, cell), hold)| self.with_cell(&w.channel, &w.anchor, cell, hold))
             .collect()
     }
     fn acquire_slot(&mut self, key: &str, keep_free: Option<u32>) -> Option<SlotOutcome> {
@@ -443,7 +469,8 @@ impl<L: RunnerLink + 'static, M: MentionLauncher> AdmitDeps for LinkAdmitDeps<'_
         )
         .mention_id;
         let channel = crate::mention_admit::str_of(&launch.lead_mention, "channelId").to_string();
-        let cell = cells_lock(&self.cells).remove(&(channel, launch.anchor.clone()));
+        let anchor = work_turn_key(&launch.anchor, work_of_turn_key(&launch.thread_key));
+        let cell = cells_lock(&self.cells).remove(&(channel, anchor));
         if let Some(cell) = cell {
             cell.bind(&mention_id);
         }
@@ -489,6 +516,14 @@ pub(crate) fn send_refused(
             )
         }
         other => other,
+    }
+}
+
+/// 임대 본문의 작업 칸 — 그 턴을 띄운 글만 싣는다(작업은 서버가 정한다). `None` 이면 옛 본문.
+fn cause_scope(cause: Option<&str>) -> ClaimScope<'_> {
+    ClaimScope {
+        work_id: None,
+        cause_message_id: cause,
     }
 }
 

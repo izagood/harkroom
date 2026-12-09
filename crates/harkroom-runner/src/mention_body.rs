@@ -132,7 +132,9 @@ where
             &launch.lead_mention,
             &launch.anchor,
             &launch.bundled,
-        );
+        )
+        // P2a C — 작업 턴이면 작업 id 를 싣는다(세션·작업 폴더·지시문이 `채널/뿌리#작업` 으로 나뉜다).
+        .with_turn_key(&launch.thread_key);
         let mut reads = read_mention(clients, &target).ok()?;
         let pick = with_slot_harness(
             sh.book.pick(&target.mention_id),
@@ -152,7 +154,8 @@ where
                 &launch.lead_mention,
                 &launch.anchor,
                 &launch.bundled,
-            );
+            )
+            .with_turn_key(&launch.thread_key);
             let harness = inputs.base.harness;
             let panicked = run_mention_guarded(
                 &sh.ledger,
