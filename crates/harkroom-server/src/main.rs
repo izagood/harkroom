@@ -7093,10 +7093,14 @@ async fn enable_work_route(pool: &sqlx::PgPool) {
                     db(&e)
                 ),
             }
+            // P2a 쪼개기 — `HARKROOM_WORK_ROUTE_SPLIT`(기본 off). 꺼져 있으면 예전과 같다.
+            let split = work_route::split_from_env();
             eprintln!(
-                "front: work route on ({})",
-                if on { "on" } else { "shadow" }
+                "front: work route on ({}, split {})",
+                if on { "on" } else { "shadow" },
+                split.as_str()
             );
+            work_route::set_split(split);
             work_route::enable(pool.clone(), on);
         }
         Ok(m) => eprintln!("front: work route off — missing privileges {m:?}"),
