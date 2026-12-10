@@ -8,6 +8,7 @@ import { splitMentions } from '../lib/mention';
 import { splitLinks, type LinkTarget, type BodyPart } from '../lib/link';
 import { planRefRoots } from '../lib/planRef';
 import { PlanRefChip } from './PlanRefChip';
+import { MessageRefChip, withAttachmentUuids } from './RefChips';
 import { extractPreviewUrls, mentionTargetKey, renderMentions } from '@harkroom/shared';
 import { splitCode } from '../lib/code';
 import { parseBlocks, type Align, type Block, type Emphasis, type Inline } from '../lib/markdown';
@@ -157,13 +158,23 @@ async function followLink(target: LinkTarget, t: Translate, openMessage: (messag
  *    한 번만 간다 — 같은 조회를 두 번 띄우면 늦게 끝난 쪽이 강조를 덮는다.
  * 바깥 링크는 OS 로 넘기는 순간 끝나므로 진행 표시는 앱 안 링크에만 실질적으로 보인다.
  */
-function BodyLink({ label, href, target, t }: { label: string; href: string; target: LinkTarget; t: Translate }) {
+function BodyLink({ label, href, target, t, chip = true }: { label: string; href: string; target: LinkTarget; t: Translate; chip?: boolean }) {
   const [busy, setBusy] = useState(false);
   const view = useWindowView();
   const busyRef = useRef(false);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
-  return (
+  const activate = () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    void followLink(target, t, view.openMessage).finally(() => {
+      busyRef.current = false;
+      // 이동하면서 이 줄이 화면에서 내려갔을 수 있다 — 내려간 컴포넌트에는 쓰지 않는다.
+      if (alive.current) setBusy(false);
+    });
+  };
+  const plain = (
     <a
       // href 를 두는 이유: 마우스를 올리면 어디로 가는지 보이고 키보드로도 잡힌다.
       // 실제 이동은 우리가 한다 — 웹뷰가 스스로 따라가면 앱이 그 페이지로 바뀐다.
@@ -175,19 +186,17 @@ function BodyLink({ label, href, target, t }: { label: string; href: string; tar
       className={`rounded-sm text-link underline underline-offset-2 hover:decoration-2 active:bg-surface-hover ${busy ? 'cursor-progress bg-surface-hover opacity-70' : ''}`}
       onClick={(e) => {
         e.preventDefault();
-        if (busyRef.current) return;
-        busyRef.current = true;
-        setBusy(true);
-        void followLink(target, t, view.openMessage).finally(() => {
-          busyRef.current = false;
-          // 이동하면서 이 줄이 화면에서 내려갔을 수 있다 — 내려간 컴포넌트에는 쓰지 않는다.
-          if (alive.current) setBusy(false);
-        });
+        activate();
       }}
     >
       {label}
     </a>
   );
+  // 앱 안 글 링크는 칩으로 그린다(P2). 옛 서버(404)면 칩이 `plain` 을 그대로 돌려준다. 가는 곳은 같다.
+  if (target.kind === 'message' && chip) {
+    return <MessageRefChip messageId={target.messageId} href={href} fallback={plain} onActivate={activate} busy={busy} />;
+  }
+  return plain;
 }
 
 /**
@@ -302,12 +311,12 @@ export function MessageBody({
    */
   const planRoots = useMemo(() => planRefRoots(body), [body]);
   const anchor = (label: string, href: string, target: LinkTarget, key: string) => (
-    <BodyLink key={key} label={label} href={href} target={target} t={t} />
+    <BodyLink key={key} label={label} href={href} target={target} t={t} chip={label === href} />
   );
 
   /** 코드가 아닌 구간만 멘션·링크 조각으로 나눠 그린다. */
   const renderPart = (p: BodyPart, key: string) => {
-    if (p.kind === 'text') return <span key={key}>{p.text}</span>;
+    if (p.kind === 'text') return <span key={key}>{withAttachmentUuids(p.text)}</span>;
     if (p.kind === 'link') return anchor(p.text, p.text, p.target, key);
     if (p.kind === 'planRef') return planRoots.has(p.ref.rootId) ? <PlanRefChip key={key} planRef={p.ref} /> : <span key={key}>{p.text}</span>;
     const isGroup = (p as { isGroup?: boolean }).isGroup === true;
