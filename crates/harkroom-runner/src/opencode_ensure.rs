@@ -52,6 +52,8 @@ pub struct EnsureOpencodeHome<'a> {
     /// 사람 data 폴더(`$XDG_DATA_HOME/<app>` 또는 `~/.local/share/<app>`) — 로그인 `auth.json` 이 여기 있다.
     pub user_data_dir: &'a Path,
     pub provider_lane: Option<LaneHome<'a>>,
+    /// 풀 계정 홈(H11c-2 C k2) — 사람 설정에서 물려받는 `provider` 블록의 키 칸을 뺀다([`strip_provider_secrets`]).
+    pub strip_provider_secrets: bool,
 }
 
 #[derive(Debug)]
@@ -105,6 +107,64 @@ pub fn ensure_opencode_home(o: &EnsureOpencodeHome<'_>) -> Result<PathBuf, Ensur
         Duration::from_secs(30),
         || ensure_unlocked(o),
     )
+}
+
+/// 풀 계정 홈이 사람 설정에서 물려받는 `provider` 블록에서 자격 칸을 뺀다(H11c-2 C k2, security s155 막음 2). 풀 턴은 **그 계정의**
+/// `auth.json` 으로만 돌아야 하는데, 사람 설정의 provider 블록에 키가 박혀 있으면 그 키가 계정 로그인보다 먼저 쓰여 풀 턴이 사람
+/// 자격으로 돈다. 빼는 목록(deny-list)은 제공자마다 다른 자격 칸(bedrock `accessKeyId`·`secretAccessKey`·`sessionToken`·`profile`,
+/// 박힌 `headers` 등)을 놓치므로 **허용 목록**으로 간다:
+/// - 모든 provider 의 `options` 는 [`POOL_PROVIDER_OPTIONS`](주소·시간 조절 칸)만 남기고 다 뺀다.
+/// - 모든 provider 의 모델(`models.<id>`)에서 `headers` 칸, 모델 `options` 의 `apiKey`·`headers` 를 뺀다(모델 options 의 나머지는
+///   추론 설정이라 둔다).
+/// - 블록 어디든 opencode 치환 꼴 `{env:…}`·`{file:…}` 가 든 글자 값 — 그 칸째로 뺀다(사람 env·사람 파일의 비밀을 끌어온다).
+///
+/// 나머지(모델 표·이름·`npm` 등)는 그대로 둔다 — 제공자·모델 고르기는 사람 설정을 따른다.
+pub fn strip_provider_secrets(provider: &mut Value) {
+    if let Value::Object(providers) = provider {
+        for (_, p) in providers.iter_mut() {
+            let Value::Object(p) = p else { continue };
+            if let Some(Value::Object(opts)) = p.get_mut("options") {
+                opts.retain(|k, _| POOL_PROVIDER_OPTIONS.contains(&k.as_str()));
+            }
+            if let Some(Value::Object(models)) = p.get_mut("models") {
+                for (_, m) in models.iter_mut() {
+                    let Value::Object(m) = m else { continue };
+                    m.remove("headers");
+                    if let Some(Value::Object(o)) = m.get_mut("options") {
+                        o.remove("apiKey");
+                        o.remove("headers");
+                    }
+                }
+            }
+        }
+    }
+    drop_substitutions(provider);
+}
+
+/// 풀 계정 홈에서 사람 provider `options` 중 남기는 칸 — 자격이 아닌 주소·시간 조절만.
+pub const POOL_PROVIDER_OPTIONS: &[&str] = &["baseURL", "timeout", "chunkTimeout", "setCacheKey"];
+
+fn has_substitution(s: &str) -> bool {
+    s.contains("{env:") || s.contains("{file:")
+}
+
+/// 치환 꼴 글자를 품은 칸을 지운다(객체는 그 키째, 배열은 그 원소째).
+fn drop_substitutions(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            m.retain(|_, x| !matches!(x, Value::String(s) if has_substitution(s)));
+            for x in m.values_mut() {
+                drop_substitutions(x);
+            }
+        }
+        Value::Array(a) => {
+            a.retain(|x| !matches!(x, Value::String(s) if has_substitution(s)));
+            for x in a.iter_mut() {
+                drop_substitutions(x);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn private_dir(dir: &Path) -> io::Result<()> {
@@ -182,6 +242,11 @@ fn ensure_unlocked(o: &EnsureOpencodeHome<'_>) -> Result<PathBuf, EnsureError> {
             if let Some(v) = user.get(k) {
                 inherited.insert(k.into(), v.clone());
             }
+        }
+        if o.strip_provider_secrets
+            && let Some(p) = inherited.get_mut("provider")
+        {
+            strip_provider_secrets(p);
         }
     }
     let model = inherited.get("model").filter(|v| v.is_string()).cloned();

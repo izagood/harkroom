@@ -103,7 +103,7 @@ impl LaneSource {
     }
 
     /// claude 밖에서 러너가 자기 계정 축을 세울 하네스들(H11c-2 B1) — 등록부 `pool_turns` 줄 가운데 claude 를 뺀 것.
-    /// 지금은 codex 하나다(opencode·kilo·pi·omp 는 러너 연결 전이라 `pool_turns` 거짓). lane 러너는 부르지 않는다.
+    /// C(H11c-2) 부터 codex·opencode·kilo·pi 다(omp 는 D 까지 `pool_turns` 거짓). lane 러너는 부르지 않는다.
     pub fn pool_axis_sources(
         env: &BTreeMap<String, String>,
         home: &Path,

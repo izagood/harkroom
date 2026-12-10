@@ -66,6 +66,7 @@ fn non_lane_inherits_only_provider_and_model_and_links_login() {
         user_config_dir: &cfg,
         user_data_dir: &data,
         provider_lane: None,
+        strip_provider_secrets: false,
     };
     ensure_opencode_home(&o).unwrap();
     let file = opencode_config_file(&home, &OPENCODE_APP);
@@ -114,6 +115,7 @@ fn unexpected_auth_link_fails_and_own_login_is_kept() {
         user_config_dir: &cfg,
         user_data_dir: &data,
         provider_lane: None,
+        strip_provider_secrets: false,
     };
     assert!(matches!(
         ensure_opencode_home(&o),
@@ -151,6 +153,7 @@ fn lane_uses_no_person_config_or_login() {
             skills_dir: None,
             channel: Some((ch_id, &allows)),
         }),
+        strip_provider_secrets: false,
     })
     .unwrap();
     let c = read(&opencode_config_file(&home, &OPENCODE_APP));
@@ -187,6 +190,7 @@ fn symlinked_home_is_refused() {
         user_config_dir: &cfg,
         user_data_dir: &data,
         provider_lane: None,
+        strip_provider_secrets: false,
     });
     assert!(matches!(e, Err(EnsureError::Io(_))));
     assert_eq!(
@@ -240,6 +244,7 @@ fn lane_refuses_plain_login_file() {
         user_config_dir: &cfg,
         user_data_dir: &data,
         provider_lane: Some(LaneHome::default()),
+        strip_provider_secrets: false,
     });
     assert!(matches!(e, Err(EnsureError::LaneLoginPresent)));
     assert_eq!(

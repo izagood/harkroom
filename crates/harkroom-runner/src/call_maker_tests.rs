@@ -652,6 +652,7 @@ fn opencode_home_reaches_turn_parts() {
         user_xdg_data: None,
         user_home: root.0.join("home"),
         skills_dir: None,
+        pool_account: false,
     });
     assert_eq!(parts_home(&m), (Some(home), true));
 }
@@ -736,4 +737,60 @@ fn work_key_off_keeps_old_turn_key_and_workspace() {
     assert_eq!(b_on.key, "c1/t1#w1");
     assert_eq!(b_on.parts.0, "c1/t1#w1");
     assert_ne!(workspace_of(&m, &on), w_off, "작업 턴은 폴더가 따로");
+}
+
+/// 빈 계정 뿌리로 그 하네스의 계정 축을 하나 세운다(계정 없음 — 축만 본다).
+fn empty_hub(
+    root: &std::path::Path,
+    h: harkroom_accounts::AccountHarness,
+) -> crate::account_lane::AccountLaneHub {
+    let env = std::collections::BTreeMap::from([(
+        h.accounts_dir_env().to_string(),
+        root.join(h.as_str()).to_string_lossy().into_owned(),
+    )]);
+    let source = crate::account_lane::LaneSource::harness_from_env(
+        h,
+        &env,
+        std::path::Path::new("/nonexistent-home"),
+        "00000000-0000-4000-8000-000000000001",
+    );
+    let store = Arc::new(crate::session_store::SessionStore::new(
+        root.join(format!("{}-sessions.json", h.as_str())),
+    ));
+    crate::account_lane::AccountLaneHub::start(source, store, Arc::new(|_l: &str| {})).unwrap()
+}
+
+/// H11c-2 C nit (security s146 「끝까지」) — claude 축이 붙은 러너에서도 opencode·kilo·pi 는 **자기 축이 붙지 않았으면 `None`**
+/// 이다(claude 축으로 떨어지지 않는다 — 인증 실패 표식이 claude 계정 폴더에 서지 않고, claude 계정 회전이 그 세션을 끊지 않는다).
+/// 자기 축을 붙이면 그 축이고, omp(꺼짐)는 붙여도 `None` 이다.
+#[test]
+fn hub_for_never_falls_back_to_claude_hub() {
+    use crate::adapter::AgentHarness as H;
+    use harkroom_accounts::AccountHarness as A;
+    let (mut m, _l, root) = maker("hubfor");
+    m.set_accounts(empty_hub(&root.0, A::Claude));
+    let claude = Arc::clone(m.hub_for(H::ClaudeCode).expect("claude 축"));
+    for h in [H::Opencode, H::Kilo, H::Pi, H::Omp] {
+        assert!(m.hub_for(h).is_none(), "{h:?}: 자기 축 없음 → None");
+    }
+    for (h, ah) in [
+        (H::Opencode, A::Opencode),
+        (H::Kilo, A::Kilo),
+        (H::Pi, A::Pi),
+        (H::Omp, A::Omp),
+    ] {
+        m.set_pool_accounts(ah, empty_hub(&root.0, ah));
+        match h {
+            H::Omp => assert!(m.hub_for(h).is_none(), "omp 는 꺼져 있다(D s148)"),
+            _ => {
+                let got = m.hub_for(h).expect("자기 축");
+                assert!(!Arc::ptr_eq(got, &claude), "{h:?}: claude 축이 아니다");
+            }
+        }
+    }
+    // 같은 계정 축(opencode·kilo 는 하네스가 달라도 각자 축)이 서로 섞이지 않는다.
+    assert!(!Arc::ptr_eq(
+        m.hub_for(H::Opencode).unwrap(),
+        m.hub_for(H::Kilo).unwrap()
+    ));
 }

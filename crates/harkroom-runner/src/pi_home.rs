@@ -503,6 +503,13 @@ pub fn ensure_pi_home_with(
         }
         let from = login_dir.join(file);
         if fs::symlink_metadata(&from).is_err() {
+            // 원본이 사라졌다(로그아웃 등) — 전에 걸어 둔 **그 원본을 가리키는** 링크가 끊긴 채 남지 않게 뗀다(H11c-2 C nit).
+            // 다른 곳을 가리키는 링크·러너 전용 파일은 건드리지 않는다.
+            if let Ok(target) = fs::read_link(&to)
+                && resolve_from(pi_home, &target) == resolve_from(pi_home, &from)
+            {
+                fs::remove_file(&to).map_err(io_err("끊긴 링크 떼기", &to))?;
+            }
             continue;
         }
         match fs::symlink_metadata(&to) {
