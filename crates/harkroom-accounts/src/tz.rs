@@ -2,12 +2,12 @@
 //!
 //! 오퍼레이터(한도 사용률 읽기)와 러너(한도가 풀리는 때)가 같이 쓴다 — 원래 오퍼레이터의 `provider_usage/tz.rs` 였다.
 //!
-//! 유닉스는 새 의존 없이 OS 의 zoneinfo(TZif, RFC 8536)를 직접 읽는다. Windows 에는 그 파일이 없어 같은 TZif
-//! 바이트를 내장한 표(`tzdb_data`, Windows 빌드에만 들어감)에서 꺼내 같은 파서로 읽는다. 명시 전이 뒤의
+//! 유닉스는 새 의존 없이 OS 의 zoneinfo(TZif, RFC 8536)를 직접 읽는다. Windows 는 디스크를 읽지 않고 같은 TZif
+//! 바이트를 내장한 표(`tzdb_data`, Windows 빌드에만 들어감)에서만 꺼내 같은 파서로 읽는다. 명시 전이 뒤의
 //! 시각은 파일 끝 POSIX TZ 규칙(`PST8PDT,M3.2.0,M11.1.0` 꼴, `M` 규칙만)으로 잰다. 못 읽으면 `None`
 //! — TS 가 모르는 시간대에서 `null` 을 내는 것과 같다.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 그레고리력 날짜 → 1970-01-01 부터의 일 수(Howard Hinnant days_from_civil). `d` 가 달을 넘쳐도
 /// 선형으로 이어진다(`Date.UTC` 의 넘침과 같다).
@@ -86,26 +86,37 @@ fn be(b: &[u8], at: usize, n: usize) -> Option<i64> {
 }
 
 pub fn load(name: &str) -> Option<Zone> {
+    load_with(name, |p| std::fs::read(p).ok())
+}
+
+/// [`load`] 의 몸통 — 파일 읽기를 받아 시험이 「Windows 는 파일을 읽지 않는다」를 잴 수 있게 한다.
+fn load_with(name: &str, read_file: impl FnOnce(&Path) -> Option<Vec<u8>>) -> Option<Zone> {
     if let Some(z) = fixed_utc(name) {
         return Some(z);
     }
+    // 이름 검사가 어느 조회보다 먼저다 — 내장 표도 이 검사를 지난 이름만 본다.
     let path = zone_path(name)?;
-    match std::fs::read(path) {
-        Ok(bytes) => parse_tzif(&bytes),
-        // 이름 검사(`zone_path`)를 지난 이름만 여기 온다. 유닉스는 내장 표가 없어 지금처럼 `None`.
-        Err(_) => parse_tzif(embedded_tzif(name)?),
-    }
+    load_checked(name, &path, read_file)
 }
 
-/// 내장 시간대 표 — Windows 만(OS zoneinfo 가 없다). `TZDIR` 에 파일이 있으면 그쪽이 먼저다.
-#[cfg(windows)]
-fn embedded_tzif(name: &str) -> Option<&'static [u8]> {
-    tzdb_data::find_raw(name.as_bytes())
-}
-
+/// 유닉스: OS zoneinfo 파일(TZif)만 읽는다.
 #[cfg(not(windows))]
-fn embedded_tzif(_name: &str) -> Option<&'static [u8]> {
-    None
+fn load_checked(
+    _name: &str,
+    path: &Path,
+    read_file: impl FnOnce(&Path) -> Option<Vec<u8>>,
+) -> Option<Zone> {
+    parse_tzif(&read_file(path)?)
+}
+
+/// Windows: 내장 시간대 표만 쓴다 — 디스크의 zoneinfo 는 읽지 않는다(`TZDIR` 도 보지 않는다).
+#[cfg(windows)]
+fn load_checked(
+    name: &str,
+    _path: &Path,
+    _read_file: impl FnOnce(&Path) -> Option<Vec<u8>>,
+) -> Option<Zone> {
+    parse_tzif(tzdb_data::find_raw(name.as_bytes())?)
 }
 
 /// UTC 별칭은 zoneinfo 파일 없이 오프셋 0 으로 읽는다 — Windows 에는 `/usr/share/zoneinfo` 가 없어서
@@ -144,9 +155,15 @@ pub fn parse_tzif(b: &[u8]) -> Option<Zone> {
         Some(c)
     };
     let [isut, isstd, leap, timecnt, typecnt, charcnt] = counts(0)?;
-    let v1_len = timecnt * 5 + typecnt * 6 + charcnt + leap * 8 + isstd + isut;
+    let v1_len = timecnt
+        .checked_mul(5)?
+        .checked_add(typecnt.checked_mul(6)?)?
+        .checked_add(charcnt)?
+        .checked_add(leap.checked_mul(8)?)?
+        .checked_add(isstd)?
+        .checked_add(isut)?;
     let (base, tsz, [isut, isstd, leap, timecnt, typecnt, charcnt]) = if *b.get(4)? >= b'2' {
-        let h2 = 44 + v1_len;
+        let h2 = v1_len.checked_add(44)?;
         if b.get(h2..h2 + 4)? != b"TZif" {
             return None;
         }
@@ -155,6 +172,13 @@ pub fn parse_tzif(b: &[u8]) -> Option<Zone> {
         (44, 4, [isut, isstd, leap, timecnt, typecnt, charcnt])
     };
     if typecnt == 0 {
+        return None;
+    }
+    // 머리의 개수는 믿을 수 없는 입력이다 — 할당하기 전에 그만큼의 바이트가 실제로 있는지 본다.
+    let body = timecnt
+        .checked_mul(tsz + 1)?
+        .checked_add(typecnt.checked_mul(6)?)?;
+    if b.len() < base.checked_add(body)? {
         return None;
     }
     let mut trans = Vec::with_capacity(timecnt);
@@ -354,6 +378,37 @@ mod iana_zone_tests {
         assert_eq!(ny.offset_at(at(2060, 1, 15, 12)), -5 * 3_600);
         let kolkata = load("Asia/Kolkata").expect("Asia/Kolkata");
         assert_eq!(kolkata.offset_at(at(2026, 6, 1, 0)), 19_800);
+    }
+
+    /// Windows 는 디스크의 zoneinfo 를 읽지 않고 내장 표만 쓴다. 유닉스는 파일만 읽는다(내장 표 없음).
+    #[test]
+    fn windows_reads_embedded_table_only() {
+        let read = std::cell::Cell::new(false);
+        let z = load_with("Asia/Seoul", |_| {
+            read.set(true);
+            None
+        });
+        if cfg!(windows) {
+            assert!(!read.get(), "Windows 는 파일을 읽지 않는다");
+            assert_eq!(
+                z.expect("내장 표").offset_at(at(2026, 12, 10, 0)),
+                9 * 3_600
+            );
+        } else {
+            assert!(read.get());
+            assert!(z.is_none(), "유닉스는 파일이 없으면 None");
+        }
+    }
+
+    /// 머리의 개수가 본문보다 크면 할당하기 전에 거절한다.
+    #[test]
+    fn rejects_counts_larger_than_body() {
+        let mut b = vec![0u8; 44];
+        b[0..4].copy_from_slice(b"TZif");
+        b[4] = 0; // v1
+        b[32..36].copy_from_slice(&i32::MAX.to_be_bytes()); // timecnt
+        b[36..40].copy_from_slice(&1u32.to_be_bytes()); // typecnt
+        assert!(parse_tzif(&b).is_none());
     }
 
     #[test]

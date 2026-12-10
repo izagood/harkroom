@@ -53,7 +53,7 @@ fn home_pool(root: &Path, default_pool: Option<&str>) {
 #[test]
 fn reserved_default_resolves_to_the_default_pool_when_no_default_dir() {
     for dp in [Some("home"), None] {
-        let root = tmp(&format!("alias-{dp:?}"));
+        let root = tmp(&format!("alias-{}", dp.unwrap_or("none")));
         home_pool(&root, dp);
         let size =
             operator(&root, CODEX_DEFAULT_POOL).expect("오퍼레이터가 default 를 알아야 한다");

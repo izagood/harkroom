@@ -14,7 +14,7 @@ serde_json = "=1.0.154"
 regex = { version = "=1.13.1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
 
 # Windows 에는 OS zoneinfo(`/usr/share/zoneinfo`)가 없다 — IANA 시간대(TZif) 바이트를 내장한 표로 읽는다(tz.rs `load`).
-# 유닉스 빌드에는 들어가지 않는다. tzdata 판은 이 크레이트 판에 묶인다(0.2.6 = 2026f). unsafe 없음(`forbid(unsafe_code)`),
+# 유닉스 빌드에는 들어가지 않는다. tzdata 판은 이 크레이트 판에 묶인다(0.2.5 = 2026b). unsafe 없음(`forbid(unsafe_code)`),
 # 딸린 의존은 tz-rs 하나(역시 unsafe 없음·의존 없음).
 [target.'cfg(windows)'.dependencies]
-tzdb_data = { version = "=0.2.6", default-features = false }
+tzdb_data = { version = "=0.2.5", default-features = false }
