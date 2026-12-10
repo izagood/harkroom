@@ -60,6 +60,8 @@ import { ConfirmDialog } from '../ConfirmDialog';
 import { Menu } from '../Menu';
 import { Button, Field, SettingsGroup, SettingsPage, TextInput } from './primitives';
 import { ProviderSection } from './ProviderSection';
+import { PoolCard } from './PoolCard';
+import { usePoolDevices } from './usePoolDevices';
 import { AccountRowsSkeleton, ProviderUsageBars, ProviderUsageSkeleton, UsageRefreshControl } from './ProviderUsageBars';
 import { ClaudeAssignThresholdsRow } from './ClaudeAssignThresholds';
 import { refreshKey, usageFor, usageUpdatedAt, useProviderUsage } from '../../lib/providerUsage';
@@ -82,6 +84,7 @@ function harnessSection(harness: string) {
       <ProviderSection
         icon={HARNESS_ICON[harness] ?? 'opencode'}
         title={HARNESS_TITLE[harness] ?? harness}
+        titleHidden
         description={description ?? ''}
         testId={`provider-${harness}`}
         actions={actions}
@@ -213,6 +216,7 @@ export function HarnessAccountsSection({ spec, embedded = false, onOpenAgent }: 
   const t = useT();
   const locale = useLocale();
   const api = harnessAccountsApi(spec);
+  const poolDevices = usePoolDevices();
   /** 시험 id 머리 — claude 칸은 옛 id 그대로(`claude-…`). */
   const tid = spec.harness;
   const Shell = embedded ? sectionShell(spec.harness) : StandalonePage;
@@ -480,45 +484,22 @@ export function HarnessAccountsSection({ spec, embedded = false, onOpenAgent }: 
       )}
 
       {snap?.pools.map((pool) => {
-        // 카드 제목을 쓰지 않는다 — 풀 이름을 카드 제목과 본문에 두 번 그리면 화면이
-        // 같은 말을 반복하고, 이름으로 요소를 찾는 쪽(테스트·스크린리더)이 둘 중 어느
-        // 것인지 알 수 없다.
+        // 하네스와 상관없이 같은 풀 카드(P2 `PoolCard`)에 담는다 — 제목은 풀 이름, 기기 칩은 서버 `presence[]`, 「이 기기」는
+        // 이 앱이 도는 기기(실행 자격 화면 개선 P4). 계정 줄은 이 화면의 것(메뉴·다시 로그인·관문 줄)을 카드 본문으로 둔다.
+        const poolName = pool.name || t('claudeAccounts.pool.ungrouped');
         return (
-        <SettingsGroup key={pool.name || '(default)'}>
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
-            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-              <span className="font-medium text-fg">{pool.name || t('claudeAccounts.pool.ungrouped')}</span>
-              {snap.defaultPool === pool.name && (
-                <span className="rounded-row border border-border px-1.5 text-meta uppercase tracking-wide text-fg-muted">
-                  {t('claudeAccounts.pool.defaultBadge')}
-                </span>
-              )}
-              <span className="text-meta text-fg-subtle">
-                {snap.defaultPool === pool.name
-                  ? t('claudeAccounts.pool.defaultNote')
-                  : t('claudeAccounts.pool.accountCount', { count: pool.accounts.length })}
-                {/*
-                  **순서의 뜻이 바뀌었다(C ③).** 러너는 새 스레드를 점수(주간 여유 ÷ 초기화까지
-                  남은 시간) 순으로 나누고, 설정의 `order` 는 동점일 때의 순서다(`writeConfig` 가
-                  화면 순서를 그대로 쓴다). 그래서 이 표는 여전히 점수로 정렬하지 않는다 —
-                  점수는 몇 분마다 바뀌고, 사람이 정한 순서가 화면에서 사라지면 안 된다.
-                */}
-                {pool.accounts.length > 1 && ` · ${t('claudeAccounts.pool.orderNote')}`}
-              </span>
-              {/*
-                풀린 계정 수를 풀 머리에 센다(designer 시안 ③) — 아래 줄을 훑지 않아도 풀이 얼마나 남았는지
-                보인다. 하나도 없으면 아무것도 그리지 않는다.
-              */}
-              {(() => {
-                // 러너 표식이 있는 계정만 센다 — 사용량 401 만으로는 「풀렸을 수 있다」일 뿐이다(designer q1).
-                const out = pool.accounts.filter((a) => a.authFailure).length;
-                return out > 0 ? (
-                  <span className="text-meta text-warning" data-testid={`${tid}-pool-signed-out-${pool.name}`}>
-                    {t('claudeAccounts.pool.signedOutSummary', { count: out, total: pool.accounts.length })}
-                  </span>
-                ) : null;
-              })()}
-            </div>
+        <PoolCard
+          key={pool.name || '(default)'}
+          harness={spec.runnerHarness}
+          name={poolName}
+          isDefault={!!pool.name && snap.defaultPool === pool.name}
+          devices={pool.name ? poolDevices.devicesOf(spec.runnerHarness, pool.name) : null}
+          thisDeviceId={poolDevices.thisDeviceId}
+          // 머리줄의 로그아웃 수는 러너 표식이 있는 계정만 센다 — 사용량 401 만으로는 「풀렸을 수 있다」일 뿐이다(designer q1).
+          accounts={pool.accounts.map((a) => ({ name: a.name, loggedOut: !!a.authFailure, usage: null }))}
+          usageKnown={usageKind !== null}
+          nowMs={providerSnap?.measuredAtMs ?? 0}
+          actions={(
             <div className="flex items-center gap-3">
               {pool.name && snap.defaultPool !== pool.name && (
                 <Button onClick={() => void writeConfig({ defaultPool: pool.name })}>
@@ -562,8 +543,17 @@ export function HarnessAccountsSection({ spec, embedded = false, onOpenAgent }: 
                 </span>
               )}
             </div>
-          </div>
-
+          )}
+        >
+          {/* 순서의 뜻(C ③): 러너는 점수 순으로 나누고 설정 순서는 동점일 때의 순서다 — 카드 머리줄이 계정 수를 세므로 이 말만 남긴다. */}
+          {(pool.accounts.length > 1 || (!!pool.name && snap.defaultPool === pool.name)) && (
+            <div className="px-4 py-2 text-meta text-fg-subtle">
+              {[
+                !!pool.name && snap.defaultPool === pool.name ? t('claudeAccounts.pool.defaultNote') : null,
+                pool.accounts.length > 1 ? t('claudeAccounts.pool.orderNote') : null,
+              ].filter(Boolean).join(' · ')}
+            </div>
+          )}
           {/* 기준은 `pools.json` 에만 산다 — 평평한 구조(이름 없는 풀)에는 적을 자리가 없다. */}
           {hasThresholds && pool.name && pool.accounts.length > 1 && (
             <ClaudeAssignThresholdsRow
@@ -757,6 +747,11 @@ export function HarnessAccountsSection({ spec, embedded = false, onOpenAgent }: 
                 </div>
               ) : usageLoading ? (
                 <div className="px-4 pb-2.5"><ProviderUsageSkeleton /></div>
+              ) : usageKind === null ? (
+                // 사용량 출처가 없는 하네스(Kilo 등) — 막대 자리에 빈칸 대신 「사용량 모름」(P2 카드와 같은 말).
+                <div className="px-4 pb-2.5 text-meta text-fg-subtle" data-testid={`${tid}-usage-unknown-${pool.name}-${a.name}`}>
+                  {t('poolCard.usageUnknown')}
+                </div>
               ) : null}
               </div>
             );
@@ -771,7 +766,7 @@ export function HarnessAccountsSection({ spec, embedded = false, onOpenAgent }: 
               {t('claudeAccounts.terminal.back', { account: terminalBack })}
             </div>
           )}
-        </SettingsGroup>
+        </PoolCard>
         );
       })}
 

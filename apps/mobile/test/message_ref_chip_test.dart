@@ -3,10 +3,11 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/api/api_client.dart';
+import 'package:harkroom/api/models.dart';
 import 'package:harkroom/i18n/i18n.dart';
-import 'package:harkroom/markdown/markdown_view.dart';
 import 'package:harkroom/screens/message_ref_chip.dart';
 import 'package:harkroom/screens/message_ref_sheet.dart';
+import 'package:harkroom/screens/message_tile.dart';
 import 'package:harkroom/session/session_store.dart';
 import 'package:harkroom/state/app_scope.dart';
 import 'package:harkroom/state/app_state.dart';
@@ -24,6 +25,7 @@ const _missing = '44444444-4444-4444-8444-444444444444';
 const _att = '55555555-5555-4555-8555-555555555555';
 
 var _previewStatus = 200;
+var _attStatus = 200;
 
 MockClient _client() => MockClient((req) async {
       final path = req.url.path;
@@ -62,6 +64,7 @@ MockClient _client() => MockClient((req) async {
         });
       }
       if (path == '/attachments/meta') {
+        if (_attStatus != 200) return _json({'error': {'code': 'x', 'message': 'x'}}, _attStatus);
         return _json({
           'attachments': [
             {'id': _att, 'state': 'ok', 'filename': 'report.pdf', 'contentType': 'application/pdf', 'sizeBytes': 43008, 'messageId': null},
@@ -106,8 +109,23 @@ Future<void> _settle(WidgetTester tester) async {
 Widget _chip(String id, {String? root, DateTime? before, VoidCallback? onOpen}) =>
     MessageRefChip(messageId: id, text: 'harkroom://message/$id', onOpen: onOpen ?? () {}, currentRootId: root, before: before);
 
+Widget _body(String body) => Builder(
+      builder: (context) => messageMarkdownBody(
+        context,
+        body,
+        MessageRow(
+          id: 'self', seq: 1, channelId: 'c1', threadRootId: null, authorId: 'me-1', body: body, kind: MessageKind.user,
+          meta: const {}, createdAt: DateTime.utc(2026, 12, 2), editedAt: null, reactions: const [],
+          attachments: const [], replyCount: 0,
+        ),
+      ),
+    );
+
 void main() {
-  setUp(() => _previewStatus = 200);
+  setUp(() {
+    _previewStatus = 200;
+    _attStatus = 200;
+  });
 
   testWidgets('ok·locked·deleted·missing 칩 — 잠긴 칩에는 작성자가 없다', (tester) async {
     final app = (await tester.runAsync(_boot))!;
@@ -152,32 +170,32 @@ void main() {
     expect(app.messagePreviews.unsupported, isTrue);
   });
 
-  testWidgets('본문의 맨 글 링크는 칩, 첨부 id 는 ok 일 때 📎 칩, https 는 그대로', (tester) async {
+  testWidgets('본문의 맨 글 링크는 칩, 첨부 id 는 묻는 중이면 막대 칩·ok 면 📎 칩·없으면 글자, https 는 그대로', (tester) async {
     final app = (await tester.runAsync(_boot))!;
     addTearDown(app.dispose);
-    await _pump(
-      tester,
-      app,
-      ListenableBuilder(
-        listenable: app.attachmentPreviews,
-        builder: (context, _) => MarkdownBody(
-          'see harkroom://message/$_ok and $_att and $_missing and https://example.com',
-          openMessage: (_) async {},
-          messageRefChip: (id, text, onTap) => MessageRefChip(messageId: id, text: text, onOpen: onTap),
-          attachmentRefChip: (id, text) {
-            final p = app.attachmentPreviews[id];
-            if (p != null && p.ok) return AttachmentRefChip(attachmentId: id, text: text);
-            app.attachmentPreviews.request(id);
-            return null;
-          },
-        ),
-      ),
-    );
+    await _pump(tester, app, _body('see harkroom://message/$_ok and $_att and $_missing and https://example.com'));
+    // 묻는 중 — 맨 uuid 가 아니라 회색 막대 칩이 자리를 잡는다(designer n1).
+    expect(find.byKey(const Key('att-ref-loading-$_att')), findsOneWidget);
+    expect(find.textContaining(_att), findsNothing);
     await _settle(tester);
     await _settle(tester);
     expect(find.byKey(const Key('msg-ref-chip-$_ok')), findsOneWidget);
     expect(find.text('📎 report.pdf · 42KB'), findsOneWidget);
+    // 첨부가 아닌 uuid(답이 missing)는 글자 그대로 돌아간다.
     expect(find.byKey(const Key('att-ref-chip-$_missing')), findsNothing);
+    expect(find.byKey(const Key('att-ref-loading-$_missing')), findsNothing);
+  });
+
+  testWidgets('첨부 요약을 못 받으면 「📎 첨부 · 불러오지 못함」 칩 — 맨 uuid 를 그리지 않는다(designer n1)', (tester) async {
+    final app = (await tester.runAsync(_boot))!;
+    addTearDown(app.dispose);
+    _attStatus = 500;
+    await _pump(tester, app, _body('file $_att'));
+    await _settle(tester);
+    await _settle(tester);
+    expect(find.byKey(const Key('att-ref-failed-$_att')), findsOneWidget);
+    expect(find.text('📎 첨부 · 불러오지 못함'), findsOneWidget);
+    expect(find.textContaining(_att), findsNothing);
   });
 
   testWidgets('「↑ 위 글」은 스레드 화면에서 링크한 글이 앞일 때만(n4)', (tester) async {

@@ -195,6 +195,8 @@ abstract class Strings {
   String get msgRefMissing;
   /// 글 링크 칩 — 미리보기를 못 받았다.
   String get msgRefFailed;
+  /// 첨부 칩 — 첨부 요약을 못 받았다.
+  String get attRefFailed;
   /// 글 링크 칩 — 지금 보는 스레드 안의 글.
   String get msgRefAbove;
   /// 글 링크 칩의 화면 읽기 라벨. `{author}`·`{excerpt}` 자리.
@@ -1839,6 +1841,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'msgRefDeleted': s.msgRefDeleted,
       'msgRefMissing': s.msgRefMissing,
       'msgRefFailed': s.msgRefFailed,
+      'attRefFailed': s.attRefFailed,
       'msgRefAbove': s.msgRefAbove,
       'msgRefSemantics': s.msgRefSemantics,
       'msgRefOpen': s.msgRefOpen,

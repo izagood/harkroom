@@ -1696,6 +1696,8 @@ class StringsEn implements Strings {
   @override
   String get msgRefFailed => 'Message · couldn’t load';
   @override
+  String get attRefFailed => 'Attachment · couldn’t load';
+  @override
   String get msgRefAbove => '↑ above';
   @override
   String get msgRefSemantics => '{author}’s message: {excerpt}';
