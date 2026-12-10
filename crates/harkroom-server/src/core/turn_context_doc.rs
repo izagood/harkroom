@@ -1251,7 +1251,7 @@ fn answered_card(row: &Value) -> Option<&Value> {
 }
 
 /// 항목 하나의 글 — 사람 글은 원문 그대로(이스케이프), 카드는 물음 한 줄 + 고른 답.
-fn human_entry(row: &Value) -> Option<(i64, String, String)> {
+fn human_entry(row: &Value, card_q_max: usize) -> Option<(i64, String, String)> {
     // 자동화 글은 작성자가 자동화 주인(사람)·kind user 라 거르기를 지나지만 사람이 그때 쓴 말이 아니다 — 서버의 다른 「사람
     // 원인」 판정(`not (meta ? 'automation')`)과 같이 뺀다.
     if row.get("meta").and_then(|m| m.get("automation")).is_some() {
@@ -1283,7 +1283,7 @@ fn human_entry(row: &Value) -> Option<(i64, String, String)> {
             hw_one(hw_str(ask, "answeredAt").unwrap_or("")),
         );
         let question = hw_one(body);
-        let short = hw_cut(&question, CARD_QUESTION_MAX_CHARS);
+        let short = hw_cut(&question, card_q_max);
         let question = if short.len() < question.len() {
             format!("{short}…")
         } else {
@@ -1333,6 +1333,11 @@ pub struct HumanWordsWindow<'a> {
     pub index_dropped: bool,
     /// s131 — 카드 답 항목을 접을 때 물음(에이전트 글)을 짧게 자르고 답(사람 말)을 먼저 남긴다([`hw_fold_card`]).
     pub card_answer_first: bool,
+    /// s137 — 긴 스레드 보완(결정 1~6): 카드 물음 80자·권한 묶음 3개·상태 묻기 묶음·글 하나 상한·색인 3,000자/한 줄 48자·
+    /// 옛 말 3개 보호. 서버 `turn.context`([`HumanWordsWindow::ec6_rooted`])만 켠다.
+    pub widen: bool,
+    /// s137 — 결정 장부가 비었는가(읽기에 성공했고 보이는 줄이 0). 사람 말이 밀렸으면 장부에 올리라는 힌트를 단다.
+    pub ledger_empty: bool,
 }
 
 impl HumanWordsWindow<'_> {
@@ -1345,6 +1350,8 @@ impl HumanWordsWindow<'_> {
             root: None,
             index_dropped: false,
             card_answer_first: false,
+            widen: false,
+            ledger_empty: false,
         }
     }
 }
@@ -1359,6 +1366,8 @@ impl<'a> HumanWordsWindow<'a> {
             root: None,
             index_dropped: false,
             card_answer_first: false,
+            widen: false,
+            ledger_empty: false,
         }
     }
 
@@ -1371,6 +1380,7 @@ impl<'a> HumanWordsWindow<'a> {
             root: Some(root),
             index_dropped: true,
             card_answer_first: true,
+            widen: true,
             ..Self::ec6(priority)
         }
     }
@@ -1389,6 +1399,80 @@ pub const HUMAN_WORDS_INDEX_MAX_CHARS: usize = 2_000;
 /// s131 — 색인 한 줄의 첫 말 글자 수 범위. 뺀 말이 적으면 길게, 많으면 짧게 — 자리 / 뺀 수로 정한다.
 const INDEX_GIST_MIN: usize = 24;
 const INDEX_GIST_MAX: usize = 80;
+/// s137(결정 4) — 넓힌 색인: 자리 3,000자(원문 창 남은 자리의 절반까지), 한 줄 첫 말 하한 48자.
+pub const HUMAN_WORDS_INDEX_WIDE_MAX_CHARS: usize = 3_000;
+const INDEX_WIDE_GIST_MIN: usize = 48;
+/// s137(결정 1) — 색인이 넘칠 때 늘 남기는 가장 옛 말 수(스레드 범위를 정한 앞쪽 말). 나머지는 새 것부터 남긴다.
+const INDEX_PROTECT_OLDEST: usize = 3;
+/// s137(결정 2) — 카드 물음(에이전트 글)은 늘 이만큼만, 권한·머지 묶음 줄에는 이만큼만 하나씩 적는다.
+const WIDE_CARD_QUESTION_MAX_CHARS: usize = HUMAN_WORDS_FOLD_CARD_QUESTION_CHARS;
+const WIDE_GRANT_BUNDLE_SHOWN: usize = 3;
+/// s137(결정 5) — 원문 창에서 글 하나에 주는 자리 상한(가장 새 글은 더 넓게). 긴 붙여넣기 하나가 창을 다 먹지 않게.
+pub const HUMAN_WORDS_ENTRY_MAX_CHARS: usize = 1_500;
+pub const HUMAN_WORDS_NEWEST_MAX_CHARS: usize = 3_000;
+/// 상태 묻기 묶음 줄에 seq 를 하나씩 적는 수(새 것부터).
+const STATUS_BUNDLE_SHOWN: usize = 6;
+
+/// s137(결정 3) — 글 전체가 상태 묻기·「계속 진행해」뿐인 짧은 사람 말인가. 좁힌 규칙(P2b′): 앞 멘션을 걷고 빈칸·끝 문장부호를
+/// 뺀 글이 정해진 꼴과 **통째로** 같을 때만 — 숫자·PR·화살표·링크가 하나라도 붙으면 꼴과 달라져 묶지 않는다.
+fn is_status_only(text: &str) -> bool {
+    let body = text.split_once('\n').map_or("", |(_, b)| b);
+    let norm: String = body
+        .split_whitespace()
+        .skip_while(|w| w.starts_with('@') || w.starts_with("&lt;@"))
+        .collect::<Vec<_>>()
+        .concat();
+    let norm = norm.trim_end_matches(['.', '?', '!', '~', '…']);
+    if norm.is_empty() || hw_utf16(norm) > 24 {
+        return false;
+    }
+    const WHOLE: [&str; 8] = [
+        "계속진행해",
+        "계속진행해줘",
+        "계속진행",
+        "계속진행하자",
+        "계속해",
+        "계속해줘",
+        "진행해",
+        "진행해줘",
+    ];
+    if WHOLE.contains(&norm) {
+        return true;
+    }
+    const HEAD: [&str; 4] = ["진행상황", "진행현황", "행상황", "현황"];
+    const TAIL: [&str; 12] = [
+        "알려줘",
+        "알려",
+        "알려줘요",
+        "알려주세요",
+        "확인",
+        "확인해줘",
+        "확인해",
+        "정리",
+        "정리해줘",
+        "정리해",
+        "정리해주세요",
+        "",
+    ];
+    HEAD.iter().any(|h| {
+        norm.strip_prefix(h)
+            .is_some_and(|rest| TAIL.contains(&rest))
+    })
+}
+
+/// s137(결정 5) — 글 하나를 `max` 자 안으로: 머리줄은 그대로, 본문 앞부분 + 표지.
+fn hw_entry_cap(text: &str, max: usize) -> String {
+    if hw_utf16(text) <= max {
+        return text.to_owned();
+    }
+    let (head, body) = text.split_once('\n').unwrap_or((text, ""));
+    let keep = max.saturating_sub(hw_utf16(head) + 40);
+    format!(
+        "{head}\n{}…(긴 글 — 앞부분만, 원문 약 {}자는 머리줄 링크)",
+        hw_trim_entity(hw_cut(body, keep)),
+        hw_raw_len(body)
+    )
+}
 
 /// 이스케이프된 글을 자른 꼬리에 반쯤 남은 `&amp;`·`&lt;` 를 걷는다.
 fn hw_trim_entity(mut cut: String) -> String {
@@ -1472,6 +1556,11 @@ pub fn human_words_lines_with(
     let mut entries: Vec<(i64, String, String)> = Vec::new();
     let mut grants: Vec<(i64, String)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let card_q_max = if win.widen {
+        WIDE_CARD_QUESTION_MAX_CHARS
+    } else {
+        CARD_QUESTION_MAX_CHARS
+    };
     for row in human_rows
         .iter()
         .chain(card_rows.iter().filter(|r| answered_card(r).is_some()))
@@ -1487,7 +1576,7 @@ pub fn human_words_lines_with(
             }
             continue;
         }
-        if let Some(mut e) = human_entry(row)
+        if let Some(mut e) = human_entry(row, card_q_max)
             && seen.insert(e.1.clone())
         {
             if win.priority.is_some_and(|p| p.contains(&e.1))
@@ -1500,11 +1589,67 @@ pub fn human_words_lines_with(
     }
     entries.sort_by_key(|e| e.0);
     grants.sort_by_key(|g| g.0);
+    let is_pri = |id: &str| win.priority.is_some_and(|p| p.contains(id));
+    // s137(결정 5) — 글 하나 상한: 스레드를 연 글은 따로 잘리므로 빼고, 가장 새 글은 더 넓게.
+    if win.widen {
+        let last = entries.len().saturating_sub(1);
+        for (i, e) in entries.iter_mut().enumerate() {
+            if Some(e.1.as_str()) == win.root {
+                continue;
+            }
+            let cap = if i == last {
+                HUMAN_WORDS_NEWEST_MAX_CHARS
+            } else {
+                HUMAN_WORDS_ENTRY_MAX_CHARS
+            };
+            e.2 = hw_entry_cap(&e.2, cap);
+        }
+    }
+    // s137(결정 3) — 상태 묻기만 있는 짧은 말은 원문 대신 한 줄로 묶는다. 스레드를 연 글·가장 새 말·처분 안 된 말은 묶지 않는다.
+    let mut status: Vec<i64> = Vec::new();
+    if win.widen && entries.len() > 1 {
+        let last_id = entries.last().map(|e| e.1.clone());
+        entries.retain(|e| {
+            let bundle = Some(e.1.as_str()) != win.root
+                && Some(&e.1) != last_id.as_ref()
+                && !is_pri(&e.1)
+                && is_status_only(&e.2);
+            if bundle {
+                status.push(e.0);
+            }
+            !bundle
+        });
+    }
+    let status_line = (!status.is_empty()).then(|| {
+        let shown: Vec<String> = status
+            .iter()
+            .rev()
+            .take(STATUS_BUNDLE_SHOWN)
+            .rev()
+            .map(i64::to_string)
+            .collect();
+        let rest = status.len() - shown.len();
+        let more = if rest > 0 {
+            format!(" 외 {rest}개")
+        } else {
+            String::new()
+        };
+        format!(
+            "(「진행상황 알려줘」·「계속 진행해」처럼 상태만 묻는 짧은 사람 말 {}개는 한 줄로 묶었다 — seq {}{more})",
+            status.len(),
+            shown.join("·")
+        )
+    });
+    let grant_shown = if win.widen {
+        WIDE_GRANT_BUNDLE_SHOWN
+    } else {
+        GRANT_BUNDLE_SHOWN
+    };
     let grant_line = (!grants.is_empty()).then(|| {
         let shown: Vec<&str> = grants
             .iter()
             .rev()
-            .take(GRANT_BUNDLE_SHOWN)
+            .take(grant_shown)
             .map(|g| g.1.as_str())
             .collect();
         let rest = grants.len() - shown.len();
@@ -1540,7 +1685,7 @@ pub fn human_words_lines_with(
             upper.push(origin.to_owned());
         }
     }
-    if entries.is_empty() && upper.is_empty() && grant_line.is_none() {
+    if entries.is_empty() && upper.is_empty() && grant_line.is_none() && status_line.is_none() {
         return None;
     }
     let max = win.max;
@@ -1566,7 +1711,9 @@ pub fn human_words_lines_with(
     // 새것부터 자리를 채운다 — 가장 새 항목은 넘쳐도 잘라서 싣는다. 전부 들면 접지 않는다(TC4). 넘치면 원문 몫
     // (full)까지 원문, 그 뒤(더 옛 말)는 접은 꼴로 전체 상한까지, 그래도 안 들면 뺀다. 묶음 줄도 자리를 먹는다.
     // EC6 — 처분 안 된 말(priority)이 먼저 자리를 받는다(그 안에서 새 것부터), 그다음 나머지 새 것부터. 싣는 차례는 seq 다.
-    let reserved = grant_line.as_deref().map_or(0, hw_utf16) + root_n;
+    let reserved = grant_line.as_deref().map_or(0, hw_utf16)
+        + status_line.as_deref().map_or(0, hw_utf16)
+        + root_n;
     let total: usize = entries
         .iter()
         .enumerate()
@@ -1575,7 +1722,9 @@ pub fn human_words_lines_with(
         .sum();
     let fits = total <= max.saturating_sub(reserved);
     // s131 — 다 들지 않으면 색인 자리를 원문 창에서 먼저 뗀다(넘칠 때만).
-    let index_cap = if win.index_dropped && !fits {
+    let index_cap = if win.index_dropped && !fits && win.widen {
+        HUMAN_WORDS_INDEX_WIDE_MAX_CHARS.min(max.saturating_sub(reserved) / 2)
+    } else if win.index_dropped && !fits {
         HUMAN_WORDS_INDEX_MAX_CHARS.min(max.saturating_sub(reserved) / 3)
     } else {
         0
@@ -1589,7 +1738,6 @@ pub fn human_words_lines_with(
     } else {
         win.full.min(budget)
     };
-    let is_pri = |id: &str| win.priority.is_some_and(|p| p.contains(id));
     let order: Vec<usize> = (0..entries.len())
         .rev()
         .filter(|&i| is_pri(&entries[i].1))
@@ -1650,23 +1798,43 @@ pub fn human_words_lines_with(
     // s131 — 뺀 말 색인: 새 것부터 자리(index_cap)를 채우고, 넘치면 그보다 옛 것은 수로 접는다. 싣는 차례는 seq.
     let mut index_lines: Vec<(i64, String)> = Vec::new();
     let mut index_more = 0usize;
+    // s137(결정 1) — 넘치면 가장 옛 말 몇 개는 지키고(범위를 정한 앞쪽 말), 그 뒤는 새 것부터 남겨 가운데를 수로 접는다.
+    let mut protected = 0usize;
     if index_cap > 0 && dropped > 0 {
         let gone: Vec<usize> = (0..entries.len())
             .filter(|i| Some(*i) != root_at && !kept_idx.contains(i))
             .collect();
+        let gist_min = if win.widen {
+            INDEX_WIDE_GIST_MIN
+        } else {
+            INDEX_GIST_MIN
+        };
         let gist_max = (index_cap / gone.len().max(1))
             .saturating_sub(14)
-            .clamp(INDEX_GIST_MIN, INDEX_GIST_MAX);
+            .clamp(gist_min, INDEX_GIST_MAX);
+        let protect = if win.widen {
+            INDEX_PROTECT_OLDEST.min(gone.len())
+        } else {
+            0
+        };
+        let cand: Vec<usize> = gone[..protect]
+            .iter()
+            .chain(gone[protect..].iter().rev())
+            .copied()
+            .collect();
         let mut index_used = 0usize;
-        for (k, &i) in gone.iter().enumerate().rev() {
+        for (k, &i) in cand.iter().enumerate() {
             let (seq, _, text) = &entries[i];
             let line = format!("- seq {seq} · {}", index_gist(text, gist_max));
             let n = hw_utf16(&line);
             if index_used + n > index_cap {
-                index_more = k + 1;
+                index_more = cand.len() - k;
                 break;
             }
             index_used += n;
+            if k < protect {
+                protected += 1;
+            }
             index_lines.push((*seq, line));
         }
         index_lines.sort_by_key(|l| l.0);
@@ -1689,18 +1857,36 @@ pub fn human_words_lines_with(
         lines.push(format!(
             "(앞선 사람 말 {dropped}개는 자리({max}자)가 없어 원문을 뺐다 — 아래 색인(seq · 첫 말)으로 무엇이 있었는지 보고, 그 말이 지금 일의 원칙·범위에 닿으면 방향을 정하기 전에 message.read(authorKind \"human\", since seq−1)로 원문을 읽어라)"
         ));
-        if index_more > 0 {
+        let mut index_lines: Vec<String> = index_lines.into_iter().map(|l| l.1).collect();
+        if index_more > 0 && win.widen {
+            index_lines.insert(
+                protected,
+                format!(
+                    "- (가운데 사람 말 {index_more}개 더 — 색인 자리가 없어 수만 적는다. 맨 앞 옛 말 {protected}개는 범위를 정한 말일 수 있어 남겼다)"
+                ),
+            );
+        } else if index_more > 0 {
             lines.push(format!(
                 "- (그보다 옛 사람 말 {index_more}개 더 — 색인 자리가 없어 수만 적는다)"
             ));
         }
-        lines.extend(index_lines.into_iter().map(|l| l.1));
+        lines.extend(index_lines);
+        // s137(결정 6) — 장부가 비었는데 말이 밀렸으면 장부에 올리라고 알린다(강제 아님).
+        if win.widen && win.ledger_empty {
+            lines.push(
+                "(이 스레드는 결정 장부가 비어 있는데 사람 말이 자리 밖으로 밀렸다 — 위 색인에서 지금도 유효한 지시·범위·결정을 찾아 원문(message.read since seq−1)을 읽고, 답 도구의 decisions 로 장부에 올려라. 구간(span)은 조건 전체를 담게 고른다)"
+                    .to_owned(),
+            );
+        }
     }
     if win.priority.is_some_and(|p| !p.is_empty()) && entries.iter().any(|e| is_pri(&e.1)) {
         lines.push(
             "(「처분 안 됨」 표시가 붙은 말은 아직 결정 장부에 올리지도 「결정 없음」으로 처분하지도 않은 사람 말이라 자리를 먼저 받았다 — 답 도구의 decisions·noDecision 으로 처분하라)"
                 .to_owned(),
         );
+    }
+    if let Some(st) = &status_line {
+        lines.push(st.clone());
     }
     if let Some(g) = &grant_line {
         lines.push(g.clone());
@@ -1732,8 +1918,8 @@ pub fn human_words_lines_with(
 /// EC6 결정 장부 층 본문 상한 — 줄 글자(UTF-16) 합. 머리줄·꼬리줄은 세지 않는다(설계 결정 5: 장부 3,000).
 pub const DECISIONS_MAX_CHARS: usize = 3_000;
 /// 장부 한 줄에 싣는 원문 구간 상한 — 한 줄이 층을 다 먹지 않게. 넘으면 자르고 근거 링크로 넘긴다.
-/// EC10a(카드 f95fb31a 결정 1): 400 → 60 안팎. 11줄이 3,000자 안에 여유 있게 들게.
-pub const DECISION_TEXT_MAX_CHARS: usize = 60;
+/// EC10a(카드 f95fb31a 결정 1): 400 → 60 안팎. s137(결정 7): 60 → 120 — 조건이 뒤에 붙은 지시가 「…」로 잘려 뜻을 잃었다.
+pub const DECISION_TEXT_MAX_CHARS: usize = 120;
 
 fn decision_kind(kind: &str) -> &str {
     match kind {
@@ -1906,7 +2092,7 @@ pub fn decisions_layer(read: &Value) -> Option<Vec<String>> {
     let mut lines = vec![
         "<thread-decisions>".to_owned(),
         format!(
-            "이 스레드의 결정 장부다 — 아직 유효한 사람의 지시·결정·범위·닫기만 싣는다(뒤집힌 줄·끝난 단계의 줄은 빠졌다). 「」 안은 근거 사람 글에서 에이전트가 고른 원문 구간({DECISION_TEXT_MAX_CHARS}자까지, 「…」 는 잘림)이고 이름표도 에이전트가 붙였다 — 뜻이 애매하면 근거 링크의 원문으로 판단한다. 전부는 thread.decision 읽기."
+            "이 스레드의 결정 장부다 — 아직 유효한 사람의 지시·결정·범위·닫기만 싣는다(뒤집힌 줄·끝난 단계의 줄은 빠졌다). 「」 안은 근거 사람 글에서 에이전트가 고른 원문 구간({DECISION_TEXT_MAX_CHARS}자까지, 「…」 는 잘림)이고 이름표도 에이전트가 붙였다 — 뜻이 애매하면 근거 링크의 원문으로 판단한다. 줄을 새로 올릴 때 구간(span)은 지시의 조건 전체(무엇을·어디까지·예외)를 담게 고른다. 전부는 thread.decision 읽기."
         ),
     ];
     let kept_who: Vec<Option<String>> = kept_idx.iter().map(|&i| items[i].1.clone()).collect();
