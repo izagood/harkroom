@@ -31,17 +31,25 @@ impl Default for FileLockOptions {
     }
 }
 
+#[cfg(unix)]
 unsafe extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
 }
 
 /// TS `processAlive`: `kill(pid, 0)` 이 되거나 EPERM 이면 살아 있다.
+#[cfg(unix)]
 pub fn process_alive(pid: i32) -> bool {
     // SAFETY: 신호 0 은 아무것도 보내지 않고 대상의 존재·권한만 본다.
     if unsafe { kill(pid, 0) } == 0 {
         return true;
     }
     io::Error::last_os_error().kind() == io::ErrorKind::PermissionDenied
+}
+
+/// Windows 에는 `kill` 이 없다 — `OpenProcess`+종료 코드로 본다. 못 여는 것(접근 거부)은 EPERM 처럼 산 것으로 본다.
+#[cfg(windows)]
+pub fn process_alive(pid: i32) -> bool {
+    harkroom_os::proctree::process_alive(pid)
 }
 
 fn now_ms() -> u128 {
