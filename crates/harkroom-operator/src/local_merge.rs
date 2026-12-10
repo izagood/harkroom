@@ -396,7 +396,14 @@ fn system_now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// TS `os.hostname()`. Windows 는 `COMPUTERNAME`(Node 의 `os.hostname()` 도 같은 이름을 준다).
+#[cfg(windows)]
+pub fn hostname() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_default()
+}
+
 /// TS `os.hostname()`.
+#[cfg(unix)]
 pub fn hostname() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: 버퍼 길이를 함께 넘긴다. 실패하면 빈 이름.

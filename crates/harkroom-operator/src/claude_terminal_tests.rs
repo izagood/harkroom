@@ -2,6 +2,8 @@
 use super::*;
 use crate::claude_accounts::ClaudeAccounts;
 use std::cell::RefCell;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 fn tmpdir(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!(

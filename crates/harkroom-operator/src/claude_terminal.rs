@@ -16,7 +16,6 @@ use crate::claude_login::{ATTENTION_FILE, GLOBAL_CONFIG_FILE, mark_account_gates
 use serde_json::{Map, Value};
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// `.command` 파일을 여는 함수. 시험은 가짜를 끼운다 — 진짜 창을 띄우지 않게.
@@ -135,18 +134,32 @@ pub fn open_terminal(
     let _ = mark_workspace_trusted(&dir, &work_dir);
     let script = base.join(format!("{pool}-{account}.command"));
     let body = terminal_script(&dir, &work_dir, &format!("{pool}/{account}"));
+    write_script(&script, &body)?;
+    open(&script)
+}
+
+/// 스크립트를 내 것만 읽고 실행할 수 있게 쓴다(0700).
+#[cfg(unix)]
+fn write_script(script: &Path, body: &str) -> Result<(), String> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let mut f = fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o700)
-        .open(&script)
+        .open(script)
         .map_err(|e| e.to_string())?;
     f.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
     drop(f);
     // 이미 있던 스크립트면 `mode` 가 안 먹는다 — 실행 권한을 다시 못박는다.
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
-    open(&script)
+    fs::set_permissions(script, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())
+}
+
+/// Windows 에는 실행 비트가 없다 — 비공개 DACL(내 SID + SYSTEM)로 쓴다. `.command` 를 여는 길은 macOS 전용이다.
+#[cfg(windows)]
+fn write_script(script: &Path, body: &str) -> Result<(), String> {
+    let mut f = harkroom_os::privfs::open_truncate_private(script).map_err(|e| e.to_string())?;
+    f.write_all(body.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// 운영 배선: `open -a Terminal <스크립트>`(TS `nodeOpenInTerminal`).

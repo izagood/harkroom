@@ -726,12 +726,8 @@ mod tests;
 
 /// `PATH` 의 칸마다 실행할 수 있는 일반 파일 `node` 가 있는가 — `/usr/bin/env node` 가 찾는 것과 같은 순서.
 pub fn node_on_path(path: Option<&std::ffi::OsStr>) -> bool {
-    use std::os::unix::fs::PermissionsExt;
     let Some(path) = path else { return false };
-    std::env::split_paths(path).any(|dir| {
-        std::fs::metadata(dir.join("node"))
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    })
+    std::env::split_paths(path).any(|dir| harkroom_os::exe::is_executable_file(&dir.join("node")))
 }
 
 #[cfg(test)]

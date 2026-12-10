@@ -12,7 +12,6 @@ use harkroom_proto::p1::{RunnerLinkRequest, RunnerLinkResponse};
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::turn_peek::tool_call;
@@ -188,10 +187,19 @@ pub fn read_workspace_file(
 ) -> Result<(PathBuf, Vec<u8>), Refusal> {
     let resolved = resolve_inside_workspace(cwd, path, agent_id)?;
     let limit = limit_text(max_bytes);
-    let mut f: File = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&resolved)
+    // 링크는 따라가지 않는다(O_NOFOLLOW).
+    #[cfg(unix)]
+    let opened = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&resolved)
+    };
+    // Windows 는 재분석 지점(링크·정션)을 열지 않는다. 일반 파일이 아니어도 여기서 거절돼 `read_failed` 가 된다.
+    #[cfg(windows)]
+    let opened = harkroom_os::privfs::open_read_nofollow(&resolved);
+    let mut f: File = opened
         .map_err(|_| refuse("read_failed", format!("could not open {path}")))?;
     let meta = f
         .metadata()

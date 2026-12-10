@@ -8,7 +8,6 @@
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// 늘 들어가고 정의로 덮어쓸 수 없는 둘(TS `RESERVED_MCP_NAMES`).
@@ -117,7 +116,7 @@ pub fn without_missing_avcs(
 
 /// 실행 가능한 보통 파일인가(심링크는 따라간다).
 pub fn is_executable_file(p: &Path) -> bool {
-    fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    harkroom_os::exe::is_executable_file(p)
 }
 
 /// JS 참값(`if (def.oauth)`) — null·false·0·"" 가 아니면 참.

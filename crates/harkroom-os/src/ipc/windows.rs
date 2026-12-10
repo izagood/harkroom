@@ -433,6 +433,15 @@ pub struct Listener {
     next: Mutex<Option<OwnedHandle>>,
 }
 
+// 유닉스 `UnixListener` 처럼 `Debug` 를 준다(오퍼레이터의 `ClaimOutcome` 이 derive 한다). 손잡이·보안 기술자는 싣지 않는다.
+impl std::fmt::Debug for Listener {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Listener")
+            .field("path", &String::from_utf16_lossy(&self.path))
+            .finish_non_exhaustive()
+    }
+}
+
 impl Listener {
     /// 이 이름의 첫 인스턴스를 만든다. 이미 누가 쥔 이름이면 실패한다(`FILE_FLAG_FIRST_PIPE_INSTANCE`) —
     /// 단일 실행 판정은 lock 파일 몫이라, 이 실패는 「내 이름을 남이 쥐었다」는 이상 신호다.
