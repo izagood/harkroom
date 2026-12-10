@@ -92,6 +92,16 @@ class ApiClient {
       ? v.whereType<Map>().map((e) => Map<String, Object?>.from(e)).toList(growable: false)
       : const [];
 
+  // ── 앱 안 링크 미리보기 ─────────────────────────────────────────────────
+
+  /// 글 링크 미리보기(`POST /messages/previews`, id ≤ 50). 옛 서버는 404 — [ApiError] 로 던진다.
+  Future<List<Map<String, Object?>>> messagePreviews(List<String> ids) async =>
+      _list(_obj(await _send('POST', '/messages/previews', body: {'ids': ids}))['previews']);
+
+  /// 첨부 요약(`POST /attachments/meta`, id ≤ 50). 옛 서버는 404.
+  Future<List<Map<String, Object?>>> attachmentsMeta(List<String> ids) async =>
+      _list(_obj(await _send('POST', '/attachments/meta', body: {'ids': ids}))['attachments']);
+
   // ── 인증 ──────────────────────────────────────────────────────────────
 
   /// 로그인해서 토큰을 받는다. **이 토큰이 세션이다** — 키체인에 넣는 것이 이것이다.

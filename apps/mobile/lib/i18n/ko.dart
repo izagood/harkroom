@@ -1687,6 +1687,18 @@ class StringsKo implements Strings {
 
   @override
   String get messageLinkFailed => '메시지를 열지 못했다. 연결을 확인하고 다시 시도해라.';
+  @override
+  String get msgRefLocked => '볼 수 없는 글';
+  @override
+  String get msgRefDeleted => '지워진 글';
+  @override
+  String get msgRefMissing => '깨진 링크';
+  @override
+  String get msgRefFailed => '글 · 불러오지 못함';
+  @override
+  String get msgRefAbove => '↑ 위 글';
+  @override
+  String get msgRefSemantics => '{author}의 글: {excerpt}';
 
   @override
   String get linkConfirmOpen => '열기';

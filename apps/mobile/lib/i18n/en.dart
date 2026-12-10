@@ -1687,6 +1687,18 @@ class StringsEn implements Strings {
 
   @override
   String get messageLinkFailed => 'Could not open that message. Check your connection and try again.';
+  @override
+  String get msgRefLocked => 'Message you can’t see';
+  @override
+  String get msgRefDeleted => 'Deleted message';
+  @override
+  String get msgRefMissing => 'Broken link';
+  @override
+  String get msgRefFailed => 'Message · couldn’t load';
+  @override
+  String get msgRefAbove => '↑ above';
+  @override
+  String get msgRefSemantics => '{author}’s message: {excerpt}';
 
   @override
   String get linkConfirmOpen => 'Open';

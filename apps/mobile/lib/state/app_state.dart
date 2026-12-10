@@ -30,6 +30,7 @@ import '../session/lane_view_store.dart';
 import '../session/plan_fold_store.dart';
 import '../session/recent_search_store.dart';
 import '../session/session_store.dart';
+import 'ref_preview_cache.dart';
 
 /// 앱이 지금 어느 단계에 있나. 화면 하나가 이것만 보고 무엇을 그릴지 정한다.
 enum AppPhase {
@@ -751,6 +752,20 @@ class AppState extends ChangeNotifier {
 
   ApiClient? get api => _api;
 
+  /// 본문 속 `harkroom://message/<id>` 칩의 미리보기. 세션(서버·로그인)마다 비운다([_resetSession]).
+  late final RefPreviewCache messagePreviews = RefPreviewCache((ids) {
+    final api = _api;
+    if (api == null) return Future.error(StateError('서버 주소가 없다'));
+    return api.messagePreviews(ids);
+  });
+
+  /// 본문 속 첨부 id 의 `📎 파일명` 칩 요약.
+  late final RefPreviewCache attachmentPreviews = RefPreviewCache((ids) {
+    final api = _api;
+    if (api == null) return Future.error(StateError('서버 주소가 없다'));
+    return api.attachmentsMeta(ids);
+  });
+
   /// 작성자 id 를 이름으로 푼다. **모르는 id 는 id 를 그대로 보여 준다** — 빈칸을 두면
   /// 말풍선에 작성자가 없어지고, 사람은 누가 말했는지 알 수 없다.
   String displayNameOf(String accountId) =>
@@ -787,6 +802,8 @@ class AppState extends ChangeNotifier {
   void setServer(String url) {
     baseUrl = url;
     _api = _apiFactory(url, null);
+    messagePreviews.clear();
+    attachmentPreviews.clear();
     phase = AppPhase.needsLogin;
     notifyListeners();
   }
@@ -1267,11 +1284,13 @@ class AppState extends ChangeNotifier {
           if (prev?.uiState != null) row = row.withUiState(prev!.uiState);
         }
         _upsertMessage(row);
+        messagePreviews.evict(row.id);
       case 'message.deleted':
         final channelId = event['channelId'];
         final messageId = event['messageId'];
         if (channelId is! String || messageId is! String) return;
         _removeMessage(channelId, messageId);
+        messagePreviews.evict(messageId);
       case 'saved.changed':
         _applySavedChanged(event);
       case 'inbox.updated':
@@ -3083,6 +3102,8 @@ class AppState extends ChangeNotifier {
   /// 한 커뮤니티 세션의 화면 상태를 비운다(로그아웃·전환이 함께 쓴다). 단계·주소는 부르는 쪽이 정한다.
   void _resetSession() {
     me = null;
+    messagePreviews.clear();
+    attachmentPreviews.clear();
     inbox.clear();
     _inboxReadAt.clear();
     threadPlans.clear();

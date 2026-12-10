@@ -21,6 +21,7 @@ import '../a2ui/a2ui_view.dart';
 import '../a2ui/card_ui_view.dart';
 import 'attachments.dart';
 import 'message_link.dart';
+import 'message_ref_chip.dart';
 import 'saved_screen.dart';
 import '../i18n/system_text.dart';
 import 'system_line.dart';
@@ -175,10 +176,10 @@ class MessageTile extends StatelessWidget {
                         AutomationPill(
                           key: Key('automation-pill-${message.id}'),
                           name: automationName(message.meta)!,
-                          child: MarkdownBody(body, openMessage: (id) => openMessageLink(context, id), planRefChip: (ref) => PlanRefChip(planRef: ref)),
+                          child: messageMarkdownBody(context, body, message),
                         )
                       else if (body.isNotEmpty)
-                        MarkdownBody(body, openMessage: (id) => openMessageLink(context, id), planRefChip: (ref) => PlanRefChip(planRef: ref)),
+                        messageMarkdownBody(context, body, message),
                       if (denied.isNotEmpty) _MentionDenied(handles: denied),
                       if (attachmentsInGlow) AttachmentStrip(attachments: message.attachments, message: message),
                     ],
@@ -376,6 +377,29 @@ class _Reactions extends StatelessWidget {
 
 /// 메시지 링크. 데스크톱 `messagePermalink`(shared)와 같은 모양이어야 한다 — 어느 쪽에서
 /// 복사했든 붙여넣은 곳에서 그 메시지로 이동된다.
+/// 메시지 본문의 마크다운 — 글 링크·첨부 id·계획 단계를 칩으로 그린다.
+Widget messageMarkdownBody(BuildContext context, String body, MessageRow message) {
+  final app = AppScope.read(context);
+  return ListenableBuilder(
+    listenable: app.attachmentPreviews,
+    builder: (context, _) => MarkdownBody(
+      body,
+      openMessage: (id) => openMessageLink(context, id),
+      planRefChip: (ref) => PlanRefChip(planRef: ref),
+      messageRefChip: (id, text, onTap) => app.messagePreviews.unsupported
+          ? null
+          : MessageRefChip(messageId: id, text: text, onTap: onTap, currentRootId: message.threadRootId ?? message.id),
+      attachmentRefChip: (id, text) {
+        final cache = app.attachmentPreviews;
+        final p = cache[id];
+        if (p != null && p.ok) return AttachmentRefChip(attachmentId: id, text: text);
+        cache.request(id);
+        return null;
+      },
+    ),
+  );
+}
+
 String messagePermalink(String messageId) => 'harkroom://message/$messageId';
 
 /// 줄을 누르는 자리. 누르는 중과 시트가 떠 있는 동안 그 줄의 말 부분을 옅게 칠한다 — 시트가
