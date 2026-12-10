@@ -114,25 +114,27 @@ pub(crate) fn step(c: &Cause, anchor_root: &str) -> Step {
 }
 
 /// 인자 없이 선 부름의 보고처를 정한다. `cause` 는 오퍼레이터가 확인한 이 턴의 원인 글(없으면 없음).
-/// 칸이 없는 DB 에서는 읽지 않고 없음이다. 돌려주는 것은 (채널, 스레드 머리) — 앵커 스레드와는 늘 다르다.
-pub(crate) async fn decide(
+/// 칸이 없는 DB 에서는 읽지 않고 없음이다. 첫 값은 (채널, 스레드 머리) — 앵커 스레드와는 늘 다르다. 둘째 값은 앞 부름에서
+/// 물려받는 길([`Step::Inherit`])로 정했는가 — W2 그림자([`super::delegation_shadow`])는 그 길만 찍힌 위임과 견준다
+/// (예약 줄·사람 글이 정한 보고처는 위임 사슬이 아니다).
+pub(crate) async fn decide_traced(
     conn: &mut PgConnection,
     me: &str,
     cause: Option<&str>,
     anchor_root: &str,
-) -> Result<Option<(String, String)>, sqlx::Error> {
+) -> Result<(Option<(String, String)>, bool), sqlx::Error> {
     if !write_ready() {
-        return Ok(None);
+        return Ok((None, false));
     }
     let Some(cause) = cause.filter(|c| super::msg_read::is_uuid(c)) else {
-        return Ok(None);
+        return Ok((None, false));
     };
     let row: Option<CauseRow> = sqlx::query_as(CAUSE_SQL)
         .bind(cause)
         .fetch_optional(&mut *conn)
         .await?;
     let Some((channel_id, root_id, author_kind, author_id, wake)) = row else {
-        return Ok(None);
+        return Ok((None, false));
     };
     let c = Cause {
         channel_id,
@@ -142,8 +144,8 @@ pub(crate) async fn decide(
         wake_report_to: wake.as_ref().and_then(super::turn_settle::report_to),
     };
     match step(&c, anchor_root) {
-        Step::To(ch, rt) => Ok(Some((ch, rt))),
-        Step::None => Ok(None),
+        Step::To(ch, rt) => Ok((Some((ch, rt)), false)),
+        Step::None => Ok((None, false)),
         Step::Inherit => {
             let got: Vec<(Option<String>, Option<String>)> = sqlx::query_as(INHERIT_SQL)
                 .bind(me)
@@ -151,9 +153,12 @@ pub(crate) async fn decide(
                 .bind(anchor_root)
                 .fetch_all(&mut *conn)
                 .await?;
-            Ok(only_one(got)
-                .and_then(|(ch, rt)| ch.zip(rt))
-                .filter(|(_, rt)| !rt.eq_ignore_ascii_case(anchor_root)))
+            Ok((
+                only_one(got)
+                    .and_then(|(ch, rt)| ch.zip(rt))
+                    .filter(|(_, rt)| !rt.eq_ignore_ascii_case(anchor_root)),
+                true,
+            ))
         }
     }
 }

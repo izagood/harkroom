@@ -304,6 +304,7 @@ TESTS=(
   report_to_superseded
   delegation_queue
   delegation_thread
+  delegation_shadow
   self_serve
   piece_verdict
   exec_combo

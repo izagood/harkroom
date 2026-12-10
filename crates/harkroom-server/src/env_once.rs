@@ -50,6 +50,8 @@ env_once! {
     PLAN_CALL_ACTIVE = "HARKROOM_PLAN_CALL_ACTIVE";
     /// 닫힌 위임에 늦게 온 결과 글 알림(`late_report::mode`) — `on`·`shadow` 만 뜻이 있다.
     LATE_REPORT_NOTIFY = "HARKROOM_LATE_REPORT_NOTIFY";
+    /// 찍힌 위임 id 읽기 그림자(`delegation_shadow::active`) — `shadow` 만 뜻이 있다(견주어 세기만 한다).
+    DELEGATION_THREAD = "HARKROOM_DELEGATION_THREAD";
     /// 목적 닫기 연쇄 그림자 셈(`root_cascade::mode`) — `shadow`·`on` 모두 셈만 한다.
     ROOT_CASCADE = "HARKROOM_ROOT_CASCADE";
     /// 사람 신호 뒤 뿌리 나무의 턴 수 상한(`root_budget::parse_turn_cap`) — 그림자 판정에만 쓴다. 없으면 수만 적는다.
