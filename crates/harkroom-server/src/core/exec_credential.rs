@@ -218,6 +218,8 @@ macro_rules! credential_json {
 /// - 풀 줄 `usable` = 폐기 안 된 기기에 「있음」 줄이 하나라도 있나(`credential_presence`) — `c.operator_id`(첫 기기)를 안 읽는다.
 /// - `presenceDevices` = 그 풀이 있는 살아 있는 기기 수(풀 줄을 주인·관리자가 볼 때만, 나머지는 null — `operatorId` 처럼 남에게는
 ///   기기 정보를 숨긴다) · `mine` = 보는 사람이 줄의 주인인가.
+/// - `presence` = 그 풀이 있는 살아 있는 기기마다 `{operatorId, usable}`(usable = 쓸 수 있는 계정 수, 보고 전 null · 0 = 로그아웃).
+///   `presenceDevices` 와 같은 가림 — 풀 줄을 주인·관리자가 볼 때만, 나머지는 null.
 ///
 /// 꺼짐·그림자는 [`credential_json`] 그대로다(`owner_account_id` 읽기 권한은 [`super::cred_tier::CRED_TIER_PRIVILEGES`] 에만 있다).
 macro_rules! credential_json_tier {
@@ -231,6 +233,10 @@ macro_rules! credential_json_tier {
        'presenceDevices', case when c.kind = 'pool' and ($2::boolean or c.owner_account_id = $1::uuid) \
             then (select count(*) from credential_presence pp \
             join operator po on po.id = pp.operator_id and po.revoked_at is null where pp.credential_id = c.id) end, \
+       'presence', case when c.kind = 'pool' and ($2::boolean or c.owner_account_id = $1::uuid) \
+            then coalesce((select json_agg(json_build_object('operatorId', pp.operator_id, 'usable', pp.usable) \
+                 order by pp.operator_id) from credential_presence pp \
+            join operator po on po.id = pp.operator_id and po.revoked_at is null where pp.credential_id = c.id), '[]'::json) end, \
        'usable', case c.kind \
            when 'key' then k.secret_id is not null \
            when 'pool' then exists (select 1 from credential_presence pp \
@@ -2001,6 +2007,11 @@ mod tests {
             assert!(!sql.contains("o.owner_account_id = $1::uuid"), "{sql}");
             assert!(sql.contains("credential_presence"), "{sql}");
             assert!(sql.contains("'presenceDevices'"), "{sql}");
+            // 기기별 있음 목록도 같은 가림(주인·관리자만)으로 싣는다.
+            assert!(
+                sql.contains("'presence', case when c.kind = 'pool' and ($2::boolean or c.owner_account_id = $1::uuid)"),
+                "{sql}"
+            );
         }
         for sql in [ALLOW_ADD_TIER_WIDE_SQL, ALLOW_LIST_TIER_WIDE_SQL] {
             assert!(sql.contains("agent_operator_allow"), "{sql}");

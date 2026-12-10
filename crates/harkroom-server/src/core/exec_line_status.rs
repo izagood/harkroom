@@ -52,6 +52,8 @@ pub const LINE_STATUS_PRIVILEGES: &[(&str, &str)] = &[
     ("thread_agent_credential.agent_id", "SELECT"),
     ("thread_agent_credential.credential_id", "SELECT"),
     ("thread_agent_credential.set_by_kind", "SELECT"),
+    // 풀 줄의 기기 판정을 고르기(cred_tier `here`)와 같은 「있음」 표로 본다.
+    ("credential_presence", "SELECT"),
 ];
 
 /// 한도 표지 읽기가 더 쓰는 권한(SELECT). 없으면 답에 표지만 싣지 않는다(`limits: false`).
@@ -208,6 +210,23 @@ pub struct LineRow {
     #[serde(default)]
     pub grants: Vec<GrantRow>,
     pub human_pins: i64,
+    /// 있음 판([`presence_sql`])만 — 줄의 주인(`exec_credential.owner_account_id`).
+    #[serde(default)]
+    pub cred_owner: Option<String>,
+    /// 있음 판만 — 이 에이전트에 그 줄을 넣은 사람 = 줄 주인(고르기 `cred_tier` 의 `allowed` 와 같은 동의 조건).
+    #[serde(default)]
+    pub cred_owner_added: bool,
+    /// 있음 판만 — 그 줄이 「있다」고 보고한, 폐기 안 된 기기들(`credential_presence`). 있음 판이 아니면 `None`.
+    #[serde(default)]
+    pub presence: Option<Vec<PresenceRow>>,
+}
+
+/// 있음 한 줄 — (그 줄, 그 기기). `usable` = 그 기기에서 쓸 수 있는 계정 수(보고 전이면 `None`, 0 이면 로그아웃).
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PresenceRow {
+    pub operator_id: String,
+    pub usable: Option<i32>,
 }
 
 /// [`STATUS_SQL`] 한 덩이.
@@ -218,6 +237,9 @@ pub struct Material {
     /// H7 — 줄 하네스 판([`status_sql`])으로 읽었나. 참이면 줄마다 `line_harness` 로, 기기마다 `installed` 로 판정한다.
     #[serde(default)]
     pub multi: bool,
+    /// 있음 판([`presence_sql`])으로 읽었나. 참이면 풀 줄의 기기 판정을 첫 기기(`operator_id`)가 아니라 `presence` 로 한다.
+    #[serde(default)]
+    pub presence: bool,
     pub configured: bool,
     pub agent_owner: Option<String>,
     pub devices: Vec<DeviceRow>,
@@ -257,6 +279,10 @@ pub enum Why {
     GrantSuspended,
     /// 키 줄 — 부여는 살아 있으나 이 기기에서는 열리지 않는다(기기 판정).
     DeviceNotAllowed,
+    /// 풀 줄(있음 판) — 그 기기가 그 풀이 있다고 보고하지 않았다.
+    NoPool,
+    /// 풀 줄(있음 판) — 그 기기에 풀은 있으나 쓸 수 있는 계정이 0 이다(로그아웃).
+    LoggedOut,
 }
 
 impl Why {
@@ -277,6 +303,8 @@ impl Why {
             Why::GrantOtherDevice => "grant_other_device",
             Why::GrantSuspended => "grant_suspended",
             Why::DeviceNotAllowed => "device_not_allowed",
+            Why::NoPool => "no_pool",
+            Why::LoggedOut => "logged_out",
         }
     }
 }
@@ -290,16 +318,51 @@ fn installed_on(m: &Material, d: &DeviceRow, h: &str) -> bool {
 }
 
 /// H7 — 지금 쓸 줄 상태 문장. 하네스 고르기(`CRED_TIER=on` ∧ [`super::cred_tier::HARNESS_PICK_PRIVILEGES`])가 켜졌으면
-/// 줄 하네스 판([`status_line_sql`]), 아니면 [`STATUS_SQL`] 그대로. 바인드는 같다.
+/// 줄 하네스 판([`status_line_sql`]), 아니면 [`STATUS_SQL`] 그대로. 단계 고르기가 `on` 이면 그 위에 있음 판([`presence_sql`]).
+/// 바인드는 같다.
 pub fn status_sql() -> &'static str {
-    if super::cred_tier::multi_of(
-        super::cred_tier::mode(),
-        super::cred_tier::harness_pick_enabled(),
-    ) {
-        status_line_sql()
-    } else {
-        STATUS_SQL
+    status_sql_of(
+        super::cred_tier::multi_of(
+            super::cred_tier::mode(),
+            super::cred_tier::harness_pick_enabled(),
+        ),
+        super::exec_credential::tier_on(),
+    )
+}
+
+/// [`status_sql`] 을 스위치 둘로 고른다(시험이 판마다 실제 스키마에서 돌린다).
+pub fn status_sql_of(multi: bool, presence: bool) -> &'static str {
+    static PLAIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static LINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    match (multi, presence) {
+        (false, false) => STATUS_SQL,
+        (true, false) => status_line_sql(),
+        (false, true) => PLAIN.get_or_init(|| presence_sql(STATUS_SQL)),
+        (true, true) => LINE.get_or_init(|| presence_sql(status_line_sql())),
     }
+}
+
+/// 있음 판 — 줄마다 `credOwner`(줄 주인)와 `presence`(그 줄이 있다고 보고한 폐기 안 된 기기·쓸 수 있는 계정 수)를 더한다.
+/// 고르기(단계 고르기 `here`)가 읽는 것과 같은 표·조건이다. 단계 고르기가 `on` 일 때만 쓴다 — 그때는 이 표 읽기 권한이
+/// [`super::cred_tier::CRED_TIER_PRIVILEGES`] 로 이미 확인돼 있다.
+pub fn presence_sql(base: &str) -> String {
+    let head = "'harness', coalesce(g.harness, 'claude-code'), ";
+    assert!(base.contains(head), "status sql head");
+    let op = "'operatorId', c.operator_id, ";
+    assert!(base.contains(op), "status sql operatorId");
+    base.replacen(head, &format!("{head}'presence', true, "), 1)
+        .replacen(
+            op,
+            &format!(
+                "{op}'credOwner', c.owner_account_id, \
+          'credOwnerAdded', coalesce(c.owner_account_id is not null and a.added_by = c.owner_account_id, false), \
+          'presence', case when c.kind = 'pool' then coalesce((select json_agg(json_build_object(\
+               'operatorId', p.operator_id, 'usable', p.usable) order by p.operator_id) \
+             from credential_presence p join operator po on po.id = p.operator_id and po.revoked_at is null \
+            where p.credential_id = c.id), '[]'::json) end, "
+            ),
+            1,
+        )
 }
 
 /// H7 — [`STATUS_SQL`] 의 **줄 하네스** 판. 고르기([`super::agent_exec_credential::resolve_id_line_sql`])와 같은 조건이다:
@@ -382,6 +445,24 @@ pub fn usable_on(
             }
             Ok(())
         }
+        // 있음 판 — 고르기(단계 고르기 `here`)와 같은 조건: 그 기기가 「있음」 보고 ∧ 기기 주인 = 줄 주인 ∧ 쓸 수 있는 계정 ≠ 0.
+        "pool" if m.presence => {
+            let Some(p) = line
+                .presence
+                .as_deref()
+                .and_then(|ps| ps.iter().find(|p| p.operator_id == d.id))
+            else {
+                return Err(Why::NoPool);
+            };
+            // 동의 — 줄 주인이 이 에이전트에 넣은 줄이어야 하고(고르기의 `allowed`), 그 기기도 줄 주인 것이어야 한다.
+            if !line.cred_owner_added || line.cred_owner.is_none() || d.owner != line.cred_owner {
+                return Err(Why::NotOwnerAdded);
+            }
+            if p.usable == Some(0) {
+                return Err(Why::LoggedOut);
+            }
+            pool_content_ok(line, want)
+        }
         "pool" => {
             if line.operator_id.as_deref() != Some(d.id.as_str()) || !line.operator_live {
                 return Err(Why::OtherDevice);
@@ -389,19 +470,7 @@ pub fn usable_on(
             if !line.owner_added {
                 return Err(Why::NotOwnerAdded);
             }
-            let Some(h) = line.pool_harness.as_deref() else {
-                return Err(Why::Unusable);
-            };
-            if h != want {
-                return Err(Why::HarnessMismatch);
-            }
-            if !POOL_ANSWER_HARNESSES.contains(&h) {
-                return Err(Why::Unusable);
-            }
-            match line.pool_name.as_deref() {
-                Some(n) if pool_name_ok(n) => Ok(()),
-                _ => Err(Why::Unusable),
-            }
+            pool_content_ok(line, want)
         }
         "key" => {
             let url_ok = line
@@ -459,6 +528,34 @@ pub fn usable_on(
     }
 }
 
+/// 풀 줄의 내용 판정 — 풀 하네스가 지금 하네스와 같고, 오퍼레이터가 읽는 하네스이고, 풀 이름 꼴이 맞나.
+fn pool_content_ok(line: &LineRow, want: &str) -> Result<(), Why> {
+    let Some(h) = line.pool_harness.as_deref() else {
+        return Err(Why::Unusable);
+    };
+    if h != want {
+        return Err(Why::HarnessMismatch);
+    }
+    if !POOL_ANSWER_HARNESSES.contains(&h) {
+        return Err(Why::Unusable);
+    }
+    match line.pool_name.as_deref() {
+        Some(n) if pool_name_ok(n) => Ok(()),
+        _ => Err(Why::Unusable),
+    }
+}
+
+/// 화면 칩 상태(순수) — `present`(쓸 수 있음) · `absent`(그 기기에 그 줄이 없음) · `loggedOut`(있으나 로그아웃) ·
+/// `error`(그 밖 — 기기 회수·하네스·꼴·부여 등, 까닭은 `why`).
+pub fn state_of(r: Result<(), Why>) -> &'static str {
+    match r {
+        Ok(()) => "present",
+        Err(Why::NoPool | Why::OtherDevice) => "absent",
+        Err(Why::LoggedOut) => "loggedOut",
+        Err(_) => "error",
+    }
+}
+
 /// 키 줄의 부여 요약(순수) — `none` · `suspended`(전부 정지, 까닭 하나) · `channels`(채널에 묶인 것만 살아 있다) ·
 /// `all`(채널을 안 고른 살아 있는 부여가 있다). 키 줄이 아니면 None.
 pub fn grant_scope(line: &LineRow) -> Option<(&'static str, Option<&str>)> {
@@ -512,9 +609,15 @@ pub fn answer(m: &Material, device_gate: bool) -> Value {
             let devices: Vec<Value> = m
                 .devices
                 .iter()
-                .map(|d| match usable_on(m, l, d, device_gate) {
-                    Ok(()) => json!({ "operatorId": d.id, "usable": true }),
-                    Err(w) => json!({ "operatorId": d.id, "usable": false, "why": w.code() }),
+                .map(|d| {
+                    let r = usable_on(m, l, d, device_gate);
+                    let state = state_of(r);
+                    match r {
+                        Ok(()) => json!({ "operatorId": d.id, "usable": true, "state": state }),
+                        Err(w) => json!({
+                            "operatorId": d.id, "usable": false, "why": w.code(), "state": state,
+                        }),
+                    }
                 })
                 .collect();
             let mut v = json!({
@@ -684,6 +787,9 @@ mod tests {
             has_value: false,
             grants: vec![],
             human_pins: 0,
+            cred_owner: None,
+            cred_owner_added: false,
+            presence: None,
         }
     }
 
@@ -711,6 +817,7 @@ mod tests {
         Material {
             harness: "claude-code".into(),
             multi: false,
+            presence: false,
             configured: true,
             agent_owner: Some(OWNER.into()),
             devices: vec![dev(D1, OWNER, true), dev(D2, OTHER, false)],
@@ -833,6 +940,125 @@ mod tests {
             usable_on(&m, &p, &m.devices[0], true),
             Err(Why::NotOwnerAdded)
         );
+    }
+
+    /// 있음 판 — 풀 줄은 첫 기기가 아니라 「있음」 보고로 기기마다 판정한다(고르기 `here` 와 같은 조건).
+    #[test]
+    fn presence_pool_is_judged_per_reporting_device() {
+        let p = LineRow {
+            // 첫 기기는 D2 다 — 옛 판이면 D1 은 other_device 였다.
+            operator_id: Some(D2.into()),
+            operator_live: true,
+            owner_added: false,
+            pool_harness: Some("claude-code".into()),
+            pool_name: Some("main".into()),
+            cred_owner: Some(OWNER.into()),
+            cred_owner_added: true,
+            presence: Some(vec![PresenceRow {
+                operator_id: D1.into(),
+                usable: Some(2),
+            }]),
+            ..line("pool")
+        };
+        let mut m = mat(vec![p.clone()]);
+        m.presence = true;
+        let mine = dev(D1, OWNER, true);
+        let mine2 = dev(D2, OWNER, false);
+        assert_eq!(usable_on(&m, &p, &mine, true), Ok(()));
+        assert_eq!(state_of(usable_on(&m, &p, &mine, true)), "present");
+        // 보고 없는 기기 = 없음(첫 기기라도).
+        assert_eq!(usable_on(&m, &p, &mine2, true), Err(Why::NoPool));
+        assert_eq!(state_of(usable_on(&m, &p, &mine2, true)), "absent");
+        // 보고 전(usable 모름)은 고르기처럼 있음으로 친다 · 0 이면 로그아웃.
+        let mut unknown = p.clone();
+        unknown.presence = Some(vec![PresenceRow {
+            operator_id: D1.into(),
+            usable: None,
+        }]);
+        assert_eq!(usable_on(&m, &unknown, &mine, true), Ok(()));
+        let mut out = p.clone();
+        out.presence = Some(vec![PresenceRow {
+            operator_id: D1.into(),
+            usable: Some(0),
+        }]);
+        assert_eq!(usable_on(&m, &out, &mine, true), Err(Why::LoggedOut));
+        assert_eq!(state_of(usable_on(&m, &out, &mine, true)), "loggedOut");
+        // 기기 주인 ≠ 줄 주인이면 있음 보고가 있어도 못 쓴다.
+        let foreign = DeviceRow {
+            owner: Some(OTHER.into()),
+            ..mine.clone()
+        };
+        assert_eq!(usable_on(&m, &p, &foreign, true), Err(Why::NotOwnerAdded));
+        assert_eq!(state_of(usable_on(&m, &p, &foreign, true)), "error");
+        // 줄 주인이 아닌 사람이 이 에이전트에 넣은 줄은 있음 보고가 있어도 못 쓴다(고르기의 `allowed`).
+        let not_added = LineRow {
+            cred_owner_added: false,
+            ..p.clone()
+        };
+        assert_eq!(
+            usable_on(&m, &not_added, &mine, true),
+            Err(Why::NotOwnerAdded)
+        );
+        assert_eq!(state_of(usable_on(&m, &not_added, &mine, true)), "error");
+        // 회수된 기기는 오류.
+        let gone = DeviceRow {
+            usable: false,
+            ..mine.clone()
+        };
+        assert_eq!(state_of(usable_on(&m, &p, &gone, true)), "error");
+        // 내용 판정(하네스·이름 꼴)은 옛 판과 같다.
+        let bad = LineRow {
+            pool_name: Some("Bad/Name".into()),
+            ..p.clone()
+        };
+        assert_eq!(usable_on(&m, &bad, &mine, true), Err(Why::Unusable));
+        // 있음 판이 아니면 지금 판정 그대로(첫 기기).
+        m.presence = false;
+        assert_eq!(usable_on(&m, &p, &mine, true), Err(Why::OtherDevice));
+    }
+
+    #[test]
+    fn answer_carries_state_per_device() {
+        let p = LineRow {
+            pool_harness: Some("claude-code".into()),
+            pool_name: Some("main".into()),
+            cred_owner: Some(OWNER.into()),
+            cred_owner_added: true,
+            presence: Some(vec![PresenceRow {
+                operator_id: D1.into(),
+                usable: Some(1),
+            }]),
+            ..line("pool")
+        };
+        let mut m = mat(vec![p]);
+        m.presence = true;
+        let v = answer(&m, true);
+        let ds = v["lines"][0]["devices"].as_array().unwrap();
+        assert_eq!(ds[0]["state"], "present");
+        assert_eq!(ds[0]["usable"], true);
+        assert_eq!(ds[1]["state"], "absent");
+        assert_eq!(ds[1]["why"], "no_pool");
+        assert_eq!(Why::LoggedOut.code(), "logged_out");
+    }
+
+    #[test]
+    fn presence_sql_adds_owner_and_live_presence_only() {
+        for (multi, sql) in [
+            (false, status_sql_of(false, true)),
+            (true, status_sql_of(true, true)),
+        ] {
+            assert!(sql.contains("'presence', true"), "{sql}");
+            assert!(sql.contains("'credOwner', c.owner_account_id"));
+            assert!(sql.contains("a.added_by = c.owner_account_id"), "{sql}");
+            assert!(sql.contains("from credential_presence p join operator po on po.id = p.operator_id and po.revoked_at is null"));
+            assert_eq!(sql.contains("'multi', true"), multi);
+            // 보는 사람 조건은 그대로다.
+            assert!(sql.contains("$3::boolean or g.owner_account_id = $2::uuid"));
+        }
+        assert_eq!(status_sql_of(false, false), STATUS_SQL);
+        assert_eq!(status_sql_of(true, false), status_line_sql());
+        assert!(!STATUS_SQL.contains("credential_presence"));
+        assert!(LINE_STATUS_PRIVILEGES.contains(&("credential_presence", "SELECT")));
     }
 
     #[test]
