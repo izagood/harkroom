@@ -144,6 +144,8 @@ pub struct LoopCtx {
     pub claude_config_dir: Option<PathBuf>,
     /// **이 시도의** opencode·kilo 격리 홈(H11c-2 B2 — 풀 계정이면 그 계정 홈). 기록 조회는 이 홈에 묻는다. 그 밖은 `None`.
     pub opencode_home: Option<PathBuf>,
+    /// **이 시도의** pi 홈(H11c-2 B3 — 풀 계정이면 그 계정 홈). 풀 계정으로 돌지 않으면 `None`(탐침은 멘션의 pi 홈을 쓴다).
+    pub pi_home: Option<PathBuf>,
     /// **이 시도의** 「턴이 끝났다」 신호 — 시도마다 새로 짓는다. [`run_beside`] 가 PTY 턴이 끝날 때(정상·패닉 모두) 세운다.
     pub ended: Arc<AtomicBool>,
 }
@@ -553,7 +555,11 @@ pub struct MentionParts<'a, P: PrepareIo, S: PtyTurnSink> {
     codex_turn_base: Option<CodexTurnBase>,
     /// 멘션이 받은 opencode·kilo 홈·준비 묶음(첫 시도 전 값, H11c-2 B2) — 시도마다 풀 계정 홈으로 바꿀 때 바탕으로 쓴다.
     opencode_turn_base: Option<OpencodeTurnBase>,
+    /// 멘션이 받은 pi 홈·준비 묶음(첫 시도 전 값, H11c-2 B3) — 시도마다 풀 계정 홈으로 바꿀 때 바탕으로 쓴다.
+    pi_turn_base: Option<PiTurnBase>,
 }
+
+type PiTurnBase = (Option<PathBuf>, Option<crate::pi_prep::PiPrep>);
 
 type OpencodeTurnBase = (Option<PathBuf>, Option<crate::opencode_prep::OpencodePrep>);
 
@@ -654,6 +660,50 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
         Ok(())
     }
 
+    /// pi 풀 계정 축(H11c-2 B3) — 이 시도의 pi 홈을 그 시도의 계정 홈(`pi-pool-homes/<풀>/<계정>`)으로 묶는다. 계정 축이 pi 것일
+    /// 때([`crate::adapter::rotates_accounts`] — 등록부 `pool_turns` 까지 켜졌을 때) 풀 계정을 받았을 때만 바꾸고, 아니면 멘션이
+    /// 받은 홈 그대로다. 홈을 짓는 것(`ensure`)은 아래 준비가 한다(pi 턴 직전 몫). 못 맞추면 그 시도를 띄우지 않는다 — 다른
+    /// 계정·사람 로그인으로 대신 돌지 않는다. 풀·계정 이름은 로그에 싣지 않는다.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn bind_pi_attempt(
+        &mut self,
+        account: Option<&ClaudeAccount>,
+    ) -> Result<(), AttemptError> {
+        if !crate::adapter::uses_pi_home(self.harness)
+            || !crate::adapter::rotates_accounts(self.harness)
+        {
+            return Ok(());
+        }
+        let (home0, prep0) = self
+            .pi_turn_base
+            .get_or_insert_with(|| (self.pi_home.clone(), self.pi.clone()))
+            .clone();
+        let pooled = account.and_then(|a| Some((a.pool.as_deref()?, a)));
+        let failed = || AttemptError {
+            message: PREPARE_FAILED.to_string(),
+            ..AttemptError::default()
+        };
+        match (pooled, prep0.as_ref()) {
+            (Some((pool, a)), Some(pi)) => {
+                let p = pi
+                    .for_pool_account(pool, &a.name, &a.config_dir)
+                    .map_err(|_| {
+                        eprintln!("[mentionTurn] {}: pi 풀 계정 홈을 맞추지 못했다", self.key);
+                        failed()
+                    })?;
+                self.pi_home = Some(p.home.clone());
+                self.pi = Some(p);
+            }
+            // 풀 계정을 받았는데 준비 묶음이 없다 — 사람 로그인 홈으로 대신 돌지 않는다.
+            (Some(_), None) => return Err(failed()),
+            (None, _) => {
+                self.pi_home = home0;
+                self.pi = prep0;
+            }
+        }
+        Ok(())
+    }
+
     /// 빈 준비 자리로 만든다(나머지 칸은 부르는 쪽이 채운다).
     #[allow(clippy::too_many_arguments)]
     pub fn with_parts(
@@ -722,6 +772,7 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             last_gate: None,
             codex_turn_base: None,
             opencode_turn_base: None,
+            pi_turn_base: None,
         }
     }
 
@@ -1118,6 +1169,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         let acc = AttemptAccount::of(account, is_last_account);
         self.bind_codex_attempt(account)?;
         self.bind_opencode_attempt(account)?;
+        self.bind_pi_attempt(account)?;
         // 디스크가 가득 차서 실패했으면 그렇게 적는다 — 실패한 그때 상태 폴더 자리의 여유를 잰다(`disk_full`).
         let disk_dir = self.state_dir.clone();
         let fail_with = move |storage_full: bool| AttemptError {
@@ -1598,6 +1650,18 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 .unwrap_or(i64::MAX),
             claude_config_dir: c.account.config_dir.clone(),
             opencode_home: self.opencode_home.clone(),
+            pi_home: self
+                .pi_turn_base
+                .is_some()
+                .then(|| {
+                    turn_pi_home_for(
+                        self.harness,
+                        self.pi.as_ref(),
+                        self.pi_home.as_deref(),
+                        &self.key,
+                    )
+                })
+                .flatten(),
             ended: Arc::new(AtomicBool::new(false)),
         };
         self.last_ctx = Some(ctx.clone());

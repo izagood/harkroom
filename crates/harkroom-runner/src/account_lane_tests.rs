@@ -625,8 +625,11 @@ fn own_pool_axis_is_codex_only_and_follows_registry_and_adapter() {
     ] {
         let ah = crate::adapter::account_pool_harness(h).expect("등록부 줄이 있다");
         assert!(!ah.spec().pool_turns, "{h:?}");
-        // B2 — opencode·kilo 는 어댑터가 계정 홈을 바꿔 끼울 줄 안다(pooled). 등록부가 꺼져 있어 축은 아직 없다.
-        let pooled = matches!(h, AgentHarness::Opencode | AgentHarness::Kilo);
+        // B2·B3 — opencode·kilo·pi 는 어댑터가 계정 홈을 바꿔 끼울 줄 안다(pooled). 등록부가 꺼져 있어 축은 아직 없다.
+        let pooled = matches!(
+            h,
+            AgentHarness::Opencode | AgentHarness::Kilo | AgentHarness::Pi
+        );
         assert_eq!(
             crate::adapter::has_account_pool(h).unwrap(),
             pooled,

@@ -119,7 +119,8 @@ fn index_lookups_match_source() {
     assert!(sessions_per_account(ClaudeCode) && !sessions_per_account(Codex));
     // H11c-2 B2 — opencode·kilo 는 계정별 홈·계정별 세션(사람 결정 ①). pi·omp 는 B3·D 에서.
     assert!(sessions_per_account(Opencode) && sessions_per_account(Kilo));
-    assert!(!sessions_per_account(Pi) && !sessions_per_account(Omp));
+    // H11c-2 B3 — pi 도 계정 홈 안 `sessions/`.
+    assert!(sessions_per_account(Pi) && !sessions_per_account(Omp));
     assert!(discovers_session_id_after_turn(Codex).unwrap());
     assert!(!discovers_session_id_after_turn(Omp).unwrap());
     assert!(waits_for_mcp_before_prompt(ClaudeCode).unwrap());
