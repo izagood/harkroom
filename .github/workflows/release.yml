@@ -824,6 +824,21 @@ jobs:
           gh release upload "${{ needs.prepare.outputs.tag }}" \
             "$APPIMAGE" "$APPIMAGE.sig" "$DEB" "$appimage_latest" "$deb_latest" \
             --repo "$GITHUB_REPOSITORY" --clobber
+          # 올린 바로 그 네 파일의 체크섬을 남긴다 — `linux-operator-publish` 가 릴리즈의 `SHA256SUMS` 한 장에
+          # 합친다(사람이 `sha256sum -c --ignore-missing SHA256SUMS` 로 받은 파일만 확인한다. README).
+          # `.sig` 는 넣지 않는다 — 업데이터가 공개키로 검증하는 파일이라 체크섬이 보태는 것이 없다.
+          mkdir -p "$RUNNER_TEMP/sums"
+          for f in "$APPIMAGE" "$DEB" "$appimage_latest" "$deb_latest"; do
+            (cd "$(dirname "$f")" && sha256sum "$(basename "$f")")
+          done > "$RUNNER_TEMP/sums/linux-desktop.sha256"
+          cat "$RUNNER_TEMP/sums/linux-desktop.sha256"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: linux-desktop-sums
+          path: ${{ runner.temp }}/sums/linux-desktop.sha256
+          if-no-files-found: error
+          retention-days: 3
 
   # Linux 헤드리스 오퍼레이터 묶음 (L1b) — `harkroom-operator-<판>-linux-<arch>.tar.gz` 와 그 체크섬, 설치 스크립트.
   #
@@ -1002,9 +1017,13 @@ jobs:
   # 두 아키텍처의 체크섬을 `SHA256SUMS` 한 장으로 모아, 묶음·`install.sh` 와 함께 릴리즈에 올린다.
   # 쓰기 권한(`contents: write`)은 이 잡만 가진다 — 굽는 잡은 읽기뿐이고, 이 잡은 서명 키를 받지 않는다.
   # 서명 잡이 실패해도 묶음은 올린다(`if`) — 그때는 낱 바이너리·목록·서명만 빠진다.
+  #
+  # Linux 데스크톱 앱(AppImage·deb)의 체크섬도 같은 `SHA256SUMS` 에 붙인다. 한 장을 두 잡이 따로 올리면
+  # 늦게 올린 쪽이 앞 것을 덮으므로, 이 잡이 `linux-desktop` 을 기다려 합친다. 결과에는 묶이지 않는다 —
+  # `linux-desktop` 이 실패하면 오퍼레이터 두 줄만 올린다(그 판에는 Linux 앱 자산도 없다).
   linux-operator-publish:
     name: Linux 오퍼레이터 묶음을 릴리즈에 올린다
-    needs: [prepare, linux-operator, linux-operator-manifest]
+    needs: [prepare, linux-operator, linux-operator-manifest, linux-desktop]
     if: ${{ !cancelled() && needs.linux-operator.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
@@ -1028,10 +1047,18 @@ jobs:
           name: operator-manifest
           path: ${{ runner.temp }}/out
 
+      # 받는 자리를 `out` 밖에 둔다 — 아래 `install.sh --from-dir` 가 `out` 을 통째로 본다.
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        if: needs.linux-desktop.result == 'success'
+        with:
+          name: linux-desktop-sums
+          path: ${{ runner.temp }}/desktop-sums
+
       - name: 체크섬을 모으고 설치 스크립트를 시험한 뒤 올린다
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          DESKTOP_RESULT: ${{ needs.linux-desktop.result }}
         run: |
           set -euo pipefail
           version="${TAG#v}"
@@ -1040,6 +1067,21 @@ jobs:
           rm -f ./*.tar.gz.sha256
           sha256sum -c SHA256SUMS
           test "$(wc -l < SHA256SUMS)" -eq 2 || { echo "::error::묶음이 두 개가 아니다"; cat SHA256SUMS; exit 1; }
+          # 데스크톱 앱 네 줄을 붙인다. 파일은 여기 없으니(`linux-desktop` 이 이미 올렸다) 이름만 확인한다 —
+          # 판 든 AppImage·deb 과 버전 없는 사본 둘. 줄 모양이 다르면 올리지 않는다.
+          if [ "$DESKTOP_RESULT" = "success" ]; then
+            d="$RUNNER_TEMP/desktop-sums/linux-desktop.sha256"
+            for name in "Harkroom_${version}_amd64.AppImage" "Harkroom_${version}_amd64.deb" \
+                        "Harkroom_amd64.AppImage" "Harkroom_amd64.deb"; do
+              grep -Eq "^[0-9a-f]{64}  ${name//./\\.}\$" "$d" \
+                || { echo "::error::데스크톱 체크섬에 $name 줄이 없다"; cat "$d"; exit 1; }
+            done
+            test "$(wc -l < "$d")" -eq 4 || { echo "::error::데스크톱 체크섬이 네 줄이 아니다"; cat "$d"; exit 1; }
+            cat "$d" >> SHA256SUMS
+          else
+            echo "::warning::linux-desktop 결과가 $DESKTOP_RESULT — SHA256SUMS 에 데스크톱 앱 줄 없이 올린다"
+          fi
+          cat SHA256SUMS
           # 올릴 바로 그 묶음을, 올릴 바로 그 스크립트로 한 번 깔아 본다(네트워크 없이, 임시 HOME 에).
           home="$(mktemp -d)"
           HOME="$home" XDG_DATA_HOME='' XDG_CONFIG_HOME='' sh "$GITHUB_WORKSPACE/ops/install.sh" \
