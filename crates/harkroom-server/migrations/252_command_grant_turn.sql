@@ -11,7 +11,8 @@
 --   grant select (origin_lease_id) on permission_request to <읽기 역할>;
 --   grant select (lease_id) on command_grant to <읽기 역할>;
 --   grant select (origin_lease_id), update (origin_lease_id) on permission_request to <쓰기 역할>;
---   grant select (lease_id, request_id) on command_grant to <쓰기 역할>;   -- 상태 읽기의 1회 소모(used_at·use_count UPDATE 는 112 그대로)
+--   grant select (id, created_at, use_count, request_id, lease_id, single_use, expires_at, used_at) on command_grant to <쓰기 역할>;
+--     -- 상태 읽기의 1회 소모(CONSUME_SQL 이 읽는 칸 전부. used_at·use_count UPDATE 는 112 그대로)
 -- 되돌리기: alter table command_grant drop column lease_id; alter table permission_request drop column origin_lease_id;
 alter table permission_request add column if not exists origin_lease_id uuid;
 alter table command_grant add column if not exists lease_id uuid;
