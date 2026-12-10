@@ -122,15 +122,11 @@ impl std::fmt::Debug for TurnKeys {
     }
 }
 
-/// 32바이트 난수 둘(hex 64자).
+/// 32바이트 OS 난수 둘(hex 64자).
 pub fn issue_turn_keys() -> TurnKeys {
+    // 턴 키는 비밀이다 — OS 난수를 못 얻으면 약한 키로 넘어가지 않고 멈춘다.
     fn hex32() -> String {
-        use std::io::Read;
-        let mut b = [0u8; 32];
-        std::fs::File::open("/dev/urandom")
-            .and_then(|mut f| f.read_exact(&mut b))
-            .expect("/dev/urandom");
-        b.iter().map(|x| format!("{x:02x}")).collect()
+        harkroom_os::rand::hex(32).expect("OS 난수")
     }
     TurnKeys {
         bridge: hex32(),

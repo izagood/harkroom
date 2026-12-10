@@ -460,10 +460,11 @@ fn now_ms() -> u128 {
         .unwrap_or(0)
 }
 
-fn random_hex8() -> String {
+/// OS 난수 4바이트(hex 8자). 못 읽으면 `Err` — 예전처럼 0 으로 채운 고정 이름으로 넘어가지 않는다.
+fn random_hex8() -> std::io::Result<String> {
     let mut b = [0u8; 4];
-    let _ = fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b));
-    hex(&b)
+    harkroom_os::rand::fill(&mut b)?;
+    Ok(hex(&b))
 }
 
 fn list_names(dir: &Path) -> Vec<String> {
@@ -492,7 +493,8 @@ pub fn sweep_omp_thread_cwd(
         return Ok(Vec::new());
     }
     let stamp = iso_utc(now_ms_override.unwrap_or_else(now_ms)).replace([':', '.'], "-");
-    let dest = thread.leftovers.join(format!("{stamp}-{}", random_hex8()));
+    let suffix = random_hex8().map_err(io_err("leftovers 이름 난수", &thread.leftovers))?;
+    let dest = thread.leftovers.join(format!("{stamp}-{suffix}"));
     ensure_private_dir(&dest)?;
     ensure_private_dir(&thread.leftovers)?;
     if let Some(p) = thread.leftovers.parent() {
