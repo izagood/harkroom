@@ -1,0 +1,136 @@
+/**
+ * 공용 풀 카드·기기 상태 칩(실행 자격 화면 개선 P2) — 상태 네 가지가 모양·글자로 갈리고, 「이 기기」 테가 화면이
+ * 준 기기에만 서고, 하네스가 달라도 같은 구조로 그려지는지 본다.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, render, screen, within } from '@testing-library/react';
+
+import { DeviceChip, DeviceChipRow, deviceWhyKey, type PoolDevice } from './DeviceChip';
+import { CredentialKindBadge, PoolCard, type PoolAccount } from './PoolCard';
+
+afterEach(() => cleanup());
+
+const NOW = Date.UTC(2026, 0, 1, 12, 0, 0);
+const DEVICES: PoolDevice[] = [
+  { operatorId: 'op-a', name: 'mac-a', state: 'present' },
+  { operatorId: 'op-b', name: 'laptop-b', state: 'absent', reason: 'no_pool' },
+  { operatorId: 'op-c', name: 'linux-c', state: 'loggedOut', reason: 'logged_out' },
+  { operatorId: 'op-d', name: 'mac-d', state: 'error', reason: 'device_unusable' },
+];
+const usage = (account: string) => ({
+  account,
+  session: { usedPercent: 4, resetsAtMs: NOW + 3_600_000 },
+  weekly: { usedPercent: 38, resetsAtMs: NOW + 86_400_000 * 3 },
+  fetchedAtMs: NOW,
+});
+const ACCOUNTS: PoolAccount[] = [
+  { name: 'team-a', plan: 'team', usage: usage('team-a') },
+  { name: 'team-b', loggedOut: true, usage: null },
+];
+
+describe('DeviceChip — 네 상태', () => {
+  it('상태마다 data-state·표지가 다르고, 로그아웃·오류만 상태 글자를 덧붙인다', () => {
+    render(<div>{DEVICES.map((d) => <DeviceChip key={d.operatorId} device={d} />)}</div>);
+    const chips = screen.getAllByTestId('device-chip');
+    expect(chips.map((c) => c.dataset.state)).toEqual(['present', 'absent', 'loggedOut', 'error']);
+    expect(chips[0]!.textContent).toBe('●mac-a');
+    expect(chips[1]!.className).toContain('border-dashed');
+    expect(chips[1]!.textContent).toBe('○laptop-b');
+    expect(chips[2]!.textContent).toContain('Logged out');
+    expect(chips[3]!.textContent).toContain('Error');
+    // 상태는 aria 로도 말한다 — 색·모양만으로 가르지 않는다.
+    expect(chips[1]!.getAttribute('aria-label')).toBe('laptop-b — Not on this device');
+  });
+
+  it('「이 기기」 테는 isThisDevice 인 칩에만 선다', () => {
+    render(<DeviceChipRow devices={DEVICES} thisDeviceId="op-b" />);
+    const chips = screen.getAllByTestId('device-chip');
+    const here = chips.filter((c) => c.dataset.thisDevice === 'true');
+    expect(here).toHaveLength(1);
+    expect(here[0]!.textContent).toContain('laptop-b');
+    expect(here[0]!.textContent).toContain('This device');
+    expect(here[0]!.className).toContain('ring-link');
+    expect(chips.filter((c) => c.className.includes('ring-link'))).toHaveLength(1);
+  });
+
+  it('로그아웃·오류 기기의 까닭은 툴팁이 아니라 한 줄로 늘 보인다(있음·없음은 줄이 없다)', () => {
+    render(<DeviceChipRow devices={DEVICES} />);
+    const lines = screen.getAllByTestId('device-chip-why').map((l) => l.textContent);
+    expect(lines).toEqual([
+      'linux-c: The pool is on this device but no account is signed in',
+      'mac-d: The device was revoked or cannot run this agent',
+    ]);
+  });
+
+  it('까닭 코드: 새 코드 둘을 알고, 모르는 코드는 코드 글자 대신 뭉뚱그린다', () => {
+    expect(deviceWhyKey('no_pool')).toBe('deviceChip.why.noPool');
+    expect(deviceWhyKey('logged_out')).toBe('deviceChip.why.loggedOut');
+    expect(deviceWhyKey('future_code')).toBe('execCred.why.other');
+  });
+
+  it('기기가 하나도 없으면 빈 칸 대신 그렇다고 적는다', () => {
+    render(<DeviceChipRow devices={[]} />);
+    expect(screen.getByTestId('device-chip-none').textContent).toBe('No device has reported this pool');
+  });
+});
+
+describe('CredentialKindBadge', () => {
+  it('종류 셋이 서로 다른 글자·색으로 갈린다', () => {
+    render(<div>{(['pool', 'key', 'local'] as const).map((k) => <CredentialKindBadge key={k} kind={k} />)}</div>);
+    const badges = screen.getAllByTestId('cred-kind-badge');
+    expect(badges.map((b) => b.textContent)).toEqual(['▦Subscription pool', '⚿API key', '▭Device login']);
+    expect(new Set(badges.map((b) => b.className)).size).toBe(3);
+  });
+});
+
+describe('PoolCard', () => {
+  it('머리줄(종류·하네스·풀 이름·계정 수) → 기기 칩 → 계정 줄 순서로 그린다', () => {
+    render(<PoolCard harness="claude-code" name="main" isDefault devices={DEVICES} thisDeviceId="op-a" accounts={ACCOUNTS} usageKnown nowMs={NOW} />);
+    const card = screen.getByTestId('pool-card');
+    const head = within(card).getByTestId('pool-card-head');
+    expect(within(head).getByTestId('cred-kind-badge').dataset.kind).toBe('pool');
+    expect(within(head).getByTestId('harness-chip').textContent).toBe('Claude Code');
+    expect(within(head).getByTestId('pool-card-name').textContent).toBe('main');
+    expect(within(head).getByText('Default pool')).toBeTruthy();
+    expect(within(head).getByTestId('pool-card-summary').textContent).toBe('2 accounts · 1 logged out');
+    const rows = within(card).getAllByTestId('pool-card-account');
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]!).getByTestId('provider-usage')).toBeTruthy();
+    expect(within(rows[1]!).getByTestId('pool-card-logged-out')).toBeTruthy();
+  });
+
+  it('collapsed 면 계정 줄만 접고 머리줄의 계정 수·기기 칩은 남는다', () => {
+    render(<PoolCard harness="claude-code" name="main" devices={DEVICES} accounts={ACCOUNTS} usageKnown collapsed nowMs={NOW} />);
+    expect(screen.queryByTestId('pool-card-accounts')).toBeNull();
+    expect(screen.getByTestId('pool-card-summary').textContent).toContain('2 accounts');
+    expect(screen.getAllByTestId('device-chip')).toHaveLength(4);
+  });
+
+  it('사용량 출처가 없는 하네스(Kilo)는 막대 자리에 「사용량 모름」을 쓴다', () => {
+    render(<PoolCard harness="kilo" name="home" devices={DEVICES} accounts={[{ name: 'solo', usage: null }]} usageKnown={false} nowMs={NOW} />);
+    expect(screen.getByTestId('pool-card-usage-unknown').textContent).toBe('Usage unknown');
+    expect(screen.queryByTestId('provider-usage')).toBeNull();
+    expect(screen.queryByTestId('provider-usage-skeleton')).toBeNull();
+  });
+
+  it('하네스가 달라도 같은 구조다 — Claude Code·Codex·Kilo 카드의 testid 뼈대가 같다', () => {
+    const skeleton = (el: Element): string[] =>
+      Array.from(el.querySelectorAll('[data-testid]')).map((n) => n.getAttribute('data-testid')!);
+    const shapes = (['claude-code', 'codex', 'kilo'] as const).map((h) => {
+      const { container, unmount } = render(
+        <PoolCard harness={h} name="p" devices={DEVICES} accounts={[{ name: 'a', usage: null }]} usageKnown={false} nowMs={NOW} />,
+      );
+      const s = skeleton(container);
+      unmount();
+      return s;
+    });
+    expect(shapes[1]).toEqual(shapes[0]);
+    expect(shapes[2]).toEqual(shapes[0]);
+  });
+
+  it('제목은 풀 이름이다 — 하네스 이름·해시를 제목에 섞지 않는다', () => {
+    render(<PoolCard harness="codex" name="home" devices={[]} accounts={[]} usageKnown nowMs={NOW} />);
+    expect(screen.getByTestId('pool-card-name').textContent).toBe('home');
+    expect(screen.getByTestId('pool-card').getAttribute('aria-label')).toBe('home');
+  });
+});

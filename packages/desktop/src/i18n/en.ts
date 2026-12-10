@@ -6895,6 +6895,28 @@ export const en = {
   'fda.restart': "Restart",
   'fda.band': "Full Disk Access is on — restart to apply",
   'fda.bandLater': "Later",
+  // 실행 자격 화면 개선 P2(2026-12-10) — 기기 상태 칩·자격 종류 배지·공용 풀 카드(`DeviceChip`·`PoolCard`).
+  'deviceChip.label': "Devices",
+  'deviceChip.none': "No device has reported this pool",
+  'deviceChip.thisDevice': "This device",
+  'deviceChip.state.present': "Present",
+  'deviceChip.state.absent': "Not on this device",
+  'deviceChip.state.loggedOut': "Logged out",
+  'deviceChip.state.error': "Error",
+  'deviceChip.why.noPool': "This device has not reported this pool",
+  'deviceChip.why.loggedOut': "The pool is on this device but no account is signed in",
+  'deviceChip.whyLine': "{name}: {why}",
+  'credKind.pool': "Subscription pool",
+  'credKind.key': "API key",
+  'credKind.local': "Device login",
+  'poolCard.default': "Default pool",
+  'poolCard.accounts': {
+    one: '{count} account',
+    other: '{count} accounts',
+  },
+  'poolCard.loggedOutCount': "{count} logged out",
+  'poolCard.usageUnknown': "Usage unknown",
+  'poolCard.usageNone': "No usage reported",
 } satisfies Record<string, Message>;
 
 /**
