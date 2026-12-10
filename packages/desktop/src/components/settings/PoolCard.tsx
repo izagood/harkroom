@@ -101,11 +101,13 @@ export interface PoolCardProps {
   deviceExtra?: ReactNode;
   /** 계정 줄 대신 그릴 본문(P4 제공업체 계정 — 계정마다 메뉴·다시 로그인·관문 줄이 있는 화면). 주면 `accounts` 는 머리줄 셈에만 쓴다. */
   children?: ReactNode;
+  /** 계정 목록을 아는가 — 거짓이면(Run 탭은 계정을 읽지 않는다) 머리줄의 계정 수를 그리지 않는다. 「계정 0개」로 읽히면 안 된다. */
+  accountsKnown?: boolean;
 }
 
 export function PoolCard({
   harness, name, isDefault = false, devices, thisDeviceId, accounts, usageKnown, usageLoading = false,
-  collapsed = false, nowMs, actions, deviceExtra, children,
+  collapsed = false, nowMs, actions, deviceExtra, children, accountsKnown = true,
 }: PoolCardProps) {
   const t = useT();
   const loggedOut = accounts.filter((a) => a.loggedOut).length;
@@ -122,10 +124,12 @@ export function PoolCard({
         <HarnessChip harness={harness} />
         <span data-testid="pool-card-name" className="min-w-0 truncate text-body font-semibold text-fg">{name}</span>
         {isDefault && <span className="text-meta text-fg-subtle">{t('poolCard.default')}</span>}
-        <span data-testid="pool-card-summary" className="text-meta text-fg-subtle">
-          {t('poolCard.accounts', { count: accounts.length })}
-          {loggedOut > 0 && <span className="text-warning"> · {t('poolCard.loggedOutCount', { count: loggedOut })}</span>}
-        </span>
+        {accountsKnown && (
+          <span data-testid="pool-card-summary" className="text-meta text-fg-subtle">
+            {t('poolCard.accounts', { count: accounts.length })}
+            {loggedOut > 0 && <span className="text-warning"> · {t('poolCard.loggedOutCount', { count: loggedOut })}</span>}
+          </span>
+        )}
         <span className="flex-1" />
         {actions}
       </div>

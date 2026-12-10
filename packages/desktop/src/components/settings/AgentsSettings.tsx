@@ -2875,6 +2875,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     agentId={selected.id}
                     harness={selected.harness}
                     canEdit={myId !== undefined && selected.ownerAccountId === myId}
+                    runsOnOperatorId={selected.assignment?.operatorId ?? null}
                     laneActive={laneActive}
                     onHead={(kind, use) => { setKeyHead(kind === 'key'); setLaneUse(use); }}
                     stdioServers={stdioServers}
