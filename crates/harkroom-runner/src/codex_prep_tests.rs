@@ -129,7 +129,8 @@ fn rules_come_only_from_server_lists_and_end_with_turn() {
     };
     let rules = s(&["Bash(git status)"]);
     let reach = s(&["Bash(git status)", "Bash(ls -la)"]);
-    let spec = turn.rules(&ws, &rules, Some(&reach), "/bin/op").unwrap();
+    let (spec, approval_hook) = turn.rules(&ws, &rules, Some(&reach), "/bin/op").unwrap();
+    assert!(!approval_hook, "승인 요청 hook 줄이 목록에 없으면 never");
     let file = std::fs::read_to_string(codex_rules_path(&home)).unwrap();
     assert_eq!(
         file,
@@ -151,7 +152,10 @@ fn rules_come_only_from_server_lists_and_end_with_turn() {
         "hook 선언(고정 명령)은 둔다"
     );
     // 옛 서버(reach 없음)면 규칙 파일을 쓰지 않는다.
-    assert_eq!(turn.rules(&ws, &rules, None, "/bin/op").unwrap(), None);
+    assert_eq!(
+        turn.rules(&ws, &rules, None, "/bin/op").unwrap(),
+        (None, false)
+    );
     assert!(!codex_rules_path(&home).exists());
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -229,8 +233,8 @@ fn unreadable_version_writes_no_rules() {
         deps: std::sync::Arc::new(NoVersion),
     };
     let reach = s(&["Bash(git status)"]);
-    let spec = turn.rules(&ws, &reach, Some(&reach), "/bin/op").unwrap();
-    assert!(spec.is_none());
+    let (spec, approval_hook) = turn.rules(&ws, &reach, Some(&reach), "/bin/op").unwrap();
+    assert!(spec.is_none() && !approval_hook);
     assert!(!codex_rules_path(&home).exists());
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -118,6 +118,9 @@ pub const RUNNER_GATE_FILE_ENV: &str = "HARKROOM_GATE_FILE";
 /// 브릿지가 첫 `tools/list` 답을 쓴 뒤 만드는 표식 파일(정본 `RUNNER_MCP_READY_FILE_ENV`, 오퍼레이터 `mcp_bridge::ENV_READY_FILE`).
 pub const RUNNER_MCP_READY_FILE_ENV: &str = "HARKROOM_MCP_READY_FILE";
 pub const CODEX_HOOK_SPEC_ENV: &str = "HARKROOM_CODEX_HOOK";
+/// 이 턴의 채널·스레드 id(`codex_rules::TURN_CHANNEL_ENV`·`TURN_THREAD_ENV`, 오퍼레이터 `codex_permission` 과 같은 값).
+pub const RUNNER_TURN_CHANNEL_ENV: &str = crate::codex_rules::TURN_CHANNEL_ENV;
+pub const RUNNER_TURN_THREAD_ENV: &str = crate::codex_rules::TURN_THREAD_ENV;
 pub const RUNNER_TURN_KEY_SHELL_ENV: &str = "HARKROOM_TURN_GRANT";
 pub const RUNNER_TURN_KEY_BRIDGE_ENV: &str = "HARKROOM_TURN_BRIDGE_KEY";
 pub const RUNNER_LINK_SECRET_ENV: &str = "HARKROOM_RUNNER_SECRET";
@@ -279,6 +282,9 @@ pub struct ChildEnvInput<'a> {
     /// 이 턴의 MCP 준비 표식 자리(T4c) — 있으면 `HARKROOM_MCP_READY_FILE` 로 싣는다.
     pub mcp_ready_file: Option<&'a Path>,
     pub codex_hook_spec: Option<&'a str>,
+    /// 이 턴의 채널·스레드 id — codex 승인 요청 hook 이 읽는다(hook 입력에 없다).
+    pub turn_channel: Option<&'a str>,
+    pub turn_thread: Option<&'a str>,
     /// 오퍼레이터 실행 파일 — 있으면 턴 셸의 git 이 `https://github.com` 자격을 그 `git-credential` 명령에 묻게 한다
     /// ([`add_git_credential_env`]). 턴 열쇠가 있는 턴에만, API 키 연결(lane) 턴이 아닐 때만 얹는다.
     pub git_credential_bin: Option<&'a str>,
@@ -313,6 +319,8 @@ impl<'a> ChildEnvInput<'a> {
             gate_file: None,
             mcp_ready_file: None,
             codex_hook_spec: None,
+            turn_channel: None,
+            turn_thread: None,
             git_credential_bin: None,
         }
     }
@@ -477,6 +485,15 @@ pub fn child_env(
     if let Some(spec) = input.codex_hook_spec {
         env.insert(CODEX_HOOK_SPEC_ENV.into(), spec.into());
     }
+    // 채널·스레드는 늘 덮는다(없으면 빈 값) — 부모 env 에 남은 옛 값이 다른 턴의 카드 자리로 흐르지 않게.
+    env.insert(
+        RUNNER_TURN_CHANNEL_ENV.into(),
+        input.turn_channel.unwrap_or("").into(),
+    );
+    env.insert(
+        RUNNER_TURN_THREAD_ENV.into(),
+        input.turn_thread.unwrap_or("").into(),
+    );
     if let Some(keys) = input.turn_keys {
         env.remove(RUNNER_LINK_SECRET_ENV);
         env.insert(RUNNER_TURN_KEY_SHELL_ENV.into(), keys.shell.clone());
