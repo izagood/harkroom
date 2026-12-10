@@ -267,6 +267,8 @@ pub(crate) async fn create(
         // TS `supersedePrevious` — v1 에서 같은 스레드·같은 담당의 앞 의무(열린·보고된)는 대체된다. 깨우지 않는다.
         // U1: **같은 넘긴 쪽**이 세운 앞 의무만 대체한다 — 남이 그 담당에게 넘긴 의무는 내 새 부름으로 닫히지 않는다.
         // F1a 자기 조각(담당 = 위임자)은 대체하지 않는다 — 내가 위에서 받은 의무와 앞서 세운 자기 조각이 열린 채 남는다.
+        // r1: 이미 보고된(`reported`) 앞 의무는 대체하지 않는다(결말을 덮지 않는다) — 열린 의무만.
+        // F3′: 스위치가 `on` 이면 같은 계획 단계(둘 다 단계 없음 포함)의 앞 의무만 대체한다. 단계가 다르면 둘 다 열린 채 둔다.
         if v2 && d != lead_id {
             // DQ1 그림자 — 대체되기 직전의 앞 의무(열림·보고됨, 턴이 돌고 있었나)를 다른 연결로 읽어 둔다. 꺼져 있으면 읽지 않는다.
             let peeked = super::delegation_queue::peek(thread_root_id, d, lead_id).await;
@@ -275,6 +277,8 @@ pub(crate) async fn create(
                 .bind(d)
                 .bind(&id)
                 .bind(lead_id)
+                .bind(super::delegation_queue::same_step_only())
+                .bind(plan.plan_step_id)
                 .fetch_all(&mut *conn)
                 .await?;
             // A1 측정 — 위임 결말(새 위임이 앞 의무를 대체). 기록만.
@@ -388,6 +392,14 @@ mod tests {
         assert!(s.insert.starts_with("insert into team_delegation"));
         assert!(s.supersede.contains("closed_reason = 'superseded'"));
         assert!(s.supersede.contains("d.lead_account_id = $4::uuid"));
+        // r1: 열린 의무만 대체한다(보고된 결말은 덮지 않는다).
+        assert!(s.supersede.contains("i.outcome is null\n"));
+        assert!(!s.supersede.contains("'reported'"));
+        // F3′: 켜져 있으면 같은 단계만.
+        assert!(
+            s.supersede
+                .contains("(not $5::boolean or d.plan_step_id is not distinct from $6::text)")
+        );
         assert!(s.insert_close_on.contains("close_on, deadline_at)"));
         assert!(s.insert_close_on.contains("$8, now()"));
         // N9f 1단계: 판단에는 안 쓰지만 옛 판이 not null 로 읽으므로 아무 값으로 계속 적는다(바인드 없음).

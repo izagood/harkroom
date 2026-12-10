@@ -2,8 +2,11 @@
 //! ([`super::delegate_write::create`]). 그때 닫힌 앞 의무가 **아직 열려 있었는지**(보고 전)와 **그 담당의 턴이 돌고 있었는지**를
 //! **기록만** 한다. 대체는 그대로 일어난다 — 이 모듈은 아무것도 고치지 않고 응답도 바꾸지 않는다.
 //!
-//! - 스위치 `HARKROOM_DELEGATION_QUEUE`(`shadow`·`on` 이면 켬, 없으면 꺼짐 — **`on` 도 지금은 기록만 한다**). 대체하지 않고
-//!   뒤에 더하는 것은 다음 단계다.
+//! - 스위치 `HARKROOM_DELEGATION_QUEUE`(`shadow`·`on` 이면 켬, 없으면 꺼짐). 두 값 모두 이 기록을 남긴다.
+//!   F3′: `on` 이면 대체 규칙도 바뀐다 — 앞 의무와 새 부름이 **같은 계획 단계**(둘 다 단계 없음 포함)일 때만 대체하고, 단계가 다르면
+//!   앞 의무를 열어 둔다([`same_step_only`]). `shadow`·꺼짐이면 지금처럼 단계와 상관없이 대체한다.
+//! - 이미 보고된(`reported`) 의무는 스위치와 상관없이 대체하지 않는다 — 끝난 일의 결말(`reported`)을 `superseded` 로 덮지 않는다.
+//!   그런 의무는 위임자가 닫거나 자동 닫힘(idle·max_age)으로 닫힌다.
 //! - 읽는 때: 대체 문장 **직전**, 위임 tx 밖의 다른 연결로([`peek`]). tx 연결로 읽지 않는다 — 읽기가 실패해도 위임 쓰기가
 //!   깨지지 않게. 직전에 읽는 까닭은 대체가 `outcome` 을 `closed` 로 덮어 열림·보고됨을 지우기 때문이다.
 //!   읽기는 [`PEEK_TIMEOUT`] 안에 못 끝나면 버린다(그 부름은 재지 못한다).
@@ -23,8 +26,8 @@ pub const KIND_DELEGATION_QUEUE: &str = "delegation.queue_shadow";
 /// 직전 읽기에 쓰는 시간 상한.
 pub const PEEK_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// 직전 읽기 — `$1` 스레드 뿌리, `$2` 담당, `$3` 위임자. 대체 문장(`delegate_supersede`)과 같은 행을 고른다(새 위임은 아직
-/// 커밋 전이라 이 연결에 보이지 않는다).
+/// 직전 읽기 — `$1` 스레드 뿌리, `$2` 담당, `$3` 위임자. 대체 문장(`delegate_supersede`)이 닫을 수 있는 행의 **윗집합**을 읽는다
+/// (보고된 것·다른 단계 것도 읽힌다 — 실제로 닫힌 것만 [`replaced`] 가 고른다). 새 위임은 아직 커밋 전이라 이 연결에 보이지 않는다.
 pub const PEEK_SQL: &str = "select d.id::text, d.channel_id::text, (i.outcome is null), \
             exists (select 1 from secret_turn_lease l \
                      where l.agent_id = i.delegate_account_id and l.cause_message_id = d.message_id \
@@ -69,6 +72,20 @@ pub fn parse_switch(raw: Option<&str>) -> bool {
 
 pub fn switch_from_env() -> bool {
     parse_switch(crate::env_once::get(&crate::env_once::DELEGATION_QUEUE))
+}
+
+/// F3′ 스위치(순수) — `on`(대소문자·앞뒤 공백 무시)일 때만 「같은 계획 단계일 때만 대체」. `shadow`·그 밖의 값·없음은 거짓.
+pub fn parse_same_step(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("on")
+    )
+}
+
+/// 대체 문장의 `$5` — 켜져 있으면 앞 의무의 단계가 새 부름의 단계(`$6`)와 같을 때만 대체한다. 기록 켜짐(권한)과 따로 본다 —
+/// 대체 문장은 위임 tx 의 연결로 돌고 새 권한이 필요 없다.
+pub fn same_step_only() -> bool {
+    parse_same_step(crate::env_once::get(&crate::env_once::DELEGATION_QUEUE))
 }
 
 /// 대체되기 직전의 앞 의무 하나.
@@ -192,6 +209,17 @@ mod tests {
             assert!(!parse_switch(Some(off)), "{off}");
         }
         assert!(!parse_switch(None));
+    }
+
+    #[test]
+    fn same_step_rule_only_on_on() {
+        for on in ["on", " ON ", "On"] {
+            assert!(parse_same_step(Some(on)), "{on}");
+        }
+        for off in ["", "shadow", "off", "1", "true"] {
+            assert!(!parse_same_step(Some(off)), "{off}");
+        }
+        assert!(!parse_same_step(None));
     }
 
     #[test]
