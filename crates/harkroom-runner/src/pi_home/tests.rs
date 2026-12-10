@@ -387,7 +387,14 @@ fn mcp_list_env_is_allowlist_plus_socket_runner_bridge_and_pi_home() {
         env["PI_CODING_AGENT_DIR"], "/lane/threads/t",
         "사람 ~/.pi 가 아니라 턴 홈"
     );
-    assert_eq!(env["PATH"], "/usr/bin:/h/.pi/agent/bin");
+    assert_eq!(
+        env["PATH"],
+        format!(
+            "/usr/bin{}{}",
+            crate::turn_env::PATH_LIST_SEP,
+            Path::new("/h").join(".pi/agent/bin").display()
+        )
+    );
     let vals: Vec<&String> = env.values().collect();
     for bad in ["link-secret", "shell-key", "sk-x", "/k"] {
         assert!(!vals.iter().any(|v| v.as_str() == bad), "{bad}");

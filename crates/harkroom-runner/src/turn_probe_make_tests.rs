@@ -304,8 +304,14 @@ fn opencode_query_env_is_the_allow_list_plus_isolated_xdg() {
     }
     assert!(!env.values().any(|v| v.ends_with("-x")), "열쇠 값이 샜다");
     // 격리 홈 자리가 사람 XDG 를 덮는다.
-    assert_eq!(env["XDG_CONFIG_HOME"], "/oc/config");
-    assert_eq!(env["XDG_DATA_HOME"], "/oc/data");
+    assert_eq!(
+        env["XDG_CONFIG_HOME"],
+        Path::new("/oc").join("config").to_string_lossy()
+    );
+    assert_eq!(
+        env["XDG_DATA_HOME"],
+        Path::new("/oc").join("data").to_string_lossy()
+    );
     assert_eq!(env["XDG_STATE_HOME"], "/oc/state");
     // 프로젝트 설정 끄기 스위치와 하네스 PATH(설치 관례 자리 덧붙임).
     assert_eq!(env["OPENCODE_DISABLE_PROJECT_CONFIG"], "1");

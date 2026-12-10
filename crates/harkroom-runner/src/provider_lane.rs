@@ -348,7 +348,7 @@ pub fn write_opencode_lane_turn_config(
     if has_brace_or_newline(lane.base_url) {
         return Err(ProviderLaneError::new("bad_base_url").into());
     }
-    if !lane.key_path.starts_with('/') || has_brace_or_newline(lane.key_path) {
+    if !Path::new(lane.key_path).is_absolute() || has_brace_or_newline(lane.key_path) {
         return Err(ProviderLaneError::new("bad_path").into());
     }
     if !name_ok(name) {
