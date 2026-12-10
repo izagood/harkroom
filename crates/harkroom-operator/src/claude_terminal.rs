@@ -211,16 +211,8 @@ pub fn open_login_terminal(
         command,
         &format!("{pool}/{account}"),
     );
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o700)
-        .open(&script)
-        .map_err(|e| e.to_string())?;
-    f.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
-    drop(f);
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    // 계정 터미널과 같은 작성기 — 유닉스 0700 다시 못박기 · Windows 비공개 DACL.
+    write_script(&script, &body)?;
     open(&script)
 }
 

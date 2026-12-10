@@ -192,7 +192,16 @@ fn npm_shim_launch(cmd: &Path, dirs: &[PathBuf]) -> Option<Launch> {
     if !meta.is_file() || meta.len() > MAX_SHIM_BYTES {
         return None;
     }
-    let text = std::fs::read_to_string(cmd).ok()?;
+    // metadata 뒤에 파일이 커질 수 있다 — 읽기에도 상한을 건다.
+    let mut text = String::new();
+    std::io::Read::read_to_string(
+        &mut std::io::Read::take(std::fs::File::open(cmd).ok()?, MAX_SHIM_BYTES + 1),
+        &mut text,
+    )
+    .ok()?;
+    if text.len() as u64 > MAX_SHIM_BYTES {
+        return None;
+    }
     let base = cmd.parent()?;
     let join = |segs: &[String]| {
         let mut p = base.to_path_buf();
