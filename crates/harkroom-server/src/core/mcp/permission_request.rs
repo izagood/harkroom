@@ -1191,6 +1191,26 @@ impl crate::core::msg_post::BeforeCommit for RequestHook<'_> {
 
 #[cfg(test)]
 mod tests {
+
+    /// 묶기는 그 에이전트·그 원인의 살아 있는 임대 하나로만, 비어 있는 요청에만 쓴다(덮어쓰지 않는다).
+    #[test]
+    fn bind_turn_sql_is_scoped_to_live_lease_of_agent_and_cause() {
+        let q = BIND_TURN_SQL;
+        for w in [
+            "l.agent_id = $2::uuid",
+            "l.cause_message_id = $3::uuid",
+            "l.ended_at is null",
+            "l.expires_at > $4::timestamptz",
+            "where id = $1::uuid and origin_lease_id is null",
+        ] {
+            assert!(q.contains(w), "{w}");
+        }
+        for (col, _) in BIND_TURN_PRIVILEGES {
+            let c = col.rsplit('.').next().unwrap();
+            assert!(q.contains(c), "{col}");
+        }
+    }
+
     use super::*;
     use serde_json::json;
 
