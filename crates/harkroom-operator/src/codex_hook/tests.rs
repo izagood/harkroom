@@ -400,10 +400,18 @@ fn hook_spec_decode() {
         ])),
         None
     );
+    // 절대 경로만 받는다 — Windows 는 드라이브가 있어야 절대다.
+    let abs = if cfg!(windows) { r"C:\c" } else { "/c" };
     assert_eq!(
-        codex_spec_from_env(&env_of(vec![("CODEX_HOME", "/c".into())])).map(|s| s.codex_home),
-        Some("/c".into())
+        codex_spec_from_env(&env_of(vec![("CODEX_HOME", abs.into())])).map(|s| s.codex_home),
+        Some(abs.into())
     );
+    if cfg!(windows) {
+        assert_eq!(
+            codex_spec_from_env(&env_of(vec![("CODEX_HOME", "/c".into())])),
+            None
+        );
+    }
     assert_eq!(
         codex_spec_from_env(&env_of(vec![("CODEX_HOME", "c".into())])),
         None

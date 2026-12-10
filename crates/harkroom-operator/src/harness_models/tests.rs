@@ -116,7 +116,7 @@ fn opencode_and_codex_use_runner_path() {
                 // PATH 는 OS 구분자(`:`/`;`)로, 덧붙인 폴더는 OS 구분자로 이은 경로다.
                 std::env::join_paths([
                     std::path::PathBuf::from("/usr/bin"),
-                    Path::new("/h").join(".opencode").join("bin"),
+                    Path::new("/h").join(".opencode/bin"),
                 ])
                 .unwrap()
                 .to_string_lossy()
