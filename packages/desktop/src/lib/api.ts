@@ -1844,6 +1844,9 @@ export interface ExecCredentialRow {
   mine?: boolean;
   /** X6a — 풀 줄이 「있다」고 보고한 살아 있는 기기 수(`on` 서버만, 풀 아니면 null). 있으면 풀 줄의 기기는 `operatorId` 하나가 아니다. */
   presenceDevices?: number | null;
+  /** 실행 자격 화면 개선 P1 — 그 풀이 있는 살아 있는 기기마다 `{operatorId, usable}`(usable = 쓸 수 있는 계정 수, 보고 전 null ·
+   *  0 = 로그아웃). `presenceDevices` 와 같은 가림 — 주인·관리자가 아니면 null, 옛 서버는 없다. */
+  presence?: { operatorId: string; usable: number | null }[] | null;
   /** H7 — 그 줄로 돌 하네스(`agent_exec_credential.harness`). 줄 하네스 판(하네스 고르기 켜짐) 서버가 허용 목록에만 싣는다. */
   harness?: string;
 }

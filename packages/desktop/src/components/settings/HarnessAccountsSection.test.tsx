@@ -85,21 +85,51 @@ describe('HarnessAccountsSection — codex', () => {
   });
 });
 
+const KILO = { harness: 'kilo', runnerHarness: 'kilo', login: 'terminal', usage: 'unknown' };
+const CLAUDE = { harness: 'claude', runnerHarness: 'claude-code', login: 'codePaste', usage: 'claudeOauth' };
+
+/** 실행 자격 화면 개선 P4 — 하네스마다 탭 하나, 어느 하네스든 같은 풀 카드. */
 describe('ProviderAccountsSettings', () => {
-  it('등록부 줄마다 칸을 세운다', async () => {
-    stub([
-      { harness: 'claude', runnerHarness: 'claude-code', login: 'codePaste', usage: 'claudeOauth' },
-      CODEX,
-    ]);
+  it('등록부 줄마다 탭을 세우고, 고른 탭의 칸만 그린다', async () => {
+    stub([CLAUDE, CODEX]);
     render(<ProviderAccountsSettings />);
-    await screen.findByTestId('provider-codex');
+    await screen.findByTestId('provider-tab-codex');
+    expect(screen.getByTestId('provider-tab-claude').getAttribute('aria-selected')).toBe('true');
     expect(screen.getByTestId('provider-claude')).toBeTruthy();
+    expect(screen.queryByTestId('provider-codex')).toBeNull();
+    fireEvent.click(screen.getByTestId('provider-tab-codex'));
+    await screen.findByTestId('provider-codex');
+    expect(screen.queryByTestId('provider-claude')).toBeNull();
+    expect(screen.getByTestId('provider-tab-codex').getAttribute('aria-selected')).toBe('true');
+    // 등록부 밖 OpenCode·Cursor 도 탭이다.
+    fireEvent.click(screen.getByTestId('provider-tab-cursor'));
+    expect(screen.getByTestId('provider-cursor')).toBeTruthy();
   });
 
-  it('옛 데몬(등록부 요청 모름)이면 claude·codex 두 칸', async () => {
+  it('옛 오퍼레이터(등록부 요청 모름)이면 claude·codex 두 탭', async () => {
     stub(undefined);
     render(<ProviderAccountsSettings />);
-    await screen.findByTestId('provider-codex');
-    expect(screen.getByTestId('provider-claude')).toBeTruthy();
+    await screen.findByTestId('provider-claude');
+    expect(screen.getByTestId('provider-tab-codex')).toBeTruthy();
+    expect(screen.queryByTestId('provider-tab-kilo')).toBeNull();
+  });
+
+  it('세 하네스가 같은 풀 카드 뼈대로 선다 — 제목은 풀 이름, Kilo 는 사용량 모름', async () => {
+    stub([CLAUDE, CODEX, KILO]);
+    render(<ProviderAccountsSettings />);
+    const skeleton = (): string[] => screen.getAllByTestId('pool-card').map((card) =>
+      [...card.querySelectorAll('[data-testid]')].map((el) => el.getAttribute('data-testid')!)
+        .filter((id) => id.startsWith('pool-card-') || id === 'cred-kind-badge' || id === 'harness-chip' || id === 'device-chip-row')
+        .join(','));
+    const shapes: string[][] = [];
+    for (const h of ['codex', 'kilo']) {
+      fireEvent.click(await screen.findByTestId(`provider-tab-${h}`));
+      await screen.findByTestId(`${h}-account-team-b2`);
+      expect(screen.getAllByTestId('pool-card-name').map((n) => n.textContent)).toEqual(['default', 'team']);
+      shapes.push(skeleton());
+    }
+    expect(shapes[0]).toEqual(shapes[1]);
+    expect(screen.getAllByTestId('pool-card')[0]!.getAttribute('data-harness')).toBe('kilo');
+    expect(screen.getByTestId('kilo-usage-unknown-team-b2').textContent).toMatch(/Usage unknown/);
   });
 });

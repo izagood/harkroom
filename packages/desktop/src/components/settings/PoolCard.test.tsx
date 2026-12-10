@@ -99,6 +99,12 @@ describe('PoolCard', () => {
     expect(within(rows[1]!).getByTestId('pool-card-logged-out')).toBeTruthy();
   });
 
+  it('기기를 모르면(devices=null) 기기 줄을 그리지 않는다 — 「보고한 기기가 없다」고 단정하지 않는다(designer 1)', () => {
+    render(<PoolCard harness="claude-code" name="main" devices={null} accounts={ACCOUNTS} usageKnown nowMs={NOW} />);
+    expect(screen.queryByTestId('device-chip-row')).toBeNull();
+    expect(screen.queryByTestId('device-chip-none')).toBeNull();
+  });
+
   it('collapsed 면 계정 줄만 접고 머리줄의 계정 수·기기 칩은 남는다', () => {
     render(<PoolCard harness="claude-code" name="main" devices={DEVICES} accounts={ACCOUNTS} usageKnown collapsed nowMs={NOW} />);
     expect(screen.queryByTestId('pool-card-accounts')).toBeNull();

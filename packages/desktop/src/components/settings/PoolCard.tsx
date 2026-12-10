@@ -82,7 +82,8 @@ export interface PoolCardProps {
   name: string;
   /** 기본 풀인가(이름 옆 「기본 풀」). */
   isDefault?: boolean;
-  devices: readonly PoolDevice[];
+  /** 기기 칩. `null` = 모름(옛 서버·주인 아님·읽는 중) — 기기 줄을 그리지 않는다. 빈 배열 = 보고한 기기가 없다. */
+  devices: readonly PoolDevice[] | null;
   /** 파란 테로 짚을 「이 기기」. 화면이 정한다 — Run 탭은 에이전트가 도는 기기, Provider accounts 는 이 앱이 도는 기기. */
   thisDeviceId?: string | null;
   accounts: readonly PoolAccount[];
@@ -98,11 +99,13 @@ export interface PoolCardProps {
   actions?: ReactNode;
   /** 기기 줄 뒤에 붙일 것(쓰는 에이전트 수 등). */
   deviceExtra?: ReactNode;
+  /** 계정 줄 대신 그릴 본문(P4 제공업체 계정 — 계정마다 메뉴·다시 로그인·관문 줄이 있는 화면). 주면 `accounts` 는 머리줄 셈에만 쓴다. */
+  children?: ReactNode;
 }
 
 export function PoolCard({
   harness, name, isDefault = false, devices, thisDeviceId, accounts, usageKnown, usageLoading = false,
-  collapsed = false, nowMs, actions, deviceExtra,
+  collapsed = false, nowMs, actions, deviceExtra, children,
 }: PoolCardProps) {
   const t = useT();
   const loggedOut = accounts.filter((a) => a.loggedOut).length;
@@ -126,11 +129,16 @@ export function PoolCard({
         <span className="flex-1" />
         {actions}
       </div>
-      <div className="flex flex-wrap items-start gap-2 px-3 pb-2.5">
-        <div className="min-w-0 flex-1"><DeviceChipRow devices={devices} thisDeviceId={thisDeviceId} /></div>
-        {deviceExtra}
-      </div>
-      {!collapsed && accounts.length > 0 && (
+      {(devices !== null || deviceExtra) && (
+        <div className="flex flex-wrap items-start gap-2 px-3 pb-2.5">
+          <div className="min-w-0 flex-1">{devices !== null && <DeviceChipRow devices={devices} thisDeviceId={thisDeviceId} />}</div>
+          {deviceExtra}
+        </div>
+      )}
+      {!collapsed && children !== undefined && (
+        <div data-testid="pool-card-body" className="divide-y divide-border border-t border-border">{children}</div>
+      )}
+      {!collapsed && children === undefined && accounts.length > 0 && (
         <ul data-testid="pool-card-accounts" className="divide-y divide-border border-t border-border">
           {accounts.map((a) => (
             <li key={a.name} data-testid="pool-card-account" className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2">
