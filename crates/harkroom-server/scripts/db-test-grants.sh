@@ -301,6 +301,7 @@ TESTS=(
   delegation_paths
   call_report_to
   call_parent
+  report_to_superseded
   delegation_queue
   self_serve
   piece_verdict

@@ -1151,6 +1151,8 @@ pub async fn sweep_recall(root: &str, manager: &str, steps: &[(String, Shape)]) 
 /// 않았고, 그곳에서 도는 턴도 없을 때만 — 그 사이에 결말로 깬 턴이 보고처에 보고했으면 부르지 않는다.
 /// 닫힘의 갈래(보고·실패·위임자가 닫음·기한 idle/max_age)를 가리지 않는다 — 모두 `notified_at` 을 찍는다. 그래서 기한이 조용히
 /// 닫은 부름(깨움이 없던 것)도 여기서 보고처의 위임자가 깨어난다.
+/// 단, 담당 전부가 **대체**(`closed_reason = 'superseded'`)로 닫힌 부름은 뺀다 — 같은 위임자가 새로 넘긴 위임이 그 일을 이어받았으니
+/// 옛 부름으로 보고처를 다시 부르면 이미 대체된 일을 두 번 부른다. 담당 하나라도 대체 밖의 결말(보고·실패 등)이 있으면 그대로 부른다.
 /// 부름 하나에 한 번 — 작업 사건 [`EVENT_REPORT_TO`](`payload.callId`)를 먼저 적고 부른다. 걸린 예약이 있으면 회차 계획이 물러난다
 /// ([`plan`] 의 `wake`). 보고처는 부를 때 검사(볼 수 있는 채널의 스레드 머리)를 지난 값이고, 대기 줄은 위임자 이름으로
 /// [`post_in_tx`] 로 선다. 멤버·가시성 관문은 `post_in_tx` 가 아니라 세우기 직전의 `channel_visible`(위임자, 줄이 서는 채널) 한 줄이다.
@@ -1175,6 +1177,8 @@ pub const REPORT_TO_DUE_SQL: &str = "select d.id::text, d.lead_account_id::text,
         and d.notified_at <= now() - ($1::int * interval '1 second') \
         and d.notified_at > now() - ($2::int * interval '1 second') \
         and not exists (select 1 from team_delegation_item i where i.delegation_id = d.id and i.outcome is null) \
+        and exists (select 1 from team_delegation_item i where i.delegation_id = d.id \
+                      and i.closed_reason is distinct from 'superseded') \
         and not exists (select 1 from work_event e where e.work_id = w.id and e.kind = 'loop.reportTo' \
                           and e.payload->>'callId' = d.id::text) \
         and not exists (select 1 from message m where m.thread_root_id = d.report_to_root_id \
@@ -1315,12 +1319,13 @@ mod tests {
     #[test]
     fn report_to_sweep_reads_closed_calls_once() {
         // 닫힌 부름만(열린 담당이 없고 notified_at 이 찍힌 것), 유예·나이 창, 부름 하나에 한 번(표지), 위임자가 이미 보고처에 썼거나
-        // 그곳에서 턴이 돌면 뺀다.
+        // 그곳에서 턴이 돌면 뺀다. 담당 전부가 대체로 닫힌 부름도 뺀다(P0).
         for needle in [
             "d.report_to_root_id is not null and d.notified_at is not null",
             "d.notified_at <= now() - ($1::int",
             "d.notified_at > now() - ($2::int",
             "i.outcome is null",
+            "i.closed_reason is distinct from 'superseded'",
             "e.kind = 'loop.reportTo'",
             "m.author_id = d.lead_account_id and m.deleted_at is null and m.created_at >= d.notified_at",
             "tl.ended_at is null and tl.expires_at > now()",
